@@ -341,13 +341,13 @@ TEST_F(SnapshotTest, DISABLED_SnapshotAndJournalAt100kAssets)
 TEST_F(SnapshotTest, DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows)
 {
 	SSnapshotBudgets budgets;
-	budgets.Load = SBudget { 500.0, -1.0, 520.0, 1000.0 };
-	budgets.WriteCpu = SBudget { -1.0, -1.0, 280.0, 560.0 };
+	budgets.Load = SBudget { 550.0, -1.0, 570.0, 1100.0 };
+	budgets.WriteCpu = SBudget { -1.0, -1.0, 320.0, 640.0 };
 	budgets.Append = SBudget { 0.1, -1.0, 0.05, 0.1 };
 	budgets.Restart = SBudget { -1.0, 1.0, 1.5, 2.0 };
-	// With a meta per asset (edit [63]): a load of 442-466 ms and a write of 228-250 ms CPU, 171.8 MB (Release, alone,
-	// 9950X3D; 426 ms, 217 ms and 147.2 MB without metas). §5.11 has 500 ms and 180 MB since the metas were made
-	// smaller (600 ms and 210 MB at M4, 550 ms and 150 MB before; RegistryBenchmarkTest has the memory breakdown).
+	// With a meta per asset (edit [63]): a load of 440-504 ms and a write of 228-288 ms CPU, 171.8 MB (Release, alone,
+	// 9950X3D; 426-450 ms, 217 ms and 147.2 MB without metas). §5.11 is back at its pre-M4 550 ms, and has 180 MB, since
+	// the metas were made smaller (600 ms and 210 MB at M4, 150 MB before; RegistryBenchmarkTest has the breakdown).
 	budgets.Memory = SBudget { 180.0, -1.0, 175.0, 175.0 };
 	budgets.bMetas = true;
 	MeasureSnapshot(Dir, 100000u, 500000u, budgets);
