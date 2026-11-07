@@ -1292,6 +1292,7 @@ private:
 		if (!bMetas)
 		{
 			image.Metas.clear();
+			image.MetaBlocks.clear();
 		}
 		if (!bTombstones)
 		{
