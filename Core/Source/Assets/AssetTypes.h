@@ -76,4 +76,12 @@ public:
 	// The index of the key in Get(Type).Keys (under the portable fold), nullopt when the type has no such key.
 	[[nodiscard]] static std::optional<uint32> FindKey (reflect::TypeId Type, FStringView KeyName) noexcept;
 };
+
+/**
+ * M5 (design §6.2, decision 9): registers Core's asset types into Registry, in EAssetTypeIndex order (frt.Unknown ...
+ * frt.InputAction as 0-7, then frt.DataAsset and frt.DataTable), asserting each index. Called by
+ * reflect::RegisterCoreTypes. A stub until piece F5 rewrites this table into §6.2's registered CAssetTypeRegistry
+ * (Assets/CoreAssetTypes.cpp).
+ */
+FRT_CORE_API void RegisterCoreAssetTypes (CAssetTypeRegistry& Registry);
 }

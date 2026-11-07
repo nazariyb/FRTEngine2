@@ -35,4 +35,18 @@ struct SModuleImage
 // executable. Empty (Contains nothing) when Module is no loaded image. Call it while the module is
 // loaded: its headers go with it.
 [[nodiscard]] FRT_CORE_API SModuleImage GetModuleImage (void* Module = nullptr) noexcept;
+
+/**
+ * Which build of a module's code this is: the PDB GUID (16 bytes) and age (4 bytes, little endian)
+ * of a DLL's CodeView record, or, for the executable, the PE TimeDateStamp in the first 4 bytes and
+ * zeros after it. All zeros: unknown. Function bodies have no other observable identity, so the
+ * reflected types that declare functions (upgraders, computed tags, validators) mix it into their
+ * schema record (design §6.3.1 "CodeStamp"), and a rebuilt module re-gathers only those types.
+ */
+struct SCodeStamp
+{
+	uint8 Bytes[20] = {};
+
+	[[nodiscard]] constexpr bool operator== (const SCodeStamp&) const noexcept = default;
+};
 }

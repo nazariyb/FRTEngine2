@@ -7,6 +7,7 @@
 
 #include <set>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -531,6 +532,16 @@ TEST(SharedTypesTest, DiagnosticCodesSpellTheSpecsCodes)
 	EXPECT_EQ(FormatDiagnosticCode(Rule002), "RULE002");
 	EXPECT_EQ(FormatDiagnosticCode(Ref006), "REF006");
 	EXPECT_EQ(FormatDiagnosticCode(Ref007), "REF007");
+	// M5's.
+	EXPECT_EQ(FormatDiagnosticCode(Type001), "TYPE001");
+	EXPECT_EQ(FormatDiagnosticCode(Type005), "TYPE005");
+	EXPECT_EQ(FormatDiagnosticCode(Data001), "DATA001");
+	EXPECT_EQ(FormatDiagnosticCode(Data008), "DATA008");
+	EXPECT_EQ(FormatDiagnosticCode(Row001), "ROW001");
+	EXPECT_EQ(FormatDiagnosticCode(Ref002), "REF002");
+	EXPECT_EQ(FormatDiagnosticCode(Ref009), "REF009");
+	EXPECT_EQ(FormatDiagnosticCode(Name001), "NAME001");
+	EXPECT_EQ(FormatDiagnosticCode(Meta010), "META010");
 }
 
 TEST(SharedTypesTest, FlagEnumsCombineAndTest)
@@ -550,10 +561,29 @@ TEST(SharedTypesTest, FlagEnumsCombineAndTest)
 	record &= ~ERecordFlags::Primary;
 	EXPECT_EQ(record, ERecordFlags::LegacyReferences);
 
-	// The spec's values (§5.2), which snapshots will store.
-	EXPECT_EQ(static_cast<uint16>(ETagFlags::CookToRuntime), 2u);
+	// The spec's values (§5.2), which snapshots will store. M5 renamed CookToRuntime to CookTag (one name for the
+	// ship-this-tag flag, as reflection's EFieldFlags::CookTag) and added TagsPending, which is never persisted.
+	EXPECT_EQ(static_cast<uint16>(ETagFlags::CookTag), 2u);
 	EXPECT_EQ(static_cast<uint16>(ERecordFlags::TypeExcluded), 1u << 10u);
+	EXPECT_EQ(static_cast<uint16>(ERecordFlags::TagsPending), 1u << 11u);
 	EXPECT_EQ(static_cast<uint16>(EDepFlags::Code), 1u << 9u);
+}
+
+// The asset-type indices Core registers in this order (M5 decision 9): frt.Unknown ... frt.InputAction keep M3's numbers.
+TEST(SharedTypesTest, CoreAssetTypeIndicesAreFrozen)
+{
+	EXPECT_EQ(static_cast<uint16>(EAssetTypeIndex::Unknown), 0u);
+	EXPECT_EQ(static_cast<uint16>(EAssetTypeIndex::Raw), 1u);
+	EXPECT_EQ(static_cast<uint16>(EAssetTypeIndex::Texture), 2u);
+	EXPECT_EQ(static_cast<uint16>(EAssetTypeIndex::Model), 3u);
+	EXPECT_EQ(static_cast<uint16>(EAssetTypeIndex::Mesh), 4u);
+	EXPECT_EQ(static_cast<uint16>(EAssetTypeIndex::Material), 5u);
+	EXPECT_EQ(static_cast<uint16>(EAssetTypeIndex::InputActionMap), 6u);
+	EXPECT_EQ(static_cast<uint16>(EAssetTypeIndex::InputAction), 7u);
+	EXPECT_EQ(static_cast<uint16>(EAssetTypeIndex::DataAsset), 8u);
+	EXPECT_EQ(static_cast<uint16>(EAssetTypeIndex::DataTable), 9u);
+	EXPECT_EQ(static_cast<uint16>(EAssetTypeIndex::Invalid), 0xFFFFu);
+	static_assert(!std::is_convertible_v<EAssetTypeIndex, reflect::TypeId>, "the two id spaces must not mix");
 }
 
 TEST(SharedTypesTest, RecordIdsAndTagValuesHaveUsefulDefaults)
@@ -655,7 +685,7 @@ TEST(SharedTypesTest, RegistryEnumsHaveTextNames)
 	ExpectNamesRoundTrip<ERecordScope>(false, 4u);
 	ExpectNamesRoundTrip<EProblemSource>(false, 6u);
 	ExpectNamesRoundTrip<EScanFileState>(false, 4u);
-	ExpectNamesRoundTrip<ERecordFlags>(true, 11u);
+	ExpectNamesRoundTrip<ERecordFlags>(true, 12u);
 	ExpectNamesRoundTrip<ETagFlags>(true, 5u);
 	ExpectNamesRoundTrip<EDepFlags>(true, 10u);
 
@@ -664,6 +694,8 @@ TEST(SharedTypesTest, RegistryEnumsHaveTextNames)
 	EXPECT_EQ(enum_::ToString(EImportStatus::AnalyzeFailed), "AnalyzeFailed");
 	EXPECT_EQ(enum_::ToString(EFileClass::Unclaimed), "Unclaimed");
 	EXPECT_EQ(enum_::ToString(ERecordFlags::LegacyReferences), "LegacyReferences");
+	EXPECT_EQ(enum_::ToString(ERecordFlags::TagsPending), "TagsPending");
+	EXPECT_EQ(enum_::ToString(ETagFlags::CookTag), "CookTag");
 	EXPECT_EQ(enum_::ToString(EDepFlags::Unresolved), "Unresolved");
 	EXPECT_EQ(enum_::ToString(ECompare::Match), "Match");
 	ECookRule rule = ECookRule::Always;

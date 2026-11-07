@@ -131,6 +131,7 @@ struct SEdgeDecl
 	SAssetId Target;         // valid: by id (canonical, then alias index); invalid: by TargetPath
 	FString TargetPath;      // mount path, relative URIs already resolved against the source's folder, '..' collapsed; "#label" allowed
 	EDepFlags Flags{}; FString FieldPath;
+	reflect::TypeId ExpectedType = reflect::InvalidTypeId;   // M5: the reflected type the field's reference names (REF003)
 };
 struct SRecordUpsert     // replaces the whole record of FileMountPath: tags, labels, sub-entries, edges, companions
 {

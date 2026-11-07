@@ -12,6 +12,7 @@
 #include "Containers/String.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
+#include "Reflect/TypeRegistry.h"
 
 
 namespace
@@ -86,6 +87,12 @@ int main (int ArgCount, char** Args)
 	{
 		gMainArguments.emplace_back(Args[i]);
 	}
+
+	// Core's reflected types, as CEngine::StartUp registers them: tests and child modes read asset and import-facts
+	// types with no engine started. A test that needs types of its own registers them through test::CScopedTestTypes
+	// (Core-Test/Reflect/ScopedTestTypes.h) and gives the process-wide registry back to this set.
+	frt::reflect::RegisterCoreTypes();
+	frt::reflect::FinalizeRegistrations();
 
 	// A child mode, never mixed with a test run (see TestCommon.h).
 	if (!gMainArguments.empty() && gMainArguments[0].StartsWith(frt::test::ChildModeSwitch))

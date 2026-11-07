@@ -190,6 +190,26 @@ and `Registry`, whose severities are fixed.
 | `VCS004` | a Git LFS pointer file where a source is expected; never imported or hashed into a GUID | error | Lifecycle |
 | `MIG001` | a repository behind the engine: its `Schemas/Migrations.yml` is missing, malformed or lacks a step this engine requires; or ahead of it, the file a newer engine's `FormatVersion` (open it with that engine) | error | `validate`; the hosts' gate (`scan`, `status`, a refused AssetTool run, `CEngine`) |
 | `MIG002` | a leftover legacy pattern, such as `<stem>_mat<N>` beside a model without `SubAssets.Remap` | warning; nothing reports it in M4: its patterns go with the steps of M7 and M9a | `validate` |
+| `TYPE001` | a missing or unknown `$type`, a registered type of a role other than `DataAsset` that no asset type names as its document type, or a `$rowType` that is missing, unknown or not of role `TableRow`; the data is preserved | error | Analyze; M5, in progress |
+| `TYPE002` | the schema lock does not match the code: a serialized name gone without a FormerName or upgrader, a kind changed outside the built-in conversions without a version bump, a former name reused | error | `validate`, Core-Test; M5, in progress |
+| `TYPE003` | unknown fields in a data file, preserved and written back | warning | Analyze; M5, in progress |
+| `TYPE004` | `$type` is not the first key of a `.frt` document: not canonical, the next save moves it first | warning | Analyze; M5, in progress |
+| `TYPE005` | a `$version` or `$rowVersion` above the registered type's: written by a newer build, gathered by the fields that match and never rewritten | warning | Analyze; M5, in progress |
+| `DATA001` | a `Required` field is empty: a reference unset, a string or an array empty | error | Analyze; M5, in progress |
+| `DATA002` | a value outside its `Range` | error | Analyze; M5, in progress |
+| `DATA003` | a `Unique` row field repeated within its table | error | Analyze; M5, in progress |
+| `DATA004` | an enum value that names no enumerator | error | Analyze; M5, in progress |
+| `DATA005` | a reference to a type its field's `AllowedTypes` does not list | error | Registry; M5, in progress |
+| `DATA006` | a CSV column that cannot hold its field (an array or keyed array: use a `.frt` table) | error | Analyze; M5, in progress |
+| `DATA007` | a `meta::Validate` function failed | the validator's; error by default | Analyze; M5, in progress |
+| `DATA008` | a CSV format problem: BOM, delimiter or decimal mismatch, quoting, Excel mangling | warning; error for a ragged row | Analyze; M5, in progress |
+| `ROW001` | a row key's format, a case-only duplicate key, a RowId collision, a key whose id equals another row's pin | error | Analyze; M5, in progress |
+| `REF002` | a dangling row reference, with a "did `Rifle` become `Rifle556`?" candidate | warning; error at cook | Registry; M5, in progress |
+| `REF003` | a reference whose target's type is not the one its field expects | error | Registry; M5, in progress |
+| `REF004` | a hard reference cycle | error | Registry; M5, in progress |
+| `REF009` | a hard reference in a `TableRow` type, or a hard `TRowRef` in a `Primary` type, with its closure size | warning | Registry; M5, in progress |
+| `NAME001` | two primary assets with one `Alias:Name`; neither resolves by name | error | Registry; M5, in progress |
+| `META010` | the id ledger (`Schemas/Ids.lock.yml`, `Safety.IdLedger`) is behind the live row pins and aliases; `fix` appends the missing entries | warning | Lifecycle, `validate`; M5, in progress |
 
 The engine and the templates are clean of PATH001-003, RULE001-002 and errors, and every file of theirs that takes a
 meta has its committed one: the golden dumps assert it (Core-Test runs them with the lifecycle reporting, so a

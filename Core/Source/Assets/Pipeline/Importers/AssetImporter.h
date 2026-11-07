@@ -92,6 +92,11 @@ struct SAnalyzeResult
 	std::vector<SDiagnostic> Diagnostics;
 	std::optional<hash::SContentHash> ContentHash;
 	bool bSourceChanged = false;
+	// M5: the document was read through a FormerTypeName, a field's FormerName or an upgrader (the record is
+	// ERecordFlags::LoadedThroughRedirect), and its computed tags wait for the main-thread step after the commit
+	// (ERecordFlags::TagsPending: the type is not bWorkerConstructible).
+	bool bThroughRedirect = false;
+	bool bComputedTagsDeferred = false;
 
 	void Reset () noexcept { *this = SAnalyzeResult {}; }
 };

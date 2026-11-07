@@ -32,6 +32,34 @@
  *	VCS004   a Git LFS pointer file where a source is expected
  *	MIG001   project content format behind the engine: Schemas/Migrations.yml misses a step (or ahead: a newer engine's)
  *	MIG002   a leftover legacy pattern
+ * Reflection, data assets and tables (M5; reported by the Document and CSV importers' gathering, the registry's commit,
+ * `validate` and the schema-lock check as the pieces that report each land; Docs/Assets.md says which):
+ *	TYPE001  a missing or unknown `$type`, a registered type of a role other than DataAsset that no asset type names as
+ *	         DocumentType, or a `$rowType` that is missing, unknown or not of role TableRow; the data is preserved (error)
+ *	TYPE002  the schema lock does not match the code: a serialized name gone without a FormerName or upgrader, a kind
+ *	         changed outside the built-in conversions without a version bump, a former name reused (error)
+ *	TYPE003  unknown fields in a data file, preserved and written back (warning)
+ *	TYPE004  `$type` is not the first key: not canonical, the next save moves it first (warning)
+ *	TYPE005  a `$version` or `$rowVersion` above the registered type's: written by a newer build, gathered by the fields
+ *	         that match and never rewritten (warning)
+ *	DATA001  a `Required` field is empty: a reference unset, a string or an array empty (error)
+ *	DATA002  a value outside its `Range` (error)
+ *	DATA003  a `Unique` row field repeated within its table (error)
+ *	DATA004  an enum value that names no enumerator (error)
+ *	DATA005  a reference to a type its field's `AllowedTypes` does not list (error)
+ *	DATA006  a CSV column that cannot hold its field (an array or keyed array: use a `.frt` table) (error)
+ *	DATA007  a `meta::Validate` function failed (the validator's severity; error by default)
+ *	DATA008  a CSV format problem: BOM, delimiter or decimal mismatch, quoting, Excel mangling (warning; error for a
+ *	         ragged row)
+ *	ROW001   a row key's format, a case-only duplicate key, a RowId collision, a key whose id equals another row's pin
+ *	         (error)
+ *	REF002   a dangling row reference, with a "did `Rifle` become `Rifle556`?" candidate (warning; error at cook)
+ *	REF003   a reference whose target's type is not the one its field expects (error)
+ *	REF004   a hard reference cycle (error)
+ *	REF009   a hard reference in a TableRow type, or a hard TRowRef in a Primary type, with its closure size (warning)
+ *	NAME001  two primary assets with one `Alias:Name`; neither resolves by name (error)
+ *	META010  the id ledger (`Schemas/Ids.lock.yml`, `Safety.IdLedger`) is behind the live row pins and aliases; `assets
+ *	         fix` appends the missing entries (warning)
  */
 namespace frt::assets
 {
@@ -57,4 +85,24 @@ inline constexpr uint32 Vcs003 = DiagnosticCode("VCS003");
 inline constexpr uint32 Vcs004 = DiagnosticCode("VCS004");
 inline constexpr uint32 Mig001 = DiagnosticCode("MIG001");
 inline constexpr uint32 Mig002 = DiagnosticCode("MIG002");
+inline constexpr uint32 Type001 = DiagnosticCode("TYPE001");
+inline constexpr uint32 Type002 = DiagnosticCode("TYPE002");
+inline constexpr uint32 Type003 = DiagnosticCode("TYPE003");
+inline constexpr uint32 Type004 = DiagnosticCode("TYPE004");
+inline constexpr uint32 Type005 = DiagnosticCode("TYPE005");
+inline constexpr uint32 Data001 = DiagnosticCode("DATA001");
+inline constexpr uint32 Data002 = DiagnosticCode("DATA002");
+inline constexpr uint32 Data003 = DiagnosticCode("DATA003");
+inline constexpr uint32 Data004 = DiagnosticCode("DATA004");
+inline constexpr uint32 Data005 = DiagnosticCode("DATA005");
+inline constexpr uint32 Data006 = DiagnosticCode("DATA006");
+inline constexpr uint32 Data007 = DiagnosticCode("DATA007");
+inline constexpr uint32 Data008 = DiagnosticCode("DATA008");
+inline constexpr uint32 Row001 = DiagnosticCode("ROW001");
+inline constexpr uint32 Ref002 = DiagnosticCode("REF002");
+inline constexpr uint32 Ref003 = DiagnosticCode("REF003");
+inline constexpr uint32 Ref004 = DiagnosticCode("REF004");
+inline constexpr uint32 Ref009 = DiagnosticCode("REF009");
+inline constexpr uint32 Name001 = DiagnosticCode("NAME001");
+inline constexpr uint32 Meta010 = DiagnosticCode("META010");
 }
