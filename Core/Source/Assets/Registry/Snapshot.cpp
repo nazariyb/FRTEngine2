@@ -27,9 +27,10 @@ using binary::AppendVarint;
 using binary::CByteReader;
 using namespace registry_binary;
 
-// One layout version for every section (§5.3): 1 in M3, 2 since M4 filled ALIASES, FORMERPATHS, METAS and TOMBSTONES, so
-// a file of layout 1 lacks every required section and is not used (a cold start, once).
-constexpr uint32 SectionLayoutVersion = 2u;
+// One layout version for every section (§5.3): 1 in M3, 2 since M4 filled ALIASES, FORMERPATHS, METAS and TOMBSTONES, 3
+// since a meta's FILES entry names its source instead of a folder and a name, so a file of an older layout lacks every
+// required section and is not used (a cold start, once).
+constexpr uint32 SectionLayoutVersion = 3u;
 
 constexpr std::array<ESnapshotSection, 17u> SectionOrder = {
 	ESnapshotSection::Mounts, ESnapshotSection::Strings, ESnapshotSection::Names, ESnapshotSection::Folders, ESnapshotSection::Files,
@@ -138,11 +139,20 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 		}
 		break;
 	case ESnapshotSection::Files:
+		// Each file starts with Folder << 1 and its leaf name, or a meta of an earlier file with MetaSource << 1 | 1 and
+		// nothing else of its path (layout 3).
 		out.Varint(Image.Files.size());
 		for (const SImageFile& file : Image.Files)
 		{
-			out.Varint(file.Folder);
-			out.Varint(file.LeafName);
+			if (file.MetaSource != ~0u)
+			{
+				out.Varint((uint64(file.MetaSource) << 1u) | 1u);
+			}
+			else
+			{
+				out.Varint(uint64(file.Folder) << 1u);
+				out.Varint(file.LeafName);
+			}
 			out.Varint(file.Size);
 			out.SignedVarint(file.MTime);
 			out.Identity(file.Identity);
@@ -730,18 +740,44 @@ private:
 			return Parse(Section, [&] (CByteReader& Reader)
 			{
 				uint32 count = 0u;
-				if (!ReadCount(Reader, 58u, count))
+				if (!ReadCount(Reader, 57u, count))
 				{
 					return false;
 				}
 				image.Files.resize(count);
-				for (SImageFile& file : image.Files)
+				for (uint32 i = 0u; i < count; ++i)
 				{
-					if (!ReadU32Varint(Reader, file.Folder) || !ReadU32Varint(Reader, file.LeafName) || !Reader.ReadVarint(file.Size)
-						|| !ReadSignedVarint(Reader, file.MTime) || !ReadIdentity(Reader, file.Identity) || !Reader.ReadHash(file.ContentHash)
-						|| !ReadU64(Reader, file.MetaHash) || !ReadEnum(Reader, EFileClass::Meta, file.Class)
-						|| !ReadEnum(Reader, EMetaState::MissingMeta, file.MetaState) || file.Folder >= image.Folders.size()
-						|| file.LeafName >= image.Names.size())
+					SImageFile& file = image.Files[i];
+					uint64 head = 0u;
+					if (!Reader.ReadVarint(head) || (head >> 1u) > 0xFFFFFFFFull)
+					{
+						return false;
+					}
+					if ((head & 1u) != 0u)
+					{
+						// A meta of an earlier file that is no meta: its folder is the source's.
+						file.MetaSource = static_cast<uint32>(head >> 1u);
+						if (file.MetaSource >= i || image.Files[file.MetaSource].MetaSource != ~0u)
+						{
+							return false;
+						}
+						file.Folder = image.Files[file.MetaSource].Folder;
+					}
+					else
+					{
+						file.Folder = static_cast<uint32>(head >> 1u);
+						if (!ReadU32Varint(Reader, file.LeafName) || file.Folder >= image.Folders.size() || file.LeafName >= image.Names.size())
+						{
+							return false;
+						}
+					}
+					if (!Reader.ReadVarint(file.Size) || !ReadSignedVarint(Reader, file.MTime) || !ReadIdentity(Reader, file.Identity)
+						|| !Reader.ReadHash(file.ContentHash) || !ReadU64(Reader, file.MetaHash) || !ReadEnum(Reader, EFileClass::Meta, file.Class)
+						|| !ReadEnum(Reader, EMetaState::MissingMeta, file.MetaState))
+					{
+						return false;
+					}
+					if (file.MetaSource != ~0u && (file.Class != EFileClass::Meta || image.Files[file.MetaSource].Class == EFileClass::Meta))
 					{
 						return false;
 					}
@@ -1566,6 +1602,7 @@ void FilterImageMounts (SRegistryImage& Image, const std::vector<uint8>& Keep)
 		}
 		fileIndex[i] = static_cast<uint32>(files.size());
 		file.Folder = folderIndex[file.Folder];
+		file.MetaSource = file.MetaSource != ~0u ? fileIndex[file.MetaSource] : ~0u;   // an earlier file of the same folder
 		files.push_back(file);
 	}
 	Image.Files = std::move(files);
@@ -1654,7 +1691,8 @@ void AppendImage (SRegistryImage& Into, SRegistryImage&& From)
 	for (SImageFile file : From.Files)
 	{
 		file.Folder += folderBase;
-		file.LeafName += nameBase;
+		file.LeafName = shift(file.LeafName, nameBase);
+		file.MetaSource = shift(file.MetaSource, fileBase);
 		Into.Files.push_back(file);
 	}
 	for (SImageRuleFile ruleFile : From.RuleFiles)

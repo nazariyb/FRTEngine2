@@ -173,12 +173,44 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 		std::vector<std::pair<uint32, uint32>> scratch;
 		RadixSortByKey(rankedFiles, scratch, [] (const std::pair<uint32, uint32>& File) { return static_cast<uint64>(File.first); });
 	}
+	// A meta whose path is its exported source's + ".meta" names the source (SImageFile::MetaSource), which path order
+	// puts before it (a path sorts before the paths it is a prefix of, folded too). The store links a meta to the row
+	// whose bytes it shares; any other meta of that form (stored before its source, or sharing the bytes of a removed
+	// row whose path a new row took) is found by its path, once.
+	const auto findMetaSource = [&] (uint32 Row) -> uint32
+	{
+		uint32 source = GetSharedMetaSource(tables, Row);
+		if ((source == InvalidRow || files.Folder[source] == InvalidRow) && files.BaseClass[Row] == EFileClass::Meta)
+		{
+			const FStringView path = tables.Paths.Get(files.Path[Row]);
+			if (path.EndsWith(FStringView(SharedMetaTail)) && path.Len() > SharedMetaTail.Len())
+			{
+				source = FindFileRowExact(tables, path.LeftChop(SharedMetaTail.Len()));
+			}
+		}
+		return source != InvalidRow && files.Folder[source] != InvalidRow && files.BaseClass[source] != EFileClass::Meta
+			&& fileIndex[source] != ~0u ? fileIndex[source] : ~0u;
+	};
 	image.Files.reserve(rankedFiles.size());
 	for (const auto& [rank, row] : rankedFiles)
 	{
 		SImageFile file;
 		file.Folder = folderIndex[files.Folder[row]];
-		file.LeafName = nameOf(files.LeafName[row]);
+		file.MetaSource = findMetaSource(row);
+		if (file.MetaSource == ~0u)
+		{
+			const uint32 leaf = files.LeafName[row];
+			if ((leaf & SharedMetaLeafBit) == 0u)
+			{
+				file.LeafName = nameOf(leaf);
+			}
+			else
+			{
+				// Its source is gone: the name it never interned (NAMES may hold the text too; the image's names may repeat).
+				file.LeafName = static_cast<uint32>(image.Names.size());
+				image.Names.push_back(FString(GetFileLeafName(tables, row)));
+			}
+		}
 		file.Size = files.Size[row];
 		file.MTime = files.MTime[row];
 		file.Identity = files.Identity[row];
@@ -537,7 +569,19 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 		{
 			continue;
 		}
-		filePaths[i] = MakeChildMountPath(folder, name(file.LeafName));
+		if (file.MetaSource != ~0u)
+		{
+			if (file.MetaSource >= i || filePaths[file.MetaSource].IsEmpty() || Image.Files[file.MetaSource].Folder != file.Folder)
+			{
+				continue;   // not an earlier file of its folder: dropped, like any item with a bad index
+			}
+			filePaths[i] = filePaths[file.MetaSource];
+			filePaths[i] += FStringView(SharedMetaTail);
+		}
+		else
+		{
+			filePaths[i] = MakeChildMountPath(folder, name(file.LeafName));
+		}
 		SFileUpsert upsert;
 		upsert.MountPath = filePaths[i];
 		upsert.Size = file.Size;

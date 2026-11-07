@@ -229,8 +229,10 @@ Errors carry the column of the term at fault.
 | `<root>/Local/Assets/OpJournal.log` | the planned steps of the meta operation in progress (checksummed frames, flushed before the first file is touched; removed when it ends), each write with what its file held when it was planned; rolled forward at the next start | the root's writer: the lifecycle's repairs and the meta verbs |
 
 A snapshot is sections with their own layout versions and checksums; a bad section is dropped alone and only what it
-held is rebuilt (design §5.3). Every section is at layout 2 since M4 filled `ALIASES`, `FORMERPATHS`, `METAS` (one
-zstd frame of every copy's bytes) and `TOMBSTONES`, so an M3 snapshot is not used: one cold start. Losing `METAS`,
+held is rebuilt (design §5.3). Every section is at layout 3: M4 filled `ALIASES`, `FORMERPATHS`, `METAS` (one
+zstd frame of every copy's bytes) and `TOMBSTONES` at layout 2, and layout 3 writes a meta's `FILES` entry as its
+source's index, so an older snapshot is not used: one cold start. In memory a meta's row shares its source's path
+bytes (the path plus `.meta`) and interns no name. Losing `METAS`,
 `ALIASES` or `FORMERPATHS` re-evaluates the file's mounts, which reads the metas again; losing `TOMBSTONES` forgets
 them. The journal is at format 4 (the identity state) and is replayed only beside its own snapshot. The journal holds the deltas committed since the snapshot (one checksummed frame per
 commit; a torn tail is dropped) and is replayed when its header names the snapshot. The **loss contract**: losing any

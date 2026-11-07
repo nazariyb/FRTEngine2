@@ -392,11 +392,24 @@ struct SMountRow
 	uint32 ConfigRuleFile = InvalidRow; // the RULEFILES row of the mount's Config/Assets.yml
 };
 
-// FILES. Folder = InvalidRow: a removed row. Path is the full mount path in on-disk spelling (PATHS).
+/**
+ * FILES. Folder = InvalidRow: a removed row. Path is the full mount path in on-disk spelling (PATHS).
+ *
+ * A meta shares its source's bytes (§5.2; UE derives a package's .uexp/.ubulk paths from its one stored path the same
+ * way). Every row that is no meta stores its path, and its folded shadow, with the tail ".meta" (CStringPool tails), so
+ * a Meta row whose path is exactly a live row's path + ".meta" - every meta the lifecycle keeps, as it writes them -
+ * names those bytes extended (CStringPool::Extend): Path and FoldedPath cost a ref each, and LeafName is
+ * SharedMetaLeafBit | the source's row, nothing interned (GetFileLeafName). Its Path is still a whole PATHS string, so
+ * every reader sees an ordinary path. The source row may be removed later; its bytes, like all of PATHS, stay. Any
+ * other meta (an orphan stored before its source, a case that differs) stores its own path and name.
+ */
+inline constexpr uint32 SharedMetaLeafBit = 1u << 31u;
+inline constexpr FStringLiteral SharedMetaTail = ".meta";   // MetaPaths.h MetaFileSuffix, byte for byte
+
 struct SFilesTable
 {
 	CPagedColumn<uint32> Folder;
-	CPagedColumn<uint32> LeafName;                        // NAMES
+	CPagedColumn<uint32> LeafName;                        // NAMES, or SharedMetaLeafBit | the source's row
 	CPagedColumn<uint32> Path;                            // PATHS
 	CPagedColumn<CStringPool::SRef> FoldedPath;           // Path's folded shadow (FString::FoldCase) in PATHS' bytes
 	CPagedColumn<MountId> Mount;
@@ -756,6 +769,20 @@ inline constexpr uint32 RuleLabelBit = 1u << 31u;   // SRegistryTables::Labels: 
 	return Tables.Paths.Resolve(Tables.Files.FoldedPath[FileRow]);
 }
 
+// A FILES row's leaf name: its NAMES entry, or for a meta sharing its source's bytes the last segment of its path.
+[[nodiscard]] inline FStringView GetFileLeafName (const SRegistryTables& Tables, uint32 FileRow) noexcept
+{
+	const uint32 name = Tables.Files.LeafName[FileRow];
+	return (name & SharedMetaLeafBit) == 0u ? Tables.Names.Get(name) : GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[FileRow]));
+}
+
+// The source row a meta's FILES row shares its bytes with (SFilesTable), else InvalidRow. The row may have been removed.
+[[nodiscard]] inline uint32 GetSharedMetaSource (const SRegistryTables& Tables, uint32 FileRow) noexcept
+{
+	const uint32 name = Tables.Files.LeafName[FileRow];
+	return (name & SharedMetaLeafBit) != 0u ? name & ~SharedMetaLeafBit : InvalidRow;
+}
+
 inline int32 CompareFileOrder (const SRegistryTables& Tables, uint32 A, uint32 B) noexcept
 {
 	int32 compared = GetFoldedFilePath(Tables, A).Compare(GetFoldedFilePath(Tables, B));
@@ -948,7 +975,8 @@ struct SRegistryMemoryStats
  *
  *  - Folders: every folder of the image's mounts, each mount's root included (Parent ~0u, Name = the mount
  *    name). A parent precedes its children.
- *  - Files: Class is the base class (what the scan said); the store derives Companion again.
+ *  - Files: Class is the base class (what the scan said); the store derives Companion again. A meta of a file of the
+ *    image names it as MetaSource instead of carrying its own name.
  *  - Records: Flags without HasProblems (derived again). Type indexes TypeNames; Importer indexes
  *    ImporterNames (~0 none). Ranges index Labels, SubEntries, Tags, Edges and Companions.
  *  - Edges: a Path target keeps the path the source wrote; a Guid target keeps its id - unless it resolved
@@ -971,7 +999,10 @@ struct SImageFolder
 struct SImageFile
 {
 	uint32 Folder = ~0u;
-	uint32 LeafName = ~0u;            // Names
+	uint32 LeafName = ~0u;            // Names; ~0u with MetaSource
+	// A meta whose path is exactly that file's path + ".meta" (an earlier file of the image, in the same folder, no meta
+	// itself): its name is derived, and a loading store shares the source's bytes (SFilesTable). ~0u: LeafName names it.
+	uint32 MetaSource = ~0u;
 	uint64 Size = 0u;
 	int64 MTime = 0;
 	platform::SFileIdentity Identity;

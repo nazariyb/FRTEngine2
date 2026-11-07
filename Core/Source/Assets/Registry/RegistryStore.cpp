@@ -235,9 +235,20 @@ public:
 		{
 			UpsertFolder(folder.MountPath);
 		}
+		// Sources before metas, so that a meta and its source new in one delta share their bytes (SFilesTable).
 		for (const SFileUpsert& file : Delta.FileUpserts)
 		{
-			UpsertFile(file);
+			if (file.Class != EFileClass::Meta)
+			{
+				UpsertFile(file);
+			}
+		}
+		for (const SFileUpsert& file : Delta.FileUpserts)
+		{
+			if (file.Class == EFileClass::Meta)
+			{
+				UpsertFile(file);
+			}
 		}
 		for (const SRuleFileUpsert& ruleFile : Delta.RuleFileUpserts)
 		{
@@ -838,8 +849,8 @@ private:
 		return W.CompanionRefs.empty() || BaseClass == EFileClass::Meta ? BaseClass : EffectiveClass(Path, BaseClass, HashPortable(Path));
 	}
 
-	// The FILES row of that exact spelling, created (with its folders) when missing. InvalidRow on a violation.
-	uint32 EnsureFile (FStringView Path, FStringView ItemPath, bool& bOutCreated)
+	// The FILES row of that exact spelling, created (with its folders) as Class when missing. InvalidRow on a violation.
+	uint32 EnsureFile (FStringView Path, FStringView ItemPath, bool& bOutCreated, EFileClass Class = EFileClass::Asset)
 	{
 		bOutCreated = false;
 		if (!IsWellFormedMountPath(Path) || !HasRelativePart(Path))
@@ -864,16 +875,34 @@ private:
 		}
 		bOutCreated = true;
 		SNewFile file;
-		file.LeafName = T.Names.Intern(GetMountPathLeaf(Path), Epoch);
+		file.Class = Class;
+		file.MetaSource = Class == EFileClass::Meta ? FindSharedMetaSource(Path) : InvalidRow;
+		if (file.MetaSource == InvalidRow)
+		{
+			file.LeafName = T.Names.Intern(GetMountPathLeaf(Path), Epoch);
+		}
 		return CreateFileRow(folder, Path, *mount, file);
+	}
+
+	// The live row whose path + ".meta" is MetaPath byte for byte, which is no meta (its bytes carry the tail), or
+	// InvalidRow: a meta created now shares its bytes (SFilesTable).
+	uint32 FindSharedMetaSource (FStringView MetaPath) const noexcept
+	{
+		if (!MetaPath.EndsWith(FStringView(SharedMetaTail)) || MetaPath.Len() <= SharedMetaTail.Len())
+		{
+			return InvalidRow;
+		}
+		const uint32 source = FindFileRowExact(T, MetaPath.LeftChop(SharedMetaTail.Len()));
+		return source != InvalidRow && T.Files.BaseClass[source] != EFileClass::Meta ? source : InvalidRow;
 	}
 
 	// What CreateFileRow writes into a new FILES row (an upsert's file starts as class Asset with no stats until
 	// the upsert says otherwise), and the hashes it shares with its caller.
 	struct SNewFile
 	{
-		uint32 PathId = InvalidRow;                 // PATHS; InvalidRow: CreateFileRow adds the path
-		uint32 LeafName = InvalidRow;               // NAMES
+		uint32 PathId = InvalidRow;                 // PATHS (with the tail unless Class is Meta); InvalidRow: CreateFileRow adds the path
+		uint32 LeafName = InvalidRow;               // NAMES; unused with MetaSource
+		uint32 MetaSource = InvalidRow;             // a meta's: the row whose bytes it shares (FindSharedMetaSource), PathId unused
 		uint64 MountRuleHash = 0u;                  // HashMountRule of the path; 0: CreateFileRow computes it
 		uint64 PortableHash = 0u;                   // out: HashPortable of the path
 		uint64 Size = 0u;
@@ -886,19 +915,31 @@ private:
 		bool bIndexLater = false;                   // the caller lists the row in the path indices (bulk adoption)
 	};
 
-	// A new FILES row in Folder, listed in the path indices.
+	// A new FILES row in Folder, listed in the path indices. Path: with MetaSource, the view of its shared bytes.
 	uint32 CreateFileRow (uint32 Folder, FStringView Path, const SMountRow& Mount, SNewFile& File)
 	{
 		SFilesTable& files = T.Files;
 		const uint32 row = files.Folder.Append(Folder, Epoch);
-		files.LeafName.Append(File.LeafName, Epoch);
-		const uint32 pathId = File.PathId != InvalidRow ? File.PathId : T.Paths.Add(Path, Epoch);
-		files.Path.Append(pathId, Epoch);
 		char buffer[registry_detail::FastCaseBytes];
 		FString heap;
 		const FStringView folded = FoldPortable(Path, buffer, heap);
 		File.PortableHash = folded.GetData() == buffer ? hash::HashBytes(buffer, folded.Len()) : HashPortable(Path);
-		files.FoldedPath.Append(folded == Path ? T.Paths.GetRef(pathId) : T.Paths.Store(folded), Epoch);
+		if (File.MetaSource != InvalidRow)
+		{
+			const uint32 tail = SharedMetaTail.Len();
+			files.LeafName.Append(SharedMetaLeafBit | File.MetaSource, Epoch);
+			files.Path.Append(T.Paths.AddRef(CStringPool::Extend(T.Paths.GetRef(files.Path[File.MetaSource]), tail), Epoch), Epoch);
+			files.FoldedPath.Append(CStringPool::Extend(files.FoldedPath[File.MetaSource], tail), Epoch);
+		}
+		else
+		{
+			// A row that is no meta keeps the tail after its path and folded path, for the meta that may share them.
+			const FStringView tail = File.Class != EFileClass::Meta ? FStringView(SharedMetaTail) : FStringView();
+			files.LeafName.Append(File.LeafName, Epoch);
+			const uint32 pathId = File.PathId != InvalidRow ? File.PathId : T.Paths.AddWithTail(Path, tail, Epoch);
+			files.Path.Append(pathId, Epoch);
+			files.FoldedPath.Append(folded == Path ? T.Paths.GetRef(pathId) : T.Paths.StoreWithTail(folded, tail), Epoch);
+		}
 		files.Mount.Append(Mount.Id, Epoch);
 		files.Size.Append(File.Size, Epoch);
 		files.MTime.Append(File.MTime, Epoch);
@@ -932,12 +973,28 @@ private:
 	void UpsertFile (const SFileUpsert& Upsert)
 	{
 		bool bCreated = false;
-		const uint32 row = EnsureFile(Upsert.MountPath, Upsert.MountPath, bCreated);
+		const uint32 row = EnsureFile(Upsert.MountPath, Upsert.MountPath, bCreated, Upsert.Class);
 		if (row == InvalidRow)
 		{
 			return;
 		}
 		SFilesTable& files = T.Files;
+		if (files.BaseClass[row] == EFileClass::Meta && Upsert.Class != EFileClass::Meta)
+		{
+			// No meta any more (only a producer that contradicts the scanner's rule does this): a row that is no meta
+			// carries the tail and a name of its own, and a meta created later may share its bytes.
+			const FStringView path = T.Paths.Get(files.Path[row]);
+			const uint32 pathId = T.Paths.AddWithTail(path, SharedMetaTail, Epoch);
+			char buffer[registry_detail::FastCaseBytes];
+			FString heap;
+			const FStringView folded = FoldPortable(path, buffer, heap);
+			files.FoldedPath.Set(row, folded == path ? T.Paths.GetRef(pathId) : T.Paths.StoreWithTail(folded, SharedMetaTail), Epoch);
+			files.Path.Set(row, pathId, Epoch);
+			if ((files.LeafName[row] & SharedMetaLeafBit) != 0u)
+			{
+				files.LeafName.Set(row, T.Names.Intern(GetMountPathLeaf(path), Epoch), Epoch);
+			}
+		}
 		files.Size.SetIfChanged(row, Upsert.Size, Epoch);
 		files.MTime.SetIfChanged(row, Upsert.MTime, Epoch);
 		files.Identity.SetIfChanged(row, Upsert.Identity, Epoch);
@@ -2450,18 +2507,38 @@ public:
 		for (uint32 i = 0u; i < fileCount; ++i)
 		{
 			const SImageFile& image = Image.Files[i];
-			const FStringView leaf = nameAt(image.LeafName);
-			if (image.Folder >= folderCount || !IsPathSegment(leaf))
+			if (image.Folder >= folderCount)
 			{
 				return false;
 			}
 			const SMountRow& mount = (*T.Mounts)[Image.Mounts[folderMounts[image.Folder]].Id];
 			SNewFile file;
-			file.PathId = T.Paths.AddJoined(folderPaths[image.Folder], leaf, Epoch);
-			const FStringView path = T.Paths.Get(file.PathId);
+			FStringView path;
+			if (image.MetaSource != ~0u)
+			{
+				// A meta of an earlier file: its path is that file's bytes extended (SFilesTable), nothing stored.
+				if (image.MetaSource >= i || image.Class != EFileClass::Meta || Image.Files[image.MetaSource].Class == EFileClass::Meta
+					|| Image.Files[image.MetaSource].Folder != image.Folder)
+				{
+					return false;
+				}
+				file.MetaSource = fileRows[image.MetaSource];
+				path = T.Paths.Resolve(CStringPool::Extend(T.Paths.GetRef(T.Files.Path[file.MetaSource]), SharedMetaTail.Len()));
+			}
+			else
+			{
+				const FStringView leaf = nameAt(image.LeafName);
+				if (!IsPathSegment(leaf))
+				{
+					return false;
+				}
+				const FStringView tail = image.Class != EFileClass::Meta ? FStringView(SharedMetaTail) : FStringView();
+				file.PathId = T.Paths.AddJoinedWithTail(folderPaths[image.Folder], leaf, tail, Epoch);
+				path = T.Paths.Get(file.PathId);
+				file.LeafName = nameIdOf(image.LeafName);
+			}
 			file.MountRuleHash = HashMountRule(path, mount.bCaseSensitive);
 			file.bIndexLater = true;
-			file.LeafName = nameIdOf(image.LeafName);
 			file.Size = image.Size;
 			file.MTime = image.MTime;
 			file.Identity = image.Identity;

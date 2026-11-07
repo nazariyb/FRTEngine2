@@ -3,8 +3,9 @@
 // index and never before it; former paths answer FindByPath and path edges until a file takes the path over; an edge
 // resolved through either is flagged (is:redirected) and reported as REF006 on its record, in any commit order. Meta
 // copies and tombstones are kept one per GUID, a copy that is not what its hash says is refused, and registering a GUID
-// drops its tombstone. All of it survives an image adopted in bulk or replayed, a snapshot (layout 2, METAS as one zstd
-// frame; a layout 1 file is not used) and the journal; tombstones older than 30 days are pruned at write.
+// drops its tombstone. All of it survives an image adopted in bulk or replayed, a snapshot (layout 3, METAS as one zstd
+// frame; a layout 1 file is not used) and the journal; tombstones older than 30 days are pruned at write. A meta's
+// FILES row shares its source's path bytes and takes no name, and keeps its path through all of that.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -591,4 +592,243 @@ TEST_F(SnapshotTest, AMetaCopyThatDoesNotMatchItsHashIsDroppedAloneAtLoad)
 	EXPECT_EQ(loaded.Live().GetMetaCopyCount(), 1u);
 	EXPECT_FALSE(loaded.Live().FindMetaCopy(image.Metas[0].Guid).has_value());
 	EXPECT_TRUE(loaded.Live().FindMetaCopy(image.Metas[1].Guid).has_value());
+}
+
+
+// ---------------- Meta rows ----------------
+
+// A meta whose path is its source's + ".meta" shares the source's bytes and interns no name (RegistryTables.h
+// SFilesTable); every other meta stores its own. Either way a reader sees an ordinary path: the lookups, GetFile, an
+// export, a bulk adoption, a replay, a snapshot and a source that goes away all keep it.
+namespace
+{
+SFileUpsert MakeMetaFile (FStringView Path, EMetaState State = EMetaState::Paired)
+{
+	SFileUpsert file = MakeFile(Path, 60u, EFileClass::Meta);
+	file.Meta = SFileMetaState { State, 0x77u };
+	return file;
+}
+
+struct SMetaRow
+{
+	FStringLiteral Path;
+	FStringLiteral Source;   // the row whose bytes it shares; empty: none
+};
+
+constexpr SMetaRow SharedRows[] = {
+	{ "/Project/T/Rock.png.meta", "/Project/T/Rock.png" },
+	{ "/Project/T/Камінь Ω.png.meta", "/Project/T/Камінь Ω.png" },
+	{ "/Engine/T/White.png.meta", "/Engine/T/White.png" },
+	{ "/Project/T/Gone.png.meta", "" },          // an orphan
+	{ "/Project/T/Case.PNG.meta", "" },          // its source is spelled Case.png
+};
+
+// Every kind of meta row: one listed before its source in the delta, one of a non-ASCII name, one in /Engine, an orphan,
+// one whose case differs from its source's.
+SRegistryDelta MakeMetaRows ()
+{
+	SRegistryDelta delta = MakeMountsDelta();
+	delta.FileUpserts.push_back(MakeMetaFile("/Project/T/Rock.png.meta"));
+	delta.FileUpserts.push_back(MakeFile("/Project/T/Rock.png"));
+	delta.FileUpserts.push_back(MakeFile("/Project/T/Камінь Ω.png"));
+	delta.FileUpserts.push_back(MakeMetaFile("/Project/T/Камінь Ω.png.meta"));
+	delta.FileUpserts.push_back(MakeFile("/Engine/T/White.png"));
+	delta.FileUpserts.push_back(MakeMetaFile("/Engine/T/White.png.meta"));
+	delta.FileUpserts.push_back(MakeMetaFile("/Project/T/Gone.png.meta", EMetaState::Orphan));
+	delta.FileUpserts.push_back(MakeFile("/Project/T/Case.png"));
+	delta.FileUpserts.push_back(MakeMetaFile("/Project/T/Case.PNG.meta"));
+	return delta;
+}
+
+// Each meta row of SharedRows is found by its path and has it, its leaf name and its class, and shares its source's
+// bytes exactly when it has a source.
+void ExpectMetaRows (const CRegistryView& View)
+{
+	const SRegistryTables& tables = GetTables(View);
+	for (const SMetaRow& meta : SharedRows)
+	{
+		const std::optional<uint32> row = View.FindFileExact(meta.Path);
+		ASSERT_TRUE(row.has_value()) << meta.Path.GetData();
+		EXPECT_EQ(View.FindFile(meta.Path), row);
+		SFileData data;
+		ASSERT_TRUE(View.GetFile(*row, data));
+		EXPECT_EQ(data.MountPath, FStringView(meta.Path));
+		EXPECT_EQ(data.Class, EFileClass::Meta);
+		EXPECT_EQ(GetFileLeafName(tables, *row), GetMountPathLeaf(meta.Path));
+		EXPECT_EQ(GetFoldedFilePath(tables, *row), FString(FStringView(meta.Path)).FoldCase().View());
+		const uint32 shared = GetSharedMetaSource(tables, *row);
+		if (meta.Source.Len() == 0u)
+		{
+			EXPECT_EQ(shared, InvalidRow) << meta.Path.GetData();
+			continue;
+		}
+		EXPECT_EQ(shared, View.FindFileExact(meta.Source).value_or(InvalidRow)) << meta.Path.GetData();
+		EXPECT_EQ(View.FindMetaOfSource(meta.Source), row);
+		EXPECT_EQ(View.FindSourceOfMeta(meta.Path), View.FindFileExact(meta.Source));
+		EXPECT_FALSE(tables.Names.Find(GetMountPathLeaf(meta.Path)).has_value()) << "a shared meta interns no name";
+	}
+	EXPECT_EQ(View.GetMetaFileCount(), static_cast<uint32>(std::size(SharedRows)));
+}
+
+const SImageFile* FindImageFile (const SRegistryImage& Image, FStringView Leaf)
+{
+	for (const SImageFile& file : Image.Files)
+	{
+		if (file.LeafName < Image.Names.size() && Image.Names[file.LeafName] == Leaf)
+		{
+			return &file;
+		}
+	}
+	return nullptr;
+}
+}
+
+TEST(RegistryIdentityTest, AMetaSharesItsSourcesBytesAndNameInEveryStoreItsImageReaches)
+{
+	CRegistryStore original;
+	original.Commit(MakeMetaRows());
+	ExpectMetaRows(original.Live());
+
+	// The image names a shared meta's source; an orphan and a meta of another spelling carry their own names.
+	const SRegistryImage image = original.Live().ExportImage({});
+	uint32 named = 0u;
+	for (uint32 i = 0u; i < image.Files.size(); ++i)
+	{
+		const SImageFile& file = image.Files[i];
+		if (file.MetaSource != ~0u)
+		{
+			++named;
+			EXPECT_LT(file.MetaSource, i);
+			EXPECT_EQ(file.LeafName, ~0u);
+			EXPECT_EQ(file.Folder, image.Files[file.MetaSource].Folder);
+		}
+	}
+	EXPECT_EQ(named, 3u);
+	EXPECT_NE(FindImageFile(image, "Gone.png.meta"), nullptr);
+	EXPECT_NE(FindImageFile(image, "Case.PNG.meta"), nullptr);
+
+	CRegistryStore bulk;
+	bulk.AdoptImage(SRegistryImage(image), 9u);
+	EXPECT_FALSE(bulk.GetLastCommitStats().bReplayedImage);
+	ExpectMetaRows(bulk.Live());
+	ExpectSameContent(original.Live(), bulk.Live());
+
+	CRegistryStore replayed;
+	replayed.Commit(MakeMountsDelta());
+	replayed.AdoptImage(SRegistryImage(image), 9u);
+	EXPECT_TRUE(replayed.GetLastCommitStats().bReplayedImage);
+	ExpectMetaRows(replayed.Live());
+	ExpectSameContent(original.Live(), replayed.Live());
+}
+
+TEST(RegistryIdentityTest, AMetaKeepsItsPathWhenItsSourceGoesAndSharesAgainOnceTheSourceIsBack)
+{
+	CRegistryStore store;
+	store.Commit(MakeMetaRows());
+	SRegistryDelta removal;
+	removal.FileRemoves.push_back("/Project/T/Rock.png");
+	store.Commit(std::move(removal));
+	const std::optional<uint32> meta = store.Live().FindFileExact("/Project/T/Rock.png.meta");
+	ASSERT_TRUE(meta.has_value());
+	SFileData data;
+	ASSERT_TRUE(store.Live().GetFile(*meta, data));
+	EXPECT_EQ(data.MountPath, "/Project/T/Rock.png.meta");
+	EXPECT_EQ(GetFileLeafName(GetTables(store.Live()), *meta), "Rock.png.meta");
+
+	// Without its source the image names it (the store never interned its name), and a load stores its path.
+	{
+		const SRegistryImage image = store.Live().ExportImage({});
+		EXPECT_NE(FindImageFile(image, "Rock.png.meta"), nullptr);
+		CRegistryStore bulk;
+		bulk.AdoptImage(SRegistryImage(image), 9u);
+		EXPECT_FALSE(bulk.GetLastCommitStats().bReplayedImage);
+		ExpectSameContent(store.Live(), bulk.Live());
+		const std::optional<uint32> row = bulk.Live().FindFileExact("/Project/T/Rock.png.meta");
+		ASSERT_TRUE(row.has_value());
+		EXPECT_EQ(GetSharedMetaSource(GetTables(bulk.Live()), *row), InvalidRow);
+	}
+
+	// The source back (a new row): the image finds it by the meta's path, and a load shares its bytes again.
+	SRegistryDelta back;
+	back.FileUpserts.push_back(MakeFile("/Project/T/Rock.png"));
+	store.Commit(std::move(back));
+	const SRegistryImage image = store.Live().ExportImage({});
+	EXPECT_EQ(FindImageFile(image, "Rock.png.meta"), nullptr);
+	CRegistryStore bulk;
+	bulk.AdoptImage(SRegistryImage(image), 9u);
+	ExpectMetaRows(bulk.Live());
+	ExpectSameContent(store.Live(), bulk.Live());
+}
+
+TEST(RegistryIdentityTest, AMetaRowThatTurnsIntoAnotherClassTakesANameAndLendsItsBytesToItsOwnMeta)
+{
+	CRegistryStore store;
+	store.Commit(MakeMetaRows());
+	SRegistryDelta turned;
+	turned.FileUpserts.push_back(MakeFile("/Project/T/Rock.png.meta", 60u, EFileClass::Raw));
+	turned.FileUpserts.push_back(MakeMetaFile("/Project/T/Rock.png.meta.meta"));
+	store.Commit(std::move(turned));
+	const SRegistryTables& tables = GetTables(store.Live());
+	const std::optional<uint32> raw = store.Live().FindFileExact("/Project/T/Rock.png.meta");
+	const std::optional<uint32> meta = store.Live().FindFileExact("/Project/T/Rock.png.meta.meta");
+	ASSERT_TRUE(raw.has_value() && meta.has_value());
+	EXPECT_EQ(GetSharedMetaSource(tables, *raw), InvalidRow);
+	EXPECT_TRUE(tables.Names.Find("Rock.png.meta").has_value());
+	EXPECT_EQ(GetFileLeafName(tables, *raw), "Rock.png.meta");
+	EXPECT_EQ(GetSharedMetaSource(tables, *meta), *raw);
+	SFileData data;
+	ASSERT_TRUE(store.Live().GetFile(*meta, data));
+	EXPECT_EQ(data.MountPath, "/Project/T/Rock.png.meta.meta");
+	EXPECT_EQ(store.Live().GetMetaFileCount(), static_cast<uint32>(std::size(SharedRows)));
+
+	CRegistryStore bulk;
+	bulk.AdoptImage(store.Live().ExportImage({}), 9u);
+	EXPECT_FALSE(bulk.GetLastCommitStats().bReplayedImage);
+	ExpectSameContent(store.Live(), bulk.Live());
+}
+
+TEST_F(SnapshotTest, ASnapshotKeepsEveryMetasPathAndRefusesAMetaThatNamesNoEarlierFile)
+{
+	CRegistryStore original;
+	original.Commit(MakeMetaRows());
+	const SGuid projectId = SGuid::NewRandom();
+	const std::filesystem::path path = Dir / "AssetRegistry.snapshot";
+	const std::filesystem::path enginePath = Dir / "Engine.snapshot";
+	const MountId projectMounts[] = { ProjectMountId };
+	const MountId engineMounts[] = { EngineMountId };
+	ASSERT_TRUE(WriteSnapshot(original.Live(), projectMounts, path, projectId, 0u));
+	ASSERT_TRUE(WriteSnapshot(original.Live(), engineMounts, enginePath, projectId, 0u));
+	{
+		// Both files merged into one image (the second one's files after the first's), in either order.
+		const SSnapshotSource engineFirst[] = { SSnapshotSource { enginePath, projectId }, SSnapshotSource { path, projectId } };
+		const SSnapshotSource projectFirst[] = { SSnapshotSource { path, projectId }, SSnapshotSource { enginePath, projectId } };
+		for (const std::span<const SSnapshotSource> order : { std::span<const SSnapshotSource>(engineFirst), std::span<const SSnapshotSource>(projectFirst) })
+		{
+			CRegistryStore loaded;
+			const SSnapshotLoadResult result = LoadSnapshots(loaded, order);
+			ASSERT_TRUE(result.AnyLoaded());
+			EXPECT_TRUE(result.bAdoptedInBulk);
+			ExpectMetaRows(loaded.Live());
+			ExpectSameContent(original.Live(), loaded.Live());
+		}
+	}
+
+	// A meta naming itself as its source: FILES is refused, and with it the file.
+	SRegistryImage image = original.Live().ExportImage(projectMounts);
+	bool bTampered = false;
+	for (uint32 i = 0u; i < image.Files.size() && !bTampered; ++i)
+	{
+		if (image.Files[i].MetaSource != ~0u)
+		{
+			image.Files[i].MetaSource = i;
+			bTampered = true;
+		}
+	}
+	ASSERT_TRUE(bTampered);
+	WriteBytes(path, EncodeSnapshot(image, projectId, original.GetRevision(), 0u));
+	CRegistryStore loaded;
+	const SSnapshotSource sources[] = { SSnapshotSource { path, projectId } };
+	const SSnapshotLoadResult result = LoadSnapshots(loaded, sources);
+	EXPECT_FALSE(result.AnyLoaded());
+	EXPECT_EQ(loaded.Live().GetMetaFileCount(), 0u);
 }
