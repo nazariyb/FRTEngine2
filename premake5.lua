@@ -33,6 +33,7 @@ dofile("Premake/Projects/core-test.lua")
 dofile("Premake/Projects/launcher.lua")
 dofile("Premake/Projects/editor.lua")
 dofile("Premake/Projects/assettool.lua")
+dofile("Premake/Projects/nvrhi-spike.lua")
 group ""
 
 if targetProject then
