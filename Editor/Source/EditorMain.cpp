@@ -46,11 +46,11 @@ void TellNewerEngine (FStringView Title, FStringView ProjectName, FStringView No
 	(void)MessageBoxW(nullptr, ToWide(text).CStr(), ToWide(Title).CStr(), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
 }
 
-int RunEditorFor (CEngine& Engine, CGameModule& Module)
+int RunEditorFor (CEngine& Engine)
 {
-	// Destroyed before the module unloads: the edited world holds code from it. The editor
-	// reloads the module itself when a newer build appears.
-	CEditor editor(Engine, Module);
+	// Destroyed before the engine unloads the module: the edited world holds code from it. The
+	// editor has the engine reload the module when a newer build appears.
+	CEditor editor(Engine);
 	int exitCode = 1;
 	try
 	{
@@ -128,6 +128,9 @@ int RunEditor ()
 	// not start, unless the project lets it be a read-only guest (Safety.GuestProcesses). The project manager has no
 	// registry.
 	desc.bAssetWriter = bOpenProject;
+	// The project's game module, loaded by the engine before the asset stage so its types are registered (design §6.1);
+	// the project manager runs none.
+	desc.bConfiguredGameModule = bOpenProject;
 
 	CEngine engine;
 	if (!engine.StartUp(desc))
@@ -164,10 +167,9 @@ int RunEditor ()
 	}
 	else if (bOpenProject)
 	{
-		CGameModule module;
-		if (module.Load(CGameModule::GetConfiguredName(engine.GetConfig())))
+		if (engine.GetGameModuleError().IsEmpty() && engine.GetGameModule().IsLoaded())
 		{
-			exitCode = RunEditorFor(engine, module);
+			exitCode = RunEditorFor(engine);
 		}
 		else
 		{
@@ -179,8 +181,9 @@ int RunEditor ()
 	}
 	if (bRunManager)
 	{
-		// The project manager uses no registry; the project's writer lock must be free for the editor its "Build and
-		// Open" starts (it takes the lock at once, while this process is still running).
+		// The project manager runs no game and uses no registry; the project's writer lock must be free for the editor its
+		// "Build and Open" starts (it takes the lock at once, while this process is still running).
+		engine.GetGameModule().Unload();
 		engine.EndAssetRegistry();
 		CProjectManager projects(engine, std::move(manager));
 		exitCode = projects.Run();

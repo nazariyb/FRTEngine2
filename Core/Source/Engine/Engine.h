@@ -14,11 +14,13 @@
 #include "Input/InputActionLibrary.h"
 #include "Input/InputSystem.h"
 #include "Memory/MemoryPool.h"
+#include "Platform/ModuleRelease.h"
 #include "User/UserSettings.h"
 
 
 namespace frt
 {
+class CGameModule;
 class CImGuiLayer;
 class CWindow;
 }
@@ -82,6 +84,36 @@ struct SEngineDesc
 	// says who holds it. An operation a previous run left unfinished is rolled forward before the first scan; a root whose
 	// journal still holds one is logged.
 	bool bAssetWriter = false;
+	// The game module StartUp loads (design §6.1 "Module start-up and release"; CGameModule::Load): after the worker
+	// pool and before the asset stage, so its reflected types are registered before anything is scanned, and a tool host
+	// has them too. Empty: none (the project manager; AssetTool with --engine), unless bConfiguredGameModule asks for the
+	// one the config names. A module that does not load does not fail StartUp (GetGameModuleError says why): the asset
+	// stage then starts schema-free.
+	FString GameModule;
+	// Load the module the config names instead of GameModule (CGameModule::GetConfiguredName: [Game] Module, else the
+	// project's), read once the config is loaded.
+	bool bConfiguredGameModule = false;
+};
+
+/**
+ * The module-release barrier's adapter for Core's process-wide registries (design §6.1, §6.7; Platform/ModuleRelease.h),
+ * which know nothing of Engine/: in ReleaseModule the CPU profiler collects its pending scopes first
+ * (CCpuProfiler::CollectPending: names still readable), then the type registry and the component registry release the
+ * image's entries (CTypeRegistry::ReleaseModule, CComponentRegistry::ReleaseModule); in Verify (Debug) the type
+ * registry asserts it keeps no pointer into the image; in AfterUnload the profiler collects what the unload itself
+ * recorded (CCpuProfiler::ReleaseModule: scopes of DLL_PROCESS_DETACH, named without reading their names).
+ *
+ * CEngine::StartUp adds one before it loads the game module and ShutDown removes it after the unload; a test that loads
+ * a module without an engine makes its own. It adds itself when constructed (Add fails only when the listener list is
+ * full, which asserts) and removes itself when destroyed. Main thread.
+ */
+class FRT_CORE_API CCoreModuleReleaseListener final : public platform::IModuleReleaseListener
+{
+public:
+	CCoreModuleReleaseListener ();
+	~CCoreModuleReleaseListener () override;
+
+	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override;
 };
 
 // One view to render this frame and the camera to render it from.
@@ -97,14 +129,19 @@ struct SViewToRender
  *
  * Owns every subsystem and brings them up and down explicitly, in dependency order (Gregory,
  * GEA "Subsystem Start-Up and Shut-Down") - never through static construction order:
- *   StartUp:  components, config (+ command line, user settings), memory, worker pool, derived-data
- *             cache, file watcher, mounts and asset registry (dev builds), clock, window, renderer, input
- *             actions, UI; a tool host stops after the worker pool (SEngineDesc::bToolHost).
- *   ShutDown: the exact reverse, after the GPU is idle.
+ *   StartUp:  components, Core's reflected types, config (+ command line, user settings), memory,
+ *             worker pool, the game module (loaded, its types registered) and the types finalized,
+ *             derived-data cache, file watcher, mounts and asset registry (dev builds), clock, window,
+ *             renderer, input actions, UI; a tool host stops once the types are finalized
+ *             (SEngineDesc::bToolHost).
+ *   ShutDown: the game module first (its release barrier, design §6.7), then the exact reverse,
+ *             after the GPU is idle.
+ * It owns the game module (design §6.1): hosts take it from GetGameModule and reload it through
+ * ReloadGameModule, but games, worlds and the loop stay theirs.
  * Headless builds skip the window, renderer and UI, and resolve materials through a library
  * of their own; the class layout is the same either way.
  *
- * It knows nothing about worlds, games or play sessions: those belong to the hosts, which own
+ * It knows nothing about worlds, game instances or play sessions: those belong to the hosts, which own
  * their loop (Muratori: the platform layer calls the game as a service). What has to happen in
  * a precise order lives in the frame calls instead, once:
  *
@@ -194,6 +231,19 @@ public:
 	// The renderer's library, or a standalone one when headless.
 	graphics::CMaterialLibrary& GetMaterials ();
 
+	// The game module (SEngineDesc::GameModule): loaded or not, from StartUp to ShutDown; it never changes owner (design
+	// §6.1). Hosts create game instances from it (CGameModule::CreateGame) and poll it for a newer build.
+	CGameModule& GetGameModule () { return *GameModule; }
+	const CGameModule& GetGameModule () const { return *GameModule; }
+	// Why the game module StartUp (or the last ReloadGameModule) asked for did not load, in one line; empty when it
+	// loaded or none was asked for.
+	const FString& GetGameModuleError () const;
+	// Loads the game module again (CGameModule::Load of its name): the release barrier, then the new build, its types
+	// registered and finalized, and every module-release listener told which types changed. Precondition: the host has
+	// destroyed everything holding the module's code - game instances, the worlds they populated, play sessions. Returns
+	// whether the module loaded; false also when none was ever asked for.
+	bool ReloadGameModule ();
+
 	// Window, renderer and UI: null when headless.
 	bool HasGraphics () const { return Graphics != nullptr; }
 	CWindow* GetWindow ();
@@ -213,6 +263,7 @@ private:
 
 	SEngineDesc Desc;
 	FString StartUpError;
+	FString GameModuleError;   // why no module was asked for when one was (GetGameModuleError reads the module's first)
 	FString MigrationNotice;
 	bool bMigrationNoticeOfNewerEngine = false;
 	bool bStarted = false;
@@ -228,6 +279,10 @@ private:
 	// Started after the memory pool and before the renderer (whose texture streaming submits to it),
 	// stopped after the renderer.
 	std::unique_ptr<jobs::CWorkerPool> WorkerPool;
+	// The registries' release adapter and the game module (design §6.1): created after the worker pool, whose drain the
+	// module's barrier runs; the module is unloaded first thing in ShutDown, the adapter removed right after.
+	std::unique_ptr<CCoreModuleReleaseListener> CoreReleaseListener;
+	std::unique_ptr<CGameModule> GameModule;
 	// Opened after the worker pool, closed after it: work in flight may still read or fill it until
 	// the pool's drain. A member in every build, so the layout does not depend on FRT_WITH_DEV_TOOLS
 	// or FRT_HEADLESS.

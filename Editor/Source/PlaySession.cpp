@@ -10,9 +10,9 @@
 
 namespace frt::editor
 {
-CPlaySession::CPlaySession (CEngine& InEngine, const CGameModule& InModule)
+CPlaySession::CPlaySession (CEngine& InEngine)
 	: Engine(InEngine)
-	, Module(InModule)
+	, Module(InEngine.GetGameModule())
 {
 }
 

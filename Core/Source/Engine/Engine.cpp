@@ -6,10 +6,6 @@
 #include <system_error>
 #include <vector>
 
-#if defined(_WINDOWS)
-#include <Windows.h>
-#endif
-
 #include "BuildConfig.h"
 #include "EnginePaths.h"
 #include "Assets/AssetRegistry.h"
@@ -21,17 +17,21 @@
 #include "Assets/MountPaths.h"
 #include "Assets/OwnerLock.h"
 #include "Assets/Vcs/VcsProviderSet.h"
+#include "ECS/ComponentRegistry.h"
 #include "ECS/CoreComponents.h"
 #include "Engine/Automation.h"
+#include "Engine/GameModule.h"
 #include "Graphics/GraphicsComponents.h"
 #include "Graphics/Render/MaterialLibrary.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Memory/Memory.h"
 #include "Platform/FileLock.h"
+#include "Platform/Module.h"
 #include "Platform/Platform.h"
 #include "Profiler/CpuProfiler.h"
 #include "Project/Project.h"
+#include "Reflect/TypeRegistry.h"
 
 #if !defined(FRT_HEADLESS)
 #include "backends/imgui_impl_win32.h"
@@ -59,6 +59,48 @@ struct CEngine::SGraphics
 struct CEngine::SGraphics {};
 #endif
 
+CCoreModuleReleaseListener::CCoreModuleReleaseListener ()
+{
+	const bool bAdded = platform::AddModuleReleaseListener(*this);
+	frt_assert(bAdded);
+	(void)bAdded;
+}
+
+CCoreModuleReleaseListener::~CCoreModuleReleaseListener ()
+{
+	platform::RemoveModuleReleaseListener(*this);
+}
+
+void CCoreModuleReleaseListener::OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image)
+{
+	switch (Phase)
+	{
+		case platform::EModuleReleasePhase::ReleaseModule:
+			// Scopes the module's code recorded still name it by the address of their literals until they are collected;
+			// collected names are copies (Profiler/CpuProfiler.h). First, while the image is still mapped.
+			profiler::CCpuProfiler::CollectPending();
+			// The types and component types the module registered refer to its image (their descriptors, names, functions):
+			// released-type stubs from here on.
+			reflect::CTypeRegistry::Get().ReleaseModule(Image);
+			CComponentRegistry::Get().ReleaseModule(Image);
+			break;
+		case platform::EModuleReleasePhase::Verify:
+			reflect::CTypeRegistry::Get().VerifyReleased(Image);
+			break;
+		case platform::EModuleReleasePhase::AfterUnload:
+			// Unloading still ran the module's code (DLL_PROCESS_DETACH, its static destructors), which may have recorded
+			// scopes after the collection above: collected again, without reading their names.
+			profiler::CCpuProfiler::ReleaseModule(Image);
+			break;
+		case platform::EModuleReleasePhase::Gate:
+		case platform::EModuleReleasePhase::Discard:
+		case platform::EModuleReleasePhase::Callbacks:
+		case platform::EModuleReleasePhase::ReleaseImage:
+		case platform::EModuleReleasePhase::ReleaseTypes:
+			break;
+	}
+}
+
 CEngine::CEngine () = default;
 
 CEngine::~CEngine ()
@@ -75,6 +117,9 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	//    for good, and constructing a CWorld touches the registry.
 	RegisterCoreComponents();
 	graphics::RegisterGraphicsComponents();
+	// 1b. Core's reflected types (design §6.1): names only, no allocation, before any module registers its own. Their
+	//     finalization waits for the game module's (4a).
+	reflect::RegisterCoreTypes();
 
 	// 2. Config, deliberately before the memory pool: it depends on nothing but the standard
 	//    library, and everything below may read settings. Layers, weakest first: engine,
@@ -100,9 +145,29 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	// 4. Worker threads, owned by this (the main) thread: the renderer's texture streaming decodes on
 	//    them, and BeginFrame pumps their completions.
 	WorkerPool = std::make_unique<jobs::CWorkerPool>();
+
+	// 4a. The game module and every reflected type (design §6.1 "Module start-up and release"): the module loaded, its
+	//     ABI checked and its types registered (CGameModule::Load), then the registry finalized, before the asset stage,
+	//     so the initial scan gathers game types with their schemas. A module that does not load leaves the asset stage
+	//     schema-free, never the engine stopped (GetGameModuleError). The registries' release adapter comes first: the
+	//     module's barrier releases them (§6.7).
+	CoreReleaseListener = std::make_unique<CCoreModuleReleaseListener>();
+	GameModule = std::make_unique<CGameModule>(WorkerPool.get());
+	// A tool host's standard output is its own (a --json stream): it reports a failure itself.
+	GameModule->SetQuiet(Desc.bToolHost);
+	if (const FString module = Desc.bConfiguredGameModule ? CGameModule::GetConfiguredName(Config) : Desc.GameModule; !module.IsEmpty())
+	{
+		GameModule->Load(module);
+	}
+	else if (Desc.bConfiguredGameModule)
+	{
+		GameModuleError = "the project names no game module ([Game] Module)";
+	}
+	// Core's types, and the game's when no module finalized them (incremental: what Load finalized stays).
+	reflect::FinalizeRegistrations();
 	if (Desc.bToolHost)
 	{
-		// A tool host has what it needs (SEngineDesc::bToolHost).
+		// A tool host has what it needs (SEngineDesc::bToolHost): types included, since AssetTool reads documents.
 		bStarted = true;
 		return true;
 	}
@@ -341,7 +406,7 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		params.Height = resolution.IsValid() ? height : 720;
 		params.ClassName = "FrtWindowClass";
 		params.Title = Desc.WindowTitle;
-		params.hInst = GetModuleHandle(nullptr);
+		params.hInst = static_cast<decltype(params.hInst)>(platform::GetExecutableModule());
 		ImGui_ImplWin32_EnableDpiAwareness();
 		Graphics = std::make_unique<SGraphics>();
 		Graphics->Window = std::make_unique<CWindow>(params);
@@ -402,6 +467,33 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	return true;
 }
 
+const FString& CEngine::GetGameModuleError () const
+{
+	if (GameModule && !GameModule->GetLoadError().IsEmpty())
+	{
+		return GameModule->GetLoadError();
+	}
+	return GameModuleError;
+}
+
+bool CEngine::ReloadGameModule ()
+{
+	frt_assert(bStarted && GameModule);
+	if (!GameModule)
+	{
+		return false;
+	}
+	GameModuleError.Clear();
+	// A copy: Load releases the module, name included, before it loads the new build.
+	const FString name = GameModule->GetName();
+	if (name.IsEmpty())
+	{
+		GameModuleError = "no game module to reload";
+		return false;
+	}
+	return GameModule->Load(name);
+}
+
 void CEngine::EndAssetRegistry ()
 {
 	if (AssetRegistry)
@@ -424,6 +516,16 @@ void CEngine::ShutDown ()
 		return;
 	}
 	bStarted = false;
+
+	// The game module first (design §6.1, §6.7: exit is a module unload too), through its barrier, while everything a
+	// listener releases - the asset registry, the worker pool it drains - still stands. The host has destroyed what
+	// holds its code.
+	if (GameModule)
+	{
+		GameModule->Unload();
+		GameModule.reset();
+	}
+	CoreReleaseListener.reset();
 
 	// The exact reverse of StartUp, with the GPU idle first: the UI backend and the renderer
 	// release resources the last frames may still be using.
