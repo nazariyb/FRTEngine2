@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "../BenchmarkBudget.h"
+#include "DataTableFixture.h"
 
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
@@ -20,6 +21,7 @@
 
 using namespace frt;
 using namespace frt::reflect;
+using frt::test::MakeDataTable;
 
 
 namespace
@@ -47,49 +49,6 @@ void ExpectPosition (const HDataNode& Node, uint32 Line, uint32 Column)
 {
 	EXPECT_EQ(Node.GetLine(), Line) << FString(Node.GetText()).CStr();
 	EXPECT_EQ(Node.GetColumn(), Column) << FString(Node.GetText()).CStr();
-}
-
-/**
- * A data table in §3.6's format exactly: $type, $rowType, $rowVersion, Defaults, then Rows as a keyed mapping sorted
- * by key, one field per line, some rows pinning `$id: $<16 hex>` (plain scalars), some with a `$note`, some with an
- * `$asset` reference in a flow map. About 200 bytes per row, as the spec's 5k-row (1 MB) measurement.
- */
-FString MakeDataTable (uint32 RowCount)
-{
-	FString text;
-	text.Reserve(RowCount * 220u + 256u);
-	text += "# Content/Data/Ammo.frt\n";
-	text += "$type: frt.DataTable\n";
-	text += "$rowType: Game.AmmoRow          # one reflected row struct per table\n";
-	text += "$rowVersion: 2\n";
-	text += "Defaults:                       # applied before every row\n";
-	text += "  Penetration: 0.25\n";
-	text += "  Rarity: Common\n";
-	text += "Rows:\n";
-	static constexpr const char* rarities[] = { "Common", "Rare", "Epic", "Legendary" };
-	for (uint32 i = 0u; i < RowCount; ++i)
-	{
-		text.AppendFormat("  Ammo{:05}:\n", i);
-		if (i % 10u == 3u)
-		{
-			text.AppendFormat("    $id: ${:016x}\n", 0x4c1f9e27a05d3b68ull ^ (static_cast<uint64>(i) * 0x9E3779B97F4A7C15ull));
-		}
-		if (i % 7u == 0u)
-		{
-			text.AppendFormat("    $note: \"Pellet damage, x{} pellets\"\n", i % 9u + 1u);
-		}
-		text.AppendFormat("    Damage: {}\n", 5u + i % 60u);
-		text.AppendFormat("    Penetration: {}.{}\n", i % 3u, i % 100u);
-		text.AppendFormat("    Range: {}\n", 100u + i % 900u);
-		text.AppendFormat("    Rarity: {}\n", rarities[i % 4u]);
-		text.AppendFormat("    DisplayName: \"Ammo type {}\"\n", i);
-		if (i % 4u == 1u)
-		{
-			text.AppendFormat("    Tracer: {{ $asset: {:032x}, path: /Project/FX/Tracer{}.frt }}\n",
-				(static_cast<uint64>(i) * 0x9E3779B97F4A7C15ull) | 1u, i % 16u);
-		}
-	}
-	return text;
 }
 
 struct SParseRate
@@ -675,6 +634,33 @@ TEST(DataTreeYamlTest, HostileInputNeverCrashesOrThrows)
 			EXPECT_TRUE(decoded == tree);
 		}
 	}
+}
+
+
+// ---------------- The parse counter ----------------
+
+// GetYamlParseCount is what "this parses nothing" is checked against (the header routing and the tree cache of §5.5):
+// it counts every call, a failed one too, and nothing else that reads YAML-shaped text.
+TEST(DataTreeYamlTest, EveryParseYamlCallCountsOnceWhateverItsOutcome)
+{
+	const uint64 before = GetYamlParseCount();
+	CDataTree tree;
+	EXPECT_TRUE(ParseYaml("A: 1\n", tree));
+	EXPECT_EQ(GetYamlParseCount(), before + 1u);
+	EXPECT_FALSE(ParseYaml("A: [ unclosed\n", tree));
+	EXPECT_FALSE(ParseYaml("A: 1\nA: 2\n", tree));
+	EXPECT_TRUE(ParseYaml("", tree));
+	EXPECT_EQ(GetYamlParseCount(), before + 4u);
+
+	// Reading the binary form and copying a tree are not parses.
+	ASSERT_TRUE(ParseYaml("B: [ x, y ]\n", tree));
+	std::vector<uint8> bytes;
+	tree.Serialize(bytes);
+	CDataTree decoded;
+	EXPECT_TRUE(decoded.Deserialize(bytes));
+	const CDataTree copy = decoded;
+	EXPECT_TRUE(copy == tree);
+	EXPECT_EQ(GetYamlParseCount(), before + 5u);
 }
 
 

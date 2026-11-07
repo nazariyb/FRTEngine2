@@ -26,19 +26,24 @@ struct SDiagnostic;
  * safe. This file includes no yaml-cpp and needs no IsYamlStorable.
  *
  * What the bytes are, for any tree:
- * - **Keys of a map:** `$type`, `$version`, `$rowType`, `$rowVersion`, `$note`; then the rule's KeyOrder (a type's declared
- *   order, §3.2); then the rest in the order the tree has them, or all of the rest by key bytes with bSortKeys (table rows
- *   and keyed arrays: parallel additions merge). A reference (a map below the root holding `$asset`; the root is the
- *   document, whatever it holds) instead leads with `$asset`, `sub`, `row`, `id`, `path`. A rule's bKeyOrderOnly drops
- *   either lead: a meta's order is §3.2's alone.
+ * - **Keys of a map**, at any depth: `$type`, `$version`, `$rowType`, `$rowVersion`, `$rowIdMode`, `$id`, `$note`, then any
+ *   other `$`-key in the order the tree has them (a map's `$`-keys always come first in it); then the rule's KeyOrder (a
+ *   type's declared order, §3.2); then the rest in the order the tree has them, or all of the rest by key bytes with
+ *   bSortKeys (table rows, keyed arrays and string maps: parallel additions merge). A reference (a map below the root
+ *   holding `$asset`; the root is the document, whatever it holds) instead leads with `$asset`, `sub`, `row`, `id`,
+ *   `path`. A rule's bKeyOrderOnly drops either lead: a meta's order is §3.2's alone.
  * - **Style:** block, two spaces per level, sequence items indented under their key, one key per line. Flow, `{ a: 1 }`
- *   and `[ a, b ]`, for references and what a rule's bFlow names (reflection's `meta::Flow` arrives with M5), and always
- *   for what is below a flow node and for an empty map or sequence (`{}`, `[]`). The style the tree came in is ignored.
- * - **Scalars:** a plain integer in decimal, a plain float in std::to_chars' shortest form that reads back the same value
- *   (so `1.50` is `1.5` and `1.0` is `1`), `.inf`, `-.inf`, `.nan`, a null as `null`, booleans `true`/`false`. A plain
- *   integer that decimal would lose digits of stays verbatim and plain: one past int64, or with leading zeros (`007`,
- *   which may be no number at all until a descriptor says so). The text of `$type`, `$rowType`, `$note`, `$asset` and of
- *   a reference's own keys is never read as a number: an id stays its digits. A reference's other keys are data like any.
+ *   and `[ a, b ]`, for references and what a rule's bFlow names (the policy flag a struct's `meta::Flow` becomes:
+ *   E5's MakeEmitPolicy writes one rule per flow field path), and always for what is below a flow node and for an empty
+ *   map or sequence (`{}`, `[]`). The style the tree came in is ignored.
+ * - **Scalars are never re-texted** (M5 decision 14): a plain scalar that says a typed value (`true`, `false`, an integer of
+ *   any size or spelling, a float, `.inf`, `.nan`) is written plain with exactly its text, so `Gamma: 2.20`, `+5` and `007`
+ *   keep their bytes. A scalar with a descriptor has its one spelling (std::to_chars' shortest round trip, decimal
+ *   integers, enum names) before it gets here: EmitDocument re-texts those on a CDataTreeEdit through the typed
+ *   AppendCanonicalNumber overloads below, the one place numbers are canonicalised; a meta's Settings never are. A null
+ *   is `null`. The text of `$type`, `$rowType`, `$rowIdMode`, `$id`, `$note`, `$asset` and of a reference's own keys is
+ *   never a number: one that spells a number or a boolean is quoted, so an id stays its digits. A reference's other keys
+ *   are data like any.
  * - **Strings** (an enum's reflected name is one by the time it reaches a tree) are plain unless YAML (1.2 or 1.1) would
  *   type them (`yes`, `null`, `0x10`, `1e5`), they start with an indicator or a space, or end with a space, or hold `:`
  *   or `#` (so `"mesh:Body"`, always), a control character, a line break, or in flow a `,` `?` `[` `]` `{` `}`. Quoted
@@ -61,7 +66,7 @@ namespace frt::reflect
  */
 struct SEmitRule
 {
-	FStringView Path;
+	FStringView Path;   // "Rows", "Rows.*.Recoil", "Entities.*.Components.*": a rule names a path at any depth
 	std::span<const FStringLiteral> KeyOrder;   // a map: these keys come first, in this order
 	bool bFlow = false;                         // written in flow style, and everything below it
 	bool bSortKeys = false;                     // a map: the keys KeyOrder leaves are sorted by bytes (ordinal)
@@ -88,4 +93,11 @@ struct SEmitPolicy
 // data: a float field's text must come from its own precision, since widening it to double first would print the noise.
 FRT_CORE_API void AppendCanonicalNumber (FString& Out, double Value) noexcept;
 FRT_CORE_API void AppendCanonicalNumber (FString& Out, float Value) noexcept;
+// An integer field's canonical text: decimal, a '-' for a negative value, no '+', no leading zeros. One overload per
+// width a descriptor holds (smaller integers promote to int32); a bool is no number and has no overload.
+FRT_CORE_API void AppendCanonicalNumber (FString& Out, int64 Value) noexcept;
+FRT_CORE_API void AppendCanonicalNumber (FString& Out, uint64 Value) noexcept;
+FRT_CORE_API void AppendCanonicalNumber (FString& Out, int32 Value) noexcept;
+FRT_CORE_API void AppendCanonicalNumber (FString& Out, uint32 Value) noexcept;
+void AppendCanonicalNumber (FString& Out, bool Value) = delete;
 }

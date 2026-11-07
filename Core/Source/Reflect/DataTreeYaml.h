@@ -58,4 +58,12 @@ enum class EYamlFailure : uint8
  * overflow the stack in Debug first) and the result is Subset without the rest being read. Never throws.
  */
 FRT_CORE_API bool ParseYaml (FStringView Text, CDataTree& Out, SDiagnostic* OutError = nullptr, EYamlFailure* OutFailure = nullptr);
+
+/**
+ * How many times ParseYaml has run in this process, successful or not: one relaxed atomic increment per call, in every
+ * configuration. What tests ask when a claim is "this parses nothing" (design §5.5: a `.frt` file is routed by its header
+ * alone, a re-gather reads the binary tree cache): read it before and after, and compare. A parser that replaces yaml-cpp
+ * behind ParseYaml keeps the count (§18 D7).
+ */
+[[nodiscard]] FRT_CORE_API uint64 GetYamlParseCount () noexcept;
 }

@@ -1,7 +1,7 @@
 // The canonical emitter (design §3.7, §15 I17): the bytes of every file FRT writes itself. What must hold is that two saves
 // of the same data give the same bytes, so a merge works and an unchanged re-save touches nothing: key order ($-keys,
-// declared, then original; a keyed map sorted), block and flow style, the one spelling of each number, the quoting rule,
-// LF and a final newline. And that the output never changes what a tree says: every test's output is read back through
+// declared, then original; a keyed map sorted), block and flow style, a plain number's own text kept (the emitter never
+// re-texts a scalar, M5 decision 14), the quoting rule, LF and a final newline. And that the output never changes what a tree says: every test's output is read back through
 // ParseYaml by the emitter itself, and what cannot be read back is refused. Hostile text must survive or be refused,
 // never altered.
 #include <gtest/gtest.h>
@@ -83,6 +83,50 @@ TEST (CanonicalEmitterTest, DollarKeysComeFirstInTheirFixedOrderEvenWhenTheFileH
 	ExpectText(
 		"Damage: 24\n$note: keep it\n$rowVersion: 2\nName: Rifle\n$rowType: Game.Row\n$version: 3\n$type: Game.Data\n",
 		"$type: Game.Data\n$version: 3\n$rowType: Game.Row\n$rowVersion: 2\n$note: keep it\nDamage: 24\nName: Rifle\n");
+	// §3.7's whole order: $rowIdMode after $rowVersion, a row's $id pin before its $note.
+	ExpectText(
+		"Rows: {}\n$note: keep\n$rowIdMode: Random\n$rowVersion: 2\n$rowType: Game.Row\n$type: frt.DataTable\n",
+		"$type: frt.DataTable\n$rowType: Game.Row\n$rowVersion: 2\n$rowIdMode: Random\n$note: keep\nRows: {}\n");
+	ExpectText("Damage: 9\n$note: Pellets\n$id: $4c1f9e27a05d3b68\n", "$id: $4c1f9e27a05d3b68\n$note: Pellets\nDamage: 9\n");
+}
+
+TEST (CanonicalEmitterTest, AnyDollarKeyLeadsItsMapAtAnyDepthAfterTheFixedOnes)
+{
+	// A world of entities with ids three maps down (the gameplay reservation G5): every map's $-keys come first, the
+	// unnamed ones in the order the tree has them, and a sorted path still sorts only the keys the $-keys leave.
+	const SEmitRule rules[] = { { .Path = "Entities", .bSortKeys = true }, { .Path = "Entities.*.Components", .bSortKeys = true } };
+	ExpectText(
+		"$type: Game.World\n"
+		"Entities:\n"
+		"  Torch:\n"
+		"    Components:\n"
+		"      Light:\n"
+		"        Range: 4\n"
+		"        $instance: Base\n"
+		"        $id: $00000000000000a2\n"
+		"      Body:\n"
+		"        Mass: 2\n"
+		"        $id: $00000000000000a1\n"
+		"    $prefab: Torch\n"
+		"    $id: $00000000000000a0\n"
+		"  Crate:\n"
+		"    $id: $00000000000000b0\n",
+		"$type: Game.World\n"
+		"Entities:\n"
+		"  Crate:\n"
+		"    $id: $00000000000000b0\n"
+		"  Torch:\n"
+		"    $id: $00000000000000a0\n"
+		"    $prefab: Torch\n"
+		"    Components:\n"
+		"      Body:\n"
+		"        $id: $00000000000000a1\n"
+		"        Mass: 2\n"
+		"      Light:\n"
+		"        $id: $00000000000000a2\n"
+		"        $instance: Base\n"
+		"        Range: 4\n",
+		{ .Rules = rules });
 }
 
 TEST (CanonicalEmitterTest, DeclaredKeysFollowTheDollarKeysAndUnknownKeysKeepTheirOriginalOrder)
@@ -163,7 +207,7 @@ TEST (CanonicalEmitterTest, TheRootIsADocumentEvenWhenItHoldsAnAssetKey)
 	ExpectText("$type: T\n$asset: x\n", "$type: T\n$asset: x\n");
 	ExpectText("$asset: x\npath: p\n$version: 2\n$type: T\nDamage: 24\n", "$type: T\n$version: 2\n$asset: x\npath: p\nDamage: 24\n");
 	// Only $asset's own value holds an id there: the root's other keys are not a reference's.
-	ExpectText("$asset: 1.50\nOther: 1.50\nid: 1.50\n", "$asset: \"1.50\"\nOther: 1.5\nid: 1.5\n");
+	ExpectText("$asset: 1.50\nOther: 1.50\nid: 1.50\n", "$asset: \"1.50\"\nOther: 1.50\nid: 1.50\n");
 	// One level down it is a reference again, in a sequence item as under a key.
 	ExpectText("- path: p\n  $asset: x\n", "- { $asset: x, path: p }\n");
 	ExpectText("$asset: x\nRef:\n  path: p\n  $asset: z\n", "$asset: x\nRef: { $asset: z, path: p }\n");
@@ -172,7 +216,7 @@ TEST (CanonicalEmitterTest, TheRootIsADocumentEvenWhenItHoldsAnAssetKey)
 TEST (CanonicalEmitterTest, OnlyAReferencesOwnKeysAreTextItsOtherValuesKeepTheirTypes)
 {
 	const FString out = EmitText("A: { count: 3, scale: 1.50, flag: true, row: 007, $asset: x, more: { v: 2.50 }, id: { v: 1.50 } }\n");
-	EXPECT_EQ(out.View(), "A: { $asset: x, row: \"007\", id: { v: \"1.50\" }, count: 3, scale: 1.5, flag: true, more: { v: 2.5 } }\n");
+	EXPECT_EQ(out.View(), "A: { $asset: x, row: \"007\", id: { v: \"1.50\" }, count: 3, scale: 1.50, flag: true, more: { v: 2.50 } }\n");
 
 	const CDataTree read = Parse(out.View());
 	EXPECT_EQ(read.Find("A.count").AsInt64().value_or(0), 3);
@@ -241,32 +285,65 @@ TEST (CanonicalEmitterTest, CommentsAreNeverWritten)
 
 // ---- Numbers, booleans, null ----
 
-TEST (CanonicalEmitterTest, EachNumberHasOneSpelling)
+TEST (CanonicalEmitterTest, APlainNumberKeepsItsTextSinceTheEmitterNeverRetextsAScalar)
 {
-	struct SCase
-	{
-		FStringLiteral Input;
-		FStringLiteral Expected;
+	// M5 decision 14: without a descriptor nothing says which spelling is meant, so every plain number is written as it was
+	// read, and only EmitDocument, which knows the field's type, gives a value its one spelling (AppendCanonicalNumber).
+	static constexpr FStringLiteral Spellings[] = {
+		"0.1", "1.50", "1.0", "+5", "-12", "100000", "1e5", "10000.0", "2.5e-3", ".5", "1.", "1e21", "1E-7", "0.30000000000000004",
+		"0.1000000000000000055", ".inf", "+.inf", "-.inf", ".nan", "-9223372036854775808", "2.20", "1.0e0", "true", "false",
 	};
-	// to_chars takes the shorter of fixed and exponent form, fixed on a tie: 1e5 as a float is "1e+05", 10000.0 "10000".
-	static constexpr SCase Cases[] = {
-		{ "0.1", "0.1" }, { "1.50", "1.5" }, { "1.0", "1" }, { "+5", "5" }, { "-12", "-12" }, { "100000", "100000" },
-		{ "1e5", "1e+05" }, { "10000.0", "10000" }, { "2.5e-3", "0.0025" }, { ".5", "0.5" }, { "1.", "1" }, { "1e21", "1e+21" },
-		{ "1E-7", "1e-07" }, { "0.30000000000000004", "0.30000000000000004" },
-		{ "0.1000000000000000055", "0.1" }, { ".inf", ".inf" }, { "+.inf", ".inf" }, { "-.inf", "-.inf" }, { ".nan", ".nan" },
-		{ "-9223372036854775808", "-9223372036854775808" },
-	};
-	for (const SCase& testCase : Cases)
+	for (const FStringLiteral text : Spellings)
 	{
-		EXPECT_EQ(EmitScalar(testCase.Input, EScalarStyle::Plain).View(), FStringView(testCase.Expected)) << testCase.Input.GetData();
+		EXPECT_EQ(EmitScalar(text, EScalarStyle::Plain).View(), FStringView(text)) << text.GetData();
 	}
 }
 
-TEST (CanonicalEmitterTest, NegativeZeroKeepsItsSignAndIsAFixedPoint)
+TEST (CanonicalEmitterTest, ATypedValuesOneSpellingComesFromAppendCanonicalNumber)
 {
-	EXPECT_EQ(EmitScalar("-0.0", EScalarStyle::Plain).View(), "-0");
+	// to_chars takes the shorter of fixed and exponent form, fixed on a tie: 1e5 as a double is "1e+05", 10000.0 "10000".
+	struct SCase
+	{
+		double Value;
+		FStringLiteral Expected;
+	};
+	static constexpr SCase Cases[] = {
+		{ 0.1, "0.1" }, { 1.5, "1.5" }, { 1.0, "1" }, { 1e5, "1e+05" }, { 10000.0, "10000" }, { 2.5e-3, "0.0025" }, { 1e21, "1e+21" },
+		{ 1e-7, "1e-07" }, { 0.30000000000000004, "0.30000000000000004" }, { -0.0, "-0" }, { 2.2, "2.2" },
+	};
+	for (const SCase& testCase : Cases)
+	{
+		FString text;
+		AppendCanonicalNumber(text, testCase.Value);
+		EXPECT_EQ(text.View(), FStringView(testCase.Expected));
+		// The one spelling is a fixed point of the emitter.
+		EXPECT_EQ(EmitScalar(text.View(), EScalarStyle::Plain).View(), text.View());
+	}
+	FString text;
+	AppendCanonicalNumber(text, std::numeric_limits<int64>::min());
+	text.Append(" ");
+	AppendCanonicalNumber(text, std::numeric_limits<uint64>::max());
+	text.Append(" ");
+	AppendCanonicalNumber(text, int32(-7));
+	text.Append(" ");
+	AppendCanonicalNumber(text, uint32(4000000000u));
+	text.Append(" ");
+	AppendCanonicalNumber(text, static_cast<uint8>(200u));   // smaller integers promote to int32
+	EXPECT_EQ(text.View(), "-9223372036854775808 18446744073709551615 -7 4000000000 200");
+}
+
+TEST (CanonicalEmitterTest, NegativeZeroKeepsItsTextLikeAnyNumber)
+{
+	EXPECT_EQ(EmitScalar("-0.0", EScalarStyle::Plain).View(), "-0.0");
 	EXPECT_EQ(EmitScalar("-0", EScalarStyle::Plain).View(), "-0");
-	EXPECT_EQ(EmitScalar("+0", EScalarStyle::Plain).View(), "0");
+	EXPECT_EQ(EmitScalar("+0", EScalarStyle::Plain).View(), "+0");
+}
+
+TEST (CanonicalEmitterTest, ANonCanonicalNumberSurvivesAReemitByteForByte)
+{
+	// What a meta's Settings and a document's unknown keys rely on: no META005 for `Gamma: 2.20`, no churn on a re-save.
+	static constexpr FStringLiteral Text = "Settings:\n  Gamma: 2.20\n  Scale: 1.0e0\n  Count: +3\n  Prefix: 007\nFlag: true\n";
+	EXPECT_EQ(EmitText(Text).View(), FStringView(Text));
 }
 
 TEST (CanonicalEmitterTest, AnIntegerPastInt64IsKeptVerbatimSinceNoNumberTypeHereHoldsItsDigits)
@@ -340,7 +417,9 @@ TEST (CanonicalEmitterTest, TheScalarsOfAReferenceAndTextKeysAreNeverNumbers)
 	// An all-digit id must keep its digits. Shortening it as a number would change identity.
 	ExpectText("A: { $asset: 12345678901234567890123456789012, row: 007 }\n",
 		"A: { $asset: \"12345678901234567890123456789012\", row: \"007\" }\n");
-	ExpectText("$type: 1.50\n$note: 1.50\nOther: 1.50\n", "$type: \"1.50\"\n$note: \"1.50\"\nOther: 1.5\n");
+	ExpectText("$type: 1.50\n$note: 1.50\nOther: 1.50\n", "$type: \"1.50\"\n$note: \"1.50\"\nOther: 1.50\n");
+	// A row's pin and the table's id mode are text too.
+	ExpectText("$rowIdMode: 12\nRows:\n  A:\n    $id: 1234\n", "$rowIdMode: \"12\"\nRows:\n  A:\n    $id: \"1234\"\n");
 	ExpectText("$note:\n  - 1.50\n  - x: 1.50\n", "$note:\n  - \"1.50\"\n  - x: \"1.50\"\n");
 }
 
@@ -606,7 +685,7 @@ TEST (CanonicalEmitterTest, AReparseOfCanonicalBytesHoldsTheSameContent)
 TEST (CanonicalEmitterTest, EmittingTwiceIsEmittingOnce)
 {
 	const FString once = EmitText("B: 'x y'\nA: { c: 1.50, d: [ 'q', ~ ] }\nC: 1e5\n");
-	EXPECT_EQ(once.View(), "B: x y\nA:\n  c: 1.5\n  d:\n    - q\n    - null\nC: 1e+05\n");
+	EXPECT_EQ(once.View(), "B: x y\nA:\n  c: 1.50\n  d:\n    - q\n    - null\nC: 1e5\n");
 	EXPECT_EQ(EmitText(once.View()).View(), once.View());
 }
 

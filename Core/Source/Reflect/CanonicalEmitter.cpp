@@ -15,15 +15,18 @@ namespace frt::reflect
 {
 namespace
 {
-constexpr FStringLiteral DocumentLeadKeys[] = { "$type", "$version", "$rowType", "$rowVersion", "$note" };
+// A map's own `$`-keys in their fixed order (§3.7; `$id` is a row's pin or a nested object's id, §4.3). Any other `$`-key
+// follows them, before every key without one, wherever the map sits in the document (a `$prefab` or `$instance` later).
+constexpr FStringLiteral DocumentLeadKeys[] = { "$type", "$version", "$rowType", "$rowVersion", "$rowIdMode", "$id", "$note" };
 constexpr FStringLiteral ReferenceLeadKeys[] = { "$asset", "sub", "row", "id", "path" };
 constexpr FStringLiteral ReferenceKey = "$asset";
 constexpr uint32 IndentWidth = 2u;
 
-// Keys that hold a name, an id or free text whatever it spells: `$note: 1.50` is a note, not a number to shorten.
+// Keys that hold a name, an id or free text whatever it spells: `$note: 1.50` is a note, so it is quoted rather than left
+// to read as a number.
 [[nodiscard]] bool IsTextKey (FStringView Key) noexcept
 {
-	return Key == "$type" || Key == "$rowType" || Key == "$note" || Key == ReferenceKey;
+	return Key == "$type" || Key == "$rowType" || Key == "$rowIdMode" || Key == "$id" || Key == "$note" || Key == ReferenceKey;
 }
 
 // Whether what a key of a map holds is text, given whether that map is a reference: an id stays its digits, and the other
@@ -291,54 +294,28 @@ struct SCanonicalScalar
 	bool bQuoted = false;
 };
 
-// A plain scalar that says a typed value, in that value's one spelling. False: it is text like any other.
-[[nodiscard]] bool TryNormalizeTyped (const HDataNode& Node, FString& OutText)
+/**
+ * Whether a plain scalar says a typed value (a boolean, an integer of any size or spelling, a float), so it is written
+ * back plain and exactly as it is. The emitter never re-texts a scalar (M5 decision 14): `Gamma: 2.20`, `Scale: 1.0e0`,
+ * `+5` and `007` keep their bytes, since without a descriptor nothing says which spelling is meant, and a file a person
+ * wrote must not churn when FRT rewrites a key beside it. A value with a descriptor gets its one spelling before it gets
+ * here: EmitDocument (Reflect/DocumentIO.h) re-texts descriptor-typed scalars through AppendCanonicalNumber, the one
+ * place numbers are canonicalised.
+ */
+[[nodiscard]] bool SaysTypedValue (const HDataNode& Node)
 {
 	const FStringView text = Node.GetText();
-	if (text == "true" || text == "false")
-	{
-		OutText = FString(text);
-		return true;
-	}
-	if (HasIntegerSyntax(text))
-	{
-		// Verbatim where decimal would lose digits: outside int64, as a double, the only other reading, would not keep them;
-		// with leading zeros, as `Prefix: 007` has no descriptor to say it is a number at all. It stays plain, so both the
-		// text and the number still read.
-		const std::optional<int64> integer = Node.AsInt64();
-		const FStringView digits = SkipSign(text);
-		if (!integer || (digits.Len() > 1u && digits[0] == '0'))
-		{
-			OutText = FString(text);
-		}
-		else if (*integer == 0 && text.StartsWith('-'))
-		{
-			OutText = FString("-0");   // AsDouble reads a negative zero, and a float's -0.0 is written so
-		}
-		else
-		{
-			OutText.Clear();
-			OutText.AppendNumber(*integer);
-		}
-		return true;
-	}
-	if (const std::optional<double> number = Node.AsDouble())
-	{
-		OutText.Clear();
-		AppendCanonicalNumber(OutText, *number);
-		return true;
-	}
-	return false;
+	return text == "true" || text == "false" || HasIntegerSyntax(text) || Node.AsDouble().has_value();
 }
 
 [[nodiscard]] SCanonicalScalar MakeCanonicalScalar (const HDataNode& Node, bool bText, bool bInFlow)
 {
 	SCanonicalScalar scalar;
-	if (!bText && Node.GetScalarStyle() == EScalarStyle::Plain && TryNormalizeTyped(Node, scalar.Text))
+	scalar.Text = FString(Node.GetText());
+	if (!bText && Node.GetScalarStyle() == EScalarStyle::Plain && SaysTypedValue(Node))
 	{
 		return scalar;
 	}
-	scalar.Text = FString(Node.GetText());
 	scalar.bQuoted = NeedsQuotes(scalar.Text.View(), bInFlow);
 	return scalar;
 }
@@ -493,6 +470,14 @@ private:
 			else
 			{
 				place(DocumentLeadKeys);
+				for (uint32 i = 0u; i < count; ++i)
+				{
+					if (!placed[i] && Map.GetKey(i).StartsWith('$'))
+					{
+						placed[i] = true;
+						order.push_back(i);
+					}
+				}
 			}
 		}
 		if (rule != nullptr)
@@ -790,5 +775,25 @@ void AppendCanonicalNumber (FString& Out, double Value) noexcept
 void AppendCanonicalNumber (FString& Out, float Value) noexcept
 {
 	AppendShortest(Out, Value);
+}
+
+void AppendCanonicalNumber (FString& Out, int64 Value) noexcept
+{
+	Out.AppendNumber(Value);
+}
+
+void AppendCanonicalNumber (FString& Out, uint64 Value) noexcept
+{
+	Out.AppendNumber(Value);
+}
+
+void AppendCanonicalNumber (FString& Out, int32 Value) noexcept
+{
+	Out.AppendNumber(static_cast<int64>(Value));
+}
+
+void AppendCanonicalNumber (FString& Out, uint32 Value) noexcept
+{
+	Out.AppendNumber(static_cast<uint64>(Value));
 }
 }
