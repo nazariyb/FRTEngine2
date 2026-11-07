@@ -227,13 +227,58 @@ uint32 FindFolderRowsPortable (const SRegistryTables& Tables, FStringView MountP
 	return matches;
 }
 
+namespace
+{
+/**
+ * The records whose file path folds to Folded, the portable fold of an ASCII text (registry_detail::LowerAscii). A
+ * file's folded shadow (FILES FoldedPath, GetFoldedFilePath) is the fold of its path, so it equals Folded exactly when
+ * EqualPortable matches the two: a path's fold is ASCII only when every key of it is (U+212A KELVIN SIGN folds to 'k'),
+ * and any other key leaves a byte of 0x80 or more in the shadow. The shadow's ref sits in the FILES row, so a candidate
+ * costs one dependent load less than going through the path's PATHS id: a cache miss each on a cold lookup, about a
+ * fifth of §5.11's path row at 100k assets on a die whose L3 does not hold the tables.
+ */
+uint32 FindRecordRowsFolded (const SRegistryTables& Tables, FStringView Folded, uint64 PortableHash, uint32& OutRow) noexcept
+{
+	OutRow = InvalidRow;
+	uint32 matches = 0u;
+	Tables.Indices.RecordsByPortablePath.ForEach(PortableHash, [&] (uint32 Row)
+	{
+		const uint32 file = Tables.Assets.File[Row];
+		if (file != InvalidRow && GetFoldedFilePath(Tables, file) == Folded)
+		{
+			++matches;
+			OutRow = OutRow == InvalidRow || Row < OutRow ? Row : OutRow;
+		}
+		return true;
+	});
+	return matches;
+}
+}
+
 uint32 FindRecordRowsPortable (const SRegistryTables& Tables, FStringView FileMountPath, uint32& OutRow) noexcept
 {
+	if (FileMountPath.Len() <= registry_detail::FastCaseBytes)
+	{
+		char folded[registry_detail::FastCaseBytes];
+		if ((registry_detail::LowerAscii(FileMountPath, folded) & 0x80u) == 0u)
+		{
+			// HashPortable of an ASCII text is the hash of these bytes.
+			return FindRecordRowsFolded(Tables, FStringView(folded, FileMountPath.Len()), hash::HashBytes(folded, FileMountPath.Len()), OutRow);
+		}
+	}
 	return FindRecordRowsPortableHashed(Tables, FileMountPath, HashPortable(FileMountPath), OutRow);
 }
 
 uint32 FindRecordRowsPortableHashed (const SRegistryTables& Tables, FStringView FileMountPath, uint64 PortableHash, uint32& OutRow) noexcept
 {
+	if (FileMountPath.Len() <= registry_detail::FastCaseBytes)
+	{
+		char folded[registry_detail::FastCaseBytes];
+		if ((registry_detail::LowerAscii(FileMountPath, folded) & 0x80u) == 0u)
+		{
+			return FindRecordRowsFolded(Tables, FStringView(folded, FileMountPath.Len()), PortableHash, OutRow);
+		}
+	}
 	OutRow = InvalidRow;
 	uint32 matches = 0u;
 	Tables.Indices.RecordsByPortablePath.ForEach(PortableHash, [&] (uint32 Row)
@@ -773,19 +818,27 @@ std::optional<SRecordId> CRegistryView::Find (SAssetId64 Id) const
 
 std::optional<SRecordId> CRegistryView::FindByPath (FStringView MountPath, SDiagnostic* OutError, SDiagnostic* OutNotice) const
 {
-	std::vector<uint32> splits;
-	splits.push_back(MountPath.Len());
-	for (uint32 i = MountPath.Len(); i > 1u; --i)
+	// The splits, in the order they are tried: the whole text, then before each '#' from the last to the first (one
+	// at offset 0 names no file). Found as they are tried: a lookup allocates nothing.
+	const auto previousSplit = [&] (uint32 Split)
 	{
-		if (MountPath[i - 1u] == '#')
+		for (uint32 i = Split; i > 1u; --i)
 		{
-			splits.push_back(i - 1u);
+			if (MountPath[i - 1u] == '#')
+			{
+				return i - 1u;
+			}
 		}
-	}
+		return InvalidRow;
+	};
 	const auto notice = [&] (uint32 Row, FStringView FilePart, bool bFormer)
 	{
+		if (OutNotice == nullptr)
+		{
+			return;
+		}
 		const FStringView onDisk = Tables.Paths.Get(Tables.Files.Path[Tables.Assets.File[Row]]);
-		if (OutNotice == nullptr || (!bFormer && onDisk == FilePart))
+		if (!bFormer && onDisk == FilePart)
 		{
 			return;
 		}
@@ -807,7 +860,7 @@ std::optional<SRecordId> CRegistryView::FindByPath (FStringView MountPath, SDiag
 		{
 			break;
 		}
-		for (const uint32 split : splits)
+		for (uint32 split = MountPath.Len(); split != InvalidRow; split = previousSplit(split))
 		{
 			const FStringView filePart = MountPath.Left(split);
 			uint32 row = InvalidRow;

@@ -402,6 +402,37 @@ TEST(RegistryStoreTest, TwoFilesEqualUnderTheFoldMakeEdgesAndLookupsFailWithPath
 	EXPECT_EQ(GetDiagnostics(store.Live(), material2, Ref006).size(), 1u);
 }
 
+// The portable fold maps U+212A KELVIN SIGN to 'k' (§5.2), so a path holding it folds to an ASCII text: an ASCII
+// lookup (compared against the files' folded shadows) and a non-ASCII one (compared key by key) both find the record
+// whose path folds as theirs does, with REF006 for the other spelling. A letter whose fold is not ASCII matches no
+// ASCII lookup.
+TEST(RegistryStoreTest, LookupsFindAPathWhoseFoldIsAsciiInEitherSpelling)
+{
+	const FString kelvinPath = "/Project/T/\xE2\x84\xAAiln.png";
+	const FString etePath = "/Project/T/\xC3\xA9t\xC3\xA9.png";   // été
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMountsDelta();
+	AddTexture(delta, kelvinPath, 1, 1);
+	AddTexture(delta, "/Project/T/Kettle.png", 2, 2);
+	AddTexture(delta, etePath, 3, 3);
+	store.Commit(std::move(delta));
+	const CRegistryView& view = store.Live();
+	ASSERT_EQ(view.GetRecordCount(), 3u);
+	ASSERT_TRUE(FindRecord(view, kelvinPath).IsValid());
+	ASSERT_TRUE(FindRecord(view, etePath).IsValid());
+	ASSERT_NE(FindRecord(view, kelvinPath), FindRecord(view, "/Project/T/Kettle.png"));
+
+	SDiagnostic notice;
+	EXPECT_EQ(view.FindByPath("/project/t/KILN.png", nullptr, &notice).value_or(SRecordId {}), FindRecord(view, kelvinPath));
+	EXPECT_EQ(notice.Code, Ref006);
+	EXPECT_EQ(view.FindByPath("/Project/T/\xE2\x84\xAA" "ettle.png", nullptr, &notice).value_or(SRecordId {}), FindRecord(view, "/Project/T/Kettle.png"));
+	EXPECT_EQ(notice.Code, Ref006);
+	EXPECT_EQ(view.FindByPath(kelvinPath, nullptr, &notice).value_or(SRecordId {}), FindRecord(view, kelvinPath));
+	EXPECT_EQ(notice.Code, 0u);
+	EXPECT_FALSE(view.FindByPath("/Project/T/ete.png").has_value());
+	EXPECT_EQ(view.FindByPath("/Project/T/\xC3\x89T\xC3\x89.png").value_or(SRecordId {}), FindRecord(view, etePath));   // ÉTÉ
+}
+
 TEST(RegistryStoreTest, ACaseSensitiveMountFindsFilesAndFoldersByteExact)
 {
 	// /Project on a case-sensitive volume: its FILES and FOLDERS indices compare bytes, so the OS's two files
