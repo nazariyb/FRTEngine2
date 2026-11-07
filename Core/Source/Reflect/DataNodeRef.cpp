@@ -5,6 +5,11 @@
 // handle does (no CDataTreeEdit exists yet). Piece E5 replaces this file with the calls into CDataTreeEdit.
 namespace frt::reflect
 {
+bool SDataNodeRef::IsValid () const noexcept
+{
+	return Tree != nullptr;
+}
+
 EDataNodeKind SDataNodeRef::GetKind () const noexcept
 {
 	return EDataNodeKind::Null;

@@ -143,8 +143,11 @@ inline constexpr double NoLimit = std::numeric_limits<double>::quiet_NaN();
 /**
  * A computed tag's result, or a custom value's tag (SCustomOps::GetTag), as it crosses from a module's function into
  * Core: Bits holds bool (0/1), integers (two's complement), float and double (IEEE bits of the double), enums (the
- * value) and references (what the registry's AssetRef and RowRef tags hold in their Bits); FString results go in Text.
- * The registry converts it to its own assets::STagValue (Registry/RegistryTypes.h), which is not module ABI.
+ * value) and asset references (the target's SAssetId64, as the registry's AssetRef tags hold it); FString results go in
+ * Text. A row reference (16 bytes: table and row id) does not fit Bits, so RowRef and SoftRowRef are not a computed
+ * tag's or a custom value's tag result type in M5 (meta::ComputedTag static_asserts it); a later version may define
+ * their encoding without changing this layout. The registry converts it to its own assets::STagValue
+ * (Registry/RegistryTypes.h), which is not module ABI.
  */
 struct SComputedValue
 {
@@ -195,6 +198,18 @@ struct SFieldDesc
  * rules); Set* create or replace a key of this map, keeping its position when it exists; Find takes a '.'-separated
  * path as HDataNode::Find does. Every call on an invalid handle is a no-op returning the empty answer or false.
  *
+ * Aliasing. Every FStringView and SDataNodeRef argument may refer into this same tree (a key or a text read from it, one
+ * of its nodes): a call copies what it reads before it changes anything, so Obj.SetString("New", Obj.GetString("Old",
+ * "")) and Obj.Rename("a", Obj.GetValue(0).GetText()) are well defined. SetSubtree copies Source's subtree first, then
+ * replaces Key's value, so Source may be that value itself, a node below it (Obj.SetSubtree("a", Obj.Find("a.b")) hoists
+ * b into a), or this node or one of its ancestors (the copy is of the tree as it was before the call).
+ *
+ * Lifetime. The views GetKey, GetText and GetString return are valid until the next edit of the tree. A handle stays
+ * valid across edits of other nodes, and Rename keeps the value's node. A node that is removed (Remove, RemoveAt), or
+ * replaced (its key given another value by Set*, AddMap, AddSequence or SetSubtree), is gone together with every node
+ * below it: CDataTreeEdit never reuses a node id, so a handle to a gone node answers every call as an invalid handle
+ * does (IsValid false) and never reaches another node. A handle is not used after its CDataTreeEdit finished or died.
+ *
  * Implemented in Core (Reflect/DataNodeRef.cpp), so a module calls them through Core's exports.
  */
 struct SDataNodeRef
@@ -202,7 +217,8 @@ struct SDataNodeRef
 	CDataTreeEdit* Tree = nullptr;
 	uint32 Node = 0u;
 
-	[[nodiscard]] constexpr bool IsValid () const noexcept { return Tree != nullptr; }
+	// A node that exists: false for a default handle and for a removed or replaced node.
+	[[nodiscard]] FRT_CORE_API bool IsValid () const noexcept;
 
 	[[nodiscard]] FRT_CORE_API EDataNodeKind GetKind () const noexcept;
 	[[nodiscard]] FRT_CORE_API SDataNodeRef Find (FStringView Path) const noexcept;
@@ -210,7 +226,8 @@ struct SDataNodeRef
 
 	// A map's entries or a sequence's items, in order.
 	[[nodiscard]] FRT_CORE_API uint32 GetCount () const noexcept;
-	[[nodiscard]] FRT_CORE_API FStringView GetKey (uint32 Index) const noexcept;   // empty for a sequence
+	// Empty for a sequence. Valid until the next edit of the tree.
+	[[nodiscard]] FRT_CORE_API FStringView GetKey (uint32 Index) const noexcept;
 	[[nodiscard]] FRT_CORE_API SDataNodeRef GetValue (uint32 Index) const noexcept;
 	// This node's scalar text; empty for anything else. Valid until the next edit of the tree.
 	[[nodiscard]] FRT_CORE_API FStringView GetText () const noexcept;
@@ -268,8 +285,9 @@ struct SUpgradeStep
 /**
  * meta::ComputedTag<&Fn>("Key", attrs...): a registry tag computed from a typed instance (the temporary one gathering
  * builds, design decision 11). Result is the header-inline builtin descriptor of Fn's return type (bool, an integer, a
- * float, an enum, FString or a reference type), so the tag's column exists once the type is finalized. Compute fills Out
- * and returns false when the object has no value for it (the tag is then absent).
+ * float, an enum, FString or an asset reference; never a row reference, SComputedValue), so the tag's column exists once
+ * the type is finalized. Compute fills Out and returns false when the object has no value for it (the tag is then
+ * absent).
  */
 struct SComputedTagDesc
 {
@@ -300,8 +318,10 @@ struct SEnumDesc
  * Element access for TArray<T>, TStringMap<T> and std::optional<T>, instantiated in the image that uses the container
  * (so they leave with it). The generic walkers (Reflect/TreeWalkers.h) read and write the elements through the element
  * descriptor; a container needs nothing else. GetElement/GetMutableElement: an array's Index-th element, an optional's
- * value (Index 0, while engaged); null for a string map. ForEach visits every element (Key empty for an array or an
- * optional, in order; a string map's key, in no particular order). Find: a string map's element for Key, else null.
+ * value (Index 0, while engaged); null for a string map. ForEach visits every element: an array's or an optional's in
+ * order, with Key empty; a string map's in the byte order of its keys (the op sorts them, in memory that is not TLSF's),
+ * never in the map's own order, so whatever hashes, cooks or gathers a map in visit order gets the same result from two
+ * equal maps however they were filled. Find: a string map's element for Key, else null.
  * Add: a default-constructed element, appended to an array, emplaced in an optional (replacing its value), or inserted
  * under Key in a string map (the existing one when Key is present). Reserve: arrays only (null otherwise).
  */
@@ -322,16 +342,18 @@ struct SContainerOps
  * A custom value type (SColor, vectors, Quaternion, STransform, SGuid): its own text, cooked and tag forms. Never over an
  * archive: the text form reads through HDataNode and writes through CDataTreeBuilder (both exported, accessor-only), the
  * cooked form reads a byte span and appends to a byte vector.
- * - ReadTree: Value from Node (§6.3.3: a flow sequence for the builtins); false with OutError's Message set when the
- *   node does not hold one.
+ * - ReadTree: Value from Node (§6.3.3: a flow sequence for the builtins); false with *OutMessage set (when OutMessage is
+ *   not null) when the node does not hold one. The caller makes the diagnostic, with its code, subject and position, so
+ *   SDiagnostic is not module ABI.
  * - WriteTree: Value as one node at the builder's current position.
  * - ReadCooked: Value from the front of Bytes; the bytes read, 0 when they are malformed. WriteCooked appends.
  * - Equals: the same value (overrides are written only where a value differs from its baseline, §6.5).
- * - TagResult, GetTag: the builtin descriptor of the tag's value and the value; TagResult null: no tag (hidden).
+ * - TagResult, GetTag: the builtin descriptor of the tag's value and the value; TagResult null: no tag (hidden). Never a
+ *   row reference (SComputedValue).
  */
 struct SCustomOps
 {
-	bool (*ReadTree) (HDataNode Node, void* Value, SDiagnostic* OutError) = nullptr;
+	bool (*ReadTree) (HDataNode Node, void* Value, FString* OutMessage) = nullptr;
 	bool (*WriteTree) (const void* Value, CDataTreeBuilder& Out) = nullptr;
 	uint32 (*ReadCooked) (std::span<const uint8> Bytes, void* Value) = nullptr;
 	void (*WriteCooked) (const void* Value, std::vector<uint8>& Out) = nullptr;

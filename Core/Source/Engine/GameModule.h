@@ -42,7 +42,10 @@ class CConfig;
 //   TRowRef, TSoftRowRef and SRowKey (16 bytes) (Assets/AssetRef.h);
 // - the opaque handles upgraders take, reflect::SDataNodeRef and SUpgradeContext, and the exported
 //   accessors of reflect::HDataNode and CDataTreeBuilder (Reflect/DataTree.h), which a module's
-//   builtin custom ops call.
+//   builtin custom ops call (CDataTreeBuilder's are all out of line, so no private member of it is
+//   compiled into a module; a custom op writes events, never Finish). The function pointers'
+//   signatures are pinned as well; a custom op reports a read failure as a message (FString), so
+//   SDiagnostic is not part of the contract.
 // Core-Test/Engine/GameModuleAbiTest.cpp pins every size and offset of them, so a layout change
 // fails to compile until this number goes up with it. The asset interfaces become part of the
 // contract when game code first implements them: IAssetType, IAssetImporter, IAssetBuilder and

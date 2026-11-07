@@ -136,10 +136,14 @@ public:
 FRT_CORE_API void RegisterCoreTypes ();
 
 // The registrar a module's FrtRegisterGameTypes receives (SGameTypeRegistrar::Types): Register calls
-// CTypeRegistry::Get().Register(Type, Context). Context must outlive the registrar's use.
+// CTypeRegistry::Get().Register(Type, Context). The registrar keeps Context by address, so Context must outlive the
+// registrar's use; a temporary cannot bind (the rvalue overload is deleted).
 [[nodiscard]] FRT_CORE_API STypeRegistrar MakeTypeRegistrar (const SRegisterContext& Context);
+STypeRegistrar MakeTypeRegistrar (const SRegisterContext&& Context) = delete;
 
-// CTypeRegistry::Get().Finalize(), then core_types resolved by name. Main thread, after the memory pool exists.
+// CTypeRegistry::Get().Finalize(), then core_types resolved by name. Main thread; needs no memory pool (fixed storage
+// only, like registration: Core-Test's main calls it before any pool exists). Default instances stay lazy
+// (GetDefaultInstance), so nothing TLSF-backed is built here.
 FRT_CORE_API void FinalizeRegistrations ();
 
 /**

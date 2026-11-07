@@ -11,6 +11,9 @@
 
 #include <cstddef>
 #include <span>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 #include "GameInstance.h"
 #include "Assets/AssetRef.h"
@@ -18,6 +21,7 @@
 #include "Engine/GameTypes.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/TypeDesc.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::reflect;
@@ -124,6 +128,13 @@ static_assert(offsetof(SCustomOps, WriteCooked) == 24u);
 static_assert(offsetof(SCustomOps, Equals) == 32u);
 static_assert(offsetof(SCustomOps, TagResult) == 40u);
 static_assert(offsetof(SCustomOps, GetTag) == 48u);
+// The custom ops' signatures are the contract too: every type they take is pinned above or is a standard one. ReadTree
+// reports through an FString, so SDiagnostic (which no pin covers) never crosses the boundary.
+static_assert(std::is_same_v<decltype(SCustomOps::ReadTree), bool (*) (HDataNode, void*, FString*)>);
+static_assert(std::is_same_v<decltype(SCustomOps::WriteTree), bool (*) (const void*, CDataTreeBuilder&)>);
+static_assert(std::is_same_v<decltype(SCustomOps::ReadCooked), uint32 (*) (std::span<const uint8>, void*)>);
+static_assert(std::is_same_v<decltype(SCustomOps::WriteCooked), void (*) (const void*, std::vector<uint8>&)>);
+static_assert(std::is_same_v<decltype(SCustomOps::GetTag), bool (*) (const void*, SComputedValue&)>);
 
 static_assert(sizeof(SUpgradeStep) == 16u);
 static_assert(offsetof(SUpgradeStep, FromVersion) == 0u && offsetof(SUpgradeStep, Upgrade) == 8u);
@@ -164,6 +175,16 @@ static_assert(sizeof(SUpgradeContext) == 8u && offsetof(SUpgradeContext, Impl) =
 static_assert(sizeof(STypeRegistrar) == 16u);
 static_assert(offsetof(STypeRegistrar, Context) == 0u && offsetof(STypeRegistrar, Register) == 8u);
 static_assert(sizeof(SGameTypeRegistrar) == 16u && offsetof(SGameTypeRegistrar, Types) == 0u);
+
+// The registrar keeps its context by address, so MakeTypeRegistrar takes no temporary (it would dangle by the time the
+// module calls Register).
+namespace
+{
+template <typename TContext>
+concept CanMakeRegistrarFrom = requires (TContext&& Context) { MakeTypeRegistrar(std::forward<TContext>(Context)); };
+}
+static_assert(CanMakeRegistrarFrom<SRegisterContext&> && CanMakeRegistrarFrom<const SRegisterContext&>);
+static_assert(!CanMakeRegistrarFrom<SRegisterContext> && !CanMakeRegistrarFrom<const SRegisterContext>);
 
 // ---- Reference value types (§8.3: final from M5; M6 adds member functions only) ----
 

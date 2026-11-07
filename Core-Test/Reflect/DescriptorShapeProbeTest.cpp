@@ -13,6 +13,7 @@
 
 #include "TestCommon.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -29,6 +30,7 @@
 #include "Containers/StringMap.h"
 #include "Enum.h"
 #include "Reflect/DataTree.h"
+#include "Reflect/DataTreeYaml.h"
 #include "Reflect/TypeDesc.h"
 
 using namespace frt;
@@ -191,11 +193,21 @@ struct TStringMapOps
 	using TContainer = TStringMap<TElement>;
 
 	static uint32 GetCount (const void* Container) { return static_cast<uint32>(static_cast<const TContainer*>(Container)->size()); }
+	// In the byte order of the keys, never the hash map's own (TypeDesc.h): the entries are sorted in a std::vector,
+	// which is not TLSF's, so a worker may run it.
 	static void ForEach (const void* Container, void* User, void (*Visit) (void* User, FStringView Key, const void* Element))
 	{
-		for (const auto& [key, value] : *static_cast<const TContainer*>(Container))
+		const TContainer& map = *static_cast<const TContainer*>(Container);
+		std::vector<const typename TContainer::value_type*> entries;
+		entries.reserve(map.size());
+		for (const auto& entry : map)
 		{
-			Visit(User, key.View(), &value);
+			entries.push_back(&entry);
+		}
+		std::sort(entries.begin(), entries.end(), [] (const auto* A, const auto* B) { return A->first.View() < B->first.View(); });
+		for (const auto* entry : entries)
+		{
+			Visit(User, entry->first.View(), &entry->second);
 		}
 	}
 	static const void* Find (const void* Container, FStringView Key)
@@ -220,10 +232,14 @@ inline constexpr STypeDesc ReferenceDesc { .Name = "probe.reference", .Kind = Ki
 	.TargetTypeName = TRef::GetTargetTypeName() };
 
 // A custom value type: tree read through HDataNode, write through CDataTreeBuilder, cooked through bytes.
-bool ReadColor (HDataNode Node, void* Value, SDiagnostic* /*OutError*/)
+bool ReadColor (HDataNode Node, void* Value, FString* OutMessage)
 {
 	if (!Node.IsSequence() || Node.GetCount() != 4u)
 	{
+		if (OutMessage != nullptr)
+		{
+			*OutMessage = FString("a color is a sequence of four numbers");
+		}
 		return false;
 	}
 	float* channels = &static_cast<SProbeColor*>(Value)->R;
@@ -525,6 +541,52 @@ TEST(DescriptorShapeProbeTest, TheFunctionsInTheTableRunOnATypedInstance)
 	EXPECT_EQ(context.Lookup, nullptr);
 
 	probe::WeaponDesc.Destruct(storage);
+}
+
+TEST(DescriptorShapeProbeTest, AStringMapIsVisitedInTheByteOrderOfItsKeysHoweverItWasFilled)
+{
+	FRT_TEST_MEMORY_POOL();
+
+	const SContainerOps& mapOps = *probe::WeaponDesc.Fields[8].Type->Container;
+	const auto visitOrder = [&] (const TStringMap<float>& Map)
+	{
+		std::vector<FString> keys;
+		mapOps.ForEach(&Map, &keys, [] (void* User, FStringView Key, const void* /*Element*/)
+		{
+			static_cast<std::vector<FString>*>(User)->push_back(FString(Key));
+		});
+		return keys;
+	};
+
+	// The same twelve entries, filled in opposite orders: an unordered map's own order depends on that history.
+	std::vector<FString> names;
+	for (const char* name : { "Zulu", "alpha", "Bravo", "Head", "Torso", "Leg", "Arm", "x", "Y", "_", "10", "9" })
+	{
+		names.push_back(FString(name));
+	}
+	TStringMap<float> forward;
+	TStringMap<float> backward;
+	for (size_t i = 0u; i < names.size(); ++i)
+	{
+		forward[names[i]] = static_cast<float>(i);
+		backward[names[names.size() - 1u - i]] = static_cast<float>(names.size() - 1u - i);
+	}
+
+	std::vector<FString> sorted = names;
+	std::sort(sorted.begin(), sorted.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
+	EXPECT_EQ(visitOrder(forward), sorted);
+	EXPECT_EQ(visitOrder(backward), sorted);
+}
+
+TEST(DescriptorShapeProbeTest, ACustomValueThatCannotReadItsNodeSaysWhyInAMessage)
+{
+	CDataTree tree;
+	ASSERT_TRUE(ParseYaml("[1, 2]", tree));
+	probe::SProbeColor color;
+	FString message;
+	EXPECT_FALSE(probe::ColorDesc.Custom->ReadTree(tree.GetRoot(), &color, &message));
+	EXPECT_EQ(message, "a color is a sequence of four numbers");
+	EXPECT_FALSE(probe::ColorDesc.Custom->ReadTree(tree.GetRoot(), &color, nullptr));
 }
 
 TEST(DescriptorShapeProbeTest, TheBuiltinKindConversionsAreThoseOfTheSpec)
