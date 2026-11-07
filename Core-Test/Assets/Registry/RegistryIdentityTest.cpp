@@ -3,8 +3,8 @@
 // index and never before it; former paths answer FindByPath and path edges until a file takes the path over; an edge
 // resolved through either is flagged (is:redirected) and reported as REF006 on its record, in any commit order. Meta
 // copies and tombstones are kept one per GUID, a copy that is not what its hash says is refused, and registering a GUID
-// drops its tombstone. All of it survives an image adopted in bulk or replayed, a snapshot (layout 3, METAS as one zstd
-// frame; a layout 1 file is not used) and the journal; tombstones older than 30 days are pruned at write. A meta's
+// drops its tombstone. All of it survives an image adopted in bulk or replayed, a snapshot (layout 4, METAS as blocks of
+// copies; a layout 1 file is not used) and the journal; tombstones older than 30 days are pruned at write. A meta's
 // FILES row shares its source's path bytes and takes no name, and keeps its path through all of that.
 #include <gtest/gtest.h>
 
@@ -433,7 +433,7 @@ TEST(RegistryIdentityTest, ACompactionDropsReplacedRedirectsAndDeadCopiesAndTomb
 	EXPECT_EQ(tables.FormerPaths.Size(), 2u);
 	EXPECT_EQ(tables.Redirects.Aliases.Size(), 1u);
 	EXPECT_EQ(tables.MetaCopies.Guid.Size(), 2u);
-	EXPECT_EQ(tables.MetaBytes.Size(), 2u);
+	EXPECT_EQ(tables.MetaBlocks.size(), 1u);   // the live copies packed into one block
 	EXPECT_EQ(tables.Tombstones.Guid.Size(), 1u);
 	EXPECT_EQ(tables.GarbagePoolItems, 0u);
 	EXPECT_EQ(tables.GarbageMetaBytes, 0u);
@@ -442,7 +442,7 @@ TEST(RegistryIdentityTest, ACompactionDropsReplacedRedirectsAndDeadCopiesAndTomb
 	EXPECT_TRUE(bRedirected);
 	EXPECT_FALSE(view.Find(SAssetId { Guid("round 6"), 0u }).has_value());
 	EXPECT_EQ(view.FindByPath("/Project/T/Old1.png"), FindRecord(view, "/Project/T/Moved.png"));
-	EXPECT_EQ(view.FindMetaCopy(Guid("a"))->Bytes.back(), static_cast<uint8>('7'));
+	EXPECT_EQ(ReadCopyBytes(view, *view.FindMetaCopy(Guid("a"))).back(), static_cast<uint8>('7'));
 	EXPECT_FALSE(view.FindMetaCopy(Guid("b")).has_value());
 	EXPECT_TRUE(view.FindTombstone(Guid("gone c")).has_value());
 
@@ -483,12 +483,12 @@ TEST(RegistryIdentityTest, EnoughGarbageMetaBytesMakeACompactionDue)
 	store.Commit(std::move(removes));
 	EXPECT_FALSE(store.GetLastCommitStats().bCompactedTables);
 	ASSERT_TRUE(store.NeedsCompaction());
-	const uint64 resident = GetTables(store.Live()).MetaBytes.GetResidentBytes();
+	const uint64 raw = GetTables(store.Live()).MetaRawBytes;
 	store.Compact();
 	EXPECT_TRUE(store.GetLastCommitStats().bCompactedTables);
 	EXPECT_FALSE(store.NeedsCompaction());
 	EXPECT_EQ(store.Live().GetMetaCopyCount(), 10u);
-	EXPECT_LT(GetTables(store.Live()).MetaBytes.GetResidentBytes() * 4u, resident);
+	EXPECT_LT(GetTables(store.Live()).MetaRawBytes * 4u, raw);
 	EXPECT_TRUE(store.Live().FindMetaCopy(guids.back()).has_value());
 }
 
@@ -831,4 +831,206 @@ TEST_F(SnapshotTest, ASnapshotKeepsEveryMetasPathAndRefusesAMetaThatNamesNoEarli
 	const SSnapshotLoadResult result = LoadSnapshots(loaded, sources);
 	EXPECT_FALSE(result.AnyLoaded());
 	EXPECT_EQ(loaded.Live().GetMetaFileCount(), 0u);
+}
+
+
+// ---------------- METAS blocks ----------------
+
+// Copies fill blocks of about 64 KiB that a commit compresses once full (RegistryTables.h SMetaBlock): every copy reads
+// back byte for byte, from a compressed block or the open one, in the store, in a view held across the compression, in
+// a bulk adoption (which shares the blocks), a replay and a snapshot (which keeps them as they are); a damaged block's
+// copy is dropped alone at load, and a compaction packs the live copies of sparse blocks anew.
+namespace
+{
+constexpr uint32 BlockTestCopies = 3000u;   // about 330 KiB of copies: five blocks and an open one
+
+FString BlockTestPath (uint32 I)
+{
+	return FString::Format("/Project/Blocks/F{}/Copy {}.png", I / 100u, I);
+}
+
+// A meta of about 110 bytes, each its own.
+SMetaCopy MakeBlockTestCopy (uint32 I)
+{
+	SMetaCopy copy = MakeMetaCopy(Guid(FString::Format("block {}", I)), BlockTestPath(I));
+	const FString more = FString::Format("Labels:\n  - Rock{}\n  - Set{}\nCook: Always\nChunk: {}\n", I % 7u, I / 50u, I % 13u);
+	copy.Bytes.insert(copy.Bytes.end(), more.AsBytes().begin(), more.AsBytes().end());
+	copy.Hash = hash::Xxh3_64(copy.Bytes);
+	return copy;
+}
+
+SRegistryDelta MakeBlockTestCopies (uint32 Begin, uint32 End)
+{
+	SRegistryDelta delta;
+	for (uint32 i = Begin; i < End; ++i)
+	{
+		delta.FileUpserts.push_back(MakeFile(BlockTestPath(i)));
+		delta.MetaCopies.push_back(MakeBlockTestCopy(i));
+	}
+	return delta;
+}
+
+// Copies [Begin, End) of the test read back as they were made, from View.
+void ExpectBlockTestCopies (const CRegistryView& View, uint32 Begin, uint32 End)
+{
+	for (uint32 i = Begin; i < End; ++i)
+	{
+		const SMetaCopy expected = MakeBlockTestCopy(i);
+		const std::optional<SMetaCopyView> copy = View.FindMetaCopy(expected.Guid);
+		ASSERT_TRUE(copy.has_value()) << i;
+		EXPECT_EQ(copy->Hash, expected.Hash);
+		EXPECT_EQ(copy->Size, expected.Bytes.size());
+		EXPECT_EQ(copy->SourcePath, expected.SourcePath);
+		std::vector<uint8> bytes;
+		ASSERT_TRUE(View.ReadMetaCopyBytes(*copy, bytes)) << i;
+		EXPECT_EQ(bytes, expected.Bytes) << i;
+	}
+}
+
+uint32 CountCompressedBlocks (const CRegistryView& View)
+{
+	uint32 count = 0u;
+	for (const std::shared_ptr<const SMetaBlock>& block : GetTables(View).MetaBlocks)
+	{
+		count += block->bCompressed ? 1u : 0u;
+	}
+	return count;
+}
+}
+
+TEST(RegistryIdentityTest, MetaCopiesFillCompressedBlocksThatEveryReaderKeeps)
+{
+	CRegistryStore store;
+	store.Commit(MakeMountsDelta());
+	store.Commit(MakeBlockTestCopies(0u, 100u));
+	const std::shared_ptr<const CRegistryView> early = store.Acquire();
+	ASSERT_EQ(GetTables(*early).MetaBlocks.size(), 1u);
+	EXPECT_FALSE(GetTables(*early).MetaBlocks[0]->bCompressed) << "a hundred copies stay in the open block";
+
+	store.Commit(MakeBlockTestCopies(100u, BlockTestCopies));
+	const SRegistryTables& tables = GetTables(store.Live());
+	ASSERT_GE(tables.MetaBlocks.size(), 4u);
+	EXPECT_EQ(CountCompressedBlocks(store.Live()), tables.MetaBlocks.size() - 1u) << "every block but the last is compressed";
+	EXPECT_LT(ComputeMemoryStats(tables).Identity, tables.MetaRawBytes) << "the blocks keep far less than the copies' bytes";
+	ExpectBlockTestCopies(store.Live(), 0u, BlockTestCopies);
+	ExpectBlockTestCopies(*early, 0u, 100u);   // the view held across the compression reads the open block it knew
+
+	// A bulk adoption shares the compressed blocks; the open one's copies go into an open block of its own.
+	const SRegistryImage image = store.Live().ExportImage({});
+	EXPECT_EQ(image.MetaBlocks.size(), CountCompressedBlocks(store.Live()));
+	uint32 inBlocks = 0u;
+	for (const SImageMetaCopy& copy : image.Metas)
+	{
+		EXPECT_NE(copy.SourceFile, ~0u) << "a copy names its file";
+		inBlocks += copy.Block != ~0u ? 1u : 0u;
+	}
+	EXPECT_GT(inBlocks, BlockTestCopies / 2u);
+	CRegistryStore bulk;
+	bulk.AdoptImage(SRegistryImage(image), 9u);
+	EXPECT_FALSE(bulk.GetLastCommitStats().bReplayedImage);
+	EXPECT_EQ(GetTables(bulk.Live()).MetaBlocks[0].get(), image.MetaBlocks[0].get());
+	ExpectSameContent(store.Live(), bulk.Live());
+	ExpectBlockTestCopies(bulk.Live(), 0u, BlockTestCopies);
+	CRegistryStore replayed;
+	replayed.Commit(MakeMountsDelta());
+	replayed.AdoptImage(SRegistryImage(image), 9u);
+	EXPECT_TRUE(replayed.GetLastCommitStats().bReplayedImage);
+	ExpectSameContent(store.Live(), replayed.Live());
+
+	// A GUID met twice in one image (two snapshot files merged) keeps its later copy, in bulk as in a replay.
+	SRegistryImage twice = image;
+	const auto first = std::find_if(twice.Metas.begin(), twice.Metas.end(), [] (const SImageMetaCopy& Copy) { return Copy.Block != ~0u; });
+	ASSERT_NE(first, twice.Metas.end());
+	SImageMetaCopy later = *std::find_if(first + 1, twice.Metas.end(), [] (const SImageMetaCopy& Copy) { return Copy.Block != ~0u; });
+	const SGuid guid = first->Guid;
+	const uint64 laterHash = later.Hash;
+	later.Guid = guid;
+	twice.Metas.push_back(later);
+	for (const bool bBulk : { true, false })
+	{
+		CRegistryStore adopted;
+		if (!bBulk)
+		{
+			adopted.Commit(MakeMountsDelta());
+		}
+		adopted.AdoptImage(SRegistryImage(twice), 9u);
+		EXPECT_EQ(adopted.GetLastCommitStats().bReplayedImage, !bBulk);
+		const std::optional<SMetaCopyView> copy = adopted.Live().FindMetaCopy(guid);
+		ASSERT_TRUE(copy.has_value());
+		EXPECT_EQ(copy->Hash, laterHash) << (bBulk ? "bulk" : "replay");
+		EXPECT_EQ(adopted.Live().GetMetaCopyCount(), BlockTestCopies);
+		std::vector<uint8> bytes;
+		EXPECT_TRUE(adopted.Live().ReadMetaCopyBytes(*copy, bytes));
+	}
+}
+
+TEST(RegistryIdentityTest, ACompactionPacksTheLiveCopiesOfSparseBlocksAnew)
+{
+	CRegistryStore store;
+	store.Commit(MakeMountsDelta());
+	store.Commit(MakeBlockTestCopies(0u, BlockTestCopies));
+	const std::shared_ptr<const CRegistryView> before = store.Acquire();
+	SRegistryDelta removes;
+	for (uint32 i = 0u; i < BlockTestCopies; ++i)
+	{
+		if (i % 3u != 0u)
+		{
+			removes.MetaCopyRemoves.push_back(Guid(FString::Format("block {}", i)));
+		}
+	}
+	store.Commit(std::move(removes));
+	const uint64 rawBefore = GetTables(store.Live()).MetaRawBytes;
+	store.CompactTables();
+	const SRegistryTables& tables = GetTables(store.Live());
+	EXPECT_EQ(store.Live().GetMetaCopyCount(), BlockTestCopies / 3u);
+	EXPECT_LT(tables.MetaRawBytes * 2u, rawBefore);
+	EXPECT_EQ(tables.GarbageMetaBytes, 0u) << "no block was kept: each held a third of live copies";
+	EXPECT_EQ(CountCompressedBlocks(store.Live()), tables.MetaBlocks.size());
+	for (uint32 i = 0u; i < BlockTestCopies; i += 3u)
+	{
+		ExpectBlockTestCopies(store.Live(), i, i + 1u);
+	}
+	ExpectBlockTestCopies(*before, 0u, BlockTestCopies);   // a view held across it keeps the old blocks
+	store.Commit(MakeBlockTestCopies(BlockTestCopies, BlockTestCopies + 10u));
+	ExpectBlockTestCopies(store.Live(), BlockTestCopies, BlockTestCopies + 10u);
+}
+
+TEST_F(SnapshotTest, ASnapshotKeepsTheBlocksAsTheyAreAndDropsADamagedBlocksCopyAlone)
+{
+	CRegistryStore original;
+	original.Commit(MakeMountsDelta());
+	original.Commit(MakeBlockTestCopies(0u, BlockTestCopies));
+	const SGuid projectId = SGuid::NewRandom();
+	const std::filesystem::path path = Dir / "AssetRegistry.snapshot";
+	ASSERT_TRUE(WriteSnapshot(original.Live(), {}, path, projectId, 0u));
+	const SSnapshotSource sources[] = { SSnapshotSource { path, projectId } };
+	{
+		CRegistryStore loaded;
+		const SSnapshotLoadResult result = LoadSnapshots(loaded, sources);
+		ASSERT_TRUE(result.AnyLoaded());
+		EXPECT_TRUE(result.Files[0].DroppedSections.empty()) << result.Files[0].Message.CStr();
+		ExpectSameContent(original.Live(), loaded.Live());
+		ExpectBlockTestCopies(loaded.Live(), 0u, BlockTestCopies);
+		EXPECT_EQ(CountCompressedBlocks(loaded.Live()), GetTables(loaded.Live()).MetaBlocks.size()) << "a load opens no block";
+		// Written again, the loaded store's blocks go out unchanged.
+		const std::filesystem::path again = Dir / "Again.snapshot";
+		ASSERT_TRUE(WriteSnapshot(loaded.Live(), {}, again, projectId, 0u));
+		EXPECT_EQ(ReadBytes(again), ReadBytes(path));
+	}
+
+	// One copy's bytes damaged inside a compressed block (the section's checksum made to match): only it is dropped.
+	SRegistryImage image = original.Live().ExportImage({});
+	const auto damaged = std::find_if(image.Metas.begin(), image.Metas.end(), [] (const SImageMetaCopy& Copy) { return Copy.Block != ~0u; });
+	ASSERT_NE(damaged, image.Metas.end());
+	std::vector<uint8> raw;
+	ASSERT_TRUE(ReadMetaBlock(*image.MetaBlocks[damaged->Block], 0u, raw));
+	raw[damaged->Offset + damaged->Size - 2u] ^= 1u;
+	image.MetaBlocks[damaged->Block] = MakeMetaBlock(raw);
+	WriteBytes(path, EncodeSnapshot(image, projectId, original.GetRevision(), 0u));
+	CRegistryStore loaded;
+	const SSnapshotLoadResult result = LoadSnapshots(loaded, sources);
+	ASSERT_TRUE(result.AnyLoaded());
+	EXPECT_TRUE(result.Files[0].DroppedSections.empty()) << result.Files[0].Message.CStr();
+	EXPECT_EQ(loaded.Live().GetMetaCopyCount(), BlockTestCopies - 1u);
+	EXPECT_FALSE(loaded.Live().FindMetaCopy(damaged->Guid).has_value());
 }

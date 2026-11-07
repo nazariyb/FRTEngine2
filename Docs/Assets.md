@@ -75,7 +75,9 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
 - **Identity state** (M4, design §5.2, §5.3), all keyed by GUID and travelling in the same deltas, journal and snapshot
   as the records:
   - `METAS`: the raw bytes of each meta's last Ok parse, one copy per GUID, kept only when they hash to the copy's
-    `MetaHash` (checked again at every load), for the lifecycle's verified restore. A re-evaluation (a changed rule
+    `MetaHash` (checked again at every load and every read), for the lifecycle's verified restore. The bytes are kept
+    compressed: copies fill blocks of about 64 KiB, each compressed once full (a commit compresses about one block per
+    650 new copies), and a read decompresses the block it needs; a snapshot keeps the blocks as they are. A re-evaluation (a changed rule
     chain) and a pinned file's class take an unchanged meta's values from its copy, never from the disk; a meta that
     changed is read from the file and its copy replaced. A broken meta, and a lost one, keep the values of the copy its
     file last wrote while the record keeps that copy's GUID (Importer pin, settings, targets, cook rule, chunk, labels,
@@ -229,9 +231,9 @@ Errors carry the column of the term at fault.
 | `<root>/Local/Assets/OpJournal.log` | the planned steps of the meta operation in progress (checksummed frames, flushed before the first file is touched; removed when it ends), each write with what its file held when it was planned; rolled forward at the next start | the root's writer: the lifecycle's repairs and the meta verbs |
 
 A snapshot is sections with their own layout versions and checksums; a bad section is dropped alone and only what it
-held is rebuilt (design §5.3). Every section is at layout 3: M4 filled `ALIASES`, `FORMERPATHS`, `METAS` (one
-zstd frame of every copy's bytes) and `TOMBSTONES` at layout 2, and layout 3 writes a meta's `FILES` entry as its
-source's index, so an older snapshot is not used: one cold start. In memory a meta's row shares its source's path
+held is rebuilt (design §5.3). Every section is at layout 4: M4 filled `ALIASES`, `FORMERPATHS`, `METAS` and
+`TOMBSTONES` at layout 2, layout 3 writes a meta's `FILES` entry as its source's index, and layout 4 writes `METAS` as
+its blocks (each copy naming its block and its source file), so an older snapshot is not used: one cold start. In memory a meta's row shares its source's path
 bytes (the path plus `.meta`) and interns no name. Losing `METAS`,
 `ALIASES` or `FORMERPATHS` re-evaluates the file's mounts, which reads the metas again; losing `TOMBSTONES` forgets
 them. The journal is at format 4 (the identity state) and is replayed only beside its own snapshot. The journal holds the deltas committed since the snapshot (one checksummed frame per

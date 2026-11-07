@@ -28,9 +28,10 @@ using binary::CByteReader;
 using namespace registry_binary;
 
 // One layout version for every section (§5.3): 1 in M3, 2 since M4 filled ALIASES, FORMERPATHS, METAS and TOMBSTONES, 3
-// since a meta's FILES entry names its source instead of a folder and a name, so a file of an older layout lacks every
-// required section and is not used (a cold start, once).
-constexpr uint32 SectionLayoutVersion = 3u;
+// since a meta's FILES entry names its source instead of a folder and a name, 4 since METAS keeps its copies in blocks
+// and names each copy's source file, so a file of an older layout lacks every required section and is not used (a cold
+// start, once).
+constexpr uint32 SectionLayoutVersion = 4u;
 
 constexpr std::array<ESnapshotSection, 17u> SectionOrder = {
 	ESnapshotSection::Mounts, ESnapshotSection::Strings, ESnapshotSection::Names, ESnapshotSection::Folders, ESnapshotSection::Files,
@@ -104,8 +105,145 @@ size_t EstimateSectionBytes (const SRegistryImage& Image, ESnapshotSection Secti
 	case ESnapshotSection::Deps: return 32u + Image.Edges.size() * 48u + Image.Companions.size() * 5u;
 	case ESnapshotSection::TypeTables: return 64u + Image.Tags.size() * 15u + (Image.Records.size() + Image.SubEntries.size()) * 6u;
 	case ESnapshotSection::Tombstones: return 16u + Image.Tombstones.size() * 72u;
-	case ESnapshotSection::Metas: return 32u + Image.Metas.size() * 40u;
+	case ESnapshotSection::Metas:
+	{
+		size_t blocks = 0u;
+		for (const std::shared_ptr<const SMetaBlock>& block : Image.MetaBlocks)
+		{
+			blocks += block->Size + 8u;
+		}
+		return 32u + Image.Metas.size() * 36u + blocks;
+	}
 	default: return 256u;
+	}
+}
+
+/**
+ * METAS (layout 4): the entries - GUID, hash, source (SourceFile + 1, or 0 and a STRINGS index), block, offset, size -
+ * then the blocks, each its raw size and its zstd frame. A block of the image that KeepsMetaBlock is written as it is,
+ * never recompressed (a store loaded from a snapshot writes its blocks back unchanged); every other copy (the store's
+ * open block, sparse and small blocks) is packed anew, in entry order, into blocks of up to MetaBlockBytes. Blocks go
+ * out in the order entries first name them, so one image gives one byte sequence and a loaded store writes it again.
+ * A copy whose ref lies outside its block, or whose block does not decompress, is left out.
+ */
+void EncodeMetas (const SRegistryImage& Image, CFastByteWriter& out)
+{
+	const size_t blockCount = Image.MetaBlocks.size();
+	const auto inBlock = [&] (const SImageMetaCopy& Copy)
+	{
+		return Copy.Block < blockCount && static_cast<uint64>(Copy.Offset) + Copy.Size <= Image.MetaBlocks[Copy.Block]->RawSize;
+	};
+	std::vector<uint64> live(blockCount, 0u);
+	for (const SImageMetaCopy& copy : Image.Metas)
+	{
+		if (inBlock(copy))
+		{
+			live[copy.Block] += copy.Size;
+		}
+	}
+	struct SOutBlock
+	{
+		const SMetaBlock* Kept = nullptr;
+		std::vector<uint8> Frame;
+		uint32 RawSize = 0u;
+	};
+	struct SOutEntry
+	{
+		const SImageMetaCopy* Copy = nullptr;
+		SMetaBytesRef Ref;
+	};
+	std::vector<SOutBlock> blocks;
+	std::vector<SOutEntry> entries;
+	entries.reserve(Image.Metas.size());
+	std::vector<uint32> keptAs(blockCount, ~0u);
+	std::vector<std::vector<uint8>> raws(blockCount);   // the blocks packed anew, decompressed when first needed
+	std::vector<uint8> rawState(blockCount, 0u);         // 0 not read, 1 read, 2 failed
+	std::vector<uint8> pending;
+	uint32 pendingBlock = ~0u;
+	const auto flush = [&]
+	{
+		if (pendingBlock != ~0u)
+		{
+			blocks[pendingBlock].Frame = compression::CompressZstd(pending);
+			blocks[pendingBlock].RawSize = static_cast<uint32>(pending.size());
+			pending.clear();
+			pendingBlock = ~0u;
+		}
+	};
+	for (const SImageMetaCopy& copy : Image.Metas)
+	{
+		std::span<const uint8> bytes;
+		if (copy.Block == ~0u)
+		{
+			bytes = copy.Bytes;
+		}
+		else if (!inBlock(copy))
+		{
+			continue;
+		}
+		else if (KeepsMetaBlock(*Image.MetaBlocks[copy.Block], live[copy.Block]))
+		{
+			if (keptAs[copy.Block] == ~0u)
+			{
+				keptAs[copy.Block] = static_cast<uint32>(blocks.size());
+				blocks.push_back(SOutBlock { Image.MetaBlocks[copy.Block].get(), {}, Image.MetaBlocks[copy.Block]->RawSize });
+			}
+			entries.push_back(SOutEntry { &copy, SMetaBytesRef { keptAs[copy.Block], copy.Offset, copy.Size } });
+			continue;
+		}
+		else
+		{
+			if (rawState[copy.Block] == 0u)
+			{
+				rawState[copy.Block] = ReadMetaBlock(*Image.MetaBlocks[copy.Block], 0u, raws[copy.Block]) ? 1u : 2u;
+			}
+			if (rawState[copy.Block] != 1u)
+			{
+				continue;
+			}
+			bytes = std::span<const uint8>(raws[copy.Block]).subspan(copy.Offset, copy.Size);
+		}
+		if (pendingBlock != ~0u && pending.size() + bytes.size() > MetaBlockBytes)
+		{
+			flush();
+		}
+		if (pendingBlock == ~0u)
+		{
+			pendingBlock = static_cast<uint32>(blocks.size());
+			blocks.emplace_back();
+		}
+		entries.push_back(SOutEntry { &copy, SMetaBytesRef { pendingBlock, static_cast<uint32>(pending.size()), static_cast<uint32>(bytes.size()) } });
+		pending.insert(pending.end(), bytes.begin(), bytes.end());
+	}
+	flush();
+
+	out.Varint(entries.size());
+	for (const SOutEntry& entry : entries)
+	{
+		const SImageMetaCopy& copy = *entry.Copy;
+		out.Guid(copy.Guid);
+		out.LittleEndian(copy.Hash, 8u);
+		if (copy.SourceFile != ~0u)
+		{
+			out.Varint(uint64(copy.SourceFile) + 1u);
+		}
+		else
+		{
+			out.Varint(0u);
+			out.Varint(copy.SourcePath);
+		}
+		out.Varint(entry.Ref.Block);
+		out.Varint(entry.Ref.Offset);
+		out.Varint(entry.Ref.Size);
+	}
+	out.Varint(blocks.size());
+	for (const SOutBlock& block : blocks)
+	{
+		const std::span<const uint8> frame = block.Kept != nullptr ? std::span<const uint8>(block.Kept->Data.get(), block.Kept->Size)
+			: std::span<const uint8>(block.Frame);
+		out.Varint(block.RawSize);
+		out.Varint(frame.size());
+		out.Raw(frame);
 	}
 }
 
@@ -419,31 +557,8 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 		break;
 	}
 	case ESnapshotSection::Metas:
-	{
-		// The entries, then every copy's bytes in entry order as one zstd frame (§5.3: about 200 B a meta, which
-		// compress well together and badly alone).
-		std::vector<uint8> bytes;
-		size_t total = 0u;
-		for (const SImageMetaCopy& copy : Image.Metas)
-		{
-			total += copy.Bytes.size();
-		}
-		bytes.reserve(total);
-		out.Varint(Image.Metas.size());
-		for (const SImageMetaCopy& copy : Image.Metas)
-		{
-			out.Guid(copy.Guid);
-			out.LittleEndian(copy.Hash, 8u);
-			out.Varint(copy.SourcePath);
-			out.Varint(copy.Bytes.size());
-			bytes.insert(bytes.end(), copy.Bytes.begin(), copy.Bytes.end());
-		}
-		const std::vector<uint8> frame = compression::CompressZstd(bytes);
-		out.Varint(bytes.size());
-		out.Varint(frame.size());
-		out.Raw(frame);
+		EncodeMetas(Image, out);
 		break;
-	}
 	case ESnapshotSection::Tombstones:
 		out.Varint(Image.Tombstones.size());
 		for (const SImageTombstone& tombstone : Image.Tombstones)
@@ -1015,45 +1130,113 @@ private:
 		const auto parseAliases = [&] { bAliases = parseRedirects(ESnapshotSection::Aliases); };
 		const auto parseFormerPaths = [&] { bFormerPaths = parseRedirects(ESnapshotSection::FormerPaths); };
 		// METAS: each copy is checked against its hash (a copy that is not what it claims is dropped alone).
+		// METAS: the entries, then the blocks, kept compressed. Every copy is checked against its hash here, a block at a
+		// time on this task (a copy that is not what it claims is dropped alone, as are the copies of a block that does
+		// not decompress), so the store adopts the blocks as they are; a block no copy uses is dropped.
 		const auto parseMetas = [&] { bMetas = bStrings && Parse(ESnapshotSection::Metas, [&] (CByteReader& Reader)
 		{
 			uint32 count = 0u;
-			if (!ReadCount(Reader, 26u, count))
+			if (!ReadCount(Reader, 28u, count))
 			{
 				return false;
 			}
-			std::vector<uint64> sizes(count);
 			image.Metas.resize(count);
-			uint64 total = 0u;
-			for (uint32 i = 0u; i < count; ++i)
+			for (SImageMetaCopy& copy : image.Metas)
 			{
-				SImageMetaCopy& copy = image.Metas[i];
-				if (!ReadGuid(Reader, copy.Guid) || !ReadU64(Reader, copy.Hash) || !ReadU32Varint(Reader, copy.SourcePath)
-					|| copy.SourcePath >= image.Strings.size() || !Reader.ReadVarint(sizes[i]) || !copy.Guid.IsValid())
+				uint64 source = 0u;
+				if (!ReadGuid(Reader, copy.Guid) || !ReadU64(Reader, copy.Hash) || !Reader.ReadVarint(source) || source > image.Files.size()
+					|| !copy.Guid.IsValid())
 				{
 					return false;
 				}
-				total += sizes[i];
+				if (source != 0u)
+				{
+					copy.SourceFile = static_cast<uint32>(source - 1u);
+				}
+				else if (!ReadU32Varint(Reader, copy.SourcePath) || copy.SourcePath >= image.Strings.size())
+				{
+					return false;
+				}
+				if (!ReadU32Varint(Reader, copy.Block) || !ReadU32Varint(Reader, copy.Offset) || !ReadU32Varint(Reader, copy.Size))
+				{
+					return false;
+				}
 			}
-			uint64 rawSize = 0u;
-			std::span<const uint8> frame;
-			if (!Reader.ReadVarint(rawSize) || rawSize != total || !Reader.ReadSized(frame))
+			uint32 blockCount = 0u;
+			if (!ReadCount(Reader, 2u, blockCount))
 			{
 				return false;
 			}
-			const std::optional<std::vector<uint8>> bytes = compression::DecompressZstd(frame, static_cast<size_t>(rawSize));
-			if (!bytes.has_value())
+			std::vector<std::pair<uint32, std::span<const uint8>>> frames(blockCount);   // (raw size, frame)
+			for (auto& [rawSize, frame] : frames)
 			{
-				return false;
+				if (!ReadU32Varint(Reader, rawSize) || !Reader.ReadSized(frame))
+				{
+					return false;
+				}
 			}
-			size_t at = 0u;
+			for (const SImageMetaCopy& copy : image.Metas)
+			{
+				if (copy.Block >= blockCount || static_cast<uint64>(copy.Offset) + copy.Size > frames[copy.Block].first)
+				{
+					return false;
+				}
+			}
+			// The copies of each block, checked against one decompression of it.
+			std::vector<uint32> firstOfBlock(blockCount + 1u, 0u);
+			for (const SImageMetaCopy& copy : image.Metas)
+			{
+				++firstOfBlock[copy.Block + 1u];
+			}
+			for (uint32 b = 0u; b < blockCount; ++b)
+			{
+				firstOfBlock[b + 1u] += firstOfBlock[b];
+			}
+			std::vector<uint32> byBlock(count);
+			{
+				std::vector<uint32> next(firstOfBlock.begin(), firstOfBlock.end() - 1);
+				for (uint32 i = 0u; i < count; ++i)
+				{
+					byBlock[next[image.Metas[i].Block]++] = i;
+				}
+			}
+			std::vector<uint8> bad(count, 0u);
+			std::vector<uint32> blockIndex(blockCount, ~0u);
+			for (uint32 b = 0u; b < blockCount; ++b)
+			{
+				if (firstOfBlock[b] == firstOfBlock[b + 1u])
+				{
+					continue;
+				}
+				const std::optional<std::vector<uint8>> raw = compression::DecompressZstd(frames[b].second, frames[b].first);
+				uint32 good = 0u;
+				for (uint32 k = firstOfBlock[b]; k < firstOfBlock[b + 1u]; ++k)
+				{
+					const SImageMetaCopy& copy = image.Metas[byBlock[k]];
+					const bool bGood = raw.has_value() && hash::Xxh3_64(std::span<const uint8>(*raw).subspan(copy.Offset, copy.Size)) == copy.Hash;
+					bad[byBlock[k]] = bGood ? 0u : 1u;
+					good += bGood ? 1u : 0u;
+				}
+				if (good > 0u)
+				{
+					blockIndex[b] = static_cast<uint32>(image.MetaBlocks.size());
+					image.MetaBlocks.push_back(MakeMetaBlockFromFrame(frames[b].second, frames[b].first));
+				}
+			}
+			uint32 kept = 0u;
 			for (uint32 i = 0u; i < count; ++i)
 			{
-				SImageMetaCopy& copy = image.Metas[i];
-				copy.Bytes.assign(bytes->begin() + static_cast<ptrdiff_t>(at), bytes->begin() + static_cast<ptrdiff_t>(at + sizes[i]));
-				at += static_cast<size_t>(sizes[i]);
+				if (bad[i] == 0u)
+				{
+					if (kept != i)
+					{
+						image.Metas[kept] = std::move(image.Metas[i]);
+					}
+					SImageMetaCopy& copy = image.Metas[kept++];
+					copy.Block = blockIndex[copy.Block];
+				}
 			}
-			std::erase_if(image.Metas, [] (const SImageMetaCopy& Copy) { return hash::Xxh3_64(Copy.Bytes) != Copy.Hash; });
+			image.Metas.resize(kept);
 			return true;
 		}); };
 		const auto parseTombstones = [&] { bTombstones = bStrings && Parse(ESnapshotSection::Tombstones, [&] (CByteReader& Reader)
@@ -1624,7 +1807,17 @@ void FilterImageMounts (SRegistryImage& Image, const std::vector<uint8>& Keep)
 		return std::any_of(keptNames.begin(), keptNames.end(), [&] (const FString& Name) { return Name.View() == mount; });
 	};
 	std::erase_if(Image.Problems, [&] (const SImageProblems& Problems) { return !isKept(Problems.Subject); });
-	std::erase_if(Image.Metas, [&] (const SImageMetaCopy& Copy) { return !isKept(Copy.SourcePath); });
+	// A copy of a kept file follows it; one named by its path by the path's mount. Its block stays (the store counts a
+	// block's bytes that no copy uses as garbage).
+	std::erase_if(Image.Metas, [&] (SImageMetaCopy& Copy)
+	{
+		if (Copy.SourceFile == ~0u)
+		{
+			return !isKept(Copy.SourcePath);
+		}
+		Copy.SourceFile = Copy.SourceFile < fileIndex.size() ? fileIndex[Copy.SourceFile] : ~0u;
+		return Copy.SourceFile == ~0u;
+	});
 	std::erase_if(Image.Tombstones, [&] (const SImageTombstone& Tombstone) { return !isKept(Tombstone.LastPath); });
 }
 
@@ -1760,9 +1953,13 @@ void AppendImage (SRegistryImage& Into, SRegistryImage&& From)
 	{
 		Into.FormerPaths.push_back(path + stringBase);
 	}
+	const uint32 blockBase = static_cast<uint32>(Into.MetaBlocks.size());
+	moveAll(Into.MetaBlocks, From.MetaBlocks);
 	for (SImageMetaCopy& copy : From.Metas)
 	{
-		copy.SourcePath += stringBase;
+		copy.SourcePath = shift(copy.SourcePath, stringBase);
+		copy.SourceFile = shift(copy.SourceFile, fileBase);
+		copy.Block = shift(copy.Block, blockBase);
 		Into.Metas.push_back(std::move(copy));
 	}
 	for (SImageTombstone& tombstone : From.Tombstones)

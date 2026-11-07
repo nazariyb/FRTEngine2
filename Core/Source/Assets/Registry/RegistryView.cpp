@@ -1,6 +1,7 @@
 #include "Assets/Registry/RegistryView.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <unordered_map>
 
@@ -8,6 +9,8 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Pipeline/ImporterTable.h"
+#include "Hash/Compression.h"
+#include "Hash/StableHash.h"
 
 
 namespace frt::assets
@@ -408,6 +411,108 @@ uint32 FindMetaCopyRow (const SRegistryTables& Tables, const SGuid& Guid) noexce
 	return found;
 }
 
+namespace
+{
+std::atomic<uint64> NextMetaBlockSerial { 1u };
+
+std::shared_ptr<SMetaBlock> NewMetaBlock (uint32 Bytes)
+{
+	std::shared_ptr<SMetaBlock> block = std::make_shared<SMetaBlock>();
+	block->Data.reset(new uint8[Bytes == 0u ? 1u : Bytes]);
+	block->Serial = NextMetaBlockSerial.fetch_add(1u, std::memory_order_relaxed);
+	return block;
+}
+
+// The last block this thread decompressed (ReadMetaBytes), by serial.
+struct SMetaBlockCache
+{
+	uint64 Serial = 0u;
+	std::vector<uint8> Raw;
+};
+thread_local SMetaBlockCache MetaBlockCache;
+}
+
+bool ReadMetaBlock (const SMetaBlock& Block, uint32 OpenFill, std::vector<uint8>& Out)
+{
+	if (!Block.bCompressed)
+	{
+		Out.assign(Block.Data.get(), Block.Data.get() + (std::min)(OpenFill, Block.RawSize));
+		return true;
+	}
+	std::optional<std::vector<uint8>> raw = compression::DecompressZstd(std::span<const uint8>(Block.Data.get(), Block.Size), Block.RawSize);
+	if (!raw.has_value())
+	{
+		Out.clear();
+		return false;
+	}
+	Out = std::move(*raw);
+	return true;
+}
+
+bool ReadMetaBytes (const SRegistryTables& Tables, const SMetaBytesRef& Ref, std::vector<uint8>& Out)
+{
+	Out.clear();
+	if (Ref.Block >= Tables.MetaBlocks.size())
+	{
+		return false;
+	}
+	const SMetaBlock& block = *Tables.MetaBlocks[Ref.Block];
+	// Only the last block may be open, and this view knows MetaOpenFill bytes of it.
+	const uint32 known = block.bCompressed || Ref.Block + 1u < Tables.MetaBlocks.size() ? block.RawSize : Tables.MetaOpenFill;
+	if (static_cast<uint64>(Ref.Offset) + Ref.Size > known)
+	{
+		return false;
+	}
+	if (!block.bCompressed)
+	{
+		Out.assign(block.Data.get() + Ref.Offset, block.Data.get() + Ref.Offset + Ref.Size);
+		return true;
+	}
+	SMetaBlockCache& cache = MetaBlockCache;
+	if (cache.Serial != block.Serial)
+	{
+		cache.Serial = 0u;
+		if (!ReadMetaBlock(block, 0u, cache.Raw))
+		{
+			return false;
+		}
+		cache.Serial = block.Serial;
+	}
+	Out.assign(cache.Raw.begin() + Ref.Offset, cache.Raw.begin() + Ref.Offset + Ref.Size);
+	return true;
+}
+
+std::shared_ptr<const SMetaBlock> MakeMetaBlock (std::span<const uint8> Raw)
+{
+	const std::vector<uint8> frame = compression::CompressZstd(Raw);
+	std::shared_ptr<SMetaBlock> block = NewMetaBlock(static_cast<uint32>(frame.size()));
+	std::memcpy(block->Data.get(), frame.data(), frame.size());
+	block->Size = static_cast<uint32>(frame.size());
+	block->RawSize = static_cast<uint32>(Raw.size());
+	block->bCompressed = true;
+	return block;
+}
+
+std::shared_ptr<const SMetaBlock> MakeMetaBlockFromFrame (std::span<const uint8> Frame, uint32 RawSize)
+{
+	std::shared_ptr<SMetaBlock> block = NewMetaBlock(static_cast<uint32>(Frame.size()));
+	if (!Frame.empty())
+	{
+		std::memcpy(block->Data.get(), Frame.data(), Frame.size());
+	}
+	block->Size = static_cast<uint32>(Frame.size());
+	block->RawSize = RawSize;
+	block->bCompressed = true;
+	return block;
+}
+
+std::shared_ptr<const SMetaBlock> MakeOpenMetaBlock (uint32 Capacity)
+{
+	std::shared_ptr<SMetaBlock> block = NewMetaBlock(Capacity);
+	block->RawSize = Capacity;
+	return block;
+}
+
 uint32 FindTombstoneRow (const SRegistryTables& Tables, const SGuid& Guid) noexcept
 {
 	uint32 found = InvalidRow;
@@ -472,9 +577,13 @@ SRegistryMemoryStats ComputeMemoryStats (const SRegistryTables& Tables)
 	stats.Identity = Tables.AliasEntries.GetResidentBytes() + Tables.FormerPaths.GetResidentBytes()
 		+ Tables.Redirects.Aliases.GetResidentBytes() + Tables.Redirects.FormerPaths.GetResidentBytes()
 		+ Tables.MetaCopies.Guid.GetResidentBytes() + Tables.MetaCopies.Hash.GetResidentBytes() + Tables.MetaCopies.Bytes.GetResidentBytes()
-		+ Tables.MetaCopies.SourcePath.GetResidentBytes() + Tables.MetaBytes.GetResidentBytes()
+		+ Tables.MetaCopies.SourcePath.GetResidentBytes() + Tables.MetaBlocks.capacity() * sizeof(std::shared_ptr<const SMetaBlock>)
 		+ Tables.Tombstones.Guid.GetResidentBytes() + Tables.Tombstones.LastPath.GetResidentBytes() + Tables.Tombstones.Hash.GetResidentBytes()
 		+ Tables.Tombstones.Identity.GetResidentBytes() + Tables.Tombstones.RemovedFileTime.GetResidentBytes();
+	for (const std::shared_ptr<const SMetaBlock>& block : Tables.MetaBlocks)
+	{
+		stats.Identity += GetMetaBlockResidentBytes(*block);
+	}
 	const SSubEntryTable& subs = Tables.SubEntries;
 	stats.SubEntries = subs.Owner.GetResidentBytes() + subs.SubId.GetResidentBytes() + subs.Key.GetResidentBytes()
 		+ subs.Type.GetResidentBytes() + subs.Flags.GetResidentBytes() + subs.TypeRow.GetResidentBytes()
@@ -965,9 +1074,8 @@ namespace
 {
 SMetaCopyView MakeMetaCopyView (const SRegistryTables& Tables, uint32 Row) noexcept
 {
-	const FStringView bytes = Tables.MetaBytes.Get(Tables.MetaCopies.Bytes[Row]);
-	return SMetaCopyView { Tables.MetaCopies.Guid[Row], Tables.MetaCopies.Hash[Row],
-		std::span<const uint8>(reinterpret_cast<const uint8*>(bytes.GetData()), bytes.Len()), Tables.Paths.Get(Tables.MetaCopies.SourcePath[Row]) };
+	return SMetaCopyView { Tables.MetaCopies.Guid[Row], Tables.MetaCopies.Hash[Row], Tables.MetaCopies.Bytes[Row].Size,
+		Tables.Paths.Get(Tables.MetaCopies.SourcePath[Row]), Row };
 }
 
 STombstoneView MakeTombstoneView (const SRegistryTables& Tables, uint32 Row) noexcept
@@ -992,6 +1100,17 @@ void CRegistryView::ForEachMetaCopy (TFunctionRef<void (const SMetaCopyView&)> V
 			Visit(MakeMetaCopyView(Tables, row));
 		}
 	}
+}
+
+bool CRegistryView::ReadMetaCopyBytes (const SMetaCopyView& Copy, std::vector<uint8>& Out) const
+{
+	if (Copy.Row >= Tables.MetaCopies.Guid.Size() || Tables.MetaCopies.Guid[Copy.Row] != Copy.Guid
+		|| !ReadMetaBytes(Tables, Tables.MetaCopies.Bytes[Copy.Row], Out) || hash::Xxh3_64(std::span<const uint8>(Out)) != Copy.Hash)
+	{
+		Out.clear();
+		return false;
+	}
+	return true;
 }
 
 std::optional<STombstoneView> CRegistryView::FindTombstone (const SGuid& Guid) const noexcept

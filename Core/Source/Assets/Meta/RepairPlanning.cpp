@@ -307,8 +307,8 @@ bool PlanRestore (const CAssetWriter& Writer, const CRegistryView& View, const S
 	std::vector<SDiagnostic>& OutProblems)
 {
 	const std::optional<SMetaCopyView> copy = View.FindMetaCopy(Action.Guid);
-	if (!copy.has_value() || HashMetaBytes(FStringView(reinterpret_cast<const char*>(copy->Bytes.data()), static_cast<uint32>(copy->Bytes.size())))
-		!= copy->Hash)
+	std::vector<uint8> bytes;   // checked against the copy's hash
+	if (!copy.has_value() || !View.ReadMetaCopyBytes(*copy, bytes))
 	{
 		OutProblems.push_back(MakeProblem(Writer, Action.Path, FString::Format("no verified copy of the meta of '{}' is left to restore",
 			ToDisplayText(Action.Path))));
@@ -323,7 +323,7 @@ bool PlanRestore (const CAssetWriter& Writer, const CRegistryView& View, const S
 		return false;
 	}
 	OutOp.Verb = "restore-meta";
-	OutOp.Steps.front().Bytes.assign(copy->Bytes.begin(), copy->Bytes.end());
+	OutOp.Steps.front().Bytes = std::move(bytes);
 	OutOp.Steps.front().Hash = hash::SContentHash {};
 	return true;
 }
@@ -353,10 +353,11 @@ bool PlanKeepAlias (const CAssetWriter& Writer, const CRegistryView& View, const
 		return false;
 	}
 	SAssetMeta meta;
-	if (const std::optional<SMetaCopyView> copy = View.FindMetaCopy(Action.Guid); copy.has_value())
+	std::vector<uint8> bytes;
+	if (const std::optional<SMetaCopyView> copy = View.FindMetaCopy(Action.Guid); copy.has_value() && View.ReadMetaCopyBytes(*copy, bytes))
 	{
 		SMetaParseResult parsed;
-		ParseMeta(FStringView(reinterpret_cast<const char*>(copy->Bytes.data()), static_cast<uint32>(copy->Bytes.size())), parsed);
+		ParseMeta(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())), parsed);
 		if (parsed.State == EMetaParseState::Ok && parsed.Meta.Guid == Action.Guid)
 		{
 			meta = std::move(parsed.Meta);

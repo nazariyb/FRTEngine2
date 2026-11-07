@@ -467,15 +467,50 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 		}
 	}
 	std::sort(rows.begin(), rows.end(), [&] (uint32 A, uint32 B) { return byGuid(tables.MetaCopies.Guid[A], tables.MetaCopies.Guid[B]); });
+	// A copy names its source by the file's index when the file is exported with the copy's PATHS id (the store gives
+	// a copy its file's), and its block by the image's index of it; the open block's copies carry their bytes.
+	std::vector<uint32> fileOfPath;
+	if (!rows.empty())
+	{
+		fileOfPath.assign(tables.Paths.Size(), ~0u);
+		for (uint32 row = 0u; row < fileRows; ++row)
+		{
+			if (fileIndex[row] != ~0u)
+			{
+				fileOfPath[files.Path[row]] = fileIndex[row];
+			}
+		}
+	}
+	std::vector<uint32> blockIndex(tables.MetaBlocks.size(), ~0u);
 	image.Metas.reserve(rows.size());
 	for (const uint32 row : rows)
 	{
-		const FStringView bytes = tables.MetaBytes.Get(tables.MetaCopies.Bytes[row]);
 		SImageMetaCopy& copy = image.Metas.emplace_back();
 		copy.Guid = tables.MetaCopies.Guid[row];
 		copy.Hash = tables.MetaCopies.Hash[row];
-		copy.Bytes.assign(reinterpret_cast<const uint8*>(bytes.GetData()), reinterpret_cast<const uint8*>(bytes.GetData()) + bytes.Len());
-		copy.SourcePath = pathOf(tables.MetaCopies.SourcePath[row]);
+		const uint32 sourcePath = tables.MetaCopies.SourcePath[row];
+		copy.SourceFile = fileOfPath[sourcePath];
+		if (copy.SourceFile == ~0u)
+		{
+			copy.SourcePath = pathOf(sourcePath);
+		}
+		const SMetaBytesRef& ref = tables.MetaCopies.Bytes[row];
+		if (ref.Block < tables.MetaBlocks.size() && tables.MetaBlocks[ref.Block]->bCompressed)
+		{
+			if (blockIndex[ref.Block] == ~0u)
+			{
+				blockIndex[ref.Block] = static_cast<uint32>(image.MetaBlocks.size());
+				image.MetaBlocks.push_back(tables.MetaBlocks[ref.Block]);
+			}
+			copy.Block = blockIndex[ref.Block];
+			copy.Offset = ref.Offset;
+			copy.Size = ref.Size;
+		}
+		else
+		{
+			ReadMetaBytes(tables, ref, copy.Bytes);
+			copy.Size = static_cast<uint32>(copy.Bytes.size());
+		}
 	}
 	rows.clear();
 	for (uint32 row = 0u; row < tables.Tombstones.Guid.Size(); ++row)
@@ -726,9 +761,31 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 			delta.Problems.push_back(SProblemsSet { Image.Strings[problems.Subject], problems.Source, std::move(problems.Diagnostics) });
 		}
 	}
+	// A copy in a block is read out of it (each block decompressed once, when first needed); a ref outside its block
+	// drops the copy, a source file outside the image's files leaves it no path (the store refuses it).
+	std::vector<std::vector<uint8>> blockBytes(Image.MetaBlocks.size());
+	std::vector<uint8> blockState(Image.MetaBlocks.size(), 0u);   // 0 not read, 1 read, 2 failed
 	for (SImageMetaCopy& copy : Image.Metas)
 	{
-		delta.MetaCopies.push_back(SMetaCopy { copy.Guid, copy.Hash, std::move(copy.Bytes), FString(text(copy.SourcePath)) });
+		FString sourcePath = copy.SourceFile != ~0u ? (copy.SourceFile < filePaths.size() ? filePaths[copy.SourceFile] : FString()) : FString(text(copy.SourcePath));
+		if (copy.Block != ~0u)
+		{
+			if (copy.Block >= Image.MetaBlocks.size())
+			{
+				continue;
+			}
+			if (blockState[copy.Block] == 0u)
+			{
+				blockState[copy.Block] = ReadMetaBlock(*Image.MetaBlocks[copy.Block], 0u, blockBytes[copy.Block]) ? 1u : 2u;
+			}
+			const std::vector<uint8>& raw = blockBytes[copy.Block];
+			if (blockState[copy.Block] != 1u || static_cast<uint64>(copy.Offset) + copy.Size > raw.size())
+			{
+				continue;
+			}
+			copy.Bytes.assign(raw.begin() + copy.Offset, raw.begin() + copy.Offset + copy.Size);
+		}
+		delta.MetaCopies.push_back(SMetaCopy { copy.Guid, copy.Hash, std::move(copy.Bytes), std::move(sourcePath) });   // the store refuses a bad path
 	}
 	for (const SImageTombstone& tombstone : Image.Tombstones)
 	{

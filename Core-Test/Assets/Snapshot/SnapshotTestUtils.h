@@ -140,6 +140,14 @@ inline void AddIdentityContent (SRegistryDelta& Delta)
 	Delta.Tombstones.push_back(STombstone { MakeTestGuid("felled"), "/Plugin.Trees/Felled.png", hash::SContentHash {}, {}, now });
 }
 
+// A copy's bytes (ReadMetaCopyBytes), expected to read.
+inline std::vector<uint8> ReadCopyBytes (const CRegistryView& View, const SMetaCopyView& Copy)
+{
+	std::vector<uint8> bytes;
+	EXPECT_TRUE(View.ReadMetaCopyBytes(Copy, bytes)) << Copy.Guid.ToString().CStr();
+	return bytes;
+}
+
 // The identity state of two views agrees (M4): each record's aliases and former paths, the meta copies, the tombstones.
 inline void ExpectSameIdentity (const CRegistryView& Expected, const CRegistryView& Actual)
 {
@@ -151,7 +159,7 @@ inline void ExpectSameIdentity (const CRegistryView& Expected, const CRegistryVi
 		ASSERT_TRUE(other.has_value()) << Copy.Guid.ToString().CStr();
 		EXPECT_EQ(other->Hash, Copy.Hash);
 		EXPECT_EQ(other->SourcePath, Copy.SourcePath);
-		EXPECT_TRUE(std::equal(other->Bytes.begin(), other->Bytes.end(), Copy.Bytes.begin(), Copy.Bytes.end()));
+		EXPECT_EQ(ReadCopyBytes(Actual, *other), ReadCopyBytes(Expected, Copy));
 	});
 	Expected.ForEachTombstone([&] (const STombstoneView& Tombstone)
 	{
