@@ -1,0 +1,16 @@
+NVRHI from https://github.com/NVIDIA-RTX/NVRHI, main at bf0bbd9b666a7297492beb1999a4ddc0dfded143
+(2026-10-28, "Merge branch 'fix-d3d12-virtual-as-flags' into 'main'"). MIT licence (LICENSE.txt).
+
+Vendored: include/, src/ (every backend's sources; the build compiles common, validation, d3d12 and
+vulkan), tools/nvrhi.natvis, LICENSE.txt, ThirdPartyLicenses.txt, README.md. Left out: CMake files,
+tests/, doc/, .github/.
+
+Built by Premake/Projects/thirdparty.lua (project "nvrhi"): a DLL in Debug and Development, a static
+library in Release, like every other library here. Built without NVAPI, Aftermath, RTXMU and the
+preview-SDK DXR cluster path (NVRHI_D3D12_WITH_NVAPI=0, NVRHI_WITH_AFTERMATH=0,
+NVRHI_D3D12_WITH_DXRCLUSTER=0).
+
+Local additions, no upstream file changed:
+- compat/directx/d3d12.h: nvrhi includes <directx/d3d12.h> (the DirectX-Headers layout); the shim
+  includes <d3d12.h>, which resolves to the vendored D3D12 Agility SDK headers because their
+  directory comes first in the include path.

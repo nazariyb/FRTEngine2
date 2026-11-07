@@ -56,9 +56,11 @@ googleTestDir = path.join(thirdPartyDir, "googletest")
 xxHashDir     = path.join(thirdPartyDir, "xxHash")
 blake3Dir     = path.join(thirdPartyDir, "BLAKE3")
 zstdDir       = path.join(thirdPartyDir, "zstd")
+nvrhiDir      = path.join(thirdPartyDir, "nvrhi")
+vulkanHeadersDir = path.join(thirdPartyDir, "Vulkan-Headers")
 
 -- Third-party projects, which are also the names their binaries start with.
-thirdPartyLibraries = { "ImGui", "assimp", "yaml-cpp", "gtest", "xxHash", "BLAKE3", "zstd" }
+thirdPartyLibraries = { "ImGui", "assimp", "yaml-cpp", "gtest", "xxHash", "BLAKE3", "zstd", "nvrhi" }
 
 -- Where a published archive lives. Fill in after uploading one made by package-thirdparty (e.g.
 -- as a GitHub release asset); --thirdparty-archive and --thirdparty-sha256 override both.
@@ -87,6 +89,8 @@ function thirdPartySourceStamp()
 		path.join(xxHashDir, "VERSION.txt"),
 		path.join(blake3Dir, "VERSION.txt"),
 		path.join(zstdDir, "VERSION.txt"),
+		path.join(nvrhiDir, "VERSION.txt"),
+		path.join(vulkanHeadersDir, "VERSION.txt"),
 		rootpath("Core/Source/UI/ImGuiConfig.h"),
 	}
 	for _, file in ipairs(files) do
@@ -206,6 +210,18 @@ function useZstd()
 	useThirdPartyHeaders({ path.join(zstdDir, "lib") })
 	filter "configurations:not Release*"
 		defines { "ZSTD_DLL_IMPORT=1" }
+	filter {}
+end
+
+-- The RHI layer (nvrhi spike). Its headers name D3D12 and Vulkan types, so a user also needs the
+-- Agility SDK headers first in its include path (useCore() puts them there) and Vulkan-Headers.
+-- Links here: only the spike's test program uses it so far.
+function useNvrhi()
+	useThirdPartyHeaders({ path.join(nvrhiDir, "include"), path.join(nvrhiDir, "compat"), path.join(vulkanHeadersDir, "include") })
+	defines { "NVRHI_D3D12_WITH_DXRCLUSTER=0", "VK_USE_PLATFORM_WIN32_KHR" }
+	linkThirdParty({}, { "nvrhi" })
+	filter "configurations:not Release*"
+		defines { "NVRHI_SHARED_LIBRARY_INCLUDE" }
 	filter {}
 end
 

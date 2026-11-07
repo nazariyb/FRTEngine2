@@ -1,0 +1,7 @@
+Vulkan-Headers v1.4.352 from https://github.com/KhronosGroup/Vulkan-Headers (tag v1.4.352, commit
+015e25c3c91b70eb1a754d36fb14c4ba6ad9b0b9, 2026-05-15) - the version nvrhi's CMake build fetches.
+Apache-2.0 / MIT (LICENSE.md).
+
+Vendored: include/ (C headers and the vulkan.hpp C++ bindings nvrhi's Vulkan backend uses), without
+the C++20 module interface files (*.cppm). Header-only: nothing to build or link. The Vulkan loader
+(vulkan-1.dll) comes with the GPU driver and is loaded at run time by vulkan.hpp's dynamic dispatcher.
