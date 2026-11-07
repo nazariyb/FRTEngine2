@@ -375,10 +375,11 @@ TEST(AssetRegistryBudget, DISABLED_TwoHundredThousandFilesWarmStartWithinTheirBu
 }
 
 // Nightly, edit [63]: §5.11's 100k column as it means it, 100k assets with their metas (125k source files, 100k metas:
-// 225k files; run alone). The same proposed figures as above; M4 compares the two.
+// 225k files; run alone). Since the metas were made smaller the warm start meets §5.11's 400 ms (351 ms measured,
+// Release, alone, 9950X3D; 491 ms at M4), and the one after a rule edit is held to 560 ms, proposed (507 ms; 628 at M4).
 TEST(AssetRegistryBudget, DISABLED_OneHundredThousandAssetsWithMetasWarmStartWithinTheirBudget)
 {
-	MeasureWarmStart(125000u, SBudget { 400.0, 650.0, -1.0, -1.0 }, SBudget { 400.0, 720.0, -1.0, -1.0 }, false, true);
+	MeasureWarmStart(125000u, SBudget { 400.0, -1.0, -1.0, -1.0 }, SBudget { 400.0, 560.0, -1.0, -1.0 }, false, true);
 }
 
 TEST(AssetRegistryBudget, DISABLED_AColdFullScanWithAnalyzeOf100kFilesStaysWithinItsBudget)

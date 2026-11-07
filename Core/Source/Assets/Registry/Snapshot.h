@@ -28,8 +28,9 @@
  * layout 2; layout 3 writes a meta of a file of the image as that file's index (SImageFile::MetaSource), no folder and
  * no name; layout 4 writes METAS as the store keeps it, the copies' blocks of about 64 KiB, each a zstd frame
  * (RegistryTables.h SMetaBlock), every copy naming its block, its place in it and its source file, and checked
- * against its hash on load (a bad copy is dropped alone). A file of an older layout is not used. The image's string tables are written as they are (NAMES, STRINGS, TYPES by stable type name), so ids
- * of the writing process never leak into a file.
+ * against its hash on load (a bad copy is dropped alone). A file of an older layout is not used. The image's string
+ * tables are written as they are (NAMES, STRINGS, TYPES by stable type name), so ids of the writing process never leak
+ * into a file.
  *
  * Validity is per section, never all-or-nothing (§5.3): a section whose LayoutVersion differs or whose
  * checksum fails is dropped with what depends on it, and what was lost is what the start-up rebuilds:
