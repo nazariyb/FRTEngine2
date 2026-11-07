@@ -532,13 +532,24 @@ TEST(SharedTypesTest, DiagnosticCodesSpellTheSpecsCodes)
 	EXPECT_EQ(FormatDiagnosticCode(Rule002), "RULE002");
 	EXPECT_EQ(FormatDiagnosticCode(Ref006), "REF006");
 	EXPECT_EQ(FormatDiagnosticCode(Ref007), "REF007");
-	// M5's.
+	// M5's, every one: a misspelt constant would compile, and the docs coverage step checks only the documented name.
 	EXPECT_EQ(FormatDiagnosticCode(Type001), "TYPE001");
+	EXPECT_EQ(FormatDiagnosticCode(Type002), "TYPE002");
+	EXPECT_EQ(FormatDiagnosticCode(Type003), "TYPE003");
+	EXPECT_EQ(FormatDiagnosticCode(Type004), "TYPE004");
 	EXPECT_EQ(FormatDiagnosticCode(Type005), "TYPE005");
 	EXPECT_EQ(FormatDiagnosticCode(Data001), "DATA001");
+	EXPECT_EQ(FormatDiagnosticCode(Data002), "DATA002");
+	EXPECT_EQ(FormatDiagnosticCode(Data003), "DATA003");
+	EXPECT_EQ(FormatDiagnosticCode(Data004), "DATA004");
+	EXPECT_EQ(FormatDiagnosticCode(Data005), "DATA005");
+	EXPECT_EQ(FormatDiagnosticCode(Data006), "DATA006");
+	EXPECT_EQ(FormatDiagnosticCode(Data007), "DATA007");
 	EXPECT_EQ(FormatDiagnosticCode(Data008), "DATA008");
 	EXPECT_EQ(FormatDiagnosticCode(Row001), "ROW001");
 	EXPECT_EQ(FormatDiagnosticCode(Ref002), "REF002");
+	EXPECT_EQ(FormatDiagnosticCode(Ref003), "REF003");
+	EXPECT_EQ(FormatDiagnosticCode(Ref004), "REF004");
 	EXPECT_EQ(FormatDiagnosticCode(Ref009), "REF009");
 	EXPECT_EQ(FormatDiagnosticCode(Name001), "NAME001");
 	EXPECT_EQ(FormatDiagnosticCode(Meta010), "META010");

@@ -325,8 +325,14 @@ function gameProject(Project)
 	-- executable. (Editor <Game>, gameEditorProject, opens it in the editor.) The launcher is
 	-- built first, so a start never runs a stale one.
 	dependson { "Launcher" }
-	debugdir (Project.Dir)
-	debugargs { '-Project="' .. winpath(Project.File) .. '"' }
+	-- A game built under OutputDir (the engine's frozen sources) is a compile test, never a project to run: a
+	-- run would write the project's Local/ and Intermediate/ beside the tracked sources.
+	if Project.OutputDir == nil then
+		debugdir (Project.Dir)
+		debugargs { '-Project="' .. winpath(Project.File) .. '"' }
+	else
+		debugdir (outputDir)
+	end
 	filter "configurations:not Release*"
 		debugcommand (rootpath("Binaries/%{cfg.platform}/Launcher-%{cfg.buildcfg}.exe"))
 	filter {}

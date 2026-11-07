@@ -87,7 +87,8 @@ project "Core-TestModule"
 -- headers. When game code written for the previous version stops compiling, the engine's build
 -- fails here, before any game finds out. Debug and Development build each as a DLL; Release as the
 -- monolithic game executable (FRT.bat verify builds it with --nightly). Binaries and intermediates
--- go to Intermediate/FrozenTemplates/<Name>, never beside the tracked sources.
+-- go to Intermediate/FrozenTemplates/<Name>, never beside the tracked sources, and starting one from
+-- the IDE never opens the frozen project (gameProject passes no -Project= for an OutputDir build).
 --
 -- Rule: the frozen copy is edited only by edits a migration note (README.md, the bump's commit)
 -- lists, each marked "// MIGRATION v<N>:" in the source. Version 8 (asset manager M5) lists none:
