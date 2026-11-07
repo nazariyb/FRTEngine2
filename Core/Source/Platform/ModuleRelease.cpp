@@ -7,18 +7,24 @@ namespace frt::platform
 {
 namespace
 {
-// Constant-initialized, so it is usable from any static initializer and outlives every listener's destructor.
+// Room for MaxModuleReleaseListeners live listeners plus as many entries left null by removals during a release: a
+// phase that destroys an object listener and constructs its replacement must not find the list full.
+constexpr uint32 EntryCapacity = 2u * MaxModuleReleaseListeners;
+
 struct SListenerList
 {
-	// Registration order. A listener removed during a release leaves a null entry, compacted when the release ends, so
-	// the indices the running phase walks stay put.
-	IModuleReleaseListener* Entries[MaxModuleReleaseListeners] = {};
-	uint32 Count = 0u;
-	uint32 Iterating = 0u;   // phases or notifications running: removal leaves a null entry
+	// Registration order. A listener removed during a release or a notification leaves a null entry, so the indices a
+	// running phase walks stay put: entries [0, Walked) are compacted when the last walk ends, the ones after Walked
+	// (added during it, walked by none) also whenever the array is full.
+	IModuleReleaseListener* Entries[EntryCapacity] = {};
+	uint32 Count = 0u;       // entries in use, null ones included
+	uint32 Walked = 0u;      // entries a running phase or notification walks
+	uint32 Iterating = 0u;   // phases or notifications running
 	bool bReleasing = false;
 };
 
-SListenerList gListeners;
+// Constant-initialized, so it is usable from any static initializer and outlives every listener's destructor.
+constinit SListenerList gListeners;
 
 int32 FindListener (const IModuleReleaseListener& Listener)
 {
@@ -32,10 +38,11 @@ int32 FindListener (const IModuleReleaseListener& Listener)
 	return -1;
 }
 
-void Compact ()
+// Drops the null entries at First and after it, keeping the others' order.
+void CompactFrom (uint32 First)
 {
-	uint32 kept = 0u;
-	for (uint32 i = 0u; i < gListeners.Count; ++i)
+	uint32 kept = First;
+	for (uint32 i = First; i < gListeners.Count; ++i)
 	{
 		if (gListeners.Entries[i] != nullptr)
 		{
@@ -47,6 +54,25 @@ void Compact ()
 		gListeners.Entries[i] = nullptr;
 	}
 	gListeners.Count = kept;
+}
+
+// Brackets a walk over the entries registered when it starts (returned). A nested walk (a notification during a release)
+// keeps the wider range in place until it ends; EndWalk takes the Walked value from before BeginWalk.
+uint32 BeginWalk ()
+{
+	++gListeners.Iterating;
+	const uint32 count = gListeners.Count;
+	gListeners.Walked = count > gListeners.Walked ? count : gListeners.Walked;
+	return count;
+}
+
+void EndWalk (uint32 PreviousWalked)
+{
+	gListeners.Walked = PreviousWalked;
+	if (--gListeners.Iterating == 0u)
+	{
+		CompactFrom(0u);
+	}
 }
 
 void RunPhase (EModuleReleasePhase Phase, const SModuleImage& Image, uint32 Count)
@@ -78,15 +104,27 @@ bool AddModuleReleaseListener (IModuleReleaseListener& Listener)
 	{
 		return true;
 	}
+	// Live listeners count, not the entries removals left null during a running release.
+	if (GetModuleReleaseListenerCount() >= MaxModuleReleaseListeners)
+	{
+		std::fprintf(stderr, "[module] the module-release listener list is full (%u listeners): a listener was refused, "
+			"and nothing it keeps from a game module will be released with it (raise MaxModuleReleaseListeners)\n",
+			MaxModuleReleaseListeners);
+		return false;
+	}
 	if (gListeners.Iterating == 0u)
 	{
-		Compact();
+		CompactFrom(0u);
 	}
-	if (gListeners.Count >= MaxModuleReleaseListeners)
+	else if (gListeners.Count == EntryCapacity)
 	{
-		std::fprintf(stderr, "[module] the module-release listener list is full (%u entries): a listener was refused, and "
-			"nothing it keeps from a game module will be released with it (raise MaxModuleReleaseListeners)\n",
-			MaxModuleReleaseListeners);
+		CompactFrom(gListeners.Walked);
+	}
+	if (gListeners.Count == EntryCapacity)
+	{
+		// Only when nested walks keep more than MaxModuleReleaseListeners entries in place.
+		std::fprintf(stderr, "[module] the module-release listener list has no free entry while a release runs: a "
+			"listener was refused, and nothing it keeps from a game module will be released with it\n");
 		return false;
 	}
 	gListeners.Entries[gListeners.Count++] = &Listener;
@@ -103,7 +141,7 @@ bool RemoveModuleReleaseListener (IModuleReleaseListener& Listener)
 	gListeners.Entries[index] = nullptr;
 	if (gListeners.Iterating == 0u)
 	{
-		Compact();
+		CompactFrom(0u);
 	}
 	return true;
 }
@@ -127,9 +165,9 @@ void RunModuleRelease (const SModuleImage& Image, const SModuleReleaseSteps& Ste
 {
 	frt_assert(!gListeners.bReleasing);
 	gListeners.bReleasing = true;
-	++gListeners.Iterating;
+	const uint32 previousWalked = gListeners.Walked;
 	// Listeners added from here on take part in the next release only.
-	const uint32 count = gListeners.Count;
+	const uint32 count = BeginWalk();
 
 	RunPhase(EModuleReleasePhase::Gate, Image, count);
 	if (Steps.DrainPool)
@@ -151,16 +189,13 @@ void RunModuleRelease (const SModuleImage& Image, const SModuleReleaseSteps& Ste
 	RunPhase(EModuleReleasePhase::AfterUnload, Image, count);
 
 	gListeners.bReleasing = false;
-	if (--gListeners.Iterating == 0u)
-	{
-		Compact();
-	}
+	EndWalk(previousWalked);
 }
 
 void NotifyModuleLoaded (const SModuleLoadInfo& Info)
 {
-	++gListeners.Iterating;
-	const uint32 count = gListeners.Count;
+	const uint32 previousWalked = gListeners.Walked;
+	const uint32 count = BeginWalk();
 	for (uint32 i = 0u; i < count; ++i)
 	{
 		if (IModuleReleaseListener* listener = gListeners.Entries[i])
@@ -168,9 +203,6 @@ void NotifyModuleLoaded (const SModuleLoadInfo& Info)
 			listener->OnModuleLoaded(Info);
 		}
 	}
-	if (--gListeners.Iterating == 0u)
-	{
-		Compact();
-	}
+	EndWalk(previousWalked);
 }
 }

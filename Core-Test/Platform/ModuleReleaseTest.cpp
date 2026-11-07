@@ -2,7 +2,9 @@
 // phase across every listener in registration order, with the engine's pool drain between Gate and Discard and the
 // unload between Verify and AfterUnload; Verify runs in Debug only; a full list refuses a listener instead of dropping
 // one silently; removal keeps the others' order and works outside a release and during one (the removed listener gets
-// no further phase, the others still get every phase); a listener added during a release takes part from the next.
+// no further phase, the others still get every phase); a listener added during a release takes part from the next, and
+// the capacity counts live listeners, so a phase that replaces one listener with another on a full list, however often,
+// is never refused.
 //
 // The list is process-wide, so every test counts only its own listeners and removes them before it ends.
 #include <gtest/gtest.h>
@@ -285,6 +287,105 @@ TEST(ModuleReleaseTest, AListenerAddedDuringAReleaseTakesPartFromTheNextOne)
 
 	EXPECT_TRUE(RemoveModuleReleaseListener(first));
 	EXPECT_TRUE(RemoveModuleReleaseListener(late));
+}
+
+TEST(ModuleReleaseTest, AFullListAcceptsAReplacementAddedDuringAReleaseAfterARemoval)
+{
+	std::vector<SEvent> events;
+	const uint32 before = GetModuleReleaseListenerCount();
+	ASSERT_LT(before + 1u, MaxModuleReleaseListeners);   // the first destroys another one below, never itself
+
+	std::vector<std::unique_ptr<CRecordingListener>> listeners;
+	for (uint32 i = before; i < MaxModuleReleaseListeners; ++i)
+	{
+		listeners.push_back(std::make_unique<CRecordingListener>(static_cast<int32>(i), events));
+		ASSERT_TRUE(AddModuleReleaseListener(*listeners.back()));
+	}
+	ASSERT_EQ(GetModuleReleaseListenerCount(), MaxModuleReleaseListeners);
+
+	// While handling Discard, the first of them destroys the last (an object listener going away) and registers its
+	// replacement: the removal left a null entry the running phases still skip, but the list holds 15 live listeners.
+	CRecordingListener replacement(100, events);
+	bool bAccepted = false;
+	listeners.front()->OnPhase = [&] (EModuleReleasePhase Phase)
+	{
+		if (Phase == EModuleReleasePhase::Discard)
+		{
+			listeners.back().reset();
+			bAccepted = AddModuleReleaseListener(replacement);
+		}
+	};
+	RunModuleRelease(MakeFakeImage(), SModuleReleaseSteps {});
+	EXPECT_TRUE(bAccepted) << "the removed listener's entry counted against the capacity";
+	EXPECT_TRUE(IsModuleReleaseListener(replacement));
+	for (const SEvent& event : events)
+	{
+		EXPECT_NE(event.Who, 100) << "a listener added during a release took part in it";
+	}
+	EXPECT_EQ(GetModuleReleaseListenerCount(), MaxModuleReleaseListeners);
+
+	// The replacement takes part in the next release, every phase.
+	listeners.front()->OnPhase = nullptr;
+	events.clear();
+	RunModuleRelease(MakeFakeImage(), SModuleReleaseSteps {});
+	std::vector<EModuleReleasePhase> replacementPhases;
+	for (const SEvent& event : events)
+	{
+		if (event.Who == 100)
+		{
+			replacementPhases.push_back(event.Phase);
+		}
+	}
+	EXPECT_EQ(replacementPhases, GetExpectedPhases());
+
+	EXPECT_TRUE(RemoveModuleReleaseListener(replacement));
+	listeners.clear();
+	EXPECT_EQ(GetModuleReleaseListenerCount(), before);
+}
+
+TEST(ModuleReleaseTest, ReplacingListenersManyTimesDuringOneReleaseNeverFillsTheList)
+{
+	std::vector<SEvent> events;
+	const uint32 before = GetModuleReleaseListenerCount();
+	ASSERT_LT(before + 2u, MaxModuleReleaseListeners);
+
+	std::vector<std::unique_ptr<CRecordingListener>> listeners;
+	for (uint32 i = before; i + 1u < MaxModuleReleaseListeners; ++i)
+	{
+		listeners.push_back(std::make_unique<CRecordingListener>(static_cast<int32>(i), events));
+		ASSERT_TRUE(AddModuleReleaseListener(*listeners.back()));
+	}
+
+	// One slot is free; during Callbacks the first listener swaps two spares in and out of it 3 * capacity times, every
+	// swap leaving a null entry behind.
+	CRecordingListener spareA(200, events);
+	CRecordingListener spareB(201, events);
+	ASSERT_TRUE(AddModuleReleaseListener(spareA));
+	uint32 refused = 0u;
+	listeners.front()->OnPhase = [&] (EModuleReleasePhase Phase)
+	{
+		if (Phase != EModuleReleasePhase::Callbacks)
+		{
+			return;
+		}
+		for (uint32 i = 0u; i < 3u * MaxModuleReleaseListeners; ++i)
+		{
+			CRecordingListener& leaving = (i % 2u) == 0u ? spareA : spareB;
+			CRecordingListener& coming = (i % 2u) == 0u ? spareB : spareA;
+			EXPECT_TRUE(RemoveModuleReleaseListener(leaving));
+			refused += AddModuleReleaseListener(coming) ? 0u : 1u;
+		}
+	};
+	RunModuleRelease(MakeFakeImage(), SModuleReleaseSteps {});
+	EXPECT_EQ(refused, 0u);
+	// 48 swaps, the last one brings spareA back.
+	EXPECT_TRUE(IsModuleReleaseListener(spareA));
+	EXPECT_FALSE(IsModuleReleaseListener(spareB));
+	EXPECT_EQ(GetModuleReleaseListenerCount(), MaxModuleReleaseListeners);
+
+	EXPECT_TRUE(RemoveModuleReleaseListener(spareA));
+	listeners.clear();
+	EXPECT_EQ(GetModuleReleaseListenerCount(), before);
 }
 
 TEST(ModuleReleaseTest, ALoadedModuleIsAnnouncedToEveryListenerWithTheTypesThatChanged)

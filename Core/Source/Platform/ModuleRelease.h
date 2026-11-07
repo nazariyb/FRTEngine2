@@ -31,7 +31,7 @@
  * Engine/; CEngine::StartUp registers adapters for the process-wide registries, while object listeners (an asset
  * registry, a build scheduler) add themselves when constructed and remove themselves in their destructor.
  *
- * Fixed storage (16 entries), like the registries: it works before and after the memory pool. Main thread only.
+ * Fixed storage (16 listeners), like the registries: it works before and after the memory pool. Main thread only.
  * Platform-neutral and standard library only: it lives beside ModuleImage.h because the image is what it is about.
  */
 namespace frt::platform
@@ -51,7 +51,8 @@ enum class EModuleReleasePhase : uint8
 /**
  * What a listener learns after a module was loaded and its types registered and finalized: the new image, and the
  * TypeIds (reflect::TypeId) whose schema record changed against the released module's, so it can re-gather exactly
- * those. A type registered for the first time counts as changed.
+ * those. A type registered for the first time counts as changed. ChangedTypes points at the caller's storage and is
+ * valid only during OnModuleLoaded: a listener copies what it keeps.
  */
 struct SModuleLoadInfo
 {
@@ -75,9 +76,11 @@ public:
 
 inline constexpr uint32 MaxModuleReleaseListeners = 16u;
 
-// Main thread. False, with a message saying the list is full, when it holds MaxModuleReleaseListeners already; true and
-// nothing added when Listener is registered already. A listener added during a release takes part from the next one.
-FRT_CORE_API bool AddModuleReleaseListener (IModuleReleaseListener& Listener);
+// Main thread. False, with a message saying the list is full, when MaxModuleReleaseListeners listeners are registered
+// already (listeners removed during a running release no longer count); true and nothing added when Listener is
+// registered already. A listener added during a release takes part from the next one. A refused listener is not
+// released with the module, so whatever it keeps from one would dangle after the unload: never ignore the result.
+[[nodiscard]] FRT_CORE_API bool AddModuleReleaseListener (IModuleReleaseListener& Listener);
 // Main thread; the others keep their order. During a release the listener gets no further phase of it. False when it
 // was not registered.
 FRT_CORE_API bool RemoveModuleReleaseListener (IModuleReleaseListener& Listener);
