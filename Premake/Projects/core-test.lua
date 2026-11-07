@@ -21,6 +21,8 @@ project "Core-Test"
 	}
 	-- Core-TestModule's sources (below); the tests include its header and load the DLL.
 	removefiles { rootpath("%{prj.name}/TestModule/**.cpp") }
+	-- Game sources of the frozen templates (below): games of their own, never test code.
+	removefiles { rootpath("%{prj.name}/FrozenTemplates/**") }
 
 	includedirs
 	{
@@ -73,3 +75,31 @@ project "Core-TestModule"
 	engineWarnings()
 	engineSourceCharset()
 	applyPrecision()
+
+
+----------------------------------------------
+-----------  FrozenTemplate-<Name>  ----------
+----------------------------------------------
+-- The game module ABI's compile test (Engine/GameModule.h, FRT_GAME_API_VERSION; design §16.1 item 7):
+-- Core-Test/FrozenTemplates/v<N>/ holds the templates' game sources exactly as they were at ABI
+-- version N, the version before the current one, and each is built as the game it is - by
+-- gameProject itself, so with every define, include and link a real game gets - against today's
+-- headers. When game code written for the previous version stops compiling, the engine's build
+-- fails here, before any game finds out. Debug and Development build each as a DLL; Release as the
+-- monolithic game executable (FRT.bat verify builds it with --nightly). Binaries and intermediates
+-- go to Intermediate/FrozenTemplates/<Name>, never beside the tracked sources.
+--
+-- Rule: the frozen copy is edited only by edits a migration note (README.md, the bump's commit)
+-- lists, each marked "// MIGRATION v<N>:" in the source. Version 8 (asset manager M5) lists none:
+-- GameInstance::RegisterTypes is optional. A milestone that bumps the version replaces the copy
+-- with its predecessor's templates.
+for _, name in ipairs({ "Blank", "Demo" }) do
+	local dir = rootpath("Core-Test/FrozenTemplates/v7/" .. name)
+	gameProject({
+		File = path.join(dir, name .. ".frtproject"),
+		Dir = dir,
+		Name = name,
+		Module = "FrozenTemplate-" .. name,
+		OutputDir = rootpath("Intermediate/FrozenTemplates/" .. name),
+	})
+end

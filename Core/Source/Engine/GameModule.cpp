@@ -26,12 +26,16 @@
 extern "C" ::frt::GameInstance* FrtCreateGame ();
 extern "C" unsigned int FrtGameModuleAbi ();
 extern "C" const char* FrtGameModuleName ();
+extern "C" void FrtRegisterGameTypes (::frt::SGameTypeRegistrar* Registrar) noexcept;
 extern "C" ::frt::GameInstance* FrtCreateGameNotLinked () { return nullptr; }
 extern "C" unsigned int FrtGameModuleAbiNotLinked () { return 0u; }
 extern "C" const char* FrtGameModuleNameNotLinked () { return ""; }
+// No game, no types: the host registers Core's alone.
+extern "C" void FrtRegisterGameTypesNotLinked (::frt::SGameTypeRegistrar* /*Registrar*/) noexcept {}
 #pragma comment(linker, "/ALTERNATENAME:FrtCreateGame=FrtCreateGameNotLinked")
 #pragma comment(linker, "/ALTERNATENAME:FrtGameModuleAbi=FrtGameModuleAbiNotLinked")
 #pragma comment(linker, "/ALTERNATENAME:FrtGameModuleName=FrtGameModuleNameNotLinked")
+#pragma comment(linker, "/ALTERNATENAME:FrtRegisterGameTypes=FrtRegisterGameTypesNotLinked")
 #endif
 
 

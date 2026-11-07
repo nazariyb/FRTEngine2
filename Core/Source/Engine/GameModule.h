@@ -7,6 +7,7 @@
 #include "CoreTypes.h"
 #include "Precision.h"
 #include "Containers/String.h"
+#include "Engine/GameTypes.h"
 
 
 namespace frt
@@ -26,7 +27,31 @@ class CConfig;
 // IMGUI_USE_WCHAR32). Every name, text and path the game-facing types take or hold is an engine
 // string type (FString / FStringView / FStringLiteral) or a std::filesystem::path. Bump on any
 // change to them.
-#define FRT_GAME_API_VERSION 7u
+//
+// Since 8 (asset manager M5, design §6.3.1, §14.7) it covers reflection too: Core reads the
+// descriptor tables a module's image holds and calls the functions they point at, and the module
+// calls Core back. So the contract also names
+// - the descriptors (Reflect/TypeDesc.h): STypeDesc, SFieldDesc, SFieldMeta, SEnumDesc and
+//   SEnumEntry, SContainerOps, SCustomOps, SUpgradeStep, SComputedTagDesc; SComputedValue, the one
+//   value type a computed tag or a custom value's tag hands Core; SValidateContext with its
+//   SValidateLookup table of registry lookups;
+// - the registrar a module registers its types through without importing a Core symbol:
+//   SGameTypeRegistrar (Engine/GameTypes.h) and reflect::STypeRegistrar, identical in every
+//   configuration, and the fourth export, FrtRegisterGameTypes, calling GameInstance::RegisterTypes;
+// - the reference value types at their final layout: assets::TAssetRef, TSoftAssetRef (8 bytes),
+//   TRowRef, TSoftRowRef and SRowKey (16 bytes) (Assets/AssetRef.h);
+// - the opaque handles upgraders take, reflect::SDataNodeRef and SUpgradeContext, and the exported
+//   accessors of reflect::HDataNode and CDataTreeBuilder (Reflect/DataTree.h), which a module's
+//   builtin custom ops call.
+// Core-Test/Engine/GameModuleAbiTest.cpp pins every size and offset of them, so a layout change
+// fails to compile until this number goes up with it. The asset interfaces become part of the
+// contract when game code first implements them: IAssetType, IAssetImporter, IAssetBuilder and
+// IDataValidator, with TAssetPtr, CStreamableHandle and CDataTree's inline code (M6, version 9).
+//
+// Each bump replaces Core-Test/FrozenTemplates/v<N> with the templates of the version before it,
+// so the build proves that game code written for it still compiles (a rebuild is all a game
+// needs, unless the bump's migration note in README.md says otherwise).
+#define FRT_GAME_API_VERSION 8u
 
 #if defined(FRT_HEADLESS)
 #define FRT_GAME_MODULE_HEADLESS 1u
@@ -58,10 +83,21 @@ class CConfig;
 #define FRT_GAME_MODULE_NAME ""
 #endif
 
+// FrtRegisterGameTypes: the game's reflected types (TGame::RegisterTypes; GameInstance's own
+// registers none). The host calls it after the ABI check and before the asset stage starts.
+// noexcept: an exception thrown while registering ends the process instead of crossing the C
+// boundary.
 #define FRT_IMPLEMENT_GAME_MODULE(TGame)\
 	FRT_GAME_MODULE_EXPORT ::frt::GameInstance* FrtCreateGame () { try { return new TGame(); } catch (...) { return nullptr; } }\
 	FRT_GAME_MODULE_EXPORT unsigned int FrtGameModuleAbi () { return FRT_GAME_MODULE_ABI; }\
-	FRT_GAME_MODULE_EXPORT const char* FrtGameModuleName () { return FRT_GAME_MODULE_NAME; }
+	FRT_GAME_MODULE_EXPORT const char* FrtGameModuleName () { return FRT_GAME_MODULE_NAME; }\
+	FRT_GAME_MODULE_EXPORT void FrtRegisterGameTypes (::frt::SGameTypeRegistrar* Registrar) noexcept\
+	{\
+		if (Registrar)\
+		{\
+			TGame::RegisterTypes(*Registrar);\
+		}\
+	}
 
 
 namespace frt
