@@ -10,7 +10,12 @@ library in Release, like every other library here. Built without NVAPI, Aftermat
 preview-SDK DXR cluster path (NVRHI_D3D12_WITH_NVAPI=0, NVRHI_WITH_AFTERMATH=0,
 NVRHI_D3D12_WITH_DXRCLUSTER=0).
 
-Local additions, no upstream file changed:
+Local changes (grep for FRT: to find every one):
 - compat/directx/d3d12.h: nvrhi includes <directx/d3d12.h> (the DirectX-Headers layout); the shim
   includes <d3d12.h>, which resolves to the vendored D3D12 Agility SDK headers because their
   directory comes first in the include path.
+- src/d3d12/d3d12-constants.cpp: three #if NVRHI_D3D12_WITH_COOP_VECTOR_COMMON guards marked FRT:
+  around D3D12_BARRIER_SYNC_CONVERT_LINEAR_ALGEBRA_MATRIX, a sync bit that only the preview Agility
+  SDK headers declare; upstream uses it outside its cooperative-vector guard, so nvrhi main did not
+  compile against the retail 1.619 headers. On every update, build against the retail headers first
+  and carry the guards over unless upstream fixed it.
