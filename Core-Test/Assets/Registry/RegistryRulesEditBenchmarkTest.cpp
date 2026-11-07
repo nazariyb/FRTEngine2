@@ -258,7 +258,9 @@ TEST(RegistryRulesEditBenchmark, AFolderRuleEditReevaluatesAThousandFilesAndComm
 
 TEST(RegistryRulesEditBenchmark, DISABLED_AFolderRuleEditAt100kAssetsAnd500kRows)
 {
-	// 2.7-2.9 ms measured (the commit 0.7 ms of it, the re-evaluation of 750 records in a store of this size the
-	// rest): over 5.11's figure, printed as MISSED; the guard holds what was measured.
-	MeasureFolderEdit(100000u, 500000u, SBudget { 2.0, -1.0, 4.0, 8.0 });
+	// 2.7-2.9 ms measured on the i7 (the commit 0.7 ms of it, the re-evaluation of 750 records in a store of this size
+	// the rest): over 5.11's figure, printed as MISSED; the guard holds what was measured. On the 9950X3D (Release, RAM
+	// at 3600, alone) 1.43-2.11 ms, the commit 0.3-0.5 ms of it, and 2.14 ms in a nightly run, so FRT_PERF_STRICT holds
+	// the proposed revision, 2.5 ms (accepted 2026-11-07): the re-evaluation's reads grow with the store.
+	MeasureFolderEdit(100000u, 500000u, SBudget { 2.0, 2.5, 4.0, 8.0 });
 }

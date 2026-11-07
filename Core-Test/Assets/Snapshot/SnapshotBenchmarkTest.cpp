@@ -314,8 +314,11 @@ void MeasureSnapshot (const std::filesystem::path& Dir, uint32 Assets, uint32 Ro
  */
 TEST_F(SnapshotTest, SnapshotAndJournalMeetTheirBudgetsAt10kAssets)
 {
+	// The load's proposed revision, 22 ms (accepted 2026-11-07): 14.8-19.1 ms alone on the 9950X3D (Release, RAM at 3600,
+	// either die), but 16.4-21.8 ms inside verify --nightly's registry step, where three of four runs missed 20 ms while
+	// the same process's later loads took 16.9-17.2 ms. M3 measured 15.6-18.6 ms on the i7: the margin was always thin.
 	SSnapshotBudgets budgets;
-	budgets.Load = SBudget { 20.0, -1.0, 36.0, 40.0 };
+	budgets.Load = SBudget { 20.0, 22.0, 36.0, 40.0 };
 	budgets.WriteCpu = SBudget { 10.0, -1.0, 14.5, 15.0 };
 	budgets.WriteTotal = SBudget {};
 	budgets.Append = SBudget { 0.1, -1.0, 0.05, 0.1 };
