@@ -23,7 +23,9 @@
  * Start-up (CEngine::StartUp, and Core-Test's main): RegisterCoreTypes(), then the game module's FrtRegisterGameTypes
  * through MakeTypeRegistrar, then FinalizeRegistrations(), all on the main thread before the asset stage starts.
  * Afterwards the registry is read-only and lock-free until the next module reload's barrier (§6.7): any thread may read
- * an STypeInfo, and every name, field and side array it shows stays where it is for the registry's lifetime.
+ * an STypeInfo, and every name, field and side array it shows stays where it is for the registry's lifetime. Every
+ * registration of a game module after start-up happens behind a worker-pool drain (CGameModule::Load runs a barrier
+ * before it registers, also when it released no module).
  *
  * What a type is (STypeInfo) is the registry's own copy, never the module's descriptor: a reader reaches the image's
  * STypeDesc only through STypeInfo::Desc, only while the type is bound, and only for its function pointers (Construct,

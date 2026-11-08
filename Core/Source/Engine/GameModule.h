@@ -126,8 +126,12 @@ namespace frt
  * Load: the module's file, the ABI check, then its types - FrtRegisterGameTypes through the
  * registrar of reflect::MakeTypeRegistrar, under the module's image and build stamp
  * (platform::GetModuleBuildStamp) - and reflect::FinalizeRegistrations; then every module-release
- * listener's OnModuleLoaded learns which types changed (platform::NotifyModuleLoaded). A monolithic
- * build calls the linked game's FrtRegisterGameTypes directly.
+ * listener's OnModuleLoaded learns which types changed (platform::NotifyModuleLoaded). The
+ * registration always happens behind a barrier, because it changes the type registry that pool work
+ * reads lock-free (Reflect/TypeRegistry.h): Unload's when a module was loaded, else one with no
+ * image and nothing to unload (the first load, or the next build after a load that failed), with
+ * its drain and its new epoch. A monolithic build calls the linked game's FrtRegisterGameTypes
+ * directly, once, at start-up.
  *
  * Unload, the only place a game DLL is freed, runs the module-release barrier
  * (platform::RunModuleRelease, design §6.7, M5 decision 29): Gate, the worker pool's drain

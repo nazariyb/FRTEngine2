@@ -207,6 +207,8 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 {
 	// A copy first: InName may be Name itself (a reload), which Unload clears.
 	const FString requested(InName);
+	// Whether Unload runs the barrier now: only with a module loaded (RegisterTypes needs one before it, see there).
+	const bool bBarrierInUnload = Handle != nullptr;
 	Unload();
 	LoadError.Clear();
 	bMissing = false;
@@ -214,6 +216,7 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 	RefusedTypes = 0u;
 #if FRT_MONOLITHIC
 	(void)Directory;
+	(void)bBarrierInUnload;   // nothing is ever released: the game is the executable (its types register once, at start-up)
 	const unsigned int abi = FrtGameModuleAbi();
 	if (abi == 0u)
 	{
@@ -334,6 +337,20 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 			FString::FromPath(source)));
 	}
 
+	// Registering changes the type registry, which workers read lock-free between barriers (Reflect/TypeRegistry.h): the
+	// asset registry's Analyze jobs, gathering and snapshot writes. A load that released a module had its barrier in
+	// Unload; one that released none - the first load, or the next build after a load that failed, whose Fail announced
+	// the gone types and so let rescans and an idle snapshot write start - runs one now, with nothing to unload: the
+	// listeners' Gate and Discard see the drain (the asset registry re-issues what it dropped once NotifyLoaded comes) and
+	// the epoch moves on, so whatever resolved against the registry before (a Data Browser's columns) resolves again.
+	if (!bBarrierInUnload && Pool != nullptr)
+	{
+		platform::SModuleReleaseSteps steps;
+		steps.DrainPool = [this] { Pool->CancelAllAndDrain(); };
+		platform::RunModuleRelease(platform::SModuleImage {}, steps);
+		Pool->BumpEpoch();
+		bReleasedSinceLoad = true;
+	}
 	Handle = module;
 	CreateFunction = create;
 	RegisterFunction = registerTypes;

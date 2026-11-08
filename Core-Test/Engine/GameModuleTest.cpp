@@ -136,6 +136,15 @@ public:
 		Loads.push_back(SLoad { Info.Image, std::vector<uint16>(Info.ChangedTypes.begin(), Info.ChangedTypes.end()) });
 	}
 
+	// Forgets the phases seen so far (a load's own barrier), keeping the loads.
+	void ForgetPhases ()
+	{
+		Phases.clear();
+		Images.clear();
+		Mapped.clear();
+		Epochs.clear();
+	}
+
 	struct SLoad
 	{
 		platform::SModuleImage Image;
@@ -525,7 +534,14 @@ TEST(GameModule, LoadRegistersTheGamesTypesAndTellsTheListenersWhatChanged)
 		ASSERT_NE(info, nullptr) << type;
 		EXPECT_TRUE(info->Desc != nullptr && module.GetImage().Contains(info->Desc)) << FString(info->Name).CStr();
 	}
-	EXPECT_TRUE(listener.Phases.empty()) << "nothing was loaded before, so nothing was released";
+	// Nothing was loaded before, so nothing was released; the barrier ran all the same, with no image, because the
+	// registration changes the type registry that workers read between barriers.
+	EXPECT_EQ(listener.Phases, ExpectedPhases());
+	for (const platform::SModuleImage& image : listener.Images)
+	{
+		EXPECT_EQ(image.Begin, nullptr);
+	}
+	listener.ForgetPhases();
 
 	// The same build again: released, loaded, nothing changed.
 	const std::filesystem::path firstCopy = module.GetLoadedPath();
@@ -547,6 +563,77 @@ TEST(GameModule, LoadRegistersTheGamesTypesAndTellsTheListenersWhatChanged)
 	EXPECT_EQ(listener.Loads[2].ChangedTypes, listener.Loads[0].ChangedTypes) << "every type of the released module is gone";
 }
 
+/**
+ * A load that released no module - here the next build after a load that failed, as an editor or a launcher retries -
+ * still registers its types behind a barrier (no image, nothing to unload): registering changes the type registry, which
+ * pool work reads lock-free between barriers (the asset registry's Analyze jobs and snapshot writes). A pool task reading
+ * CTypeRegistry::Find in a loop has stopped by Discard (the drain cancelled it and waited for it), the game's types are
+ * registered only after that, and the epoch moved on, so what resolved against the old registry resolves again.
+ */
+TEST(GameModule, ALoadThatReleasedNoModuleRegistersItsTypesBehindABarrier)
+{
+	ASSERT_TRUE(IsBuilt(GetModuleFile(GetTestBinariesDir(), ModuleName)));
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	const CCoreModuleReleaseListener core;
+	CRecordingListener listener(&pool);
+	CGameModule module(&pool);
+	module.SetQuiet(true);
+
+	EXPECT_FALSE(module.Load("Core-TestGameThatIsNotBuilt", GetTestBinariesDir()));
+	EXPECT_TRUE(listener.Phases.empty()) << "a load that failed registered nothing, so it needed no barrier";
+
+	std::atomic<bool> bReading = false;
+	std::atomic<bool> bReaderStopped = false;
+	pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&bReading, &bReaderStopped]
+	{
+		bReading.store(true);
+		const auto deadline = std::chrono::steady_clock::now() + Watchdog;
+		while (!jobs::CWorkerPool::IsCancelled() && std::chrono::steady_clock::now() < deadline)
+		{
+			(void)reflect::CTypeRegistry::Get().Find("frt.STransform");
+		}
+		bReaderStopped.store(true);
+	});
+	ASSERT_TRUE(test::WaitUntil([&] { return bReading.load(); }));
+	// Bound types: an earlier test's game types are released-type stubs now, which the load binds again.
+	const auto countBound = []
+	{
+		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+		uint32 bound = 0u;
+		for (uint32 type = 0u; type < types.GetCount(); ++type)
+		{
+			bound += types.IsBound(static_cast<reflect::TypeId>(type)) ? 1u : 0u;
+		}
+		return bound;
+	};
+	const uint32 typesBefore = countBound();
+	bool bStoppedAtDiscard = false;
+	uint32 typesAtDiscard = 0u;
+	listener.OnPhase = [&] (EModuleReleasePhase Phase, const platform::SModuleImage&)
+	{
+		if (Phase == EModuleReleasePhase::Discard)
+		{
+			bStoppedAtDiscard = bReaderStopped.load();
+			typesAtDiscard = countBound();
+		}
+	};
+	const uint64 epochBefore = pool.GetEpoch();
+	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
+
+	EXPECT_EQ(listener.Phases, ExpectedPhases()) << "no barrier before the registration";
+	for (const platform::SModuleImage& image : listener.Images)
+	{
+		EXPECT_EQ(image.Begin, nullptr) << "a barrier with nothing to release has no image";
+	}
+	EXPECT_TRUE(bStoppedAtDiscard) << "the reader still ran when the types were about to be registered";
+	EXPECT_EQ(typesAtDiscard, typesBefore) << "types were registered before the drain";
+	EXPECT_GT(countBound(), typesBefore) << "Core-TestGame registers types";
+	EXPECT_GT(pool.GetEpoch(), epochBefore + 1u) << "the drain's epoch, and one more after the barrier";
+	ASSERT_FALSE(listener.Loads.empty());
+	EXPECT_EQ(listener.Loads.back().Image.Begin, module.GetImage().Begin);
+	module.Unload();
+}
+
 // Every phase across the listeners in order, the drain between Gate and Discard (a new epoch), the image mapped until
 // Verify and gone at AfterUnload, one more epoch after it; the CPU profiler collects the module's scopes by name before
 // the unload, and the scope its unload recorded (a static destructor at DLL_PROCESS_DETACH) without reading the name.
@@ -563,6 +650,10 @@ TEST(GameModule, TheBarrierRunsEveryPhaseInOrderAroundTheDrainAndTheUnload)
 	CGameModule module(&pool);
 	module.SetQuiet(true);
 	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
+	// The load's own barrier (no image, nothing to unload) is another test's.
+	first.ForgetPhases();
+	second.ForgetPhases();
+	order.clear();
 	const platform::SModuleImage image = module.GetImage();
 	first.WatchedFile = module.GetLoadedPath();
 	const auto recordScope = FindHook<RecordScopeFunction>(module, RecordScopeName);
