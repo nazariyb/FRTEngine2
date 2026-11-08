@@ -1349,7 +1349,7 @@ struct SRegistryImage
  * ThroughRedirect[i] is 1 when that name is one of the type's FormerTypeNames (the type was renamed since the image was
  * written: a record of it, or a record owning a sub-entry of it, decodes LoadedThroughRedirect, as an Analyze through the
  * old name flags it; the sub-entry itself does not, as the gatherer flags no row);
- * Asset[i] the asset type it names in CAssetTypeRegistry (former names honoured), frt.Unknown when it lacks it.
+ * Asset[i] the asset type it names in CAssetTypeRegistry (by its exact name), frt.Unknown when it lacks it.
  */
 struct SImageTypes
 {

@@ -195,9 +195,9 @@ public:
 	// "Alias:Name" (FindPrimary) or "Alias:Name#Row" (FindPrimary, then FindRow), the §4.4 text forms.
 	[[nodiscard]] std::optional<SRecordId> FindPrimaryText (FStringView Text) const;
 	/**
-	 * A row of a table record (a sub-entry whose label holds no ':', §3.6): by its key - byte for byte, else the one row
-	 * equal to it under the portable fold - or by its RowId (its SubId: the `$id` pin, else MakeRowId(key)). Table: the
-	 * table's id (canonical, then the alias index) or its record of this view.
+	 * A row of a table record (a sub-entry whose label holds no ':', §3.6): by its key, byte for byte (another case is
+	 * another key), as FindTableRow matches it - or by its RowId (its SubId: the `$id` pin, else MakeRowId(key)). Table:
+	 * the table's id (canonical, then the alias index) or its record of this view.
 	 */
 	[[nodiscard]] std::optional<SRecordId> FindRow (const SAssetId& Table, FStringView RowKey) const;
 	[[nodiscard]] std::optional<SRecordId> FindRow (const SAssetId& Table, uint64 RowId) const;
