@@ -23,7 +23,13 @@
  *
  * The cook SchemaHash, LayoutHash and DefaultsHash are compared between the cooking editor and a Release runtime (§6.6,
  * LOAD005), so they hash nothing a build configuration decides: the key field is SFieldDesc data in every configuration,
- * and no walk reads SFieldMeta.
+ * and no walk reads SFieldMeta. GatherHash ("FRT reflect gather v1") is the exception by design: it covers what
+ * gathering reads, editor-data rules included (through STypeInfo::EditorRulesHash), and ends with a byte saying whether
+ * the build has editor data; it is compared only within one build and through the registry's TagSchemaHash.
+ *   gather  u32 closure size, per member: u8 0 (no struct) or u8 1, u32 serialized field count, per field that is no
+ *           FRT_TRANSIENT member: u32 gather flags, name, u8 kind of the field's type, bundle, key field, u32 former-name
+ *           count, the names;
+ *           then the member's EditorRulesHash (8 bytes, little endian); finally u8 editor data.
  */
 namespace frt::reflect::hashes
 {
@@ -206,6 +212,62 @@ hash::SContentHash ComputeLayoutHash (const CTypeRegistry& Registry, TypeId Type
 	CHashWriter writer("FRT reflect layout v1");
 	SSchemaWalk walk { Registry, writer, false, true };
 	walk.Type(Type);
+	return writer.Finalize();
+}
+
+hash::SContentHash ComputeGatherHash (const CTypeRegistry& Registry, TypeId Type)
+{
+	CHashWriter writer("FRT reflect gather v1");
+	const STypeInfo* info = Registry.Get(Type);
+	if (info == nullptr)
+	{
+		return writer.Finalize();
+	}
+	constexpr EFieldFlags GatherFlags = EFieldFlags::EditorOnly | EFieldFlags::Searchable
+		| EFieldFlags::NotSearchable | EFieldFlags::Required | EFieldFlags::Unique | EFieldFlags::Instanceable
+		| EFieldFlags::NoCook | EFieldFlags::TagAsName;
+	writer.U32(static_cast<uint32>(info->CodeTypeClosure.size()));
+	for (const TypeId member : info->CodeTypeClosure)
+	{
+		const STypeInfo* node = Registry.Get(member);
+		if (node == nullptr || node->Kind != EKind::Struct)
+		{
+			writer.U8(0u);
+			continue;
+		}
+		writer.U8(1u);
+		// An FRT_TRANSIENT member is never serialized and gathering never reads it: runtime-only state added or moved
+		// (a LayoutHash change) gathers nothing again.
+		uint32 serialized = 0u;
+		for (const SFieldInfo& field : node->Fields)
+		{
+			serialized += HasAnyFlags(field.Flags, EFieldFlags::Transient) ? 0u : 1u;
+		}
+		writer.U32(serialized);
+		for (const SFieldInfo& field : node->Fields)
+		{
+			if (HasAnyFlags(field.Flags, EFieldFlags::Transient))
+			{
+				continue;
+			}
+			writer.U32(static_cast<uint32>(field.Flags & GatherFlags));
+			writer.Str(field.Name);
+			const STypeInfo* fieldType = Registry.Get(field.Type);
+			writer.U8(static_cast<uint8>(fieldType != nullptr ? fieldType->Kind : EKind::Struct));
+			writer.Str(field.Bundle);
+			writer.Str(field.KeyField);
+			writer.U32(static_cast<uint32>(field.FormerNames.size()));
+			for (const FStringView former : field.FormerNames)
+			{
+				writer.Str(former);
+			}
+		}
+		for (uint32 i = 0u; i < 8u; ++i)
+		{
+			writer.U8(static_cast<uint8>(node->EditorRulesHash >> (8u * i)));
+		}
+	}
+	writer.U8(FRT_WITH_EDITOR_DATA ? 1u : 0u);
 	return writer.Finalize();
 }
 

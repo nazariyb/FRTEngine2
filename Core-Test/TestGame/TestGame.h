@@ -15,7 +15,7 @@
  * test that needs it fails with a clear message when the DLL is missing there, and skips in Release (monolithic), where
  * nothing loads a game DLL.
  *
- * Its GameInstance builds nothing. Its RegisterTypes reads FRT_TEST_GAME_VARIANT (base, default, insert, renamed, layout,
+ * Its GameInstance builds nothing. Its RegisterTypes reads FRT_TEST_GAME_VARIANT (base, default, insert, renamed, layout, rules,
  * field: the variants of the M5 brief's conventions) and registers the variant's types: TestGame.Weapon (a primary data
  * asset with a reference of each kind to every Core asset type that has a reflected type, frt.Transform and frt.Color
  * fields, the enum TestGame.Damage, the computed tag DPS and an upgrader from version 1), TestGame.AmmoRow (a row type)

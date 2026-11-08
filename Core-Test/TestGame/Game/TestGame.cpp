@@ -29,7 +29,9 @@ using namespace frt::test_game;
  *	- insert   TestGame.Inserted is registered before the others, so in a fresh process every game TypeId moves by one;
  *	- renamed  TestGame.Weapon is registered as TestGame.Blaster with FormerTypeNames("TestGame.Weapon");
  *	- layout   TestGame.Weapon's fields behind two FRT_TRANSIENT members (LayoutHash only: the same schema, defaults and tags);
- *	- field    TestGame.Weapon gains a searchable field, Weight (its TagSchemaHash changes, no other type's does).
+ *	- field    TestGame.Weapon gains a searchable field, Weight (its TagSchemaHash changes, no other type's does);
+ *	- rules    TestGame.Weapon's Damage gains meta::FormerNames("Dmg") and meta::Range(0, 11): the same tag keys, defaults
+ *	           and schema record, only what gathering reads besides them (TagSchemaHash v6) changes.
  */
 namespace frt::test_game::types
 {
@@ -73,6 +75,7 @@ struct SWeapon { FRT_TEST_WEAPON_MEMBERS(10) };
 struct SWeaponDefault { FRT_TEST_WEAPON_MEMBERS(11) };
 struct SBlaster { FRT_TEST_WEAPON_MEMBERS(10) };
 struct SWeaponField { FRT_TEST_WEAPON_MEMBERS(10) int32 Weight = 5; };
+struct SWeaponRules { FRT_TEST_WEAPON_MEMBERS(10) };
 // The same fields behind 16 bytes of runtime-only state (FRT_TRANSIENT): every offset moves, the schema does not.
 struct SWeaponLayout
 {
@@ -122,6 +125,7 @@ FRT_DECLARE_TYPE(frt::test_game::types::SWeapon, "TestGame.Weapon");
 FRT_DECLARE_TYPE(frt::test_game::types::SWeaponDefault, "TestGame.Weapon");
 FRT_DECLARE_TYPE(frt::test_game::types::SWeaponLayout, "TestGame.Weapon");
 FRT_DECLARE_TYPE(frt::test_game::types::SWeaponField, "TestGame.Weapon");
+FRT_DECLARE_TYPE(frt::test_game::types::SWeaponRules, "TestGame.Weapon");
 FRT_DECLARE_TYPE(frt::test_game::types::SBlaster, "TestGame.Blaster");
 FRT_DECLARE_TYPE(frt::test_game::types::SGadget, "TestGame.Gadget");
 FRT_DECLARE_TYPE(frt::test_game::types::SInserted, "TestGame.Inserted");
@@ -134,6 +138,8 @@ FRT_REFLECT_END()
 
 #define FRT_TEST_WEAPON_FIELDS \
 	FRT_FIELD(Damage) \
+	FRT_TEST_WEAPON_FIELDS_AFTER_DAMAGE
+#define FRT_TEST_WEAPON_FIELDS_AFTER_DAMAGE \
 	FRT_FIELD(RoundsPerMinute) \
 	FRT_FIELD(DamageType) \
 	FRT_FIELD(Muzzle) \
@@ -177,6 +183,13 @@ FRT_REFLECT_STRUCT(frt::test_game::types::SWeaponField, meta::Primary("Weapon"),
 	FRT_FIELD(Weight)
 FRT_REFLECT_END()
 
+FRT_REFLECT_STRUCT(frt::test_game::types::SWeaponRules, meta::Primary("Weapon"), meta::Version(2),
+	meta::Upgrade(1, &frt::test_game::types::UpgradeWeaponV1),
+	meta::ComputedTag<&frt::test_game::types::ComputeDps<frt::test_game::types::SWeaponRules>>("DPS"))
+	FRT_FIELD(Damage, meta::FormerNames("Dmg"), meta::Range(0.0, 11.0))
+	FRT_TEST_WEAPON_FIELDS_AFTER_DAMAGE
+FRT_REFLECT_END()
+
 FRT_REFLECT_STRUCT(frt::test_game::types::SBlaster, meta::Primary("Weapon"), meta::Version(2),
 	meta::FormerTypeNames("TestGame.Weapon"),
 	meta::Upgrade(1, &frt::test_game::types::UpgradeWeaponV1),
@@ -184,6 +197,7 @@ FRT_REFLECT_STRUCT(frt::test_game::types::SBlaster, meta::Primary("Weapon"), met
 	FRT_TEST_WEAPON_FIELDS
 FRT_REFLECT_END()
 #undef FRT_TEST_WEAPON_FIELDS
+#undef FRT_TEST_WEAPON_FIELDS_AFTER_DAMAGE
 
 FRT_REFLECT_STRUCT(frt::test_game::types::SGadget, meta::DataAsset)
 	FRT_FIELD(Charges)
@@ -219,6 +233,10 @@ void RegisterVariantTypes (const reflect::STypeRegistrar& Registrar, FStringView
 	else if (Variant == "field")
 	{
 		(void)FRT_REGISTER_TYPES(Registrar, SWeaponField, SAmmoRow, SGadget);
+	}
+	else if (Variant == "rules")
+	{
+		(void)FRT_REGISTER_TYPES(Registrar, SWeaponRules, SAmmoRow, SGadget);
 	}
 	else
 	{

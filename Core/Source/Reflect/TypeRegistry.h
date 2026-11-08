@@ -77,6 +77,10 @@ struct SSchemaRecord
 	hash::SContentHash LayoutHash;
 	hash::SContentHash DefaultsHash;
 	hash::SContentHash CodeStamp;
+	// What gathering reads from the type's closure besides its tag keys and defaults (hashes::ComputeGatherHash): part of
+	// the record, so a module reload that changes only a former name, a flag or a Range reports the type changed and the
+	// registry compares its TagSchemaHash, which includes this.
+	hash::SContentHash GatherHash;
 
 	[[nodiscard]] bool operator== (const SSchemaRecord&) const = default;
 };
@@ -190,6 +194,10 @@ struct STypeInfo
 	std::span<const SReferenceInfo> References;
 	std::span<const TypeId> CodeTypeClosure;  // the types whose code a payload runs: itself, base, nested, containers, custom
 	std::span<const uint8> DefaultImage;      // cook-variant default value image (a struct's; empty for other kinds)
+	// XXH3 of the editor-data rules of the type's own fields that gathering checks (meta::Range's Min and Max, meta::
+	// AllowedTypes), in field order; 0 for a type with none and in a build without editor data. Copied out of the
+	// descriptor while bound, so a released type's stub keeps it (hashes::ComputeGatherHash reads it).
+	uint64 EditorRulesHash = 0u;
 
 	bool bBound = false;
 	bool bCore = false;
@@ -345,6 +353,13 @@ inline constexpr FStringLiteral DataTableName = "frt.DataTable";
  *   FRT_TRANSIENT members included (in-place rows, §8.13).
  * - DefaultsHash: the type's cook-variant default value image (STypeInfo::DefaultImage) and the version and upgrader
  *   versions of every type in its code closure.
+ * - GatherHash: what gathering (Assets/Pipeline/Gather.cpp) reads from the structs of the type's code closure besides
+ *   the tag keys and defaults: per serialized field its name, its type's kind (not the type's name, so renaming a nested
+ *   type changes nothing), its gather-relevant flags (EditorOnly, Searchable, NotSearchable, Required, Unique,
+ *   Instanceable, NoCook, TagAsName; an FRT_TRANSIENT member has no entry), its bundle, key field and former names; per struct STypeInfo::EditorRulesHash
+ *   (meta::Range, meta::AllowedTypes); and a byte saying whether the build has editor data. Unlike the others it depends
+ *   on the build configuration, by design: it is compared only within one build (a module reload) and through the
+ *   registry's TagSchemaHash (a snapshot of this build's), never with a cooked runtime.
  * The record's CodeStamp is the registering module's (when the type has functions), copied, not hashed.
  */
 namespace hashes
@@ -352,5 +367,6 @@ namespace hashes
 [[nodiscard]] FRT_CORE_API hash::SContentHash ComputeSchemaHash (const CTypeRegistry& Registry, TypeId Type, bool bCook);
 [[nodiscard]] FRT_CORE_API hash::SContentHash ComputeLayoutHash (const CTypeRegistry& Registry, TypeId Type);
 [[nodiscard]] FRT_CORE_API hash::SContentHash ComputeDefaultsHash (const CTypeRegistry& Registry, TypeId Type);
+[[nodiscard]] FRT_CORE_API hash::SContentHash ComputeGatherHash (const CTypeRegistry& Registry, TypeId Type);
 }
 }

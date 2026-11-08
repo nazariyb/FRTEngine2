@@ -1,12 +1,14 @@
 #include "Reflect/TypeRegistry.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <new>
 #include <utility>
 #include <vector>
 
 #include "Asserts.h"
+#include "Hash/StableHash.h"
 #include "Log/Log.h"
 #include "Reflect/Builtins.h"
 #include "Reflect/CookedWriter.h"
@@ -599,6 +601,7 @@ void CFinalizer::Run ()
 		info.Schema.SchemaHashCook = hashes::ComputeSchemaHash(Registry, id, true);
 		info.Schema.LayoutHash = hashes::ComputeLayoutHash(Registry, id);
 		info.Schema.DefaultsHash = hashes::ComputeDefaultsHash(Registry, id);
+		info.Schema.GatherHash = hashes::ComputeGatherHash(Registry, id);
 		info.Schema.CodeStamp = {};
 		const SEntry& entry = S.Entries[id];
 		if (info.bHasFunctions && !info.bCore && entry.Module < S.Modules.Count)
@@ -992,6 +995,41 @@ void CFinalizer::DeriveClosure (TypeId Id)
 	}
 	std::copy(closure.begin(), closure.end(), slots);
 	info.CodeTypeClosure = std::span<const TypeId>(slots, closure.size());
+
+	// The editor-data rules gathering checks (DATA002, DATA005), out of the descriptor while it is bound: a stub keeps
+	// the value its last Finalize derived.
+	info.EditorRulesHash = 0u;
+#if FRT_WITH_EDITOR_DATA
+	if (info.Desc != nullptr && info.Kind == EKind::Struct)
+	{
+		std::vector<uint8> rules;
+		const auto append = [&rules] (const void* Bytes, size_t Size)
+		{
+			rules.insert(rules.end(), static_cast<const uint8*>(Bytes), static_cast<const uint8*>(Bytes) + Size);
+		};
+		for (uint32 f = 0u; f < info.Desc->Fields.size(); ++f)
+		{
+			const SFieldMeta* meta = info.Desc->Fields[f].Meta;
+			if (meta == nullptr || (std::isnan(meta->Min) && std::isnan(meta->Max) && meta->AllowedTypes.empty()))
+			{
+				continue;
+			}
+			append(&f, sizeof(f));
+			append(&meta->Min, sizeof(meta->Min));
+			append(&meta->Max, sizeof(meta->Max));
+			const uint32 allowed = static_cast<uint32>(meta->AllowedTypes.size());
+			append(&allowed, sizeof(allowed));
+			for (const FStringLiteral& name : meta->AllowedTypes)
+			{
+				const FStringView text(name);
+				const uint32 length = text.Len();
+				append(&length, sizeof(length));
+				append(text.GetData(), text.Len());
+			}
+		}
+		info.EditorRulesHash = rules.empty() ? 0u : hash::Xxh3_64(std::span<const uint8>(rules));
+	}
+#endif
 }
 
 
