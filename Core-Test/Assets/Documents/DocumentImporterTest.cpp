@@ -46,6 +46,20 @@ FRT_REFLECT_STRUCT(documenttest::SGizmo, meta::DataAsset, meta::FormerTypeNames(
 	FRT_FIELD(Charges)
 FRT_REFLECT_END()
 
+namespace documenttest
+{
+// A row type renamed from DocTest.Magazine (its tables keep the old $rowType).
+struct SClip
+{
+	int32 Rounds = 30;
+};
+}
+
+FRT_DECLARE_TYPE(documenttest::SClip, "DocTest.Clip");
+FRT_REFLECT_STRUCT(documenttest::SClip, meta::TableRow, meta::FormerTypeNames("DocTest.Magazine"))
+	FRT_FIELD(Rounds)
+FRT_REFLECT_END()
+
 
 namespace
 {
@@ -307,6 +321,32 @@ TEST(DocumentImporterTest, ANewerDocumentIsType005AndAFormerTypeNameRoutesThroug
 	AppendRecordUpsert(old, MakeSettings(FindImporter("Document")), "/Project/Gadgets/Old.frt", delta);
 	ASSERT_EQ(delta.RecordUpserts.size(), 1u);
 	EXPECT_TRUE(HasAnyFlags(delta.RecordUpserts[0].Flags, ERecordFlags::LoadedThroughRedirect));
+}
+
+TEST(DocumentImporterTest, ATableReadThroughARenamedRowTypeIsLoadedThroughRedirectOnItsRecordAlone)
+{
+	// A $rowType that is a FormerTypeName routes the table through the redirect: its record is LoadedThroughRedirect, its
+	// rows are not. A snapshot or journal decode in a process that renamed the row type flags the same entries
+	// (RegistryTypeTablesTest's AnEntryWhoseTypeWasRenamedDecodesLoadedThroughRedirectFromTheSnapshotAndTheJournal).
+	const test::CScopedTestTypes types { test::TypeDescOf<documenttest::SClip>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId clip = test::CScopedTestTypes::Find<documenttest::SClip>();
+	const CImporterTree tree("Перейменований рядок");
+	tree.Write("Data/Clips.frt", "$type: frt.DataTable\n$rowType: DocTest.Magazine\nRows:\n  A: { Rounds: 10 }\n  B: {}\n");
+
+	const SAnalyzeResult table = AnalyzeDocument(tree, "Data/Clips.frt");
+	EXPECT_EQ(table.Status, EImportStatus::Analyzed) << DescribeDiagnostics(table).CStr();
+	EXPECT_TRUE(table.bThroughRedirect);
+	SRegistryDelta delta;
+	AppendRecordUpsert(table, MakeSettings(FindImporter("Document")), "/Project/Data/Clips.frt", delta);
+	ASSERT_EQ(delta.RecordUpserts.size(), 1u);
+	EXPECT_TRUE(HasAnyFlags(delta.RecordUpserts[0].Flags, ERecordFlags::LoadedThroughRedirect));
+	ASSERT_EQ(delta.RecordUpserts[0].SubEntries.size(), 2u);
+	for (const SSubEntryDecl& row : delta.RecordUpserts[0].SubEntries)
+	{
+		EXPECT_EQ(row.Type, clip) << row.Label.CStr();
+		EXPECT_FALSE(HasAnyFlags(row.Flags, ERecordFlags::LoadedThroughRedirect)) << row.Label.CStr();
+	}
 }
 
 TEST(DocumentImporterTest, TheTreeCacheServesTheSecondAnalyzeOfADocumentWithoutAParse)

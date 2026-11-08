@@ -732,7 +732,8 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 		}
 		return static_cast<reflect::TypeId>(types.Reflected[Index]);
 	};
-	// A type renamed since the image was written (its stored name is a FormerTypeName): the entry is LoadedThroughRedirect.
+	// A type renamed since the image was written (its stored name is a FormerTypeName): the record of that type, or owning a
+	// sub-entry of it, is LoadedThroughRedirect; a sub-entry never is (the gatherer flags no row either).
 	const auto redirectOf = [&] (uint16 Index) -> ERecordFlags
 	{
 		return Index < types.ThroughRedirect.size() && types.ThroughRedirect[Index] != 0u ? ERecordFlags::LoadedThroughRedirect
@@ -822,8 +823,8 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 			SSubEntryDecl decl;
 			decl.Label = FString(name(sub.Label));
 			decl.SubId = sub.SubId;
-			decl.Flags = sub.Flags | redirectOf(sub.Type);
-			record.Flags |= redirectOf(sub.Type);   // a renamed row type: the record was read through it, as Analyze says
+			decl.Flags = sub.Flags;
+			record.Flags |= redirectOf(sub.Type);   // a renamed row type: the record (not the row) was read through it, as Analyze says
 			const std::optional<reflect::TypeId> subType = findType(sub.Type);
 			decl.Type = subType.value_or(reflect::InvalidTypeId);
 			makeTags(sub.Tags, decl.Tags);

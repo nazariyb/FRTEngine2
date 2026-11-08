@@ -366,9 +366,11 @@ TEST(RegistryTypeTablesTest, AnEdgesExpectedTypeAndANameTargetSurviveTheSnapshot
 TEST(RegistryTypeTablesTest, AnEntryWhoseTypeWasRenamedDecodesLoadedThroughRedirectFromTheSnapshotAndTheJournal)
 {
 	// A snapshot and a journal store type names. Read in a process where the type is renamed (the stored name is one of
-	// its FormerTypeNames), the entry keeps its tags and decodes LoadedThroughRedirect, as an Analyze through the old name
-	// marks it (is:redirected, resave --redirected): the record of a renamed type, a sub-entry of a renamed row type and
-	// its owner record. The flag is stored like any other, so it survives later snapshots until the file is saved again.
+	// its FormerTypeNames), the entry keeps its tags and its record decodes LoadedThroughRedirect, as an Analyze through the
+	// old name marks it (is:redirected, resave --redirected): the record of a renamed type, and the record owning a
+	// sub-entry of a renamed row type, but not that sub-entry (the gatherer flags no row: DocumentImporterTest's
+	// ATableReadThroughARenamedRowTypeIsLoadedThroughRedirectOnItsRecordAlone), so a scan and a reload agree. The flag is
+	// stored like any other, so it survives later snapshots until the file is saved again.
 	const std::filesystem::path dir = std::filesystem::temp_directory_path()
 		/ FString::Format("FRT Типи {} {}", platform::GetCurrentProcessId(), "redirect").ToPath();
 	std::error_code ec;
@@ -432,7 +434,7 @@ TEST(RegistryTypeTablesTest, AnEntryWhoseTypeWasRenamedDecodesLoadedThroughRedir
 	EXPECT_FALSE(HasAnyFlags(upsertOf("/Project/Crate.frt").Flags, ERecordFlags::StaleTags)) << "the same schema: tags kept";
 	ASSERT_EQ(upsertOf("/Project/Table.frt").SubEntries.size(), 1u);
 	EXPECT_EQ(upsertOf("/Project/Table.frt").SubEntries[0].Type, line);
-	EXPECT_TRUE(HasAnyFlags(upsertOf("/Project/Table.frt").SubEntries[0].Flags, Redirect));
+	EXPECT_FALSE(HasAnyFlags(upsertOf("/Project/Table.frt").SubEntries[0].Flags, Redirect)) << "the row is not flagged, as by an Analyze";
 	EXPECT_TRUE(HasAnyFlags(upsertOf("/Project/Table.frt").Flags, Redirect)) << "read through its renamed row type";
 	EXPECT_FALSE(HasAnyFlags(upsertOf("/Project/Rock.png").Flags, Redirect));
 
@@ -450,7 +452,7 @@ TEST(RegistryTypeTablesTest, AnEntryWhoseTypeWasRenamedDecodesLoadedThroughRedir
 	SAssetData rowData;
 	ASSERT_TRUE(loaded.Live().GetRecord(FindRecord(loaded.Live(), "/Project/Table.frt#row:A"), rowData));
 	EXPECT_EQ(rowData.Type, line);
-	EXPECT_TRUE(HasAnyFlags(rowData.Flags, Redirect));
+	EXPECT_FALSE(HasAnyFlags(rowData.Flags, Redirect)) << "the row is not flagged, as by an Analyze";
 	EXPECT_FALSE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Rock.png"), Redirect));
 
 	SLoadedSnapshots read = ReadSnapshots(sources, mountUpserts);
@@ -462,7 +464,7 @@ TEST(RegistryTypeTablesTest, AnEntryWhoseTypeWasRenamedDecodesLoadedThroughRedir
 		EXPECT_EQ(HasAnyFlags(record.Flags, Redirect), bRenamed) << record.FileMountPath.CStr();
 		for (const SSubEntryDecl& sub : record.SubEntries)
 		{
-			EXPECT_TRUE(HasAnyFlags(sub.Flags, Redirect)) << sub.Label.CStr();
+			EXPECT_FALSE(HasAnyFlags(sub.Flags, Redirect)) << sub.Label.CStr();
 		}
 		++checked;
 	}

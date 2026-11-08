@@ -3459,8 +3459,8 @@ public:
 			{
 				flags |= ERecordFlags::Schemaless | ERecordFlags::StaleTags;
 			}
-			// A type renamed since the image was written (MakeImageDelta's rule): the record, and a sub-entry of it, decode
-			// LoadedThroughRedirect.
+			// A type renamed since the image was written (MakeImageDelta's rule): the record of that type, or owning a
+			// sub-entry of it, decodes LoadedThroughRedirect; the sub-entry itself does not (an Analyze flags no row).
 			const auto redirectOf = [&resolved] (uint16 Index)
 			{
 				return Index < resolved.ThroughRedirect.size() && resolved.ThroughRedirect[Index] != 0u
@@ -3527,7 +3527,7 @@ public:
 				const SImageSubEntry& entry = Image.SubEntries[i];
 				const reflect::TypeId subType = typeIdOf(entry.Type);
 				const bool bSubTyped = typeOf[entry.Type] >= 0;
-				ERecordFlags subFlags = (entry.Flags & ~ERecordFlags::HasProblems) | redirectOf(entry.Type);
+				ERecordFlags subFlags = entry.Flags & ~ERecordFlags::HasProblems;
 				if (!bSubTyped)
 				{
 					subFlags |= ERecordFlags::Schemaless | ERecordFlags::StaleTags;
