@@ -504,11 +504,12 @@ Rows:
   (`Assets/Pipeline/TreeCache.h`), so gathering again after a type change parses nothing. The type's upgraders run on the
   tree first; a `$version` above the type's is `TYPE005`, gathered by the fields that match.
 - **Gathering** (`Pipeline/Gather.h`): a tag per searchable field path, and an edge per reference with its field path,
-  flags (`Hard` or soft, `Row`, `Bundle`, `EditorOnly`) and expected type. A single-value field the document leaves out
-  gets the type's default tag value, so a query on a default matches files that never wrote it; a multi-value one (the
-  elements of an array or a keyed array) gets no tags from the C++ default. The effective value of a field is C++
-  default < table `Defaults:` < its own key; `~` removes an inherited key; keyed arrays and string maps merge per key,
-  plain arrays and structs replace whole (`meta::Instanceable` structs and structs of role `Component` merge per field).
+  flags (`Hard` or soft, `Row`, `Bundle`, `EditorOnly`) and expected type. A field the document leaves out gets its C++
+  default's tags, single-value and multi-value alike (containers, flag sets, the sub-fields a keyed entry leaves out), so
+  a query on a default matches files that never wrote it; no problem, edge or `Unique` value comes from a default. The
+  effective value of a field is C++ default < table `Defaults:` < its own key; `~` removes an inherited key; keyed arrays
+  and string maps merge per key (over the default's entries too), plain arrays and structs replace whole
+  (`meta::Instanceable` structs and structs of role `Component` merge per field).
   For a table, one row sub-entry per key in the row type's table.
   Problems: `TYPE003` (unknown keys, kept), `TYPE004`, `ROW001`, `DATA001`-`004` (`Range` only in a tool build) and
   `DATA007` from `meta::Validate`, all in `$Problems`, so `is:problem` finds them with nothing opened.

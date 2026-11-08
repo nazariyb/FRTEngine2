@@ -341,6 +341,8 @@ const STypeInfo* FindBound (FStringView Name, bool& bOutRedirect) noexcept
  * which is what a person edits to fix it: the resolver's provenance when it kept one (`explain` asks for it; a scan's
  * resolution does not), else the file's `.meta` when its Settings hold the field (at the key's line), read only now, on
  * this error path. False when neither says: a rule or the field's default sets it, and Diagnostic keeps naming the CSV.
+ * The meta's line is what it was at this Analyze: a meta edit that changes no setting does not analyze the file again,
+ * so the stored problem keeps the old line until something else does (CsvTableImporter.h).
  */
 bool LocateSetting (const SAnalyzeInput& In, const SResolvedSettings& Settings, FStringView Field, SDiagnostic& Diagnostic)
 {

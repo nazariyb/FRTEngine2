@@ -50,7 +50,11 @@
  *    Browser's slow columns read a CSV table's rows from a cached tree, the one way they read any table's.
  *
  * Tables are primary with alias DataTable: the record has ERecordFlags::Primary and PrimaryName = the file's stem
- * (`Ammo.table.csv` is DataTable:Ammo). Safe on workers; reads nothing but the file, the type registry and the context.
+ * (`Ammo.table.csv` is DataTable:Ammo). Safe on workers; reads nothing but the file, the type registry and the context,
+ * except on step 1's settings errors, which read the file's `.meta` to place the problem when the resolver kept no
+ * provenance (a scan resolves without it, explain with it). That location is not part of what decides re-analysis: an
+ * edit of the meta that moves the key's line without changing a setting leaves the stored problem at the old line until
+ * the file is analyzed again, and explain names the deciding rule file where a scan names the meta or the CSV.
  */
 namespace frt::assets
 {
