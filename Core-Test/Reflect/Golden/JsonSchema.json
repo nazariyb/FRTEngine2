@@ -93,6 +93,64 @@
   ],
   "additionalProperties": true,
   "$defs": {
+    "$assetRef": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "A reference to an asset (§4.4): its GUID, a sub-asset label or native id, and a path hint; or null.",
+      "required": [
+        "$asset"
+      ],
+      "properties": {
+        "$asset": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-fA-F]{32}$"
+        },
+        "sub": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "$rowRef": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "A reference to a table row (§4.4): the table's GUID, the row key, the row's id when it differs from the key's hash, and a path hint; or null.",
+      "required": [
+        "$asset",
+        "row"
+      ],
+      "properties": {
+        "$asset": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-fA-F]{32}$"
+        },
+        "row": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,62}$"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^\\$[0-9a-f]{16}$"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
     "SchemaTest.AmmoRow": {
       "type": "object",
       "properties": {
@@ -123,6 +181,9 @@
             "object",
             "null"
           ],
+          "patternProperties": {
+            "^\\$(?![0-9a-f]{16}$)": {}
+          },
           "additionalProperties": {
             "anyOf": [
               {
@@ -135,7 +196,17 @@
           }
         },
         "Tracer": {
-          "$ref": "#/$defs/assetRef"
+          "$ref": "#/$defs/$assetRef"
+        },
+        "Recoil": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SchemaTest.Recoil@row"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": true
@@ -216,6 +287,25 @@
       },
       "additionalProperties": true
     },
+    "SchemaTest.Recoil@row": {
+      "type": "object",
+      "description": "SchemaTest.Recoil as a table row's meta::Instanceable field: overridden per sub-field, and a sub-field may be null to drop what Defaults set.",
+      "properties": {
+        "Pitch": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "Yaw": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
     "SchemaTest.Weapon": {
       "type": "object",
       "properties": {
@@ -245,6 +335,9 @@
         },
         "FireModes": {
           "type": "object",
+          "patternProperties": {
+            "^\\$(?![0-9a-f]{16}$)": {}
+          },
           "additionalProperties": {
             "anyOf": [
               {
@@ -273,6 +366,9 @@
         },
         "Multipliers": {
           "type": "object",
+          "patternProperties": {
+            "^\\$(?![0-9a-f]{16}$)": {}
+          },
           "additionalProperties": {
             "type": [
               "number",
@@ -287,10 +383,10 @@
           ]
         },
         "Icon": {
-          "$ref": "#/$defs/assetRef"
+          "$ref": "#/$defs/$assetRef"
         },
         "Ammo": {
-          "$ref": "#/$defs/rowRef"
+          "$ref": "#/$defs/$rowRef"
         },
         "Tint": {
           "$ref": "#/$defs/frt.Color"
@@ -303,32 +399,6 @@
           "type": "number",
           "description": "Former name of Damage: read as Damage, and the next save writes Damage.",
           "deprecationMessage": "renamed to Damage"
-        }
-      },
-      "additionalProperties": true
-    },
-    "assetRef": {
-      "type": [
-        "object",
-        "null"
-      ],
-      "description": "A reference to an asset (§4.4): its GUID, a sub-asset label or native id, and a path hint; or null.",
-      "required": [
-        "$asset"
-      ],
-      "properties": {
-        "$asset": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^[0-9a-fA-F]{32}$"
-        },
-        "sub": {
-          "type": "string"
-        },
-        "path": {
-          "type": "string"
         }
       },
       "additionalProperties": true
@@ -453,38 +523,6 @@
           }
         }
       ],
-      "additionalProperties": true
-    },
-    "rowRef": {
-      "type": [
-        "object",
-        "null"
-      ],
-      "description": "A reference to a table row (§4.4): the table's GUID, the row key, the row's id when it differs from the key's hash, and a path hint; or null.",
-      "required": [
-        "$asset",
-        "row"
-      ],
-      "properties": {
-        "$asset": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^[0-9a-fA-F]{32}$"
-        },
-        "row": {
-          "type": "string",
-          "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,62}$"
-        },
-        "id": {
-          "type": "string",
-          "pattern": "^\\$[0-9a-f]{16}$"
-        },
-        "path": {
-          "type": "string"
-        }
-      },
       "additionalProperties": true
     }
   }

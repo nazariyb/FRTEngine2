@@ -16,24 +16,36 @@
 /**
  * The schema is built as a CDataTree (the one tree type; its builder also refuses a key written twice in one object)
  * and printed as indented JSON at the end: strings are the tree's quoted scalars, numbers and booleans its plain ones.
+ * The writer exists only with editor data (meta::Keyed's key field, SFieldMeta's Range and Tooltip); a build without
+ * it refuses to write (WriteJsonSchema).
  */
 namespace frt::reflect
 {
+#if FRT_WITH_EDITOR_DATA
 namespace
 {
 constexpr FStringLiteral DraftUri = "http://json-schema.org/draft-07/schema#";
-constexpr FStringLiteral AssetRefDef = "assetRef";
-constexpr FStringLiteral RowRefDef = "rowRef";
+// The fixed $defs entries start with '$' and a row type's per-sub-field twin ends in "@row": no reflected type's name
+// can (IsValidTypeName: [A-Za-z_][A-Za-z0-9_.-]*), so neither collides with a type's entry.
+constexpr FStringLiteral AssetRefDef = "$assetRef";
+constexpr FStringLiteral RowRefDef = "$rowRef";
+constexpr FStringLiteral RowOverlaySuffix = "@row";
 // §3.6's row key grammar, §4.3's native id, §4.2's GUID (any case, as SGuid::Parse reads it).
 constexpr FStringLiteral RowKeyPattern = "^[A-Za-z_][A-Za-z0-9_.-]{0,62}$";
 constexpr FStringLiteral NativeIdPattern = "^\\$[0-9a-f]{16}$";
 constexpr FStringLiteral GuidPattern = "^[0-9a-fA-F]{32}$";
+// A reserved $-key ($note, later $prefab, $instance, ...; [G5]: at any depth) in a map whose other keys are entries; a
+// key in §4.3's native id form ($ and 16 hex digits) is an entry keyed by id, so it is not one.
+constexpr FStringLiteral ReservedKeyPattern = "^\\$(?![0-9a-f]{16}$)";
 
 // What a field adds to its value's schema.
 struct SValueExtras
 {
 	bool bNullable = false;
 	bool bRequired = false;
+	// A meta::Instanceable struct field of a table row: overridden per sub-field (§6.5), so it refers to the struct's
+	// "@row" twin, whose sub-fields take null as well.
+	bool bRowOverlay = false;
 	FStringView Description;
 	FString Deprecation;
 	std::optional<double> Min;
@@ -55,11 +67,6 @@ void GetIntegerBounds (EKind Kind, std::optional<double>& OutMin, std::optional<
 	case EKind::UInt64: OutMin = 0.0; break;
 	default: break;
 	}
-}
-
-[[nodiscard]] bool IsIntegerKind (EKind Kind) noexcept
-{
-	return Kind >= EKind::Int8 && Kind <= EKind::UInt64;
 }
 
 class CSchemaWriter
@@ -97,13 +104,16 @@ public:
 			B.End();
 		}
 		B.End();
-		Key("allOf");
-		B.BeginSequence(0u, 0u);
-		for (const SName& name : DocumentNames)
+		if (!DocumentNames.empty())   // draft-07: allOf holds one schema at least
 		{
-			WriteBranch("$type", name.Name.View(), [&] { KeyText("$ref", DefRef(Registry.Get(name.Type)->Name).View()); });
+			Key("allOf");
+			B.BeginSequence(0u, 0u);
+			for (const SName& name : DocumentNames)
+			{
+				WriteBranch("$type", name.Name.View(), [&] { KeyText("$ref", DefRef(Registry.Get(name.Type)->Name).View()); });
+			}
+			B.End();
 		}
-		B.End();
 		KeyBool("additionalProperties", true);
 		Key("$defs");
 		WriteDefs();
@@ -210,6 +220,37 @@ private:
 		const auto byName = [] (const SName& A, const SName& B) { return A.Name.View() < B.Name.View(); };
 		std::sort(DocumentNames.begin(), DocumentNames.end(), byName);
 		std::sort(RowNames.begin(), RowNames.end(), byName);
+		Overlaid.assign(Registry.GetCount(), false);
+		for (const SName& name : RowNames)
+		{
+			ReachOverlays(*Registry.Get(name.Type));
+		}
+	}
+
+	// The meta::Instanceable struct fields of Info, a row type or a row overlay, as GetFieldExtras marks them: each
+	// struct gets an "@row" twin, and so do the Instanceable struct fields inside it.
+	void ReachOverlays (const STypeInfo& Info)
+	{
+		std::vector<std::pair<const STypeInfo*, size_t>> fields;
+		CollectFields(Info, 0u, fields);
+		for (const auto& [owner, index] : fields)
+		{
+			const SFieldInfo& field = owner->Fields[index];
+			const STypeInfo* type = Registry.Get(field.Type);
+			if (!HasAnyFlags(field.Flags, EFieldFlags::Instanceable) || type == nullptr || type->Kind != EKind::Struct
+				|| field.Type >= Overlaid.size() || Overlaid[field.Type])
+			{
+				continue;
+			}
+			Overlaid[field.Type] = true;
+			Overlays.push_back(field.Type);
+			ReachOverlays(*type);
+		}
+	}
+
+	[[nodiscard]] static FString GetOverlayName (FStringView TypeName)
+	{
+		return FString::Format("{}{}", TypeName, RowOverlaySuffix);
 	}
 
 	// ---- Builder helpers ----
@@ -373,6 +414,18 @@ private:
 		}
 	}
 
+	// In a map whose keys are entries (a keyed array, a string map): reserved $-keys are no entries, so draft-07's
+	// additionalProperties, which applies to the keys patternProperties does not match, leaves them alone.
+	void WriteReservedKeys ()
+	{
+		Key("patternProperties");
+		B.BeginMap(0u, 0u);
+		Key(ReservedKeyPattern);
+		B.BeginMap(0u, 0u);
+		B.End();
+		B.End();
+	}
+
 	// An element below a container: the field's range and nothing else of its annotations.
 	[[nodiscard]] static SValueExtras ForElement (const SValueExtras& Extras, bool bNullable)
 	{
@@ -406,7 +459,14 @@ private:
 			return;
 		}
 		case EKind::Struct: case EKind::Enum: case EKind::Flags: case EKind::Custom:
-			WriteRef(info->Name, Extras);
+			if (Extras.bRowOverlay && info->Kind == EKind::Struct)
+			{
+				WriteRef(GetOverlayName(info->Name).View(), Extras);
+			}
+			else
+			{
+				WriteRef(info->Name, Extras);
+			}
 			return;
 		case EKind::AssetRef: case EKind::SoftAssetRef:
 		{
@@ -448,6 +508,7 @@ private:
 			{
 				// meta::Keyed: a mapping keyed by the key field (§6.3.3); an entry may be a tombstone.
 				KeyType("object", Extras.bNullable);
+				WriteReservedKeys();
 				Key("additionalProperties");
 				WriteValue(info->Element, ForElement(Extras, true));
 			}
@@ -464,11 +525,12 @@ private:
 			break;
 		case EKind::StringMap:
 			KeyType("object", Extras.bNullable);
+			WriteReservedKeys();
 			Key("additionalProperties");
 			WriteValue(info->Element, ForElement(Extras, true));
 			break;
 		default:
-			if (IsIntegerKind(info->Kind))
+			if (detail::IsIntegerKind(info->Kind))
 			{
 				KeyType("integer", Extras.bNullable);
 				std::optional<double> min;
@@ -499,13 +561,13 @@ private:
 		const SFieldInfo& field = Info.Fields[Index];
 		SValueExtras extras;
 		extras.bNullable = bRow;
+		extras.bRowOverlay = bRow && HasAnyFlags(field.Flags, EFieldFlags::Instanceable);
 		extras.bRequired = HasAnyFlags(field.Flags, EFieldFlags::Required);
 		extras.KeyField = field.KeyField;
 		if (HasAnyFlags(field.Flags, EFieldFlags::Deprecated))
 		{
 			extras.Deprecation = FString::Format("{} is deprecated: it is read, but no longer written", field.Name);
 		}
-#if FRT_WITH_EDITOR_DATA
 		// Editor metadata is not copied into the registry: the bound descriptor holds it (same field order).
 		if (Info.bBound && Info.Desc != nullptr && Index < Info.Desc->Fields.size())
 		{
@@ -522,7 +584,6 @@ private:
 				}
 			}
 		}
-#endif
 		return extras;
 	}
 
@@ -544,21 +605,27 @@ private:
 		}
 	}
 
-	void WriteStructDef (const STypeInfo& Info)
+	// A struct's entry; bOverlay: its "@row" twin, the struct as an Instanceable field of a table row overrides it, per
+	// sub-field, so every sub-field also takes null (a `~` drops what Defaults set, §6.5).
+	void WriteStructDef (const STypeInfo& Info, bool bOverlay)
 	{
-		const bool bRow = Info.Role == ETypeRole::TableRow;
+		const bool bRowType = !bOverlay && Info.Role == ETypeRole::TableRow;
+		const bool bRow = bRowType || bOverlay;
 		B.BeginMap(0u, 0u);
 		KeyText("type", "object");
-#if FRT_WITH_EDITOR_DATA
-		if (Info.bBound && Info.Desc != nullptr && Info.Desc->Meta != nullptr && !Info.Desc->Meta->Tooltip.IsEmpty())
+		if (bOverlay)
+		{
+			KeyText("description", FString::Format("{} as a table row's meta::Instanceable field: overridden per sub-field, "
+				"and a sub-field may be null to drop what Defaults set.", Info.Name).View());
+		}
+		else if (Info.bBound && Info.Desc != nullptr && Info.Desc->Meta != nullptr && !Info.Desc->Meta->Tooltip.IsEmpty())
 		{
 			KeyText("description", Info.Desc->Meta->Tooltip);
 		}
-#endif
 		Key("properties");
 		B.BeginMap(0u, 0u);
 		FStringSet names;
-		if (bRow)
+		if (bRowType)
 		{
 			Key("$id");
 			B.BeginMap(0u, 0u);
@@ -637,28 +704,31 @@ private:
 			B.End();
 		}
 		B.End();
-		Key("allOf");
-		B.BeginSequence(0u, 0u);
-		for (const SName& name : RowNames)
+		if (!RowNames.empty())   // draft-07: allOf holds one schema at least
 		{
-			const FStringView row = Registry.Get(name.Type)->Name;
-			WriteBranch("$rowType", name.Name.View(), [&]
+			Key("allOf");
+			B.BeginSequence(0u, 0u);
+			for (const SName& name : RowNames)
 			{
-				SValueExtras nullable;
-				nullable.bNullable = true;
-				Key("properties");
-				B.BeginMap(0u, 0u);
-				Key("Defaults");
-				WriteRef(row, nullable);
-				Key("Rows");
-				B.BeginMap(0u, 0u);
-				Key("additionalProperties");
-				WriteRef(row, nullable);
-				B.End();
-				B.End();
-			});
+				const FStringView row = Registry.Get(name.Type)->Name;
+				WriteBranch("$rowType", name.Name.View(), [&]
+				{
+					SValueExtras nullable;
+					nullable.bNullable = true;
+					Key("properties");
+					B.BeginMap(0u, 0u);
+					Key("Defaults");
+					WriteRef(row, nullable);
+					Key("Rows");
+					B.BeginMap(0u, 0u);
+					Key("additionalProperties");
+					WriteRef(row, nullable);
+					B.End();
+					B.End();
+				});
+			}
+			B.End();
 		}
-		B.End();
 		KeyBool("additionalProperties", true);
 		B.End();
 	}
@@ -810,35 +880,44 @@ private:
 	{
 		struct SDef
 		{
-			FStringView Name;
-			TypeId Type = InvalidTypeId;   // InvalidTypeId: assetRef or rowRef
+			FString Name;
+			TypeId Type = InvalidTypeId;   // InvalidTypeId: $assetRef or $rowRef
+			bool bOverlay = false;         // a struct's "@row" twin
 		};
 		std::vector<SDef> defs;
 		for (const TypeId type : Defs)
 		{
-			defs.push_back({ Registry.Get(type)->Name, type });
+			defs.push_back({ FString(Registry.Get(type)->Name), type, false });
 		}
-		defs.push_back({ AssetRefDef, InvalidTypeId });
-		defs.push_back({ RowRefDef, InvalidTypeId });
-		std::sort(defs.begin(), defs.end(), [] (const SDef& A, const SDef& B) { return A.Name < B.Name; });
+		for (const TypeId type : Overlays)
+		{
+			defs.push_back({ GetOverlayName(Registry.Get(type)->Name), type, true });
+		}
+		defs.push_back({ FString(AssetRefDef), InvalidTypeId, false });
+		defs.push_back({ FString(RowRefDef), InvalidTypeId, false });
+		std::sort(defs.begin(), defs.end(), [] (const SDef& A, const SDef& B) { return A.Name.View() < B.Name.View(); });
 
 		B.BeginMap(0u, 0u);
 		for (const SDef& def : defs)
 		{
-			Key(def.Name);
+			Key(def.Name.View());
 			if (def.Type == InvalidTypeId)
 			{
 				WriteReferenceDef(def.Name == RowRefDef);
 				continue;
 			}
 			const STypeInfo& info = *Registry.Get(def.Type);
-			if (def.Type == DataTable)
+			if (def.bOverlay)
+			{
+				WriteStructDef(info, true);
+			}
+			else if (def.Type == DataTable)
 			{
 				WriteDataTableDef();
 			}
 			else if (info.Kind == EKind::Struct)
 			{
-				WriteStructDef(info);
+				WriteStructDef(info, false);
 			}
 			else if (info.Kind == EKind::Enum || info.Kind == EKind::Flags)
 			{
@@ -913,13 +992,32 @@ private:
 	std::vector<SName> RowNames;
 	std::vector<bool> Reached;
 	std::vector<TypeId> Defs;
+	std::vector<bool> Overlaid;
+	std::vector<TypeId> Overlays;   // structs with an "@row" twin
 };
 }
+#endif
 
 
 bool WriteJsonSchema (const CTypeRegistry& Registry, const SJsonSchemaOptions& Options, FString& Out, SDiagnostic* OutError)
 {
+#if FRT_WITH_EDITOR_DATA
 	CSchemaWriter writer(Registry, Options);
 	return writer.Write(Out, OutError);
+#else
+	// Without editor data the registry knows no meta::Keyed key field, Range or Tooltip: the schema would come out
+	// different (keyed arrays as lists) and weaker, and overwrite or fail the committed one depending on the build.
+	(void)Registry;
+	(void)Options;
+	Out.Clear();
+	if (OutError != nullptr)
+	{
+		*OutError = SDiagnostic {};
+		OutError->Severity = ESeverity::Error;
+		OutError->Message = FString("the JSON Schema is written from editor data (meta::Keyed, Range, Tooltip), which this "
+			"build does not have: run a tool build (Development)");
+	}
+	return false;
+#endif
 }
 }
