@@ -305,11 +305,40 @@ TEST(GatherTest, DeclarativeValidationReportsRequiredRangeAndEnumProblemsWithThe
 #else
 	EXPECT_TRUE(WithCode(result, Data002).empty()) << "meta::Range is editor data";
 #endif
-	// A value its field cannot hold is an error naming the field; the tag falls back to the default.
-	ASSERT_EQ(WithCode(result, 0u).size(), 1u);
-	EXPECT_EQ(WithCode(result, 0u)[0]->FieldPath, "Damage");
+	// A value its field cannot hold is DATA009 naming the field, at the value; the tag falls back to the default.
+	ASSERT_EQ(WithCode(result, Data009).size(), 1u) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(WithCode(result, Data009)[0]->FieldPath, "Damage");
+	EXPECT_EQ(WithCode(result, Data009)[0]->Line, 5u);
+	EXPECT_EQ(WithCode(result, Data009)[0]->Severity, ESeverity::Error);
+	EXPECT_TRUE(WithCode(result, 0u).empty()) << DescribeDiagnostics(result).CStr();
 	EXPECT_EQ(IntTag(result.Tags, "Damage"), 24);
 	EXPECT_EQ(FindTag(result.Tags, "Rarity")->Value.Bits, static_cast<uint64>(ERarity::Rare)) << "an unknown enumerator gathers the default";
+
+	// The other values a field cannot hold: a struct that is no map, a malformed reference map, a reference text of the
+	// wrong form, a number past the field's width; each DATA009 with its field path and position, none code 0.
+	const SAnalyzeResult shapes = Gather(types.Weapon, reflect::InvalidTypeId,
+		"$type: DocTest.Weapon\n"
+		"DisplayName: Rifle\n"
+		"Stats: 5\n"
+		"Icon: { $asset: 12 }\n"
+		"Ammo: \"Weapon:Rifle\"\n"
+		"Secret: 99999999999\n");
+	std::vector<FString> paths;
+	for (const SDiagnostic* diagnostic : WithCode(shapes, Data009))
+	{
+		paths.push_back(diagnostic->FieldPath);
+		EXPECT_NE(diagnostic->Line, 0u) << diagnostic->FieldPath.CStr();
+	}
+	EXPECT_EQ(paths, (std::vector<FString> { "Stats", "Secret", "Icon.$asset", "Ammo" })) << DescribeDiagnostics(shapes).CStr();
+	EXPECT_TRUE(WithCode(shapes, 0u).empty()) << DescribeDiagnostics(shapes).CStr();
+
+	// A table's own shapes: Rows that is no map, and a row that is no map of the row type's fields.
+	const SAnalyzeResult rows = Gather(reflect::core_types::Get().DataTable, types.Ammo,
+		"$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nDefaults: 3\nRows:\n  A: 5\n  B: {}\n");
+	ASSERT_EQ(WithCode(rows, Data009).size(), 2u) << DescribeDiagnostics(rows).CStr();
+	EXPECT_EQ(WithCode(rows, Data009)[0]->FieldPath, "Defaults");
+	EXPECT_EQ(WithCode(rows, Data009)[1]->FieldPath, "Rows.A");
+	EXPECT_TRUE(WithCode(rows, 0u).empty()) << DescribeDiagnostics(rows).CStr();
 }
 
 TEST(GatherTest, ATableGathersARowPerKeyWithItsRowIdAndDefaultsUnderIt)

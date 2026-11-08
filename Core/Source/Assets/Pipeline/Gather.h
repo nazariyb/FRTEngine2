@@ -21,7 +21,8 @@ class CDataTree;
  *   SEdgeDecl::ExpectedType;
  * - for a table (Type is frt.DataTable), one sub-entry per row in the row type's table: key, effective RowId (the
  *   `$id` pin, else MakeSubId("row:" + key)), PinnedId, row tags with `Defaults:` applied;
- * - TYPE003/TYPE004/ROW001 and layer-1/layer-2 validation problems (DATA001-004, DATA007) as diagnostics;
+ * - TYPE003/TYPE004/ROW001, a value its field cannot hold (DATA009) and layer-1/layer-2 validation problems (DATA001-004,
+ *   DATA007) as diagnostics;
  * - bThroughRedirect and bComputedTagsDeferred (decision 11).
  *
  * Type is the document's reflected type; RowType the table's row type, InvalidTypeId for a data asset. Safe on workers:

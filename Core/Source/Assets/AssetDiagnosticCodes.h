@@ -55,6 +55,10 @@
  *	DATA007  a `meta::Validate` function failed (the validator's severity; error by default)
  *	DATA008  a CSV format problem: BOM, delimiter or decimal mismatch, quoting, Excel mangling (warning; error for a
  *	         ragged row)
+ *	DATA009  a value its field cannot hold: text in a number or bool field, a number past the field's width, a malformed
+ *	         reference map or a reference text of the wrong form, a struct, string map, keyed array or row that is not a
+ *	         map, an array that is not a sequence, a custom value its type cannot read; the field keeps its default and
+ *	         the text is preserved (error)
  *	ROW001   a row key's format, a case-only duplicate key, a RowId collision, a key whose id equals another row's pin
  *	         (error)
  *	REF002   a dangling row reference, with a "did `Rifle` become `Rifle556`?" candidate (warning; error at cook)
@@ -102,6 +106,7 @@ inline constexpr uint32 Data005 = DiagnosticCode("DATA005");
 inline constexpr uint32 Data006 = DiagnosticCode("DATA006");
 inline constexpr uint32 Data007 = DiagnosticCode("DATA007");
 inline constexpr uint32 Data008 = DiagnosticCode("DATA008");
+inline constexpr uint32 Data009 = DiagnosticCode("DATA009");
 inline constexpr uint32 Row001 = DiagnosticCode("ROW001");
 inline constexpr uint32 Ref002 = DiagnosticCode("REF002");
 inline constexpr uint32 Ref003 = DiagnosticCode("REF003");

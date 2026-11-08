@@ -564,7 +564,7 @@ private:
 			}
 			if (!node.IsMap())
 			{
-				Report(ESeverity::Error, 0u, node, FString::Format("expected a map of the fields of {}", info->Name));
+				Report(ESeverity::Error, Data009, node, FString::Format("expected a map of the fields of {}", info->Name));
 				return;
 			}
 			WalkStruct(Field.Struct, std::span<const HDataNode>(maps, count), Depth + 1u, nullptr);
@@ -603,7 +603,7 @@ private:
 		{
 			if (!node.IsMap())
 			{
-				Report(ESeverity::Error, 0u, node, Container.Kind == EKind::StringMap ? FString("expected a map")
+				Report(ESeverity::Error, Data009, node, Container.Kind == EKind::StringMap ? FString("expected a map")
 					: FString::Format("expected a map keyed by {}", Field.Field->KeyField));
 				return;
 			}
@@ -661,7 +661,7 @@ private:
 					}
 					if (!values.back().IsMap())
 					{
-						Report(ESeverity::Error, 0u, values.back(), FString::Format("expected a map of the fields of {}", element->Name));
+						Report(ESeverity::Error, Data009, values.back(), FString::Format("expected a map of the fields of {}", element->Name));
 					}
 					else
 					{
@@ -693,7 +693,7 @@ private:
 		}
 		else
 		{
-			Report(ESeverity::Error, 0u, node, FString("expected a sequence"));
+			Report(ESeverity::Error, Data009, node, FString("expected a sequence"));
 			return;
 		}
 		if (bFieldLevel && entries == 0u && HasAnyFlags(Field.Field->Flags, EFieldFlags::Required))
@@ -748,7 +748,7 @@ private:
 	{
 		if (!Node.IsScalar() && Leaf.Kind != EKind::Flags)
 		{
-			Report(ESeverity::Error, 0u, Node, FString::Format("expected a {} value", Leaf.Name));
+			Report(ESeverity::Error, Data009, Node, FString::Format("expected a {} value", Leaf.Name));
 			return;
 		}
 		switch (Leaf.Kind)
@@ -819,7 +819,7 @@ private:
 		FString message;
 		if (!reflect::ReadScalarAs(Node, Leaf.Kind, bits, &message))
 		{
-			Report(ESeverity::Error, 0u, Node, FString::Format("{}: {}", Leaf.Name, message));
+			Report(ESeverity::Error, Data009, Node, FString::Format("{}: {}", Leaf.Name, message));
 			return;
 		}
 		STagValue value;
@@ -918,7 +918,7 @@ private:
 			if (!reflect::ReadAssetRefNode(Node, ref, &error))
 			{
 				const uint32 length = error.FieldPath.IsEmpty() ? Path.Len() : PushPath(error.FieldPath.View());
-				Report(ESeverity::Error, 0u, error.Line != 0u ? error.Line : Node.GetLine(), error.Line != 0u ? error.Column : Node.GetColumn(),
+				Report(ESeverity::Error, Data009, error.Line != 0u ? error.Line : Node.GetLine(), error.Line != 0u ? error.Column : Node.GetColumn(),
 					FString::Format("the reference is malformed: {}", error.Message));
 				PopPath(length);
 				return;
@@ -929,7 +929,7 @@ private:
 			}
 			if (bRow != ref.IsRow())
 			{
-				Report(ESeverity::Error, 0u, Node, bRow ? FString("a row reference names a row ('row:')") : FString("an asset reference names no row"));
+				Report(ESeverity::Error, Data009, Node, bRow ? FString("a row reference names a row ('row:')") : FString("an asset reference names no row"));
 				return;
 			}
 			edge.Target = ref.Id;
@@ -952,7 +952,7 @@ private:
 			{
 				if (bRow || !IsWellFormedMountPath(text))
 				{
-					Report(ESeverity::Error, 0u, Node, bRow ? FString::Format("'{}': a row reference names its row as DataTable:Table#Row", text)
+					Report(ESeverity::Error, Data009, Node, bRow ? FString::Format("'{}': a row reference names its row as DataTable:Table#Row", text)
 						: FString::Format("'{}' is not a mount path", text));
 					return;
 				}
@@ -965,7 +965,7 @@ private:
 			const bool bHasRow = text.Contains('#');
 			if (colon == FStringView::NotFound || colon == 0u || colon + 1u == text.Len() || bHasRow != bRow)
 			{
-				Report(ESeverity::Error, 0u, Node, bRow ? FString::Format("'{}' is no row reference (DataTable:Table#Row, or a $asset map)", text)
+				Report(ESeverity::Error, Data009, Node, bRow ? FString::Format("'{}' is no row reference (DataTable:Table#Row, or a $asset map)", text)
 					: FString::Format("'{}' is no reference (a mount path, Alias:Name, or a $asset map)", text));
 				return;
 			}
@@ -973,7 +973,7 @@ private:
 			Out.Edges.push_back(std::move(edge));
 			return;
 		}
-		Report(ESeverity::Error, 0u, Node, FString("expected a reference ({ $asset: ... })"));
+		Report(ESeverity::Error, Data009, Node, FString("expected a reference ({ $asset: ... })"));
 	}
 
 	void WalkCustom (const SPlanField& Field, const STypeInfo& Leaf, const HDataNode& Node)
@@ -992,7 +992,7 @@ private:
 		FString message;
 		if (!ops->ReadTree(Node, value, &message))
 		{
-			Report(ESeverity::Error, 0u, Node, FString::Format("{}: {}", Leaf.Name, message.IsEmpty() ? FString("cannot be read") : message));
+			Report(ESeverity::Error, Data009, Node, FString::Format("{}: {}", Leaf.Name, message.IsEmpty() ? FString("cannot be read") : message));
 		}
 		else if (Field.Tag >= 0 && ops->GetTag != nullptr)
 		{
@@ -1164,7 +1164,7 @@ void GatherTable (const CTypeRegistry& Types, TypeId RowType, HDataNode Root, co
 	HDataNode defaults = Root.FindChild("Defaults");
 	if (defaults.IsValid() && !defaults.IsMap() && !defaults.IsNull())
 	{
-		report(ESeverity::Error, 0u, defaults.GetLine(), defaults.GetColumn(), "Defaults", FString::Format("Defaults is a map of {}'s fields", row->Name));
+		report(ESeverity::Error, Data009, defaults.GetLine(), defaults.GetColumn(), "Defaults", FString::Format("Defaults is a map of {}'s fields", row->Name));
 	}
 	if (!defaults.IsMap() || defaults.GetCount() == 0u)
 	{
@@ -1182,7 +1182,7 @@ void GatherTable (const CTypeRegistry& Types, TypeId RowType, HDataNode Root, co
 	}
 	if (!rows.IsMap())
 	{
-		report(ESeverity::Error, 0u, rows.GetLine(), rows.GetColumn(), "Rows", FString("Rows is a map of row keys to rows"));
+		report(ESeverity::Error, Data009, rows.GetLine(), rows.GetColumn(), "Rows", FString("Rows is a map of row keys to rows"));
 		return;
 	}
 
@@ -1207,7 +1207,7 @@ void GatherTable (const CTypeRegistry& Types, TypeId RowType, HDataNode Root, co
 		}
 		if (!child.Value.IsMap() && !child.Value.IsNull())
 		{
-			report(ESeverity::Error, 0u, child.Value.GetLine(), child.Value.GetColumn(), prefix.View(),
+			report(ESeverity::Error, Data009, child.Value.GetLine(), child.Value.GetColumn(), prefix.View(),
 				FString::Format("the row '{}' is no map of {}'s fields: it is not registered", child.Key, row->Name));
 			continue;
 		}
