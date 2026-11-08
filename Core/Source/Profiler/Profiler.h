@@ -29,6 +29,11 @@
 #define FRT_PROFILE_ANY (FRT_PROFILE_PIX || FRT_PROFILE_TIMESTAMPS)
 
 
+namespace nvrhi
+{
+class ICommandList;
+}
+
 namespace frt::profiler
 {
 class CGpuProfiler;
@@ -37,17 +42,18 @@ class CGpuProfiler;
 // and a pair of timestamp queries (if enabled). Construct on the command list;
 // destructor closes both. Compiles to nothing when both backends are off.
 // Name is a literal: the profiler reads it frames later. PIX shows it as ANSI, so keep it ASCII.
+// Both are recorded on the D3D12 list under the nvrhi command list until W9.
 class FRT_CORE_API CGpuScope
 {
 public:
-	CGpuScope (ID3D12GraphicsCommandList* CmdList, FStringLiteral Name);
+	CGpuScope (nvrhi::ICommandList* CmdList, FStringLiteral Name);
 	~CGpuScope ();
 
 	CGpuScope (const CGpuScope&) = delete;
 	CGpuScope& operator= (const CGpuScope&) = delete;
 
 private:
-	ID3D12GraphicsCommandList* CommandList;
+	nvrhi::ICommandList* CommandList;
 	int32 ScopeIndex;
 };
 }

@@ -46,24 +46,4 @@ constexpr uint32 DivideRoundUp (uint32 Value, uint32 Divisor)
 {
 	return (Value + Divisor - 1u) / Divisor;
 }
-
-// Capabilities queried once at device creation. Passes read these to pick permutations.
-struct SDeviceCaps
-{
-	D3D_SHADER_MODEL HighestShaderModel = D3D_SHADER_MODEL_6_0;
-	D3D12_RAYTRACING_TIER RaytracingTier = D3D12_RAYTRACING_TIER_NOT_SUPPORTED;
-	D3D12_RESOURCE_BINDING_TIER ResourceBindingTier = D3D12_RESOURCE_BINDING_TIER_1;
-	uint32 WaveLaneCountMin = 32u;
-	uint32 WaveLaneCountMax = 32u;
-	uint32 AgilitySdkVersion = 0u;
-	bool bNative16BitOps = false;
-	bool bInt64Atomics = false;
-	bool bEnhancedBarriers = false;
-	bool bShaderExecutionReordering = false;   // SM 6.9 HitObject available
-	bool bSerActuallyReorders = false;         // driver reorders (vs. accepts and ignores)
-	bool bOpacityMicromaps = false;
-	bool bTypedUavLoadAdditionalFormats = false;
-
-	bool SupportsShaderModel (D3D_SHADER_MODEL Model) const { return HighestShaderModel >= Model; }
-};
 }

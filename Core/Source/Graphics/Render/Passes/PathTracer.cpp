@@ -166,8 +166,8 @@ void CPathTracer::Dispatch (CRenderContext& Context, bool bReference, bool bAccu
 		D3D12_DISPATCH_RAYS_DESC desc = variant->DispatchTemplate;
 		desc.Width = Width;
 		desc.Height = Height;
-		Context.CommandList->SetPipelineState1(variant->StateObject.Get());
-		Context.CommandList->DispatchRays(&desc);
+		Context.Native()->SetPipelineState1(variant->StateObject.Get());
+		Context.Native()->DispatchRays(&desc);
 	}
 
 	for (rhi::SGpuTexture* t : { &Targets.Diffuse, &Targets.Specular, &Targets.NormalRoughness, &Targets.ViewZ,

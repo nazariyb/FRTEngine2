@@ -66,14 +66,14 @@ void CPathTracerPrograms::Shutdown ()
 	Device = nullptr;
 }
 
-bool CPathTracerPrograms::Build (SVariant& Variant, FStringView Name, ID3D12GraphicsCommandList* CommandList)
+bool CPathTracerPrograms::Build (SVariant& Variant, FStringView Name, nvrhi::ICommandList* CommandList)
 {
 	const rhi::SShaderBinary* library = Pipelines->GetLibrary(Variant.Library);
 	if (!library)
 	{
 		return false;
 	}
-	ID3D12Device5* device = Device->GetDevice();
+	ID3D12Device5* device = Device->GetNativeDevice();
 
 	D3D12_EXPORT_DESC exports[] = {
 		{ kRayGen, nullptr, D3D12_EXPORT_FLAG_NONE },
@@ -179,7 +179,7 @@ const CPathTracerPrograms::SVariant* CPathTracerPrograms::Select (bool bWantSer)
 	return Base.bValid ? &Base : nullptr;
 }
 
-void CPathTracerPrograms::Update (ID3D12GraphicsCommandList* CommandList)
+void CPathTracerPrograms::Update (nvrhi::ICommandList* CommandList)
 {
 	if (!Device)
 	{

@@ -475,7 +475,7 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 void CGpuScene::BuildBlas (CRenderContext& Context, const SRenderModel& Model, SModelEntry& Entry)
 {
 	FRT_GPU_SCOPE(Context.CommandList, "Scene_BuildBlas");
-	ID3D12Device5* device = Device->GetDevice();
+	ID3D12Device5* device = Device->GetNativeDevice();
 
 	std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries;
 	geometries.reserve(Model.Sections.Count());
@@ -559,14 +559,14 @@ void CGpuScene::BuildBlas (CRenderContext& Context, const SRenderModel& Model, S
 	D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC postbuild = {};
 	postbuild.InfoType = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE;
 	postbuild.DestBuffer = Entry.CompactedSizeQuery.GetGpuAddress();
-	Context.CommandList->BuildRaytracingAccelerationStructure(&build, 1, &postbuild);
+	Context.Native()->BuildRaytracingAccelerationStructure(&build, 1, &postbuild);
 
 	// Scratch is reused by the next build; the BLAS is read by the TLAS build.
 	barriers.Uav(BlasScratch);
 	barriers.Uav(Entry.Blas);
 	barriers.Transition(Entry.CompactedSizeQuery, D3D12_RESOURCE_STATE_COPY_SOURCE);
 	barriers.Flush(Context.CommandList);
-	Context.CommandList->CopyBufferRegion(Entry.CompactedSizeReadback.Resource.Get(), 0, Entry.CompactedSizeQuery.Resource.Get(), 0, 8u);
+	Context.Native()->CopyBufferRegion(Entry.CompactedSizeReadback.Resource.Get(), 0, Entry.CompactedSizeQuery.Resource.Get(), 0, 8u);
 	Entry.CompactionRequestFrame = FrameNumber;
 	Entry.bCompactionQueried = true;
 }
@@ -600,7 +600,7 @@ void CGpuScene::UpdateCompaction (CRenderContext& Context)
 		desc.bAccelerationStructure = true;
 		desc.Name = "BlasCompacted";
 		rhi::SGpuBuffer compacted = Device->CreateBuffer(desc);
-		Context.CommandList->CopyRaytracingAccelerationStructure(
+		Context.Native()->CopyRaytracingAccelerationStructure(
 			compacted.GetGpuAddress(), entry.Blas.GetGpuAddress(),
 			D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
 		rhi::CBarrierBatch barriers;
@@ -673,7 +673,7 @@ bool CGpuScene::Update (CRenderContext& Context)
 {
 	++FrameNumber;
 	bool bChanged = false;
-	ID3D12GraphicsCommandList4* cmd = Context.CommandList;
+	nvrhi::ICommandList* cmd = Context.CommandList;
 
 	if (MaterialTable.empty())
 	{
@@ -1189,7 +1189,7 @@ void CGpuScene::BuildLightTables (CRenderContext& Context)
 void CGpuScene::BuildTlas (CRenderContext& Context)
 {
 	FRT_GPU_SCOPE(Context.CommandList, "Scene_BuildTlas");
-	ID3D12Device5* device = Device->GetDevice();
+	ID3D12Device5* device = Device->GetNativeDevice();
 
 	const uint32 count = static_cast<uint32>(FrameInstances.size());
 	rhi::SUploadAllocation descs = Device->GetUploadRing().Allocate(
@@ -1248,7 +1248,7 @@ void CGpuScene::BuildTlas (CRenderContext& Context)
 	build.Inputs = inputs;
 	build.DestAccelerationStructureData = tlas.GetGpuAddress();
 	build.ScratchAccelerationStructureData = TlasScratch.GetGpuAddress();
-	Context.CommandList->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
+	Context.Native()->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
 
 	barriers.Uav(tlas);
 	barriers.Uav(TlasScratch);

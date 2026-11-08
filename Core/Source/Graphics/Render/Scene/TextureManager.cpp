@@ -354,7 +354,7 @@ uint32 CTextureManager::GetResidentCount () const
 	return count;
 }
 
-bool CTextureManager::Update (ID3D12GraphicsCommandList* CommandList, uint64 UploadBudgetBytes)
+bool CTextureManager::Update (nvrhi::ICommandList* CommandList, uint64 UploadBudgetBytes)
 {
 	bool bAnyResident = false;
 	uint64 uploaded = 0u;

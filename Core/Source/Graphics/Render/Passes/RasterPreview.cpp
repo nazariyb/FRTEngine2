@@ -158,7 +158,7 @@ void CRasterPreview::Resize (uint32 InWidth, uint32 InHeight)
 void CRasterPreview::Execute (CRenderContext& Context, const CGpuScene& Scene, float MipBias)
 {
 	FRT_GPU_SCOPE(Context.CommandList, "RasterPreview");
-	ID3D12GraphicsCommandList4* cmd = Context.CommandList;
+	ID3D12GraphicsCommandList4* cmd = Context.Native();
 
 	// Lighting inputs that need no ray tracing: sky maps, the enclosure's energy balance, the
 	// emitter stand-ins and their shadow maps.
@@ -195,7 +195,7 @@ void CRasterPreview::Execute (CRenderContext& Context, const CGpuScene& Scene, f
 
 	// ---- depth prepass (opaque and alpha-tested surfaces) ----
 	{
-		FRT_GPU_SCOPE(cmd, "RasterPreview_Depth");
+		FRT_GPU_SCOPE(Context.CommandList, "RasterPreview_Depth");
 		Context.Barriers.Transition(Depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 		Context.FlushBarriers();
 		cmd->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);
@@ -230,7 +230,7 @@ void CRasterPreview::Execute (CRenderContext& Context, const CGpuScene& Scene, f
 	// ---- ambient occlusion from the prepass depth ----
 	if (Settings.bAmbientOcclusion && Pipelines->Get(AoPipeline) && Pipelines->Get(AoFilterPipeline))
 	{
-		FRT_GPU_SCOPE(cmd, "RasterPreview_Ao");
+		FRT_GPU_SCOPE(Context.CommandList, "RasterPreview_Ao");
 		const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 		Context.BindCompute();
 		uint32 ao[8] = { Depth.Srv, FRT_INVALID_INDEX, AoRaw.Uav, 0u, Width, Height, 0u, 0u };

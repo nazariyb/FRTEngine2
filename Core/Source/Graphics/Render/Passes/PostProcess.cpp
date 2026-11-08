@@ -680,7 +680,7 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 	}
 	SImpl& impl = *Impl;
 	rhi::CDevice& device = *Context.Device;
-	ID3D12GraphicsCommandList4* commandList = Context.CommandList;
+	ID3D12GraphicsCommandList4* commandList = Context.Native();
 
 	const SResolvedSettings resolved = Resolve(Settings);
 	const SPostProcessSettings& s = resolved.S;
@@ -725,7 +725,7 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 	// ---- 1. Auto exposure ------------------------------------------------------------------
 	if (bExposureBuffer && impl.HasPipeline(impl.ExposureAdapt))
 	{
-		FRT_GPU_SCOPE(commandList, "PostProcess_Exposure");
+		FRT_GPU_SCOPE(Context.CommandList, "PostProcess_Exposure");
 
 		gpu::SExposurePassConstants constants = {};
 		constants.InputTexture = hdr ? hdr->Srv : rhi::InvalidDescriptorIndex;
@@ -809,7 +809,7 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		&& impl.HasPipeline(impl.BloomPrefilter) && impl.HasPipeline(impl.BloomDownsample) && impl.HasPipeline(impl.BloomUpsample);
 	if (bBloom)
 	{
-		FRT_GPU_SCOPE(commandList, "PostProcess_Bloom");
+		FRT_GPU_SCOPE(Context.CommandList, "PostProcess_Bloom");
 		bloomLevels = (std::min)(s.BloomMips, impl.BloomLevelCount);
 
 		gpu::SBloomPassConstants constants = {};
@@ -878,7 +878,7 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 
 	// ---- 3. Display transform (full-screen triangle into the back buffer) -------------------
 	{
-		FRT_GPU_SCOPE(commandList, "PostProcess_Final");
+		FRT_GPU_SCOPE(Context.CommandList, "PostProcess_Final");
 
 		const DXGI_FORMAT outputFormat = Inputs.OutputFormat != DXGI_FORMAT_UNKNOWN ? Inputs.OutputFormat : kDefaultOutputFormat;
 		const rhi::HPipeline pipeline = impl.GetFinalPipeline(outputFormat);

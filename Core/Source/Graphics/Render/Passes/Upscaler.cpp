@@ -537,7 +537,7 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 		Context.Barriers.Transition(*Inputs.ViewZ, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		Context.Barriers.Transition(impl.PrevViewZ, D3D12_RESOURCE_STATE_COPY_DEST);
 		Context.FlushBarriers();
-		Context.CommandList->CopyResource(impl.PrevViewZ.Resource.Get(), Inputs.ViewZ->Resource.Get());
+		Context.Native()->CopyResource(impl.PrevViewZ.Resource.Get(), Inputs.ViewZ->Resource.Get());
 		impl.bPrevViewZValid = true;
 	}
 	else

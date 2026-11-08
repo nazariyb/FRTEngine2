@@ -9,6 +9,11 @@
 #include "Containers/StringView.h"
 
 
+namespace nvrhi
+{
+class ICommandList;
+}
+
 namespace frt::profiler
 {
 // Names are literals (FStringLiteral): they are read frames after the scope was recorded.
@@ -44,9 +49,10 @@ public:
 
 	void BeginFrame ();
 
-	// Returns scope index used to pair with EndScope. -1 if profiler is full this frame.
-	int32 BeginScope (ID3D12GraphicsCommandList* CmdList, FStringLiteral Name);
-	void EndScope (ID3D12GraphicsCommandList* CmdList, int32 ScopeIndex);
+	// Returns scope index used to pair with EndScope. -1 if profiler is full this frame. The queries
+	// are recorded on the D3D12 list under CmdList until W9.
+	int32 BeginScope (nvrhi::ICommandList* CmdList, FStringLiteral Name);
+	void EndScope (nvrhi::ICommandList* CmdList, int32 ScopeIndex);
 
 	// Tags the scopes that follow with a render view, so the same pass recorded for two views
 	// stays two results. Empty = frame-wide scopes.

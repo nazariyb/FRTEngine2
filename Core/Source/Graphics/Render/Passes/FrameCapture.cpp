@@ -184,7 +184,7 @@ CFrameCapture::SPending& CFrameCapture::Enqueue (
 	UINT64 totalBytes = 0u;
 	UINT rows = 0u;
 	UINT64 rowBytes = 0u;
-	Device->GetDevice()->GetCopyableFootprints(&desc, 0, 1, 0, &capture.Footprint, &rows, &rowBytes, &totalBytes);
+	Device->GetNativeDevice()->GetCopyableFootprints(&desc, 0, 1, 0, &capture.Footprint, &rows, &rowBytes, &totalBytes);
 	capture.Rows = rows;
 	capture.RowBytes = rowBytes;
 

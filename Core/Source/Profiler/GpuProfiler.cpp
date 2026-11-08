@@ -1,9 +1,23 @@
 #include "Profiler/GpuProfiler.h"
 #include "Profiler/Profiler.h"
 
+#include <nvrhi/nvrhi.h>
+
 
 namespace frt::profiler
 {
+namespace
+{
+// The D3D12 list nvrhi opened under CmdList (the validation layer forwards getNativeObject): the
+// profiler records its events and queries on it until W9 (brief 4.13). It leaves the frame's
+// native-dirty flag alone: PIX events and timestamp queries change none of the state nvrhi caches on
+// the list.
+ID3D12GraphicsCommandList* GetNativeList (nvrhi::ICommandList* CmdList)
+{
+	return CmdList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
+}
+}
+
 // ----- Singleton-ish current instance -----
 // Set on Init, cleared on Shutdown. CGpuScope dispatches through it.
 
@@ -14,7 +28,7 @@ CGpuProfiler* CGpuProfiler::GetCurrent () { return gCurrent; }
 
 // ----- CGpuScope ctor/dtor -----
 
-CGpuScope::CGpuScope (ID3D12GraphicsCommandList* CmdList, [[maybe_unused]] FStringLiteral Name)
+CGpuScope::CGpuScope (nvrhi::ICommandList* CmdList, [[maybe_unused]] FStringLiteral Name)
 	: CommandList(CmdList)
 	, ScopeIndex(-1)
 {
@@ -22,7 +36,7 @@ CGpuScope::CGpuScope (ID3D12GraphicsCommandList* CmdList, [[maybe_unused]] FStri
 	// Minimal PIX-compatible ANSI event format. Visible in PIX captures
 	// without requiring WinPixEventRuntime as a build dependency.
 	static constexpr UINT PIX_EVENT_ANSI_VERSION = 1;
-	CommandList->BeginEvent(PIX_EVENT_ANSI_VERSION, Name.CStr(), Name.Len() + 1u);
+	GetNativeList(CommandList)->BeginEvent(PIX_EVENT_ANSI_VERSION, Name.CStr(), Name.Len() + 1u);
 #endif
 
 #if FRT_PROFILE_TIMESTAMPS
@@ -46,7 +60,7 @@ CGpuScope::~CGpuScope ()
 #endif
 
 #if FRT_PROFILE_PIX
-	CommandList->EndEvent();
+	GetNativeList(CommandList)->EndEvent();
 #endif
 }
 
@@ -157,7 +171,7 @@ void CGpuProfiler::BeginFrame ()
 	frame.ScopeViews.Clear();
 }
 
-int32 CGpuProfiler::BeginScope (ID3D12GraphicsCommandList* CmdList, FStringLiteral Name)
+int32 CGpuProfiler::BeginScope (nvrhi::ICommandList* CmdList, FStringLiteral Name)
 {
 	if (!CmdList || !QueryHeap)
 	{
@@ -176,11 +190,11 @@ int32 CGpuProfiler::BeginScope (ID3D12GraphicsCommandList* CmdList, FStringLiter
 	++frame.ScopeCount;
 
 	const uint32 slot = (CurrentFrame * MaxScopesPerFrame + static_cast<uint32>(scopeIndex)) * 2u;
-	CmdList->EndQuery(QueryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot);
+	GetNativeList(CmdList)->EndQuery(QueryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot);
 	return scopeIndex;
 }
 
-void CGpuProfiler::EndScope (ID3D12GraphicsCommandList* CmdList, int32 ScopeIndex)
+void CGpuProfiler::EndScope (nvrhi::ICommandList* CmdList, int32 ScopeIndex)
 {
 	if (!CmdList || !QueryHeap || ScopeIndex < 0)
 	{
@@ -188,7 +202,7 @@ void CGpuProfiler::EndScope (ID3D12GraphicsCommandList* CmdList, int32 ScopeInde
 	}
 
 	const uint32 slot = (CurrentFrame * MaxScopesPerFrame + static_cast<uint32>(ScopeIndex)) * 2u + 1u;
-	CmdList->EndQuery(QueryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot);
+	GetNativeList(CmdList)->EndQuery(QueryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot);
 }
 
 void CGpuProfiler::ResolveFrame (ID3D12GraphicsCommandList* CmdList)

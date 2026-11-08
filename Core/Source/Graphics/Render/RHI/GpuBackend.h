@@ -1,0 +1,119 @@
+#pragma once
+
+#include <memory>
+
+#include <nvrhi/nvrhi.h>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Containers/StringView.h"
+
+
+namespace frt
+{
+class CWindow;
+}
+
+namespace frt::graphics::rhi
+{
+// Queried once by the backend; passes read these to pick permutations. The integer encodings are
+// D3D12's (0x69 = SM 6.9, 11 = DXR tier 1.1), so the [renderer] line prints byte for byte as it did
+// when the caps were D3D12 enums (R37).
+struct SDeviceCaps
+{
+	uint32 HighestShaderModel = 0x60u;
+	uint32 RaytracingTier = 0u;
+	uint32 ResourceBindingTier = 1u;
+	uint32 WaveLaneCountMin = 32u;
+	uint32 WaveLaneCountMax = 32u;
+	bool bNative16BitOps = false;
+	bool bInt64Atomics = false;
+	bool bInt64AtomicsOnHeapResources = false;   // 64-bit atomics on descriptor heap resources (OPTIONS11)
+	bool bEnhancedBarriers = false;
+	bool bShaderExecutionReordering = false;     // SM 6.9's HitObject: SM 6.9 and ray tracing tier 1.2
+	bool bSerActuallyReorders = false;           // the driver reorders, rather than accepting and ignoring it
+	bool bOpacityMicromaps = false;
+	bool bTypedUavLoadAdditionalFormats = false;
+
+	bool SupportsShaderModel (uint32 Model) const { return HighestShaderModel >= Model; }
+	// What the path tracer needs: DXR tier 1.1, inline ray queries.
+	bool CanTrace () const { return RaytracingTier >= 11u; }
+};
+
+// A shader model by name, for the [renderer] line and the renderer's settings UI: D3D12's encoding,
+// with "<6.6" for anything older.
+inline const char* ShaderModelName (uint32 Model)
+{
+	switch (Model)
+	{
+		case 0x69u: return "6.9";
+		case 0x68u: return "6.8";
+		case 0x67u: return "6.7";
+		case 0x66u: return "6.6";
+		default: return "<6.6";
+	}
+}
+
+// A display refresh rate in hertz, Numerator / Denominator; 0 / 1 lets the display choose.
+struct SRefreshRate
+{
+	uint32 Numerator = 0u;
+	uint32 Denominator = 1u;
+};
+
+// How many buffers the swap chain has. CRenderer keeps an RTV and a state per buffer.
+inline constexpr uint32 SwapChainBufferCount = 3u;
+
+struct SBackendDesc
+{
+	CWindow* Window = nullptr;   // what the swap chain presents into; outlives the backend
+};
+
+/**
+ * What nvrhi leaves to the application: creating the device, presenting, the frame clock and the
+ * adapter's facts. D3D12 now (RHI/D3D12/D3D12Backend.cpp); Vulkan would be a sibling class.
+ *
+ * CRenderer creates the one backend first and releases it last, after every object that holds a GPU
+ * resource and after its own command list (the shutdown order of brief section 6.1). No nvrhi object
+ * may outlive the backend's nvrhi device: textures, buffers, framebuffers, timer queries and command
+ * lists keep plain references to state the device owns and use them when they are destroyed.
+ */
+class FRT_CORE_API IGpuBackend
+{
+public:
+	static std::unique_ptr<IGpuBackend> CreateD3D12 (const SBackendDesc& Desc);
+	virtual ~IGpuBackend () = default;
+
+	// nvrhi's device over the backend's device and queue: the validation layer's wrapper while that
+	// is on, so it is never cast to nvrhi::d3d12::IDevice. D3D12-only nvrhi interfaces come from
+	// getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_Device), which the wrapper forwards (N14).
+	virtual nvrhi::IDevice* GetDevice () const = 0;
+	virtual const SDeviceCaps& GetCaps () const = 0;
+	virtual FStringView GetAdapterName () const = 0;   // UTF-8; the [renderer] line's first field
+
+	// One fence on the graphics queue. CRenderer chooses the values: +1 per frame, +1 per flush (R24).
+	virtual void Signal (uint64 Value) = 0;
+	// Returns at once for 0 or a value already reached.
+	virtual void WaitForValue (uint64 Value) = 0;
+	virtual uint64 GetCompletedValue () const = 0;
+
+	// The swap chain: 3 x RGBA8_UNORM, flip-discard. The caller has flushed the queue once, and this
+	// never flushes again (R24). The back buffers are released first; then the swap chain is resized,
+	// recreated (no swap chain yet, or the fullscreen state changes) or, for a window of size 0
+	// (minimised), dropped until a real size comes back. Returns whether the size really changed:
+	// histories reset only then.
+	virtual bool ResizeSwapChain (bool bFullscreen, SRefreshRate RefreshRate) = 0;
+	// The swap chain exists and its buffers are there: false while minimised.
+	virtual bool HasBackBuffers () const = 0;
+	virtual uint32 GetCurrentBackBufferIndex () const = 0;
+	virtual uint32 GetBackBufferWidth () const = 0;
+	virtual uint32 GetBackBufferHeight () const = 0;
+	// Presents the current back buffer. A removed or reset device logs DRED's report and throws, as the
+	// renderer always has, so the result is true whenever it returns.
+	virtual bool Present (bool bVSync) = 0;
+
+	// After every open() of the frame list: names the native list nvrhi took from its pool "FRT Frame",
+	// the name DRED's breadcrumbs report.
+	virtual void OnCommandListOpened (nvrhi::ICommandList& CommandList) = 0;
+};
+}

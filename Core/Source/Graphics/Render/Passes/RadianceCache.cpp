@@ -48,7 +48,7 @@ void CRadianceCache::Initialize (rhi::CDevice& InDevice, rhi::CPipelineLibrary& 
 
 	// The key inserts are 64-bit compare-exchanges on a bindless (descriptor heap) buffer.
 	D3D12_FEATURE_DATA_D3D12_OPTIONS11 options11 = {};
-	bSupported = SUCCEEDED(Device->GetDevice()->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS11, &options11, sizeof(options11))) &&
+	bSupported = SUCCEEDED(Device->GetNativeDevice()->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS11, &options11, sizeof(options11))) &&
 		options11.AtomicInt64OnDescriptorHeapResourceSupported && Device->GetCaps().SupportsShaderModel(D3D_SHADER_MODEL_6_6);
 	if (!bSupported)
 	{

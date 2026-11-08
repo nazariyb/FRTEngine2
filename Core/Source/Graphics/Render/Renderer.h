@@ -14,6 +14,7 @@
 #include "Graphics/Render/RenderSettings.h"
 #include "Graphics/Render/RenderView.h"
 #include "Graphics/Render/RHI/Device.h"
+#include "Graphics/Render/RHI/GpuBackend.h"
 #include "Graphics/Render/RHI/Pipelines.h"
 #include "Graphics/Render/RHI/ShaderCache.h"
 #include "Graphics/Render/RHI/ShaderCompiler.h"
@@ -47,7 +48,8 @@ using Microsoft::WRL::ComPtr;
 /**
  * The device, the swap chain and the frame: everything shared by the views it renders.
  *
- * Shared, owned here: the D3D12 device and queue, the swap chain, frame slots and fences, the
+ * Shared, owned here: the GPU backend (the device and queue, nvrhi's device over them, the swap
+ * chain and the fence: RHI/GpuBackend.h), the frame's command list, frame slots and fence values, the
  * RHI (descriptor heaps, upload ring, deferred releases), the shader compiler and pipeline
  * library, materials, the GPU scene (one per renderer: only the active world is described),
  * the path tracer's programs, the GPU profiler, ray counters and frame captures.
@@ -80,6 +82,9 @@ public:
 	void Resize (bool bNewFullscreenState);
 
 	IDXGIAdapter1* GetAdapter ();
+	// The D3D12 device and queue under nvrhi's device, and the frame list's D3D12 list, which ImGui's DX12
+	// backend records on until W10 (brief 4.13). GetCommandList is for the frame's recording only, from
+	// BeginRecording to EndFrame (asserted): between frames the list is closed and it returns null.
 	ID3D12Device5* GetDevice ();
 	ID3D12CommandQueue* GetCommandQueue ();
 	ID3D12GraphicsCommandList4* GetCommandList ();
@@ -114,8 +119,8 @@ public:
 	bool IsTracing (const CRenderView& View) const;
 	bool IsReadyToRender () const;
 
-	uint32 GetBackBufferWidth () const { return BackBufferWidth; }
-	uint32 GetBackBufferHeight () const { return BackBufferHeight; }
+	uint32 GetBackBufferWidth () const { return Backend->GetBackBufferWidth(); }
+	uint32 GetBackBufferHeight () const { return Backend->GetBackBufferHeight(); }
 
 	// Captures requested on any view and not yet written to disk.
 	bool HasPendingCaptures () const;
@@ -151,12 +156,9 @@ public:
 	// the settings UI, launch configuration and profiling sessions.
 	SRenderProfile Profile;
 	bool bVSyncEnabled = true;
-	DXGI_RATIONAL DisplayRefreshRate = { 0u, 1u };
+	rhi::SRefreshRate DisplayRefreshRate;
 
 private:
-	void CreateDevice ();
-	void CreateSwapChain (bool bFullscreen);
-	void WaitForFenceValue (uint64 Value);
 	void ApplyProfile (CRenderView& View);
 	void UpdateResolution (CRenderView& View);
 	void BuildFrameConstants (CRenderView& View, const SCameraView& Camera, gpu::SFrameConstants& Out, bool bSceneValid) const;
@@ -165,46 +167,39 @@ private:
 	void RecordRaster (CRenderView& View, CRenderContext& Context, bool bResetHistory);
 	void RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGpuTexture* Debug, bool bResetExposure);
 	void ShutdownView (CRenderView& View);
+	// The frame list's D3D12 list while it records (null between frames), for what CRenderer still
+	// records in D3D12: captures, the profiler's resolve and the ray counters until W4 and W9 (brief
+	// 4.13). It marks the frame native-dirty, as CRenderContext::Native does.
+	ID3D12GraphicsCommandList4* GetNativeCommandList ();
 
-	CWindow* Window = nullptr;
+	// The device, its queue, nvrhi's device, the swap chain and the fence. Declared first, so the
+	// members below, every object holding a GPU resource and the frame's command list among them, are
+	// destroyed before it (brief 6.1), on the destructor's path and when a constructor throws alike.
+	std::unique_ptr<rhi::IGpuBackend> Backend;
 
-	// The D3D12 debug layer's messages routed to the log while the layer is on (N3): what the info
-	// queue's callback has seen, and its cookie. The destructor unregisters it, which logs a summary
-	// line per distinct message, before the device is released. Declared before the device, so a
-	// constructor that throws destroys it only after the device and every object holding it.
-	class CDebugLayerMessages;
-	std::unique_ptr<CDebugLayerMessages> DebugLayerMessages;
-	DWORD DebugLayerCookie = 0u;
+	// The frame's command list, nvrhi's, with automatic barriers off: nvrhi pools the D3D12 lists and
+	// allocators under it. While it records, the D3D12 list nvrhi opened, fetched after every open().
+	nvrhi::CommandListHandle FrameList;
+	ComPtr<ID3D12GraphicsCommandList4> NativeCommandList;
+	// D3D12 was recorded on the frame list since it was opened, so nvrhi's cached state no longer
+	// describes it (interim until W8: from W6 the next nvrhi state set clears the state first).
+	bool bNativeDirty = false;
 
-	ComPtr<IDXGIFactory6> Factory;
-	ComPtr<IDXGIAdapter1> Adapter;
-	ComPtr<ID3D12Device5> Device;
-	ComPtr<ID3D12CommandQueue> CommandQueue;
-	ComPtr<ID3D12GraphicsCommandList4> CommandList;
-	ComPtr<IDXGISwapChain3> SwapChain;
-	bool bTearingSupported = false;
-
-	static constexpr uint32 SwapChainBufferCount = 3u;
-	ComPtr<ID3D12Resource> BackBuffers[SwapChainBufferCount];
-	uint32 BackBufferRtv[SwapChainBufferCount] = {};
-	D3D12_RESOURCE_STATES BackBufferState[SwapChainBufferCount] = {};
+	uint32 BackBufferRtv[rhi::SwapChainBufferCount] = {};
+	D3D12_RESOURCE_STATES BackBufferState[rhi::SwapChainBufferCount] = {};
 	uint32 CurrentBackBuffer = 0u;
-	bool bFrameBuffersReady = false;
 	bool bResizing = false;
 	bool bCommandListRecording = false;
 
 	struct SFrameSlot
 	{
-		ComPtr<ID3D12CommandAllocator> Allocator;
 		uint64 FenceValue = 0u;
 	};
 	SFrameSlot Frames[rhi::MaxFramesInFlight];
 	uint32 FrameSlot = 0u;
 	uint64 FrameNumber = 0u;
 
-	ComPtr<ID3D12Fence> Fence;
 	uint64 FenceValue = 0u;
-	HANDLE FenceEvent = nullptr;
 
 	rhi::CDevice Rhi;
 	rhi::CShaderCompiler ShaderCompiler;
@@ -228,8 +223,5 @@ private:
 	bool bShaderCacheReported = false;     // the shader cache's start-up line is printed (after the first frame)
 	const CRenderView* CountersView = nullptr;
 	std::vector<std::filesystem::path> BackBufferCaptures;
-
-	uint32 BackBufferWidth = 0u;
-	uint32 BackBufferHeight = 0u;
 };
 }

@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "Graphics/Render/RHI/DescriptorHeaps.h"
+#include "Graphics/Render/RHI/GpuBackend.h"
 #include "Graphics/Render/RHI/GpuResources.h"
 
 
@@ -65,7 +66,9 @@ public:
 	void Uav (const SGpuTexture& Texture);
 	void Uav (const SGpuBuffer& Buffer);
 	void Uav (ID3D12Resource* Resource);
-	void Flush (ID3D12GraphicsCommandList* CommandList);
+	// One ResourceBarrier call, on the D3D12 list under CommandList until W3 replays the requests into
+	// nvrhi's tracker.
+	void Flush (nvrhi::ICommandList* CommandList);
 
 private:
 	std::vector<D3D12_RESOURCE_BARRIER> Barriers;
@@ -86,7 +89,9 @@ public:
 	void Init (ID3D12Device5* Device, const SDeviceCaps& Caps);
 	void Shutdown ();
 
-	ID3D12Device5* GetDevice () const { return Device; }
+	// Interim until W8 (brief 4.13): pipelines, GpuScene's prebuild queries, the path tracer's state
+	// objects, the radiance cache's caps and the capture footprints still call D3D12.
+	ID3D12Device5* GetNativeDevice () const { return Device; }
 	const SDeviceCaps& GetCaps () const { return Caps; }
 
 	CBindlessHeap& GetBindlessHeap () { return BindlessHeap; }
@@ -121,12 +126,13 @@ public:
 		uint64 FirstByte = 0u);
 	void WriteBufferUav (uint32 Index, ID3D12Resource* Resource, EBufferViewKind Kind, uint64 Size, uint32 Stride);
 
-	// Staging uploads. Records copies into CommandList; the staging memory is recycled once the
-	// GPU has executed the frame they were recorded in. Final states are set on the objects.
-	void UploadBuffer (ID3D12GraphicsCommandList* CommandList, SGpuBuffer& Destination, const void* Data,
+	// Staging uploads. Records copies into CommandList (on its D3D12 list until W2); the staging memory
+	// is recycled once the GPU has executed the frame they were recorded in. Final states are set on
+	// the objects.
+	void UploadBuffer (nvrhi::ICommandList* CommandList, SGpuBuffer& Destination, const void* Data,
 		uint64 Size, uint64 DestinationOffset, D3D12_RESOURCE_STATES FinalState);
 	// Data holds every subresource (mip-major) tightly packed with RowPitch = width * bpp.
-	void UploadTexture (ID3D12GraphicsCommandList* CommandList, SGpuTexture& Destination,
+	void UploadTexture (nvrhi::ICommandList* CommandList, SGpuTexture& Destination,
 		const void* const* MipData, uint32 MipCount, D3D12_RESOURCE_STATES FinalState);
 	SUploadAllocation AllocateStaging (uint64 Size, uint64 Alignment);
 

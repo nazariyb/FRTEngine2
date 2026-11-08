@@ -69,6 +69,9 @@ project "Core"
 			-- it, which left headless Core with unresolved RHI symbols at link.
 			rootpath("%{prj.name}/Source/Graphics/Render/Passes/**.cpp"),
 			rootpath("%{prj.name}/Source/Graphics/Render/Scene/**.cpp"),
+			-- The D3D12 backend behind RHI/GpuBackend.h: only the renderer creates it. An exported
+			-- class's inline member must never call into it, or Headless Core would not link.
+			rootpath("%{prj.name}/Source/Graphics/Render/RHI/D3D12/**"),
 		}
 
 	filter "action:vs*"

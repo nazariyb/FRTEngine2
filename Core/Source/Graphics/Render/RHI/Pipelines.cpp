@@ -108,8 +108,8 @@ void CPipelineLibrary::Init (CDevice& InDevice, CShaderCache& InShaders, assets:
 {
 	Device = &InDevice;
 	Shaders = &InShaders;
-	ComputeRootSignature = CreateGlobalRootSignature(Device->GetDevice(), false);
-	GraphicsRootSignature = CreateGlobalRootSignature(Device->GetDevice(), true);
+	ComputeRootSignature = CreateGlobalRootSignature(Device->GetNativeDevice(), false);
+	GraphicsRootSignature = CreateGlobalRootSignature(Device->GetNativeDevice(), true);
 	FileWatcher = Watcher;
 	// One subscription for the whole shader root, where every source and include lives: a file read
 	// from elsewhere gets one for its directory as a build finds it (Watch).
@@ -356,7 +356,7 @@ std::vector<std::pair<std::filesystem::path, uint32>> CPipelineLibrary::GetWatch
 
 bool CPipelineLibrary::Build (SProgram& Program)
 {
-	ID3D12Device5* device = Device->GetDevice();
+	ID3D12Device5* device = Device->GetNativeDevice();
 
 	// Refresh the watch list's timestamps up front: a failed build must not be retried every
 	// frame, only after the next edit; and a write that lands while it compiles leaves a newer time

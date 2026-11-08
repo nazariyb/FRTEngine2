@@ -25,7 +25,7 @@ public:
 	void Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipelines);
 	void Shutdown ();
 
-	void Update (ID3D12GraphicsCommandList* CommandList);
+	void Update (nvrhi::ICommandList* CommandList);
 
 	struct SVariant
 	{
@@ -45,7 +45,7 @@ public:
 	rhi::HPipeline GetRemodulatePipeline () const { return Remodulate; }
 
 private:
-	bool Build (SVariant& Variant, FStringView Name, ID3D12GraphicsCommandList* CommandList);
+	bool Build (SVariant& Variant, FStringView Name, nvrhi::ICommandList* CommandList);
 
 	rhi::CDevice* Device = nullptr;
 	rhi::CPipelineLibrary* Pipelines = nullptr;

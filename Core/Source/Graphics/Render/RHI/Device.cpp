@@ -30,6 +30,15 @@ const D3D12_HEAP_PROPERTIES& HeapProps (D3D12_HEAP_TYPE Type)
 
 constexpr uint64 kStagingChunkSize = 128ull * 1024ull * 1024ull;
 
+// The D3D12 list nvrhi opened under CommandList (the validation layer forwards getNativeObject): the
+// RHI records D3D12 on it until W2 and W3 (brief 4.13). Unlike CRenderContext::Native it leaves the
+// frame's native-dirty flag alone: barriers and copies change none of the state nvrhi caches on the
+// list (pipelines, root arguments, descriptor heaps).
+ID3D12GraphicsCommandList* GetNativeList (nvrhi::ICommandList* CommandList)
+{
+	return CommandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
+}
+
 bool IsDepthFormat (DXGI_FORMAT Format)
 {
 	switch (Format)
@@ -228,11 +237,11 @@ void CBarrierBatch::Uav (ID3D12Resource* Resource)
 	Barriers.push_back(barrier);
 }
 
-void CBarrierBatch::Flush (ID3D12GraphicsCommandList* CommandList)
+void CBarrierBatch::Flush (nvrhi::ICommandList* CommandList)
 {
 	if (!Barriers.empty())
 	{
-		CommandList->ResourceBarrier(static_cast<UINT>(Barriers.size()), Barriers.data());
+		GetNativeList(CommandList)->ResourceBarrier(static_cast<UINT>(Barriers.size()), Barriers.data());
 		Barriers.clear();
 	}
 }
@@ -673,7 +682,7 @@ SUploadAllocation CDevice::AllocateStaging (uint64 Size, uint64 Alignment)
 }
 
 void CDevice::UploadBuffer (
-	ID3D12GraphicsCommandList* CommandList,
+	nvrhi::ICommandList* CommandList,
 	SGpuBuffer& Destination,
 	const void* Data,
 	uint64 Size,
@@ -698,13 +707,13 @@ void CDevice::UploadBuffer (
 	CBarrierBatch barriers;
 	barriers.Transition(Destination, D3D12_RESOURCE_STATE_COPY_DEST);
 	barriers.Flush(CommandList);
-	CommandList->CopyBufferRegion(Destination.Resource.Get(), DestinationOffset, staging.Resource, staging.Offset, Size);
+	GetNativeList(CommandList)->CopyBufferRegion(Destination.Resource.Get(), DestinationOffset, staging.Resource, staging.Offset, Size);
 	barriers.Transition(Destination, FinalState);
 	barriers.Flush(CommandList);
 }
 
 void CDevice::UploadTexture (
-	ID3D12GraphicsCommandList* CommandList,
+	nvrhi::ICommandList* CommandList,
 	SGpuTexture& Destination,
 	const void* const* MipData,
 	uint32 MipCount,
@@ -746,7 +755,7 @@ void CDevice::UploadTexture (
 		srcLocation.PlacedFootprint = footprints[mip];
 		srcLocation.PlacedFootprint.Offset += staging.Offset;
 
-		CommandList->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation, nullptr);
+		GetNativeList(CommandList)->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation, nullptr);
 	}
 
 	barriers.Transition(Destination, FinalState);

@@ -4,16 +4,13 @@
 #include <cmath>
 #include <cstdio>
 #include <initializer_list>
-#include <mutex>
 #include <optional>
-#include <unordered_map>
 
 #include "imgui.h"
 
 #include "BuildConfig.h"
 #include "EnginePaths.h"
 #include "Exception.h"
-#include "Window.h"
 #include "Containers/String.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/Passes/Denoiser.h"
@@ -24,6 +21,7 @@
 #include "Graphics/Render/Passes/RasterPreview.h"
 #include "Graphics/Render/Passes/Upscaler.h"
 #include "Graphics/Render/RenderView.h"
+#include "Graphics/Render/RHI/D3D12/D3D12Backend.h"
 #include "Graphics/Render/Scene/GpuScene.h"
 #include "Log/Log.h"
 #include "Platform/Platform.h"
@@ -34,138 +32,12 @@ namespace frt::graphics
 {
 namespace
 {
-// Adapters in high-performance order, requiring DXR tier 1.1 (inline ray queries). WARP is
-// skipped: it reports ray tracing but is useless for it.
-ComPtr<IDXGIAdapter1> PickAdapter (IDXGIFactory6* Factory)
+// The D3D12 side of the backend. CRenderer still records native D3D12 until the waves that port it,
+// and reaches the native back buffers here until W2 wraps them (brief 4.13); the adapter until
+// follow-up F1.
+rhi::CD3D12Backend& NativeBackend (rhi::IGpuBackend& Backend)
 {
-	ComPtr<IDXGIAdapter1> fallback;
-	for (UINT index = 0; ; ++index)
-	{
-		ComPtr<IDXGIAdapter1> adapter;
-		if (Factory->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) == DXGI_ERROR_NOT_FOUND)
-		{
-			break;
-		}
-		DXGI_ADAPTER_DESC1 desc = {};
-		adapter->GetDesc1(&desc);
-		if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
-		{
-			continue;
-		}
-		ComPtr<ID3D12Device> probe;
-		if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&probe))))
-		{
-			continue;
-		}
-		if (!fallback)
-		{
-			fallback = adapter;
-		}
-		D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
-		if (SUCCEEDED(probe->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))) &&
-			options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1)
-		{
-			return adapter;
-		}
-	}
-	return fallback;
-}
-
-rhi::SDeviceCaps QueryCaps (ID3D12Device5* Device)
-{
-	rhi::SDeviceCaps caps;
-	for (const D3D_SHADER_MODEL model : { D3D_SHADER_MODEL_6_9, D3D_SHADER_MODEL_6_8, D3D_SHADER_MODEL_6_7, D3D_SHADER_MODEL_6_6 })
-	{
-		D3D12_FEATURE_DATA_SHADER_MODEL sm = { model };
-		if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))))
-		{
-			caps.HighestShaderModel = sm.HighestShaderModel;
-			break;
-		}
-	}
-	D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
-	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options))))
-	{
-		caps.ResourceBindingTier = options.ResourceBindingTier;
-		caps.bTypedUavLoadAdditionalFormats = options.TypedUAVLoadAdditionalFormats;
-	}
-	D3D12_FEATURE_DATA_D3D12_OPTIONS1 options1 = {};
-	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &options1, sizeof(options1))))
-	{
-		caps.WaveLaneCountMin = options1.WaveLaneCountMin;
-		caps.WaveLaneCountMax = options1.WaveLaneCountMax;
-	}
-	D3D12_FEATURE_DATA_D3D12_OPTIONS4 options4 = {};
-	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &options4, sizeof(options4))))
-	{
-		caps.bNative16BitOps = options4.Native16BitShaderOpsSupported;
-	}
-	D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
-	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))))
-	{
-		caps.RaytracingTier = options5.RaytracingTier;
-	}
-	D3D12_FEATURE_DATA_D3D12_OPTIONS9 options9 = {};
-	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS9, &options9, sizeof(options9))))
-	{
-		caps.bInt64Atomics = options9.AtomicInt64OnTypedResourceSupported;
-	}
-	D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12 = {};
-	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &options12, sizeof(options12))))
-	{
-		caps.bEnhancedBarriers = options12.EnhancedBarriersSupported;
-	}
-	caps.bOpacityMicromaps = caps.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2;
-	caps.bShaderExecutionReordering = caps.HighestShaderModel >= D3D_SHADER_MODEL_6_9 && caps.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2;
-	D3D12_FEATURE_DATA_D3D12_OPTIONS22 options22 = {};
-	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS22, &options22, sizeof(options22))))
-	{
-		caps.bSerActuallyReorders = options22.ShaderExecutionReorderingActuallyReorders;
-	}
-	return caps;
-}
-
-const char* ShaderModelName (D3D_SHADER_MODEL Model)
-{
-	switch (Model)
-	{
-		case D3D_SHADER_MODEL_6_9: return "6.9";
-		case D3D_SHADER_MODEL_6_8: return "6.8";
-		case D3D_SHADER_MODEL_6_7: return "6.7";
-		case D3D_SHADER_MODEL_6_6: return "6.6";
-		default: return "<6.6";
-	}
-}
-
-void ReportDeviceRemoved (ID3D12Device5* Device)
-{
-	const HRESULT reason = Device->GetDeviceRemovedReason();
-	std::fprintf(stderr, "[renderer] DEVICE REMOVED: 0x%08lx\n", reason);
-	ComPtr<ID3D12DeviceRemovedExtendedData1> dred;
-	if (SUCCEEDED(Device->QueryInterface(IID_PPV_ARGS(&dred))))
-	{
-		D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 breadcrumbs = {};
-		if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput1(&breadcrumbs)))
-		{
-			for (const D3D12_AUTO_BREADCRUMB_NODE1* node = breadcrumbs.pHeadAutoBreadcrumbNode; node; node = node->pNext)
-			{
-				const uint32 completed = node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0u;
-				if (completed < node->BreadcrumbCount)
-				{
-					// No name pointer at all for a list that was never named.
-					const FString listName = FString::FromWide(node->pCommandListDebugNameW);
-					std::fprintf(stderr, "  [dred] list '%s' stopped at op %u / %u\n",
-						listName.IsEmpty() ? "?" : listName.CStr(), completed, node->BreadcrumbCount);
-				}
-			}
-		}
-		D3D12_DRED_PAGE_FAULT_OUTPUT1 pageFault = {};
-		if (SUCCEEDED(dred->GetPageFaultAllocationOutput1(&pageFault)) && pageFault.PageFaultVA)
-		{
-			std::fprintf(stderr, "  [dred] page fault at VA 0x%llx\n", static_cast<unsigned long long>(pageFault.PageFaultVA));
-		}
-	}
-	std::fflush(stderr);
+	return static_cast<rhi::CD3D12Backend&>(Backend);
 }
 
 // Reversed-Z infinite perspective (row-vector convention): NDC z = Near / viewZ.
@@ -262,204 +134,42 @@ void DumpTargets (CFrameCapture& Capture, CRenderContext& Context, const CRender
 	{
 		if (target.Resource)
 		{
-			Capture.RecordDump(Context.CommandList, View.GetName(), target.Name, target.Resource, target.State);
+			Capture.RecordDump(Context.Native(), View.GetName(), target.Name, target.Resource, target.State);
 		}
 	}
 }
 }
-
-/**
- * The D3D12 debug layer's messages, routed to the log while the layer is on (N3). CORRUPTION, ERROR
- * and WARNING become "[rhi] D3D12 <SEVERITY> #<id>: <text>" the first time a message (its severity,
- * ID and text) is seen, and are counted after that; Unregister logs "[rhi] D3D12 <SEVERITY> #<id>
- * x<count>: <text>" once per distinct message. Nothing is filtered out by ID - an ID the base already
- * emits must not hide a new instance of it - and PortGate judges the lines against the
- * expected-message record (Messages.ini). The info queue calls back on whichever thread made the call
- * that raised a message, so the table is locked, and the callback never throws.
- *
- * Two info lines frame the routing, so a log shows it was on from the device's creation to its
- * release: a run without them was not checked, however clean it looks. Their words stay clear of
- * what PortGate's message check matches (error, warning, fatal).
- */
-class CRenderer::CDebugLayerMessages
-{
-public:
-	// Registers the callback with Device's info queue, then routes what the layer stored before it
-	// existed (device creation); false, with a line saying so, when it cannot register.
-	bool Register (ID3D12Device5* Device, DWORD& OutCookie)
-	{
-		ComPtr<ID3D12InfoQueue1> queue;
-		HRESULT hr = Device->QueryInterface(IID_PPV_ARGS(&queue));
-		if (SUCCEEDED(hr))
-		{
-			// Every message reaches the callback whatever storage filter is set, a machine-wide mute
-			// (d3dconfig, the DirectX control panel) included: the gate must not depend on the machine.
-			hr = queue->RegisterMessageCallback(&OnMessage, D3D12_MESSAGE_CALLBACK_IGNORE_FILTERS, this, &OutCookie);
-		}
-		if (FAILED(hr))
-		{
-			log::Warning("rhi", "warning: the D3D12 debug layer is on, but its messages cannot be routed to the log (0x{:08x})",
-				static_cast<uint32>(hr));
-			return false;
-		}
-		RouteStored(queue.Get());
-		log::Info("rhi", "D3D12 debug layer on: its messages are routed to the log");
-		return true;
-	}
-
-	// No message arrives after this; then the summary, one line per distinct message, and the line
-	// that closes the routing. False when the callback could not be unregistered: the info queue may
-	// then still call it, so the caller must never free this object.
-	bool Unregister (ID3D12Device5* Device, DWORD Cookie)
-	{
-		ComPtr<ID3D12InfoQueue1> queue;
-		HRESULT hr = Device ? Device->QueryInterface(IID_PPV_ARGS(&queue)) : E_POINTER;
-		if (SUCCEEDED(hr))
-		{
-			hr = queue->UnregisterMessageCallback(Cookie);
-		}
-		const std::scoped_lock lock(Mutex);
-		uint64 total = 0u;
-		for (const SMessage& message : Messages)
-		{
-			log::Write("rhi", message.Level, FString::Format("{} x{}: {}", message.Head, message.Count, message.Text));
-			total += message.Count;
-		}
-		if (FAILED(hr))
-		{
-			log::Warning("rhi", "warning: the D3D12 debug layer's message callback cannot be unregistered (0x{:08x}): its table "
-				"is kept", static_cast<uint32>(hr));
-			return false;
-		}
-		log::Info("rhi", "D3D12 debug layer routing ended: {} distinct messages, {} in all", Messages.size(), total);
-		return true;
-	}
-
-private:
-	struct SMessage
-	{
-		log::ELevel Level = log::ELevel::Warning;
-		FString Head;    // "D3D12 <SEVERITY> #<id>"
-		FString Text;
-		uint64 Count = 0u;
-	};
-
-	static void CALLBACK OnMessage (D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY Severity, D3D12_MESSAGE_ID Id,
-		LPCSTR Description, void* Context) noexcept
-	{
-		const char* severity = nullptr;
-		log::ELevel level = log::ELevel::Error;
-		switch (Severity)
-		{
-			case D3D12_MESSAGE_SEVERITY_CORRUPTION: severity = "CORRUPTION"; break;
-			case D3D12_MESSAGE_SEVERITY_ERROR: severity = "ERROR"; break;
-			case D3D12_MESSAGE_SEVERITY_WARNING: severity = "WARNING"; level = log::ELevel::Warning; break;
-			default: return;   // INFO and MESSAGE are not routed
-		}
-		if (Context == nullptr)
-		{
-			return;
-		}
-		try
-		{
-			static_cast<CDebugLayerMessages*>(Context)->Add(level, severity, static_cast<int32>(Id), Description ? Description : "");
-		}
-		catch (...)
-		{
-			// Nothing may unwind into the runtime: a message that cannot be recorded is dropped.
-		}
-	}
-
-	// The messages the queue stored before the callback was registered (D3D12CreateDevice raises them
-	// with nobody listening), through the callback's own path. Called once, right after registering
-	// and before any other call on the device, so nothing stored here also reaches the callback. An
-	// empty retrieval filter lets every stored message through.
-	void RouteStored (ID3D12InfoQueue1* Queue)
-	{
-		if (FAILED(Queue->PushEmptyRetrievalFilter()))
-		{
-			log::Warning("rhi", "warning: the D3D12 messages stored before the routing began cannot be read");
-			return;
-		}
-		const UINT64 count = Queue->GetNumStoredMessagesAllowedByRetrievalFilter();
-		std::vector<uint64> storage;   // 8-byte words: a D3D12_MESSAGE holds pointers
-		for (UINT64 index = 0u; index < count; ++index)
-		{
-			SIZE_T bytes = 0u;
-			if (FAILED(Queue->GetMessage(index, nullptr, &bytes)) || bytes < sizeof(D3D12_MESSAGE))
-			{
-				continue;
-			}
-			storage.assign((bytes + sizeof(uint64) - 1u) / sizeof(uint64), 0u);
-			D3D12_MESSAGE* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-			if (SUCCEEDED(Queue->GetMessage(index, message, &bytes)))
-			{
-				OnMessage(message->Category, message->Severity, message->ID, message->pDescription, this);
-			}
-		}
-		Queue->PopRetrievalFilter();
-	}
-
-	void Add (log::ELevel Level, const char* Severity, int32 Id, const char* Description)
-	{
-		// One line per message: a line break inside the text would end the line PortGate reads.
-		FString text(Description);
-		for (char& c : text)
-		{
-			if (c == '\r' || c == '\n')
-			{
-				c = ' ';
-			}
-		}
-		text = std::move(text).TrimEnd();
-		FString head = FString::Format("D3D12 {} #{}", Severity, Id);
-		FString line = FString::Format("{}: {}", head, text);
-		bool bFirst = false;
-		{
-			const std::scoped_lock lock(Mutex);
-			const auto [it, bInserted] = Index.try_emplace(line, static_cast<uint32>(Messages.size()));
-			if (bInserted)
-			{
-				Messages.push_back({ Level, std::move(head), std::move(text), 1u });
-			}
-			else
-			{
-				++Messages[it->second].Count;
-			}
-			bFirst = bInserted;
-		}
-		if (bFirst)
-		{
-			log::Write("rhi", Level, line);
-		}
-	}
-
-	std::mutex Mutex;
-	std::vector<SMessage> Messages;                 // in the order first seen
-	std::unordered_map<FString, uint32> Index;      // the first line of each message -> Messages
-};
-
 
 CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 	const rhi::SShaderCacheSettings& ShaderCacheSettings, assets::CFileWatcherService* FileWatcher)
-	: Window(InWindow)
 {
-	CreateDevice();
+	// The device, its queue and fence, and the window's swap chain (brief 6.1: created first,
+	// released last).
+	rhi::SBackendDesc backendDesc;
+	backendDesc.Window = InWindow;
+	Backend = rhi::IGpuBackend::CreateD3D12(backendDesc);
 
-	Rhi.Init(Device.Get(), QueryCaps(Device.Get()));
+	// The frame's command list. nvrhi creates a D3D12 list and allocator at open() when none of its pool
+	// is free, and resets a pooled pair once its own fence shows the GPU is done with it. Not immediate:
+	// AbandonFrame closes it without executing it (N13).
+	FrameList = Backend->GetDevice()->createCommandList(nvrhi::CommandListParameters()
+		.setEnableImmediateExecution(false)
+		.setUploadChunkSize(32ull * 1024ull * 1024ull)
+		.setScratchChunkSize(16ull * 1024ull * 1024ull));
+
+	ID3D12Device5* device = GetDevice();
+	Rhi.Init(device, Backend->GetCaps());
 	const rhi::SDeviceCaps& caps = Rhi.GetCaps();
 	{
-		DXGI_ADAPTER_DESC1 desc = {};
-		Adapter->GetDesc1(&desc);
 		std::fprintf(stdout, "[renderer] %s | SM %s | DXR tier %d.%d | SER %s%s | bindless tier %d\n",
-			FString::FromWide(desc.Description).CStr(), ShaderModelName(caps.HighestShaderModel),
+			FString(Backend->GetAdapterName()).CStr(), rhi::ShaderModelName(caps.HighestShaderModel),
 			caps.RaytracingTier / 10, caps.RaytracingTier % 10,
 			caps.bShaderExecutionReordering ? "yes" : "no",
 			caps.bShaderExecutionReordering ? (caps.bSerActuallyReorders ? " (reorders)" : " (no-op)") : "",
 			static_cast<int>(caps.ResourceBindingTier));
 		std::fflush(stdout);
 	}
-	if (caps.RaytracingTier < D3D12_RAYTRACING_TIER_1_1)
+	if (!caps.CanTrace())
 	{
 		std::fprintf(stderr, "[renderer] DXR tier 1.1 is required for the path tracer; raster preview only.\n");
 	}
@@ -475,8 +185,8 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 #endif
 
 	// Per view ~19 scopes (a real-time path-traced view), plus a few scene ones.
-	GpuProfiler.Init(Device.Get(), CommandQueue.Get(), 256u, rhi::MaxFramesInFlight);
-	RayCounters.Init(Device.Get(), rhi::MaxFramesInFlight);
+	GpuProfiler.Init(device, GetCommandQueue(), 256u, rhi::MaxFramesInFlight);
+	RayCounters.Init(device, rhi::MaxFramesInFlight);
 	RayCounterUav = Rhi.GetBindlessHeap().AllocatePersistent();
 	Rhi.WriteBufferUav(RayCounterUav, RayCounters.GetResource(), rhi::EBufferViewKind::Raw, profiler::CRayCounters::GetBufferBytes(), 0u);
 
@@ -489,10 +199,9 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 	Capture = std::make_unique<CFrameCapture>();
 	Capture->Initialize(Rhi);
 	ConfigureDumps(*Capture);
-
-	CreateSwapChain(false);
 }
 
+// The shutdown order of brief 6.1, steps 1 to 6; the backend is step 7.
 CRenderer::~CRenderer ()
 {
 	FlushCommandQueue();
@@ -505,138 +214,19 @@ CRenderer::~CRenderer ()
 	if (ReferenceResampler) { ReferenceResampler->Shutdown(Rhi); }
 	if (PathTracerPrograms) { PathTracerPrograms->Shutdown(); }
 	if (Scene) { Scene->Shutdown(); }
-	for (uint32 i = 0; i < SwapChainBufferCount; ++i)
-	{
-		BackBuffers[i].Reset();
-	}
 	FlushCommandQueue();
-	Pipelines.Shutdown();
 	GpuProfiler.Shutdown();
 	RayCounters.Shutdown();
+	Pipelines.Shutdown();
 	Rhi.Shutdown();
-	if (FenceEvent)
-	{
-		CloseHandle(FenceEvent);
-	}
-	// Last, once nothing more can raise a message, and before the device goes (N3).
-	if (DebugLayerMessages)
-	{
-		if (!DebugLayerMessages->Unregister(Device.Get(), DebugLayerCookie))
-		{
-			// Still registered: the queue may call it while the device is released, so it is never freed.
-			(void)DebugLayerMessages.release();
-		}
-		DebugLayerMessages.reset();
-	}
-}
-
-void CRenderer::CreateDevice ()
-{
-#if FRT_WITH_DEV_TOOLS
-	// FRT_D3D_DEBUG=0/1 in the environment overrides the build's default (BuildConfig.h); an empty
-	// value does not.
-	const std::optional<FString> gpuDebug = platform::GetEnvironmentValue("FRT_D3D_DEBUG");
-	const bool bGpuDebug = gpuDebug && !gpuDebug->IsEmpty()
-		? gpuDebug->StartsWith('1')
-		: FRT_GPU_DEBUG_BY_DEFAULT != 0;
-	if (bGpuDebug)
-	{
-		ComPtr<ID3D12Debug1> debug;
-		if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
-		{
-			debug->EnableDebugLayer();
-			if (const std::optional<FString> gbv = platform::GetEnvironmentValue("FRT_GBV"); gbv && gbv->StartsWith('1'))
-			{
-				debug->SetEnableGPUBasedValidation(TRUE);
-			}
-		}
-		ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> dred;
-		if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dred))))
-		{
-			dred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-			dred->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-		}
-	}
-	const UINT factoryFlags = bGpuDebug ? DXGI_CREATE_FACTORY_DEBUG : 0u;
-#else
-	const UINT factoryFlags = 0u;
-#endif
-
-	THROW_IF_FAILED(CreateDXGIFactory2(factoryFlags, IID_PPV_ARGS(&Factory)));
-	Adapter = PickAdapter(Factory.Get());
-	frt_assert(Adapter);
-
-	HRESULT hr = D3D12CreateDevice(Adapter.Get(), D3D_FEATURE_LEVEL_12_2, IID_PPV_ARGS(&Device));
-	if (FAILED(hr))
-	{
-		THROW_IF_FAILED(D3D12CreateDevice(Adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&Device)));
-	}
-#if FRT_WITH_DEV_TOOLS
-	// Before any other call on the device: every message the layer raises from here on reaches the log.
-	if (bGpuDebug)
-	{
-		DebugLayerMessages = std::make_unique<CDebugLayerMessages>();
-		if (!DebugLayerMessages->Register(Device.Get(), DebugLayerCookie))
-		{
-			DebugLayerMessages.reset();
-		}
-	}
-#endif
-	rhi::SetDebugName(Device.Get(), "FRT Device");
-
-	BOOL allowTearing = FALSE;
-	if (SUCCEEDED(Factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing, sizeof(allowTearing))))
-	{
-		bTearingSupported = allowTearing == TRUE;
-	}
-
-	D3D12_COMMAND_QUEUE_DESC queueDesc = {};
-	queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-	THROW_IF_FAILED(Device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&CommandQueue)));
-	rhi::SetDebugName(CommandQueue.Get(), "FRT Direct Queue");
-
-	for (uint32 i = 0; i < rhi::MaxFramesInFlight; ++i)
-	{
-		THROW_IF_FAILED(Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&Frames[i].Allocator)));
-	}
-	THROW_IF_FAILED(Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, Frames[0].Allocator.Get(), nullptr, IID_PPV_ARGS(&CommandList)));
-	rhi::SetDebugName(CommandList.Get(), "FRT Frame");
-	CommandList->Close();
-
-	THROW_IF_FAILED(Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&Fence)));
-	FenceEvent = CreateEventEx(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
-}
-
-void CRenderer::CreateSwapChain (bool bFullscreen)
-{
-	for (uint32 i = 0; i < SwapChainBufferCount; ++i)
-	{
-		BackBuffers[i].Reset();
-	}
-	SwapChain.Reset();
-
-	const Vector2f size = Window->GetWindowSize();
-	DXGI_SWAP_CHAIN_DESC1 desc = {};
-	desc.Width = static_cast<UINT>(size.x);
-	desc.Height = static_cast<UINT>(size.y);
-	desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-	desc.SampleDesc.Count = 1;
-	desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-	desc.BufferCount = SwapChainBufferCount;
-	desc.Scaling = DXGI_SCALING_NONE;
-	desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-	desc.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
-	desc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH | (bTearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u);
-
-	DXGI_SWAP_CHAIN_FULLSCREEN_DESC fullscreen = {};
-	fullscreen.RefreshRate = DisplayRefreshRate;
-	fullscreen.Windowed = !bFullscreen;
-
-	ComPtr<IDXGISwapChain1> swapChain1;
-	THROW_IF_FAILED(Factory->CreateSwapChainForHwnd(CommandQueue.Get(), Window->GetHandle(), &desc, &fullscreen, nullptr, &swapChain1));
-	THROW_IF_FAILED(swapChain1.As(&SwapChain));
-	// Alt+Enter is handled by the engine's display settings.
-	Factory->MakeWindowAssociation(Window->GetHandle(), DXGI_MWA_NO_ALT_ENTER);
+	// No nvrhi object may outlive nvrhi's device: the frame list goes once nvrhi has retired what its
+	// submissions held.
+	Backend->GetDevice()->runGarbageCollection();
+	NativeCommandList.Reset();
+	FrameList = nullptr;
+	// The members go next, the backend last (it is declared first): after every object holding a GPU
+	// resource and after the frame list, it releases the back buffers and nvrhi's device, ends the debug
+	// layer's routing and releases the swap chain, the queue and the device.
 }
 
 void CRenderer::Resize (bool bNewFullscreenState)
@@ -648,10 +238,8 @@ void CRenderer::Resize (bool bNewFullscreenState)
 	bResizing = true;
 	FlushCommandQueue();
 
-	bFrameBuffersReady = false;
-	for (uint32 i = 0; i < SwapChainBufferCount; ++i)
+	for (uint32 i = 0; i < rhi::SwapChainBufferCount; ++i)
 	{
-		BackBuffers[i].Reset();
 		if (BackBufferRtv[i] != 0u)
 		{
 			Rhi.GetRtvHeap().Free(BackBufferRtv[i] - 1u);
@@ -659,54 +247,19 @@ void CRenderer::Resize (bool bNewFullscreenState)
 		}
 	}
 
-	BOOL bWasFullscreenRaw = FALSE;
-	if (SwapChain)
+	// Releases the back buffers, then resizes, recreates or (minimised) drops the swap chain.
+	const bool bSizeChanged = Backend->ResizeSwapChain(bNewFullscreenState, DisplayRefreshRate);
+	if (Backend->HasBackBuffers())
 	{
-		SwapChain->GetFullscreenState(&bWasFullscreenRaw, nullptr);
-	}
-	const bool bWasFullscreen = bWasFullscreenRaw != FALSE;
-	if (SwapChain && bWasFullscreen && !bNewFullscreenState)
-	{
-		SwapChain->SetFullscreenState(FALSE, nullptr);
-	}
-
-	const Vector2f size = Window->GetWindowSize();
-	if (size.x > 0.0f && size.y > 0.0f)
-	{
-		if (!SwapChain || bWasFullscreen != bNewFullscreenState)
+		rhi::CD3D12Backend& backend = NativeBackend(*Backend);
+		ID3D12Device5* device = GetDevice();
+		for (uint32 i = 0; i < rhi::SwapChainBufferCount; ++i)
 		{
-			CreateSwapChain(bNewFullscreenState);
-		}
-		else
-		{
-			THROW_IF_FAILED(SwapChain->ResizeBuffers(
-				SwapChainBufferCount, static_cast<UINT>(size.x), static_cast<UINT>(size.y), DXGI_FORMAT_R8G8B8A8_UNORM,
-				DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH | (bTearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u)));
-		}
-		if (bWasFullscreen && bNewFullscreenState)
-		{
-			DXGI_MODE_DESC mode = {};
-			mode.Width = static_cast<UINT>(size.x);
-			mode.Height = static_cast<UINT>(size.y);
-			mode.RefreshRate = DisplayRefreshRate;
-			mode.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-			SwapChain->ResizeTarget(&mode);
-		}
-
-		DXGI_SWAP_CHAIN_DESC1 desc = {};
-		THROW_IF_FAILED(SwapChain->GetDesc1(&desc));
-		const bool bSizeChanged = desc.Width != BackBufferWidth || desc.Height != BackBufferHeight;
-		BackBufferWidth = desc.Width;
-		BackBufferHeight = desc.Height;
-		for (uint32 i = 0; i < SwapChainBufferCount; ++i)
-		{
-			THROW_IF_FAILED(SwapChain->GetBuffer(i, IID_PPV_ARGS(&BackBuffers[i])));
 			const uint32 rtv = Rhi.GetRtvHeap().Allocate();
-			Device->CreateRenderTargetView(BackBuffers[i].Get(), nullptr, Rhi.GetRtvHeap().GetCpuHandle(rtv));
+			device->CreateRenderTargetView(backend.GetNativeBackBuffer(i), nullptr, Rhi.GetRtvHeap().GetCpuHandle(rtv));
 			BackBufferRtv[i] = rtv + 1u;
 			BackBufferState[i] = D3D12_RESOURCE_STATE_PRESENT;
 		}
-		bFrameBuffersReady = true;
 		// Only views drawing into the swap chain changed size, and only if it really changed;
 		// texture views keep their history. The window also resizes to the same size when it is
 		// shown - on the first frame or a few frames later, depending on timing - and that must not
@@ -722,43 +275,53 @@ void CRenderer::Resize (bool bNewFullscreenState)
 			}
 		}
 	}
-	else if (SwapChain)
-	{
-		// Minimised: drop the swap chain until a real size comes back.
-		SwapChain->SetFullscreenState(FALSE, nullptr);
-		SwapChain.Reset();
-	}
 	bResizing = false;
 }
 
-IDXGIAdapter1* CRenderer::GetAdapter () { return Adapter.Get(); }
-ID3D12Device5* CRenderer::GetDevice () { return Device.Get(); }
-ID3D12CommandQueue* CRenderer::GetCommandQueue () { return CommandQueue.Get(); }
-ID3D12GraphicsCommandList4* CRenderer::GetCommandList () { return CommandList.Get(); }
-CMaterialLibrary& CRenderer::GetMaterialLibrary () { return MaterialLibrary; }
+IDXGIAdapter1* CRenderer::GetAdapter () { return NativeBackend(*Backend).GetAdapter(); }
 
-void CRenderer::WaitForFenceValue (uint64 Value)
+// The backend's D3D12 device and queue, from under nvrhi's device (the validation layer forwards
+// getNativeObject): ImGui's DX12 backend, the profiler and the ray counters take them until W9 and W10
+// (brief 4.13).
+ID3D12Device5* CRenderer::GetDevice ()
 {
-	if (Value == 0u || Fence->GetCompletedValue() >= Value)
-	{
-		return;
-	}
-	THROW_IF_FAILED(Fence->SetEventOnCompletion(Value, FenceEvent));
-	WaitForSingleObject(FenceEvent, INFINITE);
+	ID3D12Device* device = Backend->GetDevice()->getNativeObject(nvrhi::ObjectTypes::D3D12_Device);
+	ComPtr<ID3D12Device5> device5;
+	THROW_IF_FAILED(device->QueryInterface(IID_PPV_ARGS(&device5)));
+	// The backend holds the device, so the pointer stays valid without this reference.
+	return device5.Get();
 }
+
+ID3D12CommandQueue* CRenderer::GetCommandQueue ()
+{
+	return Backend->GetDevice()->getNativeQueue(nvrhi::ObjectTypes::D3D12_CommandQueue, nvrhi::CommandQueue::Graphics);
+}
+
+ID3D12GraphicsCommandList4* CRenderer::GetCommandList () { return GetNativeCommandList(); }
+
+ID3D12GraphicsCommandList4* CRenderer::GetNativeCommandList ()
+{
+	// The frame list is open from BeginRecording to EndFrame only.
+	frt_assert(bCommandListRecording);
+	bNativeDirty = true;
+	return NativeCommandList.Get();
+}
+
+CMaterialLibrary& CRenderer::GetMaterialLibrary () { return MaterialLibrary; }
 
 void CRenderer::AbandonFrame ()
 {
 	if (bCommandListRecording)
 	{
-		CommandList->Close();
+		FrameList->close();
+		NativeCommandList.Reset();
 		bCommandListRecording = false;
 	}
 }
 
 void CRenderer::FlushCommandQueue ()
 {
-	if (!CommandQueue || !Fence)
+	if (!Backend)
 	{
 		return;
 	}
@@ -766,9 +329,11 @@ void CRenderer::FlushCommandQueue ()
 	// list still references: the list is not part of the signal below.
 	frt_assert(!bCommandListRecording);
 	++FenceValue;
-	CommandQueue->Signal(Fence.Get(), FenceValue);
-	WaitForFenceValue(FenceValue);
-	Rhi.ProcessDeferredReleases(Fence->GetCompletedValue());
+	Backend->Signal(FenceValue);
+	Backend->WaitForValue(FenceValue);
+	Rhi.ProcessDeferredReleases(Backend->GetCompletedValue());
+	// What nvrhi's submitted lists held, retired once its own fence shows them done (Q11).
+	Backend->GetDevice()->runGarbageCollection();
 	// Releases deferred later this frame are retired by the frame's own signal (++FenceValue in
 	// EndFrame), not by the value BeginFrame chose, which the signal above just consumed.
 	Rhi.SetSubmissionFenceValue(FenceValue + 1u);
@@ -788,7 +353,7 @@ bool CRenderer::IsTracing (const CRenderView& View) const
 
 bool CRenderer::IsReadyToRender () const
 {
-	return bFrameBuffersReady && SwapChain && BackBufferWidth > 0u && BackBufferHeight > 0u;
+	return Backend->HasBackBuffers() && GetBackBufferWidth() > 0u && GetBackBufferHeight() > 0u;
 }
 
 void CRenderer::SetUpscalerKind (EUpscalerKind Kind)
@@ -803,9 +368,10 @@ void CRenderer::SetUpscalerKind (EUpscalerKind Kind)
 void CRenderer::BeginFrame ()
 {
 	FrameSlot = (FrameSlot + 1u) % rhi::MaxFramesInFlight;
-	WaitForFenceValue(Frames[FrameSlot].FenceValue);
-	const uint64 completed = Fence->GetCompletedValue();
+	Backend->WaitForValue(Frames[FrameSlot].FenceValue);
+	const uint64 completed = Backend->GetCompletedValue();
 	Rhi.ProcessDeferredReleases(completed);
+	Backend->GetDevice()->runGarbageCollection();
 	Capture->Poll(completed);
 	// Everything recorded this frame is retired by the signal EndFrame() will issue.
 	Rhi.BeginFrame(FrameSlot, FenceValue + 1u);
@@ -813,20 +379,27 @@ void CRenderer::BeginFrame ()
 
 void CRenderer::BeginRecording ()
 {
-	THROW_IF_FAILED(Frames[FrameSlot].Allocator->Reset());
-	THROW_IF_FAILED(CommandList->Reset(Frames[FrameSlot].Allocator.Get(), nullptr));
+	// nvrhi resets a pooled D3D12 list and allocator, which its fence (signalled before the frame fence
+	// BeginFrame waited for) shows the GPU is done with, or creates a new pair; it records nothing. The
+	// renderer records every barrier itself, so nvrhi adds none.
+	FrameList->open();
+	FrameList->setEnableAutomaticBarriers(false);
+	Backend->OnCommandListOpened(*FrameList);
+	ID3D12GraphicsCommandList* native = FrameList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
+	THROW_IF_FAILED(native->QueryInterface(IID_PPV_ARGS(&NativeCommandList)));
+	bNativeDirty = false;
 	bCommandListRecording = true;
 	bBackBufferDrawn = false;
 
 	GpuProfiler.BeginFrame();
 	RayCounters.BeginFrame();
-	RayCounters.ClearForFrame(CommandList.Get());
+	RayCounters.ClearForFrame(GetNativeCommandList());
 
-	CurrentBackBuffer = SwapChain->GetCurrentBackBufferIndex();
+	CurrentBackBuffer = Backend->GetCurrentBackBufferIndex();
 	rhi::CBarrierBatch barriers;
-	barriers.Transition(BackBuffers[CurrentBackBuffer].Get(), BackBufferState[CurrentBackBuffer], D3D12_RESOURCE_STATE_RENDER_TARGET);
+	barriers.Transition(NativeBackend(*Backend).GetNativeBackBuffer(CurrentBackBuffer), BackBufferState[CurrentBackBuffer], D3D12_RESOURCE_STATE_RENDER_TARGET);
 	BackBufferState[CurrentBackBuffer] = D3D12_RESOURCE_STATE_RENDER_TARGET;
-	barriers.Flush(CommandList.Get());
+	barriers.Flush(FrameList.Get());
 }
 
 CRenderView::CRenderView (const SRenderViewDesc& InDesc)
@@ -927,8 +500,8 @@ void CRenderer::SetViewSize (CRenderView& View, uint32 Width, uint32 Height)
 
 void CRenderer::UpdateResolution (CRenderView& View)
 {
-	uint32 displayW = BackBufferWidth;
-	uint32 displayH = BackBufferHeight;
+	uint32 displayW = GetBackBufferWidth();
+	uint32 displayH = GetBackBufferHeight();
 	if (View.GetTarget() == EViewTarget::Texture)
 	{
 		displayW = View.Output.Width;
@@ -1122,13 +695,15 @@ void CRenderer::PrepareScene ()
 	CRenderContext context;
 	context.Device = &Rhi;
 	context.Pipelines = &Pipelines;
-	context.CommandList = CommandList.Get();
+	context.CommandList = FrameList.Get();
+	context.NativeCommandList = NativeCommandList.Get();
+	context.bNativeDirty = &bNativeDirty;
 	context.FrameNumber = FrameNumber;
 	context.FrameConstantsVa = Rhi.GetUploadRing().Push(sceneConstants).Gpu;
 	context.Frame = &sceneConstants;
 	context.BindCompute();
 	{
-		FRT_GPU_SCOPE(CommandList.Get(), "Scene_Update");
+		FRT_GPU_SCOPE(FrameList.Get(), "Scene_Update");
 		if (Scene->Update(context))
 		{
 			++SceneEpoch;
@@ -1140,7 +715,7 @@ void CRenderer::PrepareScene ()
 		[] (const std::unique_ptr<CRenderView>& v) { return v->GetRenderMode() == ERenderMode::Raytracing; });
 	if (CanTrace() && bAnyTracing)
 	{
-		PathTracerPrograms->Update(CommandList.Get());
+		PathTracerPrograms->Update(FrameList.Get());
 	}
 }
 
@@ -1175,7 +750,9 @@ void CRenderer::RenderView (CRenderView& View, const SCameraView& Camera)
 	CRenderContext context;
 	context.Device = &Rhi;
 	context.Pipelines = &Pipelines;
-	context.CommandList = CommandList.Get();
+	context.CommandList = FrameList.Get();
+	context.NativeCommandList = NativeCommandList.Get();
+	context.bNativeDirty = &bNativeDirty;
 	context.FrameNumber = FrameNumber;
 
 	// Progressive accumulation bookkeeping (reference mode).
@@ -1329,7 +906,7 @@ void CRenderer::RecordRaster (CRenderView& View, CRenderContext& Context, bool b
 void CRenderer::RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGpuTexture* Debug, bool bResetExposure)
 {
 	const bool bBackBuffer = View.GetTarget() == EViewTarget::BackBuffer;
-	ID3D12Resource* target = bBackBuffer ? BackBuffers[CurrentBackBuffer].Get() : View.Output.Resource.Get();
+	ID3D12Resource* target = bBackBuffer ? NativeBackend(*Backend).GetNativeBackBuffer(CurrentBackBuffer) : View.Output.Resource.Get();
 	const D3D12_CPU_DESCRIPTOR_HANDLE rtv = bBackBuffer
 		? Rhi.GetRtvHeap().GetCpuHandle(BackBufferRtv[CurrentBackBuffer] - 1u)
 		: Rhi.GetRtvHeap().GetCpuHandle(View.Output.Rtv);
@@ -1361,12 +938,12 @@ void CRenderer::RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGp
 		{
 			std::filesystem::path png = request.Path;
 			png.replace_extension(".png");
-			Capture->Record(CommandList.Get(), target, D3D12_RESOURCE_STATE_RENDER_TARGET, png);
+			Capture->Record(GetNativeCommandList(), target, D3D12_RESOURCE_STATE_RENDER_TARGET, png);
 			if (request.bHdr && View.LastHdrForCapture)
 			{
 				std::filesystem::path pfm = request.Path;
 				pfm.replace_extension(".pfm");
-				Capture->Record(CommandList.Get(), View.LastHdrForCapture->Resource.Get(), View.LastHdrForCapture->State, pfm);
+				Capture->Record(GetNativeCommandList(), View.LastHdrForCapture->Resource.Get(), View.LastHdrForCapture->State, pfm);
 			}
 		}
 		View.CaptureRequests.clear();
@@ -1385,57 +962,55 @@ void CRenderer::RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGp
 
 void CRenderer::BeginUiPass ()
 {
+	ID3D12GraphicsCommandList4* commandList = GetNativeCommandList();
 	const D3D12_CPU_DESCRIPTOR_HANDLE rtv = Rhi.GetRtvHeap().GetCpuHandle(BackBufferRtv[CurrentBackBuffer] - 1u);
 	if (!bBackBufferDrawn)
 	{
 		// Nothing was rendered behind the UI (editor: every view is a texture).
 		const float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-		CommandList->ClearRenderTargetView(rtv, clear, 0u, nullptr);
+		commandList->ClearRenderTargetView(rtv, clear, 0u, nullptr);
 	}
-	CommandList->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-	const D3D12_VIEWPORT viewport = { 0.0f, 0.0f, static_cast<float>(BackBufferWidth), static_cast<float>(BackBufferHeight), 0.0f, 1.0f };
-	const D3D12_RECT scissor = { 0, 0, static_cast<LONG>(BackBufferWidth), static_cast<LONG>(BackBufferHeight) };
-	CommandList->RSSetViewports(1, &viewport);
-	CommandList->RSSetScissorRects(1, &scissor);
+	commandList->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+	const D3D12_VIEWPORT viewport = { 0.0f, 0.0f, static_cast<float>(GetBackBufferWidth()), static_cast<float>(GetBackBufferHeight()), 0.0f, 1.0f };
+	const D3D12_RECT scissor = { 0, 0, static_cast<LONG>(GetBackBufferWidth()), static_cast<LONG>(GetBackBufferHeight()) };
+	commandList->RSSetViewports(1, &viewport);
+	commandList->RSSetScissorRects(1, &scissor);
 	ID3D12DescriptorHeap* heaps[] = { Rhi.GetBindlessHeap().GetHeap() };
-	CommandList->SetDescriptorHeaps(1, heaps);
+	commandList->SetDescriptorHeaps(1, heaps);
 }
 
 void CRenderer::EndFrame ()
 {
+	ID3D12Resource* backBuffer = NativeBackend(*Backend).GetNativeBackBuffer(CurrentBackBuffer);
 	for (const std::filesystem::path& path : BackBufferCaptures)
 	{
 		std::filesystem::path png = path;
 		png.replace_extension(".png");
-		Capture->Record(CommandList.Get(), BackBuffers[CurrentBackBuffer].Get(), BackBufferState[CurrentBackBuffer], png);
+		Capture->Record(GetNativeCommandList(), backBuffer, BackBufferState[CurrentBackBuffer], png);
 	}
 	BackBufferCaptures.clear();
 
 	rhi::CBarrierBatch barriers;
-	barriers.Transition(BackBuffers[CurrentBackBuffer].Get(), BackBufferState[CurrentBackBuffer], D3D12_RESOURCE_STATE_PRESENT);
+	barriers.Transition(backBuffer, BackBufferState[CurrentBackBuffer], D3D12_RESOURCE_STATE_PRESENT);
 	BackBufferState[CurrentBackBuffer] = D3D12_RESOURCE_STATE_PRESENT;
-	barriers.Flush(CommandList.Get());
+	barriers.Flush(FrameList.Get());
 
-	GpuProfiler.ResolveFrame(CommandList.Get());
-	RayCounters.ResolveFrame(CommandList.Get());
+	GpuProfiler.ResolveFrame(GetNativeCommandList());
+	RayCounters.ResolveFrame(GetNativeCommandList());
 
-	THROW_IF_FAILED(CommandList->Close());
+	// nvrhi's tracker holds nothing (no nvrhi call tracks a state yet), so close() records no barrier
+	// before the D3D12 Close. executeCommandList submits the list, then signals nvrhi's own fence on the
+	// queue, which tells it when the pooled list and allocator are free again.
+	FrameList->close();
+	NativeCommandList.Reset();
 	bCommandListRecording = false;
-	ID3D12CommandList* lists[] = { CommandList.Get() };
-	CommandQueue->ExecuteCommandLists(1, lists);
+	Backend->GetDevice()->executeCommandList(FrameList.Get());
 
-	BOOL bFullscreen = FALSE;
-	SwapChain->GetFullscreenState(&bFullscreen, nullptr);
-	const bool bTear = !bVSyncEnabled && bTearingSupported && !bFullscreen;
-	const HRESULT hr = SwapChain->Present(bVSyncEnabled ? 1u : 0u, bTear ? DXGI_PRESENT_ALLOW_TEARING : 0u);
-	if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
-	{
-		ReportDeviceRemoved(Device.Get());
-		THROW_IF_FAILED(hr);
-	}
+	// A removed device: DRED's report, then an exception (from the backend).
+	Backend->Present(bVSyncEnabled);
 
 	++FenceValue;
-	CommandQueue->Signal(Fence.Get(), FenceValue);
+	Backend->Signal(FenceValue);
 	Frames[FrameSlot].FenceValue = FenceValue;
 	++FrameNumber;
 
@@ -1483,7 +1058,7 @@ void CRenderer::FreeImGuiDescriptor (D3D12_CPU_DESCRIPTOR_HANDLE Cpu, D3D12_GPU_
 {
 	(void)Cpu;
 	const D3D12_GPU_DESCRIPTOR_HANDLE start = Rhi.GetBindlessHeap().GetGpuHandle(0u);
-	const UINT increment = Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+	const UINT increment = GetDevice()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 	const uint32 index = static_cast<uint32>((Gpu.ptr - start.ptr) / increment);
 	Rhi.DeferFreeDescriptor(index);
 }
@@ -1491,7 +1066,7 @@ void CRenderer::FreeImGuiDescriptor (D3D12_CPU_DESCRIPTOR_HANDLE Cpu, D3D12_GPU_
 void CRenderer::DrawRendererUi (CRenderView& Inspected)
 {
 	const rhi::SDeviceCaps& caps = Rhi.GetCaps();
-	ImGui::Text("SM %s  DXR %d.%d  SER %s", ShaderModelName(caps.HighestShaderModel),
+	ImGui::Text("SM %s  DXR %d.%d  SER %s", rhi::ShaderModelName(caps.HighestShaderModel),
 		caps.RaytracingTier / 10, caps.RaytracingTier % 10,
 		Inspected.PathTracer->IsSerActive() ? (caps.bSerActuallyReorders ? "active" : "active (no-op on this GPU)") : "off");
 	ImGui::Text("%s: render %ux%u -> display %ux%u", Inspected.GetName().CStr(), Inspected.RenderWidth, Inspected.RenderHeight, Inspected.DisplayWidth, Inspected.DisplayHeight);

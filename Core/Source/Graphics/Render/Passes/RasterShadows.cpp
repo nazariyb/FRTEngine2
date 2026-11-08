@@ -115,7 +115,7 @@ void CRasterShadows::RenderView (
 	const XMMATRIX& ViewProj,
 	uint32 SkipInstance)
 {
-	ID3D12GraphicsCommandList4* cmd = Context.CommandList;
+	ID3D12GraphicsCommandList4* cmd = Context.Native();
 	const D3D12_RECT scissor = {
 		static_cast<LONG>(Viewport.TopLeftX), static_cast<LONG>(Viewport.TopLeftY),
 		static_cast<LONG>(Viewport.TopLeftX + Viewport.Width), static_cast<LONG>(Viewport.TopLeftY + Viewport.Height) };
@@ -149,7 +149,7 @@ void CRasterShadows::RenderView (
 void CRasterShadows::Execute (CRenderContext& Context, const CGpuScene& Scene, bool bShadows, uint32 MaxEmitters, gpu::SRasterConstants& Constants)
 {
 	FRT_GPU_SCOPE(Context.CommandList, "RasterShadows");
-	ID3D12GraphicsCommandList4* cmd = Context.CommandList;
+	ID3D12GraphicsCommandList4* cmd = Context.Native();
 	const gpu::SFrameConstants& frame = *Context.Frame;
 
 	Constants.SunShadowMap = SunShadow.Srv;
