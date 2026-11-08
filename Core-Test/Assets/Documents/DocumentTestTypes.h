@@ -6,6 +6,8 @@
 
 #include "Assets/AssetRef.h"
 #include "Containers/Array.h"
+#include "Containers/StringMap.h"
+#include "Enum.h"
 #include "Containers/String.h"
 #include "CoreTypes.h"
 #include "Reflect/ReflectMacros.h"
@@ -25,6 +27,13 @@
  *	- DocTest.GearRow: a row type no worker may construct, with a computed tag (PartCount, which can spin to make the
  *	  main-thread step take time) and a validator (Level <= 99).
  *	- DocTest.Component (role Component) and DocTest.Stats (Plain): types that are never a document's $type.
+ *	- DocTest.Entity < DocTest.Item < DocTest.Blade (a data asset a worker can construct) and DocTest.Scabbard (one no
+ *	  worker may construct, TArray): an inheritance chain whose grand-base has a field validator (Health >= 0, editor
+ *	  data) and whose base has a type validator (Weight >= 0).
+ *	- DocTest.Kit: a data asset no worker may construct whose C++ defaults fill a keyed array (Modes: Single at 300), an
+ *	  array, a string map, a flag set and a Required array, beside a string map of structs, a struct and an optional
+ *	  struct whose C++ default is engaged (Spare: Grade 5, Marks 8 and 9; DocTest.KitSpare's own default: Grade 1, Marks
+ *	  4): what gathering takes from the C++ defaults layer (GatherTest).
  */
 namespace frt::test::documents
 {
@@ -82,6 +91,53 @@ struct SGearRow
 	int32 Level = 1;
 };
 
+struct SEntityBase
+{
+	int32 Health = 10;
+};
+
+struct SItemBase : SEntityBase
+{
+	int32 Weight = 1;
+};
+
+struct SBlade : SItemBase
+{
+	int32 Sharpness = 3;
+};
+
+struct SScabbard : SItemBase
+{
+	TArray<int32> Notches;
+};
+
+enum class EKitTraits : uint8 { None = 0, Shiny = 1u << 0u, Heavy = 1u << 1u, Cursed = 1u << 2u };
+FRT_DECLARE_FLAG_ENUM(EKitTraits)
+
+struct SKitPart
+{
+	int32 Wear = 7;
+	FString Label;
+};
+
+struct SKitSpare
+{
+	int32 Grade = 1;
+	TArray<int32> Marks = { 4 };
+};
+
+struct SKit
+{
+	TArray<SFireMode> Modes = { SFireMode { FString("Single"), 300 } };
+	TArray<int32> Slots = { 1, 2 };
+	TStringMap<int32> Counts = { { FString("Ammo"), 30 } };
+	EKitTraits Traits = static_cast<EKitTraits>(3u);   // Shiny and Heavy (flag enums have no operator|)
+	TArray<FString> Labels = { FString("starter") };
+	TStringMap<SKitPart> Parts;
+	SKitPart Main;
+	std::optional<SKitSpare> Spare = SKitSpare { 5, TArray<int32> { 8, 9 } };
+};
+
 struct SComponentThing
 {
 	int32 Plain = 1;
@@ -116,3 +172,15 @@ FRT_DECLARE_TYPE(frt::test::documents::SWeaponData, "DocTest.Weapon");
 FRT_DECLARE_TYPE(frt::test::documents::SLoadout, "DocTest.Loadout");
 FRT_DECLARE_TYPE(frt::test::documents::SGearRow, "DocTest.GearRow");
 FRT_DECLARE_TYPE(frt::test::documents::SComponentThing, "DocTest.Component");
+FRT_DECLARE_ENUM_REFLECTION(frt::test::documents::EKitTraits,
+	FRT_ENUM_ENTRY(frt::test::documents::EKitTraits, Shiny),
+	FRT_ENUM_ENTRY(frt::test::documents::EKitTraits, Heavy),
+	FRT_ENUM_ENTRY(frt::test::documents::EKitTraits, Cursed));
+FRT_DECLARE_TYPE(frt::test::documents::EKitTraits, "DocTest.KitTraits");
+FRT_DECLARE_TYPE(frt::test::documents::SKitPart, "DocTest.KitPart");
+FRT_DECLARE_TYPE(frt::test::documents::SKitSpare, "DocTest.KitSpare");
+FRT_DECLARE_TYPE(frt::test::documents::SKit, "DocTest.Kit");
+FRT_DECLARE_TYPE(frt::test::documents::SEntityBase, "DocTest.Entity");
+FRT_DECLARE_TYPE(frt::test::documents::SItemBase, "DocTest.Item");
+FRT_DECLARE_TYPE(frt::test::documents::SBlade, "DocTest.Blade");
+FRT_DECLARE_TYPE(frt::test::documents::SScabbard, "DocTest.Scabbard");

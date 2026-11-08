@@ -5532,7 +5532,8 @@ private:
 	 * REF002 (§4.3; warning while editing): a row reference names a row id its table does not have. The key is the one the
 	 * reference wrote (a name target), else the one the vanished row had (VanishedRows), else the id. When exactly one key
 	 * appeared in the change that lost the row, the message asks "did `Rifle` become `Rifle556`?" and ends with the pin
-	 * fix-it as data, " [pin: <table>#<key> $<16 hex>]", which FindRowPinFix (Meta/IdLedger.h) reads back.
+	 * fix-it as data, AppendRowPinText's " [pin: <table>#<key> $<16 hex>]" (AssetDiagnosticCodes.h), which FindRowPinFix
+	 * (Meta/IdLedger.h) reads back through ParseRowPinText.
 	 */
 	[[nodiscard]] SDiagnostic MakeDanglingRowProblem (FStringView Subject, uint32 Table, uint64 RowId, FStringView Key, FString FieldPath,
 		bool bLedger) const
@@ -5564,8 +5565,8 @@ private:
 			: FString::Format("dangling row reference {}#{}", tablePath, key);
 		if (candidates.size() == 1u)
 		{
-			message.AppendFormat(": did '{}' become '{}'? A $id pin keeps the old id [pin: {}#{} ${:016x}]", key, candidates[0], tablePath,
-				candidates[0], RowId);
+			message.AppendFormat(": did '{}' become '{}'? A $id pin keeps the old id", key, candidates[0]);
+			AppendRowPinText(message, tablePath, candidates[0], RowId);
 		}
 		else if (!candidates.empty())
 		{
@@ -5965,11 +5966,12 @@ private:
 			SDiagnostic diagnostic = MakeDanglingRowProblem(Path, Row, canonical.SubId, FStringView(), FString("Rows"), true);
 			const SAssetId& retired = alias.Alias.Retired;
 			const uint32 candidate = retired.Guid == canonical.Guid && retired.SubId != 0u ? FindSubEntryRow(T, Row, retired.SubId) : InvalidRow;
-			if (candidate != InvalidRow && diagnostic.Message.View().Find("[pin: ") == FStringView::NotFound
+			if (candidate != InvalidRow && !ParseRowPinText(diagnostic.Message.View()).has_value()
 				&& !HasAnyFlags(T.SubEntries.Flags[candidate], ERecordFlags::PinnedId))
 			{
 				const FStringView key = T.Names.Get(T.SubEntries.Key[candidate]);
-				diagnostic.Message.AppendFormat(": did it become '{}'? A $id pin keeps the old id [pin: {}#{} ${:016x}]", key, Path, key, canonical.SubId);
+				diagnostic.Message.AppendFormat(": did it become '{}'? A $id pin keeps the old id", key);
+				AppendRowPinText(diagnostic.Message, Path, key, canonical.SubId);
 			}
 			Out.push_back(std::move(diagnostic));
 		}

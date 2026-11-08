@@ -11,6 +11,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MetaTypes.h"
+#include "Assets/Pipeline/TypeNames.h"
 #include "Containers/PathGlob.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
@@ -229,33 +230,10 @@ bool MatchesTypeRef (const STypeRef& Ref, reflect::TypeId Type) noexcept
  */
 std::optional<reflect::TypeId> FindRuleType (FStringView Name) noexcept
 {
-	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
-	const SStringEqualIgnoreCase equal;
-	const uint32 count = types.GetCount();
-	for (uint32 t = 0u; t < count; ++t)
-	{
-		if (IsBoundRecordType(static_cast<reflect::TypeId>(t)) && equal(GetTypeName(static_cast<reflect::TypeId>(t)), Name))
-		{
-			return static_cast<reflect::TypeId>(t);
-		}
-	}
-	if (const reflect::STypeLookup found = types.Find(Name); IsBoundRecordType(found.Type))
-	{
-		return found.Type;
-	}
-	std::optional<reflect::TypeId> found;
-	for (uint32 t = 0u; t < count; ++t)
-	{
-		if (IsBoundRecordType(static_cast<reflect::TypeId>(t)) && equal(GetShortTypeName(GetTypeName(static_cast<reflect::TypeId>(t))), Name))
-		{
-			if (found)
-			{
-				return std::nullopt;
-			}
-			found = static_cast<reflect::TypeId>(t);
-		}
-	}
-	return found;
+	// Decision 28's rule, written once (TypeNames.h), over the record types; allocation-free, since MatchesTypeRef calls it
+	// per record for a name that did not resolve when its file was read.
+	const reflect::TypeId found = FindTypeByName(Name, [] (const reflect::STypeInfo& Info) { return IsBoundRecordType(Info.Id); });
+	return found != reflect::InvalidTypeId ? std::optional<reflect::TypeId>(found) : std::nullopt;
 }
 
 // The names of the record types whose name starts with "frt." (the known engine types an error lists), sorted.

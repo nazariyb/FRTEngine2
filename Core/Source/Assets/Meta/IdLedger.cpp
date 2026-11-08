@@ -498,41 +498,13 @@ std::vector<SIdLedgerAlias> GetLedgerAliases (const SIdLedger& Ledger)
 
 std::optional<SRowPinFix> FindRowPinFix (const CRegistryView& View, const SDiagnostic& Problem)
 {
-	const FStringView message = Problem.Message.View();
-	constexpr FStringView Head = "[pin: ";
-	uint32 begin = FStringView::NotFound;
-	for (uint32 at = message.Find(Head); at != FStringView::NotFound; at = message.Find(Head, at + 1u))
-	{
-		begin = at;
-	}
-	if (Problem.Code != Ref002 || begin == FStringView::NotFound || !message.EndsWith(']'))
+	const std::optional<SRowPinText> text = Problem.Code == Ref002 ? ParseRowPinText(Problem.Message.View()) : std::nullopt;
+	if (!text.has_value())
 	{
 		return std::nullopt;
 	}
-	const FStringView inner = message.Mid(begin + Head.Len(), message.Len() - begin - Head.Len() - 1u);
-	uint32 space = FStringView::NotFound;
-	for (uint32 at = inner.Find(" $"); at != FStringView::NotFound; at = inner.Find(" $", at + 1u))
-	{
-		space = at;
-	}
-	if (space == FStringView::NotFound)
-	{
-		return std::nullopt;
-	}
-	const FStringView rowText = inner.Left(space);
-	const FStringView hex = inner.RightChop(space + 2u);
-	uint32 hash = FStringView::NotFound;
-	for (uint32 at = rowText.Find('#'); at != FStringView::NotFound; at = rowText.Find('#', at + 1u))
-	{
-		hash = at;
-	}
-	uint64 pin = 0u;
-	if (hash == FStringView::NotFound || hex.Len() != 16u || !IsLowerHex(hex)
-		|| std::from_chars(hex.GetData(), hex.GetData() + hex.Len(), pin, 16).ec != std::errc() || pin == 0u)
-	{
-		return std::nullopt;
-	}
-	SRowPinFix fix { FString(rowText.Left(hash)), FString(rowText.RightChop(hash + 1u)), pin };
+	SRowPinFix fix { FString(text->Table), FString(text->Row), text->Pin };
+	const uint64 pin = fix.Pin;
 	const std::optional<SRecordId> table = View.FindByPath(fix.Table.View());
 	if (!table.has_value() || table->IsSubEntry())
 	{

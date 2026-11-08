@@ -9,6 +9,7 @@
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
+#include "Assets/Pipeline/TypeNames.h"
 #include "Containers/StringMap.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -316,20 +317,6 @@ void EmitChildren (const std::vector<SPlanNode>& Nodes, uint32 Node, const std::
 	}
 }
 
-// A bound, finalized type by name (FormerTypeNames included); null for a released stub, a refused or an unknown name.
-const STypeInfo* FindBound (FStringView Name, bool& bOutRedirect) noexcept
-{
-	const CTypeRegistry& types = CTypeRegistry::Get();
-	const reflect::STypeLookup lookup = types.Find(Name);
-	const STypeInfo* info = types.Get(lookup.Type);
-	if (info == nullptr || !info->bBound || info->bRefused || !info->bFinalized)
-	{
-		return nullptr;
-	}
-	bOutRedirect = lookup.bThroughRedirect;
-	return info;
-}
-
 // A DATA008 error at the settings field Field (the meta or rule to fix, not the CSV): the table is not read.
 void ReportSetting (const SAnalyzeInput& In, SAnalyzeResult& Out, FStringView Field, FString Message)
 {
@@ -491,7 +478,7 @@ public:
 		// The row type (§3.6: the RowType setting).
 		const FStringView rowTypeName = FindSettingValue(Settings, "RowType");
 		bool bRedirect = false;
-		const STypeInfo* rowType = rowTypeName.IsEmpty() ? nullptr : FindBound(rowTypeName, bRedirect);
+		const STypeInfo* rowType = rowTypeName.IsEmpty() ? nullptr : FindBoundType(rowTypeName, &bRedirect);
 		FString problem;
 		bool bUnknownName = false;
 		if (rowTypeName.IsEmpty())

@@ -196,6 +196,8 @@ TEST(DocumentImporterTest, RoutingReadsOnlyTheFirstKeySoATypesExcludedDocumentIs
 	EXPECT_EQ(excluded.Status, EImportStatus::Analyzed);
 	EXPECT_EQ(excluded.Type, types.Weapon) << "the header decided the type";
 	EXPECT_EQ(excluded.AssetType, EAssetTypeIndex::DataAsset);
+	EXPECT_TRUE(HasAnyFlags(excluded.Flags, ERecordFlags::Primary)) << "primary from the route alone, as an excluded CSV table is";
+	EXPECT_EQ(excluded.PrimaryName, "Broken");
 	EXPECT_TRUE(excluded.Diagnostics.empty()) << DescribeDiagnostics(excluded).CStr();
 	EXPECT_TRUE(excluded.ContentHash.has_value()) << "hashing still reads the whole file";
 
@@ -203,6 +205,8 @@ TEST(DocumentImporterTest, RoutingReadsOnlyTheFirstKeySoATypesExcludedDocumentIs
 	const SAnalyzeResult included = AnalyzeDocument(tree, "Weapons/Broken.frt");
 	EXPECT_EQ(reflect::GetYamlParseCount(), before + 1u);
 	EXPECT_EQ(included.Status, EImportStatus::AnalyzeFailed);
+	EXPECT_TRUE(HasAnyFlags(included.Flags, ERecordFlags::Primary)) << "a body that does not parse keeps the record's primary name";
+	EXPECT_EQ(included.PrimaryName, "Broken");
 	EXPECT_EQ(included.Type, types.Weapon);
 
 	// The header's TYPE001 verdict stands whatever the body holds.
@@ -223,6 +227,8 @@ TEST(DocumentImporterTest, TypesThatAreNoDocumentTypeAreType001AndGetTheSchemaFr
 	tree.Write("A/Material.frt", "$type: frt.Material\n");
 	tree.Write("A/Table.frt", "$type: frt.DataTable\n$rowType: Nope.Row\nRows:\n  A: { X: 1 }\n  B: {}\n  9bad: {}\n");
 	tree.Write("A/NoType.frt", "Damage: 3\n");
+	tree.Write("A/NoRowType.frt", "$type: frt.DataTable\nRows:\n  A: {}\n");
+	tree.Write("A/WrongRow.frt", "$type: frt.DataTable\n$rowType: DocTest.Weapon\nRows:\n  A: {}\n");
 
 	const SAnalyzeResult unknown = AnalyzeDocument(tree, "A/Unknown.frt");
 	EXPECT_EQ(unknown.Status, EImportStatus::Analyzed);
@@ -253,6 +259,18 @@ TEST(DocumentImporterTest, TypesThatAreNoDocumentTypeAreType001AndGetTheSchemaFr
 	EXPECT_EQ(WithCode(table, Row001)[0]->FieldPath, "Rows.9bad");
 	EXPECT_EQ(table.SubEntries[0].Type, reflect::core_types::Get().Unknown);
 	EXPECT_TRUE(HasAnyFlags(table.SubEntries[0].Flags, ERecordFlags::Schemaless));
+	EXPECT_TRUE(HasAnyFlags(table.Flags, ERecordFlags::StaleTags)) << "a module that registers the row type may route it";
+
+	// A table with no $rowType, or one that names a type of another role, stays wrong whatever module loads: TYPE001, never
+	// waiting for types (StaleTags would make validate drop the error without the module, and rescan the file every time).
+	for (const FStringView path : { FStringView("A/NoRowType.frt"), FStringView("A/WrongRow.frt") })
+	{
+		const SAnalyzeResult wrong = AnalyzeDocument(tree, path);
+		ASSERT_EQ(WithCode(wrong, Type001).size(), 1u) << FString(path).CStr() << DescribeDiagnostics(wrong).CStr();
+		EXPECT_EQ(WithCode(wrong, Type001)[0]->FieldPath, "$rowType") << FString(path).CStr();
+		EXPECT_TRUE(HasAnyFlags(wrong.Flags, ERecordFlags::Schemaless)) << FString(path).CStr();
+		EXPECT_FALSE(HasAnyFlags(wrong.Flags, ERecordFlags::StaleTags)) << FString(path).CStr();
+	}
 
 	const SAnalyzeResult untyped = AnalyzeDocument(tree, "A/NoType.frt");
 	ASSERT_EQ(WithCode(untyped, Type001).size(), 1u) << DescribeDiagnostics(untyped).CStr();

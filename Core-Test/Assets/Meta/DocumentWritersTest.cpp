@@ -42,6 +42,7 @@
 #include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/Meta/Validation.h"
+#include "Assets/Pipeline/TypeNames.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
@@ -289,6 +290,9 @@ TEST(DocumentWriters, ResaveTypeUpgradesAndRenamesAndWritesOnlyDocumentsWhoseCan
 	tree.WriteDocument("Data/Newer.frt", newer, GuidChest);
 	tree.WriteDocument("Data/Loot.frt", loot, GuidLoot);
 	tree.WriteProjectContent("Data/Ghost.frt", "$type: Nope.Ghost\nBoo: 1\n");
+	// A table whose $rowType a person wrote after a field: its header ends before $rowType (DocumentHeader.h).
+	const FString late = "$type: frt.DataTable\nRows:\n  Coins: { Gold: 4 }\n$rowType: WriterTest.LootRow\n";
+	tree.WriteDocument("Data/Late.frt", late, "8a1e7a3b9c0f42d68e1a2b3c4d5e6f73");
 	CWriterRig rig(tree);
 	ASSERT_TRUE(rig.bOpened);
 
@@ -336,7 +340,15 @@ TEST(DocumentWriters, ResaveTypeUpgradesAndRenamesAndWritesOnlyDocumentsWhoseCan
 	tables.Type = reflect::core_types::Get().DataTable;
 	SResaveDocumentsResult tablePlan;
 	(void)PlanResaveDocuments(*rig.Repairs().GetWriterOf(ProjectMountId), rig.View(), ProjectMounts, tables, tablePlan);
-	EXPECT_EQ(tablePlan.Rewritten.size() + tablePlan.Canonical, 1u);
+	EXPECT_EQ(tablePlan.Rewritten.size() + tablePlan.Canonical, 2u);
+
+	// --type=<row type> finds the table whose $rowType comes after a field too (the header cannot say), and moves it first.
+	SResaveDocumentsOptions rows;
+	rows.Type = test::CScopedTestTypes::Find<writertest::SLootRow>();
+	const SResaveDocumentsResult rowResult = ResaveDocuments(*rig.Registry, ProjectMounts, rows);
+	EXPECT_TRUE(rowResult.Problems.empty()) << Describe(rowResult.Problems).CStr();
+	EXPECT_EQ(rowResult.Rewritten, (std::vector<FString> { P("Data/Late.frt"), P("Data/Loot.frt") })) << "Loot.frt's rows are flow maps";
+	EXPECT_TRUE(tree.Read("Data/Late.frt").StartsWith("$type: frt.DataTable\n$rowType: WriterTest.LootRow\n")) << tree.Read("Data/Late.frt").CStr();
 }
 
 TEST(DocumentWriters, ResaveRedirectedRewritesWhatIsRedirectedListsAndDropUnknownRemovesOnlyUnknownKeys)
@@ -437,6 +449,55 @@ TEST(DocumentWriters, ADocumentWhoseTypeIsNotRegisteredIsLeftAsItIs)
 	EXPECT_TRUE(rowType->Message.Contains("$rowType 'Nope.Row' is not registered here")) << rowType->Message.CStr();
 	EXPECT_EQ(tree.Read("Data/Table.frt"), table);
 	EXPECT_EQ(rig.CountWrites(tree.Vcs("Data/Table.frt")), 0u);
+}
+
+// A type name a person types follows decision 28 (ResolveTypeName, one rule with the rule files): the dotted name and a
+// former name in any case, a unique short name, and the candidates of an ambiguous one. How a writer writes a document is
+// the importer's routing: a document whose `$type` is a row type is TYPE001 there, so resave leaves it as it is, and the
+// dedupe's `$asset` remap writes it without any type's descriptors (its other bytes as read), never as a row.
+TEST(DocumentWriters, TypeNamesResolveByDecision28AndADocumentTheImporterDoesNotRouteIsNeverWrittenAsTheTypeItNames)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SCrate>(), test::TypeDescOf<writertest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId crate = test::CScopedTestTypes::Find<writertest::SCrate>();
+	const reflect::TypeId loot = test::CScopedTestTypes::Find<writertest::SLootRow>();
+	FString error;
+	EXPECT_EQ(ResolveDocumentTypeName("writertest.CRATE", error), crate) << error.CStr();
+	EXPECT_EQ(ResolveDocumentTypeName("WriterTest.oldcrate", error), crate) << "a former name, in another case: " << error.CStr();
+	EXPECT_EQ(ResolveDocumentTypeName("lootrow", error), loot) << error.CStr();
+	EXPECT_EQ(ResolveDocumentTypeName("Nope.Crate", error), reflect::InvalidTypeId);
+	// The same rule without the candidates, for a caller per record (a rule's type, Rules' MatchesTypeRef): no allocation,
+	// so it is noexcept.
+	const auto anyType = [] (const reflect::STypeInfo&) { return true; };
+	static_assert(noexcept(FindTypeByName(FStringView(), anyType)));
+	bool bRedirect = false;
+	EXPECT_EQ(FindTypeByName("writertest.CRATE", anyType, &bRedirect), crate);
+	EXPECT_FALSE(bRedirect);
+	EXPECT_EQ(FindTypeByName("WriterTest.oldcrate", anyType, &bRedirect), crate);
+	EXPECT_TRUE(bRedirect);
+	EXPECT_EQ(FindTypeByName("lootrow", anyType), loot);
+	EXPECT_EQ(FindTypeByName("Nope.Crate", anyType), reflect::InvalidTypeId);
+
+	CWriterTree tree("Чужа роль");
+	// `Gold: 03` is what the row type's descriptors would re-text (decision 14), and `Next` no field of it.
+	const FString row = FString::Format("$type: WriterTest.LootRow\nGold: 03\nNext: {{ $asset: {} }}\n", GuidB);
+	tree.WriteDocument("Data/Row.frt", row, GuidA);
+	CWriterRig rig(tree);
+	ASSERT_TRUE(rig.bOpened);
+	SResaveDocumentsOptions options;
+	options.Type = loot;
+	const SResaveDocumentsResult result = ResaveDocuments(*rig.Registry, ProjectMounts, options);
+	EXPECT_TRUE(result.Rewritten.empty()) << "a row type is no document's type";
+	EXPECT_EQ(tree.Read("Data/Row.frt"), row);
+	EXPECT_EQ(rig.CountWrites(tree.Vcs("Data/Row.frt")), 0u);
+
+	const std::pair<SGuid, SGuid> map[] = { { *SGuid::Parse(GuidB), *SGuid::Parse(GuidChest) } };
+	std::optional<SAssetOpStep> step;
+	std::vector<SDiagnostic> problems;
+	ASSERT_TRUE(PlanDocumentGuidRemap(*rig.Desc.Mounts, P("Data/Row.frt"), map, step, problems)) << Describe(problems).CStr();
+	ASSERT_TRUE(step.has_value());
+	const FString written(FStringView(reinterpret_cast<const char*>(step->Bytes.data()), static_cast<uint32>(step->Bytes.size())));
+	EXPECT_EQ(written, row.Replace(GuidB, GuidChest)) << "only the GUID changes: " << written.CStr();
 }
 
 // resave reads assets only: a `.frt` the rules exclude (here a folder's Types filter leaves its type out) is no asset, and
@@ -750,13 +811,14 @@ TEST(DocumentWriters, ValidateWithoutTheGameModuleReportsOneInfoInsteadOfTheDocu
 	tree.WriteDocument("Data/Ghost.frt", "$type: Game.Ghost\nBoo: 1\n", GuidA);
 	tree.WriteDocument("Data/Table.frt", "$type: frt.DataTable\n$rowType: Game.Row\nRows:\n  One: { A: 1 }\n", GuidB);
 	tree.WriteDocument("Data/Wrong.frt", "$type: frt.Texture\nWidth: 4\n", GuidLoot);
+	tree.WriteDocument("Data/Rowless.frt", "$type: frt.DataTable\nRows:\n  One: { A: 1 }\n", GuidChest);
 	CWriterRig rig(tree, true);
 	ASSERT_TRUE(rig.bOpened);
 
 	const std::vector<SDiagnostic> loaded = rig.Validate();
 	EXPECT_NE(Find(loaded, Type001, P("Data/Ghost.frt")), nullptr) << Describe(loaded).CStr();
 	EXPECT_NE(Find(loaded, Type001, P("Data/Table.frt")), nullptr);
-	EXPECT_EQ(CountValidation(loaded).Errors, 3u) << Describe(loaded).CStr();
+	EXPECT_EQ(CountValidation(loaded).Errors, 4u) << Describe(loaded).CStr();
 
 	const std::vector<SDiagnostic> missing = rig.Validate("the game module Game is not built");
 	EXPECT_EQ(Find(missing, Type001, P("Data/Ghost.frt")), nullptr) << Describe(missing).CStr();
@@ -764,12 +826,15 @@ TEST(DocumentWriters, ValidateWithoutTheGameModuleReportsOneInfoInsteadOfTheDocu
 	const SDiagnostic* wrong = Find(missing, Type001, P("Data/Wrong.frt"));
 	ASSERT_NE(wrong, nullptr) << "a wrong role is an error whatever is loaded";
 	EXPECT_EQ(wrong->Severity, ESeverity::Error);
+	const SDiagnostic* rowless = Find(missing, Type001, P("Data/Rowless.frt"));
+	ASSERT_NE(rowless, nullptr) << "so is a table without $rowType: no module gives it one";
+	EXPECT_EQ(rowless->Severity, ESeverity::Error);
 	const SDiagnostic* info = Find(missing, Type001, "/Project");
 	ASSERT_NE(info, nullptr) << Describe(missing).CStr();
 	EXPECT_EQ(info->Severity, ESeverity::Info);
 	EXPECT_TRUE(info->Message.Contains("game module not loaded (the game module Game is not built): 2 documents not checked")) << info->Message.CStr();
 	EXPECT_TRUE(info->Message.Contains("TYPE002")) << info->Message.CStr();
-	EXPECT_EQ(CountValidation(missing).Errors, 1u);
+	EXPECT_EQ(CountValidation(missing).Errors, 2u);
 	EXPECT_EQ(CountValidation(missing).Infos, 1u);
 }
 

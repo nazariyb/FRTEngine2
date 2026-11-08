@@ -8,6 +8,7 @@
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
+#include "Assets/Pipeline/TypeNames.h"
 #include "Assets/Pipeline/TreeCache.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/DataTree.h"
@@ -36,20 +37,6 @@ using reflect::TypeId;
 	case ETypeRole::Component: return "a component type";
 	default: return "a nested struct type";
 	}
-}
-
-// A bound, finalized type by name (FormerTypeNames included); null for a released stub, a refused or an unknown name.
-[[nodiscard]] const STypeInfo* FindBound (FStringView Name, bool& bOutRedirect) noexcept
-{
-	const CTypeRegistry& types = CTypeRegistry::Get();
-	const reflect::STypeLookup lookup = types.Find(Name);
-	const STypeInfo* info = types.Get(lookup.Type);
-	if (info == nullptr || !info->bBound || info->bRefused || !info->bFinalized)
-	{
-		return nullptr;
-	}
-	bOutRedirect = lookup.bThroughRedirect;
-	return info;
 }
 
 // Milliseconds since Start, and Start moved to now.
@@ -108,7 +95,7 @@ public:
 		bool bRouteReported = false;
 		if (route.has_value() && route->Type != reflect::InvalidTypeId)
 		{
-			SetTypes(*route, Out);
+			SetTypes(*route, In, Out);
 			if (!context.Includes(route->Type))
 			{
 				return true;   // TypeExcluded (the registry flags it): registered, never parsed
@@ -175,7 +162,7 @@ public:
 			route = RouteDocument(GetRootText(tree, "$type"), GetRootText(tree, "$rowType"));
 			if (route->Type != reflect::InvalidTypeId)
 			{
-				SetTypes(*route, Out);
+				SetTypes(*route, In, Out);
 				if (!context.Includes(route->Type))
 				{
 					return true;
@@ -224,14 +211,6 @@ public:
 		GatherFromTree(route->Type, route->RowType, tree, In, Out);
 		timings.Gather += Lap(clock);
 		Out.bThroughRedirect = Out.bThroughRedirect || bRedirect;
-
-		// Primary (§10.2): a meta::Primary data asset, or a document of a primary asset type (a table).
-		const STypeInfo* type = CTypeRegistry::Get().Get(route->Type);
-		if ((type != nullptr && !type->PrimaryAlias.IsEmpty()) || CAssetTypeRegistry::Get().Get(route->AssetType).Role == EAssetRole::Primary)
-		{
-			Out.Flags |= ERecordFlags::Primary;
-			Out.PrimaryName = FString(GetAssetStem(GetMountPathLeaf(In.FileMountPath)));
-		}
 		if (Out.bComputedTagsDeferred)
 		{
 			Out.DeferredRowType = route->RowType;
@@ -241,18 +220,30 @@ public:
 	}
 
 private:
-	static void SetTypes (const SDocumentRoute& Route, SAnalyzeResult& Out)
+	// The record's types, and whether it is Primary (§10.2: a meta::Primary data asset, or a document of a primary asset
+	// type, a table), as soon as the route is known (the header, else the parse): before the Types filter and whatever the
+	// body holds, as the CSV importer does, so that a table with a mid-edit typo or a Types-excluded one keeps its
+	// `DataTable:<stem>` in the Alias:Name index (FindPrimary, NAME001) like an equal CSV.
+	static void SetTypes (const SDocumentRoute& Route, const SAnalyzeInput& In, SAnalyzeResult& Out)
 	{
 		Out.Type = Route.Type;
 		Out.AssetType = Route.AssetType;
+		const STypeInfo* type = CTypeRegistry::Get().Get(Route.Type);
+		if ((type != nullptr && !type->PrimaryAlias.IsEmpty()) || CAssetTypeRegistry::Get().Get(Route.AssetType).Role == EAssetRole::Primary)
+		{
+			Out.Flags |= ERecordFlags::Primary;
+			Out.PrimaryName = FString(GetAssetStem(GetMountPathLeaf(In.FileMountPath)));
+		}
 	}
 
-	// Schemaless; StaleTags too where a module registering a name may route the document later (an unknown name, a table
-	// whose row type failed), so the next scan of its folder analyzes it again.
+	// Schemaless; StaleTags too only where a module registering a name may route the document later (a `$type` or a table's
+	// `$rowType` that names no registered type), so the next scan of its folder analyzes it again and validate without the
+	// module counts it as waiting (Validation.cpp). A missing `$type` or `$rowType` and a wrong role stay wrong whatever
+	// loads: TYPE001 errors, never waiting (as the CSV importer flags them).
 	static void MarkUnrouted (const SDocumentRoute& Route, SAnalyzeResult& Out)
 	{
 		Out.Flags |= ERecordFlags::Schemaless;
-		if (Route.bUnknownName || Route.Type != reflect::InvalidTypeId)
+		if (Route.bUnknownName)
 		{
 			Out.Flags |= ERecordFlags::StaleTags;
 		}
@@ -285,7 +276,7 @@ SDocumentRoute RouteDocument (FStringView TypeName, FStringView RowTypeName)
 		return route;
 	}
 	bool bRedirect = false;
-	const STypeInfo* type = FindBound(TypeName, bRedirect);
+	const STypeInfo* type = FindBoundType(TypeName, &bRedirect);
 	if (type == nullptr)
 	{
 		route.bUnknownName = true;
@@ -332,7 +323,7 @@ SDocumentRoute RouteDocument (FStringView TypeName, FStringView RowTypeName)
 		return route;
 	}
 	bool bRowRedirect = false;
-	const STypeInfo* row = FindBound(RowTypeName, bRowRedirect);
+	const STypeInfo* row = FindBoundType(RowTypeName, &bRowRedirect);
 	if (row == nullptr)
 	{
 		route.bUnknownName = true;

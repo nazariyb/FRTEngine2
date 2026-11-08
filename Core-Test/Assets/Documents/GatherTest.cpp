@@ -4,23 +4,93 @@
 // edge per reference with its field path, flags and expected type, one sub-entry per table row with its RowId, TYPE003
 // for unknown keys at any depth, TYPE004 for `$type` not first, ROW001, DATA001-004 and, on a type a worker may
 // construct, computed tags and DATA007; a type no worker may construct leaves its computed tags to the registry's
-// main-thread step (TagsPending).
+// main-thread step (TagsPending). A Required reference is DATA001 in every spelling of the empty reference; a value its
+// field cannot hold is DATA009; the typed gather and the schema-free scan register the same rows; every level of an
+// inheritance chain is validated on both paths. The C++ defaults are the bottom layer of every tag (an optional the document
+// engages takes its payload type's default; a default's reference keeps its key's default tag), and the TagSchemaHash
+// moves with an element type's default.
 #include <gtest/gtest.h>
 
 #include "Assets/Documents/DocumentTestTypes.h"
 #include "Reflect/ScopedTestTypes.h"
+#include "TestCommon.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetId.h"
+#include "Assets/AssetTypes.h"
+#include "Assets/Pipeline/DataValidation.h"
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/Importers/DocumentImporter.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
 using namespace frt::test::documents;
+
+
+namespace gathertest
+{
+// A data asset whose one field is a Required reference (DATA001 for every spelling of the empty reference).
+struct SHolder
+{
+	assets::TSoftAssetRef<graphics::STexture> Mesh;
+};
+
+// A struct whose C++ default holds a reference (a tag key with a default) beside a multi-value array, so its default is
+// walked: a typed reference has no text form in a default tree (null there), which must not empty the key.
+struct SVisual
+{
+	assets::TSoftAssetRef<graphics::STexture> Mesh;
+	TArray<int32> Lods = { 0, 1 };
+};
+
+struct SVisualHolder
+{
+	SVisual Visual;
+
+	SVisualHolder () { Visual.Mesh.Id.Value = 0x1234u; }
+};
+
+// One element type in two builds whose defaults differ in one field, and the record holding an array of it.
+struct SStepA { int32 Rate = 600; };
+struct SStepB { int32 Rate = 700; };
+struct SScheduleA { TArray<SStepA> Steps; };
+struct SScheduleB { TArray<SStepB> Steps; };
+}
+
+FRT_DECLARE_TYPE(gathertest::SHolder, "GatherTest.Holder");
+FRT_DECLARE_TYPE(gathertest::SVisual, "GatherTest.Visual");
+FRT_DECLARE_TYPE(gathertest::SVisualHolder, "GatherTest.VisualHolder");
+FRT_DECLARE_TYPE(gathertest::SStepA, "GatherTest.Step");
+FRT_DECLARE_TYPE(gathertest::SStepB, "GatherTest.Step");
+FRT_DECLARE_TYPE(gathertest::SScheduleA, "GatherTest.Schedule");
+FRT_DECLARE_TYPE(gathertest::SScheduleB, "GatherTest.Schedule");
+
+FRT_REFLECT_STRUCT(gathertest::SHolder, meta::DataAsset)
+	FRT_FIELD(Mesh, meta::Required)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(gathertest::SVisual)
+	FRT_FIELD(Mesh)
+	FRT_FIELD(Lods)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(gathertest::SVisualHolder, meta::DataAsset)
+	FRT_FIELD(Visual)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(gathertest::SStepA)
+	FRT_FIELD(Rate)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(gathertest::SStepB)
+	FRT_FIELD(Rate)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(gathertest::SScheduleA, meta::DataAsset)
+	FRT_FIELD(Steps)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(gathertest::SScheduleB, meta::DataAsset)
+	FRT_FIELD(Steps)
+FRT_REFLECT_END()
 
 
 namespace
@@ -305,11 +375,93 @@ TEST(GatherTest, DeclarativeValidationReportsRequiredRangeAndEnumProblemsWithThe
 #else
 	EXPECT_TRUE(WithCode(result, Data002).empty()) << "meta::Range is editor data";
 #endif
-	// A value its field cannot hold is an error naming the field; the tag falls back to the default.
-	ASSERT_EQ(WithCode(result, 0u).size(), 1u);
-	EXPECT_EQ(WithCode(result, 0u)[0]->FieldPath, "Damage");
+	// A value its field cannot hold is DATA009 naming the field, at the value; the tag falls back to the default.
+	ASSERT_EQ(WithCode(result, Data009).size(), 1u) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(WithCode(result, Data009)[0]->FieldPath, "Damage");
+	EXPECT_EQ(WithCode(result, Data009)[0]->Line, 5u);
+	EXPECT_EQ(WithCode(result, Data009)[0]->Severity, ESeverity::Error);
+	EXPECT_TRUE(WithCode(result, 0u).empty()) << DescribeDiagnostics(result).CStr();
 	EXPECT_EQ(IntTag(result.Tags, "Damage"), 24);
 	EXPECT_EQ(FindTag(result.Tags, "Rarity")->Value.Bits, static_cast<uint64>(ERarity::Rare)) << "an unknown enumerator gathers the default";
+
+	// The other values a field cannot hold: a struct that is no map, a malformed reference map, a reference text of the
+	// wrong form, a number past the field's width; each DATA009 with its field path and position, none code 0.
+	const SAnalyzeResult shapes = Gather(types.Weapon, reflect::InvalidTypeId,
+		"$type: DocTest.Weapon\n"
+		"DisplayName: Rifle\n"
+		"Stats: 5\n"
+		"Icon: { $asset: 12 }\n"
+		"Ammo: \"Weapon:Rifle\"\n"
+		"Secret: 99999999999\n");
+	std::vector<FString> paths;
+	for (const SDiagnostic* diagnostic : WithCode(shapes, Data009))
+	{
+		paths.push_back(diagnostic->FieldPath);
+		EXPECT_NE(diagnostic->Line, 0u) << diagnostic->FieldPath.CStr();
+	}
+	EXPECT_EQ(paths, (std::vector<FString> { "Stats", "Secret", "Icon.$asset", "Ammo" })) << DescribeDiagnostics(shapes).CStr();
+	EXPECT_TRUE(WithCode(shapes, 0u).empty()) << DescribeDiagnostics(shapes).CStr();
+
+	// A table's own shapes: Rows that is no map, and a row that is no map of the row type's fields.
+	const SAnalyzeResult rows = Gather(reflect::core_types::Get().DataTable, types.Ammo,
+		"$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nDefaults: 3\nRows:\n  A: 5\n  B: {}\n");
+	ASSERT_EQ(WithCode(rows, Data009).size(), 2u) << DescribeDiagnostics(rows).CStr();
+	EXPECT_EQ(WithCode(rows, Data009)[0]->FieldPath, "Defaults");
+	EXPECT_EQ(WithCode(rows, Data009)[1]->FieldPath, "Rows.A");
+	EXPECT_TRUE(WithCode(rows, 0u).empty()) << DescribeDiagnostics(rows).CStr();
+}
+
+// A Required reference is empty however the document spells the empty reference: `~`, the null reference map
+// `{ $asset: null }` (which readers take as the same value) and no key at all are each DATA001; a set one is not.
+TEST(GatherTest, ARequiredReferenceIsData001WhenItIsNullAbsentOrTheNullReferenceMap)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<gathertest::SHolder>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId holder = test::CScopedTestTypes::Find<gathertest::SHolder>();
+	for (const FStringView text : { FStringView("$type: GatherTest.Holder\nMesh: ~\n"), FStringView("$type: GatherTest.Holder\nMesh: { $asset: null }\n"),
+		FStringView("$type: GatherTest.Holder\n") })
+	{
+		const SAnalyzeResult result = Gather(holder, reflect::InvalidTypeId, text);
+		ASSERT_EQ(WithCode(result, Data001).size(), 1u) << FString(text).CStr() << DescribeDiagnostics(result).CStr();
+		EXPECT_EQ(WithCode(result, Data001)[0]->FieldPath, "Mesh") << FString(text).CStr();
+		EXPECT_TRUE(result.Edges.empty()) << FString(text).CStr();
+	}
+	const SAnalyzeResult set = Gather(holder, reflect::InvalidTypeId, FString::Format("$type: GatherTest.Holder\nMesh: {{ $asset: {} }}\n", IconGuid).View());
+	EXPECT_TRUE(set.Diagnostics.empty()) << DescribeDiagnostics(set).CStr();
+}
+
+// The typed gatherer and the schema-free scan register the same rows of one table (CTableRowIds' one rule), so a table
+// keeps its rows, and the references to them, when its module loads or goes: a row that is neither a map nor null is
+// DATA009 and registered by neither.
+TEST(GatherTest, TheTypedGatherAndTheSchemaFreeScanRegisterTheSameRows)
+{
+	const CWeaponTypes types;
+	const FStringView text = "$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Five: 5\n  List: [ 1 ]\n  Empty: ~\n  Full: { Damage: 2 }\n";
+	const SAnalyzeResult typed = Gather(reflect::core_types::Get().DataTable, types.Ammo, text);
+	reflect::CDataTree tree;
+	ASSERT_TRUE(reflect::ParseYaml(text, tree));
+	SAnalyzeResult schemaFree;
+	GatherSchemaFree(tree, MakeInput(), schemaFree);
+	const auto labels = [] (const SAnalyzeResult& Result)
+	{
+		std::vector<FString> found;
+		for (const SSubEntryDecl& sub : Result.SubEntries)
+		{
+			found.push_back(sub.Label);
+		}
+		return found;
+	};
+	EXPECT_EQ(labels(typed), (std::vector<FString> { "Empty", "Full" })) << DescribeDiagnostics(typed).CStr();
+	EXPECT_EQ(labels(schemaFree), labels(typed)) << DescribeDiagnostics(schemaFree).CStr();
+	for (const SAnalyzeResult* result : { &typed, static_cast<const SAnalyzeResult*>(&schemaFree) })
+	{
+		std::vector<FString> paths;
+		for (const SDiagnostic* diagnostic : WithCode(*result, Data009))
+		{
+			paths.push_back(diagnostic->FieldPath);
+		}
+		EXPECT_EQ(paths, (std::vector<FString> { "Rows.Five", "Rows.List" })) << DescribeDiagnostics(*result).CStr();
+	}
 }
 
 TEST(GatherTest, ATableGathersARowPerKeyWithItsRowIdAndDefaultsUnderIt)
@@ -415,8 +567,9 @@ TEST(GatherTest, AKeyedArrayGathersItsKeysAndItsElementsFields)
 	EXPECT_EQ(names[0], STagValue::FromString("Single"));
 	EXPECT_EQ(names[1], STagValue::FromString("Burst"));
 	const std::vector<STagValue> rates = FindTags(result.Tags, "FireModes.RoundsPerMinute");
-	ASSERT_EQ(rates.size(), 1u) << "a multi-value key has no default per element";
+	ASSERT_EQ(rates.size(), 2u) << "an entry's field it leaves out has its element type's C++ default";
 	EXPECT_EQ(rates[0].AsInt64(), 300);
+	EXPECT_EQ(rates[1].AsInt64(), 600);
 	EXPECT_EQ(FindTags(result.Tags, "Slots").size(), 3u);
 	EXPECT_EQ(IntTag(result.Tags, "Weight"), 4);
 	EXPECT_EQ(FindTag(result.Tags, "SlotCount"), nullptr);
@@ -567,4 +720,216 @@ TEST(GatherTest, AStructHoldingArraysOfItselfGathersWithAPlanLinearInItsFields)
 	// The walk still checks the keys below the re-entry, at their full depth.
 	ASSERT_EQ(WithCode(result, Type003).size(), 1u) << DescribeDiagnostics(result).CStr();
 	EXPECT_EQ(WithCode(result, Type003)[0]->Line, 10u);
+}
+
+// Layer 2 runs every level of an inheritance chain, root first, on both paths of decision 11 (one function,
+// GatherTypedObject): the grand-base's field validator (editor data) and the base's type validator each give DATA007,
+// on the worker for a type a worker may construct and in the main-thread step for one it may not.
+TEST(GatherTest, EveryLevelOfAnInheritanceChainIsValidatedOnTheWorkerAndOnTheMainThreadStep)
+{
+	FRT_TEST_MEMORY_POOL();   // the main-thread step builds a TArray-holding instance
+	const test::CScopedTestTypes types { test::TypeDescOf<SEntityBase>(), test::TypeDescOf<SItemBase>(), test::TypeDescOf<SBlade>(),
+		test::TypeDescOf<SScabbard>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId blade = test::CScopedTestTypes::Find<SBlade>();
+	const reflect::TypeId scabbard = test::CScopedTestTypes::Find<SScabbard>();
+	ASSERT_TRUE(reflect::CTypeRegistry::Get().Get(blade)->bWorkerConstructible);
+	ASSERT_FALSE(reflect::CTypeRegistry::Get().Get(scabbard)->bWorkerConstructible);
+	const auto paths = [] (const std::vector<SDiagnostic>& Diagnostics)
+	{
+		std::vector<FString> found;
+		for (const SDiagnostic& diagnostic : Diagnostics)
+		{
+			if (diagnostic.Code == Data007)
+			{
+				found.push_back(diagnostic.FieldPath);
+			}
+		}
+		return found;
+	};
+#if FRT_WITH_EDITOR_DATA
+	const std::vector<FString> expected { "Health", "Weight" };   // root first: the grand-base's field, then the base
+#else
+	const std::vector<FString> expected { "Weight" };             // a field's validator is editor data
+#endif
+
+	const SAnalyzeResult worker = Gather(blade, reflect::InvalidTypeId, "$type: DocTest.Blade\nHealth: -5\nWeight: -2\n");
+	EXPECT_FALSE(worker.bComputedTagsDeferred);
+	EXPECT_EQ(paths(worker.Diagnostics), expected) << DescribeDiagnostics(worker).CStr();
+
+	const FStringView text = "$type: DocTest.Scabbard\nHealth: -5\nWeight: -2\nNotches: [ 1 ]\n";
+	const SAnalyzeResult deferred = Gather(scabbard, reflect::InvalidTypeId, text);
+	EXPECT_TRUE(deferred.bComputedTagsDeferred) << "a base's validator needs the typed instance";
+	EXPECT_TRUE(paths(deferred.Diagnostics).empty()) << "nothing typed ran on the gathering thread";
+	reflect::CDataTree tree;
+	ASSERT_TRUE(reflect::ParseYaml(text, tree));
+	const reflect::HDataNode layers[] = { tree.GetRoot() };
+	std::vector<STagDecl> tags;
+	std::vector<SDiagnostic> diagnostics;
+	GatherTypedObject(scabbard, layers, MakeInput(), nullptr, FStringView(), tags, diagnostics);
+	EXPECT_EQ(paths(diagnostics), expected);
+}
+
+
+// The C++ defaults are the gather's bottom layer, as for ReadEffective (MergeLayers over [C++ defaults, own]): a keyed
+// array, an array, a string map, a flag set and an element's fields the document leaves out are tagged from them, a keyed
+// array merges per key over the default's entries (a `~` entry removes one; a string map's values are no tags, §6.3.3,
+// so its merge shows only in the property below), a Required array whose
+// default has entries is not empty, and an entry's sub-field takes its element type's default. The property: for every
+// document whose effective value keeps the default's entries, the tags equal those gathered from that effective value
+// written whole (ReadEffective onto a default instance, then WriteTree), every key and value, but empty strings (a field
+// the document never wrote has no tag; written whole it is "").
+TEST(GatherTest, TheCppDefaultsAreTheBottomLayerOfEveryTagAsForTheEffectiveValue)
+{
+	FRT_TEST_MEMORY_POOL();   // DocTest.Kit's default constructor fills TArrays
+	const test::CScopedTestTypes types { test::TypeDescOf<SKit>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId kit = test::CScopedTestTypes::Find<SKit>();
+	ASSERT_FALSE(reflect::CTypeRegistry::Get().Get(kit)->bWorkerConstructible) << "gathered from the registry's default tree, never an instance";
+	const auto texts = [] (const std::vector<STagDecl>& Tags)
+	{
+		std::vector<FString> found;
+		for (const STagDecl& tag : Tags)
+		{
+			if ((tag.Value.Type == ETagType::String || tag.Value.Type == ETagType::Name) && tag.Value.Text.IsEmpty())
+			{
+				continue;
+			}
+			found.push_back(FString::Format("{} {} {} {}", tag.Key, static_cast<uint32>(tag.Value.Type), tag.Value.Bits, tag.Value.Text));
+		}
+		std::sort(found.begin(), found.end(), [] (const FString& A, const FString& B) { return A.View().Compare(B.View()) < 0; });
+		return found;
+	};
+	const auto ints = [] (const std::vector<STagDecl>& Tags, FStringView Key)
+	{
+		std::vector<int64> found;
+		for (const STagValue& value : FindTags(Tags, Key))
+		{
+			found.push_back(value.Type == ETagType::Enum ? static_cast<int64>(value.Bits) : value.AsInt64());
+		}
+		std::sort(found.begin(), found.end());
+		return found;
+	};
+	const auto names = [] (const std::vector<STagDecl>& Tags, FStringView Key)
+	{
+		std::vector<FString> found;
+		for (const STagValue& value : FindTags(Tags, Key))
+		{
+			found.push_back(value.Text);
+		}
+		std::sort(found.begin(), found.end(), [] (const FString& A, const FString& B) { return A.View().Compare(B.View()) < 0; });
+		return found;
+	};
+	// The effective value written whole, gathered: what ReadEffective, the computed tags and the Data Browser see.
+	const auto effectiveTags = [&] (FStringView Text)
+	{
+		reflect::CDataTree document;
+		EXPECT_TRUE(reflect::ParseYaml(Text, document));
+		validation::CTemporaryInstance instance(kit);
+		EXPECT_TRUE(instance.IsValid());
+		const reflect::HDataNode layers[] = { document.GetRoot() };
+		EXPECT_TRUE(reflect::ReadEffective(kit, layers, instance.Get()));
+		reflect::CDataTree whole;
+		EXPECT_TRUE(reflect::WriteTree(kit, instance.Get(), nullptr, whole));
+		SAnalyzeResult result;
+		GatherFromTree(kit, reflect::InvalidTypeId, whole, MakeInput(), result);
+		return result.Tags;
+	};
+
+	const FStringView empty = "$type: DocTest.Kit\n";
+	const SAnalyzeResult nothing = Gather(kit, reflect::InvalidTypeId, empty);
+	EXPECT_TRUE(nothing.Diagnostics.empty()) << "a Required array whose default has entries is not empty: " << DescribeDiagnostics(nothing).CStr();
+	EXPECT_EQ(names(nothing.Tags, "Modes.Name"), std::vector<FString> { "Single" });
+	EXPECT_EQ(ints(nothing.Tags, "Modes.RoundsPerMinute"), std::vector<int64> { 300 });
+	EXPECT_EQ(ints(nothing.Tags, "Slots"), (std::vector<int64> { 1, 2 }));
+	EXPECT_EQ(ints(nothing.Tags, "Traits"), (std::vector<int64> { 1, 2 })) << "Shiny and Heavy";
+	EXPECT_EQ(names(nothing.Tags, "Labels"), std::vector<FString> { "starter" });
+	EXPECT_EQ(IntTag(nothing.Tags, "Main.Wear"), 7);
+	EXPECT_EQ(texts(nothing.Tags), texts(effectiveTags(empty)));
+
+	const FStringView added = "$type: DocTest.Kit\nModes:\n  Burst: { RoundsPerMinute: 900 }\n  Auto: {}\nCounts: { Gold: 3 }\nSlots: [ 5 ]\n"
+		"Parts:\n  Grip: { Label: g }\nMain: { Label: m }\n";
+	const SAnalyzeResult merged = Gather(kit, reflect::InvalidTypeId, added);
+	EXPECT_TRUE(merged.Diagnostics.empty()) << DescribeDiagnostics(merged).CStr();
+	EXPECT_EQ(names(merged.Tags, "Modes.Name"), (std::vector<FString> { "Auto", "Burst", "Single" })) << "per key over the default's entry";
+	EXPECT_EQ(ints(merged.Tags, "Modes.RoundsPerMinute"), (std::vector<int64> { 300, 600, 900 })) << "Auto's left out: its element's default";
+	EXPECT_EQ(ints(merged.Tags, "Slots"), std::vector<int64> { 5 }) << "a plain array replaces its default whole";
+	EXPECT_EQ(IntTag(merged.Tags, "Main.Wear"), 7);
+	EXPECT_EQ(texts(merged.Tags), texts(effectiveTags(added)));
+
+	// `~` removes a default's entry, as MergeLayers' tombstone does; an empty array a document writes is empty (DATA001).
+	const SAnalyzeResult removed = Gather(kit, reflect::InvalidTypeId, "$type: DocTest.Kit\nModes: { Single: ~ }\nLabels: []\nTraits: []\n");
+	EXPECT_TRUE(FindTags(removed.Tags, "Modes.Name").empty()) << DescribeDiagnostics(removed).CStr();
+	EXPECT_TRUE(FindTags(removed.Tags, "Traits").empty());
+	ASSERT_EQ(WithCode(removed, Data001).size(), 1u) << DescribeDiagnostics(removed).CStr();
+	EXPECT_EQ(WithCode(removed, Data001)[0]->FieldPath, "Labels");
+
+	// An optional the document leaves out keeps its engaged C++ default (Grade 5, Marks 8 and 9). One the document writes
+	// is engaged afresh by a read (TOptionalOps::Add): what it leaves out is DocTest.KitSpare's own default (Grade 1, Marks
+	// 4), for a container and a scalar key alike, never the optional's filled default; a null one has no tags.
+	EXPECT_EQ(IntTag(nothing.Tags, "Spare.Grade"), 5);
+	EXPECT_EQ(ints(nothing.Tags, "Spare.Marks"), (std::vector<int64> { 8, 9 }));
+	const FStringView graded = "$type: DocTest.Kit\nSpare: { Grade: 2 }\n";
+	const SAnalyzeResult spareGraded = Gather(kit, reflect::InvalidTypeId, graded);
+	EXPECT_TRUE(spareGraded.Diagnostics.empty()) << DescribeDiagnostics(spareGraded).CStr();
+	EXPECT_EQ(IntTag(spareGraded.Tags, "Spare.Grade"), 2);
+	EXPECT_EQ(ints(spareGraded.Tags, "Spare.Marks"), std::vector<int64> { 4 }) << "the payload type's default, not the optional's";
+	EXPECT_EQ(texts(spareGraded.Tags), texts(effectiveTags(graded)));
+	const FStringView marked = "$type: DocTest.Kit\nSpare: { Marks: [ 6 ] }\n";
+	const SAnalyzeResult spareMarked = Gather(kit, reflect::InvalidTypeId, marked);
+	EXPECT_EQ(IntTag(spareMarked.Tags, "Spare.Grade"), 1) << "a scalar key below a fresh optional: its type's default, not STagKeyInfo's 5";
+	EXPECT_EQ(ints(spareMarked.Tags, "Spare.Marks"), std::vector<int64> { 6 });
+	EXPECT_EQ(texts(spareMarked.Tags), texts(effectiveTags(marked)));
+	const SAnalyzeResult spareNull = Gather(kit, reflect::InvalidTypeId, "$type: DocTest.Kit\nSpare: ~\n");
+	EXPECT_EQ(FindTag(spareNull.Tags, "Spare.Grade"), nullptr);
+	EXPECT_TRUE(FindTags(spareNull.Tags, "Spare.Marks").empty());
+}
+
+// A default walked for its multi-value tags (Visual.Lods) holds a typed reference as null (no text form in a default tree):
+// that null is no empty value, so the reference's key keeps STagKeyInfo's default (the id the C++ default holds).
+TEST(GatherTest, AReferenceInAWalkedCppDefaultKeepsItsKeysDefaultTag)
+{
+	FRT_TEST_MEMORY_POOL();   // SVisual's default constructor fills a TArray
+	const test::CScopedTestTypes types { test::TypeDescOf<gathertest::SVisualHolder>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId holder = test::CScopedTestTypes::Find<gathertest::SVisualHolder>();
+	const std::optional<uint32> key = FindTagKey(holder, "Visual.Mesh");
+	ASSERT_TRUE(key.has_value());
+	const reflect::STagKeyInfo& mesh = GetTagKeys(holder)[*key];
+	ASSERT_TRUE(mesh.bHasDefault);
+	ASSERT_EQ(mesh.DefaultBits, 0x1234u);
+	for (const FStringView text : { FStringView("$type: GatherTest.VisualHolder\n"), FStringView("$type: GatherTest.VisualHolder\nVisual: { Lods: [ 3 ] }\n") })
+	{
+		const SAnalyzeResult result = Gather(holder, reflect::InvalidTypeId, text);
+		EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+		const STagDecl* tag = FindTag(result.Tags, "Visual.Mesh");
+		ASSERT_NE(tag, nullptr) << FString(text).CStr();
+		EXPECT_EQ(tag->Value.Bits, mesh.DefaultBits) << FString(text).CStr();
+		EXPECT_TRUE(result.Edges.empty()) << "a default's reference has no text form: no edge";
+	}
+	const SAnalyzeResult lods = Gather(holder, reflect::InvalidTypeId, "$type: GatherTest.VisualHolder\n");
+	EXPECT_EQ(FindTags(lods.Tags, "Visual.Lods").size(), 2u) << "the walked default's multi-value tags";
+}
+
+// The gatherer tags what an element leaves out from its type's default, which the record's own default image holds nothing
+// of while its array is empty: the TagSchemaHash covers each struct's default of the code closure, so the type table
+// (RefreshTypeTables, the snapshot and the journal checks) is dropped and gathered again when an element's default moves.
+TEST(GatherTest, TheTagSchemaHashMovesWithAnElementTypesDefault)
+{
+	FRT_TEST_MEMORY_POOL();
+	const FStringView text = "$type: GatherTest.Schedule\nSteps: [ {} ]\n";
+	uint64 before = 0u;
+	reflect::TypeId schedule = reflect::InvalidTypeId;
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<gathertest::SScheduleA>() };
+		ASSERT_TRUE(types.IsRegistered());
+		schedule = test::CScopedTestTypes::Find<gathertest::SScheduleA>();
+		before = ComputeTagSchemaHash(schedule);
+		EXPECT_EQ(IntTag(Gather(schedule, reflect::InvalidTypeId, text).Tags, "Steps.Rate"), 600);
+	}
+	const test::CScopedTestTypes types { test::TypeDescOf<gathertest::SScheduleB>() };
+	ASSERT_TRUE(types.IsRegistered());
+	ASSERT_EQ(test::CScopedTestTypes::Find<gathertest::SScheduleB>(), schedule);
+	EXPECT_EQ(IntTag(Gather(schedule, reflect::InvalidTypeId, text).Tags, "Steps.Rate"), 700);
+	EXPECT_NE(ComputeTagSchemaHash(schedule), before) << "the element's default moved: the stored tags are stale";
 }

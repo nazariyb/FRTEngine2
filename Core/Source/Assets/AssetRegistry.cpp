@@ -20,6 +20,7 @@
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/MountPaths.h"
 #include "Assets/Pipeline/DataValidation.h"
+#include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Pipeline/TreeCache.h"
@@ -3321,18 +3322,9 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	void RunDeferredObject (SDeferredRun& Run, reflect::TypeId Type, std::span<const reflect::HDataNode> Layers, FStringView Prefix,
 		std::vector<STagDecl>& Tags)
 	{
-		validation::CTemporaryInstance instance(Type);
-		if (!instance.IsValid())
-		{
-			return;
-		}
-		reflect::SWalkOptions options;
-		options.Subject = Run.Item.Path.View();
-		reflect::SWalkReport report;   // what the tree cannot give, Analyze reported
-		(void)reflect::ReadEffective(Type, Layers, instance.Get(), options, &report);
-		validation::ComputeTags(Type, instance.Get(), Tags);
+		// The worker's typed half, one function for both (Pipeline/Gather.h), with the live view's lookups.
 		const reflect::SValidateLookup lookup = validation::MakeViewLookup(Store->Live());
-		validation::RunValidators(Type, instance.Get(), &lookup, Prefix, Run.Input, Run.Diagnostics);
+		GatherTypedObject(Type, Layers, Run.Input, &lookup, Prefix, Tags, Run.Diagnostics);
 	}
 
 	/**

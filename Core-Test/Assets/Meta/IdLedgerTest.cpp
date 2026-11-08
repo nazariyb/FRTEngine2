@@ -7,7 +7,8 @@
 // whose lifecycle only reports (a guest, --ci), a reader and a project with the switch off append nothing, and each of
 // them (and an owner whose append fails) shows META010 among its problems until the ledger holds the entry; the registry
 // reads the ledger at start-up and when the watcher reports it, so a retired id resolves after its alias is pruned from
-// the meta. Small trees in non-ASCII temporary directories.
+// the meta. REF002's pin text has one definition, which the registry writes and FindRowPinFix reads (AppendRowPinText,
+// ParseRowPinText). Small trees in non-ASCII temporary directories.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -85,6 +86,48 @@ std::vector<uint8> MakePng (uint32 Size)
 	}
 	return png;
 }
+}
+
+
+// ---------------- REF002's pin text ----------------
+
+// The registry writes REF002's pin at the end of the message and FindRowPinFix reads it back through one pair of functions
+// (AssetDiagnosticCodes.h): what AppendRowPinText writes, ParseRowPinText reads as it was given (a table path with spaces
+// and non-ASCII names, the last pin of a message that names two), and a message that only resembles it reads as none.
+TEST(IdLedgerTest, Ref002sPinTextIsReadBackExactlyAsTheRegistryWritesIt)
+{
+	FString message = "dangling row reference /Project/Data/Набої 2.frt#Rifle: did 'Rifle' become 'Rifle556'? A $id pin keeps the old id";
+	AppendRowPinText(message, "/Project/Data/Набої 2.frt", "Rifle556", 0x00ab00000000cd01ull);
+	EXPECT_TRUE(message.EndsWith(" [pin: /Project/Data/Набої 2.frt#Rifle556 $00ab00000000cd01]")) << message.CStr();
+	const std::optional<SRowPinText> read = ParseRowPinText(message.View());
+	ASSERT_TRUE(read.has_value());
+	EXPECT_EQ(read->Table, "/Project/Data/Набої 2.frt");
+	EXPECT_EQ(read->Row, "Rifle556");
+	EXPECT_EQ(read->Pin, 0x00ab00000000cd01ull);
+
+	FString twice = message;
+	twice += ", again";
+	AppendRowPinText(twice, "/Project/B.frt", "Second", 7u);
+	ASSERT_TRUE(ParseRowPinText(twice.View()).has_value());
+	EXPECT_EQ(ParseRowPinText(twice.View())->Row, "Second") << "the last pin, which ends the message";
+
+	for (const FStringView text : {
+		FStringView("dangling row reference /Project/A.frt#Rifle"),
+		FStringView("x [pin: /Project/A.frt#Rifle $00ab00000000cd01] and more"),
+		FStringView("x [pin: /Project/A.frt#Rifle $00ab00000000cd0]"),
+		FStringView("x [pin: /Project/A.frt#Rifle $00ab00000000cd0g]"),
+		FStringView("x [pin: /Project/A.frt#Rifle $0000000000000000]"),
+		FStringView("x [pin: /Project/A.frt Rifle $00ab00000000cd01]"),
+		FStringView("x [pin: /Project/A.frt# $00ab00000000cd01]"),
+		FStringView("x [pin: #Rifle $00ab00000000cd01]") })
+	{
+		EXPECT_FALSE(ParseRowPinText(text).has_value()) << FString(text).CStr();
+	}
+
+	SDiagnostic problem;
+	problem.Code = Ref003;
+	problem.Message = message;
+	EXPECT_FALSE(FindRowPinFix(CRegistryView(), problem).has_value()) << "only REF002 carries a pin";
 }
 
 

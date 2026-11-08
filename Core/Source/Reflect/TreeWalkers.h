@@ -55,6 +55,16 @@ namespace frt::reflect
 {
 class CTypeRegistry;
 struct SFieldInfo;
+struct STypeInfo;
+
+/**
+ * The null rule's one test ([G7]: GP1a extends it with EntityRef): whether `~` on a field of this type is the field's
+ * value, the empty value of an optional or a reference, rather than a tombstone. Every walker, MergeLayers and the
+ * asset pipeline's gatherer (Assets/Pipeline/Gather.cpp) ask it, so the rule has no copy. False for null.
+ */
+[[nodiscard]] FRT_CORE_API bool IsNullValueKind (const STypeInfo* Info) noexcept;
+// The reference kinds: TAssetRef, TSoftAssetRef, TRowRef, TSoftRowRef.
+[[nodiscard]] FRT_CORE_API bool IsReferenceKind (EKind Kind) noexcept;
 
 // How deep every walker follows a value (nested structs, containers): what lies deeper is an error (readers) or is left
 // as written (EmitDocument).

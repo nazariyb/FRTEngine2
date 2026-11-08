@@ -12,6 +12,7 @@
 #include "Log/Log.h"
 #include "Reflect/Builtins.h"
 #include "Reflect/CookedWriter.h"
+#include "Reflect/TreeWalkers.h"
 
 
 namespace frt::reflect
@@ -54,6 +55,7 @@ struct SEntry
 	TSlots<uint16> PathSlots;                   // every tag key's and reference's field path, one block
 	TSlots<TypeId> ClosureSlots;
 	TSlots<uint8> DefaultImageSlots;
+	std::unique_ptr<CDataTree> DefaultsTree;    // GetDefaultsTree: CRT memory, replaced when the type is finalized again
 	// Set by a registration that un-renamed (took back the TypeId of a released type renamed from this name): that
 	// released type's name. The next Finalize gives the TypeId back if that name registered too (RestoreExactNames).
 	FStringView UnrenamedFrom;
@@ -155,11 +157,6 @@ struct TPool
 		}
 	}
 	return true;
-}
-
-[[nodiscard]] bool IsReferenceKind (EKind Kind) noexcept
-{
-	return Kind == EKind::AssetRef || Kind == EKind::SoftAssetRef || Kind == EKind::RowRef || Kind == EKind::SoftRowRef;
 }
 
 [[nodiscard]] bool IsScalarKind (EKind Kind) noexcept
@@ -1598,6 +1595,7 @@ void CFinalizer::DeriveDefaults (TypeId Id)
 {
 	STypeInfo& info = Info(Id);
 	info.DefaultImage = {};
+	S.Entries[Id].DefaultsTree.reset();
 	const STypeDesc* desc = info.Desc;
 	if (desc == nullptr || desc->Construct == nullptr || desc->Destruct == nullptr || info.bRefused)
 	{
@@ -1642,6 +1640,17 @@ void CFinalizer::DeriveDefaults (TypeId Id)
 	for (const uint64 target : referencesSeen.Ids)
 	{
 		cooked::WriteInteger(image, target, 8u);
+	}
+
+	// The C++ defaults as a full tree, for readers on any thread (GetDefaultsTree). A typed reference has no text form here
+	// and is written as null (its id is the default image's), which the report says and nobody needs.
+	{
+		SWalkOptions treeOptions;
+		treeOptions.Registry = &Registry;
+		SWalkReport treeReport;
+		auto tree = std::make_unique<CDataTree>();
+		(void)WriteTree(Id, instance, nullptr, *tree, treeOptions, &treeReport);
+		S.Entries[Id].DefaultsTree = tree->IsEmpty() ? nullptr : std::move(tree);
 	}
 
 	// Default tag values: a scalar path's value in the default instance.
@@ -2434,6 +2443,16 @@ bool CTypeRegistry::IsBound (TypeId Type) const noexcept
 uint32 CTypeRegistry::GetCount () const noexcept
 {
 	return Storage->TypeCount;
+}
+
+HDataNode CTypeRegistry::GetDefaultsTree (TypeId Type) const noexcept
+{
+	const SStorage& s = *Storage;
+	if (Type >= s.TypeCount || !s.Types[Type].bFinalized || s.Entries[Type].DefaultsTree == nullptr)
+	{
+		return {};
+	}
+	return s.Entries[Type].DefaultsTree->GetRoot();
 }
 
 const void* CTypeRegistry::GetDefaultInstance (TypeId Type)

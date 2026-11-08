@@ -20,7 +20,7 @@
  * What it returns, for the mounts and paths asked for:
  *	- every problem the registry holds, whatever its source: Scan (PATH001-003), Rules (RULE001), Unclaimed (RULE002),
  *	  Analyze (REF007, an importer's failure; from M5 the documents' and CSV tables' TYPE001/003/004/005, DATA001-004,
- *	  DATA006-008 and ROW001), Registry (REF001, REF006; from M5 REF002, REF003, REF004, REF009, DATA005 and NAME001,
+ *	  DATA006-009 and ROW001), Registry (REF001, REF006; from M5 REF002, REF003, REF004, REF009, DATA005 and NAME001,
  *	  derived again after a snapshot load, never stored in one) and Lifecycle (META001-004, 006, 008, 009, META010 of a
  *	  live owner's ledger, VCS001-004 as the lifecycle's run committed them: a caller wanting those runs
  *	  CAssetRepairs::RunNow first);

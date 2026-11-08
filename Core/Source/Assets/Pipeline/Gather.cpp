@@ -4,8 +4,10 @@
 #include <bit>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <unordered_map>
 
+#include "Asserts.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetId.h"
 #include "Assets/Pipeline/DataValidation.h"
@@ -27,10 +29,29 @@
  * The walk reads the effective value (§6.5) without building a merged tree: a struct level looks each field up in every
  * layer (a data asset: the document; a row: the table's `Defaults:` under the row), and the field's merge unit
  * (reflect::GetMergeUnit, the one switch) decides what the layers give it: the topmost value whole, or the layers' maps
- * merged per field or per key. The null rule is TreeWalkers.h's: a null on an optional or reference field is its empty
- * value (no tag, no edge); any other null is a tombstone (the C++ default: the key's default tag value). What no layer
- * holds takes the type's precomputed default tag value (STagKeyInfo::bHasDefault), so a query on a default matches files
- * that never wrote it.
+ * merged per field or per key. The null rule is TreeWalkers.h's, through reflect::IsNullValueKind: a null on an optional
+ * or reference field is its empty value (no tag, no edge); any other null is a tombstone (the C++ default).
+ *
+ * The C++ defaults are the bottom layer, as for ReadEffective (MergeLayers over [C++ defaults, Defaults:, own]): each
+ * struct level carries the C++ default of the object being read (the type's default tree, CTypeRegistry::
+ * GetDefaultsTree, for the record and for a container's element; the field's own default inside it), and
+ * - a scalar no layer holds takes the type's precomputed default tag value (STagKeyInfo::bHasDefault), so a query on a
+ *   default matches files that never wrote it;
+ * - a container, a flag set or a struct no layer holds is walked from that default, for the multi-value tags below it
+ *   (FireModes.Name of a default entry, the RoundsPerMinute a keyed entry leaves out), with no problem, edge or Unique
+ *   value from it (a typed reference has no text form in a default: no edge either, and its null there is no empty
+ *   value, so a scalar reference key keeps STagKeyInfo's default); only a field with a tag key below it is walked so
+ *   (SPlanField::bMultiBelow, bTagBelow), and inside a default only such fields;
+ * - an optional the document engages is engaged afresh by a read (TOptionalOps::Add), so below it the payload type's
+ *   default holds, not the optional's C++ default, unless it merges per field over an engaged default (MergeLayers'
+ *   defaults layer); there the scalar keys are tagged from the walked default too (bScalarDefaults), since STagKeyInfo's
+ *   default is the record's default instance's (a reference key there keeps it: no text form, see above);
+ * - a keyed array or string map on a per-field path from the record (the record, Instanceable and Component structs)
+ *   merges per key over its default's entries, as MergeLayers' defaults layer does; one under a whole struct or an
+ *   element replaces its default, as ReadTyped's refill does;
+ * - Required counts the default (a container whose C++ default has entries is not empty).
+ * Layers: at most two come in (the row and its table's Defaults:), and the C++ default adds one, so MaxLayers holds every
+ * level's values.
  *
  * A plan is built once per call from the type's tag keys and reference fields (their FieldPaths): one node per serialized
  * field reachable from the type, carrying the tag key and reference its leaf is, so the per-row walk does no lookups by
@@ -53,13 +74,11 @@ using reflect::TypeId;
 using reflect::detail::IsContainerKind;
 
 constexpr uint32 MaxPlanDepth = 16u;         // nested struct levels the plan follows (a struct holding arrays of itself)
-constexpr uint32 MaxLayers = 4u;
+constexpr uint32 MaxLayers = 4u;             // the layers a gather takes (two) and the C++ default (one), with room
+constexpr uint32 MaxInputLayers = MaxLayers - 1u;
 constexpr FStringLiteral NativeIdKey = "$id";
 
-[[nodiscard]] bool IsReferenceKind (EKind Kind) noexcept
-{
-	return Kind == EKind::AssetRef || Kind == EKind::SoftAssetRef || Kind == EKind::RowRef || Kind == EKind::SoftRowRef;
-}
+using reflect::IsReferenceKind;
 
 [[nodiscard]] bool IsRowReferenceKind (EKind Kind) noexcept
 {
@@ -98,12 +117,22 @@ struct SPlanField
 	int32 Reference = -1;                    // its reference field (STypeInfo::References) when the leaf is a reference
 	int32 Struct = -1;                       // the plan of its leaf struct (through containers)
 	uint32 Id = 0u;                          // unique in the plan (Unique's field)
+	// What lies at or below the field (through its leaf struct's plan), for walking a C++ default (CPlan::MarkBelow): a
+	// default yields nothing but tags, so one is walked only where a tag key can be met.
+	bool bMultiBelow = false;                // a multi-value tag key: what a default yields anywhere
+	bool bTagBelow = false;                  // any tag key: what a default yields below a freshly engaged optional
+	bool bRequiredBelow = false;             // a Required field: its check counts the default
+	bool bReferenceLeaf = false;             // the value (through optionals) is a typed reference: null in a default tree
 };
 
 struct SPlanStruct
 {
 	TypeId Type = reflect::InvalidTypeId;
+	reflect::HDataNode Defaults;             // the type's C++ default value (CTypeRegistry::GetDefaultsTree)
 	std::vector<SPlanField> Fields;
+	bool bMultiBelow = false;                // any field's, as SPlanField's
+	bool bTagBelow = false;
+	bool bRequiredBelow = false;
 };
 
 class CPlan
@@ -128,6 +157,7 @@ public:
 		}
 		std::vector<uint16> path;
 		(void)AddStruct(Root, path, 0u);
+		MarkBelow(root);
 		TagByPath.clear();
 		ReferenceByPath.clear();
 		Visiting.clear();
@@ -138,6 +168,40 @@ public:
 	uint32 FieldCount = 0u;
 
 private:
+	// SPlanField's and SPlanStruct's *Below flags, to a fixed point (a cycle runs through untagged plans only, whose
+	// fields carry no tag key; the flags only rise, so the loop ends).
+	void MarkBelow (const STypeInfo& Root)
+	{
+		for (bool bChanged = true; bChanged;)
+		{
+			bChanged = false;
+			for (SPlanStruct& plan : Structs)
+			{
+				for (SPlanField& field : plan.Fields)
+				{
+					bool bMulti = field.Tag >= 0 && HasAnyFlags(Root.TagKeys[static_cast<size_t>(field.Tag)].Flags, ETagFlags::MultiValue);
+					bool bTag = field.Tag >= 0;
+					bool bRequired = HasAnyFlags(field.Field->Flags, EFieldFlags::Required);
+					if (field.Struct >= 0)
+					{
+						const SPlanStruct& below = Structs[static_cast<size_t>(field.Struct)];
+						bMulti = bMulti || below.bMultiBelow;
+						bTag = bTag || below.bTagBelow;
+						bRequired = bRequired || below.bRequiredBelow;
+					}
+					bChanged = bChanged || bMulti != field.bMultiBelow || bTag != field.bTagBelow || bRequired != field.bRequiredBelow;
+					field.bMultiBelow = bMulti;
+					field.bTagBelow = bTag;
+					field.bRequiredBelow = bRequired;
+					bChanged = bChanged || (bMulti && !plan.bMultiBelow) || (bTag && !plan.bTagBelow) || (bRequired && !plan.bRequiredBelow);
+					plan.bMultiBelow = plan.bMultiBelow || bMulti;
+					plan.bTagBelow = plan.bTagBelow || bTag;
+					plan.bRequiredBelow = plan.bRequiredBelow || bRequired;
+				}
+			}
+		}
+	}
+
 	/**
 	 * A struct reached again below itself (a node holding arrays of nodes) is the registry's re-entry rule
 	 * (TypeRegistry.cpp: its tag and reference paths stop there): below it the plan serves only the walk's checks
@@ -149,6 +213,7 @@ private:
 	{
 		const int32 index = static_cast<int32>(Structs.size());
 		Structs.emplace_back().Type = Type;
+		Structs.back().Defaults = Types.GetDefaultsTree(Type);
 		Visiting.push_back(Type);
 		std::vector<SPlanField> fields;
 		AddFields(Type, &Path, Depth, fields);
@@ -165,6 +230,7 @@ private:
 		}
 		const int32 index = static_cast<int32>(Structs.size());
 		Structs.emplace_back().Type = Type;
+		Structs.back().Defaults = Types.GetDefaultsTree(Type);
 		UntaggedOf.emplace(Type, index);
 		std::vector<SPlanField> fields;
 		AddFields(Type, nullptr, 0u, fields);
@@ -221,6 +287,15 @@ private:
 				{
 					plan.Reference = reference->second;
 				}
+			}
+			TypeId value = field.Type;
+			for (uint32 guard = 0u; guard < reflect::MaxWalkDepth && value != reflect::InvalidTypeId && Types.Get(value)->Kind == EKind::Optional; ++guard)
+			{
+				value = Types.Get(value)->Element;
+			}
+			if (const STypeInfo* valueInfo = Types.Get(value); valueInfo != nullptr)
+			{
+				plan.bReferenceLeaf = IsReferenceKind(valueInfo->Kind);
 			}
 			TypeId leaf = field.Type;
 			for (uint32 guard = 0u; guard < reflect::MaxWalkDepth && leaf != reflect::InvalidTypeId && IsContainerKind(Types.Get(leaf)->Kind); ++guard)
@@ -290,12 +365,13 @@ public:
 	void GatherRecord (std::span<const HDataNode> Layers, uint64 InFromSub, std::vector<STagDecl>& Tags, validation::CUniqueValues* InUnique = nullptr,
 		FStringView InRowKey = {})
 	{
+		frt_assert(Layers.size() <= MaxInputLayers);
 		FromSub = InFromSub;
 		Unique = InUnique;
 		RowKey = InRowKey;
 		std::fill(SlotStates.begin(), SlotStates.end(), ESlot::Unset);
 		Multi.clear();
-		WalkStruct(0, Layers, 0u, nullptr);
+		WalkStruct(0, Layers.first(std::min<size_t>(Layers.size(), MaxInputLayers)), Plan.Structs.front().Defaults, true, 0u, nullptr);
 		EmitTags(Tags);
 	}
 
@@ -354,6 +430,10 @@ public:
 
 	void Report (ESeverity Severity, uint32 Code, uint32 Line, uint32 Column, FString Message)
 	{
+		if (bInDefault)
+		{
+			return;   // a C++ default is the code's, never the document's problem
+		}
 		SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, Severity, std::move(Message), Code);
 		diagnostic.Line = Line;
 		diagnostic.Column = Column;
@@ -438,13 +518,59 @@ private:
 		return {};
 	}
 
-	[[nodiscard]] bool AllowsEmpty (TypeId FieldType) const noexcept
+	// Sets one of the walk's flags for a scope: bInDefault (a C++ default is walked: no problem, edge or Unique value comes
+	// from it, and only multi-value tags, a scalar key's default being STagKeyInfo's, EmitTags'), or bScalarDefaults (below
+	// an optional the document engages afresh: a default's scalar keys are tagged too).
+	class CFlagScope
 	{
-		const STypeInfo* info = Types.Get(FieldType);
-		return info != nullptr && (info->Kind == EKind::Optional || IsReferenceKind(info->Kind));
+	public:
+		explicit CFlagScope (bool& InFlag) noexcept
+			: Flag(InFlag)
+			, bWas(InFlag)
+		{
+			Flag = true;
+		}
+		~CFlagScope () { Flag = bWas; }
+		CFlagScope (const CFlagScope&) = delete;
+		CFlagScope& operator= (const CFlagScope&) = delete;
+
+	private:
+		bool& Flag;
+		bool bWas;
+	};
+
+	// Whether a C++ default of Field can yield anything here: a tag key at or below it (a multi-value one, unless scalar keys
+	// are tagged from defaults here).
+	[[nodiscard]] bool DefaultYields (const SPlanField& Field) const noexcept
+	{
+		return bScalarDefaults ? Field.bTagBelow : Field.bMultiBelow;
 	}
 
-	void WalkStruct (int32 PlanStruct, std::span<const HDataNode> Layers, uint32 Depth, const SInjectedKey* Injected)
+	// A null of Field read in a C++ default empties its scalar slot only where defaults set scalar keys at all, and never
+	// for a typed reference, which a default tree writes as null whatever it holds (no text form).
+	[[nodiscard]] bool DefaultNullEmpties (const SPlanField& Field) const noexcept
+	{
+		return bScalarDefaults && !Field.bReferenceLeaf;
+	}
+
+	// The C++ default of a struct level's object: Defaults when it is a map (the field's own default), else the plan's
+	// type default (a container's element, an optional engaged by the document).
+	[[nodiscard]] HDataNode StructDefaults (int32 PlanStruct, HDataNode Defaults) const noexcept
+	{
+		if (Defaults.IsMap())
+		{
+			return Defaults;
+		}
+		return PlanStruct >= 0 ? Plan.Structs[static_cast<size_t>(PlanStruct)].Defaults : HDataNode();
+	}
+
+	/**
+	 * One struct level. Layers: the document's maps of this object, bottom to top; Defaults: the object's C++ default
+	 * (a map, or invalid); bMergeDefaults: the level lies on a per-field path from the record, where a keyed array or
+	 * string map merges per key over its default's entries.
+	 */
+	void WalkStruct (int32 PlanStruct, std::span<const HDataNode> Layers, HDataNode Defaults, bool bMergeDefaults, uint32 Depth,
+		const SInjectedKey* Injected)
 	{
 		if (PlanStruct < 0 || Depth > MaxPlanDepth)
 		{
@@ -453,6 +579,10 @@ private:
 		const HDataNode anchor = Layers.empty() ? HDataNode() : Layers.back();
 		for (const SPlanField& field : Plan.Structs[static_cast<size_t>(PlanStruct)].Fields)
 		{
+			if (bInDefault && !DefaultYields(field))
+			{
+				continue;   // a default yields tags only, and none lies below this field
+			}
 			const uint32 length = PushPath(field.Field->Name);
 			if (Injected != nullptr && field.Field->Name == Injected->Field)
 			{
@@ -461,7 +591,8 @@ private:
 				continue;
 			}
 
-			// Each layer's value, bottom to top; a tombstone (a null that is no empty value) cuts what lies below it.
+			// Each layer's value, bottom to top (one per layer: at most MaxInputLayers); a tombstone (a null that is no empty
+			// value) cuts what lies below it.
 			HDataNode values[MaxLayers];
 			uint32 count = 0u;
 			bool bEmpty = false;   // the topmost value is a null that empties an optional or a reference
@@ -475,36 +606,64 @@ private:
 				if (value.IsNull())
 				{
 					count = 0u;
-					bEmpty = AllowsEmpty(field.Field->Type);
+					bEmpty = reflect::IsNullValueKind(Types.Get(field.Field->Type));
 					continue;
 				}
 				bEmpty = false;
-				if (count == MaxLayers)
-				{
-					std::move(values + 1, values + MaxLayers, values);
-					--count;
-				}
 				values[count++] = value;
 			}
+			// The field's C++ default, where it can yield a tag (a default entry's key, an element's sub-fields; the scalars
+			// below a fresh optional) or a Required check counts it.
+			const bool bWalkDefault = DefaultYields(field);
+			const HDataNode fieldDefault = (bWalkDefault || (field.bRequiredBelow && !bInDefault)) && Defaults.IsMap()
+				? Defaults.FindChild(field.Field->Name) : HDataNode();
 
 			if (bEmpty)
 			{
-				if (field.Tag >= 0)
+				if (!bInDefault || DefaultNullEmpties(field))
 				{
-					SlotStates[static_cast<size_t>(field.Tag)] = ESlot::Empty;
+					EmptySlots(field, Depth);
 				}
 				CheckRequiredEmpty(field, anchor);
 			}
 			else if (count == 0u)
 			{
-				CheckRequiredAbsent(field, anchor);
+				CheckRequiredAbsent(field, anchor, fieldDefault);
+				if (bWalkDefault && fieldDefault.IsValid() && !fieldDefault.IsNull())
+				{
+					// The C++ default holds: its tags.
+					const CFlagScope inDefault(bInDefault);
+					WalkValue(field, field.Field->Type, std::span<const HDataNode>(&fieldDefault, 1u), HDataNode(), false, Depth, true);
+				}
+				else if (bWalkDefault && fieldDefault.IsNull() && DefaultNullEmpties(field))
+				{
+					EmptySlots(field, Depth);   // a disengaged optional in a fresh payload's default
+				}
 			}
 			else
 			{
 				const uint32 first = field.Unit == EMergeUnit::Whole ? count - 1u : 0u;
-				WalkValue(field, field.Field->Type, std::span<const HDataNode>(values + first, count - first), Depth, true);
+				WalkValue(field, field.Field->Type, std::span<const HDataNode>(values + first, count - first), fieldDefault,
+					bMergeDefaults && field.Unit != EMergeUnit::Whole, Depth, true);
 			}
 			PopPath(length);
+		}
+	}
+
+	// An empty optional or reference: its scalar key, and every scalar key below an optional struct, has no value (not
+	// STagKeyInfo's default, which an engaged C++ default may give).
+	void EmptySlots (const SPlanField& Field, uint32 Depth)
+	{
+		if (Field.Tag >= 0)
+		{
+			SlotStates[static_cast<size_t>(Field.Tag)] = ESlot::Empty;
+		}
+		if (Field.Struct >= 0 && Field.bTagBelow && Depth < MaxPlanDepth)
+		{
+			for (const SPlanField& below : Plan.Structs[static_cast<size_t>(Field.Struct)].Fields)
+			{
+				EmptySlots(below, Depth + 1u);
+			}
 		}
 	}
 
@@ -516,14 +675,19 @@ private:
 		}
 	}
 
-	void CheckRequiredAbsent (const SPlanField& Field, const HDataNode& Anchor)
+	void CheckRequiredAbsent (const SPlanField& Field, const HDataNode& Anchor, const HDataNode& Default)
 	{
 		if (!HasAnyFlags(Field.Field->Flags, EFieldFlags::Required))
 		{
 			return;
 		}
-		// The C++ default holds: set when the type's default tag value says so (a string or a reference), else empty.
+		// The C++ default holds: set when the type's default tag value says so (a string or a reference), or when the
+		// default value is a container with entries.
 		if (Field.Tag >= 0 && Info.TagKeys[static_cast<size_t>(Field.Tag)].bHasDefault)
+		{
+			return;
+		}
+		if ((Default.IsSequence() || Default.IsMap()) && Default.GetCount() != 0u)
 		{
 			return;
 		}
@@ -535,8 +699,11 @@ private:
 		Report(ESeverity::Error, Data001, Anchor, FString::Format("'{}' is required: no value is given", Field.Field->Name));
 	}
 
-	// Layers: bottom to top, none null; the effective value is Layers.back() for a whole unit.
-	void WalkValue (const SPlanField& Field, TypeId ValueType, std::span<const HDataNode> Layers, uint32 Depth, bool bFieldLevel)
+	// Layers: bottom to top, none null; the effective value is Layers.back() for a whole unit. Defaults: the value's C++
+	// default (invalid: none known, or a container's element, whose type default the struct level takes);
+	// bMergeDefaults: a keyed array or string map here merges per key over Defaults' entries.
+	void WalkValue (const SPlanField& Field, TypeId ValueType, std::span<const HDataNode> Layers, HDataNode Defaults, bool bMergeDefaults,
+		uint32 Depth, bool bFieldLevel)
 	{
 		const STypeInfo* info = Types.Get(ValueType);
 		if (info == nullptr || Layers.empty() || Depth > reflect::MaxWalkDepth)
@@ -549,7 +716,23 @@ private:
 		case EKind::Optional:
 			if (!node.IsNull())
 			{
-				WalkValue(Field, info->Element, Layers, Depth + 1u, bFieldLevel);
+				// A read engages the optional afresh (TOptionalOps::Add), so its payload's type default holds below it, unless
+				// it merges per field over an engaged C++ default (MergeLayers' defaults layer, on a per-field path). Afresh,
+				// the payload's scalar keys differ from STagKeyInfo's defaults (the record's default instance): tagged from
+				// the walked default.
+				if (bMergeDefaults && Defaults.IsMap())
+				{
+					WalkValue(Field, info->Element, Layers, Defaults, bMergeDefaults, Depth + 1u, bFieldLevel);
+				}
+				else
+				{
+					std::optional<CFlagScope> fresh;
+					if (!bInDefault)
+					{
+						fresh.emplace(bScalarDefaults);
+					}
+					WalkValue(Field, info->Element, Layers, HDataNode(), false, Depth + 1u, bFieldLevel);
+				}
 			}
 			return;
 		case EKind::Struct:
@@ -558,28 +741,32 @@ private:
 			uint32 count = 0u;
 			for (const HDataNode& layer : Layers)
 			{
-				if (layer.IsMap())
+				if (layer.IsMap() && count < MaxLayers)
 				{
 					maps[count++] = layer;
 				}
 			}
 			if (!node.IsMap())
 			{
-				Report(ESeverity::Error, 0u, node, FString::Format("expected a map of the fields of {}", info->Name));
+				Report(ESeverity::Error, Data009, node, FString::Format("expected a map of the fields of {}", info->Name));
 				return;
 			}
-			WalkStruct(Field.Struct, std::span<const HDataNode>(maps, count), Depth + 1u, nullptr);
+			WalkStruct(Field.Struct, std::span<const HDataNode>(maps, count), StructDefaults(Field.Struct, Defaults), bMergeDefaults, Depth + 1u,
+				nullptr);
 			return;
 		}
 		case EKind::Array:
 		case EKind::StringMap:
-			WalkContainer(Field, *info, Layers, Depth, bFieldLevel);
+			WalkContainer(Field, *info, Layers, Defaults, bMergeDefaults, Depth, bFieldLevel);
 			return;
 		case EKind::AssetRef:
 		case EKind::SoftAssetRef:
 		case EKind::RowRef:
 		case EKind::SoftRowRef:
-			WalkReference(Field, *info, node);
+			if (!bInDefault)
+			{
+				WalkReference(Field, *info, node, bFieldLevel);   // a typed reference's default has no text form, so no edge
+			}
 			return;
 		case EKind::Custom:
 			WalkCustom(Field, *info, node);
@@ -590,7 +777,8 @@ private:
 		}
 	}
 
-	void WalkContainer (const SPlanField& Field, const STypeInfo& Container, std::span<const HDataNode> Layers, uint32 Depth, bool bFieldLevel)
+	void WalkContainer (const SPlanField& Field, const STypeInfo& Container, std::span<const HDataNode> Layers, HDataNode Defaults,
+		bool bMergeDefaults, uint32 Depth, bool bFieldLevel)
 	{
 		const HDataNode node = Layers.back();
 		const bool bKeyed = Container.Kind == EKind::Array && bFieldLevel && !Field.Field->KeyField.IsEmpty() && node.IsMap();
@@ -604,15 +792,27 @@ private:
 		{
 			if (!node.IsMap())
 			{
-				Report(ESeverity::Error, 0u, node, Container.Kind == EKind::StringMap ? FString("expected a map")
+				Report(ESeverity::Error, Data009, node, Container.Kind == EKind::StringMap ? FString("expected a map")
 					: FString::Format("expected a map keyed by {}", Field.Field->KeyField));
 				return;
 			}
 			// Per key across the layers: an upper layer's entry replaces the lower one's whole (the element's own
-			// unit merges a struct per field), a null entry removes it.
-			struct SEntry { FStringView Key; uint32 Line; uint32 Column; HDataNode Values[MaxLayers]; uint32 Count; };
+			// unit merges a struct per field), a null entry removes it. On a per-field path the C++ default's entries
+			// are the bottom layer (MergeLayers' defaults layer), kept apart: an entry only they give is walked as a
+			// default, and under a document's entry the default entry is the element's own default.
+			struct SEntry { FStringView Key; uint32 Line; uint32 Column; HDataNode Values[MaxLayers]; uint32 Count; HDataNode Default; };
 			std::vector<SEntry> merged;
 			const EMergeUnit elementUnit = reflect::GetMergeUnit(Container.Element, EFieldFlags::None, false);
+			if (bMergeDefaults && Defaults.IsMap())
+			{
+				for (const reflect::SDataChild& child : Defaults.GetChildren())
+				{
+					if (!child.Value.IsNull())
+					{
+						merged.push_back(SEntry { child.Key, 0u, 0u, {}, 0u, child.Value });
+					}
+				}
+			}
 			for (const HDataNode& layer : Layers)
 			{
 				if (!layer.IsMap())
@@ -633,13 +833,14 @@ private:
 					}
 					if (it == merged.end())
 					{
-						it = merged.insert(merged.end(), SEntry { child.Key, child.KeyLine, child.KeyColumn, {}, 0u });
+						it = merged.insert(merged.end(), SEntry { child.Key, child.KeyLine, child.KeyColumn, {}, 0u, HDataNode() });
 					}
-					if (elementUnit == EMergeUnit::Whole || it->Count == MaxLayers)
+					if (elementUnit == EMergeUnit::Whole)
 					{
 						it->Count = 0u;
+						it->Default = HDataNode();   // replaced whole: a fresh element, its type's default
 					}
-					it->Values[it->Count++] = child.Value;
+					it->Values[it->Count++] = child.Value;   // one per layer: at most MaxInputLayers
 					it->Line = child.KeyLine;
 					it->Column = child.KeyColumn;
 				}
@@ -648,7 +849,16 @@ private:
 			for (const SEntry& entry : merged)
 			{
 				const uint32 length = PushPath(entry.Key);
-				const std::span<const HDataNode> values(entry.Values, entry.Count);
+				std::optional<CFlagScope> inDefault;
+				std::span<const HDataNode> values(entry.Values, entry.Count);
+				HDataNode elementDefault = entry.Default;
+				if (entry.Count == 0u)
+				{
+					// The C++ default's entry alone: walked as a default.
+					inDefault.emplace(bInDefault);
+					values = std::span<const HDataNode>(&entry.Default, 1u);
+					elementDefault = HDataNode();
+				}
 				if (bKeyed && element->Kind == EKind::Struct)
 				{
 					HDataNode maps[MaxLayers];
@@ -662,17 +872,18 @@ private:
 					}
 					if (!values.back().IsMap())
 					{
-						Report(ESeverity::Error, 0u, values.back(), FString::Format("expected a map of the fields of {}", element->Name));
+						Report(ESeverity::Error, Data009, values.back(), FString::Format("expected a map of the fields of {}", element->Name));
 					}
 					else
 					{
 						const SInjectedKey key { Field.Field->KeyField, entry.Key, entry.Line, entry.Column };
-						WalkStruct(Field.Struct, std::span<const HDataNode>(maps, count), Depth + 1u, &key);
+						WalkStruct(Field.Struct, std::span<const HDataNode>(maps, count), StructDefaults(Field.Struct, elementDefault),
+							elementDefault.IsMap(), Depth + 1u, &key);
 					}
 				}
 				else
 				{
-					WalkValue(Field, Container.Element, values, Depth + 1u, false);
+					WalkValue(Field, Container.Element, values, elementDefault, elementDefault.IsMap(), Depth + 1u, false);
 				}
 				PopPath(length);
 			}
@@ -688,13 +899,13 @@ private:
 					continue;
 				}
 				const uint32 length = PushPath(FString::FromNumber(i).View());
-				WalkValue(Field, Container.Element, std::span<const HDataNode>(&item, 1u), Depth + 1u, false);
+				WalkValue(Field, Container.Element, std::span<const HDataNode>(&item, 1u), HDataNode(), false, Depth + 1u, false);
 				PopPath(length);
 			}
 		}
 		else
 		{
-			Report(ESeverity::Error, 0u, node, FString("expected a sequence"));
+			Report(ESeverity::Error, Data009, node, FString("expected a sequence"));
 			return;
 		}
 		if (bFieldLevel && entries == 0u && HasAnyFlags(Field.Field->Flags, EFieldFlags::Required))
@@ -710,6 +921,18 @@ private:
 			return;
 		}
 		const size_t key = static_cast<size_t>(Field.Tag);
+		if (bInDefault && !HasAnyFlags(Info.TagKeys[key].Flags, ETagFlags::MultiValue))
+		{
+			if (!bScalarDefaults)
+			{
+				return;   // a scalar key's default is STagKeyInfo's (EmitTags), the same value
+			}
+			if ((Value.Type == ETagType::String || Value.Type == ETagType::Name) && Value.Text.IsEmpty())
+			{
+				SlotStates[key] = ESlot::Empty;   // an empty string is no value (as STagKeyInfo's default reads it)
+				return;
+			}
+		}
 		if (HasAnyFlags(Info.TagKeys[key].Flags, ETagFlags::MultiValue))
 		{
 			Multi.emplace_back(static_cast<uint32>(key), std::move(Value));
@@ -723,7 +946,7 @@ private:
 
 	void CheckUnique (const SPlanField& Field, FStringView Text, const HDataNode& Node, bool bFieldLevel)
 	{
-		if (Unique == nullptr || !bFieldLevel || !HasAnyFlags(Field.Field->Flags, EFieldFlags::Unique))
+		if (Unique == nullptr || !bFieldLevel || bInDefault || !HasAnyFlags(Field.Field->Flags, EFieldFlags::Unique))
 		{
 			return;
 		}
@@ -749,7 +972,7 @@ private:
 	{
 		if (!Node.IsScalar() && Leaf.Kind != EKind::Flags)
 		{
-			Report(ESeverity::Error, 0u, Node, FString::Format("expected a {} value", Leaf.Name));
+			Report(ESeverity::Error, Data009, Node, FString::Format("expected a {} value", Leaf.Name));
 			return;
 		}
 		switch (Leaf.Kind)
@@ -820,7 +1043,7 @@ private:
 		FString message;
 		if (!reflect::ReadScalarAs(Node, Leaf.Kind, bits, &message))
 		{
-			Report(ESeverity::Error, 0u, Node, FString::Format("{}: {}", Leaf.Name, message));
+			Report(ESeverity::Error, Data009, Node, FString::Format("{}: {}", Leaf.Name, message));
 			return;
 		}
 		STagValue value;
@@ -858,7 +1081,7 @@ private:
 				Report(ESeverity::Error, Data002, Node, FString::Format("'{}': {}", Field.Field->Name, range));
 			}
 		}
-		if (Unique != nullptr && bFieldLevel && HasAnyFlags(Field.Field->Flags, EFieldFlags::Unique))
+		if (Unique != nullptr && bFieldLevel && !bInDefault && HasAnyFlags(Field.Field->Flags, EFieldFlags::Unique))
 		{
 			FString text;
 			reflect::AppendScalarText(text, Leaf.Kind, bits);
@@ -879,7 +1102,8 @@ private:
 		return nullptr;
 	}
 
-	void WalkReference (const SPlanField& Field, const STypeInfo& Reference, const HDataNode& Node)
+	// bFieldLevel: Node is the field's own value (not an element), where Required applies.
+	void WalkReference (const SPlanField& Field, const STypeInfo& Reference, const HDataNode& Node, bool bFieldLevel)
 	{
 		if (Node.IsNull())
 		{
@@ -907,18 +1131,23 @@ private:
 			if (!reflect::ReadAssetRefNode(Node, ref, &error))
 			{
 				const uint32 length = error.FieldPath.IsEmpty() ? Path.Len() : PushPath(error.FieldPath.View());
-				Report(ESeverity::Error, 0u, error.Line != 0u ? error.Line : Node.GetLine(), error.Line != 0u ? error.Column : Node.GetColumn(),
+				Report(ESeverity::Error, Data009, error.Line != 0u ? error.Line : Node.GetLine(), error.Line != 0u ? error.Column : Node.GetColumn(),
 					FString::Format("the reference is malformed: {}", error.Message));
 				PopPath(length);
 				return;
 			}
 			if (ref.IsNull())
 			{
+				// `{ $asset: null }` is the empty reference, as `~` is (DataTreeArchive.h): a Required field's DATA001 too.
+				if (bFieldLevel && HasAnyFlags(Field.Field->Flags, EFieldFlags::Required))
+				{
+					Report(ESeverity::Error, Data001, Node, FString::Format("'{}' is required: it is empty", Field.Field->Name));
+				}
 				return;
 			}
 			if (bRow != ref.IsRow())
 			{
-				Report(ESeverity::Error, 0u, Node, bRow ? FString("a row reference names a row ('row:')") : FString("an asset reference names no row"));
+				Report(ESeverity::Error, Data009, Node, bRow ? FString("a row reference names a row ('row:')") : FString("an asset reference names no row"));
 				return;
 			}
 			edge.Target = ref.Id;
@@ -941,7 +1170,7 @@ private:
 			{
 				if (bRow || !IsWellFormedMountPath(text))
 				{
-					Report(ESeverity::Error, 0u, Node, bRow ? FString::Format("'{}': a row reference names its row as DataTable:Table#Row", text)
+					Report(ESeverity::Error, Data009, Node, bRow ? FString::Format("'{}': a row reference names its row as DataTable:Table#Row", text)
 						: FString::Format("'{}' is not a mount path", text));
 					return;
 				}
@@ -954,7 +1183,7 @@ private:
 			const bool bHasRow = text.Contains('#');
 			if (colon == FStringView::NotFound || colon == 0u || colon + 1u == text.Len() || bHasRow != bRow)
 			{
-				Report(ESeverity::Error, 0u, Node, bRow ? FString::Format("'{}' is no row reference (DataTable:Table#Row, or a $asset map)", text)
+				Report(ESeverity::Error, Data009, Node, bRow ? FString::Format("'{}' is no row reference (DataTable:Table#Row, or a $asset map)", text)
 					: FString::Format("'{}' is no reference (a mount path, Alias:Name, or a $asset map)", text));
 				return;
 			}
@@ -962,7 +1191,7 @@ private:
 			Out.Edges.push_back(std::move(edge));
 			return;
 		}
-		Report(ESeverity::Error, 0u, Node, FString("expected a reference ({ $asset: ... })"));
+		Report(ESeverity::Error, Data009, Node, FString("expected a reference ({ $asset: ... })"));
 	}
 
 	void WalkCustom (const SPlanField& Field, const STypeInfo& Leaf, const HDataNode& Node)
@@ -981,7 +1210,7 @@ private:
 		FString message;
 		if (!ops->ReadTree(Node, value, &message))
 		{
-			Report(ESeverity::Error, 0u, Node, FString::Format("{}: {}", Leaf.Name, message.IsEmpty() ? FString("cannot be read") : message));
+			Report(ESeverity::Error, Data009, Node, FString::Format("{}: {}", Leaf.Name, message.IsEmpty() ? FString("cannot be read") : message));
 		}
 		else if (Field.Tag >= 0 && ops->GetTag != nullptr)
 		{
@@ -1070,27 +1299,17 @@ private:
 	uint64 FromSub = 0u;
 	validation::CUniqueValues* Unique = nullptr;
 	FStringView RowKey;
+	bool bInDefault = false;        // a C++ default is being walked (CFlagScope)
+	bool bScalarDefaults = false;   // below an optional the document engages afresh: a default's scalar keys are tagged too
 	SCustomBuffer CustomBuffer;
 };
 #pragma warning(pop)
 
-// The typed half of one record or row: computed tags and layer 2 on a temporary instance (a worker builds it only for a
-// bWorkerConstructible type; the caller decides).
+// The worker's typed half (GatherTypedObject), with the lookup of the view the gather was issued under.
 void GatherTyped (TypeId Type, std::span<const HDataNode> Layers, const SAnalyzeInput& In, FStringView FieldPrefix, std::vector<STagDecl>& Tags,
 	std::vector<SDiagnostic>& Diagnostics)
 {
-	validation::CTemporaryInstance instance(Type);
-	if (!instance.IsValid())
-	{
-		return;
-	}
-	reflect::SWalkOptions options;
-	options.Subject = In.FileMountPath;
-	reflect::SWalkReport report;   // what it cannot read the walk above reported already
-	(void)reflect::ReadEffective(Type, Layers, instance.Get(), options, &report);
-	validation::ComputeTags(Type, instance.Get(), Tags);
-	const reflect::SValidateLookup* lookup = In.Context != nullptr ? In.Context->Lookup : nullptr;
-	validation::RunValidators(Type, instance.Get(), lookup, FieldPrefix, In, Diagnostics);
+	GatherTypedObject(Type, Layers, In, In.Context != nullptr ? In.Context->Lookup : nullptr, FieldPrefix, Tags, Diagnostics);
 }
 
 void ReportType001 (const SAnalyzeInput& In, SAnalyzeResult& Out, FString Message)
@@ -1153,7 +1372,7 @@ void GatherTable (const CTypeRegistry& Types, TypeId RowType, HDataNode Root, co
 	HDataNode defaults = Root.FindChild("Defaults");
 	if (defaults.IsValid() && !defaults.IsMap() && !defaults.IsNull())
 	{
-		report(ESeverity::Error, 0u, defaults.GetLine(), defaults.GetColumn(), "Defaults", FString::Format("Defaults is a map of {}'s fields", row->Name));
+		report(ESeverity::Error, Data009, defaults.GetLine(), defaults.GetColumn(), "Defaults", FString::Format("Defaults is a map of {}'s fields", row->Name));
 	}
 	if (!defaults.IsMap() || defaults.GetCount() == 0u)
 	{
@@ -1171,7 +1390,7 @@ void GatherTable (const CTypeRegistry& Types, TypeId RowType, HDataNode Root, co
 	}
 	if (!rows.IsMap())
 	{
-		report(ESeverity::Error, 0u, rows.GetLine(), rows.GetColumn(), "Rows", FString("Rows is a map of row keys to rows"));
+		report(ESeverity::Error, Data009, rows.GetLine(), rows.GetColumn(), "Rows", FString("Rows is a map of row keys to rows"));
 		return;
 	}
 
@@ -1190,14 +1409,9 @@ void GatherTable (const CTypeRegistry& Types, TypeId RowType, HDataNode Root, co
 	{
 		prefix = "Rows.";
 		prefix += child.Key;
-		if (!rowIds.AcceptKey(child.Key, child.KeyLine, child.KeyColumn, prefix.View(), In, Out.Diagnostics))
+		if (!rowIds.AcceptKey(child.Key, child.KeyLine, child.KeyColumn, prefix.View(), In, Out.Diagnostics)
+			|| !rowIds.AcceptValue(child.Key, child.Value, prefix.View(), In, Out.Diagnostics))
 		{
-			continue;
-		}
-		if (!child.Value.IsMap() && !child.Value.IsNull())
-		{
-			report(ESeverity::Error, 0u, child.Value.GetLine(), child.Value.GetColumn(), prefix.View(),
-				FString::Format("the row '{}' is no map of {}'s fields: it is not registered", child.Key, row->Name));
 			continue;
 		}
 		const std::optional<importers::CTableRowIds::SRowId> rowId = rowIds.AssignId(child.Key, child.KeyLine, child.KeyColumn,
@@ -1236,6 +1450,22 @@ void GatherTable (const CTypeRegistry& Types, TypeId RowType, HDataNode Root, co
 }
 }
 
+
+void GatherTypedObject (reflect::TypeId Type, std::span<const reflect::HDataNode> Layers, const SAnalyzeInput& In,
+	const reflect::SValidateLookup* Lookup, FStringView FieldPrefix, std::vector<STagDecl>& Tags, std::vector<SDiagnostic>& Diagnostics)
+{
+	validation::CTemporaryInstance instance(Type);
+	if (!instance.IsValid())
+	{
+		return;
+	}
+	reflect::SWalkOptions options;
+	options.Subject = In.FileMountPath;
+	reflect::SWalkReport report;   // what it cannot read the untyped walk reported already
+	(void)reflect::ReadEffective(Type, Layers, instance.Get(), options, &report);
+	validation::ComputeTags(Type, instance.Get(), Tags);
+	validation::RunValidators(Type, instance.Get(), Lookup, FieldPrefix, In, Diagnostics);
+}
 
 void GatherFromTree (reflect::TypeId Type, reflect::TypeId RowType, const reflect::CDataTree& Tree, const SAnalyzeInput& In, SAnalyzeResult& Out)
 {

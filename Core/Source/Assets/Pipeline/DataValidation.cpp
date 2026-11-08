@@ -57,6 +57,8 @@ public:
 		, Out(InOut)
 	{}
 
+	// Every level of Type's inheritance chain, root first: each level's own fields, then that level's type validator. A base
+	// lies at offset 0 (meta::Base names a single non-virtual base), so every level reads the same Object.
 	void Struct (TypeId Type, const void* Object, FStringView Path, uint32 Depth)
 	{
 		const STypeInfo* info = GetBound(Type);
@@ -66,7 +68,7 @@ public:
 		}
 		if (info->Base != reflect::InvalidTypeId)
 		{
-			Fields(info->Base, Object, Path, Depth);   // a base lies at offset 0
+			Struct(info->Base, Object, Path, Depth + 1u);
 		}
 		Fields(Type, Object, Path, Depth);
 		if (info->Desc->ValidateObject != nullptr)

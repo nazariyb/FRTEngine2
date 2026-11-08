@@ -379,7 +379,9 @@ uint64 ComputeTagSchemaHash (reflect::TypeId Type) noexcept
 		}
 	}
 	// The defaults as DefaultsHash covers them, without its type names (a rename must not re-gather): the image, then the
-	// version and upgrader versions of each type of the code closure, in closure order.
+	// version and upgrader versions of each type of the code closure, in closure order, and each struct's own default
+	// image there (the gatherer tags what an element or an engaged optional leaves out from its type's default, which the
+	// record's image holds nothing of while its container is empty).
 	const uint32 imageBytes = static_cast<uint32>(info->DefaultImage.size());
 	AppendBytes(bytes, &imageBytes, sizeof(imageBytes));
 	AppendBytes(bytes, info->DefaultImage.data(), info->DefaultImage.size());
@@ -396,8 +398,15 @@ uint64 ComputeTagSchemaHash (reflect::TypeId Type) noexcept
 		{
 			AppendBytes(bytes, &node->UpgradeVersions[u], sizeof(uint32));
 		}
+		if (node != nullptr && node->Kind == reflect::EKind::Struct)
+		{
+			const uint32 nodeImage = static_cast<uint32>(node->DefaultImage.size());
+			AppendBytes(bytes, &nodeImage, sizeof(nodeImage));
+			AppendBytes(bytes, node->DefaultImage.data(), node->DefaultImage.size());
+		}
 	}
-	// v6: what else gathering reads from the closure's structs (field names and type shapes, former names, gather-relevant
+	// v6: each closure struct's own default image (above), and what else
+	// gathering reads from the closure's structs (field names and type shapes, former names, gather-relevant
 	// flags, key fields, bundles and, with editor data, Range and AllowedTypes), as the schema record's GatherHash holds it.
 	AppendBytes(bytes, info->Schema.GatherHash.Bytes, sizeof(info->Schema.GatherHash.Bytes));
 	if (info->bHasFunctions)

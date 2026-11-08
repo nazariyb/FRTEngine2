@@ -7,7 +7,9 @@
 // run are DISABLED_ and run alone (the orchestrator's gate, FRT_PERF_STRICT=1, Release). The 5k-row Analyze job is the
 // whole DocumentImporter Analyze from a file in the OS cache (read + hash, header, parse, upgraders, gather, tree-cache
 // Put), each part printed, judged against §5.11's 150 ms worker. The row type is this file's (CScopedTestTypes), so the
-// suite runs on its own in every configuration: --gtest_filter=DocumentGatherBenchmark.*
+// suite runs on its own in every configuration: --gtest_filter=DocumentGatherBenchmark.* The row type also holds a struct
+// no row writes, untagged (NotSearchable) and with a non-empty C++ default: the gatherer must not walk that default per row
+// for tags it cannot yield.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -47,6 +49,17 @@ struct STracerFx
 	float Width = 1.f;
 };
 
+// No row writes it, and it has no tags (NotSearchable): its default is never walked.
+struct SBallistics
+{
+	float Drag = 0.3f;
+	float Mass = 4.f;
+	int32 Grains = 55;
+	FString Profile = FString("G1");
+	uint8 Twist = 7u;
+	bool BoatTail = true;
+};
+
 // MakeDataTable's row: `$rowType: Game.AmmoRow`, `$rowVersion: 2`.
 struct SAmmoRow
 {
@@ -56,6 +69,7 @@ struct SAmmoRow
 	ERarity Rarity = ERarity::Common;
 	FString DisplayName;
 	assets::TSoftAssetRef<STracerFx> Tracer;
+	SBallistics Ballistics;
 };
 }
 
@@ -66,9 +80,18 @@ FRT_DECLARE_ENUM_REFLECTION(d7bench::ERarity,
 	FRT_ENUM_ENTRY(d7bench::ERarity, Legendary));
 FRT_DECLARE_TYPE(d7bench::ERarity, "Game.Rarity");
 FRT_DECLARE_TYPE(d7bench::STracerFx, "Game.TracerFx");
+FRT_DECLARE_TYPE(d7bench::SBallistics, "Game.Ballistics");
 FRT_DECLARE_TYPE(d7bench::SAmmoRow, "Game.AmmoRow");
 FRT_REFLECT_STRUCT(d7bench::STracerFx, meta::DataAsset)
 	FRT_FIELD(Width)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(d7bench::SBallistics)
+	FRT_FIELD(Drag)
+	FRT_FIELD(Mass)
+	FRT_FIELD(Grains)
+	FRT_FIELD(Profile)
+	FRT_FIELD(Twist)
+	FRT_FIELD(BoatTail)
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(d7bench::SAmmoRow, meta::TableRow, meta::Version(2))
 	FRT_FIELD(Damage)
@@ -77,6 +100,7 @@ FRT_REFLECT_STRUCT(d7bench::SAmmoRow, meta::TableRow, meta::Version(2))
 	FRT_FIELD(Rarity)
 	FRT_FIELD(DisplayName)
 	FRT_FIELD(Tracer)
+	FRT_FIELD(Ballistics, meta::NotSearchable)
 FRT_REFLECT_END()
 
 
