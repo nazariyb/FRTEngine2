@@ -23,6 +23,7 @@
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/TypeRegistry.h"
+#include "TestCommon.h"
 #include "RegistryTestFixture.h"
 
 using namespace frt;
@@ -103,6 +104,9 @@ bool RuleOutputsChanged (const CRegistryView& View, SRecordId Record, const SEff
 
 void MeasureFolderEdit (uint32 Assets, uint32 Rows, const SBudget& Budget)
 {
+	FRT_TEST_MEMORY_POOL();
+	const query_bench::CBenchTypes types;   // the generator's rows: real Bench.Row rows of frt.DataTable records
+	ASSERT_TRUE(types.IsRegistered());
 	CRulesTree tree("Registry Edit");
 	tree.WriteEngineRules("FormatVersion: 1\nScan:\n  Exclude: [ \"/Engine/Shaders/**\" ]\n  Quiet: [ \"**/README.md\" ]\nPresets:\n"
 		"  Texture/Color:  { ColorSpace: Srgb,   Mips: Box, Compression: None }\n  Texture/Normal: { ColorSpace: Normal, Mips: Box, Compression: None }\n"
@@ -137,7 +141,7 @@ void MeasureFolderEdit (uint32 Assets, uint32 Rows, const SBudget& Budget)
 	query_bench::SGeneratorSpec spec;
 	spec.Assets = Assets;
 	spec.Rows = Rows;
-	query_bench::Generate(store, spec);
+	ASSERT_TRUE(query_bench::Generate(store, spec).bRealRows);
 	{
 		uint64 rulesHash = 0u;
 		std::vector<SDiagnostic> bind;
@@ -262,6 +266,7 @@ TEST(RegistryRulesEditBenchmark, DISABLED_AFolderRuleEditAt100kAssetsAnd500kRows
 	// 2.7-2.9 ms measured on the i7 (the commit 0.7 ms of it, the re-evaluation of 750 records in a store of this size
 	// the rest): over 5.11's figure, printed as MISSED; the guard holds what was measured. On the 9950X3D (Release, RAM
 	// at 3600, alone) 1.43-2.11 ms, the commit 0.3-0.5 ms of it, and 2.14 ms in a nightly run, so FRT_PERF_STRICT holds
-	// the proposed revision, 2.5 ms (accepted 2026-11-07): the re-evaluation's reads grow with the store.
+	// the proposed revision, 2.5 ms (accepted 2026-11-07): the re-evaluation's reads grow with the store. With the
+	// generator's rows real Bench.Row rows (M5) 1.39-1.65 ms alone, the commit 0.21-0.38 ms (1.48-1.92 ms on the stand-in).
 	MeasureFolderEdit(100000u, 500000u, SBudget { 2.0, 2.5, 4.0, 8.0 });
 }

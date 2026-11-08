@@ -14,6 +14,7 @@
 #include "Assets/Registry/RegistryTables.h"
 #include "Jobs/WorkerPool.h"
 #include "Reflect/TypeRegistry.h"
+#include "TestCommon.h"
 #include "RegistryTestFixture.h"
 
 using namespace frt;
@@ -1665,11 +1666,17 @@ TEST(RegistryStoreTest, ABulkAdoptionOnAPoolBuildsTheStoreOneThreadBuilds)
 {
 	// The bulk path rebuilds the file order, the FILES indices, the stems, the CSR, the record indices, the
 	// target keys and (in chunks of target pages) the targets' resolution on the pool at once: the store is the
-	// one a single thread builds. 12k generated assets give several chunks of each.
+	// one a single thread builds. 12k generated assets give several chunks of each, with rows of a reflected row type
+	// (Bench.Row) and data assets of a deferred type (Bench.Weapon, with name edges into the rows).
+	FRT_TEST_MEMORY_POOL();
+	const query_bench::CBenchTypes types;
+	ASSERT_TRUE(types.IsRegistered());
 	CRegistryStore original;
 	query_bench::SGeneratorSpec spec;
 	spec.Assets = 12000u;
-	query_bench::Generate(original, spec);
+	spec.Rows = 5000u;
+	spec.DataAssets = 120u;
+	ASSERT_TRUE(query_bench::Generate(original, spec).bRealRows);
 	jobs::SWorkerPoolDesc desc;
 	desc.ThreadCount = 4u;
 	desc.Name = "Adopt Pool Test";
