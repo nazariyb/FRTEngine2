@@ -37,62 +37,94 @@ const reflect::STypeInfo* FindBoundType (FStringView Name, bool* bOutThroughRedi
 	return info;
 }
 
-STypeNameResolution ResolveTypeName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept)
+namespace
 {
-	STypeNameResolution result;
+// Decision 28's three passes over the usable types Accept takes, with no allocation: the type, or the number of types that
+// have the short name (Candidates, when given, gets their names only when there are several).
+reflect::TypeId MatchTypeName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept, bool& bOutThroughRedirect,
+	std::vector<FStringView>* Candidates)
+{
+	bOutThroughRedirect = false;
 	if (Name.IsEmpty())
 	{
-		return result;
+		return reflect::InvalidTypeId;
 	}
 	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
 	const uint32 count = types.GetCount();
-	std::vector<const reflect::STypeInfo*> accepted;
-	accepted.reserve(count);
-	for (uint32 i = 0u; i < count; ++i)
+	const auto each = [&] (auto&& Visit)
 	{
-		const reflect::STypeInfo* info = types.Get(static_cast<reflect::TypeId>(i));
-		if (IsUsable(info) && Accept(*info))
+		for (uint32 i = 0u; i < count; ++i)
 		{
-			accepted.push_back(info);
+			const reflect::STypeInfo* info = types.Get(static_cast<reflect::TypeId>(i));
+			if (IsUsable(info) && Accept(*info) && Visit(*info))
+			{
+				return info->Id;
+			}
 		}
-	}
+		return reflect::InvalidTypeId;
+	};
 	// The dotted name, then a former name, under the portable fold.
-	for (const reflect::STypeInfo* info : accepted)
+	if (const reflect::TypeId found = each([&] (const reflect::STypeInfo& Info) { return EqualPortable(Info.Name, Name); });
+		found != reflect::InvalidTypeId)
 	{
-		if (EqualPortable(info->Name, Name))
-		{
-			result.Type = info->Id;
-			return result;
-		}
+		return found;
 	}
-	for (const reflect::STypeInfo* info : accepted)
-	{
-		if (std::any_of(info->FormerTypeNames.begin(), info->FormerTypeNames.end(), [&] (FStringView Former) { return EqualPortable(Former, Name); }))
+	if (const reflect::TypeId found = each([&] (const reflect::STypeInfo& Info)
 		{
-			result.Type = info->Id;
-			result.bThroughRedirect = true;
-			return result;
-		}
+			return std::any_of(Info.FormerTypeNames.begin(), Info.FormerTypeNames.end(), [&] (FStringView Former) { return EqualPortable(Former, Name); });
+		});
+		found != reflect::InvalidTypeId)
+	{
+		bOutThroughRedirect = true;
+		return found;
 	}
 	// A short name exactly one accepted type has.
-	std::vector<const reflect::STypeInfo*> shortMatches;
-	for (const reflect::STypeInfo* info : accepted)
+	reflect::TypeId single = reflect::InvalidTypeId;
+	uint32 matches = 0u;
+	(void)each([&] (const reflect::STypeInfo& Info)
 	{
-		if (EqualPortable(GetShortTypeName(info->Name), Name))
+		if (EqualPortable(GetShortTypeName(Info.Name), Name))
 		{
-			shortMatches.push_back(info);
+			single = Info.Id;
+			++matches;
 		}
-	}
-	if (shortMatches.size() == 1u)
+		return false;
+	});
+	if (matches == 1u)
 	{
-		result.Type = shortMatches.front()->Id;
-		return result;
+		return single;
 	}
-	for (const reflect::STypeInfo* info : shortMatches)
+	if (matches > 1u && Candidates != nullptr)
 	{
-		result.Candidates.push_back(info->Name);
+		(void)each([&] (const reflect::STypeInfo& Info)
+		{
+			if (EqualPortable(GetShortTypeName(Info.Name), Name))
+			{
+				Candidates->push_back(Info.Name);
+			}
+			return false;
+		});
+		std::sort(Candidates->begin(), Candidates->end(), [] (FStringView A, FStringView B) { return A.Compare(B) < 0; });
 	}
-	std::sort(result.Candidates.begin(), result.Candidates.end(), [] (FStringView A, FStringView B) { return A.Compare(B) < 0; });
+	return reflect::InvalidTypeId;
+}
+}
+
+STypeNameResolution ResolveTypeName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept)
+{
+	STypeNameResolution result;
+	result.Type = MatchTypeName(Name, Accept, result.bThroughRedirect, &result.Candidates);
 	return result;
+}
+
+reflect::TypeId FindTypeByName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept, bool* bOutThroughRedirect) noexcept
+{
+	bool bThroughRedirect = false;
+	const reflect::TypeId found = MatchTypeName(Name, Accept, bThroughRedirect, nullptr);
+	if (bOutThroughRedirect != nullptr)
+	{
+		*bOutThroughRedirect = bThroughRedirect;
+	}
+	return found;
 }
 }

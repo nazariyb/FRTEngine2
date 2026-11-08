@@ -42,4 +42,9 @@ struct STypeNameResolution
 };
 
 [[nodiscard]] FRT_CORE_API STypeNameResolution ResolveTypeName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept);
+
+// ResolveTypeName's rule without the candidates (InvalidTypeId for none and for several), allocation-free: for callers
+// that resolve per record (Rules' MatchesTypeRef, through FindRuleType).
+[[nodiscard]] FRT_CORE_API reflect::TypeId FindTypeByName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept,
+	bool* bOutThroughRedirect = nullptr) noexcept;
 }

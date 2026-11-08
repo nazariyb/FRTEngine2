@@ -168,7 +168,7 @@ struct STypeRef
 	return Ref.Written.IsEmpty() ? Ref.Name.View() : Ref.Written.View();
 }
 
-std::optional<reflect::TypeId> FindRuleType (FStringView Name);
+std::optional<reflect::TypeId> FindRuleType (FStringView Name) noexcept;
 
 /**
  * Whether the reflected type Type is the type Ref names or derives from it (its Base chain: "derived types included",
@@ -228,11 +228,12 @@ bool MatchesTypeRef (const STypeRef& Ref, reflect::TypeId Type) noexcept
  * snapshot's decode counts it), so a name read while its module is unloaded resolves when it matches, as one read
  * before the module loaded does. nullopt when none (or several) match.
  */
-std::optional<reflect::TypeId> FindRuleType (FStringView Name)
+std::optional<reflect::TypeId> FindRuleType (FStringView Name) noexcept
 {
-	// Decision 28's rule, written once (TypeNames.h), over the record types.
-	const STypeNameResolution found = ResolveTypeName(Name, [] (const reflect::STypeInfo& Info) { return IsBoundRecordType(Info.Id); });
-	return found.Type != reflect::InvalidTypeId ? std::optional<reflect::TypeId>(found.Type) : std::nullopt;
+	// Decision 28's rule, written once (TypeNames.h), over the record types; allocation-free, since MatchesTypeRef calls it
+	// per record for a name that did not resolve when its file was read.
+	const reflect::TypeId found = FindTypeByName(Name, [] (const reflect::STypeInfo& Info) { return IsBoundRecordType(Info.Id); });
+	return found != reflect::InvalidTypeId ? std::optional<reflect::TypeId>(found) : std::nullopt;
 }
 
 // The names of the record types whose name starts with "frt." (the known engine types an error lists), sorted.

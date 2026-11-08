@@ -42,6 +42,7 @@
 #include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/Meta/Validation.h"
+#include "Assets/Pipeline/TypeNames.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
@@ -450,8 +451,6 @@ TEST(DocumentWriters, ADocumentWhoseTypeIsNotRegisteredIsLeftAsItIs)
 	EXPECT_EQ(rig.CountWrites(tree.Vcs("Data/Table.frt")), 0u);
 }
 
-// resave reads assets only: a `.frt` the rules exclude (here a folder's Types filter leaves its type out) is no asset, and
-// the person excluded it on purpose, so --type never rewrites it, while the same document elsewhere is upgraded.
 // A type name a person types follows decision 28 (ResolveTypeName, one rule with the rule files): the dotted name and a
 // former name in any case, a unique short name, and the candidates of an ambiguous one. How a writer writes a document is
 // the importer's routing: a document whose `$type` is a row type is TYPE001 there, so resave leaves it as it is, and the
@@ -467,6 +466,17 @@ TEST(DocumentWriters, TypeNamesResolveByDecision28AndADocumentTheImporterDoesNot
 	EXPECT_EQ(ResolveDocumentTypeName("WriterTest.oldcrate", error), crate) << "a former name, in another case: " << error.CStr();
 	EXPECT_EQ(ResolveDocumentTypeName("lootrow", error), loot) << error.CStr();
 	EXPECT_EQ(ResolveDocumentTypeName("Nope.Crate", error), reflect::InvalidTypeId);
+	// The same rule without the candidates, for a caller per record (a rule's type, Rules' MatchesTypeRef): no allocation,
+	// so it is noexcept.
+	const auto anyType = [] (const reflect::STypeInfo&) { return true; };
+	static_assert(noexcept(FindTypeByName(FStringView(), anyType)));
+	bool bRedirect = false;
+	EXPECT_EQ(FindTypeByName("writertest.CRATE", anyType, &bRedirect), crate);
+	EXPECT_FALSE(bRedirect);
+	EXPECT_EQ(FindTypeByName("WriterTest.oldcrate", anyType, &bRedirect), crate);
+	EXPECT_TRUE(bRedirect);
+	EXPECT_EQ(FindTypeByName("lootrow", anyType), loot);
+	EXPECT_EQ(FindTypeByName("Nope.Crate", anyType), reflect::InvalidTypeId);
 
 	CWriterTree tree("Чужа роль");
 	// `Gold: 03` is what the row type's descriptors would re-text (decision 14), and `Next` no field of it.
@@ -490,6 +500,8 @@ TEST(DocumentWriters, TypeNamesResolveByDecision28AndADocumentTheImporterDoesNot
 	EXPECT_EQ(written, row.Replace(GuidB, GuidChest)) << "only the GUID changes: " << written.CStr();
 }
 
+// resave reads assets only: a `.frt` the rules exclude (here a folder's Types filter leaves its type out) is no asset, and
+// the person excluded it on purpose, so --type never rewrites it, while the same document elsewhere is upgraded.
 TEST(DocumentWriters, ResaveTypeLeavesADocumentTheRulesExcludeAsItIs)
 {
 	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SCrate>() };
