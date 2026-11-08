@@ -2973,6 +2973,12 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		return !DeferredGathers.empty() || DeferredCurrent.has_value();
 	}
 
+	// Whether a slice would make progress now (no barrier between Discard and AfterUnload, no snapshot load, started).
+	[[nodiscard]] bool CanRunDeferred () const noexcept
+	{
+		return HasDeferredWork() && !bCommitsPaused && !bLoading && State != EScanState::NotStarted && State != EScanState::ShutDown;
+	}
+
 	void QueueDeferred (std::vector<SDeferredGather>&& Items, uint64 Epoch)
 	{
 		for (SDeferredGather& item : Items)
@@ -3425,7 +3431,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			{
 				return false;
 			}
-			const bool bDeferredRunnable = HasDeferredWork() && !bCommitsPaused;
+			const bool bDeferredRunnable = CanRunDeferred();
 			if (!HasWorkInFlight() && !bSnapshotWriteInFlight && !bRulesCacheWriteInFlight && Queue.empty() && Retries.empty()
 				&& !bDeferredRunnable
 				&& !Pool.GetStats().CompletionsWaiting
@@ -3647,7 +3653,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		Unsubscribe();
 		// The main-thread steps waiting now are finished, so the records leave as complete as they were gathered.
-		while (HasDeferredWork() && !bCommitsPaused)
+		while (CanRunDeferred())
 		{
 			RunDeferredSlice(-1.0);
 		}
@@ -3664,7 +3670,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		WaitUntil([&] { return !HasWorkInFlight() && Retries.empty() && Passes.empty() && !bSnapshotWriteInFlight && !bRulesCacheWriteInFlight; },
 			-1.0);
 		CommitQueued(true);
-		while (HasDeferredWork() && !bCommitsPaused)
+		while (CanRunDeferred())
 		{
 			RunDeferredSlice(-1.0);
 		}

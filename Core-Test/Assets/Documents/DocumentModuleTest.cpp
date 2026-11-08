@@ -7,8 +7,10 @@
 //   under the new epoch;
 // - the snapshot type remap end to end with real .frt documents (child processes): a process whose TypeIds moved
 //   (insert) loads the snapshot by name, 0 Analyze, the same tags and edges; renamed keeps the records through
-//   FormerTypeNames; field re-gathers only the type that gained a column, which is then queryable; a document that names
-//   the old type routes through FormerTypeNames with LoadedThroughRedirect.
+//   FormerTypeNames; field re-gathers only the type that gained a column, which is then queryable.
+// The renamed variant is loaded in a child process only: once TestGame.Blaster has been registered, registering
+// TestGame.Weapon again in the same process gives it a new TypeId (a known gap, M5-Stage2-Handoff), which would move the
+// TypeIds later tests of this process expect. Routing through a FormerTypeName in process: DocumentRegistryTest.
 // Core-TestGame exists in Debug and Development only: in Release (monolithic) these skip, saying why.
 #include <gtest/gtest.h>
 
@@ -282,19 +284,6 @@ TEST(DocumentModuleTest, ChangingACppDefaultChangesTheTagQueryResultAfterAModule
 	EXPECT_EQ(Count(registry.Live(), "Damage>=11"), 1u);
 	EXPECT_EQ(registry.GetCounters().Analyzed - analyzed, 1u) << "the rifle alone: the gadget's and the rows' types did not change";
 
-	// A document that names TestGame.Weapon after the renamed variant routes through FormerTypeNames.
-	ASSERT_TRUE(game.Load("renamed"));
-	ASSERT_TRUE(test::WaitUntil([&] { game.Pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
-	tree.WriteProjectContent("Weapons/Carbine.frt", "$type: TestGame.Weapon\n$version: 2\nDamage: 7\n");
-	const FString paths[] = { FString("/Project/Weapons") };
-	ASSERT_TRUE(registry.ScanPathsSynchronous(paths, 60.0));
-	ASSERT_TRUE(test::WaitUntil([&] { game.Pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
-	const SRecordId carbine = FindRecord(registry.Live(), "/Project/Weapons/Carbine.frt");
-	SAssetData data;
-	ASSERT_TRUE(registry.Live().GetRecord(carbine, data)) << Dump(registry.Live()).CStr();
-	EXPECT_EQ(data.Type, reflect::CTypeRegistry::Get().Find(BlasterTypeName).Type);
-	EXPECT_TRUE(HasAnyFlags(data.Flags, ERecordFlags::LoadedThroughRedirect));
-	EXPECT_EQ(GetIntTag(registry.Live(), "/Project/Weapons/Carbine.frt", "Damage"), 7);
 	registry.ShutDown();
 }
 

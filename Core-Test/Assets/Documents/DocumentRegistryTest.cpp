@@ -35,11 +35,18 @@ using namespace frt::test::documents;
 
 namespace documentregistry
 {
+// A data asset renamed from DocTest.OldCrate: its documents keep the old $type.
+struct SCrate { int32 Slots = 4; };
+
 // One data asset type in two builds: the second changes a default, so its TagSchemaHash moves.
 struct SCacheWeaponA { int32 Damage = 10; };
 struct SCacheWeaponB { int32 Damage = 11; };
 }
 
+FRT_DECLARE_TYPE(documentregistry::SCrate, "DocTest.Crate");
+FRT_REFLECT_STRUCT(documentregistry::SCrate, meta::DataAsset, meta::FormerTypeNames("DocTest.OldCrate"))
+	FRT_FIELD(Slots)
+FRT_REFLECT_END()
 FRT_DECLARE_TYPE(documentregistry::SCacheWeaponA, "DocTest.CacheWeapon");
 FRT_DECLARE_TYPE(documentregistry::SCacheWeaponB, "DocTest.CacheWeapon");
 FRT_REFLECT_STRUCT(documentregistry::SCacheWeaponA, meta::DataAsset)
@@ -177,6 +184,30 @@ TEST(DocumentRegistryTest, ADataAssetAndATableCommitTheirTagsRowsAndEdgesAndAnsw
 	ASSERT_EQ(missing.size(), 1u) << Dump(view).CStr();
 	EXPECT_EQ(missing[0].FieldPath, "Ammo");
 	EXPECT_EQ(Count(view, "is:problem"), 1u) << "DATA007 is in $Problems with nothing opened";
+	registry.ShutDown();
+}
+
+TEST(DocumentRegistryTest, ADocumentThatNamesARenamedTypeIsLoadedThroughRedirect)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<documentregistry::SCrate>() };
+	const test::rules::CRulesTree tree("Перейменований тип");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Crates/Old.frt", "$type: DocTest.OldCrate\nSlots: 6\n");
+	tree.WriteProjectContent("Crates/New.frt", "$type: DocTest.Crate\nSlots: 2\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	CAssetRegistry registry(MakeDesc(tree, pool));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+	const CRegistryView& view = registry.Live();
+	const SRecordId old = FindRecord(view, "/Project/Crates/Old.frt");
+	SAssetData data;
+	ASSERT_TRUE(view.GetRecord(old, data)) << Dump(view).CStr();
+	EXPECT_EQ(data.Type, test::CScopedTestTypes::Find<documentregistry::SCrate>());
+	EXPECT_TRUE(HasAnyFlags(data.Flags, ERecordFlags::LoadedThroughRedirect));
+	EXPECT_EQ(GetIntTag(view, old, "Slots"), 6);
+	EXPECT_FALSE(HasAnyFlags(GetFlags(view, FindRecord(view, "/Project/Crates/New.frt")), ERecordFlags::LoadedThroughRedirect));
 	registry.ShutDown();
 }
 
