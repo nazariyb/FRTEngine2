@@ -205,22 +205,23 @@ namespace
 }
 
 /**
- * Per reflected TypeId: 1 when no importer of the table (available or not) reads a file whose main record has that
- * type - the types that exist only as imported sub-assets (frt.Mesh). Naming one in a Types term brings its sub-assets
- * into Records Assets; naming a file type (frt.Texture, frt.Material) does not. An importer names its main type as an
- * asset type; the record's reflected type is that asset type's own (GetReflectedTypeOf).
+ * Whether no importer of the table (available or not) reads a file whose main record has the reflected type Type - the
+ * types that exist only as imported sub-assets (frt.Mesh). Naming one in a Types term brings its sub-assets into
+ * Records Assets; naming a file type (frt.Texture, frt.Material) does not. An importer names its main type as a Core
+ * asset type, whose reflected type is a Core type (GetReflectedTypeOf): Core registers those before any query and never
+ * releases them, so the main types are found once per process, and every other TypeId (a module's) is sub-asset-only.
  */
-[[nodiscard]] std::vector<uint8> GetSubAssetOnlyTypes ()
+[[nodiscard]] bool IsSubAssetOnlyType (reflect::TypeId Type)
 {
-	const std::vector<uint8> types = []
+	static const std::vector<reflect::TypeId> mainTypes = []
 	{
-		std::vector<uint8> only(GetTypeCount(), 1u);
+		std::vector<reflect::TypeId> types;
 		const auto markMain = [&] (EAssetTypeIndex AssetType)
 		{
 			const reflect::TypeId type = GetReflectedTypeOf(AssetType);
-			if (type < only.size())
+			if (type != reflect::InvalidTypeId && std::find(types.begin(), types.end(), type) == types.end())
 			{
-				only[type] = 0u;
+				types.push_back(type);
 			}
 		};
 		for (const SImporterDesc& importer : GetImporters())
@@ -233,9 +234,9 @@ namespace
 				markMain(importer.GetMainType(name.View()));
 			}
 		}
-		return only;
+		return types;
 	}();
-	return types;
+	return std::find(mainTypes.begin(), mainTypes.end(), Type) == mainTypes.end();
 }
 
 [[nodiscard]] FStringLiteral GetOpName (EOp Op) noexcept
@@ -456,7 +457,6 @@ private:
 		if (!Query.Types.empty())
 		{
 			std::vector<uint8> own(typeCount, 0u);
-			const std::vector<uint8> subAssetOnly = GetSubAssetOnlyTypes();
 			AppendSeparator(Describe);
 			Describe += "types:";
 			for (size_t i = 0u; i < Query.Types.size(); ++i)
@@ -468,7 +468,7 @@ private:
 					return false;
 				}
 				own[type] = 1u;
-				if (type < subAssetOnly.size() && subAssetOnly[type] != 0u)
+				if (IsSubAssetOnlyType(type))
 				{
 					scope.Admitted[type] = 1u;
 				}
