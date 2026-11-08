@@ -1055,7 +1055,8 @@ TEST(TypeRegistryTest, MalformedOrForbiddenDescriptorsAreRefusedWithAMessage)
 TEST(TypeRegistryTest, AVersionOrUpgraderOnATypeThatIsNoDocumentTypeIsRefused)
 {
 	// Only a document type's upgraders run (over the whole tree), so a version on a Plain struct, an enum, importer
-	// settings or a component (reserved until the gameplay milestone) would excuse a schema-lock change nothing converts.
+	// settings (reserved until settings upgraders run on a .meta's SettingsVersion) or a component (reserved until the
+	// gameplay milestone) would excuse a schema-lock change nothing converts.
 	auto registry = MakeLocalRegistry();
 	SFakeModule module;
 	static constexpr SUpgradeStep steps[] = { { 1u, &regtest::UpgradeReloadable } };
@@ -1068,6 +1069,10 @@ TEST(TypeRegistryTest, AVersionOrUpgraderOnATypeThatIsNoDocumentTypeIsRefused)
 		EXPECT_EQ(registry->Register(versioned, module.Context), InvalidTypeId) << enum_::ToString(role);
 		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("only a DataAsset's or TableRow's upgraders run"))
 			<< FString(registry->GetLastErrorText()).CStr();
+		// Reserved, not closed: the message says what waits for which milestone.
+		const FStringView reason = role == ETypeRole::ImporterSettings ? FStringView("SettingsVersion")
+			: role == ETypeRole::Component ? FStringView("gameplay milestone") : FStringView("document types that hold it");
+		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains(reason)) << FString(registry->GetLastErrorText()).CStr();
 		versioned.Name = "RegTest.Upgraded";
 		versioned.Upgrades = steps;
 		EXPECT_EQ(registry->Register(versioned, module.Context), InvalidTypeId) << enum_::ToString(role);

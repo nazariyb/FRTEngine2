@@ -2156,13 +2156,19 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 		}
 	}
 	// Only a document type's upgraders run (RunUpgraders: the document type's, or a table's row type's, over the whole
-	// tree), so a version on any other role would excuse a schema-lock change whose files nothing converts. Component
-	// stays refused until the gameplay milestone gives component maps their own upgraders ([G7]).
+	// tree), so a version on any other role would excuse a schema-lock change whose files nothing converts. Two roles are
+	// reserved rather than closed: Component until the gameplay milestone gives component maps their own upgraders
+	// ([G7]), and ImporterSettings until settings upgraders run on a .meta's Settings, driven by its SettingsVersion
+	// (§3.2, §7.5; M5 only reads and keeps that number).
 	if ((Desc.Version > 1u || !Desc.Upgrades.empty()) && Desc.Role != ETypeRole::DataAsset && Desc.Role != ETypeRole::TableRow)
 	{
-		s.Fail("type '{}': a {} type declares meta::Version({}){}, but only a DataAsset's or TableRow's upgraders run: "
-			"convert its data with the meta::Version and meta::Upgrade of the document types that hold it", name,
-			enum_::ToString(Desc.Role), Desc.Version, Desc.Upgrades.empty() ? "" : " or meta::Upgrade");
+		const bool bReserved = Desc.Role == ETypeRole::Component || Desc.Role == ETypeRole::ImporterSettings;
+		s.Fail("type '{}': a {} type declares meta::Version({}){}, but only a DataAsset's or TableRow's upgraders run{}",
+			name, enum_::ToString(Desc.Role), Desc.Version, Desc.Upgrades.empty() ? "" : " or meta::Upgrade",
+			bReserved ? (Desc.Role == ETypeRole::Component
+				? FStringView(" in this version: component upgraders wait for the gameplay milestone")
+				: FStringView(" in this version: settings upgraders (a .meta's SettingsVersion) wait for a later milestone"))
+			: FStringView(": convert its data with the meta::Version and meta::Upgrade of the document types that hold it"));
 		return refuse();
 	}
 	if (!Desc.Upgrades.empty())

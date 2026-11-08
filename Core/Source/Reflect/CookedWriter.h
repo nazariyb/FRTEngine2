@@ -195,9 +195,11 @@ inline void WriteRowId (std::vector<uint8>& Out, uint64 RowId)
 
 /**
  * Where the typed walker sends a reference: the import index the cooked stream stores for Target (M6's builder keeps an
- * import table; the default value image numbers them in first-seen order). Flags: Hard for TAssetRef/TRowRef, Row for a
- * row reference, EditorOnly for a reference inside an EditorOnly or NoCook field (never Hard then), Bundle for a soft
- * reference inside a field with meta::Bundle (a hard one is in no bundle, decision 19).
+ * import table; the default value image numbers them in first-seen order). Flags (cooked::GetReferenceDepFlags): Hard
+ * for TAssetRef and TRowRef whatever the fields above them, Row for a row reference, plus EditorOnly under an EditorOnly
+ * or NoCook field, which the cook neither follows nor packages (an import flagged EditorOnly is never loaded by a cooked
+ * runtime, even when Hard), Bundle for a soft reference inside a field with meta::Bundle (a hard one is in no bundle,
+ * decision 19).
  */
 struct SReferenceSink
 {

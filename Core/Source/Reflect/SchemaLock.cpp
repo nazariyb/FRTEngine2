@@ -473,7 +473,8 @@ struct SReader
 // What excuses a change to a type's serialized names: its Version went up, and an upgrader runs on files of the locked
 // version. Only a document type's upgraders run (RunUpgraders runs the document type's, or a table's row type's, over
 // the whole tree), so only a DataAsset or TableRow type has an excuse; registration refuses a Version or an upgrader on
-// any other role. A Plain struct's or enum's change is judged through the fields that lead to it, with the excuse of the
+// any other role (on Component and ImporterSettings until their own upgraders exist: component maps' in the gameplay
+// milestone, settings upgraders driven by a .meta's SettingsVersion later). A Plain struct's or enum's change is judged through the fields that lead to it, with the excuse of the
 // document type that owns them (SChecker::CheckLeaf).
 //
 // bUpgraded assumes that an upgrader whose FromVersion lies in [locked, live) is the one that rewrites a removed field

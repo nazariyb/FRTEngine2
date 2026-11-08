@@ -62,7 +62,9 @@ struct SDiagnostic;
  * Roots and nested types. A DataAsset or TableRow type is a root: documents name it (`$type`, `$rowType`) and its
  * meta::Version and upgraders convert what its files hold, nested structs included (RunUpgraders runs the document
  * type's upgraders, or a table's row type's, over the whole tree). An ImporterSettings or Component type is a root
- * without upgraders (a meta's Settings; from the gameplay milestone a world's component map). A Plain struct or enum is
+ * without upgraders (a meta's Settings; from the gameplay milestone a world's component map): registration refuses a
+ * Version above 1 or an upgrader on either until their upgraders exist (settings upgraders driven by a .meta's
+ * SettingsVersion; component upgraders, [G7]). A Plain struct or enum is
  * held only under the fields of a root, so its own version excuses nothing (registration refuses a Version or an
  * upgrader on it): it is judged through every locked field, of any root of the module, that leads to it (directly, as
  * a base, or nested deeper), with that root's excuse, and reported under the field's path naming the root. A locked
