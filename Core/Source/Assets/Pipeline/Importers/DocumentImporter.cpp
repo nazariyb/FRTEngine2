@@ -114,6 +114,12 @@ public:
 				return true;   // TypeExcluded (the registry flags it): registered, never parsed
 			}
 		}
+		if (route.has_value() && route->Type == reflect::core_types::Get().DataTable && header.RowType.IsEmpty())
+		{
+			// A table whose header holds no $rowType: the header ends at the first field, so a $rowType written after one
+			// is not seen there (DocumentHeader.h). The full parse confirms the missing fact before TYPE001 is reported.
+			route.reset();
+		}
 		if (route.has_value() && !route->IsRouted())
 		{
 			// The header's verdict stands whatever the body holds (the parse below only finds its edges).

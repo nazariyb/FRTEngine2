@@ -263,6 +263,27 @@ TEST(DocumentImporterTest, AHeaderTheScannerCannotReadWholeRoutesFromTheFullPars
 	EXPECT_EQ(reflect::GetYamlParseCount(), before + 2u);
 }
 
+// The header ends at the first field, so a $rowType written after one is the full parse's to find: never TYPE001.
+TEST(DocumentImporterTest, ARowTypeWrittenAfterAFieldIsFoundByTheFullParseBeforeType001)
+{
+	const CDocumentTypes types;
+	const CImporterTree tree("Пізній тип рядка");
+	tree.Write("Data/LateRow.frt", "$type: frt.DataTable\nRows:\n  A: { Damage: 1 }\n  B: {}\n$rowType: DocTest.AmmoRow\n");
+	tree.Write("Data/NoRow.frt", "$type: frt.DataTable\nRows:\n  A: { Damage: 1 }\n");
+	const SAnalyzeResult late = AnalyzeDocument(tree, "Data/LateRow.frt");
+	EXPECT_TRUE(WithCode(late, Type001).empty()) << DescribeDiagnostics(late).CStr();
+	EXPECT_FALSE(HasAnyFlags(late.Flags, ERecordFlags::Schemaless));
+	ASSERT_EQ(late.SubEntries.size(), 2u);
+	EXPECT_EQ(late.SubEntries[0].Type, types.Ammo) << "typed rows";
+	EXPECT_EQ(IntTag(late.SubEntries[0].Tags, "Damage"), 1);
+	EXPECT_EQ(IntTag(late.SubEntries[1].Tags, "Damage"), 5) << "the row type's default";
+
+	const SAnalyzeResult missing = AnalyzeDocument(tree, "Data/NoRow.frt");
+	ASSERT_EQ(WithCode(missing, Type001).size(), 1u) << DescribeDiagnostics(missing).CStr();
+	EXPECT_EQ(WithCode(missing, Type001)[0]->FieldPath, "$rowType");
+	EXPECT_TRUE(HasAnyFlags(missing.Flags, ERecordFlags::Schemaless));
+}
+
 TEST(DocumentImporterTest, ANewerDocumentIsType005AndAFormerTypeNameRoutesThroughItsRedirect)
 {
 	const CDocumentTypes types;
