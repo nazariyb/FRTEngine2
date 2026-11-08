@@ -8,7 +8,7 @@
 // field cannot hold is DATA009; the typed gather and the schema-free scan register the same rows; every level of an
 // inheritance chain is validated on both paths. The C++ defaults are the bottom layer of every tag (an optional the document
 // engages takes its payload type's default; a default's reference keeps its key's default tag), and the TagSchemaHash
-// moves with an element type's default.
+// moves with an element type's default. A nested `$version` is no unknown key and no tag, and the writer keeps it ([G7]).
 #include <gtest/gtest.h>
 
 #include "Assets/Documents/DocumentTestTypes.h"
@@ -23,6 +23,7 @@
 #include "Assets/Pipeline/Importers/DocumentImporter.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Reflect/DocumentIO.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -349,6 +350,102 @@ TEST(GatherTest, UnknownKeysAreType003AtEveryDepthAndALaterTypeIsType004)
 	EXPECT_EQ(type004[0]->File, "Content/Data/Карабін.frt");
 	EXPECT_EQ(IntTag(result.Tags, "Stats.Health"), 5) << "the rest is gathered";
 	EXPECT_EQ(result.Diagnostics.size(), 3u) << DescribeDiagnostics(result).CStr();
+}
+
+// [G7]: GP2 gives each component map its own `$version`, so a nested `$version` is legal in a document at any depth. It
+// gathers with no TYPE003 and no other problem, no tag comes from it, the readers skip it (the effective value, and the
+// computed tag gathered from it, are as if it were absent), and EmitDocument keeps it as written while it drops
+// `$version: 1` only at the document root.
+TEST(GatherTest, ANestedVersionKeyIsNoUnknownKeyNoTagAndIsKeptByTheWriter)
+{
+	FRT_TEST_MEMORY_POOL();   // DocTest.Kit's default constructor fills TArrays
+	const CWeaponTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	const auto anyVersionTag = [] (const std::vector<STagDecl>& Tags)
+	{
+		return std::any_of(Tags.begin(), Tags.end(), [] (const STagDecl& Tag) { return Tag.Key.View().Contains("$version"); });
+	};
+
+	// A struct field one level down, beside a root `$version: 1`.
+	const FStringView weaponText =
+		"$type: DocTest.Weapon\n"
+		"$version: 1\n"
+		"DisplayName: Rifle\n"
+		"Damage: 30\n"
+		"Stats:\n"
+		"  $version: 1\n"
+		"  Health: 5\n";
+	const SAnalyzeResult weapon = Gather(types.Weapon, reflect::InvalidTypeId, weaponText);
+	EXPECT_TRUE(WithCode(weapon, Type003).empty()) << DescribeDiagnostics(weapon).CStr();
+	EXPECT_TRUE(weapon.Diagnostics.empty()) << DescribeDiagnostics(weapon).CStr();
+	EXPECT_EQ(IntTag(weapon.Tags, "Stats.Health"), 5);
+	EXPECT_EQ(DoubleTag(weapon.Tags, "Stats.Armor"), 0.5) << "the struct's other field keeps its C++ default";
+	EXPECT_EQ(IntTag(weapon.Tags, "DPS"), 60) << "the computed tag reads the effective value past the nested key";
+	EXPECT_FALSE(anyVersionTag(weapon.Tags));
+
+	reflect::CDataTree weaponTree;
+	ASSERT_TRUE(reflect::ParseYaml(weaponText, weaponTree));
+	{
+		SWeaponData read;
+		reflect::SWalkReport report;
+		const reflect::HDataNode layers[] = { weaponTree.GetRoot() };
+		EXPECT_TRUE(reflect::ReadEffective(types.Weapon, layers, &read, {}, &report));
+		EXPECT_TRUE(report.Diagnostics.empty()) << (report.Diagnostics.empty() ? "" : report.Diagnostics[0].Message.CStr());
+		EXPECT_EQ(read.Stats.Health, 5);
+		EXPECT_EQ(read.Stats.Armor, 0.5f);
+		EXPECT_EQ(read.Damage, 30);
+	}
+
+	FString emitted;
+	SDiagnostic error;
+	ASSERT_TRUE(reflect::EmitDocument(weaponTree, types.Weapon, emitted, &error)) << error.Message.CStr();
+	reflect::CDataTree emittedTree;
+	ASSERT_TRUE(reflect::ParseYaml(emitted.View(), emittedTree)) << emitted.CStr();
+	EXPECT_FALSE(emittedTree.GetRoot().FindChild("$version").IsValid()) << "the root's `$version: 1` is dropped:\n" << emitted.CStr();
+	const reflect::HDataNode nested = emittedTree.GetRoot().FindChild("Stats").FindChild("$version");
+	ASSERT_TRUE(nested.IsValid()) << "the nested `$version: 1` is kept:\n" << emitted.CStr();
+	EXPECT_EQ(nested.GetText(), "1");
+	EXPECT_EQ(emittedTree.GetRoot().FindChild("Stats").GetKey(0u), "$version") << "`$`-keys lead their map:\n" << emitted.CStr();
+
+	// Two levels down, in a string map of structs and in a struct, of a type no worker may construct (gathered from the
+	// tree and the C++ defaults layer, not an instance).
+	const test::CScopedTestTypes kitTypes { test::TypeDescOf<SKit>() };
+	ASSERT_TRUE(kitTypes.IsRegistered());
+	const reflect::TypeId kit = test::CScopedTestTypes::Find<SKit>();
+	const FStringView kitText =
+		"$type: DocTest.Kit\n"
+		"Parts:\n"
+		"  Grip:\n"
+		"    $version: 2\n"
+		"    Wear: 3\n"
+		"Main: { $version: 1, Wear: 4 }\n";
+	const SAnalyzeResult kitResult = Gather(kit, reflect::InvalidTypeId, kitText);
+	EXPECT_TRUE(kitResult.Diagnostics.empty()) << DescribeDiagnostics(kitResult).CStr();
+	EXPECT_EQ(IntTag(kitResult.Tags, "Main.Wear"), 4);
+	EXPECT_FALSE(anyVersionTag(kitResult.Tags));
+
+	reflect::CDataTree kitTree;
+	ASSERT_TRUE(reflect::ParseYaml(kitText, kitTree));
+	{
+		validation::CTemporaryInstance instance(kit);
+		ASSERT_TRUE(instance.IsValid());
+		reflect::SWalkReport report;
+		const reflect::HDataNode layers[] = { kitTree.GetRoot() };
+		EXPECT_TRUE(reflect::ReadEffective(kit, layers, instance.Get(), {}, &report));
+		EXPECT_TRUE(report.Diagnostics.empty()) << (report.Diagnostics.empty() ? "" : report.Diagnostics[0].Message.CStr());
+		const SKit& read = *static_cast<const SKit*>(instance.Get());
+		const auto grip = read.Parts.find(FStringView("Grip"));
+		ASSERT_NE(grip, read.Parts.end());
+		EXPECT_EQ(grip->second.Wear, 3);
+		EXPECT_EQ(read.Parts.size(), 1u) << "no entry named `$version`";
+		EXPECT_EQ(read.Main.Wear, 4);
+	}
+	FString kitEmitted;
+	ASSERT_TRUE(reflect::EmitDocument(kitTree, kit, kitEmitted, &error)) << error.Message.CStr();
+	reflect::CDataTree kitEmittedTree;
+	ASSERT_TRUE(reflect::ParseYaml(kitEmitted.View(), kitEmittedTree)) << kitEmitted.CStr();
+	EXPECT_EQ(kitEmittedTree.GetRoot().FindChild("Parts").FindChild("Grip").FindChild("$version").GetText(), "2") << kitEmitted.CStr();
+	EXPECT_EQ(kitEmittedTree.GetRoot().FindChild("Main").FindChild("$version").GetText(), "1") << kitEmitted.CStr();
 }
 
 TEST(GatherTest, DeclarativeValidationReportsRequiredRangeAndEnumProblemsWithTheirFieldPaths)
