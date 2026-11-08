@@ -1,0 +1,276 @@
+// The typed walker of the cooked format (Reflect/CookedWriter.h, design §6.3.3), the one E5's tree-to-cooked walker
+// shares the encoders of: a string map is written in key byte order whatever its hash order, an array (keyed or not) in
+// the instance's order (a keyed array's key field is editor data, so sorting by it here would make the bytes differ
+// between builds with and without it), references through the sink with the flags of their edge (Hard, Row, Bundle on a
+// soft reference only, EditorOnly from EditorOnly and NoCook fields), import indices as the sink numbers them, a null
+// reference as NullImportIndex without the sink, and EditorOnly fields only in the dev variant.
+#include <gtest/gtest.h>
+
+#include "TestCommon.h"
+
+#include <cstring>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include "Reflect/CookedWriter.h"
+#include "Reflect/ReflectMacros.h"
+#include "Reflect/TypeRegistry.h"
+
+using namespace frt;
+using namespace frt::reflect;
+
+
+namespace cookedtest
+{
+struct STarget
+{
+	int32 Value = 0;
+};
+
+struct SRow
+{
+	int32 Value = 0;
+};
+
+struct SMode
+{
+	FString Name;
+	int32 Rate = 0;
+};
+
+struct SHolder
+{
+	assets::TSoftAssetRef<STarget> Soft;
+	assets::TAssetRef<STarget> Hard;
+};
+
+struct SRefs
+{
+	assets::TAssetRef<STarget> Hard;
+	assets::TSoftAssetRef<STarget> Soft;
+	assets::TRowRef<SRow> Row;
+	assets::TSoftAssetRef<STarget> Bundled;
+	assets::TSoftAssetRef<STarget> NoCook;
+	assets::TAssetRef<STarget> HardNoCook;
+	assets::TSoftAssetRef<STarget> EditorOnly;
+	assets::TAssetRef<STarget> Null;
+	SHolder Holder;
+};
+
+struct SOrder
+{
+	TArray<SMode> Modes;
+	TStringMap<int32> Counts;
+};
+}
+
+FRT_DECLARE_TYPE(cookedtest::STarget, "CookedTest.Target");
+FRT_DECLARE_TYPE(cookedtest::SRow, "CookedTest.Row");
+FRT_DECLARE_TYPE(cookedtest::SMode, "CookedTest.Mode");
+FRT_DECLARE_TYPE(cookedtest::SHolder, "CookedTest.Holder");
+FRT_DECLARE_TYPE(cookedtest::SRefs, "CookedTest.Refs");
+FRT_DECLARE_TYPE(cookedtest::SOrder, "CookedTest.Order");
+
+FRT_REFLECT_STRUCT(cookedtest::STarget, meta::DataAsset)
+	FRT_FIELD(Value)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(cookedtest::SRow, meta::TableRow)
+	FRT_FIELD(Value)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(cookedtest::SMode)
+	FRT_FIELD(Name)
+	FRT_FIELD(Rate)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(cookedtest::SHolder)
+	FRT_FIELD(Soft)
+	FRT_FIELD(Hard)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(cookedtest::SRefs)
+	FRT_FIELD(Hard)
+	FRT_FIELD(Soft)
+	FRT_FIELD(Row)
+	FRT_FIELD(Bundled, meta::Bundle("UI"))
+	FRT_FIELD(NoCook, meta::NoCook)
+	FRT_FIELD(HardNoCook, meta::NoCook)
+	FRT_FIELD(EditorOnly, meta::EditorOnly)
+	FRT_FIELD(Null)
+	FRT_FIELD(Holder, meta::Bundle("Game"))
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(cookedtest::SOrder)
+	FRT_FIELD(Modes, meta::Keyed("Name"))
+	FRT_FIELD(Counts)
+FRT_REFLECT_END()
+
+
+namespace
+{
+// A local registry with Core's builtins and the test types, finalized.
+struct SCookedRegistry
+{
+	std::unique_ptr<CTypeRegistry> Registry = std::make_unique<CTypeRegistry>();
+	uint8 Bytes[16] = {};
+	SRegisterContext Context;
+
+	SCookedRegistry ()
+	{
+		const STypeDesc* const builtins[] = { &BoolTypeDesc, &Int8TypeDesc, &Int16TypeDesc, &Int32TypeDesc, &Int64TypeDesc,
+			&UInt8TypeDesc, &UInt16TypeDesc, &UInt32TypeDesc, &UInt64TypeDesc, &FloatTypeDesc, &DoubleTypeDesc, &StringTypeDesc };
+		for (const STypeDesc* builtin : builtins)
+		{
+			(void)Registry->RegisterCore(*builtin);
+		}
+		Context.Image = platform::SModuleImage { Bytes, Bytes + sizeof(Bytes) };
+		Context.ModuleName = "CookedTest";
+		for (const STypeDesc* type : { TTypeDescOf<cookedtest::STarget>::Value, TTypeDescOf<cookedtest::SRow>::Value,
+			TTypeDescOf<cookedtest::SRefs>::Value, TTypeDescOf<cookedtest::SOrder>::Value })
+		{
+			EXPECT_NE(Registry->Register(*type, Context), InvalidTypeId) << FString(Registry->GetLastError()).CStr();
+		}
+		Registry->Finalize();
+		EXPECT_EQ(Registry->GetErrorCount(), 0u) << FString(Registry->GetLastError()).CStr();
+	}
+
+	[[nodiscard]] TypeId Find (FStringView Name) const { return Registry->Find(Name).Type; }
+};
+
+// Records what the walker hands the sink and numbers the targets 10, 11, ... in first-seen order.
+struct SRecordingSink
+{
+	struct SCall
+	{
+		uint64 Target;
+		assets::EDepFlags Flags;
+	};
+	std::vector<SCall> Calls;
+	std::vector<uint64> Seen;
+
+	static uint32 ImportIndex (void* User, assets::SAssetId64 Target, assets::EDepFlags Flags)
+	{
+		SRecordingSink& sink = *static_cast<SRecordingSink*>(User);
+		sink.Calls.push_back({ Target.Value, Flags });
+		for (uint32 i = 0u; i < sink.Seen.size(); ++i)
+		{
+			if (sink.Seen[i] == Target.Value)
+			{
+				return 10u + i;
+			}
+		}
+		sink.Seen.push_back(Target.Value);
+		return 10u + static_cast<uint32>(sink.Seen.size() - 1u);
+	}
+
+	[[nodiscard]] cooked::SReferenceSink Get () { return cooked::SReferenceSink { this, &SRecordingSink::ImportIndex }; }
+};
+
+uint32 ReadU32 (const std::vector<uint8>& Bytes, size_t Offset)
+{
+	return static_cast<uint32>(Bytes[Offset]) | (static_cast<uint32>(Bytes[Offset + 1u]) << 8u)
+		| (static_cast<uint32>(Bytes[Offset + 2u]) << 16u) | (static_cast<uint32>(Bytes[Offset + 3u]) << 24u);
+}
+}
+
+
+TEST(CookedWriterTest, ReferencesReachTheSinkWithTheirEdgeFlagsAndImportIndices)
+{
+	using assets::EDepFlags;
+	const SCookedRegistry registry;
+	const TypeId refs = registry.Find("CookedTest.Refs");
+	ASSERT_TRUE(registry.Registry->IsBound(refs));
+
+	cookedtest::SRefs value;
+	value.Hard.Id.Value = 1u;
+	value.Soft.Id.Value = 2u;
+	value.Row.Table.Value = 3u;
+	value.Row.RowId = 0x1122334455667788ull;
+	value.Bundled.Id.Value = 4u;
+	value.NoCook.Id.Value = 5u;
+	value.HardNoCook.Id.Value = 6u;
+	value.EditorOnly.Id.Value = 7u;
+	value.Holder.Soft.Id.Value = 8u;
+	value.Holder.Hard.Id.Value = 1u;   // seen before: the same import index
+
+	SRecordingSink sink;
+	std::vector<uint8> bytes;
+	ASSERT_TRUE(cooked::WriteValue(*registry.Registry, refs, &value, cooked::EVariant::Cook, sink.Get(), bytes));
+	// The cook variant leaves the EditorOnly field out; the null reference never reaches the sink.
+	ASSERT_EQ(sink.Calls.size(), 8u);
+	const std::vector<std::pair<uint64, EDepFlags>> expected {
+		{ 1u, EDepFlags::Hard },
+		{ 2u, EDepFlags {} },
+		{ 3u, EDepFlags::Hard | EDepFlags::Row },
+		{ 4u, EDepFlags::Bundle },
+		{ 5u, EDepFlags::EditorOnly },
+		{ 6u, EDepFlags::EditorOnly },   // a hard reference in a NoCook field is no hard edge of the cook
+		{ 8u, EDepFlags::Bundle },       // inherited from the struct field
+		{ 1u, EDepFlags::Hard } };       // a hard reference under a bundled field: in no bundle
+	for (size_t i = 0u; i < expected.size(); ++i)
+	{
+		EXPECT_EQ(sink.Calls[i].Target, expected[i].first) << i;
+		EXPECT_EQ(sink.Calls[i].Flags, expected[i].second) << i;
+	}
+
+	// The bytes: import indices as the sink numbered them, the row id after the table's, NullImportIndex for null.
+	const std::vector<uint32> indices { ReadU32(bytes, 0u), ReadU32(bytes, 4u), ReadU32(bytes, 8u) };
+	EXPECT_EQ(indices, (std::vector<uint32> { 10u, 11u, 12u }));
+	uint64 rowId = 0u;
+	std::memcpy(&rowId, bytes.data() + 12u, sizeof(rowId));
+	EXPECT_EQ(rowId, value.Row.RowId);
+	EXPECT_EQ(ReadU32(bytes, 20u), 13u);   // Bundled
+	EXPECT_EQ(ReadU32(bytes, 24u), 14u);   // NoCook
+	EXPECT_EQ(ReadU32(bytes, 28u), 15u);   // HardNoCook
+	EXPECT_EQ(ReadU32(bytes, 32u), cooked::NullImportIndex);
+	EXPECT_EQ(ReadU32(bytes, 36u), 16u);   // Holder.Soft
+	EXPECT_EQ(ReadU32(bytes, 40u), 10u);   // Holder.Hard, seen first as Hard
+	EXPECT_EQ(bytes.size(), 44u);
+
+	// The dev variant writes the EditorOnly field, its edge EditorOnly.
+	SRecordingSink devSink;
+	std::vector<uint8> devBytes;
+	ASSERT_TRUE(cooked::WriteValue(*registry.Registry, refs, &value, cooked::EVariant::Dev, devSink.Get(), devBytes));
+	ASSERT_EQ(devSink.Calls.size(), 9u);
+	EXPECT_EQ(devSink.Calls[6].Target, 7u);
+	EXPECT_EQ(devSink.Calls[6].Flags, EDepFlags::EditorOnly);
+	EXPECT_EQ(devBytes.size(), 48u);
+}
+
+TEST(CookedWriterTest, AStringMapIsWrittenInKeyOrderAndAnArrayInTheInstancesOrder)
+{
+	FRT_TEST_MEMORY_POOL();
+	const SCookedRegistry registry;
+	const TypeId order = registry.Find("CookedTest.Order");
+	ASSERT_TRUE(registry.Registry->IsBound(order));
+
+	cookedtest::SOrder value;
+	value.Modes.Add(cookedtest::SMode { FString("b"), 2 });
+	value.Modes.Add(cookedtest::SMode { FString("a"), 1 });
+	for (const char* key : { "zeta", "alpha", "mu", "beta" })
+	{
+		value.Counts[FString(key)] = static_cast<int32>(FStringView(key).Len());
+	}
+
+	SRecordingSink sink;
+	std::vector<uint8> bytes;
+	ASSERT_TRUE(cooked::WriteValue(*registry.Registry, order, &value, cooked::EVariant::Cook, sink.Get(), bytes));
+	std::vector<uint8> expected;
+	// Modes: two elements as filled ("b" first), whatever meta::Keyed says, so every build writes the same bytes.
+	cooked::WriteCount(expected, 2u);
+	cooked::WriteString(expected, "b");
+	cooked::WriteInteger(expected, 2u, 4u);
+	cooked::WriteString(expected, "a");
+	cooked::WriteInteger(expected, 1u, 4u);
+	// Counts: in key byte order.
+	cooked::WriteCount(expected, 4u);
+	for (const char* key : { "alpha", "beta", "mu", "zeta" })
+	{
+		cooked::WriteString(expected, key);
+		cooked::WriteInteger(expected, FStringView(key).Len(), 4u);
+	}
+	EXPECT_EQ(bytes, expected);
+	EXPECT_TRUE(sink.Calls.empty());
+}
