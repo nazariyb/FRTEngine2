@@ -8,19 +8,27 @@ namespace frt::reflect
 {
 namespace
 {
-// One line of the text, without its line break (LF, or the CR of a CRLF).
+/**
+ * One line of the text, without its line break (LF, or the CR of a CRLF). bLoneCr: it holds a CR that no LF follows.
+ * yaml-cpp is not consistent about such a CR: a comment ends at it (Exp::Break), so what follows is read as the next key,
+ * while a plain scalar or the column count runs on past it, and the parse fails or reads something else. The scanner
+ * cannot say what the parser makes of such a line, so it trusts none.
+ */
 struct SLine
 {
 	FStringView Text;
-	uint32 Next = 0u;   // where the line after it starts
+	uint32 Next = 0u;      // where the line after it starts
+	bool bLoneCr = false;
 };
 
 [[nodiscard]] SLine ReadLine (FStringView Bytes, uint32 Start) noexcept
 {
 	const uint32 length = Bytes.Len();
 	uint32 end = Start;
+	bool bLoneCr = false;
 	while (end < length && Bytes[end] != '\n')
 	{
+		bLoneCr |= Bytes[end] == '\r' && (end + 1u == length || Bytes[end + 1u] != '\n');
 		++end;
 	}
 	const uint32 next = end < length ? end + 1u : end;
@@ -28,7 +36,7 @@ struct SLine
 	{
 		--end;
 	}
-	return { FStringView(Bytes.GetData() + Start, end - Start), next };
+	return { FStringView(Bytes.GetData() + Start, end - Start), next, bLoneCr };
 }
 
 // Spaces only, or spaces and then a comment: nothing YAML reads.
@@ -48,14 +56,15 @@ struct SLine
 	return true;
 }
 
-// The first line from Start on that YAML reads; an empty view at the end of the text.
+// The first line from Start on that YAML reads, or the first with a lone CR (a comment line's included: the parser may
+// read a key after it); an empty view at the end of the text.
 [[nodiscard]] SLine NextContentLine (FStringView Bytes, uint32 Start) noexcept
 {
 	uint32 position = Start;
 	while (position < Bytes.Len())
 	{
 		const SLine line = ReadLine(Bytes, position);
-		if (!IsBlankOrComment(line.Text))
+		if (line.bLoneCr || !IsBlankOrComment(line.Text))
 		{
 			return line;
 		}
@@ -182,6 +191,93 @@ constexpr FStringLiteral RowIdModeKey = "$rowIdMode";
 	}
 	return ERoutingKey::None;
 }
+
+// Past a quoted scalar that starts at Line[Start] and closes on this line; nullopt when it does not close here (a quoted
+// scalar may go on over the next lines, and what follows is then part of it).
+[[nodiscard]] std::optional<uint32> SkipQuoted (FStringView Line, uint32 Start) noexcept
+{
+	const char quote = Line[Start];
+	for (uint32 i = Start + 1u; i < Line.Len(); ++i)
+	{
+		if (quote == '"' && Line[i] == '\\')
+		{
+			++i;   // an escape: the next byte is never the closing quote
+		}
+		else if (Line[i] == quote)
+		{
+			if (quote == '\'' && i + 1u < Line.Len() && Line[i + 1u] == '\'')
+			{
+				++i;   // '' is a quote inside single quotes
+				continue;
+			}
+			return i + 1u;
+		}
+	}
+	return std::nullopt;
+}
+
+/**
+ * Whether Line is a top-level `$`-key that is no routing key (`$note`, `$id`, later `$prefab`) and whose value the scanner
+ * can step over: `$`, a name, ':', then nothing or a comment (a null, or a block below, which the caller's indentation
+ * check refuses), or one space or more and a plain scalar, or a single- or double-quoted scalar that closes on this line,
+ * then only spaces or a comment. A flow collection, a block scalar, an anchor, an alias, a tag or a tab is no value the
+ * scanner reads, and a routing key could hide behind it.
+ */
+[[nodiscard]] bool IsSkippableKey (FStringView Line) noexcept
+{
+	if (!Line.StartsWith('$'))
+	{
+		return false;
+	}
+	uint32 position = 1u;
+	const uint32 length = Line.Len();
+	while (position < length && IsNameChar(Line[position]))
+	{
+		++position;
+	}
+	if (position == 1u || position == length || Line[position] != ':')
+	{
+		return false;
+	}
+	++position;
+	if (position == length)
+	{
+		return true;
+	}
+	if (Line[position] != ' ')
+	{
+		return false;   // `$key:x` is one plain scalar, `$key:\tx` a tab the scanner does not read
+	}
+	while (position < length && Line[position] == ' ')
+	{
+		++position;
+	}
+	if (position == length || Line[position] == '#')
+	{
+		return true;
+	}
+	switch (Line[position])
+	{
+	case '"': case '\'':
+	{
+		const std::optional<uint32> end = SkipQuoted(Line, position);
+		if (!end)
+		{
+			return false;
+		}
+		position = *end;
+		while (position < length && Line[position] == ' ')
+		{
+			++position;
+		}
+		return position == length || (Line[position] == '#' && Line[position - 1u] == ' ');
+	}
+	case '[': case '{': case '|': case '>': case '&': case '*': case '!': case '%': case '@': case '`': case '\t':
+		return false;
+	default:
+		return true;   // a plain scalar: it ends at the line end or at a comment, and nothing in it starts another key
+	}
+}
 }
 
 
@@ -206,7 +302,7 @@ SDocumentHeader ScanDocumentHeader (FStringView Bytes) noexcept
 	SDocumentHeader header;
 	SLine line = NextContentLine(Bytes, 0u);
 	const std::optional<FStringView> type = ReadPlainValue(line.Text, "$type");
-	if (!type || !IsHeaderName(*type))
+	if (line.bLoneCr || !type || !IsHeaderName(*type))
 	{
 		return header;
 	}
@@ -222,19 +318,30 @@ SDocumentHeader ScanDocumentHeader (FStringView Bytes) noexcept
 	bool bSeen[5] = {};
 	while (!line.Text.IsEmpty())
 	{
-		if (line.Text.StartsWith('"') || line.Text.StartsWith('\''))
+		if (line.bLoneCr || line.Text.StartsWith('"') || line.Text.StartsWith('\''))
 		{
-			header.bComplete = false;   // a quoted key may be a routing key the scanner does not read
+			header.bComplete = false;   // a lone CR, or a quoted key that may be a routing key the scanner does not read
 			return header;
 		}
 		FStringView key;
 		const ERoutingKey kind = FindRoutingKey(line.Text, key);
+		const SLine next = NextContentLine(Bytes, line.Next);
 		if (kind == ERoutingKey::None)
 		{
-			return header;
+			if (!line.Text.StartsWith('$'))
+			{
+				return header;   // a field, or bytes that are no key: the routing keys came before it
+			}
+			// Another `$`-key: a routing key may still follow it, so it is stepped over when its value is readable.
+			if (!IsSkippableKey(line.Text) || IsIndented(next.Text))
+			{
+				header.bComplete = false;
+				return header;
+			}
+			line = next;
+			continue;
 		}
 		const std::optional<FStringView> value = ReadPlainValue(line.Text, key);
-		const SLine next = NextContentLine(Bytes, line.Next);
 		bool& bKindSeen = bSeen[static_cast<uint32>(kind)];
 		if (!value || bKindSeen || IsIndented(next.Text))
 		{
@@ -247,8 +354,9 @@ SDocumentHeader ScanDocumentHeader (FStringView Bytes) noexcept
 		case ERoutingKey::Version:
 		case ERoutingKey::RowVersion:
 		{
+			// 0 stands for "no such key" in the header, and no version is 0: the full parse reports it.
 			const std::optional<uint32> version = ReadVersion(*value);
-			if (!version)
+			if (!version || *version == 0u)
 			{
 				header.bComplete = false;
 				return header;
