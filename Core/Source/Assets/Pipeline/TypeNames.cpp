@@ -47,7 +47,7 @@ struct SNameMatch
 };
 
 // Decision 28's passes over the reflected types the scope and Accept take (bound ones first, then released stubs when the
-// scope admits them, each in TypeId order) and, when the scope says so, the asset types, with no allocation unless
+// scope admits them, each in TypeId order; the dotted and former steps over the bound types before either over a stub) and, when the scope says so, the asset types, with no allocation unless
 // Candidates is given: the type, or nothing (Candidates, when given, gets the names only when several have the short name).
 SNameMatch MatchTypeName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept, const STypeNameScope& Scope,
 	std::vector<FStringView>* Candidates)
@@ -59,43 +59,54 @@ SNameMatch MatchTypeName (FStringView Name, TFunctionRef<bool (const reflect::ST
 	}
 	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
 	const uint32 count = types.GetCount();
-	const auto each = [&] (auto&& Visit)
+	// The reflected types of one kind (bound, or released stubs) that Accept takes, in TypeId order.
+	const auto eachOf = [&] (bool bBound, auto&& Visit)
 	{
-		for (const bool bBound : { true, false })
+		for (uint32 i = 0u; i < count; ++i)
 		{
-			if (!bBound && !Scope.bReleasedStubs)
+			const reflect::STypeInfo* info = types.Get(static_cast<reflect::TypeId>(i));
+			if (info != nullptr && info->bBound == bBound && !info->bRefused && info->bFinalized && !info->Name.IsEmpty() && Accept(*info)
+				&& Visit(*info))
 			{
-				break;
-			}
-			for (uint32 i = 0u; i < count; ++i)
-			{
-				const reflect::STypeInfo* info = types.Get(static_cast<reflect::TypeId>(i));
-				if (info != nullptr && info->bBound == bBound && !info->bRefused && info->bFinalized && !info->Name.IsEmpty() && Accept(*info)
-					&& Visit(*info))
-				{
-					return info->Id;
-				}
+				return info->Id;
 			}
 		}
 		return reflect::InvalidTypeId;
 	};
+	// Every reflected type the scope admits: the bound ones, then the released stubs.
+	const auto each = [&] (auto&& Visit)
+	{
+		const reflect::TypeId bound = eachOf(true, Visit);
+		return bound != reflect::InvalidTypeId || !Scope.bReleasedStubs ? bound : eachOf(false, Visit);
+	};
 	const CAssetTypeRegistry* assetTypes = Scope.bAssetTypes ? &CAssetTypeRegistry::Get() : nullptr;
 	const uint32 assetTypeCount = assetTypes != nullptr ? assetTypes->GetCount() : 0u;
 
-	// The dotted name, then a former name, under the portable fold: the type registry first.
-	match.Type = each([&] (const reflect::STypeInfo& Info) { return EqualPortable(Info.Name, Name); });
-	if (match.Type != reflect::InvalidTypeId)
-	{
-		return match;
-	}
-	match.Type = each([&] (const reflect::STypeInfo& Info)
+	// The dotted name, then a former name, under the portable fold: the type registry first, the bound types' two steps
+	// before the stubs' (CTypeRegistry::Find's order), so a stub left by an older registration of a name never hides the
+	// live type renamed from it.
+	const auto dotted = [&] (const reflect::STypeInfo& Info) { return EqualPortable(Info.Name, Name); };
+	const auto former = [&] (const reflect::STypeInfo& Info)
 	{
 		return std::any_of(Info.FormerTypeNames.begin(), Info.FormerTypeNames.end(), [&] (FStringView Former) { return EqualPortable(Former, Name); });
-	});
-	if (match.Type != reflect::InvalidTypeId)
+	};
+	for (const bool bBound : { true, false })
 	{
-		match.bThroughRedirect = true;
-		return match;
+		if (!bBound && !Scope.bReleasedStubs)
+		{
+			break;
+		}
+		match.Type = eachOf(bBound, dotted);
+		if (match.Type != reflect::InvalidTypeId)
+		{
+			return match;
+		}
+		match.Type = eachOf(bBound, former);
+		if (match.Type != reflect::InvalidTypeId)
+		{
+			match.bThroughRedirect = true;
+			return match;
+		}
 	}
 	// Then an asset type's name or former name (frt.DataAsset is no reflected type).
 	for (uint32 a = 0u; a < assetTypeCount; ++a)

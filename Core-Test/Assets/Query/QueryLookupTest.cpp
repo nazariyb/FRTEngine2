@@ -11,6 +11,8 @@
 // Demo template's input map goes through its real importer.
 #include <gtest/gtest.h>
 
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "TestCommon.h"
@@ -79,6 +81,11 @@ struct SPerkRow
 struct SGadgetA { int32 Charges = 1; };
 struct SNever { int32 Count = 0; };   // declared, never registered
 struct SGadgetB { int32 Charges = 2; };
+
+// A type and a live type renamed from its name, registered at once (each its own TypeId), the first one then released:
+// its stub keeps the name the live type lists as a former one.
+struct SStubSword { int32 Edge = 1; };
+struct SBlade { int32 Edge = 2; };
 }
 
 FRT_DECLARE_ENUM_REFLECTION(lookuptest::EDamage,
@@ -98,6 +105,8 @@ FRT_DECLARE_TYPE(lookuptest::SAmmoRow, "Lookup.AmmoRow");
 FRT_DECLARE_TYPE(lookuptest::SGadgetA, "LookupA.Gadget");
 FRT_DECLARE_TYPE(lookuptest::SGadgetB, "LookupB.Gadget");
 FRT_DECLARE_TYPE(lookuptest::SNever, "Lookup.Never");
+FRT_DECLARE_TYPE(lookuptest::SStubSword, "LookupStub.Sword");
+FRT_DECLARE_TYPE(lookuptest::SBlade, "LookupStub.Blade");
 
 FRT_REFLECT_STRUCT(lookuptest::SItem, meta::DataAsset)
 	FRT_FIELD(Price)
@@ -125,6 +134,12 @@ FRT_REFLECT_STRUCT(lookuptest::SGadgetA, meta::DataAsset)
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(lookuptest::SGadgetB, meta::DataAsset)
 	FRT_FIELD(Charges)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(lookuptest::SStubSword, meta::DataAsset)
+	FRT_FIELD(Edge)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(lookuptest::SBlade, meta::DataAsset, meta::FormerTypeNames("LookupStub.Sword"))
+	FRT_FIELD(Edge)
 FRT_REFLECT_END()
 
 
@@ -1011,6 +1026,67 @@ TEST(QueryLookupTest, TypeTermsAndResaveTypeResolveTheSameNamesThroughOneResolve
 	EXPECT_EQ(texture.Type, reflect::core_types::Get().Texture);
 	EXPECT_EQ(texture.AssetType, EAssetTypeIndex::Invalid);
 	EXPECT_TRUE(texture.Candidates.empty());
+}
+
+// The one resolver keeps CTypeRegistry::Find's order where the query admits released stubs: a stub left by an older
+// registration of a name never hides the live type renamed from that name. LookupStub.Blade (FormerTypeNames
+// LookupStub.Sword) registers while LookupStub.Sword is still bound, so each has its own TypeId; LookupStub.Sword's
+// module is then released, and the view still has the stub's table. `type:LookupStub.Sword` names the live
+// LookupStub.Blade, as `resave --type` (ResolveDocumentTypeName) and a document's `$type` (FindBoundType) do.
+TEST(QueryLookupTest, AReleasedStubNeverHidesTheLiveTypeRenamedFromItsName)
+{
+	std::optional<test::CScopedTestTypes> old;
+	old.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<lookuptest::SStubSword>() }, "Core-Test.OldSword");
+	ASSERT_TRUE(old->IsRegistered());
+	const test::CScopedTestTypes renamed { { test::TypeDescOf<lookuptest::SBlade>() }, "Core-Test.Blade" };
+	ASSERT_TRUE(renamed.IsRegistered());
+	const reflect::TypeId sword = test::CScopedTestTypes::Find<lookuptest::SStubSword>();
+	const reflect::TypeId blade = test::CScopedTestTypes::Find<lookuptest::SBlade>();
+	ASSERT_NE(sword, reflect::InvalidTypeId);
+	ASSERT_NE(blade, reflect::InvalidTypeId);
+	ASSERT_NE(sword, blade) << "both names live at once: each its own TypeId";
+
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	SRegistryDelta delta;
+	const std::pair<FStringView, reflect::TypeId> records[] = { { "/Project/Data/Stub/OldSword.frt", sword },
+		{ "/Project/Data/Stub/Blade.frt", blade } };
+	for (const auto& [path, type] : records)
+	{
+		delta.FileUpserts.push_back(query_test::MakeFile(path, 100u));
+		SRecordUpsert record = query_test::MakeRecord(path, type, "Document");
+		record.Tags = { query_test::Int("Edge", 1) };
+		delta.RecordUpserts.push_back(std::move(record));
+	}
+	store.Commit(std::move(delta));
+	const CRegistryView& view = store.Live();
+	const std::vector<FString> oldSword = List({ "/Project/Data/Stub/OldSword.frt" });
+	const std::vector<FString> blades = List({ "/Project/Data/Stub/Blade.frt" });
+	EXPECT_EQ(Query(view, "type=LookupStub.Sword"), oldSword) << "while bound, the exact name wins";
+
+	old.reset();
+	const reflect::STypeInfo* stub = reflect::CTypeRegistry::Get().Get(sword);
+	ASSERT_NE(stub, nullptr);
+	ASSERT_FALSE(stub->bBound) << "a released stub";
+	STypeNameScope stubs;
+	stubs.bReleasedStubs = true;
+	ASSERT_EQ(ResolveTypeName("LookupStub.Sword", [] (const reflect::STypeInfo& Info) { return !Info.bBound; }, stubs).Type, sword)
+		<< "the stub is visible to the resolver when nothing bound has its name";
+
+	for (const FStringView text : { FStringView("LookupStub.Sword"), FStringView("lookupstub.SWORD") })
+	{
+		FString error;
+		EXPECT_EQ(ResolveDocumentTypeName(text, error), blade) << text.GetData() << ": " << error.CStr();
+		EXPECT_EQ(Query(view, FString::Format("type={}", text).View()), blades) << text.GetData();
+		EXPECT_EQ(Query(view, FString::Format("t:{}", text).View()), blades) << text.GetData();
+		const STypeNameResolution found = ResolveTypeName(text, [] (const reflect::STypeInfo&) { return true; }, stubs);
+		EXPECT_EQ(found.Type, blade) << text.GetData();
+		EXPECT_TRUE(found.bThroughRedirect) << text.GetData();
+	}
+	const reflect::STypeInfo* bound = FindBoundType("LookupStub.Sword");
+	ASSERT_NE(bound, nullptr);
+	EXPECT_EQ(bound->Id, blade);
+	EXPECT_EQ(Query(view, "type=LookupStub.Blade"), blades);
 }
 
 TEST(QueryLookupTest, RowsTablesAndTheThreeReferenceFormsOfRefAndDep)
