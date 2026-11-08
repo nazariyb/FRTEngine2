@@ -49,15 +49,11 @@ using reflect::SFieldInfo;
 using reflect::STagKeyInfo;
 using reflect::STypeInfo;
 using reflect::TypeId;
+using reflect::detail::IsContainerKind;
 
 constexpr uint32 MaxPlanDepth = 16u;         // nested struct levels the plan follows (a struct holding arrays of itself)
 constexpr uint32 MaxLayers = 4u;
 constexpr FStringLiteral NativeIdKey = "$id";
-
-[[nodiscard]] bool IsContainerKind (EKind Kind) noexcept
-{
-	return Kind == EKind::Array || Kind == EKind::StringMap || Kind == EKind::Optional;
-}
 
 [[nodiscard]] bool IsReferenceKind (EKind Kind) noexcept
 {

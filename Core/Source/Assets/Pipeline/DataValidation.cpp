@@ -132,7 +132,7 @@ private:
 		{
 			const reflect::SContainerOps* ops = info->Desc->Container;
 			const STypeInfo* element = GetBound(info->Element);
-			if (ops == nullptr || ops->ForEach == nullptr || element == nullptr || element->Kind != EKind::Struct && !IsContainer(element->Kind))
+			if (ops == nullptr || ops->ForEach == nullptr || element == nullptr || element->Kind != EKind::Struct && !reflect::detail::IsContainerKind(element->Kind))
 			{
 				break;
 			}
@@ -150,11 +150,6 @@ private:
 		default:
 			break;
 		}
-	}
-
-	[[nodiscard]] static bool IsContainer (EKind Kind) noexcept
-	{
-		return Kind == EKind::Array || Kind == EKind::Optional || Kind == EKind::StringMap;
 	}
 
 	const reflect::SValidateLookup* Lookup;
