@@ -1391,9 +1391,9 @@ public:
 		for (uint32 i = 0u; i < Base.GetCount(); ++i)
 		{
 			const SChild child = ResolveChild(Context, Base.GetKey(i));
-			if (Base.GetValue(i).IsNull())
+			if (Base.GetValue(i).IsNull() || HasAnyFlags(child.Flags, EFieldFlags::Deprecated))
 			{
-				continue;
+				continue;   // no tombstone for a Deprecated key either: it is read, never written
 			}
 			const HDataNode edited = FindCanonical(Edited, Context, child.Key);
 			if (!edited.IsValid() || edited.IsNull())

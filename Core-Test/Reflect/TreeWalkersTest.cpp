@@ -678,6 +678,13 @@ TEST(TreeWalkersTest, ADeprecatedFieldIsReadButNeverWritten)
 	const CDataTree diff = MakeOverrides(armor, Parse("Rating: 5\nOldRating: 1\n").GetRoot(),
 		Parse("Rating: 5\nOldRating: 3\n").GetRoot());
 	EXPECT_EQ(diff.GetRoot().GetCount(), 0u) << "a changed deprecated value is no override to write";
+	// The usual save: Edited comes from WriteTree, so it lacks the deprecated key the baseline (a parent's effective
+	// tree, a table's Defaults) still holds. That is no `~` to write either.
+	const CDataTree dropped = MakeOverrides(armor, Parse("Rating: 5\nOldRating: 1\n").GetRoot(), full.GetRoot());
+	EXPECT_EQ(dropped.GetRoot().GetCount(), 1u);
+	EXPECT_FALSE(dropped.Find("OldRating").IsValid()) << "no tombstone for a deprecated key";
+	const CDataTree same = MakeOverrides(armor, Parse("Rating: 5\nOldRating: 1\n").GetRoot(), Parse("Rating: 5\n").GetRoot());
+	EXPECT_EQ(same.GetRoot().GetCount(), 0u);
 }
 
 // The edge flags of a reference: the registry's edge (gathering) and the cook sink's import (tree -> cooked) follow one
