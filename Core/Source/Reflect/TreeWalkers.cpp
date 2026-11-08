@@ -141,41 +141,6 @@ void StoreRowKey (void* Value, const assets::SRowKey& Key) noexcept
 	std::memcpy(static_cast<uint8*>(Value) + sizeof(uint64), &Key.RowId, sizeof(uint64));
 }
 
-// The flags a reference edge gets from the fields above it (the typed writer's rules, Reflect/CookedWriter.cpp).
-[[nodiscard]] assets::EDepFlags GetFieldEdgeFlags (assets::EDepFlags Inherited, const SFieldInfo& Field) noexcept
-{
-	assets::EDepFlags flags = Inherited;
-	if (HasAnyFlags(Field.Flags, EFieldFlags::EditorOnly) || HasAnyFlags(Field.Flags, EFieldFlags::NoCook))
-	{
-		flags |= assets::EDepFlags::EditorOnly;
-	}
-	if (!Field.Bundle.IsEmpty())
-	{
-		flags |= assets::EDepFlags::Bundle;
-	}
-	return flags;
-}
-
-[[nodiscard]] assets::EDepFlags GetReferenceEdgeFlags (EKind Kind, assets::EDepFlags Inherited) noexcept
-{
-	assets::EDepFlags flags = Inherited;
-	if (IsRowReferenceKind(Kind))
-	{
-		flags |= assets::EDepFlags::Row;
-	}
-	if (Kind == EKind::AssetRef || Kind == EKind::RowRef)
-	{
-		// A bundle is a soft reference's (decision 19); a reference under an EditorOnly or NoCook field is never Hard.
-		flags &= ~assets::EDepFlags::Bundle;
-		if (!HasAnyFlags(Inherited, assets::EDepFlags::EditorOnly))
-		{
-			flags |= assets::EDepFlags::Hard;
-		}
-	}
-	return flags;
-}
-
-
 // ---- What every walker shares: the registry, the options, the report and the field path ----
 
 class CWalker
@@ -1625,7 +1590,7 @@ private:
 				{
 					continue;
 				}
-				CollectImports(field.Type, static_cast<const uint8*>(Value) + field.Offset, GetFieldEdgeFlags(Flags, field), Imports,
+				CollectImports(field.Type, static_cast<const uint8*>(Value) + field.Offset, cooked::GetFieldDepFlags(Flags, field.Flags, !field.Bundle.IsEmpty()), Imports,
 					Level + 1u, field.KeyField);
 			}
 			return;
@@ -1678,13 +1643,13 @@ private:
 		case EKind::AssetRef: case EKind::SoftAssetRef:
 			if (const assets::SAssetId64 id = LoadId(Value); id.IsValid())
 			{
-				Imports.emplace_back(id, GetReferenceEdgeFlags(info->Kind, Flags));
+				Imports.emplace_back(id, cooked::GetReferenceDepFlags(info->Kind, Flags));
 			}
 			return;
 		case EKind::RowRef: case EKind::SoftRowRef:
 			if (const assets::SRowKey key = LoadRowKey(Value); key.Table.IsValid())
 			{
-				Imports.emplace_back(key.Table, GetReferenceEdgeFlags(info->Kind, Flags));
+				Imports.emplace_back(key.Table, cooked::GetReferenceDepFlags(info->Kind, Flags));
 			}
 			return;
 		default:
@@ -1898,7 +1863,7 @@ private:
 			}
 			const bool bRow = IsRowReferenceKind(info->Kind);
 			const assets::SAssetId64 target = bRow ? row.Table : id;
-			cooked::WriteImportIndex(Out, target.IsValid() ? Sink.ImportIndex(target, GetReferenceEdgeFlags(info->Kind, Flags))
+			cooked::WriteImportIndex(Out, target.IsValid() ? Sink.ImportIndex(target, cooked::GetReferenceDepFlags(info->Kind, Flags))
 				: cooked::NullImportIndex);
 			if (bRow)
 			{
@@ -1973,7 +1938,7 @@ private:
 			}
 			const HDataNode child = Node.IsMap() ? FindFieldNode(Node, field) : HDataNode {};
 			const void* fieldDefault = Default != nullptr ? static_cast<const uint8*>(Default) + field.Offset : nullptr;
-			CookValue(field.Type, child, fieldDefault, GetFieldEdgeFlags(Flags, field), field.KeyField);
+			CookValue(field.Type, child, fieldDefault, cooked::GetFieldDepFlags(Flags, field.Flags, !field.Bundle.IsEmpty()), field.KeyField);
 		}
 	}
 

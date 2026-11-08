@@ -223,7 +223,8 @@ FRT_CORE_API bool ApplyFormerNames (TypeId Type, CDataTreeEdit& Tree, uint32 Nod
 
 /**
  * Where tree -> cooked sends what M6's builder owns: the import index the stream stores for a reference (Flags as the
- * typed writer gives them: Hard, Row, Bundle on a soft reference only, EditorOnly), and the bounds of every array of at
+ * typed writer and gathering give them, cooked::GetReferenceDepFlags: Hard for a hard reference, Row, Bundle on a soft
+ * reference only, EditorOnly under an EditorOnly or NoCook field, which the cook does not follow), and the bounds of every array of at
  * least BulkMinCount elements (0: none), whose elements M6 may move to a bulk block (§6.3.3). M5's tests use a
  * recording fake.
  */

@@ -48,6 +48,45 @@ namespace frt::reflect::cooked
 {
 inline constexpr uint32 NullImportIndex = ~0u;
 
+// ---- A reference's edge flags: one rule for the typed writer, the tree-to-cooked walker and gathering ----
+
+// The flags a reference inherits from a field above it (FieldFlags: the field's, or with SReferenceInfo the field's and
+// its enclosing fields' EditorOnly and NoCook): EditorOnly under an EditorOnly or NoCook field (the cook does not follow
+// it), Bundle under a field with meta::Bundle (bBundle).
+[[nodiscard]] inline assets::EDepFlags GetFieldDepFlags (assets::EDepFlags Inherited, EFieldFlags FieldFlags, bool bBundle) noexcept
+{
+	assets::EDepFlags flags = Inherited;
+	if (HasAnyFlags(FieldFlags, EFieldFlags::EditorOnly | EFieldFlags::NoCook))
+	{
+		flags |= assets::EDepFlags::EditorOnly;
+	}
+	if (bBundle)
+	{
+		flags |= assets::EDepFlags::Bundle;
+	}
+	return flags;
+}
+
+// A reference of Kind with the flags its fields gave it: Row for a row reference; a hard one (TAssetRef, TRowRef) is
+// Hard and drops Bundle (a bundle is a soft reference's, decision 19). Hard is the reference kind's, whatever the fields
+// above it: under an EditorOnly or NoCook field the reference is Hard and EditorOnly, in the cooked imports and in the
+// registry's edges alike. The editor loads it with its referrer (the dev variant holds EditorOnly fields); EditorOnly
+// says that the cook neither follows nor packages it, which is the flag a builder checks.
+[[nodiscard]] inline assets::EDepFlags GetReferenceDepFlags (EKind Kind, assets::EDepFlags Inherited) noexcept
+{
+	assets::EDepFlags flags = Inherited;
+	if (Kind == EKind::RowRef || Kind == EKind::SoftRowRef)
+	{
+		flags |= assets::EDepFlags::Row;
+	}
+	if (Kind == EKind::AssetRef || Kind == EKind::RowRef)
+	{
+		flags &= ~assets::EDepFlags::Bundle;
+		flags |= assets::EDepFlags::Hard;
+	}
+	return flags;
+}
+
 // The bytes of every float the format writes, after canonicalization.
 inline constexpr uint32 CanonicalFloatNaN = 0x7FC00000u;
 inline constexpr uint64 CanonicalDoubleNaN = 0x7FF8000000000000ull;

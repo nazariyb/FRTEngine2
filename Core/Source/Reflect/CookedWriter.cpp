@@ -109,19 +109,7 @@ struct SWriter
 				{
 					continue;
 				}
-				assets::EDepFlags fieldFlags = Flags;
-				if (HasAnyFlags(field.Flags, EFieldFlags::EditorOnly))
-				{
-					fieldFlags |= assets::EDepFlags::EditorOnly;
-				}
-				if (!field.Bundle.IsEmpty())
-				{
-					fieldFlags |= assets::EDepFlags::Bundle;
-				}
-				if (HasAnyFlags(field.Flags, EFieldFlags::NoCook))
-				{
-					fieldFlags |= assets::EDepFlags::EditorOnly;
-				}
+				const assets::EDepFlags fieldFlags = GetFieldDepFlags(Flags, field.Flags, !field.Bundle.IsEmpty());
 				if (!Write(field.Type, static_cast<const uint8*>(Value) + field.Offset, fieldFlags, Depth + 1u, field.KeyField))
 				{
 					return false;
@@ -188,17 +176,7 @@ struct SWriter
 		{
 			assets::SAssetId64 target;
 			std::memcpy(&target.Value, Value, sizeof(target.Value));
-			// A bundle is a soft reference's (decision 19): a hard one under a bundled field drops it.
-			assets::EDepFlags flags = Flags;
-			if (info->Kind == EKind::AssetRef)
-			{
-				flags &= ~assets::EDepFlags::Bundle;
-				if (!HasAnyFlags(Flags, assets::EDepFlags::EditorOnly))
-				{
-					flags |= assets::EDepFlags::Hard;
-				}
-			}
-			WriteImportIndex(Out, ImportIndex(target, flags));
+			WriteImportIndex(Out, ImportIndex(target, GetReferenceDepFlags(info->Kind, Flags)));
 			return true;
 		}
 		case EKind::RowRef: case EKind::SoftRowRef:
@@ -207,16 +185,7 @@ struct SWriter
 			uint64 rowId = 0u;
 			std::memcpy(&table.Value, Value, sizeof(table.Value));
 			std::memcpy(&rowId, static_cast<const uint8*>(Value) + sizeof(uint64), sizeof(rowId));
-			assets::EDepFlags flags = Flags | assets::EDepFlags::Row;
-			if (info->Kind == EKind::RowRef)
-			{
-				flags &= ~assets::EDepFlags::Bundle;
-				if (!HasAnyFlags(Flags, assets::EDepFlags::EditorOnly))
-				{
-					flags |= assets::EDepFlags::Hard;
-				}
-			}
-			WriteImportIndex(Out, ImportIndex(table, flags));
+			WriteImportIndex(Out, ImportIndex(table, GetReferenceDepFlags(info->Kind, Flags)));
 			WriteRowId(Out, rowId);
 			return true;
 		}

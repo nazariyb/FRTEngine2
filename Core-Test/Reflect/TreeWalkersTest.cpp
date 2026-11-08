@@ -1,7 +1,7 @@
 // The generic walkers between a reflected type's forms (Reflect/TreeWalkers.h, design §6.3.3, §6.5, M5 brief E5): every
 // kind survives typed -> tree -> typed; tree -> cooked -> typed equals tree -> typed (the cooked writer takes what the
 // tree leaves out from the default instance, as a typed read onto a default instance keeps it) and the cook sink sees
-// one import per reference with its edge flags; the one merge rule (C++ default < `Defaults:` < own key, `~` removes an
+// one import per reference with its edge flags, the flags a gathered edge of the same field has; the one merge rule (C++ default < `Defaults:` < own key, `~` removes an
 // inherited key, keyed arrays and string maps per key, plain arrays and non-Instanceable structs whole, Instanceable
 // structs and components per sub-field) and its inverse round-trip over a stack of three layers; a FormerName is read
 // and sets the redirect bit; a Deprecated field is read and never written; problems name their field path; the
@@ -13,6 +13,12 @@
 #include <bit>
 
 #include "WalkerTestTypes.h"
+
+#include <algorithm>
+#include <iterator>
+
+#include "Assets/Pipeline/Gather.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
 
 using namespace frt;
 using namespace frt::reflect;
@@ -674,6 +680,78 @@ TEST(TreeWalkersTest, ADeprecatedFieldIsReadButNeverWritten)
 	EXPECT_EQ(diff.GetRoot().GetCount(), 0u) << "a changed deprecated value is no override to write";
 }
 
+// The edge flags of a reference: the registry's edge (gathering) and the cook sink's import (tree -> cooked) follow one
+// rule (cooked::GetReferenceDepFlags), so the same field gives the same flags on both paths, Declared aside.
+namespace walkedges
+{
+struct SEdgeKinds
+{
+	assets::TAssetRef<walktest::STarget> Hard;
+	assets::TSoftAssetRef<walktest::STarget> Soft;
+	assets::TAssetRef<walktest::STarget> EditorHard;
+	assets::TRowRef<walktest::SRow> NoCookRow;
+	assets::TSoftAssetRef<walktest::STarget> NoCookBundled;
+	assets::TSoftAssetRef<walktest::STarget> BundledSoft;
+};
+}
+
+FRT_DECLARE_TYPE(walkedges::SEdgeKinds, "WalkTest.EdgeKinds");
+
+FRT_REFLECT_STRUCT(walkedges::SEdgeKinds, meta::DataAsset)
+	FRT_FIELD(Hard)
+	FRT_FIELD(Soft)
+	FRT_FIELD(EditorHard, meta::EditorOnly)
+	FRT_FIELD(NoCookRow, meta::NoCook)
+	FRT_FIELD(NoCookBundled, meta::NoCook, meta::Bundle("UI"))
+	FRT_FIELD(BundledSoft, meta::Bundle("UI"))
+FRT_REFLECT_END()
+
+TEST(TreeWalkersTest, AGatheredEdgeHasTheFlagsTheCookSinkSeesForTheSameField)
+{
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes walkTypes;
+	ASSERT_TRUE(walkTypes.Types.IsRegistered());
+	test::CScopedTestTypes types { test::TypeDescOf<walkedges::SEdgeKinds>() };
+	ASSERT_TRUE(types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
+	const TypeId kinds = test::CScopedTestTypes::Find<walkedges::SEdgeKinds>();
+	const char* const fields[] = { "Hard", "Soft", "EditorHard", "NoCookRow", "NoCookBundled", "BundledSoft" };
+	FString text("$type: WalkTest.EdgeKinds\n");
+	for (uint32 i = 0u; i < std::size(fields); ++i)
+	{
+		const bool bRow = FStringView(fields[i]) == "NoCookRow";
+		text += FString::Format("{}: {{ $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8{:02x}{} }}\n", fields[i], i, bRow ? ", row: Rifle556" : "");
+	}
+	const CDataTree document = Parse(text.View());
+
+	// The cook sink, dev variant (EditorOnly fields included), in descriptor order.
+	SRecordingSink sink;
+	std::vector<uint8> bytes;
+	const HDataNode layers[] = { document.GetRoot() };
+	ASSERT_TRUE(WriteCookedFromTree(kinds, layers, sink, bytes, cooked::EVariant::Dev));
+	ASSERT_EQ(sink.Calls.size(), std::size(fields));
+
+	// The gathered edges, by field path.
+	assets::SAnalyzeInput input;
+	input.FileMountPath = FString("/Project/Data/Kinds.frt");
+	input.SourceFile = FString("Content/Data/Kinds.frt");
+	assets::SAnalyzeResult result;
+	assets::GatherFromTree(kinds, InvalidTypeId, document, input, result);
+	for (uint32 i = 0u; i < std::size(fields); ++i)
+	{
+		const auto edge = std::find_if(result.Edges.begin(), result.Edges.end(),
+			[&] (const assets::SEdgeDecl& Edge) { return Edge.FieldPath == fields[i]; });
+		ASSERT_NE(edge, result.Edges.end()) << fields[i];
+		EXPECT_EQ(edge->Flags & ~assets::EDepFlags::Declared, sink.Calls[i].second) << fields[i];
+	}
+	// The rule itself, as both paths now apply it.
+	EXPECT_EQ(sink.Calls[0].second, assets::EDepFlags::Hard);
+	EXPECT_EQ(sink.Calls[1].second, assets::EDepFlags {});
+	EXPECT_EQ(sink.Calls[2].second, assets::EDepFlags::Hard | assets::EDepFlags::EditorOnly);
+	EXPECT_EQ(sink.Calls[3].second, assets::EDepFlags::Hard | assets::EDepFlags::Row | assets::EDepFlags::EditorOnly);
+	EXPECT_EQ(sink.Calls[4].second, assets::EDepFlags::EditorOnly | assets::EDepFlags::Bundle);
+	EXPECT_EQ(sink.Calls[5].second, assets::EDepFlags::Bundle);
+}
+
 TEST(TreeWalkersTest, AFormerNameIsReadSetsTheRedirectBitAndIsRenamedOnTheWorkingCopy)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -892,7 +970,7 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergeWithTheEntriesOfTheirCppDefau
 	EXPECT_EQ(Fingerprint(types.Kit, &read), Fingerprint(types.Kit, &object));
 
 	// Tree -> cooked merges the same way, and a default's references keep the edge flags of the field holding them
-	// (Gear is EditorOnly and Bundle: its hard reference is EditorOnly alone, its soft one EditorOnly and Bundle).
+	// (Gear is EditorOnly and Bundle: its hard reference is Hard and EditorOnly, its soft one EditorOnly and Bundle).
 	ExpectCookAgreesWithTheEffectiveValue(types.Kit, "{}\n");
 	ExpectCookAgreesWithTheEffectiveValue(types.Kit, "Resist: { Ice: 5 }\n");
 	ExpectCookAgreesWithTheEffectiveValue(types.Kit, iconsText.View());
@@ -903,7 +981,7 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergeWithTheEntriesOfTheirCppDefau
 	const HDataNode emptyLayers[] = { empty.GetRoot() };
 	ASSERT_TRUE(WriteCookedFromTree(types.Kit, emptyLayers, sink, bytes, cooked::EVariant::Dev));
 	ASSERT_GE(sink.Calls.size(), 2u);
-	EXPECT_EQ(sink.Calls[sink.Calls.size() - 2u], std::make_pair(TargetId(), assets::EDepFlags::EditorOnly));
+	EXPECT_EQ(sink.Calls[sink.Calls.size() - 2u], std::make_pair(TargetId(), assets::EDepFlags::Hard | assets::EDepFlags::EditorOnly));
 	EXPECT_EQ(sink.Calls.back(), std::make_pair(IconId(), assets::EDepFlags::EditorOnly | assets::EDepFlags::Bundle));
 }
 

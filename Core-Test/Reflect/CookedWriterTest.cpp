@@ -1,9 +1,9 @@
 // The typed walker of the cooked format (Reflect/CookedWriter.h, design §6.3.3), the one E5's tree-to-cooked walker
 // shares the encoders of: a string map and a meta::Keyed array are written in key byte order whatever order the
 // instance holds (the key field is SFieldDesc data, so every build writes the same bytes), a plain array in the
-// instance's order, references through the sink with the flags of their edge (Hard, Row, Bundle on a
-// soft reference only, EditorOnly from EditorOnly and NoCook fields), import indices as the sink numbers them, a null
-// reference as NullImportIndex without the sink, and EditorOnly fields only in the dev variant.
+// instance's order, references through the sink with the flags of their edge (Hard for a hard reference whatever its
+// fields, Row, Bundle on a soft reference only, EditorOnly from EditorOnly and NoCook fields), import indices as the sink
+// numbers them, a null reference as NullImportIndex without the sink, and EditorOnly fields only in the dev variant.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -240,7 +240,7 @@ TEST(CookedWriterTest, ReferencesReachTheSinkWithTheirEdgeFlagsAndImportIndices)
 		{ 3u, EDepFlags::Hard | EDepFlags::Row },
 		{ 4u, EDepFlags::Bundle },
 		{ 5u, EDepFlags::EditorOnly },
-		{ 6u, EDepFlags::EditorOnly },   // a hard reference in a NoCook field is no hard edge of the cook
+		{ 6u, EDepFlags::Hard | EDepFlags::EditorOnly },   // a hard reference in a NoCook field: EditorOnly says the cook skips it
 		{ 8u, EDepFlags::Bundle },       // inherited from the struct field
 		{ 1u, EDepFlags::Hard } };       // a hard reference under a bundled field: in no bundle
 	for (size_t i = 0u; i < expected.size(); ++i)
@@ -269,7 +269,7 @@ TEST(CookedWriterTest, ReferencesReachTheSinkWithTheirEdgeFlagsAndImportIndices)
 	ASSERT_TRUE(cooked::WriteValue(*registry.Registry, refs, &value, cooked::EVariant::Dev, devSink.Get(), devBytes));
 	ASSERT_EQ(devSink.Calls.size(), 9u);
 	EXPECT_EQ(devSink.Calls[6].Target, 7u);
-	EXPECT_EQ(devSink.Calls[6].Flags, EDepFlags::EditorOnly);
+	EXPECT_EQ(devSink.Calls[6].Flags, EDepFlags::EditorOnly);   // a soft reference
 	EXPECT_EQ(devBytes.size(), 48u);
 }
 
