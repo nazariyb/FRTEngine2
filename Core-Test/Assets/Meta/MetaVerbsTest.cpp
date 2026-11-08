@@ -11,7 +11,9 @@
 // migration, and `migrate` refuses it before writing a meta; `resave --metas` rewrites only the metas that
 // are not canonical.
 // Every crash point of `migrate metas`, `fix` and `resave --metas` is rolled forward in-process, and `migrate metas` and
-// `fix` each have one real killed child (edit [37]: the last two of M4's six). Trees hold at most eight files.
+// `fix` each have one real killed child (edit [37]: the last two of M4's six); once one `resave --metas` op is left
+// unfinished in the journal, the writer's later ops are not run (the resaves' shared run, MetaVerbs.h). Trees hold at
+// most eight files, but for that test (MaxResaveSteps + 1 orphan metas, the fewest that make two ops).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -706,6 +708,46 @@ TEST(MetaVerbs, ResaveMetasRewritesOnlyMetasThatAreNotCanonicalAndEveryCrashPoin
 	{
 		EXPECT_EQ(std::count(call.Files.begin(), call.Files.end(), tree.Vcs("Canonical.png.meta")), 0) << "a canonical meta is not checked out";
 	}
+}
+
+
+// Once an op is left unfinished in the writer's journal, resave --metas runs none of the writer's later ops (the resaves'
+// shared run, RunResaveOps): the next run rolls the unfinished one forward first, and the rest would be stale behind it or
+// refused for the same cause. Each is named. MaxResaveSteps + 1 orphan metas (no sources to write): the fewest that make
+// two ops.
+TEST(MetaVerbs, ResaveMetasRunsNoFurtherOpOnceOneIsLeftUnfinished)
+{
+	CVerbTree tree("Незавершений перезапис метаданих");
+	const auto metaOf = [] (uint32 Index) { return FString::Format("Gone{:04}.png", Index); };
+	const auto messyOf = [] (uint32 Index) { return FString::Format("Guid: 5d1e7a3b9c0f42d68e1a2b3c4d{:06x}\nFormatVersion: 1\n", Index); };
+	for (uint32 i = 0u; i <= MaxResaveSteps; ++i)
+	{
+		tree.WriteMeta(metaOf(i), messyOf(i));
+	}
+	CVerbRig rig(tree);
+	ASSERT_TRUE(rig.bOpened);
+	const MountId mounts[] = { ProjectMountId };
+	CAssetWriter& writer = *rig.Repairs().GetWriterOf(ProjectMountId);
+	SResaveMetasResult planned;
+	const std::vector<SAssetOp> ops = PlanResaveMetas(writer, rig.View(), mounts, planned);
+	ASSERT_EQ(ops.size(), 2u);
+	const FString last = metaOf(MaxResaveSteps) + ".meta";
+	ASSERT_EQ(ops[1].Steps.size(), 1u);
+	ASSERT_EQ(ops[1].Steps[0].Path, P(last));
+
+	writer.SetStopAfterStepForTest(1u);
+	const SResaveMetasResult result = ResaveMetas(*rig.Registry, mounts, false);
+	writer.SetStopAfterStepForTest(~0u);
+	EXPECT_TRUE(std::find(result.Rewritten.begin(), result.Rewritten.end(), P(last)) == result.Rewritten.end());
+	EXPECT_EQ(tree.Read(last), messyOf(MaxResaveSteps)) << "the second op did not run";
+	const SDiagnostic* notRun = Find(result.Problems, 0u, P(last));
+	ASSERT_NE(notRun, nullptr) << Describe(result.Problems).CStr();
+	EXPECT_TRUE(notRun->Message.Contains("not run: 1 meta from")) << notRun->Message.CStr();
+	EXPECT_TRUE(notRun->Message.Contains("left unfinished in the journal")) << notRun->Message.CStr();
+	EXPECT_TRUE(std::is_sorted(result.Problems.begin(), result.Problems.end(), [] (const SDiagnostic& A, const SDiagnostic& B)
+	{
+		return LessPortableThenBytes(A.Subject, B.Subject);
+	})) << "one order whatever the writers";
 }
 
 

@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "Core.h"
@@ -91,6 +92,30 @@ struct SResaveMetasResult
 [[nodiscard]] FRT_CORE_API std::vector<SAssetOp> PlanResaveMetas (const CAssetWriter& Writer, const CRegistryView& View,
 	std::span<const MountId> Mounts, SResaveMetasResult& Out);
 
-// Plans, then runs each op through the writer of its mount and rescans what changed. bDryRun: plans only.
+// Plans, then runs each op through the writer of its mount and rescans what changed (bDryRun: plans only), through the
+// resaves' shared run below: writers in the order Mounts names them, the lists sorted by path, and once an op is left
+// unfinished in a writer's journal, that writer's other ops are not run (each named in Problems).
 [[nodiscard]] FRT_CORE_API SResaveMetasResult ResaveMetas (CAssetRegistry& Registry, std::span<const MountId> Mounts, bool bDryRun);
+
+/**
+ * The run both resaves share (resave --metas here, resave --type|--redirected in DocumentWriters.h), so that they keep one
+ * writer order and one rule for an unfinished op.
+ * - GroupMountsByWriter: each writer of Mounts once, with the mounts it writes (/Project and its plugins share the owner
+ *   root's), in the order Mounts first names it, so that the ops run in the same order every time.
+ * - RunResaveOps: Writer runs Ops in order. An op that fails leaves nothing written, or what the journal finishes on the
+ *   writer's next run; once one is left unfinished in the journal, the rest are not run (the next run rolls that one
+ *   forward first, and the rest would be stale behind it or refused for the same cause), each named in Problems as "not
+ *   run: N <Noun>s from <path> on". An op's steps are released once it ran.
+ */
+struct SResaveRun
+{
+	std::vector<FString> Rewritten;      // the steps of every op that ran
+	std::vector<FString> Touched;        // what the registry reads again: Rewritten, and a failed op's steps that changed the disk
+	std::vector<SDiagnostic> Problems;   // the writer's and the VCS's refusals, and the ops not run
+	bool bAllRan = true;                 // every op ran
+};
+
+[[nodiscard]] FRT_CORE_API std::vector<std::pair<CAssetWriter*, std::vector<MountId>>> GroupMountsByWriter (CAssetRepairs& Repairs,
+	std::span<const MountId> Mounts);
+FRT_CORE_API void RunResaveOps (CAssetWriter& Writer, std::span<SAssetOp> Ops, FStringView Noun, SResaveRun& Run);
 }

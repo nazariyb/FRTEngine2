@@ -900,25 +900,8 @@ SResaveDocumentsResult ResaveDocuments (CAssetRegistry& Registry, std::span<cons
 	{
 		return out;
 	}
-	// Each writer once, with the mounts it writes (/Project and its plugins share the owner root's), in the order Mounts
-	// first names it, so that the ops run in the same order every time.
-	std::vector<std::pair<CAssetWriter*, std::vector<MountId>>> byWriter;
-	for (const MountId mount : Mounts)
-	{
-		CAssetWriter* writer = repairs->GetWriterOf(mount);
-		if (writer == nullptr)
-		{
-			continue;
-		}
-		auto found = std::find_if(byWriter.begin(), byWriter.end(), [writer] (const auto& Entry) { return Entry.first == writer; });
-		if (found == byWriter.end())
-		{
-			found = byWriter.insert(byWriter.end(), { writer, {} });
-		}
-		found->second.push_back(mount);
-	}
 	std::vector<FString> touched;
-	for (auto& [writer, mounts] : byWriter)
+	for (const auto& [writer, mounts] : GroupMountsByWriter(*repairs, Mounts))
 	{
 		SResaveDocumentsResult planned;
 		std::vector<SAssetOp> ops = PlanResaveDocuments(*writer, Registry.Live(), mounts, Options, planned);
@@ -932,47 +915,15 @@ SResaveDocumentsResult ResaveDocuments (CAssetRegistry& Registry, std::span<cons
 			out.Rewritten.insert(out.Rewritten.end(), planned.Rewritten.begin(), planned.Rewritten.end());
 			continue;
 		}
-		bool bAllRan = true;
-		bool bUnfinished = false;
-		for (SAssetOp& op : ops)
-		{
-			if (bUnfinished)
-			{
-				// The op left in the journal is rolled forward first by the writer's next run, and this one would be stale
-				// behind it or refused for the same cause: not run now (as CAssetRepairs runs a round's ops).
-				out.Problems.push_back(MakeProblem(writer->GetMounts(), ESeverity::Error, 0u, op.Steps.front().Path, FString::Format("not run: {} "
-					"document{} from {} on, because an earlier resave op was left unfinished in the journal; run resave again", op.Steps.size(),
-					op.Steps.size() == 1u ? "" : "s", ToDisplayText(op.Steps.front().Path))));
-				continue;
-			}
-			const SAssetCommandResult result = RunAssetOp(*writer, op);
-			if (!result.IsOk())
-			{
-				// Nothing of it was written, or what was is the journal's: the next run of the writer finishes it.
-				bAllRan = false;
-				bUnfinished = result.Report.bLeftUnfinished;
-				out.Problems.insert(out.Problems.end(), result.Problems.begin(), result.Problems.end());
-				if (result.Report.bChangedDisk)
-				{
-					for (const SAssetOpStep& step : op.Steps)
-					{
-						touched.push_back(step.Path);
-					}
-				}
-				continue;
-			}
-			for (const SAssetOpStep& step : op.Steps)
-			{
-				out.Rewritten.push_back(step.Path);
-				touched.push_back(step.Path);
-			}
-			// Its bytes are written: not held until the writer's last op ran.
-			std::vector<SAssetOpStep>().swap(op.Steps);
-		}
-		if (bAllRan)
+		SResaveRun run;
+		RunResaveOps(*writer, ops, "document", run);
+		if (run.bAllRan)
 		{
 			out.Dropped += planned.Dropped;
 		}
+		out.Rewritten.insert(out.Rewritten.end(), run.Rewritten.begin(), run.Rewritten.end());
+		out.Problems.insert(out.Problems.end(), run.Problems.begin(), run.Problems.end());
+		touched.insert(touched.end(), run.Touched.begin(), run.Touched.end());
 	}
 	// One order whatever the writers: by path.
 	const auto byPath = [] (const auto& A, const auto& B) { return LessPortableThenBytes(A, B); };
