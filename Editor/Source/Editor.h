@@ -66,8 +66,9 @@ class CEditorSmokeTest;
 class CEditor
 {
 public:
-	// Module is loaded; the editor reloads it when a newer build appears.
-	CEditor (CEngine& Engine, CGameModule& Module);
+	// The engine's game module (CEngine::GetGameModule) is loaded; the editor has the engine reload it when a newer
+	// build appears.
+	explicit CEditor (CEngine& Engine);
 	~CEditor ();
 	CEditor (const CEditor&) = delete;
 	CEditor& operator= (const CEditor&) = delete;
@@ -132,7 +133,7 @@ private:
 	int32 ResolveViewport (EViewportTarget Target) const;
 
 	CEngine& Engine;
-	CGameModule& Module;
+	CGameModule& Module;                               // the engine's (CEngine::GetGameModule)
 	double NextGamePoll = 0.0;                         // UI time to look for a newer build again
 	uint32 GameReloads = 0u;
 	bool bBuiltWorld = false;                          // BuildEditWorld ran once

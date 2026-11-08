@@ -56,10 +56,10 @@ bool HasAnyModifier (SFlags<input::EInputModifier> Modifiers)
 }
 }
 
-CEditor::CEditor (CEngine& InEngine, CGameModule& InModule)
+CEditor::CEditor (CEngine& InEngine)
 	: Engine(InEngine)
-	, Module(InModule)
-	, Play(InEngine, InModule)
+	, Module(InEngine.GetGameModule())
+	, Play(InEngine)
 	, Viewports { { EViewportKind::Scene, "Scene" }, { EViewportKind::Game, "Game" } }
 {
 }
@@ -539,13 +539,14 @@ void CEditor::ReloadGame ()
 
 	// Everything holding the module's code goes before it does (CGameModule): the session's
 	// game instance and world, then the edit world, whose component pools the game made. Their
-	// GPU data may still be in flight.
+	// GPU data may still be in flight. Then the engine reloads it, through its release barrier
+	// (CEngine::ReloadGameModule).
 	StopPlay();
 	Engine.GetRenderer()->FlushCommandQueue();
 	EditWorld.reset();
 
 	GameProblem.Clear();
-	if (!Module.Load(name))
+	if (!Engine.ReloadGameModule())
 	{
 		GameProblem = FString::Format("No game: module '{}' did not load (see the log)", name);
 	}

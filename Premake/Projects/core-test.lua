@@ -23,6 +23,8 @@ project "Core-Test"
 	removefiles { rootpath("%{prj.name}/TestModule/**.cpp") }
 	-- Game sources of the frozen templates (below): games of their own, never test code.
 	removefiles { rootpath("%{prj.name}/FrozenTemplates/**") }
+	-- Core-TestGame's and Core-TestGameStale's sources (below): game modules the tests load.
+	removefiles { rootpath("%{prj.name}/TestGame/**") }
 
 	includedirs
 	{
@@ -34,8 +36,10 @@ project "Core-Test"
 
 	defines { "_CONSOLE" }
 
-	-- AssetTool: its tests run the executable beside Core-Test (Core-Test/AssetTool).
-	dependson { "Core-TestModule", "AssetTool" }
+	-- AssetTool: its tests run the executable beside Core-Test (Core-Test/AssetTool). The test game modules and
+	-- the frozen Blank template: Core-Test/Engine/GameModuleTest.cpp loads them (Debug and Development; in Release
+	-- the test games build nothing and the tests that need them skip).
+	dependson { "Core-TestModule", "AssetTool", "Core-TestGame", "Core-TestGameStale", "FrozenTemplate-Blank" }
 
 	useCore()
 	useGoogleTest()
@@ -75,6 +79,52 @@ project "Core-TestModule"
 	engineWarnings()
 	engineSourceCharset()
 	applyPrecision()
+
+
+----------------------------------------------
+---------  Core-TestGame(Stale)  -------------
+----------------------------------------------
+-- Real game modules for the tests (Core-Test/TestGame/TestGame.h): FRT_IMPLEMENT_GAME_MODULE, linking Core the way a
+-- game does (useCore, no precompiled header), loaded through CGameModule beside Core-Test. Core-TestGame is the game
+-- the module tests load, unload with work in flight and reload (Core-Test/Engine/GameModuleTest.cpp); its
+-- RegisterTypes reads FRT_TEST_GAME_VARIANT, and its reflected types arrive with the registry's port (F5).
+-- Core-TestGameStale is a game built for the ABI version before this one, which the loader must refuse. Debug and
+-- Development only: Release links the game into the executable (Core-Test links none), so there the projects build
+-- nothing, like AssetTool.
+local function testGameProject(Name, SourceDir)
+	project (Name)
+	location (rootpath("Core-Test/TestGame/" .. SourceDir))
+
+	kind "SharedLib"
+	filter "configurations:Release*"
+		kind "Utility"
+	filter {}
+	-- As a game's (gameProject): hot reload loads a copy, and the DLL names its PDB without a directory.
+	filter "configurations:not Release*"
+		linkoptions { "/PDBALTPATH:%{cfg.buildtarget.basename}.pdb" }
+	filter {}
+
+	defines { 'FRT_GAME_MODULE_NAME="%{prj.name}"' }
+
+	flatBinaries()
+
+	files
+	{
+		rootpath("Core-Test/TestGame/*.h"),
+		rootpath("Core-Test/TestGame/" .. SourceDir .. "/**.h"),
+		rootpath("Core-Test/TestGame/" .. SourceDir .. "/**.cpp"),
+	}
+
+	includedirs
+	{
+		rootpath("Core-Test"),
+	}
+
+	useCore()
+end
+
+testGameProject("Core-TestGame", "Game")
+testGameProject("Core-TestGameStale", "Stale")
 
 
 ----------------------------------------------

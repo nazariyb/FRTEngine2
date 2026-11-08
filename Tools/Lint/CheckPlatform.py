@@ -27,13 +27,22 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from CheckStrings import strip_comments  # noqa: E402
 
 # Directories scanned recursively, then single files (globs) scanned as they are: the asset system
-# (AssetTool, its host, included), and the infrastructure it calls (path globs, diagnostics, the log,
-# functions, CPU scopes, the memory pool, the worker pool).
+# (AssetTool, its host, included), the infrastructure it calls (path globs, diagnostics, the log,
+# functions, CPU scopes, the memory pool, the worker pool), reflection, and the engine's start-up and
+# game module (M5: modules load through Platform/Module.h).
 SCANNED_DIRS = ['Core/Source/Assets', 'Core/Source/Hash', 'Core/Source/Diagnostics', 'Core/Source/Log',
-                'Core/Source/Functional', 'Core/Source/Jobs', 'AssetTool/Source']
+                'Core/Source/Functional', 'Core/Source/Jobs', 'AssetTool/Source', 'Core/Source/Engine',
+                'Core/Source/Reflect']
 SCANNED_FILES = ['Core/Source/Platform/*.h', 'Core/Source/Containers/PathGlob.*', 'Core/Source/Profiler/CpuProfiler.*',
                  'Core/Source/Memory/MemoryPool.*']
 EXTENSIONS = ('.h', '.hpp', '.cpp', '.inl')
+# Files inside the scanned directories that are not engine code but part of an executable, each with why.
+EXEMPT_FILES = {
+    # The hosts' entry header (the launcher's and the editor's .exe include it, nothing in Core does): the D3D12
+    # Agility SDK exports must come from the executable itself, and its start-up error goes to the console or a
+    # message box before anything of the engine runs.
+    'Core/Source/Engine/HostEntry.h',
+}
 
 # OS, graphics and storage headers. Matched case-insensitively: Windows.h and windows.h are one file.
 HEADERS = (r'windows|winbase|winnt|winuser|wingdi|winreg|winerror|winternl|winioctl|minwindef|minwinbase|fileapi'
@@ -86,7 +95,7 @@ def scanned_files():
         for path in glob.glob(os.path.join(ROOT, pattern)):
             if path.endswith(EXTENSIONS):
                 files.add(os.path.relpath(path, ROOT).replace(os.sep, '/'))
-    return sorted(files)
+    return sorted(files - EXEMPT_FILES)
 
 
 def main():

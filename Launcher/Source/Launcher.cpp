@@ -44,8 +44,10 @@ namespace
 // How often a newer build of the game module is looked for.
 constexpr std::chrono::milliseconds GamePollInterval(250);
 
-int RunGameLoop (CEngine& Engine, CGameModule& Module)
+int RunGameLoop (CEngine& Engine)
 {
+	// The engine's: loaded in StartUp, reloaded through it (CEngine::ReloadGameModule).
+	const CGameModule& Module = Engine.GetGameModule();
 	config::CConfig& config = Engine.GetConfig();
 	const input::CInputSystem& device = Engine.GetInput();
 	std::cout << "Working path: " << FString::FromPath(std::filesystem::current_path()) << std::endl;
@@ -121,9 +123,9 @@ int RunGameLoop (CEngine& Engine, CGameModule& Module)
 		const float deltaSeconds = Engine.BeginFrame();
 
 #if FRT_WITH_GAME_HOT_RELOAD
-		// Between frames, everything holding the old build's code goes before the module
-		// reloads (CGameModule). A build that does not load leaves an empty world, and the next
-		// build is tried again.
+		// Between frames, everything holding the old build's code goes before the engine reloads
+		// the module (CGameModule, through its release barrier). A build that does not load leaves
+		// an empty world, and the next build is tried again.
 		if (std::chrono::steady_clock::now() >= nextGamePoll)
 		{
 			nextGamePoll = std::chrono::steady_clock::now() + GamePollInterval;
@@ -142,7 +144,7 @@ int RunGameLoop (CEngine& Engine, CGameModule& Module)
 				renderer.FlushCommandQueue();
 #endif
 				world.reset();
-				Module.Load(name);
+				Engine.ReloadGameModule();
 				const bool bBuilt = buildGame();
 				// Unload, load and the new world's BuildWorld, as the editor logs it.
 				log::Info("module", "reload: {:.1f} ms", platform::TimestampToMilliseconds(platform::ReadTimestamp() - reloadStart));
@@ -280,6 +282,8 @@ int RunLauncher ()
 	SEngineDesc desc;
 	desc.WindowTitle = gameProject.Name;
 	desc.UiIniPath = paths::GetLocalDir() / "Launcher" / "imgui.ini";
+	// The game, loaded by the engine before the asset stage (design §6.1).
+	desc.bConfiguredGameModule = true;
 	CEngine engine;
 	if (!engine.StartUp(desc))
 	{
@@ -288,12 +292,11 @@ int RunLauncher ()
 
 	int exitCode = 1;
 	{
-		CGameModule module;
-		if (module.Load(CGameModule::GetConfiguredName(engine.GetConfig())))
+		if (engine.GetGameModule().IsLoaded())
 		{
 			try
 			{
-				exitCode = RunGameLoop(engine, module);
+				exitCode = RunGameLoop(engine);
 			}
 			catch (const Exception& e)
 			{
