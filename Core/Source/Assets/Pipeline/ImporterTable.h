@@ -13,41 +13,59 @@
 /**
  * The importers the asset system knows (design §3.5.2-§3.5.3 "extension claims live in code", §7.2, §7.11):
  * their names, the extensions they claim, the version of their Analyze step, their main type and their
- * settings tables. Data only - the Analyze code lives with each importer - and one immutable static table, so
+ * settings type. Data only - the Analyze code lives with each importer - and one immutable static table, so
  * the rules engine (validating `Importer:`, `For:` and preset names), discovery and the importers' workers read
  * it without a lock.
  *
  * Every importer of the v1 design is named, available or not. Naming an unavailable one in a rule file is
- * not RULE001; its files are Unclaimed in M3 because FindImporterForFile skips it.
+ * not RULE001; its files are Unclaimed because FindImporterForFile skips it.
  *
- * Settings (§7.5): a table per settings struct, fields in declaration order with their defaults. In M3 no
- * field is Analyze-relevant - Analyze outputs are facts of the source (§3.5.2) - so a settings edit never
- * re-analyzes a file. Texture.Psd and Texture.Krita share Texture's table, Model.Blender takes Model.Gltf's
- * (§3.5.2 "settings are typed by importer").
+ * Settings (§7.5; M5 decision 8): one reflected type of role ImporterSettings per settings struct (frt.TextureSettings,
+ * frt.GltfSettings, frt.CsvTableSettings: RegisterImporterSettingsTypes, the last of Core's types), named by each row's
+ * SettingsType. Texture.Psd and Texture.Krita share Texture's type, Model.Blender takes Model.Gltf's (§3.5.2 "settings
+ * are typed by importer"). The rules engine, the meta's Settings and `explain` read a type through GetSettings: its
+ * fields in declaration order with their C++ defaults as rule-file text, read from the type registry (there is no second
+ * table of settings). A field marked EFieldFlags::AnalyzeRelevant (meta::AnalyzeRelevant) enters the AnalyzeHash, so an
+ * edit of it re-analyzes the file: the four fields of frt.CsvTableSettings are; no Texture or Model.Gltf field is
+ * (their Analyze outputs are facts of the source).
  */
 namespace frt::assets
 {
-// One settings field: its name, value kind (Enum, Int64, Double, Bool, Name, String), default as rule-file
-// text, the accepted names of an Enum field (empty otherwise), and whether its value changes Analyze's output.
+/**
+ * One field of an importer's settings type, as the rules engine reads and writes it: a view of the reflected field
+ * (CTypeRegistry's copy: Name and EnumValues point into registry storage, which lives as long as the process). Kind says
+ * how its text is read and written (Enum, Int64 for any integer, Double for float and double, Bool, String); Default
+ * is the C++ default as rule-file text ("Srgb", "0", "1", ""); EnumValues are an Enum field's entry names in declaration
+ * order; bAnalyzeRelevant is the field's EFieldFlags::AnalyzeRelevant.
+ */
 struct SSettingsField
 {
-	FStringLiteral Name;
-	ETagType Kind;
-	FStringLiteral Default;
-	std::span<const FStringLiteral> EnumValues;
-	bool bAnalyzeRelevant;
+	FStringView Name;
+	ETagType Kind = ETagType::None;
+	FString Default;
+	std::span<const FStringView> EnumValues;
+	bool bAnalyzeRelevant = false;
+	reflect::TypeId Type = reflect::InvalidTypeId;   // the field's reflected type
 };
 
-struct SSettingsTable
+/**
+ * An importer's settings type as GetSettings derives it from the type registry. Name is the first importer of the table
+ * that uses it ("Texture", "Model.Gltf", "DataTable.Csv"): rule-file messages, presets and `explain` print it. TypeName
+ * is the reflected type's name. One schema per type, so two importers with the same type share the same pointer.
+ */
+struct SSettingsSchema
 {
-	FStringLiteral Name;
+	FStringView Name;
+	FStringView TypeName;
+	reflect::TypeId Type = reflect::InvalidTypeId;
 	std::span<const SSettingsField> Fields;
 };
 
 /**
  * One importer. Extensions start with '.' and may have several dots (".frtmat.yml"). AnalyzeVersion is a
  * constant made with `FRT.bat assets newguid`, never a build stamp: a new GUID re-analyzes every file the
- * importer claims, on every machine. Settings is null for an importer without settings.
+ * importer claims, on every machine. SettingsType names the reflected settings type; empty for an importer without
+ * settings.
  */
 struct SImporterDesc
 {
@@ -55,8 +73,12 @@ struct SImporterDesc
 	std::span<const FStringLiteral> Extensions;
 	SGuid AnalyzeVersion;
 	EAssetTypeIndex MainType;                       // the main record's asset type (its reflected type: GetReflectedTypeOf)
-	const SSettingsTable* Settings;
+	FStringLiteral SettingsType;
 	bool bAvailable;
+
+	// The importer's settings type read from the type registry (one schema per type, built on first use, safe on any
+	// thread); null for an importer without settings, or before RegisterCoreTypes registered the type.
+	[[nodiscard]] FRT_CORE_API const SSettingsSchema* GetSettings () const noexcept;
 
 	// The main record's type for a file this importer reads: MainType, except where one extension decides
 	// otherwise (Input.Legacy: .frtinputmap is an frt.InputActionMap, .frtinputaction an frt.InputAction).
@@ -76,13 +98,18 @@ struct SImporterDesc
 // a bare name or a path; only its end is read.
 [[nodiscard]] FRT_CORE_API const SImporterDesc* FindImporterForFile (FStringView FileName) noexcept;
 
-// The stem of a file name, the record's $Name and an input map's PrimaryName: without the longest extension any
-// importer of the table claims, available or not ("Wood.frtmat.yml" -> "Wood"), else without its last extension;
-// a dot-name keeps its dot (".gitkeep"). Views LeafName.
+// The stem of a file name (§10.2; M5 decision 21), the record's $Name and a primary asset's name: the name up to its
+// first dot ("Wood.frtmat.yml" -> "Wood", "Ammo.table.csv" -> "Ammo", "Rock.Albedo.png" -> "Rock"). Leading dots belong
+// to the name (".gitkeep" stays ".gitkeep", ".hidden.png" is ".hidden"). Views LeafName.
 [[nodiscard]] FRT_CORE_API FStringView GetAssetStem (FStringView LeafName) noexcept;
 
-// The index of the settings field named Name in Table (portable fold), or -1.
-[[nodiscard]] FRT_CORE_API int32 FindSettingsField (const SSettingsTable& Table, FStringView Name) noexcept;
+// The index of the settings field named Name in Schema (portable fold), or -1.
+[[nodiscard]] FRT_CORE_API int32 FindSettingsField (const SSettingsSchema& Schema, FStringView Name) noexcept;
+
+// Registers the importers' settings types (frt.TextureSettings, frt.GltfSettings, frt.CsvTableSettings and their enums)
+// as Core types. reflect::RegisterCoreTypes calls it last, after every other Core type, so no earlier TypeId moves.
+// Main thread; idempotent.
+FRT_CORE_API void RegisterImporterSettingsTypes ();
 
 
 // Where an effective value came from (design §3.5.2 "Provenance"): File per the diagnostics convention (the
@@ -92,15 +119,18 @@ struct SImporterDesc
 // is the importer's default.
 struct SProvenance { FString File; uint32 Line = 0; int32 RuleIndex = -1; };
 
-// One field's effective value: Field indexes the table's Fields, Text is its value as rule-file text.
+// One field's effective value: Field indexes the schema's Fields, Text is its value as rule-file text.
 struct SSettingValue { uint16 Field = 0; FString Text; SProvenance Source; };
 
 /**
  * A file's resolved importer settings: every field of Table present, defaults included, in field order.
  * AnalyzeHash covers the Analyze-relevant fields only - XXH3 of their name/value pairs in field order - so it
- * is 0 for a table without such fields (all of M3).
+ * is 0 for a type without such fields (Texture, Model.Gltf).
  */
-struct SResolvedSettings { const SSettingsTable* Table = nullptr; std::vector<SSettingValue> Values; uint64 AnalyzeHash = 0; };
+struct SResolvedSettings { const SSettingsSchema* Table = nullptr; std::vector<SSettingValue> Values; uint64 AnalyzeHash = 0; };
+
+// The effective text of the field named Name (portable fold); empty when Settings has no such field.
+[[nodiscard]] FRT_CORE_API FStringView FindSettingValue (const SResolvedSettings& Settings, FStringView Name) noexcept;
 
 /**
  * A record's AnalyzeStamp (§5.2 ASSETS): XXH3_64 (seed 0) over the 16 bytes of AnalyzeVersion followed by

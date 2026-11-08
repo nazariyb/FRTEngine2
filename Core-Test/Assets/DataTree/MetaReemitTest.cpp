@@ -99,8 +99,8 @@ TEST (MetaReemitTest, EveryCommittedMetaOfTheEngineAndBothTemplatesReemitsByteFo
 
 TEST (MetaReemitTest, SettingsInAnUndeclaredOrderWithNonCanonicalNumbersAreCanonicalAsWritten)
 {
-	// Every settings field of every importer table, and the CSV table's four (DataTable.Csv's settings arrive as a reflected
-	// type in M5 too; until they do, they are keys like any other to the meta).
+	// Every settings field of every importer's settings type; the CSV table's four strings with spellings of their own
+	// (the meta emitter never consults a settings type: decision 14).
 	struct SNamedField
 	{
 		FString Name;
@@ -109,12 +109,12 @@ TEST (MetaReemitTest, SettingsInAnUndeclaredOrderWithNonCanonicalNumbersAreCanon
 	std::vector<std::pair<FString, std::vector<SNamedField>>> tables;
 	for (const SImporterDesc& importer : GetImporters())
 	{
-		if (importer.Settings == nullptr)
+		if (importer.GetSettings() == nullptr || importer.Name == "DataTable.Csv")
 		{
 			continue;
 		}
 		std::vector<SNamedField> fields;
-		for (const SSettingsField& field : importer.Settings->Fields)
+		for (const SSettingsField& field : importer.GetSettings()->Fields)
 		{
 			fields.push_back({ FString(field.Name), MakeSpellings(field) });
 		}

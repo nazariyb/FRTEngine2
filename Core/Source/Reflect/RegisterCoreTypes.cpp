@@ -5,13 +5,16 @@
 #include "Containers/Array.h"
 #include "Containers/String.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Pipeline/ImporterTable.h"
 #include "Reflect/ReflectMacros.h"
 
 
 /**
  * Core's reflected types (design §6.2, M5 decision 9), registered once by CEngine::StartUp (and Core-Test's main) before
  * any module registers, in this order: the builtin scalars, the custom value types, frt.DataTable, the import-facts
- * types, then the asset types (assets::RegisterCoreAssetTypes). Importer settings types (J5) are appended after them.
+ * types, then the asset types (assets::RegisterCoreAssetTypes), then the importers' settings types
+ * (assets::RegisterImporterSettingsTypes: frt.TextureSettings, frt.GltfSettings, frt.CsvTableSettings and their enums), last,
+ * so that no earlier TypeId moves.
  *
  * The import-facts types describe what an importer's Analyze records for its assets: their Searchable fields are M4's
  * static tag keys exactly (name, ETagType, flags, column order; Name tags through meta::TagAsName), so a record's type
@@ -152,5 +155,7 @@ void RegisterCoreTypes ()
 	}
 	// The asset types follow (design §6.2): F5's cross-owner line, approved by the orchestrator.
 	assets::RegisterCoreAssetTypes(assets::CAssetTypeRegistry::Get());
+	// The importers' settings types, after every other Core type (M5 decision 8): ImporterTable.cpp declares them.
+	assets::RegisterImporterSettingsTypes();
 }
 }

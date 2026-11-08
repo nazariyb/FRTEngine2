@@ -25,11 +25,13 @@
  * building anything - the record's type, typed tags, sub-entries (glTF meshes, materials, images; table rows),
  * declared edges (glTF URIs, legacy texture paths, input actions, $asset references), companions (glTF buffers and unclaimed images: no edge, no record of their own)
  * and diagnostics. One importer per available row of ImporterTable: Texture, Model.Gltf, Material.Legacy,
- * Input.Legacy, Raw, Document (M5: `.frt` data assets and tables, DocumentImporter.h).
+ * Input.Legacy, Raw, Document (M5: `.frt` data assets and tables, DocumentImporter.h), DataTable.Csv (M5: CSV tables,
+ * CsvTableImporter.h).
  *
- * Analyze outputs are facts of the source (§3.5.2): no M3 settings field is Analyze-relevant, so the settings are
- * passed for the interface's sake and the AnalyzeStamp (MakeAnalyzeStamp of the importer's AnalyzeVersion and the
- * settings' AnalyzeHash) changes only with a new importer version.
+ * Analyze outputs are facts of the source (§3.5.2), so no Texture or Model.Gltf setting is Analyze-relevant and their
+ * AnalyzeStamp (MakeAnalyzeStamp of the importer's AnalyzeVersion and the settings' AnalyzeHash) changes only with a new
+ * importer version; DataTable.Csv's four settings are (how the file is read, which row type gathers it), so an edit of
+ * one re-analyzes the files it applies to.
  *
  * Threading: importers are stateless singletons; Analyze is const and runs on CWorkerPool workers, many at once.
  * Everything here is std containers and FString (the CRT heap), never the engine's memory pool: the legacy readers
@@ -174,7 +176,8 @@ FRT_CORE_API void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMoun
  * The file's meta `SubAssets` (§3.2, §4.3) over Analyze's sub-entries, after RemoveSubEntries and before
  * AppendRecordUpsert:
  * - Renamed (new label: old label): the sub-entry of the new label keeps the old label's id (MakeSubId of it), and
- *   the edges it declares move with it; an id another sub-entry has is a warning and the rename is skipped;
+ *   the edges it declares move with it; an id another sub-entry has is a warning and the rename is skipped. A table
+ *   row is named "row:<key>" there ("row:GoldPile": "row:Gold", §3.6: a CSV has no `$id`);
  * - Remap (label: external `$asset` reference): the sub-entry gains a Hard | Declared edge to that asset, FieldPath
  *   "SubAssets.Remap.<label>" (an extracted material replacing an imported one is used where the model is);
  * - Overrides (label: settings): settings of that sub-asset's build; no sub-entry tag of M4 is a setting, so they only

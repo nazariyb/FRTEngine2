@@ -55,7 +55,7 @@ class HDataNode;
  *	- Importer: `Scan.Raw` (any chain file) gives `Raw`; else the first matching `Match`-only rule that sets
  *	  `Importer:`; else the extension claim (FindImporterForFile). An importer in `Importers.Exclude` (any chain
  *	  file) leaves the file Unclaimed (explain names the exclusion), and so does a rule naming an importer that is
- *	  not available in M3 (Document, Texture.Psd, Texture.Krita, Model.Blender, DataTable.Csv). Only `Scan.Quiet`
+ *	  not available yet (Texture.Psd, Texture.Krita, Model.Blender until M9c). Only `Scan.Quiet`
  *	  (any chain file) marks an Unclaimed file quiet, so that it raises no RULE002 (§3.5.2: unclaimed files are
  *	  never silently dropped; bQuiet is computed for Unclaimed files only; a claimed file is never quiet).
  *	- Rules: evaluated deepest file first, inside a file in order; every matching rule contributes and, per field,
@@ -68,7 +68,7 @@ class HDataNode;
  *	  settings table (Texture.Psd and Texture.Krita share Texture's, Model.Blender takes Model.Gltf's). Labels
  *	  accumulate. `Final: true` stops evaluation for that file, outer files included; the `Final` of a `Type` or
  *	  `Label` rule never stops the importer or an Analyze-relevant setting, so those never depend on Analyze.
- *	  Fields no rule sets take the importer's defaults (SSettingsTable).
+ *	  Fields no rule sets take the C++ defaults of the importer's settings type (SImporterDesc::GetSettings).
  *	- Presets `<Importer>/<Name>` are typed by that importer's settings table; a rule's preset resolves to the
  *	  innermost definition along F's chain (a project preset with an engine preset's name replaces it in that
  *	  mount; Explain notes the shadowing). A preset a rule names must be defined in its own file or an outer one

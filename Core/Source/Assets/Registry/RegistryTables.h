@@ -898,9 +898,8 @@ inline constexpr uint32 RuleLabelBit = 1u << 31u;   // SRegistryTables::Labels: 
 	return Type < Tables.Types.size() && Tables.Types[Type].Type == Type ? &Tables.Types[Type] : nullptr;
 }
 
-// GetAssetStem (ImporterTable.h: the record's $Name) of a file's leaf name, the same answer for every name: an ASCII
-// name compares its lowered tail with the importers' extensions, lowered once, instead of folding a compare per
-// extension (about 200 ns a name, most of what interning the stems cost a load); any other name asks GetAssetStem.
+// GetAssetStem (ImporterTable.h: the record's $Name) of a file's leaf name. Since the stem ends at the first dot (M5
+// decision 21) it is one scan of the name, so this only forwards; it stays for the registry's callers.
 [[nodiscard]] FRT_CORE_API FStringView GetRecordStem (FStringView LeafName) noexcept;
 
 // The order SFilesTable::PathRank keeps: folded path bytes, then path bytes, then the row (two live files never

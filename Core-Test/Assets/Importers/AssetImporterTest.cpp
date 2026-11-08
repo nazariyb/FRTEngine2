@@ -73,9 +73,9 @@ TEST(AssetImporterTest, AnalyzeFileSetsTheImportStatus)
 	EXPECT_TRUE(result.Tags.empty());   // reset first
 
 	// A rule may name an importer this build does not have: the record says so.
-	EXPECT_FALSE(AnalyzeFile(*SAnalyzeInput::FromMount(project, "/Project/Data/table.frt"), MakeSettings(FindImporter("DataTable.Csv")), result));
+	EXPECT_FALSE(AnalyzeFile(*SAnalyzeInput::FromMount(project, "/Project/Data/table.frt"), MakeSettings(FindImporter("Texture.Psd")), result));
 	EXPECT_EQ(result.Status, EImportStatus::ImporterUnavailable);
-	EXPECT_EQ(result.Type, reflect::core_types::Get().Unknown);
+	EXPECT_EQ(result.Type, reflect::core_types::Get().Texture);   // the importer's main type
 	ASSERT_EQ(result.Diagnostics.size(), 1u);
 	EXPECT_EQ(result.Diagnostics[0].Severity, ESeverity::Info);
 

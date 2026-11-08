@@ -1,0 +1,75 @@
+#pragma once
+
+#include <vector>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Containers/String.h"
+#include "Diagnostics/Diagnostics.h"
+#include "Reflect/Csv.h"
+#include "Reflect/DataTree.h"
+#include "Reflect/TypeDesc.h"
+
+
+/**
+ * The DataTable.Csv importer (design §3.6, §5.5, §7.11; M5 decision 7, piece J5): Analyze of a CSV data table by its row
+ * type. CSV is generic, so the importer claims no extension: a `.csv` file is a table only where a rule (`Importer:
+ * DataTable.Csv`) or its meta (`Importer: DataTable.Csv`) says so. Its settings type is frt.CsvTableSettings: Delimiter,
+ * DecimalSeparator, KeyColumn (empty: the first column) and RowType, all four Analyze-relevant, so editing one in the
+ * meta or a rule re-analyzes exactly the files it applies to.
+ *
+ * 1. Read the file whole, hashing it in the same pass (ReadWholeFileHashed). A UTF-16 file is transcoded; anything else
+ *    is read as it is stored, so the codec sees (and warns about) a UTF-8 byte order mark; text that is not UTF-8 is a
+ *    DATA008 error and no rows.
+ * 2. The row type: RowType must name a registered type of role TableRow (or one of its FormerTypeNames: the record is
+ *    LoadedThroughRedirect), else TYPE001 at Settings.RowType and the rows are gathered schema-free (Schemaless;
+ *    StaleTags too for a name no module registered yet, so that a module load that registers it analyzes the file
+ *    again). A table whose type frt.DataTable the Types filter excludes is registered without being read further.
+ * 3. The one CSV codec (Reflect/Csv.h) reads the text into the `.frt` table shape, `Rows: { key: { column: cell } }`, with
+ *    its DATA008 and ROW001 problems at their cells' lines and columns.
+ * 4. Columns map to the row type's fields by serialized name (MapCsvColumns): a field's name or one of its FormerNames,
+ *    a dotted column (`Recoil.Pitch`) for a field of a nested struct, at any depth. A column whose field a cell cannot
+ *    hold - an array, a keyed array, a string map, a struct without a field named, a flag set, a custom value - is
+ *    DATA006 (use a `.frt` table); a column that names no field is TYPE003. Each is reported once, at its header cell,
+ *    and its cells are not read. A missing column, and an empty cell, mean "default".
+ * 5. GatherFromTree (Pipeline/Gather.h) over the mapped tree, exactly as for an equal `.frt` table: the same RowIds
+ *    (MakeSubId("row:" + key); CSV has no `$id`, so a renamed row keeps its id through the meta's SubAssets.Renamed,
+ *    `"row:NewKey": "row:OldKey"`), tags, edges and row problems. Number cells are given their YAML spelling for the
+ *    file's DecimalSeparator (ReadCsvNumber), a bool cell's TRUE/False its lower case; enum cells hold names; reference
+ *    cells hold one of §4.4's three string forms: a mount path (a Path edge), `Alias:Name` or `DataTable:T#Row` (name
+ *    edges the registry resolves).
+ *
+ * Tables are primary with alias DataTable: the record has ERecordFlags::Primary and PrimaryName = the file's stem
+ * (`Ammo.table.csv` is DataTable:Ammo). Safe on workers; reads nothing but the file, the type registry and the context.
+ */
+namespace frt::assets
+{
+/**
+ * What MapCsvColumns made of a CSV's columns for RowType: the mapped tree (`Rows: { key: { field: value } }`, nested maps
+ * for dotted columns, every scalar at its cell's line and column) and the problems of the columns (TYPE003, DATA006;
+ * Subject and File left to the caller). bThroughRedirect: a column named its field by a FormerName (the record is
+ * LoadedThroughRedirect, as a `.frt` table read through one is).
+ */
+struct SCsvMapping
+{
+	reflect::CDataTree Tree;
+	std::vector<SDiagnostic> Diagnostics;
+	bool bThroughRedirect = false;
+};
+
+/**
+ * Maps Csv (ReadCsv's result) to the fields of RowType (a bound TableRow type) as step 4 above says, writing number cells
+ * with DecimalSeparator ('.' or ',') as YAML numbers. False only when the tree cannot be built (OutError says why).
+ */
+[[nodiscard]] FRT_CORE_API bool MapCsvColumns (const reflect::SCsvReadResult& Csv, reflect::TypeId RowType, char DecimalSeparator, SCsvMapping& Out,
+	SDiagnostic* OutError = nullptr);
+
+// The most a CSV table is read for (a 50k-row table is a few MB).
+inline constexpr uint64 MaxCsvTableBytes = 256ull * 1024u * 1024u;
+
+namespace importers
+{
+[[nodiscard]] const IAssetImporter& GetCsvTableImporter () noexcept;
+}
+}

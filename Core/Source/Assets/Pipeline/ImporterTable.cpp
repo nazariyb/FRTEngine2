@@ -1,10 +1,105 @@
 #include "Assets/Pipeline/ImporterTable.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstring>
 #include <iterator>
+#include <memory>
+#include <mutex>
+#include <new>
 
+#include "Asserts.h"
 #include "Assets/AssetTypes.h"
 #include "Hash/StableHash.h"
+#include "Reflect/ReflectMacros.h"
+#include "Reflect/TypeRegistry.h"
+
+
+/**
+ * The importers' settings types (§7.5; M5 decision 8): plain reflected structs of role ImporterSettings, registered as
+ * Core types after every other one (RegisterImporterSettingsTypes). Field order, names, defaults and enum entry names are
+ * M3's settings tables exactly, so every AnalyzeHash, AnalyzeStamp, RulesHash and the settings part of the rules
+ * semantics hash stay what they were; frt.CsvTableSettings is new with DataTable.Csv (M5 decision 7), and its four
+ * fields are Analyze-relevant: they decide how the CSV is read and which row type gathers it.
+ */
+namespace frt::assets::importer_settings
+{
+enum class ETextureColorSpace : uint8 { Srgb, Linear, Normal };
+enum class ETextureMips : uint8 { Box, None };
+enum class ETextureCompression : uint8 { None };
+enum class EGltfHierarchy : uint8 { Flatten, Preserve };
+enum class EGltfTangents : uint8 { Generate, Import };
+
+struct STextureSettings
+{
+	ETextureColorSpace ColorSpace = ETextureColorSpace::Srgb;
+	ETextureMips Mips = ETextureMips::Box;
+	ETextureCompression Compression = ETextureCompression::None;
+	int64 MaxSize = 0;                     // 0: the source's size
+};
+
+struct SGltfSettings
+{
+	EGltfHierarchy Hierarchy = EGltfHierarchy::Flatten;
+	EGltfTangents Tangents = EGltfTangents::Generate;
+	double ScaleFactor = 1.0;
+};
+
+// How DataTable.Csv reads a CSV table (§3.6): one character each for the delimiter and the decimal separator ('.' or
+// ','), the key column's name (empty: the first column), and the row type (a reflected TableRow type's name).
+struct SCsvTableSettings
+{
+	FString Delimiter = FString(",");
+	FString DecimalSeparator = FString(".");
+	FString KeyColumn;
+	FString RowType;
+};
+}
+
+FRT_DECLARE_ENUM_REFLECTION(frt::assets::importer_settings::ETextureColorSpace,
+	FRT_ENUM_ENTRY(frt::assets::importer_settings::ETextureColorSpace, Srgb),
+	FRT_ENUM_ENTRY(frt::assets::importer_settings::ETextureColorSpace, Linear),
+	FRT_ENUM_ENTRY(frt::assets::importer_settings::ETextureColorSpace, Normal));
+FRT_DECLARE_ENUM_REFLECTION(frt::assets::importer_settings::ETextureMips,
+	FRT_ENUM_ENTRY(frt::assets::importer_settings::ETextureMips, Box),
+	FRT_ENUM_ENTRY(frt::assets::importer_settings::ETextureMips, None));
+FRT_DECLARE_ENUM_REFLECTION(frt::assets::importer_settings::ETextureCompression,
+	FRT_ENUM_ENTRY(frt::assets::importer_settings::ETextureCompression, None));
+FRT_DECLARE_ENUM_REFLECTION(frt::assets::importer_settings::EGltfHierarchy,
+	FRT_ENUM_ENTRY(frt::assets::importer_settings::EGltfHierarchy, Flatten),
+	FRT_ENUM_ENTRY(frt::assets::importer_settings::EGltfHierarchy, Preserve));
+FRT_DECLARE_ENUM_REFLECTION(frt::assets::importer_settings::EGltfTangents,
+	FRT_ENUM_ENTRY(frt::assets::importer_settings::EGltfTangents, Generate),
+	FRT_ENUM_ENTRY(frt::assets::importer_settings::EGltfTangents, Import));
+
+FRT_DECLARE_TYPE(frt::assets::importer_settings::ETextureColorSpace, "frt.TextureColorSpace");
+FRT_DECLARE_TYPE(frt::assets::importer_settings::ETextureMips, "frt.TextureMips");
+FRT_DECLARE_TYPE(frt::assets::importer_settings::ETextureCompression, "frt.TextureCompression");
+FRT_DECLARE_TYPE(frt::assets::importer_settings::EGltfHierarchy, "frt.GltfHierarchy");
+FRT_DECLARE_TYPE(frt::assets::importer_settings::EGltfTangents, "frt.GltfTangents");
+FRT_DECLARE_TYPE(frt::assets::importer_settings::STextureSettings, "frt.TextureSettings");
+FRT_DECLARE_TYPE(frt::assets::importer_settings::SGltfSettings, "frt.GltfSettings");
+FRT_DECLARE_TYPE(frt::assets::importer_settings::SCsvTableSettings, "frt.CsvTableSettings");
+
+FRT_REFLECT_STRUCT(frt::assets::importer_settings::STextureSettings, meta::ImporterSettings)
+	FRT_FIELD(ColorSpace)
+	FRT_FIELD(Mips)
+	FRT_FIELD(Compression)
+	FRT_FIELD(MaxSize)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::assets::importer_settings::SGltfSettings, meta::ImporterSettings)
+	FRT_FIELD(Hierarchy)
+	FRT_FIELD(Tangents)
+	FRT_FIELD(ScaleFactor)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::assets::importer_settings::SCsvTableSettings, meta::ImporterSettings)
+	FRT_FIELD(Delimiter, meta::AnalyzeRelevant)
+	FRT_FIELD(DecimalSeparator, meta::AnalyzeRelevant)
+	FRT_FIELD(KeyColumn, meta::AnalyzeRelevant)
+	FRT_FIELD(RowType, meta::AnalyzeRelevant)
+FRT_REFLECT_END()
 
 
 namespace frt::assets
@@ -50,32 +145,6 @@ consteval SGuid VersionGuid (FStringLiteral Text) noexcept
 }
 
 
-// ---- Settings tables ----
-
-constexpr FStringLiteral ColorSpaceValues[] = { "Srgb", "Linear", "Normal" };
-constexpr FStringLiteral MipsValues[] = { "Box", "None" };
-constexpr FStringLiteral CompressionValues[] = { "None" };
-
-constexpr SSettingsField TextureFields[] = {
-	{ "ColorSpace", ETagType::Enum, "Srgb", ColorSpaceValues, false },
-	{ "Mips", ETagType::Enum, "Box", MipsValues, false },
-	{ "Compression", ETagType::Enum, "None", CompressionValues, false },
-	{ "MaxSize", ETagType::Int64, "0", {}, false },
-};
-
-constexpr FStringLiteral HierarchyValues[] = { "Flatten", "Preserve" };
-constexpr FStringLiteral TangentsValues[] = { "Generate", "Import" };
-
-constexpr SSettingsField GltfFields[] = {
-	{ "Hierarchy", ETagType::Enum, "Flatten", HierarchyValues, false },
-	{ "Tangents", ETagType::Enum, "Generate", TangentsValues, false },
-	{ "ScaleFactor", ETagType::Double, "1", {}, false },
-};
-
-constexpr SSettingsTable TextureSettings { "Texture", TextureFields };
-constexpr SSettingsTable GltfSettings { "Model.Gltf", GltfFields };
-
-
 // ---- Importers ----
 
 constexpr FStringLiteral TextureExtensions[] = { ".png", ".jpg", ".jpeg", ".tga", ".bmp" };
@@ -87,23 +156,30 @@ constexpr FStringLiteral PsdExtensions[] = { ".psd" };
 constexpr FStringLiteral KritaExtensions[] = { ".kra", ".ora" };
 constexpr FStringLiteral BlenderExtensions[] = { ".blend" };
 
-// Available ones first (§7.11, M3; Document M5), then the v1 importers that later milestones implement
-// (Texture.Psd / Texture.Krita / Model.Blender M9c, DataTable.Csv M6). DataTable.Csv claims nothing: CSV is
-// a table only where a rule says so (§3.5.3). Document's main type comes from the document's $type (its row says
+constexpr FStringLiteral TextureSettings = "frt.TextureSettings";
+constexpr FStringLiteral GltfSettings = "frt.GltfSettings";
+constexpr FStringLiteral CsvTableSettings = "frt.CsvTableSettings";
+static_assert(FStringView(TextureSettings) == FStringView(reflect::TTypeTraits<importer_settings::STextureSettings>::Name));
+static_assert(FStringView(GltfSettings) == FStringView(reflect::TTypeTraits<importer_settings::SGltfSettings>::Name));
+static_assert(FStringView(CsvTableSettings) == FStringView(reflect::TTypeTraits<importer_settings::SCsvTableSettings>::Name));
+
+// Available ones first (§7.11, M3; Document and DataTable.Csv M5), then the v1 importers that later milestones implement
+// (Texture.Psd / Texture.Krita / Model.Blender M9c). DataTable.Csv claims nothing: CSV is a table only where a rule or
+// a meta's Importer: says so (§3.5.3, §3.6). Document's main type comes from the document's $type (its row says
 // frt.Unknown, which the importer replaces: DocumentImporter.h). MainType is an
 // asset type (EAssetTypeIndex, fixed for Core's types); the record's reflected type is that asset type's own
 // (GetReflectedTypeOf, which resolves to core_types for every Core asset type but frt.DataAsset).
 constexpr SImporterDesc Importers[] = {
-	{ "Texture", TextureExtensions, VersionGuid("8615e3393e8f45ea9aa1ba548b0997ef"), EAssetTypeIndex::Texture, &TextureSettings, true },
-	{ "Model.Gltf", GltfExtensions, VersionGuid("2e2fa2692148404ebbc0546488623604"), EAssetTypeIndex::Model, &GltfSettings, true },
-	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cd98a4dbb01140988fb79078522d0abf"), EAssetTypeIndex::Material, nullptr, true },
-	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("35d327fabae74e13bb20019f0b971488"), EAssetTypeIndex::InputActionMap, nullptr, true },
-	{ "Raw", {}, VersionGuid("6c57da72c3fa4affbf0b88647adac4ca"), EAssetTypeIndex::Raw, nullptr, true },
-	{ "Document", DocumentExtensions, VersionGuid("1037bf1a8a2b4ff190b2eb18c85771aa"), EAssetTypeIndex::Unknown, nullptr, true },
-	{ "Texture.Psd", PsdExtensions, VersionGuid("d4a7a5ac819d4b1792a7dae803f84c90"), EAssetTypeIndex::Texture, &TextureSettings, false },
-	{ "Texture.Krita", KritaExtensions, VersionGuid("2cd46a83a72b4462ad99763fb8c220dc"), EAssetTypeIndex::Texture, &TextureSettings, false },
-	{ "Model.Blender", BlenderExtensions, VersionGuid("9f5bf486b32142f5a4f2dcad1ea48340"), EAssetTypeIndex::Model, &GltfSettings, false },
-	{ "DataTable.Csv", {}, VersionGuid("cbff091755524826be72a9e240dcb32c"), EAssetTypeIndex::Unknown, nullptr, false },
+	{ "Texture", TextureExtensions, VersionGuid("8615e3393e8f45ea9aa1ba548b0997ef"), EAssetTypeIndex::Texture, TextureSettings, true },
+	{ "Model.Gltf", GltfExtensions, VersionGuid("2e2fa2692148404ebbc0546488623604"), EAssetTypeIndex::Model, GltfSettings, true },
+	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cd98a4dbb01140988fb79078522d0abf"), EAssetTypeIndex::Material, {}, true },
+	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("35d327fabae74e13bb20019f0b971488"), EAssetTypeIndex::InputActionMap, {}, true },
+	{ "Raw", {}, VersionGuid("6c57da72c3fa4affbf0b88647adac4ca"), EAssetTypeIndex::Raw, {}, true },
+	{ "Document", DocumentExtensions, VersionGuid("1037bf1a8a2b4ff190b2eb18c85771aa"), EAssetTypeIndex::Unknown, {}, true },
+	{ "DataTable.Csv", {}, VersionGuid("cbff091755524826be72a9e240dcb32c"), EAssetTypeIndex::DataTable, CsvTableSettings, true },
+	{ "Texture.Psd", PsdExtensions, VersionGuid("d4a7a5ac819d4b1792a7dae803f84c90"), EAssetTypeIndex::Texture, TextureSettings, false },
+	{ "Texture.Krita", KritaExtensions, VersionGuid("2cd46a83a72b4462ad99763fb8c220dc"), EAssetTypeIndex::Texture, TextureSettings, false },
+	{ "Model.Blender", BlenderExtensions, VersionGuid("9f5bf486b32142f5a4f2dcad1ea48340"), EAssetTypeIndex::Model, GltfSettings, false },
 };
 
 // Extensions whose main type differs from their importer's MainType.
@@ -133,8 +209,239 @@ int32 FindClaimedExtension (std::span<const FStringLiteral> Extensions, FStringV
 	}
 	return best;
 }
+
+
+// ---- Settings schemas (GetSettings) ----
+
+// Every settings type's schema, derived once from the type registry and never changed afterwards (Core's types are never
+// released). Fields and EnumValues are separate allocations the schemas' spans point into.
+struct SSettingsStore
+{
+	std::vector<SSettingsSchema> Schemas;
+	std::vector<std::vector<SSettingsField>> Fields;
+	std::vector<std::vector<FStringView>> EnumValues;
+};
+
+std::mutex SettingsMutex;
+std::atomic<const SSettingsStore*> PublishedSettings { nullptr };
+std::unique_ptr<SSettingsStore> SettingsOwner;
+
+// The value of an integer field of Kind at Address, widened.
+int64 ReadInteger (reflect::EKind Kind, const void* Address) noexcept
+{
+	switch (Kind)
+	{
+	case reflect::EKind::Int8: return *static_cast<const int8*>(Address);
+	case reflect::EKind::Int16: return *static_cast<const int16*>(Address);
+	case reflect::EKind::Int32: return *static_cast<const int32*>(Address);
+	case reflect::EKind::Int64: return *static_cast<const int64*>(Address);
+	case reflect::EKind::UInt8: return *static_cast<const uint8*>(Address);
+	case reflect::EKind::UInt16: return *static_cast<const uint16*>(Address);
+	case reflect::EKind::UInt32: return *static_cast<const uint32*>(Address);
+	default: return static_cast<int64>(*static_cast<const uint64*>(Address));
+	}
 }
 
+// The enum value at Address (an enum of UnderlyingSize bytes), sign-extended when the enum is signed.
+int64 ReadEnumValue (const reflect::STypeInfo& Enum, const void* Address) noexcept
+{
+	switch (Enum.EnumUnderlyingSize)
+	{
+	case 1u: return Enum.bEnumSigned ? *static_cast<const int8*>(Address) : *static_cast<const uint8*>(Address);
+	case 2u: return Enum.bEnumSigned ? *static_cast<const int16*>(Address) : *static_cast<const uint16*>(Address);
+	case 4u: return Enum.bEnumSigned ? *static_cast<const int32*>(Address) : *static_cast<const uint32*>(Address);
+	default: return *static_cast<const int64*>(Address);
+	}
+}
+
+/**
+ * One settings field of the default instance Object: its kind, its default as rule-file text (written as the rules
+ * engine normalises a value: enum names, FString::FromNumber, true/false, the string itself) and an Enum's entry names.
+ * False for a kind no setting can have (a container, a struct, a reference, a custom value).
+ */
+bool DescribeSettingsField (const reflect::CTypeRegistry& Registry, const reflect::SFieldInfo& Field, const uint8* Object, SSettingsField& Out,
+	std::vector<FStringView>& OutEnumValues)
+{
+	const reflect::STypeInfo* type = Registry.Get(Field.Type);
+	if (type == nullptr)
+	{
+		return false;
+	}
+	const void* address = Object + Field.Offset;
+	Out.Name = Field.Name;
+	Out.Type = Field.Type;
+	Out.bAnalyzeRelevant = reflect::HasAnyFlags(Field.Flags, reflect::EFieldFlags::AnalyzeRelevant);
+	switch (type->Kind)
+	{
+	case reflect::EKind::Enum:
+	{
+		Out.Kind = ETagType::Enum;
+		const int64 value = ReadEnumValue(*type, address);
+		for (const reflect::SEnumEntryInfo& entry : type->EnumEntries)
+		{
+			OutEnumValues.push_back(entry.Name);
+			if (entry.Value == value)
+			{
+				Out.Default = FString(entry.Name);
+			}
+		}
+		return !Out.Default.IsEmpty();
+	}
+	case reflect::EKind::Bool:
+		Out.Kind = ETagType::Bool;
+		Out.Default = FString(*static_cast<const bool*>(address) ? "true" : "false");
+		return true;
+	case reflect::EKind::Int8: case reflect::EKind::Int16: case reflect::EKind::Int32: case reflect::EKind::Int64:
+	case reflect::EKind::UInt8: case reflect::EKind::UInt16: case reflect::EKind::UInt32: case reflect::EKind::UInt64:
+		Out.Kind = ETagType::Int64;
+		Out.Default = FString::FromNumber(ReadInteger(type->Kind, address));
+		return true;
+	case reflect::EKind::Float:
+		Out.Kind = ETagType::Double;
+		Out.Default = FString::FromNumber(static_cast<double>(*static_cast<const float*>(address)));
+		return true;
+	case reflect::EKind::Double:
+		Out.Kind = ETagType::Double;
+		Out.Default = FString::FromNumber(*static_cast<const double*>(address));
+		return true;
+	case reflect::EKind::String:
+		Out.Kind = ETagType::String;
+		Out.Default = *static_cast<const FString*>(address);
+		return true;
+	default:
+		return false;
+	}
+}
+
+/**
+ * The schema of the settings type TypeName into Store (its fields and enum names appended there; spans set by the
+ * caller): the registry's fields in declaration order, defaults read from an instance its descriptor constructs and
+ * destroys here (zeroed first, as the registry builds its own: settings types hold numbers, enums and FStrings, which
+ * use the CRT heap, so any thread may). False when the type is not registered (yet) or holds a field no setting can be.
+ */
+bool BuildSchema (FStringView TypeName, FStringView ImporterName, SSettingsStore& Store)
+{
+	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
+	const reflect::STypeLookup lookup = registry.Find(TypeName);
+	const reflect::STypeInfo* info = registry.Get(lookup.Type);
+	if (info == nullptr || !info->bBound || info->bRefused || info->Desc == nullptr || info->Desc->Construct == nullptr
+		|| info->Role != reflect::ETypeRole::ImporterSettings || info->Kind != reflect::EKind::Struct)
+	{
+		return false;
+	}
+	const std::align_val_t alignment { (std::max)(info->Alignment, 1u) };
+	uint8* object = static_cast<uint8*>(::operator new((std::max)(info->Size, 1u), alignment));
+	std::memset(object, 0, (std::max)(info->Size, 1u));
+	info->Desc->Construct(object);
+
+	std::vector<SSettingsField> fields;
+	bool bOk = true;
+	for (const reflect::SFieldInfo& field : info->Fields)
+	{
+		if (reflect::HasAnyFlags(field.Flags, reflect::EFieldFlags::Transient))
+		{
+			continue;
+		}
+		std::vector<FStringView> enumValues;
+		SSettingsField& out = fields.emplace_back();
+		const bool bDescribed = DescribeSettingsField(registry, field, object, out, enumValues);
+		frt_assert(bDescribed);   // a settings field holds a number, an enum, a bool or a string, nothing else
+		if (!bDescribed)
+		{
+			bOk = false;
+			break;
+		}
+		Store.EnumValues.push_back(std::move(enumValues));
+		out.EnumValues = std::span<const FStringView>(Store.EnumValues.back().data(), Store.EnumValues.back().size());
+	}
+
+	if (info->Desc->Destruct != nullptr)
+	{
+		info->Desc->Destruct(object);
+	}
+	::operator delete(object, alignment);
+	if (!bOk)
+	{
+		return false;
+	}
+	SSettingsSchema& schema = Store.Schemas.emplace_back();
+	schema.Name = ImporterName;
+	schema.TypeName = info->Name;
+	schema.Type = info->Id;
+	Store.Fields.push_back(std::move(fields));
+	return true;
+}
+
+// Every settings type the table names, built once; null (and built again on the next call) while one is not registered.
+const SSettingsStore* GetSettingsStore () noexcept
+{
+	if (const SSettingsStore* store = PublishedSettings.load(std::memory_order_acquire))
+	{
+		return store;
+	}
+	const std::lock_guard lock(SettingsMutex);
+	if (const SSettingsStore* store = PublishedSettings.load(std::memory_order_relaxed))
+	{
+		return store;
+	}
+	auto store = std::make_unique<SSettingsStore>();
+	for (const SImporterDesc& importer : Importers)
+	{
+		const FStringView type = importer.SettingsType;
+		const bool bKnown = std::any_of(store->Schemas.begin(), store->Schemas.end(), [type] (const SSettingsSchema& Schema) { return Schema.TypeName == type; });
+		if (!type.IsEmpty() && !bKnown && !BuildSchema(type, importer.Name, *store))
+		{
+			return nullptr;
+		}
+	}
+	for (size_t i = 0u; i < store->Schemas.size(); ++i)
+	{
+		store->Schemas[i].Fields = std::span<const SSettingsField>(store->Fields[i].data(), store->Fields[i].size());
+	}
+	SettingsOwner = std::move(store);
+	PublishedSettings.store(SettingsOwner.get(), std::memory_order_release);
+	return SettingsOwner.get();
+}
+}
+
+
+const SSettingsSchema* SImporterDesc::GetSettings () const noexcept
+{
+	const FStringView type = SettingsType;
+	if (type.IsEmpty())
+	{
+		return nullptr;
+	}
+	const SSettingsStore* store = GetSettingsStore();
+	if (store == nullptr)
+	{
+		return nullptr;
+	}
+	for (const SSettingsSchema& schema : store->Schemas)
+	{
+		if (schema.TypeName == type)
+		{
+			return &schema;
+		}
+	}
+	return nullptr;
+}
+
+void RegisterImporterSettingsTypes ()
+{
+	reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
+	const reflect::STypeDesc* const types[] = {
+		&reflect::TTypeTraits<importer_settings::STextureSettings>::Desc,
+		&reflect::TTypeTraits<importer_settings::SGltfSettings>::Desc,
+		&reflect::TTypeTraits<importer_settings::SCsvTableSettings>::Desc,
+	};
+	for (const reflect::STypeDesc* type : types)
+	{
+		const reflect::TypeId id = registry.RegisterCore(*type);
+		frt_assert(id != reflect::InvalidTypeId);
+		(void)id;
+	}
+}
 
 EAssetTypeIndex SImporterDesc::GetMainType (FStringView FileName) const noexcept
 {
@@ -193,34 +500,53 @@ const SImporterDesc* FindImporterForFile (FStringView FileName) noexcept
 
 FStringView GetAssetStem (FStringView LeafName) noexcept
 {
-	uint32 bestLength = 0u;
-	for (const SImporterDesc& importer : Importers)
+	uint32 start = 0u;
+	while (start < LeafName.Len() && LeafName[start] == '.')
 	{
-		const int32 extension = FindClaimedExtension(importer.Extensions, LeafName);
-		if (extension >= 0)
+		++start;
+	}
+	for (uint32 i = start; i < LeafName.Len(); ++i)
+	{
+		if (LeafName[i] == '.')
 		{
-			bestLength = (std::max)(bestLength, importer.Extensions[static_cast<uint32>(extension)].Len());
+			return LeafName.Left(i);
 		}
 	}
-	if (bestLength > 0u)
-	{
-		return LeafName.LeftChop(bestLength);
-	}
-	const uint32 dot = LeafName.FindLast('.');
-	return dot == FStringView::NotFound || dot == 0u ? LeafName : LeafName.Left(dot);
+	return LeafName;
 }
 
-int32 FindSettingsField (const SSettingsTable& Table, FStringView Name) noexcept
+int32 FindSettingsField (const SSettingsSchema& Schema, FStringView Name) noexcept
 {
 	const SStringEqualIgnoreCase equal;
-	for (uint32 i = 0u; i < Table.Fields.size(); ++i)
+	for (uint32 i = 0u; i < Schema.Fields.size(); ++i)
 	{
-		if (equal(Name, Table.Fields[i].Name))
+		if (equal(Name, Schema.Fields[i].Name))
 		{
 			return static_cast<int32>(i);
 		}
 	}
 	return -1;
+}
+
+FStringView FindSettingValue (const SResolvedSettings& Settings, FStringView Name) noexcept
+{
+	if (Settings.Table == nullptr)
+	{
+		return FStringView();
+	}
+	const int32 field = FindSettingsField(*Settings.Table, Name);
+	if (field < 0)
+	{
+		return FStringView();
+	}
+	for (const SSettingValue& value : Settings.Values)
+	{
+		if (value.Field == static_cast<uint16>(field))
+		{
+			return value.Text;
+		}
+	}
+	return FStringView();
 }
 
 uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash) noexcept

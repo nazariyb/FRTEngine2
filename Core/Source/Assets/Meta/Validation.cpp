@@ -328,7 +328,7 @@ private:
 			for (const reflect::SDataChild& child : Map.GetChildren())
 			{
 				const FString fieldPath = FString::Format("{}.{}", Prefix, child.Key);
-				const int32 field = importer->Settings != nullptr ? FindSettingsField(*importer->Settings, child.Key) : -1;
+				const int32 field = importer->GetSettings() != nullptr ? FindSettingsField(*importer->GetSettings(), child.Key) : -1;
 				if (field < 0)
 				{
 					SDiagnostic& problem = Add(ESeverity::Warning, 0u, MetaPath, FString::Format("{} is no setting of the importer {}: it is ignored",
@@ -336,7 +336,7 @@ private:
 					problem.Line = child.KeyLine;
 					continue;
 				}
-				const SSettingsField& definition = importer->Settings->Fields[static_cast<uint32>(field)];
+				const SSettingsField& definition = importer->GetSettings()->Fields[static_cast<uint32>(field)];
 				if (!NormalizeMetaSettingValue(child.Value, definition).has_value())
 				{
 					SDiagnostic& problem = Add(ESeverity::Warning, 0u, MetaPath, FString::Format("{}: '{}' is no value of {}'s {}: the rules' value "

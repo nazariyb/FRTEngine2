@@ -47,12 +47,12 @@ inline SEffectiveFileSettings MakeSettings (const SImporterDesc* Importer)
 	SEffectiveFileSettings settings;
 	settings.Importer = Importer;
 	settings.Class = Importer == nullptr ? EFileClass::Unclaimed : Importer == FindImporter("Raw") ? EFileClass::Raw : EFileClass::Asset;
-	if (Importer != nullptr && Importer->Settings != nullptr)
+	if (Importer != nullptr && Importer->GetSettings() != nullptr)
 	{
-		settings.Settings.Table = Importer->Settings;
-		for (uint32 i = 0u; i < Importer->Settings->Fields.size(); ++i)
+		settings.Settings.Table = Importer->GetSettings();
+		for (uint32 i = 0u; i < Importer->GetSettings()->Fields.size(); ++i)
 		{
-			settings.Settings.Values.push_back(SSettingValue { static_cast<uint16>(i), FString(Importer->Settings->Fields[i].Default), {} });
+			settings.Settings.Values.push_back(SSettingValue { static_cast<uint16>(i), FString(Importer->GetSettings()->Fields[i].Default), {} });
 		}
 	}
 	return settings;
