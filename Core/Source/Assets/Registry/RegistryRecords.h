@@ -43,8 +43,9 @@ struct SStoredFile
 	FStringView Importer;                           // views the view's importer table
 	EImportStatus ImportStatus = EImportStatus::NotAnalyzed;
 	uint64 AnalyzeStamp = 0u;
-	// The record or one of its sub-entries waits for a type this process lacks (SPendingTypeTags): its StaleTags is the
-	// store's mark, not a reason to analyze it - an Analyze now would replace the tags it keeps with schema-free output.
+	// The record or one of its sub-entries waits for a type this process lacks (SPendingTypeTags, or a stub a module
+	// release left): its StaleTags is the store's mark, not a reason to analyze it - an Analyze now would replace the tags
+	// it keeps with schema-free output.
 	bool bPendingType = false;
 };
 

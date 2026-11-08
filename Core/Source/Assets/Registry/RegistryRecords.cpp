@@ -2,6 +2,7 @@
 
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Registry/RegistryTables.h"
+#include "Reflect/TypeRegistry.h"
 
 
 namespace frt::assets
@@ -43,6 +44,15 @@ std::optional<SStoredFile> FindStoredFile (const CRegistryView& View, FStringVie
 		{
 			stored.bPendingType = FindPendingTags(tables, tables.SubEntries.AssetId64[assets.FirstSub[record] + i]) != nullptr;
 		}
+	}
+	// A type a module release left a stub (its table kept, Unbound): the record keeps its tags while it waits too (§5.5
+	// step 4), and the Document importer, finding no bound type, would replace them with the schema-free scan's.
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	const auto isStub = [&types] (reflect::TypeId Type) { return Type != reflect::InvalidTypeId && Type < types.GetCount() && !types.IsBound(Type); };
+	stored.bPendingType = stored.bPendingType || isStub(stored.Type);
+	for (uint32 i = 0u; i < assets.NumSubs[record] && !stored.bPendingType; ++i)
+	{
+		stored.bPendingType = isStub(tables.SubEntries.Type[assets.FirstSub[record] + i]);
 	}
 	return stored;
 }

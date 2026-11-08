@@ -1,5 +1,7 @@
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 
+#include "Assets/AssetDiagnosticCodes.h"
+
 #include <unordered_map>
 
 #include "Containers/StringMap.h"
@@ -16,44 +18,6 @@ using reflect::HDataNode;
 
 constexpr FStringLiteral AssetKey = "$asset";
 constexpr FStringLiteral NativeIdKey = "$id";
-constexpr uint32 NativeIdTextLength = 17u;   // '$' + 16 hex digits
-constexpr uint32 MaxRowKeyLength = 63u;
-
-// "$3f9c0a7e5d21b864" -> the id; nullopt for anything else.
-std::optional<uint64> ParseNativeId (FStringView Text) noexcept
-{
-	if (Text.Len() != NativeIdTextLength || Text[0] != '$')
-	{
-		return std::nullopt;
-	}
-	const FStringView digits = Text.RightChop(1u);
-	for (uint32 i = 0u; i < digits.Len(); ++i)
-	{
-		if (!ascii::IsHexDigit(digits[i]))
-		{
-			return std::nullopt;
-		}
-	}
-	return digits.ToUInt64(16u);
-}
-
-// §3.6: [A-Za-z_][A-Za-z0-9_.-]{0,62}.
-bool IsValidRowKey (FStringView Key) noexcept
-{
-	if (Key.IsEmpty() || Key.Len() > MaxRowKeyLength || !(ascii::IsAlpha(Key[0]) || Key[0] == '_'))
-	{
-		return false;
-	}
-	for (uint32 i = 1u; i < Key.Len(); ++i)
-	{
-		const char ch = Key[i];
-		if (!(ascii::IsAlnum(ch) || ch == '_' || ch == '.' || ch == '-'))
-		{
-			return false;
-		}
-	}
-	return true;
-}
 
 FString JoinFieldPath (FStringView Parent, FStringView Child)
 {
@@ -105,9 +69,9 @@ public:
 	}
 
 private:
-	void Report (ESeverity Severity, const HDataNode& Node, FStringView FieldPath, FString Message, uint32 Line = 0u, uint32 Column = 0u)
+	void Report (ESeverity Severity, const HDataNode& Node, FStringView FieldPath, FString Message, uint32 Line = 0u, uint32 Column = 0u, uint32 Code = 0u)
 	{
-		SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, Severity, std::move(Message));
+		SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, Severity, std::move(Message), Code);
 		diagnostic.Line = Line != 0u ? Line : Node.GetLine();
 		diagnostic.Column = Line != 0u ? Column : Node.GetColumn();
 		diagnostic.FieldPath = FString(FieldPath);
@@ -118,43 +82,18 @@ private:
 	// record).
 	uint64 AddRow (const reflect::SDataChild& Row, FStringView FieldPath)
 	{
-		if (!IsValidRowKey(Row.Key))
+		if (!RowIds.AcceptKey(Row.Key, Row.KeyLine, Row.KeyColumn, FieldPath, In, Out.Diagnostics))
 		{
-			Report(ESeverity::Error, Row.Value, FieldPath, FString::Format("the row key '{}' is not [A-Za-z_][A-Za-z0-9_.-]{{0,62}}: the row is not registered",
-				Row.Key), Row.KeyLine, Row.KeyColumn);
 			return 0u;
 		}
-		const auto [caseTwin, bNewKey] = RowKeys.try_emplace(FString(Row.Key), FString(Row.Key));
-		if (!bNewKey)
+		const std::optional<importers::CTableRowIds::SRowId> rowId = RowIds.AssignId(Row.Key, Row.KeyLine, Row.KeyColumn,
+			Row.Value.IsMap() ? Row.Value.FindChild(NativeIdKey) : HDataNode(), FieldPath, In, Out.Diagnostics);
+		if (!rowId.has_value())
 		{
-			Report(ESeverity::Error, Row.Value, FieldPath, FString::Format("the row keys '{}' and '{}' differ only in case: the second is not registered",
-				caseTwin->second, Row.Key), Row.KeyLine, Row.KeyColumn);
 			return 0u;
 		}
-
-		uint64 subId = MakeSubId(FString::Format("row:{}", Row.Key));
-		ERecordFlags flags = ERecordFlags::Schemaless;
-		const HDataNode pin = Row.Value.FindChild(NativeIdKey);
-		if (pin && !pin.IsNull())
-		{
-			const std::optional<uint64> pinned = pin.IsScalar() ? ParseNativeId(pin.GetText()) : std::nullopt;
-			if (!pinned)
-			{
-				Report(ESeverity::Error, pin, JoinFieldPath(FieldPath, NativeIdKey), FString::Format("the row '{}' has a malformed $id pin (expected $ and 16 hex digits): the row is not registered",
-					Row.Key));
-				return 0u;
-			}
-			subId = *pinned != 0u ? *pinned : 1u;
-			flags |= ERecordFlags::PinnedId;
-		}
-
-		const auto [existing, bNewId] = RowIds.try_emplace(subId, FString(Row.Key));
-		if (!bNewId)
-		{
-			Report(ESeverity::Error, Row.Value, FieldPath, FString::Format("the rows '{}' and '{}' have the same id {:016x}: the second is not registered",
-				existing->second, Row.Key, subId), Row.KeyLine, Row.KeyColumn);
-			return 0u;
-		}
+		const uint64 subId = rowId->SubId;
+		const ERecordFlags flags = ERecordFlags::Schemaless | (rowId->bPinned ? ERecordFlags::PinnedId : ERecordFlags::None);
 		SSubEntryDecl& sub = Out.SubEntries.emplace_back();
 		sub.Label = FString(Row.Key);
 		sub.SubId = subId;
@@ -243,7 +182,7 @@ private:
 			std::optional<uint64> subId;
 			if (sub->StartsWith('$'))
 			{
-				subId = ParseNativeId(*sub);
+				subId = importers::ParseRowIdPin(*sub);
 			}
 			else if (sub->Contains(':'))
 			{
@@ -262,7 +201,7 @@ private:
 			std::optional<uint64> subId;
 			if (rowId)
 			{
-				subId = ParseNativeId(*rowId);
+				subId = importers::ParseRowIdPin(*rowId);
 				if (!subId)
 				{
 					Report(ESeverity::Warning, Map.FindChild("id"), FieldPath,
@@ -293,8 +232,7 @@ private:
 
 	const SAnalyzeInput& In;
 	SAnalyzeResult& Out;
-	TStringMapIgnoreCase<FString> RowKeys;
-	std::unordered_map<uint64, FString> RowIds;
+	importers::CTableRowIds RowIds { 0u };
 };
 }
 

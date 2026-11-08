@@ -1,0 +1,363 @@
+// The Document importer (design §5.5, §6.2; M5 decisions 3, 4, 27; piece H5): a `.frt` file is routed by its header
+// alone - its asset type, reflected type and row type, the Types filter and the TYPE001 verdicts - before any YAML parse,
+// so a Types-excluded document is registered without being parsed at all ("routing reads only the first key", a
+// verification item, in Debug, Development and Release: the types come from CScopedTestTypes); a header the scanner
+// cannot read whole falls back to the full parse; the binary tree cache saves the parse of a document it has seen; an
+// unregistered type gets the schema-free scan; upgraders run first (TYPE005 for a newer document, the redirect bit for a
+// former type name).
+#include <gtest/gtest.h>
+
+#include <filesystem>
+
+#include "Assets/Documents/DocumentTestTypes.h"
+#include "Assets/Importers/ImporterTestUtils.h"
+#include "Reflect/ScopedTestTypes.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetId.h"
+#include "Assets/DerivedDataCache.h"
+#include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Pipeline/Importers/DocumentImporter.h"
+#include "Assets/Pipeline/TreeCache.h"
+#include "Assets/Registry/RegistryDelta.h"
+#include "Reflect/DataTree.h"
+#include "Reflect/DataTreeYaml.h"
+#include "Reflect/TypeRegistry.h"
+
+using namespace frt;
+using namespace frt::assets;
+using namespace frt::test::documents;
+using frt::test::importers::CImporterTree;
+using frt::test::importers::MakeSettings;
+
+
+namespace documenttest
+{
+// A data asset renamed from DocTest.Gadget (its documents keep the old $type).
+struct SGizmo
+{
+	int32 Charges = 3;
+};
+}
+
+FRT_DECLARE_TYPE(documenttest::SGizmo, "DocTest.Gizmo");
+FRT_REFLECT_STRUCT(documenttest::SGizmo, meta::DataAsset, meta::FormerTypeNames("DocTest.Gadget"))
+	FRT_FIELD(Charges)
+FRT_REFLECT_END()
+
+
+namespace
+{
+class CDocumentTypes
+{
+public:
+	test::CScopedTestTypes Types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>(), test::TypeDescOf<SLoadout>(),
+		test::TypeDescOf<documenttest::SGizmo>() };
+	reflect::TypeId Weapon = test::CScopedTestTypes::Find<SWeaponData>();
+	reflect::TypeId Ammo = test::CScopedTestTypes::Find<SAmmoRow>();
+	reflect::TypeId Loadout = test::CScopedTestTypes::Find<SLoadout>();
+	reflect::TypeId Gizmo = test::CScopedTestTypes::Find<documenttest::SGizmo>();
+};
+
+// The Types filter: everything but Excluded.
+struct SExclude
+{
+	reflect::TypeId Excluded = reflect::InvalidTypeId;
+
+	static bool IsIncluded (const void* User, reflect::TypeId Type)
+	{
+		return static_cast<const SExclude*>(User)->Excluded != Type;
+	}
+};
+
+// Analyze of /Project/<Relative> by the Document importer, with Context.
+SAnalyzeResult AnalyzeDocument (const CImporterTree& Tree, FStringView Relative, const SAnalyzeContext* Context = nullptr)
+{
+	SAnalyzeResult result;
+	const CMountTable mounts = Tree.Resolve();
+	std::optional<SAnalyzeInput> input = SAnalyzeInput::FromMount(*mounts.Find("Project"), CImporterTree::MountPath(Relative).View());
+	EXPECT_TRUE(input.has_value());
+	if (!input.has_value())
+	{
+		return result;
+	}
+	input->Context = Context;
+	(void)AnalyzeFile(*input, MakeSettings(FindImporter("Document")), result);
+	return result;
+}
+
+std::vector<const SDiagnostic*> WithCode (const SAnalyzeResult& Result, uint32 Code)
+{
+	std::vector<const SDiagnostic*> found;
+	for (const SDiagnostic& diagnostic : Result.Diagnostics)
+	{
+		if (diagnostic.Code == Code)
+		{
+			found.push_back(&diagnostic);
+		}
+	}
+	return found;
+}
+
+FString DescribeDiagnostics (const SAnalyzeResult& Result)
+{
+	FString text;
+	for (const SDiagnostic& diagnostic : Result.Diagnostics)
+	{
+		text.AppendFormat("[{:08x} {} {}:{}] {}\n", diagnostic.Code, diagnostic.FieldPath, diagnostic.Line, diagnostic.Column, diagnostic.Message);
+	}
+	return text;
+}
+
+std::optional<int64> IntTag (const std::vector<STagDecl>& Tags, FStringView Key)
+{
+	for (const STagDecl& tag : Tags)
+	{
+		if (tag.Key == Key)
+		{
+			return tag.Value.AsInt64();
+		}
+	}
+	return std::nullopt;
+}
+
+constexpr FStringLiteral RifleDocument =
+	"$type: DocTest.Weapon\n"
+	"DisplayName: Rifle\n"
+	"Damage: 31\n";
+
+constexpr FStringLiteral AmmoTable =
+	"$type: frt.DataTable\n"
+	"$rowType: DocTest.AmmoRow\n"
+	"Rows:\n"
+	"  Rifle556: { Damage: 10, Caliber: \"5.56\" }\n"
+	"  Pistol9: { Caliber: 9mm }\n";
+}
+
+
+TEST(DocumentImporterTest, ADataAssetAndATableAreRoutedToTheirTypesAndArePrimaryByTheirStem)
+{
+	const CDocumentTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	const CImporterTree tree("Документи");
+	tree.Write("Weapons/Rifle.frt", RifleDocument);
+	tree.Write("Data/Ammo.frt", AmmoTable);
+	EXPECT_EQ(FindImporterForFile("Rifle.frt"), FindImporter("Document"));
+
+	const SAnalyzeResult rifle = tree.Analyze("Weapons/Rifle.frt");
+	EXPECT_EQ(rifle.Status, EImportStatus::Analyzed) << DescribeDiagnostics(rifle).CStr();
+	EXPECT_EQ(rifle.Type, types.Weapon);
+	EXPECT_EQ(rifle.AssetType, EAssetTypeIndex::DataAsset);
+	EXPECT_TRUE(HasAnyFlags(rifle.Flags, ERecordFlags::Primary));
+	EXPECT_EQ(rifle.PrimaryName, "Rifle");
+	EXPECT_EQ(IntTag(rifle.Tags, "Damage"), 31);
+	EXPECT_TRUE(rifle.ContentHash.has_value()) << "read and hashed in one pass";
+	EXPECT_TRUE(rifle.Diagnostics.empty()) << DescribeDiagnostics(rifle).CStr();
+
+	const SAnalyzeResult ammo = tree.Analyze("Data/Ammo.frt");
+	EXPECT_EQ(ammo.Status, EImportStatus::Analyzed) << DescribeDiagnostics(ammo).CStr();
+	EXPECT_EQ(ammo.Type, reflect::core_types::Get().DataTable);
+	EXPECT_EQ(ammo.AssetType, EAssetTypeIndex::DataTable);
+	EXPECT_TRUE(HasAnyFlags(ammo.Flags, ERecordFlags::Primary)) << "tables are primary with alias DataTable";
+	EXPECT_EQ(ammo.PrimaryName, "Ammo");
+	ASSERT_EQ(ammo.SubEntries.size(), 2u);
+	EXPECT_EQ(ammo.SubEntries[0].Type, types.Ammo);
+}
+
+TEST(DocumentImporterTest, RoutingReadsOnlyTheFirstKeySoATypesExcludedDocumentIsNeverParsed)
+{
+	const CDocumentTypes types;
+	const CImporterTree tree("Лише заголовок");
+	// After its first line the file is no YAML at all: only the header scanner can read it.
+	tree.Write("Weapons/Broken.frt", "$type: DocTest.Weapon\nDamage: [ 1, 2\n}}} not: yaml: at: all\n");
+	const SExclude exclude { types.Weapon };
+	SAnalyzeContext context;
+	context.FilterUser = &exclude;
+	context.IsTypeIncluded = &SExclude::IsIncluded;
+
+	const uint64 before = reflect::GetYamlParseCount();
+	const SAnalyzeResult excluded = AnalyzeDocument(tree, "Weapons/Broken.frt", &context);
+	EXPECT_EQ(reflect::GetYamlParseCount(), before) << "a Types-excluded document is not parsed";
+	EXPECT_EQ(excluded.Status, EImportStatus::Analyzed);
+	EXPECT_EQ(excluded.Type, types.Weapon) << "the header decided the type";
+	EXPECT_EQ(excluded.AssetType, EAssetTypeIndex::DataAsset);
+	EXPECT_TRUE(excluded.Diagnostics.empty()) << DescribeDiagnostics(excluded).CStr();
+	EXPECT_TRUE(excluded.ContentHash.has_value()) << "hashing still reads the whole file";
+
+	// Included, the same file is parsed (once) and its body fails; the record keeps the header's type.
+	const SAnalyzeResult included = AnalyzeDocument(tree, "Weapons/Broken.frt");
+	EXPECT_EQ(reflect::GetYamlParseCount(), before + 1u);
+	EXPECT_EQ(included.Status, EImportStatus::AnalyzeFailed);
+	EXPECT_EQ(included.Type, types.Weapon);
+
+	// The header's TYPE001 verdict stands whatever the body holds.
+	tree.Write("Weapons/Nested.frt", "$type: DocTest.Stats\nDamage: [ 1, 2\n}}} not: yaml\n");
+	const SAnalyzeResult nested = AnalyzeDocument(tree, "Weapons/Nested.frt");
+	ASSERT_EQ(WithCode(nested, Type001).size(), 1u) << DescribeDiagnostics(nested).CStr();
+	EXPECT_TRUE(WithCode(nested, Type001)[0]->Message.View().Contains("not a data asset"));
+	EXPECT_EQ(WithCode(nested, Type001)[0]->FieldPath, "$type");
+	EXPECT_EQ(nested.Type, reflect::core_types::Get().Unknown);
+}
+
+TEST(DocumentImporterTest, TypesThatAreNoDocumentTypeAreType001AndGetTheSchemaFreeScan)
+{
+	const CDocumentTypes types;
+	const CImporterTree tree("Невідомі типи");
+	tree.Write("A/Unknown.frt", "$type: Nope.Missing\nIcon: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\n");
+	tree.Write("A/Row.frt", "$type: DocTest.AmmoRow\nDamage: 3\n");
+	tree.Write("A/Material.frt", "$type: frt.Material\n");
+	tree.Write("A/Table.frt", "$type: frt.DataTable\n$rowType: Nope.Row\nRows:\n  A: { X: 1 }\n  B: {}\n  9bad: {}\n");
+	tree.Write("A/NoType.frt", "Damage: 3\n");
+
+	const SAnalyzeResult unknown = AnalyzeDocument(tree, "A/Unknown.frt");
+	EXPECT_EQ(unknown.Status, EImportStatus::Analyzed);
+	ASSERT_EQ(WithCode(unknown, Type001).size(), 1u) << DescribeDiagnostics(unknown).CStr();
+	EXPECT_TRUE(WithCode(unknown, Type001)[0]->Message.View().Contains("Nope.Missing"));
+	EXPECT_EQ(unknown.Type, reflect::core_types::Get().Unknown);
+	EXPECT_TRUE(HasAnyFlags(unknown.Flags, ERecordFlags::Schemaless));
+	EXPECT_TRUE(HasAnyFlags(unknown.Flags, ERecordFlags::StaleTags)) << "a module that registers the name may route it";
+	ASSERT_EQ(unknown.Edges.size(), 1u);
+	EXPECT_TRUE(HasAnyFlags(unknown.Edges[0].Flags, EDepFlags::Schemaless));
+
+	const SAnalyzeResult row = AnalyzeDocument(tree, "A/Row.frt");
+	ASSERT_EQ(WithCode(row, Type001).size(), 1u) << DescribeDiagnostics(row).CStr();
+	EXPECT_TRUE(WithCode(row, Type001)[0]->Message.View().Contains("row type"));
+	EXPECT_FALSE(HasAnyFlags(row.Flags, ERecordFlags::StaleTags)) << "a wrong role stays wrong";
+
+	const SAnalyzeResult material = AnalyzeDocument(tree, "A/Material.frt");
+	ASSERT_EQ(WithCode(material, Type001).size(), 1u);
+	EXPECT_TRUE(WithCode(material, Type001)[0]->Message.View().Contains("M7")) << WithCode(material, Type001)[0]->Message.CStr();
+
+	const SAnalyzeResult table = AnalyzeDocument(tree, "A/Table.frt");
+	ASSERT_EQ(WithCode(table, Type001).size(), 1u) << DescribeDiagnostics(table).CStr();
+	EXPECT_EQ(WithCode(table, Type001)[0]->FieldPath, "$rowType");
+	EXPECT_EQ(table.Type, reflect::core_types::Get().DataTable) << "still a table";
+	EXPECT_EQ(table.AssetType, EAssetTypeIndex::DataTable);
+	ASSERT_EQ(table.SubEntries.size(), 2u) << "generic rows";
+	ASSERT_EQ(WithCode(table, Row001).size(), 1u) << "the schema-free scan's row problems are ROW001 too";
+	EXPECT_EQ(WithCode(table, Row001)[0]->FieldPath, "Rows.9bad");
+	EXPECT_EQ(table.SubEntries[0].Type, reflect::core_types::Get().Unknown);
+	EXPECT_TRUE(HasAnyFlags(table.SubEntries[0].Flags, ERecordFlags::Schemaless));
+
+	const SAnalyzeResult untyped = AnalyzeDocument(tree, "A/NoType.frt");
+	ASSERT_EQ(WithCode(untyped, Type001).size(), 1u) << DescribeDiagnostics(untyped).CStr();
+	EXPECT_TRUE(WithCode(untyped, Type001)[0]->Message.View().Contains("no $type"));
+}
+
+TEST(DocumentImporterTest, AHeaderTheScannerCannotReadWholeRoutesFromTheFullParse)
+{
+	const CDocumentTypes types;
+	const CImporterTree tree("Повний розбір");
+	tree.Write("Weapons/Late.frt", "# a hand-written file\nDisplayName: Late\nDamage: 12\n$type: DocTest.Weapon\n");
+	tree.Write("Weapons/Quoted.frt", "\"$type\": 'DocTest.Weapon'\nDisplayName: Quoted\n");
+	const uint64 before = reflect::GetYamlParseCount();
+	const SAnalyzeResult late = AnalyzeDocument(tree, "Weapons/Late.frt");
+	EXPECT_EQ(late.Status, EImportStatus::Analyzed);
+	EXPECT_EQ(late.Type, types.Weapon);
+	EXPECT_EQ(IntTag(late.Tags, "Damage"), 12);
+	ASSERT_EQ(WithCode(late, Type004).size(), 1u) << DescribeDiagnostics(late).CStr();
+	const SAnalyzeResult quoted = AnalyzeDocument(tree, "Weapons/Quoted.frt");
+	EXPECT_EQ(quoted.Type, types.Weapon);
+	EXPECT_TRUE(quoted.Diagnostics.empty()) << DescribeDiagnostics(quoted).CStr();
+	EXPECT_EQ(reflect::GetYamlParseCount(), before + 2u);
+}
+
+// The header ends at the first field, so a $rowType written after one is the full parse's to find: never TYPE001.
+TEST(DocumentImporterTest, ARowTypeWrittenAfterAFieldIsFoundByTheFullParseBeforeType001)
+{
+	const CDocumentTypes types;
+	const CImporterTree tree("Пізній тип рядка");
+	tree.Write("Data/LateRow.frt", "$type: frt.DataTable\nRows:\n  A: { Damage: 1 }\n  B: {}\n$rowType: DocTest.AmmoRow\n");
+	tree.Write("Data/NoRow.frt", "$type: frt.DataTable\nRows:\n  A: { Damage: 1 }\n");
+	const SAnalyzeResult late = AnalyzeDocument(tree, "Data/LateRow.frt");
+	EXPECT_TRUE(WithCode(late, Type001).empty()) << DescribeDiagnostics(late).CStr();
+	EXPECT_FALSE(HasAnyFlags(late.Flags, ERecordFlags::Schemaless));
+	ASSERT_EQ(late.SubEntries.size(), 2u);
+	EXPECT_EQ(late.SubEntries[0].Type, types.Ammo) << "typed rows";
+	EXPECT_EQ(IntTag(late.SubEntries[0].Tags, "Damage"), 1);
+	EXPECT_EQ(IntTag(late.SubEntries[1].Tags, "Damage"), 5) << "the row type's default";
+
+	const SAnalyzeResult missing = AnalyzeDocument(tree, "Data/NoRow.frt");
+	ASSERT_EQ(WithCode(missing, Type001).size(), 1u) << DescribeDiagnostics(missing).CStr();
+	EXPECT_EQ(WithCode(missing, Type001)[0]->FieldPath, "$rowType");
+	EXPECT_TRUE(HasAnyFlags(missing.Flags, ERecordFlags::Schemaless));
+}
+
+TEST(DocumentImporterTest, ANewerDocumentIsType005AndAFormerTypeNameRoutesThroughItsRedirect)
+{
+	const CDocumentTypes types;
+	const CImporterTree tree("Версії");
+	tree.Write("Weapons/Future.frt", "$type: DocTest.Weapon\n$version: 3\nDisplayName: Future\nDamage: 40\nLaser: true\n");
+	tree.Write("Gadgets/Old.frt", "$type: DocTest.Gadget\nCharges: 9\n");
+
+	const SAnalyzeResult future = AnalyzeDocument(tree, "Weapons/Future.frt");
+	EXPECT_EQ(future.Status, EImportStatus::Analyzed);
+	ASSERT_EQ(WithCode(future, Type005).size(), 1u) << DescribeDiagnostics(future).CStr();
+	EXPECT_EQ(WithCode(future, Type005)[0]->Severity, ESeverity::Warning);
+	EXPECT_EQ(WithCode(future, Type005)[0]->Subject, "/Project/Weapons/Future.frt");
+	EXPECT_EQ(IntTag(future.Tags, "Damage"), 40) << "the fields that match are gathered";
+	EXPECT_EQ(WithCode(future, Type003).size(), 1u);
+
+	const SAnalyzeResult old = AnalyzeDocument(tree, "Gadgets/Old.frt");
+	EXPECT_EQ(old.Type, types.Gizmo);
+	EXPECT_EQ(IntTag(old.Tags, "Charges"), 9);
+	EXPECT_TRUE(old.bThroughRedirect);
+	SRegistryDelta delta;
+	AppendRecordUpsert(old, MakeSettings(FindImporter("Document")), "/Project/Gadgets/Old.frt", delta);
+	ASSERT_EQ(delta.RecordUpserts.size(), 1u);
+	EXPECT_TRUE(HasAnyFlags(delta.RecordUpserts[0].Flags, ERecordFlags::LoadedThroughRedirect));
+}
+
+TEST(DocumentImporterTest, TheTreeCacheServesTheSecondAnalyzeOfADocumentWithoutAParse)
+{
+	const CDocumentTypes types;
+	const CImporterTree tree("Кеш дерев");
+	tree.Write("Data/Ammo.frt", AmmoTable);
+	CDerivedDataCache ddc;
+	FString error;
+	ASSERT_TRUE(ddc.Open(tree.Tree / "ДДК", &error)) << error.CStr();
+	CTreeCache cache(&ddc);
+	SDocumentTimings timings;
+	SAnalyzeContext context;
+	context.TreeCache = &cache;
+	context.Timings = &timings;
+
+	const uint64 before = reflect::GetYamlParseCount();
+	const SAnalyzeResult first = AnalyzeDocument(tree, "Data/Ammo.frt", &context);
+	const SAnalyzeResult second = AnalyzeDocument(tree, "Data/Ammo.frt", &context);
+	EXPECT_EQ(reflect::GetYamlParseCount(), before + 1u);
+	EXPECT_EQ(cache.GetCounters().Puts, 1u);
+	EXPECT_EQ(cache.GetCounters().Hits, 1u);
+	EXPECT_EQ(timings.Analyzed, 2u);
+	EXPECT_EQ(timings.Parsed, 1u);
+	EXPECT_EQ(timings.CacheHits, 1u);
+	ASSERT_EQ(second.SubEntries.size(), first.SubEntries.size());
+	for (size_t i = 0u; i < first.SubEntries.size(); ++i)
+	{
+		EXPECT_EQ(second.SubEntries[i].Label, first.SubEntries[i].Label);
+		EXPECT_EQ(second.SubEntries[i].SubId, first.SubEntries[i].SubId);
+		ASSERT_EQ(second.SubEntries[i].Tags.size(), first.SubEntries[i].Tags.size());
+		for (size_t t = 0u; t < first.SubEntries[i].Tags.size(); ++t)
+		{
+			EXPECT_EQ(second.SubEntries[i].Tags[t].Key, first.SubEntries[i].Tags[t].Key);
+			EXPECT_EQ(second.SubEntries[i].Tags[t].Value, first.SubEntries[i].Tags[t].Value);
+		}
+	}
+}
+
+TEST(DocumentImporterTest, ADocumentWhoseComputedTagsWaitKeepsItsTreeForTheMainThreadStep)
+{
+	const CDocumentTypes types;
+	const CImporterTree tree("Відкладені");
+	tree.Write("Loadouts/Basic.frt", "$type: DocTest.Loadout\nSlots: [ 1, 2 ]\n");
+	const SAnalyzeResult result = AnalyzeDocument(tree, "Loadouts/Basic.frt");
+	EXPECT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	EXPECT_TRUE(result.bComputedTagsDeferred);
+	ASSERT_NE(result.DeferredTree, nullptr);
+	EXPECT_EQ(result.DeferredTree->GetRoot().FindChild("Slots").GetCount(), 2u);
+	EXPECT_EQ(result.DeferredRowType, reflect::InvalidTypeId);
+	SRegistryDelta delta;
+	AppendRecordUpsert(result, MakeSettings(FindImporter("Document")), "/Project/Loadouts/Basic.frt", delta);
+	EXPECT_TRUE(HasAnyFlags(delta.RecordUpserts[0].Flags, ERecordFlags::TagsPending));
+}

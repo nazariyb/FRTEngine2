@@ -502,13 +502,14 @@ TEST(SharedTypesTest, ImporterClaimsMatchTheWholeLongestExtension)
 
 TEST(SharedTypesTest, UnavailableImportersAreKnownButClaimNothing)
 {
-	for (const FStringView name : { "Document", "Texture.Psd", "Texture.Krita", "Model.Blender", "DataTable.Csv" })
+	for (const FStringView name : { "Texture.Psd", "Texture.Krita", "Model.Blender", "DataTable.Csv" })
 	{
 		const SImporterDesc* importer = FindImporter(name);
 		ASSERT_NE(importer, nullptr) << name;
 		EXPECT_FALSE(importer->bAvailable) << name;
 	}
-	EXPECT_EQ(ImporterNameForFile("Level.frt"), "<none>");
+	EXPECT_TRUE(FindImporter("Document")->bAvailable);   // M5: .frt documents
+	EXPECT_EQ(ImporterNameForFile("Level.frt"), "Document");
 	EXPECT_EQ(ImporterNameForFile("Rock.psd"), "<none>");
 	EXPECT_EQ(ImporterNameForFile("Rock.kra"), "<none>");
 	EXPECT_EQ(ImporterNameForFile("Rock.ora"), "<none>");

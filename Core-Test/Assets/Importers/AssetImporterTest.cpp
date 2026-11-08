@@ -53,7 +53,8 @@ TEST(AssetImporterTest, EveryAvailableImporterHasAnImplementation)
 	}
 	EXPECT_EQ(available, importers.size());
 	EXPECT_EQ(FindAssetImporter("model.GLTF"), FindAssetImporter(*FindImporter("Model.Gltf")));
-	EXPECT_EQ(FindAssetImporter("Document"), nullptr);
+	EXPECT_NE(FindAssetImporter("Document"), nullptr);   // M5
+	EXPECT_EQ(FindAssetImporter("Texture.Psd"), nullptr);
 	EXPECT_EQ(FindAssetImporter("NoSuchImporter"), nullptr);
 }
 
@@ -72,7 +73,7 @@ TEST(AssetImporterTest, AnalyzeFileSetsTheImportStatus)
 	EXPECT_TRUE(result.Tags.empty());   // reset first
 
 	// A rule may name an importer this build does not have: the record says so.
-	EXPECT_FALSE(AnalyzeFile(*SAnalyzeInput::FromMount(project, "/Project/Data/table.frt"), MakeSettings(FindImporter("Document")), result));
+	EXPECT_FALSE(AnalyzeFile(*SAnalyzeInput::FromMount(project, "/Project/Data/table.frt"), MakeSettings(FindImporter("DataTable.Csv")), result));
 	EXPECT_EQ(result.Status, EImportStatus::ImporterUnavailable);
 	EXPECT_EQ(result.Type, reflect::core_types::Get().Unknown);
 	ASSERT_EQ(result.Diagnostics.size(), 1u);

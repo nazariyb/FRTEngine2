@@ -1,0 +1,572 @@
+// GatherFromTree (design §5.5, §6.5, §6.8 layer 1; M5 piece H5): a document's tree gathers into the tags, edges, rows
+// and problems its reflected type says - the type's default tag values for what the document leaves out, the effective
+// value of every searchable path (nested structs, optionals, `Defaults:` under a row, nulls by the one null rule), an
+// edge per reference with its field path, flags and expected type, one sub-entry per table row with its RowId, TYPE003
+// for unknown keys at any depth, TYPE004 for `$type` not first, ROW001, DATA001-004 and, on a type a worker may
+// construct, computed tags and DATA007; a type no worker may construct leaves its computed tags to the registry's
+// main-thread step (TagsPending).
+#include <gtest/gtest.h>
+
+#include "Assets/Documents/DocumentTestTypes.h"
+#include "Reflect/ScopedTestTypes.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetId.h"
+#include "Assets/Pipeline/Gather.h"
+#include "Assets/Pipeline/Importers/DocumentImporter.h"
+#include "Reflect/DataTree.h"
+#include "Reflect/DataTreeYaml.h"
+#include "Reflect/TypeRegistry.h"
+
+using namespace frt;
+using namespace frt::assets;
+using namespace frt::test::documents;
+
+
+namespace
+{
+SAnalyzeInput MakeInput (FStringView MountPath = "/Project/Data/Карабін.frt")
+{
+	SAnalyzeInput input;
+	input.FileMountPath = FString(MountPath);
+	input.SourceFile = FString("Content/Data/Карабін.frt");
+	return input;
+}
+
+SAnalyzeResult Gather (reflect::TypeId Type, reflect::TypeId RowType, FStringView Yaml)
+{
+	SAnalyzeResult result;
+	reflect::CDataTree tree;
+	SDiagnostic error;
+	EXPECT_TRUE(reflect::ParseYaml(Yaml, tree, &error)) << error.Message.CStr();
+	GatherFromTree(Type, RowType, tree, MakeInput(), result);
+	return result;
+}
+
+const STagDecl* FindTag (const std::vector<STagDecl>& Tags, FStringView Key)
+{
+	for (const STagDecl& tag : Tags)
+	{
+		if (tag.Key == Key)
+		{
+			return &tag;
+		}
+	}
+	return nullptr;
+}
+
+std::vector<STagValue> FindTags (const std::vector<STagDecl>& Tags, FStringView Key)
+{
+	std::vector<STagValue> values;
+	for (const STagDecl& tag : Tags)
+	{
+		if (tag.Key == Key)
+		{
+			values.push_back(tag.Value);
+		}
+	}
+	return values;
+}
+
+std::optional<int64> IntTag (const std::vector<STagDecl>& Tags, FStringView Key)
+{
+	const STagDecl* tag = FindTag(Tags, Key);
+	return tag != nullptr ? std::optional<int64>(tag->Value.AsInt64()) : std::nullopt;
+}
+
+std::optional<double> DoubleTag (const std::vector<STagDecl>& Tags, FStringView Key)
+{
+	const STagDecl* tag = FindTag(Tags, Key);
+	return tag != nullptr && tag->Value.Type == ETagType::Double ? std::optional<double>(tag->Value.AsDouble()) : std::nullopt;
+}
+
+std::vector<const SDiagnostic*> WithCode (const SAnalyzeResult& Result, uint32 Code)
+{
+	std::vector<const SDiagnostic*> found;
+	for (const SDiagnostic& diagnostic : Result.Diagnostics)
+	{
+		if (diagnostic.Code == Code)
+		{
+			found.push_back(&diagnostic);
+		}
+	}
+	return found;
+}
+
+FString DescribeDiagnostics (const SAnalyzeResult& Result)
+{
+	FString text;
+	for (const SDiagnostic& diagnostic : Result.Diagnostics)
+	{
+		text.AppendFormat("[{:08x} {} {}:{}] {}\n", diagnostic.Code, diagnostic.FieldPath, diagnostic.Line, diagnostic.Column, diagnostic.Message);
+	}
+	return text;
+}
+
+const SEdgeDecl* FindEdge (const SAnalyzeResult& Result, FStringView FieldPath)
+{
+	for (const SEdgeDecl& edge : Result.Edges)
+	{
+		if (edge.FieldPath == FieldPath)
+		{
+			return &edge;
+		}
+	}
+	return nullptr;
+}
+
+const SSubEntryDecl* FindRow (const SAnalyzeResult& Result, FStringView Key)
+{
+	for (const SSubEntryDecl& sub : Result.SubEntries)
+	{
+		if (sub.Label == Key)
+		{
+			return &sub;
+		}
+	}
+	return nullptr;
+}
+
+constexpr FStringLiteral IconGuid = "0a1b2c3d4e5f40718293a4b5c6d7e8f9";
+constexpr FStringLiteral UpgradeGuid = "1b2c3d4e5f60718293a4b5c6d7e8f90a";
+constexpr FStringLiteral AmmoGuid = "2c3d4e5f60718293a4b5c6d7e8f90a1b";
+
+class CWeaponTypes
+{
+public:
+	test::CScopedTestTypes Types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	reflect::TypeId Weapon = test::CScopedTestTypes::Find<SWeaponData>();
+	reflect::TypeId Ammo = test::CScopedTestTypes::Find<SAmmoRow>();
+};
+}
+
+
+TEST(GatherTest, ADocumentThatWritesNothingHasItsTypesDefaultTags)
+{
+	const CWeaponTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	const uint32 computes = GetProbe().WeaponComputes.load();
+	const SAnalyzeResult result = Gather(types.Weapon, reflect::InvalidTypeId, "$type: DocTest.Weapon\nDisplayName: Rifle\n");
+	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(IntTag(result.Tags, "Damage"), 24);
+	EXPECT_EQ(DoubleTag(result.Tags, "Spread"), 1.5);
+	ASSERT_NE(FindTag(result.Tags, "Rarity"), nullptr);
+	EXPECT_EQ(FindTag(result.Tags, "Rarity")->Value.Type, ETagType::Enum);
+	EXPECT_EQ(FindTag(result.Tags, "Rarity")->Value.Bits, static_cast<uint64>(ERarity::Rare));
+	ASSERT_NE(FindTag(result.Tags, "DisplayName"), nullptr);
+	EXPECT_EQ(FindTag(result.Tags, "DisplayName")->Value, STagValue::FromString("Rifle"));
+	EXPECT_EQ(IntTag(result.Tags, "Stats.Health"), 100);
+	EXPECT_EQ(DoubleTag(result.Tags, "Stats.Armor"), 0.5);
+	EXPECT_EQ(IntTag(result.Tags, "Charge"), 3);
+	ASSERT_NE(FindTag(result.Tags, "Automatic"), nullptr);
+	EXPECT_FALSE(FindTag(result.Tags, "Automatic")->Value.AsBool());
+	EXPECT_EQ(FindTag(result.Tags, "Secret"), nullptr) << "NotSearchable";
+	EXPECT_EQ(FindTag(result.Tags, "Tagline"), nullptr) << "an empty default string is no value";
+	// DocTest.Weapon is worker-constructible: its computed tag is gathered here, from the temporary instance.
+	EXPECT_EQ(IntTag(result.Tags, "DPS"), 48);
+	EXPECT_EQ(GetProbe().WeaponComputes.load(), computes + 1u);
+	EXPECT_FALSE(result.bComputedTagsDeferred);
+	EXPECT_TRUE(result.Edges.empty());
+	EXPECT_TRUE(result.SubEntries.empty());
+}
+
+TEST(GatherTest, WrittenValuesNestedPathsAndNullsGatherAsTheEffectiveValue)
+{
+	const CWeaponTypes types;
+	const SAnalyzeResult result = Gather(types.Weapon, reflect::InvalidTypeId,
+		"$type: DocTest.Weapon\n"
+		"Damage: 30\n"
+		"Spread: 2\n"
+		"Rarity: Epic\n"
+		"DisplayName: \"Rifle 5.56\"\n"
+		"Tagline: Sharp\n"
+		"Stats: { Armor: 2.5 }\n"
+		"Charge: ~\n"
+		"Automatic: true\n"
+		"Secret: 9\n");
+	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(IntTag(result.Tags, "Damage"), 30);
+	EXPECT_EQ(DoubleTag(result.Tags, "Spread"), 2.0);
+	EXPECT_EQ(FindTag(result.Tags, "Rarity")->Value.Bits, static_cast<uint64>(ERarity::Epic));
+	ASSERT_NE(FindTag(result.Tags, "Tagline"), nullptr);
+	EXPECT_EQ(FindTag(result.Tags, "Tagline")->Value, STagValue::FromName("Sharp")) << "TagAsName";
+	EXPECT_EQ(DoubleTag(result.Tags, "Stats.Armor"), 2.5);
+	EXPECT_EQ(IntTag(result.Tags, "Stats.Health"), 100) << "a struct field the document leaves out keeps its C++ default";
+	EXPECT_EQ(FindTag(result.Tags, "Charge"), nullptr) << "a null optional is empty, not its default";
+	EXPECT_TRUE(FindTag(result.Tags, "Automatic")->Value.AsBool());
+	EXPECT_EQ(FindTag(result.Tags, "Secret"), nullptr);
+	EXPECT_EQ(IntTag(result.Tags, "DPS"), 60);
+}
+
+TEST(GatherTest, ReferencesBecomeEdgesWithTheirFieldPathFlagsAndExpectedType)
+{
+	const CWeaponTypes types;
+	const SAnalyzeResult result = Gather(types.Weapon, reflect::InvalidTypeId, FString::Format(
+		"$type: DocTest.Weapon\n"
+		"DisplayName: Rifle\n"
+		"Icon: {{ $asset: {}, path: /Project/Textures/Icon.png }}\n"
+		"Upgrade: {{ $asset: {} }}\n"
+		"Ammo: {{ $asset: {}, row: Rifle556 }}\n", IconGuid, UpgradeGuid, AmmoGuid).View());
+	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+	ASSERT_EQ(result.Edges.size(), 3u);
+
+	const SEdgeDecl* icon = FindEdge(result, "Icon");
+	ASSERT_NE(icon, nullptr);
+	EXPECT_EQ(icon->Target, (SAssetId { *SGuid::Parse(IconGuid), 0u }));
+	EXPECT_EQ(icon->TargetPath, "/Project/Textures/Icon.png");
+	EXPECT_EQ(icon->Flags, EDepFlags::Hard | EDepFlags::Declared);
+	EXPECT_EQ(icon->ExpectedType, reflect::core_types::Get().Texture);
+	EXPECT_EQ(icon->FromSub, 0u);
+	ASSERT_NE(FindTag(result.Tags, "Icon"), nullptr);
+	EXPECT_EQ(FindTag(result.Tags, "Icon")->Value.Type, ETagType::AssetRef);
+	EXPECT_EQ(FindTag(result.Tags, "Icon")->Value.Bits, MakeAssetId64(icon->Target).Value);
+
+	const SEdgeDecl* upgrade = FindEdge(result, "Upgrade");
+	ASSERT_NE(upgrade, nullptr);
+	EXPECT_EQ(upgrade->Flags, EDepFlags::Declared | EDepFlags::Bundle) << "soft, in the Visuals bundle (decision 19)";
+	EXPECT_EQ(upgrade->ExpectedType, types.Weapon);
+
+	const SEdgeDecl* ammo = FindEdge(result, "Ammo");
+	ASSERT_NE(ammo, nullptr);
+	EXPECT_EQ(ammo->Target, (SAssetId { *SGuid::Parse(AmmoGuid), MakeSubId("row:Rifle556") }));
+	EXPECT_EQ(ammo->Flags, EDepFlags::Declared | EDepFlags::Row);
+	EXPECT_EQ(ammo->ExpectedType, types.Ammo);
+	ASSERT_NE(FindTag(result.Tags, "Ammo"), nullptr);
+	EXPECT_EQ(FindTag(result.Tags, "Ammo")->Value.Type, ETagType::RowRef);
+
+	// The text forms (decision 7): a mount path, a primary name, a row by name; a row reference must name a row.
+	const SAnalyzeResult text = Gather(types.Weapon, reflect::InvalidTypeId,
+		"$type: DocTest.Weapon\n"
+		"DisplayName: Rifle\n"
+		"Icon: /Project/Textures/Icon.png\n"
+		"Upgrade: \"Weapon:Shotgun\"\n"
+		"Ammo: \"DataTable:Ammo#Rifle556\"\n");
+	EXPECT_TRUE(text.Diagnostics.empty()) << DescribeDiagnostics(text).CStr();
+	ASSERT_NE(FindEdge(text, "Icon"), nullptr);
+	EXPECT_EQ(FindEdge(text, "Icon")->TargetPath, "/Project/Textures/Icon.png");
+	EXPECT_EQ(FindEdge(text, "Icon")->Flags, EDepFlags::Hard | EDepFlags::Declared | EDepFlags::Path);
+	ASSERT_NE(FindEdge(text, "Upgrade"), nullptr);
+	EXPECT_EQ(FindEdge(text, "Upgrade")->TargetName, "Weapon:Shotgun");
+	ASSERT_NE(FindEdge(text, "Ammo"), nullptr);
+	EXPECT_EQ(FindEdge(text, "Ammo")->TargetName, "DataTable:Ammo#Rifle556");
+	EXPECT_EQ(FindTag(text.Tags, "Icon"), nullptr) << "no id is known for a reference by text";
+
+	const SAnalyzeResult wrong = Gather(types.Weapon, reflect::InvalidTypeId,
+		"$type: DocTest.Weapon\nDisplayName: Rifle\nAmmo: \"Weapon:Rifle\"\nIcon: { $asset: 12 }\n");
+	EXPECT_EQ(wrong.Edges.size(), 0u);
+	EXPECT_EQ(wrong.Diagnostics.size(), 2u) << DescribeDiagnostics(wrong).CStr();
+}
+
+TEST(GatherTest, UnknownKeysAreType003AtEveryDepthAndALaterTypeIsType004)
+{
+	const CWeaponTypes types;
+	const SAnalyzeResult result = Gather(types.Weapon, reflect::InvalidTypeId,
+		"DisplayName: Rifle\n"
+		"$type: DocTest.Weapon\n"
+		"Bogus: 1\n"
+		"Stats: { Health: 5, Mana: 3 }\n"
+		"$note: kept\n");
+	const std::vector<const SDiagnostic*> type003 = WithCode(result, Type003);
+	ASSERT_EQ(type003.size(), 2u) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(type003[0]->FieldPath, "Bogus");
+	EXPECT_EQ(type003[0]->Line, 3u);
+	EXPECT_EQ(type003[0]->Severity, ESeverity::Warning);
+	EXPECT_EQ(type003[1]->FieldPath, "Stats.Mana");
+	const std::vector<const SDiagnostic*> type004 = WithCode(result, Type004);
+	ASSERT_EQ(type004.size(), 1u);
+	EXPECT_EQ(type004[0]->Line, 2u);
+	EXPECT_EQ(type004[0]->Subject, "/Project/Data/Карабін.frt");
+	EXPECT_EQ(type004[0]->File, "Content/Data/Карабін.frt");
+	EXPECT_EQ(IntTag(result.Tags, "Stats.Health"), 5) << "the rest is gathered";
+	EXPECT_EQ(result.Diagnostics.size(), 3u) << DescribeDiagnostics(result).CStr();
+}
+
+TEST(GatherTest, DeclarativeValidationReportsRequiredRangeAndEnumProblemsWithTheirFieldPaths)
+{
+	const CWeaponTypes types;
+	const SAnalyzeResult absent = Gather(types.Weapon, reflect::InvalidTypeId, "$type: DocTest.Weapon\n");
+	ASSERT_EQ(WithCode(absent, Data001).size(), 1u) << DescribeDiagnostics(absent).CStr();
+	EXPECT_EQ(WithCode(absent, Data001)[0]->FieldPath, "DisplayName");
+	EXPECT_EQ(WithCode(absent, Data001)[0]->Severity, ESeverity::Error);
+
+	const SAnalyzeResult result = Gather(types.Weapon, reflect::InvalidTypeId,
+		"$type: DocTest.Weapon\n"
+		"DisplayName: \"\"\n"
+		"Rarity: Mythic\n"
+		"Spread: 11\n"
+		"Damage: lots\n");
+	ASSERT_EQ(WithCode(result, Data001).size(), 1u) << DescribeDiagnostics(result).CStr();
+	ASSERT_EQ(WithCode(result, Data004).size(), 1u);
+	EXPECT_EQ(WithCode(result, Data004)[0]->FieldPath, "Rarity");
+	EXPECT_EQ(WithCode(result, Data004)[0]->Line, 3u);
+#if FRT_WITH_EDITOR_DATA
+	ASSERT_EQ(WithCode(result, Data002).size(), 1u);
+	EXPECT_EQ(WithCode(result, Data002)[0]->FieldPath, "Spread");
+#else
+	EXPECT_TRUE(WithCode(result, Data002).empty()) << "meta::Range is editor data";
+#endif
+	// A value its field cannot hold is an error naming the field; the tag falls back to the default.
+	ASSERT_EQ(WithCode(result, 0u).size(), 1u);
+	EXPECT_EQ(WithCode(result, 0u)[0]->FieldPath, "Damage");
+	EXPECT_EQ(IntTag(result.Tags, "Damage"), 24);
+	EXPECT_EQ(FindTag(result.Tags, "Rarity")->Value.Bits, static_cast<uint64>(ERarity::Rare)) << "an unknown enumerator gathers the default";
+}
+
+TEST(GatherTest, ATableGathersARowPerKeyWithItsRowIdAndDefaultsUnderIt)
+{
+	const CWeaponTypes types;
+	const SAnalyzeResult result = Gather(reflect::core_types::Get().DataTable, types.Ammo, FString::Format(
+		"$type: frt.DataTable\n"
+		"$rowType: DocTest.AmmoRow\n"
+		"$rowIdMode: Derived\n"
+		"Defaults:\n"
+		"  Penetration: 0.5\n"
+		"  Rarity: Rare\n"
+		"Rows:\n"
+		"  Rifle556:\n"
+		"    Damage: 10\n"
+		"    Caliber: \"5.56\"\n"
+		"  Pistol9:\n"
+		"    $id: $00000000000000ab\n"
+		"    $note: pinned\n"
+		"    Caliber: 9mm\n"
+		"    Rarity: ~\n"
+		"  Shotgun:\n"
+		"    Caliber: 12ga\n"
+		"    Penetration: 1\n"
+		"    Tracer: {{ $asset: {} }}\n", UpgradeGuid).View());
+	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+	EXPECT_TRUE(result.Tags.empty()) << "a table record has no tags of its own";
+	ASSERT_EQ(result.SubEntries.size(), 3u);
+
+	const SSubEntryDecl* rifle = FindRow(result, "Rifle556");
+	ASSERT_NE(rifle, nullptr);
+	EXPECT_EQ(rifle->SubId, MakeSubId("row:Rifle556"));
+	EXPECT_EQ(rifle->Type, types.Ammo);
+	EXPECT_EQ(rifle->Flags, ERecordFlags::None);
+	EXPECT_EQ(IntTag(rifle->Tags, "Damage"), 10);
+	EXPECT_EQ(DoubleTag(rifle->Tags, "Penetration"), 0.5) << "from Defaults";
+	EXPECT_EQ(FindTag(rifle->Tags, "Rarity")->Value.Bits, static_cast<uint64>(ERarity::Rare));
+	EXPECT_EQ(FindTag(rifle->Tags, "Caliber")->Value, STagValue::FromName("5.56"));
+
+	const SSubEntryDecl* pistol = FindRow(result, "Pistol9");
+	ASSERT_NE(pistol, nullptr);
+	EXPECT_EQ(pistol->SubId, 0xabu);
+	EXPECT_EQ(pistol->Flags, ERecordFlags::PinnedId);
+	EXPECT_EQ(IntTag(pistol->Tags, "Damage"), 5) << "the C++ default";
+	EXPECT_EQ(FindTag(pistol->Tags, "Rarity")->Value.Bits, static_cast<uint64>(ERarity::Common)) << "~ removes what Defaults gave";
+
+	const SSubEntryDecl* shotgun = FindRow(result, "Shotgun");
+	ASSERT_NE(shotgun, nullptr);
+	EXPECT_EQ(DoubleTag(shotgun->Tags, "Penetration"), 1.0);
+	const SEdgeDecl* tracer = FindEdge(result, "Rows.Shotgun.Tracer");
+	ASSERT_NE(tracer, nullptr);
+	EXPECT_EQ(tracer->FromSub, shotgun->SubId);
+	EXPECT_EQ(tracer->ExpectedType, types.Weapon);
+}
+
+TEST(GatherTest, RowKeysThatClashAreRow001UniqueValuesAreData003AndARowValidatorIsData007)
+{
+	const CWeaponTypes types;
+	const SAnalyzeResult result = Gather(reflect::core_types::Get().DataTable, types.Ammo, FString::Format(
+		"$type: frt.DataTable\n"
+		"$rowType: DocTest.AmmoRow\n"
+		"Rows:\n"
+		"  9mm: {{ Caliber: a }}\n"
+		"  Rifle: {{ Caliber: b }}\n"
+		"  rifle: {{ Caliber: c }}\n"
+		"  B: {{ Caliber: d }}\n"
+		"  Pinned: {{ $id: ${:016x}, Caliber: e }}\n"
+		"  Twin: {{ Caliber: b }}\n"
+		"  Heavy: {{ Caliber: f, Damage: 2000 }}\n"
+		"  Bad: {{ $id: 12, Caliber: g }}\n", MakeSubId("row:B")).View());
+	const std::vector<const SDiagnostic*> row001 = WithCode(result, Row001);
+	ASSERT_EQ(row001.size(), 4u) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(row001[0]->FieldPath, "Rows.9mm");
+	EXPECT_EQ(row001[1]->FieldPath, "Rows.rifle");
+	EXPECT_EQ(row001[2]->FieldPath, "Rows.Pinned");
+	EXPECT_EQ(row001[3]->FieldPath, "Rows.Bad.$id");
+	const std::vector<const SDiagnostic*> data003 = WithCode(result, Data003);
+	ASSERT_EQ(data003.size(), 1u) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(data003[0]->FieldPath, "Rows.Twin.Caliber");
+	const std::vector<const SDiagnostic*> data007 = WithCode(result, Data007);
+	ASSERT_EQ(data007.size(), 1u) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(data007[0]->FieldPath, "Rows.Heavy");
+	EXPECT_TRUE(data007[0]->Message.View().Contains("2000"));
+	EXPECT_EQ(result.SubEntries.size(), 4u) << "Rifle, B, Twin and Heavy";
+}
+
+#if FRT_WITH_EDITOR_DATA
+TEST(GatherTest, AKeyedArrayGathersItsKeysAndItsElementsFields)
+{
+	// DocTest.Loadout holds TArrays, so no worker builds it: the fields gather, the computed tag waits.
+	const test::CScopedTestTypes types { test::TypeDescOf<SLoadout>() };
+	const reflect::TypeId loadout = test::CScopedTestTypes::Find<SLoadout>();
+	const uint32 computes = GetProbe().LoadoutComputes.load();
+	const SAnalyzeResult result = Gather(loadout, reflect::InvalidTypeId,
+		"$type: DocTest.Loadout\n"
+		"FireModes:\n"
+		"  Single: { RoundsPerMinute: 300 }\n"
+		"  Burst: {}\n"
+		"  Gone: ~\n"
+		"Slots: [ 1, 2, 3 ]\n");
+	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+	const std::vector<STagValue> names = FindTags(result.Tags, "FireModes.Name");
+	ASSERT_EQ(names.size(), 2u);
+	EXPECT_EQ(names[0], STagValue::FromString("Single"));
+	EXPECT_EQ(names[1], STagValue::FromString("Burst"));
+	const std::vector<STagValue> rates = FindTags(result.Tags, "FireModes.RoundsPerMinute");
+	ASSERT_EQ(rates.size(), 1u) << "a multi-value key has no default per element";
+	EXPECT_EQ(rates[0].AsInt64(), 300);
+	EXPECT_EQ(FindTags(result.Tags, "Slots").size(), 3u);
+	EXPECT_EQ(IntTag(result.Tags, "Weight"), 4);
+	EXPECT_EQ(FindTag(result.Tags, "SlotCount"), nullptr);
+	EXPECT_TRUE(result.bComputedTagsDeferred);
+	EXPECT_TRUE(HasAnyFlags(result.Flags, ERecordFlags::TagsPending));
+	EXPECT_EQ(GetProbe().LoadoutComputes.load(), computes) << "nothing typed ran on the gathering thread";
+}
+#endif
+
+TEST(GatherTest, RowsOfATypeNoWorkerMayConstructWaitForTheMainThreadStep)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SGearRow>() };
+	const reflect::TypeId gear = test::CScopedTestTypes::Find<SGearRow>();
+	ASSERT_FALSE(reflect::CTypeRegistry::Get().Get(gear)->bWorkerConstructible);
+	const uint32 computes = GetProbe().GearComputes.load();
+	const SAnalyzeResult result = Gather(reflect::core_types::Get().DataTable, gear,
+		"$type: frt.DataTable\n$rowType: DocTest.GearRow\nRows:\n  A: { Parts: [ 1, 2 ], Level: 3 }\n  B: { Level: 120 }\n");
+	EXPECT_TRUE(result.Diagnostics.empty()) << "the validator has not run: " << DescribeDiagnostics(result).CStr();
+	EXPECT_TRUE(result.bComputedTagsDeferred);
+	EXPECT_TRUE(HasAnyFlags(result.Flags, ERecordFlags::TagsPending));
+	ASSERT_EQ(result.SubEntries.size(), 2u);
+	for (const SSubEntryDecl& row : result.SubEntries)
+	{
+		EXPECT_TRUE(HasAnyFlags(row.Flags, ERecordFlags::TagsPending)) << row.Label.CStr();
+		EXPECT_EQ(FindTag(row.Tags, "PartCount"), nullptr) << "a computed column is absent, never stale";
+	}
+	EXPECT_EQ(IntTag(FindRow(result, "A")->Tags, "Level"), 3);
+	EXPECT_EQ(GetProbe().GearComputes.load(), computes);
+}
+
+TEST(GatherTest, AComponentTypeIsSearchableOnlyWhereItSaysAndNeverADocumentsType)
+{
+	// [G1]: a Component is exhaustive (TypeRegistryTest), its fields are tags only with meta::Searchable, and a document
+	// naming it is TYPE001 (wrong role) wherever documents are routed.
+	const test::CScopedTestTypes types { test::TypeDescOf<SComponentThing>() };
+	const reflect::STypeInfo* component = reflect::CTypeRegistry::Get().Get(test::CScopedTestTypes::Find<SComponentThing>());
+	ASSERT_NE(component, nullptr);
+	ASSERT_EQ(component->TagKeys.size(), 1u);
+	EXPECT_EQ(component->TagKeys[0].Name, "Found");
+	const SDocumentRoute route = RouteDocument("DocTest.Component", "");
+	EXPECT_FALSE(route.IsRouted());
+	EXPECT_FALSE(route.bUnknownName);
+	EXPECT_TRUE(route.Problem.View().Contains("component")) << route.Problem.CStr();
+	EXPECT_EQ(route.Type, reflect::InvalidTypeId);
+}
+
+
+// ---- Edge flags, former names beside current ones, a struct that holds arrays of itself ----
+
+namespace gathertest
+{
+// References under EditorOnly and NoCook fields: their edges are EditorOnly, a plain one's is not (SReferenceInfo::Flags,
+// an enclosing field's flags included).
+struct SToolBits
+{
+	assets::TSoftAssetRef<graphics::STexture> Preview;
+};
+
+struct SEditorRefs
+{
+	assets::TAssetRef<graphics::STexture> Plain;
+	assets::TAssetRef<graphics::STexture> Thumbnail;
+	SToolBits Tools;
+	int32 Damage = 1;
+};
+
+// A behaviour-tree node: three arrays of itself, so a plan that followed every path to MaxPlanDepth would hold 3^16
+// structs.
+struct SNode
+{
+	FString Title;
+	TArray<SNode> Children;
+	TArray<SNode> OnFail;
+	TArray<SNode> OnDone;
+	assets::TSoftAssetRef<graphics::STexture> Icon;
+};
+}
+
+FRT_DECLARE_TYPE(gathertest::SToolBits, "GatherTest.ToolBits");
+FRT_DECLARE_TYPE(gathertest::SEditorRefs, "GatherTest.EditorRefs");
+FRT_DECLARE_TYPE(gathertest::SNode, "GatherTest.Node");
+FRT_REFLECT_STRUCT(gathertest::SToolBits)
+	FRT_FIELD(Preview)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(gathertest::SEditorRefs, meta::DataAsset)
+	FRT_FIELD(Plain)
+	FRT_FIELD(Thumbnail, meta::EditorOnly)
+	FRT_FIELD(Tools, meta::NoCook)
+	FRT_FIELD(Damage, meta::FormerNames("OldDamage"))
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(gathertest::SNode, meta::DataAsset)
+	FRT_FIELD(Title)
+	FRT_FIELD(Children)
+	FRT_FIELD(OnFail)
+	FRT_FIELD(OnDone)
+	FRT_FIELD(Icon)
+FRT_REFLECT_END()
+
+
+TEST(GatherTest, AReferenceUnderAnEditorOnlyOrNoCookFieldIsAnEditorOnlyEdge)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<gathertest::SEditorRefs>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const SAnalyzeResult result = Gather(test::CScopedTestTypes::Find<gathertest::SEditorRefs>(), reflect::InvalidTypeId, FString::Format(
+		"$type: GatherTest.EditorRefs\nPlain: {{ $asset: {} }}\nThumbnail: {{ $asset: {} }}\nTools:\n  Preview: {{ $asset: {} }}\n",
+		IconGuid, UpgradeGuid, AmmoGuid).View());
+	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+	const SEdgeDecl* plain = FindEdge(result, "Plain");
+	const SEdgeDecl* thumbnail = FindEdge(result, "Thumbnail");
+	const SEdgeDecl* preview = FindEdge(result, "Tools.Preview");
+	ASSERT_NE(plain, nullptr);
+	ASSERT_NE(thumbnail, nullptr);
+	ASSERT_NE(preview, nullptr) << "the reference inside the NoCook struct";
+	EXPECT_FALSE(HasAnyFlags(plain->Flags, EDepFlags::EditorOnly));
+	EXPECT_TRUE(HasAnyFlags(thumbnail->Flags, EDepFlags::EditorOnly)) << "its own field is EditorOnly";
+	EXPECT_TRUE(HasAnyFlags(thumbnail->Flags, EDepFlags::Hard));
+	EXPECT_TRUE(HasAnyFlags(preview->Flags, EDepFlags::EditorOnly)) << "an enclosing field is NoCook";
+	EXPECT_FALSE(HasAnyFlags(preview->Flags, EDepFlags::Hard));
+}
+
+TEST(GatherTest, AFormerNameWrittenBesideTheCurrentNameIsType003AndTheCurrentNameIsRead)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<gathertest::SEditorRefs>() };
+	const reflect::TypeId type = test::CScopedTestTypes::Find<gathertest::SEditorRefs>();
+	// No upgrader renames a former key that stands beside the current one (Upgrade.cpp): the writer keeps it.
+	const SAnalyzeResult both = Gather(type, reflect::InvalidTypeId, "$type: GatherTest.EditorRefs\nDamage: 5\nOldDamage: 9\n");
+	EXPECT_EQ(IntTag(both.Tags, "Damage"), 5);
+	ASSERT_EQ(WithCode(both, Type003).size(), 1u) << DescribeDiagnostics(both).CStr();
+	EXPECT_EQ(WithCode(both, Type003)[0]->FieldPath, "OldDamage");
+	EXPECT_EQ(WithCode(both, Type003)[0]->Line, 3u);
+
+	// Alone, the former name is the field's.
+	const SAnalyzeResult former = Gather(type, reflect::InvalidTypeId, "$type: GatherTest.EditorRefs\nOldDamage: 9\n");
+	EXPECT_EQ(IntTag(former.Tags, "Damage"), 9);
+	EXPECT_TRUE(WithCode(former, Type003).empty()) << DescribeDiagnostics(former).CStr();
+}
+
+TEST(GatherTest, AStructHoldingArraysOfItselfGathersWithAPlanLinearInItsFields)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<gathertest::SNode>() };
+	ASSERT_TRUE(types.IsRegistered());
+	// Without the re-entry rule this plan alone would be 3^16 structs (gigabytes) for every Analyze of the type.
+	const SAnalyzeResult result = Gather(test::CScopedTestTypes::Find<gathertest::SNode>(), reflect::InvalidTypeId, FString::Format(
+		"$type: GatherTest.Node\nTitle: Root\nIcon: {{ $asset: {} }}\n"
+		"Children:\n  - Title: A\n    OnFail:\n      - Title: B\n        OnDone:\n          - Title: C\n            Nope: 1\n"
+		"OnDone:\n  - Title: D\n", IconGuid).View());
+	EXPECT_NE(FindTag(result.Tags, "Title"), nullptr);
+	ASSERT_NE(FindEdge(result, "Icon"), nullptr);
+	// The walk still checks the keys below the re-entry, at their full depth.
+	ASSERT_EQ(WithCode(result, Type003).size(), 1u) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(WithCode(result, Type003)[0]->Line, 10u);
+}
