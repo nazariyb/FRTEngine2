@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -24,7 +25,7 @@
  * building anything - the record's type, typed tags, sub-entries (glTF meshes, materials, images; table rows),
  * declared edges (glTF URIs, legacy texture paths, input actions, $asset references), companions (glTF buffers and unclaimed images: no edge, no record of their own)
  * and diagnostics. One importer per available row of ImporterTable: Texture, Model.Gltf, Material.Legacy,
- * Input.Legacy, Raw.
+ * Input.Legacy, Raw, Document (M5: `.frt` data assets and tables, DocumentImporter.h).
  *
  * Analyze outputs are facts of the source (§3.5.2): no M3 settings field is Analyze-relevant, so the settings are
  * passed for the interface's sake and the AnalyzeStamp (MakeAnalyzeStamp of the importer's AnalyzeVersion and the
@@ -44,12 +45,33 @@
 namespace frt::reflect
 {
 class CDataTree;
+struct SValidateLookup;
 }
 
 
 namespace frt::assets
 {
 struct SAssetMeta;
+class CTreeCache;
+struct SDocumentTimings;
+
+/**
+ * What an Analyze may use beyond the file (M5): the rules engine's Types filter for the file's folder (the Document
+ * importer routes a document whose type the filter excludes without parsing it, decision 3), the binary tree cache (§5.5:
+ * a re-gather parses nothing), and the read-only registry lookups layer-2 validators make (SValidateContext::Lookup,
+ * over the view the Analyze was issued under). Every member may be null: every type included, no cache, no lookups.
+ * The registry fills one per file (RunAnalyze); it outlives the call.
+ */
+struct SAnalyzeContext
+{
+	const void* FilterUser = nullptr;
+	bool (*IsTypeIncluded) (const void* User, reflect::TypeId Type) = nullptr;
+	CTreeCache* TreeCache = nullptr;
+	const reflect::SValidateLookup* Lookup = nullptr;
+	SDocumentTimings* Timings = nullptr;     // benchmarks: where the Document importer's Analyze spends its time
+
+	[[nodiscard]] bool Includes (reflect::TypeId Type) const { return IsTypeIncluded == nullptr || IsTypeIncluded(FilterUser, Type); }
+};
 
 /**
  * The file to analyze. FileMountPath is its mount path as spelled on disk ("/Project/Models/Duck/Duck.gltf");
@@ -62,6 +84,7 @@ struct SAnalyzeInput
 	FString FileMountPath;
 	std::filesystem::path Path;
 	FString SourceFile;
+	const SAnalyzeContext* Context = nullptr;   // null: as an SAnalyzeContext with every member null
 
 	// nullopt when FileMountPath is not a well-formed file mount path of Mount.
 	[[nodiscard]] FRT_CORE_API static std::optional<SAnalyzeInput> FromMount (const SMount& Mount, FStringView FileMountPath);
@@ -99,6 +122,10 @@ struct SAnalyzeResult
 	// (ERecordFlags::TagsPending: the type is not bWorkerConstructible).
 	bool bThroughRedirect = false;
 	bool bComputedTagsDeferred = false;
+	// With bComputedTagsDeferred (the Document importer): the document's tree as gathered (upgraders applied) and its row
+	// type (InvalidTypeId for a data asset), for the registry's main-thread step after the commit.
+	std::shared_ptr<const reflect::CDataTree> DeferredTree;
+	reflect::TypeId DeferredRowType = reflect::InvalidTypeId;
 
 	void Reset () noexcept { *this = SAnalyzeResult {}; }
 };
@@ -183,7 +210,7 @@ FRT_CORE_API void AppendRecordUpsert (SAnalyzeResult&& Result, const SEffectiveF
  *   well-formed mount path. A `$asset: null` is no reference; a malformed one is a warning and no edge.
  * - a document whose root has `$type: frt.DataTable` and a `Rows:` map gets one sub-entry per row (§3.6, §4.3):
  *   Label the row key, SubId its `$id` pin or MakeSubId("row:" + key), type frt.Unknown, flags Schemaless
- *   (+ PinnedId). Keys that break §3.6's pattern, case-only duplicates and SubId collisions are errors and the
+ *   (+ PinnedId). Keys that break §3.6's pattern, case-only duplicates and SubId collisions are ROW001 errors and the
  *   row is skipped. References inside a row come from the row (FromSub = its SubId).
  * Appends to Out.Edges, Out.SubEntries and Out.Diagnostics; In names the file in diagnostics.
  */

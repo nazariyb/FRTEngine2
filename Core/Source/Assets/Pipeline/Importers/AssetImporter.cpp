@@ -8,6 +8,7 @@
 #include "Asserts.h"
 #include "BuildConfig.h"
 #include "Assets/Meta/MetaTypes.h"
+#include "Assets/Pipeline/Importers/DocumentImporter.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "Containers/StringMap.h"
 #include "Platform/Platform.h"
@@ -175,11 +176,12 @@ const IAssetImporter* const* GetImporterList () noexcept
 		&importers::GetLegacyMaterialImporter(),
 		&importers::GetLegacyInputImporter(),
 		&importers::GetRawImporter(),
+		&importers::GetDocumentImporter(),
 	};
 	return list;
 }
 
-constexpr uint32 ImporterCount = 5u;
+constexpr uint32 ImporterCount = 6u;
 
 // Fills what the conventions of SAnalyzeResult ask and an importer may leave out.
 void CompleteDiagnostics (const SAnalyzeInput& In, SAnalyzeResult& Out)
@@ -241,6 +243,14 @@ void AppendRecordUpsertImpl (TResult&& Result, const SEffectiveFileSettings& Set
 		}
 	}
 	record.Flags = Result.Flags;
+	if (Result.bThroughRedirect)
+	{
+		record.Flags |= ERecordFlags::LoadedThroughRedirect;
+	}
+	if (Result.bComputedTagsDeferred)
+	{
+		record.Flags |= ERecordFlags::TagsPending;
+	}
 	record.CookRule = Settings.CookRule;
 	record.Chunk = Settings.Chunk;
 	record.RuleLabels = Settings.RuleLabels;

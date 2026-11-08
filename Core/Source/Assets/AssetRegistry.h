@@ -112,6 +112,7 @@ class CWorkerPool;
 namespace frt::assets
 {
 class CAssetRepairs;
+class CDerivedDataCache;
 class CFileWatcherService;
 class CRegistryJournal;
 struct SLifecycleDesc;
@@ -171,6 +172,10 @@ struct SAssetRegistryDesc
 	// (GetRepairs). Null: none, nothing is reported or written (tests and benchmarks that predate it). Every host passes
 	// one: CEngine's live, repairing for the writer and reporting otherwise; each AssetTool run its own (RegistryRun.h).
 	const SLifecycleDesc* Lifecycle = nullptr;
+	// M5: the derived-data cache whose Intermediate bucket keeps parsed documents in binary form (Assets/Pipeline/TreeCache.h,
+	// §5.5), so that a re-gather after a type change parses nothing; null: every Analyze of a document parses it. It
+	// outlives the registry.
+	CDerivedDataCache* Ddc = nullptr;
 };
 
 // What the registry did since construction.
@@ -190,6 +195,8 @@ struct SAssetRegistryCounters
 	uint64 TypeTablesDropped = 0u;  // type tables a module load dropped (another TagSchemaHash): their types re-gathered
 	uint64 PendingBound = 0u;   // records of types this process lacked, bound when a module registered them (no Analyze)
 	uint64 DiscardedDeltas = 0u;    // queued results a module barrier dropped (made under an older pool epoch)
+	uint64 DeferredGathers = 0u;    // M5: records whose computed tags and validators the main-thread step published (TagsPending)
+	uint64 DeferredDropped = 0u;    // M5: main-thread steps a module barrier dropped (made under an older pool epoch), asked again after it
 	double CommitMs = 0.0;      // owner-thread time of the commits, journal appends included
 };
 

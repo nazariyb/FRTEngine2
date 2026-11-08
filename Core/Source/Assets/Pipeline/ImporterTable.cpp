@@ -87,9 +87,10 @@ constexpr FStringLiteral PsdExtensions[] = { ".psd" };
 constexpr FStringLiteral KritaExtensions[] = { ".kra", ".ora" };
 constexpr FStringLiteral BlenderExtensions[] = { ".blend" };
 
-// Available ones first (§7.11, M3), then the v1 importers that later milestones implement (Document M5,
-// Texture.Psd / Texture.Krita / Model.Blender M9c, DataTable.Csv M6). DataTable.Csv claims nothing: CSV is
-// a table only where a rule says so (§3.5.3). Document's main type comes from the document's $type (M5). MainType is an
+// Available ones first (§7.11, M3; Document M5), then the v1 importers that later milestones implement
+// (Texture.Psd / Texture.Krita / Model.Blender M9c, DataTable.Csv M6). DataTable.Csv claims nothing: CSV is
+// a table only where a rule says so (§3.5.3). Document's main type comes from the document's $type (its row says
+// frt.Unknown, which the importer replaces: DocumentImporter.h). MainType is an
 // asset type (EAssetTypeIndex, fixed for Core's types); the record's reflected type is that asset type's own
 // (GetReflectedTypeOf, which resolves to core_types for every Core asset type but frt.DataAsset).
 constexpr SImporterDesc Importers[] = {
@@ -98,7 +99,7 @@ constexpr SImporterDesc Importers[] = {
 	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cd98a4dbb01140988fb79078522d0abf"), EAssetTypeIndex::Material, nullptr, true },
 	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("35d327fabae74e13bb20019f0b971488"), EAssetTypeIndex::InputActionMap, nullptr, true },
 	{ "Raw", {}, VersionGuid("6c57da72c3fa4affbf0b88647adac4ca"), EAssetTypeIndex::Raw, nullptr, true },
-	{ "Document", DocumentExtensions, VersionGuid("1037bf1a8a2b4ff190b2eb18c85771aa"), EAssetTypeIndex::Unknown, nullptr, false },
+	{ "Document", DocumentExtensions, VersionGuid("1037bf1a8a2b4ff190b2eb18c85771aa"), EAssetTypeIndex::Unknown, nullptr, true },
 	{ "Texture.Psd", PsdExtensions, VersionGuid("d4a7a5ac819d4b1792a7dae803f84c90"), EAssetTypeIndex::Texture, &TextureSettings, false },
 	{ "Texture.Krita", KritaExtensions, VersionGuid("2cd46a83a72b4462ad99763fb8c220dc"), EAssetTypeIndex::Texture, &TextureSettings, false },
 	{ "Model.Blender", BlenderExtensions, VersionGuid("9f5bf486b32142f5a4f2dcad1ea48340"), EAssetTypeIndex::Model, &GltfSettings, false },

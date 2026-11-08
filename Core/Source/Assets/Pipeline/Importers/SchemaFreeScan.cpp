@@ -1,5 +1,7 @@
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 
+#include "Assets/AssetDiagnosticCodes.h"
+
 #include <unordered_map>
 
 #include "Containers/StringMap.h"
@@ -105,9 +107,9 @@ public:
 	}
 
 private:
-	void Report (ESeverity Severity, const HDataNode& Node, FStringView FieldPath, FString Message, uint32 Line = 0u, uint32 Column = 0u)
+	void Report (ESeverity Severity, const HDataNode& Node, FStringView FieldPath, FString Message, uint32 Line = 0u, uint32 Column = 0u, uint32 Code = 0u)
 	{
-		SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, Severity, std::move(Message));
+		SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, Severity, std::move(Message), Code);
 		diagnostic.Line = Line != 0u ? Line : Node.GetLine();
 		diagnostic.Column = Line != 0u ? Column : Node.GetColumn();
 		diagnostic.FieldPath = FString(FieldPath);
@@ -121,14 +123,14 @@ private:
 		if (!IsValidRowKey(Row.Key))
 		{
 			Report(ESeverity::Error, Row.Value, FieldPath, FString::Format("the row key '{}' is not [A-Za-z_][A-Za-z0-9_.-]{{0,62}}: the row is not registered",
-				Row.Key), Row.KeyLine, Row.KeyColumn);
+				Row.Key), Row.KeyLine, Row.KeyColumn, Row001);
 			return 0u;
 		}
 		const auto [caseTwin, bNewKey] = RowKeys.try_emplace(FString(Row.Key), FString(Row.Key));
 		if (!bNewKey)
 		{
 			Report(ESeverity::Error, Row.Value, FieldPath, FString::Format("the row keys '{}' and '{}' differ only in case: the second is not registered",
-				caseTwin->second, Row.Key), Row.KeyLine, Row.KeyColumn);
+				caseTwin->second, Row.Key), Row.KeyLine, Row.KeyColumn, Row001);
 			return 0u;
 		}
 
@@ -141,7 +143,7 @@ private:
 			if (!pinned)
 			{
 				Report(ESeverity::Error, pin, JoinFieldPath(FieldPath, NativeIdKey), FString::Format("the row '{}' has a malformed $id pin (expected $ and 16 hex digits): the row is not registered",
-					Row.Key));
+					Row.Key), 0u, 0u, Row001);
 				return 0u;
 			}
 			subId = *pinned != 0u ? *pinned : 1u;
@@ -152,7 +154,7 @@ private:
 		if (!bNewId)
 		{
 			Report(ESeverity::Error, Row.Value, FieldPath, FString::Format("the rows '{}' and '{}' have the same id {:016x}: the second is not registered",
-				existing->second, Row.Key, subId), Row.KeyLine, Row.KeyColumn);
+				existing->second, Row.Key, subId), Row.KeyLine, Row.KeyColumn, Row001);
 			return 0u;
 		}
 		SSubEntryDecl& sub = Out.SubEntries.emplace_back();
