@@ -292,7 +292,8 @@ layout 4 writes `METAS` as its blocks (each copy naming its block and its source
 used: one cold start. M5 moved `ASSETS` and `DEPS` to layout 5 (two type columns, type names in one `TYPES` table
 indexed by both, `TYPETABLES` keyed by name, an edge's expected type and name targets), then `ASSETS` to 6 and `ALIASES`
 to 5 so that no snapshot of an unmerged M5 build is used, and the journal to format 6 (M4's identity state of format 4,
-plus a record's type names, an edge's expected type and name targets, and the computed tags of a deferred step); see
+plus a record's type names, an edge's expected type and name targets, the computed tags of a deferred step, and the
+revision a delta's validators looked things up in); see
 "First start after M5". In memory a meta's row shares its source's path bytes (the path plus `.meta`) and interns no name. Losing
 `METAS`, `ALIASES` or `FORMERPATHS` re-evaluates the file's mounts, which reads the metas again; losing `TOMBSTONES`
 forgets them. The journal is replayed only beside its own snapshot. The journal holds the deltas committed since the snapshot (one checksummed frame per
