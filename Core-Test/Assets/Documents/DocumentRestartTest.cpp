@@ -1,0 +1,126 @@
+// The start after the first M5 start (M5 brief P5, critic edit [73]): the first start over a snapshot of an older build
+// re-analyzes each record once (the TagSchemaHash formula and the rules semantics hash changed), and from the second
+// start on nothing is analyzed, hashed or re-evaluated - documents included. A project writer over data assets, a .frt
+// table of a row type a worker can construct, one whose computed tags come from the registry's main-thread step
+// (TagsPending until then, never persisted), and a CSV table claimed by a rule: the cold start analyzes every file; the
+// start after it, with the same types registered again as a fresh process registers them, loads the snapshot, analyzes
+// and hashes nothing, re-evaluates no rule and dumps the same registry, computed tags included; a third start the same.
+// Types through CScopedTestTypes (every configuration); a tree with non-ASCII names in the temp directory.
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <memory>
+#include <optional>
+
+#include "TestCommon.h"
+#include "TestProcess.h"
+#include "Assets/Documents/DocumentTestTypes.h"
+#include "Assets/Rules/RulesTestUtils.h"
+#include "Reflect/ScopedTestTypes.h"
+
+#include "Assets/AssetId.h"
+#include "Assets/AssetRegistry.h"
+#include "Assets/Registry/RegistryView.h"
+#include "Jobs/WorkerPool.h"
+
+using namespace frt;
+using namespace frt::assets;
+using namespace frt::test::documents;
+
+
+namespace
+{
+struct SStart
+{
+	FString Dump;
+	SAssetRegistryCounters Counters;
+	ESnapshotFileState ProjectSnapshot = ESnapshotFileState::Missing;
+	std::optional<int64> PartCount;     // the deferred computed tag of Gear.frt's Gear003 row
+	std::optional<int64> Dps;           // the worker's computed tag of Rifle.frt
+};
+
+std::optional<int64> GetIntTag (const CRegistryView& View, FStringView MountPath, FStringView Key)
+{
+	const std::optional<SRecordId> record = View.FindByPath(MountPath);
+	STagValue value;
+	return record.has_value() && View.GetTag(*record, Key, value) ? std::optional<int64>(value.AsInt64()) : std::nullopt;
+}
+
+/**
+ * One start of the project's writer with the document types registered as a module would register them (released at
+ * the end, as at a process exit): the initial scan, then frames until idle (the main-thread step's computed tags
+ * included), then ShutDown, which writes the snapshot.
+ */
+SStart RunStart (const test::rules::CRulesTree& Tree, jobs::CWorkerPool& Pool)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>(), test::TypeDescOf<SGearRow>() };
+	EXPECT_TRUE(types.IsRegistered());
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(Tree.Resolve());
+	desc.Pool = &Pool;
+	desc.bWriter = true;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	EXPECT_TRUE(registry.WaitForInitialScan(120.0));
+	EXPECT_TRUE(test::WaitUntil([&] { Pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+
+	SStart start;
+	const CRegistryView& view = registry.Live();
+	view.DumpText(start.Dump);
+	start.Counters = registry.GetCounters();
+	for (const SSnapshotFileReport& report : registry.GetSnapshotReports())
+	{
+		if (FString::FromPath(report.Path.filename()) == "AssetRegistry.snapshot")
+		{
+			start.ProjectSnapshot = report.State;
+		}
+	}
+	start.PartCount = GetIntTag(view, "/Project/Data/Шестерні.frt#Gear003", "PartCount");
+	start.Dps = GetIntTag(view, "/Project/Weapons/Rifle.frt", "DPS");
+	registry.ShutDown();
+	return start;
+}
+}
+
+
+TEST(DocumentRestartTest, TheStartAfterTheFirstAnalyzesAndHashesNothingOverDocumentsAndACsvTable)
+{
+	// DocTest.GearRow holds a TArray: its temporary instance on the main-thread step allocates from the pool.
+	FRT_TEST_MEMORY_POOL();
+	GetProbe().SpinMicroseconds.store(0u);
+	const test::rules::CRulesTree tree("Другий старт");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules(
+		"FormatVersion: 1\nRules:\n  - { Match: \"Data/*.csv\", Importer: DataTable.Csv, Settings: { RowType: DocTest.AmmoRow } }\n");
+	tree.WriteProjectContent("Data/Набої.frt",
+		"$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Rifle556: { Damage: 10, Caliber: \"5.56\" }\n  Pistol9: { Caliber: 9mm }\n");
+	tree.WriteProjectContent("Data/Шестерні.frt",
+		"$type: frt.DataTable\n$rowType: DocTest.GearRow\nRows:\n  Gear001: { Parts: [ 1 ], Level: 2 }\n  Gear003: { Parts: [ 1, 2, 3 ], Level: 4 }\n");
+	tree.WriteProjectContent("Data/Гранати.csv", "Key,Damage,Caliber\nFrag,40,40mm\nSmoke,0,40mm\n");
+	const FString ammo = MakeProvisionalGuid("/Project/Data/Набої.frt").ToString();
+	tree.WriteProjectContent("Weapons/Rifle.frt", FString::Format(
+		"$type: DocTest.Weapon\nDisplayName: Rifle\nDamage: 31\nAmmo: {{ $asset: {}, row: Rifle556 }}\n", ammo).View());
+	tree.WriteProjectContent("Weapons/Pistol.frt", "$type: DocTest.Weapon\nDisplayName: Pistol\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u });
+
+	const SStart first = RunStart(tree, pool);
+	EXPECT_EQ(first.Counters.Analyzed, 5u) << "the cold start analyzes each of the five documents once" << first.Dump.CStr();
+	EXPECT_EQ(first.PartCount, 3) << "the main-thread step's computed tag is in before the snapshot is written";
+	EXPECT_EQ(first.Dps, 62);
+	ASSERT_TRUE(first.Dump.Contains("Гранати.csv")) << first.Dump.CStr();
+
+	const SStart second = RunStart(tree, pool);
+	EXPECT_EQ(second.ProjectSnapshot, ESnapshotFileState::Loaded);
+	EXPECT_EQ(second.Counters.Analyzed, 0u) << second.Dump.CStr();
+	EXPECT_EQ(second.Counters.Hashed, 0u);
+	EXPECT_EQ(second.Counters.ReEvaluated, 0u);
+	EXPECT_EQ(second.PartCount, 3) << "the deferred computed tag comes back from the snapshot, not from a new step";
+	EXPECT_EQ(second.Dps, 62);
+	EXPECT_EQ(second.Dump, first.Dump);
+
+	const SStart third = RunStart(tree, pool);
+	EXPECT_EQ(third.Counters.Analyzed, 0u);
+	EXPECT_EQ(third.Counters.Hashed, 0u);
+	EXPECT_EQ(third.Counters.ReEvaluated, 0u);
+	EXPECT_EQ(third.Dump, first.Dump);
+}
