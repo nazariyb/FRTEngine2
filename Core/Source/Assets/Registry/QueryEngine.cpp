@@ -421,6 +421,16 @@ private:
 		ETagFlags Flags = ETagFlags::None;
 	};
 
+	/**
+	 * A record type a query can name: one a module (or Core) has registered now, or a released module's stub this view
+	 * still has a table of (its records keep their tags, §6.7). A stub with no table here has no records to match, so it
+	 * neither declares keys nor takes a type name (Core-Test's released test types, a module unloaded for good).
+	 */
+	[[nodiscard]] bool IsQueryableType (reflect::TypeId Type) const noexcept
+	{
+		return IsRecordType(Type) && (IsBoundRecordType(Type) || FindTypeTable(Tables, Type) != nullptr);
+	}
+
 	[[nodiscard]] std::optional<SViewKey> FindViewKey (reflect::TypeId Type, FStringView KeyName) const
 	{
 		if (const CTypeTable* table = FindTypeTable(Tables, Type); table != nullptr)
@@ -435,7 +445,7 @@ private:
 			}
 			return std::nullopt;
 		}
-		if (const std::optional<uint32> key = FindTagKey(Type, KeyName))
+		if (const std::optional<uint32> key = IsQueryableType(Type) ? FindTagKey(Type, KeyName) : std::nullopt)
 		{
 			const reflect::STagKeyInfo& desc = GetTagKeys(Type)[*key];
 			return SViewKey { *key, desc.Name, desc.Type, desc.Flags };
@@ -488,7 +498,7 @@ private:
 					for (uint32 t = 0u; t < typeCount; ++t)
 					{
 						const reflect::TypeId type = static_cast<reflect::TypeId>(t);
-						if (IsRecordType(type) && std::find(resolved.AssetTypes.begin(), resolved.AssetTypes.end(), GetDefaultAssetType(type))
+						if (IsQueryableType(type) && std::find(resolved.AssetTypes.begin(), resolved.AssetTypes.end(), GetDefaultAssetType(type))
 							!= resolved.AssetTypes.end())
 						{
 							own[t] = 1u;
@@ -682,7 +692,7 @@ private:
 			for (uint32 t = 0u; t < typeCount; ++t)
 			{
 				const reflect::TypeId candidate = static_cast<reflect::TypeId>(t);
-				if (candidate == Type || !IsRecordType(candidate))
+				if (candidate == Type || !IsQueryableType(candidate))
 				{
 					continue;
 				}
@@ -734,12 +744,12 @@ private:
 		// The dotted name, then a former name: the type registry first.
 		for (uint32 t = 0u; t < typeCount; ++t)
 		{
-			if (IsRecordType(static_cast<reflect::TypeId>(t)) && EqualPortable(name, GetTypeName(static_cast<reflect::TypeId>(t))))
+			if (IsQueryableType(static_cast<reflect::TypeId>(t)) && EqualPortable(name, GetTypeName(static_cast<reflect::TypeId>(t))))
 			{
 				return finishReflected(static_cast<reflect::TypeId>(t));
 			}
 		}
-		if (const reflect::STypeLookup found = types.Find(name); IsRecordType(found.Type))
+		if (const reflect::STypeLookup found = types.Find(name); IsQueryableType(found.Type))
 		{
 			return finishReflected(found.Type);
 		}
@@ -771,7 +781,7 @@ private:
 		for (uint32 t = 0u; t < typeCount; ++t)
 		{
 			const FStringView full = GetTypeName(static_cast<reflect::TypeId>(t));
-			if (IsRecordType(static_cast<reflect::TypeId>(t)) && EqualPortable(name, GetShortTypeName(full)))
+			if (IsQueryableType(static_cast<reflect::TypeId>(t)) && EqualPortable(name, GetShortTypeName(full)))
 			{
 				reflectedMatches.push_back(static_cast<reflect::TypeId>(t));
 				addName(full);
@@ -839,6 +849,8 @@ private:
 		std::vector<uint8> declares(typeCount, 0u);
 		FString typed;
 		uint32 declaring = 0u;
+		uint32 skippedColumn = 0u;
+		FString skippedMessage;
 		EOp op = EOp::Eq;
 		EValueKind kind = EValueKind::Int;
 		SCompiledValues values;
@@ -864,7 +876,19 @@ private:
 			EnumType = reflect::InvalidTypeId;
 			if (!bCompiled)
 			{
-				return false;
+				// A type this view has no table of has no rows: a value only it cannot take (an enum name of a released
+				// module's type that shares the key's name) drops that type instead of failing the query. The first such
+				// error stands when no type takes the value.
+				if (FindTypeTable(Tables, static_cast<reflect::TypeId>(t)) != nullptr)
+				{
+					return false;
+				}
+				if (skippedMessage.IsEmpty())
+				{
+					skippedColumn = ErrorColumn;
+					skippedMessage = std::move(ErrorMessage);
+				}
+				continue;
 			}
 			op = test.Op;
 			kind = test.Kind;
@@ -874,6 +898,10 @@ private:
 			typed.AppendFormat("{}.{}", typeName, desc.Name);
 			++declaring;
 			Out.TypeTests[t].push_back(std::move(test));
+		}
+		if (declaring == 0u && !skippedMessage.IsEmpty())
+		{
+			return Fail(skippedColumn, std::move(skippedMessage));
 		}
 		if (declaring == 0u)
 		{
@@ -1090,7 +1118,7 @@ private:
 				const size_t before = Out.Bits.size();
 				for (uint32 t = 0u; t < GetTypeCount(); ++t)
 				{
-					if (IsRecordType(static_cast<reflect::TypeId>(t)) && GetDefaultAssetType(static_cast<reflect::TypeId>(t)) == resolved.AssetType)
+					if (IsQueryableType(static_cast<reflect::TypeId>(t)) && GetDefaultAssetType(static_cast<reflect::TypeId>(t)) == resolved.AssetType)
 					{
 						Out.Bits.push_back(t);
 					}

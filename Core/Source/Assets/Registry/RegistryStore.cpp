@@ -1338,7 +1338,16 @@ private:
 		CTypeTable& table = EnsureTypeTable(Type);
 		const FStringView typeName = GetTypeName(Type);
 		const uint32 keyCount = static_cast<uint32>(table.Keys.size());
-		std::vector<std::vector<const STagValue*>> values(keyCount);
+		// The per-key lists are the writer's scratch, kept across rows (a table's thousands of rows allocate them once).
+		if (TagValueScratch.size() < keyCount)
+		{
+			TagValueScratch.resize(keyCount);
+		}
+		std::vector<std::vector<const STagValue*>>& values = TagValueScratch;
+		for (uint32 key = 0u; key < keyCount; ++key)
+		{
+			values[key].clear();
+		}
 		// Producers emit tags in column order (MultiValue keys repeat), so the key after the last match, or the last
 		// match itself, is tried before the scan: a row costs O(tags) compares instead of O(tags x keys).
 		uint32 hint = 0u;
@@ -2063,11 +2072,23 @@ private:
 	{
 		std::vector<SSubPlan> plan;
 		plan.reserve(Decls.size());
-		std::unordered_set<uint64> subIds;
+		// Repeated SubIds are rare: a sorted copy finds whether there are any (a 5k-row table pays a sort, not 5k set
+		// nodes), and only then does a set tell the repeats from their first occurrences.
+		std::vector<uint64> sorted;
+		sorted.reserve(Decls.size());
 		for (const SSubEntryDecl& decl : Decls)
 		{
-			const uint64 subId = decl.SubId != 0u ? decl.SubId : MakeSubId(decl.Label);
-			if (!subIds.insert(subId).second)
+			sorted.push_back(decl.SubId != 0u ? decl.SubId : MakeSubId(decl.Label));
+		}
+		const std::vector<uint64> subIdsInOrder = sorted;
+		std::sort(sorted.begin(), sorted.end());
+		const bool bRepeats = std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end();
+		std::unordered_set<uint64> subIds;
+		for (size_t index = 0u; index < Decls.size(); ++index)
+		{
+			const SSubEntryDecl& decl = Decls[index];
+			const uint64 subId = subIdsInOrder[index];
+			if (bRepeats && !subIds.insert(subId).second)
 			{
 				Violation(Path, FString::Format("sub-entry '{}' repeats SubId {:016x} of another sub-entry: dropped", decl.Label, subId));
 				continue;
@@ -2209,7 +2230,8 @@ private:
 			{
 				const uint32 sub = first + i;
 				const SSubEntryDecl& decl = *Plan[i].Decl;
-				const uint32 key = T.Names.Intern(decl.Label, Epoch);
+				// The label it had, as a rule: compared before it is hashed and interned again.
+				const uint32 key = T.Names.Get(subs.Key[sub]) == decl.Label.View() ? subs.Key[sub] : T.Names.Intern(decl.Label, Epoch);
 				bLabelsChanged = bLabelsChanged || subs.Key[sub] != key;
 				subs.Key.SetIfChanged(sub, key, Epoch);
 				subs.Flags.SetIfChanged(sub, GetSubEntryFlags(decl), Epoch);
@@ -2774,6 +2796,50 @@ private:
 		assets.OverflowEdges.SetIfChanged(Row, SPoolRange {}, Epoch);
 	}
 
+	/**
+	 * Whether Decls are exactly the record's live edges, in order, compared by what they name (the text of a path or name
+	 * target, a Guid target's id, the field path's text, flags, expected type, the declaring sub-entry) without looking
+	 * anything up or interning anything: the case of a re-analyzed table whose thousands of rows kept their references.
+	 * Any difference - also a repeat or an item the full path would drop - answers false, and the full path decides.
+	 */
+	bool MatchesLiveEdges (uint32 Row, const std::vector<SEdgeDecl>& Decls, const std::vector<std::pair<uint64, uint32>>& SubPositions) const
+	{
+		uint32 index = 0u;
+		bool bSame = true;
+		ForEachLiveEdge(T, Row, [&] (uint32 EdgeRef)
+		{
+			if (!bSame || index >= Decls.size())
+			{
+				bSame = false;
+				return;
+			}
+			const SEdgeDecl& decl = Decls[index++];
+			const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
+			const STargetRow& target = T.Graph.Targets[edge.Target];
+			const reflect::TypeId expected = IsRecordType(decl.ExpectedType) ? decl.ExpectedType : reflect::InvalidTypeId;
+			bSame = edge.Flags == (decl.Flags & ~EDepFlags::Unresolved) && edge.ExpectedType == expected
+				&& edge.FromSub == FindSubPosition(SubPositions, decl.FromSub)
+				&& (edge.FieldPath == InvalidRow ? decl.FieldPath.IsEmpty() : T.Names.Get(edge.FieldPath) == decl.FieldPath.View());
+			if (!bSame)
+			{
+				return;
+			}
+			if (!decl.TargetName.IsEmpty())
+			{
+				bSame = target.Kind == ETargetKind::Name && T.Paths.Get(target.Text) == decl.TargetName.View();
+			}
+			else if (decl.Target.IsValid())
+			{
+				bSame = target.Kind == ETargetKind::Guid && target.Guid == decl.Target.Guid && target.TargetSub == decl.Target.SubId;
+			}
+			else
+			{
+				bSame = target.Kind == ETargetKind::Path && target.Text != InvalidRow && T.Paths.Get(target.Text) == decl.TargetPath.View();
+			}
+		});
+		return bSame && index == Decls.size();
+	}
+
 	// A record's edges: kept where they are when the list is the same as its live edges (a re-upsert of an
 	// unchanged file leaves no garbage and no reverse entry), else the old ones are dropped and the new ones
 	// appended to an overflow list.
@@ -2789,6 +2855,10 @@ private:
 			subPositions.emplace_back(T.SubEntries.SubId[assets.FirstSub[Row] + i], i + 1u);
 		}
 		std::sort(subPositions.begin(), subPositions.end());
+		if (MatchesLiveEdges(Row, Decls, subPositions))
+		{
+			return;   // a re-analyzed record with the edges it had: no target looked up, no name interned
+		}
 		std::vector<SEdgeRow> edges;
 		edges.reserve(Decls.size());
 		CEdgeDeduplicator unique;
@@ -4272,7 +4342,10 @@ private:
 		{
 			const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
 			const STargetRow& target = T.Graph.Targets[edge.Target];
-			if (!reported.insert(edge.Target).second)
+			// Only a target that reports anything needs the set (a table's thousands of plain edges skip it).
+			const bool bReports = target.State == ETargetState::Ambiguous
+				|| (target.State == ETargetState::Resolved && (target.bSpellingDiffers || target.bRedirected));
+			if (!bReports || !reported.insert(edge.Target).second)
 			{
 				return;
 			}
@@ -4349,7 +4422,13 @@ private:
 		}
 		const FStringView path = T.Paths.Get(T.Files.Path[assets.File[Row]]);
 		uint32 count = CountSubjectProblems(path);
-		for (uint32 i = 0u; i < assets.NumSubs[Row]; ++i)
+		// A sub-entry's problems are those of "path#label": only when some subject below the path exists at all (a
+		// 5k-row table has none, as a rule) is each sub-entry's subject spelled out and looked up.
+		FString below(path);
+		below += '#';
+		const auto subject = W.SubjectsByText.lower_bound(below);
+		const bool bSubjectsBelow = subject != W.SubjectsByText.end() && subject->first.View().StartsWith(below.View());
+		for (uint32 i = 0u; bSubjectsBelow && i < assets.NumSubs[Row]; ++i)
 		{
 			const uint32 sub = assets.FirstSub[Row] + i;
 			FString subject(path);
@@ -4857,6 +4936,7 @@ private:
 	std::unordered_set<uint64> TouchedGuids;
 	std::unordered_set<uint64> TouchedPrimaryKeys;   // HashPrimaryKey of every primary name this commit added, removed or upserted
 	std::vector<SWriterState::SRowReference> RowReferenceScratch;
+	std::vector<std::vector<const STagValue*>> TagValueScratch;   // WriteTags' per-key lists
 	FStringSetIgnoreCase TouchedRecordPaths;
 	TStringMap<std::vector<SDiagnostic>> PendingViolations;
 	std::vector<uint8> DirtyIntervals;

@@ -3,6 +3,10 @@
 // a 3-predicate row query over one row type, OrderBy + Limit 50 over every asset, a substring search over names,
 // transitive referencers, and the store's resident memory (B3's budget, printed). Core-Test runs 10k assets
 // with 50k rows; the DISABLED_ tests run 100k, 1M and 100k + 500k rows on demand (--gtest_also_run_disabled_tests).
+// Since M5 the rows are real: rows of frt.DataTable records of the reflected row type Bench.Row (the stand-in's five
+// Int64 fields, registered through CBenchTypes), so the M3/M4 figures stay comparable; the 3-predicate row query's
+// Matched must equal the count the generator's draws give (CountGeneratedRows), and a richer row (an enum, a name, a
+// float, a row and an asset reference: Bench.RichRow) is measured once beside it, reported.
 //
 // How a row is judged: ../BenchmarkBudget.h. Every row judges the whole run a caller waits for
 // (SQueryStats::Milliseconds): the scan and the deterministic order §5.6 step 5 gives every result (the path sort of
@@ -14,6 +18,7 @@
 #include <cstdio>
 
 #include "../BenchmarkBudget.h"
+#include "TestCommon.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Platform/Platform.h"
@@ -92,6 +97,9 @@ FString Detail (const STimedRun& Run)
 
 void RunSuite (uint32 Assets, uint32 Rows, EBudgetColumn Column)
 {
+	FRT_TEST_MEMORY_POOL();
+	const CBenchTypes types;
+	ASSERT_TRUE(types.IsRegistered());
 	SBudgetCheck budget;
 	budget.Column = Column;
 	CRegistryStore store;
@@ -99,6 +107,7 @@ void RunSuite (uint32 Assets, uint32 Rows, EBudgetColumn Column)
 	spec.Assets = Assets;
 	spec.Rows = Rows;
 	const SGeneratorReport report = Generate(store, spec);
+	ASSERT_TRUE(report.bRealRows);
 	store.CompactGraph();   // as after a snapshot load: the edges in the CSR
 	const std::shared_ptr<const CRegistryView> view = store.Acquire();
 	const SRegistryTables& tables = GetTables(*view);
@@ -140,17 +149,22 @@ void RunSuite (uint32 Assets, uint32 Rows, EBudgetColumn Column)
 		budget.Check("UnindexedPredicateMs", run.TotalMs, SBudget { 0.1, -1.0, 0.04, 0.05 }, SBudget { 0.5, -1.0, 0.3, 0.6 }, "ms", Detail(run).CStr());
 	}
 
-	// Three predicates over the rows of one row type (three column bitmasks).
+	// Three predicates over the rows of one row type (three column bitmasks), 500 rows a table across every table: the
+	// "cross-table" row of §5.11 (decision 5). Matched equals what the generator drew.
 	if (Rows > 0u)
 	{
-		const STimedRun run = TimeQuery(*view, "rows type:Model MeshCount>=4 VertexCount<50000 TriangleCount>=100000");
+		const STimedRun run = TimeQuery(*view, "rows type:Bench.Row MeshCount>=4 VertexCount<50000 TriangleCount>=100000");
 		EXPECT_GT(run.Matched, 0u);
+		EXPECT_EQ(run.Matched, CountGeneratedRows(spec, [] (const SGeneratedRow& Row)
+		{
+			return Row.MeshCount >= 4 && Row.VertexCount < 50000 && Row.TriangleCount >= 100000;
+		}));
 		// §5.11 budgets 3 ms over 500k rows; the 10k column's 50k rows are judged pro rata (0.3 ms: a reading of
 		// §5.11, which has no 10k figure for this row).
 		const double rowBudget = 3.0 * static_cast<double>(Rows) / 500000.0;
 		budget.Check("ThreePredicateRowMs", run.TotalMs, SBudget { rowBudget, -1.0, 0.46, 0.55 }, SBudget { rowBudget, -1.0, 3.5, 7.0 }, "ms",
 			FString::Format("{} over {} rows", Detail(run), Rows).CStr());
-		const STimedRun limited = TimeQuery(*view, "rows type:Model MeshCount>=4 VertexCount<50000 TriangleCount>=100000 limit:50");
+		const STimedRun limited = TimeQuery(*view, "rows type:Bench.Row MeshCount>=4 VertexCount<50000 TriangleCount>=100000 limit:50");
 		budget.Check("ThreePredicateRowLimit50Ms", limited.TotalMs, SBudget {}, SBudget {}, "ms", Detail(limited).CStr());
 	}
 
@@ -207,6 +221,28 @@ void RunSuite (uint32 Assets, uint32 Rows, EBudgetColumn Column)
 		budget.Check("LabelAndFolderMs", TimeQuery(*view, "label:Hero dir:/Project/Materials").TotalMs, SBudget {}, SBudget {}, "ms");
 	}
 
+	// A richer row, measured once (reported): the same rows as Bench.RichRow - an enum by name, a String, a Double; each
+	// row's Next is a name target to the next row (a row reference, counted among that row's referrers).
+	if (Rows > 0u)
+	{
+		CRegistryStore rich;
+		SGeneratorSpec richSpec = spec;
+		richSpec.RowType = EBenchRows::RichRow;
+		Generate(rich, richSpec);
+		rich.CompactGraph();
+		const std::shared_ptr<const CRegistryView> richView = rich.Acquire();
+		const STimedRun run = TimeQuery(*richView, "rows type:Bench.RichRow Kind=Epic Weight<50 Tier=L1");
+		EXPECT_EQ(run.Matched, CountGeneratedRows(spec, [] (const SGeneratedRow& Row)
+		{
+			return Row.MeshCount % 4 == 2 && static_cast<double>(Row.VertexCount) / 1000.0 < 50.0 && Row.MaterialCount == 1;
+		}));
+		budget.Check("RichRowThreePredicateMs", run.TotalMs, SBudget {}, SBudget {}, "ms", FString::Format("{} over {} rows (reported)", Detail(run), Rows).CStr());
+		const SRegistryMemoryStats richMemory = rich.GetMemoryStats();
+		std::printf("[query] rich rows: resident %.1f MB (type tables %.1f, graph %.1f; %.0f bytes a row in type tables and sub-entries)\n",
+			richMemory.Total / 1048576.0, richMemory.TypeTables / 1048576.0, richMemory.Graph / 1048576.0,
+			static_cast<double>(richMemory.TypeTables + richMemory.SubEntries) / Rows);
+	}
+
 	const SRegistryMemoryStats memory = store.GetMemoryStats();
 	std::printf("[query] resident memory %.1f MB (type tables %.1f, sub-entries %.1f, graph %.1f, names %.1f, strings %.1f, indices %.1f); "
 		"§5.11: 15 MB at 10k assets, 150 MB at 100k + 500k rows without metas (B3's row; 210 MB with a meta per asset since M4)\n", memory.Total / 1048576.0, memory.TypeTables / 1048576.0,
@@ -243,6 +279,9 @@ TEST(QueryBenchmarkTest, DISABLED_TheQueryEngineAt1MAssets)
 TEST(QueryBenchmarkTest, TheGeneratorIsDeterministic)
 {
 	// Two generations of the same spec - one in a single delta, one in small chunks - dump identically.
+	FRT_TEST_MEMORY_POOL();
+	const CBenchTypes types;
+	ASSERT_TRUE(types.IsRegistered());
 	CRegistryStore whole;
 	SGeneratorSpec spec;
 	spec.Assets = 400u;
@@ -263,4 +302,65 @@ TEST(QueryBenchmarkTest, TheGeneratorIsDeterministic)
 	std::vector<SRecordId> records;
 	EXPECT_EQ(whole.Live().RunText("rows", records), 1000u);
 	EXPECT_EQ(whole.Live().RunText("is:broken-ref", records), chunked.Live().RunText("is:broken-ref", records));
+	EXPECT_EQ(whole.Live().RunText("rows type:Bench.Row", records), 1000u) << "real rows of the reflected row type";
+	EXPECT_EQ(whole.Live().RunText("type:frt.DataTable", records), report.Tables);
+	EXPECT_TRUE(whole.Live().FindPrimary("DataTable", GetTableName(1u)).has_value());
+}
+
+// The converted generator (M5): tables are primary frt.DataTable records whose rows are Bench.Row sub-entries with the
+// stand-in's values; without the bench types it still makes the stand-in; data assets are primary Bench.Weapon records
+// whose row references resolve; CountGeneratedRows reproduces the draws.
+TEST(QueryBenchmarkTest, TheGeneratorMakesRealTablesRowsAndDataAssetsWithTheStandInsValues)
+{
+	SGeneratorSpec spec;
+	spec.Assets = 300u;
+	spec.Rows = 1200u;
+	CRegistryStore standIn;
+	const SGeneratorReport standInReport = Generate(standIn, spec);
+	EXPECT_FALSE(standInReport.bRealRows) << "no bench types registered: M3's stand-in";
+	FRT_TEST_MEMORY_POOL();
+	const CBenchTypes types;
+	ASSERT_TRUE(types.IsRegistered());
+	CRegistryStore real;
+	spec.DataAssets = 20u;
+	const SGeneratorReport report = Generate(real, spec);
+	ASSERT_TRUE(report.bRealRows);
+	EXPECT_EQ(report.DataAssets, 20u);
+	const CRegistryView& view = real.Live();
+	EXPECT_EQ(view.GetRecordCount(), spec.Assets);
+	std::vector<SRecordId> records;
+	const auto count = [&] (const CRegistryView& View, FStringView Text) { return View.RunText(Text, records).value_or(~0u); };
+	EXPECT_EQ(count(view, "rows type:Bench.Row MeshCount>=4"), count(standIn.Live(), "rows type:Model MeshCount>=4"))
+		<< "the same values as the stand-in";
+	EXPECT_EQ(count(view, "rows type:Bench.Row MeshCount>=4"), CountGeneratedRows(spec, [] (const SGeneratedRow& Row) { return Row.MeshCount >= 4; }));
+	EXPECT_EQ(count(view, "type:Bench.Weapon DPS>0"), 20u);
+	EXPECT_EQ(count(view, "type:frt.DataAsset"), 20u);
+	const std::optional<SRecordId> weapon = view.FindPrimary("BenchWeapon", GetDataAssetName(3u));
+	ASSERT_TRUE(weapon.has_value());
+	bool bRowResolved = false;
+	view.ForEachDependency(*weapon, EDepFlags::Row, EDepFlags {}, [&] (const SDependencyView& Edge)
+	{
+		bRowResolved = !HasAnyFlags(Edge.Flags, EDepFlags::Unresolved) && Edge.To.IsSubEntry();
+	});
+	EXPECT_TRUE(bRowResolved);
+	uint32 referenced = 0u;
+	for (uint32 k = 0u; k < report.Tables; ++k)
+	{
+		const std::optional<SRecordId> table = view.FindPrimary("DataTable", GetTableName(k));
+		ASSERT_TRUE(table.has_value());
+		view.ForEachSubEntry(*table, [&] (SRecordId Row) { referenced += view.GetRowReferrerCount(Row); });
+	}
+	EXPECT_EQ(referenced, 20u) << "each data asset references one row";
+
+	// Rich rows: each predicate of the rich row query on its own, against the draws.
+	CRegistryStore rich;
+	SGeneratorSpec richSpec = spec;
+	richSpec.DataAssets = 0u;
+	richSpec.RowType = EBenchRows::RichRow;
+	Generate(rich, richSpec);
+	EXPECT_EQ(count(rich.Live(), "rows type:Bench.RichRow"), spec.Rows);
+	EXPECT_EQ(count(rich.Live(), "rows Kind=Epic"), CountGeneratedRows(spec, [] (const SGeneratedRow& Row) { return Row.MeshCount % 4 == 2; }));
+	EXPECT_EQ(count(rich.Live(), "rows Weight<50"), CountGeneratedRows(spec, [] (const SGeneratedRow& Row) { return Row.VertexCount < 50000; }));
+	EXPECT_EQ(count(rich.Live(), "rows Tier=L1"), CountGeneratedRows(spec, [] (const SGeneratedRow& Row) { return Row.MaterialCount == 1; }));
+	EXPECT_EQ(count(rich.Live(), "is:problem"), 0u);
 }

@@ -583,7 +583,7 @@ TEST(QueryLookupTest, RowsTablesAndTheThreeReferenceFormsOfRefAndDep)
 	EXPECT_EQ(Query(view, "rows table:Ammo"), rows) << "table:Ammo is DataTable:Ammo";
 	EXPECT_EQ(Query(view, "table:DataTable:Ammo"), rows);
 	EXPECT_EQ(Query(view, "rows type:Lookup.AmmoRow"), rows);
-	EXPECT_EQ(Query(view, "rows type:AmmoRow Damage>=12 order:Damage desc"), List({ "/Project/Data/Ammo.frt#Slug12", "/Project/Data/Ammo.frt#Pistol9mm" }));
+	EXPECT_EQ(Query(view, "rows type:Lookup.AmmoRow Damage>=12 order:Damage desc"), List({ "/Project/Data/Ammo.frt#Slug12", "/Project/Data/Ammo.frt#Pistol9mm" }));
 	EXPECT_EQ(Query(view, "rows $Name=Rifle556"), List({ "/Project/Data/Ammo.frt#Rifle556", "/Project/Data/DT_Ammo.frt#Rifle556" }))
 		<< "a row's $Name is its key";
 	EXPECT_EQ(Query(view, "rows table:DT_Ammo").size(), 2u) << "a schema-free table is still found by its $Name";
