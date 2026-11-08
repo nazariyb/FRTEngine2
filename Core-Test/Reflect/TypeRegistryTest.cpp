@@ -1051,6 +1051,45 @@ TEST(TypeRegistryTest, MalformedOrForbiddenDescriptorsAreRefusedWithAMessage)
 	EXPECT_GT(registry->GetErrorCount(), 4u);
 }
 
+TEST(TypeRegistryTest, AVersionOrUpgraderOnATypeThatIsNoDocumentTypeIsRefused)
+{
+	// Only a document type's upgraders run (over the whole tree), so a version on a Plain struct, an enum, importer
+	// settings or a component (reserved until the gameplay milestone) would excuse a schema-lock change nothing converts.
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	static constexpr SUpgradeStep steps[] = { { 1u, &regtest::UpgradeReloadable } };
+	for (const ETypeRole role : { ETypeRole::Plain, ETypeRole::ImporterSettings, ETypeRole::Component })
+	{
+		STypeDesc versioned = *test::TypeDescOf<regtest::SItemV1>();
+		versioned.Name = "RegTest.Versioned";
+		versioned.Role = role;
+		versioned.Version = 2u;
+		EXPECT_EQ(registry->Register(versioned, module.Context), InvalidTypeId) << enum_::ToString(role);
+		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("only a DataAsset's or TableRow's upgraders run"))
+			<< FString(registry->GetLastErrorText()).CStr();
+		versioned.Name = "RegTest.Upgraded";
+		versioned.Upgrades = steps;
+		EXPECT_EQ(registry->Register(versioned, module.Context), InvalidTypeId) << enum_::ToString(role);
+		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("meta::Upgrade")) << FString(registry->GetLastErrorText()).CStr();
+	}
+	for (const ETypeRole role : { ETypeRole::DataAsset, ETypeRole::TableRow })
+	{
+		STypeDesc versioned = *test::TypeDescOf<regtest::SItemV1>();
+		if (role == ETypeRole::DataAsset)
+		{
+			versioned.Name = "RegTest.VersionedAsset";
+		}
+		else
+		{
+			versioned.Name = "RegTest.VersionedRow";
+		}
+		versioned.Role = role;
+		versioned.Version = 2u;
+		versioned.Upgrades = steps;
+		EXPECT_NE(registry->Register(versioned, module.Context), InvalidTypeId) << FString(registry->GetLastErrorText()).CStr();
+	}
+}
+
 TEST(TypeRegistryTest, ACoreTypeWithFunctionsIsRefused)
 {
 	auto registry = MakeLocalRegistry();

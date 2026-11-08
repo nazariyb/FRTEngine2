@@ -2022,6 +2022,16 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 			return refuse();
 		}
 	}
+	// Only a document type's upgraders run (RunUpgraders: the document type's, or a table's row type's, over the whole
+	// tree), so a version on any other role would excuse a schema-lock change whose files nothing converts. Component
+	// stays refused until the gameplay milestone gives component maps their own upgraders ([G7]).
+	if ((Desc.Version > 1u || !Desc.Upgrades.empty()) && Desc.Role != ETypeRole::DataAsset && Desc.Role != ETypeRole::TableRow)
+	{
+		s.Fail("type '{}': a {} type declares meta::Version({}){}, but only a DataAsset's or TableRow's upgraders run: "
+			"convert its data with the meta::Version and meta::Upgrade of the document types that hold it", name,
+			enum_::ToString(Desc.Role), Desc.Version, Desc.Upgrades.empty() ? "" : " or meta::Upgrade");
+		return refuse();
+	}
 	if (!Desc.Upgrades.empty())
 	{
 		uint32* versions = s.Versions.Take(entry.VersionSlots, static_cast<uint32>(Desc.Upgrades.size()));
