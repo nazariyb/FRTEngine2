@@ -27,11 +27,12 @@ struct SDiagnostic;
  *
  * What a lock holds, per named type of the module (a struct, enum, flag enum or custom value type; scalars, containers
  * and references are named after what they hold and have no entry of their own): its name, kind, role, version and
- * former names, and per field - the type's own fields after its base chain's, so what a document of the type holds - the
- * serialized name, the kind, the kinds of the elements below a container (TArray, TStringMap, std::optional) down to
- * the leaf, the field type's registered name ("int32", "Game.FireMode", "Array<Game.FireMode>",
- * "SoftAssetRef<frt.Texture>") and the field's former names. FRT_TRANSIENT members are not serialized and have no entry.
- * Upgrader versions are read from the live registry for the check and never written.
+ * former names; for an enum or flag enum its entry names (files write enums by name, §6.3.3), sorted; and per field -
+ * the type's own fields after its base chain's, so what a document of the type holds - the serialized name, the kind,
+ * the kinds of the elements below a container (TArray, TStringMap, std::optional) down to the leaf, the field type's
+ * registered name ("int32", "Game.FireMode", "Array<Game.FireMode>", "SoftAssetRef<frt.Texture>") and the field's
+ * former names. FRT_TRANSIENT members are not serialized and have no entry. Upgrader versions are read from the live
+ * registry for the check and never written.
  *
  * The bytes, written by the canonical emitter (§3.7; LF, final newline, no BOM):
  *
@@ -46,26 +47,37 @@ struct SDiagnostic;
  *         Fields:
  *           Damage: { Kind: Float, Type: float, FormerNames: [BaseDamage] }
  *           FireModes: { Kind: Array, Elements: [Struct], Type: "Array<Game.FireMode>" }
+ *       Game.Grade:
+ *         Kind: Enum
+ *         Role: Plain
+ *         Version: 1
+ *         Entries: [Common, Epic, Rare]
  *
- * Types and fields are sorted by name (ordinal), so the file does not change when C++ members are reordered (which
- * changes nothing in files either, §6.6) and two people adding different types or fields merge cleanly. FormerNames are
- * omitted when empty, Elements for a field that is no container.
+ * Types, fields and entries are sorted by name (ordinal), so the file does not change when C++ members are reordered
+ * (which changes nothing in files either, §6.6) and two people adding different types or fields merge cleanly.
+ * FormerNames are omitted when empty, Elements for a field that is no container, Entries for a type that is no enum.
  *
  * The check (CheckSchemaLock) reports TYPE002, an error, for:
  * - a serialized name gone without a FormerName or an upgrader: a field of a locked type that the live type has neither
  *   under its name nor as a former name of one of its fields, unless the live type's Version went up past the locked one
- *   with an upgrader whose FromVersion is the locked version or later; a DataAsset or TableRow type (its name is a
- *   document's `$type` or `$rowType`) that no live type of the module has under its name or its FormerTypeNames;
+ *   with an upgrader whose FromVersion is the locked version or later; an entry of a locked enum or flag enum that the
+ *   live one lacks, under the same version rule; a DataAsset or TableRow type (its name is a document's `$type` or
+ *   `$rowType`) that no live type of the module has under its name or its FormerTypeNames, or whose live type now has
+ *   another role (documents naming it stop routing, TYPE001);
+ * - the same, one level down, when a field's leaf struct or enum type changed (a nested type renamed without
+ *   FormerTypeNames, or the field pointed at another type): the locked leaf type's fields or entries are checked against
+ *   the live leaf type's and reported under the field's path ("Game.Weapon.FireModes.Burst", "Game.Weapon.Grade"),
+ *   unless the field's type went up with an upgrader as above;
  * - a kind change outside the built-in conversion table (reflect::IsBuiltinConversion) without a version bump: the
  *   kind chains of the locked and the live field, with std::optional left out (an optional value is written as the
  *   value), must be equally long and convert pairwise;
  * - a former name reused: a former name of a live type that is also a live type's name or another live type's former
  *   name, a former name of a live field that is also another field's name or former name in the same type, or a former
- *   name the lock holds (of a type, or of a field of a locked type) that the module now uses for a different type or
- *   field.
- * Each diagnostic has the caller's Subject (the lock file's mount path), FieldPath "Type" or "Type.Field", and a message
- * that says what to do. Types of other modules, a locked Plain or enum type that is gone (its name is in no file),
- * added types and added fields are not reported.
+ *   name the lock holds (of a type, or of a field of a locked type) that the module now uses, as a name or a former
+ *   name, for a different type or field.
+ * Each diagnostic has the caller's Subject (the lock file's mount path), FieldPath "Type", "Type.Field" or
+ * "Type.Entry", and a message that says what to do. Types of other modules, a locked Plain or enum type that is gone and
+ * that no locked field leads to (its name is in no file), added types, fields and entries are not reported.
  *
  * Main thread for BuildSchemaLock (it reads the type registry); the rest is plain data, safe anywhere.
  */
@@ -94,6 +106,7 @@ struct SSchemaLockType
 	ETypeRole Role = ETypeRole::Plain;
 	uint32 Version = 1u;
 	std::vector<FString> FormerNames;       // meta::FormerTypeNames, in declaration order
+	std::vector<FString> Entries;           // Enum, Flags: the entry names, sorted (ordinal); empty otherwise
 	std::vector<SSchemaLockField> Fields;   // the base chain's fields and the type's own, sorted by name (ordinal)
 	// FromVersion of each upgrader (meta::Upgrade): filled by BuildSchemaLock for the check, never written or read.
 	std::vector<uint32> UpgradeVersions;

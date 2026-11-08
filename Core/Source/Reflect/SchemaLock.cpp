@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <utility>
 
 #include "Enum.h"
 #include "Assets/AssetDiagnosticCodes.h"
@@ -17,7 +18,7 @@ namespace frt::reflect
 namespace
 {
 constexpr FStringLiteral RootKeys[] = { "FormatVersion", "Module", "Types" };
-constexpr FStringLiteral TypeKeys[] = { "Kind", "Role", "Version", "FormerNames", "Fields" };
+constexpr FStringLiteral TypeKeys[] = { "Kind", "Role", "Version", "FormerNames", "Entries", "Fields" };
 constexpr FStringLiteral FieldKeys[] = { "Kind", "Elements", "Type", "FormerNames" };
 
 constexpr SEmitRule LockRules[] = {
@@ -25,6 +26,7 @@ constexpr SEmitRule LockRules[] = {
 	{ .Path = "Types", .bSortKeys = true },
 	{ .Path = "Types.*", .KeyOrder = TypeKeys, .bKeyOrderOnly = true },
 	{ .Path = "Types.*.FormerNames", .bFlow = true },
+	{ .Path = "Types.*.Entries", .bFlow = true },
 	{ .Path = "Types.*.Fields", .bSortKeys = true },
 	{ .Path = "Types.*.Fields.*", .KeyOrder = FieldKeys, .bFlow = true, .bKeyOrderOnly = true },
 };
@@ -101,6 +103,11 @@ void SortFields (std::vector<SSchemaLockField>& Fields)
 {
 	std::stable_sort(Fields.begin(), Fields.end(),
 		[] (const SSchemaLockField& A, const SSchemaLockField& B) { return A.Name.View() < B.Name.View(); });
+}
+
+void SortNames (std::vector<FString>& Names)
+{
+	std::sort(Names.begin(), Names.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
 }
 
 
@@ -280,6 +287,11 @@ struct SReader
 		{
 			return false;
 		}
+		if (!ReadNames(Child.Value.FindChild("Entries"), FString::Format("the Entries of {}", where), Out.Entries))
+		{
+			return false;
+		}
+		SortNames(Out.Entries);
 		const HDataNode fields = Child.Value.FindChild("Fields");
 		if (!fields.IsValid() || fields.IsNull())
 		{
@@ -413,10 +425,58 @@ struct SReader
 	return nullptr;
 }
 
+// The leaf type's name of a field: its Type with the container wrappers (Array<...>, StringMap<...>, Optional<...>)
+// taken off, as many as its kind chain has containers.
+[[nodiscard]] FStringView GetLeafTypeName (const SSchemaLockField& Field) noexcept
+{
+	FStringView name = Field.Type.View();
+	for (size_t i = 0u; i + 1u < Field.Kinds.size(); ++i)
+	{
+		const FStringView prefix = Field.Kinds[i] == EKind::Array ? FStringView("Array<")
+			: Field.Kinds[i] == EKind::StringMap ? FStringView("StringMap<") : FStringView("Optional<");
+		if (!name.StartsWith(prefix) || !name.EndsWith('>'))
+		{
+			return {};
+		}
+		name = name.Mid(prefix.Len(), name.Len() - prefix.Len() - 1u);
+	}
+	return name;
+}
+
+// What excuses a change to a type's serialized names: its Version went up, and an upgrader runs on files of the locked
+// version (FromVersion in [locked, live)).
+struct SVersionExcuse
+{
+	bool bBumped = false;
+	bool bUpgraded = false;
+
+	[[nodiscard]] static SVersionExcuse Of (const SSchemaLockType& Locked, const SSchemaLockType& Live)
+	{
+		SVersionExcuse excuse;
+		excuse.bBumped = Live.Version > Locked.Version;
+		excuse.bUpgraded = excuse.bBumped && std::any_of(Live.UpgradeVersions.begin(), Live.UpgradeVersions.end(),
+			[&] (uint32 From) { return From >= Locked.Version && From < Live.Version; });
+		return excuse;
+	}
+};
+
 struct SChecker
 {
+	// Where a nested comparison runs: the field whose leaf type changed ("Game.Weapon.FireModes") and its owner's type
+	// (whose version excuses the change).
+	struct SNested
+	{
+		FStringView Path;
+		FStringView Owner;
+	};
+
+	const SSchemaLock& LockFile;   // the committed lock
+	const SSchemaLock& LiveLock;   // the module's types now
 	FStringView Subject;
 	std::vector<SDiagnostic>& Out;
+	// The leaf type pairs (locked name, live name) being compared below fields, outermost first: a recursive type meets
+	// its pair again and stops there.
+	std::vector<std::pair<FStringView, FStringView>> Pairs;
 
 	void Report (FStringView FieldPath, FString Message) const
 	{
@@ -429,52 +489,149 @@ struct SChecker
 		Out.push_back(std::move(diagnostic));
 	}
 
-	void CheckFields (const SSchemaLockType& Locked, const SSchemaLockType& Live) const
+	// Locked's entries against Live's: one enum in two builds, or (Nested) the leaf enums of one field before and after
+	// its type changed.
+	void CheckEntries (const SSchemaLockType& Locked, const SSchemaLockType& Live, const SVersionExcuse& Excuse,
+		const SNested* Nested) const
 	{
-		const bool bVersionBumped = Live.Version > Locked.Version;
-		const bool bUpgraded = bVersionBumped && std::any_of(Live.UpgradeVersions.begin(), Live.UpgradeVersions.end(),
-			[&] (uint32 From) { return From >= Locked.Version && From < Live.Version; });
+		if (Excuse.bUpgraded)
+		{
+			return;
+		}
+		for (const FString& entry : Locked.Entries)
+		{
+			if (Contains(Live.Entries, entry.View()))
+			{
+				continue;
+			}
+			if (Nested == nullptr)
+			{
+				Report(FString::Format("{}.{}", Live.Name, entry).View(), FString::Format("entry '{}' of {} is gone, but "
+					"files may still say '{}': keep the entry, or bump the meta::Version of the types that use {} and add "
+					"upgraders (meta::Upgrade) that rewrite it; if no file can say it, run FRT.bat assets schema-lock "
+					"--update", entry, Live.Name, entry, Live.Name));
+			}
+			else
+			{
+				Report(Nested->Path, FString::Format("{} now holds a {} instead of a {}, which has no entry '{}', but files "
+					"may still say '{}' there: add the entry to {}, or bump the meta::Version of {} and add an upgrader "
+					"(meta::Upgrade) that rewrites it; if no file can say it, run FRT.bat assets schema-lock --update",
+					Nested->Path, Live.Name, Locked.Name, entry, entry, Live.Name, Nested->Owner));
+			}
+		}
+	}
+
+	// Locked's fields against Live's: one type in two builds, or (Nested) the leaf types of one field before and after
+	// its type changed.
+	void CheckFields (const SSchemaLockType& Locked, const SSchemaLockType& Live, const SVersionExcuse& Excuse,
+		const SNested* Nested)
+	{
+		const FStringView prefix = Nested != nullptr ? Nested->Path : Live.Name.View();
+		const FStringView owner = Nested != nullptr ? Nested->Owner : Live.Name.View();
 		for (const SSchemaLockField& field : Locked.Fields)
 		{
-			const FString path = FString::Format("{}.{}", Live.Name, field.Name);
+			const FString path = FString::Format("{}.{}", prefix, field.Name);
 			const SSchemaLockField* live = MatchField(Live, field.Name.View());
 			if (live == nullptr)
 			{
-				if (!bUpgraded)
+				if (Excuse.bUpgraded)
+				{
+					// An upgrader converts the files of the locked version.
+				}
+				else if (Nested == nullptr)
 				{
 					Report(path.View(), FString::Format("field '{}' of {} is gone, but files may still hold it: add "
 						"meta::FormerNames(\"{}\") to the field that replaces it, or bump the type's meta::Version and add "
 						"an upgrader (meta::Upgrade) from version {}; if no file can hold it, run FRT.bat assets schema-lock "
 						"--update", field.Name, Live.Name, field.Name, Locked.Version));
 				}
+				else
+				{
+					Report(path.View(), FString::Format("{} now holds a {} instead of a {}, which has no field '{}' (nor a "
+						"field with that former name), but files may still hold {}: add meta::FormerNames(\"{}\") to the "
+						"field of {} that replaces it, or bump the meta::Version of {} and add an upgrader (meta::Upgrade); "
+						"if no file can hold it, run FRT.bat assets schema-lock --update", Nested->Path, Live.Name,
+						Locked.Name, field.Name, path, field.Name, Live.Name, Nested->Owner));
+				}
 			}
-			else if (!AreKindsConvertible(field, *live) && !bVersionBumped)
+			else if (!AreKindsConvertible(field, *live))
 			{
-				Report(path.View(), FString::Format("field '{}' of {} changed its kind from {} to {}, which files cannot "
-					"be read as without an upgrader: bump the type's meta::Version (now {}) and add an upgrader "
-					"(meta::Upgrade)", live->Name, Live.Name, FormatKinds(field), FormatKinds(*live), Live.Version));
+				if (!Excuse.bBumped)
+				{
+					Report(path.View(), FString::Format("field '{}' of {} changed its kind from {} to {}, which files "
+						"cannot be read as without an upgrader: bump the meta::Version of {} and add an upgrader "
+						"(meta::Upgrade)", live->Name, Live.Name, FormatKinds(field), FormatKinds(*live), owner));
+				}
 			}
-			// A former name the lock holds for this field, now the name of another field of the type.
+			else if (!Excuse.bUpgraded)
+			{
+				CheckLeafType(field, *live, path.View(), owner, Excuse);
+			}
+			// A former name the lock holds for this field, now the name or a former name of another field of the type.
 			for (const FString& former : field.FormerNames)
 			{
-				const SSchemaLockField* user = FindField(Live, former.View());
+				const SSchemaLockField* user = MatchField(Live, former.View());
 				if (user != nullptr && user != live)
 				{
-					Report(FString::Format("{}.{}", Live.Name, former).View(), FString::Format("field '{}' of {} reuses "
-						"'{}', a former name of field '{}': files that still say '{}' would be read into the new field; "
-						"give the new field another name", former, Live.Name, former, field.Name, former));
+					Report(FString::Format("{}.{}", prefix, former).View(), FString::Format("field '{}' of {} takes '{}', "
+						"a former name of field '{}': files that still say '{}' would be read into the new field; give the "
+						"new field another name or former name", user->Name, Live.Name, former, field.Name, former));
 				}
 			}
 		}
 	}
 
-	void CheckLocked (const SSchemaLock& Lock, const SSchemaLock& Live) const
+	// A field kept its kinds but its leaf struct or enum type changed: a nested type renamed without FormerTypeNames, or
+	// the field pointed at another type. Files hold the old leaf type's names under the field, so they are checked
+	// against the new leaf type's and reported under the field's path.
+	void CheckLeafType (const SSchemaLockField& Locked, const SSchemaLockField& Live, FStringView Path, FStringView Owner,
+		const SVersionExcuse& Excuse)
 	{
-		for (const SSchemaLockType& locked : Lock.Types)
+		const EKind kind = Locked.Kinds.back();
+		if (kind != Live.Kinds.back() || (kind != EKind::Struct && kind != EKind::Enum && kind != EKind::Flags))
 		{
-			const SSchemaLockType* live = MatchType(Live, locked.Name.View());
+			return;
+		}
+		const FStringView lockedName = GetLeafTypeName(Locked);
+		const FStringView liveName = GetLeafTypeName(Live);
+		if (lockedName.IsEmpty() || liveName.IsEmpty() || lockedName == liveName)
+		{
+			return;   // the same type: CheckLocked compares it with itself
+		}
+		const SSchemaLockType* lockedType = FindType(LockFile, lockedName);
+		const SSchemaLockType* liveType = FindType(LiveLock, liveName);
+		if (lockedType == nullptr || liveType == nullptr || MatchType(LiveLock, lockedName) == liveType)
+		{
+			return;   // another module's type, or a rename through FormerTypeNames, which CheckLocked pairs
+		}
+		const std::pair<FStringView, FStringView> pair { lockedName, liveName };
+		if (std::find(Pairs.begin(), Pairs.end(), pair) != Pairs.end())
+		{
+			return;
+		}
+		Pairs.push_back(pair);
+		const SNested nested { Path, Owner };
+		// The owner's version decides, as for the field itself; the leaf types' own versions belong to other types.
+		const SVersionExcuse excuse { Excuse.bBumped, false };
+		if (kind == EKind::Struct)
+		{
+			CheckFields(*lockedType, *liveType, excuse, &nested);
+		}
+		else
+		{
+			CheckEntries(*lockedType, *liveType, excuse, &nested);
+		}
+		Pairs.pop_back();
+	}
+
+	void CheckLocked ()
+	{
+		for (const SSchemaLockType& locked : LockFile.Types)
+		{
+			const SSchemaLockType* live = MatchType(LiveLock, locked.Name.View());
 			if (live == nullptr)
 			{
+				// A Plain struct or enum gone is checked through the locked fields that lead to it (CheckLeafType).
 				if (IsDocumentNamedRole(locked.Role))
 				{
 					Report(locked.Name.View(), FString::Format("type {} is gone, but documents may still name it in "
@@ -484,29 +641,39 @@ struct SChecker
 				}
 				continue;
 			}
-			CheckFields(locked, *live);
-			// A former name the lock holds for this type, now the name of another live type.
+			if (IsDocumentNamedRole(locked.Role) && live->Role != locked.Role)
+			{
+				Report(locked.Name.View(), FString::Format("type {} changed its role from {} to {}, but documents may still "
+					"name it in {} and would no longer load: keep the role, or give the new type another name; if no "
+					"document can name it, run FRT.bat assets schema-lock --update", locked.Name,
+					enum_::ToString(locked.Role), enum_::ToString(live->Role),
+					locked.Role == ETypeRole::TableRow ? "$rowType" : "$type"));
+			}
+			const SVersionExcuse excuse = SVersionExcuse::Of(locked, *live);
+			CheckFields(locked, *live, excuse, nullptr);
+			CheckEntries(locked, *live, excuse, nullptr);
+			// A former name the lock holds for this type, now the name or a former name of another live type.
 			for (const FString& former : locked.FormerNames)
 			{
-				const SSchemaLockType* user = FindType(Live, former.View());
+				const SSchemaLockType* user = MatchType(LiveLock, former.View());
 				if (user != nullptr && user != live)
 				{
-					Report(former.View(), FString::Format("type {} reuses '{}', a former name of {}: documents that still "
-						"say '{}' would be read as the new type; give the new type another name", former, former,
-						live->Name, former));
+					Report(former.View(), FString::Format("type {} takes '{}', a former name of {}: documents that still "
+						"say '{}' would be read as the new type; give the new type another name or former name", user->Name,
+						former, live->Name, former));
 				}
 			}
 		}
 	}
 
-	void CheckLive (const SSchemaLock& Live) const
+	void CheckLive () const
 	{
-		for (size_t t = 0u; t < Live.Types.size(); ++t)
+		for (size_t t = 0u; t < LiveLock.Types.size(); ++t)
 		{
-			const SSchemaLockType& type = Live.Types[t];
+			const SSchemaLockType& type = LiveLock.Types[t];
 			for (const FString& former : type.FormerNames)
 			{
-				if (FindType(Live, former.View()) != nullptr)
+				if (FindType(LiveLock, former.View()) != nullptr)
 				{
 					Report(type.Name.View(), FString::Format("{} lists '{}' in meta::FormerTypeNames, but a type of that "
 						"name exists: documents that say '{}' cannot mean both; remove the former name or rename the type",
@@ -514,10 +681,10 @@ struct SChecker
 				}
 				for (size_t o = 0u; o < t; ++o)
 				{
-					if (Contains(Live.Types[o].FormerNames, former.View()))
+					if (Contains(LiveLock.Types[o].FormerNames, former.View()))
 					{
 						Report(type.Name.View(), FString::Format("{} and {} both list '{}' in meta::FormerTypeNames: "
-							"documents that say '{}' cannot mean both", Live.Types[o].Name, type.Name, former, former));
+							"documents that say '{}' cannot mean both", LiveLock.Types[o].Name, type.Name, former, former));
 					}
 				}
 			}
@@ -578,6 +745,11 @@ SSchemaLock BuildSchemaLock (const CTypeRegistry& Registry, FStringView Module)
 			type.FormerNames.emplace_back(former);
 		}
 		type.UpgradeVersions.assign(info->UpgradeVersions.begin(), info->UpgradeVersions.end());
+		for (const SEnumEntryInfo& entry : info->EnumEntries)
+		{
+			type.Entries.emplace_back(entry.Name);
+		}
+		SortNames(type.Entries);
 		if (info->Kind == EKind::Struct)
 		{
 			AppendFields(Registry, *info, 0u, type.Fields);
@@ -612,6 +784,9 @@ bool EmitSchemaLock (const SSchemaLock& Lock, FString& Out, SDiagnostic* OutErro
 		builder.Key("Version", 0u, 0u);
 		AddNumber(builder, type.Version);
 		AddNames(builder, "FormerNames", type.FormerNames);
+		std::vector<FString> entries = type.Entries;
+		SortNames(entries);
+		AddNames(builder, "Entries", entries);
 		if (!type.Fields.empty())
 		{
 			builder.Key("Fields", 0u, 0u);
@@ -719,8 +894,8 @@ bool ParseSchemaLock (FStringView Text, SSchemaLock& Out, SDiagnostic* OutError)
 
 void CheckSchemaLock (const SSchemaLock& Lock, const SSchemaLock& Live, FStringView Subject, std::vector<SDiagnostic>& Out)
 {
-	const SChecker checker { Subject, Out };
-	checker.CheckLocked(Lock, Live);
-	checker.CheckLive(Live);
+	SChecker checker { Lock, Live, Subject, Out, {} };
+	checker.CheckLocked();
+	checker.CheckLive();
 }
 }

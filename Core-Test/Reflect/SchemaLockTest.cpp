@@ -1,9 +1,12 @@
 // The schema lock (design §6.6, M5 brief G5): a module's lock lists its named types (name, kind, role, version, former
-// names) and their serialized fields (name, kind chain, type name, former names), sorted, and round-trips through its
-// canonical text; the check reports TYPE002 exactly for a serialized name gone without a FormerName or upgrader, a kind
-// change outside the built-in conversions without a version bump, and a former name reused, and for nothing else (an
-// added field or type, a renamed field or type that keeps its old name, a built-in conversion, a gone Plain type). The
-// live lock comes from the registry, filtered by the registering module, so a module whose types are released has none.
+// names, an enum's entries) and their serialized fields (name, kind chain, type name, former names), sorted, and
+// round-trips through its canonical text; the check reports TYPE002 exactly for a serialized name gone without a
+// FormerName or upgrader (a field, an enum entry, a document type, or a field's or entry's name one level down when a
+// field's leaf type changed), a document type's role change, a kind change outside the built-in conversions without a
+// version bump, and a former name reused (as a name or a former name), and for nothing else (an added field, entry or
+// type, a renamed field or type that keeps its old name, a built-in conversion, a gone Plain type no field leads to).
+// The live lock comes from the registry, filtered by the registering module, so a module whose types are released has
+// none.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -354,6 +357,97 @@ TEST(SchemaLockTest, AKindChangeOutsideTheBuiltinConversionsNeedsAVersionBump)
 	EXPECT_EQ(Check(list, with(Field("Damage", { EKind::StringMap, EKind::Int32 }, "StringMap<int32>"))), Paths({ "Game.Weapon.Damage" }));
 }
 
+TEST(SchemaLockTest, AFieldsNestedTypeThatChangedIsCheckedUnderTheField)
+{
+	const SSchemaLockField name = Field("Name", { EKind::String }, "string");
+	const SSchemaLockField rate = Field("RoundsPerMinute", { EKind::Float }, "float");
+	const SSchemaLockField burst = Field("Burst", { EKind::Int32 }, "int32");
+	const auto weapon = [] (FStringView Leaf, uint32 Version = 1u, std::vector<uint32> Upgrades = {})
+	{
+		SSchemaLockType type = Weapon(Version, { Field("FireModes", { EKind::Array, EKind::Struct },
+			FString::Format("Array<{}>", Leaf).View()) });
+		type.UpgradeVersions = std::move(Upgrades);
+		return type;
+	};
+	const SSchemaLockType fireMode = Type("Game.FireMode", ETypeRole::Plain, 1u, { burst, name, rate });
+	const SSchemaLockType shotMode = Type("Game.ShotMode", ETypeRole::Plain, 1u, { name, rate });
+	const SSchemaLock locked = Lock({ weapon("Game.FireMode"), fireMode });
+
+	// The nested struct renamed without FormerTypeNames (legal: its name is in no file) and Burst dropped: files hold
+	// FireModes.*.Burst.
+	EXPECT_EQ(Check(locked, Lock({ weapon("Game.ShotMode"), shotMode })), Paths({ "Game.Weapon.FireModes.Burst" }));
+	// The field pointed at another struct, the old one still there.
+	EXPECT_EQ(Check(locked, Lock({ weapon("Game.ShotMode"), fireMode, shotMode })), Paths({ "Game.Weapon.FireModes.Burst" }));
+	// Renamed with every field kept, or the dropped field's name kept as a former name: nothing gone.
+	SSchemaLockType kept = fireMode;
+	kept.Name = FString("Game.ShotMode");
+	EXPECT_TRUE(Check(locked, Lock({ weapon("Game.ShotMode"), kept })).empty());
+	SSchemaLockType aliased = Type("Game.ShotMode", ETypeRole::Plain, 1u, { name, rate,
+		Field("Shots", { EKind::Int32 }, "int32", { "Burst" }) });
+	EXPECT_TRUE(Check(locked, Lock({ weapon("Game.ShotMode"), aliased })).empty());
+	// Renamed through FormerTypeNames: the two are compared as one type, under its own name.
+	SSchemaLockType renamed = shotMode;
+	renamed.FormerNames = { FString("Game.FireMode") };
+	EXPECT_EQ(Check(locked, Lock({ weapon("Game.ShotMode"), renamed })), Paths({ "Game.ShotMode.Burst" }));
+	// The owner's version bump with an upgrader from the locked version converts the files.
+	EXPECT_TRUE(Check(locked, Lock({ weapon("Game.ShotMode", 2u, { 1u }), shotMode })).empty());
+	// A kind change one level down needs the owner's version bump.
+	const SSchemaLockType rekinded = Type("Game.ShotMode", ETypeRole::Plain, 1u, { Field("Burst", { EKind::String }, "string"),
+		name, rate });
+	EXPECT_EQ(Check(locked, Lock({ weapon("Game.ShotMode"), rekinded })), Paths({ "Game.Weapon.FireModes.Burst" }));
+	EXPECT_TRUE(Check(locked, Lock({ weapon("Game.ShotMode", 2u), rekinded })).empty());
+
+	// A recursive type is compared once per pair of types: the walk ends.
+	const SSchemaLock tree = Lock({ Type("Game.Doc", ETypeRole::DataAsset, 1u, { Field("Root", { EKind::Struct }, "Game.Node") }),
+		Type("Game.Node", ETypeRole::Plain, 1u, { Field("Children", { EKind::Array, EKind::Struct }, "Array<Game.Node>"),
+			Field("Value", { EKind::Int32 }, "int32") }) });
+	const SSchemaLock retyped = Lock({ Type("Game.Doc", ETypeRole::DataAsset, 1u, { Field("Root", { EKind::Struct }, "Game.Tree") }),
+		Type("Game.Tree", ETypeRole::Plain, 1u, { Field("Children", { EKind::Array, EKind::Struct }, "Array<Game.Tree>") }) });
+	EXPECT_EQ(Check(tree, retyped), Paths({ "Game.Doc.Root.Value" }));
+}
+
+TEST(SchemaLockTest, AnEnumEntryGoneIsReported)
+{
+	SSchemaLockType grade = Type("Game.Grade", ETypeRole::Plain, 1u, {});
+	grade.Kind = EKind::Enum;
+	grade.Entries = Paths({ "Common", "Epic", "Rare" });
+	const SSchemaLock locked = Lock({ grade });
+
+	// Renamed or removed: files that say Epic no longer read.
+	SSchemaLockType renamed = grade;
+	renamed.Entries = Paths({ "Common", "Legendary", "Rare" });
+	EXPECT_EQ(Check(locked, Lock({ renamed })), Paths({ "Game.Grade.Epic" }));
+	// Added or reordered: nothing.
+	SSchemaLockType grown = grade;
+	grown.Entries = Paths({ "Common", "Epic", "Legendary", "Rare" });
+	EXPECT_TRUE(Check(locked, Lock({ grown })).empty());
+
+	// A field whose enum became another enum without the entry: reported under the field.
+	SSchemaLockType rank = Type("Game.Rank", ETypeRole::Plain, 1u, {});
+	rank.Kind = EKind::Enum;
+	rank.Entries = Paths({ "Common", "Rare" });
+	const SSchemaLock withField = Lock({ Weapon(1u, { Field("Grade", { EKind::Enum }, "Game.Grade") }), grade });
+	EXPECT_EQ(Check(withField, Lock({ Weapon(1u, { Field("Grade", { EKind::Enum }, "Game.Rank") }), rank })),
+		Paths({ "Game.Weapon.Grade" }));
+	rank.Entries = Paths({ "Common", "Epic", "Rare" });
+	EXPECT_TRUE(Check(withField, Lock({ Weapon(1u, { Field("Grade", { EKind::Enum }, "Game.Rank") }), rank })).empty());
+}
+
+TEST(SchemaLockTest, ADocumentTypesRoleChangeIsReported)
+{
+	// Documents name a data asset in $type and a row type in $rowType; another role stops them routing (TYPE001).
+	for (const ETypeRole role : { ETypeRole::Plain, ETypeRole::TableRow })
+	{
+		SSchemaLockType changed = Weapon();
+		changed.Role = role;
+		EXPECT_EQ(Check(Lock({ Weapon() }), Lock({ changed })), Paths({ "Game.Weapon" }));
+	}
+	// A Plain type that became a data asset is new to documents: nothing.
+	SSchemaLockType plain = Weapon();
+	plain.Role = ETypeRole::Plain;
+	EXPECT_TRUE(Check(Lock({ plain }), Lock({ Weapon() })).empty());
+}
+
 TEST(SchemaLockTest, ADocumentTypeGoneWithoutAFormerTypeNameIsReported)
 {
 	const SSchemaLockType row = Type("Game.AmmoRow", ETypeRole::TableRow, 1u, { Field("Damage", { EKind::Int32 }, "int32") });
@@ -401,10 +495,17 @@ TEST(SchemaLockTest, AFormerNameUsedForTwoThingsIsReported)
 	// Renaming the field back to its former name is no reuse: the live field lists the locked name.
 	EXPECT_TRUE(Check(locked, Lock({ Weapon(1u, { Field("Damage", { EKind::Int32 }, "int32", { "BaseDamage" }) }) })).empty());
 
-	// The same for a type's former name.
+	// A former name the lock holds, now a former name of another field (no longer of the one it belonged to).
+	const SSchemaLock lockedDamage = Lock({ Weapon(1u, { Field("Damage", { EKind::Int32 }, "int32", { "BaseDamage" }) }) });
+	EXPECT_EQ(Check(lockedDamage, Lock({ Weapon(1u, { Field("Damage", { EKind::Int32 }, "int32"),
+		Field("Hits", { EKind::Int32 }, "int32", { "BaseDamage" }) }) })), Paths({ "Game.Weapon.BaseDamage" }));
+
+	// The same for a type's former name: reused as another type's name, or as another type's former name.
 	SSchemaLockType lockedRenamed = Weapon();
 	lockedRenamed.FormerNames = { FString("Game.Gun") };
 	EXPECT_EQ(Check(Lock({ lockedRenamed }), Lock({ Weapon(), gun })), Paths({ "Game.Gun" }));
+	const SSchemaLockType pistol = Type("Game.Pistol", ETypeRole::DataAsset, 1u, {}, { "Game.Gun" });
+	EXPECT_EQ(Check(Lock({ lockedRenamed }), Lock({ Weapon(), pistol })), Paths({ "Game.Gun" }));
 }
 
 TEST(SchemaLockTest, TheLockTextIsCanonicalAndReadsBackAsTheSameLock)
@@ -415,6 +516,7 @@ TEST(SchemaLockTest, TheLockTextIsCanonicalAndReadsBackAsTheSameLock)
 	weapon.FormerNames = { FString("Game.Gun") };
 	SSchemaLockType grade = Type("Game.Grade", ETypeRole::Plain, 1u, {});
 	grade.Kind = EKind::Enum;
+	grade.Entries = Paths({ "Rare", "Common", "Epic" });
 	const SSchemaLock lock = Lock({ weapon, grade });
 
 	FString text;
@@ -427,6 +529,7 @@ TEST(SchemaLockTest, TheLockTextIsCanonicalAndReadsBackAsTheSameLock)
 		"    Kind: Enum\n"
 		"    Role: Plain\n"
 		"    Version: 1\n"
+		"    Entries: [ Common, Epic, Rare ]\n"
 		"  Game.Weapon:\n"
 		"    Kind: Struct\n"
 		"    Role: DataAsset\n"
@@ -442,6 +545,7 @@ TEST(SchemaLockTest, TheLockTextIsCanonicalAndReadsBackAsTheSameLock)
 	ASSERT_TRUE(ParseSchemaLock(text.View(), read, &error)) << error.Message.CStr();
 	SSchemaLock sorted = lock;
 	std::swap(sorted.Types[0], sorted.Types[1]);
+	sorted.Types[0].Entries = Paths({ "Common", "Epic", "Rare" });
 	std::sort(sorted.Types[1].Fields.begin(), sorted.Types[1].Fields.end(),
 		[] (const SSchemaLockField& A, const SSchemaLockField& B) { return A.Name.View() < B.Name.View(); });
 	EXPECT_EQ(read, sorted);
@@ -471,6 +575,7 @@ TEST(SchemaLockTest, ALockThisBuildCannotReadIsRefusedWithTheReason)
 	refuse("FormatVersion: 1\nTypes:\n  Game.A:\n    Fields:\n      X: { Type: int32 }\n", "field Game.A.X has no Kind");
 	refuse("FormatVersion: 1\nTypes:\n  Game.A:\n    Fields:\n      X: { Kind: Array, Elements: [ Lst ] }\n", "element kind");
 	refuse("FormatVersion: 1\nTypes: [ a ]\n", "Types is not a map");
+	refuse("FormatVersion: 1\nTypes:\n  Game.A:\n    Kind: Enum\n    Entries: 5\n", "Entries of type Game.A");
 	refuse("FormatVersion: 1\nTypes: { a: 1, a: 2 }\n", "cannot be read");
 
 	// An empty lock (a module whose types are all gone) reads as no types.
@@ -522,6 +627,8 @@ TEST(SchemaLockTest, TheLiveLockListsTheModulesNamedTypesWithTheirSerializedFiel
 		EXPECT_EQ(*FindField(*weapon, "Multipliers"), Field("Multipliers", { EKind::StringMap, EKind::Float }, "StringMap<float>"));
 		EXPECT_EQ(*FindField(*weapon, "Upgrade"), Field("Upgrade", { EKind::SoftAssetRef }, "SoftAssetRef<LockTest.Weapon>"));
 		EXPECT_EQ(FindType(live, "LockTest.Grade")->Kind, EKind::Enum);
+		EXPECT_EQ(FindType(live, "LockTest.Grade")->Entries, Paths({ "Common", "Epic", "Rare" }));
+		EXPECT_TRUE(weapon->Entries.empty());
 		EXPECT_EQ(FindType(live, "LockTest.AmmoRow")->Role, ETypeRole::TableRow);
 
 		// It reads back from its text as itself (the upgrader versions are never written).
