@@ -898,10 +898,6 @@ inline constexpr uint32 RuleLabelBit = 1u << 31u;   // SRegistryTables::Labels: 
 	return Type < Tables.Types.size() && Tables.Types[Type].Type == Type ? &Tables.Types[Type] : nullptr;
 }
 
-// GetAssetStem (ImporterTable.h: the record's $Name) of a file's leaf name. Since the stem ends at the first dot (M5
-// decision 21) it is one scan of the name, so this only forwards; it stays for the registry's callers.
-[[nodiscard]] FRT_CORE_API FStringView GetRecordStem (FStringView LeafName) noexcept;
-
 // The order SFilesTable::PathRank keeps: folded path bytes, then path bytes, then the row (two live files never
 // share a path; the row only makes the order total). < 0, 0, > 0.
 [[nodiscard]] inline int32 CompareFileOrder (const SRegistryTables& Tables, uint32 A, uint32 B) noexcept;

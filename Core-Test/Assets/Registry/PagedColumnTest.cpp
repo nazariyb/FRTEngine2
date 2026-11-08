@@ -245,27 +245,3 @@ TEST(PagedColumnTest, TheRegistrysFastCaseHashesAreTheContainersHashes)
 		previous = std::move(a);
 	}
 }
-
-TEST(PagedColumnTest, TheRecordStemIsTheImporterTablesStem)
-{
-	// The registry's $Name (GetRecordStem) is GetAssetStem, the first-dot stem, for every name: every claimed extension
-	// in any case, multi-dot claims, unclaimed extensions, dot-names, non-ASCII and bare names.
-	std::vector<FString> names = { "", "a", ".gitkeep", "README", "a.b.c", "Wood.FRTMAT.YML", "Wood.frtmat.yml", "x.frtmat", "Rock.PNG",
-		"Тека.png", "\xE2\x84\xAA.png", "rock.\xE2\x84\xAA", "name.\xC5\xBF" "vg", "trailing.", "..", "a..png", "map.frtinputmap" };
-	for (const SImporterDesc& importer : GetImporters())
-	{
-		for (const FStringLiteral extension : importer.Extensions)
-		{
-			const FString text(static_cast<FStringView>(extension));
-			names.push_back(text);                              // the extension alone: nothing before it
-			names.push_back("Asset" + text);
-			names.push_back("Asset" + FString(text).ToUpper());
-			names.push_back("Asset.v2" + text);
-			names.push_back("Ä" + text);
-		}
-	}
-	for (const FString& name : names)
-	{
-		EXPECT_EQ(GetRecordStem(name), GetAssetStem(name)) << name.CStr();
-	}
-}

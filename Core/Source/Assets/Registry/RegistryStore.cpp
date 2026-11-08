@@ -1769,7 +1769,7 @@ private:
 		assets.PrimaryName.SetIfChanged(row, Upsert.PrimaryName.IsEmpty() ? InvalidRow : T.Names.Intern(Upsert.PrimaryName, Epoch), Epoch);
 		assets.ImportStatus.SetIfChanged(row, Upsert.ImportStatus, Epoch);
 		assets.AnalyzeStamp.SetIfChanged(row, Upsert.AnalyzeStamp, Epoch);
-		assets.Name.SetIfChanged(row, T.Names.Intern(GetRecordStem(GetMountPathLeaf(path)), Epoch), Epoch);
+		assets.Name.SetIfChanged(row, T.Names.Intern(GetAssetStem(GetMountPathLeaf(path)), Epoch), Epoch);
 		assets.ChangedRevision.SetIfChanged(row, Revision, Epoch);
 
 		// Authored labels (the meta's) first, then the rule labels, each list in its producer's order.
@@ -3919,7 +3919,7 @@ public:
 					for (uint32 r = Begin; r < End; ++r)
 					{
 						const uint32 file = Image.Records[r].File;
-						stems[r] = file < fileCount ? GetRecordStem(GetMountPathLeaf(T.Paths.Get(T.Files.Path[fileRows[file]]))) : FStringView();
+						stems[r] = file < fileCount ? GetAssetStem(GetMountPathLeaf(T.Paths.Get(T.Files.Path[fileRows[file]]))) : FStringView();
 					}
 				});
 			};

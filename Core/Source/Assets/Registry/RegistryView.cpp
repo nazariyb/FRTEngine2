@@ -23,11 +23,6 @@ const SRegistryTables& GetTables (const CRegistryView& View) noexcept
 	return View.Tables;
 }
 
-FStringView GetRecordStem (FStringView LeafName) noexcept
-{
-	return GetAssetStem(LeafName);
-}
-
 const SMountRow* FindMountRow (const SRegistryTables& Tables, FStringView Name) noexcept
 {
 	if (Tables.Mounts == nullptr)
