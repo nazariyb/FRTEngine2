@@ -213,11 +213,13 @@ int32 RunAssetTool ()
 	{
 		return context.Fail(ExitInternalError, "the engine did not start");
 	}
-	if (desc.bConfiguredGameModule && !engine.GetGameModuleError().IsEmpty() && !engine.GetGameModule().IsMissing())
+	if (desc.bConfiguredGameModule && !engine.GetGameModuleError().IsEmpty() && !engine.GetGameModule().IsMissing()
+		&& !engine.GetGameModule().GetName().IsEmpty())
 	{
 		// A build that is there and does not load (built for another engine, not a game module): documents of the game's
 		// types are read schema-free. One that is not built yet is no news to a tool run (a fresh clone, the pre-commit
-		// hook): the verbs that check documents say what they could not check.
+		// hook), nor a project that names no module (its module was never loaded, so it has no name): the verbs that
+		// check documents say what they could not check (type_verbs::DescribeMissingGameModule).
 		context.PrintError(FString::Format("warning: the game module did not load ({}): this run has no game types",
 			engine.GetGameModuleError()));
 	}

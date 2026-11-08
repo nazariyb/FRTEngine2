@@ -387,6 +387,16 @@ TEST_F(AssetToolTest, NewGuidPrintsFreshGuidsAsMetaTextAndCppInitializers)
 	EXPECT_TRUE(json.Errors.IsEmpty()) << json.Errors.CStr();
 }
 
+// A project that names no game module ([Game] Module) is no news to any verb: AssetTool's start-up warns only about a
+// module that is built and does not load (GameModuleTest), never on stderr of a verb that checks nothing.
+TEST_F(AssetToolTest, AProjectThatNamesNoGameModuleRunsWithoutAWarning)
+{
+	const test::SProcessResult result = Run({ "newguid", ProjectArgument() });
+	ASSERT_EQ(result.ExitCode, 0) << result.Errors.CStr();
+	EXPECT_EQ(SplitLines(result.Output).size(), 1u) << result.Output.CStr();
+	EXPECT_TRUE(result.Errors.IsEmpty()) << result.Errors.CStr();
+}
+
 TEST_F(AssetToolTest, UsageErrorsExitWithTwo)
 {
 	const test::SProcessResult noVerb = Run({});
