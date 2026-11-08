@@ -452,6 +452,44 @@ TEST(DocumentWriters, ADocumentWhoseTypeIsNotRegisteredIsLeftAsItIs)
 
 // resave reads assets only: a `.frt` the rules exclude (here a folder's Types filter leaves its type out) is no asset, and
 // the person excluded it on purpose, so --type never rewrites it, while the same document elsewhere is upgraded.
+// A type name a person types follows decision 28 (ResolveTypeName, one rule with the rule files): the dotted name and a
+// former name in any case, a unique short name, and the candidates of an ambiguous one. How a writer writes a document is
+// the importer's routing: a document whose `$type` is a row type is TYPE001 there, so resave leaves it as it is, and the
+// dedupe's `$asset` remap writes it without any type's descriptors (its other bytes as read), never as a row.
+TEST(DocumentWriters, TypeNamesResolveByDecision28AndADocumentTheImporterDoesNotRouteIsNeverWrittenAsTheTypeItNames)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SCrate>(), test::TypeDescOf<writertest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId crate = test::CScopedTestTypes::Find<writertest::SCrate>();
+	const reflect::TypeId loot = test::CScopedTestTypes::Find<writertest::SLootRow>();
+	FString error;
+	EXPECT_EQ(ResolveDocumentTypeName("writertest.CRATE", error), crate) << error.CStr();
+	EXPECT_EQ(ResolveDocumentTypeName("WriterTest.oldcrate", error), crate) << "a former name, in another case: " << error.CStr();
+	EXPECT_EQ(ResolveDocumentTypeName("lootrow", error), loot) << error.CStr();
+	EXPECT_EQ(ResolveDocumentTypeName("Nope.Crate", error), reflect::InvalidTypeId);
+
+	CWriterTree tree("Чужа роль");
+	// `Gold: 03` is what the row type's descriptors would re-text (decision 14), and `Next` no field of it.
+	const FString row = FString::Format("$type: WriterTest.LootRow\nGold: 03\nNext: {{ $asset: {} }}\n", GuidB);
+	tree.WriteDocument("Data/Row.frt", row, GuidA);
+	CWriterRig rig(tree);
+	ASSERT_TRUE(rig.bOpened);
+	SResaveDocumentsOptions options;
+	options.Type = loot;
+	const SResaveDocumentsResult result = ResaveDocuments(*rig.Registry, ProjectMounts, options);
+	EXPECT_TRUE(result.Rewritten.empty()) << "a row type is no document's type";
+	EXPECT_EQ(tree.Read("Data/Row.frt"), row);
+	EXPECT_EQ(rig.CountWrites(tree.Vcs("Data/Row.frt")), 0u);
+
+	const std::pair<SGuid, SGuid> map[] = { { *SGuid::Parse(GuidB), *SGuid::Parse(GuidChest) } };
+	std::optional<SAssetOpStep> step;
+	std::vector<SDiagnostic> problems;
+	ASSERT_TRUE(PlanDocumentGuidRemap(*rig.Desc.Mounts, P("Data/Row.frt"), map, step, problems)) << Describe(problems).CStr();
+	ASSERT_TRUE(step.has_value());
+	const FString written(FStringView(reinterpret_cast<const char*>(step->Bytes.data()), static_cast<uint32>(step->Bytes.size())));
+	EXPECT_EQ(written, row.Replace(GuidB, GuidChest)) << "only the GUID changes: " << written.CStr();
+}
+
 TEST(DocumentWriters, ResaveTypeLeavesADocumentTheRulesExcludeAsItIs)
 {
 	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SCrate>() };

@@ -8,6 +8,7 @@
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
+#include "Assets/Pipeline/TypeNames.h"
 #include "Assets/Pipeline/TreeCache.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/DataTree.h"
@@ -36,20 +37,6 @@ using reflect::TypeId;
 	case ETypeRole::Component: return "a component type";
 	default: return "a nested struct type";
 	}
-}
-
-// A bound, finalized type by name (FormerTypeNames included); null for a released stub, a refused or an unknown name.
-[[nodiscard]] const STypeInfo* FindBound (FStringView Name, bool& bOutRedirect) noexcept
-{
-	const CTypeRegistry& types = CTypeRegistry::Get();
-	const reflect::STypeLookup lookup = types.Find(Name);
-	const STypeInfo* info = types.Get(lookup.Type);
-	if (info == nullptr || !info->bBound || info->bRefused || !info->bFinalized)
-	{
-		return nullptr;
-	}
-	bOutRedirect = lookup.bThroughRedirect;
-	return info;
 }
 
 // Milliseconds since Start, and Start moved to now.
@@ -287,7 +274,7 @@ SDocumentRoute RouteDocument (FStringView TypeName, FStringView RowTypeName)
 		return route;
 	}
 	bool bRedirect = false;
-	const STypeInfo* type = FindBound(TypeName, bRedirect);
+	const STypeInfo* type = FindBoundType(TypeName, &bRedirect);
 	if (type == nullptr)
 	{
 		route.bUnknownName = true;
@@ -334,7 +321,7 @@ SDocumentRoute RouteDocument (FStringView TypeName, FStringView RowTypeName)
 		return route;
 	}
 	bool bRowRedirect = false;
-	const STypeInfo* row = FindBound(RowTypeName, bRowRedirect);
+	const STypeInfo* row = FindBoundType(RowTypeName, &bRowRedirect);
 	if (row == nullptr)
 	{
 		route.bUnknownName = true;

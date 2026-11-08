@@ -12,6 +12,7 @@
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Meta/MetaVerbs.h"
+#include "Assets/Pipeline/TypeNames.h"
 #include "Assets/RecordFrames.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
@@ -311,53 +312,31 @@ bool IsDocumentPath (FStringView MountPath) noexcept
 
 TypeId FindBoundDocumentType (FStringView Name) noexcept
 {
-	if (Name.IsEmpty())
-	{
-		return reflect::InvalidTypeId;
-	}
-	const reflect::STypeLookup lookup = CTypeRegistry::Get().Find(Name);
-	return GetBound(lookup.Type) != nullptr ? lookup.Type : reflect::InvalidTypeId;
+	const STypeInfo* info = FindBoundType(Name);
+	return info != nullptr ? info->Id : reflect::InvalidTypeId;
 }
 
 TypeId ResolveDocumentTypeName (FStringView Name, FString& OutError)
 {
-	if (const TypeId exact = FindBoundDocumentType(Name); exact != reflect::InvalidTypeId)
+	const STypeNameResolution found = ResolveTypeName(Name, [] (const STypeInfo& Info)
 	{
-		return exact;
-	}
-	// The short name: unique under the portable fold among bound named struct types (decision 28).
-	const CTypeRegistry& types = CTypeRegistry::Get();
-	const FString folded = FString(Name).FoldCase();
-	std::vector<const STypeInfo*> candidates;
-	for (uint32 i = 0u, count = types.GetCount(); i < count; ++i)
+		return Info.Kind == EKind::Struct && !Info.Name.StartsWith('$');
+	});
+	if (found.Type != reflect::InvalidTypeId)
 	{
-		const STypeInfo* info = GetBound(static_cast<TypeId>(i));
-		if (info == nullptr || info->Kind != EKind::Struct || info->Name.IsEmpty() || info->Name.StartsWith('$'))
-		{
-			continue;
-		}
-		const uint32 dot = info->Name.FindLast('.');
-		const FStringView shortName = dot == FStringView::NotFound ? info->Name : info->Name.RightChop(dot + 1u);
-		if (FString(shortName).FoldCase() == folded)
-		{
-			candidates.push_back(info);
-		}
+		return found.Type;
 	}
-	if (candidates.size() == 1u)
-	{
-		return candidates.front()->Id;
-	}
-	if (candidates.empty())
+	if (found.Candidates.empty())
 	{
 		OutError = FString::Format("no reflected type '{}' is registered (FRT.bat assets types lists them; a game type needs its module built)",
 			Name);
 		return reflect::InvalidTypeId;
 	}
 	FString names;
-	for (const STypeInfo* info : candidates)
+	for (const FStringView candidate : found.Candidates)
 	{
 		names += names.IsEmpty() ? "" : ", ";
-		names += info->Name;
+		names += candidate;
 	}
 	OutError = FString::Format("'{}' names more than one type: {} (write the full name)", Name, names);
 	return reflect::InvalidTypeId;
@@ -428,7 +407,8 @@ bool ParseDocumentBytes (const CMountTable& Mounts, FStringView MountPath, FStri
 			"key is $type", ToDisplayText(MountPath))));
 	}
 	Out.Hash = hash::HashContent(bytes.View().AsBytes());
-	Out.Type = FindBoundDocumentType(GetRootText(tree.GetRoot(), "$type"));
+	Out.Route = RouteDocument(GetRootText(tree.GetRoot(), "$type"), GetRootText(tree.GetRoot(), "$rowType"));
+	Out.Type = Out.Route.IsRouted() ? Out.Route.Type : reflect::InvalidTypeId;
 	Out.Bytes = std::move(bytes);
 	Out.Tree = std::move(tree);
 	return true;
@@ -505,7 +485,9 @@ bool PlanDocumentGuidRemap (const CMountTable& Mounts, FStringView MountPath, st
 	SDiagnostic error;
 	reflect::CDataTree tree;
 	FString text;
-	if (!edit.Finish(tree, &error) || !reflect::EmitDocument(tree, document.Type, text, &error))
+	// Route.Type: the document's type, or frt.DataTable for a table whose $rowType failed; InvalidTypeId (no descriptors,
+	// every other byte as read) for a `$type` the importer reports as TYPE001, never the descriptors of a type it names.
+	if (!edit.Finish(tree, &error) || !reflect::EmitDocument(tree, document.Route.Type, text, &error))
 	{
 		OutProblems.push_back(MakeReadProblem(Mounts, MountPath, error, "cannot rewrite"));
 		return false;
@@ -549,7 +531,7 @@ bool PlanRowPins (const CAssetWriter& Writer, FStringView Table, std::span<const
 		OutProblems.push_back(std::move(problem));
 		return false;
 	}
-	if (document.Type != reflect::core_types::Get().DataTable && GetRootText(document.Tree.GetRoot(), "$type") != FStringView("frt.DataTable"))
+	if (document.Route.Type != reflect::core_types::Get().DataTable)
 	{
 		return refuse(0u, ESeverity::Error, FString::Format("{} is no data table: no row to pin", ToDisplayText(Table)));
 	}
@@ -793,25 +775,34 @@ std::vector<SAssetOp> PlanResaveDocuments (const CAssetWriter& Writer, const CRe
 		const reflect::HDataNode root = document.Tree.GetRoot();
 		if (Options.Selection == EResaveSelection::Type)
 		{
-			const bool bOfType = document.Type == Options.Type
-				|| (document.Type == dataTable && FindBoundDocumentType(GetRootText(root, "$rowType")) == Options.Type);
+			// Selected by the names it writes (a document the importer does not route is listed below, never rewritten).
+			const TypeId named = FindBoundDocumentType(GetRootText(root, "$type"));
+			const bool bOfType = named == Options.Type || (named == dataTable && FindBoundDocumentType(GetRootText(root, "$rowType")) == Options.Type);
 			if (!bOfType)
 			{
 				return;
 			}
 		}
-		if (document.Type == reflect::InvalidTypeId)
+		const SDocumentRoute& route = document.Route;
+		if (!route.IsRouted() && route.bUnknownName && route.Type == reflect::InvalidTypeId)
 		{
 			skip(ESeverity::Info, Type001, file.MountPath, FString::Format("{}: $type '{}' is not registered here, so it cannot be written "
 				"canonically: left as it is", ToDisplayText(file.MountPath), GetRootText(root, "$type")));
 			return;
 		}
-		if (document.Type == dataTable && FindBoundDocumentType(GetRootText(root, "$rowType")) == reflect::InvalidTypeId)
+		if (!route.IsRouted() && route.bUnknownName)
 		{
 			// Without its row type's descriptors a table would lose what they order and keep (`$rowVersion`, the row order),
 			// and a newer build's could not be told apart.
 			skip(ESeverity::Info, Type001, file.MountPath, FString::Format("{}: $rowType '{}' is not registered here, so its rows cannot be "
 				"written canonically: left as it is", ToDisplayText(file.MountPath), GetRootText(root, "$rowType")));
+			return;
+		}
+		if (!route.IsRouted())
+		{
+			// What the importer reports as TYPE001 whatever loads (no `$type` or `$rowType`, a type of another role,
+			// frt.Material before M7): no type's descriptors write it.
+			skip(ESeverity::Info, Type001, file.MountPath, FString::Format("{}: {}: left as it is", ToDisplayText(file.MountPath), route.Problem));
 			return;
 		}
 		CDataTreeEdit edit(document.Tree);
@@ -855,7 +846,8 @@ std::vector<SAssetOp> PlanResaveDocuments (const CAssetWriter& Writer, const CRe
 			return;
 		}
 		const hash::SContentHash read = document.Hash;
-		document = SDocumentRead {};   // the bytes read and their tree are no longer needed
+		document.Bytes = FString();   // the bytes read and their tree are no longer needed
+		document.Tree = reflect::CDataTree {};
 		tree = reflect::CDataTree {};
 		SAssetOpStep step = MakeRewrite(file.MountPath, text, read);
 		text = FString();

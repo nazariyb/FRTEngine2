@@ -9,6 +9,7 @@
 #include "CoreTypes.h"
 #include "Assets/AssetId.h"
 #include "Assets/Meta/OpJournal.h"
+#include "Assets/Pipeline/Importers/DocumentImporter.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
@@ -62,14 +63,16 @@ struct SLifecycleAction;
 
 /**
  * The bound, finalized reflected type a document's `$type` (or a table's `$rowType`) names: its name or one of its
- * FormerTypeNames (CTypeRegistry::Find). InvalidTypeId for an unknown name, a released stub or a refused type.
+ * FormerTypeNames (FindBoundType, Pipeline/TypeNames.h, the importers' lookup). InvalidTypeId for an unknown name, a
+ * released stub or a refused type. Which documents a writer rewrites is the importer's routing (SDocumentRead::Route).
  */
 [[nodiscard]] FRT_CORE_API reflect::TypeId FindBoundDocumentType (FStringView Name) noexcept;
 
 /**
- * A type name as `resave --type` and `--drop-unknown` take it: a bound reflected type by its name or a FormerTypeName, else
- * by its short name (the segment after the last dot) when exactly one bound named struct type has it under the portable
- * fold (decision 28's rule). InvalidTypeId, with OutError saying why (the candidates of an ambiguous short name), else.
+ * A type name as `resave --type` and `--drop-unknown` take it: decision 28's rule over the bound struct types
+ * (ResolveTypeName, Pipeline/TypeNames.h, as a rule file's type): the dotted name or a FormerTypeName under the portable
+ * fold, else the short name (the segment after the last dot) when exactly one has it. InvalidTypeId, with OutError saying
+ * why (the candidates of an ambiguous short name), else.
  */
 [[nodiscard]] FRT_CORE_API reflect::TypeId ResolveDocumentTypeName (FStringView Name, FString& OutError);
 
@@ -90,7 +93,10 @@ struct SDocumentRead
 	FString Bytes;
 	hash::SContentHash Hash;          // hash::HashContent of Bytes
 	reflect::CDataTree Tree;
-	reflect::TypeId Type = reflect::InvalidTypeId;
+	// The Document importer's routing of the tree's `$type` and `$rowType` (RouteDocument), so that no writer rewrites a
+	// document the importer reports as TYPE001 as if it were of a type it names (a row type as `$type`, frt.Material).
+	SDocumentRoute Route;
+	reflect::TypeId Type = reflect::InvalidTypeId;   // Route.Type when routed, else InvalidTypeId
 };
 
 // False, with OutProblem (Subject = MountPath, File set, Line and Column of a parse failure), when the file cannot be read

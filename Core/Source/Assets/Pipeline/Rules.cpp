@@ -11,6 +11,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MetaTypes.h"
+#include "Assets/Pipeline/TypeNames.h"
 #include "Containers/PathGlob.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
@@ -167,7 +168,7 @@ struct STypeRef
 	return Ref.Written.IsEmpty() ? Ref.Name.View() : Ref.Written.View();
 }
 
-std::optional<reflect::TypeId> FindRuleType (FStringView Name) noexcept;
+std::optional<reflect::TypeId> FindRuleType (FStringView Name);
 
 /**
  * Whether the reflected type Type is the type Ref names or derives from it (its Base chain: "derived types included",
@@ -227,35 +228,11 @@ bool MatchesTypeRef (const STypeRef& Ref, reflect::TypeId Type) noexcept
  * snapshot's decode counts it), so a name read while its module is unloaded resolves when it matches, as one read
  * before the module loaded does. nullopt when none (or several) match.
  */
-std::optional<reflect::TypeId> FindRuleType (FStringView Name) noexcept
+std::optional<reflect::TypeId> FindRuleType (FStringView Name)
 {
-	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
-	const SStringEqualIgnoreCase equal;
-	const uint32 count = types.GetCount();
-	for (uint32 t = 0u; t < count; ++t)
-	{
-		if (IsBoundRecordType(static_cast<reflect::TypeId>(t)) && equal(GetTypeName(static_cast<reflect::TypeId>(t)), Name))
-		{
-			return static_cast<reflect::TypeId>(t);
-		}
-	}
-	if (const reflect::STypeLookup found = types.Find(Name); IsBoundRecordType(found.Type))
-	{
-		return found.Type;
-	}
-	std::optional<reflect::TypeId> found;
-	for (uint32 t = 0u; t < count; ++t)
-	{
-		if (IsBoundRecordType(static_cast<reflect::TypeId>(t)) && equal(GetShortTypeName(GetTypeName(static_cast<reflect::TypeId>(t))), Name))
-		{
-			if (found)
-			{
-				return std::nullopt;
-			}
-			found = static_cast<reflect::TypeId>(t);
-		}
-	}
-	return found;
+	// Decision 28's rule, written once (TypeNames.h), over the record types.
+	const STypeNameResolution found = ResolveTypeName(Name, [] (const reflect::STypeInfo& Info) { return IsBoundRecordType(Info.Id); });
+	return found.Type != reflect::InvalidTypeId ? std::optional<reflect::TypeId>(found.Type) : std::nullopt;
 }
 
 // The names of the record types whose name starts with "frt." (the known engine types an error lists), sorted.
