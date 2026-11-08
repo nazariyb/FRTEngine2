@@ -45,8 +45,12 @@ static_assert(sizeof(FString) == 24u && alignof(FString) == 8u);
 static_assert(sizeof(std::span<const FStringLiteral>) == 16u);
 static_assert(sizeof(assets::SAssetId64) == 8u);
 static_assert(sizeof(HDataNode) == 16u);   // passed by value to SCustomOps::ReadTree
-static_assert(sizeof(EKind) == 1u && static_cast<uint32>(EKind::Custom) == 22u && KindCount == 23u);
-static_assert(sizeof(ETypeRole) == 1u && static_cast<uint32>(ETypeRole::ImporterSettings) == 3u);
+static_assert(sizeof(EKind) == 1u && static_cast<uint32>(EKind::Custom) == 22u && KindCount == 26u);
+// Reserved by the gameplay addendum ([G1]-[G3]); CTypeRegistry refuses the three kinds in M5.
+static_assert(static_cast<uint32>(EKind::EntityRef) == 23u && static_cast<uint32>(EKind::GameplayTag) == 24u
+	&& static_cast<uint32>(EKind::GameplayTagContainer) == 25u);
+static_assert(sizeof(ETypeRole) == 1u && static_cast<uint32>(ETypeRole::ImporterSettings) == 3u
+	&& static_cast<uint32>(ETypeRole::Component) == 4u);
 static_assert(sizeof(EFieldFlags) == 4u && static_cast<uint32>(EFieldFlags::TagAsName) == (1u << 14u));
 static_assert(sizeof(EUiHint) == 1u && sizeof(ESeverity) == 1u);
 

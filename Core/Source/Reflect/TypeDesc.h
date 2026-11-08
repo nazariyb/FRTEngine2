@@ -75,13 +75,21 @@ enum class EKind : uint8
 	Optional,                 // std::optional<T>
 	AssetRef, SoftAssetRef,   // TAssetRef<T>, TSoftAssetRef<T> (Assets/AssetRef.h)
 	RowRef, SoftRowRef,       // TRowRef<TRow>, TSoftRowRef<TRow>
-	Custom                    // SCustomOps: SColor, Vector2f/3f/4f, Quaternion, STransform, SGuid
+	Custom,                   // SCustomOps: SColor, Vector2f/3f/4f, Quaternion, STransform, SGuid
+	// Reserved by the gameplay addendum (M5 brief [G2], [G3]) so they are v8 ABI; CTypeRegistry refuses a field of
+	// any of them in M5. EntityRef: a reference to an entity of a world or prefab document. GameplayTag: one name of
+	// the gameplay tag dictionary; GameplayTagContainer: a set of them, written as a sorted sequence of names. Both
+	// resolve to process-local indices at load and are never persisted as indices.
+	EntityRef,
+	GameplayTag, GameplayTagContainer
 };
-inline constexpr uint32 KindCount = static_cast<uint32>(EKind::Custom) + 1u;
+inline constexpr uint32 KindCount = static_cast<uint32>(EKind::GameplayTagContainer) + 1u;
 
 // DataAsset: may be a .frt document's $type (§6.2). TableRow: the rows of a frt.DataTable ($rowType). ImporterSettings:
-// an importer's settings in a .meta or a rule file (§3.5.2, §7.5).
-enum class ETypeRole : uint8 { Plain, DataAsset, TableRow, ImporterSettings };
+// an importer's settings in a .meta or a rule file (§3.5.2, §7.5). Component: an ECS component (reserved by the
+// gameplay addendum [G1], unused in M5): exhaustive like DataAsset and TableRow, its fields searchable only with
+// meta::Searchable, and never a document's $type (TYPE001, wrong role).
+enum class ETypeRole : uint8 { Plain, DataAsset, TableRow, ImporterSettings, Component };
 
 /**
  * Per-field attributes (meta::...). On STypeDesc::Flags, the type-level ones (Flow: the struct is written in flow style
@@ -552,14 +560,18 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::reflect::EKind, SoftAssetRef),
 	FRT_ENUM_ENTRY(frt::reflect::EKind, RowRef),
 	FRT_ENUM_ENTRY(frt::reflect::EKind, SoftRowRef),
-	FRT_ENUM_ENTRY(frt::reflect::EKind, Custom));
+	FRT_ENUM_ENTRY(frt::reflect::EKind, Custom),
+	FRT_ENUM_ENTRY(frt::reflect::EKind, EntityRef),
+	FRT_ENUM_ENTRY(frt::reflect::EKind, GameplayTag),
+	FRT_ENUM_ENTRY(frt::reflect::EKind, GameplayTagContainer));
 
 FRT_DECLARE_ENUM_REFLECTION(
 	frt::reflect::ETypeRole,
 	FRT_ENUM_ENTRY(frt::reflect::ETypeRole, Plain),
 	FRT_ENUM_ENTRY(frt::reflect::ETypeRole, DataAsset),
 	FRT_ENUM_ENTRY(frt::reflect::ETypeRole, TableRow),
-	FRT_ENUM_ENTRY(frt::reflect::ETypeRole, ImporterSettings));
+	FRT_ENUM_ENTRY(frt::reflect::ETypeRole, ImporterSettings),
+	FRT_ENUM_ENTRY(frt::reflect::ETypeRole, Component));
 
 // One entry per bit (no None): a combination prints bit by bit.
 FRT_DECLARE_ENUM_REFLECTION(

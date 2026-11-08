@@ -167,8 +167,14 @@ struct TPool
 	return Kind >= EKind::Bool && Kind <= EKind::String;
 }
 
-// The kinds M5 registers. A kind added to EKind later (EntityRef, GameplayTag) is refused here until a milestone gives it
-// its text, cooked and tag forms.
+// The kinds the gameplay addendum reserves in v8 ([G2], [G3]): declared so they are module ABI, refused at registration
+// until the gameplay milestone gives them their text, cooked and tag forms.
+[[nodiscard]] bool IsReservedKind (EKind Kind) noexcept
+{
+	return Kind == EKind::EntityRef || Kind == EKind::GameplayTag || Kind == EKind::GameplayTagContainer;
+}
+
+// The kinds M5 registers: not the reserved ones, nor a value outside EKind (a newer module's).
 [[nodiscard]] bool IsSupportedKind (EKind Kind) noexcept
 {
 	switch (Kind)
@@ -216,14 +222,15 @@ struct TPool
 	}
 }
 
-// Every role but Plain checks exhaustiveness by default (§6.3.2): DataAsset, TableRow, ImporterSettings, and any role a
-// later version adds.
+// Every role but Plain checks exhaustiveness by default (§6.3.2): DataAsset, TableRow, ImporterSettings, Component (the
+// gameplay addendum's [G1] default), and any role a later version adds.
 [[nodiscard]] bool IsExhaustiveByDefault (ETypeRole Role) noexcept
 {
 	return Role != ETypeRole::Plain;
 }
 
-// Data and row fields are searchable unless NotSearchable; every other role's are opt-in with Searchable (§5.2).
+// Data and row fields are searchable unless NotSearchable; every other role's (Plain, ImporterSettings, Component per
+// [G1]) are opt-in with Searchable (§5.2).
 [[nodiscard]] bool IsSearchableByDefault (ETypeRole Role) noexcept
 {
 	return Role == ETypeRole::DataAsset || Role == ETypeRole::TableRow;
@@ -1754,6 +1761,12 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 		s.Fail("type '{}': descriptors nest deeper than {} levels", Desc.Name, MaxRegisterDepth);
 		return InvalidTypeId;
 	}
+	if (IsReservedKind(Desc.Kind))
+	{
+		s.Fail("type '{}': kind {} is reserved for the gameplay milestone and not supported in this version (it has no "
+			"text, cooked or tag form yet)", Desc.Name, enum_::ToString(Desc.Kind));
+		return InvalidTypeId;
+	}
 	if (!IsSupportedKind(Desc.Kind))
 	{
 		s.Fail("type '{}': kind {} is not supported in this version (it has no text, cooked or tag form yet)", Desc.Name,
@@ -2149,6 +2162,19 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 			if (HasAnyFlags(field.Flags, EFieldFlags::Transient))
 			{
 				continue;
+			}
+			// A reserved kind, held directly or as a container's element: refused here, so the message names the
+			// type and the field (a nested struct's own field is named when that struct registers).
+			const STypeDesc* held = field.Type;
+			for (uint32 level = 0u; held != nullptr && IsContainerKind(held->Kind) && level <= MaxRegisterDepth; ++level)
+			{
+				held = held->Element;
+			}
+			if (held != nullptr && IsReservedKind(held->Kind))
+			{
+				s.Fail("type '{}': field '{}': kind {} is reserved for the gameplay milestone and cannot be registered in "
+					"this version", name, FStringView(field.Name), enum_::ToString(held->Kind));
+				return refuse();
 			}
 			const TypeId fieldType = RegisterDescriptor(*field.Type, Module, Depth + 1u);
 			if (fieldType == InvalidTypeId)

@@ -4,7 +4,9 @@
 // changed; a module release leaves stubs that a later registration (or a FormerTypeName) rebinds under the same TypeId;
 // the Verify scan finds a pointer into a released image; Core's import-facts types derive exactly M4's tag keys. Any
 // number of reloads fits the pools one registration takes; a type refused while deriving takes the types that embed it
-// along; a type two modules share stays bound when its first registrant goes.
+// along; a type two modules share stays bound when its first registrant goes. The gameplay addendum's reserved kinds
+// (EntityRef, GameplayTag, GameplayTagContainer) are refused naming the type and field; a Component is exhaustive and
+// derives tag keys only from fields marked Searchable.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -134,6 +136,28 @@ struct SGappy
 };
 
 struct SGappyPlain
+{
+	int32 A = 0;
+	int32 Forgotten = 0;
+	int32 C = 0;
+};
+
+// Components (the gameplay addendum's reserved role, [G1]): exhaustive, searchable only with meta::Searchable.
+struct SHealth
+{
+	float Current = 100.f;
+	float Max = 100.f;
+	int32 Team = 0;
+};
+
+struct SQuietComponent
+{
+	float Speed = 1.f;
+	int32 Lane = 0;
+	FString Label;
+};
+
+struct SGappyComponent
 {
 	int32 A = 0;
 	int32 Forgotten = 0;
@@ -302,6 +326,9 @@ FRT_DECLARE_TYPE(regtest::SItemV2, "RegTest.Item");
 FRT_DECLARE_TYPE(regtest::SCounted, "RegTest.Counted");
 FRT_DECLARE_TYPE(regtest::SGappy, "RegTest.Gappy");
 FRT_DECLARE_TYPE(regtest::SGappyPlain, "RegTest.GappyPlain");
+FRT_DECLARE_TYPE(regtest::SHealth, "RegTest.Health");
+FRT_DECLARE_TYPE(regtest::SQuietComponent, "RegTest.QuietComponent");
+FRT_DECLARE_TYPE(regtest::SGappyComponent, "RegTest.GappyComponent");
 FRT_DECLARE_TYPE(regtest::SCoreWithTag, "RegTest.CoreWithTag");
 FRT_DECLARE_TYPE(regtest::SBaseField, "RegTest.BaseField");
 FRT_DECLARE_TYPE(regtest::SBaseItem, "RegTest.BaseItem");
@@ -413,6 +440,23 @@ FRT_REFLECT_STRUCT(regtest::SGappy, meta::TableRow)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(regtest::SGappyPlain)
+	FRT_FIELD(A)
+	FRT_FIELD(C)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SHealth, meta::Role(ETypeRole::Component))
+	FRT_FIELD(Current, meta::Searchable)
+	FRT_FIELD(Max)
+	FRT_FIELD(Team, meta::Searchable)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SQuietComponent, meta::Role(ETypeRole::Component))
+	FRT_FIELD(Speed)
+	FRT_FIELD(Lane)
+	FRT_FIELD(Label)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SGappyComponent, meta::Role(ETypeRole::Component))
 	FRT_FIELD(A)
 	FRT_FIELD(C)
 FRT_REFLECT_END()
@@ -1027,6 +1071,131 @@ TEST(TypeRegistryTest, AForgottenFieldOfARowTypeFailsTheExhaustivenessCheckInDeb
 			SFakeModule other;
 			(void)local->Register(*test::TypeDescOf<regtest::SGappy>(), other.Context);
 			local->Finalize();
+		},
+		"ASSERT FAILED");
+}
+#endif
+
+// ---- The gameplay addendum's reservations ([G1]-[G3]): declared in v8, refused or unused in M5 ----
+
+TEST(TypeRegistryTest, TheKindsAndTheRoleTheGameplayAddendumReservesKeepTheirValuesAndNames)
+{
+	// Appended after Custom and ImporterSettings, so no earlier value moved (GameModuleAbiTest pins the same at compile
+	// time).
+	EXPECT_EQ(static_cast<uint32>(EKind::Custom), 22u);
+	EXPECT_EQ(static_cast<uint32>(EKind::EntityRef), 23u);
+	EXPECT_EQ(static_cast<uint32>(EKind::GameplayTag), 24u);
+	EXPECT_EQ(static_cast<uint32>(EKind::GameplayTagContainer), 25u);
+	EXPECT_EQ(KindCount, 26u);
+	EXPECT_EQ(static_cast<uint32>(ETypeRole::ImporterSettings), 3u);
+	EXPECT_EQ(static_cast<uint32>(ETypeRole::Component), 4u);
+
+	// The names the schema lock and the JSON Schema writer print, both ways.
+	EXPECT_EQ(enum_::ToString(EKind::EntityRef), "EntityRef");
+	EXPECT_EQ(enum_::ToString(EKind::GameplayTag), "GameplayTag");
+	EXPECT_EQ(enum_::ToString(EKind::GameplayTagContainer), "GameplayTagContainer");
+	EXPECT_EQ(enum_::ToString(ETypeRole::Component), "Component");
+	EXPECT_EQ(enum_::TEnumTraits<EKind>::Entries.size(), KindCount);
+	EXPECT_EQ(enum_::TEnumTraits<ETypeRole>::Entries.size(), 5u);
+	EKind kind = EKind::Bool;
+	ASSERT_TRUE(enum_::TryParse("GameplayTagContainer", &kind, false));
+	EXPECT_EQ(kind, EKind::GameplayTagContainer);
+	ETypeRole role = ETypeRole::Plain;
+	ASSERT_TRUE(enum_::TryParse("Component", &role, false));
+	EXPECT_EQ(role, ETypeRole::Component);
+}
+
+TEST(TypeRegistryTest, AFieldOfAKindTheGameplayAddendumReservesIsRefusedNamingTheTypeAndTheField)
+{
+	// A local registry: refusal tests never touch the process-wide one (M5 conventions), so these names stay free.
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	static constexpr STypeDesc entityRef { .Name = "RegTest.EntityRef", .Kind = EKind::EntityRef, .Size = 8u, .Alignment = 8u };
+	static constexpr STypeDesc tag { .Name = "RegTest.GameplayTag", .Kind = EKind::GameplayTag, .Size = 4u, .Alignment = 4u };
+	static constexpr STypeDesc tags { .Name = "RegTest.GameplayTagContainer", .Kind = EKind::GameplayTagContainer,
+		.Size = 16u, .Alignment = 8u };
+	static constexpr SFieldDesc targetFields[] = { { "Hp", &Int32TypeDesc, 0u }, { "Target", &entityRef, 8u } };
+	static constexpr STypeDesc targetHolder { .Name = "RegTest.TargetHolder", .Kind = EKind::Struct,
+		.Role = ETypeRole::DataAsset, .Size = 16u, .Alignment = 8u, .Fields = targetFields };
+	static constexpr SFieldDesc tagFields[] = { { "Tag", &tag, 0u } };
+	static constexpr STypeDesc tagHolder { .Name = "RegTest.TagHolder", .Kind = EKind::Struct, .Role = ETypeRole::TableRow,
+		.Size = 4u, .Alignment = 4u, .Fields = tagFields };
+	static constexpr SFieldDesc tagsFields[] = { { "Tags", &tags, 0u } };
+	static constexpr STypeDesc tagsHolder { .Name = "RegTest.TagsHolder", .Kind = EKind::Struct, .Role = ETypeRole::Component,
+		.Size = 16u, .Alignment = 8u, .Fields = tagsFields };
+
+	struct SCase
+	{
+		const STypeDesc* Type;
+		const char* TypeName;
+		const char* FieldName;
+		const char* KindName;
+	};
+	const SCase cases[] = {
+		{ &targetHolder, "'RegTest.TargetHolder'", "field 'Target'", "kind EntityRef" },
+		{ &tagHolder, "'RegTest.TagHolder'", "field 'Tag'", "kind GameplayTag" },
+		{ &tagsHolder, "'RegTest.TagsHolder'", "field 'Tags'", "kind GameplayTagContainer" },
+	};
+	for (const SCase& entry : cases)
+	{
+		const uint32 errors = registry->GetErrorCount();
+		EXPECT_EQ(registry->Register(*entry.Type, module.Context), InvalidTypeId) << entry.TypeName;
+		EXPECT_GT(registry->GetErrorCount(), errors) << entry.TypeName;
+		const FString message(registry->GetLastErrorText());
+		EXPECT_TRUE(message.Contains(entry.TypeName)) << message.CStr();
+		EXPECT_TRUE(message.Contains(entry.FieldName)) << message.CStr();
+		EXPECT_TRUE(message.Contains(entry.KindName)) << message.CStr();
+		EXPECT_TRUE(message.Contains("reserved")) << message.CStr();
+		const TypeId refused = registry->Find(entry.Type->Name).Type;
+		EXPECT_TRUE(refused == InvalidTypeId || !registry->IsBound(refused)) << entry.TypeName;
+	}
+
+	// Held as a container's element: refused at the field that holds the container.
+	static constexpr STypeDesc entityArray { .Kind = EKind::Array, .Size = sizeof(TArray<int32>),
+		.Alignment = alignof(TArray<int32>), .Element = &entityRef, .Container = TTypeDescOf<TArray<int32>>::Value->Container };
+	static constexpr SFieldDesc squadFields[] = { { "Members", &entityArray, 0u } };
+	static constexpr STypeDesc squad { .Name = "RegTest.Squad", .Kind = EKind::Struct, .Role = ETypeRole::DataAsset,
+		.Size = sizeof(TArray<int32>), .Alignment = alignof(TArray<int32>), .Fields = squadFields };
+	EXPECT_EQ(registry->Register(squad, module.Context), InvalidTypeId);
+	const FString squadMessage(registry->GetLastErrorText());
+	EXPECT_TRUE(squadMessage.Contains("'RegTest.Squad'") && squadMessage.Contains("field 'Members'")
+		&& squadMessage.Contains("kind EntityRef")) << squadMessage.CStr();
+
+	// Registered on its own rather than as a field: refused naming the kind.
+	EXPECT_EQ(registry->Register(entityRef, module.Context), InvalidTypeId);
+	const FString ownMessage(registry->GetLastErrorText());
+	EXPECT_TRUE(ownMessage.Contains("'RegTest.EntityRef'") && ownMessage.Contains("kind EntityRef is reserved"))
+		<< ownMessage.CStr();
+}
+
+TEST(TypeRegistryTest, AComponentsFieldsAreSearchableOnlyWhenMarkedSearchable)
+{
+	FRT_TEST_MEMORY_POOL();
+	test::CScopedTestTypes types { test::TypeDescOf<regtest::SHealth>(), test::TypeDescOf<regtest::SQuietComponent>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const CTypeRegistry& registry = CTypeRegistry::Get();
+
+	const STypeInfo& health = InfoOf(registry, "RegTest.Health");
+	EXPECT_EQ(health.Role, ETypeRole::Component);
+	EXPECT_TRUE(health.bBound && health.bFinalized);
+	ASSERT_EQ(health.TagKeys.size(), 2u);
+	EXPECT_EQ(health.TagKeys[0].Name, "Current");
+	EXPECT_EQ(health.TagKeys[1].Name, "Team");
+
+	// No field marked: no tag key at all (a DataAsset or TableRow type with these fields would derive three).
+	const STypeInfo& quiet = InfoOf(registry, "RegTest.QuietComponent");
+	EXPECT_EQ(quiet.Role, ETypeRole::Component);
+	EXPECT_TRUE(quiet.bBound && quiet.bFinalized);
+	EXPECT_TRUE(quiet.TagKeys.empty());
+}
+
+#if FRT_BUILD_DEBUG
+TEST(TypeRegistryTest, AForgottenFieldOfAComponentFailsTheExhaustivenessCheckInDebug)
+{
+	// The gap a Plain type may have (AForgottenFieldOfARowTypeFailsTheExhaustivenessCheckInDebug) fails a Component.
+	EXPECT_DEATH(
+		{
+			test::CScopedTestTypes types { test::TypeDescOf<regtest::SGappyComponent>() };
 		},
 		"ASSERT FAILED");
 }

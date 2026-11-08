@@ -610,6 +610,12 @@ TEST(DescriptorShapeProbeTest, TheBuiltinKindConversionsAreThoseOfTheSpec)
 	EXPECT_FALSE(IsBuiltinConversion(EKind::Flags, EKind::String));
 	EXPECT_FALSE(IsBuiltinConversion(EKind::AssetRef, EKind::SoftAssetRef));
 	EXPECT_TRUE(IsBuiltinConversion(EKind::Custom, EKind::Custom));  // no change
+	// The kinds the gameplay addendum reserves convert to nothing else, and nothing converts to them.
+	EXPECT_TRUE(IsBuiltinConversion(EKind::EntityRef, EKind::EntityRef));
+	EXPECT_FALSE(IsBuiltinConversion(EKind::GameplayTag, EKind::String));
+	EXPECT_FALSE(IsBuiltinConversion(EKind::String, EKind::GameplayTag));
+	EXPECT_FALSE(IsBuiltinConversion(EKind::GameplayTag, EKind::GameplayTagContainer));
+	EXPECT_FALSE(IsBuiltinConversion(EKind::UInt64, EKind::EntityRef));
 }
 
 TEST(DescriptorShapeProbeTest, TheReflectionEnumsHaveTextNames)
@@ -617,6 +623,7 @@ TEST(DescriptorShapeProbeTest, TheReflectionEnumsHaveTextNames)
 	EXPECT_EQ(enum_::ToString(EKind::SoftRowRef), "SoftRowRef");
 	EXPECT_EQ(enum_::ToString(EKind::Custom), "Custom");
 	EXPECT_EQ(enum_::ToString(ETypeRole::ImporterSettings), "ImporterSettings");
+	EXPECT_EQ(enum_::TEnumTraits<ETypeRole>::Entries.size(), 5u);
 	EXPECT_EQ(enum_::ToString(EFieldFlags::AnalyzeRelevant), "AnalyzeRelevant");
 	EXPECT_EQ(enum_::ToString(EFieldFlags::TagAsName), "TagAsName");
 	EXPECT_EQ(enum_::ToString(EUiHint::AssetThumbnail), "AssetThumbnail");
