@@ -95,7 +95,7 @@ public:
 		bool bRouteReported = false;
 		if (route.has_value() && route->Type != reflect::InvalidTypeId)
 		{
-			SetTypes(*route, Out);
+			SetTypes(*route, In, Out);
 			if (!context.Includes(route->Type))
 			{
 				return true;   // TypeExcluded (the registry flags it): registered, never parsed
@@ -162,7 +162,7 @@ public:
 			route = RouteDocument(GetRootText(tree, "$type"), GetRootText(tree, "$rowType"));
 			if (route->Type != reflect::InvalidTypeId)
 			{
-				SetTypes(*route, Out);
+				SetTypes(*route, In, Out);
 				if (!context.Includes(route->Type))
 				{
 					return true;
@@ -211,14 +211,6 @@ public:
 		GatherFromTree(route->Type, route->RowType, tree, In, Out);
 		timings.Gather += Lap(clock);
 		Out.bThroughRedirect = Out.bThroughRedirect || bRedirect;
-
-		// Primary (§10.2): a meta::Primary data asset, or a document of a primary asset type (a table).
-		const STypeInfo* type = CTypeRegistry::Get().Get(route->Type);
-		if ((type != nullptr && !type->PrimaryAlias.IsEmpty()) || CAssetTypeRegistry::Get().Get(route->AssetType).Role == EAssetRole::Primary)
-		{
-			Out.Flags |= ERecordFlags::Primary;
-			Out.PrimaryName = FString(GetAssetStem(GetMountPathLeaf(In.FileMountPath)));
-		}
 		if (Out.bComputedTagsDeferred)
 		{
 			Out.DeferredRowType = route->RowType;
@@ -228,10 +220,20 @@ public:
 	}
 
 private:
-	static void SetTypes (const SDocumentRoute& Route, SAnalyzeResult& Out)
+	// The record's types, and whether it is Primary (§10.2: a meta::Primary data asset, or a document of a primary asset
+	// type, a table), as soon as the route is known (the header, else the parse): before the Types filter and whatever the
+	// body holds, as the CSV importer does, so that a table with a mid-edit typo or a Types-excluded one keeps its
+	// `DataTable:<stem>` in the Alias:Name index (FindPrimary, NAME001) like an equal CSV.
+	static void SetTypes (const SDocumentRoute& Route, const SAnalyzeInput& In, SAnalyzeResult& Out)
 	{
 		Out.Type = Route.Type;
 		Out.AssetType = Route.AssetType;
+		const STypeInfo* type = CTypeRegistry::Get().Get(Route.Type);
+		if ((type != nullptr && !type->PrimaryAlias.IsEmpty()) || CAssetTypeRegistry::Get().Get(Route.AssetType).Role == EAssetRole::Primary)
+		{
+			Out.Flags |= ERecordFlags::Primary;
+			Out.PrimaryName = FString(GetAssetStem(GetMountPathLeaf(In.FileMountPath)));
+		}
 	}
 
 	// Schemaless; StaleTags too only where a module registering a name may route the document later (a `$type` or a table's

@@ -196,6 +196,8 @@ TEST(DocumentImporterTest, RoutingReadsOnlyTheFirstKeySoATypesExcludedDocumentIs
 	EXPECT_EQ(excluded.Status, EImportStatus::Analyzed);
 	EXPECT_EQ(excluded.Type, types.Weapon) << "the header decided the type";
 	EXPECT_EQ(excluded.AssetType, EAssetTypeIndex::DataAsset);
+	EXPECT_TRUE(HasAnyFlags(excluded.Flags, ERecordFlags::Primary)) << "primary from the route alone, as an excluded CSV table is";
+	EXPECT_EQ(excluded.PrimaryName, "Broken");
 	EXPECT_TRUE(excluded.Diagnostics.empty()) << DescribeDiagnostics(excluded).CStr();
 	EXPECT_TRUE(excluded.ContentHash.has_value()) << "hashing still reads the whole file";
 
@@ -203,6 +205,8 @@ TEST(DocumentImporterTest, RoutingReadsOnlyTheFirstKeySoATypesExcludedDocumentIs
 	const SAnalyzeResult included = AnalyzeDocument(tree, "Weapons/Broken.frt");
 	EXPECT_EQ(reflect::GetYamlParseCount(), before + 1u);
 	EXPECT_EQ(included.Status, EImportStatus::AnalyzeFailed);
+	EXPECT_TRUE(HasAnyFlags(included.Flags, ERecordFlags::Primary)) << "a body that does not parse keeps the record's primary name";
+	EXPECT_EQ(included.PrimaryName, "Broken");
 	EXPECT_EQ(included.Type, types.Weapon);
 
 	// The header's TYPE001 verdict stands whatever the body holds.
