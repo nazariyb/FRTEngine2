@@ -20,6 +20,7 @@
 #include "Assets/AssetId.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/Registry/DataView.h"
+#include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
 
@@ -149,4 +150,50 @@ TEST(ReferenceTagTest, TextFormReferencesOfACsvTableAndADocumentHaveTheTagsTheMa
 	Scan(tree, pool, registry, "/Project/Weapons");
 	EXPECT_EQ(GetBits(registry.Live(), "/Project/Data/Ammo.csv#Rifle556", "Tracer"), std::nullopt) << Dump(registry.Live()).CStr();
 	registry.ShutDown();
+}
+
+
+/**
+ * A text-form reference's tag holds the id of its target, so it follows the target's GUID when that changes in place (a
+ * meta written for a file that had a provisional id, a GUID edited by hand): the target's row and every resolution stay
+ * as they were, yet the tag must name the new id, or a reference literal (which resolves to the new id) misses the row
+ * and the Data Browser's cell names an id no record has.
+ */
+TEST(ReferenceTagTest, ATagFollowsItsTargetsGuidWhenItChangesInPlace)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId weapon = test::CScopedTestTypes::Find<SWeaponData>();
+	const auto addWeapon = [&] (SRegistryDelta& Delta, FStringView Path, const SGuid& Guid)
+	{
+		Delta.FileUpserts.push_back(MakeFile(Path));
+		SRecordUpsert record = MakeRecord(Path, weapon, "Document");
+		record.Guid = Guid;
+		record.AssetType = EAssetTypeIndex::DataAsset;
+		Delta.RecordUpserts.push_back(std::move(record));
+	};
+	CRegistryStore store;
+	SRegistryDelta first = MakeMountsDelta();
+	addWeapon(first, "/Project/Weapons/Carbine.frt", MakeProvisionalGuid("/Project/Weapons/Carbine.frt"));   // no meta yet
+	addWeapon(first, "/Project/Weapons/Rifle.frt", MakeProvisionalGuid("/Project/Weapons/Rifle.frt"));
+	first.RecordUpserts.back().Edges.push_back(MakePathEdge("/Project/Weapons/Carbine.frt", EDepFlags::Declared, "Upgrade"));
+	store.Commit(std::move(first));
+	ASSERT_EQ(GetBits(store.Live(), "/Project/Weapons/Rifle.frt", "Upgrade"), GetId64(store.Live(), "/Project/Weapons/Carbine.frt"))
+		<< Dump(store.Live()).CStr();
+	SAssetData rifle;
+	ASSERT_TRUE(store.Live().GetRecord(FindRecord(store.Live(), "/Project/Weapons/Rifle.frt"), rifle));
+	const uint64 rifleChanged = rifle.Revision;
+
+	// Its meta is written: the same file, the same record, a real GUID.
+	const SGuid real = SGuid::NewRandom();
+	SRegistryDelta second;
+	addWeapon(second, "/Project/Weapons/Carbine.frt", real);
+	store.Commit(std::move(second));
+	const CRegistryView& view = store.Live();
+	const uint64 carbine = MakeAssetId64(SAssetId { real, 0u }).Value;
+	ASSERT_EQ(GetId64(view, "/Project/Weapons/Carbine.frt"), carbine);
+	EXPECT_EQ(GetBits(view, "/Project/Weapons/Rifle.frt", "Upgrade"), carbine) << "the tag names the new id: " << Dump(view).CStr();
+	EXPECT_EQ(Query(view, "type:DocTest.Weapon Upgrade=/Project/Weapons/Carbine.frt"), std::vector<FString>({ "/Project/Weapons/Rifle.frt" }));
+	ASSERT_TRUE(view.GetRecord(FindRecord(view, "/Project/Weapons/Rifle.frt"), rifle));
+	EXPECT_GT(rifle.Revision, rifleChanged) << "its tag changed: so did it";
 }

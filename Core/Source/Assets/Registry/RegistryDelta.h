@@ -268,6 +268,10 @@ struct SIdLedgerSet
 	std::vector<SIdLedgerAlias> Aliases;
 };
 
+// SRegistryDelta::ValidatedAtRevision of a replayed delta whose validators looked things up before some earlier commit
+// of the process that journaled it: the store counts every target of the records the delta brings as changed since.
+inline constexpr uint64 ValidatedBeforeAnEarlierCommit = ~uint64(0);
+
 struct SRegistryDelta
 {
 	uint64 Sequence = 0;
@@ -292,8 +296,9 @@ struct SRegistryDelta
 	 * M5: the revision of the view the delta's validators looked things up in (an Analyze job's, or a main-thread step's
 	 * as it began); 0: none, or unknown. A record the delta brings with a DATA007 is validated again when a record its
 	 * references resolve to was added or changed after that revision (the store marks it StaleTags; see
-	 * SRegistryCommitStats::RevalidateFiles). A hint of the producer, never journaled: a replay compares with the commit
-	 * itself only (a target added by the same delta).
+	 * SRegistryCommitStats::RevalidateFiles). Journaled (format 6), and ReadJournal turns it into
+	 * ValidatedBeforeAnEarlierCommit when another commit of its process came between that view and the delta's own
+	 * revision, else 0: a replaying store's revisions are not the journal's, so it cannot tell what changed since.
 	 */
 	uint64 ValidatedAtRevision = 0;
 

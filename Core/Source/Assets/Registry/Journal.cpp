@@ -753,6 +753,7 @@ void EncodeRegistryDelta (const SRegistryDelta& Delta, std::vector<uint8>& Out)
 	{
 		AppendComputedTags(Out, computed);
 	}
+	AppendVarint(Out, Delta.ValidatedAtRevision);
 }
 
 std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes, TDecodedTypeCache* Cache);
@@ -938,7 +939,7 @@ std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes,
 			delta.ComputedTags.push_back(std::move(computed));
 		}
 	}
-	if (!reader.IsAtEnd())
+	if (!reader.ReadVarint(delta.ValidatedAtRevision) || !reader.IsAtEnd())
 	{
 		return std::nullopt;
 	}
@@ -1096,6 +1097,10 @@ SJournalContents ReadJournal (const std::filesystem::path& Path, bool bDecode)
 				bDecodeFailed = true;   // deltas build on each other: nothing after this one is replayed
 				return;
 			}
+			// The validators' view against the commit's own revision, in the journal's numbering, which the replaying
+			// store does not share: whether another commit came between is all a replay can use.
+			const uint64 validated = delta->ValidatedAtRevision;
+			delta->ValidatedAtRevision = validated != 0u && validated + 1u < Commit.Revision ? ValidatedBeforeAnEarlierCommit : 0u;
 			contents.Deltas.push_back(std::move(*delta));
 		}
 		contents.Revisions.push_back(Commit.Revision);

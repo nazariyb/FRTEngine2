@@ -703,6 +703,78 @@ TEST(RegistryTypeTablesTest, AnExpectedTypeLostWhereItsTypeWasMissingComesBackWh
 }
 
 
+/**
+ * A reference in a text form (a mount path, as every CSV reference cell is) has its field's AssetRef tag, which the store
+ * derives from the edge and no gatherer writes (review finding). A record committed while its type was missing - a
+ * journal replayed by `FRT.bat assets scan` before the game module was built - keeps the gathered tags pending, without
+ * that tag. Binding it when the type registers writes the tag, with nothing to analyze; and a snapshot written while it
+ * waited, adopted in bulk by a process that has the type, derives it at adoption. Both fail without the fix.
+ */
+TEST(RegistryTypeTablesTest, ATextFormReferenceGetsItsTagWhenItsPendingRecordBindsAndWhenAnImageOfItIsAdopted)
+{
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Типи {} {}", platform::GetCurrentProcessId(), "reference tag").ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir, ec);
+	const std::filesystem::path written = dir / "Pending.snapshot";
+	const SGuid projectId = SGuid::NewRandom();
+	const MountId mounts[] = { ProjectMountId };
+	const uint64 weaponId = MakeAssetId64(SAssetId { MakeProvisionalGuid("/Project/Weapon.frt"), 0u }).Value;
+	const auto primaryTag = [] (const CRegistryView& View) -> std::optional<uint64>
+	{
+		STagValue value;
+		const SRecordId record = FindRecord(View, "/Project/Loadout.frt");
+		return record.IsValid() && View.GetTag(record, "Primary", value) ? std::optional<uint64>(value.Bits) : std::nullopt;
+	};
+	using TTypes = std::initializer_list<const reflect::STypeDesc*>;
+	const TTypes descs { test::TypeDescOf<expecttest::SWeapon>(), test::TypeDescOf<expecttest::SArmor>(), test::TypeDescOf<expecttest::SLoadout>() };
+	std::vector<uint8> journaled;
+	{
+		const test::CScopedTestTypes types(descs);
+		ASSERT_TRUE(types.IsRegistered());
+		SRegistryDelta delta = MakeProjectMountDelta();
+		AddDataAsset(delta, "/Project/Weapon.frt", test::CScopedTestTypes::Find<expecttest::SWeapon>(), { MakeIntTag("Damage", 3) });
+		AddDataAsset(delta, "/Project/Loadout.frt", test::CScopedTestTypes::Find<expecttest::SLoadout>());
+		SEdgeDecl primary = MakePathEdge("/Project/Weapon.frt", EDepFlags::Declared, "Primary");   // a mount path: no tag from the gatherer
+		primary.ExpectedType = test::CScopedTestTypes::Find<expecttest::SWeapon>();
+		delta.RecordUpserts.back().Edges.push_back(primary);
+		EncodeRegistryDelta(delta, journaled);
+		CRegistryStore with;
+		with.Commit(std::move(delta));
+		ASSERT_EQ(primaryTag(with.Live()), weaponId) << "committed with its type, the store derives the tag";
+	}
+
+	// The journal replayed where no module registered the types: the records wait pending with the gathered tags.
+	std::optional<SRegistryDelta> replayed = DecodeRegistryDelta(journaled);
+	ASSERT_TRUE(replayed.has_value());
+	CRegistryStore without;
+	without.Commit(std::move(*replayed));
+	ASSERT_GT(without.GetPendingCount(), 0u);
+	EXPECT_EQ(primaryTag(without.Live()), std::nullopt);
+	{
+		FString error;
+		ASSERT_TRUE(WriteSnapshot(without.Live(), mounts, written, projectId, 0u, &error)) << error.CStr();
+	}
+
+	const test::CScopedTestTypes types(descs);
+	ASSERT_TRUE(types.IsRegistered());
+	const SStoreTypeRefresh refresh = without.RefreshAllTypeTables();
+	EXPECT_GE(refresh.Bound, 2u);
+	EXPECT_TRUE(refresh.StaleFiles.empty()) << "bound with their tags: nothing to analyze";
+	EXPECT_EQ(primaryTag(without.Live()), weaponId) << "binding writes the derived tag: " << registry_test::Dump(without.Live()).CStr();
+
+	CRegistryStore adopted;
+	const SSnapshotSource sources[] = { SSnapshotSource { written, projectId, false, 0u } };
+	const SSnapshotLoadResult load = LoadSnapshots(adopted, sources, MakeProjectMountDelta().Mounts);
+	ASSERT_EQ(load.Files.size(), 1u);
+	EXPECT_TRUE(load.bAdoptedInBulk);
+	EXPECT_EQ(adopted.GetPendingCount(), 0u);
+	EXPECT_EQ(primaryTag(adopted.Live()), weaponId) << "the bulk adoption derives it: " << registry_test::Dump(adopted.Live()).CStr();
+	std::filesystem::remove_all(dir, ec);
+}
+
+
 // ---------------- TagSchemaHash: what a type's table follows ----------------
 
 TEST(RegistryTypeTablesTest, TheModulesCodeStampReachesOnlyTheTagSchemaOfTypesWithFunctions)

@@ -324,6 +324,44 @@ TEST_F(JournalTest, ASnapshotPlusItsJournalLoadsTheLatestState)
 	ExpectSameContent(Store.Live(), loaded.Live());
 }
 
+/**
+ * A validator's view behind its commit survives the journal (M5 open item 14, review finding): a material whose DATA007
+ * was found against a view before a commit that changed the texture it references is flagged StaleTags when it commits
+ * (the change ring names the texture). A replay cannot read the journaling process's ring or revisions, so the journal
+ * keeps the delta's ValidatedAtRevision and ReadJournal reduces it to "some commit came between": the replay flags the
+ * material too, and the loaded store agrees with the live one on what the next start analyzes.
+ */
+TEST_F(JournalTest, AReplayFlagsTheRecordAValidatorCheckedAgainstAViewBeforeAnEarlierCommit)
+{
+	CRegistryJournal journal;
+	FString error;
+	ASSERT_TRUE(journal.Open(Journal, ProjectId, Store.GetRevision(), {}, &error)) << error.CStr();
+	const uint64 viewRevision = Store.GetRevision();   // the material's Analyze took this view
+	SRegistryDelta texture;
+	AddTexture(texture, "/Project/T/Rock.png", 128, 128);   // commits while the material's job runs
+	CommitJournaled(Store, journal, std::move(texture));
+	SRegistryDelta material;
+	AddMaterial(material, "/Project/M/v.frtmat.yml", { "/Project/T/Rock.png" });
+	material.Problems.push_back(SProblemsSet { "/Project/M/v.frtmat.yml", EProblemSource::Analyze,
+		{ MakeWarning("/Project/M/v.frtmat.yml", "a validator failed", Data007) } });
+	material.ValidatedAtRevision = viewRevision;
+	CommitJournaled(Store, journal, std::move(material));
+	ASSERT_TRUE(HasAnyFlags(GetData(Store.Live(), "/Project/M/v.frtmat.yml").Flags, ERecordFlags::StaleTags))
+		<< "live: the ring names the texture";
+	journal.Close();
+
+	const SJournalContents contents = ReadJournal(Journal);
+	ASSERT_EQ(contents.Deltas.size(), 2u);
+	EXPECT_EQ(contents.Deltas[0].ValidatedAtRevision, 0u);
+	EXPECT_EQ(contents.Deltas[1].ValidatedAtRevision, ValidatedBeforeAnEarlierCommit);
+	CRegistryStore loaded;
+	const SSnapshotLoadResult result = Load(loaded);
+	ASSERT_TRUE(result.Files[0].bJournalUsed) << result.Files[0].JournalMessage.CStr();
+	EXPECT_TRUE(HasAnyFlags(GetData(loaded.Live(), "/Project/M/v.frtmat.yml").Flags, ERecordFlags::StaleTags))
+		<< "replayed: analyzed again at the next start, as live";
+	ExpectSameContent(Store.Live(), loaded.Live());
+}
+
 TEST_F(JournalTest, AJournalKeepsOnlyItsSnapshotsMounts)
 {
 	// The project's snapshot and journal: /Engine's part of a commit is not written there.

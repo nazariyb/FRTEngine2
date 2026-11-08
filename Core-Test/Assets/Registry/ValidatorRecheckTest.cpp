@@ -3,7 +3,8 @@
 // batch, or commits while the weapon's job runs, failed against a registry without the table. The commit that brings the
 // table (or the weapon's late result) flags the weapon StaleTags through the reverse reference index and its own edges,
 // and its folder's next scan analyzes it again: the stale DATA007 goes. A row added later to the table clears a
-// referrer's DATA007 the same way, and analyzes nothing else (a referrer without DATA007 stays as it is).
+// referrer's DATA007 the same way, and analyzes nothing else (a referrer without DATA007 stays as it is). A row removed
+// from the table reaches the weapon whose validator found it and passed: it is analyzed again and reports DATA007.
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -181,5 +182,39 @@ TEST(ValidatorRecheckTest, ARowAddedToTheTableClearsTheDataProblemOfTheWeaponTha
 	EXPECT_EQ(registry.GetCounters().Revalidated - revalidatedBefore, 1u) << "the carbine alone: the rifle had no DATA007";
 	EXPECT_EQ(registry.GetCounters().Analyzed - analyzedBefore, 2u) << "the table and the carbine, nothing else";
 	EXPECT_FALSE(HasAnyFlags(GetFlags(view, "/Project/Weapons/Carbine.frt"), ERecordFlags::StaleTags));
+	registry.ShutDown();
+}
+
+TEST(ValidatorRecheckTest, ARowRemovedFromTheTableGivesTheWeaponWhoseValidatorFoundItTheDataProblem)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Рядок вилучено");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Data/Ammo.frt", FString::Format("{}  Pistol9: {{ Damage: 7, Caliber: \"9mm\" }}\n", AmmoTable).View());
+	tree.WriteProjectContent("Weapons/Rifle.frt", MakeWeapon("Rifle", "Rifle556").View());
+	tree.WriteProjectContent("Weapons/Pistol.frt", MakeWeapon("Pistol", "Pistol9").View());
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	CAssetRegistry registry(MakeDesc(tree, pool, 16u));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+	ASSERT_EQ(CountProblems(registry.Live(), "/Project/Weapons/Rifle.frt", Data007), 0u) << Dump(registry.Live()).CStr();
+	ASSERT_EQ(CountProblems(registry.Live(), "/Project/Weapons/Pistol.frt", Data007), 0u);
+	const uint64 analyzedBefore = registry.GetCounters().Analyzed;
+	const uint64 revalidatedBefore = registry.GetCounters().Revalidated;
+
+	tree.WriteProjectContent("Data/Ammo.frt", "$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Pistol9: { Damage: 7, Caliber: \"9mm\" }\n");
+	const FString data[] = { FString("/Project/Data") };
+	ASSERT_TRUE(registry.ScanPathsSynchronous(data, 60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+
+	const CRegistryView& view = registry.Live();
+	EXPECT_EQ(CountProblems(view, "/Project/Weapons/Rifle.frt", Data007), 1u) << "its ammo row is gone: " << Dump(view).CStr();
+	EXPECT_EQ(CountProblems(view, "/Project/Weapons/Pistol.frt", Data007), 0u);
+	EXPECT_EQ(registry.GetCounters().Revalidated - revalidatedBefore, 1u) << "the rifle alone: the pistol's row is still there";
+	EXPECT_EQ(registry.GetCounters().Analyzed - analyzedBefore, 2u) << "the table and the rifle, nothing else";
+	EXPECT_FALSE(HasAnyFlags(GetFlags(view, "/Project/Weapons/Rifle.frt"), ERecordFlags::StaleTags));
 	registry.ShutDown();
 }
