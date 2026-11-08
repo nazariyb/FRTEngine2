@@ -119,7 +119,9 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 	{
 		return static_cast<uint16>(typeNames.Add(assetTypeIds, static_cast<uint32>(Type), CAssetTypeRegistry::Get().Get(Type).Name));
 	};
-	// A pending entry's type (SPendingTypeTags): its name, and its schema (hash, keys as its tags show them) beside it.
+	// A pending entry's type (SPendingTypeTags): its name, and its schema beside it - the keys as the snapshot it came
+	// from had them, verbatim (so a process with the type reads the table it would have written), else as its tags
+	// show them (a journal's: no key list).
 	const auto pendingTypeOf = [&] (const SPendingTypeTags::SEntry& Entry) -> uint16
 	{
 		const SPendingType& pending = tables.Pending->Types[Entry.Type];
@@ -129,8 +131,19 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 			image.TypeSchemas.resize(index + 1u);
 		}
 		SImageTypeSchema& schema = image.TypeSchemas[index];
-		schema.TagSchemaHash = pending.TagSchemaHash;
-		schema.bPending = true;
+		if (!schema.bPending)
+		{
+			schema.TagSchemaHash = pending.TagSchemaHash;
+			schema.bPending = true;
+			if (pending.Keys != nullptr)
+			{
+				schema.Keys = *pending.Keys;
+			}
+		}
+		if (pending.Keys != nullptr)
+		{
+			return static_cast<uint16>(index);
+		}
 		for (const STagDecl& tag : Entry.Tags)
 		{
 			const auto known = std::find_if(schema.Keys.begin(), schema.Keys.end(), [&] (const SImageTagKey& Key) { return Key.Name == tag.Key; });
@@ -380,7 +393,8 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 		record.Importer = importer < tables.Importers->size() && !(*tables.Importers)[importer].IsEmpty()
 			? static_cast<uint16>(importerNames.Add(importerIds, importer, (*tables.Importers)[importer]))
 			: uint16(0xFFFFu);
-		record.Flags = persistedFlags(assets.Flags[row]);
+		// The flags the record was stored with: the store's own marks of a pending type are not persisted (it adds them again).
+		record.Flags = persistedFlags(assets.Flags[row] & ~GetPendingAddedFlags(tables.Pending.get(), assets.AssetId64[row]));
 		record.CookRule = assets.CookRule[row];
 		record.Chunk = assets.Chunk[row];
 		record.PrimaryName = assets.PrimaryName[row] != InvalidRow ? nameOf(assets.PrimaryName[row]) : ~0u;
@@ -408,7 +422,7 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 			entry.SubId = subs.SubId[sub];
 			const SPendingTypeTags::SEntry* subPending = FindPendingTags(tables, subs.AssetId64[sub]);
 			entry.Type = subPending != nullptr ? pendingTypeOf(*subPending) : typeOf(subs.Type[sub]);
-			entry.Flags = persistedFlags(subs.Flags[sub]);
+			entry.Flags = persistedFlags(subs.Flags[sub] & ~GetPendingAddedFlags(tables.Pending.get(), subs.AssetId64[sub]));
 			entry.Tags = subPending != nullptr ? exportPendingTags(*subPending) : exportTags(subs.Type[sub], subs.TypeRow[sub]);
 			image.SubEntries.push_back(entry);
 		}
@@ -718,15 +732,30 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 		}
 		return static_cast<reflect::TypeId>(types.Reflected[Index]);
 	};
-	// A reflected name this process lacks: the record keeps its tags as pending, with the hash they were gathered under.
+	// A reflected name this process lacks: the record keeps its tags as pending, with the hash they were gathered under
+	// and the table's keys (one list per type, shared by its entries).
+	std::vector<std::shared_ptr<const std::vector<SImageTagKey>>> pendingKeys(Image.TypeNames.size());
 	const auto pendingOf = [&] (uint16 Index) -> SPendingType
 	{
 		if (Index >= Image.TypeNames.size())
 		{
 			return SPendingType {};
 		}
-		const uint64 hash = Index < Image.TypeSchemas.size() ? Image.TypeSchemas[Index].TagSchemaHash : 0u;
-		return SPendingType { Image.TypeNames[Index], hash };
+		SPendingType pending { Image.TypeNames[Index], 0u, nullptr };
+		if (Index < Image.TypeSchemas.size())
+		{
+			const SImageTypeSchema& schema = Image.TypeSchemas[Index];
+			pending.TagSchemaHash = schema.TagSchemaHash;
+			if (schema.bPending)
+			{
+				if (pendingKeys[Index] == nullptr)
+				{
+					pendingKeys[Index] = std::make_shared<const std::vector<SImageTagKey>>(schema.Keys);
+				}
+				pending.Keys = pendingKeys[Index];
+			}
+		}
+		return pending;
 	};
 	const auto makeTags = [&] (SPoolRange Range, std::vector<STagDecl>& Out)
 	{
@@ -767,8 +796,7 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 		record.AssetType = image.AssetType < types.Asset.size() ? types.Asset[image.AssetType] : EAssetTypeIndex::Unknown;
 		if (!type)
 		{
-			record.Pending = pendingOf(image.Type);
-			record.Flags |= ERecordFlags::Schemaless | ERecordFlags::StaleTags;
+			record.Pending = pendingOf(image.Type);   // the store adds Schemaless | StaleTags, and knows they are its own
 		}
 		record.Importer = image.Importer < Image.ImporterNames.size() ? Image.ImporterNames[image.Importer] : FString();
 		record.CookRule = image.CookRule;
@@ -795,8 +823,6 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 			if (!subType)
 			{
 				decl.Pending = pendingOf(sub.Type);
-				decl.Flags |= ERecordFlags::Schemaless | ERecordFlags::StaleTags;
-				record.Flags |= ERecordFlags::StaleTags;
 			}
 			record.SubEntries.push_back(std::move(decl));
 		}

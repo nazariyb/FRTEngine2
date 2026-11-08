@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -115,13 +116,30 @@ struct SFileUpsert
 };
 struct SRuleFileUpsert { FString MountName; FString FolderMountPath; uint64 RulesHash = 0; };  // empty folder = the mount's Config/Assets.yml
 struct STagDecl        { FString Key; STagValue Value; };                // a key of the record type's table; MultiValue keys repeat
+// A tag key of a type table as a snapshot stores it: name, type, flags (TYPETABLES, SPendingType::Keys).
+struct SImageTagKey
+{
+	FString Name;
+	ETagType Type = ETagType::None;
+	ETagFlags Flags = ETagFlags::None;
+	bool operator== (const SImageTagKey&) const = default;
+};
 /**
  * A reflected type name this process does not know, with the TagSchemaHash its tags were gathered under (M5, §5.3): only
  * a snapshot's or a journal's decode sets it, for a record or sub-entry gathered by a process with another module. The
- * store keeps such an entry frt.Unknown with Schemaless | StaleTags and its Tags as given, by key name, until
- * CRegistryStore::BindPendingTypes finds the name registered with the same TagSchemaHash and binds them (no re-gather).
+ * store keeps such an entry frt.Unknown with Schemaless | StaleTags (added by the store: the entry's Flags are as stored)
+ * and its Tags as given, by key name, until CRegistryStore::RefreshTypeTables finds the name registered with the same
+ * TagSchemaHash and binds them (no re-gather). Keys: the type table's keys in column order when the source carried them
+ * (a snapshot's TYPETABLES; a journal does not), written back verbatim by ExportImage so that a process with the type
+ * reads the table it would have written; null when unknown. Two are the same pending type by name and hash.
  */
-struct SPendingType    { FString Name; uint64 TagSchemaHash = 0u; bool operator== (const SPendingType&) const = default; };
+struct SPendingType
+{
+	FString Name;
+	uint64 TagSchemaHash = 0u;
+	std::shared_ptr<const std::vector<SImageTagKey>> Keys;
+	bool operator== (const SPendingType& Other) const noexcept { return Name == Other.Name && TagSchemaHash == Other.TagSchemaHash; }
+};
 struct SSubEntryDecl
 {
 	FString Label; uint64 SubId = 0;

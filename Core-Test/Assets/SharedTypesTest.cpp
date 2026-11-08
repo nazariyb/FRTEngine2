@@ -22,10 +22,28 @@
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Hash/StableHash.h"
+#include "Reflect/ReflectMacros.h"
+#include "Reflect/ScopedTestTypes.h"
 #include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
+
+
+namespace sharedtypestest
+{
+struct SArmor { int32 Rating = 1; };      // a Component ([G1]): never a document $type
+struct SCrate { int32 Slots = 4; };       // a data asset, for contrast
+}
+
+FRT_DECLARE_TYPE(sharedtypestest::SArmor, "SharedTypesTest.Armor");
+FRT_DECLARE_TYPE(sharedtypestest::SCrate, "SharedTypesTest.Crate");
+FRT_REFLECT_STRUCT(sharedtypestest::SArmor, meta::Role(reflect::ETypeRole::Component))
+	FRT_FIELD(Rating)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(sharedtypestest::SCrate, meta::DataAsset)
+	FRT_FIELD(Slots)
+FRT_REFLECT_END()
 
 
 namespace
@@ -367,6 +385,15 @@ TEST(SharedTypesTest, ALocalAssetTypeRegistryRefusesMalformedAndTakenNamesAndIsI
 
 	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "Game.OldWeapon" }), EAssetTypeIndex::Invalid);
 	EXPECT_TRUE(registry.GetLastErrorText().Contains("former name"));
+	// Find matches under the portable fold: a name or former name another entry has in another case is refused.
+	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "game.weapon" }), EAssetTypeIndex::Invalid);
+	EXPECT_TRUE(registry.GetLastErrorText().Contains("another case")) << FString(registry.GetLastErrorText()).CStr();
+	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "GAME.OLDWEAPON" }), EAssetTypeIndex::Invalid);
+	const FStringView foldedFormer[] = { "frt.texture" };
+	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "Game.Other", .FormerNames = foldedFormer }), EAssetTypeIndex::Invalid);
+	const FStringView repeatedFormers[] = { "Game.Old", "game.old" };
+	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "Game.Other", .FormerNames = repeatedFormers }), EAssetTypeIndex::Invalid);
+	EXPECT_EQ(registry.Find("Game.Weapon"), weapon);
 	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "not a name" }), EAssetTypeIndex::Invalid);
 	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "" }), EAssetTypeIndex::Invalid);
 	const FStringView taken[] = { "frt.Texture" };
@@ -380,6 +407,28 @@ TEST(SharedTypesTest, ALocalAssetTypeRegistryRefusesMalformedAndTakenNamesAndIsI
 	}
 	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "Game.OneTooMany" }), EAssetTypeIndex::Invalid);
 	EXPECT_TRUE(registry.GetLastErrorText().Contains("full"));
+}
+
+TEST(SharedTypesTest, AComponentTypeNamedAsADocumentTypeResolvesToNoAssetType)
+{
+	// Addendum [G1]: a type of role Component is never a document $type (TYPE001 "wrong role"), so no asset type routes it,
+	// whatever an asset type names as its DocumentType; a data asset named the same way does route.
+	const test::CScopedTestTypes types { test::TypeDescOf<sharedtypestest::SArmor>(), test::TypeDescOf<sharedtypestest::SCrate>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId armor = test::CScopedTestTypes::Find<sharedtypestest::SArmor>();
+	const reflect::TypeId crate = test::CScopedTestTypes::Find<sharedtypestest::SCrate>();
+	ASSERT_EQ(reflect::CTypeRegistry::Get().Get(armor)->Role, reflect::ETypeRole::Component);
+	CAssetTypeRegistry registry;
+	RegisterCoreAssetTypes(registry);
+	const EAssetTypeIndex armorAsset = registry.Register(SAssetTypeInfo { .Name = "SharedTypesTest.ArmorAsset", .DocumentType = "SharedTypesTest.Armor" });
+	const EAssetTypeIndex crateAsset = registry.Register(SAssetTypeInfo { .Name = "SharedTypesTest.CrateAsset", .DocumentType = "SharedTypesTest.Crate" });
+	ASSERT_NE(armorAsset, EAssetTypeIndex::Invalid);
+	ASSERT_NE(crateAsset, EAssetTypeIndex::Invalid);
+	EXPECT_EQ(registry.FindByDocumentType(armor), std::nullopt);
+	EXPECT_EQ(registry.FindByDocumentType(crate), crateAsset);
+	// The process-wide resolution too: a component is no asset.
+	EXPECT_EQ(GetDefaultAssetType(armor), EAssetTypeIndex::Unknown);
+	EXPECT_EQ(GetDefaultAssetType(crate), EAssetTypeIndex::DataAsset);
 }
 
 TEST(SharedTypesTest, TheAssetStemDropsTheLongestClaimedExtension)

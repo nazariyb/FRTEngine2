@@ -618,6 +618,8 @@ struct SEdgeRow
 
 	bool operator== (const SEdgeRow&) const noexcept = default;
 };
+// The edge table is a line of §5.11's resident memory: ExpectedType lives in what was padding, and must stay there.
+static_assert(sizeof(SEdgeRow) == 16u, "SEdgeRow is 16 bytes: a wider EDepFlags or TypeId grows every edge");
 
 // A reverse entry: Source is the ASSETS row whose edge Edge (OverflowEdgeBit | an OverflowEdges index, else a
 // BaseEdges index) names the target. It is live while that edge is still one of Source's live edges.
@@ -703,7 +705,12 @@ public:
 /**
  * The records the store holds for reflected types this process does not know (RegistryDelta.h SPendingType): each
  * type's name and TagSchemaHash, and per record (asset id64 of the record or of the sub-entry) its tags by key name,
- * until BindPendingTypes binds them. Replaced whole when it changes (rare: snapshots and journals of another module).
+ * until RefreshTypeTables binds them. Replaced whole when it changes (rare: snapshots and journals of another module).
+ *
+ * The store marks a pending entry's row Schemaless | StaleTags, and its record's row StaleTags while a sub-entry is
+ * pending. Those marks are the store's own and go when the entry binds; the same flags an entry was stored with (a
+ * record a snapshot holds StaleTags: deferred computed tags, a dropped table) are its producer's and stay. Added keeps
+ * what the store added, per row, so that binding and ExportImage take away exactly that.
  */
 struct SPendingTypeTags
 {
@@ -715,7 +722,21 @@ struct SPendingTypeTags
 	};
 	std::vector<SPendingType> Types;
 	std::unordered_map<uint64, SEntry> Entries;          // by AssetId64
+	// By AssetId64 of a record or sub-entry row: the flags (Schemaless, StaleTags) the store added because the row or,
+	// for a record, one of its sub-entries is pending, that the row's producer did not set. Absent: none.
+	std::unordered_map<uint64, ERecordFlags> Added;
 };
+
+// The flags the store added to a row (record or sub-entry, by AssetId64) for pending types (SPendingTypeTags::Added).
+[[nodiscard]] inline ERecordFlags GetPendingAddedFlags (const SPendingTypeTags* Pending, uint64 Id64) noexcept
+{
+	if (Pending == nullptr)
+	{
+		return ERecordFlags {};
+	}
+	const auto it = Pending->Added.find(Id64);
+	return it != Pending->Added.end() ? it->second : ERecordFlags {};
+}
 
 
 // ---------------- Problems ----------------
@@ -1193,15 +1214,6 @@ struct SImageProblems
 	uint32 Subject = ~0u;             // Strings
 	EProblemSource Source = EProblemSource::Scan;
 	std::vector<SDiagnostic> Diagnostics;
-};
-
-// A tag key of an image type table: name, type, flags.
-struct SImageTagKey
-{
-	FString Name;
-	ETagType Type = ETagType::None;
-	ETagFlags Flags = ETagFlags::None;
-	bool operator== (const SImageTagKey&) const = default;
 };
 
 /**

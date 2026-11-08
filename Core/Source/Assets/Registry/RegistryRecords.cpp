@@ -36,6 +36,14 @@ std::optional<SStoredFile> FindStoredFile (const CRegistryView& View, FStringVie
 	stored.Importer = importer < tables.Importers->size() ? (*tables.Importers)[importer].View() : FStringView();
 	stored.ImportStatus = assets.ImportStatus[record];
 	stored.AnalyzeStamp = assets.AnalyzeStamp[record];
+	if (tables.Pending != nullptr && !tables.Pending->Entries.empty())
+	{
+		stored.bPendingType = FindPendingTags(tables, assets.AssetId64[record]) != nullptr;
+		for (uint32 i = 0u; i < assets.NumSubs[record] && !stored.bPendingType; ++i)
+		{
+			stored.bPendingType = FindPendingTags(tables, tables.SubEntries.AssetId64[assets.FirstSub[record] + i]) != nullptr;
+		}
+	}
 	return stored;
 }
 
@@ -80,7 +88,8 @@ SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Rec
 	upsert.Type = data.Type;
 	upsert.AssetType = data.AssetType;
 	upsert.Importer = FString(View.GetImporterName(Record));
-	upsert.Flags = Flags & ~ERecordFlags::HasProblems;
+	// The store's own marks of a pending row (SPendingTypeTags::Added) are not the producer's: it adds them again.
+	upsert.Flags = Flags & ~ERecordFlags::HasProblems & ~GetPendingAddedFlags(tables.Pending.get(), data.Id64.Value);
 	upsert.CookRule = Settings.CookRule;
 	upsert.Chunk = Settings.Chunk;
 	upsert.RuleLabels = Settings.RuleLabels;
@@ -108,7 +117,7 @@ SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Rec
 		decl.Label = subData.Name;
 		decl.SubId = subData.Id.SubId;
 		decl.Type = subData.Type;
-		decl.Flags = subData.Flags & ~ERecordFlags::HasProblems;
+		decl.Flags = subData.Flags & ~ERecordFlags::HasProblems & ~GetPendingAddedFlags(tables.Pending.get(), subData.Id64.Value);
 		View.ForEachTag(Sub, [&] (FStringView Key, const STagValue& Value) { decl.Tags.push_back(STagDecl { FString(Key), Value }); });
 		if (const SPendingTypeTags::SEntry* pending = FindPendingTags(tables, subData.Id64.Value))
 		{

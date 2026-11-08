@@ -48,6 +48,28 @@ struct CAssetTypeRegistry::SStorage
 		std::memcpy(LastError, Text.GetData(), LastErrorLength);
 	}
 
+	// The entry with a name or former name equal to Name under the portable fold (what Find matches); MaxAssetTypes when
+	// none. Register refuses such a name unless it is the entry's own name, byte for byte (idempotent).
+	[[nodiscard]] uint32 FindFoldedIndex (FStringView Name) const noexcept
+	{
+		const SStringEqualIgnoreCase equal;
+		for (uint32 i = 0u; i < Count; ++i)
+		{
+			if (equal(Entries[i].Name, Name))
+			{
+				return i;
+			}
+			for (const FStringView former : Entries[i].FormerNames)
+			{
+				if (equal(former, Name))
+				{
+					return i;
+				}
+			}
+		}
+		return MaxAssetTypes;
+	}
+
 	// The entry with that name or former name, byte for byte; MaxAssetTypes when none.
 	[[nodiscard]] uint32 FindExactIndex (FStringView Name) const noexcept
 	{
@@ -101,9 +123,22 @@ EAssetTypeIndex CAssetTypeRegistry::Register (const SAssetTypeInfo& Info)
 		s.SetError(FString::Format("asset type '{}' refused: it is a former name of {}", Info.Name, s.Entries[existing].Name).View());
 		return EAssetTypeIndex::Invalid;
 	}
-	for (const FStringView former : Info.FormerNames)
+	// Find matches under the portable fold, so a name another entry has in another case would make lookups ambiguous.
+	if (const uint32 folded = s.FindFoldedIndex(Info.Name); folded != MaxAssetTypes)
 	{
-		if (!reflect::IsHeaderName(former) || s.FindExactIndex(former) != MaxAssetTypes || former == Info.Name)
+		s.SetError(FString::Format("asset type '{}' refused: {} already has that name in another case", Info.Name, s.Entries[folded].Name).View());
+		return EAssetTypeIndex::Invalid;
+	}
+	const SStringEqualIgnoreCase equal;
+	for (size_t i = 0u; i < Info.FormerNames.size(); ++i)
+	{
+		const FStringView former = Info.FormerNames[i];
+		bool bRepeated = equal(former, Info.Name);
+		for (size_t j = 0u; j < i && !bRepeated; ++j)
+		{
+			bRepeated = equal(former, Info.FormerNames[j]);
+		}
+		if (!reflect::IsHeaderName(former) || s.FindFoldedIndex(former) != MaxAssetTypes || bRepeated)
 		{
 			s.SetError(FString::Format("asset type '{}' refused: its former name '{}' is malformed or taken", Info.Name, former).View());
 			return EAssetTypeIndex::Invalid;
@@ -218,7 +253,8 @@ std::optional<EAssetTypeIndex> CAssetTypeRegistry::FindExact (FStringView Name) 
 std::optional<EAssetTypeIndex> CAssetTypeRegistry::FindByDocumentType (reflect::TypeId Type) const noexcept
 {
 	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(Type);
-	if (info == nullptr)
+	// A Component type is never a document's $type (addendum [G1], TYPE001 "wrong role"): no asset type routes it.
+	if (info == nullptr || info->Role == reflect::ETypeRole::Component)
 	{
 		return std::nullopt;
 	}
@@ -382,9 +418,9 @@ reflect::TypeId GetReflectedTypeOf (EAssetTypeIndex AssetType) noexcept
 EAssetTypeIndex GetDefaultAssetType (reflect::TypeId Type) noexcept
 {
 	const reflect::STypeInfo* info = GetRecordTypeInfo(Type);
-	if (info == nullptr)
+	if (info == nullptr || info->Role == reflect::ETypeRole::Component)
 	{
-		return EAssetTypeIndex::Unknown;
+		return EAssetTypeIndex::Unknown;   // a component is no asset ([G1])
 	}
 	const CAssetTypeRegistry& registry = CAssetTypeRegistry::Get();
 	if (const std::optional<EAssetTypeIndex> document = registry.FindByDocumentType(Type))

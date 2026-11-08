@@ -31,6 +31,7 @@ namespace rulestypes
 struct SItem { int32 Price = 1; };
 struct SSword : SItem { int32 Edge = 2; };
 struct SShield { int32 Block = 3; };
+struct SOtherItem { int32 Weight = 4; };   // a second type whose short name is Item
 }
 FRT_DECLARE_TYPE(rulestypes::SItem, "RulesTest.Item");
 FRT_DECLARE_TYPE(rulestypes::SSword, "RulesTest.Sword");
@@ -43,6 +44,10 @@ FRT_REFLECT_STRUCT(rulestypes::SSword, meta::DataAsset, meta::Base<rulestypes::S
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(rulestypes::SShield, meta::DataAsset)
 	FRT_FIELD(Block)
+FRT_REFLECT_END()
+FRT_DECLARE_TYPE(rulestypes::SOtherItem, "RulesOther.Item");
+FRT_REFLECT_STRUCT(rulestypes::SOtherItem, meta::DataAsset)
+	FRT_FIELD(Weight)
 FRT_REFLECT_END()
 
 using namespace frt;
@@ -1014,6 +1019,43 @@ TEST(RulesEngine, TypesListsMatchReflectedTypesByNameWithTheirDerivedTypes)
 	EXPECT_NE(engine.GetAnalyzeFilterHash(*project), 0u);
 	EXPECT_EQ(engine.GetAnalyzeFilterHash(*project), engine.GetAnalyzeFilterHash(*fixture.Open("/Project")));
 	EXPECT_NE(engine.GetAnalyzeFilterHash(*shields), engine.GetAnalyzeFilterHash(*project));
+}
+
+TEST(RulesEngine, ATypesListHashesAndMatchesTheSameWhetherItsGameTypesHadRegisteredWhenItWasRead)
+{
+	// A game module may be loaded in one process and not in another (the editor and a tool run without a built module):
+	// the analyze filter's hash and the rules text take the names as written, so a file's AnalyzeStamp does not flip
+	// between the two, and a short name read before its types registered still has to name exactly one type.
+	SEngineFixture fixture("TypesWritten");
+	fixture.Tree.WriteEngineRules("FormatVersion: 1\n");
+	fixture.Tree.WriteProjectRules("FormatVersion: 1\n");
+	CRulesEngine& engine = fixture.Start();
+	const auto project = fixture.Open("/Project");
+	const FStringView text = "FormatVersion: 1\nTypes: { Exclude: [ Shield, Item ] }\n";
+	const auto before = fixture.Enter(project, "/Project/Before", text);
+	const uint64 beforeHash = engine.GetAnalyzeFilterHash(*before);
+	std::vector<SDiagnostic> diagnostics;
+	const std::shared_ptr<const CRuleFile> fileBefore = Parse(text, diagnostics);
+	ASSERT_NE(fileBefore, nullptr) << DescribeDiagnostics(diagnostics).CStr();
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<rulestypes::SItem>(), test::TypeDescOf<rulestypes::SShield>(),
+			test::TypeDescOf<rulestypes::SOtherItem>() };
+		ASSERT_TRUE(types.IsRegistered());
+		const auto after = fixture.Enter(project, "/Project/After", text);
+		EXPECT_EQ(engine.GetAnalyzeFilterHash(*after), beforeHash) << "the same lists as written";
+		const std::shared_ptr<const CRuleFile> fileAfter = Parse(text, diagnostics);
+		ASSERT_NE(fileAfter, nullptr) << DescribeDiagnostics(diagnostics).CStr();
+		EXPECT_EQ(fileAfter->GetRulesHash(), fileBefore->GetRulesHash()) << "the rules text takes the names as written too";
+		EXPECT_EQ(FindEntry(*fileAfter, "Types.Exclude")->Text, "\"Shield\"");
+
+		const reflect::TypeId shield = test::CScopedTestTypes::Find<rulestypes::SShield>();
+		const reflect::TypeId item = test::CScopedTestTypes::Find<rulestypes::SItem>();
+		const reflect::TypeId otherItem = test::CScopedTestTypes::Find<rulestypes::SOtherItem>();
+		EXPECT_FALSE(engine.IsTypeIncluded(*before, shield)) << "a short name one type has matches once it registers";
+		// Item is RulesTest.Item's and RulesOther.Item's short name: ambiguous, so it names neither.
+		EXPECT_TRUE(engine.IsTypeIncluded(*before, item));
+		EXPECT_TRUE(engine.IsTypeIncluded(*before, otherItem));
+	}
 }
 
 TEST(RulesEngine, ExplainNamesWhatExcludedAFile)

@@ -67,7 +67,7 @@ struct SAmmoRow
 	assets::TSoftAssetRef<SInputActionTarget> InputAction; \
 	assets::TSoftAssetRef<SDataTableTarget> Table; \
 	assets::TSoftRowRef<SAmmoRow> Ammo; \
-	assets::TSoftRowRef<SAmmoRow> SpareAmmo;
+	assets::TRowRef<SAmmoRow> SpareAmmo;
 
 struct SWeapon { FRT_TEST_WEAPON_MEMBERS(10) };
 struct SWeaponDefault { FRT_TEST_WEAPON_MEMBERS(11) };

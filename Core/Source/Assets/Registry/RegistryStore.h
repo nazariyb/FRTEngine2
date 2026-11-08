@@ -174,15 +174,18 @@ public:
 	// ---- Types after a module load (M5; §5.2 TagSchemaHash, §6.7) ----
 
 	/**
-	 * Compares the type tables with the type registry now, for Types (every table when empty): a table whose
+	 * Compares the tables of Types (only those: an empty span compares none) with the type registry now: a table whose
 	 * TagSchemaHash differs from its type's (a key, a default, an enum's values or, for a type with functions, the
 	 * module's build changed) is dropped and made again from the type's keys; its records and sub-entries keep a row
 	 * with no tags and are flagged StaleTags, so the next pass of their files analyzes them again (Analyze-only, nothing
 	 * else of the record changes). Then binds what is pending (SPendingTypeTags): an entry whose type name now resolves
 	 * with the hash it was gathered under moves to that type's table with its tags, with no Analyze; with another hash
-	 * it is dropped and its record stays StaleTags. One revision when anything changed, none otherwise. Owner thread.
+	 * it is dropped and its record stays StaleTags. One revision when anything changed (a table dropped, a pending name
+	 * resolved), none otherwise. Owner thread.
 	 */
-	SStoreTypeRefresh RefreshTypeTables (std::span<const reflect::TypeId> Types = {});
+	SStoreTypeRefresh RefreshTypeTables (std::span<const reflect::TypeId> Types);
+	// RefreshTypeTables over every type the store has a table of (a store loaded while the type registry changed).
+	SStoreTypeRefresh RefreshAllTypeTables ();
 	// The records of Types (a type its module did not register again) flagged StaleTags, tags and edges kept until a
 	// pass analyzes them; returns their files. One revision. Owner thread.
 	std::vector<FString> MarkTypesStale (std::span<const reflect::TypeId> Types);
@@ -206,6 +209,7 @@ private:
 	friend class CWriter;
 
 	void CheckOwnerThread ();
+	SStoreTypeRefresh RefreshTypes (std::span<const reflect::TypeId> Types, bool bAll);
 	void Publish ();
 	[[nodiscard]] bool IsEmpty () const noexcept;
 	[[nodiscard]] bool GraphNeedsCompaction () const noexcept;

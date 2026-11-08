@@ -148,20 +148,47 @@ struct STypeRef
 {
 	std::optional<reflect::TypeId> Type;
 	FString Name;        // canonical for a resolved type, as written otherwise
+	FString Written;     // as written in the file: what every hash of the rules takes (GetHashedTypeName)
 	uint32 Line = 0u;
 };
 
 /**
+ * The text of a type name that the rules hash and the analyze filter hash take: the canonical name of an engine type
+ * (frt.*, which every process has), else the name as written. A game type resolves only in a process that loaded its
+ * module, so its canonical name would make the hashes - and with them every file's AnalyzeStamp and the rule files'
+ * evaluation - differ between a process with the module and one without it.
+ */
+[[nodiscard]] FStringView GetHashedTypeName (const STypeRef& Ref) noexcept
+{
+	if (Ref.Type.has_value() && Ref.Name.View().StartsWith("frt."))
+	{
+		return Ref.Name.View();
+	}
+	return Ref.Written.IsEmpty() ? Ref.Name.View() : Ref.Written.View();
+}
+
+std::optional<reflect::TypeId> FindRuleType (FStringView Name) noexcept;
+
+/**
  * Whether the reflected type Type is the type Ref names or derives from it (its Base chain: "derived types included",
- * §3.5.2): each type's name, or a former type name, equal to Ref's under the portable fold; a Ref written without a dot
- * that did not resolve also matches a type's short name (the segment after its last dot). A name that matches nothing
- * registered matches nothing.
+ * §3.5.2). A Ref resolved when its file was read matches each type's name, or a former type name, equal to Ref's under
+ * the portable fold. One that did not resolve then is resolved now, by FindRuleType's rule (the dotted name, a former
+ * name, or a short name exactly one record type has: an ambiguous short name matches nothing, as it would have been
+ * refused had its types been there when the file was read). A name that matches nothing registered matches nothing.
  */
 bool MatchesTypeRef (const STypeRef& Ref, reflect::TypeId Type) noexcept
 {
 	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
 	const SStringEqualIgnoreCase equal;
-	const bool bShort = !Ref.Type.has_value() && !Ref.Name.View().Contains('.');
+	std::optional<reflect::TypeId> target;
+	if (!Ref.Type.has_value())
+	{
+		target = FindRuleType(Ref.Name.View());
+		if (!target.has_value())
+		{
+			return false;
+		}
+	}
 	for (uint32 depth = 0u; depth < 64u; ++depth)
 	{
 		const reflect::STypeInfo* info = types.Get(Type);
@@ -169,7 +196,16 @@ bool MatchesTypeRef (const STypeRef& Ref, reflect::TypeId Type) noexcept
 		{
 			return false;
 		}
-		if (equal(info->Name, Ref.Name) || (bShort && equal(GetShortTypeName(info->Name), Ref.Name)))
+		if (target.has_value())
+		{
+			if (Type == *target)
+			{
+				return true;
+			}
+			Type = info->Base;
+			continue;
+		}
+		if (equal(info->Name, Ref.Name))
 		{
 			return true;
 		}
@@ -187,7 +223,9 @@ bool MatchesTypeRef (const STypeRef& Ref, reflect::TypeId Type) noexcept
 
 /**
  * The record type a rule file names: the dotted name under the portable fold, then a former type name, then a short
- * name exactly one record type has. nullopt when none (or several) match.
+ * name exactly one record type has. Bound types only: a released module's stub is a type this process lacks now (as a
+ * snapshot's decode counts it), so a name read while its module is unloaded resolves when it matches, as one read
+ * before the module loaded does. nullopt when none (or several) match.
  */
 std::optional<reflect::TypeId> FindRuleType (FStringView Name) noexcept
 {
@@ -196,19 +234,19 @@ std::optional<reflect::TypeId> FindRuleType (FStringView Name) noexcept
 	const uint32 count = types.GetCount();
 	for (uint32 t = 0u; t < count; ++t)
 	{
-		if (IsRecordType(static_cast<reflect::TypeId>(t)) && equal(GetTypeName(static_cast<reflect::TypeId>(t)), Name))
+		if (IsBoundRecordType(static_cast<reflect::TypeId>(t)) && equal(GetTypeName(static_cast<reflect::TypeId>(t)), Name))
 		{
 			return static_cast<reflect::TypeId>(t);
 		}
 	}
-	if (const reflect::STypeLookup found = types.Find(Name); IsRecordType(found.Type))
+	if (const reflect::STypeLookup found = types.Find(Name); IsBoundRecordType(found.Type))
 	{
 		return found.Type;
 	}
 	std::optional<reflect::TypeId> found;
 	for (uint32 t = 0u; t < count; ++t)
 	{
-		if (IsRecordType(static_cast<reflect::TypeId>(t)) && equal(GetShortTypeName(GetTypeName(static_cast<reflect::TypeId>(t))), Name))
+		if (IsBoundRecordType(static_cast<reflect::TypeId>(t)) && equal(GetShortTypeName(GetTypeName(static_cast<reflect::TypeId>(t))), Name))
 		{
 			if (found)
 			{
@@ -456,15 +494,16 @@ void AppendQuotedList (FString& Out, std::span<const SGlobEntry> Globs)
 	Out += " ]";
 }
 
+// The rules hash's text of a type name (GetHashedTypeName): an engine type canonical and plain, any other as written.
 void AppendTypeName (FString& Out, const STypeRef& Type)
 {
-	if (Type.Type.has_value())
+	if (Type.Type.has_value() && Type.Name.View().StartsWith("frt."))
 	{
 		Out += Type.Name;
 	}
 	else
 	{
-		AppendQuoted(Out, Type.Name);
+		AppendQuoted(Out, GetHashedTypeName(Type));
 	}
 }
 
@@ -777,6 +816,7 @@ private:
 		}
 		STypeRef type;
 		type.Line = Node.GetLine();
+		type.Written = FString(*text);
 		if (const std::optional<reflect::TypeId> id = FindRuleType(*text))
 		{
 			type.Type = *id;
@@ -1715,6 +1755,7 @@ private:
 		{
 			STypeRef type;
 			type.Line = child.KeyLine;
+			type.Written = FString(child.Key);
 			if (const std::optional<reflect::TypeId> id = FindRuleType(child.Key))
 			{
 				type.Type = *id;
@@ -3614,7 +3655,7 @@ uint64 CRulesEngine::GetAnalyzeFilterHash (const SScanScope& Scope) const
 			std::vector<FString> names;
 			for (const STypeRef& type : *list)
 			{
-				names.push_back(FString(type.Name).FoldCase());
+				names.push_back(FString(GetHashedTypeName(type)).FoldCase());
 			}
 			std::sort(names.begin(), names.end());
 			for (const FString& name : names)

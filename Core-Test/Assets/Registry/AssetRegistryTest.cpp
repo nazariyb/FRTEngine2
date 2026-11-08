@@ -26,6 +26,7 @@
 
 #include "../Rules/RulesTestUtils.h"
 #include "../Snapshot/JournalTestAccess.h"
+#include "AssetRegistryTestAccess.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
@@ -51,19 +52,6 @@ using frt::test::rules::CRulesTree;
 using frt::test::rules::DescribeDiagnostics;
 
 
-namespace frt::assets
-{
-// CAssetRegistry's test seam (a friend): its journal, to break it as a failed write would; a file that keeps changing.
-struct SAssetRegistryTestAccess
-{
-	static CRegistryJournal* GetJournal (CAssetRegistry& Registry) { return Registry.GetJournal(); }
-	static void SetSourceChanged (CAssetRegistry& Registry, FStringView MountPath) { Registry.SetSourceChangedForTest(FString(MountPath)); }
-	static void SetMetaUnreadable (CAssetRegistry& Registry, FStringView MountPath)
-	{
-		Registry.SetMetaUnreadableForTest(FString(MountPath));
-	}
-};
-}
 
 
 namespace

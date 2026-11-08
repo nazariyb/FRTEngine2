@@ -230,23 +230,23 @@ TEST(JournalEncodingTest, TypesAreStoredByNameAndAnUnknownNameWaitsSchemalessWit
 	EXPECT_EQ(action.Pending.Name, "Game.WeaponType");
 	EXPECT_EQ(action.Pending.TagSchemaHash, ComputeTagSchemaHash(reflect::core_types::Get().InputAction));
 	EXPECT_EQ(action.AssetType, EAssetTypeIndex::Unknown);   // the asset-type name went too
-	EXPECT_TRUE(HasAllFlags(action.Flags, ERecordFlags::Schemaless | ERecordFlags::StaleTags));
+	// Its flags as stored: Schemaless | StaleTags are the store's marks of a pending entry, added (and known) by the store.
+	EXPECT_FALSE(HasAnyFlags(action.Flags, ERecordFlags::Schemaless | ERecordFlags::StaleTags));
 	EXPECT_EQ(action.Tags.size(), 1u);
 	const SRecordUpsert& map = FindUpsert(*decoded, "/Project/Input/Map.frtinputmap");
 	EXPECT_EQ(map.Type, reflect::core_types::Get().InputActionMap);
 	EXPECT_FALSE(HasAnyFlags(map.Flags, ERecordFlags::Schemaless | ERecordFlags::StaleTags));
 	EXPECT_EQ(map.Tags.size(), 2u);
 
-	// A sub-entry of an unknown type waits too, and its owner is analyzed again; its other sub-entries keep theirs.
+	// A sub-entry of an unknown type waits too (its owner StaleTags in the store); its other sub-entries keep theirs.
 	const SRecordUpsert& model = FindUpsert(*decoded, "/Project/Hero.gltf");
 	EXPECT_EQ(model.Type, reflect::core_types::Get().Model);
-	EXPECT_TRUE(HasAnyFlags(model.Flags, ERecordFlags::StaleTags));
-	EXPECT_FALSE(HasAnyFlags(model.Flags, ERecordFlags::Schemaless));
+	EXPECT_FALSE(HasAnyFlags(model.Flags, ERecordFlags::Schemaless | ERecordFlags::StaleTags));
 	EXPECT_EQ(model.Tags.size(), 2u);
 	ASSERT_EQ(model.SubEntries.size(), 3u);
 	EXPECT_EQ(model.SubEntries[0].Type, reflect::InvalidTypeId);
 	EXPECT_EQ(model.SubEntries[0].Pending.Name, "Game.Gun");
-	EXPECT_TRUE(HasAllFlags(model.SubEntries[0].Flags, ERecordFlags::Schemaless | ERecordFlags::StaleTags));
+	EXPECT_FALSE(HasAnyFlags(model.SubEntries[0].Flags, ERecordFlags::Schemaless | ERecordFlags::StaleTags));
 	EXPECT_EQ(model.SubEntries[0].Tags.size(), 1u);
 	EXPECT_EQ(model.AssetType, EAssetTypeIndex::Model);
 	EXPECT_EQ(model.SubEntries[2].Type, reflect::core_types::Get().Texture);
@@ -259,6 +259,9 @@ TEST(JournalEncodingTest, TypesAreStoredByNameAndAnUnknownNameWaitsSchemalessWit
 	EXPECT_EQ(data.Type, reflect::core_types::Get().Unknown);
 	EXPECT_TRUE(HasAllFlags(data.Flags, ERecordFlags::Schemaless | ERecordFlags::StaleTags));
 	EXPECT_EQ(store.GetPendingCount(), 2u);   // the action and the mesh sub-entry, tags kept
+	const SAssetData hero = GetData(store.Live(), "/Project/Hero.gltf");
+	EXPECT_TRUE(HasAnyFlags(hero.Flags, ERecordFlags::StaleTags)) << "a pending sub-entry's record";
+	EXPECT_FALSE(HasAnyFlags(hero.Flags, ERecordFlags::Schemaless));
 }
 
 TEST(JournalEncodingTest, ADeltaSplitByMountKeepsEachPartWhole)

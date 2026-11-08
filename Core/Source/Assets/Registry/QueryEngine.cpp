@@ -403,6 +403,40 @@ private:
 		return false;
 	}
 
+	// A tag key as this view's table of the type holds it: Run indexes that table's columns, so the index, value type and
+	// MultiValue flag come from the table's own keys (made when the table was, possibly under another build of the type),
+	// never from the type registry now. A type the view has no table of has no rows to read: the registry decides only
+	// whether it declares the key.
+	struct SViewKey
+	{
+		uint32 Index = 0u;
+		FStringView Name;
+		ETagType Type = ETagType::None;
+		ETagFlags Flags = ETagFlags::None;
+	};
+
+	[[nodiscard]] std::optional<SViewKey> FindViewKey (reflect::TypeId Type, FStringView KeyName) const
+	{
+		if (const CTypeTable* table = FindTypeTable(Tables, Type); table != nullptr)
+		{
+			for (uint32 key = 0u; key < table->Keys.size(); ++key)
+			{
+				const FStringView name = Tables.Names.Get(table->Keys[key].NameId);
+				if (EqualPortable(name, KeyName))
+				{
+					return SViewKey { key, name, table->Keys[key].Type, table->Keys[key].Flags };
+				}
+			}
+			return std::nullopt;
+		}
+		if (const std::optional<uint32> key = FindTagKey(Type, KeyName))
+		{
+			const reflect::STagKeyInfo& desc = GetTagKeys(Type)[*key];
+			return SViewKey { *key, desc.Name, desc.Type, desc.Flags };
+		}
+		return std::nullopt;
+	}
+
 	void Note (uint32 Column, FString Message)
 	{
 		SDiagnostic note;
@@ -666,15 +700,15 @@ private:
 			{
 				continue;
 			}
-			const std::optional<uint32> key = FindTagKey(static_cast<reflect::TypeId>(t), Predicate.Key.View());
+			const std::optional<SViewKey> key = FindViewKey(static_cast<reflect::TypeId>(t), Predicate.Key.View());
 			if (!key)
 			{
 				continue;
 			}
 			const FStringView typeName = GetTypeName(static_cast<reflect::TypeId>(t));
-			const reflect::STagKeyInfo& desc = GetTagKeys(static_cast<reflect::TypeId>(t))[*key];
+			const SViewKey& desc = *key;
 			SColumnTest test;
-			test.Key = *key;
+			test.Key = desc.Index;
 			test.KeyType = desc.Type;
 			test.bMulti = HasAnyFlags(desc.Flags, ETagFlags::MultiValue);
 			if (!CompileTagValues(Predicate, FString::Format("{}.{}", typeName, desc.Name).View(), desc.Type, test.Op, test.Kind, test.Values))
@@ -1211,9 +1245,9 @@ private:
 			{
 				continue;
 			}
-			if (const std::optional<uint32> key = FindTagKey(static_cast<reflect::TypeId>(t), Order.Key.View()))
+			if (const std::optional<SViewKey> key = FindViewKey(static_cast<reflect::TypeId>(t), Order.Key.View()))
 			{
-				spec.KeyPerType[t] = *key;
+				spec.KeyPerType[t] = key->Index;
 				bAny = true;
 			}
 		}
@@ -1579,10 +1613,7 @@ void ForEachSystemValue (const SRegistryTables& Tables, const SQueryPlan* Plan, 
 
 [[nodiscard]] bool TestColumnRow (const SRegistryTables& Tables, const CTypeTable& Table, const SColumnTest& Test, uint32 Row) noexcept
 {
-	if (Test.Key >= Table.Columns.size())
-	{
-		return false;   // the view's table predates the type's keys (a module reload before its refresh)
-	}
+	frt_assert(Test.Key < Table.Columns.size());   // compiled against this view's table (FindViewKey)
 	const STagColumn& column = Table.Columns[Test.Key];
 	const bool bPresent = column.PresentBits.Test(Row);
 	if (Test.Op == EOp::Exists || Test.Op == EOp::Missing)

@@ -16,6 +16,7 @@
 
 #include "TestCommon.h"
 #include "TestProcess.h"
+#include "Assets/Registry/AssetRegistryTestAccess.h"
 #include "Assets/Registry/RegistryTestFixture.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Vcs/GitTestUtils.h"
@@ -25,6 +26,7 @@
 #include "Assets/AssetRegistry.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Registry/Journal.h"
+#include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
@@ -56,6 +58,14 @@ enum class EOrderA : uint8 { Red, Green };
 enum class EOrderB : uint8 { Green, Red };
 struct SPaintA { EOrderA Color = EOrderA::Red; };
 struct SPaintB { EOrderB Color = EOrderB::Green; };
+
+// One type in two builds whose keys come in the other order (a field moved): a table made under one keeps its order.
+struct SOrderedA { int32 Damage = 10; int32 Speed = 1; };
+struct SOrderedB { int32 Speed = 1; int32 Damage = 10; };
+
+// Three keys, for tables whose records carry only some of them; and a Plain type, whose fields are no keys at all.
+struct SKeyed { int32 Alpha = 1; int32 Beta = 2; int32 Gamma = 3; };
+struct SKeyless { int32 Hidden = 0; };
 }
 
 FRT_DECLARE_TYPE(stamptest::SStampedWeapon, "StampTest.Weapon");
@@ -77,6 +87,26 @@ FRT_DECLARE_TYPE(stamptest::EOrderA, "StampTest.Color");
 FRT_DECLARE_TYPE(stamptest::EOrderB, "StampTest.Color");
 FRT_DECLARE_TYPE(stamptest::SPaintA, "StampTest.Paint");
 FRT_DECLARE_TYPE(stamptest::SPaintB, "StampTest.Paint");
+FRT_DECLARE_TYPE(stamptest::SOrderedA, "StampTest.Ordered");
+FRT_DECLARE_TYPE(stamptest::SOrderedB, "StampTest.Ordered");
+FRT_REFLECT_STRUCT(stamptest::SOrderedA, meta::DataAsset)
+	FRT_FIELD(Damage)
+	FRT_FIELD(Speed)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(stamptest::SOrderedB, meta::DataAsset)
+	FRT_FIELD(Speed)
+	FRT_FIELD(Damage)
+FRT_REFLECT_END()
+FRT_DECLARE_TYPE(stamptest::SKeyed, "StampTest.Keyed");
+FRT_DECLARE_TYPE(stamptest::SKeyless, "StampTest.Keyless");
+FRT_REFLECT_STRUCT(stamptest::SKeyed, meta::DataAsset)
+	FRT_FIELD(Alpha)
+	FRT_FIELD(Beta)
+	FRT_FIELD(Gamma)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(stamptest::SKeyless)
+	FRT_FIELD(Hidden)
+FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(stamptest::SPaintA, meta::DataAsset)
 	FRT_FIELD(Color)
 FRT_REFLECT_END()
@@ -134,6 +164,62 @@ std::optional<int64> GetIntTag (const CRegistryView& View, FStringView Path, FSt
 {
 	STagValue value;
 	return View.GetTag(FindRecord(View, Path), Key, value) ? std::optional<int64>(value.AsInt64()) : std::nullopt;
+}
+
+ERecordFlags GetFlags (const CRegistryView& View, FStringView Path)
+{
+	SAssetData data;
+	return View.GetRecord(FindRecord(View, Path), data) ? data.Flags : ERecordFlags {};
+}
+
+reflect::TypeId GetType (const CRegistryView& View, FStringView Path)
+{
+	SAssetData data;
+	return View.GetRecord(FindRecord(View, Path), data) ? data.Type : reflect::InvalidTypeId;
+}
+
+// A scratch directory of the test's own (a non-ASCII name), removed with the object.
+struct SScratchDir
+{
+	explicit SScratchDir (FStringView Name)
+		: Path(std::filesystem::temp_directory_path() / FString::Format("FRT {} {}", Name, platform::GetCurrentProcessId()).ToPath())
+	{
+		std::error_code ec;
+		std::filesystem::remove_all(Path, ec);
+		std::filesystem::create_directories(Path, ec);
+	}
+	~SScratchDir ()
+	{
+		std::error_code ec;
+		std::filesystem::remove_all(Path, ec);
+	}
+	std::filesystem::path Path;
+};
+
+// The view's /Project written to File as a snapshot and loaded into Into (LoadSnapshots: bulk adoption, or the replay
+// when a type name does not resolve); the load's report in OutReport.
+::testing::AssertionResult RoundTrip (const CRegistryView& View, CRegistryStore& Into, const std::filesystem::path& File,
+	SSnapshotFileReport* OutReport = nullptr)
+{
+	const SGuid projectId = *SGuid::Parse("5d2b7e1c9a8f4c3db6e0a1f2c3d4e5f6");
+	const MountId mounts[] = { ProjectMountId };
+	FString error;
+	if (!WriteSnapshot(View, mounts, File, projectId, 0u, &error))
+	{
+		return ::testing::AssertionFailure() << "write: " << error.CStr();
+	}
+	const SSnapshotSource sources[] = { SSnapshotSource { File, projectId, false, 0u } };
+	const std::vector<SMountUpsert> mountRows = MakeProjectMountDelta().Mounts;
+	const SSnapshotLoadResult load = LoadSnapshots(Into, sources, mountRows);
+	if (load.Files.size() != 1u || load.Files[0].State != ESnapshotFileState::Loaded)
+	{
+		return ::testing::AssertionFailure() << "not loaded: " << (load.Files.empty() ? "no report" : load.Files[0].Message.CStr());
+	}
+	if (OutReport != nullptr)
+	{
+		*OutReport = load.Files[0];
+	}
+	return ::testing::AssertionSuccess();
 }
 }
 
@@ -312,7 +398,7 @@ TEST(RegistryTypeTablesTest, TheModulesCodeStampReachesOnlyTheTagSchemaOfTypesWi
 
 	// Nothing else changed: a second refresh drops nothing and makes no revision.
 	const uint64 revision = store.GetRevision();
-	EXPECT_TRUE(store.RefreshTypeTables().Dropped.empty());
+	EXPECT_TRUE(store.RefreshAllTypeTables().Dropped.empty());
 	EXPECT_EQ(store.GetRevision(), revision);
 }
 
@@ -340,9 +426,47 @@ TEST(RegistryTypeTablesTest, ReorderingAnEnumsValuesGathersItsTypeAgain)
 	ASSERT_TRUE(types.IsRegistered());
 	EXPECT_EQ(test::CScopedTestTypes::Find<stamptest::SPaintB>(), paint);
 	EXPECT_NE(ComputeTagSchemaHash(paint), before);
-	const SStoreTypeRefresh refresh = store.RefreshTypeTables();
+	const SStoreTypeRefresh refresh = store.RefreshAllTypeTables();
 	EXPECT_EQ(refresh.Dropped, (std::vector<reflect::TypeId> { paint }));
 	EXPECT_EQ(refresh.StaleFiles, (std::vector<FString> { "/Project/Wall.frt" }));
+}
+
+TEST(RegistryTypeTablesTest, AQueryReadsTheColumnsOfTheViewsTableWhateverOrderTheTypesKeysHaveNow)
+{
+	// A view keeps the table its records were gathered into until the type's table is refreshed (a reload whose refresh
+	// has not run, or a view a reader holds from before it). Predicates and the order read that table's columns by the
+	// key's name, never by the index the type registry gives the key now.
+	CRegistryStore store;
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SOrderedA>() };
+		ASSERT_TRUE(types.IsRegistered());
+		const reflect::TypeId ordered = test::CScopedTestTypes::Find<stamptest::SOrderedA>();
+		SRegistryDelta delta = MakeMountsDelta();
+		AddDataAsset(delta, "/Project/Strong.frt", ordered, { MakeIntTag("Damage", 12), MakeIntTag("Speed", 2) });
+		AddDataAsset(delta, "/Project/Weak.frt", ordered, { MakeIntTag("Damage", 3), MakeIntTag("Speed", 40) });
+		store.Commit(std::move(delta));
+	}
+	const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SOrderedB>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId ordered = test::CScopedTestTypes::Find<stamptest::SOrderedB>();
+	ASSERT_EQ(*FindTagKey(ordered, "Damage"), 1u) << "the registry's order moved";
+	ASSERT_EQ(TableKeys(store.Live(), ordered), (std::vector<FString> { "Damage", "Speed" })) << "the view's table did not";
+
+	const CRegistryView& view = store.Live();
+	const auto pathOf = [&] (SRecordId Record)
+	{
+		SAssetData data;
+		return view.GetRecord(Record, data) ? data.MountPath : FString();
+	};
+	std::vector<SRecordId> records;
+	SDiagnostic error;
+	ASSERT_EQ(view.RunText("Damage>=11", records, &error), 1u) << error.Message.CStr();
+	EXPECT_EQ(pathOf(records[0]), "/Project/Strong.frt");
+	ASSERT_EQ(view.RunText("Speed>=30", records, &error), 1u) << error.Message.CStr();
+	EXPECT_EQ(pathOf(records[0]), "/Project/Weak.frt");
+	ASSERT_EQ(view.RunText("Damage>0 order:Damage desc", records, &error), 2u) << error.Message.CStr();
+	EXPECT_EQ(pathOf(records[0]), "/Project/Strong.frt");
+	EXPECT_EQ(pathOf(records[1]), "/Project/Weak.frt");
 }
 
 TEST(RegistryTypeTablesTest, TheImportFactsTypesKeepTheM4KeysAndTheirTablesAreMadeWithTheirFirstRecord)
@@ -394,11 +518,11 @@ TEST(RegistryTypeTablesTest, RecordsOfATypeThisProcessLacksKeepTheirTagsUntilItR
 	EXPECT_TRUE(Dump(store.Live()).View().Contains("type=StampTest.Gadget assetType=frt.DataAsset")) << "the dump names what it waits for";
 	EXPECT_TRUE(Dump(store.Live()).View().Contains("tag Charges = 7"));
 	// Still unknown: nothing binds.
-	EXPECT_EQ(store.RefreshTypeTables().Bound, 0u);
+	EXPECT_EQ(store.RefreshAllTypeTables().Bound, 0u);
 
 	const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SPlainGadget>() };
 	const reflect::TypeId gadget = test::CScopedTestTypes::Find<stamptest::SPlainGadget>();
-	const SStoreTypeRefresh refresh = store.RefreshTypeTables();
+	const SStoreTypeRefresh refresh = store.RefreshAllTypeTables();
 	EXPECT_EQ(refresh.Bound, 1u);
 	EXPECT_EQ(refresh.StaleFiles, (std::vector<FString> { "/Project/Old.frt" })) << "another schema: gathered again";
 	EXPECT_EQ(store.GetPendingCount(), 0u);
@@ -408,6 +532,208 @@ TEST(RegistryTypeTablesTest, RecordsOfATypeThisProcessLacksKeepTheirTagsUntilItR
 	EXPECT_EQ(GetIntTag(store.Live(), "/Project/Box.frt", "Charges"), 7) << "bound with no Analyze";
 	ASSERT_TRUE(store.Live().GetRecord(FindRecord(store.Live(), "/Project/Old.frt"), data));
 	EXPECT_TRUE(HasAnyFlags(data.Flags, ERecordFlags::StaleTags));
+}
+
+
+TEST(RegistryTypeTablesTest, APendingEntryKeepsTheFlagsItWasStoredWithWhenItsTypeBinds)
+{
+	// Schemaless | StaleTags are the store's marks of a pending entry; a record a snapshot stored StaleTags (deferred
+	// computed tags, a dropped table) keeps its own StaleTags and its AnalyzeStamp, and only an Analyze clears that. So
+	// binding takes away only the store's marks: the stored-stale record stays StaleTags and is analyzed again.
+	const uint64 schema = [&]
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SPlainGadget>() };
+		return ComputeTagSchemaHash(test::CScopedTestTypes::Find<stamptest::SPlainGadget>());
+	}();
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMountsDelta();
+	const auto addPending = [&] (FStringView Path, ERecordFlags Flags)
+	{
+		delta.FileUpserts.push_back(MakeFile(Path));
+		SRecordUpsert record = MakeRecord(Path, reflect::InvalidTypeId, "Document");
+		record.Pending = SPendingType { "StampTest.Gadget", schema };
+		record.AssetType = EAssetTypeIndex::DataAsset;
+		record.Flags = Flags;
+		record.AnalyzeStamp = 77u;
+		record.Tags.push_back(MakeIntTag("Charges", 4));
+		delta.RecordUpserts.push_back(std::move(record));
+	};
+	addPending("/Project/Stale.frt", ERecordFlags::StaleTags);
+	addPending("/Project/Clean.frt", ERecordFlags {});
+	// A record of a known type whose sub-entry waits: StaleTags by the store's mark while it waits.
+	delta.FileUpserts.push_back(MakeFile("/Project/Crate.gltf"));
+	SRecordUpsert crate = MakeRecord("/Project/Crate.gltf", reflect::core_types::Get().Model, "Gltf");
+	SSubEntryDecl part;
+	part.Label = "part:Lid";
+	part.Pending = SPendingType { "StampTest.Gadget", schema };
+	part.Tags.push_back(MakeIntTag("Charges", 9));
+	crate.SubEntries.push_back(part);
+	delta.RecordUpserts.push_back(std::move(crate));
+	store.Commit(std::move(delta));
+	for (const FStringView path : { FStringView("/Project/Stale.frt"), FStringView("/Project/Clean.frt") })
+	{
+		EXPECT_TRUE(HasAllFlags(GetFlags(store.Live(), path), ERecordFlags::Schemaless | ERecordFlags::StaleTags)) << FString(path).CStr();
+	}
+	EXPECT_TRUE(HasAnyFlags(GetFlags(store.Live(), "/Project/Crate.gltf"), ERecordFlags::StaleTags));
+
+	const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SPlainGadget>() };
+	const reflect::TypeId gadget = test::CScopedTestTypes::Find<stamptest::SPlainGadget>();
+	const SStoreTypeRefresh refresh = store.RefreshAllTypeTables();
+	EXPECT_EQ(refresh.Bound, 3u);
+	EXPECT_EQ(refresh.StaleFiles, (std::vector<FString> { "/Project/Stale.frt" })) << "stored stale: analyzed like any stale record";
+	EXPECT_EQ(GetType(store.Live(), "/Project/Stale.frt"), gadget);
+	EXPECT_EQ(GetFlags(store.Live(), "/Project/Stale.frt") & (ERecordFlags::Schemaless | ERecordFlags::StaleTags), ERecordFlags::StaleTags);
+	EXPECT_EQ(GetIntTag(store.Live(), "/Project/Stale.frt", "Charges"), 4) << "its tags kept until it is analyzed";
+	EXPECT_FALSE(HasAnyFlags(GetFlags(store.Live(), "/Project/Clean.frt"), ERecordFlags::Schemaless | ERecordFlags::StaleTags));
+	EXPECT_FALSE(HasAnyFlags(GetFlags(store.Live(), "/Project/Crate.gltf"), ERecordFlags::Schemaless | ERecordFlags::StaleTags));
+	SAssetData lid;
+	ASSERT_TRUE(store.Live().GetRecord(FindRecord(store.Live(), "/Project/Crate.gltf#part:Lid"), lid));
+	EXPECT_EQ(lid.Type, gadget);
+	EXPECT_FALSE(HasAnyFlags(lid.Flags, ERecordFlags::Schemaless | ERecordFlags::StaleTags));
+}
+
+TEST(RegistryTypeTablesTest, AProcessWithoutATypeWritesItsTableBackAsItReadItSoTheTypeBindsWithNoReGather)
+{
+	// A snapshot written by a process that lacks a type (an editor whose game module failed to load) holds that type's
+	// table as the process read it - every key, in column order, with its flags, and the record flags as stored - so the
+	// next process that has the type reads the table it would have written: nothing dropped, nothing stale.
+	const SScratchDir dir("Таблиця без типу");
+	{
+		CRegistryStore first;
+		const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SKeyed>() };
+		const reflect::TypeId keyed = test::CScopedTestTypes::Find<stamptest::SKeyed>();
+		SRegistryDelta delta = MakeProjectMountDelta();
+		AddDataAsset(delta, "/Project/A.frt", keyed, { MakeIntTag("Beta", 20) });                       // Beta alone, first
+		AddDataAsset(delta, "/Project/B.frt", keyed, { MakeIntTag("Alpha", 1), MakeIntTag("Beta", 2) });   // no record has Gamma
+		first.Commit(std::move(delta));
+		CRegistryStore check;
+		ASSERT_TRUE(RoundTrip(first.Live(), check, dir.Path / "one.snapshot"));
+	}
+	CRegistryStore pending;
+	{
+		const SGuid projectId = *SGuid::Parse("5d2b7e1c9a8f4c3db6e0a1f2c3d4e5f6");
+		const SSnapshotSource sources[] = { SSnapshotSource { dir.Path / "one.snapshot", projectId, false, 0u } };
+		const std::vector<SMountUpsert> mountRows = MakeProjectMountDelta().Mounts;
+		const SSnapshotLoadResult load = LoadSnapshots(pending, sources, mountRows);
+		ASSERT_EQ(load.Files.size(), 1u);
+		ASSERT_EQ(load.Files[0].State, ESnapshotFileState::Loaded) << load.Files[0].Message.CStr();
+	}
+	ASSERT_EQ(pending.GetPendingCount(), 2u) << "this process lacks StampTest.Keyed";
+	CRegistryStore written;
+	ASSERT_TRUE(RoundTrip(pending.Live(), written, dir.Path / "two.snapshot"));
+	EXPECT_EQ(written.GetPendingCount(), 2u);
+
+	// The type registers again: the table the type-less process wrote decodes as the type's own.
+	const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SKeyed>() };
+	{
+		// two.snapshot itself, loaded by the process that has the type.
+		CRegistryStore direct;
+		const SGuid projectId = *SGuid::Parse("5d2b7e1c9a8f4c3db6e0a1f2c3d4e5f6");
+		const SSnapshotSource sources[] = { SSnapshotSource { dir.Path / "two.snapshot", projectId, false, 0u } };
+		const std::vector<SMountUpsert> mountRows = MakeProjectMountDelta().Mounts;
+		const SSnapshotLoadResult load = LoadSnapshots(direct, sources, mountRows);
+		ASSERT_EQ(load.Files.size(), 1u);
+		ASSERT_EQ(load.Files[0].State, ESnapshotFileState::Loaded) << load.Files[0].Message.CStr();
+		EXPECT_TRUE(load.Files[0].DroppedTypeTables.empty()) << FString(load.Files[0].DroppedTypeTables.front()).CStr();
+		EXPECT_EQ(load.Files[0].StaleRecords, 0u);
+		EXPECT_EQ(direct.GetPendingCount(), 0u);
+		for (const FStringView path : { FStringView("/Project/A.frt"), FStringView("/Project/B.frt") })
+		{
+			EXPECT_FALSE(HasAnyFlags(GetFlags(direct.Live(), path), ERecordFlags::Schemaless | ERecordFlags::StaleTags)) << FString(path).CStr();
+		}
+		EXPECT_EQ(GetIntTag(direct.Live(), "/Project/A.frt", "Beta"), 20);
+		EXPECT_EQ(GetIntTag(direct.Live(), "/Project/B.frt", "Alpha"), 1);
+		EXPECT_EQ(TableKeys(direct.Live(), test::CScopedTestTypes::Find<stamptest::SKeyed>()), (std::vector<FString> { "Alpha", "Beta", "Gamma" }));
+	}
+}
+
+TEST(RegistryTypeTablesTest, AnEntryOfATypeWithNoKeysBindsWhateverHashItsSnapshotCarried)
+{
+	// A type with no tag keys gets no TYPETABLES entry, so its records' hash is unknown (0) to a process that lacks it.
+	// There is nothing to gather for such a type: its entries bind when it registers, with no Analyze.
+	const SScratchDir dir("Тип без ключів");
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SKeyless>() };
+		const reflect::TypeId keyless = test::CScopedTestTypes::Find<stamptest::SKeyless>();
+		ASSERT_TRUE(GetTagKeys(keyless).empty());
+		CRegistryStore first;
+		SRegistryDelta delta = MakeProjectMountDelta();
+		delta.FileUpserts.push_back(MakeFile("/Project/Box.frt"));
+		delta.RecordUpserts.push_back(MakeRecord("/Project/Box.frt", keyless, "Document"));
+		first.Commit(std::move(delta));
+		CRegistryStore check;
+		ASSERT_TRUE(RoundTrip(first.Live(), check, dir.Path / "one.snapshot"));
+	}
+	CRegistryStore pending;
+	{
+		const SGuid projectId = *SGuid::Parse("5d2b7e1c9a8f4c3db6e0a1f2c3d4e5f6");
+		const SSnapshotSource sources[] = { SSnapshotSource { dir.Path / "one.snapshot", projectId, false, 0u } };
+		const std::vector<SMountUpsert> mountRows = MakeProjectMountDelta().Mounts;
+		ASSERT_EQ(LoadSnapshots(pending, sources, mountRows).Files[0].State, ESnapshotFileState::Loaded);
+	}
+	ASSERT_EQ(pending.GetPendingCount(), 1u);
+	const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SKeyless>() };
+	const SStoreTypeRefresh refresh = pending.RefreshAllTypeTables();
+	EXPECT_EQ(refresh.Bound, 1u);
+	EXPECT_TRUE(refresh.StaleFiles.empty()) << "nothing to gather";
+	EXPECT_EQ(GetType(pending.Live(), "/Project/Box.frt"), test::CScopedTestTypes::Find<stamptest::SKeyless>());
+	EXPECT_FALSE(HasAnyFlags(GetFlags(pending.Live(), "/Project/Box.frt"), ERecordFlags::Schemaless | ERecordFlags::StaleTags));
+}
+
+TEST(RegistryTypeTablesTest, ARefreshComparesOnlyTheTypesItIsGivenAndMakesARevisionOnlyWhenSomethingChanged)
+{
+	// A module load that changed no type (the same build reloaded) refreshes nothing; a pending entry whose type is still
+	// unknown changes nothing either, so neither makes a revision (compiled queries and record ids stay valid).
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMountsDelta();
+	delta.FileUpserts.push_back(MakeFile("/Project/Nobody.frt"));
+	SRecordUpsert nobody = MakeRecord("/Project/Nobody.frt", reflect::InvalidTypeId, "Document");
+	nobody.Pending = SPendingType { "StampTest.NeverRegistered", 1234u };
+	nobody.Tags.push_back(MakeIntTag("Charges", 1));
+	delta.RecordUpserts.push_back(std::move(nobody));
+	reflect::TypeId paint = reflect::InvalidTypeId;
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SPaintA>() };
+		paint = test::CScopedTestTypes::Find<stamptest::SPaintA>();
+		STagValue red;
+		red.Type = ETagType::Enum;
+		red.Bits = 0u;
+		AddDataAsset(delta, "/Project/Wall.frt", paint, { STagDecl { "Color", red } });
+		store.Commit(std::move(delta));
+	}
+	const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SPaintB>() };   // the paint's TagSchemaHash moved
+	const uint64 revision = store.GetRevision();
+	EXPECT_TRUE(store.RefreshTypeTables({}).Dropped.empty()) << "no type listed: none compared";
+	EXPECT_EQ(store.GetRevision(), revision) << "a pending name still unknown binds nothing: no revision";
+	EXPECT_EQ(store.GetTypeTableDrops(paint), 0u);
+	const reflect::TypeId listed[] = { paint };
+	EXPECT_EQ(store.RefreshTypeTables(listed).Dropped, (std::vector<reflect::TypeId> { paint }));
+	EXPECT_EQ(store.GetRevision(), revision + 1u);
+	EXPECT_TRUE(store.RefreshAllTypeTables().Dropped.empty());
+	EXPECT_EQ(store.GetRevision(), revision + 1u);
+	EXPECT_EQ(store.GetPendingCount(), 1u);
+}
+
+TEST(RegistryTypeTablesTest, BulkAdoptionMakesTablesOnlyForTheTypesItsRecordsHaveAsTheReplayDoes)
+{
+	// An image names types its records do not have (an asset type's name, an edge's ExpectedType): the adopted store
+	// makes no table for those, as a replay of the same image makes none (adoption equals replay).
+	const SScratchDir dir("Прийняття");
+	const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SPlainGadget>() };
+	const reflect::TypeId gadget = test::CScopedTestTypes::Find<stamptest::SPlainGadget>();
+	CRegistryStore first;
+	SRegistryDelta delta = MakeProjectMountDelta();
+	AddDataAsset(delta, "/Project/Box.frt", gadget, { MakeIntTag("Charges", 2) });
+	SEdgeDecl icon = MakePathEdge("/Project/Icon.png", EDepFlags::Hard | EDepFlags::Declared, "Icon");
+	icon.ExpectedType = reflect::core_types::Get().Texture;
+	delta.RecordUpserts.back().Edges.push_back(icon);
+	first.Commit(std::move(delta));
+	ASSERT_EQ(FindTypeTable(GetTables(first.Live()), reflect::core_types::Get().Texture), nullptr);
+	CRegistryStore adopted;
+	ASSERT_TRUE(RoundTrip(first.Live(), adopted, dir.Path / "adopted.snapshot"));
+	EXPECT_NE(FindTypeTable(GetTables(adopted.Live()), gadget), nullptr);
+	EXPECT_EQ(FindTypeTable(GetTables(adopted.Live()), reflect::core_types::Get().Texture), nullptr) << "no texture record, no table";
+	EXPECT_EQ(Dump(adopted.Live()), Dump(first.Live()));
 }
 
 
@@ -431,6 +757,183 @@ TEST(RegistryTypeTablesTest, ConstructingAndDestroyingRegistriesLeavesTheListene
 		ASSERT_EQ(platform::GetModuleReleaseListenerCount(), before + 1u) << i;
 	}
 	EXPECT_EQ(platform::GetModuleReleaseListenerCount(), before);
+}
+
+TEST(RegistryTypeTablesTest, ARegistryLeavesARecordOfATypeItLacksUnanalyzedAndBindsItWhenTheTypeRegisters)
+{
+	// A warm start of a process that lacks a module (a tool run without the built game DLL): the snapshot's records of
+	// the module's types wait pending with their tags. Their StaleTags is the store's mark, so the initial scan analyzes
+	// none of them (an Analyze without the type would replace the kept tags); the type registering (a module load)
+	// binds them, with no Analyze, and publishes a revision.
+	const test::rules::CRulesTree tree("Типи, що чекають");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Input/IA_Стрибок.frtinputaction", "version: 1\naction: IA_Jump\ntype: Button\n");
+	const FStringView path = "/Project/Input/IA_Стрибок.frtinputaction";
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	const auto makeDesc = [&]
+	{
+		SAssetRegistryDesc desc;
+		desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+		desc.Pool = &pool;
+		desc.bWriter = true;
+		return desc;
+	};
+	reflect::TypeId gadget = reflect::InvalidTypeId;
+	{
+		// A process with the type: the file's record is (as far as this test is concerned) a StampTest.Gadget whose
+		// importer and stamp are the file's own, committed as the registry's own and written to its snapshot.
+		const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SPlainGadget>() };
+		gadget = test::CScopedTestTypes::Find<stamptest::SPlainGadget>();
+		CAssetRegistry registry(makeDesc());
+		registry.Start();
+		ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+		const SRecordId record = FindRecord(registry.Live(), path);
+		ASSERT_TRUE(record.IsValid());
+		SRegistryDelta delta;
+		SRecordUpsert upsert = MakeRecordUpsertFromView(registry.Live(), record);
+		upsert.Type = gadget;
+		upsert.AssetType = EAssetTypeIndex::DataAsset;
+		upsert.Tags = { MakeIntTag("Charges", 7) };
+		upsert.SubEntries.clear();
+		delta.RecordUpserts.push_back(std::move(upsert));
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+		ASSERT_EQ(GetIntTag(registry.Live(), path, "Charges"), 7);
+		registry.ShutDown();   // writes the snapshot
+	}
+
+	// The type is a released stub now: this process lacks it.
+	CAssetRegistry registry(makeDesc());
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(30)));
+	EXPECT_EQ(registry.GetCounters().Analyzed, 0u) << "the waiting record is not analyzed";
+	EXPECT_EQ(SAssetRegistryTestAccess::GetStore(registry).GetPendingCount(), 1u);
+	EXPECT_EQ(GetType(registry.Live(), path), reflect::core_types::Get().Unknown);
+	EXPECT_TRUE(Dump(registry.Live()).View().Contains("tag Charges = 7")) << Dump(registry.Live()).CStr();
+
+	// The type registers again (a module load): bound with its tags, no Analyze, a published revision.
+	const test::CScopedTestTypes types { test::TypeDescOf<stamptest::SPlainGadget>() };
+	ASSERT_EQ(test::CScopedTestTypes::Find<stamptest::SPlainGadget>(), gadget);
+	const uint16 changed[] = { gadget };
+	platform::NotifyModuleLoaded(platform::SModuleLoadInfo { types.GetImage(), changed });
+	EXPECT_EQ(registry.GetCounters().PendingBound, 1u);
+	EXPECT_EQ(SAssetRegistryTestAccess::GetStore(registry).GetPendingCount(), 0u);
+	EXPECT_EQ(GetType(registry.Live(), path), gadget);
+	EXPECT_EQ(GetIntTag(registry.Live(), path, "Charges"), 7);
+	EXPECT_FALSE(HasAnyFlags(GetFlags(registry.Live(), path), ERecordFlags::Schemaless | ERecordFlags::StaleTags));
+	EXPECT_EQ(registry.GetRevision(), registry.Live().GetRevision()) << "the bind is published";
+	ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(30)));
+	EXPECT_EQ(registry.GetCounters().Analyzed, 0u);
+	registry.ShutDown();
+}
+
+
+// ---------------- The module barrier's pool drain and the registry's own work ----------------
+
+namespace
+{
+/**
+ * A registry over a small project whose start-up work - the initial scan of a cold start, the snapshot load of a warm
+ * one - is in flight, or done with its completion waiting, when a module barrier drains the pool, with no gate in front
+ * of the drain (CAssetRegistryReleaseGate is not added). "blocked" holds the pool's only worker so the work is dropped
+ * unrun; "ran" lets it finish and drains before its completion is pumped. "reload" announces a module load after the
+ * barrier, "unload" does not (the registry resumes at its next Pump). Each run prints whether the initial scan was
+ * complete right after the barrier, then the records it ends with, then that ShutDown returned.
+ */
+int RunRegistryDrainChild (std::span<const FString> /*Arguments*/)
+{
+	const test::rules::CRulesTree tree("Злив пулу");
+	tree.WriteEngineRules(FStringView("FormatVersion: 1\n"));
+	tree.WriteProjectRules(FStringView("FormatVersion: 1\n"));
+	constexpr uint32 FileCount = 12u;
+	for (uint32 i = 0u; i < FileCount; ++i)
+	{
+		tree.WriteProjectContent(FString::Format("Тека {}/IA_{}.frtinputaction", i % 3u, i).View(),
+			FString::Format("version: 1\naction: IA_{}\ntype: Button\n", i).View());
+	}
+	static const uint8 fakeImage[16] = {};
+	const platform::SModuleImage image { fakeImage, fakeImage + sizeof(fakeImage) };
+	struct SRun { const char* Name; bool bBlocked; bool bReload; };
+	for (const SRun run : { SRun { "cold-blocked-reload", true, true }, SRun { "cold-ran-unload", false, false },
+		SRun { "warm-blocked-unload", true, false }, SRun { "warm-ran-reload", false, true } })
+	{
+		jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = run.bBlocked ? 1u : 2u });
+		std::atomic<bool> bBlocking = false;
+		if (run.bBlocked)
+		{
+			pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&bBlocking]
+			{
+				bBlocking.store(true);
+				while (!jobs::CWorkerPool::IsCancelled())
+				{
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
+			});
+			while (!bBlocking.load())
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		}
+		SAssetRegistryDesc desc;
+		desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+		desc.Pool = &pool;
+		desc.bWriter = true;   // the cold runs write the snapshot the warm runs load
+		CAssetRegistry registry(std::move(desc));
+		registry.Start();
+		if (!run.bBlocked)
+		{
+			// Everything ran; its completions wait for a pump that never comes before the drain.
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+			while (std::chrono::steady_clock::now() < deadline)
+			{
+				const jobs::SWorkerPoolStats stats = pool.GetStats();
+				if (stats.Queued == 0u && stats.Running == 0u && stats.CompletionsWaiting > 0u)
+				{
+					break;
+				}
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		}
+		platform::SModuleReleaseSteps steps;
+		steps.DrainPool = [&pool] { pool.CancelAllAndDrain(); };
+		platform::RunModuleRelease(image, steps);
+		pool.BumpEpoch();   // as CGameModule::Unload does after AfterUnload
+		const bool bReadyAfter = registry.GetScanState() == EScanState::Ready;
+		if (run.bReload)
+		{
+			platform::NotifyModuleLoaded(platform::SModuleLoadInfo { image, {} });
+		}
+		const bool bScanned = registry.WaitForInitialScan(30.0);
+		const bool bIdle = test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(30));
+		uint32 records = 0u;
+		registry.Live().ForEachRecord([&] (SRecordId) { ++records; });
+		std::printf("%s ready-after-barrier %d scanned %d idle %d records %u\n", run.Name, bReadyAfter ? 1 : 0, bScanned ? 1 : 0,
+			bIdle ? 1 : 0, records);
+		std::fflush(stdout);
+		registry.ShutDown();
+		std::printf("%s shut down\n", run.Name);
+		std::fflush(stdout);
+	}
+	return 0;
+}
+
+const bool bRegistryDrainChildRegistered = test::RegisterChildMode("registry-drain", &RunRegistryDrainChild);
+}
+
+TEST(RegistryTypeTablesTest, AModuleBarrierThatDrainsThePoolLosesNoneOfTheRegistrysScansOrItsSnapshotLoad)
+{
+	// No gate waits for the registry: it is a module-release listener whose pool work survives a drain (§6.7). A hang
+	// would end in the child's kill and this test's failure.
+	const std::vector<FString> arguments { FString(test::ChildModeSwitch) + "registry-drain" };
+	const test::SProcessResult result = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(120));
+	ASSERT_EQ(result.ExitCode, 0) << "a registry did not finish after the drain (killed after 120 s): " << result.Output.CStr()
+		<< result.Errors.CStr();
+	EXPECT_EQ(result.Output.Replace("\r\n", "\n"),
+		"cold-blocked-reload ready-after-barrier 0 scanned 1 idle 1 records 12\ncold-blocked-reload shut down\n"
+		"cold-ran-unload ready-after-barrier 0 scanned 1 idle 1 records 12\ncold-ran-unload shut down\n"
+		"warm-blocked-unload ready-after-barrier 0 scanned 1 idle 1 records 12\nwarm-blocked-unload shut down\n"
+		"warm-ran-reload ready-after-barrier 0 scanned 1 idle 1 records 12\nwarm-ran-reload shut down\n") << result.Errors.CStr();
 }
 
 
@@ -611,6 +1114,20 @@ TEST(RegistryTypeTablesTest, TheTestGamesReferencesResolveToEveryCoreAssetTypeAn
 		ASSERT_NE(found, info.References.end()) << FString(path).CStr();
 		EXPECT_EQ(found->Target, target) << FString(path).CStr();
 	}
+	// Each reference kind once: hard and soft asset references, hard and soft row references.
+	const auto kindOf = [&] (FStringView Path)
+	{
+		const auto found = std::find_if(info.References.begin(), info.References.end(), [&] (const reflect::SReferenceInfo& Reference)
+		{
+			return Reference.Path == Path;
+		});
+		return found != info.References.end() ? found->Kind : reflect::EKind::Bool;
+	};
+	EXPECT_EQ(kindOf("Icon"), reflect::EKind::AssetRef);
+	EXPECT_EQ(kindOf("Model"), reflect::EKind::SoftAssetRef);
+	EXPECT_EQ(kindOf("SpareAmmo"), reflect::EKind::RowRef);
+	EXPECT_EQ(kindOf("Ammo"), reflect::EKind::SoftRowRef);
+	EXPECT_TRUE(info.bHardRowRefInPrimary) << "a hard row reference in a Primary type (REF009's input)";
 	const reflect::STypeInfo& gadget = *registry.Get(FindType(GadgetTypeName));
 	ASSERT_EQ(gadget.References.size(), 1u);
 	EXPECT_EQ(gadget.References[0].Target, weapon) << "a reference to a data asset type of the module";
@@ -719,6 +1236,107 @@ TEST(RegistryTypeTablesTest, AReloadReGathersExactlyTheTypesWhoseTagSchemaChange
 	EXPECT_TRUE(store.IsTypeTableBound(row)) << "only CAssetRegistry unbinds tables (this test's listener does not)";
 }
 
+// A listener added after the registry: whether the registry's store has the type's table bound at ReleaseModule.
+class CTableBoundProbe final : public platform::IModuleReleaseListener
+{
+public:
+	CTableBoundProbe (const CRegistryStore& InStore, reflect::TypeId InType)
+		: Store(InStore)
+		, Type(InType)
+	{
+		bAdded = platform::AddModuleReleaseListener(*this);
+	}
+
+	~CTableBoundProbe () override
+	{
+		if (bAdded)
+		{
+			platform::RemoveModuleReleaseListener(*this);
+		}
+	}
+
+	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& /*Image*/) override
+	{
+		if (Phase == platform::EModuleReleasePhase::ReleaseModule)
+		{
+			bBoundAtReleaseModule = Store.IsTypeTableBound(Type);
+		}
+	}
+
+	void OnModuleLoaded (const platform::SModuleLoadInfo& /*Info*/) override {}
+
+	const CRegistryStore& Store;
+	const reflect::TypeId Type;
+	bool bBoundAtReleaseModule = true;
+	bool bAdded = false;
+};
+
+TEST(RegistryTypeTablesTest, TheRegistryUnbindsRebindsAndReGathersAModulesTypeTablesAcrossItsReloads)
+{
+	// CAssetRegistry's own handling of a module barrier, on a registry that has not started (its store alone, as the
+	// barrier drives it): ReleaseTypes unbinds the image's tables before later listeners release anything; a load that
+	// changed a type's TagSchemaHash drops that table (counted, its records StaleTags, the revision published); the same
+	// build changes nothing; a load that fails leaves the module's records StaleTags and their tables Unbound.
+	ASSERT_TRUE(IsTestGameBuilt());
+	SModuleHarness harness("base");
+	ASSERT_TRUE(harness.Load("base"));
+	const test::rules::CRulesTree tree("Перезавантаження типів");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &harness.Pool;
+	desc.bLoadSnapshots = false;
+	CAssetRegistry registry(std::move(desc));
+	CRegistryStore& store = SAssetRegistryTestAccess::GetStore(registry);
+	store.Commit(MakeTypedContent());
+	const reflect::TypeId weapon = FindType(WeaponTypeName);
+	const reflect::TypeId row = FindType(AmmoRowTypeName);
+	const CTableBoundProbe probe(store, weapon);
+	ASSERT_TRUE(probe.bAdded);
+	ASSERT_TRUE(store.IsTypeTableBound(weapon));
+
+	// base -> field: unbound during the barrier, bound again after it, its table dropped and its record stale.
+	ASSERT_TRUE(harness.Load("field"));
+	EXPECT_FALSE(probe.bBoundAtReleaseModule) << "unbound at ReleaseTypes, before later listeners release the module";
+	EXPECT_TRUE(store.IsTypeTableBound(weapon));
+	EXPECT_TRUE(store.IsTypeTableBound(row));
+	EXPECT_EQ(registry.GetCounters().TypeTablesDropped, 1u);
+	EXPECT_EQ(store.GetTypeTableDrops(weapon), 1u);
+	EXPECT_EQ(store.GetTypeTableDrops(row), 0u);
+	EXPECT_TRUE(HasAnyFlags(GetFlags(registry.Live(), "/Project/Data/Rifle.frt"), ERecordFlags::StaleTags));
+	EXPECT_FALSE(HasAnyFlags(GetFlags(registry.Live(), "/Project/Data/Ammo.frt"), ERecordFlags::StaleTags));
+	EXPECT_EQ(registry.GetRevision(), store.GetRevision()) << "published";
+
+	// The same build again: nothing dropped, no revision.
+	ASSERT_TRUE(harness.Load("field"));
+	EXPECT_EQ(registry.GetCounters().TypeTablesDropped, 1u);
+	store.Commit(MakeTypedContent());   // gathered again under base's keys: what Rifle's next pass does
+	ASSERT_TRUE(harness.Load("base"));
+	EXPECT_EQ(registry.GetCounters().TypeTablesDropped, 2u);
+	store.Commit(MakeTypedContent());
+	const uint64 revision = store.GetRevision();
+	ASSERT_TRUE(harness.Load("base"));
+	EXPECT_EQ(store.GetRevision(), revision);
+	EXPECT_EQ(registry.GetCounters().TypeTablesDropped, 2u);
+	EXPECT_FALSE(HasAnyFlags(GetFlags(registry.Live(), "/Project/Data/Rifle.frt"), ERecordFlags::StaleTags));
+
+	// A load that fails: the module's types are gone, their records StaleTags (gathered schema-free by their next pass)
+	// with their tags kept, their tables Unbound.
+	ASSERT_FALSE(harness.Module.Load("Core-TestGameThatIsNotBuilt", GetTestBinariesDir()));
+	EXPECT_FALSE(store.IsTypeTableBound(weapon));
+	EXPECT_FALSE(store.IsTypeTableBound(row));
+	EXPECT_TRUE(HasAnyFlags(GetFlags(registry.Live(), "/Project/Data/Rifle.frt"), ERecordFlags::StaleTags));
+	EXPECT_TRUE(HasAnyFlags(GetFlags(registry.Live(), "/Project/Data/Ammo.frt"), ERecordFlags::StaleTags)) << "its rows' type went";
+	EXPECT_EQ(GetIntTag(registry.Live(), "/Project/Data/Rifle.frt", "Damage"), 10);
+	EXPECT_EQ(registry.GetRevision(), store.GetRevision());
+
+	// The module back: its tables bound again.
+	ASSERT_TRUE(harness.Load("base"));
+	EXPECT_TRUE(store.IsTypeTableBound(weapon));
+	EXPECT_TRUE(store.IsTypeTableBound(row));
+}
+
 /**
  * The snapshot type remap (verification item; critic edits [1], [53]): a snapshot written by a process whose game types
  * have one set of TypeIds, loaded by processes that number them differently or lack the module. Each child prints its
@@ -779,7 +1397,7 @@ int RunTypeRemapChild (std::span<const FString> Arguments)
 	{
 		return 7;
 	}
-	const SStoreTypeRefresh refresh = store.RefreshTypeTables();
+	const SStoreTypeRefresh refresh = store.RefreshAllTypeTables();
 	std::printf("regathered=%u bound=%u\n", static_cast<unsigned>(refresh.Dropped.size()), refresh.Bound);
 	if (variant == "none")
 	{
@@ -789,7 +1407,7 @@ int RunTypeRemapChild (std::span<const FString> Arguments)
 		{
 			return 8;
 		}
-		const SStoreTypeRefresh bind = store.RefreshTypeTables();
+		const SStoreTypeRefresh bind = store.RefreshAllTypeTables();
 		std::printf("after-module regathered=%u bound=%u pending=%u\n", static_cast<unsigned>(bind.Dropped.size()), bind.Bound,
 			store.GetPendingCount());
 		if (!writeText("none-bound.txt", Dump(store.Live())))
@@ -1036,6 +1654,11 @@ TEST(RegistryTypeTablesTest, ASnapshotWrittenUnderOneTypeNumberingLoadsByNameUnd
 }
 
 TEST(RegistryTypeTablesTest, AReloadDropsTheRegistrysOldEpochWorkAndScansWhatItCutShortAgain)
+{
+	GTEST_SKIP() << "Release is monolithic: Core-TestGame exists in Debug and Development only";
+}
+
+TEST(RegistryTypeTablesTest, TheRegistryUnbindsRebindsAndReGathersAModulesTypeTablesAcrossItsReloads)
 {
 	GTEST_SKIP() << "Release is monolithic: Core-TestGame exists in Debug and Development only";
 }

@@ -140,14 +140,27 @@ public:
 		}
 	}
 
-	// The asset type the store gives the record (SRecordUpsert::AssetType's rule).
-	[[nodiscard]] static EAssetTypeIndex GetStoredAssetType (const SRecordUpsert& Record) noexcept
+	// The asset type the store gives the record (SRecordUpsert::AssetType's rule); a type's default once per delta.
+	[[nodiscard]] EAssetTypeIndex GetStoredAssetType (const SRecordUpsert& Record) const
 	{
 		if (Record.AssetType != EAssetTypeIndex::Invalid)
 		{
 			return Record.AssetType;
 		}
-		return Record.Pending.Name.IsEmpty() ? GetDefaultAssetType(Record.Type) : EAssetTypeIndex::Unknown;
+		if (!Record.Pending.Name.IsEmpty())
+		{
+			return EAssetTypeIndex::Unknown;
+		}
+		for (const auto& [type, assetType] : DefaultAssetTypes)
+		{
+			if (type == Record.Type)
+			{
+				return assetType;
+			}
+		}
+		const EAssetTypeIndex assetType = GetDefaultAssetType(Record.Type);
+		DefaultAssetTypes.emplace_back(Record.Type, assetType);
+		return assetType;
 	}
 
 	void Write (std::vector<uint8>& Out) const
@@ -178,6 +191,7 @@ private:
 		bool bReflected = false;   // TagSchemaHash is set (the name is used as a reflected type)
 	};
 	std::vector<SEntry> Entries;
+	mutable std::vector<std::pair<reflect::TypeId, EAssetTypeIndex>> DefaultAssetTypes;   // a delta has a few types
 
 	// An unknown or invalid type is stored as frt.Unknown's reflected name.
 	[[nodiscard]] static FStringView GetName (reflect::TypeId Type) noexcept
@@ -239,7 +253,13 @@ struct SDecodedType
 };
 using TDecodedTypes = std::vector<SDecodedType>;
 
-bool ReadTypeNames (CByteReader& Reader, TDecodedTypes& Out)
+/**
+ * The decoded types of a replay, by stored name and hash: the type registry does not change while a journal is read, so
+ * each name is resolved, and its TagSchemaHash computed, once per replay rather than once per delta.
+ */
+using TDecodedTypeCache = std::vector<SDecodedType>;
+
+bool ReadTypeNames (CByteReader& Reader, TDecodedTypes& Out, TDecodedTypeCache* Cache)
 {
 	uint32 count = 0u;
 	if (!ReadCount(Reader, 9u, count))
@@ -254,12 +274,25 @@ bool ReadTypeNames (CByteReader& Reader, TDecodedTypes& Out)
 		{
 			return false;
 		}
+		if (Cache != nullptr)
+		{
+			const auto cached = std::find_if(Cache->begin(), Cache->end(), [&] (const SDecodedType& Cached) { return Cached.Name == type.Name; });
+			if (cached != Cache->end())
+			{
+				Out.push_back(*cached);
+				continue;
+			}
+		}
 		if (const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(type.Name.Name); IsBoundRecordType(found.Type))
 		{
 			type.Reflected = found.Type;
 			type.bSameSchema = ComputeTagSchemaHash(found.Type) == type.Name.TagSchemaHash;
 		}
 		type.Asset = CAssetTypeRegistry::Get().FindExact(type.Name.Name).value_or(EAssetTypeIndex::Unknown);
+		if (Cache != nullptr)
+		{
+			Cache->push_back(type);
+		}
 		Out.push_back(std::move(type));
 	}
 	return true;
@@ -279,8 +312,9 @@ bool ReadTypeIndex (CByteReader& Reader, const TDecodedTypes& Types, const SDeco
 /**
  * A record's or sub-entry's reflected type from its decoded name (Snapshot.h's rules for TYPES and TYPETABLES): this
  * process's type with the same TagSchemaHash keeps the tags; with another hash the tags go and the entry is StaleTags (it
- * is gathered again); a name this process lacks keeps the tags as pending (SPendingType), the entry frt.Unknown with
- * Schemaless | StaleTags until its type registers. Returns whether the owner record must be StaleTags.
+ * is gathered again); a name this process lacks keeps the tags as pending (SPendingType): the store makes the entry
+ * frt.Unknown with Schemaless | StaleTags until its type registers, and tells those flags from the ones the entry was
+ * stored with (Flags stays as stored). Returns whether the owner record must be StaleTags (another schema only).
  */
 bool ApplyDecodedType (const SDecodedType& Type, reflect::TypeId& OutType, SPendingType& OutPending, ERecordFlags& Flags,
 	std::vector<STagDecl>& Tags)
@@ -289,8 +323,7 @@ bool ApplyDecodedType (const SDecodedType& Type, reflect::TypeId& OutType, SPend
 	{
 		OutType = reflect::InvalidTypeId;
 		OutPending = Type.Name;
-		Flags |= ERecordFlags::Schemaless | ERecordFlags::StaleTags;
-		return true;
+		return false;
 	}
 	OutType = *Type.Reflected;
 	if (!Type.bSameSchema)
@@ -307,7 +340,7 @@ void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const C
 	AppendText(Out, Record.FileMountPath);
 	AppendGuid(Out, Record.Guid);
 	AppendVarint(Out, Types.IndexOfReflected(Record.Type, Record.Pending));
-	AppendVarint(Out, Types.IndexOfAsset(CDeltaTypeNames::GetStoredAssetType(Record)));
+	AppendVarint(Out, Types.IndexOfAsset(Types.GetStoredAssetType(Record)));
 	AppendText(Out, Record.Importer);
 	AppendFlags(Out, Record.Flags);
 	AppendEnum(Out, Record.CookRule);
@@ -626,7 +659,14 @@ void EncodeRegistryDelta (const SRegistryDelta& Delta, std::vector<uint8>& Out)
 	AppendGuids(Out, Delta.TombstoneRemoves);
 }
 
+std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes, TDecodedTypeCache* Cache);
+
 std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes)
+{
+	return DecodeRegistryDelta(Bytes, nullptr);
+}
+
+std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes, TDecodedTypeCache* Cache)
 {
 	CByteReader reader(Bytes);
 	SRegistryDelta delta;
@@ -732,7 +772,7 @@ std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes)
 		}
 	}
 	TDecodedTypes types;
-	if (!ReadTypeNames(reader, types) || !ReadCount(reader, 37u, count))
+	if (!ReadTypeNames(reader, types, Cache) || !ReadCount(reader, 37u, count))
 	{
 		return std::nullopt;
 	}
@@ -919,6 +959,7 @@ SJournalContents ReadJournal (const std::filesystem::path& Path, bool bDecode)
 	contents.bHeaderValid = true;
 	bool bDecodeFailed = false;
 	size_t decodedEnd = JournalHeaderBytes;
+	TDecodedTypeCache typeCache;
 	const size_t validEnd = ForEachCommit(*bytes, JournalHeaderBytes, bDecode, [&] (SCommitSpan&& Commit)
 	{
 		if (bDecodeFailed)
@@ -927,7 +968,7 @@ SJournalContents ReadJournal (const std::filesystem::path& Path, bool bDecode)
 		}
 		if (bDecode)
 		{
-			std::optional<SRegistryDelta> delta = DecodeRegistryDelta(Commit.Encoded);
+			std::optional<SRegistryDelta> delta = DecodeRegistryDelta(Commit.Encoded, &typeCache);
 			if (!delta)
 			{
 				bDecodeFailed = true;   // deltas build on each other: nothing after this one is replayed

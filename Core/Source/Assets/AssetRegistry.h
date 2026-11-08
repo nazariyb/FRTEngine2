@@ -361,6 +361,10 @@ private:
 	// Every read of the meta at MountPath fails as for a file that cannot be opened (no access, an I/O error). Owner
 	// thread, before Start.
 	void SetMetaUnreadableForTest (FString MountPath);
+	// The store, and a commit as the registry's own (journal, published revision, snapshot dirty): for records no
+	// importer of this build produces (a game type's, M5). Owner thread, never while the snapshots load.
+	[[nodiscard]] CRegistryStore& GetStoreForTest () noexcept;
+	void CommitForTest (SRegistryDelta&& Delta);
 
 
 	std::unique_ptr<SImpl> Impl;
