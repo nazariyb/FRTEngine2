@@ -64,6 +64,22 @@ struct SOrder
 	TStringMap<int32> Counts;
 	TArray<SMode> Plain;
 };
+
+// A keyed array whose key field sits in the element's base (meta::Base: the base's fields at offset 0 of the element).
+struct SBaseMode
+{
+	FString Name;
+};
+
+struct SDerivedMode : SBaseMode
+{
+	int32 Rate = 0;
+};
+
+struct SBaseOrder
+{
+	TArray<SDerivedMode> Modes;
+};
 }
 
 FRT_DECLARE_TYPE(cookedtest::STarget, "CookedTest.Target");
@@ -72,6 +88,9 @@ FRT_DECLARE_TYPE(cookedtest::SMode, "CookedTest.Mode");
 FRT_DECLARE_TYPE(cookedtest::SHolder, "CookedTest.Holder");
 FRT_DECLARE_TYPE(cookedtest::SRefs, "CookedTest.Refs");
 FRT_DECLARE_TYPE(cookedtest::SOrder, "CookedTest.Order");
+FRT_DECLARE_TYPE(cookedtest::SBaseMode, "CookedTest.BaseMode");
+FRT_DECLARE_TYPE(cookedtest::SDerivedMode, "CookedTest.DerivedMode");
+FRT_DECLARE_TYPE(cookedtest::SBaseOrder, "CookedTest.BaseOrder");
 
 FRT_REFLECT_STRUCT(cookedtest::STarget, meta::DataAsset)
 	FRT_FIELD(Value)
@@ -109,6 +128,18 @@ FRT_REFLECT_STRUCT(cookedtest::SOrder)
 	FRT_FIELD(Plain)
 FRT_REFLECT_END()
 
+FRT_REFLECT_STRUCT(cookedtest::SBaseMode)
+	FRT_FIELD(Name)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(cookedtest::SDerivedMode, meta::Base<cookedtest::SBaseMode>())
+	FRT_FIELD(Rate)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(cookedtest::SBaseOrder)
+	FRT_FIELD(Modes, meta::Keyed("Name"))
+FRT_REFLECT_END()
+
 
 namespace
 {
@@ -130,7 +161,8 @@ struct SCookedRegistry
 		Context.Image = platform::SModuleImage { Bytes, Bytes + sizeof(Bytes) };
 		Context.ModuleName = "CookedTest";
 		for (const STypeDesc* type : { TTypeDescOf<cookedtest::STarget>::Value, TTypeDescOf<cookedtest::SRow>::Value,
-			TTypeDescOf<cookedtest::SRefs>::Value, TTypeDescOf<cookedtest::SOrder>::Value })
+			TTypeDescOf<cookedtest::SRefs>::Value, TTypeDescOf<cookedtest::SOrder>::Value, TTypeDescOf<cookedtest::SBaseMode>::Value,
+			TTypeDescOf<cookedtest::SBaseOrder>::Value })
 		{
 			EXPECT_NE(Registry->Register(*type, Context), InvalidTypeId) << FString(Registry->GetLastErrorText()).CStr();
 		}
@@ -286,4 +318,49 @@ TEST(CookedWriterTest, AStringMapAndAKeyedArrayAreWrittenInKeyOrderAndAPlainArra
 	cooked::WriteInteger(expected, 6u, 4u);
 	EXPECT_EQ(bytes, expected);
 	EXPECT_TRUE(sink.Calls.empty());
+}
+
+TEST(CookedWriterTest, AKeyedArrayWhoseKeyFieldSitsInTheElementsBaseIsWrittenInKeyOrder)
+{
+	// The key is found up the element's base chain, at the base field's offset in the element (a single non-virtual base
+	// sits at offset 0); the element is written base first, then its own fields.
+	FRT_TEST_MEMORY_POOL();
+	const SCookedRegistry registry;
+	const TypeId order = registry.Find("CookedTest.BaseOrder");
+	ASSERT_TRUE(registry.Registry->IsBound(order)) << FString(registry.Registry->GetLastErrorText()).CStr();
+
+	cookedtest::SBaseOrder value;
+	for (const auto& [name, rate] : { std::pair { "mid", 2 }, std::pair { "zz", 3 }, std::pair { "a", 1 } })
+	{
+		cookedtest::SDerivedMode mode;
+		mode.Name = FString(name);
+		mode.Rate = rate;
+		value.Modes.Add(mode);
+	}
+
+	SRecordingSink sink;
+	std::vector<uint8> bytes;
+	ASSERT_TRUE(cooked::WriteValue(*registry.Registry, order, &value, cooked::EVariant::Cook, sink.Get(), bytes));
+	std::vector<uint8> expected;
+	cooked::WriteCount(expected, 3u);
+	for (const auto& [name, rate] : { std::pair { "a", 1u }, std::pair { "mid", 2u }, std::pair { "zz", 3u } })
+	{
+		cooked::WriteString(expected, name);
+		cooked::WriteInteger(expected, rate, 4u);
+	}
+	EXPECT_EQ(bytes, expected);
+
+	// The order every cooked walker visits the elements in is the same one.
+	const STypeInfo* modes = registry.Registry->Get(registry.Registry->Get(order)->Fields[0].Type);
+	ASSERT_NE(modes, nullptr);
+	std::vector<const void*> elements;
+	ASSERT_TRUE(cooked::GetElementsInCookedOrder(*registry.Registry, *modes, &value.Modes, "Name", elements));
+	ASSERT_EQ(elements.size(), 3u);
+	EXPECT_EQ(static_cast<const cookedtest::SDerivedMode*>(elements[0])->Name, "a");
+	EXPECT_EQ(static_cast<const cookedtest::SDerivedMode*>(elements[1])->Name, "mid");
+	EXPECT_EQ(static_cast<const cookedtest::SDerivedMode*>(elements[2])->Name, "zz");
+	EXPECT_FALSE(cooked::GetElementsInCookedOrder(*registry.Registry, *modes, &value.Modes, "Rate", elements))
+		<< "Rate is no string field";
+	ASSERT_TRUE(cooked::GetElementsInCookedOrder(*registry.Registry, *modes, &value.Modes, {}, elements));
+	EXPECT_EQ(static_cast<const cookedtest::SDerivedMode*>(elements[0])->Name, "mid") << "a plain array: the instance's order";
 }

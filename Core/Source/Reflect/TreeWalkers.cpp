@@ -1620,10 +1620,11 @@ private:
 	}
 
 	// The non-null references of the value of Type at Value, in cooked::WriteValue's order (bases first, fields in
-	// descriptor order without Transient fields or, in the cook variant, EditorOnly ones, elements in order, string maps
-	// by key), with the edge flags the tree path gives them under Flags.
+	// descriptor order without Transient fields or, in the cook variant, EditorOnly ones, elements in
+	// cooked::GetElementsInCookedOrder's order - a keyed array's sorted by key -, string maps by key), with the edge flags
+	// the tree path gives them under Flags. KeyField: the meta::Keyed key of the field Value is held in (its array's).
 	void CollectImports (TypeId Type, const void* Value, assets::EDepFlags Flags,
-		std::vector<std::pair<assets::SAssetId64, assets::EDepFlags>>& Imports, uint32 Level) const
+		std::vector<std::pair<assets::SAssetId64, assets::EDepFlags>>& Imports, uint32 Level, FStringView KeyField = {}) const
 	{
 		const STypeInfo* info = Info(Type);
 		if (info == nullptr || Level > MaxWalkDepth)
@@ -1645,7 +1646,7 @@ private:
 					continue;
 				}
 				CollectImports(field.Type, static_cast<const uint8*>(Value) + field.Offset, GetFieldEdgeFlags(Flags, field), Imports,
-					Level + 1u);
+					Level + 1u, field.KeyField);
 			}
 			return;
 		case EKind::Array: case EKind::Optional:
@@ -1655,10 +1656,19 @@ private:
 			{
 				return;
 			}
-			const uint32 count = ops->GetCount(Value);
-			for (uint32 i = 0u; i < count; ++i)
+			if (info->Kind == EKind::Optional)
 			{
-				CollectImports(info->Element, ops->GetElement(Value, i), Flags, Imports, Level + 1u);
+				if (ops->GetCount(Value) != 0u)
+				{
+					CollectImports(info->Element, ops->GetElement(Value, 0u), Flags, Imports, Level + 1u);
+				}
+				return;
+			}
+			std::vector<const void*> elements;
+			(void)cooked::GetElementsInCookedOrder(Registry, *info, Value, KeyField, elements);
+			for (const void* element : elements)
+			{
+				CollectImports(info->Element, element, Flags, Imports, Level + 1u);
 			}
 			return;
 		}
@@ -1703,7 +1713,9 @@ private:
 	}
 
 	// The default's bytes (absent from the tree): the enclosing default's member, or a new element's type default.
-	void CookDefault (TypeId Type, const void* Default, assets::EDepFlags Flags, HDataNode Where)
+	// KeyField: the meta::Keyed key of the field the value is held in, so a keyed array's default goes out sorted by key as
+	// cooked::WriteValue writes it inside its enclosing struct (and as CookArray writes a spelled-out keyed map).
+	void CookDefault (TypeId Type, const void* Default, assets::EDepFlags Flags, HDataNode Where, FStringView KeyField = {})
 	{
 		const STypeInfo* info = Info(Type);
 		if (info == nullptr)
@@ -1715,9 +1727,9 @@ private:
 		{
 			SDefaultSink state;
 			state.Writer = this;
-			CollectImports(Type, Default, Flags, state.Imports, 0u);
+			CollectImports(Type, Default, Flags, state.Imports, 0u, KeyField);
 			const cooked::SReferenceSink sink { &state, &ForwardImport };
-			if (!cooked::WriteValue(Registry, Type, Default, Variant, sink, Out))
+			if (!cooked::WriteValue(Registry, Type, Default, Variant, sink, Out, KeyField))
 			{
 				Error(Where, FString::Format("the default value of '{}' cannot be written cooked", info->Name));
 			}
@@ -1817,7 +1829,7 @@ private:
 		}
 		if (!Node.IsValid() || Node.IsNull())
 		{
-			CookDefault(Type, Default, Flags, Node);
+			CookDefault(Type, Default, Flags, Node, KeyField);
 			return;
 		}
 		switch (info->Kind)

@@ -13,6 +13,28 @@ namespace
 {
 constexpr uint32 MaxDepth = 64u;
 
+// The key field of a keyed array's element struct (meta::Keyed): its offset in the element, searched up the base chain
+// (a single non-virtual base sits at offset 0). False when the element has no string field of that name, which
+// registration refuses.
+[[nodiscard]] bool FindKeyOffset (const CTypeRegistry& Registry, TypeId Element, FStringView KeyField, uint32& OutOffset) noexcept
+{
+	for (const STypeInfo* level = Registry.Get(Element); level != nullptr && level->Kind == EKind::Struct;
+		level = level->Base != InvalidTypeId ? Registry.Get(level->Base) : nullptr)
+	{
+		for (const SFieldInfo& field : level->Fields)
+		{
+			const STypeInfo* keyType = field.Type != InvalidTypeId ? Registry.Get(field.Type) : nullptr;
+			if (field.Name == KeyField && keyType != nullptr && keyType->Kind == EKind::String
+				&& !HasAnyFlags(field.Flags, EFieldFlags::Transient))
+			{
+				OutOffset = field.Offset;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 struct SWriter
 {
 	const CTypeRegistry& Registry;
@@ -27,28 +49,6 @@ struct SWriter
 			return NullImportIndex;
 		}
 		return Sink.ImportIndex != nullptr ? Sink.ImportIndex(Sink.User, Target, Flags) : 0u;
-	}
-
-	// The key field of a keyed array's element struct (meta::Keyed): its offset in the element, searched up the base chain
-	// (a single non-virtual base sits at offset 0). False when the element has no string field of that name, which
-	// registration refuses.
-	[[nodiscard]] bool FindKeyOffset (TypeId Element, FStringView KeyField, uint32& OutOffset) const noexcept
-	{
-		for (const STypeInfo* level = Registry.Get(Element); level != nullptr && level->Kind == EKind::Struct;
-			level = level->Base != InvalidTypeId ? Registry.Get(level->Base) : nullptr)
-		{
-			for (const SFieldInfo& field : level->Fields)
-			{
-				const STypeInfo* keyType = field.Type != InvalidTypeId ? Registry.Get(field.Type) : nullptr;
-				if (field.Name == KeyField && keyType != nullptr && keyType->Kind == EKind::String
-					&& !HasAnyFlags(field.Flags, EFieldFlags::Transient))
-				{
-					OutOffset = field.Offset;
-					return true;
-				}
-			}
-		}
-		return false;
 	}
 
 	bool Write (TypeId Type, const void* Value, assets::EDepFlags Flags, uint32 Depth, FStringView KeyField = {})
@@ -136,34 +136,20 @@ struct SWriter
 			{
 				return false;
 			}
-			const uint32 count = ops->GetCount(Value);
 			if (info->Kind == EKind::Optional)
 			{
+				const uint32 count = ops->GetCount(Value);
 				WritePresent(Out, count != 0u);
 				return count == 0u || Write(info->Element, ops->GetElement(Value, 0u), Flags, Depth + 1u);
 			}
 			// A plain array in the instance's order; a meta::Keyed array sorted by its key field (byte order), however it was
 			// filled, as the tree-to-cooked walker writes a keyed mapping in its sorted key order.
-			WriteCount(Out, count);
-			std::vector<const void*> elements(count);
-			for (uint32 i = 0u; i < count; ++i)
+			std::vector<const void*> elements;
+			if (!GetElementsInCookedOrder(Registry, *info, Value, KeyField, elements))
 			{
-				elements[i] = ops->GetElement(Value, i);
+				return false;
 			}
-			if (!KeyField.IsEmpty())
-			{
-				uint32 keyOffset = 0u;
-				if (!FindKeyOffset(info->Element, KeyField, keyOffset))
-				{
-					return false;
-				}
-				std::stable_sort(elements.begin(), elements.end(), [keyOffset] (const void* A, const void* B)
-				{
-					const FString& keyA = *reinterpret_cast<const FString*>(static_cast<const uint8*>(A) + keyOffset);
-					const FString& keyB = *reinterpret_cast<const FString*>(static_cast<const uint8*>(B) + keyOffset);
-					return keyA.View() < keyB.View();
-				});
-			}
+			WriteCount(Out, static_cast<uint32>(elements.size()));
 			for (const void* element : elements)
 			{
 				if (!Write(info->Element, element, Flags, Depth + 1u))
@@ -252,9 +238,43 @@ struct SWriter
 }
 
 bool WriteValue (const CTypeRegistry& Registry, TypeId Type, const void* Value, EVariant Variant, const SReferenceSink& Sink,
-	std::vector<uint8>& Out)
+	std::vector<uint8>& Out, FStringView KeyField)
 {
 	SWriter writer { Registry, Variant, Sink, Out };
-	return Value != nullptr && writer.Write(Type, Value, assets::EDepFlags {}, 0u);
+	return Value != nullptr && writer.Write(Type, Value, assets::EDepFlags {}, 0u, KeyField);
+}
+
+bool GetElementsInCookedOrder (const CTypeRegistry& Registry, const STypeInfo& Array, const void* Value, FStringView KeyField,
+	std::vector<const void*>& Out)
+{
+	Out.clear();
+	const SContainerOps* ops = Array.Desc != nullptr ? Array.Desc->Container : nullptr;
+	if (Value == nullptr || ops == nullptr || ops->GetCount == nullptr || ops->GetElement == nullptr)
+	{
+		return false;
+	}
+	const uint32 count = ops->GetCount(Value);
+	Out.resize(count);
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		Out[i] = ops->GetElement(Value, i);
+	}
+	if (KeyField.IsEmpty())
+	{
+		return true;
+	}
+	uint32 keyOffset = 0u;
+	if (!FindKeyOffset(Registry, Array.Element, KeyField, keyOffset))
+	{
+		Out.clear();
+		return false;
+	}
+	std::stable_sort(Out.begin(), Out.end(), [keyOffset] (const void* A, const void* B)
+	{
+		const FString& keyA = *reinterpret_cast<const FString*>(static_cast<const uint8*>(A) + keyOffset);
+		const FString& keyB = *reinterpret_cast<const FString*>(static_cast<const uint8*>(B) + keyOffset);
+		return keyA.View() < keyB.View();
+	});
+	return true;
 }
 }

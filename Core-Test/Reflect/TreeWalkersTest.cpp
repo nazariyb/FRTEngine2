@@ -90,6 +90,57 @@ FRT_REFLECT_STRUCT(walktest::STreeNode, meta::DataAsset)
 	FRT_FIELD(Children)
 FRT_REFLECT_END()
 
+// A keyed array whose C++ default is out of key order, one soft reference per element, reached only through element
+// defaults: a new element of Entries (its Shots absent) and a new element of Holders (its Entry absent, the keyed array
+// one struct deeper).
+namespace walkdefault
+{
+struct SShot
+{
+	FString Name;
+	assets::TSoftAssetRef<walktest::STarget> Icon;
+};
+
+struct SEntry
+{
+	TArray<SShot> Shots { SShot { "Single", { walktest::TargetId() } }, SShot { "Auto", { walktest::IconId() } } };
+};
+
+struct SHolder
+{
+	SEntry Entry;
+};
+
+struct SPack
+{
+	TArray<SEntry> Entries;
+	TArray<SHolder> Holders;
+};
+}
+
+FRT_DECLARE_TYPE(walkdefault::SShot, "WalkDefault.Shot");
+FRT_DECLARE_TYPE(walkdefault::SEntry, "WalkDefault.Entry");
+FRT_DECLARE_TYPE(walkdefault::SHolder, "WalkDefault.Holder");
+FRT_DECLARE_TYPE(walkdefault::SPack, "WalkDefault.Pack");
+
+FRT_REFLECT_STRUCT(walkdefault::SShot)
+	FRT_FIELD(Name)
+	FRT_FIELD(Icon)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(walkdefault::SEntry)
+	FRT_FIELD(Shots, meta::Keyed("Name"))
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(walkdefault::SHolder)
+	FRT_FIELD(Entry)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(walkdefault::SPack, meta::DataAsset)
+	FRT_FIELD(Entries)
+	FRT_FIELD(Holders)
+FRT_REFLECT_END()
+
 
 namespace
 {
@@ -806,6 +857,43 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergeWithTheEntriesOfTheirCppDefau
 	ASSERT_GE(sink.Calls.size(), 2u);
 	EXPECT_EQ(sink.Calls[sink.Calls.size() - 2u], std::make_pair(TargetId(), assets::EDepFlags::EditorOnly));
 	EXPECT_EQ(sink.Calls.back(), std::make_pair(IconId(), assets::EDepFlags::EditorOnly | assets::EDepFlags::Bundle));
+}
+
+TEST(TreeWalkersTest, AKeyedArrayTakenFromAnElementsDefaultIsCookedInKeyOrderWithItsReferencesVisitedAsCooked)
+{
+	// The typed writer sorts a keyed array by its key wherever it sits; the tree-to-cooked walker writes a default it
+	// takes from an element's default (the field absent from the new element) the same way, and visits its references in
+	// that order: '[ {} ]' cooks as its effective value does, the keyed default one struct deep or two.
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes types;
+	const test::CScopedTestTypes packTypes { test::TypeDescOf<walkdefault::SPack>() };
+	ASSERT_TRUE(packTypes.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
+	const TypeId pack = test::CScopedTestTypes::Find<walkdefault::SPack>();
+	for (const FStringView text : { FStringView("Entries: [ {} ]\n"), FStringView("Holders: [ {} ]\n"),
+		FStringView("Entries: [ {}, {} ]\nHolders: [ { Entry: {} }, {} ]\n") })
+	{
+		SCOPED_TRACE(::testing::Message() << "document: " << FString(text).CStr());
+		const CDataTree document = Parse(text);
+		const HDataNode layers[] = { document.GetRoot() };
+		walkdefault::SPack effective;
+		SWalkReport report;
+		ASSERT_TRUE(ReadEffective(pack, layers, &effective, {}, &report)) << Messages(report).CStr();
+		for (const cooked::EVariant variant : { cooked::EVariant::Dev, cooked::EVariant::Cook })
+		{
+			SRecordingSink sink;
+			std::vector<uint8> bytes;
+			EXPECT_TRUE(WriteCookedFromTree(pack, layers, sink, bytes, variant, {}, &report)) << Messages(report).CStr();
+			SRecordingSink typedSink;
+			std::vector<uint8> typedBytes;
+			ASSERT_TRUE(cooked::WriteValue(CTypeRegistry::Get(), pack, &effective, variant,
+				cooked::SReferenceSink { &typedSink, &ForwardToRecorder }, typedBytes));
+			EXPECT_EQ(bytes, typedBytes);
+			EXPECT_EQ(sink.Calls, typedSink.Calls);
+			ASSERT_GE(typedSink.Calls.size(), 2u);
+			EXPECT_EQ(typedSink.Calls[0].first, IconId()) << "Auto's reference first: the key order";
+			EXPECT_EQ(typedSink.Calls[1].first, TargetId());
+		}
+	}
 }
 
 TEST(TreeWalkersTest, ANullEmptiesAnOptionalOrAReferenceAndIsATombstoneEverywhereElseOnEveryPath)

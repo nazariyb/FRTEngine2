@@ -41,6 +41,7 @@
 namespace frt::reflect
 {
 class CTypeRegistry;
+struct STypeInfo;
 }
 
 namespace frt::reflect::cooked
@@ -172,7 +173,19 @@ enum class EVariant : uint8 { Dev, Cook };
  * Appends the cooked bytes of the value of registered type Type at Value. Reads only the registry's STypeInfo and the
  * bound descriptors' container and custom ops. False when a type on the way is unbound or has no ops (nothing is
  * appended for it then; Out holds what came before). A null Sink.ImportIndex writes every non-null reference as index 0.
+ * KeyField: the meta::Keyed key of the field Value is held in, when Type is that field's array (a field's own KeyField
+ * reaches its value this way; a top-level value has none): its elements go out in GetElementsInCookedOrder's order.
  */
 FRT_CORE_API bool WriteValue (const CTypeRegistry& Registry, TypeId Type, const void* Value, EVariant Variant,
-	const SReferenceSink& Sink, std::vector<uint8>& Out);
+	const SReferenceSink& Sink, std::vector<uint8>& Out, FStringView KeyField = {});
+
+/**
+ * The elements of the array Array at Value in the order WriteValue writes them, into Out (replaced): a plain array's in
+ * the instance's order; a meta::Keyed array's (KeyField not empty) sorted by the key field's bytes, stable, the key
+ * searched up the element's base chain (a single non-virtual base sits at offset 0). Every walker that visits a typed
+ * array as cooked (the tree-to-cooked walker's reference visit) goes through it. False when Array has no container ops
+ * or the element has no string field named KeyField (registration refuses that).
+ */
+FRT_CORE_API bool GetElementsInCookedOrder (const CTypeRegistry& Registry, const STypeInfo& Array, const void* Value,
+	FStringView KeyField, std::vector<const void*>& Out);
 }
