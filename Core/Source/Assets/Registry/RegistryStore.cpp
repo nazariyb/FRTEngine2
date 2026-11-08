@@ -3338,12 +3338,16 @@ public:
 		// reflected name this process lacks keeps its records' tags as pending, which only the replay does.
 		const SImageTypes resolved = ResolveImageTypes(Image);
 		const std::vector<int32>& typeOf = resolved.Reflected;
+		// One pass over the records and one over the sub-entries: each names a type this process has (else the replay),
+		// and the rows of each image type are counted for the type tables' sizes below.
+		std::vector<uint32> rowsOfIndex(typeOf.size(), 0u);
 		for (const SImageRecord& record : Image.Records)
 		{
 			if (record.Type >= typeOf.size() || typeOf[record.Type] < 0)
 			{
 				return false;
 			}
+			++rowsOfIndex[record.Type];
 		}
 		for (const SImageSubEntry& sub : Image.SubEntries)
 		{
@@ -3351,22 +3355,14 @@ public:
 			{
 				return false;
 			}
+			++rowsOfIndex[sub.Type];
 		}
 		const auto typeIdOf = [&] (uint16 Index) -> reflect::TypeId { return static_cast<reflect::TypeId>(typeOf[Index]); };
 		// Tables only for the types a record or sub-entry has, as the replay makes them: a name the image holds for an
 		// asset type or an edge's ExpectedType alone (frt.Texture in an image with no texture) gets none.
-		std::vector<uint8> usedTypes(typeOf.size(), 0u);
-		for (const SImageRecord& record : Image.Records)
-		{
-			usedTypes[record.Type] = 1u;
-		}
-		for (const SImageSubEntry& sub : Image.SubEntries)
-		{
-			usedTypes[sub.Type] = 1u;
-		}
 		for (uint32 index = 0u; index < typeOf.size(); ++index)
 		{
-			if (usedTypes[index] != 0u)
+			if (rowsOfIndex[index] != 0u)
 			{
 				EnsureTypeTable(typeIdOf(static_cast<uint16>(index)));
 			}
@@ -3393,13 +3389,12 @@ public:
 		}
 		{
 			std::vector<uint32> rowsPerType(T.Types.size(), 0u);
-			for (const SImageRecord& record : Image.Records)
+			for (uint32 index = 0u; index < typeOf.size(); ++index)
 			{
-				++rowsPerType[typeIdOf(record.Type)];
-			}
-			for (const SImageSubEntry& sub : Image.SubEntries)
-			{
-				++rowsPerType[typeIdOf(sub.Type)];
+				if (rowsOfIndex[index] != 0u)
+				{
+					rowsPerType[typeIdOf(static_cast<uint16>(index))] += rowsOfIndex[index];
+				}
 			}
 			// The stems interned (InternBulk: NAMES only) while the tables grow (no NAMES).
 			const auto internStems = [&] { T.Names.InternBulk(stems, stemIds, Epoch); };
