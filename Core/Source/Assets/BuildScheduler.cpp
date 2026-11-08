@@ -267,6 +267,13 @@ void CBuildScheduler::CancelAll ()
 void CBuildScheduler::OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image)
 {
 	CheckOwnerThread();
+	if (Image.Begin == Image.End)
+	{
+		// A barrier that unloads no code (CGameModule::LoadFrom's before registering, when no module was loaded): no step,
+		// callback or resolver goes away, so nothing is cancelled. The drain's stopped and dropped runs are made stale by
+		// the epoch that follows, and RequeueStaleRuns runs them again at the next Tick.
+		return;
+	}
 	switch (Phase)
 	{
 		case platform::EModuleReleasePhase::Gate:
@@ -673,6 +680,9 @@ void CBuildScheduler::Finish (SNode& Node, EBuildStepState State)
 		Dequeue(Node);
 	}
 	Node.State = State;
+	// A final step never runs again, and a run still on a worker holds its own reference: its callable - possibly a
+	// module's code, which a barrier after this may unload while the request waits to commit - goes now.
+	Node.Definition.reset();
 	++(State == EBuildStepState::Succeeded ? Totals.Succeeded : (State == EBuildStepState::Failed ? Totals.Failed : Totals.Cancelled));
 	const uint64 id = Node.Id;
 	const FString key = Node.Key;

@@ -74,7 +74,10 @@
  * cancels every open request (before the barrier's CancelAllAndDrain, so no step's callable - possibly the module's
  * code - runs again); in Callbacks it cancels what was requested since and destroys, unrun, the OnComplete callbacks
  * and the resolver whose code lies in the image. The cancelled requests still commit Cancelled at the next Tick,
- * running the OnComplete callbacks that are not the module's.
+ * running the OnComplete callbacks that are not the module's. A request whose step finished but has not committed yet
+ * cannot be cancelled; it holds no step callable, which a step drops once it is final. A barrier with an empty image
+ * (a load that released no module, GameModule.h) unloads no code: the scheduler cancels nothing, and the runs its drain
+ * stopped run again in the new epoch, as after any drain.
  */
 namespace frt::assets
 {

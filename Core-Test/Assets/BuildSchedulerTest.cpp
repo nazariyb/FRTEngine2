@@ -189,6 +189,22 @@ struct SOutcomes
 	}
 };
 
+// Counts its destruction (not a moved-from husk's): captured by a callable, it tells when that callable went.
+struct SDestroyed
+{
+	std::shared_ptr<std::atomic<int>> Count = std::make_shared<std::atomic<int>>(0);
+	SDestroyed () = default;
+	SDestroyed (SDestroyed&& Other) noexcept : Count(std::move(Other.Count)) {}
+	SDestroyed& operator= (SDestroyed&&) = delete;
+	~SDestroyed ()
+	{
+		if (Count)
+		{
+			++*Count;
+		}
+	}
+};
+
 jobs::SWorkerPoolDesc Threads (uint32 Count)
 {
 	jobs::SWorkerPoolDesc desc;
@@ -977,20 +993,6 @@ TEST(BuildSchedulerTest, AModuleBarrierCancelsEveryRequestAndDropsTheModulesCall
 {
 	SGate gate;
 	CRunLog log;
-	struct SDestroyed
-	{
-		std::shared_ptr<std::atomic<int>> Count = std::make_shared<std::atomic<int>>(0);
-		SDestroyed () = default;
-		SDestroyed (SDestroyed&& Other) noexcept : Count(std::move(Other.Count)) {}
-		SDestroyed& operator= (SDestroyed&&) = delete;
-		~SDestroyed ()
-		{
-			if (Count)
-			{
-				++*Count;
-			}
-		}
-	};
 	jobs::CWorkerPool pool(Threads(1));
 	CBuildScheduler scheduler(pool);
 	SOutcomes outcomes;
@@ -1046,4 +1048,86 @@ TEST(BuildSchedulerTest, AResolverInTheModulesImageIsDroppedByItsBarrier)
 	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 1u; }, TestTimeoutSeconds));
 	EXPECT_EQ(outcomes.List[0].Outcome, EBuildOutcome::Failed);
 	EXPECT_EQ(log.Count("Step"), 0u);
+}
+
+/**
+ * A request whose step has finished but not committed yet cannot be cancelled, so a barrier leaves it to commit at the
+ * next Tick, after the unload. Its step's callable - the module's code here (a fake image around its invoker) - must not
+ * wait for that commit: it is destroyed by the time the barrier returns, and the request still commits Succeeded.
+ */
+TEST(BuildSchedulerTest, AFinishedStepsCallableIsGoneBeforeTheBarrierThatUnloadsItsCodeReturns)
+{
+	jobs::CWorkerPool pool(Threads(1));
+	CBuildScheduler scheduler(pool);
+	SOutcomes outcomes;
+	SDestroyed destroyed;
+	const std::shared_ptr<std::atomic<int>> destroyedCount = destroyed.Count;
+	SBuildStep step { "Step", [destroyed = std::move(destroyed)] (CBuildStepContext& Context)
+		{
+			return SBuildStepResult::Success(std::vector<uint8>(Context.GetKey().begin(), Context.GetKey().end()));
+		} };
+	const uint8* const invoker = static_cast<const uint8*>(step.Run.GetInvoker());
+	const platform::SModuleImage image { invoker, invoker + 1 };
+	ASSERT_TRUE(step.Run.RefersToImage(image));
+
+	scheduler.Request(std::move(step), EBuildPriority::Visible, outcomes.Collect());
+	// The step finishes and its completion runs - the request is ready to commit - but no Tick commits it.
+	ASSERT_TRUE(pool.PumpUntil([&] { return scheduler.GetStats().Succeeded == 1u; }, TestTimeoutSeconds));
+	EXPECT_TRUE(outcomes.List.empty());
+
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [&pool] { pool.CancelAllAndDrain(); };
+	platform::RunModuleRelease(image, steps);
+	pool.BumpEpoch();
+	EXPECT_EQ(*destroyedCount, 1) << "the finished step's callable outlived the barrier that unloads its code";
+
+	EXPECT_EQ(scheduler.Tick(), 1u);
+	ASSERT_EQ(outcomes.List.size(), 1u);
+	EXPECT_EQ(outcomes.List[0].Outcome, EBuildOutcome::Succeeded) << Join(outcomes.List[0].Diagnostics).CStr();
+	EXPECT_EQ(*outcomes.List[0].Output, Bytes("Step"));
+	EXPECT_TRUE(scheduler.IsIdle());
+}
+
+/**
+ * A barrier that unloads no code (an empty image: CGameModule::LoadFrom's when no module was loaded) cancels nothing.
+ * The drain stops the running step and drops the queued one; once the epoch moves on, both run again and their requests
+ * complete Succeeded. The step the drain stopped runs twice, never twice at once.
+ */
+TEST(BuildSchedulerTest, ABarrierWithAnEmptyImageCancelsNothingAndItsDrainedStepsRunAgain)
+{
+	SGate gate;
+	CRunLog log;
+	std::atomic<int> runningNow = 0;
+	std::atomic<int> mostAtOnce = 0;
+	jobs::CWorkerPool pool(Threads(2));
+	SBuildSchedulerDesc desc;
+	desc.MaxInFlight = 1u;   // the queued step waits in the scheduler's queue, not the pool's
+	CBuildScheduler scheduler(pool, nullptr, desc);
+	SOutcomes outcomes;
+	const FFakeStep gated = GatedStep(gate, log);
+	scheduler.Request(MakeStep("Running", [&, gated] (CBuildStepContext& Context)
+		{
+			mostAtOnce.store(std::max(mostAtOnce.load(), ++runningNow));
+			SBuildStepResult result = gated(Context);
+			--runningNow;
+			return result;
+		}), EBuildPriority::Visible, outcomes.Collect());
+	scheduler.Request(MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
+	ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
+
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [&pool] { pool.CancelAllAndDrain(); };
+	platform::RunModuleRelease(platform::SModuleImage {}, steps);
+	pool.BumpEpoch();
+	gate.Open();
+
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
+	for (const SBuildOutcome& outcome : outcomes.List)
+	{
+		EXPECT_EQ(outcome.Outcome, EBuildOutcome::Succeeded) << outcome.Key.CStr() << ": " << Join(outcome.Diagnostics).CStr();
+	}
+	EXPECT_EQ(log.Count("Running"), 2u);
+	EXPECT_EQ(log.Count("Queued"), 1u);
+	EXPECT_EQ(mostAtOnce.load(), 1);
+	EXPECT_TRUE(scheduler.IsIdle());
 }
