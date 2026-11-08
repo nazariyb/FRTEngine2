@@ -249,6 +249,7 @@ struct SDecodedType
 	SPendingType Name;                                     // as stored
 	std::optional<reflect::TypeId> Reflected;              // nullopt: this process lacks it
 	bool bSameSchema = false;                              // Reflected's TagSchemaHash is the stored one
+	bool bThroughRedirect = false;                         // the stored name is one of Reflected's FormerTypeNames
 	EAssetTypeIndex Asset = EAssetTypeIndex::Unknown;
 };
 using TDecodedTypes = std::vector<SDecodedType>;
@@ -286,6 +287,7 @@ bool ReadTypeNames (CByteReader& Reader, TDecodedTypes& Out, TDecodedTypeCache* 
 		if (const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(type.Name.Name); IsBoundRecordType(found.Type))
 		{
 			type.Reflected = found.Type;
+			type.bThroughRedirect = found.bThroughRedirect;
 			type.bSameSchema = ComputeTagSchemaHash(found.Type) == type.Name.TagSchemaHash;
 		}
 		type.Asset = CAssetTypeRegistry::Get().FindExact(type.Name.Name).value_or(EAssetTypeIndex::Unknown);
@@ -314,7 +316,9 @@ bool ReadTypeIndex (CByteReader& Reader, const TDecodedTypes& Types, const SDeco
  * process's type with the same TagSchemaHash keeps the tags; with another hash the tags go and the entry is StaleTags (it
  * is gathered again); a name this process lacks keeps the tags as pending (SPendingType): the store makes the entry
  * frt.Unknown with Schemaless | StaleTags until its type registers, and tells those flags from the ones the entry was
- * stored with (Flags stays as stored). Returns whether the owner record must be StaleTags (another schema only).
+ * stored with (Flags stays as stored). A type renamed since the delta was written (its stored name is a FormerTypeName)
+ * makes the entry LoadedThroughRedirect, as RegistryImage's decode does; the caller flags the owner record of such a
+ * sub-entry too. Returns whether the owner record must be StaleTags (another schema only).
  */
 bool ApplyDecodedType (const SDecodedType& Type, reflect::TypeId& OutType, SPendingType& OutPending, ERecordFlags& Flags,
 	std::vector<STagDecl>& Tags)
@@ -326,6 +330,10 @@ bool ApplyDecodedType (const SDecodedType& Type, reflect::TypeId& OutType, SPend
 		return false;
 	}
 	OutType = *Type.Reflected;
+	if (Type.bThroughRedirect)
+	{
+		Flags |= ERecordFlags::LoadedThroughRedirect;
+	}
 	if (!Type.bSameSchema)
 	{
 		Tags.clear();
@@ -419,6 +427,10 @@ bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert&
 		if (ApplyDecodedType(*subType, sub.Type, sub.Pending, sub.Flags, sub.Tags))
 		{
 			Out.Flags |= ERecordFlags::StaleTags;
+		}
+		if (subType->bThroughRedirect && subType->Reflected)
+		{
+			Out.Flags |= ERecordFlags::LoadedThroughRedirect;   // a renamed row type: the record was read through it
 		}
 	}
 	uint32 edgeCount = 0u;

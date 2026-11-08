@@ -193,6 +193,27 @@ FString ReadText (const std::filesystem::path& Path)
 	return bytes ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
 }
 
+// The flags of the record line under the dump's "file <Path> " line ("Primary|LoadedThroughRedirect", "-"); empty when
+// the dump has no such record.
+FString RecordFlagsOf (FStringView Dump, FStringView Path)
+{
+	const FString fileLine = FString::Format("file {} ", Path);
+	const uint32 file = Dump.Find(fileLine.View());
+	if (file == FStringView::NotFound)
+	{
+		return {};
+	}
+	const FStringView rest = Dump.RightChop(file);
+	const uint32 record = rest.Find("\n    record ");
+	if (record == FStringView::NotFound)
+	{
+		return {};
+	}
+	const FStringView line = rest.RightChop(record + 1u).SplitFirst('\n').Left;
+	const uint32 flags = line.Find(" flags=");
+	return flags == FStringView::NotFound ? FString() : FString(line.RightChop(flags + 7u).SplitFirst(' ').Left);
+}
+
 FString ReplaceAll (FString Text, FStringView From, FStringView To)
 {
 	FString out;
@@ -422,14 +443,20 @@ TEST(DocumentModuleTest, ASnapshotOfDocumentsLoadsByNameInAProcessWhoseTypeIdsMo
 	EXPECT_EQ(ReadText(root / "insert.txt"), baseDump) << "tags, edges and type names equal";
 
 	// renamed: the records survive through FormerTypeNames (the tag schema hash holds no type names: no re-gather). The
-	// dumps are equal flags included: a record decoded through a FormerTypeName is not marked LoadedThroughRedirect yet
-	// (the snapshot and journal decoders are not H5's; an open issue for K5's is:redirected). When they mark it, this
-	// expectation changes with them.
+	// rifle, whose stored type name is now a FormerTypeName of TestGame.Blaster, decodes LoadedThroughRedirect (as an
+	// Analyze through the old name flags it; is:redirected and resave --redirected find it); nothing else changes.
 	restore();
 	const test::SProcessResult renamed = run("renamed");
 	ASSERT_EQ(renamed.ExitCode, 0) << renamed.Output.CStr() << renamed.Errors.CStr();
 	EXPECT_TRUE(renamed.Output.View().Contains("analyzed=0")) << renamed.Output.CStr();
-	EXPECT_EQ(ReplaceAll(ReadText(root / "renamed.txt"), "TestGame.Blaster", "TestGame.Weapon"), baseDump);
+	const FString renamedDump = ReadText(root / "renamed.txt");
+	const FString rifleFlags = RecordFlagsOf(renamedDump.View(), RiflePath);
+	EXPECT_TRUE(rifleFlags.View().Contains("LoadedThroughRedirect")) << renamedDump.CStr();
+	EXPECT_FALSE(RecordFlagsOf(baseDump.View(), RiflePath).View().Contains("LoadedThroughRedirect")) << baseDump.CStr();
+	EXPECT_FALSE(RecordFlagsOf(renamedDump.View(), "/Project/Data/Ammo.frt").View().Contains("LoadedThroughRedirect"));
+	EXPECT_FALSE(RecordFlagsOf(renamedDump.View(), "/Project/Gadgets/Grapple.frt").View().Contains("LoadedThroughRedirect"));
+	FString withoutFlag = ReplaceAll(ReplaceAll(renamedDump, "|LoadedThroughRedirect", ""), "flags=LoadedThroughRedirect ", "flags=- ");
+	EXPECT_EQ(ReplaceAll(std::move(withoutFlag), "TestGame.Blaster", "TestGame.Weapon"), baseDump);
 
 	// field: TestGame.Weapon gained a searchable field, so the rifle alone is gathered again, and the column answers.
 	restore();

@@ -114,6 +114,31 @@ FRT_REFLECT_STRUCT(stamptest::SPaintB, meta::DataAsset)
 	FRT_FIELD(Color)
 FRT_REFLECT_END()
 
+// One data asset type and one row type in two builds: the second renames both, keeping the old names as FormerTypeNames.
+namespace renametest
+{
+struct SCrate { int32 Size = 1; };
+struct SBox { int32 Size = 1; };
+struct SRowOld { int32 Count = 1; };
+struct SRowNew { int32 Count = 1; };
+}
+FRT_DECLARE_TYPE(renametest::SCrate, "RenameTest.Crate");
+FRT_DECLARE_TYPE(renametest::SBox, "RenameTest.Box");
+FRT_DECLARE_TYPE(renametest::SRowOld, "RenameTest.Row");
+FRT_DECLARE_TYPE(renametest::SRowNew, "RenameTest.Line");
+FRT_REFLECT_STRUCT(renametest::SCrate, meta::DataAsset)
+	FRT_FIELD(Size)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(renametest::SBox, meta::DataAsset, meta::FormerTypeNames("RenameTest.Crate"))
+	FRT_FIELD(Size)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(renametest::SRowOld, meta::TableRow)
+	FRT_FIELD(Count)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(renametest::SRowNew, meta::TableRow, meta::FormerTypeNames("RenameTest.Row"))
+	FRT_FIELD(Count)
+FRT_REFLECT_END()
+
 
 namespace
 {
@@ -334,6 +359,114 @@ TEST(RegistryTypeTablesTest, AnEdgesExpectedTypeAndANameTargetSurviveTheSnapshot
 	EXPECT_TRUE(load.Files[0].DroppedSections.empty());
 	check(loaded.Live());
 	EXPECT_EQ(Dump(loaded.Live()), Dump(store.Live()));
+	std::filesystem::remove_all(dir, ec);
+}
+
+
+TEST(RegistryTypeTablesTest, AnEntryWhoseTypeWasRenamedDecodesLoadedThroughRedirectFromTheSnapshotAndTheJournal)
+{
+	// A snapshot and a journal store type names. Read in a process where the type is renamed (the stored name is one of
+	// its FormerTypeNames), the entry keeps its tags and decodes LoadedThroughRedirect, as an Analyze through the old name
+	// marks it (is:redirected, resave --redirected): the record of a renamed type, a sub-entry of a renamed row type and
+	// its owner record. The flag is stored like any other, so it survives later snapshots until the file is saved again.
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Типи {} {}", platform::GetCurrentProcessId(), "redirect").ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir, ec);
+	const std::filesystem::path path = dir / "AssetRegistry.snapshot";
+	const SGuid projectId = SGuid::NewRandom();
+	const MountId mounts[] = { ProjectMountId };
+	std::vector<uint8> journal;
+	{
+		const test::CScopedTestTypes old { test::TypeDescOf<renametest::SCrate>(), test::TypeDescOf<renametest::SRowOld>() };
+		ASSERT_TRUE(old.IsRegistered());
+		CRegistryStore store;
+		SRegistryDelta delta = MakeProjectMountDelta();
+		AddTexture(delta, "/Project/Rock.png");
+		delta.FileUpserts.push_back(MakeFile("/Project/Crate.frt"));
+		SRecordUpsert crate = MakeRecord("/Project/Crate.frt", test::CScopedTestTypes::Find<renametest::SCrate>(), "Document");
+		crate.AssetType = EAssetTypeIndex::DataAsset;
+		crate.Tags.push_back(MakeIntTag("Size", 4));
+		delta.RecordUpserts.push_back(crate);
+		delta.FileUpserts.push_back(MakeFile("/Project/Table.frt"));
+		SRecordUpsert table = MakeRecord("/Project/Table.frt", reflect::core_types::Get().DataTable, "Document");
+		table.AssetType = EAssetTypeIndex::DataTable;
+		SSubEntryDecl row;
+		row.Label = "row:A";
+		row.SubId = MakeSubId("row:A");
+		row.Type = test::CScopedTestTypes::Find<renametest::SRowOld>();
+		row.Tags.push_back(MakeIntTag("Count", 2));
+		table.SubEntries.push_back(row);
+		delta.RecordUpserts.push_back(table);
+		EncodeRegistryDelta(delta, journal);
+		store.Commit(std::move(delta));
+		FString error;
+		ASSERT_TRUE(WriteSnapshot(store.Live(), mounts, path, projectId, 0u, &error)) << error.CStr();
+		EXPECT_FALSE(HasAnyFlags(GetFlags(store.Live(), "/Project/Crate.frt"), ERecordFlags::LoadedThroughRedirect));
+	}
+
+	const test::CScopedTestTypes renamed { test::TypeDescOf<renametest::SBox>(), test::TypeDescOf<renametest::SRowNew>() };
+	ASSERT_TRUE(renamed.IsRegistered());
+	const reflect::TypeId box = test::CScopedTestTypes::Find<renametest::SBox>();
+	const reflect::TypeId line = test::CScopedTestTypes::Find<renametest::SRowNew>();
+	constexpr ERecordFlags Redirect = ERecordFlags::LoadedThroughRedirect;
+
+	// The journal's delta.
+	const std::optional<SRegistryDelta> decoded = DecodeRegistryDelta(journal);
+	ASSERT_TRUE(decoded.has_value());
+	const auto upsertOf = [&] (FStringView Path) -> const SRecordUpsert&
+	{
+		for (const SRecordUpsert& record : decoded->RecordUpserts)
+		{
+			if (record.FileMountPath == Path)
+			{
+				return record;
+			}
+		}
+		ADD_FAILURE() << "no record " << FString(Path).CStr();
+		return decoded->RecordUpserts.front();
+	};
+	EXPECT_EQ(upsertOf("/Project/Crate.frt").Type, box);
+	EXPECT_TRUE(HasAnyFlags(upsertOf("/Project/Crate.frt").Flags, Redirect));
+	EXPECT_FALSE(HasAnyFlags(upsertOf("/Project/Crate.frt").Flags, ERecordFlags::StaleTags)) << "the same schema: tags kept";
+	ASSERT_EQ(upsertOf("/Project/Table.frt").SubEntries.size(), 1u);
+	EXPECT_EQ(upsertOf("/Project/Table.frt").SubEntries[0].Type, line);
+	EXPECT_TRUE(HasAnyFlags(upsertOf("/Project/Table.frt").SubEntries[0].Flags, Redirect));
+	EXPECT_TRUE(HasAnyFlags(upsertOf("/Project/Table.frt").Flags, Redirect)) << "read through its renamed row type";
+	EXPECT_FALSE(HasAnyFlags(upsertOf("/Project/Rock.png").Flags, Redirect));
+
+	// The snapshot, adopted in bulk by an empty store, and replayed (MakeImageDelta): the same flags either way.
+	const SSnapshotSource sources[] = { SSnapshotSource { path, projectId, false, 0u } };
+	const std::vector<SMountUpsert> mountUpserts = MakeMountsDelta().Mounts;
+	CRegistryStore loaded;
+	const SSnapshotLoadResult load = LoadSnapshots(loaded, sources, mountUpserts);
+	ASSERT_EQ(load.Files.size(), 1u);
+	EXPECT_TRUE(load.bAdoptedInBulk);
+	EXPECT_EQ(GetType(loaded.Live(), "/Project/Crate.frt"), box);
+	EXPECT_TRUE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Crate.frt"), Redirect));
+	EXPECT_EQ(GetIntTag(loaded.Live(), "/Project/Crate.frt", "Size"), 4) << "tags kept, no re-gather";
+	EXPECT_TRUE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Table.frt"), Redirect));
+	SAssetData rowData;
+	ASSERT_TRUE(loaded.Live().GetRecord(FindRecord(loaded.Live(), "/Project/Table.frt#row:A"), rowData));
+	EXPECT_EQ(rowData.Type, line);
+	EXPECT_TRUE(HasAnyFlags(rowData.Flags, Redirect));
+	EXPECT_FALSE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Rock.png"), Redirect));
+
+	SLoadedSnapshots read = ReadSnapshots(sources, mountUpserts);
+	const SRegistryDelta replay = MakeImageDelta(std::move(read.Image));
+	uint32 checked = 0u;
+	for (const SRecordUpsert& record : replay.RecordUpserts)
+	{
+		const bool bRenamed = record.FileMountPath == "/Project/Crate.frt" || record.FileMountPath == "/Project/Table.frt";
+		EXPECT_EQ(HasAnyFlags(record.Flags, Redirect), bRenamed) << record.FileMountPath.CStr();
+		for (const SSubEntryDecl& sub : record.SubEntries)
+		{
+			EXPECT_TRUE(HasAnyFlags(sub.Flags, Redirect)) << sub.Label.CStr();
+		}
+		++checked;
+	}
+	EXPECT_EQ(checked, 3u);
 	std::filesystem::remove_all(dir, ec);
 }
 
@@ -1469,11 +1602,15 @@ TEST(RegistryTypeTablesTest, ASnapshotWrittenUnderOneTypeNumberingLoadsByNameUnd
 	EXPECT_TRUE(insert.Output.View().Contains("regathered=0 bound=0")) << insert.Output.CStr();
 	EXPECT_EQ(ReadText(dir / "insert.txt"), baseDump) << "tags, edges and type names equal";
 
-	// Renamed: the records survive through FormerTypeNames.
+	// Renamed: the records survive through FormerTypeNames, and the one of the renamed type (the weapon; its stored type
+	// name is now a FormerTypeName) decodes LoadedThroughRedirect. Nothing else differs.
 	const test::SProcessResult renamed = run("renamed", "read");
 	ASSERT_EQ(renamed.ExitCode, 0) << renamed.Output.CStr() << renamed.Errors.CStr();
 	EXPECT_TRUE(renamed.Output.View().Contains("dropped=0 stale=0 pending=0")) << renamed.Output.CStr();
-	EXPECT_EQ(ReplaceAll(ReadText(dir / "renamed.txt"), "TestGame.Blaster", "TestGame.Weapon"), baseDump);
+	const FString renamedDump = ReadText(dir / "renamed.txt");
+	EXPECT_TRUE(renamedDump.View().Contains("type=TestGame.Blaster assetType=frt.DataAsset importer=Document status=Analyzed "
+		"stamp=0000000000000000 cook=Auto chunk=0 flags=Primary|LoadedThroughRedirect")) << renamedDump.CStr();
+	EXPECT_EQ(ReplaceAll(ReplaceAll(renamedDump, "|LoadedThroughRedirect", ""), "TestGame.Blaster", "TestGame.Weapon"), baseDump);
 
 	// No module: the records wait Schemaless | StaleTags with their tags kept; the module registering binds them.
 	const test::SProcessResult none = run("none", "read");

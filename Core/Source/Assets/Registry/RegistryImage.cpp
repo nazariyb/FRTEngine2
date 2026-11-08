@@ -732,6 +732,12 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 		}
 		return static_cast<reflect::TypeId>(types.Reflected[Index]);
 	};
+	// A type renamed since the image was written (its stored name is a FormerTypeName): the entry is LoadedThroughRedirect.
+	const auto redirectOf = [&] (uint16 Index) -> ERecordFlags
+	{
+		return Index < types.ThroughRedirect.size() && types.ThroughRedirect[Index] != 0u ? ERecordFlags::LoadedThroughRedirect
+			: ERecordFlags::None;
+	};
 	// A reflected name this process lacks: the record keeps its tags as pending, with the hash they were gathered under
 	// and the table's keys (one list per type, shared by its entries).
 	std::vector<std::shared_ptr<const std::vector<SImageTagKey>>> pendingKeys(Image.TypeNames.size());
@@ -790,7 +796,7 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 		SRecordUpsert record;
 		record.FileMountPath = filePaths[image.File];
 		record.Guid = image.Guid;
-		record.Flags = image.Flags & ~ERecordFlags::HasProblems;
+		record.Flags = (image.Flags & ~ERecordFlags::HasProblems) | redirectOf(image.Type);
 		const std::optional<reflect::TypeId> type = findType(image.Type);
 		record.Type = type.value_or(reflect::InvalidTypeId);
 		record.AssetType = image.AssetType < types.Asset.size() ? types.Asset[image.AssetType] : EAssetTypeIndex::Unknown;
@@ -816,7 +822,8 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 			SSubEntryDecl decl;
 			decl.Label = FString(name(sub.Label));
 			decl.SubId = sub.SubId;
-			decl.Flags = sub.Flags;
+			decl.Flags = sub.Flags | redirectOf(sub.Type);
+			record.Flags |= redirectOf(sub.Type);   // a renamed row type: the record was read through it, as Analyze says
 			const std::optional<reflect::TypeId> subType = findType(sub.Type);
 			decl.Type = subType.value_or(reflect::InvalidTypeId);
 			makeTags(sub.Tags, decl.Tags);
@@ -898,6 +905,7 @@ SImageTypes ResolveImageTypes (const SRegistryImage& Image)
 {
 	SImageTypes out;
 	out.Reflected.assign(Image.TypeNames.size(), -1);
+	out.ThroughRedirect.assign(Image.TypeNames.size(), 0u);
 	out.Asset.assign(Image.TypeNames.size(), EAssetTypeIndex::Unknown);
 	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
 	const CAssetTypeRegistry& assetTypes = CAssetTypeRegistry::Get();
@@ -908,6 +916,7 @@ SImageTypes ResolveImageTypes (const SRegistryImage& Image)
 		if (const reflect::STypeLookup found = types.Find(name); !bPending && IsBoundRecordType(found.Type))
 		{
 			out.Reflected[i] = found.Type;
+			out.ThroughRedirect[i] = found.bThroughRedirect ? 1u : 0u;
 		}
 		out.Asset[i] = assetTypes.FindExact(name).value_or(EAssetTypeIndex::Unknown);
 	}

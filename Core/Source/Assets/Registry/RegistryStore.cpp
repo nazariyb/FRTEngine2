@@ -3459,6 +3459,14 @@ public:
 			{
 				flags |= ERecordFlags::Schemaless | ERecordFlags::StaleTags;
 			}
+			// A type renamed since the image was written (MakeImageDelta's rule): the record, and a sub-entry of it, decode
+			// LoadedThroughRedirect.
+			const auto redirectOf = [&resolved] (uint16 Index)
+			{
+				return Index < resolved.ThroughRedirect.size() && resolved.ThroughRedirect[Index] != 0u
+					? ERecordFlags::LoadedThroughRedirect : ERecordFlags::None;
+			};
+			flags |= redirectOf(image.Type);
 			const SPoolRange subRange = ClampRange(image.SubEntries, Image.SubEntries.size());
 			for (uint32 i = subRange.Begin; i < subRange.Begin + subRange.Count; ++i)
 			{
@@ -3470,6 +3478,7 @@ public:
 				{
 					flags |= ERecordFlags::StaleTags;
 				}
+				flags |= redirectOf(Image.SubEntries[i].Type);
 			}
 			uint16 importer = InvalidImporter;
 			if (image.Importer < importerIds.size())
@@ -3518,7 +3527,7 @@ public:
 				const SImageSubEntry& entry = Image.SubEntries[i];
 				const reflect::TypeId subType = typeIdOf(entry.Type);
 				const bool bSubTyped = typeOf[entry.Type] >= 0;
-				ERecordFlags subFlags = entry.Flags & ~ERecordFlags::HasProblems;
+				ERecordFlags subFlags = (entry.Flags & ~ERecordFlags::HasProblems) | redirectOf(entry.Type);
 				if (!bSubTyped)
 				{
 					subFlags |= ERecordFlags::Schemaless | ERecordFlags::StaleTags;

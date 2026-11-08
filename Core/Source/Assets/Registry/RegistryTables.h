@@ -1343,11 +1343,14 @@ struct SRegistryImage
 /**
  * An image's type names as this process resolves them (one name table for both columns, §5.3 TYPES): Reflected[i] is
  * the record type TypeNames[i] names in reflect::CTypeRegistry (FormerTypeNames honoured), -1 when this process lacks it;
+ * ThroughRedirect[i] is 1 when that name is one of the type's FormerTypeNames (the type was renamed since the image was
+ * written: a record or sub-entry of it decodes LoadedThroughRedirect, and its owner record too, as Analyze flags it);
  * Asset[i] the asset type it names in CAssetTypeRegistry (former names honoured), frt.Unknown when it lacks it.
  */
 struct SImageTypes
 {
 	std::vector<int32> Reflected;
+	std::vector<uint8> ThroughRedirect;
 	std::vector<EAssetTypeIndex> Asset;
 };
 [[nodiscard]] FRT_CORE_API SImageTypes ResolveImageTypes (const SRegistryImage& Image);
