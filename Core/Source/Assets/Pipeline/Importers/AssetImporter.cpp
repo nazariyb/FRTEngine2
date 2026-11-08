@@ -11,6 +11,7 @@
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "Containers/StringMap.h"
 #include "Platform/Platform.h"
+#include "Reflect/TypeRegistry.h"
 
 
 namespace frt::assets

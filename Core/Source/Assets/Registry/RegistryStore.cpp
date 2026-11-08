@@ -4706,6 +4706,7 @@ void CRegistryStore::CompactRecordTables ()
 		CTypeTable table;
 		table.Type = old.Type;
 		table.TagSchemaHash = old.TagSchemaHash;
+		table.bBound = old.bBound;
 		table.Keys = old.Keys;
 		table.Columns.resize(old.Columns.size());
 		std::vector<uint32>& rowMap = rowMaps[type];

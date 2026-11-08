@@ -81,6 +81,12 @@
  *	  sub-asset renamed in the DCC: the sub-entry keeps the old label's id, SubAssets.Renamed). Its FormerPaths
  *	  (mount paths, the meta's) resolve path edges and FindByPath when no record has the path under the portable
  *	  fold. An edge resolved through either keeps its target and adds REF006 (info) to its record's Registry list.
+ *	- Types (M5): a record's Type is a reflected TypeId (a registered struct type; anything else is frt.Unknown with a
+ *	  contract violation) and its AssetType an EAssetTypeIndex (Invalid: GetDefaultAssetType of the reflected type). A
+ *	  type's table is made with its first record; tag keys match the table's keys by name under the portable fold. An
+ *	  upsert or sub-entry with Pending set keeps its tags, by key name, in the store's pending table (SPendingTypeTags)
+ *	  instead, the entry frt.Unknown with Schemaless | StaleTags; a later upsert of the same record replaces them.
+ *	- An edge with TargetName is a name target (ETargetKind::Name): kept unresolved, one target per distinct name.
  *	- No user callback runs inside Commit.
  *
  * Paths are mount paths (RegistryTypes.h) in on-disk spelling. Mount names are "Engine", "Project",

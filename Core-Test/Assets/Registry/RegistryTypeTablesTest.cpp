@@ -1018,4 +1018,25 @@ TEST(RegistryTypeTablesTest, AReloadDropsTheRegistrysOldEpochWorkAndScansWhatItC
 	GAnalyzeGate = nullptr;
 	registry.ShutDown();
 }
+#else
+// Release is monolithic: no game DLL loads, so the tests of Core-TestGame skip, saying why (the store-level tests above run).
+TEST(RegistryTypeTablesTest, TheTestGamesReferencesResolveToEveryCoreAssetTypeAndItsCoreStructsStayCores)
+{
+	GTEST_SKIP() << "Release is monolithic: Core-TestGame exists in Debug and Development only";
+}
+
+TEST(RegistryTypeTablesTest, AReloadReGathersExactlyTheTypesWhoseTagSchemaChanged)
+{
+	GTEST_SKIP() << "Release is monolithic: Core-TestGame exists in Debug and Development only";
+}
+
+TEST(RegistryTypeTablesTest, ASnapshotWrittenUnderOneTypeNumberingLoadsByNameUnderAnother)
+{
+	GTEST_SKIP() << "Release is monolithic: Core-TestGame exists in Debug and Development only";
+}
+
+TEST(RegistryTypeTablesTest, AReloadDropsTheRegistrysOldEpochWorkAndScansWhatItCutShortAgain)
+{
+	GTEST_SKIP() << "Release is monolithic: Core-TestGame exists in Debug and Development only";
+}
 #endif

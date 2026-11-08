@@ -175,6 +175,7 @@ private:
 	{
 		FString Name;
 		uint64 TagSchemaHash = 0u;
+		bool bReflected = false;   // TagSchemaHash is set (the name is used as a reflected type)
 	};
 	std::vector<SEntry> Entries;
 
@@ -200,15 +201,20 @@ private:
 	{
 		const FStringView name = Pending.Name.IsEmpty() ? GetName(Type) : Pending.Name.View();
 		const uint64 index = IndexOfName(name);
+		if (index < Entries.size() && Entries[index].bReflected)
+		{
+			return;   // the hash once per name and delta: a commit of many records of one type hashes its schema once
+		}
 		const uint64 hash = Pending.Name.IsEmpty() ? ComputeTagSchemaHash(IsRecordType(Type) ? Type : reflect::core_types::Get().Unknown)
 			: Pending.TagSchemaHash;
 		if (index == Entries.size())
 		{
-			Entries.push_back(SEntry { FString(name), hash });
+			Entries.push_back(SEntry { FString(name), hash, true });
 		}
 		else
 		{
 			Entries[index].TagSchemaHash = hash;   // a name met first as an asset type
+			Entries[index].bReflected = true;
 		}
 	}
 
@@ -217,7 +223,7 @@ private:
 		const FStringView name = CAssetTypeRegistry::Get().Get(Type).Name;
 		if (IndexOfName(name) == Entries.size())
 		{
-			Entries.push_back(SEntry { FString(name), 0u });
+			Entries.push_back(SEntry { FString(name), 0u, false });
 		}
 	}
 };
