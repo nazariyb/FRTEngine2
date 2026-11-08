@@ -247,12 +247,14 @@ private:
 		Out.AssetType = Route.AssetType;
 	}
 
-	// Schemaless; StaleTags too where a module registering a name may route the document later (an unknown name, a table
-	// whose row type failed), so the next scan of its folder analyzes it again.
+	// Schemaless; StaleTags too only where a module registering a name may route the document later (a `$type` or a table's
+	// `$rowType` that names no registered type), so the next scan of its folder analyzes it again and validate without the
+	// module counts it as waiting (Validation.cpp). A missing `$type` or `$rowType` and a wrong role stay wrong whatever
+	// loads: TYPE001 errors, never waiting (as the CSV importer flags them).
 	static void MarkUnrouted (const SDocumentRoute& Route, SAnalyzeResult& Out)
 	{
 		Out.Flags |= ERecordFlags::Schemaless;
-		if (Route.bUnknownName || Route.Type != reflect::InvalidTypeId)
+		if (Route.bUnknownName)
 		{
 			Out.Flags |= ERecordFlags::StaleTags;
 		}

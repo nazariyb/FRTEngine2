@@ -750,13 +750,14 @@ TEST(DocumentWriters, ValidateWithoutTheGameModuleReportsOneInfoInsteadOfTheDocu
 	tree.WriteDocument("Data/Ghost.frt", "$type: Game.Ghost\nBoo: 1\n", GuidA);
 	tree.WriteDocument("Data/Table.frt", "$type: frt.DataTable\n$rowType: Game.Row\nRows:\n  One: { A: 1 }\n", GuidB);
 	tree.WriteDocument("Data/Wrong.frt", "$type: frt.Texture\nWidth: 4\n", GuidLoot);
+	tree.WriteDocument("Data/Rowless.frt", "$type: frt.DataTable\nRows:\n  One: { A: 1 }\n", GuidChest);
 	CWriterRig rig(tree, true);
 	ASSERT_TRUE(rig.bOpened);
 
 	const std::vector<SDiagnostic> loaded = rig.Validate();
 	EXPECT_NE(Find(loaded, Type001, P("Data/Ghost.frt")), nullptr) << Describe(loaded).CStr();
 	EXPECT_NE(Find(loaded, Type001, P("Data/Table.frt")), nullptr);
-	EXPECT_EQ(CountValidation(loaded).Errors, 3u) << Describe(loaded).CStr();
+	EXPECT_EQ(CountValidation(loaded).Errors, 4u) << Describe(loaded).CStr();
 
 	const std::vector<SDiagnostic> missing = rig.Validate("the game module Game is not built");
 	EXPECT_EQ(Find(missing, Type001, P("Data/Ghost.frt")), nullptr) << Describe(missing).CStr();
@@ -764,12 +765,15 @@ TEST(DocumentWriters, ValidateWithoutTheGameModuleReportsOneInfoInsteadOfTheDocu
 	const SDiagnostic* wrong = Find(missing, Type001, P("Data/Wrong.frt"));
 	ASSERT_NE(wrong, nullptr) << "a wrong role is an error whatever is loaded";
 	EXPECT_EQ(wrong->Severity, ESeverity::Error);
+	const SDiagnostic* rowless = Find(missing, Type001, P("Data/Rowless.frt"));
+	ASSERT_NE(rowless, nullptr) << "so is a table without $rowType: no module gives it one";
+	EXPECT_EQ(rowless->Severity, ESeverity::Error);
 	const SDiagnostic* info = Find(missing, Type001, "/Project");
 	ASSERT_NE(info, nullptr) << Describe(missing).CStr();
 	EXPECT_EQ(info->Severity, ESeverity::Info);
 	EXPECT_TRUE(info->Message.Contains("game module not loaded (the game module Game is not built): 2 documents not checked")) << info->Message.CStr();
 	EXPECT_TRUE(info->Message.Contains("TYPE002")) << info->Message.CStr();
-	EXPECT_EQ(CountValidation(missing).Errors, 1u);
+	EXPECT_EQ(CountValidation(missing).Errors, 2u);
 	EXPECT_EQ(CountValidation(missing).Infos, 1u);
 }
 
