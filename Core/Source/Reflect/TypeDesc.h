@@ -55,9 +55,9 @@ struct SValidateContext;
 using TypeId = uint16;
 inline constexpr TypeId InvalidTypeId = 0xFFFFu;
 
-// The layout of the descriptor structs below. A Debug assert at registration compares a descriptor's LayoutVersion
-// with it; the real gate against a stale module is the ABI check (FRT_GAME_MODULE_ABI), which refuses it before any
-// descriptor is read.
+// The layout of the descriptor structs below. Registration refuses, in every configuration, a descriptor whose
+// LayoutVersion differs (CTypeRegistry::RegisterDescriptor): it guards a descriptor layout change within one ABI
+// version (the KeyField amendment 0e26536 kept FRT_GAME_API_VERSION 8), which the ABI check cannot see.
 inline constexpr uint32 ReflectLayoutVersion = 2u;
 
 /**
@@ -381,7 +381,7 @@ struct SCustomOps
  */
 struct STypeDesc
 {
-	uint32                LayoutVersion = ReflectLayoutVersion;   // Debug-asserted at registration (the ABI gate checks)
+	uint32                LayoutVersion = ReflectLayoutVersion;   // refused at registration when it differs (every configuration)
 	FStringLiteral        Name;                       // "Game.WeaponData": namespaced, never a C++ spelling
 	EKind                 Kind = EKind::Struct;
 	ETypeRole             Role = ETypeRole::Plain;

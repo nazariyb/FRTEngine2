@@ -1,8 +1,9 @@
 // The game module ABI (Engine/GameModule.h, FRT_GAME_API_VERSION; design §6.3.1 "Module ABI", §14.7): every type a game
 // module's image and Core exchange since version 8 - the reflection descriptors, the value and validation types, the
 // registrar, the reference value types and the opaque upgrade handles - has its size and member offsets pinned here.
-// A layout edit to any of them fails to compile until the version is bumped with it (and this file updated in the same
-// commit), so a module built against the old layout can never be loaded as if it matched: the ABI check refuses it.
+// A layout edit to any of them fails to compile until the version is bumped with it - or, for a descriptor change
+// within one ABI version (an S0 amendment), ReflectLayoutVersion is - and this file is updated in the same commit, so a
+// module built against the old layout is refused: by the ABI check, or by registration's LayoutVersion check.
 // The frozen v7 templates (Core-Test/FrozenTemplates/v7, built by FrozenTemplate-<Name>) prove the other half: game code
 // written for version 7 still compiles against these headers without an edit.
 #include <gtest/gtest.h>
