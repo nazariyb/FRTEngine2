@@ -1,6 +1,7 @@
 #include "Assets/Registry/RegistryStore.h"
 
 #include <algorithm>
+#include <compare>
 #include <map>
 #include <unordered_map>
 #include <unordered_set>
@@ -137,6 +138,19 @@ struct CRegistryStore::SWriterState
 	CPagedHashIndex PathTargetCandidates;
 	// Guid targets by GUID (HashGuid).
 	CPagedHashIndex GuidTargets;
+	// Name targets (M5) by HashPrimaryKey of the primary they name ("DataTable:Ammo#Rifle556" by DataTable:Ammo): the
+	// targets to re-resolve when a record of that Alias:Name comes, goes, or is upserted (its rows may have changed).
+	CPagedHashIndex NameTargetsByKey;
+	// What each record adds to SRowReferrerTable (M5): its distinct (FromSub, table row, RowId) row references as of the
+	// last commit that looked at it, so the next one takes away exactly that. Only records with any are listed.
+	struct SRowReference
+	{
+		uint32 FromSub = 0u;
+		uint32 Table = InvalidRow;
+		uint64 RowId = 0u;
+		auto operator<=> (const SRowReference&) const noexcept = default;
+	};
+	std::unordered_map<uint32, std::vector<SRowReference>> RowReferences;
 	std::unordered_map<reflect::TypeId, uint32> TypeTableDrops;   // RefreshTypeTables' drops per type (GetTypeTableDrops)
 	// How many committed records name each companion path (portable fold): CompanionRefs, found by HashPortable
 	// of the path in CompanionRefsByFold.
@@ -1552,6 +1566,7 @@ private:
 		assets.File.Set(Row, InvalidRow, Epoch);
 		assets.TypeRow.Set(Row, InvalidRow, Epoch);
 		--T.LiveRecords;
+		UpdatePrimary(Row);
 		ClearProblems(path, (1u << SourceIndex(EProblemSource::Analyze)) | (1u << SourceIndex(EProblemSource::Registry)), false);
 	}
 
@@ -1678,6 +1693,7 @@ private:
 		WriteEdges(row, Upsert.Edges, path);
 		SetCompanions(row, Upsert.Companions, path);
 		SetRedirects(row, guid, Upsert.Aliases, Upsert.FormerPaths, path);
+		UpdatePrimary(row);
 	}
 
 	// ---------------- Identity: aliases, former paths, METAS, TOMBSTONES (M4) ----------------
@@ -2484,8 +2500,9 @@ private:
 
 	/**
 	 * A name target (ETargetKind::Name, M5): a primary id ("Weapon:Rifle") or a row ("DataTable:Ammo#Rifle556") kept as
-	 * written, one target per distinct text. It stays Unresolved here: resolving names (FindPrimary, FindRow) is the
-	 * query piece's (I5), which re-resolves them when a primary name or row key appears or vanishes.
+	 * written, one target per distinct text. It resolves through the primary directory and the table's rows
+	 * (ResolveTarget), and is listed in NameTargetsByKey under the primary it names, so a commit that adds, removes or
+	 * upserts a record of that Alias:Name re-resolves it. A text that is no "Alias:Name[#Row]" stays Unresolved.
 	 */
 	uint32 GetOrCreateNameTarget (FStringView Name, FStringView Path)
 	{
@@ -2516,7 +2533,225 @@ private:
 		const uint32 row = T.Graph.Targets.Append(target, Epoch);
 		T.Graph.OverflowReverseHead.Append(InvalidRow, Epoch);
 		T.Graph.TargetsByKey.Insert(key, row, Epoch);
+		FStringView alias;
+		FStringView primary;
+		FStringView rowKey;
+		if (SplitPrimaryText(Name, alias, primary, rowKey))
+		{
+			W.NameTargetsByKey.Insert(HashPrimaryKey(alias, primary), row, WriterEpoch);
+		}
+		TargetsToResolve.insert(row);
 		return row;
+	}
+
+	// ---------------- Primary names (§10.2, decision 18; M5) ----------------
+
+	// Remembers that the records named like a primary entry changed: its name targets re-resolve and its duplicates'
+	// NAME001 is recomputed at Finish.
+	void TouchPrimaryKey (uint32 Entry)
+	{
+		TouchedPrimaryKeys.insert(HashPrimaryKey(T.Names.Get(T.Primaries.Alias[Entry]), T.Names.Get(T.Primaries.Name[Entry])));
+	}
+
+	uint32 AddPrimaryEntry (uint32 Row, uint32 AliasId, uint32 NameId)
+	{
+		SPrimaryTable& primaries = T.Primaries;
+		const uint32 entry = primaries.Record.Append(Row, Epoch);
+		primaries.Alias.Append(AliasId, Epoch);
+		primaries.Name.Append(NameId, Epoch);
+		++primaries.Live;
+		T.Indices.PrimaryByName.Insert(HashPrimaryKey(T.Names.Get(AliasId), T.Names.Get(NameId)), entry, Epoch);
+		T.Indices.PrimaryByRecord.Insert(MixRegistryKey(Row), entry, Epoch);
+		return entry;
+	}
+
+	/**
+	 * A record's place in the primary directory after its upsert or removal: its alias (GetPrimaryAlias of its asset and
+	 * reflected types) and name (PrimaryName, else its stem), or no entry. The old and new keys are touched either way:
+	 * a re-upserted table may have other rows, which its row targets must see.
+	 */
+	void UpdatePrimary (uint32 Row)
+	{
+		SPrimaryTable& primaries = T.Primaries;
+		uint32 aliasId = InvalidRow;
+		uint32 nameId = InvalidRow;
+		if (T.Assets.File[Row] != InvalidRow)
+		{
+			const FStringView alias = GetPrimaryAlias(T.Assets.AssetType[Row], T.Assets.Type[Row]);
+			if (!alias.IsEmpty())
+			{
+				aliasId = T.Names.Intern(alias, Epoch);
+				nameId = T.Assets.PrimaryName[Row] != InvalidRow ? T.Assets.PrimaryName[Row] : T.Assets.Name[Row];
+			}
+		}
+		const uint32 entry = FindPrimaryEntry(T, Row);
+		if (entry != InvalidRow)
+		{
+			TouchPrimaryKey(entry);
+			if (primaries.Alias[entry] == aliasId && primaries.Name[entry] == nameId)
+			{
+				return;
+			}
+			T.Indices.PrimaryByName.Erase(HashPrimaryKey(T.Names.Get(primaries.Alias[entry]), T.Names.Get(primaries.Name[entry])), entry, Epoch);
+			T.Indices.PrimaryByRecord.Erase(MixRegistryKey(Row), entry, Epoch);
+			primaries.Record.Set(entry, InvalidRow, Epoch);
+			--primaries.Live;
+		}
+		if (aliasId != InvalidRow && nameId != InvalidRow)
+		{
+			TouchPrimaryKey(AddPrimaryEntry(Row, aliasId, nameId));
+		}
+	}
+
+	// NAME001 (§10.2, §13.4) for a record whose Alias:Name another live record has too, else nothing.
+	std::optional<SDiagnostic> MakeDuplicateNameProblem (uint32 Row, FStringView Path) const
+	{
+		const uint32 entry = FindPrimaryEntry(T, Row);
+		if (entry == InvalidRow)
+		{
+			return std::nullopt;
+		}
+		const FStringView alias = T.Names.Get(T.Primaries.Alias[entry]);
+		const FStringView name = T.Names.Get(T.Primaries.Name[entry]);
+		std::vector<FStringView> others;
+		T.Indices.PrimaryByName.ForEach(HashPrimaryKey(alias, name), [&] (uint32 Other)
+		{
+			const uint32 record = T.Primaries.Record[Other];
+			if (Other != entry && record != InvalidRow && EqualPortable(T.Names.Get(T.Primaries.Name[Other]), name)
+				&& EqualPortable(T.Names.Get(T.Primaries.Alias[Other]), alias))
+			{
+				others.push_back(T.Paths.Get(T.Files.Path[T.Assets.File[record]]));
+			}
+			return true;
+		});
+		if (others.empty())
+		{
+			return std::nullopt;
+		}
+		std::sort(others.begin(), others.end(), [] (FStringView A, FStringView B) { return A.Compare(B) < 0; });
+		FString list;
+		for (size_t i = 0u; i < others.size() && i < 3u; ++i)
+		{
+			list += i == 0u ? "" : ", ";
+			list += others[i];
+		}
+		return MakeRegistryDiagnostic(ESeverity::Error, Name001, Path, FString::Format(
+			"primary name '{}:{}' is also the name of {} ({}{}): neither resolves by name until one is renamed",
+			alias, name, others.size() == 1u ? FString("another asset") : FString::Format("{} other assets", others.size()), list,
+			others.size() > 3u ? ", ..." : ""));
+	}
+
+	// ---------------- Row referrers (§5.2; M5) ----------------
+
+	void AdjustRowReferrers (uint32 TableRow, uint64 RowId, int32 Delta)
+	{
+		SRowReferrerTable& referrers = T.RowReferrers;
+		const uint64 key = HashRowKey(TableRow, RowId);
+		uint32 found = InvalidRow;
+		T.Indices.RowReferrersByRow.ForEach(key, [&] (uint32 Entry)
+		{
+			if (referrers.Table[Entry] == TableRow && referrers.RowId[Entry] == RowId)
+			{
+				found = Entry;
+				return false;
+			}
+			return true;
+		});
+		if (found == InvalidRow)
+		{
+			if (Delta <= 0)
+			{
+				return;
+			}
+			found = referrers.Table.Append(TableRow, Epoch);
+			referrers.RowId.Append(RowId, Epoch);
+			referrers.Count.Append(0u, Epoch);
+			T.Indices.RowReferrersByRow.Insert(key, found, Epoch);
+		}
+		const int64 count = static_cast<int64>(referrers.Count[found]) + Delta;
+		referrers.Count.Set(found, count > 0 ? static_cast<uint32>(count) : 0u, Epoch);
+	}
+
+	// The row references a record's live edges make now (distinct, sorted): resolved targets naming a table row
+	// (GetResolvedSub != 0) through a Row edge or a name target.
+	void CollectRowReferences (uint32 Row, std::vector<SWriterState::SRowReference>& Out) const
+	{
+		Out.clear();
+		if (T.Assets.File[Row] == InvalidRow)
+		{
+			return;
+		}
+		ForEachLiveEdge(T, Row, [&] (uint32 EdgeRef)
+		{
+			const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
+			const STargetRow& target = T.Graph.Targets[edge.Target];
+			if (target.State != ETargetState::Resolved || target.Resolved == InvalidRow
+				|| (!HasAnyFlags(edge.Flags, EDepFlags::Row) && target.Kind != ETargetKind::Name))
+			{
+				return;
+			}
+			const uint64 rowId = GetResolvedSub(T, target);
+			if (rowId != 0u)
+			{
+				Out.push_back(SWriterState::SRowReference { edge.FromSub, target.Resolved, rowId });
+			}
+		});
+		std::sort(Out.begin(), Out.end());
+		Out.erase(std::unique(Out.begin(), Out.end()), Out.end());
+	}
+
+	// Brings SRowReferrerTable up to date with a record's row references (its edges or their targets changed).
+	void UpdateRowReferrers (uint32 Row)
+	{
+		CollectRowReferences(Row, RowReferenceScratch);
+		const auto old = W.RowReferences.find(Row);
+		if (old == W.RowReferences.end())
+		{
+			if (RowReferenceScratch.empty())
+			{
+				return;
+			}
+			for (const SWriterState::SRowReference& reference : RowReferenceScratch)
+			{
+				AdjustRowReferrers(reference.Table, reference.RowId, 1);
+			}
+			W.RowReferences.emplace(Row, RowReferenceScratch);
+			return;
+		}
+		if (old->second == RowReferenceScratch)
+		{
+			return;
+		}
+		// Both lists are sorted: one merge walk takes away what went and adds what came.
+		const std::vector<SWriterState::SRowReference>& before = old->second;
+		size_t i = 0u;
+		size_t j = 0u;
+		while (i < before.size() || j < RowReferenceScratch.size())
+		{
+			if (j == RowReferenceScratch.size() || (i < before.size() && before[i] < RowReferenceScratch[j]))
+			{
+				AdjustRowReferrers(before[i].Table, before[i].RowId, -1);
+				++i;
+			}
+			else if (i == before.size() || RowReferenceScratch[j] < before[i])
+			{
+				AdjustRowReferrers(RowReferenceScratch[j].Table, RowReferenceScratch[j].RowId, 1);
+				++j;
+			}
+			else
+			{
+				++i;
+				++j;
+			}
+		}
+		if (RowReferenceScratch.empty())
+		{
+			W.RowReferences.erase(old);
+		}
+		else
+		{
+			old->second = RowReferenceScratch;
+		}
 	}
 
 	static constexpr uint64 NameTargetSalt = 0x6E616D6574617267ull;   // "nametarg": a name never shares a path target's key
@@ -2620,7 +2855,29 @@ private:
 		result.FilePartLength = 0u;
 		if (Current.Kind == ETargetKind::Name)
 		{
-			return result;   // names resolve through the primary and row indices (I5); until then, Unresolved
+			// The primary directory (a duplicate name resolves nowhere: NAME001), then the table's row by its key; a row
+			// the table lacks leaves the target Unresolved (a dangling row reference).
+			result.TargetSub = 0u;
+			FStringView alias;
+			FStringView name;
+			FStringView rowKey;
+			uint32 primary = InvalidRow;
+			if (!SplitPrimaryText(T.Paths.Get(Current.Text), alias, name, rowKey) || FindPrimaryRows(T, alias, name, primary) != 1u)
+			{
+				return result;
+			}
+			if (!rowKey.IsEmpty())
+			{
+				const uint32 sub = FindTableRow(T, primary, rowKey);
+				if (sub == InvalidRow)
+				{
+					return result;
+				}
+				result.TargetSub = T.SubEntries.SubId[sub];
+			}
+			result.State = ETargetState::Resolved;
+			result.Resolved = primary;
+			return result;
 		}
 		if (Current.Kind == ETargetKind::Guid)
 		{
@@ -3278,6 +3535,7 @@ public:
 		{
 			return false;
 		}
+		AdoptPrimaries(recordCount);
 
 		// Rule files and problems as the replay applies them (they are few, and may report violations).
 		for (const SImageRuleFile& ruleFile : Image.RuleFiles)
@@ -3776,6 +4034,105 @@ private:
 		return Tag.Bits;
 	}
 
+	/**
+	 * The primary directory of the adopted records (UpdatePrimary's entries, in record order), before FinishAdoption
+	 * resolves the name targets that read it. Aliases are looked up once per asset type and reflected type.
+	 */
+	void AdoptPrimaries (uint32 RecordCount)
+	{
+		SPrimaryTable& primaries = T.Primaries;
+		const SAssetsTable& assets = T.Assets;
+		constexpr uint32 NotLooked = ~0u - 1u;
+		std::vector<uint32> aliasOfAsset(CAssetTypeRegistry::Get().GetCount(), NotLooked);
+		std::vector<uint32> aliasOfType(reflect::CTypeRegistry::Get().GetCount(), NotLooked);
+		std::vector<std::pair<uint64, uint32>> byName;
+		std::vector<std::pair<uint64, uint32>> byRecord;
+		for (uint32 row = 0u; row < RecordCount; ++row)
+		{
+			if (assets.File[row] == InvalidRow)
+			{
+				continue;
+			}
+			const EAssetTypeIndex assetType = assets.AssetType[row];
+			const reflect::TypeId type = assets.Type[row];
+			uint32 aliasId = InvalidRow;
+			const uint32 assetIndex = static_cast<uint32>(assetType);
+			if (assetIndex < aliasOfAsset.size())
+			{
+				if (aliasOfAsset[assetIndex] == NotLooked)
+				{
+					const FStringView alias = CAssetTypeRegistry::Get().Get(assetType).PrimaryAlias;
+					aliasOfAsset[assetIndex] = alias.IsEmpty() ? InvalidRow : T.Names.Intern(alias, Epoch);
+				}
+				aliasId = aliasOfAsset[assetIndex];
+			}
+			if (aliasId == InvalidRow && type < aliasOfType.size())
+			{
+				if (aliasOfType[type] == NotLooked)
+				{
+					const FStringView alias = GetPrimaryAlias(EAssetTypeIndex::Invalid, type);
+					aliasOfType[type] = alias.IsEmpty() ? InvalidRow : T.Names.Intern(alias, Epoch);
+				}
+				aliasId = aliasOfType[type];
+			}
+			if (aliasId == InvalidRow)
+			{
+				continue;
+			}
+			const uint32 nameId = assets.PrimaryName[row] != InvalidRow ? assets.PrimaryName[row] : assets.Name[row];
+			if (nameId == InvalidRow)
+			{
+				continue;
+			}
+			const uint32 entry = primaries.Record.Append(row, Epoch);
+			primaries.Alias.Append(aliasId, Epoch);
+			primaries.Name.Append(nameId, Epoch);
+			++primaries.Live;
+			byName.emplace_back(HashPrimaryKey(T.Names.Get(aliasId), T.Names.Get(nameId)), entry);
+			byRecord.emplace_back(MixRegistryKey(row), entry);
+		}
+		T.Indices.PrimaryByName.InsertBulk(byName, Epoch);
+		T.Indices.PrimaryByRecord.InsertBulk(byRecord, Epoch);
+	}
+
+	/**
+	 * SRowReferrerTable of an adopted store, from the resolved targets that name a row (few): each one's live reverse
+	 * entries are its referencing records, counted once per (record, FromSub) as UpdateRowReferrers counts them.
+	 */
+	void AdoptRowReferrers ()
+	{
+		std::vector<std::pair<uint32, SWriterState::SRowReference>> references;
+		const uint32 targetRows = T.Graph.Targets.Size();
+		for (uint32 target = 0u; target < targetRows; ++target)
+		{
+			const STargetRow& row = T.Graph.Targets[target];
+			if (row.State != ETargetState::Resolved || row.Resolved == InvalidRow)
+			{
+				continue;
+			}
+			const uint64 rowId = GetResolvedSub(T, row);
+			if (rowId == 0u)
+			{
+				continue;
+			}
+			ForEachLiveReverseEdge(T, target, [&] (const SReverseEdge& Entry)
+			{
+				const SEdgeRow& edge = GetEdgeRow(T, Entry.Edge);
+				if (HasAnyFlags(edge.Flags, EDepFlags::Row) || row.Kind == ETargetKind::Name)
+				{
+					references.emplace_back(Entry.Source, SWriterState::SRowReference { edge.FromSub, row.Resolved, rowId });
+				}
+			});
+		}
+		std::sort(references.begin(), references.end());
+		references.erase(std::unique(references.begin(), references.end()), references.end());
+		for (const auto& [source, reference] : references)
+		{
+			W.RowReferences[source].push_back(reference);
+			AdjustRowReferrers(reference.Table, reference.RowId, 1);
+		}
+	}
+
 	// Finish for AdoptIntoFreshStore: every target resolved once (the CSR is built: the reverse entries name their
 	// sources), then Registry problems for the records whose edges carry REF006 or PATH001, problem counts,
 	// intervals.
@@ -3817,6 +4174,17 @@ private:
 			byResolved.insert(byResolved.end(), chunkResolved[c].begin(), chunkResolved[c].end());
 		}
 		T.Graph.TargetsByResolved.InsertBulk(byResolved, Epoch);
+		AdoptRowReferrers();
+		// NAME001 of the adopted primary names that another record has too.
+		for (uint32 entry = 0u; entry < T.Primaries.Record.Size(); ++entry)
+		{
+			uint32 first = InvalidRow;
+			const uint32 record = T.Primaries.Record[entry];
+			if (record != InvalidRow && FindPrimaryRows(T, T.Names.Get(T.Primaries.Alias[entry]), T.Names.Get(T.Primaries.Name[entry]), first) > 1u)
+			{
+				sources.push_back(record);
+			}
+		}
 		std::sort(sources.begin(), sources.end());
 		sources.erase(std::unique(sources.begin(), sources.end()), sources.end());
 		for (const uint32 source : sources)
@@ -3888,12 +4256,16 @@ private:
 			{
 				for (const SDiagnostic& diagnostic : *T.Problems.Lists[source][subject])
 				{
-					if (diagnostic.Code != Path001 && diagnostic.Code != Ref006)
+					if (diagnostic.Code != Path001 && diagnostic.Code != Ref006 && diagnostic.Code != Name001)
 					{
 						diagnostics.push_back(diagnostic);
 					}
 				}
 			}
+		}
+		if (std::optional<SDiagnostic> duplicate = MakeDuplicateNameProblem(Row, path))
+		{
+			diagnostics.push_back(std::move(*duplicate));
 		}
 		std::unordered_set<uint32> reported;
 		ForEachLiveEdge(T, Row, [&] (uint32 EdgeRef)
@@ -3998,6 +4370,45 @@ private:
 		}
 	}
 
+	// The name targets of the primary names this commit touched, and every live record with such a name (NAME001 is
+	// recomputed for duplicates and for the record a duplicate left alone).
+	void ResolveTouchedPrimaryKeys ()
+	{
+		for (const uint64 key : TouchedPrimaryKeys)
+		{
+			W.NameTargetsByKey.ForEach(key, [&] (uint32 Target)
+			{
+				TargetsToResolve.insert(Target);
+				return true;
+			});
+			T.Indices.PrimaryByName.ForEach(key, [&] (uint32 Entry)
+			{
+				if (T.Primaries.Record[Entry] != InvalidRow)
+				{
+					MarkDirty(T.Primaries.Record[Entry]);
+				}
+				return true;
+			});
+		}
+		TouchedPrimaryKeys.clear();
+	}
+
+	// SRowReferrerTable for the records whose edges or targets changed (Dirty, sorted) and the removed ones.
+	void UpdateRowReferrersOfChanged (const std::vector<uint32>& Dirty)
+	{
+		for (const uint32 row : Dirty)
+		{
+			UpdateRowReferrers(row);
+		}
+		for (const auto& [row, touch] : Touched)
+		{
+			if (T.Assets.File[row] == InvalidRow && !DirtyRecords.contains(row))
+			{
+				UpdateRowReferrers(row);
+			}
+		}
+	}
+
 	void Finish ()
 	{
 		// Targets whose candidate records changed, and the new ones.
@@ -4017,6 +4428,7 @@ private:
 				return true;
 			});
 		}
+		ResolveTouchedPrimaryKeys();
 		std::vector<uint32> targets(TargetsToResolve.begin(), TargetsToResolve.end());
 		std::sort(targets.begin(), targets.end());
 		for (const uint32 target : targets)
@@ -4031,6 +4443,7 @@ private:
 		{
 			RecomputeRegistryProblems(row);
 		}
+		UpdateRowReferrersOfChanged(dirty);
 		// Contract problems of items that have no record (a malformed file upsert, a rule file, a mount): they
 		// replace that subject's Registry list.
 		for (auto& [subject, diagnostics] : PendingViolations)
@@ -4302,6 +4715,7 @@ public:
 				// It has a schema now; the store's StaleTags waits for its pending sub-entries (below).
 				T.Assets.Flags.Set(owner, T.Assets.Flags[owner] & ~(added & ERecordFlags::Schemaless), Epoch);
 				SetPendingAdded(id64, added & ~ERecordFlags::Schemaless);
+				UpdatePrimary(owner);   // its reflected type may give it a primary alias
 			}
 			++bound;
 		}
@@ -4328,6 +4742,53 @@ public:
 		}
 		FlagStale(staleOwners, OutStale);
 		return bound;
+	}
+
+	/**
+	 * What a type commit (RefreshTypeTables) owes the derived state when BindPending moved records to their types: the
+	 * primary names that changed re-resolve their name targets and NAME001, and the records whose targets changed
+	 * recompute their Registry problems, row references and problem counts (Finish's later steps, for these records).
+	 */
+	void FinishTypeNames ()
+	{
+		if (TouchedPrimaryKeys.empty())
+		{
+			return;
+		}
+		ResolveTouchedPrimaryKeys();
+		std::vector<uint32> targets(TargetsToResolve.begin(), TargetsToResolve.end());
+		std::sort(targets.begin(), targets.end());
+		for (const uint32 target : targets)
+		{
+			ApplyTargetResolution(target);
+		}
+		std::vector<uint32> dirty(DirtyRecords.begin(), DirtyRecords.end());
+		std::sort(dirty.begin(), dirty.end());
+		for (const uint32 row : dirty)
+		{
+			RecomputeRegistryProblems(row);
+		}
+		UpdateRowReferrersOfChanged(dirty);
+		std::unordered_set<uint32> counted(dirty.begin(), dirty.end());
+		for (const uint32 subject : DirtySubjects)
+		{
+			const uint32 record = FindRecordOfSubject(T.Paths.Get(T.Problems.Subject[subject]));
+			if (record != InvalidRow)
+			{
+				counted.insert(record);
+			}
+		}
+		for (const uint32 row : counted)
+		{
+			RecomputeProblemCount(row);
+		}
+		for (const auto& [row, touch] : Touched)
+		{
+			if (T.Assets.File[row] != InvalidRow)
+			{
+				T.Assets.ChangedRevision.SetIfChanged(row, Revision, Epoch);
+			}
+		}
 	}
 
 	// Marks the tables of Types bound or not (§6.7 ReleaseTypes), without a revision.
@@ -4394,6 +4855,8 @@ private:
 	std::unordered_set<uint32> DirtySubjects;
 	std::unordered_set<uint32> TargetsToResolve;
 	std::unordered_set<uint64> TouchedGuids;
+	std::unordered_set<uint64> TouchedPrimaryKeys;   // HashPrimaryKey of every primary name this commit added, removed or upserted
+	std::vector<SWriterState::SRowReference> RowReferenceScratch;
 	FStringSetIgnoreCase TouchedRecordPaths;
 	TStringMap<std::vector<SDiagnostic>> PendingViolations;
 	std::vector<uint8> DirtyIntervals;
@@ -4537,6 +5000,7 @@ SStoreTypeRefresh CRegistryStore::RefreshTypes (std::span<const reflect::TypeId>
 	CWriter writer(*this, tables.Revision);
 	writer.DropTypeTables(result.Dropped, result.StaleFiles);
 	result.Bound = writer.BindPending(result.StaleFiles);
+	writer.FinishTypeNames();
 	FinishTypeCommit(writer);
 	return result;
 }
@@ -4669,7 +5133,12 @@ SRegistryMemoryStats CRegistryStore::GetMemoryStats () const
 	const SWriterState& state = *Writer;
 	stats.Writer = GetListsBytes(state.FolderChildren) + GetListsBytes(state.FolderFiles) + state.FileSlot.capacity() * sizeof(uint32)
 		+ state.PathTargetCandidates.GetResidentBytes() + state.GuidTargets.GetResidentBytes() + state.CompanionRefs.capacity() * sizeof(SCompanionRef)
-		+ state.CompanionRefsByFold.GetResidentBytes() + state.CompanionPathIds.GetResidentBytes() + GetTreeMapBytes(state.SubjectsByText);
+		+ state.CompanionRefsByFold.GetResidentBytes() + state.CompanionPathIds.GetResidentBytes() + GetTreeMapBytes(state.SubjectsByText)
+		+ state.NameTargetsByKey.GetResidentBytes();
+	for (const auto& [row, references] : state.RowReferences)
+	{
+		stats.Writer += 48u + references.capacity() * sizeof(SWriterState::SRowReference);   // a node, a bucket, the list
+	}
 	stats.ChangeRing = state.Ring.capacity() * sizeof(SRingEntry);
 	stats.Total += stats.Writer + stats.ChangeRing;
 	return stats;

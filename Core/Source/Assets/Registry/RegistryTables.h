@@ -739,6 +739,48 @@ struct SPendingTypeTags
 }
 
 
+// ---------------- Primary names and row referrers (§5.2, §10.2; M5) ----------------
+
+/**
+ * The per-commit primary directory (§10.1's core, decision 18): one entry per live record that has a primary alias - its
+ * asset type's PrimaryAlias (frt.DataTable "DataTable", frt.InputActionMap "InputMap"), else its reflected type's
+ * (meta::Primary("Weapon")) - and its name: the producer's PrimaryName, else the record's stem ($Name, §10.2). Found
+ * through SRegistryIndices::PrimaryByName by HashPrimaryKey of the two under the portable fold, so `Weapon:rifle` finds
+ * `Weapon:Rifle`; two live entries equal under the fold are a duplicate (NAME001), and neither resolves by name.
+ * Record InvalidRow: a removed entry (its record went or lost its alias; garbage, few).
+ */
+struct SPrimaryTable
+{
+	CPagedColumn<uint32> Record;                          // ASSETS row, InvalidRow = removed
+	CPagedColumn<uint32> Alias;                           // NAMES
+	CPagedColumn<uint32> Name;                            // NAMES
+	uint32 Live = 0u;
+};
+
+/**
+ * Per table row, how many records reference it (§5.2 "RowId -> referrer count", for "used by 3" and the delete dialog):
+ * the distinct (referencing record or sub-entry, table row) pairs among the resolved live edges that name a row (Row
+ * edges, and name targets "DataTable:T#Row"). Entries are keyed by the table's ASSETS row and the RowId (SubId), so
+ * they survive CompactTables; an entry whose count fell to 0 stays (its row may come back) until a load rebuilds them.
+ */
+struct SRowReferrerTable
+{
+	CPagedColumn<uint32> Table;                           // ASSETS row of the table record
+	CPagedColumn<uint64> RowId;                           // the row's SubId
+	CPagedColumn<uint32> Count;
+};
+
+[[nodiscard]] inline uint64 HashPrimaryKey (FStringView Alias, FStringView Name) noexcept
+{
+	return MixRegistryKey(HashPortable(Alias) * 0x9E3779B97F4A7C15ull ^ HashPortable(Name));
+}
+
+[[nodiscard]] inline uint64 HashRowKey (uint32 TableRow, uint64 RowId) noexcept
+{
+	return MixRegistryKey(RowId ^ (static_cast<uint64>(TableRow) * 0xC2B2AE3D27D4EB4Full));
+}
+
+
 // ---------------- Problems ----------------
 
 using FProblemList = std::shared_ptr<const std::vector<SDiagnostic>>;
@@ -769,6 +811,9 @@ struct SRegistryIndices
 	CPagedHashIndex RecordsByFormerPath;      // ASSETS, HashPortable of each former path; several records per key
 	CPagedHashIndex MetaCopiesByGuid;         // METAS rows, HashGuid
 	CPagedHashIndex TombstonesByGuid;         // TOMBSTONES rows, HashGuid
+	CPagedHashIndex PrimaryByName;            // SPrimaryTable rows, HashPrimaryKey(alias, name) (M5)
+	CPagedHashIndex PrimaryByRecord;          // SPrimaryTable rows, MixRegistryKey(ASSETS row) (M5)
+	CPagedHashIndex RowReferrersByRow;        // SRowReferrerTable rows, HashRowKey(table row, RowId) (M5)
 };
 
 
@@ -804,6 +849,8 @@ struct SRegistryTables
 	uint32 MetaOpenFill = 0u;                                    // bytes of the open block in use (this view's)
 	uint64 MetaRawBytes = 0u;                                    // raw bytes of every copy in a block, dead ones too
 	STombstonesTable Tombstones;
+	SPrimaryTable Primaries;                                     // derived per commit and at load, never persisted (M5)
+	SRowReferrerTable RowReferrers;                              // derived per commit and at load, never persisted (M5)
 	SRegistryIndices Indices;
 
 	uint32 LiveMetaCopies = 0u;
@@ -990,6 +1037,27 @@ FRT_CORE_API bool ReadMetaBlock (const SMetaBlock& Block, uint32 OpenFill, std::
 	return sizeof(SMetaBlock) + (Block.bCompressed ? Block.Size : Block.RawSize);
 }
 [[nodiscard]] FRT_CORE_API uint32 FindTombstoneRow (const SRegistryTables& Tables, const SGuid& Guid) noexcept;
+
+/**
+ * Primary names and rows (§10.2, decision 18; M5). SplitPrimaryText splits "Alias:Name" or "Alias:Name#Row" (the text
+ * form of SPrimaryAssetId and of a row reference, §4.4): the alias ends at the first ':', a row key follows the last '#'
+ * (row keys hold neither, §3.6); false when there is no ':' or a part is empty. GetPrimaryAlias: the alias a record of
+ * those types is addressed by - the asset type's PrimaryAlias, else the reflected type's - empty for none.
+ */
+[[nodiscard]] FRT_CORE_API bool SplitPrimaryText (FStringView Text, FStringView& OutAlias, FStringView& OutName, FStringView& OutRow) noexcept;
+[[nodiscard]] FRT_CORE_API FStringView GetPrimaryAlias (EAssetTypeIndex AssetType, reflect::TypeId Type) noexcept;
+// Live SPrimaryTable entries named Alias:Name under the portable fold: how many, and in OutRow the ASSETS row of the one
+// with the lowest entry row (InvalidRow when none). More than one is a NAME001 duplicate: no lookup resolves it.
+FRT_CORE_API uint32 FindPrimaryRows (const SRegistryTables& Tables, FStringView Alias, FStringView Name, uint32& OutRow) noexcept;
+// The live SPrimaryTable row of an ASSETS row, or InvalidRow.
+[[nodiscard]] FRT_CORE_API uint32 FindPrimaryEntry (const SRegistryTables& Tables, uint32 AssetRow) noexcept;
+// The SUBENTRY row of a table record's row: the key byte for byte (by its derived RowId first, then among the record's
+// sub-entries, for a pinned row), else the one row equal to it under the portable fold; InvalidRow for none or several.
+[[nodiscard]] FRT_CORE_API uint32 FindTableRow (const SRegistryTables& Tables, uint32 TableRow, FStringView Key) noexcept;
+// SRowReferrerTable's count for (table, RowId); 0 for none.
+[[nodiscard]] FRT_CORE_API uint32 GetRowReferrerCount (const SRegistryTables& Tables, uint32 TableRow, uint64 RowId) noexcept;
+// The SubId of a table row's key when no pin overrides it: MakeSubId("row:" + Key) (§4.3).
+[[nodiscard]] FRT_CORE_API uint64 MakeRowId (FStringView Key) noexcept;
 
 // The SUBENTRY row an edge of the ASSETS row AssetRow comes from, or InvalidRow for the record itself.
 [[nodiscard]] inline uint32 GetEdgeSourceSub (const SRegistryTables& Tables, uint32 AssetRow, const SEdgeRow& Edge) noexcept

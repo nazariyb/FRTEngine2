@@ -1,13 +1,16 @@
 #pragma once
 
+#include <concepts>
 #include <initializer_list>
 #include <optional>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Assets/AssetId.h"
+#include "Assets/AssetRef.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Containers/String.h"
 
@@ -36,10 +39,37 @@ struct SDiagnostic;
  * - Records selects main assets, table rows, imported sub-assets or all; Order, LimitCount and OffsetCount shape the
  *   result.
  *
- * The reflected forms of §5.7 (OfType<T>(), Where(&T::Field, ...)) arrive with reflection in M5.
+ * The reflected forms of §5.7 (OfType<T>(), Where(&T::Field, ...), M5) are declared here and defined in TypedQuery.h:
+ * include it to call them.
  */
 namespace frt::assets
 {
+/**
+ * Which C++ values a reflected field's tag compares with (TypedQuery.h, §5.7): a bool with a bool, a number with a
+ * number (an int field against 20.5 compares as a real), an enum with its own enum, an FString field with text, an
+ * asset reference with the same reference type. Anything else - a row reference (its 16-byte key has no 64-bit tag form
+ * in M5), a struct, a container, mismatched kinds - does not compile.
+ */
+namespace typed_query
+{
+template <typename T> struct TIsAssetRef : std::false_type {};
+template <typename T> struct TIsAssetRef<TAssetRef<T>> : std::true_type {};
+template <typename T> struct TIsAssetRef<TSoftAssetRef<T>> : std::true_type {};
+
+template <typename T>
+concept CTagNumber = std::is_arithmetic_v<T> && !std::same_as<T, bool>;
+
+template <typename M>
+concept CTagReadable = std::same_as<M, bool> || CTagNumber<M> || std::is_enum_v<M> || std::same_as<M, FString> || TIsAssetRef<M>::value;
+
+template <typename M, typename V>
+concept CTagComparable = (std::same_as<M, bool> && std::same_as<V, bool>)
+	|| (CTagNumber<M> && CTagNumber<V>)
+	|| (std::is_enum_v<M> && std::same_as<V, M>)
+	|| (std::same_as<M, FString> && std::convertible_to<const V&, FStringView>)
+	|| (TIsAssetRef<M>::value && std::same_as<V, M>);
+}
+
 /**
  * The `is:` predicates of §5.8. The text names are kebab-case ("broken-ref"). Unsaved (the editor overlay, M5/M6)
  * parses today but has no data until its milestone, so it matches nothing yet (HasSystemPredicateData).
@@ -202,6 +232,23 @@ struct FRT_CORE_API SAssetQuery
 	SAssetQuery& Text (FStringView Substring);
 	SAssetQuery& OrderBy (FStringView TagName, bool bAscending = true);
 	SAssetQuery& Limit (uint32 Count, uint32 Offset = 0u);
+
+	// ---- Reflected forms (§5.7, M5; defined in TypedQuery.h) ----
+	// The type T names (TTypeTraits<T>::Name), with its derived types unless bIncludeDerived is false.
+	template <typename T>
+	SAssetQuery& OfType (bool bIncludeDerived = true);
+	/**
+	 * A comparison of the reflected field the member pointer names - found by its offset in T (or a base) through the
+	 * type registry, so a renamed member breaks the build, not a query string - with a value it can compare with
+	 * (typed_query::CTagComparable; anything else does not compile). Scopes the query to T when no type term names it.
+	 */
+	template <typename T, typename M, typename V>
+		requires typed_query::CTagComparable<M, V>
+	SAssetQuery& Where (M T::* Field, ECompare Op, const V& Value);
+	// Exists or Missing on a reflected field.
+	template <typename T, typename M>
+		requires typed_query::CTagReadable<M>
+	SAssetQuery& Where (M T::* Field, ECompare Op);
 
 	// True when no component restricts anything (Records, Order and Limit aside): every record of the scope matches.
 	[[nodiscard]] bool IsUnrestricted () const noexcept;

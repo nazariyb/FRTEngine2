@@ -143,6 +143,11 @@ struct SQueryNode
 {
 	std::vector<uint8> AllowedTypes;
 	std::vector<uint8> AdmittedSubAssets;
+	// Decision 28: type terms naming an asset type (type:frt.DataAsset) match ASSETS.AssetType. When a node has any,
+	// AssetTypes holds them (by EAssetTypeIndex) and OwnTypes the reflected types its other type terms named; a record
+	// passes the node when its asset type is in AssetTypes or its reflected type in OwnTypes. Empty: no asset-type term.
+	std::vector<uint8> AssetTypes;
+	std::vector<uint8> OwnTypes;
 	std::vector<std::vector<SColumnTest>> TypeTests;
 	std::vector<SSystemTest> SystemTests;
 	std::vector<SFolderRange> Folders;
@@ -457,23 +462,54 @@ private:
 		if (!Query.Types.empty())
 		{
 			std::vector<uint8> own(typeCount, 0u);
+			std::vector<uint8> ownReflected(typeCount, 0u);
+			std::vector<uint8> ownAssets;
 			AppendSeparator(Describe);
 			Describe += "types:";
 			for (size_t i = 0u; i < Query.Types.size(); ++i)
 			{
 				const SQueryType& term = Query.Types[i];
-				reflect::TypeId type = reflect::InvalidTypeId;
-				if (!ResolveType(term, type))
+				SResolvedType resolved;
+				if (!ResolveType(term, resolved))
 				{
 					return false;
 				}
-				own[type] = 1u;
-				if (IsSubAssetOnlyType(type))
-				{
-					scope.Admitted[type] = 1u;
-				}
 				Describe += i == 0u ? "" : ",";
-				Describe += GetTypeName(type);
+				Describe += resolved.Name;
+				if (resolved.AssetType != EAssetTypeIndex::Invalid)
+				{
+					// An asset type: its records' reflected types are in scope (each record type's default asset type
+					// says which), and the node checks the record's asset type itself.
+					ownAssets.resize(CAssetTypeRegistry::Get().GetCount(), 0u);
+					for (const EAssetTypeIndex assetType : resolved.AssetTypes)
+					{
+						ownAssets[static_cast<uint32>(assetType)] = 1u;
+					}
+					for (uint32 t = 0u; t < typeCount; ++t)
+					{
+						const reflect::TypeId type = static_cast<reflect::TypeId>(t);
+						if (IsRecordType(type) && std::find(resolved.AssetTypes.begin(), resolved.AssetTypes.end(), GetDefaultAssetType(type))
+							!= resolved.AssetTypes.end())
+						{
+							own[t] = 1u;
+						}
+					}
+					continue;
+				}
+				for (const reflect::TypeId type : resolved.Types)
+				{
+					own[type] = 1u;
+					ownReflected[type] = 1u;
+					if (IsSubAssetOnlyType(type))
+					{
+						scope.Admitted[type] = 1u;
+					}
+				}
+			}
+			if (!ownAssets.empty())
+			{
+				Out.AssetTypes = std::move(ownAssets);
+				Out.OwnTypes = std::move(ownReflected);
 			}
 			for (uint32 t = 0u; t < typeCount; ++t)
 			{
@@ -602,56 +638,168 @@ private:
 		}
 
 		const bool bOtherRowTests = !Out.Folders.empty() || !Out.Labels.empty() || Out.bHasGuids || Out.bHasTables || !Out.Texts.empty()
-			|| !Out.Graph.empty() || !Out.Is.empty() || !Out.AnyOf.empty();
+			|| !Out.Graph.empty() || !Out.Is.empty() || !Out.AnyOf.empty() || !Out.AssetTypes.empty();
 		const bool bAllCheap = std::all_of(Out.SystemTests.begin(), Out.SystemTests.end(), [] (const SSystemTest& Test) { return Test.bCheap; });
 		Out.bHasRowTests = !Out.SystemTests.empty() || bOtherRowTests;
 		Out.bOnlyCheapRowTests = Out.bHasRowTests && !bOtherRowTests && bAllCheap;
 		return true;
 	}
 
+	// A type term resolved (decision 28): reflected types (the type and, with bIncludeDerived, every record type whose
+	// base chain reaches it), or an asset type (AssetType valid; AssetTypes: it and, derived, the asset types whose
+	// Parent chain reaches it).
+	struct SResolvedType
+	{
+		FString Name;
+		std::vector<reflect::TypeId> Types;
+		EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
+		std::vector<EAssetTypeIndex> AssetTypes;
+	};
+
 	/**
-	 * A type term against the record types (reflected, ASSETS.Type): the name under the portable fold, then a former type
-	 * name, then a short name - the segment after the last dot, derived (AssetTypes.h GetShortTypeName) - that exactly
-	 * one record type has. The rest of decision 28 (asset types, derived types) is the query piece's.
+	 * Decision 28 (§5.8): a type name in reflect::CTypeRegistry first (a record type under the portable fold, then a
+	 * former type name), matching ASSETS.Type and SUBENTRY.Type, derived types through BaseName unless the term is exact
+	 * (`type=`); else in CAssetTypeRegistry (its name or a former name under the fold), matching ASSETS.AssetType, so
+	 * `type:frt.DataAsset` lists every data asset. Otherwise a short name - the segment after the last dot - resolved
+	 * when exactly one name across both registries has it under the portable fold (frt.Texture's reflected and asset
+	 * types are one name); several are a positioned error listing them.
 	 */
-	bool ResolveType (const SQueryType& Term, reflect::TypeId& OutType)
+	bool ResolveType (const SQueryType& Term, SResolvedType& Out)
 	{
 		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
-		const SStringEqualIgnoreCase equal;
+		const CAssetTypeRegistry& assetTypes = CAssetTypeRegistry::Get();
 		const uint32 typeCount = types.GetCount();
-		for (uint32 t = 0u; t < typeCount; ++t)
+		const uint32 assetTypeCount = assetTypes.GetCount();
+		const FStringView name = Term.Name.View();
+		const auto finishReflected = [&] (reflect::TypeId Type)
 		{
-			if (IsRecordType(static_cast<reflect::TypeId>(t)) && equal(Term.Name.View(), GetTypeName(static_cast<reflect::TypeId>(t))))
+			Out.Name = FString(GetTypeName(Type));
+			Out.Types.push_back(Type);
+			if (!Term.bIncludeDerived)
 			{
-				OutType = static_cast<reflect::TypeId>(t);
 				return true;
 			}
-		}
-		if (const reflect::STypeLookup found = types.Find(Term.Name.View()); IsRecordType(found.Type))
-		{
-			OutType = found.Type;
+			for (uint32 t = 0u; t < typeCount; ++t)
+			{
+				const reflect::TypeId candidate = static_cast<reflect::TypeId>(t);
+				if (candidate == Type || !IsRecordType(candidate))
+				{
+					continue;
+				}
+				// The base chain, bounded by the type count, so a malformed cycle cannot loop.
+				const reflect::STypeInfo* info = types.Get(candidate);
+				for (uint32 depth = 0u; info != nullptr && info->Base != reflect::InvalidTypeId && depth < typeCount; ++depth)
+				{
+					if (info->Base == Type)
+					{
+						Out.Types.push_back(candidate);
+						break;
+					}
+					info = types.Get(info->Base);
+				}
+			}
 			return true;
-		}
-		FString shortNames;
-		uint32 matches = 0u;
+		};
+		const auto finishAsset = [&] (EAssetTypeIndex AssetType)
+		{
+			Out.Name = FString(assetTypes.Get(AssetType).Name);
+			Out.AssetType = AssetType;
+			Out.AssetTypes.push_back(AssetType);
+			if (!Term.bIncludeDerived)
+			{
+				return true;
+			}
+			for (uint32 a = 0u; a < assetTypeCount; ++a)
+			{
+				const EAssetTypeIndex candidate = static_cast<EAssetTypeIndex>(a);
+				FStringView parent = assetTypes.Get(candidate).Parent;
+				for (uint32 depth = 0u; candidate != AssetType && !parent.IsEmpty() && depth < assetTypeCount; ++depth)
+				{
+					const std::optional<EAssetTypeIndex> parentType = assetTypes.FindExact(parent);
+					if (!parentType)
+					{
+						break;
+					}
+					if (*parentType == AssetType)
+					{
+						Out.AssetTypes.push_back(candidate);
+						break;
+					}
+					parent = assetTypes.Get(*parentType).Parent;
+				}
+			}
+			return true;
+		};
+
+		// The dotted name, then a former name: the type registry first.
 		for (uint32 t = 0u; t < typeCount; ++t)
 		{
-			const FStringView name = GetTypeName(static_cast<reflect::TypeId>(t));
-			if (IsRecordType(static_cast<reflect::TypeId>(t)) && equal(Term.Name.View(), GetShortTypeName(name)))
+			if (IsRecordType(static_cast<reflect::TypeId>(t)) && EqualPortable(name, GetTypeName(static_cast<reflect::TypeId>(t))))
 			{
-				shortNames += matches == 0u ? "" : ", ";
-				shortNames += name;
-				OutType = static_cast<reflect::TypeId>(t);
-				++matches;
+				return finishReflected(static_cast<reflect::TypeId>(t));
 			}
 		}
-		if (matches == 1u)
+		if (const reflect::STypeLookup found = types.Find(name); IsRecordType(found.Type))
 		{
-			return true;
+			return finishReflected(found.Type);
 		}
-		if (matches > 1u)
+		for (uint32 a = 0u; a < assetTypeCount; ++a)
 		{
-			return Fail(Term.Column, FString::Format("type '{}' names several types ({}): write the dotted name", Term.Name, shortNames));
+			const SAssetTypeEntry& entry = assetTypes.Get(static_cast<EAssetTypeIndex>(a));
+			bool bNamed = EqualPortable(name, entry.Name);
+			for (const FStringView former : entry.FormerNames)
+			{
+				bNamed = bNamed || EqualPortable(name, former);
+			}
+			if (bNamed)
+			{
+				return finishAsset(static_cast<EAssetTypeIndex>(a));
+			}
+		}
+
+		// A short name across both registries, one name counted once.
+		std::vector<FStringView> names;
+		std::vector<reflect::TypeId> reflectedMatches;
+		std::vector<EAssetTypeIndex> assetMatches;
+		const auto addName = [&] (FStringView Full)
+		{
+			if (std::none_of(names.begin(), names.end(), [&] (FStringView Known) { return EqualPortable(Known, Full); }))
+			{
+				names.push_back(Full);
+			}
+		};
+		for (uint32 t = 0u; t < typeCount; ++t)
+		{
+			const FStringView full = GetTypeName(static_cast<reflect::TypeId>(t));
+			if (IsRecordType(static_cast<reflect::TypeId>(t)) && EqualPortable(name, GetShortTypeName(full)))
+			{
+				reflectedMatches.push_back(static_cast<reflect::TypeId>(t));
+				addName(full);
+			}
+		}
+		for (uint32 a = 0u; a < assetTypeCount; ++a)
+		{
+			const SAssetTypeEntry& entry = assetTypes.Get(static_cast<EAssetTypeIndex>(a));
+			if (EqualPortable(name, entry.ShortName))
+			{
+				assetMatches.push_back(static_cast<EAssetTypeIndex>(a));
+				addName(entry.Name);
+			}
+		}
+		if (names.size() == 1u)
+		{
+			return !reflectedMatches.empty() ? finishReflected(reflectedMatches.front()) : finishAsset(assetMatches.front());
+		}
+		if (names.size() > 1u)
+		{
+			std::sort(names.begin(), names.end(), [] (FStringView A, FStringView B) { return A.Compare(B) < 0; });
+			FString list;
+			for (const FStringView full : names)
+			{
+				list += list.IsEmpty() ? "" : ", ";
+				list += full;
+			}
+			return Fail(Term.Column, FString::Format("type '{}' names several types ({}): write the dotted name", Term.Name, list));
 		}
 		return Fail(Term.Column, FString::Format("unknown type '{}'", Term.Name));
 	}
@@ -711,7 +859,10 @@ private:
 			test.Key = desc.Index;
 			test.KeyType = desc.Type;
 			test.bMulti = HasAnyFlags(desc.Flags, ETagFlags::MultiValue);
-			if (!CompileTagValues(Predicate, FString::Format("{}.{}", typeName, desc.Name).View(), desc.Type, test.Op, test.Kind, test.Values))
+			EnumType = desc.Type == ETagType::Enum ? FindEnumOfKey(static_cast<reflect::TypeId>(t), desc.Name) : reflect::InvalidTypeId;
+			const bool bCompiled = CompileTagValues(Predicate, FString::Format("{}.{}", typeName, desc.Name).View(), desc.Type, test.Op, test.Kind, test.Values);
+			EnumType = reflect::InvalidTypeId;
+			if (!bCompiled)
 			{
 				return false;
 			}
@@ -799,6 +950,56 @@ private:
 		return true;
 	}
 
+	// The enum type of an Enum tag key of a record type (the registry's key of that name; its ValueType), else invalid.
+	[[nodiscard]] static reflect::TypeId FindEnumOfKey (reflect::TypeId Type, FStringView KeyName)
+	{
+		const std::optional<uint32> key = FindTagKey(Type, KeyName);
+		if (!key)
+		{
+			return reflect::InvalidTypeId;
+		}
+		const reflect::STagKeyInfo& info = GetTagKeys(Type)[*key];
+		const reflect::STypeInfo* valueType = reflect::CTypeRegistry::Get().Get(info.ValueType);
+		return info.Type == ETagType::Enum && valueType != nullptr && !valueType->EnumEntries.empty() ? info.ValueType : reflect::InvalidTypeId;
+	}
+
+	// An enum literal by its entry's name (decision: `DamageType=Fire`, M5): the name byte for byte, else under the
+	// portable fold; the entry's value as the tag's bits (sign-extended, as gathering stores it).
+	bool ConvertEnumLiteral (const SQueryPredicate& Predicate, FStringView Key, FStringView Text, SCompiledValues& Out)
+	{
+		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(EnumType);
+		const reflect::SEnumEntryInfo* found = nullptr;
+		for (const reflect::SEnumEntryInfo& entry : info->EnumEntries)
+		{
+			if (entry.Name == Text)
+			{
+				found = &entry;
+				break;
+			}
+		}
+		for (const reflect::SEnumEntryInfo& entry : info->EnumEntries)
+		{
+			if (found == nullptr && EqualPortable(entry.Name, Text))
+			{
+				found = &entry;
+			}
+		}
+		if (found != nullptr)
+		{
+			Out.Bits.push_back(static_cast<uint64>(found->Value));
+			return true;
+		}
+		FString names;
+		for (const reflect::SEnumEntryInfo& entry : info->EnumEntries)
+		{
+			names += names.IsEmpty() ? "" : ", ";
+			names += entry.Name;
+		}
+		return Fail(Predicate.Column, FString::Format("{} is an enum of {} ({}): '{}' is none of them", Key, info->Name, names, Text));
+	}
+
+	reflect::TypeId EnumType = reflect::InvalidTypeId;   // the enum of the tag key CompileTagValues is compiling, if any
+
 	// Literal and typed values for a tag key of type KeyType.
 	bool CompileTagValues (const SQueryPredicate& Predicate, FStringView Key, ETagType KeyType, EOp& OutOp, EValueKind& OutKind, SCompiledValues& Out)
 	{
@@ -874,13 +1075,30 @@ private:
 				{
 					return Fail(Predicate.Column, FString::Format("$Type takes a type name, not a {} value", enum_::ToString(value.Type)));
 				}
-				SQueryType term { value.Text, true, Predicate.Column };
-				reflect::TypeId type = reflect::InvalidTypeId;
-				if (!ResolveType(term, type))
+				// $Type is equality (no derived types); an asset type stands for the record types whose records have it.
+				SQueryType term { value.Text, false, Predicate.Column };
+				SResolvedType resolved;
+				if (!ResolveType(term, resolved))
 				{
 					return false;
 				}
-				Out.Bits.push_back(type);
+				if (resolved.AssetType == EAssetTypeIndex::Invalid)
+				{
+					Out.Bits.push_back(resolved.Types.front());
+					continue;
+				}
+				const size_t before = Out.Bits.size();
+				for (uint32 t = 0u; t < GetTypeCount(); ++t)
+				{
+					if (IsRecordType(static_cast<reflect::TypeId>(t)) && GetDefaultAssetType(static_cast<reflect::TypeId>(t)) == resolved.AssetType)
+					{
+						Out.Bits.push_back(t);
+					}
+				}
+				if (Out.Bits.size() == before)
+				{
+					Out.Bits.push_back(reflect::InvalidTypeId);   // no record type has it: matches nothing
+				}
 				continue;
 			}
 			if (Column == ESystemColumn::ImportStatus || Column == ESystemColumn::CookRule)
@@ -1048,7 +1266,16 @@ private:
 				Out.Bits.push_back(*number);
 				return true;
 			}
-			return Fail(column, FString::Format("{} is an enum: compare it by number (enum names arrive with reflection, M5)", Key));
+			if (const std::optional<int64> number = Value.IsQuotedLiteral() ? std::nullopt : text.ToInt64())
+			{
+				Out.Bits.push_back(static_cast<uint64>(*number));   // a negative enum value, sign-extended as stored
+				return true;
+			}
+			if (KeyType == ETagType::Enum && EnumType != reflect::InvalidTypeId)
+			{
+				return ConvertEnumLiteral(Predicate, Key, text, Out);
+			}
+			return Fail(column, FString::Format("{} is an enum of a type this process does not know: compare it by number", Key));
 		case EValueKind::TypeId:
 			break;
 		}
@@ -1135,8 +1362,11 @@ private:
 
 	/**
 	 * A ref:/dep:/table: target or a reference literal: an id (code), a mount path with an optional "#label"
-	 * (FindByPath: the portable fold), else a unique $Name - a file's stem or a sub-entry's label, the exact
-	 * spelling first, else under the portable fold. OutValue: an SRecordId value of this view.
+	 * (FindByPath: the portable fold), a primary id "Alias:Name" or a row "Alias:Name#Row" (§4.4's text forms, through
+	 * the primary directory and FindRow; M5), else a unique $Name - a file's stem or a sub-entry's label, the exact
+	 * spelling first, else under the portable fold. `table:Ammo` tries the table named DataTable:Ammo before the
+	 * $Names. A text with a ':' that names no primary (an imported sub-asset's label, "mesh:Body") is a $Name.
+	 * OutValue: an SRecordId value of this view.
 	 */
 	bool ResolveTarget (FStringView Text, const SAssetId& Id, uint32 Column, FStringView What, uint32& OutValue)
 	{
@@ -1166,6 +1396,40 @@ private:
 				return Fail(Column, FString::Format("{}:{} is ambiguous: {}", What, Text, error.Message));
 			}
 			return Fail(Column, FString::Format("{}:{} names no record", What, Text));
+		}
+		FStringView alias;
+		FStringView primaryName;
+		FStringView rowKey;
+		const bool bPrimaryText = SplitPrimaryText(Text, alias, primaryName, rowKey);
+		if (bPrimaryText || What == FStringView("table"))
+		{
+			if (!bPrimaryText)
+			{
+				rowKey = FStringView();
+				alias = CAssetTypeRegistry::Get().Get(EAssetTypeIndex::DataTable).PrimaryAlias;   // table:Ammo
+				primaryName = Text;
+			}
+			uint32 primary = InvalidRow;
+			const uint32 count = FindPrimaryRows(Tables, alias, primaryName, primary);
+			if (count > 1u)
+			{
+				return Fail(Column, FString::Format("{}:{} names {} assets called {}:{} (NAME001): rename one", What, Text, count, alias, primaryName));
+			}
+			if (count == 1u)
+			{
+				if (rowKey.IsEmpty())
+				{
+					OutValue = primary;
+					return true;
+				}
+				const uint32 sub = FindTableRow(Tables, primary, rowKey);
+				if (sub == InvalidRow)
+				{
+					return Fail(Column, FString::Format("{}:{} names no row '{}' of {}:{}", What, Text, rowKey, alias, primaryName));
+				}
+				OutValue = SubEntryBit | sub;
+				return true;
+			}
 		}
 
 		std::vector<uint32> found;
@@ -1204,7 +1468,7 @@ private:
 		}
 		if (found.empty())
 		{
-			return Fail(Column, FString::Format("{}:{} names no record (give a mount path or a $Name)", What, Text));
+			return Fail(Column, FString::Format("{}:{} names no record (give a mount path, an Alias:Name or a $Name)", What, Text));
 		}
 		FString examples;
 		for (size_t i = 0u; i < found.size() && i < 3u; ++i)
@@ -1561,9 +1825,10 @@ void ForEachSystemValue (const SRegistryTables& Tables, const SQueryPlan* Plan, 
 	return HoldsOrdering(Op, (Value > other) - (Value < other));
 }
 
+// Eq with several values ($Type=<an asset type>: the record types that have it) holds when any is equal.
 [[nodiscard]] bool TestBits (EOp Op, const SCompiledValues& Values, uint64 Value) noexcept
 {
-	if (Op == EOp::In)
+	if (Op == EOp::In || (Op == EOp::Eq && Values.Bits.size() > 1u))
 	{
 		return std::find(Values.Bits.begin(), Values.Bits.end(), Value) != Values.Bits.end();
 	}
@@ -2148,7 +2413,19 @@ private:
 		{
 			return true;
 		}
-		if (Node.bHasGuids && !std::binary_search(Node.Guids.begin(), Node.Guids.end(), Context.Value))
+		if (!Node.AssetTypes.empty())
+		{
+			// An asset-type term (decision 28): the record's ASSETS.AssetType (a sub-entry's: its type's default).
+			const EAssetTypeIndex assetType = Context.Sub != InvalidRow ? GetDefaultAssetType(Context.Type) : Tables.Assets.AssetType[Context.Asset];
+			const uint32 index = static_cast<uint32>(assetType);
+			const bool bAsset = index < Node.AssetTypes.size() && Node.AssetTypes[index] != 0u;
+			const bool bOwn = Context.Type < Node.OwnTypes.size() && Node.OwnTypes[Context.Type] != 0u;
+			if (!bAsset && !bOwn)
+			{
+				return false;
+			}
+		}
+		if (Node.bHasGuids &&!std::binary_search(Node.Guids.begin(), Node.Guids.end(), Context.Value))
 		{
 			return false;
 		}
@@ -3143,20 +3420,121 @@ FString FormatColumnValue (const STagValue& Value)
 	return text;
 }
 
+SColumnFormat GetColumnFormat (const CRegistryView& View, SRecordId Record, FStringView Key)
+{
+	SColumnFormat format;
+	if (!View.IsValid(Record) || Key.StartsWith('$'))
+	{
+		return format;
+	}
+	const SRegistryTables& tables = GetTables(View);
+	const SRowContext context = MakeContext(tables, Record.Value);
+	const CTypeTable* table = FindTypeTable(tables, context.Type);
+	if (table == nullptr)
+	{
+		return format;
+	}
+	for (const STagKeyDesc& desc : table->Keys)
+	{
+		const FStringView name = tables.Names.Get(desc.NameId);
+		if (!EqualPortable(name, Key))
+		{
+			continue;
+		}
+		format.Unit = desc.UnitNameId != InvalidRow ? tables.Names.Get(desc.UnitNameId) : FStringView();
+		if (desc.Type == ETagType::Enum)
+		{
+			if (const std::optional<uint32> key = FindTagKey(context.Type, name))
+			{
+				const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(GetTagKeys(context.Type)[*key].ValueType);
+				if (info != nullptr)
+				{
+					format.EnumEntries = info->EnumEntries;
+				}
+			}
+		}
+		break;
+	}
+	return format;
+}
+
+FString FormatColumnValue (const STagValue& Value, const SColumnFormat& Format)
+{
+	if (Value.Type == ETagType::Enum)
+	{
+		for (const reflect::SEnumEntryInfo& entry : Format.EnumEntries)
+		{
+			if (static_cast<uint64>(entry.Value) == Value.Bits)
+			{
+				return FString(entry.Name);
+			}
+		}
+	}
+	FString text = FormatColumnValue(Value);
+	if (!Format.Unit.IsEmpty() && (Value.Type == ETagType::Int64 || Value.Type == ETagType::Double))
+	{
+		text += ' ';
+		text += Format.Unit;
+	}
+	return text;
+}
+
 FString FormatColumnValues (const CRegistryView& View, SRecordId Record, FStringView Key)
 {
 	FString text;
 	bool bFirst = true;
+	const SColumnFormat format = GetColumnFormat(View, Record, Key);
 	ForEachColumnValue(View, Record, Key, [&] (const STagValue& Value)
 	{
 		if (!bFirst)
 		{
 			text += ", ";
 		}
-		text += FormatColumnValue(Value);
+		text += FormatColumnValue(Value, format);
 		bFirst = false;
 	});
 	return text;
+}
+
+void CollectColumnKeys (const CRegistryView& View, std::span<const SRecordId> Records, std::vector<FString>& Out)
+{
+	Out.clear();
+	const SRegistryTables& tables = GetTables(View);
+	std::vector<uint8> seen;
+	for (const SRecordId record : Records)
+	{
+		if (!View.IsValid(record))
+		{
+			continue;
+		}
+		const reflect::TypeId type = MakeContext(tables, record.Value).Type;
+		if (type < seen.size() && seen[type] != 0u)
+		{
+			continue;
+		}
+		if (type >= seen.size())
+		{
+			seen.resize(static_cast<size_t>(type) + 1u, 0u);
+		}
+		seen[type] = 1u;
+		const CTypeTable* table = FindTypeTable(tables, type);
+		if (table == nullptr)
+		{
+			continue;
+		}
+		for (const STagKeyDesc& desc : table->Keys)
+		{
+			if (HasAnyFlags(desc.Flags, ETagFlags::Hidden))
+			{
+				continue;
+			}
+			const FStringView name = tables.Names.Get(desc.NameId);
+			if (std::none_of(Out.begin(), Out.end(), [&] (const FString& Known) { return EqualPortable(Known.View(), name); }))
+			{
+				Out.emplace_back(name);
+			}
+		}
+	}
 }
 
 std::vector<SRecordId> GetGraphTargets (const SCompiledQuery& Query)
