@@ -25,10 +25,11 @@
  * Size u64; Xxh3 u64 }, then the sections at 16-byte aligned offsets. FormatVersion gates the container only;
  * each section has its own LayoutVersion and checksum (ESnapshotSection lists them). M5 put ASSETS (a record's asset type
  * beside its reflected type, both indices into TYPES, which names reflected and asset types in one table as cooked
- * RECORDS does) and DEPS (an edge's expected type, a TYPES index, and its target kind: path, id or name) at layout 5;
- * TYPETABLES are keyed by type name with this process's keys, and a type name this process lacks keeps its table's tags
- * for its records as pending (SImageTypeSchema; RegistryDelta.h SPendingType) until the type registers. Every other
- * section is at layout 4:
+ * RECORDS does) and DEPS (an edge's expected type, a TYPES index, and its target kind: path, id or name) at layout 5,
+ * then ASSETS at 6 and ALIASES at 5 (bytes unchanged: no file of an intermediate M5 build, whose ASSETS may hold a
+ * two-dot primary name and whose ALIASES the pinned rows' aliases under layout 4, is used); TYPETABLES are keyed by type
+ * name with this process's keys, and a type name this process lacks keeps its table's tags for its records as pending
+ * (SImageTypeSchema; RegistryDelta.h SPendingType) until the type registers. Every other section is at layout 4:
  * M4 filled ALIASES and FORMERPATHS (per record, sparse), METAS and TOMBSTONES (pruned at write after 30 days) at
  * layout 2; layout 3 writes a meta of a file of the image as that file's index (SImageFile::MetaSource), no folder and
  * no name; layout 4 writes METAS as the store keeps it, the copies' blocks of about 64 KiB, each a zstd frame

@@ -32,11 +32,15 @@ using namespace registry_binary;
 // TOMBSTONES, 3 since a meta's FILES entry names its source instead of a folder and a name, 4 since METAS keeps its copies
 // in blocks and names each copy's source file.
 constexpr uint32 SectionLayoutVersion = 4u;
-// M5 bumps exactly the sections whose bytes changed, once: ASSETS (a record's asset type beside its reflected type, both
-// indices into TYPES) and DEPS (an edge's expected type and its target kind, ETargetKind::Name included). A file of an
-// older layout loses those sections and what depends on them (Snapshot.h): its records are analyzed once again.
-constexpr uint32 AssetsLayoutVersion = 5u;
+// M5 bumps the sections whose bytes changed: ASSETS (a record's asset type beside its reflected type, both indices into
+// TYPES) and DEPS (an edge's expected type and its target kind, ETargetKind::Name included) to 5; then ASSETS to 6 and
+// ALIASES to 5 at the cross-piece fixes, with their bytes unchanged, so that no file an intermediate M5 build wrote is
+// used: their ASSETS may hold a two-dot primary name (before decision 21's first-dot stem) and their ALIASES the pinned
+// rows' aliases under layout 4 (K5). A file of an older layout loses those sections and what depends on them
+// (Snapshot.h): its records are analyzed once again, as a BASE (M4) file's are.
+constexpr uint32 AssetsLayoutVersion = 6u;
 constexpr uint32 DepsLayoutVersion = 5u;
+constexpr uint32 AliasesLayoutVersion = 5u;
 
 constexpr uint32 GetSectionLayout (ESnapshotSection Section) noexcept
 {
@@ -44,6 +48,7 @@ constexpr uint32 GetSectionLayout (ESnapshotSection Section) noexcept
 	{
 	case ESnapshotSection::Assets: return AssetsLayoutVersion;
 	case ESnapshotSection::Deps: return DepsLayoutVersion;
+	case ESnapshotSection::Aliases: return AliasesLayoutVersion;
 	default: return SectionLayoutVersion;
 	}
 }

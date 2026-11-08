@@ -290,9 +290,10 @@ held is rebuilt (design §5.3). Every section other than `ASSETS` and `DEPS` is 
 `FORMERPATHS`, `METAS` and `TOMBSTONES` at layout 2, layout 3 writes a meta's `FILES` entry as its source's index, and
 layout 4 writes `METAS` as its blocks (each copy naming its block and its source file), so an older snapshot is not
 used: one cold start. M5 moved `ASSETS` and `DEPS` to layout 5 (two type columns, type names in one `TYPES` table
-indexed by both, `TYPETABLES` keyed by name, an edge's expected type and name targets) and the journal to format 5 (M4's
-identity state of format 4, plus a record's type names and an edge's expected type and name targets); see "First start
-after M5". In memory a meta's row shares its source's path bytes (the path plus `.meta`) and interns no name. Losing
+indexed by both, `TYPETABLES` keyed by name, an edge's expected type and name targets), then `ASSETS` to 6 and `ALIASES`
+to 5 so that no snapshot of an unmerged M5 build is used, and the journal to format 6 (M4's identity state of format 4,
+plus a record's type names, an edge's expected type and name targets, and the computed tags of a deferred step); see
+"First start after M5". In memory a meta's row shares its source's path bytes (the path plus `.meta`) and interns no name. Losing
 `METAS`, `ALIASES` or `FORMERPATHS` re-evaluates the file's mounts, which reads the metas again; losing `TOMBSTONES`
 forgets them. The journal is replayed only beside its own snapshot. The journal holds the deltas committed since the snapshot (one checksummed frame per
 commit; a torn tail is dropped) and is replayed when its header names the snapshot. The **loss contract**: losing any
@@ -589,13 +590,13 @@ registered.
 The first start of an M5 build over a snapshot of an earlier build re-analyzes each record once and re-evaluates every
 mount's rules once, with no separate hash pass (the importers that read a whole file in Analyze - documents, CSV
 tables, legacy materials, legacy input, a glTF's JSON - hash as they read): the TagSchemaHash formula changed
-(defaults, CodeStamp, enum tables), `ASSETS` and `DEPS` moved to layout 5, and importer availability (`DataTable.Csv`,
+(defaults, CodeStamp, enum tables), `ASSETS` moved to layout 6 and `DEPS` to 5, and importer availability (`DataTable.Csv`,
 with a settings type) entered the rules semantics hash. From the second start on nothing is analyzed or hashed
 (`DocumentRestartTest`). Measured over snapshots written by the M4 build, b601924 (Development AssetTool `scan`, its
 `totalMs`, median of 3 on a quiet machine): Demo analyzed 125 records and hashed 46 in 34 ms (the second start: 0 and
 0 in 4 ms); the 20k-file fixture analyzed 16,000 and hashed 2,000 in 462 ms (the second start: 0 and 0 in 88 ms).
-Snapshots written by unmerged M5 builds may keep a two-dot primary name or pinned-row aliases in a layout that
-did not change; delete `Local/Assets` (and `Local/Registry`) of such a checkout once.
+Snapshots written by unmerged M5 builds are handled the same way: their `ASSETS` and `ALIASES` layouts are older, so
+their records are analyzed once again.
 
 ## Version control (M4, `Assets/Vcs/`)
 
