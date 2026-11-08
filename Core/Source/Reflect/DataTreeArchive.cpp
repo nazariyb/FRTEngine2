@@ -101,22 +101,75 @@ void FillError (SDiagnostic* OutError, HDataNode At, FStringView FieldPath, FStr
 	}
 }
 
-// What Id.SubId the reference's own text says, for the writer's check. nullopt: the text gives none.
-std::optional<uint64> GetSubIdOfText (const assets::SArchiveRef& Ref)
+// An importer label's shape, "kind:name": never a native id's '$'.
+bool IsSubLabel (FStringView Text) noexcept
 {
+	return !Text.StartsWith('$') && Text.Contains(':');
+}
+
+// The id of a row with the key "": no row has it (§4.3: a key has one character at least), so a SubId equal to it can
+// only be a row reference that lost its key (MakeRow with an empty one), and no writer or reader takes it as a native id.
+uint64 GetEmptyRowKeyId ()
+{
+	return assets::MakeSubId("row:");
+}
+
+// Whether Ref is one ReadAssetRefNode could give back, so a writer may write it; OutError says why not.
+bool ValidateAssetRef (const assets::SArchiveRef& Ref, FString* OutError)
+{
+	const auto fail = [OutError] (FString Message)
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = std::move(Message);
+		}
+		return false;
+	};
+
+	if (Ref.IsNull())
+	{
+		return true;
+	}
+	if (!Ref.Sub.IsEmpty() && !Ref.Row.IsEmpty())
+	{
+		return fail("a reference has 'sub' or 'row', not both");
+	}
+	for (const auto& [key, text] : { std::pair { SubKey, &Ref.Sub }, std::pair { RowKey, &Ref.Row }, std::pair { PathKey, &Ref.Path } })
+	{
+		if (!text->IsValidUtf8())
+		{
+			return fail(FString::Format("the reference's '{}' is not valid UTF-8", key));
+		}
+	}
+	if (!Ref.Path.IsEmpty() && !assets::IsWellFormedMountPath(Ref.Path))
+	{
+		return fail(FString::Format("the path hint {} is not a mount path", FormatValueForMessage(Ref.Path)));
+	}
+	if (Ref.IsRow())
+	{
+		if (Ref.Id.SubId == 0u)
+		{
+			return fail(FString::Format("the row reference '{}' has no id", Ref.Row));
+		}
+		return true;
+	}
 	if (!Ref.Sub.IsEmpty())
 	{
-		if (Ref.Sub.StartsWith('$'))
+		if (!IsSubLabel(Ref.Sub))
 		{
-			return ParseNativeId(Ref.Sub);
+			return fail(FString::Format("the sub-asset {} is no label (kind:name); a native id goes in Id.SubId alone", FormatValueForMessage(Ref.Sub)));
 		}
-		if (Ref.Sub.Contains(':'))
+		if (assets::MakeSubId(Ref.Sub) != Ref.Id.SubId)
 		{
-			return assets::MakeSubId(Ref.Sub);
+			return fail(FString::Format("the sub-asset {} does not name the reference's SubId {}", FormatValueForMessage(Ref.Sub), FormatNativeId(Ref.Id.SubId)));
 		}
-		return std::nullopt;
+		return true;
 	}
-	return uint64 { 0u };
+	if (Ref.Id.SubId == GetEmptyRowKeyId())
+	{
+		return fail("the reference names a row without a key (a row key is not empty)");
+	}
+	return true;
 }
 
 template <typename T>
@@ -287,23 +340,29 @@ bool ReadAssetRefNode (HDataNode Node, assets::SArchiveRef& Out, SDiagnostic* Ou
 	}
 	if (sub)
 	{
-		std::optional<uint64> subId;
-		if (sub->StartsWith('$'))
+		if (IsSubLabel(*sub))
 		{
-			subId = ParseNativeId(*sub);
+			ref.Id.SubId = assets::MakeSubId(*sub);
+			ref.Sub = FString(*sub);
 		}
-		else if (sub->Contains(':'))
+		else
 		{
-			subId = assets::MakeSubId(*sub);
+			// A native id: Id.SubId alone, so "$3F9C..." and "$3f9c..." are one reference, and its text comes back lowercase.
+			const std::optional<uint64> nativeId = ParseNativeId(*sub);
+			if (!nativeId)
+			{
+				FillError(OutError, Node.FindChild(SubKey), SubKey,
+					FString::Format("the sub-asset {} is neither a label (kind:name) nor $ and 16 hex digits", FormatValueForMessage(*sub)));
+				return false;
+			}
+			if (*nativeId == GetEmptyRowKeyId())
+			{
+				FillError(OutError, Node.FindChild(SubKey), SubKey,
+					FString::Format("the sub-asset {} is the id of a row without a key", FormatValueForMessage(*sub)));
+				return false;
+			}
+			ref.Id.SubId = *nativeId;
 		}
-		if (!subId)
-		{
-			FillError(OutError, Node.FindChild(SubKey), SubKey,
-				FString::Format("the sub-asset {} is neither a label (kind:name) nor $ and 16 hex digits", FormatValueForMessage(*sub)));
-			return false;
-		}
-		ref.Id.SubId = *subId;
-		ref.Sub = FString(*sub);
 	}
 	else if (row)
 	{
@@ -343,45 +402,13 @@ bool ReadAssetRefNode (HDataNode Node, assets::SArchiveRef& Out, SDiagnostic* Ou
 
 bool WriteAssetRefNode (CDataTreeBuilder& Builder, const assets::SArchiveRef& Ref, FString* OutError)
 {
-	const auto fail = [OutError] (FString Message)
+	if (!ValidateAssetRef(Ref, OutError))
 	{
-		if (OutError != nullptr)
-		{
-			*OutError = std::move(Message);
-		}
 		return false;
-	};
-
+	}
 	if (Ref.IsNull())
 	{
 		return Builder.Null(0u, 0u);
-	}
-	if (!Ref.Sub.IsEmpty() && !Ref.Row.IsEmpty())
-	{
-		return fail("a reference has 'sub' or 'row', not both");
-	}
-	if (!Ref.Path.IsEmpty() && !assets::IsWellFormedMountPath(Ref.Path))
-	{
-		return fail(FString::Format("the path hint {} is not a mount path", FormatValueForMessage(Ref.Path)));
-	}
-	if (Ref.IsRow())
-	{
-		if (Ref.Id.SubId == 0u)
-		{
-			return fail(FString::Format("the row reference '{}' has no id", Ref.Row));
-		}
-	}
-	else
-	{
-		const std::optional<uint64> textId = GetSubIdOfText(Ref);
-		if (!textId)
-		{
-			return fail(FString::Format("the sub-asset {} is neither a label (kind:name) nor $ and 16 hex digits", FormatValueForMessage(Ref.Sub)));
-		}
-		if (!Ref.Sub.IsEmpty() && *textId != Ref.Id.SubId)
-		{
-			return fail(FString::Format("the sub-asset {} does not name the reference's SubId {}", FormatValueForMessage(Ref.Sub), FormatNativeId(Ref.Id.SubId)));
-		}
 	}
 
 	bool bOk = Builder.BeginMap(0u, 0u, ECollectionStyle::Flow);
@@ -409,18 +436,6 @@ bool WriteAssetRefNode (CDataTreeBuilder& Builder, const assets::SArchiveRef& Re
 	}
 	bOk = bOk && Builder.End();
 	return bOk;
-}
-
-bool IsTypedPlainScalar (FStringView Text)
-{
-	CDataTreeBuilder builder;
-	CDataTree tree;
-	if (!builder.Scalar(Text, EScalarStyle::Plain, 0u, 0u) || !builder.Finish(tree))
-	{
-		return false;
-	}
-	const HDataNode node = tree.GetRoot();
-	return node.IsNull() || node.AsBool().has_value() || node.AsInt64().has_value() || node.AsDouble().has_value();
 }
 
 
@@ -547,11 +562,18 @@ bool CTreeReadArchive::Read (FStringLiteral Name, uint64& V)
 				return std::nullopt;
 			}
 		}
-		if (const std::optional<int64> value = Node.AsInt64(&Error))
+		// What else the strict read takes ("-0", "-00", a negative number): the value decides.
+		const std::optional<int64> value = Node.AsInt64(&Error);
+		if (!value)
+		{
+			return std::nullopt;
+		}
+		if (*value < 0)
 		{
 			SetRangeError(Error, Node, FString::Format("the integer {} is outside the range of uint64 (0..{})", *value, std::numeric_limits<uint64>::max()));
+			return std::nullopt;
 		}
-		return std::nullopt;
+		return static_cast<uint64>(*value);
 	});
 }
 
@@ -675,8 +697,15 @@ void CTreeReadArchive::EndMap ()
 
 FStringView CTreeReadArchive::GetKey (uint32 Index) const
 {
-	const SFrame& top = Frames.back();
-	return top.Kind == EFrame::Map ? top.Node.GetKey(Index) : FStringView();
+	// The innermost open map, also from inside one of its entries.
+	for (auto frame = Frames.rbegin(); frame != Frames.rend(); ++frame)
+	{
+		if (frame->Kind == EFrame::Map)
+		{
+			return Index < frame->Node.GetCount() ? frame->Node.GetKey(Index) : FStringView();
+		}
+	}
+	return FStringView();
 }
 
 bool CTreeReadArchive::BeginItem (uint32 Index)
@@ -812,6 +841,11 @@ bool CTreeWriteArchive::BeginValue (FStringView Name)
 			if (Name.IsEmpty())
 			{
 				Misuse(segment, "a value of a group needs a name (\"\" names an array item or a map entry's value)");
+				return false;
+			}
+			if (!top.Keys.emplace(static_cast<std::string_view>(Name)).second)
+			{
+				Misuse(segment, FString::Format("the key '{}' is in the map already", Name));
 				return false;
 			}
 			return Builder.Key(Name, 0u, 0u);
@@ -1004,6 +1038,11 @@ void CTreeWriteArchive::Key (FStringView Key)
 		Misuse({}, Key.IsEmpty() ? FString("an empty key") : FString("a key that is not valid UTF-8"));
 		return;
 	}
+	if (!top.Keys.emplace(static_cast<std::string_view>(Key)).second)
+	{
+		Misuse(Key, FString::Format("the key '{}' is in the map already", Key));
+		return;
+	}
 	++top.Written;
 	top.bKeyPending = true;
 	top.PendingKey = FString(Key);
@@ -1035,10 +1074,9 @@ void CTreeWriteArchive::WriteSubtree (FStringLiteral Name, HDataNode Node)
 void CTreeWriteArchive::WriteAssetRef (FStringLiteral Name, const assets::SArchiveRef& Ref)
 {
 	const FString segment = GetSegment(Name);
-	// Checked before anything is written: WriteAssetRefNode refuses before its first event.
-	CDataTreeBuilder probe;
+	// Checked before anything is written, so a refused reference leaves no half-written value.
 	FString error;
-	if (!WriteAssetRefNode(probe, Ref, &error))
+	if (!ValidateAssetRef(Ref, &error))
 	{
 		Misuse(segment, error);
 		return;
@@ -1078,7 +1116,7 @@ bool CTreeWriteArchive::Finish (CDataTree& Out, SDiagnostic* OutError)
 	{
 		if (!HasErrors())
 		{
-			// The builder's own refusal (a duplicate key), not reported yet.
+			// The builder's own refusal, not reported yet (the archive refuses a duplicate key itself, with its path).
 			AddDiagnostic(error, {});
 		}
 		if (OutError != nullptr)

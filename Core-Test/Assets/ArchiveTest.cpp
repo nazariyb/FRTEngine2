@@ -594,6 +594,10 @@ TYPED_TEST(ArchiveKinds, MapsKeepTheirDataKeysInOrder)
 				EXPECT_EQ(Ar.GetKey(i), FStringView(keys[i]));
 				ASSERT_TRUE(Ar.BeginItem(i));
 				EXPECT_EQ(Ar.GetFieldPath(), FString::Format("FireModes.{}", keys[i]));
+				// The map's keys stay readable from inside its entries, until EndMap.
+				EXPECT_EQ(Ar.GetKey(i), FStringView(keys[i]));
+				EXPECT_EQ(Ar.GetKey(0u), FStringView(keys[0]));
+				EXPECT_EQ(Ar.GetKey(count), FStringView());
 				int32 rate = 0;
 				EXPECT_TRUE(Ar.Read("RoundsPerMinute", rate));
 				EXPECT_EQ(rate, static_cast<int32>(100u * (i + 1u)));
@@ -618,6 +622,7 @@ TYPED_TEST(ArchiveKinds, MapsKeepTheirDataKeysInOrder)
 			ASSERT_TRUE(Ar.BeginMap("None", count));
 			EXPECT_EQ(count, 0u);
 			Ar.EndMap();
+			EXPECT_EQ(Ar.GetKey(0u), FStringView());   // no map open
 
 			// A map read as a group reads its literal keys.
 			ASSERT_TRUE(Ar.BeginGroup("Labels"));
@@ -705,11 +710,14 @@ TYPED_TEST(ArchiveKinds, ReferencesRoundTripInEveryForm)
 		[&]
 		{
 			assets::SArchiveRef ref = assets::SArchiveRef::MakeAsset(guid, "/Project/Characters/Hero/Hero.gltf");
-			ref.Id.SubId = 0x3f9c0a7e5d21b864ull;
-			ref.Sub = "$3f9c0a7e5d21b864";
+			ref.Id.SubId = 0x3f9c0a7e5d21b864ull;   // a native id: Id.SubId alone
 			return ref;
 		}(),
 		assets::SArchiveRef::MakeRow(other, "Rifle556", "/Project/Data/Ammo.frt"),
+		// Row keys §4.3 allows that spell a boolean or null: a reference's values are text whatever they spell.
+		assets::SArchiveRef::MakeRow(other, "true", "/Project/Data/Ammo.frt"),
+		assets::SArchiveRef::MakeRow(other, "null"),
+		assets::SArchiveRef::MakeRow(other, "false", {}, 0x0123456789abcdefull),
 		assets::SArchiveRef::MakeRow(other, "Shotgun12ga", "/Project/Data/Ammo.frt", 0x4c1f9e27a05d3b68ull),
 		assets::SArchiveRef {},
 	};
@@ -946,7 +954,10 @@ TEST(Archive, MalformedValuesAreReportedAndLeaveTheFieldAsItWas)
 		"Ref7: { $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, row: Rifle, id: $12 }\n"
 		"Ref8: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50\n"
 		"Ref9: { $asset: [1] }\n"
-		"NullRef: { $asset: null, path: /Project/Gone.png }\n");
+		"NullRef: { $asset: null, path: /Project/Gone.png }\n"
+		"MinusZero: -0\n"
+		"MinusZeros: -00\n"
+		+ FString::Format("EmptyRowId: {{ $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, sub: ${:016x} }}\n", assets::MakeSubId("row:")));
 	reflect::CTreeReadArchive ar(tree.GetRoot());
 
 	size_t expected = 0u;
@@ -1008,6 +1019,7 @@ TEST(Archive, MalformedValuesAreReportedAndLeaveTheFieldAsItWas)
 	expectReported(ar.ReadAssetRef("Ref7", ref), "Ref7.id");
 	expectReported(ar.ReadAssetRef("Ref8", ref), "Ref8");
 	expectReported(ar.ReadAssetRef("Ref9", ref), "Ref9.$asset");
+	expectReported(ar.ReadAssetRef("EmptyRowId", ref), "EmptyRowId.sub");   // the id of a row without a key
 	EXPECT_EQ(ref, before);
 
 	// `null` and `$asset: null` are the null reference.
@@ -1016,7 +1028,20 @@ TEST(Archive, MalformedValuesAreReportedAndLeaveTheFieldAsItWas)
 	ref = before;
 	EXPECT_TRUE(ar.ReadAssetRef("NullRef", ref));
 	EXPECT_TRUE(ref.IsNull());
-	EXPECT_EQ(ar.GetDiagnostics().size(), expected);
+
+	// "-0" is a YAML 1.2 core integer, and its value 0 fits every integer type, the widest unsigned one too.
+	const auto expectZero = [&] (FStringLiteral Name)
+	{
+		uint64 zero64 = 5u;
+		EXPECT_TRUE(ar.Read(Name, zero64)) << Name.CStr();
+		EXPECT_EQ(zero64, 0u);
+		uint32 zero32 = 5u;
+		EXPECT_TRUE(ar.Read(Name, zero32)) << Name.CStr();
+		EXPECT_EQ(zero32, 0u);
+	};
+	expectZero("MinusZero");
+	expectZero("MinusZeros");
+	EXPECT_EQ(ar.GetDiagnostics().size(), expected) << DescribeDiagnostics(ar.GetDiagnostics()).CStr();
 }
 
 TEST(Archive, ReferenceIdsFollowTheTextRules)
@@ -1026,12 +1051,34 @@ TEST(Archive, ReferenceIdsFollowTheTextRules)
 	// A native id of zero names a sub-asset, never the main asset: it is 1, as MakeSubId's remap.
 	const reflect::CDataTree tree = Parse(
 		"Zero: { $asset: 2D8F1E4A-6B3C-4D5E-8F9A-0B1C2D3E4F50, sub: $0000000000000000 }\n"
+		"Upper: { $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, sub: \"$3F9C0A7E5D21B864\" }\n"
+		"Lower: { $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, sub: $3f9c0a7e5d21b864 }\n"
 		"Row: { $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, row: Rifle }\n");
 	reflect::CTreeReadArchive reader(tree.GetRoot());
 	assets::SArchiveRef zero;
 	ASSERT_TRUE(reader.ReadAssetRef("Zero", zero));
 	EXPECT_EQ(zero.Id.Guid, guid);   // any spelling SGuid::Parse takes
 	EXPECT_EQ(zero.Id.SubId, 1u);
+	EXPECT_TRUE(zero.Sub.IsEmpty());
+	// One reference, one SArchiveRef: the case of a native id's digits is no part of it.
+	assets::SArchiveRef upper;
+	assets::SArchiveRef lower;
+	ASSERT_TRUE(reader.ReadAssetRef("Upper", upper));
+	ASSERT_TRUE(reader.ReadAssetRef("Lower", lower));
+	assets::SArchiveRef native = assets::SArchiveRef::MakeAsset(guid);
+	native.Id.SubId = 0x3f9c0a7e5d21b864ull;
+	EXPECT_EQ(upper, native);
+	EXPECT_EQ(lower, native);
+	{
+		reflect::CTreeWriteArchive again;
+		again.WriteAssetRef("Zero", zero);
+		again.WriteAssetRef("Upper", upper);
+		reflect::CDataTree rewritten;
+		ASSERT_TRUE(again.Finish(rewritten));
+		EXPECT_EQ(Emit(rewritten),
+			"Zero: { $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, sub: $0000000000000001 }\n"
+			"Upper: { $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, sub: $3f9c0a7e5d21b864 }\n");
+	}
 	assets::SArchiveRef row;
 	ASSERT_TRUE(reader.ReadAssetRef("Row", row));
 	EXPECT_EQ(row.Id.SubId, assets::MakeSubId("row:Rifle"));
@@ -1096,15 +1143,46 @@ TEST(Archive, AMisusedTreeWriterReportsWhereAndGivesNoTree)
 			Ar.WriteAssetRef("", ref);
 			Ar.EndArray();
 		}, "Refs.0", "not both");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.WriteAssetRef("Ammo", assets::SArchiveRef::MakeRow(MakeGuid(GuidText), FStringView("\xFF", 1u))); },
+		"Ammo", "'row' is not valid UTF-8");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.WriteAssetRef("Mesh", assets::SArchiveRef::MakeSub(MakeGuid(GuidText), FStringView("mesh:\xC3", 6u))); },
+		"Mesh", "'sub' is not valid UTF-8");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+		{
+			Ar.WriteAssetRef("Icon", assets::SArchiveRef::MakeAsset(MakeGuid(GuidText), FStringView("/Project/\xFF.png", 14u)));
+		}, "Icon", "'path' is not valid UTF-8");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+		{
+			// A native id is Id.SubId alone; as Sub it would be a second spelling of the same reference.
+			assets::SArchiveRef ref = assets::SArchiveRef::MakeAsset(MakeGuid(GuidText));
+			ref.Id.SubId = 0x3f9c0a7e5d21b864ull;
+			ref.Sub = "$3f9c0a7e5d21b864";
+			Ar.WriteAssetRef("Socket", ref);
+		}, "Socket", "no label");
+	// A row without a key is no row, and no sub-asset either.
+	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.WriteAssetRef("Ammo", assets::SArchiveRef::MakeRow(MakeGuid(GuidText), "")); },
+		"Ammo", "a row without a key");
 
-	// A duplicate key: the builder refuses it when the map ends.
-	reflect::CTreeWriteArchive duplicate;
-	duplicate.Write("Same", int32 { 1 });
-	duplicate.Write("Same", int32 { 2 });
+	// A duplicate key is refused where the second one would have gone, by name in a group or by Key in a map.
+	expectFailure([] (reflect::CTreeWriteArchive& Ar) { Ar.Write("Same", int32 { 1 }); Ar.Write("Same", int32 { 2 }); }, "Same", "in the map already");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+		{
+			Ar.BeginGroup("Stats");
+			Ar.Write("Damage", int32 { 1 });
+			Ar.BeginGroup("Damage");
+			Ar.EndGroup();
+			Ar.EndGroup();
+		}, "Stats.Damage", "in the map already");
+	expectFailure([] (reflect::CTreeWriteArchive& Ar)
+		{
+			Ar.BeginMap("FireModes", 2u);
+			Ar.Key("Burst");
+			Ar.Write("", int32 { 1 });
+			Ar.Key("Burst");
+			Ar.Write("", int32 { 2 });
+			Ar.EndMap();
+		}, "FireModes.Burst", "in the map already");
 	reflect::CDataTree tree;
-	EXPECT_FALSE(duplicate.Finish(tree));
-	EXPECT_TRUE(duplicate.HasErrors());
-	EXPECT_TRUE(tree.IsEmpty());
 
 	// Once finished, nothing more is written.
 	reflect::CTreeWriteArchive finished;
@@ -1134,6 +1212,20 @@ TEST(Archive, AMisusedYamlWriterRefusesToSave)
 		ar.Key("Burst");
 		ar.EndMap();
 		EXPECT_TRUE(ar.GetError().Contains("in the map already")) << ar.GetError().CStr();
+		EXPECT_EQ(ar.GetDiagnostics().front().FieldPath, "Modes.Burst");
+	}
+	{
+		// A named key written twice is refused too, as the tree archive does, instead of overwriting the first.
+		assets::yaml::CYamlWriteArchive ar;
+		ar.BeginGroup("Stats");
+		ar.Write("Damage", int32 { 1 });
+		ar.Write("Damage", int32 { 2 });
+		ar.EndGroup();
+		EXPECT_TRUE(ar.GetError().Contains("in the map already")) << ar.GetError().CStr();
+		ASSERT_FALSE(ar.GetDiagnostics().empty());
+		EXPECT_EQ(ar.GetDiagnostics().front().FieldPath, "Stats.Damage");
+		FString text;
+		EXPECT_FALSE(ar.SaveToText(text));
 	}
 	{
 		// yaml-cpp decides quoting by the text: a quoted '1' would come back a number, so it is refused; a quoted word
@@ -1148,6 +1240,49 @@ TEST(Archive, AMisusedYamlWriterRefusesToSave)
 		EXPECT_EQ(ar.GetDiagnostics().back().FieldPath, "Section");
 		EXPECT_FALSE(ar.SaveToFile(std::filesystem::temp_directory_path() / "FRT Archive Тест never written.yml"));
 	}
+}
+
+TEST(Archive, TheYamlArchiveStoresQuotedNullSpellingsAsText)
+{
+	// yaml-cpp quotes every null spelling itself, so quoted ones are stored and come back as text, not refused.
+	FRT_TEST_MEMORY_POOL();
+	const reflect::CDataTree section = Parse("Empty: \"\"\nWord: \"null\"\nTilde: '~'\nPlainNull: ~\n");
+	FString text;
+	{
+		assets::yaml::CYamlWriteArchive writer;
+		writer.WriteSubtree("Section", section.GetRoot());
+		EXPECT_TRUE(writer.GetError().IsEmpty()) << writer.GetError().CStr();
+		ASSERT_TRUE(writer.SaveToText(text));
+	}
+	assets::yaml::CYamlReadArchive reader;
+	ASSERT_TRUE(reader.LoadFromText(text)) << text.CStr();
+	reflect::CDataTree read;
+	ASSERT_TRUE(reader.ReadSubtree("Section", read)) << text.CStr();
+	EXPECT_TRUE(reflect::IsSameContent(read, section)) << text.CStr();
+	ASSERT_TRUE(reader.BeginGroup("Section"));
+	FString value("kept");
+	EXPECT_TRUE(reader.Read("Empty", value));
+	EXPECT_EQ(value, "");
+	EXPECT_TRUE(reader.Read("Word", value));
+	EXPECT_EQ(value, "null");
+	EXPECT_FALSE(reader.Has("PlainNull"));
+	reader.EndGroup();
+}
+
+TEST(Archive, AFieldPathTakenEarlierStaysWhatItWas)
+{
+	// GetFieldPath is a copy: the archive's own path changes with every Begin and End after it.
+	const reflect::CDataTree tree = Parse("Outer:\n  A: { x: 1 }\n  B: { x: 2 }\n");
+	reflect::CTreeReadArchive ar(tree.GetRoot());
+	ASSERT_TRUE(ar.BeginGroup("Outer"));
+	ASSERT_TRUE(ar.BeginGroup("A"));
+	const auto where = ar.GetFieldPath();
+	ar.EndGroup();
+	ASSERT_TRUE(ar.BeginGroup("B"));
+	EXPECT_EQ(ar.GetFieldPath(), "Outer.B");
+	EXPECT_EQ(where, "Outer.A");
+	ar.EndGroup();
+	ar.EndGroup();
 }
 
 TEST(Archive, TheTreeArchiveKeepsARawSubtreesQuotesAndPositions)

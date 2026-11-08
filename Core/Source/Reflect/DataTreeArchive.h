@@ -1,6 +1,8 @@
 #pragma once
 
+#include <set>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "Core.h"
@@ -43,22 +45,22 @@ FRT_CORE_API void AppendBase64 (FString& Out, std::span<const uint8> Bytes);
  * A reference's §4.4 value into Out: `null`, or a map with `$asset` (a GUID; `$asset: null` is the null reference too),
  * then `sub` (a "kind:name" label, or $ and 16 hex digits), or `row` with an optional `id` pin ($ and 16 hex digits),
  * and an optional `path` hint (a well-formed mount path). Other keys are ignored. A SubId that would be 0 is 1, as
- * everywhere (MakeSubId). False when Node is invalid or malformed; OutError then has Severity Error, the offending
- * node's Line and Column, FieldPath the key below the reference ("sub", or empty) and the Message.
+ * everywhere (MakeSubId). A native id goes to Id.SubId alone (Out.Sub stays empty), so every spelling of one reference
+ * reads as the same SArchiveRef. False when Node is invalid or malformed (a native id that is the hash of "row:" names
+ * a row without a key, and is malformed too); OutError then has Severity Error, the offending node's Line and Column,
+ * FieldPath the key below the reference ("sub", or empty) and the Message.
  */
 [[nodiscard]] FRT_CORE_API bool ReadAssetRefNode (HDataNode Node, assets::SArchiveRef& Out, SDiagnostic* OutError = nullptr);
 
 /**
  * Ref as one value of Builder, where a value is due: `null`, or the §4.4 flow map `{ $asset, sub | row + id?, path? }`
- * (`id` only when the row's id is not the hash of its key; `sub: $<16 hex>` for a SubId without a label). Nothing is
- * written, and OutError says why, when Ref is not one ReadAssetRefNode would give back: `sub` and `row` both, a `sub`
- * label or native id that does not give Id.SubId, a row without an id, a `path` that is not a well-formed mount path.
+ * (`id` only when the row's id is not the hash of its key; `sub: $<16 lowercase hex>` for a SubId without a label).
+ * Nothing is written, and OutError says why, when Ref is not one ReadAssetRefNode would give back: `sub` and `row` both,
+ * a Sub that is no "kind:name" label or does not give Id.SubId, a row without a key or an id, a SubId without a label
+ * that is the hash of "row:" (the row without a key), text that is not valid UTF-8, a `path` that is not a well-formed
+ * mount path.
  */
 [[nodiscard]] FRT_CORE_API bool WriteAssetRefNode (CDataTreeBuilder& Builder, const assets::SArchiveRef& Ref, FString* OutError = nullptr);
-
-// Whether a scalar of this text, written plain, would read as something other than text under the strict reads (a
-// boolean, an integer, a float, or null): what a writer that cannot quote must not write plain.
-[[nodiscard]] FRT_CORE_API bool IsTypedPlainScalar (FStringView Text);
 
 
 /**
@@ -182,12 +184,13 @@ private:
 		bool bKeyPending = false;
 		bool bPushedPath = false;
 		FString PendingKey;     // Map: the last Key, the name of its value's field path
+		std::set<std::string, std::less<>> Keys;   // Root, Group, Map: the keys written, so a duplicate is refused at once
 	};
 
 	// Where Name's value goes: the field path segment of a value written now ("" when it would be a misuse).
 	[[nodiscard]] FString GetSegment (FStringView Name) const;
 	// Starts a value at Name: the Key of a named map entry, or the next item or keyed entry. False (reported, the tree
-	// failed) on a misuse.
+	// failed) on a misuse, a name written already included.
 	bool BeginValue (FStringView Name);
 	void Misuse (FStringView Name, FStringView Message);
 	void WriteScalar (FStringLiteral Name, FStringView Text, EScalarStyle Style);

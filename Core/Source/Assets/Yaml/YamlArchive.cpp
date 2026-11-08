@@ -99,10 +99,32 @@ bool ToTree (const YAML::Node& Node, reflect::CDataTree& Out, SDiagnostic& OutEr
 	return builder.Finish(Out, &OutError);
 }
 
+// Whether quoted text would come back as a boolean or a number: yaml-cpp decides quoting by the text alone and writes
+// such text plain, so the strict reads would take it as that type. The null spellings ("", "~", "null") are not among
+// them: yaml-cpp quotes those itself (IsNullString), and they read back as text.
+bool WouldReadAsBoolOrNumber (FStringView Text)
+{
+	reflect::CDataTreeBuilder builder;
+	reflect::CDataTree tree;
+	if (!builder.Scalar(Text, reflect::EScalarStyle::Plain, 0u, 0u) || !builder.Finish(tree))
+	{
+		return false;
+	}
+	const reflect::HDataNode node = tree.GetRoot();
+	return !node.IsNull() && (node.AsBool().has_value() || node.AsInt64().has_value() || node.AsDouble().has_value());
+}
+
+// What ToYaml does with a quoted scalar yaml-cpp would write plain as a boolean or number.
+enum class ERetypedText : uint8
+{
+	Refuse,   // a raw subtree: its reader would get another type back
+	Keep,     // a reference: its reader takes every value as text, whatever it spells (a row key `true`)
+};
+
 // A tree node as a yaml-cpp node: what WriteSubtree and WriteAssetRef store. False with Error set for what yaml-cpp
-// would not give back: text it would alter (IsYamlStorable), a non-plain scalar it would write plain and read as another
-// type, a Raw node.
-bool ToYaml (reflect::HDataNode Node, YAML::Node& Out, FString& Error)
+// would not give back: text it would alter (IsYamlStorable), a quoted scalar it would write plain and read as another
+// type (unless Retyped keeps it), a Raw node.
+bool ToYaml (reflect::HDataNode Node, YAML::Node& Out, FString& Error, ERetypedText Retyped = ERetypedText::Refuse)
 {
 	switch (Node.GetKind())
 	{
@@ -123,9 +145,9 @@ bool ToYaml (reflect::HDataNode Node, YAML::Node& Out, FString& Error)
 				Error = "text cannot be stored in YAML (invalid UTF-8 or a noncharacter)";
 				return false;
 			}
-			if (Node.GetScalarStyle() != reflect::EScalarStyle::Plain && reflect::IsTypedPlainScalar(text))
+			if (Retyped == ERetypedText::Refuse && Node.GetScalarStyle() != reflect::EScalarStyle::Plain && WouldReadAsBoolOrNumber(text))
 			{
-				Error = FString::Format("the quoted text '{}' would be written plain and read back as a number, boolean or null", text);
+				Error = FString::Format("the quoted text '{}' would be written plain and read back as a number or boolean", text);
 				return false;
 			}
 			Out = YAML::Node(text.ToStdString());
@@ -142,7 +164,7 @@ bool ToYaml (reflect::HDataNode Node, YAML::Node& Out, FString& Error)
 			for (uint32 i = 0u; i < Node.GetCount(); ++i)
 			{
 				YAML::Node item;
-				if (!ToYaml(Node.GetValue(i), item, Error))
+				if (!ToYaml(Node.GetValue(i), item, Error, Retyped))
 				{
 					return false;
 				}
@@ -166,7 +188,7 @@ bool ToYaml (reflect::HDataNode Node, YAML::Node& Out, FString& Error)
 					return false;
 				}
 				YAML::Node value;
-				if (!ToYaml(Node.GetValue(i), value, Error))
+				if (!ToYaml(Node.GetValue(i), value, Error, Retyped))
 				{
 					return false;
 				}
@@ -426,12 +448,16 @@ void CYamlReadArchive::EndMap ()
 
 FStringView CYamlReadArchive::GetKey (uint32 Index) const
 {
-	const SFrame& top = State->Stack[State->Stack.Count() - 1u];
-	if (top.Kind != EFrame::Map || Index >= top.Entries.size())
+	// The innermost open map, also from inside one of its entries.
+	for (uint32 i = State->Stack.Count(); i > 0u; --i)
 	{
-		return FStringView();
+		const SFrame& frame = State->Stack[i - 1u];
+		if (frame.Kind == EFrame::Map)
+		{
+			return Index < frame.Entries.size() ? FStringView(frame.Entries[Index].first) : FStringView();
+		}
 	}
-	return FStringView(top.Entries[Index].first);
+	return FStringView();
 }
 
 bool CYamlReadArchive::BeginItem (uint32 Index)
@@ -625,6 +651,15 @@ bool CYamlWriteArchive::BeginValue (FStringView Name)
 			{
 				Refuse(segment, "a value of a group needs a name (\"\" names an array item or a map entry's value)");
 				return false;
+			}
+			{
+				// Through a const node: the non-const operator[] would insert the key.
+				const YAML::Node& map = top.Node;
+				if (map[Name.ToStdString()].IsDefined())
+				{
+					Refuse(segment, FString::Format("the key '{}' is in the map already", Name));
+					return false;
+				}
 			}
 			return true;
 
@@ -826,7 +861,7 @@ void CYamlWriteArchive::Key (FStringView Key)
 	const YAML::Node& map = top.Node;
 	if (map[key].IsDefined())
 	{
-		Refuse({}, FString::Format("the key '{}' is in the map already", Key));
+		Refuse(Key, FString::Format("the key '{}' is in the map already", Key));
 		return;
 	}
 	++top.Written;
@@ -873,7 +908,7 @@ void CYamlWriteArchive::WriteAssetRef (FStringLiteral Name, const SArchiveRef& R
 		return;
 	}
 	YAML::Node value;
-	if (!builder.Finish(tree) || !ToYaml(tree.GetRoot(), value, error))
+	if (!builder.Finish(tree) || !ToYaml(tree.GetRoot(), value, error, ERetypedText::Keep))
 	{
 		Refuse(segment, error.IsEmpty() ? FString("the reference cannot be stored") : error);
 		return;

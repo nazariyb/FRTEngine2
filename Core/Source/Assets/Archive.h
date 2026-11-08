@@ -72,11 +72,13 @@ namespace frt::assets
 // A reference in its text form (design §4.4): one flow map, `{ $asset: <GUID>, sub: <label or $id>, path: <hint> }` for
 // the main asset or a sub-asset, `{ $asset: <GUID>, row: <key>, id: <$pin>, path: <hint> }` for a table row, or `null`.
 // Id is what it names (SubId: 0 for the main asset, MakeSubId of the label, the native id, the row's pin or
-// MakeSubId("row:" + key)); Sub and Row keep the label or key as written, since an id alone cannot give them back.
+// MakeSubId("row:" + key)); Sub and Row keep the label or key as written, since an id alone cannot give them back. A
+// sub-asset named by its native id has no Sub: Id.SubId alone gives its text back (`sub: $<16 lowercase hex>`), so each
+// reference has one SArchiveRef and one text, whatever case or zero id the source spelled.
 struct SArchiveRef
 {
 	SAssetId Id;    // Guid not valid: the null reference
-	FString Sub;    // an importer label ("mesh:Body") or a native id ("$3f9c0a7e5d21b864"); empty for the main asset and rows
+	FString Sub;    // an importer label ("mesh:Body"); empty for the main asset, rows and a sub-asset by its native id
 	FString Row;    // a row key ("Rifle556"); empty unless a row reference
 	FString Path;   // the mount-path hint ("/Project/Data/Ammo.frt"); empty for none
 
@@ -100,7 +102,8 @@ struct SArchiveRef
 		return ref;
 	}
 
-	// A row by its key, or by its pin when the row's id is not the hash of its key (the row was renamed, §4.3).
+	// A row by its key, or by its pin when the row's id is not the hash of its key (the row was renamed, §4.3). Key is not
+	// empty (§4.3); a writer refuses a row reference without one.
 	[[nodiscard]] static SArchiveRef MakeRow (const SGuid& Guid, FStringView Key, FStringView Path = {}, uint64 PinnedId = 0u)
 	{
 		SArchiveRef ref = MakeAsset(Guid, Path);
@@ -121,8 +124,8 @@ class CArchiveDiagnostics
 {
 public:
 	// Group and map keys and array indices from the root to the current node, joined by '.': "FireModes.Burst",
-	// "Rules.0"; empty at the root.
-	[[nodiscard]] FStringView GetFieldPath () const noexcept { return CurrentPath; }
+	// "Rules.0"; empty at the root. A copy: the path changes with every Begin and End.
+	[[nodiscard]] FString GetFieldPath () const { return CurrentPath; }
 
 	// The field path of Name below the current node ("FireModes.Burst.RoundsPerMinute"); of the current node when Name
 	// is empty.
@@ -261,7 +264,8 @@ public:
 	// BeginItem. False (OutCount 0) when it is missing, or is no map (reported). Pair with EndMap.
 	virtual bool BeginMap (FStringLiteral Name, uint32& OutCount) = 0;
 	virtual void EndMap () = 0;
-	// The key of entry Index of the map BeginMap entered (valid until EndMap); empty inside an array.
+	// The key of entry Index of the innermost map BeginMap entered and EndMap has not left yet, inside its entries too
+	// (valid until EndMap); empty when no map is open or Index is not below its count.
 	[[nodiscard]] virtual FStringView GetKey (uint32 Index) const = 0;
 
 	// Enters item Index of the array or entry Index of the map BeginArray / BeginMap entered (Index < its count):
@@ -326,7 +330,8 @@ public:
 	virtual void EndArray () = 0;
 
 	// A map of Count entries whose keys are data: Key, then its value written with "". EndMap reports a different
-	// number of entries. Keys are unique within the map (the backend refuses a duplicate) and not empty.
+	// number of entries. Keys are unique within the map and not empty. A key written twice, by Key or by name into a group,
+	// is a misuse reported where the second one would have gone.
 	virtual void BeginMap (FStringLiteral Name, uint32 Count) = 0;
 	virtual void EndMap () = 0;
 	virtual void Key (FStringView Key) = 0;
@@ -339,7 +344,9 @@ public:
 
 	// A reference in the §4.4 flow form (null for a null reference): `$asset`, then `sub` (the label as given, or the
 	// native id for a SubId without one) or `row` (with `id` only when the id is not the hash of the key), then `path`
-	// when there is a hint. A Sub label or $id that does not give Id's SubId is a misuse, reported, nothing written.
+	// when there is a hint. A misuse, reported with nothing written: a Sub that is no label or does not give Id's SubId,
+	// both Sub and Row, a row without a key (a SubId that is the hash of "row:"), text that is not valid UTF-8, a path hint
+	// that is no mount path.
 	virtual void WriteAssetRef (FStringLiteral Name, const SArchiveRef& Ref) = 0;
 };
 
