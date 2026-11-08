@@ -54,6 +54,13 @@ assets::CDataView& CDataBrowserPanel::EnsureView (CEngine& Engine)
 	if (!View)
 	{
 		View = std::make_unique<assets::CDataView>(Engine.GetDerivedDataCache(), &Engine.GetWorkerPool());
+		// A CSV table whose mapped tree is not in the DDC is analyzed again, which puts it there (the registry may be
+		// gone or replaced by then: asked for at the call).
+		View->SetAnalyzeAgain([&Engine] (FStringView MountPath)
+		{
+			assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+			return registry != nullptr && registry->RequestAnalyze(MountPath);
+		});
 		View->SetQuery(QueryText);
 	}
 	return *View;

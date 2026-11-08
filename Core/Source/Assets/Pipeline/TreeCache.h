@@ -24,7 +24,8 @@
  * CDataTree::ParserVersion, a change of the binary encoding bumps BinaryVersion, and either misses every old entry
  * without deleting it (garbage collection ages it out). One record per tree, no manifest: the lookup needs nothing but
  * the hash. A record that reads but does not decode as one tree (a truncated or foreign value) is a miss and is counted
- * as corrupt; the next Put overwrites it.
+ * as corrupt; the next Put overwrites it. The DataTable.Csv importer puts a CSV table's mapped tree in the same bucket
+ * under MakeCsvTreeKey (Importers/CsvTableImporter.h) instead of a content hash, for the Data Browser's slow cells.
  *
  * CTreeCache is a thin, stateless front over a CDerivedDataCache plus counters: thread-safe whenever the DDC is (worker
  * Analyze jobs share one), and with no DDC (a tool host without one) every TryGet is a miss and every Put does nothing.

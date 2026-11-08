@@ -319,6 +319,13 @@ public:
 	 */
 	bool ScanPathsSynchronous (std::span<const FString> MountPaths, double TimeoutSeconds = -1.0);
 	/**
+	 * Analyzes the file at MountPath (as spelled on disk) again at its folder's next scan, which this queues, though
+	 * nothing about it changed: for a reader whose derived data of it went missing - the Data Browser's CSV slow cells,
+	 * whose mapped tree only Analyze puts in the DDC (CDataView::SetAnalyzeAgain). Does not wait. False before Start,
+	 * after ShutDown, or for a path that names no file the registry knows. Owner thread.
+	 */
+	bool RequestAnalyze (FStringView MountPath);
+	/**
 	 * Everything the disk did before the call is in the registry when it returns true: a writer fences the watcher
 	 * for the mounts it owns (CFileWatcherService::Flush of their content and rule-file directories, which writes
 	 * fence files there: /Project and its plugins for a Project owner, never /Engine; /Engine for an Engine owner),

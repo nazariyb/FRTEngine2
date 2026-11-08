@@ -475,6 +475,12 @@ void CDataView::DropLayouts ()
 	Ready.clear();
 	Unreadable.clear();
 	Changed.clear();
+	CsvMisses.clear();
+}
+
+void CDataView::SetAnalyzeAgain (TUniqueFunction<bool (FStringView MountPath)> Request)
+{
+	AnalyzeAgain = std::move(Request);
 }
 
 bool CDataView::Update (const CRegistryView& View, const CMountTable* InMounts)
@@ -890,7 +896,8 @@ FString CDataView::FormatSlowCell (const CRegistryView& View, SRecordId Record, 
 	}
 	// One way to read: a tree from the tree cache by its key. A `.frt` document's is its content hash (parsed from the
 	// file on a miss); a CSV table's is MakeCsvTreeKey of the record's stamp and the row's type, the mapped tree the
-	// DataTable.Csv importer put there (a miss shows "?": only the importer, with the table's settings, maps a CSV).
+	// DataTable.Csv importer put there (only the importer, with the table's settings, maps a CSV: a miss asks for the
+	// table to be analyzed again, which puts the tree there, and reads once more after that commit).
 	const bool bDocument = IsDocumentPath(ownerData.MountPath.View());
 	hash::SContentHash hash = file.ContentHash;
 	if (!bDocument)
@@ -905,6 +912,27 @@ FString CDataView::FormatSlowCell (const CRegistryView& View, SRecordId Record, 
 		hash = MakeCsvTreeKey(file.ContentHash, stored->AnalyzeStamp, rowType->Schema.SchemaHashDev);
 	}
 	std::shared_ptr<const reflect::CDataTree> tree = FindDocumentTree(hash, ownerData.MountPath.View(), bDocument);
+	if (tree == nullptr && !bDocument && Unreadable.contains(hash))
+	{
+		auto [miss, bFirst] = CsvMisses.try_emplace(hash);
+		if (bFirst)
+		{
+			miss->second.Revision = ownerData.Revision;
+			miss->second.bAwaiting = AnalyzeAgain && Shared->Cache.HasStore() && AnalyzeAgain(ownerData.MountPath.View());
+		}
+		else if (miss->second.Revision != ownerData.Revision)
+		{
+			// The table was analyzed again since (asked for or not): its tree may be there now.
+			miss->second.Revision = ownerData.Revision;
+			miss->second.bAwaiting = false;
+			Unreadable.erase(hash);
+			tree = FindDocumentTree(hash, ownerData.MountPath.View(), false);
+		}
+		if (tree == nullptr && miss->second.bAwaiting)
+		{
+			return FString(LoadingText);
+		}
+	}
 	if (tree == nullptr)
 	{
 		return Unreadable.contains(hash) ? FString("?") : FString(LoadingText);
