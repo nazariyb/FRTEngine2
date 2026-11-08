@@ -1167,20 +1167,20 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 }
 }
 
-// The data asset's frames meet §5.11's 2 ms by far. The 5k-row table's do not: its first frame commits every row again
-// without the computed column (2.2-3.3 ms) and its follow-up rebuilds the record from the view and commits every row
-// again with it (1.5-2.1 ms + 1.4-2.2 ms, in a slice of its own): 4.2-6.2 ms alone in Release, 7.25 ms inside the full
-// suite. The normal suite's guards are set from that in-suite figure (as the file's other 10k guards are); the
-// DISABLED_ size runs alone and its guards are set from runs alone (BenchmarkBudget.h). FRT_PERF_STRICT judges §5.11's
-// 2 ms, so verify --nightly fails on the table row until the store has a tags-only follow-up delta (AmendB's open issue).
+// Both meet §5.11's 2 ms per frame. The 5k-row table's first frame commits it TagsPending (its rows re-upserted in place:
+// 0.8 ms, the edges compared by one hash) and its slice takes what the frame budget leaves (FrameBudgetMs less a margin),
+// so that frame is about 1.85 ms by design; the follow-up writes the computed column in place (SComputedTagsSet, about
+// 0.4 ms) in a slice whose rows leave room for it. Measured alone (Release, affinity 0xFFFF, median of 5 processes, the
+// cross-piece fixes): 1.88 ms at 10k and 1.85 ms at 100k + 500k (4.07 and 3.76 ms before), settle 7.2 / 6.9 ms in 6-7
+// frames; Development 1.92 / 1.91 ms. The guards are twice those (BenchmarkBudget.h); FRT_PERF_STRICT judges 2 ms.
 TEST(RegistryBenchmarkTest, TheDeferredDataEditsFrameByFrameAt10kAssetsAnd50kRows)
 {
-	MeasureDeferredEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.15, 0.25 }, SBudget { 2.0, -1.0, 11.0, 22.0 }, true);
+	MeasureDeferredEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.15, 0.25 }, SBudget { 2.0, -1.0, 4.0, 4.0 }, true);
 }
 
 TEST(RegistryBenchmarkTest, DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows)
 {
-	MeasureDeferredEdits(100000u, 500000u, true, SBudget { 2.0, -1.0, 0.3, 0.6 }, SBudget { 2.0, -1.0, 7.0, 14.0 }, true);
+	MeasureDeferredEdits(100000u, 500000u, true, SBudget { 2.0, -1.0, 0.3, 0.6 }, SBudget { 2.0, -1.0, 4.0, 4.0 }, true);
 }
 
 TEST(RegistryBenchmarkTest, DISABLED_TheStoreAt1MAssetsAnd5MRows)

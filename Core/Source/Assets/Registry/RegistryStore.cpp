@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <compare>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <set>
@@ -153,6 +154,12 @@ struct CRegistryStore::SWriterState
 		auto operator<=> (const SRowReference&) const noexcept = default;
 	};
 	std::unordered_map<uint32, std::vector<SRowReference>> RowReferences;
+	// The records with many edges (a table's rows, EdgeHashMinEdges or more) and the hash of the edge declarations their
+	// live edges were last written or matched from (HashEdgeDecls), when every declaration became an edge: a re-upsert
+	// that keeps the record's sub-entries in place and declares the same edges compares one hash instead of every edge
+	// (MatchesLiveEdges). Dropped with the record's edges; a bulk adoption starts without any (the first re-upsert compares).
+	std::unordered_map<uint32, uint64> EdgeDeclHashes;
+	std::vector<uint8> EdgeHashScratch;
 	std::unordered_map<reflect::TypeId, uint32> TypeTableDrops;   // RefreshTypeTables' drops per type (GetTypeTableDrops)
 	// How many committed records name each companion path (portable fold): CompanionRefs, found by HashPortable
 	// of the path in CompanionRefsByFold.
@@ -401,6 +408,10 @@ public:
 		for (SRecordUpsert& record : Delta.RecordUpserts)
 		{
 			UpsertRecord(record);
+		}
+		for (const SComputedTagsSet& computed : Delta.ComputedTags)
+		{
+			ApplyComputedTags(computed);
 		}
 		// A GUID's tombstone and the removal of its copy apply only when no live record holds the GUID once the
 		// records are in (a GUID changed in place has lost it by then): the identity state then depends on what is
@@ -1389,9 +1400,12 @@ private:
 	/**
 	 * Writes every key of a type row from Tags; a key Tags does not name becomes absent. Row may be a reused
 	 * row that holds the record's previous tags: values, MultiValue lists and STRINGS entries that did not
-	 * change stay as they are, so re-upserting the same tags writes nothing and leaves no garbage.
+	 * change stay as they are, so re-upserting the same tags writes nothing and leaves no garbage. OnlyKeys (one
+	 * entry per key of the table, 1: written): only those keys are written, the others keep what the row holds, and
+	 * a tag naming another key is dropped (logged; ApplyComputedTags writes the computed keys alone this way).
 	 */
-	void WriteTags (reflect::TypeId Type, uint32 Row, const std::vector<STagDecl>& Tags, FStringView Subject)
+	void WriteTags (reflect::TypeId Type, uint32 Row, const std::vector<STagDecl>& Tags, FStringView Subject,
+		const std::vector<uint8>* OnlyKeys = nullptr)
 	{
 		CTypeTable& table = EnsureTypeTable(Type);
 		const FStringView typeName = GetTypeName(Type);
@@ -1414,7 +1428,9 @@ private:
 			int32 found = -1;
 			for (const uint32 candidate : { hint, hint + 1u })
 			{
-				if (candidate < keyCount && EqualPortable(T.Names.Get(table.Keys[candidate].NameId), tag.Key))
+				// The producer's spelling is the key's as a rule: a byte compare before the portable fold.
+				const FStringView name = candidate < keyCount ? T.Names.Get(table.Keys[candidate].NameId) : FStringView();
+				if (candidate < keyCount && (name == tag.Key.View() || EqualPortable(name, tag.Key)))
 				{
 					found = static_cast<int32>(candidate);
 					break;
@@ -1434,6 +1450,11 @@ private:
 				continue;
 			}
 			const std::optional<uint32> key = static_cast<uint32>(found);
+			if (OnlyKeys != nullptr && (*OnlyKeys)[*key] == 0u)
+			{
+				log::Warning(log::Assets, "registry: {}: tag '{}' of {} is not a computed tag: dropped", Subject, tag.Key, typeName);
+				continue;
+			}
 			const STagKeyDesc& desc = table.Keys[*key];
 			if (tag.Value.Type != desc.Type)
 			{
@@ -1450,6 +1471,10 @@ private:
 		}
 		for (uint32 key = 0u; key < keyCount; ++key)
 		{
+			if (OnlyKeys != nullptr && (*OnlyKeys)[key] == 0u)
+			{
+				continue;
+			}
 			const STagKeyDesc& desc = table.Keys[key];
 			STagColumn& column = table.Columns[key];
 			const bool bWasPresent = column.PresentBits.Test(Row);
@@ -1481,8 +1506,8 @@ private:
 			}
 			// A MultiValue list: kept when every item is the same, else appended anew.
 			const SPoolRange oldRange = bWasPresent ? column.MultiRanges[Row] : SPoolRange {};
-			std::vector<uint64> items;
-			items.reserve(list.size());
+			std::vector<uint64>& items = MultiItemScratch;
+			items.clear();
 			bool bSame = oldRange.Count == list.size();
 			for (uint32 i = 0u; i < list.size(); ++i)
 			{
@@ -1675,7 +1700,7 @@ private:
 
 		uint32 row = T.Files.Record[file];
 		const bool bExisted = row != InvalidRow;
-		const std::vector<SSubPlan> subPlan = PlanSubEntries(Upsert.SubEntries, path);
+		const std::vector<SSubPlan> subPlan = PlanSubEntries(Upsert.SubEntries, path, row);
 		bool bKeepTypeRow = false;
 		bool bKeepSubEntries = false;
 		std::vector<std::pair<uint64, FString>> rowsBefore;   // a referenced table's rows before its rows change (REF002)
@@ -1772,7 +1797,7 @@ private:
 		}
 		SetPendingAdded(id64, addedFlags);
 		const bool bRowsChanged = WriteSubEntries(row, guid, subPlan, path, bKeepSubEntries);
-		WriteEdges(row, Upsert.Edges, path);
+		WriteEdges(row, Upsert.Edges, path, bKeepSubEntries);
 		SetCompanions(row, Upsert.Companions, path);
 		SetRedirects(row, guid, Upsert.Aliases, Upsert.FormerPaths, path);
 		UpdatePrimary(row, bRowsChanged);
@@ -1780,6 +1805,85 @@ private:
 		{
 			NoteRowChanges(row, rowsBefore);
 		}
+	}
+
+	// ---------------- The main-thread step's computed tags (M5 decision 11, RegistryDelta.h SComputedTagsSet) ----------------
+
+	// Which keys of Type's table hold computed tags (1), matched by name to the type registry's keys; once per commit.
+	const std::vector<uint8>& GetComputedKeys (reflect::TypeId Type)
+	{
+		const auto [it, bNew] = ComputedKeyMasks.try_emplace(Type);
+		if (bNew)
+		{
+			const CTypeTable& table = EnsureTypeTable(Type);
+			it->second.assign(table.Keys.size(), 0u);
+			for (const reflect::STagKeyInfo& key : GetTagKeys(Type))
+			{
+				const int32 index = key.ComputedTag >= 0 ? FindTableKey(table, key.Name) : -1;
+				if (index >= 0)
+				{
+					it->second[static_cast<uint32>(index)] = 1u;
+				}
+			}
+		}
+		return it->second;
+	}
+
+	/**
+	 * The computed columns of a record that waits for its main-thread step, and of its rows, written in place, and its
+	 * TagsPending cleared (with the StaleTags a journal stored it as, for a replayed item): the record's other columns, its
+	 * sub-entry rows, edges, labels and indices stay as they are, so a 5k-row table's follow-up writes one column per row
+	 * instead of upserting every row again. A record that no longer waits is left alone.
+	 */
+	void ApplyComputedTags (const SComputedTagsSet& Set)
+	{
+		const FStringView path = Set.FileMountPath;
+		const uint32 file = FindFileRowExact(T, path);
+		const uint32 row = file != InvalidRow ? T.Files.Record[file] : InvalidRow;
+		if (row == InvalidRow || T.Assets.File[row] == InvalidRow || T.Assets.Type[row] != Set.Type || T.Assets.TypeRow[row] == InvalidRow)
+		{
+			return;
+		}
+		const ERecordFlags flags = T.Assets.Flags[row];
+		const bool bWaits = Set.bReplayed
+			? HasAnyFlags(flags, ERecordFlags::StaleTags)
+				&& !HasAnyFlags(GetPendingAddedFlags(T.Pending.get(), T.Assets.AssetId64[row]), ERecordFlags::StaleTags)
+			: HasAnyFlags(flags, ERecordFlags::TagsPending) && !HasAnyFlags(flags, ERecordFlags::StaleTags);
+		if (!bWaits)
+		{
+			return;
+		}
+		Touch(row, true);
+		const ERecordFlags cleared = Set.bReplayed ? (ERecordFlags::TagsPending | ERecordFlags::StaleTags) : ERecordFlags::TagsPending;
+		if (Set.RowType == reflect::InvalidTypeId)
+		{
+			WriteTags(Set.Type, T.Assets.TypeRow[row], Set.Tags, path, &GetComputedKeys(Set.Type));
+		}
+		else if (IsRecordType(Set.RowType))
+		{
+			const std::vector<uint8>& computed = GetComputedKeys(Set.RowType);
+			SSubEntryTable& subs = T.SubEntries;
+			const uint32 first = T.Assets.FirstSub[row];
+			const uint32 count = T.Assets.NumSubs[row];
+			uint32 next = 0u;   // the rows come in the record's order: each is tried at the position after the last first
+			for (const SComputedTagRow& computedRow : Set.Rows)
+			{
+				const uint32 sub = next < count && subs.SubId[first + next] == computedRow.SubId ? first + next
+					: FindSubEntryRow(T, row, computedRow.SubId);
+				if (sub == InvalidRow || subs.Owner[sub] != row || subs.Type[sub] != Set.RowType)
+				{
+					continue;
+				}
+				next = sub - first + 1u;
+				WriteTags(Set.RowType, subs.TypeRow[sub], computedRow.Tags, path, &computed);
+			}
+		}
+		for (uint32 i = 0u; i < T.Assets.NumSubs[row]; ++i)
+		{
+			const uint32 sub = T.Assets.FirstSub[row] + i;
+			T.SubEntries.Flags.SetIfChanged(sub, T.SubEntries.Flags[sub] & ~cleared, Epoch);
+		}
+		T.Assets.Flags.SetIfChanged(row, flags & ~cleared, Epoch);
 	}
 
 	// ---------------- Rows that vanish (M5, REF002) ----------------
@@ -2466,21 +2570,33 @@ private:
 		reflect::TypeId Type = 0u;
 	};
 
-	std::vector<SSubPlan> PlanSubEntries (const std::vector<SSubEntryDecl>& Decls, FStringView Path)
+	std::vector<SSubPlan> PlanSubEntries (const std::vector<SSubEntryDecl>& Decls, FStringView Path, uint32 ExistingRow)
 	{
 		std::vector<SSubPlan> plan;
 		plan.reserve(Decls.size());
-		// Repeated SubIds are rare: a sorted copy finds whether there are any (a 5k-row table pays a sort, not 5k set
-		// nodes), and only then does a set tell the repeats from their first occurrences.
-		std::vector<uint64> sorted;
-		sorted.reserve(Decls.size());
+		// Repeated SubIds are rare: when the record's live sub-entries have the same SubIds in the same order (a re-upsert
+		// of an unchanged structure) there are none, since a record's are distinct; else a sorted copy finds whether there
+		// are any (a 5k-row table pays a sort, not 5k set nodes), and only then does a set tell the repeats from their first
+		// occurrences.
+		std::vector<uint64> subIdsInOrder;
+		subIdsInOrder.reserve(Decls.size());
 		for (const SSubEntryDecl& decl : Decls)
 		{
-			sorted.push_back(decl.SubId != 0u ? decl.SubId : MakeSubId(decl.Label));
+			subIdsInOrder.push_back(decl.SubId != 0u ? decl.SubId : MakeSubId(decl.Label));
 		}
-		const std::vector<uint64> subIdsInOrder = sorted;
-		std::sort(sorted.begin(), sorted.end());
-		const bool bRepeats = std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end();
+		bool bSameAsLive = ExistingRow != InvalidRow && T.Assets.NumSubs[ExistingRow] == Decls.size();
+		for (uint32 i = 0u; bSameAsLive && i < Decls.size(); ++i)
+		{
+			const uint32 sub = T.Assets.FirstSub[ExistingRow] + i;
+			bSameAsLive = T.SubEntries.Owner[sub] == ExistingRow && T.SubEntries.SubId[sub] == subIdsInOrder[i];
+		}
+		bool bRepeats = false;
+		if (!bSameAsLive)
+		{
+			std::vector<uint64> sorted = subIdsInOrder;
+			std::sort(sorted.begin(), sorted.end());
+			bRepeats = std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end();
+		}
 		std::unordered_set<uint64> subIds;
 		for (size_t index = 0u; index < Decls.size(); ++index)
 		{
@@ -3221,6 +3337,7 @@ private:
 		SAssetsTable& assets = T.Assets;
 		SGraphTables& graph = T.Graph;
 		RowRefsDirty.insert(Row);
+		W.EdgeDeclHashes.erase(Row);
 		if (!assets.BaseEdgesMasked.Test(Row))
 		{
 			const uint32 count = assets.BaseEdges[Row].Count;
@@ -3278,13 +3395,82 @@ private:
 		return bSame && index == Decls.size();
 	}
 
-	// A record's edges: kept where they are when the list is the same as its live edges (a re-upsert of an
-	// unchanged file leaves no garbage and no reverse entry), else the old ones are dropped and the new ones
-	// appended to an overflow list.
-	void WriteEdges (uint32 Row, const std::vector<SEdgeDecl>& Decls, FStringView Path)
+	// A record of this many edges or more remembers the hash of its edge declarations (SWriterState::EdgeDeclHashes).
+	static constexpr size_t EdgeHashMinEdges = 256u;
+
+	/**
+	 * XXH3 of everything WriteEdges makes an edge from, in order: each declaration's FromSub, target (id, path text, name
+	 * text), flags (Unresolved aside), expected type as the edge would hold it (a type no longer registered is none) and
+	 * field path. Equal hashes of a record whose sub-entries stayed in place mean the edges WriteEdges would write are its
+	 * live ones: targets are found by their text or id, and target rows are never reused.
+	 */
+	uint64 HashEdgeDecls (const std::vector<SEdgeDecl>& Decls)
+	{
+		// One fixed record per declaration, its texts by their own XXH3 (seeded apart), then XXH3 of the records.
+		struct SDeclRecord
+		{
+			uint64 FromSub = 0u;
+			SGuid Guid;
+			uint64 TargetSub = 0u;
+			uint32 Flags = 0u;
+			uint32 Expected = 0u;
+			uint64 TargetPath = 0u;
+			uint64 FieldPath = 0u;
+			uint64 TargetName = 0u;
+		};
+		static_assert(sizeof(SDeclRecord) == 64u, "no padding: every byte hashed is set");
+		std::vector<uint8>& bytes = W.EdgeHashScratch;
+		bytes.resize(Decls.size() * sizeof(SDeclRecord));
+		uint8* out = bytes.data();
+		for (const SEdgeDecl& decl : Decls)
+		{
+			SDeclRecord record;
+			record.FromSub = decl.FromSub;
+			record.Guid = decl.Target.Guid;
+			record.TargetSub = decl.Target.SubId;
+			record.Flags = static_cast<uint32>(decl.Flags & ~EDepFlags::Unresolved);
+			record.Expected = IsRecordType(decl.ExpectedType) ? decl.ExpectedType : reflect::InvalidTypeId;
+			record.TargetPath = hash::Xxh3_64(decl.TargetPath.View(), 1u);
+			record.FieldPath = hash::Xxh3_64(decl.FieldPath.View(), 2u);
+			record.TargetName = hash::Xxh3_64(decl.TargetName.View(), 3u);
+			std::memcpy(out, &record, sizeof(record));
+			out += sizeof(record);
+		}
+		return hash::Xxh3_64(std::span<const uint8>(bytes));
+	}
+
+	/**
+	 * A record's edges: kept where they are when the list is the same as its live edges (a re-upsert of an unchanged
+	 * file leaves no garbage and no reverse entry), else the old ones are dropped and the new ones appended to an
+	 * overflow list. bSubEntriesKept: the record's sub-entries stayed in place (their positions, which edges name), so a
+	 * record with many edges may compare its declarations' hash with the one its live edges came from.
+	 */
+	void WriteEdges (uint32 Row, const std::vector<SEdgeDecl>& Decls, FStringView Path, bool bSubEntriesKept)
 	{
 		SAssetsTable& assets = T.Assets;
 		SGraphTables& graph = T.Graph;
+		uint64 declHash = 0u;
+		const bool bHashed = Decls.size() >= EdgeHashMinEdges;
+		if (bHashed)
+		{
+			declHash = HashEdgeDecls(Decls);
+			const auto known = W.EdgeDeclHashes.find(Row);
+			if (bSubEntriesKept && known != W.EdgeDeclHashes.end() && known->second == declHash)
+			{
+				return;   // the declarations its live edges came from: nothing compared edge by edge
+			}
+		}
+		const auto remember = [&] (size_t EdgeCount)
+		{
+			if (bHashed && EdgeCount == Decls.size())
+			{
+				W.EdgeDeclHashes.insert_or_assign(Row, declHash);   // every declaration became an edge (none dropped)
+			}
+			else
+			{
+				W.EdgeDeclHashes.erase(Row);
+			}
+		};
 		// The record's sub-entries by SubId: an edge names its sub-entry by position (SEdgeRow::FromSub).
 		std::vector<std::pair<uint64, uint32>> subPositions;
 		subPositions.reserve(assets.NumSubs[Row]);
@@ -3295,6 +3481,7 @@ private:
 		std::sort(subPositions.begin(), subPositions.end());
 		if (MatchesLiveEdges(Row, Decls, subPositions))
 		{
+			remember(Decls.size());
 			return;   // a re-analyzed record with the edges it had: no target looked up, no name interned
 		}
 		EdgesChanged.insert(Row);
@@ -3341,6 +3528,7 @@ private:
 		});
 		if (bSame && liveCount == edges.size())
 		{
+			remember(edges.size());
 			return;
 		}
 		DropEdges(Row);
@@ -3356,6 +3544,7 @@ private:
 		}
 		assets.OverflowEdges.SetIfChanged(Row, SPoolRange { edges.empty() ? 0u : begin, static_cast<uint32>(edges.size()) }, Epoch);
 		graph.LiveEdges += static_cast<uint32>(edges.size());
+		remember(edges.size());
 	}
 
 	// WholeHash: HashPortable of a Path target's whole text when the caller has it, else 0.
@@ -6328,6 +6517,8 @@ private:
 	bool bHardGraphChanged = false;                  // a hard edge was written, dropped or resolved anew (REF009's closures)
 	std::vector<SWriterState::SRowReference> RowReferenceScratch;
 	std::vector<std::vector<const STagValue*>> TagValueScratch;   // WriteTags' per-key lists
+	std::unordered_map<reflect::TypeId, std::vector<uint8>> ComputedKeyMasks;   // GetComputedKeys
+	std::vector<uint64> MultiItemScratch;                                        // WriteTags' MultiValue items
 	FStringSetIgnoreCase TouchedRecordPaths;
 	TStringMap<std::vector<SDiagnostic>> PendingViolations;
 	std::vector<uint8> DirtyIntervals;
@@ -6612,7 +6803,7 @@ SRegistryMemoryStats CRegistryStore::GetMemoryStats () const
 	stats.Writer = GetListsBytes(state.FolderChildren) + GetListsBytes(state.FolderFiles) + state.FileSlot.capacity() * sizeof(uint32)
 		+ state.PathTargetCandidates.GetResidentBytes() + state.GuidTargets.GetResidentBytes() + state.CompanionRefs.capacity() * sizeof(SCompanionRef)
 		+ state.CompanionRefsByFold.GetResidentBytes() + state.CompanionPathIds.GetResidentBytes() + GetTreeMapBytes(state.SubjectsByText)
-		+ state.NameTargetsByKey.GetResidentBytes();
+		+ state.NameTargetsByKey.GetResidentBytes() + state.EdgeDeclHashes.size() * 40u + state.EdgeHashScratch.capacity();   // a node and a bucket each
 	for (const auto& [row, references] : state.RowReferences)
 	{
 		stats.Writer += 48u + references.capacity() * sizeof(SWriterState::SRowReference);   // a node, a bucket, the list

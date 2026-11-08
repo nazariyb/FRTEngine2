@@ -80,8 +80,9 @@ namespace frt::assets
 inline constexpr uint8 JournalMagic[8] = { 'F', 'R', 'T', 'A', 'J', 'R', 'N', '1' };
 // 2: types by stable name; 3: a file's meta columns optional, authored labels; 4: METAS, TOMBSTONES, aliases, former paths;
 // 5 (M5): a record's reflected and asset type names, each type name with its TagSchemaHash, edges' expected types and
-// name targets. An older journal is dropped, never migrated.
-inline constexpr uint32 JournalFormatVersion = 5u;
+// name targets; 6 (M5): the main-thread step's computed tags (SComputedTagsSet) as an item of their own. An older journal
+// is dropped, never migrated.
+inline constexpr uint32 JournalFormatVersion = 6u;
 inline constexpr uint32 JournalHeaderBytes = 40u;
 
 // The delta encoding (the journal's commit payload): every member of SRegistryDelta, Sequence included.

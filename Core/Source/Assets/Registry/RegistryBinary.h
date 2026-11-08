@@ -24,6 +24,20 @@
  * value fails like a short read - so a damaged file makes a decode fail, never produce a value the store
  * would trip over. std::vector and FString only (both run on workers).
  */
+namespace frt::assets
+{
+/**
+ * A record's or sub-entry's flags as a snapshot or a journal stores them (§5.2, M5 decision 11): TagsPending is never
+ * persisted, because the main-thread step it waits for lives in memory only, so a load or a replay gathers such a record
+ * again: it is stored StaleTags. One rule for both, so a replayed journal and a loaded snapshot agree on what the next
+ * start analyzes. The caller strips what else it does not store (a snapshot drops HasProblems).
+ */
+[[nodiscard]] constexpr ERecordFlags ToPersistedRecordFlags (ERecordFlags Flags) noexcept
+{
+	return HasAnyFlags(Flags, ERecordFlags::TagsPending) ? ((Flags & ~ERecordFlags::TagsPending) | ERecordFlags::StaleTags) : Flags;
+}
+}
+
 namespace frt::assets::registry_binary
 {
 using binary::CByteReader;
