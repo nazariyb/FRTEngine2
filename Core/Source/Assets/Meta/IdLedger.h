@@ -24,7 +24,7 @@
  *
  *     FormatVersion: 1
  *     Entries:
- *       - { Retired: 1b2c3d4e5f604182a3b4c5d6e7f80912#c2a5d0f4e81b3a97, Canonical: "1b2c3d4e5f604182a3b4c5d6e7f80912#4c1f9e27a05d3b68", Kind: Pin }
+ *       - { Retired: "1b2c3d4e5f604182a3b4c5d6e7f80912#c2a5d0f4e81b3a97", Canonical: "1b2c3d4e5f604182a3b4c5d6e7f80912#4c1f9e27a05d3b68", Kind: Pin }
  *       - { Retired: 77aa1c0de2b94f3c8d1e5a6b7c8d9e0f, Canonical: 3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b, Kind: Consolidation }
  *
  * An id's text is the GUID's 32 hex digits, followed for a sub-asset or a row by '#' and the SubId's 16 hex digits; a
