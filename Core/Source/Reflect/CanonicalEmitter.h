@@ -35,7 +35,7 @@ struct SDiagnostic;
  *   `path`. A rule's bKeyOrderOnly drops either lead: a meta's order is §3.2's alone.
  * - **Style:** block, two spaces per level, sequence items indented under their key, one key per line. Flow, `{ a: 1 }`
  *   and `[ a, b ]`, for references and what a rule's bFlow names (the policy flag a struct's `meta::Flow` becomes:
- *   E5's MakeEmitPolicy writes one rule per flow field path), and always for what is below a flow node and for an empty
+ *   EmitDocument's policy has one rule per flow field path), and always for what is below a flow node and for an empty
  *   map or sequence (`{}`, `[]`). The style the tree came in is ignored.
  * - **Scalars are never re-texted** (M5 decision 14): a plain scalar that says a typed value (`true`, `false`, an integer of
  *   any size or spelling, a float, `.inf`, `.nan`) is written plain with exactly its text, so `Gamma: 2.20`, `+5` and `007`

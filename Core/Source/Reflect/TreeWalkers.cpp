@@ -64,11 +64,6 @@ constexpr uint32 IdMarkerLength = 12u + 16u + 1u + 16u;
 	return Options.Registry != nullptr ? *Options.Registry : CTypeRegistry::Get();
 }
 
-[[nodiscard]] bool IsScalarKind (EKind Kind) noexcept
-{
-	return Kind == EKind::Bool || detail::IsIntegerKind(Kind) || Kind == EKind::Float || Kind == EKind::Double;
-}
-
 [[nodiscard]] bool IsReferenceKind (EKind Kind) noexcept
 {
 	return Kind == EKind::AssetRef || Kind == EKind::SoftAssetRef || Kind == EKind::RowRef || Kind == EKind::SoftRowRef;
@@ -1225,22 +1220,6 @@ public:
 	[[nodiscard]] bool IsNullValueField (const SChild& Child) const noexcept
 	{
 		return Child.Field != nullptr && IsNullValueKind(Info(Child.Field->Type));
-	}
-
-	[[nodiscard]] static bool IsDollarIdMap (HDataNode Node) noexcept
-	{
-		if (!Node.IsMap() || Node.GetCount() == 0u)
-		{
-			return false;
-		}
-		for (uint32 i = 0u; i < Node.GetCount(); ++i)
-		{
-			if (!IsDollarIdKey(Node.GetKey(i)))
-			{
-				return false;
-			}
-		}
-		return true;
 	}
 
 	void MergeInto (CDataTreeEdit& Edit, uint32 Map, HDataNode Layer, const SContext& Context)
@@ -2484,6 +2463,22 @@ bool IsDollarIdKey (FStringView Key) noexcept
 	{
 		const char ch = Key[i];
 		if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool IsDollarIdMap (HDataNode Node) noexcept
+{
+	if (!Node.IsMap() || Node.GetCount() == 0u)
+	{
+		return false;
+	}
+	for (uint32 i = 0u; i < Node.GetCount(); ++i)
+	{
+		if (!IsDollarIdKey(Node.GetKey(i)))
 		{
 			return false;
 		}

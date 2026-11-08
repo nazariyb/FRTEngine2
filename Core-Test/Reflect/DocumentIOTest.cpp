@@ -3,7 +3,8 @@
 // descriptor are re-texted canonically at their field's width and nothing else is; fields come in descriptor order,
 // then unknown keys in their order; rows, keyed arrays, string maps and mappings keyed by `$`-ids (at any depth, typed or
 // not) are sorted; `$`-keys lead every map at any depth; meta::Flow structs and custom values are flow; `$version` is
-// written only above 1; frt.DataTable is recognised by its TypeId and its rows by `$rowType`.
+// dropped at the root when 1, and a nested `$version` is kept as written and skipped by the readers ([G7]); frt.DataTable
+// is recognised by its TypeId and its rows by `$rowType`.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -169,21 +170,36 @@ TEST(DocumentIOTest, FieldsComeInDescriptorOrderAndKeyedArraysStringMapsAndFlowS
 		"Unknown1: why\n";
 	EXPECT_EQ(Emit(input.View(), types.Loadout), expected);
 
-	// The policy itself: one flow rule per flow position the document holds, with '*' for keys of per-key containers;
-	// the order is on the working copy, so no rule orders or sorts.
+	// Flow where the document holds a flow position (a custom value written in block style comes out flow), block for a
+	// mapping keyed by $-ids, whose entries are sorted.
 	FString withTint(input);
-	withTint += "Tint: [1, 0, 0]\nParts: { $00000000000000a1: { Max: 1 }, $00000000000000a2: { Max: 2 } }\n";
-	const CEmitPolicy policy = MakeEmitPolicy(Parse(withTint.View()), types.Loadout);
-	bool bTint = false;
-	for (const SEmitRule& rule : policy.GetRules())
-	{
-		EXPECT_TRUE(rule.bFlow) << FString(rule.Path).CStr();
-		EXPECT_FALSE(rule.bSortKeys);
-		EXPECT_TRUE(rule.KeyOrder.empty());
-		bTint = bTint || rule.Path == "Tint";
-	}
-	EXPECT_TRUE(bTint);
-	ASSERT_EQ(policy.GetRules().size(), 3u);   // Modes, FireModes.* (a flow struct, each entry), Tint
+	withTint += "Tint:\n  - 1\n  - 0\n  - 0\n  - 1\nParts: { $00000000000000a2: { Max: 2 }, $00000000000000a1: { Max: 1 } }\n";
+	const FString flowed = Emit(withTint.View(), types.Loadout);
+	EXPECT_TRUE(flowed.View().Contains("\nTint: [ ")) << flowed.CStr();
+	EXPECT_TRUE(flowed.View().Contains("\nParts:\n  $00000000000000a1:")) << flowed.CStr();
+	EXPECT_TRUE(flowed.View().Contains("\nModes: [ Single ]\n")) << flowed.CStr();
+}
+
+TEST(DocumentIOTest, ANestedVersionIsKeptAsWrittenSkippedByTheReadersAndNoUnknownField)
+{
+	// [G7]: GP2 gives each component map its own `$version`. EmitDocument drops `$version: 1` only at the root; a nested
+	// one stays as written, ReadTyped and MergeLayers skip it, and it is no unknown field.
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	const FString text("$type: WalkTest.Loadout\nRecoil:\n  $version: 1\n  Yaw: 2\n");
+	EXPECT_EQ(Emit(text.View(), types.Loadout), text) << "the bytes round-trip unchanged";
+
+	SLoadout loadout;
+	SWalkReport report;
+	const auto first = [&report] { return report.Diagnostics.empty() ? FString() : report.Diagnostics[0].Message; };
+	ASSERT_TRUE(ReadTyped(types.Loadout, Parse(text.View()).GetRoot(), &loadout, {}, &report)) << first().CStr();
+	EXPECT_EQ(loadout.Recoil.Yaw, 2.f);
+	EXPECT_TRUE(report.Diagnostics.empty()) << first().CStr();
+	const CDataTree root = Parse(text.View());
+	const HDataNode layers[] = { root.GetRoot() };
+	const CDataTree merged = MergeLayers(types.Loadout, layers);
+	EXPECT_EQ(merged.Find("Recoil.Yaw").GetText(), "2");
 }
 
 TEST(DocumentIOTest, AStructThatReachesItselfIsCanonicalAtEveryDepthItNests)

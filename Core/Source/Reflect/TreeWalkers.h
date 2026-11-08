@@ -181,9 +181,12 @@ enum class EMergeUnit : uint8
 [[nodiscard]] FRT_CORE_API EMergeUnit GetMergeUnit (TypeId ValueType, EFieldFlags FieldFlags, bool bKeyed,
 	const SWalkOptions& Options = {}) noexcept;
 
-// An untyped mapping whose keys are all `$`-ids ($ + 16 lowercase hex digits; at least one): merged per key, emitted
-// sorted by key ([G4], [G5]).
+// A `$`-id: `$` and 16 lowercase hex digits.
 [[nodiscard]] FRT_CORE_API bool IsDollarIdKey (FStringView Key) noexcept;
+// An untyped mapping whose keys are all `$`-ids (at least one): merged per key (MergeLayers, MakeOverrides) and emitted
+// sorted by key (EmitDocument) ([G4], [G5]). The one test both use, so a later `$`-key kind (`$prefab`, `$entity`)
+// changes both at once.
+[[nodiscard]] FRT_CORE_API bool IsDollarIdMap (HDataNode Node) noexcept;
 
 /**
  * Layers[0] < Layers[1] < ... merged into one tree of type Type (a struct: its root merges per field), exactly the layers
