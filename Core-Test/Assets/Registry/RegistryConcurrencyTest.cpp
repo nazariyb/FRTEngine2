@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "RegistryTestFixture.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -127,9 +128,9 @@ FString CompactionItem (uint32 Step)
 SRegistryDelta MakeCompactionStep (uint32 Step)
 {
 	SRegistryDelta delta;
-	SRecordUpsert model = MakeRecord("/Project/Model.gltf", asset_types::Model, "Model.Gltf");
+	SRecordUpsert model = MakeRecord("/Project/Model.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	model.Tags.push_back(MakeIntTag("MeshCount", Step));
-	model.SubEntries.push_back(SSubEntryDecl { FString::Format("mesh:M{}", Step), 0u, asset_types::Mesh, ERecordFlags::None,
+	model.SubEntries.push_back(SSubEntryDecl { FString::Format("mesh:M{}", Step), 0u, reflect::core_types::Get().Mesh, ERecordFlags::None,
 		{ MakeIntTag("VertexCount", Step) } });
 	model.RuleLabels = { FString::Format("L{}", Step % 3u) };
 	delta.RecordUpserts.push_back(std::move(model));

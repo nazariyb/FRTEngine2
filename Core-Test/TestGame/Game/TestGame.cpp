@@ -8,13 +8,235 @@
 #include <vector>
 
 #include "GameInstance.h"
+#include "Assets/AssetRef.h"
 #include "Assets/BuildScheduler.h"
 #include "Engine/GameModule.h"
 #include "Profiler/CpuProfiler.h"
+#include "Reflect/ReflectMacros.h"
 
 
 using namespace frt;
 using namespace frt::test_game;
+
+
+/**
+ * The reflected types (M5 piece F5): a data asset with a field of each reference kind targeting every Core asset type that
+ * has a reflected type, a nested Core value type of each kind a game embeds (frt.Transform, frt.Color: Core's entries,
+ * never the module's), an enum, a computed tag and an upgrader; a row type; a second data asset with no functions. The
+ * variants (FRT_TEST_GAME_VARIANT) register other definitions under the same stable names:
+ *	- base     the types below;
+ *	- default  TestGame.Weapon's Damage default is 11 instead of 10 (DefaultsHash and TagSchemaHash change);
+ *	- insert   TestGame.Inserted is registered before the others, so in a fresh process every game TypeId moves by one;
+ *	- renamed  TestGame.Weapon is registered as TestGame.Blaster with FormerTypeNames("TestGame.Weapon");
+ *	- layout   TestGame.Weapon's C++ members in another order (LayoutHash only: the same schema, defaults and tags);
+ *	- field    TestGame.Weapon gains a searchable field, Weight (its TagSchemaHash changes, no other type's does).
+ */
+namespace frt::test_game::types
+{
+enum class EDamage : uint8 { Kinetic, Fire, Shock };
+
+// Stand-ins naming Core's import-facts types and frt.DataTable as reference targets (FRT_DECLARE_TYPE alone: targets
+// are named, never described by the module).
+struct SUnknownTarget {};
+struct SRawTarget {};
+struct SInputActionMapTarget {};
+struct SInputActionTarget {};
+struct SDataTableTarget {};
+
+struct SAmmoRow
+{
+	int32 Damage = 10;
+	float Speed = 300.f;
+	FString Caliber;
+};
+
+// The fields every Weapon variant shares, in the base order.
+#define FRT_TEST_WEAPON_MEMBERS(DamageDefault) \
+	int32 Damage = DamageDefault; \
+	float RoundsPerMinute = 600.f; \
+	EDamage DamageType = EDamage::Kinetic; \
+	math::STransform Muzzle; \
+	SColor Tint; \
+	assets::TAssetRef<graphics::STexture> Icon; \
+	assets::TSoftAssetRef<graphics::SRenderModel> Model; \
+	assets::TAssetRef<graphics::SMesh> Mesh; \
+	assets::TSoftAssetRef<graphics::SMaterial> Material; \
+	assets::TAssetRef<SRawTarget> Raw; \
+	assets::TSoftAssetRef<SUnknownTarget> Unknown; \
+	assets::TSoftAssetRef<SInputActionMapTarget> InputMap; \
+	assets::TSoftAssetRef<SInputActionTarget> InputAction; \
+	assets::TSoftAssetRef<SDataTableTarget> Table; \
+	assets::TSoftRowRef<SAmmoRow> Ammo; \
+	assets::TSoftRowRef<SAmmoRow> SpareAmmo;
+
+struct SWeapon { FRT_TEST_WEAPON_MEMBERS(10) };
+struct SWeaponDefault { FRT_TEST_WEAPON_MEMBERS(11) };
+struct SBlaster { FRT_TEST_WEAPON_MEMBERS(10) };
+struct SWeaponField { FRT_TEST_WEAPON_MEMBERS(10) int32 Weight = 5; };
+// The same fields, the C++ members in another order (the descriptor lists them in the base order).
+struct SWeaponLayout
+{
+	assets::TSoftRowRef<SAmmoRow> SpareAmmo;
+	assets::TSoftRowRef<SAmmoRow> Ammo;
+	assets::TSoftAssetRef<SDataTableTarget> Table;
+	assets::TSoftAssetRef<SInputActionTarget> InputAction;
+	assets::TSoftAssetRef<SInputActionMapTarget> InputMap;
+	assets::TSoftAssetRef<SUnknownTarget> Unknown;
+	assets::TAssetRef<SRawTarget> Raw;
+	assets::TSoftAssetRef<graphics::SMaterial> Material;
+	assets::TAssetRef<graphics::SMesh> Mesh;
+	assets::TSoftAssetRef<graphics::SRenderModel> Model;
+	assets::TAssetRef<graphics::STexture> Icon;
+	SColor Tint;
+	math::STransform Muzzle;
+	EDamage DamageType = EDamage::Kinetic;
+	float RoundsPerMinute = 600.f;
+	int32 Damage = 10;
+};
+#undef FRT_TEST_WEAPON_MEMBERS
+
+struct SGadget
+{
+	int32 Charges = 3;
+	assets::TSoftAssetRef<SWeapon> Weapon;
+};
+
+struct SInserted
+{
+	int32 Value = 1;
+};
+
+template <typename TWeapon>
+float ComputeDps (const TWeapon& Weapon)
+{
+	return static_cast<float>(Weapon.Damage) * Weapon.RoundsPerMinute / 60.f;
+}
+
+bool UpgradeWeaponV1 (reflect::SUpgradeContext& /*Context*/, reflect::SDataNodeRef /*Weapon*/)
+{
+	return true;
+}
+}
+
+FRT_DECLARE_ENUM_REFLECTION(frt::test_game::types::EDamage,
+	FRT_ENUM_ENTRY(frt::test_game::types::EDamage, Kinetic),
+	FRT_ENUM_ENTRY(frt::test_game::types::EDamage, Fire),
+	FRT_ENUM_ENTRY(frt::test_game::types::EDamage, Shock));
+FRT_DECLARE_TYPE(frt::test_game::types::EDamage, "TestGame.Damage");
+
+FRT_DECLARE_TYPE(frt::test_game::types::SUnknownTarget, "frt.Unknown");
+FRT_DECLARE_TYPE(frt::test_game::types::SRawTarget, "frt.Raw");
+FRT_DECLARE_TYPE(frt::test_game::types::SInputActionMapTarget, "frt.InputActionMap");
+FRT_DECLARE_TYPE(frt::test_game::types::SInputActionTarget, "frt.InputAction");
+FRT_DECLARE_TYPE(frt::test_game::types::SDataTableTarget, "frt.DataTable");
+
+FRT_DECLARE_TYPE(frt::test_game::types::SAmmoRow, "TestGame.AmmoRow");
+FRT_DECLARE_TYPE(frt::test_game::types::SWeapon, "TestGame.Weapon");
+FRT_DECLARE_TYPE(frt::test_game::types::SWeaponDefault, "TestGame.Weapon");
+FRT_DECLARE_TYPE(frt::test_game::types::SWeaponLayout, "TestGame.Weapon");
+FRT_DECLARE_TYPE(frt::test_game::types::SWeaponField, "TestGame.Weapon");
+FRT_DECLARE_TYPE(frt::test_game::types::SBlaster, "TestGame.Blaster");
+FRT_DECLARE_TYPE(frt::test_game::types::SGadget, "TestGame.Gadget");
+FRT_DECLARE_TYPE(frt::test_game::types::SInserted, "TestGame.Inserted");
+
+FRT_REFLECT_STRUCT(frt::test_game::types::SAmmoRow, meta::TableRow)
+	FRT_FIELD(Damage)
+	FRT_FIELD(Speed)
+	FRT_FIELD(Caliber, meta::TagAsName)
+FRT_REFLECT_END()
+
+#define FRT_TEST_WEAPON_FIELDS \
+	FRT_FIELD(Damage) \
+	FRT_FIELD(RoundsPerMinute) \
+	FRT_FIELD(DamageType) \
+	FRT_FIELD(Muzzle) \
+	FRT_FIELD(Tint) \
+	FRT_FIELD(Icon) \
+	FRT_FIELD(Model) \
+	FRT_FIELD(Mesh) \
+	FRT_FIELD(Material) \
+	FRT_FIELD(Raw) \
+	FRT_FIELD(Unknown) \
+	FRT_FIELD(InputMap) \
+	FRT_FIELD(InputAction) \
+	FRT_FIELD(Table) \
+	FRT_FIELD(Ammo) \
+	FRT_FIELD(SpareAmmo)
+
+FRT_REFLECT_STRUCT(frt::test_game::types::SWeapon, meta::Primary("Weapon"), meta::Version(2),
+	meta::Upgrade(1, &frt::test_game::types::UpgradeWeaponV1),
+	meta::ComputedTag<&frt::test_game::types::ComputeDps<frt::test_game::types::SWeapon>>("DPS"))
+	FRT_TEST_WEAPON_FIELDS
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test_game::types::SWeaponDefault, meta::Primary("Weapon"), meta::Version(2),
+	meta::Upgrade(1, &frt::test_game::types::UpgradeWeaponV1),
+	meta::ComputedTag<&frt::test_game::types::ComputeDps<frt::test_game::types::SWeaponDefault>>("DPS"))
+	FRT_TEST_WEAPON_FIELDS
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test_game::types::SWeaponLayout, meta::Primary("Weapon"), meta::Version(2),
+	meta::Upgrade(1, &frt::test_game::types::UpgradeWeaponV1),
+	meta::ComputedTag<&frt::test_game::types::ComputeDps<frt::test_game::types::SWeaponLayout>>("DPS"))
+	FRT_TEST_WEAPON_FIELDS
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test_game::types::SWeaponField, meta::Primary("Weapon"), meta::Version(2),
+	meta::Upgrade(1, &frt::test_game::types::UpgradeWeaponV1),
+	meta::ComputedTag<&frt::test_game::types::ComputeDps<frt::test_game::types::SWeaponField>>("DPS"))
+	FRT_TEST_WEAPON_FIELDS
+	FRT_FIELD(Weight)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test_game::types::SBlaster, meta::Primary("Weapon"), meta::Version(2),
+	meta::FormerTypeNames("TestGame.Weapon"),
+	meta::Upgrade(1, &frt::test_game::types::UpgradeWeaponV1),
+	meta::ComputedTag<&frt::test_game::types::ComputeDps<frt::test_game::types::SBlaster>>("DPS"))
+	FRT_TEST_WEAPON_FIELDS
+FRT_REFLECT_END()
+#undef FRT_TEST_WEAPON_FIELDS
+
+FRT_REFLECT_STRUCT(frt::test_game::types::SGadget, meta::DataAsset)
+	FRT_FIELD(Charges)
+	FRT_FIELD(Weapon)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test_game::types::SInserted, meta::DataAsset)
+	FRT_FIELD(Value)
+FRT_REFLECT_END()
+
+namespace
+{
+// The variant's types, in registration order (the Weapon first: its closure brings the enum and the row type).
+void RegisterVariantTypes (const reflect::STypeRegistrar& Registrar, FStringView Variant)
+{
+	using namespace frt::test_game::types;
+	if (Variant == "insert")
+	{
+		(void)FRT_REGISTER_TYPES(Registrar, SInserted);
+	}
+	if (Variant == "default")
+	{
+		(void)FRT_REGISTER_TYPES(Registrar, SWeaponDefault, SAmmoRow, SGadget);
+	}
+	else if (Variant == "renamed")
+	{
+		(void)FRT_REGISTER_TYPES(Registrar, SBlaster, SAmmoRow, SGadget);
+	}
+	else if (Variant == "layout")
+	{
+		(void)FRT_REGISTER_TYPES(Registrar, SWeaponLayout, SAmmoRow, SGadget);
+	}
+	else if (Variant == "field")
+	{
+		(void)FRT_REGISTER_TYPES(Registrar, SWeaponField, SAmmoRow, SGadget);
+	}
+	else
+	{
+		(void)FRT_REGISTER_TYPES(Registrar, SWeapon, SAmmoRow, SGadget);
+	}
+}
+}
 
 
 namespace
@@ -65,12 +287,12 @@ SDetachScope DetachScope;
 class CTestGame final : public GameInstance
 {
 public:
-	static void RegisterTypes (SGameTypeRegistrar& /*Registrar*/)
+	static void RegisterTypes (SGameTypeRegistrar& Registrar)
 	{
 		++RegisterCalls;
 		const std::optional<FString> variant = platform::GetEnvironmentValue("FRT_TEST_GAME_VARIANT");
 		Variant = variant.has_value() && !variant->IsEmpty() ? *variant : FString("base");
-		// The variants' reflected types arrive with the registry's port (M5 piece F5).
+		RegisterVariantTypes(Registrar.Types, Variant.View());
 	}
 
 	void BuildWorld (const SGameContext& /*Context*/) override {}

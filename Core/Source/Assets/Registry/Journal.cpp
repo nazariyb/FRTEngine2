@@ -3,7 +3,9 @@
 #include <algorithm>
 
 #include "Assets/RecordFrames.h"
+#include "Assets/AssetTypes.h"
 #include "Assets/Registry/RegistryBinary.h"
+#include "Reflect/TypeRegistry.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
 #include "Profiler/CpuProfiler.h"
@@ -109,9 +111,11 @@ bool ReadRuleFile (CByteReader& Reader, SRuleFileUpsert& Out)
 }
 
 /**
- * Types are stored by their stable name, never by TypeId (a runtime index that another build numbers
- * differently, AssetTypes.h): each delta carries the names its records and sub-entries use, in first-use order,
- * and they refer to them by index. Decoding maps each name with the snapshot's exact-name lookup.
+ * Types are stored by their stable name, never by TypeId or EAssetTypeIndex (runtime indices another process numbers
+ * differently, AssetTypes.h): each delta carries the names its records, sub-entries and edges use - reflected and asset
+ * types in one table - in first-use order, each with the TagSchemaHash its tags were gathered under (0 for a name used
+ * only as an asset type), and they refer to them by index. Decoding resolves each name in its own registry
+ * (reflect::CTypeRegistry with FormerTypeNames for a reflected type, CAssetTypeRegistry for an asset type).
  */
 class CDeltaTypeNames
 {
@@ -120,79 +124,184 @@ public:
 	{
 		for (const SRecordUpsert& record : Records)
 		{
-			Add(record.Type);
+			AddReflected(record.Type, record.Pending);
+			AddAsset(GetStoredAssetType(record));
 			for (const SSubEntryDecl& sub : record.SubEntries)
 			{
-				Add(sub.Type);
+				AddReflected(sub.Type, sub.Pending);
+			}
+			for (const SEdgeDecl& edge : record.Edges)
+			{
+				if (edge.ExpectedType != reflect::InvalidTypeId)
+				{
+					AddReflected(edge.ExpectedType, SPendingType {});
+				}
 			}
 		}
 	}
 
+	// The asset type the store gives the record (SRecordUpsert::AssetType's rule).
+	[[nodiscard]] static EAssetTypeIndex GetStoredAssetType (const SRecordUpsert& Record) noexcept
+	{
+		if (Record.AssetType != EAssetTypeIndex::Invalid)
+		{
+			return Record.AssetType;
+		}
+		return Record.Pending.Name.IsEmpty() ? GetDefaultAssetType(Record.Type) : EAssetTypeIndex::Unknown;
+	}
+
 	void Write (std::vector<uint8>& Out) const
 	{
-		AppendVarint(Out, Types.size());
-		for (const reflect::TypeId type : Types)
+		AppendVarint(Out, Entries.size());
+		for (const SEntry& entry : Entries)
 		{
-			AppendText(Out, FStringView(CAssetTypeRegistry::Get(type).Name));
+			AppendText(Out, entry.Name);
+			AppendLittleEndian(Out, entry.TagSchemaHash, 8u);
 		}
 	}
 
-	[[nodiscard]] uint64 IndexOf (reflect::TypeId Type) const noexcept
+	[[nodiscard]] uint64 IndexOfReflected (reflect::TypeId Type, const SPendingType& Pending) const noexcept
 	{
-		return static_cast<uint64>(std::find(Types.begin(), Types.end(), Type) - Types.begin());
+		return IndexOfName(Pending.Name.IsEmpty() ? GetName(Type) : Pending.Name.View());
+	}
+
+	[[nodiscard]] uint64 IndexOfAsset (EAssetTypeIndex Type) const noexcept
+	{
+		return IndexOfName(CAssetTypeRegistry::Get().Get(Type).Name);
 	}
 
 private:
-	std::vector<reflect::TypeId> Types;
-
-	void Add (reflect::TypeId Type)
+	struct SEntry
 	{
-		if (std::find(Types.begin(), Types.end(), Type) == Types.end())
+		FString Name;
+		uint64 TagSchemaHash = 0u;
+	};
+	std::vector<SEntry> Entries;
+
+	// An unknown or invalid type is stored as frt.Unknown's reflected name.
+	[[nodiscard]] static FStringView GetName (reflect::TypeId Type) noexcept
+	{
+		return IsRecordType(Type) ? GetTypeName(Type) : GetTypeName(reflect::core_types::Get().Unknown);
+	}
+
+	[[nodiscard]] uint64 IndexOfName (FStringView Name) const noexcept
+	{
+		for (size_t i = 0u; i < Entries.size(); ++i)
 		{
-			Types.push_back(Type);
+			if (Entries[i].Name == Name)
+			{
+				return i;
+			}
+		}
+		return Entries.size();
+	}
+
+	void AddReflected (reflect::TypeId Type, const SPendingType& Pending)
+	{
+		const FStringView name = Pending.Name.IsEmpty() ? GetName(Type) : Pending.Name.View();
+		const uint64 index = IndexOfName(name);
+		const uint64 hash = Pending.Name.IsEmpty() ? ComputeTagSchemaHash(IsRecordType(Type) ? Type : reflect::core_types::Get().Unknown)
+			: Pending.TagSchemaHash;
+		if (index == Entries.size())
+		{
+			Entries.push_back(SEntry { FString(name), hash });
+		}
+		else
+		{
+			Entries[index].TagSchemaHash = hash;   // a name met first as an asset type
+		}
+	}
+
+	void AddAsset (EAssetTypeIndex Type)
+	{
+		const FStringView name = CAssetTypeRegistry::Get().Get(Type).Name;
+		if (IndexOfName(name) == Entries.size())
+		{
+			Entries.push_back(SEntry { FString(name), 0u });
 		}
 	}
 };
 
-// A delta's type names as this build knows them: nullopt for a name it does not know.
-using TDecodedTypes = std::vector<std::optional<reflect::TypeId>>;
+// A delta's type name as this process resolves it: the record type (with whether its TagSchemaHash is this process's)
+// and the asset type of that name.
+struct SDecodedType
+{
+	SPendingType Name;                                     // as stored
+	std::optional<reflect::TypeId> Reflected;              // nullopt: this process lacks it
+	bool bSameSchema = false;                              // Reflected's TagSchemaHash is the stored one
+	EAssetTypeIndex Asset = EAssetTypeIndex::Unknown;
+};
+using TDecodedTypes = std::vector<SDecodedType>;
 
 bool ReadTypeNames (CByteReader& Reader, TDecodedTypes& Out)
 {
 	uint32 count = 0u;
-	if (!ReadCount(Reader, 1u, count))
+	if (!ReadCount(Reader, 9u, count))
 	{
 		return false;
 	}
 	Out.clear();
 	for (uint32 i = 0u; i < count; ++i)
 	{
-		FString name;
-		if (!Reader.ReadText(name))
+		SDecodedType type;
+		if (!Reader.ReadText(type.Name.Name) || !ReadU64(Reader, type.Name.TagSchemaHash))
 		{
 			return false;
 		}
-		Out.push_back(CAssetTypeRegistry::FindExact(name));
+		if (const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(type.Name.Name); IsRecordType(found.Type))
+		{
+			type.Reflected = found.Type;
+			type.bSameSchema = ComputeTagSchemaHash(found.Type) == type.Name.TagSchemaHash;
+		}
+		type.Asset = CAssetTypeRegistry::Get().FindExact(type.Name.Name).value_or(EAssetTypeIndex::Unknown);
+		Out.push_back(std::move(type));
 	}
 	return true;
 }
 
-bool ReadTypeIndex (CByteReader& Reader, const TDecodedTypes& Types, std::optional<reflect::TypeId>& Out)
+bool ReadTypeIndex (CByteReader& Reader, const TDecodedTypes& Types, const SDecodedType*& Out)
 {
 	uint32 index = 0u;
 	if (!ReadU32Varint(Reader, index) || index >= Types.size())
 	{
 		return false;
 	}
-	Out = Types[index];
+	Out = &Types[index];
 	return true;
+}
+
+/**
+ * A record's or sub-entry's reflected type from its decoded name (Snapshot.h's rules for TYPES and TYPETABLES): this
+ * process's type with the same TagSchemaHash keeps the tags; with another hash the tags go and the entry is StaleTags (it
+ * is gathered again); a name this process lacks keeps the tags as pending (SPendingType), the entry frt.Unknown with
+ * Schemaless | StaleTags until its type registers. Returns whether the owner record must be StaleTags.
+ */
+bool ApplyDecodedType (const SDecodedType& Type, reflect::TypeId& OutType, SPendingType& OutPending, ERecordFlags& Flags,
+	std::vector<STagDecl>& Tags)
+{
+	if (!Type.Reflected)
+	{
+		OutType = reflect::InvalidTypeId;
+		OutPending = Type.Name;
+		Flags |= ERecordFlags::Schemaless | ERecordFlags::StaleTags;
+		return true;
+	}
+	OutType = *Type.Reflected;
+	if (!Type.bSameSchema)
+	{
+		Tags.clear();
+		Flags |= ERecordFlags::StaleTags;
+		return true;
+	}
+	return false;
 }
 
 void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const CDeltaTypeNames& Types)
 {
 	AppendText(Out, Record.FileMountPath);
 	AppendGuid(Out, Record.Guid);
-	AppendVarint(Out, Types.IndexOf(Record.Type));
+	AppendVarint(Out, Types.IndexOfReflected(Record.Type, Record.Pending));
+	AppendVarint(Out, Types.IndexOfAsset(CDeltaTypeNames::GetStoredAssetType(Record)));
 	AppendText(Out, Record.Importer);
 	AppendFlags(Out, Record.Flags);
 	AppendEnum(Out, Record.CookRule);
@@ -208,7 +317,7 @@ void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const C
 	{
 		AppendText(Out, sub.Label);
 		AppendLittleEndian(Out, sub.SubId, 8u);
-		AppendVarint(Out, Types.IndexOf(sub.Type));
+		AppendVarint(Out, Types.IndexOfReflected(sub.Type, sub.Pending));
 		AppendFlags(Out, sub.Flags);
 		AppendTags(Out, sub.Tags);
 	}
@@ -221,6 +330,8 @@ void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const C
 		AppendText(Out, edge.TargetPath);
 		AppendFlags(Out, edge.Flags);
 		AppendText(Out, edge.FieldPath);
+		AppendVarint(Out, edge.ExpectedType != reflect::InvalidTypeId ? Types.IndexOfReflected(edge.ExpectedType, SPendingType {}) + 1u : 0u);
+		AppendText(Out, edge.TargetName);
 	}
 	AppendTexts(Out, Record.Companions);
 	AppendVarint(Out, Record.Aliases.size());
@@ -232,16 +343,14 @@ void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const C
 	AppendTexts(Out, Record.FormerPaths);
 }
 
-/**
- * A record whose type (or a sub-entry whose type) this build does not know becomes frt.Unknown with Schemaless |
- * StaleTags and no tags, AdoptImage's rule for a snapshot's unknown type name: it waits for its type. A
- * sub-entry's unknown type makes its owner StaleTags too.
- */
+// A record's types by ApplyDecodedType; an asset-type name this process lacks is frt.Unknown.
 bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert& Out)
 {
 	uint32 subCount = 0u;
-	std::optional<reflect::TypeId> type;
-	if (!Reader.ReadText(Out.FileMountPath) || !ReadGuid(Reader, Out.Guid) || !ReadTypeIndex(Reader, Types, type) || !Reader.ReadText(Out.Importer)
+	const SDecodedType* type = nullptr;
+	const SDecodedType* assetType = nullptr;
+	if (!Reader.ReadText(Out.FileMountPath) || !ReadGuid(Reader, Out.Guid) || !ReadTypeIndex(Reader, Types, type)
+		|| !ReadTypeIndex(Reader, Types, assetType) || !Reader.ReadText(Out.Importer)
 		|| !ReadFlags(Reader, Out.Flags) || !ReadEnum(Reader, ECookRule::DevelopmentOnly, Out.CookRule) || !ReadU16Varint(Reader, Out.Chunk)
 		|| !ReadTexts(Reader, Out.RuleLabels) || !ReadTexts(Reader, Out.AuthoredLabels) || !Reader.ReadText(Out.PrimaryName)
 		|| !ReadEnum(Reader, EImportStatus::ImporterUnavailable, Out.ImportStatus) || !ReadU64(Reader, Out.AnalyzeStamp)
@@ -249,42 +358,38 @@ bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert&
 	{
 		return false;
 	}
-	Out.Type = type.value_or(asset_types::Unknown);
-	if (!type)
-	{
-		Out.Flags |= ERecordFlags::Schemaless | ERecordFlags::StaleTags;
-		Out.Tags.clear();
-	}
+	ApplyDecodedType(*type, Out.Type, Out.Pending, Out.Flags, Out.Tags);
+	Out.AssetType = assetType->Asset;
 	Out.SubEntries.resize(subCount);
 	for (SSubEntryDecl& sub : Out.SubEntries)
 	{
-		std::optional<reflect::TypeId> subType;
+		const SDecodedType* subType = nullptr;
 		if (!Reader.ReadText(sub.Label) || !ReadU64(Reader, sub.SubId) || !ReadTypeIndex(Reader, Types, subType) || !ReadFlags(Reader, sub.Flags)
 			|| !ReadTags(Reader, sub.Tags))
 		{
 			return false;
 		}
-		sub.Type = subType.value_or(asset_types::Unknown);
-		if (!subType)
+		if (ApplyDecodedType(*subType, sub.Type, sub.Pending, sub.Flags, sub.Tags))
 		{
-			sub.Flags |= ERecordFlags::Schemaless | ERecordFlags::StaleTags;
-			sub.Tags.clear();
 			Out.Flags |= ERecordFlags::StaleTags;
 		}
 	}
 	uint32 edgeCount = 0u;
-	if (!ReadCount(Reader, 34u, edgeCount))
+	if (!ReadCount(Reader, 36u, edgeCount))
 	{
 		return false;
 	}
 	Out.Edges.resize(edgeCount);
 	for (SEdgeDecl& edge : Out.Edges)
 	{
+		uint32 expected = 0u;
 		if (!ReadU64(Reader, edge.FromSub) || !ReadGuid(Reader, edge.Target.Guid) || !ReadU64(Reader, edge.Target.SubId)
-			|| !Reader.ReadText(edge.TargetPath) || !ReadFlags(Reader, edge.Flags) || !Reader.ReadText(edge.FieldPath))
+			|| !Reader.ReadText(edge.TargetPath) || !ReadFlags(Reader, edge.Flags) || !Reader.ReadText(edge.FieldPath)
+			|| !ReadU32Varint(Reader, expected) || expected > Types.size() || !Reader.ReadText(edge.TargetName))
 		{
 			return false;
 		}
+		edge.ExpectedType = expected != 0u && Types[expected - 1u].Reflected ? *Types[expected - 1u].Reflected : reflect::InvalidTypeId;
 	}
 	uint32 aliasCount = 0u;
 	if (!ReadTexts(Reader, Out.Companions) || !ReadCount(Reader, 24u, aliasCount))

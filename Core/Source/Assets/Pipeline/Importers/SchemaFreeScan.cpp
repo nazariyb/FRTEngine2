@@ -4,6 +4,7 @@
 
 #include "Containers/StringMap.h"
 #include "Reflect/DataTree.h"
+#include "Reflect/TypeRegistry.h"
 #include "Unicode/Ascii.h"
 
 
@@ -157,7 +158,7 @@ private:
 		SSubEntryDecl& sub = Out.SubEntries.emplace_back();
 		sub.Label = FString(Row.Key);
 		sub.SubId = subId;
-		sub.Type = asset_types::Unknown;
+		sub.Type = reflect::core_types::Get().Unknown;
 		sub.Flags = flags;
 		return subId;
 	}

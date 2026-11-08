@@ -41,6 +41,7 @@
 #include "Platform/FileSystem.h"
 #include "Platform/Process.h"
 #include "Platform/Timestamp.h"
+#include "Reflect/TypeRegistry.h"
 
 #include <Windows.h>
 
@@ -356,10 +357,10 @@ TEST(AssetRegistry, AColdScanCommitsWhatTheFilesSayAndARestartAnalyzesAndHashesN
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Project(), writer);
 	{
 		const CRegistryView& view = registry->Live();
-		EXPECT_EQ(TypeOf(view, "/Project/Textures/Камінь.png"), asset_types::Texture);
-		EXPECT_EQ(TypeOf(view, "/Project/Models/Box/Box.gltf"), asset_types::Model);
-		EXPECT_EQ(TypeOf(view, "/Project/Materials/Камінь.frtmat.yml"), asset_types::Material);
-		EXPECT_EQ(TypeOf(view, "/Project/Input/IA_Стрибок.frtinputaction"), asset_types::InputAction);
+		EXPECT_EQ(TypeOf(view, "/Project/Textures/Камінь.png"), reflect::core_types::Get().Texture);
+		EXPECT_EQ(TypeOf(view, "/Project/Models/Box/Box.gltf"), reflect::core_types::Get().Model);
+		EXPECT_EQ(TypeOf(view, "/Project/Materials/Камінь.frtmat.yml"), reflect::core_types::Get().Material);
+		EXPECT_EQ(TypeOf(view, "/Project/Input/IA_Стрибок.frtinputaction"), reflect::core_types::Get().InputAction);
 		std::vector<SRecordId> found;
 		SDiagnostic error;
 		EXPECT_EQ(view.RunText("ref:/Project/Textures/Камінь.png", found, &error), std::optional<uint32>(1u)) << error.Message.CStr();
@@ -458,8 +459,8 @@ TEST(AssetRegistry, AFolderRuleEditReAnalyzesOnlyChangedStampsAndReEvaluatesOnly
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Project(), writer);
 	EXPECT_EQ(registry->GetCounters().Analyzed, 2u);
 	EXPECT_EQ(registry->GetCounters().ReEvaluated, 0u);
-	EXPECT_EQ(TypeOf(registry->Live(), FString::Format("/Project/{}/Лист.png", Foliage)), asset_types::Raw);
-	EXPECT_EQ(TypeOf(registry->Live(), "/Project/Environment/Дерева/Дуб.png"), asset_types::Texture);
+	EXPECT_EQ(TypeOf(registry->Live(), FString::Format("/Project/{}/Лист.png", Foliage)), reflect::core_types::Get().Raw);
+	EXPECT_EQ(TypeOf(registry->Live(), "/Project/Environment/Дерева/Дуб.png"), reflect::core_types::Get().Texture);
 	const SRun raw = Close(registry);
 	EXPECT_EQ(raw.Dump, FreshDump(pool, tree.Project()));
 
@@ -802,7 +803,7 @@ TEST(AssetRegistry, AWatcherSequenceEndsInTheDumpOfAFreshScan)
 
 	tree.WriteProjectPng("Textures/Нова.png");                                  // create
 	settle("create");
-	EXPECT_EQ(TypeOf(registry->Live(), "/Project/Textures/Нова.png"), asset_types::Texture);
+	EXPECT_EQ(TypeOf(registry->Live(), "/Project/Textures/Нова.png"), reflect::core_types::Get().Texture);
 	tree.WriteProjectPng("Textures/Камінь.png", 16u);                           // modify
 	settle("modify");
 	std::error_code ec;
@@ -827,8 +828,8 @@ TEST(AssetRegistry, AWatcherSequenceEndsInTheDumpOfAFreshScan)
 	settle("folder rule");
 	// "*.png" floats (gitignore): the folder's two PNGs and the one in the subfolder moved into it, nothing else.
 	EXPECT_EQ(registry->GetCounters().Analyzed - analyzed, 3u);
-	EXPECT_EQ(TypeOf(registry->Live(), FString::Format("/Project/{}/Дерева/Дуб.png", Foliage)), asset_types::Raw);
-	EXPECT_EQ(TypeOf(registry->Live(), FString::Format("/Project/{}/Кора.png", Foliage)), asset_types::Raw);
+	EXPECT_EQ(TypeOf(registry->Live(), FString::Format("/Project/{}/Дерева/Дуб.png", Foliage)), reflect::core_types::Get().Raw);
+	EXPECT_EQ(TypeOf(registry->Live(), FString::Format("/Project/{}/Кора.png", Foliage)), reflect::core_types::Get().Raw);
 	tree.WriteProjectRules("FormatVersion: 1\nScan:\n  Quiet: [ \"license.txt\" ]\n  Exclude: [ \"Notes/**\" ]\n");   // a mount rule (membership)
 	settle("mount rule");
 
@@ -1310,8 +1311,8 @@ TEST(AssetRegistry, APassCutShortAfterItsConversionLeavesTheNextStartEverythingT
 	SOpen writer;
 	writer.bWriter = true;
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, tree.Project(), writer);
-	EXPECT_EQ(TypeOf(registry->Live(), FString::Format("/Project/{}/Лист.png", Foliage)), asset_types::Raw);
-	EXPECT_EQ(TypeOf(registry->Live(), "/Project/Textures/Нова.png"), asset_types::Texture);
+	EXPECT_EQ(TypeOf(registry->Live(), FString::Format("/Project/{}/Лист.png", Foliage)), reflect::core_types::Get().Raw);
+	EXPECT_EQ(TypeOf(registry->Live(), "/Project/Textures/Нова.png"), reflect::core_types::Get().Texture);
 	EXPECT_EQ(Close(registry).Dump, fresh);
 }
 
@@ -1429,6 +1430,6 @@ TEST(AssetRegistry, AProjectWriterFencesOnlyItsOwnMounts)
 	std::unique_ptr<CAssetRegistry> registry = Open(pool, mounts, writer);
 	tree.WriteProjectPng("Textures/Нова.png");
 	EXPECT_TRUE(registry->Flush(30.0)) << "only /Project and its plugins are fenced";
-	EXPECT_EQ(TypeOf(registry->Live(), "/Project/Textures/Нова.png"), asset_types::Texture);
+	EXPECT_EQ(TypeOf(registry->Live(), "/Project/Textures/Нова.png"), reflect::core_types::Get().Texture);
 	(void)Close(registry);
 }

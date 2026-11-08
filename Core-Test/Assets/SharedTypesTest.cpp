@@ -7,6 +7,7 @@
 
 #include <set>
 #include <span>
+#include <tuple>
 #include <type_traits>
 #include <vector>
 
@@ -21,6 +22,7 @@
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Hash/StableHash.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -228,88 +230,156 @@ TEST(SharedTypesTest, ProvisionalGuidIsTheDerivedPathGuid)
 
 // ---------------- Asset types ----------------
 
-TEST(SharedTypesTest, AssetTypeIdsAreFrozen)
+TEST(SharedTypesTest, AssetTypeIndicesAreFrozen)
 {
-	const std::span<const SAssetTypeInfo> types = CAssetTypeRegistry::GetTypes();
-	ASSERT_EQ(types.size(), 8u);
+	// Decision 9: Core registers its asset types in EAssetTypeIndex order, M3's eight first; short names are derived.
+	const CAssetTypeRegistry& registry = CAssetTypeRegistry::Get();
+	ASSERT_GE(registry.GetCount(), 10u);
 	const FStringView names[] = { "frt.Unknown", "frt.Raw", "frt.Texture", "frt.Model", "frt.Mesh", "frt.Material",
-		"frt.InputActionMap", "frt.InputAction" };
+		"frt.InputActionMap", "frt.InputAction", "frt.DataAsset", "frt.DataTable" };
 	const FStringView shortNames[] = { "Unknown", "Raw", "Texture", "Model", "Mesh", "Material", "InputActionMap",
-		"InputAction" };
-	for (uint32 i = 0u; i < types.size(); ++i)
+		"InputAction", "DataAsset", "DataTable" };
+	for (uint32 i = 0u; i < std::size(names); ++i)
 	{
-		EXPECT_EQ(types[i].Name, names[i]);
-		EXPECT_EQ(types[i].ShortName, shortNames[i]);
-		EXPECT_EQ(&CAssetTypeRegistry::Get(static_cast<reflect::TypeId>(i)), &types[i]);
+		const SAssetTypeEntry& entry = registry.Get(static_cast<EAssetTypeIndex>(i));
+		EXPECT_EQ(entry.Name, names[i]);
+		EXPECT_EQ(entry.ShortName, shortNames[i]);
+		EXPECT_EQ(entry.Index, static_cast<EAssetTypeIndex>(i));
 	}
-	EXPECT_EQ(asset_types::Texture, 2u);
-	EXPECT_EQ(asset_types::InputAction, 7u);
+	EXPECT_EQ(static_cast<uint16>(EAssetTypeIndex::Texture), 2u);
+	EXPECT_EQ(static_cast<uint16>(EAssetTypeIndex::InputAction), 7u);
+	EXPECT_EQ(static_cast<uint16>(EAssetTypeIndex::DataTable), 9u);
 
-	// An id outside the table is frt.Unknown.
-	EXPECT_EQ(CAssetTypeRegistry::Get(reflect::InvalidTypeId).Name, "frt.Unknown");
-	EXPECT_EQ(CAssetTypeRegistry::Get(8u).Name, "frt.Unknown");
+	// The primaries and the one document type.
+	EXPECT_EQ(registry.Get(EAssetTypeIndex::InputActionMap).Role, EAssetRole::Primary);
+	EXPECT_EQ(registry.Get(EAssetTypeIndex::InputActionMap).PrimaryAlias, "InputMap");
+	EXPECT_EQ(registry.Get(EAssetTypeIndex::DataTable).Role, EAssetRole::Primary);
+	EXPECT_EQ(registry.Get(EAssetTypeIndex::DataTable).PrimaryAlias, "DataTable");
+	EXPECT_EQ(registry.Get(EAssetTypeIndex::DataTable).DocumentType, "frt.DataTable");
+	EXPECT_EQ(registry.Get(EAssetTypeIndex::Texture).Role, EAssetRole::Secondary);
+	EXPECT_TRUE(registry.Get(EAssetTypeIndex::DataAsset).DocumentType.IsEmpty());
+
+	// An index outside the table is frt.Unknown.
+	EXPECT_EQ(registry.Get(EAssetTypeIndex::Invalid).Name, "frt.Unknown");
+	EXPECT_FALSE(registry.IsValid(EAssetTypeIndex::Invalid));
+}
+
+TEST(SharedTypesTest, CoreAssetTypesHaveSameNamedReflectedTypesExceptDataAsset)
+{
+	// The reflected TypeIds are resolved by name (core_types), never assumed equal to the asset-type indices.
+	const reflect::SCoreTypeIds& core = reflect::core_types::Get();
+	const std::pair<EAssetTypeIndex, reflect::TypeId> pairs[] = {
+		{ EAssetTypeIndex::Unknown, core.Unknown }, { EAssetTypeIndex::Raw, core.Raw }, { EAssetTypeIndex::Texture, core.Texture },
+		{ EAssetTypeIndex::Model, core.Model }, { EAssetTypeIndex::Mesh, core.Mesh }, { EAssetTypeIndex::Material, core.Material },
+		{ EAssetTypeIndex::InputActionMap, core.InputActionMap }, { EAssetTypeIndex::InputAction, core.InputAction },
+		{ EAssetTypeIndex::DataTable, core.DataTable } };
+	for (const auto& [assetType, type] : pairs)
+	{
+		ASSERT_NE(type, reflect::InvalidTypeId);
+		EXPECT_EQ(GetReflectedTypeOf(assetType), type) << CAssetTypeRegistry::Get().Get(assetType).Name;
+		EXPECT_EQ(GetTypeName(type), CAssetTypeRegistry::Get().Get(assetType).Name);
+		EXPECT_EQ(GetDefaultAssetType(type), assetType);
+	}
+	EXPECT_EQ(GetReflectedTypeOf(EAssetTypeIndex::DataAsset), reflect::InvalidTypeId);
+	EXPECT_EQ(CAssetTypeRegistry::Get().FindByDocumentType(core.DataTable), EAssetTypeIndex::DataTable);
+	EXPECT_FALSE(CAssetTypeRegistry::Get().FindByDocumentType(core.Texture).has_value());
+	EXPECT_FALSE(IsRecordType(reflect::CTypeRegistry::Get().Find("int32").Type));   // builtins are no record types
+	EXPECT_EQ(GetDefaultAssetType(reflect::InvalidTypeId), EAssetTypeIndex::Unknown);
 }
 
 TEST(SharedTypesTest, AssetTypesHaveTheirM3TagKeys)
 {
-	const auto keyNames = [] (reflect::TypeId Type)
+	// The import-facts types' keys equal M3's static table key by key: name, ETagType, flags, order.
+	const auto keys = [] (reflect::TypeId Type)
 	{
-		std::vector<FString> names;
-		for (const SStaticTagKey& key : CAssetTypeRegistry::Get(Type).Keys)
+		std::vector<std::tuple<FString, ETagType, ETagFlags>> out;
+		for (const reflect::STagKeyInfo& key : GetTagKeys(Type))
 		{
-			names.emplace_back(key.Name);
+			out.emplace_back(FString(key.Name), key.Type, key.Flags);
 		}
-		return names;
+		return out;
 	};
-	EXPECT_EQ(keyNames(asset_types::Texture), (std::vector<FString> { "Width", "Height", "Channels", "HasAlpha" }));
-	EXPECT_EQ(keyNames(asset_types::Model),
-		(std::vector<FString> { "MeshCount", "MaterialCount", "ImageCount", "VertexCount", "TriangleCount" }));
-	EXPECT_EQ(keyNames(asset_types::Mesh), (std::vector<FString> { "VertexCount", "TriangleCount" }));
-	EXPECT_EQ(keyNames(asset_types::InputActionMap), (std::vector<FString> { "Actions" }));
-	EXPECT_EQ(keyNames(asset_types::InputAction), (std::vector<FString> { "ValueType" }));
-	EXPECT_TRUE(keyNames(asset_types::Unknown).empty());
-	EXPECT_TRUE(keyNames(asset_types::Raw).empty());
-	EXPECT_TRUE(keyNames(asset_types::Material).empty());
+	using FKeys = std::vector<std::tuple<FString, ETagType, ETagFlags>>;
+	const reflect::SCoreTypeIds& core = reflect::core_types::Get();
+	EXPECT_EQ(keys(core.Texture), (FKeys { { "Width", ETagType::Int64, ETagFlags::None }, { "Height", ETagType::Int64, ETagFlags::None },
+		{ "Channels", ETagType::Int64, ETagFlags::None }, { "HasAlpha", ETagType::Bool, ETagFlags::None } }));
+	EXPECT_EQ(keys(core.Model), (FKeys { { "MeshCount", ETagType::Int64, ETagFlags::None }, { "MaterialCount", ETagType::Int64, ETagFlags::None },
+		{ "ImageCount", ETagType::Int64, ETagFlags::None }, { "VertexCount", ETagType::Int64, ETagFlags::None },
+		{ "TriangleCount", ETagType::Int64, ETagFlags::None } }));
+	EXPECT_EQ(keys(core.Mesh), (FKeys { { "VertexCount", ETagType::Int64, ETagFlags::None }, { "TriangleCount", ETagType::Int64, ETagFlags::None } }));
+	EXPECT_EQ(keys(core.InputActionMap), (FKeys { { "Actions", ETagType::Name, ETagFlags::MultiValue } }));
+	EXPECT_EQ(keys(core.InputAction), (FKeys { { "ValueType", ETagType::Name, ETagFlags::None } }));
+	EXPECT_TRUE(keys(core.Unknown).empty());
+	EXPECT_TRUE(keys(core.Raw).empty());
+	EXPECT_TRUE(keys(core.Material).empty());
+	EXPECT_TRUE(keys(core.DataTable).empty());
 
-	const SAssetTypeInfo& texture = CAssetTypeRegistry::Get(asset_types::Texture);
-	EXPECT_EQ(texture.Keys[0].Type, ETagType::Int64);
-	EXPECT_EQ(texture.Keys[3].Type, ETagType::Bool);
-	const SStaticTagKey& actions = CAssetTypeRegistry::Get(asset_types::InputActionMap).Keys[0];
-	EXPECT_EQ(actions.Type, ETagType::Name);
-	EXPECT_TRUE(HasAnyFlags(actions.Flags, ETagFlags::MultiValue));
-	EXPECT_EQ(CAssetTypeRegistry::Get(asset_types::InputAction).Keys[0].Type, ETagType::Name);
-
-	EXPECT_EQ(CAssetTypeRegistry::FindKey(asset_types::Texture, "height"), 1u);
-	EXPECT_EQ(CAssetTypeRegistry::FindKey(asset_types::Model, "TriangleCount"), 4u);
-	EXPECT_FALSE(CAssetTypeRegistry::FindKey(asset_types::Texture, "MeanColor").has_value());
-	EXPECT_FALSE(CAssetTypeRegistry::FindKey(asset_types::Material, "Width").has_value());
+	EXPECT_EQ(FindTagKey(core.Texture, "height"), 1u);
+	EXPECT_EQ(FindTagKey(core.Model, "TriangleCount"), 4u);
+	EXPECT_FALSE(FindTagKey(core.Texture, "MeanColor").has_value());
+	EXPECT_FALSE(FindTagKey(core.Material, "Width").has_value());
 }
 
-TEST(SharedTypesTest, AssetTypeLookupTakesDottedThenShortNamesUnderTheFold)
+TEST(SharedTypesTest, AssetTypeLookupTakesDottedFormerThenShortNamesUnderTheFold)
 {
-	EXPECT_EQ(CAssetTypeRegistry::Find("frt.Texture"), asset_types::Texture);
-	EXPECT_EQ(CAssetTypeRegistry::Find("FRT.TEXTURE"), asset_types::Texture);
-	EXPECT_EQ(CAssetTypeRegistry::Find("Texture"), asset_types::Texture);
-	EXPECT_EQ(CAssetTypeRegistry::Find("texture"), asset_types::Texture);
-	EXPECT_EQ(CAssetTypeRegistry::Find("inputactionmap"), asset_types::InputActionMap);
-	EXPECT_EQ(CAssetTypeRegistry::Find("frt.InputAction"), asset_types::InputAction);
-	EXPECT_EQ(CAssetTypeRegistry::Find("frt.unknown"), asset_types::Unknown);
+	const CAssetTypeRegistry& registry = CAssetTypeRegistry::Get();
+	EXPECT_EQ(registry.Find("frt.Texture"), EAssetTypeIndex::Texture);
+	EXPECT_EQ(registry.Find("FRT.TEXTURE"), EAssetTypeIndex::Texture);
+	EXPECT_EQ(registry.Find("Texture"), EAssetTypeIndex::Texture);
+	EXPECT_EQ(registry.Find("texture"), EAssetTypeIndex::Texture);
+	EXPECT_EQ(registry.Find("inputactionmap"), EAssetTypeIndex::InputActionMap);
+	EXPECT_EQ(registry.Find("frt.InputAction"), EAssetTypeIndex::InputAction);
+	EXPECT_EQ(registry.Find("frt.unknown"), EAssetTypeIndex::Unknown);
+	EXPECT_EQ(registry.Find("DataAsset"), EAssetTypeIndex::DataAsset);
 
-	EXPECT_FALSE(CAssetTypeRegistry::Find("").has_value());
-	EXPECT_FALSE(CAssetTypeRegistry::Find("frt.").has_value());
-	EXPECT_FALSE(CAssetTypeRegistry::Find("Textures").has_value());
-	EXPECT_FALSE(CAssetTypeRegistry::Find("game.Texture").has_value());
-	EXPECT_FALSE(CAssetTypeRegistry::Find("frt.Texture.Psd").has_value());
+	EXPECT_FALSE(registry.Find("").has_value());
+	EXPECT_FALSE(registry.Find("frt.").has_value());
+	EXPECT_FALSE(registry.Find("Textures").has_value());
+	EXPECT_FALSE(registry.Find("game.Texture").has_value());
+	EXPECT_FALSE(registry.Find("frt.Texture.Psd").has_value());
 }
 
 TEST(SharedTypesTest, ExactTypeLookupTakesTheStoredDottedNameOnly)
 {
 	// What a snapshot, journal or image stored: the dotted name byte for byte, never a short name or another case.
-	EXPECT_EQ(CAssetTypeRegistry::FindExact("frt.Texture"), asset_types::Texture);
-	EXPECT_EQ(CAssetTypeRegistry::FindExact("frt.Unknown"), asset_types::Unknown);
-	EXPECT_FALSE(CAssetTypeRegistry::FindExact("Texture").has_value());
-	EXPECT_FALSE(CAssetTypeRegistry::FindExact("frt.texture").has_value());
-	EXPECT_FALSE(CAssetTypeRegistry::FindExact("game.Hero").has_value());
+	const CAssetTypeRegistry& registry = CAssetTypeRegistry::Get();
+	EXPECT_EQ(registry.FindExact("frt.Texture"), EAssetTypeIndex::Texture);
+	EXPECT_EQ(registry.FindExact("frt.Unknown"), EAssetTypeIndex::Unknown);
+	EXPECT_FALSE(registry.FindExact("Texture").has_value());
+	EXPECT_FALSE(registry.FindExact("frt.texture").has_value());
+	EXPECT_FALSE(registry.FindExact("game.Hero").has_value());
+}
+
+TEST(SharedTypesTest, ALocalAssetTypeRegistryRefusesMalformedAndTakenNamesAndIsIdempotent)
+{
+	CAssetTypeRegistry registry;
+	RegisterCoreAssetTypes(registry);
+	RegisterCoreAssetTypes(registry);   // idempotent: the same indices, nothing added
+	EXPECT_EQ(registry.GetCount(), 10u);
+
+	const FStringView formers[] = { "Game.OldWeapon" };
+	const EAssetTypeIndex weapon = registry.Register(SAssetTypeInfo { .Name = "Game.Weapon", .FormerNames = formers });
+	EXPECT_EQ(weapon, static_cast<EAssetTypeIndex>(10u));
+	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "Game.Weapon" }), weapon);
+	EXPECT_EQ(registry.FindExact("Game.OldWeapon"), weapon);
+	EXPECT_EQ(registry.Find("game.oldweapon"), weapon);
+	EXPECT_EQ(registry.Find("Weapon"), weapon);
+
+	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "Game.OldWeapon" }), EAssetTypeIndex::Invalid);
+	EXPECT_TRUE(registry.GetLastErrorText().Contains("former name"));
+	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "not a name" }), EAssetTypeIndex::Invalid);
+	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "" }), EAssetTypeIndex::Invalid);
+	const FStringView taken[] = { "frt.Texture" };
+	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "Game.Other", .FormerNames = taken }), EAssetTypeIndex::Invalid);
+	EXPECT_EQ(registry.GetCount(), 11u);
+
+	// Fixed storage: a full table refuses with a message that says so.
+	for (uint32 i = registry.GetCount(); i < CAssetTypeRegistry::MaxAssetTypes; ++i)
+	{
+		ASSERT_NE(registry.Register(SAssetTypeInfo { .Name = FString::Format("Game.T{}", i).View() }), EAssetTypeIndex::Invalid);
+	}
+	EXPECT_EQ(registry.Register(SAssetTypeInfo { .Name = "Game.OneTooMany" }), EAssetTypeIndex::Invalid);
+	EXPECT_TRUE(registry.GetLastErrorText().Contains("full"));
 }
 
 TEST(SharedTypesTest, TheAssetStemDropsTheLongestClaimedExtension)
@@ -371,14 +441,14 @@ TEST(SharedTypesTest, ImporterClaimsMatchTheWholeLongestExtension)
 	// The main type follows the extension where the importer has more than one.
 	const SImporterDesc* input = FindImporter("Input.Legacy");
 	ASSERT_NE(input, nullptr);
-	EXPECT_EQ(input->GetMainType("Player.frtinputmap"), asset_types::InputActionMap);
-	EXPECT_EQ(input->GetMainType("Jump.FRTINPUTACTION"), asset_types::InputAction);
+	EXPECT_EQ(input->GetMainType("Player.frtinputmap"), EAssetTypeIndex::InputActionMap);
+	EXPECT_EQ(input->GetMainType("Jump.FRTINPUTACTION"), EAssetTypeIndex::InputAction);
 	const SImporterDesc* texture = FindImporter("Texture");
 	ASSERT_NE(texture, nullptr);
-	EXPECT_EQ(texture->GetMainType("Rock.png"), asset_types::Texture);
-	EXPECT_EQ(FindImporter("Model.Gltf")->GetMainType("Box.glb"), asset_types::Model);
-	EXPECT_EQ(FindImporter("Material.Legacy")->GetMainType("Brick.frtmat.yml"), asset_types::Material);
-	EXPECT_EQ(FindImporter("Raw")->GetMainType("Roboto.ttf"), asset_types::Raw);
+	EXPECT_EQ(texture->GetMainType("Rock.png"), EAssetTypeIndex::Texture);
+	EXPECT_EQ(FindImporter("Model.Gltf")->GetMainType("Box.glb"), EAssetTypeIndex::Model);
+	EXPECT_EQ(FindImporter("Material.Legacy")->GetMainType("Brick.frtmat.yml"), EAssetTypeIndex::Material);
+	EXPECT_EQ(FindImporter("Raw")->GetMainType("Roboto.ttf"), EAssetTypeIndex::Raw);
 }
 
 TEST(SharedTypesTest, UnavailableImportersAreKnownButClaimNothing)

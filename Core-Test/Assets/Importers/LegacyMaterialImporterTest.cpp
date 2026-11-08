@@ -14,6 +14,7 @@
 #include "Assets/FileHash.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "BuildConfig.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -55,7 +56,7 @@ TEST(LegacyMaterialImporterTest, YamlMaterialRecordsEveryTextureKey)
 		"roughness: 0.5\n");
 	const SAnalyzeResult result = tree.Analyze("Матеріали/Brick.frtmat.yml");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
-	EXPECT_EQ(result.Type, asset_types::Material);
+	EXPECT_EQ(result.Type, reflect::core_types::Get().Material);
 	EXPECT_TRUE(result.Tags.empty());
 	EXPECT_TRUE((result.Flags & ERecordFlags::LegacyReferences) != ERecordFlags::None);
 
@@ -147,7 +148,7 @@ TEST(LegacyMaterialImporterTest, ATextSourceOverTheCapIsNotReadAndKeepsItsRecord
 		EXPECT_EQ(result.Diagnostics[0].Code, 0u);
 		EXPECT_TRUE(result.Diagnostics[0].Message.Contains("bytes this importer reads whole")) << result.Diagnostics[0].Message.CStr();
 	}
-	EXPECT_EQ(tree.Analyze("huge.frtmat.yml").Type, asset_types::Material);
+	EXPECT_EQ(tree.Analyze("huge.frtmat.yml").Type, reflect::core_types::Get().Material);
 }
 
 TEST(LegacyMaterialImporterTest, ReferencesTheRuntimeReadsAsMachinePathsAreWarnings)
@@ -188,7 +189,7 @@ TEST(LegacyMaterialImporterTest, YamlOutsideTheSubsetKeepsTheRecordWithAWarning)
 
 	const SAnalyzeResult dup = tree.Analyze("dup.frtmat.yml");
 	EXPECT_EQ(dup.Status, EImportStatus::AnalyzeFailed);
-	EXPECT_EQ(dup.Type, asset_types::Material);
+	EXPECT_EQ(dup.Type, reflect::core_types::Get().Material);
 	ASSERT_EQ(dup.Diagnostics.size(), 1u) << DescribeDiagnostics(dup).CStr();
 	EXPECT_EQ(dup.Diagnostics[0].Severity, ESeverity::Warning);
 	EXPECT_EQ(dup.Diagnostics[0].Line, 3u);

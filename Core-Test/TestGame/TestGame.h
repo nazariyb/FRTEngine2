@@ -16,8 +16,10 @@
  * nothing loads a game DLL.
  *
  * Its GameInstance builds nothing. Its RegisterTypes reads FRT_TEST_GAME_VARIANT (base, default, insert, renamed, layout,
- * field: the variants of the M5 brief's conventions) and registers the variant's types (the registry's port, F5, adds
- * them). Besides the game, it exports hooks a test calls by name, so the code they run - a job blocked in the module, a
+ * field: the variants of the M5 brief's conventions) and registers the variant's types: TestGame.Weapon (a primary data
+ * asset with a reference of each kind to every Core asset type that has a reflected type, frt.Transform and frt.Color
+ * fields, the enum TestGame.Damage, the computed tag DPS and an upgrader from version 1), TestGame.AmmoRow (a row type)
+ * and TestGame.Gadget (a data asset with no functions); Game/TestGame.cpp says what each variant changes. Besides the game, it exports hooks a test calls by name, so the code they run - a job blocked in the module, a
  * callable whose invoker and manager the module instantiated, a build step, a decode - is in the module's image when
  * the module is released and unloaded (Core-Test/Engine/GameModuleTest.cpp).
  *
@@ -27,6 +29,14 @@ namespace frt::test_game
 {
 inline constexpr FStringLiteral ModuleName = "Core-TestGame";
 inline constexpr FStringLiteral StaleModuleName = "Core-TestGameStale";
+
+// The stable names of the module's reflected types (Game/TestGame.cpp).
+inline constexpr FStringLiteral WeaponTypeName = "TestGame.Weapon";
+inline constexpr FStringLiteral BlasterTypeName = "TestGame.Blaster";      // the renamed variant's Weapon
+inline constexpr FStringLiteral AmmoRowTypeName = "TestGame.AmmoRow";
+inline constexpr FStringLiteral GadgetTypeName = "TestGame.Gadget";
+inline constexpr FStringLiteral InsertedTypeName = "TestGame.Inserted";    // the insert variant's first type
+inline constexpr FStringLiteral DamageTypeName = "TestGame.Damage";
 
 // What a hook blocked in the module waits on. Entered once the module's code runs, Release set by the test (a second
 // thread, or its watchdog), Returned once the module's code has returned.

@@ -25,8 +25,8 @@
  * the view it was compiled against (type keys, folder rows, records of ref:/dep: targets), so Run refuses it on any
  * other revision or store: compile again after a commit or a reload.
  *
- * Compilation resolves type names (CAssetTypeRegistry: dotted, or a unique short name; M3 has no hierarchy, so
- * "derived types included" adds nothing), tag names to key indices per type in scope, literals per key type, folders
+ * Compilation resolves type names (the reflected record types, ASSETS.Type: dotted, a former type name, or a unique
+ * short name - the segment after the last dot; derived types are the query piece's, M5 decision 28), tag names to key indices per type in scope, literals per key type, folders
  * to pre-order intervals (all folders equal under the portable fold), labels, table names, ref:/dep: targets (a
  * mount path with an optional "#label", else a unique $Name) and the order key. Anything it cannot resolve fails
  * the compile with one positioned diagnostic: Severity Error, Line 1 and the Column the parser recorded for the

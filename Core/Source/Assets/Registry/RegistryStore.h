@@ -77,6 +77,15 @@ struct SRegistryCommitStats
 	bool bReplayedImage = false;        // AdoptImage replayed the image as a delta instead of taking it in bulk
 };
 
+// What CRegistryStore::RefreshTypeTables did: the types whose tables it dropped, the pending entries it bound, and the
+// files whose records it flagged StaleTags (to be analyzed again).
+struct SStoreTypeRefresh
+{
+	std::vector<reflect::TypeId> Dropped;
+	uint32 Bound = 0u;
+	std::vector<FString> StaleFiles;
+};
+
 
 class FRT_CORE_API CRegistryStore
 {
@@ -161,6 +170,29 @@ public:
 
 	[[nodiscard]] const SRegistryCommitStats& GetLastCommitStats () const noexcept { return LastStats; }
 
+	// ---- Types after a module load (M5; §5.2 TagSchemaHash, §6.7) ----
+
+	/**
+	 * Compares the type tables with the type registry now, for Types (every table when empty): a table whose
+	 * TagSchemaHash differs from its type's (a key, a default, an enum's values or, for a type with functions, the
+	 * module's build changed) is dropped and made again from the type's keys; its records and sub-entries keep a row
+	 * with no tags and are flagged StaleTags, so the next pass of their files analyzes them again (Analyze-only, nothing
+	 * else of the record changes). Then binds what is pending (SPendingTypeTags): an entry whose type name now resolves
+	 * with the hash it was gathered under moves to that type's table with its tags, with no Analyze; with another hash
+	 * it is dropped and its record stays StaleTags. One revision when anything changed, none otherwise. Owner thread.
+	 */
+	SStoreTypeRefresh RefreshTypeTables (std::span<const reflect::TypeId> Types = {});
+	// The records of Types (a type its module did not register again) flagged StaleTags, tags and edges kept until a
+	// pass analyzes them; returns their files. One revision. Owner thread.
+	std::vector<FString> MarkTypesStale (std::span<const reflect::TypeId> Types);
+	// The tables of Types bound or unbound (§6.7: ReleaseTypes unbinds the image's), seen from the next publish on.
+	void SetTypeTablesBound (std::span<const reflect::TypeId> Types, bool bBound);
+	[[nodiscard]] bool IsTypeTableBound (reflect::TypeId Type) const noexcept;
+	// How many times RefreshTypeTables dropped the type's table since construction (the re-gather count of a type).
+	[[nodiscard]] uint32 GetTypeTableDrops (reflect::TypeId Type) const noexcept;
+	// Pending entries (records and sub-entries whose type this process lacks) the store holds.
+	[[nodiscard]] uint32 GetPendingCount () const noexcept;
+
 	// What the store keeps resident (§5.11's budget): the live view's tables (CRegistryView::GetMemoryStats)
 	// plus the writer's own state - folder lists, target and companion maps, problem subjects - and the
 	// change ring. Owner thread.
@@ -183,6 +215,7 @@ private:
 	void CompactRecordTables ();
 	void InitTables ();
 	void ResetToEmpty ();
+	void FinishTypeCommit (CWriter& TypeWriter);
 
 	CRegistryView LiveView;
 	std::unique_ptr<SWriterState> Writer;

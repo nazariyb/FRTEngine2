@@ -38,6 +38,7 @@ struct SStoredFile
 	SRecordId Record;                              // invalid without a record
 	SGuid Guid;                                     // the record's
 	reflect::TypeId Type = reflect::InvalidTypeId;
+	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
 	ERecordFlags Flags = ERecordFlags::None;        // the producer's flags (HasProblems left out)
 	FStringView Importer;                           // views the view's importer table
 	EImportStatus ImportStatus = EImportStatus::NotAnalyzed;

@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #include "Core.h"
@@ -456,8 +457,8 @@ struct SAssetsTable
 	CPagedColumn<SGuid> Guid;
 	CPagedColumn<uint64> AssetId64;
 	CPagedColumn<uint32> File;
-	CPagedColumn<reflect::TypeId> Type;
-	CPagedColumn<uint16> AssetType;                       // M3: equal to Type
+	CPagedColumn<reflect::TypeId> Type;                   // reflected (what its data looks like; its type table)
+	CPagedColumn<EAssetTypeIndex> AssetType;              // how it loads (CAssetTypeRegistry)
 	CPagedColumn<uint16> Importer;                        // index into SRegistryTables::Importers
 	CPagedColumn<ERecordFlags> Flags;
 	CPagedColumn<ECookRule> CookRule;
@@ -466,7 +467,7 @@ struct SAssetsTable
 	CPagedColumn<SPoolRange> Labels;                      // in SRegistryTables::Labels
 	CPagedColumn<uint32> FirstSub;
 	CPagedColumn<uint32> NumSubs;
-	CPagedColumn<uint32> TypeRow;                         // row in Types[Type]
+	CPagedColumn<uint32> TypeRow;                         // row in Types[Type] (Type: reflected)
 	CPagedColumn<EImportStatus> ImportStatus;
 	CPagedColumn<uint16> Problems;                        // diagnostics of the record's subjects (clamped)
 	CPagedColumn<uint64> AnalyzeStamp;
@@ -579,7 +580,9 @@ struct STombstonesTable
  * record to point at (Resolved stays InvalidRow). It is re-resolved whenever that path's companion state
  * changes, in either commit order, like every other target.
  */
-enum class ETargetKind : uint8 { Path, Guid };
+// Name (M5): a primary id ("Weapon:Rifle") or a row ("DataTable:Ammo#Rifle556") as written (Text); stays Unresolved until
+// name resolution (piece I5) resolves it.
+enum class ETargetKind : uint8 { Path, Guid, Name };
 enum class ETargetState : uint8 { Unresolved, Resolved, Ambiguous, Companion };   // Ambiguous: PATH001, two records match
 
 struct STargetRow
@@ -611,6 +614,7 @@ struct SEdgeRow
 	uint32 Target = InvalidRow;         // TARGETS row
 	uint32 FieldPath = InvalidRow;      // NAMES
 	EDepFlags Flags {};                 // as declared, without Unresolved
+	reflect::TypeId ExpectedType = reflect::InvalidTypeId;   // M5: the type the field's reference names (in the padding)
 
 	bool operator== (const SEdgeRow&) const noexcept = default;
 };
@@ -686,8 +690,9 @@ struct STagColumn
 class CTypeTable
 {
 public:
-	reflect::TypeId Type = 0u;
-	uint64 TagSchemaHash = 0u;
+	reflect::TypeId Type = reflect::InvalidTypeId;   // reflected; Invalid: no table was made for this index yet
+	uint64 TagSchemaHash = 0u;                       // ComputeTagSchemaHash(Type) when the keys were taken (AssetTypes.h)
+	bool bBound = true;                              // false from its module's ReleaseTypes until the type is bound again
 	CPagedColumn<uint32> Records;
 	CPagedBitmap Dead;
 	std::vector<STagKeyDesc> Keys;
@@ -695,8 +700,22 @@ public:
 	uint32 LiveRows = 0u;
 };
 
-// XXH3 of the type's hand-written key list (name, type, flags per key): M3's TagSchemaHash (§5.3).
-[[nodiscard]] FRT_CORE_API uint64 ComputeTagSchemaHash (const SAssetTypeInfo& Type) noexcept;
+/**
+ * The records the store holds for reflected types this process does not know (RegistryDelta.h SPendingType): each
+ * type's name and TagSchemaHash, and per record (asset id64 of the record or of the sub-entry) its tags by key name,
+ * until BindPendingTypes binds them. Replaced whole when it changes (rare: snapshots and journals of another module).
+ */
+struct SPendingTypeTags
+{
+	struct SEntry
+	{
+		uint32 Type = 0u;                                // index into Types
+		bool bSubEntry = false;
+		std::vector<STagDecl> Tags;
+	};
+	std::vector<SPendingType> Types;
+	std::unordered_map<uint64, SEntry> Entries;          // by AssetId64
+};
 
 
 // ---------------- Problems ----------------
@@ -752,7 +771,8 @@ struct SRegistryTables
 	CPagedPool<uint32> Labels;                                   // NameId | RuleLabelBit
 	CPagedPool<uint32> Companions;                               // PATHS ids
 	SGraphTables Graph;
-	std::vector<CTypeTable> Types;                               // indexed by TypeId (CAssetTypeRegistry)
+	std::vector<CTypeTable> Types;                               // indexed by reflected TypeId; grown on first use
+	std::shared_ptr<const SPendingTypeTags> Pending;             // null: none
 	SProblemTables Problems;
 	CPagedColumn<SAliasEntry> AliasEntries;
 	CPagedPool<uint32> FormerPaths;                              // PATHS ids
@@ -784,6 +804,23 @@ inline constexpr uint32 RuleLabelBit = 1u << 31u;   // SRegistryTables::Labels: 
 
 // The tables of a view (a free function so the view's public API stays §5.7's).
 [[nodiscard]] FRT_CORE_API const SRegistryTables& GetTables (const CRegistryView& View) noexcept;
+
+// The pending tags (SPendingTypeTags) of the record or sub-entry whose AssetId64 is Id64; null when it has none.
+[[nodiscard]] inline const SPendingTypeTags::SEntry* FindPendingTags (const SRegistryTables& Tables, uint64 Id64) noexcept
+{
+	if (Tables.Pending == nullptr)
+	{
+		return nullptr;
+	}
+	const auto it = Tables.Pending->Entries.find(Id64);
+	return it != Tables.Pending->Entries.end() ? &it->second : nullptr;
+}
+
+// The type table of a reflected type; null while the store has made none for it (no record of that type yet).
+[[nodiscard]] inline const CTypeTable* FindTypeTable (const SRegistryTables& Tables, reflect::TypeId Type) noexcept
+{
+	return Type < Tables.Types.size() && Tables.Types[Type].Type == Type ? &Tables.Types[Type] : nullptr;
+}
 
 // GetAssetStem (ImporterTable.h: the record's $Name) of a file's leaf name, the same answer for every name: an ASCII
 // name compares its lowered tail with the importers' extensions, lowered once, instead of folding a compare per
@@ -1099,16 +1136,19 @@ struct SImageEdge
 {
 	uint64 FromSub = 0u;
 	SAssetId Target;                  // valid: a Guid target
-	uint32 TargetPath = ~0u;          // Strings: a Path target's text, or a Guid target's hint
+	uint32 TargetPath = ~0u;          // Strings: a Path target's text, a Guid target's hint, or a Name target's name
 	EDepFlags Flags {};
 	uint32 FieldPath = ~0u;           // Names
+	uint16 ExpectedType = 0xFFFFu;    // TypeNames (M5), 0xFFFF: none
+	bool bNameTarget = false;         // M5: TargetPath is a name target (ETargetKind::Name)
 };
 
 struct SImageRecord
 {
 	uint32 File = ~0u;
 	SGuid Guid;
-	uint16 Type = 0u;                 // TypeNames
+	uint16 Type = 0u;                 // TypeNames: the reflected type's name
+	uint16 AssetType = 0u;            // TypeNames: the asset type's name (M5; one name table for both, as cooked RECORDS)
 	uint16 Importer = 0xFFFFu;        // ImporterNames
 	ERecordFlags Flags {};
 	ECookRule CookRule = ECookRule::Auto;
@@ -1155,12 +1195,35 @@ struct SImageProblems
 	std::vector<SDiagnostic> Diagnostics;
 };
 
+// A tag key of an image type table: name, type, flags.
+struct SImageTagKey
+{
+	FString Name;
+	ETagType Type = ETagType::None;
+	ETagFlags Flags = ETagFlags::None;
+	bool operator== (const SImageTagKey&) const = default;
+};
+
+/**
+ * The tag schema of a type of the image that the loading process may not know (M5): the TagSchemaHash its tags were
+ * gathered under and its keys in column order. A snapshot's decode fills it for every type table whose type this
+ * process lacks; ExportImage for the pending types of the store (SPendingTypeTags), so a process without a module writes
+ * their tables back as it read them. Empty Keys and hash 0: the type is this process's (its registry entry says).
+ */
+struct SImageTypeSchema
+{
+	uint64 TagSchemaHash = 0u;
+	std::vector<SImageTagKey> Keys;
+	bool bPending = false;
+};
+
 struct SRegistryImage
 {
 	std::vector<SImageMount> Mounts;
 	std::vector<FString> Names;
 	std::vector<FString> Strings;
-	std::vector<FString> TypeNames;       // stable type names ("frt.Texture")
+	std::vector<FString> TypeNames;       // stable names, reflected and asset types alike ("frt.Texture", "frt.DataAsset")
+	std::vector<SImageTypeSchema> TypeSchemas;   // by TypeNames index, may be shorter: the pending types' schemas (M5)
 	std::vector<FString> ImporterNames;
 	std::vector<SImageFolder> Folders;
 	std::vector<SImageFile> Files;
@@ -1180,11 +1243,25 @@ struct SRegistryImage
 };
 
 /**
- * The delta that recreates an image's contents (what CRegistryStore::AdoptImage commits). A record whose type
- * name CAssetTypeRegistry does not know becomes frt.Unknown with Schemaless | StaleTags and no tags (a
- * sub-entry likewise, flagging its record). Out-of-range indices drop the item they appear in.
+ * The delta that recreates an image's contents (what CRegistryStore::AdoptImage commits). Type names resolve at load:
+ * a record's Type in reflect::CTypeRegistry (FormerTypeNames honoured), its AssetType in CAssetTypeRegistry. A reflected
+ * name this process lacks makes the record (or sub-entry) frt.Unknown with Schemaless | StaleTags and its tags kept as
+ * pending (SRecordUpsert::Pending, with TypeSchemas' hash), bound when the type registers; an asset-type name it lacks
+ * is frt.Unknown. Out-of-range indices drop the item they appear in.
  */
 [[nodiscard]] FRT_CORE_API SRegistryDelta MakeImageDelta (SRegistryImage&& Image);
+
+/**
+ * An image's type names as this process resolves them (one name table for both columns, §5.3 TYPES): Reflected[i] is
+ * the record type TypeNames[i] names in reflect::CTypeRegistry (FormerTypeNames honoured), -1 when this process lacks it;
+ * Asset[i] the asset type it names in CAssetTypeRegistry (former names honoured), frt.Unknown when it lacks it.
+ */
+struct SImageTypes
+{
+	std::vector<int32> Reflected;
+	std::vector<EAssetTypeIndex> Asset;
+};
+[[nodiscard]] FRT_CORE_API SImageTypes ResolveImageTypes (const SRegistryImage& Image);
 }
 
 

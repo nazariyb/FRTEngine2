@@ -4,6 +4,7 @@
 
 #include "Containers/Array.h"
 #include "Containers/String.h"
+#include "Assets/AssetTypes.h"
 #include "Reflect/ReflectMacros.h"
 
 
@@ -149,7 +150,7 @@ void RegisterCoreTypes ()
 	{
 		(void)registry.RegisterCore(*type);
 	}
-	// The asset types follow (assets::RegisterCoreAssetTypes, design §6.2), registered by the asset-type registry's
-	// piece once CAssetTypeRegistry is an instance (M5 piece F5).
+	// The asset types follow (design §6.2): F5's cross-owner line, approved by the orchestrator.
+	assets::RegisterCoreAssetTypes(assets::CAssetTypeRegistry::Get());
 }
 }

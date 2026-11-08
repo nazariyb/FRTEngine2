@@ -22,6 +22,7 @@
 #include "../BenchmarkBudget.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
+#include "Reflect/TypeRegistry.h"
 #include "RegistryTestFixture.h"
 
 using namespace frt;
@@ -63,7 +64,7 @@ SRegistryDelta MakeFixture ()
 	for (uint32 i = 0u; i < MaterialCount; ++i)
 	{
 		delta.FileUpserts.push_back(MakeFile(MaterialPath(i)));
-		SRecordUpsert material = MakeRecord(MaterialPath(i), asset_types::Material, "Material.Legacy");
+		SRecordUpsert material = MakeRecord(MaterialPath(i), reflect::core_types::Get().Material, "Material.Legacy");
 		material.RuleLabels = MakeLabels("Material", i % 20u);
 		for (uint32 k = 0u; k < 12u; ++k)
 		{
@@ -78,12 +79,12 @@ SRegistryDelta MakeFixture ()
 		const FString bin = FString::Format("/Project/Models/Set{}/SM_Rock_{}.bin", i % 20u, i);
 		delta.FileUpserts.push_back(MakeFile(path, 5000u));
 		delta.FileUpserts.push_back(MakeFile(bin, 50000u, EFileClass::Unclaimed));
-		SRecordUpsert model = MakeRecord(path, asset_types::Model, "Model.Gltf");
+		SRecordUpsert model = MakeRecord(path, reflect::core_types::Get().Model, "Model.Gltf");
 		model.RuleLabels = MakeLabels("Model", i % 20u);
 		model.Tags = { MakeIntTag("MeshCount", 2), MakeIntTag("VertexCount", 4000) };
-		model.SubEntries.push_back(SSubEntryDecl { "mesh:LOD0", 0u, asset_types::Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 3000) } });
-		model.SubEntries.push_back(SSubEntryDecl { "mesh:LOD1", 0u, asset_types::Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 1000) } });
-		model.SubEntries.push_back(SSubEntryDecl { "material:Rock", 0u, asset_types::Material, ERecordFlags::None, {} });
+		model.SubEntries.push_back(SSubEntryDecl { "mesh:LOD0", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 3000) } });
+		model.SubEntries.push_back(SSubEntryDecl { "mesh:LOD1", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 1000) } });
+		model.SubEntries.push_back(SSubEntryDecl { "material:Rock", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
 		model.Edges.push_back(MakePathEdge(bin, EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
 		for (uint32 k = 0u; k < 14u; ++k)
 		{
@@ -96,7 +97,7 @@ SRegistryDelta MakeFixture ()
 	{
 		const FString path = ActionPath(i);
 		delta.FileUpserts.push_back(MakeFile(path, 200u));
-		SRecordUpsert action = MakeRecord(path, asset_types::InputAction, "Input.Legacy");
+		SRecordUpsert action = MakeRecord(path, reflect::core_types::Get().InputAction, "Input.Legacy");
 		action.RuleLabels = MakeLabels("Input", i % 10u);
 		action.Tags = { STagDecl { "ValueType", STagValue::FromName(i % 2u == 0u ? "Button" : "Axis") } };
 		for (uint32 k = 1u; k <= 6u; ++k)

@@ -10,6 +10,7 @@
 #include "ImporterTestUtils.h"
 
 #include "Platform/Platform.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -115,7 +116,7 @@ std::vector<uint8> MakeBmp (uint32 Width, uint32 Height)
 void ExpectTexture (const SAnalyzeResult& Result, int64 Width, int64 Height, int64 Channels, bool bAlpha)
 {
 	ASSERT_EQ(Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(Result).CStr();
-	EXPECT_EQ(Result.Type, asset_types::Texture);
+	EXPECT_EQ(Result.Type, reflect::core_types::Get().Texture);
 	ASSERT_EQ(Result.Tags.size(), 4u);
 	EXPECT_EQ(Result.Tags[0].Key, "Width");
 	EXPECT_EQ(GetIntTag(Result.Tags, "Width"), Width);
@@ -233,7 +234,7 @@ TEST(TextureImporterTest, UnreadableImageFailsAndKeepsTheTextureType)
 	{
 		const SAnalyzeResult result = tree.Analyze(file);
 		EXPECT_EQ(result.Status, EImportStatus::AnalyzeFailed);
-		EXPECT_EQ(result.Type, asset_types::Texture);
+		EXPECT_EQ(result.Type, reflect::core_types::Get().Texture);
 		EXPECT_TRUE(result.Tags.empty());
 		ASSERT_EQ(result.Diagnostics.size(), 1u) << DescribeDiagnostics(result).CStr();
 		const SDiagnostic& error = result.Diagnostics[0];

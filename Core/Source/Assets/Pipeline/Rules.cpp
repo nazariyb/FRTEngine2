@@ -18,6 +18,7 @@
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeJson.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Reflect/TypeRegistry.h"
 #include "Text/JsonWriter.h"
 #include "Unicode/Unicode.h"
 
@@ -138,13 +139,109 @@ struct STargetBlock
 	std::vector<SSettingDef> Settings;
 };
 
-// A type named in Types lists and `Type:` selectors: resolved for the engine's types, kept as text otherwise.
+/**
+ * A type named in Types lists and `Type:` selectors (M5): a reflected type, matched by name (MatchesTypeRef), never by
+ * TypeId, so the rules mean the same in every process and a game type registered after the file was read matches
+ * once it registers. Type is set when the name resolved while the file was read (always for frt. names, which must).
+ */
 struct STypeRef
 {
 	std::optional<reflect::TypeId> Type;
 	FString Name;        // canonical for a resolved type, as written otherwise
 	uint32 Line = 0u;
 };
+
+/**
+ * Whether the reflected type Type is the type Ref names or derives from it (its Base chain: "derived types included",
+ * §3.5.2): each type's name, or a former type name, equal to Ref's under the portable fold; a Ref written without a dot
+ * that did not resolve also matches a type's short name (the segment after its last dot). A name that matches nothing
+ * registered matches nothing.
+ */
+bool MatchesTypeRef (const STypeRef& Ref, reflect::TypeId Type) noexcept
+{
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	const SStringEqualIgnoreCase equal;
+	const bool bShort = !Ref.Type.has_value() && !Ref.Name.View().Contains('.');
+	for (uint32 depth = 0u; depth < 64u; ++depth)
+	{
+		const reflect::STypeInfo* info = types.Get(Type);
+		if (info == nullptr)
+		{
+			return false;
+		}
+		if (equal(info->Name, Ref.Name) || (bShort && equal(GetShortTypeName(info->Name), Ref.Name)))
+		{
+			return true;
+		}
+		for (const FStringView former : info->FormerTypeNames)
+		{
+			if (equal(former, Ref.Name))
+			{
+				return true;
+			}
+		}
+		Type = info->Base;
+	}
+	return false;
+}
+
+/**
+ * The record type a rule file names: the dotted name under the portable fold, then a former type name, then a short
+ * name exactly one record type has. nullopt when none (or several) match.
+ */
+std::optional<reflect::TypeId> FindRuleType (FStringView Name) noexcept
+{
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	const SStringEqualIgnoreCase equal;
+	const uint32 count = types.GetCount();
+	for (uint32 t = 0u; t < count; ++t)
+	{
+		if (IsRecordType(static_cast<reflect::TypeId>(t)) && equal(GetTypeName(static_cast<reflect::TypeId>(t)), Name))
+		{
+			return static_cast<reflect::TypeId>(t);
+		}
+	}
+	if (const reflect::STypeLookup found = types.Find(Name); IsRecordType(found.Type))
+	{
+		return found.Type;
+	}
+	std::optional<reflect::TypeId> found;
+	for (uint32 t = 0u; t < count; ++t)
+	{
+		if (IsRecordType(static_cast<reflect::TypeId>(t)) && equal(GetShortTypeName(GetTypeName(static_cast<reflect::TypeId>(t))), Name))
+		{
+			if (found)
+			{
+				return std::nullopt;
+			}
+			found = static_cast<reflect::TypeId>(t);
+		}
+	}
+	return found;
+}
+
+// The names of the record types whose name starts with "frt." (the known engine types an error lists), sorted.
+FString ListEngineTypeNames ()
+{
+	std::vector<FStringView> names;
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	for (uint32 t = 0u; t < types.GetCount(); ++t)
+	{
+		const FStringView name = GetTypeName(static_cast<reflect::TypeId>(t));
+		if (IsRecordType(static_cast<reflect::TypeId>(t)) && name.StartsWith("frt."))
+		{
+			names.push_back(name);
+		}
+	}
+	std::sort(names.begin(), names.end());
+	FString text;
+	for (const FStringView name : names)
+	{
+		text += text.IsEmpty() ? "" : ", ";
+		text += name;
+	}
+	return text;
+}
 
 struct SRuleDef
 {
@@ -680,19 +777,18 @@ private:
 		}
 		STypeRef type;
 		type.Line = Node.GetLine();
-		if (const std::optional<reflect::TypeId> id = CAssetTypeRegistry::Find(*text))
+		if (const std::optional<reflect::TypeId> id = FindRuleType(*text))
 		{
 			type.Type = *id;
-			type.Name = FString(CAssetTypeRegistry::Get(*id).Name);
+			type.Name = FString(GetTypeName(*id));
 			return type;
 		}
 		if (text->StartsWith<ESearchCase::IgnoreCase>("frt."))
 		{
-			ErrorAt(Node, FString::Format("unknown engine type '{}' (known: {})", *text,
-				JoinNames(CAssetTypeRegistry::GetTypes(), [] (const SAssetTypeInfo& Info) { return FStringView(Info.Name); })));
+			ErrorAt(Node, FString::Format("unknown engine type '{}' (known: {})", *text, ListEngineTypeNames()));
 			return std::nullopt;
 		}
-		type.Name = FString(*text);   // a reflected game type (M5): kept, matches nothing yet
+		type.Name = FString(*text);   // a game type no module registered (yet): kept, matches once one does
 		return type;
 	}
 
@@ -1619,10 +1715,10 @@ private:
 		{
 			STypeRef type;
 			type.Line = child.KeyLine;
-			if (const std::optional<reflect::TypeId> id = CAssetTypeRegistry::Find(child.Key))
+			if (const std::optional<reflect::TypeId> id = FindRuleType(child.Key))
 			{
 				type.Type = *id;
-				type.Name = FString(CAssetTypeRegistry::Get(*id).Name);
+				type.Name = FString(GetTypeName(*id));
 				if (bEngineFile)
 				{
 					ErrorAtKey(child, FString::Format("Cook.CookedTags names {}, one of /Engine's own types: own types choose their cooked "
@@ -1653,14 +1749,14 @@ private:
 				FString tag(items[i].first);
 				if (type.Type.has_value())
 				{
-					const std::optional<uint32> key = CAssetTypeRegistry::FindKey(*type.Type, items[i].first);
+					const std::optional<uint32> key = FindTagKey(*type.Type, items[i].first);
 					if (!key.has_value())
 					{
 						ErrorAt(items[i].second, FString::Format("{} has no tag '{}'", type.Name, items[i].first));
 						bOk = false;
 						continue;
 					}
-					tag = FString(CAssetTypeRegistry::Get(*type.Type).Keys[*key].Name);
+					tag = FString(GetTagKeys(*type.Type)[*key].Name);
 				}
 				if (i > 0u)
 				{
@@ -2035,7 +2131,7 @@ public:
 				return false;
 			}
 		}
-		if (Rule.Type.has_value() && (!Rule.Type->Type.has_value() || *Rule.Type->Type != Facts.Type))
+		if (Rule.Type.has_value() && (Facts.Type == reflect::InvalidTypeId || !MatchesTypeRef(*Rule.Type, Facts.Type)))
 		{
 			return false;
 		}
@@ -2223,7 +2319,7 @@ uint64 ComputeSemanticsHash (FStringView Target)
 			add(extension);
 		}
 		add(importer.bAvailable ? FStringView("available") : FStringView("unavailable"));
-		add(FString::FromNumber(importer.MainType));
+		add(CAssetTypeRegistry::Get().Get(importer.MainType).Name);   // a name, never a runtime index
 		if (importer.Settings == nullptr)
 		{
 			add("no settings");
@@ -3462,7 +3558,7 @@ bool CRulesEngine::IsTypeIncluded (const SScanScope& Scope, reflect::TypeId Type
 	{
 		for (const STypeRef& excluded : file->GetData().TypeExcludes)
 		{
-			if (excluded.Type.has_value() && *excluded.Type == Type)
+			if (MatchesTypeRef(excluded, Type))
 			{
 				return false;
 			}
@@ -3472,7 +3568,7 @@ bool CRulesEngine::IsTypeIncluded (const SScanScope& Scope, reflect::TypeId Type
 	{
 		const std::vector<STypeRef>& includes = file->GetData().TypeIncludes;
 		if (!includes.empty() && std::none_of(includes.begin(), includes.end(),
-			[Type] (const STypeRef& Included) { return Included.Type.has_value() && *Included.Type == Type; }))
+			[Type] (const STypeRef& Included) { return MatchesTypeRef(Included, Type); }))
 		{
 			return false;
 		}
@@ -3507,14 +3603,26 @@ uint64 CRulesEngine::GetAnalyzeFilterHash (const SScanScope& Scope) const
 	{
 		return 0u;   // the common case, and every file's on a warm start: no text built
 	}
+	// The filter as written (each file's Types lists by name, chain order), never the set of types it excludes now: that
+	// set depends on which types this process has registered, and a module load must not change every file's stamp.
 	FString text;
-	const std::span<const SAssetTypeInfo> types = CAssetTypeRegistry::GetTypes();
-	for (uint32 type = 0u; type < types.size(); ++type)
+	for (const std::shared_ptr<const CRuleFile>& file : scope.Chain)
 	{
-		if (!IsTypeIncluded(Scope, static_cast<reflect::TypeId>(type)))
+		const CRuleFile::SData& data = file->GetData();
+		for (const auto& [list, label] : { std::pair(&data.TypeIncludes, "include"), std::pair(&data.TypeExcludes, "exclude") })
 		{
-			text.AppendFormat("type {}\n", types[type].Name);
+			std::vector<FString> names;
+			for (const STypeRef& type : *list)
+			{
+				names.push_back(FString(type.Name).FoldCase());
+			}
+			std::sort(names.begin(), names.end());
+			for (const FString& name : names)
+			{
+				text.AppendFormat("{} {}\n", label, name);
+			}
 		}
+		text += "|\n";
 	}
 	// The deepest file that lists a code wins (ApplyValidation), so the first sighting along the chain counts.
 	std::vector<std::pair<uint32, ESeverity>> overrides;
@@ -3592,7 +3700,7 @@ SRuleExplanation CRulesEngine::Explain (const SScanScope& Scope, FStringView Fil
 		if (!explanation.bTypeIncluded)
 		{
 			explanation.Notes.push_back(FString::Format("the type {} is filtered out by Types: registered as Excluded",
-				CAssetTypeRegistry::Get(Facts.Type).Name));
+				GetTypeName(Facts.Type)));
 		}
 	}
 	return explanation;

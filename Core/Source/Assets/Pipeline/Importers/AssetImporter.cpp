@@ -203,8 +203,8 @@ void CheckTags (reflect::TypeId Type, const std::vector<STagDecl>& Tags)
 {
 	for (const STagDecl& tag : Tags)
 	{
-		const std::optional<uint32> key = CAssetTypeRegistry::FindKey(Type, tag.Key);
-		frt_assert(key.has_value() && CAssetTypeRegistry::Get(Type).Keys[*key].Type == tag.Value.Type);
+		const std::optional<uint32> key = FindTagKey(Type, tag.Key);
+		frt_assert(key.has_value() && GetTagKeys(Type)[*key].Type == tag.Value.Type);
 	}
 }
 #endif
@@ -230,6 +230,7 @@ void AppendRecordUpsertImpl (TResult&& Result, const SEffectiveFileSettings& Set
 	record.FileMountPath = FString(FileMountPath);
 	record.Guid = Guid.IsValid() ? Guid : MakeProvisionalGuid(FileMountPath);
 	record.Type = Result.Type;
+	record.AssetType = Result.AssetType;
 	if (Settings.Importer != nullptr)
 	{
 		record.Importer = FString(Settings.Importer->Name);
@@ -332,7 +333,8 @@ bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Setting
 	{
 		return false;
 	}
-	Out.Type = Settings.Importer->GetMainType(GetMountPathLeaf(In.FileMountPath));
+	Out.AssetType = Settings.Importer->GetMainType(GetMountPathLeaf(In.FileMountPath));
+	Out.Type = GetReflectedTypeOf(Out.AssetType);
 
 	const IAssetImporter* importer = FindAssetImporter(*Settings.Importer);
 	if (importer == nullptr)

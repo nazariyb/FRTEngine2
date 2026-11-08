@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "../Discovery/DiscoveryTestUtils.h"
+#include "Reflect/TypeRegistry.h"
 #include "TemplateTestUtils.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -281,12 +282,12 @@ SExpected CountByExtension (const CTemplateCopy& Copy)
 			if (bEngine && relative.StartsWith("Fonts/") && (name.View().EndsWith<ESearchCase::IgnoreCase>(".ttf")
 				|| name.View().EndsWith<ESearchCase::IgnoreCase>(".otf")))
 			{
-				++expected.Records[asset_types::Raw];   // Scan.Raw in the engine file
+				++expected.Records[reflect::core_types::Get().Raw];   // Scan.Raw in the engine file
 				continue;
 			}
 			if (const SImporterDesc* importer = FindImporterForFile(name); importer != nullptr)
 			{
-				++expected.Records[importer->GetMainType(name)];
+				++expected.Records[GetReflectedTypeOf(importer->GetMainType(name))];
 			}
 		}
 	};
@@ -359,13 +360,13 @@ TEST(DemoPipelineTest, TheDemoTemplateGoesThroughEveryM3PieceAsTheFilesSay)
 
 	// The records per type are the files that claim it, and every buffer is a companion.
 	const SExpected expected = CountByExtension(copy);
-	for (const reflect::TypeId type : { asset_types::Texture, asset_types::Model, asset_types::Material, asset_types::InputActionMap,
-		asset_types::InputAction, asset_types::Raw })
+	for (const reflect::TypeId type : { reflect::core_types::Get().Texture, reflect::core_types::Get().Model, reflect::core_types::Get().Material, reflect::core_types::Get().InputActionMap,
+		reflect::core_types::Get().InputAction, reflect::core_types::Get().Raw })
 	{
-		EXPECT_EQ(records[type], expected.Records.contains(type) ? expected.Records.at(type) : 0u) << CAssetTypeRegistry::Get(type).Name.GetData();
+		EXPECT_EQ(records[type], expected.Records.contains(type) ? expected.Records.at(type) : 0u) << FString(GetTypeName(type)).CStr();
 	}
-	EXPECT_GT(records[asset_types::Texture], 0u);
-	EXPECT_EQ(records[asset_types::Model], 6u);
+	EXPECT_GT(records[reflect::core_types::Get().Texture], 0u);
+	EXPECT_EQ(records[reflect::core_types::Get().Model], 6u);
 	uint32 total = 0u;
 	for (const auto& [type, count] : expected.Records)
 	{
@@ -423,10 +424,10 @@ TEST(DemoPipelineTest, TheDemoTemplateGoesThroughEveryM3PieceAsTheFilesSay)
 	// Text queries answer what the files say.
 	std::vector<SRecordId> found;
 	SDiagnostic queryError;
-	EXPECT_EQ(view.RunText("type:Texture", found, &queryError), std::optional<uint32>(records[asset_types::Texture])) << queryError.Message.CStr();
+	EXPECT_EQ(view.RunText("type:Texture", found, &queryError), std::optional<uint32>(records[reflect::core_types::Get().Texture])) << queryError.Message.CStr();
 	EXPECT_EQ(view.RunText("type:Model", found, &queryError), std::optional<uint32>(6u)) << queryError.Message.CStr();
 	EXPECT_EQ(FilesOf(view, found).size(), 6u);
-	EXPECT_EQ(view.RunText("type:InputActionMap", found, &queryError), std::optional<uint32>(records[asset_types::InputActionMap]));
+	EXPECT_EQ(view.RunText("type:InputActionMap", found, &queryError), std::optional<uint32>(records[reflect::core_types::Get().InputActionMap]));
 
 	// ref: a texture - exactly the sources whose text names it (the glTF's image URI, the legacy material's texture).
 	constexpr FStringLiteral Texture = "/Project/Models/Duck/DuckCM.png";

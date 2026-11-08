@@ -21,6 +21,7 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/Platform.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -231,7 +232,8 @@ TEST(RulesParse, TheSpecsFullExampleParsesIntoNormalisedEntries)
 	EXPECT_EQ(FindEntry(*file, "Validation", 1u)->Text, "REF010: Info");
 	EXPECT_EQ(FindEntry(*file, "Validation.Naming")->Text, "{ Type: frt.Texture, Pattern: \"T_*\" }");
 	EXPECT_EQ(FindEntry(*file, "Safety", 6u)->Text, "GuestProcesses: false");
-	EXPECT_EQ(FindEntry(*file, "PrimaryAssetTypes", 1u)->Text, "{ Type: \"DataTable\", Directories: [ \"Data/**\" ], Cook: Always }");
+	// M5: DataTable names Core's reflected frt.DataTable now, so it is written canonically.
+	EXPECT_EQ(FindEntry(*file, "PrimaryAssetTypes", 1u)->Text, "{ Type: frt.DataTable, Directories: [ \"Data/**\" ], Cook: Always }");
 }
 
 TEST(RulesParse, TheRulesHashIgnoresCommentsLayoutAndLinesButNotRules)
@@ -715,7 +717,7 @@ TEST(RulesEngine, TypeAndLabelSelectorsWaitForAnalyzeAndNeverChangeTheImporter)
 	EXPECT_EQ(before.RuleLabels, (std::vector<FString> { "Late" }));
 
 	SFileFacts facts;
-	facts.Type = asset_types::Texture;
+	facts.Type = reflect::core_types::Get().Texture;
 	const SEffectiveFileSettings typed = engine.ResolveFile(*project, "/Project/A.png", facts);
 	EXPECT_EQ(typed.Class, EFileClass::Raw) << "a Type rule's Final never stops the importer";
 	EXPECT_EQ(typed.Chunk, 4u);
@@ -726,7 +728,7 @@ TEST(RulesEngine, TypeAndLabelSelectorsWaitForAnalyzeAndNeverChangeTheImporter)
 	meta.Labels = { "prototype" };
 	facts.Meta = &meta;
 	EXPECT_EQ(engine.ResolveFile(*project, "/Project/A.png", facts).CookRule, ECookRule::DevelopmentOnly);
-	facts.Type = asset_types::Model;
+	facts.Type = reflect::core_types::Get().Model;
 	EXPECT_EQ(engine.ResolveFile(*project, "/Project/A.png", facts).CookRule, ECookRule::Auto);
 }
 
@@ -933,13 +935,13 @@ TEST(RulesEngine, TypesAndValidationFollowTheChain)
 	fixture.Tree.WriteProjectRules("FormatVersion: 1\nTypes:\n  Exclude: [ frt.Mesh ]\nValidation: { RULE002: Error }\n");
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
-	EXPECT_TRUE(engine.IsTypeIncluded(*project, asset_types::Texture));
-	EXPECT_FALSE(engine.IsTypeIncluded(*project, asset_types::Mesh));
+	EXPECT_TRUE(engine.IsTypeIncluded(*project, reflect::core_types::Get().Texture));
+	EXPECT_FALSE(engine.IsTypeIncluded(*project, reflect::core_types::Get().Mesh));
 	const auto onlyTextures = fixture.Enter(project, "/Project/Ui", FStringView("FormatVersion: 1\nTypes: { Include: [ Texture, Game.Icon ] }\n"
 		"Validation: { REF007: Info }\n"));
-	EXPECT_TRUE(engine.IsTypeIncluded(*onlyTextures, asset_types::Texture));
-	EXPECT_FALSE(engine.IsTypeIncluded(*onlyTextures, asset_types::Model));
-	EXPECT_FALSE(engine.IsTypeIncluded(*onlyTextures, asset_types::Mesh)) << "an outer Exclude still wins";
+	EXPECT_TRUE(engine.IsTypeIncluded(*onlyTextures, reflect::core_types::Get().Texture));
+	EXPECT_FALSE(engine.IsTypeIncluded(*onlyTextures, reflect::core_types::Get().Model));
+	EXPECT_FALSE(engine.IsTypeIncluded(*onlyTextures, reflect::core_types::Get().Mesh)) << "an outer Exclude still wins";
 
 	SDiagnostic diagnostic;
 	diagnostic.Code = Rule002;
@@ -955,7 +957,7 @@ TEST(RulesEngine, TypesAndValidationFollowTheChain)
 	EXPECT_EQ(diagnostic.Severity, ESeverity::Warning);
 
 	SFileFacts facts;
-	facts.Type = asset_types::Model;
+	facts.Type = reflect::core_types::Get().Model;
 	const SRuleExplanation explanation = engine.Explain(*onlyTextures, "/Project/Ui/Cursor.gltf", facts);
 	EXPECT_FALSE(explanation.bTypeIncluded);
 }
@@ -1219,7 +1221,7 @@ TEST(RulesEngine, ASelectorRulesPresetWithoutAnalyzeRelevantFieldsBindsCleanly)
 		&diagnostics);
 	EXPECT_TRUE(diagnostics.empty()) << DescribeDiagnostics(diagnostics).CStr();
 	SFileFacts facts;
-	facts.Type = asset_types::Texture;
+	facts.Type = reflect::core_types::Get().Texture;
 	EXPECT_EQ(FindSetting(engine.ResolveFile(*art, "/Project/Art/A.png", facts), "MaxSize"), "256");
 }
 
@@ -1384,7 +1386,7 @@ TEST(RulesEngine, AMetaAppliesLastAndNamesItselfInTheProvenance)
 	meta.Labels = { "Hero" };
 	ASSERT_TRUE(reflect::ParseYaml("MaxSize: 512\nColorSpace: normal\nMips: Sideways\nNoSuchField: 1\n", meta.Settings));
 	ASSERT_TRUE(reflect::ParseYaml("Win64: { MaxSize: 256 }\nWin64-Headless: { MaxSize: 128 }\n", meta.Targets));
-	const SFileFacts facts { asset_types::Texture, &meta };
+	const SFileFacts facts { reflect::core_types::Get().Texture, &meta };
 
 	const SEffectiveFileSettings plain = engine.ResolveFile(*project, "/Project/Art/Камінь.png");
 	const SEffectiveFileSettings withMeta = engine.ResolveFile(*project, "/Project/Art/Камінь.png", facts);
@@ -1409,7 +1411,7 @@ TEST(RulesEngine, AMetaAppliesLastAndNamesItselfInTheProvenance)
 	// A Label rule matches the meta's labels (under the fold), never a rule's.
 	SAssetMeta labelled;
 	labelled.Labels = { "HERO" };
-	EXPECT_EQ(engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { asset_types::Texture, &labelled }).CookRule, ECookRule::Never);
+	EXPECT_EQ(engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { reflect::core_types::Get().Texture, &labelled }).CookRule, ECookRule::Never);
 
 	// The pin: over the extension claim and Scan.Raw alike; Importers.Exclude still applies; an unknown name pins nothing.
 	SAssetMeta pinned;

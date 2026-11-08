@@ -11,6 +11,7 @@
 #include "Assets/Pipeline/GltfParse.h"
 #include "Containers/StringMap.h"
 #include "Platform/FileSystem.h"
+#include "Reflect/TypeRegistry.h"
 #include "Text/Uri.h"
 #include "Unicode/Unicode.h"
 
@@ -382,7 +383,7 @@ public:
 			}
 			triangles += meshCounts.Triangles;
 			const FStringView name = DecodeJsonString(data.meshes[i].name, In, FString::Format("meshes.{}.name", i), Out);
-			if (SSubEntryDecl* sub = labels.Add("mesh", name, i, asset_types::Mesh))
+			if (SSubEntryDecl* sub = labels.Add("mesh", name, i, reflect::core_types::Get().Mesh))
 			{
 				sub->Tags.push_back({ "VertexCount", STagValue::FromInt64(meshCounts.Vertices) });
 				sub->Tags.push_back({ "TriangleCount", STagValue::FromInt64(meshCounts.Triangles) });
@@ -391,7 +392,7 @@ public:
 		for (cgltf_size i = 0u; i < data.materials_count; ++i)
 		{
 			const FStringView name = DecodeJsonString(data.materials[i].name, In, FString::Format("materials.{}.name", i), Out);
-			(void)labels.Add("material", name, i, asset_types::Material);
+			(void)labels.Add("material", name, i, reflect::core_types::Get().Material);
 		}
 		const auto addCompanion = [&] (const FString& Target)
 		{
@@ -404,7 +405,7 @@ public:
 		{
 			cgltf_image& image = data.images[i];
 			const FStringView name = DecodeJsonString(image.name, In, FString::Format("images.{}.name", i), Out);
-			const SSubEntryDecl* sub = labels.Add("image", name, i, asset_types::Texture);
+			const SSubEntryDecl* sub = labels.Add("image", name, i, reflect::core_types::Get().Texture);
 			if (image.uri == nullptr || image.buffer_view != nullptr)
 			{
 				continue;   // embedded in a buffer

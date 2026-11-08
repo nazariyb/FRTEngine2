@@ -109,7 +109,20 @@ struct SFileUpsert
 };
 struct SRuleFileUpsert { FString MountName; FString FolderMountPath; uint64 RulesHash = 0; };  // empty folder = the mount's Config/Assets.yml
 struct STagDecl        { FString Key; STagValue Value; };                // a key of the record type's table; MultiValue keys repeat
-struct SSubEntryDecl   { FString Label; uint64 SubId = 0; reflect::TypeId Type = 0; ERecordFlags Flags{}; std::vector<STagDecl> Tags; };
+/**
+ * A reflected type name this process does not know, with the TagSchemaHash its tags were gathered under (M5, §5.3): only
+ * a snapshot's or a journal's decode sets it, for a record or sub-entry gathered by a process with another module. The
+ * store keeps such an entry frt.Unknown with Schemaless | StaleTags and its Tags as given, by key name, until
+ * CRegistryStore::BindPendingTypes finds the name registered with the same TagSchemaHash and binds them (no re-gather).
+ */
+struct SPendingType    { FString Name; uint64 TagSchemaHash = 0u; bool operator== (const SPendingType&) const = default; };
+struct SSubEntryDecl
+{
+	FString Label; uint64 SubId = 0;
+	reflect::TypeId Type = reflect::InvalidTypeId;   // reflected (a row's row type); Invalid: frt.Unknown
+	ERecordFlags Flags{}; std::vector<STagDecl> Tags;
+	SPendingType Pending;                            // empty Name: none
+};
 
 // The aliases a record's sub-entries imply (§5.2 alias index): {Guid, MakeSubId(label)} of each sub-entry that keeps
 // another label's id (SubAssets.Renamed), pinned rows (ERecordFlags::PinnedId: M5's) aside. Every producer of a record
@@ -132,11 +145,17 @@ struct SEdgeDecl
 	FString TargetPath;      // mount path, relative URIs already resolved against the source's folder, '..' collapsed; "#label" allowed
 	EDepFlags Flags{}; FString FieldPath;
 	reflect::TypeId ExpectedType = reflect::InvalidTypeId;   // M5: the reflected type the field's reference names (REF003)
+	// M5: a name target (ETargetKind::Name) instead of Target and TargetPath: a primary id "Alias:Name" or a row
+	// "DataTable:T#Row" as the source wrote it. Stored and persisted unresolved; name resolution is I5's.
+	FString TargetName;
 };
 struct SRecordUpsert     // replaces the whole record of FileMountPath: tags, labels, sub-entries, edges, companions
 {
 	FString FileMountPath; SGuid Guid;               // the meta's; MakeProvisionalGuid(FileMountPath) only for a file with none yet
-	reflect::TypeId Type = 0; FString Importer;      // the store interns importer names into its own u16 table
+	// The reflected type (ASSETS.Type: which type table holds the tags; Invalid: frt.Unknown) and the asset type
+	// (ASSETS.AssetType; Invalid: GetDefaultAssetType(Type), the same-named asset type for every Core type).
+	reflect::TypeId Type = reflect::InvalidTypeId; EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
+	FString Importer;                                // the store interns importer names into its own u16 table
 	ERecordFlags Flags{}; ECookRule CookRule = ECookRule::Auto; uint16 Chunk = 0; std::vector<FString> RuleLabels;
 	std::vector<FString> AuthoredLabels;             // the meta's Labels (LABELS without the rule flag), beside RuleLabels
 	FString PrimaryName;                             // empty unless ERecordFlags::Primary
@@ -145,6 +164,7 @@ struct SRecordUpsert     // replaces the whole record of FileMountPath: tags, la
 	std::vector<FString> Companions;                 // mount paths this record's importer reads besides the file (glTF .bin)
 	std::vector<SAssetId> Aliases;                   // ids that resolve to this record: {B,0} consolidated, {own GUID,XXH3(new label)} renamed sub-asset
 	std::vector<FString> FormerPaths;                // the meta's: mount paths path lookups and path edges still resolve through
+	SPendingType Pending;                            // M5: the record's reflected type name this process lacks (see SPendingType)
 };
 /**
  * METAS (§5.3): the raw bytes of a meta's last Ok parse, verified by Hash (MetaFile.h HashMetaBytes, the source row's
