@@ -52,7 +52,7 @@ its own, as the figures are for a test run alone (Development's Core-Test step j
 regression guards).
 
     python -I Tools/Verify/Verify.py [--quick | --nightly] [--record-baselines] [--baselines=<dir>]
-                                     [--pt-tolerance=<rmse>]
+                                     [--pt-tolerance=<rmse>] [--visible]
     python -I Tools/Verify/Verify.py --update-goldens
 
   --quick             build Development, run its Core-Test, the lints and AssetTool: the pre-commit subset
@@ -63,6 +63,8 @@ regression guards).
   --baselines=<dir>   where the baselines are (default <engine>/Local/Verify/Baselines): Debug/ and
                       Development/ for the in-place captures, Release/ for the packaged games'
   --pt-tolerance=<x>  the relative RMSE a path-traced capture may differ by (default 1e-4)
+  --visible           show the engine's windows (-Automation:Visible=1 on every editor and game run), to watch
+                      the smoke tests and the captures; they still never take the focus. Nothing else changes
   --update-goldens    write the registry's golden dumps again (Core-Test/Assets/Golden) from FRT.bat assets
                       dump registry, show what changed, and run nothing else: for a commit that changes content
 
@@ -74,6 +76,13 @@ starts, so that no step sees what an earlier one left there, except the derived-
 purpose (FRT_DDC_DIR, Last/DDC) - goes to <engine>/Local/Verify/Last, emptied first; packages go to
 %TEMP%/frtv-<hash of the engine path>, the scratch copy to %TEMP%/frts-<the same hash> (short paths: MSBuild
 fails on paths beyond MAX_PATH), deleted once its step passed.
+
+The gate runs while someone works at the machine, so its editor and game runs stay out of their way. Each is
+a scripted run, whose window the engine opens on no monitor and never activates (Engine/Automation.h;
+--visible puts it on the screen, still unactivated), and each starts with SW_SHOWNOACTIVATE in its
+STARTUPINFO and without the "working in background" cursor (engine_startup). Neither the position nor the
+focus enters a capture: the window keeps the primary monitor's DPI, hence its size. A watched run's
+-Automation:Visible=1 is not part of the recipe.
 
 The captures pin what would otherwise depend on the machine's state or on wall-clock time: the render
 mode, a windowed window, and manual exposure. Auto exposure adapts by measured frame times, and the
@@ -204,11 +213,28 @@ def kill_tree(process):
                    stderr=subprocess.DEVNULL)
 
 
-def run(command, log, cwd=None, env=None, timeout=None, on_line=None, stdout=None):
+SW_SHOWNOACTIVATE = 4
+STARTF_FORCEOFFFEEDBACK = 0x00000080
+
+
+def engine_startup():
+    """The STARTUPINFO of an editor or game run. STARTF_USESHOWWINDOW with SW_SHOWNOACTIVATE: Windows may take the
+    first ShowWindow's command from here rather than from the call, so here it does not activate either.
+    STARTF_FORCEOFFFEEDBACK: no "working in background" cursor while the process starts. The position is the engine's
+    (no STARTF_USEPOSITION): a scripted run opens on no monitor at a position of its own (Window.h, EWindowPresence),
+    and with -Automation:Visible=1 where Windows places it."""
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW | STARTF_FORCEOFFFEEDBACK
+    startup.wShowWindow = SW_SHOWNOACTIVATE
+    return startup
+
+
+def run(command, log, cwd=None, env=None, timeout=None, on_line=None, stdout=None, startupinfo=None):
     """Runs Command (a list) with its output appended to Log. Returns (exit code, seconds); the code is None
     when it ran past Timeout and was killed. OnLine(line bytes, seconds since start) sees each line, a
     little after it was written. With Stdout (a path), standard output goes to that file instead, emptied
-    first, and only standard error to Log: for a command whose standard output is data.
+    first, and only standard error to Log: for a command whose standard output is data. Startupinfo: the
+    process's STARTUPINFO (engine_startup for an editor or game run).
 
     The output goes straight into the file, never through a pipe: a build leaves processes behind
     (mspdbsrv, MSBuild nodes) that inherit the output handle, and a pipe would stay open as long as they
@@ -220,7 +246,7 @@ def run(command, log, cwd=None, env=None, timeout=None, on_line=None, stdout=Non
         out.flush()
         offset = out.tell()
         process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=data if stdout else out,
-                                   stderr=out if stdout else subprocess.STDOUT)
+                                   stderr=out if stdout else subprocess.STDOUT, startupinfo=startupinfo)
         timed_out = False
         pending = b''
         with open(log, 'rb') as reader:
@@ -363,6 +389,8 @@ class Gate:
         self.mode = 'quick' if options.quick else ('nightly' if options.nightly else 'full')
         self.record = options.record_baselines
         self.tolerance = options.pt_tolerance
+        # After every editor and game run's own arguments, outside a capture's recipe: --visible shows its window.
+        self.window_arguments = ['-Automation:Visible=1'] if getattr(options, 'visible', False) else []
         self.baselines = Path(options.baselines) if options.baselines else ROOT / 'Local' / 'Verify' / 'Baselines'
         self.run_dir = ROOT / 'Local' / 'Verify' / 'Last'
         self.logs = self.run_dir / 'Logs'
@@ -929,8 +957,9 @@ class Gate:
                 first_step.append(seconds)
 
         code, seconds = run([exe, f'-Project={project_dir / (name + ".frtproject")}', '-Editor:SmokeTest=1',
-                             f'-Editor:SmokeTestDir={output}', '-Assets:ReadOnly=1'],
-                            log, cwd=project_dir, env=self.env_for(log), timeout=SMOKE_TIMEOUT, on_line=on_line)
+                             f'-Editor:SmokeTestDir={output}', '-Assets:ReadOnly=1', *self.window_arguments],
+                            log, cwd=project_dir, env=self.env_for(log), timeout=SMOKE_TIMEOUT, on_line=on_line,
+                            startupinfo=engine_startup())
         if first_step:
             self.timings.append((f'editor start to first frame, {name} ({config})', f'{first_step[0]:.1f} s'))
         self.timings.append((f'editor smoke test, {name} ({config})', f'{seconds:.1f} s'))
@@ -992,8 +1021,8 @@ class Gate:
         exe = BINARIES / f'Editor-{config}-Default.exe'
         since = Path(log).stat().st_size if Path(log).exists() else 0
         code, seconds = run([exe, f'-Project={project}', '-Editor:SmokeTest=1', f'-Editor:SmokeTestDir={output}',
-                             '-Editor:SmokeTestEdits=1', f'-Render:ShaderRoot={shaders}'],
-                            log, cwd=project_dir, env=env, timeout=SMOKE_TIMEOUT)
+                             '-Editor:SmokeTestEdits=1', f'-Render:ShaderRoot={shaders}', *self.window_arguments],
+                            log, cwd=project_dir, env=env, timeout=SMOKE_TIMEOUT, startupinfo=engine_startup())
         self.timings.append((f'editor smoke test with file edits, scratch copy ({config}, {provider})', f'{seconds:.1f} s'))
         text = Path(log).read_bytes()[since:].decode('utf-8', errors='replace')   # this run's lines alone
         if code != 0:
@@ -1091,8 +1120,10 @@ class Gate:
                 gpu.append(match.group(1).decode('utf-8', errors='replace').strip())
 
         log = self.logs / f'capture-{log_name(label)}.log'
-        code, seconds = run([exe, *arguments, *CAPTURE_ARGUMENTS, *kind_arguments, f'-Automation:CapturePath={base}'],
-                            log, cwd=cwd, env=self.env_for(log), timeout=CAPTURE_TIMEOUT, on_line=on_line)
+        code, seconds = run([exe, *arguments, *CAPTURE_ARGUMENTS, *kind_arguments, f'-Automation:CapturePath={base}',
+                             *self.window_arguments],
+                            log, cwd=cwd, env=self.env_for(log), timeout=CAPTURE_TIMEOUT, on_line=on_line,
+                            startupinfo=engine_startup())
         self.timings.append((f'capture {label}', f'{seconds:.1f} s'))
         if code != 0:
             raise StepFailed(('timed out' if code is None else f'exit code {code}') + ': ' +
@@ -1418,6 +1449,8 @@ def main():
     parser.add_argument('--baselines', metavar='DIR', help='the baselines (default Local/Verify/Baselines)')
     parser.add_argument('--pt-tolerance', metavar='RMSE', type=float, default=PATH_TRACED_TOLERANCE,
                         help=f'the relative RMSE a path-traced capture may differ by ({PATH_TRACED_TOLERANCE:g})')
+    parser.add_argument('--visible', action='store_true',
+                        help='show the editor and game windows (-Automation:Visible=1), still never activated')
     options = parser.parse_args()
     if options.update_goldens:
         return Gate(options).update_goldens()

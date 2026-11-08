@@ -42,6 +42,8 @@ namespace frt
  *   TimeOfDayFrame / TimeOfDayValue          a lighting change mid-run (lag tests)
  *   DeterministicStreaming                   default true; false streams textures as interactive
  *                                            runs do (captures are then not repeatable)
+ *   Visible                                  the window of any scripted run, smoke tests included, on
+ *                                            the screen to watch it; still never activated (below)
  * Update runs once per frame after the frame's camera was taken, so motion lands a frame later -
  * captures depend on that timing.
  *
@@ -64,6 +66,13 @@ namespace frt
  * edits on a scratch copy (IsScratchEditRun, the same decision the smoke test's BeginFileEdits makes; FRT.bat
  * verify makes the copy with FRT.bat new): that run is the copy's writer, so its lifecycle creates the meta of
  * the file it adds through the copy's VCS provider (edit [4]).
+ *
+ * Scripted runs also keep out of the way of whoever works at the desktop while they run: CEngine::StartUp opens their
+ * window on no monitor and never activates it (EWindowPresence::OffScreen, Window.h), or with [Automation] Visible=1
+ * on the screen, still never activated or raised (NoActivate). No such window takes the keyboard focus, comes to the
+ * front or maximizes: a maximize (the editor's, as it opens a project) and the editor's fullscreen give it the sizes
+ * they would give on screen without the states that only activation brings, so every capture is the size it would
+ * be on screen. Posted input (the smoke test's keys) needs no focus.
  */
 class FRT_CORE_API CAutomation
 {

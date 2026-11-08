@@ -87,7 +87,8 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	}
 	// Scripted runs (captures, smoke tests) reload nothing behind their back and write nothing:
 	// forced before anything below is created from the config (Engine/Automation.h).
-	if (!Desc.bToolHost && CAutomation::IsScriptedRun(Config))
+	const bool bScriptedRun = !Desc.bToolHost && CAutomation::IsScriptedRun(Config);
+	if (bScriptedRun)
 	{
 		CAutomation::ApplyScriptedRunRules(Config);
 	}
@@ -342,6 +343,15 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		params.ClassName = "FrtWindowClass";
 		params.Title = Desc.WindowTitle;
 		params.hInst = GetModuleHandle(nullptr);
+		// A scripted run keeps out of the way of whoever works at this desktop: its window never takes the keyboard
+		// focus or the front, and it is on no monitor unless [Automation] Visible=1 asks to watch it (Engine/Automation.h).
+		if (bScriptedRun)
+		{
+			const bool bVisible = Config.Get("Automation", "Visible", false);
+			params.Presence = bVisible ? EWindowPresence::NoActivate : EWindowPresence::OffScreen;
+			log::Info("window", "scripted run: never activated, {}", bVisible ? "on the screen ([Automation] Visible=1)"
+				: "on no monitor (-Automation:Visible=1 shows it)");
+		}
 		ImGui_ImplWin32_EnableDpiAwareness();
 		Graphics = std::make_unique<SGraphics>();
 		Graphics->Window = std::make_unique<CWindow>(params);
@@ -386,7 +396,7 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	Graphics->Renderer->bVSyncEnabled = display.bVSync;
 	if (Desc.bMaximizeWindow)
 	{
-		ShowWindow(Graphics->Window->GetHandle(), SW_MAXIMIZE);
+		Graphics->Window->Maximize();
 	}
 #else
 	HeadlessMaterials = std::make_unique<graphics::CMaterialLibrary>();
