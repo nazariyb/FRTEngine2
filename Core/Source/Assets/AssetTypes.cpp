@@ -357,7 +357,7 @@ uint64 ComputeTagSchemaHash (reflect::TypeId Type) noexcept
 	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
 	std::vector<uint8> bytes;
 	bytes.reserve(64u + info->TagKeys.size() * 48u);
-	AppendText(bytes, "frt.TagSchema.v5");
+	AppendText(bytes, "frt.TagSchema.v6");
 	const uint32 keyCount = static_cast<uint32>(info->TagKeys.size());
 	AppendBytes(bytes, &keyCount, sizeof(keyCount));
 	for (const reflect::STagKeyInfo& key : info->TagKeys)
@@ -379,7 +379,9 @@ uint64 ComputeTagSchemaHash (reflect::TypeId Type) noexcept
 		}
 	}
 	// The defaults as DefaultsHash covers them, without its type names (a rename must not re-gather): the image, then the
-	// version and upgrader versions of each type of the code closure, in closure order.
+	// version and upgrader versions of each type of the code closure, in closure order, and each struct's own default
+	// image there (the gatherer tags what an element or an engaged optional leaves out from its type's default, which the
+	// record's image holds nothing of while its container is empty).
 	const uint32 imageBytes = static_cast<uint32>(info->DefaultImage.size());
 	AppendBytes(bytes, &imageBytes, sizeof(imageBytes));
 	AppendBytes(bytes, info->DefaultImage.data(), info->DefaultImage.size());
@@ -395,6 +397,12 @@ uint64 ComputeTagSchemaHash (reflect::TypeId Type) noexcept
 		for (uint32 u = 0u; u < upgrades; ++u)
 		{
 			AppendBytes(bytes, &node->UpgradeVersions[u], sizeof(uint32));
+		}
+		if (node != nullptr && node->Kind == reflect::EKind::Struct)
+		{
+			const uint32 nodeImage = static_cast<uint32>(node->DefaultImage.size());
+			AppendBytes(bytes, &nodeImage, sizeof(nodeImage));
+			AppendBytes(bytes, node->DefaultImage.data(), node->DefaultImage.size());
 		}
 	}
 	if (info->bHasFunctions)

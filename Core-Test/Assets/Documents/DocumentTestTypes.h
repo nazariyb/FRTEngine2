@@ -31,8 +31,9 @@
  *	  worker may construct, TArray): an inheritance chain whose grand-base has a field validator (Health >= 0, editor
  *	  data) and whose base has a type validator (Weight >= 0).
  *	- DocTest.Kit: a data asset no worker may construct whose C++ defaults fill a keyed array (Modes: Single at 300), an
- *	  array, a string map, a flag set and a Required array, beside a string map of structs and a struct: what gathering
- *	  takes from the C++ defaults layer (GatherTest).
+ *	  array, a string map, a flag set and a Required array, beside a string map of structs, a struct and an optional
+ *	  struct whose C++ default is engaged (Spare: Grade 5, Marks 8 and 9; DocTest.KitSpare's own default: Grade 1, Marks
+ *	  4): what gathering takes from the C++ defaults layer (GatherTest).
  */
 namespace frt::test::documents
 {
@@ -119,6 +120,12 @@ struct SKitPart
 	FString Label;
 };
 
+struct SKitSpare
+{
+	int32 Grade = 1;
+	TArray<int32> Marks = { 4 };
+};
+
 struct SKit
 {
 	TArray<SFireMode> Modes = { SFireMode { FString("Single"), 300 } };
@@ -128,6 +135,7 @@ struct SKit
 	TArray<FString> Labels = { FString("starter") };
 	TStringMap<SKitPart> Parts;
 	SKitPart Main;
+	std::optional<SKitSpare> Spare = SKitSpare { 5, TArray<int32> { 8, 9 } };
 };
 
 struct SComponentThing
@@ -170,6 +178,7 @@ FRT_DECLARE_ENUM_REFLECTION(frt::test::documents::EKitTraits,
 	FRT_ENUM_ENTRY(frt::test::documents::EKitTraits, Cursed));
 FRT_DECLARE_TYPE(frt::test::documents::EKitTraits, "DocTest.KitTraits");
 FRT_DECLARE_TYPE(frt::test::documents::SKitPart, "DocTest.KitPart");
+FRT_DECLARE_TYPE(frt::test::documents::SKitSpare, "DocTest.KitSpare");
 FRT_DECLARE_TYPE(frt::test::documents::SKit, "DocTest.Kit");
 FRT_DECLARE_TYPE(frt::test::documents::SEntityBase, "DocTest.Entity");
 FRT_DECLARE_TYPE(frt::test::documents::SItemBase, "DocTest.Item");

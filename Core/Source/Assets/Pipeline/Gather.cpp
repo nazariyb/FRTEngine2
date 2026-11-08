@@ -38,7 +38,13 @@
  *   default matches files that never wrote it;
  * - a container, a flag set or a struct no layer holds is walked from that default, for the multi-value tags below it
  *   (FireModes.Name of a default entry, the RoundsPerMinute a keyed entry leaves out), with no problem, edge or Unique
- *   value from it (a typed reference has no text form in a default: no edge either);
+ *   value from it (a typed reference has no text form in a default: no edge either, and its null there is no empty
+ *   value, so a scalar reference key keeps STagKeyInfo's default); only a field with a tag key below it is walked so
+ *   (SPlanField::bMultiBelow, bTagBelow), and inside a default only such fields;
+ * - an optional the document engages is engaged afresh by a read (TOptionalOps::Add), so below it the payload type's
+ *   default holds, not the optional's C++ default, unless it merges per field over an engaged default (MergeLayers'
+ *   defaults layer); there the scalar keys are tagged from the walked default too (bScalarDefaults), since STagKeyInfo's
+ *   default is the record's default instance's (a reference key there keeps it: no text form, see above);
  * - a keyed array or string map on a per-field path from the record (the record, Instanceable and Component structs)
  *   merges per key over its default's entries, as MergeLayers' defaults layer does; one under a whole struct or an
  *   element replaces its default, as ReadTyped's refill does;
@@ -110,8 +116,12 @@ struct SPlanField
 	int32 Reference = -1;                    // its reference field (STypeInfo::References) when the leaf is a reference
 	int32 Struct = -1;                       // the plan of its leaf struct (through containers)
 	uint32 Id = 0u;                          // unique in the plan (Unique's field)
-	bool bWalksDefault = false;              // a struct, container or flag set (through optionals): its C++ default has
-	                                         // multi-value tags below it, walked when no layer holds the field
+	// What lies at or below the field (through its leaf struct's plan), for walking a C++ default (CPlan::MarkBelow): a
+	// default yields nothing but tags, so one is walked only where a tag key can be met.
+	bool bMultiBelow = false;                // a multi-value tag key: what a default yields anywhere
+	bool bTagBelow = false;                  // any tag key: what a default yields below a freshly engaged optional
+	bool bRequiredBelow = false;             // a Required field: its check counts the default
+	bool bReferenceLeaf = false;             // the value (through optionals) is a typed reference: null in a default tree
 };
 
 struct SPlanStruct
@@ -119,6 +129,9 @@ struct SPlanStruct
 	TypeId Type = reflect::InvalidTypeId;
 	reflect::HDataNode Defaults;             // the type's C++ default value (CTypeRegistry::GetDefaultsTree)
 	std::vector<SPlanField> Fields;
+	bool bMultiBelow = false;                // any field's, as SPlanField's
+	bool bTagBelow = false;
+	bool bRequiredBelow = false;
 };
 
 class CPlan
@@ -143,6 +156,7 @@ public:
 		}
 		std::vector<uint16> path;
 		(void)AddStruct(Root, path, 0u);
+		MarkBelow(root);
 		TagByPath.clear();
 		ReferenceByPath.clear();
 		Visiting.clear();
@@ -153,6 +167,40 @@ public:
 	uint32 FieldCount = 0u;
 
 private:
+	// SPlanField's and SPlanStruct's *Below flags, to a fixed point (a cycle runs through untagged plans only, whose
+	// fields carry no tag key; the flags only rise, so the loop ends).
+	void MarkBelow (const STypeInfo& Root)
+	{
+		for (bool bChanged = true; bChanged;)
+		{
+			bChanged = false;
+			for (SPlanStruct& plan : Structs)
+			{
+				for (SPlanField& field : plan.Fields)
+				{
+					bool bMulti = field.Tag >= 0 && HasAnyFlags(Root.TagKeys[static_cast<size_t>(field.Tag)].Flags, ETagFlags::MultiValue);
+					bool bTag = field.Tag >= 0;
+					bool bRequired = HasAnyFlags(field.Field->Flags, EFieldFlags::Required);
+					if (field.Struct >= 0)
+					{
+						const SPlanStruct& below = Structs[static_cast<size_t>(field.Struct)];
+						bMulti = bMulti || below.bMultiBelow;
+						bTag = bTag || below.bTagBelow;
+						bRequired = bRequired || below.bRequiredBelow;
+					}
+					bChanged = bChanged || bMulti != field.bMultiBelow || bTag != field.bTagBelow || bRequired != field.bRequiredBelow;
+					field.bMultiBelow = bMulti;
+					field.bTagBelow = bTag;
+					field.bRequiredBelow = bRequired;
+					bChanged = bChanged || (bMulti && !plan.bMultiBelow) || (bTag && !plan.bTagBelow) || (bRequired && !plan.bRequiredBelow);
+					plan.bMultiBelow = plan.bMultiBelow || bMulti;
+					plan.bTagBelow = plan.bTagBelow || bTag;
+					plan.bRequiredBelow = plan.bRequiredBelow || bRequired;
+				}
+			}
+		}
+	}
+
 	/**
 	 * A struct reached again below itself (a node holding arrays of nodes) is the registry's re-entry rule
 	 * (TypeRegistry.cpp: its tag and reference paths stop there): below it the plan serves only the walk's checks
@@ -246,8 +294,7 @@ private:
 			}
 			if (const STypeInfo* valueInfo = Types.Get(value); valueInfo != nullptr)
 			{
-				plan.bWalksDefault = valueInfo->Kind == EKind::Struct || valueInfo->Kind == EKind::Array || valueInfo->Kind == EKind::StringMap
-					|| valueInfo->Kind == EKind::Flags;
+				plan.bReferenceLeaf = IsReferenceKind(valueInfo->Kind);
 			}
 			TypeId leaf = field.Type;
 			for (uint32 guard = 0u; guard < reflect::MaxWalkDepth && leaf != reflect::InvalidTypeId && IsContainerKind(Types.Get(leaf)->Kind); ++guard)
@@ -470,25 +517,40 @@ private:
 		return {};
 	}
 
-	// While a C++ default is walked: no problem, edge or Unique value comes from it, and only multi-value tags (a scalar
-	// key's default is STagKeyInfo's, EmitTags').
-	class CDefaultScope
+	// Sets one of the walk's flags for a scope: bInDefault (a C++ default is walked: no problem, edge or Unique value comes
+	// from it, and only multi-value tags, a scalar key's default being STagKeyInfo's, EmitTags'), or bScalarDefaults (below
+	// an optional the document engages afresh: a default's scalar keys are tagged too).
+	class CFlagScope
 	{
 	public:
-		explicit CDefaultScope (CGatherer& InGatherer) noexcept
-			: Gatherer(InGatherer)
-			, bWas(InGatherer.bInDefault)
+		explicit CFlagScope (bool& InFlag) noexcept
+			: Flag(InFlag)
+			, bWas(InFlag)
 		{
-			Gatherer.bInDefault = true;
+			Flag = true;
 		}
-		~CDefaultScope () { Gatherer.bInDefault = bWas; }
-		CDefaultScope (const CDefaultScope&) = delete;
-		CDefaultScope& operator= (const CDefaultScope&) = delete;
+		~CFlagScope () { Flag = bWas; }
+		CFlagScope (const CFlagScope&) = delete;
+		CFlagScope& operator= (const CFlagScope&) = delete;
 
 	private:
-		CGatherer& Gatherer;
+		bool& Flag;
 		bool bWas;
 	};
+
+	// Whether a C++ default of Field can yield anything here: a tag key at or below it (a multi-value one, unless scalar keys
+	// are tagged from defaults here).
+	[[nodiscard]] bool DefaultYields (const SPlanField& Field) const noexcept
+	{
+		return bScalarDefaults ? Field.bTagBelow : Field.bMultiBelow;
+	}
+
+	// A null of Field read in a C++ default empties its scalar slot only where defaults set scalar keys at all, and never
+	// for a typed reference, which a default tree writes as null whatever it holds (no text form).
+	[[nodiscard]] bool DefaultNullEmpties (const SPlanField& Field) const noexcept
+	{
+		return bScalarDefaults && !Field.bReferenceLeaf;
+	}
 
 	// The C++ default of a struct level's object: Defaults when it is a map (the field's own default), else the plan's
 	// type default (a container's element, an optional engaged by the document).
@@ -516,6 +578,10 @@ private:
 		const HDataNode anchor = Layers.empty() ? HDataNode() : Layers.back();
 		for (const SPlanField& field : Plan.Structs[static_cast<size_t>(PlanStruct)].Fields)
 		{
+			if (bInDefault && !DefaultYields(field))
+			{
+				continue;   // a default yields tags only, and none lies below this field
+			}
 			const uint32 length = PushPath(field.Field->Name);
 			if (Injected != nullptr && field.Field->Name == Injected->Field)
 			{
@@ -545,28 +611,32 @@ private:
 				bEmpty = false;
 				values[count++] = value;
 			}
-			// A struct, container or flag set, or a scalar of a multi-value key (an element's sub-field): what its C++ default
-			// gives no STagKeyInfo default holds.
-			const bool bWalksDefault = field.bWalksDefault
-				|| (field.Tag >= 0 && HasAnyFlags(Info.TagKeys[static_cast<size_t>(field.Tag)].Flags, ETagFlags::MultiValue));
-			const HDataNode fieldDefault = bWalksDefault && Defaults.IsMap() ? Defaults.FindChild(field.Field->Name) : HDataNode();
+			// The field's C++ default, where it can yield a tag (a default entry's key, an element's sub-fields; the scalars
+			// below a fresh optional) or a Required check counts it.
+			const bool bWalkDefault = DefaultYields(field);
+			const HDataNode fieldDefault = (bWalkDefault || (field.bRequiredBelow && !bInDefault)) && Defaults.IsMap()
+				? Defaults.FindChild(field.Field->Name) : HDataNode();
 
 			if (bEmpty)
 			{
-				if (field.Tag >= 0)
+				if (!bInDefault || DefaultNullEmpties(field))
 				{
-					SlotStates[static_cast<size_t>(field.Tag)] = ESlot::Empty;
+					EmptySlots(field, Depth);
 				}
 				CheckRequiredEmpty(field, anchor);
 			}
 			else if (count == 0u)
 			{
 				CheckRequiredAbsent(field, anchor, fieldDefault);
-				if (fieldDefault.IsValid() && !fieldDefault.IsNull())
+				if (bWalkDefault && fieldDefault.IsValid() && !fieldDefault.IsNull())
 				{
-					// The C++ default holds: its multi-value tags (a default entry's key, an element's sub-fields).
-					const CDefaultScope inDefault(*this);
+					// The C++ default holds: its tags.
+					const CFlagScope inDefault(bInDefault);
 					WalkValue(field, field.Field->Type, std::span<const HDataNode>(&fieldDefault, 1u), HDataNode(), false, Depth, true);
+				}
+				else if (bWalkDefault && fieldDefault.IsNull() && DefaultNullEmpties(field))
+				{
+					EmptySlots(field, Depth);   // a disengaged optional in a fresh payload's default
 				}
 			}
 			else
@@ -576,6 +646,23 @@ private:
 					bMergeDefaults && field.Unit != EMergeUnit::Whole, Depth, true);
 			}
 			PopPath(length);
+		}
+	}
+
+	// An empty optional or reference: its scalar key, and every scalar key below an optional struct, has no value (not
+	// STagKeyInfo's default, which an engaged C++ default may give).
+	void EmptySlots (const SPlanField& Field, uint32 Depth)
+	{
+		if (Field.Tag >= 0)
+		{
+			SlotStates[static_cast<size_t>(Field.Tag)] = ESlot::Empty;
+		}
+		if (Field.Struct >= 0 && Field.bTagBelow && Depth < MaxPlanDepth)
+		{
+			for (const SPlanField& below : Plan.Structs[static_cast<size_t>(Field.Struct)].Fields)
+			{
+				EmptySlots(below, Depth + 1u);
+			}
 		}
 	}
 
@@ -628,7 +715,23 @@ private:
 		case EKind::Optional:
 			if (!node.IsNull())
 			{
-				WalkValue(Field, info->Element, Layers, Defaults.IsNull() ? HDataNode() : Defaults, bMergeDefaults, Depth + 1u, bFieldLevel);
+				// A read engages the optional afresh (TOptionalOps::Add), so its payload's type default holds below it, unless
+				// it merges per field over an engaged C++ default (MergeLayers' defaults layer, on a per-field path). Afresh,
+				// the payload's scalar keys differ from STagKeyInfo's defaults (the record's default instance): tagged from
+				// the walked default.
+				if (bMergeDefaults && Defaults.IsMap())
+				{
+					WalkValue(Field, info->Element, Layers, Defaults, bMergeDefaults, Depth + 1u, bFieldLevel);
+				}
+				else
+				{
+					std::optional<CFlagScope> fresh;
+					if (!bInDefault)
+					{
+						fresh.emplace(bScalarDefaults);
+					}
+					WalkValue(Field, info->Element, Layers, HDataNode(), false, Depth + 1u, bFieldLevel);
+				}
 			}
 			return;
 		case EKind::Struct:
@@ -745,13 +848,13 @@ private:
 			for (const SEntry& entry : merged)
 			{
 				const uint32 length = PushPath(entry.Key);
-				std::optional<CDefaultScope> inDefault;
+				std::optional<CFlagScope> inDefault;
 				std::span<const HDataNode> values(entry.Values, entry.Count);
 				HDataNode elementDefault = entry.Default;
 				if (entry.Count == 0u)
 				{
 					// The C++ default's entry alone: walked as a default.
-					inDefault.emplace(*this);
+					inDefault.emplace(bInDefault);
 					values = std::span<const HDataNode>(&entry.Default, 1u);
 					elementDefault = HDataNode();
 				}
@@ -819,7 +922,15 @@ private:
 		const size_t key = static_cast<size_t>(Field.Tag);
 		if (bInDefault && !HasAnyFlags(Info.TagKeys[key].Flags, ETagFlags::MultiValue))
 		{
-			return;   // a scalar key's default is STagKeyInfo's (EmitTags), the same value
+			if (!bScalarDefaults)
+			{
+				return;   // a scalar key's default is STagKeyInfo's (EmitTags), the same value
+			}
+			if ((Value.Type == ETagType::String || Value.Type == ETagType::Name) && Value.Text.IsEmpty())
+			{
+				SlotStates[key] = ESlot::Empty;   // an empty string is no value (as STagKeyInfo's default reads it)
+				return;
+			}
 		}
 		if (HasAnyFlags(Info.TagKeys[key].Flags, ETagFlags::MultiValue))
 		{
@@ -1199,7 +1310,8 @@ private:
 	uint64 FromSub = 0u;
 	validation::CUniqueValues* Unique = nullptr;
 	FStringView RowKey;
-	bool bInDefault = false;   // a C++ default is being walked (CDefaultScope)
+	bool bInDefault = false;        // a C++ default is being walked (CFlagScope)
+	bool bScalarDefaults = false;   // below an optional the document engages afresh: a default's scalar keys are tagged too
 	SCustomBuffer CustomBuffer;
 };
 #pragma warning(pop)
