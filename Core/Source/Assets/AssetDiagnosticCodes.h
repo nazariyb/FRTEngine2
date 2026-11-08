@@ -1,6 +1,10 @@
 #pragma once
 
+#include <optional>
+
+#include "Core.h"
 #include "CoreTypes.h"
+#include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 
 
@@ -105,4 +109,22 @@ inline constexpr uint32 Ref004 = DiagnosticCode("REF004");
 inline constexpr uint32 Ref009 = DiagnosticCode("REF009");
 inline constexpr uint32 Name001 = DiagnosticCode("NAME001");
 inline constexpr uint32 Meta010 = DiagnosticCode("META010");
+
+/**
+ * REF002's pin fix-it as text (design §4.3, decision 15): SDiagnostic carries no fix-it payload (Diagnostics.h, edit
+ * [33]), and the candidate key comes from the rows a table lost in the same change, which only the registry's writer
+ * keeps (in memory), so the registry's commit writes it at the end of the problem's message as " [pin: <table>#<row>
+ * $<16 hex>]" and the reader (FindRowPinFix, Meta/IdLedger.h) parses it back. This pair is the format's one definition:
+ * AppendRowPinText writes it, ParseRowPinText reads the last one in a message that ends with it (Table: everything
+ * before the row's '#'; Pin nonzero). Nobody else spells it.
+ */
+struct SRowPinText
+{
+	FStringView Table;   // the table's mount path
+	FStringView Row;     // the row key that takes the pin
+	uint64 Pin = 0u;
+};
+
+FRT_CORE_API void AppendRowPinText (FString& Message, FStringView Table, FStringView Row, uint64 Pin);
+[[nodiscard]] FRT_CORE_API std::optional<SRowPinText> ParseRowPinText (FStringView Message) noexcept;
 }

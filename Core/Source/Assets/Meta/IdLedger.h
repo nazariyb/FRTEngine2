@@ -147,9 +147,12 @@ struct SIdLedgerUpdate
 /**
  * REF002's pin fix-it as data (§4.3, decision 15; N5b's document writer applies it through CDataTreeEdit and
  * EmitDocument): the row of the table that takes `$id: $<Pin>`, so that the id the dangling references (or the ledger)
- * hold names it again. The registry writes it at the end of the problem's message, " [pin: <table>#<row> $<16 hex>]",
- * when exactly one row key appeared in the change that lost the id; FindRowPinFix reads it back and checks it against
- * View: the table is there, the row is there, unpinned, and no row has the pin yet. nullopt otherwise.
+ * hold names it again. The registry writes it at the end of the problem's message (AppendRowPinText,
+ * AssetDiagnosticCodes.h) when exactly one row key appeared in the change that lost the id, or when the ledger names the
+ * row; FindRowPinFix reads it back (ParseRowPinText) and checks it against View: the table is there, the row is there,
+ * unpinned, and no row has the pin yet. nullopt otherwise. The candidate is not derived from View instead: the rows a
+ * table lost in a change are known only to the registry's writer, in memory, so after a restart a REF002 that names no
+ * candidate offers no pin (Docs/Assets.md, REF002).
  */
 struct SRowPinFix
 {
