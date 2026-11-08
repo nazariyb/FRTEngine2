@@ -15,7 +15,8 @@
 // - the RowType setting routes the table (TYPE001 otherwise, rows gathered schema-free), a row renamed in the meta keeps
 //   its id, the table is primary under its first-dot stem;
 // - in the registry, a meta edit of RowType or KeyColumn re-analyzes exactly that CSV, a folder rule that changes one CSV's
-//   Delimiter re-analyzes only that file, and a Texture settings edit still analyzes nothing.
+//   Delimiter re-analyzes only that file, and a Texture settings edit still analyzes nothing; a CSV whose RowType no
+//   module has registered yet waits (Schemaless | StaleTags) and is analyzed again when a module load registers it.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -89,6 +90,12 @@ struct SNewAmmo
 {
 	int32 Rounds = 30;
 };
+
+// A row type no module has registered when the registry first scans its tables.
+struct SLateAmmo
+{
+	int32 Rounds = 12;
+};
 }
 
 FRT_DECLARE_ENUM_REFLECTION(csvtest::EGrade,
@@ -100,6 +107,7 @@ FRT_DECLARE_TYPE(csvtest::SRecoil, "CsvTest.Recoil");
 FRT_DECLARE_TYPE(csvtest::SPart, "CsvTest.Part");
 FRT_DECLARE_TYPE(csvtest::SGunRow, "CsvTest.GunRow");
 FRT_DECLARE_TYPE(csvtest::SNewAmmo, "CsvTest.NewAmmo");
+FRT_DECLARE_TYPE(csvtest::SLateAmmo, "CsvTest.LateAmmo");
 
 FRT_REFLECT_STRUCT(csvtest::SRecoil)
 	FRT_FIELD(Pitch)
@@ -126,6 +134,10 @@ FRT_REFLECT_STRUCT(csvtest::SGunRow, meta::TableRow)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(csvtest::SNewAmmo, meta::TableRow, meta::FormerTypeNames("CsvTest.OldAmmo"))
+	FRT_FIELD(Rounds)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(csvtest::SLateAmmo, meta::TableRow)
 	FRT_FIELD(Rounds)
 FRT_REFLECT_END()
 
@@ -1075,5 +1087,47 @@ TEST(CsvTableImporterTest, SettingsEditsReAnalyzeExactlyTheCsvsTheyChange)
 	tree.WriteProjectContent("Data/Assets.yml", "FormatVersion: 1\nRules:\n  - { Match: \"B.csv\", For: DataTable.Csv, Settings: { Delimiter: \";\" } }\n"
 		"  - { Match: \"*.png\", For: Texture, Settings: { MaxSize: 64 } }\n");
 	EXPECT_EQ(rescan(), 0u);
+	registry.ShutDown();
+}
+
+// A CSV table names its row type in its settings, so it waits for a module as a document does: analyzed while no module
+// registered CsvTest.LateAmmo (TYPE001, rows schema-free, Schemaless | StaleTags), it is analyzed again when a module
+// load registers the type, and its rows then carry the row type's tags.
+TEST(CsvTableImporterTest, ACsvWaitingForItsRowTypeIsAnalyzedAgainWhenAModuleRegistersIt)
+{
+	const test::rules::CRulesTree tree("CSV чекає на тип");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\nRules:\n  - { Match: \"Data/*.csv\", Importer: DataTable.Csv, Settings: { RowType: CsvTest.LateAmmo } }\n");
+	tree.WriteProjectContent("Data/Late.csv", "Key,Rounds\nBox,40\n");
+	tree.WriteProjectContent("Data/Late.csv.meta", MakeMeta("a0000000000040008000000000000003").View());
+	const reflect::TypeId before = reflect::CTypeRegistry::Get().Find("CsvTest.LateAmmo").Type;
+	ASSERT_TRUE(before == reflect::InvalidTypeId || !reflect::CTypeRegistry::Get().IsBound(before)) << "the row type must not be registered yet";
+
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	CAssetRegistry registry(MakeRegistryDesc(tree, pool));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+	{
+		const CRegistryView& view = registry.Live();
+		const SRecordId table = registry_test::FindRecord(view, "/Project/Data/Late.csv");
+		EXPECT_EQ(view.GetImporterName(table), "DataTable.Csv") << registry_test::Dump(view).CStr();
+		EXPECT_TRUE(HasAnyFlags(GetFlags(view, table), ERecordFlags::Schemaless | ERecordFlags::StaleTags)) << registry_test::Dump(view).CStr();
+		EXPECT_EQ(CountQuery(view, "rows table:Late"), 1u) << "no row type: the row is kept schema-free";
+	}
+	const uint64 analyzed = registry.GetCounters().Analyzed;
+
+	const test::CScopedTestTypes types { test::TypeDescOf<csvtest::SLateAmmo>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const uint16 changed[] = { test::CScopedTestTypes::Find<csvtest::SLateAmmo>() };
+	platform::NotifyModuleLoaded(platform::SModuleLoadInfo { types.GetImage(), changed });
+	ASSERT_TRUE(Settle(pool, registry));
+	{
+		const CRegistryView& view = registry.Live();
+		const SRecordId table = registry_test::FindRecord(view, "/Project/Data/Late.csv");
+		EXPECT_EQ(registry.GetCounters().Analyzed - analyzed, 1u);
+		EXPECT_FALSE(HasAnyFlags(GetFlags(view, table), ERecordFlags::Schemaless | ERecordFlags::StaleTags)) << registry_test::Dump(view).CStr();
+		EXPECT_EQ(CountQuery(view, "rows Rounds=40"), 1u) << registry_test::Dump(view).CStr();
+	}
 	registry.ShutDown();
 }

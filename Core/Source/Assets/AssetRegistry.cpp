@@ -3452,8 +3452,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	}
 
 	/**
-	 * The documents that wait for a type: analyzed while no process registered it (Schemaless | StaleTags from the
-	 * Document importer), or kept with their tags while a module release left their type a stub (StaleTags from
+	 * The documents and CSV tables that wait for a type: analyzed while no process registered it (Schemaless | StaleTags
+	 * from the Document importer, or from DataTable.Csv for an unknown RowType), or kept with their tags while a module release left their type a stub (StaleTags from
 	 * MarkTypesStale). A module load may have brought their types, so their folders are scanned again (the scan analyzes
 	 * those whose types are bound now).
 	 */
@@ -3462,8 +3462,10 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		const CRegistryView& view = Store->Live();
 		view.ForEachRecord([&] (SRecordId Record)
 		{
+			// A CSV table names its row type in its settings (RowType), so it waits for a module the same way a document does.
+			const FStringView importer = view.GetImporterName(Record);
 			SAssetData data;
-			if (view.GetImporterName(Record) == "Document" && view.GetRecord(Record, data) && HasAnyFlags(data.Flags, ERecordFlags::StaleTags))
+			if ((importer == "Document" || importer == "DataTable.Csv") && view.GetRecord(Record, data) && HasAnyFlags(data.Flags, ERecordFlags::StaleTags))
 			{
 				Files.push_back(std::move(data.MountPath));
 			}
