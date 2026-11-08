@@ -257,6 +257,14 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 	// Taken before the copy, so a build finishing during it still reads as newer.
 	SourcePath = source;
 	SourceWriteTime = GetWriteTime(source);
+#endif
+	if (std::error_code ec; !std::filesystem::exists(source, ec))
+	{
+		// Not built (yet): nothing to copy or load, and no copy directory left behind for it.
+		bMissing = true;
+		return Fail(FString::Format("cannot load game module '{}': {} is not built", requested, FString::FromPath(source)));
+	}
+#if FRT_WITH_GAME_HOT_RELOAD
 	if (std::filesystem::path copy = MakeShadowCopy(source); !copy.empty())
 	{
 		path = copy;
@@ -286,8 +294,6 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 #endif
 	if (module == nullptr)
 	{
-		std::error_code ec;
-		bMissing = !std::filesystem::exists(source, ec);
 		return Fail(FString::Format("cannot load game module '{}' ({}), error {}{}{}", requested, FString::FromPath(path), error.Code,
 			error.Message.IsEmpty() ? "" : ": ", error.Message));
 	}

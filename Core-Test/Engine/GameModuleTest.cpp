@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <span>
@@ -235,11 +236,9 @@ TEST(GameModule, FileWritesAndProcessesAreSeenAsTheyAre)
 	const std::filesystem::path file = std::filesystem::temp_directory_path()
 		/ FString::Format("FRT Запис {}.bin", platform::GetCurrentProcessId()).ToPath();
 	{
-		std::FILE* writer = nullptr;
-		ASSERT_EQ(_wfopen_s(&writer, file.c_str(), L"wb"), 0);
-		ASSERT_NE(writer, nullptr);
+		std::ofstream writer(file, std::ios::binary);
+		ASSERT_TRUE(writer.is_open());
 		EXPECT_FALSE(platform::IsFileWriteFinished(file)) << "a file another handle has open is still being written";
-		std::fclose(writer);
 	}
 	EXPECT_TRUE(platform::IsFileWriteFinished(file));
 	std::error_code ec;
