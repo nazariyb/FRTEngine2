@@ -173,9 +173,11 @@ TEST_F(AssetsCommandTest, NewKeepsEverySourceAndItsMetaAPairThroughTheTemplateRe
 }
 
 // FRT.bat setup --project=<project>: the project's IDE hints, merged into what is there (another settings key keeps its
-// text and the file its indentation, another JetBrains mapping and its CRLF stay), the engine's schema copied, and
-// nothing else: no registration, no solution. Run again it changes nothing; a settings.json with comments is left alone.
-// Three Premake runs.
+// text and the file its indentation, the schema's other globs stay beside "*.frt", another JetBrains mapping and its CRLF
+// stay), the engine's schema copied, and nothing else: no registration, no solution. Run again it changes nothing: a
+// settings.json that has both keys already is not rewritten, whatever its layout. A settings.json with comments is left
+// alone, and a hint file that cannot be written is a warning, never a failed setup; an empty one (VS Code makes them) holds
+// no settings yet. Four Premake runs.
 TEST_F(AssetsCommandTest, SetupWithAProjectWritesItsIdeHintsAndKeepsEveryOtherSetting)
 {
 	const std::filesystem::path previousUserData = platform::GetEnvironmentPath("FRT_USER_DATA_DIR");
@@ -192,7 +194,7 @@ TEST_F(AssetsCommandTest, SetupWithAProjectWritesItsIdeHintsAndKeepsEveryOtherSe
 	const std::filesystem::path project = Dir / FStringView("Гра 游戏").ToPath();
 	Write(project / "Game.frtproject", FString::Format("[Project]\nName=Game\nEngine={}\n", FString::FromPath(Engine)));
 	Write(project / ".vscode" / "settings.json", "{\n  \"editor.tabSize\": 2,\n  \"files.associations\": { \"*.inl\": \"cpp\" },\n"
-		"  \"x\": [ 2.50, \"a\\\"b\", null ]\n}\n");
+		"  \"x\": [ 2.50, \"a\\\"b\", null ],\n  \"yaml.schemas\": { \"./Local/Schemas/frt.schema.json\": [ \"*.yaml\" ] }\n}\n");
 	const std::filesystem::path rider = project / ".idea" / ".idea.Game" / ".idea" / "jsonSchemas.xml";
 	Write(rider, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<project version=\"4\">\r\n"
 		"  <component name=\"JsonSchemaMappingsProjectConfiguration\">\r\n    <state>\r\n      <map>\r\n        <entry key=\"Other\">\r\n"
@@ -205,7 +207,7 @@ TEST_F(AssetsCommandTest, SetupWithAProjectWritesItsIdeHintsAndKeepsEveryOtherSe
 	ASSERT_EQ(first.ExitCode, 0) << first.Output.CStr() << first.Errors.CStr();
 	EXPECT_EQ(ReadBytes(project / ".vscode" / "settings.json"), "{\n  \"editor.tabSize\": 2,\n  \"files.associations\": {\n"
 		"    \"*.inl\": \"cpp\",\n    \"*.frt\": \"yaml\"\n  },\n  \"x\": [\n    2.50,\n    \"a\\\"b\",\n    null\n  ],\n"
-		"  \"yaml.schemas\": {\n    \"./Local/Schemas/frt.schema.json\": \"*.frt\"\n  }\n}\n");
+		"  \"yaml.schemas\": {\n    \"./Local/Schemas/frt.schema.json\": [\n      \"*.yaml\",\n      \"*.frt\"\n    ]\n  }\n}\n");
 	const FString riderMapping = ReadBytes(rider);
 	EXPECT_TRUE(riderMapping.Contains("<entry key=\"Other\">\r\n")) << riderMapping.CStr();
 	EXPECT_TRUE(riderMapping.Contains("<option name=\"path\" value=\"*.frt\" />\r\n")) << riderMapping.CStr();
@@ -218,7 +220,11 @@ TEST_F(AssetsCommandTest, SetupWithAProjectWritesItsIdeHintsAndKeepsEveryOtherSe
 	EXPECT_FALSE(std::filesystem::exists(Dir / "User" / "Engines.ini", ec)) << "a project's setup registers no engine";
 	EXPECT_FALSE(std::filesystem::exists(Engine / "FRTEngine2.sln", ec)) << "nor generates the engine's solution";
 
-	// Again: every file up to date, byte for byte.
+	// Again: every file up to date, byte for byte; a settings.json laid out by hand that has both keys (the schema's among
+	// other globs) stays as it is.
+	constexpr FStringView HandLaidOut = "{\n  \"editor.rulers\": [80, 120],\n  \"files.associations\": {\"*.frt\": \"yaml\"},\n\n"
+		"  \"yaml.schemas\": {\"./Local/Schemas/frt.schema.json\": [\"*.yml\", \"*.frt\"]}\n}\n";
+	Write(project / ".vscode" / "settings.json", HandLaidOut);
 	const FString settings = ReadBytes(project / ".vscode" / "settings.json");
 	const test::SProcessResult second = test::RunProcess(Premake, arguments, Engine);
 	ASSERT_EQ(second.ExitCode, 0) << second.Output.CStr() << second.Errors.CStr();
@@ -227,14 +233,27 @@ TEST_F(AssetsCommandTest, SetupWithAProjectWritesItsIdeHintsAndKeepsEveryOtherSe
 	EXPECT_EQ(ReadBytes(project / ".idea" / "jsonSchemas.xml"), folderMapping);
 	EXPECT_TRUE(second.Output.Contains("settings.json: up to date")) << second.Output.CStr();
 
-	// JSON with comments (VS Code reads them): left as it is, with the two keys to add by hand.
+	// JSON with comments (VS Code reads them): left as it is, with the two keys to add by hand. And Rider's folder taken by
+	// a file: its mapping cannot be written, which setup says and goes on.
 	constexpr FStringView Commented = "{\n  // mine\n  \"editor.tabSize\": 2\n}\n";
 	Write(project / ".vscode" / "settings.json", Commented);
+	std::filesystem::remove_all(project / ".idea" / ".idea.Game", ec);
+	Write(project / ".idea" / ".idea.Game", "not a folder");
+	ASSERT_FALSE(HasFatalFailure());
 	const test::SProcessResult commented = test::RunProcess(Premake, arguments, Engine);
 	ASSERT_EQ(commented.ExitCode, 0) << commented.Output.CStr() << commented.Errors.CStr();
+	EXPECT_TRUE(commented.Output.Contains("warning: could not write")) << commented.Output.CStr();
+	EXPECT_TRUE(commented.Output.Contains("map *.frt to YAML once")) << "the hints after it still run: " << commented.Output.CStr();
+	EXPECT_EQ(ReadBytes(project / ".idea" / ".idea.Game"), "not a folder");
 	EXPECT_EQ(ReadBytes(project / ".vscode" / "settings.json"), Commented);
 	EXPECT_TRUE(commented.Output.Contains("is not plain JSON")) << commented.Output.CStr();
 	EXPECT_TRUE(commented.Output.Contains("\"yaml.schemas\": { \"./Local/Schemas/frt.schema.json\": \"*.frt\" }")) << commented.Output.CStr();
+
+	Write(project / ".vscode" / "settings.json", " \r\n");
+	const test::SProcessResult empty = test::RunProcess(Premake, arguments, Engine);
+	ASSERT_EQ(empty.ExitCode, 0) << empty.Output.CStr() << empty.Errors.CStr();
+	EXPECT_EQ(ReadBytes(project / ".vscode" / "settings.json"), "{\r\n    \"files.associations\": {\r\n        \"*.frt\": \"yaml\"\r\n    },\r\n"
+		"    \"yaml.schemas\": {\r\n        \"./Local/Schemas/frt.schema.json\": \"*.frt\"\r\n    }\r\n}\r\n");
 }
 
 TEST_F(AssetsCommandTest, AFailureBeforeAssetToolPrintsItsErrorObjectWithJson)

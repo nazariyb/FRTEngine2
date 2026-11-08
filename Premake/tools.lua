@@ -368,14 +368,18 @@ local function readBinary(file)
 end
 
 local function writeBinary(file, data)
-	os.mkdir(path.getdirectory(file))
-	local handle = io.open(file, "wb")
-	if not handle then
+	-- Premake's io.open makes the folder of a file opened for writing and raises when it cannot (a file in the way), as
+	-- os.mkdir may: no file can be written then.
+	if not pcall(os.mkdir, path.getdirectory(file)) then
 		return false
 	end
-	handle:write(data)
-	handle:close()
-	return true
+	local opened, handle = pcall(io.open, file, "wb")
+	if not opened or not handle then
+		return false
+	end
+	local written = handle:write(data)
+	local closed = handle:close()
+	return written ~= nil and closed == true
 end
 
 -- Templates/<Name> with a Template.ini: { Name, Dir, Description }.
@@ -1043,6 +1047,7 @@ end
 local function replaceBinary(target, data)
 	local temporary = target .. "." .. os.uuid() .. ".tmp"
 	if not writeBinary(temporary, data) then
+		os.remove(temporary)
 		return false
 	end
 	local move = "move /y " .. quoted(temporary) .. " " .. quoted(target) .. " >nul 2>&1"
@@ -1408,16 +1413,19 @@ end
 -- at the committed Schemas/frt.schema.json (Core's types), or with --project the project's, pointing at its
 -- Local/Schemas/frt.schema.json (Core's and the game module's types) - and FRT.bat new for the project it creates:
 --   VS Code    .vscode/settings.json: the key "*.frt" of files.associations set to "yaml", and the key of the schema in
---              yaml.schemas (the YAML extension's; a path relative to the folder VS Code opens) set to "*.frt". Every
---              other key and its text stay as they are. A settings.json that is not plain JSON (comments, trailing
---              commas) is left alone, and setup says which two keys to add.
+--              yaml.schemas (the YAML extension's; a path relative to the folder VS Code opens) set to "*.frt", or "*.frt"
+--              added to the globs it already lists. Every other key and its text stay as they are, and a file that
+--              already has both is not written at all (a rewrite indents every level alike). A settings.json that is not
+--              plain JSON (comments, trailing commas) is left alone, and setup says which two keys to add.
 --   JetBrains  jsonSchemas.xml, the schema mapping of *.frt, under .idea/ (an IDE that opens the folder) and under
 --              .idea/.idea.<Solution>/.idea/ (Rider with the generated solution); only its "FRT documents" entry is
 --              written. Their IDEs associate a file type per installation, not per project: setup says to map *.frt to
 --              YAML once.
 -- .vscode/ and .idea/ are ignored by git in the engine and in every project (Templates/Common/.gitignore). A fresh clone
 -- of a project has no Local/: the engine's committed schema is copied there when the project's is missing, until
--- FRT.bat assets schemas (or the editor, after the game module loads) writes the project's own.
+-- FRT.bat assets schemas (or the editor, after the game module loads) writes the project's own. The hint files are the
+-- person's (settings.json holds all of a workspace's settings): each is replaced in one step, never truncated in place,
+-- and one that cannot be written is a warning naming what to add by hand, so setup and new always finish.
 
 local ideSchemaName = "FRT documents"
 
@@ -1540,8 +1548,9 @@ local function jsonQuoted(text)
 	return '"' .. text:gsub("\\", "\\\\"):gsub('"', '\\"') .. '"'
 end
 
--- Text written to File when it differs from what is there, keeping the file's CRLF if it had them: "written",
--- "unchanged", or nil when it could not be written.
+-- Text written to File when it differs from what is there, keeping the file's CRLF if it had them, in one step
+-- (replaceBinary: a crash or a full disk leaves the old file, never a truncated one): "written", "unchanged", or nil when
+-- it could not be written.
 local function writeHintFile(file, text, previous)
 	if previous and previous:find("\r\n", 1, true) then
 		text = text:gsub("\r?\n", "\r\n")
@@ -1549,7 +1558,7 @@ local function writeHintFile(file, text, previous)
 	if previous == text then
 		return "unchanged"
 	end
-	return writeBinary(file, text) and "written" or nil
+	return replaceBinary(file, text) and "written" or nil
 end
 
 -- Dir's .vscode/settings.json with the two keys set. A line saying what was done.
@@ -1559,30 +1568,57 @@ local function mergeVsCodeSettings(dir, schemaPath)
 	local previous = readBinary(file)
 	local text = previous or "{}"
 	local bom = text:sub(1, 3) == "\239\187\191" and text:sub(1, 3) or ""
-	local settings = parseJsonDocument(text:sub(#bom + 1))
+	local body = text:sub(#bom + 1)
+	-- An empty file (VS Code makes one) holds no settings yet.
+	local settings = parseJsonDocument(body:find("%S") and body or "{}")
 	local addBy = 'add "files.associations": { "*.frt": "yaml" } and "yaml.schemas": { ' .. schemaKey .. ': "*.frt" }'
 	if not settings then
 		return winpath(file) .. " is not plain JSON (comments or trailing commas?): left as it is; " .. addBy .. " by hand"
 	end
+	local bChanged = previous == nil
 	for _, entry in ipairs({ { '"files.associations"', '"*.frt"', '"yaml"' }, { '"yaml.schemas"', schemaKey, '"*.frt"' } }) do
 		local object = settings.values[entry[1]]
 		if object == nil then
 			object = { keys = {}, values = {} }
 			table.insert(settings.keys, entry[1])
 			settings.values[entry[1]] = object
+			bChanged = true
 		elseif not object.keys then
 			return winpath(file) .. ": " .. entry[1] .. " is not an object: left as it is; " .. addBy .. " by hand"
 		end
-		if object.values[entry[2]] == nil then
+		local value = object.values[entry[2]]
+		if value == nil then
 			table.insert(object.keys, entry[2])
+			object.values[entry[2]] = { text = entry[3] }
+			bChanged = true
+		elseif value.items and entry[1] == '"yaml.schemas"' then
+			-- The schema's globs: "*.frt" joins the person's own.
+			local bListed = false
+			for _, item in ipairs(value.items) do
+				bListed = bListed or item.text == entry[3]
+			end
+			if not bListed then
+				table.insert(value.items, { text = entry[3] })
+				bChanged = true
+			end
+		elseif value.text ~= entry[3] then
+			if entry[1] == '"yaml.schemas"' and value.text and value.text:sub(1, 1) == '"' then
+				-- Another glob of the person's: kept beside "*.frt".
+				object.values[entry[2]] = { items = { value, { text = entry[3] } } }
+			else
+				object.values[entry[2]] = { text = entry[3] }
+			end
+			bChanged = true
 		end
-		object.values[entry[2]] = { text = entry[3] }
+	end
+	if not bChanged then
+		return winpath(file) .. ": up to date"
 	end
 	-- Indented as the file was (its first indented line), else as VS Code writes it: four spaces a level.
 	local unit = text:match("\n([ \t]+)%S") or "    "
 	local outcome = writeHintFile(file, bom .. emitJsonDocument(settings, "", unit) .. "\n", previous)
 	if not outcome then
-		fail("cannot write " .. winpath(file))
+		return "warning: could not write " .. winpath(file) .. ": " .. addBy .. " by hand"
 	end
 	return winpath(file) .. (outcome == "written" and ": *.frt opens as YAML against " .. schemaPath or ": up to date")
 end
@@ -1650,7 +1686,7 @@ local function mergeJetBrainsMapping(file, schemaPath)
 	end
 	local outcome = writeHintFile(file, text, previous)
 	if not outcome then
-		fail("cannot write " .. winpath(file))
+		return "warning: could not write " .. winpath(file) .. ": map *.frt to " .. schemaPath .. " in the IDE's JSON Schema settings"
 	end
 	return winpath(file) .. (outcome == "written" and ": *.frt maps to " .. schemaPath or ": up to date")
 end
