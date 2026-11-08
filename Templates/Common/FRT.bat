@@ -1,5 +1,7 @@
 @echo off
 rem This project's command line: its engine's FRT.bat, run for this project.
+rem   FRT.bat setup       writes this project's IDE hints for .frt files (VS Code, JetBrains);
+rem                       --hooks turns on the engine's pre-commit hook for this project's clone
 rem   FRT.bat generate    (re)generates the solution
 rem   FRT.bat build       builds the game and the editor (--config=Debug|Development|Release[-Headless])
 rem   FRT.bat open        opens the solution
