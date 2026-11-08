@@ -185,8 +185,11 @@ public:
 	 * with no tags and are flagged StaleTags, so the next pass of their files analyzes them again (Analyze-only, nothing
 	 * else of the record changes). Then binds what is pending (SPendingTypeTags): an entry whose type name now resolves
 	 * with the hash it was gathered under moves to that type's table with its tags, with no Analyze; with another hash
-	 * it is dropped and its record stays StaleTags. One revision when anything changed (a table dropped, a pending name
-	 * resolved), none otherwise. Owner thread.
+	 * it is dropped and its record stays StaleTags. A record bound through one of its type's FormerTypeNames, and, over
+	 * every table whatever Types holds, the records of a type a reload renamed in this process (its TypeId rebound
+	 * through FormerTypeNames) and the owners of its sub-entries, are flagged LoadedThroughRedirect, as a snapshot's or a
+	 * journal's decode flags them. One revision when anything changed (a table dropped, a pending name resolved, a type
+	 * renamed), none otherwise. Owner thread.
 	 */
 	SStoreTypeRefresh RefreshTypeTables (std::span<const reflect::TypeId> Types);
 	// RefreshTypeTables over every type the store has a table of (a store loaded while the type registry changed).

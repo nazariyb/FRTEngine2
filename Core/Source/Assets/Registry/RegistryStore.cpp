@@ -161,6 +161,9 @@ struct CRegistryStore::SWriterState
 	std::unordered_map<uint32, uint64> EdgeDeclHashes;
 	std::vector<uint8> EdgeHashScratch;
 	std::unordered_map<reflect::TypeId, uint32> TypeTableDrops;   // RefreshTypeTables' drops per type (GetTypeTableDrops)
+	// The name each type table's type had when the table was made or last refreshed (FindRenamedTypeTables): a module
+	// reload that renames a type keeps its TypeId (FormerTypeNames), and its records are then LoadedThroughRedirect.
+	std::unordered_map<reflect::TypeId, FString> TypeTableNames;
 	// How many committed records name each companion path (portable fold): CompanionRefs, found by HashPortable
 	// of the path in CompanionRefsByFold.
 	std::vector<SCompanionRef> CompanionRefs;
@@ -1301,6 +1304,7 @@ private:
 	{
 		Table = CTypeTable {};
 		Table.Type = Type;
+		W.TypeTableNames.insert_or_assign(Type, FString(GetTypeName(Type)));
 		Table.TagSchemaHash = ComputeTagSchemaHash(Type);
 		Table.bBound = reflect::CTypeRegistry::Get().IsBound(Type);
 		for (const reflect::STagKeyInfo& key : GetTagKeys(Type))
@@ -6176,6 +6180,70 @@ private:
 	// ---------------- Types after a module load (M5, §5.2, §6.7) ----------------
 
 public:
+	// The types with a table whose bound type now has another name, of which the name the table was made under is one of
+	// its FormerTypeNames: a module reload in this process renamed it and rebound its TypeId.
+	[[nodiscard]] std::vector<reflect::TypeId> FindRenamedTypeTables () const
+	{
+		std::vector<reflect::TypeId> renamed;
+		for (const auto& [type, name] : W.TypeTableNames)
+		{
+			const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(type);
+			if (FindTypeTable(T, type) == nullptr || info == nullptr || !info->bBound || info->Name == name.View())
+			{
+				continue;
+			}
+			if (std::any_of(info->FormerTypeNames.begin(), info->FormerTypeNames.end(), [&name] (FStringView Former) { return Former == name.View(); }))
+			{
+				renamed.push_back(type);
+			}
+		}
+		std::sort(renamed.begin(), renamed.end());
+		return renamed;
+	}
+
+	/**
+	 * The records of the renamed Types, and the records owning a sub-entry of one, flagged LoadedThroughRedirect (§5.2,
+	 * amendment A): what a snapshot's or a journal's decode sets for a record whose stored type name is a FormerTypeName,
+	 * and an Analyze through the old name. The sub-entry itself is not flagged, as the gatherer flags no row. The tables'
+	 * names become the types' names now.
+	 */
+	void MarkRenamedTypes (std::span<const reflect::TypeId> Types)
+	{
+		if (Types.empty())
+		{
+			return;
+		}
+		const std::vector<uint8> renamed = MakeTypeSet(Types);
+		const auto contains = [&] (reflect::TypeId Type) { return Type < renamed.size() && renamed[Type] != 0u; };
+		std::unordered_set<uint32> owners;
+		for (uint32 row = 0u; row < T.Assets.File.Size(); ++row)
+		{
+			if (T.Assets.File[row] != InvalidRow && contains(T.Assets.Type[row]))
+			{
+				owners.insert(row);
+			}
+		}
+		for (uint32 sub = 0u; sub < T.SubEntries.Owner.Size(); ++sub)
+		{
+			if (T.SubEntries.Owner[sub] != InvalidRow && contains(T.SubEntries.Type[sub]))
+			{
+				owners.insert(T.SubEntries.Owner[sub]);
+			}
+		}
+		std::vector<uint32> rows(owners.begin(), owners.end());
+		std::sort(rows.begin(), rows.end());
+		for (const uint32 row : rows)
+		{
+			Touch(row, true);
+			T.Assets.Flags.SetIfChanged(row, T.Assets.Flags[row] | ERecordFlags::LoadedThroughRedirect, Epoch);
+			T.Assets.ChangedRevision.SetIfChanged(row, Revision, Epoch);
+		}
+		for (const reflect::TypeId type : Types)
+		{
+			W.TypeTableNames.insert_or_assign(type, FString(GetTypeName(type)));
+		}
+	}
+
 	// The types among Types (every type with a table when bAll) whose table's TagSchemaHash is not its type's now.
 	[[nodiscard]] std::vector<reflect::TypeId> FindChangedTypeTables (std::span<const reflect::TypeId> Types, bool bAll) const
 	{
@@ -6293,7 +6361,7 @@ public:
 	 * stub), -2 when it resolves with another TagSchemaHash, else the TypeId. A type whose table has no keys has nothing
 	 * to gather, so an entry of it binds whatever hash it carries (0 when its snapshot wrote no table for it).
 	 */
-	[[nodiscard]] std::vector<int32> ResolvePendingTypes () const
+	[[nodiscard]] std::vector<int32> ResolvePendingTypes (std::vector<uint8>* OutThroughRedirect = nullptr) const
 	{
 		std::vector<int32> typeOf;
 		if (T.Pending == nullptr)
@@ -6302,13 +6370,22 @@ public:
 		}
 		const SPendingTypeTags& pending = *T.Pending;
 		typeOf.assign(pending.Types.size(), -1);
+		if (OutThroughRedirect != nullptr)
+		{
+			OutThroughRedirect->assign(pending.Types.size(), 0u);
+		}
 		for (uint32 i = 0u; i < pending.Types.size(); ++i)
 		{
-			const reflect::TypeId type = reflect::CTypeRegistry::Get().Find(pending.Types[i].Name).Type;
+			const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(pending.Types[i].Name);
+			const reflect::TypeId type = found.Type;
 			if (IsBoundRecordType(type))
 			{
 				const bool bSame = ComputeTagSchemaHash(type) == pending.Types[i].TagSchemaHash || GetTagKeys(type).empty();
 				typeOf[i] = bSame ? static_cast<int32>(type) : -2;
+				if (OutThroughRedirect != nullptr)
+				{
+					(*OutThroughRedirect)[i] = found.bThroughRedirect ? 1u : 0u;   // the stored name is a FormerTypeName
+				}
 			}
 		}
 		return typeOf;
@@ -6346,7 +6423,8 @@ public:
 		{
 			return 0u;
 		}
-		const std::vector<int32> typeOf = ResolvePendingTypes();
+		std::vector<uint8> throughRedirect;
+		const std::vector<int32> typeOf = ResolvePendingTypes(&throughRedirect);
 		std::vector<std::pair<uint64, SPendingTypeTags::SEntry>> entries;
 		for (const auto& [id64, entry] : T.Pending->Entries)
 		{
@@ -6401,6 +6479,12 @@ public:
 				T.Assets.Flags.Set(owner, T.Assets.Flags[owner] & ~(added & ERecordFlags::Schemaless), Epoch);
 				SetPendingAdded(id64, added & ~ERecordFlags::Schemaless);
 				UpdatePrimary(owner, false);   // its reflected type may give it a primary alias
+			}
+			if (throughRedirect[entry.Type] != 0u)
+			{
+				// Bound through a FormerTypeName (the type was renamed since its tags were gathered): the record is read
+				// through a redirect, as a decode with the type registered flags it - the owner of a sub-entry, never the row.
+				T.Assets.Flags.Set(owner, T.Assets.Flags[owner] | ERecordFlags::LoadedThroughRedirect, Epoch);
 			}
 			++bound;
 		}
@@ -6654,17 +6738,20 @@ SStoreTypeRefresh CRegistryStore::RefreshTypes (std::span<const reflect::TypeId>
 	SStoreTypeRefresh result;
 	SRegistryTables& tables = LiveView.Tables;
 	bool bBindable = false;
+	std::vector<reflect::TypeId> renamed;
 	{
 		const CWriter probe(*this, tables.Revision);
 		result.Dropped = probe.FindChangedTypeTables(Types, bAll);
 		bBindable = probe.HasResolvablePending();   // pending entries whose names are still unknown change nothing
+		renamed = probe.FindRenamedTypeTables();     // every table: a rename alone changes no TagSchemaHash
 	}
-	if (result.Dropped.empty() && !bBindable)
+	if (result.Dropped.empty() && !bBindable && renamed.empty())
 	{
 		return result;
 	}
 	tables.Revision += 1u;
 	CWriter writer(*this, tables.Revision);
+	writer.MarkRenamedTypes(renamed);
 	writer.DropTypeTables(result.Dropped, result.StaleFiles);
 	result.Bound = writer.BindPending(result.StaleFiles);
 	writer.FinishTypeNames();

@@ -139,6 +139,32 @@ FRT_REFLECT_STRUCT(renametest::SRowNew, meta::TableRow, meta::FormerTypeNames("R
 	FRT_FIELD(Count)
 FRT_REFLECT_END()
 
+// The same pair again under names no other test registers, for the in-process rename (a released type renamed from a
+// name keeps that name's TypeId, so the pair above, which other tests rename first, would not rebind here).
+namespace rebindtest
+{
+struct SBarrel { int32 Size = 1; };
+struct SCask { int32 Size = 1; };
+struct SRowOld { int32 Count = 1; };
+struct SRowNew { int32 Count = 1; };
+}
+FRT_DECLARE_TYPE(rebindtest::SBarrel, "RebindTest.Barrel");
+FRT_DECLARE_TYPE(rebindtest::SCask, "RebindTest.Cask");
+FRT_DECLARE_TYPE(rebindtest::SRowOld, "RebindTest.Row");
+FRT_DECLARE_TYPE(rebindtest::SRowNew, "RebindTest.Line");
+FRT_REFLECT_STRUCT(rebindtest::SBarrel, meta::DataAsset)
+	FRT_FIELD(Size)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(rebindtest::SCask, meta::DataAsset, meta::FormerTypeNames("RebindTest.Barrel"))
+	FRT_FIELD(Size)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(rebindtest::SRowOld, meta::TableRow)
+	FRT_FIELD(Count)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(rebindtest::SRowNew, meta::TableRow, meta::FormerTypeNames("RebindTest.Row"))
+	FRT_FIELD(Count)
+FRT_REFLECT_END()
+
 
 namespace
 {
@@ -469,6 +495,109 @@ TEST(RegistryTypeTablesTest, AnEntryWhoseTypeWasRenamedDecodesLoadedThroughRedir
 		++checked;
 	}
 	EXPECT_EQ(checked, 3u);
+	std::filesystem::remove_all(dir, ec);
+}
+
+
+/**
+ * A type a reload renames in this process (its module registers it under a new name with the old one among its
+ * FormerTypeNames, so the same TypeId rebinds) marks its records the way a decode does: the record of the renamed type
+ * and the record owning a row of the renamed row type are LoadedThroughRedirect, the row is not, and nothing is
+ * re-gathered (the tags stay). The same holds for records a snapshot left pending in a process without the types, bound
+ * when the renamed types register (BindPending): the stored names are FormerTypeNames there.
+ */
+TEST(RegistryTypeTablesTest, ATypeRenamedByAReloadInThisProcessMarksItsRecordsLoadedThroughRedirectAsADecodeDoes)
+{
+	constexpr ERecordFlags Redirect = ERecordFlags::LoadedThroughRedirect;
+	const auto addRecords = [] (SRegistryDelta& Delta, reflect::TypeId Crate, reflect::TypeId Row)
+	{
+		AddTexture(Delta, "/Project/Rock.png");
+		Delta.FileUpserts.push_back(MakeFile("/Project/Crate.frt"));
+		SRecordUpsert crate = MakeRecord("/Project/Crate.frt", Crate, "Document");
+		crate.AssetType = EAssetTypeIndex::DataAsset;
+		crate.Tags.push_back(MakeIntTag("Size", 4));
+		Delta.RecordUpserts.push_back(crate);
+		Delta.FileUpserts.push_back(MakeFile("/Project/Table.frt"));
+		SRecordUpsert table = MakeRecord("/Project/Table.frt", reflect::core_types::Get().DataTable, "Document");
+		table.AssetType = EAssetTypeIndex::DataTable;
+		table.SubEntries.push_back(SSubEntryDecl { "row:A", MakeSubId("row:A"), Row, ERecordFlags::None, { MakeIntTag("Count", 2) } });
+		Delta.RecordUpserts.push_back(table);
+	};
+	const auto rowFlags = [] (const CRegistryView& View)
+	{
+		SAssetData row;
+		return View.GetRecord(FindRecord(View, "/Project/Table.frt#row:A"), row) ? row.Flags : ERecordFlags::None;
+	};
+
+	// In memory: the store lives across the release of the old types and the registration of the renamed ones. Under
+	// --gtest_repeat the renamed types exist from the first round, so the old names get new TypeIds (open item 8) and
+	// nothing is renamed in place: that part runs in the first round only.
+	if (test::CScopedTestTypes::Find<rebindtest::SCask>() == reflect::InvalidTypeId)
+	{
+		CRegistryStore store;
+		std::optional<test::CScopedTestTypes> old;
+		old.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<rebindtest::SBarrel>(), test::TypeDescOf<rebindtest::SRowOld>() });
+		ASSERT_TRUE(old->IsRegistered());
+		const reflect::TypeId crateType = test::CScopedTestTypes::Find<rebindtest::SBarrel>();
+		const reflect::TypeId rowType = test::CScopedTestTypes::Find<rebindtest::SRowOld>();
+		SRegistryDelta delta = MakeProjectMountDelta();
+		addRecords(delta, crateType, rowType);
+		store.Commit(std::move(delta));
+		old.reset();
+		const test::CScopedTestTypes renamed { test::TypeDescOf<rebindtest::SCask>(), test::TypeDescOf<rebindtest::SRowNew>() };
+		ASSERT_TRUE(renamed.IsRegistered());
+		ASSERT_EQ(test::CScopedTestTypes::Find<rebindtest::SCask>(), crateType) << "rebound through FormerTypeNames";
+		ASSERT_EQ(test::CScopedTestTypes::Find<rebindtest::SRowNew>(), rowType);
+		EXPECT_FALSE(HasAnyFlags(GetFlags(store.Live(), "/Project/Crate.frt"), Redirect));
+		const SStoreTypeRefresh refresh = store.RefreshTypeTables({});   // what OnModuleLoaded calls when no schema changed
+		EXPECT_TRUE(refresh.Dropped.empty()) << "a rename re-gathers nothing";
+		EXPECT_TRUE(HasAnyFlags(GetFlags(store.Live(), "/Project/Crate.frt"), Redirect));
+		EXPECT_TRUE(HasAnyFlags(GetFlags(store.Live(), "/Project/Table.frt"), Redirect)) << "owns a row of the renamed row type";
+		EXPECT_FALSE(HasAnyFlags(rowFlags(store.Live()), Redirect)) << "the row is not flagged, as by an Analyze";
+		EXPECT_FALSE(HasAnyFlags(GetFlags(store.Live(), "/Project/Rock.png"), Redirect));
+		EXPECT_EQ(GetIntTag(store.Live(), "/Project/Crate.frt", "Size"), 4) << "tags kept";
+		const uint64 revision = store.GetRevision();
+		(void)store.RefreshTypeTables({});
+		EXPECT_EQ(store.GetRevision(), revision) << "once: the tables carry the new names now";
+		std::vector<SRecordId> records;
+		EXPECT_EQ(store.Live().RunText("is:redirected", records).value_or(0u), 2u);
+	}
+
+	// Pending: a snapshot of the old types loaded where no module registered them, then the renamed types registered.
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Типи {} {}", platform::GetCurrentProcessId(), "rebind").ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir, ec);
+	const std::filesystem::path path = dir / "AssetRegistry.snapshot";
+	const SGuid projectId = SGuid::NewRandom();
+	const MountId mounts[] = { ProjectMountId };
+	{
+		const test::CScopedTestTypes old { test::TypeDescOf<rebindtest::SBarrel>(), test::TypeDescOf<rebindtest::SRowOld>() };
+		ASSERT_TRUE(old.IsRegistered());
+		CRegistryStore store;
+		SRegistryDelta delta = MakeProjectMountDelta();
+		addRecords(delta, test::CScopedTestTypes::Find<rebindtest::SBarrel>(), test::CScopedTestTypes::Find<rebindtest::SRowOld>());
+		store.Commit(std::move(delta));
+		FString error;
+		ASSERT_TRUE(WriteSnapshot(store.Live(), mounts, path, projectId, 0u, &error)) << error.CStr();
+	}
+	const SSnapshotSource sources[] = { SSnapshotSource { path, projectId, false, 0u } };
+	CRegistryStore loaded;
+	(void)LoadSnapshots(loaded, sources, MakeMountsDelta().Mounts);
+	EXPECT_GT(loaded.GetPendingCount(), 0u) << "no module registered the types";
+	EXPECT_FALSE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Crate.frt"), Redirect));
+	const test::CScopedTestTypes renamed { test::TypeDescOf<rebindtest::SCask>(), test::TypeDescOf<rebindtest::SRowNew>() };
+	ASSERT_TRUE(renamed.IsRegistered());
+	const SStoreTypeRefresh refresh = loaded.RefreshAllTypeTables();
+	EXPECT_GE(refresh.Bound, 2u);
+	EXPECT_EQ(loaded.GetPendingCount(), 0u);
+	EXPECT_EQ(GetType(loaded.Live(), "/Project/Crate.frt"), test::CScopedTestTypes::Find<rebindtest::SCask>());
+	EXPECT_TRUE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Crate.frt"), Redirect));
+	EXPECT_TRUE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Table.frt"), Redirect));
+	EXPECT_FALSE(HasAnyFlags(rowFlags(loaded.Live()), Redirect));
+	EXPECT_FALSE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Crate.frt"), ERecordFlags::StaleTags)) << "bound with its tags";
+	EXPECT_EQ(GetIntTag(loaded.Live(), "/Project/Crate.frt", "Size"), 4);
 	std::filesystem::remove_all(dir, ec);
 }
 
