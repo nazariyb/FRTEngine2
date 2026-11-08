@@ -672,7 +672,7 @@ TEST(TypeRegistryTest, RegisteringATypeRegistersTheClosureOfItsDescriptorsAndIsI
 	const uint32 before = registry.GetCount();
 	test::CScopedTestTypes types { test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
 		test::TypeDescOf<regtest::SFxData>() };
-	ASSERT_TRUE(types.IsRegistered()) << FString(registry.GetLastError()).CStr();
+	ASSERT_TRUE(types.IsRegistered()) << FString(registry.GetLastErrorText()).CStr();
 
 	// The listed types and everything they point at: nested structs, enums, containers, references.
 	for (const char* name : { "RegTest.Weapon", "RegTest.Stats", "RegTest.FireMode", "RegTest.Element", "Array<RegTest.FireMode>",
@@ -709,7 +709,7 @@ TEST(TypeRegistryTest, AReferenceTargetIsResolvedByNameAndNotRegisteredWithTheCl
 	// Registered later, before the finalize: the reference resolves.
 	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SFxData>(), module.Context), InvalidTypeId);
 	registry->Finalize();
-	EXPECT_TRUE(registry->IsBound(registry->Find("RegTest.FireMode").Type)) << FString(registry->GetLastError()).CStr();
+	EXPECT_TRUE(registry->IsBound(registry->Find("RegTest.FireMode").Type)) << FString(registry->GetLastErrorText()).CStr();
 	EXPECT_EQ(InfoOf(*registry, "SoftAssetRef<RegTest.FxData>").Target, registry->Find("RegTest.FxData").Type);
 }
 
@@ -719,10 +719,10 @@ TEST(TypeRegistryTest, TheRegistryCopiesNamesFieldsAndAttributesAndResolvesTheir
 	const platform::SCodeStamp stamp { { 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 17u, 18u, 19u, 20u } };
 	test::CScopedTestTypes types({ test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
 		test::TypeDescOf<regtest::SFxData>() }, "Core-Test.Types", stamp);
-	ASSERT_TRUE(types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastError()).CStr();
+	ASSERT_TRUE(types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
 	const CTypeRegistry& registry = CTypeRegistry::Get();
 	const STypeInfo& weapon = InfoOf(registry, "RegTest.Weapon");
-	ASSERT_TRUE(weapon.bBound && weapon.bFinalized) << FString(registry.GetLastError()).CStr();
+	ASSERT_TRUE(weapon.bBound && weapon.bFinalized) << FString(registry.GetLastErrorText()).CStr();
 	EXPECT_EQ(weapon.Role, ETypeRole::DataAsset);
 	EXPECT_EQ(weapon.PrimaryAlias, "Weapon");
 	EXPECT_EQ(weapon.Version, 2u);
@@ -919,7 +919,7 @@ TEST(TypeRegistryTest, AnUnknownReferenceTargetRefusesTheTypeNamingTheField)
 	const STypeInfo& broken = InfoOf(*registry, "RegTest.BrokenRef");
 	EXPECT_TRUE(broken.bRefused);
 	EXPECT_FALSE(registry->IsBound(broken.Id));
-	const FString error(registry->GetLastError());
+	const FString error(registry->GetLastErrorText());
 	EXPECT_TRUE(error.Contains("Icon")) << error.CStr();
 	EXPECT_TRUE(error.Contains("RegTest.Missing")) << error.CStr();
 
@@ -928,7 +928,7 @@ TEST(TypeRegistryTest, AnUnknownReferenceTargetRefusesTheTypeNamingTheField)
 	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SRowRefToAsset>(), module.Context), InvalidTypeId);
 	registry->Finalize();
 	EXPECT_TRUE(InfoOf(*registry, "RegTest.RowRefToAsset").bRefused);
-	const FString rowError(registry->GetLastError());
+	const FString rowError(registry->GetLastErrorText());
 	EXPECT_TRUE(rowError.Contains("'Fx'") && rowError.Contains("TableRow")) << rowError.CStr();
 	EXPECT_TRUE(registry->IsBound(registry->Find("RegTest.FxData").Type));
 }
@@ -941,7 +941,7 @@ TEST(TypeRegistryTest, AnUnknownTargetInsideAContainerIsNamedInTheMessage)
 	registry->Finalize();
 	EXPECT_TRUE(InfoOf(*registry, "RegTest.BrokenList").bRefused);
 	EXPECT_TRUE(InfoOf(*registry, "Array<SoftAssetRef<RegTest.Missing>>").bRefused);
-	const FString error(registry->GetLastError());
+	const FString error(registry->GetLastErrorText());
 	EXPECT_TRUE(error.Contains("'Icons'") && error.Contains("RegTest.Missing")) << error.CStr();
 }
 
@@ -952,7 +952,7 @@ TEST(TypeRegistryTest, ABaseIsResolvedByNameAndItsFieldsComeFirstInTheTagKeys)
 	ASSERT_TRUE(types.IsRegistered());
 	const CTypeRegistry& registry = CTypeRegistry::Get();
 	const STypeInfo& armor = InfoOf(registry, "RegTest.Armor");
-	ASSERT_TRUE(armor.bBound && armor.bFinalized) << FString(registry.GetLastError()).CStr();
+	ASSERT_TRUE(armor.bBound && armor.bFinalized) << FString(registry.GetLastErrorText()).CStr();
 	EXPECT_EQ(armor.Base, registry.Find("RegTest.BaseItem").Type);
 	ASSERT_EQ(armor.TagKeys.size(), 3u);
 	EXPECT_EQ(armor.TagKeys[0].Name, "DisplayName");
@@ -974,23 +974,23 @@ TEST(TypeRegistryTest, MalformedOrForbiddenDescriptorsAreRefusedWithAMessage)
 
 	// No data asset field is serialized as `base` (§6.4).
 	EXPECT_EQ(registry->Register(*test::TypeDescOf<regtest::SBaseField>(), module.Context), InvalidTypeId);
-	EXPECT_TRUE(FString(registry->GetLastError()).Contains("'base'"));
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("'base'"));
 
 	// A name outside the grammar.
 	static constexpr STypeDesc badName { .Name = "1Bad", .Kind = EKind::Struct, .Size = 4u, .Alignment = 4u };
 	EXPECT_EQ(registry->Register(badName, module.Context), InvalidTypeId);
-	EXPECT_TRUE(FString(registry->GetLastError()).Contains("not a type name"));
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("not a type name"));
 
 	// Two fields under one serialized name.
 	static constexpr SFieldDesc twins[] = { { "Value", &Int32TypeDesc, 0u }, { "Value", &Int32TypeDesc, 4u } };
 	static constexpr STypeDesc twin { .Name = "RegTest.Twin", .Kind = EKind::Struct, .Size = 8u, .Alignment = 4u, .Fields = twins };
 	EXPECT_EQ(registry->Register(twin, module.Context), InvalidTypeId);
-	EXPECT_TRUE(FString(registry->GetLastError()).Contains("clashes"));
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("clashes"));
 
 	// A kind this version has no forms for.
 	static constexpr STypeDesc future { .Name = "RegTest.Future", .Kind = static_cast<EKind>(200), .Size = 4u, .Alignment = 4u };
 	EXPECT_EQ(registry->Register(future, module.Context), InvalidTypeId);
-	EXPECT_TRUE(FString(registry->GetLastError()).Contains("not supported"));
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("not supported"));
 
 	// A container without ops.
 	static constexpr STypeDesc array { .Kind = EKind::Array, .Size = 16u, .Alignment = 8u, .Element = &Int32TypeDesc };
@@ -1005,7 +1005,7 @@ TEST(TypeRegistryTest, ACoreTypeWithFunctionsIsRefused)
 	EXPECT_DEATH((void)registry->RegisterCore(*test::TypeDescOf<regtest::SCoreWithTag>()), "ASSERT FAILED");
 #else
 	EXPECT_EQ(registry->RegisterCore(*test::TypeDescOf<regtest::SCoreWithTag>()), InvalidTypeId);
-	EXPECT_TRUE(FString(registry->GetLastError()).Contains("decision 17"));
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("decision 17"));
 #endif
 	// The same type from a module is fine.
 	SFakeModule module;
@@ -1042,14 +1042,14 @@ TEST(TypeRegistryTest, ALocalRegistryRefusesTypesBeyondItsCapacity)
 	EXPECT_NE(registry->Register(*test::TypeDescOf<regtest::SCap2>(), module.Context), InvalidTypeId);
 	EXPECT_NE(registry->Register(*test::TypeDescOf<regtest::SCap3>(), module.Context), InvalidTypeId);
 	EXPECT_EQ(registry->Register(*test::TypeDescOf<regtest::SCap4>(), module.Context), InvalidTypeId);
-	EXPECT_TRUE(FString(registry->GetLastError()).Contains("capacity")) << FString(registry->GetLastError()).CStr();
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("capacity")) << FString(registry->GetLastErrorText()).CStr();
 	EXPECT_EQ(registry->GetCount(), 20u);
 
 	CTypeRegistry::SLimits fieldLimits;
 	fieldLimits.MaxFields = 2u;
 	auto narrow = MakeLocalRegistry(fieldLimits);
 	EXPECT_EQ(narrow->Register(*test::TypeDescOf<regtest::SWide>(), module.Context), InvalidTypeId);
-	EXPECT_TRUE(FString(narrow->GetLastError()).Contains("field table is full"));
+	EXPECT_TRUE(FString(narrow->GetLastErrorText()).Contains("field table is full"));
 }
 
 TEST(TypeRegistryTest, AReleasedTypeIsReboundUnderItsTypeIdByNameAndByFormerTypeName)
@@ -1097,7 +1097,7 @@ TEST(TypeRegistryTest, AReleasedTypeIsReboundUnderItsTypeIdByNameAndByFormerType
 	EXPECT_TRUE(registry->Get(item)->Schema.SchemaHashDev.IsValid());
 	registry->ReleaseModule(module.Context.Image);
 	EXPECT_FALSE(registry->IsBound(item));
-	EXPECT_EQ(registry->GetErrorCount(), 0u) << FString(registry->GetLastError()).CStr();
+	EXPECT_EQ(registry->GetErrorCount(), 0u) << FString(registry->GetLastErrorText()).CStr();
 }
 
 TEST(TypeRegistryTest, AnOldNameFollowsTheLiveRenamedTypeRatherThanAStaleStubOfThatName)
@@ -1311,7 +1311,7 @@ TEST(TypeRegistryTest, AnyNumberOfReloadsOfATypeFitsThePoolsOneRegistrationOfItN
 		ASSERT_NE(probe->Register(*test::TypeDescOf<regtest::SReloadTarget>(), module.Context), InvalidTypeId);
 		ASSERT_NE(probe->Register(*test::TypeDescOf<regtest::SReloadable>(), module.Context), InvalidTypeId);
 		probe->Finalize();
-		ASSERT_EQ(probe->GetErrorCount(), 0u) << FString(probe->GetLastError()).CStr();
+		ASSERT_EQ(probe->GetErrorCount(), 0u) << FString(probe->GetLastErrorText()).CStr();
 		const STypeInfo& reloadable = InfoOf(*probe, "RegTest.Reloadable");
 		ASSERT_TRUE(reloadable.bBound && reloadable.bFinalized);
 		// It does take from every pool.
@@ -1335,11 +1335,11 @@ TEST(TypeRegistryTest, AnyNumberOfReloadsOfATypeFitsThePoolsOneRegistrationOfItN
 	for (uint32 round = 0u; round < 100u; ++round)
 	{
 		ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SReloadTarget>(), module.Context), InvalidTypeId)
-			<< "round " << round << ": " << FString(registry->GetLastError()).CStr();
+			<< "round " << round << ": " << FString(registry->GetLastErrorText()).CStr();
 		const TypeId id = registry->Register(*test::TypeDescOf<regtest::SReloadable>(), module.Context);
-		ASSERT_NE(id, InvalidTypeId) << "round " << round << ": " << FString(registry->GetLastError()).CStr();
+		ASSERT_NE(id, InvalidTypeId) << "round " << round << ": " << FString(registry->GetLastErrorText()).CStr();
 		registry->Finalize();
-		ASSERT_EQ(registry->GetErrorCount(), 0u) << "round " << round << ": " << FString(registry->GetLastError()).CStr();
+		ASSERT_EQ(registry->GetErrorCount(), 0u) << "round " << round << ": " << FString(registry->GetLastErrorText()).CStr();
 		ASSERT_TRUE(registry->IsBound(id) && registry->Get(id)->bFinalized) << "round " << round;
 		if (round == 0u)
 		{
@@ -1369,7 +1369,7 @@ TEST(TypeRegistryTest, ATypeThatOnlyDerivingRefusesRefusesTheTypesThatEmbedIt)
 	EXPECT_TRUE(outer.bRefused);
 	EXPECT_FALSE(outer.bFinalized);
 	EXPECT_FALSE(registry->IsBound(outer.Id));
-	const FString error(registry->GetLastError());
+	const FString error(registry->GetLastErrorText());
 	EXPECT_TRUE(error.Contains("RegTest.LateOuter") && error.Contains("'Inner'")) << error.CStr();
 }
 
@@ -1384,13 +1384,13 @@ TEST(TypeRegistryTest, NoFieldOfADataAssetOrOfItsBasesIsSerializedAsBaseNorWasOn
 	registry->Finalize();
 	EXPECT_TRUE(registry->IsBound(registry->Find("RegTest.BaseNamed").Type));
 	EXPECT_TRUE(InfoOf(*registry, "RegTest.DerivedAsset").bRefused);
-	const FString error(registry->GetLastError());
+	const FString error(registry->GetLastErrorText());
 	EXPECT_TRUE(error.Contains("RegTest.DerivedAsset") && error.Contains("'base'") && error.Contains("RegTest.BaseNamed"))
 		<< error.CStr();
 
 	// As a former name.
 	EXPECT_EQ(registry->Register(*test::TypeDescOf<regtest::SFormerBase>(), module.Context), InvalidTypeId);
-	const FString formerError(registry->GetLastError());
+	const FString formerError(registry->GetLastErrorText());
 	EXPECT_TRUE(formerError.Contains("'Value'") && formerError.Contains("former name")) << formerError.CStr();
 }
 
@@ -1402,7 +1402,7 @@ TEST(TypeRegistryTest, ABundleOnAnArrayOrAStructIsInheritedByItsSoftReferencesOn
 	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SBundled>(), module.Context), InvalidTypeId);
 	registry->Finalize();
 	const STypeInfo& bundled = InfoOf(*registry, "RegTest.Bundled");
-	ASSERT_TRUE(bundled.bBound && bundled.bFinalized) << FString(registry->GetLastError()).CStr();
+	ASSERT_TRUE(bundled.bBound && bundled.bFinalized) << FString(registry->GetLastErrorText()).CStr();
 	EXPECT_EQ(bundled.Fields[0].Bundle, "UI");
 
 	const SReferenceInfo* icons = FindReference(bundled, "Icons");
@@ -1427,7 +1427,7 @@ TEST(TypeRegistryTest, AKeyedArraysKeyMustNameAStringFieldOfItsElement)
 	registry->Finalize();
 #if FRT_WITH_EDITOR_DATA
 	EXPECT_TRUE(InfoOf(*registry, "RegTest.BadKeyed").bRefused);
-	const FString error(registry->GetLastError());
+	const FString error(registry->GetLastErrorText());
 	EXPECT_TRUE(error.Contains("'Modes'") && error.Contains("Nope")) << error.CStr();
 #else
 	// Without editor data the key field is not known (SFieldMeta), so the editor build is the one that refuses it.
@@ -1442,7 +1442,7 @@ TEST(TypeRegistryTest, ATypeWhoseDefaultCannotBeWrittenCookedIsRefused)
 	ASSERT_NE(registry->Register(NoCookedHolderTypeDesc, module.Context), InvalidTypeId);
 	registry->Finalize();
 	EXPECT_TRUE(InfoOf(*registry, "RegTest.NoCookedHolder").bRefused);
-	const FString error(registry->GetLastError());
+	const FString error(registry->GetLastErrorText());
 	EXPECT_TRUE(error.Contains("RegTest.NoCookedHolder") && error.Contains("cooked")) << error.CStr();
 }
 
@@ -1465,7 +1465,7 @@ TEST(TypeRegistryTest, AMemberTheDefaultConstructorLeavesAloneIsZeroInTheDefault
 #if FRT_BUILD_DEBUG
 	// Debug names the type: built over other bytes, its default differs.
 	EXPECT_EQ(registry->GetErrorCount(), errorsBefore + 1u);
-	EXPECT_TRUE(FString(registry->GetLastError()).Contains("RegTest.Uninit")) << FString(registry->GetLastError()).CStr();
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("RegTest.Uninit")) << FString(registry->GetLastErrorText()).CStr();
 #else
 	EXPECT_EQ(registry->GetErrorCount(), errorsBefore);
 #endif
@@ -1477,7 +1477,7 @@ TEST(TypeRegistryTest, ADescriptorWhoseSizeIsNotItsKindsIsRefused)
 	SFakeModule module;
 	static constexpr STypeDesc bigInt { .Name = "RegTest.BigInt", .Kind = EKind::Int32, .Size = 16u, .Alignment = 4u };
 	EXPECT_EQ(registry->Register(bigInt, module.Context), InvalidTypeId);
-	EXPECT_TRUE(FString(registry->GetLastError()).Contains("malformed")) << FString(registry->GetLastError()).CStr();
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("malformed")) << FString(registry->GetLastErrorText()).CStr();
 
 	static constexpr SEnumEntry wideEntries[] = { { "A", 0 } };
 	static constexpr SEnumDesc wideEnum { .Entries = wideEntries, .UnderlyingSize = 16u };
@@ -1526,5 +1526,5 @@ TEST(TypeRegistryTest, ATypeTwoModulesShareStaysBoundWhenItsFirstRegistrantIsRel
 	// And it goes with the second module.
 	registry->ReleaseModule(second.Context.Image);
 	EXPECT_FALSE(registry->IsBound(array));
-	EXPECT_EQ(registry->GetErrorCount(), 0u) << FString(registry->GetLastError()).CStr();
+	EXPECT_EQ(registry->GetErrorCount(), 0u) << FString(registry->GetLastErrorText()).CStr();
 }

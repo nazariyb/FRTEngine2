@@ -34,7 +34,7 @@
  * is that entry (the first registrant wins; Debug asserts the second describes the same schema), so builtins and custom
  * types a module carries copies of resolve to Core's entries and are never the module's (M5 decision 13). Containers and
  * references have no name of their own and are named after their kind and element or target ("Array<Game.FireMode>",
- * "SoftAssetRef<frt.Texture>"). A registration is refused, with a message GetLastError keeps, for a malformed descriptor,
+ * "SoftAssetRef<frt.Texture>"). A registration is refused, with a message GetLastErrorText keeps, for a malformed descriptor,
  * a name outside the key grammar ([A-Za-z_][A-Za-z0-9_.-]* for types, [A-Za-z_][A-Za-z0-9_]* for fields, at most
  * MaxNameLength bytes), a duplicate field name, a data asset field serialized as `base` (§6.4), a kind M5 does not
  * support, a Core type that declares functions (decision 17), or a full table.
@@ -193,7 +193,7 @@ struct STypeInfo
 
 	bool bBound = false;
 	bool bCore = false;
-	bool bRefused = false;                  // registration or finalize failed (GetLastError said why); never bound
+	bool bRefused = false;                  // registration or finalize failed (GetLastErrorText said why); never bound
 	bool bFinalized = false;
 	bool bHasRefs = false;
 	bool bHasBundles = false;
@@ -245,7 +245,7 @@ public:
 	CTypeRegistry& operator= (const CTypeRegistry&) = delete;
 
 	// Main thread. Idempotent by name; registers the same-image closure of Desc. InvalidTypeId when refused (the
-	// message says why, GetLastError keeps it).
+	// message says why, GetLastErrorText keeps it).
 	TypeId Register (const STypeDesc& Desc, const SRegisterContext& Context);
 	// Main thread: Core's own types (RegisterCoreTypes): no module image (never released), module "Core", and no
 	// functions (decision 17: refused, and asserted).
@@ -275,7 +275,7 @@ public:
 	bool VerifyReleased (const platform::SModuleImage& Image) const;
 
 	// The last refusal's message ("" when none), and how many there were.
-	[[nodiscard]] FStringView GetLastError () const noexcept;
+	[[nodiscard]] FStringView GetLastErrorText () const noexcept;
 	[[nodiscard]] uint32 GetErrorCount () const noexcept;
 
 	// Core-Test only: makes Type's descriptor pointer Address, so VerifyReleased's death test has a pointer into an image

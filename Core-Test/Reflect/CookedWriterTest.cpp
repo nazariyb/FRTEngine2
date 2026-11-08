@@ -130,10 +130,10 @@ struct SCookedRegistry
 		for (const STypeDesc* type : { TTypeDescOf<cookedtest::STarget>::Value, TTypeDescOf<cookedtest::SRow>::Value,
 			TTypeDescOf<cookedtest::SRefs>::Value, TTypeDescOf<cookedtest::SOrder>::Value })
 		{
-			EXPECT_NE(Registry->Register(*type, Context), InvalidTypeId) << FString(Registry->GetLastError()).CStr();
+			EXPECT_NE(Registry->Register(*type, Context), InvalidTypeId) << FString(Registry->GetLastErrorText()).CStr();
 		}
 		Registry->Finalize();
-		EXPECT_EQ(Registry->GetErrorCount(), 0u) << FString(Registry->GetLastError()).CStr();
+		EXPECT_EQ(Registry->GetErrorCount(), 0u) << FString(Registry->GetLastErrorText()).CStr();
 	}
 
 	[[nodiscard]] TypeId Find (FStringView Name) const { return Registry->Find(Name).Type; }

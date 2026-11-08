@@ -269,7 +269,7 @@ TEST(TypeHashTest, TheSchemaHashClosesOverAnEnumsEntries)
 TEST(TypeHashTest, TheHashEncodingsAreFrozen)
 {
 	const SHashRegistry golden(TTypeDescOf<hashtest::SGolden>::Value);
-	ASSERT_TRUE(golden.Registry->IsBound(golden.Type)) << FString(golden.Registry->GetLastError()).CStr();
+	ASSERT_TRUE(golden.Registry->IsBound(golden.Type)) << FString(golden.Registry->GetLastErrorText()).CStr();
 	const SSchemaRecord& schema = golden.Schema();
 	EXPECT_EQ(Hex(schema.SchemaHashDev), "16cfedf6f2e6b7c1f2fc70c7801bd03dde2950ca");
 	EXPECT_EQ(Hex(schema.SchemaHashCook), "65796d40013db6960516fc1bed541886d1d380c4");
@@ -294,7 +294,7 @@ TEST(TypeHashTest, AKeyedArrayHashesTheSameCookSchemaLayoutAndDefaultsInEveryBui
 	// Development and Release alike (Release has no editor data), so a cooked chunk's hashes match the runtime's.
 	FRT_TEST_MEMORY_POOL();
 	const SHashRegistry keyed(TTypeDescOf<hashtest::SKeyedGolden>::Value);
-	ASSERT_TRUE(keyed.Registry->IsBound(keyed.Type)) << FString(keyed.Registry->GetLastError()).CStr();
+	ASSERT_TRUE(keyed.Registry->IsBound(keyed.Type)) << FString(keyed.Registry->GetLastErrorText()).CStr();
 	const SSchemaRecord& schema = keyed.Schema();
 	EXPECT_EQ(Hex(schema.SchemaHashCook), "bfc3e369fc1cb4de05f7f16a66066414112596b6");
 	EXPECT_EQ(Hex(schema.LayoutHash), "ef92dac4f976291cadc9b1819c6b30eff5d3c279");

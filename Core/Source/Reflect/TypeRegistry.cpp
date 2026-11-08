@@ -2414,7 +2414,7 @@ bool CTypeRegistry::VerifyReleased (const platform::SModuleImage& Image) const
 	return bClean;
 }
 
-FStringView CTypeRegistry::GetLastError () const noexcept
+FStringView CTypeRegistry::GetLastErrorText () const noexcept
 {
 	return FStringView(Storage->LastError);
 }
