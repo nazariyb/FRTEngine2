@@ -5,6 +5,7 @@
 *.sln
 .vs/
 .idea/
+.vscode/
 *.vcxproj
 *.vcxproj.filters
 *.vcxproj.user
