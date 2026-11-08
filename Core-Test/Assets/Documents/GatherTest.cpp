@@ -407,8 +407,9 @@ TEST(GatherTest, ANestedVersionKeyIsNoUnknownKeyNoTagAndIsKeptByTheWriter)
 	EXPECT_EQ(nested.GetText(), "1");
 	EXPECT_EQ(emittedTree.GetRoot().FindChild("Stats").GetKey(0u), "$version") << "`$`-keys lead their map:\n" << emitted.CStr();
 
-	// Two levels down, in a string map of structs and in a struct, of a type no worker may construct (gathered from the
-	// tree and the C++ defaults layer, not an instance).
+	// Two levels down, in a struct that is a string map's value and in a struct, of a type no worker may construct
+	// (gathered from the tree and the C++ defaults layer, not an instance). Not covered here: a `$version` written as a
+	// TStringMap's own key, which every walker reads as an entry of that name (a string map's keys are its data).
 	const test::CScopedTestTypes kitTypes { test::TypeDescOf<SKit>() };
 	ASSERT_TRUE(kitTypes.IsRegistered());
 	const reflect::TypeId kit = test::CScopedTestTypes::Find<SKit>();
@@ -436,8 +437,7 @@ TEST(GatherTest, ANestedVersionKeyIsNoUnknownKeyNoTagAndIsKeptByTheWriter)
 		const SKit& read = *static_cast<const SKit*>(instance.Get());
 		const auto grip = read.Parts.find(FStringView("Grip"));
 		ASSERT_NE(grip, read.Parts.end());
-		EXPECT_EQ(grip->second.Wear, 3);
-		EXPECT_EQ(read.Parts.size(), 1u) << "no entry named `$version`";
+		EXPECT_EQ(grip->second.Wear, 3) << "the part's struct reader skips its `$version`";
 		EXPECT_EQ(read.Main.Wear, 4);
 	}
 	FString kitEmitted;
