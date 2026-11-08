@@ -2798,7 +2798,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	// ---- the module barrier (§6.7, platform::IModuleReleaseListener) ----
 
 	/**
-	 * The registry needs no listener before it: its own pool work is loss-aware. Gate notes the pool epoch; commits go on
+	 * The registry needs no listener before it: its own pool work is loss-aware, and the one job that is not, its meta
+	 * repairs' (FinishRepairsInFlight), it waits for at Gate. Gate notes the pool epoch; commits go on
 	 * until Discard (what is queued then was gathered with types that are still loaded). If the epoch moved by Discard,
 	 * the barrier drained the pool (CancelAllAndDrain), which destroys every completion: Discard drops the old epoch's
 	 * queued deltas and counts as lost the scans and the snapshot load that were in flight (conversions and Analyze
@@ -2813,6 +2814,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		case platform::EModuleReleasePhase::Gate:
 			bReleasing = true;
 			bResumePending = true;
+			FinishRepairsInFlight();
 			GateEpoch = Pool.GetEpoch();
 			break;
 		case platform::EModuleReleasePhase::Discard:
@@ -2860,6 +2862,37 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			break;
 		default:
 			break;
+		}
+	}
+
+	/**
+	 * Gate: the meta repairs' job in flight (a run of the lifecycle, or the ops it planned) finishes before the barrier's
+	 * drain. Its completion is what clears the repairs' working flag and applies what the job wrote (Meta/AssetRepairs.h);
+	 * a drain that destroyed it would leave the repairs working for good - no run ever again, and ShutDown waiting for
+	 * it. Only completions are pumped, no registry Pump, so nothing new starts: a run, then at most the ops it planned,
+	 * each a finite job. A wait of more than 2 s says so once in the log.
+	 */
+	void FinishRepairsInFlight ()
+	{
+		if (Repairs == nullptr)
+		{
+			return;
+		}
+		const uint64 start = platform::ReadTimestamp();
+		bool bLogged = false;
+		for (;;)
+		{
+			Pool.PumpCompletions();
+			if (!Repairs->IsWorking())
+			{
+				return;
+			}
+			if (!bLogged && MillisecondsSince(start) >= 2000.0)
+			{
+				bLogged = true;
+				log::Info(LogCategory, "a module release waits for the meta repairs' job in flight");
+			}
+			Pool.WaitForCompletions(0.005);
 		}
 	}
 

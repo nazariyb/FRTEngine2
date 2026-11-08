@@ -124,11 +124,18 @@ CBuildScheduler::CBuildScheduler (jobs::CWorkerPool& InPool, FBuildStepResolver 
 	, CommitOrder(Desc.CommitOrder.value_or(InPool.GetCommitOrder()))
 {
 	CheckOwnerThread();
+	// Refused only when the list is full: then a module's release would not reach this scheduler (the message says so).
+	bListening = platform::AddModuleReleaseListener(*this);
+	frt_assert(bListening);
 }
 
 CBuildScheduler::~CBuildScheduler ()
 {
 	CheckOwnerThread();
+	if (bListening)
+	{
+		platform::RemoveModuleReleaseListener(*this);
+	}
 	CancelAll();
 	// What was cancelled would commit in the next Tick: there is none. The pool discards the cancelled
 	// runs' completions (they hold `this`) unrun; a run still on a worker holds only its own context.
@@ -254,6 +261,44 @@ void CBuildScheduler::CancelAll ()
 	for (const uint64 id : open)
 	{
 		Cancel(id);
+	}
+}
+
+void CBuildScheduler::OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image)
+{
+	CheckOwnerThread();
+	switch (Phase)
+	{
+		case platform::EModuleReleasePhase::Gate:
+			// Before the pool's drain: queued runs are dropped, running ones see IsCancelled, and no step is queued again
+			// once the drain's new epoch makes their runs stale (RequeueStaleRuns finds no step left to run).
+			CancelAll();
+			break;
+		case platform::EModuleReleasePhase::Callbacks:
+		{
+			// Whatever a Gate listener after this one requested meanwhile goes the same way.
+			CancelAll();
+			// The commits wait for the next Tick, after the unload: the module's callbacks go now, unrun.
+			for (auto& [id, record] : Requests)
+			{
+				if (record.OnComplete && record.OnComplete.RefersToImage(Image))
+				{
+					record.OnComplete = nullptr;
+				}
+			}
+			if (Resolver && Resolver.RefersToImage(Image))
+			{
+				Resolver = nullptr;
+			}
+			break;
+		}
+		case platform::EModuleReleasePhase::Discard:
+		case platform::EModuleReleasePhase::ReleaseImage:
+		case platform::EModuleReleasePhase::ReleaseTypes:
+		case platform::EModuleReleasePhase::ReleaseModule:
+		case platform::EModuleReleasePhase::Verify:
+		case platform::EModuleReleasePhase::AfterUnload:
+			break;
 	}
 }
 

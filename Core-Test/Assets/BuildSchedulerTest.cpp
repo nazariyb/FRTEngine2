@@ -6,7 +6,9 @@
 // step only when nothing else needs it, a running step sees IsCancelled and its inputs nobody else needs go
 // too; every request's OnComplete runs exactly once, on the owner thread in a Tick, in request order with
 // jobs::ECommitOrder::Sequence whatever finishes first; a step whose run the pool discards (a new epoch,
-// the module barrier) runs again, never beside its first run, and its request completes; and a random
+// the module barrier) runs again, never beside its first run, and its request completes; a scheduler is a
+// module-release listener for its whole life, which cancels every request at the barrier's Gate (its owner does
+// nothing) and drops the module's callbacks unrun; and a random
 // graph of steps under random delays
 // always completes with the outputs a sequential build gives - an owner that waits by pumping never
 // deadlocks.
@@ -27,6 +29,7 @@
 
 #include "Assets/BuildScheduler.h"
 #include "Jobs/WorkerPool.h"
+#include "Platform/ModuleRelease.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -946,4 +949,101 @@ TEST(BuildSchedulerTest, ARandomGraphOfStepsAlwaysCompletesWithTheSequentialOutp
 		EXPECT_EQ(stats.Failed, 0u);
 		EXPECT_TRUE(scheduler.IsIdle());
 	}
+}
+
+
+// ---- The module barrier (Platform/ModuleRelease.h): the scheduler is its own listener ----
+
+TEST(BuildSchedulerTest, ASchedulerIsAModuleReleaseListenerFromConstructionToDestruction)
+{
+	jobs::CWorkerPool pool(Threads(1));
+	const uint32 before = platform::GetModuleReleaseListenerCount();
+	{
+		CBuildScheduler scheduler(pool);
+		EXPECT_TRUE(platform::IsModuleReleaseListener(scheduler));
+		EXPECT_EQ(platform::GetModuleReleaseListenerCount(), before + 1u);
+	}
+	EXPECT_EQ(platform::GetModuleReleaseListenerCount(), before);
+}
+
+/**
+ * A module's barrier with a build running, one queued and a request whose OnComplete is the module's code (a fake image
+ * around that callable's invoker): nobody but the scheduler itself acts on the barrier. Gate cancels both requests;
+ * the module's OnComplete is destroyed unrun in Callbacks, the other one commits Cancelled at the next Tick, and the
+ * step the drain stopped is not queued again once the epoch has moved on (which a scheduler that cancelled nothing
+ * does: its requests still wait for their steps).
+ */
+TEST(BuildSchedulerTest, AModuleBarrierCancelsEveryRequestAndDropsTheModulesCallbacksUnrun)
+{
+	SGate gate;
+	CRunLog log;
+	struct SDestroyed
+	{
+		std::shared_ptr<std::atomic<int>> Count = std::make_shared<std::atomic<int>>(0);
+		SDestroyed () = default;
+		SDestroyed (SDestroyed&& Other) noexcept : Count(std::move(Other.Count)) {}
+		SDestroyed& operator= (SDestroyed&&) = delete;
+		~SDestroyed ()
+		{
+			if (Count)
+			{
+				++*Count;
+			}
+		}
+	};
+	jobs::CWorkerPool pool(Threads(1));
+	CBuildScheduler scheduler(pool);
+	SOutcomes outcomes;
+	bool bModuleCallbackRan = false;
+	SDestroyed destroyed;
+	const std::shared_ptr<std::atomic<int>> destroyedCount = destroyed.Count;
+	FBuildCompletion moduleCallback = [&bModuleCallbackRan, destroyed = std::move(destroyed)] (const SBuildOutcome&)
+	{
+		bModuleCallbackRan = true;
+	};
+	const uint8* const invoker = static_cast<const uint8*>(moduleCallback.GetInvoker());
+	const platform::SModuleImage image { invoker, invoker + 1 };
+	ASSERT_TRUE(moduleCallback.RefersToImage(image));
+
+	const uint64 running = scheduler.Request(MakeStep("Running", GatedStep(gate, log)), EBuildPriority::Visible, std::move(moduleCallback));
+	const uint64 queued = scheduler.Request(MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
+	ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
+
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [&pool] { pool.CancelAllAndDrain(); };
+	platform::RunModuleRelease(image, steps);
+	pool.BumpEpoch();   // as CGameModule::Unload does after AfterUnload
+	EXPECT_EQ(*destroyedCount, 1) << "the module's OnComplete was not destroyed in the barrier";
+
+	EXPECT_EQ(scheduler.Tick(), 2u);
+	EXPECT_FALSE(bModuleCallbackRan);
+	ASSERT_EQ(outcomes.List.size(), 1u);
+	EXPECT_EQ(outcomes.List[0].Request, queued);
+	EXPECT_EQ(outcomes.List[0].Outcome, EBuildOutcome::Cancelled);
+	EXPECT_TRUE(pool.PumpUntil([&] { return pool.IsIdle(); }, TestTimeoutSeconds));
+	scheduler.Tick();
+	EXPECT_TRUE(scheduler.IsIdle());
+	EXPECT_EQ(log.Count("Running"), 1u) << "the cancelled step was queued again after the barrier";
+	(void)running;
+}
+
+// A resolver whose code is the module's goes with it: a request by key after the barrier ends Failed (no step) instead
+// of calling into the unloaded image.
+TEST(BuildSchedulerTest, AResolverInTheModulesImageIsDroppedByItsBarrier)
+{
+	CRunLog log;
+	CFakeSteps steps;
+	steps.Add("Step", QuickStep(log));
+	FBuildStepResolver resolver = steps.MakeResolver();
+	const uint8* const invoker = static_cast<const uint8*>(resolver.GetInvoker());
+	const platform::SModuleImage image { invoker, invoker + 1 };
+	jobs::CWorkerPool pool(Threads(1));
+	CBuildScheduler scheduler(pool, std::move(resolver));
+	platform::RunModuleRelease(image, {});
+
+	SOutcomes outcomes;
+	scheduler.Request("Step", EBuildPriority::Visible, outcomes.Collect());
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 1u; }, TestTimeoutSeconds));
+	EXPECT_EQ(outcomes.List[0].Outcome, EBuildOutcome::Failed);
+	EXPECT_EQ(log.Count("Step"), 0u);
 }

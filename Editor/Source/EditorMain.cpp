@@ -193,8 +193,8 @@ int RunEditor ()
 	if (bRunManager)
 	{
 		// The project manager runs no game and uses no registry; the project's writer lock must be free for the editor its
-		// "Build and Open" starts (it takes the lock at once, while this process is still running). The registry first: it
-		// cancels or waits for its own pool work, which the module barrier's drain would drop (CAssetRegistryReleaseGate).
+		// "Build and Open" starts (it takes the lock at once, while this process is still running). The registry first, as
+		// CEngine::ShutDown ends it: its exit snapshot keeps the game's type tables only while their types are bound.
 		engine.EndAssetRegistry();
 		engine.GetGameModule().Unload();
 		CProjectManager projects(engine, std::move(manager));

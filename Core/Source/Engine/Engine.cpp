@@ -101,44 +101,6 @@ void CCoreModuleReleaseListener::OnModuleRelease (platform::EModuleReleasePhase 
 	}
 }
 
-CAssetRegistryReleaseGate::CAssetRegistryReleaseGate (jobs::CWorkerPool& InPool)
-	: Pool(InPool)
-{
-	const bool bAdded = platform::AddModuleReleaseListener(*this);
-	frt_assert(bAdded);
-	(void)bAdded;
-}
-
-CAssetRegistryReleaseGate::~CAssetRegistryReleaseGate ()
-{
-	platform::RemoveModuleReleaseListener(*this);
-}
-
-void CAssetRegistryReleaseGate::OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& /*Image*/)
-{
-	if (Phase != platform::EModuleReleasePhase::Gate || Registry == nullptr)
-	{
-		return;
-	}
-	// A frame's worth at a time: the completions that bring the registry's in-flight state down, then its commits (which
-	// may start the next pass; it is waited for too). Idle covers the snapshot load and the scans, IsWorking the repairs.
-	const auto isQuiet = [this]
-	{
-		const assets::CAssetRepairs* repairs = Registry->GetRepairs();
-		return Registry->IsIdle() && (repairs == nullptr || !repairs->IsWorking());
-	};
-	for (;;)
-	{
-		Pool.PumpCompletions();
-		Registry->Pump();
-		if (isQuiet())
-		{
-			return;
-		}
-		Pool.WaitForCompletions(0.005);
-	}
-}
-
 CEngine::CEngine () = default;
 
 CEngine::~CEngine ()
@@ -188,9 +150,8 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	//     ABI checked and its types registered (CGameModule::Load), then the registry finalized, before the asset stage,
 	//     so the initial scan gathers game types with their schemas. A module that does not load leaves the asset stage
 	//     schema-free, never the engine stopped (GetGameModuleError). The registries' release adapter comes first: the
-	//     module's barrier releases them (§6.7).
+	//     module's barrier releases them (§6.7). The asset registry (4d) is a listener of its own.
 	CoreReleaseListener = std::make_unique<CCoreModuleReleaseListener>();
-	AssetReleaseGate = std::make_unique<CAssetRegistryReleaseGate>(*WorkerPool);
 	GameModule = std::make_unique<CGameModule>(WorkerPool.get());
 	// A tool host's standard output is its own (a --json stream): it reports a failure itself.
 	GameModule->SetQuiet(Desc.bToolHost);
@@ -411,7 +372,6 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		AssetRegistry = std::make_unique<assets::CAssetRegistry>(std::move(registry));
 		AssetRegistry->Start();
 		frt_assert(AssetRegistry->GetDerivedDataCache() == DerivedData.get());   // its tree cache is the engine's DDC
-		AssetReleaseGate->SetRegistry(AssetRegistry.get());
 		if (bDetectProviders)
 		{
 			VcsProviders = std::make_unique<assets::CVcsProviderSet>();
@@ -540,10 +500,6 @@ bool CEngine::ReloadGameModule ()
 
 void CEngine::EndAssetRegistry ()
 {
-	if (AssetReleaseGate)
-	{
-		AssetReleaseGate->SetRegistry(nullptr);
-	}
 	if (AssetRegistry)
 	{
 		AssetRegistry->ShutDown();
@@ -565,11 +521,13 @@ void CEngine::ShutDown ()
 	}
 	bStarted = false;
 
-	// The asset registry first: its ShutDown cancels the work it can and waits for the work it cannot (the snapshot load,
-	// mount scans, repairs), whose completions the module barrier's pool drain would drop - leaving the registry waiting
-	// for them for good (CAssetRegistryReleaseGate). It holds nothing of the game module (M5: the registry becomes a
-	// module-release listener with F5), and it is written out before anything below goes: the file watcher it subscribes
-	// to, the worker pool.
+	// The asset registry first, while the game's types are still bound - the order the spec states the other way round
+	// (§6.1, §6.7 "Exit is a module unload too", §8.1). Its ShutDown finishes the deferred computed tags, which run the
+	// module's code, and writes the exit snapshot, which keeps a type table only for a bound type: after the barrier the
+	// game's tables are Unbound, the snapshot would drop them, and the next start would analyze every record of a game
+	// type again. The registry holds no payload and no code of the module (it is a module-release listener whose work
+	// survives a drain), so ending it first costs the module's release nothing. It also goes before the file watcher it
+	// subscribes to and the worker pool.
 	EndAssetRegistry();
 	// Then the game module (design §6.1, §6.7: exit is a module unload too), through its barrier, while everything else
 	// a listener releases - the type and component registries, the worker pool it drains - still stands. The host has
@@ -579,7 +537,6 @@ void CEngine::ShutDown ()
 		GameModule->Unload();
 		GameModule.reset();
 	}
-	AssetReleaseGate.reset();
 	CoreReleaseListener.reset();
 
 	// The exact reverse of StartUp, with the GPU idle first: the UI backend and the renderer

@@ -104,13 +104,14 @@ class CDataTree;
  * changes (bRefreshAll when the ring cannot say: an image, a compaction, an overflow). Nobody keeps an SRecordId
  * across revisions.
  *
- * The module barrier (§6.7). The registry is a module-release listener from construction to destruction: Gate pauses its
- * commits, Discard drops the queued results made under the pool epoch the barrier ended (decision 25: every queued delta
- * carries the epoch its work was submitted in) and remembers their passes, ReleaseTypes marks the image's type tables
- * Unbound, and OnModuleLoaded re-issues what was dropped (a scan of each pass cut short), re-gathers the types whose
- * schema record changed (CRegistryStore::RefreshTypeTables: only those whose TagSchemaHash moved), leaves the records
- * of a type that is gone StaleTags for a schema-free re-analysis, and binds the pending records of types the module
- * registered.
+ * The module barrier (§6.7). The registry is a module-release listener from construction to destruction, and needs no
+ * other listener in front of it: Gate lets its meta repairs' job in flight finish (the one job of its own whose loss to
+ * the drain it could not recover from), Discard pauses its commits and drops the queued results made under the pool
+ * epoch the barrier ended (decision 25: every queued delta carries the epoch its work was submitted in) and remembers
+ * their passes, ReleaseTypes marks the image's type tables Unbound, and OnModuleLoaded re-issues what was dropped (a
+ * scan of each pass cut short), re-gathers the types whose schema record changed (CRegistryStore::RefreshTypeTables:
+ * only those whose TagSchemaHash moved), leaves the records of a type that is gone StaleTags for a schema-free
+ * re-analysis, and binds the pending records of types the module registered.
  *
  * Nothing here allocates from the engine's memory pool: std containers and FString.
  */
