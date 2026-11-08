@@ -2951,7 +2951,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	 * its step waits here, in commit order, and runs on the owner thread in slices of DeferredSliceMs per Pump (a row at a
 	 * time: a temporary typed instance from the tree, its computed tags, layer 2 with lookups in Live()), then publishes
 	 * one follow-up delta: the record as the view holds it, with the computed tags and without TagsPending, and the
-	 * validators' problems added to the file's Analyze problems. A newer result of the file replaces its step; a step whose
+	 * validators' problems added to the file's Analyze problems (a table's in a slice of its own, after its rows). A newer result of the file replaces its step; a step whose
 	 * record no longer waits (another Analyze, StaleTags, another type) is dropped. A module barrier drops the steps of an
 	 * older pool epoch at Discard (they would run the module's functions on a type the barrier releases) and asks each
 	 * again, once, when the barrier is over.
@@ -3205,6 +3205,12 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 					RunDeferredObject(run, run.Item.RowType, std::span<const reflect::HDataNode>(layers, count), prefix.View(), run.RowTags[run.Next]);
 					bDidOne = true;
 				}
+				if (bDidOne)
+				{
+					// The follow-up of a table rebuilds and commits every row (about 3 ms for 5,000): in a frame of its
+					// own, not after a slice of rows (the next call starts with it).
+					return;
+				}
 			}
 			PublishDeferred(run, Batch);
 			RetireDeferred(run.Item);
@@ -3247,22 +3253,46 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		else
 		{
-			TStringMap<uint32> rowOf;
-			rowOf.reserve(Run.Rows.size());
-			for (uint32 i = 0u; i < Run.Rows.size(); ++i)
+			// Each sub-entry's row in Run.Rows: the next one in order (the record lists its rows as the tree does), else by
+			// a hash of the key (built at the first row out of order).
+			std::vector<std::pair<uint64, uint32>> rowsByHash;
+			uint32 next = 0u;
+			const auto findRow = [&] (FStringView Label) -> uint32
 			{
-				rowOf.try_emplace(FString(Run.Rows[i].Key), i);
-			}
+				if (next < Run.Rows.size() && Run.Rows[next].Key == Label)
+				{
+					return next++;
+				}
+				if (rowsByHash.empty())
+				{
+					rowsByHash.reserve(Run.Rows.size());
+					for (uint32 i = 0u; i < Run.Rows.size(); ++i)
+					{
+						rowsByHash.emplace_back(HashExact(Run.Rows[i].Key), i);
+					}
+					std::sort(rowsByHash.begin(), rowsByHash.end());
+				}
+				const uint64 hash = HashExact(Label);
+				for (auto it = std::lower_bound(rowsByHash.begin(), rowsByHash.end(), std::pair(hash, uint32(0u))); it != rowsByHash.end() && it->first == hash; ++it)
+				{
+					if (Run.Rows[it->second].Key == Label)
+					{
+						next = it->second + 1u;
+						return it->second;
+					}
+				}
+				return ~0u;
+			};
 			for (SSubEntryDecl& sub : upsert.SubEntries)
 			{
 				sub.Flags = sub.Flags & ~ERecordFlags::TagsPending;
-				const auto it = rowOf.find(sub.Label);
-				if (it == rowOf.end() || sub.Type != Run.Item.RowType)
+				const uint32 row = sub.Type == Run.Item.RowType ? findRow(sub.Label) : ~0u;
+				if (row == ~0u)
 				{
 					continue;
 				}
 				dropComputed(Run.Item.RowType, sub.Tags);
-				std::vector<STagDecl>& computed = Run.RowTags[it->second];
+				std::vector<STagDecl>& computed = Run.RowTags[row];
 				sub.Tags.insert(sub.Tags.end(), std::make_move_iterator(computed.begin()), std::make_move_iterator(computed.end()));
 			}
 		}
@@ -4142,6 +4172,15 @@ void CAssetRegistry::CommitForTest (SRegistryDelta&& Delta)
 {
 	frt_assert(!Impl->bLoading);
 	Impl->CommitDelta(std::move(Delta));
+}
+
+void CAssetRegistry::QueueAnalyzedForTest (SRegistryDelta&& Delta, FString Path, reflect::TypeId Type, reflect::TypeId RowType,
+	std::shared_ptr<const reflect::CDataTree> Tree)
+{
+	frt_assert(Impl->Pool.IsOwnerThread() && !Impl->bLoading);
+	std::vector<SDeferredGather> deferred;
+	deferred.push_back(SDeferredGather { std::move(Path), Type, RowType, std::move(Tree), nullptr });
+	Impl->Queue.push_back(SImpl::SQueuedDelta { std::move(Delta), 0u, Impl->Pool.GetEpoch(), std::move(deferred) });
 }
 
 void CAssetRegistry::SetSourceChangedForTest (FString MountPath)

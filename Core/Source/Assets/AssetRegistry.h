@@ -24,6 +24,11 @@ namespace frt::jobs
 class CWorkerPool;
 }
 
+namespace frt::reflect
+{
+class CDataTree;
+}
+
 
 /**
  * The asset registry as a service (design §5.1, §5.4, §5.9; M3 "registry v0, read-only"): CRegistryStore (the tables,
@@ -375,6 +380,11 @@ private:
 	// importer of this build produces (a game type's, M5). Owner thread, never while the snapshots load.
 	[[nodiscard]] CRegistryStore& GetStoreForTest () noexcept;
 	void CommitForTest (SRegistryDelta&& Delta);
+	// An Analyze result queued as a worker's is (the registry benchmark's deferred edits, M5 decision 11): the next Pump
+	// commits Delta within its frame budget, then the main-thread step of the record at Path (Type; RowType for a table)
+	// runs from Tree in slices, as for a record Analyze left TagsPending. Owner thread, after the snapshots loaded.
+	void QueueAnalyzedForTest (SRegistryDelta&& Delta, FString Path, reflect::TypeId Type, reflect::TypeId RowType,
+		std::shared_ptr<const reflect::CDataTree> Tree);
 
 
 	std::unique_ptr<SImpl> Impl;

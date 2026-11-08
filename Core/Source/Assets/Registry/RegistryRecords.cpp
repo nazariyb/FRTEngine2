@@ -116,20 +116,25 @@ SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Rec
 		upsert.Pending = tables.Pending->Types[pending->Type];
 		upsert.Tags = pending->Tags;
 	}
+	// The sub-entries' columns read straight from SUBENTRY (GetRecord would build each one's "path#label" too: a 5k-row
+	// table's follow-up after the deferred step reads 5,000 of them in one frame).
+	const SSubEntryTable& subs = tables.SubEntries;
+	upsert.SubEntries.reserve(tables.Assets.NumSubs[row]);
 	View.ForEachSubEntry(Record, [&] (SRecordId Sub)
 	{
-		SAssetData subData;
-		if (!View.GetRecord(Sub, subData))
+		if (!View.IsValid(Sub))
 		{
 			return;
 		}
+		const uint32 sub = Sub.Value & ~SubEntryBit;
+		const uint64 id64 = subs.AssetId64[sub];
 		SSubEntryDecl& decl = upsert.SubEntries.emplace_back();
-		decl.Label = subData.Name;
-		decl.SubId = subData.Id.SubId;
-		decl.Type = subData.Type;
-		decl.Flags = subData.Flags & ~ERecordFlags::HasProblems & ~GetPendingAddedFlags(tables.Pending.get(), subData.Id64.Value);
+		decl.Label = FString(tables.Names.Get(subs.Key[sub]));
+		decl.SubId = subs.SubId[sub];
+		decl.Type = subs.Type[sub];
+		decl.Flags = subs.Flags[sub] & ~ERecordFlags::HasProblems & ~GetPendingAddedFlags(tables.Pending.get(), id64);
 		View.ForEachTag(Sub, [&] (FStringView Key, const STagValue& Value) { decl.Tags.push_back(STagDecl { FString(Key), Value }); });
-		if (const SPendingTypeTags::SEntry* pending = FindPendingTags(tables, subData.Id64.Value))
+		if (const SPendingTypeTags::SEntry* pending = FindPendingTags(tables, id64))
 		{
 			decl.Pending = tables.Pending->Types[pending->Type];
 			decl.Tags = pending->Tags;
