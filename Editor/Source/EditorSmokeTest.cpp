@@ -637,6 +637,30 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 				&& view->GetFetchedCount() == std::min(*matched, assets::CDataView::PageRows);
 			T.Check(bSame && view->FindColumn("Width").has_value(), FString::Format("the Data Browser shows {} of {} record(s) of {} with a Width column",
 				view != nullptr ? view->GetFetchedCount() : 0u, view != nullptr ? view->GetMatched() : 0u, DataBrowserQuery));
+			// A saved view's sort survives the panel's first draw of its table (a new ImGui table reports a dirty sort of
+			// its own): opened here, checked at frame 10.
+			if (assets::CDataView* sortedView = browser.GetView())
+			{
+				assets::SDataViewSettings sorted;
+				sorted.Query = FString(DataBrowserQuery);
+				sorted.SortColumn = "Width";
+				sorted.bDescending = true;
+				sortedView->ApplySettings(sorted);
+				browser.bOpen = true;
+			}
+		} },
+		{ 10u, "Data Browser sort", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
+		{
+			if (G.GetAssetRegistry() == nullptr)
+			{
+				return;
+			}
+			CDataBrowserPanel& browser = E.GetDataBrowser();
+			const assets::CDataView* view = browser.GetView();
+			T.Check(view != nullptr && view->GetSortColumn().View() == "Width" && view->IsSortDescending() && view->GetError().IsEmpty(),
+				FString::Format("the open Data Browser kept a saved view's sort (Width descending) through its table's first draws: '{}'{}",
+					view != nullptr ? view->GetSortColumn() : FString(), view != nullptr && view->IsSortDescending() ? " descending" : ""));
+			browser.bOpen = false;
 		} },
 		// The Asset problems panel lists what `validate` does (and comes to the front for a capture); its "Go to" queries
 		// the Assets panel, checked two frames later.

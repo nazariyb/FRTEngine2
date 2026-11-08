@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -64,6 +65,8 @@ private:
 	assets::CDataView& EnsureView (CEngine& Engine);
 	void DrawToolbar (CEngine& Engine);
 	void DrawTable (CEngine& Engine);
+	// The view's sort and the table's, reconciled after the table's headers (the view's wins unless a header was clicked).
+	void SyncSort (uint64 Signature, std::span<const assets::SDataColumn> Columns);
 	void LoadSavedViews ();
 	bool SaveView (CEngine& Engine);
 
@@ -76,5 +79,8 @@ private:
 	FString SaveMessage;
 	uint32 DrawnRows = 0u;
 	double DrawMilliseconds = 0.0;     // the table's last draw
+	uint64 DrawnSignature = 0u;        // the column set the table was last drawn with
+	FString SyncedSortColumn;          // the sort the view and the table last agreed on
+	bool bSyncedDescending = false;
 };
 }

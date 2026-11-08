@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "imgui.h"
+#include "imgui_internal.h"   // TableSetColumnSortDirection: the view's sort pushed into the table
 
 #include "EnginePaths.h"
 #include "Assets/AssetRegistry.h"
@@ -124,22 +125,24 @@ bool CDataBrowserPanel::SaveView (CEngine& Engine)
 	}
 	assets::SDataViewSettings settings = View->GetSettings();
 	settings.Name = FString(name);
-	const auto found = std::find_if(SavedViews.begin(), SavedViews.end(), [&] (const assets::SDataViewSettings& Saved) { return Saved.Name.View() == name; });
-	if (found != SavedViews.end())
-	{
-		*found = std::move(settings);
-	}
-	else
-	{
-		SavedViews.push_back(std::move(settings));
-	}
+	// The file as it is now (another editor may have saved since it was loaded): its views are kept, and one this panel
+	// cannot read is never overwritten.
+	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(GetSavedViewsPath());
+	const FStringView current = bytes.has_value() ? FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())) : FStringView();
+	FString text;
+	std::vector<assets::SDataViewSettings> views;
 	FString error;
-	const FString text = assets::EmitSavedViews(SavedViews);
-	if (text.IsEmpty() || !platform::WriteFileAtomic(GetSavedViewsPath(), text.View(), true, &error))
+	if (!assets::UpsertSavedView(current, settings, text, views, &error))
+	{
+		SaveMessage = FString::Format("{}: {}", FString::FromPath(GetSavedViewsPath().filename()), error);
+		return false;
+	}
+	if (!platform::WriteFileAtomic(GetSavedViewsPath(), text.View(), true, &error))
 	{
 		SaveMessage = FString::Format("could not write {}: {}", FString::FromPath(GetSavedViewsPath()), error);
 		return false;
 	}
+	SavedViews = std::move(views);
 	SaveMessage = FString::Format("saved \"{}\" in {}", name, FString::FromPath(GetSavedViewsPath()));
 	return true;
 }
@@ -304,14 +307,88 @@ void CDataBrowserPanel::DrawToolbar (CEngine& Engine)
 	}
 }
 
+void CDataBrowserPanel::SyncSort (uint64 Signature, std::span<const assets::SDataColumn> Columns)
+{
+	// The view owns the sort (a saved view, a pivot or a new query sets it); the table only shows it and reports clicks.
+	// So the view's sort is pushed into the table whenever the table is new to this column set (ImGui then marks its
+	// specs dirty with no sort, or with one its settings restored) or the view's sort moved since the last frame; only a
+	// header click on the table already drawn writes back to the view.
+	assets::CDataView& view = *View;
+	ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs();
+	if (specs == nullptr)
+	{
+		return;
+	}
+	const bool bNewTable = Signature != DrawnSignature;
+	const bool bViewMoved = view.GetSortColumn().View() != SyncedSortColumn.View() || view.IsSortDescending() != bSyncedDescending;
+	if (bNewTable || bViewMoved)
+	{
+		std::optional<size_t> sorted;
+		for (size_t i = 0u; i < Columns.size() && !view.GetSortColumn().IsEmpty(); ++i)
+		{
+			if (Columns[i].IsQueryable() && Columns[i].Key.View().Equals<ESearchCase::IgnoreCase>(view.GetSortColumn().View()))
+			{
+				sorted = i;
+				break;
+			}
+		}
+		if (sorted.has_value())
+		{
+			ImGui::TableSetColumnSortDirection(static_cast<int>(*sorted), view.IsSortDescending() ? ImGuiSortDirection_Descending : ImGuiSortDirection_Ascending, false);
+		}
+		else
+		{
+			std::vector<int> shown;
+			for (int i = 0; i < specs->SpecsCount; ++i)
+			{
+				shown.push_back(specs->Specs[i].ColumnIndex);
+			}
+			for (const int column : shown)
+			{
+				ImGui::TableSetColumnSortDirection(column, ImGuiSortDirection_None, false);
+			}
+		}
+		specs = ImGui::TableGetSortSpecs();
+	}
+	else if (specs->SpecsDirty)
+	{
+		if (specs->SpecsCount > 0 && static_cast<size_t>(specs->Specs[0].ColumnIndex) < Columns.size())
+		{
+			const ImGuiTableColumnSortSpecs& spec = specs->Specs[0];
+			view.SetSort(Columns[static_cast<size_t>(spec.ColumnIndex)].Key.View(), spec.SortDirection == ImGuiSortDirection_Descending);
+		}
+		else
+		{
+			view.SetSort("", false);
+		}
+	}
+	if (specs != nullptr)
+	{
+		specs->SpecsDirty = false;
+	}
+	DrawnSignature = Signature;
+	SyncedSortColumn = view.GetSortColumn();
+	bSyncedDescending = view.IsSortDescending();
+}
+
 void CDataBrowserPanel::DrawTable (CEngine& Engine)
 {
 	assets::CDataView& view = *View;
 	const assets::CRegistryView& live = Engine.GetAssetRegistry()->Live();
-	const std::vector<assets::SDataColumn>& columns = view.GetColumns();
-	if (columns.empty() || columns.size() > 64u)
+	const std::vector<assets::SDataColumn>& allColumns = view.GetColumns();
+	if (allColumns.empty())
 	{
 		return;
+	}
+	// ImGui's table holds at most IMGUI_TABLE_MAX_COLUMNS columns (one kept for safety): the rest are named, not dropped
+	// silently.
+	constexpr size_t MaxColumns = IMGUI_TABLE_MAX_COLUMNS - 1u;
+	const std::span<const assets::SDataColumn> columns(allColumns.data(), (std::min)(allColumns.size(), MaxColumns));
+	if (columns.size() < allColumns.size())
+	{
+		ImGui::PushStyleColor(ImGuiCol_Text, NoteColor);
+		ImGui::Text("The first %u of %u columns are shown.", static_cast<unsigned>(columns.size()), static_cast<unsigned>(allColumns.size()));
+		ImGui::PopStyleColor();
 	}
 	const uint64 start = platform::ReadTimestamp();
 	// One table per column set: ImGui keeps a table's widths and sort by its id and column index.
@@ -338,19 +415,7 @@ void CDataBrowserPanel::DrawTable (CEngine& Engine)
 			ImGui::TableSetupColumn(header.CStr(), column.IsQueryable() ? ImGuiTableColumnFlags_None : ImGuiTableColumnFlags_NoSort);
 		}
 		ImGui::TableHeadersRow();
-		if (ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs(); specs != nullptr && specs->SpecsDirty)
-		{
-			if (specs->SpecsCount > 0 && static_cast<size_t>(specs->Specs[0].ColumnIndex) < columns.size())
-			{
-				const ImGuiTableColumnSortSpecs& spec = specs->Specs[0];
-				view.SetSort(columns[static_cast<size_t>(spec.ColumnIndex)].Key.View(), spec.SortDirection == ImGuiSortDirection_Descending);
-			}
-			else
-			{
-				view.SetSort("", false);
-			}
-			specs->SpecsDirty = false;
-		}
+		SyncSort(signature, columns);
 
 		// The filter row: a predicate per column, appended to the query.
 		ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
