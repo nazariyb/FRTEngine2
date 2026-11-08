@@ -242,6 +242,20 @@ struct SCycleInput
 	bool bHold = false;
 	bool bCheckAllCrLf = false;
 	bool bNoHashing = false;                       // RunNow's SRepairOptions::bNoHashing
+	// The id ledger (decision 16): the owner root whose ledger this live run appends (empty: none - a guest, `--ci`, a
+	// read-only or a scripted run, RunNow, providers not settled yet), with the provider of its first ledger mount.
+	std::filesystem::path LedgerAppendRoot;
+	IVcsProvider* LedgerProvider = nullptr;
+	// Each owner root with mounts whose Safety.IdLedger is on (read on the owner thread): its directory, its first mount's
+	// root mount path (META010's subject) and those mounts.
+	struct SLedgerRoot
+	{
+		std::filesystem::path Path;
+		FString Subject;
+		bool bEngine = false;
+		std::vector<MountId> Mounts;
+	};
+	std::vector<SLedgerRoot> LedgerRoots;
 };
 
 struct SCycleOutput
@@ -261,6 +275,8 @@ struct SCycleOutput
 	bool bHeld = false;
 	bool bPending = false;                          // held with something to decide: run again when the hold ends
 	uint32 Runs = 0u;
+	uint32 LedgerAppended = 0u;                     // entries this run appended to the owner root's id ledger
+	std::filesystem::path LedgerPath;               // that ledger's file
 };
 
 /**
@@ -295,6 +311,7 @@ public:
 		}
 		RecheckUntracked();
 		AddMemoryProblems(problems);
+		RunIdLedgers(problems);
 		FinishProblems(problems);
 		AddStates();
 		if (HasWriters() && !In.bHold)
@@ -939,6 +956,64 @@ private:
 		}
 	}
 
+	/**
+	 * The id ledgers (decision 16, §4.6, §13.4 META010), in a run over the whole of its mounts: for each owner root (the
+	 * project directory, the engine checkout) with run mounts whose Safety.IdLedger is on, the live redirects of those
+	 * mounts that its Schemas/Ids.lock.yml lacks. A live owner's run appends them (LedgerAppendRoot: UpdateIdLedger's one
+	 * provider operation, CheckOut then WriteFileAtomic, on this worker; the registry reads the file again through the
+	 * watcher). Whatever is still missing, in any process - a guest, `--ci`, a read-only run, the owner after a failed
+	 * append - is META010 under the root's mount path, which the next run of the whole tree clears once the ledger holds it.
+	 */
+	void RunIdLedgers (std::vector<SDiagnostic>& Problems)
+	{
+		if (!In.Paths.empty())
+		{
+			return;
+		}
+		for (const SCycleInput::SLedgerRoot& ledgerRoot : In.LedgerRoots)
+		{
+			SCycleInput::SLedgerRoot root { ledgerRoot.Path, ledgerRoot.Subject, ledgerRoot.bEngine, {} };
+			for (const MountId mount : ledgerRoot.Mounts)
+			{
+				if (std::find(In.RunMounts.begin(), In.RunMounts.end(), mount) != In.RunMounts.end())
+				{
+					root.Mounts.push_back(mount);
+				}
+			}
+			if (root.Mounts.empty())
+			{
+				continue;
+			}
+			const FString& subject = root.Subject;
+			const bool bEngine = root.bEngine;
+			SIdLedger ledger;
+			SDiagnostic error;
+			if (!ReadIdLedger(root.Path, ledger, &error))
+			{
+				Problems.push_back(MakeIdLedgerGap({}, subject.View(), bEngine, error.Message.View()));
+				continue;
+			}
+			const std::vector<SIdLedgerEntry> missing = FindMissingLedgerEntries(CollectLiveRedirects(View, root.Mounts), ledger);
+			if (missing.empty())
+			{
+				continue;
+			}
+			FString failure;
+			if (!In.LedgerAppendRoot.empty() && root.Path == In.LedgerAppendRoot && !In.bHold)
+			{
+				const SIdLedgerUpdate update = AppendIdLedger(root.Path, ledger, missing, In.LedgerProvider);
+				if (update.Error.IsEmpty())
+				{
+					Out.LedgerAppended += update.Added;
+					Out.LedgerPath = GetIdLedgerPath(root.Path);
+					continue;
+				}
+				failure = update.Error;
+			}
+			Problems.push_back(MakeIdLedgerGap(missing, subject.View(), bEngine, failure.View()));
+		}
+	}
+
 	void FinishProblems (std::vector<SDiagnostic>& Problems)
 	{
 		std::map<FString, std::vector<SDiagnostic>> lists;
@@ -1356,55 +1431,30 @@ struct CAssetRepairs::SImpl
 		return std::any_of(Writable.begin(), Writable.end(), [] (uint8 Value) { return Value != 0u; });
 	}
 
-	// A writer exists for some root (they are made with the writable mounts, and only then).
 	/**
-	 * The id ledger's append (decision 16, §4.6): on a quiet tick after a commit, the owner root's ledger gets the live
-	 * redirects of its mounts whose Safety.IdLedger is on that it lacks (UpdateIdLedger: one provider operation, CheckOut
-	 * then WriteFileAtomic, as RecordMigration does). A writer whose lifecycle repairs only: never a guest, `--ci`, a
-	 * read-only or a scripted run, and never /Engine from engine-owner mode (only its metas are written there). The
-	 * registry reads the file again through the watcher. A failure is logged and tried again after the next commit.
+	 * A live run's id ledger append (RunIdLedgers): the owner root's ledger, by a writer whose lifecycle repairs (never a
+	 * guest, `--ci`, a read-only or a scripted run) once the providers are settled, and never /Engine's from engine-owner
+	 * mode (only its metas are written there).
 	 */
-	void MaybeAppendIdLedger ()
+	void SetLedgerAppend (SCycleInput& Input) const
 	{
-		if (!Desc.bWriter || !Lifecycle.bRepairs || bProvidersPending || Roots.empty() || Desc.Rules == nullptr || Desc.Mounts == nullptr
-			|| !Desc.Host->IsQuiet())
+		if (!Desc.bWriter || !Lifecycle.bRepairs || bProvidersPending || Roots.empty())
 		{
 			return;
 		}
-		const CRegistryView& view = Desc.Host->GetLiveView();
-		if (view.GetRevision() == LedgerRevision)
-		{
-			return;
-		}
-		LedgerRevision = view.GetRevision();
-		const SRoot& root = Roots[0];
-		std::vector<MountId> mounts;
-		for (const MountId mount : root.Mounts)
+		Input.LedgerAppendRoot = Roots[0].Path;
+		for (const MountId mount : Roots[0].Mounts)
 		{
 			const SMount* info = Desc.Mounts->Find(mount);
-			if (info != nullptr && mount < Writable.size() && Writable[mount] != 0u && Desc.Rules->GetSafety(info->Name).bIdLedger)
+			if (info != nullptr && Desc.Rules->GetSafety(info->Name).bIdLedger)
 			{
-				mounts.push_back(mount);
+				Input.LedgerProvider = mount < Input.Providers.size() ? Input.Providers[mount] : nullptr;
+				break;
 			}
 		}
-		if (mounts.empty())
-		{
-			return;
-		}
-		IVcsProvider* provider = mounts[0] < Providers.size() ? Providers[mounts[0]] : nullptr;
-		const SIdLedgerUpdate update = UpdateIdLedger(root.Path, view, mounts, provider);
-		if (!update.Error.IsEmpty())
-		{
-			log::Warning(log::Assets, "the id ledger was not updated: {}", update.Error);
-		}
-		else if (update.bWritten)
-		{
-			log::Info(log::Assets, "{} entr{} appended to {}", update.Added, update.Added == 1u ? "y" : "ies",
-				unicode::ToDisplayText(FString::FromPath(GetIdLedgerPath(root.Path))));
-		}
 	}
-	uint64 LedgerRevision = ~0ull;   // the revision MaybeAppendIdLedger last looked at
 
+	// A writer exists for some root (they are made with the writable mounts, and only then).
 	[[nodiscard]] bool HasWriterObject () const noexcept
 	{
 		return std::any_of(Roots.begin(), Roots.end(), [] (const SRoot& Root) { return Root.Writer != nullptr; });
@@ -1674,6 +1724,20 @@ struct CAssetRepairs::SImpl
 		}
 		input->Writable = Writable;
 		input->RunMounts = GetAllMounts();
+		for (const SMount& mount : Desc.Mounts->GetMounts())
+		{
+			auto root = std::find_if(input->LedgerRoots.begin(), input->LedgerRoots.end(), [&] (const SCycleInput::SLedgerRoot& Root) { return Root.Path == mount.OwnerRoot; });
+			if (root == input->LedgerRoots.end())
+			{
+				input->LedgerRoots.push_back(SCycleInput::SLedgerRoot { mount.OwnerRoot, mount.GetRootMountPath(), mount.Id == EngineMountId, {} });
+				root = input->LedgerRoots.end() - 1;
+			}
+			if (Desc.Rules->GetSafety(mount.Name).bIdLedger)
+			{
+				root->Mounts.push_back(mount.Id);
+			}
+		}
+		std::erase_if(input->LedgerRoots, [] (const SCycleInput::SLedgerRoot& Root) { return Root.Mounts.empty(); });
 		input->Events = Events;
 		for (const auto& [subject, problem] : Refusals)
 		{
@@ -1903,6 +1967,11 @@ struct CAssetRepairs::SImpl
 			[this, output, bFix = !Input->FixActions.empty(), FixTicket] ()
 			{
 				bWorking = false;
+				if (output->LedgerAppended != 0u)
+				{
+					log::Info(log::Assets, "{} entr{} appended to {}", output->LedgerAppended, output->LedgerAppended == 1u ? "y" : "ies",
+						unicode::ToDisplayText(FString::FromPath(output->LedgerPath)));
+				}
 				if (bStopping)
 				{
 					return;
@@ -2263,7 +2332,6 @@ void CAssetRepairs::Tick (uint64 NowMs)
 		return;
 	}
 	impl.MaybeRebuildWriter();   // a provider settled while a job ran: what is planned now goes through it
-	impl.MaybeAppendIdLedger();
 	if (!impl.PendingFixes.empty())
 	{
 		if (impl.Desc.Host->IsQuiet() && impl.HasWriterObject() && !impl.bProvidersPending)
@@ -2292,7 +2360,9 @@ void CAssetRepairs::Tick (uint64 NowMs)
 		return;
 	}
 	impl.PruneEvents(NowMs);
-	impl.StartCycle(impl.MakeInput(NowMs, false, bHold, true));
+	std::shared_ptr<SCycleInput> input = impl.MakeInput(NowMs, false, bHold, true);
+	impl.SetLedgerAppend(*input);
+	impl.StartCycle(std::move(input));
 }
 
 bool CAssetRepairs::Settle (uint64 NowMs, double TimeoutSeconds)

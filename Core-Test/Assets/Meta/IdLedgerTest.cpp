@@ -4,7 +4,8 @@
 // (consolidated GUIDs, renamed sub-assets and CSV rows, pinned rows) are what a ledger must hold, META010 says when it
 // lacks some, and UpdateIdLedger appends exactly those (through the provider's CheckOut for an existing file, never over a
 // malformed one). End to end: the owner's repairs append the ledger on a quiet tick with Safety.IdLedger on, while a run
-// whose lifecycle only reports (a guest, --ci), a reader and a project with the switch off append nothing; the registry
+// whose lifecycle only reports (a guest, --ci), a reader and a project with the switch off append nothing, and each of
+// them (and an owner whose append fails) shows META010 among its problems until the ledger holds the entry; the registry
 // reads the ledger at start-up and when the watcher reports it, so a retired id resolves after its alias is pruned from
 // the meta. Small trees in non-ASCII temporary directories.
 #include <gtest/gtest.h>
@@ -312,6 +313,20 @@ struct SLedgerTree : CRulesTree
 	[[nodiscard]] std::filesystem::path LedgerPath () const { return GetIdLedgerPath(Tree.ProjectDir()); }
 };
 
+// The META010 problems the registry holds (the lifecycle runs publish them).
+std::vector<SDiagnostic> Meta010Of (const CRegistryView& View)
+{
+	std::vector<SDiagnostic> found;
+	View.ForEachProblem([&] (FStringView, EProblemSource, const SDiagnostic& Diagnostic)
+	{
+		if (Diagnostic.Code == Meta010)
+		{
+			found.push_back(Diagnostic);
+		}
+	});
+	return found;
+}
+
 struct SLedgerRig
 {
 	SLedgerRig (const SLedgerTree& Tree, bool bRepairs, bool bWriter, CFileWatcherService* Watcher = nullptr)
@@ -367,6 +382,7 @@ TEST(IdLedgerTest, TheOwnersRepairsAppendTheLedgerWhileAGuestCiRunReaderOrSwitch
 		ASSERT_EQ(ledger.Entries.size(), 1u);
 		EXPECT_EQ(ledger.Entries[0], Entry(GuidB, 0u, GuidA, 0u, EIdLedgerKind::Consolidation));
 		EXPECT_FALSE(FindIdLedgerGap(rig.Registry->Live(), project, ledger, "/Project", false).has_value());
+		EXPECT_TRUE(Meta010Of(rig.Registry->Live()).empty()) << "the owner appended: nothing is behind";
 	}
 	for (const auto& [bRepairs, bWriter, bLedger, name] : { std::tuple { false, true, true, "--ci" }, std::tuple { true, false, true, "reader" },
 		std::tuple { true, true, false, "switch off" } })
@@ -376,16 +392,50 @@ TEST(IdLedgerTest, TheOwnersRepairsAppendTheLedgerWhileAGuestCiRunReaderOrSwitch
 		SLedgerRig rig(tree, bRepairs, bWriter);
 		rig.Settle(2000u);
 		EXPECT_FALSE(std::filesystem::exists(tree.LedgerPath()));
+		const std::vector<SDiagnostic> reported = Meta010Of(rig.Registry->Live());
 		if (bLedger)
 		{
-			// What `validate` reports for it (N5b): META010.
+			// What `validate` reports for it (N5b), and what the lifecycle run publishes in this process: META010 on /Project.
 			SIdLedger ledger;
 			ASSERT_TRUE(ReadIdLedger(tree.Tree.ProjectDir(), ledger));
 			const std::optional<SDiagnostic> gap = FindIdLedgerGap(rig.Registry->Live(), project, ledger, "/Project", false);
 			ASSERT_TRUE(gap.has_value());
 			EXPECT_EQ(gap->Code, Meta010);
+			ASSERT_EQ(reported.size(), 1u);
+			EXPECT_EQ(reported[0].Subject, "/Project");
+			EXPECT_EQ(reported[0].Severity, ESeverity::Warning);
+			EXPECT_TRUE(reported[0].Message.View().Contains("FRT.bat assets fix")) << reported[0].Message.CStr();
+		}
+		else
+		{
+			EXPECT_TRUE(reported.empty()) << "Safety.IdLedger off: no ledger is expected";
 		}
 	}
+}
+
+TEST(IdLedgerTest, AReaderSeesMeta010UntilTheLedgerHoldsTheLiveRedirectsAndTheOwnerSeesItWhenItsAppendFails)
+{
+	// The reader's META010 goes once the ledger holds the entry (its next run of the whole tree); an owner whose append
+	// cannot write (Schemas is a file, not a folder) reports META010 with the reason.
+	{
+		const SLedgerTree tree("Читач реєстру", true);
+		SLedgerRig rig(tree, true, false);
+		rig.Settle(2000u);
+		ASSERT_EQ(Meta010Of(rig.Registry->Live()).size(), 1u);
+		FString text;
+		ASSERT_TRUE(EmitIdLedger(std::vector<SIdLedgerEntry> { Entry(GuidB, 0u, GuidA, 0u, EIdLedgerKind::Consolidation) }, text));
+		ASSERT_TRUE(platform::WriteFileAtomic(tree.LedgerPath(), text.View()));
+		rig.Registry->GetRepairs()->OnRulesChanged();   // what the watcher's report of the file does (no watcher here)
+		rig.Settle(2000u);
+		EXPECT_TRUE(Meta010Of(rig.Registry->Live()).empty());
+	}
+	const SLedgerTree tree("Власник без запису", true);
+	ASSERT_TRUE(platform::WriteFileAtomic(tree.LedgerPath().parent_path(), FStringView("not a folder\n")));
+	SLedgerRig rig(tree, true, true);
+	rig.Settle(2000u);
+	const std::vector<SDiagnostic> reported = Meta010Of(rig.Registry->Live());
+	ASSERT_EQ(reported.size(), 1u);
+	EXPECT_TRUE(reported[0].Message.View().Contains("append failed")) << reported[0].Message.CStr();
 }
 
 TEST(IdLedgerTest, TheRegistryReadsTheLedgerAtStartAndWhenTheWatcherReportsItSoAPrunedAliasStillResolves)

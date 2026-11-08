@@ -163,10 +163,14 @@ struct CRegistryStore::SWriterState
 	// Problem subjects in byte order: the subjects at or below a path are one range ('#' and '/' follow it).
 	std::map<FString, uint32, SStringLess> SubjectsByText;
 
-	// The id ledgers' redirects (M5, SRegistryDelta::IdLedgers): per root as given, and Ledger, their union in root order (a
-	// Retired id once, the first root's), each with the record its Canonical GUID names now and the AliasEntries row it
-	// holds in the alias index there (InvalidRow while no live record has that GUID). Outside every record's REDIRECTS, so
-	// no snapshot holds them: CAssetRegistry reads the files at every start.
+	// The id ledgers' redirects (M5, SRegistryDelta::IdLedgers): per root as given, and Ledger, their union in root order
+	// (each Retired -> Canonical pair once; one Retired id may have several Canonical ids, §4.6 chains), each with the record
+	// its Canonical GUID names now (InvalidRow while no live record has that GUID) and the AliasEntries row it holds in the
+	// alias index there (InvalidRow also while that record's own REDIRECTS already resolve the Retired id the same way:
+	// the ledger copies the live aliases, so most of its entries need no second index entry). Outside every record's
+	// REDIRECTS, so no snapshot holds them: CAssetRegistry reads the files at every start. LedgerByRecord indexes the
+	// entries by Record, LedgerByRetiredGuid the bound ones (an alias index entry) by HashGuid(Retired.Guid), and
+	// LedgerRetiredIds holds every Retired id.
 	std::map<FString, std::vector<SIdLedgerAlias>, SStringLess> LedgerByRoot;
 	struct SLedgerAlias
 	{
@@ -175,20 +179,41 @@ struct CRegistryStore::SWriterState
 		uint32 Entry = InvalidRow;
 	};
 	std::vector<SLedgerAlias> Ledger;
+	std::unordered_multimap<uint32, uint32> LedgerByRecord;
+	std::unordered_multimap<uint64, uint32> LedgerByRetiredGuid;
+	std::set<SAssetId> LedgerRetiredIds;
 	// The rows a referenced table record lost (M5, REF002's "did `Rifle` become `Rifle556`?"): (ASSETS row, RowId) -> the
-	// key that row had and the keys that appeared in the same change. Dropped when the id comes back or the record goes;
-	// in memory only, so after a restart a dangling reference names no candidate.
+	// key that row had and the keys that appeared in the same change (one list per change, shared by every row it lost).
+	// Dropped when the id comes back or the record goes; in memory only, so after a restart a dangling reference names no
+	// candidate.
 	struct SVanishedRow
 	{
 		FString Key;
-		std::vector<FString> Appeared;
+		std::shared_ptr<const std::vector<FString>> Appeared;
 	};
 	std::map<std::pair<uint32, uint64>, SVanishedRow> VanishedRows;
 	// REF004 (M5): each record in a hard reference cycle, with its cycle's records (sorted). REF009: the records that report a
-	// hard reference in a row type or a hard row reference in a primary type, whose closure is counted again whenever hard
-	// edges change.
+	// hard reference in a row type or a hard row reference in a primary type, with what their diagnostic says (the edge's
+	// kind and field, the hard closure counted at the last change), whose closure is counted again when hard edges change.
 	std::unordered_map<uint32, std::shared_ptr<const std::vector<uint32>>> CycleOf;
-	std::unordered_set<uint32> Ref009Records;
+	struct SRef009
+	{
+		bool bRowEdge = false;
+		FString FieldPath;
+		uint32 Closure = 0u;
+	};
+	std::unordered_map<uint32, SRef009> Ref009Records;
+	// REF003 and DATA005 (M5): the hash of each target type's base chain when a check last read it. A module reload that
+	// gives a type another base keeps its TypeId, so the commit compares these and recomputes the referrers of its records.
+	std::unordered_map<reflect::TypeId, uint64> CheckedTypeChains;
+	// Scratch of the hard edge searches (REF004's cycles, REF009's closures): per ASSETS row, valid where Stamp equals the
+	// search's generation, so a search allocates and clears nothing per commit.
+	std::vector<uint32> SearchStamp;
+	std::vector<uint32> SearchIndex;
+	std::vector<uint32> SearchLow;
+	std::vector<uint8> SearchOnStack;
+	std::vector<uint32> SearchTargets;
+	uint32 SearchGeneration = 0u;
 
 	// The change ring.
 	std::vector<SRingEntry> Ring;
@@ -1613,6 +1638,7 @@ private:
 		ClearProblems(path, (1u << SourceIndex(EProblemSource::Analyze)) | (1u << SourceIndex(EProblemSource::Registry)), false);
 		W.VanishedRows.erase(W.VanishedRows.lower_bound({ Row, 0u }), W.VanishedRows.lower_bound({ Row + 1u, 0u }));
 		W.Ref009Records.erase(Row);
+		bHardGraphChanged = true;   // its hard edges went, and the targets that named it resolve anew
 	}
 
 	void UpsertRecord (SRecordUpsert& Upsert)
@@ -1777,7 +1803,7 @@ private:
 		{
 			return true;
 		}
-		return std::any_of(W.Ledger.begin(), W.Ledger.end(), [&] (const SWriterState::SLedgerAlias& Alias) { return Alias.Record == Row; });
+		return W.LedgerByRecord.contains(Row);
 	}
 
 	// A record's rows (sub-entries whose label holds no ':'): RowId and key.
@@ -1809,18 +1835,20 @@ private:
 			before.insert(id);
 		}
 		std::unordered_set<uint64> now;
-		std::vector<FString> appeared;
+		std::vector<FString> appearedKeys;
 		bool bChanged = false;
 		for (const auto& [id, key] : after)
 		{
 			now.insert(id);
 			if (!before.contains(id))
 			{
-				appeared.push_back(key);
+				appearedKeys.push_back(key);
 				bChanged = true;
 			}
 			W.VanishedRows.erase({ Row, id });
 		}
+		// One list for the change, whatever number of rows it lost (a table re-keyed whole loses them all).
+		const auto appeared = std::make_shared<const std::vector<FString>>(std::move(appearedKeys));
 		for (const auto& [id, key] : Before)
 		{
 			if (!now.contains(id))
@@ -2041,37 +2069,104 @@ private:
 		bLedgerChanged = true;
 	}
 
-	// Takes a ledger entry's alias out of the alias index; the targets of its Retired GUID resolve again.
-	void UnbindLedgerAlias (SWriterState::SLedgerAlias& Alias)
+	static void EraseIndexed (std::unordered_multimap<uint32, uint32>& Map, uint32 Key, uint32 Index)
 	{
-		if (Alias.Entry != InvalidRow)
+		const auto [begin, end] = Map.equal_range(Key);
+		for (auto it = begin; it != end; ++it)
 		{
-			T.Indices.Aliases.Erase(HashGuid(Alias.Alias.Retired.Guid), Alias.Entry, Epoch);
-			T.AliasEntries.Set(Alias.Entry, SAliasEntry {}, Epoch);   // matches nothing (no record); compaction drops it
-			++T.GarbagePoolItems;
-			TouchedGuids.insert(HashGuid(Alias.Alias.Retired.Guid));
+			if (it->second == Index)
+			{
+				Map.erase(it);
+				return;
+			}
 		}
-		Alias.Entry = InvalidRow;
-		Alias.Record = InvalidRow;
 	}
 
-	// Puts a ledger entry's alias in the alias index at the record its Canonical GUID names now (none: no entry).
-	void BindLedgerAlias (SWriterState::SLedgerAlias& Alias)
+	static void EraseIndexed (std::unordered_multimap<uint64, uint32>& Map, uint64 Key, uint32 Index)
 	{
-		const uint32 record = FindGuidRecord(Alias.Alias.Canonical.Guid);
-		if (record == Alias.Record && (record == InvalidRow) == (Alias.Entry == InvalidRow))
+		const auto [begin, end] = Map.equal_range(Key);
+		for (auto it = begin; it != end; ++it)
+		{
+			if (it->second == Index)
+			{
+				Map.erase(it);
+				return;
+			}
+		}
+	}
+
+	// Takes ledger entry Index's alias out of the alias index; the targets of its Retired GUID resolve again.
+	void UnbindLedgerAlias (uint32 Index)
+	{
+		SWriterState::SLedgerAlias& alias = W.Ledger[Index];
+		const uint64 retiredHash = HashGuid(alias.Alias.Retired.Guid);
+		if (alias.Entry != InvalidRow)
+		{
+			T.Indices.Aliases.Erase(retiredHash, alias.Entry, Epoch);
+			T.AliasEntries.Set(alias.Entry, SAliasEntry {}, Epoch);   // matches nothing (no record); compaction drops it
+			++T.GarbagePoolItems;
+			TouchedGuids.insert(retiredHash);
+			EraseIndexed(W.LedgerByRetiredGuid, retiredHash, Index);
+		}
+		if (alias.Record != InvalidRow)
+		{
+			EraseIndexed(W.LedgerByRecord, alias.Record, Index);
+		}
+		alias.Entry = InvalidRow;
+		alias.Record = InvalidRow;
+	}
+
+	// Whether Record's own alias index entries (its REDIRECTS: the meta's Aliases, pinned and renamed rows) resolve Alias's
+	// Retired id as the ledger entry would.
+	[[nodiscard]] bool RedirectsResolve (uint32 Record, const SIdLedgerAlias& Alias) const
+	{
+		const uint32 redirect = T.Assets.Redirect[Record];
+		if (redirect == InvalidRow)
+		{
+			return false;
+		}
+		const SPoolRange range = T.Redirects.Aliases[redirect];
+		for (uint32 i = range.Begin; i < range.Begin + range.Count; ++i)
+		{
+			const SAliasEntry& entry = T.AliasEntries[i];
+			if (entry.Id == Alias.Retired && entry.TargetSub == Alias.Canonical.SubId)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Puts ledger entry Index at the record its Canonical GUID names now (none: no record), with an alias index entry there
+	 * unless that record's REDIRECTS already resolve its Retired id the same way. Called again whenever that GUID's records
+	 * change (TouchedGuids), so an alias pruned from the meta hands its id to the ledger's entry in the same commit.
+	 */
+	void BindLedgerAlias (uint32 Index)
+	{
+		SWriterState::SLedgerAlias& alias = W.Ledger[Index];
+		const uint32 record = FindGuidRecord(alias.Alias.Canonical.Guid);
+		const bool bEntry = record != InvalidRow && !RedirectsResolve(record, alias.Alias);
+		if (record == alias.Record && bEntry == (alias.Entry != InvalidRow))
 		{
 			return;
 		}
-		UnbindLedgerAlias(Alias);
+		UnbindLedgerAlias(Index);
 		if (record == InvalidRow)
 		{
 			return;
 		}
-		Alias.Record = record;
-		Alias.Entry = T.AliasEntries.Append(SAliasEntry { Alias.Alias.Retired, record, Alias.Alias.Canonical.SubId }, Epoch);
-		T.Indices.Aliases.Insert(HashGuid(Alias.Alias.Retired.Guid), Alias.Entry, Epoch);
-		TouchedGuids.insert(HashGuid(Alias.Alias.Retired.Guid));
+		alias.Record = record;
+		W.LedgerByRecord.emplace(record, Index);
+		if (!bEntry)
+		{
+			return;
+		}
+		const uint64 retiredHash = HashGuid(alias.Alias.Retired.Guid);
+		alias.Entry = T.AliasEntries.Append(SAliasEntry { alias.Alias.Retired, record, alias.Alias.Canonical.SubId }, Epoch);
+		T.Indices.Aliases.Insert(retiredHash, alias.Entry, Epoch);
+		TouchedGuids.insert(retiredHash);
+		W.LedgerByRetiredGuid.emplace(retiredHash, Index);
 	}
 
 	// The table a ledger entry's Canonical row id lives in recomputes its REF002 (a vanished id the ledger holds).
@@ -2093,27 +2188,33 @@ private:
 		if (bLedgerChanged)
 		{
 			bLedgerChanged = false;
-			for (SWriterState::SLedgerAlias& alias : W.Ledger)
+			for (uint32 i = 0u; i < W.Ledger.size(); ++i)
 			{
-				MarkLedgerTable(alias);
-				UnbindLedgerAlias(alias);
+				MarkLedgerTable(W.Ledger[i]);
+				UnbindLedgerAlias(i);
 			}
 			W.Ledger.clear();
-			std::set<SAssetId> retired;
+			W.LedgerByRecord.clear();
+			W.LedgerByRetiredGuid.clear();
+			W.LedgerRetiredIds.clear();
+			// Every pair once: B -> A and B -> C both stay (A consolidated into C after B into A), and the live one resolves.
+			std::set<std::pair<SAssetId, SAssetId>> pairs;
 			for (const auto& [root, aliases] : W.LedgerByRoot)
 			{
 				for (const SIdLedgerAlias& alias : aliases)
 				{
-					if (alias.Retired.IsValid() && alias.Canonical.IsValid() && alias.Retired != alias.Canonical && retired.insert(alias.Retired).second)
+					if (alias.Retired.IsValid() && alias.Canonical.IsValid() && alias.Retired != alias.Canonical
+						&& pairs.emplace(alias.Retired, alias.Canonical).second)
 					{
 						W.Ledger.push_back(SWriterState::SLedgerAlias { alias });
+						W.LedgerRetiredIds.insert(alias.Retired);
 					}
 				}
 			}
-			for (SWriterState::SLedgerAlias& alias : W.Ledger)
+			for (uint32 i = 0u; i < W.Ledger.size(); ++i)
 			{
-				BindLedgerAlias(alias);
-				MarkLedgerTable(alias);
+				BindLedgerAlias(i);
+				MarkLedgerTable(W.Ledger[i]);
 			}
 			return;
 		}
@@ -2121,12 +2222,12 @@ private:
 		{
 			return;
 		}
-		for (SWriterState::SLedgerAlias& alias : W.Ledger)
+		for (uint32 i = 0u; i < W.Ledger.size(); ++i)
 		{
-			if (TouchedGuids.contains(HashGuid(alias.Alias.Canonical.Guid)))
+			if (TouchedGuids.contains(HashGuid(W.Ledger[i].Alias.Canonical.Guid)))
 			{
-				BindLedgerAlias(alias);
-				MarkLedgerTable(alias);
+				BindLedgerAlias(i);
+				MarkLedgerTable(W.Ledger[i]);
 			}
 		}
 	}
@@ -2135,11 +2236,13 @@ public:
 	// After CompactRecordTables (which rebuilds ALIASES from the records' REDIRECTS alone): the ledger's entries again.
 	void RebindLedgerAfterCompaction ()
 	{
-		for (SWriterState::SLedgerAlias& alias : W.Ledger)
+		W.LedgerByRecord.clear();
+		W.LedgerByRetiredGuid.clear();
+		for (uint32 i = 0u; i < W.Ledger.size(); ++i)
 		{
-			alias.Entry = InvalidRow;
-			alias.Record = InvalidRow;
-			BindLedgerAlias(alias);
+			W.Ledger[i].Entry = InvalidRow;
+			W.Ledger[i].Record = InvalidRow;
+			BindLedgerAlias(i);
 		}
 	}
 
@@ -3195,6 +3298,11 @@ private:
 			return;   // a re-analyzed record with the edges it had: no target looked up, no name interned
 		}
 		EdgesChanged.insert(Row);
+		if (!bHardGraphChanged)
+		{
+			bHardGraphChanged = std::any_of(Decls.begin(), Decls.end(), [] (const SEdgeDecl& Decl) { return IsHardEdgeFlags(Decl.Flags); });
+			ForEachLiveEdge(T, Row, [&] (uint32 EdgeRef) { bHardGraphChanged = bHardGraphChanged || IsHardEdgeFlags(GetEdgeRow(T, EdgeRef).Flags); });
+		}
 		std::vector<SEdgeRow> edges;
 		edges.reserve(Decls.size());
 		CEdgeDeduplicator unique;
@@ -3442,6 +3550,7 @@ private:
 			MarkDirty(Entry.Source);
 			EdgesChanged.insert(Entry.Source);
 			RowRefsDirty.insert(Entry.Source);
+			bHardGraphChanged = bHardGraphChanged || IsHardEdgeFlags(GetEdgeRow(T, Entry.Edge).Flags);
 		});
 	}
 
@@ -4734,13 +4843,18 @@ private:
 		{
 			return "the row's $id pin (a renamed row keeps its old id)";
 		}
-		if (Target.Kind == ETargetKind::Guid && std::any_of(W.Ledger.begin(), W.Ledger.end(), [&] (const SWriterState::SLedgerAlias& Alias)
-			{
-				return Alias.Entry != InvalidRow && Alias.Alias.Retired.Guid == Target.Guid
-					&& (Alias.Alias.Retired.SubId == Target.TargetSub || Alias.Alias.Retired.SubId == 0u);
-			}))
+		if (Target.Kind == ETargetKind::Guid)
 		{
-			return "the id ledger (Schemas/Ids.lock.yml)";
+			const auto [begin, end] = W.LedgerByRetiredGuid.equal_range(HashGuid(Target.Guid));
+			for (auto it = begin; it != end; ++it)
+			{
+				const SWriterState::SLedgerAlias& alias = W.Ledger[it->second];
+				if (alias.Entry != InvalidRow && alias.Alias.Retired.Guid == Target.Guid
+					&& (alias.Alias.Retired.SubId == Target.TargetSub || alias.Alias.Retired.SubId == 0u))
+				{
+					return "the id ledger (Schemas/Ids.lock.yml)";
+				}
+			}
 		}
 		if (Target.Kind == ETargetKind::Guid && T.Assets.Guid[Target.Resolved] != Target.Guid)
 		{
@@ -4853,8 +4967,9 @@ private:
 		AppendCycleProblem(Row, path, diagnostics);
 		if (ref009Edge != nullptr)
 		{
-			W.Ref009Records.insert(Row);
-			diagnostics.push_back(MakeRef009Problem(Row, path, *ref009Edge));
+			SWriterState::SRef009 ref009 { ref009Edge->FromSub != 0u, GetEdgeFieldPath(*ref009Edge), CountHardClosure(Row) };
+			diagnostics.push_back(MakeRef009Problem(path, ref009));
+			W.Ref009Records[Row] = std::move(ref009);
 		}
 		else
 		{
@@ -4900,6 +5015,72 @@ private:
 		return false;
 	}
 
+	// A type's base chain as one value (its bases' TypeIds in order, and whether each is bound): REF003's and DATA005's
+	// answers for a target of that type stay while it stays.
+	[[nodiscard]] static uint64 HashTypeChain (reflect::TypeId Type) noexcept
+	{
+		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+		uint64 hash = 0x9e3779b97f4a7c15ull;
+		for (uint32 depth = 0u; Type != reflect::InvalidTypeId && depth < 64u; ++depth)
+		{
+			const reflect::STypeInfo* info = types.Get(Type);
+			hash = MixRegistryKey(hash ^ (static_cast<uint64>(Type) << 1u) ^ (info != nullptr && info->bBound ? 1u : 0u));
+			Type = info != nullptr ? info->Base : reflect::InvalidTypeId;
+		}
+		return hash;
+	}
+
+	/**
+	 * Finish's step for REF003 and DATA005: a target type whose base chain changed since a check read it (a module reload
+	 * gave it another base, or released or bound it again, under the same TypeId) has the referrers of every record of
+	 * that type, or with a row of that type, recompute their Registry problems.
+	 */
+	void RecheckChangedTypeChains ()
+	{
+		std::vector<reflect::TypeId> changed;
+		for (auto& [type, hash] : W.CheckedTypeChains)
+		{
+			const uint64 now = HashTypeChain(type);
+			if (now != hash)
+			{
+				hash = now;
+				changed.push_back(type);
+			}
+		}
+		if (changed.empty())
+		{
+			return;
+		}
+		std::vector<uint32> records;
+		for (const reflect::TypeId type : changed)
+		{
+			if (type >= T.Types.size() || T.Types[type].Type != type)
+			{
+				continue;
+			}
+			const CTypeTable& table = T.Types[type];
+			for (uint32 row = 0u; row < table.Records.Size(); ++row)
+			{
+				if (table.Dead.Test(row))
+				{
+					continue;
+				}
+				const uint32 value = table.Records[row];
+				const uint32 asset = (value & SubEntryBit) != 0u ? T.SubEntries.Owner[value & ~SubEntryBit] : value;
+				if (asset != InvalidRow && asset < T.Assets.File.Size() && T.Assets.File[asset] != InvalidRow)
+				{
+					records.push_back(asset);
+				}
+			}
+		}
+		std::sort(records.begin(), records.end());
+		records.erase(std::unique(records.begin(), records.end()), records.end());
+		for (const uint32 record : records)
+		{
+			MarkReferrersDirty(record, false);
+		}
+	}
+
 	[[nodiscard]] static FStringView GetTypeName (reflect::TypeId Type) noexcept
 	{
 		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(Type);
@@ -4918,14 +5099,21 @@ private:
 		const FStringView tablePath = GetRecordPath(Table);
 		const auto vanished = W.VanishedRows.find({ Table, RowId });
 		FString key = !Key.IsEmpty() ? FString(Key) : vanished != W.VanishedRows.end() ? vanished->second.Key : FString::Format("${:016x}", RowId);
+		// At most MaxRowCandidates are named (a table re-keyed whole has thousands): "exactly one" needs only two to say no.
 		std::vector<FStringView> candidates;
-		if (vanished != W.VanishedRows.end())
+		bool bMoreCandidates = false;
+		if (vanished != W.VanishedRows.end() && vanished->second.Appeared != nullptr)
 		{
-			for (const FString& appeared : vanished->second.Appeared)
+			for (const FString& appeared : *vanished->second.Appeared)
 			{
 				const uint32 sub = FindTableRow(T, Table, appeared.View());
 				if (sub != InvalidRow && !HasAnyFlags(T.SubEntries.Flags[sub], ERecordFlags::PinnedId) && T.SubEntries.SubId[sub] != RowId)
 				{
+					if (candidates.size() == MaxRowCandidates)
+					{
+						bMoreCandidates = true;
+						break;
+					}
 					candidates.push_back(appeared.View());
 				}
 			}
@@ -4945,7 +5133,7 @@ private:
 			{
 				message.AppendFormat("{}'{}'", i == 0u ? "" : ", ", candidates[i]);
 			}
-			message += "?";
+			message += bMoreCandidates ? ", or another key that appeared with it?" : "?";
 		}
 		SDiagnostic diagnostic = MakeRegistryDiagnostic(ESeverity::Warning, Ref002, Subject, std::move(message));
 		diagnostic.FieldPath = std::move(FieldPath);
@@ -5003,6 +5191,11 @@ private:
 		{
 			return;   // a schema-free record: its type is not known here
 		}
+		W.CheckedTypeChains.try_emplace(actual, HashTypeChain(actual));
+		if (!reflect::CTypeRegistry::Get().IsBound(actual))
+		{
+			return;   // a released stub (its module unloaded): its bases are not known until it is bound again
+		}
 		const FStringView targetPath = GetRecordPath(Target.Resolved);
 		const FString named = entry != InvalidRow ? FString::Format("{}#{}", targetPath, T.Names.Get(T.SubEntries.Key[entry])) : FString(targetPath);
 		if (!IsTypeOrDerived(actual, Edge.ExpectedType))
@@ -5044,17 +5237,45 @@ private:
 	 * DATA005's list: the meta::AllowedTypes of the reference field an edge's FieldPath names in SourceType (a row's path
 	 * "Rows.<key>.<field...>" in its row type, without the "Rows.<key>" or "Defaults" head), resolved to TypeIds; empty for
 	 * none. The path matches a reference field (STypeInfo::References) when its field names come in order and the keys or
-	 * indices of containers stand between them ("FireModes.Burst.Tracer" is FireModes.Tracer). Cached per commit.
+	 * indices of containers stand between them ("FireModes.Burst.Tracer" is FireModes.Tracer). Cached per commit by source
+	 * type and the path without its row head, so the rows of a table share their entries.
 	 */
 	const std::vector<reflect::TypeId>& FindAllowedTypes (reflect::TypeId SourceType, uint32 FieldPathName, bool bRowSource)
 	{
-		const uint64 key = (static_cast<uint64>(SourceType) << 32u) | FieldPathName;
-		const auto [it, bNew] = AllowedTypesCache.try_emplace(key);
-		if (bNew)
+		const FStringView path = StripRowHead(T.Names.Get(FieldPathName), bRowSource);
+		TStringMap<std::vector<reflect::TypeId>>& cache = AllowedTypesCache[SourceType];
+		const auto found = cache.find(path);
+		if (found != cache.end())
 		{
-			it->second = ComputeAllowedTypes(SourceType, T.Names.Get(FieldPathName), bRowSource);
+			return found->second;
 		}
-		return it->second;
+		return cache.emplace(FString(path), ComputeAllowedTypes(SourceType, path)).first->second;
+	}
+
+	// A row's field path without its "Rows.<key>" or "Defaults" head (a row's or a table default's field of its row type).
+	[[nodiscard]] static FStringView StripRowHead (FStringView Path, bool bRowSource) noexcept
+	{
+		if (!bRowSource)
+		{
+			return Path;
+		}
+		constexpr FStringView Rows = "Rows.";
+		constexpr FStringView Defaults = "Defaults";
+		if (Path.StartsWith(Rows))
+		{
+			const FStringView rest = Path.RightChop(Rows.Len());
+			const uint32 dot = rest.Find('.');
+			return dot == FStringView::NotFound ? FStringView() : rest.RightChop(dot + 1u);
+		}
+		if (Path == Defaults)
+		{
+			return FStringView();
+		}
+		if (Path.StartsWith(Defaults) && Path.Len() > Defaults.Len() && Path.GetData()[Defaults.Len()] == '.')
+		{
+			return Path.RightChop(Defaults.Len() + 1u);
+		}
+		return Path;
 	}
 
 	static std::vector<FStringView> SplitFieldPath (FStringView Path)
@@ -5072,23 +5293,16 @@ private:
 		return segments;
 	}
 
-	static std::vector<reflect::TypeId> ComputeAllowedTypes (reflect::TypeId SourceType, FStringView FieldPath, bool bRowSource)
+	// FieldPath: the path in SourceType (StripRowHead's for a row).
+	static std::vector<reflect::TypeId> ComputeAllowedTypes (reflect::TypeId SourceType, FStringView FieldPath)
 	{
 		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
 		const reflect::STypeInfo* info = types.Get(SourceType);
-		if (info == nullptr || info->References.empty())
+		if (info == nullptr || info->References.empty() || FieldPath.IsEmpty())
 		{
 			return {};
 		}
-		std::vector<FStringView> segments = SplitFieldPath(FieldPath);
-		if (bRowSource && segments.size() >= 2u && segments[0] == "Rows")
-		{
-			segments.erase(segments.begin(), segments.begin() + 2);
-		}
-		else if (bRowSource && !segments.empty() && segments[0] == "Defaults")
-		{
-			segments.erase(segments.begin());
-		}
+		const std::vector<FStringView> segments = SplitFieldPath(FieldPath);
 		for (const reflect::SReferenceInfo& reference : info->References)
 		{
 			const std::vector<FStringView> fields = SplitFieldPath(reference.Path);
@@ -5154,6 +5368,12 @@ private:
 	}
 #endif
 
+	// A hard edge as REF004 and REF009 count one: Hard, and not a build-time dependency.
+	[[nodiscard]] static bool IsHardEdgeFlags (EDepFlags Flags) noexcept
+	{
+		return HasAnyFlags(Flags, EDepFlags::Hard) && !HasAnyFlags(Flags, EDepFlags::Build);
+	}
+
 	// The live hard edges of a record that resolve to another record: Visit(target ASSETS row, edge).
 	template <typename TVisit>
 	void ForEachHardTarget (uint32 Row, TVisit&& Visit) const
@@ -5186,42 +5406,108 @@ private:
 		return rowType != nullptr && rowType->bHardRefInRow;
 	}
 
-	// How many records a record's hard references reach, itself aside (its hard closure through the graph).
-	[[nodiscard]] uint32 CountHardClosure (uint32 Row) const
+	// A new generation of the search scratch (SWriterState::Search*), sized to the ASSETS rows.
+	uint32 BeginSearch ()
 	{
-		std::unordered_set<uint32> seen { Row };
-		std::vector<uint32> queue { Row };
-		while (!queue.empty() && seen.size() <= MaxClosureCount)
+		const size_t rows = T.Assets.File.Size();
+		if (W.SearchStamp.size() < rows)
+		{
+			W.SearchStamp.resize(rows, 0u);
+			W.SearchIndex.resize(rows, 0u);
+			W.SearchLow.resize(rows, 0u);
+			W.SearchOnStack.resize(rows, uint8(0));
+		}
+		if (++W.SearchGeneration == 0u)
+		{
+			std::fill(W.SearchStamp.begin(), W.SearchStamp.end(), 0u);
+			W.SearchGeneration = 1u;
+		}
+		return W.SearchGeneration;
+	}
+
+	// How many records a record's hard references reach, itself aside (its hard closure through the graph).
+	[[nodiscard]] uint32 CountHardClosure (uint32 Row)
+	{
+		const uint32 generation = BeginSearch();
+		std::vector<uint32>& queue = W.SearchTargets;
+		queue.clear();
+		queue.push_back(Row);
+		W.SearchStamp[Row] = generation;
+		uint32 seen = 0u;
+		while (!queue.empty() && seen <= MaxClosureCount)
 		{
 			const uint32 next = queue.back();
 			queue.pop_back();
 			ForEachHardTarget(next, [&] (uint32 Target, const SEdgeRow&)
 			{
-				if (seen.insert(Target).second)
+				if (W.SearchStamp[Target] != generation)
 				{
+					W.SearchStamp[Target] = generation;
+					++seen;
 					queue.push_back(Target);
 				}
 			});
 		}
-		return static_cast<uint32>(seen.size() - 1u);
+		queue.clear();
+		return seen;
 	}
 	static constexpr uint32 MaxClosureCount = 1000000u;
+	static constexpr uint32 MaxRowCandidates = 8u;   // REF002 names at most this many keys that appeared
 
 	// REF009 (warning, §13.4): a hard reference in a row type, or a hard row reference in a primary type, with the record's
 	// hard closure size.
-	[[nodiscard]] SDiagnostic MakeRef009Problem (uint32 Row, FStringView Path, const SEdgeRow& Edge) const
+	[[nodiscard]] SDiagnostic MakeRef009Problem (FStringView Path, const SWriterState::SRef009& Info) const
 	{
-		const uint32 closure = CountHardClosure(Row);
-		SDiagnostic diagnostic = MakeRegistryDiagnostic(ESeverity::Warning, Ref009, Path, Edge.FromSub != 0u
+		SDiagnostic diagnostic = MakeRegistryDiagnostic(ESeverity::Warning, Ref009, Path, Info.bRowEdge
 			? FString::Format("a table row holds a hard reference: loading the table loads its whole hard closure ({} assets); make the "
-				"row's reference soft (TSoftAssetRef, TSoftRowRef)", closure)
+				"row's reference soft (TSoftAssetRef, TSoftRowRef)", Info.Closure)
 			: FString::Format("a primary asset holds a hard row reference: loading it loads the whole table and its hard closure ({} assets); "
-				"make the reference soft (TSoftRowRef)", closure));
-		diagnostic.FieldPath = GetEdgeFieldPath(Edge);
+				"make the reference soft (TSoftRowRef)", Info.Closure));
+		diagnostic.FieldPath = Info.FieldPath;
 		return diagnostic;
 	}
 
-	// REF004 (error): the record is in a hard reference cycle (CycleOf): the cycle's records, and the field of its first
+	/**
+	 * A REF009 record that did not change itself, after hard edges changed elsewhere: its closure counted again and, when the
+	 * count moved, its stored REF009 replaced in place. Its other problems are not derived again (a table's thousands of
+	 * row edges are not checked for an unrelated save). True when the list changed.
+	 */
+	bool RefreshRef009 (uint32 Row)
+	{
+		const auto found = W.Ref009Records.find(Row);
+		if (found == W.Ref009Records.end() || T.Assets.File[Row] == InvalidRow)
+		{
+			return false;
+		}
+		const uint32 closure = CountHardClosure(Row);
+		if (closure == found->second.Closure)
+		{
+			return false;
+		}
+		found->second.Closure = closure;
+		const FStringView path = GetRecordPath(Row);
+		const uint32 subject = FindProblemSubject(T, path);
+		const uint32 source = SourceIndex(EProblemSource::Registry);
+		std::vector<SDiagnostic> diagnostics;
+		if (subject != InvalidRow && T.Problems.Lists[source][subject] != nullptr)
+		{
+			diagnostics = *T.Problems.Lists[source][subject];
+		}
+		const auto stale = std::find_if(diagnostics.begin(), diagnostics.end(), [] (const SDiagnostic& Diagnostic) { return Diagnostic.Code == Ref009; });
+		if (stale != diagnostics.end())
+		{
+			*stale = MakeRef009Problem(path, found->second);
+		}
+		else
+		{
+			diagnostics.push_back(MakeRef009Problem(path, found->second));
+		}
+		SetProblems(path, EProblemSource::Registry, std::move(diagnostics));
+		return true;
+	}
+
+	// REF004 (error): the record is in a hard reference cycle (CycleOf): the cycle's live records by path (a record removed
+	// in this commit is left out until UpdateHardCycles runs; fewer than two left is no cycle), and the field of its first
 	// hard edge into the cycle.
 	void AppendCycleProblem (uint32 Row, FStringView Path, std::vector<SDiagnostic>& Out) const
 	{
@@ -5231,14 +5517,27 @@ private:
 			return;
 		}
 		const std::vector<uint32>& cycle = *found->second;
-		FString members;
-		for (uint32 i = 0u; i < cycle.size() && i < 8u; ++i)
+		std::vector<FStringView> paths;
+		for (const uint32 member : cycle)
 		{
-			members.AppendFormat("{}{}", i == 0u ? "" : ", ", GetRecordPath(cycle[i]));
+			if (T.Assets.File[member] != InvalidRow)
+			{
+				paths.push_back(GetRecordPath(member));
+			}
 		}
-		if (cycle.size() > 8u)
+		if (paths.size() < 2u)
 		{
-			members.AppendFormat(" and {} more", cycle.size() - 8u);
+			return;
+		}
+		std::sort(paths.begin(), paths.end());
+		FString members;
+		for (uint32 i = 0u; i < paths.size() && i < 8u; ++i)
+		{
+			members.AppendFormat("{}{}", i == 0u ? "" : ", ", paths[i]);
+		}
+		if (paths.size() > 8u)
+		{
+			members.AppendFormat(" and {} more", paths.size() - 8u);
 		}
 		FString fieldPath;
 		ForEachHardTarget(Row, [&] (uint32 Target, const SEdgeRow& Edge)
@@ -5256,12 +5555,28 @@ private:
 
 	// REF002 of the ledger (§4.3): a row id of this table the id ledger holds as a Canonical id that no row has now, even with
 	// no referrer; the row the entry's Retired id names, when it is one of this table's, is the candidate.
+	// A Canonical id that is itself a Retired id of the ledger (a pin dropped by a tool that appended "the pin's id -> the
+	// current key's id", M11's rename-row) resolves through that entry and is no REF002.
 	void AppendLedgerProblems (uint32 Row, FStringView Path, std::vector<SDiagnostic>& Out)
 	{
-		for (const SWriterState::SLedgerAlias& alias : W.Ledger)
+		const auto [begin, end] = W.LedgerByRecord.equal_range(Row);
+		if (begin == end)
 		{
+			return;
+		}
+		std::vector<uint32> entries;
+		for (auto it = begin; it != end; ++it)
+		{
+			entries.push_back(it->second);
+		}
+		std::sort(entries.begin(), entries.end());
+		std::set<uint64> reported;
+		for (const uint32 index : entries)
+		{
+			const SWriterState::SLedgerAlias& alias = W.Ledger[index];
 			const SAssetId& canonical = alias.Alias.Canonical;
-			if (alias.Record != Row || canonical.SubId == 0u || FindSubEntryRow(T, Row, canonical.SubId) != InvalidRow)
+			if (alias.Record != Row || canonical.SubId == 0u || FindSubEntryRow(T, Row, canonical.SubId) != InvalidRow
+				|| W.LedgerRetiredIds.contains(canonical) || !reported.insert(canonical.SubId).second)
 			{
 				continue;
 			}
@@ -5281,8 +5596,10 @@ private:
 	/**
 	 * REF004 after the commit's Registry problems: Tarjan's strongly connected components over the hard edges reachable
 	 * from the records found with hard edges (HardSeeds) and every record in a cycle before; a component of two or more
-	 * records is a cycle. Returns the live records whose cycle changed (joined, left, or another set of records), which
-	 * compute their Registry problems again. A record outside every reachable component keeps no CycleOf entry.
+	 * records is a cycle. Returns the live records whose cycle changed (joined, left, or another set of records) and every
+	 * member of a cycle one of whose records changed (a member renamed or moved: the others' messages name it), which
+	 * compute their Registry problems again. A record outside every reachable component keeps no CycleOf entry. The
+	 * search's per-record state is the writer's generation-stamped scratch, its targets one shared stack of ranges.
 	 */
 	std::vector<uint32> UpdateHardCycles ()
 	{
@@ -5306,52 +5623,37 @@ private:
 		std::sort(seeds.begin(), seeds.end());
 		seeds.erase(std::unique(seeds.begin(), seeds.end()), seeds.end());
 
-		struct SNode { uint32 Index = 0u; uint32 Low = 0u; bool bOnStack = false; };
-		// Per record: dense over ASSETS for many seeds (a bulk adoption), a map for a commit's few.
-		std::vector<SNode> dense;
-		std::unordered_map<uint32, SNode> sparse;
-		const bool bDense = seeds.size() > 512u;
-		if (bDense)
-		{
-			dense.resize(T.Assets.File.Size());
-		}
-		const auto findNode = [&] (uint32 Row) -> SNode*
-		{
-			if (bDense)
-			{
-				return dense[Row].Index != 0u ? &dense[Row] : nullptr;
-			}
-			const auto found = sparse.find(Row);
-			return found != sparse.end() ? &found->second : nullptr;
-		};
-		const auto node = [&] (uint32 Row) -> SNode& { return bDense ? dense[Row] : sparse[Row]; };
+		const uint32 generation = BeginSearch();
+		std::vector<uint32>& targets = W.SearchTargets;
+		targets.clear();
 		std::vector<uint32> stack;
 		std::unordered_map<uint32, std::shared_ptr<const std::vector<uint32>>> cycles;
 		uint32 counter = 0u;
-		struct SFrame { uint32 Row = InvalidRow; std::vector<uint32> Next; uint32 Cursor = 0u; };
+		struct SFrame { uint32 Row = InvalidRow; uint32 Begin = 0u; uint32 End = 0u; uint32 Cursor = 0u; };
 		std::vector<SFrame> frames;
+		const auto visited = [&] (uint32 Row) { return W.SearchStamp[Row] == generation; };
 		// A record without hard targets is a component of its own at once: no frame, never on the stack (most targets of a
 		// hard edge - textures, materials - have none).
 		const auto push = [&] (uint32 Row)
 		{
-			SFrame frame;
-			frame.Row = Row;
-			ForEachHardTarget(Row, [&] (uint32 Target, const SEdgeRow&) { frame.Next.push_back(Target); });
-			SNode& created = node(Row);
-			created.Index = created.Low = ++counter;
-			if (frame.Next.empty())
+			const uint32 begin = static_cast<uint32>(targets.size());
+			ForEachHardTarget(Row, [&] (uint32 Target, const SEdgeRow&) { targets.push_back(Target); });
+			W.SearchStamp[Row] = generation;
+			W.SearchIndex[Row] = W.SearchLow[Row] = ++counter;
+			W.SearchOnStack[Row] = uint8(0);
+			if (targets.size() == begin)
 			{
 				return;
 			}
-			created.bOnStack = true;
+			W.SearchOnStack[Row] = uint8(1);
 			stack.push_back(Row);
-			std::sort(frame.Next.begin(), frame.Next.end());
-			frame.Next.erase(std::unique(frame.Next.begin(), frame.Next.end()), frame.Next.end());
-			frames.push_back(std::move(frame));
+			std::sort(targets.begin() + begin, targets.end());
+			targets.erase(std::unique(targets.begin() + begin, targets.end()), targets.end());
+			frames.push_back(SFrame { Row, begin, static_cast<uint32>(targets.size()), begin });
 		};
 		for (const uint32 seed : seeds)
 		{
-			if (findNode(seed) != nullptr)
+			if (visited(seed))
 			{
 				continue;
 			}
@@ -5359,30 +5661,29 @@ private:
 			while (!frames.empty())
 			{
 				SFrame& frame = frames.back();
-				if (frame.Cursor < frame.Next.size())
+				if (frame.Cursor < frame.End)
 				{
-					const uint32 next = frame.Next[frame.Cursor++];
-					const SNode* found = findNode(next);
-					if (found == nullptr)
+					const uint32 next = targets[frame.Cursor++];
+					const uint32 row = frame.Row;
+					if (!visited(next))
 					{
-						push(next);
+						push(next);   // may grow frames and targets: frame is not used after it
 					}
-					else if (found->bOnStack)
+					else if (W.SearchOnStack[next] != 0u)
 					{
-						SNode& current = node(frame.Row);
-						current.Low = (std::min)(current.Low, found->Index);
+						W.SearchLow[row] = (std::min)(W.SearchLow[row], W.SearchIndex[next]);
 					}
 					continue;
 				}
 				const uint32 row = frame.Row;
+				targets.resize(frame.Begin);   // the frames above it are gone: its range is the stack's top
 				frames.pop_back();
-				const SNode done = node(row);
 				if (!frames.empty())
 				{
-					SNode& parent = node(frames.back().Row);
-					parent.Low = (std::min)(parent.Low, done.Low);
+					const uint32 parent = frames.back().Row;
+					W.SearchLow[parent] = (std::min)(W.SearchLow[parent], W.SearchLow[row]);
 				}
-				if (done.Low != done.Index)
+				if (W.SearchLow[row] != W.SearchIndex[row])
 				{
 					continue;
 				}
@@ -5392,7 +5693,7 @@ private:
 				{
 					member = stack.back();
 					stack.pop_back();
-					node(member).bOnStack = false;
+					W.SearchOnStack[member] = uint8(0);
 					component.push_back(member);
 				}
 				while (member != row);
@@ -5407,6 +5708,7 @@ private:
 				}
 			}
 		}
+		targets.clear();
 
 		std::vector<uint32> changed;
 		for (const auto& [row, cycle] : W.CycleOf)
@@ -5419,10 +5721,13 @@ private:
 		}
 		for (const auto& [row, cycle] : cycles)
 		{
-			const auto before = W.CycleOf.find(row);
-			if (before == W.CycleOf.end())
+			if (!W.CycleOf.contains(row))
 			{
 				changed.push_back(row);
+			}
+			else if (DirtyRecords.contains(row))
+			{
+				changed.insert(changed.end(), cycle->begin(), cycle->end());
 			}
 		}
 		W.CycleOf = std::move(cycles);
@@ -5433,22 +5738,13 @@ private:
 
 	/**
 	 * What hard edges changed in this commit decide beyond the records that changed: the records whose hard reference cycle
-	 * changed (REF004), and, when any record's edges changed, every record that reports REF009 (its closure may have grown
-	 * or shrunk; few records report it). Their Registry problems again; Dirty (sorted) gets them, for the problem counts.
+	 * changed (REF004) compute their Registry problems again, and, when any hard edge changed (bHardGraphChanged), every
+	 * other record that reports REF009 counts its closure again and patches that one problem (RefreshRef009; few records
+	 * report it). Dirty (sorted) gets them, for the problem counts.
 	 */
 	void RecomputeHardEdgeProblems (std::vector<uint32>& Dirty)
 	{
 		std::vector<uint32> again = UpdateHardCycles();
-		if (!HardSeeds.empty() || !EdgesChanged.empty())
-		{
-			for (const uint32 row : W.Ref009Records)
-			{
-				if (!std::binary_search(Dirty.begin(), Dirty.end(), row))
-				{
-					again.push_back(row);
-				}
-			}
-		}
 		HardSeeds.clear();
 		std::sort(again.begin(), again.end());
 		again.erase(std::unique(again.begin(), again.end()), again.end());
@@ -5457,6 +5753,21 @@ private:
 			RecomputeRegistryProblems(row);
 		}
 		HardSeeds.clear();
+		if (bHardGraphChanged)
+		{
+			bHardGraphChanged = false;
+			std::vector<uint32> ref009(W.Ref009Records.size());
+			std::transform(W.Ref009Records.begin(), W.Ref009Records.end(), ref009.begin(), [] (const auto& Entry) { return Entry.first; });
+			std::sort(ref009.begin(), ref009.end());
+			for (const uint32 row : ref009)
+			{
+				if (!std::binary_search(Dirty.begin(), Dirty.end(), row) && !std::binary_search(again.begin(), again.end(), row)
+					&& RefreshRef009(row))
+				{
+					again.insert(std::upper_bound(again.begin(), again.end(), row), row);
+				}
+			}
+		}
 		std::vector<uint32> merged;
 		std::set_union(Dirty.begin(), Dirty.end(), again.begin(), again.end(), std::back_inserter(merged));
 		Dirty = std::move(merged);
@@ -5574,6 +5885,7 @@ private:
 	void Finish ()
 	{
 		SyncLedgerAliases();
+		RecheckChangedTypeChains();
 		// Targets whose candidate records changed, and the new ones.
 		for (const FString& path : TouchedRecordPaths)
 		{
@@ -6011,7 +6323,9 @@ private:
 	bool bLedgerChanged = false;                     // a delta's IdLedgers changed W.LedgerByRoot (SyncLedgerAliases)
 	std::unordered_set<uint32> EdgesChanged;         // records whose edges this commit rewrote, or whose targets resolved anew
 	std::unordered_set<uint32> HardSeeds;            // of those, the ones RecomputeRegistryProblems found with resolved hard edges (REF004)
-	std::unordered_map<uint64, std::vector<reflect::TypeId>> AllowedTypesCache;   // DATA005: (source type, field path) -> AllowedTypes
+	// DATA005: source type -> the field path without its row head (StripRowHead) -> AllowedTypes.
+	std::unordered_map<reflect::TypeId, TStringMap<std::vector<reflect::TypeId>>> AllowedTypesCache;
+	bool bHardGraphChanged = false;                  // a hard edge was written, dropped or resolved anew (REF009's closures)
 	std::vector<SWriterState::SRowReference> RowReferenceScratch;
 	std::vector<std::vector<const STagValue*>> TagValueScratch;   // WriteTags' per-key lists
 	FStringSetIgnoreCase TouchedRecordPaths;

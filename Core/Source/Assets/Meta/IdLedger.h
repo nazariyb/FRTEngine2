@@ -42,7 +42,9 @@
  *
  * Who writes (decision 16): the owner's repairs (CAssetRepairs, on a quiet idle tick, one provider operation: CheckOut,
  * then WriteFileAtomic, as RecordMigration does) and `assets fix`, through UpdateIdLedger; never a guest, `--ci`, a
- * read-only or a scripted run. A ledger behind the live redirects is META010 (FindIdLedgerGap: `validate` reports it).
+ * read-only or a scripted run. A ledger behind the live redirects is META010 (FindIdLedgerGap), which every lifecycle run
+ * over the whole tree reports under the root's mount path (CAssetRepairs: guests, `--ci` and read-only runs included, and
+ * the owner when its append failed); `validate` reports it too.
  * The registry reads the file at start-up and whenever it changes (CAssetRegistry, through the watcher) and puts its
  * entries in the alias index (SRegistryDelta::IdLedgers): an id the ledger retired resolves to its canonical id, and a
  * vanished row id the ledger holds is REF002 even with no referrer (RegistryStore.cpp).
@@ -116,6 +118,10 @@ FRT_CORE_API void SortIdLedger (std::vector<SIdLedgerEntry>& Entries);
  */
 [[nodiscard]] FRT_CORE_API std::optional<SDiagnostic> FindIdLedgerGap (const CRegistryView& View, std::span<const MountId> Mounts,
 	const SIdLedger& Ledger, FStringView RootMountPath, bool bEngine);
+// FindIdLedgerGap's META010 for entries already found missing (not empty), or, with Missing empty, for a ledger that
+// cannot be read (Failure says why). A Failure beside missing entries is why the owner's append did not write them.
+[[nodiscard]] FRT_CORE_API SDiagnostic MakeIdLedgerGap (std::span<const SIdLedgerEntry> Missing, FStringView RootMountPath, bool bEngine,
+	FStringView Failure = FStringView());
 
 struct SIdLedgerUpdate
 {
@@ -133,6 +139,10 @@ struct SIdLedgerUpdate
  */
 [[nodiscard]] FRT_CORE_API SIdLedgerUpdate UpdateIdLedger (const std::filesystem::path& Root, const CRegistryView& View,
 	std::span<const MountId> Mounts, IVcsProvider* Provider);
+// UpdateIdLedger's write for a ledger already read (Ledger, ReadIdLedger's) and the entries it lacks (Missing,
+// FindMissingLedgerEntries'): nothing when Missing is empty.
+[[nodiscard]] FRT_CORE_API SIdLedgerUpdate AppendIdLedger (const std::filesystem::path& Root, const SIdLedger& Ledger,
+	std::span<const SIdLedgerEntry> Missing, IVcsProvider* Provider);
 
 /**
  * REF002's pin fix-it as data (§4.3, decision 15; N5b's document writer applies it through CDataTreeEdit and

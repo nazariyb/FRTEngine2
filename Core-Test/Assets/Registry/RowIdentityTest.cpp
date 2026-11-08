@@ -3,15 +3,20 @@
 // by its new key, each hit through a redirect flagged (REF006, is:redirected) while a row whose id is its key's adds no
 // alias; the validators' lookups answer from the view's indices; a reference to a row its table lost is REF002 naming the
 // key that appeared in the same change, with the pin fix-it as data, and the pin makes it resolve again; the id ledger's
-// retired ids resolve (also after a compaction, and in either commit order) and a vanished row id it holds is REF002 with
-// no referrer; REF003 compares a reference's expected type with its target's (derived types accepted), DATA005 with the
-// field's AllowedTypes (editor data); a hard reference cycle is REF004 on each of its records until it is broken; REF009
+// retired ids resolve (also after a compaction, and in either commit order; a retired id with two canonical ids resolves
+// to the live one; a pruned alias hands its id to the ledger) and a vanished row id it holds is REF002 with no referrer,
+// unless the ledger retires it again; REF003 compares a reference's expected type with its target's (derived types
+// accepted, and a base a module reload changed followed), DATA005 with the field's AllowedTypes (editor data); a hard
+// reference cycle is REF004 on each of its records, named by path, until it is broken or loses a record; REF009
 // counts the hard closure of a table whose row type holds a hard reference and of a primary asset with a hard row
 // reference; is:redirected lists a record loaded through a redirect. Store-level tests on synthetic upserts whose types
 // this file registers (CScopedTestTypes, every configuration), and one through the Document importer.
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <initializer_list>
+#include <optional>
+#include <utility>
 #include <vector>
 
 #include "TestCommon.h"
@@ -66,6 +71,10 @@ struct SRifle
 
 // A data asset renamed from RowId.OldCrate: its documents keep the old $type (is:redirected).
 struct SCrate { int32 Slots = 4; };
+
+// Two builds of one type, RowId.Gem: a module reload gives it RowId.Item as its base (the same name, so the same TypeId).
+struct SGemV1 { int32 Carats = 1; };
+struct SGemV2 : SItem { int32 Carats = 1; };
 }
 
 FRT_DECLARE_TYPE(rowidtest::SItem, "RowId.Item");
@@ -77,6 +86,8 @@ FRT_DECLARE_TYPE(rowidtest::SShop, "RowId.Shop");
 FRT_DECLARE_TYPE(rowidtest::SLoadoutRow, "RowId.LoadoutRow");
 FRT_DECLARE_TYPE(rowidtest::SRifle, "RowId.Rifle");
 FRT_DECLARE_TYPE(rowidtest::SCrate, "RowId.Crate");
+FRT_DECLARE_TYPE(rowidtest::SGemV1, "RowId.Gem");
+FRT_DECLARE_TYPE(rowidtest::SGemV2, "RowId.Gem");
 
 FRT_REFLECT_STRUCT(rowidtest::SItem, meta::DataAsset)
 	FRT_FIELD(Price)
@@ -105,6 +116,12 @@ FRT_REFLECT_STRUCT(rowidtest::SRifle, meta::Primary("RowRifle"))
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(rowidtest::SCrate, meta::DataAsset, meta::FormerTypeNames("RowId.OldCrate"))
 	FRT_FIELD(Slots)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(rowidtest::SGemV1, meta::DataAsset)
+	FRT_FIELD(Carats)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(rowidtest::SGemV2, meta::DataAsset, meta::Base<rowidtest::SItem>())
+	FRT_FIELD(Carats)
 FRT_REFLECT_END()
 
 
@@ -310,6 +327,10 @@ TEST(RowIdentityTest, APinnedRowResolvesByItsOldKeyAndItsNewKeyInEitherCommitOrd
 		ASSERT_EQ(ProblemsAt(view, "/Project/ByOldName.frt", Ref006).size(), 1u);
 		EXPECT_TRUE(ProblemsAt(view, "/Project/ByNewName.frt", Ref006).empty());
 		EXPECT_EQ(query_test::Query(view, "is:redirected"), query_test::List({ "/Project/ByOldName.frt", "/Project/Csv.frt", "/Project/New.frt" }));
+		// A query's row literal follows the pin by the old key as the name targets do.
+		const std::vector<FString> byNewKeyRefs = query_test::Query(view, "ref:DataTable:Ammo#Rifle556");
+		EXPECT_FALSE(byNewKeyRefs.empty());
+		EXPECT_EQ(query_test::Query(view, "ref:DataTable:Ammo#Rifle"), byNewKeyRefs) << "the key before the rename names the pinned row";
 
 		// CRegistryView::Find through the alias index, flagged.
 		bool bRedirected = false;
@@ -469,6 +490,7 @@ TEST(RowIdentityTest, ALedgersRetiredIdsResolveInEitherOrderAndAfterACompactionA
 	store.Commit(MakeMounts());
 	SRegistryDelta delta;
 	delta.IdLedgers.push_back(ledger);
+	AddRecord(delta, MakeAsset("/Project/A.frt", types.Sword));
 	AddRecord(delta, MakeTable(AmmoPath, types.Ammo, { { "Rifle556", MakeRowId("Rifle") } }));
 	store.Commit(std::move(delta));
 	// The pin removed by hand: Rifle556's id is its key's now, and the ledger's id names no row (no referrer at all).
@@ -484,13 +506,96 @@ TEST(RowIdentityTest, ALedgersRetiredIdsResolveInEitherOrderAndAfterACompactionA
 	ASSERT_TRUE(fix.has_value()) << lost[0].Message.CStr();
 	EXPECT_EQ(fix->Row, "Rifle556");
 	EXPECT_EQ(fix->Pin, MakeRowId("Rifle"));
+	// A Pin entry maps the current key's id to the pin, not back: once the pin is gone its id does not resolve through the
+	// ledger (the REF002 above, with the pin fix-it, is how it comes back), while a consolidated GUID does.
+	EXPECT_FALSE(store.Live().Find(SAssetId { GuidOf(AmmoPath), MakeRowId("Rifle") }).has_value());
+	EXPECT_EQ(store.Live().Find(SAssetId { retired, 0u }), FindRecord(store.Live(), "/Project/A.frt"));
 
-	// No ledger: no problem, and the retired id resolves no more.
+	// No ledger: no problem, and the retired GUID resolves no more.
 	SRegistryDelta off;
 	off.IdLedgers.push_back(SIdLedgerSet { "Project", {} });
 	store.Commit(std::move(off));
 	EXPECT_TRUE(ProblemsAt(store.Live(), AmmoPath, Ref002).empty());
-	EXPECT_FALSE(store.Live().Find(SAssetId { GuidOf(AmmoPath), MakeRowId("Rifle") }).has_value());
+	EXPECT_FALSE(store.Live().Find(SAssetId { retired, 0u }).has_value());
+}
+
+TEST(RowIdentityTest, ALedgersRetiredIdWithTwoCanonicalIdsResolvesToTheLiveOneAndAPrunedAliasHandsItsIdToTheLedger)
+{
+	// §4.6's chain: B consolidated into A (B -> A), then A into C (C's meta lists A and B: B -> C appended). Whichever of
+	// A and C is live, B resolves to it, in either commit order. While C's meta still lists B the ledger adds no second
+	// alias index entry; pruning B from the meta hands B's id to the ledger's entry in the same commit.
+	const SRowIdTypes types;
+	const SGuid b = GuidOf("/Project/Gone/B.frt");
+	const SGuid a = GuidOf("/Project/A.frt");
+	const SGuid c = GuidOf("/Project/C.frt");
+	const SIdLedgerSet ledger { "Project", { SIdLedgerAlias { SAssetId { b, 0u }, SAssetId { a, 0u } },
+		SIdLedgerAlias { SAssetId { b, 0u }, SAssetId { c, 0u } }, SIdLedgerAlias { SAssetId { a, 0u }, SAssetId { c, 0u } } } };
+	for (const FStringView live : { FStringView("/Project/A.frt"), FStringView("/Project/C.frt") })
+	{
+		for (const bool bLedgerFirst : { true, false })
+		{
+			SCOPED_TRACE(FString::Format("{} live, {}", live, bLedgerFirst ? "ledger first" : "record first").CStr());
+			CRegistryStore store;
+			store.Commit(MakeMounts());
+			SRegistryDelta ledgerDelta;
+			ledgerDelta.IdLedgers.push_back(ledger);
+			SRegistryDelta records;
+			AddRecord(records, MakeAsset(live, types.Sword));
+			store.Commit(bLedgerFirst ? std::move(ledgerDelta) : std::move(records));
+			store.Commit(bLedgerFirst ? std::move(records) : std::move(ledgerDelta));
+			bool bRedirected = false;
+			const std::optional<SRecordId> found = store.Live().Find(SAssetId { b, 0u }, &bRedirected);
+			ASSERT_TRUE(found.has_value());
+			EXPECT_TRUE(bRedirected);
+			EXPECT_EQ(*found, FindRecord(store.Live(), live));
+		}
+	}
+
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	SRegistryDelta delta;
+	delta.IdLedgers.push_back(ledger);
+	SRecordUpsert withAliases = MakeAsset("/Project/C.frt", types.Sword);
+	withAliases.Aliases = { SAssetId { a, 0u }, SAssetId { b, 0u } };
+	AddRecord(delta, std::move(withAliases));
+	SEdgeDecl toB;
+	toB.Target = SAssetId { b, 0u };
+	toB.Flags = EDepFlags::Declared;
+	toB.FieldPath = "Gift";
+	toB.ExpectedType = types.Item;
+	AddRecord(delta, MakeAsset("/Project/Shop.frt", types.Shop, { toB }));
+	store.Commit(std::move(delta));
+	EXPECT_EQ(ResolvedPath(store.Live(), "/Project/Shop.frt", "Gift"), "/Project/C.frt");
+	std::vector<SDiagnostic> notice = ProblemsAt(store.Live(), "/Project/Shop.frt", Ref006);
+	ASSERT_EQ(notice.size(), 1u);
+	EXPECT_TRUE(notice[0].Message.View().Contains("consolidated GUID")) << notice[0].Message.CStr() << ": the meta's alias resolves it";
+
+	SRegistryDelta pruned;
+	pruned.RecordUpserts.push_back(MakeAsset("/Project/C.frt", types.Sword));
+	store.Commit(std::move(pruned));
+	EXPECT_EQ(ResolvedPath(store.Live(), "/Project/Shop.frt", "Gift"), "/Project/C.frt");
+	EXPECT_EQ(store.Live().Find(SAssetId { a, 0u }), FindRecord(store.Live(), "/Project/C.frt"));
+	EXPECT_EQ(ProblemsAt(store.Live(), "/Project/Shop.frt", Ref006).size(), 1u) << "still a redirect";
+}
+
+TEST(RowIdentityTest, ALedgersCanonicalRowIdThatTheLedgerRetiresAgainIsNoRef002)
+{
+	// A tool that drops a pin (M11's rename-row --update-references) appends "the pin's id -> the current key's id" beside
+	// the old Pin entry: the pin's id resolves to the row through the new entry, and the old entry's vanished Canonical
+	// id is no REF002.
+	const SRowIdTypes types;
+	const SAssetId pin { GuidOf(AmmoPath), MakeRowId("Rifle") };
+	const SAssetId current { GuidOf(AmmoPath), MakeRowId("Rifle556") };
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	SRegistryDelta delta;
+	delta.IdLedgers.push_back(SIdLedgerSet { "Project", { SIdLedgerAlias { current, pin }, SIdLedgerAlias { pin, current } } });
+	AddRecord(delta, MakeTable(AmmoPath, types.Ammo, { { "Rifle556" } }));
+	store.Commit(std::move(delta));
+	EXPECT_TRUE(ProblemsAt(store.Live(), AmmoPath, Ref002).empty()) << Describe(ProblemsAt(store.Live(), AmmoPath, Ref002)).CStr();
+	const std::optional<SRecordId> found = store.Live().Find(pin);
+	ASSERT_TRUE(found.has_value());
+	EXPECT_EQ(found, store.Live().FindRow(FindRecord(store.Live(), AmmoPath), FStringView("Rifle556")));
 }
 
 
@@ -531,6 +636,34 @@ TEST(RowIdentityTest, Ref003ComparesAReferencesExpectedTypeWithItsTargetsAndAcce
 	retype.RecordUpserts.push_back(MakeAsset("/Project/T.png", types.Axe));
 	store.Commit(std::move(retype));
 	EXPECT_EQ(ProblemsAt(store.Live(), "/Project/Bad.frt", Ref003).size(), 2u) << Describe(ProblemsAt(store.Live(), "/Project/Bad.frt", Ref003)).CStr();
+}
+
+TEST(RowIdentityTest, Ref003FollowsATargetTypeWhoseBaseAModuleReloadChangedUnderTheSameTypeId)
+{
+	// RowId.Gem is no item in its first build: a reference that wants an item is REF003. A reload registers the build
+	// whose base is RowId.Item under the same name (the same TypeId, so no record is retyped): the next commit, about
+	// anything, clears the referrer's REF003 though neither record changed.
+	const SRowIdTypes types;
+	std::optional<test::CScopedTestTypes> first;
+	first.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<rowidtest::SGemV1>() }, "Core-Test.Gem");
+	ASSERT_TRUE(first->IsRegistered());
+	const reflect::TypeId gem = test::CScopedTestTypes::Find<rowidtest::SGemV1>();
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	SRegistryDelta delta;
+	AddRecord(delta, MakeAsset("/Project/Gem.frt", gem));
+	AddRecord(delta, MakeAsset("/Project/Shop.frt", types.Shop, { IdEdge("/Project/Gem.frt", 0u, types.Item, "Gift") }));
+	store.Commit(std::move(delta));
+	ASSERT_EQ(ProblemsAt(store.Live(), "/Project/Shop.frt", Ref003).size(), 1u);
+
+	first.reset();
+	const test::CScopedTestTypes second { { test::TypeDescOf<rowidtest::SGemV2>() }, "Core-Test.Gem" };
+	ASSERT_TRUE(second.IsRegistered());
+	ASSERT_EQ(test::CScopedTestTypes::Find<rowidtest::SGemV2>(), gem) << "a reload binds the same name to the same TypeId";
+	SRegistryDelta unrelated;
+	registry_test::AddTexture(unrelated, "/Project/Unrelated.png");
+	store.Commit(std::move(unrelated));
+	EXPECT_TRUE(ProblemsAt(store.Live(), "/Project/Shop.frt", Ref003).empty()) << Describe(ProblemsAt(store.Live(), "/Project/Shop.frt", Ref003)).CStr();
 }
 
 #if FRT_WITH_EDITOR_DATA
@@ -597,6 +730,43 @@ TEST(RowIdentityTest, AHardReferenceCycleIsRef004OnEachOfItsRecordsUntilItIsBrok
 		EXPECT_TRUE(ProblemsAt(store.Live(), path, Ref004).empty()) << path.ToStdString();
 	}
 	EXPECT_TRUE(query_test::Query(store.Live(), "is:problem").empty());
+}
+
+TEST(RowIdentityTest, ACycleNamesItsRecordsByPathAndOneOfItsRecordsRemovedLeavesTheOthersWithoutRef004)
+{
+	// Z, M and A are made in that order (their ASSETS rows run the other way from their paths): REF004 lists them by
+	// path. Then a two-record cycle loses one record in a commit that also adds another (which may take its row): the
+	// survivor is no cycle any more, and nothing reads the removed record's path.
+	const SRowIdTypes types;
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	const auto hard = [&] (FStringView Target) { return IdEdge(Target, 0u, types.Shop, "Gift", EDepFlags::Hard); };
+	for (const auto& [path, target] : { std::pair { "/Project/Z.frt", "/Project/M.frt" }, std::pair { "/Project/M.frt", "/Project/A.frt" },
+		std::pair { "/Project/A.frt", "/Project/Z.frt" } })
+	{
+		SRegistryDelta delta;
+		AddRecord(delta, MakeAsset(path, types.Shop, { hard(target) }));
+		store.Commit(std::move(delta));
+	}
+	for (const FStringView path : { FStringView("/Project/A.frt"), FStringView("/Project/M.frt"), FStringView("/Project/Z.frt") })
+	{
+		const std::vector<SDiagnostic> cycle = ProblemsAt(store.Live(), path, Ref004);
+		ASSERT_EQ(cycle.size(), 1u) << path.ToStdString();
+		EXPECT_TRUE(cycle[0].Message.View().Contains("/Project/A.frt, /Project/M.frt, /Project/Z.frt")) << cycle[0].Message.CStr();
+	}
+
+	SRegistryDelta pair;
+	AddRecord(pair, MakeAsset("/Project/P.frt", types.Shop, { hard("/Project/Q.frt") }));
+	AddRecord(pair, MakeAsset("/Project/Q.frt", types.Shop, { hard("/Project/P.frt") }));
+	store.Commit(std::move(pair));
+	ASSERT_EQ(ProblemsAt(store.Live(), "/Project/P.frt", Ref004).size(), 1u);
+	SRegistryDelta remove;
+	remove.RecordRemoves.push_back("/Project/Q.frt");
+	AddRecord(remove, MakeAsset("/Project/R.frt", types.Shop, { hard("/Project/P.frt") }));
+	store.Commit(std::move(remove));
+	EXPECT_TRUE(ProblemsAt(store.Live(), "/Project/P.frt", Ref004).empty()) << Describe(ProblemsAt(store.Live(), "/Project/P.frt", Ref004)).CStr();
+	EXPECT_TRUE(ProblemsAt(store.Live(), "/Project/R.frt", Ref004).empty());
+	EXPECT_EQ(ProblemsAt(store.Live(), "/Project/A.frt", Ref004).size(), 1u) << "the other cycle stays";
 }
 
 TEST(RowIdentityTest, Ref009CountsTheHardClosureOfATableWhoseRowsHoldHardReferencesAndOfAPrimaryWithAHardRowReference)

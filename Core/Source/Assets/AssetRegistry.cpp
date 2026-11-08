@@ -2036,7 +2036,9 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	 * The id ledgers into the store's alias index (SRegistryDelta::IdLedgers): each owner root's file, read where a mount of
 	 * the root has Safety.IdLedger on, an empty set where none has (never on, or switched off). At the start (once the
 	 * snapshots are loaded), whenever the watcher reports the file and whenever the rules change. A file that does not
-	 * parse is logged and counts as empty; nothing here writes it (CAssetRepairs does, on the owner).
+	 * parse is logged and counts as empty; nothing here writes it (CAssetRepairs does, on the owner). Only the roots whose
+	 * set differs from the one last sent go in the delta, and no delta at all when none does: a registry with no ledger
+	 * commits nothing for it.
 	 */
 	void ReloadIdLedgers ()
 	{
@@ -2060,9 +2062,18 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 						unicode::ToDisplayText(FString::FromPath(GetIdLedgerPath(root.Path))), error.Message);
 				}
 			}
+			const auto last = LastLedgerSets.find(set.Root);
+			if (last == LastLedgerSets.end() ? set.Aliases.empty() : last->second == set.Aliases)
+			{
+				continue;
+			}
+			LastLedgerSets[set.Root] = set.Aliases;
 			delta.IdLedgers.push_back(std::move(set));
 		}
-		Queue.push_back(SQueuedDelta { std::move(delta), 0u, Pool.GetEpoch() });
+		if (!delta.IdLedgers.empty())
+		{
+			Queue.push_back(SQueuedDelta { std::move(delta), 0u, Pool.GetEpoch() });
+		}
 	}
 
 	void Unsubscribe ()
@@ -2120,6 +2131,10 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		{
 			bIdLedgerChanged = false;
 			ReloadIdLedgers();
+			if (Repairs != nullptr)
+			{
+				Repairs->OnRulesChanged();   // META010 follows the file (a pull that brought entries, a hand edit)
+			}
 		}
 		std::vector<SWatchEvent> events = std::move(WatchEvents);
 		WatchEvents.clear();
@@ -3956,6 +3971,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	std::vector<SWatchEvent> WatchEvents;
 	bool bMountRulesChanged = false;
 	bool bIdLedgerChanged = false;   // the watcher saw an owner root's Schemas/Ids.lock.yml change
+	TStringMap<std::vector<SIdLedgerAlias>> LastLedgerSets;   // ReloadIdLedgers: the set last sent per root (none: empty)
 	FString SourceChangedForTest;    // CAssetRegistry::SetSourceChangedForTest
 	void (*AnalyzeHookForTest) (FStringView MountPath) = nullptr;   // CAssetRegistry::SetAnalyzeHookForTest
 	// The module barrier (§6.7): commits wait from Discard to AfterUnload; the image's types unbound at ReleaseTypes; the

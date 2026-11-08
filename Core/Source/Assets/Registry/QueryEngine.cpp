@@ -1454,7 +1454,14 @@ private:
 					OutValue = primary;
 					return true;
 				}
-				const uint32 sub = FindTableRow(Tables, primary, rowKey);
+				uint32 sub = FindTableRow(Tables, primary, rowKey);
+				if (sub == InvalidRow && !rowKey.Contains(':'))
+				{
+					// The key a row had before a rename with a `$id` pin (§4.3): the pinned row whose pin is that key's id, as
+					// the registry's name targets and the validators' FindRow follow it.
+					const uint32 pinned = FindSubEntryRow(Tables, primary, MakeRowId(rowKey));
+					sub = pinned != InvalidRow && !Tables.Names.Get(Tables.SubEntries.Key[pinned]).Contains(':') ? pinned : InvalidRow;
+				}
 				if (sub == InvalidRow)
 				{
 					return Fail(Column, FString::Format("{}:{} names no row '{}' of {}:{}", What, Text, rowKey, alias, primaryName));

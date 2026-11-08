@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <iterator>
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Registry/RegistryTables.h"
@@ -97,6 +98,27 @@ struct SSortKey
 	[[nodiscard]] bool operator== (const SSortKey& Other) const noexcept
 	{
 		return Retired.View() == Other.Retired.View() && Canonical.View() == Other.Canonical.View() && Kind == Other.Kind;
+	}
+};
+
+// A cheap total order on entries (ids by value, no text), for set differences; SortIdLedger's order is the file's.
+struct SEntryLess
+{
+	[[nodiscard]] bool operator() (const SIdLedgerEntry& A, const SIdLedgerEntry& B) const noexcept
+	{
+		if (A.Retired != B.Retired)
+		{
+			return A.Retired < B.Retired;
+		}
+		if (A.RetiredName.View() != B.RetiredName.View())
+		{
+			return A.RetiredName.View() < B.RetiredName.View();
+		}
+		if (A.Canonical != B.Canonical)
+		{
+			return A.Canonical < B.Canonical;
+		}
+		return A.Kind < B.Kind;
 	}
 };
 
@@ -366,16 +388,37 @@ std::vector<SIdLedgerEntry> CollectLiveRedirects (const CRegistryView& View, std
 
 std::vector<SIdLedgerEntry> FindMissingLedgerEntries (std::span<const SIdLedgerEntry> Live, const SIdLedger& Ledger)
 {
+	// One sort of each side by value and a merge: no text formatted per comparison, no scan of the ledger per live entry.
+	std::vector<SIdLedgerEntry> live(Live.begin(), Live.end());
+	std::vector<SIdLedgerEntry> held(Ledger.Entries.begin(), Ledger.Entries.end());
+	std::sort(live.begin(), live.end(), SEntryLess {});
+	std::sort(held.begin(), held.end(), SEntryLess {});
 	std::vector<SIdLedgerEntry> missing;
-	for (const SIdLedgerEntry& entry : Live)
-	{
-		if (std::find(Ledger.Entries.begin(), Ledger.Entries.end(), entry) == Ledger.Entries.end())
-		{
-			missing.push_back(entry);
-		}
-	}
+	std::set_difference(live.begin(), live.end(), held.begin(), held.end(), std::back_inserter(missing), SEntryLess {});
 	SortIdLedger(missing);
 	return missing;
+}
+
+SDiagnostic MakeIdLedgerGap (std::span<const SIdLedgerEntry> Missing, FStringView RootMountPath, bool bEngine, FStringView Failure)
+{
+	SDiagnostic gap;
+	gap.Severity = ESeverity::Warning;
+	gap.Code = Meta010;
+	gap.Subject = FString(RootMountPath);
+	gap.File = FString(IdLedgerFile);
+	if (Missing.empty())
+	{
+		gap.Message = FString::Format("{} cannot be checked (Safety.IdLedger is on): {}", IdLedgerFile, Failure);
+		return gap;
+	}
+	gap.Message = FString::Format("{} lacks {} of the live aliases and row pins (Safety.IdLedger is on), the first {} -> {}; run {}",
+		IdLedgerFile, Missing.size(), FormatLedgerRetired(Missing[0]), FormatLedgerId(Missing[0].Canonical),
+		bEngine ? FStringView("FRT.bat assets fix --engine") : FStringView("FRT.bat assets fix"));
+	if (!Failure.IsEmpty())
+	{
+		gap.Message.AppendFormat(" (the append failed: {})", Failure);
+	}
+	return gap;
 }
 
 std::optional<SDiagnostic> FindIdLedgerGap (const CRegistryView& View, std::span<const MountId> Mounts, const SIdLedger& Ledger,
@@ -386,15 +429,7 @@ std::optional<SDiagnostic> FindIdLedgerGap (const CRegistryView& View, std::span
 	{
 		return std::nullopt;
 	}
-	SDiagnostic gap;
-	gap.Severity = ESeverity::Warning;
-	gap.Code = Meta010;
-	gap.Subject = FString(RootMountPath);
-	gap.File = FString(IdLedgerFile);
-	gap.Message = FString::Format("{} lacks {} of the live aliases and row pins (Safety.IdLedger is on), the first {} -> {}; run {}",
-		IdLedgerFile, missing.size(), FormatLedgerRetired(missing[0]), FormatLedgerId(missing[0].Canonical),
-		bEngine ? FStringView("FRT.bat assets fix --engine") : FStringView("FRT.bat assets fix"));
-	return gap;
+	return MakeIdLedgerGap(missing, RootMountPath, bEngine);
 }
 
 SIdLedgerUpdate UpdateIdLedger (const std::filesystem::path& Root, const CRegistryView& View, std::span<const MountId> Mounts, IVcsProvider* Provider)
@@ -407,12 +442,19 @@ SIdLedgerUpdate UpdateIdLedger (const std::filesystem::path& Root, const CRegist
 		update.Error = error.Message;
 		return update;
 	}
-	const std::vector<SIdLedgerEntry> missing = FindMissingLedgerEntries(CollectLiveRedirects(View, Mounts), ledger);
-	if (missing.empty())
+	return AppendIdLedger(Root, ledger, FindMissingLedgerEntries(CollectLiveRedirects(View, Mounts), ledger), Provider);
+}
+
+SIdLedgerUpdate AppendIdLedger (const std::filesystem::path& Root, const SIdLedger& Ledger, std::span<const SIdLedgerEntry> Missing,
+	IVcsProvider* Provider)
+{
+	SIdLedgerUpdate update;
+	if (Missing.empty())
 	{
 		return update;
 	}
-	const std::vector<SIdLedgerEntry> merged = MergeIdLedgers(ledger.Entries, missing);
+	SDiagnostic error;
+	const std::vector<SIdLedgerEntry> merged = MergeIdLedgers(Ledger.Entries, Missing);
 	FString text;
 	if (!EmitIdLedger(merged, text, &error))
 	{
@@ -420,7 +462,7 @@ SIdLedgerUpdate UpdateIdLedger (const std::filesystem::path& Root, const CRegist
 		return update;
 	}
 	const std::filesystem::path path = GetIdLedgerPath(Root);
-	if (ledger.bExists && Provider != nullptr)
+	if (Ledger.bExists && Provider != nullptr)
 	{
 		const FString files[] = { FString::FromPath(path) };
 		const SVcsResult checkedOut = Provider->CheckOut(files);
@@ -436,7 +478,7 @@ SIdLedgerUpdate UpdateIdLedger (const std::filesystem::path& Root, const CRegist
 		update.Error = FString::Format("cannot write {}: {}", unicode::ToDisplayText(FString::FromPath(path)), writeError);
 		return update;
 	}
-	update.Added = static_cast<uint32>(merged.size() - ledger.Entries.size());
+	update.Added = static_cast<uint32>(merged.size() - Ledger.Entries.size());
 	update.bWritten = true;
 	return update;
 }
