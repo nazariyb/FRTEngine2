@@ -308,7 +308,8 @@ bool ResolveAlias (const SRegistryTables& Tables, const SAssetId& Id, uint32& Ou
 	uint32 exact = InvalidRow;
 	uint64 exactSub = 0u;
 	uint32 whole = InvalidRow;
-	Tables.Indices.Aliases.ForEach(HashGuid(Id.Guid), [&] (uint32 Index)
+	// The id itself (HashAliasKey: by GUID and SubId), then, for an id with a SubId, the whole GUID's aliases ({B, 0}).
+	const auto visit = [&] (uint32 Index)
 	{
 		const SAliasEntry& entry = Tables.AliasEntries[Index];
 		if (entry.Record == InvalidRow || Tables.Assets.File[entry.Record] == InvalidRow || entry.Id.Guid != Id.Guid)
@@ -325,7 +326,12 @@ bool ResolveAlias (const SRegistryTables& Tables, const SAssetId& Id, uint32& Ou
 			whole = entry.Record;
 		}
 		return true;
-	});
+	};
+	Tables.Indices.Aliases.ForEach(HashAliasKey(Id), visit);
+	if (exact == InvalidRow && Id.SubId != 0u)
+	{
+		Tables.Indices.Aliases.ForEach(HashGuid(Id.Guid), visit);
+	}
 	if (exact != InvalidRow)
 	{
 		OutRow = exact;

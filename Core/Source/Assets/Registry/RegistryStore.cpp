@@ -2014,9 +2014,9 @@ private:
 		const SPoolRange aliases = T.Redirects.Aliases[redirect];
 		for (uint32 i = aliases.Begin; i < aliases.Begin + aliases.Count; ++i)
 		{
-			const SGuid guid = T.AliasEntries[i].Id.Guid;
-			T.Indices.Aliases.Erase(HashGuid(guid), i, Epoch);
-			TouchedGuids.insert(HashGuid(guid));
+			const SAssetId id = T.AliasEntries[i].Id;
+			T.Indices.Aliases.Erase(HashAliasKey(id), i, Epoch);
+			TouchedGuids.insert(HashGuid(id.Guid));
 		}
 		const SPoolRange former = T.Redirects.FormerPaths[redirect];
 		for (uint32 i = former.Begin; i < former.Begin + former.Count; ++i)
@@ -2121,7 +2121,7 @@ private:
 		for (const SAliasEntry& entry : entries)
 		{
 			const uint32 index = T.AliasEntries.Append(entry, Epoch);
-			T.Indices.Aliases.Insert(HashGuid(entry.Id.Guid), index, Epoch);
+			T.Indices.Aliases.Insert(HashAliasKey(entry.Id), index, Epoch);
 			TouchedGuids.insert(HashGuid(entry.Id.Guid));
 		}
 		std::vector<uint32> pathIds;
@@ -2206,7 +2206,7 @@ private:
 		const uint64 retiredHash = HashGuid(alias.Alias.Retired.Guid);
 		if (alias.Entry != InvalidRow)
 		{
-			T.Indices.Aliases.Erase(retiredHash, alias.Entry, Epoch);
+			T.Indices.Aliases.Erase(HashAliasKey(alias.Alias.Retired), alias.Entry, Epoch);
 			T.AliasEntries.Set(alias.Entry, SAliasEntry {}, Epoch);   // matches nothing (no record); compaction drops it
 			++T.GarbagePoolItems;
 			TouchedGuids.insert(retiredHash);
@@ -2268,7 +2268,7 @@ private:
 		}
 		const uint64 retiredHash = HashGuid(alias.Alias.Retired.Guid);
 		alias.Entry = T.AliasEntries.Append(SAliasEntry { alias.Alias.Retired, record, alias.Alias.Canonical.SubId }, Epoch);
-		T.Indices.Aliases.Insert(retiredHash, alias.Entry, Epoch);
+		T.Indices.Aliases.Insert(HashAliasKey(alias.Alias.Retired), alias.Entry, Epoch);
 		TouchedGuids.insert(retiredHash);
 		W.LedgerByRetiredGuid.emplace(retiredHash, Index);
 	}
@@ -7129,7 +7129,7 @@ void CRegistryStore::CompactRecordTables ()
 		for (uint32 i = aliases.Begin; i < aliases.Begin + aliases.Count; ++i)
 		{
 			const SAliasEntry& entry = tables.AliasEntries[i];
-			aliasIndex.Insert(HashGuid(entry.Id.Guid), aliasEntries.Append(entry, epoch), epoch);
+			aliasIndex.Insert(HashAliasKey(entry.Id), aliasEntries.Append(entry, epoch), epoch);
 		}
 		const SPoolRange former = tables.Redirects.FormerPaths[redirect];
 		items.resize(former.Count);

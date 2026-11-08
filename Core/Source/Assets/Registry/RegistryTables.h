@@ -187,6 +187,14 @@ inline std::optional<bool> EqualAsciiIgnoreCase (FStringView A, FStringView B) n
 	return MixRegistryKey(low ^ (high * 0x9E3779B97F4A7C15ull));
 }
 
+// The alias index's key of an alias id (SRegistryIndices::Aliases): a whole GUID ({B, 0}, a consolidated asset) by its
+// GUID, an id with a SubId (a renamed sub-asset's, a pinned row's) by GUID and SubId, so that looking up one id of a
+// table with thousands of pinned rows probes for that id alone, not for every alias of the GUID.
+[[nodiscard]] inline uint64 HashAliasKey (const SAssetId& Id) noexcept
+{
+	return Id.SubId == 0u ? HashGuid(Id.Guid) : HashGuid(Id.Guid) ^ MixRegistryKey(Id.SubId);
+}
+
 
 // ---------------- Pools ----------------
 
@@ -807,7 +815,7 @@ struct SRegistryIndices
 	CPagedHashIndex RecordsByPortablePath;    // ASSETS, HashPortable of the file path; several records per key
 	CPagedHashIndex RecordsByGuid { 4u };     // ASSETS, HashGuid; at most half full: Find(SAssetId) visits every match
 	CPagedHashIndex RecordsById64;            // ASSETS and SUBENTRY: AssetId64 -> SRecordId value
-	CPagedHashIndex Aliases;                  // HashGuid(alias GUID) -> SRegistryTables::AliasEntries index (§5.2, M4)
+	CPagedHashIndex Aliases;                  // HashAliasKey(alias id) -> SRegistryTables::AliasEntries index (§5.2, M4)
 	CPagedHashIndex RecordsByFormerPath;      // ASSETS, HashPortable of each former path; several records per key
 	CPagedHashIndex MetaCopiesByGuid;         // METAS rows, HashGuid
 	CPagedHashIndex TombstonesByGuid;         // TOMBSTONES rows, HashGuid

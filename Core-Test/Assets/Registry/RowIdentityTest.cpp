@@ -344,6 +344,59 @@ TEST(RowIdentityTest, APinnedRowResolvesByItsOldKeyAndItsNewKeyInEitherCommitOrd
 	}
 }
 
+// The alias index keys a pinned row's alias (an id with a SubId) by GUID and SubId (HashAliasKey), so looking up one id of
+// a table with many pinned rows probes for that id alone: the GUID's own key holds only whole-GUID aliases ({B, 0}). Every
+// pinned row still resolves by its current key's id, and a consolidated GUID still resolves any id below it.
+TEST(RowIdentityTest, APinnedRowsAliasIsKeyedByItsIdSoALookupDoesNotWalkTheTablesOtherPins)
+{
+	const SRowIdTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	constexpr uint32 Pins = 200u;
+	std::vector<FString> keys;
+	for (uint32 i = 0u; i < Pins; ++i)
+	{
+		keys.push_back(FString::Format("Renamed_{}", i));
+	}
+	SRecordUpsert table = MakeTable(AmmoPath, types.Ammo, {});
+	for (uint32 i = 0u; i < Pins; ++i)
+	{
+		table.SubEntries.push_back(SSubEntryDecl { keys[i], MakeRowId(FString::Format("Old_{}", i).View()), types.Ammo, ERecordFlags::PinnedId,
+			{ query_test::Int("Damage", 10) } });
+	}
+	table.Aliases.clear();
+	AppendRenamedSubAliases(table.Guid, table.SubEntries, table.Aliases);
+	ASSERT_EQ(table.Aliases.size(), Pins);
+	const SGuid consolidated = MakeProvisionalGuid("/Project/Data/ConsolidatedIntoAmmo.frt");
+	table.Aliases.push_back(SAssetId { consolidated, 0u });
+	SRegistryDelta delta;
+	AddRecord(delta, std::move(table));
+	store.Commit(std::move(delta));
+	const CRegistryView& view = store.Live();
+	const SRegistryTables& tables = GetTables(view);
+
+	uint32 underGuid = 0u;
+	tables.Indices.Aliases.ForEach(HashGuid(GuidOf(AmmoPath)), [&] (uint32 Index)
+	{
+		underGuid += tables.AliasEntries[Index].Id.Guid == GuidOf(AmmoPath) ? 1u : 0u;
+		return true;
+	});
+	EXPECT_EQ(underGuid, 0u) << "no pinned row's alias under the GUID's own key";
+	for (uint32 i = 0u; i < Pins; ++i)
+	{
+		bool bRedirected = false;
+		const std::optional<SRecordId> found = view.Find(SAssetId { GuidOf(AmmoPath), MakeRowId(keys[i].View()) }, &bRedirected);
+		ASSERT_TRUE(found.has_value()) << i;
+		EXPECT_TRUE(bRedirected) << i;
+		EXPECT_EQ(view.FindRow(FindRecord(view, AmmoPath), keys[i].View()), found) << i;
+	}
+	bool bRedirected = false;
+	const std::optional<SRecordId> throughConsolidated = view.Find(SAssetId { consolidated, MakeRowId("Old_7") }, &bRedirected);
+	ASSERT_TRUE(throughConsolidated.has_value());
+	EXPECT_EQ(throughConsolidated, view.FindRow(FindRecord(view, AmmoPath), FStringView("Renamed_7")));
+}
+
 TEST(RowIdentityTest, TheValidatorsLookupsAnswerFromTheViewsIndicesThroughPinsAndAliases)
 {
 	// SValidateLookup over the view (validation::MakeViewLookup): FindPrimary is the Alias:Name index; FindRow finds a row
