@@ -783,7 +783,11 @@ int32 RunSchemaLock (CCommandletContext& Context)
 	}
 	if (typeCount == 0u)
 	{
-		report("none", FString::Format("{} registers no named reflected type: it has no schema lock", module), 0u, 0u);
+		// A lock left from types no file names any more (no TYPE002 above): no failure, but it should go.
+		report(current.has_value() ? FStringView("stale") : FStringView("none"), current.has_value()
+			? FString::Format("{} registers no named reflected type: {} is left over (schema-lock --update{} removes it)", module,
+				DisplayPath(file), bEngine ? " --engine" : "")
+			: FString::Format("{} registers no named reflected type: it has no schema lock", module), 0u, 0u);
 		return ExitSuccess;
 	}
 	// The lock holds. Types, fields and entries added since are no violation; --update records them.
