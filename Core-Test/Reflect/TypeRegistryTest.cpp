@@ -2,12 +2,16 @@
 // resolves names, closes over the same-image types a descriptor points at, is idempotent and refuses what it cannot
 // keep (naming the field); Finalize derives the tag keys, references, closure, defaults and hashes only for types that
 // changed; a module release leaves stubs that a later registration (or a FormerTypeName) rebinds under the same TypeId;
-// the Verify scan finds a pointer into a released image; Core's import-facts types derive exactly M4's tag keys.
+// the Verify scan finds a pointer into a released image; Core's import-facts types derive exactly M4's tag keys. Any
+// number of reloads fits the pools one registration takes; a type refused while deriving takes the types that embed it
+// along; a type two modules share stays bound when its first registrant goes.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
 
+#include <algorithm>
 #include <memory>
+#include <new>
 #include <optional>
 #include <vector>
 
@@ -167,6 +171,109 @@ struct SBrokenList
 	TArray<assets::TSoftAssetRef<SUnregistered>> Icons;
 };
 
+// A type that uses every pool a registration and a finalize take from: reloaded many times.
+enum class EReloadMode : uint8 { Single, Burst, Auto };
+
+struct SReloadItem
+{
+	FString Name;
+	int32 Value = 0;
+};
+
+struct SReloadTarget
+{
+	int32 Value = 0;
+};
+
+struct SReloadable
+{
+	EReloadMode Mode = EReloadMode::Burst;
+	FString Label = "reloaded";
+	int32 Count = 4;
+	TArray<SReloadItem> Items;
+	assets::TSoftAssetRef<SReloadTarget> Icon;
+};
+
+int32 ComputeReloadCount (const SReloadable& Object)
+{
+	return Object.Count * 2;
+}
+
+bool UpgradeReloadable (SUpgradeContext& /*Context*/, SDataNodeRef /*Node*/)
+{
+	return true;
+}
+
+// A nested type that only deriving refuses (its computed tag shadows its field), inside a type that is fine itself.
+struct SLateInner
+{
+	float Damage = 1.f;
+};
+
+float ComputeLateDamage (const SLateInner& Object)
+{
+	return Object.Damage;
+}
+
+struct SLateOuter
+{
+	SLateInner Inner;
+};
+
+// `base` through a base struct, and as a former name.
+struct SBaseNamed
+{
+	int32 Value = 0;
+};
+
+struct SDerivedAsset : SBaseNamed
+{
+	int32 Extra = 0;
+};
+
+struct SFormerBase
+{
+	int32 Value = 0;
+};
+
+// meta::Bundle on an array of soft references and on a struct holding a soft and a hard reference.
+struct SRefHolder
+{
+	assets::TSoftAssetRef<SFxData> Soft;
+	assets::TAssetRef<SFxData> Hard;
+};
+
+struct SBundled
+{
+	TArray<assets::TSoftAssetRef<SFxData>> Icons;
+	SRefHolder Holder;
+};
+
+// A key field the element does not have.
+struct SBadKeyed
+{
+	TArray<SFireMode> Modes;
+};
+
+// A user-provided default constructor that leaves a member alone.
+struct SUninit
+{
+	SUninit () {}
+	int32 Loose;
+	int32 Set = 2;
+};
+
+// Two modules' types that both use Array<int32>.
+struct SSharedA
+{
+	TArray<int32> List;
+};
+
+struct SSharedB
+{
+	TArray<int32> Values;
+};
+
 struct SCap1 {};
 struct SCap2 {};
 struct SCap3 {};
@@ -200,6 +307,25 @@ FRT_DECLARE_TYPE(regtest::SBaseField, "RegTest.BaseField");
 FRT_DECLARE_TYPE(regtest::SBaseItem, "RegTest.BaseItem");
 FRT_DECLARE_TYPE(regtest::SArmor, "RegTest.Armor");
 FRT_DECLARE_TYPE(regtest::SBrokenList, "RegTest.BrokenList");
+FRT_DECLARE_ENUM_REFLECTION(regtest::EReloadMode,
+	FRT_ENUM_ENTRY(regtest::EReloadMode, Single),
+	FRT_ENUM_ENTRY(regtest::EReloadMode, Burst),
+	FRT_ENUM_ENTRY(regtest::EReloadMode, Auto));
+FRT_DECLARE_TYPE(regtest::EReloadMode, "RegTest.ReloadMode");
+FRT_DECLARE_TYPE(regtest::SReloadItem, "RegTest.ReloadItem");
+FRT_DECLARE_TYPE(regtest::SReloadTarget, "RegTest.ReloadTarget");
+FRT_DECLARE_TYPE(regtest::SReloadable, "RegTest.Reloadable");
+FRT_DECLARE_TYPE(regtest::SLateInner, "RegTest.LateInner");
+FRT_DECLARE_TYPE(regtest::SLateOuter, "RegTest.LateOuter");
+FRT_DECLARE_TYPE(regtest::SBaseNamed, "RegTest.BaseNamed");
+FRT_DECLARE_TYPE(regtest::SDerivedAsset, "RegTest.DerivedAsset");
+FRT_DECLARE_TYPE(regtest::SFormerBase, "RegTest.FormerBase");
+FRT_DECLARE_TYPE(regtest::SRefHolder, "RegTest.RefHolder");
+FRT_DECLARE_TYPE(regtest::SBundled, "RegTest.Bundled");
+FRT_DECLARE_TYPE(regtest::SBadKeyed, "RegTest.BadKeyed");
+FRT_DECLARE_TYPE(regtest::SUninit, "RegTest.Uninit");
+FRT_DECLARE_TYPE(regtest::SSharedA, "RegTest.SharedA");
+FRT_DECLARE_TYPE(regtest::SSharedB, "RegTest.SharedB");
 FRT_DECLARE_TYPE(regtest::SCap1, "RegTest.Cap1");
 FRT_DECLARE_TYPE(regtest::SCap2, "RegTest.Cap2");
 FRT_DECLARE_TYPE(regtest::SCap3, "RegTest.Cap3");
@@ -310,6 +436,72 @@ FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(regtest::SBrokenList)
 	FRT_FIELD(Icons)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SReloadItem)
+	FRT_FIELD(Name)
+	FRT_FIELD(Value)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SReloadTarget, meta::DataAsset)
+	FRT_FIELD(Value)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SReloadable, meta::DataAsset, meta::Version(2), meta::Upgrade(1, &regtest::UpgradeReloadable),
+	meta::FormerTypeNames("RegTest.ReloadableOld", "RegTest.ReloadableOlder"),
+	meta::ComputedTag<&regtest::ComputeReloadCount>("DoubleCount"))
+	FRT_FIELD(Mode)
+	FRT_FIELD(Label, meta::FormerNames("Title", "Caption"))
+	FRT_FIELD(Count)
+	FRT_FIELD(Items, meta::Keyed("Name"))
+	FRT_FIELD(Icon, meta::Bundle("UI"))
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SLateInner, meta::DataAsset, meta::ComputedTag<&regtest::ComputeLateDamage>("Damage"))
+	FRT_FIELD(Damage)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SLateOuter, meta::DataAsset)
+	FRT_FIELD(Inner)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SBaseNamed)
+	FRT_FIELD(Value, meta::Name("base"))
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SDerivedAsset, meta::DataAsset, meta::Base<regtest::SBaseNamed>())
+	FRT_FIELD(Extra)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SFormerBase, meta::DataAsset)
+	FRT_FIELD(Value, meta::FormerNames("base"))
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SRefHolder)
+	FRT_FIELD(Soft)
+	FRT_FIELD(Hard)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SBundled, meta::DataAsset)
+	FRT_FIELD(Icons, meta::Bundle("UI"))
+	FRT_FIELD(Holder, meta::Bundle("Game"))
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SBadKeyed, meta::DataAsset)
+	FRT_FIELD(Modes, meta::Keyed("Nope"))
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SUninit)
+	FRT_FIELD(Loose)
+	FRT_FIELD(Set)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SSharedA)
+	FRT_FIELD(List)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SSharedB)
+	FRT_FIELD(Values)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(regtest::SCap1)
@@ -862,51 +1054,86 @@ TEST(TypeRegistryTest, ALocalRegistryRefusesTypesBeyondItsCapacity)
 
 TEST(TypeRegistryTest, AReleasedTypeIsReboundUnderItsTypeIdByNameAndByFormerTypeName)
 {
-	FRT_TEST_MEMORY_POOL();
-	CTypeRegistry& registry = CTypeRegistry::Get();
-	TypeId item = InvalidTypeId;
-	{
-		test::CScopedTestTypes types { test::TypeDescOf<regtest::SItemV1>() };
-		ASSERT_TRUE(types.IsRegistered());
-		item = registry.Find("RegTest.Item").Type;
-		ASSERT_NE(item, InvalidTypeId);
-		EXPECT_EQ(registry.Get(item)->Fields.size(), 1u);
-	}
+	// A local registry, so the names start unregistered however often the test runs (--gtest_repeat).
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SItemV1>(), module.Context), InvalidTypeId);
+	registry->Finalize();
+	const TypeId item = registry->Find("RegTest.Item").Type;
+	ASSERT_NE(item, InvalidTypeId);
+	EXPECT_EQ(registry->Get(item)->Fields.size(), 1u);
+	registry->ReleaseModule(module.Context.Image);
+
 	// A stub: its name, fields and side arrays stay, nothing of the image is reachable.
-	ASSERT_FALSE(registry.IsBound(item));
-	EXPECT_EQ(registry.Get(item)->Desc, nullptr);
-	EXPECT_EQ(registry.Find("RegTest.Item").Type, item);
-	EXPECT_EQ(registry.Get(item)->TagKeys.size(), 1u);
-	const SSchemaRecord v1 = registry.Get(item)->Schema;
+	ASSERT_FALSE(registry->IsBound(item));
+	EXPECT_EQ(registry->Get(item)->Desc, nullptr);
+	EXPECT_EQ(registry->Find("RegTest.Item").Type, item);
+	EXPECT_EQ(registry->Get(item)->TagKeys.size(), 1u);
+	const SSchemaRecord v1 = registry->Get(item)->Schema;
 
 	// The same name again, with a new layout: the same TypeId.
-	{
-		test::CScopedTestTypes types { test::TypeDescOf<regtest::SItemV2>() };
-		ASSERT_TRUE(types.IsRegistered());
-		EXPECT_EQ(registry.Find("RegTest.Item").Type, item);
-		EXPECT_TRUE(registry.IsBound(item));
-		EXPECT_EQ(registry.Get(item)->Fields.size(), 2u);
-		EXPECT_NE(registry.Get(item)->Schema.SchemaHashDev, v1.SchemaHashDev);
-		// What a reload compares to find the types that changed.
-		EXPECT_EQ(registry.Get(item)->PreviousSchema, v1);
-	}
+	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SItemV2>(), module.Context), InvalidTypeId);
+	registry->Finalize();
+	EXPECT_EQ(registry->Find("RegTest.Item").Type, item);
+	EXPECT_TRUE(registry->IsBound(item));
+	EXPECT_EQ(registry->Get(item)->Fields.size(), 2u);
+	EXPECT_NE(registry->Get(item)->Schema.SchemaHashDev, v1.SchemaHashDev);
+	// What a reload compares to find the types that changed.
+	EXPECT_EQ(registry->Get(item)->PreviousSchema, v1);
+	registry->ReleaseModule(module.Context.Image);
 
 	// Renamed: a type whose FormerTypeNames lists the released name takes its TypeId.
 	static constexpr FStringLiteral formerNames[] = { "RegTest.Item" };
 	STypeDesc renamed = *test::TypeDescOf<regtest::SItemV1>();
 	renamed.Name = "RegTest.ItemRenamed";
 	renamed.FormerTypeNames = formerNames;
+	ASSERT_NE(registry->Register(renamed, module.Context), InvalidTypeId);
+	registry->Finalize();
+	EXPECT_EQ(registry->Find("RegTest.ItemRenamed").Type, item);
+	const STypeLookup throughOldName = registry->Find("RegTest.Item");
+	EXPECT_EQ(throughOldName.Type, item);
+	EXPECT_TRUE(throughOldName.bThroughRedirect);
+	EXPECT_EQ(registry->Get(item)->Name, "RegTest.ItemRenamed");
+	EXPECT_TRUE(registry->Get(item)->Schema.SchemaHashDev.IsValid());
+	registry->ReleaseModule(module.Context.Image);
+	EXPECT_FALSE(registry->IsBound(item));
+	EXPECT_EQ(registry->GetErrorCount(), 0u) << FString(registry->GetLastError()).CStr();
+}
+
+TEST(TypeRegistryTest, AnOldNameFollowsTheLiveRenamedTypeRatherThanAStaleStubOfThatName)
+{
+	// Old registered, released; New (FormerTypeNames {Old}) takes Old's id, released; Old again (a new id, since the old
+	// one is New's now), released; New again. The live type that was renamed from Old is the answer for Old.
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	static constexpr FStringLiteral formerNames[] = { "RegTest.Old" };
+	STypeDesc oldDesc = *test::TypeDescOf<regtest::SItemV1>();
+	oldDesc.Name = "RegTest.Old";
+	STypeDesc newDesc = *test::TypeDescOf<regtest::SItemV1>();
+	newDesc.Name = "RegTest.New";
+	newDesc.FormerTypeNames = formerNames;
+	const auto cycle = [&] (const STypeDesc& Desc) -> TypeId
 	{
-		test::CScopedTestTypes types { &renamed };
-		ASSERT_TRUE(types.IsRegistered());
-		EXPECT_EQ(registry.Find("RegTest.ItemRenamed").Type, item);
-		const STypeLookup throughOldName = registry.Find("RegTest.Item");
-		EXPECT_EQ(throughOldName.Type, item);
-		EXPECT_TRUE(throughOldName.bThroughRedirect);
-		EXPECT_EQ(registry.Get(item)->Name, "RegTest.ItemRenamed");
-		EXPECT_EQ(registry.Get(item)->Schema.SchemaHashDev.IsValid(), true);
-	}
-	EXPECT_FALSE(registry.IsBound(item));
+		const TypeId id = registry->Register(Desc, module.Context);
+		registry->Finalize();
+		registry->ReleaseModule(module.Context.Image);
+		return id;
+	};
+	const TypeId first = cycle(oldDesc);
+	EXPECT_EQ(cycle(newDesc), first);
+	const TypeId second = cycle(oldDesc);
+	EXPECT_NE(second, first);
+	ASSERT_EQ(registry->Register(newDesc, module.Context), first);
+	registry->Finalize();
+
+	const STypeLookup found = registry->Find("RegTest.Old");
+	EXPECT_EQ(found.Type, first);
+	EXPECT_TRUE(found.bThroughRedirect);
+	EXPECT_TRUE(registry->IsBound(found.Type));
+	// With the live type released too, the stub of the exact name comes first again.
+	registry->ReleaseModule(module.Context.Image);
+	EXPECT_EQ(registry->Find("RegTest.Old").Type, second);
+	EXPECT_FALSE(registry->Find("RegTest.Old").bThroughRedirect);
 }
 
 TEST(TypeRegistryTest, TheScopedTestTypesGiveTheRegistryBackToTheCoreSet)
@@ -960,15 +1187,16 @@ TEST(TypeRegistryTest, ADefaultInstanceIsBuiltOnceAndDestroyedWithItsModule)
 		test::CScopedTestTypes types { test::TypeDescOf<regtest::SCounted>() };
 		ASSERT_TRUE(types.IsRegistered());
 		counted = registry.Find("RegTest.Counted").Type;
-		const int finalizeInstances = regtest::gDestroyed;   // the temporary instance of the default image
-		EXPECT_EQ(finalizeInstances, 1);
+		// The temporary instance of the default image (and in Debug its twin over 0xFF bytes, the uninitialized-member check).
+		const int finalizeInstances = regtest::gDestroyed;
+		EXPECT_EQ(finalizeInstances, FRT_BUILD_DEBUG ? 2 : 1);
 		const void* instance = registry.GetDefaultInstance(counted);
 		ASSERT_NE(instance, nullptr);
 		EXPECT_EQ(static_cast<const regtest::SCounted*>(instance)->Value, 7);
 		EXPECT_EQ(registry.GetDefaultInstance(counted), instance);
 		EXPECT_EQ(regtest::gDestroyed, finalizeInstances);
 	}
-	EXPECT_EQ(regtest::gDestroyed, 2);
+	EXPECT_EQ(regtest::gDestroyed, (FRT_BUILD_DEBUG ? 2 : 1) + 1);
 	EXPECT_EQ(registry.GetDefaultInstance(counted), nullptr);
 }
 
@@ -1007,3 +1235,296 @@ TEST(TypeRegistryTest, TheVerifyScanAssertsOnAPointerIntoTheReleasedImage)
 		"ASSERT FAILED");
 }
 #endif
+
+namespace
+{
+// What a registry's types hold in each fixed pool, summed: the limits under which exactly that much fits.
+CTypeRegistry::SLimits MeasureUsage (const CTypeRegistry& Registry)
+{
+	CTypeRegistry::SLimits used;
+	used.MaxTypes = Registry.GetCount();
+	used.MaxFields = 0u;
+	used.MaxEnumEntries = 0u;
+	used.MaxTagKeys = 0u;
+	used.MaxReferences = 0u;
+	used.MaxPathEntries = 0u;
+	used.MaxClosureEntries = 0u;
+	used.MaxDefaultImageBytes = 0u;
+	used.MaxNameListEntries = 0u;
+	used.MaxModules = 2u;
+	uint32 versions = 0u;
+	uint32 computedTags = 0u;
+	for (uint32 i = 0u; i < Registry.GetCount(); ++i)
+	{
+		const STypeInfo& info = *Registry.Get(static_cast<TypeId>(i));
+		used.MaxFields += static_cast<uint32>(info.Fields.size());
+		used.MaxEnumEntries += static_cast<uint32>(info.EnumEntries.size());
+		used.MaxTagKeys += static_cast<uint32>(info.TagKeys.size());
+		used.MaxReferences += static_cast<uint32>(info.References.size());
+		used.MaxClosureEntries += static_cast<uint32>(info.CodeTypeClosure.size());
+		used.MaxDefaultImageBytes += static_cast<uint32>(info.DefaultImage.size());
+		used.MaxNameListEntries += static_cast<uint32>(info.FormerTypeNames.size());
+		versions += static_cast<uint32>(info.UpgradeVersions.size());
+		computedTags += static_cast<uint32>(info.ComputedTags.size());
+		for (const SFieldInfo& field : info.Fields)
+		{
+			used.MaxNameListEntries += static_cast<uint32>(field.FormerNames.size());
+		}
+		for (const STagKeyInfo& key : info.TagKeys)
+		{
+			used.MaxPathEntries += static_cast<uint32>(key.FieldPath.size());
+		}
+		for (const SReferenceInfo& reference : info.References)
+		{
+			used.MaxPathEntries += static_cast<uint32>(reference.FieldPath.size());
+		}
+	}
+	// Versions and computed tags have pools of their own, sized like the name lists.
+	used.MaxNameListEntries = std::max({ used.MaxNameListEntries, versions, computedTags });
+	return used;
+}
+
+constexpr SCustomOps NoCookedOps {};
+constexpr STypeDesc NoCookedTypeDesc { .Name = "RegTest.NoCooked", .Kind = EKind::Custom, .Size = 4u, .Alignment = 4u,
+	.Custom = &NoCookedOps };
+constexpr SFieldDesc NoCookedHolderFields[] = { { "Value", &NoCookedTypeDesc, 0u } };
+
+void ConstructInt (void* Object)
+{
+	new (Object) int32(0);
+}
+
+void DestructNothing (void* /*Object*/)
+{}
+
+constexpr STypeDesc NoCookedHolderTypeDesc { .Name = "RegTest.NoCookedHolder", .Kind = EKind::Struct, .Size = 4u,
+	.Alignment = 4u, .Fields = NoCookedHolderFields, .Construct = &ConstructInt, .Destruct = &DestructNothing };
+}
+
+TEST(TypeRegistryTest, AnyNumberOfReloadsOfATypeFitsThePoolsOneRegistrationOfItNeeds)
+{
+	// Measured on a probe registry: what one registration and finalize of the module takes from every pool.
+	CTypeRegistry::SLimits limits;
+	{
+		auto probe = MakeLocalRegistry();
+		SFakeModule module;
+		ASSERT_NE(probe->Register(*test::TypeDescOf<regtest::SReloadTarget>(), module.Context), InvalidTypeId);
+		ASSERT_NE(probe->Register(*test::TypeDescOf<regtest::SReloadable>(), module.Context), InvalidTypeId);
+		probe->Finalize();
+		ASSERT_EQ(probe->GetErrorCount(), 0u) << FString(probe->GetLastError()).CStr();
+		const STypeInfo& reloadable = InfoOf(*probe, "RegTest.Reloadable");
+		ASSERT_TRUE(reloadable.bBound && reloadable.bFinalized);
+		// It does take from every pool.
+		EXPECT_EQ(InfoOf(*probe, "RegTest.ReloadMode").EnumEntries.size(), 3u);
+		EXPECT_EQ(reloadable.FormerTypeNames.size(), 2u);
+		EXPECT_EQ(reloadable.Fields[1].FormerNames.size(), 2u);
+		EXPECT_EQ(reloadable.UpgradeVersions.size(), 1u);
+		EXPECT_EQ(reloadable.ComputedTags.size(), 1u);
+		EXPECT_FALSE(reloadable.TagKeys.empty());
+		EXPECT_FALSE(reloadable.References.empty());
+		EXPECT_FALSE(reloadable.CodeTypeClosure.empty());
+		EXPECT_FALSE(reloadable.DefaultImage.empty());
+		limits = MeasureUsage(*probe);
+	}
+
+	// A registry with exactly that much room: a hundred reloads fit, under the same TypeIds.
+	auto registry = MakeLocalRegistry(limits);
+	SFakeModule module;
+	TypeId reloadable = InvalidTypeId;
+	TypeId mode = InvalidTypeId;
+	for (uint32 round = 0u; round < 100u; ++round)
+	{
+		ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SReloadTarget>(), module.Context), InvalidTypeId)
+			<< "round " << round << ": " << FString(registry->GetLastError()).CStr();
+		const TypeId id = registry->Register(*test::TypeDescOf<regtest::SReloadable>(), module.Context);
+		ASSERT_NE(id, InvalidTypeId) << "round " << round << ": " << FString(registry->GetLastError()).CStr();
+		registry->Finalize();
+		ASSERT_EQ(registry->GetErrorCount(), 0u) << "round " << round << ": " << FString(registry->GetLastError()).CStr();
+		ASSERT_TRUE(registry->IsBound(id) && registry->Get(id)->bFinalized) << "round " << round;
+		if (round == 0u)
+		{
+			reloadable = id;
+			mode = registry->Find("RegTest.ReloadMode").Type;
+		}
+		EXPECT_EQ(id, reloadable);
+		EXPECT_EQ(registry->Find("RegTest.ReloadMode").Type, mode);
+		registry->ReleaseModule(module.Context.Image);
+		ASSERT_FALSE(registry->IsBound(id));
+	}
+	EXPECT_EQ(registry->GetCount(), limits.MaxTypes);
+}
+
+TEST(TypeRegistryTest, ATypeThatOnlyDerivingRefusesRefusesTheTypesThatEmbedIt)
+{
+	// The outer type is registered (and so derived) first; its nested type is refused afterwards, for a computed tag
+	// that shadows its field. The outer type goes with it, naming the field.
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SLateOuter>(), module.Context), InvalidTypeId);
+	registry->Finalize();
+	const STypeInfo& inner = InfoOf(*registry, "RegTest.LateInner");
+	const STypeInfo& outer = InfoOf(*registry, "RegTest.LateOuter");
+	EXPECT_LT(outer.Id, inner.Id);
+	EXPECT_TRUE(inner.bRefused);
+	EXPECT_TRUE(outer.bRefused);
+	EXPECT_FALSE(outer.bFinalized);
+	EXPECT_FALSE(registry->IsBound(outer.Id));
+	const FString error(registry->GetLastError());
+	EXPECT_TRUE(error.Contains("RegTest.LateOuter") && error.Contains("'Inner'")) << error.CStr();
+}
+
+TEST(TypeRegistryTest, NoFieldOfADataAssetOrOfItsBasesIsSerializedAsBaseNorWasOnce)
+{
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+
+	// Through a base struct (a Plain type may have a field called base; a data asset deriving from it may not).
+	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SBaseNamed>(), module.Context), InvalidTypeId);
+	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SDerivedAsset>(), module.Context), InvalidTypeId);
+	registry->Finalize();
+	EXPECT_TRUE(registry->IsBound(registry->Find("RegTest.BaseNamed").Type));
+	EXPECT_TRUE(InfoOf(*registry, "RegTest.DerivedAsset").bRefused);
+	const FString error(registry->GetLastError());
+	EXPECT_TRUE(error.Contains("RegTest.DerivedAsset") && error.Contains("'base'") && error.Contains("RegTest.BaseNamed"))
+		<< error.CStr();
+
+	// As a former name.
+	EXPECT_EQ(registry->Register(*test::TypeDescOf<regtest::SFormerBase>(), module.Context), InvalidTypeId);
+	const FString formerError(registry->GetLastError());
+	EXPECT_TRUE(formerError.Contains("'Value'") && formerError.Contains("former name")) << formerError.CStr();
+}
+
+TEST(TypeRegistryTest, ABundleOnAnArrayOrAStructIsInheritedByItsSoftReferencesOnly)
+{
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SFxData>(), module.Context), InvalidTypeId);
+	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SBundled>(), module.Context), InvalidTypeId);
+	registry->Finalize();
+	const STypeInfo& bundled = InfoOf(*registry, "RegTest.Bundled");
+	ASSERT_TRUE(bundled.bBound && bundled.bFinalized) << FString(registry->GetLastError()).CStr();
+	EXPECT_EQ(bundled.Fields[0].Bundle, "UI");
+
+	const SReferenceInfo* icons = FindReference(bundled, "Icons");
+	ASSERT_NE(icons, nullptr);
+	EXPECT_EQ(icons->Bundle, "UI");
+	EXPECT_TRUE(icons->bMulti);
+	const SReferenceInfo* soft = FindReference(bundled, "Holder.Soft");
+	ASSERT_NE(soft, nullptr);
+	EXPECT_EQ(soft->Bundle, "Game");
+	const SReferenceInfo* hard = FindReference(bundled, "Holder.Hard");
+	ASSERT_NE(hard, nullptr);
+	EXPECT_TRUE(hard->Bundle.IsEmpty());   // a hard reference loads with its owner, in no bundle
+	EXPECT_TRUE(bundled.bHasBundles);
+}
+
+TEST(TypeRegistryTest, AKeyedArraysKeyMustNameAStringFieldOfItsElement)
+{
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SFxData>(), module.Context), InvalidTypeId);
+	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SBadKeyed>(), module.Context), InvalidTypeId);
+	registry->Finalize();
+#if FRT_WITH_EDITOR_DATA
+	EXPECT_TRUE(InfoOf(*registry, "RegTest.BadKeyed").bRefused);
+	const FString error(registry->GetLastError());
+	EXPECT_TRUE(error.Contains("'Modes'") && error.Contains("Nope")) << error.CStr();
+#else
+	// Without editor data the key field is not known (SFieldMeta), so the editor build is the one that refuses it.
+	EXPECT_TRUE(registry->IsBound(registry->Find("RegTest.BadKeyed").Type));
+#endif
+}
+
+TEST(TypeRegistryTest, ATypeWhoseDefaultCannotBeWrittenCookedIsRefused)
+{
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	ASSERT_NE(registry->Register(NoCookedHolderTypeDesc, module.Context), InvalidTypeId);
+	registry->Finalize();
+	EXPECT_TRUE(InfoOf(*registry, "RegTest.NoCookedHolder").bRefused);
+	const FString error(registry->GetLastError());
+	EXPECT_TRUE(error.Contains("RegTest.NoCookedHolder") && error.Contains("cooked")) << error.CStr();
+}
+
+TEST(TypeRegistryTest, AMemberTheDefaultConstructorLeavesAloneIsZeroInTheDefaults)
+{
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	const uint32 errorsBefore = registry->GetErrorCount();
+	const TypeId id = registry->Register(*test::TypeDescOf<regtest::SUninit>(), module.Context);
+	ASSERT_NE(id, InvalidTypeId);
+	registry->Finalize();
+	const STypeInfo& info = *registry->Get(id);
+	ASSERT_TRUE(info.bBound && info.bFinalized);
+	// Loose (int32) is zero, Set is 2; then no references.
+	const std::vector<uint8> expected { 0u, 0u, 0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
+	EXPECT_EQ(std::vector<uint8>(info.DefaultImage.begin(), info.DefaultImage.end()), expected);
+	const auto* instance = static_cast<const regtest::SUninit*>(registry->GetDefaultInstance(id));
+	ASSERT_NE(instance, nullptr);
+	EXPECT_EQ(instance->Loose, 0);
+#if FRT_BUILD_DEBUG
+	// Debug names the type: built over other bytes, its default differs.
+	EXPECT_EQ(registry->GetErrorCount(), errorsBefore + 1u);
+	EXPECT_TRUE(FString(registry->GetLastError()).Contains("RegTest.Uninit")) << FString(registry->GetLastError()).CStr();
+#else
+	EXPECT_EQ(registry->GetErrorCount(), errorsBefore);
+#endif
+}
+
+TEST(TypeRegistryTest, ADescriptorWhoseSizeIsNotItsKindsIsRefused)
+{
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	static constexpr STypeDesc bigInt { .Name = "RegTest.BigInt", .Kind = EKind::Int32, .Size = 16u, .Alignment = 4u };
+	EXPECT_EQ(registry->Register(bigInt, module.Context), InvalidTypeId);
+	EXPECT_TRUE(FString(registry->GetLastError()).Contains("malformed")) << FString(registry->GetLastError()).CStr();
+
+	static constexpr SEnumEntry wideEntries[] = { { "A", 0 } };
+	static constexpr SEnumDesc wideEnum { .Entries = wideEntries, .UnderlyingSize = 16u };
+	static constexpr STypeDesc wide { .Name = "RegTest.WideEnum", .Kind = EKind::Enum, .Size = 16u, .Alignment = 8u,
+		.Enum = &wideEnum };
+	EXPECT_EQ(registry->Register(wide, module.Context), InvalidTypeId);
+
+	static constexpr STypeDesc shortRef { .Kind = EKind::AssetRef, .Size = 4u, .Alignment = 4u,
+		.TargetTypeName = "RegTest.FxData" };
+	EXPECT_EQ(registry->Register(shortRef, module.Context), InvalidTypeId);
+	static constexpr STypeDesc shortRowRef { .Kind = EKind::RowRef, .Size = 8u, .Alignment = 8u,
+		.TargetTypeName = "RegTest.AmmoRow" };
+	EXPECT_EQ(registry->Register(shortRowRef, module.Context), InvalidTypeId);
+
+	// A scalar of its kind's own shape passes.
+	static constexpr STypeDesc otherInt { .Name = "RegTest.OtherInt", .Kind = EKind::Int32, .Size = 4u, .Alignment = 4u };
+	EXPECT_NE(registry->Register(otherInt, module.Context), InvalidTypeId);
+}
+
+TEST(TypeRegistryTest, ATypeTwoModulesShareStaysBoundWhenItsFirstRegistrantIsReleased)
+{
+	auto registry = MakeLocalRegistry();
+	SFakeModule first("RegTest.First");
+	SFakeModule second("RegTest.Second");
+	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SSharedA>(), first.Context), InvalidTypeId);
+	registry->Finalize();
+	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SSharedB>(), second.Context), InvalidTypeId);
+	registry->Finalize();
+	const TypeId array = registry->Find("Array<int32>").Type;
+	ASSERT_NE(array, InvalidTypeId);
+	EXPECT_EQ(registry->Get(array)->Module, "RegTest.First");
+
+	// The first module goes (first in, first out): the second's type keeps a bound field type, now its own.
+	registry->ReleaseModule(first.Context.Image);
+	EXPECT_TRUE(registry->VerifyReleased(first.Context.Image));
+	EXPECT_FALSE(registry->IsBound(registry->Find("RegTest.SharedA").Type));
+	const TypeId shared = registry->Find("RegTest.SharedB").Type;
+	ASSERT_TRUE(registry->IsBound(shared));
+	EXPECT_EQ(registry->Find("Array<int32>").Type, array);
+	ASSERT_TRUE(registry->IsBound(array));
+	EXPECT_EQ(registry->Get(array)->Module, "RegTest.Second");
+	EXPECT_NE(registry->Get(array)->Desc, nullptr);
+	EXPECT_TRUE(registry->Get(array)->bFinalized);
+	EXPECT_EQ(registry->Get(shared)->Fields[0].Type, array);
+
+	// And it goes with the second module.
+	registry->ReleaseModule(second.Context.Image);
+	EXPECT_FALSE(registry->IsBound(array));
+	EXPECT_EQ(registry->GetErrorCount(), 0u) << FString(registry->GetLastError()).CStr();
+}

@@ -484,3 +484,33 @@ TEST(ReflectMacrosTest, TheCookedEncodersCanonicalizeZerosAndNaNs)
 	cooked::WriteString(text, "ab");
 	EXPECT_EQ(text, (std::vector<uint8> { 2u, 0u, 0u, 0u, 'a', 'b' }));
 }
+
+TEST(ReflectMacrosTest, TooManyUpgradesOrComputedTagsAndABundleOnAHardReferenceDoNotCompile)
+{
+	// MakeTypeAttrs static_asserts these counts against the descriptor's room (32 each): an attribute beyond it is a
+	// compile error, never a silently dropped upgrader or column. The counts themselves, pinned here.
+	using meta::detail::SUpgradeAttr;
+	using TTag = meta::detail::TComputedTagAttr<macrotest::SWeapon>;
+	static_assert(frt::reflect::detail::UpgradeAttrCount<> == 0u);
+	static_assert(frt::reflect::detail::UpgradeAttrCount<SUpgradeAttr, meta::detail::SVersionAttr, SUpgradeAttr> == 2u);
+	static_assert(frt::reflect::detail::ComputedTagAttrCount<TTag, SUpgradeAttr, TTag, TTag> == 3u);
+	static_assert(frt::reflect::detail::UpgradeAttrCount<SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr,
+		SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr,
+		SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr,
+		SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr, SUpgradeAttr,
+		SUpgradeAttr> > frt::reflect::detail::MaxUpgrades);
+
+	// meta::Bundle (§10.3): a soft reference, a container of them, a struct field whose soft references inherit it; never
+	// a hard reference or a plain value.
+	static_assert(frt::reflect::detail::IsBundleField<assets::TSoftAssetRef<macrotest::SFxData>>);
+	static_assert(frt::reflect::detail::IsBundleField<assets::TSoftRowRef<macrotest::SAmmoRow>>);
+	static_assert(frt::reflect::detail::IsBundleField<TArray<assets::TSoftAssetRef<macrotest::SFxData>>>);
+	static_assert(frt::reflect::detail::IsBundleField<TStringMap<assets::TSoftAssetRef<macrotest::SFxData>>>);
+	static_assert(frt::reflect::detail::IsBundleField<std::optional<assets::TSoftRowRef<macrotest::SAmmoRow>>>);
+	static_assert(frt::reflect::detail::IsBundleField<macrotest::SFireMode>);
+	static_assert(!frt::reflect::detail::IsBundleField<assets::TAssetRef<macrotest::SFxData>>);
+	static_assert(!frt::reflect::detail::IsBundleField<TArray<assets::TRowRef<macrotest::SAmmoRow>>>);
+	static_assert(!frt::reflect::detail::IsBundleField<int32>);
+	static_assert(!frt::reflect::detail::IsBundleField<FString>);
+	SUCCEED();
+}

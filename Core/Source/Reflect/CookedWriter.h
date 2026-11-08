@@ -26,7 +26,7 @@
  * | float, double | f32/f64 little endian; -0.0 written as +0.0, every NaN as the one quiet NaN |
  * | FString | u32 byte length + UTF-8 |
  * | struct | its base's fields, then its fields in descriptor order (Transient never, EditorOnly not in the cook variant) |
- * | TArray | u32 count + elements (a meta::Keyed array sorted by its key field, ordinal) |
+ * | TArray | u32 count + elements, in order (a meta::Keyed array's key order is the document's: see WriteValue) |
  * | TStringMap | u32 count + (key string, value) in key byte order |
  * | std::optional | u8 present + value |
  * | asset reference | u32 import index (NullImportIndex = null) |
@@ -156,7 +156,8 @@ inline void WriteRowId (std::vector<uint8>& Out, uint64 RowId)
 /**
  * Where the typed walker sends a reference: the import index the cooked stream stores for Target (M6's builder keeps an
  * import table; the default value image numbers them in first-seen order). Flags: Hard for TAssetRef/TRowRef, Row for a
- * row reference, EditorOnly for a reference inside an EditorOnly field, NoCook's references never reach it as Hard.
+ * row reference, EditorOnly for a reference inside an EditorOnly or NoCook field (never Hard then), Bundle for a soft
+ * reference inside a field with meta::Bundle (a hard one is in no bundle, decision 19).
  */
 struct SReferenceSink
 {

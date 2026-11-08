@@ -41,6 +41,9 @@
  *
  * Finalize (FinalizeRegistrations) is incremental: it derives the side arrays of the types registered or rebound since
  * the last call (and of the types that embed them), never recomputing the others' - Core's side arrays are derived once.
+ * Each type keeps the pool slots it took: a rebind or a re-derive reuses them while they are large enough, so any number
+ * of module reloads (and Core-Test's scoped test types) uses the fixed pools no further than the largest version of
+ * each type did.
  * It resolves BaseName and every reference's TargetTypeName (an unknown target, or a row reference to a type that is not
  * a TableRow, refuses the type with a message naming its field), checks exhaustiveness in Debug (fields and
  * FRT_TRANSIENT members tile sizeof(T); on by default for every role but Plain), and derives per type: the schema record
@@ -99,7 +102,7 @@ struct SFieldInfo
 	EFieldFlags Flags = EFieldFlags::None;
 	FStringView Bundle;
 	std::span<const FStringView> FormerNames;
-	FStringView KeyField;                   // meta::Keyed; empty without editor data
+	FStringView KeyField;                   // meta::Keyed; empty without editor data, so only editor-side code reads it
 };
 
 // A computed tag as the registry keeps it (meta::ComputedTag); Desc->ComputedTags[i] holds its function while bound.
@@ -128,7 +131,7 @@ struct STagKeyInfo
 	assets::ETagType Type = assets::ETagType::None;
 	assets::ETagFlags Flags = assets::ETagFlags::None;   // MultiValue, CookTag, EditorOnly
 	TypeId ValueType = InvalidTypeId;       // the leaf's type: the enum of an Enum tag, a custom type, a tag's result
-	FStringView Unit;
+	FStringView Unit;                       // a field's meta::Unit is editor data (empty without it); a computed tag's is not
 	std::span<const uint16> FieldPath;
 	int32 ComputedTag = -1;
 	bool bHasDefault = false;
@@ -250,7 +253,8 @@ public:
 	// Main thread: derives the side arrays of the types registered or rebound since the last call.
 	void Finalize ();
 
-	// By name (byte for byte), then by FormerTypeNames.
+	// By name (byte for byte) and FormerTypeNames: a bound type of that name, else a bound type renamed from it, else the
+	// released stub of that name, else a released type renamed from it.
 	[[nodiscard]] STypeLookup Find (FStringView Name) const noexcept;
 	// Null for an id this registry never assigned.
 	[[nodiscard]] const STypeInfo* Get (TypeId Type) const noexcept;
@@ -262,7 +266,9 @@ public:
 
 	// The module-release barrier's ReleaseTypes/ReleaseModule work for Image (§6.7): default instances destroyed, every
 	// type the module registered (the closure included) a released-type stub, its side arrays kept. A type belongs to
-	// the module whose context registered it, or whose descriptor lies inside Image.
+	// the module whose context registered it, or whose descriptor lies inside Image. A type of Image that a bound type of
+	// another module still uses (a container or reference both name, a struct both define: the first registrant owned
+	// it) is rebound at once with that module's copy of its descriptor, under the same TypeId, and finalized.
 	void ReleaseModule (const platform::SModuleImage& Image);
 	// The barrier's Verify phase (Debug; any build that calls it): asserts that no entry - descriptor, every copied
 	// name, default instance, side array - keeps a pointer into Image. True when nothing was found.
@@ -331,9 +337,10 @@ inline constexpr FStringLiteral DataTableName = "frt.DataTable";
  * The schema record's hashes (design §6.3.1; Reflect/TypeHashes.cpp), over the registry's copy of a type, never its
  * descriptor. Each is BLAKE3-160 in derive-key mode under its own context ("FRT reflect schema v1", ...), so the bytes
  * below are frozen by a golden test (Core-Test/Reflect/TypeHashTest.cpp) and changing them is a format change.
- * - SchemaHash (dev and cook): names, kinds, versions, element and target names, enum entries, the base's schema and the
- *   keyed-array key field, closed over nested types (a type met again below itself contributes its name only); the cook
- *   variant leaves out EditorOnly fields. No offsets: the cooked stream is descriptor-ordered.
+ * - SchemaHash (dev and cook): names, kinds, versions, element and target names, enum entries and the base's schema,
+ *   closed over nested types (a type met again below itself contributes its name only); the dev variant adds the
+ *   keyed-array key field (editor data), the cook variant leaves out EditorOnly fields. No offsets: the cooked stream is
+ *   descriptor-ordered. Nothing but the dev variant depends on the build configuration.
  * - LayoutHash: the dev SchemaHash's walk plus each type's size and alignment and each field's offset and size,
  *   FRT_TRANSIENT members included (in-place rows, §8.13).
  * - DefaultsHash: the type's cook-variant default value image (STypeInfo::DefaultImage) and the version and upgrader

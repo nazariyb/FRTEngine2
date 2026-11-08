@@ -9,7 +9,9 @@
 
 #include <memory>
 #include <optional>
+#include <vector>
 
+#include "Reflect/CookedWriter.h"
 #include "Reflect/ReflectMacros.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -82,6 +84,18 @@ struct SEnumUser
 {
 	EKindB Kind = EKindB::Light;
 };
+
+struct SKeyedMode
+{
+	FString Name;
+	int32 Rate = 0;
+};
+
+// A keyed array whose default elements are out of key order: its cook hashes must not depend on editor data.
+struct SKeyedGolden
+{
+	TArray<SKeyedMode> Modes { SKeyedMode { FString("burst"), 3 }, SKeyedMode { FString("auto"), 9 } };
+};
 }
 
 FRT_DECLARE_ENUM_REFLECTION(hashtest::EKindA, FRT_ENUM_ENTRY(hashtest::EKindA, Light), FRT_ENUM_ENTRY(hashtest::EKindA, Heavy));
@@ -98,6 +112,8 @@ FRT_DECLARE_TYPE(hashtest::SZeroNegative, "HashTest.Zero");
 FRT_DECLARE_TYPE(hashtest::SWithNotes, "HashTest.Notes");
 FRT_DECLARE_TYPE(hashtest::SWithoutNotes, "HashTest.Notes");
 FRT_DECLARE_TYPE(hashtest::SEnumUser, "HashTest.EnumUser");
+FRT_DECLARE_TYPE(hashtest::SKeyedMode, "HashTest.KeyedMode");
+FRT_DECLARE_TYPE(hashtest::SKeyedGolden, "HashTest.KeyedGolden");
 
 FRT_REFLECT_STRUCT(hashtest::SGolden, meta::DataAsset)
 	FRT_FIELD(Count)
@@ -153,6 +169,15 @@ FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(hashtest::SEnumUser)
 	FRT_FIELD(Kind)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(hashtest::SKeyedMode)
+	FRT_FIELD(Name)
+	FRT_FIELD(Rate)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(hashtest::SKeyedGolden, meta::DataAsset)
+	FRT_FIELD(Modes, meta::Keyed("Name"))
 FRT_REFLECT_END()
 
 
@@ -261,4 +286,32 @@ TEST(TypeHashTest, TheHashEncodingsAreFrozen)
 	// LayoutHash over a type whose layout depends on no container's size.
 	const SHashRegistry pod(TTypeDescOf<hashtest::SPod>::Value);
 	EXPECT_EQ(Hex(pod.Schema().LayoutHash), "668e842f2dae0499e59ab9fe7e4072c17292a512");
+}
+
+TEST(TypeHashTest, AKeyedArrayHashesTheSameCookSchemaLayoutAndDefaultsInEveryBuild)
+{
+	// The key field is editor data (SFieldMeta): only the dev SchemaHash may see it. These values hold in Debug,
+	// Development and Release alike (Release has no editor data), so a cooked chunk's hashes match the runtime's.
+	FRT_TEST_MEMORY_POOL();
+	const SHashRegistry keyed(TTypeDescOf<hashtest::SKeyedGolden>::Value);
+	ASSERT_TRUE(keyed.Registry->IsBound(keyed.Type)) << FString(keyed.Registry->GetLastError()).CStr();
+	const SSchemaRecord& schema = keyed.Schema();
+	EXPECT_EQ(Hex(schema.SchemaHashCook), "bfc3e369fc1cb4de05f7f16a66066414112596b6");
+	EXPECT_EQ(Hex(schema.LayoutHash), "ef92dac4f976291cadc9b1819c6b30eff5d3c279");
+	EXPECT_EQ(Hex(schema.DefaultsHash), "857d9a5d0273ee52216979776f136ead721b1e2d");
+#if FRT_WITH_EDITOR_DATA
+	EXPECT_EQ(keyed.Registry->Get(keyed.Type)->Fields[0].KeyField, "Name");
+	// The dev variant is the one that says the array is keyed.
+	EXPECT_EQ(Hex(schema.SchemaHashDev), "4e8d8e31a70b6c46bab5d77334c9aafe47595ae0");
+#endif
+	// The default image keeps the elements as the constructor filled them ("burst" first), in every build.
+	std::vector<uint8> expected;
+	cooked::WriteCount(expected, 2u);
+	cooked::WriteString(expected, "burst");
+	cooked::WriteInteger(expected, 3u, 4u);
+	cooked::WriteString(expected, "auto");
+	cooked::WriteInteger(expected, 9u, 4u);
+	cooked::WriteCount(expected, 0u);   // no references
+	const std::span<const uint8> image = keyed.Registry->Get(keyed.Type)->DefaultImage;
+	EXPECT_EQ(std::vector<uint8>(image.begin(), image.end()), expected);
 }

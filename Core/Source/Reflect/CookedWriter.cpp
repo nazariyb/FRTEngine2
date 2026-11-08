@@ -29,18 +29,7 @@ struct SWriter
 		return Sink.ImportIndex != nullptr ? Sink.ImportIndex(Sink.User, Target, Flags) : 0u;
 	}
 
-	// The string value of a keyed array element's key field (an FString field of the element struct), for the sort.
-	[[nodiscard]] FStringView GetKey (const STypeInfo& Element, uint32 KeyIndex, const void* Value) const noexcept
-	{
-		if (KeyIndex == ~0u)
-		{
-			return FStringView();
-		}
-		const uint8* bytes = static_cast<const uint8*>(Value) + Element.Fields[KeyIndex].Offset;
-		return reinterpret_cast<const FString*>(bytes)->View();
-	}
-
-	bool Write (TypeId Type, const void* Value, assets::EDepFlags Flags, FStringView KeyField, uint32 Depth)
+	bool Write (TypeId Type, const void* Value, assets::EDepFlags Flags, uint32 Depth)
 	{
 		const STypeInfo* info = Registry.Get(Type);
 		if (info == nullptr || Depth > MaxDepth)
@@ -87,7 +76,7 @@ struct SWriter
 		}
 		case EKind::Struct:
 		{
-			if (info->Base != InvalidTypeId && !Write(info->Base, Value, Flags, FStringView(), Depth + 1u))
+			if (info->Base != InvalidTypeId && !Write(info->Base, Value, Flags, Depth + 1u))
 			{
 				return false;
 			}
@@ -111,7 +100,7 @@ struct SWriter
 				{
 					fieldFlags |= assets::EDepFlags::EditorOnly;
 				}
-				if (!Write(field.Type, static_cast<const uint8*>(Value) + field.Offset, fieldFlags, field.KeyField, Depth + 1u))
+				if (!Write(field.Type, static_cast<const uint8*>(Value) + field.Offset, fieldFlags, Depth + 1u))
 				{
 					return false;
 				}
@@ -129,35 +118,15 @@ struct SWriter
 			if (info->Kind == EKind::Optional)
 			{
 				WritePresent(Out, count != 0u);
-				return count == 0u || Write(info->Element, ops->GetElement(Value, 0u), Flags, FStringView(), Depth + 1u);
+				return count == 0u || Write(info->Element, ops->GetElement(Value, 0u), Flags, Depth + 1u);
 			}
+			// In the instance's order. A meta::Keyed array is not sorted here: its key field is editor data (SFieldMeta), so a
+			// sort would make the bytes, and DefaultsHash with them, differ between builds with and without editor data.
+			// Key order is the document's (E5's tree-to-cooked walker writes a keyed mapping in its sorted key order).
 			WriteCount(Out, count);
-			std::vector<const void*> elements(count);
 			for (uint32 i = 0u; i < count; ++i)
 			{
-				elements[i] = ops->GetElement(Value, i);
-			}
-			// A keyed array is written sorted by its key field (ordinal), however it was filled.
-			const STypeInfo* element = Registry.Get(info->Element);
-			if (!KeyField.IsEmpty() && element != nullptr && element->Kind == EKind::Struct)
-			{
-				uint32 keyIndex = ~0u;
-				for (uint32 i = 0u; i < element->Fields.size(); ++i)
-				{
-					const STypeInfo* keyType = Registry.Get(element->Fields[i].Type);
-					if (element->Fields[i].Name == KeyField && keyType != nullptr && keyType->Kind == EKind::String)
-					{
-						keyIndex = i;
-					}
-				}
-				std::stable_sort(elements.begin(), elements.end(), [&] (const void* A, const void* B)
-				{
-					return GetKey(*element, keyIndex, A) < GetKey(*element, keyIndex, B);
-				});
-			}
-			for (const void* item : elements)
-			{
-				if (!Write(info->Element, item, Flags, FStringView(), Depth + 1u))
+				if (!Write(info->Element, ops->GetElement(Value, i), Flags, Depth + 1u))
 				{
 					return false;
 				}
@@ -185,7 +154,7 @@ struct SWriter
 			{
 				SVisit& state = *static_cast<SVisit*>(User);
 				WriteString(state.Writer->Out, Key);
-				state.bOk = state.Writer->Write(state.Element, Element, state.Flags, FStringView(), state.Depth + 1u) && state.bOk;
+				state.bOk = state.Writer->Write(state.Element, Element, state.Flags, state.Depth + 1u) && state.bOk;
 			});
 			return visit.bOk;
 		}
@@ -193,8 +162,16 @@ struct SWriter
 		{
 			assets::SAssetId64 target;
 			std::memcpy(&target.Value, Value, sizeof(target.Value));
-			const assets::EDepFlags flags = info->Kind == EKind::AssetRef && !HasAnyFlags(Flags, assets::EDepFlags::EditorOnly)
-				? Flags | assets::EDepFlags::Hard : Flags;
+			// A bundle is a soft reference's (decision 19): a hard one under a bundled field drops it.
+			assets::EDepFlags flags = Flags;
+			if (info->Kind == EKind::AssetRef)
+			{
+				flags &= ~assets::EDepFlags::Bundle;
+				if (!HasAnyFlags(Flags, assets::EDepFlags::EditorOnly))
+				{
+					flags |= assets::EDepFlags::Hard;
+				}
+			}
 			WriteImportIndex(Out, ImportIndex(target, flags));
 			return true;
 		}
@@ -205,9 +182,13 @@ struct SWriter
 			std::memcpy(&table.Value, Value, sizeof(table.Value));
 			std::memcpy(&rowId, static_cast<const uint8*>(Value) + sizeof(uint64), sizeof(rowId));
 			assets::EDepFlags flags = Flags | assets::EDepFlags::Row;
-			if (info->Kind == EKind::RowRef && !HasAnyFlags(Flags, assets::EDepFlags::EditorOnly))
+			if (info->Kind == EKind::RowRef)
 			{
-				flags |= assets::EDepFlags::Hard;
+				flags &= ~assets::EDepFlags::Bundle;
+				if (!HasAnyFlags(Flags, assets::EDepFlags::EditorOnly))
+				{
+					flags |= assets::EDepFlags::Hard;
+				}
 			}
 			WriteImportIndex(Out, ImportIndex(table, flags));
 			WriteRowId(Out, rowId);
@@ -234,6 +215,6 @@ bool WriteValue (const CTypeRegistry& Registry, TypeId Type, const void* Value, 
 	std::vector<uint8>& Out)
 {
 	SWriter writer { Registry, Variant, Sink, Out };
-	return Value != nullptr && writer.Write(Type, Value, assets::EDepFlags {}, FStringView(), 0u);
+	return Value != nullptr && writer.Write(Type, Value, assets::EDepFlags {}, 0u);
 }
 }

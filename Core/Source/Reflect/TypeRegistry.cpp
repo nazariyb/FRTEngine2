@@ -24,14 +24,34 @@ constexpr uint32 MaxPathText = 1024u;
 constexpr uint32 MaxDefaultText = 1024u;
 constexpr uint32 InvalidIndex = ~0u;
 
-// What the registry keeps per type beyond the public STypeInfo.
+// A block of pool slots a type owns: taken once, reused by every later registration and finalize of the type while it is
+// large enough, so module reloads and test scopes do not use the fixed pools up.
+template <typename T>
+struct TSlots
+{
+	T* Data = nullptr;
+	uint32 Capacity = 0u;
+};
+
+// What the registry keeps per type beyond the public STypeInfo. Every array STypeInfo shows lives in one of the type's
+// own slot blocks. A rebind or re-derive overwrites a block in place: both run on the main thread inside the module
+// barrier (§6.7), when no reader holds the old contents.
 struct SEntry
 {
 	uint32 Module = InvalidIndex;
 	uint64 Fingerprint = 0u;
 	void* DefaultInstance = nullptr;
-	SFieldInfo* FieldSlots = nullptr;   // the type's field storage: reused on a rebind when it is large enough
-	uint32 FieldCapacity = 0u;
+	TSlots<SFieldInfo> FieldSlots;
+	TSlots<FStringView> FormerTypeNameSlots;
+	TSlots<FStringView> FieldFormerNameSlots;   // every field's former names, one block
+	TSlots<uint32> VersionSlots;
+	TSlots<SComputedTagInfo> ComputedTagSlots;
+	TSlots<SEnumEntryInfo> EnumEntrySlots;
+	TSlots<STagKeyInfo> TagKeySlots;
+	TSlots<SReferenceInfo> ReferenceSlots;
+	TSlots<uint16> PathSlots;                   // every tag key's and reference's field path, one block
+	TSlots<TypeId> ClosureSlots;
+	TSlots<uint8> DefaultImageSlots;
 	bool bDirty = false;
 };
 
@@ -67,6 +87,22 @@ struct TPool
 		T* first = &Items[Count];
 		Count += N;
 		return first;
+	}
+
+	// N slots for a type: its own block when that holds N, else a new block that becomes its own. Null when the pool is
+	// full (and possibly when N is 0: callers test N first).
+	[[nodiscard]] T* Take (TSlots<T>& Slots, uint32 N) noexcept
+	{
+		if (N <= Slots.Capacity)
+		{
+			return Slots.Data;
+		}
+		T* fresh = Allocate(N);
+		if (fresh != nullptr)
+		{
+			Slots = TSlots<T> { fresh, N };
+		}
+		return fresh;
 	}
 };
 
@@ -422,18 +458,15 @@ struct CTypeRegistry::SStorage
 
 	// ---- lists ----
 
-	[[nodiscard]] bool CopyNames (std::span<const FStringLiteral> Names, std::span<const FStringView>& Out)
+	// Names interned into Slots (room for all of them), Out viewing them. False when NAMES is full.
+	[[nodiscard]] bool CopyNames (std::span<const FStringLiteral> Names, FStringView* Slots, std::span<const FStringView>& Out)
 	{
 		Out = {};
 		if (Names.empty())
 		{
 			return true;
 		}
-		FStringView* slots = NameLists.Allocate(static_cast<uint32>(Names.size()));
-		if (slots == nullptr)
-		{
-			return false;
-		}
+		FStringView* slots = Slots;
 		for (size_t i = 0u; i < Names.size(); ++i)
 		{
 			bool bFull = false;
@@ -497,6 +530,9 @@ private:
 
 	void CollectDirty ();
 	void Resolve ();
+	// The checks that need resolved types: no field serialized as `base` anywhere in a data asset's base chain (§6.4), and
+	// every meta::Keyed key naming a string field of the array's element. False (with the message) when one fails.
+	[[nodiscard]] bool CheckStructFields (TypeId Id);
 	void PropagateRefusals ();
 	void CheckExhaustive (TypeId Id);
 	void DeriveClosure (TypeId Id);
@@ -515,6 +551,13 @@ void CFinalizer::Run ()
 		return;
 	}
 	Resolve();
+	for (const TypeId id : Dirty)
+	{
+		if (!Info(id).bRefused && Info(id).Kind == EKind::Struct && !CheckStructFields(id))
+		{
+			Refuse(id);
+		}
+	}
 	PropagateRefusals();
 	for (const TypeId id : Dirty)
 	{
@@ -539,6 +582,9 @@ void CFinalizer::Run ()
 			DeriveDefaults(id);
 		}
 	}
+	// Deriving can refuse a type too (two tag keys of one name, a path too deep, a full table, an unwritable default):
+	// every type that uses it is refused with it before anything is hashed or marked finalized.
+	PropagateRefusals();
 	for (const TypeId id : Dirty)
 	{
 		STypeInfo& info = Info(id);
@@ -652,6 +698,77 @@ void CFinalizer::Resolve ()
 			info.Target = target;
 		}
 	}
+}
+
+bool CFinalizer::CheckStructFields (TypeId Id)
+{
+	const STypeInfo& info = Info(Id);
+
+	// A data asset's document root holds its fields and its bases' fields side by side with `base:`, the inheritance key:
+	// none of them may be read or written under that name, now or as a former name.
+	if (info.Role == ETypeRole::DataAsset)
+	{
+		TypeId level = Id;
+		for (uint32 depth = 0u; level != InvalidTypeId && depth <= MaxRegisterDepth; ++depth)
+		{
+			const STypeInfo& levelInfo = Info(level);
+			for (const SFieldInfo& field : levelInfo.Fields)
+			{
+				if (HasAnyFlags(field.Flags, EFieldFlags::Transient))
+				{
+					continue;
+				}
+				bool bBase = field.Name == "base";
+				for (const FStringView former : field.FormerNames)
+				{
+					bBase = bBase || former == "base";
+				}
+				if (bBase)
+				{
+					S.Fail("type '{}': field '{}'{}: a data asset field cannot be serialized as 'base', the inheritance key "
+						"(§6.4), not even as a former name", info.Name, field.Name,
+						level == Id ? FString() : FString::Format(" (of its base '{}')", levelInfo.Name));
+					return false;
+				}
+			}
+			level = levelInfo.Base;
+		}
+	}
+
+#if FRT_WITH_EDITOR_DATA
+	// meta::Keyed("Key"): the element struct has a string field of that name (KeyField exists with editor data only).
+	for (const SFieldInfo& field : info.Fields)
+	{
+		if (field.KeyField.IsEmpty())
+		{
+			continue;
+		}
+		const STypeInfo* array = field.Type != InvalidTypeId ? &Info(field.Type) : nullptr;
+		const STypeInfo* element = array != nullptr && array->Kind == EKind::Array && array->Element != InvalidTypeId
+			? &Info(array->Element) : nullptr;
+		bool bFound = false;
+		for (TypeId level = element != nullptr && element->Kind == EKind::Struct ? element->Id : InvalidTypeId;
+			level != InvalidTypeId && !bFound; level = Info(level).Base)
+		{
+			for (const SFieldInfo& keyField : Info(level).Fields)
+			{
+				if (keyField.Name == field.KeyField && !HasAnyFlags(keyField.Flags, EFieldFlags::Transient)
+					&& keyField.Type != InvalidTypeId && Info(keyField.Type).Kind == EKind::String)
+				{
+					bFound = true;
+					break;
+				}
+			}
+		}
+		if (!bFound)
+		{
+			S.Fail("type '{}': field '{}': meta::Keyed(\"{}\") names no string field of the array's element struct", info.Name,
+				field.Name, field.KeyField);
+			return false;
+		}
+	}
+#endif
+	return true;
 }
 
 TypeId CFinalizer::FindBrokenType (TypeId Id, uint32 Depth) const noexcept
@@ -866,7 +983,7 @@ void CFinalizer::DeriveClosure (TypeId Id)
 	info.bWorkerConstructible = bWorker;
 	info.bHasFunctions = bFunctions;
 
-	TypeId* slots = S.Closures.Allocate(static_cast<uint32>(closure.size()));
+	TypeId* slots = S.Closures.Take(S.Entries[Id].ClosureSlots, static_cast<uint32>(closure.size()));
 	if (slots == nullptr && !closure.empty())
 	{
 		S.Fail("type '{}': the code-type closure table is full ({} entries)", info.Name, S.Closures.Capacity);
@@ -1113,7 +1230,9 @@ struct SFieldWalk
 		SReference reference;
 		reference.Info.Kind = info.Kind;
 		reference.Info.Target = info.Target;
-		reference.Info.Bundle = Context.Bundle;
+		// A bundle names soft references only: a hard one under a bundled struct or array loads with its owner anyway.
+		const bool bSoft = info.Kind == EKind::SoftAssetRef || info.Kind == EKind::SoftRowRef;
+		reference.Info.Bundle = bSoft ? Context.Bundle : FStringView();
 		reference.Info.Flags = Field.Flags | (Context.Inherited & (EFieldFlags::EditorOnly | EFieldFlags::NoCook));
 		reference.Info.bMulti = Context.bMulti;
 		reference.Path = FString(GetPath());
@@ -1221,27 +1340,36 @@ void CFinalizer::DeriveTagsAndReferences (TypeId Id)
 		}
 	}
 
-	STagKeyInfo* keys = S.TagKeys.Allocate(static_cast<uint32>(walk.Keys.size()));
-	SReferenceInfo* references = S.References.Allocate(static_cast<uint32>(walk.References.size()));
-	if ((keys == nullptr && !walk.Keys.empty()) || (references == nullptr && !walk.References.empty()))
+	SEntry& entry = S.Entries[Id];
+	uint32 pathEntries = 0u;
+	for (const SFieldWalk::SKey& key : walk.Keys)
 	{
-		S.Fail("type '{}': the tag key or reference table is full", info.Name);
+		pathEntries += static_cast<uint32>(key.FieldPath.size());
+	}
+	for (const SFieldWalk::SReference& reference : walk.References)
+	{
+		pathEntries += static_cast<uint32>(reference.FieldPath.size());
+	}
+	STagKeyInfo* keys = S.TagKeys.Take(entry.TagKeySlots, static_cast<uint32>(walk.Keys.size()));
+	SReferenceInfo* references = S.References.Take(entry.ReferenceSlots, static_cast<uint32>(walk.References.size()));
+	uint16* paths = S.Paths.Take(entry.PathSlots, pathEntries);
+	if ((keys == nullptr && !walk.Keys.empty()) || (references == nullptr && !walk.References.empty())
+		|| (paths == nullptr && pathEntries != 0u))
+	{
+		S.Fail("type '{}': the tag key, reference or field-path table is full", info.Name);
 		Refuse(Id);
 		return;
 	}
 	bool bFull = false;
-	const auto copyPath = [this, &bFull] (const std::vector<uint16>& Path) -> std::span<const uint16>
+	uint32 pathCursor = 0u;
+	const auto copyPath = [paths, &pathCursor] (const std::vector<uint16>& Path) -> std::span<const uint16>
 	{
 		if (Path.empty())
 		{
 			return {};
 		}
-		uint16* slots = S.Paths.Allocate(static_cast<uint32>(Path.size()));
-		if (slots == nullptr)
-		{
-			bFull = true;
-			return {};
-		}
+		uint16* slots = paths + pathCursor;
+		pathCursor += static_cast<uint32>(Path.size());
 		std::copy(Path.begin(), Path.end(), slots);
 		return std::span<const uint16>(slots, Path.size());
 	};
@@ -1267,7 +1395,7 @@ void CFinalizer::DeriveTagsAndReferences (TypeId Id)
 	}
 	if (bFull)
 	{
-		S.Fail("type '{}': NAMES or the field-path table is full", info.Name);
+		S.Fail("type '{}': NAMES is full", info.Name);
 		Refuse(Id);
 		return;
 	}
@@ -1320,6 +1448,29 @@ struct SDefaultReferences
 }
 }
 
+// An instance of a bound struct type built over memory filled with Fill (CRT memory, aligned): a member the default
+// constructor leaves alone holds Fill's bytes, never whatever the heap held. Null when out of memory.
+void* ConstructFilled (const STypeInfo& Info, uint8 Fill) noexcept
+{
+	const size_t size = Info.Size == 0u ? 1u : Info.Size;
+	void* instance = ::operator new(size, std::align_val_t { Info.Alignment == 0u ? 1u : Info.Alignment }, std::nothrow);
+	if (instance != nullptr)
+	{
+		std::memset(instance, Fill, size);
+		Info.Desc->Construct(instance);
+	}
+	return instance;
+}
+
+void DestroyFilled (const STypeInfo& Info, void* Instance) noexcept
+{
+	if (Info.Desc != nullptr && Info.Desc->Destruct != nullptr)
+	{
+		Info.Desc->Destruct(Instance);
+	}
+	::operator delete(Instance, std::align_val_t { Info.Alignment == 0u ? 1u : Info.Alignment });
+}
+
 void CFinalizer::DeriveDefaults (TypeId Id)
 {
 	STypeInfo& info = Info(Id);
@@ -1329,18 +1480,40 @@ void CFinalizer::DeriveDefaults (TypeId Id)
 	{
 		return;
 	}
-	const std::align_val_t alignment { static_cast<size_t>(info.Alignment == 0u ? 1u : info.Alignment) };
-	void* instance = ::operator new(info.Size == 0u ? 1u : info.Size, alignment, std::nothrow);
+	void* instance = ConstructFilled(info, 0x00u);
 	if (instance == nullptr)
 	{
 		return;
 	}
-	desc->Construct(instance);
 
 	std::vector<uint8> image;
 	SDefaultReferences referencesSeen;
 	const cooked::SReferenceSink sink { &referencesSeen, &SDefaultReferences::ImportIndex };
-	(void)cooked::WriteValue(Registry, Id, instance, cooked::EVariant::Cook, sink, image);
+	if (!cooked::WriteValue(Registry, Id, instance, cooked::EVariant::Cook, sink, image))
+	{
+		DestroyFilled(info, instance);
+		S.Fail("type '{}': its default value cannot be written in the cooked format (a custom type without WriteCooked, or "
+			"a container without its ops)", info.Name);
+		Refuse(Id);
+		return;
+	}
+#if FRT_BUILD_DEBUG
+	// A member the default constructor leaves uninitialized would put whatever the memory held into the image (zeroes
+	// above, so every build agrees): built again over 0xFF bytes, the image must not change.
+	if (void* other = ConstructFilled(info, 0xFFu); other != nullptr)
+	{
+		std::vector<uint8> otherImage;
+		SDefaultReferences otherReferences;
+		const cooked::SReferenceSink otherSink { &otherReferences, &SDefaultReferences::ImportIndex };
+		const bool bWritten = cooked::WriteValue(Registry, Id, other, cooked::EVariant::Cook, otherSink, otherImage);
+		DestroyFilled(info, other);
+		if (!bWritten || otherImage != image)
+		{
+			S.Fail("type '{}': its default constructor leaves a member uninitialized (the default value depends on the "
+				"memory it is built in)", info.Name);
+		}
+	}
+#endif
 	// The references the defaults hold, after the image, which numbers them in first-seen order.
 	cooked::WriteCount(image, static_cast<uint32>(referencesSeen.Ids.size()));
 	for (const uint64 target : referencesSeen.Ids)
@@ -1468,10 +1641,9 @@ void CFinalizer::DeriveDefaults (TypeId Id)
 		}
 	}
 
-	desc->Destruct(instance);
-	::operator delete(instance, alignment);
+	DestroyFilled(info, instance);
 
-	uint8* bytes = S.DefaultBytes.Allocate(static_cast<uint32>(image.size()));
+	uint8* bytes = S.DefaultBytes.Take(S.Entries[Id].DefaultImageSlots, static_cast<uint32>(image.size()));
 	if ((bytes == nullptr && !image.empty()) || bFull)
 	{
 		S.Fail("type '{}': the default image table or NAMES is full", info.Name);
@@ -1724,12 +1896,39 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 		s.RebuildNameIndex();
 	}
 
-	// The shape a descriptor of each kind must have.
-	if ((Desc.Kind == EKind::Struct && (Desc.Size == 0u || Desc.Alignment == 0u))
-		|| ((Desc.Kind == EKind::Enum || Desc.Kind == EKind::Flags) && Desc.Enum == nullptr)
-		|| (Desc.Kind == EKind::Custom && Desc.Custom == nullptr))
+	// The shape a descriptor of each kind must have: the walkers copy a scalar's, enum's or reference's bytes by the size
+	// the descriptor states, so a size that is not the kind's own is refused here, not trusted there.
+	const auto isMalformed = [&Desc] () noexcept
 	{
-		s.Fail("type '{}': a malformed {} descriptor (size, enum table or custom ops missing)", name, enum_::ToString(Desc.Kind));
+		switch (Desc.Kind)
+		{
+		case EKind::Struct:
+			return Desc.Size == 0u || Desc.Alignment == 0u;
+		case EKind::Enum: case EKind::Flags:
+		{
+			const uint32 underlying = Desc.Enum != nullptr ? Desc.Enum->UnderlyingSize : 0u;
+			return (underlying != 1u && underlying != 2u && underlying != 4u && underlying != 8u) || Desc.Size != underlying
+				|| Desc.Alignment == 0u || Desc.Alignment > underlying;
+		}
+		case EKind::AssetRef: case EKind::SoftAssetRef:
+			return Desc.Size != 8u || Desc.Alignment == 0u;
+		case EKind::RowRef: case EKind::SoftRowRef:
+			return Desc.Size != 16u || Desc.Alignment == 0u;
+		case EKind::Custom:
+			return Desc.Custom == nullptr || Desc.Size == 0u || Desc.Alignment == 0u;
+		default:
+			if (IsScalarKind(Desc.Kind))
+			{
+				const STypeDesc* scalar = GetScalarTypeDesc(Desc.Kind);
+				return scalar == nullptr || Desc.Size != scalar->Size || Desc.Alignment != scalar->Alignment;
+			}
+			return false;
+		}
+	};
+	if (isMalformed())
+	{
+		s.Fail("type '{}': a malformed {} descriptor (its size or alignment is not its kind's, or its enum table or custom "
+			"ops are missing)", name, enum_::ToString(Desc.Kind));
 		return refuse();
 	}
 
@@ -1751,7 +1950,10 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 		}
 	}
 
-	if (!s.CopyNames(Desc.FormerTypeNames, info.FormerTypeNames))
+	const uint32 formerTypeNameCount = static_cast<uint32>(Desc.FormerTypeNames.size());
+	FStringView* formerTypeNameSlots = s.NameLists.Take(entry.FormerTypeNameSlots, formerTypeNameCount);
+	if ((formerTypeNameSlots == nullptr && formerTypeNameCount != 0u)
+		|| !s.CopyNames(Desc.FormerTypeNames, formerTypeNameSlots, info.FormerTypeNames))
 	{
 		s.Fail("type '{}': the name-list table or NAMES is full", name);
 		return refuse();
@@ -1766,7 +1968,7 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 	}
 	if (!Desc.Upgrades.empty())
 	{
-		uint32* versions = s.Versions.Allocate(static_cast<uint32>(Desc.Upgrades.size()));
+		uint32* versions = s.Versions.Take(entry.VersionSlots, static_cast<uint32>(Desc.Upgrades.size()));
 		if (versions == nullptr)
 		{
 			s.Fail("type '{}': the upgrader table is full", name);
@@ -1787,7 +1989,7 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 
 	if (Desc.Enum != nullptr && (Desc.Kind == EKind::Enum || Desc.Kind == EKind::Flags))
 	{
-		SEnumEntryInfo* entries = s.EnumEntries.Allocate(static_cast<uint32>(Desc.Enum->Entries.size()));
+		SEnumEntryInfo* entries = s.EnumEntries.Take(entry.EnumEntrySlots, static_cast<uint32>(Desc.Enum->Entries.size()));
 		if (entries == nullptr && !Desc.Enum->Entries.empty())
 		{
 			s.Fail("type '{}': the enum entry table is full ({} entries)", name, s.EnumEntries.Capacity);
@@ -1805,7 +2007,7 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 
 	if (!Desc.ComputedTags.empty())
 	{
-		SComputedTagInfo* tags = s.ComputedTags.Allocate(static_cast<uint32>(Desc.ComputedTags.size()));
+		SComputedTagInfo* tags = s.ComputedTags.Take(entry.ComputedTagSlots, static_cast<uint32>(Desc.ComputedTags.size()));
 		if (tags == nullptr)
 		{
 			s.Fail("type '{}': the computed tag table is full", name);
@@ -1857,9 +2059,16 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 				s.Fail("type '{}': field '{}' lies outside the struct", name, fieldName);
 				return refuse();
 			}
-			if (Desc.Role == ETypeRole::DataAsset && fieldName == "base" && !HasAnyFlags(field.Flags, EFieldFlags::Transient))
+			// (Finalize checks the base chain too, once bases are resolved.)
+			bool bBaseName = fieldName == "base";
+			for (const FStringLiteral& former : field.FormerNames)
 			{
-				s.Fail("type '{}': a data asset field cannot be serialized as 'base', the inheritance key (§6.4)", name);
+				bBaseName = bBaseName || FStringView(former) == "base";
+			}
+			if (Desc.Role == ETypeRole::DataAsset && bBaseName && !HasAnyFlags(field.Flags, EFieldFlags::Transient))
+			{
+				s.Fail("type '{}': field '{}': a data asset field cannot be serialized as 'base', the inheritance key (§6.4), "
+					"not even as a former name", name, fieldName);
 				return refuse();
 			}
 			bool bClash = false;
@@ -1892,18 +2101,24 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 		}
 
 		// Storage: the entry's own slots when they are large enough (a rebind), else new ones.
-		SFieldInfo* fields = entry.FieldCapacity >= Desc.Fields.size() ? entry.FieldSlots : nullptr;
+		SFieldInfo* fields = s.Fields.Take(entry.FieldSlots, static_cast<uint32>(Desc.Fields.size()));
 		if (fields == nullptr)
 		{
-			fields = s.Fields.Allocate(static_cast<uint32>(Desc.Fields.size()));
-			if (fields == nullptr)
-			{
-				s.Fail("type '{}': the field table is full ({} fields)", name, s.Fields.Capacity);
-				return refuse();
-			}
-			entry.FieldSlots = fields;
-			entry.FieldCapacity = static_cast<uint32>(Desc.Fields.size());
+			s.Fail("type '{}': the field table is full ({} fields)", name, s.Fields.Capacity);
+			return refuse();
 		}
+		uint32 formerNameCount = 0u;
+		for (const SFieldDesc& field : Desc.Fields)
+		{
+			formerNameCount += static_cast<uint32>(field.FormerNames.size());
+		}
+		FStringView* formerNames = s.NameLists.Take(entry.FieldFormerNameSlots, formerNameCount);
+		if (formerNames == nullptr && formerNameCount != 0u)
+		{
+			s.Fail("type '{}': the name-list table is full", name);
+			return refuse();
+		}
+		uint32 formerNameCursor = 0u;
 		for (size_t i = 0u; i < Desc.Fields.size(); ++i)
 		{
 			const SFieldDesc& field = Desc.Fields[i];
@@ -1914,10 +2129,11 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 			out.Size = field.Type->Size;
 			out.Flags = field.Flags;
 			out.Bundle = s.Intern(field.Bundle, &bFull);
-			if (!s.CopyNames(field.FormerNames, out.FormerNames))
+			if (!s.CopyNames(field.FormerNames, formerNames + formerNameCursor, out.FormerNames))
 			{
 				bFull = true;
 			}
+			formerNameCursor += static_cast<uint32>(field.FormerNames.size());
 #if FRT_WITH_EDITOR_DATA
 			if (field.Meta != nullptr)
 			{
@@ -1963,8 +2179,10 @@ STypeLookup CTypeRegistry::Find (FStringView Name) const noexcept
 	{
 		return {};
 	}
+	// A bound type of that name; else a bound type that was renamed from it; else the released stub of that name; else a
+	// released type renamed from it. A stub left by an older registration of the name never hides the live redirect.
 	const TypeId exact = s.LookupExact(Name);
-	if (exact != InvalidTypeId)
+	if (exact != InvalidTypeId && s.Types[exact].bBound)
 	{
 		return { exact, false };
 	}
@@ -1982,6 +2200,10 @@ STypeLookup CTypeRegistry::Find (FStringView Name) const noexcept
 				released = released == InvalidTypeId ? static_cast<TypeId>(i) : released;
 			}
 		}
+	}
+	if (exact != InvalidTypeId)
+	{
+		return { exact, false };
 	}
 	return { released, released != InvalidTypeId };
 }
@@ -2016,13 +2238,12 @@ const void* CTypeRegistry::GetDefaultInstance (TypeId Type)
 		{
 			return nullptr;
 		}
-		void* instance = ::operator new(info.Size == 0u ? 1u : info.Size,
-			static_cast<std::align_val_t>(info.Alignment == 0u ? 1u : info.Alignment), std::nothrow);
+		// Zeroed first, as for the default image: a member the constructor leaves alone reads as zero, not as heap bytes.
+		void* instance = ConstructFilled(info, 0x00u);
 		if (instance == nullptr)
 		{
 			return nullptr;
 		}
-		info.Desc->Construct(instance);
 		entry.DefaultInstance = instance;
 	}
 	return entry.DefaultInstance;
@@ -2067,6 +2288,57 @@ void CTypeRegistry::ReleaseModule (const platform::SModuleImage& Image)
 		{
 			s.Modules.Items[i] = SModule {};
 		}
+	}
+
+	// A type of the released module that another live module uses too (a container or reference both name, a struct both
+	// define) was the first registrant's, so it just became a stub under a type that is still bound. The user rebinds it
+	// at once with its own image's copy of the descriptor (the same name, so the same TypeId), and owns it from now on.
+	bool bRebound = false;
+	for (bool bChanged = true; bChanged;)
+	{
+		bChanged = false;
+		for (uint32 i = 0u; i < s.TypeCount; ++i)
+		{
+			const STypeInfo& user = s.Types[i];
+			const uint32 module = s.Entries[i].Module;
+			if (!user.bBound || user.bCore || user.Desc == nullptr || module >= s.Modules.Count)
+			{
+				continue;
+			}
+			const STypeDesc& desc = *user.Desc;
+			const auto rebind = [&] (TypeId Used, const STypeDesc* Copy)
+			{
+				if (Used == InvalidTypeId || Copy == nullptr || s.Types[Used].bBound || s.Types[Used].bRefused)
+				{
+					return;
+				}
+				if (RegisterDescriptor(*Copy, module, 0u) == Used)
+				{
+					bRebound = true;
+					bChanged = true;
+				}
+			};
+			if (IsContainerKind(user.Kind))
+			{
+				rebind(user.Element, desc.Element);
+			}
+			for (size_t f = 0u; f < user.Fields.size() && f < desc.Fields.size(); ++f)
+			{
+				if (!HasAnyFlags(user.Fields[f].Flags, EFieldFlags::Transient))
+				{
+					rebind(user.Fields[f].Type, desc.Fields[f].Type);
+				}
+			}
+			for (size_t t = 0u; t < user.ComputedTags.size() && t < desc.ComputedTags.size(); ++t)
+			{
+				rebind(user.ComputedTags[t].Result, desc.ComputedTags[t].Result);
+			}
+		}
+	}
+	// Their side arrays at once: nothing else finalizes before the next registration.
+	if (bRebound)
+	{
+		Finalize();
 	}
 }
 

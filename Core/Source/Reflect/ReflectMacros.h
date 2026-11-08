@@ -322,7 +322,8 @@ template <auto Function, typename... TAttrs>
 }
 [[nodiscard]] constexpr detail::TTextAttr<detail::ETextAttr::Category> Category (FStringLiteral Text) noexcept { return { Text }; }
 [[nodiscard]] constexpr detail::TTextAttr<detail::ETextAttr::Unit> Unit (FStringLiteral Text) noexcept { return { Text }; }
-// Bundle("UI"): soft references only (a hard reference always loads with its owner).
+// Bundle("UI"): on a soft reference, a container of them, or a struct field whose soft references inherit it (§10.3);
+// never on a hard reference, which always loads with its owner.
 [[nodiscard]] constexpr detail::SBundleAttr Bundle (FStringLiteral Name) noexcept { return { Name }; }
 [[nodiscard]] constexpr detail::SAllowedTypesAttr AllowedTypes (FStringLiteral A, FStringLiteral B = {},
 	FStringLiteral C = {}, FStringLiteral D = {}, FStringLiteral E = {}, FStringLiteral F = {}, FStringLiteral G = {},
@@ -424,10 +425,7 @@ constexpr void ApplyTypeAttr (STypeAttrs& Attrs, meta::detail::SVersionAttr Attr
 template <typename TSelf>
 constexpr void ApplyTypeAttr (STypeAttrs& Attrs, meta::detail::SUpgradeAttr Attr) noexcept
 {
-	if (Attrs.UpgradeCount < MaxUpgrades)
-	{
-		Attrs.Upgrades[Attrs.UpgradeCount++] = Attr.Step;
-	}
+	Attrs.Upgrades[Attrs.UpgradeCount++] = Attr.Step;   // MakeTypeAttrs asserts the count
 }
 
 template <typename TSelf>
@@ -453,10 +451,7 @@ template <typename TSelf, typename TObject>
 constexpr void ApplyTypeAttr (STypeAttrs& Attrs, meta::detail::TComputedTagAttr<TObject> Attr) noexcept
 {
 	static_assert(std::is_base_of_v<TObject, TSelf>, "meta::ComputedTag<&Fn>: Fn must take the reflected type (or a base)");
-	if (Attrs.ComputedTagCount < MaxComputedTags)
-	{
-		Attrs.ComputedTags[Attrs.ComputedTagCount++] = Attr.Desc;
-	}
+	Attrs.ComputedTags[Attrs.ComputedTagCount++] = Attr.Desc;   // MakeTypeAttrs asserts the count
 }
 
 template <typename TSelf, typename TValue>
@@ -491,9 +486,24 @@ constexpr void ApplyTypeAttr (STypeAttrs& Attrs, meta::detail::TTextAttr<Which> 
 #endif
 }
 
+template <typename T>
+inline constexpr bool IsComputedTagAttr = false;
+template <typename TObject>
+inline constexpr bool IsComputedTagAttr<meta::detail::TComputedTagAttr<TObject>> = true;
+
+// How many meta::Upgrade and meta::ComputedTag attributes a type lists: more than the descriptor holds is a compile error,
+// never a silently dropped upgrader or column.
+template <typename... TAttrs>
+inline constexpr uint32 UpgradeAttrCount = (0u + ... + (std::is_same_v<TAttrs, meta::detail::SUpgradeAttr> ? 1u : 0u));
+template <typename... TAttrs>
+inline constexpr uint32 ComputedTagAttrCount = (0u + ... + (IsComputedTagAttr<TAttrs> ? 1u : 0u));
+
 template <typename TSelf, typename... TAttrs>
 constexpr STypeAttrs MakeTypeAttrs (TAttrs... Attrs) noexcept
 {
+	static_assert(UpgradeAttrCount<TAttrs...> <= MaxUpgrades, "a reflected type lists more than 32 meta::Upgrade attributes");
+	static_assert(ComputedTagAttrCount<TAttrs...> <= MaxComputedTags,
+		"a reflected type lists more than 32 meta::ComputedTag attributes");
 	STypeAttrs attrs;
 	(ApplyTypeAttr<TSelf>(attrs, Attrs), ...);
 	// A primary type is a data asset: §10's primary assets are documents.
@@ -515,6 +525,26 @@ inline constexpr bool IsStructArray = false;
 template <typename T>
 inline constexpr bool IsStructArray<TArray<T>> = std::is_class_v<T> && !std::is_same_v<T, FString>;
 
+// meta::Bundle's field (§10.3): a soft reference, a container (array, string map, optional) of them, or a struct field
+// whose soft references inherit the bundle; never a hard reference (it always loads with its owner) or a value that
+// cannot hold a reference.
+template <typename T>
+inline constexpr bool IsBundleField = std::is_class_v<T> && !std::is_same_v<T, FString>;
+template <typename T>
+inline constexpr bool IsBundleField<assets::TAssetRef<T>> = false;
+template <typename T>
+inline constexpr bool IsBundleField<assets::TRowRef<T>> = false;
+template <typename T>
+inline constexpr bool IsBundleField<assets::TSoftAssetRef<T>> = true;
+template <typename T>
+inline constexpr bool IsBundleField<assets::TSoftRowRef<T>> = true;
+template <typename T>
+inline constexpr bool IsBundleField<TArray<T>> = IsBundleField<T>;
+template <typename T>
+inline constexpr bool IsBundleField<TStringMap<T>> = IsBundleField<T>;
+template <typename T>
+inline constexpr bool IsBundleField<std::optional<T>> = IsBundleField<T>;
+
 template <typename TField, typename TAttr>
 constexpr void ApplyFieldAttr (SFieldSpec& /*Spec*/, const TAttr& /*Attr*/) noexcept
 {
@@ -532,8 +562,9 @@ constexpr void ApplyFieldAttr (SFieldSpec& Spec, meta::detail::TFlagAttr<Flag>) 
 template <typename TField>
 constexpr void ApplyFieldAttr (SFieldSpec& Spec, meta::detail::SBundleAttr Attr) noexcept
 {
-	static_assert(IsSoftReference<TField>,
-		"meta::Bundle: only on soft references (TSoftAssetRef, TSoftRowRef); a hard reference always loads with its owner");
+	static_assert(IsBundleField<TField>,
+		"meta::Bundle: only on a soft reference (TSoftAssetRef, TSoftRowRef), a container of them, or a struct field whose soft "
+		"references inherit it; a hard reference always loads with its owner");
 	Spec.Bundle = Attr.Name;
 }
 
