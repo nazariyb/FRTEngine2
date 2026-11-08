@@ -99,6 +99,14 @@ class CWorkerPool;
  * changes (bRefreshAll when the ring cannot say: an image, a compaction, an overflow). Nobody keeps an SRecordId
  * across revisions.
  *
+ * The module barrier (§6.7). The registry is a module-release listener from construction to destruction: Gate pauses its
+ * commits, Discard drops the queued results made under the pool epoch the barrier ended (decision 25: every queued delta
+ * carries the epoch its work was submitted in) and remembers their passes, ReleaseTypes marks the image's type tables
+ * Unbound, and OnModuleLoaded re-issues what was dropped (a scan of each pass cut short), re-gathers the types whose
+ * schema record changed (CRegistryStore::RefreshTypeTables: only those whose TagSchemaHash moved), leaves the records
+ * of a type that is gone StaleTags for a schema-free re-analysis, and binds the pending records of types the module
+ * registered.
+ *
  * Nothing here allocates from the engine's memory pool: std containers and FString.
  */
 namespace frt::assets
@@ -179,6 +187,9 @@ struct SAssetRegistryCounters
 	uint64 Compactions = 0u;
 	uint64 RepairsApplied = 0u; // lifecycle repairs written (an action each: a meta created, restored, moved, re-GUIDed)
 	uint64 RepairsRefused = 0u; // lifecycle repairs the VCS or the writer refused (VCS002): kept as proposals
+	uint64 TypeTablesDropped = 0u;  // type tables a module load dropped (another TagSchemaHash): their types re-gathered
+	uint64 PendingBound = 0u;   // records of types this process lacked, bound when a module registered them (no Analyze)
+	uint64 DiscardedDeltas = 0u;    // queued results a module barrier dropped (made under an older pool epoch)
 	double CommitMs = 0.0;      // owner-thread time of the commits, journal appends included
 };
 
@@ -331,6 +342,10 @@ public:
 	// The snapshot file this registry writes as a writer (and reads as anyone).
 	[[nodiscard]] const std::filesystem::path& GetSnapshotPath () const noexcept;
 
+	// Core-Test only: Hook runs on the worker at the start of every file's Analyze (code of a test module in flight while a
+	// module barrier runs); null removes it. Owner thread.
+	void SetAnalyzeHookForTest (void (*Hook) (FStringView MountPath));
+
 	struct SImpl;
 
 private:
@@ -346,6 +361,11 @@ private:
 	// Every read of the meta at MountPath fails as for a file that cannot be opened (no access, an I/O error). Owner
 	// thread, before Start.
 	void SetMetaUnreadableForTest (FString MountPath);
+	// The store, and a commit as the registry's own (journal, published revision, snapshot dirty): for records no
+	// importer of this build produces (a game type's, M5). Owner thread, never while the snapshots load.
+	[[nodiscard]] CRegistryStore& GetStoreForTest () noexcept;
+	void CommitForTest (SRegistryDelta&& Delta);
+
 
 	std::unique_ptr<SImpl> Impl;
 };

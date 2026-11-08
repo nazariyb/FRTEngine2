@@ -48,8 +48,8 @@ struct SAssetData
 	SRecordId Record;
 	SAssetId Id;
 	SAssetId64 Id64;
-	reflect::TypeId Type = reflect::InvalidTypeId;
-	uint16 AssetType = 0u;
+	reflect::TypeId Type = reflect::InvalidTypeId;           // reflected (a row: its row type)
+	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;    // a sub-entry: its type's GetDefaultAssetType (frt.Mesh)
 	ERecordFlags Flags {};
 	FString MountPath;                  // "#label" suffix for sub-entries
 	FString Name;                       // the file's stem, or the sub-entry's label
@@ -71,13 +71,15 @@ struct SDependencyView
 	uint64 FromSub = 0u;
 	uint64 TargetSub = 0u;
 	EDepFlags Flags {};                 // as declared, plus Unresolved when neither resolved nor a companion
-	FStringView TargetPath;             // the path the source wrote ("#label" included); a Guid target's hint
+	FStringView TargetPath;             // the path the source wrote ("#label" included); a Guid target's hint; a Name target's name
 	SAssetId TargetId;                  // a Guid target's id; a resolved Path target's record id and TargetSub
 	FStringView FieldPath;
 	bool bAmbiguous = false;
 	bool bCompanion = false;            // the target is a companion file (no record, To invalid, not Unresolved)
 	bool bGuidTarget = false;           // declared by id (TargetId as declared), else by TargetPath
 	bool bRedirected = false;           // resolved through an alias or a FormerPath (REF006, is:redirected; M4)
+	bool bNameTarget = false;           // M5: declared by name (TargetPath holds it; ETargetKind::Name)
+	reflect::TypeId ExpectedType = reflect::InvalidTypeId;   // M5: the type the field's reference names
 };
 
 // A METAS entry (M4). Its bytes are compressed with others' (RegistryTables.h SMetaBlock): ReadMetaCopyBytes reads them.

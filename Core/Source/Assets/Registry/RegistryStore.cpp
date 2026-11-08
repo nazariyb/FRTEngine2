@@ -13,6 +13,7 @@
 #include "Log/Log.h"
 #include "Platform/Thread.h"
 #include "Platform/Timestamp.h"
+#include "Reflect/TypeRegistry.h"
 
 
 namespace frt::assets
@@ -136,6 +137,7 @@ struct CRegistryStore::SWriterState
 	CPagedHashIndex PathTargetCandidates;
 	// Guid targets by GUID (HashGuid).
 	CPagedHashIndex GuidTargets;
+	std::unordered_map<reflect::TypeId, uint32> TypeTableDrops;   // RefreshTypeTables' drops per type (GetTypeTableDrops)
 	// How many committed records name each companion path (portable fold): CompanionRefs, found by HashPortable
 	// of the path in CompanionRefsByFold.
 	std::vector<SCompanionRef> CompanionRefs;
@@ -1196,9 +1198,56 @@ private:
 
 	// ---------------- Type tables ----------------
 
+	// The table of a reflected type, made on first use with the type's keys (§5.2: one table per type with records).
+	CTypeTable& EnsureTypeTable (reflect::TypeId Type)
+	{
+		if (Type >= T.Types.size())
+		{
+			T.Types.resize(static_cast<size_t>(Type) + 1u);
+		}
+		CTypeTable& table = T.Types[Type];
+		if (table.Type != Type)
+		{
+			InitTypeTable(table, Type);
+		}
+		return table;
+	}
+
+	// A table's keys taken from the type registry now (no rows): what a new table and a dropped one start from.
+	void InitTypeTable (CTypeTable& Table, reflect::TypeId Type)
+	{
+		Table = CTypeTable {};
+		Table.Type = Type;
+		Table.TagSchemaHash = ComputeTagSchemaHash(Type);
+		Table.bBound = reflect::CTypeRegistry::Get().IsBound(Type);
+		for (const reflect::STagKeyInfo& key : GetTagKeys(Type))
+		{
+			STagKeyDesc desc;
+			desc.NameId = T.Names.Intern(key.Name, Epoch);
+			desc.Type = key.Type;
+			desc.Flags = key.Flags;
+			desc.UnitNameId = key.Unit.IsEmpty() ? InvalidRow : T.Names.Intern(key.Unit, Epoch);
+			Table.Keys.push_back(desc);
+		}
+		Table.Columns.resize(Table.Keys.size());
+	}
+
+	// The index of the table's key named KeyName under the portable fold, -1 when it has none.
+	int32 FindTableKey (const CTypeTable& Table, FStringView KeyName) const noexcept
+	{
+		for (uint32 key = 0u; key < Table.Keys.size(); ++key)
+		{
+			if (EqualPortable(T.Names.Get(Table.Keys[key].NameId), KeyName))
+			{
+				return static_cast<int32>(key);
+			}
+		}
+		return -1;
+	}
+
 	uint32 AddTypeRow (reflect::TypeId Type, uint32 RecordValue)
 	{
-		CTypeTable& table = T.Types[Type];
+		CTypeTable& table = EnsureTypeTable(Type);
 		const uint32 row = table.Records.Append(RecordValue, Epoch);
 		table.Dead.Grow(row + 1u, Epoch);
 		for (uint32 key = 0u; key < table.Columns.size(); ++key)
@@ -1272,18 +1321,38 @@ private:
 	 */
 	void WriteTags (reflect::TypeId Type, uint32 Row, const std::vector<STagDecl>& Tags, FStringView Subject)
 	{
-		CTypeTable& table = T.Types[Type];
-		const FStringLiteral typeName = CAssetTypeRegistry::Get(Type).Name;
+		CTypeTable& table = EnsureTypeTable(Type);
+		const FStringView typeName = GetTypeName(Type);
 		const uint32 keyCount = static_cast<uint32>(table.Keys.size());
 		std::vector<std::vector<const STagValue*>> values(keyCount);
+		// Producers emit tags in column order (MultiValue keys repeat), so the key after the last match, or the last
+		// match itself, is tried before the scan: a row costs O(tags) compares instead of O(tags x keys).
+		uint32 hint = 0u;
 		for (const STagDecl& tag : Tags)
 		{
-			const std::optional<uint32> key = CAssetTypeRegistry::FindKey(Type, tag.Key);
-			if (!key)
+			int32 found = -1;
+			for (const uint32 candidate : { hint, hint + 1u })
+			{
+				if (candidate < keyCount && EqualPortable(T.Names.Get(table.Keys[candidate].NameId), tag.Key))
+				{
+					found = static_cast<int32>(candidate);
+					break;
+				}
+			}
+			if (found < 0)
+			{
+				found = FindTableKey(table, tag.Key);
+			}
+			if (found >= 0)
+			{
+				hint = static_cast<uint32>(found);
+			}
+			if (found < 0)
 			{
 				Violation(Subject, FString::Format("tag '{}' is not a key of {}: dropped", tag.Key, typeName));
 				continue;
 			}
+			const std::optional<uint32> key = static_cast<uint32>(found);
 			const STagKeyDesc& desc = table.Keys[*key];
 			if (tag.Value.Type != desc.Type)
 			{
@@ -1401,8 +1470,8 @@ private:
 		const uint32 row = assets.Guid.Append(SGuid {}, Epoch);
 		assets.AssetId64.Append(0u, Epoch);
 		assets.File.Append(InvalidRow, Epoch);
-		assets.Type.Append(asset_types::Unknown, Epoch);
-		assets.AssetType.Append(0u, Epoch);
+		assets.Type.Append(reflect::core_types::Get().Unknown, Epoch);
+		assets.AssetType.Append(EAssetTypeIndex::Unknown, Epoch);
 		assets.Importer.Append(InvalidImporter, Epoch);
 		assets.Flags.Append(ERecordFlags::None, Epoch);
 		assets.CookRule.Append(ECookRule::Auto, Epoch);
@@ -1446,6 +1515,7 @@ private:
 					continue;
 				}
 				KillTypeRow(subs.Type[sub], subs.TypeRow[sub]);
+				ErasePending(subs.AssetId64[sub]);
 				T.Indices.RecordsById64.Erase(MixRegistryKey(subs.AssetId64[sub]), SubEntryBit | sub, Epoch);
 				subs.Owner.Set(sub, InvalidRow, Epoch);
 				--T.LiveSubEntries;
@@ -1453,6 +1523,7 @@ private:
 			assets.NumSubs.SetIfChanged(Row, 0u, Epoch);
 		}
 
+		ErasePending(assets.AssetId64[Row]);
 		T.Indices.RecordsById64.Erase(MixRegistryKey(assets.AssetId64[Row]), Row, Epoch);
 		T.Indices.RecordsByGuid.Erase(HashGuid(assets.Guid[Row]), Row, Epoch);
 		TouchedGuids.insert(HashGuid(assets.Guid[Row]));
@@ -1494,11 +1565,26 @@ private:
 			return;
 		}
 		SAssetsTable& assets = T.Assets;
-		reflect::TypeId type = Upsert.Type;
-		if (type >= asset_types::Count)
+		const bool bPending = !Upsert.Pending.Name.IsEmpty();
+		reflect::TypeId type = bPending ? reflect::InvalidTypeId : Upsert.Type;
+		if (type != reflect::InvalidTypeId && !IsRecordType(type))
 		{
-			Violation(path, FString::Format("record type {} is not in the asset type table: frt.Unknown", type));
-			type = asset_types::Unknown;
+			Violation(path, FString::Format("record type {} is not a registered struct type: frt.Unknown", type));
+			type = reflect::InvalidTypeId;
+		}
+		if (type == reflect::InvalidTypeId)
+		{
+			type = reflect::core_types::Get().Unknown;
+		}
+		EAssetTypeIndex assetType = Upsert.AssetType;
+		if (assetType == EAssetTypeIndex::Invalid)
+		{
+			assetType = bPending ? EAssetTypeIndex::Unknown : GetDefaultAssetType(type);
+		}
+		else if (!CAssetTypeRegistry::Get().IsValid(assetType))
+		{
+			Violation(path, FString::Format("asset type {} is not registered: frt.Unknown", static_cast<uint32>(assetType)));
+			assetType = EAssetTypeIndex::Unknown;
 		}
 
 		uint32 row = T.Files.Record[file];
@@ -1545,10 +1631,17 @@ private:
 			assets.Type.Set(row, type, Epoch);
 			assets.TypeRow.Set(row, AddTypeRow(type, row), Epoch);
 		}
-		assets.AssetType.SetIfChanged(row, type, Epoch);
+		assets.AssetType.SetIfChanged(row, assetType, Epoch);
 		assets.Importer.SetIfChanged(row, InternImporter(Upsert.Importer), Epoch);
+		// A pending record is Schemaless | StaleTags, and a record with a pending sub-entry StaleTags, by the store's own
+		// marks (SPendingTypeTags::Added): binding takes away what the store added and keeps what the producer set.
 		const ERecordFlags producerFlags = Upsert.Flags & ~ERecordFlags::HasProblems;
-		assets.Flags.SetIfChanged(row, producerFlags | (assets.Flags[row] & ERecordFlags::HasProblems), Epoch);
+		const bool bSubPending = std::any_of(Upsert.SubEntries.begin(), Upsert.SubEntries.end(),
+			[] (const SSubEntryDecl& Decl) { return !Decl.Pending.Name.IsEmpty(); });
+		const ERecordFlags pendingFlags = bPending ? (ERecordFlags::Schemaless | ERecordFlags::StaleTags)
+			: bSubPending ? ERecordFlags::StaleTags : ERecordFlags {};
+		const ERecordFlags addedFlags = pendingFlags & ~producerFlags;
+		assets.Flags.SetIfChanged(row, producerFlags | addedFlags | (assets.Flags[row] & ERecordFlags::HasProblems), Epoch);
 		assets.CookRule.SetIfChanged(row, Upsert.CookRule, Epoch);
 		assets.Chunk.SetIfChanged(row, Upsert.Chunk, Epoch);
 		assets.PrimaryName.SetIfChanged(row, Upsert.PrimaryName.IsEmpty() ? InvalidRow : T.Names.Intern(Upsert.PrimaryName, Epoch), Epoch);
@@ -1570,7 +1663,17 @@ private:
 		}
 		SetLabels(row, labels);
 
-		WriteTags(type, assets.TypeRow[row], Upsert.Tags, path);
+		if (bPending)
+		{
+			WriteTags(type, assets.TypeRow[row], {}, path);
+			SetPending(id64, false, Upsert.Pending, Upsert.Tags);
+		}
+		else
+		{
+			WriteTags(type, assets.TypeRow[row], Upsert.Tags, path);
+			ErasePending(id64);
+		}
+		SetPendingAdded(id64, addedFlags);
 		WriteSubEntries(row, guid, subPlan, path, bKeepSubEntries);
 		WriteEdges(row, Upsert.Edges, path);
 		SetCompanions(row, Upsert.Companions, path);
@@ -1953,11 +2056,15 @@ private:
 				Violation(Path, FString::Format("sub-entry '{}' repeats SubId {:016x} of another sub-entry: dropped", decl.Label, subId));
 				continue;
 			}
-			reflect::TypeId type = decl.Type;
-			if (type >= asset_types::Count)
+			reflect::TypeId type = decl.Pending.Name.IsEmpty() ? decl.Type : reflect::InvalidTypeId;
+			if (type != reflect::InvalidTypeId && !IsRecordType(type))
 			{
-				Violation(Path, FString::Format("sub-entry '{}' has type {}, not in the asset type table: frt.Unknown", decl.Label, type));
-				type = asset_types::Unknown;
+				Violation(Path, FString::Format("sub-entry '{}' has type {}, not a registered struct type: frt.Unknown", decl.Label, type));
+				type = reflect::InvalidTypeId;
+			}
+			if (type == reflect::InvalidTypeId)
+			{
+				type = reflect::core_types::Get().Unknown;
 			}
 			plan.push_back(SSubPlan { &decl, subId, type });
 		}
@@ -1984,6 +2091,96 @@ private:
 		return true;
 	}
 
+	// The flags a pending sub-entry gets from the store (Schemaless | StaleTags) that its producer did not set.
+	[[nodiscard]] static ERecordFlags GetSubEntryAddedFlags (const SSubEntryDecl& Decl) noexcept
+	{
+		const ERecordFlags flags = Decl.Flags & ~ERecordFlags::HasProblems;
+		return Decl.Pending.Name.IsEmpty() ? ERecordFlags {} : ((ERecordFlags::Schemaless | ERecordFlags::StaleTags) & ~flags);
+	}
+
+	[[nodiscard]] static ERecordFlags GetSubEntryFlags (const SSubEntryDecl& Decl) noexcept
+	{
+		return (Decl.Flags & ~ERecordFlags::HasProblems) | GetSubEntryAddedFlags(Decl);
+	}
+
+	void WriteSubEntryTags (reflect::TypeId Type, uint32 Sub, const SSubEntryDecl& Decl, FStringView Path)
+	{
+		const uint64 id64 = T.SubEntries.AssetId64[Sub];
+		if (Decl.Pending.Name.IsEmpty())
+		{
+			WriteTags(Type, T.SubEntries.TypeRow[Sub], Decl.Tags, Path);
+			ErasePending(id64);
+		}
+		else
+		{
+			WriteTags(Type, T.SubEntries.TypeRow[Sub], {}, Path);
+			SetPending(id64, true, Decl.Pending, Decl.Tags);
+			SetPendingAdded(id64, GetSubEntryAddedFlags(Decl));
+		}
+	}
+
+	// ---------------- Pending types (RegistryDelta.h SPendingType) ----------------
+
+	// This commit's own copy of the pending table (older views keep theirs), made on first change.
+	SPendingTypeTags& EditPending ()
+	{
+		if (PendingDraft == nullptr)
+		{
+			std::shared_ptr<SPendingTypeTags> copy = T.Pending != nullptr ? std::make_shared<SPendingTypeTags>(*T.Pending)
+				: std::make_shared<SPendingTypeTags>();
+			PendingDraft = copy.get();
+			T.Pending = std::move(copy);
+		}
+		return *PendingDraft;
+	}
+
+	void SetPending (uint64 Id64, bool bSubEntry, const SPendingType& Type, const std::vector<STagDecl>& Tags)
+	{
+		SPendingTypeTags& pending = EditPending();
+		uint32 index = 0u;
+		while (index < pending.Types.size() && pending.Types[index] != Type)
+		{
+			++index;
+		}
+		if (index == pending.Types.size())
+		{
+			pending.Types.push_back(Type);
+		}
+		else if (pending.Types[index].Keys == nullptr && Type.Keys != nullptr)
+		{
+			pending.Types[index].Keys = Type.Keys;   // the same type from a source that carried its keys
+		}
+		pending.Entries[Id64] = SPendingTypeTags::SEntry { index, bSubEntry, Tags };
+	}
+
+	// A row no longer pending: its entry and the store's marks go (its flags are its producer's from now on).
+	void ErasePending (uint64 Id64)
+	{
+		if (T.Pending != nullptr && (T.Pending->Entries.contains(Id64) || T.Pending->Added.contains(Id64)))
+		{
+			SPendingTypeTags& pending = EditPending();
+			pending.Entries.erase(Id64);
+			pending.Added.erase(Id64);
+		}
+	}
+
+	// The flags the store added to a row for pending types (none: forgotten); no copy of the table when nothing changes.
+	void SetPendingAdded (uint64 Id64, ERecordFlags Added)
+	{
+		if (GetPendingAddedFlags(T.Pending.get(), Id64) == Added)
+		{
+			return;
+		}
+		if (Added == ERecordFlags {})
+		{
+			EditPending().Added.erase(Id64);
+		}
+		else
+		{
+			EditPending().Added[Id64] = Added;
+		}
+	}
+
 	void WriteSubEntries (uint32 Row, const SGuid& Guid, const std::vector<SSubPlan>& Plan, FStringView Path, bool bReuse)
 	{
 		SAssetsTable& assets = T.Assets;
@@ -1999,7 +2196,7 @@ private:
 				const uint32 key = T.Names.Intern(decl.Label, Epoch);
 				bLabelsChanged = bLabelsChanged || subs.Key[sub] != key;
 				subs.Key.SetIfChanged(sub, key, Epoch);
-				subs.Flags.SetIfChanged(sub, decl.Flags & ~ERecordFlags::HasProblems, Epoch);
+				subs.Flags.SetIfChanged(sub, GetSubEntryFlags(decl), Epoch);
 				const uint64 id64 = MakeAssetId64(SAssetId { Guid, Plan[i].SubId }).Value;
 				if (subs.AssetId64[sub] != id64)
 				{
@@ -2007,7 +2204,7 @@ private:
 					T.Indices.RecordsById64.Insert(MixRegistryKey(id64), SubEntryBit | sub, Epoch);
 					subs.AssetId64.Set(sub, id64, Epoch);
 				}
-				WriteTags(Plan[i].Type, subs.TypeRow[sub], decl.Tags, Path);
+				WriteSubEntryTags(Plan[i].Type, sub, decl, Path);
 			}
 			if (bLabelsChanged)
 			{
@@ -2023,14 +2220,14 @@ private:
 			subs.SubId.Append(plan.SubId, Epoch);
 			subs.Key.Append(T.Names.Intern(decl.Label, Epoch), Epoch);
 			subs.Type.Append(plan.Type, Epoch);
-			subs.Flags.Append(decl.Flags & ~ERecordFlags::HasProblems, Epoch);
+			subs.Flags.Append(GetSubEntryFlags(decl), Epoch);
 			subs.TypeRow.Append(AddTypeRow(plan.Type, SubEntryBit | sub), Epoch);
 			const uint64 id64 = MakeAssetId64(SAssetId { Guid, plan.SubId }).Value;
 			subs.AssetId64.Append(id64, Epoch);
 			subs.LabelRank.Append(0u, Epoch);
 			T.Indices.RecordsById64.Insert(MixRegistryKey(id64), SubEntryBit | sub, Epoch);
 			++T.LiveSubEntries;
-			WriteTags(plan.Type, subs.TypeRow[sub], decl.Tags, Path);
+			WriteSubEntryTags(plan.Type, sub, decl, Path);
 		}
 		assets.FirstSub.SetIfChanged(Row, Plan.empty() ? 0u : first, Epoch);
 		assets.NumSubs.SetIfChanged(Row, static_cast<uint32>(Plan.size()), Epoch);
@@ -2285,6 +2482,45 @@ private:
 		return row;
 	}
 
+	/**
+	 * A name target (ETargetKind::Name, M5): a primary id ("Weapon:Rifle") or a row ("DataTable:Ammo#Rifle556") kept as
+	 * written, one target per distinct text. It stays Unresolved here: resolving names (FindPrimary, FindRow) is the
+	 * query piece's (I5), which re-resolves them when a primary name or row key appears or vanishes.
+	 */
+	uint32 GetOrCreateNameTarget (FStringView Name, FStringView Path)
+	{
+		if (Name.IsEmpty() || Name.StartsWith('/'))
+		{
+			Violation(Path, FString::Format("name target '{}' is empty or a path: dropped", Name));
+			return InvalidRow;
+		}
+		const uint64 key = HashExact(Name) ^ NameTargetSalt;
+		uint32 found = InvalidRow;
+		T.Graph.TargetsByKey.ForEach(key, [&] (uint32 Row)
+		{
+			const STargetRow& target = T.Graph.Targets[Row];
+			if (target.Kind == ETargetKind::Name && T.Paths.Get(target.Text) == Name)
+			{
+				found = Row;
+				return false;
+			}
+			return true;
+		});
+		if (found != InvalidRow)
+		{
+			return found;
+		}
+		STargetRow target;
+		target.Kind = ETargetKind::Name;
+		target.Text = T.Paths.Add(Name, Epoch);
+		const uint32 row = T.Graph.Targets.Append(target, Epoch);
+		T.Graph.OverflowReverseHead.Append(InvalidRow, Epoch);
+		T.Graph.TargetsByKey.Insert(key, row, Epoch);
+		return row;
+	}
+
+	static constexpr uint64 NameTargetSalt = 0x6E616D6574617267ull;   // "nametarg": a name never shares a path target's key
+
 	// Masks a record's base slice and drops its overflow list: every edge it had becomes garbage.
 	void DropEdges (uint32 Row)
 	{
@@ -2330,7 +2566,8 @@ private:
 					decl.TargetPath, decl.FromSub));
 				continue;
 			}
-			const uint32 target = GetOrCreateTarget(decl.Target, decl.TargetPath, Path);
+			const uint32 target = !decl.TargetName.IsEmpty() ? GetOrCreateNameTarget(decl.TargetName, Path)
+				: GetOrCreateTarget(decl.Target, decl.TargetPath, Path);
 			if (target == InvalidRow)
 			{
 				continue;
@@ -2340,6 +2577,7 @@ private:
 			edge.Target = target;
 			edge.FieldPath = decl.FieldPath.IsEmpty() ? InvalidRow : T.Names.Intern(decl.FieldPath, Epoch);
 			edge.Flags = decl.Flags & ~EDepFlags::Unresolved;
+			edge.ExpectedType = IsRecordType(decl.ExpectedType) ? decl.ExpectedType : reflect::InvalidTypeId;
 			if (unique.Add(edge, edges))
 			{
 				edges.push_back(edge);
@@ -2380,6 +2618,10 @@ private:
 		result.bSpellingDiffers = false;
 		result.bRedirected = false;
 		result.FilePartLength = 0u;
+		if (Current.Kind == ETargetKind::Name)
+		{
+			return result;   // names resolve through the primary and row indices (I5); until then, Unresolved
+		}
 		if (Current.Kind == ETargetKind::Guid)
 		{
 			// Two records with one GUID (a copy, until the lifecycle re-GUIDs it): the preferred one, never ambiguous.
@@ -2722,19 +2964,43 @@ public:
 		recordsByGuid.reserve(recordCount);
 		recordsById64.reserve(recordCount + Image.SubEntries.size());
 
-		// Types by exact dotted name, as MakeImageDelta resolves them; each type table sized for its rows at once.
-		std::vector<int32> typeOf(Image.TypeNames.size(), -1);
-		for (uint32 i = 0u; i < Image.TypeNames.size(); ++i)
+		// Types by name, as MakeImageDelta resolves them (ResolveImageTypes); each type table sized for its rows at once. A
+		// reflected name this process lacks keeps its records' tags as pending, which only the replay does.
+		const SImageTypes resolved = ResolveImageTypes(Image);
+		const std::vector<int32>& typeOf = resolved.Reflected;
+		for (const SImageRecord& record : Image.Records)
 		{
-			if (const std::optional<reflect::TypeId> type = CAssetTypeRegistry::FindExact(Image.TypeNames[i]))
+			if (record.Type >= typeOf.size() || typeOf[record.Type] < 0)
 			{
-				typeOf[i] = *type;
+				return false;
 			}
 		}
-		const auto typeIdOf = [&] (uint16 Index) -> reflect::TypeId
+		for (const SImageSubEntry& sub : Image.SubEntries)
 		{
-			return Index < typeOf.size() && typeOf[Index] >= 0 ? static_cast<reflect::TypeId>(typeOf[Index]) : asset_types::Unknown;
-		};
+			if (sub.Type >= typeOf.size() || typeOf[sub.Type] < 0)
+			{
+				return false;
+			}
+		}
+		const auto typeIdOf = [&] (uint16 Index) -> reflect::TypeId { return static_cast<reflect::TypeId>(typeOf[Index]); };
+		// Tables only for the types a record or sub-entry has, as the replay makes them: a name the image holds for an
+		// asset type or an edge's ExpectedType alone (frt.Texture in an image with no texture) gets none.
+		std::vector<uint8> usedTypes(typeOf.size(), 0u);
+		for (const SImageRecord& record : Image.Records)
+		{
+			usedTypes[record.Type] = 1u;
+		}
+		for (const SImageSubEntry& sub : Image.SubEntries)
+		{
+			usedTypes[sub.Type] = 1u;
+		}
+		for (uint32 index = 0u; index < typeOf.size(); ++index)
+		{
+			if (usedTypes[index] != 0u)
+			{
+				EnsureTypeTable(typeIdOf(static_cast<uint16>(index)));
+			}
+		}
 		// The type tables and SUBENTRY are sized from Image.SubEntries as a whole, and the records hand those rows out
 		// as they walk their ranges: that holds only when the ranges lie back to back and cover every entry, as
 		// every image a store exports or a snapshot decodes does. An entry no record names (the replay ignores it)
@@ -2846,7 +3112,7 @@ public:
 			}
 			assets.Type.Set(row, type, Epoch);
 			assets.TypeRow.Set(row, TakeTypeRow(type, row), Epoch);
-			assets.AssetType.Set(row, type, Epoch);
+			assets.AssetType.Set(row, image.AssetType < resolved.Asset.size() ? resolved.Asset[image.AssetType] : EAssetTypeIndex::Unknown, Epoch);
 			assets.Importer.Set(row, importer, Epoch);
 			assets.Flags.Set(row, flags, Epoch);
 			assets.CookRule.Set(row, image.CookRule, Epoch);
@@ -2932,7 +3198,15 @@ public:
 				{
 					return false;
 				}
-				if (edge.Target.IsValid())
+				if (edge.bNameTarget)
+				{
+					edgeRow.Target = GetOrCreateNameTarget(textAt(edge.TargetPath), path);
+					if (edgeRow.Target == InvalidRow)
+					{
+						return false;
+					}
+				}
+				else if (edge.Target.IsValid())
 				{
 					edgeRow.Target = GetOrCreateTarget(edge.Target, textAt(edge.TargetPath), path);
 				}
@@ -2953,6 +3227,8 @@ public:
 				const FStringView fieldPath = nameAt(edge.FieldPath);
 				edgeRow.FieldPath = fieldPath.IsEmpty() ? InvalidRow : nameIds[edge.FieldPath];
 				edgeRow.Flags = edge.Flags & ~EDepFlags::Unresolved;
+				edgeRow.ExpectedType = edge.ExpectedType < resolved.Reflected.size() && resolved.Reflected[edge.ExpectedType] >= 0
+					? static_cast<reflect::TypeId>(resolved.Reflected[edge.ExpectedType]) : reflect::InvalidTypeId;
 				const std::span<const SEdgeRow> kept(edges.data() + edgeBegin, edges.size() - edgeBegin);
 				if (unique.Add(edgeRow, kept))
 				{
@@ -3412,8 +3688,7 @@ private:
 		int32 key = -1;
 		if (Name < Image.Names.size())
 		{
-			const std::optional<uint32> found = CAssetTypeRegistry::FindKey(Type, Image.Names[Name]);
-			key = found ? static_cast<int32>(*found) : -1;
+			key = FindTableKey(T.Types[Type], Image.Names[Name]);
 		}
 		known.emplace_back(Name, key);
 		return key;
@@ -3800,11 +4075,318 @@ private:
 		}
 	}
 
+	// ---------------- Types after a module load (M5, §5.2, §6.7) ----------------
+
+public:
+	// The types among Types (every type with a table when bAll) whose table's TagSchemaHash is not its type's now.
+	[[nodiscard]] std::vector<reflect::TypeId> FindChangedTypeTables (std::span<const reflect::TypeId> Types, bool bAll) const
+	{
+		std::vector<reflect::TypeId> changed;
+		const auto check = [&] (reflect::TypeId Type)
+		{
+			const CTypeTable* table = FindTypeTable(T, Type);
+			if (table != nullptr && IsRecordType(Type) && table->TagSchemaHash != ComputeTagSchemaHash(Type))
+			{
+				changed.push_back(Type);
+			}
+		};
+		if (bAll)
+		{
+			for (uint32 type = 0u; type < T.Types.size(); ++type)
+			{
+				check(static_cast<reflect::TypeId>(type));
+			}
+		}
+		else
+		{
+			for (const reflect::TypeId type : Types)
+			{
+				check(type);
+			}
+		}
+		return changed;
+	}
+
+	/**
+	 * Drops each type's table and makes it again from the type's keys now: every live record and sub-entry of the type
+	 * takes a row in the new table with no tags and is flagged StaleTags (a sub-entry's record too), so the next pass of
+	 * its file analyzes it again. Appends the files of the records it flagged to OutFiles.
+	 */
+	void DropTypeTables (std::span<const reflect::TypeId> Types, std::vector<FString>& OutFiles)
+	{
+		if (Types.empty())
+		{
+			return;
+		}
+		const std::vector<uint8> dropped = MakeTypeSet(Types);
+		for (const reflect::TypeId type : Types)
+		{
+			CTypeTable& table = EnsureTypeTable(type);
+			const uint32 garbage = CountTableGarbage(table);
+			T.GarbagePoolItems += garbage;
+			InitTypeTable(table, type);
+			++W.TypeTableDrops[type];
+		}
+		// One pass over ASSETS and one over SUBENTRY for all the dropped types, rows in order (each table's rows too).
+		std::unordered_set<uint32> owners;
+		for (uint32 row = 0u; row < T.Assets.File.Size(); ++row)
+		{
+			const reflect::TypeId type = T.Assets.Type[row];
+			if (T.Assets.File[row] != InvalidRow && type < dropped.size() && dropped[type] != 0u)
+			{
+				T.Assets.TypeRow.Set(row, AddTypeRow(type, row), Epoch);
+				owners.insert(row);
+			}
+		}
+		for (uint32 sub = 0u; sub < T.SubEntries.Owner.Size(); ++sub)
+		{
+			const reflect::TypeId type = T.SubEntries.Type[sub];
+			if (T.SubEntries.Owner[sub] != InvalidRow && type < dropped.size() && dropped[type] != 0u)
+			{
+				T.SubEntries.TypeRow.Set(sub, AddTypeRow(type, SubEntryBit | sub), Epoch);
+				T.SubEntries.Flags.Set(sub, T.SubEntries.Flags[sub] | ERecordFlags::StaleTags, Epoch);
+				owners.insert(T.SubEntries.Owner[sub]);
+			}
+		}
+		FlagStale(owners, OutFiles);
+	}
+
+	// The records of Types (and of their sub-entries of Types) flagged StaleTags; their files appended to OutFiles.
+	void MarkTypesStale (std::span<const reflect::TypeId> Types, std::vector<FString>& OutFiles)
+	{
+		const std::vector<uint8> types = MakeTypeSet(Types);
+		const auto contains = [&] (reflect::TypeId Type) { return Type < types.size() && types[Type] != 0u; };
+		std::unordered_set<uint32> owners;
+		for (uint32 row = 0u; row < T.Assets.File.Size(); ++row)
+		{
+			if (T.Assets.File[row] != InvalidRow && contains(T.Assets.Type[row]))
+			{
+				owners.insert(row);
+			}
+		}
+		for (uint32 sub = 0u; sub < T.SubEntries.Owner.Size(); ++sub)
+		{
+			if (T.SubEntries.Owner[sub] != InvalidRow && contains(T.SubEntries.Type[sub]))
+			{
+				T.SubEntries.Flags.SetIfChanged(sub, T.SubEntries.Flags[sub] | ERecordFlags::StaleTags, Epoch);
+				owners.insert(T.SubEntries.Owner[sub]);
+			}
+		}
+		FlagStale(owners, OutFiles);
+	}
+
+	// A bitmap of TypeIds (1 = in Types), sized to the largest.
+	[[nodiscard]] static std::vector<uint8> MakeTypeSet (std::span<const reflect::TypeId> Types)
+	{
+		std::vector<uint8> set;
+		for (const reflect::TypeId type : Types)
+		{
+			if (type >= set.size())
+			{
+				set.resize(static_cast<size_t>(type) + 1u, 0u);
+			}
+			set[type] = 1u;
+		}
+		return set;
+	}
+
+	/**
+	 * The pending types' resolution, once each (index into SPendingTypeTags::Types): -1 while the name is unknown (or a
+	 * stub), -2 when it resolves with another TagSchemaHash, else the TypeId. A type whose table has no keys has nothing
+	 * to gather, so an entry of it binds whatever hash it carries (0 when its snapshot wrote no table for it).
+	 */
+	[[nodiscard]] std::vector<int32> ResolvePendingTypes () const
+	{
+		std::vector<int32> typeOf;
+		if (T.Pending == nullptr)
+		{
+			return typeOf;
+		}
+		const SPendingTypeTags& pending = *T.Pending;
+		typeOf.assign(pending.Types.size(), -1);
+		for (uint32 i = 0u; i < pending.Types.size(); ++i)
+		{
+			const reflect::TypeId type = reflect::CTypeRegistry::Get().Find(pending.Types[i].Name).Type;
+			if (IsBoundRecordType(type))
+			{
+				const bool bSame = ComputeTagSchemaHash(type) == pending.Types[i].TagSchemaHash || GetTagKeys(type).empty();
+				typeOf[i] = bSame ? static_cast<int32>(type) : -2;
+			}
+		}
+		return typeOf;
+	}
+
+	// Whether some pending entry's type name resolves now (BindPending would change something).
+	[[nodiscard]] bool HasResolvablePending () const
+	{
+		if (T.Pending == nullptr || T.Pending->Entries.empty())
+		{
+			return false;
+		}
+		const std::vector<int32> typeOf = ResolvePendingTypes();
+		for (const auto& [id64, entry] : T.Pending->Entries)
+		{
+			if (typeOf[entry.Type] != -1)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Binds the pending entries (SPendingTypeTags) whose type name now resolves to a record type with the TagSchemaHash
+	 * they were gathered under: the record or sub-entry moves to that type's table with its tags and loses the flags the
+	 * store added for it (Added); its record loses the store's StaleTags once nothing of it is pending. Flags the entry
+	 * was stored with stay, and a record left StaleTags that way has its file appended to OutStale (to be analyzed). An
+	 * entry whose name resolves with another hash is dropped and its record stays StaleTags, its file appended to
+	 * OutStale; a name still unknown stays pending. Returns how many entries were bound.
+	 */
+	uint32 BindPending (std::vector<FString>& OutStale)
+	{
+		if (T.Pending == nullptr || T.Pending->Entries.empty())
+		{
+			return 0u;
+		}
+		const std::vector<int32> typeOf = ResolvePendingTypes();
+		std::vector<std::pair<uint64, SPendingTypeTags::SEntry>> entries;
+		for (const auto& [id64, entry] : T.Pending->Entries)
+		{
+			if (typeOf[entry.Type] != -1)
+			{
+				entries.emplace_back(id64, entry);
+			}
+		}
+		std::sort(entries.begin(), entries.end(), [] (const auto& A, const auto& B) { return A.first < B.first; });
+		uint32 bound = 0u;
+		std::unordered_set<uint32> owners;
+		std::unordered_set<uint32> staleOwners;
+		for (const auto& [id64, entry] : entries)
+		{
+			const ERecordFlags added = GetPendingAddedFlags(T.Pending.get(), id64);
+			EditPending().Entries.erase(id64);
+			const uint32 value = FindRecordValueById64(T, id64);
+			if (value == InvalidRow)
+			{
+				EditPending().Added.erase(id64);
+				continue;
+			}
+			const bool bSub = (value & SubEntryBit) != 0u;
+			const uint32 owner = bSub ? T.SubEntries.Owner[value & ~SubEntryBit] : value;
+			owners.insert(owner);
+			if (typeOf[entry.Type] < 0)
+			{
+				// Another schema: the row stays frt.Unknown, Schemaless | StaleTags for real now (it is gathered again).
+				EditPending().Added.erase(id64);
+				staleOwners.insert(owner);
+				continue;
+			}
+			const reflect::TypeId type = static_cast<reflect::TypeId>(typeOf[entry.Type]);
+			const FStringView path = T.Paths.Get(T.Files.Path[T.Assets.File[owner]]);
+			if (bSub)
+			{
+				const uint32 sub = value & ~SubEntryBit;
+				KillTypeRow(T.SubEntries.Type[sub], T.SubEntries.TypeRow[sub]);
+				T.SubEntries.Type.Set(sub, type, Epoch);
+				T.SubEntries.TypeRow.Set(sub, AddTypeRow(type, SubEntryBit | sub), Epoch);
+				WriteTags(type, T.SubEntries.TypeRow[sub], entry.Tags, path);
+				T.SubEntries.Flags.Set(sub, T.SubEntries.Flags[sub] & ~added, Epoch);
+				EditPending().Added.erase(id64);
+			}
+			else
+			{
+				KillTypeRow(T.Assets.Type[owner], T.Assets.TypeRow[owner]);
+				T.Assets.Type.Set(owner, type, Epoch);
+				T.Assets.TypeRow.Set(owner, AddTypeRow(type, owner), Epoch);
+				WriteTags(type, T.Assets.TypeRow[owner], entry.Tags, path);
+				// It has a schema now; the store's StaleTags waits for its pending sub-entries (below).
+				T.Assets.Flags.Set(owner, T.Assets.Flags[owner] & ~(added & ERecordFlags::Schemaless), Epoch);
+				SetPendingAdded(id64, added & ~ERecordFlags::Schemaless);
+			}
+			++bound;
+		}
+		for (const uint32 owner : owners)
+		{
+			Touch(owner, true);
+			T.Assets.ChangedRevision.SetIfChanged(owner, Revision, Epoch);
+			const uint64 ownerId = T.Assets.AssetId64[owner];
+			bool bStillPending = FindPendingTags(T, ownerId) != nullptr;
+			for (uint32 i = 0u; i < T.Assets.NumSubs[owner] && !bStillPending; ++i)
+			{
+				bStillPending = FindPendingTags(T, T.SubEntries.AssetId64[T.Assets.FirstSub[owner] + i]) != nullptr;
+			}
+			if (bStillPending)
+			{
+				continue;
+			}
+			T.Assets.Flags.Set(owner, T.Assets.Flags[owner] & ~GetPendingAddedFlags(T.Pending.get(), ownerId), Epoch);
+			SetPendingAdded(ownerId, ERecordFlags {});
+			if (HasAnyFlags(T.Assets.Flags[owner], ERecordFlags::StaleTags))
+			{
+				staleOwners.insert(owner);   // stored StaleTags (its producer's): it is analyzed like any stale record
+			}
+		}
+		FlagStale(staleOwners, OutStale);
+		return bound;
+	}
+
+	// Marks the tables of Types bound or not (§6.7 ReleaseTypes), without a revision.
+	void SetTypeTablesBound (std::span<const reflect::TypeId> Types, bool bBound)
+	{
+		for (const reflect::TypeId type : Types)
+		{
+			if (type < T.Types.size() && T.Types[type].Type == type)
+			{
+				T.Types[type].bBound = bBound;
+			}
+		}
+	}
+
+private:
+	// The pool items a table's live rows hold (its MultiValue lists and STRINGS entries), garbage once it is dropped.
+	static uint32 CountTableGarbage (const CTypeTable& Table) noexcept
+	{
+		uint32 items = 0u;
+		for (uint32 row = 0u; row < Table.Records.Size(); ++row)
+		{
+			if (Table.Dead.Test(row))
+			{
+				continue;
+			}
+			for (uint32 key = 0u; key < Table.Keys.size(); ++key)
+			{
+				if (Table.Columns[key].PresentBits.Test(row))
+				{
+					items += CountPoolItems(Table.Keys[key], Table.Columns[key], row);
+				}
+			}
+		}
+		return items;
+	}
+
+	// The records flagged StaleTags and touched (a Modified in the change ring); their files appended to OutFiles.
+	void FlagStale (const std::unordered_set<uint32>& Owners, std::vector<FString>& OutFiles)
+	{
+		std::vector<uint32> rows(Owners.begin(), Owners.end());
+		std::sort(rows.begin(), rows.end());
+		for (const uint32 row : rows)
+		{
+			Touch(row, true);
+			// Stale for its own sake now: a pending sub-entry binding later must not take this StaleTags away.
+			const uint64 id64 = T.Assets.AssetId64[row];
+			SetPendingAdded(id64, GetPendingAddedFlags(T.Pending.get(), id64) & ~ERecordFlags::StaleTags);
+			T.Assets.Flags.SetIfChanged(row, T.Assets.Flags[row] | ERecordFlags::StaleTags, Epoch);
+			T.Assets.ChangedRevision.SetIfChanged(row, Revision, Epoch);
+			OutFiles.push_back(FString(T.Paths.Get(T.Files.Path[T.Assets.File[row]])));
+		}
+	}
+
 	CRegistryStore& Store;
 	SRegistryTables& T;
 	SWriterState& W;
 	const uint64 Epoch;
 	const uint64 Revision;
+	SPendingTypeTags* PendingDraft = nullptr;      // EditPending's copy, owned by T.Pending
 
 	std::unordered_map<uint32, STouch> Touched;
 	std::unordered_set<uint32> DirtyRecords;
@@ -3833,29 +4415,12 @@ CRegistryStore::CRegistryStore ()
 
 CRegistryStore::~CRegistryStore () = default;
 
-// The tables of an empty store: no mounts or importers, a type table per CAssetTypeRegistry type with its keys.
+// The tables of an empty store: no mounts, importers or type tables (a type's table is made with its first record).
 void CRegistryStore::InitTables ()
 {
 	SRegistryTables& tables = LiveView.Tables;
 	tables.Mounts = std::make_shared<const std::vector<SMountRow>>();
 	tables.Importers = std::make_shared<const std::vector<FString>>();
-	const std::span<const SAssetTypeInfo> types = CAssetTypeRegistry::GetTypes();
-	tables.Types.resize(types.size());
-	for (uint32 i = 0u; i < types.size(); ++i)
-	{
-		CTypeTable& table = tables.Types[i];
-		table.Type = static_cast<reflect::TypeId>(i);
-		table.TagSchemaHash = ComputeTagSchemaHash(types[i]);
-		for (const SStaticTagKey& key : types[i].Keys)
-		{
-			STagKeyDesc desc;
-			desc.NameId = tables.Names.Intern(key.Name, Epoch);
-			desc.Type = key.Type;
-			desc.Flags = key.Flags;
-			table.Keys.push_back(desc);
-		}
-		table.Columns.resize(table.Keys.size());
-	}
 }
 
 // Back to an empty store before anything was published from it (a bulk adoption that stopped part way).
@@ -3939,6 +4504,105 @@ void CRegistryStore::Commit (SRegistryDelta&& Delta)
 
 	Publish();   // never a compaction here: NeedsCompaction / Compact, at the owner's idle time
 	LastStats.Milliseconds = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
+}
+
+// ---------------- Types (M5) ----------------
+
+SStoreTypeRefresh CRegistryStore::RefreshAllTypeTables ()
+{
+	return RefreshTypes({}, true);
+}
+
+SStoreTypeRefresh CRegistryStore::RefreshTypeTables (std::span<const reflect::TypeId> Types)
+{
+	return RefreshTypes(Types, false);
+}
+
+SStoreTypeRefresh CRegistryStore::RefreshTypes (std::span<const reflect::TypeId> Types, bool bAll)
+{
+	CheckOwnerThread();
+	SStoreTypeRefresh result;
+	SRegistryTables& tables = LiveView.Tables;
+	bool bBindable = false;
+	{
+		const CWriter probe(*this, tables.Revision);
+		result.Dropped = probe.FindChangedTypeTables(Types, bAll);
+		bBindable = probe.HasResolvablePending();   // pending entries whose names are still unknown change nothing
+	}
+	if (result.Dropped.empty() && !bBindable)
+	{
+		return result;
+	}
+	tables.Revision += 1u;
+	CWriter writer(*this, tables.Revision);
+	writer.DropTypeTables(result.Dropped, result.StaleFiles);
+	result.Bound = writer.BindPending(result.StaleFiles);
+	FinishTypeCommit(writer);
+	return result;
+}
+
+std::vector<FString> CRegistryStore::MarkTypesStale (std::span<const reflect::TypeId> Types)
+{
+	CheckOwnerThread();
+	std::vector<FString> files;
+	if (Types.empty())
+	{
+		return files;
+	}
+	SRegistryTables& tables = LiveView.Tables;
+	tables.Revision += 1u;
+	CWriter writer(*this, tables.Revision);
+	writer.MarkTypesStale(Types, files);
+	FinishTypeCommit(writer);
+	return files;
+}
+
+void CRegistryStore::SetTypeTablesBound (std::span<const reflect::TypeId> Types, bool bBound)
+{
+	CheckOwnerThread();
+	CWriter writer(*this, LiveView.Tables.Revision);
+	writer.SetTypeTablesBound(Types, bBound);
+}
+
+bool CRegistryStore::IsTypeTableBound (reflect::TypeId Type) const noexcept
+{
+	const CTypeTable* table = FindTypeTable(LiveView.Tables, Type);
+	return table != nullptr && table->bBound;
+}
+
+uint32 CRegistryStore::GetTypeTableDrops (reflect::TypeId Type) const noexcept
+{
+	const auto it = Writer->TypeTableDrops.find(Type);
+	return it != Writer->TypeTableDrops.end() ? it->second : 0u;
+}
+
+uint32 CRegistryStore::GetPendingCount () const noexcept
+{
+	const SRegistryTables& tables = LiveView.Tables;
+	return tables.Pending != nullptr ? static_cast<uint32>(tables.Pending->Entries.size()) : 0u;
+}
+
+// A type operation's commit: its record changes into the change ring, then one publish (as Commit does).
+void CRegistryStore::FinishTypeCommit (CWriter& TypeWriter)
+{
+	LastStats = SRegistryCommitStats {};
+	const std::vector<SRingEntry> changes = TypeWriter.TakeChanges();
+	LastStats.RecordsChanged = static_cast<uint32>(changes.size());
+	SWriterState& state = *Writer;
+	for (const SRingEntry& change : changes)
+	{
+		if (state.Ring.size() < ChangeRingCapacity)
+		{
+			state.Ring.push_back(change);
+		}
+		else
+		{
+			state.DroppedUpTo = (std::max)(state.DroppedUpTo, state.Ring[state.RingHead].Revision);
+			state.Ring[state.RingHead] = change;
+			state.RingHead = (state.RingHead + 1u) % ChangeRingCapacity;
+		}
+	}
+	Publish();
 }
 
 bool CRegistryStore::ForEachChangeSince (uint64 Revision, TFunctionRef<void (const SRecordChange&)> Visit) const
@@ -4192,6 +4856,7 @@ void CRegistryStore::CompactRecordTables ()
 		CTypeTable table;
 		table.Type = old.Type;
 		table.TagSchemaHash = old.TagSchemaHash;
+		table.bBound = old.bBound;
 		table.Keys = old.Keys;
 		table.Columns.resize(old.Columns.size());
 		std::vector<uint32>& rowMap = rowMaps[type];

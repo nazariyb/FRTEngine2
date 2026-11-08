@@ -10,6 +10,7 @@
 #include "Assets/Registry/RegistryDelta.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Platform/Timestamp.h"
+#include "Reflect/TypeRegistry.h"
 
 
 namespace frt::assets::query_bench
@@ -227,7 +228,7 @@ private:
 		SRandom random(Spec.Seed, ECategory::Texture, K);
 		const FString path = GetTexturePath(K);
 		Delta.FileUpserts.push_back(MakeFile(path, 1024u + random.Below(16u << 20u), EFileClass::Asset));
-		SRecordUpsert record = MakeRecord(path, asset_types::Texture, "Texture", random);
+		SRecordUpsert record = MakeRecord(path, reflect::core_types::Get().Texture, "Texture", random);
 		const int64 width = int64(64) << random.Below(8u);
 		const int64 height = int64(64) << random.Below(8u);
 		const int64 channels = 3 + random.Below(2u);
@@ -253,7 +254,7 @@ private:
 		SRandom random(Spec.Seed, ECategory::Raw, K);
 		const FString path = RawPath(K);
 		Delta.FileUpserts.push_back(MakeFile(path, 4096u + random.Below(4u << 20u), EFileClass::Raw));
-		Add(MakeRecord(path, asset_types::Raw, "Raw", random));
+		Add(MakeRecord(path, reflect::core_types::Get().Raw, "Raw", random));
 	}
 
 	void AddAction (uint32 K)
@@ -261,7 +262,7 @@ private:
 		SRandom random(Spec.Seed, ECategory::Action, K);
 		const FString path = ActionPath(K);
 		Delta.FileUpserts.push_back(MakeFile(path, 64u + random.Below(512u), EFileClass::Asset));
-		SRecordUpsert record = MakeRecord(path, asset_types::InputAction, "Input.Legacy", random);
+		SRecordUpsert record = MakeRecord(path, reflect::core_types::Get().InputAction, "Input.Legacy", random);
 		record.Tags = { STagDecl { "ValueType", STagValue::FromName(random.Below(2u) == 0u ? "Button" : "Axis") } };
 		for (uint32 j = 1u; j <= 3u; ++j)
 		{
@@ -275,7 +276,7 @@ private:
 		SRandom random(Spec.Seed, ECategory::Material, K);
 		const FString path = GetMaterialPath(K);
 		Delta.FileUpserts.push_back(MakeFile(path, 256u + random.Below(2048u), EFileClass::Asset));
-		SRecordUpsert record = MakeRecord(path, asset_types::Material, "Material.Legacy", random);
+		SRecordUpsert record = MakeRecord(path, reflect::core_types::Get().Material, "Material.Legacy", random);
 		if (random.Below(10u) < 3u)
 		{
 			record.Flags = ERecordFlags::LegacyReferences;
@@ -294,7 +295,7 @@ private:
 		const FString path = GetModelPath(K);
 		Delta.FileUpserts.push_back(MakeFile(path, 2048u + random.Below(1u << 20u), EFileClass::Asset));
 		Delta.FileUpserts.push_back(MakeFile(BinPath(K), 65536u + random.Below(64u << 20u), EFileClass::Unclaimed));
-		SRecordUpsert record = MakeRecord(path, asset_types::Model, "Model.Gltf", random);
+		SRecordUpsert record = MakeRecord(path, reflect::core_types::Get().Model, "Model.Gltf", random);
 		int64 vertices = 0;
 		int64 triangles = 0;
 		for (uint32 lod = 0u; lod < 2u; ++lod)
@@ -303,14 +304,14 @@ private:
 			const int64 t = v / 2 + random.Below(1000u);
 			vertices += v;
 			triangles += t;
-			record.SubEntries.push_back(SSubEntryDecl { FString::Format("mesh:{}_{}_LOD{}", Theme(K), K, lod), 0u, asset_types::Mesh, ERecordFlags::None,
+			record.SubEntries.push_back(SSubEntryDecl { FString::Format("mesh:{}_{}_LOD{}", Theme(K), K, lod), 0u, reflect::core_types::Get().Mesh, ERecordFlags::None,
 				{ Int("VertexCount", v), Int("TriangleCount", t) } });
 		}
 		record.Edges.push_back(Edge(BinPath(K), EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
 		for (uint32 m = 0u; m < 2u; ++m)
 		{
 			const FString label = FString::Format("material:{}{}", Theme(K), m);
-			record.SubEntries.push_back(SSubEntryDecl { label, 0u, asset_types::Material, ERecordFlags::None, {} });
+			record.SubEntries.push_back(SSubEntryDecl { label, 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
 			record.Edges.push_back(Edge(GetMaterialPath(random.Below(Report.Materials)), EDepFlags::Hard, FString::Format("materials[{}]", m),
 				MakeSubId(label.View())));
 		}
@@ -329,7 +330,7 @@ private:
 		SRandom random(Spec.Seed, ECategory::Map, K);
 		const FString path = MapPath(K);
 		Delta.FileUpserts.push_back(MakeFile(path, 128u + random.Below(1024u), EFileClass::Asset));
-		SRecordUpsert record = MakeRecord(path, asset_types::InputActionMap, "Input.Legacy", random);
+		SRecordUpsert record = MakeRecord(path, reflect::core_types::Get().InputActionMap, "Input.Legacy", random);
 		record.Flags = ERecordFlags::Primary;
 		record.PrimaryName = FString::Format("IMC_{}_{}", Word(K), K);
 		for (uint32 j = 0u; j < 4u; ++j)
@@ -346,14 +347,14 @@ private:
 		SRandom random(Spec.Seed, ECategory::Table, K);
 		const FString path = TablePath(K);
 		Delta.FileUpserts.push_back(MakeFile(path, 64u * Rows + random.Below(4096u), EFileClass::Asset));
-		SRecordUpsert record = MakeRecord(path, asset_types::Unknown, FStringView(), random);
+		SRecordUpsert record = MakeRecord(path, reflect::core_types::Get().Unknown, FStringView(), random);
 		record.Flags = ERecordFlags::Schemaless;
 		record.SubEntries.reserve(Rows);
 		for (uint32 row = 0u; row < Rows; ++row)
 		{
 			const FString key = FString::Format("Row_{}", row);
 			const uint64 subId = MakeSubId(FString::Format("row:{}", key).View());
-			record.SubEntries.push_back(SSubEntryDecl { key, subId, asset_types::Model, ERecordFlags::Schemaless,
+			record.SubEntries.push_back(SSubEntryDecl { key, subId, reflect::core_types::Get().Model, ERecordFlags::Schemaless,
 				{ Int("MeshCount", random.Below(9u)), Int("MaterialCount", random.Below(5u)), Int("ImageCount", random.Below(5u)),
 					Int("VertexCount", random.Below(100000u)), Int("TriangleCount", random.Below(200000u)) } });
 			record.Edges.push_back(Edge(GetTexturePath(random.Below(Report.Textures)), EDepFlags::Schemaless, FString::Format("Rows.{}.Icon", key), subId));

@@ -38,10 +38,14 @@ struct SStoredFile
 	SRecordId Record;                              // invalid without a record
 	SGuid Guid;                                     // the record's
 	reflect::TypeId Type = reflect::InvalidTypeId;
+	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
 	ERecordFlags Flags = ERecordFlags::None;        // the producer's flags (HasProblems left out)
 	FStringView Importer;                           // views the view's importer table
 	EImportStatus ImportStatus = EImportStatus::NotAnalyzed;
 	uint64 AnalyzeStamp = 0u;
+	// The record or one of its sub-entries waits for a type this process lacks (SPendingTypeTags): its StaleTags is the
+	// store's mark, not a reason to analyze it - an Analyze now would replace the tags it keeps with schema-free output.
+	bool bPendingType = false;
 };
 
 /**

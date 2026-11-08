@@ -15,6 +15,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/MountPaths.h"
 #include "Jobs/WorkerPool.h"
+#include "Reflect/TypeRegistry.h"
 #include "SnapshotTestUtils.h"
 
 using namespace frt;
@@ -374,7 +375,7 @@ TEST_F(SnapshotRoundTripTest, LostAnalyzeOutputsMakeOnlyTheirRecordsStale)
 		EXPECT_TRUE(HasDropped(report, ESnapshotSection::Types));
 		EXPECT_EQ(report.StaleRecords, Original.Live().GetRecordCount());
 		const SAssetData rock = GetData(loaded.Live(), "/Project/T/Rock.png");
-		EXPECT_EQ(rock.Type, asset_types::Unknown);
+		EXPECT_EQ(rock.Type, reflect::core_types::Get().Unknown);
 		EXPECT_TRUE(HasAnyFlags(rock.Flags, ERecordFlags::StaleTags));
 		EXPECT_EQ(GetAnalyzeStamp(loaded.Live(), "/Project/T/Rock.png"), 0u);
 	}
@@ -585,7 +586,7 @@ TEST_F(SnapshotTest, ARecordOfATypeThisBuildDoesNotKnowWaitsSchemaless)
 	EXPECT_TRUE(report.DroppedSections.empty());
 	EXPECT_EQ(report.StaleRecords, 0u);   // not lost: waiting for its type
 	const SAssetData action = GetData(loaded.Live(), "/Project/Input/Jump.frtinputaction");
-	EXPECT_EQ(action.Type, asset_types::Unknown);
+	EXPECT_EQ(action.Type, reflect::core_types::Get().Unknown);
 	EXPECT_TRUE(HasAllFlags(action.Flags, ERecordFlags::Schemaless | ERecordFlags::StaleTags));
 	EXPECT_EQ(GetAnalyzeStamp(loaded.Live(), "/Project/Input/Jump.frtinputaction"), 0x77u);
 	STagValue value;

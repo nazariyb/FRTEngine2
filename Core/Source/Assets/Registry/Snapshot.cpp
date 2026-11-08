@@ -15,6 +15,7 @@
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
 #include "Profiler/CpuProfiler.h"
+#include "Reflect/TypeRegistry.h"
 
 
 namespace frt::assets
@@ -27,11 +28,25 @@ using binary::AppendVarint;
 using binary::CByteReader;
 using namespace registry_binary;
 
-// One layout version for every section (§5.3): 1 in M3, 2 since M4 filled ALIASES, FORMERPATHS, METAS and TOMBSTONES, 3
-// since a meta's FILES entry names its source instead of a folder and a name, 4 since METAS keeps its copies in blocks
-// and names each copy's source file, so a file of an older layout lacks every required section and is not used (a cold
-// start, once).
+// The layout version of every section M5 left alone (§5.3): 1 in M3, 2 since M4 filled ALIASES, FORMERPATHS, METAS and
+// TOMBSTONES, 3 since a meta's FILES entry names its source instead of a folder and a name, 4 since METAS keeps its copies
+// in blocks and names each copy's source file.
 constexpr uint32 SectionLayoutVersion = 4u;
+// M5 bumps exactly the sections whose bytes changed, once: ASSETS (a record's asset type beside its reflected type, both
+// indices into TYPES) and DEPS (an edge's expected type and its target kind, ETargetKind::Name included). A file of an
+// older layout loses those sections and what depends on them (Snapshot.h): its records are analyzed once again.
+constexpr uint32 AssetsLayoutVersion = 5u;
+constexpr uint32 DepsLayoutVersion = 5u;
+
+constexpr uint32 GetSectionLayout (ESnapshotSection Section) noexcept
+{
+	switch (Section)
+	{
+	case ESnapshotSection::Assets: return AssetsLayoutVersion;
+	case ESnapshotSection::Deps: return DepsLayoutVersion;
+	default: return SectionLayoutVersion;
+	}
+}
 
 constexpr std::array<ESnapshotSection, 17u> SectionOrder = {
 	ESnapshotSection::Mounts, ESnapshotSection::Strings, ESnapshotSection::Names, ESnapshotSection::Folders, ESnapshotSection::Files,
@@ -43,10 +58,17 @@ constexpr size_t SectionSlot (ESnapshotSection Section) noexcept { return static
 
 [[nodiscard]] size_t AlignUp16 (size_t Value) noexcept { return (Value + 15u) & ~size_t(15u); }
 
+// The record type a stored type name names in this process (FormerTypeNames honoured; bound, not a released stub);
+// InvalidTypeId when it lacks one.
+reflect::TypeId FindRecordType (FStringView TypeName) noexcept
+{
+	const reflect::TypeId type = reflect::CTypeRegistry::Get().Find(TypeName).Type;
+	return IsBoundRecordType(type) ? type : reflect::InvalidTypeId;
+}
+
 bool HasKeys (FStringView TypeName) noexcept
 {
-	const std::optional<reflect::TypeId> type = CAssetTypeRegistry::FindExact(TypeName);
-	return type && !CAssetTypeRegistry::Get(*type).Keys.empty();
+	return !GetTagKeys(FindRecordType(TypeName)).empty();
 }
 
 // Tag values per key type: numbers and references as 8 bytes, bools and enums as varints, Name and String
@@ -319,6 +341,7 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 			out.Varint(record.File);
 			out.Guid(record.Guid);
 			out.Varint(record.Type);
+			out.Varint(record.AssetType);
 			out.OptionalIndex(record.Importer == 0xFFFFu ? ~0u : record.Importer);
 			out.Flags(record.Flags);
 			out.Enum(record.CookRule);
@@ -356,9 +379,10 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 		out.Varint(Image.Edges.size());
 		for (const SImageEdge& edge : Image.Edges)
 		{
+			// The target's kind: 0 a path, 1 an id (its hint in TargetPath), 2 a name (M5, ETargetKind::Name).
 			out.LittleEndian(edge.FromSub, 8u);
-			out.U8(edge.Target.IsValid() ? 1u : 0u);
-			if (edge.Target.IsValid())
+			out.U8(edge.bNameTarget ? 2u : (edge.Target.IsValid() ? 1u : 0u));
+			if (!edge.bNameTarget && edge.Target.IsValid())
 			{
 				out.Guid(edge.Target.Guid);
 				out.LittleEndian(edge.Target.SubId, 8u);
@@ -366,6 +390,7 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 			out.OptionalIndex(edge.TargetPath);
 			out.Flags(edge.Flags);
 			out.OptionalIndex(edge.FieldPath);
+			out.OptionalIndex(edge.ExpectedType == 0xFFFFu ? ~0u : edge.ExpectedType);
 		}
 		out.Varint(Image.Companions.size());
 		for (const uint32 companion : Image.Companions)
@@ -424,14 +449,31 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 		std::vector<int32> keyOfTag(Image.Tags.size(), -1);   // per image tag: its key in its owner's type, -1 none
 		std::vector<std::pair<uint32, int32>> keyOfName;      // per type: image name -> key (a type has a few keys)
 		CFastByteWriter tableWriter(tables);
+		std::vector<SImageTagKey> keyList;
 		for (uint32 t = 0u; t < Image.TypeNames.size(); ++t)
 		{
-			const std::optional<reflect::TypeId> type = CAssetTypeRegistry::FindExact(Image.TypeNames[t]);
-			if (used[t] == 0u || !type || CAssetTypeRegistry::Get(*type).Keys.empty())
+			// The keys and TagSchemaHash: a pending type's as the image carries them (SImageTypeSchema), else the type's own.
+			const SImageTypeSchema* pending = t < Image.TypeSchemas.size() && Image.TypeSchemas[t].bPending ? &Image.TypeSchemas[t] : nullptr;
+			uint64 schemaHash = 0u;
+			keyList.clear();
+			if (pending != nullptr)
+			{
+				keyList = pending->Keys;
+				schemaHash = pending->TagSchemaHash;
+			}
+			else if (const reflect::TypeId type = FindRecordType(Image.TypeNames[t]); type != reflect::InvalidTypeId)
+			{
+				for (const reflect::STagKeyInfo& key : GetTagKeys(type))
+				{
+					keyList.push_back(SImageTagKey { FString(key.Name), key.Type, key.Flags });
+				}
+				schemaHash = ComputeTagSchemaHash(type);
+			}
+			if (used[t] == 0u || keyList.empty())
 			{
 				continue;
 			}
-			const SAssetTypeInfo& info = CAssetTypeRegistry::Get(*type);
+			struct SInfo { const std::vector<SImageTagKey>& Keys; } info { keyList };
 			const std::vector<SRow>& rows = rowsByType[t];
 			// Each tag's key, by name and type, once: the columns below compare key indices.
 			keyOfName.clear();
@@ -451,7 +493,7 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 					{
 						for (uint32 k = 0u; k < info.Keys.size() && tag.Key < Image.Names.size(); ++k)
 						{
-							if (Image.Names[tag.Key].View() == FStringView(info.Keys[k].Name))
+							if (Image.Names[tag.Key].View() == info.Keys[k].Name.View())
 							{
 								key = static_cast<int32>(k);
 								break;
@@ -468,7 +510,7 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 				CFastByteWriter writer(payload);
 				writer.Reserve(64u + rows.size() * (5u + info.Keys.size()) + tagCount * 10u);
 				writer.Varint(info.Keys.size());
-				for (const SStaticTagKey& key : info.Keys)
+				for (const SImageTagKey& key : info.Keys)
 				{
 					writer.Text(key.Name);
 					writer.Enum(key.Type);
@@ -509,8 +551,8 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 					}
 				}
 			}
-			tableWriter.Text(info.Name);
-			tableWriter.LittleEndian(ComputeTagSchemaHash(info), 8u);
+			tableWriter.Text(Image.TypeNames[t]);
+			tableWriter.LittleEndian(schemaHash, 8u);
 			tableWriter.Varint(payload.size());
 			tableWriter.LittleEndian(hash::Xxh3_64(payload), 8u);
 			tableWriter.Raw(payload);
@@ -617,6 +659,7 @@ struct STypeTableResult
 	enum class EState : uint8 { Malformed, BadChecksum, OtherSchema, Decoded };
 	EState State = EState::Malformed;
 	std::vector<FString> KeyNames;                        // as read, up to a failure
+	std::vector<SImageTagKey> Keys;                       // as read, up to a failure (a pending type's schema)
 	std::vector<SImageTag> Tags;                          // Key: the key's index in the table
 	std::vector<std::pair<uint32, SPoolRange>> Owners;    // per row of this type: owner (index << 1 | sub), its range in Tags
 };
@@ -745,7 +788,7 @@ private:
 			SSectionSpan& section = Sections[id - 1u];
 			section.bPresent = true;
 			section.Bytes = Bytes.subspan(static_cast<size_t>(offset), static_cast<size_t>(size));
-			section.bValid = layout == SectionLayoutVersion;
+			section.bValid = layout == GetSectionLayout(static_cast<ESnapshotSection>(id));
 			checksums[id - 1u] = binary::ReadLittleEndianAt(Bytes, at + 24u, 8u);
 		}
 		// The checksums, a section a task (the sections are independent; XXH3 of one is not split).
@@ -947,7 +990,7 @@ private:
 		const auto parseAssets = [&] { bAssets = Parse(ESnapshotSection::Assets, [&] (CByteReader& Reader)
 		{
 			uint32 count = 0u;
-			if (!ReadTextTable(Reader, image.ImporterNames) || !ReadCount(Reader, 33u, count))
+			if (!ReadTextTable(Reader, image.ImporterNames) || !ReadCount(Reader, 34u, count))
 			{
 				return false;
 			}
@@ -959,12 +1002,13 @@ private:
 				SRecordCounts& counts = Counts[i];
 				uint32 importer = ~0u;
 				if (!ReadU32Varint(Reader, record.File) || !ReadGuid(Reader, record.Guid) || !ReadU16Varint(Reader, record.Type)
-					|| !ReadOptionalIndex(Reader, importer) || !ReadFlags(Reader, record.Flags) || !ReadEnum(Reader, ECookRule::DevelopmentOnly, record.CookRule)
+					|| !ReadU16Varint(Reader, record.AssetType) || !ReadOptionalIndex(Reader, importer) || !ReadFlags(Reader, record.Flags) || !ReadEnum(Reader, ECookRule::DevelopmentOnly, record.CookRule)
 					|| !ReadU16Varint(Reader, record.Chunk) || !ReadOptionalIndex(Reader, record.PrimaryName)
 					|| !ReadEnum(Reader, EImportStatus::ImporterUnavailable, record.ImportStatus) || !ReadU64(Reader, record.AnalyzeStamp)
 					|| !ReadU32Varint(Reader, counts.Labels) || !ReadU32Varint(Reader, counts.SubEntries) || !ReadU32Varint(Reader, counts.Edges)
 					|| !ReadU32Varint(Reader, counts.Companions) || record.File >= image.Files.size()
-					|| (bTypes && record.Type >= image.TypeNames.size()) || (importer != ~0u && importer >= image.ImporterNames.size())
+					|| (bTypes && (record.Type >= image.TypeNames.size() || record.AssetType >= image.TypeNames.size()))
+					|| (importer != ~0u && importer >= image.ImporterNames.size())
 					|| (record.PrimaryName != ~0u && record.PrimaryName >= image.Names.size()))
 				{
 					return false;
@@ -1039,27 +1083,32 @@ private:
 		const auto parseDeps = [&] { bDeps = bAssets && bStrings && Parse(ESnapshotSection::Deps, [&] (CByteReader& Reader)
 		{
 			uint32 count = 0u;
-			if (!ReadCount(Reader, 12u, count) || count != sumOf(&SRecordCounts::Edges))
+			if (!ReadCount(Reader, 13u, count) || count != sumOf(&SRecordCounts::Edges))
 			{
 				return false;
 			}
 			image.Edges.resize(count);
 			for (SImageEdge& edge : image.Edges)
 			{
-				uint8 hasTarget = 0u;
-				if (!ReadU64(Reader, edge.FromSub) || !Reader.ReadU8(hasTarget) || hasTarget > 1u)
+				uint8 kind = 0u;
+				if (!ReadU64(Reader, edge.FromSub) || !Reader.ReadU8(kind) || kind > 2u)
 				{
 					return false;
 				}
-				if (hasTarget != 0u && (!ReadGuid(Reader, edge.Target.Guid) || !ReadU64(Reader, edge.Target.SubId)))
+				if (kind == 1u && (!ReadGuid(Reader, edge.Target.Guid) || !ReadU64(Reader, edge.Target.SubId)))
 				{
 					return false;
 				}
+				edge.bNameTarget = kind == 2u;
+				uint32 expected = ~0u;
 				if (!ReadOptionalIndex(Reader, edge.TargetPath) || !ReadFlags(Reader, edge.Flags) || !ReadOptionalIndex(Reader, edge.FieldPath)
-					|| (edge.TargetPath != ~0u && edge.TargetPath >= image.Strings.size()) || (edge.FieldPath != ~0u && edge.FieldPath >= image.Names.size()))
+					|| !ReadOptionalIndex(Reader, expected)
+					|| (edge.TargetPath != ~0u && edge.TargetPath >= image.Strings.size()) || (edge.FieldPath != ~0u && edge.FieldPath >= image.Names.size())
+					|| (edge.bNameTarget && edge.TargetPath == ~0u) || (expected != ~0u && expected >= 0xFFFFu))
 				{
 					return false;
 				}
+				edge.ExpectedType = expected == ~0u ? uint16(0xFFFFu) : static_cast<uint16>(expected);
 			}
 			if (!ReadCount(Reader, 1u, count) || count != sumOf(&SRecordCounts::Companions))
 			{
@@ -1358,6 +1407,11 @@ private:
 			for (SImageRecord& record : image.Records)
 			{
 				record.Type = 0u;
+				record.AssetType = 0u;
+			}
+			for (SImageEdge& edge : image.Edges)
+			{
+				edge.ExpectedType = 0xFFFFu;
 			}
 			for (SImageSubEntry& sub : image.SubEntries)
 			{
@@ -1464,7 +1518,7 @@ private:
 				}
 				return size_t(0u);
 			}();
-			if (entry == 0u || binary::ReadLittleEndianAt(Bytes, entry + 4u, 4u) != SectionLayoutVersion)
+			if (entry == 0u || binary::ReadLittleEndianAt(Bytes, entry + 4u, 4u) != GetSectionLayout(ESnapshotSection::TypeTables))
 			{
 				Drop(ESnapshotSection::TypeTables);
 				return taken;
@@ -1491,7 +1545,8 @@ private:
 		{
 			FString Name;
 			uint16 TypeIndex = 0u;
-			const SAssetTypeInfo* Info = nullptr;
+			reflect::TypeId Type = reflect::InvalidTypeId;   // Invalid: this process lacks the type (its tags become pending)
+			std::vector<SImageTagKey> Keys;                   // the type's own keys (empty for a pending type)
 			uint64 SchemaHash = 0u;
 			uint64 Checksum = 0u;
 			std::span<const uint8> Payload;
@@ -1516,13 +1571,16 @@ private:
 				break;
 			}
 			const int32 typeIndex = findTypeIndex(job.Name);
-			const std::optional<reflect::TypeId> type = CAssetTypeRegistry::FindExact(job.Name);
-			if (typeIndex < 0 || !type)
+			if (typeIndex < 0)
 			{
-				continue;   // a type this build does not know: its records are frt.Unknown anyway
+				continue;
 			}
 			job.TypeIndex = static_cast<uint16>(typeIndex);
-			job.Info = &CAssetTypeRegistry::Get(*type);
+			job.Type = FindRecordType(job.Name);
+			for (const reflect::STagKeyInfo& key : GetTagKeys(job.Type))
+			{
+				job.Keys.push_back(SImageTagKey { FString(key.Name), key.Type, key.Flags });
+			}
 			jobs.push_back(std::move(job));
 		}
 		const uint32 imageNames = static_cast<uint32>(image.Names.size());
@@ -1542,13 +1600,15 @@ private:
 				{
 					job.Result.State = STypeTableResult::EState::BadChecksum;
 				}
-				else if (job.SchemaHash != ComputeTagSchemaHash(*job.Info))
+				else if (job.Type != reflect::InvalidTypeId && job.SchemaHash != ComputeTagSchemaHash(job.Type))
 				{
 					job.Result.State = STypeTableResult::EState::OtherSchema;   // this build declares other keys: gather the type again
 				}
 				else
 				{
-					DecodeTypeTable(job.Payload, *job.Info, job.TypeIndex, bStrings, imageNames, job.Result);
+					// A type this process lacks keeps the table's own keys: its tags wait as pending for the type to register.
+					DecodeTypeTable(job.Payload, job.Type != reflect::InvalidTypeId ? &job.Keys : nullptr, job.TypeIndex, bStrings, imageNames,
+						job.Result);
 				}
 			}
 		});
@@ -1578,6 +1638,18 @@ private:
 				tag.Key += keyBase;
 				image.Tags.push_back(tag);
 			}
+			if (job.Type == reflect::InvalidTypeId)
+			{
+				// Pending: the schema the tags were gathered under, so the store binds them once the type registers.
+				if (image.TypeSchemas.size() <= job.TypeIndex)
+				{
+					image.TypeSchemas.resize(static_cast<size_t>(job.TypeIndex) + 1u);
+				}
+				SImageTypeSchema& schema = image.TypeSchemas[job.TypeIndex];
+				schema.bPending = true;
+				schema.TagSchemaHash = job.SchemaHash;
+				schema.Keys = std::move(result.Keys);
+			}
 			for (const auto& [owner, range] : result.Owners)
 			{
 				const uint32 index = owner >> 1u;
@@ -1596,14 +1668,14 @@ private:
 	 * table) and the range of each row whose owner is of this type. A Name value indexes the image's own NAMES
 	 * (ImageNames: before any type table's keys were added), which is all the encoder writes.
 	 */
-	bool DecodeTypeTable (std::span<const uint8> Payload, const SAssetTypeInfo& Info, uint16 TypeIndex, bool bStrings, uint32 ImageNames,
-		STypeTableResult& Out) const
+	bool DecodeTypeTable (std::span<const uint8> Payload, const std::vector<SImageTagKey>* Expected, uint16 TypeIndex, bool bStrings,
+		uint32 ImageNames, STypeTableResult& Out) const
 	{
 		const SRegistryImage& image = *Image;
 		Out.State = STypeTableResult::EState::Malformed;
 		CByteReader reader(Payload);
 		uint32 keyCount = 0u;
-		if (!ReadCount(reader, 3u, keyCount) || keyCount != Info.Keys.size())
+		if (!ReadCount(reader, 3u, keyCount) || (Expected != nullptr && keyCount != Expected->size()))
 		{
 			return false;
 		}
@@ -1614,10 +1686,11 @@ private:
 			ETagType keyType = ETagType::None;
 			ETagFlags keyFlags = ETagFlags::None;
 			if (!reader.ReadText(keyName) || !ReadEnum(reader, ETagType::RowRef, keyType) || !ReadFlags(reader, keyFlags)
-				|| keyName.View() != FStringView(Info.Keys[k].Name) || keyType != Info.Keys[k].Type)
+				|| (Expected != nullptr && (keyName.View() != (*Expected)[k].Name.View() || keyType != (*Expected)[k].Type)))
 			{
 				return false;
 			}
+			Out.Keys.push_back(SImageTagKey { keyName, keyType, keyFlags });
 			if (keyType == ETagType::String && !bStrings)
 			{
 				return false;   // its values index the lost STRINGS
@@ -1717,7 +1790,7 @@ private:
 					{
 						SImageTag tag;
 						tag.Key = k;
-						tag.Type = Info.Keys[k].Type;
+						tag.Type = Out.Keys[k].Type;
 						tag.Bits = value.Bits;
 						tag.Text = value.Text;
 						Out.Tags.push_back(tag);
@@ -1873,6 +1946,12 @@ void AppendImage (SRegistryImage& Into, SRegistryImage&& From)
 	}
 	moveAll(Into.Names, From.Names);
 	moveAll(Into.Strings, From.Strings);
+	// The pending types' schemas (by TypeNames index) follow their names; Into's table first grows to its names.
+	if (!From.TypeSchemas.empty())
+	{
+		Into.TypeSchemas.resize(Into.TypeNames.size());
+		moveAll(Into.TypeSchemas, From.TypeSchemas);
+	}
 	moveAll(Into.TypeNames, From.TypeNames);
 	moveAll(Into.ImporterNames, From.ImporterNames);
 	for (SImageFolder folder : From.Folders)
@@ -1899,6 +1978,7 @@ void AppendImage (SRegistryImage& Into, SRegistryImage&& From)
 	{
 		record.File += fileBase;
 		record.Type = static_cast<uint16>(record.Type + typeBase);
+		record.AssetType = static_cast<uint16>(record.AssetType + typeBase);
 		record.Importer = record.Importer != 0xFFFFu ? static_cast<uint16>(record.Importer + importerBase) : uint16(0xFFFFu);
 		record.PrimaryName = shift(record.PrimaryName, nameBase);
 		record.Labels.Begin += labelBase;
@@ -1938,6 +2018,7 @@ void AppendImage (SRegistryImage& Into, SRegistryImage&& From)
 	{
 		edge.TargetPath = shift(edge.TargetPath, stringBase);
 		edge.FieldPath = shift(edge.FieldPath, nameBase);
+		edge.ExpectedType = edge.ExpectedType != 0xFFFFu ? static_cast<uint16>(edge.ExpectedType + typeBase) : uint16(0xFFFFu);
 		Into.Edges.push_back(std::move(edge));
 	}
 	for (const uint32 companion : From.Companions)
@@ -2054,7 +2135,7 @@ std::vector<uint8> EncodeSnapshot (const SRegistryImage& Image, const SGuid& Pro
 		const size_t size = bytes.size() - offset;
 		const size_t entry = table + i * SnapshotSectionEntryBytes;
 		binary::WriteLittleEndianAt(bytes, entry, static_cast<uint32>(SectionOrder[i]), 4u);
-		binary::WriteLittleEndianAt(bytes, entry + 4u, SectionLayoutVersion, 4u);
+		binary::WriteLittleEndianAt(bytes, entry + 4u, GetSectionLayout(SectionOrder[i]), 4u);
 		binary::WriteLittleEndianAt(bytes, entry + 8u, offset, 8u);
 		binary::WriteLittleEndianAt(bytes, entry + 16u, size, 8u);
 		binary::WriteLittleEndianAt(bytes, entry + 24u, hash::Xxh3_64(std::span<const uint8>(bytes.data() + offset, size)), 8u);

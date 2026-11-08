@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -81,6 +82,12 @@
  *	  sub-asset renamed in the DCC: the sub-entry keeps the old label's id, SubAssets.Renamed). Its FormerPaths
  *	  (mount paths, the meta's) resolve path edges and FindByPath when no record has the path under the portable
  *	  fold. An edge resolved through either keeps its target and adds REF006 (info) to its record's Registry list.
+ *	- Types (M5): a record's Type is a reflected TypeId (a registered struct type; anything else is frt.Unknown with a
+ *	  contract violation) and its AssetType an EAssetTypeIndex (Invalid: GetDefaultAssetType of the reflected type). A
+ *	  type's table is made with its first record; tag keys match the table's keys by name under the portable fold. An
+ *	  upsert or sub-entry with Pending set keeps its tags, by key name, in the store's pending table (SPendingTypeTags)
+ *	  instead, the entry frt.Unknown with Schemaless | StaleTags; a later upsert of the same record replaces them.
+ *	- An edge with TargetName is a name target (ETargetKind::Name): kept unresolved, one target per distinct name.
  *	- No user callback runs inside Commit.
  *
  * Paths are mount paths (RegistryTypes.h) in on-disk spelling. Mount names are "Engine", "Project",
@@ -109,7 +116,37 @@ struct SFileUpsert
 };
 struct SRuleFileUpsert { FString MountName; FString FolderMountPath; uint64 RulesHash = 0; };  // empty folder = the mount's Config/Assets.yml
 struct STagDecl        { FString Key; STagValue Value; };                // a key of the record type's table; MultiValue keys repeat
-struct SSubEntryDecl   { FString Label; uint64 SubId = 0; reflect::TypeId Type = 0; ERecordFlags Flags{}; std::vector<STagDecl> Tags; };
+// A tag key of a type table as a snapshot stores it: name, type, flags (TYPETABLES, SPendingType::Keys).
+struct SImageTagKey
+{
+	FString Name;
+	ETagType Type = ETagType::None;
+	ETagFlags Flags = ETagFlags::None;
+	bool operator== (const SImageTagKey&) const = default;
+};
+/**
+ * A reflected type name this process does not know, with the TagSchemaHash its tags were gathered under (M5, §5.3): only
+ * a snapshot's or a journal's decode sets it, for a record or sub-entry gathered by a process with another module. The
+ * store keeps such an entry frt.Unknown with Schemaless | StaleTags (added by the store: the entry's Flags are as stored)
+ * and its Tags as given, by key name, until CRegistryStore::RefreshTypeTables finds the name registered with the same
+ * TagSchemaHash and binds them (no re-gather). Keys: the type table's keys in column order when the source carried them
+ * (a snapshot's TYPETABLES; a journal does not), written back verbatim by ExportImage so that a process with the type
+ * reads the table it would have written; null when unknown. Two are the same pending type by name and hash.
+ */
+struct SPendingType
+{
+	FString Name;
+	uint64 TagSchemaHash = 0u;
+	std::shared_ptr<const std::vector<SImageTagKey>> Keys;
+	bool operator== (const SPendingType& Other) const noexcept { return Name == Other.Name && TagSchemaHash == Other.TagSchemaHash; }
+};
+struct SSubEntryDecl
+{
+	FString Label; uint64 SubId = 0;
+	reflect::TypeId Type = reflect::InvalidTypeId;   // reflected (a row's row type); Invalid: frt.Unknown
+	ERecordFlags Flags{}; std::vector<STagDecl> Tags;
+	SPendingType Pending;                            // empty Name: none
+};
 
 // The aliases a record's sub-entries imply (§5.2 alias index): {Guid, MakeSubId(label)} of each sub-entry that keeps
 // another label's id (SubAssets.Renamed), pinned rows (ERecordFlags::PinnedId: M5's) aside. Every producer of a record
@@ -132,11 +169,17 @@ struct SEdgeDecl
 	FString TargetPath;      // mount path, relative URIs already resolved against the source's folder, '..' collapsed; "#label" allowed
 	EDepFlags Flags{}; FString FieldPath;
 	reflect::TypeId ExpectedType = reflect::InvalidTypeId;   // M5: the reflected type the field's reference names (REF003)
+	// M5: a name target (ETargetKind::Name) instead of Target and TargetPath: a primary id "Alias:Name" or a row
+	// "DataTable:T#Row" as the source wrote it. Stored and persisted unresolved; name resolution is I5's.
+	FString TargetName;
 };
 struct SRecordUpsert     // replaces the whole record of FileMountPath: tags, labels, sub-entries, edges, companions
 {
 	FString FileMountPath; SGuid Guid;               // the meta's; MakeProvisionalGuid(FileMountPath) only for a file with none yet
-	reflect::TypeId Type = 0; FString Importer;      // the store interns importer names into its own u16 table
+	// The reflected type (ASSETS.Type: which type table holds the tags; Invalid: frt.Unknown) and the asset type
+	// (ASSETS.AssetType; Invalid: GetDefaultAssetType(Type), the same-named asset type for every Core type).
+	reflect::TypeId Type = reflect::InvalidTypeId; EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
+	FString Importer;                                // the store interns importer names into its own u16 table
 	ERecordFlags Flags{}; ECookRule CookRule = ECookRule::Auto; uint16 Chunk = 0; std::vector<FString> RuleLabels;
 	std::vector<FString> AuthoredLabels;             // the meta's Labels (LABELS without the rule flag), beside RuleLabels
 	FString PrimaryName;                             // empty unless ERecordFlags::Primary
@@ -145,6 +188,7 @@ struct SRecordUpsert     // replaces the whole record of FileMountPath: tags, la
 	std::vector<FString> Companions;                 // mount paths this record's importer reads besides the file (glTF .bin)
 	std::vector<SAssetId> Aliases;                   // ids that resolve to this record: {B,0} consolidated, {own GUID,XXH3(new label)} renamed sub-asset
 	std::vector<FString> FormerPaths;                // the meta's: mount paths path lookups and path edges still resolve through
+	SPendingType Pending;                            // M5: the record's reflected type name this process lacks (see SPendingType)
 };
 /**
  * METAS (§5.3): the raw bytes of a meta's last Ok parse, verified by Hash (MetaFile.h HashMetaBytes, the source row's

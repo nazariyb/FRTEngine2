@@ -123,6 +123,7 @@ struct SDumpRecord
 	SGuid Guid;
 	bool bShowGuid = false;   // the GUID is no provisional id (it came from a meta): one never reaches a golden
 	FStringView Type;
+	FStringView AssetType;    // printed only when it is not Type (a data asset: frt.DataAsset beside Game.WeaponData)
 	FStringView Importer;
 	EImportStatus Status = EImportStatus::NotAnalyzed;
 	uint64 Stamp = 0u;
@@ -175,16 +176,28 @@ struct SDumpMount
 };
 
 // Tags sorted by key name (the values of a MultiValue key keep their order).
-std::vector<SDumpTag> CollectTags (const CRegistryView& View, SRecordId Record)
+// Pending: the record's pending tags (SPendingTypeTags), which stand in for its type row's while its type is unknown.
+std::vector<SDumpTag> CollectTags (const CRegistryView& View, SRecordId Record, const SPendingTypeTags::SEntry* Pending)
 {
 	std::vector<SDumpTag> tags;
-	View.ForEachTag(Record, [&] (FStringView Key, const STagValue& Value)
+	const auto add = [&] (FStringView Key, const STagValue& Value)
 	{
 		SDumpTag tag;
 		tag.Key = FString(Key);
 		AppendTagValue(tag.Value, Value);
 		tags.push_back(std::move(tag));
-	});
+	};
+	if (Pending != nullptr)
+	{
+		for (const STagDecl& decl : Pending->Tags)
+		{
+			add(decl.Key, decl.Value);
+		}
+	}
+	else
+	{
+		View.ForEachTag(Record, add);
+	}
 	std::stable_sort(tags.begin(), tags.end(), [] (const SDumpTag& A, const SDumpTag& B) { return LessPortableThenBytes(A.Key, B.Key); });
 	return tags;
 }
@@ -325,7 +338,9 @@ struct CRegistryView::SDumpBuilder
 		const SRegistryTables& tables = View.Tables;
 		const SRecordId record = View.MakeRecordId(Row);
 		const SAssetsTable& assets = tables.Assets;
-		Out.Type = CAssetTypeRegistry::Get(assets.Type[Row]).Name;
+		const SPendingTypeTags::SEntry* pending = FindPendingTags(tables, assets.AssetId64[Row]);
+		Out.Type = pending != nullptr ? tables.Pending->Types[pending->Type].Name.View() : GetTypeName(assets.Type[Row]);
+		Out.AssetType = CAssetTypeRegistry::Get().Get(assets.AssetType[Row]).Name;
 		Out.Importer = View.GetImporterName(record);
 		Out.Status = assets.ImportStatus[Row];
 		Out.Stamp = assets.AnalyzeStamp[Row];
@@ -338,7 +353,7 @@ struct CRegistryView::SDumpBuilder
 			Out.Primary = tables.Names.Get(assets.PrimaryName[Row]);
 		}
 		View.ForEachLabel(record, [&] (FStringView Label, bool bRule) { Out.Labels.push_back(SDumpLabel { Label, bRule }); });
-		Out.Tags = CollectTags(View, record);
+		Out.Tags = CollectTags(View, record, pending);
 
 		std::vector<uint32> subs;
 		View.ForEachSubEntry(record, [&] (SRecordId Sub) { subs.push_back(Sub.Value & ~SubEntryBit); });
@@ -350,9 +365,10 @@ struct CRegistryView::SDumpBuilder
 		{
 			SDumpSub& entry = Out.Subs.emplace_back();
 			entry.Label = tables.Names.Get(tables.SubEntries.Key[sub]);
-			entry.Type = CAssetTypeRegistry::Get(tables.SubEntries.Type[sub]).Name;
+			const SPendingTypeTags::SEntry* subPending = FindPendingTags(tables, tables.SubEntries.AssetId64[sub]);
+			entry.Type = subPending != nullptr ? tables.Pending->Types[subPending->Type].Name.View() : GetTypeName(tables.SubEntries.Type[sub]);
 			entry.Flags = tables.SubEntries.Flags[sub];
-			entry.Tags = CollectTags(View, View.MakeRecordId(SubEntryBit | sub));
+			entry.Tags = CollectTags(View, View.MakeRecordId(SubEntryBit | sub), subPending);
 		}
 
 		ForEachLiveEdge(tables, Row, [&] (uint32 EdgeRef)
@@ -363,6 +379,10 @@ struct CRegistryView::SDumpBuilder
 			if (target.Kind == ETargetKind::Path)
 			{
 				edge.Target = FString(tables.Paths.Get(target.Text));
+			}
+			else if (target.Kind == ETargetKind::Name)
+			{
+				edge.Target = "name:" + FString(tables.Paths.Get(target.Text));
 			}
 			else
 			{
@@ -544,6 +564,11 @@ void AppendMountText (FString& Out, const SDumpMount& Mount)
 		}
 		Out += " type=";
 		Out += record.Type;
+		if (record.AssetType != record.Type)
+		{
+			Out += " assetType=";
+			Out += record.AssetType;
+		}
 		Out += " importer=";
 		Out += record.Importer.IsEmpty() ? FStringView("-") : record.Importer;
 		Out += " status=";
@@ -730,7 +755,12 @@ void EmitMountJson (const SDumpMount& Mount, TEmit&& Emit)
 		{
 			recordObject.AddString("guid", record.Guid.ToString());
 		}
-		Emit(recordObject.AddString("type", record.Type)
+		recordObject.AddString("type", record.Type);
+		if (record.AssetType != record.Type)
+		{
+			recordObject.AddString("assetType", record.AssetType);
+		}
+		Emit(recordObject
 			.AddString("importer", record.Importer).AddString("status", enum_::ToString(record.Status)).AddString("stamp", Hex64(record.Stamp))
 			.AddString("cook", enum_::ToString(record.Cook)).AddUInt("chunk", record.Chunk).AddStringArray("flags", flags)
 			.AddString("primary", record.Primary).AddStringArray("labels", labels).AddObjectArray("tags", tags)

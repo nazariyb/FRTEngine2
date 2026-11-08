@@ -78,7 +78,7 @@ public:
 			return false;
 		}
 
-		if (Out.Type == asset_types::InputAction)
+		if (Out.AssetType == EAssetTypeIndex::InputAction)
 		{
 			AnalyzeAction(In, *text, Out);
 		}

@@ -12,6 +12,7 @@
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Platform/Timestamp.h"
+#include "Reflect/TypeRegistry.h"
 
 
 namespace frt::assets
@@ -186,9 +187,10 @@ struct SQueryPlan
 
 namespace
 {
+// Every reflected TypeId this process assigned: the query engine's per-type arrays (scopes, tests) are indexed by them.
 [[nodiscard]] uint32 GetTypeCount () noexcept
 {
-	return static_cast<uint32>(CAssetTypeRegistry::GetTypes().size());
+	return reflect::CTypeRegistry::Get().GetCount();
 }
 
 [[nodiscard]] FString Fold (FStringView Text)
@@ -203,20 +205,23 @@ namespace
 }
 
 /**
- * Per TypeId: 1 when no importer of the table (available or not) reads a file whose main record has that type -
- * the types that exist only as imported sub-assets (frt.Mesh). Naming one in a Types term brings its sub-assets
- * into Records Assets; naming a file type (frt.Texture, frt.Material) does not.
+ * Whether no importer of the table (available or not) reads a file whose main record has the reflected type Type - the
+ * types that exist only as imported sub-assets (frt.Mesh). Naming one in a Types term brings its sub-assets into
+ * Records Assets; naming a file type (frt.Texture, frt.Material) does not. An importer names its main type as a Core
+ * asset type, whose reflected type is a Core type (GetReflectedTypeOf): Core registers those before any query and never
+ * releases them, so the main types are found once per process, and every other TypeId (a module's) is sub-asset-only.
  */
-[[nodiscard]] const std::vector<uint8>& GetSubAssetOnlyTypes ()
+[[nodiscard]] bool IsSubAssetOnlyType (reflect::TypeId Type)
 {
-	static const std::vector<uint8> types = []
+	static const std::vector<reflect::TypeId> mainTypes = []
 	{
-		std::vector<uint8> only(CAssetTypeRegistry::GetTypes().size(), 1u);
-		const auto markMain = [&] (reflect::TypeId Type)
+		std::vector<reflect::TypeId> types;
+		const auto markMain = [&] (EAssetTypeIndex AssetType)
 		{
-			if (Type < only.size())
+			const reflect::TypeId type = GetReflectedTypeOf(AssetType);
+			if (type != reflect::InvalidTypeId && std::find(types.begin(), types.end(), type) == types.end())
 			{
-				only[Type] = 0u;
+				types.push_back(type);
 			}
 		};
 		for (const SImporterDesc& importer : GetImporters())
@@ -229,9 +234,9 @@ namespace
 				markMain(importer.GetMainType(name.View()));
 			}
 		}
-		return only;
+		return types;
 	}();
-	return types;
+	return std::find(mainTypes.begin(), mainTypes.end(), Type) == mainTypes.end();
 }
 
 [[nodiscard]] FStringLiteral GetOpName (EOp Op) noexcept
@@ -291,7 +296,7 @@ void AppendValues (FString& Out, EValueKind Kind, const SCompiledValues& Values)
 		for (size_t i = 0u; i < Values.Bits.size(); ++i)
 		{
 			separator(i);
-			Out += CAssetTypeRegistry::Get(static_cast<reflect::TypeId>(Values.Bits[i])).Name;
+			Out += GetTypeName(static_cast<reflect::TypeId>(Values.Bits[i]));
 		}
 		return;
 	case EValueKind::Text:
@@ -339,10 +344,14 @@ public:
 		const uint32 typeCount = GetTypeCount();
 		Plan.Records = Query.Records;
 		Plan.AdmittedSubAssets.assign(typeCount, 0u);
-		Plan.FoldedTypeNames.reserve(typeCount);
-		for (const SAssetTypeInfo& type : CAssetTypeRegistry::GetTypes())
+		// Folded names only of the types the view has records of: no other type's name is ever compared.
+		Plan.FoldedTypeNames.resize(typeCount);
+		for (uint32 t = 0u; t < typeCount; ++t)
 		{
-			Plan.FoldedTypeNames.push_back(Fold(type.Name));
+			if (FindTypeTable(Tables, static_cast<reflect::TypeId>(t)) != nullptr)
+			{
+				Plan.FoldedTypeNames[t] = Fold(GetTypeName(static_cast<reflect::TypeId>(t)));
+			}
 		}
 
 		Plan.Description.AppendFormat("records:{}", enum_::ToString(Query.Records));
@@ -395,6 +404,40 @@ private:
 		return false;
 	}
 
+	// A tag key as this view's table of the type holds it: Run indexes that table's columns, so the index, value type and
+	// MultiValue flag come from the table's own keys (made when the table was, possibly under another build of the type),
+	// never from the type registry now. A type the view has no table of has no rows to read: the registry decides only
+	// whether it declares the key.
+	struct SViewKey
+	{
+		uint32 Index = 0u;
+		FStringView Name;
+		ETagType Type = ETagType::None;
+		ETagFlags Flags = ETagFlags::None;
+	};
+
+	[[nodiscard]] std::optional<SViewKey> FindViewKey (reflect::TypeId Type, FStringView KeyName) const
+	{
+		if (const CTypeTable* table = FindTypeTable(Tables, Type); table != nullptr)
+		{
+			for (uint32 key = 0u; key < table->Keys.size(); ++key)
+			{
+				const FStringView name = Tables.Names.Get(table->Keys[key].NameId);
+				if (EqualPortable(name, KeyName))
+				{
+					return SViewKey { key, name, table->Keys[key].Type, table->Keys[key].Flags };
+				}
+			}
+			return std::nullopt;
+		}
+		if (const std::optional<uint32> key = FindTagKey(Type, KeyName))
+		{
+			const reflect::STagKeyInfo& desc = GetTagKeys(Type)[*key];
+			return SViewKey { *key, desc.Name, desc.Type, desc.Flags };
+		}
+		return std::nullopt;
+	}
+
 	void Note (uint32 Column, FString Message)
 	{
 		SDiagnostic note;
@@ -414,24 +457,23 @@ private:
 		if (!Query.Types.empty())
 		{
 			std::vector<uint8> own(typeCount, 0u);
-			const std::vector<uint8>& subAssetOnly = GetSubAssetOnlyTypes();
 			AppendSeparator(Describe);
 			Describe += "types:";
 			for (size_t i = 0u; i < Query.Types.size(); ++i)
 			{
 				const SQueryType& term = Query.Types[i];
-				reflect::TypeId type = 0u;
+				reflect::TypeId type = reflect::InvalidTypeId;
 				if (!ResolveType(term, type))
 				{
 					return false;
 				}
 				own[type] = 1u;
-				if (type < subAssetOnly.size() && subAssetOnly[type] != 0u)
+				if (IsSubAssetOnlyType(type))
 				{
 					scope.Admitted[type] = 1u;
 				}
 				Describe += i == 0u ? "" : ",";
-				Describe += CAssetTypeRegistry::Get(type).Name;
+				Describe += GetTypeName(type);
 			}
 			for (uint32 t = 0u; t < typeCount; ++t)
 			{
@@ -567,23 +609,45 @@ private:
 		return true;
 	}
 
+	/**
+	 * A type term against the record types (reflected, ASSETS.Type): the name under the portable fold, then a former type
+	 * name, then a short name - the segment after the last dot, derived (AssetTypes.h GetShortTypeName) - that exactly
+	 * one record type has. The rest of decision 28 (asset types, derived types) is the query piece's.
+	 */
 	bool ResolveType (const SQueryType& Term, reflect::TypeId& OutType)
 	{
-		if (const std::optional<reflect::TypeId> type = CAssetTypeRegistry::Find(Term.Name.View()))
+		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+		const SStringEqualIgnoreCase equal;
+		const uint32 typeCount = types.GetCount();
+		for (uint32 t = 0u; t < typeCount; ++t)
 		{
-			OutType = *type;
+			if (IsRecordType(static_cast<reflect::TypeId>(t)) && equal(Term.Name.View(), GetTypeName(static_cast<reflect::TypeId>(t))))
+			{
+				OutType = static_cast<reflect::TypeId>(t);
+				return true;
+			}
+		}
+		if (const reflect::STypeLookup found = types.Find(Term.Name.View()); IsRecordType(found.Type))
+		{
+			OutType = found.Type;
 			return true;
 		}
 		FString shortNames;
 		uint32 matches = 0u;
-		for (const SAssetTypeInfo& type : CAssetTypeRegistry::GetTypes())
+		for (uint32 t = 0u; t < typeCount; ++t)
 		{
-			if (SStringEqualIgnoreCase {}(Term.Name.View(), type.ShortName))
+			const FStringView name = GetTypeName(static_cast<reflect::TypeId>(t));
+			if (IsRecordType(static_cast<reflect::TypeId>(t)) && equal(Term.Name.View(), GetShortTypeName(name)))
 			{
 				shortNames += matches == 0u ? "" : ", ";
-				shortNames += type.Name;
+				shortNames += name;
+				OutType = static_cast<reflect::TypeId>(t);
 				++matches;
 			}
+		}
+		if (matches == 1u)
+		{
+			return true;
 		}
 		if (matches > 1u)
 		{
@@ -636,18 +700,18 @@ private:
 			{
 				continue;
 			}
-			const std::optional<uint32> key = CAssetTypeRegistry::FindKey(static_cast<reflect::TypeId>(t), Predicate.Key.View());
+			const std::optional<SViewKey> key = FindViewKey(static_cast<reflect::TypeId>(t), Predicate.Key.View());
 			if (!key)
 			{
 				continue;
 			}
-			const SAssetTypeInfo& info = CAssetTypeRegistry::Get(static_cast<reflect::TypeId>(t));
-			const SStaticTagKey& desc = info.Keys[*key];
+			const FStringView typeName = GetTypeName(static_cast<reflect::TypeId>(t));
+			const SViewKey& desc = *key;
 			SColumnTest test;
-			test.Key = *key;
+			test.Key = desc.Index;
 			test.KeyType = desc.Type;
 			test.bMulti = HasAnyFlags(desc.Flags, ETagFlags::MultiValue);
-			if (!CompileTagValues(Predicate, FString::Format("{}.{}", info.Name, desc.Name).View(), desc.Type, test.Op, test.Kind, test.Values))
+			if (!CompileTagValues(Predicate, FString::Format("{}.{}", typeName, desc.Name).View(), desc.Type, test.Op, test.Kind, test.Values))
 			{
 				return false;
 			}
@@ -656,7 +720,7 @@ private:
 			values = test.Values;
 			declares[t] = 1u;
 			typed += declaring == 0u ? "" : ",";
-			typed.AppendFormat("{}.{}", info.Name, desc.Name);
+			typed.AppendFormat("{}.{}", typeName, desc.Name);
 			++declaring;
 			Out.TypeTests[t].push_back(std::move(test));
 		}
@@ -670,7 +734,7 @@ private:
 					if (Scope.Types[t] != 0u)
 					{
 						inScope += inScope.IsEmpty() ? "" : ", ";
-						inScope += CAssetTypeRegistry::Get(static_cast<reflect::TypeId>(t)).Name;
+						inScope += GetTypeName(static_cast<reflect::TypeId>(t));
 					}
 				}
 				return Fail(Predicate.Column, FString::Format("no type in scope ({}) has a tag '{}'", inScope, Predicate.Key));
@@ -811,7 +875,7 @@ private:
 					return Fail(Predicate.Column, FString::Format("$Type takes a type name, not a {} value", enum_::ToString(value.Type)));
 				}
 				SQueryType term { value.Text, true, Predicate.Column };
-				reflect::TypeId type = 0u;
+				reflect::TypeId type = reflect::InvalidTypeId;
 				if (!ResolveType(term, type))
 				{
 					return false;
@@ -1181,9 +1245,9 @@ private:
 			{
 				continue;
 			}
-			if (const std::optional<uint32> key = CAssetTypeRegistry::FindKey(static_cast<reflect::TypeId>(t), Order.Key.View()))
+			if (const std::optional<SViewKey> key = FindViewKey(static_cast<reflect::TypeId>(t), Order.Key.View()))
 			{
-				spec.KeyPerType[t] = *key;
+				spec.KeyPerType[t] = key->Index;
 				bAny = true;
 			}
 		}
@@ -1370,7 +1434,7 @@ void ForEachSystemValue (const SRegistryTables& Tables, const SQueryPlan* Plan, 
 	{
 	case ESystemColumn::Type:
 		cell.Bits = Context.Type;
-		cell.Text = Plan != nullptr && bFolded ? Plan->FoldedTypeNames[Context.Type].View() : FStringView(CAssetTypeRegistry::Get(Context.Type).Name);
+		cell.Text = Plan != nullptr && bFolded ? Plan->FoldedTypeNames[Context.Type].View() : GetTypeName(Context.Type);
 		Visit(cell);
 		return;
 	case ESystemColumn::Name:
@@ -1549,6 +1613,7 @@ void ForEachSystemValue (const SRegistryTables& Tables, const SQueryPlan* Plan, 
 
 [[nodiscard]] bool TestColumnRow (const SRegistryTables& Tables, const CTypeTable& Table, const SColumnTest& Test, uint32 Row) noexcept
 {
+	frt_assert(Test.Key < Table.Columns.size());   // compiled against this view's table (FindViewKey)
 	const STagColumn& column = Table.Columns[Test.Key];
 	const bool bPresent = column.PresentBits.Test(Row);
 	if (Test.Op == EOp::Exists || Test.Op == EOp::Missing)

@@ -10,6 +10,7 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Reflect/DataTreeJson.h"
+#include "Reflect/TypeRegistry.h"
 #include "RegistryTestFixture.h"
 
 using namespace frt;
@@ -37,11 +38,11 @@ std::vector<SRegistryDelta> MakeContent ()
 	add([] (SRegistryDelta& D)
 	{
 		D.FileUpserts.push_back(MakeFile("/Project/Models/Hero.gltf", 2000u));
-		SRecordUpsert model = MakeRecord("/Project/Models/Hero.gltf", asset_types::Model, "Model.Gltf");
+		SRecordUpsert model = MakeRecord("/Project/Models/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 		model.Tags = { MakeIntTag("MeshCount", 2), MakeIntTag("TriangleCount", 1000) };
-		model.SubEntries.push_back(SSubEntryDecl { "mesh:Legs", 0u, asset_types::Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 20) } });
-		model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, asset_types::Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 10) } });
-		model.SubEntries.push_back(SSubEntryDecl { "image:#0", 0u, asset_types::Texture, ERecordFlags::None, {} });
+		model.SubEntries.push_back(SSubEntryDecl { "mesh:Legs", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 20) } });
+		model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 10) } });
+		model.SubEntries.push_back(SSubEntryDecl { "image:#0", 0u, reflect::core_types::Get().Texture, ERecordFlags::None, {} });
 		SEdgeDecl image = MakePathEdge("/Project/Textures/Rock.png", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "images[0].uri");
 		image.FromSub = MakeSubId("image:#0");
 		model.Edges = { MakePathEdge("/Project/Models/Hero.bin", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"), image };
@@ -54,7 +55,7 @@ std::vector<SRegistryDelta> MakeContent ()
 	add([] (SRegistryDelta& D)
 	{
 		D.FileUpserts.push_back(MakeFile("/Project/Input/Player.frtinputmap"));
-		SRecordUpsert map = MakeRecord("/Project/Input/Player.frtinputmap", asset_types::InputActionMap, "Input.Legacy");
+		SRecordUpsert map = MakeRecord("/Project/Input/Player.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
 		map.Tags = { STagDecl { "Actions", STagValue::FromName("Move") }, STagDecl { "Actions", STagValue::FromName("Jump") } };
 		map.Flags = ERecordFlags::Primary | ERecordFlags::LegacyReferences;
 		map.PrimaryName = "Player";
@@ -64,7 +65,7 @@ std::vector<SRegistryDelta> MakeContent ()
 	add([] (SRegistryDelta& D)
 	{
 		D.FileUpserts.push_back(MakeFile("/Project/Input/Jump.frtinputaction"));
-		SRecordUpsert action = MakeRecord("/Project/Input/Jump.frtinputaction", asset_types::InputAction, "Input.Legacy");
+		SRecordUpsert action = MakeRecord("/Project/Input/Jump.frtinputaction", reflect::core_types::Get().InputAction, "Input.Legacy");
 		action.Tags = { STagDecl { "ValueType", STagValue::FromName("Button") } };
 		D.RecordUpserts.push_back(std::move(action));
 	});
@@ -83,7 +84,7 @@ std::vector<SRegistryDelta> MakeContent ()
 	add([] (SRegistryDelta& D)
 	{
 		D.FileUpserts.push_back(MakeFile("/Project/Materials/Old.frtmat.yml"));
-		SRecordUpsert material = MakeRecord("/Project/Materials/Old.frtmat.yml", asset_types::Material, "Material.Legacy");
+		SRecordUpsert material = MakeRecord("/Project/Materials/Old.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
 		material.Edges.push_back(MakePathEdge("/Project/textures/old.png", EDepFlags::Build | EDepFlags::Path, "albedo.texture"));
 		SEdgeDecl byId;
 		byId.Target = SAssetId { MakeDerivedGuid(SGuid {}, "dump-test", "absorbed"), 0u };

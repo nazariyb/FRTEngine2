@@ -68,9 +68,10 @@ struct SAnalyzeInput
 };
 
 /**
- * What Analyze found. Type is the record's type (the importer's main type for the file even when Analyze fails,
- * so `type:Texture` still lists a texture stb cannot read). Tags use exactly the keys of Type in
- * CAssetTypeRegistry. Sub-entries carry their label, SubId (MakeSubId of the label, or a row's pinned id), type
+ * What Analyze found. AssetType and Type are the record's asset type and reflected type (the importer's main type for
+ * the file and that asset type's own reflected type, even when Analyze fails, so `type:Texture` still lists a texture
+ * stb cannot read; a data asset: frt.DataAsset and its struct). Tags use exactly the tag keys of the reflected Type
+ * (AssetTypes.h GetTagKeys). Sub-entries carry their label, SubId (MakeSubId of the label, or a row's pinned id), type
  * and tags; edges come from the record (FromSub 0) or one of those SubIds. Diagnostics name the file (Subject =
  * FileMountPath, or FileMountPath#label for a sub-entry; File = SAnalyzeInput::SourceFile).
  *
@@ -81,7 +82,8 @@ struct SAnalyzeInput
  */
 struct SAnalyzeResult
 {
-	reflect::TypeId Type = asset_types::Unknown;
+	reflect::TypeId Type = reflect::InvalidTypeId;                 // reflected; Invalid: frt.Unknown
+	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;         // Invalid: GetDefaultAssetType(Type)
 	EImportStatus Status = EImportStatus::NotAnalyzed;
 	ERecordFlags Flags = ERecordFlags::None;
 	FString PrimaryName;                       // set with ERecordFlags::Primary (input maps)

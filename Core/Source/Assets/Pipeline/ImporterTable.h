@@ -54,14 +54,14 @@ struct SImporterDesc
 	FStringLiteral Name;
 	std::span<const FStringLiteral> Extensions;
 	SGuid AnalyzeVersion;
-	reflect::TypeId MainType;
+	EAssetTypeIndex MainType;                       // the main record's asset type (its reflected type: GetReflectedTypeOf)
 	const SSettingsTable* Settings;
 	bool bAvailable;
 
 	// The main record's type for a file this importer reads: MainType, except where one extension decides
 	// otherwise (Input.Legacy: .frtinputmap is an frt.InputActionMap, .frtinputaction an frt.InputAction).
 	// The file name's extension is matched like FindImporterForFile does.
-	[[nodiscard]] FRT_CORE_API reflect::TypeId GetMainType (FStringView FileName) const noexcept;
+	[[nodiscard]] FRT_CORE_API EAssetTypeIndex GetMainType (FStringView FileName) const noexcept;
 };
 
 // Every importer, available ones first, in a fixed order.

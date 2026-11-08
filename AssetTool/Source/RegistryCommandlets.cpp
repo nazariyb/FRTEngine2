@@ -50,6 +50,7 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Project/Project.h"
+#include "Reflect/TypeRegistry.h"
 
 #include "Commandlet.h"
 #include "RegistryRun.h"
@@ -144,7 +145,7 @@ FString PathOf (const assets::CRegistryView& View, assets::SRecordId Record)
 FStringView TypeNameOf (const assets::CRegistryView& View, assets::SRecordId Record)
 {
 	assets::SAssetData data;
-	return View.GetRecord(Record, data) && data.Type != reflect::InvalidTypeId ? FStringView(assets::CAssetTypeRegistry::Get(data.Type).Name) : FStringView();
+	return View.GetRecord(Record, data) && data.Type != reflect::InvalidTypeId ? assets::GetTypeName(data.Type) : FStringView();
 }
 
 // ---- scan ----
@@ -529,9 +530,10 @@ std::optional<SQueryColumn> FindQueryColumn (FStringView Name)
 	}
 	bool bFound = false;
 	const FString folded = FString(Name).FoldCase();
-	for (const assets::SAssetTypeInfo& type : assets::CAssetTypeRegistry::GetTypes())
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	for (uint32 type = 0u; type < types.GetCount(); ++type)
 	{
-		for (const assets::SStaticTagKey& key : type.Keys)
+		for (const reflect::STagKeyInfo& key : assets::GetTagKeys(static_cast<reflect::TypeId>(type)))
 		{
 			if (FString(key.Name).FoldCase() == folded)
 			{

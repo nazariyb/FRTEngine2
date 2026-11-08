@@ -22,6 +22,7 @@
 #include "../BenchmarkBudget.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
+#include "Reflect/TypeRegistry.h"
 #include "RegistryTestFixture.h"
 
 using namespace frt;
@@ -154,7 +155,7 @@ void MeasureFolderEdit (uint32 Assets, uint32 Rows, const SBudget& Budget)
 				continue;
 			}
 			const FStringView extension = Extensions[i % std::size(Extensions)];
-			SRecordUpsert record = MakeRecord(path, settings.Importer->GetMainType(path), settings.Importer->Name);
+			SRecordUpsert record = MakeRecord(path, GetReflectedTypeOf(settings.Importer->GetMainType(path)), settings.Importer->Name);
 			record.CookRule = settings.CookRule;
 			record.Chunk = settings.Chunk;
 			record.RuleLabels = settings.RuleLabels;
@@ -163,8 +164,8 @@ void MeasureFolderEdit (uint32 Assets, uint32 Rows, const SBudget& Budget)
 				const FString bin = FString::Format("{}/Тека {:02}/Файл_{}.bin", EditedFolder, i / 50u, i);
 				delta.FileUpserts.push_back(MakeFile(bin, 50000u, EFileClass::Unclaimed));
 				record.Tags = { MakeIntTag("MeshCount", 1), MakeIntTag("VertexCount", 3000 + i) };
-				record.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, asset_types::Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 3000 + i) } });
-				record.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, asset_types::Material, ERecordFlags::None, {} });
+				record.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 3000 + i) } });
+				record.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
 				record.Edges.push_back(MakePathEdge(bin, EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
 				record.Companions = { bin };
 			}

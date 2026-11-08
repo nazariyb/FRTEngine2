@@ -89,30 +89,32 @@ constexpr FStringLiteral BlenderExtensions[] = { ".blend" };
 
 // Available ones first (§7.11, M3), then the v1 importers that later milestones implement (Document M5,
 // Texture.Psd / Texture.Krita / Model.Blender M9c, DataTable.Csv M6). DataTable.Csv claims nothing: CSV is
-// a table only where a rule says so (§3.5.3). Document's main type comes from the document's $type (M5).
+// a table only where a rule says so (§3.5.3). Document's main type comes from the document's $type (M5). MainType is an
+// asset type (EAssetTypeIndex, fixed for Core's types); the record's reflected type is that asset type's own
+// (GetReflectedTypeOf, which resolves to core_types for every Core asset type but frt.DataAsset).
 constexpr SImporterDesc Importers[] = {
-	{ "Texture", TextureExtensions, VersionGuid("8615e3393e8f45ea9aa1ba548b0997ef"), asset_types::Texture, &TextureSettings, true },
-	{ "Model.Gltf", GltfExtensions, VersionGuid("2e2fa2692148404ebbc0546488623604"), asset_types::Model, &GltfSettings, true },
-	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cd98a4dbb01140988fb79078522d0abf"), asset_types::Material, nullptr, true },
-	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("35d327fabae74e13bb20019f0b971488"), asset_types::InputActionMap, nullptr, true },
-	{ "Raw", {}, VersionGuid("6c57da72c3fa4affbf0b88647adac4ca"), asset_types::Raw, nullptr, true },
-	{ "Document", DocumentExtensions, VersionGuid("1037bf1a8a2b4ff190b2eb18c85771aa"), asset_types::Unknown, nullptr, false },
-	{ "Texture.Psd", PsdExtensions, VersionGuid("d4a7a5ac819d4b1792a7dae803f84c90"), asset_types::Texture, &TextureSettings, false },
-	{ "Texture.Krita", KritaExtensions, VersionGuid("2cd46a83a72b4462ad99763fb8c220dc"), asset_types::Texture, &TextureSettings, false },
-	{ "Model.Blender", BlenderExtensions, VersionGuid("9f5bf486b32142f5a4f2dcad1ea48340"), asset_types::Model, &GltfSettings, false },
-	{ "DataTable.Csv", {}, VersionGuid("cbff091755524826be72a9e240dcb32c"), asset_types::Unknown, nullptr, false },
+	{ "Texture", TextureExtensions, VersionGuid("8615e3393e8f45ea9aa1ba548b0997ef"), EAssetTypeIndex::Texture, &TextureSettings, true },
+	{ "Model.Gltf", GltfExtensions, VersionGuid("2e2fa2692148404ebbc0546488623604"), EAssetTypeIndex::Model, &GltfSettings, true },
+	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cd98a4dbb01140988fb79078522d0abf"), EAssetTypeIndex::Material, nullptr, true },
+	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("35d327fabae74e13bb20019f0b971488"), EAssetTypeIndex::InputActionMap, nullptr, true },
+	{ "Raw", {}, VersionGuid("6c57da72c3fa4affbf0b88647adac4ca"), EAssetTypeIndex::Raw, nullptr, true },
+	{ "Document", DocumentExtensions, VersionGuid("1037bf1a8a2b4ff190b2eb18c85771aa"), EAssetTypeIndex::Unknown, nullptr, false },
+	{ "Texture.Psd", PsdExtensions, VersionGuid("d4a7a5ac819d4b1792a7dae803f84c90"), EAssetTypeIndex::Texture, &TextureSettings, false },
+	{ "Texture.Krita", KritaExtensions, VersionGuid("2cd46a83a72b4462ad99763fb8c220dc"), EAssetTypeIndex::Texture, &TextureSettings, false },
+	{ "Model.Blender", BlenderExtensions, VersionGuid("9f5bf486b32142f5a4f2dcad1ea48340"), EAssetTypeIndex::Model, &GltfSettings, false },
+	{ "DataTable.Csv", {}, VersionGuid("cbff091755524826be72a9e240dcb32c"), EAssetTypeIndex::Unknown, nullptr, false },
 };
 
 // Extensions whose main type differs from their importer's MainType.
 struct SExtensionType
 {
 	FStringLiteral Extension;
-	reflect::TypeId Type;
+	EAssetTypeIndex Type;
 };
 
 constexpr SExtensionType ExtensionTypes[] = {
-	{ ".frtinputmap", asset_types::InputActionMap },
-	{ ".frtinputaction", asset_types::InputAction },
+	{ ".frtinputmap", EAssetTypeIndex::InputActionMap },
+	{ ".frtinputaction", EAssetTypeIndex::InputAction },
 };
 
 // The longest of Extensions that FileName ends with (portable fold), with something before it; or -1.
@@ -133,7 +135,7 @@ int32 FindClaimedExtension (std::span<const FStringLiteral> Extensions, FStringV
 }
 
 
-reflect::TypeId SImporterDesc::GetMainType (FStringView FileName) const noexcept
+EAssetTypeIndex SImporterDesc::GetMainType (FStringView FileName) const noexcept
 {
 	const int32 extension = FindClaimedExtension(Extensions, FileName);
 	if (extension >= 0)

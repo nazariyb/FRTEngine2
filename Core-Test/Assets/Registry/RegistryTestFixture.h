@@ -13,6 +13,7 @@
 #include "Assets/Registry/RegistryTypes.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Containers/String.h"
+#include "Reflect/TypeRegistry.h"
 
 
 namespace frt::assets::registry_test
@@ -41,7 +42,7 @@ inline SFileUpsert MakeFile (FStringView Path, uint64 Size = 100u, EFileClass Cl
 	return file;
 }
 
-inline SRecordUpsert MakeRecord (FStringView Path, reflect::TypeId Type = asset_types::Texture, FStringView Importer = "Texture")
+inline SRecordUpsert MakeRecord (FStringView Path, reflect::TypeId Type = reflect::core_types::Get().Texture, FStringView Importer = "Texture")
 {
 	SRecordUpsert record;
 	record.FileMountPath = FString(Path);
@@ -80,7 +81,7 @@ inline void AddTexture (SRegistryDelta& Delta, FStringView Path, int64 Width = 6
 inline void AddMaterial (SRegistryDelta& Delta, FStringView Path, std::initializer_list<FStringView> Textures)
 {
 	Delta.FileUpserts.push_back(MakeFile(Path));
-	SRecordUpsert record = MakeRecord(Path, asset_types::Material, "Material.Legacy");
+	SRecordUpsert record = MakeRecord(Path, reflect::core_types::Get().Material, "Material.Legacy");
 	for (const FStringView texture : Textures)
 	{
 		record.Edges.push_back(MakePathEdge(texture, EDepFlags::Build | EDepFlags::Path, "albedo.texture"));

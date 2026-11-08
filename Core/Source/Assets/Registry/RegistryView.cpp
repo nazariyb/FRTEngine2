@@ -90,23 +90,6 @@ FStringView GetRecordStem (FStringView LeafName) noexcept
 	return dot == FStringView::NotFound || dot == 0u ? LeafName : LeafName.Left(dot);
 }
 
-uint64 ComputeTagSchemaHash (const SAssetTypeInfo& Type) noexcept
-{
-	FString text;
-	text += Type.Name;
-	text += '\n';
-	for (const SStaticTagKey& key : Type.Keys)
-	{
-		text += key.Name;
-		text += ':';
-		text += enum_::ToString(key.Type);
-		text += ':';
-		text.AppendNumber(static_cast<uint32>(key.Flags));
-		text += '\n';
-	}
-	return hash::Xxh3_64(text.View());
-}
-
 const SMountRow* FindMountRow (const SRegistryTables& Tables, FStringView Name) noexcept
 {
 	if (Tables.Mounts == nullptr)
@@ -939,7 +922,7 @@ bool CRegistryView::GetRecord (SRecordId Record, SAssetData& Out) const
 		Out.Id = SAssetId { assets.Guid[owner], subs.SubId[sub] };
 		Out.Id64 = SAssetId64 { subs.AssetId64[sub] };
 		Out.Type = subs.Type[sub];
-		Out.AssetType = subs.Type[sub];
+		Out.AssetType = GetDefaultAssetType(subs.Type[sub]);
 		Out.Flags = subs.Flags[sub];
 		Out.MountPath = FString(Tables.Paths.Get(Tables.Files.Path[assets.File[owner]]));
 		Out.MountPath += '#';
@@ -999,7 +982,7 @@ bool GetTypeRow (const SRegistryTables& Tables, SRecordId Record, reflect::TypeI
 		OutType = Tables.Assets.Type[Record.Value];
 		OutRow = Tables.Assets.TypeRow[Record.Value];
 	}
-	return OutType < Tables.Types.size() && OutRow != InvalidRow;
+	return FindTypeTable(Tables, OutType) != nullptr && OutRow != InvalidRow;
 }
 
 template <typename TVisit>
@@ -1040,23 +1023,26 @@ bool CRegistryView::GetTag (SRecordId Record, FStringView TagName, STagValue& Ou
 
 void CRegistryView::ForEachTagValue (SRecordId Record, FStringView TagName, TFunctionRef<void (const STagValue&)> Visit) const
 {
-	reflect::TypeId type = 0u;
+	reflect::TypeId type = reflect::InvalidTypeId;
 	uint32 row = InvalidRow;
 	if (!IsValid(Record) || !GetTypeRow(Tables, Record, type, row))
 	{
 		return;
 	}
-	const std::optional<uint32> key = CAssetTypeRegistry::FindKey(type, TagName);
-	if (!key || *key >= Tables.Types[type].Columns.size())
+	const CTypeTable& table = Tables.Types[type];
+	for (uint32 key = 0u; key < table.Keys.size(); ++key)
 	{
-		return;
+		if (EqualPortable(Tables.Names.Get(table.Keys[key].NameId), TagName))
+		{
+			ForEachValueOfKey(Tables, table, key, row, Visit);
+			return;
+		}
 	}
-	ForEachValueOfKey(Tables, Tables.Types[type], *key, row, Visit);
 }
 
 void CRegistryView::ForEachTag (SRecordId Record, TFunctionRef<void (FStringView Key, const STagValue&)> Visit) const
 {
-	reflect::TypeId type = 0u;
+	reflect::TypeId type = reflect::InvalidTypeId;
 	uint32 row = InvalidRow;
 	if (!IsValid(Record) || !GetTypeRow(Tables, Record, type, row))
 	{
@@ -1219,6 +1205,8 @@ SDependencyView CRegistryView::MakeDependencyView (uint32 Source, uint32 EdgeRef
 	view.FieldPath = edge.FieldPath != InvalidRow ? Tables.Names.Get(edge.FieldPath) : FStringView();
 	view.bAmbiguous = target.State == ETargetState::Ambiguous;
 	view.bCompanion = target.State == ETargetState::Companion;
+	view.ExpectedType = edge.ExpectedType;
+	view.bNameTarget = target.Kind == ETargetKind::Name;
 	if (target.Kind == ETargetKind::Guid)
 	{
 		view.TargetId = SAssetId { target.Guid, target.TargetSub };

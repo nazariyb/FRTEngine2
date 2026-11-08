@@ -12,6 +12,7 @@
 
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -73,14 +74,14 @@ TEST(AssetImporterTest, AnalyzeFileSetsTheImportStatus)
 	// A rule may name an importer this build does not have: the record says so.
 	EXPECT_FALSE(AnalyzeFile(*SAnalyzeInput::FromMount(project, "/Project/Data/table.frt"), MakeSettings(FindImporter("Document")), result));
 	EXPECT_EQ(result.Status, EImportStatus::ImporterUnavailable);
-	EXPECT_EQ(result.Type, asset_types::Unknown);
+	EXPECT_EQ(result.Type, reflect::core_types::Get().Unknown);
 	ASSERT_EQ(result.Diagnostics.size(), 1u);
 	EXPECT_EQ(result.Diagnostics[0].Severity, ESeverity::Info);
 
 	// Raw records the file and nothing else; nothing is read.
 	EXPECT_TRUE(AnalyzeFile(*SAnalyzeInput::FromMount(project, "/Project/Fonts/font.ttf"), MakeSettings(FindImporter("Raw")), result));
 	EXPECT_EQ(result.Status, EImportStatus::Analyzed);
-	EXPECT_EQ(result.Type, asset_types::Raw);
+	EXPECT_EQ(result.Type, reflect::core_types::Get().Raw);
 	EXPECT_TRUE(result.Tags.empty());
 	EXPECT_TRUE(result.Diagnostics.empty());
 	EXPECT_FALSE(result.ContentHash.has_value());
@@ -88,7 +89,7 @@ TEST(AssetImporterTest, AnalyzeFileSetsTheImportStatus)
 	// A rule that gives a file another importer: Analyze fails, the record keeps that importer's type.
 	const SAnalyzeResult forced = AnalyzeAt(mounts, "/Project/Fonts/font.ttf", FindImporter("Texture"));
 	EXPECT_EQ(forced.Status, EImportStatus::AnalyzeFailed);
-	EXPECT_EQ(forced.Type, asset_types::Texture);
+	EXPECT_EQ(forced.Type, reflect::core_types::Get().Texture);
 
 	EXPECT_FALSE(SAnalyzeInput::FromMount(project, "/Engine/x.png").has_value());
 	EXPECT_FALSE(SAnalyzeInput::FromMount(project, "/Project").has_value());
@@ -146,7 +147,7 @@ TEST(AssetImporterTest, AppendRecordUpsertWritesTheWholeRecordAndItsProblems)
 	const SRecordUpsert& record = delta.RecordUpserts[0];
 	EXPECT_EQ(record.FileMountPath, "/Project/Models/m.gltf");
 	EXPECT_EQ(record.Guid, MakeProvisionalGuid("/Project/Models/m.gltf"));
-	EXPECT_EQ(record.Type, asset_types::Model);
+	EXPECT_EQ(record.Type, reflect::core_types::Get().Model);
 	EXPECT_EQ(record.Importer, "Model.Gltf");
 	EXPECT_EQ(record.CookRule, ECookRule::Always);
 	EXPECT_EQ(record.Chunk, 3u);
@@ -323,11 +324,11 @@ TEST(AssetImporterTest, RemovingAnExcludedSubAssetTypeKeepsTheResultConsistent)
 	onFile.Subject = FString(Model);
 	result.Diagnostics.push_back(onFile);
 
-	RemoveSubEntries(result, Model, [] (reflect::TypeId Type) { return Type != asset_types::Texture; });
+	RemoveSubEntries(result, Model, [] (reflect::TypeId Type) { return Type != reflect::core_types::Get().Texture; });
 	EXPECT_EQ(result.SubEntries.size(), 2u);   // mesh and material
 	for (const SSubEntryDecl& sub : result.SubEntries)
 	{
-		EXPECT_NE(sub.Type, asset_types::Texture);
+		EXPECT_NE(sub.Type, reflect::core_types::Get().Texture);
 	}
 	ASSERT_EQ(result.Edges.size(), 1u);
 	EXPECT_EQ(result.Edges[0].TargetPath, Texture);
