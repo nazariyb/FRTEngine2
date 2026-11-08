@@ -223,7 +223,7 @@ and `Registry`, whose severities are fixed.
 | `DATA007` | a `meta::Validate` function failed | the validator's; error by default | Analyze (on the worker, or the registry's main-thread step for a type no worker may construct) |
 | `DATA008` | a CSV format problem: BOM, delimiter or decimal mismatch, quoting, Excel mangling | warning; error for a ragged row | Analyze (at the cell, or at `Settings.<field>`) |
 | `ROW001` | a row key's format, a case-only duplicate key, a RowId collision, a key whose id equals another row's pin | error | Analyze (the gatherer, the CSV codec and the schema-free scan) |
-| `REF002` | a dangling row reference, with a "did `Rifle` become `Rifle556`?" candidate | warning; error at cook | Registry (the pin fix-it while the process that saw the row go runs; `fix`, the problems panel's Apply) |
+| `REF002` | a dangling row reference, with a "did `Rifle` become `Rifle556`?" candidate: a key that appeared in the change that lost the row | warning; error at cook | Registry. The pin fix-it (`fix`, the problems panel's Apply) exists only where a candidate is named: in the process that committed that change, or from the id ledger for an id it holds (one once pinned). Once a hand rename is committed and the snapshot written, a later process still reports `REF002`, with no candidate and no fix-it: the ledger holds a row's id only once it was pinned, so write the `$id` pin by hand or update the references |
 | `REF003` | a reference whose target's type is not the one its field expects | error | Registry |
 | `REF004` | a hard reference cycle | error | Registry (on every record of the cycle) |
 | `REF009` | a hard reference in a `TableRow` type, or a hard `TRowRef` in a `Primary` type, with its closure size | warning | Registry |
