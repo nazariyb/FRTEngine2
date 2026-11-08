@@ -4,6 +4,7 @@
 // commands recorded into an nvrhi command list on an nvrhi buffer's native resource (what
 // DirectStorage writes and ID3D12PipelineLibrary need: native objects underneath nvrhi's).
 #include "Spike.h"
+#include "PortChecks.h"
 
 #include <windows.h>
 #include <wrl/client.h>
@@ -589,6 +590,7 @@ bool RunD3D12 (const std::filesystem::path& ShaderDir, bool bDebugLayer, bool bV
 			TestNativeResourceInNvrhi(device.Get(), nvrhiDevice, scene, Report);
 			TestNativeCommandsInNvrhi(nvrhiDevice, scene, Report);
 			TestSamplersMatchStaticSamplers(device.Get(), nvrhiDevice, ShaderDir, scene, Report);
+			RunPortChecks(device.Get(), queue.Get(), nvrhiDevice, ShaderDir, bValidation, bEnhancedBarriers, scene, Report);
 		}
 		nvrhiDevice->waitForIdle();
 	}
