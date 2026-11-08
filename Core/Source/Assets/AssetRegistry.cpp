@@ -2944,6 +2944,10 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			return;
 		}
 		ResumeAfterBarrier();
+		// Steps parked because their type was a stub (WaitsForReleasedType) are asked again by every load, whether or not
+		// a barrier preceded it here and whether or not the load reports their types as changed (an unchanged schema
+		// marks no record stale, so nothing else would).
+		ReissueDroppedDeferred();
 		if (bLoading)
 		{
 			// The load runs again (or still runs): it decodes against the registry as it is now; OnLoaded reconciles.
@@ -3100,7 +3104,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	 * Analyze problems. A newer result of the file replaces its step; a step whose record no longer waits (another
 	 * Analyze, StaleTags, another type) is dropped. A module barrier drops the steps of an older pool epoch at Discard
 	 * (they would run the module's functions on a type the barrier releases) and asks each again, once, when the barrier
-	 * is over.
+	 * is over; a step whose type a release left a stub is parked the same way until the next module load.
 	 */
 	static constexpr double DeferredSliceMs = 1.0;
 	// What a frame keeps for its own end after the step's slice (the slice's checks fall between rows; the snapshot check
@@ -3202,6 +3206,22 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		DeferredDroppedInRelease.clear();
 	}
 
+	// Whether Item's type or row type is a stub a module release left (registered, not bound): its step waits for the
+	// module to load again (parked with the steps a barrier dropped), since nothing else would ask for it again.
+	[[nodiscard]] static bool WaitsForReleasedType (const SDeferredGather& Item)
+	{
+		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+		const auto isStub = [&types] (reflect::TypeId Type) { return Type != reflect::InvalidTypeId && types.Get(Type) != nullptr && !types.IsBound(Type); };
+		return isStub(Item.Type) || isStub(Item.RowType);
+	}
+
+	// Parks Item until the next module load (ReissueDroppedDeferred), as a barrier's Discard parks a dropped step (not
+	// counted in DeferredDropped: that counts what barriers drop). It stays its path's latest step.
+	void ParkDeferred (SDeferredGather&& Item)
+	{
+		DeferredDroppedInRelease.push_back(std::move(Item));
+	}
+
 	// The record Item is for, while it still waits for this step (TagsPending, not StaleTags, the same bound types).
 	[[nodiscard]] std::optional<SRecordId> FindWaitingRecord (const SDeferredGather& Item) const
 	{
@@ -3226,6 +3246,11 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		if (!IsLatestDeferred(Item))
 		{
 			return false;   // superseded: the newer item runs (or ran) instead
+		}
+		if (WaitsForReleasedType(Item))
+		{
+			ParkDeferred(std::move(Item));   // stays its path's latest: the module's next load asks for it again
+			return false;
 		}
 		const std::optional<SRecordId> record = FindWaitingRecord(Item);
 		FStringView mountName;
@@ -3378,8 +3403,10 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 					return;
 				}
 			}
-			PublishDeferred(run, Batch);
-			RetireDeferred(run.Item);
+			if (!PublishDeferred(run, Batch))
+			{
+				RetireDeferred(run.Item);
+			}
 			DeferredCurrent.reset();
 			if (Spent())
 			{
@@ -3389,13 +3416,19 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	}
 
 	// Run's follow-up, appended to Batch: the computed tags of the record or of its rows (SComputedTagsSet, which clears
-	// TagsPending), and the file's Analyze problems with the validators' (under its folder's Validation overrides).
-	void PublishDeferred (SDeferredRun& Run, SRegistryDelta& Batch)
+	// TagsPending), and the file's Analyze problems with the validators' (under its folder's Validation overrides). True
+	// when the step was parked instead (its type a stub since its rows ran: computed again after the next load).
+	bool PublishDeferred (SDeferredRun& Run, SRegistryDelta& Batch)
 	{
+		if (WaitsForReleasedType(Run.Item))
+		{
+			ParkDeferred(std::move(Run.Item));
+			return true;
+		}
 		const std::optional<SRecordId> record = FindWaitingRecord(Run.Item);
 		if (!record.has_value())
 		{
-			return;
+			return false;
 		}
 		const CRegistryView& view = Store->Live();
 		SComputedTagsSet& computed = Batch.ComputedTags.emplace_back();
@@ -3437,6 +3470,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			}
 		}
 		++Counters.DeferredGathers;
+		return false;
 	}
 
 	/**

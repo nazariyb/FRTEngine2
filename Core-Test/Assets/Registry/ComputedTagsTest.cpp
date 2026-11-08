@@ -1,9 +1,9 @@
 // The main-thread step's result for a record Analyze committed TagsPending (M5 decision 11, RegistryDelta.h
 // SComputedTagsSet): the store writes the computed columns of the record and its rows in place and clears TagsPending,
 // with nothing else of the record upserted again; a record that no longer waits is left alone; the journal replays the
-// result (its own item kind, format 6), and a replay without it leaves the record StaleTags. And the edge declarations'
-// hash that lets a re-upserted table with thousands of rows skip comparing its edges one by one finds every change it
-// must.
+// result (its own item kind, format 6), and a replay without it leaves the record StaleTags; the asset registry parks a
+// step whose type a module release left a stub until the module loads again. And the edge declarations' hash that lets
+// a re-upserted table with thousands of rows skip comparing its edges one by one finds every change it must.
 #include <gtest/gtest.h>
 
 #include <optional>
@@ -264,6 +264,72 @@ TEST(ComputedTagsTest, AJournalReplaysTheStepsResultAndWithoutItTheRecordStaysSt
 	ASSERT_EQ(project.ComputedTags.size(), 1u);
 	EXPECT_EQ(project.ComputedTags[0].FileMountPath, WeaponPath);
 	EXPECT_FALSE(project.IsEmpty());
+}
+
+/**
+ * A step whose type a module release left a stub is parked, not retired, and runs when the module loads again, also with
+ * an unchanged schema (no record is marked stale then, so nothing else would ask for it): an Unload barrier with no load
+ * after it, a Pump (the step finds its type a stub), then the types registered again and the module's load announced.
+ */
+TEST(ComputedTagsTest, AStepWhoseTypeAReleaseLeftAStubRunsWhenTheModuleLoadsAgain)
+{
+	FRT_TEST_MEMORY_POOL();
+	std::optional<query_bench::CBenchTypes> types;
+	types.emplace();
+	ASSERT_TRUE(types->IsRegistered());
+	const reflect::TypeId weaponType = types->Weapon;
+	const test::rules::CRulesTree tree("Відкладений крок і модуль");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	desc.FrameBudgetMs = 0.0;   // a Pump commits one delta and runs no step after it
+	CAssetRegistry registry(desc);
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+
+	SRegistryDelta add;
+	add.FileUpserts.push_back(MakeFile(WeaponPath));
+	add.RecordUpserts.push_back(MakePendingWeapon(*types, 10.0));
+	auto document = std::make_shared<reflect::CDataTree>();
+	ASSERT_TRUE(reflect::ParseYaml("$type: Bench.Weapon\nDamage: 12\nRate: 300\nModes: [1]\n", *document));
+	SAssetRegistryTestAccess::QueueAnalyzed(registry, std::move(add), WeaponPath, weaponType, reflect::InvalidTypeId, std::move(document));
+	pool.PumpCompletions();
+	registry.Pump();
+	const SRecordId weapon = FindRecord(registry.Live(), WeaponPath);
+	ASSERT_TRUE(weapon.IsValid());
+	ASSERT_TRUE(HasAnyFlags(GetFlags(registry.Live(), weapon), ERecordFlags::TagsPending)) << "committed, its step not run yet";
+
+	types.reset();   // the release: Bench.Weapon is a stub now (no pool drain: the step stays queued under its epoch)
+	ASSERT_FALSE(reflect::CTypeRegistry::Get().IsBound(weaponType));
+	for (uint32 i = 0u; i < 4u; ++i)
+	{
+		pool.PumpCompletions();
+		registry.Pump();
+	}
+	EXPECT_TRUE(registry.IsIdle()) << "parked: nothing runs while the type is a stub";
+	EXPECT_TRUE(HasAnyFlags(GetFlags(registry.Live(), FindRecord(registry.Live(), WeaponPath)), ERecordFlags::TagsPending));
+
+	types.emplace();   // the same names rebind the same TypeIds, with the same schema
+	ASSERT_EQ(types->Weapon, weaponType);
+	platform::NotifyModuleLoaded(platform::SModuleLoadInfo { platform::SModuleImage {}, {} });
+	for (uint32 i = 0u; i < 50u && !registry.IsIdle(); ++i)
+	{
+		pool.PumpCompletions();
+		registry.Pump();
+	}
+	pool.PumpCompletions();
+	registry.Pump();
+	EXPECT_TRUE(registry.IsIdle());
+	const SRecordId after = FindRecord(registry.Live(), WeaponPath);
+	query_bench::SBenchWeapon expected;
+	expected.Damage = 12.f;
+	expected.Rate = 300.f;
+	EXPECT_EQ(GetDouble(registry.Live(), after, "DPS"), query_bench::ComputeBenchDps(expected)) << "the computed tag after the load";
+	EXPECT_FALSE(HasAnyFlags(GetFlags(registry.Live(), after), ERecordFlags::TagsPending));
+	registry.ShutDown();
 }
 
 /**
