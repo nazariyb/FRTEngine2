@@ -25,14 +25,16 @@
  * Without the game module (not built, or a build that does not load): `types` lists Core's types and says so; `schemas`
  * writes a project schema of Core's types and says so, and `schemas --check` and `schema-lock` say on stderr what they
  * could not check and exit 0 (as validate does without the module); `schema-lock --update` refuses, since it would write
- * a lock without the module's types. A module whose types the registry refused cannot be locked either (--update exits
- * with 1, naming the refusal).
+ * a lock without the module's types. A module whose types the registry refused (at registration or at finalize) cannot be
+ * locked either, nor code that breaks a lock rule by itself (a former type name that a live type has, or that two types
+ * share): --update exits with 1 and writes nothing, naming the refusal or the TYPE002 problems.
  *
  * The schema needs editor data (Tooltip, Range, keyed arrays): a build without it refuses to write one (WriteJsonSchema
  * says so), so the committed schema and `--check` always come from a tool build.
  *
  * Exit codes: 0 done (a check that holds); 1 a check that fails (TYPE002, a schema out of date or missing), or nothing
- * could be written (the provider refused, a refused type, no game module for --update); 2 usage.
+ * could be written (the provider refused, a refused type, a TYPE002 problem of the code itself, no game module for
+ * --update); 2 usage (a writing mode in a read-only run included).
  */
 #include <algorithm>
 #include <filesystem>
@@ -54,6 +56,7 @@
 #include "Unicode/DisplayText.h"
 
 #include "Commandlet.h"
+#include "TypeCommandlets.h"
 
 
 namespace frt::assettool
@@ -98,20 +101,9 @@ const CGameModule* GetLoadedGameModule (const CCommandletContext& Context)
 	return Context.GameModule != nullptr && Context.GameModule->IsLoaded() ? Context.GameModule : nullptr;
 }
 
-// Why a project run has no game types, for the line that says what was not checked: "Game is not built" or the load error.
-FString DescribeMissingGameModule (const CCommandletContext& Context)
-{
-	if (Context.GameModule == nullptr)
-	{
-		return "the project has no game module";
-	}
-	const FString& name = Context.GameModule->GetName();
-	if (Context.GameModule->IsMissing() || Context.GameModule->GetLoadError().IsEmpty())
-	{
-		return FString::Format("the game module {} is not built (FRT.bat build builds it)", name);
-	}
-	return FString::Format("the game module {} did not load: {}", name, Context.GameModule->GetLoadError());
-}
+using type_verbs::CheckLiveLock;
+using type_verbs::DescribeMissingGameModule;
+using type_verbs::FindRefusedLockTypes;
 
 // File's text with every CR dropped, so a working copy git checked out with CRLF compares equal to the LF the writers
 // write; nullopt when it cannot be read (missing included).
@@ -649,12 +641,16 @@ int32 RunSchemaLock (CCommandletContext& Context)
 		return ExitSuccess;
 	}
 
-	// A type the registry refused is missing from the live lock: writing it would drop that type's entry.
+	// A type the registry refused is missing from the live lock: writing it would drop that type's entry. The registry
+	// knows every refusal of the module's types, at registration, at finalize and those refused with a type they use; the
+	// counts of the module's registrar (refused at registration) and Core's errors cover a refused entry it holds no name of.
 	const CTypeRegistry& registry = CTypeRegistry::Get();
-	const uint32 refused = bEngine ? registry.GetErrorCount() : game->GetRefusedTypeCount();
+	const std::vector<FString> refusedNames = FindRefusedLockTypes(registry, module);
+	const uint32 refused = std::max(static_cast<uint32>(refusedNames.size()), bEngine ? registry.GetErrorCount() : game->GetRefusedTypeCount());
 	if (refused != 0u)
 	{
-		const FString message = FString::Format("{} of {}'s types were refused by the type registry (the last: {})", refused, module,
+		const FString message = FString::Format("{} of {}'s types {} refused by the type registry ({}the last error: {})", refused, module,
+			refused == 1u ? "was" : "were", refusedNames.empty() ? FString() : FString::Format("{}; ", JoinNames(refusedNames)),
 			registry.GetLastErrorText());
 		if (bUpdate)
 		{
@@ -715,6 +711,13 @@ int32 RunSchemaLock (CCommandletContext& Context)
 			module, typeCount, typeCount == 1u ? "" : "s", bEngine ? " --engine" : "");
 		problems.push_back(std::move(missing));
 	}
+	// What the code breaks by itself (a former name that is a live type's name, or two types' former name): the check
+	// against a lock reports it too, but no lock fixes it, so --update writes nothing while there is one.
+	std::vector<SDiagnostic> selfProblems = CheckLiveLock(live, subject);
+	if (!current.has_value() && !bUpdate)
+	{
+		problems.insert(problems.end(), selfProblems.begin(), selfProblems.end());
+	}
 	for (SDiagnostic& problem : problems)
 	{
 		problem.File = relative;
@@ -722,6 +725,17 @@ int32 RunSchemaLock (CCommandletContext& Context)
 
 	if (bUpdate)
 	{
+		if (!selfProblems.empty())
+		{
+			for (SDiagnostic& problem : selfProblems)
+			{
+				problem.File = relative;
+				PrintProblem(Context, problem);
+			}
+			return Context.Fail(ExitProblems, FString::Format("schema-lock --update: {} problem{} (TYPE002) of the code itself, which no lock "
+				"can fix: fix the code first (meta::FormerTypeNames, meta::FormerNames); nothing is written", selfProblems.size(),
+				selfProblems.size() == 1u ? "" : "s"));
+		}
 		// The person accepts what the old lock held and the code no longer has (or a lock that did not parse): each said, then
 		// written over. A lock that was not there is no news.
 		if (current.has_value())

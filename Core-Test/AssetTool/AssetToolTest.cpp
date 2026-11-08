@@ -1801,15 +1801,15 @@ TEST_F(AssetToolTypesTest, TypesListsTheGamesTypesAndTheSchemaLockCatchesAFieldT
 	EXPECT_EQ(JsonInt(checkLines[1], "problems"), 1);
 }
 
-// schemas --engine writes the engine's committed schema of Core's types, the bytes Core's writer gives here (a stale
-// CRLF copy is replaced, LF), in a scratch engine checkout so that this checkout's Schemas/ stays as it is. One launch.
-TEST_F(AssetToolTest, SchemasWithEngineWritesTheSchemaOfCoresTypes)
+// schemas --engine --check compares the engine's committed schema with what Core's writer gives here, in a scratch engine
+// checkout so that this checkout's Schemas/ stays as it is: a CRLF working copy of the same text is up to date (exit 0),
+// and a read-only run (--ci, as verify runs it) may check, since checking writes nothing. The file's writing is
+// WriteGeneratedFile, which schema-lock --update covers. One launch.
+TEST_F(AssetToolTest, SchemasCheckWithEngineFindsACrlfCopyOfTheSchemaOfCoresTypesUpToDate)
 {
 	const std::filesystem::path engine = Dir / FStringView("Рушій 模式").ToPath();
 	const std::filesystem::path engineTool = MakeScratchEngine(engine);
 	ASSERT_FALSE(HasFailure());
-	const std::filesystem::path schema = engine / "Schemas" / "frt.schema.json";
-	ASSERT_TRUE(platform::WriteFileText(schema, "{\r\n}\r\n"));
 
 	FString expected;
 	SDiagnostic error;
@@ -1817,15 +1817,20 @@ TEST_F(AssetToolTest, SchemasWithEngineWritesTheSchemaOfCoresTypes)
 	reflect::SJsonSchemaOptions options;
 	options.Modules = core;
 	ASSERT_TRUE(reflect::WriteJsonSchema(reflect::CTypeRegistry::Get(), options, expected, &error)) << error.Message.CStr();
+	ASSERT_FALSE(expected.Contains('\r'));
+	const std::filesystem::path schema = engine / "Schemas" / "frt.schema.json";
+	const FString crlf = expected.Replace("\n", "\r\n");
+	ASSERT_TRUE(platform::WriteFileText(schema, crlf));
 
-	const test::SProcessResult written = test::RunProcess(engineTool, std::vector<FString> { "--engine", "schemas", "--json" }, Dir);
-	ASSERT_EQ(written.ExitCode, 0) << written.Errors.CStr();
-	const std::vector<reflect::CDataTree> lines = ParseJsonLines(written.Output);
-	ASSERT_EQ(lines.size(), 1u) << written.Output.CStr();
-	EXPECT_EQ(JsonText(lines[0], "state"), "written");
+	const test::SProcessResult checked = test::RunProcess(engineTool, std::vector<FString> { "--engine", "--ci", "schemas", "--check", "--json" }, Dir);
+	ASSERT_EQ(checked.ExitCode, 0) << checked.Output.CStr() << checked.Errors.CStr();
+	const std::vector<reflect::CDataTree> lines = ParseJsonLines(checked.Output);
+	ASSERT_EQ(lines.size(), 1u) << checked.Output.CStr();
+	EXPECT_EQ(JsonText(lines[0], "state"), "upToDate");
+	EXPECT_TRUE(lines[0].Find("check").IsValid());
 	EXPECT_EQ(JsonText(lines[0], "modules.0"), "Core");
 	EXPECT_FALSE(lines[0].Find("modules.1").IsValid()) << "no game module with --engine";
 	const std::optional<FString> bytes = platform::ReadFileText(schema, ETextFileEncoding::Raw);
 	ASSERT_TRUE(bytes.has_value());
-	EXPECT_EQ(*bytes, expected);
+	EXPECT_EQ(*bytes, crlf) << "a check writes nothing";
 }
