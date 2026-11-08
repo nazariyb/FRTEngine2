@@ -681,6 +681,12 @@ TEST(RegistryBenchmarkTest, TheGeneratorsMetasGiveEveryAssetItsGuidAndACopy)
 	EXPECT_EQ(adopted.Live().GetFileCount(), view.GetFileCount());
 }
 
+// AssetId64LookupNs at 100k (2026-11-08, Release, alone, median of 5 per placement, BASE b601924 / M5 025fd18): this
+// test 24.8 / 24.4 ns unpinned, 25.8 / 25.2 ns on the V-Cache CCD (affinity 0xFFFF), 24.8 / 24.4 ns on the other
+// (0xFFFF0000); with 500k rows 26.0 / 25.2, 27.1 / 26.1, 25.4 / 24.7 ns; at 131000 in the lookups test 29.4 / 28.8,
+// 30.2 / 30.0, 29.1 / 29.3 ns. Unlike the path lookup (2-2.5x faster on the V-Cache CCD) it does not depend on the die,
+// and M5 did not move it; the nightly measured under 20 ns on BASE on 2026-11-07. The 20 / 30 ns guards miss on BASE and
+// M5 alike (§5.11's 50 ns holds): their change is the orchestrator's (AmendB's open issue).
 TEST(RegistryBenchmarkTest, DISABLED_TheStoreAt100kAssets)
 {
 	SScaleBudgets budgets;
