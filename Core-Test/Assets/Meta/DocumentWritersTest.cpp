@@ -289,6 +289,9 @@ TEST(DocumentWriters, ResaveTypeUpgradesAndRenamesAndWritesOnlyDocumentsWhoseCan
 	tree.WriteDocument("Data/Newer.frt", newer, GuidChest);
 	tree.WriteDocument("Data/Loot.frt", loot, GuidLoot);
 	tree.WriteProjectContent("Data/Ghost.frt", "$type: Nope.Ghost\nBoo: 1\n");
+	// A table whose $rowType a person wrote after a field: its header ends before $rowType (DocumentHeader.h).
+	const FString late = "$type: frt.DataTable\nRows:\n  Coins: { Gold: 4 }\n$rowType: WriterTest.LootRow\n";
+	tree.WriteDocument("Data/Late.frt", late, "8a1e7a3b9c0f42d68e1a2b3c4d5e6f73");
 	CWriterRig rig(tree);
 	ASSERT_TRUE(rig.bOpened);
 
@@ -336,7 +339,15 @@ TEST(DocumentWriters, ResaveTypeUpgradesAndRenamesAndWritesOnlyDocumentsWhoseCan
 	tables.Type = reflect::core_types::Get().DataTable;
 	SResaveDocumentsResult tablePlan;
 	(void)PlanResaveDocuments(*rig.Repairs().GetWriterOf(ProjectMountId), rig.View(), ProjectMounts, tables, tablePlan);
-	EXPECT_EQ(tablePlan.Rewritten.size() + tablePlan.Canonical, 1u);
+	EXPECT_EQ(tablePlan.Rewritten.size() + tablePlan.Canonical, 2u);
+
+	// --type=<row type> finds the table whose $rowType comes after a field too (the header cannot say), and moves it first.
+	SResaveDocumentsOptions rows;
+	rows.Type = test::CScopedTestTypes::Find<writertest::SLootRow>();
+	const SResaveDocumentsResult rowResult = ResaveDocuments(*rig.Registry, ProjectMounts, rows);
+	EXPECT_TRUE(rowResult.Problems.empty()) << Describe(rowResult.Problems).CStr();
+	EXPECT_EQ(rowResult.Rewritten, (std::vector<FString> { P("Data/Late.frt"), P("Data/Loot.frt") })) << "Loot.frt's rows are flow maps";
+	EXPECT_TRUE(tree.Read("Data/Late.frt").StartsWith("$type: frt.DataTable\n$rowType: WriterTest.LootRow\n")) << tree.Read("Data/Late.frt").CStr();
 }
 
 TEST(DocumentWriters, ResaveRedirectedRewritesWhatIsRedirectedListsAndDropUnknownRemovesOnlyUnknownKeys)

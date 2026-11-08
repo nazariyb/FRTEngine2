@@ -762,13 +762,17 @@ std::vector<SAssetOp> PlanResaveDocuments (const CAssetWriter& Writer, const CRe
 		std::optional<FString> bytes = ReadStableBytes(*mounts, file.MountPath);
 		if (bytes.has_value() && Options.Selection == EResaveSelection::Type)
 		{
-			// The header decides most files without a parse (decision 3); one it cannot read is parsed.
+			// The header decides most files without a parse (decision 3); one it cannot read is parsed. So is a table whose
+			// header holds no $rowType: the header ends at the first field, so a $rowType written after one (the
+			// non-canonical file resave exists to fix) is not seen there (DocumentHeader.h), and only the parse can say "not
+			// this type".
 			const reflect::SDocumentHeader header = reflect::ScanDocumentHeader(*bytes);
 			if (header.bTypeFirst && header.bComplete)
 			{
 				const TypeId type = FindBoundDocumentType(header.Type);
 				const bool bOfType = type == Options.Type || (type == dataTable && FindBoundDocumentType(header.RowType) == Options.Type);
-				if (!bOfType)
+				const bool bRowTypeUnseen = type == dataTable && header.RowType.IsEmpty();
+				if (!bOfType && !bRowTypeUnseen)
 				{
 					return;
 				}
