@@ -54,6 +54,52 @@ protected:
 
 	std::filesystem::path Dir;
 };
+
+// The words material files spell the raster state with. Every project's files hold them, so they must stay
+// the same whatever the enums become, in both directions.
+struct SCullModeWord
+{
+	ECullMode Mode;
+	FStringLiteral Word;
+};
+
+constexpr SCullModeWord CullModeWords[] = {
+	{ ECullMode::None, "none" },
+	{ ECullMode::Front, "front" },
+	{ ECullMode::Back, "back" },
+};
+
+struct SCompareFuncWord
+{
+	ECompareFunc Func;
+	FStringLiteral Word;
+};
+
+// Every value but NotEqual, which the YAML format has no word for.
+constexpr SCompareFuncWord YamlCompareFuncWords[] = {
+	{ ECompareFunc::Never, "never" },
+	{ ECompareFunc::Less, "less" },
+	{ ECompareFunc::Equal, "equal" },
+	{ ECompareFunc::LessEqual, "less_equal" },
+	{ ECompareFunc::Greater, "greater" },
+	{ ECompareFunc::GreaterEqual, "greater_equal" },
+	{ ECompareFunc::Always, "always" },
+};
+
+// The legacy format's words, its abbreviations and NotEqual included.
+constexpr SCompareFuncWord LegacyCompareFuncWords[] = {
+	{ ECompareFunc::Never, "never" },
+	{ ECompareFunc::Less, "less" },
+	{ ECompareFunc::Equal, "equal" },
+	{ ECompareFunc::LessEqual, "less_equal" },
+	{ ECompareFunc::LessEqual, "lequal" },
+	{ ECompareFunc::Greater, "greater" },
+	{ ECompareFunc::NotEqual, "not_equal" },
+	{ ECompareFunc::NotEqual, "notequal" },
+	{ ECompareFunc::GreaterEqual, "greater_equal" },
+	{ ECompareFunc::GreaterEqual, "gequal" },
+	{ ECompareFunc::Always, "always" },
+};
 }
 
 
@@ -106,8 +152,8 @@ TEST_F(MaterialFileTest, YamlRoundTripsNonAsciiTextAndNamedValues)
 	wall.Name = "Цегляна стіна";
 	wall.BaseColorTexturePath = "纹理/砖墙.png";
 	wall.AlphaMode = EAlphaMode::Mask;
-	wall.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
-	wall.CullMode = D3D12_CULL_MODE_BACK;
+	wall.DepthFunc = ECompareFunc::GreaterEqual;
+	wall.CullMode = ECullMode::Back;
 	const CMaterialYamlSerializer yaml;
 	ASSERT_TRUE(yaml.Write(path, wall));
 
@@ -127,8 +173,8 @@ TEST_F(MaterialFileTest, YamlRoundTripsNonAsciiTextAndNamedValues)
 	EXPECT_EQ(read.Name, "Цегляна стіна");
 	EXPECT_EQ(read.BaseColorTexturePath, "纹理/砖墙.png");
 	EXPECT_EQ(read.AlphaMode, EAlphaMode::Mask);
-	EXPECT_EQ(read.DepthFunc, D3D12_COMPARISON_FUNC_GREATER_EQUAL);
-	EXPECT_EQ(read.CullMode, D3D12_CULL_MODE_BACK);
+	EXPECT_EQ(read.DepthFunc, ECompareFunc::GreaterEqual);
+	EXPECT_EQ(read.CullMode, ECullMode::Back);
 	EXPECT_EQ(read.ResolveTexturePath(read.BaseColorTexturePath), (Dir / u8"纹理" / u8"砖墙.png").lexically_normal());
 }
 
@@ -149,8 +195,105 @@ TEST_F(MaterialFileTest, YamlNamedValuesIgnoreAsciiCase)
 	SMaterial read;
 	ASSERT_TRUE(yaml.Read(path, read));
 	EXPECT_EQ(read.AlphaMode, EAlphaMode::Blend);
-	EXPECT_EQ(read.DepthFunc, D3D12_COMPARISON_FUNC_ALWAYS);
-	EXPECT_EQ(read.CullMode, D3D12_CULL_MODE_FRONT);
+	EXPECT_EQ(read.DepthFunc, ECompareFunc::Always);
+	EXPECT_EQ(read.CullMode, ECullMode::Front);
+}
+
+TEST_F(MaterialFileTest, YamlWritesEachRasterStateValueAsItsWord)
+{
+	FRT_TEST_MEMORY_POOL();
+	const std::filesystem::path path = Dir / "State.frtmat.yml";
+	const CMaterialYamlSerializer yaml;
+	const auto written = [&] (const SMaterial& Material)
+	{
+		EXPECT_TRUE(yaml.Write(path, Material));
+		return platform::ReadFileText(path).value_or(FString());
+	};
+
+	for (const SCompareFuncWord& entry : YamlCompareFuncWords)
+	{
+		SMaterial material;
+		material.DepthFunc = entry.Func;
+		const FString text = written(material);
+		EXPECT_TRUE(text.Contains(FString::Format("func: {}\n", entry.Word))) << text;
+	}
+	// A legacy file's not_equal has no word here: it is written as less, as it always was.
+	SMaterial notEqual;
+	notEqual.DepthFunc = ECompareFunc::NotEqual;
+	const FString notEqualText = written(notEqual);
+	EXPECT_TRUE(notEqualText.Contains("func: less\n")) << notEqualText;
+
+	for (const SCullModeWord& entry : CullModeWords)
+	{
+		SMaterial material;
+		material.CullMode = entry.Mode;
+		const FString text = written(material);
+		EXPECT_TRUE(text.Contains(FString::Format("cull: {}\n", entry.Word))) << text;
+	}
+}
+
+TEST_F(MaterialFileTest, YamlReadsEachRasterStateWord)
+{
+	FRT_TEST_MEMORY_POOL();
+	const std::filesystem::path path = Dir / "State.frtmat.yml";
+	const CMaterialYamlSerializer yaml;
+	ASSERT_TRUE(yaml.Write(path, SMaterial()));
+	const std::optional<FString> defaults = platform::ReadFileText(path);
+	ASSERT_TRUE(defaults.has_value());
+	// Reads the default material's file with one line replaced into Out, whose other fields stay as they were.
+	const auto readWith = [&] (FStringView Line, FStringView Replacement, SMaterial& Out)
+	{
+		FString text = *defaults;
+		EXPECT_EQ(text.ReplaceInline(Line, Replacement), 1u) << text;
+		EXPECT_TRUE(platform::WriteFileText(path, text));
+		EXPECT_TRUE(yaml.Read(path, Out));
+	};
+
+	for (const SCompareFuncWord& entry : YamlCompareFuncWords)
+	{
+		// No word reads as NotEqual, so a value read replaces it.
+		SMaterial read;
+		read.DepthFunc = ECompareFunc::NotEqual;
+		readWith("func: less\n", FString::Format("func: {}\n", entry.Word), read);
+		EXPECT_EQ(read.DepthFunc, entry.Func) << entry.Word.CStr();
+	}
+	// not_equal is no word of this format: the field keeps what it held.
+	SMaterial notEqual;
+	notEqual.DepthFunc = ECompareFunc::Always;
+	readWith("func: less\n", "func: not_equal\n", notEqual);
+	EXPECT_EQ(notEqual.DepthFunc, ECompareFunc::Always);
+
+	for (const SCullModeWord& entry : CullModeWords)
+	{
+		SMaterial read;
+		read.CullMode = entry.Mode == ECullMode::Back ? ECullMode::Front : ECullMode::Back;
+		readWith("cull: none\n", FString::Format("cull: {}\n", entry.Word), read);
+		EXPECT_EQ(read.CullMode, entry.Mode) << entry.Word.CStr();
+	}
+}
+
+TEST_F(MaterialFileTest, LegacyReadsEachRasterStateWord)
+{
+	const std::filesystem::path path = Dir / "State.frtmat";
+	const CMaterialLegacyTextSerializer legacy;
+
+	for (const SCompareFuncWord& entry : LegacyCompareFuncWords)
+	{
+		ASSERT_TRUE(platform::WriteFileText(path, FString::Format("version: 1\ndepth_func: {}\n", entry.Word)));
+		SMaterial read;
+		read.DepthFunc = entry.Func == ECompareFunc::Always ? ECompareFunc::Never : ECompareFunc::Always;
+		ASSERT_TRUE(legacy.Read(path, read));
+		EXPECT_EQ(read.DepthFunc, entry.Func) << entry.Word.CStr();
+	}
+
+	for (const SCullModeWord& entry : CullModeWords)
+	{
+		ASSERT_TRUE(platform::WriteFileText(path, FString::Format("version: 1\ncull: {}\n", entry.Word)));
+		SMaterial read;
+		read.CullMode = entry.Mode == ECullMode::Back ? ECullMode::Front : ECullMode::Back;
+		ASSERT_TRUE(legacy.Read(path, read));
+		EXPECT_EQ(read.CullMode, entry.Mode) << entry.Word.CStr();
+	}
 }
 
 TEST_F(MaterialFileTest, YamlRefusesTextItWouldAlterAndWritesNoFile)
@@ -187,8 +330,8 @@ TEST_F(MaterialFileTest, LegacyValueThatDoesNotParseKeepsTheField)
 	EXPECT_EQ(read.Roughness, 0.25f);
 	EXPECT_EQ(read.EmissiveIntensity, 3.0f);
 	EXPECT_EQ(read.DiffuseAlbedo.G, 0.25f);
-	EXPECT_EQ(read.CullMode, D3D12_CULL_MODE_BACK);
-	EXPECT_EQ(read.DepthFunc, D3D12_COMPARISON_FUNC_GREATER_EQUAL);
+	EXPECT_EQ(read.CullMode, ECullMode::Back);
+	EXPECT_EQ(read.DepthFunc, ECompareFunc::GreaterEqual);
 	EXPECT_TRUE(read.bDepthWrite);
 }
 
@@ -211,8 +354,8 @@ TEST_F(MaterialFileTest, LegacyValueWithATrailingCommentIsRead)
 	EXPECT_EQ(read.Metallic, 0.5f);
 	EXPECT_EQ(read.EmissiveIntensity, 2.0f);
 	EXPECT_EQ(read.DiffuseAlbedo.ToHex(), "#FF8000FF");
-	EXPECT_EQ(read.CullMode, D3D12_CULL_MODE_BACK);
-	EXPECT_EQ(read.DepthFunc, D3D12_COMPARISON_FUNC_GREATER_EQUAL);
+	EXPECT_EQ(read.CullMode, ECullMode::Back);
+	EXPECT_EQ(read.DepthFunc, ECompareFunc::GreaterEqual);
 	EXPECT_FALSE(read.bDepthWrite);
 	EXPECT_TRUE(read.bAlphaBlend);
 	// Names and paths are text, taken as written: a '#' in them is theirs.

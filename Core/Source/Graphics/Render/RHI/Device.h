@@ -44,11 +44,6 @@ public:
 		return alloc;
 	}
 
-	SUploadAllocation PushBytes (const void* Data, uint64 Size, uint64 Alignment = 16u);
-
-	uint64 GetUsedThisFrame () const { return Cursor; }
-	uint64 GetCapacityPerFrame () const { return BytesPerFrame; }
-
 private:
 	ComPtr<ID3D12Resource> Buffers[MaxFramesInFlight];
 	uint8* Mapped[MaxFramesInFlight] = {};
@@ -71,7 +66,6 @@ public:
 	void Uav (const SGpuBuffer& Buffer);
 	void Uav (ID3D12Resource* Resource);
 	void Flush (ID3D12GraphicsCommandList* CommandList);
-	bool IsEmpty () const { return Barriers.empty(); }
 
 private:
 	std::vector<D3D12_RESOURCE_BARRIER> Barriers;
@@ -89,11 +83,10 @@ private:
 class FRT_CORE_API CDevice
 {
 public:
-	void Init (ID3D12Device5* Device, ID3D12CommandQueue* Queue, const SDeviceCaps& Caps);
+	void Init (ID3D12Device5* Device, const SDeviceCaps& Caps);
 	void Shutdown ();
 
 	ID3D12Device5* GetDevice () const { return Device; }
-	ID3D12CommandQueue* GetQueue () const { return Queue; }
 	const SDeviceCaps& GetCaps () const { return Caps; }
 
 	CBindlessHeap& GetBindlessHeap () { return BindlessHeap; }
@@ -109,7 +102,6 @@ public:
 	// set has just been signalled by the flush, so releases deferred from here on must wait for
 	// the next one instead (see CRenderer::FlushCommandQueue).
 	void SetSubmissionFenceValue (uint64 Value) { SubmissionFence = Value; }
-	uint32 GetFrameSlot () const { return FrameSlot; }
 
 	// Lifetime.
 	void DeferRelease (ComPtr<IUnknown> Object);
@@ -126,10 +118,8 @@ public:
 
 	// View writers into explicit bindless slots.
 	void WriteBufferSrv (uint32 Index, ID3D12Resource* Resource, EBufferViewKind Kind, uint64 Size, uint32 Stride,
-		DXGI_FORMAT Format = DXGI_FORMAT_UNKNOWN, uint64 FirstByte = 0u);
-	void WriteBufferUav (uint32 Index, ID3D12Resource* Resource, EBufferViewKind Kind, uint64 Size, uint32 Stride,
-		DXGI_FORMAT Format = DXGI_FORMAT_UNKNOWN);
-	void WriteAccelerationStructureSrv (uint32 Index, D3D12_GPU_VIRTUAL_ADDRESS Location);
+		uint64 FirstByte = 0u);
+	void WriteBufferUav (uint32 Index, ID3D12Resource* Resource, EBufferViewKind Kind, uint64 Size, uint32 Stride);
 
 	// Staging uploads. Records copies into CommandList; the staging memory is recycled once the
 	// GPU has executed the frame they were recorded in. Final states are set on the objects.
@@ -139,8 +129,6 @@ public:
 	void UploadTexture (ID3D12GraphicsCommandList* CommandList, SGpuTexture& Destination,
 		const void* const* MipData, uint32 MipCount, D3D12_RESOURCE_STATES FinalState);
 	SUploadAllocation AllocateStaging (uint64 Size, uint64 Alignment);
-
-	uint64 GetStagingBytesThisFrame () const { return StagingBytesThisFrame; }
 
 private:
 	struct SPendingRelease
@@ -166,7 +154,6 @@ private:
 	};
 
 	ID3D12Device5* Device = nullptr;
-	ID3D12CommandQueue* Queue = nullptr;
 	SDeviceCaps Caps;
 
 	CBindlessHeap BindlessHeap;
@@ -180,9 +167,7 @@ private:
 
 	std::mutex StagingMutex;
 	SStagingChunk CurrentStaging;
-	uint64 StagingBytesThisFrame = 0u;
 
 	uint64 SubmissionFence = 1u;
-	uint32 FrameSlot = 0u;
 };
 }

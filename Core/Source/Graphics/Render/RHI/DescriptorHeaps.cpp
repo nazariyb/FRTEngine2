@@ -3,16 +3,14 @@
 
 namespace frt::graphics::rhi
 {
-void CBindlessHeap::Init (ID3D12Device* InDevice, uint32 InPersistentCapacity, uint32 InTransientPerFrame)
+void CBindlessHeap::Init (ID3D12Device* Device, uint32 InPersistentCapacity)
 {
-	frt_assert(InDevice);
-	Device = InDevice;
+	frt_assert(Device);
 	PersistentCapacity = InPersistentCapacity;
-	TransientPerFrame = InTransientPerFrame;
 
 	D3D12_DESCRIPTOR_HEAP_DESC desc = {};
 	desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-	desc.NumDescriptors = PersistentCapacity + TransientPerFrame * MaxFramesInFlight;
+	desc.NumDescriptors = PersistentCapacity;
 	desc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
 	THROW_IF_FAILED(Device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&Heap)));
 	SetDebugName(Heap.Get(), "BindlessHeap");
@@ -31,7 +29,6 @@ void CBindlessHeap::Shutdown ()
 {
 	Heap.Reset();
 	FreeList.clear();
-	Device = nullptr;
 }
 
 uint32 CBindlessHeap::AllocatePersistent ()
@@ -71,26 +68,6 @@ void CBindlessHeap::FreePersistent (uint32 Index)
 	--PersistentInUse;
 }
 
-void CBindlessHeap::BeginFrame (uint32 FrameSlot)
-{
-	frt_assert(FrameSlot < MaxFramesInFlight);
-	CurrentFrameSlot = FrameSlot;
-	TransientCursor = 0u;
-}
-
-uint32 CBindlessHeap::AllocateTransient (uint32 Count)
-{
-	std::lock_guard lock(Mutex);
-	frt_assert(TransientCursor + Count <= TransientPerFrame);
-	if (TransientCursor + Count > TransientPerFrame)
-	{
-		throw std::runtime_error("Bindless heap: transient descriptor ring exhausted this frame");
-	}
-	const uint32 first = PersistentCapacity + CurrentFrameSlot * TransientPerFrame + TransientCursor;
-	TransientCursor += Count;
-	return first;
-}
-
 D3D12_CPU_DESCRIPTOR_HANDLE CBindlessHeap::GetCpuHandle (uint32 Index) const
 {
 	D3D12_CPU_DESCRIPTOR_HANDLE handle = CpuStart;
@@ -103,16 +80,6 @@ D3D12_GPU_DESCRIPTOR_HANDLE CBindlessHeap::GetGpuHandle (uint32 Index) const
 	D3D12_GPU_DESCRIPTOR_HANDLE handle = GpuStart;
 	handle.ptr += static_cast<UINT64>(Index) * Increment;
 	return handle;
-}
-
-void CBindlessHeap::WriteNullTexture2DSrv (uint32 Index, DXGI_FORMAT Format)
-{
-	D3D12_SHADER_RESOURCE_VIEW_DESC desc = {};
-	desc.Format = Format;
-	desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-	desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-	desc.Texture2D.MipLevels = 1;
-	Device->CreateShaderResourceView(nullptr, &desc, GetCpuHandle(Index));
 }
 
 

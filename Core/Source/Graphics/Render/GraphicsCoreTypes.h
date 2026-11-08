@@ -1,8 +1,6 @@
 #pragma once
 
 #include <DirectXMath.h>
-#include <d3d12.h>
-#include <wrl/client.h>
 
 #include "CoreUtils.h"
 #include "Enum.h"
@@ -14,8 +12,6 @@
 
 namespace frt::graphics
 {
-using Microsoft::WRL::ComPtr;
-
 #pragma pack(push, 1)
 struct SVertex
 {

@@ -83,10 +83,7 @@ public:
 	ID3D12Device5* GetDevice ();
 	ID3D12CommandQueue* GetCommandQueue ();
 	ID3D12GraphicsCommandList4* GetCommandList ();
-	rhi::CDevice& GetRhi () { return Rhi; }
-	const rhi::SDeviceCaps& GetCaps () const { return Rhi.GetCaps(); }
 
-	void InitializeRendering ();
 	void FlushCommandQueue ();
 	// Drops a frame whose recording an exception cut short: the open command list is closed
 	// without being executed. No-op between frames. For shutdown paths, before the flush.

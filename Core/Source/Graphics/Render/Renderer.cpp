@@ -195,7 +195,7 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 {
 	CreateDevice();
 
-	Rhi.Init(Device.Get(), CommandQueue.Get(), QueryCaps(Device.Get()));
+	Rhi.Init(Device.Get(), QueryCaps(Device.Get()));
 	const rhi::SDeviceCaps& caps = Rhi.GetCaps();
 	{
 		DXGI_ADAPTER_DESC1 desc = {};

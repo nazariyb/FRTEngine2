@@ -86,19 +86,6 @@ uint32 GetFormatBytesPerPixel (DXGI_FORMAT Format)
 	}
 }
 
-DXGI_FORMAT ToSrgbFormat (DXGI_FORMAT Format)
-{
-	switch (Format)
-	{
-		case DXGI_FORMAT_R8G8B8A8_UNORM: return DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-		case DXGI_FORMAT_B8G8R8A8_UNORM: return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-		case DXGI_FORMAT_BC1_UNORM: return DXGI_FORMAT_BC1_UNORM_SRGB;
-		case DXGI_FORMAT_BC3_UNORM: return DXGI_FORMAT_BC3_UNORM_SRGB;
-		case DXGI_FORMAT_BC7_UNORM: return DXGI_FORMAT_BC7_UNORM_SRGB;
-		default: return Format;
-	}
-}
-
 uint32 ComputeMipCount (uint32 Width, uint32 Height)
 {
 	uint32 levels = 1u;
@@ -179,16 +166,6 @@ SUploadAllocation CUploadRing::Allocate (uint64 Size, uint64 Alignment)
 	return result;
 }
 
-SUploadAllocation CUploadRing::PushBytes (const void* Data, uint64 Size, uint64 Alignment)
-{
-	SUploadAllocation alloc = Allocate((std::max<uint64>)(Size, 16u), Alignment);
-	if (Data && Size > 0u)
-	{
-		memcpy(alloc.Cpu, Data, Size);
-	}
-	return alloc;
-}
-
 
 // ---------------------------------------------------------------------------------------------
 // CBarrierBatch
@@ -265,13 +242,12 @@ void CBarrierBatch::Flush (ID3D12GraphicsCommandList* CommandList)
 // CDevice
 // ---------------------------------------------------------------------------------------------
 
-void CDevice::Init (ID3D12Device5* InDevice, ID3D12CommandQueue* InQueue, const SDeviceCaps& InCaps)
+void CDevice::Init (ID3D12Device5* InDevice, const SDeviceCaps& InCaps)
 {
 	Device = InDevice;
-	Queue = InQueue;
 	Caps = InCaps;
 
-	BindlessHeap.Init(Device, 65536u, 4096u);
+	BindlessHeap.Init(Device, 65536u);
 	RtvHeap.Init(Device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 256u);
 	DsvHeap.Init(Device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 64u);
 	UploadRing.Init(Device, 64ull * 1024ull * 1024ull);
@@ -287,13 +263,10 @@ void CDevice::Shutdown ()
 	BindlessHeap.Shutdown();
 }
 
-void CDevice::BeginFrame (uint32 InFrameSlot, uint64 SubmissionFenceValue)
+void CDevice::BeginFrame (uint32 FrameSlot, uint64 SubmissionFenceValue)
 {
-	FrameSlot = InFrameSlot;
 	SubmissionFence = SubmissionFenceValue;
-	BindlessHeap.BeginFrame(InFrameSlot);
-	UploadRing.BeginFrame(InFrameSlot);
-	StagingBytesThisFrame = 0u;
+	UploadRing.BeginFrame(FrameSlot);
 }
 
 void CDevice::ProcessDeferredReleases (uint64 CompletedFenceValue)
@@ -395,6 +368,12 @@ void CDevice::Destroy (SGpuTexture& Texture)
 SGpuBuffer CDevice::CreateBuffer (const SBufferDesc& Desc)
 {
 	frt_assert(Desc.Size > 0u);
+	// Per-frame data comes from the upload ring and uploads go through the staging chunk, so a buffer
+	// lives in GPU memory or is a readback target.
+	frt_assert(Desc.HeapType == D3D12_HEAP_TYPE_DEFAULT || Desc.HeapType == D3D12_HEAP_TYPE_READBACK);
+	// An acceleration structure is bound as the root SRV t0, never through the bindless heap.
+	frt_assert(!Desc.bAccelerationStructure ||
+		(Desc.SrvKind == EBufferViewKind::None && Desc.UavKind == EBufferViewKind::None));
 
 	SGpuBuffer buffer;
 	buffer.Size = Desc.Size;
@@ -418,23 +397,17 @@ SGpuBuffer CDevice::CreateBuffer (const SBufferDesc& Desc)
 		resourceDesc.Flags |= D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE;
 	}
 
-	D3D12_RESOURCE_STATES initialState = Desc.InitialState;
-	if (Desc.HeapType == D3D12_HEAP_TYPE_UPLOAD)
-	{
-		initialState = D3D12_RESOURCE_STATE_GENERIC_READ;
-	}
-	else if (Desc.HeapType == D3D12_HEAP_TYPE_READBACK)
+	// A readback buffer starts in COPY_DEST, the state its heap requires, and an acceleration
+	// structure in its own state. Other buffers are always created in COMMON by the runtime;
+	// record what the runtime does.
+	D3D12_RESOURCE_STATES initialState = D3D12_RESOURCE_STATE_COMMON;
+	if (Desc.HeapType == D3D12_HEAP_TYPE_READBACK)
 	{
 		initialState = D3D12_RESOURCE_STATE_COPY_DEST;
 	}
 	else if (Desc.bAccelerationStructure)
 	{
 		initialState = D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
-	}
-	else
-	{
-		// Buffers are always created in COMMON by the runtime; record what the runtime does.
-		initialState = D3D12_RESOURCE_STATE_COMMON;
 	}
 
 	THROW_IF_FAILED(Device->CreateCommittedResource(
@@ -443,30 +416,20 @@ SGpuBuffer CDevice::CreateBuffer (const SBufferDesc& Desc)
 	buffer.State = initialState;
 	SetDebugName(buffer.Resource.Get(), Desc.Name);
 
-	if (Desc.HeapType == D3D12_HEAP_TYPE_UPLOAD)
-	{
-		const D3D12_RANGE noRead = { 0, 0 };
-		THROW_IF_FAILED(buffer.Resource->Map(0, &noRead, reinterpret_cast<void**>(&buffer.Mapped)));
-	}
-	else if (Desc.HeapType == D3D12_HEAP_TYPE_READBACK)
+	if (Desc.HeapType == D3D12_HEAP_TYPE_READBACK)
 	{
 		THROW_IF_FAILED(buffer.Resource->Map(0, nullptr, reinterpret_cast<void**>(&buffer.Mapped)));
 	}
 
-	if (Desc.bAccelerationStructure)
+	if (Desc.SrvKind != EBufferViewKind::None)
 	{
 		buffer.Srv = BindlessHeap.AllocatePersistent();
-		WriteAccelerationStructureSrv(buffer.Srv, buffer.Resource->GetGPUVirtualAddress());
-	}
-	else if (Desc.SrvKind != EBufferViewKind::None)
-	{
-		buffer.Srv = BindlessHeap.AllocatePersistent();
-		WriteBufferSrv(buffer.Srv, buffer.Resource.Get(), Desc.SrvKind, Desc.Size, Desc.Stride, Desc.Format);
+		WriteBufferSrv(buffer.Srv, buffer.Resource.Get(), Desc.SrvKind, Desc.Size, Desc.Stride);
 	}
 	if (Desc.UavKind != EBufferViewKind::None)
 	{
 		buffer.Uav = BindlessHeap.AllocatePersistent();
-		WriteBufferUav(buffer.Uav, buffer.Resource.Get(), Desc.UavKind, Desc.Size, Desc.Stride, Desc.Format);
+		WriteBufferUav(buffer.Uav, buffer.Resource.Get(), Desc.UavKind, Desc.Size, Desc.Stride);
 	}
 	return buffer;
 }
@@ -477,7 +440,6 @@ void CDevice::WriteBufferSrv (
 	EBufferViewKind Kind,
 	uint64 Size,
 	uint32 Stride,
-	DXGI_FORMAT Format,
 	uint64 FirstByte)
 {
 	D3D12_SHADER_RESOURCE_VIEW_DESC desc = {};
@@ -498,14 +460,6 @@ void CDevice::WriteBufferSrv (
 			desc.Buffer.NumElements = static_cast<UINT>((Size - FirstByte) / Stride);
 			desc.Buffer.StructureByteStride = Stride;
 			break;
-		case EBufferViewKind::Typed:
-		{
-			desc.Format = Format;
-			const uint32 bpp = (std::max)(1u, GetFormatBytesPerPixel(Format));
-			desc.Buffer.FirstElement = FirstByte / bpp;
-			desc.Buffer.NumElements = static_cast<UINT>((Size - FirstByte) / bpp);
-			break;
-		}
 		default:
 			return;
 	}
@@ -517,8 +471,7 @@ void CDevice::WriteBufferUav (
 	ID3D12Resource* Resource,
 	EBufferViewKind Kind,
 	uint64 Size,
-	uint32 Stride,
-	DXGI_FORMAT Format)
+	uint32 Stride)
 {
 	D3D12_UNORDERED_ACCESS_VIEW_DESC desc = {};
 	desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
@@ -535,24 +488,10 @@ void CDevice::WriteBufferUav (
 			desc.Buffer.NumElements = static_cast<UINT>(Size / Stride);
 			desc.Buffer.StructureByteStride = Stride;
 			break;
-		case EBufferViewKind::Typed:
-			desc.Format = Format;
-			desc.Buffer.NumElements = static_cast<UINT>(Size / (std::max)(1u, GetFormatBytesPerPixel(Format)));
-			break;
 		default:
 			return;
 	}
 	Device->CreateUnorderedAccessView(Resource, nullptr, &desc, BindlessHeap.GetCpuHandle(Index));
-}
-
-void CDevice::WriteAccelerationStructureSrv (uint32 Index, D3D12_GPU_VIRTUAL_ADDRESS Location)
-{
-	D3D12_SHADER_RESOURCE_VIEW_DESC desc = {};
-	desc.Format = DXGI_FORMAT_UNKNOWN;
-	desc.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE;
-	desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-	desc.RaytracingAccelerationStructure.Location = Location;
-	Device->CreateShaderResourceView(nullptr, &desc, BindlessHeap.GetCpuHandle(Index));
 }
 
 SGpuTexture CDevice::CreateTexture (const STextureDesc& Desc)
@@ -573,7 +512,6 @@ SGpuTexture CDevice::CreateTexture (const STextureDesc& Desc)
 	resourceDesc.Format = Desc.Format;
 	resourceDesc.SampleDesc.Count = 1;
 	resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-	resourceDesc.Flags = Desc.Flags;
 	if (Desc.bUav)
 	{
 		resourceDesc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -609,12 +547,7 @@ SGpuTexture CDevice::CreateTexture (const STextureDesc& Desc)
 		{
 			srv.Format = DXGI_FORMAT_R32_FLOAT;
 		}
-		if (Desc.bCube)
-		{
-			srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
-			srv.TextureCube.MipLevels = Desc.MipLevels;
-		}
-		else if (Desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D)
+		if (Desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D)
 		{
 			srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
 			srv.Texture3D.MipLevels = Desc.MipLevels;
@@ -640,14 +573,14 @@ SGpuTexture CDevice::CreateTexture (const STextureDesc& Desc)
 		{
 			const uint32 slot = BindlessHeap.AllocatePersistent();
 			D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
-			uav.Format = Desc.UavFormat != DXGI_FORMAT_UNKNOWN ? Desc.UavFormat : Desc.Format;
+			uav.Format = Desc.Format;
 			if (Desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D)
 			{
 				uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
 				uav.Texture3D.MipSlice = mip;
 				uav.Texture3D.WSize = Desc.DepthOrArraySize;
 			}
-			else if (bArray || Desc.bCube)
+			else if (bArray)
 			{
 				uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
 				uav.Texture2DArray.MipSlice = mip;
@@ -668,7 +601,7 @@ SGpuTexture CDevice::CreateTexture (const STextureDesc& Desc)
 	{
 		texture.Rtv = RtvHeap.Allocate();
 		D3D12_RENDER_TARGET_VIEW_DESC rtv = {};
-		rtv.Format = Desc.RtvFormat != DXGI_FORMAT_UNKNOWN ? Desc.RtvFormat : Desc.Format;
+		rtv.Format = Desc.Format;
 		rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
 		Device->CreateRenderTargetView(texture.Resource.Get(), &rtv, RtvHeap.GetCpuHandle(texture.Rtv));
 	}
@@ -719,7 +652,6 @@ SUploadAllocation CDevice::AllocateStaging (uint64 Size, uint64 Alignment)
 	}
 
 	CurrentStaging.Cursor = offset + Size;
-	StagingBytesThisFrame += Size;
 
 	SUploadAllocation result;
 	result.Cpu = CurrentStaging.Mapped + offset;

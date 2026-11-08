@@ -47,7 +47,7 @@ struct SRayCounters
 //   ... DispatchRays: shader increments ...
 //   ResolveFrame() — copy counter buffer -> this frame's readback slot
 //
-// GetGpuVa() feeds the SBT records. GetLastTotals() returns the most recent read-back frame.
+// GetLastTotals() returns the most recent read-back frame.
 class FRT_CORE_API CRayCounters
 {
 public:
@@ -58,7 +58,6 @@ public:
 	void ClearForFrame (ID3D12GraphicsCommandList* CmdList);
 	void ResolveFrame (ID3D12GraphicsCommandList* CmdList);
 
-	D3D12_GPU_VIRTUAL_ADDRESS GetGpuVa () const;
 	ID3D12Resource* GetResource () const { return CounterBuffer.Get(); }
 	static constexpr uint64 GetBufferBytes () { return static_cast<uint64>(RC_Count) * sizeof(uint64); }
 	const SRayCounters& GetLastTotals () const { return LastTotals; }

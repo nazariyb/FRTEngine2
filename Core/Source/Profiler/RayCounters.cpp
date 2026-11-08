@@ -99,11 +99,6 @@ void CRayCounters::Shutdown ()
 	FrameCount = 0u;
 }
 
-D3D12_GPU_VIRTUAL_ADDRESS CRayCounters::GetGpuVa () const
-{
-	return CounterBuffer ? CounterBuffer->GetGPUVirtualAddress() : 0u;
-}
-
 void CRayCounters::Barrier (
 	ID3D12GraphicsCommandList* CmdList,
 	D3D12_RESOURCE_STATES Before,
