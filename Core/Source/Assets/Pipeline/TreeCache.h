@@ -69,6 +69,8 @@ public:
 	bool Put (const hash::SContentHash& ContentHash, const reflect::CDataTree& Tree, FString* OutError = nullptr);
 
 	[[nodiscard]] bool HasStore () const noexcept { return Ddc != nullptr; }
+	// The DDC whose Intermediate bucket this cache reads and writes (null: none).
+	[[nodiscard]] const CDerivedDataCache* GetStore () const noexcept { return Ddc; }
 	[[nodiscard]] STreeCacheCounters GetCounters () const noexcept;
 	void ResetCounters () noexcept;
 

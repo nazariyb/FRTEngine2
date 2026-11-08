@@ -344,9 +344,9 @@ public:
 	[[nodiscard]] CAssetRepairs* GetRepairs () noexcept;
 	[[nodiscard]] const CMountTable& GetMounts () const noexcept;
 	[[nodiscard]] const CRulesEngine& GetRules () const noexcept;
-	// The derived-data cache whose Intermediate bucket keeps this registry's parsed documents (SAssetRegistryDesc::Ddc),
-	// null when it has none (every Analyze of a document parses it).
-	[[nodiscard]] CDerivedDataCache* GetDerivedDataCache () const noexcept;
+	// The derived-data cache whose Intermediate bucket keeps this registry's parsed documents, as its tree cache reports
+	// it (SAssetRegistryDesc::Ddc handed on), null when it has none (every Analyze of a document parses it).
+	[[nodiscard]] const CDerivedDataCache* GetDerivedDataCache () const noexcept;
 	[[nodiscard]] bool IsWriter () const noexcept;
 	[[nodiscard]] EAssetRegistryOwner GetOwner () const noexcept;
 	// The snapshot file this registry writes as a writer (and reads as anyone).

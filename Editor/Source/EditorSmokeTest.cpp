@@ -943,6 +943,16 @@ void CEditorSmokeTest::CheckAssetRegistry (CEditor& Editor, CEngine& Engine)
 	// the window's start-up) proves nothing about the wait before it.
 	Check(Editor.WasInitialScanCompleteAtFirstBuildWorld(), "the initial scan was complete when the first BuildWorld ran");
 	Check(registry->Exists(assets::SAssetId {}) == assets::EExists::No, "the registry answers Exists with Yes or No once its scan is complete");
+	// CEngine::StartUp hands the registry its DDC (4d): the tree cache keeps parsed documents there, so a re-gather after a
+	// type change parses nothing. Without a DDC (one that could not be opened) neither has one.
+	if (Engine.GetDerivedDataCache() != nullptr)
+	{
+		Check(registry->GetDerivedDataCache() == Engine.GetDerivedDataCache(), "registry tree cache: the engine's DDC");
+	}
+	else
+	{
+		Log("  skip  registry tree cache: the engine has no DDC");
+	}
 	Editor.GetAssetsPanel().SetQuery(AssetsPanelQuery);
 }
 
