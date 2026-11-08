@@ -251,6 +251,6 @@ void SUpgradeContext::Report (ESeverity Severity, FStringView FieldPath, FString
 	diagnostic.FieldPath = std::move(path);
 	diagnostic.Message = FString(Message);
 	run.Diagnostics->push_back(std::move(diagnostic));
-	run.bReported = true;
+	run.bReportedError = run.bReportedError || Severity == ESeverity::Error;
 }
 }

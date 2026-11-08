@@ -159,6 +159,7 @@ void CDataTreeEdit::Kill (uint32 Node) noexcept
 			pending.push_back(child.Value);
 		}
 		node.Children.clear();
+		DropIndex(node);
 		node.Text = FString();
 	}
 }
@@ -244,11 +245,44 @@ uint32 CDataTreeEdit::GetValue (uint32 Node, uint32 Index) const noexcept
 	return node != nullptr && Index < node->Children.size() ? node->Children[Index].Value : InvalidNode;
 }
 
+size_t CDataTreeEdit::HashKey (FStringView Key) noexcept
+{
+	return std::hash<FStringView> {}(Key);
+}
+
+void CDataTreeEdit::DropIndex (const SNode& Map) noexcept
+{
+	Map.KeyIndex.clear();
+	Map.bIndexed = false;
+}
+
 std::optional<uint32> CDataTreeEdit::FindKeyIndex (uint32 Map, FStringView Key) const noexcept
 {
 	const SNode* node = Live(Map);
 	if (node == nullptr || node->Kind != EDataNodeKind::Map)
 	{
+		return std::nullopt;
+	}
+	if (node->Children.size() > IndexMinEntries)
+	{
+		if (!node->bIndexed)
+		{
+			node->KeyIndex.clear();
+			node->KeyIndex.reserve(node->Children.size());
+			for (uint32 i = 0u; i < node->Children.size(); ++i)
+			{
+				node->KeyIndex.emplace(HashKey(node->Children[i].Key.View()), i);
+			}
+			node->bIndexed = true;
+		}
+		const auto [first, last] = node->KeyIndex.equal_range(HashKey(Key));
+		for (auto it = first; it != last; ++it)
+		{
+			if (node->Children[it->second].Key.View() == Key)
+			{
+				return it->second;
+			}
+		}
 		return std::nullopt;
 	}
 	for (uint32 i = 0u; i < node->Children.size(); ++i)
@@ -333,21 +367,23 @@ uint32 CDataTreeEdit::PlaceInMap (uint32 Map, FStringView Key, uint32 Value)
 {
 	// Key may point into a node's text: copy it before anything moves.
 	const FString key(Key);
-	SNode& map = Nodes[Map];
-	for (SEntry& entry : map.Children)
+	if (const std::optional<uint32> index = FindKeyIndex(Map, key.View()))
 	{
-		if (entry.Key.View() == key.View())
-		{
-			const uint32 old = entry.Value;
-			entry.Value = Value;
-			Kill(old);
-			return Value;
-		}
+		SEntry& entry = Nodes[Map].Children[*index];
+		const uint32 old = entry.Value;
+		entry.Value = Value;
+		Kill(old);
+		return Value;
 	}
+	SNode& map = Nodes[Map];
 	SEntry entry;
 	entry.Key = key;
-	Nodes[Map].Children.push_back(std::move(entry));
-	Nodes[Map].Children.back().Value = Value;
+	entry.Value = Value;
+	map.Children.push_back(std::move(entry));
+	if (map.bIndexed)
+	{
+		map.KeyIndex.emplace(HashKey(key.View()), static_cast<uint32>(map.Children.size() - 1u));
+	}
 	return Value;
 }
 
@@ -440,7 +476,21 @@ bool CDataTreeEdit::Rename (uint32 Map, FStringView Key, FStringView NewKey)
 	{
 		return false;
 	}
-	SEntry& entry = Nodes[Map].Children[*index];
+	SNode& map = Nodes[Map];
+	SEntry& entry = map.Children[*index];
+	if (map.bIndexed)
+	{
+		const auto [first, last] = map.KeyIndex.equal_range(HashKey(entry.Key.View()));
+		for (auto it = first; it != last; ++it)
+		{
+			if (it->second == *index)
+			{
+				map.KeyIndex.erase(it);
+				break;
+			}
+		}
+		map.KeyIndex.emplace(HashKey(newKey.View()), *index);
+	}
 	entry.Key = newKey;
 	entry.KeyLine = 0u;
 	entry.KeyColumn = 0u;
@@ -515,6 +565,7 @@ bool CDataTreeEdit::RemoveAt (uint32 Node, uint32 Index)
 	std::vector<SEntry>& children = Nodes[Node].Children;
 	const uint32 value = children[Index].Value;
 	children.erase(children.begin() + Index);
+	DropIndex(Nodes[Node]);   // every later entry moved
 	Kill(value);
 	return true;
 }
@@ -528,10 +579,39 @@ bool CDataTreeEdit::Clear (uint32 Node)
 	}
 	std::vector<SEntry> children = std::move(Nodes[Node].Children);
 	Nodes[Node].Children.clear();
+	DropIndex(Nodes[Node]);
 	for (const SEntry& child : children)
 	{
 		Kill(child.Value);
 	}
+	return true;
+}
+
+bool CDataTreeEdit::SetEntryOrder (uint32 Node, std::span<const uint32> Order)
+{
+	const SNode* node = Live(Node);
+	if (node == nullptr || Order.size() != node->Children.size())
+	{
+		return false;
+	}
+	std::vector<bool> seen(Order.size(), false);
+	for (const uint32 index : Order)
+	{
+		if (index >= Order.size() || seen[index])
+		{
+			return false;
+		}
+		seen[index] = true;
+	}
+	std::vector<SEntry>& children = Nodes[Node].Children;
+	std::vector<SEntry> ordered;
+	ordered.reserve(children.size());
+	for (const uint32 index : Order)
+	{
+		ordered.push_back(std::move(children[index]));
+	}
+	children = std::move(ordered);
+	DropIndex(Nodes[Node]);
 	return true;
 }
 

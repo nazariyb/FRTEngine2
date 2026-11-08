@@ -169,7 +169,8 @@ TEST(WalkerPropertyTest, GeneratedDescriptorsRoundTripThroughEveryWalker)
 		// tree -> cooked == typed -> cooked; cooked -> typed
 		SNoImports sink;
 		std::vector<uint8> fromTree;
-		ASSERT_TRUE(WriteCookedFromTree(g.Type, tree.GetRoot(), sink, fromTree, cooked::EVariant::Cook, options));
+		const HDataNode treeLayer[] = { tree.GetRoot() };
+		ASSERT_TRUE(WriteCookedFromTree(g.Type, treeLayer, sink, fromTree, cooked::EVariant::Cook, options));
 		EXPECT_EQ(fromTree, originalBytes);
 		SBlob fromCooked;
 		EXPECT_EQ(ReadCooked(g.Type, fromTree, &fromCooked, {}, cooked::EVariant::Cook, options), fromTree.size());
@@ -188,7 +189,8 @@ TEST(WalkerPropertyTest, GeneratedDescriptorsRoundTripThroughEveryWalker)
 		SBlob partialTyped;
 		ASSERT_TRUE(ReadTyped(g.Type, partialTree.GetRoot(), &partialTyped, options));
 		std::vector<uint8> partialCooked;
-		ASSERT_TRUE(WriteCookedFromTree(g.Type, partialTree.GetRoot(), sink, partialCooked, cooked::EVariant::Cook, options));
+		const HDataNode partialLayer[] = { partialTree.GetRoot() };
+		ASSERT_TRUE(WriteCookedFromTree(g.Type, partialLayer, sink, partialCooked, cooked::EVariant::Cook, options));
 		EXPECT_EQ(partialCooked, Cooked(g, partialTyped));
 
 		// The inverse diff of two random trees merges back to the second.

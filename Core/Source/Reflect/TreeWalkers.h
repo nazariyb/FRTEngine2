@@ -25,7 +25,7 @@
  *
  * Text forms (§6.3.3): structs are maps (keys starting with `$` - `$id`, `$note` - are the document's, never a field's,
  * and are skipped); a meta::Keyed array is a mapping keyed by its key field (the key is not repeated in the element);
- * a string map is a mapping; an optional is its value (absent or null: empty); enums are their names, flags a sequence of
+ * a string map is a mapping; an optional is its value (null: empty); enums are their names, flags a sequence of
  * names; references are §4.4's `{ $asset, sub?, path }` and `{ $asset, row, id?, path }` (Reflect/DataTreeArchive.h's
  * reader and writer), converted to the typed form with MakeAssetId64 (a row reference's table is the asset's main id,
  * its RowId the `id` pin or the hash of "row:" + key); custom values through their SCustomOps.
@@ -34,18 +34,40 @@
  * defaults, the table's `Defaults:`, the row), and its inverse is MakeOverrides in the same file. Which unit a value
  * merges by is GetMergeUnit's one switch: a whole value (scalars, plain arrays, non-Instanceable structs, references),
  * per field (a document or row root, an Instanceable struct, a struct of role Component), or per key (a keyed array, a
- * string map, an untyped mapping whose keys are `$`-ids). A null value in a layer above the first (`Burst: ~`) is a
- * tombstone: it removes what the layers below gave that key, so the value falls back to the C++ default.
+ * string map, an untyped mapping whose keys are `$`-ids). ReadEffective and WriteCookedFromTree put the C++ defaults
+ * layer under the caller's layers themselves, so every path gives one effective value.
  *
- * Threads: ReadTyped, MergeLayers, MakeOverrides, ApplyFormerNames, the conversions and ReadCooked are pure (they read
- * the registry, read-only after registration, and touch only the caller's data), so a worker may run them on types whose
- * instances it may construct (bWorkerConstructible: no TLSF). WriteTree with a baseline, WriteDefaultsTree and
- * WriteCookedFromTree read default instances (CTypeRegistry::GetDefaultInstance: lazy, main thread) and run on the main
- * thread in M5.
+ * The one null rule, on every path (ReadTyped, MergeLayers, MakeOverrides, WriteTree, WriteCookedFromTree): a null
+ * (`~`) is the empty value of a field of an optional or a reference kind, an override like any other value (`Icon: ~`
+ * clears a default icon; `Charge: ~` empties a default charge). Everywhere else it is a tombstone: a null map entry of
+ * a keyed array, a string map or a `$`-id mapping (`Burst: ~`), a null unknown key, and a null on a field of any other
+ * kind remove what the layers below gave that key, so the value falls back to the C++ default (and an entry the C++
+ * default has is gone). A tombstone with nothing below it is nothing: a typed read skips the entry, a cook leaves it out.
+ *
+ * Threads: ReadTyped, ReadEffective (its C++ defaults layer comes from the caller's default instance), MergeLayers,
+ * MakeOverrides, ApplyFormerNames, the conversions and ReadCooked are pure (they read the registry, read-only after
+ * registration, and touch only the caller's data), so a worker may run them on types whose instances it may construct
+ * (bWorkerConstructible: no TLSF). WriteTree without a baseline only reads the instance it is given. WriteTree with a
+ * baseline, WriteDefaultsTree and WriteCookedFromTree read default instances (CTypeRegistry::GetDefaultInstance: lazy,
+ * main thread) and run on the main thread in M5.
  */
 namespace frt::reflect
 {
 class CTypeRegistry;
+struct SFieldInfo;
+
+// How deep every walker follows a value (nested structs, containers): what lies deeper is an error (readers) or is left
+// as written (EmitDocument).
+inline constexpr uint32 MaxWalkDepth = 64u;
+
+/**
+ * A struct's serialized field by its key in text (§6.6), the one lookup every walker and EmitDocument use: the exact name
+ * first, through the struct and its bases, then the fields' FormerNames (*bFormer true). Transient fields have no key.
+ * Null when nothing has the key or Type is no registered struct. A former key the current name stands beside in the same
+ * map is an unknown key; callers check that (the current name wins).
+ */
+[[nodiscard]] FRT_CORE_API const SFieldInfo* FindSerializedField (const CTypeRegistry& Registry, TypeId Type, FStringView Key,
+	bool* bFormer = nullptr) noexcept;
 
 /**
  * Reserved by the gameplay addendum ([G2]): what a kind's ops may call while a tree<->typed walk runs (an entity
@@ -94,20 +116,26 @@ struct SWalkReport
 // ---- Tree -> typed ----
 
 /**
- * Reads Node (a value of type Type) onto the instance at Object, which the caller constructed (normally default): a key
- * absent from a map leaves its field as it is (so a struct read onto a default instance takes the C++ default for what
- * the tree leaves out), a present container is cleared and refilled, a null leaves a scalar as it is and empties an
- * optional or a reference. Unknown keys and `$`-keys are skipped (TYPE003 is the gatherer's); a field's FormerNames are
- * read (bThroughRedirect) unless its name is there too. Scalars convert by the built-in table (TypeDesc.h,
- * IsBuiltinConversion; ReadScalarAs below). A value that cannot be read is an Error diagnostic naming its field path, and
- * the field keeps its value; the result is false when any error was reported.
+ * Reads Node (a value of type Type) as written onto the instance at Object, which the caller constructed: a key absent
+ * from a map leaves its field as it is (so a struct read onto a default instance takes the C++ default for what the tree
+ * leaves out), a present container is cleared and refilled with what the tree holds (no merge with what the instance
+ * had: that is ReadEffective's), and nulls follow the null rule above (a scalar or struct stays as it is, an optional
+ * or a reference is emptied, a null keyed-array or string-map entry is skipped). Unknown keys and `$`-keys are skipped
+ * (TYPE003 is the gatherer's); a field's FormerNames are read (bThroughRedirect) unless its name is there too. Scalars
+ * convert by the built-in table (TypeDesc.h, IsBuiltinConversion; ReadScalarAs below). A value that cannot be read is an
+ * Error diagnostic naming its field path, and the field keeps its value; the result is false when any error was reported.
+ * A document's typed value is ReadEffective's: ReadTyped is the primitive under it and WriteTree's full-tree inverse.
  */
 FRT_CORE_API bool ReadTyped (TypeId Type, HDataNode Node, void* Object, const SWalkOptions& Options = {},
 	SWalkReport* Report = nullptr);
 
 /**
- * The effective value (§6.5) onto Object: MergeLayers(Type, Layers), then ReadTyped. Object is the C++-default instance,
- * so the stack needs no C++ defaults layer of its own: [`Defaults:`, row] for a table row, [document] for a data asset.
+ * The effective value (§6.5) onto Object, which must hold the C++ defaults (a default-constructed instance; the caller
+ * constructs it, so a worker may read a bWorkerConstructible type): MergeLayers over [the C++ defaults layer taken from
+ * Object, Layers...], then ReadTyped. Layers: [`Defaults:`, row] for a table row, [document] for a data asset (after
+ * RunUpgraders). So a keyed array or string map whose C++ default has entries merges with them per key, a struct field
+ * the layers leave out keeps its C++ default, and the report's bThroughRedirect says whether a FormerName was read in any
+ * layer. When only one layer holds anything this is ReadTyped of that layer (the merge is the identity there).
  */
 FRT_CORE_API bool ReadEffective (TypeId Type, std::span<const HDataNode> Layers, void* Object,
 	const SWalkOptions& Options = {}, SWalkReport* Report = nullptr);
@@ -116,18 +144,21 @@ FRT_CORE_API bool ReadEffective (TypeId Type, std::span<const HDataNode> Layers,
 // ---- Typed -> tree ----
 
 /**
- * The instance at Object as a tree into Out. Without a Baseline, every field (a full tree: an empty optional is left out,
- * a null reference is `null`). With one (an instance of the same type: the default instance, a table's effective
- * `Defaults:`), only the overrides against it: exactly MakeOverrides(WriteTree(Baseline), WriteTree(Object)), keys the
- * object lacks as `~` tombstones. Numbers are written in their canonical text (AppendCanonicalNumber of the field's own
- * width), strings as text, enums by name. A reference needs Options.References to become text; one that cannot, and
- * that the result needs, is an error and written as null. False when any error was reported.
+ * The instance at Object as a tree into Out. Without a Baseline, every field (a full tree: an empty optional and a null
+ * reference are `null`), which ReadTyped reads back onto any instance as the same value. With one (an instance of the
+ * same type: the default instance, a table's effective `Defaults:`), only the overrides against it: exactly
+ * MakeOverrides(WriteTree(Baseline), WriteTree(Object)), keys and entries the object lacks as `~` tombstones; read back
+ * with ReadEffective(Type, {overrides}) onto a default instance when Baseline is the default instance, or with the
+ * baseline's own layers under the overrides. Numbers are written in their canonical text (AppendCanonicalNumber of the
+ * field's own width), strings as text, enums by name. A reference needs Options.References to become text; one that
+ * cannot, and that the result needs, is an error and written as null. False when any error was reported.
  */
 FRT_CORE_API bool WriteTree (TypeId Type, const void* Object, const void* Baseline, CDataTree& Out,
 	const SWalkOptions& Options = {}, SWalkReport* Report = nullptr);
 
-// WriteTree of Type's default instance with no baseline: the "C++ defaults" layer of a merge stack, in tree form.
-// Main thread (GetDefaultInstance). False for a type with no default instance.
+// WriteTree of Type's default instance with no baseline: every C++ default in tree form (a full tree; ReadEffective and
+// WriteCookedFromTree make their own C++ defaults layer, so a caller of theirs never passes this). Main thread
+// (GetDefaultInstance). False for a type with no default instance.
 FRT_CORE_API bool WriteDefaultsTree (TypeId Type, CDataTree& Out, const SWalkOptions& Options = {},
 	SWalkReport* Report = nullptr);
 
@@ -155,10 +186,12 @@ enum class EMergeUnit : uint8
 [[nodiscard]] FRT_CORE_API bool IsDollarIdKey (FStringView Key) noexcept;
 
 /**
- * Layers[0] < Layers[1] < ... merged into one tree of type Type (a struct: its root merges per field). Each key of an
- * upper layer: a null removes the key (tombstone); a value whose unit is PerField or PerKey merges into the lower map key
- * by key; anything else replaces the lower value whole. A field's FormerNames are resolved to its name on the way, so
- * layers written under different names merge. Invalid or non-map layers are skipped. The result's root is a map.
+ * Layers[0] < Layers[1] < ... merged into one tree of type Type (a struct: its root merges per field), exactly the layers
+ * given (ReadEffective and WriteCookedFromTree add the C++ defaults layer under them). Each key of an upper layer, by the
+ * null rule above: a null on an optional or reference field is that field's empty value and replaces the lower one; any
+ * other null removes the key (tombstone); a value whose unit is PerField or PerKey merges into the lower map key by key;
+ * anything else replaces the lower value whole. A field's FormerNames are resolved to its name on the way, so layers
+ * written under different names merge. Invalid or non-map layers are skipped. The result's root is a map.
  */
 [[nodiscard]] FRT_CORE_API CDataTree MergeLayers (TypeId Type, std::span<const HDataNode> Layers,
 	const SWalkOptions& Options = {});
@@ -166,9 +199,11 @@ enum class EMergeUnit : uint8
 /**
  * MergeLayers' inverse: the overrides-only tree that, merged over Baseline (an effective tree), gives Edited (an
  * effective tree): a key Edited adds or changes (whole, or recursively for PerField/PerKey units), and `~` for a key
- * Baseline has and Edited does not (a null in Edited counts as absent). For any trees,
- * MergeLayers(Type, {Baseline, MakeOverrides(Type, Baseline, Edited)}) says what Edited says, nulls counting as absent.
- * Values compare by content: scalars by text (and, outside string fields, by being plain or not), maps as key sets.
+ * Baseline has and Edited does not. A null in Edited is absent, except on an optional or reference field, where it is
+ * the empty value and is written when Baseline's value is not null already. For full trees (WriteTree's: every field
+ * present), MergeLayers(Type, {Baseline, MakeOverrides(Type, Baseline, Edited)}) says what Edited says, tombstones
+ * counting as absent. Values compare by content: scalars by text (and, outside string fields, by being plain or not),
+ * maps as key sets.
  */
 [[nodiscard]] FRT_CORE_API CDataTree MakeOverrides (TypeId Type, HDataNode Baseline, HDataNode Edited,
 	const SWalkOptions& Options = {});
@@ -200,13 +235,15 @@ struct SCookSink
 
 /**
  * The cooked bytes (§6.3.3; the per-kind encoders of Reflect/CookedWriter.h, the same ones the typed writer uses) of the
- * effective tree Node of type Type, appended to Out. A field the tree leaves out takes its value from the default
- * instance (a nested struct's from the enclosing default, a new element's from its type's), so the bytes equal those of
- * ReadTyped onto a default instance followed by cooked::WriteValue. A keyed array is written in its keys' byte order. A
- * null reference is NullImportIndex without a sink call. Main thread (GetDefaultInstance). False (Out holding a partial
- * stream) when the tree holds a value its field cannot take.
+ * effective value of Layers (ReadEffective's layers: [`Defaults:`, row] for a row, [document] for a data asset) of type
+ * Type, appended to Out. The layers are merged over the C++ defaults layer exactly as ReadEffective merges them, and a
+ * field the merged tree leaves out takes its value from the default instance (a nested struct's from the enclosing
+ * default, a new element's from its type's), so the bytes equal those of ReadEffective onto a default instance followed
+ * by cooked::WriteValue. A keyed array is written in its keys' byte order. A null reference is NullImportIndex without a
+ * sink call. Main thread (GetDefaultInstance). False (Out holding a partial stream) when a layer holds a value its field
+ * cannot take.
  */
-FRT_CORE_API bool WriteCookedFromTree (TypeId Type, HDataNode Node, SCookSink& Sink, std::vector<uint8>& Out,
+FRT_CORE_API bool WriteCookedFromTree (TypeId Type, std::span<const HDataNode> Layers, SCookSink& Sink, std::vector<uint8>& Out,
 	cooked::EVariant Variant = cooked::EVariant::Cook, const SWalkOptions& Options = {}, SWalkReport* Report = nullptr);
 
 /**

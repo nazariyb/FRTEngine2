@@ -1,6 +1,8 @@
 #pragma once
 
 #include <optional>
+#include <span>
+#include <unordered_map>
 #include <vector>
 
 #include "Core.h"
@@ -16,7 +18,8 @@
  * rewrite, the REF002 pin fix-it), M6's CDataDocument - makes a CDataTreeEdit from it, edits that, and calls Finish for a
  * CDataTree again.
  *
- * - Worker-safe: std containers and FString only (the CRT heap), never TLSF. One thread edits one CDataTreeEdit.
+ * - Worker-safe: std containers and FString only (the CRT heap), never TLSF. One thread uses one CDataTreeEdit, reads
+ *   included (a map of more than 8 entries builds its key index on its first lookup).
  * - Node ids: every node has a uint32 id that stays valid across edits of other nodes. An id is never reused: a node that
  *   is removed, or replaced (its key given another value), is gone together with everything below it (tombstoned), and
  *   every call with a gone id answers as with an invalid one (IsValid false, the empty answer, false, InvalidNode).
@@ -25,7 +28,10 @@
  *   has none (0). Re-texting a scalar in place (SetScalarText) keeps its position, since it is the same value written
  *   differently. Finish passes every position on, so diagnostics on a finished tree still point into the source file.
  * - Order: a map keeps its entries in order; Set* on an existing key replaces the value in the key's place, a new key is
- *   appended. Rules are the builder's: keys are unique (Rename refuses an existing key; Set replaces).
+ *   appended; SetEntryOrder permutes them. Rules are the builder's: keys are unique (Rename refuses an existing key; Set
+ *   replaces).
+ * - Cost: finding a key in a map of more than 8 entries goes through a hash index (as CDataTree's does), so merging or
+ *   diffing two maps of n keys key by key is linear in n, not quadratic.
  * - Aliasing: every FStringView argument may point into this tree (a key or a text read from it), and a source node may be
  *   in this tree (SetSubtree, AppendSubtree), even the target map itself or one of its ancestors: a call copies what it
  *   reads before it changes anything.
@@ -124,6 +130,9 @@ public:
 	bool RemoveAt (uint32 Node, uint32 Index);
 	// Every entry or item removed (their values gone); the node itself stays.
 	bool Clear (uint32 Node);
+	// A map's entries or a sequence's items permuted: entry i becomes the one at Order[i] before the call (Order holds every
+	// index once; false, and nothing changes, otherwise). Keys, values and their ids and positions stay.
+	bool SetEntryOrder (uint32 Node, std::span<const uint32> Order);
 
 	// ---- A node in place (same id) ----
 	// A scalar's text and style replaced (keeps its id and position): EmitDocument's canonical re-texting.
@@ -158,7 +167,13 @@ private:
 		uint32 Column = 0u;
 		FString Text;              // Scalar, Raw
 		std::vector<SEntry> Children;   // Map entries, Sequence items
+		// A map of more than IndexMinEntries entries: key hash -> entry index, built by the first lookup that needs it and
+		// dropped by any edit that moves entries (RemoveAt, Clear, SetEntryOrder); appends and renames keep it current.
+		mutable std::unordered_multimap<size_t, uint32> KeyIndex;
+		mutable bool bIndexed = false;
 	};
+
+	static constexpr uint32 IndexMinEntries = 8u;
 
 	[[nodiscard]] const SNode* Live (uint32 Node) const noexcept;
 	[[nodiscard]] SNode* LiveMap (uint32 Node) noexcept;
@@ -166,6 +181,8 @@ private:
 	uint32 AddNode (EDataNodeKind Kind, uint8 Style, uint32 Line, uint32 Column);
 	uint32 Import (HDataNode Source);
 	void Kill (uint32 Node) noexcept;
+	static void DropIndex (const SNode& Map) noexcept;
+	[[nodiscard]] static size_t HashKey (FStringView Key) noexcept;
 	// Places Value under Key in Map: replaces (and kills) an existing value in its place, or appends.
 	uint32 PlaceInMap (uint32 Map, FStringView Key, uint32 Value);
 	uint32 PlaceInSequence (uint32 Sequence, uint32 Value);

@@ -89,6 +89,7 @@ struct SLoadout
 
 inline constexpr const char* TargetGuid = "2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50";
 inline constexpr const char* TableGuid = "1b2c3d4e5f604182a3b4c5d6e7f80912";
+inline constexpr const char* IconGuid = "5a6b7c8d9e0f41a2b3c4d5e6f7a8b9c0";
 }
 
 FRT_DECLARE_ENUM_REFLECTION(walktest::EDamage,
@@ -113,17 +114,6 @@ FRT_DECLARE_TYPE(walktest::SLoadout, "WalkTest.Loadout");
 
 namespace walktest
 {
-// The walker test types in the process-wide registry for a scope (after FRT_TEST_MEMORY_POOL: TArray fields).
-struct SWalkTypes
-{
-	test::CScopedTestTypes Types { test::TypeDescOf<SLoadout>(), test::TypeDescOf<SRow>(), test::TypeDescOf<STarget>() };
-	reflect::TypeId Loadout = test::CScopedTestTypes::Find<SLoadout>();
-	reflect::TypeId Row = test::CScopedTestTypes::Find<SRow>();
-	reflect::TypeId Target = test::CScopedTestTypes::Find<STarget>();
-	reflect::TypeId Health = test::CScopedTestTypes::Find<SHealth>();
-	reflect::TypeId Recoil = test::CScopedTestTypes::Find<SRecoil>();
-};
-
 inline assets::SGuid MakeGuid (const char* Text)
 {
 	return assets::SGuid::Parse(Text).value_or(assets::SGuid {});
@@ -149,6 +139,67 @@ inline assets::SRowKey RowKeyOf (FStringView Key)
 	const assets::SArchiveRef ref = RowRef(Key);
 	return assets::SRowKey { assets::MakeAssetId64(assets::SAssetId { ref.Id.Guid, 0u }), ref.Id.SubId };
 }
+
+inline assets::SArchiveRef IconRef ()
+{
+	return assets::SArchiveRef::MakeAsset(MakeGuid(IconGuid), "/Project/UI/Icon.frt");
+}
+
+inline assets::SAssetId64 IconId ()
+{
+	return assets::MakeAssetId64(IconRef().Id);
+}
+
+// References whose C++ defaults are not null.
+struct SGear
+{
+	assets::TAssetRef<STarget> Hard { TargetId() };
+	assets::TSoftAssetRef<STarget> Soft { IconId() };
+};
+
+// A data asset whose containers, optional and references have C++ defaults that are not empty: the C++ defaults layer
+// of the merge (keyed arrays and string maps merge with their default entries per key) and the null rule.
+struct SKit
+{
+	TStringMap<int32> Resist { { FString("Fire"), 10 } };
+	TArray<SFireMode> Modes { SFireMode { "Single", 300.f, 0 }, SFireMode { "Auto", 900.f, 0 } };
+	std::optional<int32> Charge = 5;
+	assets::TSoftAssetRef<STarget> Icon { TargetId() };
+	TStringMap<assets::TSoftAssetRef<STarget>> Icons { { FString("Fire"), assets::TSoftAssetRef<STarget> { IconId() } } };
+	SGear Gear;
+};
+
+// A struct that reaches itself (EmitDocument at any depth).
+struct STreeNode
+{
+	FString Name;
+	float Weight = 1.f;
+	SColor Tint;
+	TArray<STreeNode> Children;
+};
+}
+
+FRT_DECLARE_TYPE(walktest::SGear, "WalkTest.Gear");
+FRT_DECLARE_TYPE(walktest::SKit, "WalkTest.Kit");
+FRT_DECLARE_TYPE(walktest::STreeNode, "WalkTest.TreeNode");
+
+
+namespace walktest
+{
+// The walker test types in the process-wide registry for a scope (after FRT_TEST_MEMORY_POOL: TArray fields).
+struct SWalkTypes
+{
+	test::CScopedTestTypes Types { test::TypeDescOf<SLoadout>(), test::TypeDescOf<SRow>(), test::TypeDescOf<STarget>(),
+		test::TypeDescOf<SKit>(), test::TypeDescOf<STreeNode>() };
+	reflect::TypeId Loadout = test::CScopedTestTypes::Find<SLoadout>();
+	reflect::TypeId Row = test::CScopedTestTypes::Find<SRow>();
+	reflect::TypeId Target = test::CScopedTestTypes::Find<STarget>();
+	reflect::TypeId Health = test::CScopedTestTypes::Find<SHealth>();
+	reflect::TypeId Recoil = test::CScopedTestTypes::Find<SRecoil>();
+	reflect::TypeId Kit = test::CScopedTestTypes::Find<SKit>();
+	reflect::TypeId TreeNode = test::CScopedTestTypes::Find<STreeNode>();
+};
+
 
 // The text of typed references, as M6's registry-backed one will give it.
 class CFakeReferences final : public reflect::IReferenceText

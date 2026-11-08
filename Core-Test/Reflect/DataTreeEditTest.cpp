@@ -235,3 +235,63 @@ TEST(DataTreeEditTest, AnEmptyEditFinishesEmptyAndAMapRootCanBeStarted)
 	edit.Reset(CDataTree());
 	EXPECT_TRUE(edit.IsEmpty());
 }
+
+TEST(DataTreeEditTest, AMapOfManyKeysFindsEveryKeyThroughItsIndexAcrossEveryKindOfEdit)
+{
+	CDataTreeEdit edit;
+	const uint32 root = edit.ResetToMap();
+	constexpr uint32 count = 40u;   // past the 8 entries at which a map gets its key index
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		(void)edit.SetScalar(root, FString::Format("k{}", i).View(), FString::Format("{}", i).View());
+	}
+	const auto expectAll = [&edit, root] (FStringView Context)
+	{
+		for (uint32 i = 0u; i < edit.GetCount(root); ++i)
+		{
+			const FStringView key = edit.GetKey(root, i);
+			EXPECT_EQ(edit.FindKeyIndex(root, key), std::optional<uint32>(i)) << FString(Context).CStr() << " " << FString(key).CStr();
+		}
+	};
+	expectAll("set");
+	EXPECT_EQ(edit.GetText(edit.FindChild(root, "k17")), "17");
+
+	// A replaced value keeps its key's place; an appended key is found at once.
+	(void)edit.SetScalar(root, "k7", "seven");
+	EXPECT_EQ(edit.GetCount(root), count);
+	EXPECT_EQ(edit.GetKey(root, 7u), "k7");
+	EXPECT_EQ(edit.GetText(edit.FindChild(root, "k7")), "seven");
+	(void)edit.SetScalar(root, "new", "x");
+	EXPECT_EQ(edit.FindKeyIndex(root, "new"), std::optional<uint32>(count));
+
+	// A rename moves the key and frees the old one; a removal moves every later entry.
+	EXPECT_TRUE(edit.Rename(root, "k3", "three"));
+	EXPECT_EQ(edit.FindChild(root, "k3"), CDataTreeEdit::InvalidNode);
+	EXPECT_EQ(edit.FindKeyIndex(root, "three"), std::optional<uint32>(3u));
+	EXPECT_FALSE(edit.Rename(root, "k4", "three"));
+	EXPECT_TRUE(edit.Remove(root, "k0"));
+	EXPECT_EQ(edit.FindKeyIndex(root, "k39"), std::optional<uint32>(38u));
+	expectAll("remove");
+
+	// A permutation reorders the entries (and nothing else); one that is no permutation changes nothing.
+	std::vector<uint32> reversed(edit.GetCount(root));
+	for (uint32 i = 0u; i < reversed.size(); ++i)
+	{
+		reversed[i] = static_cast<uint32>(reversed.size()) - 1u - i;
+	}
+	const uint32 newNode = edit.FindChild(root, "new");
+	EXPECT_TRUE(edit.SetEntryOrder(root, reversed));
+	EXPECT_EQ(edit.GetKey(root, 0u), "new");
+	EXPECT_EQ(edit.GetValue(root, 0u), newNode);
+	expectAll("reorder");
+	std::vector<uint32> twice(edit.GetCount(root), 0u);
+	EXPECT_FALSE(edit.SetEntryOrder(root, twice));
+	EXPECT_EQ(edit.GetKey(root, 0u), "new");
+	EXPECT_FALSE(edit.SetEntryOrder(root, std::vector<uint32> { 0u }));
+
+	// Cleared, the map starts over.
+	EXPECT_TRUE(edit.Clear(root));
+	EXPECT_EQ(edit.FindChild(root, "new"), CDataTreeEdit::InvalidNode);
+	(void)edit.SetScalar(root, "only", "1");
+	EXPECT_EQ(edit.FindKeyIndex(root, "only"), std::optional<uint32>(0u));
+}

@@ -25,6 +25,57 @@ FString Emit (FStringView Text, TypeId Type)
 	EXPECT_TRUE(EmitDocument(Parse(Text), Type, out, &error)) << error.Message.CStr();
 	return out;
 }
+
+// A WalkTest.TreeNode's fields at Level, and its one child down to Levels: in descriptor order, or children first and the
+// rest backwards.
+void BuildTreeNode (CDataTreeBuilder& Builder, uint32 Level, uint32 Levels, bool bReversed)
+{
+	const FString name = FString::Format("n{}", Level);
+	const FString weight = FString::Format("{}.50", Level);
+	const auto own = [&] (bool bForward)
+	{
+		const auto nameKey = [&] { Builder.Key("Name", 0u, 0u); Builder.Scalar(name.View(), EScalarStyle::Plain, 0u, 0u); };
+		const auto weightKey = [&] { Builder.Key("Weight", 0u, 0u); Builder.Scalar(weight.View(), EScalarStyle::Plain, 0u, 0u); };
+		const auto tintKey = [&]
+		{
+			Builder.Key("Tint", 0u, 0u);
+			Builder.BeginSequence(0u, 0u, ECollectionStyle::Flow);
+			Builder.Scalar("1", EScalarStyle::Plain, 0u, 0u);
+			Builder.Scalar("0", EScalarStyle::Plain, 0u, 0u);
+			Builder.Scalar("0.50", EScalarStyle::Plain, 0u, 0u);
+			Builder.End();
+		};
+		if (bForward)
+		{
+			nameKey();
+			weightKey();
+			tintKey();
+		}
+		else
+		{
+			tintKey();
+			weightKey();
+			nameKey();
+		}
+	};
+	if (!bReversed)
+	{
+		own(true);
+	}
+	if (Level + 1u < Levels)
+	{
+		Builder.Key("Children", 0u, 0u);
+		Builder.BeginSequence(0u, 0u, ECollectionStyle::Block);
+		Builder.BeginMap(0u, 0u, ECollectionStyle::Block);
+		BuildTreeNode(Builder, Level + 1u, Levels, bReversed);
+		Builder.End();
+		Builder.End();
+	}
+	if (bReversed)
+	{
+		own(false);
+	}
+}
 }
 
 TEST(DocumentIOTest, UnknownKeysANumberWithoutADescriptorAndNotesSurviveByteForByte)
@@ -122,18 +173,114 @@ TEST(DocumentIOTest, FieldsComeInDescriptorOrderAndKeyedArraysStringMapsAndFlowS
 		"Unknown1: why\n";
 	EXPECT_EQ(Emit(input.View(), types.Loadout), expected);
 
-	// The policy itself: a rule per struct path, sorted maps, flow where the type says so.
-	const CEmitPolicy policy = MakeEmitPolicy(types.Loadout);
-	bool bCounts = false;
+	// The policy itself: one flow rule per flow position the document holds, with '*' for keys of per-key containers;
+	// the order is on the working copy, so no rule orders or sorts.
+	FString withTint(input);
+	withTint += "Tint: [1, 0, 0]\nParts: { $00000000000000a1: { Max: 1 }, $00000000000000a2: { Max: 2 } }\n";
+	const CEmitPolicy policy = MakeEmitPolicy(Parse(withTint.View()), types.Loadout);
 	bool bTint = false;
 	for (const SEmitRule& rule : policy.GetRules())
 	{
-		bCounts = bCounts || (rule.Path == "Counts" && rule.bSortKeys);
-		bTint = bTint || (rule.Path == "Tint" && rule.bFlow);
+		EXPECT_TRUE(rule.bFlow) << FString(rule.Path).CStr();
+		EXPECT_FALSE(rule.bSortKeys);
+		EXPECT_TRUE(rule.KeyOrder.empty());
+		bTint = bTint || rule.Path == "Tint";
 	}
-	EXPECT_TRUE(bCounts);
 	EXPECT_TRUE(bTint);
-	EXPECT_EQ(policy.GetRules().front().KeyOrder.front(), "DisplayName");
+#if FRT_WITH_EDITOR_DATA
+	ASSERT_EQ(policy.GetRules().size(), 3u);   // Modes, FireModes.* (a flow struct, each entry), Tint
+#else
+	ASSERT_EQ(policy.GetRules().size(), 2u);
+#endif
+}
+
+TEST(DocumentIOTest, AStructThatReachesItselfIsCanonicalAtEveryDepthItNests)
+{
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	// Ten levels of one node each, written in two key orders: the same content gives the same bytes, with the fields in
+	// descriptor order, the numbers canonical and the color flow at every level.
+	const auto build = [] (bool bReversed)
+	{
+		CDataTreeBuilder builder;
+		builder.BeginMap(0u, 0u, ECollectionStyle::Block);
+		builder.Key("$type", 0u, 0u);
+		builder.Scalar("WalkTest.TreeNode", EScalarStyle::Plain, 0u, 0u);
+		BuildTreeNode(builder, 0u, 10u, bReversed);
+		builder.End();
+		CDataTree tree;
+		SDiagnostic error;
+		EXPECT_TRUE(builder.Finish(tree, &error)) << error.Message.CStr();
+		return tree;
+	};
+	const CDataTree reversed = build(true);
+	const CDataTree ordered = build(false);
+	FString fromReversed;
+	FString fromOrdered;
+	SDiagnostic error;
+	ASSERT_TRUE(EmitDocument(reversed, types.TreeNode, fromReversed, &error)) << error.Message.CStr();
+	ASSERT_TRUE(EmitDocument(ordered, types.TreeNode, fromOrdered, &error)) << error.Message.CStr();
+	EXPECT_EQ(fromReversed, fromOrdered);
+	// Every level in descriptor order, its number canonical and its color in flow, down to the tenth.
+	uint32 levels = 0u;
+	for (FStringView rest = fromOrdered.View(); ; ++levels)
+	{
+		const uint32 name = rest.Find(FString::Format("Name: n{}\n", levels).View());
+		if (name == FStringView::NotFound)
+		{
+			break;
+		}
+		rest = rest.RightChop(name);
+		const uint32 weight = rest.Find(FString::Format("Weight: {}.5\n", levels).View());
+		const uint32 tint = rest.Find("Tint: [ 1, 0, 0.5, 1 ]\n");
+		const uint32 children = rest.Find("Children:");
+		ASSERT_NE(weight, FStringView::NotFound) << fromOrdered.CStr();
+		ASSERT_NE(tint, FStringView::NotFound) << fromOrdered.CStr();
+		EXPECT_LT(weight, tint);
+		EXPECT_TRUE(levels == 9u || tint < children);
+	}
+	EXPECT_EQ(levels, 10u) << fromOrdered.CStr();
+}
+
+TEST(DocumentIOTest, AFormerNameBesideItsCurrentNameIsAnUnknownKeyAndKeepsItsBytes)
+{
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	// ClipSize is MagazineSize's former name; with MagazineSize there, it is unknown and its number is no field's.
+	constexpr FStringView asset =
+		"$type: WalkTest.Loadout\n"
+		"MagazineSize: 30\n"
+		"ClipSize: 012\n";
+	EXPECT_EQ(Emit(asset, types.Loadout), asset);
+	// Alone, it is read as the field (until an upgrade renames it), so its number is the field's.
+	EXPECT_EQ(Emit("$type: WalkTest.Loadout\nClipSize: 012\n", types.Loadout), "$type: WalkTest.Loadout\nClipSize: 12\n");
+}
+
+TEST(DocumentIOTest, AnUnknownKeySpelledAsAWildcardSortsOnlyItsOwnDollarIdMap)
+{
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	constexpr FStringView input =
+		"$type: WalkTest.Loadout\n"
+		"Extra:\n"
+		"  \"*\":\n"
+		"    $00000000000000b2: 1\n"
+		"    $00000000000000a1: 2\n"
+		"  other:\n"
+		"    z: 1\n"
+		"    a: 2\n";
+	EXPECT_EQ(Emit(input, types.Loadout),
+		"$type: WalkTest.Loadout\n"
+		"Extra:\n"
+		"  \"*\":\n"
+		"    $00000000000000a1: 2\n"
+		"    $00000000000000b2: 1\n"
+		"  other:\n"
+		"    z: 1\n"
+		"    a: 2\n");
 }
 
 TEST(DocumentIOTest, DollarIdsAtDepthThreeAreEmittedCanonically)

@@ -95,12 +95,53 @@ bool UpgradeSilently (SUpgradeContext& /*Ctx*/, SDataNodeRef /*Object*/)
 {
 	return false;
 }
+
+bool UpgradeWarnThenFail (SUpgradeContext& Ctx, SDataNodeRef /*Object*/)
+{
+	Ctx.Report(ESeverity::Warning, "X", "deprecated");
+	return false;
+}
+
+struct SWarned
+{
+	int32 X = 0;
+};
+
+// A table row at version 3: v1 stored no DamagePerSecond (it is Damage times the rate, the row's or the table's
+// Defaults' RateOfFire); v3 calls RateOfFire Rpm.
+struct SGun
+{
+	double Damage = 10.0;
+	double DamagePerSecond = 0.0;
+	double Rpm = 600.0;
+};
+
+bool UpgradeGunV1 (SUpgradeContext& Ctx, SDataNodeRef Row)
+{
+	// A row that names another (Kill: A) removes it from the document: the run must neither skip nor repeat a row.
+	if (const SDataNodeRef kill = Row.Find("Kill"); kill.IsValid())
+	{
+		const FString victim(kill.GetText());
+		(void)Ctx.GetDocument().Find("Rows").Remove(victim.View());
+		(void)Row.Remove("Kill");
+	}
+	const double defaultsRate = Ctx.GetDocument().Find("Defaults").GetDouble("RateOfFire", 0.0);
+	const double rate = Row.GetDouble("RateOfFire", defaultsRate);
+	return Row.SetDouble("DamagePerSecond", Row.GetDouble("Damage", 10.0) * rate / 60.0);
+}
+
+bool UpgradeGunV2 (SUpgradeContext& /*Ctx*/, SDataNodeRef Row)
+{
+	return !Row.Has("RateOfFire") || Row.Rename("RateOfFire", "Rpm");
+}
 }
 
 FRT_DECLARE_TYPE(uptest::SStats, "UpTest.Stats");
 FRT_DECLARE_TYPE(uptest::SWeapon, "UpTest.Weapon");
 FRT_DECLARE_TYPE(uptest::SAmmo, "UpTest.Ammo");
 FRT_DECLARE_TYPE(uptest::SBroken, "UpTest.Broken");
+FRT_DECLARE_TYPE(uptest::SWarned, "UpTest.Warned");
+FRT_DECLARE_TYPE(uptest::SGun, "UpTest.Gun");
 
 FRT_REFLECT_STRUCT(uptest::SStats)
 	FRT_FIELD(Weight, meta::FormerNames("Mass"))
@@ -123,15 +164,27 @@ FRT_REFLECT_STRUCT(uptest::SBroken, meta::DataAsset, meta::Version(3), meta::Upg
 	FRT_FIELD(X)
 FRT_REFLECT_END()
 
+FRT_REFLECT_STRUCT(uptest::SWarned, meta::DataAsset, meta::Version(2), meta::Upgrade(1, &uptest::UpgradeWarnThenFail))
+	FRT_FIELD(X)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(uptest::SGun, meta::TableRow, meta::Version(3), meta::Upgrade(1, &uptest::UpgradeGunV1),
+	meta::Upgrade(2, &uptest::UpgradeGunV2))
+	FRT_FIELD(Damage)
+	FRT_FIELD(DamagePerSecond)
+	FRT_FIELD(Rpm)
+FRT_REFLECT_END()
+
 
 namespace
 {
 struct SUpgradeTypes
 {
 	test::CScopedTestTypes Types { test::TypeDescOf<uptest::SWeapon>(), test::TypeDescOf<uptest::SAmmo>(),
-		test::TypeDescOf<uptest::SBroken>() };
+		test::TypeDescOf<uptest::SBroken>(), test::TypeDescOf<uptest::SWarned>(), test::TypeDescOf<uptest::SGun>() };
 	TypeId Weapon = test::CScopedTestTypes::Find<uptest::SWeapon>();
 	TypeId Broken = test::CScopedTestTypes::Find<uptest::SBroken>();
+	TypeId Warned = test::CScopedTestTypes::Find<uptest::SWarned>();
 };
 
 CDataTreeEdit Edit (FStringView Text)
@@ -271,4 +324,78 @@ TEST(UpgradeTest, AFailingUpgraderStopsTheRunAndSaysWhy)
 	EXPECT_FALSE(quiet.bOk);
 	ASSERT_EQ(quiet.Diagnostics.size(), 1u);
 	EXPECT_TRUE(quiet.Diagnostics[0].Message.View().Contains("from version 2")) << quiet.Diagnostics[0].Message.CStr();
+}
+
+TEST(UpgradeTest, AnUpgraderThatWarnsAndFailsStillEndsInAnError)
+{
+	SUpgradeTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	CDataTreeEdit edit = Edit("$type: UpTest.Warned\nX: 1\n");
+	const SUpgradeResult result = RunUpgraders(types.Warned, edit);
+	EXPECT_FALSE(result.bOk);
+	ASSERT_EQ(result.Diagnostics.size(), 2u);
+	EXPECT_EQ(result.Diagnostics[0].Severity, ESeverity::Warning);
+	EXPECT_EQ(result.Diagnostics[1].Severity, ESeverity::Error);
+	EXPECT_TRUE(result.Diagnostics[1].Message.View().Contains("from version 1")) << result.Diagnostics[1].Message.CStr();
+}
+
+TEST(UpgradeTest, ATableUpgradesVersionByVersionOverTheWholeDocumentAndEveryRowOnce)
+{
+	SUpgradeTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	CDataTreeEdit edit = Edit(
+		"$type: frt.DataTable\n"
+		"$rowType: UpTest.Gun\n"
+		"Defaults: { RateOfFire: 1200 }\n"
+		"Rows:\n"
+		"  A: { Damage: 6 }\n"
+		"  B: { Damage: 1, Kill: A }\n"
+		"  C: { Damage: 3 }\n");
+	const SUpgradeResult result = RunUpgraders(core_types::Get().DataTable, edit);
+	ASSERT_TRUE(result.bOk);
+	EXPECT_EQ(result.ToVersion, 3u);
+	const CDataTree upgraded = edit.Finish();
+	// Every row's v1 step saw Defaults at v1 (RateOfFire), not already renamed by v2 (Rpm).
+	EXPECT_EQ(upgraded.Find("Rows.B.DamagePerSecond").AsDouble(), std::optional<double>(20.0));
+	// C came after the row B removed: still upgraded, once.
+	EXPECT_EQ(upgraded.Find("Rows.C.DamagePerSecond").AsDouble(), std::optional<double>(60.0));
+	EXPECT_FALSE(upgraded.Find("Rows.A").IsValid());
+	EXPECT_FALSE(upgraded.Find("Rows.B.Kill").IsValid());
+	EXPECT_EQ(upgraded.Find("Defaults.Rpm").GetText(), "1200");
+	EXPECT_FALSE(upgraded.Find("Defaults.RateOfFire").IsValid());
+	EXPECT_EQ(upgraded.Find("$rowVersion").GetText(), "3");
+}
+
+TEST(UpgradeTest, NeedsUpgradersSaysWhetherTheRunWouldChangeOrReportAnything)
+{
+	SUpgradeTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	const auto needs = [&types] (TypeId Type, FStringView Text)
+	{
+		CDataTree tree;
+		EXPECT_TRUE(ParseYaml(Text, tree));
+		const bool bNeeds = NeedsUpgraders(Type, tree.GetRoot());
+		// Whenever the precheck says no, the run leaves the tree as it is and says nothing.
+		CDataTreeEdit edit(tree);
+		const SUpgradeResult result = RunUpgraders(Type, edit);
+		if (!bNeeds)
+		{
+			EXPECT_TRUE(IsSameContent(edit.Finish(), tree)) << FString(Text).CStr();
+			EXPECT_TRUE(result.Diagnostics.empty()) << FString(Text).CStr();
+			EXPECT_FALSE(result.bThroughRedirect || result.bUpgraded) << FString(Text).CStr();
+		}
+		return bNeeds;
+	};
+	const TypeId table = core_types::Get().DataTable;
+	EXPECT_FALSE(needs(types.Weapon, "$type: UpTest.Weapon\n$version: 3\nDamage: 1\nStats: { Weight: 2 }\n"));
+	EXPECT_FALSE(needs(types.Weapon, "$type: UpTest.Weapon\n$version: 3\nStats: { Mass: 2, Weight: 3 }\n"));   // Mass is unknown there
+	EXPECT_TRUE(needs(types.Weapon, "$type: UpTest.Weapon\nDamage: 1\n"));                                      // version 1
+	EXPECT_TRUE(needs(types.Weapon, "$type: UpTest.Weapon\n$version: 4\n"));                                    // TYPE005
+	EXPECT_TRUE(needs(types.Weapon, "$type: UpTest.Weapon\n$version: two\n"));
+	EXPECT_TRUE(needs(types.Weapon, "$type: UpTest.WeaponDef\n$version: 3\n"));                                 // a FormerTypeName
+	EXPECT_TRUE(needs(types.Weapon, "$type: UpTest.Weapon\n$version: 3\nStats: { Mass: 2 }\n"));                // a FormerName below
+	EXPECT_FALSE(needs(table, "$type: frt.DataTable\n$rowType: UpTest.Ammo\n$rowVersion: 2\nRows: { A: { Damage: 1 } }\n"));
+	EXPECT_TRUE(needs(table, "$type: frt.DataTable\n$rowType: UpTest.Ammo\nRows: { A: { Damage: 1 } }\n"));
+	EXPECT_TRUE(needs(table, "$type: frt.DataTable\n$rowType: UpTest.OldAmmo\n$rowVersion: 2\nRows: {}\n"));
+	EXPECT_FALSE(needs(table, "$type: frt.DataTable\n$rowType: UpTest.Nothing\nRows: { A: {} }\n"));         // TYPE001 is the gatherer's
 }

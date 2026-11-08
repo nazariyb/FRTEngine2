@@ -69,6 +69,27 @@ FRT_REFLECT_STRUCT(walktest::SLoadout)
 	FRT_FIELD(Parts)
 FRT_REFLECT_END()
 
+FRT_REFLECT_STRUCT(walktest::SGear)
+	FRT_FIELD(Hard)
+	FRT_FIELD(Soft)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(walktest::SKit, meta::DataAsset)
+	FRT_FIELD(Resist)
+	FRT_FIELD(Modes, meta::Keyed("Name"))
+	FRT_FIELD(Charge)
+	FRT_FIELD(Icon)
+	FRT_FIELD(Icons)
+	FRT_FIELD(Gear, meta::Bundle("Kit"), meta::EditorOnly)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(walktest::STreeNode, meta::DataAsset)
+	FRT_FIELD(Name)
+	FRT_FIELD(Weight)
+	FRT_FIELD(Tint)
+	FRT_FIELD(Children)
+FRT_REFLECT_END()
+
 
 namespace
 {
@@ -108,6 +129,7 @@ CFakeReferences MakeReferences ()
 {
 	CFakeReferences references;
 	references.AddAsset(TargetRef());
+	references.AddAsset(IconRef());
 	references.AddRow(RowRef("Rifle556"));
 	return references;
 }
@@ -123,6 +145,41 @@ FString Messages (const SWalkReport& Report)
 		text += "\n";
 	}
 	return text;
+}
+
+uint32 ForwardToRecorder (void* User, assets::SAssetId64 Target, assets::EDepFlags Flags)
+{
+	return static_cast<SRecordingSink*>(User)->ImportIndex(Target, Flags);
+}
+
+// Tree -> cooked of a kit document gives the bytes and the imports (with their edge flags) of its effective value
+// written by the typed writer, in both variants; and cooked -> typed reads that value back.
+void ExpectCookAgreesWithTheEffectiveValue (TypeId Kit, FStringView Text)
+{
+	SCOPED_TRACE(::testing::Message() << "document: " << FString(Text).CStr());
+	const CDataTree document = Parse(Text);
+	const HDataNode layers[] = { document.GetRoot() };
+	SKit effective;
+	SWalkReport report;
+	EXPECT_TRUE(ReadEffective(Kit, layers, &effective, {}, &report)) << Messages(report).CStr();
+	for (const cooked::EVariant variant : { cooked::EVariant::Dev, cooked::EVariant::Cook })
+	{
+		SRecordingSink sink;
+		std::vector<uint8> bytes;
+		EXPECT_TRUE(WriteCookedFromTree(Kit, layers, sink, bytes, variant, {}, &report)) << Messages(report).CStr();
+		SRecordingSink typedSink;
+		std::vector<uint8> typedBytes;
+		EXPECT_TRUE(cooked::WriteValue(CTypeRegistry::Get(), Kit, &effective, variant,
+			cooked::SReferenceSink { &typedSink, &ForwardToRecorder }, typedBytes));
+		EXPECT_EQ(bytes, typedBytes);
+		EXPECT_EQ(sink.Calls, typedSink.Calls);
+		if (variant == cooked::EVariant::Dev)
+		{
+			SKit cooked;
+			EXPECT_EQ(ReadCooked(Kit, bytes, &cooked, sink.Imports, variant), bytes.size());
+			EXPECT_EQ(Fingerprint(Kit, &cooked), Fingerprint(Kit, &effective));
+		}
+	}
 }
 
 #if FRT_WITH_EDITOR_DATA
@@ -187,10 +244,11 @@ TEST(TreeWalkersTest, EveryKindRoundTripsFromTypedToTreeToTyped)
 #endif
 	EXPECT_EQ(Fingerprint(types.Loadout, &read), Fingerprint(types.Loadout, &original));
 
-	// An empty optional is left out of a full tree, and a null reference is null.
+	// An empty optional and a null reference are null in a full tree (the null rule: their empty value).
 	SLoadout empty;
 	ASSERT_TRUE(WriteTree(types.Loadout, &empty, nullptr, tree, options));
-	EXPECT_FALSE(tree.Find("Charge").IsValid());
+	EXPECT_TRUE(tree.Find("Charge").IsValid());
+	EXPECT_TRUE(tree.Find("Charge").IsNull());
 	EXPECT_TRUE(tree.Find("Muzzle").IsNull());
 	EXPECT_EQ(tree.Find("Precise").GetText(), "0.5");
 }
@@ -220,6 +278,7 @@ TEST(TreeWalkersTest, TreeToCookedToTypedEqualsTreeToTypedAndTheSinkSeesOneImpor
 		"Unknown: [kept, out]\n", TargetGuid, TargetGuid, TableGuid);
 	text += FireModesText;
 	const CDataTree tree = Parse(text.View());
+	const HDataNode document[] = { tree.GetRoot() };
 
 	SLoadout typed;
 	SWalkReport report;
@@ -235,7 +294,7 @@ TEST(TreeWalkersTest, TreeToCookedToTypedEqualsTreeToTypedAndTheSinkSeesOneImpor
 		SRecordingSink sink;
 		sink.BulkMinCount = 3u;
 		std::vector<uint8> bytes;
-		ASSERT_TRUE(WriteCookedFromTree(types.Loadout, tree.GetRoot(), sink, bytes, variant, {}, &report))
+		ASSERT_TRUE(WriteCookedFromTree(types.Loadout, document, sink, bytes, variant, {}, &report))
 			<< Messages(report).CStr();
 
 		// One import per reference, with the typed writer's flags.
@@ -278,7 +337,7 @@ TEST(TreeWalkersTest, TreeToCookedToTypedEqualsTreeToTypedAndTheSinkSeesOneImpor
 	// Malformed bytes are refused.
 	SRecordingSink sink;
 	std::vector<uint8> bytes;
-	ASSERT_TRUE(WriteCookedFromTree(types.Loadout, tree.GetRoot(), sink, bytes));
+	ASSERT_TRUE(WriteCookedFromTree(types.Loadout, document, sink, bytes));
 	SLoadout partial;
 	EXPECT_EQ(ReadCooked(types.Loadout, std::span<const uint8>(bytes.data(), bytes.size() - 1u), &partial, sink.Imports), 0u);
 	EXPECT_EQ(ReadCooked(types.Loadout, bytes, &partial, {}), 0u);    // import indices without an import table
@@ -547,6 +606,22 @@ TEST(TreeWalkersTest, AFormerNameIsReadSetsTheRedirectBitAndIsRenamedOnTheWorkin
 	EXPECT_EQ(loadout.MagazineSize, 12);
 	EXPECT_FALSE(both.bThroughRedirect);
 
+	// The effective value says so too when the FormerName comes through a merge of more than one layer.
+	const CDataTree lower = Parse("Damage: 1\n");
+	const CDataTree upper = Parse("ClipSize: 45\n");
+	const HDataNode layers[] = { lower.GetRoot(), upper.GetRoot() };
+	SLoadout effective;
+	SWalkReport merged;
+	ASSERT_TRUE(ReadEffective(types.Loadout, layers, &effective, {}, &merged)) << Messages(merged).CStr();
+	EXPECT_EQ(effective.MagazineSize, 45);
+	EXPECT_EQ(effective.Damage, 1.f);
+	EXPECT_TRUE(merged.bThroughRedirect);
+	SWalkReport current;
+	const CDataTree renamed = Parse("MagazineSize: 45\n");
+	const HDataNode currentLayers[] = { lower.GetRoot(), renamed.GetRoot() };
+	ASSERT_TRUE(ReadEffective(types.Loadout, currentLayers, &effective, {}, &current));
+	EXPECT_FALSE(current.bThroughRedirect);
+
 	CDataTreeEdit edit(Parse("ClipSize: 44\nParts: {}\n"));
 	EXPECT_TRUE(ApplyFormerNames(types.Loadout, edit, edit.GetRoot()));
 	EXPECT_EQ(edit.Finish().Find("MagazineSize").GetText(), "44");
@@ -672,4 +747,189 @@ TEST(TreeWalkersTest, AnEnumReadsByNameQuotedOrNotAndAStringTakesAnyScalar)
 	EXPECT_EQ(loadout.DisplayName, "2024");
 	EXPECT_EQ(loadout.Modes, EModes::None);
 	EXPECT_FALSE(ReadTyped(types.Loadout, Parse("DamageType: 1\n").GetRoot(), &loadout));   // no integer to enum conversion
+}
+
+TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergeWithTheEntriesOfTheirCppDefaultPerKeyOnEveryPath)
+{
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
+	const auto effective = [&types] (std::initializer_list<HDataNode> Layers)
+	{
+		SKit kit;
+		SWalkReport report;
+		EXPECT_TRUE(ReadEffective(types.Kit, std::span<const HDataNode>(Layers.begin(), Layers.size()), &kit, {}, &report))
+			<< Messages(report).CStr();
+		return kit;
+	};
+
+	// A string map: the document's keys join the C++ default's (Fire: 10); a tombstone removes a default entry.
+	const CDataTree ice = Parse("Resist: { Ice: 5 }\n");
+	SKit kit = effective({ ice.GetRoot() });
+	ASSERT_EQ(kit.Resist.size(), 2u);
+	EXPECT_EQ(kit.Resist[FString("Fire")], 10);
+	EXPECT_EQ(kit.Resist[FString("Ice")], 5);
+	const CDataTree noFire = Parse("Resist: { Fire: ~ }\n");
+	EXPECT_TRUE(effective({ noFire.GetRoot() }).Resist.empty());
+
+	// A table row: C++ default < Defaults < the row, per key.
+	const CDataTree table = Parse("Defaults: { Resist: { Ice: 5 } }\nRows: { A: { Resist: { Shock: 1 } } }\n");
+	kit = effective({ table.Find("Defaults"), table.Find("Rows.A") });
+	EXPECT_EQ(kit.Resist.size(), 3u);
+	EXPECT_EQ(kit.Resist[FString("Shock")], 1);
+
+	// A default entry's reference is read back by its ids (no text form is needed for what the document leaves alone).
+	const FString iconsText = FString::Format("Icons: {{ Ice: {{ $asset: {}, path: /Project/Data/Target.frt }} }}\n", TargetGuid);
+	const CDataTree icons = Parse(iconsText.View());
+	kit = effective({ icons.GetRoot() });
+	ASSERT_EQ(kit.Icons.size(), 2u);
+	EXPECT_EQ(kit.Icons[FString("Fire")].Id, IconId());
+	EXPECT_EQ(kit.Icons[FString("Ice")].Id, TargetId());
+
+#if FRT_WITH_EDITOR_DATA
+	// A keyed array: the same per key, read in key order.
+	const CDataTree modes = Parse("Modes: { Burst: { Rate: 1200 }, Auto: ~ }\n");
+	kit = effective({ modes.GetRoot() });
+	ASSERT_EQ(kit.Modes.Count(), 2u);
+	EXPECT_EQ(kit.Modes[0].Name, "Burst");
+	EXPECT_EQ(kit.Modes[0].Rate, 1200.f);
+	EXPECT_EQ(kit.Modes[1].Name, "Single");
+	EXPECT_EQ(kit.Modes[1].Rate, 300.f);
+#endif
+
+	// The inverse: an object changed from the default writes only what changed, per key, and reads back as itself.
+	const SKit baseline;
+	SKit object;
+	object.Resist[FString("Ice")] = 5;
+#if FRT_WITH_EDITOR_DATA
+	object.Modes = { SFireMode { "Single", 300.f, 0 } };
+#endif
+	CDataTree overrides;
+	SWalkReport report;
+	ASSERT_TRUE(WriteTree(types.Kit, &object, &baseline, overrides, {}, &report)) << Messages(report).CStr();
+	EXPECT_EQ(overrides.Find("Resist.Ice").GetText(), "5");
+	EXPECT_FALSE(overrides.Find("Resist.Fire").IsValid());
+#if FRT_WITH_EDITOR_DATA
+	EXPECT_TRUE(overrides.Find("Modes.Auto").IsNull());
+	EXPECT_FALSE(overrides.Find("Modes.Single").IsValid());
+#endif
+	const SKit read = effective({ overrides.GetRoot() });
+	EXPECT_EQ(Fingerprint(types.Kit, &read), Fingerprint(types.Kit, &object));
+
+	// Tree -> cooked merges the same way, and a default's references keep the edge flags of the field holding them
+	// (Gear is EditorOnly and Bundle: its hard reference is EditorOnly alone, its soft one EditorOnly and Bundle).
+	ExpectCookAgreesWithTheEffectiveValue(types.Kit, "{}\n");
+	ExpectCookAgreesWithTheEffectiveValue(types.Kit, "Resist: { Ice: 5 }\n");
+	ExpectCookAgreesWithTheEffectiveValue(types.Kit, iconsText.View());
+#if FRT_WITH_EDITOR_DATA
+	ExpectCookAgreesWithTheEffectiveValue(types.Kit, "Modes: { Burst: { Rate: 1200 }, Auto: ~ }\n");
+#endif
+	SRecordingSink sink;
+	std::vector<uint8> bytes;
+	const CDataTree empty = Parse("{}\n");
+	const HDataNode emptyLayers[] = { empty.GetRoot() };
+	ASSERT_TRUE(WriteCookedFromTree(types.Kit, emptyLayers, sink, bytes, cooked::EVariant::Dev));
+	ASSERT_GE(sink.Calls.size(), 2u);
+	EXPECT_EQ(sink.Calls[sink.Calls.size() - 2u], std::make_pair(TargetId(), assets::EDepFlags::EditorOnly));
+	EXPECT_EQ(sink.Calls.back(), std::make_pair(IconId(), assets::EDepFlags::EditorOnly | assets::EDepFlags::Bundle));
+}
+
+TEST(TreeWalkersTest, ANullEmptiesAnOptionalOrAReferenceAndIsATombstoneEverywhereElseOnEveryPath)
+{
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
+	FString text("Charge: ~\nIcon: ~\nResist: { Ice: ~, Shock: 2 }\nIcons: { Fire: ~ }\n");
+#if FRT_WITH_EDITOR_DATA
+	text += "Modes: { Burst: ~ }\n";
+#endif
+	const CDataTree document = Parse(text.View());
+	const HDataNode layers[] = { document.GetRoot() };
+
+	// As written: the optional and the reference are empty, a null entry is no entry (not one of 0 or a default element).
+	SKit asWritten;
+	SWalkReport report;
+	ASSERT_TRUE(ReadTyped(types.Kit, document.GetRoot(), &asWritten, {}, &report)) << Messages(report).CStr();
+	EXPECT_FALSE(asWritten.Charge.has_value());
+	EXPECT_FALSE(asWritten.Icon.Id.IsValid());
+	EXPECT_EQ(asWritten.Resist.size(), 1u);
+	EXPECT_EQ(asWritten.Resist.count(FString("Ice")), 0u);
+	EXPECT_TRUE(asWritten.Icons.empty());
+#if FRT_WITH_EDITOR_DATA
+	EXPECT_EQ(asWritten.Modes.Count(), 0u);
+#endif
+
+	// The effective value: the same nulls over the C++ defaults (an engaged default does not come back).
+	SKit effective;
+	ASSERT_TRUE(ReadEffective(types.Kit, layers, &effective, {}, &report)) << Messages(report).CStr();
+	EXPECT_FALSE(effective.Charge.has_value());
+	EXPECT_FALSE(effective.Icon.Id.IsValid());
+	EXPECT_EQ(effective.Resist.size(), 2u);   // the default's Fire and the document's Shock
+	EXPECT_TRUE(effective.Icons.empty());     // the default's Fire removed
+#if FRT_WITH_EDITOR_DATA
+	EXPECT_EQ(effective.Modes.Count(), 2u);
+#endif
+	// Tree -> cooked -> typed says the same.
+	ExpectCookAgreesWithTheEffectiveValue(types.Kit, text.View());
+
+	// Over a lower layer's value the null is still the empty value, not a way back to the C++ default.
+	const CDataTree lower = Parse("Charge: 7\n");
+	const CDataTree upper = Parse("Charge: ~\n");
+	const HDataNode stack[] = { lower.GetRoot(), upper.GetRoot() };
+	const CDataTree merged = MergeLayers(types.Kit, stack);
+	EXPECT_TRUE(merged.Find("Charge").IsValid());
+	EXPECT_TRUE(merged.Find("Charge").IsNull());
+	SKit overLower;
+	ASSERT_TRUE(ReadEffective(types.Kit, stack, &overLower));
+	EXPECT_FALSE(overLower.Charge.has_value());
+
+	// Typed -> tree -> typed keeps an empty optional and a null reference against engaged defaults, with or without a
+	// baseline.
+	const CFakeReferences references = MakeReferences();
+	SWalkOptions options;
+	options.References = &references;
+	SKit cleared;
+	cleared.Charge.reset();
+	cleared.Icon.Id = {};
+	CDataTree full;
+	ASSERT_TRUE(WriteTree(types.Kit, &cleared, nullptr, full, options, &report)) << Messages(report).CStr();
+	EXPECT_TRUE(full.Find("Charge").IsValid());
+	EXPECT_TRUE(full.Find("Charge").IsNull());
+	SKit back;
+	ASSERT_TRUE(ReadTyped(types.Kit, full.GetRoot(), &back, options, &report)) << Messages(report).CStr();
+	EXPECT_FALSE(back.Charge.has_value());
+	EXPECT_FALSE(back.Icon.Id.IsValid());
+	const SKit baseline;
+	CDataTree overrides;
+	ASSERT_TRUE(WriteTree(types.Kit, &cleared, &baseline, overrides, {}, &report)) << Messages(report).CStr();
+	EXPECT_EQ(overrides.GetRoot().GetCount(), 2u);
+	EXPECT_TRUE(overrides.Find("Charge").IsNull());
+	EXPECT_TRUE(overrides.Find("Icon").IsNull());
+	const HDataNode overrideLayers[] = { overrides.GetRoot() };
+	SKit reread;
+	ASSERT_TRUE(ReadEffective(types.Kit, overrideLayers, &reread, {}, &report)) << Messages(report).CStr();
+	EXPECT_FALSE(reread.Charge.has_value());
+	EXPECT_FALSE(reread.Icon.Id.IsValid());
+#if FRT_WITH_EDITOR_DATA
+	std::swap(cleared.Modes[0], cleared.Modes[1]);   // a keyed array reads back in key order
+#endif
+	EXPECT_EQ(Fingerprint(types.Kit, &reread), Fingerprint(types.Kit, &cleared));
+}
+
+TEST(TreeWalkersTest, ACorruptCookedCountIsRefusedWithoutReservingItsElements)
+{
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	const TypeId nodes = CTypeRegistry::Get().Find("Array<WalkTest.TreeNode>").Type;
+	ASSERT_NE(nodes, InvalidTypeId);
+	// A count as large as the bytes after it (the reader's only cheap bound) of an element far larger than a byte:
+	// reserving all of it would ask the 64 MB test pool for more than it holds.
+	constexpr uint32 count = 4u * 1024u * 1024u;
+	ASSERT_GT(static_cast<uint64>(count) * sizeof(STreeNode), 64ull * 1024ull * 1024ull);
+	std::vector<uint8> bytes;
+	cooked::WriteCount(bytes, count);
+	bytes.resize(bytes.size() + count, uint8 { 0xFFu });   // the first element's name claims 4 GB
+	TArray<STreeNode> read;
+	EXPECT_EQ(ReadCooked(nodes, bytes, &read, {}), 0u);
 }

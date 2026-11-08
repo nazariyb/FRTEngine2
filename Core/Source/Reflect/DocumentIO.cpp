@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <new>
+#include <unordered_set>
 
 #include "Diagnostics/Diagnostics.h"
 #include "Reflect/DataTreeEdit.h"
@@ -13,12 +14,8 @@ namespace frt::reflect
 {
 namespace
 {
-// Rules nest no deeper than this (a struct reaching itself through an array would recurse forever otherwise).
-constexpr uint32 MaxRuleDepth = 12u;
-
 constexpr FStringLiteral DefaultsKey = "Defaults";
 constexpr FStringLiteral RowsKey = "Rows";
-constexpr FStringLiteral TableKeyOrder[] = { DefaultsKey, RowsKey };
 constexpr FStringLiteral VersionKeys[] = { "$version", "$rowVersion" };
 
 [[nodiscard]] CTypeRegistry& GetRegistry (const SWalkOptions& Options) noexcept
@@ -38,156 +35,143 @@ constexpr FStringLiteral VersionKeys[] = { "$version", "$rowVersion" };
 	return joined;
 }
 
-// Collects the rules of a document type, depth first, into specs (the policy's spans are made once all exist).
-class CRuleCollector
+[[nodiscard]] bool IsDollarIdMap (HDataNode Node) noexcept
+{
+	if (!Node.IsMap() || Node.GetCount() == 0u)
+	{
+		return false;
+	}
+	for (uint32 i = 0u; i < Node.GetCount(); ++i)
+	{
+		if (!IsDollarIdKey(Node.GetKey(i)))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Brings a document's working copy into its canonical form, walking the source tree and the copy together, depth first,
+ * as deep as the walkers go (MaxWalkDepth) and at no cost per type path (a struct that reaches itself is followed only as
+ * far as the document nests it):
+ * - scalars with a descriptor re-texted (decision 14) and custom values re-written by their ops, in place;
+ * - every map put in order on the copy itself (SetEntryOrder), after its children: a struct's fields in descriptor order
+ *   (a base's first, by exact name), then every other key in its original order (unknown keys, and a former name the
+ *   current name stands beside); keyed arrays, string maps, a table's rows and mappings keyed by `$`-ids (typed or not)
+ *   by key bytes; a table's root as `Defaults`, `Rows`, then the rest. The emitter keeps a map's order, after its
+ *   `$`-keys (its own rule), so the copy's order is the output's.
+ * - the flow positions collected as rule paths with '*' for every key of a keyed array, a string map or the rows and for
+ *   every sequence item, so one rule covers a field in every row and element ("Rows.*.Tint"): the patterns that occur,
+ *   never one per node or per type path.
+ * Re-texting and replacing change no shape and no index, and a map is ordered only after its children, so the source's
+ * index of a child is the copy's while the walk is below it.
+ */
+class CCanonicalizer
 {
 public:
-	struct SSpec
-	{
-		FString Path;
-		std::vector<FStringLiteral> KeyOrder;
-		bool bFlow = false;
-		bool bSortKeys = false;
-	};
-
-	explicit CRuleCollector (const CTypeRegistry& InRegistry) noexcept
-		: Registry(InRegistry)
-	{}
-
-	// A value of Type at Path, held by a field with Flags (and its key field, for a keyed array).
-	void AddValue (FStringView Path, TypeId Type, EFieldFlags Flags, FStringView KeyField, uint32 Depth)
-	{
-		const STypeInfo* info = Registry.Get(Type);
-		for (uint32 level = 0u; info != nullptr && info->Kind == EKind::Optional && level < MaxRuleDepth; ++level)
-		{
-			info = Registry.Get(info->Element);
-		}
-		if (info == nullptr || Depth > MaxRuleDepth)
-		{
-			return;
-		}
-		const bool bFlow = HasAnyFlags(Flags, EFieldFlags::Flow);
-		switch (info->Kind)
-		{
-		case EKind::Struct:
-			AddStruct(Path, info->Id, bFlow, {}, Depth);
-			return;
-		case EKind::Array:
-		{
-			if (!KeyField.IsEmpty())
-			{
-				Specs.push_back({ FString(Path), {}, bFlow, true });
-				AddStruct(JoinPath(Path, "*").View(), info->Element, false, KeyField, Depth + 1u);
-				return;
-			}
-			if (bFlow)
-			{
-				Specs.push_back({ FString(Path), {}, true, false });
-			}
-			AddValue(JoinPath(Path, "*").View(), info->Element, EFieldFlags::None, {}, Depth + 1u);
-			return;
-		}
-		case EKind::StringMap:
-			Specs.push_back({ FString(Path), {}, bFlow, true });
-			AddValue(JoinPath(Path, "*").View(), info->Element, EFieldFlags::None, {}, Depth + 1u);
-			return;
-		case EKind::Flags: case EKind::Custom:
-			// A flags list and a custom value ([r, g, b, a], { Translation: [...] }) are written in flow style (§6.3.3).
-			Specs.push_back({ FString(Path), {}, true, false });
-			return;
-		default:
-			if (bFlow)
-			{
-				Specs.push_back({ FString(Path), {}, true, false });
-			}
-			return;
-		}
-	}
-
-	// A struct's map at Path: its fields in descriptor order (a base's first; SkipField, a keyed element's key, left out),
-	// flow when the field or the type says so; then each field's own rules.
-	void AddStruct (FStringView Path, TypeId Type, bool bFieldFlow, FStringView SkipField, uint32 Depth)
-	{
-		const STypeInfo* info = Registry.Get(Type);
-		if (info == nullptr || info->Kind != EKind::Struct || Depth > MaxRuleDepth)
-		{
-			return;
-		}
-		SSpec spec;
-		spec.Path = FString(Path);
-		spec.bFlow = bFieldFlow || HasAnyFlags(info->Flags, EFieldFlags::Flow);
-		std::vector<std::pair<const SFieldInfo*, FStringLiteral>> fields;
-		CollectFields(Type, SkipField, fields, 0u);
-		for (const auto& field : fields)
-		{
-			spec.KeyOrder.push_back(field.second);
-		}
-		const bool bFlow = spec.bFlow;
-		Specs.push_back(std::move(spec));
-		if (bFlow)
-		{
-			return;   // everything below a flow node is flow, and its keys keep the struct's order there too
-		}
-		for (const auto& field : fields)
-		{
-			AddValue(JoinPath(Path, field.first->Name).View(), field.first->Type, field.first->Flags, field.first->KeyField,
-				Depth + 1u);
-		}
-	}
-
-	std::vector<SSpec> Specs;
-
-private:
-	// Serialized fields with the descriptor's own FStringLiteral names (the key order is a span of them), a base's first.
-	void CollectFields (TypeId Type, FStringView SkipField, std::vector<std::pair<const SFieldInfo*, FStringLiteral>>& Out,
-		uint32 Depth) const
-	{
-		const STypeInfo* info = Registry.Get(Type);
-		if (info == nullptr || info->Kind != EKind::Struct || Depth > MaxRuleDepth)
-		{
-			return;
-		}
-		if (info->Base != InvalidTypeId)
-		{
-			CollectFields(info->Base, SkipField, Out, Depth + 1u);
-		}
-		const STypeDesc* desc = info->bBound ? info->Desc : nullptr;
-		if (desc == nullptr || desc->Fields.size() != info->Fields.size())
-		{
-			return;   // a released type: no names to order by
-		}
-		for (size_t i = 0u; i < info->Fields.size(); ++i)
-		{
-			const SFieldInfo& field = info->Fields[i];
-			if (HasAnyFlags(field.Flags, EFieldFlags::Transient) || (!SkipField.IsEmpty() && field.Name == SkipField))
-			{
-				continue;
-			}
-			Out.emplace_back(&field, desc->Fields[i].Name);
-		}
-	}
-
-	const CTypeRegistry& Registry;
-};
-
-
-// Re-texts the scalars that have a descriptor, walking the source tree and its working copy together (the copy's
-// structure is the source's: re-texting changes no shape, only scalar texts and custom values in place).
-class CRetexter
-{
-public:
-	CRetexter (CTypeRegistry& InRegistry, CDataTreeEdit& InEdit) noexcept
+	CCanonicalizer (const CTypeRegistry& InRegistry, CDataTreeEdit& InEdit) noexcept
 		: Registry(InRegistry)
 		, Edit(InEdit)
 	{}
 
-	// Value (Source) at Node of Edit, which is entry Index of Parent (for a custom value's replacement).
-	void Value (TypeId Type, HDataNode Source, uint32 Node, uint32 Parent, uint32 Index, FStringView KeyField, uint32 Depth)
+	void Document (TypeId Type, HDataNode Root)
+	{
+		const uint32 editRoot = Edit.GetRoot();
+		const bool bTable = Type != InvalidTypeId && Type == core_types::Get().DataTable;
+		if (!bTable)
+		{
+			Struct(Type, Root, editRoot, {}, FString(), false, false, 0u);
+			return;
+		}
+		TypeId rowType = InvalidTypeId;
+		if (const HDataNode name = Root.FindChild("$rowType"); name.IsScalar())
+		{
+			rowType = Registry.Find(name.GetText()).Type;   // FormerTypeNames resolved
+		}
+		for (uint32 i = 0u; i < Root.GetCount(); ++i)
+		{
+			const FStringView key = Root.GetKey(i);
+			const HDataNode value = Root.GetValue(i);
+			const uint32 node = Edit.GetValue(editRoot, i);
+			if (key == DefaultsKey)
+			{
+				Struct(rowType, value, node, {}, FString(DefaultsKey), false, false, 1u);
+			}
+			else if (key == RowsKey && value.IsMap())
+			{
+				const FString rowPattern = JoinPath(RowsKey, "*");
+				for (uint32 r = 0u; r < value.GetCount(); ++r)
+				{
+					Struct(rowType, value.GetValue(r), Edit.GetValue(node, r), {}, rowPattern, false, false, 2u);
+				}
+				SortByKey(node);
+			}
+			else
+			{
+				Untyped(value, node, 1u);
+			}
+		}
+		// `Defaults`, `Rows`, then the rest in its order.
+		std::vector<uint32> order;
+		order.reserve(Root.GetCount());
+		for (const FStringLiteral key : { DefaultsKey, RowsKey })
+		{
+			if (const std::optional<uint32> index = Root.FindKeyIndex(key))
+			{
+				order.push_back(*index);
+			}
+		}
+		for (uint32 i = 0u; i < Root.GetCount(); ++i)
+		{
+			if (Root.GetKey(i) != DefaultsKey && Root.GetKey(i) != RowsKey)
+			{
+				order.push_back(i);
+			}
+		}
+		(void)Edit.SetEntryOrder(editRoot, order);
+	}
+
+	// The rule paths of the flow positions found, each once, in the order found.
+	std::vector<FString> FlowPatterns;
+
+private:
+	void AddFlow (const FString& Pattern)
+	{
+		if (Seen.insert(Pattern).second)
+		{
+			FlowPatterns.push_back(Pattern);
+		}
+	}
+
+	// A value of Type held by a field with FieldFlags (and its key field, for a keyed array) at Source / Node, which is
+	// entry Index of Parent (for a custom value's replacement); Pattern is its rule path; bUnderFlow: below a flow node.
+	void Value (TypeId Type, EFieldFlags FieldFlags, FStringView KeyField, HDataNode Source, uint32 Node, uint32 Parent,
+		uint32 Index, const FString& Pattern, bool bUnderFlow, uint32 Depth)
 	{
 		const STypeInfo* info = Registry.Get(Type);
-		if (info == nullptr || Depth > 64u || Source.IsNull())
+		for (uint32 level = 0u; info != nullptr && info->Kind == EKind::Optional && level < MaxWalkDepth; ++level)
+		{
+			info = Registry.Get(info->Element);
+		}
+		if (Depth > MaxWalkDepth || Source.IsNull())
 		{
 			return;
+		}
+		if (info == nullptr)
+		{
+			Untyped(Source, Node, Depth);
+			return;
+		}
+		const bool bCollection = Source.IsMap() || Source.IsSequence();
+		bool bFlow = bUnderFlow;
+		if (!bUnderFlow && bCollection && info->Kind != EKind::Struct
+			&& (HasAnyFlags(FieldFlags, EFieldFlags::Flow) || info->Kind == EKind::Flags || info->Kind == EKind::Custom))
+		{
+			// A flags list and a custom value ([r, g, b, a], { Translation: [...] }) are flow (§6.3.3), and so is what a
+			// field marks meta::Flow.
+			AddFlow(Pattern);
+			bFlow = true;
 		}
 		switch (info->Kind)
 		{
@@ -207,35 +191,41 @@ public:
 			}
 			return;
 		}
-		case EKind::Optional:
-			Value(info->Element, Source, Node, Parent, Index, KeyField, Depth + 1u);
-			return;
 		case EKind::Struct:
-			Struct(Type, Source, Node, Depth);
+			Struct(info->Id, Source, Node, {}, Pattern, HasAnyFlags(FieldFlags, EFieldFlags::Flow), bUnderFlow, Depth);
 			return;
 		case EKind::Array:
+		{
+			const FString itemPattern = JoinPath(Pattern.View(), "*");
 			if (Source.IsMap() && !KeyField.IsEmpty())
 			{
 				for (uint32 i = 0u; i < Source.GetCount(); ++i)
 				{
-					Struct(info->Element, Source.GetValue(i), Edit.GetValue(Node, i), Depth + 1u);
+					Struct(info->Element, Source.GetValue(i), Edit.GetValue(Node, i), KeyField, itemPattern, false, bFlow,
+						Depth + 1u);
 				}
+				SortByKey(Node);
 			}
 			else if (Source.IsSequence())
 			{
 				for (uint32 i = 0u; i < Source.GetCount(); ++i)
 				{
-					Value(info->Element, Source.GetValue(i), Edit.GetValue(Node, i), Node, i, {}, Depth + 1u);
+					Value(info->Element, EFieldFlags::None, {}, Source.GetValue(i), Edit.GetValue(Node, i), Node, i, itemPattern,
+						bFlow, Depth + 1u);
 				}
 			}
 			return;
+		}
 		case EKind::StringMap:
 			if (Source.IsMap())
 			{
+				const FString itemPattern = JoinPath(Pattern.View(), "*");
 				for (uint32 i = 0u; i < Source.GetCount(); ++i)
 				{
-					Value(info->Element, Source.GetValue(i), Edit.GetValue(Node, i), Node, i, {}, Depth + 1u);
+					Value(info->Element, EFieldFlags::None, {}, Source.GetValue(i), Edit.GetValue(Node, i), Node, i, itemPattern,
+						bFlow, Depth + 1u);
 				}
+				SortByKey(Node);
 			}
 			return;
 		case EKind::Custom:
@@ -246,56 +236,122 @@ public:
 		}
 	}
 
-	void Struct (TypeId Type, HDataNode Source, uint32 Node, uint32 Depth)
+	// A struct's map: its fields walked, then put in descriptor order. SkipField, a keyed element's key, is no field here.
+	void Struct (TypeId Type, HDataNode Source, uint32 Node, FStringView SkipField, const FString& Pattern, bool bFieldFlow,
+		bool bUnderFlow, uint32 Depth)
 	{
-		if (!Source.IsMap() || Edit.GetKind(Node) != EDataNodeKind::Map)
+		if (!Source.IsMap() || Edit.GetKind(Node) != EDataNodeKind::Map || Depth > MaxWalkDepth)
+		{
+			return;
+		}
+		const STypeInfo* info = Registry.Get(Type);
+		if (info == nullptr || info->Kind != EKind::Struct)
+		{
+			Untyped(Source, Node, Depth);
+			return;
+		}
+		bool bFlow = bUnderFlow;
+		if (!bUnderFlow && (bFieldFlow || HasAnyFlags(info->Flags, EFieldFlags::Flow)))
+		{
+			AddFlow(Pattern);
+			bFlow = true;
+		}
+		for (uint32 i = 0u; i < Source.GetCount(); ++i)
+		{
+			const FStringView key = Source.GetKey(i);
+			const HDataNode value = Source.GetValue(i);
+			const uint32 node = Edit.GetValue(Node, i);
+			bool bFormer = false;
+			const SFieldInfo* field = key.StartsWith('$') || (!SkipField.IsEmpty() && key == SkipField) ? nullptr
+				: FindSerializedField(Registry, Type, key, &bFormer);
+			if (field != nullptr && bFormer && Source.FindChild(field->Name).IsValid())
+			{
+				field = nullptr;   // the current name stands beside it: an unknown key, kept byte for byte
+			}
+			if (field != nullptr)
+			{
+				Value(field->Type, field->Flags, field->KeyField, value, node, Node, i, JoinPath(Pattern.View(), key), bFlow,
+					Depth + 1u);
+			}
+			else
+			{
+				Untyped(value, node, Depth + 1u);
+			}
+		}
+		// Fields in descriptor order (a base's first; SkipField and transient fields have no place), then the rest as
+		// written.
+		std::vector<uint32> order;
+		order.reserve(Source.GetCount());
+		std::vector<bool> placed(Source.GetCount(), false);
+		PlaceFields(Type, Source, SkipField, order, placed, 0u);
+		for (uint32 i = 0u; i < Source.GetCount(); ++i)
+		{
+			if (!placed[i])
+			{
+				order.push_back(i);
+			}
+		}
+		(void)Edit.SetEntryOrder(Node, order);
+	}
+
+	void PlaceFields (TypeId Type, HDataNode Source, FStringView SkipField, std::vector<uint32>& Order, std::vector<bool>& Placed,
+		uint32 Depth) const
+	{
+		const STypeInfo* info = Registry.Get(Type);
+		if (info == nullptr || info->Kind != EKind::Struct || Depth > MaxWalkDepth)
+		{
+			return;
+		}
+		if (info->Base != InvalidTypeId)
+		{
+			PlaceFields(info->Base, Source, SkipField, Order, Placed, Depth + 1u);
+		}
+		for (const SFieldInfo& field : info->Fields)
+		{
+			if (HasAnyFlags(field.Flags, EFieldFlags::Transient) || (!SkipField.IsEmpty() && field.Name == SkipField))
+			{
+				continue;
+			}
+			if (const std::optional<uint32> index = Source.FindKeyIndex(field.Name); index && !Placed[*index])
+			{
+				Placed[*index] = true;
+				Order.push_back(*index);
+			}
+		}
+	}
+
+	// What no descriptor reaches (unknown keys, `$`-keys, an unknown type): only a mapping keyed by `$`-ids is ordered
+	// (by key, [G4], [G5]); everything else keeps its order.
+	void Untyped (HDataNode Source, uint32 Node, uint32 Depth)
+	{
+		if (Depth > MaxWalkDepth || !(Source.IsMap() || Source.IsSequence()))
 		{
 			return;
 		}
 		for (uint32 i = 0u; i < Source.GetCount(); ++i)
 		{
-			const FStringView key = Source.GetKey(i);
-			if (key.StartsWith('$'))
-			{
-				continue;
-			}
-			const SFieldInfo* field = FindField(Type, key);
-			if (field != nullptr)
-			{
-				Value(field->Type, Source.GetValue(i), Edit.GetValue(Node, i), Node, i, field->KeyField, Depth + 1u);
-			}
+			Untyped(Source.GetValue(i), Edit.GetValue(Node, i), Depth + 1u);
+		}
+		if (IsDollarIdMap(Source))
+		{
+			SortByKey(Node);
 		}
 	}
 
-private:
-	[[nodiscard]] const SFieldInfo* FindField (TypeId Type, FStringView Key) const noexcept
+	// A map's entries by key bytes (ordinal), on the copy.
+	void SortByKey (uint32 Node)
 	{
-		for (uint32 pass = 0u; pass < 2u; ++pass)
+		const uint32 count = Edit.GetCount(Node);
+		std::vector<uint32> order(count);
+		for (uint32 i = 0u; i < count; ++i)
 		{
-			TypeId current = Type;
-			for (uint32 depth = 0u; depth < 64u && current != InvalidTypeId; ++depth)
-			{
-				const STypeInfo* info = Registry.Get(current);
-				if (info == nullptr || info->Kind != EKind::Struct)
-				{
-					break;
-				}
-				for (const SFieldInfo& field : info->Fields)
-				{
-					if (HasAnyFlags(field.Flags, EFieldFlags::Transient))
-					{
-						continue;
-					}
-					if (pass == 0u ? field.Name == Key
-						: std::find(field.FormerNames.begin(), field.FormerNames.end(), Key) != field.FormerNames.end())
-					{
-						return &field;
-					}
-				}
-				current = info->Base;
-			}
+			order[i] = i;
 		}
-		return nullptr;
+		std::stable_sort(order.begin(), order.end(), [this, Node] (uint32 A, uint32 B)
+		{
+			return Edit.GetKey(Node, A) < Edit.GetKey(Node, B);
+		});
+		(void)Edit.SetEntryOrder(Node, order);
 	}
 
 	// A custom value read by its ops and written back by them: its canonical form. One its ops cannot read stays.
@@ -335,9 +391,21 @@ private:
 		}
 	}
 
-	CTypeRegistry& Registry;
+	const CTypeRegistry& Registry;
 	CDataTreeEdit& Edit;
+	std::unordered_set<FString> Seen;
 };
+
+[[nodiscard]] std::vector<CEmitPolicy::SRule> FlowRules (std::vector<FString> Patterns)
+{
+	std::vector<CEmitPolicy::SRule> rules;
+	rules.reserve(Patterns.size());
+	for (FString& pattern : Patterns)
+	{
+		rules.push_back({ std::move(pattern), {}, true, false });
+	}
+	return rules;
+}
 }
 
 CEmitPolicy::CEmitPolicy (std::vector<SRule> InRules)
@@ -357,179 +425,16 @@ CEmitPolicy::CEmitPolicy (std::vector<SRule> InRules)
 	Policy.Rules = std::span<const SEmitRule>(Rules.data(), Rules.size());
 }
 
-namespace
+CEmitPolicy MakeEmitPolicy (const CDataTree& Document, TypeId Type, const SWalkOptions& Options)
 {
-void CollectTypeRules (CRuleCollector& Collector, TypeId Type, TypeId RowType)
-{
-	const bool bTable = Type != InvalidTypeId && Type == core_types::Get().DataTable;
-	if (bTable)
+	if (!Document.GetRoot().IsMap())
 	{
-		CRuleCollector::SSpec root;
-		root.KeyOrder.assign(std::begin(TableKeyOrder), std::end(TableKeyOrder));
-		Collector.Specs.push_back(std::move(root));
-		Collector.Specs.push_back({ FString(RowsKey), {}, false, true });
-		Collector.AddStruct(DefaultsKey, RowType, false, {}, 1u);
-		Collector.AddStruct("Rows.*", RowType, false, {}, 1u);
+		return CEmitPolicy();
 	}
-	else
-	{
-		Collector.AddStruct({}, Type, false, {}, 0u);
-	}
-}
-
-std::vector<CEmitPolicy::SRule> TakeRules (CRuleCollector& Collector)
-{
-	std::vector<CEmitPolicy::SRule> rules;
-	rules.reserve(Collector.Specs.size());
-	for (CRuleCollector::SSpec& spec : Collector.Specs)
-	{
-		rules.push_back({ std::move(spec.Path), std::move(spec.KeyOrder), spec.bFlow, spec.bSortKeys });
-	}
-	return rules;
-}
-
-// The paths of the mappings keyed by $-ids that no descriptor names (below unknown keys): sorted by key like a string
-// map ([G4], [G5]). Typed positions are followed through their descriptors; a key holding a '.' cannot be named by a
-// rule path, so nothing below it is collected.
-class CDollarMapCollector
-{
-public:
-	explicit CDollarMapCollector (const CTypeRegistry& InRegistry) noexcept
-		: Registry(InRegistry)
-	{}
-
-	void Typed (HDataNode Node, TypeId Type, FStringView KeyField, const FString& Path, uint32 Depth)
-	{
-		const STypeInfo* info = Registry.Get(Type);
-		for (uint32 level = 0u; info != nullptr && info->Kind == EKind::Optional && level < MaxRuleDepth; ++level)
-		{
-			info = Registry.Get(info->Element);
-		}
-		if (info == nullptr || Depth > 64u)
-		{
-			Untyped(Node, Path, Depth);
-			return;
-		}
-		switch (info->Kind)
-		{
-		case EKind::Struct:
-			Struct(Node, info->Id, Path, Depth);
-			return;
-		case EKind::Array:
-			if (Node.IsMap() && !KeyField.IsEmpty())
-			{
-				for (uint32 i = 0u; i < Node.GetCount(); ++i)
-				{
-					if (!Node.GetKey(i).Contains('.'))
-					{
-						Struct(Node.GetValue(i), info->Element, JoinPath(Path.View(), Node.GetKey(i)), Depth + 1u);
-					}
-				}
-			}
-			else if (Node.IsSequence())
-			{
-				for (uint32 i = 0u; i < Node.GetCount(); ++i)
-				{
-					Typed(Node.GetValue(i), info->Element, {}, JoinPath(Path.View(), FString::Format("{}", i).View()), Depth + 1u);
-				}
-			}
-			return;
-		case EKind::StringMap:
-			for (uint32 i = 0u; i < Node.GetCount(); ++i)
-			{
-				if (!Node.GetKey(i).Contains('.'))
-				{
-					Typed(Node.GetValue(i), info->Element, {}, JoinPath(Path.View(), Node.GetKey(i)), Depth + 1u);
-				}
-			}
-			return;
-		default:
-			return;
-		}
-	}
-
-	void Struct (HDataNode Node, TypeId Type, const FString& Path, uint32 Depth)
-	{
-		if (!Node.IsMap())
-		{
-			return;
-		}
-		for (uint32 i = 0u; i < Node.GetCount(); ++i)
-		{
-			const FStringView key = Node.GetKey(i);
-			if (key.Contains('.'))
-			{
-				continue;
-			}
-			const SFieldInfo* field = key.StartsWith('$') ? nullptr : FindField(Type, key);
-			const FString path = JoinPath(Path.View(), key);
-			if (field != nullptr)
-			{
-				Typed(Node.GetValue(i), field->Type, field->KeyField, path, Depth + 1u);
-			}
-			else
-			{
-				Untyped(Node.GetValue(i), path, Depth + 1u);
-			}
-		}
-	}
-
-	void Untyped (HDataNode Node, const FString& Path, uint32 Depth)
-	{
-		if (!Node.IsMap() || Depth > 64u)
-		{
-			return;
-		}
-		bool bDollarIds = Node.GetCount() > 0u;
-		for (uint32 i = 0u; i < Node.GetCount(); ++i)
-		{
-			bDollarIds = bDollarIds && IsDollarIdKey(Node.GetKey(i));
-			if (!Node.GetKey(i).Contains('.'))
-			{
-				Untyped(Node.GetValue(i), JoinPath(Path.View(), Node.GetKey(i)), Depth + 1u);
-			}
-		}
-		if (bDollarIds)
-		{
-			Paths.push_back(Path);
-		}
-	}
-
-	std::vector<FString> Paths;
-
-private:
-	[[nodiscard]] const SFieldInfo* FindField (TypeId Type, FStringView Key) const noexcept
-	{
-		TypeId current = Type;
-		for (uint32 depth = 0u; depth < 64u && current != InvalidTypeId; ++depth)
-		{
-			const STypeInfo* info = Registry.Get(current);
-			if (info == nullptr || info->Kind != EKind::Struct)
-			{
-				return nullptr;
-			}
-			for (const SFieldInfo& field : info->Fields)
-			{
-				if (!HasAnyFlags(field.Flags, EFieldFlags::Transient)
-					&& (field.Name == Key || std::find(field.FormerNames.begin(), field.FormerNames.end(), Key) != field.FormerNames.end()))
-				{
-					return &field;
-				}
-			}
-			current = info->Base;
-		}
-		return nullptr;
-	}
-
-	const CTypeRegistry& Registry;
-};
-}
-
-CEmitPolicy MakeEmitPolicy (TypeId Type, TypeId RowType, const SWalkOptions& Options)
-{
-	CRuleCollector collector(GetRegistry(Options));
-	CollectTypeRules(collector, Type, RowType);
-	return CEmitPolicy(TakeRules(collector));
+	CDataTreeEdit scratch(Document);
+	CCanonicalizer canonicalizer(GetRegistry(Options), scratch);
+	canonicalizer.Document(Type, Document.GetRoot());
+	return CEmitPolicy(FlowRules(std::move(canonicalizer.FlowPatterns)));
 }
 
 bool EmitDocument (const CDataTree& Tree, TypeId Type, FString& Out, SDiagnostic* OutError, const SWalkOptions& Options)
@@ -547,46 +452,10 @@ bool EmitDocument (const CDataTree& Tree, TypeId Type, FString& Out, SDiagnostic
 		}
 		return false;
 	}
-	CTypeRegistry& registry = GetRegistry(Options);
 	CDataTreeEdit edit(Tree);
 	const uint32 editRoot = edit.GetRoot();
-
-	const bool bTable = Type != InvalidTypeId && Type == core_types::Get().DataTable;
-	TypeId rowType = InvalidTypeId;
-	if (bTable)
-	{
-		if (const HDataNode name = root.FindChild("$rowType"); name.IsScalar())
-		{
-			rowType = registry.Find(name.GetText()).Type;
-		}
-	}
-
-	// Canonical scalars (decision 14), on the working copy.
-	CRetexter retexter(registry, edit);
-	if (bTable)
-	{
-		for (uint32 i = 0u; i < root.GetCount(); ++i)
-		{
-			const FStringView key = root.GetKey(i);
-			const HDataNode value = root.GetValue(i);
-			if (key == DefaultsKey)
-			{
-				retexter.Struct(rowType, value, edit.GetValue(editRoot, i), 1u);
-			}
-			else if (key == RowsKey && value.IsMap())
-			{
-				const uint32 rows = edit.GetValue(editRoot, i);
-				for (uint32 r = 0u; r < value.GetCount(); ++r)
-				{
-					retexter.Struct(rowType, value.GetValue(r), edit.GetValue(rows, r), 2u);
-				}
-			}
-		}
-	}
-	else
-	{
-		retexter.Struct(Type, root, editRoot, 0u);
-	}
+	CCanonicalizer canonicalizer(GetRegistry(Options), edit);
+	canonicalizer.Document(Type, root);
 
 	// `$version` and `$rowVersion` only when above 1 (§3.8).
 	for (const FStringLiteral key : VersionKeys)
@@ -603,46 +472,7 @@ bool EmitDocument (const CDataTree& Tree, TypeId Type, FString& Out, SDiagnostic
 	{
 		return false;
 	}
-	// The rules: first the untyped mappings keyed by $-ids this document holds (sorted by key), then the type's.
-	CRuleCollector collector(registry);
-	CDollarMapCollector dollarMaps(registry);
-	const HDataNode finishedRoot = canonical.GetRoot();
-	if (bTable)
-	{
-		for (uint32 i = 0u; i < finishedRoot.GetCount(); ++i)
-		{
-			const FStringView key = finishedRoot.GetKey(i);
-			const HDataNode value = finishedRoot.GetValue(i);
-			if (key == DefaultsKey)
-			{
-				dollarMaps.Struct(value, rowType, FString(key), 1u);
-			}
-			else if (key == RowsKey && value.IsMap())
-			{
-				for (uint32 r = 0u; r < value.GetCount(); ++r)
-				{
-					if (!value.GetKey(r).Contains('.'))
-					{
-						dollarMaps.Struct(value.GetValue(r), rowType, JoinPath(key, value.GetKey(r)), 2u);
-					}
-				}
-			}
-			else if (!key.StartsWith('$') && !key.Contains('.'))
-			{
-				dollarMaps.Untyped(value, FString(key), 1u);
-			}
-		}
-	}
-	else
-	{
-		dollarMaps.Struct(finishedRoot, Type, FString(), 0u);
-	}
-	for (FString& path : dollarMaps.Paths)
-	{
-		collector.Specs.push_back({ std::move(path), {}, false, true });
-	}
-	CollectTypeRules(collector, Type, rowType);
-	const CEmitPolicy policy(TakeRules(collector));
+	const CEmitPolicy policy(FlowRules(std::move(canonicalizer.FlowPatterns)));
 	return EmitCanonical(canonical, policy.Get(), Out, OutError);
 }
 }

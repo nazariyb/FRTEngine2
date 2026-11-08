@@ -15,7 +15,49 @@ namespace frt::reflect
 {
 namespace
 {
-constexpr uint32 MaxWalkDepth = 64u;
+// Reserving more elements than this for a cooked array waits for the elements to arrive: a corrupt count must not
+// allocate count * sizeof(element) before the first element is checked.
+constexpr uint32 MaxCookedReserve = 4096u;
+
+// A typed reference no text form is known for, carried by its ids through a tree (WriteTree against a baseline, the C++
+// defaults layer): "$unresolved:<SAssetId64 hex>:<row id hex>", a Raw node. ParseReference reads it back exactly.
+constexpr FStringView IdMarkerPrefix = "$unresolved:";
+constexpr uint32 IdMarkerLength = 12u + 16u + 1u + 16u;
+
+[[nodiscard]] FString MakeIdMarker (assets::SAssetId64 Id, uint64 RowId)
+{
+	return FString::Format("$unresolved:{:016x}:{:016x}", Id.Value, RowId);
+}
+
+[[nodiscard]] bool ParseHex64 (FStringView Text, uint64& Out) noexcept
+{
+	uint64 value = 0u;
+	for (const char ch : Text)
+	{
+		uint64 digit = 0u;
+		if (ch >= '0' && ch <= '9')
+		{
+			digit = static_cast<uint64>(ch - '0');
+		}
+		else if (ch >= 'a' && ch <= 'f')
+		{
+			digit = static_cast<uint64>(ch - 'a' + 10);
+		}
+		else
+		{
+			return false;
+		}
+		value = (value << 4u) | digit;
+	}
+	Out = value;
+	return true;
+}
+
+[[nodiscard]] bool ParseIdMarker (FStringView Text, assets::SAssetId64& OutId, uint64& OutRow) noexcept
+{
+	return Text.Len() == IdMarkerLength && Text.Left(IdMarkerPrefix.Len()) == IdMarkerPrefix && Text[28u] == ':'
+		&& ParseHex64(Text.Mid(12u, 16u), OutId.Value) && ParseHex64(Text.RightChop(29u), OutRow);
+}
 
 [[nodiscard]] CTypeRegistry& GetRegistry (const SWalkOptions& Options) noexcept
 {
@@ -35,6 +77,12 @@ constexpr uint32 MaxWalkDepth = 64u;
 [[nodiscard]] bool IsRowReferenceKind (EKind Kind) noexcept
 {
 	return Kind == EKind::RowRef || Kind == EKind::SoftRowRef;
+}
+
+// The null rule (TreeWalkers.h): a null is the value of a field of these kinds (empty, null), a tombstone elsewhere.
+[[nodiscard]] bool IsNullValueKind (const STypeInfo* Info) noexcept
+{
+	return Info != nullptr && (Info->Kind == EKind::Optional || IsReferenceKind(Info->Kind));
 }
 
 [[nodiscard]] FStringLiteral DescribeNode (HDataNode Node) noexcept
@@ -147,28 +195,35 @@ public:
 	[[nodiscard]] bool HasFailed () const noexcept { return bFailed; }
 
 protected:
+	// One step of the field path: a key (a view into the tree or the registry, alive while its scope is) or an index.
+	struct SSegment
+	{
+		FStringView Key;
+		uint32 Index = 0u;
+		bool bIndex = false;
+	};
+
+	// The field path is a stack of segments; its text is made only when a diagnostic needs it.
 	class CPathScope
 	{
 	public:
 		CPathScope (CWalker& InWalker, FStringView Segment)
 			: Walker(InWalker)
-			, Length(InWalker.Path.Len())
 		{
-			if (!Walker.Path.IsEmpty())
-			{
-				Walker.Path += '.';
-			}
-			Walker.Path += Segment;
+			Walker.Segments.push_back(SSegment { Segment, 0u, false });
 			++Walker.Depth;
 		}
 
 		CPathScope (CWalker& InWalker, uint32 Index)
-			: CPathScope(InWalker, FString::Format("{}", Index).View())
-		{}
+			: Walker(InWalker)
+		{
+			Walker.Segments.push_back(SSegment { {}, Index, true });
+			++Walker.Depth;
+		}
 
 		~CPathScope ()
 		{
-			Walker.Path.Resize(Length);
+			Walker.Segments.pop_back();
 			--Walker.Depth;
 		}
 
@@ -177,8 +232,28 @@ protected:
 
 	private:
 		CWalker& Walker;
-		uint32 Length;
 	};
+
+	[[nodiscard]] FString BuildPath () const
+	{
+		FString path;
+		for (const SSegment& segment : Segments)
+		{
+			if (!path.IsEmpty())
+			{
+				path += '.';
+			}
+			if (segment.bIndex)
+			{
+				path += FString::Format("{}", segment.Index);
+			}
+			else
+			{
+				path += segment.Key;
+			}
+		}
+		return path;
+	}
 
 	[[nodiscard]] const STypeInfo* Info (TypeId Type) const noexcept
 	{
@@ -197,7 +272,7 @@ protected:
 		diagnostic.Subject = FString(Options.Subject);
 		diagnostic.Line = Node.GetLine();
 		diagnostic.Column = Node.GetColumn();
-		diagnostic.FieldPath = Path;
+		diagnostic.FieldPath = BuildPath();
 		diagnostic.Message = std::move(Message);
 		Report->Diagnostics.push_back(std::move(diagnostic));
 	}
@@ -220,39 +295,10 @@ protected:
 		return true;
 	}
 
-	// A struct's field by serialized name, its base's included; then by FormerNames (bFormer).
+	// A struct's field by its key (FindSerializedField: exact names first, then FormerNames).
 	[[nodiscard]] const SFieldInfo* FindField (TypeId Type, FStringView Key, bool* bFormer = nullptr) const noexcept
 	{
-		for (uint32 pass = 0u; pass < 2u; ++pass)
-		{
-			TypeId current = Type;
-			for (uint32 depth = 0u; depth < MaxWalkDepth && current != InvalidTypeId; ++depth)
-			{
-				const STypeInfo* info = Info(current);
-				if (info == nullptr || info->Kind != EKind::Struct)
-				{
-					break;
-				}
-				for (const SFieldInfo& field : info->Fields)
-				{
-					if (HasAnyFlags(field.Flags, EFieldFlags::Transient))
-					{
-						continue;
-					}
-					if (pass == 0u ? field.Name == Key
-						: std::any_of(field.FormerNames.begin(), field.FormerNames.end(), [Key] (FStringView F) { return F == Key; }))
-					{
-						if (bFormer != nullptr)
-						{
-							*bFormer = pass == 1u;
-						}
-						return &field;
-					}
-				}
-				current = info->Base;
-			}
-		}
-		return nullptr;
+		return FindSerializedField(Registry, Type, Key, bFormer);
 	}
 
 	// Every serialized field of a struct, its base's first.
@@ -394,6 +440,20 @@ protected:
 	// main id and the row id.
 	bool ParseReference (EKind Kind, HDataNode Node, assets::SAssetId64& OutId, assets::SRowKey& OutRow)
 	{
+		if (Node.GetKind() == EDataNodeKind::Raw)
+		{
+			// The ids of a reference with no text form (the C++ defaults layer, WriteTree against a baseline).
+			uint64 rowId = 0u;
+			assets::SAssetId64 id;
+			if (!ParseIdMarker(Node.GetText(), id, rowId))
+			{
+				Error(Node, FString("expected a reference, found a raw subtree"));
+				return false;
+			}
+			OutId = IsRowReferenceKind(Kind) ? assets::SAssetId64 {} : id;
+			OutRow = IsRowReferenceKind(Kind) ? assets::SRowKey { id, rowId } : assets::SRowKey {};
+			return true;
+		}
 		assets::SArchiveRef ref;
 		SDiagnostic error;
 		if (!ReadAssetRefNode(Node, ref, &error))
@@ -435,7 +495,7 @@ protected:
 	CTypeRegistry& Registry;
 	const SWalkOptions& Options;
 	SWalkReport* Report = nullptr;
-	FString Path;
+	std::vector<SSegment> Segments;
 	uint32 Depth = 0u;
 	bool bFailed = false;
 };
@@ -542,6 +602,10 @@ public:
 			bool bOk = true;
 			for (uint32 i = 0u; i < Node.GetCount(); ++i)
 			{
+				if (Node.GetValue(i).IsNull())
+				{
+					continue;   // a tombstone with nothing below it here
+				}
 				const FStringView key = Node.GetKey(i);
 				CPathScope scope(*this, key);
 				bOk = ReadValue(info->Element, Node.GetValue(i), ops->Add(Value, key), {}) && bOk;
@@ -653,6 +717,10 @@ public:
 			bool bOk = true;
 			for (const uint32 i : SortedChildren(Node))
 			{
+				if (Node.GetValue(i).IsNull())
+				{
+					continue;   // a tombstone with nothing below it here
+				}
 				const FStringView key = Node.GetKey(i);
 				CPathScope scope(*this, key);
 				bOk = ReadKeyedElement(Array.Element, Node.GetValue(i), ops->Add(Value, {}), KeyField, key) && bOk;
@@ -689,7 +757,7 @@ public:
 			Error(Node, FString::Format("the key field '{}' is no string field of the element", KeyField));
 			return false;
 		}
-		bool bOk = Node.IsNull() || ReadStruct(Element, Node, Value);
+		bool bOk = ReadStruct(Element, Node, Value);
 		if (Node.IsMap())
 		{
 			if (const HDataNode written = Node.FindChild(KeyField); written.IsValid() && !written.IsNull()
@@ -730,7 +798,100 @@ public:
 		return !HasFailed();
 	}
 
+	/**
+	 * The C++ defaults layer of a merge stack (ReadEffective, WriteCookedFromTree) from the default instance of struct Type
+	 * at Value, holding only what a merge needs from it: every keyed array and string map with entries (whole), reached
+	 * through fields that merge per field (an Instanceable or Component struct, field by field; one an engaged optional
+	 * holds, whole, since a read engages the optional afresh). Everything else the layer would say, the instance under
+	 * the merge says already (a typed read keeps what a tree leaves out), so for most types the layer is empty (Out empty).
+	 * The writer is made with bRawUnresolved and no IReferenceText, so references are their ids.
+	 */
+	bool WriteDefaultsLayer (TypeId Type, const void* Value, CDataTree& Out)
+	{
+		Out = CDataTree();
+		const STypeInfo* info = Info(Type);
+		if (info == nullptr || info->Kind != EKind::Struct || Value == nullptr || !HasMergeDefaults(Type, Value, 0u))
+		{
+			return true;
+		}
+		CDataTreeBuilder builder;
+		builder.BeginMap(0u, 0u, ECollectionStyle::Block);
+		WriteMergeDefaults(Type, Value, builder, 0u);
+		builder.End();
+		SDiagnostic error;
+		if (!builder.Finish(Out, &error))
+		{
+			Error({}, std::move(error.Message));
+			Out = CDataTree();
+		}
+		return !HasFailed();
+	}
+
 private:
+	enum class EMergeDefault : uint8 { None, Whole, Nested };
+
+	// What the C++ defaults layer holds of one field's default value (WriteDefaultsLayer).
+	[[nodiscard]] EMergeDefault ClassifyMergeDefault (const SFieldInfo& Field, const void* Member, uint32 Level) const
+	{
+		const STypeInfo* info = Info(Field.Type);
+		if (info == nullptr || Level > MaxWalkDepth)
+		{
+			return EMergeDefault::None;
+		}
+		const EMergeUnit unit = GetMergeUnit(Field.Type, Field.Flags, !Field.KeyField.IsEmpty(), Options);
+		if (unit == EMergeUnit::Whole)
+		{
+			return EMergeDefault::None;
+		}
+		if (info->Kind == EKind::Optional)
+		{
+			const SContainerOps* ops = GetContainerOps(*info);
+			return ops != nullptr && ops->GetCount != nullptr && ops->GetCount(Member) != 0u ? EMergeDefault::Whole
+				: EMergeDefault::None;
+		}
+		if (unit == EMergeUnit::PerKey)
+		{
+			const SContainerOps* ops = GetContainerOps(*info);
+			return ops != nullptr && ops->GetCount != nullptr && ops->GetCount(Member) != 0u ? EMergeDefault::Whole
+				: EMergeDefault::None;
+		}
+		return info->Kind == EKind::Struct && HasMergeDefaults(Field.Type, Member, Level + 1u) ? EMergeDefault::Nested
+			: EMergeDefault::None;
+	}
+
+	[[nodiscard]] bool HasMergeDefaults (TypeId Type, const void* Value, uint32 Level) const
+	{
+		bool bAny = false;
+		ForEachField(Type, [&] (const SFieldInfo& field)
+		{
+			bAny = bAny || ClassifyMergeDefault(field, static_cast<const uint8*>(Value) + field.Offset, Level) != EMergeDefault::None;
+		});
+		return bAny;
+	}
+
+	void WriteMergeDefaults (TypeId Type, const void* Value, CDataTreeBuilder& B, uint32 Level)
+	{
+		ForEachField(Type, [&] (const SFieldInfo& field)
+		{
+			const void* member = static_cast<const uint8*>(Value) + field.Offset;
+			const EMergeDefault what = ClassifyMergeDefault(field, member, Level);
+			if (what == EMergeDefault::None)
+			{
+				return;
+			}
+			CPathScope scope(*this, field.Name);
+			B.Key(field.Name, 0u, 0u);
+			if (what == EMergeDefault::Whole)
+			{
+				WriteValue(field.Type, member, field.KeyField, HasAnyFlags(field.Flags, EFieldFlags::Flow), B);
+				return;
+			}
+			B.BeginMap(0u, 0u, ECollectionStyle::Block);
+			WriteMergeDefaults(field.Type, member, B, Level + 1u);
+			B.End();
+		});
+	}
+
 	void WriteValue (TypeId Type, const void* Value, FStringView KeyField, bool bFlow, CDataTreeBuilder& B)
 	{
 		const STypeInfo* info = Info(Type);
@@ -867,7 +1028,8 @@ private:
 		}
 	}
 
-	// Fields in descriptor order, a base's first; an empty optional is left out; SkipField (a keyed element's key) too.
+	// Fields in descriptor order, a base's first, except SkipField (a keyed element's key). An empty optional is null: its
+	// value, which an engaged C++ default must not take back (the null rule).
 	void WriteFields (TypeId Type, const void* Value, FStringView SkipField, CDataTreeBuilder& B)
 	{
 		ForEachField(Type, [&] (const SFieldInfo& field)
@@ -877,14 +1039,6 @@ private:
 				return;
 			}
 			const void* member = static_cast<const uint8*>(Value) + field.Offset;
-			if (const STypeInfo* fieldType = Info(field.Type); fieldType != nullptr && fieldType->Kind == EKind::Optional)
-			{
-				const SContainerOps* ops = GetContainerOps(*fieldType);
-				if (ops != nullptr && ops->GetCount != nullptr && ops->GetCount(member) == 0u)
-				{
-					return;
-				}
-			}
 			CPathScope scope(*this, field.Name);
 			B.Key(field.Name, 0u, 0u);
 			WriteValue(field.Type, member, field.KeyField, HasAnyFlags(field.Flags, EFieldFlags::Flow), B);
@@ -965,7 +1119,7 @@ private:
 			if (bRawUnresolved)
 			{
 				// Kept apart from every real value until the overrides are known: only one the result needs is an error.
-				B.Raw(FString::Format("$unresolved:{:016x}:{:016x}", id.Value, row.RowId).View(), 0u, 0u);
+				B.Raw(MakeIdMarker(id, row.RowId).View(), 0u, 0u);
 				return;
 			}
 			Error({}, FString::Format("the reference {:016x} has no text form here (no IReferenceText knows it)", id.Value));
@@ -1068,6 +1222,12 @@ public:
 		return { IsDollarIdMap(Value) ? EMergeUnit::PerKey : EMergeUnit::Whole, InvalidTypeId };
 	}
 
+	// A field whose null is its value, not a tombstone (the null rule); a per-key entry never is.
+	[[nodiscard]] bool IsNullValueField (const SChild& Child) const noexcept
+	{
+		return Child.Field != nullptr && IsNullValueKind(Info(Child.Field->Type));
+	}
+
 	[[nodiscard]] static bool IsDollarIdMap (HDataNode Node) noexcept
 	{
 		if (!Node.IsMap() || Node.GetCount() == 0u)
@@ -1097,6 +1257,10 @@ public:
 			{
 				continue;   // the current name, beside it in the same layer, wins
 			}
+			if (child.bFormer)
+			{
+				Redirected();
+			}
 			if (child.Field != nullptr)
 			{
 				for (const FStringView former : child.Field->FormerNames)
@@ -1107,7 +1271,14 @@ public:
 			const HDataNode value = Layer.GetValue(i);
 			if (value.IsNull())
 			{
-				(void)Edit.Remove(Map, child.Key);   // tombstone
+				if (IsNullValueField(child))
+				{
+					(void)Edit.SetNull(Map, child.Key);   // an optional's or a reference's empty value
+				}
+				else
+				{
+					(void)Edit.Remove(Map, child.Key);    // tombstone
+				}
 				continue;
 			}
 			const SContext childContext = ChildContext(child, value);
@@ -1244,7 +1415,9 @@ public:
 			const bool bBase = base.IsValid() && !base.IsNull();
 			if (edited.IsNull())
 			{
-				if (bBase)
+				// A tombstone where Baseline has something; an optional's or reference's empty value unless Baseline's
+				// value is that already.
+				if (IsNullValueField(child) ? !(base.IsValid() && base.IsNull()) : bBase)
 				{
 					(void)Edit.SetNull(Out, child.Key);
 				}
@@ -1425,24 +1598,110 @@ public:
 private:
 	struct SDefaultSink
 	{
-		CCookWriter* Writer;
-		assets::EDepFlags Inherited;
+		CCookWriter* Writer = nullptr;
+		std::vector<std::pair<assets::SAssetId64, assets::EDepFlags>> Imports;   // in the typed writer's order
+		size_t Next = 0u;
+		bool bMismatch = false;
 	};
 
 	static uint32 ForwardImport (void* User, assets::SAssetId64 Target, assets::EDepFlags Flags)
 	{
-		const SDefaultSink& sink = *static_cast<const SDefaultSink*>(User);
-		// The typed writer starts with no inherited flags: add the enclosing fields' and apply the reference rules again.
-		assets::EDepFlags flags = Flags | sink.Inherited;
-		if (HasAnyFlags(sink.Inherited, assets::EDepFlags::EditorOnly))
+		// The typed writer starts with no inherited flags and cannot say a reference's kind: the edge flags are the ones
+		// CollectImports gave the same reference by the tree path's rules, so a key left out and a key written agree.
+		SDefaultSink& sink = *static_cast<SDefaultSink*>(User);
+		assets::EDepFlags flags = Flags;
+		if (sink.Next < sink.Imports.size() && sink.Imports[sink.Next].first == Target)
 		{
-			flags &= ~assets::EDepFlags::Hard;
+			flags = sink.Imports[sink.Next++].second;
 		}
-		if (HasAnyFlags(flags, assets::EDepFlags::Hard))
+		else
 		{
-			flags &= ~assets::EDepFlags::Bundle;
+			sink.bMismatch = true;
 		}
 		return sink.Writer->Sink.ImportIndex(Target, flags);
+	}
+
+	// The non-null references of the value of Type at Value, in cooked::WriteValue's order (bases first, fields in
+	// descriptor order without Transient fields or, in the cook variant, EditorOnly ones, elements in order, string maps
+	// by key), with the edge flags the tree path gives them under Flags.
+	void CollectImports (TypeId Type, const void* Value, assets::EDepFlags Flags,
+		std::vector<std::pair<assets::SAssetId64, assets::EDepFlags>>& Imports, uint32 Level) const
+	{
+		const STypeInfo* info = Info(Type);
+		if (info == nullptr || Level > MaxWalkDepth)
+		{
+			return;
+		}
+		switch (info->Kind)
+		{
+		case EKind::Struct:
+			if (info->Base != InvalidTypeId)
+			{
+				CollectImports(info->Base, Value, Flags, Imports, Level + 1u);
+			}
+			for (const SFieldInfo& field : info->Fields)
+			{
+				if (HasAnyFlags(field.Flags, EFieldFlags::Transient)
+					|| (Variant == cooked::EVariant::Cook && HasAnyFlags(field.Flags, EFieldFlags::EditorOnly)))
+				{
+					continue;
+				}
+				CollectImports(field.Type, static_cast<const uint8*>(Value) + field.Offset, GetFieldEdgeFlags(Flags, field), Imports,
+					Level + 1u);
+			}
+			return;
+		case EKind::Array: case EKind::Optional:
+		{
+			const SContainerOps* ops = GetContainerOps(*info);
+			if (ops == nullptr || ops->GetCount == nullptr || ops->GetElement == nullptr)
+			{
+				return;
+			}
+			const uint32 count = ops->GetCount(Value);
+			for (uint32 i = 0u; i < count; ++i)
+			{
+				CollectImports(info->Element, ops->GetElement(Value, i), Flags, Imports, Level + 1u);
+			}
+			return;
+		}
+		case EKind::StringMap:
+		{
+			const SContainerOps* ops = GetContainerOps(*info);
+			if (ops == nullptr || ops->ForEach == nullptr)
+			{
+				return;
+			}
+			struct SVisit
+			{
+				const CCookWriter* Writer;
+				TypeId Element;
+				assets::EDepFlags Flags;
+				std::vector<std::pair<assets::SAssetId64, assets::EDepFlags>>* Imports;
+				uint32 Level;
+			};
+			SVisit visit { this, info->Element, Flags, &Imports, Level };
+			ops->ForEach(Value, &visit, [] (void* User, FStringView /*Key*/, const void* Element)
+			{
+				const SVisit& state = *static_cast<const SVisit*>(User);
+				state.Writer->CollectImports(state.Element, Element, state.Flags, *state.Imports, state.Level + 1u);
+			});
+			return;
+		}
+		case EKind::AssetRef: case EKind::SoftAssetRef:
+			if (const assets::SAssetId64 id = LoadId(Value); id.IsValid())
+			{
+				Imports.emplace_back(id, GetReferenceEdgeFlags(info->Kind, Flags));
+			}
+			return;
+		case EKind::RowRef: case EKind::SoftRowRef:
+			if (const assets::SRowKey key = LoadRowKey(Value); key.Table.IsValid())
+			{
+				Imports.emplace_back(key.Table, GetReferenceEdgeFlags(info->Kind, Flags));
+			}
+			return;
+		default:
+			return;
+		}
 	}
 
 	// The default's bytes (absent from the tree): the enclosing default's member, or a new element's type default.
@@ -1456,11 +1715,17 @@ private:
 		}
 		if (Default != nullptr)
 		{
-			SDefaultSink state { this, Flags };
+			SDefaultSink state;
+			state.Writer = this;
+			CollectImports(Type, Default, Flags, state.Imports, 0u);
 			const cooked::SReferenceSink sink { &state, &ForwardImport };
 			if (!cooked::WriteValue(Registry, Type, Default, Variant, sink, Out))
 			{
 				Error(Where, FString::Format("the default value of '{}' cannot be written cooked", info->Name));
+			}
+			else if (state.bMismatch || state.Next != state.Imports.size())
+			{
+				Error(Where, FString::Format("the references of the default value of '{}' were not visited as cooked", info->Name));
 			}
 			return;
 		}
@@ -1507,6 +1772,15 @@ private:
 		}
 	}
 
+	// A keyed array's or string map's entries in their keys' byte order, without null ones (tombstones with nothing below
+	// them, which ReadTyped skips too).
+	[[nodiscard]] static std::vector<uint32> LiveEntries (HDataNode Map)
+	{
+		std::vector<uint32> entries = SortedChildren(Map);
+		std::erase_if(entries, [&Map] (uint32 I) { return Map.GetValue(I).IsNull(); });
+		return entries;
+	}
+
 	// The default of a new element (array, string map, optional): its type's default instance; null for kinds without
 	// one (CookDefault writes their zero).
 	[[nodiscard]] const void* ElementDefault (TypeId Element)
@@ -1526,6 +1800,21 @@ private:
 		}
 		if (TooDeep(Node))
 		{
+			return;
+		}
+		if (Node.IsValid() && Node.IsNull() && IsNullValueKind(info))
+		{
+			// The null rule: an optional's or a reference's empty value, as ReadTyped reads it.
+			if (info->Kind == EKind::Optional)
+			{
+				cooked::WritePresent(Out, false);
+				return;
+			}
+			cooked::WriteImportIndex(Out, cooked::NullImportIndex);
+			if (IsRowReferenceKind(info->Kind))
+			{
+				cooked::WriteRowId(Out, 0u);
+			}
 			return;
 		}
 		if (!Node.IsValid() || Node.IsNull())
@@ -1595,8 +1884,9 @@ private:
 				return;
 			}
 			const void* elementDefault = ElementDefault(info->Element);
-			cooked::WriteCount(Out, Node.GetCount());
-			for (const uint32 i : SortedChildren(Node))
+			const std::vector<uint32> entries = LiveEntries(Node);
+			cooked::WriteCount(Out, static_cast<uint32>(entries.size()));
+			for (const uint32 i : entries)
 			{
 				CPathScope scope(*this, Node.GetKey(i));
 				cooked::WriteString(Out, Node.GetKey(i));
@@ -1707,7 +1997,8 @@ private:
 				DescribeNode(Node)));
 			return;
 		}
-		const uint32 count = Node.GetCount();
+		const std::vector<uint32> entries = bKeyed ? LiveEntries(Node) : std::vector<uint32> {};
+		const uint32 count = bKeyed ? static_cast<uint32>(entries.size()) : Node.GetCount();
 		cooked::WriteCount(Out, count);
 		const bool bBulk = Sink.BulkMinCount != 0u && count >= Sink.BulkMinCount;
 		if (bBulk)
@@ -1716,12 +2007,12 @@ private:
 		}
 		if (bKeyed)
 		{
-			for (const uint32 i : SortedChildren(Node))
+			for (const uint32 i : entries)
 			{
 				const FStringView key = Node.GetKey(i);
 				CPathScope scope(*this, key);
 				const HDataNode value = Node.GetValue(i);
-				if (!value.IsNull() && !value.IsMap())
+				if (!value.IsMap())
 				{
 					Error(value, FString::Format("expected a map of fields, found {}", DescribeNode(value)));
 					continue;
@@ -1839,14 +2130,15 @@ public:
 		{
 			uint64 count = 0u;
 			if (containerOps == nullptr || containerOps->Clear == nullptr || containerOps->Add == nullptr || !Take(4u, count)
-				|| count > Bytes.size() - Offset)   // every element takes at least... nothing for an empty struct: bounded by bytes anyway
+				|| count > Bytes.size() - Offset)   // a loose bound (an empty struct takes no bytes); Add checks every element
 			{
 				return false;
 			}
 			containerOps->Clear(Value);
 			if (containerOps->Reserve != nullptr)
 			{
-				containerOps->Reserve(Value, static_cast<uint32>(count));
+				// A count is not trusted with count * sizeof(element) of memory before its elements are read.
+				containerOps->Reserve(Value, static_cast<uint32>(std::min<uint64>(count, MaxCookedReserve)));
 			}
 			for (uint64 i = 0u; i < count; ++i)
 			{
@@ -1992,6 +2284,67 @@ bool SWalkReport::HasErrors () const noexcept
 	return std::any_of(Diagnostics.begin(), Diagnostics.end(), [] (const SDiagnostic& D) { return D.Severity == ESeverity::Error; });
 }
 
+namespace
+{
+// MergeLayers with a report (redirects, depth); false when the merge reported an error.
+bool MergeStack (TypeId Type, std::span<const HDataNode> Layers, const SWalkOptions& Options, SWalkReport* Report,
+	CDataTree& Out)
+{
+	CMerger merger(Options, Report);
+	CDataTreeEdit edit;
+	const uint32 root = edit.ResetToMap();
+	const CMerger::SContext context = merger.RootContext(Type);
+	for (const HDataNode layer : Layers)
+	{
+		if (layer.IsMap())
+		{
+			merger.MergeInto(edit, root, layer, context);
+		}
+	}
+	Out = edit.Finish();
+	return !merger.HasFailed();
+}
+
+/**
+ * [the C++ defaults layer of the instance at Defaults, Layers...] as one tree: Out holds the merge when more than one
+ * layer holds anything, and *OutRoot is the tree to read or cook (the one such layer itself when only one does; invalid
+ * when none does). False when a layer could not be made or merged (reported).
+ */
+bool MakeEffectiveTree (TypeId Type, const void* Defaults, std::span<const HDataNode> Layers, const SWalkOptions& Options,
+	SWalkReport* Report, CDataTree& DefaultsLayer, CDataTree& Out, HDataNode& OutRoot)
+{
+	SWalkOptions layerOptions = Options;
+	layerOptions.References = nullptr;   // references in the layer are their ids
+	CTreeWriter writer(layerOptions, Report, true);
+	bool bOk = writer.WriteDefaultsLayer(Type, Defaults, DefaultsLayer);
+	std::vector<HDataNode> stack;
+	stack.reserve(Layers.size() + 1u);
+	if (!DefaultsLayer.IsEmpty())
+	{
+		stack.push_back(DefaultsLayer.GetRoot());
+	}
+	for (const HDataNode layer : Layers)
+	{
+		if (layer.IsMap() && layer.GetCount() != 0u)
+		{
+			stack.push_back(layer);
+		}
+	}
+	OutRoot = {};
+	if (stack.size() == 1u)
+	{
+		// One layer merged into nothing is itself (tombstones and FormerNames read as the typed read reads them).
+		OutRoot = stack.front();
+	}
+	else if (stack.size() > 1u)
+	{
+		bOk = MergeStack(Type, stack, Options, Report, Out) && bOk;
+		OutRoot = Out.GetRoot();
+	}
+	return bOk;
+}
+}
+
 bool ReadTyped (TypeId Type, HDataNode Node, void* Object, const SWalkOptions& Options, SWalkReport* Report)
 {
 	CTypedReader reader(Options, Report);
@@ -2006,8 +2359,15 @@ bool ReadTyped (TypeId Type, HDataNode Node, void* Object, const SWalkOptions& O
 bool ReadEffective (TypeId Type, std::span<const HDataNode> Layers, void* Object, const SWalkOptions& Options,
 	SWalkReport* Report)
 {
-	const CDataTree merged = MergeLayers(Type, Layers, Options);
-	return ReadTyped(Type, merged.GetRoot(), Object, Options, Report);
+	if (Object == nullptr)
+	{
+		return false;
+	}
+	CDataTree defaultsLayer;
+	CDataTree merged;
+	HDataNode root;
+	const bool bMerged = MakeEffectiveTree(Type, Object, Layers, Options, Report, defaultsLayer, merged, root);
+	return ReadTyped(Type, root, Object, Options, Report) && bMerged;
 }
 
 bool WriteTree (TypeId Type, const void* Object, const void* Baseline, CDataTree& Out, const SWalkOptions& Options,
@@ -2120,20 +2480,45 @@ bool IsDollarIdKey (FStringView Key) noexcept
 	return true;
 }
 
-CDataTree MergeLayers (TypeId Type, std::span<const HDataNode> Layers, const SWalkOptions& Options)
+const SFieldInfo* FindSerializedField (const CTypeRegistry& Registry, TypeId Type, FStringView Key, bool* bFormer) noexcept
 {
-	CMerger merger(Options, nullptr);
-	CDataTreeEdit edit;
-	const uint32 root = edit.ResetToMap();
-	const CMerger::SContext context = merger.RootContext(Type);
-	for (const HDataNode layer : Layers)
+	for (uint32 pass = 0u; pass < 2u; ++pass)
 	{
-		if (layer.IsMap())
+		TypeId current = Type;
+		for (uint32 depth = 0u; depth < MaxWalkDepth && current != InvalidTypeId; ++depth)
 		{
-			merger.MergeInto(edit, root, layer, context);
+			const STypeInfo* info = Registry.Get(current);
+			if (info == nullptr || info->Kind != EKind::Struct)
+			{
+				break;
+			}
+			for (const SFieldInfo& field : info->Fields)
+			{
+				if (HasAnyFlags(field.Flags, EFieldFlags::Transient))
+				{
+					continue;
+				}
+				if (pass == 0u ? field.Name == Key
+					: std::any_of(field.FormerNames.begin(), field.FormerNames.end(), [Key] (FStringView F) { return F == Key; }))
+				{
+					if (bFormer != nullptr)
+					{
+						*bFormer = pass == 1u;
+					}
+					return &field;
+				}
+			}
+			current = info->Base;
 		}
 	}
-	return edit.Finish();
+	return nullptr;
+}
+
+CDataTree MergeLayers (TypeId Type, std::span<const HDataNode> Layers, const SWalkOptions& Options)
+{
+	CDataTree merged;
+	(void)MergeStack(Type, Layers, Options, nullptr, merged);
+	return merged;
 }
 
 CDataTree MakeOverrides (TypeId Type, HDataNode Baseline, HDataNode Edited, const SWalkOptions& Options)
@@ -2154,11 +2539,18 @@ bool ApplyFormerNames (TypeId Type, CDataTreeEdit& Tree, uint32 Node, const SWal
 	return merger.RenameFormer(Tree, Node, Type, false);
 }
 
-bool WriteCookedFromTree (TypeId Type, HDataNode Node, SCookSink& Sink, std::vector<uint8>& Out, cooked::EVariant Variant,
-	const SWalkOptions& Options, SWalkReport* Report)
+bool WriteCookedFromTree (TypeId Type, std::span<const HDataNode> Layers, SCookSink& Sink, std::vector<uint8>& Out,
+	cooked::EVariant Variant, const SWalkOptions& Options, SWalkReport* Report)
 {
+	CTypeRegistry& registry = GetRegistry(Options);
+	const STypeInfo* info = registry.Get(Type);
+	const void* defaults = info != nullptr && info->Kind == EKind::Struct ? registry.GetDefaultInstance(Type) : nullptr;
+	CDataTree defaultsLayer;
+	CDataTree merged;
+	HDataNode root;
+	const bool bMerged = MakeEffectiveTree(Type, defaults, Layers, Options, Report, defaultsLayer, merged, root);
 	CCookWriter writer(Options, Report, Sink, Variant, Out);
-	return writer.CookRoot(Type, Node);
+	return writer.CookRoot(Type, root) && bMerged;
 }
 
 uint32 ReadCooked (TypeId Type, std::span<const uint8> Bytes, void* Object, std::span<const assets::SAssetId64> Imports,
