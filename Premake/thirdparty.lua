@@ -213,16 +213,28 @@ function useZstd()
 	filter {}
 end
 
--- The RHI layer (nvrhi spike). Its headers name D3D12 and Vulkan types, so a user also needs the
--- Agility SDK headers first in its include path (useCore() puts them there) and Vulkan-Headers.
--- Links here: only the spike's test program uses it so far.
-function useNvrhi()
-	useThirdPartyHeaders({ path.join(nvrhiDir, "include"), path.join(nvrhiDir, "compat"), path.join(vulkanHeadersDir, "include") })
-	defines { "NVRHI_D3D12_WITH_DXRCLUSTER=0", "VK_USE_PLATFORM_WIN32_KHR" }
-	linkThirdParty({}, { "nvrhi" })
+-- nvrhi, the GPU layer the renderer is moving to. Its D3D12 header names D3D12 types, so a user
+-- also needs the Agility SDK headers first in its include path: Core's own include directories put
+-- them there, and useCore() does for every project linking Core. Headers only, because who links
+-- the library depends on where Core is static: coreDependencies (Premake/common.lua) links it into
+-- Core where Core is a DLL and into every executable linking Core where it is static (Release), and
+-- outside Release useCore() also links the import library into every project linking Core.
+function useNvrhiHeaders()
+	useThirdPartyHeaders({ path.join(nvrhiDir, "include"), path.join(nvrhiDir, "compat") })
+	defines { "NVRHI_D3D12_WITH_DXRCLUSTER=0" }
 	filter "configurations:not Release*"
 		defines { "NVRHI_SHARED_LIBRARY_INCLUDE" }
 	filter {}
+end
+
+-- All of nvrhi for a program that does not link Core (the spike's test program): the headers,
+-- Vulkan-Headers for its Vulkan backend's types, and the library. Never on Core: the link is not
+-- scoped, and a static library's links become its librarian inputs (coreDependencies says why).
+function useNvrhi()
+	useNvrhiHeaders()
+	useThirdPartyHeaders({ path.join(vulkanHeadersDir, "include") })
+	defines { "VK_USE_PLATFORM_WIN32_KHR" }
+	linkThirdParty({}, { "nvrhi" })
 end
 
 -- Only test executables use it, so it links here too.

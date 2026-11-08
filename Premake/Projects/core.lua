@@ -109,6 +109,7 @@ project "Core"
 	useXxHash()
 	useBlake3()
 	useZstd()
+	useNvrhiHeaders()
 
 	-- Only where Core is a DLL; in Release the executable links them (useCore).
 	coreDependencies({ "kind:SharedLib" })

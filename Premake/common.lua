@@ -188,7 +188,8 @@ function coreDependencies(scope)
 		links { "d3d12", "dxgi", "d3dcompiler", "dxcompiler" }
 	filter {}
 
-	linkThirdParty(scope, { "assimp", "yaml-cpp", "xxHash", "BLAKE3", "zstd" })
+	-- nvrhi in Headless too: the RHI stays there (Premake/Projects/core.lua).
+	linkThirdParty(scope, { "assimp", "yaml-cpp", "xxHash", "BLAKE3", "zstd", "nvrhi" })
 	linkThirdParty(table.join(scope, { "configurations:not *-Headless" }), { "ImGui" })
 end
 
@@ -213,6 +214,13 @@ function useCore()
 	-- One ImGui for the whole process (Core/Source/UI/ImGuiConfig.h); modules call it directly.
 	useImGui()
 	linkThirdParty({ "configurations:not Release*", "configurations:not *-Headless" }, { "ImGui" })
+
+	-- nvrhi's headers, for when Core's own headers name its types: Graphics/Render/RenderView.h
+	-- reaches every host and game module through Engine/Engine.h. Where Core is a DLL it links nvrhi
+	-- for its own calls only, so a module that calls nvrhi itself needs the import library too, as
+	-- with ImGui. In Release, coreDependencies (below) links the static library into the executable.
+	useNvrhiHeaders()
+	linkThirdParty({ "configurations:not Release*" }, { "nvrhi" })
 
 	filter "platforms:Win64"
 		defines { "WIN64", "_WINDOWS" }
