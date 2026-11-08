@@ -431,16 +431,21 @@ TEST(SharedTypesTest, AComponentTypeNamedAsADocumentTypeResolvesToNoAssetType)
 	EXPECT_EQ(GetDefaultAssetType(crate), EAssetTypeIndex::DataAsset);
 }
 
-TEST(SharedTypesTest, TheAssetStemDropsTheLongestClaimedExtension)
+TEST(SharedTypesTest, TheAssetStemIsTheNameUpToItsFirstDot)
 {
+	// §10.2, M5 decision 21: the stem ends at the first dot, whatever the extensions.
 	EXPECT_EQ(GetAssetStem("Wood.frtmat.yml"), "Wood");
 	EXPECT_EQ(GetAssetStem("IAM_Editor.frtinputmap"), "IAM_Editor");
-	EXPECT_EQ(GetAssetStem("Rock.Albedo.PNG"), "Rock.Albedo");
-	EXPECT_EQ(GetAssetStem("Level.frt"), "Level");                 // an unavailable importer's claim counts too
-	EXPECT_EQ(GetAssetStem("notes.v2.txt"), "notes.v2");           // no claim: the last extension
+	EXPECT_EQ(GetAssetStem("Rock.Albedo.PNG"), "Rock");
+	EXPECT_EQ(GetAssetStem("Ammo.table.csv"), "Ammo");
+	EXPECT_EQ(GetAssetStem("Level.frt"), "Level");
+	EXPECT_EQ(GetAssetStem("notes.v2.txt"), "notes");
 	EXPECT_EQ(GetAssetStem("Makefile"), "Makefile");
-	EXPECT_EQ(GetAssetStem(".gitkeep"), ".gitkeep");               // a dot-name keeps its dot
-	EXPECT_EQ(GetAssetStem(".png"), ".png");                        // nothing before the claim: no claim
+	EXPECT_EQ(GetAssetStem("trailing."), "trailing");
+	EXPECT_EQ(GetAssetStem(".gitkeep"), ".gitkeep");               // leading dots belong to the name
+	EXPECT_EQ(GetAssetStem(".png"), ".png");
+	EXPECT_EQ(GetAssetStem(".hidden.png"), ".hidden");
+	EXPECT_EQ(GetAssetStem(""), "");
 	EXPECT_EQ(GetMountNameOf("/Project/A/b.png"), "Project");
 	EXPECT_EQ(GetMountNameOf("/Project#x"), "Project");
 	EXPECT_EQ(GetMountNameOf("Project/A"), "");
@@ -502,13 +507,14 @@ TEST(SharedTypesTest, ImporterClaimsMatchTheWholeLongestExtension)
 
 TEST(SharedTypesTest, UnavailableImportersAreKnownButClaimNothing)
 {
-	for (const FStringView name : { "Texture.Psd", "Texture.Krita", "Model.Blender", "DataTable.Csv" })
+	for (const FStringView name : { "Texture.Psd", "Texture.Krita", "Model.Blender" })
 	{
 		const SImporterDesc* importer = FindImporter(name);
 		ASSERT_NE(importer, nullptr) << name;
 		EXPECT_FALSE(importer->bAvailable) << name;
 	}
 	EXPECT_TRUE(FindImporter("Document")->bAvailable);   // M5: .frt documents
+	EXPECT_TRUE(FindImporter("DataTable.Csv")->bAvailable);   // M5: CSV tables, claimed through a rule or a meta only
 	EXPECT_EQ(ImporterNameForFile("Level.frt"), "Document");
 	EXPECT_EQ(ImporterNameForFile("Rock.psd"), "<none>");
 	EXPECT_EQ(ImporterNameForFile("Rock.kra"), "<none>");
@@ -517,9 +523,9 @@ TEST(SharedTypesTest, UnavailableImportersAreKnownButClaimNothing)
 	EXPECT_EQ(ImporterNameForFile("Ammo.csv"), "<none>");
 
 	// The later importers share the settings of the ones they extend (§3.5.2).
-	EXPECT_EQ(FindImporter("Texture.Psd")->Settings, FindImporter("Texture")->Settings);
-	EXPECT_EQ(FindImporter("Texture.Krita")->Settings, FindImporter("Texture")->Settings);
-	EXPECT_EQ(FindImporter("Model.Blender")->Settings, FindImporter("Model.Gltf")->Settings);
+	EXPECT_EQ(FindImporter("Texture.Psd")->GetSettings(), FindImporter("Texture")->GetSettings());
+	EXPECT_EQ(FindImporter("Texture.Krita")->GetSettings(), FindImporter("Texture")->GetSettings());
+	EXPECT_EQ(FindImporter("Model.Blender")->GetSettings(), FindImporter("Model.Gltf")->GetSettings());
 	EXPECT_TRUE(FindImporter("DataTable.Csv")->Extensions.empty());
 	EXPECT_TRUE(FindImporter("Raw")->Extensions.empty());
 	EXPECT_TRUE(FindImporter("Raw")->bAvailable);
@@ -556,9 +562,9 @@ TEST(SharedTypesTest, ImporterNamesAreFoldedAndTheTableIsConsistent)
 	}
 }
 
-TEST(SharedTypesTest, SettingsTablesHaveTheirM3FieldsAndDefaults)
+TEST(SharedTypesTest, SettingsTypesHaveTheirM3FieldsAndDefaults)
 {
-	const SSettingsTable* texture = FindImporter("Texture")->Settings;
+	const SSettingsSchema* texture = FindImporter("Texture")->GetSettings();
 	ASSERT_NE(texture, nullptr);
 	EXPECT_EQ(texture->Name, "Texture");
 	ASSERT_EQ(texture->Fields.size(), 4u);
@@ -574,7 +580,7 @@ TEST(SharedTypesTest, SettingsTablesHaveTheirM3FieldsAndDefaults)
 	EXPECT_EQ(FindSettingsField(*texture, "MaxSize"), 3);
 	EXPECT_EQ(FindSettingsField(*texture, "Hierarchy"), -1);
 
-	const SSettingsTable* gltf = FindImporter("Model.Gltf")->Settings;
+	const SSettingsSchema* gltf = FindImporter("Model.Gltf")->GetSettings();
 	ASSERT_NE(gltf, nullptr);
 	EXPECT_EQ(gltf->Name, "Model.Gltf");
 	ASSERT_EQ(gltf->Fields.size(), 3u);
@@ -586,8 +592,8 @@ TEST(SharedTypesTest, SettingsTablesHaveTheirM3FieldsAndDefaults)
 	EXPECT_EQ(gltf->Fields[2].Kind, ETagType::Double);
 	EXPECT_EQ(gltf->Fields[2].Default, "1");
 
-	// No field changes Analyze in M3, and an Enum field's default is one of its values.
-	for (const SSettingsTable* table : { texture, gltf })
+	// No Texture or Model.Gltf field changes Analyze, and an Enum field's default is one of its values.
+	for (const SSettingsSchema* table : { texture, gltf })
 	{
 		for (const SSettingsField& field : table->Fields)
 		{
@@ -595,7 +601,7 @@ TEST(SharedTypesTest, SettingsTablesHaveTheirM3FieldsAndDefaults)
 			if (field.Kind == ETagType::Enum)
 			{
 				bool bDefaultListed = false;
-				for (const FStringLiteral value : field.EnumValues)
+				for (const FStringView value : field.EnumValues)
 				{
 					bDefaultListed = bDefaultListed || value == field.Default;
 				}
@@ -607,7 +613,7 @@ TEST(SharedTypesTest, SettingsTablesHaveTheirM3FieldsAndDefaults)
 			}
 		}
 	}
-	EXPECT_EQ(FindImporter("Material.Legacy")->Settings, nullptr);
+	EXPECT_EQ(FindImporter("Material.Legacy")->GetSettings(), nullptr);
 }
 
 

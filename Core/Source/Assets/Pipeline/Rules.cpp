@@ -290,7 +290,7 @@ struct SRuleDef
 	std::optional<FString> Label;
 	FString Preset;                         // canonical "<Importer>/<Name>"; empty: none
 	uint32 PresetLine = 0u;
-	const SSettingsTable* SettingsTable = nullptr;   // the table of For: (or Importer:), for Settings and Targets
+	const SSettingsSchema* SettingsTable = nullptr;   // the table of For: (or Importer:), for Settings and Targets
 	std::vector<SSettingDef> Settings;
 	const SImporterDesc* Importer = nullptr;
 	uint32 ImporterLine = 0u;
@@ -456,7 +456,7 @@ void AppendSettingValue (FString& Out, const SSettingsField& Field, FStringView 
 }
 
 // "{ ColorSpace: Srgb, MaxSize: 1024 }" in table field order.
-void AppendSettingsFlow (FString& Out, const SSettingsTable& Table, std::span<const SSettingDef> Values)
+void AppendSettingsFlow (FString& Out, const SSettingsSchema& Table, std::span<const SSettingDef> Values)
 {
 	std::vector<const SSettingDef*> sorted;
 	sorted.reserve(Values.size());
@@ -910,7 +910,7 @@ private:
 			Error(Line, Column, FString::Format("preset '{}': unknown importer '{}' (known: {})", Text, split.Left, ListImporterNames()));
 			return std::nullopt;
 		}
-		if (importer->Settings == nullptr)
+		if (importer->GetSettings() == nullptr)
 		{
 			Error(Line, Column, FString::Format("preset '{}': the importer {} has no settings", Text, importer->Name));
 			return std::nullopt;
@@ -919,7 +919,7 @@ private:
 	}
 
 	// A map of settings fields of Table, each validated and normalised.
-	bool ReadSettings (HNode Node, const SSettingsTable& Table, FStringView What, std::vector<SSettingDef>& Out)
+	bool ReadSettings (HNode Node, const SSettingsSchema& Table, FStringView What, std::vector<SSettingDef>& Out)
 	{
 		if (!Node.IsMap())
 		{
@@ -967,7 +967,7 @@ private:
 			{
 				return std::nullopt;
 			}
-			for (const FStringLiteral value : Field.EnumValues)
+			for (const FStringView value : Field.EnumValues)
 			{
 				if (text->Equals<ESearchCase::IgnoreCase>(value))
 				{
@@ -975,7 +975,7 @@ private:
 				}
 			}
 			ErrorAt(Node, FString::Format("'{}' is not a {} value ({})", *text, Field.Name,
-				JoinNames(Field.EnumValues, [] (FStringLiteral Value) { return FStringView(Value); })));
+				JoinNames(Field.EnumValues, [] (FStringView Value) { return Value; })));
 			return std::nullopt;
 		}
 		case ETagType::Int64:
@@ -1014,6 +1014,16 @@ private:
 				return std::nullopt;
 			}
 			return FString(*value ? "true" : "false");
+		}
+		case ETagType::String:
+		{
+			// A text, the empty one included: it can be a field's default (KeyColumn: "" is "the first column").
+			if (!Node.IsScalar())
+			{
+				ErrorAt(Node, FString::Format("{} must be a text", Field.Name));
+				return std::nullopt;
+			}
+			return FString(Node.GetText());
 		}
 		default:
 		{
@@ -1150,14 +1160,14 @@ private:
 			preset.Name = std::move(name->first);
 			preset.Importer = name->second;
 			preset.Line = child.KeyLine;
-			if (!ReadSettings(child.Value, *preset.Importer->Settings, FString::Format("the preset '{}'", child.Key), preset.Values))
+			if (!ReadSettings(child.Value, *preset.Importer->GetSettings(), FString::Format("the preset '{}'", child.Key), preset.Values))
 			{
 				continue;
 			}
 			FString text;
 			AppendQuoted(text, preset.Name);
 			text += ": ";
-			AppendSettingsFlow(text, *preset.Importer->Settings, preset.Values);
+			AppendSettingsFlow(text, *preset.Importer->GetSettings(), preset.Values);
 			AddEntry("Preset", std::move(text), preset.Line);
 			Data->Presets.push_back(std::move(preset));
 		}
@@ -1296,7 +1306,7 @@ private:
 		if (const HNode forNode = Node.FindChild("For"))
 		{
 			forImporter = ReadImporter(forNode, "For");
-			if (forImporter != nullptr && forImporter->Settings == nullptr)
+			if (forImporter != nullptr && forImporter->GetSettings() == nullptr)
 			{
 				ErrorAt(forNode, FString::Format("For: the importer {} has no settings", forImporter->Name));
 				forImporter = nullptr;
@@ -1312,8 +1322,8 @@ private:
 					"Analyze, which the importer decides");
 			}
 		}
-		rule.SettingsTable = forImporter != nullptr ? forImporter->Settings : (rule.Importer != nullptr ? rule.Importer->Settings : nullptr);
-		if (forImporter != nullptr && rule.Importer != nullptr && rule.Importer->Settings != forImporter->Settings)
+		rule.SettingsTable = forImporter != nullptr ? forImporter->GetSettings() : (rule.Importer != nullptr ? rule.Importer->GetSettings() : nullptr);
+		if (forImporter != nullptr && rule.Importer != nullptr && rule.Importer->GetSettings() != forImporter->GetSettings())
 		{
 			ErrorAt(Node.FindChild("For"), FString::Format("For: {} does not share the settings of the rule's Importer: {}", forImporter->Name,
 				rule.Importer->Name));
@@ -1377,7 +1387,7 @@ private:
 		// Type and Label rules are evaluated after Analyze, so nothing they set may change Analyze.
 		if (rule.IsSelectorRule())
 		{
-			const auto checkAnalyzeRelevant = [this] (const SSettingsTable* Table, std::span<const SSettingDef> Values)
+			const auto checkAnalyzeRelevant = [this] (const SSettingsSchema* Table, std::span<const SSettingDef> Values)
 			{
 				for (const SSettingDef& value : Values)
 				{
@@ -1436,7 +1446,7 @@ private:
 			key("Preset");
 			AppendQuoted(text, Rule.Preset);
 		}
-		if (Rule.SettingsTable != nullptr && (Rule.Importer == nullptr || Rule.Importer->Settings != Rule.SettingsTable))
+		if (Rule.SettingsTable != nullptr && (Rule.Importer == nullptr || Rule.Importer->GetSettings() != Rule.SettingsTable))
 		{
 			key("For");
 			text += Rule.SettingsTable->Name;
@@ -2056,11 +2066,11 @@ std::shared_ptr<const SScope> MakeScope (const SScope& Parent, const std::shared
 			// A Type or Label rule may not change Analyze through its preset either (its inline Settings were checked at
 			// parse time; the preset is known only along a chain). Resolving skips such a value anyway: this says so.
 			const SPresetDef& preset = *binding->Def;
-			if (rule.IsSelectorRule() && preset.Importer->Settings != nullptr)
+			if (rule.IsSelectorRule() && preset.Importer->GetSettings() != nullptr)
 			{
 				for (const SSettingDef& value : preset.Values)
 				{
-					const SSettingsField& field = preset.Importer->Settings->Fields[value.Field];
+					const SSettingsField& field = preset.Importer->GetSettings()->Fields[value.Field];
 					if (field.bAnalyzeRelevant)
 					{
 						report(rule.PresetLine, FString::Format("rule {}: a rule with a Type or Label selector cannot set '{}' through the preset "
@@ -2263,7 +2273,7 @@ std::optional<FString> NormalizeMetaSetting (reflect::HDataNode Node, const SSet
 		const std::optional<FStringView> text = Node.AsText();
 		if (text.has_value())
 		{
-			for (const FStringLiteral value : Field.EnumValues)
+			for (const FStringView value : Field.EnumValues)
 			{
 				if (text->Equals<ESearchCase::IgnoreCase>(value))
 				{
@@ -2287,6 +2297,12 @@ std::optional<FString> NormalizeMetaSetting (reflect::HDataNode Node, const SSet
 	{
 		const std::optional<bool> value = Node.AsBool();
 		return value.has_value() ? std::optional<FString>(FString(*value ? "true" : "false")) : std::nullopt;
+	}
+	case ETagType::String:
+	{
+		// The empty text too, as the parser's ReadSettingValue takes it: a String field's default may be empty.
+		const std::optional<FStringView> text = Node.AsText();
+		return text.has_value() ? std::optional<FString>(FString(*text)) : std::nullopt;
 	}
 	default:
 	{
@@ -2361,19 +2377,19 @@ uint64 ComputeSemanticsHash (FStringView Target)
 		}
 		add(importer.bAvailable ? FStringView("available") : FStringView("unavailable"));
 		add(CAssetTypeRegistry::Get().Get(importer.MainType).Name);   // a name, never a runtime index
-		if (importer.Settings == nullptr)
+		if (importer.GetSettings() == nullptr)
 		{
 			add("no settings");
 			continue;
 		}
-		add(importer.Settings->Name);
-		for (const SSettingsField& field : importer.Settings->Fields)
+		add(importer.GetSettings()->Name);
+		for (const SSettingsField& field : importer.GetSettings()->Fields)
 		{
 			bytes += '\x1D';
 			add(field.Name);
 			add(enum_::ToString(field.Kind));
 			add(field.Default);
-			for (const FStringLiteral value : field.EnumValues)
+			for (const FStringView value : field.EnumValues)
 			{
 				add(value);
 			}
@@ -2945,7 +2961,7 @@ namespace
 {
 // The parts of a rule the fields pass can still use: false when everything the rule could set is decided already
 // (its Match globs need not be evaluated then). bStopAll: only Analyze-relevant settings are still open.
-bool CanContribute (const SRuleDef& Rule, const SScope& Scope, const SSettingsTable* Table, std::span<const bool> FieldSet, bool bCookSet,
+bool CanContribute (const SRuleDef& Rule, const SScope& Scope, const SSettingsSchema* Table, std::span<const bool> FieldSet, bool bCookSet,
 	bool bChunkSet, bool bStopAll) noexcept
 {
 	if (Rule.bFinal)
@@ -2969,7 +2985,7 @@ bool CanContribute (const SRuleDef& Rule, const SScope& Scope, const SSettingsTa
 	if (!Rule.Preset.IsEmpty() && Scope.Presets != nullptr)
 	{
 		const auto found = Scope.Presets->find(Rule.Preset);
-		if (found != Scope.Presets->end() && found->second.Def->Importer->Settings == Table)
+		if (found != Scope.Presets->end() && found->second.Def->Importer->GetSettings() == Table)
 		{
 			preset = found->second.Def;
 		}
@@ -3231,7 +3247,7 @@ struct SResolveTrace
 void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts& Facts, FStringView MetaFile, bool bProvenance, FStringView Target,
 	FStringView Platform, const SClassification& Classification, SEffectiveFileSettings& Out, SResolveTrace* Trace)
 {
-	const SSettingsTable* table = Out.Importer != nullptr ? Out.Importer->Settings : nullptr;
+	const SSettingsSchema* table = Out.Importer != nullptr ? Out.Importer->GetSettings() : nullptr;
 	const uint32 fieldCount = table != nullptr ? static_cast<uint32>(table->Fields.size()) : 0u;
 	Out.Settings.Table = table;
 	Out.Settings.Values.resize(fieldCount);
@@ -3341,7 +3357,7 @@ void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts&
 				if (!rule.Preset.IsEmpty() && Scope.Presets != nullptr)
 				{
 					const auto found = Scope.Presets->find(rule.Preset);
-					if (found != Scope.Presets->end() && found->second.Def->Importer->Settings == table)
+					if (found != Scope.Presets->end() && found->second.Def->Importer->GetSettings() == table)
 					{
 						preset = &found->second;
 					}

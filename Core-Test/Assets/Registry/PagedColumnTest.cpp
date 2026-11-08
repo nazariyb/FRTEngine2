@@ -248,8 +248,8 @@ TEST(PagedColumnTest, TheRegistrysFastCaseHashesAreTheContainersHashes)
 
 TEST(PagedColumnTest, TheRecordStemIsTheImporterTablesStem)
 {
-	// GetRecordStem takes a byte path for ASCII names; it must answer as GetAssetStem does for every name: every
-	// claimed extension in any case, multi-dot claims, unclaimed extensions, dot-names, non-ASCII and bare names.
+	// The registry's $Name (GetRecordStem) is GetAssetStem, the first-dot stem, for every name: every claimed extension
+	// in any case, multi-dot claims, unclaimed extensions, dot-names, non-ASCII and bare names.
 	std::vector<FString> names = { "", "a", ".gitkeep", "README", "a.b.c", "Wood.FRTMAT.YML", "Wood.frtmat.yml", "x.frtmat", "Rock.PNG",
 		"Тека.png", "\xE2\x84\xAA.png", "rock.\xE2\x84\xAA", "name.\xC5\xBF" "vg", "trailing.", "..", "a..png", "map.frtinputmap" };
 	for (const SImporterDesc& importer : GetImporters())

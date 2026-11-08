@@ -10,6 +10,7 @@
 #include "Assets/AssetId.h"
 #include "BuildConfig.h"
 #include "Assets/Meta/MetaTypes.h"
+#include "Assets/Pipeline/Importers/CsvTableImporter.h"
 #include "Assets/Pipeline/Importers/DocumentImporter.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "Containers/StringMap.h"
@@ -279,11 +280,12 @@ const IAssetImporter* const* GetImporterList () noexcept
 		&importers::GetLegacyInputImporter(),
 		&importers::GetRawImporter(),
 		&importers::GetDocumentImporter(),
+		&importers::GetCsvTableImporter(),
 	};
 	return list;
 }
 
-constexpr uint32 ImporterCount = 6u;
+constexpr uint32 ImporterCount = 7u;
 
 // Fills what the conventions of SAnalyzeResult ask and an importer may leave out.
 void CompleteDiagnostics (const SAnalyzeInput& In, SAnalyzeResult& Out)
@@ -532,10 +534,24 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 		diagnostic.FieldPath = FString::Format("SubAssets.{}.{}", Section, Entry.Key);
 		Result.Diagnostics.push_back(std::move(diagnostic));
 	};
+	// A sub-asset by its label; a table row also as "row:<key>" (§3.6: a CSV row renamed in its meta, "row:New": "row:Old",
+	// keeps the id of row:Old, MakeSubId("row:Old")), when the row has its key's own id.
 	const auto findSub = [&Result] (FStringView Label) -> SSubEntryDecl*
 	{
 		const auto found = std::find_if(Result.SubEntries.begin(), Result.SubEntries.end(), [Label] (const SSubEntryDecl& Sub) { return Sub.Label == Label; });
-		return found != Result.SubEntries.end() ? &*found : nullptr;
+		if (found != Result.SubEntries.end())
+		{
+			return &*found;
+		}
+		FStringView key = Label;
+		if (!key.RemoveFromStart("row:"))
+		{
+			return nullptr;
+		}
+		const uint64 rowId = MakeSubId(Label);
+		const auto row = std::find_if(Result.SubEntries.begin(), Result.SubEntries.end(),
+			[key, rowId] (const SSubEntryDecl& Sub) { return Sub.Label == key && Sub.SubId == rowId; });
+		return row != Result.SubEntries.end() ? &*row : nullptr;
 	};
 
 	if (const reflect::HDataNode renamed = root.FindChild("Renamed"); renamed.IsMap())
