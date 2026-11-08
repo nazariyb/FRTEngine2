@@ -21,6 +21,12 @@
 #include "Platform/FileSystem.h"
 
 
+namespace frt::reflect
+{
+struct SReferenceInfo;   // Reflect/TypeRegistry.h
+struct STypeInfo;
+}
+
 /**
  * The registry's tables as they are stored (design §5.2), for code inside Core/Source/Assets/Registry: the
  * query engine, snapshots and journals read a view through GetTables() instead of growing the view's
@@ -1002,6 +1008,24 @@ FRT_CORE_API uint32 FindRecordRowsPortableHashed (const SRegistryTables& Tables,
 [[nodiscard]] FRT_CORE_API uint32 FindRecordValueById64 (const SRegistryTables& Tables, uint64 AssetId64) noexcept;
 // The sub-entry row of an ASSETS row with that SubId, or InvalidRow.
 [[nodiscard]] FRT_CORE_API uint32 FindSubEntryRow (const SRegistryTables& Tables, uint32 AssetRow, uint64 SubId) noexcept;
+
+// A row's field path without its "Rows.<key>" or "Defaults" head (bRowSource: the path of a row's or a table default's
+// field, in its row type); any other path as it is.
+[[nodiscard]] FRT_CORE_API FStringView StripRowFieldHead (FStringView FieldPath, bool bRowSource) noexcept;
+// The reference field of Type that a field path names (StripRowFieldHead's for a row): its fields in order, array indices
+// and map keys between them skipped, ending at the reference field. Null when none matches.
+[[nodiscard]] FRT_CORE_API const reflect::SReferenceInfo* FindReferenceField (const reflect::STypeInfo& Type, FStringView FieldPath);
+/**
+ * The type an edge's reference field names (SReferenceInfo::Target), from the field path the edge records and the type
+ * that declares it (the record's type, or a row's row type with bRowSource): what the gatherer sets SEdgeDecl::
+ * ExpectedType to. InvalidTypeId when the type is not bound or no reference field matches. The decodes call it for a
+ * declared edge whose stored expected type this process cannot name (a snapshot or journal written where the type was
+ * missing), and binding a pending record does for its edges, so REF003 and DATA005 see the type again.
+ */
+[[nodiscard]] FRT_CORE_API reflect::TypeId FindReferenceTarget (reflect::TypeId SourceType, FStringView FieldPath, bool bRowSource);
+// FindReferenceTarget for each declared edge of a decoded record that holds no expected type (its row's type for an edge
+// from a sub-entry): what a snapshot's or a journal's decode calls once a record's types resolve.
+FRT_CORE_API void RestoreExpectedTypes (SRecordUpsert& Record);
 
 // The subject row of a problem subject, or InvalidRow.
 [[nodiscard]] FRT_CORE_API uint32 FindProblemSubject (const SRegistryTables& Tables, FStringView Subject) noexcept;

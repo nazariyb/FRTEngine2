@@ -847,6 +847,7 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 			decl.ExpectedType = expected.value_or(reflect::InvalidTypeId);
 			record.Edges.push_back(std::move(decl));
 		}
+		RestoreExpectedTypes(record);   // an expected type stored as none where it was missing, named by the field again
 		for (uint32 i = image.Companions.Begin; i < image.Companions.Begin + image.Companions.Count && i < Image.Companions.size(); ++i)
 		{
 			record.Companions.push_back(FString(text(Image.Companions[i])));

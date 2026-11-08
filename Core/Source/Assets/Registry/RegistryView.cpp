@@ -23,6 +23,118 @@ const SRegistryTables& GetTables (const CRegistryView& View) noexcept
 	return View.Tables;
 }
 
+FStringView StripRowFieldHead (FStringView Path, bool bRowSource) noexcept
+{
+	if (!bRowSource)
+	{
+		return Path;
+	}
+	constexpr FStringView Rows = "Rows.";
+	constexpr FStringView Defaults = "Defaults";
+	if (Path.StartsWith(Rows))
+	{
+		const FStringView rest = Path.RightChop(Rows.Len());
+		const uint32 dot = rest.Find('.');
+		return dot == FStringView::NotFound ? FStringView() : rest.RightChop(dot + 1u);
+	}
+	if (Path == Defaults)
+	{
+		return FStringView();
+	}
+	if (Path.StartsWith(Defaults) && Path.Len() > Defaults.Len() && Path.GetData()[Defaults.Len()] == '.')
+	{
+		return Path.RightChop(Defaults.Len() + 1u);
+	}
+	return Path;
+}
+
+const reflect::SReferenceInfo* FindReferenceField (const reflect::STypeInfo& Type, FStringView FieldPath)
+{
+	if (Type.References.empty() || FieldPath.IsEmpty())
+	{
+		return nullptr;
+	}
+	const auto split = [] (FStringView Path)
+	{
+		std::vector<FStringView> segments;
+		uint32 start = 0u;
+		for (uint32 i = 0u; i <= Path.Len(); ++i)
+		{
+			if (i == Path.Len() || Path.GetData()[i] == '.')
+			{
+				segments.push_back(Path.Mid(start, i - start));
+				start = i + 1u;
+			}
+		}
+		return segments;
+	};
+	const std::vector<FStringView> segments = split(FieldPath);
+	for (const reflect::SReferenceInfo& reference : Type.References)
+	{
+		const std::vector<FStringView> fields = split(reference.Path);
+		uint32 matched = 0u;
+		bool bFailed = false;
+		for (uint32 i = 0u; i < segments.size() && !bFailed; ++i)
+		{
+			if (matched < fields.size() && segments[i] == fields[matched])
+			{
+				++matched;
+			}
+			else if (matched == 0u)
+			{
+				bFailed = true;   // a path starts with a field of the type
+			}
+		}
+		if (!bFailed && matched == fields.size() && !segments.empty() && segments.back() == fields.back())
+		{
+			return &reference;
+		}
+	}
+	return nullptr;
+}
+
+reflect::TypeId FindReferenceTarget (reflect::TypeId SourceType, FStringView FieldPath, bool bRowSource)
+{
+	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(SourceType);
+	if (info == nullptr || !info->bBound)
+	{
+		return reflect::InvalidTypeId;
+	}
+	const reflect::SReferenceInfo* reference = FindReferenceField(*info, StripRowFieldHead(FieldPath, bRowSource));
+	return reference != nullptr && IsRecordType(reference->Target) ? reference->Target : reflect::InvalidTypeId;
+}
+
+void RestoreExpectedTypes (SRecordUpsert& Record)
+{
+	std::vector<std::pair<uint64, reflect::TypeId>> subTypes;   // (SubId, type), sorted when first needed
+	for (SEdgeDecl& edge : Record.Edges)
+	{
+		if (edge.ExpectedType != reflect::InvalidTypeId || edge.FieldPath.IsEmpty() || !HasAnyFlags(edge.Flags, EDepFlags::Declared))
+		{
+			continue;
+		}
+		reflect::TypeId source = Record.Type;
+		if (edge.FromSub != 0u)
+		{
+			if (subTypes.empty())
+			{
+				for (const SSubEntryDecl& sub : Record.SubEntries)
+				{
+					subTypes.emplace_back(sub.SubId, sub.Type);
+				}
+				std::sort(subTypes.begin(), subTypes.end());
+			}
+			const auto found = std::lower_bound(subTypes.begin(), subTypes.end(), std::pair(edge.FromSub, reflect::TypeId(0u)));
+			if (found == subTypes.end() || found->first != edge.FromSub)
+			{
+				continue;
+			}
+			source = found->second;
+		}
+		edge.ExpectedType = FindReferenceTarget(source, edge.FieldPath, edge.FromSub != 0u);
+	}
+}
+
 const SMountRow* FindMountRow (const SRegistryTables& Tables, FStringView Name) noexcept
 {
 	if (Tables.Mounts == nullptr)

@@ -23,6 +23,8 @@
 #include "Reflect/ScopedTestTypes.h"
 #include "TestGame/TestGame.h"
 
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRef.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Registry/Journal.h"
@@ -137,6 +139,26 @@ FRT_REFLECT_STRUCT(renametest::SRowOld, meta::TableRow)
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(renametest::SRowNew, meta::TableRow, meta::FormerTypeNames("RenameTest.Row"))
 	FRT_FIELD(Count)
+FRT_REFLECT_END()
+
+// A loadout whose reference wants a weapon, for an expected type a process without the types cannot keep (REF003).
+namespace expecttest
+{
+struct SWeapon { int32 Damage = 1; };
+struct SArmor { int32 Armor = 1; };
+struct SLoadout { assets::TSoftAssetRef<SWeapon> Primary; };
+}
+FRT_DECLARE_TYPE(expecttest::SWeapon, "ExpectTest.Weapon");
+FRT_DECLARE_TYPE(expecttest::SArmor, "ExpectTest.Armor");
+FRT_DECLARE_TYPE(expecttest::SLoadout, "ExpectTest.Loadout");
+FRT_REFLECT_STRUCT(expecttest::SWeapon, meta::DataAsset)
+	FRT_FIELD(Damage)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(expecttest::SArmor, meta::DataAsset)
+	FRT_FIELD(Armor)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(expecttest::SLoadout, meta::DataAsset)
+	FRT_FIELD(Primary)
 FRT_REFLECT_END()
 
 // The same pair again under names no other test registers, for the in-process rename (a released type renamed from a
@@ -598,6 +620,85 @@ TEST(RegistryTypeTablesTest, ATypeRenamedByAReloadInThisProcessMarksItsRecordsLo
 	EXPECT_FALSE(HasAnyFlags(rowFlags(loaded.Live()), Redirect));
 	EXPECT_FALSE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Crate.frt"), ERecordFlags::StaleTags)) << "bound with its tags";
 	EXPECT_EQ(GetIntTag(loaded.Live(), "/Project/Crate.frt", "Size"), 4);
+	std::filesystem::remove_all(dir, ec);
+}
+
+
+/**
+ * An edge's expected type survives a process that lacks the type (review finding): Loadout.Primary wants a weapon and
+ * names an armor (REF003). A snapshot of it is loaded where no module registered the types (the records wait pending, the
+ * edge's expected type cannot be named) and written again from there, so that file stores the edge with no expected type.
+ * Binding the pending records when the types register restores the expected type from the field and checks the record
+ * and its referrers again: REF003 is back with no Analyze. A process that has the types and loads the file written
+ * without them restores it at the decode.
+ */
+TEST(RegistryTypeTablesTest, AnExpectedTypeLostWhereItsTypeWasMissingComesBackWhenTheTypeRegistersAndRef003IsReported)
+{
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Типи {} {}", platform::GetCurrentProcessId(), "expected").ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir, ec);
+	const std::filesystem::path first = dir / "First.snapshot";
+	const std::filesystem::path second = dir / "Second.snapshot";
+	const SGuid projectId = SGuid::NewRandom();
+	const MountId mounts[] = { ProjectMountId };
+	const auto ref003 = [] (const CRegistryView& View)
+	{
+		return registry_test::GetDiagnostics(View, FindRecord(View, "/Project/Loadout.frt"), Ref003).size();
+	};
+	const auto load = [&] (CRegistryStore& Store, const std::filesystem::path& Path)
+	{
+		const SSnapshotSource sources[] = { SSnapshotSource { Path, projectId, false, 0u } };
+		(void)LoadSnapshots(Store, sources, MakeMountsDelta().Mounts);
+	};
+	using TTypes = std::initializer_list<const reflect::STypeDesc*>;
+	const TTypes descs { test::TypeDescOf<expecttest::SWeapon>(), test::TypeDescOf<expecttest::SArmor>(), test::TypeDescOf<expecttest::SLoadout>() };
+	{
+		const test::CScopedTestTypes types(descs);
+		ASSERT_TRUE(types.IsRegistered());
+		CRegistryStore store;
+		SRegistryDelta delta = MakeProjectMountDelta();
+		AddDataAsset(delta, "/Project/Armor.frt", test::CScopedTestTypes::Find<expecttest::SArmor>(), { MakeIntTag("Armor", 3) });
+		AddDataAsset(delta, "/Project/Loadout.frt", test::CScopedTestTypes::Find<expecttest::SLoadout>());
+		SEdgeDecl primary;
+		primary.TargetPath = "/Project/Armor.frt";
+		primary.Flags = EDepFlags::Declared;
+		primary.FieldPath = "Primary";
+		primary.ExpectedType = test::CScopedTestTypes::Find<expecttest::SWeapon>();   // as the gatherer sets it
+		delta.RecordUpserts.back().Edges.push_back(primary);
+		store.Commit(std::move(delta));
+		ASSERT_EQ(ref003(store.Live()), 1u) << "an armor is no weapon";
+		FString error;
+		ASSERT_TRUE(WriteSnapshot(store.Live(), mounts, first, projectId, 0u, &error)) << error.CStr();
+	}
+
+	CRegistryStore without;
+	load(without, first);
+	ASSERT_GT(without.GetPendingCount(), 0u) << "no module registered the types";
+	EXPECT_EQ(ref003(without.Live()), 0u);
+	{
+		FString error;
+		ASSERT_TRUE(WriteSnapshot(without.Live(), mounts, second, projectId, 0u, &error)) << error.CStr();
+	}
+
+	const test::CScopedTestTypes types(descs);
+	ASSERT_TRUE(types.IsRegistered());
+	const SStoreTypeRefresh refresh = without.RefreshAllTypeTables();
+	EXPECT_GE(refresh.Bound, 2u);
+	EXPECT_TRUE(refresh.StaleFiles.empty()) << "bound with their tags: nothing to analyze";
+	EXPECT_EQ(ref003(without.Live()), 1u) << "the expected type restored at binding, the record checked again";
+	bool bExpected = false;
+	for (const SDependencyView& dependency : registry_test::GetDependencies(without.Live(), FindRecord(without.Live(), "/Project/Loadout.frt")))
+	{
+		bExpected = bExpected || dependency.ExpectedType == test::CScopedTestTypes::Find<expecttest::SWeapon>();
+	}
+	EXPECT_TRUE(bExpected);
+
+	CRegistryStore with;
+	load(with, second);
+	EXPECT_EQ(with.GetPendingCount(), 0u);
+	EXPECT_EQ(ref003(with.Live()), 1u) << "the file written without the types: the decode names the expected type again";
 	std::filesystem::remove_all(dir, ec);
 }
 

@@ -5,6 +5,7 @@
 #include "Assets/RecordFrames.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Registry/RegistryBinary.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Reflect/TypeRegistry.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
@@ -443,6 +444,7 @@ bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert&
 		}
 		edge.ExpectedType = expected != 0u && Types[expected - 1u].Reflected ? *Types[expected - 1u].Reflected : reflect::InvalidTypeId;
 	}
+	RestoreExpectedTypes(Out);   // an expected type this process cannot name, or stored as none, named by the field again
 	uint32 aliasCount = 0u;
 	if (!ReadTexts(Reader, Out.Companions) || !ReadCount(Reader, 24u, aliasCount))
 	{

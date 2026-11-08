@@ -4211,6 +4211,13 @@ public:
 				edgeRow.Flags = edge.Flags & ~EDepFlags::Unresolved;
 				edgeRow.ExpectedType = edge.ExpectedType < resolved.Reflected.size() && resolved.Reflected[edge.ExpectedType] >= 0
 					? static_cast<reflect::TypeId>(resolved.Reflected[edge.ExpectedType]) : reflect::InvalidTypeId;
+				if (edgeRow.ExpectedType == reflect::InvalidTypeId && HasAnyFlags(edgeRow.Flags, EDepFlags::Declared) && !fieldPath.IsEmpty())
+				{
+					// Written where the expected type was missing (stored as none): the field's reference names it here.
+					const bool bRow = edgeRow.FromSub != 0u;
+					const reflect::TypeId source = bRow ? subs.Type[firstSub + edgeRow.FromSub - 1u] : assets.Type[row];
+					edgeRow.ExpectedType = FindReferenceTarget(source, fieldPath, bRow);
+				}
 				const std::span<const SEdgeRow> kept(edges.data() + edgeBegin, edges.size() - edgeBegin);
 				if (unique.Add(edgeRow, kept))
 				{
@@ -5435,7 +5442,7 @@ private:
 	 */
 	const std::vector<reflect::TypeId>& FindAllowedTypes (reflect::TypeId SourceType, uint32 FieldPathName, bool bRowSource)
 	{
-		const FStringView path = StripRowHead(T.Names.Get(FieldPathName), bRowSource);
+		const FStringView path = StripRowFieldHead(T.Names.Get(FieldPathName), bRowSource);
 		TStringMap<std::vector<reflect::TypeId>>& cache = AllowedTypesCache[SourceType];
 		const auto found = cache.find(path);
 		if (found != cache.end())
@@ -5445,48 +5452,7 @@ private:
 		return cache.emplace(FString(path), ComputeAllowedTypes(SourceType, path)).first->second;
 	}
 
-	// A row's field path without its "Rows.<key>" or "Defaults" head (a row's or a table default's field of its row type).
-	[[nodiscard]] static FStringView StripRowHead (FStringView Path, bool bRowSource) noexcept
-	{
-		if (!bRowSource)
-		{
-			return Path;
-		}
-		constexpr FStringView Rows = "Rows.";
-		constexpr FStringView Defaults = "Defaults";
-		if (Path.StartsWith(Rows))
-		{
-			const FStringView rest = Path.RightChop(Rows.Len());
-			const uint32 dot = rest.Find('.');
-			return dot == FStringView::NotFound ? FStringView() : rest.RightChop(dot + 1u);
-		}
-		if (Path == Defaults)
-		{
-			return FStringView();
-		}
-		if (Path.StartsWith(Defaults) && Path.Len() > Defaults.Len() && Path.GetData()[Defaults.Len()] == '.')
-		{
-			return Path.RightChop(Defaults.Len() + 1u);
-		}
-		return Path;
-	}
-
-	static std::vector<FStringView> SplitFieldPath (FStringView Path)
-	{
-		std::vector<FStringView> segments;
-		uint32 start = 0u;
-		for (uint32 i = 0u; i <= Path.Len(); ++i)
-		{
-			if (i == Path.Len() || Path.GetData()[i] == '.')
-			{
-				segments.push_back(Path.Mid(start, i - start));
-				start = i + 1u;
-			}
-		}
-		return segments;
-	}
-
-	// FieldPath: the path in SourceType (StripRowHead's for a row).
+	// FieldPath: the path in SourceType (StripRowFieldHead's for a row).
 	static std::vector<reflect::TypeId> ComputeAllowedTypes (reflect::TypeId SourceType, FStringView FieldPath)
 	{
 		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
@@ -5495,27 +5461,9 @@ private:
 		{
 			return {};
 		}
-		const std::vector<FStringView> segments = SplitFieldPath(FieldPath);
-		for (const reflect::SReferenceInfo& reference : info->References)
+		if (const reflect::SReferenceInfo* match = FindReferenceField(*info, FieldPath); match != nullptr)
 		{
-			const std::vector<FStringView> fields = SplitFieldPath(reference.Path);
-			uint32 matched = 0u;
-			bool bFailed = false;
-			for (uint32 i = 0u; i < segments.size() && !bFailed; ++i)
-			{
-				if (matched < fields.size() && segments[i] == fields[matched])
-				{
-					++matched;
-				}
-				else if (matched == 0u)
-				{
-					bFailed = true;   // a path starts with a field of the record type
-				}
-			}
-			if (bFailed || matched != fields.size() || segments.empty() || segments.back() != fields.back())
-			{
-				continue;
-			}
+			const reflect::SReferenceInfo& reference = *match;
 			// The field's owner struct, through the FieldPath (base steps, containers' element types).
 			const reflect::STypeInfo* owner = info;
 			for (size_t i = 0u; owner != nullptr && i < reference.FieldPath.size(); ++i)
@@ -6437,6 +6385,7 @@ public:
 		uint32 bound = 0u;
 		std::unordered_set<uint32> owners;
 		std::unordered_set<uint32> staleOwners;
+		std::unordered_set<uint32> boundOwners;   // a record or a sub-entry of it moved to its type
 		for (const auto& [id64, entry] : entries)
 		{
 			const ERecordFlags added = GetPendingAddedFlags(T.Pending.get(), id64);
@@ -6480,6 +6429,7 @@ public:
 				SetPendingAdded(id64, added & ~ERecordFlags::Schemaless);
 				UpdatePrimary(owner, false);   // its reflected type may give it a primary alias
 			}
+			boundOwners.insert(owner);
 			if (throughRedirect[entry.Type] != 0u)
 			{
 				// Bound through a FormerTypeName (the type was renamed since its tags were gathered): the record is read
@@ -6510,7 +6460,59 @@ public:
 			}
 		}
 		FlagStale(staleOwners, OutStale);
+		std::vector<uint32> rebound(boundOwners.begin(), boundOwners.end());
+		std::sort(rebound.begin(), rebound.end());
+		for (const uint32 owner : rebound)
+		{
+			RestoreExpectedTypes(owner);
+			// Its type changed from frt.Unknown: its own references (REF003, DATA005, REF009) and its referrers', which compare
+			// their targets' types, are checked again (FinishTypeNames).
+			MarkDirty(owner);
+			MarkReferrersDirty(owner, false);
+		}
 		return bound;
+	}
+
+	/**
+	 * The expected types of a record's declared edges that hold none, from the reference fields their field paths name in
+	 * the record's type or their row's row type (FindReferenceTarget, what the gatherer set): a record decoded while its
+	 * type was missing lost them (a snapshot or journal stores them by type name, and the edge cannot hold a name it cannot
+	 * resolve), and binding the record brings them back without an Analyze.
+	 */
+	void RestoreExpectedTypes (uint32 Row)
+	{
+		bool bChanged = false;
+		ForEachLiveEdge(T, Row, [&] (uint32 EdgeRef)
+		{
+			const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
+			if (edge.ExpectedType != reflect::InvalidTypeId || edge.FieldPath == InvalidRow || !HasAnyFlags(edge.Flags, EDepFlags::Declared))
+			{
+				return;
+			}
+			const bool bRow = edge.FromSub != 0u && edge.FromSub <= T.Assets.NumSubs[Row];
+			const reflect::TypeId source = bRow ? T.SubEntries.Type[T.Assets.FirstSub[Row] + edge.FromSub - 1u] : T.Assets.Type[Row];
+			const reflect::TypeId expected = FindReferenceTarget(source, T.Names.Get(edge.FieldPath), bRow);
+			if (expected == reflect::InvalidTypeId)
+			{
+				return;
+			}
+			SEdgeRow updated = edge;
+			updated.ExpectedType = expected;
+			if ((EdgeRef & OverflowEdgeBit) != 0u)
+			{
+				T.Graph.OverflowEdges.Set(EdgeRef & ~OverflowEdgeBit, updated, Epoch);
+			}
+			else
+			{
+				T.Graph.BaseEdges.Set(EdgeRef, updated, Epoch);
+			}
+			bChanged = true;
+		});
+		if (bChanged)
+		{
+			W.EdgeDeclHashes.erase(Row);   // its edges are no longer exactly what its last declarations made
+			EdgesChanged.insert(Row);
+		}
 	}
 
 	/**
@@ -6520,7 +6522,7 @@ public:
 	 */
 	void FinishTypeNames ()
 	{
-		if (TouchedPrimaryKeys.empty())
+		if (TouchedPrimaryKeys.empty() && DirtyRecords.empty())
 		{
 			return;
 		}
