@@ -52,8 +52,6 @@ using reflect::TypeId;
 
 constexpr uint32 MaxPlanDepth = 16u;         // nested struct levels the plan follows (a struct holding arrays of itself)
 constexpr uint32 MaxLayers = 4u;
-constexpr uint32 MaxRowKeyLength = 63u;
-constexpr uint32 NativeIdTextLength = 17u;   // '$' + 16 hex digits
 constexpr FStringLiteral NativeIdKey = "$id";
 
 [[nodiscard]] bool IsContainerKind (EKind Kind) noexcept
@@ -69,42 +67,6 @@ constexpr FStringLiteral NativeIdKey = "$id";
 [[nodiscard]] bool IsRowReferenceKind (EKind Kind) noexcept
 {
 	return Kind == EKind::RowRef || Kind == EKind::SoftRowRef;
-}
-
-// §3.6: [A-Za-z_][A-Za-z0-9_.-]{0,62}.
-[[nodiscard]] bool IsValidRowKey (FStringView Key) noexcept
-{
-	if (Key.IsEmpty() || Key.Len() > MaxRowKeyLength || !(ascii::IsAlpha(Key[0]) || Key[0] == '_'))
-	{
-		return false;
-	}
-	for (uint32 i = 1u; i < Key.Len(); ++i)
-	{
-		const char ch = Key[i];
-		if (!(ascii::IsAlnum(ch) || ch == '_' || ch == '.' || ch == '-'))
-		{
-			return false;
-		}
-	}
-	return true;
-}
-
-// "$3f9c0a7e5d21b864" -> the id; nullopt for anything else.
-[[nodiscard]] std::optional<uint64> ParseNativeId (FStringView Text) noexcept
-{
-	if (Text.Len() != NativeIdTextLength || Text[0] != '$')
-	{
-		return std::nullopt;
-	}
-	const FStringView digits = Text.RightChop(1u);
-	for (uint32 i = 0u; i < digits.Len(); ++i)
-	{
-		if (!ascii::IsHexDigit(digits[i]))
-		{
-			return std::nullopt;
-		}
-	}
-	return digits.ToUInt64(16u);
 }
 
 [[nodiscard]] int64 SignExtend (uint64 Bits, EKind Kind) noexcept
@@ -171,23 +133,50 @@ public:
 		(void)AddStruct(Root, path, 0u);
 		TagByPath.clear();
 		ReferenceByPath.clear();
+		Visiting.clear();
+		UntaggedOf.clear();
 	}
 
 	std::vector<SPlanStruct> Structs;   // [0]: the root type's
 	uint32 FieldCount = 0u;
 
 private:
+	/**
+	 * A struct reached again below itself (a node holding arrays of nodes) is the registry's re-entry rule
+	 * (TypeRegistry.cpp: its tag and reference paths stop there): below it the plan serves only the walk's checks
+	 * (Required, enum values, value shapes), so one untagged plan per type stands for every re-entry, its own nested
+	 * structs untagged the same way. The plan stays linear in the number of fields (a cycle points back to a plan already
+	 * made; the walk follows the document's data, which is finite, and stops at MaxPlanDepth).
+	 */
 	int32 AddStruct (TypeId Type, std::vector<uint16>& Path, uint32 Depth)
 	{
 		const int32 index = static_cast<int32>(Structs.size());
 		Structs.emplace_back().Type = Type;
+		Visiting.push_back(Type);
 		std::vector<SPlanField> fields;
-		AddFields(Type, Path, Depth, fields);
+		AddFields(Type, &Path, Depth, fields);
+		Visiting.pop_back();
 		Structs[static_cast<size_t>(index)].Fields = std::move(fields);
 		return index;
 	}
 
-	void AddFields (TypeId Owner, std::vector<uint16>& Path, uint32 Depth, std::vector<SPlanField>& Out)
+	int32 AddUntaggedStruct (TypeId Type)
+	{
+		if (const auto it = UntaggedOf.find(Type); it != UntaggedOf.end())
+		{
+			return it->second;
+		}
+		const int32 index = static_cast<int32>(Structs.size());
+		Structs.emplace_back().Type = Type;
+		UntaggedOf.emplace(Type, index);
+		std::vector<SPlanField> fields;
+		AddFields(Type, nullptr, 0u, fields);
+		Structs[static_cast<size_t>(index)].Fields = std::move(fields);
+		return index;
+	}
+
+	// Path null: an untagged plan (below a re-entry), whose fields carry no tag key or reference.
+	void AddFields (TypeId Owner, std::vector<uint16>* Path, uint32 Depth, std::vector<SPlanField>& Out)
 	{
 		const STypeInfo* info = Types.Get(Owner);
 		if (info == nullptr || info->Kind != EKind::Struct)
@@ -196,9 +185,15 @@ private:
 		}
 		if (info->Base != reflect::InvalidTypeId)
 		{
-			Path.push_back(reflect::FieldPathBaseStep);
+			if (Path != nullptr)
+			{
+				Path->push_back(reflect::FieldPathBaseStep);
+			}
 			AddFields(info->Base, Path, Depth, Out);
-			Path.pop_back();
+			if (Path != nullptr)
+			{
+				Path->pop_back();
+			}
 		}
 		for (uint32 i = 0u; i < info->Fields.size(); ++i)
 		{
@@ -207,7 +202,10 @@ private:
 			{
 				continue;
 			}
-			Path.push_back(static_cast<uint16>(i));
+			if (Path != nullptr)
+			{
+				Path->push_back(static_cast<uint16>(i));
+			}
 			SPlanField plan;
 			plan.Field = &field;
 			plan.Owner = Owner;
@@ -216,31 +214,46 @@ private:
 			reflect::SWalkOptions options;
 			options.Registry = const_cast<CTypeRegistry*>(&Types);
 			plan.Unit = reflect::GetMergeUnit(field.Type, field.Flags, !field.KeyField.IsEmpty(), options);
-			if (const auto tag = TagByPath.find(Path); tag != TagByPath.end())
+			if (Path != nullptr)
 			{
-				plan.Tag = tag->second;
-			}
-			if (const auto reference = ReferenceByPath.find(Path); reference != ReferenceByPath.end())
-			{
-				plan.Reference = reference->second;
+				if (const auto tag = TagByPath.find(*Path); tag != TagByPath.end())
+				{
+					plan.Tag = tag->second;
+				}
+				if (const auto reference = ReferenceByPath.find(*Path); reference != ReferenceByPath.end())
+				{
+					plan.Reference = reference->second;
+				}
 			}
 			TypeId leaf = field.Type;
 			for (uint32 guard = 0u; guard < reflect::MaxWalkDepth && leaf != reflect::InvalidTypeId && IsContainerKind(Types.Get(leaf)->Kind); ++guard)
 			{
 				leaf = Types.Get(leaf)->Element;
 			}
-			if (leaf != reflect::InvalidTypeId && Types.Get(leaf)->Kind == EKind::Struct && Depth + 1u < MaxPlanDepth)
+			if (leaf != reflect::InvalidTypeId && Types.Get(leaf)->Kind == EKind::Struct)
 			{
-				plan.Struct = AddStruct(leaf, Path, Depth + 1u);
+				if (Path == nullptr || std::find(Visiting.begin(), Visiting.end(), leaf) != Visiting.end())
+				{
+					plan.Struct = AddUntaggedStruct(leaf);
+				}
+				else if (Depth + 1u < MaxPlanDepth)
+				{
+					plan.Struct = AddStruct(leaf, *Path, Depth + 1u);
+				}
 			}
 			Out.push_back(plan);
-			Path.pop_back();
+			if (Path != nullptr)
+			{
+				Path->pop_back();
+			}
 		}
 	}
 
 	const CTypeRegistry& Types;
 	std::map<std::vector<uint16>, int32> TagByPath;
 	std::map<std::vector<uint16>, int32> ReferenceByPath;
+	std::vector<TypeId> Visiting;                   // the structs on the path being planned (the re-entry rule)
+	std::unordered_map<TypeId, int32> UntaggedOf;   // each type's untagged plan, made once
 };
 
 
@@ -299,13 +312,22 @@ public:
 			{
 				continue;
 			}
-			const SFieldInfo* field = reflect::FindSerializedField(Types, StructType, child.Key);
+			bool bFormer = false;
+			const SFieldInfo* field = reflect::FindSerializedField(Types, StructType, child.Key, &bFormer);
 			const uint32 length = PushPath(child.Key);
 			if (field == nullptr)
 			{
 				const STypeInfo* type = Types.Get(StructType);
 				Report(ESeverity::Warning, Type003, child.KeyLine, child.KeyColumn,
 					FString::Format("'{}' is no field of {}: preserved and written back", child.Key, type != nullptr ? type->Name : FStringView("?")));
+			}
+			else if (bFormer && Map.FindChild(field->Name).IsValid())
+			{
+				// The field's current name stands beside it, so it is read and no upgrader renames this key (Upgrade.cpp):
+				// an unknown key the writer keeps.
+				Report(ESeverity::Warning, Type003, child.KeyLine, child.KeyColumn,
+					FString::Format("'{}' is a former name of '{}', which stands beside it: '{}' is read, '{}' is preserved and written back", child.Key,
+						field->Name, field->Name, child.Key));
 			}
 			else
 			{
@@ -1171,10 +1193,7 @@ void GatherTable (const CTypeRegistry& Types, TypeId RowType, HDataNode Root, co
 		Out.bComputedTagsDeferred = true;
 		Out.Flags |= ERecordFlags::TagsPending;
 	}
-	TStringMapIgnoreCase<FString> keys;
-	std::unordered_map<uint64, FString> ids;
-	keys.reserve(rows.GetCount());
-	ids.reserve(rows.GetCount());
+	importers::CTableRowIds rowIds(rows.GetCount());
 	Out.SubEntries.reserve(Out.SubEntries.size() + rows.GetCount());
 	validation::CUniqueValues unique;
 	FString prefix;
@@ -1182,17 +1201,8 @@ void GatherTable (const CTypeRegistry& Types, TypeId RowType, HDataNode Root, co
 	{
 		prefix = "Rows.";
 		prefix += child.Key;
-		if (!IsValidRowKey(child.Key))
+		if (!rowIds.AcceptKey(child.Key, child.KeyLine, child.KeyColumn, prefix.View(), In, Out.Diagnostics))
 		{
-			report(ESeverity::Error, Row001, child.KeyLine, child.KeyColumn, prefix.View(),
-				FString::Format("the row key '{}' is not [A-Za-z_][A-Za-z0-9_.-]{{0,62}}: the row is not registered", child.Key));
-			continue;
-		}
-		const auto [caseTwin, bNewKey] = keys.try_emplace(FString(child.Key), FString(child.Key));
-		if (!bNewKey)
-		{
-			report(ESeverity::Error, Row001, child.KeyLine, child.KeyColumn, prefix.View(),
-				FString::Format("the row keys '{}' and '{}' differ only in case: the second is not registered", caseTwin->second, child.Key));
 			continue;
 		}
 		if (!child.Value.IsMap() && !child.Value.IsNull())
@@ -1201,28 +1211,14 @@ void GatherTable (const CTypeRegistry& Types, TypeId RowType, HDataNode Root, co
 				FString::Format("the row '{}' is no map of {}'s fields: it is not registered", child.Key, row->Name));
 			continue;
 		}
-		uint64 subId = MakeSubId(FString::Format("row:{}", child.Key));
-		ERecordFlags flags = ERecordFlags::None;
-		const HDataNode pin = child.Value.IsMap() ? child.Value.FindChild(NativeIdKey) : HDataNode();
-		if (pin.IsValid() && !pin.IsNull())
+		const std::optional<importers::CTableRowIds::SRowId> rowId = rowIds.AssignId(child.Key, child.KeyLine, child.KeyColumn,
+			child.Value.IsMap() ? child.Value.FindChild(NativeIdKey) : HDataNode(), prefix.View(), In, Out.Diagnostics);
+		if (!rowId.has_value())
 		{
-			const std::optional<uint64> pinned = pin.IsScalar() ? ParseNativeId(pin.GetText()) : std::nullopt;
-			if (!pinned)
-			{
-				report(ESeverity::Error, Row001, pin.GetLine(), pin.GetColumn(), FString::Format("{}.$id", prefix).View(),
-					FString::Format("the row '{}' has a malformed $id pin (expected $ and 16 hex digits): the row is not registered", child.Key));
-				continue;
-			}
-			subId = *pinned != 0u ? *pinned : 1u;
-			flags |= ERecordFlags::PinnedId;
-		}
-		const auto [existing, bNewId] = ids.try_emplace(subId, FString(child.Key));
-		if (!bNewId)
-		{
-			report(ESeverity::Error, Row001, child.KeyLine, child.KeyColumn, prefix.View(),
-				FString::Format("the rows '{}' and '{}' have the same id {:016x}: the second is not registered", existing->second, child.Key, subId));
 			continue;
 		}
+		const uint64 subId = rowId->SubId;
+		const ERecordFlags flags = rowId->bPinned ? ERecordFlags::PinnedId : ERecordFlags::None;
 
 		SSubEntryDecl& sub = Out.SubEntries.emplace_back();
 		sub.Label = FString(child.Key);

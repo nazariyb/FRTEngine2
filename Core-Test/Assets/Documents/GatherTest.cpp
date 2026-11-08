@@ -463,3 +463,110 @@ TEST(GatherTest, AComponentTypeIsSearchableOnlyWhereItSaysAndNeverADocumentsType
 	EXPECT_TRUE(route.Problem.View().Contains("component")) << route.Problem.CStr();
 	EXPECT_EQ(route.Type, reflect::InvalidTypeId);
 }
+
+
+// ---- Edge flags, former names beside current ones, a struct that holds arrays of itself ----
+
+namespace gathertest
+{
+// References under EditorOnly and NoCook fields: their edges are EditorOnly, a plain one's is not (SReferenceInfo::Flags,
+// an enclosing field's flags included).
+struct SToolBits
+{
+	assets::TSoftAssetRef<graphics::STexture> Preview;
+};
+
+struct SEditorRefs
+{
+	assets::TAssetRef<graphics::STexture> Plain;
+	assets::TAssetRef<graphics::STexture> Thumbnail;
+	SToolBits Tools;
+	int32 Damage = 1;
+};
+
+// A behaviour-tree node: three arrays of itself, so a plan that followed every path to MaxPlanDepth would hold 3^16
+// structs.
+struct SNode
+{
+	FString Title;
+	TArray<SNode> Children;
+	TArray<SNode> OnFail;
+	TArray<SNode> OnDone;
+	assets::TSoftAssetRef<graphics::STexture> Icon;
+};
+}
+
+FRT_DECLARE_TYPE(gathertest::SToolBits, "GatherTest.ToolBits");
+FRT_DECLARE_TYPE(gathertest::SEditorRefs, "GatherTest.EditorRefs");
+FRT_DECLARE_TYPE(gathertest::SNode, "GatherTest.Node");
+FRT_REFLECT_STRUCT(gathertest::SToolBits)
+	FRT_FIELD(Preview)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(gathertest::SEditorRefs, meta::DataAsset)
+	FRT_FIELD(Plain)
+	FRT_FIELD(Thumbnail, meta::EditorOnly)
+	FRT_FIELD(Tools, meta::NoCook)
+	FRT_FIELD(Damage, meta::FormerNames("OldDamage"))
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(gathertest::SNode, meta::DataAsset)
+	FRT_FIELD(Title)
+	FRT_FIELD(Children)
+	FRT_FIELD(OnFail)
+	FRT_FIELD(OnDone)
+	FRT_FIELD(Icon)
+FRT_REFLECT_END()
+
+
+TEST(GatherTest, AReferenceUnderAnEditorOnlyOrNoCookFieldIsAnEditorOnlyEdge)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<gathertest::SEditorRefs>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const SAnalyzeResult result = Gather(test::CScopedTestTypes::Find<gathertest::SEditorRefs>(), reflect::InvalidTypeId, FString::Format(
+		"$type: GatherTest.EditorRefs\nPlain: {{ $asset: {} }}\nThumbnail: {{ $asset: {} }}\nTools:\n  Preview: {{ $asset: {} }}\n",
+		IconGuid, UpgradeGuid, AmmoGuid).View());
+	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+	const SEdgeDecl* plain = FindEdge(result, "Plain");
+	const SEdgeDecl* thumbnail = FindEdge(result, "Thumbnail");
+	const SEdgeDecl* preview = FindEdge(result, "Tools.Preview");
+	ASSERT_NE(plain, nullptr);
+	ASSERT_NE(thumbnail, nullptr);
+	ASSERT_NE(preview, nullptr) << "the reference inside the NoCook struct";
+	EXPECT_FALSE(HasAnyFlags(plain->Flags, EDepFlags::EditorOnly));
+	EXPECT_TRUE(HasAnyFlags(thumbnail->Flags, EDepFlags::EditorOnly)) << "its own field is EditorOnly";
+	EXPECT_TRUE(HasAnyFlags(thumbnail->Flags, EDepFlags::Hard));
+	EXPECT_TRUE(HasAnyFlags(preview->Flags, EDepFlags::EditorOnly)) << "an enclosing field is NoCook";
+	EXPECT_FALSE(HasAnyFlags(preview->Flags, EDepFlags::Hard));
+}
+
+TEST(GatherTest, AFormerNameWrittenBesideTheCurrentNameIsType003AndTheCurrentNameIsRead)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<gathertest::SEditorRefs>() };
+	const reflect::TypeId type = test::CScopedTestTypes::Find<gathertest::SEditorRefs>();
+	// No upgrader renames a former key that stands beside the current one (Upgrade.cpp): the writer keeps it.
+	const SAnalyzeResult both = Gather(type, reflect::InvalidTypeId, "$type: GatherTest.EditorRefs\nDamage: 5\nOldDamage: 9\n");
+	EXPECT_EQ(IntTag(both.Tags, "Damage"), 5);
+	ASSERT_EQ(WithCode(both, Type003).size(), 1u) << DescribeDiagnostics(both).CStr();
+	EXPECT_EQ(WithCode(both, Type003)[0]->FieldPath, "OldDamage");
+	EXPECT_EQ(WithCode(both, Type003)[0]->Line, 3u);
+
+	// Alone, the former name is the field's.
+	const SAnalyzeResult former = Gather(type, reflect::InvalidTypeId, "$type: GatherTest.EditorRefs\nOldDamage: 9\n");
+	EXPECT_EQ(IntTag(former.Tags, "Damage"), 9);
+	EXPECT_TRUE(WithCode(former, Type003).empty()) << DescribeDiagnostics(former).CStr();
+}
+
+TEST(GatherTest, AStructHoldingArraysOfItselfGathersWithAPlanLinearInItsFields)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<gathertest::SNode>() };
+	ASSERT_TRUE(types.IsRegistered());
+	// Without the re-entry rule this plan alone would be 3^16 structs (gigabytes) for every Analyze of the type.
+	const SAnalyzeResult result = Gather(test::CScopedTestTypes::Find<gathertest::SNode>(), reflect::InvalidTypeId, FString::Format(
+		"$type: GatherTest.Node\nTitle: Root\nIcon: {{ $asset: {} }}\n"
+		"Children:\n  - Title: A\n    OnFail:\n      - Title: B\n        OnDone:\n          - Title: C\n            Nope: 1\n"
+		"OnDone:\n  - Title: D\n", IconGuid).View());
+	EXPECT_NE(FindTag(result.Tags, "Title"), nullptr);
+	ASSERT_NE(FindEdge(result, "Icon"), nullptr);
+	// The walk still checks the keys below the re-entry, at their full depth.
+	ASSERT_EQ(WithCode(result, Type003).size(), 1u) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(WithCode(result, Type003)[0]->Line, 10u);
+}

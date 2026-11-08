@@ -6,6 +6,8 @@
 #include <utility>
 
 #include "Asserts.h"
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetId.h"
 #include "BuildConfig.h"
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Pipeline/Importers/DocumentImporter.h"
@@ -13,6 +15,7 @@
 #include "Containers/StringMap.h"
 #include "Platform/Platform.h"
 #include "Reflect/TypeRegistry.h"
+#include "Unicode/Ascii.h"
 
 
 namespace frt::assets
@@ -45,6 +48,105 @@ const IAssetImporter& GetRawImporter () noexcept
 {
 	static const CRawImporter importer;
 	return importer;
+}
+
+bool IsValidRowKey (FStringView Key) noexcept
+{
+	constexpr uint32 MaxRowKeyLength = 63u;
+	if (Key.IsEmpty() || Key.Len() > MaxRowKeyLength || !(ascii::IsAlpha(Key[0]) || Key[0] == '_'))
+	{
+		return false;
+	}
+	for (uint32 i = 1u; i < Key.Len(); ++i)
+	{
+		const char ch = Key[i];
+		if (!(ascii::IsAlnum(ch) || ch == '_' || ch == '.' || ch == '-'))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+std::optional<uint64> ParseRowIdPin (FStringView Text) noexcept
+{
+	constexpr uint32 PinTextLength = 17u;   // '$' + 16 hex digits
+	if (Text.Len() != PinTextLength || Text[0] != '$')
+	{
+		return std::nullopt;
+	}
+	const FStringView digits = Text.RightChop(1u);
+	for (uint32 i = 0u; i < digits.Len(); ++i)
+	{
+		if (!ascii::IsHexDigit(digits[i]))
+		{
+			return std::nullopt;
+		}
+	}
+	return digits.ToUInt64(16u);
+}
+
+CTableRowIds::CTableRowIds (size_t Rows)
+{
+	Keys.reserve(Rows);
+	Ids.reserve(Rows);
+}
+
+bool CTableRowIds::AcceptKey (FStringView Key, uint32 KeyLine, uint32 KeyColumn, FStringView FieldPath, const SAnalyzeInput& In,
+	std::vector<SDiagnostic>& Out)
+{
+	const auto report = [&] (FString Message)
+	{
+		SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error, std::move(Message), Row001);
+		diagnostic.Line = KeyLine;
+		diagnostic.Column = KeyColumn;
+		diagnostic.FieldPath = FString(FieldPath);
+		Out.push_back(std::move(diagnostic));
+		return false;
+	};
+	if (!IsValidRowKey(Key))
+	{
+		return report(FString::Format("the row key '{}' is not [A-Za-z_][A-Za-z0-9_.-]{{0,62}}: the row is not registered", Key));
+	}
+	const auto [caseTwin, bNewKey] = Keys.try_emplace(FString(Key), FString(Key));
+	if (!bNewKey)
+	{
+		return report(FString::Format("the row keys '{}' and '{}' differ only in case: the second is not registered", caseTwin->second, Key));
+	}
+	return true;
+}
+
+std::optional<CTableRowIds::SRowId> CTableRowIds::AssignId (FStringView Key, uint32 KeyLine, uint32 KeyColumn, reflect::HDataNode Pin,
+	FStringView FieldPath, const SAnalyzeInput& In, std::vector<SDiagnostic>& Out)
+{
+	SRowId id { MakeSubId(FString::Format("row:{}", Key)), false };
+	if (Pin.IsValid() && !Pin.IsNull())
+	{
+		const std::optional<uint64> pinned = Pin.IsScalar() ? ParseRowIdPin(Pin.GetText()) : std::nullopt;
+		if (!pinned)
+		{
+			SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error,
+				FString::Format("the row '{}' has a malformed $id pin (expected $ and 16 hex digits): the row is not registered", Key), Row001);
+			diagnostic.Line = Pin.GetLine();
+			diagnostic.Column = Pin.GetColumn();
+			diagnostic.FieldPath = FString::Format("{}.$id", FieldPath);
+			Out.push_back(std::move(diagnostic));
+			return std::nullopt;
+		}
+		id = SRowId { *pinned != 0u ? *pinned : 1u, true };
+	}
+	const auto [existing, bNewId] = Ids.try_emplace(id.SubId, FString(Key));
+	if (!bNewId)
+	{
+		SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error,
+			FString::Format("the rows '{}' and '{}' have the same id {:016x}: the second is not registered", existing->second, Key, id.SubId), Row001);
+		diagnostic.Line = KeyLine;
+		diagnostic.Column = KeyColumn;
+		diagnostic.FieldPath = FString(FieldPath);
+		Out.push_back(std::move(diagnostic));
+		return std::nullopt;
+	}
+	return id;
 }
 
 SDiagnostic MakeFileDiagnostic (const SAnalyzeInput& In, ESeverity Severity, FString Message, uint32 Code)
