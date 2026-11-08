@@ -116,7 +116,7 @@ FRT_REFLECT_STRUCT(locktest::SWeapon, meta::DataAsset, meta::Base<locktest::SIte
 	meta::FormerTypeNames("LockTest.Gun"), meta::Upgrade(1, &locktest::UpgradeWeapon), meta::Upgrade(2, &locktest::UpgradeWeapon))
 	FRT_FIELD(Damage, meta::FormerNames("BaseDamage", "Dmg"))
 	FRT_FIELD(Grade)
-	FRT_FIELD(FireModes)
+	FRT_FIELD(FireModes, meta::Keyed("Name"))
 	FRT_FIELD(Override)
 	FRT_FIELD(Multipliers)
 	FRT_FIELD(Upgrade)
@@ -163,6 +163,13 @@ SSchemaLockField Field (FStringView Name, std::initializer_list<EKind> Kinds, FS
 		field.FormerNames.emplace_back(former);
 	}
 	return field;
+}
+
+// Field, as a meta::Keyed array keyed by Key.
+SSchemaLockField KeyedField (SSchemaLockField Field, FStringView Key)
+{
+	Field.Keyed = FString(Key);
+	return Field;
 }
 
 SSchemaLockType Type (FStringView Name, ETypeRole Role, uint32 Version, std::vector<SSchemaLockField> Fields,
@@ -357,6 +364,27 @@ TEST(SchemaLockTest, AKindChangeOutsideTheBuiltinConversionsNeedsAVersionBump)
 	EXPECT_EQ(Check(list, with(Field("Damage", { EKind::StringMap, EKind::Int32 }, "StringMap<int32>"))), Paths({ "Game.Weapon.Damage" }));
 }
 
+TEST(SchemaLockTest, AnArrayTurnedKeyedOrPlainOrGivenAnotherKeyIsAKindChange)
+{
+	// A keyed array is a map keyed by its key field in text, a plain one a sequence: files of one cannot be read as the other.
+	const SSchemaLockField name = Field("Name", { EKind::String }, "string");
+	const SSchemaLockField plain = Field("Modes", { EKind::Array, EKind::Struct }, "Array<Game.FireMode>");
+	const SSchemaLockField keyed = KeyedField(plain, "Name");
+	const auto with = [&] (SSchemaLockField Modes, uint32 Version = 1u) { return Lock({ Weapon(Version, { std::move(Modes), name }) }); };
+
+	EXPECT_TRUE(Check(with(keyed), with(keyed)).empty());
+	EXPECT_EQ(Check(with(plain), with(keyed)), Paths({ "Game.Weapon.Modes" }));
+	EXPECT_EQ(Check(with(keyed), with(plain)), Paths({ "Game.Weapon.Modes" }));
+	EXPECT_EQ(Check(with(keyed), with(KeyedField(plain, "Id"))), Paths({ "Game.Weapon.Modes" }));
+	// The message names both forms.
+	std::vector<SDiagnostic> diagnostics;
+	CheckSchemaLock(with(keyed), with(plain), Subject, diagnostics);
+	ASSERT_EQ(diagnostics.size(), 1u);
+	EXPECT_TRUE(diagnostics[0].Message.View().Contains("Array<Struct> keyed by Name to Array<Struct>,")) << diagnostics[0].Message.CStr();
+	// With a version bump (an upgrader converts the files), as for any kind change.
+	EXPECT_TRUE(Check(with(plain), with(keyed, 2u)).empty());
+}
+
 TEST(SchemaLockTest, AFieldsNestedTypeThatChangedIsCheckedUnderTheField)
 {
 	const SSchemaLockField name = Field("Name", { EKind::String }, "string");
@@ -511,7 +539,7 @@ TEST(SchemaLockTest, AFormerNameUsedForTwoThingsIsReported)
 TEST(SchemaLockTest, TheLockTextIsCanonicalAndReadsBackAsTheSameLock)
 {
 	SSchemaLockType weapon = Weapon(3u, { Field("Name", { EKind::String }, "string"),
-		Field("FireModes", { EKind::Array, EKind::Struct }, "Array<Game.FireMode>"),
+		KeyedField(Field("FireModes", { EKind::Array, EKind::Struct }, "Array<Game.FireMode>"), "Name"),
 		Field("Damage", { EKind::Float }, "float", { "BaseDamage", "Dmg" }) });
 	weapon.FormerNames = { FString("Game.Gun") };
 	SSchemaLockType grade = Type("Game.Grade", ETypeRole::Plain, 1u, {});
@@ -537,7 +565,7 @@ TEST(SchemaLockTest, TheLockTextIsCanonicalAndReadsBackAsTheSameLock)
 		"    FormerNames: [ Game.Gun ]\n"
 		"    Fields:\n"
 		"      Damage: { Kind: Float, Type: float, FormerNames: [ BaseDamage, Dmg ] }\n"
-		"      FireModes: { Kind: Array, Elements: [ Struct ], Type: Array<Game.FireMode> }\n"
+		"      FireModes: { Kind: Array, Elements: [ Struct ], Keyed: Name, Type: Array<Game.FireMode> }\n"
 		"      Name: { Kind: String, Type: string }\n");
 
 	SSchemaLock read;
@@ -622,7 +650,9 @@ TEST(SchemaLockTest, TheLiveLockListsTheModulesNamedTypesWithTheirSerializedFiel
 		EXPECT_EQ(*FindField(*weapon, "Damage"), Field("Damage", { EKind::Float }, "float", { "BaseDamage", "Dmg" }));
 		EXPECT_EQ(*FindField(*weapon, "Price"), Field("Price", { EKind::Int32 }, "int32"));
 		EXPECT_EQ(*FindField(*weapon, "Grade"), Field("Grade", { EKind::Enum }, "LockTest.Grade"));
-		EXPECT_EQ(*FindField(*weapon, "FireModes"), Field("FireModes", { EKind::Array, EKind::Struct }, "Array<LockTest.FireMode>"));
+		// meta::Keyed is recorded in every build (the key field is SFieldDesc data, not editor data).
+		EXPECT_EQ(*FindField(*weapon, "FireModes"),
+			KeyedField(Field("FireModes", { EKind::Array, EKind::Struct }, "Array<LockTest.FireMode>"), "Name"));
 		EXPECT_EQ(*FindField(*weapon, "Override"), Field("Override", { EKind::Optional, EKind::Int32 }, "Optional<int32>"));
 		EXPECT_EQ(*FindField(*weapon, "Multipliers"), Field("Multipliers", { EKind::StringMap, EKind::Float }, "StringMap<float>"));
 		EXPECT_EQ(*FindField(*weapon, "Upgrade"), Field("Upgrade", { EKind::SoftAssetRef }, "SoftAssetRef<LockTest.Weapon>"));

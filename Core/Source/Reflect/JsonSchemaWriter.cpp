@@ -16,7 +16,7 @@
 /**
  * The schema is built as a CDataTree (the one tree type; its builder also refuses a key written twice in one object)
  * and printed as indented JSON at the end: strings are the tree's quoted scalars, numbers and booleans its plain ones.
- * The writer exists only with editor data (meta::Keyed's key field, SFieldMeta's Range and Tooltip); a build without
+ * The writer exists only with editor data (SFieldMeta's Range and Tooltip); a build without
  * it refuses to write (WriteJsonSchema).
  */
 namespace frt::reflect
@@ -1005,8 +1005,8 @@ bool WriteJsonSchema (const CTypeRegistry& Registry, const SJsonSchemaOptions& O
 	CSchemaWriter writer(Registry, Options);
 	return writer.Write(Out, OutError);
 #else
-	// Without editor data the registry knows no meta::Keyed key field, Range or Tooltip: the schema would come out
-	// different (keyed arrays as lists) and weaker, and overwrite or fail the committed one depending on the build.
+	// Without editor data the descriptors carry no Range or Tooltip: the schema would come out weaker, and overwrite or
+	// fail the committed one depending on the build.
 	(void)Registry;
 	(void)Options;
 	Out.Clear();
@@ -1014,7 +1014,7 @@ bool WriteJsonSchema (const CTypeRegistry& Registry, const SJsonSchemaOptions& O
 	{
 		*OutError = SDiagnostic {};
 		OutError->Severity = ESeverity::Error;
-		OutError->Message = FString("the JSON Schema is written from editor data (meta::Keyed, Range, Tooltip), which this "
+		OutError->Message = FString("the JSON Schema is written from editor data (Range, Tooltip), which this "
 			"build does not have: run a tool build (Development)");
 	}
 	return false;

@@ -177,7 +177,7 @@ enum class EMergeUnit : uint8
 };
 
 // The unit of a value of type ValueType held by a field with FieldFlags (EFieldFlags::None for a container's element);
-// bKeyed: the field is a meta::Keyed array (its key field known: editor data). An unknown type merges Whole.
+// bKeyed: the field is a meta::Keyed array (SFieldInfo::KeyField, every configuration). An unknown type merges Whole.
 [[nodiscard]] FRT_CORE_API EMergeUnit GetMergeUnit (TypeId ValueType, EFieldFlags FieldFlags, bool bKeyed,
 	const SWalkOptions& Options = {}) noexcept;
 

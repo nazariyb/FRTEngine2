@@ -729,9 +729,7 @@ public:
 		}
 		if (!Node.IsSequence())
 		{
-			Error(Node, Node.IsMap()
-				? FString("expected a sequence, found a map (a keyed array's key field is editor data, absent from this build)")
-				: FString::Format("expected a sequence, found {}", DescribeNode(Node)));
+			Error(Node, FString::Format("expected a sequence, found {}", DescribeNode(Node)));
 			return false;
 		}
 		ops->Clear(Value);

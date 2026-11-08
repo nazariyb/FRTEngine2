@@ -45,7 +45,7 @@ struct SDiagnostic;
  *   meta::Keyed as an object keyed by the key field; a string map as an object; std::optional as its value or null; an
  *   asset or row reference by `$ref` to `$assetRef`/`$rowRef` (each also null); the custom value types by their text
  *   form (frt.Color, frt.Vector2f, frt.Vector3f, frt.Transform, frt.Guid; any other custom type accepts anything).
- * - Editor data (read from the bound descriptor's SFieldMeta and the registry's meta::Keyed key field): meta::Range
+ * - Editor data (read from the bound descriptor's SFieldMeta): meta::Range
  *   becomes `minimum` and `maximum` (on the leaf value below a container), meta::Tooltip a `description` (a `$ref` with
  *   one is wrapped as `allOf: [{ $ref }]`, since draft-07 ignores a `$ref`'s siblings), meta::Required a
  *   `minLength`/`minItems` of 1 on a string or plain array, meta::Deprecated a `deprecationMessage`. A build without

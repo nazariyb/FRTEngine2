@@ -325,7 +325,7 @@ inline constexpr STypeDesc FireModeDesc {
 #if FRT_WITH_EDITOR_DATA
 inline constexpr SFieldMeta DisplayNameMeta { .Tooltip = "Name shown in UI" };
 inline constexpr SFieldMeta DamageMeta { .Unit = "hp", .Min = 0.0, .Max = 1000.0 };
-inline constexpr SFieldMeta FireModesMeta { .KeyField = "Name" };
+inline constexpr SFieldMeta FireModesMeta { .Tooltip = "Keyed by Name" };
 inline constexpr FStringLiteral IconAllowedTypes[] = { "Probe.Texture" };
 inline constexpr SFieldMeta IconMeta { .Ui = EUiHint::AssetThumbnail, .AllowedTypes = IconAllowedTypes };
 inline constexpr SFieldMeta NotesMeta { .Ui = EUiHint::Multiline };
@@ -364,7 +364,7 @@ inline constexpr SFieldDesc WeaponFields[] = {
 		nullptr },
 	SFieldDesc { FStringLiteral("FireModes"), &ContainerOfDesc<TArray<SProbeFireMode>, SProbeFireMode, EKind::Array,
 		TArrayOps<SProbeFireMode>::Ops, FireModeDesc>, offsetof(SProbeWeapon, FireModes), EFieldFlags::None, {}, {},
-		PROBE_META(FireModesMeta) },
+		PROBE_META(FireModesMeta), FStringLiteral("Name") },
 	SFieldDesc { FStringLiteral("Magazines"), &ContainerOfDesc<TArray<int32>, int32, EKind::Array, TArrayOps<int32>::Ops, Int32Desc>,
 		offsetof(SProbeWeapon, Magazines), EFieldFlags::None, {}, {}, nullptr },
 	SFieldDesc { FStringLiteral("Override"), &ContainerOfDesc<std::optional<int32>, int32, EKind::Optional, TOptionalOps<int32>::Ops,
@@ -419,6 +419,8 @@ static_assert(probe::WeaponDesc.Fields[1].FormerNames.size() == 2u);
 static_assert(probe::WeaponDesc.Fields[3].Type->Enum->Entries.size() == 3u);
 static_assert(probe::WeaponDesc.Fields[3].Type->Enum->Entries[2].Value == 2);
 static_assert(probe::WeaponDesc.Fields[5].Type->Element == &probe::FireModeDesc);
+static_assert(probe::WeaponDesc.Fields[5].KeyField.Len() == 4u);   // meta::Keyed("Name"), in every configuration
+static_assert(probe::WeaponDesc.Fields[6].KeyField.Len() == 0u);
 static_assert(probe::WeaponDesc.Fields[9].Type->TargetTypeName.Len() == 13u);
 static_assert(probe::WeaponDesc.Fields[12].Type->Kind == EKind::SoftRowRef);
 static_assert(probe::WeaponDesc.ComputedTags[0].Result == &probe::FloatDesc);
@@ -482,7 +484,7 @@ TEST(DescriptorShapeProbeTest, TheHandWrittenTableDescribesTheStruct)
 	ASSERT_NE(weapon.Fields[1].Meta, nullptr);
 	EXPECT_EQ(weapon.Fields[1].Meta->Max, 1000.0);
 	EXPECT_TRUE(weapon.Fields[1].Meta->UiMin != weapon.Fields[1].Meta->UiMin);   // NoLimit is NaN
-	EXPECT_EQ(FStringView(weapon.Fields[5].Meta->KeyField), "Name");
+	EXPECT_EQ(FStringView(weapon.Fields[5].Meta->Tooltip), "Keyed by Name");
 	EXPECT_EQ(weapon.Fields[10].Meta->AllowedTypes.size(), 1u);
 #else
 	EXPECT_EQ(weapon.Fields[1].Meta, nullptr);

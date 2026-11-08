@@ -152,11 +152,6 @@ struct TPool
 	return true;
 }
 
-[[nodiscard]] bool IsContainerKind (EKind Kind) noexcept
-{
-	return Kind == EKind::Array || Kind == EKind::StringMap || Kind == EKind::Optional;
-}
-
 [[nodiscard]] bool IsReferenceKind (EKind Kind) noexcept
 {
 	return Kind == EKind::AssetRef || Kind == EKind::SoftAssetRef || Kind == EKind::RowRef || Kind == EKind::SoftRowRef;
@@ -742,8 +737,7 @@ bool CFinalizer::CheckStructFields (TypeId Id)
 		}
 	}
 
-#if FRT_WITH_EDITOR_DATA
-	// meta::Keyed("Key"): the element struct has a string field of that name (KeyField exists with editor data only).
+	// meta::Keyed("Key"): the element struct has a string field of that name.
 	for (const SFieldInfo& field : info.Fields)
 	{
 		if (field.KeyField.IsEmpty())
@@ -774,7 +768,6 @@ bool CFinalizer::CheckStructFields (TypeId Id)
 			return false;
 		}
 	}
-#endif
 	return true;
 }
 
@@ -786,7 +779,7 @@ TypeId CFinalizer::FindBrokenType (TypeId Id, uint32 Depth) const noexcept
 	}
 	// The innermost broken type first, so a message names a container's refused reference target.
 	const STypeInfo& info = Info(Id);
-	if (IsContainerKind(info.Kind))
+	if (detail::IsContainerKind(info.Kind))
 	{
 		const TypeId inner = FindBrokenType(info.Element, Depth + 1u);
 		if (inner != InvalidTypeId)
@@ -810,7 +803,7 @@ void CFinalizer::PropagateRefusals ()
 			{
 				continue;
 			}
-			if (IsContainerKind(info.Kind) && FindBrokenType(info.Element, 0u) != InvalidTypeId)
+			if (detail::IsContainerKind(info.Kind) && FindBrokenType(info.Element, 0u) != InvalidTypeId)
 			{
 				Refuse(id);
 				bChanged = true;
@@ -946,7 +939,7 @@ void CFinalizer::DeriveClosure (TypeId Id)
 		}
 		visited[current] = 1u;
 		const STypeInfo& node = Info(current);
-		const bool bHasCode = node.Kind == EKind::Struct || IsContainerKind(node.Kind) || node.Kind == EKind::Custom;
+		const bool bHasCode = node.Kind == EKind::Struct || detail::IsContainerKind(node.Kind) || node.Kind == EKind::Custom;
 		if (bHasCode)
 		{
 			closure.push_back(current);
@@ -1284,7 +1277,7 @@ void CFinalizer::DeriveTagsAndReferences (TypeId Id)
 			}
 			leaf = &level.Desc->Fields[step];
 			TypeId next = level.Fields[step].Type;
-			while (next != InvalidTypeId && IsContainerKind(Info(next).Kind))
+			while (next != InvalidTypeId && detail::IsContainerKind(Info(next).Kind))
 			{
 				next = Info(next).Element;
 			}
@@ -1779,7 +1772,7 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 	char synthesizedBuffer[2u * (MaxNameLength + 1u)];
 	FStringView synthesized;
 	TypeId element = InvalidTypeId;
-	if (IsContainerKind(Desc.Kind))
+	if (detail::IsContainerKind(Desc.Kind))
 	{
 		if (Desc.Element == nullptr || Desc.Container == nullptr)
 		{
@@ -2147,12 +2140,7 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 				bFull = true;
 			}
 			formerNameCursor += static_cast<uint32>(field.FormerNames.size());
-#if FRT_WITH_EDITOR_DATA
-			if (field.Meta != nullptr)
-			{
-				out.KeyField = s.Intern(field.Meta->KeyField, &bFull);
-			}
-#endif
+			out.KeyField = s.Intern(field.KeyField, &bFull);
 		}
 		info.Fields = std::span<const SFieldInfo>(fields, Desc.Fields.size());
 		// The field types after the copies, so a type that reaches itself (an array of itself) finds its own entry.
@@ -2166,7 +2154,7 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 			// A reserved kind, held directly or as a container's element: refused here, so the message names the
 			// type and the field (a nested struct's own field is named when that struct registers).
 			const STypeDesc* held = field.Type;
-			for (uint32 level = 0u; held != nullptr && IsContainerKind(held->Kind) && level <= MaxRegisterDepth; ++level)
+			for (uint32 level = 0u; held != nullptr && detail::IsContainerKind(held->Kind) && level <= MaxRegisterDepth; ++level)
 			{
 				held = held->Element;
 			}
@@ -2344,7 +2332,7 @@ void CTypeRegistry::ReleaseModule (const platform::SModuleImage& Image)
 					bChanged = true;
 				}
 			};
-			if (IsContainerKind(user.Kind))
+			if (detail::IsContainerKind(user.Kind))
 			{
 				rebind(user.Element, desc.Element);
 			}

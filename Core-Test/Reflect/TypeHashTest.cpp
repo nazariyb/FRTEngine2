@@ -288,29 +288,27 @@ TEST(TypeHashTest, TheHashEncodingsAreFrozen)
 	EXPECT_EQ(Hex(pod.Schema().LayoutHash), "668e842f2dae0499e59ab9fe7e4072c17292a512");
 }
 
-TEST(TypeHashTest, AKeyedArrayHashesTheSameCookSchemaLayoutAndDefaultsInEveryBuild)
+TEST(TypeHashTest, AKeyedArrayHashesItsKeyAndSortsItsDefaultsTheSameInEveryBuild)
 {
-	// The key field is editor data (SFieldMeta): only the dev SchemaHash may see it. These values hold in Debug,
-	// Development and Release alike (Release has no editor data), so a cooked chunk's hashes match the runtime's.
+	// The key field is SFieldDesc data in every configuration (meta::Keyed), so every hash includes it and the default
+	// image is sorted by it. These values hold in Debug, Development and Release alike (Release has no editor data), so
+	// a cooked chunk's hashes match the runtime's.
 	FRT_TEST_MEMORY_POOL();
 	const SHashRegistry keyed(TTypeDescOf<hashtest::SKeyedGolden>::Value);
 	ASSERT_TRUE(keyed.Registry->IsBound(keyed.Type)) << FString(keyed.Registry->GetLastErrorText()).CStr();
 	const SSchemaRecord& schema = keyed.Schema();
-	EXPECT_EQ(Hex(schema.SchemaHashCook), "bfc3e369fc1cb4de05f7f16a66066414112596b6");
-	EXPECT_EQ(Hex(schema.LayoutHash), "ef92dac4f976291cadc9b1819c6b30eff5d3c279");
-	EXPECT_EQ(Hex(schema.DefaultsHash), "857d9a5d0273ee52216979776f136ead721b1e2d");
-#if FRT_WITH_EDITOR_DATA
 	EXPECT_EQ(keyed.Registry->Get(keyed.Type)->Fields[0].KeyField, "Name");
-	// The dev variant is the one that says the array is keyed.
 	EXPECT_EQ(Hex(schema.SchemaHashDev), "4e8d8e31a70b6c46bab5d77334c9aafe47595ae0");
-#endif
-	// The default image keeps the elements as the constructor filled them ("burst" first), in every build.
+	EXPECT_EQ(Hex(schema.SchemaHashCook), "0c0b988381d9ab094fa6dba2245fff4ba227fab5");
+	EXPECT_EQ(Hex(schema.LayoutHash), "abceb7507382f81efa0bf9ece3e9294970044f16");
+	EXPECT_EQ(Hex(schema.DefaultsHash), "9e686b8fb9f139cd310785bdb8b2fe87b9f6347b");
+	// The default image holds the elements in key order ("auto" first), though the constructor filled "burst" first.
 	std::vector<uint8> expected;
 	cooked::WriteCount(expected, 2u);
-	cooked::WriteString(expected, "burst");
-	cooked::WriteInteger(expected, 3u, 4u);
 	cooked::WriteString(expected, "auto");
 	cooked::WriteInteger(expected, 9u, 4u);
+	cooked::WriteString(expected, "burst");
+	cooked::WriteInteger(expected, 3u, 4u);
 	cooked::WriteCount(expected, 0u);   // no references
 	const std::span<const uint8> image = keyed.Registry->Get(keyed.Type)->DefaultImage;
 	EXPECT_EQ(std::vector<uint8>(image.begin(), image.end()), expected);

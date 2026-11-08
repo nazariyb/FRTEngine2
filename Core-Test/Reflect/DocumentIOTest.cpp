@@ -153,18 +153,14 @@ TEST(DocumentIOTest, FieldsComeInDescriptorOrderAndKeyedArraysStringMapsAndFlowS
 		"Modes: [Single]\n"
 		"Recoil: { Yaw: 2.0 }\n"
 		"Unknown1: why\n");
-#if FRT_WITH_EDITOR_DATA
 	input += "FireModes:\n  Single: { Rate: 300.0 }\n  Auto:\n    Rate: 900\n";
-#endif
 	FString expected(
 		"$type: WalkTest.Loadout\n"
 		"$version: 3\n"
 		"Modes: [ Single ]\n"
 		"Recoil:\n"
 		"  Yaw: 2\n");
-#if FRT_WITH_EDITOR_DATA
 	expected += "FireModes:\n  Auto: { Rate: 900 }\n  Single: { Rate: 300 }\n";
-#endif
 	expected +=
 		"Counts:\n"
 		"  a: 2\n"
@@ -187,11 +183,7 @@ TEST(DocumentIOTest, FieldsComeInDescriptorOrderAndKeyedArraysStringMapsAndFlowS
 		bTint = bTint || rule.Path == "Tint";
 	}
 	EXPECT_TRUE(bTint);
-#if FRT_WITH_EDITOR_DATA
 	ASSERT_EQ(policy.GetRules().size(), 3u);   // Modes, FireModes.* (a flow struct, each entry), Tint
-#else
-	ASSERT_EQ(policy.GetRules().size(), 2u);
-#endif
 }
 
 TEST(DocumentIOTest, AStructThatReachesItselfIsCanonicalAtEveryDepthItNests)

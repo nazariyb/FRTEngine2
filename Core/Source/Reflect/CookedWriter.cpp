@@ -29,7 +29,29 @@ struct SWriter
 		return Sink.ImportIndex != nullptr ? Sink.ImportIndex(Sink.User, Target, Flags) : 0u;
 	}
 
-	bool Write (TypeId Type, const void* Value, assets::EDepFlags Flags, uint32 Depth)
+	// The key field of a keyed array's element struct (meta::Keyed): its offset in the element, searched up the base chain
+	// (a single non-virtual base sits at offset 0). False when the element has no string field of that name, which
+	// registration refuses.
+	[[nodiscard]] bool FindKeyOffset (TypeId Element, FStringView KeyField, uint32& OutOffset) const noexcept
+	{
+		for (const STypeInfo* level = Registry.Get(Element); level != nullptr && level->Kind == EKind::Struct;
+			level = level->Base != InvalidTypeId ? Registry.Get(level->Base) : nullptr)
+		{
+			for (const SFieldInfo& field : level->Fields)
+			{
+				const STypeInfo* keyType = field.Type != InvalidTypeId ? Registry.Get(field.Type) : nullptr;
+				if (field.Name == KeyField && keyType != nullptr && keyType->Kind == EKind::String
+					&& !HasAnyFlags(field.Flags, EFieldFlags::Transient))
+				{
+					OutOffset = field.Offset;
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	bool Write (TypeId Type, const void* Value, assets::EDepFlags Flags, uint32 Depth, FStringView KeyField = {})
 	{
 		const STypeInfo* info = Registry.Get(Type);
 		if (info == nullptr || Depth > MaxDepth)
@@ -100,7 +122,7 @@ struct SWriter
 				{
 					fieldFlags |= assets::EDepFlags::EditorOnly;
 				}
-				if (!Write(field.Type, static_cast<const uint8*>(Value) + field.Offset, fieldFlags, Depth + 1u))
+				if (!Write(field.Type, static_cast<const uint8*>(Value) + field.Offset, fieldFlags, Depth + 1u, field.KeyField))
 				{
 					return false;
 				}
@@ -120,13 +142,31 @@ struct SWriter
 				WritePresent(Out, count != 0u);
 				return count == 0u || Write(info->Element, ops->GetElement(Value, 0u), Flags, Depth + 1u);
 			}
-			// In the instance's order. A meta::Keyed array is not sorted here: its key field is editor data (SFieldMeta), so a
-			// sort would make the bytes, and DefaultsHash with them, differ between builds with and without editor data.
-			// Key order is the document's (E5's tree-to-cooked walker writes a keyed mapping in its sorted key order).
+			// A plain array in the instance's order; a meta::Keyed array sorted by its key field (byte order), however it was
+			// filled, as the tree-to-cooked walker writes a keyed mapping in its sorted key order.
 			WriteCount(Out, count);
+			std::vector<const void*> elements(count);
 			for (uint32 i = 0u; i < count; ++i)
 			{
-				if (!Write(info->Element, ops->GetElement(Value, i), Flags, Depth + 1u))
+				elements[i] = ops->GetElement(Value, i);
+			}
+			if (!KeyField.IsEmpty())
+			{
+				uint32 keyOffset = 0u;
+				if (!FindKeyOffset(info->Element, KeyField, keyOffset))
+				{
+					return false;
+				}
+				std::stable_sort(elements.begin(), elements.end(), [keyOffset] (const void* A, const void* B)
+				{
+					const FString& keyA = *reinterpret_cast<const FString*>(static_cast<const uint8*>(A) + keyOffset);
+					const FString& keyB = *reinterpret_cast<const FString*>(static_cast<const uint8*>(B) + keyOffset);
+					return keyA.View() < keyB.View();
+				});
+			}
+			for (const void* element : elements)
+			{
+				if (!Write(info->Element, element, Flags, Depth + 1u))
 				{
 					return false;
 				}

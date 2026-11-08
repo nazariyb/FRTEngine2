@@ -30,8 +30,8 @@ struct SDiagnostic;
  * former names; for an enum or flag enum its entry names (files write enums by name, §6.3.3), sorted; and per field -
  * the type's own fields after its base chain's, so what a document of the type holds - the serialized name, the kind,
  * the kinds of the elements below a container (TArray, TStringMap, std::optional) down to the leaf, the field type's
- * registered name ("int32", "Game.FireMode", "Array<Game.FireMode>", "SoftAssetRef<frt.Texture>") and the field's
- * former names. FRT_TRANSIENT members are not serialized and have no entry. Upgrader versions are read from the live
+ * registered name ("int32", "Game.FireMode", "Array<Game.FireMode>", "SoftAssetRef<frt.Texture>"), a keyed array's key
+ * field (meta::Keyed, `Keyed: Name`) and the field's former names. FRT_TRANSIENT members are not serialized and have no entry. Upgrader versions are read from the live
  * registry for the check and never written.
  *
  * The bytes, written by the canonical emitter (§3.7; LF, final newline, no BOM):
@@ -46,7 +46,7 @@ struct SDiagnostic;
  *         FormerNames: [Game.Weapon]
  *         Fields:
  *           Damage: { Kind: Float, Type: float, FormerNames: [BaseDamage] }
- *           FireModes: { Kind: Array, Elements: [Struct], Type: "Array<Game.FireMode>" }
+ *           FireModes: { Kind: Array, Elements: [Struct], Keyed: Name, Type: "Array<Game.FireMode>" }
  *       Game.Grade:
  *         Kind: Enum
  *         Role: Plain
@@ -55,7 +55,8 @@ struct SDiagnostic;
  *
  * Types, fields and entries are sorted by name (ordinal), so the file does not change when C++ members are reordered
  * (which changes nothing in files either, §6.6) and two people adding different types or fields merge cleanly.
- * FormerNames are omitted when empty, Elements for a field that is no container, Entries for a type that is no enum.
+ * FormerNames are omitted when empty, Elements for a field that is no container, Keyed for a field that is no keyed
+ * array, Entries for a type that is no enum.
  *
  * The check (CheckSchemaLock) reports TYPE002, an error, for:
  * - a serialized name gone without a FormerName or an upgrader: a field of a locked type that the live type has neither
@@ -70,7 +71,8 @@ struct SDiagnostic;
  *   unless the field's type went up with an upgrader as above;
  * - a kind change outside the built-in conversion table (reflect::IsBuiltinConversion) without a version bump: the
  *   kind chains of the locked and the live field, with std::optional left out (an optional value is written as the
- *   value), must be equally long and convert pairwise;
+ *   value), must be equally long and convert pairwise, and their key fields must be equal (a keyed array is a map in
+ *   text and a plain one a sequence, so turning one into the other, or changing the key, is a kind change);
  * - a former name reused: a former name of a live type that is also a live type's name or another live type's former
  *   name, a former name of a live field that is also another field's name or former name in the same type, or a former
  *   name the lock holds (of a type, or of a field of a locked type) that the module now uses, as a name or a former
@@ -93,6 +95,7 @@ struct SSchemaLockField
 	// The field's kind first, then each container's element kind down to the leaf: { Int32 }, { Array, Struct },
 	// { Array, Optional, Float }. Never empty.
 	std::vector<EKind> Kinds;
+	FString Keyed;                          // meta::Keyed: a keyed array's key field; empty for any other field
 	FString Type;                           // the field type's registered name
 	std::vector<FString> FormerNames;       // meta::FormerNames, in declaration order
 

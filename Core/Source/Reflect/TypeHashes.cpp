@@ -12,19 +12,18 @@
  * Encoding, fed to BLAKE3 in derive-key mode: u8 and u32/i64 little endian, strings as u32 length + UTF-8 bytes.
  *   type    'T', name, u8 kind, u32 version, [layout: u32 size, u32 alignment], then per kind:
  *           struct    u8 has-base, [base's type], u32 field count, per field: name, u8 EditorOnly (dev, 0 in the cook
- *                     variant, which leaves EditorOnly fields out), key field name (dev variant only; an empty string in
- *                     the cook and layout walks), [layout: u32 offset, u32 size], then the field's type ('O' for an
- *                     FRT_TRANSIENT member, which only the layout walk counts);
+ *                     variant, which leaves EditorOnly fields out), key field name (meta::Keyed; empty for any other
+ *                     field), [layout: u32 offset, u32 size], then the field's type ('O' for an FRT_TRANSIENT member,
+ *                     which only the layout walk counts);
  *           enum      u8 underlying size, u8 signed, u32 entry count, per entry: name, i64 value;
  *           container its element's type;
  *           reference its target's name;
  *           custom    nothing more (the name says the format).
  *   a type met again below itself: 'R' and its name.
  *
- * Only the dev SchemaHash may read editor data (meta::Keyed's key field lives in SFieldMeta, which a build without
- * FRT_WITH_EDITOR_DATA does not have): its consumers (snapshot type tables, DDC keys) are editor builds. The cook
- * SchemaHash, LayoutHash and DefaultsHash are compared between the cooking editor and a Release runtime (§6.6, LOAD005),
- * so they hash nothing a build configuration decides.
+ * The cook SchemaHash, LayoutHash and DefaultsHash are compared between the cooking editor and a Release runtime (§6.6,
+ * LOAD005), so they hash nothing a build configuration decides: the key field is SFieldDesc data in every configuration,
+ * and no walk reads SFieldMeta.
  */
 namespace frt::reflect::hashes
 {
@@ -141,7 +140,7 @@ struct SSchemaWalk
 				}
 				Writer.Str(field.Name);
 				Writer.U8(!bCook && HasAnyFlags(field.Flags, EFieldFlags::EditorOnly) ? 1u : 0u);
-				Writer.Str(bCook || bLayout ? FStringView() : field.KeyField);
+				Writer.Str(field.KeyField);
 				if (bLayout)
 				{
 					Writer.U32(field.Offset);

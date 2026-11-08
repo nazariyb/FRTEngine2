@@ -1,7 +1,7 @@
 // The typed walker of the cooked format (Reflect/CookedWriter.h, design §6.3.3), the one E5's tree-to-cooked walker
-// shares the encoders of: a string map is written in key byte order whatever its hash order, an array (keyed or not) in
-// the instance's order (a keyed array's key field is editor data, so sorting by it here would make the bytes differ
-// between builds with and without it), references through the sink with the flags of their edge (Hard, Row, Bundle on a
+// shares the encoders of: a string map and a meta::Keyed array are written in key byte order whatever order the
+// instance holds (the key field is SFieldDesc data, so every build writes the same bytes), a plain array in the
+// instance's order, references through the sink with the flags of their edge (Hard, Row, Bundle on a
 // soft reference only, EditorOnly from EditorOnly and NoCook fields), import indices as the sink numbers them, a null
 // reference as NullImportIndex without the sink, and EditorOnly fields only in the dev variant.
 #include <gtest/gtest.h>
@@ -62,6 +62,7 @@ struct SOrder
 {
 	TArray<SMode> Modes;
 	TStringMap<int32> Counts;
+	TArray<SMode> Plain;
 };
 }
 
@@ -105,6 +106,7 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(cookedtest::SOrder)
 	FRT_FIELD(Modes, meta::Keyed("Name"))
 	FRT_FIELD(Counts)
+	FRT_FIELD(Plain)
 FRT_REFLECT_END()
 
 
@@ -239,7 +241,7 @@ TEST(CookedWriterTest, ReferencesReachTheSinkWithTheirEdgeFlagsAndImportIndices)
 	EXPECT_EQ(devBytes.size(), 48u);
 }
 
-TEST(CookedWriterTest, AStringMapIsWrittenInKeyOrderAndAnArrayInTheInstancesOrder)
+TEST(CookedWriterTest, AStringMapAndAKeyedArrayAreWrittenInKeyOrderAndAPlainArrayInTheInstancesOrder)
 {
 	FRT_TEST_MEMORY_POOL();
 	const SCookedRegistry registry;
@@ -249,6 +251,9 @@ TEST(CookedWriterTest, AStringMapIsWrittenInKeyOrderAndAnArrayInTheInstancesOrde
 	cookedtest::SOrder value;
 	value.Modes.Add(cookedtest::SMode { FString("b"), 2 });
 	value.Modes.Add(cookedtest::SMode { FString("a"), 1 });
+	value.Modes.Add(cookedtest::SMode { FString("ab"), 3 });
+	value.Plain.Add(cookedtest::SMode { FString("y"), 5 });
+	value.Plain.Add(cookedtest::SMode { FString("x"), 6 });
 	for (const char* key : { "zeta", "alpha", "mu", "beta" })
 	{
 		value.Counts[FString(key)] = static_cast<int32>(FStringView(key).Len());
@@ -258,12 +263,14 @@ TEST(CookedWriterTest, AStringMapIsWrittenInKeyOrderAndAnArrayInTheInstancesOrde
 	std::vector<uint8> bytes;
 	ASSERT_TRUE(cooked::WriteValue(*registry.Registry, order, &value, cooked::EVariant::Cook, sink.Get(), bytes));
 	std::vector<uint8> expected;
-	// Modes: two elements as filled ("b" first), whatever meta::Keyed says, so every build writes the same bytes.
-	cooked::WriteCount(expected, 2u);
-	cooked::WriteString(expected, "b");
-	cooked::WriteInteger(expected, 2u, 4u);
+	// Modes: keyed by Name, so in key byte order ("a", "ab", "b"), whatever order the instance holds, in every build.
+	cooked::WriteCount(expected, 3u);
 	cooked::WriteString(expected, "a");
 	cooked::WriteInteger(expected, 1u, 4u);
+	cooked::WriteString(expected, "ab");
+	cooked::WriteInteger(expected, 3u, 4u);
+	cooked::WriteString(expected, "b");
+	cooked::WriteInteger(expected, 2u, 4u);
 	// Counts: in key byte order.
 	cooked::WriteCount(expected, 4u);
 	for (const char* key : { "alpha", "beta", "mu", "zeta" })
@@ -271,6 +278,12 @@ TEST(CookedWriterTest, AStringMapIsWrittenInKeyOrderAndAnArrayInTheInstancesOrde
 		cooked::WriteString(expected, key);
 		cooked::WriteInteger(expected, FStringView(key).Len(), 4u);
 	}
+	// Plain: as filled ("y" first).
+	cooked::WriteCount(expected, 2u);
+	cooked::WriteString(expected, "y");
+	cooked::WriteInteger(expected, 5u, 4u);
+	cooked::WriteString(expected, "x");
+	cooked::WriteInteger(expected, 6u, 4u);
 	EXPECT_EQ(bytes, expected);
 	EXPECT_TRUE(sink.Calls.empty());
 }

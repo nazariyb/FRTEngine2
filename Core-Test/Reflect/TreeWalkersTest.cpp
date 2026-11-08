@@ -182,18 +182,10 @@ void ExpectCookAgreesWithTheEffectiveValue (TypeId Kit, FStringView Text)
 	}
 }
 
-#if FRT_WITH_EDITOR_DATA
 constexpr FStringView FireModesText =
 	"FireModes:\n"
 	"  Single: { Rate: 300 }\n"
 	"  Auto: { Rate: 900, Burst: 3 }\n";
-#else
-// Without editor data a keyed array's key field is unknown, so it is a plain sequence there (TreeWalkers.h).
-constexpr FStringView FireModesText =
-	"FireModes:\n"
-	"  - { Name: Auto, Rate: 900, Burst: 3 }\n"
-	"  - { Name: Single, Rate: 300 }\n";
-#endif
 }
 
 TEST(TreeWalkersTest, EveryKindRoundTripsFromTypedToTreeToTyped)
@@ -218,11 +210,9 @@ TEST(TreeWalkersTest, EveryKindRoundTripsFromTypedToTreeToTyped)
 	EXPECT_EQ(tree.Find("Muzzle.$asset").GetText(), TargetGuid);
 	EXPECT_EQ(tree.Find("AmmoRow.row").GetText(), "Rifle556");
 	EXPECT_EQ(tree.Find("Counts").GetKey(0), "a");                    // a string map in its keys' byte order
-#if FRT_WITH_EDITOR_DATA
 	EXPECT_TRUE(tree.Find("FireModes").IsMap());                     // keyed by Name, sorted, the key not repeated
 	EXPECT_EQ(tree.Find("FireModes").GetKey(0), "Auto");
 	EXPECT_FALSE(tree.Find("FireModes.Auto.Name").IsValid());
-#endif
 
 	SLoadout read;
 	ASSERT_TRUE(ReadTyped(types.Loadout, tree.GetRoot(), &read, options, &report)) << Messages(report).CStr();
@@ -237,11 +227,9 @@ TEST(TreeWalkersTest, EveryKindRoundTripsFromTypedToTreeToTyped)
 	EXPECT_EQ(read.Tint.A, 0.75f);
 	EXPECT_EQ(read.Parts.size(), 1u);
 	ASSERT_EQ(read.FireModes.Count(), 2u);
-#if FRT_WITH_EDITOR_DATA
 	// Read in key order, whatever order the instance had.
 	EXPECT_EQ(read.FireModes[0].Name, "Auto");
 	std::swap(original.FireModes[0], original.FireModes[1]);
-#endif
 	EXPECT_EQ(Fingerprint(types.Loadout, &read), Fingerprint(types.Loadout, &original));
 
 	// An empty optional and a null reference are null in a full tree (the null rule: their empty value).
@@ -387,7 +375,6 @@ TEST(TreeWalkersTest, ATableRowsEffectiveValueIsItsDefaultThenTheTablesDefaultsT
 	EXPECT_EQ(merged.Find("Penetration").GetText(), "0.25");
 }
 
-#if FRT_WITH_EDITOR_DATA
 TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergePerKey)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -421,7 +408,6 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergePerKey)
 	ASSERT_EQ(loadout.Ammo.Count(), 1u);       // a plain array replaces whole
 	EXPECT_EQ(loadout.Ammo[0], 9);
 }
-#endif
 
 TEST(TreeWalkersTest, AnInstanceableStructAndAComponentMergePerSubFieldAndAPlainStructReplacesWhole)
 {
@@ -640,9 +626,7 @@ TEST(TreeWalkersTest, AValueItsFieldCannotTakeIsAnErrorNamingItsFieldPathAndTheF
 		"Recoil: [1, 2]\n"
 		"Counts: { a: 1.5 }\n"
 		"Muzzle: { $asset: 1b2c3d4e5f604182a3b4c5d6e7f80912, row: Rifle556 }\n");
-#if FRT_WITH_EDITOR_DATA
 	text += "FireModes: { Burst: { Rate: fast, Name: Other } }\n";
-#endif
 	SLoadout loadout;
 	SWalkReport report;
 	EXPECT_FALSE(ReadTyped(types.Loadout, Parse(text.View()).GetRoot(), &loadout, {}, &report));
@@ -667,10 +651,8 @@ TEST(TreeWalkersTest, AValueItsFieldCannotTakeIsAnErrorNamingItsFieldPathAndTheF
 	EXPECT_NE(find("Recoil"), nullptr);
 	EXPECT_NE(find("Counts.a"), nullptr);
 	EXPECT_NE(find("Muzzle"), nullptr);
-#if FRT_WITH_EDITOR_DATA
 	EXPECT_NE(find("FireModes.Burst.Rate"), nullptr) << Messages(report).CStr();
 	EXPECT_NE(find("FireModes.Burst.Name"), nullptr);                  // the key field disagrees with the entry's key
-#endif
 	EXPECT_EQ(report.Diagnostics.front().Severity, ESeverity::Error);
 }
 
@@ -786,7 +768,6 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergeWithTheEntriesOfTheirCppDefau
 	EXPECT_EQ(kit.Icons[FString("Fire")].Id, IconId());
 	EXPECT_EQ(kit.Icons[FString("Ice")].Id, TargetId());
 
-#if FRT_WITH_EDITOR_DATA
 	// A keyed array: the same per key, read in key order.
 	const CDataTree modes = Parse("Modes: { Burst: { Rate: 1200 }, Auto: ~ }\n");
 	kit = effective({ modes.GetRoot() });
@@ -795,24 +776,19 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergeWithTheEntriesOfTheirCppDefau
 	EXPECT_EQ(kit.Modes[0].Rate, 1200.f);
 	EXPECT_EQ(kit.Modes[1].Name, "Single");
 	EXPECT_EQ(kit.Modes[1].Rate, 300.f);
-#endif
 
 	// The inverse: an object changed from the default writes only what changed, per key, and reads back as itself.
 	const SKit baseline;
 	SKit object;
 	object.Resist[FString("Ice")] = 5;
-#if FRT_WITH_EDITOR_DATA
 	object.Modes = { SFireMode { "Single", 300.f, 0 } };
-#endif
 	CDataTree overrides;
 	SWalkReport report;
 	ASSERT_TRUE(WriteTree(types.Kit, &object, &baseline, overrides, {}, &report)) << Messages(report).CStr();
 	EXPECT_EQ(overrides.Find("Resist.Ice").GetText(), "5");
 	EXPECT_FALSE(overrides.Find("Resist.Fire").IsValid());
-#if FRT_WITH_EDITOR_DATA
 	EXPECT_TRUE(overrides.Find("Modes.Auto").IsNull());
 	EXPECT_FALSE(overrides.Find("Modes.Single").IsValid());
-#endif
 	const SKit read = effective({ overrides.GetRoot() });
 	EXPECT_EQ(Fingerprint(types.Kit, &read), Fingerprint(types.Kit, &object));
 
@@ -821,9 +797,7 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergeWithTheEntriesOfTheirCppDefau
 	ExpectCookAgreesWithTheEffectiveValue(types.Kit, "{}\n");
 	ExpectCookAgreesWithTheEffectiveValue(types.Kit, "Resist: { Ice: 5 }\n");
 	ExpectCookAgreesWithTheEffectiveValue(types.Kit, iconsText.View());
-#if FRT_WITH_EDITOR_DATA
 	ExpectCookAgreesWithTheEffectiveValue(types.Kit, "Modes: { Burst: { Rate: 1200 }, Auto: ~ }\n");
-#endif
 	SRecordingSink sink;
 	std::vector<uint8> bytes;
 	const CDataTree empty = Parse("{}\n");
@@ -840,9 +814,7 @@ TEST(TreeWalkersTest, ANullEmptiesAnOptionalOrAReferenceAndIsATombstoneEverywher
 	SWalkTypes types;
 	ASSERT_TRUE(types.Types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
 	FString text("Charge: ~\nIcon: ~\nResist: { Ice: ~, Shock: 2 }\nIcons: { Fire: ~ }\n");
-#if FRT_WITH_EDITOR_DATA
 	text += "Modes: { Burst: ~ }\n";
-#endif
 	const CDataTree document = Parse(text.View());
 	const HDataNode layers[] = { document.GetRoot() };
 
@@ -855,9 +827,7 @@ TEST(TreeWalkersTest, ANullEmptiesAnOptionalOrAReferenceAndIsATombstoneEverywher
 	EXPECT_EQ(asWritten.Resist.size(), 1u);
 	EXPECT_EQ(asWritten.Resist.count(FString("Ice")), 0u);
 	EXPECT_TRUE(asWritten.Icons.empty());
-#if FRT_WITH_EDITOR_DATA
 	EXPECT_EQ(asWritten.Modes.Count(), 0u);
-#endif
 
 	// The effective value: the same nulls over the C++ defaults (an engaged default does not come back).
 	SKit effective;
@@ -866,9 +836,7 @@ TEST(TreeWalkersTest, ANullEmptiesAnOptionalOrAReferenceAndIsATombstoneEverywher
 	EXPECT_FALSE(effective.Icon.Id.IsValid());
 	EXPECT_EQ(effective.Resist.size(), 2u);   // the default's Fire and the document's Shock
 	EXPECT_TRUE(effective.Icons.empty());     // the default's Fire removed
-#if FRT_WITH_EDITOR_DATA
 	EXPECT_EQ(effective.Modes.Count(), 2u);
-#endif
 	// Tree -> cooked -> typed says the same.
 	ExpectCookAgreesWithTheEffectiveValue(types.Kit, text.View());
 
@@ -910,9 +878,7 @@ TEST(TreeWalkersTest, ANullEmptiesAnOptionalOrAReferenceAndIsATombstoneEverywher
 	ASSERT_TRUE(ReadEffective(types.Kit, overrideLayers, &reread, {}, &report)) << Messages(report).CStr();
 	EXPECT_FALSE(reread.Charge.has_value());
 	EXPECT_FALSE(reread.Icon.Id.IsValid());
-#if FRT_WITH_EDITOR_DATA
 	std::swap(cleared.Modes[0], cleared.Modes[1]);   // a keyed array reads back in key order
-#endif
 	EXPECT_EQ(Fingerprint(types.Kit, &reread), Fingerprint(types.Kit, &cleared));
 }
 

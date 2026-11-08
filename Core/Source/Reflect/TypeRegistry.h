@@ -102,7 +102,7 @@ struct SFieldInfo
 	EFieldFlags Flags = EFieldFlags::None;
 	FStringView Bundle;
 	std::span<const FStringView> FormerNames;
-	FStringView KeyField;                   // meta::Keyed; empty without editor data, so only editor-side code reads it
+	FStringView KeyField;                   // meta::Keyed: the key field of a keyed array's element (every configuration)
 };
 
 // A computed tag as the registry keeps it (meta::ComputedTag); Desc->ComputedTags[i] holds its function while bound.
@@ -338,9 +338,9 @@ inline constexpr FStringLiteral DataTableName = "frt.DataTable";
  * descriptor. Each is BLAKE3-160 in derive-key mode under its own context ("FRT reflect schema v1", ...), so the bytes
  * below are frozen by a golden test (Core-Test/Reflect/TypeHashTest.cpp) and changing them is a format change.
  * - SchemaHash (dev and cook): names, kinds, versions, element and target names, enum entries and the base's schema,
- *   closed over nested types (a type met again below itself contributes its name only); the dev variant adds the
- *   keyed-array key field (editor data), the cook variant leaves out EditorOnly fields. No offsets: the cooked stream is
- *   descriptor-ordered. Nothing but the dev variant depends on the build configuration.
+ *   closed over nested types (a type met again below itself contributes its name only) and each keyed array's
+ *   key field; the cook variant leaves out EditorOnly fields. No offsets: the cooked stream is descriptor-ordered. None
+ *   of the hashes depends on the build configuration.
  * - LayoutHash: the dev SchemaHash's walk plus each type's size and alignment and each field's offset and size,
  *   FRT_TRANSIENT members included (in-place rows, §8.13).
  * - DefaultsHash: the type's cook-variant default value image (STypeInfo::DefaultImage) and the version and upgrader

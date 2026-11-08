@@ -19,7 +19,7 @@ namespace
 {
 constexpr FStringLiteral RootKeys[] = { "FormatVersion", "Module", "Types" };
 constexpr FStringLiteral TypeKeys[] = { "Kind", "Role", "Version", "FormerNames", "Entries", "Fields" };
-constexpr FStringLiteral FieldKeys[] = { "Kind", "Elements", "Type", "FormerNames" };
+constexpr FStringLiteral FieldKeys[] = { "Kind", "Elements", "Keyed", "Type", "FormerNames" };
 
 constexpr SEmitRule LockRules[] = {
 	{ .Path = "", .KeyOrder = RootKeys, .bKeyOrderOnly = true },
@@ -34,11 +34,6 @@ constexpr SEmitRule LockRules[] = {
 [[nodiscard]] bool IsNamedKind (EKind Kind) noexcept
 {
 	return Kind == EKind::Struct || Kind == EKind::Enum || Kind == EKind::Flags || Kind == EKind::Custom;
-}
-
-[[nodiscard]] bool IsContainerKind (EKind Kind) noexcept
-{
-	return Kind == EKind::Array || Kind == EKind::StringMap || Kind == EKind::Optional;
 }
 
 // A document names a type of these roles in `$type` or `$rowType`: its name is serialized.
@@ -73,6 +68,7 @@ void AppendFields (const CTypeRegistry& Registry, const STypeInfo& Info, uint32 
 		}
 		SSchemaLockField entry;
 		entry.Name = FString(field.Name);
+		entry.Keyed = FString(field.KeyField);
 		for (const FStringView former : field.FormerNames)
 		{
 			entry.FormerNames.emplace_back(former);
@@ -85,7 +81,7 @@ void AppendFields (const CTypeRegistry& Registry, const STypeInfo& Info, uint32 
 		for (uint32 level = 0u; type != nullptr && level < CTypeRegistry::MaxTypes; ++level)
 		{
 			entry.Kinds.push_back(type->Kind);
-			if (!IsContainerKind(type->Kind))
+			if (!detail::IsContainerKind(type->Kind))
 			{
 				break;
 			}
@@ -252,6 +248,11 @@ struct SReader
 				Out.Kinds.push_back(kind);
 			}
 		}
+		const HDataNode keyed = Child.Value.FindChild("Keyed");
+		if (keyed.IsValid() && !ReadText(keyed, FString::Format("the key field of {}", where), Out.Keyed))
+		{
+			return false;
+		}
 		const HDataNode type = Child.Value.FindChild("Type");
 		if (type.IsValid() && !ReadText(type, FString::Format("the Type of {}", where), Out.Type))
 		{
@@ -334,6 +335,12 @@ struct SReader
 
 [[nodiscard]] bool AreKindsConvertible (const SSchemaLockField& From, const SSchemaLockField& To)
 {
+	// A keyed array is a map in text, a plain one a sequence, and the key field names the elements' keys: no conversion
+	// between a keyed and a plain array, or between two keys.
+	if (From.Keyed != To.Keyed)
+	{
+		return false;
+	}
 	const std::vector<EKind> from = GetTextKinds(From);
 	const std::vector<EKind> to = GetTextKinds(To);
 	if (from.size() != to.size())
@@ -364,6 +371,10 @@ struct SReader
 	for (size_t i = 1u; i < Field.Kinds.size(); ++i)
 	{
 		text += '>';
+	}
+	if (!Field.Keyed.IsEmpty())
+	{
+		text += FString::Format(" keyed by {}", Field.Keyed);
 	}
 	return text;
 }
@@ -806,6 +817,11 @@ bool EmitSchemaLock (const SSchemaLock& Lock, FString& Out, SDiagnostic* OutErro
 						AddText(builder, enum_::ToString(field.Kinds[i]));
 					}
 					builder.End();
+				}
+				if (!field.Keyed.IsEmpty())
+				{
+					builder.Key("Keyed", 0u, 0u);
+					AddText(builder, field.Keyed.View());
 				}
 				if (!field.Type.IsEmpty())
 				{

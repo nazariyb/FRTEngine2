@@ -172,7 +172,6 @@ struct SFieldMeta
 	FStringLiteral DisplayName, Tooltip, Category, Unit;
 	double Min = NoLimit, Max = NoLimit, UiMin = NoLimit, UiMax = NoLimit, Step = 0.0;
 	EUiHint Ui = EUiHint::Default;                    // Color, Radians, Multiline, Slider, AssetThumbnail
-	FStringLiteral KeyField;                          // meta::Keyed("Name")
 	std::span<const FStringLiteral> AllowedTypes;     // narrows TAssetRef<SItemData> to some derived types
 	bool (*Validate) (const void* Value, SValidateContext& Ctx) = nullptr;   // meta::Validate on the field
 };
@@ -193,6 +192,9 @@ struct SFieldDesc
 	FStringLiteral    Bundle;                         // meta::Bundle; empty = inherit the parent field's bundle
 	std::span<const FStringLiteral> FormerNames;
 	const SFieldMeta* Meta = nullptr;                 // null when FRT_WITH_EDITOR_DATA == 0 or the field has none
+	// meta::Keyed("Name"): the array is a keyed set (§6.3.3), written as a map keyed by that string field of its element.
+	// In every configuration, not in SFieldMeta: the key decides the text and cooked forms and the schema hashes.
+	FStringLiteral    KeyField;
 };
 
 
@@ -463,6 +465,12 @@ namespace detail
 [[nodiscard]] constexpr bool IsIntegerKind (EKind Kind) noexcept
 {
 	return Kind >= EKind::Int8 && Kind <= EKind::UInt64;
+}
+
+// A kind whose descriptor holds an element type (STypeDesc::Element): TArray, TStringMap, std::optional.
+[[nodiscard]] constexpr bool IsContainerKind (EKind Kind) noexcept
+{
+	return Kind == EKind::Array || Kind == EKind::StringMap || Kind == EKind::Optional;
 }
 
 [[nodiscard]] constexpr uint32 GetIntegerKindBytes (EKind Kind) noexcept

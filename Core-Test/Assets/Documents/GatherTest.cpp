@@ -396,7 +396,6 @@ TEST(GatherTest, RowKeysThatClashAreRow001UniqueValuesAreData003AndARowValidator
 	EXPECT_EQ(result.SubEntries.size(), 4u) << "Rifle, B, Twin and Heavy";
 }
 
-#if FRT_WITH_EDITOR_DATA
 TEST(GatherTest, AKeyedArrayGathersItsKeysAndItsElementsFields)
 {
 	// DocTest.Loadout holds TArrays, so no worker builds it: the fields gather, the computed tag waits.
@@ -425,7 +424,6 @@ TEST(GatherTest, AKeyedArrayGathersItsKeysAndItsElementsFields)
 	EXPECT_TRUE(HasAnyFlags(result.Flags, ERecordFlags::TagsPending));
 	EXPECT_EQ(GetProbe().LoadoutComputes.load(), computes) << "nothing typed ran on the gathering thread";
 }
-#endif
 
 TEST(GatherTest, RowsOfATypeNoWorkerMayConstructWaitForTheMainThreadStep)
 {

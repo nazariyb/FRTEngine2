@@ -297,6 +297,10 @@ TEST(ReflectMacrosTest, TheFieldAttributesLandInTheFields)
 	EXPECT_EQ(FindField(WeaponDesc, "HardAmmo").Type->Kind, EKind::RowRef);
 	EXPECT_EQ(FStringView(FindField(WeaponDesc, "HardAmmo").Type->TargetTypeName), "MacroTest.AmmoRow");
 	EXPECT_EQ(FindField(WeaponDesc, "FireModes").Type->Element, &TTypeTraits<macrotest::SFireMode>::Desc);
+	// meta::Keyed is format data, in SFieldDesc in every configuration; it alone puts no metadata on the field.
+	EXPECT_EQ(FStringView(FindField(WeaponDesc, "FireModes").KeyField), "Name");
+	EXPECT_EQ(FStringView(FindField(WeaponDesc, "Magazines").KeyField), "");
+	EXPECT_EQ(FindField(WeaponDesc, "FireModes").Meta, nullptr);
 	EXPECT_EQ(FindField(WeaponDesc, "Tint").Type, &reflect::detail::CustomTypeDesc<SColor>);
 
 	// The transient member: counted, never serialized.
@@ -322,7 +326,6 @@ TEST(ReflectMacrosTest, TheFieldAttributesLandInTheFields)
 	ASSERT_EQ(icon.Meta->AllowedTypes.size(), 1u);
 	EXPECT_EQ(FStringView(icon.Meta->AllowedTypes[0]), "MacroTest.Texture");
 	EXPECT_EQ(icon.Meta->Ui, EUiHint::AssetThumbnail);
-	EXPECT_EQ(FStringView(FindField(WeaponDesc, "FireModes").Meta->KeyField), "Name");
 	EXPECT_EQ(FindField(WeaponDesc, "DesignerNotes").Meta->Ui, EUiHint::Multiline);
 	const STypeDesc& base = TTypeTraits<macrotest::SBaseItem>::Desc;
 	EXPECT_EQ(FStringView(FindField(base, "DisplayName").Meta->DisplayName), "Display name");

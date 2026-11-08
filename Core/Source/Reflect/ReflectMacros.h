@@ -56,9 +56,9 @@
  * Mechanics (the rules of TypeDesc.h): everything is a constexpr aggregate in the module's .rdata, nothing allocates,
  * nothing recurses at compile time; every FStringLiteral is built where a literal is written (an attribute function's
  * parameter, `FStringLiteral(#Member)`), never inside a forwarding call or a conditional operator (C7595 on 14.38).
- * Attributes fold into the field's flags (always) and its SFieldMeta (only under FRT_WITH_EDITOR_DATA; the layout of
- * SFieldDesc is the same either way). Lists an attribute names (FormerNames, FormerTypeNames, AllowedTypes) hold at
- * most eight names; a type has at most 32 upgraders and 32 computed tags.
+ * Attributes fold into the field's flags and meta::Keyed's key field (always) and its SFieldMeta (only under
+ * FRT_WITH_EDITOR_DATA; the layout of SFieldDesc is the same either way). Lists an attribute names (FormerNames,
+ * FormerTypeNames, AllowedTypes) hold at most eight names; a type has at most 32 upgraders and 32 computed tags.
  *
  * Type attributes beyond §6.3.2's list: meta::DataAsset, meta::TableRow, meta::ImporterSettings and meta::Role(R) give
  * the type's role (Plain by default; meta::Primary implies DataAsset), and meta::Base<TBase>() names its single
@@ -390,6 +390,7 @@ struct SFieldSpec
 	EFieldFlags Flags = EFieldFlags::None;
 	FStringLiteral Bundle;
 	SNameList FormerNames;
+	FStringLiteral KeyField;          // meta::Keyed, in every configuration
 	bool bHasMeta = false;
 #if FRT_WITH_EDITOR_DATA
 	SFieldMeta Meta;
@@ -652,13 +653,7 @@ template <typename TField>
 constexpr void ApplyFieldAttr (SFieldSpec& Spec, meta::detail::SKeyedAttr Attr) noexcept
 {
 	static_assert(IsStructArray<TField>, "meta::Keyed: only on a TArray of structs (keyed by one of its string fields)");
-#if FRT_WITH_EDITOR_DATA
-	Spec.bHasMeta = true;
-	Spec.Meta.KeyField = Attr.KeyField;
-#else
-	(void)Spec;
-	(void)Attr;
-#endif
+	Spec.KeyField = Attr.KeyField;
 }
 
 template <typename TField, typename TValue>
@@ -718,14 +713,14 @@ constexpr std::array<SFieldDesc, sizeof...(I)> MakeFieldDescs (const SFieldSpec 
 {
 	return { SFieldDesc { Specs[I].Name, Specs[I].Type, Specs[I].Offset, Specs[I].Flags, Specs[I].Bundle,
 		std::span<const FStringLiteral>(Specs[I].FormerNames.Names, Specs[I].FormerNames.Count),
-		Specs[I].bHasMeta ? &Metas[I] : nullptr }... };
+		Specs[I].bHasMeta ? &Metas[I] : nullptr, Specs[I].KeyField }... };
 }
 #else
 template <size_t N, size_t... I>
 constexpr std::array<SFieldDesc, sizeof...(I)> MakeFieldDescs (const SFieldSpec (&Specs)[N], std::index_sequence<I...>) noexcept
 {
 	return { SFieldDesc { Specs[I].Name, Specs[I].Type, Specs[I].Offset, Specs[I].Flags, Specs[I].Bundle,
-		std::span<const FStringLiteral>(Specs[I].FormerNames.Names, Specs[I].FormerNames.Count), nullptr }... };
+		std::span<const FStringLiteral>(Specs[I].FormerNames.Names, Specs[I].FormerNames.Count), nullptr, Specs[I].KeyField }... };
 }
 #endif
 

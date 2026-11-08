@@ -82,7 +82,7 @@ static_assert(offsetof(STypeDesc, ComputedTags) == 200u);
 static_assert(offsetof(STypeDesc, ValidateObject) == 216u);
 static_assert(offsetof(STypeDesc, Meta) == 224u);
 
-static_assert(sizeof(SFieldDesc) == 72u && alignof(SFieldDesc) == 8u);
+static_assert(sizeof(SFieldDesc) == 88u && alignof(SFieldDesc) == 8u);
 static_assert(offsetof(SFieldDesc, Name) == 0u);
 static_assert(offsetof(SFieldDesc, Type) == 16u);
 static_assert(offsetof(SFieldDesc, Offset) == 24u);
@@ -90,9 +90,10 @@ static_assert(offsetof(SFieldDesc, Flags) == 28u);
 static_assert(offsetof(SFieldDesc, Bundle) == 32u);
 static_assert(offsetof(SFieldDesc, FormerNames) == 48u);
 static_assert(offsetof(SFieldDesc, Meta) == 64u);
+static_assert(offsetof(SFieldDesc, KeyField) == 72u);   // S0 amendment KeyField: moved here from SFieldMeta
 
 #if FRT_WITH_EDITOR_DATA
-static_assert(sizeof(SFieldMeta) == 152u && alignof(SFieldMeta) == 8u);
+static_assert(sizeof(SFieldMeta) == 136u && alignof(SFieldMeta) == 8u);
 static_assert(offsetof(SFieldMeta, DisplayName) == 0u);
 static_assert(offsetof(SFieldMeta, Tooltip) == 16u);
 static_assert(offsetof(SFieldMeta, Category) == 32u);
@@ -103,9 +104,8 @@ static_assert(offsetof(SFieldMeta, UiMin) == 80u);
 static_assert(offsetof(SFieldMeta, UiMax) == 88u);
 static_assert(offsetof(SFieldMeta, Step) == 96u);
 static_assert(offsetof(SFieldMeta, Ui) == 104u);
-static_assert(offsetof(SFieldMeta, KeyField) == 112u);
-static_assert(offsetof(SFieldMeta, AllowedTypes) == 128u);
-static_assert(offsetof(SFieldMeta, Validate) == 144u);
+static_assert(offsetof(SFieldMeta, AllowedTypes) == 112u);
+static_assert(offsetof(SFieldMeta, Validate) == 128u);
 #endif
 
 static_assert(sizeof(SEnumEntry) == 24u);

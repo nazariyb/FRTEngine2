@@ -777,9 +777,7 @@ TEST(TypeRegistryTest, TheRegistryCopiesNamesFieldsAndAttributesAndResolvesTheir
 	EXPECT_EQ(weapon.Fields[1].Offset, offsetof(regtest::SWeapon, Damage));
 	EXPECT_EQ(weapon.Fields[5].Type, registry.Find("Array<RegTest.FireMode>").Type);
 	EXPECT_EQ(weapon.Fields[8].Bundle, "UI");
-#if FRT_WITH_EDITOR_DATA
 	EXPECT_EQ(weapon.Fields[5].KeyField, "Name");
-#endif
 	// Names are the registry's copies, not the image's literals.
 	EXPECT_NE(weapon.Name.GetData(), FStringView(test::TypeDescOf<regtest::SWeapon>()->Name).GetData());
 	EXPECT_NE(weapon.Fields[1].Name.GetData(), FStringView(test::TypeDescOf<regtest::SWeapon>()->Fields[1].Name).GetData());
@@ -1594,14 +1592,9 @@ TEST(TypeRegistryTest, AKeyedArraysKeyMustNameAStringFieldOfItsElement)
 	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SFxData>(), module.Context), InvalidTypeId);
 	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SBadKeyed>(), module.Context), InvalidTypeId);
 	registry->Finalize();
-#if FRT_WITH_EDITOR_DATA
 	EXPECT_TRUE(InfoOf(*registry, "RegTest.BadKeyed").bRefused);
 	const FString error(registry->GetLastErrorText());
 	EXPECT_TRUE(error.Contains("'Modes'") && error.Contains("Nope")) << error.CStr();
-#else
-	// Without editor data the key field is not known (SFieldMeta), so the editor build is the one that refuses it.
-	EXPECT_TRUE(registry->IsBound(registry->Find("RegTest.BadKeyed").Type));
-#endif
 }
 
 TEST(TypeRegistryTest, ATypeWhoseDefaultCannotBeWrittenCookedIsRefused)

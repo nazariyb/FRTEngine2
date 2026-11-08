@@ -26,7 +26,7 @@
  * | float, double | f32/f64 little endian; -0.0 written as +0.0, every NaN as the one quiet NaN |
  * | FString | u32 byte length + UTF-8 |
  * | struct | its base's fields, then its fields in descriptor order (Transient never, EditorOnly not in the cook variant) |
- * | TArray | u32 count + elements, in order (a meta::Keyed array's key order is the document's: see WriteValue) |
+ * | TArray | u32 count + elements, in order (a meta::Keyed array sorted by its key field, byte order) |
  * | TStringMap | u32 count + (key string, value) in key byte order |
  * | std::optional | u8 present + value |
  * | asset reference | u32 import index (NullImportIndex = null) |
