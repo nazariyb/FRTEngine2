@@ -4,7 +4,8 @@
 // one import per reference with its edge flags; the one merge rule (C++ default < `Defaults:` < own key, `~` removes an
 // inherited key, keyed arrays and string maps per key, plain arrays and non-Instanceable structs whole, Instanceable
 // structs and components per sub-field) and its inverse round-trip over a stack of three layers; a FormerName is read
-// and sets the redirect bit; problems name their field path; the built-in kind conversions and nothing else.
+// and sets the redirect bit; a Deprecated field is read and never written; problems name their field path; the
+// built-in kind conversions and nothing else.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -624,6 +625,53 @@ TEST(TreeWalkersTest, WriteTreeAgainstABaselineWritesTheOverridesTheInverseDiffG
 	EXPECT_EQ(missing.Diagnostics.size(), 1u);
 	EXPECT_TRUE(overrides.Find("Muzzle").IsNull());                    // a tombstone needs no text
 	EXPECT_TRUE(overrides.Find("Icon").IsNull());                      // the unknown one is written as null
+}
+
+// A field marked meta::Deprecated is read, never written (TypeDesc.h): the inspector's Save of M6 and every writer of a
+// typed value drop its key.
+namespace walkdeprecated
+{
+struct SArmor
+{
+	int32 Rating = 5;
+	int32 OldRating = 1;
+};
+}
+
+FRT_DECLARE_TYPE(walkdeprecated::SArmor, "WalkTest.Armor");
+
+FRT_REFLECT_STRUCT(walkdeprecated::SArmor, meta::DataAsset)
+	FRT_FIELD(Rating)
+	FRT_FIELD(OldRating, meta::Deprecated)
+FRT_REFLECT_END()
+
+TEST(TreeWalkersTest, ADeprecatedFieldIsReadButNeverWritten)
+{
+	FRT_TEST_MEMORY_POOL();
+	test::CScopedTestTypes types { test::TypeDescOf<walkdeprecated::SArmor>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const TypeId armor = test::CScopedTestTypes::Find<walkdeprecated::SArmor>();
+
+	// Read: a file that still says it fills the member.
+	walkdeprecated::SArmor read;
+	SWalkReport report;
+	ASSERT_TRUE(ReadTyped(armor, Parse("Rating: 7\nOldRating: 3\n").GetRoot(), &read, {}, &report)) << Messages(report).CStr();
+	EXPECT_EQ(read.Rating, 7);
+	EXPECT_EQ(read.OldRating, 3);
+
+	// Never written: not by a full WriteTree, not against a baseline, not by the inverse diff.
+	CDataTree full;
+	ASSERT_TRUE(WriteTree(armor, &read, nullptr, full, {}, &report)) << Messages(report).CStr();
+	EXPECT_EQ(full.Find("Rating").GetText(), "7");
+	EXPECT_FALSE(full.Find("OldRating").IsValid());
+	const walkdeprecated::SArmor baseline;
+	CDataTree overrides;
+	ASSERT_TRUE(WriteTree(armor, &read, &baseline, overrides, {}, &report)) << Messages(report).CStr();
+	EXPECT_EQ(overrides.GetRoot().GetCount(), 1u);
+	EXPECT_FALSE(overrides.Find("OldRating").IsValid());
+	const CDataTree diff = MakeOverrides(armor, Parse("Rating: 5\nOldRating: 1\n").GetRoot(),
+		Parse("Rating: 5\nOldRating: 3\n").GetRoot());
+	EXPECT_EQ(diff.GetRoot().GetCount(), 0u) << "a changed deprecated value is no override to write";
 }
 
 TEST(TreeWalkersTest, AFormerNameIsReadSetsTheRedirectBitAndIsRenamedOnTheWorkingCopy)

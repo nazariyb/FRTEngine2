@@ -1026,13 +1026,14 @@ private:
 		}
 	}
 
-	// Fields in descriptor order, a base's first, except SkipField (a keyed element's key). An empty optional is null: its
-	// value, which an engaged C++ default must not take back (the null rule).
+	// Fields in descriptor order, a base's first, except SkipField (a keyed element's key) and Deprecated fields (read,
+	// never written). An empty optional is null: its value, which an engaged C++ default must not take back (the null
+	// rule).
 	void WriteFields (TypeId Type, const void* Value, FStringView SkipField, CDataTreeBuilder& B)
 	{
 		ForEachField(Type, [&] (const SFieldInfo& field)
 		{
-			if (!SkipField.IsEmpty() && field.Name == SkipField)
+			if ((!SkipField.IsEmpty() && field.Name == SkipField) || HasAnyFlags(field.Flags, EFieldFlags::Deprecated))
 			{
 				return;
 			}
@@ -1404,9 +1405,9 @@ public:
 		for (uint32 i = 0u; i < Edited.GetCount(); ++i)
 		{
 			const SChild child = ResolveChild(Context, Edited.GetKey(i));
-			if (child.bFormer && Edited.FindChild(child.Key).IsValid())
+			if ((child.bFormer && Edited.FindChild(child.Key).IsValid()) || HasAnyFlags(child.Flags, EFieldFlags::Deprecated))
 			{
-				continue;
+				continue;   // a Deprecated field is read, never written
 			}
 			const HDataNode edited = Edited.GetValue(i);
 			const HDataNode base = FindCanonical(Base, Context, child.Key);

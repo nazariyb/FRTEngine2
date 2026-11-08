@@ -145,7 +145,7 @@ FRT_CORE_API bool ReadEffective (TypeId Type, std::span<const HDataNode> Layers,
 
 /**
  * The instance at Object as a tree into Out. Without a Baseline, every field (a full tree: an empty optional and a null
- * reference are `null`), which ReadTyped reads back onto any instance as the same value. With one (an instance of the
+ * reference are `null`) except a meta::Deprecated one (read, never written), which ReadTyped reads back onto any instance as the same value. With one (an instance of the
  * same type: the default instance, a table's effective `Defaults:`), only the overrides against it: exactly
  * MakeOverrides(WriteTree(Baseline), WriteTree(Object)), keys and entries the object lacks as `~` tombstones; read back
  * with ReadEffective(Type, {overrides}) onto a default instance when Baseline is the default instance, or with the
@@ -199,10 +199,11 @@ enum class EMergeUnit : uint8
 /**
  * MergeLayers' inverse: the overrides-only tree that, merged over Baseline (an effective tree), gives Edited (an
  * effective tree): a key Edited adds or changes (whole, or recursively for PerField/PerKey units), and `~` for a key
- * Baseline has and Edited does not. A null in Edited is absent, except on an optional or reference field, where it is
+ * Baseline has and Edited does not; never a key of a meta::Deprecated field (read, never written), whatever Edited
+ * holds there. A null in Edited is absent, except on an optional or reference field, where it is
  * the empty value and is written when Baseline's value is not null already. For full trees (WriteTree's: every field
- * present), MergeLayers(Type, {Baseline, MakeOverrides(Type, Baseline, Edited)}) says what Edited says, tombstones
- * counting as absent. Values compare by content: scalars by text (and, outside string fields, by being plain or not),
+ * present), MergeLayers(Type, {Baseline, MakeOverrides(Type, Baseline, Edited)}) says what Edited says outside
+ * Deprecated fields, tombstones counting as absent. Values compare by content: scalars by text (and, outside string fields, by being plain or not),
  * maps as key sets.
  */
 [[nodiscard]] FRT_CORE_API CDataTree MakeOverrides (TypeId Type, HDataNode Baseline, HDataNode Edited,
