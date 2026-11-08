@@ -15,10 +15,12 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetId.h"
+#include "Assets/Pipeline/DataValidation.h"
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/Importers/DocumentImporter.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 
 using namespace frt;
@@ -516,8 +518,9 @@ TEST(GatherTest, AKeyedArrayGathersItsKeysAndItsElementsFields)
 	EXPECT_EQ(names[0], STagValue::FromString("Single"));
 	EXPECT_EQ(names[1], STagValue::FromString("Burst"));
 	const std::vector<STagValue> rates = FindTags(result.Tags, "FireModes.RoundsPerMinute");
-	ASSERT_EQ(rates.size(), 1u) << "a multi-value key has no default per element";
+	ASSERT_EQ(rates.size(), 2u) << "an entry's field it leaves out has its element type's C++ default";
 	EXPECT_EQ(rates[0].AsInt64(), 300);
+	EXPECT_EQ(rates[1].AsInt64(), 600);
 	EXPECT_EQ(FindTags(result.Tags, "Slots").size(), 3u);
 	EXPECT_EQ(IntTag(result.Tags, "Weight"), 4);
 	EXPECT_EQ(FindTag(result.Tags, "SlotCount"), nullptr);
@@ -716,4 +719,99 @@ TEST(GatherTest, EveryLevelOfAnInheritanceChainIsValidatedOnTheWorkerAndOnTheMai
 	std::vector<SDiagnostic> diagnostics;
 	GatherTypedObject(scabbard, layers, MakeInput(), nullptr, FStringView(), tags, diagnostics);
 	EXPECT_EQ(paths(diagnostics), expected);
+}
+
+
+// The C++ defaults are the gather's bottom layer, as for ReadEffective (MergeLayers over [C++ defaults, own]): a keyed
+// array, an array, a string map, a flag set and an element's fields the document leaves out are tagged from them, a keyed
+// array merges per key over the default's entries (a `~` entry removes one; a string map's values are no tags, §6.3.3,
+// so its merge shows only in the property below), a Required array whose
+// default has entries is not empty, and an entry's sub-field takes its element type's default. The property: for every
+// document whose effective value keeps the default's entries, the tags equal those gathered from that effective value
+// written whole (ReadEffective onto a default instance, then WriteTree), every key and value, but empty strings (a field
+// the document never wrote has no tag; written whole it is "").
+TEST(GatherTest, TheCppDefaultsAreTheBottomLayerOfEveryTagAsForTheEffectiveValue)
+{
+	FRT_TEST_MEMORY_POOL();   // DocTest.Kit's default constructor fills TArrays
+	const test::CScopedTestTypes types { test::TypeDescOf<SKit>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId kit = test::CScopedTestTypes::Find<SKit>();
+	ASSERT_FALSE(reflect::CTypeRegistry::Get().Get(kit)->bWorkerConstructible) << "gathered from the registry's default tree, never an instance";
+	const auto texts = [] (const std::vector<STagDecl>& Tags)
+	{
+		std::vector<FString> found;
+		for (const STagDecl& tag : Tags)
+		{
+			if ((tag.Value.Type == ETagType::String || tag.Value.Type == ETagType::Name) && tag.Value.Text.IsEmpty())
+			{
+				continue;
+			}
+			found.push_back(FString::Format("{} {} {} {}", tag.Key, static_cast<uint32>(tag.Value.Type), tag.Value.Bits, tag.Value.Text));
+		}
+		std::sort(found.begin(), found.end(), [] (const FString& A, const FString& B) { return A.View().Compare(B.View()) < 0; });
+		return found;
+	};
+	const auto ints = [] (const std::vector<STagDecl>& Tags, FStringView Key)
+	{
+		std::vector<int64> found;
+		for (const STagValue& value : FindTags(Tags, Key))
+		{
+			found.push_back(value.Type == ETagType::Enum ? static_cast<int64>(value.Bits) : value.AsInt64());
+		}
+		std::sort(found.begin(), found.end());
+		return found;
+	};
+	const auto names = [] (const std::vector<STagDecl>& Tags, FStringView Key)
+	{
+		std::vector<FString> found;
+		for (const STagValue& value : FindTags(Tags, Key))
+		{
+			found.push_back(value.Text);
+		}
+		std::sort(found.begin(), found.end(), [] (const FString& A, const FString& B) { return A.View().Compare(B.View()) < 0; });
+		return found;
+	};
+	// The effective value written whole, gathered: what ReadEffective, the computed tags and the Data Browser see.
+	const auto effectiveTags = [&] (FStringView Text)
+	{
+		reflect::CDataTree document;
+		EXPECT_TRUE(reflect::ParseYaml(Text, document));
+		validation::CTemporaryInstance instance(kit);
+		EXPECT_TRUE(instance.IsValid());
+		const reflect::HDataNode layers[] = { document.GetRoot() };
+		EXPECT_TRUE(reflect::ReadEffective(kit, layers, instance.Get()));
+		reflect::CDataTree whole;
+		EXPECT_TRUE(reflect::WriteTree(kit, instance.Get(), nullptr, whole));
+		SAnalyzeResult result;
+		GatherFromTree(kit, reflect::InvalidTypeId, whole, MakeInput(), result);
+		return result.Tags;
+	};
+
+	const FStringView empty = "$type: DocTest.Kit\n";
+	const SAnalyzeResult nothing = Gather(kit, reflect::InvalidTypeId, empty);
+	EXPECT_TRUE(nothing.Diagnostics.empty()) << "a Required array whose default has entries is not empty: " << DescribeDiagnostics(nothing).CStr();
+	EXPECT_EQ(names(nothing.Tags, "Modes.Name"), std::vector<FString> { "Single" });
+	EXPECT_EQ(ints(nothing.Tags, "Modes.RoundsPerMinute"), std::vector<int64> { 300 });
+	EXPECT_EQ(ints(nothing.Tags, "Slots"), (std::vector<int64> { 1, 2 }));
+	EXPECT_EQ(ints(nothing.Tags, "Traits"), (std::vector<int64> { 1, 2 })) << "Shiny and Heavy";
+	EXPECT_EQ(names(nothing.Tags, "Labels"), std::vector<FString> { "starter" });
+	EXPECT_EQ(IntTag(nothing.Tags, "Main.Wear"), 7);
+	EXPECT_EQ(texts(nothing.Tags), texts(effectiveTags(empty)));
+
+	const FStringView added = "$type: DocTest.Kit\nModes:\n  Burst: { RoundsPerMinute: 900 }\n  Auto: {}\nCounts: { Gold: 3 }\nSlots: [ 5 ]\n"
+		"Parts:\n  Grip: { Label: g }\nMain: { Label: m }\n";
+	const SAnalyzeResult merged = Gather(kit, reflect::InvalidTypeId, added);
+	EXPECT_TRUE(merged.Diagnostics.empty()) << DescribeDiagnostics(merged).CStr();
+	EXPECT_EQ(names(merged.Tags, "Modes.Name"), (std::vector<FString> { "Auto", "Burst", "Single" })) << "per key over the default's entry";
+	EXPECT_EQ(ints(merged.Tags, "Modes.RoundsPerMinute"), (std::vector<int64> { 300, 600, 900 })) << "Auto's left out: its element's default";
+	EXPECT_EQ(ints(merged.Tags, "Slots"), std::vector<int64> { 5 }) << "a plain array replaces its default whole";
+	EXPECT_EQ(IntTag(merged.Tags, "Main.Wear"), 7);
+	EXPECT_EQ(texts(merged.Tags), texts(effectiveTags(added)));
+
+	// `~` removes a default's entry, as MergeLayers' tombstone does; an empty array a document writes is empty (DATA001).
+	const SAnalyzeResult removed = Gather(kit, reflect::InvalidTypeId, "$type: DocTest.Kit\nModes: { Single: ~ }\nLabels: []\nTraits: []\n");
+	EXPECT_TRUE(FindTags(removed.Tags, "Modes.Name").empty()) << DescribeDiagnostics(removed).CStr();
+	EXPECT_TRUE(FindTags(removed.Tags, "Traits").empty());
+	ASSERT_EQ(WithCode(removed, Data001).size(), 1u) << DescribeDiagnostics(removed).CStr();
+	EXPECT_EQ(WithCode(removed, Data001)[0]->FieldPath, "Labels");
 }

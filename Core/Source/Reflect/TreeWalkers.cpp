@@ -69,20 +69,9 @@ constexpr uint32 IdMarkerLength = 12u + 16u + 1u + 16u;
 	return Kind == EKind::Bool || detail::IsIntegerKind(Kind) || Kind == EKind::Float || Kind == EKind::Double;
 }
 
-[[nodiscard]] bool IsReferenceKind (EKind Kind) noexcept
-{
-	return Kind == EKind::AssetRef || Kind == EKind::SoftAssetRef || Kind == EKind::RowRef || Kind == EKind::SoftRowRef;
-}
-
 [[nodiscard]] bool IsRowReferenceKind (EKind Kind) noexcept
 {
 	return Kind == EKind::RowRef || Kind == EKind::SoftRowRef;
-}
-
-// The null rule (TreeWalkers.h): a null is the value of a field of these kinds (empty, null), a tombstone elsewhere.
-[[nodiscard]] bool IsNullValueKind (const STypeInfo* Info) noexcept
-{
-	return Info != nullptr && (Info->Kind == EKind::Optional || IsReferenceKind(Info->Kind));
 }
 
 [[nodiscard]] FStringLiteral DescribeNode (HDataNode Node) noexcept
@@ -2288,6 +2277,17 @@ private:
 };
 }
 
+
+bool IsReferenceKind (EKind Kind) noexcept
+{
+	return Kind == EKind::AssetRef || Kind == EKind::SoftAssetRef || Kind == EKind::RowRef || Kind == EKind::SoftRowRef;
+}
+
+// The null rule (TreeWalkers.h): a null is the value of a field of these kinds (empty, null), a tombstone elsewhere.
+bool IsNullValueKind (const STypeInfo* Info) noexcept
+{
+	return Info != nullptr && (Info->Kind == EKind::Optional || IsReferenceKind(Info->Kind));
+}
 
 bool SWalkReport::HasErrors () const noexcept
 {

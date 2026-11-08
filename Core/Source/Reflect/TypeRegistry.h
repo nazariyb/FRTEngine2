@@ -9,6 +9,7 @@
 #include "Containers/StringView.h"
 #include "Hash/StableHash.h"
 #include "Platform/ModuleImage.h"
+#include "Reflect/DataTree.h"
 #include "Reflect/TypeDesc.h"
 
 
@@ -263,6 +264,12 @@ public:
 	// Main thread, lazily constructed (CRT memory, aligned); null for an unbound type or one that cannot be constructed.
 	// Destroyed when its module is released.
 	[[nodiscard]] const void* GetDefaultInstance (TypeId Type);
+	// The type's C++ default value as a full tree (WriteTree of the default instance, every field; a typed reference, which
+	// holds no text form, is null), derived at finalize from the same temporary instance as the default image, so that
+	// any thread reads it with no instance: the asset pipeline's gatherer takes what a document leaves out from it
+	// (Assets/Pipeline/Gather.cpp). Kept, like the side arrays, until the type is finalized again. Invalid for a type
+	// that is no finalized struct.
+	[[nodiscard]] HDataNode GetDefaultsTree (TypeId Type) const noexcept;
 
 	// The module-release barrier's ReleaseTypes/ReleaseModule work for Image (§6.7): default instances destroyed, every
 	// type the module registered (the closure included) a released-type stub, its side arrays kept. A type belongs to
