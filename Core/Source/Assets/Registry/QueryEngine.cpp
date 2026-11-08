@@ -9,6 +9,7 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/TypeNames.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Platform/Timestamp.h"
@@ -667,9 +668,10 @@ private:
 	};
 
 	/**
-	 * Decision 28 (§5.8): a type name in reflect::CTypeRegistry first (a record type under the portable fold, then a
-	 * former type name), matching ASSETS.Type and SUBENTRY.Type, derived types through BaseName unless the term is exact
-	 * (`type=`); else in CAssetTypeRegistry (its name or a former name under the fold), matching ASSETS.AssetType, so
+	 * Decision 28 (§5.8), through ResolveTypeName (Pipeline/TypeNames.h, the one resolver of a typed type name): a type
+	 * name in reflect::CTypeRegistry first (a record type under the portable fold, then a former type name under the
+	 * fold), matching ASSETS.Type and SUBENTRY.Type, derived types through BaseName unless the term is exact (`type=`);
+	 * else in CAssetTypeRegistry (its name or a former name under the fold), matching ASSETS.AssetType, so
 	 * `type:frt.DataAsset` lists every data asset. Otherwise a short name - the segment after the last dot - resolved
 	 * when exactly one name across both registries has it under the portable fold (frt.Texture's reflected and asset
 	 * types are one name); several are a positioned error listing them.
@@ -741,70 +743,25 @@ private:
 			return true;
 		};
 
-		// The dotted name, then a former name: the type registry first.
-		for (uint32 t = 0u; t < typeCount; ++t)
-		{
-			if (IsQueryableType(static_cast<reflect::TypeId>(t)) && EqualPortable(name, GetTypeName(static_cast<reflect::TypeId>(t))))
-			{
-				return finishReflected(static_cast<reflect::TypeId>(t));
-			}
-		}
-		if (const reflect::STypeLookup found = types.Find(name); IsQueryableType(found.Type))
+		// Decision 28's rule, written once in Pipeline/TypeNames (as `resave --type` and a rule file resolve a name): the
+		// record types this view can query, released stubs with a table included, then the asset types.
+		STypeNameScope scope;
+		scope.bReleasedStubs = true;
+		scope.bAssetTypes = true;
+		const STypeNameResolution found = ResolveTypeName(name, [this] (const reflect::STypeInfo& Info) { return IsQueryableType(Info.Id); },
+			scope);
+		if (found.Type != reflect::InvalidTypeId)
 		{
 			return finishReflected(found.Type);
 		}
-		for (uint32 a = 0u; a < assetTypeCount; ++a)
+		if (found.AssetType != EAssetTypeIndex::Invalid)
 		{
-			const SAssetTypeEntry& entry = assetTypes.Get(static_cast<EAssetTypeIndex>(a));
-			bool bNamed = EqualPortable(name, entry.Name);
-			for (const FStringView former : entry.FormerNames)
-			{
-				bNamed = bNamed || EqualPortable(name, former);
-			}
-			if (bNamed)
-			{
-				return finishAsset(static_cast<EAssetTypeIndex>(a));
-			}
+			return finishAsset(found.AssetType);
 		}
-
-		// A short name across both registries, one name counted once.
-		std::vector<FStringView> names;
-		std::vector<reflect::TypeId> reflectedMatches;
-		std::vector<EAssetTypeIndex> assetMatches;
-		const auto addName = [&] (FStringView Full)
+		if (!found.Candidates.empty())
 		{
-			if (std::none_of(names.begin(), names.end(), [&] (FStringView Known) { return EqualPortable(Known, Full); }))
-			{
-				names.push_back(Full);
-			}
-		};
-		for (uint32 t = 0u; t < typeCount; ++t)
-		{
-			const FStringView full = GetTypeName(static_cast<reflect::TypeId>(t));
-			if (IsQueryableType(static_cast<reflect::TypeId>(t)) && EqualPortable(name, GetShortTypeName(full)))
-			{
-				reflectedMatches.push_back(static_cast<reflect::TypeId>(t));
-				addName(full);
-			}
-		}
-		for (uint32 a = 0u; a < assetTypeCount; ++a)
-		{
-			const SAssetTypeEntry& entry = assetTypes.Get(static_cast<EAssetTypeIndex>(a));
-			if (EqualPortable(name, entry.ShortName))
-			{
-				assetMatches.push_back(static_cast<EAssetTypeIndex>(a));
-				addName(entry.Name);
-			}
-		}
-		if (names.size() == 1u)
-		{
-			return !reflectedMatches.empty() ? finishReflected(reflectedMatches.front()) : finishAsset(assetMatches.front());
-		}
-		if (names.size() > 1u)
-		{
-			std::sort(names.begin(), names.end(), [] (FStringView A, FStringView B) { return A.Compare(B) < 0; });
 			FString list;
-			for (const FStringView full : names)
+			for (const FStringView full : found.Candidates)
 			{
 				list += list.IsEmpty() ? "" : ", ";
 				list += full;

@@ -22,6 +22,8 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRef.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Meta/DocumentWriters.h"
+#include "Assets/Pipeline/TypeNames.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryTables.h"
@@ -108,7 +110,7 @@ FRT_REFLECT_STRUCT(lookuptest::SWeapon, meta::Primary("Weapon"), meta::Base<look
 	FRT_FIELD(Range, meta::Unit("m"))
 	FRT_FIELD(Icon)
 FRT_REFLECT_END()
-FRT_REFLECT_STRUCT(lookuptest::SSword, meta::DataAsset, meta::Base<lookuptest::SItem>())
+FRT_REFLECT_STRUCT(lookuptest::SSword, meta::DataAsset, meta::Base<lookuptest::SItem>(), meta::FormerTypeNames("Lookup.OldSword"))
 	FRT_FIELD(Edge)
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(lookuptest::SAmmoRow, meta::TableRow)
@@ -938,6 +940,77 @@ TEST(QueryLookupTest, TypeTermsResolveReflectedTypesWithTheirDerivedTypesThenAss
 	EXPECT_TRUE(error.Message.View().Contains("LookupA.Gadget, LookupB.Gadget")) << error.Message.CStr();
 	EXPECT_EQ(Query(view, "type:LookupA.Gadget"), List({ "/Project/Data/Gadgets/Drone.frt" }));
 	EXPECT_EQ(QueryError(view, "$Type=Gadget").Column, 1u);
+}
+
+// One resolver for a type name a person types (Pipeline/TypeNames' ResolveTypeName): the query's `type:` and `resave
+// --type` (ResolveDocumentTypeName) name the same type for the same text - the dotted name in any case (the tools review
+// found `type:game.weapon` answering where `resave --type=game.weapon` failed), a former name in any case, a unique short
+// name in any case - and refuse the same texts, an ambiguous short name with the same candidates. Each keeps its scope:
+// the query also names asset types (frt.DataAsset) and resave also every bound struct.
+TEST(QueryLookupTest, TypeTermsAndResaveTypeResolveTheSameNamesThroughOneResolver)
+{
+	const SLookupTypes types;
+	CRegistryStore store;
+	CommitTyped(store, types);
+	const CRegistryView& view = store.Live();
+	const std::vector<FString> weapons = List({ "/Project/Data/Weapons/Flamer.frt", "/Project/Data/Weapons/Pistol.frt",
+		"/Project/Data/Weapons/Rifle.frt" });
+	const std::vector<FString> swords = List({ "/Project/Data/Swords/Katana.frt" });
+
+	struct SCase
+	{
+		FStringView Text;
+		reflect::TypeId Type;
+		const std::vector<FString>* Records;
+	};
+	const SCase cases[] = {
+		{ "Lookup.Weapon", types.Weapon, &weapons },
+		{ "lookup.weapon", types.Weapon, &weapons },
+		{ "LOOKUP.WEAPON", types.Weapon, &weapons },
+		{ "Weapon", types.Weapon, &weapons },
+		{ "weapon", types.Weapon, &weapons },
+		{ "Lookup.OldSword", types.Sword, &swords },
+		{ "lookup.oldsword", types.Sword, &swords },
+		{ "sword", types.Sword, &swords },
+	};
+	for (const SCase& test : cases)
+	{
+		FString error;
+		EXPECT_EQ(ResolveDocumentTypeName(test.Text, error), test.Type) << test.Text.GetData() << ": " << error.CStr();
+		EXPECT_EQ(Query(view, FString::Format("type={}", test.Text).View()), *test.Records) << test.Text.GetData();
+		EXPECT_EQ(Query(view, FString::Format("t:{}", test.Text).View()), *test.Records) << test.Text.GetData();
+	}
+	bool bRedirect = false;
+	EXPECT_EQ(ResolveTypeName("lookup.oldsword", [] (const reflect::STypeInfo&) { return true; }).bThroughRedirect, true);
+	EXPECT_EQ(FindTypeByName("Lookup.OLDSWORD", [] (const reflect::STypeInfo&) { return true; }, &bRedirect), types.Sword);
+	EXPECT_TRUE(bRedirect);
+
+	// The same refusals: an unknown name, and an ambiguous short name with the same candidates in both messages.
+	for (const FStringView unknown : { FStringView("Lookup.Nope"), FStringView("Nope"), FStringView("Lookup.Never") })
+	{
+		FString error;
+		EXPECT_EQ(ResolveDocumentTypeName(unknown, error), reflect::InvalidTypeId) << unknown.GetData();
+		EXPECT_TRUE(QueryError(view, FString::Format("type:{}", unknown).View()).Message.View().Contains("unknown type")) << unknown.GetData();
+	}
+	FString ambiguous;
+	EXPECT_EQ(ResolveDocumentTypeName("gadget", ambiguous), reflect::InvalidTypeId);
+	EXPECT_TRUE(ambiguous.View().Contains("LookupA.Gadget, LookupB.Gadget")) << ambiguous.CStr();
+	EXPECT_TRUE(QueryError(view, "type:gadget").Message.View().Contains("LookupA.Gadget, LookupB.Gadget"));
+
+	// The scopes: an asset type is the query's only, and frt.Texture is one name in both registries, the reflected type.
+	FString error;
+	EXPECT_EQ(ResolveDocumentTypeName("frt.DataAsset", error), reflect::InvalidTypeId) << "no reflected type";
+	EXPECT_FALSE(Query(view, "type:frt.DataAsset").empty());
+	const std::optional<EAssetTypeIndex> dataAsset = CAssetTypeRegistry::Get().FindExact("frt.DataAsset");
+	ASSERT_TRUE(dataAsset.has_value());
+	STypeNameScope withAssets;
+	withAssets.bAssetTypes = true;
+	const auto anyType = [] (const reflect::STypeInfo&) { return true; };
+	EXPECT_EQ(ResolveTypeName("dataasset", anyType, withAssets).AssetType, *dataAsset);
+	const STypeNameResolution texture = ResolveTypeName("texture", anyType, withAssets);
+	EXPECT_EQ(texture.Type, reflect::core_types::Get().Texture);
+	EXPECT_EQ(texture.AssetType, EAssetTypeIndex::Invalid);
+	EXPECT_TRUE(texture.Candidates.empty());
 }
 
 TEST(QueryLookupTest, RowsTablesAndTheThreeReferenceFormsOfRefAndDep)

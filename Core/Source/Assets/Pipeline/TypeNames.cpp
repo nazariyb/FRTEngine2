@@ -39,92 +39,164 @@ const reflect::STypeInfo* FindBoundType (FStringView Name, bool* bOutThroughRedi
 
 namespace
 {
-// Decision 28's three passes over the usable types Accept takes, with no allocation: the type, or the number of types that
-// have the short name (Candidates, when given, gets their names only when there are several).
-reflect::TypeId MatchTypeName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept, bool& bOutThroughRedirect,
+struct SNameMatch
+{
+	reflect::TypeId Type = reflect::InvalidTypeId;
+	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
+	bool bThroughRedirect = false;
+};
+
+// Decision 28's passes over the reflected types the scope and Accept take (bound ones first, then released stubs when the
+// scope admits them, each in TypeId order) and, when the scope says so, the asset types, with no allocation unless
+// Candidates is given: the type, or nothing (Candidates, when given, gets the names only when several have the short name).
+SNameMatch MatchTypeName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept, const STypeNameScope& Scope,
 	std::vector<FStringView>* Candidates)
 {
-	bOutThroughRedirect = false;
+	SNameMatch match;
 	if (Name.IsEmpty())
 	{
-		return reflect::InvalidTypeId;
+		return match;
 	}
 	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
 	const uint32 count = types.GetCount();
 	const auto each = [&] (auto&& Visit)
 	{
-		for (uint32 i = 0u; i < count; ++i)
+		for (const bool bBound : { true, false })
 		{
-			const reflect::STypeInfo* info = types.Get(static_cast<reflect::TypeId>(i));
-			if (IsUsable(info) && Accept(*info) && Visit(*info))
+			if (!bBound && !Scope.bReleasedStubs)
 			{
-				return info->Id;
+				break;
+			}
+			for (uint32 i = 0u; i < count; ++i)
+			{
+				const reflect::STypeInfo* info = types.Get(static_cast<reflect::TypeId>(i));
+				if (info != nullptr && info->bBound == bBound && !info->bRefused && info->bFinalized && !info->Name.IsEmpty() && Accept(*info)
+					&& Visit(*info))
+				{
+					return info->Id;
+				}
 			}
 		}
 		return reflect::InvalidTypeId;
 	};
-	// The dotted name, then a former name, under the portable fold.
-	if (const reflect::TypeId found = each([&] (const reflect::STypeInfo& Info) { return EqualPortable(Info.Name, Name); });
-		found != reflect::InvalidTypeId)
+	const CAssetTypeRegistry* assetTypes = Scope.bAssetTypes ? &CAssetTypeRegistry::Get() : nullptr;
+	const uint32 assetTypeCount = assetTypes != nullptr ? assetTypes->GetCount() : 0u;
+
+	// The dotted name, then a former name, under the portable fold: the type registry first.
+	match.Type = each([&] (const reflect::STypeInfo& Info) { return EqualPortable(Info.Name, Name); });
+	if (match.Type != reflect::InvalidTypeId)
 	{
-		return found;
+		return match;
 	}
-	if (const reflect::TypeId found = each([&] (const reflect::STypeInfo& Info)
+	match.Type = each([&] (const reflect::STypeInfo& Info)
+	{
+		return std::any_of(Info.FormerTypeNames.begin(), Info.FormerTypeNames.end(), [&] (FStringView Former) { return EqualPortable(Former, Name); });
+	});
+	if (match.Type != reflect::InvalidTypeId)
+	{
+		match.bThroughRedirect = true;
+		return match;
+	}
+	// Then an asset type's name or former name (frt.DataAsset is no reflected type).
+	for (uint32 a = 0u; a < assetTypeCount; ++a)
+	{
+		const SAssetTypeEntry& entry = assetTypes->Get(static_cast<EAssetTypeIndex>(a));
+		const bool bFormer = !EqualPortable(entry.Name, Name)
+			&& std::any_of(entry.FormerNames.begin(), entry.FormerNames.end(), [&] (FStringView Former) { return EqualPortable(Former, Name); });
+		if (bFormer || EqualPortable(entry.Name, Name))
 		{
-			return std::any_of(Info.FormerTypeNames.begin(), Info.FormerTypeNames.end(), [&] (FStringView Former) { return EqualPortable(Former, Name); });
-		});
-		found != reflect::InvalidTypeId)
-	{
-		bOutThroughRedirect = true;
-		return found;
+			match.AssetType = static_cast<EAssetTypeIndex>(a);
+			match.bThroughRedirect = bFormer;
+			return match;
+		}
 	}
-	// A short name exactly one accepted type has.
-	reflect::TypeId single = reflect::InvalidTypeId;
-	uint32 matches = 0u;
+
+	// A short name exactly one name has, across both registries; one name in both (frt.Texture) is one, and the reflected
+	// type answers for it.
+	FStringView first;
+	reflect::TypeId firstType = reflect::InvalidTypeId;
+	EAssetTypeIndex firstAsset = EAssetTypeIndex::Invalid;
+	bool bSeveral = false;
+	const auto note = [&] (FStringView Full)
+	{
+		if (first.IsEmpty())
+		{
+			first = Full;
+			return true;
+		}
+		bSeveral = bSeveral || !EqualPortable(first, Full);
+		return false;
+	};
 	(void)each([&] (const reflect::STypeInfo& Info)
 	{
-		if (EqualPortable(GetShortTypeName(Info.Name), Name))
+		if (EqualPortable(GetShortTypeName(Info.Name), Name) && note(Info.Name))
 		{
-			single = Info.Id;
-			++matches;
+			firstType = Info.Id;
 		}
 		return false;
 	});
-	if (matches == 1u)
+	for (uint32 a = 0u; a < assetTypeCount; ++a)
 	{
-		return single;
+		const SAssetTypeEntry& entry = assetTypes->Get(static_cast<EAssetTypeIndex>(a));
+		if (EqualPortable(entry.ShortName, Name) && note(entry.Name))
+		{
+			firstAsset = static_cast<EAssetTypeIndex>(a);
+		}
 	}
-	if (matches > 1u && Candidates != nullptr)
+	if (!bSeveral)
 	{
+		match.Type = firstType;
+		match.AssetType = firstAsset;
+		return match;
+	}
+	if (Candidates != nullptr)
+	{
+		const auto add = [&] (FStringView Full)
+		{
+			if (std::none_of(Candidates->begin(), Candidates->end(), [&] (FStringView Known) { return EqualPortable(Known, Full); }))
+			{
+				Candidates->push_back(Full);
+			}
+		};
 		(void)each([&] (const reflect::STypeInfo& Info)
 		{
 			if (EqualPortable(GetShortTypeName(Info.Name), Name))
 			{
-				Candidates->push_back(Info.Name);
+				add(Info.Name);
 			}
 			return false;
 		});
+		for (uint32 a = 0u; a < assetTypeCount; ++a)
+		{
+			const SAssetTypeEntry& entry = assetTypes->Get(static_cast<EAssetTypeIndex>(a));
+			if (EqualPortable(entry.ShortName, Name))
+			{
+				add(entry.Name);
+			}
+		}
 		std::sort(Candidates->begin(), Candidates->end(), [] (FStringView A, FStringView B) { return A.Compare(B) < 0; });
 	}
-	return reflect::InvalidTypeId;
+	return match;
 }
 }
 
-STypeNameResolution ResolveTypeName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept)
+STypeNameResolution ResolveTypeName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept, const STypeNameScope& Scope)
 {
 	STypeNameResolution result;
-	result.Type = MatchTypeName(Name, Accept, result.bThroughRedirect, &result.Candidates);
+	const SNameMatch match = MatchTypeName(Name, Accept, Scope, &result.Candidates);
+	result.Type = match.Type;
+	result.AssetType = match.AssetType;
+	result.bThroughRedirect = match.bThroughRedirect;
 	return result;
 }
 
 reflect::TypeId FindTypeByName (FStringView Name, TFunctionRef<bool (const reflect::STypeInfo&)> Accept, bool* bOutThroughRedirect) noexcept
 {
-	bool bThroughRedirect = false;
-	const reflect::TypeId found = MatchTypeName(Name, Accept, bThroughRedirect, nullptr);
+	const SNameMatch match = MatchTypeName(Name, Accept, STypeNameScope {}, nullptr);
 	if (bOutThroughRedirect != nullptr)
 	{
-		*bOutThroughRedirect = bThroughRedirect;
+		*bOutThroughRedirect = match.bThroughRedirect;
 	}
-	return found;
+	return match.Type;
 }
 }
