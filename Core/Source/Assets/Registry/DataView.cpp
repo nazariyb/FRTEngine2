@@ -523,7 +523,11 @@ void CDataView::Run (const CRegistryView& View)
 	{
 		ErrorColumn = error.Column;
 		Error = error.Column > 0u ? FString::Format("column {}: {}", error.Column, error.Message) : error.Message;
-		ResolveColumns(View, nullptr);
+		// The columns stay as they were, so a filter that broke the query can be edited where it was typed.
+		if (Columns.empty())
+		{
+			ResolveColumns(View, nullptr);
+		}
 		Stats.QueryMilliseconds = platform::TimestampToSeconds(platform::ReadTimestamp() - start) * 1000.0;
 		return;
 	}

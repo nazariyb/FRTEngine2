@@ -504,6 +504,10 @@ TEST(DataViewTest, TheRowsOfATestGameRowTypeShowItsFieldsAsColumnsAndPivot)
 	ASSERT_TRUE(view.Update(live, &registry.GetMounts()));
 	ASSERT_EQ(view.GetMatched(), 1u) << view.GetError().CStr();
 	EXPECT_EQ(view.FormatCell(live, 0u, *view.FindColumn("$Name")), FString("Pistol9"));
+	view.SetColumnFilter("Damage", ">=abc");
+	ASSERT_TRUE(view.Update(live, &registry.GetMounts()));
+	EXPECT_FALSE(view.GetError().IsEmpty()) << "an integer column compared with text";
+	EXPECT_TRUE(view.FindColumn("Damage").has_value()) << "the columns stay, so the filter can be fixed where it was typed";
 	view.SetColumnFilter("Damage", "");
 	view.SetSort("Damage", false);
 	ASSERT_TRUE(view.Update(live, &registry.GetMounts()));
@@ -655,9 +659,16 @@ void MeasureLargeResult (const query_bench::SGeneratorSpec& Spec, FStringView La
 TEST(DataViewTest, ALargeResultCostsAPageToRunAndItsVisibleRowsToDraw)
 {
 	query_bench::SGeneratorSpec spec;
+#if FRT_BUILD_DEBUG
+	// Printed only: Debug generates a fifth of the set, so the suite stays within its time.
+	spec.Assets = 2000u;
+	spec.Rows = 10000u;
+	MeasureLargeResult(spec, "2k assets + 10k rows (Debug)");
+#else
 	spec.Assets = 10000u;
 	spec.Rows = 50000u;
 	MeasureLargeResult(spec, "10k assets + 50k rows");
+#endif
 }
 
 TEST(DataViewTest, DISABLED_ALargeResultAt100kAssetsAnd500kRows)

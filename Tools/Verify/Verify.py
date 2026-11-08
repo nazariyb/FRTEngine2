@@ -949,6 +949,9 @@ class Gate:
     SMOKE_PANEL_LINE = re.compile(r'^\[smoke\]\s+ok\s+the Assets panel shows (\d+) of (\d+) record\(s\) of type:Texture', re.MULTILINE)
     SMOKE_PROBLEMS_LINE = re.compile(r'^\[smoke\]\s+ok\s+the Asset problems panel lists (\d+) problem\(s\) in (\d+) asset\(s\), '
                                      r'as RunValidation does with its options', re.MULTILINE)
+    # The Data Browser's view model lists what the registry answers for type:frt.Texture, with the type's columns (M5, 12.2).
+    SMOKE_DATA_BROWSER_LINE = re.compile(r'^\[smoke\]\s+ok\s+the Data Browser shows (\d+) of (\d+) record\(s\) of type:frt\.Texture '
+                                         r'with a Width column', re.MULTILINE)
     # A read-only editor's registry runs the meta lifecycle too, reporting only (edit [55]): the in-place run is one.
     SMOKE_READER_LIFECYCLE_LINE = re.compile(r'^\[smoke\]\s+ok\s+the read-only registry runs the meta lifecycle, reporting only',
                                              re.MULTILINE)
@@ -956,7 +959,8 @@ class Gate:
     def check_smoke_registry(self, name, config, text, log):
         """The smoke test's registry check: the initial scan completed (its "[smoke] ok registry:" line), the
         editor's Assets panel shows what the registry holds (in SMOKE_TEXTURES templates it lists textures), and its
-        Asset problems panel lists what validate does over the same mounts (design 12.8, edit [18]). Records
+        Asset problems panel lists what validate does over the same mounts (design 12.8, edit [18]), and the Data
+        Browser's view model lists what the registry answers for type:frt.Texture with a Width column (12.2). Records
         the host's "[assets] initial scan:" line, which must come before its first BuildWorld, for the summary. Returns
         a detail text, or raises StepFailed."""
         self.read_initial_scan(f'editor, {name} ({config})', log, required=True)
@@ -972,6 +976,11 @@ class Gate:
         if not problems:
             raise StepFailed('no "[smoke] ok the Asset problems panel lists" line: the problems panel did not list what '
                              'RunValidation does with its options')
+        browser = self.SMOKE_DATA_BROWSER_LINE.search(text)
+        if not browser:
+            raise StepFailed('no "[smoke] ok the Data Browser shows" line: the Data Browser check did not pass')
+        if name in SMOKE_TEXTURES and int(browser.group(2)) == 0:
+            raise StepFailed(f'the Data Browser of {name} lists no texture (type:frt.Texture)')
         if not self.SMOKE_READER_LIFECYCLE_LINE.search(text):
             raise StepFailed('no "[smoke] ok the read-only registry runs the meta lifecycle, reporting only" line: the '
                              'read-only editor runs no meta lifecycle')
@@ -982,6 +991,9 @@ class Gate:
     SCRATCH_EDIT_CHECKS = (
         ('the material reload', re.compile(r'^\[smoke\]\s+ok\s+.* reloaded: version', re.MULTILINE)),
         ('the shader rebuild', re.compile(r'^\[smoke\]\s+ok\s+exactly the \d+ program\(s\) that read ', re.MULTILINE)),
+        # M5 (12.2): a table whose $rowType is not registered (TYPE001, rows schema-free), listed by rows table:SmokeTable.
+        ('the Data Browser table', re.compile(r'^\[smoke\]\s+ok\s+the Data Browser lists 2 row\(s\) of rows table:SmokeTable, ',
+                                              re.MULTILINE)),
     )
     # The lifecycle's meta for the PNG the smoke test adds, through the provider named (edit [4]).
     SCRATCH_META_LINE = re.compile(r'^\[smoke\]\s+ok\s+the lifecycle created (\S+\.png)\.meta through the (\w+) provider', re.MULTILINE)
