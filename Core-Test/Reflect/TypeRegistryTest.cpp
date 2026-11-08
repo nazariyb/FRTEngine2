@@ -1090,6 +1090,24 @@ TEST(TypeRegistryTest, AVersionOrUpgraderOnATypeThatIsNoDocumentTypeIsRefused)
 	}
 }
 
+TEST(TypeRegistryTest, ADescriptorOfAnotherLayoutIsRefusedInEveryConfiguration)
+{
+	// A module built against descriptor layout 1 (before SFieldDesc gained KeyField, still ABI 8) passes the ABI check:
+	// the registry refuses its descriptors before reading a field, in Development and Release as in Debug.
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	const uint32 count = registry->GetCount();
+	STypeDesc stale = *test::TypeDescOf<regtest::SItemV1>();
+	stale.Name = "RegTest.Stale";
+	stale.LayoutVersion = ReflectLayoutVersion - 1u;
+	stale.Fields = {};   // a stale image's fields could not be read at this stride; nothing may touch them
+	EXPECT_EQ(registry->Register(stale, module.Context), InvalidTypeId);
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("built against descriptor layout 1")) << FString(registry->GetLastErrorText()).CStr();
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("rebuild the module"));
+	EXPECT_EQ(registry->GetCount(), count) << "no entry for a refused layout";
+	EXPECT_EQ(registry->Find("RegTest.Stale").Type, InvalidTypeId);
+}
+
 TEST(TypeRegistryTest, ACoreTypeWithFunctionsIsRefused)
 {
 	auto registry = MakeLocalRegistry();

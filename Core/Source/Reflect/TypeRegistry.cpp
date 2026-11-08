@@ -1783,10 +1783,16 @@ TypeId CTypeRegistry::RegisterCore (const STypeDesc& Desc)
 TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, uint32 Depth)
 {
 	SStorage& s = *Storage;
-#if FRT_BUILD_DEBUG
-	// The real gate against a stale module is the ABI check, which refuses it before any descriptor is read.
-	frt_assert(Desc.LayoutVersion == ReflectLayoutVersion);
-#endif
+	// ReflectLayoutVersion guards a descriptor layout change within one ABI version (the KeyField amendment kept
+	// FRT_GAME_API_VERSION 8 and moved SFieldDesc to layout 2): a module built before it passes the ABI check, so it is
+	// refused here, in every configuration, before any Fields entry is read with the wrong stride. LayoutVersion and Name
+	// lead STypeDesc in every layout.
+	if (Desc.LayoutVersion != ReflectLayoutVersion)
+	{
+		s.Fail("type '{}': built against descriptor layout {} (this engine: {}): rebuild the module", Desc.Name,
+			Desc.LayoutVersion, ReflectLayoutVersion);
+		return InvalidTypeId;
+	}
 	if (Depth > MaxRegisterDepth)
 	{
 		s.Fail("type '{}': descriptors nest deeper than {} levels", Desc.Name, MaxRegisterDepth);
