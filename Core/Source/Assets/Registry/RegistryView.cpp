@@ -23,9 +23,116 @@ const SRegistryTables& GetTables (const CRegistryView& View) noexcept
 	return View.Tables;
 }
 
-FStringView GetRecordStem (FStringView LeafName) noexcept
+FStringView StripRowFieldHead (FStringView Path, bool bRowSource) noexcept
 {
-	return GetAssetStem(LeafName);
+	if (!bRowSource)
+	{
+		return Path;
+	}
+	constexpr FStringView Rows = "Rows.";
+	constexpr FStringView Defaults = "Defaults";
+	if (Path.StartsWith(Rows))
+	{
+		const FStringView rest = Path.RightChop(Rows.Len());
+		const uint32 dot = rest.Find('.');
+		return dot == FStringView::NotFound ? FStringView() : rest.RightChop(dot + 1u);
+	}
+	if (Path == Defaults)
+	{
+		return FStringView();
+	}
+	if (Path.StartsWith(Defaults) && Path.Len() > Defaults.Len() && Path.GetData()[Defaults.Len()] == '.')
+	{
+		return Path.RightChop(Defaults.Len() + 1u);
+	}
+	return Path;
+}
+
+const reflect::SReferenceInfo* FindReferenceField (const reflect::STypeInfo& Type, FStringView FieldPath)
+{
+	if (Type.References.empty() || FieldPath.IsEmpty())
+	{
+		return nullptr;
+	}
+	const auto split = [] (FStringView Path)
+	{
+		std::vector<FStringView> segments;
+		uint32 start = 0u;
+		for (uint32 i = 0u; i <= Path.Len(); ++i)
+		{
+			if (i == Path.Len() || Path.GetData()[i] == '.')
+			{
+				segments.push_back(Path.Mid(start, i - start));
+				start = i + 1u;
+			}
+		}
+		return segments;
+	};
+	const std::vector<FStringView> segments = split(FieldPath);
+	for (const reflect::SReferenceInfo& reference : Type.References)
+	{
+		const std::vector<FStringView> fields = split(reference.Path);
+		uint32 matched = 0u;
+		bool bFailed = false;
+		for (uint32 i = 0u; i < segments.size() && !bFailed; ++i)
+		{
+			if (matched < fields.size() && segments[i] == fields[matched])
+			{
+				++matched;
+			}
+			else if (matched == 0u)
+			{
+				bFailed = true;   // a path starts with a field of the type
+			}
+		}
+		if (!bFailed && matched == fields.size() && !segments.empty() && segments.back() == fields.back())
+		{
+			return &reference;
+		}
+	}
+	return nullptr;
+}
+
+reflect::TypeId FindReferenceTarget (reflect::TypeId SourceType, FStringView FieldPath, bool bRowSource)
+{
+	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(SourceType);
+	if (info == nullptr || !info->bBound)
+	{
+		return reflect::InvalidTypeId;
+	}
+	const reflect::SReferenceInfo* reference = FindReferenceField(*info, StripRowFieldHead(FieldPath, bRowSource));
+	return reference != nullptr && IsRecordType(reference->Target) ? reference->Target : reflect::InvalidTypeId;
+}
+
+void RestoreExpectedTypes (SRecordUpsert& Record)
+{
+	std::vector<std::pair<uint64, reflect::TypeId>> subTypes;   // (SubId, type), sorted when first needed
+	for (SEdgeDecl& edge : Record.Edges)
+	{
+		if (edge.ExpectedType != reflect::InvalidTypeId || edge.FieldPath.IsEmpty() || !HasAnyFlags(edge.Flags, EDepFlags::Declared))
+		{
+			continue;
+		}
+		reflect::TypeId source = Record.Type;
+		if (edge.FromSub != 0u)
+		{
+			if (subTypes.empty())
+			{
+				for (const SSubEntryDecl& sub : Record.SubEntries)
+				{
+					subTypes.emplace_back(sub.SubId, sub.Type);
+				}
+				std::sort(subTypes.begin(), subTypes.end());
+			}
+			const auto found = std::lower_bound(subTypes.begin(), subTypes.end(), std::pair(edge.FromSub, reflect::TypeId(0u)));
+			if (found == subTypes.end() || found->first != edge.FromSub)
+			{
+				continue;
+			}
+			source = found->second;
+		}
+		edge.ExpectedType = FindReferenceTarget(source, edge.FieldPath, edge.FromSub != 0u);
+	}
 }
 
 const SMountRow* FindMountRow (const SRegistryTables& Tables, FStringView Name) noexcept
@@ -313,7 +420,8 @@ bool ResolveAlias (const SRegistryTables& Tables, const SAssetId& Id, uint32& Ou
 	uint32 exact = InvalidRow;
 	uint64 exactSub = 0u;
 	uint32 whole = InvalidRow;
-	Tables.Indices.Aliases.ForEach(HashGuid(Id.Guid), [&] (uint32 Index)
+	// The id itself (HashAliasKey: by GUID and SubId), then, for an id with a SubId, the whole GUID's aliases ({B, 0}).
+	const auto visit = [&] (uint32 Index)
 	{
 		const SAliasEntry& entry = Tables.AliasEntries[Index];
 		if (entry.Record == InvalidRow || Tables.Assets.File[entry.Record] == InvalidRow || entry.Id.Guid != Id.Guid)
@@ -330,7 +438,12 @@ bool ResolveAlias (const SRegistryTables& Tables, const SAssetId& Id, uint32& Ou
 			whole = entry.Record;
 		}
 		return true;
-	});
+	};
+	Tables.Indices.Aliases.ForEach(HashAliasKey(Id), visit);
+	if (exact == InvalidRow && Id.SubId != 0u)
+	{
+		Tables.Indices.Aliases.ForEach(HashGuid(Id.Guid), visit);
+	}
 	if (exact != InvalidRow)
 	{
 		OutRow = exact;
@@ -979,7 +1092,9 @@ std::optional<SRecordId> CRegistryView::FindByPath (FStringView MountPath, SDiag
 	return std::nullopt;
 }
 
-// The record of an ASSETS row (no label), or its sub-entry of that label: exact, else the one equal under the fold.
+// The record of an ASSETS row (no label), or its sub-entry of that label: a row's key (no ':') byte for byte through
+// FindTableRow, as FindRow and "DataTable:T#Row" match it; an imported sub-asset's label exact, else the one equal to it
+// under the fold.
 std::optional<SRecordId> CRegistryView::FindInRecord (uint32 Row, std::optional<FStringView> Label) const
 {
 	if (!Label.has_value())
@@ -987,6 +1102,11 @@ std::optional<SRecordId> CRegistryView::FindInRecord (uint32 Row, std::optional<
 		return MakeRecordId(Row);
 	}
 	const FStringView label = *Label;
+	if (!label.Contains(':'))
+	{
+		const uint32 row = FindTableRow(Tables, Row, label);
+		return row != InvalidRow ? std::optional<SRecordId>(MakeRecordId(SubEntryBit | row)) : std::nullopt;
+	}
 	const uint32 exact = FindSubEntryRow(Tables, Row, MakeSubId(label));
 	if (exact != InvalidRow)
 	{

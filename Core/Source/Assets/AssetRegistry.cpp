@@ -230,6 +230,12 @@ void MergeDelta (SRegistryDelta& To, SRegistryDelta&& From)
 	AppendMoved(To.Tombstones, From.Tombstones);
 	AppendMoved(To.TombstoneRemoves, From.TombstoneRemoves);
 	AppendMoved(To.IdLedgers, From.IdLedgers);
+	AppendMoved(To.ComputedTags, From.ComputedTags);
+	// The oldest view any of them validated against.
+	if (From.ValidatedAtRevision != 0u && (To.ValidatedAtRevision == 0u || From.ValidatedAtRevision < To.ValidatedAtRevision))
+	{
+		To.ValidatedAtRevision = From.ValidatedAtRevision;
+	}
 }
 
 
@@ -2493,16 +2499,18 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		++AnalyzeTasksInFlight;
 		auto job = std::make_shared<std::pair<std::vector<SAnalyzeRequest>, SAnalyzeOutcome>>();
 		job->first = std::move(Requests);
+		std::shared_ptr<const CRegistryView> view = Store->Acquire();   // what the job's validators look things up in
+		const uint64 viewRevision = view->GetRevision();
 		Pool.Submit(jobs::EWorkPriority::Normal, CancelGroup,
 			[job, rules = Rules.get(), mounts = Mounts.get(), retries = Desc.SourceChangedRetries, changing = SourceChangedForTest,
-				hook = AnalyzeHookForTest, treeCache = TreeCache.get(), view = Store->Acquire()] ()
+				hook = AnalyzeHookForTest, treeCache = TreeCache.get(), view = std::move(view)] ()
 			{
 				job->second = RunAnalyze(job->first, *rules, *mounts, retries, changing, hook, treeCache, view.get());
 			},
-			[this, PassId, job, epoch = Pool.GetEpoch(), guard = CLostGuard([this, PassId] { OnAnalyzeLost(PassId); })] () mutable
+			[this, PassId, job, viewRevision, epoch = Pool.GetEpoch(), guard = CLostGuard([this, PassId] { OnAnalyzeLost(PassId); })] () mutable
 			{
 				guard.Dismiss();
-				OnAnalyzed(PassId, std::move(job->second), epoch);
+				OnAnalyzed(PassId, std::move(job->second), epoch, viewRevision);
 			});
 	}
 
@@ -2516,7 +2524,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		CheckPassDone(PassId);
 	}
 
-	void OnAnalyzed (uint64 PassId, SAnalyzeOutcome&& Outcome, uint64 Epoch)
+	// ViewRevision: the revision of the view the job analyzed under (SRegistryDelta::ValidatedAtRevision).
+	void OnAnalyzed (uint64 PassId, SAnalyzeOutcome&& Outcome, uint64 Epoch, uint64 ViewRevision)
 	{
 		--AnalyzeTasksInFlight;
 		SPass& pass = Passes.at(PassId);
@@ -2544,6 +2553,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		if (!delta.IsEmpty())
 		{
+			delta.ValidatedAtRevision = ViewRevision;
 			pass.bFilesChanged = pass.bFilesChanged || ChangesFiles(delta);
 			Queue.push_back(SQueuedDelta { std::move(delta), PassId, Epoch, std::move(deferred) });
 			++pass.PendingDeltas;
@@ -2943,6 +2953,10 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			return;
 		}
 		ResumeAfterBarrier();
+		// Steps parked because their type was a stub (WaitsForReleasedType) are asked again by every load, whether or not
+		// a barrier preceded it here and whether or not the load reports their types as changed (an unchanged schema
+		// marks no record stale, so nothing else would).
+		ReissueDroppedDeferred();
 		if (bLoading)
 		{
 			// The load runs again (or still runs): it decodes against the registry as it is now; OnLoaded reconciles.
@@ -3094,15 +3108,23 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	 * A record of a type that is not bWorkerConstructible commits with ERecordFlags::TagsPending and no computed columns;
 	 * its step waits here, in commit order, and runs on the owner thread in slices of DeferredSliceMs per Pump (a row at a
 	 * time: a temporary typed instance from the tree, its computed tags, layer 2 with lookups in Live()), then publishes
-	 * one follow-up delta: the record as the view holds it, with the computed tags and without TagsPending, and the
-	 * validators' problems added to the file's Analyze problems (a table's in a slice of its own, after its rows). A newer result of the file replaces its step; a step whose
-	 * record no longer waits (another Analyze, StaleTags, another type) is dropped. A module barrier drops the steps of an
-	 * older pool epoch at Discard (they would run the module's functions on a type the barrier releases) and asks each
-	 * again, once, when the barrier is over.
+	 * one follow-up delta: the computed tags alone (SComputedTagsSet: the store writes those columns of the record and its
+	 * rows in place and clears TagsPending, upserting nothing again) and the validators' problems added to the file's
+	 * Analyze problems. A newer result of the file replaces its step; a step whose record no longer waits (another
+	 * Analyze, StaleTags, another type) is dropped. A module barrier drops the steps of an older pool epoch at Discard
+	 * (they would run the module's functions on a type the barrier releases) and asks each again, once, when the barrier
+	 * is over; a step whose type a release left a stub is parked the same way until the next module load.
 	 */
 	static constexpr double DeferredSliceMs = 1.0;
-	// A table's follow-up of this many rows or more gets a slice of its own (RunDeferredSlice): about 0.7 us a row.
-	static constexpr uint32 OwnSlicePublishRows = 256u;
+	// What a frame keeps for its own end after the step's slice (the slice's checks fall between rows; the snapshot check
+	// and Broadcast follow it), so that commit and slice together stay inside FrameBudgetMs, also when the machine is
+	// busy: a 5k-row table's first frame (its TagsPending commit, the step's start and rows) ends about here.
+	static constexpr double DeferredFrameMarginMs = 0.35;
+	// A follow-up's commit, estimated: about 0.1 us per row (one column written in place) and a little for the commit.
+	[[nodiscard]] static double EstimatePublishMs (size_t Rows) noexcept
+	{
+		return 0.05 + 0.0001 * static_cast<double>(Rows);
+	}
 
 	struct SDeferredRun
 	{
@@ -3110,10 +3132,12 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		SAnalyzeInput Input;
 		reflect::HDataNode Defaults;
 		std::vector<reflect::SDataChild> Rows;      // a table's rows (a data asset: none)
+		std::vector<uint64> RowSubIds;              // each row's sub-entry (its SubId), as BeginDeferred matched them
 		uint32 Next = 0u;
 		std::vector<STagDecl> Tags;                 // a data asset's computed tags
 		std::vector<std::vector<STagDecl>> RowTags; // each row's
 		std::vector<SDiagnostic> Diagnostics;
+		uint64 BeganAtRevision = 0u;               // Live()'s revision as the step began (SRegistryDelta::ValidatedAtRevision)
 	};
 
 	[[nodiscard]] bool HasDeferredWork () const noexcept
@@ -3193,6 +3217,22 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		DeferredDroppedInRelease.clear();
 	}
 
+	// Whether Item's type or row type is a stub a module release left (registered, not bound): its step waits for the
+	// module to load again (parked with the steps a barrier dropped), since nothing else would ask for it again.
+	[[nodiscard]] static bool WaitsForReleasedType (const SDeferredGather& Item)
+	{
+		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+		const auto isStub = [&types] (reflect::TypeId Type) { return Type != reflect::InvalidTypeId && types.Get(Type) != nullptr && !types.IsBound(Type); };
+		return isStub(Item.Type) || isStub(Item.RowType);
+	}
+
+	// Parks Item until the next module load (ReissueDroppedDeferred), as a barrier's Discard parks a dropped step (not
+	// counted in DeferredDropped: that counts what barriers drop). It stays its path's latest step.
+	void ParkDeferred (SDeferredGather&& Item)
+	{
+		DeferredDroppedInRelease.push_back(std::move(Item));
+	}
+
 	// The record Item is for, while it still waits for this step (TagsPending, not StaleTags, the same bound types).
 	[[nodiscard]] std::optional<SRecordId> FindWaitingRecord (const SDeferredGather& Item) const
 	{
@@ -3218,6 +3258,11 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		{
 			return false;   // superseded: the newer item runs (or ran) instead
 		}
+		if (WaitsForReleasedType(Item))
+		{
+			ParkDeferred(std::move(Item));   // stays its path's latest: the module's next load asks for it again
+			return false;
+		}
 		const std::optional<SRecordId> record = FindWaitingRecord(Item);
 		FStringView mountName;
 		FStringView relative;
@@ -3230,6 +3275,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		SDeferredRun& run = DeferredCurrent.emplace();
 		run.Item = std::move(Item);
+		run.BeganAtRevision = Store->GetRevision();
 		run.Input = std::move(*input);
 		if (run.Item.RowType != reflect::InvalidTypeId)
 		{
@@ -3240,12 +3286,14 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			const CRegistryView& view = Store->Live();
 			const SRegistryTables& tables = GetTables(view);
 			std::vector<FStringView> labels;
+			std::vector<uint64> subIds;
 			view.ForEachSubEntry(*record, [&] (SRecordId Sub)
 			{
 				const uint32 sub = Sub.Value & ~SubEntryBit;
 				if (view.IsValid(Sub) && tables.SubEntries.Type[sub] == run.Item.RowType)
 				{
 					labels.push_back(tables.Names.Get(tables.SubEntries.Key[sub]));
+					subIds.push_back(tables.SubEntries.SubId[sub]);
 				}
 			});
 			CRowMatcher registered(std::move(labels));
@@ -3258,9 +3306,10 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			{
 				for (const reflect::SDataChild& row : rows.GetChildren())
 				{
-					if (registered.Find(row.Key) != ~0u)
+					if (const uint32 index = registered.Find(row.Key); index != ~0u)
 					{
 						run.Rows.push_back(row);
+						run.RowSubIds.push_back(subIds[index]);
 					}
 				}
 			}
@@ -3289,8 +3338,9 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	/**
 	 * Runs the waiting steps for about BudgetMs (< 0: until none waits), at least one row or object per call. The records
 	 * finished in one call go into one follow-up delta, committed as the call ends: one journal append and one published
-	 * view per slice, not per record. A bounded call leaves the follow-up of a table of OwnSlicePublishRows rows or more
-	 * to the next call, which starts with it; an unbounded one publishes it at once.
+	 * view per slice, not per record. A bounded call leaves a table's follow-up to the next call, which starts with it, when
+	 * what is left of its budget cannot hold the follow-up's commit (EstimatePublishMs); an unbounded one publishes it at
+	 * once.
 	 */
 	void RunDeferredSlice (double BudgetMs)
 	{
@@ -3299,14 +3349,16 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			return;
 		}
 		const uint64 start = platform::ReadTimestamp();
-		const auto spent = [&] { return BudgetMs >= 0.0 && MillisecondsSince(start) >= BudgetMs; };
+		const auto remaining = [&] { return BudgetMs >= 0.0 ? BudgetMs - MillisecondsSince(start) : 1e30; };
 		SRegistryDelta batch;
-		RunDeferredSteps(spent, BudgetMs >= 0.0, batch);
+		RunDeferredSteps(remaining, BudgetMs >= 0.0, batch);
 		CommitDelta(std::move(batch));
 	}
 
-	void RunDeferredSteps (TFunctionRef<bool ()> Spent, bool bBounded, SRegistryDelta& Batch)
+	// Remaining: the slice's milliseconds left (negative once over); bBounded false runs until no step waits.
+	void RunDeferredSteps (TFunctionRef<double ()> Remaining, bool bBounded, SRegistryDelta& Batch)
 	{
+		const auto Spent = [&] { return Remaining() <= 0.0; };
 		bool bDidOne = false;   // at least one row or object per call, also when a table resumes mid-way
 		while (HasDeferredWork())
 		{
@@ -3356,16 +3408,17 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 					RunDeferredObject(run, run.Item.RowType, std::span<const reflect::HDataNode>(layers, count), prefix.View(), run.RowTags[run.Next]);
 					bDidOne = true;
 				}
-				if (bDidOne && bBounded && run.Rows.size() >= OwnSlicePublishRows)
+				if (bDidOne && bBounded && EstimatePublishMs(run.Rows.size()) > Remaining())
 				{
-					// The follow-up of a table rebuilds and commits every row (3-4 ms for 5,000): in a slice of its own,
-					// not after a slice of rows (the next call starts with it). A small table's costs microseconds, so
-					// it follows its last row at once.
+					// A table's follow-up writes a column per row: when what its rows left of the slice cannot hold that, the
+					// next call starts with it instead of running over the frame.
 					return;
 				}
 			}
-			PublishDeferred(run, Batch);
-			RetireDeferred(run.Item);
+			if (!PublishDeferred(run, Batch))
+			{
+				RetireDeferred(run.Item);
+			}
 			DeferredCurrent.reset();
 			if (Spent())
 			{
@@ -3374,56 +3427,40 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 	}
 
-	// Run's follow-up, appended to Batch: the record as the view holds it with the computed tags and without
-	// TagsPending, and the file's Analyze problems with the validators' (under its folder's Validation overrides).
-	void PublishDeferred (SDeferredRun& Run, SRegistryDelta& Batch)
+	// Run's follow-up, appended to Batch: the computed tags of the record or of its rows (SComputedTagsSet, which clears
+	// TagsPending), and the file's Analyze problems with the validators' (under its folder's Validation overrides). True
+	// when the step was parked instead (its type a stub since its rows ran: computed again after the next load).
+	bool PublishDeferred (SDeferredRun& Run, SRegistryDelta& Batch)
 	{
+		if (WaitsForReleasedType(Run.Item))
+		{
+			ParkDeferred(std::move(Run.Item));
+			return true;
+		}
 		const std::optional<SRecordId> record = FindWaitingRecord(Run.Item);
 		if (!record.has_value())
 		{
-			return;
+			return false;
 		}
 		const CRegistryView& view = Store->Live();
-		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
-		const auto dropComputed = [&types] (reflect::TypeId Type, std::vector<STagDecl>& Tags)
+		if (Batch.ValidatedAtRevision == 0u || Run.BeganAtRevision < Batch.ValidatedAtRevision)
 		{
-			const reflect::STypeInfo* info = types.Get(Type);
-			std::erase_if(Tags, [info] (const STagDecl& Tag)
-			{
-				return std::any_of(info->TagKeys.begin(), info->TagKeys.end(), [&Tag] (const reflect::STagKeyInfo& Key)
-				{
-					return Key.ComputedTag >= 0 && Key.Name == Tag.Key.View();
-				});
-			});
-		};
-		SRecordUpsert& upsert = Batch.RecordUpserts.emplace_back(MakeRecordUpsertFromView(view, *record));
-		upsert.Flags = upsert.Flags & ~ERecordFlags::TagsPending;
+			Batch.ValidatedAtRevision = Run.BeganAtRevision;   // its rows ran over slices, commits between them
+		}
+		SComputedTagsSet& computed = Batch.ComputedTags.emplace_back();
+		computed.FileMountPath = Run.Item.Path;
+		computed.Type = Run.Item.Type;
+		computed.RowType = Run.Item.RowType;
 		if (Run.Item.RowType == reflect::InvalidTypeId)
 		{
-			dropComputed(Run.Item.Type, upsert.Tags);
-			upsert.Tags.insert(upsert.Tags.end(), std::make_move_iterator(Run.Tags.begin()), std::make_move_iterator(Run.Tags.end()));
+			computed.Tags = std::move(Run.Tags);
 		}
 		else
 		{
-			// Each sub-entry's row in Run.Rows.
-			std::vector<FStringView> keys;
-			keys.reserve(Run.Rows.size());
-			for (const reflect::SDataChild& row : Run.Rows)
+			computed.Rows.reserve(Run.Rows.size());
+			for (uint32 row = 0u; row < Run.Rows.size(); ++row)
 			{
-				keys.push_back(row.Key);
-			}
-			CRowMatcher rows(std::move(keys));
-			for (SSubEntryDecl& sub : upsert.SubEntries)
-			{
-				sub.Flags = sub.Flags & ~ERecordFlags::TagsPending;
-				const uint32 row = sub.Type == Run.Item.RowType ? rows.Find(sub.Label.View()) : ~0u;
-				if (row == ~0u)
-				{
-					continue;
-				}
-				dropComputed(Run.Item.RowType, sub.Tags);
-				std::vector<STagDecl>& computed = Run.RowTags[row];
-				sub.Tags.insert(sub.Tags.end(), std::make_move_iterator(computed.begin()), std::make_move_iterator(computed.end()));
+				computed.Rows.push_back(SComputedTagRow { Run.RowSubIds[row], std::move(Run.RowTags[row]) });
 			}
 		}
 		if (!Run.Diagnostics.empty())
@@ -3449,6 +3486,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			}
 		}
 		++Counters.DeferredGathers;
+		return false;
 	}
 
 	/**
@@ -3499,6 +3537,14 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		Store->Commit(std::move(Delta));
 		++Counters.Committed;
+		// Records whose validators' DATA007 may be stale now (the store flagged them StaleTags): their folders are scanned
+		// again, which analyzes them (open item 14).
+		if (const std::vector<FString>& revalidate = Store->GetLastCommitStats().RevalidateFiles;
+			!revalidate.empty() && State != EScanState::NotStarted && State != EScanState::ShutDown && !bStopping)
+		{
+			Counters.Revalidated += revalidate.size();
+			RequestFoldersOf(revalidate);
+		}
 		const double milliseconds = MillisecondsSince(start);
 		Counters.CommitMs += milliseconds;
 		if (!Initial.bComplete)
@@ -3610,6 +3656,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 
 	void Pump (bool bUnbounded)
 	{
+		const uint64 frameStart = platform::ReadTimestamp();   // the step's slice counts the whole call against the frame
 		ResumeAfterBarrier();   // a barrier no module load followed (an Unload alone)
 		if (State == EScanState::NotStarted || State == EScanState::ShutDown || bLoading)
 		{
@@ -3621,14 +3668,13 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		SubmitDueRetries();
 		StartPasses();
-		const uint64 frameStart = platform::ReadTimestamp();
 		const bool bCommitted = CommitQueued(bUnbounded);
 		if (!bCommitsPaused && HasDeferredWork())
 		{
 			// The main-thread step takes what the frame's commit budget left, at most DeferredSliceMs (the per-frame gates
 			// count both), and nothing when the commits used it all, so they go first. A frame that committed nothing
 			// still runs one row, so that a FrameBudgetMs of 0 makes progress.
-			const double remaining = Desc.FrameBudgetMs - MillisecondsSince(frameStart);
+			const double remaining = Desc.FrameBudgetMs - DeferredFrameMarginMs - MillisecondsSince(frameStart);
 			if (bUnbounded)
 			{
 				RunDeferredSlice(DeferredSliceMs);

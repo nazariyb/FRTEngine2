@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "Assets/AssetTypes.h"
+#include "Assets/Registry/RegistryBinary.h"
 #include "Containers/StringMap.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -179,11 +180,10 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 		range.Count = static_cast<uint32>(image.Tags.size()) - range.Begin;
 		return range;
 	};
-	// TagsPending is never persisted (§5.2): such a record is stored StaleTags, so the next start gathers it again.
+	// TagsPending is never persisted (ToPersistedRecordFlags, the journal's rule too), and HasProblems is derived at load.
 	const auto persistedFlags = [] (ERecordFlags Flags)
 	{
-		Flags = Flags & ~ERecordFlags::HasProblems;
-		return HasAnyFlags(Flags, ERecordFlags::TagsPending) ? ((Flags & ~ERecordFlags::TagsPending) | ERecordFlags::StaleTags) : Flags;
+		return ToPersistedRecordFlags(Flags & ~ERecordFlags::HasProblems);
 	};
 
 	std::vector<int32> mountIndex(tables.Mounts->size(), -1);
@@ -847,6 +847,7 @@ SRegistryDelta MakeImageDelta (SRegistryImage&& Image)
 			decl.ExpectedType = expected.value_or(reflect::InvalidTypeId);
 			record.Edges.push_back(std::move(decl));
 		}
+		RestoreExpectedTypes(record);   // an expected type stored as none where it was missing, named by the field again
 		for (uint32 i = image.Companions.Begin; i < image.Companions.Begin + image.Companions.Count && i < Image.Companions.size(); ++i)
 		{
 			record.Companions.push_back(FString(text(Image.Companions[i])));

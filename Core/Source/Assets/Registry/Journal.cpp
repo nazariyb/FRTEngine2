@@ -5,6 +5,7 @@
 #include "Assets/RecordFrames.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Registry/RegistryBinary.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Reflect/TypeRegistry.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
@@ -337,14 +338,6 @@ bool ApplyDecodedType (const SDecodedType& Type, reflect::TypeId& OutType, SPend
 	return false;
 }
 
-// TagsPending is never persisted (§5.2, M5 decision 11): the main-thread step it waits for lives in memory only, so a
-// replay (after a crash before the step's follow-up) must gather the record again. It is journaled StaleTags, as
-// RegistryImage stores it in snapshots.
-[[nodiscard]] ERecordFlags ToStoredFlags (ERecordFlags Flags) noexcept
-{
-	return HasAnyFlags(Flags, ERecordFlags::TagsPending) ? ((Flags & ~ERecordFlags::TagsPending) | ERecordFlags::StaleTags) : Flags;
-}
-
 void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const CDeltaTypeNames& Types)
 {
 	AppendText(Out, Record.FileMountPath);
@@ -352,7 +345,7 @@ void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const C
 	AppendVarint(Out, Types.IndexOfReflected(Record.Type, Record.Pending));
 	AppendVarint(Out, Types.IndexOfAsset(Types.GetStoredAssetType(Record)));
 	AppendText(Out, Record.Importer);
-	AppendFlags(Out, ToStoredFlags(Record.Flags));
+	AppendFlags(Out, ToPersistedRecordFlags(Record.Flags));
 	AppendEnum(Out, Record.CookRule);
 	AppendVarint(Out, Record.Chunk);
 	AppendTexts(Out, Record.RuleLabels);
@@ -367,7 +360,7 @@ void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const C
 		AppendText(Out, sub.Label);
 		AppendLittleEndian(Out, sub.SubId, 8u);
 		AppendVarint(Out, Types.IndexOfReflected(sub.Type, sub.Pending));
-		AppendFlags(Out, ToStoredFlags(sub.Flags));
+		AppendFlags(Out, ToPersistedRecordFlags(sub.Flags));
 		AppendTags(Out, sub.Tags);
 	}
 	AppendVarint(Out, Record.Edges.size());
@@ -451,6 +444,7 @@ bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert&
 		}
 		edge.ExpectedType = expected != 0u && Types[expected - 1u].Reflected ? *Types[expected - 1u].Reflected : reflect::InvalidTypeId;
 	}
+	RestoreExpectedTypes(Out);   // an expected type this process cannot name, or stored as none, named by the field again
 	uint32 aliasCount = 0u;
 	if (!ReadTexts(Reader, Out.Companions) || !ReadCount(Reader, 24u, aliasCount))
 	{
@@ -465,6 +459,82 @@ bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert&
 		}
 	}
 	return ReadTexts(Reader, Out.FormerPaths);
+}
+
+/**
+ * A main-thread step's result (SComputedTagsSet), its own item kind of the delta encoding (journal format 6): the record's
+ * path, its type and row type by stable name with the TagSchemaHash the tags were computed under (an empty name: no row
+ * type), the record's computed tags and each row's (SubId, tags). Decoding resolves the names as the record decode does:
+ * an item whose type this process lacks, or has with another TagSchemaHash, does not apply (OutApplies false) and its
+ * record stays StaleTags, as the journal stored its TagsPending; one that applies is bReplayed.
+ */
+void AppendComputedTypeName (std::vector<uint8>& Out, reflect::TypeId Type)
+{
+	const bool bType = IsRecordType(Type);
+	AppendText(Out, bType ? GetTypeName(Type) : FStringView());
+	AppendLittleEndian(Out, bType ? ComputeTagSchemaHash(Type) : 0u, 8u);
+}
+
+void AppendComputedTags (std::vector<uint8>& Out, const SComputedTagsSet& Computed)
+{
+	AppendText(Out, Computed.FileMountPath);
+	AppendComputedTypeName(Out, Computed.Type);
+	AppendComputedTypeName(Out, Computed.RowType);
+	AppendTags(Out, Computed.Tags);
+	AppendVarint(Out, Computed.Rows.size());
+	for (const SComputedTagRow& row : Computed.Rows)
+	{
+		AppendLittleEndian(Out, row.SubId, 8u);
+		AppendTags(Out, row.Tags);
+	}
+}
+
+// The TypeId of a stored name with the same TagSchemaHash; InvalidTypeId for an empty name. False: it does not resolve so.
+bool ResolveComputedTypeName (CByteReader& Reader, reflect::TypeId& OutType, bool& bOutResolves)
+{
+	FString name;
+	uint64 hash = 0u;
+	if (!Reader.ReadText(name) || !ReadU64(Reader, hash))
+	{
+		return false;
+	}
+	OutType = reflect::InvalidTypeId;
+	if (name.IsEmpty())
+	{
+		return true;
+	}
+	const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(name);
+	if (IsBoundRecordType(found.Type) && ComputeTagSchemaHash(found.Type) == hash)
+	{
+		OutType = found.Type;
+	}
+	else
+	{
+		bOutResolves = false;
+	}
+	return true;
+}
+
+bool ReadComputedTags (CByteReader& Reader, SComputedTagsSet& Out, bool& bOutApplies)
+{
+	bOutApplies = true;
+	uint32 rowCount = 0u;
+	if (!Reader.ReadText(Out.FileMountPath) || !ResolveComputedTypeName(Reader, Out.Type, bOutApplies)
+		|| !ResolveComputedTypeName(Reader, Out.RowType, bOutApplies) || !ReadTags(Reader, Out.Tags) || !ReadCount(Reader, 9u, rowCount))
+	{
+		return false;
+	}
+	Out.Rows.resize(rowCount);
+	for (SComputedTagRow& row : Out.Rows)
+	{
+		if (!ReadU64(Reader, row.SubId) || !ReadTags(Reader, row.Tags))
+		{
+			return false;
+		}
+	}
+	bOutApplies = bOutApplies && Out.Type != reflect::InvalidTypeId;
+	Out.bReplayed = true;
+	return true;
 }
 
 void AppendGuids (std::vector<uint8>& Out, const std::vector<SGuid>& Guids)
@@ -678,6 +748,12 @@ void EncodeRegistryDelta (const SRegistryDelta& Delta, std::vector<uint8>& Out)
 		AppendSignedVarint(Out, tombstone.RemovedFileTime);
 	}
 	AppendGuids(Out, Delta.TombstoneRemoves);
+	AppendVarint(Out, Delta.ComputedTags.size());
+	for (const SComputedTagsSet& computed : Delta.ComputedTags)
+	{
+		AppendComputedTags(Out, computed);
+	}
+	AppendVarint(Out, Delta.ValidatedAtRevision);
 }
 
 std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes, TDecodedTypeCache* Cache);
@@ -845,7 +921,25 @@ std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes,
 			return std::nullopt;
 		}
 	}
-	if (!ReadGuids(reader, delta.TombstoneRemoves) || !reader.IsAtEnd())
+	if (!ReadGuids(reader, delta.TombstoneRemoves) || !ReadCount(reader, 4u, count))
+	{
+		return std::nullopt;
+	}
+	delta.ComputedTags.reserve(count);
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		SComputedTagsSet computed;
+		bool bApplies = false;
+		if (!ReadComputedTags(reader, computed, bApplies))
+		{
+			return std::nullopt;
+		}
+		if (bApplies)
+		{
+			delta.ComputedTags.push_back(std::move(computed));
+		}
+	}
+	if (!reader.ReadVarint(delta.ValidatedAtRevision) || !reader.IsAtEnd())
 	{
 		return std::nullopt;
 	}
@@ -856,6 +950,7 @@ SRegistryDelta FilterDeltaByMount (const SRegistryDelta& Delta, TFunctionRef<boo
 {
 	SRegistryDelta out;
 	out.Sequence = Delta.Sequence;
+	out.ValidatedAtRevision = Delta.ValidatedAtRevision;
 	const auto keepPath = [&] (FStringView Path) { return Keep(GetMountNameOf(Path)); };
 	for (const SMountUpsert& mount : Delta.Mounts)
 	{
@@ -942,6 +1037,13 @@ SRegistryDelta FilterDeltaByMount (const SRegistryDelta& Delta, TFunctionRef<boo
 	}
 	out.MetaCopyRemoves = Delta.MetaCopyRemoves;
 	out.TombstoneRemoves = Delta.TombstoneRemoves;
+	for (const SComputedTagsSet& computed : Delta.ComputedTags)
+	{
+		if (keepPath(computed.FileMountPath))
+		{
+			out.ComputedTags.push_back(computed);
+		}
+	}
 	return out;
 }
 
@@ -995,6 +1097,10 @@ SJournalContents ReadJournal (const std::filesystem::path& Path, bool bDecode)
 				bDecodeFailed = true;   // deltas build on each other: nothing after this one is replayed
 				return;
 			}
+			// The validators' view against the commit's own revision, in the journal's numbering, which the replaying
+			// store does not share: whether another commit came between is all a replay can use.
+			const uint64 validated = delta->ValidatedAtRevision;
+			delta->ValidatedAtRevision = validated != 0u && validated + 1u < Commit.Revision ? ValidatedBeforeAnEarlierCommit : 0u;
 			contents.Deltas.push_back(std::move(*delta));
 		}
 		contents.Revisions.push_back(Commit.Revision);

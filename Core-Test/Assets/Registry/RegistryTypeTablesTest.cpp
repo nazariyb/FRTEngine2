@@ -23,6 +23,8 @@
 #include "Reflect/ScopedTestTypes.h"
 #include "TestGame/TestGame.h"
 
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRef.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Registry/Journal.h"
@@ -136,6 +138,52 @@ FRT_REFLECT_STRUCT(renametest::SRowOld, meta::TableRow)
 	FRT_FIELD(Count)
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(renametest::SRowNew, meta::TableRow, meta::FormerTypeNames("RenameTest.Row"))
+	FRT_FIELD(Count)
+FRT_REFLECT_END()
+
+// A loadout whose reference wants a weapon, for an expected type a process without the types cannot keep (REF003).
+namespace expecttest
+{
+struct SWeapon { int32 Damage = 1; };
+struct SArmor { int32 Armor = 1; };
+struct SLoadout { assets::TSoftAssetRef<SWeapon> Primary; };
+}
+FRT_DECLARE_TYPE(expecttest::SWeapon, "ExpectTest.Weapon");
+FRT_DECLARE_TYPE(expecttest::SArmor, "ExpectTest.Armor");
+FRT_DECLARE_TYPE(expecttest::SLoadout, "ExpectTest.Loadout");
+FRT_REFLECT_STRUCT(expecttest::SWeapon, meta::DataAsset)
+	FRT_FIELD(Damage)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(expecttest::SArmor, meta::DataAsset)
+	FRT_FIELD(Armor)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(expecttest::SLoadout, meta::DataAsset)
+	FRT_FIELD(Primary)
+FRT_REFLECT_END()
+
+// The same pair again under names no other test registers, for the in-process rename (a released type renamed from a
+// name keeps that name's TypeId, so the pair above, which other tests rename first, would not rebind here).
+namespace rebindtest
+{
+struct SBarrel { int32 Size = 1; };
+struct SCask { int32 Size = 1; };
+struct SRowOld { int32 Count = 1; };
+struct SRowNew { int32 Count = 1; };
+}
+FRT_DECLARE_TYPE(rebindtest::SBarrel, "RebindTest.Barrel");
+FRT_DECLARE_TYPE(rebindtest::SCask, "RebindTest.Cask");
+FRT_DECLARE_TYPE(rebindtest::SRowOld, "RebindTest.Row");
+FRT_DECLARE_TYPE(rebindtest::SRowNew, "RebindTest.Line");
+FRT_REFLECT_STRUCT(rebindtest::SBarrel, meta::DataAsset)
+	FRT_FIELD(Size)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(rebindtest::SCask, meta::DataAsset, meta::FormerTypeNames("RebindTest.Barrel"))
+	FRT_FIELD(Size)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(rebindtest::SRowOld, meta::TableRow)
+	FRT_FIELD(Count)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(rebindtest::SRowNew, meta::TableRow, meta::FormerTypeNames("RebindTest.Row"))
 	FRT_FIELD(Count)
 FRT_REFLECT_END()
 
@@ -469,6 +517,260 @@ TEST(RegistryTypeTablesTest, AnEntryWhoseTypeWasRenamedDecodesLoadedThroughRedir
 		++checked;
 	}
 	EXPECT_EQ(checked, 3u);
+	std::filesystem::remove_all(dir, ec);
+}
+
+
+/**
+ * A type a reload renames in this process (its module registers it under a new name with the old one among its
+ * FormerTypeNames, so the same TypeId rebinds) marks its records the way a decode does: the record of the renamed type
+ * and the record owning a row of the renamed row type are LoadedThroughRedirect, the row is not, and nothing is
+ * re-gathered (the tags stay). The same holds for records a snapshot left pending in a process without the types, bound
+ * when the renamed types register (BindPending): the stored names are FormerTypeNames there.
+ */
+TEST(RegistryTypeTablesTest, ATypeRenamedByAReloadInThisProcessMarksItsRecordsLoadedThroughRedirectAsADecodeDoes)
+{
+	constexpr ERecordFlags Redirect = ERecordFlags::LoadedThroughRedirect;
+	const auto addRecords = [] (SRegistryDelta& Delta, reflect::TypeId Crate, reflect::TypeId Row)
+	{
+		AddTexture(Delta, "/Project/Rock.png");
+		Delta.FileUpserts.push_back(MakeFile("/Project/Crate.frt"));
+		SRecordUpsert crate = MakeRecord("/Project/Crate.frt", Crate, "Document");
+		crate.AssetType = EAssetTypeIndex::DataAsset;
+		crate.Tags.push_back(MakeIntTag("Size", 4));
+		Delta.RecordUpserts.push_back(crate);
+		Delta.FileUpserts.push_back(MakeFile("/Project/Table.frt"));
+		SRecordUpsert table = MakeRecord("/Project/Table.frt", reflect::core_types::Get().DataTable, "Document");
+		table.AssetType = EAssetTypeIndex::DataTable;
+		table.SubEntries.push_back(SSubEntryDecl { "row:A", MakeSubId("row:A"), Row, ERecordFlags::None, { MakeIntTag("Count", 2) } });
+		Delta.RecordUpserts.push_back(table);
+	};
+	const auto rowFlags = [] (const CRegistryView& View)
+	{
+		SAssetData row;
+		return View.GetRecord(FindRecord(View, "/Project/Table.frt#row:A"), row) ? row.Flags : ERecordFlags::None;
+	};
+
+	// In memory: the store lives across the release of the old types and the registration of the renamed ones. Under
+	// --gtest_repeat the renamed types exist from the first round, so the old names get new TypeIds (open item 8) and
+	// nothing is renamed in place: that part runs in the first round only.
+	if (test::CScopedTestTypes::Find<rebindtest::SCask>() == reflect::InvalidTypeId)
+	{
+		CRegistryStore store;
+		std::optional<test::CScopedTestTypes> old;
+		old.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<rebindtest::SBarrel>(), test::TypeDescOf<rebindtest::SRowOld>() });
+		ASSERT_TRUE(old->IsRegistered());
+		const reflect::TypeId crateType = test::CScopedTestTypes::Find<rebindtest::SBarrel>();
+		const reflect::TypeId rowType = test::CScopedTestTypes::Find<rebindtest::SRowOld>();
+		SRegistryDelta delta = MakeProjectMountDelta();
+		addRecords(delta, crateType, rowType);
+		store.Commit(std::move(delta));
+		old.reset();
+		const test::CScopedTestTypes renamed { test::TypeDescOf<rebindtest::SCask>(), test::TypeDescOf<rebindtest::SRowNew>() };
+		ASSERT_TRUE(renamed.IsRegistered());
+		ASSERT_EQ(test::CScopedTestTypes::Find<rebindtest::SCask>(), crateType) << "rebound through FormerTypeNames";
+		ASSERT_EQ(test::CScopedTestTypes::Find<rebindtest::SRowNew>(), rowType);
+		EXPECT_FALSE(HasAnyFlags(GetFlags(store.Live(), "/Project/Crate.frt"), Redirect));
+		const SStoreTypeRefresh refresh = store.RefreshTypeTables({});   // what OnModuleLoaded calls when no schema changed
+		EXPECT_TRUE(refresh.Dropped.empty()) << "a rename re-gathers nothing";
+		EXPECT_TRUE(HasAnyFlags(GetFlags(store.Live(), "/Project/Crate.frt"), Redirect));
+		EXPECT_TRUE(HasAnyFlags(GetFlags(store.Live(), "/Project/Table.frt"), Redirect)) << "owns a row of the renamed row type";
+		EXPECT_FALSE(HasAnyFlags(rowFlags(store.Live()), Redirect)) << "the row is not flagged, as by an Analyze";
+		EXPECT_FALSE(HasAnyFlags(GetFlags(store.Live(), "/Project/Rock.png"), Redirect));
+		EXPECT_EQ(GetIntTag(store.Live(), "/Project/Crate.frt", "Size"), 4) << "tags kept";
+		const uint64 revision = store.GetRevision();
+		(void)store.RefreshTypeTables({});
+		EXPECT_EQ(store.GetRevision(), revision) << "once: the tables carry the new names now";
+		std::vector<SRecordId> records;
+		EXPECT_EQ(store.Live().RunText("is:redirected", records).value_or(0u), 2u);
+	}
+
+	// Pending: a snapshot of the old types loaded where no module registered them, then the renamed types registered.
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Типи {} {}", platform::GetCurrentProcessId(), "rebind").ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir, ec);
+	const std::filesystem::path path = dir / "AssetRegistry.snapshot";
+	const SGuid projectId = SGuid::NewRandom();
+	const MountId mounts[] = { ProjectMountId };
+	{
+		const test::CScopedTestTypes old { test::TypeDescOf<rebindtest::SBarrel>(), test::TypeDescOf<rebindtest::SRowOld>() };
+		ASSERT_TRUE(old.IsRegistered());
+		CRegistryStore store;
+		SRegistryDelta delta = MakeProjectMountDelta();
+		addRecords(delta, test::CScopedTestTypes::Find<rebindtest::SBarrel>(), test::CScopedTestTypes::Find<rebindtest::SRowOld>());
+		store.Commit(std::move(delta));
+		FString error;
+		ASSERT_TRUE(WriteSnapshot(store.Live(), mounts, path, projectId, 0u, &error)) << error.CStr();
+	}
+	const SSnapshotSource sources[] = { SSnapshotSource { path, projectId, false, 0u } };
+	CRegistryStore loaded;
+	(void)LoadSnapshots(loaded, sources, MakeMountsDelta().Mounts);
+	EXPECT_GT(loaded.GetPendingCount(), 0u) << "no module registered the types";
+	EXPECT_FALSE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Crate.frt"), Redirect));
+	const test::CScopedTestTypes renamed { test::TypeDescOf<rebindtest::SCask>(), test::TypeDescOf<rebindtest::SRowNew>() };
+	ASSERT_TRUE(renamed.IsRegistered());
+	const SStoreTypeRefresh refresh = loaded.RefreshAllTypeTables();
+	EXPECT_GE(refresh.Bound, 2u);
+	EXPECT_EQ(loaded.GetPendingCount(), 0u);
+	EXPECT_EQ(GetType(loaded.Live(), "/Project/Crate.frt"), test::CScopedTestTypes::Find<rebindtest::SCask>());
+	EXPECT_TRUE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Crate.frt"), Redirect));
+	EXPECT_TRUE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Table.frt"), Redirect));
+	EXPECT_FALSE(HasAnyFlags(rowFlags(loaded.Live()), Redirect));
+	EXPECT_FALSE(HasAnyFlags(GetFlags(loaded.Live(), "/Project/Crate.frt"), ERecordFlags::StaleTags)) << "bound with its tags";
+	EXPECT_EQ(GetIntTag(loaded.Live(), "/Project/Crate.frt", "Size"), 4);
+	std::filesystem::remove_all(dir, ec);
+}
+
+
+/**
+ * An edge's expected type survives a process that lacks the type (review finding): Loadout.Primary wants a weapon and
+ * names an armor (REF003). A snapshot of it is loaded where no module registered the types (the records wait pending, the
+ * edge's expected type cannot be named) and written again from there, so that file stores the edge with no expected type.
+ * Binding the pending records when the types register restores the expected type from the field and checks the record
+ * and its referrers again: REF003 is back with no Analyze. A process that has the types and loads the file written
+ * without them restores it at the decode.
+ */
+TEST(RegistryTypeTablesTest, AnExpectedTypeLostWhereItsTypeWasMissingComesBackWhenTheTypeRegistersAndRef003IsReported)
+{
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Типи {} {}", platform::GetCurrentProcessId(), "expected").ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir, ec);
+	const std::filesystem::path first = dir / "First.snapshot";
+	const std::filesystem::path second = dir / "Second.snapshot";
+	const SGuid projectId = SGuid::NewRandom();
+	const MountId mounts[] = { ProjectMountId };
+	const auto ref003 = [] (const CRegistryView& View)
+	{
+		return registry_test::GetDiagnostics(View, FindRecord(View, "/Project/Loadout.frt"), Ref003).size();
+	};
+	const auto load = [&] (CRegistryStore& Store, const std::filesystem::path& Path)
+	{
+		const SSnapshotSource sources[] = { SSnapshotSource { Path, projectId, false, 0u } };
+		(void)LoadSnapshots(Store, sources, MakeMountsDelta().Mounts);
+	};
+	using TTypes = std::initializer_list<const reflect::STypeDesc*>;
+	const TTypes descs { test::TypeDescOf<expecttest::SWeapon>(), test::TypeDescOf<expecttest::SArmor>(), test::TypeDescOf<expecttest::SLoadout>() };
+	{
+		const test::CScopedTestTypes types(descs);
+		ASSERT_TRUE(types.IsRegistered());
+		CRegistryStore store;
+		SRegistryDelta delta = MakeProjectMountDelta();
+		AddDataAsset(delta, "/Project/Armor.frt", test::CScopedTestTypes::Find<expecttest::SArmor>(), { MakeIntTag("Armor", 3) });
+		AddDataAsset(delta, "/Project/Loadout.frt", test::CScopedTestTypes::Find<expecttest::SLoadout>());
+		SEdgeDecl primary;
+		primary.TargetPath = "/Project/Armor.frt";
+		primary.Flags = EDepFlags::Declared;
+		primary.FieldPath = "Primary";
+		primary.ExpectedType = test::CScopedTestTypes::Find<expecttest::SWeapon>();   // as the gatherer sets it
+		delta.RecordUpserts.back().Edges.push_back(primary);
+		store.Commit(std::move(delta));
+		ASSERT_EQ(ref003(store.Live()), 1u) << "an armor is no weapon";
+		FString error;
+		ASSERT_TRUE(WriteSnapshot(store.Live(), mounts, first, projectId, 0u, &error)) << error.CStr();
+	}
+
+	CRegistryStore without;
+	load(without, first);
+	ASSERT_GT(without.GetPendingCount(), 0u) << "no module registered the types";
+	EXPECT_EQ(ref003(without.Live()), 0u);
+	{
+		FString error;
+		ASSERT_TRUE(WriteSnapshot(without.Live(), mounts, second, projectId, 0u, &error)) << error.CStr();
+	}
+
+	const test::CScopedTestTypes types(descs);
+	ASSERT_TRUE(types.IsRegistered());
+	const SStoreTypeRefresh refresh = without.RefreshAllTypeTables();
+	EXPECT_GE(refresh.Bound, 2u);
+	EXPECT_TRUE(refresh.StaleFiles.empty()) << "bound with their tags: nothing to analyze";
+	EXPECT_EQ(ref003(without.Live()), 1u) << "the expected type restored at binding, the record checked again";
+	bool bExpected = false;
+	for (const SDependencyView& dependency : registry_test::GetDependencies(without.Live(), FindRecord(without.Live(), "/Project/Loadout.frt")))
+	{
+		bExpected = bExpected || dependency.ExpectedType == test::CScopedTestTypes::Find<expecttest::SWeapon>();
+	}
+	EXPECT_TRUE(bExpected);
+
+	CRegistryStore with;
+	load(with, second);
+	EXPECT_EQ(with.GetPendingCount(), 0u);
+	EXPECT_EQ(ref003(with.Live()), 1u) << "the file written without the types: the decode names the expected type again";
+	std::filesystem::remove_all(dir, ec);
+}
+
+
+/**
+ * A reference in a text form (a mount path, as every CSV reference cell is) has its field's AssetRef tag, which the store
+ * derives from the edge and no gatherer writes (review finding). A record committed while its type was missing - a
+ * journal replayed by `FRT.bat assets scan` before the game module was built - keeps the gathered tags pending, without
+ * that tag. Binding it when the type registers writes the tag, with nothing to analyze; and a snapshot written while it
+ * waited, adopted in bulk by a process that has the type, derives it at adoption. Both fail without the fix.
+ */
+TEST(RegistryTypeTablesTest, ATextFormReferenceGetsItsTagWhenItsPendingRecordBindsAndWhenAnImageOfItIsAdopted)
+{
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Типи {} {}", platform::GetCurrentProcessId(), "reference tag").ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	std::filesystem::create_directories(dir, ec);
+	const std::filesystem::path written = dir / "Pending.snapshot";
+	const SGuid projectId = SGuid::NewRandom();
+	const MountId mounts[] = { ProjectMountId };
+	const uint64 weaponId = MakeAssetId64(SAssetId { MakeProvisionalGuid("/Project/Weapon.frt"), 0u }).Value;
+	const auto primaryTag = [] (const CRegistryView& View) -> std::optional<uint64>
+	{
+		STagValue value;
+		const SRecordId record = FindRecord(View, "/Project/Loadout.frt");
+		return record.IsValid() && View.GetTag(record, "Primary", value) ? std::optional<uint64>(value.Bits) : std::nullopt;
+	};
+	using TTypes = std::initializer_list<const reflect::STypeDesc*>;
+	const TTypes descs { test::TypeDescOf<expecttest::SWeapon>(), test::TypeDescOf<expecttest::SArmor>(), test::TypeDescOf<expecttest::SLoadout>() };
+	std::vector<uint8> journaled;
+	{
+		const test::CScopedTestTypes types(descs);
+		ASSERT_TRUE(types.IsRegistered());
+		SRegistryDelta delta = MakeProjectMountDelta();
+		AddDataAsset(delta, "/Project/Weapon.frt", test::CScopedTestTypes::Find<expecttest::SWeapon>(), { MakeIntTag("Damage", 3) });
+		AddDataAsset(delta, "/Project/Loadout.frt", test::CScopedTestTypes::Find<expecttest::SLoadout>());
+		SEdgeDecl primary = MakePathEdge("/Project/Weapon.frt", EDepFlags::Declared, "Primary");   // a mount path: no tag from the gatherer
+		primary.ExpectedType = test::CScopedTestTypes::Find<expecttest::SWeapon>();
+		delta.RecordUpserts.back().Edges.push_back(primary);
+		EncodeRegistryDelta(delta, journaled);
+		CRegistryStore with;
+		with.Commit(std::move(delta));
+		ASSERT_EQ(primaryTag(with.Live()), weaponId) << "committed with its type, the store derives the tag";
+	}
+
+	// The journal replayed where no module registered the types: the records wait pending with the gathered tags.
+	std::optional<SRegistryDelta> replayed = DecodeRegistryDelta(journaled);
+	ASSERT_TRUE(replayed.has_value());
+	CRegistryStore without;
+	without.Commit(std::move(*replayed));
+	ASSERT_GT(without.GetPendingCount(), 0u);
+	EXPECT_EQ(primaryTag(without.Live()), std::nullopt);
+	{
+		FString error;
+		ASSERT_TRUE(WriteSnapshot(without.Live(), mounts, written, projectId, 0u, &error)) << error.CStr();
+	}
+
+	const test::CScopedTestTypes types(descs);
+	ASSERT_TRUE(types.IsRegistered());
+	const SStoreTypeRefresh refresh = without.RefreshAllTypeTables();
+	EXPECT_GE(refresh.Bound, 2u);
+	EXPECT_TRUE(refresh.StaleFiles.empty()) << "bound with their tags: nothing to analyze";
+	EXPECT_EQ(primaryTag(without.Live()), weaponId) << "binding writes the derived tag: " << registry_test::Dump(without.Live()).CStr();
+
+	CRegistryStore adopted;
+	const SSnapshotSource sources[] = { SSnapshotSource { written, projectId, false, 0u } };
+	const SSnapshotLoadResult load = LoadSnapshots(adopted, sources, MakeProjectMountDelta().Mounts);
+	ASSERT_EQ(load.Files.size(), 1u);
+	EXPECT_TRUE(load.bAdoptedInBulk);
+	EXPECT_EQ(adopted.GetPendingCount(), 0u);
+	EXPECT_EQ(primaryTag(adopted.Live()), weaponId) << "the bulk adoption derives it: " << registry_test::Dump(adopted.Live()).CStr();
 	std::filesystem::remove_all(dir, ec);
 }
 

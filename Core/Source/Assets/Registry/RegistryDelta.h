@@ -90,6 +90,10 @@
  *	  upsert or sub-entry with Pending set keeps its tags, by key name, in the store's pending table (SPendingTypeTags)
  *	  instead, the entry frt.Unknown with Schemaless | StaleTags; a later upsert of the same record replaces them.
  *	- An edge with TargetName is a name target (ETargetKind::Name): kept unresolved, one target per distinct name.
+ *	- ComputedTags (M5 decision 11) apply after RecordUpserts: each writes the computed columns of a record that waits
+ *	  for its main-thread step (TagsPending, not StaleTags, of the type it names) and of its rows in place, and clears
+ *	  TagsPending on the record and every sub-entry; nothing else of the record changes (no re-upsert of its rows, edges
+ *	  or labels). One whose record no longer waits (removed, analyzed again, another type) changes nothing.
  *	- No user callback runs inside Commit.
  *
  * Paths are mount paths (RegistryTypes.h) in on-disk spelling. Mount names are "Engine", "Project",
@@ -185,6 +189,33 @@ struct SEdgeDecl
 	// "DataTable:T#Row" as the source wrote it. Stored and persisted unresolved; name resolution is I5's.
 	FString TargetName;
 };
+/**
+ * The result of the main-thread step of computed tags for a record Analyze committed TagsPending (M5 decision 11): the
+ * computed tags of the record (a data asset) or of its rows (a table), written in place. Every computed key of the
+ * record's type, and of the row type for each row named, is written from Tags (a key Tags does not name becomes absent);
+ * a tag naming a key that is not computed is a contract violation, dropped. Rows name their sub-entry by SubId, in the
+ * record's row order as a rule (matched in order first, else by id); a SubId the record lacks is skipped. A record that
+ * waits no more is left as it is: the step's result was for a record state that is gone.
+ *
+ * bReplayed: decoded from a journal (Journal.cpp sets it, never a producer). TagsPending is journaled StaleTags (it is
+ * never persisted), so a replayed record waits StaleTags instead; the replay clears that, provided the types the item
+ * names still have the TagSchemaHash it was journaled under (otherwise the decoder drops the item and the record stays
+ * StaleTags, to be analyzed again).
+ */
+struct SComputedTagRow
+{
+	uint64 SubId = 0u;
+	std::vector<STagDecl> Tags;
+};
+struct SComputedTagsSet
+{
+	FString FileMountPath;
+	reflect::TypeId Type = reflect::InvalidTypeId;      // the record's reflected type the step ran for
+	reflect::TypeId RowType = reflect::InvalidTypeId;   // a table's row type (Invalid: the record's own tags)
+	std::vector<STagDecl> Tags;                         // the record's computed tags (RowType Invalid)
+	std::vector<SComputedTagRow> Rows;                  // each row's (RowType valid)
+	bool bReplayed = false;
+};
 struct SRecordUpsert     // replaces the whole record of FileMountPath: tags, labels, sub-entries, edges, companions
 {
 	FString FileMountPath; SGuid Guid;               // the meta's; MakeProvisionalGuid(FileMountPath) only for a file with none yet
@@ -237,6 +268,10 @@ struct SIdLedgerSet
 	std::vector<SIdLedgerAlias> Aliases;
 };
 
+// SRegistryDelta::ValidatedAtRevision of a replayed delta whose validators looked things up before some earlier commit
+// of the process that journaled it: the store counts every target of the records the delta brings as changed since.
+inline constexpr uint64 ValidatedBeforeAnEarlierCommit = ~uint64(0);
+
 struct SRegistryDelta
 {
 	uint64 Sequence = 0;
@@ -256,6 +291,16 @@ struct SRegistryDelta
 	std::vector<STombstone> Tombstones;              // replace that GUID's tombstone
 	std::vector<SGuid> TombstoneRemoves;
 	std::vector<SIdLedgerSet> IdLedgers;             // M5: replace that root's ledger redirects (after the record upserts)
+	std::vector<SComputedTagsSet> ComputedTags;      // M5: the main-thread step's results (after the record upserts)
+	/**
+	 * M5: the revision of the view the delta's validators looked things up in (an Analyze job's, or a main-thread step's
+	 * as it began); 0: none, or unknown. A record the delta brings with a DATA007 is validated again when a record its
+	 * references resolve to was added or changed after that revision (the store marks it StaleTags; see
+	 * SRegistryCommitStats::RevalidateFiles). Journaled (format 6), and ReadJournal turns it into
+	 * ValidatedBeforeAnEarlierCommit when another commit of its process came between that view and the delta's own
+	 * revision, else 0: a replaying store's revisions are not the journal's, so it cannot tell what changed since.
+	 */
+	uint64 ValidatedAtRevision = 0;
 
 	// Nothing to apply (Sequence aside).
 	[[nodiscard]] bool IsEmpty () const noexcept
@@ -263,7 +308,7 @@ struct SRegistryDelta
 		return Mounts.empty() && FolderRemoves.empty() && FileRemoves.empty() && RecordRemoves.empty()
 			&& RuleFileRemoves.empty() && ProblemClears.empty() && FolderUpserts.empty() && FileUpserts.empty()
 			&& RuleFileUpserts.empty() && RecordUpserts.empty() && Problems.empty() && MetaCopies.empty()
-			&& MetaCopyRemoves.empty() && Tombstones.empty() && TombstoneRemoves.empty() && IdLedgers.empty();
+			&& MetaCopyRemoves.empty() && Tombstones.empty() && TombstoneRemoves.empty() && IdLedgers.empty() && ComputedTags.empty();
 	}
 };
 }

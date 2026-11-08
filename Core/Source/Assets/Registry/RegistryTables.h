@@ -21,6 +21,12 @@
 #include "Platform/FileSystem.h"
 
 
+namespace frt::reflect
+{
+struct SReferenceInfo;   // Reflect/TypeRegistry.h
+struct STypeInfo;
+}
+
 /**
  * The registry's tables as they are stored (design §5.2), for code inside Core/Source/Assets/Registry: the
  * query engine, snapshots and journals read a view through GetTables() instead of growing the view's
@@ -185,6 +191,14 @@ inline std::optional<bool> EqualAsciiIgnoreCase (FStringView A, FStringView B) n
 	std::memcpy(&low, Guid.Bytes, 8u);
 	std::memcpy(&high, Guid.Bytes + 8u, 8u);
 	return MixRegistryKey(low ^ (high * 0x9E3779B97F4A7C15ull));
+}
+
+// The alias index's key of an alias id (SRegistryIndices::Aliases): a whole GUID ({B, 0}, a consolidated asset) by its
+// GUID, an id with a SubId (a renamed sub-asset's, a pinned row's) by GUID and SubId, so that looking up one id of a
+// table with thousands of pinned rows probes for that id alone, not for every alias of the GUID.
+[[nodiscard]] inline uint64 HashAliasKey (const SAssetId& Id) noexcept
+{
+	return Id.SubId == 0u ? HashGuid(Id.Guid) : HashGuid(Id.Guid) ^ MixRegistryKey(Id.SubId);
 }
 
 
@@ -807,7 +821,7 @@ struct SRegistryIndices
 	CPagedHashIndex RecordsByPortablePath;    // ASSETS, HashPortable of the file path; several records per key
 	CPagedHashIndex RecordsByGuid { 4u };     // ASSETS, HashGuid; at most half full: Find(SAssetId) visits every match
 	CPagedHashIndex RecordsById64;            // ASSETS and SUBENTRY: AssetId64 -> SRecordId value
-	CPagedHashIndex Aliases;                  // HashGuid(alias GUID) -> SRegistryTables::AliasEntries index (§5.2, M4)
+	CPagedHashIndex Aliases;                  // HashAliasKey(alias id) -> SRegistryTables::AliasEntries index (§5.2, M4)
 	CPagedHashIndex RecordsByFormerPath;      // ASSETS, HashPortable of each former path; several records per key
 	CPagedHashIndex MetaCopiesByGuid;         // METAS rows, HashGuid
 	CPagedHashIndex TombstonesByGuid;         // TOMBSTONES rows, HashGuid
@@ -897,10 +911,6 @@ inline constexpr uint32 RuleLabelBit = 1u << 31u;   // SRegistryTables::Labels: 
 {
 	return Type < Tables.Types.size() && Tables.Types[Type].Type == Type ? &Tables.Types[Type] : nullptr;
 }
-
-// GetAssetStem (ImporterTable.h: the record's $Name) of a file's leaf name. Since the stem ends at the first dot (M5
-// decision 21) it is one scan of the name, so this only forwards; it stays for the registry's callers.
-[[nodiscard]] FRT_CORE_API FStringView GetRecordStem (FStringView LeafName) noexcept;
 
 // The order SFilesTable::PathRank keeps: folded path bytes, then path bytes, then the row (two live files never
 // share a path; the row only makes the order total). < 0, 0, > 0.
@@ -998,6 +1008,24 @@ FRT_CORE_API uint32 FindRecordRowsPortableHashed (const SRegistryTables& Tables,
 [[nodiscard]] FRT_CORE_API uint32 FindRecordValueById64 (const SRegistryTables& Tables, uint64 AssetId64) noexcept;
 // The sub-entry row of an ASSETS row with that SubId, or InvalidRow.
 [[nodiscard]] FRT_CORE_API uint32 FindSubEntryRow (const SRegistryTables& Tables, uint32 AssetRow, uint64 SubId) noexcept;
+
+// A row's field path without its "Rows.<key>" or "Defaults" head (bRowSource: the path of a row's or a table default's
+// field, in its row type); any other path as it is.
+[[nodiscard]] FRT_CORE_API FStringView StripRowFieldHead (FStringView FieldPath, bool bRowSource) noexcept;
+// The reference field of Type that a field path names (StripRowFieldHead's for a row): its fields in order, array indices
+// and map keys between them skipped, ending at the reference field. Null when none matches.
+[[nodiscard]] FRT_CORE_API const reflect::SReferenceInfo* FindReferenceField (const reflect::STypeInfo& Type, FStringView FieldPath);
+/**
+ * The type an edge's reference field names (SReferenceInfo::Target), from the field path the edge records and the type
+ * that declares it (the record's type, or a row's row type with bRowSource): what the gatherer sets SEdgeDecl::
+ * ExpectedType to. InvalidTypeId when the type is not bound or no reference field matches. The decodes call it for a
+ * declared edge whose stored expected type this process cannot name (a snapshot or journal written where the type was
+ * missing), and binding a pending record does for its edges, so REF003 and DATA005 see the type again.
+ */
+[[nodiscard]] FRT_CORE_API reflect::TypeId FindReferenceTarget (reflect::TypeId SourceType, FStringView FieldPath, bool bRowSource);
+// FindReferenceTarget for each declared edge of a decoded record that holds no expected type (its row's type for an edge
+// from a sub-entry): what a snapshot's or a journal's decode calls once a record's types resolve.
+FRT_CORE_API void RestoreExpectedTypes (SRecordUpsert& Record);
 
 // The subject row of a problem subject, or InvalidRow.
 [[nodiscard]] FRT_CORE_API uint32 FindProblemSubject (const SRegistryTables& Tables, FStringView Subject) noexcept;
@@ -1345,7 +1373,7 @@ struct SRegistryImage
  * ThroughRedirect[i] is 1 when that name is one of the type's FormerTypeNames (the type was renamed since the image was
  * written: a record of it, or a record owning a sub-entry of it, decodes LoadedThroughRedirect, as an Analyze through the
  * old name flags it; the sub-entry itself does not, as the gatherer flags no row);
- * Asset[i] the asset type it names in CAssetTypeRegistry (former names honoured), frt.Unknown when it lacks it.
+ * Asset[i] the asset type it names in CAssetTypeRegistry (by its exact name), frt.Unknown when it lacks it.
  */
 struct SImageTypes
 {

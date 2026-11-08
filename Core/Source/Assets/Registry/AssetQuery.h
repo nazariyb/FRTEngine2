@@ -172,14 +172,15 @@ template <typename M, typename V>
  */
 enum class ESystemPredicate : uint8
 {
-	BrokenRef,     // has an Unresolved edge
+	BrokenRef,     // has an Unresolved or ambiguous edge, or a row reference whose table is there without that row (REF002)
 	Unused,        // nothing references it
 	LegacyRef,     // holds legacy path references (ERecordFlags::LegacyReferences)
 	Excluded,      // excluded by a rule (EFileClass::Excluded, ERecordFlags::TypeExcluded)
 	Problem,       // has diagnostics
 	StaleTags,     // tags from an older schema (ERecordFlags::StaleTags)
 	Primary,       // a primary asset (ERecordFlags::Primary)
-	Redirected,    // has an edge resolved through an alias or a FormerPath (REF006, M4)
+	Redirected,    // loaded through a redirect (ERecordFlags::LoadedThroughRedirect: a FormerName, a FormerTypeName, an
+	               // upgrader), or has an edge resolved through an alias, a row pin or a FormerPath (REF006)
 	Unsaved,       // has unsaved editor changes (M5/M6)
 	PendingMeta,   // its file gets a meta (Asset/Raw, GetsMeta) and has none yet (FILES MetaState PendingMeta, M4)
 };

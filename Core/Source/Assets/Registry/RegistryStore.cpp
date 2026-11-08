@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <compare>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <set>
@@ -10,6 +11,7 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Pipeline/DataValidation.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Registry/RegistryParallel.h"
 #include "Containers/StringMap.h"
@@ -153,7 +155,16 @@ struct CRegistryStore::SWriterState
 		auto operator<=> (const SRowReference&) const noexcept = default;
 	};
 	std::unordered_map<uint32, std::vector<SRowReference>> RowReferences;
+	// The records with many edges (a table's rows, EdgeHashMinEdges or more) and the hash of the edge declarations their
+	// live edges were last written or matched from (HashEdgeDecls), when every declaration became an edge: a re-upsert
+	// that keeps the record's sub-entries in place and declares the same edges compares one hash instead of every edge
+	// (MatchesLiveEdges). Dropped with the record's edges; a bulk adoption starts without any (the first re-upsert compares).
+	std::unordered_map<uint32, uint64> EdgeDeclHashes;
+	std::vector<uint8> EdgeHashScratch;
 	std::unordered_map<reflect::TypeId, uint32> TypeTableDrops;   // RefreshTypeTables' drops per type (GetTypeTableDrops)
+	// The name each type table's type had when the table was made or last refreshed (FindRenamedTypeTables): a module
+	// reload that renames a type keeps its TypeId (FormerTypeNames), and its records are then LoadedThroughRedirect.
+	std::unordered_map<reflect::TypeId, FString> TypeTableNames;
 	// How many committed records name each companion path (portable fold): CompanionRefs, found by HashPortable
 	// of the path in CompanionRefsByFold.
 	std::vector<SCompanionRef> CompanionRefs;
@@ -338,6 +349,7 @@ public:
 
 	void Apply (SRegistryDelta& Delta)
 	{
+		ValidatedAtRevision = Delta.ValidatedAtRevision;
 		for (const FString& path : Delta.FolderRemoves)
 		{
 			RemoveFolderPath(path);
@@ -401,6 +413,10 @@ public:
 		for (SRecordUpsert& record : Delta.RecordUpserts)
 		{
 			UpsertRecord(record);
+		}
+		for (const SComputedTagsSet& computed : Delta.ComputedTags)
+		{
+			ApplyComputedTags(computed);
 		}
 		// A GUID's tombstone and the removal of its copy apply only when no live record holds the GUID once the
 		// records are in (a GUID changed in place has lost it by then): the identity state then depends on what is
@@ -1290,6 +1306,7 @@ private:
 	{
 		Table = CTypeTable {};
 		Table.Type = Type;
+		W.TypeTableNames.insert_or_assign(Type, FString(GetTypeName(Type)));
 		Table.TagSchemaHash = ComputeTagSchemaHash(Type);
 		Table.bBound = reflect::CTypeRegistry::Get().IsBound(Type);
 		for (const reflect::STagKeyInfo& key : GetTagKeys(Type))
@@ -1389,9 +1406,12 @@ private:
 	/**
 	 * Writes every key of a type row from Tags; a key Tags does not name becomes absent. Row may be a reused
 	 * row that holds the record's previous tags: values, MultiValue lists and STRINGS entries that did not
-	 * change stay as they are, so re-upserting the same tags writes nothing and leaves no garbage.
+	 * change stay as they are, so re-upserting the same tags writes nothing and leaves no garbage. OnlyKeys (one
+	 * entry per key of the table, 1: written): only those keys are written, the others keep what the row holds, and
+	 * a tag naming another key is dropped (logged; ApplyComputedTags writes the computed keys alone this way).
 	 */
-	void WriteTags (reflect::TypeId Type, uint32 Row, const std::vector<STagDecl>& Tags, FStringView Subject)
+	void WriteTags (reflect::TypeId Type, uint32 Row, const std::vector<STagDecl>& Tags, FStringView Subject,
+		const std::vector<uint8>* OnlyKeys = nullptr)
 	{
 		CTypeTable& table = EnsureTypeTable(Type);
 		const FStringView typeName = GetTypeName(Type);
@@ -1414,7 +1434,9 @@ private:
 			int32 found = -1;
 			for (const uint32 candidate : { hint, hint + 1u })
 			{
-				if (candidate < keyCount && EqualPortable(T.Names.Get(table.Keys[candidate].NameId), tag.Key))
+				// The producer's spelling is the key's as a rule: a byte compare before the portable fold.
+				const FStringView name = candidate < keyCount ? T.Names.Get(table.Keys[candidate].NameId) : FStringView();
+				if (candidate < keyCount && (name == tag.Key.View() || EqualPortable(name, tag.Key)))
 				{
 					found = static_cast<int32>(candidate);
 					break;
@@ -1434,6 +1456,11 @@ private:
 				continue;
 			}
 			const std::optional<uint32> key = static_cast<uint32>(found);
+			if (OnlyKeys != nullptr && (*OnlyKeys)[*key] == 0u)
+			{
+				log::Warning(log::Assets, "registry: {}: tag '{}' of {} is not a computed tag: dropped", Subject, tag.Key, typeName);
+				continue;
+			}
 			const STagKeyDesc& desc = table.Keys[*key];
 			if (tag.Value.Type != desc.Type)
 			{
@@ -1450,6 +1477,10 @@ private:
 		}
 		for (uint32 key = 0u; key < keyCount; ++key)
 		{
+			if (OnlyKeys != nullptr && (*OnlyKeys)[key] == 0u)
+			{
+				continue;
+			}
 			const STagKeyDesc& desc = table.Keys[key];
 			STagColumn& column = table.Columns[key];
 			const bool bWasPresent = column.PresentBits.Test(Row);
@@ -1481,8 +1512,8 @@ private:
 			}
 			// A MultiValue list: kept when every item is the same, else appended anew.
 			const SPoolRange oldRange = bWasPresent ? column.MultiRanges[Row] : SPoolRange {};
-			std::vector<uint64> items;
-			items.reserve(list.size());
+			std::vector<uint64>& items = MultiItemScratch;
+			items.clear();
 			bool bSame = oldRange.Count == list.size();
 			for (uint32 i = 0u; i < list.size(); ++i)
 			{
@@ -1502,6 +1533,149 @@ private:
 			column.Values.SetIfChanged(Row, items[0], Epoch);
 			column.PresentBits.Set(Row, true, Epoch);
 		}
+	}
+
+	// ---------------- Reference tags of the text forms (M5) ----------------
+
+	/**
+	 * The gatherer writes an AssetRef or RowRef tag only for a reference in the `$asset` map form, which carries its id; a
+	 * mount path, `Alias:Name` or `DataTable:T#Row` - every reference cell of a CSV table among them - yields a Path or
+	 * Name edge alone, which the store resolves. So the store writes the id such an edge resolves to into the tag of the
+	 * edge's field, as the map form would have it: MakeAssetId64 of the target record and of the sub-entry the edge names
+	 * (a row's RowId, also of a row the table lacks, as `{ $asset, row }` writes it). An unresolved edge leaves the tag
+	 * absent. The key is the one the edge's field path names (FindReferenceField: the reference field's path) in its
+	 * source's type, the record's or its row's row type, when it is a single-valued AssetRef or RowRef key; a reference
+	 * inside an array (a MultiValue key) keeps what the gatherer wrote. Written for every record a commit upserts (its
+	 * tags were written anew), every record a target of which resolved anew or changed its GUID in place
+	 * (MarkReferenceTagsOfRenamedIds), and every record BindPending moves to its type (WriteReferenceTagsOfChanged); the
+	 * bulk adoption derives them for every adopted record (FinishAdoption), so an image's tags never outlive what its
+	 * edges resolve to here.
+	 */
+	int32 FindReferenceTagKey (reflect::TypeId Type, uint32 FieldPathName, bool bRowSource)
+	{
+		const FStringView path = StripRowFieldHead(T.Names.Get(FieldPathName), bRowSource);
+		TStringMap<int32>& cache = ReferenceTagKeys[Type];
+		if (const auto found = cache.find(path); found != cache.end())
+		{
+			return found->second;
+		}
+		const int32 key = ComputeReferenceTagKey(Type, path);
+		cache.emplace(FString(path), key);
+		return key;
+	}
+
+	// FindReferenceTagKey's answer, uncached (reads only: the bulk adoption calls it from its chunks).
+	int32 ComputeReferenceTagKey (reflect::TypeId Type, FStringView Path) const
+	{
+		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(Type);
+		const CTypeTable* table = FindTypeTable(T, Type);
+		if (info == nullptr || !info->bBound || table == nullptr || Path.IsEmpty())
+		{
+			return -1;
+		}
+		const reflect::SReferenceInfo* reference = FindReferenceField(*info, Path);
+		const int32 found = reference != nullptr ? FindTableKey(*table, reference->Path) : -1;
+		if (found < 0)
+		{
+			return -1;
+		}
+		const STagKeyDesc& desc = table->Keys[static_cast<uint32>(found)];
+		const bool bReference = desc.Type == ETagType::AssetRef || desc.Type == ETagType::RowRef;
+		return bReference && !HasAnyFlags(desc.Flags, ETagFlags::MultiValue) ? found : -1;
+	}
+
+	/**
+	 * The reference tags the text-form edges of the live record Row give (see FindReferenceTagKey): Visit(Type, Key,
+	 * TypeRow, Bits) per edge with a key, Bits nullopt for an edge that does not resolve (the tag absent). FindKey(Type,
+	 * FieldPathName, bRowSource) names the key. Reads only.
+	 */
+	template <typename TFindKey, typename TVisit>
+	void ForEachReferenceTag (uint32 Row, TFindKey&& FindKey, TVisit&& Visit) const
+	{
+		const SAssetsTable& assets = T.Assets;
+		if (assets.File[Row] == InvalidRow)
+		{
+			return;
+		}
+		ForEachLiveEdge(T, Row, [&] (uint32 EdgeRef)
+		{
+			const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
+			const STargetRow& target = T.Graph.Targets[edge.Target];
+			if (edge.FieldPath == InvalidRow || target.Kind == ETargetKind::Guid)
+			{
+				return;   // the map form's tag came with the record
+			}
+			reflect::TypeId type = assets.Type[Row];
+			uint32 typeRow = assets.TypeRow[Row];
+			if (edge.FromSub != 0u)
+			{
+				if (edge.FromSub > assets.NumSubs[Row])
+				{
+					return;
+				}
+				const uint32 sub = assets.FirstSub[Row] + edge.FromSub - 1u;
+				type = T.SubEntries.Type[sub];
+				typeRow = T.SubEntries.TypeRow[sub];
+			}
+			if (type == reflect::InvalidTypeId || typeRow == InvalidRow)
+			{
+				return;
+			}
+			const int32 key = FindKey(type, edge.FieldPath, edge.FromSub != 0u);
+			if (key < 0)
+			{
+				return;
+			}
+			std::optional<uint64> bits;
+			if (target.State == ETargetState::Resolved && target.Resolved != InvalidRow)
+			{
+				bits = MakeAssetId64(SAssetId { assets.Guid[target.Resolved], GetResolvedSub(T, target) }).Value;
+			}
+			Visit(type, static_cast<uint32>(key), typeRow, bits);
+		});
+	}
+
+	// Whether the tag column of Type's Key holds Bits at TypeRow (nullopt: absent).
+	bool HoldsReferenceTag (reflect::TypeId Type, uint32 Key, uint32 TypeRow, std::optional<uint64> Bits) const
+	{
+		const STagColumn& column = T.Types[Type].Columns[Key];
+		const bool bPresent = column.PresentBits.Test(TypeRow);
+		return Bits.has_value() ? bPresent && column.Values[TypeRow] == *Bits : !bPresent;
+	}
+
+	void WriteReferenceTag (reflect::TypeId Type, uint32 Key, uint32 TypeRow, std::optional<uint64> Bits)
+	{
+		STagColumn& column = T.Types[Type].Columns[Key];
+		if (Bits.has_value())
+		{
+			column.Values.SetIfChanged(TypeRow, *Bits, Epoch);
+			if (!column.PresentBits.Test(TypeRow))
+			{
+				column.PresentBits.Set(TypeRow, true, Epoch);
+			}
+		}
+		else if (column.PresentBits.Test(TypeRow))
+		{
+			column.PresentBits.Set(TypeRow, false, Epoch);
+		}
+	}
+
+	void WriteReferenceTags (uint32 Row)
+	{
+		ForEachReferenceTag(Row,
+			[&] (reflect::TypeId Type, uint32 FieldPathName, bool bRowSource) { return FindReferenceTagKey(Type, FieldPathName, bRowSource); },
+			[&] (reflect::TypeId Type, uint32 Key, uint32 TypeRow, std::optional<uint64> Bits) { WriteReferenceTag(Type, Key, TypeRow, Bits); });
+	}
+
+	void WriteReferenceTagsOfChanged ()
+	{
+		std::vector<uint32> rows(ReferenceTagRecords.begin(), ReferenceTagRecords.end());
+		std::sort(rows.begin(), rows.end());
+		for (const uint32 row : rows)
+		{
+			WriteReferenceTags(row);
+		}
+		ReferenceTagRecords.clear();
 	}
 
 	// ---------------- Records ----------------
@@ -1675,7 +1849,7 @@ private:
 
 		uint32 row = T.Files.Record[file];
 		const bool bExisted = row != InvalidRow;
-		const std::vector<SSubPlan> subPlan = PlanSubEntries(Upsert.SubEntries, path);
+		const std::vector<SSubPlan> subPlan = PlanSubEntries(Upsert.SubEntries, path, row);
 		bool bKeepTypeRow = false;
 		bool bKeepSubEntries = false;
 		std::vector<std::pair<uint64, FString>> rowsBefore;   // a referenced table's rows before its rows change (REF002)
@@ -1686,6 +1860,10 @@ private:
 			// a re-upsert of an unchanged structure (a rules edit, a re-analyzed file) appends nothing.
 			bKeepTypeRow = assets.Type[row] == type && assets.TypeRow[row] != InvalidRow;
 			bKeepSubEntries = CanReuseSubEntries(row, subPlan);
+			if (!bKeepSubEntries)
+			{
+				PresenceChanged.insert(row);   // its rows may have come or gone
+			}
 			bTracksRows = !bKeepSubEntries && TracksRowChanges(row);
 			if (bTracksRows)
 			{
@@ -1696,6 +1874,7 @@ private:
 		else
 		{
 			row = AppendAssetRow();
+			PresenceChanged.insert(row);
 			++T.LiveRecords;
 			T.Indices.RecordsByPortablePath.Insert(HashPortable(path), row, Epoch);
 			TouchedRecordPaths.insert(FString(path));
@@ -1703,6 +1882,8 @@ private:
 		Touch(row, bExisted);
 		MarkDirty(row);
 		RecordsWithViolations.insert(row);
+		ValidatedRecords.push_back(row);
+		ReferenceTagRecords.insert(row);   // its tags were written anew: the text forms' reference tags too
 
 		const SGuid guid = Upsert.Guid.IsValid() ? Upsert.Guid : MakeProvisionalGuid(path);
 		const uint64 id64 = MakeAssetId64(SAssetId { guid, 0u }).Value;
@@ -1744,7 +1925,7 @@ private:
 		assets.PrimaryName.SetIfChanged(row, Upsert.PrimaryName.IsEmpty() ? InvalidRow : T.Names.Intern(Upsert.PrimaryName, Epoch), Epoch);
 		assets.ImportStatus.SetIfChanged(row, Upsert.ImportStatus, Epoch);
 		assets.AnalyzeStamp.SetIfChanged(row, Upsert.AnalyzeStamp, Epoch);
-		assets.Name.SetIfChanged(row, T.Names.Intern(GetRecordStem(GetMountPathLeaf(path)), Epoch), Epoch);
+		assets.Name.SetIfChanged(row, T.Names.Intern(GetAssetStem(GetMountPathLeaf(path)), Epoch), Epoch);
 		assets.ChangedRevision.SetIfChanged(row, Revision, Epoch);
 
 		// Authored labels (the meta's) first, then the rule labels, each list in its producer's order.
@@ -1772,7 +1953,7 @@ private:
 		}
 		SetPendingAdded(id64, addedFlags);
 		const bool bRowsChanged = WriteSubEntries(row, guid, subPlan, path, bKeepSubEntries);
-		WriteEdges(row, Upsert.Edges, path);
+		WriteEdges(row, Upsert.Edges, path, bKeepSubEntries);
 		SetCompanions(row, Upsert.Companions, path);
 		SetRedirects(row, guid, Upsert.Aliases, Upsert.FormerPaths, path);
 		UpdatePrimary(row, bRowsChanged);
@@ -1780,6 +1961,86 @@ private:
 		{
 			NoteRowChanges(row, rowsBefore);
 		}
+	}
+
+	// ---------------- The main-thread step's computed tags (M5 decision 11, RegistryDelta.h SComputedTagsSet) ----------------
+
+	// Which keys of Type's table hold computed tags (1), matched by name to the type registry's keys; once per commit.
+	const std::vector<uint8>& GetComputedKeys (reflect::TypeId Type)
+	{
+		const auto [it, bNew] = ComputedKeyMasks.try_emplace(Type);
+		if (bNew)
+		{
+			const CTypeTable& table = EnsureTypeTable(Type);
+			it->second.assign(table.Keys.size(), 0u);
+			for (const reflect::STagKeyInfo& key : GetTagKeys(Type))
+			{
+				const int32 index = key.ComputedTag >= 0 ? FindTableKey(table, key.Name) : -1;
+				if (index >= 0)
+				{
+					it->second[static_cast<uint32>(index)] = 1u;
+				}
+			}
+		}
+		return it->second;
+	}
+
+	/**
+	 * The computed columns of a record that waits for its main-thread step, and of its rows, written in place, and its
+	 * TagsPending cleared (with the StaleTags a journal stored it as, for a replayed item): the record's other columns, its
+	 * sub-entry rows, edges, labels and indices stay as they are, so a 5k-row table's follow-up writes one column per row
+	 * instead of upserting every row again. A record that no longer waits is left alone.
+	 */
+	void ApplyComputedTags (const SComputedTagsSet& Set)
+	{
+		const FStringView path = Set.FileMountPath;
+		const uint32 file = FindFileRowExact(T, path);
+		const uint32 row = file != InvalidRow ? T.Files.Record[file] : InvalidRow;
+		if (row == InvalidRow || T.Assets.File[row] == InvalidRow || T.Assets.Type[row] != Set.Type || T.Assets.TypeRow[row] == InvalidRow)
+		{
+			return;
+		}
+		const ERecordFlags flags = T.Assets.Flags[row];
+		const bool bWaits = Set.bReplayed
+			? HasAnyFlags(flags, ERecordFlags::StaleTags)
+				&& !HasAnyFlags(GetPendingAddedFlags(T.Pending.get(), T.Assets.AssetId64[row]), ERecordFlags::StaleTags)
+			: HasAnyFlags(flags, ERecordFlags::TagsPending) && !HasAnyFlags(flags, ERecordFlags::StaleTags);
+		if (!bWaits)
+		{
+			return;
+		}
+		Touch(row, true);
+		ValidatedRecords.push_back(row);   // the step ran the validators too: their DATA007 comes with this delta's problems
+		const ERecordFlags cleared = Set.bReplayed ? (ERecordFlags::TagsPending | ERecordFlags::StaleTags) : ERecordFlags::TagsPending;
+		if (Set.RowType == reflect::InvalidTypeId)
+		{
+			WriteTags(Set.Type, T.Assets.TypeRow[row], Set.Tags, path, &GetComputedKeys(Set.Type));
+		}
+		else if (IsRecordType(Set.RowType))
+		{
+			const std::vector<uint8>& computed = GetComputedKeys(Set.RowType);
+			SSubEntryTable& subs = T.SubEntries;
+			const uint32 first = T.Assets.FirstSub[row];
+			const uint32 count = T.Assets.NumSubs[row];
+			uint32 next = 0u;   // the rows come in the record's order: each is tried at the position after the last first
+			for (const SComputedTagRow& computedRow : Set.Rows)
+			{
+				const uint32 sub = next < count && subs.SubId[first + next] == computedRow.SubId ? first + next
+					: FindSubEntryRow(T, row, computedRow.SubId);
+				if (sub == InvalidRow || subs.Owner[sub] != row || subs.Type[sub] != Set.RowType)
+				{
+					continue;
+				}
+				next = sub - first + 1u;
+				WriteTags(Set.RowType, subs.TypeRow[sub], computedRow.Tags, path, &computed);
+			}
+		}
+		for (uint32 i = 0u; i < T.Assets.NumSubs[row]; ++i)
+		{
+			const uint32 sub = T.Assets.FirstSub[row] + i;
+			T.SubEntries.Flags.SetIfChanged(sub, T.SubEntries.Flags[sub] & ~cleared, Epoch);
+		}
+		T.Assets.Flags.SetIfChanged(row, flags & ~cleared, Epoch);
 	}
 
 	// ---------------- Rows that vanish (M5, REF002) ----------------
@@ -1849,33 +2110,70 @@ private:
 		}
 		// One list for the change, whatever number of rows it lost (a table re-keyed whole loses them all).
 		const auto appeared = std::make_shared<const std::vector<FString>>(std::move(appearedKeys));
+		std::unordered_set<uint64> vanished;   // the lost rows' ids and the ids their keys give (MarkReferrersDirty)
 		for (const auto& [id, key] : Before)
 		{
 			if (!now.contains(id))
 			{
 				W.VanishedRows[{ Row, id }] = SWriterState::SVanishedRow { key, appeared };
 				bChanged = true;
+				vanished.insert(id);
+				vanished.insert(MakeLabelSubId(key));
 			}
 		}
 		if (bChanged)
 		{
-			MarkReferrersDirty(Row, true);
+			MarkReferrersDirty(Row, true, &vanished);
 		}
 	}
 
 	// The records whose resolved references name the record Row (bRowsOnly: one of its rows, or a row it lacks): their
-	// REF002, REF003 or DATA005 may change though their targets resolve as before.
-	void MarkReferrersDirty (uint32 Row, bool bRowsOnly)
+	// REF002, REF003 or DATA005 may change though their targets resolve as before. Vanished: the ids of the rows Row
+	// lost (and the ids their keys give); a reference naming one of them lost what its validators may have found.
+	void MarkReferrersDirty (uint32 Row, bool bRowsOnly, const std::unordered_set<uint64>* Vanished = nullptr)
 	{
 		T.Graph.TargetsByResolved.ForEach(MixRegistryKey(Row), [&] (uint32 Target)
 		{
 			const STargetRow& target = T.Graph.Targets[Target];
 			if (target.Resolved == Row && (!bRowsOnly || target.TargetSub != 0u))
 			{
-				ForEachLiveReverseEdge(T, Target, [&] (const SReverseEdge& Entry) { MarkDirty(Entry.Source); });
+				const bool bLost = Vanished != nullptr
+					&& (Vanished->contains(target.TargetSub) || Vanished->contains(GetResolvedSub(T, target)));
+				ForEachLiveReverseEdge(T, Target, [&] (const SReverseEdge& Entry)
+				{
+					MarkDirty(Entry.Source);
+					if (bRowsOnly)
+					{
+						RevalidateCandidates.insert(Entry.Source);   // a row it names came or went: its DATA007 may be stale
+					}
+					if (bLost)
+					{
+						AddLostReference(Entry.Source, GetEdgeRow(T, Entry.Edge).FromSub);
+					}
+				});
 			}
 			return true;
 		});
+	}
+
+	// A reference of the record Row (from its sub-entry FromSub, 0: the record) lost the record or row it resolved to
+	// (MarkStaleValidations' removal case).
+	void AddLostReference (uint32 Row, uint32 FromSub)
+	{
+		LostReferences.insert((uint64(Row) << 32u) | FromSub);
+	}
+
+	// Whether the source of a reference (the record Row, or its sub-entry FromSub) runs layer-2 validators or computed tags
+	// on a typed instance (validation::NeedsTypedInstance): what it looked up may have passed and fail now.
+	bool RunsValidators (uint32 Row, uint32 FromSub) const
+	{
+		if (T.Assets.File[Row] == InvalidRow)
+		{
+			return false;
+		}
+		const reflect::TypeId type = FromSub == 0u ? T.Assets.Type[Row]
+			: FromSub <= T.Assets.NumSubs[Row] ? T.SubEntries.Type[T.Assets.FirstSub[Row] + FromSub - 1u] : reflect::InvalidTypeId;
+		return type != reflect::InvalidTypeId && validation::NeedsTypedInstance(type);
 	}
 
 	// ---------------- Identity: aliases, former paths, METAS, TOMBSTONES (M4) ----------------
@@ -1910,9 +2208,9 @@ private:
 		const SPoolRange aliases = T.Redirects.Aliases[redirect];
 		for (uint32 i = aliases.Begin; i < aliases.Begin + aliases.Count; ++i)
 		{
-			const SGuid guid = T.AliasEntries[i].Id.Guid;
-			T.Indices.Aliases.Erase(HashGuid(guid), i, Epoch);
-			TouchedGuids.insert(HashGuid(guid));
+			const SAssetId id = T.AliasEntries[i].Id;
+			T.Indices.Aliases.Erase(HashAliasKey(id), i, Epoch);
+			TouchedGuids.insert(HashGuid(id.Guid));
 		}
 		const SPoolRange former = T.Redirects.FormerPaths[redirect];
 		for (uint32 i = former.Begin; i < former.Begin + former.Count; ++i)
@@ -2017,7 +2315,7 @@ private:
 		for (const SAliasEntry& entry : entries)
 		{
 			const uint32 index = T.AliasEntries.Append(entry, Epoch);
-			T.Indices.Aliases.Insert(HashGuid(entry.Id.Guid), index, Epoch);
+			T.Indices.Aliases.Insert(HashAliasKey(entry.Id), index, Epoch);
 			TouchedGuids.insert(HashGuid(entry.Id.Guid));
 		}
 		std::vector<uint32> pathIds;
@@ -2102,7 +2400,7 @@ private:
 		const uint64 retiredHash = HashGuid(alias.Alias.Retired.Guid);
 		if (alias.Entry != InvalidRow)
 		{
-			T.Indices.Aliases.Erase(retiredHash, alias.Entry, Epoch);
+			T.Indices.Aliases.Erase(HashAliasKey(alias.Alias.Retired), alias.Entry, Epoch);
 			T.AliasEntries.Set(alias.Entry, SAliasEntry {}, Epoch);   // matches nothing (no record); compaction drops it
 			++T.GarbagePoolItems;
 			TouchedGuids.insert(retiredHash);
@@ -2164,7 +2462,7 @@ private:
 		}
 		const uint64 retiredHash = HashGuid(alias.Alias.Retired.Guid);
 		alias.Entry = T.AliasEntries.Append(SAliasEntry { alias.Alias.Retired, record, alias.Alias.Canonical.SubId }, Epoch);
-		T.Indices.Aliases.Insert(retiredHash, alias.Entry, Epoch);
+		T.Indices.Aliases.Insert(HashAliasKey(alias.Alias.Retired), alias.Entry, Epoch);
 		TouchedGuids.insert(retiredHash);
 		W.LedgerByRetiredGuid.emplace(retiredHash, Index);
 	}
@@ -2466,21 +2764,33 @@ private:
 		reflect::TypeId Type = 0u;
 	};
 
-	std::vector<SSubPlan> PlanSubEntries (const std::vector<SSubEntryDecl>& Decls, FStringView Path)
+	std::vector<SSubPlan> PlanSubEntries (const std::vector<SSubEntryDecl>& Decls, FStringView Path, uint32 ExistingRow)
 	{
 		std::vector<SSubPlan> plan;
 		plan.reserve(Decls.size());
-		// Repeated SubIds are rare: a sorted copy finds whether there are any (a 5k-row table pays a sort, not 5k set
-		// nodes), and only then does a set tell the repeats from their first occurrences.
-		std::vector<uint64> sorted;
-		sorted.reserve(Decls.size());
+		// Repeated SubIds are rare: when the record's live sub-entries have the same SubIds in the same order (a re-upsert
+		// of an unchanged structure) there are none, since a record's are distinct; else a sorted copy finds whether there
+		// are any (a 5k-row table pays a sort, not 5k set nodes), and only then does a set tell the repeats from their first
+		// occurrences.
+		std::vector<uint64> subIdsInOrder;
+		subIdsInOrder.reserve(Decls.size());
 		for (const SSubEntryDecl& decl : Decls)
 		{
-			sorted.push_back(decl.SubId != 0u ? decl.SubId : MakeSubId(decl.Label));
+			subIdsInOrder.push_back(decl.SubId != 0u ? decl.SubId : MakeLabelSubId(decl.Label));
 		}
-		const std::vector<uint64> subIdsInOrder = sorted;
-		std::sort(sorted.begin(), sorted.end());
-		const bool bRepeats = std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end();
+		bool bSameAsLive = ExistingRow != InvalidRow && T.Assets.NumSubs[ExistingRow] == Decls.size();
+		for (uint32 i = 0u; bSameAsLive && i < Decls.size(); ++i)
+		{
+			const uint32 sub = T.Assets.FirstSub[ExistingRow] + i;
+			bSameAsLive = T.SubEntries.Owner[sub] == ExistingRow && T.SubEntries.SubId[sub] == subIdsInOrder[i];
+		}
+		bool bRepeats = false;
+		if (!bSameAsLive)
+		{
+			std::vector<uint64> sorted = subIdsInOrder;
+			std::sort(sorted.begin(), sorted.end());
+			bRepeats = std::adjacent_find(sorted.begin(), sorted.end()) != sorted.end();
+		}
 		std::unordered_set<uint64> subIds;
 		for (size_t index = 0u; index < Decls.size(); ++index)
 		{
@@ -2928,6 +3238,7 @@ private:
 			target.Text = file != InvalidRow ? T.Files.Path[file] : T.Paths.Add(TargetPath, Epoch);
 		}
 		const uint32 row = graph.Targets.Append(target, Epoch);
+		NewTargets.insert(row);
 		graph.OverflowReverseHead.Append(InvalidRow, Epoch);
 		if (target.Kind == ETargetKind::Guid)
 		{
@@ -2982,6 +3293,7 @@ private:
 		target.Kind = ETargetKind::Name;
 		target.Text = T.Paths.Add(Name, Epoch);
 		const uint32 row = T.Graph.Targets.Append(target, Epoch);
+		NewTargets.insert(row);
 		T.Graph.OverflowReverseHead.Append(InvalidRow, Epoch);
 		T.Graph.TargetsByKey.Insert(key, row, Epoch);
 		FStringView alias;
@@ -3050,6 +3362,7 @@ private:
 				return;
 			}
 			TouchPrimaryKey(entry);
+			PresenceChanged.insert(Row);
 			T.Indices.PrimaryByName.Erase(HashPrimaryKey(T.Names.Get(primaries.Alias[entry]), T.Names.Get(primaries.Name[entry])), entry, Epoch);
 			T.Indices.PrimaryByRecord.Erase(MixRegistryKey(Row), entry, Epoch);
 			primaries.Record.Set(entry, InvalidRow, Epoch);
@@ -3058,6 +3371,7 @@ private:
 		if (aliasId != InvalidRow && nameId != InvalidRow)
 		{
 			TouchPrimaryKey(AddPrimaryEntry(Row, aliasId, nameId));
+			PresenceChanged.insert(Row);
 		}
 	}
 
@@ -3221,6 +3535,7 @@ private:
 		SAssetsTable& assets = T.Assets;
 		SGraphTables& graph = T.Graph;
 		RowRefsDirty.insert(Row);
+		W.EdgeDeclHashes.erase(Row);
 		if (!assets.BaseEdgesMasked.Test(Row))
 		{
 			const uint32 count = assets.BaseEdges[Row].Count;
@@ -3278,13 +3593,82 @@ private:
 		return bSame && index == Decls.size();
 	}
 
-	// A record's edges: kept where they are when the list is the same as its live edges (a re-upsert of an
-	// unchanged file leaves no garbage and no reverse entry), else the old ones are dropped and the new ones
-	// appended to an overflow list.
-	void WriteEdges (uint32 Row, const std::vector<SEdgeDecl>& Decls, FStringView Path)
+	// A record of this many edges or more remembers the hash of its edge declarations (SWriterState::EdgeDeclHashes).
+	static constexpr size_t EdgeHashMinEdges = 256u;
+
+	/**
+	 * XXH3 of everything WriteEdges makes an edge from, in order: each declaration's FromSub, target (id, path text, name
+	 * text), flags (Unresolved aside), expected type as the edge would hold it (a type no longer registered is none) and
+	 * field path. Equal hashes of a record whose sub-entries stayed in place mean the edges WriteEdges would write are its
+	 * live ones: targets are found by their text or id, and target rows are never reused.
+	 */
+	uint64 HashEdgeDecls (const std::vector<SEdgeDecl>& Decls)
+	{
+		// One fixed record per declaration, its texts by their own XXH3 (seeded apart), then XXH3 of the records.
+		struct SDeclRecord
+		{
+			uint64 FromSub = 0u;
+			SGuid Guid;
+			uint64 TargetSub = 0u;
+			uint32 Flags = 0u;
+			uint32 Expected = 0u;
+			uint64 TargetPath = 0u;
+			uint64 FieldPath = 0u;
+			uint64 TargetName = 0u;
+		};
+		static_assert(sizeof(SDeclRecord) == 64u, "no padding: every byte hashed is set");
+		std::vector<uint8>& bytes = W.EdgeHashScratch;
+		bytes.resize(Decls.size() * sizeof(SDeclRecord));
+		uint8* out = bytes.data();
+		for (const SEdgeDecl& decl : Decls)
+		{
+			SDeclRecord record;
+			record.FromSub = decl.FromSub;
+			record.Guid = decl.Target.Guid;
+			record.TargetSub = decl.Target.SubId;
+			record.Flags = static_cast<uint32>(decl.Flags & ~EDepFlags::Unresolved);
+			record.Expected = IsRecordType(decl.ExpectedType) ? decl.ExpectedType : reflect::InvalidTypeId;
+			record.TargetPath = hash::Xxh3_64(decl.TargetPath.View(), 1u);
+			record.FieldPath = hash::Xxh3_64(decl.FieldPath.View(), 2u);
+			record.TargetName = hash::Xxh3_64(decl.TargetName.View(), 3u);
+			std::memcpy(out, &record, sizeof(record));
+			out += sizeof(record);
+		}
+		return hash::Xxh3_64(std::span<const uint8>(bytes));
+	}
+
+	/**
+	 * A record's edges: kept where they are when the list is the same as its live edges (a re-upsert of an unchanged
+	 * file leaves no garbage and no reverse entry), else the old ones are dropped and the new ones appended to an
+	 * overflow list. bSubEntriesKept: the record's sub-entries stayed in place (their positions, which edges name), so a
+	 * record with many edges may compare its declarations' hash with the one its live edges came from.
+	 */
+	void WriteEdges (uint32 Row, const std::vector<SEdgeDecl>& Decls, FStringView Path, bool bSubEntriesKept)
 	{
 		SAssetsTable& assets = T.Assets;
 		SGraphTables& graph = T.Graph;
+		uint64 declHash = 0u;
+		const bool bHashed = Decls.size() >= EdgeHashMinEdges;
+		if (bHashed)
+		{
+			declHash = HashEdgeDecls(Decls);
+			const auto known = W.EdgeDeclHashes.find(Row);
+			if (bSubEntriesKept && known != W.EdgeDeclHashes.end() && known->second == declHash)
+			{
+				return;   // the declarations its live edges came from: nothing compared edge by edge
+			}
+		}
+		const auto remember = [&] (size_t EdgeCount)
+		{
+			if (bHashed && EdgeCount == Decls.size())
+			{
+				W.EdgeDeclHashes.insert_or_assign(Row, declHash);   // every declaration became an edge (none dropped)
+			}
+			else
+			{
+				W.EdgeDeclHashes.erase(Row);
+			}
+		};
 		// The record's sub-entries by SubId: an edge names its sub-entry by position (SEdgeRow::FromSub).
 		std::vector<std::pair<uint64, uint32>> subPositions;
 		subPositions.reserve(assets.NumSubs[Row]);
@@ -3295,6 +3679,7 @@ private:
 		std::sort(subPositions.begin(), subPositions.end());
 		if (MatchesLiveEdges(Row, Decls, subPositions))
 		{
+			remember(Decls.size());
 			return;   // a re-analyzed record with the edges it had: no target looked up, no name interned
 		}
 		EdgesChanged.insert(Row);
@@ -3341,6 +3726,7 @@ private:
 		});
 		if (bSame && liveCount == edges.size())
 		{
+			remember(edges.size());
 			return;
 		}
 		DropEdges(Row);
@@ -3356,6 +3742,7 @@ private:
 		}
 		assets.OverflowEdges.SetIfChanged(Row, SPoolRange { edges.empty() ? 0u : begin, static_cast<uint32>(edges.size()) }, Epoch);
 		graph.LiveEdges += static_cast<uint32>(edges.size());
+		remember(edges.size());
 	}
 
 	// WholeHash: HashPortable of a Path target's whole text when the caller has it, else 0.
@@ -3486,10 +3873,19 @@ private:
 		return result;
 	}
 
-	// The SubId of the sub-entry a path edge's label names: MakeSubId of the label, or the SubId of the sub-entry of that
-	// label when another one (a renamed sub-asset keeps its old label's id); MakeSubId of the label when none has it.
+	/**
+	 * The SubId of the sub-entry a path edge's label names (§4.4, one rule with FindRow and "DataTable:T#Row"): a row's key
+	 * (no ':') through FindTableRow, byte for byte, pinned and renamed rows included (two probes), else its derived id; an
+	 * imported sub-asset's label MakeSubId of it, or the SubId of the sub-entry of that label when another one (a renamed
+	 * sub-asset keeps its old label's id); MakeLabelSubId of the label when none has it.
+	 */
 	uint64 FindLabelSub (uint32 Row, FStringView Label) const
 	{
+		if (!Label.Contains(':'))
+		{
+			const uint32 row = FindTableRow(T, Row, Label);
+			return row != InvalidRow ? T.SubEntries.SubId[row] : MakeRowId(Label);
+		}
 		const uint64 id = MakeSubId(Label);
 		if (T.Assets.NumSubs[Row] == 0u || FindSubEntryRow(T, Row, id) != InvalidRow)
 		{
@@ -3541,6 +3937,9 @@ private:
 			graph.TargetsByResolved.Insert(MixRegistryKey(resolved.Resolved), Row, Epoch);
 		}
 		graph.Targets.Set(Row, resolved, Epoch);
+		// What it named went or moved: it resolved before, and now to something else or nothing.
+		const bool bLost = current.Resolved != InvalidRow && current.State == ETargetState::Resolved
+			&& (resolved.State != ETargetState::Resolved || resolved.Resolved != current.Resolved || resolved.TargetSub != current.TargetSub);
 		ForEachLiveReverseEdge(T, Row, [&] (const SReverseEdge& Entry)
 		{
 			if (!Touched.contains(Entry.Source))
@@ -3550,6 +3949,15 @@ private:
 			MarkDirty(Entry.Source);
 			EdgesChanged.insert(Entry.Source);
 			RowRefsDirty.insert(Entry.Source);
+			ReferenceTagRecords.insert(Entry.Source);
+			if (!NewTargets.contains(Row))
+			{
+				RevalidateCandidates.insert(Entry.Source);   // what it names came, went or moved: its DATA007 may be stale
+				if (bLost)
+				{
+					AddLostReference(Entry.Source, GetEdgeRow(T, Entry.Edge).FromSub);   // a passing validator may fail now
+				}
+			}
 			bHardGraphChanged = bHardGraphChanged || IsHardEdgeFlags(GetEdgeRow(T, Entry.Edge).Flags);
 		});
 	}
@@ -3730,7 +4138,7 @@ public:
 					for (uint32 r = Begin; r < End; ++r)
 					{
 						const uint32 file = Image.Records[r].File;
-						stems[r] = file < fileCount ? GetRecordStem(GetMountPathLeaf(T.Paths.Get(T.Files.Path[fileRows[file]]))) : FStringView();
+						stems[r] = file < fileCount ? GetAssetStem(GetMountPathLeaf(T.Paths.Get(T.Files.Path[fileRows[file]]))) : FStringView();
 					}
 				});
 			};
@@ -3942,7 +4350,7 @@ public:
 				{
 					subFlags |= ERecordFlags::Schemaless | ERecordFlags::StaleTags;
 				}
-				const uint64 subId = entry.SubId != 0u ? entry.SubId : MakeSubId(nameAt(entry.Label));
+				const uint64 subId = entry.SubId != 0u ? entry.SubId : MakeLabelSubId(nameAt(entry.Label));
 				subIds.push_back(subId);
 				const uint32 sub = T.LiveSubEntries++;
 				subs.Owner.Set(sub, row, Epoch);
@@ -4018,6 +4426,13 @@ public:
 				edgeRow.Flags = edge.Flags & ~EDepFlags::Unresolved;
 				edgeRow.ExpectedType = edge.ExpectedType < resolved.Reflected.size() && resolved.Reflected[edge.ExpectedType] >= 0
 					? static_cast<reflect::TypeId>(resolved.Reflected[edge.ExpectedType]) : reflect::InvalidTypeId;
+				if (edgeRow.ExpectedType == reflect::InvalidTypeId && HasAnyFlags(edgeRow.Flags, EDepFlags::Declared) && !fieldPath.IsEmpty())
+				{
+					// Written where the expected type was missing (stored as none): the field's reference names it here.
+					const bool bRow = edgeRow.FromSub != 0u;
+					const reflect::TypeId source = bRow ? subs.Type[firstSub + edgeRow.FromSub - 1u] : assets.Type[row];
+					edgeRow.ExpectedType = FindReferenceTarget(source, fieldPath, bRow);
+				}
 				const std::span<const SEdgeRow> kept(edges.data() + edgeBegin, edges.size() - edgeBegin);
 				if (unique.Add(edgeRow, kept))
 				{
@@ -4738,8 +5153,11 @@ private:
 		const std::vector<SChunkRange> recordChunks = SplitIntoChunks(AdoptPool, assetRows, RegistryPageRows, RegistryPageRows);
 		std::vector<std::vector<uint32>> chunkChecks(recordChunks.size());
 		std::vector<std::vector<uint32>> chunkHard(recordChunks.size());
+		struct SReferenceTagWrite { reflect::TypeId Type; uint32 Key; uint32 TypeRow; std::optional<uint64> Bits; };
+		std::vector<std::vector<SReferenceTagWrite>> chunkTags(recordChunks.size());
 		RunChunks(AdoptPool, recordChunks, [&] (uint32 Chunk, uint32 Begin, uint32 End)
 		{
+			std::unordered_map<uint64, int32> keyCache;   // (type, field path name, row source) -> ComputeReferenceTagKey
 			for (uint32 row = Begin; row < End; ++row)
 			{
 				if (T.Assets.File[row] == InvalidRow)
@@ -4750,6 +5168,25 @@ private:
 				const bool bHardRowRefInPrimary = type != nullptr && type->bHardRowRefInPrimary;
 				bool bCheck = false;
 				bool bHard = false;
+				// The text forms' reference tags as a commit derives them: an image holds what its store had, which for a
+				// record that waited pending there is the gatherer's tags alone, and a target the image's store resolved may
+				// not resolve here (another set of snapshot files). Only the tags that differ are written, after the chunks.
+				ForEachReferenceTag(row, [&] (reflect::TypeId Type, uint32 FieldPathName, bool bRowSource)
+				{
+					const uint64 cacheKey = (uint64(Type) << 32u) | (uint64(FieldPathName) << 1u) | (bRowSource ? 1u : 0u);
+					const auto [it, bInserted] = keyCache.try_emplace(cacheKey, -1);
+					if (bInserted)
+					{
+						it->second = ComputeReferenceTagKey(Type, StripRowFieldHead(T.Names.Get(FieldPathName), bRowSource));
+					}
+					return it->second;
+				}, [&] (reflect::TypeId Type, uint32 Key, uint32 TypeRow, std::optional<uint64> Bits)
+				{
+					if (!HoldsReferenceTag(Type, Key, TypeRow, Bits))
+					{
+						chunkTags[Chunk].push_back(SReferenceTagWrite { Type, Key, TypeRow, Bits });
+					}
+				});
 				ForEachLiveEdge(T, row, [&] (uint32 EdgeRef)
 				{
 					const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
@@ -4775,6 +5212,10 @@ private:
 		{
 			sources.insert(sources.end(), chunkChecks[chunk].begin(), chunkChecks[chunk].end());
 			HardSeeds.insert(chunkHard[chunk].begin(), chunkHard[chunk].end());
+			for (const SReferenceTagWrite& write : chunkTags[chunk])
+			{
+				WriteReferenceTag(write.Type, write.Key, write.TypeRow, write.Bits);
+			}
 		}
 		std::sort(sources.begin(), sources.end());
 		sources.erase(std::unique(sources.begin(), sources.end()), sources.end());
@@ -5242,7 +5683,7 @@ private:
 	 */
 	const std::vector<reflect::TypeId>& FindAllowedTypes (reflect::TypeId SourceType, uint32 FieldPathName, bool bRowSource)
 	{
-		const FStringView path = StripRowHead(T.Names.Get(FieldPathName), bRowSource);
+		const FStringView path = StripRowFieldHead(T.Names.Get(FieldPathName), bRowSource);
 		TStringMap<std::vector<reflect::TypeId>>& cache = AllowedTypesCache[SourceType];
 		const auto found = cache.find(path);
 		if (found != cache.end())
@@ -5252,48 +5693,7 @@ private:
 		return cache.emplace(FString(path), ComputeAllowedTypes(SourceType, path)).first->second;
 	}
 
-	// A row's field path without its "Rows.<key>" or "Defaults" head (a row's or a table default's field of its row type).
-	[[nodiscard]] static FStringView StripRowHead (FStringView Path, bool bRowSource) noexcept
-	{
-		if (!bRowSource)
-		{
-			return Path;
-		}
-		constexpr FStringView Rows = "Rows.";
-		constexpr FStringView Defaults = "Defaults";
-		if (Path.StartsWith(Rows))
-		{
-			const FStringView rest = Path.RightChop(Rows.Len());
-			const uint32 dot = rest.Find('.');
-			return dot == FStringView::NotFound ? FStringView() : rest.RightChop(dot + 1u);
-		}
-		if (Path == Defaults)
-		{
-			return FStringView();
-		}
-		if (Path.StartsWith(Defaults) && Path.Len() > Defaults.Len() && Path.GetData()[Defaults.Len()] == '.')
-		{
-			return Path.RightChop(Defaults.Len() + 1u);
-		}
-		return Path;
-	}
-
-	static std::vector<FStringView> SplitFieldPath (FStringView Path)
-	{
-		std::vector<FStringView> segments;
-		uint32 start = 0u;
-		for (uint32 i = 0u; i <= Path.Len(); ++i)
-		{
-			if (i == Path.Len() || Path.GetData()[i] == '.')
-			{
-				segments.push_back(Path.Mid(start, i - start));
-				start = i + 1u;
-			}
-		}
-		return segments;
-	}
-
-	// FieldPath: the path in SourceType (StripRowHead's for a row).
+	// FieldPath: the path in SourceType (StripRowFieldHead's for a row).
 	static std::vector<reflect::TypeId> ComputeAllowedTypes (reflect::TypeId SourceType, FStringView FieldPath)
 	{
 		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
@@ -5302,27 +5702,9 @@ private:
 		{
 			return {};
 		}
-		const std::vector<FStringView> segments = SplitFieldPath(FieldPath);
-		for (const reflect::SReferenceInfo& reference : info->References)
+		if (const reflect::SReferenceInfo* match = FindReferenceField(*info, FieldPath); match != nullptr)
 		{
-			const std::vector<FStringView> fields = SplitFieldPath(reference.Path);
-			uint32 matched = 0u;
-			bool bFailed = false;
-			for (uint32 i = 0u; i < segments.size() && !bFailed; ++i)
-			{
-				if (matched < fields.size() && segments[i] == fields[matched])
-				{
-					++matched;
-				}
-				else if (matched == 0u)
-				{
-					bFailed = true;   // a path starts with a field of the record type
-				}
-			}
-			if (bFailed || matched != fields.size() || segments.empty() || segments.back() != fields.back())
-			{
-				continue;
-			}
+			const reflect::SReferenceInfo& reference = *match;
 			// The field's owner struct, through the FieldPath (base steps, containers' element types).
 			const reflect::STypeInfo* owner = info;
 			for (size_t i = 0u; owner != nullptr && i < reference.FieldPath.size(); ++i)
@@ -5865,6 +6247,141 @@ private:
 		TouchedPrimaryKeys.clear();
 	}
 
+	// Whether the live record Row has a DATA007 among its Analyze problems: a validator (layer 2) failed when it was
+	// analyzed, or when its main-thread step ran.
+	bool HasValidatorFailure (uint32 Row) const
+	{
+		if (T.Assets.File[Row] == InvalidRow)
+		{
+			return false;
+		}
+		const uint32 subject = FindProblemSubject(T, T.Paths.Get(T.Files.Path[T.Assets.File[Row]]));
+		if (subject == InvalidRow)
+		{
+			return false;
+		}
+		const FProblemList& list = T.Problems.Lists[SourceIndex(EProblemSource::Analyze)][subject];
+		return list != nullptr
+			&& std::any_of(list->begin(), list->end(), [] (const SDiagnostic& Diagnostic) { return Diagnostic.Code == Data007; });
+	}
+
+	// HashGuid of every record the change ring lists after Since (the commits before this one); false when the ring has
+	// dropped some of them.
+	bool CollectChangesSince (uint64 Since, std::unordered_set<uint64>& Out) const
+	{
+		if (Since < W.DroppedUpTo)
+		{
+			return false;
+		}
+		const uint32 count = static_cast<uint32>(W.Ring.size());
+		for (uint32 i = count; i > 0u; --i)   // newest first: the entries after Since are few
+		{
+			const SRingEntry& entry = W.Ring[(W.RingHead + i - 1u) % count];
+			if (entry.Revision <= Since)
+			{
+				break;
+			}
+			Out.insert(HashGuid(entry.Guid));
+		}
+		return true;
+	}
+
+	/**
+	 * Validators' DATA007 against what changed since they looked (open item 14). A worker validates against the view its
+	 * Analyze was submitted with, and a main-thread step against Live() as it began, so a record's DATA007 may name a
+	 * primary or a row that a later commit adds, and a removal may make a passing lookup fail. The records found here -
+	 * through the reverse reference index and their own edges, never a scan - are flagged StaleTags (their folder's next
+	 * scan analyzes them again, also after a restart: the flag is persisted) and listed in RevalidateFiles:
+	 * - a committed record whose reference resolved anew in this commit (what it names came, went or moved) or whose
+	 *   referenced table's rows came or went (RevalidateCandidates); a target this commit made is the next case's;
+	 * - a record this delta brings (upserted, or given its step's computed tags) whose references resolve to a record
+	 *   this commit added, re-rowed or re-named (PresenceChanged), or to one the change ring lists after the delta's
+	 *   ValidatedAtRevision (a commit its validators did not see; a ring that dropped those revisions counts every target).
+	 * In those cases only a record with a DATA007 among its Analyze problems is flagged (a validator's own code is not told
+	 * from the gatherer's). A removal also reaches a validator that passed (LostReferences): a reference whose record or
+	 * row went or moved (its target resolved to something else or nothing, or the row it names left its table) flags its
+	 * record when its source - the record's type, or its row's row type - runs validators on a typed instance; a lookup no
+	 * reference of the record names is not followed. A replayed delta journaled with ValidatedBeforeAnEarlierCommit
+	 * counts every target as changed: revisions are its own process's, and a crash costs one more Analyze, never a stale
+	 * DATA007. The flags settle: a record analyzed again sees its targets as they are, its own commit re-rows and
+	 * re-names nothing it references, and the ring holds no change of them after its new view.
+	 */
+	void MarkStaleValidations ()
+	{
+		std::vector<uint32> stale;
+		for (const uint32 row : RevalidateCandidates)
+		{
+			if (HasValidatorFailure(row))
+			{
+				stale.push_back(row);
+			}
+		}
+		for (const uint64 lost : LostReferences)
+		{
+			const uint32 row = static_cast<uint32>(lost >> 32u);
+			if (RunsValidators(row, static_cast<uint32>(lost & 0xFFFFFFFFu)))
+			{
+				stale.push_back(row);   // a validator that passed may fail now that what it found is gone
+			}
+		}
+		std::unordered_set<uint64> changedSince;
+		bool bRingRead = false;
+		bool bRingDropped = false;
+		for (const uint32 row : ValidatedRecords)
+		{
+			if (!HasValidatorFailure(row))
+			{
+				continue;
+			}
+			bool bStale = false;
+			ForEachLiveEdge(T, row, [&] (uint32 EdgeRef)
+			{
+				const STargetRow& target = T.Graph.Targets[GetEdgeRow(T, EdgeRef).Target];
+				if (bStale || target.Resolved == InvalidRow)
+				{
+					return;
+				}
+				if (PresenceChanged.contains(target.Resolved))
+				{
+					bStale = true;
+					return;
+				}
+				if (ValidatedAtRevision == ValidatedBeforeAnEarlierCommit)
+				{
+					bStale = true;   // replayed: some commit of its process came between, which this store cannot name
+					return;
+				}
+				if (ValidatedAtRevision == 0u || ValidatedAtRevision + 1u >= Revision)
+				{
+					return;   // no commit came between the validators' view and this one
+				}
+				if (!bRingRead)
+				{
+					bRingRead = true;
+					bRingDropped = !CollectChangesSince(ValidatedAtRevision, changedSince);
+				}
+				bStale = bRingDropped || changedSince.contains(HashGuid(T.Assets.Guid[target.Resolved]));
+			});
+			if (bStale)
+			{
+				stale.push_back(row);
+			}
+		}
+		std::sort(stale.begin(), stale.end());
+		stale.erase(std::unique(stale.begin(), stale.end()), stale.end());
+		for (const uint32 row : stale)
+		{
+			const ERecordFlags flags = T.Assets.Flags[row];
+			if (HasAnyFlags(flags, ERecordFlags::StaleTags))
+			{
+				continue;
+			}
+			T.Assets.Flags.Set(row, flags | ERecordFlags::StaleTags, Epoch);
+			Touch(row, true);
+			RevalidateFiles.push_back(FString(T.Paths.Get(T.Files.Path[T.Assets.File[row]])));
+		}
+	}
+
 	/**
 	 * SRowReferrerTable for the records whose row references may have changed (RowRefsDirty): their edges were rewritten
 	 * or dropped (a removed record too), or a target they reference resolved anew. A re-upsert whose edges took
@@ -5903,7 +6420,47 @@ private:
 				return true;
 			});
 		}
+		MarkReferenceTagsOfRenamedIds();
 		FinishDerivedState(true);
+	}
+
+	/**
+	 * The records whose text-form reference tags hold the id of a record whose GUID this commit changed in place (a meta
+	 * appeared for a file with a provisional id, a GUID edited by hand, two metas swapped): their path and name targets
+	 * still resolve to the same row, so no resolution changes and ApplyTargetResolution queues nothing, yet the tag holds
+	 * MakeAssetId64 of the old GUID. They write their reference tags again (WriteReferenceTagsOfChanged) and are touched,
+	 * so their ChangedRevision moves with the tag.
+	 */
+	void MarkReferenceTagsOfRenamedIds ()
+	{
+		std::vector<uint32> renamed;
+		for (const auto& [row, touch] : Touched)
+		{
+			if (touch.bExistedBefore && T.Assets.File[row] != InvalidRow && T.Assets.Guid[row] != touch.GuidBefore)
+			{
+				renamed.push_back(row);
+			}
+		}
+		std::sort(renamed.begin(), renamed.end());
+		for (const uint32 row : renamed)
+		{
+			T.Graph.TargetsByResolved.ForEach(MixRegistryKey(row), [&] (uint32 Target)
+			{
+				const STargetRow& target = T.Graph.Targets[Target];
+				if (target.Resolved == row && target.Kind != ETargetKind::Guid)
+				{
+					ForEachLiveReverseEdge(T, Target, [&] (const SReverseEdge& Entry)
+					{
+						if (!Touched.contains(Entry.Source))
+						{
+							Touch(Entry.Source, true);
+						}
+						ReferenceTagRecords.insert(Entry.Source);
+					});
+				}
+				return true;
+			});
+		}
 	}
 
 	/**
@@ -5924,6 +6481,7 @@ private:
 			ApplyTargetResolution(target);
 		}
 		TargetsToResolve.clear();
+		WriteReferenceTagsOfChanged();
 
 		// Registry problems of every record whose edges or targets changed.
 		std::vector<uint32> dirty(DirtyRecords.begin(), DirtyRecords.end());
@@ -5934,6 +6492,12 @@ private:
 		}
 		RecomputeHardEdgeProblems(dirty);
 		UpdateRowReferrersOfChanged();
+		if (bRecordCommit)
+		{
+			MarkStaleValidations();
+		}
+		RevalidateCandidates.clear();
+		LostReferences.clear();
 		if (bRecordCommit)
 		{
 			// Contract problems of items that have no record (a malformed file upsert, a rule file, a mount): they
@@ -5987,6 +6551,70 @@ private:
 	// ---------------- Types after a module load (M5, §5.2, §6.7) ----------------
 
 public:
+	// The types with a table whose bound type now has another name, of which the name the table was made under is one of
+	// its FormerTypeNames: a module reload in this process renamed it and rebound its TypeId.
+	[[nodiscard]] std::vector<reflect::TypeId> FindRenamedTypeTables () const
+	{
+		std::vector<reflect::TypeId> renamed;
+		for (const auto& [type, name] : W.TypeTableNames)
+		{
+			const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(type);
+			if (FindTypeTable(T, type) == nullptr || info == nullptr || !info->bBound || info->Name == name.View())
+			{
+				continue;
+			}
+			if (std::any_of(info->FormerTypeNames.begin(), info->FormerTypeNames.end(), [&name] (FStringView Former) { return Former == name.View(); }))
+			{
+				renamed.push_back(type);
+			}
+		}
+		std::sort(renamed.begin(), renamed.end());
+		return renamed;
+	}
+
+	/**
+	 * The records of the renamed Types, and the records owning a sub-entry of one, flagged LoadedThroughRedirect (§5.2,
+	 * amendment A): what a snapshot's or a journal's decode sets for a record whose stored type name is a FormerTypeName,
+	 * and an Analyze through the old name. The sub-entry itself is not flagged, as the gatherer flags no row. The tables'
+	 * names become the types' names now.
+	 */
+	void MarkRenamedTypes (std::span<const reflect::TypeId> Types)
+	{
+		if (Types.empty())
+		{
+			return;
+		}
+		const std::vector<uint8> renamed = MakeTypeSet(Types);
+		const auto contains = [&] (reflect::TypeId Type) { return Type < renamed.size() && renamed[Type] != 0u; };
+		std::unordered_set<uint32> owners;
+		for (uint32 row = 0u; row < T.Assets.File.Size(); ++row)
+		{
+			if (T.Assets.File[row] != InvalidRow && contains(T.Assets.Type[row]))
+			{
+				owners.insert(row);
+			}
+		}
+		for (uint32 sub = 0u; sub < T.SubEntries.Owner.Size(); ++sub)
+		{
+			if (T.SubEntries.Owner[sub] != InvalidRow && contains(T.SubEntries.Type[sub]))
+			{
+				owners.insert(T.SubEntries.Owner[sub]);
+			}
+		}
+		std::vector<uint32> rows(owners.begin(), owners.end());
+		std::sort(rows.begin(), rows.end());
+		for (const uint32 row : rows)
+		{
+			Touch(row, true);
+			T.Assets.Flags.SetIfChanged(row, T.Assets.Flags[row] | ERecordFlags::LoadedThroughRedirect, Epoch);
+			T.Assets.ChangedRevision.SetIfChanged(row, Revision, Epoch);
+		}
+		for (const reflect::TypeId type : Types)
+		{
+			W.TypeTableNames.insert_or_assign(type, FString(GetTypeName(type)));
+		}
+	}
+
 	// The types among Types (every type with a table when bAll) whose table's TagSchemaHash is not its type's now.
 	[[nodiscard]] std::vector<reflect::TypeId> FindChangedTypeTables (std::span<const reflect::TypeId> Types, bool bAll) const
 	{
@@ -6104,7 +6732,7 @@ public:
 	 * stub), -2 when it resolves with another TagSchemaHash, else the TypeId. A type whose table has no keys has nothing
 	 * to gather, so an entry of it binds whatever hash it carries (0 when its snapshot wrote no table for it).
 	 */
-	[[nodiscard]] std::vector<int32> ResolvePendingTypes () const
+	[[nodiscard]] std::vector<int32> ResolvePendingTypes (std::vector<uint8>* OutThroughRedirect = nullptr) const
 	{
 		std::vector<int32> typeOf;
 		if (T.Pending == nullptr)
@@ -6113,13 +6741,22 @@ public:
 		}
 		const SPendingTypeTags& pending = *T.Pending;
 		typeOf.assign(pending.Types.size(), -1);
+		if (OutThroughRedirect != nullptr)
+		{
+			OutThroughRedirect->assign(pending.Types.size(), 0u);
+		}
 		for (uint32 i = 0u; i < pending.Types.size(); ++i)
 		{
-			const reflect::TypeId type = reflect::CTypeRegistry::Get().Find(pending.Types[i].Name).Type;
+			const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(pending.Types[i].Name);
+			const reflect::TypeId type = found.Type;
 			if (IsBoundRecordType(type))
 			{
 				const bool bSame = ComputeTagSchemaHash(type) == pending.Types[i].TagSchemaHash || GetTagKeys(type).empty();
 				typeOf[i] = bSame ? static_cast<int32>(type) : -2;
+				if (OutThroughRedirect != nullptr)
+				{
+					(*OutThroughRedirect)[i] = found.bThroughRedirect ? 1u : 0u;   // the stored name is a FormerTypeName
+				}
 			}
 		}
 		return typeOf;
@@ -6157,7 +6794,8 @@ public:
 		{
 			return 0u;
 		}
-		const std::vector<int32> typeOf = ResolvePendingTypes();
+		std::vector<uint8> throughRedirect;
+		const std::vector<int32> typeOf = ResolvePendingTypes(&throughRedirect);
 		std::vector<std::pair<uint64, SPendingTypeTags::SEntry>> entries;
 		for (const auto& [id64, entry] : T.Pending->Entries)
 		{
@@ -6170,6 +6808,7 @@ public:
 		uint32 bound = 0u;
 		std::unordered_set<uint32> owners;
 		std::unordered_set<uint32> staleOwners;
+		std::unordered_set<uint32> boundOwners;   // a record or a sub-entry of it moved to its type
 		for (const auto& [id64, entry] : entries)
 		{
 			const ERecordFlags added = GetPendingAddedFlags(T.Pending.get(), id64);
@@ -6213,6 +6852,13 @@ public:
 				SetPendingAdded(id64, added & ~ERecordFlags::Schemaless);
 				UpdatePrimary(owner, false);   // its reflected type may give it a primary alias
 			}
+			boundOwners.insert(owner);
+			if (throughRedirect[entry.Type] != 0u)
+			{
+				// Bound through a FormerTypeName (the type was renamed since its tags were gathered): the record is read
+				// through a redirect, as a decode with the type registered flags it - the owner of a sub-entry, never the row.
+				T.Assets.Flags.Set(owner, T.Assets.Flags[owner] | ERecordFlags::LoadedThroughRedirect, Epoch);
+			}
 			++bound;
 		}
 		for (const uint32 owner : owners)
@@ -6237,7 +6883,62 @@ public:
 			}
 		}
 		FlagStale(staleOwners, OutStale);
+		std::vector<uint32> rebound(boundOwners.begin(), boundOwners.end());
+		std::sort(rebound.begin(), rebound.end());
+		for (const uint32 owner : rebound)
+		{
+			RestoreExpectedTypes(owner);
+			// Its type changed from frt.Unknown: its own references (REF003, DATA005, REF009) and its referrers', which compare
+			// their targets' types, are checked again (FinishTypeNames).
+			MarkDirty(owner);
+			MarkReferrersDirty(owner, false);
+			// Its tags are the pending entry's, as gathered: the text forms' reference tags, which the store derives and no
+			// gatherer writes, are written for its type now (FinishTypeNames' WriteReferenceTagsOfChanged).
+			ReferenceTagRecords.insert(owner);
+		}
 		return bound;
+	}
+
+	/**
+	 * The expected types of a record's declared edges that hold none, from the reference fields their field paths name in
+	 * the record's type or their row's row type (FindReferenceTarget, what the gatherer set): a record decoded while its
+	 * type was missing lost them (a snapshot or journal stores them by type name, and the edge cannot hold a name it cannot
+	 * resolve), and binding the record brings them back without an Analyze.
+	 */
+	void RestoreExpectedTypes (uint32 Row)
+	{
+		bool bChanged = false;
+		ForEachLiveEdge(T, Row, [&] (uint32 EdgeRef)
+		{
+			const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
+			if (edge.ExpectedType != reflect::InvalidTypeId || edge.FieldPath == InvalidRow || !HasAnyFlags(edge.Flags, EDepFlags::Declared))
+			{
+				return;
+			}
+			const bool bRow = edge.FromSub != 0u && edge.FromSub <= T.Assets.NumSubs[Row];
+			const reflect::TypeId source = bRow ? T.SubEntries.Type[T.Assets.FirstSub[Row] + edge.FromSub - 1u] : T.Assets.Type[Row];
+			const reflect::TypeId expected = FindReferenceTarget(source, T.Names.Get(edge.FieldPath), bRow);
+			if (expected == reflect::InvalidTypeId)
+			{
+				return;
+			}
+			SEdgeRow updated = edge;
+			updated.ExpectedType = expected;
+			if ((EdgeRef & OverflowEdgeBit) != 0u)
+			{
+				T.Graph.OverflowEdges.Set(EdgeRef & ~OverflowEdgeBit, updated, Epoch);
+			}
+			else
+			{
+				T.Graph.BaseEdges.Set(EdgeRef, updated, Epoch);
+			}
+			bChanged = true;
+		});
+		if (bChanged)
+		{
+			W.EdgeDeclHashes.erase(Row);   // its edges are no longer exactly what its last declarations made
+			EdgesChanged.insert(Row);
+		}
 	}
 
 	/**
@@ -6247,7 +6948,7 @@ public:
 	 */
 	void FinishTypeNames ()
 	{
-		if (TouchedPrimaryKeys.empty())
+		if (TouchedPrimaryKeys.empty() && DirtyRecords.empty())
 		{
 			return;
 		}
@@ -6320,6 +7021,19 @@ private:
 	std::unordered_set<uint64> TouchedGuids;
 	std::unordered_set<uint64> TouchedPrimaryKeys;   // HashPrimaryKey of every primary name whose directory entries or rows changed
 	std::unordered_set<uint32> RowRefsDirty;         // ASSETS rows whose row references UpdateRowReferrersOfChanged collects again
+	// DATA007 against what changed since (MarkStaleValidations): the delta's SRegistryDelta::ValidatedAtRevision, the
+	// records it brings (upserted, or given their computed tags), the records whose references resolved anew or whose
+	// referenced rows came or went, the targets this commit made, and the records it added, re-rowed or re-named.
+	uint64 ValidatedAtRevision = 0u;
+	std::vector<uint32> ValidatedRecords;
+	std::unordered_set<uint32> RevalidateCandidates;
+	std::unordered_set<uint64> LostReferences;       // (source row << 32) | FromSub of references whose target went or moved
+	std::unordered_set<uint32> NewTargets;
+	std::unordered_set<uint32> PresenceChanged;
+	// The text forms' reference tags (WriteReferenceTags): the records to write them for, and each source type's key
+	// by its field path without a row head (-1: none).
+	std::unordered_set<uint32> ReferenceTagRecords;
+	std::unordered_map<reflect::TypeId, TStringMap<int32>> ReferenceTagKeys;
 	bool bLedgerChanged = false;                     // a delta's IdLedgers changed W.LedgerByRoot (SyncLedgerAliases)
 	std::unordered_set<uint32> EdgesChanged;         // records whose edges this commit rewrote, or whose targets resolved anew
 	std::unordered_set<uint32> HardSeeds;            // of those, the ones RecomputeRegistryProblems found with resolved hard edges (REF004)
@@ -6328,6 +7042,8 @@ private:
 	bool bHardGraphChanged = false;                  // a hard edge was written, dropped or resolved anew (REF009's closures)
 	std::vector<SWriterState::SRowReference> RowReferenceScratch;
 	std::vector<std::vector<const STagValue*>> TagValueScratch;   // WriteTags' per-key lists
+	std::unordered_map<reflect::TypeId, std::vector<uint8>> ComputedKeyMasks;   // GetComputedKeys
+	std::vector<uint64> MultiItemScratch;                                        // WriteTags' MultiValue items
 	FStringSetIgnoreCase TouchedRecordPaths;
 	TStringMap<std::vector<SDiagnostic>> PendingViolations;
 	std::vector<uint8> DirtyIntervals;
@@ -6338,6 +7054,8 @@ public:
 	// SRegistryCommitStats::TargetsResolved and RowReferenceRecords.
 	uint32 TargetsResolved = 0u;
 	uint32 RowReferenceRecords = 0u;
+	// SRegistryCommitStats::RevalidateFiles (MarkStaleValidations).
+	std::vector<FString> RevalidateFiles;
 };
 
 
@@ -6421,6 +7139,7 @@ void CRegistryStore::Commit (SRegistryDelta&& Delta)
 	LastStats.CompanionClassChanges = std::move(writer.CompanionClassChanges);
 	LastStats.TargetsResolved = writer.TargetsResolved;
 	LastStats.RowReferenceRecords = writer.RowReferenceRecords;
+	LastStats.RevalidateFiles = std::move(writer.RevalidateFiles);
 	SWriterState& state = *Writer;
 	for (const SRingEntry& change : changes)
 	{
@@ -6463,17 +7182,20 @@ SStoreTypeRefresh CRegistryStore::RefreshTypes (std::span<const reflect::TypeId>
 	SStoreTypeRefresh result;
 	SRegistryTables& tables = LiveView.Tables;
 	bool bBindable = false;
+	std::vector<reflect::TypeId> renamed;
 	{
 		const CWriter probe(*this, tables.Revision);
 		result.Dropped = probe.FindChangedTypeTables(Types, bAll);
 		bBindable = probe.HasResolvablePending();   // pending entries whose names are still unknown change nothing
+		renamed = probe.FindRenamedTypeTables();     // every table: a rename alone changes no TagSchemaHash
 	}
-	if (result.Dropped.empty() && !bBindable)
+	if (result.Dropped.empty() && !bBindable && renamed.empty())
 	{
 		return result;
 	}
 	tables.Revision += 1u;
 	CWriter writer(*this, tables.Revision);
+	writer.MarkRenamedTypes(renamed);
 	writer.DropTypeTables(result.Dropped, result.StaleFiles);
 	result.Bound = writer.BindPending(result.StaleFiles);
 	writer.FinishTypeNames();
@@ -6612,7 +7334,7 @@ SRegistryMemoryStats CRegistryStore::GetMemoryStats () const
 	stats.Writer = GetListsBytes(state.FolderChildren) + GetListsBytes(state.FolderFiles) + state.FileSlot.capacity() * sizeof(uint32)
 		+ state.PathTargetCandidates.GetResidentBytes() + state.GuidTargets.GetResidentBytes() + state.CompanionRefs.capacity() * sizeof(SCompanionRef)
 		+ state.CompanionRefsByFold.GetResidentBytes() + state.CompanionPathIds.GetResidentBytes() + GetTreeMapBytes(state.SubjectsByText)
-		+ state.NameTargetsByKey.GetResidentBytes();
+		+ state.NameTargetsByKey.GetResidentBytes() + state.EdgeDeclHashes.size() * 40u + state.EdgeHashScratch.capacity();   // a node and a bucket each
 	for (const auto& [row, references] : state.RowReferences)
 	{
 		stats.Writer += 48u + references.capacity() * sizeof(SWriterState::SRowReference);   // a node, a bucket, the list
@@ -6938,7 +7660,7 @@ void CRegistryStore::CompactRecordTables ()
 		for (uint32 i = aliases.Begin; i < aliases.Begin + aliases.Count; ++i)
 		{
 			const SAliasEntry& entry = tables.AliasEntries[i];
-			aliasIndex.Insert(HashGuid(entry.Id.Guid), aliasEntries.Append(entry, epoch), epoch);
+			aliasIndex.Insert(HashAliasKey(entry.Id), aliasEntries.Append(entry, epoch), epoch);
 		}
 		const SPoolRange former = tables.Redirects.FormerPaths[redirect];
 		items.resize(former.Count);
