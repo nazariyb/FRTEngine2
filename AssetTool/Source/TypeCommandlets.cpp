@@ -29,8 +29,8 @@
  * locked either, nor code that breaks a lock rule by itself (a former type name that a live type has, or that two types
  * share): --update exits with 1 and writes nothing, naming the refusal or the TYPE002 problems.
  *
- * The schema needs editor data (Tooltip, Range, keyed arrays): a build without it refuses to write one (WriteJsonSchema
- * says so), so the committed schema and `--check` always come from a tool build.
+ * The schema needs editor data (Tooltip, Range): a build without it refuses to write one (WriteJsonSchema says so), so
+ * the committed schema and `--check` always come from a tool build.
  *
  * Exit codes: 0 done (a check that holds); 1 a check that fails (TYPE002, a schema out of date or missing), or nothing
  * could be written (the provider refused, a refused type, a TYPE002 problem of the code itself, no game module for

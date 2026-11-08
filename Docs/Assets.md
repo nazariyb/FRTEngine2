@@ -219,7 +219,7 @@ and `Registry`, whose severities are fixed.
 | `DATA003` | a `Unique` row field repeated within its table | error | Analyze |
 | `DATA004` | an enum value that names no enumerator | error | Analyze |
 | `DATA005` | a reference to a type its field's `AllowedTypes` does not list | error | Registry (tool builds: `AllowedTypes` is editor data) |
-| `DATA006` | a CSV column that cannot hold its field (an array or keyed array: use a `.frt` table) | error | Analyze (once per column, at its header cell) |
+| `DATA006` | a CSV column that cannot hold its field (an array, keyed array, string map, a struct without a dotted column, a flag set or a custom value: use a `.frt` table) | error | Analyze (once per column, at its header cell) |
 | `DATA007` | a `meta::Validate` function failed | the validator's; error by default | Analyze (on the worker, or the registry's main-thread step for a type no worker may construct) |
 | `DATA008` | a CSV format problem: BOM, delimiter or decimal mismatch, quoting, Excel mangling | warning; error for a ragged row | Analyze (at the cell, or at `Settings.<field>`) |
 | `DATA009` | a value its field cannot hold: text in a number or bool field, a number past the field's width, a malformed reference map or a reference text of the wrong form, a struct, string map, keyed array or row that is not a map, an array that is not a sequence, a custom value its type cannot read; the field keeps its default, and the text is preserved | error | Analyze (at the value, with its field path; for a CSV table at the cell) |
