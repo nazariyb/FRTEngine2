@@ -270,6 +270,9 @@ struct SInjectedKey
 	uint32 Column = 0u;
 };
 
+// SCustomBuffer's alignas(16) pads CGatherer to a multiple of 16 bytes, as intended (C4324 says so in Release).
+#pragma warning(push)
+#pragma warning(disable: 4324)
 class CGatherer
 {
 public:
@@ -1084,6 +1087,7 @@ private:
 	FStringView RowKey;
 	SCustomBuffer CustomBuffer;
 };
+#pragma warning(pop)
 
 // The typed half of one record or row: computed tags and layer 2 on a temporary instance (a worker builds it only for a
 // bWorkerConstructible type; the caller decides).
