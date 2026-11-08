@@ -114,12 +114,15 @@ void AppendPreview (FString& Out, reflect::HDataNode Node, uint32 Depth)
 
 struct CDataView::SShared
 {
-	enum class EOutcome : uint8 { FromCache, Parsed, Unreadable };
+	// Changed: the file's bytes no longer hash to the registry's content hash (edited, not rescanned yet).
+	enum class EOutcome : uint8 { FromCache, Parsed, Unreadable, Changed };
 
 	struct SFinished
 	{
 		hash::SContentHash Hash;
 		EOutcome Outcome = EOutcome::Unreadable;
+		// The tree read (FromCache and Parsed), handed back whether or not the LRU kept it.
+		std::shared_ptr<const reflect::CDataTree> Tree;
 	};
 
 	SShared (CDerivedDataCache* Ddc, uint64 LruBytes)
@@ -128,7 +131,8 @@ struct CDataView::SShared
 	{
 	}
 
-	// A document's tree: the binary tree Analyze cached under its content hash, else the file parsed. Any thread.
+	// A document's tree: the binary tree Analyze cached under its content hash, else the file parsed - only when its
+	// bytes still hash to Hash, so the LRU never holds another content's tree under it. Any thread.
 	void Read (const hash::SContentHash& Hash, const std::optional<std::filesystem::path>& File)
 	{
 		auto tree = std::make_shared<reflect::CDataTree>();
@@ -141,23 +145,24 @@ struct CDataView::SShared
 		{
 			if (const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(*File); bytes.has_value())
 			{
-				FStringView text(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()));
-				if (text.StartsWith("\xEF\xBB\xBF"))
+				if (hash::HashContent(*bytes) != Hash)
 				{
-					text = text.RightChop(3u);
+					outcome = EOutcome::Changed;
 				}
-				if (reflect::ParseYaml(text, *tree))
+				else if (reflect::ParseYaml(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), *tree))
 				{
 					outcome = EOutcome::Parsed;
 				}
 			}
 		}
-		if (outcome != EOutcome::Unreadable)
+		std::shared_ptr<const reflect::CDataTree> read;
+		if (outcome == EOutcome::FromCache || outcome == EOutcome::Parsed)
 		{
+			read = tree;
 			Lru.Put(Hash, std::move(tree));
 		}
 		const std::scoped_lock lock(Mutex);
-		Finished.push_back(SFinished { Hash, outcome });
+		Finished.push_back(SFinished { Hash, outcome, std::move(read) });
 	}
 
 	std::vector<SFinished> TakeFinished ()
@@ -218,7 +223,7 @@ void CDataView::SetQuery (FStringView Text)
 		Query = FString(Text);
 		bDirty = true;
 		bSlowCountsDirty = true;
-		Window = PageRows;
+		bResetWindow = true;
 		Wanted = 0u;
 	}
 }
@@ -249,7 +254,7 @@ void CDataView::SetColumnFilter (FStringView Column, FStringView Text)
 		return;
 	}
 	bDirty = true;
-	Window = PageRows;
+	bResetWindow = true;
 	Wanted = 0u;
 }
 
@@ -272,7 +277,7 @@ void CDataView::SetSort (FStringView Column, bool bDescending)
 		SortColumn = FString(Column);
 		bSortDescending = bDescending;
 		bDirty = true;
-		Window = PageRows;
+		bResetWindow = true;
 		Wanted = 0u;
 	}
 }
@@ -316,7 +321,7 @@ void CDataView::ApplySettings (const SDataViewSettings& Settings)
 	SortColumn = Settings.SortColumn;
 	bSortDescending = Settings.bDescending;
 	bDirty = true;
-	Window = PageRows;
+	bResetWindow = true;
 	Wanted = 0u;
 }
 
@@ -379,21 +384,44 @@ std::optional<FString> CDataView::MakeFilterPredicate (FStringView Column, FStri
 	return FString(Column) + ":" + QuoteQueryValue(text);
 }
 
-FString CDataView::BuildQueryText () const
+std::optional<SQueryPredicate> CDataView::ParseColumnFilter (FStringView Column, FStringView Text, FString* OutError)
 {
-	FString text = Query;
-	for (const SDataColumnFilter& filter : Filters)
+	if (OutError != nullptr)
 	{
-		if (const std::optional<FString> predicate = MakeFilterPredicate(filter.Column.View(), filter.Text.View()))
-		{
-			if (!text.View().TrimStartAndEnd().IsEmpty())
-			{
-				text += ' ';
-			}
-			text += *predicate;
-		}
+		OutError->Clear();
 	}
-	return text;
+	// Parsed under a key no column is reserved as, then keyed by the column: "Type", "Order" or "Label" stay columns.
+	static constexpr FStringLiteral Placeholder = "_column";
+	const std::optional<FString> text = MakeFilterPredicate(Placeholder, Text);
+	if (!text.has_value() || Column.IsEmpty())
+	{
+		return std::nullopt;
+	}
+	SDiagnostic error;
+	std::optional<SAssetQuery> parsed = SAssetQuery::Parse(text->View(), &error);
+	if (!parsed.has_value())
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = error.Message;
+		}
+		return std::nullopt;
+	}
+	SAssetQuery rest = *parsed;
+	rest.Predicates.clear();
+	if (parsed->Predicates.size() != 1u || !rest.IsUnrestricted() || rest.Records != SAssetQuery().Records || rest.Order.has_value()
+		|| rest.LimitCount != 0u || rest.OffsetCount != 0u)
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = "a filter is one comparison (>=10, Fire, in (a, b)): quote a value with spaces";
+		}
+		return std::nullopt;
+	}
+	SQueryPredicate predicate = std::move(parsed->Predicates[0]);
+	predicate.Key = FString(Column);
+	predicate.Column = 0u;
+	return predicate;
 }
 
 void CDataView::RequireRows (uint32 End) noexcept
@@ -434,18 +462,25 @@ void CDataView::DropLayouts ()
 {
 	Layouts.clear();
 	SlowCells.clear();
-	Upgraded.clear();
+	NoUpgrade.clear();
+	LastUpgraded.reset();
+	LastUpgradedHash = {};
 	Columns.clear();
 	OptionalColumns.clear();
 	// Reads of an older epoch were dropped with it, or will report into a view that asks again: forget them all.
 	InFlight.clear();
+	Ready.clear();
 	Unreadable.clear();
+	Changed.clear();
 }
 
 bool CDataView::Update (const CRegistryView& View, const CMountTable* InMounts)
 {
 	Mounts = InMounts;
 	PumpReads();
+	// What the panel showed since the last Update (it asks every frame it draws).
+	const uint32 wanted = Wanted;
+	Wanted = 0u;
 	const uint64 epoch = Pool != nullptr ? Pool->GetEpoch() : 0u;
 	bool bRun = bDirty || RanAt == NeverRan || View.GetRevision() != RanAt;
 	if (epoch != RanEpoch)
@@ -457,9 +492,18 @@ bool CDataView::Update (const CRegistryView& View, const CMountTable* InMounts)
 		++Stats.LayoutResolves;
 		bRun = true;
 	}
-	if (!bRun && Wanted > Records.size() && Records.size() < GetRowCount())
+	if (bRun)
 	{
-		Window = RoundUpToPage(Wanted + PageRows / 2u);
+		// A new query, filter or order starts at the first page; any other run fetches what was last shown (plus half a
+		// page), never the most it ever showed.
+		Window = bResetWindow ? PageRows : (std::max)(PageRows, RoundUpToPage(wanted + PageRows / 2u));
+		bResetWindow = false;
+	}
+	else if (wanted > Records.size() && Records.size() < GetRowCount())
+	{
+		// Scrolled past the window: at least double it, so a deep scroll costs a few runs rather than one per page.
+		const uint32 doubled = static_cast<uint32>((std::min)(static_cast<uint64>(Window) * 2u, static_cast<uint64>(0xFFFFFFFFu)));
+		Window = (std::max)(RoundUpToPage(wanted + PageRows / 2u), doubled);
 		bRun = true;
 	}
 	if (!bRun)
@@ -491,20 +535,33 @@ void CDataView::Run (const CRegistryView& View)
 	Matched = 0u;
 	UserLimit = 0u;
 	SlowCells.clear();
-	Upgraded.clear();
-	if (Window < PageRows)
-	{
-		Window = PageRows;
-	}
-	if (Wanted > Window)
-	{
-		Window = RoundUpToPage(Wanted);
-	}
+	NoUpgrade.clear();
+	// A file that changed on disk has been rescanned by now, or is asked for again once.
+	Changed.clear();
+	Window = (std::max)(Window, PageRows);
 
-	const FString text = BuildQueryText();
 	SDiagnostic error;
-	std::optional<SAssetQuery> query = SAssetQuery::Parse(text, &error);
+	std::optional<SAssetQuery> query = SAssetQuery::Parse(Query, &error);
 	SCompiledQuery compiled;
+	if (query)
+	{
+		// Each filter is a predicate keyed by its column (whatever its spelling), ANDed with the query's own.
+		for (const SDataColumnFilter& filter : Filters)
+		{
+			FString why;
+			if (std::optional<SQueryPredicate> predicate = ParseColumnFilter(filter.Column.View(), filter.Text.View(), &why))
+			{
+				query->Predicates.push_back(std::move(*predicate));
+			}
+			else if (!why.IsEmpty())
+			{
+				error = SDiagnostic {};
+				error.Message = FString::Format("the filter of {}: {}", filter.Column, why);
+				query.reset();
+				break;
+			}
+		}
+	}
 	if (query)
 	{
 		UserLimit = query->LimitCount;
@@ -721,7 +778,7 @@ const CDataView::STypeLayout* CDataView::GetLayout (reflect::TypeId Type)
 
 void CDataView::PumpReads ()
 {
-	for (const SShared::SFinished& finished : Shared->TakeFinished())
+	for (SShared::SFinished& finished : Shared->TakeFinished())
 	{
 		InFlight.erase(finished.Hash);
 		switch (finished.Outcome)
@@ -738,51 +795,68 @@ void CDataView::PumpReads ()
 			++Stats.SlowUnreadable;
 			Unreadable.insert(finished.Hash);
 			break;
+		case SShared::EOutcome::Changed:
+			Changed.insert(finished.Hash);
+			break;
+		}
+		if (finished.Tree != nullptr)
+		{
+			// Held until used, whatever the LRU kept: a tree over its capacity is not read again every frame.
+			std::erase_if(Ready, [&] (const auto& Entry) { return Entry.first == finished.Hash; });
+			if (Ready.size() >= MaxReadyTrees)
+			{
+				Ready.erase(Ready.begin());
+			}
+			Ready.emplace_back(finished.Hash, std::move(finished.Tree));
 		}
 	}
 }
 
-std::shared_ptr<const reflect::CDataTree> CDataView::FindDocumentTree (const CRegistryView& View, SRecordId Owner)
+std::shared_ptr<const reflect::CDataTree> CDataView::FindReady (const hash::SContentHash& Hash) const
 {
-	SAssetData owner;
-	if (!View.GetRecord(Owner, owner) || !IsDocumentPath(owner.MountPath.View()))
+	for (const auto& [hash, tree] : Ready)
 	{
-		return nullptr;
+		if (hash == Hash)
+		{
+			return tree;
+		}
 	}
-	SFileData file;
-	const std::optional<uint32> fileRow = View.FindFileExact(owner.MountPath.View());
-	if (!fileRow.has_value() || !View.GetFile(*fileRow, file) || IsZero(file.ContentHash))
-	{
-		return nullptr;
-	}
-	const hash::SContentHash& hash = file.ContentHash;
-	if (std::shared_ptr<const reflect::CDataTree> tree = Shared->Lru.Find(hash))
+	return nullptr;
+}
+
+std::shared_ptr<const reflect::CDataTree> CDataView::FindDocumentTree (const hash::SContentHash& Hash, FStringView MountPath)
+{
+	if (std::shared_ptr<const reflect::CDataTree> tree = Shared->Lru.Find(Hash))
 	{
 		return tree;
 	}
 	PumpReads();
-	if (std::shared_ptr<const reflect::CDataTree> tree = Shared->Lru.Find(hash))
+	if (std::shared_ptr<const reflect::CDataTree> tree = FindReady(Hash))
 	{
 		return tree;
 	}
-	if (InFlight.contains(hash) || Unreadable.contains(hash))
+	if (std::shared_ptr<const reflect::CDataTree> tree = Shared->Lru.Find(Hash))
+	{
+		return tree;
+	}
+	if (InFlight.contains(Hash) || Unreadable.contains(Hash) || Changed.contains(Hash))
 	{
 		return nullptr;
 	}
-	std::optional<std::filesystem::path> path = Mounts != nullptr ? Mounts->FromMountPath(owner.MountPath.View()) : std::nullopt;
+	std::optional<std::filesystem::path> path = Mounts != nullptr ? Mounts->FromMountPath(MountPath) : std::nullopt;
 	if (Pool == nullptr)
 	{
-		Shared->Read(hash, path);
+		Shared->Read(Hash, path);
 		PumpReads();
-		return Shared->Lru.Find(hash);
+		return FindReady(Hash);
 	}
-	InFlight.emplace(hash, Pool->GetEpoch());
+	InFlight.insert(Hash);
 	// The work holds the shared state, never this view model: it may finish after the panel is gone.
 	const uint64 submitted = Pool->Submit(jobs::EWorkPriority::Normal, CancelGroup,
-		[shared = Shared, hash, path = std::move(path)] { shared->Read(hash, path); });
+		[shared = Shared, hash = Hash, path = std::move(path)] { shared->Read(hash, path); });
 	if (submitted == 0u)
 	{
-		InFlight.erase(hash);
+		InFlight.erase(Hash);
 	}
 	return nullptr;
 }
@@ -801,38 +875,43 @@ FString CDataView::FormatSlowCell (const CRegistryView& View, SRecordId Record, 
 	}
 	const SRecordId owner = View.GetOwner(Record);
 	SAssetData ownerData;
+	SFileData file;
 	if (!View.GetRecord(owner, ownerData) || !IsDocumentPath(ownerData.MountPath.View()))
 	{
 		return {};
 	}
-	std::shared_ptr<const reflect::CDataTree> tree = FindDocumentTree(View, owner);
+	const std::optional<uint32> fileRow = View.FindFileExact(ownerData.MountPath.View());
+	if (!fileRow.has_value() || !View.GetFile(*fileRow, file) || IsZero(file.ContentHash))
+	{
+		return {};
+	}
+	const hash::SContentHash& hash = file.ContentHash;
+	std::shared_ptr<const reflect::CDataTree> tree = FindDocumentTree(hash, ownerData.MountPath.View());
 	if (tree == nullptr)
 	{
-		SFileData file;
-		const std::optional<uint32> fileRow = View.FindFileExact(ownerData.MountPath.View());
-		const bool bUnreadable = fileRow.has_value() && View.GetFile(*fileRow, file) && Unreadable.contains(file.ContentHash);
-		return bUnreadable ? FString("?") : FString(LoadingText);
+		return Unreadable.contains(hash) ? FString("?") : FString(LoadingText);
 	}
 
-	// The document as its type's upgraders leave it (once per document and run; most need none).
-	SFileData file;
-	const std::optional<uint32> fileRow = View.FindFileExact(ownerData.MountPath.View());
-	if (fileRow.has_value() && View.GetFile(*fileRow, file))
+	// The document as its type's upgraders leave it (most need none; one upgraded document is kept, which serves every
+	// row of a table).
+	if (!NoUpgrade.contains(hash))
 	{
-		auto found = Upgraded.find(file.ContentHash);
-		if (found == Upgraded.end())
+		if (LastUpgraded != nullptr && LastUpgradedHash == hash)
 		{
-			std::shared_ptr<const reflect::CDataTree> upgraded = tree;
-			const reflect::SUpgradeOptions options { nullptr, ownerData.MountPath.View() };
-			if (reflect::NeedsUpgraders(ownerData.Type, tree->GetRoot(), options))
-			{
-				reflect::CDataTreeEdit edit(*tree);
-				(void)reflect::RunUpgraders(ownerData.Type, edit, options);
-				upgraded = std::make_shared<const reflect::CDataTree>(edit.Finish());
-			}
-			found = Upgraded.emplace(file.ContentHash, std::move(upgraded)).first;
+			tree = LastUpgraded;
 		}
-		tree = found->second;
+		else if (const reflect::SUpgradeOptions options { nullptr, ownerData.MountPath.View() }; reflect::NeedsUpgraders(ownerData.Type, tree->GetRoot(), options))
+		{
+			reflect::CDataTreeEdit edit(*tree);
+			(void)reflect::RunUpgraders(ownerData.Type, edit, options);
+			LastUpgraded = std::make_shared<const reflect::CDataTree>(edit.Finish());
+			LastUpgradedHash = hash;
+			tree = LastUpgraded;
+		}
+		else
+		{
+			NoUpgrade.insert(hash);
+		}
 	}
 
 	// The effective value (§6.5): the C++ defaults < the table's Defaults: < the row; or < the document.
@@ -890,6 +969,10 @@ FString CDataView::FormatCell (const CRegistryView& View, uint32 Row, uint32 Col
 		FString text = FormatSlowCell(View, record, column);
 		if (text.View() != LoadingText)
 		{
+			if (SlowCells.size() >= MaxSlowCells)
+			{
+				SlowCells.clear();
+			}
 			SlowCells.emplace(key, text);
 		}
 		return text;
@@ -918,13 +1001,20 @@ FString CDataView::FormatCell (const CRegistryView& View, uint32 Row, uint32 Col
 			text += ", ";
 		}
 		bFirst = false;
-		if (Value.Type == ETagType::AssetRef)
+		if (Value.Type == ETagType::AssetRef || Value.Type == ETagType::RowRef)
 		{
-			// A reference as its target's name, which the pivot opens; the id when it names nothing here.
+			// A reference as its target's name ("Table#Row" for a row), which the pivot opens; the id when it names
+			// nothing here.
 			SAssetData target;
+			SAssetData table;
 			const std::optional<SRecordId> found = View.Find(SAssetId64 { Value.Bits });
 			if (found.has_value() && View.GetRecord(*found, target))
 			{
+				if (found->IsSubEntry() && View.GetRecord(View.GetOwner(*found), table))
+				{
+					text += unicode::ToDisplayText(table.Name.View());
+					text += '#';
+				}
 				text += unicode::ToDisplayText(target.Name.View());
 				return;
 			}
@@ -949,7 +1039,7 @@ std::optional<SRecordId> CDataView::FindReferenceTarget (const CRegistryView& Vi
 	std::optional<SRecordId> target;
 	ForEachColumnValue(View, Records[Row], Columns[ColumnIndex].Key.View(), [&] (const STagValue& Value)
 	{
-		if (!target.has_value() && Value.Type == ETagType::AssetRef)
+		if (!target.has_value() && (Value.Type == ETagType::AssetRef || Value.Type == ETagType::RowRef))
 		{
 			target = View.Find(SAssetId64 { Value.Bits });
 		}
@@ -1149,6 +1239,39 @@ bool ParseSavedViews (FStringView Text, std::vector<SDataViewSettings>& Out, FSt
 			view.Filters.push_back(SDataColumnFilter { FString(filters.GetKey(f)), FString(*filter) });
 		}
 		Out.push_back(std::move(view));
+	}
+	return true;
+}
+
+bool UpsertSavedView (FStringView FileText, const SDataViewSettings& View, FString& OutText, std::vector<SDataViewSettings>& OutViews, FString* OutError)
+{
+	OutText.Clear();
+	FString error;
+	if (!ParseSavedViews(FileText, OutViews, &error))
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = FString::Format("the saved views are not readable ({}): fix or remove the file first", error);
+		}
+		return false;
+	}
+	const auto found = std::find_if(OutViews.begin(), OutViews.end(), [&] (const SDataViewSettings& Saved) { return Saved.Name.View() == View.Name.View(); });
+	if (found != OutViews.end())
+	{
+		*found = View;
+	}
+	else
+	{
+		OutViews.push_back(View);
+	}
+	OutText = EmitSavedViews(OutViews);
+	if (OutText.IsEmpty())
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = "the saved views could not be emitted";
+		}
+		return false;
 	}
 	return true;
 }

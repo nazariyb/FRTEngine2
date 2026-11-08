@@ -5,11 +5,15 @@
 //   Analyze cached in the DDC (no parse), else the file parsed on a worker, counted ("slow column: N files read"); its
 //   value is the effective one (C++ default < a table's Defaults: < the row);
 // - a computed column of a TagsPending record says "pending", never a stale value;
-// - per-column filters append predicates the query engine takes, a sort is its order key over a window that grows as rows
-//   are asked for, and pivots open a reference's target and a record's referencers;
-// - the column set is resolved again after a module reload (the pool epoch moved): Core-TestGame base -> field adds
-//   TestGame.Weapon's Weight column;
-// - saved views round-trip through their canonical YAML.
+// - per-column filters add predicates keyed by their column (a column named Type or Order filters like any other), a sort
+//   is the query's order key over a window that follows the rows shown (it at least doubles as they scroll past it, and
+//   a revision's run fetches only up to the rows last shown), and pivots open a reference's target (a row reference's
+//   row too) and a record's referencers;
+// - slow reads hand their trees back: a tree the LRU cannot hold is read once and shown, and a file whose bytes no longer
+//   hash to the registry's content hash is not cached under it;
+// - the column set and the type layouts are resolved again after a module barrier (the pool epoch moved): Core-TestGame
+//   base -> field adds TestGame.Weapon's Weight column, and a rebound type's new C++ default reaches its slow cells;
+// - saved views round-trip through their canonical YAML, and a save keeps the views of a file it cannot read.
 // Core-TestGame exists in Debug and Development only: its tests skip in Release (monolithic), saying why; the slow-column
 // tests use types registered through CScopedTestTypes and run in every configuration.
 #include <gtest/gtest.h>
@@ -60,6 +64,49 @@ struct SNoteRow
 
 FRT_DECLARE_TYPE(dataview::SNoteRow, "DataViewTest.NoteRow");
 FRT_REFLECT_STRUCT(dataview::SNoteRow, meta::TableRow)
+	FRT_FIELD(Damage)
+	FRT_FIELD(Notes, meta::NotSearchable)
+FRT_REFLECT_END()
+
+
+namespace dataview
+{
+// Fields spelled like the query's reserved words: their columns filter like any other.
+struct SReservedItem
+{
+	int32 Type = 0;
+	int32 Order = 0;
+	int32 Label = 0;
+};
+
+// One stable name, two definitions (a module reloaded with another C++ default for a slow field).
+struct SSlowBefore
+{
+	int32 Damage = 1;
+	FString Notes = FString("before");
+};
+
+struct SSlowAfter
+{
+	int32 Damage = 1;
+	FString Notes = FString("after");
+};
+}
+
+FRT_DECLARE_TYPE(dataview::SReservedItem, "DataViewTest.ReservedItem");
+FRT_REFLECT_STRUCT(dataview::SReservedItem, meta::DataAsset)
+	FRT_FIELD(Type)
+	FRT_FIELD(Order)
+	FRT_FIELD(Label)
+FRT_REFLECT_END()
+
+FRT_DECLARE_TYPE(dataview::SSlowBefore, "DataViewTest.Slow");
+FRT_DECLARE_TYPE(dataview::SSlowAfter, "DataViewTest.Slow");
+FRT_REFLECT_STRUCT(dataview::SSlowBefore, meta::DataAsset)
+	FRT_FIELD(Damage)
+	FRT_FIELD(Notes, meta::NotSearchable)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(dataview::SSlowAfter, meta::DataAsset)
 	FRT_FIELD(Damage)
 	FRT_FIELD(Notes, meta::NotSearchable)
 FRT_REFLECT_END()
@@ -154,19 +201,80 @@ TEST(DataViewTest, AColumnFilterBecomesAPredicateTheQueryParserTakes)
 	EXPECT_FALSE(CDataView::MakeFilterPredicate("Damage", ">=").has_value());
 	EXPECT_EQ(CDataView::QuoteQueryValue("say \"hi\" (x)"), FString("\"say \\\"hi\\\" (x)\""));
 
+	// What runs: each filter parsed as one predicate, then keyed by its column, whatever its spelling.
+	FString why;
+	const std::optional<SQueryPredicate> ge = CDataView::ParseColumnFilter("Type", ">=2", &why);
+	ASSERT_TRUE(ge.has_value()) << why.CStr();
+	EXPECT_EQ(ge->Key, FString("Type")) << "a reserved query word as a column stays a column";
+	EXPECT_EQ(ge->Op, ECompare::Ge);
+	EXPECT_EQ(ge->Values.size(), 1u);
+	const std::optional<SQueryPredicate> in = CDataView::ParseColumnFilter("Order", "in (1, \"a b\")", &why);
+	ASSERT_TRUE(in.has_value()) << why.CStr();
+	EXPECT_EQ(in->Key, FString("Order"));
+	EXPECT_EQ(in->Op, ECompare::In);
+	EXPECT_EQ(in->Values.size(), 2u);
+	const std::optional<SQueryPredicate> match = CDataView::ParseColumnFilter("$Name", "Rifle", &why);
+	ASSERT_TRUE(match.has_value()) << why.CStr();
+	EXPECT_EQ(match->Op, ECompare::Match);
+	EXPECT_FALSE(CDataView::ParseColumnFilter("Damage", "  ", &why).has_value());
+	EXPECT_TRUE(why.IsEmpty()) << "a blank filter is no filter, not an error";
+	EXPECT_FALSE(CDataView::ParseColumnFilter("Label", "in (1) extra", &why).has_value());
+	EXPECT_FALSE(why.IsEmpty()) << "two terms are not one comparison";
+
 	CDataView view;
-	view.SetQuery("rows type:TestGame.AmmoRow");
 	view.SetColumnFilter("Damage", ">=10");
 	view.SetColumnFilter("Caliber", "5.56 mm");
-	view.SetColumnFilter("$Name", "in (Rifle556, \"Pistol 9\")");
-	const FString text = view.BuildQueryText();
-	EXPECT_EQ(text, FString("rows type:TestGame.AmmoRow Damage>=10 Caliber:\"5.56 mm\" $Name in (Rifle556, \"Pistol 9\")"));
-	SDiagnostic error;
-	const std::optional<SAssetQuery> query = SAssetQuery::Parse(text, &error);
-	ASSERT_TRUE(query.has_value()) << error.Message.CStr();
-	EXPECT_EQ(query->Predicates.size(), 3u);
 	view.SetColumnFilter("Caliber", "");
-	EXPECT_EQ(view.GetColumnFilters().size(), 2u) << "an empty filter removes the column's";
+	EXPECT_EQ(view.GetColumnFilters().size(), 1u) << "an empty filter removes the column's";
+}
+
+TEST(DataViewTest, AColumnSpelledLikeAReservedQueryWordFiltersLikeAnyOther)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<dataview::SReservedItem>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId item = test::CScopedTestTypes::Find<dataview::SReservedItem>();
+	CRegistryStore store;
+	store.Commit(MakeMountsDelta());
+	SRegistryDelta delta;
+	for (int32 i = 0; i < 4; ++i)
+	{
+		const FString path = FString::Format("/Project/Items/Item{}.frt", i);
+		delta.FileUpserts.push_back(MakeFile(path.View()));
+		SRecordUpsert record = MakeRecord(path.View(), item, "Document");
+		record.Tags.push_back(MakeIntTag("Type", i));
+		record.Tags.push_back(MakeIntTag("Order", 10 * i));
+		record.Tags.push_back(MakeIntTag("Label", i % 2));
+		delta.RecordUpserts.push_back(std::move(record));
+	}
+	store.Commit(std::move(delta));
+
+	CDataView view;
+	view.SetQuery("type:DataViewTest.ReservedItem");
+	ASSERT_TRUE(view.Update(store.Live()));
+	ASSERT_EQ(view.GetMatched(), 4u) << view.GetError().CStr();
+	ASSERT_TRUE(view.FindColumn("Type") && view.FindColumn("Order") && view.FindColumn("Label")) << Join(ColumnKeys(view.GetColumns())).CStr();
+
+	view.SetColumnFilter("Type", ">=2");
+	ASSERT_TRUE(view.Update(store.Live()));
+	EXPECT_TRUE(view.GetError().IsEmpty()) << view.GetError().CStr();
+	EXPECT_EQ(view.GetMatched(), 2u) << "Type>=2, not a second type: term";
+	view.SetColumnFilter("Type", "");
+	view.SetColumnFilter("Order", "10");
+	ASSERT_TRUE(view.Update(store.Live()));
+	EXPECT_TRUE(view.GetError().IsEmpty()) << view.GetError().CStr();
+	EXPECT_EQ(view.GetMatched(), 1u) << "Order:10, not an order: option";
+	view.SetColumnFilter("Order", "");
+	view.SetColumnFilter("Label", "in (1)");
+	view.SetSort("Order", true);
+	ASSERT_TRUE(view.Update(store.Live()));
+	EXPECT_TRUE(view.GetError().IsEmpty()) << view.GetError().CStr();
+	ASSERT_EQ(view.GetMatched(), 2u) << "Label in (1), not a label: term";
+	EXPECT_EQ(view.FormatCell(store.Live(), 0u, *view.FindColumn("$Name")), FString("Item3")) << "sorted by Order, descending";
+
+	view.SetColumnFilter("Label", "in (1) extra");
+	ASSERT_TRUE(view.Update(store.Live()));
+	EXPECT_TRUE(view.GetError().View().Contains("Label")) << "the filter that is not one comparison is named: " << view.GetError().CStr();
 }
 
 TEST(DataViewTest, SavedViewsRoundTripThroughTheirCanonicalYaml)
@@ -200,6 +308,31 @@ TEST(DataViewTest, SavedViewsRoundTripThroughTheirCanonicalYaml)
 	EXPECT_TRUE(read.empty());
 	EXPECT_FALSE(ParseSavedViews("FormatVersion: 2\nViews: {}\n", read, &error));
 	EXPECT_FALSE(ParseSavedViews("Views: [ 1, 2 ]\nFormatVersion: 1\n", read, &error));
+
+	// A save reads the file as it is: other views are kept, the one of its name replaced, and a file it cannot read
+	// is left alone (nothing to write) rather than replaced by the one view.
+	SDataViewSettings later;
+	later.Name = "Later";
+	later.Query = "type:frt.Mesh";
+	FString saved;
+	std::vector<SDataViewSettings> held;
+	ASSERT_TRUE(UpsertSavedView(text, later, saved, held, &error)) << error.CStr();
+	EXPECT_EQ(held.size(), 3u);
+	ASSERT_TRUE(ParseSavedViews(saved, read, &error));
+	EXPECT_EQ(read.size(), 3u) << saved.CStr();
+	SDataViewSettings ammoAgain = ammo;
+	ammoAgain.Query = "rows type:TestGame.AmmoRow Damage>1";
+	const FString before = saved;
+	ASSERT_TRUE(UpsertSavedView(before, ammoAgain, saved, held, &error)) << error.CStr();
+	ASSERT_TRUE(ParseSavedViews(saved, read, &error));
+	ASSERT_EQ(read.size(), 3u) << "replaced by name";
+	EXPECT_EQ(read[0], ammoAgain);
+	ASSERT_TRUE(UpsertSavedView("", later, saved, held, &error)) << "no file yet: " << error.CStr();
+	EXPECT_EQ(held.size(), 1u);
+	const FString broken = text + "  : bad indent\n";
+	EXPECT_FALSE(UpsertSavedView(broken, later, saved, held, &error));
+	EXPECT_TRUE(saved.IsEmpty()) << "nothing to write over a file it cannot read";
+	EXPECT_FALSE(error.IsEmpty());
 }
 
 TEST(DataViewTest, AQueryThatMatchesNothingShowsTheColumnsOfTheTypesItNames)
@@ -269,6 +402,44 @@ TEST(DataViewTest, TheWindowGrowsAsRowsAreAskedForAndASortIsTheEnginesPartialSor
 	store.Commit(std::move(more));
 	EXPECT_TRUE(view.Update(store.Live()));
 	EXPECT_EQ(view.GetMatched(), Textures + 1u);
+}
+
+TEST(DataViewTest, TheWindowFollowsTheRowsShown)
+{
+	CRegistryStore store;
+	store.Commit(MakeMountsDelta());
+	constexpr uint32 Textures = 12000u;
+	SRegistryDelta delta;
+	for (uint32 i = 0u; i < Textures; ++i)
+	{
+		AddTexture(delta, FString::Format("/Project/Textures/T{:05}.png", i).View(), i, 64);
+	}
+	store.Commit(std::move(delta));
+
+	CDataView view;
+	view.SetQuery("type:frt.Texture");
+	ASSERT_TRUE(view.Update(store.Live()));
+	ASSERT_EQ(view.GetFetchedCount(), CDataView::PageRows);
+	// Scrolling to the end, 40 rows a frame: the window at least doubles, so the runs are few.
+	const uint32 runsBefore = view.GetStats().Runs;
+	for (uint32 end = 40u; end <= Textures; end += 40u)
+	{
+		view.RequireRows(end);
+		(void)view.Update(store.Live());
+	}
+	EXPECT_EQ(view.GetFetchedCount(), Textures);
+	EXPECT_LE(view.GetStats().Runs - runsBefore, 5u) << "1k -> 2k -> 4k -> 8k -> 16k, not one run per page";
+
+	// Back at the top, a commit runs the query again: it fetches what is shown now, not the most ever shown.
+	view.RequireRows(40u);
+	EXPECT_FALSE(view.Update(store.Live())) << "scrolling back needs no run";
+	SRegistryDelta more;
+	AddTexture(more, "/Project/Textures/Extra.png", 1, 1);
+	store.Commit(std::move(more));
+	view.RequireRows(40u);
+	ASSERT_TRUE(view.Update(store.Live()));
+	EXPECT_EQ(view.GetMatched(), Textures + 1u);
+	EXPECT_EQ(view.GetFetchedCount(), CDataView::PageRows);
 }
 
 TEST(DataViewTest, AComputedColumnOfATagsPendingRecordSaysPending)
@@ -412,6 +583,148 @@ TEST(DataViewTest, ASlowCellOfARowTakesTheTablesDefaultsOverTheCppDefault)
 }
 
 
+TEST(DataViewTest, ATreeTheCacheCannotHoldIsReadOnceAndShown)
+{
+	FRT_TEST_MEMORY_POOL();
+	using namespace frt::test::documents;
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Завеликі дерева");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Weapons/Alpha.frt", "$type: DocTest.Weapon\nDisplayName: Alpha\nSecret: 42\n");
+	tree.WriteProjectContent("Weapons/Beta.frt", "$type: DocTest.Weapon\nDisplayName: Beta\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+
+	// A tree cache of one byte holds no tree: every read is handed back to the view, which keeps it until it is used.
+	CDataView view(nullptr, &pool, 1u);
+	view.SetQuery("type:DocTest.Weapon");
+	view.ShowColumn("Secret", true);
+	ASSERT_TRUE(view.Update(registry.Live(), &registry.GetMounts()));
+	ASSERT_EQ(view.GetMatched(), 2u) << view.GetError().CStr();
+	DrawAll(view, registry.Live());
+	ASSERT_TRUE(test::WaitUntil([&]
+	{
+		view.Update(registry.Live(), &registry.GetMounts());
+		DrawAll(view, registry.Live());
+		return CellOf(view, registry.Live(), "Alpha", "Secret") == FString("42") && CellOf(view, registry.Live(), "Beta", "Secret") == FString("7");
+	}, std::chrono::seconds(30))) << "a tree the LRU does not hold is shown: " << CellOf(view, registry.Live(), "Alpha", "Secret").CStr();
+	for (int frame = 0; frame < 20; ++frame)
+	{
+		view.Update(registry.Live(), &registry.GetMounts());
+		DrawAll(view, registry.Live());
+	}
+	EXPECT_EQ(view.GetStats().SlowInFlight, 0u) << "not read again every frame";
+	EXPECT_EQ(view.GetStats().SlowParsed, 2u) << "each document read once";
+
+	// Without a pool (at once): the cell resolves in the same call.
+	CDataView direct(nullptr, nullptr, 1u);
+	direct.SetQuery("type:DocTest.Weapon");
+	direct.ShowColumn("Secret", true);
+	ASSERT_TRUE(direct.Update(registry.Live(), &registry.GetMounts()));
+	EXPECT_EQ(CellOf(direct, registry.Live(), "Alpha", "Secret"), FString("42"));
+	EXPECT_EQ(direct.GetStats().SlowParsed, 1u);
+	registry.ShutDown();
+}
+
+TEST(DataViewTest, AFileChangedOnDiskIsNotReadUnderItsOldContentHash)
+{
+	FRT_TEST_MEMORY_POOL();
+	using namespace frt::test::documents;
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Змінений файл");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	constexpr FStringLiteral Original = "$type: DocTest.Weapon\nDisplayName: Alpha\nSecret: 42\n";
+	tree.WriteProjectContent("Weapons/Alpha.frt", Original);
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+
+	// Edited after the scan, before the registry rescans it (nothing pumps it here): the view holds the old hash.
+	tree.WriteProjectContent("Weapons/Alpha.frt", "$type: DocTest.Weapon\nDisplayName: Alpha\nSecret: 99\n");
+	CDataView view;
+	view.SetQuery("type:DocTest.Weapon");
+	view.ShowColumn("Secret", true);
+	ASSERT_TRUE(view.Update(registry.Live(), &registry.GetMounts()));
+	ASSERT_EQ(view.GetMatched(), 1u) << view.GetError().CStr();
+	EXPECT_EQ(view.FormatCell(registry.Live(), 0u, *view.FindColumn("Secret")), FString(CDataView::LoadingText))
+		<< "bytes that no longer hash to the record's content are not shown as it";
+	EXPECT_EQ(view.GetStats().SlowParsed, 0u);
+
+	// Back to the scanned bytes: the next run reads them, and nothing of the edit was cached under the old hash.
+	tree.WriteProjectContent("Weapons/Alpha.frt", Original);
+	view.SetQuery("type:DocTest.Weapon DisplayName:Alpha");
+	ASSERT_TRUE(view.Update(registry.Live(), &registry.GetMounts()));
+	EXPECT_EQ(view.FormatCell(registry.Live(), 0u, *view.FindColumn("Secret")), FString("42"));
+	registry.ShutDown();
+}
+
+TEST(DataViewTest, ASlowCellTakesAReboundTypesNewCppDefaultAfterABarrier)
+{
+	FRT_TEST_MEMORY_POOL();
+	test::CScopedTestTypes before { test::TypeDescOf<dataview::SSlowBefore>() };
+	ASSERT_TRUE(before.IsRegistered());
+	const reflect::TypeId type = test::CScopedTestTypes::Find<dataview::SSlowBefore>();
+	const test::rules::CRulesTree tree("Новий типовий");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Data/Plain.frt", "$type: DataViewTest.Slow\nDamage: 2\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+
+	CDataView view(nullptr, &pool);
+	view.SetQuery("type:DataViewTest.Slow");
+	view.ShowColumn("Notes", true);
+	ASSERT_TRUE(view.Update(registry.Live(), &registry.GetMounts()));
+	ASSERT_EQ(view.GetMatched(), 1u) << view.GetError().CStr();
+	const auto notes = [&]
+	{
+		FString cell;
+		(void)test::WaitUntil([&]
+		{
+			view.Update(registry.Live(), &registry.GetMounts());
+			cell = view.FormatCell(registry.Live(), 0u, view.FindColumn("Notes").value_or(0u));
+			return cell != FString(CDataView::LoadingText);
+		}, std::chrono::seconds(30));
+		return cell;
+	};
+	EXPECT_EQ(notes(), FString("before")) << "absent from the document: the C++ default";
+
+	// The module barrier: the type released and registered again with another default, and the pool epoch moved. The
+	// view drops the layouts it resolved (the C++ defaults tree among them) and resolves them again.
+	before.Release();
+	test::CScopedTestTypes after { test::TypeDescOf<dataview::SSlowAfter>() };
+	ASSERT_TRUE(after.IsRegistered());
+	ASSERT_EQ(test::CScopedTestTypes::Find<dataview::SSlowAfter>(), type) << "the same name rebinds the same TypeId";
+	const uint32 resolves = view.GetStats().LayoutResolves;
+	(void)pool.BumpEpoch();
+	ASSERT_TRUE(view.Update(registry.Live(), &registry.GetMounts()));
+	EXPECT_EQ(view.GetStats().LayoutResolves, resolves + 1u);
+	EXPECT_EQ(notes(), FString("after")) << "the rebound type's C++ default, not the layout cached before the barrier";
+	registry.ShutDown();
+}
+
+
 #if !FRT_MONOLITHIC
 namespace
 {
@@ -543,6 +856,15 @@ TEST(DataViewTest, TheRowsOfATestGameRowTypeShowItsFieldsAsColumnsAndPivot)
 	ASSERT_TRUE(view.Update(live, &registry.GetMounts()));
 	EXPECT_EQ(CellOf(view, live, "Rifle", "DamageType"), FString("Fire"));
 	EXPECT_EQ(CellOf(view, live, "Rifle", "DPS"), FString("120"));
+	// A row reference by its table and row, opening the row.
+	EXPECT_EQ(CellOf(view, live, "Rifle", "SpareAmmo"), FString("Ammo#Rifle556"));
+	const std::optional<uint32> spareAmmo = view.FindColumn("SpareAmmo");
+	ASSERT_TRUE(spareAmmo.has_value()) << Join(ColumnKeys(view.GetColumns())).CStr();
+	ASSERT_EQ(view.GetMatched(), 1u);
+	const std::optional<SRecordId> row = view.FindReferenceTarget(live, 0u, *spareAmmo);
+	ASSERT_TRUE(row.has_value()) << "a row reference is a link";
+	EXPECT_EQ(*row, FindRecord(live, "/Project/Data/Ammo.frt#Rifle556"));
+	EXPECT_EQ(Count(live, CDataView::MakeOpenQuery(live, *row).View()), 1u);
 	registry.ShutDown();
 }
 
