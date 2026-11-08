@@ -1092,7 +1092,9 @@ std::optional<SRecordId> CRegistryView::FindByPath (FStringView MountPath, SDiag
 	return std::nullopt;
 }
 
-// The record of an ASSETS row (no label), or its sub-entry of that label: exact, else the one equal under the fold.
+// The record of an ASSETS row (no label), or its sub-entry of that label: a row's key (no ':') byte for byte through
+// FindTableRow, as FindRow and "DataTable:T#Row" match it; an imported sub-asset's label exact, else the one equal to it
+// under the fold.
 std::optional<SRecordId> CRegistryView::FindInRecord (uint32 Row, std::optional<FStringView> Label) const
 {
 	if (!Label.has_value())
@@ -1100,6 +1102,11 @@ std::optional<SRecordId> CRegistryView::FindInRecord (uint32 Row, std::optional<
 		return MakeRecordId(Row);
 	}
 	const FStringView label = *Label;
+	if (!label.Contains(':'))
+	{
+		const uint32 row = FindTableRow(Tables, Row, label);
+		return row != InvalidRow ? std::optional<SRecordId>(MakeRecordId(SubEntryBit | row)) : std::nullopt;
+	}
 	const uint32 exact = FindSubEntryRow(Tables, Row, MakeSubId(label));
 	if (exact != InvalidRow)
 	{

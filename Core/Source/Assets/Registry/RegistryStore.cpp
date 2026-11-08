@@ -2586,7 +2586,7 @@ private:
 		subIdsInOrder.reserve(Decls.size());
 		for (const SSubEntryDecl& decl : Decls)
 		{
-			subIdsInOrder.push_back(decl.SubId != 0u ? decl.SubId : MakeSubId(decl.Label));
+			subIdsInOrder.push_back(decl.SubId != 0u ? decl.SubId : MakeLabelSubId(decl.Label));
 		}
 		bool bSameAsLive = ExistingRow != InvalidRow && T.Assets.NumSubs[ExistingRow] == Decls.size();
 		for (uint32 i = 0u; bSameAsLive && i < Decls.size(); ++i)
@@ -3679,10 +3679,19 @@ private:
 		return result;
 	}
 
-	// The SubId of the sub-entry a path edge's label names: MakeSubId of the label, or the SubId of the sub-entry of that
-	// label when another one (a renamed sub-asset keeps its old label's id); MakeSubId of the label when none has it.
+	/**
+	 * The SubId of the sub-entry a path edge's label names (§4.4, one rule with FindRow and "DataTable:T#Row"): a row's key
+	 * (no ':') through FindTableRow, byte for byte, pinned and renamed rows included (two probes), else its derived id; an
+	 * imported sub-asset's label MakeSubId of it, or the SubId of the sub-entry of that label when another one (a renamed
+	 * sub-asset keeps its old label's id); MakeLabelSubId of the label when none has it.
+	 */
 	uint64 FindLabelSub (uint32 Row, FStringView Label) const
 	{
+		if (!Label.Contains(':'))
+		{
+			const uint32 row = FindTableRow(T, Row, Label);
+			return row != InvalidRow ? T.SubEntries.SubId[row] : MakeRowId(Label);
+		}
 		const uint64 id = MakeSubId(Label);
 		if (T.Assets.NumSubs[Row] == 0u || FindSubEntryRow(T, Row, id) != InvalidRow)
 		{
@@ -4135,7 +4144,7 @@ public:
 				{
 					subFlags |= ERecordFlags::Schemaless | ERecordFlags::StaleTags;
 				}
-				const uint64 subId = entry.SubId != 0u ? entry.SubId : MakeSubId(nameAt(entry.Label));
+				const uint64 subId = entry.SubId != 0u ? entry.SubId : MakeLabelSubId(nameAt(entry.Label));
 				subIds.push_back(subId);
 				const uint32 sub = T.LiveSubEntries++;
 				subs.Owner.Set(sub, row, Epoch);

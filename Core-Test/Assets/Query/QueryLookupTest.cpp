@@ -284,6 +284,56 @@ TEST(QueryLookupTest, FindPrimaryFindsAnAliasAndNameUnderThePortableFoldAndFindR
 	EXPECT_FALSE(view.FindRow(FindRecord(view, "/Project/Data/Weapons/Rifle.frt"), FStringView("Rifle556")).has_value());
 }
 
+// A row named by path ("/…/Ammo.frt#Key", an edge's or a query's) follows the rule FindRow and "DataTable:T#Row" follow:
+// its key byte for byte through FindTableRow, a pinned row by its key too (no walk over the table), another case another
+// key. An imported sub-asset's label keeps its fold fallback.
+TEST(QueryLookupTest, ARowNamedByPathResolvesByItsExactKeyAsByItsDataTableName)
+{
+	const SLookupTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	SRegistryDelta delta;
+	AddTable(delta, types, "/Project/Data/Ammo.frt", { "Rifle556", "Pistol9mm", "Slug12" }, "Slug12", 0x0123456789abcdefull);
+	AddWeapon(delta, types, "/Project/Data/Weapons/Rifle.frt", 20.0, 30, EDamage::Fire);
+	for (const FStringView target : { FStringView("/Project/Data/Ammo.frt#Rifle556"), FStringView("/Project/Data/Ammo.frt#Slug12"),
+		FStringView("/Project/Data/Ammo.frt#rifle556") })
+	{
+		SEdgeDecl edge = registry_test::MakePathEdge(target, EDepFlags::Declared | EDepFlags::Row, "Ammo");
+		delta.RecordUpserts.back().Edges.push_back(std::move(edge));
+	}
+	delta.FileUpserts.push_back(query_test::MakeFile("/Project/Data/Rock.gltf", 300u));
+	SRecordUpsert model = query_test::MakeRecord("/Project/Data/Rock.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+	delta.RecordUpserts.push_back(std::move(model));
+	store.Commit(std::move(delta));
+	const CRegistryView& view = store.Live();
+
+	for (const FStringView key : { FStringView("Rifle556"), FStringView("Slug12"), FStringView("rifle556"), FStringView("SLUG12") })
+	{
+		SCOPED_TRACE(FString(key).CStr());
+		const std::optional<SRecordId> byPath = view.FindByPath(FString::Format("/Project/Data/Ammo.frt#{}", key).View());
+		const std::optional<SRecordId> byName = view.FindPrimaryText(FString::Format("DataTable:Ammo#{}", key).View());
+		EXPECT_EQ(byPath.has_value(), byName.has_value());
+		EXPECT_EQ(PathOf(view, byPath), PathOf(view, byName));
+	}
+	EXPECT_EQ(PathOf(view, view.FindByPath("/Project/Data/Ammo.frt#Slug12")), "/Project/Data/Ammo.frt#Slug12") << "a pinned row by its key";
+	EXPECT_FALSE(view.FindByPath("/Project/Data/Ammo.frt#rifle556").has_value()) << "another case is another key";
+	EXPECT_EQ(PathOf(view, view.FindByPath("/Project/Data/Rock.gltf#MESH:body")), "/Project/Data/Rock.gltf#mesh:Body")
+		<< "an imported sub-asset's label keeps the fold";
+
+	// The edges by path: the pinned row resolves to its pin, the other case to no row (a dangling row reference).
+	const SRecordId rifle = FindRecord(view, "/Project/Data/Weapons/Rifle.frt");
+	const std::optional<SDependencyView> exact = FindDependency(view, rifle, "/Project/Data/Ammo.frt#Rifle556");
+	const std::optional<SDependencyView> pinned = FindDependency(view, rifle, "/Project/Data/Ammo.frt#Slug12");
+	const std::optional<SDependencyView> otherCase = FindDependency(view, rifle, "/Project/Data/Ammo.frt#rifle556");
+	ASSERT_TRUE(exact.has_value() && pinned.has_value() && otherCase.has_value());
+	EXPECT_EQ(exact->TargetId.SubId, MakeRowId("Rifle556"));
+	EXPECT_EQ(pinned->TargetId.SubId, 0x0123456789abcdefull) << "the pin, found by the row's key";
+	EXPECT_NE(otherCase->TargetId.SubId, MakeRowId("Rifle556"));
+	EXPECT_EQ(query_test::Query(view, "is:broken-ref"), query_test::List({ "/Project/Data/Weapons/Rifle.frt" })) << "the row it lacks";
+}
+
 TEST(QueryLookupTest, FindRowNeverAnswersWithAnImportedSubAssetByKeyOrByRowId)
 {
 	// A label holding ':' is an imported sub-asset's (mesh:Rock), never a row's: FindRow by key, by RowId and a name
