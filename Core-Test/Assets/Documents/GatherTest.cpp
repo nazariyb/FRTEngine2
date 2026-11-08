@@ -4,7 +4,9 @@
 // edge per reference with its field path, flags and expected type, one sub-entry per table row with its RowId, TYPE003
 // for unknown keys at any depth, TYPE004 for `$type` not first, ROW001, DATA001-004 and, on a type a worker may
 // construct, computed tags and DATA007; a type no worker may construct leaves its computed tags to the registry's
-// main-thread step (TagsPending).
+// main-thread step (TagsPending). A Required reference is DATA001 in every spelling of the empty reference; a value its
+// field cannot hold is DATA009; the typed gather and the schema-free scan register the same rows; every level of an
+// inheritance chain is validated on both paths.
 #include <gtest/gtest.h>
 
 #include "Assets/Documents/DocumentTestTypes.h"
@@ -22,6 +24,22 @@
 using namespace frt;
 using namespace frt::assets;
 using namespace frt::test::documents;
+
+
+namespace gathertest
+{
+// A data asset whose one field is a Required reference (DATA001 for every spelling of the empty reference).
+struct SHolder
+{
+	assets::TSoftAssetRef<graphics::STexture> Mesh;
+};
+}
+
+FRT_DECLARE_TYPE(gathertest::SHolder, "GatherTest.Holder");
+
+FRT_REFLECT_STRUCT(gathertest::SHolder, meta::DataAsset)
+	FRT_FIELD(Mesh, meta::Required)
+FRT_REFLECT_END()
 
 
 namespace
@@ -340,6 +358,59 @@ TEST(GatherTest, DeclarativeValidationReportsRequiredRangeAndEnumProblemsWithThe
 	EXPECT_EQ(WithCode(rows, Data009)[0]->FieldPath, "Defaults");
 	EXPECT_EQ(WithCode(rows, Data009)[1]->FieldPath, "Rows.A");
 	EXPECT_TRUE(WithCode(rows, 0u).empty()) << DescribeDiagnostics(rows).CStr();
+}
+
+// A Required reference is empty however the document spells the empty reference: `~`, the null reference map
+// `{ $asset: null }` (which readers take as the same value) and no key at all are each DATA001; a set one is not.
+TEST(GatherTest, ARequiredReferenceIsData001WhenItIsNullAbsentOrTheNullReferenceMap)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<gathertest::SHolder>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId holder = test::CScopedTestTypes::Find<gathertest::SHolder>();
+	for (const FStringView text : { FStringView("$type: GatherTest.Holder\nMesh: ~\n"), FStringView("$type: GatherTest.Holder\nMesh: { $asset: null }\n"),
+		FStringView("$type: GatherTest.Holder\n") })
+	{
+		const SAnalyzeResult result = Gather(holder, reflect::InvalidTypeId, text);
+		ASSERT_EQ(WithCode(result, Data001).size(), 1u) << FString(text).CStr() << DescribeDiagnostics(result).CStr();
+		EXPECT_EQ(WithCode(result, Data001)[0]->FieldPath, "Mesh") << FString(text).CStr();
+		EXPECT_TRUE(result.Edges.empty()) << FString(text).CStr();
+	}
+	const SAnalyzeResult set = Gather(holder, reflect::InvalidTypeId, FString::Format("$type: GatherTest.Holder\nMesh: {{ $asset: {} }}\n", IconGuid).View());
+	EXPECT_TRUE(set.Diagnostics.empty()) << DescribeDiagnostics(set).CStr();
+}
+
+// The typed gatherer and the schema-free scan register the same rows of one table (CTableRowIds' one rule), so a table
+// keeps its rows, and the references to them, when its module loads or goes: a row that is neither a map nor null is
+// DATA009 and registered by neither.
+TEST(GatherTest, TheTypedGatherAndTheSchemaFreeScanRegisterTheSameRows)
+{
+	const CWeaponTypes types;
+	const FStringView text = "$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Five: 5\n  List: [ 1 ]\n  Empty: ~\n  Full: { Damage: 2 }\n";
+	const SAnalyzeResult typed = Gather(reflect::core_types::Get().DataTable, types.Ammo, text);
+	reflect::CDataTree tree;
+	ASSERT_TRUE(reflect::ParseYaml(text, tree));
+	SAnalyzeResult schemaFree;
+	GatherSchemaFree(tree, MakeInput(), schemaFree);
+	const auto labels = [] (const SAnalyzeResult& Result)
+	{
+		std::vector<FString> found;
+		for (const SSubEntryDecl& sub : Result.SubEntries)
+		{
+			found.push_back(sub.Label);
+		}
+		return found;
+	};
+	EXPECT_EQ(labels(typed), (std::vector<FString> { "Empty", "Full" })) << DescribeDiagnostics(typed).CStr();
+	EXPECT_EQ(labels(schemaFree), labels(typed)) << DescribeDiagnostics(schemaFree).CStr();
+	for (const SAnalyzeResult* result : { &typed, static_cast<const SAnalyzeResult*>(&schemaFree) })
+	{
+		std::vector<FString> paths;
+		for (const SDiagnostic* diagnostic : WithCode(*result, Data009))
+		{
+			paths.push_back(diagnostic->FieldPath);
+		}
+		EXPECT_EQ(paths, (std::vector<FString> { "Rows.Five", "Rows.List" })) << DescribeDiagnostics(*result).CStr();
+	}
 }
 
 TEST(GatherTest, ATableGathersARowPerKeyWithItsRowIdAndDefaultsUnderIt)

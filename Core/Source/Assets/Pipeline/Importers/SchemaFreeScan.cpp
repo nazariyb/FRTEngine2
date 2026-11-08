@@ -82,7 +82,8 @@ private:
 	// record).
 	uint64 AddRow (const reflect::SDataChild& Row, FStringView FieldPath)
 	{
-		if (!RowIds.AcceptKey(Row.Key, Row.KeyLine, Row.KeyColumn, FieldPath, In, Out.Diagnostics))
+		if (!RowIds.AcceptKey(Row.Key, Row.KeyLine, Row.KeyColumn, FieldPath, In, Out.Diagnostics)
+			|| !RowIds.AcceptValue(Row.Key, Row.Value, FieldPath, In, Out.Diagnostics))
 		{
 			return 0u;
 		}

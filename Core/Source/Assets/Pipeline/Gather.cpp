@@ -578,7 +578,7 @@ private:
 		case EKind::SoftAssetRef:
 		case EKind::RowRef:
 		case EKind::SoftRowRef:
-			WalkReference(Field, *info, node);
+			WalkReference(Field, *info, node, bFieldLevel);
 			return;
 		case EKind::Custom:
 			WalkCustom(Field, *info, node);
@@ -878,7 +878,8 @@ private:
 		return nullptr;
 	}
 
-	void WalkReference (const SPlanField& Field, const STypeInfo& Reference, const HDataNode& Node)
+	// bFieldLevel: Node is the field's own value (not an element), where Required applies.
+	void WalkReference (const SPlanField& Field, const STypeInfo& Reference, const HDataNode& Node, bool bFieldLevel)
 	{
 		if (Node.IsNull())
 		{
@@ -925,6 +926,11 @@ private:
 			}
 			if (ref.IsNull())
 			{
+				// `{ $asset: null }` is the empty reference, as `~` is (DataTreeArchive.h): a Required field's DATA001 too.
+				if (bFieldLevel && HasAnyFlags(Field.Field->Flags, EFieldFlags::Required))
+				{
+					Report(ESeverity::Error, Data001, Node, FString::Format("'{}' is required: it is empty", Field.Field->Name));
+				}
 				return;
 			}
 			if (bRow != ref.IsRow())
@@ -1189,14 +1195,9 @@ void GatherTable (const CTypeRegistry& Types, TypeId RowType, HDataNode Root, co
 	{
 		prefix = "Rows.";
 		prefix += child.Key;
-		if (!rowIds.AcceptKey(child.Key, child.KeyLine, child.KeyColumn, prefix.View(), In, Out.Diagnostics))
+		if (!rowIds.AcceptKey(child.Key, child.KeyLine, child.KeyColumn, prefix.View(), In, Out.Diagnostics)
+			|| !rowIds.AcceptValue(child.Key, child.Value, prefix.View(), In, Out.Diagnostics))
 		{
-			continue;
-		}
-		if (!child.Value.IsMap() && !child.Value.IsNull())
-		{
-			report(ESeverity::Error, Data009, child.Value.GetLine(), child.Value.GetColumn(), prefix.View(),
-				FString::Format("the row '{}' is no map of {}'s fields: it is not registered", child.Key, row->Name));
 			continue;
 		}
 		const std::optional<importers::CTableRowIds::SRowId> rowId = rowIds.AssignId(child.Key, child.KeyLine, child.KeyColumn,

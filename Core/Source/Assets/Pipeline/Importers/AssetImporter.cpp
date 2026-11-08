@@ -117,6 +117,22 @@ bool CTableRowIds::AcceptKey (FStringView Key, uint32 KeyLine, uint32 KeyColumn,
 	return true;
 }
 
+bool CTableRowIds::AcceptValue (FStringView Key, reflect::HDataNode Value, FStringView FieldPath, const SAnalyzeInput& In,
+	std::vector<SDiagnostic>& Out)
+{
+	if (Value.IsMap() || Value.IsNull() || !Value.IsValid())
+	{
+		return true;
+	}
+	SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error,
+		FString::Format("the row '{}' is no map of its fields: it is not registered", Key), Data009);
+	diagnostic.Line = Value.GetLine();
+	diagnostic.Column = Value.GetColumn();
+	diagnostic.FieldPath = FString(FieldPath);
+	Out.push_back(std::move(diagnostic));
+	return false;
+}
+
 std::optional<CTableRowIds::SRowId> CTableRowIds::AssignId (FStringView Key, uint32 KeyLine, uint32 KeyColumn, reflect::HDataNode Pin,
 	FStringView FieldPath, const SAnalyzeInput& In, std::vector<SDiagnostic>& Out)
 {

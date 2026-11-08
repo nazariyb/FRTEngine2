@@ -79,7 +79,9 @@ enum class EReferenceProblem : uint8
  * module is missing, then typed after a module load, keeps its SubIds). In order: the key pattern (IsValidRowKey), no key
  * twice under the portable fold (a case-only twin), the `$id` pin (PinnedId; a pin of 0 is 1) else MakeSubId("row:" +
  * key), no id twice (two pins, or a key whose hash is another row's pin). Each refusal is a ROW001 error in Out about
- * FieldPath ("Rows.<key>"; a malformed pin's at "Rows.<key>.$id", at the pin), and that row is not registered.
+ * FieldPath ("Rows.<key>"; a malformed pin's at "Rows.<key>.$id", at the pin), and that row is not registered. A row's
+ * value is a map of its fields or null (every default); anything else is a DATA009 error at the value, and that row is
+ * not registered either (AcceptValue, between the key's checks and its id).
  */
 class CTableRowIds
 {
@@ -94,6 +96,8 @@ public:
 
 	// The key's checks: false after a ROW001 (the row is not registered).
 	bool AcceptKey (FStringView Key, uint32 KeyLine, uint32 KeyColumn, FStringView FieldPath, const SAnalyzeInput& In, std::vector<SDiagnostic>& Out);
+	// The row's value: false after a DATA009 (neither a map nor null: the row is not registered).
+	bool AcceptValue (FStringView Key, reflect::HDataNode Value, FStringView FieldPath, const SAnalyzeInput& In, std::vector<SDiagnostic>& Out);
 	// The row's id from its `$id` pin node (invalid or null: none) and its key; nullopt after a ROW001.
 	std::optional<SRowId> AssignId (FStringView Key, uint32 KeyLine, uint32 KeyColumn, reflect::HDataNode Pin, FStringView FieldPath,
 		const SAnalyzeInput& In, std::vector<SDiagnostic>& Out);
