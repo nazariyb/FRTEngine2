@@ -533,6 +533,19 @@ TEST(SchemaLockTest, ANestedOrBaseTypesChangeIsExcusedOnlyByTheVersionOfTheDocum
 	EXPECT_EQ(Check(locked, Lock({ weapon(1u, { grade, mode }), plain("Game.ItemBase", {}), plain("Game.FireMode", { burst, rate }),
 		grades({ "Common", "Epic" }) })), Paths({ "Game.Weapon.Price" }));
 
+	// A FormatVersion 1 lock wrote no Base: the live type says which base its flattened fields came from, so the base is
+	// judged through the document type all the same, until --update rewrites the lock.
+	SSchemaLock lockedV1 = locked;
+	lockedV1.FormatVersion = 1u;
+	for (SSchemaLockType& type : lockedV1.Types)
+	{
+		type.Base = FString();
+	}
+	EXPECT_TRUE(Check(lockedV1, Lock({ weapon(2u, { grade, mode }, { 1u }), plain("Game.ItemBase", {}),
+		plain("Game.FireMode", { burst, rate }), grades({ "Common", "Epic" }) })).empty());
+	EXPECT_EQ(Check(lockedV1, Lock({ weapon(1u, { grade, mode }), plain("Game.ItemBase", {}), plain("Game.FireMode", { burst, rate }),
+		grades({ "Common", "Epic" }) })), Paths({ "Game.Weapon.Price" }));
+
 	// Two document types hold the nested struct: only the one that does not convert its files is reported.
 	const SSchemaLockType shield = Type("Game.Shield", ETypeRole::DataAsset, 1u, { mode });
 	SSchemaLockType shieldBumped = Type("Game.Shield", ETypeRole::DataAsset, 2u, { mode }, {}, { 1u });

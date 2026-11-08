@@ -569,6 +569,22 @@ struct SChecker
 		{
 			visit(Type.Base.View());
 		}
+		else if (LockFile.FormatVersion < 2u)
+		{
+			// A FormatVersion 1 lock wrote no Base. Its root types' fields include their bases' (flattened), so the base
+			// is judged through them as at version 2; the live type says which base that is until --update rewrites the lock.
+			if (const SSchemaLockType* live = MatchType(LiveLock, Type.Name.View()); live != nullptr && !live->Base.IsEmpty())
+			{
+				visit(live->Base.View());
+				if (const SSchemaLockType* liveBase = FindType(LiveLock, live->Base.View()))
+				{
+					for (const FString& former : liveBase->FormerNames)
+					{
+						visit(former.View());   // a base renamed since: the lock holds it under its old name
+					}
+				}
+			}
+		}
 		for (const SSchemaLockField& field : Type.Fields)
 		{
 			const EKind leaf = field.Kinds.empty() ? EKind::Struct : field.Kinds.back();
