@@ -123,7 +123,7 @@ TEST(ProjectSchema, TheOwnersHookWritesOnceAfterAReloadThatChangedATypeAndNoOthe
 		ASSERT_TRUE(ownerHook.IsEnabled());
 
 		// The editor's start: the first load happened before the hook.
-		EXPECT_EQ(ownerHook.Refresh(), EProjectSchemaWrite::Written) << ownerHook.GetLastError().CStr();
+		EXPECT_EQ(ownerHook.Refresh(), EProjectSchemaWrite::Written) << ownerHook.GetLastErrorText().CStr();
 		EXPECT_EQ(ownerHook.Refresh(), EProjectSchemaWrite::Unchanged);
 		const std::optional<FString> base = ReadSchema(owner);
 		ASSERT_TRUE(base.has_value());

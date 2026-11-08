@@ -76,7 +76,7 @@ public:
 
 	// Files written so far (Written outcomes), and the last failure's message.
 	[[nodiscard]] uint32 GetWriteCount () const noexcept { return Writes; }
-	[[nodiscard]] const FString& GetLastError () const noexcept { return LastError; }
+	[[nodiscard]] const FString& GetLastErrorText () const noexcept { return LastError; }
 
 private:
 	void OnModuleRelease (platform::EModuleReleasePhase /*Phase*/, const platform::SModuleImage& /*Image*/) override {}
