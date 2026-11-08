@@ -23,11 +23,21 @@
 #include "d3d12-backend.h"
 #include <pix.h>
 #include <sstream>
+#include <iomanip> // FRT: command list HRESULTs
 
 #include <nvrhi/common/misc.h>
 
 namespace nvrhi::d3d12
 {
+    // FRT: command list HRESULTs: reports a failed call through the message callback, as an error naming the call
+    // and its HRESULT, the way the rest of the backend reports a failed D3D12 call.
+    static void reportFailedCall(const Context& context, const char* call, HRESULT hr)
+    {
+        std::stringstream ss;
+        ss << call << " call failed, HRESULT = 0x" << std::hex << std::setw(8) << std::setfill('0') << static_cast<uint32_t>(hr);
+        context.error(ss.str());
+    }
+
     CommandList::CommandList(Device* device, const Context& context, DeviceResources& resources, const CommandListParameters& params)
         : m_Context(context)
         , m_Resources(resources)
@@ -100,8 +110,13 @@ namespace nvrhi::d3d12
             return nullptr;
         }
 
-        m_Context.device->CreateCommandAllocator(d3dCommandListType, IID_PPV_ARGS(&commandList->allocator));
-        m_Context.device->CreateCommandList(0, d3dCommandListType, commandList->allocator, nullptr, IID_PPV_ARGS(&commandList->commandList));
+        // FRT: command list HRESULTs: a failed create is reported; what follows is unchanged.
+        HRESULT hr = m_Context.device->CreateCommandAllocator(d3dCommandListType, IID_PPV_ARGS(&commandList->allocator));
+        if (FAILED(hr))
+            reportFailedCall(m_Context, "CreateCommandAllocator", hr);
+        hr = m_Context.device->CreateCommandList(0, d3dCommandListType, commandList->allocator, nullptr, IID_PPV_ARGS(&commandList->commandList));
+        if (FAILED(hr))
+            reportFailedCall(m_Context, "CreateCommandList", hr);
 
         commandList->commandList->QueryInterface(IID_PPV_ARGS(&commandList->commandList4));
         commandList->commandList->QueryInterface(IID_PPV_ARGS(&commandList->commandList6));
@@ -257,8 +272,13 @@ namespace nvrhi::d3d12
 
             if (chunk->lastSubmittedInstance <= completedInstance)
             {
-                chunk->allocator->Reset();
-                chunk->commandList->Reset(chunk->allocator, nullptr);
+                // FRT: command list HRESULTs: a failed reset is reported; the list is taken from the pool as before.
+                HRESULT hr = chunk->allocator->Reset();
+                if (FAILED(hr))
+                    reportFailedCall(m_Context, "ID3D12CommandAllocator::Reset", hr);
+                hr = chunk->commandList->Reset(chunk->allocator, nullptr);
+                if (FAILED(hr))
+                    reportFailedCall(m_Context, "ID3D12GraphicsCommandList::Reset", hr);
                 m_CommandListPool.pop_front();
             }
             else
@@ -331,7 +351,10 @@ namespace nvrhi::d3d12
         }
 #endif
 
-        m_ActiveCommandList->commandList->Close();
+        // FRT: command list HRESULTs: a failed close is reported; the rest of close() is unchanged.
+        const HRESULT hr = m_ActiveCommandList->commandList->Close();
+        if (FAILED(hr))
+            reportFailedCall(m_Context, "ID3D12GraphicsCommandList::Close", hr);
 
         clearStateCache();
 

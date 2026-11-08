@@ -516,8 +516,11 @@ void BindComputeRoot (
 	D3D12_GPU_VIRTUAL_ADDRESS FrameConstants,
 	D3D12_GPU_VIRTUAL_ADDRESS SceneTlas)
 {
-	ID3D12DescriptorHeap* heaps[] = { Device.GetBindlessHeap().GetHeap() };
-	CommandList->SetDescriptorHeaps(1, heaps);
+	// nvrhi's two shader-visible heaps: the bindless slots live in the first. Before the root signature, which
+	// indexes the heap directly.
+	ID3D12DescriptorHeap* heaps[2] = {};
+	Device.GetNativeShaderVisibleHeaps(heaps);
+	CommandList->SetDescriptorHeaps(2, heaps);
 	CommandList->SetComputeRootSignature(Pipelines.GetComputeRootSignature());
 	CommandList->SetComputeRootConstantBufferView(RootParam_FrameConstants, FrameConstants);
 	// The pass slot must always hold a valid address; passes overwrite it.
@@ -535,8 +538,9 @@ void BindGraphicsRoot (
 	D3D12_GPU_VIRTUAL_ADDRESS FrameConstants,
 	D3D12_GPU_VIRTUAL_ADDRESS SceneTlas)
 {
-	ID3D12DescriptorHeap* heaps[] = { Device.GetBindlessHeap().GetHeap() };
-	CommandList->SetDescriptorHeaps(1, heaps);
+	ID3D12DescriptorHeap* heaps[2] = {};
+	Device.GetNativeShaderVisibleHeaps(heaps);
+	CommandList->SetDescriptorHeaps(2, heaps);
 	CommandList->SetGraphicsRootSignature(Pipelines.GetGraphicsRootSignature());
 	CommandList->SetGraphicsRootConstantBufferView(RootParam_FrameConstants, FrameConstants);
 	CommandList->SetGraphicsRootConstantBufferView(RootParam_PassConstants, FrameConstants);

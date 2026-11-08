@@ -15,6 +15,7 @@
 #include "Exception.h"
 #include "Window.h"
 #include "Containers/String.h"
+#include "Graphics/Render/RHI/PortConversions.h"
 #include "Log/Log.h"
 #include "Platform/Platform.h"
 
@@ -347,17 +348,18 @@ CD3D12Backend::CD3D12Backend (const SBackendDesc& Desc)
 // and nothing has been submitted since its last flush.
 CD3D12Backend::~CD3D12Backend ()
 {
-	for (uint32 i = 0; i < SwapChainBufferCount; ++i)
-	{
-		BackBuffers[i].Reset();
-	}
+	// The back buffers' wraps, at once, then nvrhi's garbage collection.
+	ReleaseBackBuffers();
 	if (NvrhiDevice)
 	{
-		NvrhiDevice->runGarbageCollection();
-		// No nvrhi object may outlive the device (IGpuBackend). This count sees only part of that rule:
-		// nvrhi's D3D12 objects hold no reference to their device, and of the validation layer's wrappers
-		// only command lists hold one to the device's wrapper. So it catches a command list that outlives
-		// the device while the validation layer is on, and nothing else.
+		// No nvrhi object may outlive the device (IGpuBackend). The live-object guard checks it for every object
+		// CDevice and the backend created: one still alive here would use the device's state when it is destroyed.
+		// Logged in every configuration, so every gate fails on it.
+		[[maybe_unused]] const uint32 liveObjects = LiveObjects.ReportAndRelease();
+		frt_assert(liveObjects == 0u);
+		// The device's own count sees only command lists: nvrhi's D3D12 objects hold no reference to their
+		// device, and of the validation layer's wrappers only command lists hold one to the device's wrapper.
+		// So it catches a command list that outlives the device while the validation layer is on.
 		NvrhiDevice->AddRef();
 		[[maybe_unused]] const unsigned long references = NvrhiDevice->Release();
 		frt_assert(references == 1u);
@@ -537,10 +539,7 @@ void CD3D12Backend::CreateNvrhiDevice ()
 
 void CD3D12Backend::CreateSwapChain (bool bFullscreen)
 {
-	for (uint32 i = 0; i < SwapChainBufferCount; ++i)
-	{
-		BackBuffers[i].Reset();
-	}
+	ReleaseBackBuffers();
 	SwapChain.Reset();
 
 	const Vector2f size = Window->GetWindowSize();
@@ -571,11 +570,9 @@ bool CD3D12Backend::ResizeSwapChain (bool bNewFullscreenState, SRefreshRate Refr
 {
 	DisplayRefreshRate = { RefreshRate.Numerator, RefreshRate.Denominator };
 
-	bFrameBuffersReady = false;
-	for (uint32 i = 0; i < SwapChainBufferCount; ++i)
-	{
-		BackBuffers[i].Reset();
-	}
+	// In every branch, before the swap chain is resized, recreated or dropped: the caller has flushed once, and a
+	// release keyed to the next fence value would leave the wraps holding the buffers (N8's exception).
+	ReleaseBackBuffers();
 
 	BOOL bWasFullscreenRaw = FALSE;
 	if (SwapChain)
@@ -617,19 +614,74 @@ bool CD3D12Backend::ResizeSwapChain (bool bNewFullscreenState, SRefreshRate Refr
 		bSizeChanged = desc.Width != BackBufferWidth || desc.Height != BackBufferHeight;
 		BackBufferWidth = desc.Width;
 		BackBufferHeight = desc.Height;
-		for (uint32 i = 0; i < SwapChainBufferCount; ++i)
-		{
-			THROW_IF_FAILED(SwapChain->GetBuffer(i, IID_PPV_ARGS(&BackBuffers[i])));
-		}
+		WrapBackBuffers();
 		bFrameBuffersReady = true;
 	}
 	else if (SwapChain)
 	{
-		// Minimised: drop the swap chain until a real size comes back.
+		// No client area (minimised in exclusive fullscreen, or a window 0 pixels high or wide): drop the swap chain
+		// until a real size comes back.
 		SwapChain->SetFullscreenState(FALSE, nullptr);
 		SwapChain.Reset();
 	}
 	return bSizeChanged;
+}
+
+void CD3D12Backend::ReleaseBackBuffers ()
+{
+	bFrameBuffersReady = false;
+	for (SGpuTexture& backBuffer : BackBuffers)
+	{
+		backBuffer = {};
+	}
+	if (NvrhiDevice)
+	{
+		// No nvrhi command uses a back buffer yet (the renderer records them natively until W4 and W8), but a command
+		// list's finished submission would hold the wrap it used until this collection. Then the guard holds the last
+		// reference to each wrap, and its sweep releases them.
+		NvrhiDevice->runGarbageCollection();
+		LiveObjects.Sweep();
+	}
+}
+
+void CD3D12Backend::WrapBackBuffers ()
+{
+	// nvrhi keeps the description as given and reads nothing back from the resource (d3d12-texture.cpp
+	// createHandleForNativeTexture), and a TextureDesc defaults to 1x1, while framebuffer sizes, the scissor nvrhi
+	// clamps and staging copies all come from the description: so it describes the real buffer, sized from the swap
+	// chain's GetDesc1, again at every resize.
+	nvrhi::TextureDesc desc;
+	desc.width = BackBufferWidth;
+	desc.height = BackBufferHeight;
+	desc.format = nvrhi::Format::RGBA8_UNORM;
+	desc.dimension = nvrhi::TextureDimension::Texture2D;
+	desc.mipLevels = 1u;
+	desc.arraySize = 1u;
+	desc.isRenderTarget = true;
+	desc.initialState = nvrhi::ResourceStates::Present;
+	desc.keepInitialState = false;
+	desc.debugName = "BackBuffer";
+	for (uint32 i = 0; i < SwapChainBufferCount; ++i)
+	{
+		ComPtr<ID3D12Resource> resource;
+		THROW_IF_FAILED(SwapChain->GetBuffer(i, IID_PPV_ARGS(&resource)));
+		SGpuTexture& backBuffer = BackBuffers[i];
+		backBuffer.Texture = NvrhiDevice->createHandleForNativeTexture(nvrhi::ObjectTypes::D3D12_Resource, resource.Get(), desc);
+		if (!backBuffer.Texture)
+		{
+			throw std::runtime_error("nvrhi: a back buffer could not be wrapped");
+		}
+		LiveObjects.Add(backBuffer.Texture.Get(), "texture", "BackBuffer");
+#if FRT_BUILD_DEBUG
+		port::CheckNativeWrap(resource.Get(), desc);
+#endif
+		backBuffer.Resource = std::move(resource);
+		backBuffer.Format = backBuffer.Resource->GetDesc().Format;
+		backBuffer.Width = desc.width;
+		backBuffer.Height = desc.height;
+		// The engine state starts where a buffer the swap chain hands out is: PRESENT, the description's initial state.
+		backBuffer.State = port::ToD3D12States(desc.initialState);
+	}
 }
 
 uint32 CD3D12Backend::GetCurrentBackBufferIndex () const
@@ -637,8 +689,47 @@ uint32 CD3D12Backend::GetCurrentBackBufferIndex () const
 	return SwapChain->GetCurrentBackBufferIndex();
 }
 
+SGpuTexture& CD3D12Backend::GetBackBuffer (uint32 Index)
+{
+	frt_assert(Index < SwapChainBufferCount && bFrameBuffersReady);
+	return BackBuffers[Index];
+}
+
+void CD3D12Backend::CheckShaderVisibleHeaps ()
+{
+	// Through the D3D12 device under the validation layer's wrapper, never a cast of it (N14).
+	nvrhi::d3d12::IDevice* d3d12Device = NvrhiDevice->getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_Device);
+	FString changes;
+	const auto compare = [&changes] (nvrhi::d3d12::IDescriptorHeap* Heap, const SShaderVisibleHeap& Recorded, const char* Name)
+	{
+		ID3D12DescriptorHeap* const heap = Heap ? Heap->getShaderVisibleHeap() : nullptr;
+		const uint64 gpuStart = heap ? heap->GetGPUDescriptorHandleForHeapStart().ptr : 0u;
+		const uint32 count = heap ? heap->GetDesc().NumDescriptors : 0u;
+		if (heap != Recorded.Heap.Get() || gpuStart != Recorded.GpuStart.ptr || count != Recorded.NumDescriptors)
+		{
+			changes += FString::Format(" the {} heap is {} descriptors from GPU handle 0x{:x}{}, where it was {} from 0x{:x};", Name,
+				count, gpuStart, heap != Recorded.Heap.Get() ? " on another heap" : "", Recorded.NumDescriptors,
+				static_cast<uint64>(Recorded.GpuStart.ptr));
+		}
+	};
+	compare(d3d12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView), SrvHeap, "CBV/SRV/UAV");
+	compare(d3d12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::Sampler), SamplerHeap, "sampler");
+	if (!changes.IsEmpty())
+	{
+		// Every GPU handle the engine and ImGui hold now points into a released heap, and the views ImGui wrote straight
+		// into the old one are gone (a Grow copies nvrhi's CPU heap only, d3d12-descriptor-heap.cpp:85-119).
+		if (!bHeapChangeReported)
+		{
+			bHeapChangeReported = true;
+			log::Error("rhi", "error: nvrhi's shader-visible heaps are not those of device creation (a heap grew):{}", changes);
+		}
+		frt_assert(false);
+	}
+}
+
 bool CD3D12Backend::Present (bool bVSync)
 {
+	CheckShaderVisibleHeaps();
 	BOOL bFullscreen = FALSE;
 	SwapChain->GetFullscreenState(&bFullscreen, nullptr);
 	const bool bTear = !bVSync && bTearingSupported && !bFullscreen;

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <initializer_list>
 #include <optional>
+#include <stdexcept>
 
 #include "imgui.h"
 
@@ -22,6 +23,7 @@
 #include "Graphics/Render/Passes/Upscaler.h"
 #include "Graphics/Render/RenderView.h"
 #include "Graphics/Render/RHI/D3D12/D3D12Backend.h"
+#include "Graphics/Render/RHI/PortConversions.h"
 #include "Graphics/Render/Scene/GpuScene.h"
 #include "Log/Log.h"
 #include "Platform/Platform.h"
@@ -32,13 +34,38 @@ namespace frt::graphics
 {
 namespace
 {
-// The D3D12 side of the backend. CRenderer still records native D3D12 until the waves that port it,
-// and reaches the native back buffers here until W2 wraps them (brief 4.13); the adapter until
-// follow-up F1.
+// The D3D12 side of the backend, for the adapter the engine's display options take, until follow-up F1
+// (brief 4.13).
 rhi::CD3D12Backend& NativeBackend (rhi::IGpuBackend& Backend)
 {
 	return static_cast<rhi::CD3D12Backend&>(Backend);
 }
+
+// The frame's command list. nvrhi creates a D3D12 list and allocator at open() when none of its pool is free, and
+// resets a pooled pair once its own fence shows the GPU is done with it. Not immediate: AbandonFrame closes it without
+// executing it (N13). Uploads suballocate 32 MiB chunks of its upload pool, acceleration-structure builds 16 MiB
+// chunks of its scratch pool. The backend's live-object guard sees it too, in every configuration: the device's own
+// count sees a command list only under the validation layer.
+nvrhi::CommandListHandle CreateFrameList (rhi::IGpuBackend& Backend)
+{
+	nvrhi::CommandListHandle list = Backend.GetDevice()->createCommandList(nvrhi::CommandListParameters()
+		.setEnableImmediateExecution(false)
+		.setUploadChunkSize(32ull * 1024ull * 1024ull)
+		.setScratchChunkSize(16ull * 1024ull * 1024ull));
+	if (!list)
+	{
+		throw std::runtime_error("nvrhi: the frame's command list could not be created");
+	}
+	Backend.GetLiveObjects().Add(list.Get(), "command list", "FRT Frame");
+	return list;
+}
+
+// The upload trim (Q13). nvrhi reuses the chunks of a list's upload pool once the GPU is done with them but frees none
+// while the list lives (d3d12-upload.cpp suballocateBuffer), so after a burst of streaming the pool stays at its peak.
+// Once texture streaming has been idle for this many frames and the pool holds more than this, the frame list is
+// replaced.
+constexpr uint32 kUploadTrimIdleFrames = 60u;
+constexpr uint64 kUploadTrimBytes = 256ull * 1024ull * 1024ull;
 
 // Reversed-Z infinite perspective (row-vector convention): NDC z = Near / viewZ.
 DirectX::XMMATRIX MakeReversedInfinitePerspective (float FovY, float Aspect, float Near)
@@ -149,16 +176,12 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 	backendDesc.Window = InWindow;
 	Backend = rhi::IGpuBackend::CreateD3D12(backendDesc);
 
-	// The frame's command list. nvrhi creates a D3D12 list and allocator at open() when none of its pool
-	// is free, and resets a pooled pair once its own fence shows the GPU is done with it. Not immediate:
-	// AbandonFrame closes it without executing it (N13).
-	FrameList = Backend->GetDevice()->createCommandList(nvrhi::CommandListParameters()
-		.setEnableImmediateExecution(false)
-		.setUploadChunkSize(32ull * 1024ull * 1024ull)
-		.setScratchChunkSize(16ull * 1024ull * 1024ull));
+	FrameList = CreateFrameList(*Backend);
 
 	ID3D12Device5* device = GetDevice();
-	Rhi.Init(device, Backend->GetCaps());
+	// Textures and buffers through nvrhi's device; the backend's guard sees each one (brief 4.3). The bindless table
+	// first: nothing has taken a descriptor of nvrhi's shader-visible heap yet, so it starts at heap index 0.
+	Rhi.Init(Backend->GetDevice(), Backend->GetCaps(), Backend->GetLiveObjects());
 	const rhi::SDeviceCaps& caps = Rhi.GetCaps();
 	{
 		std::fprintf(stdout, "[renderer] %s | SM %s | DXR tier %d.%d | SER %s%s | bindless tier %d\n",
@@ -187,8 +210,31 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 	// Per view ~19 scopes (a real-time path-traced view), plus a few scene ones.
 	GpuProfiler.Init(device, GetCommandQueue(), 256u, rhi::MaxFramesInFlight);
 	RayCounters.Init(device, rhi::MaxFramesInFlight);
-	RayCounterUav = Rhi.GetBindlessHeap().AllocatePersistent();
-	Rhi.WriteBufferUav(RayCounterUav, RayCounters.GetResource(), rhi::EBufferViewKind::Raw, profiler::CRayCounters::GetBufferBytes(), 0u);
+	{
+		// The counters' native buffer as an nvrhi buffer, so that the bindless table writes its view (interim until W9,
+		// brief 4.13). nvrhi keeps the description as given and reads nothing back from the resource
+		// (d3d12-buffer.cpp:408-425): the view's range resolves against byteSize, which left at 0 would give the UAV no
+		// element, and a raw UAV needs both flags (validation-device.cpp). The first slot of the table, as it always was.
+		nvrhi::BufferDesc counterDesc;
+		counterDesc.byteSize = profiler::CRayCounters::GetBufferBytes();
+		counterDesc.canHaveUAVs = true;
+		counterDesc.canHaveRawViews = true;
+		counterDesc.debugName = "RayCounters";
+		NativeRayCounterWrap = Backend->GetDevice()->createHandleForNativeBuffer(nvrhi::ObjectTypes::D3D12_Resource,
+			RayCounters.GetResource(), counterDesc);
+		if (!NativeRayCounterWrap)
+		{
+			throw std::runtime_error("nvrhi: the ray counters' buffer could not be wrapped");
+		}
+		Backend->GetLiveObjects().Add(NativeRayCounterWrap.Get(), "buffer", "RayCounters");
+#if FRT_BUILD_DEBUG
+		// The wrap describes the resource (brief 4.3): it is at least byteSize long.
+		rhi::port::CheckNativeWrap(RayCounters.GetResource(), counterDesc);
+#endif
+		RayCounterUav = Rhi.GetBindless().Allocate();
+		Rhi.GetBindless().Write(RayCounterUav, nvrhi::BindingSetItem::RawBuffer_UAV(RayCounterUav, NativeRayCounterWrap,
+			nvrhi::BufferRange(0u, counterDesc.byteSize)));
+	}
 
 	Scene = std::make_unique<CGpuScene>();
 	Scene->Initialize(Rhi, Pipelines, WorkerPool);
@@ -216,11 +262,17 @@ CRenderer::~CRenderer ()
 	if (Scene) { Scene->Shutdown(); }
 	FlushCommandQueue();
 	GpuProfiler.Shutdown();
+	// The counters' slot and the wrap of their buffer go through the fence-keyed queue (N8), which CDevice::Shutdown
+	// retires; the wrap holds the buffer until then.
+	Rhi.DeferFreeDescriptor(RayCounterUav);
+	RayCounterUav = rhi::InvalidDescriptorIndex;
+	Rhi.DeferRelease(NativeRayCounterWrap.Get());
+	NativeRayCounterWrap = nullptr;
 	RayCounters.Shutdown();
 	Pipelines.Shutdown();
 	Rhi.Shutdown();
 	// No nvrhi object may outlive nvrhi's device: the frame list goes once nvrhi has retired what its
-	// submissions held.
+	// submissions held. The live-object guard holds it to the backend's first sweep, before nvrhi's device.
 	Backend->GetDevice()->runGarbageCollection();
 	NativeCommandList.Reset();
 	FrameList = nullptr;
@@ -247,18 +299,18 @@ void CRenderer::Resize (bool bNewFullscreenState)
 		}
 	}
 
-	// Releases the back buffers, then resizes, recreates or (minimised) drops the swap chain.
+	// Releases the back buffers, then resizes, recreates or (no client area) drops the swap chain, and wraps the
+	// buffers of a swap chain again, in PRESENT.
 	const bool bSizeChanged = Backend->ResizeSwapChain(bNewFullscreenState, DisplayRefreshRate);
 	if (Backend->HasBackBuffers())
 	{
-		rhi::CD3D12Backend& backend = NativeBackend(*Backend);
 		ID3D12Device5* device = GetDevice();
 		for (uint32 i = 0; i < rhi::SwapChainBufferCount; ++i)
 		{
+			// What still draws natively (until W8) takes an RTV in the engine's heap, on the wrap's D3D12 resource.
 			const uint32 rtv = Rhi.GetRtvHeap().Allocate();
-			device->CreateRenderTargetView(backend.GetNativeBackBuffer(i), nullptr, Rhi.GetRtvHeap().GetCpuHandle(rtv));
+			device->CreateRenderTargetView(Backend->GetBackBuffer(i).Resource.Get(), nullptr, Rhi.GetRtvHeap().GetCpuHandle(rtv));
 			BackBufferRtv[i] = rtv + 1u;
-			BackBufferState[i] = D3D12_RESOURCE_STATE_PRESENT;
 		}
 		// Only views drawing into the swap chain changed size, and only if it really changed;
 		// texture views keep their history. The window also resizes to the same size when it is
@@ -379,6 +431,21 @@ void CRenderer::BeginFrame ()
 
 void CRenderer::BeginRecording ()
 {
+	// The upload trim (Q13), while the list is closed. The old list and its upload pool go through the fence-keyed
+	// queue, so the chunks its last frames copied from live until the GPU is done with those frames; nothing the GPU
+	// sees changes.
+	StreamingIdleFrames = Scene->IsStreamingIdle() ? (std::min)(StreamingIdleFrames + 1u, kUploadTrimIdleFrames) : 0u;
+	if (StreamingIdleFrames >= kUploadTrimIdleFrames)
+	{
+		const uint64 uploadBytes = FrameList->getInternalMemoryUsage().uploadBytes;
+		if (uploadBytes > kUploadTrimBytes)
+		{
+			Rhi.DeferRelease(FrameList.Get());
+			FrameList = CreateFrameList(*Backend);
+			log::Info("rhi", "upload pool replaced: {} MiB", uploadBytes / (1024ull * 1024ull));
+		}
+	}
+
 	// nvrhi resets a pooled D3D12 list and allocator, which its fence (signalled before the frame fence
 	// BeginFrame waited for) shows the GPU is done with, or creates a new pair; it records nothing. The
 	// renderer records every barrier itself, so nvrhi adds none.
@@ -397,8 +464,7 @@ void CRenderer::BeginRecording ()
 
 	CurrentBackBuffer = Backend->GetCurrentBackBufferIndex();
 	rhi::CBarrierBatch barriers;
-	barriers.Transition(NativeBackend(*Backend).GetNativeBackBuffer(CurrentBackBuffer), BackBufferState[CurrentBackBuffer], D3D12_RESOURCE_STATE_RENDER_TARGET);
-	BackBufferState[CurrentBackBuffer] = D3D12_RESOURCE_STATE_RENDER_TARGET;
+	barriers.Transition(Backend->GetBackBuffer(CurrentBackBuffer), D3D12_RESOURCE_STATE_RENDER_TARGET);
 	barriers.Flush(FrameList.Get());
 }
 
@@ -495,7 +561,8 @@ void CRenderer::SetViewSize (CRenderView& View, uint32 Width, uint32 Height)
 	desc.InitialState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 	desc.Name = "ViewOutput";
 	View.Output = Rhi.CreateTexture(desc);
-	View.TextureId = Rhi.GetBindlessHeap().GetGpuHandle(View.Output.Srv).ptr;
+	// ImGui's DX12 backend draws a texture by its GPU handle in nvrhi's shader-visible heap (interim until W10).
+	View.TextureId = Rhi.GetBindless().GetNativeGpuHandle(View.Output.Srv).ptr;
 }
 
 void CRenderer::UpdateResolution (CRenderView& View)
@@ -906,7 +973,7 @@ void CRenderer::RecordRaster (CRenderView& View, CRenderContext& Context, bool b
 void CRenderer::RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGpuTexture* Debug, bool bResetExposure)
 {
 	const bool bBackBuffer = View.GetTarget() == EViewTarget::BackBuffer;
-	ID3D12Resource* target = bBackBuffer ? NativeBackend(*Backend).GetNativeBackBuffer(CurrentBackBuffer) : View.Output.Resource.Get();
+	ID3D12Resource* target = bBackBuffer ? Backend->GetBackBuffer(CurrentBackBuffer).Resource.Get() : View.Output.Resource.Get();
 	const D3D12_CPU_DESCRIPTOR_HANDLE rtv = bBackBuffer
 		? Rhi.GetRtvHeap().GetCpuHandle(BackBufferRtv[CurrentBackBuffer] - 1u)
 		: Rhi.GetRtvHeap().GetCpuHandle(View.Output.Rtv);
@@ -975,24 +1042,25 @@ void CRenderer::BeginUiPass ()
 	const D3D12_RECT scissor = { 0, 0, static_cast<LONG>(GetBackBufferWidth()), static_cast<LONG>(GetBackBufferHeight()) };
 	commandList->RSSetViewports(1, &viewport);
 	commandList->RSSetScissorRects(1, &scissor);
-	ID3D12DescriptorHeap* heaps[] = { Rhi.GetBindlessHeap().GetHeap() };
-	commandList->SetDescriptorHeaps(1, heaps);
+	// nvrhi's two shader-visible heaps (interim until W10).
+	ID3D12DescriptorHeap* heaps[2] = {};
+	Rhi.GetNativeShaderVisibleHeaps(heaps);
+	commandList->SetDescriptorHeaps(2, heaps);
 }
 
 void CRenderer::EndFrame ()
 {
-	ID3D12Resource* backBuffer = NativeBackend(*Backend).GetNativeBackBuffer(CurrentBackBuffer);
+	rhi::SGpuTexture& backBuffer = Backend->GetBackBuffer(CurrentBackBuffer);
 	for (const std::filesystem::path& path : BackBufferCaptures)
 	{
 		std::filesystem::path png = path;
 		png.replace_extension(".png");
-		Capture->Record(GetNativeCommandList(), backBuffer, BackBufferState[CurrentBackBuffer], png);
+		Capture->Record(GetNativeCommandList(), backBuffer.Resource.Get(), backBuffer.State, png);
 	}
 	BackBufferCaptures.clear();
 
 	rhi::CBarrierBatch barriers;
-	barriers.Transition(backBuffer, BackBufferState[CurrentBackBuffer], D3D12_RESOURCE_STATE_PRESENT);
-	BackBufferState[CurrentBackBuffer] = D3D12_RESOURCE_STATE_PRESENT;
+	barriers.Transition(backBuffer, D3D12_RESOURCE_STATE_PRESENT);
 	barriers.Flush(FrameList.Get());
 
 	GpuProfiler.ResolveFrame(GetNativeCommandList());
@@ -1049,18 +1117,34 @@ bool CRenderer::HasPendingCaptures () const
 
 void CRenderer::AllocateImGuiDescriptor (D3D12_CPU_DESCRIPTOR_HANDLE* OutCpu, D3D12_GPU_DESCRIPTOR_HANDLE* OutGpu)
 {
-	const uint32 index = Rhi.GetBindlessHeap().AllocatePersistent();
-	if (OutCpu) { *OutCpu = Rhi.GetBindlessHeap().GetCpuHandle(index); }
-	if (OutGpu) { *OutGpu = Rhi.GetBindlessHeap().GetGpuHandle(index); }
+	// A slot of the bindless table, whose view ImGui writes straight into the shader-visible heap: nvrhi copies only the
+	// slots it is asked to write, so the view stays as written (W0c check 7).
+	const uint32 slot = Rhi.GetBindless().Allocate();
+	if (OutCpu) { *OutCpu = Rhi.GetBindless().GetNativeCpuHandle(slot); }
+	if (OutGpu) { *OutGpu = Rhi.GetBindless().GetNativeGpuHandle(slot); }
 }
 
 void CRenderer::FreeImGuiDescriptor (D3D12_CPU_DESCRIPTOR_HANDLE Cpu, D3D12_GPU_DESCRIPTOR_HANDLE Gpu)
 {
 	(void)Cpu;
-	const D3D12_GPU_DESCRIPTOR_HANDLE start = Rhi.GetBindlessHeap().GetGpuHandle(0u);
+	const D3D12_GPU_DESCRIPTOR_HANDLE start = Rhi.GetBindless().GetNativeGpuHandle(0u);
 	const UINT increment = GetDevice()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 	const uint32 index = static_cast<uint32>((Gpu.ptr - start.ptr) / increment);
 	Rhi.DeferFreeDescriptor(index);
+}
+
+ID3D12DescriptorHeap* CRenderer::GetNativeBindlessHeap ()
+{
+	ID3D12DescriptorHeap* heaps[2] = {};
+	Rhi.GetNativeShaderVisibleHeaps(heaps);
+	return heaps[0];
+}
+
+ID3D12DescriptorHeap* CRenderer::GetNativeSamplerHeap ()
+{
+	ID3D12DescriptorHeap* heaps[2] = {};
+	Rhi.GetNativeShaderVisibleHeaps(heaps);
+	return heaps[1];
 }
 
 void CRenderer::DrawRendererUi (CRenderView& Inspected)
@@ -1143,7 +1227,7 @@ void CRenderer::DrawRendererUi (CRenderView& Inspected)
 		ImGui::Text("Materials %u  lights %u  emissive triangles %u", s.Materials, s.AnalyticLights, s.EmissiveTriangles);
 		ImGui::Text("BLAS %.1f MB (%u compacted)", s.BlasBytes / (1024.0 * 1024.0), s.BlasCompacted);
 		ImGui::Text("Textures %u resident (%.1f MB), %u streaming", s.TexturesResident, s.TextureBytes / (1024.0 * 1024.0), s.TexturesPending);
-		ImGui::Text("Bindless descriptors %u / %u", Rhi.GetBindlessHeap().GetPersistentInUse(), Rhi.GetBindlessHeap().GetPersistentCapacity());
+		ImGui::Text("Bindless descriptors %u / %u", Rhi.GetBindless().GetInUse(), Rhi.GetBindless().GetCapacity());
 	}
 	const std::vector<FString>& errors = Pipelines.GetErrors();
 	if (!errors.empty() && ImGui::CollapsingHeader("Shader errors", ImGuiTreeNodeFlags_DefaultOpen))

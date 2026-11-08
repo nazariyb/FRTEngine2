@@ -622,5 +622,6 @@ void RunPatchChecks (nvrhi::IDevice* Device, const std::filesystem::path& Shader
 	// can end the process (a wild postbuild address did, before validation's range check was fixed).
 	TestCompactionControls(Device, Report);
 	TestGbvCoverage(Device, ShaderDir, Report);
+	TestCommandListResults(Device, Report);
 }
 }

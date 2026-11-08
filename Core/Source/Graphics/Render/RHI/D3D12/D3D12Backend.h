@@ -3,6 +3,7 @@
 #include <memory>
 
 #include "Containers/String.h"
+#include "Graphics/Render/RHI/Device.h"
 #include "Graphics/Render/RHI/GpuBackend.h"
 #include "Graphics/Render/RHI/NvrhiMessages.h"
 #include "Graphics/Render/RHI/RHICommon.h"
@@ -17,8 +18,9 @@ namespace frt::graphics::rhi
  * builds leave it out.
  *
  * CRenderer still records native D3D12. It reaches the device and the queue through nvrhi's
- * getNativeObject, the back buffers through GetNativeBackBuffer until W2 wraps them (brief 4.13), and
- * the adapter through GetAdapter until follow-up F1 (the engine's display options).
+ * getNativeObject, the back buffers' D3D12 resources through the engine textures GetBackBuffer returns
+ * (their Resource mirror, until W8), and the adapter through GetAdapter until follow-up F1 (the
+ * engine's display options).
  */
 class CD3D12Backend final : public IGpuBackend
 {
@@ -31,6 +33,7 @@ public:
 	nvrhi::IDevice* GetDevice () const override { return NvrhiDevice.Get(); }
 	const SDeviceCaps& GetCaps () const override { return Caps; }
 	FStringView GetAdapterName () const override { return AdapterName; }
+	CLiveNvrhiObjects& GetLiveObjects () override { return LiveObjects; }
 
 	void Signal (uint64 Value) override;
 	void WaitForValue (uint64 Value) override;
@@ -39,19 +42,19 @@ public:
 	bool ResizeSwapChain (bool bNewFullscreenState, SRefreshRate RefreshRate) override;
 	bool HasBackBuffers () const override { return bFrameBuffersReady && SwapChain; }
 	uint32 GetCurrentBackBufferIndex () const override;
+	SGpuTexture& GetBackBuffer (uint32 Index) override;
 	uint32 GetBackBufferWidth () const override { return BackBufferWidth; }
 	uint32 GetBackBufferHeight () const override { return BackBufferHeight; }
 	bool Present (bool bVSync) override;
 	void OnCommandListOpened (nvrhi::ICommandList& CommandList) override;
 
 	IDXGIAdapter1* GetAdapter () const { return Adapter.Get(); }
-	ID3D12Resource* GetNativeBackBuffer (uint32 Index) const { return BackBuffers[Index].Get(); }
 
 private:
 	// One of nvrhi's shader-visible descriptor heaps as device creation left it: a reference to the
-	// heap, its first GPU handle and its size. Present compares all three every frame from W2 on: a
-	// Grow would move every GPU handle, and it releases the old heap before it creates the new one, so
-	// the new heap can take the old one's address (W0c check 7).
+	// heap, its first GPU handle and its size. Present compares all three every frame: a Grow would
+	// move every GPU handle, and it releases the old heap before it creates the new one, so the new
+	// heap could take the old one's address but for this reference (W0c check 7).
 	struct SShaderVisibleHeap
 	{
 		ComPtr<ID3D12DescriptorHeap> Heap;
@@ -62,6 +65,17 @@ private:
 	void CreateDevice ();
 	void CreateNvrhiDevice ();
 	void CreateSwapChain (bool bFullscreen);
+	// N8's exception: the back buffers' wraps and their mirrors are released at once, then nvrhi's garbage collection
+	// drops what its finished submissions held and the live-object guard lets go of the wraps, so nothing holds a
+	// buffer of the swap chain any more. HasBackBuffers() is false from here until WrapBackBuffers.
+	void ReleaseBackBuffers ();
+	// After the swap chain got buffers of BackBufferWidth x BackBufferHeight: each one, from GetBuffer, wrapped by nvrhi
+	// with a description of the real resource (brief 4.3 checkpoint 4), as an engine texture in PRESENT.
+	void WrapBackBuffers ();
+	// Present's per-frame heap check (brief 2.4, Q2, R29): nvrhi's shader-visible SRV and sampler heaps
+	// are still the ones recorded at device creation. A change logs "[rhi] error: ..." once, in every
+	// configuration, and asserts.
+	void CheckShaderVisibleHeaps ();
 
 	CWindow* Window = nullptr;
 
@@ -92,8 +106,14 @@ private:
 	nvrhi::DeviceHandle NvrhiDevice;
 	SShaderVisibleHeap SrvHeap;
 	SShaderVisibleHeap SamplerHeap;
+	bool bHeapChangeReported = false;
+	// The live-object guard (brief 4.3): every nvrhi object CDevice and the backend create, checked right before
+	// NvrhiDevice is released. Declared after the device, so its references go first even on implicit destruction.
+	CLiveNvrhiObjects LiveObjects;
 
-	ComPtr<ID3D12Resource> BackBuffers[SwapChainBufferCount];
+	// The swap chain's buffers as engine textures: nvrhi's wraps, which the guard sees too, and their D3D12 resources.
+	// Declared after the device and the guard, so even implicit member destruction releases them first.
+	SGpuTexture BackBuffers[SwapChainBufferCount];
 	bool bFrameBuffersReady = false;
 	uint32 BackBufferWidth = 0u;
 	uint32 BackBufferHeight = 0u;

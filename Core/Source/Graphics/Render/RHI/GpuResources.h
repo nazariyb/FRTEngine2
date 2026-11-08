@@ -1,5 +1,7 @@
 #pragma once
 
+#include <nvrhi/nvrhi.h>
+
 #include "Containers/StringView.h"
 #include "Graphics/Render/RHI/RHICommon.h"
 
@@ -13,6 +15,22 @@ enum class EBufferViewKind : uint8
 	Structured,  // StructuredBuffer<T> with Stride
 };
 
+// The bindless views CDevice::CreateTexture gives a texture beside what its nvrhi description says: the SRV's
+// format (UNKNOWN: the texture's own).
+struct STextureViews
+{
+	nvrhi::Format SrvFormat = nvrhi::Format::UNKNOWN;
+};
+
+// The bindless views CDevice::CreateBuffer gives a buffer: one SRV and one UAV slot at most.
+struct SBufferViews
+{
+	EBufferViewKind Srv = EBufferViewKind::None;
+	EBufferViewKind Uav = EBufferViewKind::None;
+};
+
+// Interim until W11 (brief 4.13), like STextureDesc: the old CDevice::CreateBuffer converts it to an nvrhi
+// description (RHI/PortConversions.h).
 struct SBufferDesc
 {
 	uint64 Size = 0u;
@@ -27,20 +45,24 @@ struct SBufferDesc
 	FStringView Name;
 };
 
+// An engine buffer: nvrhi's object, the engine's state and its bindless slots.
 struct FRT_CORE_API SGpuBuffer
 {
+	nvrhi::BufferHandle Buffer;
+	// Interim until W8 (brief 4.13): the D3D12 resource under Buffer, for what still records D3D12.
 	ComPtr<ID3D12Resource> Resource;
-	uint64 Size = 0u;
+	uint64 Size = 0u;                     // the requested size: views and copies cover it; the allocation is AlignUp(Size, 16)
 	uint32 Stride = 0u;
 	D3D12_RESOURCE_STATES State = D3D12_RESOURCE_STATE_COMMON;
 	uint32 Srv = InvalidDescriptorIndex;
 	uint32 Uav = InvalidDescriptorIndex;
-	uint8* Mapped = nullptr;              // readback heaps only
+	uint8* Mapped = nullptr;              // CPU-visible buffers: mapped once at creation, never re-mapped
 
-	bool IsValid () const { return Resource != nullptr; }
-	D3D12_GPU_VIRTUAL_ADDRESS GetGpuAddress () const { return Resource ? Resource->GetGPUVirtualAddress() : 0u; }
+	bool IsValid () const { return Buffer != nullptr; }
+	D3D12_GPU_VIRTUAL_ADDRESS GetGpuAddress () const { return Buffer ? Buffer->getGpuVirtualAddress() : 0u; }
 };
 
+// Interim until W11 (brief 4.13), like SBufferDesc: the old CDevice::CreateTexture converts it.
 struct STextureDesc
 {
 	uint32 Width = 1u;
@@ -62,10 +84,13 @@ struct STextureDesc
 
 inline constexpr uint32 MaxTextureMips = 16u;
 
+// An engine texture: nvrhi's object, the engine's state and its bindless slots.
 struct FRT_CORE_API SGpuTexture
 {
+	nvrhi::TextureHandle Texture;
+	// Interim until W8 (brief 4.13): the D3D12 resource under Texture, for what still records D3D12.
 	ComPtr<ID3D12Resource> Resource;
-	DXGI_FORMAT Format = DXGI_FORMAT_UNKNOWN;
+	DXGI_FORMAT Format = DXGI_FORMAT_UNKNOWN;           // the resource's format (TYPELESS for a typeless texture)
 	uint32 Width = 0u;
 	uint32 Height = 0u;
 	uint16 DepthOrArraySize = 1u;
@@ -81,7 +106,7 @@ struct FRT_CORE_API SGpuTexture
 	uint32 Rtv = InvalidDescriptorIndex;                 // CPU RTV heap index
 	uint32 Dsv = InvalidDescriptorIndex;                 // CPU DSV heap index
 
-	bool IsValid () const { return Resource != nullptr; }
+	bool IsValid () const { return Texture != nullptr; }
 };
 
 // Bytes per texel for the uncompressed formats the engine creates. 0 for unknown.

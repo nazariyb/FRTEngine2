@@ -50,7 +50,7 @@ using Microsoft::WRL::ComPtr;
  *
  * Shared, owned here: the GPU backend (the device and queue, nvrhi's device over them, the swap
  * chain and the fence: RHI/GpuBackend.h), the frame's command list, frame slots and fence values, the
- * RHI (descriptor heaps, upload ring, deferred releases), the shader compiler and pipeline
+ * RHI (the bindless table, upload ring, deferred releases), the shader compiler and pipeline
  * library, materials, the GPU scene (one per renderer: only the active world is described),
  * the path tracer's programs, the GPU profiler, ray counters and frame captures.
  * Per view (CRenderView): pass instances with their histories, targets, camera state.
@@ -144,10 +144,13 @@ public:
 	profiler::CRayCounters& GetRayCounters () { return RayCounters; }
 	const profiler::CRayCounters& GetRayCounters () const { return RayCounters; }
 
-	// ImGui allocates its font atlas and user textures out of the bindless heap.
+	// ImGui's DX12 backend until W10 (brief 4.13): it takes its font atlas's and user textures' slots from the bindless
+	// table, writes their views straight into nvrhi's shader-visible heap (GetNativeBindlessHeap) and draws with GPU
+	// handles, with both of nvrhi's shader-visible heaps bound (GetNativeBindlessHeap, GetNativeSamplerHeap).
 	void AllocateImGuiDescriptor (D3D12_CPU_DESCRIPTOR_HANDLE* OutCpu, D3D12_GPU_DESCRIPTOR_HANDLE* OutGpu);
 	void FreeImGuiDescriptor (D3D12_CPU_DESCRIPTOR_HANDLE Cpu, D3D12_GPU_DESCRIPTOR_HANDLE Gpu);
-	ID3D12DescriptorHeap* GetBindlessHeap () { return Rhi.GetBindlessHeap().GetHeap(); }
+	ID3D12DescriptorHeap* GetNativeBindlessHeap ();
+	ID3D12DescriptorHeap* GetNativeSamplerHeap ();
 
 	// Edits Profile; per-view readouts (accumulation, histograms, history) come from Inspected.
 	void DrawRendererUi (CRenderView& Inspected);
@@ -178,15 +181,20 @@ private:
 	std::unique_ptr<rhi::IGpuBackend> Backend;
 
 	// The frame's command list, nvrhi's, with automatic barriers off: nvrhi pools the D3D12 lists and
-	// allocators under it. While it records, the D3D12 list nvrhi opened, fetched after every open().
+	// allocators under it, and its upload pool holds what the uploads copy from. While it records, the
+	// D3D12 list nvrhi opened, fetched after every open().
 	nvrhi::CommandListHandle FrameList;
 	ComPtr<ID3D12GraphicsCommandList4> NativeCommandList;
+	// Recorded frames since texture streaming was last busy, up to the upload trim's 60 (Q13): BeginRecording
+	// replaces the frame list then, if its upload pool has grown beyond 256 MiB.
+	uint32 StreamingIdleFrames = 0u;
 	// D3D12 was recorded on the frame list since it was opened, so nvrhi's cached state no longer
 	// describes it (interim until W8: from W6 the next nvrhi state set clears the state first).
 	bool bNativeDirty = false;
 
+	// The back buffers' RTVs in the engine's RTV heap (index + 1; 0 for none), for what still draws natively until W8.
+	// Their states are the backend's textures' (IGpuBackend::GetBackBuffer).
 	uint32 BackBufferRtv[rhi::SwapChainBufferCount] = {};
-	D3D12_RESOURCE_STATES BackBufferState[rhi::SwapChainBufferCount] = {};
 	uint32 CurrentBackBuffer = 0u;
 	bool bResizing = false;
 	bool bCommandListRecording = false;
@@ -208,6 +216,9 @@ private:
 	CMaterialLibrary MaterialLibrary;
 	profiler::CGpuProfiler GpuProfiler;
 	profiler::CRayCounters RayCounters;
+	// The counters' native buffer as an nvrhi buffer, for the bindless table's view of it (interim until W9, brief
+	// 4.13), and that view's slot.
+	nvrhi::BufferHandle NativeRayCounterWrap;
 	uint32 RayCounterUav = rhi::InvalidDescriptorIndex;
 
 	std::unique_ptr<CGpuScene> Scene;

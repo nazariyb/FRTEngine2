@@ -5,14 +5,60 @@
 #include <mutex>
 #include <vector>
 
+#include "Containers/String.h"
+#include "Graphics/Render/RHI/BindlessTable.h"
 #include "Graphics/Render/RHI/DescriptorHeaps.h"
 #include "Graphics/Render/RHI/GpuBackend.h"
 #include "Graphics/Render/RHI/GpuResources.h"
 
 
+namespace nvrhi::d3d12
+{
+class IDevice;
+}
+
+
 namespace frt::graphics::rhi
 {
-// CPU-visible slice of an upload buffer. Valid until the frame (or staging chunk) recycles it.
+/**
+ * The guard that no nvrhi object outlives nvrhi's device (brief 4.3 and 6.1, R30). Every nvrhi object CDevice, the
+ * renderer and the backend create is added here (textures, buffers, the bindless table, the ray counters' wrap, the
+ * back buffers' wraps and the frame lists now; every other kind as later waves create it) and held here as well,
+ * until a sweep finds that nothing else holds it and releases it.
+ * CDevice sweeps right after its deferred releases, so an object dropped through the fence-keyed queue is destroyed
+ * when it was before. The backend owns the list and reports, right before it releases nvrhi's device, the objects
+ * still alive: each would outlive the device, whose state its destructor uses (d3d12-texture.cpp:142-158). The
+ * device's own reference count cannot show them: nvrhi's D3D12 objects hold no reference to their device (W1).
+ */
+class FRT_CORE_API CLiveNvrhiObjects
+{
+public:
+	CLiveNvrhiObjects () = default;
+	CLiveNvrhiObjects (const CLiveNvrhiObjects&) = delete;
+	CLiveNvrhiObjects& operator= (const CLiveNvrhiObjects&) = delete;
+
+	// Holds a reference to Object until a sweep finds no other holder. Kind and Name name it in a report.
+	void Add (nvrhi::IResource* Object, FStringView Kind, FStringView Name);
+	// Releases every object that nothing else holds, again and again until nothing more goes: an object released here
+	// may have held the last other reference to another one.
+	void Sweep ();
+	// Sweeps, then logs one "[rhi] error: ..." line, in every configuration, naming the objects still alive, and
+	// returns how many there are. The list lets go of them either way.
+	uint32 ReportAndRelease ();
+
+private:
+	struct SEntry
+	{
+		nvrhi::RefCountPtr<nvrhi::IResource> Object;
+		FString Description;
+	};
+
+	std::mutex Mutex;
+	std::vector<SEntry> Entries;
+};
+
+
+// CPU-visible slice of an upload buffer. Valid until the frame recycles it.
 struct SUploadAllocation
 {
 	uint8* Cpu = nullptr;
@@ -76,7 +122,8 @@ private:
 
 
 /**
- * Owner of GPU object lifetimes and of the bindless heap.
+ * Owner of GPU object lifetimes and of the bindless table. Textures and buffers are nvrhi's objects, and their
+ * bindless views are written into nvrhi's shader-visible heap through the table.
  *
  * Nothing a submitted command list may still touch is released immediately: DeferRelease
  * parks the reference until the fence value of the frame currently being recorded has been
@@ -86,15 +133,27 @@ private:
 class FRT_CORE_API CDevice
 {
 public:
-	void Init (ID3D12Device5* Device, const SDeviceCaps& Caps);
+	// The bindless table first, before anything allocates from nvrhi's shader-visible heap, so it starts at heap
+	// index 0 (R29). LiveObjects: the backend's guard, to which every nvrhi object created here is added; it outlives
+	// this.
+	void Init (nvrhi::IDevice* NvrhiDevice, const SDeviceCaps& Caps, CLiveNvrhiObjects& LiveObjects);
+	// The caller has flushed: the deferred releases, then the table, then the rest (brief 6.1 step 5).
 	void Shutdown ();
 
+	nvrhi::IDevice* GetNvrhi () const { return NvrhiDevice; }
 	// Interim until W8 (brief 4.13): pipelines, GpuScene's prebuild queries, the path tracer's state
 	// objects, the radiance cache's caps and the capture footprints still call D3D12.
 	ID3D12Device5* GetNativeDevice () const { return Device; }
+	// Interim until W10 (brief 4.13, N14): nvrhi's D3D12 device under NvrhiDevice, cached once at Init from
+	// getNativeObject(Nvrhi_D3D12_Device), never a cast of the validation layer's wrapper: its descriptor heaps, for
+	// what still binds them natively and for ImGui's handles.
+	nvrhi::d3d12::IDevice* GetNativeNvrhiDevice () const { return NativeNvrhiDevice; }
+	// Interim until W10: nvrhi's two shader-visible heaps, CBV/SRV/UAV (the bindless table's) then sampler, as
+	// SetDescriptorHeaps takes them. The native root binders, the UI pass and ImGui bind both.
+	void GetNativeShaderVisibleHeaps (ID3D12DescriptorHeap* (&OutHeaps)[2]) const;
 	const SDeviceCaps& GetCaps () const { return Caps; }
 
-	CBindlessHeap& GetBindlessHeap () { return BindlessHeap; }
+	CBindlessTable& GetBindless () { return Bindless; }
 	CCpuDescriptorHeap& GetRtvHeap () { return RtvHeap; }
 	CCpuDescriptorHeap& GetDsvHeap () { return DsvHeap; }
 	CUploadRing& GetUploadRing () { return UploadRing; }
@@ -108,39 +167,48 @@ public:
 	// the next one instead (see CRenderer::FlushCommandQueue).
 	void SetSubmissionFenceValue (uint64 Value) { SubmissionFence = Value; }
 
-	// Lifetime.
+	// Lifetime. Destroy retires the object and its slots with this frame's fence (R30).
 	void DeferRelease (ComPtr<IUnknown> Object);
 	void DeferRelease (ComPtr<ID3D12Resource> Resource);
+	void DeferRelease (nvrhi::IResource* Object);
 	void DeferFreeDescriptor (uint32 BindlessIndex);
 	void DeferFreeRtv (uint32 Index);
 	void DeferFreeDsv (uint32 Index);
 	void Destroy (SGpuBuffer& Buffer);
 	void Destroy (SGpuTexture& Texture);
 
-	// Creation. Descriptors (SRV/UAV/RTV/DSV) are created as requested by the desc.
+	// Creation through nvrhi, the one way in the end state (brief 2.4). Desc.keepInitialState must be false
+	// (asserted): the engine owns the states, and the texture starts in Desc.initialState. A texture that is a shader
+	// resource gets an SRV slot over every mip (in GetSrvFormat), isUAV one UAV slot per mip, a render target an RTV or
+	// DSV in the engine's CPU heaps (until W8). A buffer's Desc.byteSize is the requested size: the allocation is
+	// AlignUp(byteSize, 16) and its views cover byteSize (BufferRange(0, byteSize), R12); a CPU-visible buffer is
+	// mapped once here. The slots' views are written through the bindless table (writeDescriptorTable).
+	SGpuTexture CreateTexture (const nvrhi::TextureDesc& Desc, const STextureViews& Views = {});
+	SGpuBuffer CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferViews& Views = {});
+	// Interim until W11 (brief 4.13): today's descriptions, converted (RHI/PortConversions.h). In Debug the resource
+	// nvrhi created is compared with the one today's code created.
 	SGpuBuffer CreateBuffer (const SBufferDesc& Desc);
 	SGpuTexture CreateTexture (const STextureDesc& Desc);
+	// The format of a texture's SRV, always explicit (brief 4.3): Views.SrvFormat, else the texture's own, and a depth
+	// texture's read as R32_FLOAT.
+	static nvrhi::Format GetSrvFormat (const nvrhi::TextureDesc& Desc, const STextureViews& Views);
 
-	// View writers into explicit bindless slots.
-	void WriteBufferSrv (uint32 Index, ID3D12Resource* Resource, EBufferViewKind Kind, uint64 Size, uint32 Stride,
-		uint64 FirstByte = 0u);
-	void WriteBufferUav (uint32 Index, ID3D12Resource* Resource, EBufferViewKind Kind, uint64 Size, uint32 Stride);
-
-	// Staging uploads. Records copies into CommandList (on its D3D12 list until W2); the staging memory
-	// is recycled once the GPU has executed the frame they were recorded in. Final states are set on
-	// the objects.
+	// Uploads, recorded where they are called (R22): a batch transition to COPY_DEST, nvrhi's upload copy, a batch
+	// transition to FinalState, which the object records. nvrhi copies the data into the command list's upload pool
+	// at once, and reuses a chunk of that pool once the GPU has executed the frames that used it (the renderer
+	// replaces the list when the pool has grown large, Q13). Null Data uploads zeros (R23).
 	void UploadBuffer (nvrhi::ICommandList* CommandList, SGpuBuffer& Destination, const void* Data,
 		uint64 Size, uint64 DestinationOffset, D3D12_RESOURCE_STATES FinalState);
-	// Data holds every subresource (mip-major) tightly packed with RowPitch = width * bpp.
+	// MipData holds MipCount mips from mip 0, each in tight rows of 4-byte texels: its row pitch is the mip's width x 4.
 	void UploadTexture (nvrhi::ICommandList* CommandList, SGpuTexture& Destination,
 		const void* const* MipData, uint32 MipCount, D3D12_RESOURCE_STATES FinalState);
-	SUploadAllocation AllocateStaging (uint64 Size, uint64 Alignment);
 
 private:
 	struct SPendingRelease
 	{
 		uint64 FenceValue = 0u;
 		ComPtr<IUnknown> Object;
+		nvrhi::RefCountPtr<nvrhi::IResource> NvrhiObject;
 	};
 
 	struct SPendingDescriptor
@@ -150,19 +218,13 @@ private:
 		uint8 Heap = 0u; // 0 bindless, 1 rtv, 2 dsv
 	};
 
-	struct SStagingChunk
-	{
-		ComPtr<ID3D12Resource> Buffer;
-		uint8* Mapped = nullptr;
-		uint64 Size = 0u;
-		uint64 Cursor = 0u;
-		uint64 KeepAliveFence = 0u;
-	};
-
-	ID3D12Device5* Device = nullptr;
+	nvrhi::IDevice* NvrhiDevice = nullptr;
+	CLiveNvrhiObjects* LiveObjects = nullptr;
+	ID3D12Device5* Device = nullptr;   // the D3D12 device under NvrhiDevice
+	nvrhi::d3d12::IDevice* NativeNvrhiDevice = nullptr;   // nvrhi's D3D12 device under NvrhiDevice (N14)
 	SDeviceCaps Caps;
 
-	CBindlessHeap BindlessHeap;
+	CBindlessTable Bindless;
 	CCpuDescriptorHeap RtvHeap;
 	CCpuDescriptorHeap DsvHeap;
 	CUploadRing UploadRing;
@@ -170,9 +232,6 @@ private:
 	std::mutex ReleaseMutex;
 	std::deque<SPendingRelease> PendingReleases;
 	std::deque<SPendingDescriptor> PendingDescriptors;
-
-	std::mutex StagingMutex;
-	SStagingChunk CurrentStaging;
 
 	uint64 SubmissionFence = 1u;
 };

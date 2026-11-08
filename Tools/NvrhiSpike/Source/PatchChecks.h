@@ -1,4 +1,5 @@
-// Shared by the checks of nvrhi's FRT: patches (PatchChecks.cpp, CompactionCheck.cpp, GbvCheck.cpp).
+// Shared by the checks of nvrhi's FRT: patches (PatchChecks.cpp, CompactionCheck.cpp, GbvCheck.cpp,
+// CommandListResultCheck.cpp).
 #pragma once
 
 #include "Spike.h"
@@ -15,4 +16,8 @@ void TestCompactionControls (nvrhi::IDevice* Device, CReport& Report);
 // With FRT_GBV=1: which wrong resource states GPU-based validation reports, a texture's and a buffer's
 // (GbvCheck.cpp).
 void TestGbvCoverage (nvrhi::IDevice* Device, const std::filesystem::path& ShaderDir, CReport& Report);
+
+// The command list HRESULTs nvrhi reports (W2 checkpoint 0): a failed Close and a failed Reset of a pooled allocator and
+// list, provoked natively, each reported as one error naming the call, on devices of their own (CommandListResultCheck.cpp).
+void TestCommandListResults (nvrhi::IDevice* Device, CReport& Report);
 }

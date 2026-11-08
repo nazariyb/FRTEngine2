@@ -47,13 +47,21 @@ Local changes (grep for FRT: to find every one):
   setPermanentBufferState sets permanentTransition on the buffer's tracking, as
   setPermanentTextureState does, so close() no longer moves a buffer made permanent in that command
   list back to its initial state.
+- Command list HRESULTs (nvrhi port, wave W2's checkpoint 0; marked "FRT: command list HRESULTs"):
+  src/d3d12/d3d12-commandlist.cpp reports a failed HRESULT of CreateCommandAllocator and
+  CreateCommandList (createInternalCommandList), of the allocator's and the list's Reset (open) and of
+  Close (close) through the device's message callback, as an error naming the call and the HRESULT in
+  hex ("ID3D12GraphicsCommandList::Close call failed, HRESULT = 0x80004005"). Nothing else changes:
+  a call that succeeds reports nothing, and after a failure the code goes on as before, with no
+  early return and no exception.
 - Barrier observer, interim (marked "FRT: barrier observer"; the port's W11 removes it, so it has no
   upstream draft): include/nvrhi/d3d12.h DeviceDesc::barrierObserver and barrierObserverContext,
   copied into the device context (src/d3d12/d3d12-backend.h, d3d12-device.cpp); the legacy
   commitBarriers (src/d3d12/d3d12-state-tracking.cpp) calls it right before ResourceBarrier with the
   same array. Null by default.
 
-Upstream pull request drafts for the guards, compaction, UTF-8 names and setPermanentBufferState are
-kept outside the repository, in Local/Design/RHI/Port/UpstreamPRs. Tools/NvrhiSpike checks every
-patch on the GPU (PatchChecks.cpp, CompactionCheck.cpp, and VulkanBackend.cpp for compactedSize on
-Vulkan): run it after any change here.
+Upstream pull request drafts for the guards, compaction, UTF-8 names, setPermanentBufferState and the
+command list HRESULTs are kept outside the repository, in Local/Design/RHI/Port/UpstreamPRs.
+Tools/NvrhiSpike checks every patch on the GPU (PatchChecks.cpp, CompactionCheck.cpp,
+CommandListResultCheck.cpp, and VulkanBackend.cpp for compactedSize on Vulkan): run it after any
+change here.

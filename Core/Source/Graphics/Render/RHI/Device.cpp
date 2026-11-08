@@ -4,6 +4,11 @@
 #include <cstring>
 #include <stdexcept>
 
+#include <nvrhi/d3d12.h>
+
+#include "Log/Log.h"
+#include "Graphics/Render/RHI/PortConversions.h"
+
 
 namespace frt::graphics::rhi
 {
@@ -28,30 +33,96 @@ const D3D12_HEAP_PROPERTIES& HeapProps (D3D12_HEAP_TYPE Type)
 	return props[static_cast<uint32>(Type) - 1];
 }
 
-constexpr uint64 kStagingChunkSize = 128ull * 1024ull * 1024ull;
+// The bindless table's slots (brief 2.7, Q2): half of nvrhi's shader-visible heap of 131072 (the backend's
+// shaderResourceViewHeapSize), so the heap never grows.
+constexpr uint32 kBindlessCapacity = 65536u;
 
-// The D3D12 list nvrhi opened under CommandList (the validation layer forwards getNativeObject): the
-// RHI records D3D12 on it until W2 and W3 (brief 4.13). Unlike CRenderContext::Native it leaves the
-// frame's native-dirty flag alone: barriers and copies change none of the state nvrhi caches on the
+// The D3D12 list nvrhi opened under CommandList (the validation layer forwards getNativeObject):
+// CBarrierBatch::Flush records D3D12 on it until W3 (brief 4.13). Unlike CRenderContext::Native it
+// leaves the frame's native-dirty flag alone: barriers change none of the state nvrhi caches on the
 // list (pipelines, root arguments, descriptor heaps).
 ID3D12GraphicsCommandList* GetNativeList (nvrhi::ICommandList* CommandList)
 {
 	return CommandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
 }
 
-bool IsDepthFormat (DXGI_FORMAT Format)
+FStringView DebugName (const nvrhi::TextureDesc& Desc) { return FStringView(Desc.debugName.c_str(), Desc.debugName.size()); }
+FStringView DebugName (const nvrhi::BufferDesc& Desc) { return FStringView(Desc.debugName.c_str(), Desc.debugName.size()); }
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// CLiveNvrhiObjects
+// ---------------------------------------------------------------------------------------------
+
+void CLiveNvrhiObjects::Add (nvrhi::IResource* Object, FStringView Kind, FStringView Name)
 {
-	switch (Format)
+	if (!Object)
 	{
-		case DXGI_FORMAT_D32_FLOAT:
-		case DXGI_FORMAT_D24_UNORM_S8_UINT:
-		case DXGI_FORMAT_D16_UNORM:
-		case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
-			return true;
-		default:
-			return false;
+		return;
+	}
+	SEntry entry;
+	entry.Object = Object;
+	entry.Description = FString::Format("{} '{}'", Kind, Name);
+	std::lock_guard lock(Mutex);
+	Entries.push_back(std::move(entry));
+}
+
+void CLiveNvrhiObjects::Sweep ()
+{
+	// Pass after pass, until one releases nothing: an object a pass releases may have held the only other reference to
+	// another listed object (a framebuffer holds its textures), which this list alone holds after that.
+	for (;;)
+	{
+		// Released after the lock, at the end of the pass: each is the object's last reference.
+		std::vector<nvrhi::RefCountPtr<nvrhi::IResource>> released;
+		{
+			std::lock_guard lock(Mutex);
+			size_t kept = 0u;
+			for (size_t i = 0; i < Entries.size(); ++i)
+			{
+				// The count this probe's Release returns is 1 when only this list still holds the object. Nothing can
+				// take a new reference to it then: that would need a holder.
+				Entries[i].Object->AddRef();
+				if (Entries[i].Object->Release() == 1u)
+				{
+					released.push_back(std::move(Entries[i].Object));
+					continue;
+				}
+				if (kept != i)
+				{
+					Entries[kept] = std::move(Entries[i]);
+				}
+				++kept;
+			}
+			Entries.resize(kept);
+		}
+		if (released.empty())
+		{
+			return;
+		}
 	}
 }
+
+uint32 CLiveNvrhiObjects::ReportAndRelease ()
+{
+	Sweep();
+	std::vector<SEntry> live;
+	{
+		std::lock_guard lock(Mutex);
+		live.swap(Entries);
+	}
+	if (!live.empty())
+	{
+		FString names;
+		for (const SEntry& entry : live)
+		{
+			names += names.IsEmpty() ? FStringView() : FStringView(", ");
+			names += entry.Description;
+		}
+		log::Error("rhi", "error: {} nvrhi object(s) outlive nvrhi's device, which their destructors still use: {}", live.size(), names);
+	}
+	return static_cast<uint32>(live.size());
 }
 
 
@@ -251,12 +322,26 @@ void CBarrierBatch::Flush (nvrhi::ICommandList* CommandList)
 // CDevice
 // ---------------------------------------------------------------------------------------------
 
-void CDevice::Init (ID3D12Device5* InDevice, const SDeviceCaps& InCaps)
+void CDevice::Init (nvrhi::IDevice* InNvrhiDevice, const SDeviceCaps& InCaps, CLiveNvrhiObjects& InLiveObjects)
 {
-	Device = InDevice;
+	NvrhiDevice = InNvrhiDevice;
+	LiveObjects = &InLiveObjects;
+	// The D3D12 device under nvrhi's (the validation layer forwards getNativeObject), for the RTVs and DSVs, the upload
+	// ring and the interim native users. The backend holds it, so no reference is kept here.
+	ID3D12Device* device = NvrhiDevice->getNativeObject(nvrhi::ObjectTypes::D3D12_Device);
+	ComPtr<ID3D12Device5> device5;
+	THROW_IF_FAILED(device->QueryInterface(IID_PPV_ARGS(&device5)));
+	Device = device5.Get();
+	// nvrhi's D3D12 device, through the native-object route the validation layer forwards (N14).
+	NativeNvrhiDevice = NvrhiDevice->getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_Device);
+	frt_assert(NativeNvrhiDevice);
 	Caps = InCaps;
 
-	BindlessHeap.Init(Device, 65536u);
+	// The bindless table before anything else takes a descriptor of nvrhi's shader-visible heap: device creation and
+	// the frame list take none, so the table starts at heap index 0 (R29), which Init checks.
+	Bindless.Init(NvrhiDevice, kBindlessCapacity,
+		NativeNvrhiDevice->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView));
+	LiveObjects->Add(Bindless.GetTable(), "descriptor table", "Bindless");
 	RtvHeap.Init(Device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 256u);
 	DsvHeap.Init(Device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 64u);
 	UploadRing.Init(Device, 64ull * 1024ull * 1024ull);
@@ -264,12 +349,22 @@ void CDevice::Init (ID3D12Device5* InDevice, const SDeviceCaps& InCaps)
 
 void CDevice::Shutdown ()
 {
+	// Everything deferred, nvrhi's objects and slots included: the GPU is idle (brief 6.1 step 5). Then the table,
+	// then what else this holds.
 	ProcessDeferredReleases(~0ull);
-	CurrentStaging = {};
+	Bindless.Shutdown();
 	UploadRing.Shutdown();
 	DsvHeap.Shutdown();
 	RtvHeap.Shutdown();
-	BindlessHeap.Shutdown();
+	LiveObjects = nullptr;
+	NativeNvrhiDevice = nullptr;
+	NvrhiDevice = nullptr;
+}
+
+void CDevice::GetNativeShaderVisibleHeaps (ID3D12DescriptorHeap* (&OutHeaps)[2]) const
+{
+	OutHeaps[0] = NativeNvrhiDevice->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView)->getShaderVisibleHeap();
+	OutHeaps[1] = NativeNvrhiDevice->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::Sampler)->getShaderVisibleHeap();
 }
 
 void CDevice::BeginFrame (uint32 FrameSlot, uint64 SubmissionFenceValue)
@@ -280,22 +375,30 @@ void CDevice::BeginFrame (uint32 FrameSlot, uint64 SubmissionFenceValue)
 
 void CDevice::ProcessDeferredReleases (uint64 CompletedFenceValue)
 {
-	std::lock_guard lock(ReleaseMutex);
-	while (!PendingReleases.empty() && PendingReleases.front().FenceValue <= CompletedFenceValue)
 	{
-		PendingReleases.pop_front();
-	}
-	while (!PendingDescriptors.empty() && PendingDescriptors.front().FenceValue <= CompletedFenceValue)
-	{
-		const SPendingDescriptor& entry = PendingDescriptors.front();
-		switch (entry.Heap)
+		std::lock_guard lock(ReleaseMutex);
+		while (!PendingReleases.empty() && PendingReleases.front().FenceValue <= CompletedFenceValue)
 		{
-			case 0: BindlessHeap.FreePersistent(entry.Index); break;
-			case 1: RtvHeap.Free(entry.Index); break;
-			case 2: DsvHeap.Free(entry.Index); break;
-			default: break;
+			PendingReleases.pop_front();
 		}
-		PendingDescriptors.pop_front();
+		while (!PendingDescriptors.empty() && PendingDescriptors.front().FenceValue <= CompletedFenceValue)
+		{
+			const SPendingDescriptor& entry = PendingDescriptors.front();
+			switch (entry.Heap)
+			{
+				case 0: Bindless.Free(entry.Index); break;
+				case 1: RtvHeap.Free(entry.Index); break;
+				case 2: DsvHeap.Free(entry.Index); break;
+				default: break;
+			}
+			PendingDescriptors.pop_front();
+		}
+	}
+	// The nvrhi objects just retired are held by the live-object guard alone now: it lets go of them here, so they are
+	// destroyed at this point, as before the guard.
+	if (LiveObjects)
+	{
+		LiveObjects->Sweep();
 	}
 }
 
@@ -317,6 +420,18 @@ void CDevice::DeferRelease (ComPtr<ID3D12Resource> Resource)
 		Resource.As(&unknown);
 	}
 	DeferRelease(std::move(unknown));
+}
+
+void CDevice::DeferRelease (nvrhi::IResource* Object)
+{
+	if (!Object)
+	{
+		return;
+	}
+	std::lock_guard lock(ReleaseMutex);
+	SPendingRelease& entry = PendingReleases.emplace_back();
+	entry.FenceValue = SubmissionFence;
+	entry.NvrhiObject = Object;
 }
 
 void CDevice::DeferFreeDescriptor (uint32 BindlessIndex)
@@ -351,13 +466,14 @@ void CDevice::DeferFreeDsv (uint32 Index)
 
 void CDevice::Destroy (SGpuBuffer& Buffer)
 {
-	if (Buffer.Mapped && Buffer.Resource)
+	if (Buffer.Mapped && Buffer.Buffer)
 	{
-		Buffer.Resource->Unmap(0, nullptr);
+		NvrhiDevice->unmapBuffer(Buffer.Buffer.Get());
 	}
 	DeferFreeDescriptor(Buffer.Srv);
 	DeferFreeDescriptor(Buffer.Uav);
-	DeferRelease(std::move(Buffer.Resource));
+	// nvrhi's object holds the D3D12 resource, so the interim mirror goes now and the resource with the object.
+	DeferRelease(Buffer.Buffer.Get());
 	Buffer = {};
 }
 
@@ -370,315 +486,178 @@ void CDevice::Destroy (SGpuTexture& Texture)
 	}
 	DeferFreeRtv(Texture.Rtv);
 	DeferFreeDsv(Texture.Dsv);
-	DeferRelease(std::move(Texture.Resource));
+	DeferRelease(Texture.Texture.Get());
 	Texture = {};
+}
+
+SGpuBuffer CDevice::CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferViews& Views)
+{
+	frt_assert(Desc.byteSize > 0u);
+	// The engine owns resource states (section 2.6): nvrhi never moves an engine resource on its own.
+	frt_assert(!Desc.keepInitialState);
+	// An acceleration structure is bound as the root SRV t0, never through the bindless heap.
+	frt_assert(!Desc.isAccelStructStorage || (Views.Srv == EBufferViewKind::None && Views.Uav == EBufferViewKind::None));
+	frt_assert(Views.Uav == EBufferViewKind::None || Desc.canHaveUAVs);
+	frt_assert((Views.Srv != EBufferViewKind::Raw && Views.Uav != EBufferViewKind::Raw) || Desc.canHaveRawViews);
+
+	// The allocation is 16-byte aligned; the views and copies cover the requested size (R12).
+	nvrhi::BufferDesc allocation = Desc;
+	allocation.byteSize = AlignUp(Desc.byteSize, 16u);
+	SGpuBuffer buffer;
+	buffer.Buffer = NvrhiDevice->createBuffer(allocation);
+	if (!buffer.Buffer)
+	{
+		// nvrhi has logged why, as "[nvrhi] error: ...".
+		throw std::runtime_error("nvrhi: a buffer could not be created");
+	}
+	LiveObjects->Add(buffer.Buffer.Get(), "buffer", DebugName(Desc));
+	buffer.Resource = static_cast<ID3D12Resource*>(buffer.Buffer->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource));
+	buffer.Size = Desc.byteSize;
+	buffer.Stride = Desc.structStride;
+	// What nvrhi created it in: COMMON or RAYTRACING_ACCELERATION_STRUCTURE on the default heap, COPY_DEST on the
+	// readback heap, GENERIC_READ on the upload heap (d3d12-buffer.cpp:117-134).
+	buffer.State = port::GetCreationState(Desc);
+
+	if (Desc.cpuAccess != nvrhi::CpuAccessMode::None)
+	{
+		// Once, here, before any copy: mapBuffer waits for the buffer's last use once an nvrhi copy has set it
+		// (d3d12-buffer.cpp:271-279), and a readback buffer is read every frame.
+		buffer.Mapped = static_cast<uint8*>(NvrhiDevice->mapBuffer(buffer.Buffer.Get(), Desc.cpuAccess));
+		if (!buffer.Mapped)
+		{
+			throw std::runtime_error("nvrhi: a CPU-visible buffer could not be mapped");
+		}
+	}
+
+	// The views cover the requested size, not the aligned allocation nvrhi's description holds (R12): nvrhi resolves
+	// the range against that allocation, which is at least as large, so a raw view has byteSize / 4 elements and a
+	// structured one byteSize / structStride, from element 0 (d3d12-buffer.cpp createSRV and createUAV).
+	const nvrhi::BufferRange range(0u, Desc.byteSize);
+	if (Views.Srv != EBufferViewKind::None)
+	{
+		buffer.Srv = Bindless.Allocate();
+		Bindless.Write(buffer.Srv, Views.Srv == EBufferViewKind::Raw
+			? nvrhi::BindingSetItem::RawBuffer_SRV(buffer.Srv, buffer.Buffer, range)
+			: nvrhi::BindingSetItem::StructuredBuffer_SRV(buffer.Srv, buffer.Buffer, nvrhi::Format::UNKNOWN, range));
+	}
+	if (Views.Uav != EBufferViewKind::None)
+	{
+		buffer.Uav = Bindless.Allocate();
+		Bindless.Write(buffer.Uav, Views.Uav == EBufferViewKind::Raw
+			? nvrhi::BindingSetItem::RawBuffer_UAV(buffer.Uav, buffer.Buffer, range)
+			: nvrhi::BindingSetItem::StructuredBuffer_UAV(buffer.Uav, buffer.Buffer, nvrhi::Format::UNKNOWN, range));
+	}
+	return buffer;
 }
 
 SGpuBuffer CDevice::CreateBuffer (const SBufferDesc& Desc)
 {
 	frt_assert(Desc.Size > 0u);
-	// Per-frame data comes from the upload ring and uploads go through the staging chunk, so a buffer
-	// lives in GPU memory or is a readback target.
+	// Per-frame data comes from the upload ring and uploads go through the frame list's upload pool, so a
+	// buffer lives in GPU memory or is a readback target.
 	frt_assert(Desc.HeapType == D3D12_HEAP_TYPE_DEFAULT || Desc.HeapType == D3D12_HEAP_TYPE_READBACK);
-	// An acceleration structure is bound as the root SRV t0, never through the bindless heap.
-	frt_assert(!Desc.bAccelerationStructure ||
-		(Desc.SrvKind == EBufferViewKind::None && Desc.UavKind == EBufferViewKind::None));
-
-	SGpuBuffer buffer;
-	buffer.Size = Desc.Size;
-	buffer.Stride = Desc.Stride;
-
-	D3D12_RESOURCE_DESC resourceDesc = {};
-	resourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-	resourceDesc.Width = AlignUp(Desc.Size, 16u);
-	resourceDesc.Height = 1;
-	resourceDesc.DepthOrArraySize = 1;
-	resourceDesc.MipLevels = 1;
-	resourceDesc.SampleDesc.Count = 1;
-	resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-	resourceDesc.Flags = Desc.Flags;
-	if (Desc.UavKind != EBufferViewKind::None || Desc.bAccelerationStructure)
-	{
-		resourceDesc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-	}
-	if (Desc.bAccelerationStructure)
-	{
-		resourceDesc.Flags |= D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE;
-	}
-
-	// A readback buffer starts in COPY_DEST, the state its heap requires, and an acceleration
-	// structure in its own state. Other buffers are always created in COMMON by the runtime;
-	// record what the runtime does.
-	D3D12_RESOURCE_STATES initialState = D3D12_RESOURCE_STATE_COMMON;
-	if (Desc.HeapType == D3D12_HEAP_TYPE_READBACK)
-	{
-		initialState = D3D12_RESOURCE_STATE_COPY_DEST;
-	}
-	else if (Desc.bAccelerationStructure)
-	{
-		initialState = D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE;
-	}
-
-	THROW_IF_FAILED(Device->CreateCommittedResource(
-		&HeapProps(Desc.HeapType), D3D12_HEAP_FLAG_NONE, &resourceDesc,
-		initialState, nullptr, IID_PPV_ARGS(&buffer.Resource)));
-	buffer.State = initialState;
-	SetDebugName(buffer.Resource.Get(), Desc.Name);
-
-	if (Desc.HeapType == D3D12_HEAP_TYPE_READBACK)
-	{
-		THROW_IF_FAILED(buffer.Resource->Map(0, nullptr, reinterpret_cast<void**>(&buffer.Mapped)));
-	}
-
-	if (Desc.SrvKind != EBufferViewKind::None)
-	{
-		buffer.Srv = BindlessHeap.AllocatePersistent();
-		WriteBufferSrv(buffer.Srv, buffer.Resource.Get(), Desc.SrvKind, Desc.Size, Desc.Stride);
-	}
-	if (Desc.UavKind != EBufferViewKind::None)
-	{
-		buffer.Uav = BindlessHeap.AllocatePersistent();
-		WriteBufferUav(buffer.Uav, buffer.Resource.Get(), Desc.UavKind, Desc.Size, Desc.Stride);
-	}
+	SBufferViews views;
+	const nvrhi::BufferDesc desc = port::ToNvrhiBufferDesc(Desc, views);
+	SGpuBuffer buffer = CreateBuffer(desc, views);
+#if FRT_BUILD_DEBUG
+	port::CheckCreatedResource(buffer.Resource.Get(), Desc, desc);
+	// Today's code recorded the state the runtime creates a buffer in: COPY_DEST on the readback heap,
+	// RAYTRACING_ACCELERATION_STRUCTURE for a structure, COMMON otherwise.
+	frt_assert(buffer.State == (Desc.HeapType == D3D12_HEAP_TYPE_READBACK ? D3D12_RESOURCE_STATE_COPY_DEST
+		: (Desc.bAccelerationStructure ? D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE : D3D12_RESOURCE_STATE_COMMON)));
+#endif
 	return buffer;
 }
 
-void CDevice::WriteBufferSrv (
-	uint32 Index,
-	ID3D12Resource* Resource,
-	EBufferViewKind Kind,
-	uint64 Size,
-	uint32 Stride,
-	uint64 FirstByte)
+nvrhi::Format CDevice::GetSrvFormat (const nvrhi::TextureDesc& Desc, const STextureViews& Views)
 {
-	D3D12_SHADER_RESOURCE_VIEW_DESC desc = {};
-	desc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-	desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-	switch (Kind)
-	{
-		case EBufferViewKind::Raw:
-			desc.Format = DXGI_FORMAT_R32_TYPELESS;
-			desc.Buffer.FirstElement = FirstByte / 4u;
-			desc.Buffer.NumElements = static_cast<UINT>((Size - FirstByte) / 4u);
-			desc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
-			break;
-		case EBufferViewKind::Structured:
-			frt_assert(Stride > 0u);
-			desc.Format = DXGI_FORMAT_UNKNOWN;
-			desc.Buffer.FirstElement = FirstByte / Stride;
-			desc.Buffer.NumElements = static_cast<UINT>((Size - FirstByte) / Stride);
-			desc.Buffer.StructureByteStride = Stride;
-			break;
-		default:
-			return;
-	}
-	Device->CreateShaderResourceView(Resource, &desc, BindlessHeap.GetCpuHandle(Index));
+	const nvrhi::Format format = Views.SrvFormat != nvrhi::Format::UNKNOWN ? Views.SrvFormat : Desc.format;
+	// A depth texture is read through its typed colour format, as its R32_TYPELESS resource allows.
+	return format == nvrhi::Format::D32 ? nvrhi::Format::R32_FLOAT : format;
 }
 
-void CDevice::WriteBufferUav (
-	uint32 Index,
-	ID3D12Resource* Resource,
-	EBufferViewKind Kind,
-	uint64 Size,
-	uint32 Stride)
+SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextureViews& Views)
 {
-	D3D12_UNORDERED_ACCESS_VIEW_DESC desc = {};
-	desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-	switch (Kind)
-	{
-		case EBufferViewKind::Raw:
-			desc.Format = DXGI_FORMAT_R32_TYPELESS;
-			desc.Buffer.NumElements = static_cast<UINT>(Size / 4u);
-			desc.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-			break;
-		case EBufferViewKind::Structured:
-			frt_assert(Stride > 0u);
-			desc.Format = DXGI_FORMAT_UNKNOWN;
-			desc.Buffer.NumElements = static_cast<UINT>(Size / Stride);
-			desc.Buffer.StructureByteStride = Stride;
-			break;
-		default:
-			return;
-	}
-	Device->CreateUnorderedAccessView(Resource, nullptr, &desc, BindlessHeap.GetCpuHandle(Index));
-}
+	// The engine owns resource states (section 2.6): nvrhi never moves an engine resource on its own.
+	frt_assert(!Desc.keepInitialState);
+	const bool b3D = Desc.dimension == nvrhi::TextureDimension::Texture3D;
+	// The dimensions the engine creates, and the only ones the RTV and DSV below and DepthOrArraySize describe.
+	frt_assert(b3D || Desc.dimension == nvrhi::TextureDimension::Texture2DArray || Desc.dimension == nvrhi::TextureDimension::Texture2D);
+	const bool bDepth = nvrhi::getFormatInfo(Desc.format).hasDepth;
 
-SGpuTexture CDevice::CreateTexture (const STextureDesc& Desc)
-{
 	SGpuTexture texture;
-	texture.Format = Desc.Format;
-	texture.Width = Desc.Width;
-	texture.Height = Desc.Height;
-	texture.DepthOrArraySize = Desc.DepthOrArraySize;
-	texture.MipLevels = Desc.MipLevels;
+	texture.Texture = NvrhiDevice->createTexture(Desc);
+	if (!texture.Texture)
+	{
+		// nvrhi has logged why, as "[nvrhi] error: ...".
+		throw std::runtime_error("nvrhi: a texture could not be created");
+	}
+	LiveObjects->Add(texture.Texture.Get(), "texture", DebugName(Desc));
+	texture.Resource = static_cast<ID3D12Resource*>(texture.Texture->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource));
+	ID3D12Resource* const resource = texture.Resource.Get();
+	// The resource's own format: typeless for a typeless texture (d3d12-texture.cpp:243).
+	texture.Format = resource->GetDesc().Format;
+	texture.Width = Desc.width;
+	texture.Height = Desc.height;
+	texture.DepthOrArraySize = static_cast<uint16>(b3D ? Desc.depth : Desc.arraySize);
+	texture.MipLevels = static_cast<uint16>(Desc.mipLevels);
+	// What nvrhi created it in (d3d12-texture.cpp:344, 386-392).
+	texture.State = port::GetCreationState(Desc);
 
-	D3D12_RESOURCE_DESC resourceDesc = {};
-	resourceDesc.Dimension = Desc.Dimension;
-	resourceDesc.Width = Desc.Width;
-	resourceDesc.Height = Desc.Height;
-	resourceDesc.DepthOrArraySize = Desc.DepthOrArraySize;
-	resourceDesc.MipLevels = Desc.MipLevels;
-	resourceDesc.Format = Desc.Format;
-	resourceDesc.SampleDesc.Count = 1;
-	resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-	if (Desc.bUav)
+	// The views nvrhi writes from the texture's own description, at the dimension it was created with: an SRV over
+	// every mip and array slice, from mip 0, and per mip a UAV over every array slice, or for a 3D texture over its
+	// whole depth (d3d12-texture.cpp createSRV and createUAV), each in its format's typed view format (convertFormat).
+	if (Desc.isShaderResource)
 	{
-		resourceDesc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-	}
-	if (Desc.bRtv)
-	{
-		resourceDesc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
-	}
-	if (Desc.bDsv)
-	{
-		resourceDesc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-		if (!Desc.bSrv)
-		{
-			resourceDesc.Flags |= D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
-		}
+		texture.Srv = Bindless.Allocate();
+		Bindless.Write(texture.Srv, nvrhi::BindingSetItem::Texture_SRV(texture.Srv, texture.Texture, GetSrvFormat(Desc, Views),
+			nvrhi::AllSubresources));
 	}
 
-	THROW_IF_FAILED(Device->CreateCommittedResource(
-		&HeapProps(D3D12_HEAP_TYPE_DEFAULT), D3D12_HEAP_FLAG_NONE, &resourceDesc,
-		Desc.InitialState, Desc.ClearValue, IID_PPV_ARGS(&texture.Resource)));
-	texture.State = Desc.InitialState;
-	SetDebugName(texture.Resource.Get(), Desc.Name);
-
-	const bool bArray = Desc.DepthOrArraySize > 1u && Desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-
-	if (Desc.bSrv)
+	if (Desc.isUAV)
 	{
-		texture.Srv = BindlessHeap.AllocatePersistent();
-		D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
-		srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-		srv.Format = Desc.SrvFormat != DXGI_FORMAT_UNKNOWN ? Desc.SrvFormat : Desc.Format;
-		if (srv.Format == DXGI_FORMAT_D32_FLOAT)
-		{
-			srv.Format = DXGI_FORMAT_R32_FLOAT;
-		}
-		if (Desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D)
-		{
-			srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
-			srv.Texture3D.MipLevels = Desc.MipLevels;
-		}
-		else if (bArray)
-		{
-			srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-			srv.Texture2DArray.MipLevels = Desc.MipLevels;
-			srv.Texture2DArray.ArraySize = Desc.DepthOrArraySize;
-		}
-		else
-		{
-			srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-			srv.Texture2D.MipLevels = Desc.MipLevels;
-		}
-		Device->CreateShaderResourceView(texture.Resource.Get(), &srv, BindlessHeap.GetCpuHandle(texture.Srv));
-	}
-
-	if (Desc.bUav)
-	{
-		const uint32 mipCount = (std::min<uint32>)(Desc.MipLevels, MaxTextureMips);
+		const uint32 mipCount = (std::min<uint32>)(Desc.mipLevels, MaxTextureMips);
 		for (uint32 mip = 0; mip < mipCount; ++mip)
 		{
-			const uint32 slot = BindlessHeap.AllocatePersistent();
-			D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
-			uav.Format = Desc.Format;
-			if (Desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D)
-			{
-				uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
-				uav.Texture3D.MipSlice = mip;
-				uav.Texture3D.WSize = Desc.DepthOrArraySize;
-			}
-			else if (bArray)
-			{
-				uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
-				uav.Texture2DArray.MipSlice = mip;
-				uav.Texture2DArray.ArraySize = Desc.DepthOrArraySize;
-			}
-			else
-			{
-				uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-				uav.Texture2D.MipSlice = mip;
-			}
-			Device->CreateUnorderedAccessView(texture.Resource.Get(), nullptr, &uav, BindlessHeap.GetCpuHandle(slot));
+			const uint32 slot = Bindless.Allocate();
+			Bindless.Write(slot, nvrhi::BindingSetItem::Texture_UAV(slot, texture.Texture, Desc.format,
+				nvrhi::TextureSubresourceSet(mip, 1u, 0u, nvrhi::TextureSubresourceSet::AllArraySlices)));
 			texture.MipUavs[mip] = slot;
 		}
 		texture.Uav = texture.MipUavs[0];
 	}
 
-	if (Desc.bRtv)
+	if (Desc.isRenderTarget && !bDepth)
 	{
 		texture.Rtv = RtvHeap.Allocate();
 		D3D12_RENDER_TARGET_VIEW_DESC rtv = {};
-		rtv.Format = Desc.Format;
+		rtv.Format = port::ToDxgiViewFormat(Desc.format);
 		rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-		Device->CreateRenderTargetView(texture.Resource.Get(), &rtv, RtvHeap.GetCpuHandle(texture.Rtv));
+		Device->CreateRenderTargetView(resource, &rtv, RtvHeap.GetCpuHandle(texture.Rtv));
 	}
 
-	if (Desc.bDsv)
+	if (Desc.isRenderTarget && bDepth)
 	{
 		texture.Dsv = DsvHeap.Allocate();
 		D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {};
-		dsv.Format = Desc.DsvFormat != DXGI_FORMAT_UNKNOWN ? Desc.DsvFormat
-					: (IsDepthFormat(Desc.Format) ? Desc.Format : DXGI_FORMAT_D32_FLOAT);
+		dsv.Format = port::ToDxgiDepthFormat(Desc.format);
 		dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-		Device->CreateDepthStencilView(texture.Resource.Get(), &dsv, DsvHeap.GetCpuHandle(texture.Dsv));
+		Device->CreateDepthStencilView(resource, &dsv, DsvHeap.GetCpuHandle(texture.Dsv));
 	}
 
 	return texture;
 }
 
-SUploadAllocation CDevice::AllocateStaging (uint64 Size, uint64 Alignment)
+SGpuTexture CDevice::CreateTexture (const STextureDesc& Desc)
 {
-	std::lock_guard lock(StagingMutex);
-	uint64 offset = AlignUp(CurrentStaging.Cursor, Alignment);
-	if (!CurrentStaging.Buffer || offset + Size > CurrentStaging.Size)
-	{
-		// Retire the current chunk: it stays alive until this frame's fence passes.
-		if (CurrentStaging.Buffer)
-		{
-			CurrentStaging.Buffer->Unmap(0, nullptr);
-			DeferRelease(std::move(CurrentStaging.Buffer));
-		}
-		CurrentStaging = {};
-		CurrentStaging.Size = (std::max)(kStagingChunkSize, AlignUp(Size, 65536u));
-
-		D3D12_RESOURCE_DESC desc = {};
-		desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-		desc.Width = CurrentStaging.Size;
-		desc.Height = 1;
-		desc.DepthOrArraySize = 1;
-		desc.MipLevels = 1;
-		desc.SampleDesc.Count = 1;
-		desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-		THROW_IF_FAILED(Device->CreateCommittedResource(
-			&HeapProps(D3D12_HEAP_TYPE_UPLOAD), D3D12_HEAP_FLAG_NONE, &desc,
-			D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&CurrentStaging.Buffer)));
-		SetDebugName(CurrentStaging.Buffer.Get(), "StagingChunk");
-		const D3D12_RANGE noRead = { 0, 0 };
-		THROW_IF_FAILED(CurrentStaging.Buffer->Map(0, &noRead, reinterpret_cast<void**>(&CurrentStaging.Mapped)));
-		offset = 0u;
-	}
-
-	CurrentStaging.Cursor = offset + Size;
-
-	SUploadAllocation result;
-	result.Cpu = CurrentStaging.Mapped + offset;
-	result.Gpu = CurrentStaging.Buffer->GetGPUVirtualAddress() + offset;
-	result.Resource = CurrentStaging.Buffer.Get();
-	result.Offset = offset;
-	result.Size = Size;
-
-	// The chunk must survive until every copy recorded into it this frame has executed, even
-	// if it is never retired by a later allocation. One reference per frame that used it is the
-	// simplest guarantee; the chunk itself keeps being reused across frames.
-	if (CurrentStaging.KeepAliveFence != SubmissionFence)
-	{
-		CurrentStaging.KeepAliveFence = SubmissionFence;
-		ComPtr<ID3D12Resource> keepAlive = CurrentStaging.Buffer;
-		DeferRelease(std::move(keepAlive));
-	}
-	return result;
+	STextureViews views;
+	const nvrhi::TextureDesc desc = port::ToNvrhiTextureDesc(Desc, views);
+	SGpuTexture texture = CreateTexture(desc, views);
+#if FRT_BUILD_DEBUG
+	port::CheckCreatedResource(texture.Resource.Get(), Desc, desc, views);
+	frt_assert(texture.State == Desc.InitialState && texture.Format == Desc.Format);
+#endif
+	return texture;
 }
 
 void CDevice::UploadBuffer (
@@ -689,25 +668,26 @@ void CDevice::UploadBuffer (
 	uint64 DestinationOffset,
 	D3D12_RESOURCE_STATES FinalState)
 {
-	frt_assert(Destination.Resource);
+	frt_assert(Destination.Buffer);
 	if (Size == 0u)
 	{
 		return;
 	}
-	SUploadAllocation staging = AllocateStaging(Size, 16u);
-	if (Data)
+	// writeBuffer copies the data into the list's upload pool before it returns, so a temporary of zeros lives long
+	// enough (R23).
+	std::vector<uint8> zeros;
+	if (!Data)
 	{
-		memcpy(staging.Cpu, Data, Size);
-	}
-	else
-	{
-		memset(staging.Cpu, 0, Size);
+		zeros.assign(static_cast<size_t>(Size), 0u);
+		Data = zeros.data();
 	}
 
 	CBarrierBatch barriers;
 	barriers.Transition(Destination, D3D12_RESOURCE_STATE_COPY_DEST);
 	barriers.Flush(CommandList);
-	GetNativeList(CommandList)->CopyBufferRegion(Destination.Resource.Get(), DestinationOffset, staging.Resource, staging.Offset, Size);
+	// With automatic barriers off nvrhi adds no barrier of its own: the copy is the one CopyBufferRegion into the
+	// destination at DestinationOffset, from a suballocation of its upload pool (d3d12-buffer.cpp writeBuffer).
+	CommandList->writeBuffer(Destination.Buffer, Data, static_cast<size_t>(Size), DestinationOffset);
 	barriers.Transition(Destination, FinalState);
 	barriers.Flush(CommandList);
 }
@@ -719,45 +699,24 @@ void CDevice::UploadTexture (
 	uint32 MipCount,
 	D3D12_RESOURCE_STATES FinalState)
 {
-	frt_assert(Destination.Resource);
-	const D3D12_RESOURCE_DESC desc = Destination.Resource->GetDesc();
-
-	D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprints[MaxTextureMips] = {};
-	UINT rowCounts[MaxTextureMips] = {};
-	UINT64 rowSizes[MaxTextureMips] = {};
-	UINT64 totalBytes = 0u;
+	frt_assert(Destination.Texture);
+	// The rows are tight 4-byte texels (Q13): the textures streaming uploads are RGBA8.
+	frt_assert(nvrhi::getFormatInfo(Destination.Texture->getDesc().format).bytesPerBlock == 4u &&
+		nvrhi::getFormatInfo(Destination.Texture->getDesc().format).blockSize == 1u);
 	MipCount = (std::min<uint32>)(MipCount, MaxTextureMips);
-	Device->GetCopyableFootprints(&desc, 0, MipCount, 0, footprints, rowCounts, rowSizes, &totalBytes);
-
-	SUploadAllocation staging = AllocateStaging(totalBytes, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
 
 	CBarrierBatch barriers;
 	barriers.Transition(Destination, D3D12_RESOURCE_STATE_COPY_DEST);
 	barriers.Flush(CommandList);
-
+	// One CopyTextureRegion per mip, into subresource mip of array slice 0, from a footprint nvrhi takes from the
+	// resource (GetCopyableFootprints: the row pitch aligned to 256, as before). Each row copied is min(row pitch,
+	// the footprint's row size) bytes, which with a tight pitch is the whole row (d3d12-texture.cpp writeTexture; W0c
+	// check 3 found this upload byte-identical to the footprint upload it replaces).
 	for (uint32 mip = 0; mip < MipCount; ++mip)
 	{
-		const uint8* src = static_cast<const uint8*>(MipData[mip]);
-		uint8* dst = staging.Cpu + footprints[mip].Offset;
-		for (UINT row = 0; row < rowCounts[mip]; ++row)
-		{
-			memcpy(dst + row * footprints[mip].Footprint.RowPitch, src + row * rowSizes[mip], rowSizes[mip]);
-		}
-
-		D3D12_TEXTURE_COPY_LOCATION dstLocation = {};
-		dstLocation.pResource = Destination.Resource.Get();
-		dstLocation.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-		dstLocation.SubresourceIndex = mip;
-
-		D3D12_TEXTURE_COPY_LOCATION srcLocation = {};
-		srcLocation.pResource = staging.Resource;
-		srcLocation.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-		srcLocation.PlacedFootprint = footprints[mip];
-		srcLocation.PlacedFootprint.Offset += staging.Offset;
-
-		GetNativeList(CommandList)->CopyTextureRegion(&dstLocation, 0, 0, 0, &srcLocation, nullptr);
+		const size_t rowPitch = static_cast<size_t>((std::max)(Destination.Width >> mip, 1u)) * 4u;
+		CommandList->writeTexture(Destination.Texture, 0u, mip, MipData[mip], rowPitch, 0u);
 	}
-
 	barriers.Transition(Destination, FinalState);
 	barriers.Flush(CommandList);
 }

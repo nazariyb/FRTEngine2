@@ -71,7 +71,9 @@ void CImGuiLayer::StartUp (CWindow& InWindow, graphics::CRenderer& Renderer, con
 	info.RTVFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
 	info.DSVFormat = DXGI_FORMAT_UNKNOWN;
 	info.UserData = &Renderer;
-	info.SrvDescriptorHeap = Renderer.GetBindlessHeap();
+	// nvrhi's shader-visible heap, where the bindless table's slots are (interim until W10): the backend writes its
+	// views there, into slots it takes from the table.
+	info.SrvDescriptorHeap = Renderer.GetNativeBindlessHeap();
 	info.SrvDescriptorAllocFn =
 		[] (ImGui_ImplDX12_InitInfo* InitInfo, D3D12_CPU_DESCRIPTOR_HANDLE* OutCpuHandle, D3D12_GPU_DESCRIPTOR_HANDLE* OutGpuHandle)
 		{
@@ -205,7 +207,8 @@ void CImGuiLayer::BeginFrame (const input::CInputSystem& Input)
 void CImGuiLayer::Render (graphics::CRenderer& Renderer)
 {
 	ImGui::Render();
-	ID3D12DescriptorHeap* heaps[] = { Renderer.GetBindlessHeap() };
+	// Both of nvrhi's shader-visible heaps, as everything that binds heaps natively binds them.
+	ID3D12DescriptorHeap* heaps[] = { Renderer.GetNativeBindlessHeap(), Renderer.GetNativeSamplerHeap() };
 	Renderer.GetCommandList()->SetDescriptorHeaps(_countof(heaps), heaps);
 	ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), Renderer.GetCommandList());
 }

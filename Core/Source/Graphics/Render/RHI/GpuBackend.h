@@ -16,6 +16,9 @@ class CWindow;
 
 namespace frt::graphics::rhi
 {
+class CLiveNvrhiObjects;
+struct SGpuTexture;
+
 // Queried once by the backend; passes read these to pick permutations. The integer encodings are
 // D3D12's (0x69 = SM 6.9, 11 = DXR tier 1.1), so the [renderer] line prints byte for byte as it did
 // when the caps were D3D12 enums (R37).
@@ -76,7 +79,8 @@ struct SBackendDesc
  * CRenderer creates the one backend first and releases it last, after every object that holds a GPU
  * resource and after its own command list (the shutdown order of brief section 6.1). No nvrhi object
  * may outlive the backend's nvrhi device: textures, buffers, framebuffers, timer queries and command
- * lists keep plain references to state the device owns and use them when they are destroyed.
+ * lists keep plain references to state the device owns and use them when they are destroyed. The
+ * live-object guard (GetLiveObjects) checks it for every object CDevice and the backend create.
  */
 class FRT_CORE_API IGpuBackend
 {
@@ -90,6 +94,9 @@ public:
 	virtual nvrhi::IDevice* GetDevice () const = 0;
 	virtual const SDeviceCaps& GetCaps () const = 0;
 	virtual FStringView GetAdapterName () const = 0;   // UTF-8; the [renderer] line's first field
+	// The nvrhi objects CDevice and the backend created (RHI/Device.h): right before it releases nvrhi's device,
+	// the backend logs "[rhi] error: ..." for every one still alive, in every configuration, and asserts.
+	virtual CLiveNvrhiObjects& GetLiveObjects () = 0;
 
 	// One fence on the graphics queue. CRenderer chooses the values: +1 per frame, +1 per flush (R24).
 	virtual void Signal (uint64 Value) = 0;
@@ -98,18 +105,29 @@ public:
 	virtual uint64 GetCompletedValue () const = 0;
 
 	// The swap chain: 3 x RGBA8_UNORM, flip-discard. The caller has flushed the queue once, and this
-	// never flushes again (R24). The back buffers are released first; then the swap chain is resized,
-	// recreated (no swap chain yet, or the fullscreen state changes) or, for a window of size 0
-	// (minimised), dropped until a real size comes back. Returns whether the size really changed:
-	// histories reset only then.
+	// never flushes again (R24). First, in every branch, the back buffers are released at once, not
+	// through the fence-keyed queue (N8's exception), and nvrhi's garbage collection runs, so DXGI sees
+	// no reference to a buffer at ResizeBuffers or when the swap chain is dropped. Then the swap chain
+	// is resized, recreated (no swap chain yet, or the fullscreen state changes) or, for a window whose
+	// client area is empty, dropped until it has one again. The buffers of a swap chain are wrapped
+	// again, with descriptions of their real size. Returns whether the size really changed: histories
+	// reset only then.
 	virtual bool ResizeSwapChain (bool bFullscreen, SRefreshRate RefreshRate) = 0;
-	// The swap chain exists and its buffers are there: false while minimised.
+	// The swap chain exists and its buffers are wrapped: false from ResizeSwapChain's release until its
+	// wrap, and while the window's client area is empty. A windowed minimise keeps them: the engine
+	// resizes on a minimise only in exclusive fullscreen.
 	virtual bool HasBackBuffers () const = 0;
 	virtual uint32 GetCurrentBackBufferIndex () const = 0;
+	// Back buffer Index, while HasBackBuffers(), as an engine texture: nvrhi's wrap of the swap chain's
+	// buffer and the engine's state, which every transition goes through CBarrierBatch for (PRESENT after
+	// each wrap). It has no bindless slot.
+	virtual SGpuTexture& GetBackBuffer (uint32 Index) = 0;
 	virtual uint32 GetBackBufferWidth () const = 0;
 	virtual uint32 GetBackBufferHeight () const = 0;
 	// Presents the current back buffer. A removed or reset device logs DRED's report and throws, as the
-	// renderer always has, so the result is true whenever it returns.
+	// renderer always has, so the result is true whenever it returns. First, the per-frame heap check:
+	// nvrhi's shader-visible heaps are still those of device creation, since a heap that grew would move
+	// every GPU handle; a change logs "[rhi] error: ..." and asserts.
 	virtual bool Present (bool bVSync) = 0;
 
 	// After every open() of the frame list: names the native list nvrhi took from its pool "FRT Frame",
