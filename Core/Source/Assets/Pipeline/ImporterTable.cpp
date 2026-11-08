@@ -306,7 +306,7 @@ bool DescribeSettingsField (const reflect::CTypeRegistry& Registry, const reflec
 		return true;
 	case reflect::EKind::String:
 		Out.Kind = ETagType::String;
-		Out.Default = *static_cast<const FString*>(address);
+		Out.Default = *reinterpret_cast<const FString*>(address);   // a reflected String field, as CookedWriter reads one
 		return true;
 	default:
 		return false;
