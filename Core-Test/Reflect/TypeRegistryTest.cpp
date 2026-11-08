@@ -1,7 +1,9 @@
 // The reflected type registry (design §6.1, §6.3.1, M5 brief A5): registration copies what a descriptor says and
 // resolves names, closes over the same-image types a descriptor points at, is idempotent and refuses what it cannot
 // keep (naming the field); Finalize derives the tag keys, references, closure, defaults and hashes only for types that
-// changed; a module release leaves stubs that a later registration (or a FormerTypeName) rebinds under the same TypeId;
+// changed; a module release leaves stubs that a later registration (or a FormerTypeName) rebinds under the same TypeId,
+// and the old name of a released renamed type takes that TypeId back (un-renaming); a type and one renamed from it both
+// live are reported;
 // the Verify scan finds a pointer into a released image; Core's import-facts types derive exactly M4's tag keys. Any
 // number of reloads fits the pools one registration takes; a type refused while deriving takes the types that embed it
 // along; a type two modules share stays bound when its first registrant goes. The gameplay addendum's reserved kinds
@@ -17,6 +19,7 @@
 #include <optional>
 #include <vector>
 
+#include "Log/LogCapture.h"
 #include "Reflect/ReflectMacros.h"
 #include "Reflect/ScopedTestTypes.h"
 #include "Reflect/TypeRegistry.h"
@@ -1275,10 +1278,10 @@ TEST(TypeRegistryTest, AReleasedTypeIsReboundUnderItsTypeIdByNameAndByFormerType
 	EXPECT_EQ(registry->GetErrorCount(), 0u) << FString(registry->GetLastErrorText()).CStr();
 }
 
-TEST(TypeRegistryTest, AnOldNameFollowsTheLiveRenamedTypeRatherThanAStaleStubOfThatName)
+TEST(TypeRegistryTest, UnRenamingATypeTakesItsTypeIdBackFromTheReleasedRenamedType)
 {
-	// Old registered, released; New (FormerTypeNames {Old}) takes Old's id, released; Old again (a new id, since the old
-	// one is New's now), released; New again. The live type that was renamed from Old is the answer for Old.
+	// Old registered, released; New (FormerTypeNames {Old}) takes Old's id, released; Old again: the released New lists
+	// Old as a former name, so Old takes the same id back (records and tables keep their numbers); New again, the same.
 	auto registry = MakeLocalRegistry();
 	SFakeModule module;
 	static constexpr FStringLiteral formerNames[] = { "RegTest.Old" };
@@ -1294,21 +1297,87 @@ TEST(TypeRegistryTest, AnOldNameFollowsTheLiveRenamedTypeRatherThanAStaleStubOfT
 		registry->ReleaseModule(module.Context.Image);
 		return id;
 	};
+	const uint32 count = registry->GetCount();
 	const TypeId first = cycle(oldDesc);
+	ASSERT_NE(first, InvalidTypeId);
 	EXPECT_EQ(cycle(newDesc), first);
-	const TypeId second = cycle(oldDesc);
-	EXPECT_NE(second, first);
+	EXPECT_EQ(cycle(oldDesc), first);
+	EXPECT_EQ(registry->Get(first)->Name, "RegTest.Old");
+	EXPECT_EQ(registry->Find("RegTest.New").Type, InvalidTypeId) << "the stub's former names are the un-renamed type's (none)";
+	EXPECT_EQ(registry->GetCount(), count + 1u) << "one entry for the name and its renames";
+
 	ASSERT_EQ(registry->Register(newDesc, module.Context), first);
 	registry->Finalize();
-
 	const STypeLookup found = registry->Find("RegTest.Old");
 	EXPECT_EQ(found.Type, first);
 	EXPECT_TRUE(found.bThroughRedirect);
 	EXPECT_TRUE(registry->IsBound(found.Type));
+	registry->ReleaseModule(module.Context.Image);
+	EXPECT_EQ(registry->GetErrorCount(), 0u) << FString(registry->GetLastErrorText()).CStr();
+}
+
+TEST(TypeRegistryTest, ATypeAndOneRenamedFromItBothLiveAreReportedAndTheOldNameFollowsTheLiveRedirectAfterwards)
+{
+	// Old and New (FormerTypeNames {Old}) registered by one module: both register, each its own id, with a warning naming
+	// both; Old finds Old exactly. Released, then New alone: Old finds the live New through the redirect, not Old's stale
+	// stub.
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	static constexpr FStringLiteral formerNames[] = { "RegTest.Old" };
+	STypeDesc oldDesc = *test::TypeDescOf<regtest::SItemV1>();
+	oldDesc.Name = "RegTest.Old";
+	STypeDesc newDesc = *test::TypeDescOf<regtest::SItemV1>();
+	newDesc.Name = "RegTest.New";
+	newDesc.FormerTypeNames = formerNames;
+	const auto warningsNaming = [] (const test::CLogCapture& Log)
+	{
+		uint32 count = 0u;
+		for (const test::CLogCapture::SEntry& entry : Log.GetEntries())
+		{
+			count += entry.Level == log::ELevel::Warning && entry.Text.View().Contains("'RegTest.Old'")
+				&& entry.Text.View().Contains("'RegTest.New'") && entry.Text.View().Contains("FormerTypeNames") ? 1u : 0u;
+		}
+		return count;
+	};
+
+	TypeId oldId = InvalidTypeId;
+	TypeId newId = InvalidTypeId;
+	{
+		test::CLogCapture log;
+		oldId = registry->Register(oldDesc, module.Context);
+		EXPECT_EQ(warningsNaming(log), 0u);
+		newId = registry->Register(newDesc, module.Context);
+		EXPECT_EQ(warningsNaming(log), 1u) << "registering a type renamed from a live one";
+	}
+	ASSERT_NE(oldId, InvalidTypeId);
+	ASSERT_NE(newId, InvalidTypeId);
+	EXPECT_NE(oldId, newId);
+	registry->Finalize();
+	EXPECT_EQ(registry->Find("RegTest.Old").Type, oldId);
+	EXPECT_FALSE(registry->Find("RegTest.Old").bThroughRedirect);
+	registry->ReleaseModule(module.Context.Image);
+
+	// The other order warns too: the old name registering while the renamed type is live.
+	{
+		test::CLogCapture log;
+		ASSERT_EQ(registry->Register(newDesc, module.Context), newId);
+		EXPECT_EQ(warningsNaming(log), 0u) << "the old name's stub is not live";
+		ASSERT_EQ(registry->Register(oldDesc, module.Context), oldId);
+		EXPECT_EQ(warningsNaming(log), 1u) << "registering a name a live type was renamed from";
+	}
+	registry->Finalize();
+	registry->ReleaseModule(module.Context.Image);
+
+	ASSERT_EQ(registry->Register(newDesc, module.Context), newId);
+	registry->Finalize();
+	const STypeLookup found = registry->Find("RegTest.Old");
+	EXPECT_EQ(found.Type, newId);
+	EXPECT_TRUE(found.bThroughRedirect);
 	// With the live type released too, the stub of the exact name comes first again.
 	registry->ReleaseModule(module.Context.Image);
-	EXPECT_EQ(registry->Find("RegTest.Old").Type, second);
+	EXPECT_EQ(registry->Find("RegTest.Old").Type, oldId);
 	EXPECT_FALSE(registry->Find("RegTest.Old").bThroughRedirect);
+	EXPECT_EQ(registry->GetErrorCount(), 0u) << FString(registry->GetLastErrorText()).CStr();
 }
 
 TEST(TypeRegistryTest, TheScopedTestTypesGiveTheRegistryBackToTheCoreSet)

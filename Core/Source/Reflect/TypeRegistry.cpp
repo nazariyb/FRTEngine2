@@ -1822,7 +1822,9 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 		}
 		return id;
 	}
-	// A released type of this name, or of one of its former names, is rebound: the same TypeId, the new layout.
+	// A released type of this name, or of one of its former names, is rebound: the same TypeId, the new layout. So is a
+	// released type that was renamed from this name (un-renaming: TestGame.Blaster, FormerTypeNames TestGame.Weapon,
+	// released; TestGame.Weapon registers again and takes its TypeId back, so records and tables keep their numbers).
 	bool bRenamed = false;
 	if (id == InvalidTypeId)
 	{
@@ -1834,6 +1836,54 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 				id = formerId;
 				bRenamed = true;
 				break;
+			}
+		}
+	}
+	if (id == InvalidTypeId && synthesized.IsEmpty())
+	{
+		for (uint32 i = 0u; i < s.TypeCount && id == InvalidTypeId; ++i)
+		{
+			if (s.Types[i].bBound || s.Types[i].bRefused)
+			{
+				continue;
+			}
+			for (const FStringView former : s.Types[i].FormerTypeNames)
+			{
+				if (former == name)
+				{
+					id = static_cast<TypeId>(i);
+					bRenamed = true;
+					break;
+				}
+			}
+		}
+	}
+	// Both names live at once: a bound type lists this name as a former one, or this type lists a bound type's name. Both
+	// register (each its own TypeId); a document naming either binds to the type of that exact name (Find), and the
+	// redirect through the former name is shadowed until one of them goes.
+	{
+		for (uint32 i = 0u; i < s.TypeCount; ++i)
+		{
+			const STypeInfo& other = s.Types[i];
+			if (!other.bBound || static_cast<TypeId>(i) == id)
+			{
+				continue;
+			}
+			bool bConflict = false;
+			for (const FStringView former : other.FormerTypeNames)
+			{
+				bConflict = bConflict || former == name;
+			}
+			for (const FStringLiteral& former : Desc.FormerTypeNames)
+			{
+				bConflict = bConflict || FStringView(former) == other.Name;
+			}
+			if (bConflict)
+			{
+				log::Write(LogCategory, log::ELevel::Warning, FString::Format("type '{}' and type '{}' are both registered "
+					"while one lists the other's name in its FormerTypeNames: documents naming either bind to the type of "
+					"that exact name, and the former name redirects nothing until one of them is removed", name,
+					other.Name).View());
 			}
 		}
 	}
