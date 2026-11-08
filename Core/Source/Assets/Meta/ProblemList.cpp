@@ -158,6 +158,11 @@ void DescribeAction (const SLifecycleAction& Action, const SDiagnostic& Problem,
 		Out.Text = FString::Format("rewrites {} with GUID {{{}}}, and {} as its aliases", unicode::ToDisplayText(Action.Path),
 			Action.Guid.ToString(), DescribeGuids(Action.Aliases));
 		break;
+	case ELifecycleAction::PinRow:
+		Out.Label = FString::Format("Pin row {}", Action.Row);
+		Out.Text = FString::Format("writes $id: ${:016x} into row {} of {}, so the references to the id it lost name it again",
+			Action.Pin, Action.Row, unicode::ToDisplayText(Action.Path));
+		break;
 	}
 	if (Problem.Code == Vcs002)
 	{

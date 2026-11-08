@@ -1,0 +1,168 @@
+#pragma once
+
+#include <optional>
+#include <span>
+#include <utility>
+#include <vector>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Assets/AssetId.h"
+#include "Assets/Meta/OpJournal.h"
+#include "Assets/Registry/RegistryTypes.h"
+#include "Containers/String.h"
+#include "Diagnostics/Diagnostics.h"
+#include "Hash/StableHash.h"
+#include "Reflect/DataTree.h"
+#include "Reflect/TypeDesc.h"
+
+
+/**
+ * The writers of `.frt` documents (design §4.3, §4.6, §6.6; M5 decision 15). There are exactly three, and each edits the
+ * document through a CDataTreeEdit and writes it through EmitDocument (Reflect/DocumentIO.h) as a step of an op of the
+ * mount's CAssetWriter (CheckOut, WriteFileAtomic, the op journal), with the bytes it read as the step's precondition:
+ *
+ *   resave --type=<T>|--redirected   ResaveDocuments: the type's upgraders and FormerNames applied (RunUpgraders), the
+ *     [--drop-unknown=T.Field]       unknown keys asked for removed, the document emitted canonically; written only when
+ *                                    those bytes differ from the file's, so a second run writes nothing
+ *   the dedupe `$asset` rewrite      PlanDocumentGuidRemap: a duplicate loser that is a `.frt` document gets M4's remap
+ *                                    map (the one its meta's SubAssets.Remap takes) applied to the `$asset` of every
+ *                                    reference it holds, at any depth, in the same op as its meta (RepairPlanning.cpp)
+ *   the REF002 pin fix-it            PlanRowPin: `$id: $<16 hex>` written into the row FindRowPinFix names, so the id the
+ *                                    dangling references hold names that row again (ELifecycleAction::PinRow)
+ *
+ * None of them runs an upgrader except resave (a dedupe or a pin is no format upgrade), none rewrites a document written
+ * by a newer build (TYPE005: a `$version` or `$rowVersion` above the registered type's; each skips it with that code), and
+ * each leaves every reference map's bytes as read, except the `$asset` GUID the dedupe remaps (hints, `row` and `id` are
+ * `fix-hints`', M11) and the emitter's own key order inside a reference map. A CSV table is never written here: its cells
+ * hold paths and names, never `$asset` GUIDs (a dedupe of one is a meta-only change), and its rows have no `$id` (a
+ * renamed CSV row keeps its id through the meta's SubAssets.Renamed, which a person writes; no pin fix-it is offered).
+ *
+ * Everything here reads files: run it on a worker or in a tool. The type registry is read only (main thread or a worker
+ * between module loads, as RunUpgraders and EmitDocument are).
+ */
+namespace frt::assets
+{
+class CAssetRegistry;
+class CAssetWriter;
+class CMountTable;
+class CRegistryView;
+
+// A mount path names a `.frt` document (its extension, in any case).
+[[nodiscard]] FRT_CORE_API bool IsDocumentPath (FStringView MountPath) noexcept;
+
+/**
+ * The bound, finalized reflected type a document's `$type` (or a table's `$rowType`) names: its name or one of its
+ * FormerTypeNames (CTypeRegistry::Find). InvalidTypeId for an unknown name, a released stub or a refused type.
+ */
+[[nodiscard]] FRT_CORE_API reflect::TypeId FindBoundDocumentType (FStringView Name) noexcept;
+
+/**
+ * A type name as `resave --type` and `--drop-unknown` take it: a bound reflected type by its name or a FormerTypeName, else
+ * by its short name (the segment after the last dot) when exactly one bound named struct type has it under the portable
+ * fold (decision 28's rule). InvalidTypeId, with OutError saying why (the candidates of an ambiguous short name), else.
+ */
+[[nodiscard]] FRT_CORE_API reflect::TypeId ResolveDocumentTypeName (FStringView Name, FString& OutError);
+
+/**
+ * Whether the document at Root of type Type (a data asset's type, or frt.DataTable with its `$rowType`) was written by a
+ * newer build: its `$version` (`$rowVersion` for a table) is above the registered type's Version (TYPE005, decision 27).
+ * False for an unknown type or a version that is no positive integer (TYPE001/the gatherer's problems).
+ */
+[[nodiscard]] FRT_CORE_API bool IsNewerDocument (reflect::TypeId Type, reflect::HDataNode Root) noexcept;
+
+/**
+ * A `.frt` document as a writer reads it: its bytes from one unchanged version of the file (what the step's Prior names),
+ * parsed, and the bound type its root's `$type` names (InvalidTypeId when the type is not registered: a writer may still
+ * remap GUIDs, but EmitDocument then has no descriptors to order it by).
+ */
+struct SDocumentRead
+{
+	FString Bytes;
+	hash::SContentHash Hash;          // hash::HashContent of Bytes
+	reflect::CDataTree Tree;
+	reflect::TypeId Type = reflect::InvalidTypeId;
+};
+
+// False, with OutProblem (Subject = MountPath, File set, Line and Column of a parse failure), when the file cannot be read
+// stably, is not YAML, or its root is no map.
+[[nodiscard]] FRT_CORE_API bool ReadDocumentForWrite (const CMountTable& Mounts, FStringView MountPath, SDocumentRead& Out,
+	SDiagnostic* OutProblem = nullptr);
+
+/**
+ * The value of every `$asset` key (a reference map's, at any depth) that names an old GUID of Map, in any spelling SGuid
+ * parses, replaced by its new GUID in canonical text, in place: nothing else of the reference map, or of the document,
+ * changes. True when anything did.
+ */
+FRT_CORE_API bool RemapDocumentGuids (reflect::CDataTreeEdit& Tree, std::span<const std::pair<SGuid, SGuid>> Map);
+
+/**
+ * The dedupe rewrite of the `.frt` document at MountPath (a duplicate loser's source, RepairPlanning.cpp): Map applied
+ * (RemapDocumentGuids), emitted through EmitDocument with the document's type, as a WriteFile step whose precondition is
+ * the bytes read. OutStep stays empty when nothing changes. False, with a problem in OutProblems, when the document is
+ * not rewritten: unreadable, not YAML, or written by a newer build (TYPE005).
+ */
+[[nodiscard]] FRT_CORE_API bool PlanDocumentGuidRemap (const CMountTable& Mounts, FStringView MountPath,
+	std::span<const std::pair<SGuid, SGuid>> Map, std::optional<SAssetOpStep>& OutStep, std::vector<SDiagnostic>& OutProblems);
+
+/**
+ * REF002's pin fix-it as one op ("pin-row"): `$id: $<Pin as 16 hex digits>` set in the row Row of the `.frt` table Table
+ * (a row written as null becomes a map holding only the pin), emitted through EmitDocument. False, with the reason in
+ * OutProblems, when the table is not a `.frt` document this writer writes, cannot be read, is a newer build's (TYPE005),
+ * has no such row, or the row has a `$id` already.
+ */
+[[nodiscard]] FRT_CORE_API bool PlanRowPin (const CAssetWriter& Writer, FStringView Table, FStringView Row, uint64 Pin, SAssetOp& OutOp,
+	std::vector<SDiagnostic>& OutProblems);
+
+// ---- resave --type=<T>|--redirected [--drop-unknown=T.Field] ----
+
+enum class EResaveSelection : uint8
+{
+	Type,         // the documents of Type: a data asset of that type, or a table of that row type (frt.DataTable: every table)
+	Redirected,   // the documents of the records `is:redirected` lists (LoadedThroughRedirect, alias-index hits)
+};
+
+// --drop-unknown=Type.Field: the key Field, where it is no field of Type, removed from every object of Type (or a type
+// derived from it) the document holds, at any depth its descriptors reach.
+struct SDropUnknownField
+{
+	reflect::TypeId Type = reflect::InvalidTypeId;
+	FString Field;
+};
+
+struct SResaveDocumentsOptions
+{
+	EResaveSelection Selection = EResaveSelection::Type;
+	reflect::TypeId Type = reflect::InvalidTypeId;   // Selection Type
+	std::vector<SDropUnknownField> DropUnknown;
+	bool bDryRun = false;
+};
+
+/**
+ * Parses `--drop-unknown`'s value: one or more "Type.Field" separated by commas, the type resolved by
+ * ResolveDocumentTypeName (its name holds dots: the field is what follows the last one). False, with OutError, for an
+ * unknown type, an empty field, or a field the type (or a base) has: that is no unknown key.
+ */
+[[nodiscard]] FRT_CORE_API bool ParseDropUnknownFields (FStringView Text, std::vector<SDropUnknownField>& Out, FString& OutError);
+
+struct SResaveDocumentsResult
+{
+	std::vector<FString> Rewritten;      // the documents' mount paths (a dry run: what would be rewritten)
+	uint32 Canonical = 0u;               // selected and already canonical
+	uint32 Dropped = 0u;                 // unknown keys removed (--drop-unknown), over the rewritten documents
+	std::vector<FString> Newer;          // TYPE005: a newer build's, left as they are
+	// Selected and left as they are, each with why: a CSV table (renamed columns are a person's edit), a document whose
+	// type is not registered (TYPE001, info), one that does not parse, an upgrader that failed.
+	std::vector<SDiagnostic> Skipped;
+	std::vector<SDiagnostic> Problems;   // refusals of the writer or the VCS (VCS002)
+};
+
+// The ops, without running them (at most MaxResaveSteps rewrites each, "resave-documents"): Out's lists say what each
+// selected document is. Reads every selected document of Mounts that Writer writes.
+[[nodiscard]] FRT_CORE_API std::vector<SAssetOp> PlanResaveDocuments (const CAssetWriter& Writer, const CRegistryView& View,
+	std::span<const MountId> Mounts, const SResaveDocumentsOptions& Options, SResaveDocumentsResult& Out);
+
+// Plans, then runs each op through the writer of its mount and rescans what changed (bDryRun: plans only).
+[[nodiscard]] FRT_CORE_API SResaveDocumentsResult ResaveDocuments (CAssetRegistry& Registry, std::span<const MountId> Mounts,
+	const SResaveDocumentsOptions& Options);
+}

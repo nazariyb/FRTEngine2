@@ -307,6 +307,9 @@ void ApplyRepairs (SWorld& World, const SLifecycleResult& Result)
 		case ELifecycleAction::KeepAliasB:
 			ADD_FAILURE() << "keep A, alias B is a person's choice, never a repair";
 			break;
+		case ELifecycleAction::PinRow:
+			ADD_FAILURE() << "a row pin is REF002's fix-it, never a lifecycle repair";
+			break;
 		}
 	}
 }

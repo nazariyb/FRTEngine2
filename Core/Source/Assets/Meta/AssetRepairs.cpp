@@ -12,6 +12,7 @@
 #include "Assets/FileWatcherService.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/IdLedger.h"
 #include "Assets/Meta/Lifecycle.h"
 #include "Assets/Meta/MetaFile.h"
@@ -90,6 +91,10 @@ struct SCaches
 
 [[nodiscard]] FString MakeActionKey (const SLifecycleAction& Action)
 {
+	if (Action.Kind == ELifecycleAction::PinRow)
+	{
+		return FString::Format("{}|{}|{}|{:016x}", enum_::ToString(Action.Kind), Action.Path, Action.Row, Action.Pin);
+	}
 	return FString::Format("{}|{}|{}", enum_::ToString(Action.Kind), Action.Path, Action.ToPath);
 }
 
@@ -2490,6 +2495,22 @@ std::vector<SLifecycleAction> CAssetRepairs::GetFixIts (const SDiagnostic& Probl
 	case Meta006: take(impl.FixIts, { FixMetaCase }); break;
 	case Meta008: take(impl.FixIts, { RestoreMeta, CreateMeta, MoveMeta }); break;
 	case Meta009: take(impl.FixIts, { MoveMeta }); break;
+	case Ref002:
+	{
+		// The registry's problem carries its pin as data (FindRowPinFix checks it against the live view); a CSV table's
+		// rows take no `$id`, so only a `.frt` table offers it.
+		const std::optional<SRowPinFix> pin = FindRowPinFix(impl.Desc.Host->GetLiveView(), Problem);
+		if (pin.has_value() && IsDocumentPath(pin->Table))
+		{
+			SLifecycleAction action;
+			action.Kind = PinRow;
+			action.Path = pin->Table;
+			action.Row = pin->Row;
+			action.Pin = pin->Pin;
+			found.push_back(std::move(action));
+		}
+		break;
+	}
 	case Vcs002:
 	{
 		std::vector<SLifecycleAction> refused;
@@ -2497,7 +2518,7 @@ std::vector<SLifecycleAction> CAssetRepairs::GetFixIts (const SDiagnostic& Probl
 		{
 			refused.push_back(entry.Action);
 		}
-		take(refused, { CreateMeta, RestoreMeta, MoveMeta, FixMetaCase, ReGuid, KeepAliasB });
+		take(refused, { CreateMeta, RestoreMeta, MoveMeta, FixMetaCase, ReGuid, KeepAliasB, PinRow });
 		break;
 	}
 	default: break;

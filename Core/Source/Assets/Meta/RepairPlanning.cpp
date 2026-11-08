@@ -9,6 +9,7 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Registry/RegistryView.h"
@@ -191,6 +192,13 @@ private:
  * before "Rock.png"). An alias of one loser that another loser references (a `$asset` of a consolidated GUID B, copied
  * along with B's winner) is mapped to the first loser's new GUID, so a copied folder still references its copies; an
  * alias two losers carry is nobody's in the set and stays unmapped.
+ *
+ * A loser whose source is a `.frt` document gets the same map applied to the `$asset` of every reference it holds (M5,
+ * decision 15; DocumentWriters.h), as a step of the same op, so a copied folder of documents references its copies after
+ * the rewrite as its metas do. Only the GUID changes: every other byte of each reference map stays as read (the document
+ * is emitted canonically, through EmitDocument). A document written by a newer build (TYPE005) or that cannot be read is
+ * left as it is, with a warning, while its meta still takes its new GUID. A CSV table's cells hold no GUID: its dedupe is
+ * the meta alone.
  */
 bool PlanReGuids (const CAssetWriter& Writer, std::span<const SLifecycleAction> Actions, SAssetOp& OutOp, std::vector<SDiagnostic>& OutProblems)
 {
@@ -260,6 +268,7 @@ bool PlanReGuids (const CAssetWriter& Writer, std::span<const SLifecycleAction> 
 		}
 	}
 
+	std::vector<SDiagnostic> warnings;   // documents left as they are; added after the errors
 	for (size_t i = 0u; i < Actions.size(); ++i)
 	{
 		if (!losers[i].bOk)
@@ -299,8 +308,27 @@ bool PlanReGuids (const CAssetWriter& Writer, std::span<const SLifecycleAction> 
 		}
 		OutOp.Steps.push_back(MakeRewrite(action.Path, text, losers[i].Read));
 		OutOp.PlannedGuids.push_back(newGuids[i]);
+		if (const FStringView source = GetAssetOf(action.Path); IsDocumentPath(source) && Writer.GetMounts() != nullptr && IsInWriter(Writer, source))
+		{
+			std::optional<SAssetOpStep> document;
+			std::vector<SDiagnostic> refused;
+			(void)PlanDocumentGuidRemap(*Writer.GetMounts(), source, map, document, refused);
+			for (SDiagnostic& problem : refused)
+			{
+				// A warning: the meta's re-GUID goes on without it, and a planning error would hold the whole op back.
+				problem.Severity = problem.Severity == ESeverity::Error ? ESeverity::Warning : problem.Severity;
+				warnings.push_back(std::move(problem));
+			}
+			if (document.has_value())
+			{
+				OutOp.Steps.push_back(std::move(*document));
+			}
+		}
 	}
-	return OutProblems.size() == problemsBefore || !OutOp.Steps.empty();
+	OutProblems.insert(OutProblems.end(), std::make_move_iterator(warnings.begin()), std::make_move_iterator(warnings.end()));
+	const bool bErrors = std::any_of(OutProblems.begin() + static_cast<ptrdiff_t>(problemsBefore), OutProblems.end(),
+		[] (const SDiagnostic& Problem) { return Problem.Severity == ESeverity::Error; });
+	return !bErrors || !OutOp.Steps.empty();
 }
 
 bool PlanRestore (const CAssetWriter& Writer, const CRegistryView& View, const SLifecycleAction& Action, SAssetOp& OutOp,
@@ -453,6 +481,8 @@ bool PlanRepairOp (const CAssetWriter& Writer, const CRegistryView& View, std::s
 		return PlanMove(Writer, action, "fix-meta-case", OutOp, OutProblems);
 	case ELifecycleAction::KeepAliasB:
 		return PlanKeepAlias(Writer, View, action, OutOp, OutProblems);
+	case ELifecycleAction::PinRow:
+		return PlanRowPin(Writer, action.Path, action.Row, action.Pin, OutOp, OutProblems);
 	case ELifecycleAction::ReGuid:
 		break;
 	}

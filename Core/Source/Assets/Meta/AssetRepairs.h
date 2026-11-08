@@ -253,7 +253,9 @@ public:
 	bool Settle (uint64 NowMs, double TimeoutSeconds = 30.0);
 	// AssetTool verbs: synchronous, with no delays.
 	[[nodiscard]] SRepairReport RunNow (const SRepairOptions& Options);
-	// Fix-its are not stored on a diagnostic: the panel and `validate --fix` ask here, and apply with ApplyFix.
+	// Fix-its are not stored on a diagnostic: the panel and `validate --fix` ask here, and apply with ApplyFix. Besides the
+	// lifecycle's own, a REF002 offers its row pin (PinRow) when FindRowPinFix reads one from it against the live view and
+	// the table is a `.frt` document (a CSV row keeps its id through the meta's SubAssets.Renamed, which a person writes).
 	[[nodiscard]] std::vector<SLifecycleAction> GetFixIts (const SDiagnostic& Problem) const;
 	[[nodiscard]] SRepairReport ApplyFix (const SLifecycleAction& FixIt);
 	// The outcome of the fix ApplyFix queued as Ticket (SRepairReport::Ticket); OutMessage: why it was refused or not applied.
@@ -293,16 +295,18 @@ private:
  *   ReGuid        WriteFile of each loser's meta with its new GUID and without Aliases, FormerPaths or FormerNames (the
  *                 winner keeps the redirects), the map applied to every `$asset` under SubAssets (Remap), emitted
  *                 canonically; another loser's alias maps to that loser's new GUID; a loser whose meta no longer parses
- *                 is left out
+ *                 is left out; a loser that is a `.frt` document is
+ *                 rewritten with the same map (PlanDocumentGuidRemap)
  *   KeepAliasB    WriteFile of the broken meta as the METAS copy of the kept GUID (or a minimal meta without one), with
  *                 the other GUIDs in its Aliases
+ *   PinRow        WriteFile of the `.frt` table with `$id` in the row (PlanRowPin, DocumentWriters.h): REF002's fix-it
  */
 [[nodiscard]] FRT_CORE_API bool PlanRepairOp (const CAssetWriter& Writer, const CRegistryView& View, std::span<const SLifecycleAction> Actions,
 	SAssetOp& OutOp, std::vector<SDiagnostic>& OutProblems);
 
 // Applies Map (old GUID -> new GUID) to the `$asset` of every reference under a meta's SubAssets. True when anything
-// changed. A loser's Aliases are dropped, not mapped (PlanRepairOp). In M4 the map reaches metas only; documents' `$asset`
-// and `base:` arrive with M5 (edit [73]).
+// changed. A loser's Aliases are dropped, not mapped (PlanRepairOp). A loser that is a `.frt` document gets the same map
+// through RemapDocumentGuids (DocumentWriters.h, M5); `base:` remapping arrives with M7 (edit [73]).
 FRT_CORE_API bool ApplyGuidRemap (SAssetMeta& Meta, std::span<const std::pair<SGuid, SGuid>> Map);
 
 /**

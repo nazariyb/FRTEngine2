@@ -1167,15 +1167,75 @@ TEST_F(AssetToolRegistryTest, QueryPrintsTheMatchingRecordsAndPositionsItsErrors
 	EXPECT_EQ(typo.ExitCode, 2);
 	EXPECT_TRUE(typo.Errors.Contains("query: no option '--limt=1'")) << typo.Errors.CStr();
 
+	// --rows matches rows (a texture is none), with the rows' default columns.
 	const test::SProcessResult rows = RunOnProject({ "query", "type:Texture", "--rows" });
 	EXPECT_EQ(rows.ExitCode, 0) << rows.Errors.CStr();
-	EXPECT_TRUE(rows.Errors.Contains("M5")) << rows.Errors.CStr();
+	EXPECT_FALSE(rows.Errors.Contains("M5")) << rows.Errors.CStr();
+	EXPECT_TRUE(rows.Output.StartsWith("$Name  $Path")) << rows.Output.CStr();
 	EXPECT_TRUE(rows.Output.Contains("0 of 0 record(s)")) << rows.Output.CStr();
 
 	// No mount: no project here, no --engine.
 	const test::SProcessResult noProject = Run({ "query", "type:Texture" });
 	EXPECT_EQ(noProject.ExitCode, 2);
 	EXPECT_TRUE(noProject.Errors.Contains("query: no project")) << noProject.Errors.CStr();
+}
+
+// M5's document verbs on a project whose game module is not built (piece N5b): query --rows lists a table's rows, which a
+// table of an unregistered row type keeps schema-free; validate --ci passes with one TYPE001 info for the documents it
+// could not check, never an error; resave --redirected rewrites nothing it cannot write canonically, and its other
+// modes refuse what they cannot do (an unknown type, --references until M7).
+TEST_F(AssetToolRegistryTest, TheDocumentVerbsRunWithoutTheGameModule)
+{
+	WriteText(ProjectDir / "Content" / "Data" / "Loot.frt", "$type: frt.DataTable\n$rowType: Game.LootRow\nRows:\n  Coins: { Gold: 3 }\n"
+		"  Gems: { Gold: 9 }\n");
+	WriteText(ProjectDir / "Content" / "Data" / "Loot.frt.meta", "FormatVersion: 1\nGuid: 8f3b4a5c6d7e4f809a1b2c3d4e5f6071\n");
+
+	const test::SProcessResult rows = RunOnProject({ "query", "table:Loot", "--rows", "--json" });
+	ASSERT_EQ(rows.ExitCode, 0) << rows.Errors.CStr();
+	std::vector<FString> names;
+	for (const reflect::CDataTree& line : ParseJsonLines(rows.Output))
+	{
+		if (!JsonText(line, "name").IsEmpty())
+		{
+			names.push_back(JsonText(line, "name"));
+			EXPECT_EQ(JsonText(line, "path"), "/Project/Data/Loot.frt#" + names.back()) << rows.Output.CStr();
+		}
+	}
+	std::sort(names.begin(), names.end());
+	EXPECT_EQ(names, (std::vector<FString> { "Coins", "Gems" })) << rows.Output.CStr();
+
+	// The fixture's unclaimed note is a RULE002 warning, which --ci counts: gone, the project is clean but for infos.
+	std::error_code ec;
+	std::filesystem::remove(ProjectDir / "Content" / "Notes" / FStringView("нотатки.txt").ToPath(), ec);
+	const test::SProcessResult validated = RunOnProject({ "validate", "--ci", "--json" });
+	EXPECT_EQ(validated.ExitCode, 0) << validated.Output.CStr() << validated.Errors.CStr();
+	uint32 infos = 0u;
+	for (const reflect::CDataTree& line : ParseJsonLines(validated.Output))
+	{
+		if (JsonText(line, "kind") == "problem" && JsonText(line, "code") == "TYPE001")
+		{
+			EXPECT_EQ(JsonText(line, "severity"), "info") << validated.Output.CStr();
+			EXPECT_EQ(JsonText(line, "subject"), "/Project");
+			const FString message = JsonText(line, "message");
+			EXPECT_TRUE(message.StartsWith("game module not loaded (the game module AssetToolTest is not built")) << message.CStr();
+			EXPECT_TRUE(message.Contains("): 1 document not checked")) << message.CStr();
+			++infos;
+		}
+	}
+	EXPECT_EQ(infos, 1u) << "once, never per document: " << validated.Output.CStr();
+
+	const test::SProcessResult redirected = RunOnProject({ "resave", "--redirected", "--json" });
+	EXPECT_EQ(redirected.ExitCode, 0) << redirected.Output.CStr() << redirected.Errors.CStr();
+	EXPECT_TRUE(redirected.Output.Contains("\"kind\":\"summary\",\"verb\":\"resave\",\"mode\":\"--redirected\",\"rewritten\":0"))
+		<< redirected.Output.CStr();
+	EXPECT_TRUE(redirected.Errors.Contains("is not built")) << redirected.Errors.CStr();
+
+	const test::SProcessResult unknown = RunOnProject({ "resave", "--type=Game.LootRow" });
+	EXPECT_EQ(unknown.ExitCode, 2) << unknown.Output.CStr();
+	EXPECT_TRUE(unknown.Errors.Contains("resave --type: no reflected type 'Game.LootRow'")) << unknown.Errors.CStr();
+	const test::SProcessResult later = RunOnProject({ "resave", "--references" });
+	EXPECT_EQ(later.ExitCode, 2);
+	EXPECT_TRUE(later.Errors.Contains("arrives with M7")) << later.Errors.CStr();
 }
 
 // refs and referencers list edges with their flags and field paths; an asset that names no record, or several, is a

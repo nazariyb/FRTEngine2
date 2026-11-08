@@ -13,6 +13,8 @@
 #include "Engine/Automation.h"
 #include "Engine/Engine.h"
 #include "Engine/GameModule.h"
+#include "Engine/ProjectSchema.h"
+#include "Assets/AssetRegistry.h"
 #include "Containers/WideString.h"
 #include "Platform/Platform.h"
 #include "Project/Project.h"
@@ -48,6 +50,15 @@ void TellNewerEngine (FStringView Title, FStringView ProjectName, FStringView No
 
 int RunEditorFor (CEngine& Engine)
 {
+	// The project's JSON Schema of .frt documents follows its game types (design §6.8): the project's owner writes
+	// Local/Schemas/frt.schema.json now and after every module reload that changed a type; a guest, a read-only editor and
+	// a scripted run never do (CProjectSchemaHook).
+	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	CProjectSchemaHook schemaHook({ paths::GetProjectDir(), &Engine.GetGameModule(),
+		registry != nullptr && registry->IsWriter() ? assets::EOwnerRole::Writer : assets::EOwnerRole::ReadOnly,
+		CAutomation::IsScriptedRun(Engine.GetConfig()) });
+	(void)schemaHook.Refresh();
+
 	// Destroyed before the engine unloads the module: the edited world holds code from it. The
 	// editor has the engine reload the module when a newer build appears.
 	CEditor editor(Engine);
