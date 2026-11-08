@@ -2869,8 +2869,11 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	 * Gate: the meta repairs' job in flight (a run of the lifecycle, or the ops it planned) finishes before the barrier's
 	 * drain. Its completion is what clears the repairs' working flag and applies what the job wrote (Meta/AssetRepairs.h);
 	 * a drain that destroyed it would leave the repairs working for good - no run ever again, and ShutDown waiting for
-	 * it. Only completions are pumped, no registry Pump, so nothing new starts: a run, then at most the ops it planned,
-	 * each a finite job. A wait of more than 2 s says so once in the log.
+	 * it. With no job in flight it pumps nothing: the pool's completions - some may be the module's code - are the
+	 * drain's to destroy unrun (§6.7 step 3). While a job is in flight, completions are pumped (no registry Pump) until
+	 * it is done: any completion due runs then, the module's too, and whatever work they submit is dropped by the drain
+	 * that follows. The repairs' job is a run, then at most the ops it planned, each a finite job. A wait of more than
+	 * 2 s says so once in the log.
 	 */
 	void FinishRepairsInFlight ()
 	{
@@ -2882,6 +2885,10 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		bool bLogged = false;
 		for (;;)
 		{
+			if (!Repairs->IsWorking())
+			{
+				return;
+			}
 			Pool.PumpCompletions();
 			if (!Repairs->IsWorking())
 			{

@@ -405,6 +405,58 @@ TEST(GameModule, TheAssetRegistryFinishesItsRepairsRunAtGateBeforeTheBarrierDrai
 	EXPECT_EQ(result.Output.Replace("\r\n", "\n"), "working before 1 after 0\nshut down\n") << result.Errors.CStr();
 }
 
+// With the meta repairs idle, the registry's Gate waits for nothing and runs nothing: a pool completion waiting for the
+// pump - the module's code, for all the registry knows - is destroyed unrun by the barrier's drain (§6.7 step 3), never
+// run at the registry's Gate.
+TEST(GameModule, TheAssetRegistrysGateRunsNoPoolCompletionWhenItsRepairsAreIdle)
+{
+	const test::rules::CRulesTree tree("Ремонт без роботи");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Тека/Нотатка.txt");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	test::CRecordingVcsProvider vcs;
+	assets::SLifecycleDesc lifecycle;
+	lifecycle.Providers = { { assets::ProjectMountId, &vcs } };
+	lifecycle.ProjectSalt = "idle-repairs";
+	lifecycle.bRepairs = true;
+	assets::SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const assets::CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	desc.bWriter = true;
+	desc.bLoadSnapshots = false;
+	desc.bSnapshotAtShutDown = false;
+	desc.Lifecycle = &lifecycle;
+	assets::CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	assets::CAssetRepairs* repairs = registry.GetRepairs();
+	ASSERT_NE(repairs, nullptr);
+	ASSERT_TRUE(registry.WaitForInitialScan(30.0));
+	ASSERT_TRUE(repairs->Settle(assets::GetLifecycleNowMs(), 30.0));
+	ASSERT_TRUE(pool.PumpUntil([&] { return pool.IsIdle(); }, 30.0));
+	ASSERT_FALSE(repairs->IsWorking());
+
+	bool bCompletionRan = false;
+	std::atomic<bool> bWorked = false;
+	pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&bWorked] { bWorked.store(true); },
+		[&bCompletionRan] { bCompletionRan = true; });
+	// The task ended and handed its completion over in one step (WorkerPool.cpp RunTask): its worker is idle.
+	ASSERT_TRUE(test::WaitUntil([&]
+		{
+			const jobs::SWorkerPoolStats stats = pool.GetStats();
+			return bWorked.load() && stats.Running == 0u && stats.CompletionsWaiting >= 1u;
+		}, std::chrono::seconds(30)));
+
+	static const uint8 fakeImage[16] = {};
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [&pool] { pool.CancelAllAndDrain(); };
+	platform::RunModuleRelease(platform::SModuleImage { fakeImage, fakeImage + sizeof(fakeImage) }, steps);
+	pool.BumpEpoch();
+	pool.PumpCompletions();
+	EXPECT_FALSE(bCompletionRan) << "the registry's Gate pumped the pool's completions with its repairs idle";
+	registry.ShutDown();
+}
+
 #if FRT_MONOLITHIC
 
 // Release links Core-Test without a game: FrtCreateGame, FrtGameModuleAbi, FrtGameModuleName and FrtRegisterGameTypes
