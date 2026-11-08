@@ -342,6 +342,10 @@ public:
 	// The snapshot file this registry writes as a writer (and reads as anyone).
 	[[nodiscard]] const std::filesystem::path& GetSnapshotPath () const noexcept;
 
+	// Core-Test only: Hook runs on the worker at the start of every file's Analyze (code of a test module in flight while a
+	// module barrier runs); null removes it. Owner thread.
+	void SetAnalyzeHookForTest (void (*Hook) (FStringView MountPath));
+
 	struct SImpl;
 
 private:
@@ -357,9 +361,7 @@ private:
 	// Every read of the meta at MountPath fails as for a file that cannot be opened (no access, an I/O error). Owner
 	// thread, before Start.
 	void SetMetaUnreadableForTest (FString MountPath);
-	// Hook runs on the worker at the start of every file's Analyze (Core-Test: code of a test module in flight while a
-	// module barrier runs). Owner thread, before Start or while idle.
-	void SetAnalyzeHookForTest (void (*Hook) (FStringView MountPath));
+
 
 	std::unique_ptr<SImpl> Impl;
 };

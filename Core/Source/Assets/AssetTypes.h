@@ -150,16 +150,20 @@ FRT_CORE_API void RegisterCoreAssetTypes (CAssetTypeRegistry& Registry);
  * stub (whose records keep their tags, §6.7). Builtins, enums, containers and references are not record types.
  */
 [[nodiscard]] FRT_CORE_API bool IsRecordType (reflect::TypeId Type) noexcept;
+// A record type a module (or Core) has registered now, not a released module's stub: what a stored name binds to.
+[[nodiscard]] FRT_CORE_API bool IsBoundRecordType (reflect::TypeId Type) noexcept;
 // Its tag keys in column order (STypeInfo::TagKeys); empty for a type that is not a record type.
 [[nodiscard]] FRT_CORE_API std::span<const reflect::STagKeyInfo> GetTagKeys (reflect::TypeId Type) noexcept;
 // The index of the key in GetTagKeys(Type) under the portable fold; nullopt when the type has no such key.
 [[nodiscard]] FRT_CORE_API std::optional<uint32> FindTagKey (reflect::TypeId Type, FStringView KeyName) noexcept;
 /**
  * The TagSchemaHash of a type's table (§5.2, §5.3; snapshots store it per type table): XXH3 of, per tag key in column
- * order, its name, ETagType, ETagFlags, unit and, for an Enum key, its enum's (name, value) table; then the type's
- * DefaultsHash; then its CodeStamp when its code closure declares functions (upgraders, computed tags, validators), so a
- * rebuilt module re-gathers only those types. No TypeId enters it, so it is the same in every process with the same
- * type set. 0 for a type that is not a record type.
+ * order, its name, ETagType, ETagFlags, unit and, for an Enum key, its enum's (name, value) table; then what the type's
+ * DefaultsHash covers except type names - its default value image and the version and upgrader versions of each type of
+ * its code closure - so a rename through FormerTypeNames keeps the table; then its CodeStamp when its code closure
+ * declares functions (upgraders, computed tags, validators), so a rebuilt module re-gathers only those types. No TypeId
+ * and no type name enters it, so it is the same in every process with the same type set. 0 for a type that is not a
+ * record type.
  */
 [[nodiscard]] FRT_CORE_API uint64 ComputeTagSchemaHash (reflect::TypeId Type) noexcept;
 // The reflected type of an asset type's own name (frt.Texture's frt.Texture); InvalidTypeId for frt.DataAsset and any

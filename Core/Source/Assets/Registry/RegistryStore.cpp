@@ -4120,7 +4120,7 @@ public:
 		for (uint32 i = 0u; i < before.Types.size(); ++i)
 		{
 			const reflect::TypeId type = reflect::CTypeRegistry::Get().Find(before.Types[i].Name).Type;
-			if (IsRecordType(type))
+			if (IsBoundRecordType(type))
 			{
 				typeOf[i] = ComputeTagSchemaHash(type) == before.Types[i].TagSchemaHash ? static_cast<int32>(type) : -2;
 			}

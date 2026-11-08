@@ -2470,8 +2470,15 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		if (pass.bLostInRelease && !bStopping)
 		{
 			// A module barrier dropped its work (§6.7): the subtree is scanned again, which analyzes what the dropped work
-			// would have (its files' rows went with their results, so they look changed).
-			LostInRelease.emplace_back(pass.Mount, pass.Root, pass.bReEvaluateAll);
+			// would have (its files' rows went with their results, so they look changed) - once the barrier is over.
+			if (bReleasing)
+			{
+				LostInRelease.emplace_back(pass.Mount, pass.Root, pass.bReEvaluateAll);
+			}
+			else
+			{
+				RequestScan(pass.Mount, pass.Root.View(), pass.bReEvaluateAll);
+			}
 		}
 		std::vector<FString> dirty = std::move(it->second.Dirty);
 		Passes.erase(it);

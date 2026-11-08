@@ -879,7 +879,7 @@ SImageTypes ResolveImageTypes (const SRegistryImage& Image)
 	{
 		const FStringView name = Image.TypeNames[i];
 		const bool bPending = i < Image.TypeSchemas.size() && Image.TypeSchemas[i].bPending;
-		if (const reflect::STypeLookup found = types.Find(name); !bPending && IsRecordType(found.Type))
+		if (const reflect::STypeLookup found = types.Find(name); !bPending && IsBoundRecordType(found.Type))
 		{
 			out.Reflected[i] = found.Type;
 		}

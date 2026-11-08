@@ -286,6 +286,11 @@ bool IsRecordType (reflect::TypeId Type) noexcept
 	return GetRecordTypeInfo(Type) != nullptr;
 }
 
+bool IsBoundRecordType (reflect::TypeId Type) noexcept
+{
+	return IsRecordType(Type) && reflect::CTypeRegistry::Get().IsBound(Type);
+}
+
 std::span<const reflect::STagKeyInfo> GetTagKeys (reflect::TypeId Type) noexcept
 {
 	const reflect::STypeInfo* info = GetRecordTypeInfo(Type);
@@ -337,7 +342,25 @@ uint64 ComputeTagSchemaHash (reflect::TypeId Type) noexcept
 			}
 		}
 	}
-	AppendBytes(bytes, info->Schema.DefaultsHash.Bytes, sizeof(info->Schema.DefaultsHash.Bytes));
+	// The defaults as DefaultsHash covers them, without its type names (a rename must not re-gather): the image, then the
+	// version and upgrader versions of each type of the code closure, in closure order.
+	const uint32 imageBytes = static_cast<uint32>(info->DefaultImage.size());
+	AppendBytes(bytes, &imageBytes, sizeof(imageBytes));
+	AppendBytes(bytes, info->DefaultImage.data(), info->DefaultImage.size());
+	const uint32 closure = static_cast<uint32>(info->CodeTypeClosure.size());
+	AppendBytes(bytes, &closure, sizeof(closure));
+	for (const reflect::TypeId member : info->CodeTypeClosure)
+	{
+		const reflect::STypeInfo* node = types.Get(member);
+		const uint32 version = node != nullptr ? node->Version : 0u;
+		const uint32 upgrades = node != nullptr ? static_cast<uint32>(node->UpgradeVersions.size()) : 0u;
+		AppendBytes(bytes, &version, sizeof(version));
+		AppendBytes(bytes, &upgrades, sizeof(upgrades));
+		for (uint32 u = 0u; u < upgrades; ++u)
+		{
+			AppendBytes(bytes, &node->UpgradeVersions[u], sizeof(uint32));
+		}
+	}
 	if (info->bHasFunctions)
 	{
 		AppendBytes(bytes, info->Schema.CodeStamp.Bytes, sizeof(info->Schema.CodeStamp.Bytes));

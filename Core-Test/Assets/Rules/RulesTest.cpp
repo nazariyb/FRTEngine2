@@ -21,7 +21,29 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/Platform.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Reflect/ReflectMacros.h"
+#include "Reflect/ScopedTestTypes.h"
 #include "Reflect/TypeRegistry.h"
+
+// Reflected types for the Types lists (M5): a base, a type derived from it, and an unrelated one.
+namespace rulestypes
+{
+struct SItem { int32 Price = 1; };
+struct SSword : SItem { int32 Edge = 2; };
+struct SShield { int32 Block = 3; };
+}
+FRT_DECLARE_TYPE(rulestypes::SItem, "RulesTest.Item");
+FRT_DECLARE_TYPE(rulestypes::SSword, "RulesTest.Sword");
+FRT_DECLARE_TYPE(rulestypes::SShield, "RulesTest.Shield");
+FRT_REFLECT_STRUCT(rulestypes::SItem, meta::DataAsset)
+	FRT_FIELD(Price)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(rulestypes::SSword, meta::DataAsset, meta::Base<rulestypes::SItem>())
+	FRT_FIELD(Edge)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(rulestypes::SShield, meta::DataAsset)
+	FRT_FIELD(Block)
+FRT_REFLECT_END()
 
 using namespace frt;
 using namespace frt::assets;
@@ -960,6 +982,38 @@ TEST(RulesEngine, TypesAndValidationFollowTheChain)
 	facts.Type = reflect::core_types::Get().Model;
 	const SRuleExplanation explanation = engine.Explain(*onlyTextures, "/Project/Ui/Cursor.gltf", facts);
 	EXPECT_FALSE(explanation.bTypeIncluded);
+}
+
+TEST(RulesEngine, TypesListsMatchReflectedTypesByNameWithTheirDerivedTypes)
+{
+	// The rule files are read before the types register (a game module loaded later, M5): a name that matched nothing
+	// then matches once its type registers, and a type derived from a listed one (its Base chain) is listed with it.
+	SEngineFixture fixture("TypesReflected");
+	fixture.Tree.WriteEngineRules("FormatVersion: 1\n");
+	fixture.Tree.WriteProjectRules("FormatVersion: 1\nTypes:\n  Exclude: [ RulesTest.Item ]\n");
+	CRulesEngine& engine = fixture.Start();
+	const auto project = fixture.Open("/Project");
+	const test::CScopedTestTypes types { test::TypeDescOf<rulestypes::SItem>(), test::TypeDescOf<rulestypes::SSword>(),
+		test::TypeDescOf<rulestypes::SShield>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId item = test::CScopedTestTypes::Find<rulestypes::SItem>();
+	const reflect::TypeId sword = test::CScopedTestTypes::Find<rulestypes::SSword>();
+	const reflect::TypeId shield = test::CScopedTestTypes::Find<rulestypes::SShield>();
+	EXPECT_FALSE(engine.IsTypeIncluded(*project, item));
+	EXPECT_FALSE(engine.IsTypeIncluded(*project, sword)) << "derived types included (its Base is listed)";
+	EXPECT_TRUE(engine.IsTypeIncluded(*project, shield));
+	EXPECT_TRUE(engine.IsTypeIncluded(*project, reflect::core_types::Get().Texture));
+
+	// Read while the types are registered: a short name resolves (written canonically), and Include admits only it.
+	const auto shields = fixture.Enter(project, "/Project/Shields", FStringView("FormatVersion: 1\nTypes: { Include: [ Shield ] }\n"));
+	EXPECT_TRUE(engine.IsTypeIncluded(*shields, shield));
+	EXPECT_FALSE(engine.IsTypeIncluded(*shields, reflect::core_types::Get().Texture));
+	EXPECT_FALSE(engine.IsTypeIncluded(*shields, sword)) << "the outer Exclude still wins";
+
+	// The filter's part of the AnalyzeStamp hashes the lists as written, never TypeIds: the same in every process.
+	EXPECT_NE(engine.GetAnalyzeFilterHash(*project), 0u);
+	EXPECT_EQ(engine.GetAnalyzeFilterHash(*project), engine.GetAnalyzeFilterHash(*fixture.Open("/Project")));
+	EXPECT_NE(engine.GetAnalyzeFilterHash(*shields), engine.GetAnalyzeFilterHash(*project));
 }
 
 TEST(RulesEngine, ExplainNamesWhatExcludedAFile)

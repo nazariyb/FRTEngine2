@@ -28,7 +28,7 @@ using namespace frt::test_game;
  *	- default  TestGame.Weapon's Damage default is 11 instead of 10 (DefaultsHash and TagSchemaHash change);
  *	- insert   TestGame.Inserted is registered before the others, so in a fresh process every game TypeId moves by one;
  *	- renamed  TestGame.Weapon is registered as TestGame.Blaster with FormerTypeNames("TestGame.Weapon");
- *	- layout   TestGame.Weapon's C++ members in another order (LayoutHash only: the same schema, defaults and tags);
+ *	- layout   TestGame.Weapon's fields behind two FRT_TRANSIENT members (LayoutHash only: the same schema, defaults and tags);
  *	- field    TestGame.Weapon gains a searchable field, Weight (its TagSchemaHash changes, no other type's does).
  */
 namespace frt::test_game::types
@@ -73,25 +73,12 @@ struct SWeapon { FRT_TEST_WEAPON_MEMBERS(10) };
 struct SWeaponDefault { FRT_TEST_WEAPON_MEMBERS(11) };
 struct SBlaster { FRT_TEST_WEAPON_MEMBERS(10) };
 struct SWeaponField { FRT_TEST_WEAPON_MEMBERS(10) int32 Weight = 5; };
-// The same fields, the C++ members in another order (the descriptor lists them in the base order).
+// The same fields behind 16 bytes of runtime-only state (FRT_TRANSIENT): every offset moves, the schema does not.
 struct SWeaponLayout
 {
-	assets::TSoftRowRef<SAmmoRow> SpareAmmo;
-	assets::TSoftRowRef<SAmmoRow> Ammo;
-	assets::TSoftAssetRef<SDataTableTarget> Table;
-	assets::TSoftAssetRef<SInputActionTarget> InputAction;
-	assets::TSoftAssetRef<SInputActionMapTarget> InputMap;
-	assets::TSoftAssetRef<SUnknownTarget> Unknown;
-	assets::TAssetRef<SRawTarget> Raw;
-	assets::TSoftAssetRef<graphics::SMaterial> Material;
-	assets::TAssetRef<graphics::SMesh> Mesh;
-	assets::TSoftAssetRef<graphics::SRenderModel> Model;
-	assets::TAssetRef<graphics::STexture> Icon;
-	SColor Tint;
-	math::STransform Muzzle;
-	EDamage DamageType = EDamage::Kinetic;
-	float RoundsPerMinute = 600.f;
-	int32 Damage = 10;
+	uint64 RuntimeCache0 = 0u;
+	uint64 RuntimeCache1 = 0u;
+	FRT_TEST_WEAPON_MEMBERS(10)
 };
 #undef FRT_TEST_WEAPON_MEMBERS
 
@@ -178,6 +165,8 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(frt::test_game::types::SWeaponLayout, meta::Primary("Weapon"), meta::Version(2),
 	meta::Upgrade(1, &frt::test_game::types::UpgradeWeaponV1),
 	meta::ComputedTag<&frt::test_game::types::ComputeDps<frt::test_game::types::SWeaponLayout>>("DPS"))
+	FRT_TRANSIENT(RuntimeCache0)
+	FRT_TRANSIENT(RuntimeCache1)
 	FRT_TEST_WEAPON_FIELDS
 FRT_REFLECT_END()
 

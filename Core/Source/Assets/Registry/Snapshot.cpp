@@ -58,11 +58,12 @@ constexpr size_t SectionSlot (ESnapshotSection Section) noexcept { return static
 
 [[nodiscard]] size_t AlignUp16 (size_t Value) noexcept { return (Value + 15u) & ~size_t(15u); }
 
-// The record type a stored type name names in this process (FormerTypeNames honoured); InvalidTypeId when it lacks one.
+// The record type a stored type name names in this process (FormerTypeNames honoured; bound, not a released stub);
+// InvalidTypeId when it lacks one.
 reflect::TypeId FindRecordType (FStringView TypeName) noexcept
 {
 	const reflect::TypeId type = reflect::CTypeRegistry::Get().Find(TypeName).Type;
-	return IsRecordType(type) ? type : reflect::InvalidTypeId;
+	return IsBoundRecordType(type) ? type : reflect::InvalidTypeId;
 }
 
 bool HasKeys (FStringView TypeName) noexcept

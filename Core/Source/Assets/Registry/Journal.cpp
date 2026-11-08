@@ -248,7 +248,7 @@ bool ReadTypeNames (CByteReader& Reader, TDecodedTypes& Out)
 		{
 			return false;
 		}
-		if (const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(type.Name.Name); IsRecordType(found.Type))
+		if (const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(type.Name.Name); IsBoundRecordType(found.Type))
 		{
 			type.Reflected = found.Type;
 			type.bSameSchema = ComputeTagSchemaHash(found.Type) == type.Name.TagSchemaHash;
