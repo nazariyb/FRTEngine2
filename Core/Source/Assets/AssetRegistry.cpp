@@ -48,6 +48,50 @@ double MillisecondsSince (uint64 Start) noexcept
 	return platform::TimestampToMilliseconds(platform::ReadTimestamp() - Start);
 }
 
+/**
+ * Finds labels among Keys as a table record's sub-entries meet its tree's rows (the deferred step, decision 11): the next
+ * key in order first (Analyze registers a table's rows in its tree's order, so a record and its tree agree), else by a
+ * hash of the key, sorted when the first label comes out of order. Keys outlive the matcher.
+ */
+class CRowMatcher
+{
+public:
+	explicit CRowMatcher (std::vector<FStringView>&& Keys) noexcept : Keys(std::move(Keys)) {}
+
+	// Label's index in Keys, ~0u if absent. A duplicate key matches its next occurrence in order, else its first.
+	[[nodiscard]] uint32 Find (FStringView Label)
+	{
+		if (Next < Keys.size() && Keys[Next] == Label)
+		{
+			return Next++;
+		}
+		if (ByHash.empty() && !Keys.empty())
+		{
+			ByHash.reserve(Keys.size());
+			for (uint32 i = 0u; i < Keys.size(); ++i)
+			{
+				ByHash.emplace_back(HashExact(Keys[i]), i);
+			}
+			std::sort(ByHash.begin(), ByHash.end());
+		}
+		const uint64 hash = HashExact(Label);
+		for (auto it = std::lower_bound(ByHash.begin(), ByHash.end(), std::pair(hash, uint32(0u))); it != ByHash.end() && it->first == hash; ++it)
+		{
+			if (Keys[it->second] == Label)
+			{
+				Next = it->second + 1u;
+				return it->second;
+			}
+		}
+		return ~0u;
+	}
+
+private:
+	std::vector<FStringView> Keys;
+	std::vector<std::pair<uint64, uint32>> ByHash;
+	uint32 Next = 0u;
+};
+
 bool IsAtOrBelowAny (FStringView Path, std::span<const FString> Ancestors) noexcept
 {
 	return std::any_of(Ancestors.begin(), Ancestors.end(), [Path] (const FString& Ancestor) { return IsMountPathAtOrBelow(Path, Ancestor.View()); });
@@ -2957,6 +3001,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	 * again, once, when the barrier is over.
 	 */
 	static constexpr double DeferredSliceMs = 1.0;
+	// A table's follow-up of this many rows or more gets a slice of its own (RunDeferredSlice): about 0.7 us a row.
+	static constexpr uint32 OwnSlicePublishRows = 256u;
 
 	struct SDeferredRun
 	{
@@ -3089,16 +3135,20 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		{
 			// Only the rows Analyze registered (the record's sub-entries of the row type): a row the gatherer refused
 			// (ROW001, no map) gets no instance and no validator, as on a worker.
+			// Their labels straight from SUBENTRY (GetRecord would build each one's "path#label": 5,000 for a 5k-row
+			// table, in the frame that starts its step), matched to the tree's rows as PublishDeferred matches them.
 			const CRegistryView& view = Store->Live();
-			TStringMap<uint8> registered;
+			const SRegistryTables& tables = GetTables(view);
+			std::vector<FStringView> labels;
 			view.ForEachSubEntry(*record, [&] (SRecordId Sub)
 			{
-				SAssetData data;
-				if (view.GetRecord(Sub, data) && data.Type == run.Item.RowType)
+				const uint32 sub = Sub.Value & ~SubEntryBit;
+				if (view.IsValid(Sub) && tables.SubEntries.Type[sub] == run.Item.RowType)
 				{
-					registered.try_emplace(std::move(data.Name), uint8 { 1u });
+					labels.push_back(tables.Names.Get(tables.SubEntries.Key[sub]));
 				}
 			});
+			CRowMatcher registered(std::move(labels));
 			const reflect::HDataNode root = run.Item.Tree->GetRoot();
 			if (const reflect::HDataNode defaults = root.FindChild("Defaults"); defaults.IsMap() && defaults.GetCount() != 0u)
 			{
@@ -3108,7 +3158,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			{
 				for (const reflect::SDataChild& row : rows.GetChildren())
 				{
-					if (registered.find(FString(row.Key)) != registered.end())
+					if (registered.Find(row.Key) != ~0u)
 					{
 						run.Rows.push_back(row);
 					}
@@ -3139,7 +3189,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	/**
 	 * Runs the waiting steps for about BudgetMs (< 0: until none waits), at least one row or object per call. The records
 	 * finished in one call go into one follow-up delta, committed as the call ends: one journal append and one published
-	 * view per slice, not per record.
+	 * view per slice, not per record. A bounded call leaves the follow-up of a table of OwnSlicePublishRows rows or more
+	 * to the next call, which starts with it; an unbounded one publishes it at once.
 	 */
 	void RunDeferredSlice (double BudgetMs)
 	{
@@ -3150,11 +3201,11 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		const uint64 start = platform::ReadTimestamp();
 		const auto spent = [&] { return BudgetMs >= 0.0 && MillisecondsSince(start) >= BudgetMs; };
 		SRegistryDelta batch;
-		RunDeferredSteps(spent, batch);
+		RunDeferredSteps(spent, BudgetMs >= 0.0, batch);
 		CommitDelta(std::move(batch));
 	}
 
-	void RunDeferredSteps (TFunctionRef<bool ()> Spent, SRegistryDelta& Batch)
+	void RunDeferredSteps (TFunctionRef<bool ()> Spent, bool bBounded, SRegistryDelta& Batch)
 	{
 		bool bDidOne = false;   // at least one row or object per call, also when a table resumes mid-way
 		while (HasDeferredWork())
@@ -3205,10 +3256,11 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 					RunDeferredObject(run, run.Item.RowType, std::span<const reflect::HDataNode>(layers, count), prefix.View(), run.RowTags[run.Next]);
 					bDidOne = true;
 				}
-				if (bDidOne)
+				if (bDidOne && bBounded && run.Rows.size() >= OwnSlicePublishRows)
 				{
-					// The follow-up of a table rebuilds and commits every row (about 3 ms for 5,000): in a frame of its
-					// own, not after a slice of rows (the next call starts with it).
+					// The follow-up of a table rebuilds and commits every row (3-4 ms for 5,000): in a slice of its own,
+					// not after a slice of rows (the next call starts with it). A small table's costs microseconds, so
+					// it follows its last row at once.
 					return;
 				}
 			}
@@ -3253,40 +3305,18 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		else
 		{
-			// Each sub-entry's row in Run.Rows: the next one in order (the record lists its rows as the tree does), else by
-			// a hash of the key (built at the first row out of order).
-			std::vector<std::pair<uint64, uint32>> rowsByHash;
-			uint32 next = 0u;
-			const auto findRow = [&] (FStringView Label) -> uint32
+			// Each sub-entry's row in Run.Rows.
+			std::vector<FStringView> keys;
+			keys.reserve(Run.Rows.size());
+			for (const reflect::SDataChild& row : Run.Rows)
 			{
-				if (next < Run.Rows.size() && Run.Rows[next].Key == Label)
-				{
-					return next++;
-				}
-				if (rowsByHash.empty())
-				{
-					rowsByHash.reserve(Run.Rows.size());
-					for (uint32 i = 0u; i < Run.Rows.size(); ++i)
-					{
-						rowsByHash.emplace_back(HashExact(Run.Rows[i].Key), i);
-					}
-					std::sort(rowsByHash.begin(), rowsByHash.end());
-				}
-				const uint64 hash = HashExact(Label);
-				for (auto it = std::lower_bound(rowsByHash.begin(), rowsByHash.end(), std::pair(hash, uint32(0u))); it != rowsByHash.end() && it->first == hash; ++it)
-				{
-					if (Run.Rows[it->second].Key == Label)
-					{
-						next = it->second + 1u;
-						return it->second;
-					}
-				}
-				return ~0u;
-			};
+				keys.push_back(row.Key);
+			}
+			CRowMatcher rows(std::move(keys));
 			for (SSubEntryDecl& sub : upsert.SubEntries)
 			{
 				sub.Flags = sub.Flags & ~ERecordFlags::TagsPending;
-				const uint32 row = sub.Type == Run.Item.RowType ? findRow(sub.Label) : ~0u;
+				const uint32 row = sub.Type == Run.Item.RowType ? rows.Find(sub.Label.View()) : ~0u;
 				if (row == ~0u)
 				{
 					continue;

@@ -5,8 +5,8 @@
 // the registry's main-thread step, on the owner thread, in slices of about 1 ms, each row once; a module barrier drops
 // a waiting step and runs it once under the new epoch; a re-gather after a TagSchemaHash change parses nothing (the
 // tree cache); a released type's documents keep their tags (StaleTags) until it returns; the folder's Validation
-// overrides reach the main-thread step's problems; that step skips the rows Analyze refused; TagsPending is journaled
-// StaleTags.
+// overrides reach the main-thread step's problems; that step skips the rows Analyze refused, gives each row its own
+// computed tags in either row order and publishes a small table with its last row; TagsPending is journaled StaleTags.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -16,6 +16,7 @@
 #include "TestCommon.h"
 #include "TestProcess.h"
 #include "Assets/Documents/DocumentTestTypes.h"
+#include "Assets/Registry/AssetRegistryTestAccess.h"
 #include "Assets/Registry/RegistryTestFixture.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Reflect/ScopedTestTypes.h"
@@ -25,6 +26,7 @@
 #include "Assets/AssetRegistry.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Registry/Journal.h"
+#include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/ModuleRelease.h"
@@ -523,6 +525,103 @@ TEST(DocumentRegistryTest, TheMainThreadStepSkipsTheRowsAnalyzeRefused)
 	EXPECT_TRUE(GetProblems(view, GearPath, Data007).empty()) << "the refused rows' levels are past the cap, but no row of theirs exists";
 	EXPECT_EQ(probe.GearComputes.load() - before, 1u) << "G1 alone";
 	EXPECT_EQ(GetIntTag(view, FindRow(view, GearPath, "G1"), "PartCount"), 0);
+	registry.ShutDown();
+}
+
+// The main-thread step gives each row its own computed tags whether the record lists its rows in its tree's order or not
+// (the step matches them in order, and by key where they disagree), and a small table's follow-up is published in the
+// frame that ran its last row, not one frame later (only a table of hundreds of rows gets a slice of its own for it).
+TEST(DocumentRegistryTest, TheMainThreadStepGivesEachRowItsOwnTagsInEitherRowOrderAndASmallTableSettlesWithItsLastRow)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<SGearRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId gearRow = test::CScopedTestTypes::Find<SGearRow>();
+	constexpr uint32 RowCount = 12u;
+	const test::rules::CRulesTree tree("Порядок рядків");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Data/Gear.frt", MakeGearTable(RowCount, ~0u).View());
+	SProbe& probe = GetProbe();
+	probe.SpinMicroseconds.store(0u);
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	CAssetRegistry registry(MakeDesc(tree, pool));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+
+	for (const bool bReversed : { false, true })
+	{
+		// Analyze's result as a worker queues it: the record TagsPending without PartCount, and a tree whose row i has
+		// (i * 3 + Shift) % 7 parts (neighbours differ, so a count on the wrong row shows).
+		const uint32 shift = bReversed ? 2u : 1u;
+		const auto partsOf = [shift] (uint32 Row) { return (Row * 3u + shift) % 7u; };
+		FString text("$type: frt.DataTable\n$rowType: DocTest.GearRow\nRows:\n");
+		for (uint32 i = 0u; i < RowCount; ++i)
+		{
+			text.AppendFormat("  Gear{:03}:\n    Parts: [", i);
+			for (uint32 p = 0u; p < partsOf(i); ++p)
+			{
+				text.AppendFormat("{}{}", p == 0u ? " " : ", ", p);
+			}
+			text += " ]\n    Level: 1\n";
+		}
+		auto document = std::make_shared<reflect::CDataTree>();
+		ASSERT_TRUE(reflect::ParseYaml(text.View(), *document));
+		SRegistryDelta delta;
+		SRecordUpsert& record = delta.RecordUpserts.emplace_back(MakeRecordUpsertFromView(registry.Live(), FindRecord(registry.Live(), GearPath)));
+		ASSERT_EQ(record.SubEntries.size(), RowCount);
+		record.Flags |= ERecordFlags::TagsPending;
+		for (SSubEntryDecl& sub : record.SubEntries)
+		{
+			sub.Flags |= ERecordFlags::TagsPending;
+			std::erase_if(sub.Tags, [] (const STagDecl& Tag) { return Tag.Key == "PartCount"; });
+		}
+		if (bReversed)
+		{
+			std::reverse(record.SubEntries.begin(), record.SubEntries.end());
+		}
+		SAssetRegistryTestAccess::QueueAnalyzed(registry, std::move(delta), GearPath, reflect::core_types::Get().DataTable, gearRow, std::move(document));
+
+		const uint32 before = probe.GearComputes.load();
+		bool bRanEveryRow = false;
+		bool bPublishedWithLastRow = false;
+		FString firstLabel;
+		ASSERT_TRUE(test::WaitUntil([&]
+		{
+			pool.PumpCompletions();
+			registry.Pump();
+			const SRecordId gear = FindRecord(registry.Live(), GearPath);
+			if (firstLabel.IsEmpty())
+			{
+				registry.Live().ForEachSubEntry(gear, [&] (SRecordId Sub)
+				{
+					SAssetData data;
+					if (firstLabel.IsEmpty() && registry.Live().GetRecord(Sub, data))
+					{
+						firstLabel = data.Name;
+					}
+				});
+			}
+			if (!bRanEveryRow && probe.GearComputes.load() - before == RowCount)
+			{
+				bRanEveryRow = true;
+				bPublishedWithLastRow = !HasAnyFlags(GetFlags(registry.Live(), gear), ERecordFlags::TagsPending);
+			}
+			return registry.IsIdle();
+		}, std::chrono::seconds(60)));
+		EXPECT_EQ(firstLabel, bReversed ? "Gear011" : "Gear000") << "the view lists the rows in the record's order";
+		EXPECT_TRUE(bRanEveryRow) << bReversed;
+		EXPECT_TRUE(bPublishedWithLastRow) << "a 12-row table's follow-up in the frame of its last row, reversed " << bReversed;
+		const CRegistryView& view = registry.Live();
+		EXPECT_FALSE(HasAnyFlags(GetFlags(view, FindRecord(view, GearPath)), ERecordFlags::TagsPending));
+		for (uint32 i = 0u; i < RowCount; ++i)
+		{
+			const SRecordId row = FindRow(view, GearPath, FString::Format("Gear{:03}", i).View());
+			EXPECT_EQ(GetIntTag(view, row, "PartCount"), static_cast<int64>(partsOf(i))) << "row " << i << ", reversed " << bReversed;
+			EXPECT_FALSE(HasAnyFlags(GetFlags(view, row), ERecordFlags::TagsPending)) << i;
+		}
+	}
 	registry.ShutDown();
 }
 
