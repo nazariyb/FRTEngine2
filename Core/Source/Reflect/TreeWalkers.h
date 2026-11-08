@@ -145,7 +145,7 @@ FRT_CORE_API bool ReadEffective (TypeId Type, std::span<const HDataNode> Layers,
 
 /**
  * The instance at Object as a tree into Out. Without a Baseline, every field (a full tree: an empty optional and a null
- * reference are `null`), which ReadTyped reads back onto any instance as the same value. With one (an instance of the
+ * reference are `null`) except a meta::Deprecated one (read, never written), which ReadTyped reads back onto any instance as the same value. With one (an instance of the
  * same type: the default instance, a table's effective `Defaults:`), only the overrides against it: exactly
  * MakeOverrides(WriteTree(Baseline), WriteTree(Object)), keys and entries the object lacks as `~` tombstones; read back
  * with ReadEffective(Type, {overrides}) onto a default instance when Baseline is the default instance, or with the
@@ -181,9 +181,12 @@ enum class EMergeUnit : uint8
 [[nodiscard]] FRT_CORE_API EMergeUnit GetMergeUnit (TypeId ValueType, EFieldFlags FieldFlags, bool bKeyed,
 	const SWalkOptions& Options = {}) noexcept;
 
-// An untyped mapping whose keys are all `$`-ids ($ + 16 lowercase hex digits; at least one): merged per key, emitted
-// sorted by key ([G4], [G5]).
+// A `$`-id: `$` and 16 lowercase hex digits.
 [[nodiscard]] FRT_CORE_API bool IsDollarIdKey (FStringView Key) noexcept;
+// An untyped mapping whose keys are all `$`-ids (at least one): merged per key (MergeLayers, MakeOverrides) and emitted
+// sorted by key (EmitDocument) ([G4], [G5]). The one test both use, so a later `$`-key kind (`$prefab`, `$entity`)
+// changes both at once.
+[[nodiscard]] FRT_CORE_API bool IsDollarIdMap (HDataNode Node) noexcept;
 
 /**
  * Layers[0] < Layers[1] < ... merged into one tree of type Type (a struct: its root merges per field), exactly the layers
@@ -199,10 +202,11 @@ enum class EMergeUnit : uint8
 /**
  * MergeLayers' inverse: the overrides-only tree that, merged over Baseline (an effective tree), gives Edited (an
  * effective tree): a key Edited adds or changes (whole, or recursively for PerField/PerKey units), and `~` for a key
- * Baseline has and Edited does not. A null in Edited is absent, except on an optional or reference field, where it is
+ * Baseline has and Edited does not; never a key of a meta::Deprecated field (read, never written), whatever Edited
+ * holds there. A null in Edited is absent, except on an optional or reference field, where it is
  * the empty value and is written when Baseline's value is not null already. For full trees (WriteTree's: every field
- * present), MergeLayers(Type, {Baseline, MakeOverrides(Type, Baseline, Edited)}) says what Edited says, tombstones
- * counting as absent. Values compare by content: scalars by text (and, outside string fields, by being plain or not),
+ * present), MergeLayers(Type, {Baseline, MakeOverrides(Type, Baseline, Edited)}) says what Edited says outside
+ * Deprecated fields, tombstones counting as absent. Values compare by content: scalars by text (and, outside string fields, by being plain or not),
  * maps as key sets.
  */
 [[nodiscard]] FRT_CORE_API CDataTree MakeOverrides (TypeId Type, HDataNode Baseline, HDataNode Edited,
@@ -219,7 +223,8 @@ FRT_CORE_API bool ApplyFormerNames (TypeId Type, CDataTreeEdit& Tree, uint32 Nod
 
 /**
  * Where tree -> cooked sends what M6's builder owns: the import index the stream stores for a reference (Flags as the
- * typed writer gives them: Hard, Row, Bundle on a soft reference only, EditorOnly), and the bounds of every array of at
+ * typed writer and gathering give them, cooked::GetReferenceDepFlags: Hard for a hard reference, Row, Bundle on a soft
+ * reference only, EditorOnly under an EditorOnly or NoCook field, which the cook does not follow), and the bounds of every array of at
  * least BulkMinCount elements (0: none), whose elements M6 may move to a bulk block (§6.3.3). M5's tests use a
  * recording fake.
  */

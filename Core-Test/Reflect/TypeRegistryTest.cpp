@@ -1,7 +1,9 @@
 // The reflected type registry (design §6.1, §6.3.1, M5 brief A5): registration copies what a descriptor says and
 // resolves names, closes over the same-image types a descriptor points at, is idempotent and refuses what it cannot
 // keep (naming the field); Finalize derives the tag keys, references, closure, defaults and hashes only for types that
-// changed; a module release leaves stubs that a later registration (or a FormerTypeName) rebinds under the same TypeId;
+// changed; a module release leaves stubs that a later registration (or a FormerTypeName) rebinds under the same TypeId,
+// and the old name of a released renamed type takes that TypeId back (un-renaming, which loses to the exact name when
+// both register at once); a type and one renamed from it both live are reported;
 // the Verify scan finds a pointer into a released image; Core's import-facts types derive exactly M4's tag keys. Any
 // number of reloads fits the pools one registration takes; a type refused while deriving takes the types that embed it
 // along; a type two modules share stays bound when its first registrant goes. The gameplay addendum's reserved kinds
@@ -12,11 +14,13 @@
 #include "TestCommon.h"
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <new>
 #include <optional>
 #include <vector>
 
+#include "Log/LogCapture.h"
 #include "Reflect/ReflectMacros.h"
 #include "Reflect/ScopedTestTypes.h"
 #include "Reflect/TypeRegistry.h"
@@ -1048,6 +1052,68 @@ TEST(TypeRegistryTest, MalformedOrForbiddenDescriptorsAreRefusedWithAMessage)
 	EXPECT_GT(registry->GetErrorCount(), 4u);
 }
 
+TEST(TypeRegistryTest, AVersionOrUpgraderOnATypeThatIsNoDocumentTypeIsRefused)
+{
+	// Only a document type's upgraders run (over the whole tree), so a version on a Plain struct, an enum, importer
+	// settings (reserved until settings upgraders run on a .meta's SettingsVersion) or a component (reserved until the
+	// gameplay milestone) would excuse a schema-lock change nothing converts.
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	static constexpr SUpgradeStep steps[] = { { 1u, &regtest::UpgradeReloadable } };
+	for (const ETypeRole role : { ETypeRole::Plain, ETypeRole::ImporterSettings, ETypeRole::Component })
+	{
+		STypeDesc versioned = *test::TypeDescOf<regtest::SItemV1>();
+		versioned.Name = "RegTest.Versioned";
+		versioned.Role = role;
+		versioned.Version = 2u;
+		EXPECT_EQ(registry->Register(versioned, module.Context), InvalidTypeId) << enum_::ToString(role);
+		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("only a DataAsset's or TableRow's upgraders run"))
+			<< FString(registry->GetLastErrorText()).CStr();
+		// Reserved, not closed: the message says what waits for which milestone.
+		const FStringView reason = role == ETypeRole::ImporterSettings ? FStringView("SettingsVersion")
+			: role == ETypeRole::Component ? FStringView("gameplay milestone") : FStringView("document types that hold it");
+		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains(reason)) << FString(registry->GetLastErrorText()).CStr();
+		versioned.Name = "RegTest.Upgraded";
+		versioned.Upgrades = steps;
+		EXPECT_EQ(registry->Register(versioned, module.Context), InvalidTypeId) << enum_::ToString(role);
+		EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("meta::Upgrade")) << FString(registry->GetLastErrorText()).CStr();
+	}
+	for (const ETypeRole role : { ETypeRole::DataAsset, ETypeRole::TableRow })
+	{
+		STypeDesc versioned = *test::TypeDescOf<regtest::SItemV1>();
+		if (role == ETypeRole::DataAsset)
+		{
+			versioned.Name = "RegTest.VersionedAsset";
+		}
+		else
+		{
+			versioned.Name = "RegTest.VersionedRow";
+		}
+		versioned.Role = role;
+		versioned.Version = 2u;
+		versioned.Upgrades = steps;
+		EXPECT_NE(registry->Register(versioned, module.Context), InvalidTypeId) << FString(registry->GetLastErrorText()).CStr();
+	}
+}
+
+TEST(TypeRegistryTest, ADescriptorOfAnotherLayoutIsRefusedInEveryConfiguration)
+{
+	// A module built against descriptor layout 1 (before SFieldDesc gained KeyField, still ABI 8) passes the ABI check:
+	// the registry refuses its descriptors before reading a field, in Development and Release as in Debug.
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	const uint32 count = registry->GetCount();
+	STypeDesc stale = *test::TypeDescOf<regtest::SItemV1>();
+	stale.Name = "RegTest.Stale";
+	stale.LayoutVersion = ReflectLayoutVersion - 1u;
+	stale.Fields = {};   // a stale image's fields could not be read at this stride; nothing may touch them
+	EXPECT_EQ(registry->Register(stale, module.Context), InvalidTypeId);
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("built against descriptor layout 1")) << FString(registry->GetLastErrorText()).CStr();
+	EXPECT_TRUE(FString(registry->GetLastErrorText()).Contains("rebuild the module"));
+	EXPECT_EQ(registry->GetCount(), count) << "no entry for a refused layout";
+	EXPECT_EQ(registry->Find("RegTest.Stale").Type, InvalidTypeId);
+}
+
 TEST(TypeRegistryTest, ACoreTypeWithFunctionsIsRefused)
 {
 	auto registry = MakeLocalRegistry();
@@ -1275,10 +1341,10 @@ TEST(TypeRegistryTest, AReleasedTypeIsReboundUnderItsTypeIdByNameAndByFormerType
 	EXPECT_EQ(registry->GetErrorCount(), 0u) << FString(registry->GetLastErrorText()).CStr();
 }
 
-TEST(TypeRegistryTest, AnOldNameFollowsTheLiveRenamedTypeRatherThanAStaleStubOfThatName)
+TEST(TypeRegistryTest, UnRenamingATypeTakesItsTypeIdBackFromTheReleasedRenamedType)
 {
-	// Old registered, released; New (FormerTypeNames {Old}) takes Old's id, released; Old again (a new id, since the old
-	// one is New's now), released; New again. The live type that was renamed from Old is the answer for Old.
+	// Old registered, released; New (FormerTypeNames {Old}) takes Old's id, released; Old again: the released New lists
+	// Old as a former name, so Old takes the same id back (records and tables keep their numbers); New again, the same.
 	auto registry = MakeLocalRegistry();
 	SFakeModule module;
 	static constexpr FStringLiteral formerNames[] = { "RegTest.Old" };
@@ -1294,21 +1360,145 @@ TEST(TypeRegistryTest, AnOldNameFollowsTheLiveRenamedTypeRatherThanAStaleStubOfT
 		registry->ReleaseModule(module.Context.Image);
 		return id;
 	};
+	const uint32 count = registry->GetCount();
 	const TypeId first = cycle(oldDesc);
+	ASSERT_NE(first, InvalidTypeId);
 	EXPECT_EQ(cycle(newDesc), first);
-	const TypeId second = cycle(oldDesc);
-	EXPECT_NE(second, first);
+	EXPECT_EQ(cycle(oldDesc), first);
+	EXPECT_EQ(registry->Get(first)->Name, "RegTest.Old");
+	EXPECT_EQ(registry->Find("RegTest.New").Type, InvalidTypeId) << "the stub's former names are the un-renamed type's (none)";
+	EXPECT_EQ(registry->GetCount(), count + 1u) << "one entry for the name and its renames";
+
 	ASSERT_EQ(registry->Register(newDesc, module.Context), first);
 	registry->Finalize();
-
 	const STypeLookup found = registry->Find("RegTest.Old");
 	EXPECT_EQ(found.Type, first);
 	EXPECT_TRUE(found.bThroughRedirect);
 	EXPECT_TRUE(registry->IsBound(found.Type));
+	registry->ReleaseModule(module.Context.Image);
+	EXPECT_EQ(registry->GetErrorCount(), 0u) << FString(registry->GetLastErrorText()).CStr();
+}
+
+TEST(TypeRegistryTest, UnRenamingLosesToTheExactNameWhenBothRegisterInOneSession)
+{
+	// New (FormerTypeNames {Old}) registered alone, released. Then one module registers Old, a holder with a field of
+	// Old, and New, in that order. Old found no stub of its own name and took New's id back; New, finding its stub taken,
+	// took a new one. Finalize gives New its id back (its records, tables and schema record are under it), moves Old to
+	// the new id, and the holder's field follows Old.
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	static constexpr FStringLiteral formerNames[] = { "RegTest.Old" };
+	STypeDesc oldDesc = *test::TypeDescOf<regtest::SItemV1>();
+	oldDesc.Name = "RegTest.Old";
+	STypeDesc newDesc = *test::TypeDescOf<regtest::SItemV1>();
+	newDesc.Name = "RegTest.New";
+	newDesc.FormerTypeNames = formerNames;
+	static constexpr FStringLiteral itemName = "Item";
+	const SFieldDesc holderFields[] = { SFieldDesc { itemName, &oldDesc, 0u } };
+	STypeDesc holderDesc = *test::TypeDescOf<regtest::SItemV1>();
+	holderDesc.Name = "RegTest.Holder";
+	holderDesc.Role = ETypeRole::Plain;
+	holderDesc.Fields = holderFields;
+
+	const TypeId newId = registry->Register(newDesc, module.Context);
+	ASSERT_NE(newId, InvalidTypeId);
+	registry->Finalize();
+	const SSchemaRecord newSchema = registry->Get(newId)->Schema;
+	registry->ReleaseModule(module.Context.Image);
+
+	const TypeId oldTaken = registry->Register(oldDesc, module.Context);
+	EXPECT_EQ(oldTaken, newId) << "before Finalize, Old has taken the released New's id back";
+	const TypeId holderId = registry->Register(holderDesc, module.Context);
+	ASSERT_NE(holderId, InvalidTypeId) << FString(registry->GetLastErrorText()).CStr();
+	const TypeId newAgain = registry->Register(newDesc, module.Context);
+	ASSERT_NE(newAgain, InvalidTypeId);
+	registry->Finalize();
+
+	const STypeLookup foundNew = registry->Find("RegTest.New");
+	EXPECT_EQ(foundNew.Type, newId) << "the exact name keeps its TypeId";
+	EXPECT_FALSE(foundNew.bThroughRedirect);
+	const STypeLookup foundOld = registry->Find("RegTest.Old");
+	EXPECT_NE(foundOld.Type, newId);
+	EXPECT_FALSE(foundOld.bThroughRedirect);
+	ASSERT_NE(foundOld.Type, InvalidTypeId);
+	EXPECT_TRUE(registry->IsBound(foundNew.Type));
+	EXPECT_TRUE(registry->IsBound(foundOld.Type));
+	EXPECT_EQ(registry->Get(newId)->Name, "RegTest.New");
+	EXPECT_EQ(registry->Get(newId)->Id, newId);
+	EXPECT_EQ(registry->Get(foundOld.Type)->Id, foundOld.Type);
+	EXPECT_EQ(std::memcmp(registry->Get(newId)->PreviousSchema.SchemaHashDev.Bytes, newSchema.SchemaHashDev.Bytes,
+		sizeof(newSchema.SchemaHashDev.Bytes)), 0) << "the schema record stays with the TypeId";
+	const SSchemaRecord none {};
+	EXPECT_EQ(std::memcmp(registry->Get(foundOld.Type)->PreviousSchema.SchemaHashDev.Bytes, none.SchemaHashDev.Bytes,
+		sizeof(none.SchemaHashDev.Bytes)), 0) << "Old is new under its id";
+	ASSERT_EQ(registry->Get(holderId)->Fields.size(), 1u);
+	EXPECT_EQ(registry->Get(holderId)->Fields[0].Type, foundOld.Type) << "the holder's field follows Old to its new id";
+	registry->ReleaseModule(module.Context.Image);
+	EXPECT_EQ(registry->GetErrorCount(), 0u) << FString(registry->GetLastErrorText()).CStr();
+}
+
+TEST(TypeRegistryTest, ATypeAndOneRenamedFromItBothLiveAreReportedAndTheOldNameFollowsTheLiveRedirectAfterwards)
+{
+	// Old and New (FormerTypeNames {Old}) registered by one module: both register, each its own id, with a warning naming
+	// both; Old finds Old exactly. Released, then New alone: Old finds the live New through the redirect, not Old's stale
+	// stub.
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	static constexpr FStringLiteral formerNames[] = { "RegTest.Old" };
+	STypeDesc oldDesc = *test::TypeDescOf<regtest::SItemV1>();
+	oldDesc.Name = "RegTest.Old";
+	STypeDesc newDesc = *test::TypeDescOf<regtest::SItemV1>();
+	newDesc.Name = "RegTest.New";
+	newDesc.FormerTypeNames = formerNames;
+	const auto warningsNaming = [] (const test::CLogCapture& Log)
+	{
+		uint32 count = 0u;
+		for (const test::CLogCapture::SEntry& entry : Log.GetEntries())
+		{
+			count += entry.Level == log::ELevel::Warning && entry.Text.View().Contains("'RegTest.Old'")
+				&& entry.Text.View().Contains("'RegTest.New'") && entry.Text.View().Contains("FormerTypeNames") ? 1u : 0u;
+		}
+		return count;
+	};
+
+	TypeId oldId = InvalidTypeId;
+	TypeId newId = InvalidTypeId;
+	{
+		test::CLogCapture log;
+		oldId = registry->Register(oldDesc, module.Context);
+		EXPECT_EQ(warningsNaming(log), 0u);
+		newId = registry->Register(newDesc, module.Context);
+		EXPECT_EQ(warningsNaming(log), 1u) << "registering a type renamed from a live one";
+	}
+	ASSERT_NE(oldId, InvalidTypeId);
+	ASSERT_NE(newId, InvalidTypeId);
+	EXPECT_NE(oldId, newId);
+	registry->Finalize();
+	EXPECT_EQ(registry->Find("RegTest.Old").Type, oldId);
+	EXPECT_FALSE(registry->Find("RegTest.Old").bThroughRedirect);
+	registry->ReleaseModule(module.Context.Image);
+
+	// The other order warns too: the old name registering while the renamed type is live.
+	{
+		test::CLogCapture log;
+		ASSERT_EQ(registry->Register(newDesc, module.Context), newId);
+		EXPECT_EQ(warningsNaming(log), 0u) << "the old name's stub is not live";
+		ASSERT_EQ(registry->Register(oldDesc, module.Context), oldId);
+		EXPECT_EQ(warningsNaming(log), 1u) << "registering a name a live type was renamed from";
+	}
+	registry->Finalize();
+	registry->ReleaseModule(module.Context.Image);
+
+	ASSERT_EQ(registry->Register(newDesc, module.Context), newId);
+	registry->Finalize();
+	const STypeLookup found = registry->Find("RegTest.Old");
+	EXPECT_EQ(found.Type, newId);
+	EXPECT_TRUE(found.bThroughRedirect);
 	// With the live type released too, the stub of the exact name comes first again.
 	registry->ReleaseModule(module.Context.Image);
-	EXPECT_EQ(registry->Find("RegTest.Old").Type, second);
+	EXPECT_EQ(registry->Find("RegTest.Old").Type, oldId);
 	EXPECT_FALSE(registry->Find("RegTest.Old").bThroughRedirect);
+	EXPECT_EQ(registry->GetErrorCount(), 0u) << FString(registry->GetLastErrorText()).CStr();
 }
 
 TEST(TypeRegistryTest, TheScopedTestTypesGiveTheRegistryBackToTheCoreSet)

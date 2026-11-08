@@ -23,7 +23,17 @@
  *
  * The cook SchemaHash, LayoutHash and DefaultsHash are compared between the cooking editor and a Release runtime (§6.6,
  * LOAD005), so they hash nothing a build configuration decides: the key field is SFieldDesc data in every configuration,
- * and no walk reads SFieldMeta.
+ * and no walk reads SFieldMeta. GatherHash ("FRT reflect gather v2") is the exception by design: it covers what
+ * gathering reads, editor-data rules included (through STypeInfo::EditorRulesHash), and ends with a byte saying whether
+ * the build has editor data; it is compared only within one build and through the registry's TagSchemaHash.
+ *   gather  ("FRT reflect gather v2") u32 closure size, per member: u8 0 (no struct) or u8 1, u32 serialized field
+ *           count, per field that is no FRT_TRANSIENT member: u32 gather flags, name, the shape of the field's type,
+ *           bundle, key field, u32 former-name count, the names;
+ *           then the member's EditorRulesHash (8 bytes, little endian); finally u8 editor data.
+ *   shape   u8 kind (0xFF for an unknown type), then per kind: container its element's shape; enum and flags u32 entry
+ *           count, per entry name, i64 value; reference its target's first former type name, else its name (empty
+ *           when none), so a renamed target with its old name listed hashes the same; custom its name; any other kind
+ *           nothing (a struct's fields are the closure's).
  */
 namespace frt::reflect::hashes
 {
@@ -206,6 +216,112 @@ hash::SContentHash ComputeLayoutHash (const CTypeRegistry& Registry, TypeId Type
 	CHashWriter writer("FRT reflect layout v1");
 	SSchemaWalk walk { Registry, writer, false, true };
 	walk.Type(Type);
+	return writer.Finalize();
+}
+
+namespace
+{
+// What gathering reads of a field's type beyond the closure's structs (see "shape" above): the element kinds a value
+// must parse as, the enum entries DATA004 checks a name against, the reference target REF003 checks.
+void WriteGatherShape (CHashWriter& Writer, const CTypeRegistry& Registry, TypeId Type, uint32 Depth = 0u)
+{
+	const STypeInfo* type = Registry.Get(Type);
+	if (type == nullptr || Depth > MaxDepth)
+	{
+		Writer.U8(0xFFu);
+		return;
+	}
+	Writer.U8(static_cast<uint8>(type->Kind));
+	switch (type->Kind)
+	{
+	case EKind::Array:
+	case EKind::StringMap:
+	case EKind::Optional:
+		WriteGatherShape(Writer, Registry, type->Element, Depth + 1u);
+		break;
+	case EKind::Enum:
+	case EKind::Flags:
+		Writer.U32(static_cast<uint32>(type->EnumEntries.size()));
+		for (const SEnumEntryInfo& entry : type->EnumEntries)
+		{
+			Writer.Str(entry.Name);
+			Writer.I64(entry.Value);
+		}
+		break;
+	case EKind::AssetRef:
+	case EKind::SoftAssetRef:
+	case EKind::RowRef:
+	case EKind::SoftRowRef:
+	{
+		// The target's identity, not just its name: its first former type name when it has one. Renaming the target
+		// through FormerTypeNames (Weapon -> Blaster, FormerTypeNames Weapon) keeps it, as the edges' expected type,
+		// stored by name, still resolves through the redirect; pointing the field at another type changes it.
+		const STypeInfo* target = Registry.Get(type->Target);
+		Writer.Str(target == nullptr ? FStringView()
+			: (target->FormerTypeNames.empty() ? target->Name : target->FormerTypeNames.front()));
+		break;
+	}
+	case EKind::Custom:
+		Writer.Str(type->Name);
+		break;
+	default:
+		break;
+	}
+}
+}
+
+hash::SContentHash ComputeGatherHash (const CTypeRegistry& Registry, TypeId Type)
+{
+	CHashWriter writer("FRT reflect gather v2");
+	const STypeInfo* info = Registry.Get(Type);
+	if (info == nullptr)
+	{
+		return writer.Finalize();
+	}
+	constexpr EFieldFlags GatherFlags = EFieldFlags::EditorOnly | EFieldFlags::Searchable
+		| EFieldFlags::NotSearchable | EFieldFlags::Required | EFieldFlags::Unique | EFieldFlags::Instanceable
+		| EFieldFlags::NoCook | EFieldFlags::TagAsName;
+	writer.U32(static_cast<uint32>(info->CodeTypeClosure.size()));
+	for (const TypeId member : info->CodeTypeClosure)
+	{
+		const STypeInfo* node = Registry.Get(member);
+		if (node == nullptr || node->Kind != EKind::Struct)
+		{
+			writer.U8(0u);
+			continue;
+		}
+		writer.U8(1u);
+		// An FRT_TRANSIENT member is never serialized and gathering never reads it: runtime-only state added or moved
+		// (a LayoutHash change) gathers nothing again.
+		uint32 serialized = 0u;
+		for (const SFieldInfo& field : node->Fields)
+		{
+			serialized += HasAnyFlags(field.Flags, EFieldFlags::Transient) ? 0u : 1u;
+		}
+		writer.U32(serialized);
+		for (const SFieldInfo& field : node->Fields)
+		{
+			if (HasAnyFlags(field.Flags, EFieldFlags::Transient))
+			{
+				continue;
+			}
+			writer.U32(static_cast<uint32>(field.Flags & GatherFlags));
+			writer.Str(field.Name);
+			WriteGatherShape(writer, Registry, field.Type);
+			writer.Str(field.Bundle);
+			writer.Str(field.KeyField);
+			writer.U32(static_cast<uint32>(field.FormerNames.size()));
+			for (const FStringView former : field.FormerNames)
+			{
+				writer.Str(former);
+			}
+		}
+		for (uint32 i = 0u; i < 8u; ++i)
+		{
+			writer.U8(static_cast<uint8>(node->EditorRulesHash >> (8u * i)));
+		}
+	}
+	writer.U8(FRT_WITH_EDITOR_DATA ? 1u : 0u);
 	return writer.Finalize();
 }
 

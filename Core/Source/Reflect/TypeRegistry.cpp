@@ -1,12 +1,14 @@
 #include "Reflect/TypeRegistry.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <new>
 #include <utility>
 #include <vector>
 
 #include "Asserts.h"
+#include "Hash/StableHash.h"
 #include "Log/Log.h"
 #include "Reflect/Builtins.h"
 #include "Reflect/CookedWriter.h"
@@ -52,6 +54,9 @@ struct SEntry
 	TSlots<uint16> PathSlots;                   // every tag key's and reference's field path, one block
 	TSlots<TypeId> ClosureSlots;
 	TSlots<uint8> DefaultImageSlots;
+	// Set by a registration that un-renamed (took back the TypeId of a released type renamed from this name): that
+	// released type's name. The next Finalize gives the TypeId back if that name registered too (RestoreExactNames).
+	FStringView UnrenamedFrom;
 	bool bDirty = false;
 };
 
@@ -530,6 +535,9 @@ private:
 		S.Entries[Id].bDirty = false;
 	}
 
+	// Un-renaming loses to the exact name: see the definition.
+	void RestoreExactNames ();
+	void SwapEntries (TypeId A, TypeId B) noexcept;
 	void CollectDirty ();
 	void Resolve ();
 	// The checks that need resolved types: no field serialized as `base` anywhere in a data asset's base chain (§6.4), and
@@ -547,6 +555,7 @@ private:
 
 void CFinalizer::Run ()
 {
+	RestoreExactNames();
 	CollectDirty();
 	if (Dirty.empty())
 	{
@@ -599,6 +608,7 @@ void CFinalizer::Run ()
 		info.Schema.SchemaHashCook = hashes::ComputeSchemaHash(Registry, id, true);
 		info.Schema.LayoutHash = hashes::ComputeLayoutHash(Registry, id);
 		info.Schema.DefaultsHash = hashes::ComputeDefaultsHash(Registry, id);
+		info.Schema.GatherHash = hashes::ComputeGatherHash(Registry, id);
 		info.Schema.CodeStamp = {};
 		const SEntry& entry = S.Entries[id];
 		if (info.bHasFunctions && !info.bCore && entry.Module < S.Modules.Count)
@@ -611,6 +621,78 @@ void CFinalizer::Run ()
 	}
 }
 
+
+/**
+ * Un-renaming loses to the exact name (§6.1). A registration that found no stub of its own name may take back the TypeId
+ * of a released type renamed from it (RegisterDescriptor's reverse rebind). When that renamed type's own name registered
+ * in the same session too, it found its stub taken and got a new TypeId; whichever order the module declared them in,
+ * the renamed type must keep its TypeId, which its records, tables and schema record are under. So before anything is
+ * derived, the two entries swap: the renamed type moves back to its old TypeId and the un-renamed one to the new id, the
+ * schema records stay with the TypeIds, and every reference the session's registrations resolved (field types,
+ * elements, computed results; bases and targets are resolved below, by name) follows. A TypeId Register returned for
+ * either of them is final only after this Finalize.
+ */
+void CFinalizer::RestoreExactNames ()
+{
+	bool bSwapped = false;
+	for (uint32 i = 0u; i < S.TypeCount; ++i)
+	{
+		const FStringView renamedName = S.Entries[i].UnrenamedFrom;
+		S.Entries[i].UnrenamedFrom = {};
+		if (renamedName.IsEmpty() || !S.Types[i].bBound || !S.Entries[i].bDirty)
+		{
+			continue;
+		}
+		const TypeId renamed = S.LookupExact(renamedName);
+		if (renamed == InvalidTypeId || renamed == static_cast<TypeId>(i) || !S.Types[renamed].bBound
+			|| !S.Entries[renamed].bDirty)
+		{
+			continue;
+		}
+		SwapEntries(static_cast<TypeId>(i), renamed);
+		bSwapped = true;
+	}
+	if (bSwapped)
+	{
+		S.RebuildNameIndex();
+	}
+}
+
+void CFinalizer::SwapEntries (TypeId A, TypeId B) noexcept
+{
+	std::swap(S.Types[A], S.Types[B]);
+	std::swap(S.Entries[A], S.Entries[B]);
+	// The schema records are the TypeId's (its record tables and snapshot rows were derived under it), not the registrant's.
+	std::swap(S.Types[A].Schema, S.Types[B].Schema);
+	std::swap(S.Types[A].PreviousSchema, S.Types[B].PreviousSchema);
+	S.Types[A].Id = A;
+	S.Types[B].Id = B;
+	const auto remap = [A, B] (TypeId& Id) noexcept
+	{
+		Id = Id == A ? B : (Id == B ? A : Id);
+	};
+	// Only this session's registrations can name B, a new id, and they are the ones that resolved A to the un-renamed
+	// type; a stub naming A meant the renamed type, which A is again.
+	for (uint32 i = 0u; i < S.TypeCount; ++i)
+	{
+		STypeInfo& info = S.Types[i];
+		if (!info.bBound || !S.Entries[i].bDirty)
+		{
+			continue;
+		}
+		remap(info.Element);
+		// The views point into the entry's own slot blocks, which registration wrote and only the main thread reads now.
+		for (SFieldInfo& field : std::span<SFieldInfo>(const_cast<SFieldInfo*>(info.Fields.data()), info.Fields.size()))
+		{
+			remap(field.Type);
+		}
+		for (SComputedTagInfo& tag : std::span<SComputedTagInfo>(const_cast<SComputedTagInfo*>(info.ComputedTags.data()),
+			info.ComputedTags.size()))
+		{
+			remap(tag.Result);
+		}
+	}
+}
 
 void CFinalizer::CollectDirty ()
 {
@@ -992,6 +1074,47 @@ void CFinalizer::DeriveClosure (TypeId Id)
 	}
 	std::copy(closure.begin(), closure.end(), slots);
 	info.CodeTypeClosure = std::span<const TypeId>(slots, closure.size());
+
+	// The editor-data rules gathering checks (DATA002, DATA005), out of the descriptor while it is bound: a stub keeps
+	// the value its last Finalize derived.
+	info.EditorRulesHash = 0u;
+#if FRT_WITH_EDITOR_DATA
+	if (info.Desc != nullptr && info.Kind == EKind::Struct)
+	{
+		std::vector<uint8> rules;
+		const auto append = [&rules] (const void* Bytes, size_t Size)
+		{
+			rules.insert(rules.end(), static_cast<const uint8*>(Bytes), static_cast<const uint8*>(Bytes) + Size);
+		};
+		// Each rule is keyed by its field's serialized name, not its index: an FRT_TRANSIENT member added, removed or
+		// moved ahead of a ruled field is a layout change only and gathers nothing again.
+		for (const SFieldDesc& field : info.Desc->Fields)
+		{
+			const SFieldMeta* meta = field.Meta;
+			if (meta == nullptr || HasAnyFlags(field.Flags, EFieldFlags::Transient)
+				|| (std::isnan(meta->Min) && std::isnan(meta->Max) && meta->AllowedTypes.empty()))
+			{
+				continue;
+			}
+			const FStringView fieldName(field.Name);
+			const uint32 nameLength = fieldName.Len();
+			append(&nameLength, sizeof(nameLength));
+			append(fieldName.GetData(), fieldName.Len());
+			append(&meta->Min, sizeof(meta->Min));
+			append(&meta->Max, sizeof(meta->Max));
+			const uint32 allowed = static_cast<uint32>(meta->AllowedTypes.size());
+			append(&allowed, sizeof(allowed));
+			for (const FStringLiteral& name : meta->AllowedTypes)
+			{
+				const FStringView text(name);
+				const uint32 length = text.Len();
+				append(&length, sizeof(length));
+				append(text.GetData(), text.Len());
+			}
+		}
+		info.EditorRulesHash = rules.empty() ? 0u : hash::Xxh3_64(std::span<const uint8>(rules));
+	}
+#endif
 }
 
 
@@ -1745,10 +1868,16 @@ TypeId CTypeRegistry::RegisterCore (const STypeDesc& Desc)
 TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, uint32 Depth)
 {
 	SStorage& s = *Storage;
-#if FRT_BUILD_DEBUG
-	// The real gate against a stale module is the ABI check, which refuses it before any descriptor is read.
-	frt_assert(Desc.LayoutVersion == ReflectLayoutVersion);
-#endif
+	// ReflectLayoutVersion guards a descriptor layout change within one ABI version (the KeyField amendment kept
+	// FRT_GAME_API_VERSION 8 and moved SFieldDesc to layout 2): a module built before it passes the ABI check, so it is
+	// refused here, in every configuration, before any Fields entry is read with the wrong stride. LayoutVersion and Name
+	// lead STypeDesc in every layout.
+	if (Desc.LayoutVersion != ReflectLayoutVersion)
+	{
+		s.Fail("type '{}': built against descriptor layout {} (this engine: {}): rebuild the module", Desc.Name,
+			Desc.LayoutVersion, ReflectLayoutVersion);
+		return InvalidTypeId;
+	}
 	if (Depth > MaxRegisterDepth)
 	{
 		s.Fail("type '{}': descriptors nest deeper than {} levels", Desc.Name, MaxRegisterDepth);
@@ -1822,8 +1951,11 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 		}
 		return id;
 	}
-	// A released type of this name, or of one of its former names, is rebound: the same TypeId, the new layout.
+	// A released type of this name, or of one of its former names, is rebound: the same TypeId, the new layout. So is a
+	// released type that was renamed from this name (un-renaming: TestGame.Blaster, FormerTypeNames TestGame.Weapon,
+	// released; TestGame.Weapon registers again and takes its TypeId back, so records and tables keep their numbers).
 	bool bRenamed = false;
+	FStringView unrenamedFrom;
 	if (id == InvalidTypeId)
 	{
 		for (const FStringLiteral& former : Desc.FormerTypeNames)
@@ -1834,6 +1966,56 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 				id = formerId;
 				bRenamed = true;
 				break;
+			}
+		}
+	}
+	if (id == InvalidTypeId && synthesized.IsEmpty())
+	{
+		for (uint32 i = 0u; i < s.TypeCount && id == InvalidTypeId; ++i)
+		{
+			if (s.Types[i].bBound || s.Types[i].bRefused)
+			{
+				continue;
+			}
+			for (const FStringView former : s.Types[i].FormerTypeNames)
+			{
+				if (former == name)
+				{
+					id = static_cast<TypeId>(i);
+					bRenamed = true;
+					// Should that type's own name register in this session too, it gets this TypeId back at Finalize.
+					unrenamedFrom = s.Types[i].Name;
+					break;
+				}
+			}
+		}
+	}
+	// Both names live at once: a bound type lists this name as a former one, or this type lists a bound type's name. Both
+	// register (each its own TypeId); a document naming either binds to the type of that exact name (Find), and the
+	// redirect through the former name is shadowed until one of them goes.
+	{
+		for (uint32 i = 0u; i < s.TypeCount; ++i)
+		{
+			const STypeInfo& other = s.Types[i];
+			if (!other.bBound || static_cast<TypeId>(i) == id)
+			{
+				continue;
+			}
+			bool bConflict = false;
+			for (const FStringView former : other.FormerTypeNames)
+			{
+				bConflict = bConflict || former == name;
+			}
+			for (const FStringLiteral& former : Desc.FormerTypeNames)
+			{
+				bConflict = bConflict || FStringView(former) == other.Name;
+			}
+			if (bConflict)
+			{
+				log::Write(LogCategory, log::ELevel::Warning, FString::Format("type '{}' and type '{}' are both registered "
+					"while one lists the other's name in its FormerTypeNames: documents naming either bind to the type of "
+					"that exact name, and the former name redirects nothing until one of them is removed", name,
+					other.Name).View());
 			}
 		}
 	}
@@ -1892,6 +2074,7 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 	info.bBound = true;
 	entry.Module = Module;
 	entry.Fingerprint = ComputeFingerprint(Desc);
+	entry.UnrenamedFrom = unrenamedFrom;
 	entry.bDirty = true;
 	if (bNew)
 	{
@@ -1971,6 +2154,22 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 			s.Fail("type '{}': former type name '{}' is not a type name, or is its own name", name, former);
 			return refuse();
 		}
+	}
+	// Only a document type's upgraders run (RunUpgraders: the document type's, or a table's row type's, over the whole
+	// tree), so a version on any other role would excuse a schema-lock change whose files nothing converts. Two roles are
+	// reserved rather than closed: Component until the gameplay milestone gives component maps their own upgraders
+	// ([G7]), and ImporterSettings until settings upgraders run on a .meta's Settings, driven by its SettingsVersion
+	// (§3.2, §7.5; M5 only reads and keeps that number).
+	if ((Desc.Version > 1u || !Desc.Upgrades.empty()) && Desc.Role != ETypeRole::DataAsset && Desc.Role != ETypeRole::TableRow)
+	{
+		const bool bReserved = Desc.Role == ETypeRole::Component || Desc.Role == ETypeRole::ImporterSettings;
+		s.Fail("type '{}': a {} type declares meta::Version({}){}, but only a DataAsset's or TableRow's upgraders run{}",
+			name, enum_::ToString(Desc.Role), Desc.Version, Desc.Upgrades.empty() ? "" : " or meta::Upgrade",
+			bReserved ? (Desc.Role == ETypeRole::Component
+				? FStringView(" in this version: component upgraders wait for the gameplay milestone")
+				: FStringView(" in this version: settings upgraders (a .meta's SettingsVersion) wait for a later milestone"))
+			: FStringView(": convert its data with the meta::Version and meta::Upgrade of the document types that hold it"));
+		return refuse();
 	}
 	if (!Desc.Upgrades.empty())
 	{

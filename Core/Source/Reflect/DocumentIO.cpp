@@ -35,22 +35,6 @@ constexpr FStringLiteral VersionKeys[] = { "$version", "$rowVersion" };
 	return joined;
 }
 
-[[nodiscard]] bool IsDollarIdMap (HDataNode Node) noexcept
-{
-	if (!Node.IsMap() || Node.GetCount() == 0u)
-	{
-		return false;
-	}
-	for (uint32 i = 0u; i < Node.GetCount(); ++i)
-	{
-		if (!IsDollarIdKey(Node.GetKey(i)))
-		{
-			return false;
-		}
-	}
-	return true;
-}
-
 /**
  * Brings a document's working copy into its canonical form, walking the source tree and the copy together, depth first,
  * as deep as the walkers go (MaxWalkDepth) and at no cost per type path (a struct that reaches itself is followed only as
@@ -396,45 +380,38 @@ private:
 	std::unordered_set<FString> Seen;
 };
 
-[[nodiscard]] std::vector<CEmitPolicy::SRule> FlowRules (std::vector<FString> Patterns)
+/**
+ * EmitDocument's emitter policy: one bFlow rule per flow position the canonicalizer met, owning the paths the
+ * SEmitPolicy's spans point at. The order is no rule (it is put on the working copy), so the policy alone is not a
+ * writer. Not copyable or movable: the spans point into its own vectors.
+ */
+class CFlowPolicy
 {
-	std::vector<CEmitPolicy::SRule> rules;
-	rules.reserve(Patterns.size());
-	for (FString& pattern : Patterns)
+public:
+	explicit CFlowPolicy (std::vector<FString> InPaths)
+		: Paths(std::move(InPaths))
 	{
-		rules.push_back({ std::move(pattern), {}, true, false });
+		Rules.reserve(Paths.size());
+		for (const FString& path : Paths)
+		{
+			SEmitRule rule;
+			rule.Path = path.View();
+			rule.bFlow = true;
+			Rules.push_back(rule);
+		}
+		Policy.Rules = std::span<const SEmitRule>(Rules.data(), Rules.size());
 	}
-	return rules;
-}
-}
 
-CEmitPolicy::CEmitPolicy (std::vector<SRule> InRules)
-	: Specs(std::move(InRules))
-{
-	// The spans point into Specs, which no longer changes (a move of the policy keeps its buffers).
-	Rules.reserve(Specs.size());
-	for (const SRule& spec : Specs)
-	{
-		SEmitRule rule;
-		rule.Path = spec.Path.View();
-		rule.KeyOrder = std::span<const FStringLiteral>(spec.KeyOrder.data(), spec.KeyOrder.size());
-		rule.bFlow = spec.bFlow;
-		rule.bSortKeys = spec.bSortKeys;
-		Rules.push_back(rule);
-	}
-	Policy.Rules = std::span<const SEmitRule>(Rules.data(), Rules.size());
-}
+	CFlowPolicy (const CFlowPolicy&) = delete;
+	CFlowPolicy& operator= (const CFlowPolicy&) = delete;
 
-CEmitPolicy MakeEmitPolicy (const CDataTree& Document, TypeId Type, const SWalkOptions& Options)
-{
-	if (!Document.GetRoot().IsMap())
-	{
-		return CEmitPolicy();
-	}
-	CDataTreeEdit scratch(Document);
-	CCanonicalizer canonicalizer(GetRegistry(Options), scratch);
-	canonicalizer.Document(Type, Document.GetRoot());
-	return CEmitPolicy(FlowRules(std::move(canonicalizer.FlowPatterns)));
+	[[nodiscard]] const SEmitPolicy& Get () const noexcept { return Policy; }
+
+private:
+	std::vector<FString> Paths;
+	std::vector<SEmitRule> Rules;
+	SEmitPolicy Policy;
+};
 }
 
 bool EmitDocument (const CDataTree& Tree, TypeId Type, FString& Out, SDiagnostic* OutError, const SWalkOptions& Options)
@@ -472,7 +449,7 @@ bool EmitDocument (const CDataTree& Tree, TypeId Type, FString& Out, SDiagnostic
 	{
 		return false;
 	}
-	const CEmitPolicy policy(FlowRules(std::move(canonicalizer.FlowPatterns)));
+	const CFlowPolicy policy(std::move(canonicalizer.FlowPatterns));
 	return EmitCanonical(canonical, policy.Get(), Out, OutError);
 }
 }

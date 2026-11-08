@@ -397,7 +397,8 @@ struct TTypeDescOf<T, std::enable_if_t<detail::IsCustomValueType<T>>>
 	static constexpr const STypeDesc* Value = &detail::CustomTypeDesc<T>;
 };
 
-// Every custom value type Core registers, in registration order.
+// Every custom value type Core registers, in registration order. Vector4f and Quaternion, which M5 decision 9 listed,
+// stay out until those C++ types exist in the engine (M5 cross-piece review; design §6.3.2 on disk).
 inline constexpr const STypeDesc* CustomValueTypeDescs[] = {
 	&detail::CustomTypeDesc<SColor>,
 	&detail::CustomTypeDesc<Vector2f>,

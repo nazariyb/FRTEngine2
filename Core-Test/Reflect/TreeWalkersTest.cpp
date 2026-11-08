@@ -1,10 +1,11 @@
 // The generic walkers between a reflected type's forms (Reflect/TreeWalkers.h, design §6.3.3, §6.5, M5 brief E5): every
 // kind survives typed -> tree -> typed; tree -> cooked -> typed equals tree -> typed (the cooked writer takes what the
 // tree leaves out from the default instance, as a typed read onto a default instance keeps it) and the cook sink sees
-// one import per reference with its edge flags; the one merge rule (C++ default < `Defaults:` < own key, `~` removes an
+// one import per reference with its edge flags, the flags a gathered edge of the same field has; the one merge rule (C++ default < `Defaults:` < own key, `~` removes an
 // inherited key, keyed arrays and string maps per key, plain arrays and non-Instanceable structs whole, Instanceable
 // structs and components per sub-field) and its inverse round-trip over a stack of three layers; a FormerName is read
-// and sets the redirect bit; problems name their field path; the built-in kind conversions and nothing else.
+// and sets the redirect bit; a Deprecated field is read and never written; problems name their field path; the
+// built-in kind conversions and nothing else.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -12,6 +13,12 @@
 #include <bit>
 
 #include "WalkerTestTypes.h"
+
+#include <algorithm>
+#include <iterator>
+
+#include "Assets/Pipeline/Gather.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
 
 using namespace frt;
 using namespace frt::reflect;
@@ -626,6 +633,132 @@ TEST(TreeWalkersTest, WriteTreeAgainstABaselineWritesTheOverridesTheInverseDiffG
 	EXPECT_TRUE(overrides.Find("Icon").IsNull());                      // the unknown one is written as null
 }
 
+// A field marked meta::Deprecated is read, never written (TypeDesc.h): the inspector's Save of M6 and every writer of a
+// typed value drop its key.
+namespace walkdeprecated
+{
+struct SArmor
+{
+	int32 Rating = 5;
+	int32 OldRating = 1;
+};
+}
+
+FRT_DECLARE_TYPE(walkdeprecated::SArmor, "WalkTest.Armor");
+
+FRT_REFLECT_STRUCT(walkdeprecated::SArmor, meta::DataAsset)
+	FRT_FIELD(Rating)
+	FRT_FIELD(OldRating, meta::Deprecated)
+FRT_REFLECT_END()
+
+TEST(TreeWalkersTest, ADeprecatedFieldIsReadButNeverWritten)
+{
+	FRT_TEST_MEMORY_POOL();
+	test::CScopedTestTypes types { test::TypeDescOf<walkdeprecated::SArmor>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const TypeId armor = test::CScopedTestTypes::Find<walkdeprecated::SArmor>();
+
+	// Read: a file that still says it fills the member.
+	walkdeprecated::SArmor read;
+	SWalkReport report;
+	ASSERT_TRUE(ReadTyped(armor, Parse("Rating: 7\nOldRating: 3\n").GetRoot(), &read, {}, &report)) << Messages(report).CStr();
+	EXPECT_EQ(read.Rating, 7);
+	EXPECT_EQ(read.OldRating, 3);
+
+	// Never written: not by a full WriteTree, not against a baseline, not by the inverse diff.
+	CDataTree full;
+	ASSERT_TRUE(WriteTree(armor, &read, nullptr, full, {}, &report)) << Messages(report).CStr();
+	EXPECT_EQ(full.Find("Rating").GetText(), "7");
+	EXPECT_FALSE(full.Find("OldRating").IsValid());
+	const walkdeprecated::SArmor baseline;
+	CDataTree overrides;
+	ASSERT_TRUE(WriteTree(armor, &read, &baseline, overrides, {}, &report)) << Messages(report).CStr();
+	EXPECT_EQ(overrides.GetRoot().GetCount(), 1u);
+	EXPECT_FALSE(overrides.Find("OldRating").IsValid());
+	const CDataTree diff = MakeOverrides(armor, Parse("Rating: 5\nOldRating: 1\n").GetRoot(),
+		Parse("Rating: 5\nOldRating: 3\n").GetRoot());
+	EXPECT_EQ(diff.GetRoot().GetCount(), 0u) << "a changed deprecated value is no override to write";
+	// The usual save: Edited comes from WriteTree, so it lacks the deprecated key the baseline (a parent's effective
+	// tree, a table's Defaults) still holds. That is no `~` to write either.
+	const CDataTree dropped = MakeOverrides(armor, Parse("Rating: 5\nOldRating: 1\n").GetRoot(), full.GetRoot());
+	EXPECT_EQ(dropped.GetRoot().GetCount(), 1u);
+	EXPECT_FALSE(dropped.Find("OldRating").IsValid()) << "no tombstone for a deprecated key";
+	const CDataTree same = MakeOverrides(armor, Parse("Rating: 5\nOldRating: 1\n").GetRoot(), Parse("Rating: 5\n").GetRoot());
+	EXPECT_EQ(same.GetRoot().GetCount(), 0u);
+}
+
+// The edge flags of a reference: the registry's edge (gathering) and the cook sink's import (tree -> cooked) follow one
+// rule (cooked::GetReferenceDepFlags), so the same field gives the same flags on both paths, Declared aside.
+namespace walkedges
+{
+struct SEdgeKinds
+{
+	assets::TAssetRef<walktest::STarget> Hard;
+	assets::TSoftAssetRef<walktest::STarget> Soft;
+	assets::TAssetRef<walktest::STarget> EditorHard;
+	assets::TRowRef<walktest::SRow> NoCookRow;
+	assets::TSoftAssetRef<walktest::STarget> NoCookBundled;
+	assets::TSoftAssetRef<walktest::STarget> BundledSoft;
+};
+}
+
+FRT_DECLARE_TYPE(walkedges::SEdgeKinds, "WalkTest.EdgeKinds");
+
+FRT_REFLECT_STRUCT(walkedges::SEdgeKinds, meta::DataAsset)
+	FRT_FIELD(Hard)
+	FRT_FIELD(Soft)
+	FRT_FIELD(EditorHard, meta::EditorOnly)
+	FRT_FIELD(NoCookRow, meta::NoCook)
+	FRT_FIELD(NoCookBundled, meta::NoCook, meta::Bundle("UI"))
+	FRT_FIELD(BundledSoft, meta::Bundle("UI"))
+FRT_REFLECT_END()
+
+TEST(TreeWalkersTest, AGatheredEdgeHasTheFlagsTheCookSinkSeesForTheSameField)
+{
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes walkTypes;
+	ASSERT_TRUE(walkTypes.Types.IsRegistered());
+	test::CScopedTestTypes types { test::TypeDescOf<walkedges::SEdgeKinds>() };
+	ASSERT_TRUE(types.IsRegistered()) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
+	const TypeId kinds = test::CScopedTestTypes::Find<walkedges::SEdgeKinds>();
+	const char* const fields[] = { "Hard", "Soft", "EditorHard", "NoCookRow", "NoCookBundled", "BundledSoft" };
+	FString text("$type: WalkTest.EdgeKinds\n");
+	for (uint32 i = 0u; i < std::size(fields); ++i)
+	{
+		const bool bRow = FStringView(fields[i]) == "NoCookRow";
+		text += FString::Format("{}: {{ $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8{:02x}{} }}\n", fields[i], i, bRow ? ", row: Rifle556" : "");
+	}
+	const CDataTree document = Parse(text.View());
+
+	// The cook sink, dev variant (EditorOnly fields included), in descriptor order.
+	SRecordingSink sink;
+	std::vector<uint8> bytes;
+	const HDataNode layers[] = { document.GetRoot() };
+	ASSERT_TRUE(WriteCookedFromTree(kinds, layers, sink, bytes, cooked::EVariant::Dev));
+	ASSERT_EQ(sink.Calls.size(), std::size(fields));
+
+	// The gathered edges, by field path.
+	assets::SAnalyzeInput input;
+	input.FileMountPath = FString("/Project/Data/Kinds.frt");
+	input.SourceFile = FString("Content/Data/Kinds.frt");
+	assets::SAnalyzeResult result;
+	assets::GatherFromTree(kinds, InvalidTypeId, document, input, result);
+	for (uint32 i = 0u; i < std::size(fields); ++i)
+	{
+		const auto edge = std::find_if(result.Edges.begin(), result.Edges.end(),
+			[&] (const assets::SEdgeDecl& Edge) { return Edge.FieldPath == fields[i]; });
+		ASSERT_NE(edge, result.Edges.end()) << fields[i];
+		EXPECT_EQ(edge->Flags & ~assets::EDepFlags::Declared, sink.Calls[i].second) << fields[i];
+	}
+	// The rule itself, as both paths now apply it.
+	EXPECT_EQ(sink.Calls[0].second, assets::EDepFlags::Hard);
+	EXPECT_EQ(sink.Calls[1].second, assets::EDepFlags {});
+	EXPECT_EQ(sink.Calls[2].second, assets::EDepFlags::Hard | assets::EDepFlags::EditorOnly);
+	EXPECT_EQ(sink.Calls[3].second, assets::EDepFlags::Hard | assets::EDepFlags::Row | assets::EDepFlags::EditorOnly);
+	EXPECT_EQ(sink.Calls[4].second, assets::EDepFlags::EditorOnly | assets::EDepFlags::Bundle);
+	EXPECT_EQ(sink.Calls[5].second, assets::EDepFlags::Bundle);
+}
+
 TEST(TreeWalkersTest, AFormerNameIsReadSetsTheRedirectBitAndIsRenamedOnTheWorkingCopy)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -844,7 +977,7 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergeWithTheEntriesOfTheirCppDefau
 	EXPECT_EQ(Fingerprint(types.Kit, &read), Fingerprint(types.Kit, &object));
 
 	// Tree -> cooked merges the same way, and a default's references keep the edge flags of the field holding them
-	// (Gear is EditorOnly and Bundle: its hard reference is EditorOnly alone, its soft one EditorOnly and Bundle).
+	// (Gear is EditorOnly and Bundle: its hard reference is Hard and EditorOnly, its soft one EditorOnly and Bundle).
 	ExpectCookAgreesWithTheEffectiveValue(types.Kit, "{}\n");
 	ExpectCookAgreesWithTheEffectiveValue(types.Kit, "Resist: { Ice: 5 }\n");
 	ExpectCookAgreesWithTheEffectiveValue(types.Kit, iconsText.View());
@@ -855,7 +988,7 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergeWithTheEntriesOfTheirCppDefau
 	const HDataNode emptyLayers[] = { empty.GetRoot() };
 	ASSERT_TRUE(WriteCookedFromTree(types.Kit, emptyLayers, sink, bytes, cooked::EVariant::Dev));
 	ASSERT_GE(sink.Calls.size(), 2u);
-	EXPECT_EQ(sink.Calls[sink.Calls.size() - 2u], std::make_pair(TargetId(), assets::EDepFlags::EditorOnly));
+	EXPECT_EQ(sink.Calls[sink.Calls.size() - 2u], std::make_pair(TargetId(), assets::EDepFlags::Hard | assets::EDepFlags::EditorOnly));
 	EXPECT_EQ(sink.Calls.back(), std::make_pair(IconId(), assets::EDepFlags::EditorOnly | assets::EDepFlags::Bundle));
 }
 

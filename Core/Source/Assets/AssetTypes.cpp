@@ -357,7 +357,7 @@ uint64 ComputeTagSchemaHash (reflect::TypeId Type) noexcept
 	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
 	std::vector<uint8> bytes;
 	bytes.reserve(64u + info->TagKeys.size() * 48u);
-	AppendText(bytes, "frt.TagSchema.v5");
+	AppendText(bytes, "frt.TagSchema.v6");
 	const uint32 keyCount = static_cast<uint32>(info->TagKeys.size());
 	AppendBytes(bytes, &keyCount, sizeof(keyCount));
 	for (const reflect::STagKeyInfo& key : info->TagKeys)
@@ -397,6 +397,9 @@ uint64 ComputeTagSchemaHash (reflect::TypeId Type) noexcept
 			AppendBytes(bytes, &node->UpgradeVersions[u], sizeof(uint32));
 		}
 	}
+	// v6: what else gathering reads from the closure's structs (field names and type shapes, former names, gather-relevant
+	// flags, key fields, bundles and, with editor data, Range and AllowedTypes), as the schema record's GatherHash holds it.
+	AppendBytes(bytes, info->Schema.GatherHash.Bytes, sizeof(info->Schema.GatherHash.Bytes));
 	if (info->bHasFunctions)
 	{
 		AppendBytes(bytes, info->Schema.CodeStamp.Bytes, sizeof(info->Schema.CodeStamp.Bytes));

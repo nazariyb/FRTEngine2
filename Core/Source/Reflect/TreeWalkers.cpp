@@ -64,11 +64,6 @@ constexpr uint32 IdMarkerLength = 12u + 16u + 1u + 16u;
 	return Options.Registry != nullptr ? *Options.Registry : CTypeRegistry::Get();
 }
 
-[[nodiscard]] bool IsScalarKind (EKind Kind) noexcept
-{
-	return Kind == EKind::Bool || detail::IsIntegerKind(Kind) || Kind == EKind::Float || Kind == EKind::Double;
-}
-
 [[nodiscard]] bool IsReferenceKind (EKind Kind) noexcept
 {
 	return Kind == EKind::AssetRef || Kind == EKind::SoftAssetRef || Kind == EKind::RowRef || Kind == EKind::SoftRowRef;
@@ -145,41 +140,6 @@ void StoreRowKey (void* Value, const assets::SRowKey& Key) noexcept
 	std::memcpy(Value, &Key.Table.Value, sizeof(uint64));
 	std::memcpy(static_cast<uint8*>(Value) + sizeof(uint64), &Key.RowId, sizeof(uint64));
 }
-
-// The flags a reference edge gets from the fields above it (the typed writer's rules, Reflect/CookedWriter.cpp).
-[[nodiscard]] assets::EDepFlags GetFieldEdgeFlags (assets::EDepFlags Inherited, const SFieldInfo& Field) noexcept
-{
-	assets::EDepFlags flags = Inherited;
-	if (HasAnyFlags(Field.Flags, EFieldFlags::EditorOnly) || HasAnyFlags(Field.Flags, EFieldFlags::NoCook))
-	{
-		flags |= assets::EDepFlags::EditorOnly;
-	}
-	if (!Field.Bundle.IsEmpty())
-	{
-		flags |= assets::EDepFlags::Bundle;
-	}
-	return flags;
-}
-
-[[nodiscard]] assets::EDepFlags GetReferenceEdgeFlags (EKind Kind, assets::EDepFlags Inherited) noexcept
-{
-	assets::EDepFlags flags = Inherited;
-	if (IsRowReferenceKind(Kind))
-	{
-		flags |= assets::EDepFlags::Row;
-	}
-	if (Kind == EKind::AssetRef || Kind == EKind::RowRef)
-	{
-		// A bundle is a soft reference's (decision 19); a reference under an EditorOnly or NoCook field is never Hard.
-		flags &= ~assets::EDepFlags::Bundle;
-		if (!HasAnyFlags(Inherited, assets::EDepFlags::EditorOnly))
-		{
-			flags |= assets::EDepFlags::Hard;
-		}
-	}
-	return flags;
-}
-
 
 // ---- What every walker shares: the registry, the options, the report and the field path ----
 
@@ -1026,13 +986,14 @@ private:
 		}
 	}
 
-	// Fields in descriptor order, a base's first, except SkipField (a keyed element's key). An empty optional is null: its
-	// value, which an engaged C++ default must not take back (the null rule).
+	// Fields in descriptor order, a base's first, except SkipField (a keyed element's key) and Deprecated fields (read,
+	// never written). An empty optional is null: its value, which an engaged C++ default must not take back (the null
+	// rule).
 	void WriteFields (TypeId Type, const void* Value, FStringView SkipField, CDataTreeBuilder& B)
 	{
 		ForEachField(Type, [&] (const SFieldInfo& field)
 		{
-			if (!SkipField.IsEmpty() && field.Name == SkipField)
+			if ((!SkipField.IsEmpty() && field.Name == SkipField) || HasAnyFlags(field.Flags, EFieldFlags::Deprecated))
 			{
 				return;
 			}
@@ -1226,22 +1187,6 @@ public:
 		return Child.Field != nullptr && IsNullValueKind(Info(Child.Field->Type));
 	}
 
-	[[nodiscard]] static bool IsDollarIdMap (HDataNode Node) noexcept
-	{
-		if (!Node.IsMap() || Node.GetCount() == 0u)
-		{
-			return false;
-		}
-		for (uint32 i = 0u; i < Node.GetCount(); ++i)
-		{
-			if (!IsDollarIdKey(Node.GetKey(i)))
-			{
-				return false;
-			}
-		}
-		return true;
-	}
-
 	void MergeInto (CDataTreeEdit& Edit, uint32 Map, HDataNode Layer, const SContext& Context)
 	{
 		if (TooDeep(Layer))
@@ -1404,9 +1349,9 @@ public:
 		for (uint32 i = 0u; i < Edited.GetCount(); ++i)
 		{
 			const SChild child = ResolveChild(Context, Edited.GetKey(i));
-			if (child.bFormer && Edited.FindChild(child.Key).IsValid())
+			if ((child.bFormer && Edited.FindChild(child.Key).IsValid()) || HasAnyFlags(child.Flags, EFieldFlags::Deprecated))
 			{
-				continue;
+				continue;   // a Deprecated field is read, never written
 			}
 			const HDataNode edited = Edited.GetValue(i);
 			const HDataNode base = FindCanonical(Base, Context, child.Key);
@@ -1446,9 +1391,9 @@ public:
 		for (uint32 i = 0u; i < Base.GetCount(); ++i)
 		{
 			const SChild child = ResolveChild(Context, Base.GetKey(i));
-			if (Base.GetValue(i).IsNull())
+			if (Base.GetValue(i).IsNull() || HasAnyFlags(child.Flags, EFieldFlags::Deprecated))
 			{
-				continue;
+				continue;   // no tombstone for a Deprecated key either: it is read, never written
 			}
 			const HDataNode edited = FindCanonical(Edited, Context, child.Key);
 			if (!edited.IsValid() || edited.IsNull())
@@ -1645,7 +1590,7 @@ private:
 				{
 					continue;
 				}
-				CollectImports(field.Type, static_cast<const uint8*>(Value) + field.Offset, GetFieldEdgeFlags(Flags, field), Imports,
+				CollectImports(field.Type, static_cast<const uint8*>(Value) + field.Offset, cooked::GetFieldDepFlags(Flags, field.Flags, !field.Bundle.IsEmpty()), Imports,
 					Level + 1u, field.KeyField);
 			}
 			return;
@@ -1698,13 +1643,13 @@ private:
 		case EKind::AssetRef: case EKind::SoftAssetRef:
 			if (const assets::SAssetId64 id = LoadId(Value); id.IsValid())
 			{
-				Imports.emplace_back(id, GetReferenceEdgeFlags(info->Kind, Flags));
+				Imports.emplace_back(id, cooked::GetReferenceDepFlags(info->Kind, Flags));
 			}
 			return;
 		case EKind::RowRef: case EKind::SoftRowRef:
 			if (const assets::SRowKey key = LoadRowKey(Value); key.Table.IsValid())
 			{
-				Imports.emplace_back(key.Table, GetReferenceEdgeFlags(info->Kind, Flags));
+				Imports.emplace_back(key.Table, cooked::GetReferenceDepFlags(info->Kind, Flags));
 			}
 			return;
 		default:
@@ -1918,7 +1863,7 @@ private:
 			}
 			const bool bRow = IsRowReferenceKind(info->Kind);
 			const assets::SAssetId64 target = bRow ? row.Table : id;
-			cooked::WriteImportIndex(Out, target.IsValid() ? Sink.ImportIndex(target, GetReferenceEdgeFlags(info->Kind, Flags))
+			cooked::WriteImportIndex(Out, target.IsValid() ? Sink.ImportIndex(target, cooked::GetReferenceDepFlags(info->Kind, Flags))
 				: cooked::NullImportIndex);
 			if (bRow)
 			{
@@ -1993,7 +1938,7 @@ private:
 			}
 			const HDataNode child = Node.IsMap() ? FindFieldNode(Node, field) : HDataNode {};
 			const void* fieldDefault = Default != nullptr ? static_cast<const uint8*>(Default) + field.Offset : nullptr;
-			CookValue(field.Type, child, fieldDefault, GetFieldEdgeFlags(Flags, field), field.KeyField);
+			CookValue(field.Type, child, fieldDefault, cooked::GetFieldDepFlags(Flags, field.Flags, !field.Bundle.IsEmpty()), field.KeyField);
 		}
 	}
 
@@ -2483,6 +2428,22 @@ bool IsDollarIdKey (FStringView Key) noexcept
 	{
 		const char ch = Key[i];
 		if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+bool IsDollarIdMap (HDataNode Node) noexcept
+{
+	if (!Node.IsMap() || Node.GetCount() == 0u)
+	{
+		return false;
+	}
+	for (uint32 i = 0u; i < Node.GetCount(); ++i)
+	{
+		if (!IsDollarIdKey(Node.GetKey(i)))
 		{
 			return false;
 		}

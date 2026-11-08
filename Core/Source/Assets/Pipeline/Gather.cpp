@@ -11,6 +11,7 @@
 #include "Assets/Pipeline/DataValidation.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "Containers/StringMap.h"
+#include "Reflect/CookedWriter.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeArchive.h"
 #include "Reflect/TreeWalkers.h"
@@ -889,27 +890,15 @@ private:
 		edge.FromSub = FromSub;
 		edge.FieldPath = Path;
 		edge.ExpectedType = Reference.Target;
-		edge.Flags = EDepFlags::Declared;
-		if (Reference.Kind == EKind::AssetRef || Reference.Kind == EKind::RowRef)
-		{
-			edge.Flags |= EDepFlags::Hard;
-		}
-		if (bRow)
-		{
-			edge.Flags |= EDepFlags::Row;
-		}
+		// The cook's rule (Reflect/CookedWriter.h): the registry's edge has the flags the cook sink sees for the same
+		// field, Declared besides.
+		EDepFlags inherited = EDepFlags::Declared;
 		if (Field.Reference >= 0)
 		{
 			const reflect::SReferenceInfo& info = Info.References[static_cast<size_t>(Field.Reference)];
-			if (!info.Bundle.IsEmpty() && (Reference.Kind == EKind::SoftAssetRef || Reference.Kind == EKind::SoftRowRef))
-			{
-				edge.Flags |= EDepFlags::Bundle;
-			}
-			if (HasAnyFlags(info.Flags, EFieldFlags::EditorOnly | EFieldFlags::NoCook))
-			{
-				edge.Flags |= EDepFlags::EditorOnly;
-			}
+			inherited = reflect::cooked::GetFieldDepFlags(inherited, info.Flags, !info.Bundle.IsEmpty());
 		}
+		edge.Flags = reflect::cooked::GetReferenceDepFlags(Reference.Kind, inherited);
 
 		if (Node.IsMap())
 		{
