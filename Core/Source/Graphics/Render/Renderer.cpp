@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
+#include <mutex>
 #include <optional>
+#include <unordered_map>
 
 #include "imgui.h"
 
@@ -186,7 +189,255 @@ uint64 HashBytes (uint64 Hash, const void* Data, size_t Size)
 	}
 	return Hash;
 }
+
+// Pass dumps (N4): FRT_DUMP_FRAME=N records raw copies of every pass output on the N-th frame the
+// renderer records - the automation's frame N, as a scripted run records every frame - into
+// FRT_DUMP_DIR (by default <captures>/Dumps), listed in recording order in its dumps.txt
+// (CFrameCapture). Each variable honoured logs "[rhi] warning: switch <NAME>=<value> active": PortGate
+// requires that line of a switch it set, and fails a run that shows one it did not set.
+void ConfigureDumps (CFrameCapture& Capture)
+{
+	const std::optional<FString> frame = platform::GetEnvironmentValue("FRT_DUMP_FRAME");
+	if (!frame || frame->IsEmpty())
+	{
+		return;
+	}
+	const std::optional<uint64> number = frame->TrimStartAndEnd().TryParse<uint64>();
+	if (!number || *number == 0u)
+	{
+		log::Warning("rhi", "warning: FRT_DUMP_FRAME={} is not a frame number from 1: no pass dumps", *frame);
+		return;
+	}
+	std::filesystem::path directory = paths::GetCaptureDir() / "Dumps";
+	const std::optional<FString> directoryValue = platform::GetEnvironmentValue("FRT_DUMP_DIR");
+	const bool bDirectory = directoryValue && !directoryValue->IsEmpty();
+	if (bDirectory)
+	{
+		const std::optional<std::filesystem::path> path = directoryValue->TryToPath();
+		if (!path)
+		{
+			log::Warning("rhi", "warning: FRT_DUMP_DIR={} is not a path: no pass dumps", FString::FromUtf8Lossy(*directoryValue));
+			return;
+		}
+		directory = *path;
+	}
+	Capture.SetDumpFrame(*number, directory);
+	log::Warning("rhi", "warning: switch FRT_DUMP_FRAME={} active", *frame);
+	if (bDirectory)
+	{
+		log::Warning("rhi", "warning: switch FRT_DUMP_DIR={} active", *directoryValue);
+	}
 }
+
+// One output a pass dump copies: the resource and the state the frame left it in at that point.
+struct SDumpTarget
+{
+	FStringLiteral Name;
+	ID3D12Resource* Resource = nullptr;
+	D3D12_RESOURCE_STATES State = D3D12_RESOURCE_STATE_COMMON;
+
+	SDumpTarget (FStringLiteral InName, const rhi::SGpuTexture* Texture)
+		: Name(InName)
+		, Resource(Texture ? Texture->Resource.Get() : nullptr)
+		, State(Texture ? Texture->State : D3D12_RESOURCE_STATE_COMMON)
+	{}
+	SDumpTarget (FStringLiteral InName, ID3D12Resource* InResource, D3D12_RESOURCE_STATES InState)
+		: Name(InName)
+		, Resource(InResource)
+		, State(InState)
+	{}
+};
+
+// On the dump frame, raw copies of Targets as the frame's recording has left them at this point.
+void DumpTargets (CFrameCapture& Capture, CRenderContext& Context, const CRenderView& View, std::initializer_list<SDumpTarget> Targets)
+{
+	if (!Capture.IsDumpFrame(Context.FrameNumber + 1u))
+	{
+		return;
+	}
+	// A copy starts from the state a texture records, which a transition still queued has already
+	// moved on: the queue goes first.
+	Context.FlushBarriers();
+	for (const SDumpTarget& target : Targets)
+	{
+		if (target.Resource)
+		{
+			Capture.RecordDump(Context.CommandList, View.GetName(), target.Name, target.Resource, target.State);
+		}
+	}
+}
+}
+
+/**
+ * The D3D12 debug layer's messages, routed to the log while the layer is on (N3). CORRUPTION, ERROR
+ * and WARNING become "[rhi] D3D12 <SEVERITY> #<id>: <text>" the first time a message (its severity,
+ * ID and text) is seen, and are counted after that; Unregister logs "[rhi] D3D12 <SEVERITY> #<id>
+ * x<count>: <text>" once per distinct message. Nothing is filtered out by ID - an ID the base already
+ * emits must not hide a new instance of it - and PortGate judges the lines against the
+ * expected-message record (Messages.ini). The info queue calls back on whichever thread made the call
+ * that raised a message, so the table is locked, and the callback never throws.
+ *
+ * Two info lines frame the routing, so a log shows it was on from the device's creation to its
+ * release: a run without them was not checked, however clean it looks. Their words stay clear of
+ * what PortGate's message check matches (error, warning, fatal).
+ */
+class CRenderer::CDebugLayerMessages
+{
+public:
+	// Registers the callback with Device's info queue, then routes what the layer stored before it
+	// existed (device creation); false, with a line saying so, when it cannot register.
+	bool Register (ID3D12Device5* Device, DWORD& OutCookie)
+	{
+		ComPtr<ID3D12InfoQueue1> queue;
+		HRESULT hr = Device->QueryInterface(IID_PPV_ARGS(&queue));
+		if (SUCCEEDED(hr))
+		{
+			// Every message reaches the callback whatever storage filter is set, a machine-wide mute
+			// (d3dconfig, the DirectX control panel) included: the gate must not depend on the machine.
+			hr = queue->RegisterMessageCallback(&OnMessage, D3D12_MESSAGE_CALLBACK_IGNORE_FILTERS, this, &OutCookie);
+		}
+		if (FAILED(hr))
+		{
+			log::Warning("rhi", "warning: the D3D12 debug layer is on, but its messages cannot be routed to the log (0x{:08x})",
+				static_cast<uint32>(hr));
+			return false;
+		}
+		RouteStored(queue.Get());
+		log::Info("rhi", "D3D12 debug layer on: its messages are routed to the log");
+		return true;
+	}
+
+	// No message arrives after this; then the summary, one line per distinct message, and the line
+	// that closes the routing. False when the callback could not be unregistered: the info queue may
+	// then still call it, so the caller must never free this object.
+	bool Unregister (ID3D12Device5* Device, DWORD Cookie)
+	{
+		ComPtr<ID3D12InfoQueue1> queue;
+		HRESULT hr = Device ? Device->QueryInterface(IID_PPV_ARGS(&queue)) : E_POINTER;
+		if (SUCCEEDED(hr))
+		{
+			hr = queue->UnregisterMessageCallback(Cookie);
+		}
+		const std::scoped_lock lock(Mutex);
+		uint64 total = 0u;
+		for (const SMessage& message : Messages)
+		{
+			log::Write("rhi", message.Level, FString::Format("{} x{}: {}", message.Head, message.Count, message.Text));
+			total += message.Count;
+		}
+		if (FAILED(hr))
+		{
+			log::Warning("rhi", "warning: the D3D12 debug layer's message callback cannot be unregistered (0x{:08x}): its table "
+				"is kept", static_cast<uint32>(hr));
+			return false;
+		}
+		log::Info("rhi", "D3D12 debug layer routing ended: {} distinct messages, {} in all", Messages.size(), total);
+		return true;
+	}
+
+private:
+	struct SMessage
+	{
+		log::ELevel Level = log::ELevel::Warning;
+		FString Head;    // "D3D12 <SEVERITY> #<id>"
+		FString Text;
+		uint64 Count = 0u;
+	};
+
+	static void CALLBACK OnMessage (D3D12_MESSAGE_CATEGORY, D3D12_MESSAGE_SEVERITY Severity, D3D12_MESSAGE_ID Id,
+		LPCSTR Description, void* Context) noexcept
+	{
+		const char* severity = nullptr;
+		log::ELevel level = log::ELevel::Error;
+		switch (Severity)
+		{
+			case D3D12_MESSAGE_SEVERITY_CORRUPTION: severity = "CORRUPTION"; break;
+			case D3D12_MESSAGE_SEVERITY_ERROR: severity = "ERROR"; break;
+			case D3D12_MESSAGE_SEVERITY_WARNING: severity = "WARNING"; level = log::ELevel::Warning; break;
+			default: return;   // INFO and MESSAGE are not routed
+		}
+		if (Context == nullptr)
+		{
+			return;
+		}
+		try
+		{
+			static_cast<CDebugLayerMessages*>(Context)->Add(level, severity, static_cast<int32>(Id), Description ? Description : "");
+		}
+		catch (...)
+		{
+			// Nothing may unwind into the runtime: a message that cannot be recorded is dropped.
+		}
+	}
+
+	// The messages the queue stored before the callback was registered (D3D12CreateDevice raises them
+	// with nobody listening), through the callback's own path. Called once, right after registering
+	// and before any other call on the device, so nothing stored here also reaches the callback. An
+	// empty retrieval filter lets every stored message through.
+	void RouteStored (ID3D12InfoQueue1* Queue)
+	{
+		if (FAILED(Queue->PushEmptyRetrievalFilter()))
+		{
+			log::Warning("rhi", "warning: the D3D12 messages stored before the routing began cannot be read");
+			return;
+		}
+		const UINT64 count = Queue->GetNumStoredMessagesAllowedByRetrievalFilter();
+		std::vector<uint64> storage;   // 8-byte words: a D3D12_MESSAGE holds pointers
+		for (UINT64 index = 0u; index < count; ++index)
+		{
+			SIZE_T bytes = 0u;
+			if (FAILED(Queue->GetMessage(index, nullptr, &bytes)) || bytes < sizeof(D3D12_MESSAGE))
+			{
+				continue;
+			}
+			storage.assign((bytes + sizeof(uint64) - 1u) / sizeof(uint64), 0u);
+			D3D12_MESSAGE* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+			if (SUCCEEDED(Queue->GetMessage(index, message, &bytes)))
+			{
+				OnMessage(message->Category, message->Severity, message->ID, message->pDescription, this);
+			}
+		}
+		Queue->PopRetrievalFilter();
+	}
+
+	void Add (log::ELevel Level, const char* Severity, int32 Id, const char* Description)
+	{
+		// One line per message: a line break inside the text would end the line PortGate reads.
+		FString text(Description);
+		for (char& c : text)
+		{
+			if (c == '\r' || c == '\n')
+			{
+				c = ' ';
+			}
+		}
+		text = std::move(text).TrimEnd();
+		FString head = FString::Format("D3D12 {} #{}", Severity, Id);
+		FString line = FString::Format("{}: {}", head, text);
+		bool bFirst = false;
+		{
+			const std::scoped_lock lock(Mutex);
+			const auto [it, bInserted] = Index.try_emplace(line, static_cast<uint32>(Messages.size()));
+			if (bInserted)
+			{
+				Messages.push_back({ Level, std::move(head), std::move(text), 1u });
+			}
+			else
+			{
+				++Messages[it->second].Count;
+			}
+			bFirst = bInserted;
+		}
+		if (bFirst)
+		{
+			log::Write("rhi", Level, line);
+		}
+	}
+
+	std::mutex Mutex;
+	std::vector<SMessage> Messages;                 // in the order first seen
+	std::unordered_map<FString, uint32> Index;      // the first line of each message -> Messages
+};
 
 
 CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
@@ -237,6 +488,7 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 	ReferenceResampler->Initialize(Rhi, Pipelines);
 	Capture = std::make_unique<CFrameCapture>();
 	Capture->Initialize(Rhi);
+	ConfigureDumps(*Capture);
 
 	CreateSwapChain(false);
 }
@@ -265,6 +517,16 @@ CRenderer::~CRenderer ()
 	if (FenceEvent)
 	{
 		CloseHandle(FenceEvent);
+	}
+	// Last, once nothing more can raise a message, and before the device goes (N3).
+	if (DebugLayerMessages)
+	{
+		if (!DebugLayerMessages->Unregister(Device.Get(), DebugLayerCookie))
+		{
+			// Still registered: the queue may call it while the device is released, so it is never freed.
+			(void)DebugLayerMessages.release();
+		}
+		DebugLayerMessages.reset();
 	}
 }
 
@@ -309,6 +571,17 @@ void CRenderer::CreateDevice ()
 	{
 		THROW_IF_FAILED(D3D12CreateDevice(Adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&Device)));
 	}
+#if FRT_WITH_DEV_TOOLS
+	// Before any other call on the device: every message the layer raises from here on reaches the log.
+	if (bGpuDebug)
+	{
+		DebugLayerMessages = std::make_unique<CDebugLayerMessages>();
+		if (!DebugLayerMessages->Register(Device.Get(), DebugLayerCookie))
+		{
+			DebugLayerMessages.reset();
+		}
+	}
+#endif
 	rhi::SetDebugName(Device.Get(), "FRT Device");
 
 	BOOL allowTearing = FALSE;
@@ -965,6 +1238,13 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	{
 		--View.AccumulationFrames; // hold the counter at the target
 	}
+	DumpTargets(*Capture, Context, View, {
+		{ "PathTracer.Diffuse", &targets.Diffuse }, { "PathTracer.Specular", &targets.Specular },
+		{ "PathTracer.NormalRoughness", &targets.NormalRoughness }, { "PathTracer.ViewZ", &targets.ViewZ },
+		{ "PathTracer.MotionVectors", &targets.MotionVectors }, { "PathTracer.DiffuseAlbedo", &targets.DiffuseAlbedo },
+		{ "PathTracer.SpecularAlbedo", &targets.SpecularAlbedo }, { "PathTracer.Emission", &targets.Emission },
+		{ "PathTracer.Composite", &targets.Composite }, { "PathTracer.Accumulation", &targets.Accumulation },
+		{ "PathTracer.Debug", &targets.Debug } });
 
 	rhi::SGpuTexture* hdr = &targets.Composite;
 	if (bReference)
@@ -983,12 +1263,16 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 			inputs.MotionVectors = &targets.MotionVectors;
 			inputs.bResetHistory = bResetHistory;
 			View.Denoiser->Execute(Context, inputs);
+			DumpTargets(*Capture, Context, View, { { "Denoiser.DiffOutput", &View.Denoiser->GetDiffuseOutput() },
+				{ "Denoiser.SpecOutput", &View.Denoiser->GetSpecularOutput() },
+				{ "Denoiser.HistoryLength", View.Denoiser->GetHistoryLengthTexture() } });
 			View.PathTracer->Remodulate(Context, View.Denoiser->GetDiffuseOutput(), View.Denoiser->GetSpecularOutput(), targets.Composite);
 		}
 		else
 		{
 			View.PathTracer->Remodulate(Context, targets.Diffuse, targets.Specular, targets.Composite);
 		}
+		DumpTargets(*Capture, Context, View, { { "Remodulate.Composite", &targets.Composite } });
 	}
 
 	SUpscalerInputs up;
@@ -1008,6 +1292,7 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	{
 		View.Upscaler->Execute(Context, up, View.DisplayColor);
 	}
+	DumpTargets(*Capture, Context, View, { { "Upscaler.DisplayColor", &View.DisplayColor } });
 	View.LastHdrForCapture = bReference ? &targets.Accumulation : &View.DisplayColor;
 
 	rhi::SGpuTexture* debug = View.PathTracer->Settings.DebugMode != gpu::PathDebug_None ? &targets.Debug : nullptr;
@@ -1023,6 +1308,9 @@ void CRenderer::RecordRaster (CRenderView& View, CRenderContext& Context, bool b
 	const float mipBias = View.Upscaler ? View.Upscaler->GetMipBias(View.RenderWidth, View.DisplayWidth) : 0.0f;
 	View.RasterPreview->Execute(Context, *Scene, mipBias);
 	Context.BindCompute();
+	DumpTargets(*Capture, Context, View, { { "Raster.Color", &View.RasterPreview->GetColor() },
+		{ "Raster.Motion", &View.RasterPreview->GetMotionVectors() }, { "Raster.ViewZ", &View.RasterPreview->GetViewZ() },
+		{ "Raster.AO", &View.RasterPreview->GetAmbientOcclusion() } });
 
 	SUpscalerInputs up;
 	up.Color = &View.RasterPreview->GetColor();
@@ -1033,6 +1321,7 @@ void CRenderer::RecordRaster (CRenderView& View, CRenderContext& Context, bool b
 	up.bResetHistory = bResetHistory;
 	up.Exposure = View.PostProcess->GetLastExposure();
 	View.Upscaler->Execute(Context, up, View.DisplayColor);
+	DumpTargets(*Capture, Context, View, { { "Upscaler.DisplayColor", &View.DisplayColor } });
 	View.LastHdrForCapture = &View.DisplayColor;
 	RecordPost(View, Context, nullptr, bResetHistory);
 }
@@ -1062,6 +1351,8 @@ void CRenderer::RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGp
 	post.DebugTexture = Debug;
 	post.bDebugIsLinear = true;
 	View.PostProcess->Execute(Context, post);
+	// The view's output is the render target here, as the captures below copy it.
+	DumpTargets(*Capture, Context, View, { { "Post.ViewOutput", target, D3D12_RESOURCE_STATE_RENDER_TARGET } });
 
 	// Captures see exactly what the view shows, without the UI.
 	if (!View.CaptureRequests.empty())

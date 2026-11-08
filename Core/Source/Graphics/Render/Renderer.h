@@ -168,6 +168,14 @@ private:
 
 	CWindow* Window = nullptr;
 
+	// The D3D12 debug layer's messages routed to the log while the layer is on (N3): what the info
+	// queue's callback has seen, and its cookie. The destructor unregisters it, which logs a summary
+	// line per distinct message, before the device is released. Declared before the device, so a
+	// constructor that throws destroys it only after the device and every object holding it.
+	class CDebugLayerMessages;
+	std::unique_ptr<CDebugLayerMessages> DebugLayerMessages;
+	DWORD DebugLayerCookie = 0u;
+
 	ComPtr<IDXGIFactory6> Factory;
 	ComPtr<IDXGIAdapter1> Adapter;
 	ComPtr<ID3D12Device5> Device;

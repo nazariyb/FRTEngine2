@@ -3,11 +3,13 @@
 #include <DirectXPackedVector.h>
 #include <wincodec.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <utility>
 
 #include "Containers/String.h"
+#include "Unicode/Ascii.h"
 
 #pragma comment(lib, "windowscodecs.lib")
 
@@ -56,6 +58,80 @@ bool WritePng (const std::filesystem::path& Path, uint32 Width, uint32 Height, c
 	}
 	return bOk;
 }
+
+// The name a raw file and dumps.txt give a format: the DXGI name without DXGI_FORMAT_ for the
+// uncompressed formats the renderer creates, DXGI_<number> for any other.
+FString GetFormatName (DXGI_FORMAT Format)
+{
+	switch (Format)
+	{
+		case DXGI_FORMAT_R32G32B32A32_TYPELESS: return "R32G32B32A32_TYPELESS";
+		case DXGI_FORMAT_R32G32B32A32_FLOAT: return "R32G32B32A32_FLOAT";
+		case DXGI_FORMAT_R32G32B32A32_UINT: return "R32G32B32A32_UINT";
+		case DXGI_FORMAT_R32G32B32_FLOAT: return "R32G32B32_FLOAT";
+		case DXGI_FORMAT_R16G16B16A16_TYPELESS: return "R16G16B16A16_TYPELESS";
+		case DXGI_FORMAT_R16G16B16A16_FLOAT: return "R16G16B16A16_FLOAT";
+		case DXGI_FORMAT_R16G16B16A16_UNORM: return "R16G16B16A16_UNORM";
+		case DXGI_FORMAT_R32G32_FLOAT: return "R32G32_FLOAT";
+		case DXGI_FORMAT_R32G32_UINT: return "R32G32_UINT";
+		case DXGI_FORMAT_R10G10B10A2_UNORM: return "R10G10B10A2_UNORM";
+		case DXGI_FORMAT_R11G11B10_FLOAT: return "R11G11B10_FLOAT";
+		case DXGI_FORMAT_R8G8B8A8_TYPELESS: return "R8G8B8A8_TYPELESS";
+		case DXGI_FORMAT_R8G8B8A8_UNORM: return "R8G8B8A8_UNORM";
+		case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return "R8G8B8A8_UNORM_SRGB";
+		case DXGI_FORMAT_B8G8R8A8_UNORM: return "B8G8R8A8_UNORM";
+		case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return "B8G8R8A8_UNORM_SRGB";
+		case DXGI_FORMAT_R16G16_FLOAT: return "R16G16_FLOAT";
+		case DXGI_FORMAT_R16G16_UNORM: return "R16G16_UNORM";
+		case DXGI_FORMAT_R32_TYPELESS: return "R32_TYPELESS";
+		case DXGI_FORMAT_R32_FLOAT: return "R32_FLOAT";
+		case DXGI_FORMAT_R32_UINT: return "R32_UINT";
+		case DXGI_FORMAT_D32_FLOAT: return "D32_FLOAT";
+		case DXGI_FORMAT_R8G8_UNORM: return "R8G8_UNORM";
+		case DXGI_FORMAT_R16_FLOAT: return "R16_FLOAT";
+		case DXGI_FORMAT_R16_UNORM: return "R16_UNORM";
+		case DXGI_FORMAT_R16_UINT: return "R16_UINT";
+		case DXGI_FORMAT_R8_UNORM: return "R8_UNORM";
+		case DXGI_FORMAT_R8_UINT: return "R8_UINT";
+		default: return FString::Format("DXGI_{}", static_cast<uint32>(Format));
+	}
+}
+
+// Letters, digits, '.', '-' and '_' only: a dump's name is a file name and a dumps.txt token.
+FString MakeDumpName (FStringView Text)
+{
+	FString name;
+	for (const char c : Text)
+	{
+		name.AppendChar(ascii::IsAlnum(c) || c == '.' || c == '-' || c == '_' ? c : '_');
+	}
+	return name;
+}
+
+// The raw format (FrameCapture.h): the header line, then the rows top-down without their padding.
+bool WriteRaw (const std::filesystem::path& Path, uint32 Width, uint32 Height, uint32 Rows, uint64 RowBytes, DXGI_FORMAT Format,
+	const uint8* Base, uint32 RowPitch)
+{
+	// A block-compressed format's rows are rows of blocks, with no bytes per pixel to name.
+	if (Width == 0u || Rows != Height || RowBytes % Width != 0u)
+	{
+		std::fprintf(stderr, "[capture] format %s has no raw layout (%s)\n", GetFormatName(Format).CStr(), FString::FromPath(Path).CStr());
+		return false;
+	}
+	std::ofstream file(Path, std::ios::binary | std::ios::trunc);
+	if (!file)
+	{
+		return false;
+	}
+	const FString header = FString::Format("FRTRAW {} {} {} {}\n", Width, Height, GetFormatName(Format), RowBytes / Width);
+	file.write(header.GetData(), header.Len());
+	for (uint32 y = 0; y < Rows; ++y)
+	{
+		file.write(reinterpret_cast<const char*>(Base + static_cast<size_t>(y) * RowPitch), static_cast<std::streamsize>(RowBytes));
+	}
+	file.close();
+	return !file.fail();
+}
 }
 
 void CFrameCapture::Initialize (rhi::CDevice& InDevice)
@@ -69,6 +145,20 @@ void CFrameCapture::Shutdown ()
 	{
 		return;
 	}
+	// Copies not yet read back are dropped, which a line says: a run whose exit frame is its dump frame
+	// ends before the dumps reach the disk unless a capture holds the exit (the automation waits for
+	// captures, not for dumps).
+	const size_t dumps = static_cast<size_t>(std::count_if(Pending.begin(), Pending.end(),
+		[] (const SPending& P) { return P.DumpIndex >= 0; }));
+	if (dumps > 0u)
+	{
+		std::fprintf(stderr, "[capture] dropped %zu pass dumps of frame %llu: the renderer shut down before they were read back\n",
+			dumps, static_cast<unsigned long long>(DumpFrame));
+	}
+	if (Pending.size() > dumps)
+	{
+		std::fprintf(stderr, "[capture] dropped %zu captures: the renderer shut down before they were read back\n", Pending.size() - dumps);
+	}
 	for (SPending& p : Pending)
 	{
 		Device->Destroy(p.Readback);
@@ -77,7 +167,7 @@ void CFrameCapture::Shutdown ()
 	Device = nullptr;
 }
 
-void CFrameCapture::Record (
+CFrameCapture::SPending& CFrameCapture::Enqueue (
 	ID3D12GraphicsCommandList* CommandList,
 	ID3D12Resource* Source,
 	D3D12_RESOURCE_STATES SourceState,
@@ -92,7 +182,11 @@ void CFrameCapture::Record (
 	capture.FenceValue = Device->GetSubmissionFenceValue();
 
 	UINT64 totalBytes = 0u;
-	Device->GetDevice()->GetCopyableFootprints(&desc, 0, 1, 0, &capture.Footprint, nullptr, nullptr, &totalBytes);
+	UINT rows = 0u;
+	UINT64 rowBytes = 0u;
+	Device->GetDevice()->GetCopyableFootprints(&desc, 0, 1, 0, &capture.Footprint, &rows, &rowBytes, &totalBytes);
+	capture.Rows = rows;
+	capture.RowBytes = rowBytes;
 
 	rhi::SBufferDesc readback;
 	readback.Size = totalBytes;
@@ -127,17 +221,65 @@ void CFrameCapture::Record (
 		CommandList->ResourceBarrier(1, &barrier);
 	}
 	Pending.push_back(std::move(capture));
+	return Pending.back();
 }
 
-bool CFrameCapture::WriteFile (const SPending& Capture) const
+void CFrameCapture::Record (
+	ID3D12GraphicsCommandList* CommandList,
+	ID3D12Resource* Source,
+	D3D12_RESOURCE_STATES SourceState,
+	const std::filesystem::path& Path)
+{
+	Enqueue(CommandList, Source, SourceState, Path);
+}
+
+void CFrameCapture::SetDumpFrame (uint64 Frame, const std::filesystem::path& Directory)
+{
+	DumpFrame = Frame;
+	DumpDirectory = Directory;
+	DumpFirstView.Clear();
+	Dumps.clear();
+	bDumpListWritten = false;
+}
+
+void CFrameCapture::RecordDump (ID3D12GraphicsCommandList* CommandList, FStringView View, FStringView Name, ID3D12Resource* Source,
+	D3D12_RESOURCE_STATES SourceState)
+{
+	if (Dumps.empty())
+	{
+		DumpFirstView = FString(View);
+	}
+	SDump dump;
+	if (!DumpFirstView.Equals(View))
+	{
+		dump.Name.Append(MakeDumpName(View)).AppendChar('.');
+	}
+	dump.Name.Append(MakeDumpName(Name));
+	dump.File = FString::Format("{:03}-{}.raw", Dumps.size() + 1u, dump.Name);
+	SPending& capture = Enqueue(CommandList, Source, SourceState, DumpDirectory / dump.File.ToPath());
+	capture.bRaw = true;
+	capture.DumpIndex = static_cast<int32>(Dumps.size());
+	dump.Width = capture.Width;
+	dump.Height = capture.Height;
+	dump.Format = GetFormatName(capture.Format);
+	dump.BytesPerPixel = capture.Width != 0u ? static_cast<uint32>(capture.RowBytes / capture.Width) : 0u;
+	Dumps.push_back(std::move(dump));
+}
+
+bool CFrameCapture::WriteFile (const SPending& Capture, std::filesystem::path& OutWritten) const
 {
 	std::error_code ec;
 	std::filesystem::create_directories(Capture.Path.parent_path(), ec);
+	OutWritten = Capture.Path;
 	const uint8* base = Capture.Readback.Mapped;
 	const uint32 rowPitch = Capture.Footprint.Footprint.RowPitch;
 	const uint32 w = Capture.Width;
 	const uint32 h = Capture.Height;
 
+	if (Capture.bRaw)
+	{
+		return WriteRaw(Capture.Path, w, h, Capture.Rows, Capture.RowBytes, Capture.Format, base, rowPitch);
+	}
 	switch (Capture.Format)
 	{
 		case DXGI_FORMAT_R8G8B8A8_UNORM:
@@ -197,9 +339,35 @@ bool CFrameCapture::WriteFile (const SPending& Capture) const
 			return true;
 		}
 		default:
-			std::fprintf(stderr, "[capture] unsupported format %u for %s\n", static_cast<uint32>(Capture.Format), FString::FromPath(Capture.Path).CStr());
-			return false;
+			// Neither writer takes this format: the raw file, beside the path asked for.
+			OutWritten += ".raw";
+			return WriteRaw(OutWritten, w, h, Capture.Rows, Capture.RowBytes, Capture.Format, base, rowPitch);
 	}
+}
+
+void CFrameCapture::WriteDumpList ()
+{
+	bDumpListWritten = true;
+	FString text = FString::Format("# Pass dumps of frame {}, in recording order: name, file, width, height, format, bytes per pixel\n",
+		DumpFrame);
+	for (const SDump& dump : Dumps)
+	{
+		text.Append(FString::Format("{} {} {} {} {} {}\n", dump.Name, dump.File, dump.Width, dump.Height, dump.Format, dump.BytesPerPixel));
+	}
+	std::error_code ec;
+	std::filesystem::create_directories(DumpDirectory, ec);
+	const std::filesystem::path path = DumpDirectory / "dumps.txt";
+	std::ofstream file(path, std::ios::binary | std::ios::trunc);
+	file.write(text.GetData(), text.Len());
+	file.close();
+	if (file.fail())
+	{
+		std::fprintf(stderr, "[capture] FAILED %s\n", FString::FromPath(path).CStr());
+		return;
+	}
+	std::fprintf(stdout, "[capture] wrote %s (%zu pass dumps of frame %llu)\n", FString::FromPath(path).CStr(), Dumps.size(),
+		static_cast<unsigned long long>(DumpFrame));
+	std::fflush(stdout);
 }
 
 uint32 CFrameCapture::Poll (uint64 CompletedFenceValue)
@@ -212,18 +380,30 @@ uint32 CFrameCapture::Poll (uint64 CompletedFenceValue)
 			++it;
 			continue;
 		}
-		if (WriteFile(*it))
+		std::filesystem::path path;
+		if (WriteFile(*it, path))
 		{
-			std::fprintf(stdout, "[capture] wrote %s\n", FString::FromPath(it->Path).CStr());
-			std::fflush(stdout);
+			// A pass dump is reported with its frame's list (WriteDumpList).
+			if (it->DumpIndex < 0)
+			{
+				std::fprintf(stdout, "[capture] wrote %s\n", FString::FromPath(path).CStr());
+				std::fflush(stdout);
+			}
 			++written;
 		}
 		else
 		{
-			std::fprintf(stderr, "[capture] FAILED %s\n", FString::FromPath(it->Path).CStr());
+			std::fprintf(stderr, "[capture] FAILED %s\n", FString::FromPath(path).CStr());
 		}
 		Device->Destroy(it->Readback);
 		it = Pending.erase(it);
+	}
+	// The dump frame's list, once the last of its copies is on disk (a failed one stays listed: the
+	// comparison then finds its file missing).
+	if (!Dumps.empty() && !bDumpListWritten &&
+		std::none_of(Pending.begin(), Pending.end(), [] (const SPending& P) { return P.DumpIndex >= 0; }))
+	{
+		WriteDumpList();
 	}
 	return written;
 }

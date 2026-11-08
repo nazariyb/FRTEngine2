@@ -38,6 +38,8 @@ public:
 	rhi::SGpuTexture& GetColor () { return Color; }
 	rhi::SGpuTexture& GetMotionVectors () { return Motion; }
 	rhi::SGpuTexture& GetViewZ () { return ViewZ; }
+	// The filtered GTAO the shading pass reads (R8_UNORM): the renderer's pass dumps copy it.
+	rhi::SGpuTexture& GetAmbientOcclusion () { return Ao; }
 
 	SRasterPreviewSettings Settings;
 
