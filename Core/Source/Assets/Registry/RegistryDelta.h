@@ -78,8 +78,10 @@
  *	  itself never writes either: the producer that removes a file or changes a record's GUID sends them, with its
  *	  time, without asking whether another record still holds the GUID.
  *	- A record's Aliases resolve to it (the alias index, §5.2): {B, 0} makes every {B, s} resolve to {this record, s}
- *	  (a consolidated GUID, the meta's Aliases), {own GUID, s} the one sub-entry whose label's MakeSubId is s (a
- *	  sub-asset renamed in the DCC: the sub-entry keeps the old label's id, SubAssets.Renamed). Its FormerPaths
+ *	  (a consolidated GUID, the meta's Aliases), {own GUID, s} the one sub-entry whose label's MakeLabelSubId is s and
+ *	  whose SubId is another (a sub-asset renamed in the DCC keeps the old label's id, SubAssets.Renamed; a pinned row
+ *	  resolves by its current key's id to its pin; a CSV row renamed through SubAssets.Renamed keeps its old key's id).
+ *	  Its FormerPaths
  *	  (mount paths, the meta's) resolve path edges and FindByPath when no record has the path under the portable
  *	  fold. An edge resolved through either keeps its target and adds REF006 (info) to its record's Registry list.
  *	- Types (M5): a record's Type is a reflected TypeId (a registered struct type; anything else is frt.Unknown with a
@@ -148,15 +150,25 @@ struct SSubEntryDecl
 	SPendingType Pending;                            // empty Name: none
 };
 
-// The aliases a record's sub-entries imply (§5.2 alias index): {Guid, MakeSubId(label)} of each sub-entry that keeps
-// another label's id (SubAssets.Renamed), pinned rows (ERecordFlags::PinnedId: M5's) aside. Every producer of a record
-// (an Analyze, a re-evaluation from the view) appends them before the meta's own Aliases.
+[[nodiscard]] FRT_CORE_API uint64 MakeRowId (FStringView Key) noexcept;   // RegistryTables.h: MakeSubId("row:" + Key)
+
+// The id a sub-entry's label gives it when nothing pins or renames it (§4.3): a table row's (its label is its key, which
+// holds no ':', §3.6) MakeRowId(key), an imported sub-asset's ("kind:name") MakeSubId(label).
+[[nodiscard]] inline uint64 MakeLabelSubId (FStringView Label) noexcept
+{
+	return Label.Contains(':') ? MakeSubId(Label) : MakeRowId(Label);
+}
+
+// The aliases a record's sub-entries imply (§5.2 alias index): {Guid, MakeLabelSubId(label)} of each sub-entry whose
+// SubId is another id - an imported sub-asset that keeps another label's id (SubAssets.Renamed), a pinned row (its `$id`
+// pin: the id of its current key resolves to the pin, M5) and a CSV row renamed through SubAssets.Renamed (its old key's
+// id). Every producer of a record (an Analyze, a re-evaluation from the view) appends them before the meta's own Aliases.
 inline void AppendRenamedSubAliases (const SGuid& Guid, std::span<const SSubEntryDecl> Subs, std::vector<SAssetId>& Out)
 {
 	for (const SSubEntryDecl& sub : Subs)
 	{
-		const uint64 labelId = MakeSubId(sub.Label);
-		if (sub.SubId != 0u && sub.SubId != labelId && !HasAnyFlags(sub.Flags, ERecordFlags::PinnedId))
+		const uint64 labelId = MakeLabelSubId(sub.Label);
+		if (sub.SubId != 0u && sub.SubId != labelId)
 		{
 			Out.push_back(SAssetId { Guid, labelId });
 		}
@@ -206,6 +218,25 @@ enum class EProblemSource : uint8 { Scan, Rules, Analyze, Registry, Unclaimed, L
 struct SProblemsSet { FString Subject; EProblemSource Source = EProblemSource::Scan; std::vector<SDiagnostic> Diagnostics; };  // replaces that pair's list; empty clears
 // Clears every list of Source whose Subject equals MountPath or continues it with '/' or '#' (byte-exact).
 struct SProblemsClear { FString MountPath; EProblemSource Source = EProblemSource::Scan; };
+/**
+ * The redirects of one owner root's id ledger (Meta/IdLedger.h, §4.6, decision 16; M5): Retired resolves to Canonical
+ * through the alias index when Retired is no live id, and a vanished row id the ledger holds as a Canonical is REF002
+ * even with no referrer. Root names the root by its main mount ("Engine", "Project"). A set replaces that root's
+ * previous one, and an empty one drops it (no ledger, or Safety.IdLedger off). Applied after the record upserts; never
+ * journaled (CAssetRegistry reads the file again at every start).
+ */
+struct SIdLedgerAlias
+{
+	SAssetId Retired;
+	SAssetId Canonical;
+	bool operator== (const SIdLedgerAlias&) const = default;
+};
+struct SIdLedgerSet
+{
+	FString Root;
+	std::vector<SIdLedgerAlias> Aliases;
+};
+
 struct SRegistryDelta
 {
 	uint64 Sequence = 0;
@@ -224,6 +255,7 @@ struct SRegistryDelta
 	std::vector<SGuid> MetaCopyRemoves;
 	std::vector<STombstone> Tombstones;              // replace that GUID's tombstone
 	std::vector<SGuid> TombstoneRemoves;
+	std::vector<SIdLedgerSet> IdLedgers;             // M5: replace that root's ledger redirects (after the record upserts)
 
 	// Nothing to apply (Sequence aside).
 	[[nodiscard]] bool IsEmpty () const noexcept
@@ -231,7 +263,7 @@ struct SRegistryDelta
 		return Mounts.empty() && FolderRemoves.empty() && FileRemoves.empty() && RecordRemoves.empty()
 			&& RuleFileRemoves.empty() && ProblemClears.empty() && FolderUpserts.empty() && FileUpserts.empty()
 			&& RuleFileUpserts.empty() && RecordUpserts.empty() && Problems.empty() && MetaCopies.empty()
-			&& MetaCopyRemoves.empty() && Tombstones.empty() && TombstoneRemoves.empty();
+			&& MetaCopyRemoves.empty() && Tombstones.empty() && TombstoneRemoves.empty() && IdLedgers.empty();
 	}
 };
 }

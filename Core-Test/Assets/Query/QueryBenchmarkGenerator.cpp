@@ -322,7 +322,7 @@ SRecordUpsert BuildTable (uint32 K, uint32 Rows, SRandom& Random, uint32 Texture
 			next.Flags = EDepFlags::Row | EDepFlags::Declared;
 			next.FieldPath = FString::Format("Rows.{}.Next", key);
 			next.FromSub = subId;
-			next.ExpectedType = Types.Row;
+			next.ExpectedType = Types.RichRow;
 			record.Edges.push_back(std::move(next));
 			icon.Flags = EDepFlags::Declared;
 			icon.ExpectedType = reflect::core_types::Get().Texture;

@@ -4,7 +4,6 @@
 #include <cstring>
 #include <new>
 
-#include "Assets/AssetTypes.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "Assets/Registry/RegistryTables.h"
@@ -188,65 +187,65 @@ const CRegistryView& ViewOf (void* Context) noexcept
 	return *static_cast<const CRegistryView*>(Context);
 }
 
-// Until I5's Alias:Name index: a walk of the ASSETS columns (no SAssetData per record), stopping at the first match.
-bool FindPrimary (void* Context, FStringView Alias, FStringView Name, SAssetId64* OutAsset)
+// The record of one of a table's rows by key or RowId: a row's key (exact), then a pinned row whose pin is that key's
+// derived id (the key it had before a rename, §4.3); a RowId (its SubId), then the alias index (the current key's id of
+// a pinned row, a CSV row renamed through SubAssets.Renamed, an id ledger entry).
+std::optional<SRecordId> FindTableRowRecord (const CRegistryView& View, SRecordId Table, FStringView Key, uint64 RowId)
 {
-	const SRegistryTables& tables = GetTables(ViewOf(Context));
-	const SAssetsTable& assets = tables.Assets;
-	const SStringEqualIgnoreCase equal;
-	const CTypeRegistry& types = CTypeRegistry::Get();
-	for (uint32 row = 0u; row < assets.File.Size(); ++row)
+	if (!Key.IsEmpty())
 	{
-		if (assets.File[row] == InvalidRow || !HasAnyFlags(assets.Flags[row], ERecordFlags::Primary) || !equal(tables.Names.Get(assets.Name[row]), Name))
+		if (const std::optional<SRecordId> row = View.FindRow(Table, Key))
 		{
-			continue;
+			return row;
 		}
-		const STypeInfo* type = types.Get(assets.Type[row]);
-		FStringView alias = type != nullptr ? type->PrimaryAlias : FStringView();
-		if (alias.IsEmpty())
-		{
-			alias = CAssetTypeRegistry::Get().Get(assets.AssetType[row]).PrimaryAlias;
-		}
-		if (equal(alias, Alias))
-		{
-			if (OutAsset != nullptr)
-			{
-				*OutAsset = SAssetId64 { assets.AssetId64[row] };
-			}
-			return true;
-		}
+		RowId = MakeRowId(Key);
 	}
-	return false;
+	if (const std::optional<SRecordId> row = View.FindRow(Table, RowId))
+	{
+		return row;
+	}
+	SAssetData owner;
+	if (!View.GetRecord(Table, owner))
+	{
+		return std::nullopt;
+	}
+	const std::optional<SRecordId> aliased = View.Find(SAssetId { owner.Id.Guid, RowId });
+	return aliased.has_value() && aliased->IsSubEntry() && View.GetOwner(*aliased) == Table ? aliased : std::nullopt;
 }
 
-// By id: the row's SAssetId; by key: its "table#key" path (a key is exact; the path lookup also tries the fold).
+// The primary directory (CRegistryView::FindPrimary, the per-commit Alias:Name index).
+bool FindPrimary (void* Context, FStringView Alias, FStringView Name, SAssetId64* OutAsset)
+{
+	const CRegistryView& view = ViewOf(Context);
+	const std::optional<SRecordId> record = view.FindPrimary(Alias, Name);
+	if (!record.has_value())
+	{
+		return false;
+	}
+	if (OutAsset != nullptr)
+	{
+		*OutAsset = SAssetId64 { GetTables(view).Assets.AssetId64[record->Value] };
+	}
+	return true;
+}
+
+// A table's row by key (Key not empty) or by RowId: FindTableRowRecord.
 bool FindRow (void* Context, SAssetId64 Table, FStringView Key, uint64 RowId, uint64* OutRowId)
 {
 	const CRegistryView& view = ViewOf(Context);
 	const std::optional<SRecordId> table = view.Find(Table);
-	SAssetData owner;
-	if (!table.has_value() || table->IsSubEntry() || !view.GetRecord(*table, owner))
+	if (!table.has_value() || table->IsSubEntry())
 	{
 		return false;
 	}
-	std::optional<SRecordId> row;
-	if (Key.IsEmpty())
-	{
-		row = view.Find(SAssetId { owner.Id.Guid, RowId });
-	}
-	else
-	{
-		row = view.FindByPath(FString::Format("{}#{}", owner.MountPath, Key).View());
-	}
-	SAssetData data;
-	if (!row.has_value() || !row->IsSubEntry() || view.GetOwner(*row) != *table || !view.GetRecord(*row, data)
-		|| (Key.IsEmpty() ? data.Id.SubId != RowId : data.Name.View() != Key))
+	const std::optional<SRecordId> row = FindTableRowRecord(view, *table, Key, RowId);
+	if (!row.has_value())
 	{
 		return false;
 	}
 	if (OutRowId != nullptr)
 	{
-		*OutRowId = data.Id.SubId;
+		*OutRowId = GetTables(view).SubEntries.SubId[row->Value & ~SubEntryBit];
 	}
 	return true;
 }
@@ -261,12 +260,7 @@ bool GetTag (void* Context, SAssetId64 Asset, uint64 RowId, FStringView Key, ref
 	}
 	if (RowId != 0u)
 	{
-		SAssetData owner;
-		if (!view.GetRecord(*record, owner))
-		{
-			return false;
-		}
-		record = view.Find(SAssetId { owner.Id.Guid, RowId });
+		record = record->IsSubEntry() ? std::nullopt : FindTableRowRecord(view, *record, FStringView(), RowId);
 		if (!record.has_value())
 		{
 			return false;

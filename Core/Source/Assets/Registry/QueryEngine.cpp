@@ -1454,7 +1454,14 @@ private:
 					OutValue = primary;
 					return true;
 				}
-				const uint32 sub = FindTableRow(Tables, primary, rowKey);
+				uint32 sub = FindTableRow(Tables, primary, rowKey);
+				if (sub == InvalidRow && !rowKey.Contains(':'))
+				{
+					// The key a row had before a rename with a `$id` pin (§4.3): the pinned row whose pin is that key's id, as
+					// the registry's name targets and the validators' FindRow follow it.
+					const uint32 pinned = FindSubEntryRow(Tables, primary, MakeRowId(rowKey));
+					sub = pinned != InvalidRow && !Tables.Names.Get(Tables.SubEntries.Key[pinned]).Contains(':') ? pinned : InvalidRow;
+				}
 				if (sub == InvalidRow)
 				{
 					return Fail(Column, FString::Format("{}:{} names no row '{}' of {}:{}", What, Text, rowKey, alias, primaryName));
@@ -2367,6 +2374,13 @@ private:
 		return true;
 	}
 
+	// A resolved target that names a row id its table does not have (a dangling row reference).
+	[[nodiscard]] bool IsDanglingRow (const STargetRow& Target) const noexcept
+	{
+		const uint64 sub = GetResolvedSub(Tables, Target);
+		return sub != 0u && FindSubEntryRow(Tables, Target.Resolved, sub) == InvalidRow;
+	}
+
 	[[nodiscard]] bool MatchesPredicate (ESystemPredicate Predicate, const SRowContext& Context)
 	{
 		const ERecordFlags flags = Context.Sub != InvalidRow ? Tables.SubEntries.Flags[Context.Sub] : Tables.Assets.Flags[Context.Asset];
@@ -2374,10 +2388,12 @@ private:
 		{
 		case ESystemPredicate::BrokenRef:
 		{
+			// An unresolved or ambiguous target, or a row reference whose table is there without that row (REF002).
 			bool bBroken = false;
-			ForEachOwnEdge(Tables, Context, [&] (const SEdgeRow&, const STargetRow& Target)
+			ForEachOwnEdge(Tables, Context, [&] (const SEdgeRow& Edge, const STargetRow& Target)
 			{
-				bBroken = bBroken || Target.State == ETargetState::Unresolved || Target.State == ETargetState::Ambiguous;
+				bBroken = bBroken || Target.State == ETargetState::Unresolved || Target.State == ETargetState::Ambiguous
+					|| (HasAnyFlags(Edge.Flags, EDepFlags::Row) && Target.State == ETargetState::Resolved && IsDanglingRow(Target));
 			});
 			return bBroken;
 		}
@@ -2400,7 +2416,13 @@ private:
 			return HasAnyFlags(flags, ERecordFlags::Primary);
 		case ESystemPredicate::Redirected:
 		{
-			// An edge of its own resolved through an alias or a FormerPath (§5.2, REF006).
+			// Loaded through a redirect (a FormerName, a FormerTypeName or an upgrader read it: LoadedThroughRedirect, which
+			// `resave --redirected` writes back), or an edge of its own resolved through an alias, a row pin or a
+			// FormerPath (§5.2, REF006).
+			if (HasAnyFlags(flags, ERecordFlags::LoadedThroughRedirect))
+			{
+				return true;
+			}
 			bool bRedirected = false;
 			ForEachOwnEdge(Tables, Context, [&] (const SEdgeRow&, const STargetRow& Target)
 			{

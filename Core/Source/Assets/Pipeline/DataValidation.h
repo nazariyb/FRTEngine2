@@ -101,9 +101,11 @@ FRT_CORE_API void RunValidators (reflect::TypeId Type, const void* Object, const
 
 /**
  * The read-only lookups a validator makes (SValidateLookup), over View, which must outlive the lookup's use (an Acquire()d
- * view on a worker, Live() on the owner thread). FindPrimary matches a primary record's alias (its reflected type's
- * primary alias, else its asset type's) and name under the portable fold; FindRow a table's row by key (exact) or RowId;
- * GetTag a tag of an asset or one of its rows. They walk the view (no index of their own: validators are rare).
+ * view on a worker, Live() on the owner thread), answered from the view's per-commit indices: FindPrimary is
+ * CRegistryView::FindPrimary (Alias:Name under the portable fold; a NAME001 duplicate finds nothing); FindRow a table's
+ * row by key (exact, else the pinned row whose pin is that key's derived id: its key before a rename) or by RowId (its
+ * SubId, else the alias index: a pinned row's current key, a renamed CSV row, the id ledger); GetTag a tag of an asset or
+ * of one of its rows found the same way.
  */
 [[nodiscard]] FRT_CORE_API reflect::SValidateLookup MakeViewLookup (const CRegistryView& View) noexcept;
 }
