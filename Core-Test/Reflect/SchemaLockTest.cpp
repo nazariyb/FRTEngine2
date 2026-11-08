@@ -383,6 +383,23 @@ TEST(SchemaLockTest, AnArrayTurnedKeyedOrPlainOrGivenAnotherKeyIsAKindChange)
 	EXPECT_TRUE(diagnostics[0].Message.View().Contains("Array<Struct> keyed by Name to Array<Struct>,")) << diagnostics[0].Message.CStr();
 	// With a version bump (an upgrader converts the files), as for any kind change.
 	EXPECT_TRUE(Check(with(plain), with(keyed, 2u)).empty());
+
+	// The key field renamed with meta::FormerNames (FireMode's Name now Id, keyed by Id): files hold the keys as map keys,
+	// which fill Id alike, so the new key is no kind change. A new key the element's key field does not list as a former
+	// name still is, as is a key change whose element type is not in the lock.
+	const SSchemaLockType fireMode = Type("Game.FireMode", ETypeRole::Plain, 1u, { name, Field("Rate", { EKind::Float }, "float") });
+	const SSchemaLockType renamedMode = Type("Game.FireMode", ETypeRole::Plain, 1u,
+		{ Field("Id", { EKind::String }, "string", { "Name" }), Field("Rate", { EKind::Float }, "float") });
+	const SSchemaLockType otherMode = Type("Game.FireMode", ETypeRole::Plain, 1u,
+		{ name, Field("Id", { EKind::String }, "string"), Field("Rate", { EKind::Float }, "float") });
+	const auto withMode = [&] (SSchemaLockField Modes, const SSchemaLockType& Mode)
+	{
+		return Lock({ Weapon(1u, { std::move(Modes), name }), Mode });
+	};
+	const SSchemaLock lockedModes = withMode(keyed, fireMode);
+	EXPECT_TRUE(Check(lockedModes, withMode(KeyedField(plain, "Id"), renamedMode)).empty());
+	EXPECT_EQ(Check(lockedModes, withMode(KeyedField(plain, "Id"), otherMode)), Paths({ "Game.Weapon.Modes" }));
+	EXPECT_EQ(Check(lockedModes, withMode(plain, renamedMode)), Paths({ "Game.Weapon.Modes" })) << "keyed to plain stays a kind change";
 }
 
 TEST(SchemaLockTest, AFieldsNestedTypeThatChangedIsCheckedUnderTheField)

@@ -333,11 +333,13 @@ struct SReader
 	return kinds;
 }
 
-[[nodiscard]] bool AreKindsConvertible (const SSchemaLockField& From, const SSchemaLockField& To)
+// bKeyRenamed: To's key field is From's renamed (CheckFields' IsKeyRenamed).
+[[nodiscard]] bool AreKindsConvertible (const SSchemaLockField& From, const SSchemaLockField& To, bool bKeyRenamed)
 {
 	// A keyed array is a map in text, a plain one a sequence, and the key field names the elements' keys: no conversion
-	// between a keyed and a plain array, or between two keys.
-	if (From.Keyed != To.Keyed)
+	// between a keyed and a plain array, or between two keys, unless the key field itself was renamed (the map keys of
+	// existing files fill the renamed field).
+	if (From.Keyed != To.Keyed && !bKeyRenamed)
 	{
 		return false;
 	}
@@ -565,7 +567,7 @@ struct SChecker
 						Locked.Name, field.Name, path, field.Name, Live.Name, Nested->Owner));
 				}
 			}
-			else if (!AreKindsConvertible(field, *live))
+			else if (!AreKindsConvertible(field, *live, IsKeyRenamed(field, *live)))
 			{
 				if (!Excuse.bBumped)
 				{
@@ -590,6 +592,20 @@ struct SChecker
 				}
 			}
 		}
+	}
+
+	// A keyed array whose key changed only because the key field was renamed: the live element type's key field lists the
+	// locked key among its meta::FormerNames. Files hold the keys as map keys (the key field is not repeated inside an
+	// entry), which fill the renamed field the same way.
+	[[nodiscard]] bool IsKeyRenamed (const SSchemaLockField& Locked, const SSchemaLockField& Live) const
+	{
+		if (Locked.Keyed.IsEmpty() || Live.Keyed.IsEmpty() || Locked.Keyed == Live.Keyed)
+		{
+			return false;
+		}
+		const SSchemaLockType* element = FindType(LiveLock, GetLeafTypeName(Live));
+		const SSchemaLockField* key = element != nullptr ? FindField(*element, Live.Keyed.View()) : nullptr;
+		return key != nullptr && Contains(key->FormerNames, Locked.Keyed.View());
 	}
 
 	// A field kept its kinds but its leaf struct or enum type changed: a nested type renamed without FormerTypeNames, or

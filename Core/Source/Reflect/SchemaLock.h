@@ -72,7 +72,9 @@ struct SDiagnostic;
  * - a kind change outside the built-in conversion table (reflect::IsBuiltinConversion) without a version bump: the
  *   kind chains of the locked and the live field, with std::optional left out (an optional value is written as the
  *   value), must be equally long and convert pairwise, and their key fields must be equal (a keyed array is a map in
- *   text and a plain one a sequence, so turning one into the other, or changing the key, is a kind change);
+ *   text and a plain one a sequence, so turning one into the other, or changing the key, is a kind change), unless the
+ *   live key field is the locked one renamed: the live element type's key field lists the locked key in its
+ *   meta::FormerNames (files hold the keys as map keys, which fill the renamed field alike);
  * - a former name reused: a former name of a live type that is also a live type's name or another live type's former
  *   name, a former name of a live field that is also another field's name or former name in the same type, or a former
  *   name the lock holds (of a type, or of a field of a locked type) that the module now uses, as a name or a former
