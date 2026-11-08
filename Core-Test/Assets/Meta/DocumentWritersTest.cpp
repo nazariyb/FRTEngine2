@@ -14,7 +14,8 @@
 // module, META010 for a ledger behind its redirects, a table meta's SubAssets.Renamed written without `row:`, and the
 // registry's REF003 also after a snapshot load. This file's types are registered per test (CScopedTestTypes, every
 // configuration). Trees hold at most eight files, but for the unfinished-op test (MaxResaveSteps + 1 documents, the
-// fewest that make two ops) and one document past 16 MiB (the journal's step limit; written once, parsed three times).
+// fewest that make two ops) and one document past 16 MiB (the journal's step limit; written once, parsed three times, not
+// in Debug).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -28,6 +29,7 @@
 #include "Reflect/ScopedTestTypes.h"
 #include "TestCommon.h"
 
+#include "BuildConfig.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRef.h"
 #include "Assets/AssetRegistry.h"
@@ -462,9 +464,14 @@ TEST(DocumentWriters, ResaveTypeLeavesADocumentTheRulesExcludeAsItIs)
 
 // A rewrite whose step would pass the op journal's 16 MiB frame is never put in an op: the writer would refuse the whole op
 // before writing anything. resave reports it alone and writes the rest of its batch; the dedupe leaves such a loser as it
-// is (a warning), so that its meta and the batch's other metas still take their new GUIDs.
+// is (a warning), so that its meta and the batch's other metas still take their new GUIDs. Longer than ~2 s for a reason:
+// the step limit is 16 MiB, so 17 MB of YAML are parsed three times (Analyze, resave, the remap), ~5 s in Development and
+// ~100 s in Debug, where it does not run (Development and Release do; the check is configuration-independent).
 TEST(DocumentWriters, ARewriteTooLargeForOneJournalStepIsRefusedAloneAndTheRestOfItsOpIsWritten)
 {
+#if FRT_BUILD_DEBUG
+	GTEST_SKIP() << "17 MB of YAML parsed three times takes ~100 s in Debug: Development and Release run this test";
+#else
 	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SCrate>() };
 	ASSERT_TRUE(types.IsRegistered());
 	CWriterTree tree("Завеликий документ");
@@ -496,6 +503,7 @@ TEST(DocumentWriters, ARewriteTooLargeForOneJournalStepIsRefusedAloneAndTheRestO
 	EXPECT_EQ(problems[0].Severity, ESeverity::Warning);
 	EXPECT_TRUE(problems[0].Message.Contains("keep their old GUIDs")) << problems[0].Message.CStr();
 	EXPECT_EQ(tree.Read("Data/Big.frt"), big);
+#endif
 }
 
 // Once an op is left unfinished in the writer's journal, resave runs none of the writer's later ops: the next run rolls the
