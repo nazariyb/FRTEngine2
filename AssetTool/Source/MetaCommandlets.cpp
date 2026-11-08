@@ -154,24 +154,17 @@ int32 FindStagedOutsideContent (const CCommandletContext& Context, FStringView V
  * runs whatever DLL is built). Nothing without the module (the TYPE001 info says so), with --engine (Core's lock is a
  * Core-Test and `schema-lock --engine`'s), or for a module with no named types and no lock.
  */
-void CheckProjectLock (const CCommandletContext& Context, bool bLimited, std::span<const FString> StagedFiles, std::vector<SDiagnostic>& Out)
+void CheckProjectLock (const CCommandletContext& Context, bool bLimited, bool bStaged, std::span<const FString> StagedFiles,
+	std::vector<SDiagnostic>& Out)
 {
 	if (Context.bEngineOwner || Context.ProjectRoot.empty() || Context.GameModule == nullptr || !Context.GameModule->IsLoaded())
 	{
 		return;
 	}
 	const FString& module = Context.GameModule->GetName();
-	const std::filesystem::path lock = (Context.ProjectRoot / reflect::GetSchemaLockPath(module).ToPath()).lexically_normal();
-	if (bLimited)
+	if (!type_verbs::IsProjectLockChecked(bLimited, bStaged, StagedFiles, Context.ProjectRoot / reflect::GetSchemaLockPath(module).ToPath()))
 	{
-		const auto isLock = [&] (const FString& File)
-		{
-			return FString::FromPath(File.ToPath().lexically_normal()).FoldCase() == FString::FromPath(lock).FoldCase();
-		};
-		if (std::none_of(StagedFiles.begin(), StagedFiles.end(), isLock))
-		{
-			return;
-		}
+		return;
 	}
 	type_verbs::SCommittedLockCheck check = type_verbs::CheckCommittedLock(reflect::CTypeRegistry::Get(), module, Context.ProjectRoot, "/Project", false);
 	Out.insert(Out.end(), std::make_move_iterator(check.Problems.begin()), std::make_move_iterator(check.Problems.end()));
@@ -179,8 +172,9 @@ void CheckProjectLock (const CCommandletContext& Context, bool bLimited, std::sp
 
 /**
  * fix's id ledgers (decision 16): each owner root of the run whose mounts have Safety.IdLedger on gets the live redirects
- * its Schemas/Ids.lock.yml lacks (UpdateIdLedger, through the root mount's provider). Never in a read-only or guest run
- * (fix refuses those before it opens anything).
+ * its Schemas/Ids.lock.yml lacks (UpdateIdLedger, through the root mount's provider). The ledger is a root's, so a run
+ * limited to paths appends what the whole root lacks; a limited run that names nothing appends nothing (Validate). Never
+ * in a read-only or guest run (fix refuses those before it opens anything).
  */
 void AppendIdLedgers (const CCommandletContext& Context, const SRegistryRun& Run)
 {
@@ -226,63 +220,55 @@ void AppendIdLedgers (const CCommandletContext& Context, const SRegistryRun& Run
 }
 
 /**
- * fix's row pins: every REF002 of the run's mounts whose fix-it is a pin (CAssetRepairs::GetFixIts, FindRowPinFix against
- * the live view: the row that took the lost id's place) applied through ApplyFix, as the problems panel's Apply does.
- * Each pin is printed as a repair, applied or refused. Returns how many were applied.
+ * fix's row pins: every REF002 in scope (Paths; nullopt: the whole run) whose fix-it is a pin (CollectRowPinFixIts:
+ * FindRowPinFix against the live view, the row that took the lost id's place), applied together through ApplyFixes as the
+ * problems panel's Apply applies one: one planning cycle (the pins of one table in one op) and one cycle after. Each pin is
+ * printed as a repair, applied, refused or not run - with the reason the planner or the writer gave. Returns how many were
+ * applied.
  */
-uint32 ApplyRowPins (CCommandletContext& Context, SRegistryRun& Run, std::span<const FString> Paths, assets::SRepairReport& Report)
+uint32 ApplyRowPins (CCommandletContext& Context, SRegistryRun& Run, std::optional<std::span<const FString>> Paths, assets::SRepairReport& Report)
 {
-	std::vector<assets::SLifecycleAction> pins;
-	Run.View().ForEachProblem([&] (FStringView Subject, assets::EProblemSource Source, const SDiagnostic& Problem)
+	assets::CAssetRepairs& repairs = *Run.Registry->GetRepairs();
+	const std::vector<assets::SLifecycleAction> pins = assets::CollectRowPinFixIts(Run.View(), repairs, Paths);
+	if (pins.empty())
 	{
-		if (Source != assets::EProblemSource::Registry || Problem.Code != assets::Ref002)
-		{
-			return;
-		}
-		SDiagnostic problem = Problem;
-		problem.Subject = Problem.Subject.IsEmpty() ? FString(Subject) : Problem.Subject;
-		const bool bInScope = Paths.empty() || std::any_of(Paths.begin(), Paths.end(), [&] (const FString& Path)
-		{
-			return assets::IsMountPathAtOrBelow(problem.Subject, Path, true);
-		});
-		if (!bInScope)
-		{
-			return;
-		}
-		for (assets::SLifecycleAction& action : Run.Registry->GetRepairs()->GetFixIts(problem))
-		{
-			if (action.Kind == assets::ELifecycleAction::PinRow)
-			{
-				const bool bKnown = std::any_of(pins.begin(), pins.end(), [&] (const assets::SLifecycleAction& Known)
-				{
-					return Known.Path == action.Path && Known.Row == action.Row && Known.Pin == action.Pin;
-				});
-				if (!bKnown)
-				{
-					pins.push_back(std::move(action));
-				}
-			}
-		}
-	});
+		return 0u;
+	}
+	const assets::SRepairReport report = repairs.ApplyFixes(pins);
 	uint32 applied = 0u;
 	for (const assets::SLifecycleAction& pin : pins)
 	{
-		const assets::SRepairReport report = Run.Registry->GetRepairs()->ApplyFix(pin);
-		const bool bApplied = report.Applied != 0u;
+		const assets::ERepairOutcome outcome = assets::GetRepairOutcome(report, pin);
+		const bool bApplied = outcome == assets::ERepairOutcome::Applied;
+		const FStringView outcomeName = bApplied ? FStringView("applied") : outcome == assets::ERepairOutcome::Refused ? FStringView("refused")
+			: FStringView("not-run");
 		applied += bApplied ? 1u : 0u;
-		Report.Applied += report.Applied;
-		Report.Refused += report.Refused;
-		const FStringView outcome = bApplied ? FStringView("applied") : report.Refused != 0u ? FStringView("refused") : FStringView("not-run");
-		Context.Print(FString::Format("  {:<12} {}#{} $id: ${:016x}{}", "PinRow", ToDisplayText(pin.Path), pin.Row, pin.Pin,
-			bApplied ? FString() : FString::Format("  ({})", outcome)));
-		Context.PrintJson(CJsonObject().AddString("kind", "repair").AddString("action", "PinRow").AddString("path", pin.Path)
-			.AddString("row", pin.Row).AddString("pin", FString::Format("${:016x}", pin.Pin)).AddString("outcome", outcome));
-		for (const SDiagnostic& problem : report.Problems)
+		Report.Refused += outcome == assets::ERepairOutcome::Refused ? 1u : 0u;
+		// Why it was not applied: the first problem about its table (the plan's come first: TYPE005, no such row, the
+		// writer's refusal), whatever its code.
+		FString why;
+		if (!bApplied)
 		{
-			if (problem.Code == 0u && problem.Subject == pin.Path)
+			const auto found = std::find_if(report.Problems.begin(), report.Problems.end(), [&] (const SDiagnostic& Problem)
 			{
-				Report.Problems.push_back(problem);
-			}
+				return Problem.Subject == pin.Path;
+			});
+			why = found != report.Problems.end() ? (found->Code != 0u ? FString::Format("{}: {}", FormatDiagnosticCode(found->Code),
+				found->Message) : found->Message) : FString();
+		}
+		Context.Print(FString::Format("  {:<12} {}#{} $id: ${:016x}{}", "PinRow", ToDisplayText(pin.Path), pin.Row, pin.Pin,
+			bApplied ? FString() : FString::Format("  ({}{}{})", outcomeName, why.IsEmpty() ? "" : ": ", why)));
+		Context.PrintJson(CJsonObject().AddString("kind", "repair").AddString("action", "PinRow").AddString("path", pin.Path)
+			.AddString("row", pin.Row).AddString("pin", FString::Format("${:016x}", pin.Pin)).AddString("outcome", outcomeName)
+			.AddString("reason", why));
+	}
+	Report.Applied += applied;
+	for (const SDiagnostic& problem : report.Problems)
+	{
+		const bool bAboutAPin = std::any_of(pins.begin(), pins.end(), [&] (const assets::SLifecycleAction& Pin) { return Pin.Path == problem.Subject; });
+		if (problem.Code == 0u && bAboutAPin && std::find(Report.Problems.begin(), Report.Problems.end(), problem) == Report.Problems.end())
+		{
+			Report.Problems.push_back(problem);
 		}
 	}
 	return applied;
@@ -399,9 +385,13 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 			Context.PrintJson(CJsonObject().AddString("kind", "repair").AddString("action", enum_::ToString(action.Kind))
 				.AddString("path", action.Path).AddString("to", action.ToPath).AddString("outcome", outcomeName).AddString("guid", guid));
 		}
-		// The REF002 row pins (the problems panel's Apply), then the id ledgers, which list the pins just written.
-		(void)ApplyRowPins(Context, run, bLimited ? std::span<const FString>(paths) : std::span<const FString>(), report);
-		AppendIdLedgers(Context, run);
+		// The REF002 row pins (the problems panel's Apply), then the id ledgers, which list the pins just written. A
+		// limited run that names nothing (`--staged` with nothing staged) has nothing to pin and no ledger to append.
+		if (!bLimited || !paths.empty())
+		{
+			(void)ApplyRowPins(Context, run, bLimited ? std::optional<std::span<const FString>>(paths) : std::nullopt, report);
+			AppendIdLedgers(Context, run);
+		}
 		Context.Print(FString::Format("Repaired {}, refused {} (the VCS or the writer refused: VCS002)", report.Applied, report.Refused));
 	}
 
@@ -424,7 +414,7 @@ int32 Validate (CCommandletContext& Context, FStringView Verb, bool bFix)
 	}
 	std::vector<SDiagnostic> problems;
 	assets::RunValidation(run.View(), options, problems);
-	CheckProjectLock(Context, bLimited, stagedOutside, problems);
+	CheckProjectLock(Context, bLimited, bStaged, stagedOutside, problems);
 	// A refusal of this run's plan (a file it does not write) is no registry problem: shown once, with the rest.
 	for (const SDiagnostic& plan : report.Problems)
 	{

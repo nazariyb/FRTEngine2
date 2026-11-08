@@ -38,15 +38,24 @@
  * hold paths and names, never `$asset` GUIDs (a dedupe of one is a meta-only change), and its rows have no `$id` (a
  * renamed CSV row keeps its id through the meta's SubAssets.Renamed, which a person writes; no pin fix-it is offered).
  *
- * Everything here reads files: run it on a worker or in a tool. The type registry is read only (main thread or a worker
- * between module loads, as RunUpgraders and EmitDocument are).
+ * A rewrite whose journal frame would pass the op journal's limit (FitsOpJournalFrame, 16 MiB a step) is never planned: the
+ * writer would refuse its whole op, so resave reports it alone, the dedupe leaves that document as it is (its meta still
+ * takes the new GUID) and the pin refuses with that reason.
+ *
+ * Threads. The planners (PlanDocumentGuidRemap, PlanRowPin(s), PlanResaveDocuments, ReadDocumentForWrite) read files and
+ * the type registry only: run them on a worker or in a tool, with a view acquired for them when they take one, between
+ * module loads (RunUpgraders and EmitDocument read descriptors; the pool drain of a release covers them).
+ * ResaveDocuments and CollectRowPinFixIts read the registry's live view and ResaveDocuments rescans what it wrote, so they
+ * run on the registry's owner thread only (a tool's main thread), never on a worker.
  */
 namespace frt::assets
 {
 class CAssetRegistry;
+class CAssetRepairs;
 class CAssetWriter;
 class CMountTable;
 class CRegistryView;
+struct SLifecycleAction;
 
 // A mount path names a `.frt` document (its extension, in any case).
 [[nodiscard]] FRT_CORE_API bool IsDocumentPath (FStringView MountPath) noexcept;
@@ -106,13 +115,31 @@ FRT_CORE_API bool RemapDocumentGuids (reflect::CDataTreeEdit& Tree, std::span<co
 	std::span<const std::pair<SGuid, SGuid>> Map, std::optional<SAssetOpStep>& OutStep, std::vector<SDiagnostic>& OutProblems);
 
 /**
- * REF002's pin fix-it as one op ("pin-row"): `$id: $<Pin as 16 hex digits>` set in the row Row of the `.frt` table Table
- * (a row written as null becomes a map holding only the pin), emitted through EmitDocument. False, with the reason in
- * OutProblems, when the table is not a `.frt` document this writer writes, cannot be read, is a newer build's (TYPE005),
- * has no such row, or the row has a `$id` already.
+ * REF002's pin fix-it as one op ("pin-row"): `$id: $<Pin as 16 hex digits>` set in each row Pins names of the `.frt` table
+ * Table (a row written as null becomes a map holding only the pin), emitted through EmitDocument as one rewrite, so that
+ * every pin of one table goes in together. False, with the reason in OutProblems, when nothing is pinned: the table is not
+ * a `.frt` document this writer writes, cannot be read, is a newer build's (TYPE005), or would be too large for one
+ * journalled step - or no row of Pins can take its pin. A row that cannot (no such row, no map, a `$id` already) is
+ * refused alone, with its reason, and the others are pinned. OutPinned (when given): for each of Pins, whether it is.
  */
+struct SRowPin
+{
+	FString Row;      // the row key that takes `$id`
+	uint64 Pin = 0u;  // the RowId it keeps
+};
+[[nodiscard]] FRT_CORE_API bool PlanRowPins (const CAssetWriter& Writer, FStringView Table, std::span<const SRowPin> Pins, SAssetOp& OutOp,
+	std::vector<SDiagnostic>& OutProblems, std::vector<bool>* OutPinned = nullptr);
+// PlanRowPins of one row.
 [[nodiscard]] FRT_CORE_API bool PlanRowPin (const CAssetWriter& Writer, FStringView Table, FStringView Row, uint64 Pin, SAssetOp& OutOp,
 	std::vector<SDiagnostic>& OutProblems);
+
+/**
+ * The row pins (ELifecycleAction::PinRow) Repairs offers for the REF002 problems of View (CAssetRepairs::GetFixIts), each
+ * once, of the problems whose subject is at or below one of Paths; every one when Paths is nullopt. A limited run that
+ * names nothing (an empty Paths) has none. Owner thread.
+ */
+[[nodiscard]] FRT_CORE_API std::vector<SLifecycleAction> CollectRowPinFixIts (const CRegistryView& View, const CAssetRepairs& Repairs,
+	std::optional<std::span<const FString>> Paths);
 
 // ---- resave --type=<T>|--redirected [--drop-unknown=T.Field] ----
 
@@ -141,7 +168,8 @@ struct SResaveDocumentsOptions
 /**
  * Parses `--drop-unknown`'s value: one or more "Type.Field" separated by commas, the type resolved by
  * ResolveDocumentTypeName (its name holds dots: the field is what follows the last one). False, with OutError, for an
- * unknown type, an empty field, or a field the type (or a base) has: that is no unknown key.
+ * unknown type, an empty field, a field the type (or a base) has, that is no unknown key, or a `$`-key (`$id`, `$note`):
+ * those are the document's own, never unknown fields, so a pin is never dropped this way.
  */
 [[nodiscard]] FRT_CORE_API bool ParseDropUnknownFields (FStringView Text, std::vector<SDropUnknownField>& Out, FString& OutError);
 
@@ -152,17 +180,22 @@ struct SResaveDocumentsResult
 	uint32 Dropped = 0u;                 // unknown keys removed (--drop-unknown), over the rewritten documents
 	std::vector<FString> Newer;          // TYPE005: a newer build's, left as they are
 	// Selected and left as they are, each with why: a CSV table (renamed columns are a person's edit), a document whose
-	// type is not registered (TYPE001, info), one that does not parse, an upgrader that failed.
+	// type (or a table whose row type) is not registered (TYPE001, info), one that does not parse, an upgrader that failed.
 	std::vector<SDiagnostic> Skipped;
-	std::vector<SDiagnostic> Problems;   // refusals of the writer or the VCS (VCS002)
+	// Refusals of the writer or the VCS (VCS002), a rewrite too large for one journalled step (planned alone, never with
+	// the others), and the ops not run after one was left unfinished in the journal.
+	std::vector<SDiagnostic> Problems;
 };
 
 // The ops, without running them (at most MaxResaveSteps rewrites each, "resave-documents"): Out's lists say what each
-// selected document is. Reads every selected document of Mounts that Writer writes.
+// selected document is. Reads the selected `.frt` assets (EFileClass::Asset: never an excluded or unclaimed file) of Mounts
+// that Writer writes; with Selection Type, a file whose record names another bound data-asset type is not read.
 [[nodiscard]] FRT_CORE_API std::vector<SAssetOp> PlanResaveDocuments (const CAssetWriter& Writer, const CRegistryView& View,
 	std::span<const MountId> Mounts, const SResaveDocumentsOptions& Options, SResaveDocumentsResult& Out);
 
-// Plans, then runs each op through the writer of its mount and rescans what changed (bDryRun: plans only).
+// Plans, then runs each op through the writer of its mount and rescans what changed (bDryRun: plans only). Writers in the
+// order Mounts names them; the lists sorted by path. Once an op is left unfinished in a writer's journal, that writer's
+// other ops are not run (each named in Problems): the next run rolls it forward first. Owner thread.
 [[nodiscard]] FRT_CORE_API SResaveDocumentsResult ResaveDocuments (CAssetRegistry& Registry, std::span<const MountId> Mounts,
 	const SResaveDocumentsOptions& Options);
 }

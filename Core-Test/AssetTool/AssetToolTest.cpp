@@ -41,6 +41,7 @@
 #include "Assets/DerivedDataCache.h"
 #include "Assets/MountPaths.h"
 #include "Assets/OwnerLock.h"
+#include "Assets/Registry/RegistryDelta.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Platform/FileLock.h"
@@ -1859,6 +1860,56 @@ TEST_F(AssetToolTypesTest, TypesListsTheGamesTypesAndTheSchemaLockCatchesAFieldT
 	EXPECT_EQ(JsonText(checkLines[1], "kind"), "lock");
 	EXPECT_EQ(JsonText(checkLines[1], "state"), "broken");
 	EXPECT_EQ(JsonInt(checkLines[1], "problems"), 1);
+}
+
+// fix over a whole project with its game module loaded and Safety.IdLedger on: the ledger holds a row pin the table lost
+// (its row renamed back by hand), so REF002 offers the pin even in a fresh process, and fix writes `$id` into the row (a
+// PinRow repair line), then appends the ledger (a ledger line); validate's part checks the project's schema lock, which a
+// whole-project run does: the module registers types and has no lock, TYPE002, exit 1. One launch.
+TEST_F(AssetToolTypesTest, FixPinsALedgersRowAppendsTheLedgerAndAWholeRunChecksTheProjectLock)
+{
+	constexpr FStringLiteral tableGuid = "9a3b4a5c6d7e4f809a1b2c3d4e5f6072";
+	std::error_code ec;
+	std::filesystem::create_directories(ProjectDir / "Content" / "Data", ec);
+	std::filesystem::create_directories(ProjectDir / "Config", ec);
+	std::filesystem::create_directories(ProjectDir / "Schemas", ec);
+	ASSERT_TRUE(platform::WriteFileText(ProjectDir / "Config" / "Assets.yml", "FormatVersion: 1\nSafety:\n  IdLedger: true\n"));
+	ASSERT_TRUE(platform::WriteFileText(ProjectDir / "Content" / "Data" / "Ammo.frt", FString::Format("$type: frt.DataTable\n$rowType: {}\nRows:\n"
+		"  Rifle556: {{ Damage: 9 }}\n", test_game::AmmoRowTypeName)));
+	ASSERT_TRUE(platform::WriteFileText(ProjectDir / "Content" / "Data" / "Ammo.frt.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", tableGuid)));
+	// The pin "Rifle556's id -> Rifle's id" the ledger keeps; the table no longer has it.
+	const uint64 pin = assets::MakeRowId("Rifle");
+	ASSERT_TRUE(platform::WriteFileText(ProjectDir / "Schemas" / "Ids.lock.yml", FString::Format("FormatVersion: 1\nEntries:\n"
+		"  - {{ Retired: \"{}#{:016x}\", Canonical: \"{}#{:016x}\", Kind: Pin }}\n", tableGuid, assets::MakeRowId("Rifle556"), tableGuid, pin)));
+	ASSERT_FALSE(platform::Stat(LockFile()).has_value());
+
+	const test::SProcessResult fixed = RunOnProject({ "fix", "--json" });
+	EXPECT_EQ(fixed.ExitCode, 1) << fixed.Output.CStr() << fixed.Errors.CStr();
+	const std::vector<reflect::CDataTree> lines = ParseJsonLines(fixed.Output);
+	if (const reflect::CDataTree* repair = FindJsonLine(lines, "action", "PinRow"))
+	{
+		EXPECT_EQ(JsonText(*repair, "kind"), "repair");
+		EXPECT_EQ(JsonText(*repair, "path"), "/Project/Data/Ammo.frt");
+		EXPECT_EQ(JsonText(*repair, "row"), "Rifle556");
+		EXPECT_EQ(JsonText(*repair, "pin"), FString::Format("${:016x}", pin));
+		EXPECT_EQ(JsonText(*repair, "outcome"), "applied") << JsonText(*repair, "reason").CStr();
+	}
+	if (const reflect::CDataTree* ledger = FindJsonLine(lines, "kind", "ledger"))
+	{
+		EXPECT_EQ(JsonText(*ledger, "error"), "") << fixed.Output.CStr();
+		EXPECT_TRUE(JsonText(*ledger, "file").EndsWith("Ids.lock.yml")) << JsonText(*ledger, "file").CStr();
+	}
+	if (const reflect::CDataTree* lock = FindJsonLine(lines, "code", "TYPE002"))
+	{
+		EXPECT_EQ(JsonText(*lock, "severity"), "error");
+		EXPECT_EQ(JsonText(*lock, "subject"), "/Project");
+		EXPECT_EQ(JsonText(*lock, "file"), reflect::GetSchemaLockPath(GameModule));
+		EXPECT_TRUE(JsonText(*lock, "message").Contains("has no schema lock")) << JsonText(*lock, "message").CStr();
+	}
+	const std::optional<FString> table = platform::ReadFileText(ProjectDir / "Content" / "Data" / "Ammo.frt");
+	ASSERT_TRUE(table.has_value());
+	EXPECT_TRUE(table->Contains(FString::Format("$id: ${:016x}", pin))) << table->CStr();
+	EXPECT_FALSE(fixed.Output.Contains("REF002")) << "the pin resolved the ledger's id: " << fixed.Output.CStr();
 }
 
 // schemas --engine --check compares the engine's committed schema with what Core's writer gives here, in a scratch engine

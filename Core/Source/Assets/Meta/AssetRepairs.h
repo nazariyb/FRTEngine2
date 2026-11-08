@@ -258,6 +258,9 @@ public:
 	// the table is a `.frt` document (a CSV row keeps its id through the meta's SubAssets.Renamed, which a person writes).
 	[[nodiscard]] std::vector<SLifecycleAction> GetFixIts (const SDiagnostic& Problem) const;
 	[[nodiscard]] SRepairReport ApplyFix (const SLifecycleAction& FixIt);
+	// Several fix-its as one fix (`assets fix`'s row pins): planned in one cycle - the pins of one table in one op - and one
+	// cycle after, rather than two per fix-it. Live: one queued fix, one ticket.
+	[[nodiscard]] SRepairReport ApplyFixes (std::span<const SLifecycleAction> FixIts);
 	// The outcome of the fix ApplyFix queued as Ticket (SRepairReport::Ticket); OutMessage: why it was refused or not applied.
 	// Queued fixes run one at a time, in the order they were applied.
 	[[nodiscard]] EFixResult GetFixResult (uint64 Ticket, FString* OutMessage = nullptr) const;
@@ -299,7 +302,8 @@ private:
  *                 rewritten with the same map (PlanDocumentGuidRemap)
  *   KeepAliasB    WriteFile of the broken meta as the METAS copy of the kept GUID (or a minimal meta without one), with
  *                 the other GUIDs in its Aliases
- *   PinRow        WriteFile of the `.frt` table with `$id` in the row (PlanRowPin, DocumentWriters.h): REF002's fix-it
+ *   PinRow        WriteFile of the `.frt` table with `$id` in the row (PlanRowPin, DocumentWriters.h): REF002's fix-it; a
+ *                 cycle plans every pin of one table as one op (PlanRowPins)
  */
 [[nodiscard]] FRT_CORE_API bool PlanRepairOp (const CAssetWriter& Writer, const CRegistryView& View, std::span<const SLifecycleAction> Actions,
 	SAssetOp& OutOp, std::vector<SDiagnostic>& OutProblems);

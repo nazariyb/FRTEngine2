@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -91,6 +92,25 @@ namespace frt::assettool::type_verbs
 		*text = text->Replace("\r", "");
 	}
 	return text;
+}
+
+/**
+ * Whether `validate` checks the project's schema lock (TYPE002) in this run: always in a run over the whole project; in
+ * a limited one (named paths, --staged) only when it is --staged and StagedFiles (absolute paths as the VCS lists them)
+ * holds Lock itself, so that a commit of code alone is never refused for a lock its built module may not match yet (the
+ * pre-commit hook runs whatever DLL is built), and a run over named paths never checks it.
+ */
+[[nodiscard]] inline bool IsProjectLockChecked (bool bLimited, bool bStaged, std::span<const FString> StagedFiles, const std::filesystem::path& Lock)
+{
+	if (!bLimited)
+	{
+		return true;
+	}
+	const FString lock = FString::FromPath(Lock.lexically_normal().make_preferred()).FoldCase();
+	return bStaged && std::any_of(StagedFiles.begin(), StagedFiles.end(), [&] (const FString& File)
+	{
+		return FString::FromPath(File.ToPath().lexically_normal().make_preferred()).FoldCase() == lock;
+	});
 }
 
 /**

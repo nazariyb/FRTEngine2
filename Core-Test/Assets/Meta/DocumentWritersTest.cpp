@@ -3,12 +3,18 @@
 // documents to its current version and names (upgraders, FormerTypeNames, FormerNames) and writes only those whose
 // canonical bytes change, so a second run writes nothing and checks nothing out; a newer build's document (TYPE005) is
 // never rewritten; `resave --redirected` rewrites what is:redirected lists; --drop-unknown removes an unknown key from
-// every object of its type and refuses a field the type has; the dedupe rewrites a `.frt` loser's `$asset` with its
-// batch's map, in the op that re-GUIDs its meta, and leaves the winner as it is; REF002's pin is a fix-it of the
-// problems panel and ApplyFix writes `$id` into the row so the references resolve again; validate reports one TYPE001
-// info instead of the documents it cannot check without the game module, META010 for a ledger behind its redirects, a
-// table meta's SubAssets.Renamed written without `row:`, and the registry's REF003 also after a snapshot load. This
-// file's types are registered per test (CScopedTestTypes, every configuration). Trees hold at most eight files.
+// every object of its type and refuses a field the type has and every `$`-key; resave reads assets only (never a `.frt`
+// the rules exclude) and leaves a document (or a table) of a type (row type) not registered here as it is, TYPE001 info;
+// a rewrite past the op journal's step limit is refused alone and never takes the rest of its op (or the dedupe's metas)
+// down with it; once an op is left unfinished in the journal, the writer's later ops are not run; the dedupe rewrites a
+// `.frt` loser's `$asset` with its batch's map, in the op that re-GUIDs its meta, and leaves the winner as it is;
+// REF002's pin is a fix-it of the problems panel and ApplyFix writes `$id` into the row so the references resolve again,
+// several pins of one table go in as one op (a row that cannot take its pin refused alone), and a limited run that names
+// nothing collects none; validate reports one TYPE001 info instead of the documents it cannot check without the game
+// module, META010 for a ledger behind its redirects, a table meta's SubAssets.Renamed written without `row:`, and the
+// registry's REF003 also after a snapshot load. This file's types are registered per test (CScopedTestTypes, every
+// configuration). Trees hold at most eight files, but for the unfinished-op test (MaxResaveSteps + 1 documents, the
+// fewest that make two ops) and one document past 16 MiB (the journal's step limit; written once, parsed three times).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -26,10 +32,12 @@
 #include "Assets/AssetRef.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/IdLedger.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Registry/RegistryRecords.h"
@@ -350,6 +358,12 @@ TEST(DocumentWriters, ResaveRedirectedRewritesWhatIsRedirectedListsAndDropUnknow
 	EXPECT_TRUE(error.Contains("is a field of WriterTest.Crate")) << error.CStr();
 	EXPECT_FALSE(ParseDropUnknownFields("Nope.Ghost.Boo", drops, error));
 	EXPECT_FALSE(ParseDropUnknownFields("Crate", drops, error));
+	// A `$`-key is the document's own (a row's pin among them), never an unknown field: refused in a table's type as in
+	// a data asset's, so that one option means one thing in both shapes.
+	EXPECT_FALSE(ParseDropUnknownFields("WriterTest.LootRow.$id", drops, error));
+	EXPECT_TRUE(error.Contains("$-key")) << error.CStr();
+	EXPECT_FALSE(ParseDropUnknownFields("WriterTest.Crate.$note", drops, error));
+	EXPECT_TRUE(drops.empty());
 	drops.clear();
 	ASSERT_TRUE(ParseDropUnknownFields("Crate.Gone, WriterTest.LootRow.Stale", drops, error)) << error.CStr() << " (a unique short name resolves)";
 	ASSERT_EQ(drops.size(), 2u);
@@ -380,23 +394,142 @@ TEST(DocumentWriters, ResaveRedirectedRewritesWhatIsRedirectedListsAndDropUnknow
 	EXPECT_FALSE(tree.Read("Data/Plain.frt").Contains("Gone"));
 }
 
-// A document whose type is not registered cannot be written canonically: --redirected lists it as left alone (TYPE001,
-// info), and the dedupe and resave never touch it.
+// A document whose type is not registered cannot be written canonically, nor a table whose row type is not: resave lists
+// each as left alone (TYPE001, info) when it selects it - --redirected the document whose reference resolves through an
+// alias, --type=frt.DataTable the table - and writes neither. (The dedupe still remaps a loser's `$asset` whatever its type,
+// emitted without descriptors: DocumentWriters.h.)
 TEST(DocumentWriters, ADocumentWhoseTypeIsNotRegisteredIsLeftAsItIs)
 {
 	CWriterTree tree("Невідомий тип");
-	const FString ghost = "Boo: 1\n$type: Nope.Ghost\n";
-	tree.WriteDocument("Data/Ghost.frt", ghost, GuidA);
+	tree.WriteProjectContent("Data/Target.frt", "$type: Nope.Target\nA: 1\n");
+	tree.WriteProjectContent("Data/Target.frt.meta", MetaText(GuidA, FString::Format("Aliases:\n  - {}\n", GuidB)));
+	const FString ghost = FString::Format("Boo: {{ $asset: {} }}\n$type: Nope.Ghost\n", GuidB);
+	tree.WriteDocument("Data/Ghost.frt", ghost, GuidChest);
+	// Rows out of order and a `$rowVersion: 1`: what EmitDocument without the row type's descriptors would change.
+	const FString table = "$type: frt.DataTable\n$rowType: Nope.Row\n$rowVersion: 1\nRows:\n  B: { X: 1 }\n  A: { X: 2 }\n";
+	tree.WriteDocument("Data/Table.frt", table, GuidLoot);
 	CWriterRig rig(tree);
 	ASSERT_TRUE(rig.bOpened);
 	FString error;
 	EXPECT_EQ(ResolveDocumentTypeName("Nope.Ghost", error), reflect::InvalidTypeId);
 	EXPECT_TRUE(error.Contains("no reflected type")) << error.CStr();
+
 	SResaveDocumentsOptions options;
 	options.Selection = EResaveSelection::Redirected;
 	const SResaveDocumentsResult result = ResaveDocuments(*rig.Registry, ProjectMounts, options);
 	EXPECT_TRUE(result.Rewritten.empty());
+	EXPECT_TRUE(result.Problems.empty()) << Describe(result.Problems).CStr();
+	const SDiagnostic* skipped = Find(result.Skipped, Type001, P("Data/Ghost.frt"));
+	ASSERT_NE(skipped, nullptr) << "selected through its alias and left as it is: " << Describe(result.Skipped).CStr();
+	EXPECT_EQ(skipped->Severity, ESeverity::Info);
+	EXPECT_TRUE(skipped->Message.Contains("'Nope.Ghost' is not registered here")) << skipped->Message.CStr();
 	EXPECT_EQ(tree.Read("Data/Ghost.frt"), ghost);
+
+	SResaveDocumentsOptions tables;
+	tables.Type = reflect::core_types::Get().DataTable;
+	const SResaveDocumentsResult tableResult = ResaveDocuments(*rig.Registry, ProjectMounts, tables);
+	EXPECT_TRUE(tableResult.Rewritten.empty()) << "a table of an unregistered row type is never re-emitted without its descriptors";
+	const SDiagnostic* rowType = Find(tableResult.Skipped, Type001, P("Data/Table.frt"));
+	ASSERT_NE(rowType, nullptr) << Describe(tableResult.Skipped).CStr();
+	EXPECT_EQ(rowType->Severity, ESeverity::Info);
+	EXPECT_TRUE(rowType->Message.Contains("$rowType 'Nope.Row' is not registered here")) << rowType->Message.CStr();
+	EXPECT_EQ(tree.Read("Data/Table.frt"), table);
+	EXPECT_EQ(rig.CountWrites(tree.Vcs("Data/Table.frt")), 0u);
+}
+
+// resave reads assets only: a `.frt` the rules exclude (here a folder's Types filter leaves its type out) is no asset, and
+// the person excluded it on purpose, so --type never rewrites it, while the same document elsewhere is upgraded.
+TEST(DocumentWriters, ResaveTypeLeavesADocumentTheRulesExcludeAsItIs)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SCrate>() };
+	ASSERT_TRUE(types.IsRegistered());
+	CWriterTree tree("Виключені документи");
+	const FString old = "$type: WriterTest.Crate\nCount: 2\n";
+	tree.WriteProjectContent("Scratch/Assets.yml", "FormatVersion: 1\nTypes: { Exclude: [ WriterTest.Crate ] }\n");
+	tree.WriteProjectContent("Scratch/X.frt", old);
+	tree.WriteDocument("Data/Y.frt", old, GuidA);
+	CWriterRig rig(tree);
+	ASSERT_TRUE(rig.bOpened);
+	SResaveDocumentsOptions options;
+	options.Type = test::CScopedTestTypes::Find<writertest::SCrate>();
+	const SResaveDocumentsResult result = ResaveDocuments(*rig.Registry, ProjectMounts, options);
+	EXPECT_TRUE(result.Problems.empty()) << Describe(result.Problems).CStr();
+	EXPECT_EQ(result.Rewritten, std::vector<FString> { P("Data/Y.frt") });
+	EXPECT_EQ(tree.Read("Scratch/X.frt"), old);
+	EXPECT_EQ(rig.CountWrites(tree.Vcs("Scratch/X.frt")), 0u);
+	EXPECT_TRUE(tree.Read("Data/Y.frt").Contains("Slots: 2"));
+}
+
+// A rewrite whose step would pass the op journal's 16 MiB frame is never put in an op: the writer would refuse the whole op
+// before writing anything. resave reports it alone and writes the rest of its batch; the dedupe leaves such a loser as it
+// is (a warning), so that its meta and the batch's other metas still take their new GUIDs.
+TEST(DocumentWriters, ARewriteTooLargeForOneJournalStepIsRefusedAloneAndTheRestOfItsOpIsWritten)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SCrate>() };
+	ASSERT_TRUE(types.IsRegistered());
+	CWriterTree tree("Завеликий документ");
+	// An unknown key holds the bulk: kept verbatim, gathered as no tag.
+	const FString big = FString::Format("$type: WriterTest.Crate\nCount: 1\nNext: {{ $asset: {} }}\nBulk: {}\n", GuidB,
+		FString::Repeat("xxxxxxxxxxxxxxxx", 1024u * 1024u + 4096u));
+	tree.WriteDocument("Data/Big.frt", big, GuidA);
+	const FString smallDocument = "$type: WriterTest.Crate\nCount: 2\n";
+	tree.WriteDocument("Data/Small.frt", smallDocument, GuidChest);
+	CWriterRig rig(tree);
+	ASSERT_TRUE(rig.bOpened);
+
+	SResaveDocumentsOptions options;
+	options.Type = test::CScopedTestTypes::Find<writertest::SCrate>();
+	const SResaveDocumentsResult result = ResaveDocuments(*rig.Registry, ProjectMounts, options);
+	EXPECT_EQ(result.Rewritten, std::vector<FString> { P("Data/Small.frt") }) << Describe(result.Problems).CStr();
+	ASSERT_EQ(result.Problems.size(), 1u) << Describe(result.Problems).CStr();
+	EXPECT_EQ(result.Problems[0].Subject, P("Data/Big.frt"));
+	EXPECT_TRUE(result.Problems[0].Message.Contains("past the 16 MiB the operation journal holds in one step")) << result.Problems[0].Message.CStr();
+	EXPECT_TRUE(tree.Read("Data/Small.frt").Contains("Slots: 2"));
+	EXPECT_EQ(rig.CountWrites(tree.Vcs("Data/Big.frt")), 0u);
+
+	std::vector<SDiagnostic> problems;
+	std::optional<SAssetOpStep> step;
+	const std::pair<SGuid, SGuid> map[] = { { *SGuid::Parse(GuidB), *SGuid::Parse(GuidLoot) } };
+	EXPECT_FALSE(PlanDocumentGuidRemap(*rig.Desc.Mounts, P("Data/Big.frt"), map, step, problems));
+	EXPECT_FALSE(step.has_value()) << "a step the writer would refuse, with every meta of the batch";
+	ASSERT_EQ(problems.size(), 1u);
+	EXPECT_EQ(problems[0].Severity, ESeverity::Warning);
+	EXPECT_TRUE(problems[0].Message.Contains("keep their old GUIDs")) << problems[0].Message.CStr();
+	EXPECT_EQ(tree.Read("Data/Big.frt"), big);
+}
+
+// Once an op is left unfinished in the writer's journal, resave runs none of the writer's later ops: the next run rolls the
+// unfinished one forward first, and the rest would be stale behind it or refused for the same cause. Each is named.
+// MaxResaveSteps + 1 documents (no metas): the fewest that make two ops.
+TEST(DocumentWriters, ResaveRunsNoFurtherOpOnceOneIsLeftUnfinished)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SCrate>() };
+	ASSERT_TRUE(types.IsRegistered());
+	CWriterTree tree("Незавершений перезапис");
+	const FString old = "$type: WriterTest.Crate\nCount: 2\n";
+	for (uint32 i = 0u; i <= MaxResaveSteps; ++i)
+	{
+		tree.WriteProjectContent(FString::Format("Data/C{:04}.frt", i), old);
+	}
+	CWriterRig rig(tree);
+	ASSERT_TRUE(rig.bOpened);
+	SResaveDocumentsOptions options;
+	options.Type = test::CScopedTestTypes::Find<writertest::SCrate>();
+	SResaveDocumentsResult planned;
+	const std::vector<SAssetOp> ops = PlanResaveDocuments(*rig.Repairs().GetWriterOf(ProjectMountId), rig.View(), ProjectMounts, options, planned);
+	ASSERT_EQ(ops.size(), 2u);
+	const FString last = FString::Format("Data/C{:04}.frt", MaxResaveSteps);
+	ASSERT_EQ(ops[1].Steps.size(), 1u);
+	ASSERT_EQ(ops[1].Steps[0].Path, P(last));
+
+	rig.Repairs().GetWriterOf(ProjectMountId)->SetStopAfterStepForTest(1u);
+	const SResaveDocumentsResult result = ResaveDocuments(*rig.Registry, ProjectMounts, options);
+	EXPECT_TRUE(std::find(result.Rewritten.begin(), result.Rewritten.end(), P(last)) == result.Rewritten.end());
+	EXPECT_EQ(tree.Read(last), old) << "the second op did not run";
+	const SDiagnostic* notRun = Find(result.Problems, 0u, P(last));
+	ASSERT_NE(notRun, nullptr) << Describe(result.Problems).CStr();
+	EXPECT_TRUE(notRun->Message.Contains("not run: 1 document")) << notRun->Message.CStr();
+	EXPECT_TRUE(notRun->Message.Contains("left unfinished in the journal")) << notRun->Message.CStr();
 }
 
 
@@ -548,6 +681,59 @@ TEST(DocumentWriters, ANewerBuildsDocumentIsSkippedWithType005ByThePinAndTheDedu
 }
 
 
+// Several pins of one table applied together (fix's ApplyFixes) are planned as one rewrite in one op, so the second is
+// not planned against the bytes the first replaces; a row that cannot take its pin is refused alone, with its reason, and
+// is not run. CollectRowPinFixIts takes REF002's pins in scope only: a limited run that names nothing has none.
+TEST(DocumentWriters, PinsOfOneTableGoInAsOneOpAndALimitedRunThatNamesNothingCollectsNone)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<writertest::SLootRow>(), test::TypeDescOf<writertest::SChest>() };
+	ASSERT_TRUE(types.IsRegistered());
+	CWriterTree tree("Кілька закріплень");
+	tree.WriteDocument("Data/Loot.frt", "$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n  Coins: { Gold: 3 }\n  Rifle: { Gold: 9 }\n",
+		GuidLoot);
+	tree.WriteDocument("Chest.frt", FString::Format("$type: WriterTest.Chest\nLoot: {{ $asset: {}, row: Rifle }}\n", GuidLoot), GuidChest);
+	CWriterRig rig(tree);
+	ASSERT_TRUE(rig.bOpened);
+
+	// REF002 with its pin candidate (the row renamed by hand in this process).
+	tree.WriteProjectContent("Data/Loot.frt", "$type: frt.DataTable\n$rowType: WriterTest.LootRow\nRows:\n  Coins: { Gold: 3 }\n  Rifle556: { Gold: 9 }\n");
+	const FString paths[] = { P("Data/Loot.frt") };
+	ASSERT_TRUE(rig.Registry->ScanPathsSynchronous(paths, 60.0));
+	const FString chest[] = { P("Chest.frt") };
+	const FString elsewhere[] = { P("Data") };
+	EXPECT_EQ(CollectRowPinFixIts(rig.View(), rig.Repairs(), std::nullopt).size(), 1u) << "the whole run";
+	EXPECT_EQ(CollectRowPinFixIts(rig.View(), rig.Repairs(), chest).size(), 1u) << "REF002's subject is the referrer";
+	EXPECT_TRUE(CollectRowPinFixIts(rig.View(), rig.Repairs(), elsewhere).empty());
+	EXPECT_TRUE(CollectRowPinFixIts(rig.View(), rig.Repairs(), std::span<const FString>()).empty())
+		<< "`validate --staged --fix` with nothing staged pins nothing";
+
+	const auto pin = [] (FStringView Row, uint64 Id)
+	{
+		SLifecycleAction action;
+		action.Kind = ELifecycleAction::PinRow;
+		action.Path = P("Data/Loot.frt");
+		action.Row = FString(Row);
+		action.Pin = Id;
+		return action;
+	};
+	const SLifecycleAction pins[] = { pin("Rifle556", MakeRowId("Rifle")), pin("Coins", 0x00000000000000c0ull), pin("Ghost", 7u) };
+	const SRepairReport report = rig.Repairs().ApplyFixes(pins);
+	EXPECT_EQ(report.Applied, 2u) << Describe(report.Problems).CStr();
+	EXPECT_EQ(GetRepairOutcome(report, pins[0]), ERepairOutcome::Applied);
+	EXPECT_EQ(GetRepairOutcome(report, pins[1]), ERepairOutcome::Applied) << "planned with the first, not stale behind it";
+	EXPECT_EQ(GetRepairOutcome(report, pins[2]), ERepairOutcome::NotRun);
+	EXPECT_TRUE(std::any_of(report.Problems.begin(), report.Problems.end(), [] (const SDiagnostic& Problem)
+	{
+		return Problem.Message.Contains("has no row 'Ghost'");
+	})) << Describe(report.Problems).CStr();
+	const FString pinned = tree.Read("Data/Loot.frt");
+	EXPECT_TRUE(pinned.Contains(FString::Format("$id: ${:016x}", MakeRowId("Rifle")))) << pinned.CStr();
+	EXPECT_TRUE(pinned.Contains("$id: $00000000000000c0")) << pinned.CStr();
+	EXPECT_EQ(rig.CountWrites(tree.Vcs("Data/Loot.frt")), 1u) << "checked out once, for the one rewrite";
+	EXPECT_TRUE(ProblemsAt(rig.View(), P("Chest.frt"), Ref002).empty());
+}
+
+
 // ---------------- validate's M5 additions ----------------
 
 TEST(DocumentWriters, ValidateWithoutTheGameModuleReportsOneInfoInsteadOfTheDocumentsItCannotCheck)
@@ -621,6 +807,17 @@ TEST(DocumentWriters, ValidateListsTheRegistrysReferenceChecksAlsoAfterASnapshot
 	{
 		CWriterRig rig(tree, true, true);
 		ASSERT_TRUE(rig.bOpened);
+		if (bLoaded)
+		{
+			// The second registry started from the first's snapshot and analyzed nothing: REF003 is derived again from
+			// the adopted records, never stored in the snapshot.
+			const std::span<const SSnapshotFileReport> reports = rig.Registry->GetSnapshotReports();
+			ASSERT_TRUE(std::any_of(reports.begin(), reports.end(), [] (const SSnapshotFileReport& Report)
+			{
+				return Report.State == ESnapshotFileState::Loaded && Report.Records != 0u;
+			})) << "no snapshot was loaded";
+			EXPECT_EQ(rig.Registry->GetInitialScanReport().Analyzed, 0u);
+		}
 		const std::vector<SDiagnostic> problems = rig.Validate();
 		const SDiagnostic* mistyped = Find(problems, Ref003, P("Chest.frt"));
 		ASSERT_NE(mistyped, nullptr) << (bLoaded ? "after the snapshot load" : "after the scan") << Describe(problems).CStr();

@@ -10,7 +10,9 @@
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/LifecycleTypes.h"
 #include "Assets/Meta/MetaVerbs.h"
+#include "Assets/RecordFrames.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
@@ -214,18 +216,9 @@ uint32 DropUnknownKeys (CDataTreeEdit& Tree, TypeId Type, std::span<const SDropU
 		}
 		return dropper.Dropped;
 	}
-	// A data asset's root holds its `$`-keys beside its fields: never a field, so they are left alone.
-	std::vector<SDropUnknownField> fields;
-	for (const SDropUnknownField& drop : Drops)
-	{
-		if (!drop.Field.View().StartsWith('$'))
-		{
-			fields.push_back(drop);
-		}
-	}
-	CUnknownDropper rootDropper(Tree, fields);
-	rootDropper.Object(root, Type);
-	return rootDropper.Dropped;
+	// No drop names a `$`-key (ParseDropUnknownFields refuses one), so a root's `$type`, `$version` and a row's `$id` stay.
+	dropper.Object(root, Type);
+	return dropper.Dropped;
 }
 
 [[nodiscard]] SAssetOpStep MakeRewrite (FStringView MountPath, FStringView Text, const hash::SContentHash& Prior)
@@ -237,6 +230,13 @@ uint32 DropUnknownKeys (CDataTreeEdit& Tree, TypeId Type, std::span<const SDropU
 	step.Prior = EAssetOpPrior::Holds;
 	step.PriorHash = Prior;
 	return step;
+}
+
+// Why Step cannot be one step of a journalled op (FitsOpJournalFrame): the writer refuses a whole op that holds it.
+[[nodiscard]] FString DescribeTooLarge (FStringView MountPath, const SAssetOpStep& Step)
+{
+	return FString::Format("{} would be {} MiB rewritten, past the {} MiB the operation journal holds in one step", ToDisplayText(MountPath),
+		(Step.Bytes.size() + (1u << 20u) - 1u) >> 20u, record_frames::MaxPayloadBytes >> 20u);
 }
 
 // What a parse or emit refusal says, positioned at the document.
@@ -510,22 +510,35 @@ bool PlanDocumentGuidRemap (const CMountTable& Mounts, FStringView MountPath, st
 		OutProblems.push_back(MakeReadProblem(Mounts, MountPath, error, "cannot rewrite"));
 		return false;
 	}
-	OutStep = MakeRewrite(MountPath, text, document.Hash);
+	SAssetOpStep step = MakeRewrite(MountPath, text, document.Hash);
+	if (!FitsOpJournalFrame(step))
+	{
+		// In the op, it would make the writer refuse every meta of the batch too.
+		OutProblems.push_back(MakeProblem(&Mounts, ESeverity::Warning, 0u, MountPath, DescribeTooLarge(MountPath, step)
+			+ ": it is not rewritten, so its references to the other copies keep their old GUIDs"));
+		return false;
+	}
+	OutStep = std::move(step);
 	return true;
 }
 
-bool PlanRowPin (const CAssetWriter& Writer, FStringView Table, FStringView Row, uint64 Pin, SAssetOp& OutOp, std::vector<SDiagnostic>& OutProblems)
+bool PlanRowPins (const CAssetWriter& Writer, FStringView Table, std::span<const SRowPin> Pins, SAssetOp& OutOp, std::vector<SDiagnostic>& OutProblems,
+	std::vector<bool>* OutPinned)
 {
 	OutOp = SAssetOp {};
 	OutOp.Id = SGuid::NewRandom();
 	OutOp.Verb = "pin-row";
+	if (OutPinned != nullptr)
+	{
+		OutPinned->assign(Pins.size(), false);
+	}
 	const CMountTable* mounts = Writer.GetMounts();
 	const auto refuse = [&] (uint32 Code, ESeverity Severity, FString Message)
 	{
 		OutProblems.push_back(MakeProblem(mounts, Severity, Code, Table, std::move(Message)));
 		return false;
 	};
-	if (mounts == nullptr || !IsDocumentPath(Table) || Writer.FindProvider(Table) == nullptr || Row.IsEmpty())
+	if (mounts == nullptr || !IsDocumentPath(Table) || Writer.FindProvider(Table) == nullptr || Pins.empty())
 	{
 		return refuse(0u, ESeverity::Error, FString::Format("cannot pin a row of {} here: not a .frt table this process writes", ToDisplayText(Table)));
 	}
@@ -547,25 +560,38 @@ bool PlanRowPin (const CAssetWriter& Writer, FStringView Table, FStringView Row,
 	}
 	CDataTreeEdit edit(document.Tree);
 	const uint32 rows = edit.FindChild(edit.GetRoot(), "Rows");
-	const uint32 row = rows != CDataTreeEdit::InvalidNode ? edit.FindChild(rows, Row) : CDataTreeEdit::InvalidNode;
-	if (row == CDataTreeEdit::InvalidNode)
+	std::vector<bool> pinned(Pins.size(), false);
+	for (size_t i = 0u; i < Pins.size(); ++i)
 	{
-		return refuse(0u, ESeverity::Error, FString::Format("{} has no row '{}' any more: nothing pinned", ToDisplayText(Table), Row));
+		const FStringView key = Pins[i].Row;
+		const uint32 row = rows != CDataTreeEdit::InvalidNode && !key.IsEmpty() ? edit.FindChild(rows, key) : CDataTreeEdit::InvalidNode;
+		if (row == CDataTreeEdit::InvalidNode)
+		{
+			(void)refuse(0u, ESeverity::Error, FString::Format("{} has no row '{}' any more: nothing pinned", ToDisplayText(Table), key));
+			continue;
+		}
+		uint32 target = row;
+		if (edit.IsNull(row))
+		{
+			target = edit.SetMap(rows, key);
+		}
+		else if (edit.GetKind(row) != reflect::EDataNodeKind::Map)
+		{
+			(void)refuse(0u, ESeverity::Error, FString::Format("{}: row '{}' is no map: nothing pinned", ToDisplayText(Table), key));
+			continue;
+		}
+		else if (edit.FindChild(row, "$id") != CDataTreeEdit::InvalidNode)
+		{
+			(void)refuse(0u, ESeverity::Error, FString::Format("{}: row '{}' has a $id already: nothing pinned", ToDisplayText(Table), key));
+			continue;
+		}
+		(void)edit.SetScalar(target, "$id", FormatPin(Pins[i].Pin), reflect::EScalarStyle::Plain);
+		pinned[i] = true;
 	}
-	uint32 target = row;
-	if (edit.IsNull(row))
+	if (std::find(pinned.begin(), pinned.end(), true) == pinned.end())
 	{
-		target = edit.SetMap(rows, Row);
+		return false;
 	}
-	else if (edit.GetKind(row) != reflect::EDataNodeKind::Map)
-	{
-		return refuse(0u, ESeverity::Error, FString::Format("{}: row '{}' is no map: nothing pinned", ToDisplayText(Table), Row));
-	}
-	else if (edit.FindChild(row, "$id") != CDataTreeEdit::InvalidNode)
-	{
-		return refuse(0u, ESeverity::Error, FString::Format("{}: row '{}' has a $id already: nothing pinned", ToDisplayText(Table), Row));
-	}
-	(void)edit.SetScalar(target, "$id", FormatPin(Pin), reflect::EScalarStyle::Plain);
 	SDiagnostic error;
 	reflect::CDataTree tree;
 	FString text;
@@ -574,8 +600,60 @@ bool PlanRowPin (const CAssetWriter& Writer, FStringView Table, FStringView Row,
 		OutProblems.push_back(MakeReadProblem(*mounts, Table, error, "cannot rewrite"));
 		return false;
 	}
-	OutOp.Steps.push_back(MakeRewrite(Table, text, document.Hash));
+	SAssetOpStep step = MakeRewrite(Table, text, document.Hash);
+	if (!FitsOpJournalFrame(step))
+	{
+		return refuse(0u, ESeverity::Error, DescribeTooLarge(Table, step) + ": nothing pinned");
+	}
+	OutOp.Steps.push_back(std::move(step));
+	if (OutPinned != nullptr)
+	{
+		*OutPinned = std::move(pinned);
+	}
 	return true;
+}
+
+bool PlanRowPin (const CAssetWriter& Writer, FStringView Table, FStringView Row, uint64 Pin, SAssetOp& OutOp, std::vector<SDiagnostic>& OutProblems)
+{
+	const SRowPin pin { FString(Row), Pin };
+	return PlanRowPins(Writer, Table, std::span<const SRowPin>(&pin, 1u), OutOp, OutProblems);
+}
+
+std::vector<SLifecycleAction> CollectRowPinFixIts (const CRegistryView& View, const CAssetRepairs& Repairs, std::optional<std::span<const FString>> Paths)
+{
+	std::vector<SLifecycleAction> pins;
+	if (Paths.has_value() && Paths->empty())
+	{
+		return pins;   // a limited run that names nothing (`validate --staged --fix` with nothing staged)
+	}
+	View.ForEachProblem([&] (FStringView Subject, EProblemSource Source, const SDiagnostic& Problem)
+	{
+		if (Source != EProblemSource::Registry || Problem.Code != Ref002)
+		{
+			return;
+		}
+		SDiagnostic problem = Problem;
+		problem.Subject = Problem.Subject.IsEmpty() ? FString(Subject) : Problem.Subject;
+		if (Paths.has_value() && std::none_of(Paths->begin(), Paths->end(), [&] (const FString& Path)
+		{
+			return IsMountPathAtOrBelow(problem.Subject, Path, true);
+		}))
+		{
+			return;
+		}
+		for (SLifecycleAction& action : Repairs.GetFixIts(problem))
+		{
+			const bool bKnown = action.Kind != ELifecycleAction::PinRow || std::any_of(pins.begin(), pins.end(), [&] (const SLifecycleAction& Known)
+			{
+				return Known.Path == action.Path && Known.Row == action.Row && Known.Pin == action.Pin;
+			});
+			if (!bKnown)
+			{
+				pins.push_back(std::move(action));
+			}
+		}
+	});
+	return pins;
 }
 
 bool ParseDropUnknownFields (FStringView Text, std::vector<SDropUnknownField>& Out, FString& OutError)
@@ -595,6 +673,12 @@ bool ParseDropUnknownFields (FStringView Text, std::vector<SDropUnknownField>& O
 		}
 		SDropUnknownField drop;
 		drop.Field = FString(entry.RightChop(dot + 1u));
+		if (drop.Field.View().StartsWith('$'))
+		{
+			OutError = FString::Format("'{}' names a $-key: $-keys ($id, $note, ...) are the document's own, not unknown fields, and --drop-unknown "
+				"never removes one", entry);
+			return false;
+		}
 		drop.Type = ResolveDocumentTypeName(entry.Left(dot), OutError);
 		if (drop.Type == reflect::InvalidTypeId)
 		{
@@ -625,13 +709,8 @@ bool ParseDropUnknownFields (FStringView Text, std::vector<SDropUnknownField>& O
 std::vector<SAssetOp> PlanResaveDocuments (const CAssetWriter& Writer, const CRegistryView& View, std::span<const MountId> Mounts,
 	const SResaveDocumentsOptions& Options, SResaveDocumentsResult& Out)
 {
-	struct SRewrite
-	{
-		FString Path;
-		FString Text;
-		hash::SContentHash Read;
-	};
-	std::vector<SRewrite> rewrites;
+	// Each rewrite's bytes live once, in its step, from the emit to the op.
+	std::vector<SAssetOpStep> steps;
 	const CMountTable* mounts = Writer.GetMounts();
 	if (mounts == nullptr)
 	{
@@ -647,7 +726,9 @@ std::vector<SAssetOp> PlanResaveDocuments (const CAssetWriter& Writer, const CRe
 	View.ForEachFile([&] (uint32 Row)
 	{
 		SFileData file;
-		if (!View.GetFile(Row, file) || file.Class == EFileClass::Meta || std::find(Mounts.begin(), Mounts.end(), file.Mount) == Mounts.end()
+		// An asset only: a `.frt` the rules exclude (a type the scope's Types filter leaves out included) is no asset, and
+		// the person excluded it on purpose.
+		if (!View.GetFile(Row, file) || file.Class != EFileClass::Asset || std::find(Mounts.begin(), Mounts.end(), file.Mount) == Mounts.end()
 			|| Writer.FindProvider(file.MountPath) == nullptr)
 		{
 			return;
@@ -669,6 +750,11 @@ std::vector<SAssetOp> PlanResaveDocuments (const CAssetWriter& Writer, const CRe
 		else if (!bDocument)
 		{
 			return;
+		}
+		else if (SAssetData record; file.Record.IsValid() && View.GetRecord(file.Record, record) && record.Type != Options.Type
+			&& record.Type != dataTable && GetBound(record.Type) != nullptr)
+		{
+			return;   // the registry read it as another bound type: not read again (a table's row type needs its header)
 		}
 
 		SDocumentRead document;
@@ -716,6 +802,14 @@ std::vector<SAssetOp> PlanResaveDocuments (const CAssetWriter& Writer, const CRe
 				"canonically: left as it is", ToDisplayText(file.MountPath), GetRootText(root, "$type")));
 			return;
 		}
+		if (document.Type == dataTable && FindBoundDocumentType(GetRootText(root, "$rowType")) == reflect::InvalidTypeId)
+		{
+			// Without its row type's descriptors a table would lose what they order and keep (`$rowVersion`, the row order),
+			// and a newer build's could not be told apart.
+			skip(ESeverity::Info, Type001, file.MountPath, FString::Format("{}: $rowType '{}' is not registered here, so its rows cannot be "
+				"written canonically: left as it is", ToDisplayText(file.MountPath), GetRootText(root, "$rowType")));
+			return;
+		}
 		CDataTreeEdit edit(document.Tree);
 		reflect::SUpgradeOptions upgrade;
 		upgrade.Subject = file.MountPath;
@@ -756,20 +850,34 @@ std::vector<SAssetOp> PlanResaveDocuments (const CAssetWriter& Writer, const CRe
 			++Out.Canonical;
 			return;
 		}
+		const hash::SContentHash read = document.Hash;
+		document = SDocumentRead {};   // the bytes read and their tree are no longer needed
+		tree = reflect::CDataTree {};
+		SAssetOpStep step = MakeRewrite(file.MountPath, text, read);
+		text = FString();
+		if (!FitsOpJournalFrame(step))
+		{
+			// The writer would refuse every op holding it: reported alone, and the others go on.
+			Out.Problems.push_back(MakeProblem(mounts, ESeverity::Error, 0u, file.MountPath, DescribeTooLarge(file.MountPath, step)
+				+ ": left as it is (split it into smaller documents)"));
+			return;
+		}
 		Out.Dropped += dropped;
-		rewrites.push_back(SRewrite { FString(file.MountPath), std::move(text), document.Hash });
+		steps.push_back(std::move(step));
 	});
 
 	const auto byPath = [] (const auto& A, const auto& B) { return LessPortableThenBytes(A, B); };
-	std::sort(rewrites.begin(), rewrites.end(), [&] (const SRewrite& A, const SRewrite& B) { return byPath(A.Path, B.Path); });
+	const auto bySubject = [&] (const SDiagnostic& A, const SDiagnostic& B) { return byPath(A.Subject, B.Subject); };
+	std::sort(steps.begin(), steps.end(), [&] (const SAssetOpStep& A, const SAssetOpStep& B) { return byPath(A.Path, B.Path); });
 	std::sort(Out.Newer.begin(), Out.Newer.end(), byPath);
-	std::stable_sort(Out.Skipped.begin(), Out.Skipped.end(), [&] (const SDiagnostic& A, const SDiagnostic& B) { return byPath(A.Subject, B.Subject); });
+	std::stable_sort(Out.Skipped.begin(), Out.Skipped.end(), bySubject);
+	std::stable_sort(Out.Problems.begin(), Out.Problems.end(), bySubject);
 
 	std::vector<SAssetOp> ops;
 	uint64 opBytes = 0u;
-	for (SRewrite& rewrite : rewrites)
+	for (SAssetOpStep& step : steps)
 	{
-		const uint64 bytes = rewrite.Text.View().AsBytes().size();
+		const uint64 bytes = step.Bytes.size();
 		if (ops.empty() || ops.back().Steps.size() >= MaxResaveSteps || (opBytes + bytes > MaxResaveOpBytes && !ops.back().Steps.empty()))
 		{
 			SAssetOp& op = ops.emplace_back();
@@ -778,8 +886,8 @@ std::vector<SAssetOp> PlanResaveDocuments (const CAssetWriter& Writer, const CRe
 			opBytes = 0u;
 		}
 		opBytes += bytes;
-		ops.back().Steps.push_back(MakeRewrite(rewrite.Path, rewrite.Text, rewrite.Read));
-		Out.Rewritten.push_back(std::move(rewrite.Path));
+		Out.Rewritten.push_back(step.Path);
+		ops.back().Steps.push_back(std::move(step));
 	}
 	return ops;
 }
@@ -792,23 +900,32 @@ SResaveDocumentsResult ResaveDocuments (CAssetRegistry& Registry, std::span<cons
 	{
 		return out;
 	}
-	// Each writer once, with the mounts it writes (/Project and its plugins share the owner root's).
-	std::map<CAssetWriter*, std::vector<MountId>> byWriter;
+	// Each writer once, with the mounts it writes (/Project and its plugins share the owner root's), in the order Mounts
+	// first names it, so that the ops run in the same order every time.
+	std::vector<std::pair<CAssetWriter*, std::vector<MountId>>> byWriter;
 	for (const MountId mount : Mounts)
 	{
-		if (CAssetWriter* writer = repairs->GetWriterOf(mount); writer != nullptr)
+		CAssetWriter* writer = repairs->GetWriterOf(mount);
+		if (writer == nullptr)
 		{
-			byWriter[writer].push_back(mount);
+			continue;
 		}
+		auto found = std::find_if(byWriter.begin(), byWriter.end(), [writer] (const auto& Entry) { return Entry.first == writer; });
+		if (found == byWriter.end())
+		{
+			found = byWriter.insert(byWriter.end(), { writer, {} });
+		}
+		found->second.push_back(mount);
 	}
 	std::vector<FString> touched;
-	for (const auto& [writer, mounts] : byWriter)
+	for (auto& [writer, mounts] : byWriter)
 	{
 		SResaveDocumentsResult planned;
-		const std::vector<SAssetOp> ops = PlanResaveDocuments(*writer, Registry.Live(), mounts, Options, planned);
+		std::vector<SAssetOp> ops = PlanResaveDocuments(*writer, Registry.Live(), mounts, Options, planned);
 		out.Canonical += planned.Canonical;
 		out.Newer.insert(out.Newer.end(), planned.Newer.begin(), planned.Newer.end());
 		out.Skipped.insert(out.Skipped.end(), planned.Skipped.begin(), planned.Skipped.end());
+		out.Problems.insert(out.Problems.end(), planned.Problems.begin(), planned.Problems.end());
 		if (Options.bDryRun)
 		{
 			out.Dropped += planned.Dropped;
@@ -816,13 +933,24 @@ SResaveDocumentsResult ResaveDocuments (CAssetRegistry& Registry, std::span<cons
 			continue;
 		}
 		bool bAllRan = true;
-		for (const SAssetOp& op : ops)
+		bool bUnfinished = false;
+		for (SAssetOp& op : ops)
 		{
+			if (bUnfinished)
+			{
+				// The op left in the journal is rolled forward first by the writer's next run, and this one would be stale
+				// behind it or refused for the same cause: not run now (as CAssetRepairs runs a round's ops).
+				out.Problems.push_back(MakeProblem(writer->GetMounts(), ESeverity::Error, 0u, op.Steps.front().Path, FString::Format("not run: {} "
+					"document{} from {} on, because an earlier resave op was left unfinished in the journal; run resave again", op.Steps.size(),
+					op.Steps.size() == 1u ? "" : "s", ToDisplayText(op.Steps.front().Path))));
+				continue;
+			}
 			const SAssetCommandResult result = RunAssetOp(*writer, op);
 			if (!result.IsOk())
 			{
 				// Nothing of it was written, or what was is the journal's: the next run of the writer finishes it.
 				bAllRan = false;
+				bUnfinished = result.Report.bLeftUnfinished;
 				out.Problems.insert(out.Problems.end(), result.Problems.begin(), result.Problems.end());
 				if (result.Report.bChangedDisk)
 				{
@@ -838,12 +966,21 @@ SResaveDocumentsResult ResaveDocuments (CAssetRegistry& Registry, std::span<cons
 				out.Rewritten.push_back(step.Path);
 				touched.push_back(step.Path);
 			}
+			// Its bytes are written: not held until the writer's last op ran.
+			std::vector<SAssetOpStep>().swap(op.Steps);
 		}
 		if (bAllRan)
 		{
 			out.Dropped += planned.Dropped;
 		}
 	}
+	// One order whatever the writers: by path.
+	const auto byPath = [] (const auto& A, const auto& B) { return LessPortableThenBytes(A, B); };
+	const auto bySubject = [&] (const SDiagnostic& A, const SDiagnostic& B) { return byPath(A.Subject, B.Subject); };
+	std::sort(out.Rewritten.begin(), out.Rewritten.end(), byPath);
+	std::sort(out.Newer.begin(), out.Newer.end(), byPath);
+	std::stable_sort(out.Skipped.begin(), out.Skipped.end(), bySubject);
+	std::stable_sort(out.Problems.begin(), out.Problems.end(), bySubject);
 	if (!touched.empty())
 	{
 		(void)Registry.ScanPathsSynchronous(touched);
