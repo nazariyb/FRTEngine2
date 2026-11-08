@@ -1,0 +1,529 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "Generated from the reflected types by FRT.bat assets schemas: do not edit.",
+  "title": "FRT documents",
+  "type": "object",
+  "required": [
+    "$type"
+  ],
+  "properties": {
+    "$type": {
+      "enum": [
+        "SchemaTest.Fx",
+        "SchemaTest.Gun",
+        "SchemaTest.Weapon",
+        "frt.DataTable"
+      ]
+    },
+    "$version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "$note": {
+      "type": "string"
+    },
+    "$rowIdMode": {
+      "enum": [
+        "Derived",
+        "Random"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "$type": {
+            "const": "SchemaTest.Fx"
+          }
+        },
+        "required": [
+          "$type"
+        ]
+      },
+      "then": {
+        "$ref": "#/$defs/SchemaTest.Fx"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "$type": {
+            "const": "SchemaTest.Gun"
+          }
+        },
+        "required": [
+          "$type"
+        ]
+      },
+      "then": {
+        "$ref": "#/$defs/SchemaTest.Weapon"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "$type": {
+            "const": "SchemaTest.Weapon"
+          }
+        },
+        "required": [
+          "$type"
+        ]
+      },
+      "then": {
+        "$ref": "#/$defs/SchemaTest.Weapon"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "$type": {
+            "const": "frt.DataTable"
+          }
+        },
+        "required": [
+          "$type"
+        ]
+      },
+      "then": {
+        "$ref": "#/$defs/frt.DataTable"
+      }
+    }
+  ],
+  "additionalProperties": true,
+  "$defs": {
+    "$assetRef": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "A reference to an asset (§4.4): its GUID, a sub-asset label or native id, and a path hint; or null.",
+      "required": [
+        "$asset"
+      ],
+      "properties": {
+        "$asset": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-fA-F]{32}$"
+        },
+        "sub": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "$rowRef": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "A reference to a table row (§4.4): the table's GUID, the row key, the row's id when it differs from the key's hash, and a path hint; or null.",
+      "required": [
+        "$asset",
+        "row"
+      ],
+      "properties": {
+        "$asset": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-fA-F]{32}$"
+        },
+        "row": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,62}$"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^\\$[0-9a-f]{16}$"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "SchemaTest.AmmoRow": {
+      "type": "object",
+      "properties": {
+        "$id": {
+          "type": "string",
+          "pattern": "^\\$[0-9a-f]{16}$",
+          "description": "The row's pinned id (§4.3): written when the row was renamed, so referrers keep resolving."
+        },
+        "$note": {
+          "type": "string"
+        },
+        "Damage": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "Penetration": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "Modes": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "patternProperties": {
+            "^\\$(?![0-9a-f]{16}$)": {}
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SchemaTest.FireMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "Tracer": {
+          "$ref": "#/$defs/$assetRef"
+        },
+        "Recoil": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SchemaTest.Recoil@row"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "SchemaTest.FireMode": {
+      "type": "object",
+      "properties": {
+        "Name": {
+          "type": "string"
+        },
+        "RoundsPerMinute": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 1200,
+          "description": "Shots per minute"
+        },
+        "Burst": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "SchemaTest.Fx": {
+      "type": "object",
+      "properties": {
+        "Duration": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10
+        }
+      },
+      "additionalProperties": true
+    },
+    "SchemaTest.Grade": {
+      "type": "string",
+      "enum": [
+        "Common",
+        "Rare",
+        "Epic"
+      ]
+    },
+    "SchemaTest.Hit": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "Crit",
+          "Pierce"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "SchemaTest.ItemBase": {
+      "type": "object",
+      "description": "Something a player can own",
+      "properties": {
+        "DisplayName": {
+          "type": "string",
+          "description": "Name shown in the UI"
+        },
+        "Price": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9999
+        }
+      },
+      "additionalProperties": true
+    },
+    "SchemaTest.Recoil": {
+      "type": "object",
+      "properties": {
+        "Pitch": {
+          "type": "number"
+        },
+        "Yaw": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": true
+    },
+    "SchemaTest.Recoil@row": {
+      "type": "object",
+      "description": "SchemaTest.Recoil as a table row's meta::Instanceable field: overridden per sub-field, and a sub-field may be null to drop what Defaults set.",
+      "properties": {
+        "Pitch": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "Yaw": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "SchemaTest.Weapon": {
+      "type": "object",
+      "properties": {
+        "DisplayName": {
+          "type": "string",
+          "description": "Name shown in the UI"
+        },
+        "Price": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9999
+        },
+        "Damage": {
+          "type": "number",
+          "description": "Damage per shot"
+        },
+        "Grade": {
+          "$ref": "#/$defs/SchemaTest.Grade"
+        },
+        "Hits": {
+          "$ref": "#/$defs/SchemaTest.Hit"
+        },
+        "Level": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "FireModes": {
+          "type": "object",
+          "patternProperties": {
+            "^\\$(?![0-9a-f]{16}$)": {}
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SchemaTest.FireMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "Recoil": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/SchemaTest.Recoil"
+            }
+          ],
+          "description": "Kick per shot"
+        },
+        "Magazines": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 1
+        },
+        "Multipliers": {
+          "type": "object",
+          "patternProperties": {
+            "^\\$(?![0-9a-f]{16}$)": {}
+          },
+          "additionalProperties": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "Override": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "Icon": {
+          "$ref": "#/$defs/$assetRef"
+        },
+        "Ammo": {
+          "$ref": "#/$defs/$rowRef"
+        },
+        "Tint": {
+          "$ref": "#/$defs/frt.Color"
+        },
+        "Notes": {
+          "type": "string",
+          "deprecationMessage": "Notes is deprecated: it is read, but no longer written"
+        },
+        "BaseDamage": {
+          "type": "number",
+          "description": "Former name of Damage: read as Damage, and the next save writes Damage.",
+          "deprecationMessage": "renamed to Damage"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.Color": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 4,
+      "description": "A color: [r, g, b] or [r, g, b, a]."
+    },
+    "frt.DataTable": {
+      "type": "object",
+      "description": "A data table (§3.6): rows of one reflected row type, keyed by row key, storing overrides of Defaults and the row type's C++ defaults.",
+      "required": [
+        "$rowType"
+      ],
+      "properties": {
+        "$rowType": {
+          "enum": [
+            "SchemaTest.AmmoRow",
+            "SchemaTest.OldAmmo"
+          ]
+        },
+        "$rowVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "Defaults": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "Rows": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,62}$"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "$rowType": {
+                "const": "SchemaTest.AmmoRow"
+              }
+            },
+            "required": [
+              "$rowType"
+            ]
+          },
+          "then": {
+            "properties": {
+              "Defaults": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SchemaTest.AmmoRow"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "Rows": {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SchemaTest.AmmoRow"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "$rowType": {
+                "const": "SchemaTest.OldAmmo"
+              }
+            },
+            "required": [
+              "$rowType"
+            ]
+          },
+          "then": {
+            "properties": {
+              "Defaults": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SchemaTest.AmmoRow"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "Rows": {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SchemaTest.AmmoRow"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ],
+      "additionalProperties": true
+    }
+  }
+}
