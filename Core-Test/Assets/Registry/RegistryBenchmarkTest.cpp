@@ -1168,11 +1168,13 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 }
 
 // Both meet §5.11's 2 ms per frame. The 5k-row table's first frame commits it TagsPending (its rows re-upserted in place:
-// 0.8 ms, the edges compared by one hash) and its slice takes what the frame budget leaves (FrameBudgetMs less a margin),
-// so that frame is about 1.85 ms by design; the follow-up writes the computed column in place (SComputedTagsSet, about
-// 0.4 ms) in a slice whose rows leave room for it. Measured alone (Release, affinity 0xFFFF, median of 5 processes, the
-// cross-piece fixes): 1.88 ms at 10k and 1.85 ms at 100k + 500k (4.07 and 3.76 ms before), settle 7.2 / 6.9 ms in 6-7
-// frames; Development 1.92 / 1.91 ms. The guards are twice those (BenchmarkBudget.h); FRT_PERF_STRICT judges 2 ms.
+// 0.8-1.3 ms, the edges compared by one hash; the step's start 0.2 ms) and its slice takes what the frame budget leaves
+// (FrameBudgetMs less a 0.35 ms margin), so that frame is about 1.65 ms by design; the other slices take 1.0 ms and the
+// follow-up writes the computed column in place (SComputedTagsSet, 0.5-0.8 ms with the last rows) in a slice whose rows
+// leave room for it. Measured (Release, affinity 0xFFFF, median of 5 processes, the cross-piece fixes, interleaved with
+// 9701bf8 while other builds ran): 1.82 ms at 10k (3.84 before), settle 7.3 ms; at 100k + 500k 1.66 ms quiet (first
+// frames 1.65, worst 1.95), settle 7.1 ms in 7 frames. The guards are twice the figures alone (BenchmarkBudget.h);
+// FRT_PERF_STRICT judges 2 ms.
 TEST(RegistryBenchmarkTest, TheDeferredDataEditsFrameByFrameAt10kAssetsAnd50kRows)
 {
 	MeasureDeferredEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.15, 0.25 }, SBudget { 2.0, -1.0, 4.0, 4.0 }, true);

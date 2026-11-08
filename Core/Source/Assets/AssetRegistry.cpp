@@ -3117,8 +3117,9 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	 */
 	static constexpr double DeferredSliceMs = 1.0;
 	// What a frame keeps for its own end after the step's slice (the slice's checks fall between rows; the snapshot check
-	// and Broadcast follow it), so that commit and slice together stay inside FrameBudgetMs.
-	static constexpr double DeferredFrameMarginMs = 0.15;
+	// and Broadcast follow it), so that commit and slice together stay inside FrameBudgetMs, also when the machine is
+	// busy: a 5k-row table's first frame (its TagsPending commit, the step's start and rows) ends about here.
+	static constexpr double DeferredFrameMarginMs = 0.35;
 	// A follow-up's commit, estimated: about 0.1 us per row (one column written in place) and a little for the commit.
 	[[nodiscard]] static double EstimatePublishMs (size_t Rows) noexcept
 	{
