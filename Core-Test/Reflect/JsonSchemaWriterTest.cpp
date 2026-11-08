@@ -11,7 +11,6 @@
 
 #include <optional>
 #include <regex>
-#include <string>
 #include <vector>
 
 #include "EnginePaths.h"
@@ -404,8 +403,9 @@ private:
 		bool bValid = true;
 		if (const HDataNode pattern = Schema.FindChild("pattern"))
 		{
-			const std::regex regex(std::string(pattern.GetText().GetData(), pattern.GetText().Len()), std::regex::ECMAScript);
-			bValid = std::regex_search(std::string(Text.GetData(), Text.Len()), regex);
+			const FStringView source = pattern.GetText();
+			const std::regex regex(source.GetData(), source.GetData() + source.Len(), std::regex::ECMAScript);
+			bValid = std::regex_search(Text.GetData(), Text.GetData() + Text.Len(), regex);
 		}
 		const std::optional<int64> minLength = Schema.FindChild("minLength").AsInt64();
 		if (minLength.has_value() && Text.Len() < *minLength)
