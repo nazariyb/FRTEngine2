@@ -54,13 +54,14 @@ struct SBenchRow
 
 enum class EBenchKind : uint8 { Common, Rare, Epic, Legendary };
 
-// A richer row, measured once and reported (not budgeted): an enum, a name, a float, a row and an asset reference.
+// A richer row, measured once and reported (not budgeted): an enum, a name, a float, a row and an asset reference. Next
+// names the next rich row of its table, so it is a row reference to this very type (REF003 compares the two, K5).
 struct SBenchRichRow
 {
 	EBenchKind Kind = EBenchKind::Common;
 	FString Tier;
 	float Weight = 1.f;
-	assets::TSoftRowRef<SBenchRow> Next;
+	assets::TSoftRowRef<SBenchRichRow> Next;
 	assets::TSoftAssetRef<graphics::STexture> Icon;
 };
 

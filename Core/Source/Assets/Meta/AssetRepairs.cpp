@@ -12,6 +12,7 @@
 #include "Assets/FileWatcherService.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/IdLedger.h"
 #include "Assets/Meta/Lifecycle.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
@@ -1356,6 +1357,54 @@ struct CAssetRepairs::SImpl
 	}
 
 	// A writer exists for some root (they are made with the writable mounts, and only then).
+	/**
+	 * The id ledger's append (decision 16, §4.6): on a quiet tick after a commit, the owner root's ledger gets the live
+	 * redirects of its mounts whose Safety.IdLedger is on that it lacks (UpdateIdLedger: one provider operation, CheckOut
+	 * then WriteFileAtomic, as RecordMigration does). A writer whose lifecycle repairs only: never a guest, `--ci`, a
+	 * read-only or a scripted run, and never /Engine from engine-owner mode (only its metas are written there). The
+	 * registry reads the file again through the watcher. A failure is logged and tried again after the next commit.
+	 */
+	void MaybeAppendIdLedger ()
+	{
+		if (!Desc.bWriter || !Lifecycle.bRepairs || bProvidersPending || Roots.empty() || Desc.Rules == nullptr || Desc.Mounts == nullptr
+			|| !Desc.Host->IsQuiet())
+		{
+			return;
+		}
+		const CRegistryView& view = Desc.Host->GetLiveView();
+		if (view.GetRevision() == LedgerRevision)
+		{
+			return;
+		}
+		LedgerRevision = view.GetRevision();
+		const SRoot& root = Roots[0];
+		std::vector<MountId> mounts;
+		for (const MountId mount : root.Mounts)
+		{
+			const SMount* info = Desc.Mounts->Find(mount);
+			if (info != nullptr && mount < Writable.size() && Writable[mount] != 0u && Desc.Rules->GetSafety(info->Name).bIdLedger)
+			{
+				mounts.push_back(mount);
+			}
+		}
+		if (mounts.empty())
+		{
+			return;
+		}
+		IVcsProvider* provider = mounts[0] < Providers.size() ? Providers[mounts[0]] : nullptr;
+		const SIdLedgerUpdate update = UpdateIdLedger(root.Path, view, mounts, provider);
+		if (!update.Error.IsEmpty())
+		{
+			log::Warning(log::Assets, "the id ledger was not updated: {}", update.Error);
+		}
+		else if (update.bWritten)
+		{
+			log::Info(log::Assets, "{} entr{} appended to {}", update.Added, update.Added == 1u ? "y" : "ies",
+				unicode::ToDisplayText(FString::FromPath(GetIdLedgerPath(root.Path))));
+		}
+	}
+	uint64 LedgerRevision = ~0ull;   // the revision MaybeAppendIdLedger last looked at
+
 	[[nodiscard]] bool HasWriterObject () const noexcept
 	{
 		return std::any_of(Roots.begin(), Roots.end(), [] (const SRoot& Root) { return Root.Writer != nullptr; });
@@ -2214,6 +2263,7 @@ void CAssetRepairs::Tick (uint64 NowMs)
 		return;
 	}
 	impl.MaybeRebuildWriter();   // a provider settled while a job ran: what is planned now goes through it
+	impl.MaybeAppendIdLedger();
 	if (!impl.PendingFixes.empty())
 	{
 		if (impl.Desc.Host->IsQuiet() && impl.HasWriterObject() && !impl.bProvidersPending)

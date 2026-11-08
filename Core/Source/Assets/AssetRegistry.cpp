@@ -14,6 +14,7 @@
 #include "Assets/Discovery/MountScanner.h"
 #include "Assets/FileWatcherService.h"
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/IdLedger.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MetaTypes.h"
@@ -35,6 +36,7 @@
 #include "Reflect/DataTree.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
+#include "Unicode/DisplayText.h"
 
 
 namespace frt::assets
@@ -227,6 +229,7 @@ void MergeDelta (SRegistryDelta& To, SRegistryDelta&& From)
 	AppendMoved(To.MetaCopyRemoves, From.MetaCopyRemoves);
 	AppendMoved(To.Tombstones, From.Tombstones);
 	AppendMoved(To.TombstoneRemoves, From.TombstoneRemoves);
+	AppendMoved(To.IdLedgers, From.IdLedgers);
 }
 
 
@@ -1877,6 +1880,9 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			}
 		}
 
+		// The id ledgers' redirects, queued ahead of the initial scan's deltas.
+		ReloadIdLedgers();
+
 		// Which mounts re-evaluate every record: their Config/Assets.yml differs from its RULEFILES row (the engine's for
 		// every mount but /Engine shows in the RulesBasis instead), or their snapshot file lost its RULEFILES rows.
 		std::vector<uint8> reEvaluate(Mounts->GetMounts().size(), uint8(0));
@@ -1985,6 +1991,78 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				bMountRulesChanged = true;
 			}));
 		}
+		// Each owner root's id ledger, Schemas/Ids.lock.yml (Meta/IdLedger.h).
+		for (const SLedgerRoot& root : GetLedgerRoots())
+		{
+			SWatchFilter ledger;
+			ledger.Prefix = FString("Ids.lock.yml");
+			ledger.bVerify = false;
+			Subscriptions.push_back(watcher->Subscribe(GetIdLedgerPath(root.Path).parent_path(), ledger, [this] (std::span<const SFileChange>)
+			{
+				bIdLedgerChanged = true;
+			}));
+		}
+	}
+
+	// ---- the id ledger (Meta/IdLedger.h, decision 16) ----
+
+	// An owner root (the engine checkout, the project directory) by its main mount's name, with its mounts.
+	struct SLedgerRoot
+	{
+		std::filesystem::path Path;
+		FString Name;
+		std::vector<const SMount*> Mounts;
+	};
+
+	[[nodiscard]] std::vector<SLedgerRoot> GetLedgerRoots () const
+	{
+		std::vector<SLedgerRoot> roots;
+		for (const SMount& mount : Mounts->GetMounts())
+		{
+			const auto found = std::find_if(roots.begin(), roots.end(), [&] (const SLedgerRoot& Root) { return Root.Path == mount.OwnerRoot; });
+			if (found != roots.end())
+			{
+				found->Mounts.push_back(&mount);
+			}
+			else
+			{
+				roots.push_back(SLedgerRoot { mount.OwnerRoot, mount.Name, { &mount } });
+			}
+		}
+		return roots;
+	}
+
+	/**
+	 * The id ledgers into the store's alias index (SRegistryDelta::IdLedgers): each owner root's file, read where a mount of
+	 * the root has Safety.IdLedger on, an empty set where none has (never on, or switched off). At the start (once the
+	 * snapshots are loaded), whenever the watcher reports the file and whenever the rules change. A file that does not
+	 * parse is logged and counts as empty; nothing here writes it (CAssetRepairs does, on the owner).
+	 */
+	void ReloadIdLedgers ()
+	{
+		SRegistryDelta delta;
+		for (const SLedgerRoot& root : GetLedgerRoots())
+		{
+			SIdLedgerSet set;
+			set.Root = root.Name;
+			const bool bOn = std::any_of(root.Mounts.begin(), root.Mounts.end(), [&] (const SMount* Mount) { return Rules->GetSafety(Mount->Name).bIdLedger; });
+			if (bOn)
+			{
+				SIdLedger ledger;
+				SDiagnostic error;
+				if (ReadIdLedger(root.Path, ledger, &error))
+				{
+					set.Aliases = GetLedgerAliases(ledger);
+				}
+				else
+				{
+					log::Warning(LogCategory, "{}: {} (the ledger's ids do not resolve this run)",
+						unicode::ToDisplayText(FString::FromPath(GetIdLedgerPath(root.Path))), error.Message);
+				}
+			}
+			delta.IdLedgers.push_back(std::move(set));
+		}
+		Queue.push_back(SQueuedDelta { std::move(delta), 0u, Pool.GetEpoch() });
 	}
 
 	void Unsubscribe ()
@@ -2035,7 +2113,13 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		if (bMountRulesChanged)
 		{
 			bMountRulesChanged = false;
-			ReloadMountRules();
+			bIdLedgerChanged = false;
+			ReloadMountRules();   // the ledgers too: a Safety.IdLedger switch may have moved
+		}
+		if (bIdLedgerChanged)
+		{
+			bIdLedgerChanged = false;
+			ReloadIdLedgers();
 		}
 		std::vector<SWatchEvent> events = std::move(WatchEvents);
 		WatchEvents.clear();
@@ -2096,6 +2180,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			}
 		}
 		WriteRulesCache();
+		ReloadIdLedgers();
 	}
 
 	// Queues a scan of Root in its mount, merged with a queued one that covers it (or that it covers). bUnclaimed: its
@@ -3379,9 +3464,14 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			return;
 		}
 		const uint64 start = platform::ReadTimestamp();
+		// A delta of id ledger redirects alone is never journaled (every start reads the files again) and leaves the snapshot
+		// as it was: no record changed.
+		std::vector<SIdLedgerSet> ledgers = std::move(Delta.IdLedgers);
+		const bool bLedgersOnly = Delta.IsEmpty();
+		Delta.IdLedgers = std::move(ledgers);
 		// Broken or not (Journal.h, protocol step 4): a broken journal keeps the commit in memory, and the restart after
 		// the full write its break triggers writes it into the next journal.
-		if (Journal.has_value())
+		if (Journal.has_value() && !bLedgersOnly)
 		{
 			FString error;
 			if (!Journal->Append(Delta, Store->GetRevision() + 1u, &error) && !bJournalBreakLogged)
@@ -3400,7 +3490,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		PublishedRevision.store(Store->GetRevision(), std::memory_order_release);
 		RecordsSinceSnapshot += Store->GetLastCommitStats().RecordsChanged;
-		bSnapshotDirty = true;
+		bSnapshotDirty = bSnapshotDirty || !bLedgersOnly;
 		LastCommitTimestamp = platform::ReadTimestamp();
 	}
 
@@ -3865,6 +3955,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	std::vector<SDelegateHandle> Subscriptions;
 	std::vector<SWatchEvent> WatchEvents;
 	bool bMountRulesChanged = false;
+	bool bIdLedgerChanged = false;   // the watcher saw an owner root's Schemas/Ids.lock.yml change
 	FString SourceChangedForTest;    // CAssetRegistry::SetSourceChangedForTest
 	void (*AnalyzeHookForTest) (FStringView MountPath) = nullptr;   // CAssetRegistry::SetAnalyzeHookForTest
 	// The module barrier (§6.7): commits wait from Discard to AfterUnload; the image's types unbound at ReleaseTypes; the
