@@ -12,6 +12,7 @@
 
 #include "AssetProblemsPanel.h"
 #include "AssetsPanel.h"
+#include "DataBrowserPanel.h"
 #include "CursorCapture.h"
 #include "EditorCommands.h"
 #include "EditorInput.h"
@@ -104,6 +105,8 @@ public:
 	CAssetsPanel& GetAssetsPanel () { return AssetsPanel; }
 	// The Asset problems panel: what `validate` lists, grouped by asset, with its fix-its (M4).
 	CAssetProblemsPanel& GetProblemsPanel () { return ProblemsPanel; }
+	// The Data Browser: the registry as a read-only spreadsheet (M5, §12.2).
+	CDataBrowserPanel& GetDataBrowser () { return DataBrowser; }
 	// Newer builds of the game module loaded so far.
 	uint32 GetGameReloads () const { return GameReloads; }
 	// Whether the asset registry's initial scan was complete when the first BuildWorld ran (design §5.4: game code
@@ -170,6 +173,7 @@ private:
 	CDebugTools Tools;
 	CAssetsPanel AssetsPanel;
 	CAssetProblemsPanel ProblemsPanel;
+	CDataBrowserPanel DataBrowser;
 	graphics::SRenderExtractOptions Extract;
 	CCursorCapture Capture;
 
