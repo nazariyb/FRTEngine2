@@ -1,13 +1,12 @@
 #pragma once
 
-#include <set>
 #include <span>
-#include <string>
 #include <vector>
 
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Containers/String.h"
+#include "Containers/StringMap.h"
 #include "Assets/Archive.h"
 #include "Reflect/DataTree.h"
 
@@ -184,7 +183,7 @@ private:
 		bool bKeyPending = false;
 		bool bPushedPath = false;
 		FString PendingKey;     // Map: the last Key, the name of its value's field path
-		std::set<std::string, std::less<>> Keys;   // Root, Group, Map: the keys written, so a duplicate is refused at once
+		FStringSet Keys;        // Root, Group, Map: the keys written, so a duplicate is refused at once
 	};
 
 	// Where Name's value goes: the field path segment of a value written now ("" when it would be a misuse).

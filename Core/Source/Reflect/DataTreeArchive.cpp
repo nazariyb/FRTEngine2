@@ -843,7 +843,7 @@ bool CTreeWriteArchive::BeginValue (FStringView Name)
 				Misuse(segment, "a value of a group needs a name (\"\" names an array item or a map entry's value)");
 				return false;
 			}
-			if (!top.Keys.emplace(static_cast<std::string_view>(Name)).second)
+			if (!top.Keys.emplace(Name).second)
 			{
 				Misuse(segment, FString::Format("the key '{}' is in the map already", Name));
 				return false;
@@ -1038,7 +1038,7 @@ void CTreeWriteArchive::Key (FStringView Key)
 		Misuse({}, Key.IsEmpty() ? FString("an empty key") : FString("a key that is not valid UTF-8"));
 		return;
 	}
-	if (!top.Keys.emplace(static_cast<std::string_view>(Key)).second)
+	if (!top.Keys.emplace(Key).second)
 	{
 		Misuse(Key, FString::Format("the key '{}' is in the map already", Key));
 		return;
