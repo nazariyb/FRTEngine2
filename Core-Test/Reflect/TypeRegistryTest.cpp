@@ -711,12 +711,20 @@ TEST(TypeRegistryTest, CoreRegistersTheBuiltinsAndCustomValueTypesByName)
 
 TEST(TypeRegistryTest, RegisteringATypeRegistersTheClosureOfItsDescriptorsAndIsIdempotent)
 {
+	// A local registry: the process-wide one keeps a released type's stub and rebinds it, so its count grows only the
+	// first time a process registers these types (the test would fail under --gtest_repeat).
 	FRT_TEST_MEMORY_POOL();
-	CTypeRegistry& registry = CTypeRegistry::Get();
+	const std::unique_ptr<CTypeRegistry> local = MakeLocalRegistry();
+	CTypeRegistry& registry = *local;
+	SFakeModule module("Core-Test.Types");
 	const uint32 before = registry.GetCount();
-	test::CScopedTestTypes types { test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
-		test::TypeDescOf<regtest::SFxData>() };
-	ASSERT_TRUE(types.IsRegistered()) << FString(registry.GetLastErrorText()).CStr();
+	for (const STypeDesc* type : { test::TypeDescOf<regtest::SWeapon>(), test::TypeDescOf<regtest::SAmmoRow>(),
+		test::TypeDescOf<regtest::SFxData>() })
+	{
+		ASSERT_NE(registry.Register(*type, module.Context), InvalidTypeId) << FString(registry.GetLastErrorText()).CStr();
+	}
+	registry.Finalize();
+	ASSERT_EQ(registry.GetErrorCount(), 0u) << FString(registry.GetLastErrorText()).CStr();
 
 	// The listed types and everything they point at: nested structs, enums, containers, references.
 	for (const char* name : { "RegTest.Weapon", "RegTest.Stats", "RegTest.FireMode", "RegTest.Element", "Array<RegTest.FireMode>",
@@ -734,10 +742,10 @@ TEST(TypeRegistryTest, RegisteringATypeRegistersTheClosureOfItsDescriptorsAndIsI
 
 	// Idempotent: registering again changes nothing.
 	const uint32 after = registry.GetCount();
-	EXPECT_GT(after, before);
-	const TypeId weapon = test::CScopedTestTypes::Find<regtest::SWeapon>();
-	EXPECT_EQ(registry.Register(*test::TypeDescOf<regtest::SWeapon>(), types.GetContext()), weapon);
-	EXPECT_EQ(registry.Register(*test::TypeDescOf<regtest::SFireMode>(), types.GetContext()),
+	EXPECT_EQ(after - before, 14u) << "the listed types and their closure, each once";
+	const TypeId weapon = registry.Find("RegTest.Weapon").Type;
+	EXPECT_EQ(registry.Register(*test::TypeDescOf<regtest::SWeapon>(), module.Context), weapon);
+	EXPECT_EQ(registry.Register(*test::TypeDescOf<regtest::SFireMode>(), module.Context),
 		registry.Find("RegTest.FireMode").Type);
 	EXPECT_EQ(registry.GetCount(), after);
 }

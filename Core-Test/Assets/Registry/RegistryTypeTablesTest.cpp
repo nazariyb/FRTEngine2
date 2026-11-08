@@ -1214,6 +1214,42 @@ struct SModuleHarness
 	const CCoreModuleReleaseListener Core;
 	CGameModule Module;
 };
+
+/**
+ * The rename step of AReloadReGathersExactlyTheTypesWhoseTagSchemaChanged, in a child process. Once TestGame.Blaster
+ * has been registered, a later registration of TestGame.Weapon gets a new TypeId instead of rebinding (the registry's
+ * un-renaming gap): loading the renamed variant in the test process would break every later test of the weapon type in
+ * that process, and the test itself under --gtest_repeat. Prints what the parent checks.
+ */
+int RunTypeRenameChild (std::span<const FString> Arguments)
+{
+	if (!Arguments.empty())
+	{
+		return 2;
+	}
+	SModuleHarness harness("base");
+	CRegistryStore store;
+	CStoreTypeListener listener(store);
+	if (!listener.bAdded || !harness.Load("base"))
+	{
+		return 3;
+	}
+	store.Commit(MakeTypedContent());
+	const reflect::TypeId weapon = FindType(WeaponTypeName);
+	const reflect::TypeId row = FindType(AmmoRowTypeName);
+	if (!harness.Load("renamed"))
+	{
+		return 4;
+	}
+	std::printf("blaster-is-weapon=%d old-name-is-weapon=%d dropped=%u damage=%lld row-drops=%u\n",
+		FindType(BlasterTypeName) == weapon ? 1 : 0, FindType(WeaponTypeName) == weapon ? 1 : 0,
+		static_cast<unsigned>(listener.Last.Dropped.size()),
+		static_cast<long long>(GetIntTag(store.Live(), "/Project/Data/Rifle.frt", "Damage").value_or(-1)),
+		static_cast<unsigned>(store.GetTypeTableDrops(row)));
+	return 0;
+}
+
+const bool bTypeRenameChildRegistered = test::RegisterChildMode("registry-type-rename", &RunTypeRenameChild);
 }
 
 TEST(RegistryTypeTablesTest, TheTestGamesReferencesResolveToEveryCoreAssetTypeAndItsCoreStructsStayCores)
@@ -1356,13 +1392,12 @@ TEST(RegistryTypeTablesTest, AReloadReGathersExactlyTheTypesWhoseTagSchemaChange
 	ASSERT_EQ(GetIntTag(store.Live(), "/Project/Data/Rifle.frt", "Damage"), 10);
 
 	// Renamed: the type rebinds its TypeId through FormerTypeNames; no type name enters the TagSchemaHash, so records and
-	// tags stay.
-	ASSERT_TRUE(harness.Load("renamed"));
-	EXPECT_EQ(FindType(BlasterTypeName), weapon);
-	EXPECT_EQ(FindType(WeaponTypeName), weapon) << "the old name finds the renamed type";
-	EXPECT_TRUE(listener.Last.Dropped.empty());
-	EXPECT_EQ(GetIntTag(store.Live(), "/Project/Data/Rifle.frt", "Damage"), 10);
-	EXPECT_EQ(store.GetTypeTableDrops(row), 0u);
+	// tags stay. In a child process (RunTypeRenameChild says why), from base.
+	const test::SProcessResult renamed = test::RunProcess(platform::GetExecutablePath(),
+		std::vector<FString> { FString(test::ChildModeSwitch) + "registry-type-rename" });
+	ASSERT_EQ(renamed.ExitCode, 0) << renamed.Output.CStr() << renamed.Errors.CStr();
+	EXPECT_TRUE(renamed.Output.View().Contains("blaster-is-weapon=1 old-name-is-weapon=1 dropped=0 damage=10 row-drops=0"))
+		<< "the old name finds the renamed type, whose TypeId it rebinds: " << renamed.Output.CStr();
 
 	// Unloaded for good: the module's types are gone, their records keep their tags and become StaleTags.
 	harness.Module.Unload();
