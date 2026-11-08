@@ -54,6 +54,9 @@ struct SEntry
 	TSlots<uint16> PathSlots;                   // every tag key's and reference's field path, one block
 	TSlots<TypeId> ClosureSlots;
 	TSlots<uint8> DefaultImageSlots;
+	// Set by a registration that un-renamed (took back the TypeId of a released type renamed from this name): that
+	// released type's name. The next Finalize gives the TypeId back if that name registered too (RestoreExactNames).
+	FStringView UnrenamedFrom;
 	bool bDirty = false;
 };
 
@@ -532,6 +535,9 @@ private:
 		S.Entries[Id].bDirty = false;
 	}
 
+	// Un-renaming loses to the exact name: see the definition.
+	void RestoreExactNames ();
+	void SwapEntries (TypeId A, TypeId B) noexcept;
 	void CollectDirty ();
 	void Resolve ();
 	// The checks that need resolved types: no field serialized as `base` anywhere in a data asset's base chain (§6.4), and
@@ -549,6 +555,7 @@ private:
 
 void CFinalizer::Run ()
 {
+	RestoreExactNames();
 	CollectDirty();
 	if (Dirty.empty())
 	{
@@ -614,6 +621,78 @@ void CFinalizer::Run ()
 	}
 }
 
+
+/**
+ * Un-renaming loses to the exact name (§6.1). A registration that found no stub of its own name may take back the TypeId
+ * of a released type renamed from it (RegisterDescriptor's reverse rebind). When that renamed type's own name registered
+ * in the same session too, it found its stub taken and got a new TypeId; whichever order the module declared them in,
+ * the renamed type must keep its TypeId, which its records, tables and schema record are under. So before anything is
+ * derived, the two entries swap: the renamed type moves back to its old TypeId and the un-renamed one to the new id, the
+ * schema records stay with the TypeIds, and every reference the session's registrations resolved (field types,
+ * elements, computed results; bases and targets are resolved below, by name) follows. A TypeId Register returned for
+ * either of them is final only after this Finalize.
+ */
+void CFinalizer::RestoreExactNames ()
+{
+	bool bSwapped = false;
+	for (uint32 i = 0u; i < S.TypeCount; ++i)
+	{
+		const FStringView renamedName = S.Entries[i].UnrenamedFrom;
+		S.Entries[i].UnrenamedFrom = {};
+		if (renamedName.IsEmpty() || !S.Types[i].bBound || !S.Entries[i].bDirty)
+		{
+			continue;
+		}
+		const TypeId renamed = S.LookupExact(renamedName);
+		if (renamed == InvalidTypeId || renamed == static_cast<TypeId>(i) || !S.Types[renamed].bBound
+			|| !S.Entries[renamed].bDirty)
+		{
+			continue;
+		}
+		SwapEntries(static_cast<TypeId>(i), renamed);
+		bSwapped = true;
+	}
+	if (bSwapped)
+	{
+		S.RebuildNameIndex();
+	}
+}
+
+void CFinalizer::SwapEntries (TypeId A, TypeId B) noexcept
+{
+	std::swap(S.Types[A], S.Types[B]);
+	std::swap(S.Entries[A], S.Entries[B]);
+	// The schema records are the TypeId's (its record tables and snapshot rows were derived under it), not the registrant's.
+	std::swap(S.Types[A].Schema, S.Types[B].Schema);
+	std::swap(S.Types[A].PreviousSchema, S.Types[B].PreviousSchema);
+	S.Types[A].Id = A;
+	S.Types[B].Id = B;
+	const auto remap = [A, B] (TypeId& Id) noexcept
+	{
+		Id = Id == A ? B : (Id == B ? A : Id);
+	};
+	// Only this session's registrations can name B, a new id, and they are the ones that resolved A to the un-renamed
+	// type; a stub naming A meant the renamed type, which A is again.
+	for (uint32 i = 0u; i < S.TypeCount; ++i)
+	{
+		STypeInfo& info = S.Types[i];
+		if (!info.bBound || !S.Entries[i].bDirty)
+		{
+			continue;
+		}
+		remap(info.Element);
+		// The views point into the entry's own slot blocks, which registration wrote and only the main thread reads now.
+		for (SFieldInfo& field : std::span<SFieldInfo>(const_cast<SFieldInfo*>(info.Fields.data()), info.Fields.size()))
+		{
+			remap(field.Type);
+		}
+		for (SComputedTagInfo& tag : std::span<SComputedTagInfo>(const_cast<SComputedTagInfo*>(info.ComputedTags.data()),
+			info.ComputedTags.size()))
+		{
+			remap(tag.Result);
+		}
+	}
+}
 
 void CFinalizer::CollectDirty ()
 {
@@ -1876,6 +1955,7 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 	// released type that was renamed from this name (un-renaming: TestGame.Blaster, FormerTypeNames TestGame.Weapon,
 	// released; TestGame.Weapon registers again and takes its TypeId back, so records and tables keep their numbers).
 	bool bRenamed = false;
+	FStringView unrenamedFrom;
 	if (id == InvalidTypeId)
 	{
 		for (const FStringLiteral& former : Desc.FormerTypeNames)
@@ -1903,6 +1983,8 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 				{
 					id = static_cast<TypeId>(i);
 					bRenamed = true;
+					// Should that type's own name register in this session too, it gets this TypeId back at Finalize.
+					unrenamedFrom = s.Types[i].Name;
 					break;
 				}
 			}
@@ -1992,6 +2074,7 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 	info.bBound = true;
 	entry.Module = Module;
 	entry.Fingerprint = ComputeFingerprint(Desc);
+	entry.UnrenamedFrom = unrenamedFrom;
 	entry.bDirty = true;
 	if (bNew)
 	{

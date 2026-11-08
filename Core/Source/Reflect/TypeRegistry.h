@@ -254,7 +254,9 @@ public:
 	CTypeRegistry& operator= (const CTypeRegistry&) = delete;
 
 	// Main thread. Idempotent by name; registers the same-image closure of Desc. InvalidTypeId when refused (the
-	// message says why, GetLastErrorText keeps it).
+	// message says why, GetLastErrorText keeps it). One exception to the id being final at once: a type that took back
+	// the TypeId of a released type renamed from it moves to a new id at the next Finalize when that renamed type's own
+	// name registered too (un-renaming loses to the exact name, §6.1), and the renamed type takes the id back.
 	TypeId Register (const STypeDesc& Desc, const SRegisterContext& Context);
 	// Main thread: Core's own types (RegisterCoreTypes): no module image (never released), module "Core", and no
 	// functions (decision 17: refused, and asserted).
