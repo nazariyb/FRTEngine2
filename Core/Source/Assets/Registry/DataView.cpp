@@ -4,9 +4,11 @@
 #include <mutex>
 
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Pipeline/Importers/CsvTableImporter.h"
 #include "Assets/Pipeline/TreeCache.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
+#include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Jobs/WorkerPool.h"
@@ -131,8 +133,9 @@ struct CDataView::SShared
 	{
 	}
 
-	// A document's tree: the binary tree Analyze cached under its content hash, else the file parsed - only when its
-	// bytes still hash to Hash, so the LRU never holds another content's tree under it. Any thread.
+	// A table's or a document's tree: the binary tree Analyze cached under Hash (a document's content hash, or a CSV
+	// table's MakeCsvTreeKey), else, given File (documents only), the file parsed - only when its bytes still hash to
+	// Hash, so the LRU never holds another content's tree under it. Any thread.
 	void Read (const hash::SContentHash& Hash, const std::optional<std::filesystem::path>& File)
 	{
 		auto tree = std::make_shared<reflect::CDataTree>();
@@ -824,7 +827,7 @@ std::shared_ptr<const reflect::CDataTree> CDataView::FindReady (const hash::SCon
 	return nullptr;
 }
 
-std::shared_ptr<const reflect::CDataTree> CDataView::FindDocumentTree (const hash::SContentHash& Hash, FStringView MountPath)
+std::shared_ptr<const reflect::CDataTree> CDataView::FindDocumentTree (const hash::SContentHash& Hash, FStringView MountPath, bool bParseOnMiss)
 {
 	if (std::shared_ptr<const reflect::CDataTree> tree = Shared->Lru.Find(Hash))
 	{
@@ -843,7 +846,7 @@ std::shared_ptr<const reflect::CDataTree> CDataView::FindDocumentTree (const has
 	{
 		return nullptr;
 	}
-	std::optional<std::filesystem::path> path = Mounts != nullptr ? Mounts->FromMountPath(MountPath) : std::nullopt;
+	std::optional<std::filesystem::path> path = bParseOnMiss && Mounts != nullptr ? Mounts->FromMountPath(MountPath) : std::nullopt;
 	if (Pool == nullptr)
 	{
 		Shared->Read(Hash, path);
@@ -876,7 +879,7 @@ FString CDataView::FormatSlowCell (const CRegistryView& View, SRecordId Record, 
 	const SRecordId owner = View.GetOwner(Record);
 	SAssetData ownerData;
 	SFileData file;
-	if (!View.GetRecord(owner, ownerData) || !IsDocumentPath(ownerData.MountPath.View()))
+	if (!View.GetRecord(owner, ownerData))
 	{
 		return {};
 	}
@@ -885,8 +888,23 @@ FString CDataView::FormatSlowCell (const CRegistryView& View, SRecordId Record, 
 	{
 		return {};
 	}
-	const hash::SContentHash& hash = file.ContentHash;
-	std::shared_ptr<const reflect::CDataTree> tree = FindDocumentTree(hash, ownerData.MountPath.View());
+	// One way to read: a tree from the tree cache by its key. A `.frt` document's is its content hash (parsed from the
+	// file on a miss); a CSV table's is MakeCsvTreeKey of the record's stamp and the row's type, the mapped tree the
+	// DataTable.Csv importer put there (a miss shows "?": only the importer, with the table's settings, maps a CSV).
+	const bool bDocument = IsDocumentPath(ownerData.MountPath.View());
+	hash::SContentHash hash = file.ContentHash;
+	if (!bDocument)
+	{
+		const std::optional<SStoredFile> stored = FindStoredFile(View, ownerData.MountPath.View());
+		const reflect::STypeInfo* rowType = reflect::CTypeRegistry::Get().Get(data.Type);
+		if (!Record.IsSubEntry() || !stored.has_value() || stored->Importer != importers::GetCsvTableImporter().GetInfo().Name.View()
+			|| rowType == nullptr || !rowType->bBound)
+		{
+			return {};
+		}
+		hash = MakeCsvTreeKey(file.ContentHash, stored->AnalyzeStamp, rowType->Schema.SchemaHashDev);
+	}
+	std::shared_ptr<const reflect::CDataTree> tree = FindDocumentTree(hash, ownerData.MountPath.View(), bDocument);
 	if (tree == nullptr)
 	{
 		return Unreadable.contains(hash) ? FString("?") : FString(LoadingText);

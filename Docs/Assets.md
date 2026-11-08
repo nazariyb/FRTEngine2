@@ -577,7 +577,8 @@ the data assets of a type or the rows of every table of a row type. Its columns 
 `$Referencers` and the rows' tag keys (enum names, units, a reference as its target's name; "pending" while a record's
 computed tags are not in). The Columns menu adds Hidden tag keys and slow columns: fields no tag holds (`NotSearchable`),
 read from the documents' parsed trees in the DDC (a parse on a miss), held in a 64 MB cache and counted as "slow column:
-N files read"; CSV tables show no slow cells yet. A filter row appends a predicate per column; clicking a header sorts,
+N files read"; a CSV table's rows read the mapped tree its importer cached there ("?" without a DDC, since a CSV is
+never parsed as YAML). A filter row appends a predicate per column; clicking a header sorts,
 which partial-sorts the rows fetched so far; rows are virtualized. A reference cell opens its target, and a row's menu
 opens its referencers (`ref:...`). Views (query, columns, filters, sort) are saved in `Local/Editor/DataViews.yml` only
 with Save, never in a scripted run. No inline edit and no CSV export until M6/M11. The smoke test checks it against the

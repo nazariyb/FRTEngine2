@@ -1,6 +1,8 @@
 #include "Assets/Pipeline/Importers/CsvTableImporter.h"
 
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <memory>
 #include <utility>
 
@@ -9,6 +11,7 @@
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
+#include "Assets/Pipeline/TreeCache.h"
 #include "Containers/StringMap.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -534,6 +537,12 @@ public:
 		AppendDiagnostics(std::move(mapping.Diagnostics), In, Out);
 		bRedirect = bRedirect || mapping.bThroughRedirect;
 		GatherFromTree(table, rowType->Id, mapping.Tree, In, Out);
+		if (context.TreeCache != nullptr && Out.ContentHash.has_value())
+		{
+			// For the Data Browser's slow columns (CsvTableImporter.h step 6); a failed write only costs them a "?".
+			const uint64 stamp = MakeAnalyzeStamp(GetInfo().AnalyzeVersion, Settings.AnalyzeHash);
+			(void)context.TreeCache->Put(MakeCsvTreeKey(*Out.ContentHash, stamp, rowType->Schema.SchemaHashDev), mapping.Tree);
+		}
 		DropRepeatedRowProblems(codecDiagnostics, Out);
 		Out.bThroughRedirect = Out.bThroughRedirect || bRedirect;
 		if (Out.bComputedTagsDeferred)
@@ -601,6 +610,30 @@ private:
 };
 }
 
+
+hash::SContentHash MakeCsvTreeKey (const hash::SContentHash& ContentHash, uint64 AnalyzeStamp, const hash::SContentHash& RowSchemaHash) noexcept
+{
+	std::array<uint8, sizeof(ContentHash.Bytes) + sizeof(uint64) + sizeof(RowSchemaHash.Bytes)> input {};
+	uint8* at = input.data();
+	std::memcpy(at, ContentHash.Bytes, sizeof(ContentHash.Bytes));
+	at += sizeof(ContentHash.Bytes);
+	for (uint32 i = 0u; i < sizeof(uint64); ++i)
+	{
+		*at++ = static_cast<uint8>(AnalyzeStamp >> (8u * i));   // little-endian
+	}
+	std::memcpy(at, RowSchemaHash.Bytes, sizeof(RowSchemaHash.Bytes));
+	hash::SContentHash key;
+	uint32 filled = 0u;
+	for (uint64 seed = 0u; filled < sizeof(key.Bytes); ++seed)
+	{
+		const uint64 part = hash::Xxh3_64(input, seed);
+		for (uint32 i = 0u; i < sizeof(uint64) && filled < sizeof(key.Bytes); ++i)
+		{
+			key.Bytes[filled++] = static_cast<uint8>(part >> (8u * i));
+		}
+	}
+	return key;
+}
 
 bool MapCsvColumns (const reflect::SCsvReadResult& Csv, TypeId RowType, char DecimalSeparator, SCsvMapping& Out, SDiagnostic* OutError)
 {

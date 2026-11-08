@@ -37,10 +37,12 @@ class CWorkerPool;
  *    data or row type by default, computed tags included); while no row matches, the keys of the types the query names;
  *  - on request (ShowColumn), the optional columns: the rows' Hidden tag keys, read from the registry like any tag, and
  *    their types' fields that have no tag at all (NotSearchable, or a struct no tag reaches): the slow columns. Those are
- *    read from the document's parsed tree - the binary tree Analyze put in the DDC (Pipeline/TreeCache.h), else a parse
- *    of the file on a worker - held in a bounded CTreeLru (64 MB), and shown with "slow column: N files read" instead of
- *    a silent stall. A slow cell is the field's effective value (§6.5: the C++ default < a table's `Defaults:` < the row
- *    or document, after the type's upgraders), as a one-line preview; "..." while its file is being read.
+ *    read from the tree Analyze put in the DDC (Pipeline/TreeCache.h) - a document's parsed tree under its content hash,
+ *    else a parse of the file on a worker; a CSV table's mapped tree under MakeCsvTreeKey (CsvTableImporter.h), with no
+ *    parse on a miss ("?": only the importer maps a CSV, with the table's settings) - held in a bounded CTreeLru
+ *    (64 MB), and shown with "slow column: N files read" instead of a silent stall. A slow cell is the field's
+ *    effective value (§6.5: the C++ default < a table's `Defaults:` < the row or document, after the type's upgraders),
+ *    as a one-line preview; "..." while its file is being read.
  *
  * A record whose computed tags are not in yet (ERecordFlags::TagsPending, decision 11) shows "pending" in its computed
  * columns, never a stale value.
@@ -241,8 +243,9 @@ private:
 	void DropLayouts ();
 	const STypeLayout* GetLayout (reflect::TypeId Type);
 	FString FormatSlowCell (const CRegistryView& View, SRecordId Record, const SDataColumn& Column);
-	// The tree of the document whose file has Hash (MountPath names the file for a parse), or null while it is read.
-	std::shared_ptr<const reflect::CDataTree> FindDocumentTree (const hash::SContentHash& Hash, FStringView MountPath);
+	// The tree cached under Hash, or null while it is read (or when it cannot be). bParseOnMiss: a document, whose file
+	// MountPath names, is parsed when the DDC has no tree for it; a CSV table is not.
+	std::shared_ptr<const reflect::CDataTree> FindDocumentTree (const hash::SContentHash& Hash, FStringView MountPath, bool bParseOnMiss);
 	[[nodiscard]] std::shared_ptr<const reflect::CDataTree> FindReady (const hash::SContentHash& Hash) const;
 	void PumpReads ();
 
