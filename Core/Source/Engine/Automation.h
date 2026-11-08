@@ -73,10 +73,20 @@ namespace frt
  * front or maximizes: a maximize (the editor's, as it opens a project) and the editor's fullscreen give it the sizes
  * they would give on screen without the states that only activation brings, so every capture is the size it would
  * be on screen. Posted input (the smoke test's keys) needs no focus.
+ *
+ * Nor does a scripted run ever stop at a dialog: CEngine::StartUp calls platform::ExitOnCrash first, so a crash (an
+ * access violation, a failed frt_assert or C assert(), an abort) ends it at once with CrashExitCode after one line on
+ * stderr, and a message that would be a message box prints instead (platform::ShowErrorMessage). A debugger attached
+ * before the crash still sees it first.
  */
 class FRT_CORE_API CAutomation
 {
 public:
+	// The exit code of a scripted run that crashed (platform::ExitOnCrash; FRT.bat verify reports it as a crash). The
+	// others: 0 passed, 1 failed (it could not start, a capture failed, or an exception reached the host), 2 the smoke
+	// test's checks failed (Editor/Source/EditorSmokeTest.h).
+	static constexpr int32 CrashExitCode = 3;
+
 	// The run Config describes is scripted: an [Automation] key that makes a run scripted (IsActive),
 	// or [Editor] SmokeTest.
 	[[nodiscard]] static bool IsScriptedRun (const config::CConfig& Config);

@@ -30,6 +30,7 @@
 #include "Memory/Memory.h"
 #include "Platform/FileLock.h"
 #include "Platform/Platform.h"
+#include "Platform/Process.h"
 #include "Profiler/CpuProfiler.h"
 #include "Project/Project.h"
 
@@ -86,10 +87,12 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		std::printf("[config] %u command-line override(s)\n", applied);
 	}
 	// Scripted runs (captures, smoke tests) reload nothing behind their back and write nothing:
-	// forced before anything below is created from the config (Engine/Automation.h).
+	// forced before anything below is created from the config (Engine/Automation.h). No one is there
+	// to answer a dialog either: from here on a crash ends the run with CAutomation::CrashExitCode.
 	const bool bScriptedRun = !Desc.bToolHost && CAutomation::IsScriptedRun(Config);
 	if (bScriptedRun)
 	{
+		platform::ExitOnCrash(CAutomation::CrashExitCode);
 		CAutomation::ApplyScriptedRunRules(Config);
 	}
 	LoadUserSettings(Config, UserSettings);

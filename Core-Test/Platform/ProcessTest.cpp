@@ -1,7 +1,8 @@
 // The running process as the OS knows it (Platform/Process.h): its id and start time - what names the
-// holder of a writer lock - and the crash handling of console tools: a crash, an abort or an invalid CRT
-// parameter in a process that called ExitOnCrash ends it with the code it asked for, after one line on
-// stderr, never with a dialog. The crashes run in Core-Test child processes.
+// holder of a writer lock - and the crash handling of the processes scripts run: a crash, an abort, a failed
+// C assert() or an invalid CRT parameter in a process that called ExitOnCrash ends it with the code it asked
+// for, after one line on stderr, never with a dialog, and ShowErrorMessage prints instead of asking. The
+// crashes run in Core-Test child processes.
 //
 // Also a tool run to its end: its arguments arrive as given, both its streams are captured however much
 // it writes (a full pipe would block it), a timeout ends it, nothing it leaves behind can hold the call
@@ -33,6 +34,9 @@
 
 using namespace frt;
 
+// What a failed assert() calls, which <assert.h> declares only without NDEBUG.
+extern "C" _ACRTIMP void __cdecl _wassert (wchar_t const* Message, wchar_t const* File, unsigned Line);
+
 
 namespace
 {
@@ -58,10 +62,38 @@ int RunCrash (std::span<const FString> Arguments)
 		// it is _NO_CONSOLE_FILENO, which the CRT reports through errno alone.)
 		(void)_get_osfhandle(100'000);
 	}
+	else if (Arguments[0] == "c-assert")
+	{
+		_wassert(L"1 == 2", L"ProcessTest.cpp", 42u);
+	}
 	return 0;   // survived: the parent sees 0, not the code it asked for
 }
 
 const bool bCrashRegistered = test::RegisterChildMode("crash", &RunCrash);
+
+// "Core-Test --frt-test-child=unattended": what ExitOnCrash changes besides how a crash ends. Exits with 0 when the
+// process was attended before the call and unattended after it, with the CRT's messages on stderr - in a windowed
+// program too, where a failed assert() would otherwise ask in a message box. ShowErrorMessage's text goes to stderr.
+int RunUnattended (std::span<const FString>)
+{
+	if (platform::IsUnattended())
+	{
+		return 1;
+	}
+	platform::ExitOnCrash(42);
+	if (!platform::IsUnattended())
+	{
+		return 2;
+	}
+	if (_set_error_mode(_REPORT_ERRMODE) != _OUT_TO_STDERR)
+	{
+		return 3;
+	}
+	platform::ShowErrorMessage("FRTEngine", "CreateWindow failed.");
+	return 0;
+}
+
+const bool bUnattendedRegistered = test::RegisterChildMode("unattended", &RunUnattended);
 
 test::SProcessResult RunCrashChild (FStringView How, int32 ExitCode)
 {
@@ -268,6 +300,21 @@ TEST(ProcessTest, ACrashEndsTheProcessWithTheCodeItAskedFor)
 
 	// Nothing to catch: the child returns normally.
 	EXPECT_EQ(RunCrashChild("nothing", 45).ExitCode, 0);
+}
+
+TEST(ProcessTest, AProcessThatExitsOnCrashNeverStopsAtADialog)
+{
+	// A failed C assert() prints and aborts.
+	const test::SProcessResult asserted = RunCrashChild("c-assert", 46);
+	EXPECT_EQ(asserted.ExitCode, 46) << asserted.Errors.CStr();
+	EXPECT_TRUE(asserted.Errors.Contains("Assertion failed: 1 == 2")) << asserted.Errors.CStr();
+	EXPECT_TRUE(asserted.Errors.Contains("[crash] abort")) << asserted.Errors.CStr();
+
+	// ShowErrorMessage prints: a message box would hold the child until the timeout, and its exit code would be -1.
+	const FString arguments[] = { FString(test::ChildModeSwitch) + "unattended" };
+	const test::SProcessResult unattended = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(20));
+	EXPECT_EQ(unattended.ExitCode, 0) << unattended.Errors.CStr();
+	EXPECT_TRUE(unattended.Errors.Contains("FRTEngine: CreateWindow failed.")) << unattended.Errors.CStr();
 }
 
 TEST_F(ToolProcessTest, ArgumentsArriveAsGivenAndTheResultComesBack)

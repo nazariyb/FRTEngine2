@@ -82,7 +82,8 @@ a scripted run, whose window the engine opens on no monitor and never activates 
 --visible puts it on the screen, still unactivated), and each starts with SW_SHOWNOACTIVATE in its
 STARTUPINFO and without the "working in background" cursor (engine_startup). Neither the position nor the
 focus enters a capture: the window keeps the primary monitor's DPI, hence its size. A watched run's
--Automation:Visible=1 is not part of the recipe.
+-Automation:Visible=1 is not part of the recipe. Nor does a run ever wait at a dialog: a scripted run that
+crashes ends at once with exit code 3, and its step says it crashed, with the lines saying how (ended).
 
 The captures pin what would otherwise depend on the machine's state or on wall-clock time: the render
 mode, a windowed window, and manual exposure. Auto exposure adapts by measured frame times, and the
@@ -296,6 +297,22 @@ def tail(log, since=0, lines=12, pattern=None):
         if matching:
             return matching[:lines]
     return [line.rstrip() for line in text[-lines:]]
+
+
+# CAutomation::CrashExitCode (Engine/Automation.h): an editor or game run that crashed (platform::ExitOnCrash). The
+# lines that say how: a failed frt_assert's two, the CRT's for a failed C assert(), ExitOnCrash's own.
+CRASH_EXIT_CODE = 3
+CRASH_LINES = r'^ASSERT FAILED: |^  at \S.*:\d+$|^Assertion failed: |^\[crash\] '
+
+
+def ended(code, log, since=0):
+    """How a failed editor or game run ended, to begin its step's message: 'timed out', 'exit code N', or
+    'crashed (...)' with the lines of Log from byte Since on that say how."""
+    if code is None:
+        return 'timed out'
+    if code == CRASH_EXIT_CODE:
+        return f'crashed ({"; ".join(tail(log, since=since, lines=3, pattern=CRASH_LINES))})'
+    return f'exit code {code}'
 
 
 def git(*arguments):
@@ -968,8 +985,7 @@ class Gate:
         skips = len(re.findall(r'^\[smoke\]\s+skip\s', text, re.MULTILINE))
         if code != 0:
             failures = re.findall(r'^\[smoke\]\s+FAIL\s+(.*)$', text, re.MULTILINE)
-            raise StepFailed(('timed out' if code is None else f'exit code {code}') +
-                             (': ' + '; '.join(f.strip() for f in failures[:3]) if failures else ''))
+            raise StepFailed(ended(code, log) + (': ' + '; '.join(f.strip() for f in failures[:3]) if failures else ''))
         shaders = self.check_shader_cache(config, f'smoke {name}', log)
         registry = self.check_smoke_registry(name, config, text, log)
         return f'{checks} checks passed' + (f', {skips} skipped' if skips else '') + f'; {shaders}; {registry}; output in {output}'
@@ -1027,7 +1043,7 @@ class Gate:
         text = Path(log).read_bytes()[since:].decode('utf-8', errors='replace')   # this run's lines alone
         if code != 0:
             failures = re.findall(r'^\[smoke\]\s+FAIL\s+(.*)$', text, re.MULTILINE)
-            raise StepFailed(('timed out' if code is None else f'exit code {code}') + f' ({provider})' +
+            raise StepFailed(ended(code, log, since) + f' ({provider})' +
                              (': ' + '; '.join(f.strip() for f in failures[:3]) if failures else '') +
                              f' (the copy is kept: {root})')
         missing = [what for what, pattern in self.SCRATCH_EDIT_CHECKS if not pattern.search(text)]
@@ -1126,7 +1142,7 @@ class Gate:
                             startupinfo=engine_startup())
         self.timings.append((f'capture {label}', f'{seconds:.1f} s'))
         if code != 0:
-            raise StepFailed(('timed out' if code is None else f'exit code {code}') + ': ' +
+            raise StepFailed(ended(code, log) + ': ' +
                              '; '.join(tail(log, lines=2, pattern=r'error|fail|\[automation\]')) + f' (log: {log})')
         for extension in ('.png', '.pfm'):
             if not base.with_suffix(extension).exists():
