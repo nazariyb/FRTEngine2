@@ -590,9 +590,9 @@ mount's rules once, with no separate hash pass (the importers that read a whole 
 legacy input, a glTF's JSON - hash as they read): the TagSchemaHash formula changed (defaults, CodeStamp, enum tables),
 `ASSETS` and `DEPS` moved to layout 5, and importer availability (`DataTable.Csv`, with a settings type) entered the
 rules semantics hash. From the second start on nothing is analyzed or hashed (`DocumentRestartTest`). Measured over BASE
-snapshots (Development AssetTool `scan`, median of 3): Demo analyzed 125 records and hashed 46 in 38 ms (the second
-start: 0 and 0 in 5 ms); the 20k-file fixture analyzed 16,000 and hashed 2,000 in 466 ms (the second start: 0 and 0 in
-79 ms). Snapshots written by unmerged M5 builds may keep a two-dot primary name or pinned-row aliases in a layout that
+snapshots (Development AssetTool `scan`, its `totalMs`, median of 3 on a quiet machine): Demo analyzed 125 records and
+hashed 46 in 34 ms (the second start: 0 and 0 in 4 ms); the 20k-file fixture analyzed 16,000 and hashed 2,000 in 462 ms
+(the second start: 0 and 0 in 88 ms). Snapshots written by unmerged M5 builds may keep a two-dot primary name or pinned-row aliases in a layout that
 did not change; delete `Local/Assets` (and `Local/Registry`) of such a checkout once.
 
 ## Version control (M4, `Assets/Vcs/`)
