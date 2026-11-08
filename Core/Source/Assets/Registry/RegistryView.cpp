@@ -11,6 +11,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Hash/Compression.h"
 #include "Hash/StableHash.h"
+#include "Reflect/TypeRegistry.h"
 
 
 namespace frt::assets
@@ -556,6 +557,145 @@ uint32 FindTombstoneRow (const SRegistryTables& Tables, const SGuid& Guid) noexc
 	return found;
 }
 
+bool SplitPrimaryText (FStringView Text, FStringView& OutAlias, FStringView& OutName, FStringView& OutRow) noexcept
+{
+	const uint32 colon = Text.Find(':');
+	if (colon == FStringView::NotFound || colon == 0u)
+	{
+		return false;
+	}
+	OutAlias = Text.Left(colon);
+	FStringView rest = Text.RightChop(colon + 1u);
+	OutRow = FStringView();
+	for (uint32 i = rest.Len(); i > 0u; --i)
+	{
+		if (rest[i - 1u] == '#')
+		{
+			OutRow = rest.RightChop(i);
+			rest = rest.Left(i - 1u);
+			if (OutRow.IsEmpty())
+			{
+				return false;
+			}
+			break;
+		}
+	}
+	OutName = rest;
+	return !OutName.IsEmpty();
+}
+
+FStringView GetPrimaryAlias (EAssetTypeIndex AssetType, reflect::TypeId Type) noexcept
+{
+	const FStringView alias = CAssetTypeRegistry::Get().Get(AssetType).PrimaryAlias;
+	if (!alias.IsEmpty())
+	{
+		return alias;
+	}
+	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(Type);
+	return info != nullptr && !info->bRefused ? info->PrimaryAlias : FStringView();
+}
+
+uint32 FindPrimaryRows (const SRegistryTables& Tables, FStringView Alias, FStringView Name, uint32& OutRow) noexcept
+{
+	OutRow = InvalidRow;
+	uint32 count = 0u;
+	uint32 firstEntry = InvalidRow;
+	const SPrimaryTable& primaries = Tables.Primaries;
+	Tables.Indices.PrimaryByName.ForEach(HashPrimaryKey(Alias, Name), [&] (uint32 Entry)
+	{
+		const uint32 record = primaries.Record[Entry];
+		if (record != InvalidRow && EqualPortable(Tables.Names.Get(primaries.Name[Entry]), Name)
+			&& EqualPortable(Tables.Names.Get(primaries.Alias[Entry]), Alias))
+		{
+			++count;
+			if (Entry < firstEntry)
+			{
+				firstEntry = Entry;
+				OutRow = record;
+			}
+		}
+		return true;
+	});
+	return count;
+}
+
+uint32 FindPrimaryEntry (const SRegistryTables& Tables, uint32 AssetRow) noexcept
+{
+	uint32 found = InvalidRow;
+	Tables.Indices.PrimaryByRecord.ForEach(MixRegistryKey(AssetRow), [&] (uint32 Entry)
+	{
+		if (Tables.Primaries.Record[Entry] == AssetRow)
+		{
+			found = Entry;
+			return false;
+		}
+		return true;
+	});
+	return found;
+}
+
+uint64 MakeRowId (FStringView Key) noexcept
+{
+	constexpr uint32 BufferBytes = 256u;
+	if (Key.Len() + 4u <= BufferBytes)
+	{
+		char buffer[BufferBytes];
+		std::memcpy(buffer, "row:", 4u);
+		std::memcpy(buffer + 4u, Key.GetData(), Key.Len());
+		return MakeSubId(FStringView(buffer, Key.Len() + 4u));
+	}
+	FString text("row:");
+	text += Key;
+	return MakeSubId(text.View());
+}
+
+bool IsUnderivedRow (FStringView Label, uint64 SubId) noexcept
+{
+	return !Label.IsEmpty() && !Label.Contains(':') && SubId != MakeRowId(Label);
+}
+
+uint32 FindTableRow (const SRegistryTables& Tables, uint32 TableRow, FStringView Key) noexcept
+{
+	if (TableRow >= Tables.Assets.File.Size() || Tables.Assets.File[TableRow] == InvalidRow || Key.IsEmpty() || Key.Contains(':'))
+	{
+		return InvalidRow;
+	}
+	const SSubEntryTable& subs = Tables.SubEntries;
+	const uint64 rowId = MakeRowId(Key);
+	const uint32 derived = FindSubEntryRow(Tables, TableRow, rowId);
+	if (derived != InvalidRow && Tables.Names.Get(subs.Key[derived]) == Key)
+	{
+		return derived;
+	}
+	// A pinned row (its SubId is its $id) or a renamed one (its old id): the side index of rows whose key is not their id.
+	uint32 found = InvalidRow;
+	Tables.Indices.UnderivedRowsByKey.ForEach(HashRowKey(TableRow, rowId), [&] (uint32 Sub)
+	{
+		if (subs.Owner[Sub] == TableRow && Tables.Names.Get(subs.Key[Sub]) == Key)
+		{
+			found = Sub;
+			return false;
+		}
+		return true;
+	});
+	return found;
+}
+
+uint32 GetRowReferrerCount (const SRegistryTables& Tables, uint32 TableRow, uint64 RowId) noexcept
+{
+	uint32 count = 0u;
+	Tables.Indices.RowReferrersByRow.ForEach(HashRowKey(TableRow, RowId), [&] (uint32 Entry)
+	{
+		if (Tables.RowReferrers.Table[Entry] == TableRow && Tables.RowReferrers.RowId[Entry] == RowId)
+		{
+			count = Tables.RowReferrers.Count[Entry];
+			return false;
+		}
+		return true;
+	});
+	return count;
+}
+
 bool IsEdgeLive (const SRegistryTables& Tables, uint32 Source, uint32 Edge) noexcept
 {
 	const SAssetsTable& assets = Tables.Assets;
@@ -653,7 +793,11 @@ SRegistryMemoryStats ComputeMemoryStats (const SRegistryTables& Tables)
 		+ indices.FoldersByPath.GetResidentBytes() + indices.FoldersByPortablePath.GetResidentBytes()
 		+ indices.RecordsByPortablePath.GetResidentBytes() + indices.RecordsByGuid.GetResidentBytes()
 		+ indices.RecordsById64.GetResidentBytes() + indices.Aliases.GetResidentBytes() + indices.RecordsByFormerPath.GetResidentBytes()
-		+ indices.MetaCopiesByGuid.GetResidentBytes() + indices.TombstonesByGuid.GetResidentBytes();
+		+ indices.MetaCopiesByGuid.GetResidentBytes() + indices.TombstonesByGuid.GetResidentBytes()
+		+ indices.PrimaryByName.GetResidentBytes() + indices.PrimaryByRecord.GetResidentBytes() + indices.RowReferrersByRow.GetResidentBytes()
+		+ indices.UnderivedRowsByKey.GetResidentBytes()
+		+ Tables.Primaries.Record.GetResidentBytes() + Tables.Primaries.Alias.GetResidentBytes() + Tables.Primaries.Name.GetResidentBytes()
+		+ Tables.RowReferrers.Table.GetResidentBytes() + Tables.RowReferrers.RowId.GetResidentBytes() + Tables.RowReferrers.Count.GetResidentBytes();
 	stats.Total = stats.Files + stats.Folders + stats.RuleFiles + stats.Assets + stats.SubEntries + stats.TypeTables + stats.Graph
 		+ stats.Names + stats.Strings + stats.Labels + stats.Problems + stats.Identity + stats.Indices;
 	return stats;
@@ -715,6 +859,32 @@ bool CRegistryView::IsValid (SRecordId Record) const noexcept
 		return sub < Tables.SubEntries.Owner.Size() && Tables.SubEntries.Owner[sub] != InvalidRow;
 	}
 	return Record.Value < Tables.Assets.File.Size() && Tables.Assets.File[Record.Value] != InvalidRow;
+}
+
+bool CRegistryView::IsOfType (SRecordId Record, FStringView TypeName) const noexcept
+{
+	if (!IsValid(Record))
+	{
+		return false;
+	}
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	const reflect::TypeId wanted = types.Find(TypeName).Type;
+	if (wanted == reflect::InvalidTypeId)
+	{
+		return false;
+	}
+	reflect::TypeId type = Record.IsSubEntry() ? Tables.SubEntries.Type[Record.Value & ~SubEntryBit] : Tables.Assets.Type[Record.Value];
+	// The type, then its base chain, bounded against a cycle.
+	for (uint32 depth = 0u; type != reflect::InvalidTypeId && depth < reflect::CTypeRegistry::MaxTypes; ++depth)
+	{
+		if (type == wanted)
+		{
+			return true;
+		}
+		const reflect::STypeInfo* info = types.Get(type);
+		type = info != nullptr ? info->Base : reflect::InvalidTypeId;
+	}
+	return false;
 }
 
 EExists CRegistryView::Exists (const SAssetId& Id) const
@@ -941,6 +1111,73 @@ bool CRegistryView::GetRecord (SRecordId Record, SAssetData& Out) const
 	Out.Name = FString(Tables.Names.Get(assets.Name[row]));
 	Out.Revision = assets.ChangedRevision[row];
 	return true;
+}
+
+std::optional<SRecordId> CRegistryView::FindPrimary (FStringView Alias, FStringView Name) const
+{
+	uint32 row = InvalidRow;
+	return FindPrimaryRows(Tables, Alias, Name, row) == 1u ? std::optional<SRecordId>(MakeRecordId(row)) : std::nullopt;
+}
+
+std::optional<SRecordId> CRegistryView::FindPrimaryText (FStringView Text) const
+{
+	FStringView alias;
+	FStringView name;
+	FStringView rowKey;
+	if (!SplitPrimaryText(Text, alias, name, rowKey))
+	{
+		return std::nullopt;
+	}
+	const std::optional<SRecordId> primary = FindPrimary(alias, name);
+	return primary && !rowKey.IsEmpty() ? FindRow(*primary, rowKey) : primary;
+}
+
+std::optional<SRecordId> CRegistryView::FindRow (const SAssetId& Table, FStringView RowKey) const
+{
+	const std::optional<SRecordId> table = Find(SAssetId { Table.Guid, 0u });
+	return table ? FindRow(*table, RowKey) : std::nullopt;
+}
+
+std::optional<SRecordId> CRegistryView::FindRow (const SAssetId& Table, uint64 RowId) const
+{
+	const std::optional<SRecordId> table = Find(SAssetId { Table.Guid, 0u });
+	return table ? FindRow(*table, RowId) : std::nullopt;
+}
+
+std::optional<SRecordId> CRegistryView::FindRow (SRecordId Table, FStringView RowKey) const
+{
+	if (!IsValid(Table) || Table.IsSubEntry())
+	{
+		return std::nullopt;
+	}
+	const uint32 sub = FindTableRow(Tables, Table.Value, RowKey);
+	return sub != InvalidRow ? std::optional<SRecordId>(MakeRecordId(SubEntryBit | sub)) : std::nullopt;
+}
+
+std::optional<SRecordId> CRegistryView::FindRow (SRecordId Table, uint64 RowId) const
+{
+	if (!IsValid(Table) || Table.IsSubEntry())
+	{
+		return std::nullopt;
+	}
+	const uint32 sub = FindSubEntryRow(Tables, Table.Value, RowId);
+	return sub != InvalidRow && !Tables.Names.Get(Tables.SubEntries.Key[sub]).Contains(':')
+		? std::optional<SRecordId>(MakeRecordId(SubEntryBit | sub)) : std::nullopt;
+}
+
+uint32 CRegistryView::GetRowReferrerCount (SRecordId Row) const noexcept
+{
+	if (!IsValid(Row) || !Row.IsSubEntry())
+	{
+		return 0u;
+	}
+	const uint32 sub = Row.Value & ~SubEntryBit;
+	return assets::GetRowReferrerCount(Tables, Tables.SubEntries.Owner[sub], Tables.SubEntries.SubId[sub]);
+}
+
+uint32 CRegistryView::GetRowReferrerCount (SRecordId Table, uint64 RowId) const noexcept
+{
+	return IsValid(Table) && !Table.IsSubEntry() ? assets::GetRowReferrerCount(Tables, Table.Value, RowId) : 0u;
 }
 
 void CRegistryView::ForEachSubEntry (SRecordId Record, TFunctionRef<void (SRecordId)> Visit) const

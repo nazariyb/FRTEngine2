@@ -7,6 +7,7 @@
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Assets/AssetId.h"
+#include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Containers/String.h"
@@ -33,8 +34,8 @@
  *
  * Queries (§5.7): Compile, Run and RunText are declared here and implemented by the query engine
  * (Registry/QueryEngine.cpp, which documents their semantics; include QueryEngine.h for SCompiledQuery and
- * SQueryStats). Not here yet: FindPrimary/FindRow (M4/M5), ICatalog (M6). G3 and H3 read the tables through
- * GetTables (RegistryTables.h).
+ * SQueryStats). FindPrimary/FindRow and the typed GetTag (defined below) are M5's; not here yet: ICatalog (M6). G3 and H3
+ * read the tables through GetTables (RegistryTables.h).
  */
 namespace frt::assets
 {
@@ -184,6 +185,31 @@ public:
 	// fails: nullopt, and OutError says so. OutNotice: REF006 (info) when the hit came through a former path or a
 	// spelling other than the file's; cleared otherwise.
 	[[nodiscard]] std::optional<SRecordId> FindByPath (FStringView MountPath, SDiagnostic* OutError = nullptr, SDiagnostic* OutNotice = nullptr) const;
+	/**
+	 * The primary directory (§10.1-§10.2, decision 18; M5): the asset record named Alias:Name - its alias the asset
+	 * type's PrimaryAlias (`DataTable`, `InputMap`) or its reflected type's (`meta::Primary("Weapon")`), its name the
+	 * producer's PrimaryName or else the file's stem - with both compared under the portable fold. nullopt for none, and
+	 * for a duplicate name (NAME001: neither resolves by name until one is renamed). FormerNames are followed from M10.
+	 */
+	[[nodiscard]] std::optional<SRecordId> FindPrimary (FStringView Alias, FStringView Name) const;
+	// "Alias:Name" (FindPrimary) or "Alias:Name#Row" (FindPrimary, then FindRow), the §4.4 text forms.
+	[[nodiscard]] std::optional<SRecordId> FindPrimaryText (FStringView Text) const;
+	/**
+	 * A row of a table record (a sub-entry whose label holds no ':', §3.6): by its key - byte for byte, else the one row
+	 * equal to it under the portable fold - or by its RowId (its SubId: the `$id` pin, else MakeRowId(key)). Table: the
+	 * table's id (canonical, then the alias index) or its record of this view.
+	 */
+	[[nodiscard]] std::optional<SRecordId> FindRow (const SAssetId& Table, FStringView RowKey) const;
+	[[nodiscard]] std::optional<SRecordId> FindRow (const SAssetId& Table, uint64 RowId) const;
+	[[nodiscard]] std::optional<SRecordId> FindRow (SRecordId Table, FStringView RowKey) const;
+	[[nodiscard]] std::optional<SRecordId> FindRow (SRecordId Table, uint64 RowId) const;
+	/**
+	 * How many records (assets or sub-entries) reference a table row (§5.2's per-table RowId -> referrer count): each
+	 * record or sub-entry with a resolved live edge to the row - a Row edge, or a name target "DataTable:T#Row" - counts
+	 * once. Row: the row's sub-entry; or the table and a RowId, which also counts referrers of a row that is gone.
+	 */
+	[[nodiscard]] uint32 GetRowReferrerCount (SRecordId Row) const noexcept;
+	[[nodiscard]] uint32 GetRowReferrerCount (SRecordId Table, uint64 RowId) const noexcept;
 	bool GetRecord (SRecordId Record, SAssetData& Out) const;
 	// The record's sub-entries (an asset record's), in the order its producer declared them.
 	void ForEachSubEntry (SRecordId Record, TFunctionRef<void (SRecordId)> Visit) const;
@@ -193,6 +219,17 @@ public:
 	// A tag of the record's type table, by key name (the portable fold). A MultiValue key yields its first
 	// value here; ForEachTagValue yields all.
 	bool GetTag (SRecordId Record, FStringView TagName, STagValue& Out) const;
+	/**
+	 * The reflected field's tag (§5.7, M5; defined below): the field the member pointer names, its value converted to M.
+	 * The record type is TRecord when given (`GetTag<SWeapon>(Record, &SWeapon::Price, Out)`), else the member's class
+	 * (AssetQuery.h's typed_query). False when the record (or sub-entry) is not of the record type or a type derived
+	 * from it, has no value for the field, or holds a value of another kind.
+	 */
+	template <typename TRecord = void, typename B, typename M>
+		requires typed_query::CTagReadable<M> && typed_query::CRecordOf<TRecord, B>
+	bool GetTag (SRecordId Record, M B::* Field, M& Out) const;
+	// Whether the record's (or sub-entry's) reflected type is the type of that name or reaches it through its bases.
+	[[nodiscard]] bool IsOfType (SRecordId Record, FStringView TypeName) const noexcept;
 	void ForEachTagValue (SRecordId Record, FStringView TagName, TFunctionRef<void (const STagValue&)> Visit) const;
 	// Every present tag, in the type's key order (MultiValue keys once per value).
 	void ForEachTag (SRecordId Record, TFunctionRef<void (FStringView Key, const STagValue&)> Visit) const;
@@ -361,4 +398,68 @@ private:
 
 	SRegistryTables Tables;
 };
+template <typename TRecord, typename B, typename M>
+	requires typed_query::CTagReadable<M> && typed_query::CRecordOf<TRecord, B>
+bool CRegistryView::GetTag (SRecordId Record, M B::* Field, M& Out) const
+{
+	using TType = typed_query::TRecordOf<TRecord, B>;
+	if (!IsOfType(Record, reflect::TTypeTraits<TType>::Name))
+	{
+		return false;   // another type's key of the same name is not this field
+	}
+	const FString key = typed_query::GetFieldKey(static_cast<M TType::*>(Field));
+	STagValue value;
+	if (!GetTag(Record, key.View(), value))
+	{
+		return false;
+	}
+	if constexpr (std::same_as<M, bool>)
+	{
+		if (value.Type != ETagType::Bool)
+		{
+			return false;
+		}
+		Out = value.AsBool();
+	}
+	else if constexpr (typed_query::CTagNumber<M>)
+	{
+		if (value.Type == ETagType::Int64)
+		{
+			Out = static_cast<M>(value.AsInt64());
+		}
+		else if (value.Type == ETagType::Double)
+		{
+			Out = static_cast<M>(value.AsDouble());
+		}
+		else
+		{
+			return false;
+		}
+	}
+	else if constexpr (std::is_enum_v<M>)
+	{
+		if (value.Type != ETagType::Enum)
+		{
+			return false;
+		}
+		Out = static_cast<M>(static_cast<std::underlying_type_t<M>>(value.Bits));
+	}
+	else if constexpr (std::same_as<M, FString>)
+	{
+		if (value.Type != ETagType::Name && value.Type != ETagType::String)
+		{
+			return false;
+		}
+		Out = value.Text;
+	}
+	else
+	{
+		if (value.Type != ETagType::AssetRef)
+		{
+			return false;
+		}
+		Out.Id = SAssetId64 { value.Bits };
+	}
+	return true;
+}
 }

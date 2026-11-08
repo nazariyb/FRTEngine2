@@ -75,6 +75,11 @@ struct SRegistryCommitStats
 	bool bCompactedGraph = false;
 	bool bCompactedTables = false;
 	bool bReplayedImage = false;        // AdoptImage replayed the image as a delta instead of taking it in bulk
+	// The last Commit's or type commit's derived work (M5): the targets it resolved again (a touched primary name's name
+	// targets, a touched path's or GUID's candidates) and the records whose row references it collected again. A
+	// value-only re-upsert of a table its name targets point into resolves none of them and collects nothing.
+	uint32 TargetsResolved = 0u;
+	uint32 RowReferenceRecords = 0u;
 };
 
 // What CRegistryStore::RefreshTypeTables did: the types whose tables it dropped, the pending entries it bound, and the

@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <iterator>
 
+#include "Assets/Registry/TypedQuery.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Reflect/TypeRegistry.h"
 #include "Unicode/Ascii.h"
 
 
@@ -1174,5 +1176,28 @@ std::optional<SAssetQuery> SAssetQuery::Parse (FStringView Text, SDiagnostic* Ou
 		return std::nullopt;
 	}
 	return query;
+}
+}
+
+
+namespace frt::assets::typed_query
+{
+FStringView FindFieldKey (FStringView TypeName, uint32 Offset, uint32 Size) noexcept
+{
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	const reflect::STypeInfo* info = types.Get(types.Find(TypeName).Type);
+	// T's fields, then each base's (a base sits at offset 0, so its fields' offsets are T's), bounded against a cycle.
+	for (uint32 depth = 0u; info != nullptr && depth < reflect::CTypeRegistry::MaxTypes; ++depth)
+	{
+		for (const reflect::SFieldInfo& field : info->Fields)
+		{
+			if (field.Type != reflect::InvalidTypeId && field.Offset == Offset && field.Size == Size)
+			{
+				return field.Name;
+			}
+		}
+		info = info->Base != reflect::InvalidTypeId ? types.Get(info->Base) : nullptr;
+	}
+	return FStringView();
 }
 }
