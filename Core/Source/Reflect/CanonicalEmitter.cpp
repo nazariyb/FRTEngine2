@@ -15,15 +15,18 @@ namespace frt::reflect
 {
 namespace
 {
-constexpr FStringLiteral DocumentLeadKeys[] = { "$type", "$version", "$rowType", "$rowVersion", "$note" };
+// A map's own `$`-keys in their fixed order (§3.7; `$id` is a row's pin or a nested object's id, §4.3). Any other `$`-key
+// follows them, before every key without one, wherever the map sits in the document (a `$prefab` or `$instance` later).
+constexpr FStringLiteral DocumentLeadKeys[] = { "$type", "$version", "$rowType", "$rowVersion", "$rowIdMode", "$id", "$note" };
 constexpr FStringLiteral ReferenceLeadKeys[] = { "$asset", "sub", "row", "id", "path" };
 constexpr FStringLiteral ReferenceKey = "$asset";
 constexpr uint32 IndentWidth = 2u;
 
-// Keys that hold a name, an id or free text whatever it spells: `$note: 1.50` is a note, not a number to shorten.
+// Keys that hold a name, an id or free text whatever it spells: `$note: 1.50` is a note, so it is quoted rather than left
+// to read as a number.
 [[nodiscard]] bool IsTextKey (FStringView Key) noexcept
 {
-	return Key == "$type" || Key == "$rowType" || Key == "$note" || Key == ReferenceKey;
+	return Key == "$type" || Key == "$rowType" || Key == "$rowIdMode" || Key == "$id" || Key == "$note" || Key == ReferenceKey;
 }
 
 // Whether what a key of a map holds is text, given whether that map is a reference: an id stays its digits, and the other
@@ -41,13 +44,6 @@ constexpr uint32 IndentWidth = 2u;
 [[nodiscard]] FStringView SkipSign (FStringView Text) noexcept
 {
 	return Text.StartsWith('-') || Text.StartsWith('+') ? Text.RightChop(1u) : Text;
-}
-
-// [-+]?[0-9]+: what AsInt64 reads, in or out of its range.
-[[nodiscard]] bool HasIntegerSyntax (FStringView Text) noexcept
-{
-	const FStringView digits = SkipSign(Text);
-	return !digits.IsEmpty() && std::all_of(digits.begin(), digits.end(), IsDigit);
 }
 
 // Digits with YAML 1.1's '_' separators and at least one digit from Set: the tail of 0x, 0o and 0b integers.
@@ -71,36 +67,17 @@ template <typename TIsSetDigit>
 }
 
 /**
- * Whether some YAML reader takes this text for a number: YAML 1.2's core forms and 1.1's (`_` separators, 0x, 0o, 0b,
- * .Inf, .NaN). Over-approximates on purpose, like SGuid::HasNumericText: quoting a string that needed none costs nothing,
- * and leaving one unquoted changes its type in the first tool that reads the file with other rules.
+ * Body (no sign) in decimal or exponent form: digits, an optional '.' and digits, at least one digit, an optional exponent.
+ * bSeparators: YAML 1.1's '_' between digits too. Without them this is the syntax AsDouble reads, in or out of range.
  */
-[[nodiscard]] bool SpellsNumber (FStringView Text) noexcept
+[[nodiscard]] bool SpellsDecimal (FStringView body, bool bSeparators) noexcept
 {
-	const FStringView body = SkipSign(Text);
-	if (body == ".inf" || body == ".Inf" || body == ".INF" || Text == ".nan" || Text == ".NaN" || Text == ".NAN")
-	{
-		return true;
-	}
-	if (body.Len() > 2u && body[0] == '0' && (body[1] == 'x' || body[1] == 'X'))
-	{
-		return IsRadixTail(body.RightChop(2u), [] (char Ch) { return IsDigit(Ch) || (Ch >= 'a' && Ch <= 'f') || (Ch >= 'A' && Ch <= 'F'); });
-	}
-	if (body.Len() > 2u && body[0] == '0' && (body[1] == 'o' || body[1] == 'O'))
-	{
-		return IsRadixTail(body.RightChop(2u), [] (char Ch) { return Ch >= '0' && Ch <= '7'; });
-	}
-	if (body.Len() > 2u && body[0] == '0' && (body[1] == 'b' || body[1] == 'B'))
-	{
-		return IsRadixTail(body.RightChop(2u), [] (char Ch) { return Ch == '0' || Ch == '1'; });
-	}
-
 	uint32 i = 0u;
 	uint32 digits = 0u;
 	const uint32 length = body.Len();
 	const auto skipDigits = [&] ()
 	{
-		while (i < length && (IsDigit(body[i]) || body[i] == '_'))
+		while (i < length && (IsDigit(body[i]) || (bSeparators && body[i] == '_')))
 		{
 			digits += body[i] == '_' ? 0u : 1u;
 			++i;
@@ -134,6 +111,33 @@ template <typename TIsSetDigit>
 		}
 	}
 	return i == length;
+}
+
+/**
+ * Whether some YAML reader takes this text for a number: YAML 1.2's core forms and 1.1's (`_` separators, 0x, 0o, 0b,
+ * .Inf, .NaN). Over-approximates on purpose, like SGuid::HasNumericText: quoting a string that needed none costs nothing,
+ * and leaving one unquoted changes its type in the first tool that reads the file with other rules.
+ */
+[[nodiscard]] bool SpellsNumber (FStringView Text) noexcept
+{
+	const FStringView body = SkipSign(Text);
+	if (body == ".inf" || body == ".Inf" || body == ".INF" || Text == ".nan" || Text == ".NaN" || Text == ".NAN")
+	{
+		return true;
+	}
+	if (body.Len() > 2u && body[0] == '0' && (body[1] == 'x' || body[1] == 'X'))
+	{
+		return IsRadixTail(body.RightChop(2u), [] (char Ch) { return IsDigit(Ch) || (Ch >= 'a' && Ch <= 'f') || (Ch >= 'A' && Ch <= 'F'); });
+	}
+	if (body.Len() > 2u && body[0] == '0' && (body[1] == 'o' || body[1] == 'O'))
+	{
+		return IsRadixTail(body.RightChop(2u), [] (char Ch) { return Ch >= '0' && Ch <= '7'; });
+	}
+	if (body.Len() > 2u && body[0] == '0' && (body[1] == 'b' || body[1] == 'B'))
+	{
+		return IsRadixTail(body.RightChop(2u), [] (char Ch) { return Ch == '0' || Ch == '1'; });
+	}
+	return SpellsDecimal(body, true);
 }
 
 // What a YAML 1.1 or 1.2 reader, yaml-cpp's convert<bool> among them, takes for a boolean or a null.
@@ -291,54 +295,31 @@ struct SCanonicalScalar
 	bool bQuoted = false;
 };
 
-// A plain scalar that says a typed value, in that value's one spelling. False: it is text like any other.
-[[nodiscard]] bool TryNormalizeTyped (const HDataNode& Node, FString& OutText)
+/**
+ * Whether a plain scalar says a typed value (a boolean, an integer of any size or spelling, a float), so it is written
+ * back plain and exactly as it is. The emitter never re-texts a scalar (M5 decision 14): `Gamma: 2.20`, `Scale: 1.0e0`,
+ * `+5` and `007` keep their bytes, since without a descriptor nothing says which spelling is meant, and a file a person
+ * wrote must not churn when FRT rewrites a key beside it. A value with a descriptor gets its one spelling before it gets
+ * here: EmitDocument (Reflect/DocumentIO.h) re-texts descriptor-typed scalars through AppendCanonicalNumber, the one
+ * place numbers are canonicalised. A number in decimal or exponent form that its type cannot hold (`1e999`, like an
+ * integer past int64) is still a number's spelling: the typed read reports the range, and the text stays as written.
+ * What the strict typed reads take for text (`0x1F`, `1_000`, `.Inf`, `yes`, `True`) is text, quoted like any string
+ * that some YAML reader would type.
+ */
+[[nodiscard]] bool SaysTypedValue (const HDataNode& Node)
 {
 	const FStringView text = Node.GetText();
-	if (text == "true" || text == "false")
-	{
-		OutText = FString(text);
-		return true;
-	}
-	if (HasIntegerSyntax(text))
-	{
-		// Verbatim where decimal would lose digits: outside int64, as a double, the only other reading, would not keep them;
-		// with leading zeros, as `Prefix: 007` has no descriptor to say it is a number at all. It stays plain, so both the
-		// text and the number still read.
-		const std::optional<int64> integer = Node.AsInt64();
-		const FStringView digits = SkipSign(text);
-		if (!integer || (digits.Len() > 1u && digits[0] == '0'))
-		{
-			OutText = FString(text);
-		}
-		else if (*integer == 0 && text.StartsWith('-'))
-		{
-			OutText = FString("-0");   // AsDouble reads a negative zero, and a float's -0.0 is written so
-		}
-		else
-		{
-			OutText.Clear();
-			OutText.AppendNumber(*integer);
-		}
-		return true;
-	}
-	if (const std::optional<double> number = Node.AsDouble())
-	{
-		OutText.Clear();
-		AppendCanonicalNumber(OutText, *number);
-		return true;
-	}
-	return false;
+	return text == "true" || text == "false" || SpellsDecimal(SkipSign(text), false) || Node.AsDouble().has_value();
 }
 
 [[nodiscard]] SCanonicalScalar MakeCanonicalScalar (const HDataNode& Node, bool bText, bool bInFlow)
 {
 	SCanonicalScalar scalar;
-	if (!bText && Node.GetScalarStyle() == EScalarStyle::Plain && TryNormalizeTyped(Node, scalar.Text))
+	scalar.Text = FString(Node.GetText());
+	if (!bText && Node.GetScalarStyle() == EScalarStyle::Plain && SaysTypedValue(Node))
 	{
 		return scalar;
 	}
-	scalar.Text = FString(Node.GetText());
 	scalar.bQuoted = NeedsQuotes(scalar.Text.View(), bInFlow);
 	return scalar;
 }
@@ -493,6 +474,23 @@ private:
 			else
 			{
 				place(DocumentLeadKeys);
+				const size_t firstOtherDollar = order.size();
+				for (uint32 i = 0u; i < count; ++i)
+				{
+					if (!placed[i] && Map.GetKey(i).StartsWith('$'))
+					{
+						placed[i] = true;
+						order.push_back(i);
+					}
+				}
+				// A map keyed by `$`-ids (entities by id, G4) merges per key, so a rule that sorts it sorts those too.
+				if (rule != nullptr && rule->bSortKeys)
+				{
+					std::sort(order.begin() + static_cast<std::ptrdiff_t>(firstOtherDollar), order.end(), [&Map] (uint32 A, uint32 B)
+					{
+						return Map.GetKey(A) < Map.GetKey(B);
+					});
+				}
 			}
 		}
 		if (rule != nullptr)
@@ -747,7 +745,7 @@ bool EmitCanonical (const CDataTree& Tree, const SEmitPolicy& Policy, FString& O
 	// The output says what the tree says, and is a fixed point: its own canonical form, byte for byte.
 	CDataTree read;
 	SDiagnostic parseError;
-	if (!ParseYaml(Out.View(), read, &parseError))
+	if (!ParseYamlUncounted(Out.View(), read, &parseError))
 	{
 		if (OutError != nullptr)
 		{
@@ -790,5 +788,25 @@ void AppendCanonicalNumber (FString& Out, double Value) noexcept
 void AppendCanonicalNumber (FString& Out, float Value) noexcept
 {
 	AppendShortest(Out, Value);
+}
+
+void AppendCanonicalNumber (FString& Out, int64 Value) noexcept
+{
+	Out.AppendNumber(Value);
+}
+
+void AppendCanonicalNumber (FString& Out, uint64 Value) noexcept
+{
+	Out.AppendNumber(Value);
+}
+
+void AppendCanonicalNumber (FString& Out, int32 Value) noexcept
+{
+	Out.AppendNumber(static_cast<int64>(Value));
+}
+
+void AppendCanonicalNumber (FString& Out, uint32 Value) noexcept
+{
+	Out.AppendNumber(static_cast<uint64>(Value));
 }
 }
