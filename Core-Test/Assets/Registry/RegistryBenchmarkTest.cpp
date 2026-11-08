@@ -1123,16 +1123,17 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 
 // The data asset's frames meet §5.11's 2 ms by far. The 5k-row table's do not: its first frame commits every row again
 // without the computed column (2.2-2.8 ms) and its follow-up rebuilds the record from the view and commits every row
-// again with it (1.2-2.1 ms + 1.4-2.2 ms, in a frame of its own), measured alone in Release; the guards hold that, and
+// again with it (1.2-2.1 ms + 1.4-2.2 ms, in a frame of its own): 4.2-6.2 ms alone in Release, 7.2 ms inside the full
+// suite; the guards (about twice the alone figure) hold that, and
 // FRT_PERF_STRICT judges §5.11's 2 ms (a cheaper follow-up needs a tags-only delta in the store, AmendB's open issue).
 TEST(RegistryBenchmarkTest, TheDeferredDataEditsMeetTheirFrameBudgetAt10kAssetsAnd50kRows)
 {
-	MeasureDeferredEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.5, 1.0 }, SBudget { 2.0, -1.0, 8.0, 16.0 }, true);
+	MeasureDeferredEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.5, 1.0 }, SBudget { 2.0, -1.0, 11.0, 22.0 }, true);
 }
 
 TEST(RegistryBenchmarkTest, DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows)
 {
-	MeasureDeferredEdits(100000u, 500000u, true, SBudget { 2.0, -1.0, 0.5, 1.0 }, SBudget { 2.0, -1.0, 8.0, 16.0 }, true);
+	MeasureDeferredEdits(100000u, 500000u, true, SBudget { 2.0, -1.0, 0.5, 1.0 }, SBudget { 2.0, -1.0, 11.0, 22.0 }, true);
 }
 
 TEST(RegistryBenchmarkTest, DISABLED_TheStoreAt1MAssetsAnd5MRows)
