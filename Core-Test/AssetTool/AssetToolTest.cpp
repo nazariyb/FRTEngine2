@@ -10,7 +10,9 @@
 // engine's migrations is written by nothing but migrate. A verb that writes nothing runs beside a
 // working directory's project it cannot use. The ddc verbs (§7.4, §13.2) count, trim and check the store
 // FRT_DDC_DIR or --ddc names, never create one, keep what every BuildState log of the machine names (the
-// project's, the engine's, the recent projects') without writing any of them, and with --ci trim nothing.
+// project's, the engine's, the recent projects') without writing any of them, and with --ci trim nothing. The type
+// verbs (M5) read the type registry the host filled, the game module's types included when it loads: types lists them,
+// schema-lock --update writes the module's lock and schema-lock checks it (TYPE002), schemas writes the JSON Schema.
 // Runs the AssetTool executable beside Core-Test on a scratch project in a directory with a non-ASCII name,
 // and a copy of it in a scratch engine checkout for /Engine. Release builds no AssetTool: skipped there.
 #include <gtest/gtest.h>
@@ -18,8 +20,10 @@
 #include "Assets/Meta/MigrationsTestUtils.h"
 #include "Assets/Vcs/GitTestUtils.h"
 #include "TestCommon.h"
+#include "TestGame/TestGame.h"
 #include "TestProcess.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <initializer_list>
@@ -45,6 +49,9 @@
 #include "Project/Project.h"
 #include "Project/UserRegistry.h"
 #include "Reflect/DataTreeJson.h"
+#include "Reflect/JsonSchemaWriter.h"
+#include "Reflect/SchemaLock.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 
@@ -309,7 +316,7 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	const test::SProcessResult json = Run({ "help", "--json" });
 	ASSERT_EQ(json.ExitCode, 0) << json.Errors.CStr();
 	const std::vector<FStringView> lines = SplitLines(json.Output);
-	ASSERT_EQ(lines.size(), 17u) << json.Output.CStr();
+	ASSERT_EQ(lines.size(), 20u) << json.Output.CStr();
 	EXPECT_TRUE(lines[0].StartsWith("{\"verb\":\"help\",\"usage\":\"help [verb]: ")) << json.Output.CStr();
 	EXPECT_TRUE(lines[0].EndsWith("\",\"writes\":false}")) << json.Output.CStr();
 	EXPECT_TRUE(lines[1].StartsWith("{\"verb\":\"newguid\",\"usage\":\"newguid [n]: ")) << json.Output.CStr();
@@ -330,6 +337,13 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	{
 		EXPECT_TRUE(lines[12u + i].StartsWith("{\"verb\":\"" + FString(MetaVerbs[i]) + "\",")) << json.Output.CStr();
 		EXPECT_TRUE(lines[12u + i].EndsWith("\"writes\":true}")) << json.Output.CStr();
+	}
+	// The type verbs (M5) write no mount's files: no writer lock.
+	constexpr FStringLiteral TypeVerbs[] = { "types", "schemas", "schema-lock" };
+	for (uint32 i = 0u; i < std::size(TypeVerbs); ++i)
+	{
+		EXPECT_TRUE(lines[17u + i].StartsWith("{\"verb\":\"" + FString(TypeVerbs[i]) + "\",")) << json.Output.CStr();
+		EXPECT_TRUE(lines[17u + i].EndsWith("\"writes\":false}")) << json.Output.CStr();
 	}
 
 	const test::SProcessResult one = Run({ "help", "NewGuid" });
@@ -1642,4 +1656,176 @@ TEST_F(AssetToolRegistryTest, TwoFreshClonesOfACommitGiveAMetalessFileByteIdenti
 	EXPECT_EQ(metas[0], metas[1]);
 	EXPECT_TRUE(metas[0].StartsWith("FormatVersion: 1\nGuid: ")) << metas[0].CStr();
 	EXPECT_FALSE(metas[0].Contains("\r")) << metas[0].CStr();
+}
+
+
+// ---- The reflected types' verbs (M5) ----
+
+namespace
+{
+/**
+ * The scratch project with a game module: a copy of Core-TestGame as its module TestGame, in the project's binaries
+ * where CGameModule::Load finds it, so the AssetTool child registers the test game's types (Core-Test/TestGame/TestGame.h)
+ * under the module name TestGame. The test game exists in Debug and Development, as AssetTool does.
+ */
+class AssetToolTypesTest : public AssetToolTest
+{
+protected:
+	void SetUp () override
+	{
+		AssetToolTest::SetUp();
+		if (IsSkipped() || HasFatalFailure())
+		{
+			return;
+		}
+		const std::filesystem::path built = test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName);
+		ASSERT_TRUE(platform::Stat(built).has_value()) << "the test game is not built: " << FString::FromPath(built).CStr();
+		const std::filesystem::path binaries = ProjectDir / "Binaries" / test_game::GetTestBinariesDir().filename();
+		std::error_code ec;
+		std::filesystem::create_directories(binaries, ec);
+		std::filesystem::copy_file(built, test_game::GetModuleFile(binaries, GameModule), std::filesystem::copy_options::overwrite_existing, ec);
+		ASSERT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
+		ASSERT_TRUE(platform::WriteFileText(ProjectFile, FString::Format("[Project]\nName=AssetToolTest\nModule={}\nEngine={}\n", GameModule,
+			FString::FromPath(paths::GetEngineDir()))));
+	}
+
+	test::SProcessResult RunOnProject (std::vector<FString> Arguments) const
+	{
+		Arguments.insert(Arguments.begin(), ProjectArgument());
+		return Run(Arguments, ProjectDir);
+	}
+
+	[[nodiscard]] std::filesystem::path LockFile () const
+	{
+		return ProjectDir / reflect::GetSchemaLockPath(GameModule).ToPath();
+	}
+
+	static constexpr FStringLiteral GameModule = "TestGame";
+};
+
+// The one --json line of Lines whose Field is Value; a failure and an empty tree when there is none.
+const reflect::CDataTree* FindJsonLine (const std::vector<reflect::CDataTree>& Lines, FStringView Field, FStringView Value)
+{
+	for (const reflect::CDataTree& line : Lines)
+	{
+		if (JsonText(line, Field) == Value)
+		{
+			return &line;
+		}
+	}
+	ADD_FAILURE() << "no --json line with " << FString(Field).CStr() << " " << FString(Value).CStr();
+	return nullptr;
+}
+}
+
+// types lists Core's types and, with the game module loaded, the game's (each with its role, module, fields and computed
+// tags), then the asset types; schema-lock --update writes the module's lock from the code, and schema-lock checks it:
+// a field the lock holds and the code lost is TYPE002, exit 1, even through a CRLF checkout of the lock. Three launches.
+TEST_F(AssetToolTypesTest, TypesListsTheGamesTypesAndTheSchemaLockCatchesAFieldTheCodeLost)
+{
+	const test::SProcessResult types = RunOnProject({ "types", "--json" });
+	ASSERT_EQ(types.ExitCode, 0) << types.Errors.CStr();
+	EXPECT_TRUE(types.Errors.IsEmpty()) << "the module loads, so nothing is missing: " << types.Errors.CStr();
+	const std::vector<reflect::CDataTree> lines = ParseJsonLines(types.Output);
+	if (const reflect::CDataTree* weapon = FindJsonLine(lines, "name", test_game::WeaponTypeName))
+	{
+		EXPECT_EQ(JsonText(*weapon, "kind"), "type");
+		EXPECT_EQ(JsonText(*weapon, "typeKind"), "Struct");
+		EXPECT_EQ(JsonText(*weapon, "role"), "DataAsset");
+		EXPECT_EQ(JsonText(*weapon, "module"), GameModule);
+		EXPECT_EQ(JsonText(*weapon, "fields.0.name"), "Damage");
+		EXPECT_EQ(JsonText(*weapon, "fields.0.type"), "int32");
+		EXPECT_EQ(JsonText(*weapon, "computedTags.0.key"), "DPS");
+	}
+	if (const reflect::CDataTree* damage = FindJsonLine(lines, "name", test_game::DamageTypeName))
+	{
+		EXPECT_EQ(JsonText(*damage, "typeKind"), "Enum");
+		EXPECT_EQ(JsonText(*damage, "entries.0"), "Kinetic");
+	}
+	if (const reflect::CDataTree* table = FindJsonLine(lines, "name", reflect::core_types::DataTableName))
+	{
+		EXPECT_EQ(JsonText(*table, "kind"), "type");
+		EXPECT_EQ(JsonText(*table, "module"), "Core");
+	}
+	if (const reflect::CDataTree* dataAsset = FindJsonLine(lines, "name", "frt.DataAsset"))
+	{
+		EXPECT_EQ(JsonText(*dataAsset, "kind"), "assetType") << "an asset type with no reflected type of its name";
+	}
+	ASSERT_FALSE(lines.empty());
+	EXPECT_EQ(JsonText(lines.back(), "kind"), "summary");
+	EXPECT_EQ(JsonText(lines.back(), "gameModule"), GameModule);
+
+	const test::SProcessResult update = RunOnProject({ "schema-lock", "--update", "--json" });
+	ASSERT_EQ(update.ExitCode, 0) << update.Errors.CStr();
+	const std::vector<reflect::CDataTree> updateLines = ParseJsonLines(update.Output);
+	ASSERT_EQ(updateLines.size(), 1u) << update.Output.CStr();
+	EXPECT_EQ(JsonText(updateLines[0], "state"), "written");
+	EXPECT_EQ(JsonText(updateLines[0], "module"), GameModule);
+	const std::optional<FString> written = platform::ReadFileText(LockFile());
+	ASSERT_TRUE(written.has_value()) << FString::FromPath(LockFile()).CStr();
+	EXPECT_FALSE(written->Contains('\r'));
+	reflect::SSchemaLock lock;
+	SDiagnostic error;
+	ASSERT_TRUE(reflect::ParseSchemaLock(*written, lock, &error)) << error.Message.CStr();
+	EXPECT_EQ(lock.Module, GameModule);
+	const auto weaponType = std::find_if(lock.Types.begin(), lock.Types.end(),
+		[] (const reflect::SSchemaLockType& Type) { return Type.Name == test_game::WeaponTypeName; });
+	ASSERT_NE(weaponType, lock.Types.end()) << written->CStr();
+	EXPECT_EQ(weaponType->Role, reflect::ETypeRole::DataAsset);
+	for (const reflect::SSchemaLockType& type : lock.Types)
+	{
+		EXPECT_TRUE(type.Name.StartsWith("TestGame.")) << "only the module's own types: " << type.Name.CStr();
+	}
+
+	// A field the committed lock holds and the code no longer has, in a CRLF working copy of the lock.
+	reflect::SSchemaLockField& gone = weaponType->Fields.emplace_back();
+	gone.Name = "Gone";
+	gone.Kinds = { reflect::EKind::Int32 };
+	gone.Type = "int32";
+	FString edited;
+	ASSERT_TRUE(reflect::EmitSchemaLock(lock, edited, &error)) << error.Message.CStr();
+	ASSERT_TRUE(platform::WriteFileText(LockFile(), edited.Replace("\n", "\r\n")));
+
+	const test::SProcessResult check = RunOnProject({ "schema-lock", "--json" });
+	EXPECT_EQ(check.ExitCode, 1) << check.Output.CStr() << check.Errors.CStr();
+	const std::vector<reflect::CDataTree> checkLines = ParseJsonLines(check.Output);
+	ASSERT_EQ(checkLines.size(), 2u) << check.Output.CStr();
+	EXPECT_EQ(JsonText(checkLines[0], "kind"), "problem");
+	EXPECT_EQ(JsonText(checkLines[0], "code"), "TYPE002");
+	EXPECT_EQ(JsonText(checkLines[0], "severity"), "error");
+	EXPECT_EQ(JsonText(checkLines[0], "subject"), "/Project");
+	EXPECT_EQ(JsonText(checkLines[0], "file"), reflect::GetSchemaLockPath(GameModule));
+	EXPECT_EQ(JsonText(checkLines[0], "field"), FString(test_game::WeaponTypeName) + ".Gone");
+	EXPECT_EQ(JsonText(checkLines[1], "kind"), "lock");
+	EXPECT_EQ(JsonText(checkLines[1], "state"), "broken");
+	EXPECT_EQ(JsonInt(checkLines[1], "problems"), 1);
+}
+
+// schemas --engine writes the engine's committed schema of Core's types, the bytes Core's writer gives here (a stale
+// CRLF copy is replaced, LF), in a scratch engine checkout so that this checkout's Schemas/ stays as it is. One launch.
+TEST_F(AssetToolTest, SchemasWithEngineWritesTheSchemaOfCoresTypes)
+{
+	const std::filesystem::path engine = Dir / FStringView("Рушій 模式").ToPath();
+	const std::filesystem::path engineTool = MakeScratchEngine(engine);
+	ASSERT_FALSE(HasFailure());
+	const std::filesystem::path schema = engine / "Schemas" / "frt.schema.json";
+	ASSERT_TRUE(platform::WriteFileText(schema, "{\r\n}\r\n"));
+
+	FString expected;
+	SDiagnostic error;
+	const FStringView core[] = { "Core" };
+	reflect::SJsonSchemaOptions options;
+	options.Modules = core;
+	ASSERT_TRUE(reflect::WriteJsonSchema(reflect::CTypeRegistry::Get(), options, expected, &error)) << error.Message.CStr();
+
+	const test::SProcessResult written = test::RunProcess(engineTool, std::vector<FString> { "--engine", "schemas", "--json" }, Dir);
+	ASSERT_EQ(written.ExitCode, 0) << written.Errors.CStr();
+	const std::vector<reflect::CDataTree> lines = ParseJsonLines(written.Output);
+	ASSERT_EQ(lines.size(), 1u) << written.Output.CStr();
+	EXPECT_EQ(JsonText(lines[0], "state"), "written");
+	EXPECT_EQ(JsonText(lines[0], "modules.0"), "Core");
+	EXPECT_FALSE(lines[0].Find("modules.1").IsValid()) << "no game module with --engine";
+	const std::optional<FString> bytes = platform::ReadFileText(schema, ETextFileEncoding::Raw);
+	ASSERT_TRUE(bytes.has_value());
+	EXPECT_EQ(*bytes, expected);
 }

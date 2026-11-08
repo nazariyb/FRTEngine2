@@ -222,6 +222,10 @@ int32 RunAssetTool ()
 			engine.GetGameModuleError()));
 	}
 	context.SetConfig(engine.GetConfig());
+	if (desc.bConfiguredGameModule)
+	{
+		context.GameModule = &engine.GetGameModule();
+	}
 	context.bReadOnly = context.bCi || engine.GetConfig().Get("Assets", "ReadOnly", false)
 		|| (!commandlet->ReadOnlyOption.IsEmpty() && context.HasOption(commandlet->ReadOnlyOption));
 	context.SetWorkerPool(engine.GetWorkerPool());

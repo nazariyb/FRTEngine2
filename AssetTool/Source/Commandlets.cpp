@@ -27,6 +27,9 @@ constexpr FStringLiteral ValidateOptions[] = { "staged", "quick", "fix" };
 constexpr FStringLiteral MigrateOptions[] = { "all", "dry-run" };
 // Every mode §13.2 names, so the later ones are refused naming their milestone rather than as unknown options.
 constexpr FStringLiteral ResaveOptions[] = { "metas", "references", "redirected", "type", "drop-unknown" };
+constexpr FStringLiteral TypesOptions[] = { "markdown" };
+constexpr FStringLiteral SchemasOptions[] = { "check" };
+constexpr FStringLiteral SchemaLockOptions[] = { "update" };
 
 /**
  * Every verb, in the order help lists them. A new verb is a function and a line here (§13.1: no
@@ -84,6 +87,17 @@ constexpr SCommandlet Commandlets[] =
 		true, MigrateOptions, false, false, "dry-run", {}, true },
 	{ "resave", &RunResave, "resave --metas: rewrites every meta that is not canonical (META005), as its own commit; --references, "
 		"--redirected, --type and --drop-unknown arrive with M5", true, ResaveOptions, false, false },
+	// The reflected types' verbs (M5; TypeCommandlets.cpp). They read the type registry the host filled (Core's types, the
+	// game module's when it loaded) and write no mount's files, so they take no writer lock; a read-only run writes nothing.
+	{ "types", &RunTypes, "types [--markdown]: every reflected type (Core's, and the game module's when it loads) with its kind, role, "
+		"version, module, fields, enum entries and computed tags, then the asset types; --markdown writes them as a Markdown reference",
+		false, TypesOptions },
+	{ "schemas", &RunSchemas, "schemas [--check]: writes the JSON Schema of .frt documents (with --engine Core's types into the committed "
+		"Schemas/frt.schema.json, through the VCS; for a project Core's and the game module's into Local/Schemas/frt.schema.json); "
+		"--check writes nothing and exits 1 when the file is missing or out of date", false, SchemasOptions },
+	{ "schema-lock", &RunSchemaLock, "schema-lock [--update]: checks the module's schema lock (with --engine Schemas/Core.types.lock.yml, "
+		"for a project Schemas/<Module>.types.lock.yml) against the code and exits 1 on TYPE002; --update writes it from the code, "
+		"through the VCS", false, SchemaLockOptions },
 };
 
 // What help says beyond the verbs: the options every verb takes (FindUnknownOption knows the same
