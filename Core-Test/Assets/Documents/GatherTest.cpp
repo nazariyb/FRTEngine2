@@ -9,6 +9,7 @@
 
 #include "Assets/Documents/DocumentTestTypes.h"
 #include "Reflect/ScopedTestTypes.h"
+#include "TestCommon.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetId.h"
@@ -596,4 +597,52 @@ TEST(GatherTest, AStructHoldingArraysOfItselfGathersWithAPlanLinearInItsFields)
 	// The walk still checks the keys below the re-entry, at their full depth.
 	ASSERT_EQ(WithCode(result, Type003).size(), 1u) << DescribeDiagnostics(result).CStr();
 	EXPECT_EQ(WithCode(result, Type003)[0]->Line, 10u);
+}
+
+// Layer 2 runs every level of an inheritance chain, root first, on both paths of decision 11 (one function,
+// GatherTypedObject): the grand-base's field validator (editor data) and the base's type validator each give DATA007,
+// on the worker for a type a worker may construct and in the main-thread step for one it may not.
+TEST(GatherTest, EveryLevelOfAnInheritanceChainIsValidatedOnTheWorkerAndOnTheMainThreadStep)
+{
+	FRT_TEST_MEMORY_POOL();   // the main-thread step builds a TArray-holding instance
+	const test::CScopedTestTypes types { test::TypeDescOf<SEntityBase>(), test::TypeDescOf<SItemBase>(), test::TypeDescOf<SBlade>(),
+		test::TypeDescOf<SScabbard>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId blade = test::CScopedTestTypes::Find<SBlade>();
+	const reflect::TypeId scabbard = test::CScopedTestTypes::Find<SScabbard>();
+	ASSERT_TRUE(reflect::CTypeRegistry::Get().Get(blade)->bWorkerConstructible);
+	ASSERT_FALSE(reflect::CTypeRegistry::Get().Get(scabbard)->bWorkerConstructible);
+	const auto paths = [] (const std::vector<SDiagnostic>& Diagnostics)
+	{
+		std::vector<FString> found;
+		for (const SDiagnostic& diagnostic : Diagnostics)
+		{
+			if (diagnostic.Code == Data007)
+			{
+				found.push_back(diagnostic.FieldPath);
+			}
+		}
+		return found;
+	};
+#if FRT_WITH_EDITOR_DATA
+	const std::vector<FString> expected { "Health", "Weight" };   // root first: the grand-base's field, then the base
+#else
+	const std::vector<FString> expected { "Weight" };             // a field's validator is editor data
+#endif
+
+	const SAnalyzeResult worker = Gather(blade, reflect::InvalidTypeId, "$type: DocTest.Blade\nHealth: -5\nWeight: -2\n");
+	EXPECT_FALSE(worker.bComputedTagsDeferred);
+	EXPECT_EQ(paths(worker.Diagnostics), expected) << DescribeDiagnostics(worker).CStr();
+
+	const FStringView text = "$type: DocTest.Scabbard\nHealth: -5\nWeight: -2\nNotches: [ 1 ]\n";
+	const SAnalyzeResult deferred = Gather(scabbard, reflect::InvalidTypeId, text);
+	EXPECT_TRUE(deferred.bComputedTagsDeferred) << "a base's validator needs the typed instance";
+	EXPECT_TRUE(paths(deferred.Diagnostics).empty()) << "nothing typed ran on the gathering thread";
+	reflect::CDataTree tree;
+	ASSERT_TRUE(reflect::ParseYaml(text, tree));
+	const reflect::HDataNode layers[] = { tree.GetRoot() };
+	std::vector<STagDecl> tags;
+	std::vector<SDiagnostic> diagnostics;
+	GatherTypedObject(scabbard, layers, MakeInput(), nullptr, FStringView(), tags, diagnostics);
+	EXPECT_EQ(paths(diagnostics), expected);
 }

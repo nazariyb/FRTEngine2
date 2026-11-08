@@ -98,6 +98,28 @@ int64 ComputePartCount (const SGearRow& Gear)
 	return static_cast<int64>(Gear.Parts.Count());
 }
 
+// The grand-base's field validator and the base's type validator of the inheritance chain.
+bool ValidateHealth (const int32& Health, reflect::SValidateContext& Context)
+{
+	if (Health >= 0)
+	{
+		return true;
+	}
+	Context.Message = FString::Format("health {} is below zero", Health);
+	return false;
+}
+
+bool ValidateItem (const SItemBase& Item, reflect::SValidateContext& Context)
+{
+	if (Item.Weight >= 0)
+	{
+		return true;
+	}
+	AppendFieldPath(Context, "Weight");
+	Context.Message = FString::Format("an item weighs {}, less than nothing", Item.Weight);
+	return false;
+}
+
 bool ValidateGear (const SGearRow& Gear, reflect::SValidateContext& Context)
 {
 	if (Gear.Level <= 99)
@@ -167,4 +189,21 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(frt::test::documents::SComponentThing, meta::Role(frt::reflect::ETypeRole::Component))
 	FRT_FIELD(Plain)
 	FRT_FIELD(Found, meta::Searchable)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::documents::SEntityBase)
+	FRT_FIELD(Health, meta::Validate<&frt::test::documents::ValidateHealth>())
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::documents::SItemBase, meta::Base<frt::test::documents::SEntityBase>(),
+	meta::Validate<&frt::test::documents::ValidateItem>())
+	FRT_FIELD(Weight)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::documents::SBlade, meta::DataAsset, meta::Base<frt::test::documents::SItemBase>())
+	FRT_FIELD(Sharpness)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::documents::SScabbard, meta::DataAsset, meta::Base<frt::test::documents::SItemBase>())
+	FRT_FIELD(Notches)
 FRT_REFLECT_END()

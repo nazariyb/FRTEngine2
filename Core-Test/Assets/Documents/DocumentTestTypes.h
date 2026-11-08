@@ -25,6 +25,9 @@
  *	- DocTest.GearRow: a row type no worker may construct, with a computed tag (PartCount, which can spin to make the
  *	  main-thread step take time) and a validator (Level <= 99).
  *	- DocTest.Component (role Component) and DocTest.Stats (Plain): types that are never a document's $type.
+ *	- DocTest.Entity < DocTest.Item < DocTest.Blade (a data asset a worker can construct) and DocTest.Scabbard (one no
+ *	  worker may construct, TArray): an inheritance chain whose grand-base has a field validator (Health >= 0, editor
+ *	  data) and whose base has a type validator (Weight >= 0).
  */
 namespace frt::test::documents
 {
@@ -82,6 +85,26 @@ struct SGearRow
 	int32 Level = 1;
 };
 
+struct SEntityBase
+{
+	int32 Health = 10;
+};
+
+struct SItemBase : SEntityBase
+{
+	int32 Weight = 1;
+};
+
+struct SBlade : SItemBase
+{
+	int32 Sharpness = 3;
+};
+
+struct SScabbard : SItemBase
+{
+	TArray<int32> Notches;
+};
+
 struct SComponentThing
 {
 	int32 Plain = 1;
@@ -116,3 +139,7 @@ FRT_DECLARE_TYPE(frt::test::documents::SWeaponData, "DocTest.Weapon");
 FRT_DECLARE_TYPE(frt::test::documents::SLoadout, "DocTest.Loadout");
 FRT_DECLARE_TYPE(frt::test::documents::SGearRow, "DocTest.GearRow");
 FRT_DECLARE_TYPE(frt::test::documents::SComponentThing, "DocTest.Component");
+FRT_DECLARE_TYPE(frt::test::documents::SEntityBase, "DocTest.Entity");
+FRT_DECLARE_TYPE(frt::test::documents::SItemBase, "DocTest.Item");
+FRT_DECLARE_TYPE(frt::test::documents::SBlade, "DocTest.Blade");
+FRT_DECLARE_TYPE(frt::test::documents::SScabbard, "DocTest.Scabbard");
