@@ -335,6 +335,14 @@ bool ApplyDecodedType (const SDecodedType& Type, reflect::TypeId& OutType, SPend
 	return false;
 }
 
+// TagsPending is never persisted (§5.2, M5 decision 11): the main-thread step it waits for lives in memory only, so a
+// replay (after a crash before the step's follow-up) must gather the record again. It is journaled StaleTags, as
+// RegistryImage stores it in snapshots.
+[[nodiscard]] ERecordFlags ToStoredFlags (ERecordFlags Flags) noexcept
+{
+	return HasAnyFlags(Flags, ERecordFlags::TagsPending) ? ((Flags & ~ERecordFlags::TagsPending) | ERecordFlags::StaleTags) : Flags;
+}
+
 void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const CDeltaTypeNames& Types)
 {
 	AppendText(Out, Record.FileMountPath);
@@ -342,7 +350,7 @@ void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const C
 	AppendVarint(Out, Types.IndexOfReflected(Record.Type, Record.Pending));
 	AppendVarint(Out, Types.IndexOfAsset(Types.GetStoredAssetType(Record)));
 	AppendText(Out, Record.Importer);
-	AppendFlags(Out, Record.Flags);
+	AppendFlags(Out, ToStoredFlags(Record.Flags));
 	AppendEnum(Out, Record.CookRule);
 	AppendVarint(Out, Record.Chunk);
 	AppendTexts(Out, Record.RuleLabels);
@@ -357,7 +365,7 @@ void AppendRecord (std::vector<uint8>& Out, const SRecordUpsert& Record, const C
 		AppendText(Out, sub.Label);
 		AppendLittleEndian(Out, sub.SubId, 8u);
 		AppendVarint(Out, Types.IndexOfReflected(sub.Type, sub.Pending));
-		AppendFlags(Out, sub.Flags);
+		AppendFlags(Out, ToStoredFlags(sub.Flags));
 		AppendTags(Out, sub.Tags);
 	}
 	AppendVarint(Out, Record.Edges.size());

@@ -7,6 +7,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
@@ -192,62 +193,67 @@ const CRegistryView& ViewOf (void* Context) noexcept
 	return *static_cast<const CRegistryView*>(Context);
 }
 
+// Until I5's Alias:Name index: a walk of the ASSETS columns (no SAssetData per record), stopping at the first match.
 bool FindPrimary (void* Context, FStringView Alias, FStringView Name, SAssetId64* OutAsset)
 {
-	const CRegistryView& view = ViewOf(Context);
+	const SRegistryTables& tables = GetTables(ViewOf(Context));
+	const SAssetsTable& assets = tables.Assets;
 	const SStringEqualIgnoreCase equal;
-	bool bFound = false;
-	view.ForEachRecord([&] (SRecordId Record)
+	const CTypeRegistry& types = CTypeRegistry::Get();
+	for (uint32 row = 0u; row < assets.File.Size(); ++row)
 	{
-		SAssetData data;
-		if (bFound || !view.GetRecord(Record, data) || !HasAnyFlags(data.Flags, ERecordFlags::Primary) || !equal(data.Name.View(), Name))
+		if (assets.File[row] == InvalidRow || !HasAnyFlags(assets.Flags[row], ERecordFlags::Primary) || !equal(tables.Names.Get(assets.Name[row]), Name))
 		{
-			return;
+			continue;
 		}
-		const STypeInfo* type = CTypeRegistry::Get().Get(data.Type);
+		const STypeInfo* type = types.Get(assets.Type[row]);
 		FStringView alias = type != nullptr ? type->PrimaryAlias : FStringView();
 		if (alias.IsEmpty())
 		{
-			alias = CAssetTypeRegistry::Get().Get(data.AssetType).PrimaryAlias;
+			alias = CAssetTypeRegistry::Get().Get(assets.AssetType[row]).PrimaryAlias;
 		}
 		if (equal(alias, Alias))
 		{
-			bFound = true;
 			if (OutAsset != nullptr)
 			{
-				*OutAsset = data.Id64;
+				*OutAsset = SAssetId64 { assets.AssetId64[row] };
 			}
+			return true;
 		}
-	});
-	return bFound;
+	}
+	return false;
 }
 
+// By id: the row's SAssetId; by key: its "table#key" path (a key is exact; the path lookup also tries the fold).
 bool FindRow (void* Context, SAssetId64 Table, FStringView Key, uint64 RowId, uint64* OutRowId)
 {
 	const CRegistryView& view = ViewOf(Context);
 	const std::optional<SRecordId> table = view.Find(Table);
-	if (!table.has_value())
+	SAssetData owner;
+	if (!table.has_value() || table->IsSubEntry() || !view.GetRecord(*table, owner))
 	{
 		return false;
 	}
-	bool bFound = false;
-	view.ForEachSubEntry(*table, [&] (SRecordId Row)
+	std::optional<SRecordId> row;
+	if (Key.IsEmpty())
 	{
-		SAssetData data;
-		if (bFound || !view.GetRecord(Row, data))
-		{
-			return;
-		}
-		if (Key.IsEmpty() ? data.Id.SubId == RowId : data.Name.View() == Key)
-		{
-			bFound = true;
-			if (OutRowId != nullptr)
-			{
-				*OutRowId = data.Id.SubId;
-			}
-		}
-	});
-	return bFound;
+		row = view.Find(SAssetId { owner.Id.Guid, RowId });
+	}
+	else
+	{
+		row = view.FindByPath(FString::Format("{}#{}", owner.MountPath, Key).View());
+	}
+	SAssetData data;
+	if (!row.has_value() || !row->IsSubEntry() || view.GetOwner(*row) != *table || !view.GetRecord(*row, data)
+		|| (Key.IsEmpty() ? data.Id.SubId != RowId : data.Name.View() != Key))
+	{
+		return false;
+	}
+	if (OutRowId != nullptr)
+	{
+		*OutRowId = data.Id.SubId;
+	}
+	return true;
 }
 
 bool GetTag (void* Context, SAssetId64 Asset, uint64 RowId, FStringView Key, reflect::SComputedValue* OutValue)

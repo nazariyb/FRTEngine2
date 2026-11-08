@@ -4,7 +4,9 @@
 // registry; a type no worker may construct commits TagsPending and gets its computed tags and validator problems from
 // the registry's main-thread step, on the owner thread, in slices of about 1 ms, each row once; a module barrier drops
 // a waiting step and runs it once under the new epoch; a re-gather after a TagSchemaHash change parses nothing (the
-// tree cache).
+// tree cache); a released type's documents keep their tags (StaleTags) until it returns; the folder's Validation
+// overrides reach the main-thread step's problems; that step skips the rows Analyze refused; TagsPending is journaled
+// StaleTags.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -19,8 +21,10 @@
 #include "Reflect/ScopedTestTypes.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetId.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/DerivedDataCache.h"
+#include "Assets/Registry/Journal.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/ModuleRelease.h"
@@ -407,4 +411,142 @@ TEST(DocumentRegistryTest, ARegatherAfterATagSchemaChangeParsesNothingAndReadsTh
 	EXPECT_EQ(GetIntTag(registry.Live(), FindRecord(registry.Live(), "/Project/Weapons/W0.frt"), "Damage"), 11);
 	EXPECT_EQ(GetIntTag(registry.Live(), FindRecord(registry.Live(), "/Project/Weapons/Strong.frt"), "Damage"), 40);
 	registry.ShutDown();
+}
+
+// §5.5 step 4: a module release leaves a type a stub; its documents keep their tags (StaleTags) instead of being
+// analyzed schema-free, and are gathered again once the type returns.
+TEST(DocumentRegistryTest, AReleasedTypesDocumentsKeepTheirTagsStaleUntilTheTypeReturns)
+{
+	const test::rules::CRulesTree tree("Тип відійшов");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Weapons/Strong.frt", "$type: DocTest.CacheWeapon\nDamage: 40\n");
+	tree.WriteProjectContent("Data/Ammo.frt", "$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Rifle556: { Damage: 10 }\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	std::optional<test::CScopedTestTypes> first;
+	first.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<documentregistry::SCacheWeaponA>(), test::TypeDescOf<SAmmoRow>(),
+		test::TypeDescOf<SWeaponData>() });
+	ASSERT_TRUE(first->IsRegistered());
+	const reflect::TypeId weapon = test::CScopedTestTypes::Find<documentregistry::SCacheWeaponA>();
+	const reflect::TypeId ammo = test::CScopedTestTypes::Find<SAmmoRow>();
+	const reflect::TypeId weaponData = test::CScopedTestTypes::Find<SWeaponData>();
+	CAssetRegistry registry(MakeDesc(tree, pool));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+	const auto check = [&] (bool bStale)
+	{
+		const CRegistryView& view = registry.Live();
+		const SRecordId strong = FindRecord(view, "/Project/Weapons/Strong.frt");
+		const SRecordId table = FindRecord(view, "/Project/Data/Ammo.frt");
+		EXPECT_EQ(GetIntTag(view, strong, "Damage"), 40) << Dump(view).CStr();
+		EXPECT_EQ(GetIntTag(view, FindRow(view, "/Project/Data/Ammo.frt", "Rifle556"), "Damage"), 10) << Dump(view).CStr();
+		EXPECT_EQ(HasAnyFlags(GetFlags(view, strong), ERecordFlags::StaleTags), bStale);
+		EXPECT_EQ(HasAnyFlags(GetFlags(view, table), ERecordFlags::StaleTags), bStale);
+		EXPECT_FALSE(HasAnyFlags(GetFlags(view, strong), ERecordFlags::Schemaless));
+	};
+	check(false);
+	const uint64 analyzed = registry.GetCounters().Analyzed;
+
+	// The module goes (its types are stubs now) and a module without them loads.
+	first.reset();
+	static const uint8 image[16] = {};
+	const uint16 gone[] = { weapon, ammo, weaponData };
+	platform::NotifyModuleLoaded(platform::SModuleLoadInfo { platform::SModuleImage { image, image + sizeof(image) }, gone });
+	ASSERT_TRUE(Settle(pool, registry));
+	check(true);
+	EXPECT_EQ(registry.GetCounters().Analyzed, analyzed) << "no Analyze without the types: it would lose the tags";
+
+	// The types return (the same TagSchemaHash): the waiting documents are gathered again.
+	const test::CScopedTestTypes second { test::TypeDescOf<documentregistry::SCacheWeaponA>(), test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(second.IsRegistered());
+	ASSERT_EQ(test::CScopedTestTypes::Find<documentregistry::SCacheWeaponA>(), weapon);
+	ASSERT_EQ(test::CScopedTestTypes::Find<SAmmoRow>(), ammo);
+	platform::NotifyModuleLoaded(platform::SModuleLoadInfo { second.GetImage(), gone });
+	ASSERT_TRUE(Settle(pool, registry));
+	check(false);
+	EXPECT_EQ(registry.GetCounters().Analyzed - analyzed, 2u);
+	registry.ShutDown();
+}
+
+// A folder's Validation: overrides apply to layer 2's DATA007 on either path: the worker's and the main-thread step's.
+TEST(DocumentRegistryTest, ValidationOverridesApplyToTheMainThreadStepsProblemsAsToTheWorkers)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<SLoadout>(), test::TypeDescOf<SGearRow>(), test::TypeDescOf<SAmmoRow>(),
+		test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Перевизначення серйозності");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\nValidation: { DATA007: Warning }\n");
+	tree.WriteProjectContent("Loadouts/Heavy.frt", "$type: DocTest.Loadout\nWeight: -1\n");
+	tree.WriteProjectContent("Data/Gear.frt", MakeGearTable(5u, 2u).View());
+	tree.WriteProjectContent("Data/Ammo.frt", "$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Big: { Damage: 2000 }\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	CAssetRegistry registry(MakeDesc(tree, pool));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+	const CRegistryView& view = registry.Live();
+	for (const FStringView path : { FStringView("/Project/Loadouts/Heavy.frt"), FStringView(GearPath), FStringView("/Project/Data/Ammo.frt") })
+	{
+		const std::vector<SDiagnostic> problems = GetProblems(view, path, Data007);
+		ASSERT_EQ(problems.size(), 1u) << path.ToStdString() << "\n" << Dump(view).CStr();
+		EXPECT_EQ(problems[0].Severity, ESeverity::Warning) << path.ToStdString();
+	}
+	EXPECT_EQ(registry.GetCounters().DeferredGathers, 2u) << "the loadout and the gear table ran on the main thread";
+	registry.ShutDown();
+}
+
+// The main-thread step builds instances of the rows Analyze registered only: a refused row (ROW001) is validated nowhere.
+TEST(DocumentRegistryTest, TheMainThreadStepSkipsTheRowsAnalyzeRefused)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<SGearRow>() };
+	const test::rules::CRulesTree tree("Відхилені рядки");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Data/Gear.frt",
+		"$type: frt.DataTable\n$rowType: DocTest.GearRow\nRows:\n  G1: { Level: 1 }\n  g1: { Level: 120 }\n  9x: { Level: 130 }\n");
+	SProbe& probe = GetProbe();
+	const uint32 before = probe.GearComputes.load();
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	CAssetRegistry registry(MakeDesc(tree, pool));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+	const CRegistryView& view = registry.Live();
+	EXPECT_EQ(GetProblems(view, GearPath, Row001).size(), 2u) << Dump(view).CStr();
+	EXPECT_TRUE(GetProblems(view, GearPath, Data007).empty()) << "the refused rows' levels are past the cap, but no row of theirs exists";
+	EXPECT_EQ(probe.GearComputes.load() - before, 1u) << "G1 alone";
+	EXPECT_EQ(GetIntTag(view, FindRow(view, GearPath, "G1"), "PartCount"), 0);
+	registry.ShutDown();
+}
+
+// TagsPending is never persisted (decision 11): the main-thread step it waits for lives in memory only, so a journal
+// replay after a crash before the step's follow-up must analyze the record again (StaleTags), as a snapshot does.
+TEST(DocumentRegistryTest, ATagsPendingRecordIsJournaledStaleTags)
+{
+	SRegistryDelta delta;
+	SRecordUpsert& record = delta.RecordUpserts.emplace_back();
+	record.FileMountPath = FString(GearPath);
+	record.Guid = MakeProvisionalGuid(GearPath);
+	record.Type = reflect::core_types::Get().DataTable;
+	record.AssetType = EAssetTypeIndex::DataTable;
+	record.Importer = FString("Document");
+	record.Flags = ERecordFlags::TagsPending | ERecordFlags::Primary;
+	SSubEntryDecl& row = record.SubEntries.emplace_back();
+	row.Label = FString("G1");
+	row.SubId = MakeSubId("row:G1");
+	row.Type = reflect::core_types::Get().Unknown;
+	row.Flags = ERecordFlags::TagsPending | ERecordFlags::PinnedId;
+	std::vector<uint8> bytes;
+	EncodeRegistryDelta(delta, bytes);
+	const std::optional<SRegistryDelta> decoded = DecodeRegistryDelta(bytes);
+	ASSERT_TRUE(decoded.has_value());
+	ASSERT_EQ(decoded->RecordUpserts.size(), 1u);
+	const SRecordUpsert& read = decoded->RecordUpserts[0];
+	EXPECT_EQ(read.Flags, ERecordFlags::StaleTags | ERecordFlags::Primary);
+	ASSERT_EQ(read.SubEntries.size(), 1u);
+	EXPECT_EQ(read.SubEntries[0].Flags, ERecordFlags::StaleTags | ERecordFlags::PinnedId);
 }

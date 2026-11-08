@@ -321,6 +321,18 @@ TEST(DocumentModuleTest, UnloadingTheTestGameWithDocumentAnalyzeJobsInFlightComm
 	desc.AnalyzeBatchFiles = 1u;      // the rifle's job alone blocks
 	desc.FrameBudgetMs = 0.0;         // one delta a Pump: every committed state of the rifle is seen
 	CAssetRegistry registry(std::move(desc));
+	// Destroyed before the registry on every exit, a failed ASSERT's included: a job still blocked in the module is let
+	// go, so the registry's shut-down never waits for it (the run fails instead of hanging).
+	struct SGateGuard
+	{
+		SModuleGate& Gate;
+		~SGateGuard ()
+		{
+			GBlock = nullptr;
+			GGate = nullptr;
+			Gate.Release.store(true);
+		}
+	} gateGuard { gate };
 	registry.SetAnalyzeHookForTest(&BlockRifleInModule);
 	registry.Start();
 
@@ -409,7 +421,10 @@ TEST(DocumentModuleTest, ASnapshotOfDocumentsLoadsByNameInAProcessWhoseTypeIdsMo
 	EXPECT_TRUE(insert.Output.View().Contains("analyzed=0")) << insert.Output.CStr();
 	EXPECT_EQ(ReadText(root / "insert.txt"), baseDump) << "tags, edges and type names equal";
 
-	// renamed: the records survive through FormerTypeNames (the tag schema hash holds no type names: no re-gather).
+	// renamed: the records survive through FormerTypeNames (the tag schema hash holds no type names: no re-gather). The
+	// dumps are equal flags included: a record decoded through a FormerTypeName is not marked LoadedThroughRedirect yet
+	// (the snapshot and journal decoders are not H5's; an open issue for K5's is:redirected). When they mark it, this
+	// expectation changes with them.
 	restore();
 	const test::SProcessResult renamed = run("renamed");
 	ASSERT_EQ(renamed.ExitCode, 0) << renamed.Output.CStr() << renamed.Errors.CStr();

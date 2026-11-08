@@ -461,7 +461,9 @@ struct SDeferredGather
 	reflect::TypeId Type = reflect::InvalidTypeId;
 	reflect::TypeId RowType = reflect::InvalidTypeId;
 	std::shared_ptr<const reflect::CDataTree> Tree;
+	std::shared_ptr<const SScanScope> Scope;   // its folder's rules (the validators' problems take its Validation overrides)
 	uint64 Epoch = 0u;
+	uint64 Generation = 0u;                    // the registry's serial when queued: a newer item of the path supersedes it
 };
 
 // One analyzed file's delta: its file row (the stat the scan saw, the hash when Analyze computed one), record and
@@ -568,7 +570,7 @@ SAnalyzeOutcome RunAnalyze (std::vector<SAnalyzeRequest>& Requests, const CRules
 		std::optional<SDeferredGather> deferred;
 		if (result.bComputedTagsDeferred && result.DeferredTree != nullptr && bTypeIncluded)
 		{
-			deferred = SDeferredGather { request.Path, result.Type, result.DeferredRowType, std::move(result.DeferredTree), 0u };
+			deferred = SDeferredGather { request.Path, result.Type, result.DeferredRowType, std::move(result.DeferredTree), request.Scope };
 		}
 		if (meta != nullptr)
 		{
@@ -2979,23 +2981,30 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		return HasDeferredWork() && !bCommitsPaused && !bLoading && State != EScanState::NotStarted && State != EScanState::ShutDown;
 	}
 
+	// Whether Item is its path's newest step: a newer result of the file supersedes it, with no search of the queue.
+	[[nodiscard]] bool IsLatestDeferred (const SDeferredGather& Item) const
+	{
+		const auto it = DeferredLatest.find(Item.Path);
+		return it != DeferredLatest.end() && it->second == Item.Generation;
+	}
+
+	// Item is done with (published or dropped): its path waits for nothing, unless a newer item came since.
+	void RetireDeferred (const SDeferredGather& Item)
+	{
+		if (const auto it = DeferredLatest.find(Item.Path); it != DeferredLatest.end() && it->second == Item.Generation)
+		{
+			DeferredLatest.erase(it);
+		}
+	}
+
 	void QueueDeferred (std::vector<SDeferredGather>&& Items, uint64 Epoch)
 	{
 		for (SDeferredGather& item : Items)
 		{
-			ForgetDeferred(item.Path.View());
 			item.Epoch = Epoch;
+			item.Generation = ++DeferredSerial;
+			DeferredLatest.insert_or_assign(item.Path, item.Generation);
 			DeferredGathers.push_back(std::move(item));
-		}
-	}
-
-	void ForgetDeferred (FStringView Path)
-	{
-		std::erase_if(DeferredGathers, [Path] (const SDeferredGather& Item) { return Item.Path == Path; });
-		std::erase_if(DeferredDroppedInRelease, [Path] (const SDeferredGather& Item) { return Item.Path == Path; });
-		if (DeferredCurrent.has_value() && DeferredCurrent->Item.Path == Path)
-		{
-			DeferredCurrent.reset();
 		}
 	}
 
@@ -3004,17 +3013,23 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		const uint64 epoch = Pool.GetEpoch();
 		if (DeferredCurrent.has_value() && DeferredCurrent->Item.Epoch < epoch)
 		{
-			DeferredDroppedInRelease.push_back(std::move(DeferredCurrent->Item));
+			if (IsLatestDeferred(DeferredCurrent->Item))
+			{
+				DeferredDroppedInRelease.push_back(std::move(DeferredCurrent->Item));
+				++Counters.DeferredDropped;
+			}
 			DeferredCurrent.reset();
-			++Counters.DeferredDropped;
 		}
 		for (auto it = DeferredGathers.begin(); it != DeferredGathers.end();)
 		{
 			if (it->Epoch < epoch)
 			{
-				DeferredDroppedInRelease.push_back(std::move(*it));
+				if (IsLatestDeferred(*it))
+				{
+					DeferredDroppedInRelease.push_back(std::move(*it));
+					++Counters.DeferredDropped;
+				}
 				it = DeferredGathers.erase(it);
-				++Counters.DeferredDropped;
 				continue;
 			}
 			++it;
@@ -3053,16 +3068,18 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 
 	bool BeginDeferred (SDeferredGather&& Item)
 	{
-		if (!FindWaitingRecord(Item).has_value())
+		if (!IsLatestDeferred(Item))
 		{
-			return false;
+			return false;   // superseded: the newer item runs (or ran) instead
 		}
+		const std::optional<SRecordId> record = FindWaitingRecord(Item);
 		FStringView mountName;
 		FStringView relative;
-		const SMount* mount = SplitMountPath(Item.Path.View(), mountName, relative) ? Mounts->Find(mountName) : nullptr;
+		const SMount* mount = record.has_value() && SplitMountPath(Item.Path.View(), mountName, relative) ? Mounts->Find(mountName) : nullptr;
 		std::optional<SAnalyzeInput> input = mount != nullptr ? SAnalyzeInput::FromMount(*mount, Item.Path.View()) : std::nullopt;
 		if (!input.has_value())
 		{
+			RetireDeferred(Item);
 			return false;
 		}
 		SDeferredRun& run = DeferredCurrent.emplace();
@@ -3070,6 +3087,18 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		run.Input = std::move(*input);
 		if (run.Item.RowType != reflect::InvalidTypeId)
 		{
+			// Only the rows Analyze registered (the record's sub-entries of the row type): a row the gatherer refused
+			// (ROW001, no map) gets no instance and no validator, as on a worker.
+			const CRegistryView& view = Store->Live();
+			TStringMap<uint8> registered;
+			view.ForEachSubEntry(*record, [&] (SRecordId Sub)
+			{
+				SAssetData data;
+				if (view.GetRecord(Sub, data) && data.Type == run.Item.RowType)
+				{
+					registered.try_emplace(std::move(data.Name), uint8 { 1u });
+				}
+			});
 			const reflect::HDataNode root = run.Item.Tree->GetRoot();
 			if (const reflect::HDataNode defaults = root.FindChild("Defaults"); defaults.IsMap() && defaults.GetCount() != 0u)
 			{
@@ -3077,7 +3106,13 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			}
 			if (const reflect::HDataNode rows = root.FindChild("Rows"); rows.IsMap())
 			{
-				run.Rows.assign(rows.GetChildren().begin(), rows.GetChildren().end());
+				for (const reflect::SDataChild& row : rows.GetChildren())
+				{
+					if (registered.find(FString(row.Key)) != registered.end())
+					{
+						run.Rows.push_back(row);
+					}
+				}
 			}
 			run.RowTags.resize(run.Rows.size());
 		}
@@ -3101,7 +3136,11 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		validation::RunValidators(Type, instance.Get(), &lookup, Prefix, Run.Input, Run.Diagnostics);
 	}
 
-	// Runs the waiting steps for about BudgetMs (< 0: until none waits), at least one row or object per call.
+	/**
+	 * Runs the waiting steps for about BudgetMs (< 0: until none waits), at least one row or object per call. The records
+	 * finished in one call go into one follow-up delta, committed as the call ends: one journal append and one published
+	 * view per slice, not per record.
+	 */
 	void RunDeferredSlice (double BudgetMs)
 	{
 		if (bLoading || State == EScanState::NotStarted || State == EScanState::ShutDown)
@@ -3110,6 +3149,14 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		const uint64 start = platform::ReadTimestamp();
 		const auto spent = [&] { return BudgetMs >= 0.0 && MillisecondsSince(start) >= BudgetMs; };
+		SRegistryDelta batch;
+		RunDeferredSteps(spent, batch);
+		CommitDelta(std::move(batch));
+	}
+
+	void RunDeferredSteps (TFunctionRef<bool ()> Spent, SRegistryDelta& Batch)
+	{
+		bool bDidOne = false;   // at least one row or object per call, also when a table resumes mid-way
 		while (HasDeferredWork())
 		{
 			if (!DeferredCurrent.has_value())
@@ -3122,17 +3169,23 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				}
 			}
 			SDeferredRun& run = *DeferredCurrent;
+			if (!IsLatestDeferred(run.Item))
+			{
+				DeferredCurrent.reset();   // a newer result of the file came while this step was under way
+				continue;
+			}
 			if (run.Item.RowType == reflect::InvalidTypeId)
 			{
 				const reflect::HDataNode layers[] = { run.Item.Tree->GetRoot() };
 				RunDeferredObject(run, run.Item.Type, layers, FStringView(), run.Tags);
+				bDidOne = true;
 			}
 			else
 			{
 				FString prefix;
 				for (; run.Next < run.Rows.size(); ++run.Next)
 				{
-					if (run.Next != 0u && spent())
+					if (bDidOne && Spent())
 					{
 						return;
 					}
@@ -3150,18 +3203,22 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 					prefix = "Rows.";
 					prefix += row.Key;
 					RunDeferredObject(run, run.Item.RowType, std::span<const reflect::HDataNode>(layers, count), prefix.View(), run.RowTags[run.Next]);
+					bDidOne = true;
 				}
 			}
-			PublishDeferred(run);
+			PublishDeferred(run, Batch);
+			RetireDeferred(run.Item);
 			DeferredCurrent.reset();
-			if (spent())
+			if (Spent())
 			{
 				return;
 			}
 		}
 	}
 
-	void PublishDeferred (SDeferredRun& Run)
+	// Run's follow-up, appended to Batch: the record as the view holds it with the computed tags and without
+	// TagsPending, and the file's Analyze problems with the validators' (under its folder's Validation overrides).
+	void PublishDeferred (SDeferredRun& Run, SRegistryDelta& Batch)
 	{
 		const std::optional<SRecordId> record = FindWaitingRecord(Run.Item);
 		if (!record.has_value())
@@ -3181,8 +3238,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				});
 			});
 		};
-		SRegistryDelta delta;
-		SRecordUpsert& upsert = delta.RecordUpserts.emplace_back(MakeRecordUpsertFromView(view, *record));
+		SRecordUpsert& upsert = Batch.RecordUpserts.emplace_back(MakeRecordUpsertFromView(view, *record));
 		upsert.Flags = upsert.Flags & ~ERecordFlags::TagsPending;
 		if (Run.Item.RowType == reflect::InvalidTypeId)
 		{
@@ -3212,7 +3268,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		if (!Run.Diagnostics.empty())
 		{
-			SProblemsSet& problems = delta.Problems.emplace_back();
+			SProblemsSet& problems = Batch.Problems.emplace_back();
 			problems.Subject = Run.Item.Path;
 			problems.Source = EProblemSource::Analyze;
 			view.ForEachDiagnosticAt(Run.Item.Path.View(), [&] (EProblemSource Source, const SDiagnostic& Diagnostic)
@@ -3225,23 +3281,29 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			for (SDiagnostic& diagnostic : Run.Diagnostics)
 			{
 				diagnostic.Subject = Run.Item.Path;
+				if (Run.Item.Scope != nullptr)
+				{
+					Rules->ApplyValidation(*Run.Item.Scope, diagnostic);   // as RunAnalyze does for a worker's problems
+				}
 				problems.Diagnostics.push_back(std::move(diagnostic));
 			}
 		}
-		CommitDelta(std::move(delta));
 		++Counters.DeferredGathers;
 	}
 
-	// The records of documents whose type no process registered when they were analyzed (Schemaless | StaleTags from the
-	// Document importer): a module load may have brought their types, so their folders are scanned again.
+	/**
+	 * The documents that wait for a type: analyzed while no process registered it (Schemaless | StaleTags from the
+	 * Document importer), or kept with their tags while a module release left their type a stub (StaleTags from
+	 * MarkTypesStale). A module load may have brought their types, so their folders are scanned again (the scan analyzes
+	 * those whose types are bound now).
+	 */
 	void AppendWaitingDocuments (std::vector<FString>& Files) const
 	{
 		const CRegistryView& view = Store->Live();
 		view.ForEachRecord([&] (SRecordId Record)
 		{
 			SAssetData data;
-			if (view.GetImporterName(Record) == "Document" && view.GetRecord(Record, data)
-				&& HasAnyFlags(data.Flags, ERecordFlags::StaleTags) && HasAnyFlags(data.Flags, ERecordFlags::Schemaless))
+			if (view.GetImporterName(Record) == "Document" && view.GetRecord(Record, data) && HasAnyFlags(data.Flags, ERecordFlags::StaleTags))
 			{
 				Files.push_back(std::move(data.MountPath));
 			}
@@ -3282,13 +3344,15 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		LastCommitTimestamp = platform::ReadTimestamp();
 	}
 
-	void CommitQueued (bool bUnbounded)
+	// Returns whether it committed anything.
+	bool CommitQueued (bool bUnbounded)
 	{
 		if (bCommitsPaused)
 		{
-			return;   // a module barrier is running (Gate .. AfterUnload)
+			return false;   // a module barrier is running (Gate .. AfterUnload)
 		}
 		const uint64 start = platform::ReadTimestamp();
+		const bool bAny = !Queue.empty();
 		while (!Queue.empty())
 		{
 			SQueuedDelta item = std::move(Queue.front());
@@ -3323,6 +3387,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				break;
 			}
 		}
+		return bAny;
 	}
 
 	/**
@@ -3389,10 +3454,22 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		SubmitDueRetries();
 		StartPasses();
-		CommitQueued(bUnbounded);
-		if (!bCommitsPaused)
+		const uint64 frameStart = platform::ReadTimestamp();
+		const bool bCommitted = CommitQueued(bUnbounded);
+		if (!bCommitsPaused && HasDeferredWork())
 		{
-			RunDeferredSlice(DeferredSliceMs);
+			// The main-thread step takes what the frame's commit budget left, at most DeferredSliceMs (the per-frame gates
+			// count both), and nothing when the commits used it all, so they go first. A frame that committed nothing
+			// still runs one row, so that a FrameBudgetMs of 0 makes progress.
+			const double remaining = Desc.FrameBudgetMs - MillisecondsSince(frameStart);
+			if (bUnbounded)
+			{
+				RunDeferredSlice(DeferredSliceMs);
+			}
+			else if (remaining > 0.0 || !bCommitted)
+			{
+				RunDeferredSlice(std::clamp(remaining, 0.0, DeferredSliceMs));
+			}
 		}
 		StartPasses();
 		if (Repairs != nullptr && Desc.Lifecycle->bLive && State == EScanState::Ready && !bStopping)
@@ -3784,6 +3861,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	std::deque<SDeferredGather> DeferredGathers;
 	std::vector<SDeferredGather> DeferredDroppedInRelease;
 	std::optional<SDeferredRun> DeferredCurrent;
+	TStringMap<uint64> DeferredLatest;   // each waiting path's newest SDeferredGather::Generation
+	uint64 DeferredSerial = 0u;
 
 	// Last, so it goes first: it holds this registry as its host.
 	std::unique_ptr<CAssetRepairs> Repairs;
