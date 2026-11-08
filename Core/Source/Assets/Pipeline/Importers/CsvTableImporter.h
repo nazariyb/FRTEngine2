@@ -19,17 +19,19 @@
  * DecimalSeparator, KeyColumn (empty: the first column) and RowType, all four Analyze-relevant, so editing one in the
  * meta or a rule re-analyzes exactly the files it applies to.
  *
- * 1. Read the file whole, hashing it in the same pass (ReadWholeFileHashed). A UTF-16 file is transcoded; anything else
- *    is read as it is stored, so the codec sees (and warns about) a UTF-8 byte order mark; text that is not UTF-8 is a
- *    DATA008 error and no rows.
+ * 1. Read the file whole, hashing it in the same pass (ReadWholeFileHashed). A UTF-16 file is transcoded with a DATA008
+ *    warning; anything else is read as it is stored, so the codec sees (and warns about) a UTF-8 byte order mark; text
+ *    that is not UTF-8 is a DATA008 error and no rows. A Delimiter or DecimalSeparator the codec cannot read with, and a
+ *    KeyColumn the header lacks, are DATA008 errors at their setting (FieldPath Settings.<field>).
  * 2. The row type: RowType must name a registered type of role TableRow (or one of its FormerTypeNames: the record is
  *    LoadedThroughRedirect), else TYPE001 at Settings.RowType and the rows are gathered schema-free (Schemaless;
- *    StaleTags too for a name no module registered yet, so that a module load that registers it analyzes the file
- *    again). A table whose type frt.DataTable the Types filter excludes is registered without being read further.
+ *    StaleTags too for a name no module registered yet: the folder's next scan analyzes the file again. The registry's
+ *    module-load rescan, AppendWaitingDocuments, takes Document records only so far, so a module load alone does not.) A table whose type frt.DataTable the Types filter excludes is registered without being read further.
  * 3. The one CSV codec (Reflect/Csv.h) reads the text into the `.frt` table shape, `Rows: { key: { column: cell } }`, with
  *    its DATA008 and ROW001 problems at their cells' lines and columns.
  * 4. Columns map to the row type's fields by serialized name (MapCsvColumns): a field's name or one of its FormerNames,
- *    a dotted column (`Recoil.Pitch`) for a field of a nested struct, at any depth. A column whose field a cell cannot
+ *    a dotted column (`Recoil.Pitch`) for a field of a nested struct, at any depth; the mapped tree spells each field by
+ *    its current name. A second column of a field already mapped (by another spelling) is TYPE003. A column whose field a cell cannot
  *    hold - an array, a keyed array, a string map, a struct without a field named, a flag set, a custom value - is
  *    DATA006 (use a `.frt` table); a column that names no field is TYPE003. Each is reported once, at its header cell,
  *    and its cells are not read. A missing column, and an empty cell, mean "default".

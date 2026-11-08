@@ -7,6 +7,11 @@
 // - a CSV is read by the one codec, its columns mapped to the row type's fields by serialized name (dotted columns into
 //   nested structs; DATA006 for a column a cell cannot hold, TYPE003 for one that names no field, each once), and gathered
 //   by the one GatherFromTree, so a CSV and an equal `.frt` table give the same rows, ids, tags and edges;
+//   a second column of a field already mapped (another spelling) is TYPE003, and both spellings of a struct meet in one;
+// - every §3.6 format problem reaches the record as DATA008 (ROW001 for keys) with Subject and File, a UTF-16 file
+//   included; a setting the codec cannot read with is reported at the setting (Settings.<field>), not at the CSV;
+// - a String setting's empty default can be written in a rule and in a meta; a settings default is written as the rules
+//   engine normalises the same value (a float by its own shortest spelling; UInt64 is no setting kind);
 // - the RowType setting routes the table (TYPE001 otherwise, rows gathered schema-free), a row renamed in the meta keeps
 //   its id, the table is primary under its first-dot stem;
 // - in the registry, a meta edit of RowType or KeyColumn re-analyzes exactly that CSV, a folder rule that changes one CSV's
@@ -38,6 +43,7 @@
 #include "Containers/Array.h"
 #include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
+#include "Reflect/DataTreeYaml.h"
 #include "Reflect/ReflectMacros.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -111,7 +117,7 @@ FRT_REFLECT_STRUCT(csvtest::SGunRow, meta::TableRow)
 	FRT_FIELD(Silenced)
 	FRT_FIELD(Grade)
 	FRT_FIELD(Caliber)
-	FRT_FIELD(Recoil)
+	FRT_FIELD(Recoil, meta::FormerNames("Kick"))
 	FRT_FIELD(Charges)
 	FRT_FIELD(Icon)
 	FRT_FIELD(Next)
@@ -662,6 +668,240 @@ TEST(CsvTableImporterTest, FormatAndKeyProblemsKeepTheirCodesAndAKeyIsReportedOn
 	EXPECT_EQ(WithCode(wide, Data008)[0]->FieldPath, "Settings.Delimiter");
 }
 
+TEST(CsvTableImporterTest, ASettingTheCodecCannotReadWithIsReportedAtTheSetting)
+{
+	// The problem is in the meta or the rule, so the problems panel points there (FieldPath Settings.<field>), not at line 0
+	// of the CSV with no field.
+	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	const CImporterTree tree("Налаштування CSV");
+	tree.Write("Data/Plain.csv", "Key,Damage\nA,1\n");
+	const auto expectAt = [&] (const SAnalyzeResult& Result, FStringView FieldPath)
+	{
+		EXPECT_EQ(Result.Status, EImportStatus::AnalyzeFailed) << FieldPath.ToStdString();
+		const std::vector<const SDiagnostic*> found = WithCode(Result, Data008);
+		ASSERT_EQ(found.size(), 1u) << Describe(Result).CStr();
+		EXPECT_EQ(found[0]->Severity, ESeverity::Error);
+		EXPECT_EQ(found[0]->FieldPath, FieldPath) << Describe(Result).CStr();
+		EXPECT_EQ(found[0]->Subject, "/Project/Data/Plain.csv");
+	};
+	expectAt(AnalyzeCsv(tree, "Data/Plain.csv", { { "RowType", "DocTest.AmmoRow" }, { "DecimalSeparator", ";" } }), "Settings.DecimalSeparator");
+	expectAt(AnalyzeCsv(tree, "Data/Plain.csv", { { "RowType", "DocTest.AmmoRow" }, { "DecimalSeparator", "," } }), "Settings.Delimiter");
+	expectAt(AnalyzeCsv(tree, "Data/Plain.csv", { { "RowType", "DocTest.AmmoRow" }, { "Delimiter", "\"" } }), "Settings.Delimiter");
+	const SAnalyzeResult key = AnalyzeCsv(tree, "Data/Plain.csv", { { "RowType", "DocTest.AmmoRow" }, { "KeyColumn", "Id" } });
+	expectAt(key, "Settings.KeyColumn");
+	ASSERT_FALSE(key.Diagnostics.empty());
+	EXPECT_TRUE(key.Diagnostics[0].Message.Contains("Id")) << Describe(key).CStr();
+}
+
+TEST(CsvTableImporterTest, AUtf16FileIsReadWithAWarningAndAnOddOneIsAFormatError)
+{
+	// Excel's "Unicode Text" export is UTF-16 with a byte order mark: transcoded and read, with the DATA008 warning a UTF-8
+	// byte order mark gets too. An odd number of bytes after that mark is no text: DATA008, no table.
+	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	const CImporterTree tree("UTF-16 CSV");
+	std::vector<uint8> wide = { 0xFFu, 0xFEu };
+	for (const char ch : FStringView("Key,Damage\r\nA,7\r\n"))
+	{
+		wide.push_back(static_cast<uint8>(ch));
+		wide.push_back(0u);
+	}
+	tree.WriteBinary("Data/Wide.csv", wide);
+	const SAnalyzeResult result = AnalyzeCsv(tree, "Data/Wide.csv", { { "RowType", "DocTest.AmmoRow" } });
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << Describe(result).CStr();
+	const std::vector<const SDiagnostic*> warnings = WithCode(result, Data008);
+	ASSERT_EQ(warnings.size(), 1u) << Describe(result).CStr();
+	EXPECT_EQ(warnings[0]->Severity, ESeverity::Warning);
+	EXPECT_TRUE(warnings[0]->Message.Contains("UTF-16")) << warnings[0]->Message.CStr();
+	EXPECT_EQ(warnings[0]->Subject, "/Project/Data/Wide.csv");
+	const SSubEntryDecl* row = test::importers::FindSubEntry(result, "A");
+	ASSERT_NE(row, nullptr) << Describe(result).CStr();
+	EXPECT_EQ(FindTag(*row, "Damage")->Value.AsInt64(), 7);
+
+	wide.pop_back();
+	tree.WriteBinary("Data/Odd.csv", wide);
+	const SAnalyzeResult odd = AnalyzeCsv(tree, "Data/Odd.csv", { { "RowType", "DocTest.AmmoRow" } });
+	EXPECT_EQ(odd.Status, EImportStatus::AnalyzeFailed);
+	EXPECT_EQ(test::importers::CountDiagnostics(odd, ESeverity::Error, Data008), 1u) << Describe(odd).CStr();
+	EXPECT_EQ(test::importers::CountDiagnostics(odd, ESeverity::Error, 0u), 0u) << Describe(odd).CStr();
+}
+
+TEST(CsvTableImporterTest, EveryFormatProblemOfTheCodecReachesTheRecordAtItsCell)
+{
+	// The codec's §3.6 checks through the importer: a decimal comma under '.', a quote inside an unquoted cell, a quoted
+	// cell left open, a key in Excel's scientific notation, a numeric key Excel stripped of its leading zeros and a header
+	// delimited by another character. Each is a DATA008 warning at its cell, with the record's Subject and File.
+	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	const CImporterTree tree("Excel CSV");
+	tree.Write("Data/Excel.csv",
+		"Key,Damage,Penetration,Caliber\n"
+		"0042,1,\"0,5\",9\"mm\n"
+		"1.23E+15,2,,x\n"
+		"7,3,,y\n"
+		"0007,4,,\"12ga\n");
+	const SAnalyzeResult result = AnalyzeCsv(tree, "Data/Excel.csv", { { "RowType", "DocTest.AmmoRow" } });
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << Describe(result).CStr();
+	const auto warningAt = [&] (uint32 Line, FStringView Needle) -> const SDiagnostic*
+	{
+		for (const SDiagnostic& diagnostic : result.Diagnostics)
+		{
+			if (diagnostic.Code == Data008 && diagnostic.Line == Line && diagnostic.Message.Contains(Needle))
+			{
+				return &diagnostic;
+			}
+		}
+		return nullptr;
+	};
+	struct SExpected
+	{
+		uint32 Line;
+		FStringView Needle;
+		FStringView FieldPath;   // empty: the codec names no field
+	};
+	const SExpected expected[] = {
+		{ 2u, "DecimalSeparator", "Rows.0042.Penetration" },
+		{ 2u, "a quote inside an unquoted cell", "" },
+		{ 3u, "scientific notation", "Rows.1.23E+15" },
+		{ 4u, "leading zeros", "Rows.7" },
+		{ 5u, "still open", "" },
+	};
+	for (const SExpected& e : expected)
+	{
+		const SDiagnostic* diagnostic = warningAt(e.Line, e.Needle);
+		ASSERT_NE(diagnostic, nullptr) << e.Needle.ToStdString() << "\n" << Describe(result).CStr();
+		EXPECT_EQ(diagnostic->Severity, ESeverity::Warning) << e.Needle.ToStdString();
+		EXPECT_EQ(diagnostic->Subject, "/Project/Data/Excel.csv") << e.Needle.ToStdString();
+		EXPECT_EQ(diagnostic->File, "Content/Data/Excel.csv") << e.Needle.ToStdString();
+		EXPECT_GT(diagnostic->Column, 0u) << e.Needle.ToStdString();
+		if (!e.FieldPath.IsEmpty())
+		{
+			EXPECT_EQ(diagnostic->FieldPath, e.FieldPath) << e.Needle.ToStdString();
+		}
+	}
+
+	tree.Write("Data/Semicolons.csv", "Key;Damage\nA;1\n");
+	const SAnalyzeResult semicolons = AnalyzeCsv(tree, "Data/Semicolons.csv", { { "RowType", "DocTest.AmmoRow" } });
+	ASSERT_EQ(semicolons.Status, EImportStatus::Analyzed) << Describe(semicolons).CStr();
+	const std::vector<const SDiagnostic*> header = WithCode(semicolons, Data008);
+	ASSERT_EQ(header.size(), 1u) << Describe(semicolons).CStr();
+	EXPECT_EQ(header[0]->Severity, ESeverity::Warning);
+	EXPECT_EQ(header[0]->Line, 1u);
+	EXPECT_TRUE(header[0]->Message.Contains("';'")) << header[0]->Message.CStr();
+	EXPECT_EQ(header[0]->Subject, "/Project/Data/Semicolons.csv");
+	EXPECT_EQ(header[0]->File, "Content/Data/Semicolons.csv");
+}
+
+TEST(CsvTableImporterTest, ASecondColumnOfAFieldIsReportedAndBothSpellingsOfAStructMeet)
+{
+	// Damage's FormerName Dmg after Damage itself is a second column of one field: TYPE003 at its header cell, and the
+	// Damage column's value stands. Recoil.Pitch and Kick.Yaw (Kick is Recoil's FormerName) fill one struct.
+	const test::CScopedTestTypes types { test::TypeDescOf<csvtest::SGunRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const CImporterTree tree("Повтор стовпця");
+	tree.Write("Data/Guns.csv", "Id,Damage,Dmg,Recoil.Pitch,Kick.Yaw\nRifle,24,99,2.5,-1.5\n");
+	const SAnalyzeResult result = AnalyzeCsv(tree, "Data/Guns.csv", { { "RowType", "CsvTest.GunRow" } });
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << Describe(result).CStr();
+	const std::vector<const SDiagnostic*> repeats = WithCode(result, Type003);
+	ASSERT_EQ(repeats.size(), 1u) << Describe(result).CStr();
+	EXPECT_EQ(repeats[0]->FieldPath, "Dmg");
+	EXPECT_EQ(repeats[0]->Line, 1u);
+	EXPECT_EQ(repeats[0]->Column, 11u);
+	EXPECT_TRUE(repeats[0]->Message.Contains("repeats the column of field Damage")) << repeats[0]->Message.CStr();
+	EXPECT_TRUE(result.bThroughRedirect) << "Kick.Yaw named Recoil by its former name";
+
+	const SSubEntryDecl* rifle = test::importers::FindSubEntry(result, "Rifle");
+	ASSERT_NE(rifle, nullptr) << Describe(result).CStr();
+	EXPECT_EQ(FindTag(*rifle, "Damage")->Value.AsInt64(), 24);
+	EXPECT_EQ(FindTag(*rifle, "Recoil.Pitch")->Value.AsDouble(), 2.5);
+	EXPECT_EQ(FindTag(*rifle, "Recoil.Yaw")->Value.AsDouble(), -1.5) << "the former spelling's cell is read, not dropped";
+}
+
+TEST(CsvTableImporterTest, AnEmptyStringSettingIsItsDefaultInARuleAndInAMeta)
+{
+	// KeyColumn's default is "" (the first column). A rule can write it back, and so can a meta below a rule that set it:
+	// both resolve, and hash, as a file no rule gave a KeyColumn.
+	const test::rules::CRulesTree tree("Порожній ключ");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\nRules:\n"
+		"  - { Match: \"Keyed/Reset*.csv\", For: DataTable.Csv, Settings: { KeyColumn: \"\" } }\n"   // the first rule that sets a field wins
+		"  - { Match: \"Keyed/*.csv\", Importer: DataTable.Csv, Settings: { KeyColumn: Id } }\n"
+		"  - { Match: \"Plain/*.csv\", Importer: DataTable.Csv }\n");
+	const CMountTable mounts = tree.Resolve();
+	CRulesEngine engine(mounts, {});
+	std::vector<SDiagnostic> diagnostics;
+	const std::shared_ptr<const SScanScope> scope = engine.OpenScope("/Project", diagnostics);
+	ASSERT_NE(scope, nullptr);
+	EXPECT_TRUE(diagnostics.empty()) << test::rules::DescribeDiagnostics(diagnostics).CStr();
+	const auto resolve = [&] (FStringView File, FStringView Meta)
+	{
+		SMetaParseResult parsed;
+		ParseMeta(FString::Format("FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n{}", Meta), parsed);
+		EXPECT_EQ(parsed.State, EMetaParseState::Ok) << Meta.ToStdString();
+		SFileFacts facts;
+		facts.Meta = &parsed.Meta;
+		return engine.ResolveFile(*scope, File, facts);
+	};
+	const SEffectiveFileSettings plain = resolve("/Project/Plain/A.csv", "");
+	const SEffectiveFileSettings keyed = resolve("/Project/Keyed/A.csv", "");
+	const SEffectiveFileSettings reset = resolve("/Project/Keyed/ResetA.csv", "");
+	const SEffectiveFileSettings meta = resolve("/Project/Keyed/B.csv", "Settings:\n  KeyColumn: \"\"\n");
+	ASSERT_EQ(plain.Importer, CsvImporter());
+	EXPECT_EQ(FindSettingValue(keyed.Settings, "KeyColumn"), "Id");
+	EXPECT_EQ(FindSettingValue(reset.Settings, "KeyColumn"), "");
+	EXPECT_EQ(FindSettingValue(meta.Settings, "KeyColumn"), "") << "the meta's empty text overrides the rule's Id";
+	EXPECT_NE(keyed.Settings.AnalyzeHash, plain.Settings.AnalyzeHash);
+	EXPECT_EQ(reset.Settings.AnalyzeHash, plain.Settings.AnalyzeHash);
+	EXPECT_EQ(meta.Settings.AnalyzeHash, plain.Settings.AnalyzeHash);
+
+	// `validate` reads a meta's value through the same normalisation: the empty text is a value of KeyColumn.
+	const SSettingsSchema* schema = CsvImporter()->GetSettings();
+	ASSERT_NE(schema, nullptr);
+	reflect::CDataTree value;
+	ASSERT_TRUE(reflect::ParseYaml("KeyColumn: \"\"\n", value));
+	const std::optional<FString> normalised = NormalizeMetaSettingValue(value.GetRoot().FindChild("KeyColumn"),
+		schema->Fields[static_cast<uint32>(FindSettingsField(*schema, "KeyColumn"))]);
+	ASSERT_TRUE(normalised.has_value());
+	EXPECT_EQ(*normalised, "");
+}
+
+TEST(CsvTableImporterTest, ASettingsDefaultIsWrittenAsTheRulesEngineNormalisesTheValue)
+{
+	// A default spelled differently from the same value written in a rule would hash apart (a spurious re-analysis once an
+	// Analyze-relevant setting of that kind exists): a float by its own shortest spelling, never widened to double first.
+	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
+	const auto type = [&registry] (FStringView Name) -> const reflect::STypeInfo&
+	{
+		const reflect::STypeInfo* info = registry.Get(registry.Find(Name).Type);
+		EXPECT_NE(info, nullptr) << Name.ToStdString();
+		return *info;
+	};
+	const float tenth = 0.1f;
+	const double tenthDouble = 0.1;
+	const int8 negative = -3;
+	const uint32 large = 4000000000u;
+	const uint64 huge = 18000000000000000000ull;
+	const bool yes = true;
+	const FString text("x;y");
+	EXPECT_EQ(FormatSettingDefault(type("float"), &tenth), FString("0.1"));
+	EXPECT_EQ(FormatSettingDefault(type("double"), &tenthDouble), FString("0.1"));
+	EXPECT_EQ(FormatSettingDefault(type("int8"), &negative), FString("-3"));
+	EXPECT_EQ(FormatSettingDefault(type("uint32"), &large), FString("4000000000"));
+	EXPECT_FALSE(FormatSettingDefault(type("uint64"), &huge).has_value()) << "a rule's whole number is an int64: no UInt64 setting";
+	EXPECT_EQ(FormatSettingDefault(type("bool"), &yes), FString("true"));
+	EXPECT_EQ(FormatSettingDefault(type("string"), &text), FString("x;y"));
+	const uint8 linear = 1u;
+	const uint8 unnamed = 7u;
+	EXPECT_EQ(FormatSettingDefault(type("frt.TextureColorSpace"), &linear), FString("Linear"));
+	EXPECT_FALSE(FormatSettingDefault(type("frt.TextureColorSpace"), &unnamed).has_value());
+
+	// The rule engine's spelling of "0.1" for a Double setting is the float default's.
+	SSettingsField field;
+	field.Name = "Scale";
+	field.Kind = ETagType::Double;
+	reflect::CDataTree value;
+	ASSERT_TRUE(reflect::ParseYaml("Scale: 0.1\n", value));
+	EXPECT_EQ(NormalizeMetaSettingValue(value.GetRoot().FindChild("Scale"), field), FormatSettingDefault(type("float"), &tenth));
+}
+
 TEST(CsvTableImporterTest, TheRowTypeSettingRoutesTheTable)
 {
 	const test::CScopedTestTypes types { test::TypeDescOf<csvtest::SNewAmmo>(), test::TypeDescOf<test::documents::SAmmoRow>(),
@@ -682,7 +922,8 @@ TEST(CsvTableImporterTest, TheRowTypeSettingRoutesTheTable)
 	EXPECT_EQ(none.PrimaryName, "Ammo") << "the stem ends at the first dot";
 	EXPECT_TRUE(HasAnyFlags(none.Flags, ERecordFlags::Primary));
 
-	// A name no module registered (yet): StaleTags too, so a module load that registers it analyzes the file again.
+	// A name no module registered (yet): StaleTags too, so the folder's next scan analyzes the file again (the registry's
+	// module-load rescan takes Document records only so far).
 	const SAnalyzeResult unknown = AnalyzeCsv(tree, "Ammo.table.csv", { { "RowType", "Game.NotYet" } });
 	ASSERT_EQ(WithCode(unknown, Type001).size(), 1u);
 	EXPECT_TRUE(HasAnyFlags(unknown.Flags, ERecordFlags::Schemaless | ERecordFlags::StaleTags));

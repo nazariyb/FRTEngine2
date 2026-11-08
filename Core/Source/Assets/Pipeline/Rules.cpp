@@ -1015,6 +1015,16 @@ private:
 			}
 			return FString(*value ? "true" : "false");
 		}
+		case ETagType::String:
+		{
+			// A text, the empty one included: it can be a field's default (KeyColumn: "" is "the first column").
+			if (!Node.IsScalar())
+			{
+				ErrorAt(Node, FString::Format("{} must be a text", Field.Name));
+				return std::nullopt;
+			}
+			return FString(Node.GetText());
+		}
 		default:
 		{
 			const std::optional<FStringView> text = ReadText(Node, Field.Name);
@@ -2287,6 +2297,12 @@ std::optional<FString> NormalizeMetaSetting (reflect::HDataNode Node, const SSet
 	{
 		const std::optional<bool> value = Node.AsBool();
 		return value.has_value() ? std::optional<FString>(FString(*value ? "true" : "false")) : std::nullopt;
+	}
+	case ETagType::String:
+	{
+		// The empty text too, as the parser's ReadSettingValue takes it: a String field's default may be empty.
+		const std::optional<FStringView> text = Node.AsText();
+		return text.has_value() ? std::optional<FString>(FString(*text)) : std::nullopt;
 	}
 	default:
 	{

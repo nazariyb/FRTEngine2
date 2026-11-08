@@ -32,11 +32,14 @@ enum class ECellKind : uint8
 };
 
 /**
- * One node of the column plan: the root, a struct a dotted column steps into (Children), or a column (Column >= 0). Keys
- * are spelled as the header spells them (a FormerName too: the gatherer resolves it and flags the record redirected).
+ * One node of the column plan: the root, a struct a dotted column steps into (Children), or a column (Column >= 0). Field
+ * is the field the node resolved to, and Key that field's current name, whichever spelling the header used (a FormerName
+ * flags the record redirected through SCsvMapping::bThroughRedirect), so that two columns naming one field by different
+ * spellings meet in one node and the tree spells every field one way.
  */
 struct SPlanNode
 {
+	const SFieldInfo* Field = nullptr;
 	FString Key;
 	int32 Column = -1;              // into SCsvReadResult::Columns
 	ECellKind Kind = ECellKind::Text;
@@ -176,12 +179,12 @@ void PlanColumn (const CTypeRegistry& Registry, const STypeInfo& RowType, const 
 				}
 				return;
 			}
-			// The struct node of this segment, shared by every column below it.
+			// The struct node of this segment's field, shared by every column below it (by any spelling of the field).
 			uint32 child = 0u;
 			bool bFound = false;
 			for (const uint32 existing : Nodes[parent].Children)
 			{
-				if (Nodes[existing].Column < 0 && Nodes[existing].Key == segment)
+				if (Nodes[existing].Column < 0 && Nodes[existing].Field == field)
 				{
 					child = existing;
 					bFound = true;
@@ -192,7 +195,8 @@ void PlanColumn (const CTypeRegistry& Registry, const STypeInfo& RowType, const 
 			{
 				child = static_cast<uint32>(Nodes.size());
 				SPlanNode& node = Nodes.emplace_back();
-				node.Key = FString(segment);
+				node.Field = field;
+				node.Key = FString(field->Name);
 				node.Line = Column.Line;
 				node.ColumnPos = Column.Column;
 				Nodes[parent].Children.push_back(child);
@@ -217,19 +221,21 @@ void PlanColumn (const CTypeRegistry& Registry, const STypeInfo& RowType, const 
 				"cannot hold: write this table as a .frt document", name, walked, unfit)));
 			return;
 		}
+		// A second column of one field (the codec already dropped a repeated spelling; this is another one, a FormerName).
 		for (const uint32 existing : Nodes[parent].Children)
 		{
-			if (Nodes[existing].Key == segment)
+			if (Nodes[existing].Field == field)
 			{
 				Out.push_back(MakeColumnDiagnostic(ESeverity::Warning, Type003, Column,
-					FString::Format("the column '{}' repeats a column: its cells are not read", name)));
+					FString::Format("the column '{}' repeats the column of field {}: its cells are not read", name, walked)));
 				return;
 			}
 		}
 		bOutFormer = bOutFormer || bAnyFormer;
 		const uint32 leaf = static_cast<uint32>(Nodes.size());
 		SPlanNode& node = Nodes.emplace_back();
-		node.Key = FString(segment);
+		node.Field = field;
+		node.Key = FString(field->Name);
 		node.Column = ColumnIndex;
 		node.Kind = kind;
 		node.Line = Column.Line;
@@ -324,6 +330,14 @@ const STypeInfo* FindBound (FStringView Name, bool& bOutRedirect) noexcept
 	return info;
 }
 
+// A DATA008 error at the settings field Field (the meta or rule to fix, not the CSV): the table is not read.
+void ReportSetting (const SAnalyzeInput& In, SAnalyzeResult& Out, FStringView Field, FString Message)
+{
+	SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, ESeverity::Error, FString::Format("{}: the table is not read", Message), Data008);
+	diagnostic.FieldPath = FString::Format("Settings.{}", Field);
+	Out.Diagnostics.push_back(std::move(diagnostic));
+}
+
 // One character of a settings field (Delimiter, DecimalSeparator), or nullopt with an error in Out.
 std::optional<char> ReadSettingChar (const SResolvedSettings& Settings, FStringView Field, char Default, const SAnalyzeInput& In, SAnalyzeResult& Out)
 {
@@ -336,11 +350,48 @@ std::optional<char> ReadSettingChar (const SResolvedSettings& Settings, FStringV
 	{
 		return text[0];
 	}
-	SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, ESeverity::Error,
-		FString::Format("the setting {} must be one character, not '{}': the table is not read", Field, text), Data008);
-	diagnostic.FieldPath = FString::Format("Settings.{}", Field);
-	Out.Diagnostics.push_back(std::move(diagnostic));
+	ReportSetting(In, Out, Field, FString::Format("the setting {} must be one character, not '{}'", Field, text));
 	return std::nullopt;
+}
+
+/**
+ * The Delimiter and the DecimalSeparator, checked as the codec checks them (ReadCsv refuses the same values) but reported
+ * at the setting that is wrong. False with the error in Out.
+ */
+bool ReadSeparators (const SResolvedSettings& Settings, const SAnalyzeInput& In, SAnalyzeResult& Out, char& OutDelimiter, char& OutDecimal)
+{
+	const std::optional<char> delimiter = ReadSettingChar(Settings, "Delimiter", ',', In, Out);
+	const std::optional<char> decimal = ReadSettingChar(Settings, "DecimalSeparator", '.', In, Out);
+	if (!delimiter.has_value() || !decimal.has_value())
+	{
+		return false;
+	}
+	if (*delimiter == '"' || *delimiter == '\r' || *delimiter == '\n' || *delimiter == '\0')
+	{
+		ReportSetting(In, Out, "Delimiter", FString("the setting Delimiter cannot be a quote or a line break"));
+		return false;
+	}
+	if (*decimal != '.' && *decimal != ',')
+	{
+		ReportSetting(In, Out, "DecimalSeparator", FString::Format("the setting DecimalSeparator is '.' or ',', not '{}'", *decimal));
+		return false;
+	}
+	if (*delimiter == *decimal)
+	{
+		ReportSetting(In, Out, "Delimiter", FString::Format("the settings Delimiter and DecimalSeparator are both '{}' (a file with decimal commas "
+			"is delimited by ';')", *delimiter));
+		return false;
+	}
+	OutDelimiter = *delimiter;
+	OutDecimal = *decimal;
+	return true;
+}
+
+// True when ReadCsv failed for KeyColumn: a name the header (Csv's columns, read before the failure) does not have.
+bool IsKeyColumnMissing (FStringView KeyColumn, const reflect::SCsvReadResult& Csv) noexcept
+{
+	return !KeyColumn.IsEmpty() && !Csv.Columns.empty()
+		&& std::none_of(Csv.Columns.begin(), Csv.Columns.end(), [KeyColumn] (const reflect::SCsvColumn& Column) { return Column.Name.View() == KeyColumn; });
 }
 
 /**
@@ -374,24 +425,40 @@ public:
 		{
 			return true;   // TypeExcluded (the registry flags it): registered, never read further
 		}
-		const std::optional<char> delimiter = ReadSettingChar(Settings, "Delimiter", ',', In, Out);
-		const std::optional<char> decimal = ReadSettingChar(Settings, "DecimalSeparator", '.', In, Out);
-		if (!delimiter.has_value() || !decimal.has_value())
+		char delimiter = ',';
+		char decimal = '.';
+		if (!ReadSeparators(Settings, In, Out, delimiter, decimal))
 		{
 			return false;
 		}
 
-		// The text: UTF-16 transcoded; anything else as stored, so that the codec sees a UTF-8 byte order mark.
+		// The text: UTF-16 (Excel's "Unicode Text") transcoded with a DATA008 warning, as the codec warns about a UTF-8
+		// byte order mark; anything else as stored, so that the codec sees that mark. The bytes go as soon as the text holds
+		// them, so a big table is not held twice.
 		const bool bUtf16 = bytes->size() >= 2u && (((*bytes)[0] == 0xFFu && (*bytes)[1] == 0xFEu) || ((*bytes)[0] == 0xFEu && (*bytes)[1] == 0xFFu));
 		std::optional<FString> text;
 		if (bUtf16)
 		{
+			const size_t before = Out.Diagnostics.size();
 			text = importers::DecodeSourceText(std::move(*bytes), In, Out);
+			for (size_t i = before; i < Out.Diagnostics.size(); ++i)
+			{
+				Out.Diagnostics[i].Code = Out.Diagnostics[i].Code != 0u ? Out.Diagnostics[i].Code : Data008;   // bytes that are no text
+			}
+			if (text.has_value())
+			{
+				SDiagnostic warning = importers::MakeFileDiagnostic(In, ESeverity::Warning,
+					"the file is UTF-16 text; FRT's text files are UTF-8 without a byte order mark (save the CSV as UTF-8)", Data008);
+				warning.Line = 1u;
+				warning.Column = 1u;
+				Out.Diagnostics.push_back(std::move(warning));
+			}
 		}
 		else if (bytes->size() <= 0xFFFFFFFFull)
 		{
 			text = FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())));
 		}
+		bytes.reset();
 		if (!text.has_value())
 		{
 			return false;
@@ -404,11 +471,16 @@ public:
 		}
 
 		reflect::SCsvReadOptions options;
-		options.Delimiter = *delimiter;
-		options.DecimalSeparator = *decimal;
+		options.Delimiter = delimiter;
+		options.DecimalSeparator = decimal;
 		options.KeyColumn = FindSettingValue(Settings, "KeyColumn");
 		reflect::SCsvReadResult csv;
 		const bool bRead = reflect::ReadCsv(text->View(), options, csv);
+		text.reset();   // the codec's tree holds its own copy of every cell
+		if (!bRead && IsKeyColumnMissing(options.KeyColumn, csv) && !csv.Diagnostics.empty())
+		{
+			csv.Diagnostics.back().FieldPath = FString("Settings.KeyColumn");   // the codec's failure, at the setting to fix
+		}
 		const size_t codecDiagnostics = Out.Diagnostics.size() + csv.Diagnostics.size();
 		AppendDiagnostics(std::move(csv.Diagnostics), In, Out);
 		if (!bRead)
@@ -453,7 +525,7 @@ public:
 
 		SCsvMapping mapping;
 		SDiagnostic error;
-		if (!MapCsvColumns(csv, rowType->Id, *decimal, mapping, &error))
+		if (!MapCsvColumns(csv, rowType->Id, decimal, mapping, &error))
 		{
 			Out.Diagnostics.push_back(importers::MakeFileDiagnostic(In, ESeverity::Error,
 				FString::Format("the table could not be mapped to {}: {}", rowType->Name, error.Message), 0u));
@@ -491,12 +563,12 @@ private:
 	 */
 	static void DropRepeatedRowProblems (size_t CodecEnd, SAnalyzeResult& Out)
 	{
-		std::vector<FString> gathered;
+		FStringSet gathered;   // a set: a big table with a poor key column has about as many problems as rows
 		for (size_t i = CodecEnd; i < Out.Diagnostics.size(); ++i)
 		{
 			if (Out.Diagnostics[i].Code == Row001)
 			{
-				gathered.push_back(Out.Diagnostics[i].FieldPath);
+				gathered.insert(Out.Diagnostics[i].FieldPath);
 			}
 		}
 		if (gathered.empty())
@@ -507,7 +579,7 @@ private:
 		std::erase_if(Out.Diagnostics, [&] (const SDiagnostic& Diagnostic)
 		{
 			const bool bCodec = index++ < CodecEnd;
-			return bCodec && Diagnostic.Code == Row001 && std::find(gathered.begin(), gathered.end(), Diagnostic.FieldPath) != gathered.end();
+			return bCodec && Diagnostic.Code == Row001 && gathered.contains(Diagnostic.FieldPath);
 		});
 	}
 

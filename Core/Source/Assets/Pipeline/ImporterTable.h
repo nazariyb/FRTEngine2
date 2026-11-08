@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -8,6 +9,11 @@
 #include "Assets/AssetId.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Containers/String.h"
+
+namespace frt::reflect
+{
+struct STypeInfo;
+}
 
 
 /**
@@ -34,9 +40,9 @@ namespace frt::assets
 /**
  * One field of an importer's settings type, as the rules engine reads and writes it: a view of the reflected field
  * (CTypeRegistry's copy: Name and EnumValues point into registry storage, which lives as long as the process). Kind says
- * how its text is read and written (Enum, Int64 for any integer, Double for float and double, Bool, String); Default
- * is the C++ default as rule-file text ("Srgb", "0", "1", ""); EnumValues are an Enum field's entry names in declaration
- * order; bAnalyzeRelevant is the field's EFieldFlags::AnalyzeRelevant.
+ * how its text is read and written (Enum, Int64 for any integer but UInt64, Double for float and double, Bool, String);
+ * Default is the C++ default as rule-file text (FormatSettingDefault: "Srgb", "0", "1", ""); EnumValues are an Enum
+ * field's entry names in declaration order; bAnalyzeRelevant is the field's EFieldFlags::AnalyzeRelevant.
  */
 struct SSettingsField
 {
@@ -45,13 +51,13 @@ struct SSettingsField
 	FString Default;
 	std::span<const FStringView> EnumValues;
 	bool bAnalyzeRelevant = false;
-	reflect::TypeId Type = reflect::InvalidTypeId;   // the field's reflected type
 };
 
 /**
  * An importer's settings type as GetSettings derives it from the type registry. Name is the first importer of the table
  * that uses it ("Texture", "Model.Gltf", "DataTable.Csv"): rule-file messages, presets and `explain` print it. TypeName
- * is the reflected type's name. One schema per type, so two importers with the same type share the same pointer.
+ * is the reflected type's name and Type its id (what a typed settings instance is built from, M6 Translate). One schema
+ * per type, so two importers with the same type share the same pointer.
  */
 struct SSettingsSchema
 {
@@ -76,8 +82,9 @@ struct SImporterDesc
 	FStringLiteral SettingsType;
 	bool bAvailable;
 
-	// The importer's settings type read from the type registry (one schema per type, built on first use, safe on any
-	// thread); null for an importer without settings, or before RegisterCoreTypes registered the type.
+	// The importer's settings type read from the type registry (one schema per type, built by
+	// RegisterImporterSettingsTypes; a lock-free read on any thread); null for an importer without settings, or before
+	// RegisterCoreTypes ran.
 	[[nodiscard]] FRT_CORE_API const SSettingsSchema* GetSettings () const noexcept;
 
 	// The main record's type for a file this importer reads: MainType, except where one extension decides
@@ -107,9 +114,16 @@ struct SImporterDesc
 [[nodiscard]] FRT_CORE_API int32 FindSettingsField (const SSettingsSchema& Schema, FStringView Name) noexcept;
 
 // Registers the importers' settings types (frt.TextureSettings, frt.GltfSettings, frt.CsvTableSettings and their enums)
-// as Core types. reflect::RegisterCoreTypes calls it last, after every other Core type, so no earlier TypeId moves.
-// Main thread; idempotent.
+// as Core types and builds their schemas (GetSettings). reflect::RegisterCoreTypes calls it last, after every other Core
+// type, so no earlier TypeId moves. A settings type the rules engine cannot read is fatal, in every build. Main thread;
+// idempotent.
 FRT_CORE_API void RegisterImporterSettingsTypes ();
+
+// A settings field's value at Address (a field of Type) as rule-file text, written as the rules engine normalises a
+// value: an enum's entry name, a whole number, a float's or a double's shortest round-trip spelling (FString::FromNumber of
+// the field's own type), true or false, the string itself. nullopt for a kind no setting can have: UInt64 (a rule's
+// whole number is an int64), a container, a struct, a reference, a custom value, or an enum value no entry names.
+[[nodiscard]] FRT_CORE_API std::optional<FString> FormatSettingDefault (const reflect::STypeInfo& Type, const void* Address);
 
 
 // Where an effective value came from (design §3.5.2 "Provenance"): File per the diagnostics convention (the

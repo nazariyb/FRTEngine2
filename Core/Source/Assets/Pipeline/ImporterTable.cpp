@@ -2,10 +2,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
-#include <memory>
-#include <mutex>
 #include <new>
 
 #include "Asserts.h"
@@ -213,8 +213,9 @@ int32 FindClaimedExtension (std::span<const FStringLiteral> Extensions, FStringV
 
 // ---- Settings schemas (GetSettings) ----
 
-// Every settings type's schema, derived once from the type registry and never changed afterwards (Core's types are never
-// released). Fields and EnumValues are separate allocations the schemas' spans point into.
+// Every settings type's schema, derived from the type registry once, by RegisterImporterSettingsTypes on the main thread,
+// and never changed or freed afterwards (Core's types are never released; the store is leaked on purpose, so no reader
+// on a worker races its teardown at exit). Fields and EnumValues are separate allocations the schemas' spans point into.
 struct SSettingsStore
 {
 	std::vector<SSettingsSchema> Schemas;
@@ -222,11 +223,20 @@ struct SSettingsStore
 	std::vector<std::vector<FStringView>> EnumValues;
 };
 
-std::mutex SettingsMutex;
 std::atomic<const SSettingsStore*> PublishedSettings { nullptr };
-std::unique_ptr<SSettingsStore> SettingsOwner;
 
-// The value of an integer field of Kind at Address, widened.
+// A settings type the rules engine cannot read is a bug in Core's declarations, fatal in every build: without it every
+// importer of the type would silently have no settings, and the rules semantics hash would change with it.
+[[noreturn]] void FailSettingsType (FStringView TypeName, FStringView Why)
+{
+	const FString message = FString::Format("FATAL: the importer settings type {} cannot be read by the rules engine: {}\n", TypeName, Why);
+	std::fputs(message.CStr(), stderr);
+	std::fflush(stderr);
+	frt_assert(false);
+	std::abort();
+}
+
+// The value of an integer field of Kind (any integer kind but UInt64) at Address, widened.
 int64 ReadInteger (reflect::EKind Kind, const void* Address) noexcept
 {
 	switch (Kind)
@@ -234,11 +244,10 @@ int64 ReadInteger (reflect::EKind Kind, const void* Address) noexcept
 	case reflect::EKind::Int8: return *static_cast<const int8*>(Address);
 	case reflect::EKind::Int16: return *static_cast<const int16*>(Address);
 	case reflect::EKind::Int32: return *static_cast<const int32*>(Address);
-	case reflect::EKind::Int64: return *static_cast<const int64*>(Address);
 	case reflect::EKind::UInt8: return *static_cast<const uint8*>(Address);
 	case reflect::EKind::UInt16: return *static_cast<const uint16*>(Address);
 	case reflect::EKind::UInt32: return *static_cast<const uint32*>(Address);
-	default: return static_cast<int64>(*static_cast<const uint64*>(Address));
+	default: return *static_cast<const int64*>(Address);
 	}
 }
 
@@ -254,10 +263,22 @@ int64 ReadEnumValue (const reflect::STypeInfo& Enum, const void* Address) noexce
 	}
 }
 
+// How the rules engine reads and writes a setting of Kind (FormatSettingDefault decides which kinds a setting can have).
+ETagType GetSettingKind (reflect::EKind Kind) noexcept
+{
+	switch (Kind)
+	{
+	case reflect::EKind::Enum: return ETagType::Enum;
+	case reflect::EKind::Bool: return ETagType::Bool;
+	case reflect::EKind::Float: case reflect::EKind::Double: return ETagType::Double;
+	case reflect::EKind::String: return ETagType::String;
+	default: return ETagType::Int64;
+	}
+}
+
 /**
- * One settings field of the default instance Object: its kind, its default as rule-file text (written as the rules
- * engine normalises a value: enum names, FString::FromNumber, true/false, the string itself) and an Enum's entry names.
- * False for a kind no setting can have (a container, a struct, a reference, a custom value).
+ * One settings field of the default instance Object: its kind, its default as rule-file text (FormatSettingDefault) and
+ * an Enum's entry names. False for a kind no setting can have.
  */
 bool DescribeSettingsField (const reflect::CTypeRegistry& Registry, const reflect::SFieldInfo& Field, const uint8* Object, SSettingsField& Out,
 	std::vector<FStringView>& OutEnumValues)
@@ -267,59 +288,32 @@ bool DescribeSettingsField (const reflect::CTypeRegistry& Registry, const reflec
 	{
 		return false;
 	}
-	const void* address = Object + Field.Offset;
+	std::optional<FString> text = FormatSettingDefault(*type, Object + Field.Offset);
+	if (!text.has_value())
+	{
+		return false;
+	}
 	Out.Name = Field.Name;
-	Out.Type = Field.Type;
+	Out.Kind = GetSettingKind(type->Kind);
+	Out.Default = std::move(*text);
 	Out.bAnalyzeRelevant = reflect::HasAnyFlags(Field.Flags, reflect::EFieldFlags::AnalyzeRelevant);
-	switch (type->Kind)
+	if (type->Kind == reflect::EKind::Enum)
 	{
-	case reflect::EKind::Enum:
-	{
-		Out.Kind = ETagType::Enum;
-		const int64 value = ReadEnumValue(*type, address);
 		for (const reflect::SEnumEntryInfo& entry : type->EnumEntries)
 		{
 			OutEnumValues.push_back(entry.Name);
-			if (entry.Value == value)
-			{
-				Out.Default = FString(entry.Name);
-			}
 		}
-		return !Out.Default.IsEmpty();
 	}
-	case reflect::EKind::Bool:
-		Out.Kind = ETagType::Bool;
-		Out.Default = FString(*static_cast<const bool*>(address) ? "true" : "false");
-		return true;
-	case reflect::EKind::Int8: case reflect::EKind::Int16: case reflect::EKind::Int32: case reflect::EKind::Int64:
-	case reflect::EKind::UInt8: case reflect::EKind::UInt16: case reflect::EKind::UInt32: case reflect::EKind::UInt64:
-		Out.Kind = ETagType::Int64;
-		Out.Default = FString::FromNumber(ReadInteger(type->Kind, address));
-		return true;
-	case reflect::EKind::Float:
-		Out.Kind = ETagType::Double;
-		Out.Default = FString::FromNumber(static_cast<double>(*static_cast<const float*>(address)));
-		return true;
-	case reflect::EKind::Double:
-		Out.Kind = ETagType::Double;
-		Out.Default = FString::FromNumber(*static_cast<const double*>(address));
-		return true;
-	case reflect::EKind::String:
-		Out.Kind = ETagType::String;
-		Out.Default = *reinterpret_cast<const FString*>(address);   // a reflected String field, as CookedWriter reads one
-		return true;
-	default:
-		return false;
-	}
+	return true;
 }
 
 /**
  * The schema of the settings type TypeName into Store (its fields and enum names appended there; spans set by the
  * caller): the registry's fields in declaration order, defaults read from an instance its descriptor constructs and
  * destroys here (zeroed first, as the registry builds its own: settings types hold numbers, enums and FStrings, which
- * use the CRT heap, so any thread may). False when the type is not registered (yet) or holds a field no setting can be.
+ * use the CRT heap). Fatal when the type is not registered or holds a field no setting can be.
  */
-bool BuildSchema (FStringView TypeName, FStringView ImporterName, SSettingsStore& Store)
+void BuildSchema (FStringView TypeName, FStringView ImporterName, SSettingsStore& Store)
 {
 	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
 	const reflect::STypeLookup lookup = registry.Find(TypeName);
@@ -327,7 +321,7 @@ bool BuildSchema (FStringView TypeName, FStringView ImporterName, SSettingsStore
 	if (info == nullptr || !info->bBound || info->bRefused || info->Desc == nullptr || info->Desc->Construct == nullptr
 		|| info->Role != reflect::ETypeRole::ImporterSettings || info->Kind != reflect::EKind::Struct)
 	{
-		return false;
+		FailSettingsType(TypeName, "it is not registered as a constructible struct of role ImporterSettings");
 	}
 	const std::align_val_t alignment { (std::max)(info->Alignment, 1u) };
 	uint8* object = static_cast<uint8*>(::operator new((std::max)(info->Size, 1u), alignment));
@@ -335,7 +329,6 @@ bool BuildSchema (FStringView TypeName, FStringView ImporterName, SSettingsStore
 	info->Desc->Construct(object);
 
 	std::vector<SSettingsField> fields;
-	bool bOk = true;
 	for (const reflect::SFieldInfo& field : info->Fields)
 	{
 		if (reflect::HasAnyFlags(field.Flags, reflect::EFieldFlags::Transient))
@@ -344,12 +337,9 @@ bool BuildSchema (FStringView TypeName, FStringView ImporterName, SSettingsStore
 		}
 		std::vector<FStringView> enumValues;
 		SSettingsField& out = fields.emplace_back();
-		const bool bDescribed = DescribeSettingsField(registry, field, object, out, enumValues);
-		frt_assert(bDescribed);   // a settings field holds a number, an enum, a bool or a string, nothing else
-		if (!bDescribed)
+		if (!DescribeSettingsField(registry, field, object, out, enumValues))
 		{
-			bOk = false;
-			break;
+			FailSettingsType(TypeName, FString::Format("its field {} holds no number (UInt64 excluded), enum, bool or string", field.Name).View());
 		}
 		Store.EnumValues.push_back(std::move(enumValues));
 		out.EnumValues = std::span<const FStringView>(Store.EnumValues.back().data(), Store.EnumValues.back().size());
@@ -360,50 +350,68 @@ bool BuildSchema (FStringView TypeName, FStringView ImporterName, SSettingsStore
 		info->Desc->Destruct(object);
 	}
 	::operator delete(object, alignment);
-	if (!bOk)
-	{
-		return false;
-	}
 	SSettingsSchema& schema = Store.Schemas.emplace_back();
 	schema.Name = ImporterName;
 	schema.TypeName = info->Name;
 	schema.Type = info->Id;
 	Store.Fields.push_back(std::move(fields));
-	return true;
 }
 
-// Every settings type the table names, built once; null (and built again on the next call) while one is not registered.
-const SSettingsStore* GetSettingsStore () noexcept
+// Every settings type the table names, once each (leaked: SSettingsStore).
+const SSettingsStore* BuildSettingsStore ()
 {
-	if (const SSettingsStore* store = PublishedSettings.load(std::memory_order_acquire))
-	{
-		return store;
-	}
-	const std::lock_guard lock(SettingsMutex);
-	if (const SSettingsStore* store = PublishedSettings.load(std::memory_order_relaxed))
-	{
-		return store;
-	}
-	auto store = std::make_unique<SSettingsStore>();
+	SSettingsStore* const store = new SSettingsStore();
 	for (const SImporterDesc& importer : Importers)
 	{
 		const FStringView type = importer.SettingsType;
 		const bool bKnown = std::any_of(store->Schemas.begin(), store->Schemas.end(), [type] (const SSettingsSchema& Schema) { return Schema.TypeName == type; });
-		if (!type.IsEmpty() && !bKnown && !BuildSchema(type, importer.Name, *store))
+		if (!type.IsEmpty() && !bKnown)
 		{
-			return nullptr;
+			BuildSchema(type, importer.Name, *store);
 		}
 	}
 	for (size_t i = 0u; i < store->Schemas.size(); ++i)
 	{
 		store->Schemas[i].Fields = std::span<const SSettingsField>(store->Fields[i].data(), store->Fields[i].size());
 	}
-	SettingsOwner = std::move(store);
-	PublishedSettings.store(SettingsOwner.get(), std::memory_order_release);
-	return SettingsOwner.get();
+	return store;
 }
 }
 
+
+std::optional<FString> FormatSettingDefault (const reflect::STypeInfo& Type, const void* Address)
+{
+	switch (Type.Kind)
+	{
+	case reflect::EKind::Enum:
+	{
+		const int64 value = ReadEnumValue(Type, Address);
+		for (const reflect::SEnumEntryInfo& entry : Type.EnumEntries)
+		{
+			if (entry.Value == value)
+			{
+				return FString(entry.Name);
+			}
+		}
+		return std::nullopt;   // a default no entry names cannot be written in a rule file
+	}
+	case reflect::EKind::Bool:
+		return FString(*static_cast<const bool*>(Address) ? "true" : "false");
+	case reflect::EKind::Int8: case reflect::EKind::Int16: case reflect::EKind::Int32: case reflect::EKind::Int64:
+	case reflect::EKind::UInt8: case reflect::EKind::UInt16: case reflect::EKind::UInt32:
+		return FString::FromNumber(ReadInteger(Type.Kind, Address));
+	case reflect::EKind::Float:
+		// The float's own shortest spelling ("0.1" for 0.1f), which a rule's "0.1" normalises to as well; widened to
+		// double first it would be "0.10000000149011612", and an explicit value equal to the default would hash apart.
+		return FString::FromNumber(*static_cast<const float*>(Address));
+	case reflect::EKind::Double:
+		return FString::FromNumber(*static_cast<const double*>(Address));
+	case reflect::EKind::String:
+		return *static_cast<const FString*>(Address);   // a reflected String field, as CookedWriter reads one
+	default:
+		return std::nullopt;   // UInt64 (a rule's whole number is an int64), containers, structs, references, custom values
+	}
+}
 
 const SSettingsSchema* SImporterDesc::GetSettings () const noexcept
 {
@@ -412,7 +420,7 @@ const SSettingsSchema* SImporterDesc::GetSettings () const noexcept
 	{
 		return nullptr;
 	}
-	const SSettingsStore* store = GetSettingsStore();
+	const SSettingsStore* store = PublishedSettings.load(std::memory_order_acquire);
 	if (store == nullptr)
 	{
 		return nullptr;
@@ -440,6 +448,11 @@ void RegisterImporterSettingsTypes ()
 		const reflect::TypeId id = registry.RegisterCore(*type);
 		frt_assert(id != reflect::InvalidTypeId);
 		(void)id;
+	}
+	// The schemas, here on the main thread before any worker reads them: GetSettings is then a plain read, no lock.
+	if (PublishedSettings.load(std::memory_order_acquire) == nullptr)
+	{
+		PublishedSettings.store(BuildSettingsStore(), std::memory_order_release);
 	}
 }
 
