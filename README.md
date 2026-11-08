@@ -294,3 +294,17 @@ Binaries/         — the engine's DLLs / EXEs
 Intermediate/     — compiled object files
 Local/            — what runs write, never committed: the editor's layout and input overrides (Local/Editor/), generation options; a project's own Local/ holds its game's settings, captures, profiling sessions (Local/Profiling/<session>/, one .txt + .csv per configuration) and smoke-test output
 ```
+
+---
+
+## Asset manager M5: reflection, data assets and tables
+
+[Docs/Assets.md](Docs/Assets.md) ("Types and reflection" and the sections after it) has the details.
+
+- **Reflected types.** Core and a game module declare data types with macros (`FRT_DECLARE_TYPE`, `FRT_REFLECT_STRUCT`, `FRT_FIELD`, `Core/Source/Reflect/ReflectMacros.h`); a game registers its own in its game class's optional `RegisterTypes` (`FRT_REGISTER_TYPES`). The engine now owns the game module and registers its types before the asset registry starts, in every host and configuration; AssetTool loads the project's module too.
+- **Data assets and tables.** `.frt` documents (a data asset of a reflected type, or a table of rows of a row type) and CSV tables claimed by a rule are gathered into the registry: every field searchable by default, rows with stable ids (`$id` pins), computed tags and validation (`TYPE`, `DATA`, `ROW`, `REF` and `NAME` problems). The editor's View > Data Browser shows them read-only, with nothing loaded. Nothing loads them at run time yet (M6).
+- **Files and code kept honest.** `Schemas/Core.types.lock.yml` locks the serialized shape of Core's types (a game's lock is `<project>/Schemas/<Module>.types.lock.yml`, `FRT.bat assets schema-lock --update`), and `Schemas/frt.schema.json` is the JSON Schema of `.frt` documents (`FRT.bat assets schemas`). `FRT.bat setup` and `FRT.bat new` also write the IDE hints for `.frt` files: VS Code's `.vscode/settings.json` (`*.frt` as YAML, validated by the schema) and JetBrains' `jsonSchemas.xml` under `.idea/`; a project's hints point at its `Local/Schemas/frt.schema.json`, copied from the engine's until `FRT.bat assets schemas` writes its own. JetBrains IDEs need `*.frt` mapped to YAML once per installation.
+- **New `FRT.bat assets` verbs and modes:** `types [--markdown]`, `schemas [--check]`, `schema-lock [--update]`, `query --rows`, `resave --type=<T>|--redirected [--drop-unknown=Type.Field]`; `validate` reports the documents' problems and checks the project's schema lock, and `fix` pins renamed rows and appends the opt-in id ledger (`Safety.IdLedger`).
+- **The first start of an M5 build** over an older registry snapshot analyzes every record once and evaluates every rule file once (Demo: 125 records; a 20,000-file project: 16,000); from the second start on nothing is analyzed again.
+
+**Game module ABI 8, migration from 7: rebuild your game module; `RegisterTypes` is optional.** No source edit is needed; `Core-Test/FrozenTemplates/v7` (the templates' game code as it was at version 7, built with the engine) proves it. Version 8 as released also includes two changes made during M5, neither of which needs a source edit: `SFieldDesc` gained `KeyField` (88 bytes, `KeyField` at offset 72; `SFieldMeta` is 136 bytes), and `ETypeRole::Component` and the kinds `EKind::EntityRef`, `GameplayTag` and `GameplayTagContainer` are reserved for the gameplay milestone (refused at registration until then).

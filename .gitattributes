@@ -33,6 +33,11 @@ Core/Content/Shaders/** text eol=lf
 # them line for line, and LF keeps them byte-identical to the dump in every working copy.
 Core-Test/Assets/Golden/** text eol=lf
 
+# The JSON Schema of .frt documents that FRT.bat assets schemas --engine generates with LF: verify's schemas --check and
+# Core-Test compare it with what the code writes, and IDEs read it; LF keeps it byte-identical in every working copy.
+# (Schemas/Core.types.lock.yml is LF as every *.yml is.)
+Schemas/frt.schema.json text eol=lf
+
 # Text formats the engine only imports reach the importer byte for byte as committed.
 *.gltf -text
 

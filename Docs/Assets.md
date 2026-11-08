@@ -1,15 +1,19 @@
 # Assets
 
 FRTEngine2's asset system is being built in milestones (M0-M13). This file describes what exists, briefly and
-structurally; every milestone updates it. Today, after **M4 (identity becomes authoritative; VCS provider)**, shaders
-are compiled once and served from the derived-data cache, everything that reloads files in dev builds learns about
-changes from one file watcher, and the asset registry catalogs every mount - rules, records, typed tags, dependencies -
-for queries from `FRT.bat assets` and the editor's Assets and Asset problems panels. Every included file of the engine
-and the templates has a committed `.meta` whose GUID is its identity; the editor that owns a project creates, restores
-and re-GUIDs metas through each mount's VCS provider, and the meta lifecycle writes only metas into `Content/` (the
-material and input libraries' create-on-load writes aside, until M7 and M10: see below). Nothing reads assets
-through the registry yet: materials, textures, models and input files still load by path as before, and no runtime
-code or package reads a meta.
+structurally; every milestone updates it. Today, after **M5 (reflection; data assets and tables in the registry; game
+module ABI 8)**, shaders are compiled once and served from the derived-data cache, everything that reloads files in dev
+builds learns about changes from one file watcher, and the asset registry catalogs every mount - rules, records, typed
+tags, dependencies - for queries from `FRT.bat assets` and the editor's Assets, Asset problems and Data Browser panels.
+Every included file of the engine and the templates has a committed `.meta` whose GUID is its identity; the editor that
+owns a project creates, restores and re-GUIDs metas through each mount's VCS provider, and the meta lifecycle writes
+only metas into `Content/` (the material and input libraries' create-on-load writes aside, until M7 and M10: see below).
+Since M5 the engine knows the shape of data: Core and the game module declare reflected types, `.frt` data assets and
+data tables (and CSV tables) are gathered into per-type columns whose every field is searchable, rows have stable ids
+with pins and an opt-in id ledger, and a committed schema lock and one generated JSON Schema keep files and code honest
+("Types and reflection" and the sections after it). Nothing reads assets through the registry yet: materials,
+textures, models and input files still load by path as before, no `.frt` is built or loaded (M6), and no runtime code
+or package reads a meta.
 
 ## Where it is going
 
@@ -23,7 +27,7 @@ code or package reads a meta.
   publication so scripted captures stay byte-exact.
 - **Packages.** A cook turns content into paks of final, GPU-ready data plus a runtime registry.
 
-## Registry (M3, M4)
+## Registry (M3-M5)
 
 The registry is an in-memory catalog of every file in the mounts, kept current from the disk and persisted as a cache
 that may always be deleted (design §5). It reads `Content/`, the rule files, the metas and the snapshots, and writes its
@@ -115,7 +119,14 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
   Height, Channels, HasAlpha), `Model.Gltf` (cgltf on the JSON chunk: counts, `mesh:`/`material:`/`image:` sub-entries,
   external URIs as `Build|Path|Declared` edges, buffers as companions), `Material.Legacy` (`.frtmat.yml`: texture paths
   as `Build|Path` edges, `REF007` each), `Input.Legacy` (`.frtinputmap`: Actions, an edge per action, Primary;
-  `.frtinputaction`: ValueType), `Raw`. A schema-free scan finds `$asset` references in any parsed tree.
+  `.frtinputaction`: ValueType), `Raw`; since M5 `Document` (`.frt` data assets and tables, "Documents" below) and
+  `DataTable.Csv` (a `.csv` a rule or its meta claims, "Data tables" below). A schema-free scan finds `$asset`
+  references in any parsed tree, and gathers a document of a type no module registered (`Schemaless | StaleTags`).
+- **Two types per record** (M5): an asset type (how it loads: `CAssetTypeRegistry`, `Assets/AssetTypes.h`, indexed by
+  `EAssetTypeIndex`: `frt.Unknown`, `frt.Raw`, `frt.Texture`, `frt.Model`, `frt.Mesh`, `frt.Material`,
+  `frt.InputActionMap`, `frt.InputAction`, `frt.DataAsset`, `frt.DataTable`) and a reflected type (what its data is: the
+  type table that holds its tags). Core's asset types other than `frt.DataAsset` share their reflected type's name, so
+  the dump prints ` assetType=` only where the two differ (data assets: `type=Game.WeaponData assetType=frt.DataAsset`).
 
 ### Rules (`Assets.yml`, `Assets/Pipeline/Rules.h`)
 
@@ -130,24 +141,30 @@ rules ever apply. Per field, the deepest file that sets it wins, and within a fi
   among them), `~$*`, `*.tmp`, `*.orig`, `*.meta` (split out as metas, see above), Blender's and Krita's backups, `Thumbs.db` and
   `desktop.ini`; symlinks and junctions are never descended.
 - `Importers.Exclude`, `Types.Include`/`Types.Exclude`, `Presets` (`<Importer>/<Name>`, typed by the importer's
-  settings table, the innermost definition wins), `Rules` (`Match`, `Type`, `Label`, `Preset`, `For`, `Settings`,
+  reflected settings type, the innermost definition wins), `Rules` (`Match`, `Type`, `Label`, `Preset`, `For`, `Settings`,
   `Importer`, `Labels`, `Cook: Auto|Always|Never|EditorOnly|DevelopmentOnly`, `Chunk`, `Targets`, `Final`),
   `Validation:` (code -> `Error|Warning|Info` under that scope).
 - A file with any error is rejected whole (`RULE001` with file, line and column) and its last good rules stay in force;
   a malformed file never stops start-up.
 - M3 deviations from the design: `Scan.Quiet` alone makes an unclaimed file quiet - a file of an excluded or
-  unavailable importer (`Document`, `Texture.Psd`, `Texture.Krita`, `Model.Blender`, `DataTable.Csv`) stays
-  `Unclaimed` and raises `RULE002` unless quiet; `Type`/`Label` rules may not set the importer or an Analyze-relevant
-  setting; `Validation.Naming`, `Cook` and `PrimaryAssetTypes` are validated and listed, never acted on; `Safety` is a
-  mount's own (`CRulesEngine::GetSafety`, `ReadSafetyOfRuleFile` for hosts), read by M4's lifecycle;
-  type names outside `frt.` are kept and match nothing until reflection (M5). No setting is Analyze-relevant in M3, so
-  a settings edit never re-analyzes; an `Importer:` or `Scan.Raw` change does. So does a `Types` or `Validation:` edit
+  unavailable importer (`Texture.Psd`, `Texture.Krita`, `Model.Blender`; `Document` and `DataTable.Csv` are available
+  since M5) stays `Unclaimed` and raises `RULE002` unless quiet; `Type`/`Label` rules may not set the importer or an
+  Analyze-relevant setting; `Validation.Naming`, `Cook` and `PrimaryAssetTypes` are validated and listed, never acted
+  on; `Safety` is a mount's own (`CRulesEngine::GetSafety`, `ReadSafetyOfRuleFile` for hosts), read by M4's lifecycle.
+  `Types` and `Type` selectors name reflected types (M5), derived types included through `BaseName`; a name no module
+  has registered yet is kept and matches nothing until a module registers it, and the semantics hash hashes the names,
+  never runtime TypeIds. Importer settings are reflected `ImporterSettings` types (`frt.TextureSettings`,
+  `frt.GltfSettings`, `frt.CsvTableSettings`; M5): rules, metas and `explain` read their fields, defaults and enum
+  values from the type registry, as rule-file text, so every hash stayed as it was. A field marked
+  `meta::AnalyzeRelevant` enters the `AnalyzeHash`: today only the four `frt.CsvTableSettings` fields, so a CSV setting
+  edit re-analyzes exactly the files it applies to, and a texture or glTF settings edit still never re-analyzes; an
+  `Importer:` or `Scan.Raw` change does. So does a `Types` or `Validation:` edit
   that changes what they filter, for the files under it: a record keeps its sub-entries and Analyze problems as they
   were filtered, so each record's `AnalyzeStamp` covers the effective type filter and Validation overrides of its
   folder (`CRulesEngine::GetAnalyzeFilterHash`; nothing filtered leaves the stamp of the settings alone).
 - **Hashes.** A rule file's `RulesHash` covers its normalised entries (comments and formatting change nothing; 0 = no
-  file). The *semantics hash* covers what turns those texts into results - the importer table, the rules engine's
-  version, the target - and the registry always resolves with an empty target, so every host agrees. A snapshot's
+  file). The *semantics hash* covers what turns those texts into results - the importer table (with each importer's
+  availability and asset type names, since M5), the rules engine's version, the target - and the registry always resolves with an empty target, so every host agrees. A snapshot's
   `RulesBasis` is the semantics hash, plus for `AssetRegistry.snapshot` the engine file's `RulesHash` that `/Project`
   and the plugins fall back to; a different basis at load drops the file's RULEFILES rows, and its mounts are
   re-evaluated (in memory: glob matching, Analyze only where the `AnalyzeStamp` changed).
@@ -161,8 +178,10 @@ Each problem has a `Subject` (the mount path of the file or folder, as spelled o
 file relative to the mount's owner root: `Config/Assets.yml`, `Core/Config/Assets.yml`, `Content/Art/Assets.yml`),
 line and column; absolute paths appear only in messages. They are kept per subject and source: `Scan` (PATH001-003,
 unlistable folders, skipped links), `Rules` (RULE001), `Analyze` (importer diagnostics, REF007, a failed Analyze with
-code 0), `Unclaimed` (RULE002, recomputed once companions are known), `Registry` (REF006 and PATH001 of edges) and
-`Lifecycle` (what the meta lifecycle reports: META*, VCS00x, and the hosts' MIG001).
+code 0; since M5 the documents' and CSV tables' TYPE, DATA and ROW problems, at a `FieldPath` such as
+`Rows.Rifle556.Damage`), `Unclaimed` (RULE002, recomputed once companions are known), `Registry` (REF006 and PATH001 of
+edges; since M5 also REF002-004, REF009, DATA005 and NAME001, computed at each commit and again after a snapshot load,
+never stored in a snapshot) and `Lifecycle` (what the meta lifecycle reports: META*, VCS00x, and the hosts' MIG001).
 A rule file's `Validation:` overrides the severity of every source but `Rules` (a file cannot silence its own RULE001)
 and `Registry`, whose severities are fixed.
 
@@ -190,56 +209,71 @@ and `Registry`, whose severities are fixed.
 | `VCS004` | a Git LFS pointer file where a source is expected; never imported or hashed into a GUID | error | Lifecycle |
 | `MIG001` | a repository behind the engine: its `Schemas/Migrations.yml` is missing, malformed or lacks a step this engine requires; or ahead of it, the file a newer engine's `FormatVersion` (open it with that engine) | error | `validate`; the hosts' gate (`scan`, `status`, a refused AssetTool run, `CEngine`) |
 | `MIG002` | a leftover legacy pattern, such as `<stem>_mat<N>` beside a model without `SubAssets.Remap` | warning; nothing reports it in M4: its patterns go with the steps of M7 and M9a | `validate` |
-| `TYPE001` | a missing or unknown `$type`, a registered type of a role other than `DataAsset` that no asset type names as its document type, or a `$rowType` that is missing, unknown or not of role `TableRow`; the data is preserved | error | Analyze; M5, in progress |
-| `TYPE002` | the schema lock does not match the code: a serialized name gone without a FormerName or upgrader, a kind changed outside the built-in conversions without a version bump, a former name reused | error | `validate`, Core-Test; M5, in progress |
-| `TYPE003` | unknown fields in a data file, preserved and written back | warning | Analyze; M5, in progress |
-| `TYPE004` | `$type` is not the first key of a `.frt` document: not canonical, the next save moves it first | warning | Analyze; M5, in progress |
-| `TYPE005` | a `$version` or `$rowVersion` above the registered type's: written by a newer build, gathered by the fields that match and never rewritten | warning | Analyze; M5, in progress |
-| `DATA001` | a `Required` field is empty: a reference unset, a string or an array empty | error | Analyze; M5, in progress |
-| `DATA002` | a value outside its `Range` | error | Analyze; M5, in progress |
-| `DATA003` | a `Unique` row field repeated within its table | error | Analyze; M5, in progress |
-| `DATA004` | an enum value that names no enumerator | error | Analyze; M5, in progress |
-| `DATA005` | a reference to a type its field's `AllowedTypes` does not list | error | Registry; M5, in progress |
-| `DATA006` | a CSV column that cannot hold its field (an array or keyed array: use a `.frt` table) | error | Analyze; M5, in progress |
-| `DATA007` | a `meta::Validate` function failed | the validator's; error by default | Analyze; M5, in progress |
-| `DATA008` | a CSV format problem: BOM, delimiter or decimal mismatch, quoting, Excel mangling | warning; error for a ragged row | Analyze; M5, in progress |
-| `ROW001` | a row key's format, a case-only duplicate key, a RowId collision, a key whose id equals another row's pin | error | Analyze; M5, in progress |
-| `REF002` | a dangling row reference, with a "did `Rifle` become `Rifle556`?" candidate | warning; error at cook | Registry; M5, in progress |
-| `REF003` | a reference whose target's type is not the one its field expects | error | Registry; M5, in progress |
-| `REF004` | a hard reference cycle | error | Registry; M5, in progress |
-| `REF009` | a hard reference in a `TableRow` type, or a hard `TRowRef` in a `Primary` type, with its closure size | warning | Registry; M5, in progress |
-| `NAME001` | two primary assets with one `Alias:Name`; neither resolves by name | error | Registry; M5, in progress |
-| `META010` | the id ledger (`Schemas/Ids.lock.yml`, `Safety.IdLedger`) is behind the live row pins and aliases; `fix` appends the missing entries | warning | Lifecycle, `validate`; M5, in progress |
+| `TYPE001` | a missing or unknown `$type`, a registered type of a role other than `DataAsset` that no asset type names as its document type, or a `$rowType` that is missing, unknown or not of role `TableRow`; the data is preserved | error | Analyze (`Document`, `DataTable.Csv` at `Settings.RowType`); `validate`'s one info per project whose game module is not loaded ("N document(s) not checked") |
+| `TYPE002` | the schema lock does not match the code: a serialized name gone without a FormerName or upgrader, a kind changed outside the built-in conversions without a version bump, a former name reused | error | `schema-lock`, `validate` (the project's lock), Core-Test (Core's, `CoreSchemaLockTest`) |
+| `TYPE003` | unknown fields in a data file, preserved and written back | warning | Analyze (once per CSV column, at its header cell) |
+| `TYPE004` | `$type` is not the first key of a `.frt` document: not canonical, the next save moves it first | warning | Analyze |
+| `TYPE005` | a `$version` or `$rowVersion` above the registered type's: written by a newer build, gathered by the fields that match and never rewritten | warning | Analyze; `resave` skips such a document |
+| `DATA001` | a `Required` field is empty: a reference unset, a string or an array empty | error | Analyze |
+| `DATA002` | a value outside its `Range` | error | Analyze (tool builds: `Range` is editor data) |
+| `DATA003` | a `Unique` row field repeated within its table | error | Analyze |
+| `DATA004` | an enum value that names no enumerator | error | Analyze |
+| `DATA005` | a reference to a type its field's `AllowedTypes` does not list | error | Registry (tool builds: `AllowedTypes` is editor data) |
+| `DATA006` | a CSV column that cannot hold its field (an array or keyed array: use a `.frt` table) | error | Analyze (once per column, at its header cell) |
+| `DATA007` | a `meta::Validate` function failed | the validator's; error by default | Analyze (on the worker, or the registry's main-thread step for a type no worker may construct) |
+| `DATA008` | a CSV format problem: BOM, delimiter or decimal mismatch, quoting, Excel mangling | warning; error for a ragged row | Analyze (at the cell, or at `Settings.<field>`) |
+| `ROW001` | a row key's format, a case-only duplicate key, a RowId collision, a key whose id equals another row's pin | error | Analyze (the gatherer, the CSV codec and the schema-free scan) |
+| `REF002` | a dangling row reference, with a "did `Rifle` become `Rifle556`?" candidate | warning; error at cook | Registry (the pin fix-it while the process that saw the row go runs; `fix`, the problems panel's Apply) |
+| `REF003` | a reference whose target's type is not the one its field expects | error | Registry |
+| `REF004` | a hard reference cycle | error | Registry (on every record of the cycle) |
+| `REF009` | a hard reference in a `TableRow` type, or a hard `TRowRef` in a `Primary` type, with its closure size | warning | Registry |
+| `NAME001` | two primary assets with one `Alias:Name`; neither resolves by name | error | Registry (at commit, on both assets) |
+| `META010` | the id ledger (`Schemas/Ids.lock.yml`, `Safety.IdLedger`) is behind the live row pins and aliases; `fix` appends the missing entries | warning | `validate` (`fix` appends the missing entries; the owner editor appends them when idle) |
 
 The engine and the templates are clean of PATH001-003, RULE001-002 and errors, and every file of theirs that takes a
 meta has its committed one: the golden dumps assert it (Core-Test runs them with the lifecycle reporting, so a
-metaless file is a `META001` error there), and `FRT.bat verify` runs `validate --ci` on each.
+metaless file is a `META001` error there), and `FRT.bat verify` runs `validate --ci` on each, with each template's game
+module built and loaded.
 
 ### Queries (`Assets/Registry/AssetQuery.h`, `QueryEngine.h`)
 
-One text syntax serves `FRT.bat assets query` and the Assets panel (design §5.8): `rifle "assault rifle"` (substring
-of name or path), `type:Texture` / `t:` / `type=frt.Texture`, `dir:/Project/Data` (recursive; `dir=` that folder),
-`label:Boss` / `-label:Debug`, `Width>=1024 Name:Rif` (`:` is a prefix for text, equality otherwise), `Key in (a,b)`,
-`ref:X` / `ref:~X` / `dep:X` (referencers, transitive referencers, dependencies; X is a mount path with an optional
-`#label`, or a unique name), `is:<predicate>`, `or`, `( )`, `order:Key [asc|desc]`, `limit:N`, `rows` / `table:X`.
-Errors carry the column of the term at fault.
+One text syntax serves `FRT.bat assets query`, the Assets panel and the Data Browser (design §5.8): `rifle "assault
+rifle"` (substring of name or path), `type:Texture` / `t:` / `type=frt.Texture`, `dir:/Project/Data` (recursive; `dir=`
+that folder), `label:Boss` / `-label:Debug`, `Width>=1024 Name:Rif` (`:` is a prefix for text, equality otherwise),
+`Key in (a,b)`, `ref:X` / `ref:~X` / `dep:X` (referencers, transitive referencers, dependencies; X is a mount path with
+an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a unique name), `is:<predicate>`, `or`, `( )`,
+`order:Key [asc|desc]`, `limit:N`, `rows` / `table:X`. Errors carry the column of the term at fault.
+
+- **Types** (M5): `type:X` (`t:`, `$Type`) looks `X` up among the reflected types first (matching `$Type`, derived types
+  included; `type=` exact), then among the asset types (`type:frt.DataAsset` lists every data asset). A short name
+  (`type:WeaponData`, `type:Texture`) is the segment after the last dot and must name one type across both registries;
+  otherwise a positioned error lists the candidates.
+- **Rows** (M5): `rows` matches the rows of data tables instead of assets (`rows type:AmmoRow Damage>10`), `table:Ammo`
+  the rows of one table (`DataTable:Ammo` first, then a mount path); a row's `$Name` is its key and its `$Path`
+  `<table>#<key>`. Enum tags compare by name (`DamageType=Fire`); result columns show enum names and units.
 
 - `is:` with data: `broken-ref`, `unused`, `legacy-ref`, `excluded`, `problem`, `stale-tags`, `primary`,
   `redirected` (an edge of its own resolved through an alias or a former path) and `pending-meta` (its file gets a
-  meta and has none yet; a type-excluded file never gets one); `unsaved` parses and matches nothing until M5-M6 (a
-  note says so). `rows` matches nothing until data tables (M5).
+  meta and has none yet; a type-excluded file never gets one); since M5 `redirected` also lists records loaded through
+  a former name, a former type name or an upgrader (`LoadedThroughRedirect`) and rows resolved through a pin or a CSV
+  rename, and `broken-ref` a row reference whose table lacks the row. `unsaved` parses and matches nothing until M6 (a
+  note says so).
 - System columns, for predicates, `order:` and result columns: `$Type`, `$Name`, `$Path`, `$Folder`, `$Labels`,
   `$Size`, `$ImportStatus`, `$Problems`, `$Referencers` (distinct referencing files), `$Dependencies`, `$CookRule`,
   `$Chunk`, `$PrimaryName`; tag keys per type (`frt.Texture`: Width, Height, Channels, HasAlpha; `frt.Model`:
   MeshCount, MaterialCount, ImageCount, VertexCount, TriangleCount; `frt.Mesh`: VertexCount, TriangleCount;
-  `frt.InputActionMap`: Actions; `frt.InputAction`: ValueType).
+  `frt.InputActionMap`: Actions; `frt.InputAction`: ValueType; since M5 these come from Core's import-facts reflected
+  types, key for key as before, and a reflected data or row type adds a key per searchable field path, see "Types and
+  reflection").
 - Sub-assets: a query returns main records, plus the imported sub-assets of a type that exists only as a sub-asset
   when a `type:` term names it (`type:Mesh` finds a glTF's meshes; `type:Texture` lists texture files, not the images
   a glTF names).
 - Result order is deterministic: the `order:` key (absent values last), then the file's mount path (portable fold,
   then bytes), then the sub-entry label.
 - C++: `CRegistryView::Compile`, `Run` and `RunText`; `ForEachColumnValue` and `FormatColumnValues` give a result
-  table's cells. A compiled query belongs to one revision.
+  table's cells. A compiled query belongs to one revision. Typed (M5, `Assets/Registry/TypedQuery.h`):
+  `SAssetQuery().OfType<T>().Where(&T::Field, ECompare::Ge, 20.f)` and `CRegistryView::GetTag(record, &T::Field, out)`;
+  a value that cannot compare with the field does not compile.
 
 ### Snapshots, journals and the writer
 
@@ -252,12 +286,15 @@ Errors carry the column of the term at fault.
 | `<root>/Local/Assets/OpJournal.log` | the planned steps of the meta operation in progress (checksummed frames, flushed before the first file is touched; removed when it ends), each write with what its file held when it was planned; rolled forward at the next start | the root's writer: the lifecycle's repairs and the meta verbs |
 
 A snapshot is sections with their own layout versions and checksums; a bad section is dropped alone and only what it
-held is rebuilt (design §5.3). Every section is at layout 4: M4 filled `ALIASES`, `FORMERPATHS`, `METAS` and
-`TOMBSTONES` at layout 2, layout 3 writes a meta's `FILES` entry as its source's index, and layout 4 writes `METAS` as
-its blocks (each copy naming its block and its source file), so an older snapshot is not used: one cold start. In
-memory a meta's row shares its source's path bytes (the path plus `.meta`) and interns no name. Losing `METAS`,
-`ALIASES` or `FORMERPATHS` re-evaluates the file's mounts, which reads the metas again; losing `TOMBSTONES` forgets
-them. The journal is at format 4 (the identity state) and is replayed only beside its own snapshot. The journal holds the deltas committed since the snapshot (one checksummed frame per
+held is rebuilt (design §5.3). Every section other than `ASSETS` and `DEPS` is at layout 4: M4 filled `ALIASES`,
+`FORMERPATHS`, `METAS` and `TOMBSTONES` at layout 2, layout 3 writes a meta's `FILES` entry as its source's index, and
+layout 4 writes `METAS` as its blocks (each copy naming its block and its source file), so an older snapshot is not
+used: one cold start. M5 moved `ASSETS` and `DEPS` to layout 5 (two type columns, type names in one `TYPES` table
+indexed by both, `TYPETABLES` keyed by name, an edge's expected type and name targets) and the journal to format 5 (M4's
+identity state of format 4, plus a record's type names and an edge's expected type and name targets); see "First start
+after M5". In memory a meta's row shares its source's path bytes (the path plus `.meta`) and interns no name. Losing
+`METAS`, `ALIASES` or `FORMERPATHS` re-evaluates the file's mounts, which reads the metas again; losing `TOMBSTONES`
+forgets them. The journal is replayed only beside its own snapshot. The journal holds the deltas committed since the snapshot (one checksummed frame per
 commit; a torn tail is dropped) and is replayed when its header names the snapshot. The **loss contract**: losing any
 of these files costs time, never correctness - a missing or rejected snapshot is a cold scan, a lost journal a rescan
 of what it held, a lost ProjectId a cold start; the scan, rules and Analyze rebuild everything from `Content/`.
@@ -359,6 +396,206 @@ renames, reference relinks, hints and aliases are M11's. The smoke test checks t
 `RunValidation` returns with the same options (`[smoke] ok the Asset problems panel lists ...`, which `FRT.bat verify`
 requires), that a `META001` on `/Engine` offers the `assets fix --engine` command, that a read-only editor can apply none
 of its fix-its, that it draws its rows, the code filter, and Go to; it captures the panel.
+
+## Types and reflection (M5, `Reflect/`)
+
+Core and the game module declare reflected types with macros (`Reflect/ReflectMacros.h`); `reflect::CTypeRegistry`
+(`Reflect/TypeRegistry.h`) holds them, and everything that knows the shape of data - gathering, validation, the
+emitter, the schema lock, the JSON Schema, the Data Browser - reads the registry, never a descriptor it cached.
+
+```cpp
+struct SAmmoRow { int32 Damage = 5; FString Caliber; };
+struct SWeaponData { int32 Damage = 24; float Spread = 1.5f; assets::TSoftRowRef<SAmmoRow> Ammo; };
+
+FRT_DECLARE_TYPE(SAmmoRow, "Game.AmmoRow");
+FRT_DECLARE_TYPE(SWeaponData, "Game.WeaponData");
+FRT_REFLECT_STRUCT(SAmmoRow, meta::TableRow)
+	FRT_FIELD(Damage)
+	FRT_FIELD(Caliber, meta::Unique, meta::TagAsName)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(SWeaponData, meta::Primary("Weapon"), meta::ComputedTag<&ComputeDps>("DPS"))
+	FRT_FIELD(Damage)
+	FRT_FIELD(Spread, meta::Range(0.0, 10.0))
+	FRT_FIELD(Ammo)
+FRT_REFLECT_END()
+
+// The game class (GameInstance): optional, ABI 8.
+static void RegisterTypes (SGameTypeRegistrar& Registrar) { FRT_REGISTER_TYPES(Registrar, SWeaponData, SAmmoRow); }
+```
+
+- **Declaring.** `FRT_DECLARE_TYPE(T, "Name")` is the one naming macro (structs, enums with `FRT_DECLARE_ENUM_REFLECTION`,
+  and runtime payload types used only as reference targets: Core names `graphics::STexture` `frt.Texture` and so on);
+  `FRT_REFLECT_STRUCT` / `FRT_FIELD` / `FRT_TRANSIENT` / `FRT_REFLECT_END` describe a struct, flat `constexpr` data in
+  `.rdata` that allocates nothing. Type attributes: a role (`meta::DataAsset`, `meta::TableRow`,
+  `meta::ImporterSettings`, `meta::Role(...)`; `meta::Primary("Alias")` makes a primary data asset), `meta::Version`,
+  `meta::Upgrade`, `meta::FormerTypeNames`, `meta::ComputedTag`, `meta::Validate`; field attributes such as `Range`,
+  `Required`, `Unique`, `AllowedTypes`, `Keyed`, `Bundle`, `FormerNames`, `Searchable` / `NotSearchable`, `TagAsName`,
+  `CookTag`, `EditorOnly`, `AnalyzeRelevant`, `Tooltip`. Field kinds: bool, integers, floats, `FString`, reflected enums
+  and flag enums, nested structs, `TArray` (keyed with `meta::Keyed("Name")`), `TStringMap`, `std::optional`, the
+  reference value types and the custom value types (`frt.Color`, `frt.Vector2f`, `frt.Vector3f`, `frt.Transform`,
+  `frt.Guid`). `EntityRef`, `GameplayTag` and `GameplayTagContainer` and the `Component` role are reserved in ABI 8 for
+  the gameplay milestone: a field of a reserved kind is refused at registration, naming the type and field.
+- **Registering.** `CEngine::StartUp` (every host, Release included): components, `RegisterCoreTypes()` (the builtins,
+  the custom value types, `frt.DataTable`, one import-facts type per M4 record type, whose fields reproduce M4's tag keys,
+  and the importer-settings types), config, memory, worker pool, then the game module: load, ABI check,
+  `FrtRegisterGameTypes` (`FRT_REGISTER_TYPES` registers each listed type and the same-image types its fields reach;
+  builtins resolve to Core's entries), `FinalizeRegistrations()` (derived data: tag keys, reference fields, the default
+  value image, the schema record), then the asset stage. A type's TypeId is a process-local number; files, snapshots and
+  journals name types by name. The registry copies names, fields and enum tables into fixed storage, so after a module
+  release only stubs remain, which the next registration rebinds under the same TypeId (by name or `FormerTypeNames`).
+- **The module barrier** (`Platform/ModuleRelease.h`, design §6.7): `CGameModule::Unload` (a reload, shutdown) runs every
+  module-release listener through Gate, the worker pool's drain, Discard, Callbacks, ReleaseImage, ReleaseTypes,
+  ReleaseModule, (Debug) a scan that no registry keeps a pointer into the image, the unload, and the pool epoch is
+  bumped, so work and results made before a reload are dropped and done again. The asset registry is a listener: after
+  a reload it gathers again only the types whose tag schema changed.
+- **What is searchable.** Every field of a `DataAsset` or `TableRow` type is a tag key by default (nested structs by
+  dotted path, arrays as multi-value keys, keyed arrays by key, `TagAsName` strings as names), unless `NotSearchable`;
+  `Plain`, `Component` and settings types opt fields in with `Searchable`. A computed tag (`meta::ComputedTag<&Fn>("Key")`)
+  is a column of its result type.
+- **Hashes.** Per type a schema record: SchemaHash (dev and cook: names, kinds, versions, targets, enum entries),
+  LayoutHash (plus offsets and sizes), DefaultsHash (the cooked default value image) and, for game types with functions
+  (upgraders, computed tags, validators), the module's CodeStamp (its PDB GUID and age). A type table follows its
+  TagSchemaHash (keys, defaults, enum values, CodeStamp where it applies), so a changed C++ default re-gathers that
+  type's records, and a Core.dll rebuild re-gathers nothing.
+- **The schema lock** (`Reflect/SchemaLock.h`, design §6.6): each module's serialized shape is committed in
+  `Schemas/<Module>.types.lock.yml` (the engine's `Schemas/Core.types.lock.yml`, a project's
+  `<project>/Schemas/<Module>.types.lock.yml`; a module without named types has none): every named type with its kind,
+  role, version and former names, its enum entries, and per field its serialized name, kind chain, type name, key field
+  and former names, all sorted by name so reordering members changes nothing. `assets schema-lock --update` writes it;
+  `assets schema-lock`, `validate` and Core-Test check it and report `TYPE002` when a serialized name disappears without
+  a FormerName or upgrader, a kind changes outside the built-in conversions without a version bump, or a former name is
+  reused. `FRT.bat verify` requires the engine's to hold and list every Core type.
+- **The JSON Schema** (`Reflect/JsonSchemaWriter.h`, design §6.8): `assets schemas` writes one draft-07 schema for every
+  `.frt` document type, discriminated by `$type` (and by `$rowType` for `frt.DataTable`): the engine's committed
+  `Schemas/frt.schema.json` (Core's types: today `frt.DataTable` alone), a project's `Local/Schemas/frt.schema.json`
+  (Core's and the module's, regenerated by the owner editor after a reload that changed a schema). Enums by name, Range
+  as minimum/maximum, Tooltip as description, keyed arrays as objects; unknown keys stay legal, and `null` is accepted
+  wherever a file may hold a tombstone. It needs editor data, so only a tool build writes or checks it.
+  `Schemas/frtmat.schema.json` covers `.frtmat.yml` until materials become documents (M7). `FRT.bat setup` (and `new`)
+  writes the IDE hints: VS Code's `.vscode/settings.json` (`*.frt` as YAML, `yaml.schemas` to the schema) and JetBrains'
+  `jsonSchemas.xml` under `.idea/`; a project's point at its `Local/Schemas/frt.schema.json`, copied from the engine's
+  until `assets schemas` writes its own. `.vscode/` is git-ignored.
+- **Archives** (C5): the remaining hand-written engine serializers use `Assets/Archive.h` (wide numbers, arrays,
+  data-keyed maps, base64 blobs, raw subtrees, §4.4 references, diagnostics with field paths); `CTreeReadArchive` and
+  `CTreeWriteArchive` (`Reflect/DataTreeArchive.h`) are its tree backends. Custom value types read and write trees
+  directly, never through an archive.
+
+## Documents (`.frt`, M5)
+
+A `.frt` file is a YAML document whose first key is `$type`: a data asset of a reflected `DataAsset` type, or a data
+table (`$type: frt.DataTable`, its rows of the `TableRow` type `$rowType`). Reserved keys come first, in the order
+`$type`, `$version`, `$rowType`, `$rowVersion`, `$rowIdMode`, `$note`, and `$`-keys may sit in any map (a row's `$id`).
+
+```yaml
+$type: frt.DataTable
+$rowType: Game.AmmoRow
+Defaults: { Damage: 10 }
+Rows:
+  Rifle556: { $id: $9c2f6a1e04b7d3a8, Caliber: "5.56" }
+  Pistol9: { Damage: 8, Caliber: 9mm }
+```
+
+- **Analyze** (`Pipeline/Importers/DocumentImporter.h`). The Document importer reads and hashes the file in one pass and
+  routes it by its header alone (`Reflect/DocumentHeader.h`: `$type` first, as a plain name on one line, then the
+  following `$`-keys while they are plain scalars): to the asset type that names the type as its document type
+  (`frt.DataTable`), else to `frt.DataAsset` for a registered type of role `DataAsset`; anything else is `TYPE001`. A
+  document a `Types` filter excludes is registered `TypeExcluded` without a parse; `$type` not first is `TYPE004` and a
+  full parse. Parsed trees are cached in the DDC's `Intermediate` bucket, keyed by content hash and parser version
+  (`Assets/Pipeline/TreeCache.h`), so gathering again after a type change parses nothing. The type's upgraders run on the
+  tree first; a `$version` above the type's is `TYPE005`, gathered by the fields that match.
+- **Gathering** (`Pipeline/Gather.h`): the type's default tag values for whatever the document leaves out, a tag per
+  searchable field path, and an edge per reference with its field path, flags (`Hard` or soft, `Row`, `Bundle`,
+  `EditorOnly`) and expected type. The effective value of a field is C++ default < table `Defaults:` < its own key;
+  `~` removes an inherited key; keyed arrays and string maps merge per key, plain arrays and structs replace whole
+  (`meta::Instanceable` structs merge per field). For a table, one row sub-entry per key in the row type's table.
+  Problems: `TYPE003` (unknown keys, kept), `TYPE004`, `ROW001`, `DATA001`-`004` (`Range` only in a tool build) and
+  `DATA007` from `meta::Validate`, all in `$Problems`, so `is:problem` finds them with nothing opened.
+- **Computed tags and validators** run on a temporary typed instance built from the tree: on the worker when a worker
+  may construct the type (it holds no `TArray`), otherwise in the registry's main-thread step after the commit, sliced
+  at about 1 ms per frame, which publishes a follow-up. Until then the record is `TagsPending` and its computed columns
+  are absent, never stale; the flag is never persisted. `SValidateContext::Lookup` lets a validator look up a primary
+  asset, a row or a tag, read-only.
+- **No module, or a type it does not register**: the schema-free scan (edges by `$asset`, generic rows, the old tags
+  kept as `StaleTags`); the document is analyzed again when a module load registers the type. A type released by a
+  reload keeps its records' tags as `StaleTags` until it returns.
+- **Writing.** Documents are edited only through `CDataTreeEdit` (`Reflect/DataTreeEdit.h`) and written only by
+  `EmitDocument` (`Reflect/DocumentIO.h`): canonical numbers for fields with a descriptor (a scalar without one, an
+  unknown key or `$note`, keeps its source text), fields in declared order and then unknown keys as written, rows,
+  keyed arrays and string maps sorted, enums by name. Three writers use it in M5, each through the VCS and the op
+  journal: `assets resave --type|--redirected`, the dedupe's `$asset` rewrite of a re-GUIDed copy, and the `REF002` pin
+  fix-it. None rewrites a `TYPE005` document, and each leaves every other reference as read. The canonical emitter
+  never re-texts a number in a meta either.
+
+## Data tables, rows and the id ledger (M5)
+
+- **Rows.** A row's id is its `$id` pin when it has one, else `XXH3("row:" + key)`, so a table's rows keep their ids
+  across edits that do not rename them. A row whose key is renamed keeps its id with a `$id` pin: references that still
+  name the old key, by id or as `DataTable:T#Old`, resolve to it, and references written with the new key alone resolve
+  through the alias index (`REF006`, `is:redirected`). `$rowIdMode` (`Derived`, `Random`) is read and kept; the editor
+  writing random ids is M11's.
+- **CSV tables** (`DataTable.Csv`, `Pipeline/Importers/CsvTableImporter.h`). CSV is generic, so a `.csv` is a table only
+  where a rule (`Importer: DataTable.Csv`) or its meta says so. Its settings (`frt.CsvTableSettings`, in the meta or a
+  rule's `Settings`) are `Delimiter` (default `,`), `DecimalSeparator` (`.` or `,`), `KeyColumn` (default: the first
+  column) and `RowType` (a reflected `TableRow` type); all four are Analyze-relevant, so an edit re-analyzes exactly the
+  files it applies to, and a `Type` or `Label` rule cannot set them. Columns map to the row type's fields by serialized
+  name (`FormerNames` too); a dotted column (`Recoil.Pitch`) fills a field of a nested struct. A column a cell cannot hold
+  (an array, keyed array, string map, struct, flag set or custom value) is `DATA006`: write that table as a `.frt`
+  document; a column that names no field is `TYPE003`; each is reported once, at its header cell. Missing columns and
+  empty cells mean the default. Number cells follow the `DecimalSeparator`, enum cells hold names, and reference cells
+  hold a mount path, `Alias:Name` or `DataTable:T#Row`. Format problems (BOM, delimiter or decimal mismatch, quoting,
+  ragged rows, Excel mangling, text that is not UTF-8) are `DATA008`, key problems `ROW001`; a missing or unknown
+  `RowType` is `TYPE001` and the rows are kept schema-free. A CSV gathers exactly as an equal `.frt` table (the same
+  RowIds, tags and edges). Its rows take no `$id`, so a renamed row keeps its id through the meta's
+  `SubAssets.Renamed: { "row:NewKey": "row:OldKey" }` (`validate` warns about a key without `row:`).
+- **Names.** An asset's name is its file name up to the first dot (`Ammo.table.csv` is `Ammo`). Primary assets are
+  addressed as `Alias:Name`: the alias is the asset type's (`DataTable`, `InputMap`) or the reflected type's
+  `meta::Primary` alias, the name the stem (or the importer's primary name), both case-insensitive.
+  `CRegistryView::FindPrimary` and `FindRow` (by key or RowId) answer from per-commit indices; two assets with one
+  `Alias:Name` are `NAME001` on both and neither resolves by name. Name references (`Weapon:Rifle`,
+  `DataTable:Ammo#Rifle556`) resolve through them and follow every change of the names and rows they name. Each row counts
+  its referrers (`CRegistryView::GetRowReferrerCount`).
+- **Reference checks** (Registry problems, at commit): `REF002`, a reference to a row its table lost, a warning that
+  names the key that appeared in the same change and offers the pin as a fix-it (`fix`, the problems panel's Apply; only
+  in the process that saw the row go, or from the ledger); `REF003`, a target that is not of the field's type or a
+  derived one; `DATA005` (tool builds), a target the field's `AllowedTypes` does not name; `REF004`, a cycle of hard
+  references (on each record in it); `REF009`, a hard reference in a row type or a hard row reference in a primary type,
+  with its hard closure size.
+- **The id ledger** (`Assets/Meta/IdLedger.h`, opt-in with `Safety.IdLedger: true`): `Schemas/Ids.lock.yml` beside the
+  project (the engine checkout for `/Engine`) records every alias, row pin and consolidated GUID, `{ Retired, Canonical,
+  Kind: Alias|Pin|FormerName|Consolidation }`, sorted, one line each, append-only. The owner editor appends missing
+  entries when idle and `assets fix` appends them; guests, `--ci`, read-only and scripted runs never do. A ledger behind
+  the live redirects is `META010`. The registry reads it at start and when it changes, so a retired id keeps resolving
+  after its alias or pin is pruned, and a row id the ledger holds that no row has any more is `REF002` even with no
+  referrer. The engine and the templates keep it off and commit no ledger.
+
+## Data Browser (M5, `Editor/Source/DataBrowserPanel.h`)
+
+View > Data Browser shows the registry as a read-only spreadsheet with nothing loaded; its view model is Core's
+`assets::CDataView` (`Assets/Registry/DataView.h`), so Core-Test checks it. Its rows are what the query bar's text
+query matches (`type:WeaponData`, `table:Ammo`, `rows type:AmmoRow Level>10 order:XP desc`), and the Types menu opens
+the data assets of a type or the rows of every table of a row type. Its columns are `$Name`, `$Path`, `$Problems`,
+`$Referencers` and the rows' tag keys (enum names, units, a reference as its target's name; "pending" while a record's
+computed tags are not in). The Columns menu adds Hidden tag keys and slow columns: fields no tag holds (`NotSearchable`),
+read from the documents' parsed trees in the DDC (a parse on a miss), held in a 64 MB cache and counted as "slow column:
+N files read"; CSV tables show no slow cells yet. A filter row appends a predicate per column; clicking a header sorts,
+which partial-sorts the rows fetched so far; rows are virtualized. A reference cell opens its target, and a row's menu
+opens its referencers (`ref:...`). Views (query, columns, filters, sort) are saved in `Local/Editor/DataViews.yml` only
+with Save, never in a scripted run. No inline edit and no CSV export until M6/M11. The smoke test checks it against the
+registry's own answer for `type:frt.Texture`, and on the scratch copy lists the rows of a table whose row type is not
+registered.
+
+## First start after M5
+
+The first start of an M5 build over a snapshot of an earlier build re-analyzes each record once and re-evaluates every
+mount's rules once, with no separate hash pass (the importers that read a whole file in Analyze - documents, CSV
+tables, legacy materials, legacy input, a glTF's JSON - hash as they read): the TagSchemaHash formula changed
+(defaults, CodeStamp, enum tables), `ASSETS` and `DEPS` moved to layout 5, and importer availability (`DataTable.Csv`,
+with a settings type) entered the rules semantics hash. From the second start on nothing is analyzed or hashed
+(`DocumentRestartTest`). Measured over snapshots written by the M4 build, b601924 (Development AssetTool `scan`, its
+`totalMs`, median of 3 on a quiet machine): Demo analyzed 125 records and hashed 46 in 34 ms (the second start: 0 and
+0 in 4 ms); the 20k-file fixture analyzed 16,000 and hashed 2,000 in 462 ms (the second start: 0 and 0 in 88 ms).
+Snapshots written by unmerged M5 builds may keep a two-dot primary name or pinned-row aliases in a layout that
+did not change; delete `Local/Assets` (and `Local/Registry`) of such a checkout once.
 
 ## Version control (M4, `Assets/Vcs/`)
 
@@ -679,7 +916,10 @@ copy with its `.git` deleted and nothing rebuilt (None).
 ### AssetTool and `FRT.bat assets`
 
 `AssetTool.exe` is the asset system's command line, a console host beside the editor and the launcher (Debug,
-Development, Development-Headless; Release cannot load a game module, so it never runs tools). `FRT.bat assets <verb>`
+Development, Development-Headless; Release cannot load a game module, so it never runs tools). Since M5 it loads the
+project's game module like the editor, so the module's reflected types are known: with `--engine`, without a project,
+or when the module is not built it runs with Core's types alone, and a built module that does not load is one warning
+line. `FRT.bat assets <verb>`
 runs it (building it first when it is missing or stale) for the current project, or for `/Engine` with `--engine` -
 run from the engine checkout's own `FRT.bat`: a project's `FRT.bat` always names its project, and AssetTool refuses
 `--engine` with a project (exit code 2).
@@ -877,13 +1117,15 @@ folders only. Invalid patterns are reported, never guessed at.
   file whose name ends in `.meta`, in any case, and nothing of `Local/` is copied. The runtime loads by path and never
   reads a meta; ids reach packages through the cook (M12). Verify's package step fails on a `.meta` or a `Local`
   directory in a package.
-- `FRT.bat verify` is the merge gate: builds, Core-Test, lints, the registry verbs with `--json`, the registry's golden
-  dumps, a check that this file names every `FRT.bat assets` verb and every diagnostic code, `validate --ci` of the
-  engine and both templates (full mode), the editor's smoke tests (in place, read-only, with the registry, Assets panel
-  and Asset problems panel checks, and with file edits and a meta created on a scratch copy, through Git and then
-  None), automation
+- `FRT.bat verify` is the merge gate: builds (the frozen templates of the previous game module ABI among them),
+  Core-Test, lints, the registry verbs with `--json`, the registry's golden dumps, a check that this file names every
+  `FRT.bat assets` verb and every diagnostic code, the committed schema and Core lock (`schemas --check --engine`,
+  `schema-lock --engine`), `validate --ci` of the engine and both templates with their game modules (full mode), the editor's smoke tests (in place, read-only, with the registry, Assets panel
+  and Asset problems panel checks and the Data Browser's, and with file edits, a table of an unregistered row type and a
+  meta created on a scratch copy, through Git and then None), automation
   captures against baselines (raster byte for byte, path tracing within a tolerance), the Release package's captures,
   and a clean `git status` at the end; the summary lists each host's initial scan and BuildWorld wait. `--quick` runs
   the pre-commit subset; `--record-baselines` records new baselines in `Local/Verify/Baselines`, which belong to the
   machine that took them; `--update-goldens` rewrites the golden dumps and runs nothing else; `--nightly` adds the
-  registry's 100k/1M benchmark suites in Release with `FRT_PERF_STRICT=1` (design §5.11's figures exactly).
+  registry's 100k/1M benchmark suites and the D7 YAML gate in Release with `FRT_PERF_STRICT=1` (design §5.11's figures
+  exactly), and the frozen templates' Release build.
