@@ -23,7 +23,9 @@
  * 1. Read the file whole, hashing it in the same pass (ReadWholeFileHashed). A UTF-16 file is transcoded with a DATA008
  *    warning; anything else is read as it is stored, so the codec sees (and warns about) a UTF-8 byte order mark; text
  *    that is not UTF-8 is a DATA008 error and no rows. A Delimiter or DecimalSeparator the codec cannot read with, and a
- *    KeyColumn the header lacks, are DATA008 errors at their setting (FieldPath Settings.<field>).
+ *    KeyColumn the header lacks, are DATA008 errors at their setting (FieldPath Settings.<field>), in the file that sets
+ *    it: the meta at the key's line when the meta holds it (or the resolver's provenance when it kept one); else the
+ *    CSV stays named and the message says that a rule or the default sets it. A RowType problem (step 2) is placed so.
  * 2. The row type: RowType must name a registered type of role TableRow (or one of its FormerTypeNames: the record is
  *    LoadedThroughRedirect), else TYPE001 at Settings.RowType and the rows are gathered schema-free (Schemaless;
  *    StaleTags too for a name no module registered yet: the folder's next scan analyzes the file again. The registry's

@@ -8,11 +8,14 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Meta/MetaFile.h"
+#include "Assets/Meta/MetaPaths.h"
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "Assets/Pipeline/TreeCache.h"
 #include "Containers/StringMap.h"
+#include "Platform/Platform.h"
 #include "Reflect/TypeRegistry.h"
 
 
@@ -333,11 +336,64 @@ const STypeInfo* FindBound (FStringView Name, bool& bOutRedirect) noexcept
 	return info;
 }
 
-// A DATA008 error at the settings field Field (the meta or rule to fix, not the CSV): the table is not read.
-void ReportSetting (const SAnalyzeInput& In, SAnalyzeResult& Out, FStringView Field, FString Message)
+/**
+ * Points Diagnostic (a problem of the settings field Field, FieldPath Settings.<Field>) at the file that sets the field,
+ * which is what a person edits to fix it: the resolver's provenance when it kept one (`explain` asks for it; a scan's
+ * resolution does not), else the file's `.meta` when its Settings hold the field (at the key's line), read only now, on
+ * this error path. False when neither says: a rule or the field's default sets it, and Diagnostic keeps naming the CSV.
+ */
+bool LocateSetting (const SAnalyzeInput& In, const SResolvedSettings& Settings, FStringView Field, SDiagnostic& Diagnostic)
+{
+	if (Settings.Table != nullptr)
+	{
+		for (const SSettingValue& value : Settings.Values)
+		{
+			if (value.Field < Settings.Table->Fields.size() && Settings.Table->Fields[value.Field].Name.Equals<ESearchCase::IgnoreCase>(Field)
+				&& !value.Source.File.IsEmpty())
+			{
+				Diagnostic.File = value.Source.File;
+				Diagnostic.Line = value.Source.Line;
+				Diagnostic.Column = 0u;
+				return true;
+			}
+		}
+	}
+	if (In.Path.empty())
+	{
+		return false;
+	}
+	std::filesystem::path metaPath = In.Path;
+	metaPath += ".meta";
+	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(metaPath);
+	if (!bytes.has_value() || bytes->size() > 0xFFFFFFFFull)
+	{
+		return false;
+	}
+	SMetaParseResult meta;
+	ParseMeta(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), meta);
+	for (const reflect::SDataChild& child : meta.Meta.Settings.GetRoot().GetChildren())
+	{
+		if (child.Key.Equals<ESearchCase::IgnoreCase>(Field))
+		{
+			Diagnostic.File = GetMetaPath(In.SourceFile);
+			Diagnostic.Line = child.KeyLine;
+			Diagnostic.Column = child.KeyColumn;
+			return true;
+		}
+	}
+	return false;
+}
+
+// A DATA008 error at the settings field Field (LocateSetting: the meta or rule to fix, not the CSV): the table is not read.
+void ReportSetting (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out, FStringView Field, FString Message)
 {
 	SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, ESeverity::Error, FString::Format("{}: the table is not read", Message), Data008);
 	diagnostic.FieldPath = FString::Format("Settings.{}", Field);
+	if (!LocateSetting(In, Settings, Field, diagnostic))
+	{
+		diagnostic.Message += FString::Format(" (not in the file's meta: a rule or the default sets {}; `FRT.bat assets explain {}` says which)",
+			Field, In.FileMountPath);
+	}
 	Out.Diagnostics.push_back(std::move(diagnostic));
 }
 
@@ -353,7 +409,7 @@ std::optional<char> ReadSettingChar (const SResolvedSettings& Settings, FStringV
 	{
 		return text[0];
 	}
-	ReportSetting(In, Out, Field, FString::Format("the setting {} must be one character, not '{}'", Field, text));
+	ReportSetting(In, Settings, Out, Field, FString::Format("the setting {} must be one character, not '{}'", Field, text));
 	return std::nullopt;
 }
 
@@ -371,17 +427,17 @@ bool ReadSeparators (const SResolvedSettings& Settings, const SAnalyzeInput& In,
 	}
 	if (*delimiter == '"' || *delimiter == '\r' || *delimiter == '\n' || *delimiter == '\0')
 	{
-		ReportSetting(In, Out, "Delimiter", FString("the setting Delimiter cannot be a quote or a line break"));
+		ReportSetting(In, Settings, Out, "Delimiter", FString("the setting Delimiter cannot be a quote or a line break"));
 		return false;
 	}
 	if (*decimal != '.' && *decimal != ',')
 	{
-		ReportSetting(In, Out, "DecimalSeparator", FString::Format("the setting DecimalSeparator is '.' or ',', not '{}'", *decimal));
+		ReportSetting(In, Settings, Out, "DecimalSeparator", FString::Format("the setting DecimalSeparator is '.' or ',', not '{}'", *decimal));
 		return false;
 	}
 	if (*delimiter == *decimal)
 	{
-		ReportSetting(In, Out, "Delimiter", FString::Format("the settings Delimiter and DecimalSeparator are both '{}' (a file with decimal commas "
+		ReportSetting(In, Settings, Out, "Delimiter", FString::Format("the settings Delimiter and DecimalSeparator are both '{}' (a file with decimal commas "
 			"is delimited by ';')", *delimiter));
 		return false;
 	}
@@ -484,8 +540,13 @@ public:
 		{
 			csv.Diagnostics.back().FieldPath = FString("Settings.KeyColumn");   // the codec's failure, at the setting to fix
 		}
+		const bool bKeyColumnMissing = !bRead && IsKeyColumnMissing(options.KeyColumn, csv) && !csv.Diagnostics.empty();
 		const size_t codecDiagnostics = Out.Diagnostics.size() + csv.Diagnostics.size();
 		AppendDiagnostics(std::move(csv.Diagnostics), In, Out);
+		if (bKeyColumnMissing)
+		{
+			(void)LocateSetting(In, Settings, "KeyColumn", Out.Diagnostics.back());
+		}
 		if (!bRead)
 		{
 			return false;
@@ -515,6 +576,7 @@ public:
 		{
 			SDiagnostic diagnostic = importers::MakeFileDiagnostic(In, ESeverity::Error, FString::Format("{}: the data is preserved", problem), Type001);
 			diagnostic.FieldPath = FString("Settings.RowType");
+			(void)LocateSetting(In, Settings, "RowType", diagnostic);
 			Out.Diagnostics.push_back(std::move(diagnostic));
 			Out.Flags |= ERecordFlags::Schemaless;
 			if (bUnknownName)

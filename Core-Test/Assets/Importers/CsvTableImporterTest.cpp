@@ -9,7 +9,8 @@
 //   by the one GatherFromTree, so a CSV and an equal `.frt` table give the same rows, ids, tags and edges;
 //   a second column of a field already mapped (another spelling) is TYPE003, and both spellings of a struct meet in one;
 // - every §3.6 format problem reaches the record as DATA008 (ROW001 for keys) with Subject and File, a UTF-16 file
-//   included; a setting the codec cannot read with is reported at the setting (Settings.<field>), not at the CSV;
+//   included; a setting the codec cannot read with is reported at the setting (Settings.<field>), in the file that sets
+//   it (the meta at the key's line, or the resolver's provenance), the CSV named only when a rule or the default does;
 // - a String setting's empty default can be written in a rule and in a meta; a settings default is written as the rules
 //   engine normalises the same value (a float by its own shortest spelling; UInt64 is no setting kind);
 // - the RowType setting routes the table (TYPE001 otherwise, rows gathered schema-free), a row renamed in the meta keeps
@@ -1130,4 +1131,58 @@ TEST(CsvTableImporterTest, ACsvWaitingForItsRowTypeIsAnalyzedAgainWhenAModuleReg
 		EXPECT_EQ(CountQuery(view, "rows Rounds=40"), 1u) << registry_test::Dump(view).CStr();
 	}
 	registry.ShutDown();
+}
+
+// A problem of a setting names the file a person edits to fix it, not line 0 of the CSV: the meta, at the key's line,
+// when the meta sets it (a Delimiter the codec cannot read with, a KeyColumn the header lacks, a RowType no type has);
+// the resolver's provenance when it kept one (explain's resolution); and the CSV, saying how to find the rule, when
+// neither does (a scan's resolution keeps no provenance).
+TEST(CsvTableImporterTest, ASettingsProblemNamesTheFileThatSetsTheSetting)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<test::documents::SAmmoRow>(), test::TypeDescOf<test::documents::SWeaponData>() };
+	const CImporterTree tree("Джерело налаштування");
+	tree.Write("Data/Ammo.csv", "Key,Damage\nA,1\n");
+	tree.Write("Data/Ammo.csv.meta", MakeMeta("a0000000000040008000000000000011", "Settings:\n  Delimiter: \";;\"\n").View());
+	tree.Write("Data/Keyed.csv", "Key,Damage\nA,1\n");
+	tree.Write("Data/Keyed.csv.meta", MakeMeta("a0000000000040008000000000000012", "Settings:\n  KeyColumn: Id\n").View());
+	tree.Write("Data/Typed.csv", "Key,Damage\nA,1\n");
+	tree.Write("Data/Typed.csv.meta", MakeMeta("a0000000000040008000000000000013", "Settings:\n  RowType: CsvTest.NoSuchRow\n").View());
+	tree.Write("Data/Ruled.csv", "Key,Damage\nA,1\n");
+	const auto only = [] (const SAnalyzeResult& Result, uint32 Code) -> SDiagnostic
+	{
+		const std::vector<const SDiagnostic*> found = WithCode(Result, Code);
+		EXPECT_EQ(found.size(), 1u) << Describe(Result).CStr();
+		return found.empty() ? SDiagnostic {} : *found[0];
+	};
+
+	const SDiagnostic delimiter = only(AnalyzeCsv(tree, "Data/Ammo.csv", { { "RowType", "DocTest.AmmoRow" }, { "Delimiter", ";;" } }), Data008);
+	EXPECT_EQ(delimiter.FieldPath, "Settings.Delimiter");
+	EXPECT_EQ(delimiter.Subject, "/Project/Data/Ammo.csv");
+	EXPECT_EQ(delimiter.File, "Content/Data/Ammo.csv.meta");
+	EXPECT_EQ(delimiter.Line, 4u);
+	EXPECT_EQ(delimiter.Column, 3u);
+
+	const SDiagnostic key = only(AnalyzeCsv(tree, "Data/Keyed.csv", { { "RowType", "DocTest.AmmoRow" }, { "KeyColumn", "Id" } }), Data008);
+	EXPECT_EQ(key.FieldPath, "Settings.KeyColumn");
+	EXPECT_EQ(key.File, "Content/Data/Keyed.csv.meta");
+	EXPECT_EQ(key.Line, 4u);
+
+	const SDiagnostic rowType = only(AnalyzeCsv(tree, "Data/Typed.csv", { { "RowType", "CsvTest.NoSuchRow" } }), Type001);
+	EXPECT_EQ(rowType.FieldPath, "Settings.RowType");
+	EXPECT_EQ(rowType.File, "Content/Data/Typed.csv.meta");
+	EXPECT_EQ(rowType.Line, 4u);
+
+	// No meta sets it: a rule (or the default) does, which a scan does not trace, so the CSV stays named and says how.
+	const SDiagnostic ruled = only(AnalyzeCsv(tree, "Data/Ruled.csv", { { "RowType", "DocTest.AmmoRow" }, { "Delimiter", ";;" } }), Data008);
+	EXPECT_EQ(ruled.File, "Content/Data/Ruled.csv");
+	EXPECT_TRUE(ruled.Message.Contains("assets explain /Project/Data/Ruled.csv")) << ruled.Message.CStr();
+
+	// The resolver's provenance, when it kept one, names the rule file and line.
+	SEffectiveFileSettings traced = MakeSettings(CsvImporter(), { { "RowType", "DocTest.AmmoRow" }, { "Delimiter", ";;" } });
+	const int32 field = FindSettingsField(*traced.Settings.Table, "Delimiter");
+	ASSERT_GE(field, 0);
+	traced.Settings.Values[static_cast<uint32>(field)].Source = SProvenance { FString("Config/Assets.yml"), 7u, 0 };
+	const SDiagnostic fromRule = only(AnalyzeWith(tree, "Data/Ruled.csv", traced), Data008);
+	EXPECT_EQ(fromRule.File, "Config/Assets.yml");
+	EXPECT_EQ(fromRule.Line, 7u);
 }
