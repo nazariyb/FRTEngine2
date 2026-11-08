@@ -3,7 +3,8 @@
 //   matches nothing still shows the columns of the types it names;
 // - a field with no tag (NotSearchable) is an optional slow column read from the document's tree: the binary tree the
 //   Analyze cached in the DDC (no parse), else the file parsed on a worker, counted ("slow column: N files read"); its
-//   value is the effective one (C++ default < a table's Defaults: < the row);
+//   value is the effective one (C++ default < a table's Defaults: < the row); a CSV table's rows read the mapped tree
+//   its importer cached under MakeCsvTreeKey (never parsed as YAML; "?" without that tree);
 // - a computed column of a TagsPending record says "pending", never a stale value;
 // - per-column filters add predicates keyed by their column (a column named Type or Order filters like any other), a sort
 //   is the query's order key over a window that follows the rows shown (it at least doubles as they scroll past it, and
@@ -582,6 +583,130 @@ TEST(DataViewTest, ASlowCellOfARowTakesTheTablesDefaultsOverTheCppDefault)
 	registry.ShutDown();
 }
 
+
+// A CSV table's rows (DataTable.Csv, claimed by a rule that names their row type) have slow cells too: the mapped tree its
+// Analyze put in the DDC under MakeCsvTreeKey, read as a `.frt` table's tree is, with the C++ default for an empty cell
+// and nothing parsed as YAML. A view with no DDC has no such tree, and says "?" instead of reading the CSV as YAML.
+TEST(DataViewTest, ACsvTablesRowsReadTheirSlowCellsFromTheTreeItsImporterCached)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<dataview::SNoteRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Нотатки в CSV");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\nRules:\n  - { Match: \"Data/*.csv\", Importer: DataTable.Csv, Settings: { RowType: DataViewTest.NoteRow } }\n");
+	tree.WriteProjectContent("Data/Notes.csv", "Key,Damage,Notes\nOwn,2,own text\nBare,3,\n");
+	CDerivedDataCache ddc;
+	FString error;
+	ASSERT_TRUE(ddc.Open(tree.Tree / "ДДК", &error)) << error.CStr();
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	desc.Ddc = &ddc;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+
+	CDataView view(&ddc, &pool);
+	view.SetQuery("rows type:DataViewTest.NoteRow");
+	ASSERT_TRUE(view.Update(registry.Live(), &registry.GetMounts()));
+	ASSERT_EQ(view.GetMatched(), 2u) << view.GetError().CStr();
+	ASSERT_TRUE(HasColumn(view.GetOptionalColumns(), "Notes", EDataColumnKind::Slow)) << Join(ColumnKeys(view.GetOptionalColumns())).CStr();
+	const uint64 parses = reflect::GetYamlParseCount();
+	view.ShowColumn("Notes", true);
+	ASSERT_TRUE(view.Update(registry.Live(), &registry.GetMounts()));
+	DrawAll(view, registry.Live());
+	ASSERT_TRUE(test::WaitUntil([&] { view.Update(registry.Live(), &registry.GetMounts()); return view.GetStats().SlowInFlight == 0u; }));
+	EXPECT_EQ(CellOf(view, registry.Live(), "Own", "Notes"), FString("own text"));
+	EXPECT_EQ(CellOf(view, registry.Live(), "Bare", "Notes"), FString("none")) << "an empty cell: the C++ default";
+	EXPECT_EQ(CellOf(view, registry.Live(), "Own", "Damage"), FString("2"));
+	const SDataViewStats stats = view.GetStats();
+	EXPECT_EQ(stats.SlowFilesRead, 1u) << "one table, read once for both rows";
+	EXPECT_EQ(stats.SlowFromCache, 1u) << "the mapped tree the importer put in the DDC";
+	EXPECT_EQ(stats.SlowParsed, 0u);
+	EXPECT_EQ(stats.SlowUnreadable, 0u);
+	EXPECT_EQ(reflect::GetYamlParseCount(), parses) << "a CSV is never parsed as YAML";
+
+	CDataView uncached;
+	uncached.SetQuery("rows type:DataViewTest.NoteRow");
+	uncached.ShowColumn("Notes", true);
+	ASSERT_TRUE(uncached.Update(registry.Live(), &registry.GetMounts()));
+	EXPECT_EQ(CellOf(uncached, registry.Live(), "Own", "Notes"), FString("?")) << "no DDC, no mapped tree";
+	EXPECT_EQ(uncached.GetStats().SlowParsed, 0u);
+	EXPECT_EQ(reflect::GetYamlParseCount(), parses);
+	registry.ShutDown();
+}
+
+// A CSV table whose mapped tree is no longer in the DDC (garbage collection trimmed it; a tree-cache version bump, a row
+// type whose fields changed or a table analyzed with no DDC miss alike) gets it back without an edit: the view asks for
+// the table to be analyzed again (SetAnalyzeAgain: the editor's CAssetRegistry::RequestAnalyze), shows "..." meanwhile,
+// and reads once more after the registry's commit. A view that cannot ask says "?".
+TEST(DataViewTest, ACsvTableWhoseTreeLeftTheDdcIsAnalyzedAgainAndShowsItsSlowCells)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<dataview::SNoteRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Нотатки після прибирання");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\nRules:\n  - { Match: \"Data/*.csv\", Importer: DataTable.Csv, Settings: { RowType: DataViewTest.NoteRow } }\n");
+	tree.WriteProjectContent("Data/Notes.csv", "Key,Damage,Notes\nOwn,2,own text\nBare,3,\n");
+	CDerivedDataCache ddc;
+	FString error;
+	ASSERT_TRUE(ddc.Open(tree.Tree / "ДДК", &error)) << error.CStr();
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	desc.Ddc = &ddc;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(Settle(pool, registry));
+	const SDdcGcResult gc = ddc.CollectGarbage(0u);
+	ASSERT_GE(gc.RecordsEvicted, 1u) << "the mapped tree is trimmed";
+	const auto readAll = [&] (CDataView& View)
+	{
+		ASSERT_TRUE(View.Update(registry.Live(), &registry.GetMounts()));
+		DrawAll(View, registry.Live());
+		ASSERT_TRUE(test::WaitUntil([&] { View.Update(registry.Live(), &registry.GetMounts()); return View.GetStats().SlowInFlight == 0u; }));
+	};
+
+	CDataView unable(&ddc, &pool);
+	unable.SetQuery("rows type:DataViewTest.NoteRow");
+	unable.ShowColumn("Notes", true);
+	readAll(unable);
+	EXPECT_EQ(CellOf(unable, registry.Live(), "Own", "Notes"), FString("?")) << "no one to ask: the tree is not there";
+
+	uint32 asked = 0u;
+	CDataView view(&ddc, &pool);
+	view.SetAnalyzeAgain([&] (FStringView MountPath)
+	{
+		++asked;
+		EXPECT_EQ(MountPath, FStringView("/Project/Data/Notes.csv"));
+		return registry.RequestAnalyze(MountPath);
+	});
+	view.SetQuery("rows type:DataViewTest.NoteRow");
+	view.ShowColumn("Notes", true);
+	readAll(view);
+	EXPECT_EQ(CellOf(view, registry.Live(), "Own", "Notes"), FString(CDataView::LoadingText)) << "the table is being analyzed again";
+	EXPECT_EQ(CellOf(view, registry.Live(), "Bare", "Notes"), FString(CDataView::LoadingText));
+	EXPECT_EQ(asked, 1u) << "once per table, however many rows and draws";
+
+	EXPECT_TRUE(Settle(pool, registry));
+	EXPECT_TRUE(test::WaitUntil([&]
+		{
+			pool.PumpCompletions();
+			view.Update(registry.Live(), &registry.GetMounts());
+			DrawAll(view, registry.Live());
+			return CellOf(view, registry.Live(), "Own", "Notes") == FString("own text");
+		})) << CellOf(view, registry.Live(), "Own", "Notes").CStr();
+	EXPECT_EQ(CellOf(view, registry.Live(), "Bare", "Notes"), FString("none"));
+	EXPECT_EQ(asked, 1u);
+	EXPECT_EQ(view.GetStats().SlowParsed, 0u) << "a CSV is never parsed as YAML";
+	registry.ShutDown();
+}
 
 TEST(DataViewTest, ATreeTheCacheCannotHoldIsReadOnceAndShown)
 {

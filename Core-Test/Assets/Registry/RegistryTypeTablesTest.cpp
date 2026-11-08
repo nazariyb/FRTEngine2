@@ -1272,8 +1272,8 @@ namespace
 {
 /**
  * A registry over a small project whose start-up work - the initial scan of a cold start, the snapshot load of a warm
- * one - is in flight, or done with its completion waiting, when a module barrier drains the pool, with no gate in front
- * of the drain (CAssetRegistryReleaseGate is not added). "blocked" holds the pool's only worker so the work is dropped
+ * one - is in flight, or done with its completion waiting, when a module barrier drains the pool, with no other
+ * listener in front of the drain. "blocked" holds the pool's only worker so the work is dropped
  * unrun; "ran" lets it finish and drains before its completion is pumped. "reload" announces a module load after the
  * barrier, "unload" does not (the registry resumes at its next Pump). Each run prints whether the initial scan was
  * complete right after the barrier, then the records it ends with, then that ShutDown returned.

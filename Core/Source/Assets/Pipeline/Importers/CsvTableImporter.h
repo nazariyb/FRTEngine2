@@ -7,6 +7,7 @@
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Hash/StableHash.h"
 #include "Reflect/Csv.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/TypeDesc.h"
@@ -22,7 +23,9 @@
  * 1. Read the file whole, hashing it in the same pass (ReadWholeFileHashed). A UTF-16 file is transcoded with a DATA008
  *    warning; anything else is read as it is stored, so the codec sees (and warns about) a UTF-8 byte order mark; text
  *    that is not UTF-8 is a DATA008 error and no rows. A Delimiter or DecimalSeparator the codec cannot read with, and a
- *    KeyColumn the header lacks, are DATA008 errors at their setting (FieldPath Settings.<field>).
+ *    KeyColumn the header lacks, are DATA008 errors at their setting (FieldPath Settings.<field>), in the file that sets
+ *    it: the meta at the key's line when the meta holds it (or the resolver's provenance when it kept one); else the
+ *    CSV stays named and the message says that a rule or the default sets it. A RowType problem (step 2) is placed so.
  * 2. The row type: RowType must name a registered type of role TableRow (or one of its FormerTypeNames: the record is
  *    LoadedThroughRedirect), else TYPE001 at Settings.RowType and the rows are gathered schema-free (Schemaless;
  *    StaleTags too for a name no module registered yet: the folder's next scan analyzes the file again. The registry's
@@ -42,8 +45,16 @@
  *    cells hold one of §4.4's three string forms: a mount path (a Path edge), `Alias:Name` or `DataTable:T#Row` (name
  *    edges the registry resolves).
  *
+ * 6. The mapped tree goes into the tree cache (SAnalyzeContext::TreeCache, the DDC's Intermediate bucket) under
+ *    MakeCsvTreeKey, never under the content hash alone (that key holds a `.frt` document's parsed YAML), so the Data
+ *    Browser's slow columns read a CSV table's rows from a cached tree, the one way they read any table's.
+ *
  * Tables are primary with alias DataTable: the record has ERecordFlags::Primary and PrimaryName = the file's stem
- * (`Ammo.table.csv` is DataTable:Ammo). Safe on workers; reads nothing but the file, the type registry and the context.
+ * (`Ammo.table.csv` is DataTable:Ammo). Safe on workers; reads nothing but the file, the type registry and the context,
+ * except on step 1's settings errors, which read the file's `.meta` to place the problem when the resolver kept no
+ * provenance (a scan resolves without it, explain with it). That location is not part of what decides re-analysis: an
+ * edit of the meta that moves the key's line without changing a setting leaves the stored problem at the old line until
+ * the file is analyzed again, and explain names the deciding rule file where a scan names the meta or the CSV.
  */
 namespace frt::assets
 {
@@ -66,6 +77,16 @@ struct SCsvMapping
  */
 [[nodiscard]] FRT_CORE_API bool MapCsvColumns (const reflect::SCsvReadResult& Csv, reflect::TypeId RowType, char DecimalSeparator, SCsvMapping& Out,
 	SDiagnostic* OutError = nullptr);
+
+/**
+ * The tree-cache key of a CSV table's mapped tree: what the tree depends on besides the file's bytes (ContentHash) - the
+ * record's AnalyzeStamp (the importer's version and the four Analyze-relevant settings: MakeAnalyzeStamp) and the row
+ * type's schema (SSchemaRecord::SchemaHashDev: its fields and their former names are what the columns map to). XXH3_64
+ * of the three under seeds 0, 1 and 2 fills the 20 bytes. The importer puts the tree under it at Analyze; the Data
+ * Browser (CDataView) reads a CSV row's slow cells by it, from the record's stamp and the row's type.
+ */
+[[nodiscard]] FRT_CORE_API hash::SContentHash MakeCsvTreeKey (const hash::SContentHash& ContentHash, uint64 AnalyzeStamp,
+	const hash::SContentHash& RowSchemaHash) noexcept;
 
 // The most a CSV table is read for (a 50k-row table is a few MB).
 inline constexpr uint64 MaxCsvTableBytes = 256ull * 1024u * 1024u;

@@ -14,6 +14,7 @@
 #include "Functional/FunctionRef.h"
 #include "Functional/UniqueFunction.h"
 #include "Jobs/WorkerPool.h"
+#include "Platform/ModuleRelease.h"
 
 
 /**
@@ -66,8 +67,17 @@
  * Memory and threads: std containers and the CRT heap only; every function on the owner thread. A step's
  * callable runs on a worker and must follow the worker rules (Jobs/WorkerPool.h: no TLSF, TArray,
  * TRefShared or world); its result is moved back to the owner thread, and the outputs it reads through
- * FindInput are immutable, shared with the scheduler. Before the code of a step's callable is unloaded
- * (a module barrier), CancelAll() and then the pool's CancelAllAndDrain().
+ * FindInput are immutable, shared with the scheduler.
+ *
+ * Modules. A scheduler is a module-release listener (Platform/ModuleRelease.h) from its construction to its
+ * destruction, so whoever owns one has it released with every game module, as the asset registry is: at Gate it
+ * cancels every open request (before the barrier's CancelAllAndDrain, so no step's callable - possibly the module's
+ * code - runs again); in Callbacks it cancels what was requested since and destroys, unrun, the OnComplete callbacks
+ * and the resolver whose code lies in the image. The cancelled requests still commit Cancelled at the next Tick,
+ * running the OnComplete callbacks that are not the module's. A request whose step finished but has not committed yet
+ * cannot be cancelled; it holds no step callable, which a step drops once it is final. A barrier with an empty image
+ * (a load that released no module, GameModule.h) unloads no code: the scheduler cancels nothing, and the runs its drain
+ * stopped run again in the new epoch, as after any drain.
  */
 namespace frt::assets
 {
@@ -197,13 +207,14 @@ struct SBuildSchedulerStats
 	uint32 OpenRequests = 0u;
 };
 
-class FRT_CORE_API CBuildScheduler
+class FRT_CORE_API CBuildScheduler final : public platform::IModuleReleaseListener
 {
 public:
-	// On the pool's owner thread. Resolver may be empty: then only steps given to Request exist.
+	// On the pool's owner thread, which is the main thread wherever a module can be released. Resolver may be empty:
+	// then only steps given to Request exist. Adds the scheduler to the module-release listeners.
 	CBuildScheduler (jobs::CWorkerPool& Pool, FBuildStepResolver Resolver = nullptr, const SBuildSchedulerDesc& Desc = {});
-	// Cancels everything; OnComplete callbacks still waiting are destroyed without running.
-	~CBuildScheduler ();
+	// Cancels everything; OnComplete callbacks still waiting are destroyed without running. Removes the listener.
+	~CBuildScheduler () override;
 
 	CBuildScheduler (const CBuildScheduler&) = delete;
 	CBuildScheduler& operator= (const CBuildScheduler&) = delete;
@@ -241,6 +252,9 @@ public:
 	[[nodiscard]] SBuildSchedulerStats GetStats () const;
 	// The state of the step with Key, while anything holds it; nullopt otherwise.
 	[[nodiscard]] std::optional<EBuildStepState> FindStepState (FStringView Key) const;
+
+	// The module barrier (see the class comment). Main thread.
+	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override;
 
 private:
 	struct SStepDefinition
@@ -327,5 +341,6 @@ private:
 	uint64 NextNodeId = 1u;
 	uint64 NextRequest = 1u;
 	SBuildSchedulerStats Totals;
+	bool bListening = false;                     // added to the module-release listeners (refused: the list was full)
 };
 }

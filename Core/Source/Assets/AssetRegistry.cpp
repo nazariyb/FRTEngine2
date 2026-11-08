@@ -791,6 +791,8 @@ struct SConvertInput
 	// read again though nothing else changed. The pass's first conversion skipped them, so they missed what it did (a
 	// bReEvaluateAll, which the re-conversion does not repeat for the rest of its subtree).
 	FStringSet ForceConvert;
+	// Files analyzed whatever changed (CAssetRegistry::RequestAnalyze: a reader's derived data of them went missing).
+	FStringSet ForceAnalyze;
 };
 
 /**
@@ -937,7 +939,8 @@ SConversion ConvertBatch (SConvertInput& In)
 			const SScanFolder& folder = batch.Folders[file.Folder];
 			paths[index] = MakeChildMountPath(folder.MountPath, file.Name);
 			const FString& path = paths[index];
-			const bool bDirty = dirty[file.Folder] != 0u || In.ForceConvert.contains(path);
+			const bool bForceAnalyze = In.ForceAnalyze.contains(path);
+			const bool bDirty = dirty[file.Folder] != 0u || In.ForceConvert.contains(path) || bForceAnalyze;
 			if (file.Verdict.Class == EFileClass::Unclaimed && unclaimedFolderOf[file.Folder] != ~0u)
 			{
 				chunkOut.Unclaimed.emplace_back(unclaimedFolderOf[file.Folder], index);
@@ -1155,7 +1158,8 @@ SConversion ConvertBatch (SConvertInput& In)
 				continue;
 			}
 			const uint64 stamp = MakeAnalyzeStamp(importer->AnalyzeVersion, settings.Settings.AnalyzeHash);
-			const bool bAnalyze = !bHasRecord || bContentChanged || bStale || stored->AnalyzeStamp != stamp || stored->Importer != importer->Name.View();
+			const bool bAnalyze = !bHasRecord || bContentChanged || bStale || bForceAnalyze || stored->AnalyzeStamp != stamp
+				|| stored->Importer != importer->Name.View();
 			if (bAnalyze)
 			{
 				// A file with a record gets its new row with its Analyze result (RunAnalyze), so what is persisted never
@@ -2341,6 +2345,19 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		job->first.MountRulesHash = bRetry ? std::nullopt : pass.MountRulesHash;
 		job->first.MetaFaults = SMetaReadFaults { SourceChangedForTest, MetaUnreadableForTest };
 		const FStringView root = job->first.Batch.RootMountPath.View();
+		// The files a reader asked to have analyzed again (RequestAnalyze) that this batch covers: this conversion's now.
+		for (auto it = AnalyzeRequests.begin(); it != AnalyzeRequests.end();)
+		{
+			if (IsMountPathAtOrBelow(it->View(), root))
+			{
+				job->first.ForceAnalyze.insert(*it);
+				it = AnalyzeRequests.erase(it);
+			}
+			else
+			{
+				++it;
+			}
+		}
 		for (const auto& [path, tries] : MetaReadRetries)
 		{
 			if (tries >= Desc.SourceChangedRetries && IsMountPathAtOrBelow(path.View(), root))
@@ -2809,7 +2826,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	// ---- the module barrier (§6.7, platform::IModuleReleaseListener) ----
 
 	/**
-	 * The registry needs no listener before it: its own pool work is loss-aware. Gate notes the pool epoch; commits go on
+	 * The registry needs no listener before it: its own pool work is loss-aware, and the one job that is not, its meta
+	 * repairs' (FinishRepairsInFlight), it waits for at Gate. Gate notes the pool epoch; commits go on
 	 * until Discard (what is queued then was gathered with types that are still loaded). If the epoch moved by Discard,
 	 * the barrier drained the pool (CancelAllAndDrain), which destroys every completion: Discard drops the old epoch's
 	 * queued deltas and counts as lost the scans and the snapshot load that were in flight (conversions and Analyze
@@ -2824,6 +2842,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		case platform::EModuleReleasePhase::Gate:
 			bReleasing = true;
 			bResumePending = true;
+			FinishRepairsInFlight();
 			GateEpoch = Pool.GetEpoch();
 			break;
 		case platform::EModuleReleasePhase::Discard:
@@ -2871,6 +2890,44 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			break;
 		default:
 			break;
+		}
+	}
+
+	/**
+	 * Gate: the meta repairs' job in flight (a run of the lifecycle, or the ops it planned) finishes before the barrier's
+	 * drain. Its completion is what clears the repairs' working flag and applies what the job wrote (Meta/AssetRepairs.h);
+	 * a drain that destroyed it would leave the repairs working for good - no run ever again, and ShutDown waiting for
+	 * it. With no job in flight it pumps nothing: the pool's completions - some may be the module's code - are the
+	 * drain's to destroy unrun (§6.7 step 3). While a job is in flight, completions are pumped (no registry Pump) until
+	 * it is done: any completion due runs then, the module's too, and whatever work they submit is dropped by the drain
+	 * that follows. The repairs' job is a run, then at most the ops it planned, each a finite job. A wait of more than
+	 * 2 s says so once in the log.
+	 */
+	void FinishRepairsInFlight ()
+	{
+		if (Repairs == nullptr)
+		{
+			return;
+		}
+		const uint64 start = platform::ReadTimestamp();
+		bool bLogged = false;
+		for (;;)
+		{
+			if (!Repairs->IsWorking())
+			{
+				return;
+			}
+			Pool.PumpCompletions();
+			if (!Repairs->IsWorking())
+			{
+				return;
+			}
+			if (!bLogged && MillisecondsSince(start) >= 2000.0)
+			{
+				bLogged = true;
+				log::Info(LogCategory, "a module release waits for the meta repairs' job in flight");
+			}
+			Pool.WaitForCompletions(0.005);
 		}
 	}
 
@@ -4013,6 +4070,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	bool bIdLedgerChanged = false;   // the watcher saw an owner root's Schemas/Ids.lock.yml change
 	TStringMap<std::vector<SIdLedgerAlias>> LastLedgerSets;   // ReloadIdLedgers: the set last sent per root (none: empty)
 	FString SourceChangedForTest;    // CAssetRegistry::SetSourceChangedForTest
+	FStringSet AnalyzeRequests;      // CAssetRegistry::RequestAnalyze, until a conversion covers them
 	void (*AnalyzeHookForTest) (FStringView MountPath) = nullptr;   // CAssetRegistry::SetAnalyzeHookForTest
 	// The module barrier (§6.7): commits wait from Discard to AfterUnload; the image's types unbound at ReleaseTypes; the
 	// passes it cut short, scanned again when it is over (ResumeAfterBarrier).
@@ -4203,6 +4261,25 @@ bool CAssetRegistry::ScanPathsSynchronous (std::span<const FString> MountPaths, 
 	}
 	const bool bDone = impl.WaitUntil([&] { return impl.IsIdle(); }, remaining());
 	return bDone && bAllInMounts;
+}
+
+bool CAssetRegistry::RequestAnalyze (FStringView MountPath)
+{
+	SImpl& impl = *Impl;
+	if (impl.State == EScanState::NotStarted || impl.State == EScanState::ShutDown)
+	{
+		return false;
+	}
+	FStringView mountName;
+	FStringView relative;
+	const SMount* mount = SplitMountPath(MountPath, mountName, relative) ? impl.Mounts->Find(mountName) : nullptr;
+	if (mount == nullptr || !impl.Store->Live().FindFileExact(MountPath).has_value())
+	{
+		return false;
+	}
+	impl.AnalyzeRequests.insert(FString(MountPath));
+	impl.RequestScan(mount->Id, ScanRootOf(MountPath).View(), false);
+	return true;
 }
 
 bool CAssetRegistry::Flush (double TimeoutSeconds)

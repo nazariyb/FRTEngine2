@@ -423,7 +423,7 @@ FRT_REFLECT_STRUCT(SWeaponData, meta::Primary("Weapon"), meta::ComputedTag<&Comp
 FRT_REFLECT_END()
 
 // The game class (GameInstance): optional, ABI 8.
-static void RegisterTypes (SGameTypeRegistrar& Registrar) { FRT_REGISTER_TYPES(Registrar, SWeaponData, SAmmoRow); }
+static void RegisterTypes (SGameTypeRegistrar& Registrar) { FRT_REGISTER_TYPES(Registrar.Types, SWeaponData, SAmmoRow); }
 ```
 
 - **Declaring.** `FRT_DECLARE_TYPE(T, "Name")` is the one naming macro (structs, enums with `FRT_DECLARE_ENUM_REFLECTION`,
@@ -506,11 +506,14 @@ Rows:
   full parse. Parsed trees are cached in the DDC's `Intermediate` bucket, keyed by content hash and parser version
   (`Assets/Pipeline/TreeCache.h`), so gathering again after a type change parses nothing. The type's upgraders run on the
   tree first; a `$version` above the type's is `TYPE005`, gathered by the fields that match.
-- **Gathering** (`Pipeline/Gather.h`): the type's default tag values for whatever the document leaves out, a tag per
-  searchable field path, and an edge per reference with its field path, flags (`Hard` or soft, `Row`, `Bundle`,
-  `EditorOnly`) and expected type. The effective value of a field is C++ default < table `Defaults:` < its own key;
-  `~` removes an inherited key; keyed arrays and string maps merge per key, plain arrays and structs replace whole
-  (`meta::Instanceable` structs merge per field). For a table, one row sub-entry per key in the row type's table.
+- **Gathering** (`Pipeline/Gather.h`): a tag per searchable field path, and an edge per reference with its field path,
+  flags (`Hard` or soft, `Row`, `Bundle`, `EditorOnly`) and expected type. A field the document leaves out gets its C++
+  default's tags, single-value and multi-value alike (containers, flag sets, the sub-fields a keyed entry leaves out), so
+  a query on a default matches files that never wrote it; no problem, edge or `Unique` value comes from a default. The
+  effective value of a field is C++ default < table `Defaults:` < its own key; `~` removes an inherited key; keyed arrays
+  and string maps merge per key (over the default's entries too), plain arrays and structs replace whole
+  (`meta::Instanceable` structs and structs of role `Component` merge per field).
+  For a table, one row sub-entry per key in the row type's table.
   Problems: `TYPE003` (unknown keys, kept), `TYPE004`, `ROW001`, `DATA001`-`004` (`Range` only in a tool build),
   `DATA009` (a value its field cannot hold) and `DATA007` from `meta::Validate`, all in `$Problems`, so `is:problem`
   finds them with nothing opened.
@@ -581,7 +584,10 @@ the data assets of a type or the rows of every table of a row type. Its columns 
 `$Referencers` and the rows' tag keys (enum names, units, a reference as its target's name; "pending" while a record's
 computed tags are not in). The Columns menu adds Hidden tag keys and slow columns: fields no tag holds (`NotSearchable`),
 read from the documents' parsed trees in the DDC (a parse on a miss), held in a 64 MB cache and counted as "slow column:
-N files read"; CSV tables show no slow cells yet. A filter row appends a predicate per column; clicking a header sorts,
+N files read"; a CSV table's rows read the mapped tree its importer cached there, since a CSV is never parsed as YAML.
+When the DDC has no such tree (`assets ddc gc` trimmed it, a tree-cache version bump, a row type whose fields changed,
+a table analyzed with no DDC) the browser asks the registry to analyze the table again and shows "..." until it has;
+with no DDC at all its slow cells say "?". A filter row appends a predicate per column; clicking a header sorts,
 which partial-sorts the rows fetched so far; rows are virtualized. A reference cell opens its target, and a row's menu
 opens its referencers (`ref:...`). Views (query, columns, filters, sort) are saved in `Local/Editor/DataViews.yml` only
 with Save, never in a scripted run. No inline edit and no CSV export until M6/M11. The smoke test checks it against the

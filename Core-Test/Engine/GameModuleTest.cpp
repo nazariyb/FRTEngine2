@@ -31,12 +31,14 @@
 #include "Assets/Meta/MigrationsTestUtils.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Vcs/GitTestUtils.h"
+#include "Assets/Vcs/RecordingVcsProvider.h"
 #include "TestGame/TestGame.h"
 #include "TestModule/TestModule.h"
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/BuildScheduler.h"
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Meta/AssetRepairs.h"
 #include "EnginePaths.h"
 #include "Containers/String.h"
 #include "Engine/Engine.h"
@@ -132,6 +134,15 @@ public:
 	void OnModuleLoaded (const platform::SModuleLoadInfo& Info) override
 	{
 		Loads.push_back(SLoad { Info.Image, std::vector<uint16>(Info.ChangedTypes.begin(), Info.ChangedTypes.end()) });
+	}
+
+	// Forgets the phases seen so far (a load's own barrier), keeping the loads.
+	void ForgetPhases ()
+	{
+		Phases.clear();
+		Images.clear();
+		Mapped.clear();
+		Epochs.clear();
 	}
 
 	struct SLoad
@@ -274,61 +285,176 @@ TEST(GameModule, FileWritesAndProcessesAreSeenAsTheyAre)
 
 namespace
 {
-// A registry over a small project whose start-up work is in flight - the initial scan of a cold start, then the snapshot
-// load of a warm one - when a module's barrier drains the pool, with the engine's gate in front of the drain (unless the
-// argument is "no-gate"). Each run prints whether the registry was busy when the release began and idle after it, then
-// that its ShutDown returned: the drain dropping the registry's uncancellable work would leave ShutDown waiting for it.
-int RunRegistryReleaseGateChild (std::span<const FString> Arguments)
+// Sets a flag in Gate. Registered before the registry, so its Gate runs first: a thread waiting for the flag knows the
+// release has begun, and the registry's Gate (which waits for its repairs) is about to run or running.
+class CGateFlag final : public platform::IModuleReleaseListener
 {
-	const bool bGate = Arguments.empty() || Arguments[0] != "no-gate";
-	const test::rules::CRulesTree tree("Release Gate");
+public:
+	CGateFlag () { bAdded = platform::AddModuleReleaseListener(*this); }
+	~CGateFlag () override { platform::RemoveModuleReleaseListener(*this); }
+
+	void OnModuleRelease (EModuleReleasePhase Phase, const platform::SModuleImage&) override
+	{
+		if (Phase == EModuleReleasePhase::Gate)
+		{
+			bGate.store(true);
+		}
+	}
+
+	bool bAdded = false;
+	std::atomic<bool> bGate = false;
+};
+
+/**
+ * A writer registry with meta repairs whose run is queued on the pool (behind a job holding its only worker) when a
+ * module's barrier drains the pool, with no listener in front of the registry but a flag. Nobody else waits for the
+ * registry: its own Gate lets the run finish (a second thread frees the worker once Gate has begun), since a drain that
+ * destroyed the run's completion would leave the repairs working for good (no run of theirs would start again).
+ * Prints whether the repairs worked when the release began and after it, then that ShutDown returned (it waits until
+ * the repairs work no more, or nothing can change any more).
+ */
+int RunRegistryRepairsReleaseChild (std::span<const FString> /*Arguments*/)
+{
+	const test::rules::CRulesTree tree("Ремонт і реліз");
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules("FormatVersion: 1\n");
-	for (int i = 0; i < 64; ++i)
+	for (int i = 0; i < 8; ++i)
 	{
-		tree.WriteProjectContent(FString::Format("Тека {}/Підтека {}/Нотатка {}.txt", i % 4, i % 8, i));
+		tree.WriteProjectContent(FString::Format("Тека {}/Нотатка {}.txt", i % 2, i));
 	}
-	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u });
-	CAssetRegistryReleaseGate gate(pool);
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	const CGateFlag flag;
+	test::CRecordingVcsProvider vcs;
+	assets::SLifecycleDesc lifecycle;
+	lifecycle.Providers = { { assets::ProjectMountId, &vcs } };
+	lifecycle.ProjectSalt = "release-repairs";
+	lifecycle.bRepairs = true;
+	assets::SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const assets::CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	desc.bWriter = true;
+	desc.bLoadSnapshots = false;
+	desc.bSnapshotAtShutDown = false;
+	desc.Lifecycle = &lifecycle;
+	assets::CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	assets::CAssetRepairs* repairs = registry.GetRepairs();
+	if (!flag.bAdded || repairs == nullptr || !registry.WaitForInitialScan(30.0) || !repairs->Settle(assets::GetLifecycleNowMs(), 30.0))
+	{
+		std::printf("no start\n");
+		return 3;
+	}
+
+	// The pool's only worker held; a run of the repairs queued behind it.
+	std::atomic<bool> bHolding = false;
+	std::atomic<bool> bFree = false;
+	pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&bHolding, &bFree]
+	{
+		bHolding.store(true);
+		const auto deadline = std::chrono::steady_clock::now() + Watchdog;
+		while (!bFree.load() && !jobs::CWorkerPool::IsCancelled() && std::chrono::steady_clock::now() < deadline)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	});
+	while (!bHolding.load())
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	repairs->OnRulesChanged();
+	repairs->Tick(assets::GetLifecycleNowMs());
+	const bool bWorkingBefore = repairs->IsWorking();
+	std::thread freer([&flag, &bFree]
+	{
+		const auto deadline = std::chrono::steady_clock::now() + Watchdog;
+		while (!flag.bGate.load() && std::chrono::steady_clock::now() < deadline)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		bFree.store(true);
+	});
 	static const uint8 fakeImage[16] = {};
-	const platform::SModuleImage image { fakeImage, fakeImage + sizeof(fakeImage) };
-	for (const char* run : { "cold", "warm" })
-	{
-		assets::SAssetRegistryDesc desc;
-		desc.Mounts = std::make_shared<const assets::CMountTable>(tree.Resolve());
-		desc.Pool = &pool;
-		desc.bWriter = true;   // writes the snapshot the warm run loads
-		assets::CAssetRegistry registry(std::move(desc));
-		registry.Start();
-		const bool bBusy = !registry.IsIdle();
-		gate.SetRegistry(bGate ? &registry : nullptr);
-		platform::SModuleReleaseSteps steps;
-		steps.DrainPool = [&pool] { pool.CancelAllAndDrain(); };
-		platform::RunModuleRelease(image, steps);
-		gate.SetRegistry(nullptr);
-		std::printf("%s busy %d idle %d\n", run, bBusy ? 1 : 0, registry.IsIdle() ? 1 : 0);
-		std::fflush(stdout);
-		registry.ShutDown();
-		std::printf("%s shut down\n", run);
-		std::fflush(stdout);
-	}
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [&pool] { pool.CancelAllAndDrain(); };
+	platform::RunModuleRelease(platform::SModuleImage { fakeImage, fakeImage + sizeof(fakeImage) }, steps);
+	pool.BumpEpoch();   // as CGameModule::Unload does after AfterUnload
+	freer.join();
+	std::printf("working before %d after %d\n", bWorkingBefore ? 1 : 0, repairs->IsWorking() ? 1 : 0);
+	std::fflush(stdout);
+	registry.ShutDown();
+	std::printf("shut down\n");
+	std::fflush(stdout);
 	return 0;
 }
 
-const bool bRegistryReleaseGateChildRegistered = test::RegisterChildMode("engine-registry-gate", &RunRegistryReleaseGateChild);
+const bool bRegistryRepairsReleaseChildRegistered = test::RegisterChildMode("engine-registry-repairs-release",
+	&RunRegistryRepairsReleaseChild);
 }
 
-// A module release while the asset registry has work in flight that no cancel group reaches (its snapshot load, its mount
-// scans): CAssetRegistryReleaseGate holds the barrier at Gate until the registry is idle, so the pool drain loses none of
-// it and the registry still shuts down - as it must when the editor reloads its game module during a scan.
-TEST(GameModule, TheBarrierWaitsForTheAssetRegistrysWorkBeforeItDrainsThePool)
+// A module release while the asset registry's meta repairs have a run in flight, the one job of the registry's own that
+// no loss-aware path re-issues: the registry, a module-release listener needing no other in front of it (there is no
+// engine gate any more), lets the run finish at its own Gate, so the drain loses none of it and the registry still shuts
+// down - as it must when the editor reloads its game module while the repairs run. The registry's scans and snapshot
+// load across a drain: RegistryTypeTablesTest.AModuleBarrierThatDrainsThePoolLosesNoneOfTheRegistrysScansOrItsSnapshotLoad.
+TEST(GameModule, TheAssetRegistryFinishesItsRepairsRunAtGateBeforeTheBarrierDrainsThePool)
 {
-	const std::vector<FString> arguments { FString(test::ChildModeSwitch) + "engine-registry-gate" };
+	const std::vector<FString> arguments { FString(test::ChildModeSwitch) + "engine-registry-repairs-release" };
 	const test::SProcessResult result = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
 	ASSERT_EQ(result.ExitCode, 0) << "the registry did not shut down after the drain (killed after 60 s): " << result.Output.CStr()
 		<< result.Errors.CStr();
-	EXPECT_EQ(result.Output.Replace("\r\n", "\n"), "cold busy 1 idle 1\ncold shut down\nwarm busy 1 idle 1\nwarm shut down\n")
-		<< result.Errors.CStr();
+	EXPECT_EQ(result.Output.Replace("\r\n", "\n"), "working before 1 after 0\nshut down\n") << result.Errors.CStr();
+}
+
+// With the meta repairs idle, the registry's Gate waits for nothing and runs nothing: a pool completion waiting for the
+// pump - the module's code, for all the registry knows - is destroyed unrun by the barrier's drain (§6.7 step 3), never
+// run at the registry's Gate.
+TEST(GameModule, TheAssetRegistrysGateRunsNoPoolCompletionWhenItsRepairsAreIdle)
+{
+	const test::rules::CRulesTree tree("Ремонт без роботи");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Тека/Нотатка.txt");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	test::CRecordingVcsProvider vcs;
+	assets::SLifecycleDesc lifecycle;
+	lifecycle.Providers = { { assets::ProjectMountId, &vcs } };
+	lifecycle.ProjectSalt = "idle-repairs";
+	lifecycle.bRepairs = true;
+	assets::SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const assets::CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	desc.bWriter = true;
+	desc.bLoadSnapshots = false;
+	desc.bSnapshotAtShutDown = false;
+	desc.Lifecycle = &lifecycle;
+	assets::CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	assets::CAssetRepairs* repairs = registry.GetRepairs();
+	ASSERT_NE(repairs, nullptr);
+	ASSERT_TRUE(registry.WaitForInitialScan(30.0));
+	ASSERT_TRUE(repairs->Settle(assets::GetLifecycleNowMs(), 30.0));
+	ASSERT_TRUE(pool.PumpUntil([&] { return pool.IsIdle(); }, 30.0));
+	ASSERT_FALSE(repairs->IsWorking());
+
+	bool bCompletionRan = false;
+	std::atomic<bool> bWorked = false;
+	pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&bWorked] { bWorked.store(true); },
+		[&bCompletionRan] { bCompletionRan = true; });
+	// The task ended and handed its completion over in one step (WorkerPool.cpp RunTask): its worker is idle.
+	ASSERT_TRUE(test::WaitUntil([&]
+		{
+			const jobs::SWorkerPoolStats stats = pool.GetStats();
+			return bWorked.load() && stats.Running == 0u && stats.CompletionsWaiting >= 1u;
+		}, std::chrono::seconds(30)));
+
+	static const uint8 fakeImage[16] = {};
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [&pool] { pool.CancelAllAndDrain(); };
+	platform::RunModuleRelease(platform::SModuleImage { fakeImage, fakeImage + sizeof(fakeImage) }, steps);
+	pool.BumpEpoch();
+	pool.PumpCompletions();
+	EXPECT_FALSE(bCompletionRan) << "the registry's Gate pumped the pool's completions with its repairs idle";
+	registry.ShutDown();
 }
 
 #if FRT_MONOLITHIC
@@ -460,7 +586,14 @@ TEST(GameModule, LoadRegistersTheGamesTypesAndTellsTheListenersWhatChanged)
 		ASSERT_NE(info, nullptr) << type;
 		EXPECT_TRUE(info->Desc != nullptr && module.GetImage().Contains(info->Desc)) << FString(info->Name).CStr();
 	}
-	EXPECT_TRUE(listener.Phases.empty()) << "nothing was loaded before, so nothing was released";
+	// Nothing was loaded before, so nothing was released; the barrier ran all the same, with no image, because the
+	// registration changes the type registry that workers read between barriers.
+	EXPECT_EQ(listener.Phases, ExpectedPhases());
+	for (const platform::SModuleImage& image : listener.Images)
+	{
+		EXPECT_EQ(image.Begin, nullptr);
+	}
+	listener.ForgetPhases();
 
 	// The same build again: released, loaded, nothing changed.
 	const std::filesystem::path firstCopy = module.GetLoadedPath();
@@ -482,6 +615,77 @@ TEST(GameModule, LoadRegistersTheGamesTypesAndTellsTheListenersWhatChanged)
 	EXPECT_EQ(listener.Loads[2].ChangedTypes, listener.Loads[0].ChangedTypes) << "every type of the released module is gone";
 }
 
+/**
+ * A load that released no module - here the next build after a load that failed, as an editor or a launcher retries -
+ * still registers its types behind a barrier (no image, nothing to unload): registering changes the type registry, which
+ * pool work reads lock-free between barriers (the asset registry's Analyze jobs and snapshot writes). A pool task reading
+ * CTypeRegistry::Find in a loop has stopped by Discard (the drain cancelled it and waited for it), the game's types are
+ * registered only after that, and the epoch moved on, so what resolved against the old registry resolves again.
+ */
+TEST(GameModule, ALoadThatReleasedNoModuleRegistersItsTypesBehindABarrier)
+{
+	ASSERT_TRUE(IsBuilt(GetModuleFile(GetTestBinariesDir(), ModuleName)));
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	const CCoreModuleReleaseListener core;
+	CRecordingListener listener(&pool);
+	CGameModule module(&pool);
+	module.SetQuiet(true);
+
+	EXPECT_FALSE(module.Load("Core-TestGameThatIsNotBuilt", GetTestBinariesDir()));
+	EXPECT_TRUE(listener.Phases.empty()) << "a load that failed registered nothing, so it needed no barrier";
+
+	std::atomic<bool> bReading = false;
+	std::atomic<bool> bReaderStopped = false;
+	pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&bReading, &bReaderStopped]
+	{
+		bReading.store(true);
+		const auto deadline = std::chrono::steady_clock::now() + Watchdog;
+		while (!jobs::CWorkerPool::IsCancelled() && std::chrono::steady_clock::now() < deadline)
+		{
+			(void)reflect::CTypeRegistry::Get().Find("frt.STransform");
+		}
+		bReaderStopped.store(true);
+	});
+	ASSERT_TRUE(test::WaitUntil([&] { return bReading.load(); }));
+	// Bound types: an earlier test's game types are released-type stubs now, which the load binds again.
+	const auto countBound = []
+	{
+		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+		uint32 bound = 0u;
+		for (uint32 type = 0u; type < types.GetCount(); ++type)
+		{
+			bound += types.IsBound(static_cast<reflect::TypeId>(type)) ? 1u : 0u;
+		}
+		return bound;
+	};
+	const uint32 typesBefore = countBound();
+	bool bStoppedAtDiscard = false;
+	uint32 typesAtDiscard = 0u;
+	listener.OnPhase = [&] (EModuleReleasePhase Phase, const platform::SModuleImage&)
+	{
+		if (Phase == EModuleReleasePhase::Discard)
+		{
+			bStoppedAtDiscard = bReaderStopped.load();
+			typesAtDiscard = countBound();
+		}
+	};
+	const uint64 epochBefore = pool.GetEpoch();
+	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
+
+	EXPECT_EQ(listener.Phases, ExpectedPhases()) << "no barrier before the registration";
+	for (const platform::SModuleImage& image : listener.Images)
+	{
+		EXPECT_EQ(image.Begin, nullptr) << "a barrier with nothing to release has no image";
+	}
+	EXPECT_TRUE(bStoppedAtDiscard) << "the reader still ran when the types were about to be registered";
+	EXPECT_EQ(typesAtDiscard, typesBefore) << "types were registered before the drain";
+	EXPECT_GT(countBound(), typesBefore) << "Core-TestGame registers types";
+	EXPECT_GT(pool.GetEpoch(), epochBefore + 1u) << "the drain's epoch, and one more after the barrier";
+	ASSERT_FALSE(listener.Loads.empty());
+	EXPECT_EQ(listener.Loads.back().Image.Begin, module.GetImage().Begin);
+	module.Unload();
+}
+
 // Every phase across the listeners in order, the drain between Gate and Discard (a new epoch), the image mapped until
 // Verify and gone at AfterUnload, one more epoch after it; the CPU profiler collects the module's scopes by name before
 // the unload, and the scope its unload recorded (a static destructor at DLL_PROCESS_DETACH) without reading the name.
@@ -498,6 +702,10 @@ TEST(GameModule, TheBarrierRunsEveryPhaseInOrderAroundTheDrainAndTheUnload)
 	CGameModule module(&pool);
 	module.SetQuiet(true);
 	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
+	// The load's own barrier (no image, nothing to unload) is another test's.
+	first.ForgetPhases();
+	second.ForgetPhases();
+	order.clear();
 	const platform::SModuleImage image = module.GetImage();
 	first.WatchedFile = module.GetLoadedPath();
 	const auto recordScope = FindHook<RecordScopeFunction>(module, RecordScopeName);
@@ -624,7 +832,8 @@ TEST(GameModule, UnloadingWithWorkInFlightLeavesNothingOfTheModuleToRun)
 	makeCallback(&pending[0], &pendingCounter);
 	ASSERT_TRUE(pending[0].RefersToImage(module.GetImage()));
 
-	// What the owners of the work do in the barrier (they are listeners): the scheduler stops at Gate and the pending
+	// What the owners of the work do in the barrier (they are listeners): the scheduler is one itself (it cancels its
+	// requests at Gate, registered before this listener, so its Gate has run when this one's runs) and the pending
 	// callbacks of the image go in Callbacks; a completion submitted during the release is of the old types.
 	std::atomic<bool> bGateObserved = false;
 	struct SBeforeUnload
@@ -643,7 +852,6 @@ TEST(GameModule, UnloadingWithWorkInFlightLeavesNothingOfTheModuleToRun)
 		switch (Phase)
 		{
 			case EModuleReleasePhase::Gate:
-				scheduler.CancelAll();
 				bGateObserved = true;
 				break;
 			case EModuleReleasePhase::Callbacks:

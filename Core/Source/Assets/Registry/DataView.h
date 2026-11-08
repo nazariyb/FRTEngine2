@@ -12,6 +12,7 @@
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Containers/String.h"
+#include "Functional/UniqueFunction.h"
 #include "Hash/StableHash.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/TypeDesc.h"
@@ -37,10 +38,13 @@ class CWorkerPool;
  *    data or row type by default, computed tags included); while no row matches, the keys of the types the query names;
  *  - on request (ShowColumn), the optional columns: the rows' Hidden tag keys, read from the registry like any tag, and
  *    their types' fields that have no tag at all (NotSearchable, or a struct no tag reaches): the slow columns. Those are
- *    read from the document's parsed tree - the binary tree Analyze put in the DDC (Pipeline/TreeCache.h), else a parse
- *    of the file on a worker - held in a bounded CTreeLru (64 MB), and shown with "slow column: N files read" instead of
- *    a silent stall. A slow cell is the field's effective value (§6.5: the C++ default < a table's `Defaults:` < the row
- *    or document, after the type's upgraders), as a one-line preview; "..." while its file is being read.
+ *    read from the tree Analyze put in the DDC (Pipeline/TreeCache.h) - a document's parsed tree under its content hash,
+ *    else a parse of the file on a worker; a CSV table's mapped tree under MakeCsvTreeKey (CsvTableImporter.h), with no
+ *    parse on a miss (only the importer maps a CSV, with the table's settings: the view asks for the table to be
+ *    analyzed again, SetAnalyzeAgain, and says "?" when it cannot) - held in a bounded CTreeLru
+ *    (64 MB), and shown with "slow column: N files read" instead of a silent stall. A slow cell is the field's
+ *    effective value (§6.5: the C++ default < a table's `Defaults:` < the row or document, after the type's upgraders),
+ *    as a one-line preview; "..." while its file is being read.
  *
  * A record whose computed tags are not in yet (ERecordFlags::TagsPending, decision 11) shows "pending" in its computed
  * columns, never a stale value.
@@ -142,6 +146,16 @@ public:
 	CDataView (const CDataView&) = delete;
 	CDataView& operator= (const CDataView&) = delete;
 
+	/**
+	 * Who analyzes a file again when its tree went missing from the DDC (the editor: CAssetRegistry::RequestAnalyze;
+	 * true when it will). Only a CSV table needs it: its slow cells come from the mapped tree its Analyze put in the DDC,
+	 * and nothing else maps a CSV. When that tree is not there (trimmed by `assets ddc gc`, a tree-cache version bump, a
+	 * row type whose fields changed, a table analyzed with no DDC), the view asks once per table and record revision,
+	 * shows "..." until the registry commits the table again, then reads once more. Unset, or in a view with no DDC, such
+	 * a cell says "?".
+	 */
+	void SetAnalyzeAgain (TUniqueFunction<bool (FStringView MountPath)> Request);
+
 	// ---- What to show ----
 	void SetQuery (FStringView Text);
 	[[nodiscard]] const FString& GetQuery () const noexcept { return Query; }
@@ -241,8 +255,9 @@ private:
 	void DropLayouts ();
 	const STypeLayout* GetLayout (reflect::TypeId Type);
 	FString FormatSlowCell (const CRegistryView& View, SRecordId Record, const SDataColumn& Column);
-	// The tree of the document whose file has Hash (MountPath names the file for a parse), or null while it is read.
-	std::shared_ptr<const reflect::CDataTree> FindDocumentTree (const hash::SContentHash& Hash, FStringView MountPath);
+	// The tree cached under Hash, or null while it is read (or when it cannot be). bParseOnMiss: a document, whose file
+	// MountPath names, is parsed when the DDC has no tree for it; a CSV table is not.
+	std::shared_ptr<const reflect::CDataTree> FindDocumentTree (const hash::SContentHash& Hash, FStringView MountPath, bool bParseOnMiss);
 	[[nodiscard]] std::shared_ptr<const reflect::CDataTree> FindReady (const hash::SContentHash& Hash) const;
 	void PumpReads ();
 
@@ -286,6 +301,15 @@ private:
 	// Files whose bytes no longer hash to what the registry holds (changed on disk, not rescanned yet): not read again
 	// before the next run, which the rescan's commit brings.
 	std::unordered_set<hash::SContentHash, hash::SContentHashHasher> Changed;
+	// CSV tables' trees the DDC did not have (SetAnalyzeAgain), by tree key: the table record's revision when last read,
+	// and whether a new Analyze was asked for since.
+	struct SCsvMiss
+	{
+		uint64 Revision = 0u;
+		bool bAwaiting = false;
+	};
+	std::unordered_map<hash::SContentHash, SCsvMiss, hash::SContentHashHasher> CsvMisses;
+	TUniqueFunction<bool (FStringView MountPath)> AnalyzeAgain;
 };
 
 // Saved views as Local/Editor/DataViews.yml holds them: canonical YAML (FormatVersion 1, Views by name, sorted).
