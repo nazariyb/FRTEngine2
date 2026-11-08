@@ -2,7 +2,8 @@
 // system columns, literals typed per key, AnyOf groups, the Records scopes (rows vs imported sub-assets),
 // deterministic order with OrderBy, Limit and Offset, positioned compile errors, a query refused by a view of
 // another revision, equal answers whatever order the content was committed in, and a seeded fuzz run: random
-// queries over the fixture's names never crash, and every error from text has a position.
+// queries over the fixture's names never crash, and every error from text has a position. The typed API (§5.7) works
+// with this file's includes alone: none of them is TypedQuery.h.
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -12,11 +13,28 @@
 
 #include "Assets/Registry/RegistryTables.h"
 #include "QueryTestFixture.h"
+#include "Reflect/ReflectMacros.h"
+#include "Reflect/ScopedTestTypes.h"
 #include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
 using namespace frt::assets::query_test;
+
+
+namespace enginetest
+{
+struct SProbe
+{
+	int32 Count = 0;
+};
+}
+
+FRT_DECLARE_TYPE(enginetest::SProbe, "QueryEngineTest.Probe");
+
+FRT_REFLECT_STRUCT(enginetest::SProbe, meta::DataAsset)
+	FRT_FIELD(Count)
+FRT_REFLECT_END()
 
 
 namespace
@@ -873,4 +891,25 @@ TEST_F(QueryEngineTest, RandomQueriesNeverCrashAndEveryErrorHasAPosition)
 	}
 	EXPECT_GT(ran, 100u);
 	EXPECT_GT(compileErrors, 100u);
+}
+
+// SAssetQuery::Where(&T::Field, ...) and CRegistryView::GetTag(Record, &T::Field, Out) are defined next to their
+// declarations (AssetQuery.h, RegistryView.h): a file that includes only those calls them and links.
+TEST_F(QueryEngineTest, TheTypedApiWorksWithOnlyTheQueryAndViewHeadersIncluded)
+{
+	const frt::test::CScopedTestTypes types { frt::test::TypeDescOf<enginetest::SProbe>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SRegistryDelta delta;
+	delta.FileUpserts.push_back(MakeFile("/Project/Data/Probe.frt", 10u));
+	SRecordUpsert probe = MakeRecord("/Project/Data/Probe.frt", frt::test::CScopedTestTypes::Find<enginetest::SProbe>(), "Document");
+	probe.Tags = { Int("Count", 3) };
+	delta.RecordUpserts.push_back(std::move(probe));
+	Store.Commit(std::move(delta));
+	EXPECT_EQ(Query(View(), SAssetQuery().Where(&enginetest::SProbe::Count, ECompare::Eq, 3)), List({ "/Project/Data/Probe.frt" }));
+	EXPECT_EQ(Query(View(), SAssetQuery().OfType<enginetest::SProbe>()), List({ "/Project/Data/Probe.frt" }));
+	int32 count = 0;
+	const std::optional<SRecordId> record = View().FindByPath("/Project/Data/Probe.frt");
+	ASSERT_TRUE(record.has_value());
+	EXPECT_TRUE(View().GetTag(*record, &enginetest::SProbe::Count, count));
+	EXPECT_EQ(count, 3);
 }

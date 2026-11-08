@@ -1,15 +1,20 @@
 // Queries and lookups on reflected types (design §5.2, §5.6-§5.8, §10.2; M5 piece I5): the primary directory answers
 // FindPrimary per alias under the portable fold and refuses a duplicate name (NAME001, neither resolves); FindRow finds a
-// table's row by key or RowId; name targets ("Weapon:Rifle", "DataTable:Ammo#Rifle556") resolve through both and follow
-// every commit that adds, removes or changes the names and rows they name; each table row counts its referrers; the text
-// queries compare enums by name, resolve `type:` per decision 28 (reflected first with derived types, then asset types,
-// short names unique across both) and take the three ref: forms; the typed API names fields by member pointer. Store-level
-// tests on synthetic upserts whose types this file registers (CScopedTestTypes, every configuration).
+// table's row by its exact key (row keys are case-sensitive, §3.6; a pinned or renamed row too, after a relabel, a
+// compaction and an adoption) or RowId, and never an imported sub-asset; name targets ("Weapon:Rifle",
+// "DataTable:Ammo#Rifle556") resolve through both and follow every commit that adds, removes or changes the names and
+// rows they name - a type binding late included - while a value-only re-analysis of a table re-resolves none of them;
+// each table row counts its referrers; the text queries compare enums by name (each type by its own enum), resolve
+// `type:` per decision 28 (reflected first with derived types, then asset types, short names unique across both) and
+// take the three ref: forms; the typed API names fields by member pointer and answers only for its record type. Mostly
+// store-level tests on synthetic upserts whose types this file registers (CScopedTestTypes, every configuration); the
+// Demo template's input map goes through its real importer.
 #include <gtest/gtest.h>
 
 #include <vector>
 
 #include "TestCommon.h"
+#include "Assets/Importers/ImporterTestUtils.h"
 #include "Assets/Query/QueryTestFixture.h"
 #include "Assets/Registry/RegistryTestFixture.h"
 #include "Reflect/ScopedTestTypes.h"
@@ -61,6 +66,14 @@ struct SAmmoRow
 	EDamage Kind = EDamage::Kinetic;
 };
 
+// A row type whose Kind is another enum than SAmmoRow's: an enum name compares within each type's own enum.
+enum class EGrade : uint8 { Common, Epic };
+
+struct SPerkRow
+{
+	EGrade Kind = EGrade::Common;
+};
+
 struct SGadgetA { int32 Charges = 1; };
 struct SNever { int32 Count = 0; };   // declared, never registered
 struct SGadgetB { int32 Charges = 2; };
@@ -71,6 +84,11 @@ FRT_DECLARE_ENUM_REFLECTION(lookuptest::EDamage,
 	FRT_ENUM_ENTRY(lookuptest::EDamage, Fire),
 	FRT_ENUM_ENTRY(lookuptest::EDamage, Shock));
 FRT_DECLARE_TYPE(lookuptest::EDamage, "Lookup.Damage");
+FRT_DECLARE_ENUM_REFLECTION(lookuptest::EGrade,
+	FRT_ENUM_ENTRY(lookuptest::EGrade, Common),
+	FRT_ENUM_ENTRY(lookuptest::EGrade, Epic));
+FRT_DECLARE_TYPE(lookuptest::EGrade, "Lookup.Grade");
+FRT_DECLARE_TYPE(lookuptest::SPerkRow, "Lookup.PerkRow");
 FRT_DECLARE_TYPE(lookuptest::SItem, "Lookup.Item");
 FRT_DECLARE_TYPE(lookuptest::SWeapon, "Lookup.Weapon");
 FRT_DECLARE_TYPE(lookuptest::SSword, "Lookup.Sword");
@@ -95,6 +113,9 @@ FRT_REFLECT_STRUCT(lookuptest::SSword, meta::DataAsset, meta::Base<lookuptest::S
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(lookuptest::SAmmoRow, meta::TableRow)
 	FRT_FIELD(Damage)
+	FRT_FIELD(Kind)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(lookuptest::SPerkRow, meta::TableRow)
 	FRT_FIELD(Kind)
 FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(lookuptest::SGadgetA, meta::DataAsset)
@@ -224,7 +245,7 @@ FString PathOf (const CRegistryView& View, std::optional<SRecordId> Record)
 
 // ---------------- FindPrimary and FindRow ----------------
 
-TEST(QueryLookupTest, FindPrimaryFindsAnAliasAndNameUnderThePortableFoldAndFindRowFindsARowByKeyOrId)
+TEST(QueryLookupTest, FindPrimaryFindsAnAliasAndNameUnderThePortableFoldAndFindRowFindsARowByItsExactKeyOrId)
 {
 	const SLookupTypes types;
 	ASSERT_TRUE(types.Types.IsRegistered());
@@ -245,10 +266,10 @@ TEST(QueryLookupTest, FindPrimaryFindsAnAliasAndNameUnderThePortableFoldAndFindR
 	EXPECT_FALSE(view.FindPrimary("Weapon", "Pistol").has_value());
 	EXPECT_FALSE(view.FindPrimary("Texture", "Rifle").has_value());
 
-	// Rows: by key (byte for byte, else the one under the fold), by RowId, a pinned row by its key too.
+	// Rows: by key, byte for byte (row keys are case-sensitive, §3.6), by RowId, a pinned row by its key too.
 	const SRecordId table = FindRecord(view, "/Project/Data/Ammo.frt");
 	EXPECT_EQ(PathOf(view, view.FindRow(table, FStringView("Rifle556"))), "/Project/Data/Ammo.frt#Rifle556");
-	EXPECT_EQ(PathOf(view, view.FindRow(table, FStringView("rifle556"))), "/Project/Data/Ammo.frt#Rifle556");
+	EXPECT_FALSE(view.FindRow(table, FStringView("rifle556")).has_value()) << "another case is another key";
 	EXPECT_EQ(PathOf(view, view.FindRow(table, FStringView("Slug12"))), "/Project/Data/Ammo.frt#Slug12");
 	EXPECT_EQ(PathOf(view, view.FindRow(table, MakeRowId("Pistol9mm"))), "/Project/Data/Ammo.frt#Pistol9mm");
 	EXPECT_EQ(PathOf(view, view.FindRow(table, uint64(0x0123456789abcdefull))), "/Project/Data/Ammo.frt#Slug12");
@@ -261,6 +282,144 @@ TEST(QueryLookupTest, FindPrimaryFindsAnAliasAndNameUnderThePortableFoldAndFindR
 	EXPECT_FALSE(view.FindPrimaryText("DataTable:Ammo#").has_value());
 	EXPECT_FALSE(view.FindPrimaryText("Ammo").has_value());
 	EXPECT_FALSE(view.FindRow(FindRecord(view, "/Project/Data/Weapons/Rifle.frt"), FStringView("Rifle556")).has_value());
+}
+
+TEST(QueryLookupTest, FindRowNeverAnswersWithAnImportedSubAssetByKeyOrByRowId)
+{
+	// A label holding ':' is an imported sub-asset's (mesh:Rock), never a row's: FindRow by key, by RowId and a name
+	// target "Alias:Name#mesh:Rock" all refuse it, one rule on every path.
+	const SLookupTypes types;
+	CRegistryStore store;
+	query_test::CommitFixture(store);
+	SRegistryDelta delta;
+	SRecordUpsert table = MakeTable(types, "/Project/Data/Ammo.frt", { "Rifle556" });
+	table.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+	delta.FileUpserts.push_back(query_test::MakeFile("/Project/Data/Ammo.frt", 300u));
+	delta.RecordUpserts.push_back(std::move(table));
+	AddWeapon(delta, types, "/Project/Data/Rifle.frt", 20.0, 30, EDamage::Fire);
+	delta.RecordUpserts.back().Edges.push_back(NameEdge("DataTable:Ammo#mesh:Body", EDepFlags::Row | EDepFlags::Declared));
+	store.Commit(std::move(delta));
+	const CRegistryView& view = store.Live();
+	const SRecordId ammo = FindRecord(view, "/Project/Data/Ammo.frt");
+	EXPECT_TRUE(view.FindByPath("/Project/Data/Ammo.frt#mesh:Body").has_value()) << "the sub-asset exists";
+	EXPECT_FALSE(view.FindRow(ammo, FStringView("mesh:Body")).has_value());
+	EXPECT_FALSE(view.FindRow(ammo, MakeSubId("mesh:Body")).has_value());
+	EXPECT_FALSE(view.FindRow(FindRecord(view, "/Project/Models/SM_Rock.gltf"), FStringView("mesh:Rock")).has_value());
+	const std::optional<SDependencyView> body = FindDependency(view, FindRecord(view, "/Project/Data/Rifle.frt"), "DataTable:Ammo#mesh:Body");
+	ASSERT_TRUE(body.has_value());
+	EXPECT_TRUE(HasAnyFlags(body->Flags, EDepFlags::Unresolved)) << "no row of that key";
+	EXPECT_EQ(view.GetRowReferrerCount(ammo, MakeSubId("mesh:Body")), 0u) << "a sub-asset counts no row referrers";
+	EXPECT_EQ(PathOf(view, view.FindRow(ammo, FStringView("Rifle556"))), "/Project/Data/Ammo.frt#Rifle556");
+}
+
+TEST(QueryLookupTest, ARowWhoseKeyIsNotItsIdIsFoundByKeyAfterARelabelACompactionAndAnAdoption)
+{
+	// A pinned row ($id) and a CSV row renamed through the meta (its old key's id, no pin flag) are found by their keys
+	// through the side index of rows whose key is not their RowId; the index follows a relabel in place, a compaction of
+	// the record tables (SUBENTRY renumbered) and an adoption of the store's image.
+	const SLookupTypes types;
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	bool bFirst = true;
+	const auto commitTable = [&] (FStringView PinnedKey, FStringView RenamedKey)
+	{
+		SRegistryDelta delta;
+		SRecordUpsert table = MakeTable(types, "/Project/Data/Ammo.frt", { "Rifle556", PinnedKey, RenamedKey }, PinnedKey, 0x0123456789abcdefull);
+		table.SubEntries[2].SubId = MakeRowId("GoldPile");   // `SubAssets.Renamed: { "row:GoldPile": "row:<key>" }`
+		if (bFirst)
+		{
+			delta.FileUpserts.push_back(query_test::MakeFile("/Project/Data/Ammo.frt", 300u));
+			bFirst = false;
+		}
+		delta.RecordUpserts.push_back(std::move(table));
+		store.Commit(std::move(delta));
+	};
+	const auto rowOf = [] (const CRegistryView& View, FStringView Key)
+	{
+		return PathOf(View, View.FindRow(FindRecord(View, "/Project/Data/Ammo.frt"), Key));
+	};
+	commitTable("Slug12", "Gold");
+	EXPECT_EQ(rowOf(store.Live(), "Slug12"), "/Project/Data/Ammo.frt#Slug12");
+	EXPECT_EQ(rowOf(store.Live(), "Gold"), "/Project/Data/Ammo.frt#Gold");
+	EXPECT_EQ(rowOf(store.Live(), "GoldPile"), "<none>") << "the old key is no key";
+
+	// Relabelled in place (the same SubIds): the new keys are found, the old ones are not.
+	commitTable("Slug12b", "Gold2");
+	EXPECT_EQ(rowOf(store.Live(), "Slug12b"), "/Project/Data/Ammo.frt#Slug12b");
+	EXPECT_EQ(rowOf(store.Live(), "Gold2"), "/Project/Data/Ammo.frt#Gold2");
+	EXPECT_EQ(rowOf(store.Live(), "Slug12"), "<none>");
+	EXPECT_EQ(rowOf(store.Live(), "Gold"), "<none>");
+
+	// The record tables compacted (garbage first: a table re-upserted with another structure leaves its old rows).
+	SRegistryDelta other;
+	AddTable(other, types, "/Project/Data/Spare.frt", { "A", "B" }, "B", 0x0000000000000042ull);
+	store.Commit(std::move(other));
+	SRegistryDelta restructured;
+	restructured.RecordUpserts.push_back(MakeTable(types, "/Project/Data/Spare.frt", { "B", "C" }, "B", 0x0000000000000042ull));
+	store.Commit(std::move(restructured));
+	store.CompactTables();
+	EXPECT_TRUE(store.GetLastCommitStats().bCompactedTables);
+	EXPECT_EQ(rowOf(store.Live(), "Slug12b"), "/Project/Data/Ammo.frt#Slug12b");
+	EXPECT_EQ(rowOf(store.Live(), "Gold2"), "/Project/Data/Ammo.frt#Gold2");
+	EXPECT_EQ(PathOf(store.Live(), store.Live().FindRow(FindRecord(store.Live(), "/Project/Data/Spare.frt"), FStringView("B"))), "/Project/Data/Spare.frt#B");
+	EXPECT_EQ(PathOf(store.Live(), store.Live().FindRow(FindRecord(store.Live(), "/Project/Data/Spare.frt"), FStringView("A"))), "<none>");
+
+	// Adopted by a fresh store (the bulk path).
+	CRegistryStore fresh;
+	fresh.AdoptImage(store.Live().ExportImage({}), store.GetRevision());
+	EXPECT_FALSE(fresh.GetLastCommitStats().bReplayedImage);
+	EXPECT_EQ(rowOf(fresh.Live(), "Slug12b"), "/Project/Data/Ammo.frt#Slug12b");
+	EXPECT_EQ(rowOf(fresh.Live(), "Gold2"), "/Project/Data/Ammo.frt#Gold2");
+	EXPECT_EQ(rowOf(fresh.Live(), "Rifle556"), "/Project/Data/Ammo.frt#Rifle556");
+}
+
+TEST(QueryLookupTest, TheDemosInputMapIsFoundAsInputMapIAM_EditorThroughItsRealImporter)
+{
+	// The Demo template's own file (read in place) through the Input.Legacy importer the registry service runs: its
+	// asset type gives the alias InputMap, the importer the PrimaryName.
+	const CMountTable mounts = frt::test::importers::ResolveDemoMounts();
+	SRegistryDelta delta = MakeMounts();
+	for (const FStringView path : { FStringView("/Project/Input/IAM_Editor.frtinputmap"), FStringView("/Project/Input/IA_MoveUp.frtinputaction") })
+	{
+		delta.FileUpserts.push_back(query_test::MakeFile(path, 100u));
+		SAnalyzeResult result = frt::test::importers::AnalyzeAt(mounts, path);
+		ASSERT_EQ(result.Status, EImportStatus::Analyzed) << path.ToStdString();
+		AppendRecordUpsert(std::move(result), frt::test::importers::MakeSettings(FindImporterForFile(GetMountPathLeaf(path))), path, delta);
+	}
+	CRegistryStore store;
+	store.Commit(std::move(delta));
+	const CRegistryView& view = store.Live();
+	EXPECT_EQ(PathOf(view, view.FindPrimary("InputMap", "IAM_Editor")), "/Project/Input/IAM_Editor.frtinputmap");
+	EXPECT_EQ(PathOf(view, view.FindPrimaryText("inputmap:iam_editor")), "/Project/Input/IAM_Editor.frtinputmap");
+	EXPECT_FALSE(view.FindPrimary("InputMap", "IA_MoveUp").has_value()) << "an action is not primary";
+	EXPECT_EQ(Query(view, "is:primary"), List({ "/Project/Input/IAM_Editor.frtinputmap" }));
+}
+
+TEST(QueryLookupTest, APrimaryNameTheProducerGaveWinsOverTheStem)
+{
+	const SLookupTypes types;
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	SRegistryDelta delta;
+	AddWeapon(delta, types, "/Project/Data/W_Rifle.frt", 20.0, 30, EDamage::Fire);
+	delta.RecordUpserts.back().PrimaryName = "Rifle";
+	AddWeapon(delta, types, "/Project/Data/Pistol.frt", 8.0, 12, EDamage::Kinetic);
+	delta.RecordUpserts.back().Edges.push_back(NameEdge("Weapon:Rifle", EDepFlags::Declared));
+	store.Commit(std::move(delta));
+	const CRegistryView& view = store.Live();
+	EXPECT_EQ(PathOf(view, view.FindPrimary("Weapon", "Rifle")), "/Project/Data/W_Rifle.frt");
+	EXPECT_FALSE(view.FindPrimary("Weapon", "W_Rifle").has_value()) << "the stem is the name only when the producer gave none";
+	EXPECT_EQ(PathOf(view, view.FindPrimary("Weapon", "Pistol")), "/Project/Data/Pistol.frt");
+	const std::optional<SDependencyView> rifle = FindDependency(view, FindRecord(view, "/Project/Data/Pistol.frt"), "Weapon:Rifle");
+	ASSERT_TRUE(rifle.has_value());
+	EXPECT_EQ(PathOf(view, rifle->To), "/Project/Data/W_Rifle.frt");
+
+	// The producer takes the name back: the stem it falls back to names nothing the target knows.
+	SRegistryDelta renamed;
+	renamed.RecordUpserts.push_back(MakeWeapon(types, "/Project/Data/W_Rifle.frt", 20.0, 30, EDamage::Fire));
+	store.Commit(std::move(renamed));
+	EXPECT_EQ(PathOf(store.Live(), store.Live().FindPrimary("Weapon", "W_Rifle")), "/Project/Data/W_Rifle.frt");
+	EXPECT_TRUE(HasAnyFlags(FindDependency(store.Live(), FindRecord(store.Live(), "/Project/Data/Pistol.frt"), "Weapon:Rifle")->Flags, EDepFlags::Unresolved));
 }
 
 TEST(QueryLookupTest, AnInputMapIsFoundByItsAliasAndThePrimaryNameItsImporterGaveIt)
@@ -459,13 +618,138 @@ TEST(QueryLookupTest, ADuplicateNameInAnAdoptedImageIsNAME001ThereToo)
 	SRegistryDelta delta;
 	AddWeapon(delta, types, "/Project/Data/A/Rifle.frt", 20.0, 30, EDamage::Fire);
 	AddWeapon(delta, types, "/Project/Data/B/Rifle.frt", 25.0, 10, EDamage::Shock);
+	AddWeapon(delta, types, "/Project/Data/Flamer.frt", 30.0, 100, EDamage::Fire);
+	delta.RecordUpserts.back().Edges.push_back(NameEdge("Weapon:Rifle", EDepFlags::Declared));
 	store.Commit(std::move(delta));
 	CRegistryStore fresh;
 	fresh.AdoptImage(store.Live().ExportImage({}), store.GetRevision());
+	EXPECT_FALSE(fresh.GetLastCommitStats().bReplayedImage);
+	{
+		const CRegistryView& view = fresh.Live();
+		EXPECT_FALSE(view.FindPrimary("Weapon", "Rifle").has_value());
+		EXPECT_EQ(GetDiagnostics(view, FindRecord(view, "/Project/Data/A/Rifle.frt"), Name001).size(), 1u);
+		EXPECT_EQ(GetDiagnostics(view, FindRecord(view, "/Project/Data/B/Rifle.frt"), Name001).size(), 1u);
+		EXPECT_TRUE(HasAnyFlags(FindDependency(view, FindRecord(view, "/Project/Data/Flamer.frt"), "Weapon:Rifle")->Flags, EDepFlags::Unresolved));
+	}
+
+	// One of the adopted pair goes: the other resolves, loses its NAME001, and the name target follows.
+	SRegistryDelta remove;
+	remove.RecordRemoves.push_back("/Project/Data/B/Rifle.frt");
+	remove.FileRemoves.push_back("/Project/Data/B/Rifle.frt");
+	fresh.Commit(std::move(remove));
 	const CRegistryView& view = fresh.Live();
-	EXPECT_FALSE(view.FindPrimary("Weapon", "Rifle").has_value());
-	EXPECT_EQ(GetDiagnostics(view, FindRecord(view, "/Project/Data/A/Rifle.frt"), Name001).size(), 1u);
-	EXPECT_EQ(GetDiagnostics(view, FindRecord(view, "/Project/Data/B/Rifle.frt"), Name001).size(), 1u);
+	EXPECT_EQ(PathOf(view, view.FindPrimary("Weapon", "Rifle")), "/Project/Data/A/Rifle.frt");
+	EXPECT_TRUE(GetDiagnostics(view, FindRecord(view, "/Project/Data/A/Rifle.frt"), Name001).empty());
+	const std::optional<SDependencyView> rifle = FindDependency(view, FindRecord(view, "/Project/Data/Flamer.frt"), "Weapon:Rifle");
+	ASSERT_TRUE(rifle.has_value());
+	EXPECT_FALSE(HasAnyFlags(rifle->Flags, EDepFlags::Unresolved));
+	EXPECT_EQ(PathOf(view, rifle->To), "/Project/Data/A/Rifle.frt");
+}
+
+TEST(QueryLookupTest, APrimaryNameThatAppearsWhenItsTypeBindsResolvesItsNameTargetsAndReportsNAME001)
+{
+	// Weapons whose type this process lacks (a journal or snapshot of another module's records): pending, frt.Unknown,
+	// no alias, so no primary name; their name targets wait Unresolved. The type registers and the store binds them
+	// (RefreshAllTypeTables): the primary names appear in that type commit, the name targets resolve, and two weapons
+	// with one name are NAME001 there and then.
+	const uint64 schema = [&]
+	{
+		const SLookupTypes types;
+		return ComputeTagSchemaHash(types.Weapon);
+	}();
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	SRegistryDelta delta;
+	const auto addPending = [&] (FStringView Path, std::vector<SEdgeDecl> Edges)
+	{
+		delta.FileUpserts.push_back(query_test::MakeFile(Path, 100u));
+		SRecordUpsert record = query_test::MakeRecord(Path, reflect::InvalidTypeId, "Document");
+		record.Pending = SPendingType { "Lookup.Weapon", schema };
+		record.AssetType = EAssetTypeIndex::DataAsset;
+		record.Tags = { query_test::Int("Price", 100), STagDecl { "Damage", STagValue::FromDouble(10.0) } };
+		record.Edges = std::move(Edges);
+		delta.RecordUpserts.push_back(std::move(record));
+	};
+	addPending("/Project/Data/Rifle.frt", {});
+	addPending("/Project/Data/A/Pistol.frt", {});
+	addPending("/Project/Data/B/Pistol.frt", {});
+	addPending("/Project/Data/Flamer.frt", { NameEdge("Weapon:Rifle", EDepFlags::Declared), NameEdge("Weapon:Pistol", EDepFlags::Declared) });
+	store.Commit(std::move(delta));
+	const auto dependency = [&] (FStringView Text) { return FindDependency(store.Live(), FindRecord(store.Live(), "/Project/Data/Flamer.frt"), Text); };
+	EXPECT_EQ(store.GetPendingCount(), 4u);
+	EXPECT_FALSE(store.Live().FindPrimary("Weapon", "Rifle").has_value());
+	ASSERT_TRUE(dependency("Weapon:Rifle").has_value());
+	EXPECT_TRUE(HasAnyFlags(dependency("Weapon:Rifle")->Flags, EDepFlags::Unresolved));
+	EXPECT_TRUE(GetDiagnostics(store.Live(), FindRecord(store.Live(), "/Project/Data/A/Pistol.frt"), Name001).empty());
+
+	const SLookupTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	EXPECT_EQ(store.RefreshAllTypeTables().Bound, 4u);
+	EXPECT_GE(store.GetLastCommitStats().TargetsResolved, 2u) << "the type commit re-resolved the names that appeared";
+	const CRegistryView& view = store.Live();
+	EXPECT_EQ(PathOf(view, view.FindPrimary("Weapon", "Rifle")), "/Project/Data/Rifle.frt");
+	ASSERT_FALSE(HasAnyFlags(dependency("Weapon:Rifle")->Flags, EDepFlags::Unresolved));
+	EXPECT_EQ(PathOf(view, dependency("Weapon:Rifle")->To), "/Project/Data/Rifle.frt");
+	EXPECT_FALSE(view.FindPrimary("Weapon", "Pistol").has_value());
+	EXPECT_TRUE(HasAnyFlags(dependency("Weapon:Pistol")->Flags, EDepFlags::Unresolved)) << "a duplicate resolves nowhere";
+	EXPECT_EQ(GetDiagnostics(view, FindRecord(view, "/Project/Data/A/Pistol.frt"), Name001).size(), 1u);
+	EXPECT_EQ(GetDiagnostics(view, FindRecord(view, "/Project/Data/B/Pistol.frt"), Name001).size(), 1u);
+	EXPECT_EQ(Query(view, "ref:Weapon:Rifle"), List({ "/Project/Data/Flamer.frt" }));
+}
+
+TEST(QueryLookupTest, AValueOnlyReAnalysisOfATableReResolvesNoNameTargetAndCollectsNoRowReferences)
+{
+	// A table that name targets point into, re-analyzed with one row's value changed (the 5k-row table edit's shape):
+	// its primary name and row keys are the same, so the commit re-resolves none of the targets and walks no record's
+	// edges for row references (SRegistryCommitStats); the counts stay. A renamed row makes both happen again.
+	const SLookupTypes types;
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	SRegistryDelta delta;
+	AddTable(delta, types, "/Project/Data/Ammo.frt", { "Rifle556", "Pistol9mm", "Slug12" });
+	AddWeapon(delta, types, "/Project/Data/Rifle.frt", 20.0, 30, EDamage::Fire);
+	delta.RecordUpserts.back().Edges = { NameEdge("DataTable:Ammo#Rifle556", EDepFlags::Row | EDepFlags::Declared) };
+	AddWeapon(delta, types, "/Project/Data/Pistol.frt", 8.0, 12, EDamage::Kinetic);
+	delta.RecordUpserts.back().Edges = { NameEdge("DataTable:Ammo#Pistol9mm", EDepFlags::Row | EDepFlags::Declared) };
+	AddWeapon(delta, types, "/Project/Data/Shotgun.frt", 40.0, 8, EDamage::Kinetic);
+	delta.RecordUpserts.back().Edges = { NameEdge("DataTable:Ammo#Shell12", EDepFlags::Row | EDepFlags::Declared) };   // dangling
+	store.Commit(std::move(delta));
+	const auto referrers = [&] (FStringView Key)
+	{
+		const CRegistryView& view = store.Live();
+		return view.GetRowReferrerCount(FindRecord(view, "/Project/Data/Ammo.frt"), MakeRowId(Key));
+	};
+	EXPECT_EQ(referrers("Rifle556"), 1u);
+	EXPECT_EQ(referrers("Pistol9mm"), 1u);
+
+	SRegistryDelta edit;
+	SRecordUpsert table = MakeTable(types, "/Project/Data/Ammo.frt", { "Rifle556", "Pistol9mm", "Slug12" });
+	table.SubEntries[1].Tags[0] = query_test::Int("Damage", 99);
+	edit.RecordUpserts.push_back(std::move(table));
+	store.Commit(std::move(edit));
+	EXPECT_EQ(store.GetLastCommitStats().TargetsResolved, 0u);
+	EXPECT_EQ(store.GetLastCommitStats().RowReferenceRecords, 0u);
+	EXPECT_EQ(Query(store.Live(), "rows table:Ammo Damage=99"), List({ "/Project/Data/Ammo.frt#Pistol9mm" }));
+	EXPECT_EQ(referrers("Rifle556"), 1u);
+	EXPECT_EQ(referrers("Pistol9mm"), 1u);
+	EXPECT_EQ(Query(store.Live(), "is:broken-ref"), List({ "/Project/Data/Shotgun.frt" }));
+
+	// A weapon's value edited: no target of its own changes either.
+	SRegistryDelta weapon;
+	weapon.RecordUpserts.push_back(MakeWeapon(types, "/Project/Data/Rifle.frt", 21.0, 30, EDamage::Fire));
+	weapon.RecordUpserts.back().Edges = { NameEdge("DataTable:Ammo#Rifle556", EDepFlags::Row | EDepFlags::Declared) };
+	store.Commit(std::move(weapon));
+	EXPECT_EQ(store.GetLastCommitStats().TargetsResolved, 0u);
+	EXPECT_EQ(store.GetLastCommitStats().RowReferenceRecords, 0u);
+
+	// A row renamed (Shell12 appears, Pistol9mm goes): the table's targets look again and follow.
+	SRegistryDelta renamed;
+	renamed.RecordUpserts.push_back(MakeTable(types, "/Project/Data/Ammo.frt", { "Rifle556", "Shell12", "Slug12" }));
+	store.Commit(std::move(renamed));
+	EXPECT_EQ(store.GetLastCommitStats().TargetsResolved, 3u);
+	EXPECT_EQ(referrers("Pistol9mm"), 0u);
+	EXPECT_EQ(referrers("Shell12"), 1u);
+	EXPECT_EQ(Query(store.Live(), "is:broken-ref"), List({ "/Project/Data/Pistol.frt" }));
 }
 
 
@@ -485,7 +769,7 @@ void CommitTyped (CRegistryStore& Store, const SLookupTypes& Types)
 	delta.RecordUpserts.back().Edges.push_back(NameEdge("Weapon:Rifle", EDepFlags::Declared));
 	delta.FileUpserts.push_back(query_test::MakeFile("/Project/Data/Swords/Katana.frt", 90u));
 	SRecordUpsert sword = query_test::MakeRecord("/Project/Data/Swords/Katana.frt", Types.Sword, "Document");
-	sword.Tags = { query_test::Int("Price", 500), STagDecl { "Edge", STagValue::FromDouble(9.5) } };
+	sword.Tags = { query_test::Int("Price", 100), STagDecl { "Edge", STagValue::FromDouble(9.5) } };   // a weapon's price
 	delta.RecordUpserts.push_back(std::move(sword));
 	delta.FileUpserts.push_back(query_test::MakeFile("/Project/Data/Coin.frt", 10u));
 	SRecordUpsert item = query_test::MakeRecord("/Project/Data/Coin.frt", Types.Item, "Document");
@@ -530,6 +814,39 @@ TEST(QueryLookupTest, EnumTagsCompareByTheirEntriesNamesAndShowThemInResultColum
 	EXPECT_EQ(FormatColumnValues(view, FindRecord(view, "/Project/Data/Weapons/Pistol.frt"), "Range"), "25.5");
 #endif
 	EXPECT_EQ(FormatColumnValues(view, rifle, "Rounds"), "30");
+}
+
+TEST(QueryLookupTest, AnEnumNameComparesWithinEachTypesOwnEnumWhenTwoTypesShareTheKey)
+{
+	// Lookup.AmmoRow.Kind (Kinetic, Fire, Shock) and Lookup.PerkRow.Kind (Common, Epic), both with rows: a name one
+	// enum lacks drops that type instead of failing the query; only a name no type has fails, naming the first enum.
+	const SLookupTypes types;
+	const test::CScopedTestTypes perks { test::TypeDescOf<lookuptest::SPerkRow>() };
+	ASSERT_TRUE(perks.IsRegistered());
+	CRegistryStore store;
+	store.Commit(MakeMounts());
+	SRegistryDelta delta;
+	AddTable(delta, types, "/Project/Data/Ammo.frt", { "Rifle556", "Pistol9mm" });
+	delta.FileUpserts.push_back(query_test::MakeFile("/Project/Data/Perks.frt", 100u));
+	SRecordUpsert perkTable = query_test::MakeRecord("/Project/Data/Perks.frt", reflect::core_types::Get().DataTable, "Document");
+	for (const auto& [key, grade] : { std::pair(FStringView("Sprint"), 0u), std::pair(FStringView("Cloak"), 1u) })
+	{
+		STagValue kind;
+		kind.Type = ETagType::Enum;
+		kind.Bits = grade;
+		perkTable.SubEntries.push_back(SSubEntryDecl { FString(key), MakeRowId(key), test::CScopedTestTypes::Find<lookuptest::SPerkRow>(), ERecordFlags::None,
+			{ STagDecl { "Kind", kind } } });
+	}
+	delta.RecordUpserts.push_back(std::move(perkTable));
+	store.Commit(std::move(delta));
+	const CRegistryView& view = store.Live();
+	EXPECT_EQ(Query(view, "rows Kind=Epic"), List({ "/Project/Data/Perks.frt#Cloak" }));
+	EXPECT_EQ(Query(view, "rows Kind=Fire"), List({ "/Project/Data/Ammo.frt#Pistol9mm" }));
+	EXPECT_EQ(Query(view, "rows Kind in (Common, Epic)"), List({ "/Project/Data/Perks.frt#Cloak", "/Project/Data/Perks.frt#Sprint" }));
+	EXPECT_EQ(Query(view, "rows Kind=1"), List({ "/Project/Data/Ammo.frt#Pistol9mm", "/Project/Data/Perks.frt#Cloak" })) << "numbers compare in both";
+	const SDiagnostic error = QueryError(view, "rows Kind=Plasma");
+	EXPECT_EQ(error.Column, 6u);
+	EXPECT_TRUE(error.Message.View().Contains("Kinetic, Fire, Shock")) << error.Message.CStr();
 }
 
 TEST(QueryLookupTest, TypeTermsResolveReflectedTypesWithTheirDerivedTypesThenAssetTypesAndShortNamesAcrossBoth)
@@ -628,6 +945,8 @@ static_assert(!typed_query::CanWhere<SWeapon, EDamage, lookuptest::EDamage*>);
 static_assert(!typed_query::CanWhere<SWeapon, FString, int>);
 static_assert(!typed_query::CanWhere<SWeapon, assets::TSoftAssetRef<graphics::STexture>, SAssetId64>);
 static_assert(!typed_query::CanWhere<SAmmoRow, assets::TRowRef<SAmmoRow>, assets::TRowRef<SAmmoRow>>, "a row reference has no 64-bit tag form");
+static_assert(typed_query::CanWhere<SItem, int32, int, SWeapon>, "a base's field read through a derived record type");
+static_assert(!typed_query::CanWhere<SItem, int32, int, SAmmoRow>, "the record type must derive from the member's class");
 
 TEST(QueryLookupTest, TheTypedApiNamesAFieldByItsMemberPointerScopesToItsTypeAndReadsItsTag)
 {
@@ -642,7 +961,12 @@ TEST(QueryLookupTest, TheTypedApiNamesAFieldByItsMemberPointerScopesToItsTypeAnd
 	EXPECT_EQ(Query(view, SAssetQuery().Where(&SWeapon::Damage, ECompare::Ge, 20)).size(), 2u);
 	EXPECT_EQ(Query(view, SAssetQuery().Where(&SWeapon::Rounds, ECompare::Gt, 12).Where(&SWeapon::DamageType, ECompare::Eq, EDamage::Fire)),
 		List({ "/Project/Data/Weapons/Flamer.frt", "/Project/Data/Weapons/Rifle.frt" }));
-	EXPECT_EQ(Query(view, SAssetQuery().Where(&SWeapon::Price, ECompare::Eq, 100)), weapons) << "a base's field, by the derived type's pointer";
+	// A base's field: &SWeapon::Price is an `int32 SItem::*`, so the record type is named to scope to the weapons.
+	EXPECT_EQ(Query(view, SAssetQuery().Where<SWeapon>(&SWeapon::Price, ECompare::Eq, 100)), weapons);
+	EXPECT_EQ(Query(view, SAssetQuery().Where<SWeapon>(&SWeapon::Price, ECompare::Exists)), weapons);
+	EXPECT_EQ(Query(view, SAssetQuery().Where(&SWeapon::Price, ECompare::Eq, 100)),
+		List({ "/Project/Data/Swords/Katana.frt", "/Project/Data/Weapons/Flamer.frt", "/Project/Data/Weapons/Pistol.frt", "/Project/Data/Weapons/Rifle.frt" }))
+		<< "without it, the member's class SItem: the sword too";
 	EXPECT_EQ(Query(view, SAssetQuery().Where(&SWeapon::Caliber, ECompare::Eq, "5.56")), weapons);
 	EXPECT_EQ(Query(view, SAssetQuery().Where(&SWeapon::Icon, ECompare::Missing)), weapons);
 	EXPECT_EQ(Query(view, SAssetQuery().Where(&SItem::Price, ECompare::Lt, 10)), List({ "/Project/Data/Coin.frt" }));
@@ -673,6 +997,20 @@ TEST(QueryLookupTest, TheTypedApiNamesAFieldByItsMemberPointerScopesToItsTypeAnd
 	EXPECT_FALSE(view.GetTag(pistol, &SWeapon::Icon, icon)) << "no value";
 	int32 price = 0;
 	EXPECT_TRUE(view.GetTag(pistol, &SWeapon::Price, price));
+	EXPECT_EQ(price, 100);
+
+	// Only a record of the record type (or one derived from it) answers: a row with a Damage of its own is no weapon.
+	const SRecordId row = *view.FindRow(FindRecord(view, "/Project/Data/Ammo.frt"), FStringView("Rifle556"));
+	int32 rowDamage = 0;
+	EXPECT_TRUE(view.GetTag(row, &SAmmoRow::Damage, rowDamage));
+	EXPECT_EQ(rowDamage, 10);
+	damage = -1.f;
+	EXPECT_FALSE(view.GetTag(row, &SWeapon::Damage, damage)) << "Lookup.AmmoRow's Damage is not Lookup.Weapon's";
+	EXPECT_EQ(damage, -1.f);
+	const SRecordId katana = FindRecord(view, "/Project/Data/Swords/Katana.frt");
+	price = 0;
+	EXPECT_FALSE(view.GetTag<SWeapon>(katana, &SWeapon::Price, price)) << "a sword is no weapon";
+	EXPECT_TRUE(view.GetTag(katana, &SItem::Price, price));
 	EXPECT_EQ(price, 100);
 }
 

@@ -814,7 +814,15 @@ struct SRegistryIndices
 	CPagedHashIndex PrimaryByName;            // SPrimaryTable rows, HashPrimaryKey(alias, name) (M5)
 	CPagedHashIndex PrimaryByRecord;          // SPrimaryTable rows, MixRegistryKey(ASSETS row) (M5)
 	CPagedHashIndex RowReferrersByRow;        // SRowReferrerTable rows, HashRowKey(table row, RowId) (M5)
+	// SUBENTRY rows whose key does not give their RowId (IsUnderivedRow: a `$id` pin, a CSV row renamed through the
+	// meta's SubAssets.Renamed), HashRowKey(owner's ASSETS row, MakeRowId(key)): FindTableRow finds any row by its key
+	// in two probes (the derived RowId, then this) with no scan of the table (M5). Few entries: rows are derived.
+	CPagedHashIndex UnderivedRowsByKey;
 };
+
+// A sub-entry that is a table row (its label holds no ':', §3.6) whose RowId is not MakeRowId(label): it goes into
+// SRegistryIndices::UnderivedRowsByKey. Defined in RegistryView.cpp.
+[[nodiscard]] FRT_CORE_API bool IsUnderivedRow (FStringView Label, uint64 SubId) noexcept;
 
 
 // ---------------- The view's tables ----------------
@@ -1051,8 +1059,9 @@ FRT_CORE_API bool ReadMetaBlock (const SMetaBlock& Block, uint32 OpenFill, std::
 FRT_CORE_API uint32 FindPrimaryRows (const SRegistryTables& Tables, FStringView Alias, FStringView Name, uint32& OutRow) noexcept;
 // The live SPrimaryTable row of an ASSETS row, or InvalidRow.
 [[nodiscard]] FRT_CORE_API uint32 FindPrimaryEntry (const SRegistryTables& Tables, uint32 AssetRow) noexcept;
-// The SUBENTRY row of a table record's row: the key byte for byte (by its derived RowId first, then among the record's
-// sub-entries, for a pinned row), else the one row equal to it under the portable fold; InvalidRow for none or several.
+// The SUBENTRY row of a table record's row by its key, byte for byte (row keys are case-sensitive, §3.6): by its derived
+// RowId, else through UnderivedRowsByKey (a pinned or renamed row); InvalidRow for none, and for a key holding ':' (an
+// imported sub-asset's label, never a row's). Two hash probes at most, whatever the table's size.
 [[nodiscard]] FRT_CORE_API uint32 FindTableRow (const SRegistryTables& Tables, uint32 TableRow, FStringView Key) noexcept;
 // SRowReferrerTable's count for (table, RowId); 0 for none.
 [[nodiscard]] FRT_CORE_API uint32 GetRowReferrerCount (const SRegistryTables& Tables, uint32 TableRow, uint64 RowId) noexcept;

@@ -872,14 +872,16 @@ private:
 			test.KeyType = desc.Type;
 			test.bMulti = HasAnyFlags(desc.Flags, ETagFlags::MultiValue);
 			EnumType = desc.Type == ETagType::Enum ? FindEnumOfKey(static_cast<reflect::TypeId>(t), desc.Name) : reflect::InvalidTypeId;
+			bEnumNameMissing = false;
 			const bool bCompiled = CompileTagValues(Predicate, FString::Format("{}.{}", typeName, desc.Name).View(), desc.Type, test.Op, test.Kind, test.Values);
 			EnumType = reflect::InvalidTypeId;
 			if (!bCompiled)
 			{
-				// A type this view has no table of has no rows: a value only it cannot take (an enum name of a released
-				// module's type that shares the key's name) drops that type instead of failing the query. The first such
-				// error stands when no type takes the value.
-				if (FindTypeTable(Tables, static_cast<reflect::TypeId>(t)) != nullptr)
+				// A value only this type cannot take drops the type instead of failing the query: an enum name its enum
+				// lacks (two types share the key's name with different enums, `Kind=Epic`), or anything at all for a type
+				// this view has no table of (a released module's type: it has no rows). The first such error stands when
+				// no type takes the value.
+				if (!bEnumNameMissing && FindTypeTable(Tables, static_cast<reflect::TypeId>(t)) != nullptr)
 				{
 					return false;
 				}
@@ -1023,10 +1025,12 @@ private:
 			names += names.IsEmpty() ? "" : ", ";
 			names += entry.Name;
 		}
+		bEnumNameMissing = true;
 		return Fail(Predicate.Column, FString::Format("{} is an enum of {} ({}): '{}' is none of them", Key, info->Name, names, Text));
 	}
 
 	reflect::TypeId EnumType = reflect::InvalidTypeId;   // the enum of the tag key CompileTagValues is compiling, if any
+	bool bEnumNameMissing = false;                       // CompileTagValues failed on an enum name EnumType lacks
 
 	// Literal and typed values for a tag key of type KeyType.
 	bool CompileTagValues (const SQueryPredicate& Predicate, FStringView Key, ETagType KeyType, EOp& OutOp, EValueKind& OutKind, SCompiledValues& Out)

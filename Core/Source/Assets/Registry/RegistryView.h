@@ -34,7 +34,7 @@
  *
  * Queries (§5.7): Compile, Run and RunText are declared here and implemented by the query engine
  * (Registry/QueryEngine.cpp, which documents their semantics; include QueryEngine.h for SCompiledQuery and
- * SQueryStats). FindPrimary/FindRow and the typed GetTag (TypedQuery.h) are M5's; not here yet: ICatalog (M6). G3 and H3
+ * SQueryStats). FindPrimary/FindRow and the typed GetTag (defined below) are M5's; not here yet: ICatalog (M6). G3 and H3
  * read the tables through GetTables (RegistryTables.h).
  */
 namespace frt::assets
@@ -219,11 +219,17 @@ public:
 	// A tag of the record's type table, by key name (the portable fold). A MultiValue key yields its first
 	// value here; ForEachTagValue yields all.
 	bool GetTag (SRecordId Record, FStringView TagName, STagValue& Out) const;
-	// The reflected field's tag (§5.7, M5; defined in TypedQuery.h): the field the member pointer names, its value
-	// converted to M. False when the record has no value for it or the value is of another kind.
-	template <typename T, typename M>
-		requires typed_query::CTagReadable<M>
-	bool GetTag (SRecordId Record, M T::* Field, M& Out) const;
+	/**
+	 * The reflected field's tag (§5.7, M5; defined below): the field the member pointer names, its value converted to M.
+	 * The record type is TRecord when given (`GetTag<SWeapon>(Record, &SWeapon::Price, Out)`), else the member's class
+	 * (AssetQuery.h's typed_query). False when the record (or sub-entry) is not of the record type or a type derived
+	 * from it, has no value for the field, or holds a value of another kind.
+	 */
+	template <typename TRecord = void, typename B, typename M>
+		requires typed_query::CTagReadable<M> && typed_query::CRecordOf<TRecord, B>
+	bool GetTag (SRecordId Record, M B::* Field, M& Out) const;
+	// Whether the record's (or sub-entry's) reflected type is the type of that name or reaches it through its bases.
+	[[nodiscard]] bool IsOfType (SRecordId Record, FStringView TypeName) const noexcept;
 	void ForEachTagValue (SRecordId Record, FStringView TagName, TFunctionRef<void (const STagValue&)> Visit) const;
 	// Every present tag, in the type's key order (MultiValue keys once per value).
 	void ForEachTag (SRecordId Record, TFunctionRef<void (FStringView Key, const STagValue&)> Visit) const;
@@ -392,4 +398,68 @@ private:
 
 	SRegistryTables Tables;
 };
+template <typename TRecord, typename B, typename M>
+	requires typed_query::CTagReadable<M> && typed_query::CRecordOf<TRecord, B>
+bool CRegistryView::GetTag (SRecordId Record, M B::* Field, M& Out) const
+{
+	using TType = typed_query::TRecordOf<TRecord, B>;
+	if (!IsOfType(Record, reflect::TTypeTraits<TType>::Name))
+	{
+		return false;   // another type's key of the same name is not this field
+	}
+	const FString key = typed_query::GetFieldKey(static_cast<M TType::*>(Field));
+	STagValue value;
+	if (!GetTag(Record, key.View(), value))
+	{
+		return false;
+	}
+	if constexpr (std::same_as<M, bool>)
+	{
+		if (value.Type != ETagType::Bool)
+		{
+			return false;
+		}
+		Out = value.AsBool();
+	}
+	else if constexpr (typed_query::CTagNumber<M>)
+	{
+		if (value.Type == ETagType::Int64)
+		{
+			Out = static_cast<M>(value.AsInt64());
+		}
+		else if (value.Type == ETagType::Double)
+		{
+			Out = static_cast<M>(value.AsDouble());
+		}
+		else
+		{
+			return false;
+		}
+	}
+	else if constexpr (std::is_enum_v<M>)
+	{
+		if (value.Type != ETagType::Enum)
+		{
+			return false;
+		}
+		Out = static_cast<M>(static_cast<std::underlying_type_t<M>>(value.Bits));
+	}
+	else if constexpr (std::same_as<M, FString>)
+	{
+		if (value.Type != ETagType::Name && value.Type != ETagType::String)
+		{
+			return false;
+		}
+		Out = value.Text;
+	}
+	else
+	{
+		if (value.Type != ETagType::AssetRef)
+		{
+			return false;
+		}
+		Out.Id = SAssetId64 { value.Bits };
+	}
+	return true;
+}
 }

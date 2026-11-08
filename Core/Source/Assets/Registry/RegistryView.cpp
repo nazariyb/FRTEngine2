@@ -649,40 +649,36 @@ uint64 MakeRowId (FStringView Key) noexcept
 	return MakeSubId(text.View());
 }
 
+bool IsUnderivedRow (FStringView Label, uint64 SubId) noexcept
+{
+	return !Label.IsEmpty() && !Label.Contains(':') && SubId != MakeRowId(Label);
+}
+
 uint32 FindTableRow (const SRegistryTables& Tables, uint32 TableRow, FStringView Key) noexcept
 {
-	if (TableRow >= Tables.Assets.File.Size() || Tables.Assets.File[TableRow] == InvalidRow || Key.IsEmpty())
+	if (TableRow >= Tables.Assets.File.Size() || Tables.Assets.File[TableRow] == InvalidRow || Key.IsEmpty() || Key.Contains(':'))
 	{
 		return InvalidRow;
 	}
 	const SSubEntryTable& subs = Tables.SubEntries;
-	const uint32 derived = FindSubEntryRow(Tables, TableRow, MakeRowId(Key));
+	const uint64 rowId = MakeRowId(Key);
+	const uint32 derived = FindSubEntryRow(Tables, TableRow, rowId);
 	if (derived != InvalidRow && Tables.Names.Get(subs.Key[derived]) == Key)
 	{
 		return derived;
 	}
-	// A pinned row (its SubId is its $id) or another spelling: among the record's sub-entries.
-	const uint32 first = Tables.Assets.FirstSub[TableRow];
-	const uint32 count = Tables.Assets.NumSubs[TableRow];
-	for (uint32 i = 0u; i < count; ++i)
+	// A pinned row (its SubId is its $id) or a renamed one (its old id): the side index of rows whose key is not their id.
+	uint32 found = InvalidRow;
+	Tables.Indices.UnderivedRowsByKey.ForEach(HashRowKey(TableRow, rowId), [&] (uint32 Sub)
 	{
-		if (subs.Owner[first + i] != InvalidRow && Tables.Names.Get(subs.Key[first + i]) == Key)
+		if (subs.Owner[Sub] == TableRow && Tables.Names.Get(subs.Key[Sub]) == Key)
 		{
-			return first + i;
+			found = Sub;
+			return false;
 		}
-	}
-	uint32 folded = InvalidRow;
-	uint32 matches = 0u;
-	for (uint32 i = 0u; i < count; ++i)
-	{
-		const FStringView label = Tables.Names.Get(subs.Key[first + i]);
-		if (subs.Owner[first + i] != InvalidRow && !label.Contains(':') && EqualPortable(label, Key))
-		{
-			folded = first + i;
-			++matches;
-		}
-	}
-	return matches == 1u ? folded : InvalidRow;
+		return true;
+	});
+	return found;
 }
 
 uint32 GetRowReferrerCount (const SRegistryTables& Tables, uint32 TableRow, uint64 RowId) noexcept
@@ -799,6 +795,7 @@ SRegistryMemoryStats ComputeMemoryStats (const SRegistryTables& Tables)
 		+ indices.RecordsById64.GetResidentBytes() + indices.Aliases.GetResidentBytes() + indices.RecordsByFormerPath.GetResidentBytes()
 		+ indices.MetaCopiesByGuid.GetResidentBytes() + indices.TombstonesByGuid.GetResidentBytes()
 		+ indices.PrimaryByName.GetResidentBytes() + indices.PrimaryByRecord.GetResidentBytes() + indices.RowReferrersByRow.GetResidentBytes()
+		+ indices.UnderivedRowsByKey.GetResidentBytes()
 		+ Tables.Primaries.Record.GetResidentBytes() + Tables.Primaries.Alias.GetResidentBytes() + Tables.Primaries.Name.GetResidentBytes()
 		+ Tables.RowReferrers.Table.GetResidentBytes() + Tables.RowReferrers.RowId.GetResidentBytes() + Tables.RowReferrers.Count.GetResidentBytes();
 	stats.Total = stats.Files + stats.Folders + stats.RuleFiles + stats.Assets + stats.SubEntries + stats.TypeTables + stats.Graph
@@ -862,6 +859,32 @@ bool CRegistryView::IsValid (SRecordId Record) const noexcept
 		return sub < Tables.SubEntries.Owner.Size() && Tables.SubEntries.Owner[sub] != InvalidRow;
 	}
 	return Record.Value < Tables.Assets.File.Size() && Tables.Assets.File[Record.Value] != InvalidRow;
+}
+
+bool CRegistryView::IsOfType (SRecordId Record, FStringView TypeName) const noexcept
+{
+	if (!IsValid(Record))
+	{
+		return false;
+	}
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	const reflect::TypeId wanted = types.Find(TypeName).Type;
+	if (wanted == reflect::InvalidTypeId)
+	{
+		return false;
+	}
+	reflect::TypeId type = Record.IsSubEntry() ? Tables.SubEntries.Type[Record.Value & ~SubEntryBit] : Tables.Assets.Type[Record.Value];
+	// The type, then its base chain, bounded against a cycle.
+	for (uint32 depth = 0u; type != reflect::InvalidTypeId && depth < reflect::CTypeRegistry::MaxTypes; ++depth)
+	{
+		if (type == wanted)
+		{
+			return true;
+		}
+		const reflect::STypeInfo* info = types.Get(type);
+		type = info != nullptr ? info->Base : reflect::InvalidTypeId;
+	}
+	return false;
 }
 
 EExists CRegistryView::Exists (const SAssetId& Id) const

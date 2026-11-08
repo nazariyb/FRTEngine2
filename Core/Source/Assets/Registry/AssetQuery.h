@@ -13,6 +13,7 @@
 #include "Assets/AssetRef.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Containers/String.h"
+#include "Reflect/Builtins.h"
 
 
 namespace frt
@@ -39,16 +40,33 @@ struct SDiagnostic;
  * - Records selects main assets, table rows, imported sub-assets or all; Order, LimitCount and OffsetCount shape the
  *   result.
  *
- * The reflected forms of §5.7 (OfType<T>(), Where(&T::Field, ...), M5) are declared here and defined in TypedQuery.h:
- * include it to call them.
+ * The reflected forms of §5.7 (OfType<T>(), Where(&T::Field, ...), M5) are defined at the end of this header, so a
+ * caller needs nothing else (CRegistryView::GetTag(Record, &T::Field, Out) likewise in RegistryView.h).
  */
 namespace frt::assets
 {
 /**
- * Which C++ values a reflected field's tag compares with (TypedQuery.h, §5.7): a bool with a bool, a number with a
- * number (an int field against 20.5 compares as a real), an enum with its own enum, an FString field with text, an
- * asset reference with the same reference type. Anything else - a row reference (its 16-byte key has no 64-bit tag form
- * in M5), a struct, a container, mismatched kinds - does not compile.
+ * The typed C++ query API (design §5.7, M5): SAssetQuery::OfType<T>(), SAssetQuery::Where(&T::Field, Op, Value) and
+ * CRegistryView::GetTag(Record, &T::Field, Out).
+ *
+ * A member pointer names a reflected field by its offset in the record type: the type registry's copy of that type
+ * (TTypeTraits<T>::Name, FRT_DECLARE_TYPE) - or of a base, which sits at offset 0 - holds a field of that offset and of
+ * M's size, and the field's serialized name is the tag key a query compares (a searchable field of a data asset or a
+ * table row is a column by default, §5.2). So `Where(&SWeaponData::Damage, ECompare::Ge, 20.f)` is
+ * `type:Game.WeaponData Damage>=20` with the key spelled by the compiler: a renamed member breaks the build.
+ *
+ * The record type is the member pointer's class unless named first: `&SWeapon::Price` of a field SWeapon inherits from
+ * SItem has the type `int32 SItem::*` (C++ cannot tell it from `&SItem::Price`), so `Where(&SWeapon::Price, ...)` scopes
+ * to Lookup.Item and every type derived from it; `Where<SWeapon>(&SWeapon::Price, ...)` scopes to the weapons. The named
+ * type must derive from the member's class (CRecordOf). GetTag answers only for a record of the record type or of a type
+ * derived from it, so a field read from an unrelated type that happens to share the key's name answers false.
+ *
+ * Which C++ values a reflected field's tag compares with: a bool with a bool, a number with a number (an int field
+ * against 20.5 compares as a real), an enum with its own enum, an FString field with text, an asset reference with the
+ * same reference type. Anything else - a row reference (its 16-byte key has no 64-bit tag form in M5), a struct, a
+ * container, mismatched kinds - does not compile (TypedQuery.h's CanWhere pins it in tests). A field the registry does
+ * not know (T unregistered, a transient member) gives a key no type has, so the query's compile fails and says which
+ * field it was. Main thread or any thread, like the type registry's reads after registration.
  */
 namespace typed_query
 {
@@ -68,6 +86,84 @@ concept CTagComparable = (std::same_as<M, bool> && std::same_as<V, bool>)
 	|| (std::is_enum_v<M> && std::same_as<V, M>)
 	|| (std::same_as<M, FString> && std::convertible_to<const V&, FStringView>)
 	|| (TIsAssetRef<M>::value && std::same_as<V, M>);
+
+// TRecord names the record type a member pointer of B's is read through: void (B itself) or a type derived from B.
+template <typename TRecord, typename B>
+concept CRecordOf = std::is_void_v<TRecord> || (std::is_class_v<TRecord> && std::is_base_of_v<B, TRecord>);
+
+template <typename TRecord, typename B>
+using TRecordOf = std::conditional_t<std::is_void_v<TRecord>, B, TRecord>;
+
+// The serialized name of T's field at Offset whose size is Size (searching T, then its base chain); empty when none.
+[[nodiscard]] FRT_CORE_API FStringView FindFieldKey (FStringView TypeName, uint32 Offset, uint32 Size) noexcept;
+
+// The member's byte offset in T (no object is read or constructed).
+template <typename T, typename M>
+[[nodiscard]] uint32 GetMemberOffset (M T::* Field) noexcept
+{
+	alignas(T) unsigned char storage[sizeof(T)];
+	const T* object = reinterpret_cast<const T*>(storage);
+	return static_cast<uint32>(reinterpret_cast<const unsigned char*>(&(object->*Field)) - storage);
+}
+
+// The tag key of a reflected field of T, or a key no type has that names the field (so a compile says which one failed).
+template <typename T, typename M>
+[[nodiscard]] FString GetFieldKey (M T::* Field)
+{
+	static_assert(reflect::TTypeTraits<T>::bDefined, "not a reflected type: declare it with FRT_DECLARE_TYPE");
+	const uint32 offset = GetMemberOffset(Field);
+	const FStringView key = FindFieldKey(reflect::TTypeTraits<T>::Name, offset, static_cast<uint32>(sizeof(M)));
+	return !key.IsEmpty() ? FString(key) : FString::Format("<{}: no reflected field at offset {}>", FStringView(reflect::TTypeTraits<T>::Name), offset);
+}
+
+// A value as the tag value a query compiles against a field of type M (the encodings gathering stores, §6.3.3).
+template <typename M, typename V>
+[[nodiscard]] STagValue MakeTagValue (const V& Value)
+{
+	if constexpr (std::same_as<M, bool>)
+	{
+		return STagValue::FromBool(Value);
+	}
+	else if constexpr (CTagNumber<M>)
+	{
+		if constexpr (std::is_floating_point_v<V> || std::is_floating_point_v<M>)
+		{
+			return STagValue::FromDouble(static_cast<double>(Value));
+		}
+		else
+		{
+			return STagValue::FromInt64(static_cast<int64>(Value));
+		}
+	}
+	else if constexpr (std::is_enum_v<M>)
+	{
+		// Signed enums sign-extend and unsigned ones zero-extend, as the registry reads a default (TypeRegistry.cpp).
+		using TUnderlying = std::underlying_type_t<M>;
+		STagValue value;
+		value.Type = ETagType::Enum;
+		value.Bits = std::is_signed_v<TUnderlying> ? static_cast<uint64>(static_cast<int64>(static_cast<TUnderlying>(Value)))
+			: static_cast<uint64>(static_cast<TUnderlying>(Value));
+		return value;
+	}
+	else if constexpr (std::same_as<M, FString>)
+	{
+		if constexpr (std::is_array_v<V> || std::is_pointer_v<V>)
+		{
+			return STagValue::FromString(FStringView(static_cast<const char*>(Value)));   // a literal: up to its terminator
+		}
+		else
+		{
+			return STagValue::FromString(FStringView(Value));
+		}
+	}
+	else
+	{
+		STagValue value;
+		value.Type = ETagType::AssetRef;
+		value.Bits = Value.Id.Value;
+		return value;
+	}
+}
 }
 
 /**
@@ -233,22 +329,24 @@ struct FRT_CORE_API SAssetQuery
 	SAssetQuery& OrderBy (FStringView TagName, bool bAscending = true);
 	SAssetQuery& Limit (uint32 Count, uint32 Offset = 0u);
 
-	// ---- Reflected forms (§5.7, M5; defined in TypedQuery.h) ----
+	// ---- Reflected forms (§5.7, M5; typed_query above, defined at the end of this header) ----
 	// The type T names (TTypeTraits<T>::Name), with its derived types unless bIncludeDerived is false.
 	template <typename T>
 	SAssetQuery& OfType (bool bIncludeDerived = true);
 	/**
-	 * A comparison of the reflected field the member pointer names - found by its offset in T (or a base) through the
-	 * type registry, so a renamed member breaks the build, not a query string - with a value it can compare with
-	 * (typed_query::CTagComparable; anything else does not compile). Scopes the query to T when no type term names it.
+	 * A comparison of the reflected field the member pointer names - found by its offset in the record type (or a base)
+	 * through the type registry, so a renamed member breaks the build, not a query string - with a value it can compare
+	 * with (typed_query::CTagComparable; anything else does not compile). Scopes the query to the record type when no
+	 * type term names it: TRecord when given (`Where<SWeapon>(&SWeapon::Price, ...)` for an inherited field), else the
+	 * member's class.
 	 */
-	template <typename T, typename M, typename V>
-		requires typed_query::CTagComparable<M, V>
-	SAssetQuery& Where (M T::* Field, ECompare Op, const V& Value);
+	template <typename TRecord = void, typename B, typename M, typename V>
+		requires typed_query::CTagComparable<M, V> && typed_query::CRecordOf<TRecord, B>
+	SAssetQuery& Where (M B::* Field, ECompare Op, const V& Value);
 	// Exists or Missing on a reflected field.
-	template <typename T, typename M>
-		requires typed_query::CTagReadable<M>
-	SAssetQuery& Where (M T::* Field, ECompare Op);
+	template <typename TRecord = void, typename B, typename M>
+		requires typed_query::CTagReadable<M> && typed_query::CRecordOf<TRecord, B>
+	SAssetQuery& Where (M B::* Field, ECompare Op);
 
 	// True when no component restricts anything (Records, Order and Limit aside): every record of the scope matches.
 	[[nodiscard]] bool IsUnrestricted () const noexcept;
@@ -281,4 +379,54 @@ struct FRT_CORE_API SAssetQuery
 	 */
 	[[nodiscard]] static std::optional<SAssetQuery> Parse (FStringView Text, SDiagnostic* OutError = nullptr);
 };
+namespace typed_query
+{
+// Whether the query names T in a type term of its own (Where adds one when it does not).
+template <typename T>
+[[nodiscard]] bool NamesType (const SAssetQuery& Query) noexcept
+{
+	const FStringView name = reflect::TTypeTraits<T>::Name;
+	for (const SQueryType& term : Query.Types)
+	{
+		if (term.Name.View() == name)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+}
+
+template <typename T>
+SAssetQuery& SAssetQuery::OfType (bool bIncludeDerived)
+{
+	static_assert(reflect::TTypeTraits<T>::bDefined, "not a reflected type: declare it with FRT_DECLARE_TYPE");
+	return OfType(FStringView(reflect::TTypeTraits<T>::Name), bIncludeDerived);
+}
+
+template <typename TRecord, typename B, typename M, typename V>
+	requires typed_query::CTagComparable<M, V> && typed_query::CRecordOf<TRecord, B>
+SAssetQuery& SAssetQuery::Where (M B::* Field, ECompare Op, const V& Value)
+{
+	using TType = typed_query::TRecordOf<TRecord, B>;
+	if (!typed_query::NamesType<TType>(*this))
+	{
+		OfType<TType>();
+	}
+	const FString key = typed_query::GetFieldKey(static_cast<M TType::*>(Field));
+	return Where(key.View(), Op, typed_query::MakeTagValue<M>(Value));
+}
+
+template <typename TRecord, typename B, typename M>
+	requires typed_query::CTagReadable<M> && typed_query::CRecordOf<TRecord, B>
+SAssetQuery& SAssetQuery::Where (M B::* Field, ECompare Op)
+{
+	using TType = typed_query::TRecordOf<TRecord, B>;
+	if (!typed_query::NamesType<TType>(*this))
+	{
+		OfType<TType>();
+	}
+	const FString key = typed_query::GetFieldKey(static_cast<M TType::*>(Field));
+	return Where(key.View(), Op);
+}
 }
