@@ -4,7 +4,7 @@
 // table of a row type a worker can construct, one whose computed tags come from the registry's main-thread step
 // (TagsPending until then, never persisted), and a CSV table claimed by a rule: the cold start analyzes every file; the
 // start after it, with the same types registered again as a fresh process registers them, loads the snapshot, analyzes
-// and hashes nothing, re-evaluates no rule and dumps the same registry, computed tags included; a third start the same.
+// and hashes nothing, re-evaluates no rule, runs no main-thread step and dumps the same registry, computed tags included; a third start the same.
 // Types through CScopedTestTypes (every configuration); a tree with non-ASCII names in the temp directory.
 #include <gtest/gtest.h>
 
@@ -105,6 +105,7 @@ TEST(DocumentRestartTest, TheStartAfterTheFirstAnalyzesAndHashesNothingOverDocum
 
 	const SStart first = RunStart(tree, pool);
 	EXPECT_EQ(first.Counters.Analyzed, 5u) << "the cold start analyzes each of the five documents once" << first.Dump.CStr();
+	EXPECT_EQ(first.Counters.DeferredGathers, 1u) << "Gear.frt's rows wait for the main-thread step once";
 	EXPECT_EQ(first.PartCount, 3) << "the main-thread step's computed tag is in before the snapshot is written";
 	EXPECT_EQ(first.Dps, 62);
 	ASSERT_TRUE(first.Dump.Contains("Гранати.csv")) << first.Dump.CStr();
@@ -114,6 +115,7 @@ TEST(DocumentRestartTest, TheStartAfterTheFirstAnalyzesAndHashesNothingOverDocum
 	EXPECT_EQ(second.Counters.Analyzed, 0u) << second.Dump.CStr();
 	EXPECT_EQ(second.Counters.Hashed, 0u);
 	EXPECT_EQ(second.Counters.ReEvaluated, 0u);
+	EXPECT_EQ(second.Counters.DeferredGathers, 0u) << "no main-thread step runs again";
 	EXPECT_EQ(second.PartCount, 3) << "the deferred computed tag comes back from the snapshot, not from a new step";
 	EXPECT_EQ(second.Dps, 62);
 	EXPECT_EQ(second.Dump, first.Dump);
@@ -122,5 +124,6 @@ TEST(DocumentRestartTest, TheStartAfterTheFirstAnalyzesAndHashesNothingOverDocum
 	EXPECT_EQ(third.Counters.Analyzed, 0u);
 	EXPECT_EQ(third.Counters.Hashed, 0u);
 	EXPECT_EQ(third.Counters.ReEvaluated, 0u);
+	EXPECT_EQ(third.Counters.DeferredGathers, 0u);
 	EXPECT_EQ(third.Dump, first.Dump);
 }
