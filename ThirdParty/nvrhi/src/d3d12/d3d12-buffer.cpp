@@ -211,7 +211,7 @@ namespace nvrhi::d3d12
 
         if (!desc.debugName.empty())
         {
-            std::wstring wname(desc.debugName.begin(), desc.debugName.end());
+            std::wstring wname = utf8ToWide(desc.debugName); // FRT: UTF-8 debug names
             resource->SetName(wname.c_str());
 #if NVRHI_WITH_AFTERMATH
             GFSDK_Aftermath_DX12_UpdateResourceInfo(resource);

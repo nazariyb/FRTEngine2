@@ -882,7 +882,9 @@ namespace nvrhi::d3d12
     rt::AccelStructHandle Device::createAccelStruct(const rt::AccelStructDesc& desc)
     {
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO ASPreBuildInfo = {};
-        if (!GetAccelStructPreBuildInfo(ASPreBuildInfo, desc))
+        if (desc.compactedSize != 0 && !desc.isTopLevel) // FRT: BLAS compaction without RTXMU: a compaction destination
+            ASPreBuildInfo.ResultDataMaxSizeInBytes = desc.compactedSize;
+        else if (!GetAccelStructPreBuildInfo(ASPreBuildInfo, desc))
             return nullptr;
 
         AccelStruct* as = new AccelStruct(m_Context);
@@ -2291,9 +2293,27 @@ namespace dxr_clusters
 #endif
     }
 
-    void CommandList::buildBottomLevelAccelStruct(rt::IAccelStruct* _as, const rt::GeometryDesc* pGeometries, size_t numGeometries, rt::AccelStructBuildFlags buildFlags)
+    void CommandList::buildBottomLevelAccelStruct(rt::IAccelStruct* _as, const rt::GeometryDesc* pGeometries, size_t numGeometries, rt::AccelStructBuildFlags buildFlags,
+        const rt::AccelStructCompactedSizeOutput* compactedSize) // FRT: BLAS compaction without RTXMU
     {
         AccelStruct* as = checked_cast<AccelStruct*>(_as);
+
+        if (as->desc.compactedSize != 0) // FRT: BLAS compaction without RTXMU: sized for a compacted copy, a build would overrun it
+        {
+            std::stringstream ss;
+            ss << "BLAS " << utils::DebugNameToString(as->desc.debugName) << " was created with compactedSize, "
+                "as a compaction destination, and cannot be built";
+            m_Context.error(ss.str());
+            return;
+        }
+
+#ifdef NVRHI_WITH_RTXMU
+        if (compactedSize) // FRT: BLAS compaction without RTXMU; RTXMU compacts on its own
+        {
+            m_Context.error("buildBottomLevelAccelStruct: the compacted size output is not supported with RTXMU; the BLAS is built without it");
+            utils::NotSupported();
+        }
+#endif
 
         const bool performUpdate = (buildFlags & rt::AccelStructBuildFlags::PerformUpdate) != 0;
         if (performUpdate)
@@ -2492,9 +2512,22 @@ namespace dxr_clusters
         if (m_EnableAutomaticBarriers)
         {
             requireBufferState(as->dataBuffer, nvrhi::ResourceStates::AccelStructWrite);
+            if (compactedSize) // FRT: BLAS compaction without RTXMU
+                requireBufferState(compactedSize->buffer, nvrhi::ResourceStates::UnorderedAccess);
             m_BindingStatesDirty = true;
         }
         commitBarriers();
+
+        // FRT: BLAS compaction without RTXMU: the build call itself writes the compacted size.
+        D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC postbuildInfo = {};
+        if (compactedSize)
+        {
+            postbuildInfo.DestBuffer = checked_cast<Buffer*>(compactedSize->buffer)->gpuVA + compactedSize->offset;
+            postbuildInfo.InfoType = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE;
+            m_Instance->referencedResources.push_back(compactedSize->buffer);
+        }
+        const UINT numPostbuildInfoDescs = compactedSize ? 1 : 0;
+        const D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC* pPostbuildInfoDescs = compactedSize ? &postbuildInfo : nullptr;
 
 #if NVRHI_WITH_NVAPI_OPACITY_MICROMAP || NVRHI_WITH_NVAPI_LSS
         if (m_Device->GetOpacityMicromapSupported() || m_Device->GetLinearSweptSpheresSupported())
@@ -2508,8 +2541,8 @@ namespace dxr_clusters
             NVAPI_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_EX_PARAMS params = {};
             params.version = NVAPI_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_EX_PARAMS_VER;
             params.pDesc = &buildDesc;
-            params.numPostbuildInfoDescs = 0;
-            params.pPostbuildInfoDescs = nullptr;
+            params.numPostbuildInfoDescs = numPostbuildInfoDescs; // FRT: BLAS compaction without RTXMU
+            params.pPostbuildInfoDescs = pPostbuildInfoDescs;
             [[maybe_unused]] NvAPI_Status status = NvAPI_D3D12_BuildRaytracingAccelerationStructureEx(m_ActiveCommandList->commandList4, &params);
             assert(status == S_OK);
         }
@@ -2521,7 +2554,7 @@ namespace dxr_clusters
             buildDesc.ScratchAccelerationStructureData = scratchGpuVA;
             buildDesc.DestAccelerationStructureData = as->dataBuffer->gpuVA;
             buildDesc.SourceAccelerationStructureData = performUpdate ? as->dataBuffer->gpuVA : 0;
-            m_ActiveCommandList->commandList4->BuildRaytracingAccelerationStructure(&buildDesc, 0, nullptr);
+            m_ActiveCommandList->commandList4->BuildRaytracingAccelerationStructure(&buildDesc, numPostbuildInfoDescs, pPostbuildInfoDescs); // FRT: BLAS compaction without RTXMU
         }
 #endif // NVRHI_WITH_RTXMU
 
@@ -2545,6 +2578,43 @@ namespace dxr_clusters
 
                 m_Resources.asBuildsCompleted.clear();
             }
+        }
+#endif
+    }
+
+    // FRT: BLAS compaction without RTXMU
+    void CommandList::compactAccelStruct(rt::IAccelStruct* destination, rt::IAccelStruct* source)
+    {
+#ifdef NVRHI_WITH_RTXMU
+        (void)destination;
+        (void)source;
+        m_Context.error("compactAccelStruct is not supported with RTXMU, which compacts on its own");
+        utils::NotSupported();
+#else
+        AccelStruct* dstAS = checked_cast<AccelStruct*>(destination);
+        AccelStruct* srcAS = checked_cast<AccelStruct*>(source);
+
+        if (dstAS && srcAS && dstAS->dataBuffer && srcAS->dataBuffer)
+        {
+            if (m_EnableAutomaticBarriers)
+            {
+                requireBufferState(srcAS->dataBuffer, ResourceStates::AccelStructBuildBlas);
+                requireBufferState(dstAS->dataBuffer, ResourceStates::AccelStructWrite);
+                m_BindingStatesDirty = true;
+            }
+            commitBarriers();
+
+            m_ActiveCommandList->commandList4->CopyRaytracingAccelerationStructure(
+                dstAS->dataBuffer->gpuVA,
+                srcAS->dataBuffer->gpuVA,
+                D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
+
+            dstAS->compacted = true;
+
+            if (dstAS->desc.trackLiveness)
+                m_Instance->referencedResources.push_back(dstAS);
+            if (srcAS->desc.trackLiveness)
+                m_Instance->referencedResources.push_back(srcAS);
         }
 #endif
     }

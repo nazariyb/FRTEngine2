@@ -1980,11 +1980,21 @@ namespace nvrhi::validation
             return nullptr;
         }
 
+        if (desc.compactedSize != 0 && desc.isTopLevel) // FRT: BLAS compaction without RTXMU
+        {
+            std::stringstream ss;
+            ss << "Cannot create TLAS " << utils::DebugNameToString(desc.debugName)
+                << " with compactedSize: compaction is not supported for TLAS'es";
+            error(ss.str());
+            return nullptr;
+        }
+
         AccelStructWrapper* wrapper = new AccelStructWrapper(as);
         wrapper->isTopLevel = desc.isTopLevel;
         wrapper->allowUpdate = !!(desc.buildFlags & rt::AccelStructBuildFlags::AllowUpdate);
         wrapper->allowCompaction = !!(desc.buildFlags & rt::AccelStructBuildFlags::AllowCompaction);
         wrapper->maxInstances = desc.topLevelMaxInstances;
+        wrapper->isCompactionDestination = desc.compactedSize != 0; // FRT: BLAS compaction without RTXMU
         
         return rt::AccelStructHandle::Create(wrapper);
     }

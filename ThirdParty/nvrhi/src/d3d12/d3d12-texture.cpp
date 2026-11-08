@@ -540,7 +540,7 @@ namespace nvrhi::d3d12
     {
         if (!desc.debugName.empty())
         {
-            std::wstring wname(desc.debugName.begin(), desc.debugName.end());
+            std::wstring wname = utf8ToWide(desc.debugName); // FRT: UTF-8 debug names
             resource->SetName(wname.c_str());
 #if NVRHI_WITH_AFTERMATH
             GFSDK_Aftermath_DX12_UpdateResourceInfo(resource);
@@ -1039,7 +1039,7 @@ namespace nvrhi::d3d12
         }
 
         std::wstringstream ssName;
-        ssName << "Sampler Feedback Texture: " << utils::DebugNameToString(descPair.debugName);
+        ssName << "Sampler Feedback Texture: " << utf8ToWide(utils::DebugNameToString(descPair.debugName)); // FRT: UTF-8 debug names
         texture->resource->SetName(ssName.str().c_str());
 
         return SamplerFeedbackTextureHandle::Create(texture);

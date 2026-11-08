@@ -19,3 +19,41 @@ Local changes (grep for FRT: to find every one):
   SDK headers declare; upstream uses it outside its cooperative-vector guard, so nvrhi main did not
   compile against the retail 1.619 headers. On every update, build against the retail headers first
   and carry the guards over unless upstream fixed it.
+- BLAS compaction without RTXMU (nvrhi port, wave 0 lane W0c; marked "FRT: BLAS compaction without
+  RTXMU"). include/nvrhi/nvrhi.h: rt::AccelStructCompactedSizeOutput {buffer, offset};
+  rt::AccelStructDesc::compactedSize, which sizes a BLAS's data buffer instead of the prebuild info
+  (a TLAS ignores it); a trailing optional compactedSize parameter on
+  ICommandList::buildBottomLevelAccelStruct; a new ICommandList::compactAccelStruct(destination,
+  source). src/d3d12/d3d12-raytracing.cpp: the build passes one COMPACTED_SIZE postbuild description
+  to the same BuildRaytracingAccelerationStructure call (and to the NVAPI variant, compiled out here),
+  requiring UnorderedAccess on the buffer with automatic barriers; it refuses a BLAS created with
+  compactedSize, which the build would overrun, even without validation; compactAccelStruct copies
+  with COPY_MODE_COMPACT; createAccelStruct honours compactedSize; with RTXMU, the output is reported
+  and the BLAS built without it, and compactAccelStruct is reported. src/validation: both are
+  forwarded and checked (a buffer with canHaveUAVs, 8 bytes at an 8-aligned offset, checked without a
+  sum that can wrap; AllowCompaction at creation and in the call; no build into a compaction
+  destination; no TLAS with compactedSize; compactAccelStruct wants a source built with
+  AllowCompaction, which the wrapper now records, and D3D12), and the destination is marked built so
+  that buildTopLevelAccelStruct accepts it. src/vulkan: createAccelStruct honours compactedSize; the
+  output is reported and the BLAS built without it, and compactAccelStruct is reported, until the
+  Vulkan port adds vkCmdWriteAccelerationStructuresPropertiesKHR and a COMPACT copy. src/d3d11:
+  NotSupported stubs, so the vendored sources still compile.
+- UTF-8 debug names (marked "FRT: UTF-8 debug names"): src/d3d12/d3d12-backend.h and
+  d3d12-device.cpp add utf8ToWide (MultiByteToWideChar(CP_UTF8)), used where the D3D12 backend
+  widened a name byte by byte: buffers (d3d12-buffer.cpp), textures and the sampler-feedback texture
+  (d3d12-texture.cpp), heaps (d3d12-device.cpp). Ray-tracing export names are still widened byte by
+  byte: they are HLSL identifiers, not debug names.
+- Permanent buffer state (marked "FRT: permanent buffer state"): src/common/state-tracking.cpp
+  setPermanentBufferState sets permanentTransition on the buffer's tracking, as
+  setPermanentTextureState does, so close() no longer moves a buffer made permanent in that command
+  list back to its initial state.
+- Barrier observer, interim (marked "FRT: barrier observer"; the port's W11 removes it, so it has no
+  upstream draft): include/nvrhi/d3d12.h DeviceDesc::barrierObserver and barrierObserverContext,
+  copied into the device context (src/d3d12/d3d12-backend.h, d3d12-device.cpp); the legacy
+  commitBarriers (src/d3d12/d3d12-state-tracking.cpp) calls it right before ResourceBarrier with the
+  same array. Null by default.
+
+Upstream pull request drafts for the guards, compaction, UTF-8 names and setPermanentBufferState are
+kept outside the repository, in Local/Design/RHI/Port/UpstreamPRs. Tools/NvrhiSpike checks every
+patch on the GPU (PatchChecks.cpp, CompactionCheck.cpp, and VulkanBackend.cpp for compactedSize on
+Vulkan): run it after any change here.

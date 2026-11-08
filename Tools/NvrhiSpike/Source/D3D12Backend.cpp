@@ -501,10 +501,17 @@ bool RunD3D12 (const std::filesystem::path& ShaderDir, bool bDebugLayer, bool bV
 {
 	if (bDebugLayer)
 	{
-		ComPtr<ID3D12Debug> debug;
+		ComPtr<ID3D12Debug1> debug;
 		if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
 		{
 			debug->EnableDebugLayer();
+			// GPU-based validation with FRT_GBV=1, as the engine (Renderer.cpp, CreateDevice).
+			char gbv[16] = {};
+			if (GetEnvironmentVariableA("FRT_GBV", gbv, sizeof(gbv)) != 0u && gbv[0] == '1')
+			{
+				debug->SetEnableGPUBasedValidation(TRUE);
+				Report.Info("GPU-based validation on (FRT_GBV=1)");
+			}
 		}
 	}
 
@@ -585,6 +592,7 @@ bool RunD3D12 (const std::filesystem::path& ShaderDir, bool bDebugLayer, bool bV
 		}
 		nvrhiDevice->waitForIdle();
 	}
+	RunPatchChecks(nvrhiDevice, ShaderDir, bValidation, Report);
 	nvrhiDevice = nullptr;
 
 	if (infoQueue)

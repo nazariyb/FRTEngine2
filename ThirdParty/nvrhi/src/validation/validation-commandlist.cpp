@@ -1242,6 +1242,96 @@ namespace nvrhi::validation
         m_CommandList->compactBottomLevelAccelStructs();
     }
 
+    // FRT: BLAS compaction without RTXMU
+    void CommandListWrapper::compactAccelStruct(rt::IAccelStruct* destination, rt::IAccelStruct* source)
+    {
+        if (!requireOpenState())
+            return;
+
+        if (!requireType(CommandQueue::Compute, "compactAccelStruct"))
+            return;
+
+        // Refused here, as the backend would do nothing and the destination must not count as built.
+        if (m_Device->getGraphicsAPI() != GraphicsAPI::D3D12)
+        {
+            std::stringstream ss;
+            ss << "The current graphics API (" << utils::GraphicsAPIToString(m_Device->getGraphicsAPI()) << ") "
+                "doesn't support compactAccelStruct yet";
+            error(ss.str());
+            return;
+        }
+
+        if (!destination || !source)
+        {
+            error("compactAccelStruct: 'destination' or 'source' is NULL");
+            return;
+        }
+
+        if (destination == source)
+        {
+            std::stringstream ss;
+            ss << "compactAccelStruct: BLAS " << utils::DebugNameToString(source->getDesc().debugName)
+                << " cannot be compacted into itself";
+            error(ss.str());
+            return;
+        }
+
+        if (destination->getDesc().isTopLevel || source->getDesc().isTopLevel)
+        {
+            error("compactAccelStruct: compaction is not supported for TLAS'es");
+            return;
+        }
+
+        if ((source->getDesc().buildFlags & rt::AccelStructBuildFlags::AllowCompaction) == 0)
+        {
+            std::stringstream ss;
+            ss << "Cannot compact BLAS " << utils::DebugNameToString(source->getDesc().debugName)
+                << " that was not created with the AllowCompaction flag";
+            error(ss.str());
+            return;
+        }
+
+        rt::IAccelStruct* underlyingDst = destination;
+        rt::IAccelStruct* underlyingSrc = source;
+
+        AccelStructWrapper* srcWrapper = dynamic_cast<AccelStructWrapper*>(source);
+        if (srcWrapper)
+        {
+            underlyingSrc = srcWrapper->getUnderlyingObject();
+
+            if (!srcWrapper->wasBuilt)
+            {
+                std::stringstream ss;
+                ss << "Cannot compact BLAS " << utils::DebugNameToString(source->getDesc().debugName)
+                    << " before it was built";
+                error(ss.str());
+                return;
+            }
+
+            // D3D12 wants the flag on the build, which can differ from the description's.
+            if (!srcWrapper->builtWithAllowCompaction)
+            {
+                std::stringstream ss;
+                ss << "Cannot compact BLAS " << utils::DebugNameToString(source->getDesc().debugName)
+                    << " that was not built with the AllowCompaction flag";
+                error(ss.str());
+                return;
+            }
+        }
+
+        AccelStructWrapper* dstWrapper = dynamic_cast<AccelStructWrapper*>(destination);
+        if (dstWrapper)
+        {
+            underlyingDst = dstWrapper->getUnderlyingObject();
+
+            // The compacted copy is a built BLAS: TLAS builds may reference it, and it can be compacted again.
+            dstWrapper->wasBuilt = true;
+            dstWrapper->builtWithAllowCompaction = srcWrapper ? srcWrapper->builtWithAllowCompaction : true;
+        }
+
+        m_CommandList->compactAccelStruct(underlyingDst, underlyingSrc);
+    }
+
     void CommandListWrapper::copyRaytracingAccelerationStructure(rt::IAccelStruct* destination, rt::IAccelStruct* source)
     {
         if (!requireOpenState())
@@ -1279,12 +1369,59 @@ namespace nvrhi::validation
         m_CommandList->buildOpacityMicromap(omm, desc);
     }
 
-    void CommandListWrapper::buildBottomLevelAccelStruct(rt::IAccelStruct* as, const rt::GeometryDesc* pGeometries, size_t numGeometries, rt::AccelStructBuildFlags buildFlags)
+    // FRT: BLAS compaction without RTXMU
+    bool CommandListWrapper::validateCompactedSizeOutput(rt::IAccelStruct* as, const rt::AccelStructCompactedSizeOutput& output, rt::AccelStructBuildFlags buildFlags) const
+    {
+        std::stringstream ss;
+        ss << "BLAS " << utils::DebugNameToString(as->getDesc().debugName) << " build: ";
+
+        if (!output.buffer)
+        {
+            ss << "the compacted size output has a NULL buffer";
+            error(ss.str());
+            return false;
+        }
+
+        const BufferDesc& bufferDesc = output.buffer->getDesc();
+        if (!bufferDesc.canHaveUAVs)
+        {
+            ss << "the compacted size output buffer " << utils::DebugNameToString(bufferDesc.debugName)
+                << " does not have the canHaveUAVs flag set";
+            error(ss.str());
+            return false;
+        }
+
+        // Written so that no sum can wrap: an aligned offset near 2^64 must not pass.
+        if (output.offset % sizeof(uint64_t) != 0 || output.offset > bufferDesc.byteSize ||
+            bufferDesc.byteSize - output.offset < sizeof(uint64_t))
+        {
+            ss << "the compacted size output at offset " << output.offset << " is not 8-byte aligned or does not fit "
+                "8 bytes in buffer " << utils::DebugNameToString(bufferDesc.debugName) << " of " << bufferDesc.byteSize << " bytes";
+            error(ss.str());
+            return false;
+        }
+
+        if ((as->getDesc().buildFlags & rt::AccelStructBuildFlags::AllowCompaction) == 0 ||
+            (buildFlags & rt::AccelStructBuildFlags::AllowCompaction) == 0)
+        {
+            ss << "a compacted size output needs the AllowCompaction flag both when the BLAS is created and in the build";
+            error(ss.str());
+            return false;
+        }
+
+        return true;
+    }
+
+    void CommandListWrapper::buildBottomLevelAccelStruct(rt::IAccelStruct* as, const rt::GeometryDesc* pGeometries, size_t numGeometries, rt::AccelStructBuildFlags buildFlags,
+        const rt::AccelStructCompactedSizeOutput* compactedSize) // FRT: BLAS compaction without RTXMU
     {
         if (!requireOpenState())
             return;
 
         if (!requireType(CommandQueue::Compute, "buildBottomLevelAccelStruct"))
+            return;
+
+        if (compactedSize && as && !validateCompactedSizeOutput(as, *compactedSize, buildFlags)) // FRT: BLAS compaction without RTXMU
             return;
 
         rt::IAccelStruct* underlyingAS = as;
@@ -1656,11 +1793,21 @@ namespace nvrhi::validation
                 return;
             }
 
+            if (wrapper->isCompactionDestination) // FRT: BLAS compaction without RTXMU: sized for a compacted copy only
+            {
+                std::stringstream ss;
+                ss << "Cannot build BLAS " << utils::DebugNameToString(as->getDesc().debugName)
+                    << " that was created with compactedSize, as a compaction destination";
+                error(ss.str());
+                return;
+            }
+
             wrapper->wasBuilt = true;
+            wrapper->builtWithAllowCompaction = (buildFlags & rt::AccelStructBuildFlags::AllowCompaction) != 0; // FRT: BLAS compaction without RTXMU
             wrapper->buildGeometries.assign(pGeometries, pGeometries + numGeometries);
         }
 
-        m_CommandList->buildBottomLevelAccelStruct(underlyingAS, pGeometries, numGeometries, buildFlags);
+        m_CommandList->buildBottomLevelAccelStruct(underlyingAS, pGeometries, numGeometries, buildFlags, compactedSize); // FRT: BLAS compaction without RTXMU
     }
 
     bool CommandListWrapper::validateBuildTopLevelAccelStruct(AccelStructWrapper* wrapper, size_t numInstances, rt::AccelStructBuildFlags buildFlags) const

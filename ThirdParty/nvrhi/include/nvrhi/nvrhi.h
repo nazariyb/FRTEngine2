@@ -1808,6 +1808,17 @@ namespace nvrhi
             uint64_t updateScratchBytes = 0;
         };
 
+        // FRT: BLAS compaction without RTXMU. Where buildBottomLevelAccelStruct writes the compacted size of the
+        // BLAS it builds: a uint64_t at an 8-byte aligned offset in a buffer that can have UAVs.
+        struct AccelStructCompactedSizeOutput
+        {
+            IBuffer* buffer = nullptr;
+            uint64_t offset = 0;
+
+            AccelStructCompactedSizeOutput& setBuffer(IBuffer* value) { buffer = value; return *this; }
+            AccelStructCompactedSizeOutput& setOffset(uint64_t value) { offset = value; return *this; }
+        };
+
         struct AccelStructDesc
         {
             size_t topLevelMaxInstances = 0; // only applies when isTopLevel = true
@@ -1817,6 +1828,10 @@ namespace nvrhi
             bool trackLiveness = true;
             bool isTopLevel = false;
             bool isVirtual = false;
+            // FRT: BLAS compaction without RTXMU. When nonzero, the size of a BLAS's data buffer, instead of the
+            // prebuild info: a BLAS that compactAccelStruct writes, with the size buildBottomLevelAccelStruct
+            // reported. Such a BLAS cannot be built. A TLAS ignores it, and validation refuses it there.
+            uint64_t compactedSize = 0;
 
             AccelStructDesc& setTopLevelMaxInstances(size_t value) { topLevelMaxInstances = value; isTopLevel = true; return *this; }
             AccelStructDesc& addBottomLevelGeometry(const GeometryDesc& value) { bottomLevelGeometries.push_back(value); isTopLevel = false; return *this; }
@@ -1825,6 +1840,7 @@ namespace nvrhi
             AccelStructDesc& setTrackLiveness(bool value) { trackLiveness = value; return *this; }
             AccelStructDesc& setIsTopLevel(bool value) { isTopLevel = value; return *this; }
             AccelStructDesc& setIsVirtual(bool value) { isVirtual = value; return *this; }
+            AccelStructDesc& setCompactedSize(uint64_t value) { compactedSize = value; return *this; } // FRT: BLAS compaction without RTXMU
         };
 
         //////////////////////////////////////////////////////////////////////////
@@ -3639,13 +3655,30 @@ namespace nvrhi
         // - Vulkan: Maps to vkCmdBuildAccelerationStructuresKHR.
         // If NVRHI is built with RTXMU enabled, all BLAS builds, updates and compactions are handled by RTXMU.
         // Note that RTXMU currently doesn't support OMM or LSS.
+        // FRT: BLAS compaction without RTXMU. When compactedSize is not NULL, the same build call also writes the
+        // compacted size of the BLAS to compactedSize->buffer at compactedSize->offset, for compactAccelStruct;
+        // the BLAS and the call need the AllowCompaction flag. With automatic barriers, the buffer is placed in
+        // the UnorderedAccess state. A BLAS created with AccelStructDesc::compactedSize cannot be built.
+        // - DX12: Passes a D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC of type COMPACTED_SIZE to
+        //   the build call. With RTXMU, reports an error and builds without the output.
+        // - Vulkan: Not supported yet: reports an error and builds without the output.
+        // - DX11: Not supported.
         virtual void buildBottomLevelAccelStruct(rt::IAccelStruct* as, const rt::GeometryDesc* pGeometries,
-            size_t numGeometries, rt::AccelStructBuildFlags buildFlags = rt::AccelStructBuildFlags::None) = 0;
+            size_t numGeometries, rt::AccelStructBuildFlags buildFlags = rt::AccelStructBuildFlags::None,
+            const rt::AccelStructCompactedSizeOutput* compactedSize = nullptr) = 0; // FRT: BLAS compaction without RTXMU
         
         // Compacts all bottom-level ray tracing acceleration structures (BLASes) that are currently available
         // for compaction. This process is handled by the RTXMU library. If NVRHI is built without RTXMU,
         // this function has no effect.
         virtual void compactBottomLevelAccelStructs() = 0;
+
+        // FRT: BLAS compaction without RTXMU. Writes a compacted copy of the BLAS source, built with the
+        // AllowCompaction flag, into destination, usually created with AccelStructDesc::compactedSize set to the
+        // size that buildBottomLevelAccelStruct reported for source.
+        // - DX11, Vulkan: Not supported (Vulkan: not yet).
+        // - DX12: Maps to ID3D12GraphicsCommandList4::CopyRaytracingAccelerationStructure with
+        //   D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT. Not supported with RTXMU.
+        virtual void compactAccelStruct(rt::IAccelStruct* destination, rt::IAccelStruct* source) = 0;
 
         // Copies a ray tracing acceleration structure to another memory location.
         // This function clones the acceleration structure, creating a copy that can be used independently.

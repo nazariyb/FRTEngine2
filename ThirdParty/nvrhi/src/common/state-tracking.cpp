@@ -130,6 +130,8 @@ namespace nvrhi
         requireBufferState(buffer, stateBits);
 
         m_PermanentBufferStates.push_back(std::make_pair(buffer, stateBits));
+        // FRT: permanent buffer state. As setPermanentTextureState does, so that keepBufferInitialStates leaves the buffer where it is.
+        getBufferStateTracking(buffer, true)->permanentTransition = true;
     }
 
     ResourceStates CommandListResourceStateTracker::getTextureSubresourceState(TextureStateExtension* texture, ArraySlice arraySlice, MipLevel mipLevel)

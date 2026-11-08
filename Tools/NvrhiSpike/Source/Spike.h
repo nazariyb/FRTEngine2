@@ -92,4 +92,7 @@ std::vector<uint8_t> ReadBack (nvrhi::IDevice* Device, nvrhi::IBuffer* Buffer, u
 // device could not be created at all.
 bool RunD3D12 (const std::filesystem::path& ShaderDir, bool bDebugLayer, bool bValidation, bool bEnhancedBarriers, CReport& Report);
 bool RunVulkan (const std::filesystem::path& ShaderDir, bool bValidation, CReport& Report);
+
+// The checks of nvrhi's FRT: patches, on a D3D12 device (PatchChecks.cpp).
+void RunPatchChecks (nvrhi::IDevice* Device, const std::filesystem::path& ShaderDir, bool bValidation, CReport& Report);
 }

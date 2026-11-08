@@ -213,12 +213,18 @@ namespace nvrhi::d3d11
         utils::NotSupported();
     }
 
-    void CommandList::buildBottomLevelAccelStruct(rt::IAccelStruct*, const rt::GeometryDesc*, size_t, rt::AccelStructBuildFlags)
+    void CommandList::buildBottomLevelAccelStruct(rt::IAccelStruct*, const rt::GeometryDesc*, size_t, rt::AccelStructBuildFlags,
+        const rt::AccelStructCompactedSizeOutput*) // FRT: BLAS compaction without RTXMU
     {
         utils::NotSupported();
     }
 
     void CommandList::compactBottomLevelAccelStructs()
+    {
+        utils::NotSupported();
+    }
+
+    void CommandList::compactAccelStruct(rt::IAccelStruct*, rt::IAccelStruct*) // FRT: BLAS compaction without RTXMU
     {
         utils::NotSupported();
     }

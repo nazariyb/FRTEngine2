@@ -33,6 +33,24 @@ VKAPI_ATTR VkBool32 VKAPI_CALL OnVulkanMessage (VkDebugUtilsMessageSeverityFlagB
 	return VK_FALSE;
 }
 
+// nvrhi's FRT: BLAS compaction patch (ThirdParty/nvrhi/VERSION.txt): rt::AccelStructDesc::compactedSize sizes a
+// compaction destination on Vulkan as well, the data buffer and the VkAccelerationStructureKHR, although the
+// compacted-size output and compactAccelStruct wait for the Vulkan port. Without it the destination would be
+// sized for its description's geometries, of which it has none.
+void TestCompactionDestinationSize (vk::Device Device, nvrhi::IDevice* NvrhiDevice, CReport& Report)
+{
+	constexpr vk::DeviceSize kCompactedSize = 65536u;
+	nvrhi::rt::AccelStructDesc desc;
+	desc.setCompactedSize(kCompactedSize).setDebugName("CompactionDestination")
+		.setBuildFlags(nvrhi::rt::AccelStructBuildFlags::PreferFastTrace | nvrhi::rt::AccelStructBuildFlags::AllowCompaction);
+	nvrhi::rt::AccelStructHandle destination = NvrhiDevice->createAccelStruct(desc);
+	VkBuffer buffer = destination ? static_cast<VkBuffer>(destination->getNativeObject(nvrhi::ObjectTypes::VK_Buffer).pointer) : VK_NULL_HANDLE;
+	const vk::DeviceSize size = buffer != VK_NULL_HANDLE ? Device.getBufferMemoryRequirements(vk::Buffer(buffer)).size : 0u;
+	Report.Check(size >= kCompactedSize && size < 2u * kCompactedSize,
+		"BLAS compaction (check 2), Vulkan: a structure created with compactedSize %llu has a data buffer of that size (%llu bytes of memory)",
+		(unsigned long long)kCompactedSize, (unsigned long long)size);
+}
+
 bool HasExtension (const std::vector<vk::ExtensionProperties>& Extensions, const char* Name)
 {
 	for (const vk::ExtensionProperties& extension : Extensions)
@@ -200,6 +218,7 @@ bool RunVulkan (const std::filesystem::path& ShaderDir, bool bValidation, CRepor
 				RunCommonTests(options, Report, scene);
 				nvrhiDevice->waitForIdle();
 			}
+			TestCompactionDestinationSize(device, nvrhiDevice, Report);
 			nvrhiDevice = nullptr;
 		}
 

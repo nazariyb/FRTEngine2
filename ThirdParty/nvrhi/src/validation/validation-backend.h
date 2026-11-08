@@ -120,6 +120,8 @@ namespace nvrhi::validation
         bool allowCompaction = false;
         bool allowUpdate = false;
         bool wasBuilt = false;
+        bool isCompactionDestination = false; // FRT: BLAS compaction without RTXMU: created with compactedSize
+        bool builtWithAllowCompaction = false; // FRT: BLAS compaction without RTXMU: the last build's flags had AllowCompaction
 
         // BLAS only
         std::vector<rt::GeometryDesc> buildGeometries;
@@ -189,6 +191,7 @@ namespace nvrhi::validation
         bool validateBindingSetsAgainstLayouts(const static_vector<BindingLayoutHandle, c_MaxBindingLayouts>& layouts, const static_vector<IBindingSet*, c_MaxBindingLayouts>& sets) const;
 
         bool validateBuildTopLevelAccelStruct(AccelStructWrapper* wrapper, size_t numInstances, rt::AccelStructBuildFlags buildFlags) const;
+        bool validateCompactedSizeOutput(rt::IAccelStruct* as, const rt::AccelStructCompactedSizeOutput& output, rt::AccelStructBuildFlags buildFlags) const; // FRT: BLAS compaction without RTXMU
 
     public:
 
@@ -242,8 +245,10 @@ namespace nvrhi::validation
         void dispatchRays(const rt::DispatchRaysArguments& args) override;
 
         void buildOpacityMicromap(rt::IOpacityMicromap* omm, const rt::OpacityMicromapDesc& desc) override;
-        void buildBottomLevelAccelStruct(rt::IAccelStruct* as, const rt::GeometryDesc* pGeometries, size_t numGeometries, rt::AccelStructBuildFlags buildFlags) override;
+        void buildBottomLevelAccelStruct(rt::IAccelStruct* as, const rt::GeometryDesc* pGeometries, size_t numGeometries, rt::AccelStructBuildFlags buildFlags,
+            const rt::AccelStructCompactedSizeOutput* compactedSize) override; // FRT: BLAS compaction without RTXMU
         void compactBottomLevelAccelStructs() override;
+        void compactAccelStruct(rt::IAccelStruct* destination, rt::IAccelStruct* source) override; // FRT: BLAS compaction without RTXMU
         void copyRaytracingAccelerationStructure(rt::IAccelStruct* destination, rt::IAccelStruct* source) override;
         void buildTopLevelAccelStruct(rt::IAccelStruct* as, const rt::InstanceDesc* pInstances, size_t numInstances, rt::AccelStructBuildFlags buildFlags) override;
         void buildTopLevelAccelStructFromBuffer(rt::IAccelStruct* as, nvrhi::IBuffer* instanceBuffer, uint64_t instanceBufferOffset, size_t numInstances,

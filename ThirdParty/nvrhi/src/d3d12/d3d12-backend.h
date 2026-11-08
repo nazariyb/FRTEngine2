@@ -149,6 +149,9 @@ namespace nvrhi::d3d12
 #endif
 
     void WaitForFence(ID3D12Fence* fence, uint64_t value, HANDLE event);
+    // FRT: UTF-8 debug names. Converts UTF-8 text such as a debug name into the UTF-16 that D3D12 takes,
+    // instead of widening it byte by byte.
+    std::wstring utf8ToWide(const std::string& text);
     uint32_t calcSubresource(uint32_t MipSlice, uint32_t ArraySlice, uint32_t PlaneSlice, uint32_t MipLevels, uint32_t ArraySize);
     void TranslateBlendState(const BlendState& inState, D3D12_BLEND_DESC& outState);
     void TranslateDepthStencilState(const DepthStencilState& inState, D3D12_DEPTH_STENCIL_DESC& outState);
@@ -180,6 +183,9 @@ namespace nvrhi::d3d12
 
         bool logBufferLifetime = false;
         IMessageCallback* messageCallback = nullptr;
+        // FRT: barrier observer, DeviceDesc::barrierObserver and its context.
+        void (*barrierObserver)(void* context, const D3D12_RESOURCE_BARRIER* barriers, uint32_t count) = nullptr;
+        void* barrierObserverContext = nullptr;
         void error(const std::string& message) const;
         void info(const std::string& message) const;
     };
@@ -1088,8 +1094,10 @@ namespace nvrhi::d3d12
         void dispatchRays(const rt::DispatchRaysArguments& args) override;
 
         void buildOpacityMicromap(rt::IOpacityMicromap* omm, const rt::OpacityMicromapDesc& desc) override;
-        void buildBottomLevelAccelStruct(rt::IAccelStruct* as, const rt::GeometryDesc* pGeometries, size_t numGeometries, rt::AccelStructBuildFlags buildFlags) override;
+        void buildBottomLevelAccelStruct(rt::IAccelStruct* as, const rt::GeometryDesc* pGeometries, size_t numGeometries, rt::AccelStructBuildFlags buildFlags,
+            const rt::AccelStructCompactedSizeOutput* compactedSize) override; // FRT: BLAS compaction without RTXMU
         void compactBottomLevelAccelStructs() override;
+        void compactAccelStruct(rt::IAccelStruct* destination, rt::IAccelStruct* source) override; // FRT: BLAS compaction without RTXMU
         void copyRaytracingAccelerationStructure(rt::IAccelStruct* destination, rt::IAccelStruct* source) override;
         void buildTopLevelAccelStruct(rt::IAccelStruct* as, const rt::InstanceDesc* pInstances, size_t numInstances, rt::AccelStructBuildFlags buildFlags) override;
         void buildTopLevelAccelStructFromBuffer(rt::IAccelStruct* as, nvrhi::IBuffer* instanceBuffer, uint64_t instanceBufferOffset, size_t numInstances,

@@ -360,6 +360,10 @@ namespace nvrhi::vulkan
             {
                 buildSizes = getTopLevelBuildSizes(m_Context, desc.buildFlags, uint32_t(desc.topLevelMaxInstances));
             }
+            else if (desc.compactedSize != 0) // FRT: BLAS compaction without RTXMU: a compaction destination
+            {
+                buildSizes.accelerationStructureSize = desc.compactedSize;
+            }
             else
             {
                 std::vector<vk::AccelerationStructureGeometryKHR> geometries(desc.bottomLevelGeometries.size());
@@ -768,8 +772,15 @@ namespace nvrhi::vulkan
         m_CurrentCmdBuf->cmdBuf.buildMicromapsEXT(1, &buildInfo);
     }
 
-    void CommandList::buildBottomLevelAccelStruct(rt::IAccelStruct* _as, const rt::GeometryDesc* pGeometries, size_t numGeometries, rt::AccelStructBuildFlags buildFlags)
+    void CommandList::buildBottomLevelAccelStruct(rt::IAccelStruct* _as, const rt::GeometryDesc* pGeometries, size_t numGeometries, rt::AccelStructBuildFlags buildFlags,
+        const rt::AccelStructCompactedSizeOutput* compactedSize) // FRT: BLAS compaction without RTXMU
     {
+        if (compactedSize) // FRT: BLAS compaction without RTXMU, D3D12 only until the Vulkan port
+        {
+            m_Context.error("buildBottomLevelAccelStruct: the compacted size output is not supported on Vulkan yet; the BLAS is built without it");
+            utils::NotSupported();
+        }
+
         AccelStruct* as = checked_cast<AccelStruct*>(_as);
 
         const bool performUpdate = (buildFlags & rt::AccelStructBuildFlags::PerformUpdate) != 0;
@@ -963,6 +974,13 @@ namespace nvrhi::vulkan
             }
         }
 #endif
+    }
+
+    // FRT: BLAS compaction without RTXMU, D3D12 only until the Vulkan port
+    void CommandList::compactAccelStruct(rt::IAccelStruct*, rt::IAccelStruct*)
+    {
+        m_Context.error("compactAccelStruct is not supported on Vulkan yet");
+        utils::NotSupported();
     }
 
     void CommandList::copyRaytracingAccelerationStructure(rt::IAccelStruct* destination, rt::IAccelStruct* source)

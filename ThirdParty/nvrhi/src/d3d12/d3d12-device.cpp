@@ -85,6 +85,20 @@ namespace nvrhi::d3d12
         }
     }
 
+    // FRT: UTF-8 debug names
+    std::wstring utf8ToWide(const std::string& text)
+    {
+        if (text.empty())
+            return std::wstring();
+
+        // Invalid sequences become U+FFFD.
+        const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0);
+        std::wstring result(size_t(std::max(length, 0)), L'\0');
+        if (length > 0)
+            MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), result.data(), length);
+        return result;
+    }
+
 #if NVRHI_D3D12_WITH_LINALG
     static bool isLinearAlgebraDataTypeSupported(coopvec::DataType type)
     {
@@ -231,6 +245,8 @@ namespace nvrhi::d3d12
         m_Context.device = desc.pDevice;
         m_Context.logBufferLifetime = desc.logBufferLifetime;
         m_Context.messageCallback = desc.errorCB;
+        m_Context.barrierObserver = desc.barrierObserver; // FRT: barrier observer
+        m_Context.barrierObserverContext = desc.barrierObserverContext;
 
         if (desc.pGraphicsCommandQueue)
             m_Queues[int(CommandQueue::Graphics)] = std::make_unique<Queue>(m_Context, desc.pGraphicsCommandQueue, createCommandListLifetimeTracker(CommandQueue::Graphics));
@@ -1332,7 +1348,7 @@ namespace nvrhi::d3d12
 
         if (!d.debugName.empty())
         {
-            std::wstring wname(d.debugName.begin(), d.debugName.end());
+            std::wstring wname = utf8ToWide(d.debugName); // FRT: UTF-8 debug names
             d3dHeap->SetName(wname.c_str());
         }
 

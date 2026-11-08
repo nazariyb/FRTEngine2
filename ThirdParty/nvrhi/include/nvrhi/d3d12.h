@@ -156,6 +156,12 @@ namespace nvrhi::d3d12
         // for the API in use.
         bool enableDxrClusters = true;
         bool enableNvapiClusters = true;
+
+        // FRT: barrier observer. An optional observer of the legacy barriers that commitBarriers() records: it is
+        // called right before each ResourceBarrier call, with exactly the array passed to it. Not called for
+        // enhanced barriers.
+        void (*barrierObserver)(void* context, const D3D12_RESOURCE_BARRIER* barriers, uint32_t count) = nullptr;
+        void* barrierObserverContext = nullptr;
     };
 
     NVRHI_API DeviceHandle createDevice(const DeviceDesc& desc);
