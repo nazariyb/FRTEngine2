@@ -58,7 +58,7 @@ inline constexpr TypeId InvalidTypeId = 0xFFFFu;
 // The layout of the descriptor structs below. A Debug assert at registration compares a descriptor's LayoutVersion
 // with it; the real gate against a stale module is the ABI check (FRT_GAME_MODULE_ABI), which refuses it before any
 // descriptor is read.
-inline constexpr uint32 ReflectLayoutVersion = 1u;
+inline constexpr uint32 ReflectLayoutVersion = 2u;
 
 /**
  * What a value is. The text, cooked and registry forms of each kind are §6.3.3's table. Never persisted as a number:

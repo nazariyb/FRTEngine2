@@ -36,7 +36,7 @@ struct SAbiTarget {};
 
 static_assert(FRT_GAME_API_VERSION == 8u, "a layout change below goes with a version bump: update this file with it");
 static_assert(((FRT_GAME_MODULE_ABI) >> 16u) == FRT_GAME_API_VERSION);
-static_assert(ReflectLayoutVersion == 1u);
+static_assert(ReflectLayoutVersion == 2u);   // 2: SFieldDesc gained KeyField (88 bytes)
 
 // ---- What the pins below assume of the types they are built from ----
 
