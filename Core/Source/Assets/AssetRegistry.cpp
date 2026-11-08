@@ -231,6 +231,11 @@ void MergeDelta (SRegistryDelta& To, SRegistryDelta&& From)
 	AppendMoved(To.TombstoneRemoves, From.TombstoneRemoves);
 	AppendMoved(To.IdLedgers, From.IdLedgers);
 	AppendMoved(To.ComputedTags, From.ComputedTags);
+	// The oldest view any of them validated against.
+	if (From.ValidatedAtRevision != 0u && (To.ValidatedAtRevision == 0u || From.ValidatedAtRevision < To.ValidatedAtRevision))
+	{
+		To.ValidatedAtRevision = From.ValidatedAtRevision;
+	}
 }
 
 
@@ -2494,16 +2499,18 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		++AnalyzeTasksInFlight;
 		auto job = std::make_shared<std::pair<std::vector<SAnalyzeRequest>, SAnalyzeOutcome>>();
 		job->first = std::move(Requests);
+		std::shared_ptr<const CRegistryView> view = Store->Acquire();   // what the job's validators look things up in
+		const uint64 viewRevision = view->GetRevision();
 		Pool.Submit(jobs::EWorkPriority::Normal, CancelGroup,
 			[job, rules = Rules.get(), mounts = Mounts.get(), retries = Desc.SourceChangedRetries, changing = SourceChangedForTest,
-				hook = AnalyzeHookForTest, treeCache = TreeCache.get(), view = Store->Acquire()] ()
+				hook = AnalyzeHookForTest, treeCache = TreeCache.get(), view = std::move(view)] ()
 			{
 				job->second = RunAnalyze(job->first, *rules, *mounts, retries, changing, hook, treeCache, view.get());
 			},
-			[this, PassId, job, epoch = Pool.GetEpoch(), guard = CLostGuard([this, PassId] { OnAnalyzeLost(PassId); })] () mutable
+			[this, PassId, job, viewRevision, epoch = Pool.GetEpoch(), guard = CLostGuard([this, PassId] { OnAnalyzeLost(PassId); })] () mutable
 			{
 				guard.Dismiss();
-				OnAnalyzed(PassId, std::move(job->second), epoch);
+				OnAnalyzed(PassId, std::move(job->second), epoch, viewRevision);
 			});
 	}
 
@@ -2517,7 +2524,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		CheckPassDone(PassId);
 	}
 
-	void OnAnalyzed (uint64 PassId, SAnalyzeOutcome&& Outcome, uint64 Epoch)
+	// ViewRevision: the revision of the view the job analyzed under (SRegistryDelta::ValidatedAtRevision).
+	void OnAnalyzed (uint64 PassId, SAnalyzeOutcome&& Outcome, uint64 Epoch, uint64 ViewRevision)
 	{
 		--AnalyzeTasksInFlight;
 		SPass& pass = Passes.at(PassId);
@@ -2545,6 +2553,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		if (!delta.IsEmpty())
 		{
+			delta.ValidatedAtRevision = ViewRevision;
 			pass.bFilesChanged = pass.bFilesChanged || ChangesFiles(delta);
 			Queue.push_back(SQueuedDelta { std::move(delta), PassId, Epoch, std::move(deferred) });
 			++pass.PendingDeltas;
@@ -3127,6 +3136,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		std::vector<STagDecl> Tags;                 // a data asset's computed tags
 		std::vector<std::vector<STagDecl>> RowTags; // each row's
 		std::vector<SDiagnostic> Diagnostics;
+		uint64 BeganAtRevision = 0u;               // Live()'s revision as the step began (SRegistryDelta::ValidatedAtRevision)
 	};
 
 	[[nodiscard]] bool HasDeferredWork () const noexcept
@@ -3264,6 +3274,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		SDeferredRun& run = DeferredCurrent.emplace();
 		run.Item = std::move(Item);
+		run.BeganAtRevision = Store->GetRevision();
 		run.Input = std::move(*input);
 		if (run.Item.RowType != reflect::InvalidTypeId)
 		{
@@ -3431,6 +3442,10 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			return false;
 		}
 		const CRegistryView& view = Store->Live();
+		if (Batch.ValidatedAtRevision == 0u || Run.BeganAtRevision < Batch.ValidatedAtRevision)
+		{
+			Batch.ValidatedAtRevision = Run.BeganAtRevision;   // its rows ran over slices, commits between them
+		}
 		SComputedTagsSet& computed = Batch.ComputedTags.emplace_back();
 		computed.FileMountPath = Run.Item.Path;
 		computed.Type = Run.Item.Type;
@@ -3521,6 +3536,14 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 		Store->Commit(std::move(Delta));
 		++Counters.Committed;
+		// Records whose validators' DATA007 may be stale now (the store flagged them StaleTags): their folders are scanned
+		// again, which analyzes them (open item 14).
+		if (const std::vector<FString>& revalidate = Store->GetLastCommitStats().RevalidateFiles;
+			!revalidate.empty() && State != EScanState::NotStarted && State != EScanState::ShutDown && !bStopping)
+		{
+			Counters.Revalidated += revalidate.size();
+			RequestFoldersOf(revalidate);
+		}
 		const double milliseconds = MillisecondsSince(start);
 		Counters.CommitMs += milliseconds;
 		if (!Initial.bComplete)

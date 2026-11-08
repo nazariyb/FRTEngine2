@@ -288,6 +288,14 @@ struct SRegistryDelta
 	std::vector<SGuid> TombstoneRemoves;
 	std::vector<SIdLedgerSet> IdLedgers;             // M5: replace that root's ledger redirects (after the record upserts)
 	std::vector<SComputedTagsSet> ComputedTags;      // M5: the main-thread step's results (after the record upserts)
+	/**
+	 * M5: the revision of the view the delta's validators looked things up in (an Analyze job's, or a main-thread step's
+	 * as it began); 0: none, or unknown. A record the delta brings with a DATA007 is validated again when a record its
+	 * references resolve to was added or changed after that revision (the store marks it StaleTags; see
+	 * SRegistryCommitStats::RevalidateFiles). A hint of the producer, never journaled: a replay compares with the commit
+	 * itself only (a target added by the same delta).
+	 */
+	uint64 ValidatedAtRevision = 0;
 
 	// Nothing to apply (Sequence aside).
 	[[nodiscard]] bool IsEmpty () const noexcept

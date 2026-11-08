@@ -80,6 +80,10 @@ struct SRegistryCommitStats
 	// value-only re-upsert of a table its name targets point into resolves none of them and collects nothing.
 	uint32 TargetsResolved = 0u;
 	uint32 RowReferenceRecords = 0u;
+	// The files whose records the last Commit flagged StaleTags because a validator's DATA007 may be stale (M5): what
+	// the record's references name came, went or changed after the view its validators looked in. Their folders are
+	// scanned again (CAssetRegistry), which analyzes them.
+	std::vector<FString> RevalidateFiles;
 };
 
 // What CRegistryStore::RefreshTypeTables did: the types whose tables it dropped, the pending entries it bound, and the

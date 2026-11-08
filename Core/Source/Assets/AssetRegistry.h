@@ -202,6 +202,7 @@ struct SAssetRegistryCounters
 	uint64 DiscardedDeltas = 0u;    // queued results a module barrier dropped (made under an older pool epoch)
 	uint64 DeferredGathers = 0u;    // M5: records whose computed tags and validators the main-thread step published (TagsPending)
 	uint64 DeferredDropped = 0u;    // M5: main-thread steps a module barrier dropped (made under an older pool epoch), asked again after it
+	uint64 Revalidated = 0u;    // M5: records analyzed again because a validator's DATA007 may be stale (what it names changed since)
 	double CommitMs = 0.0;      // owner-thread time of the commits, journal appends included
 };
 

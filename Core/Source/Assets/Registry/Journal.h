@@ -85,7 +85,8 @@ inline constexpr uint8 JournalMagic[8] = { 'F', 'R', 'T', 'A', 'J', 'R', 'N', '1
 inline constexpr uint32 JournalFormatVersion = 6u;
 inline constexpr uint32 JournalHeaderBytes = 40u;
 
-// The delta encoding (the journal's commit payload): every member of SRegistryDelta, Sequence included.
+// The delta encoding (the journal's commit payload): every member of SRegistryDelta, Sequence included, except
+// ValidatedAtRevision (a producer's hint for the live commit; a replay compares with the commit itself).
 FRT_CORE_API void EncodeRegistryDelta (const SRegistryDelta& Delta, std::vector<uint8>& Out);
 // nullopt when the bytes are not exactly one encoded delta.
 [[nodiscard]] FRT_CORE_API std::optional<SRegistryDelta> DecodeRegistryDelta (std::span<const uint8> Bytes);

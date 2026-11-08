@@ -949,6 +949,7 @@ SRegistryDelta FilterDeltaByMount (const SRegistryDelta& Delta, TFunctionRef<boo
 {
 	SRegistryDelta out;
 	out.Sequence = Delta.Sequence;
+	out.ValidatedAtRevision = Delta.ValidatedAtRevision;
 	const auto keepPath = [&] (FStringView Path) { return Keep(GetMountNameOf(Path)); };
 	for (const SMountUpsert& mount : Delta.Mounts)
 	{

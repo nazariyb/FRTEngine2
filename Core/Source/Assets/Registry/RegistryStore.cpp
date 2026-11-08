@@ -348,6 +348,7 @@ public:
 
 	void Apply (SRegistryDelta& Delta)
 	{
+		ValidatedAtRevision = Delta.ValidatedAtRevision;
 		for (const FString& path : Delta.FolderRemoves)
 		{
 			RemoveFolderPath(path);
@@ -1715,6 +1716,10 @@ private:
 			// a re-upsert of an unchanged structure (a rules edit, a re-analyzed file) appends nothing.
 			bKeepTypeRow = assets.Type[row] == type && assets.TypeRow[row] != InvalidRow;
 			bKeepSubEntries = CanReuseSubEntries(row, subPlan);
+			if (!bKeepSubEntries)
+			{
+				PresenceChanged.insert(row);   // its rows may have come or gone
+			}
 			bTracksRows = !bKeepSubEntries && TracksRowChanges(row);
 			if (bTracksRows)
 			{
@@ -1725,6 +1730,7 @@ private:
 		else
 		{
 			row = AppendAssetRow();
+			PresenceChanged.insert(row);
 			++T.LiveRecords;
 			T.Indices.RecordsByPortablePath.Insert(HashPortable(path), row, Epoch);
 			TouchedRecordPaths.insert(FString(path));
@@ -1732,6 +1738,7 @@ private:
 		Touch(row, bExisted);
 		MarkDirty(row);
 		RecordsWithViolations.insert(row);
+		ValidatedRecords.push_back(row);
 
 		const SGuid guid = Upsert.Guid.IsValid() ? Upsert.Guid : MakeProvisionalGuid(path);
 		const uint64 id64 = MakeAssetId64(SAssetId { guid, 0u }).Value;
@@ -1858,6 +1865,7 @@ private:
 			return;
 		}
 		Touch(row, true);
+		ValidatedRecords.push_back(row);   // the step ran the validators too: their DATA007 comes with this delta's problems
 		const ERecordFlags cleared = Set.bReplayed ? (ERecordFlags::TagsPending | ERecordFlags::StaleTags) : ERecordFlags::TagsPending;
 		if (Set.RowType == reflect::InvalidTypeId)
 		{
@@ -1980,7 +1988,14 @@ private:
 			const STargetRow& target = T.Graph.Targets[Target];
 			if (target.Resolved == Row && (!bRowsOnly || target.TargetSub != 0u))
 			{
-				ForEachLiveReverseEdge(T, Target, [&] (const SReverseEdge& Entry) { MarkDirty(Entry.Source); });
+				ForEachLiveReverseEdge(T, Target, [&] (const SReverseEdge& Entry)
+				{
+					MarkDirty(Entry.Source);
+					if (bRowsOnly)
+					{
+						RevalidateCandidates.insert(Entry.Source);   // a row it names came or went: its DATA007 may be stale
+					}
+				});
 			}
 			return true;
 		});
@@ -3048,6 +3063,7 @@ private:
 			target.Text = file != InvalidRow ? T.Files.Path[file] : T.Paths.Add(TargetPath, Epoch);
 		}
 		const uint32 row = graph.Targets.Append(target, Epoch);
+		NewTargets.insert(row);
 		graph.OverflowReverseHead.Append(InvalidRow, Epoch);
 		if (target.Kind == ETargetKind::Guid)
 		{
@@ -3102,6 +3118,7 @@ private:
 		target.Kind = ETargetKind::Name;
 		target.Text = T.Paths.Add(Name, Epoch);
 		const uint32 row = T.Graph.Targets.Append(target, Epoch);
+		NewTargets.insert(row);
 		T.Graph.OverflowReverseHead.Append(InvalidRow, Epoch);
 		T.Graph.TargetsByKey.Insert(key, row, Epoch);
 		FStringView alias;
@@ -3170,6 +3187,7 @@ private:
 				return;
 			}
 			TouchPrimaryKey(entry);
+			PresenceChanged.insert(Row);
 			T.Indices.PrimaryByName.Erase(HashPrimaryKey(T.Names.Get(primaries.Alias[entry]), T.Names.Get(primaries.Name[entry])), entry, Epoch);
 			T.Indices.PrimaryByRecord.Erase(MixRegistryKey(Row), entry, Epoch);
 			primaries.Record.Set(entry, InvalidRow, Epoch);
@@ -3178,6 +3196,7 @@ private:
 		if (aliasId != InvalidRow && nameId != InvalidRow)
 		{
 			TouchPrimaryKey(AddPrimaryEntry(Row, aliasId, nameId));
+			PresenceChanged.insert(Row);
 		}
 	}
 
@@ -3752,6 +3771,10 @@ private:
 			MarkDirty(Entry.Source);
 			EdgesChanged.insert(Entry.Source);
 			RowRefsDirty.insert(Entry.Source);
+			if (!NewTargets.contains(Row))
+			{
+				RevalidateCandidates.insert(Entry.Source);   // what it names came, went or moved: its DATA007 may be stale
+			}
 			bHardGraphChanged = bHardGraphChanged || IsHardEdgeFlags(GetEdgeRow(T, Entry.Edge).Flags);
 		});
 	}
@@ -6015,6 +6038,123 @@ private:
 		TouchedPrimaryKeys.clear();
 	}
 
+	// Whether the live record Row has a DATA007 among its Analyze problems: a validator (layer 2) failed when it was
+	// analyzed, or when its main-thread step ran.
+	bool HasValidatorFailure (uint32 Row) const
+	{
+		if (T.Assets.File[Row] == InvalidRow)
+		{
+			return false;
+		}
+		const uint32 subject = FindProblemSubject(T, T.Paths.Get(T.Files.Path[T.Assets.File[Row]]));
+		if (subject == InvalidRow)
+		{
+			return false;
+		}
+		const FProblemList& list = T.Problems.Lists[SourceIndex(EProblemSource::Analyze)][subject];
+		return list != nullptr
+			&& std::any_of(list->begin(), list->end(), [] (const SDiagnostic& Diagnostic) { return Diagnostic.Code == Data007; });
+	}
+
+	// HashGuid of every record the change ring lists after Since (the commits before this one); false when the ring has
+	// dropped some of them.
+	bool CollectChangesSince (uint64 Since, std::unordered_set<uint64>& Out) const
+	{
+		if (Since < W.DroppedUpTo)
+		{
+			return false;
+		}
+		const uint32 count = static_cast<uint32>(W.Ring.size());
+		for (uint32 i = count; i > 0u; --i)   // newest first: the entries after Since are few
+		{
+			const SRingEntry& entry = W.Ring[(W.RingHead + i - 1u) % count];
+			if (entry.Revision <= Since)
+			{
+				break;
+			}
+			Out.insert(HashGuid(entry.Guid));
+		}
+		return true;
+	}
+
+	/**
+	 * Validators' DATA007 against what changed since they looked (open item 14). A worker validates against the view its
+	 * Analyze was submitted with, and a main-thread step against Live() as it began, so a record's DATA007 may name a
+	 * primary or a row that a later commit adds, and a removal may make a passing lookup fail. The records found here -
+	 * through the reverse reference index and their own edges, never a scan - are flagged StaleTags (their folder's next
+	 * scan analyzes them again, also after a restart: the flag is persisted) and listed in RevalidateFiles:
+	 * - a committed record whose reference resolved anew in this commit (what it names came, went or moved) or whose
+	 *   referenced table's rows came or went (RevalidateCandidates); a target this commit made is the next case's;
+	 * - a record this delta brings (upserted, or given its step's computed tags) whose references resolve to a record
+	 *   this commit added, re-rowed or re-named (PresenceChanged), or to one the change ring lists after the delta's
+	 *   ValidatedAtRevision (a commit its validators did not see; a ring that dropped those revisions counts every target).
+	 * Only a record with a DATA007 among its Analyze problems is flagged (a validator's own code is not told from the
+	 * gatherer's). The flags settle: a record analyzed again sees its targets as they are, its own commit re-rows and
+	 * re-names nothing it references, and the ring holds no change of them after its new view.
+	 */
+	void MarkStaleValidations ()
+	{
+		std::vector<uint32> stale;
+		for (const uint32 row : RevalidateCandidates)
+		{
+			if (HasValidatorFailure(row))
+			{
+				stale.push_back(row);
+			}
+		}
+		std::unordered_set<uint64> changedSince;
+		bool bRingRead = false;
+		bool bRingDropped = false;
+		for (const uint32 row : ValidatedRecords)
+		{
+			if (!HasValidatorFailure(row))
+			{
+				continue;
+			}
+			bool bStale = false;
+			ForEachLiveEdge(T, row, [&] (uint32 EdgeRef)
+			{
+				const STargetRow& target = T.Graph.Targets[GetEdgeRow(T, EdgeRef).Target];
+				if (bStale || target.Resolved == InvalidRow)
+				{
+					return;
+				}
+				if (PresenceChanged.contains(target.Resolved))
+				{
+					bStale = true;
+					return;
+				}
+				if (ValidatedAtRevision == 0u || ValidatedAtRevision + 1u >= Revision)
+				{
+					return;   // no commit came between the validators' view and this one
+				}
+				if (!bRingRead)
+				{
+					bRingRead = true;
+					bRingDropped = !CollectChangesSince(ValidatedAtRevision, changedSince);
+				}
+				bStale = bRingDropped || changedSince.contains(HashGuid(T.Assets.Guid[target.Resolved]));
+			});
+			if (bStale)
+			{
+				stale.push_back(row);
+			}
+		}
+		std::sort(stale.begin(), stale.end());
+		stale.erase(std::unique(stale.begin(), stale.end()), stale.end());
+		for (const uint32 row : stale)
+		{
+			const ERecordFlags flags = T.Assets.Flags[row];
+			if (HasAnyFlags(flags, ERecordFlags::StaleTags))
+			{
+				continue;
+			}
+			T.Assets.Flags.Set(row, flags | ERecordFlags::StaleTags, Epoch);
+			Touch(row, true);
+			RevalidateFiles.push_back(FString(T.Paths.Get(T.Files.Path[T.Assets.File[row]])));
+		}
+	}
+
 	/**
 	 * SRowReferrerTable for the records whose row references may have changed (RowRefsDirty): their edges were rewritten
 	 * or dropped (a removed record too), or a target they reference resolved anew. A re-upsert whose edges took
@@ -6084,6 +6224,11 @@ private:
 		}
 		RecomputeHardEdgeProblems(dirty);
 		UpdateRowReferrersOfChanged();
+		if (bRecordCommit)
+		{
+			MarkStaleValidations();
+		}
+		RevalidateCandidates.clear();
 		if (bRecordCommit)
 		{
 			// Contract problems of items that have no record (a malformed file upsert, a rule file, a mount): they
@@ -6604,6 +6749,14 @@ private:
 	std::unordered_set<uint64> TouchedGuids;
 	std::unordered_set<uint64> TouchedPrimaryKeys;   // HashPrimaryKey of every primary name whose directory entries or rows changed
 	std::unordered_set<uint32> RowRefsDirty;         // ASSETS rows whose row references UpdateRowReferrersOfChanged collects again
+	// DATA007 against what changed since (MarkStaleValidations): the delta's SRegistryDelta::ValidatedAtRevision, the
+	// records it brings (upserted, or given their computed tags), the records whose references resolved anew or whose
+	// referenced rows came or went, the targets this commit made, and the records it added, re-rowed or re-named.
+	uint64 ValidatedAtRevision = 0u;
+	std::vector<uint32> ValidatedRecords;
+	std::unordered_set<uint32> RevalidateCandidates;
+	std::unordered_set<uint32> NewTargets;
+	std::unordered_set<uint32> PresenceChanged;
 	bool bLedgerChanged = false;                     // a delta's IdLedgers changed W.LedgerByRoot (SyncLedgerAliases)
 	std::unordered_set<uint32> EdgesChanged;         // records whose edges this commit rewrote, or whose targets resolved anew
 	std::unordered_set<uint32> HardSeeds;            // of those, the ones RecomputeRegistryProblems found with resolved hard edges (REF004)
@@ -6624,6 +6777,8 @@ public:
 	// SRegistryCommitStats::TargetsResolved and RowReferenceRecords.
 	uint32 TargetsResolved = 0u;
 	uint32 RowReferenceRecords = 0u;
+	// SRegistryCommitStats::RevalidateFiles (MarkStaleValidations).
+	std::vector<FString> RevalidateFiles;
 };
 
 
@@ -6707,6 +6862,7 @@ void CRegistryStore::Commit (SRegistryDelta&& Delta)
 	LastStats.CompanionClassChanges = std::move(writer.CompanionClassChanges);
 	LastStats.TargetsResolved = writer.TargetsResolved;
 	LastStats.RowReferenceRecords = writer.RowReferenceRecords;
+	LastStats.RevalidateFiles = std::move(writer.RevalidateFiles);
 	SWriterState& state = *Writer;
 	for (const SRingEntry& change : changes)
 	{

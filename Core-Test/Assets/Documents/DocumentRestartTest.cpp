@@ -104,7 +104,11 @@ TEST(DocumentRestartTest, TheStartAfterTheFirstAnalyzesAndHashesNothingOverDocum
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u });
 
 	const SStart first = RunStart(tree, pool);
-	EXPECT_EQ(first.Counters.Analyzed, 5u) << "the cold start analyzes each of the five documents once" << first.Dump.CStr();
+	// The rifle's validator looked its ammo row up before the table it came with was committed (one Analyze job): the
+	// commit flags it, and it is analyzed again once, without the stale DATA007 (open item 14).
+	EXPECT_EQ(first.Counters.Analyzed, 6u) << "the cold start analyzes each of the five documents once, the rifle twice" << first.Dump.CStr();
+	EXPECT_EQ(first.Counters.Revalidated, 1u);
+	EXPECT_FALSE(first.Dump.Contains("DATA007")) << first.Dump.CStr();
 	EXPECT_EQ(first.Counters.DeferredGathers, 1u) << "Gear.frt's rows wait for the main-thread step once";
 	EXPECT_EQ(first.PartCount, 3) << "the main-thread step's computed tag is in before the snapshot is written";
 	EXPECT_EQ(first.Dps, 62);
