@@ -3194,6 +3194,7 @@ private:
 		{
 			return;   // a re-analyzed record with the edges it had: no target looked up, no name interned
 		}
+		EdgesChanged.insert(Row);
 		std::vector<SEdgeRow> edges;
 		edges.reserve(Decls.size());
 		CEdgeDeduplicator unique;
@@ -3439,6 +3440,7 @@ private:
 				Touch(Entry.Source, true);
 			}
 			MarkDirty(Entry.Source);
+			EdgesChanged.insert(Entry.Source);
 			RowRefsDirty.insert(Entry.Source);
 		});
 	}
@@ -4623,35 +4625,47 @@ private:
 		// M5's checks (Registry problems are never stored in an image): the records whose edges they read - typed and row
 		// references (REF002, REF003, DATA005), REF009's hard references - compute their Registry problems; every record with
 		// a resolved hard edge seeds the cycle search (REF004), whose members alone compute theirs again.
-		for (uint32 row = 0u; row < T.Assets.File.Size(); ++row)
+		const uint32 assetRows = T.Assets.File.Size();
+		const std::vector<SChunkRange> recordChunks = SplitIntoChunks(AdoptPool, assetRows, RegistryPageRows, RegistryPageRows);
+		std::vector<std::vector<uint32>> chunkChecks(recordChunks.size());
+		std::vector<std::vector<uint32>> chunkHard(recordChunks.size());
+		RunChunks(AdoptPool, recordChunks, [&] (uint32 Chunk, uint32 Begin, uint32 End)
 		{
-			if (T.Assets.File[row] == InvalidRow)
+			for (uint32 row = Begin; row < End; ++row)
 			{
-				continue;
-			}
-			const reflect::STypeInfo* type = reflect::CTypeRegistry::Get().Get(T.Assets.Type[row]);
-			const bool bHardRowRefInPrimary = type != nullptr && type->bHardRowRefInPrimary;
-			bool bCheck = false;
-			bool bHard = false;
-			ForEachLiveEdge(T, row, [&] (uint32 EdgeRef)
-			{
-				const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
-				const STargetRow& target = T.Graph.Targets[edge.Target];
-				bCheck = bCheck || edge.ExpectedType != reflect::InvalidTypeId || HasAnyFlags(edge.Flags, EDepFlags::Row) || target.Kind == ETargetKind::Name;
-				if (HasAnyFlags(edge.Flags, EDepFlags::Hard) && !HasAnyFlags(edge.Flags, EDepFlags::Build))
+				if (T.Assets.File[row] == InvalidRow)
 				{
-					bHard = bHard || (target.State == ETargetState::Resolved && target.Resolved != row);
-					bCheck = bCheck || IsRef009Edge(row, edge, bHardRowRefInPrimary);
+					continue;
 				}
-			});
-			if (bCheck)
-			{
-				sources.push_back(row);
+				const reflect::STypeInfo* type = reflect::CTypeRegistry::Get().Get(T.Assets.Type[row]);
+				const bool bHardRowRefInPrimary = type != nullptr && type->bHardRowRefInPrimary;
+				bool bCheck = false;
+				bool bHard = false;
+				ForEachLiveEdge(T, row, [&] (uint32 EdgeRef)
+				{
+					const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
+					const STargetRow& target = T.Graph.Targets[edge.Target];
+					bCheck = bCheck || edge.ExpectedType != reflect::InvalidTypeId || HasAnyFlags(edge.Flags, EDepFlags::Row) || target.Kind == ETargetKind::Name;
+					if (HasAnyFlags(edge.Flags, EDepFlags::Hard) && !HasAnyFlags(edge.Flags, EDepFlags::Build))
+					{
+						bHard = bHard || (target.State == ETargetState::Resolved && target.Resolved != row);
+						bCheck = bCheck || IsRef009Edge(row, edge, bHardRowRefInPrimary);
+					}
+				});
+				if (bCheck)
+				{
+					chunkChecks[Chunk].push_back(row);
+				}
+				if (bHard)
+				{
+					chunkHard[Chunk].push_back(row);
+				}
 			}
-			if (bHard)
-			{
-				HardSeeds.insert(row);
-			}
+		});
+		for (uint32 chunk = 0u; chunk < recordChunks.size(); ++chunk)
+		{
+			sources.insert(sources.end(), chunkChecks[chunk].begin(), chunkChecks[chunk].end());
+			HardSeeds.insert(chunkHard[chunk].begin(), chunkHard[chunk].end());
 		}
 		std::sort(sources.begin(), sources.end());
 		sources.erase(std::unique(sources.begin(), sources.end()), sources.end());
@@ -4832,9 +4846,9 @@ private:
 				diagnostics.push_back(std::move(diagnostic));
 			}
 		});
-		if (bHardEdges)
+		if (bHardEdges && EdgesChanged.contains(Row))
 		{
-			HardSeeds.insert(Row);
+			HardSeeds.insert(Row);   // only edges that changed, or whose targets resolved anew, can make or break a cycle
 		}
 		AppendCycleProblem(Row, path, diagnostics);
 		if (ref009Edge != nullptr)
@@ -5293,28 +5307,51 @@ private:
 		seeds.erase(std::unique(seeds.begin(), seeds.end()), seeds.end());
 
 		struct SNode { uint32 Index = 0u; uint32 Low = 0u; bool bOnStack = false; };
-		std::unordered_map<uint32, SNode> nodes;
+		// Per record: dense over ASSETS for many seeds (a bulk adoption), a map for a commit's few.
+		std::vector<SNode> dense;
+		std::unordered_map<uint32, SNode> sparse;
+		const bool bDense = seeds.size() > 512u;
+		if (bDense)
+		{
+			dense.resize(T.Assets.File.Size());
+		}
+		const auto findNode = [&] (uint32 Row) -> SNode*
+		{
+			if (bDense)
+			{
+				return dense[Row].Index != 0u ? &dense[Row] : nullptr;
+			}
+			const auto found = sparse.find(Row);
+			return found != sparse.end() ? &found->second : nullptr;
+		};
+		const auto node = [&] (uint32 Row) -> SNode& { return bDense ? dense[Row] : sparse[Row]; };
 		std::vector<uint32> stack;
 		std::unordered_map<uint32, std::shared_ptr<const std::vector<uint32>>> cycles;
 		uint32 counter = 0u;
 		struct SFrame { uint32 Row = InvalidRow; std::vector<uint32> Next; uint32 Cursor = 0u; };
 		std::vector<SFrame> frames;
+		// A record without hard targets is a component of its own at once: no frame, never on the stack (most targets of a
+		// hard edge - textures, materials - have none).
 		const auto push = [&] (uint32 Row)
 		{
-			SNode& node = nodes[Row];
-			node.Index = node.Low = ++counter;
-			node.bOnStack = true;
-			stack.push_back(Row);
 			SFrame frame;
 			frame.Row = Row;
 			ForEachHardTarget(Row, [&] (uint32 Target, const SEdgeRow&) { frame.Next.push_back(Target); });
+			SNode& created = node(Row);
+			created.Index = created.Low = ++counter;
+			if (frame.Next.empty())
+			{
+				return;
+			}
+			created.bOnStack = true;
+			stack.push_back(Row);
 			std::sort(frame.Next.begin(), frame.Next.end());
 			frame.Next.erase(std::unique(frame.Next.begin(), frame.Next.end()), frame.Next.end());
 			frames.push_back(std::move(frame));
 		};
 		for (const uint32 seed : seeds)
 		{
-			if (nodes.contains(seed))
+			if (findNode(seed) != nullptr)
 			{
 				continue;
 			}
@@ -5325,27 +5362,27 @@ private:
 				if (frame.Cursor < frame.Next.size())
 				{
 					const uint32 next = frame.Next[frame.Cursor++];
-					const auto found = nodes.find(next);
-					if (found == nodes.end())
+					const SNode* found = findNode(next);
+					if (found == nullptr)
 					{
 						push(next);
 					}
-					else if (found->second.bOnStack)
+					else if (found->bOnStack)
 					{
-						SNode& node = nodes[frame.Row];
-						node.Low = (std::min)(node.Low, found->second.Index);
+						SNode& current = node(frame.Row);
+						current.Low = (std::min)(current.Low, found->Index);
 					}
 					continue;
 				}
 				const uint32 row = frame.Row;
 				frames.pop_back();
-				const SNode node = nodes[row];
+				const SNode done = node(row);
 				if (!frames.empty())
 				{
-					SNode& parent = nodes[frames.back().Row];
-					parent.Low = (std::min)(parent.Low, node.Low);
+					SNode& parent = node(frames.back().Row);
+					parent.Low = (std::min)(parent.Low, done.Low);
 				}
-				if (node.Low != node.Index)
+				if (done.Low != done.Index)
 				{
 					continue;
 				}
@@ -5355,7 +5392,7 @@ private:
 				{
 					member = stack.back();
 					stack.pop_back();
-					nodes[member].bOnStack = false;
+					node(member).bOnStack = false;
 					component.push_back(member);
 				}
 				while (member != row);
@@ -5396,13 +5433,13 @@ private:
 
 	/**
 	 * What hard edges changed in this commit decide beyond the records that changed: the records whose hard reference cycle
-	 * changed (REF004), and, when any record with hard edges changed, every record that reports REF009 (its closure may
-	 * have grown or shrunk). Their Registry problems again; Dirty (sorted) gets them, for the problem counts.
+	 * changed (REF004), and, when any record's edges changed, every record that reports REF009 (its closure may have grown
+	 * or shrunk; few records report it). Their Registry problems again; Dirty (sorted) gets them, for the problem counts.
 	 */
 	void RecomputeHardEdgeProblems (std::vector<uint32>& Dirty)
 	{
 		std::vector<uint32> again = UpdateHardCycles();
-		if (!HardSeeds.empty())
+		if (!HardSeeds.empty() || !EdgesChanged.empty())
 		{
 			for (const uint32 row : W.Ref009Records)
 			{
@@ -5972,7 +6009,8 @@ private:
 	std::unordered_set<uint64> TouchedPrimaryKeys;   // HashPrimaryKey of every primary name whose directory entries or rows changed
 	std::unordered_set<uint32> RowRefsDirty;         // ASSETS rows whose row references UpdateRowReferrersOfChanged collects again
 	bool bLedgerChanged = false;                     // a delta's IdLedgers changed W.LedgerByRoot (SyncLedgerAliases)
-	std::unordered_set<uint32> HardSeeds;            // records RecomputeRegistryProblems found with resolved hard edges (REF004, REF009)
+	std::unordered_set<uint32> EdgesChanged;         // records whose edges this commit rewrote, or whose targets resolved anew
+	std::unordered_set<uint32> HardSeeds;            // of those, the ones RecomputeRegistryProblems found with resolved hard edges (REF004)
 	std::unordered_map<uint64, std::vector<reflect::TypeId>> AllowedTypesCache;   // DATA005: (source type, field path) -> AllowedTypes
 	std::vector<SWriterState::SRowReference> RowReferenceScratch;
 	std::vector<std::vector<const STagValue*>> TagValueScratch;   // WriteTags' per-key lists
