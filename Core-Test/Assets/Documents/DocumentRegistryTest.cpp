@@ -146,6 +146,7 @@ TEST(DocumentRegistryTest, ADataAssetAndATableCommitTheirTagsRowsAndEdgesAndAnsw
 		"$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Rifle556: { Damage: 10, Caliber: \"5.56\" }\n  Pistol9: { Caliber: 9mm }\n");
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
 	CAssetRegistry registry(MakeDesc(tree, pool));
+	EXPECT_EQ(registry.GetDerivedDataCache(), nullptr) << "no DDC given: no tree cache, every Analyze parses";
 	registry.Start();
 	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
 	ASSERT_TRUE(Settle(pool, registry));
@@ -391,6 +392,8 @@ TEST(DocumentRegistryTest, ARegatherAfterATagSchemaChangeParsesNothingAndReadsTh
 	first.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<documentregistry::SCacheWeaponA>() });
 	const reflect::TypeId weapon = test::CScopedTestTypes::Find<documentregistry::SCacheWeaponA>();
 	CAssetRegistry registry(MakeDesc(tree, pool, &ddc));
+	// The tree cache is the given DDC's (what CEngine::StartUp hands its registry: registry.Ddc = DerivedData.get()).
+	EXPECT_EQ(registry.GetDerivedDataCache(), &ddc);
 	registry.Start();
 	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
 	ASSERT_TRUE(Settle(pool, registry));

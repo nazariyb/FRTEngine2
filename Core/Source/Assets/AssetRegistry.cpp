@@ -4107,6 +4107,11 @@ bool CAssetRegistry::IsWriter () const noexcept
 	return Impl->Desc.bWriter;
 }
 
+CDerivedDataCache* CAssetRegistry::GetDerivedDataCache () const noexcept
+{
+	return Impl->TreeCache != nullptr ? Impl->Desc.Ddc : nullptr;
+}
+
 EAssetRegistryOwner CAssetRegistry::GetOwner () const noexcept
 {
 	return Impl->Desc.Owner;

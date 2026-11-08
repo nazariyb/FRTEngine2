@@ -211,8 +211,8 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		return true;
 	}
 
-	// 4b. The derived-data cache, for the renderer's shader cache - its only client - in dev builds
-	//     with a renderer: Release builds nothing at run time (shaders still compile there until the
+	// 4b. The derived-data cache, for the renderer's shader cache and the asset registry's parsed documents (4d), in
+	//     dev builds with a renderer: Release builds nothing at run time (shaders still compile there until the
 	//     cook ships DXIL, M12), and headless builds have no shaders, so they neither resolve the
 	//     store nor create one. A store that cannot be opened costs speed, never correctness:
 	//     everything is built as without one.
@@ -280,6 +280,9 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		registry.Mounts = MountTable;
 		registry.Pool = WorkerPool.get();
 		registry.Watcher = FileWatcher.get();
+		// Parsed documents cached in the DDC's Intermediate bucket (Assets/Pipeline/TreeCache.h, §5.5): a re-gather after a
+		// type change parses nothing. Null where 4b made no DDC (headless, Release): the registry then parses every time.
+		registry.Ddc = DerivedData.get();
 		registry.Owner = assets::EAssetRegistryOwner::Project;
 		const assets::SMount* project = MountTable->Find(assets::ProjectMountId);
 		const assets::SMount* engine = MountTable->Find(assets::EngineMountId);
@@ -407,6 +410,7 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		AssetLifecycle->bProvidersPending = bDetectProviders;
 		AssetRegistry = std::make_unique<assets::CAssetRegistry>(std::move(registry));
 		AssetRegistry->Start();
+		frt_assert(AssetRegistry->GetDerivedDataCache() == DerivedData.get());   // its tree cache is the engine's DDC
 		AssetReleaseGate->SetRegistry(AssetRegistry.get());
 		if (bDetectProviders)
 		{
