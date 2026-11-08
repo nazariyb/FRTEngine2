@@ -1,0 +1,143 @@
+#pragma once
+
+#include <vector>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Containers/String.h"
+#include "Reflect/TypeDesc.h"
+
+
+namespace frt
+{
+struct SDiagnostic;
+}
+
+
+/**
+ * The schema lock (design §6.6, M5 brief G5): a committed record of the serialized shape of every reflected type a
+ * module registers, so that changing C++ in a way that would orphan data in files fails a check (TYPE002) instead of
+ * silently turning keys into unknown fields. Frykholm's "implicit member names became the file format" regret, made a
+ * build error.
+ *
+ * One file per module: `Schemas/Core.types.lock.yml` for the engine, `<project>/Schemas/<Module>.types.lock.yml` for a
+ * game module (GetSchemaLockPath). A module that registers no named type has no lock file. Only `FRT.bat assets
+ * schema-lock --update` writes it (through the VCS provider); `assets schema-lock`, `assets validate` and a Core-Test
+ * (engine) check it.
+ *
+ * What a lock holds, per named type of the module (a struct, enum, flag enum or custom value type; scalars, containers
+ * and references are named after what they hold and have no entry of their own): its name, kind, role, version and
+ * former names, and per field - the type's own fields after its base chain's, so what a document of the type holds - the
+ * serialized name, the kind, the kinds of the elements below a container (TArray, TStringMap, std::optional) down to
+ * the leaf, the field type's registered name ("int32", "Game.FireMode", "Array<Game.FireMode>",
+ * "SoftAssetRef<frt.Texture>") and the field's former names. FRT_TRANSIENT members are not serialized and have no entry.
+ * Upgrader versions are read from the live registry for the check and never written.
+ *
+ * The bytes, written by the canonical emitter (§3.7; LF, final newline, no BOM):
+ *
+ *     FormatVersion: 1
+ *     Module: DemoGame
+ *     Types:
+ *       Game.WeaponData:
+ *         Kind: Struct
+ *         Role: DataAsset
+ *         Version: 3
+ *         FormerNames: [Game.Weapon]
+ *         Fields:
+ *           Damage: { Kind: Float, Type: float, FormerNames: [BaseDamage] }
+ *           FireModes: { Kind: Array, Elements: [Struct], Type: "Array<Game.FireMode>" }
+ *
+ * Types and fields are sorted by name (ordinal), so the file does not change when C++ members are reordered (which
+ * changes nothing in files either, §6.6) and two people adding different types or fields merge cleanly. FormerNames are
+ * omitted when empty, Elements for a field that is no container.
+ *
+ * The check (CheckSchemaLock) reports TYPE002, an error, for:
+ * - a serialized name gone without a FormerName or an upgrader: a field of a locked type that the live type has neither
+ *   under its name nor as a former name of one of its fields, unless the live type's Version went up past the locked one
+ *   with an upgrader whose FromVersion is the locked version or later; a DataAsset or TableRow type (its name is a
+ *   document's `$type` or `$rowType`) that no live type of the module has under its name or its FormerTypeNames;
+ * - a kind change outside the built-in conversion table (reflect::IsBuiltinConversion) without a version bump: the
+ *   kind chains of the locked and the live field, with std::optional left out (an optional value is written as the
+ *   value), must be equally long and convert pairwise;
+ * - a former name reused: a former name of a live type that is also a live type's name or another live type's former
+ *   name, a former name of a live field that is also another field's name or former name in the same type, or a former
+ *   name the lock holds (of a type, or of a field of a locked type) that the module now uses for a different type or
+ *   field.
+ * Each diagnostic has the caller's Subject (the lock file's mount path), FieldPath "Type" or "Type.Field", and a message
+ * that says what to do. Types of other modules, a locked Plain or enum type that is gone (its name is in no file),
+ * added types and added fields are not reported.
+ *
+ * Main thread for BuildSchemaLock (it reads the type registry); the rest is plain data, safe anywhere.
+ */
+namespace frt::reflect
+{
+class CTypeRegistry;
+
+inline constexpr uint32 SchemaLockFormatVersion = 1u;
+
+struct SSchemaLockField
+{
+	FString Name;
+	// The field's kind first, then each container's element kind down to the leaf: { Int32 }, { Array, Struct },
+	// { Array, Optional, Float }. Never empty.
+	std::vector<EKind> Kinds;
+	FString Type;                           // the field type's registered name
+	std::vector<FString> FormerNames;       // meta::FormerNames, in declaration order
+
+	[[nodiscard]] bool operator== (const SSchemaLockField&) const = default;
+};
+
+struct SSchemaLockType
+{
+	FString Name;
+	EKind Kind = EKind::Struct;
+	ETypeRole Role = ETypeRole::Plain;
+	uint32 Version = 1u;
+	std::vector<FString> FormerNames;       // meta::FormerTypeNames, in declaration order
+	std::vector<SSchemaLockField> Fields;   // the base chain's fields and the type's own, sorted by name (ordinal)
+	// FromVersion of each upgrader (meta::Upgrade): filled by BuildSchemaLock for the check, never written or read.
+	std::vector<uint32> UpgradeVersions;
+
+	[[nodiscard]] bool operator== (const SSchemaLockType&) const = default;
+};
+
+struct SSchemaLock
+{
+	uint32 FormatVersion = SchemaLockFormatVersion;
+	FString Module;
+	std::vector<SSchemaLockType> Types;     // sorted by name (ordinal)
+
+	[[nodiscard]] bool operator== (const SSchemaLock&) const = default;
+};
+
+// "Schemas/<Module>.types.lock.yml", relative to the engine root (Module "Core") or the project root.
+[[nodiscard]] FRT_CORE_API FString GetSchemaLockPath (FStringView Module);
+
+/**
+ * The live lock of Module: every bound named type whose registering module is Module ("Core" for Core's types), with
+ * the upgrader versions filled. Types sorted by name; Types empty when the module registers none (then it has no lock
+ * file). Main thread: it reads the registry's STypeInfo, never a descriptor.
+ */
+[[nodiscard]] FRT_CORE_API SSchemaLock BuildSchemaLock (const CTypeRegistry& Registry, FStringView Module);
+
+/**
+ * Lock's canonical bytes into Out (replacing it); its Types are written sorted by name whatever their order, and its
+ * fields sorted by name. False with Out empty when the text cannot be written (a name the emitter refuses), with
+ * OutError's Message set; the caller fills File and Subject.
+ */
+[[nodiscard]] FRT_CORE_API bool EmitSchemaLock (const SSchemaLock& Lock, FString& Out, SDiagnostic* OutError = nullptr);
+
+/**
+ * A lock file's text into Out (replacing it; Types sorted by name). False when it is not a lock this build can read:
+ * a YAML error, a missing or newer FormatVersion, an unknown kind or role name, a field without a kind; OutError then
+ * has Code TYPE002, Severity Error, Line, Column and Message (the caller fills File and Subject).
+ */
+[[nodiscard]] FRT_CORE_API bool ParseSchemaLock (FStringView Text, SSchemaLock& Out, SDiagnostic* OutError = nullptr);
+
+/**
+ * Lock (the committed file) against Live (BuildSchemaLock of the same module): appends one TYPE002 diagnostic per
+ * violation to Out, in the order of Lock's types, then Live's, each with Subject. Nothing appended means the lock holds.
+ */
+FRT_CORE_API void CheckSchemaLock (const SSchemaLock& Lock, const SSchemaLock& Live, FStringView Subject,
+	std::vector<SDiagnostic>& Out);
+}
