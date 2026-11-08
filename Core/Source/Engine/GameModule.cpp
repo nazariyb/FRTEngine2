@@ -298,28 +298,39 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 			error.Message.IsEmpty() ? "" : ": ", error.Message));
 	}
 
+	// A module refused below goes with its hot-reload copy, as Unload takes a loaded one's: nothing of a build that did not
+	// load stays in the project's binaries (AssetTool loads the module on every run, the pre-commit hook's included).
+	const auto refuse = [&] (FString Message)
+	{
+		platform::UnloadModule(module);
+#if FRT_WITH_GAME_HOT_RELOAD
+		if (path != source)
+		{
+			std::error_code ec;
+			std::filesystem::remove_all(path.parent_path(), ec);
+		}
+#endif
+		return Fail(std::move(Message));
+	};
 	using AbiFunction = unsigned int (*) ();
 	using RegisterTypesFunction = void (*) (SGameTypeRegistrar*) noexcept;
 	const auto abi = platform::FindModuleFunction<AbiFunction>(module, "FrtGameModuleAbi");
 	const auto create = platform::FindModuleFunction<GameInstance* (*) ()>(module, "FrtCreateGame");
 	if (abi == nullptr || create == nullptr)
 	{
-		platform::UnloadModule(module);
-		return Fail(FString::Format("'{}' is not a game module (no FRT_IMPLEMENT_GAME_MODULE)", FString::FromPath(source)));
+		return refuse(FString::Format("'{}' is not a game module (no FRT_IMPLEMENT_GAME_MODULE)", FString::FromPath(source)));
 	}
 	if (abi() != FRT_GAME_MODULE_ABI)
 	{
 		const unsigned int built = abi();
-		platform::UnloadModule(module);
-		return Fail(FString::Printf("'%s' was built for another engine ABI (0x%08x, expected 0x%08x): rebuild it",
+		return refuse(FString::Printf("'%s' was built for another engine ABI (0x%08x, expected 0x%08x): rebuild it",
 			FString::FromPath(source).CStr(), built, FRT_GAME_MODULE_ABI));
 	}
 	// Every module of this ABI has it (FRT_IMPLEMENT_GAME_MODULE); a hand-written one may not.
 	const auto registerTypes = platform::FindModuleFunction<RegisterTypesFunction>(module, "FrtRegisterGameTypes");
 	if (registerTypes == nullptr)
 	{
-		platform::UnloadModule(module);
-		return Fail(FString::Format("'{}' exports no FrtRegisterGameTypes (no FRT_IMPLEMENT_GAME_MODULE): rebuild it",
+		return refuse(FString::Format("'{}' exports no FrtRegisterGameTypes (no FRT_IMPLEMENT_GAME_MODULE): rebuild it",
 			FString::FromPath(source)));
 	}
 

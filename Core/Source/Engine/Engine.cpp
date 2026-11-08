@@ -101,6 +101,44 @@ void CCoreModuleReleaseListener::OnModuleRelease (platform::EModuleReleasePhase 
 	}
 }
 
+CAssetRegistryReleaseGate::CAssetRegistryReleaseGate (jobs::CWorkerPool& InPool)
+	: Pool(InPool)
+{
+	const bool bAdded = platform::AddModuleReleaseListener(*this);
+	frt_assert(bAdded);
+	(void)bAdded;
+}
+
+CAssetRegistryReleaseGate::~CAssetRegistryReleaseGate ()
+{
+	platform::RemoveModuleReleaseListener(*this);
+}
+
+void CAssetRegistryReleaseGate::OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& /*Image*/)
+{
+	if (Phase != platform::EModuleReleasePhase::Gate || Registry == nullptr)
+	{
+		return;
+	}
+	// A frame's worth at a time: the completions that bring the registry's in-flight state down, then its commits (which
+	// may start the next pass; it is waited for too). Idle covers the snapshot load and the scans, IsWorking the repairs.
+	const auto isQuiet = [this]
+	{
+		const assets::CAssetRepairs* repairs = Registry->GetRepairs();
+		return Registry->IsIdle() && (repairs == nullptr || !repairs->IsWorking());
+	};
+	for (;;)
+	{
+		Pool.PumpCompletions();
+		Registry->Pump();
+		if (isQuiet())
+		{
+			return;
+		}
+		Pool.WaitForCompletions(0.005);
+	}
+}
+
 CEngine::CEngine () = default;
 
 CEngine::~CEngine ()
@@ -152,6 +190,7 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	//     schema-free, never the engine stopped (GetGameModuleError). The registries' release adapter comes first: the
 	//     module's barrier releases them (§6.7).
 	CoreReleaseListener = std::make_unique<CCoreModuleReleaseListener>();
+	AssetReleaseGate = std::make_unique<CAssetRegistryReleaseGate>(*WorkerPool);
 	GameModule = std::make_unique<CGameModule>(WorkerPool.get());
 	// A tool host's standard output is its own (a --json stream): it reports a failure itself.
 	GameModule->SetQuiet(Desc.bToolHost);
@@ -368,6 +407,7 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		AssetLifecycle->bProvidersPending = bDetectProviders;
 		AssetRegistry = std::make_unique<assets::CAssetRegistry>(std::move(registry));
 		AssetRegistry->Start();
+		AssetReleaseGate->SetRegistry(AssetRegistry.get());
 		if (bDetectProviders)
 		{
 			VcsProviders = std::make_unique<assets::CVcsProviderSet>();
@@ -496,6 +536,10 @@ bool CEngine::ReloadGameModule ()
 
 void CEngine::EndAssetRegistry ()
 {
+	if (AssetReleaseGate)
+	{
+		AssetReleaseGate->SetRegistry(nullptr);
+	}
 	if (AssetRegistry)
 	{
 		AssetRegistry->ShutDown();
@@ -517,14 +561,21 @@ void CEngine::ShutDown ()
 	}
 	bStarted = false;
 
-	// The game module first (design §6.1, §6.7: exit is a module unload too), through its barrier, while everything a
-	// listener releases - the asset registry, the worker pool it drains - still stands. The host has destroyed what
-	// holds its code.
+	// The asset registry first: its ShutDown cancels the work it can and waits for the work it cannot (the snapshot load,
+	// mount scans, repairs), whose completions the module barrier's pool drain would drop - leaving the registry waiting
+	// for them for good (CAssetRegistryReleaseGate). It holds nothing of the game module (M5: the registry becomes a
+	// module-release listener with F5), and it is written out before anything below goes: the file watcher it subscribes
+	// to, the worker pool.
+	EndAssetRegistry();
+	// Then the game module (design §6.1, §6.7: exit is a module unload too), through its barrier, while everything else
+	// a listener releases - the type and component registries, the worker pool it drains - still stands. The host has
+	// destroyed what holds its code.
 	if (GameModule)
 	{
 		GameModule->Unload();
 		GameModule.reset();
 	}
+	AssetReleaseGate.reset();
 	CoreReleaseListener.reset();
 
 	// The exact reverse of StartUp, with the GPU idle first: the UI backend and the renderer
@@ -543,9 +594,6 @@ void CEngine::ShutDown ()
 	}
 #endif
 	HeadlessMaterials.reset();
-	// Before the file watcher it subscribes to and the worker pool whose drain would drop its exit snapshot
-	// unwritten (CAssetRegistry::ShutDown waits for it).
-	EndAssetRegistry();
 	// After the renderer, whose libraries subscribe to it; the input actions (a member, destroyed
 	// later) end theirs first. Ends every subscription left.
 	InputActions.SetFileWatcher(nullptr);

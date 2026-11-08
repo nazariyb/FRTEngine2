@@ -116,6 +116,37 @@ public:
 	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override;
 };
 
+/**
+ * Holds a module release at Gate until the asset registry has no work in flight that the barrier's pool drain would lose
+ * (design §6.7). The registry's snapshot load, its mount scans and its repairs' runs are pool work no cancel group reaches,
+ * whose completions alone bring its in-flight state back down: a drain that dropped them (CWorkerPool::CancelAllAndDrain
+ * destroys completions unrun) would leave that state up for good, and the registry's next wait - ShutDown, Flush - would
+ * never return. So at Gate this pumps the registry as a frame does (pool completions, CAssetRegistry::Pump) until it is
+ * idle and its repairs run nothing; the drain then finds none of its work. That is the registry's own release until it
+ * is a module-release listener whose pool work survives a drain (M5 F5).
+ *
+ * CEngine::StartUp adds one beside its CCoreModuleReleaseListener and points it at the registry it starts;
+ * EndAssetRegistry points it at none. A game-module reload (CEngine::ReloadGameModule) waits here; ShutDown and the
+ * editor's project-manager path end the registry before they unload the module (its ShutDown cancels what it can and
+ * waits only for the rest), so the gate finds no registry there. It adds itself when constructed and removes itself
+ * when destroyed. Main thread, the registry's owner.
+ */
+class FRT_CORE_API CAssetRegistryReleaseGate final : public platform::IModuleReleaseListener
+{
+public:
+	explicit CAssetRegistryReleaseGate (jobs::CWorkerPool& InPool);
+	~CAssetRegistryReleaseGate () override;
+
+	// The registry to wait for at Gate; null: none.
+	void SetRegistry (assets::CAssetRegistry* InRegistry) noexcept { Registry = InRegistry; }
+
+	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override;
+
+private:
+	jobs::CWorkerPool& Pool;
+	assets::CAssetRegistry* Registry = nullptr;
+};
+
 // One view to render this frame and the camera to render it from.
 struct SViewToRender
 {
@@ -134,8 +165,8 @@ struct SViewToRender
  *             derived-data cache, file watcher, mounts and asset registry (dev builds), clock, window,
  *             renderer, input actions, UI; a tool host stops once the types are finalized
  *             (SEngineDesc::bToolHost).
- *   ShutDown: the game module first (its release barrier, design §6.7), then the exact reverse,
- *             after the GPU is idle.
+ *   ShutDown: the asset registry, then the game module (its release barrier, design §6.7), then
+ *             the exact reverse, after the GPU is idle.
  * It owns the game module (design §6.1): hosts take it from GetGameModule and reload it through
  * ReloadGameModule, but games, worlds and the loop stay theirs.
  * Headless builds skip the window, renderer and UI, and resolve materials through a library
@@ -226,7 +257,8 @@ public:
 	// Ends the asset registry now, as ShutDown would (its exit snapshot written), and lets the project's writer lock go:
 	// for a host that keeps running without the project, such as the editor falling back to the project manager, whose
 	// "Build and Open" starts another editor of the same project that must take the lock. GetAssetRegistry is null
-	// afterwards.
+	// afterwards. Called before the game module's unload (ShutDown does), the registry's pool work in flight is waited
+	// for or cancelled by the registry itself, never lost in the barrier's drain.
 	void EndAssetRegistry ();
 	// The renderer's library, or a standalone one when headless.
 	graphics::CMaterialLibrary& GetMaterials ();
@@ -241,7 +273,8 @@ public:
 	// Loads the game module again (CGameModule::Load of its name): the release barrier, then the new build, its types
 	// registered and finalized, and every module-release listener told which types changed. Precondition: the host has
 	// destroyed everything holding the module's code - game instances, the worlds they populated, play sessions. Returns
-	// whether the module loaded; false also when none was ever asked for.
+	// whether the module loaded; false also when none was ever asked for. The barrier's Gate waits for the asset
+	// registry's work in flight first (CAssetRegistryReleaseGate).
 	bool ReloadGameModule ();
 
 	// Window, renderer and UI: null when headless.
@@ -279,9 +312,11 @@ private:
 	// Started after the memory pool and before the renderer (whose texture streaming submits to it),
 	// stopped after the renderer.
 	std::unique_ptr<jobs::CWorkerPool> WorkerPool;
-	// The registries' release adapter and the game module (design §6.1): created after the worker pool, whose drain the
-	// module's barrier runs; the module is unloaded first thing in ShutDown, the adapter removed right after.
+	// The registries' release adapter, the asset registry's gate and the game module (design §6.1): created after the
+	// worker pool, whose drain the module's barrier runs; the module is unloaded in ShutDown right after the asset
+	// registry ends, the listeners removed right after it.
 	std::unique_ptr<CCoreModuleReleaseListener> CoreReleaseListener;
+	std::unique_ptr<CAssetRegistryReleaseGate> AssetReleaseGate;
 	std::unique_ptr<CGameModule> GameModule;
 	// Opened after the worker pool, closed after it: work in flight may still read or fill it until
 	// the pool's drain. A member in every build, so the layout does not depend on FRT_WITH_DEV_TOOLS
