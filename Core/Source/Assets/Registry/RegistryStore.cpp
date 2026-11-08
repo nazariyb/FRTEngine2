@@ -1534,6 +1534,111 @@ private:
 		}
 	}
 
+	// ---------------- Reference tags of the text forms (M5) ----------------
+
+	/**
+	 * The gatherer writes an AssetRef or RowRef tag only for a reference in the `$asset` map form, which carries its id; a
+	 * mount path, `Alias:Name` or `DataTable:T#Row` - every reference cell of a CSV table among them - yields a Path or
+	 * Name edge alone, which the store resolves. So the store writes the id such an edge resolves to into the tag of the
+	 * edge's field, as the map form would have it: MakeAssetId64 of the target record and of the sub-entry the edge names
+	 * (a row's RowId, also of a row the table lacks, as `{ $asset, row }` writes it). An unresolved edge leaves the tag
+	 * absent. The key is the one the edge's field path names (FindReferenceField: the reference field's path) in its
+	 * source's type, the record's or its row's row type, when it is a single-valued AssetRef or RowRef key; a reference
+	 * inside an array (a MultiValue key) keeps what the gatherer wrote. Written for every record a commit upserts (its
+	 * tags were written anew) and every record a target of which resolved anew (WriteReferenceTagsOfChanged).
+	 */
+	int32 FindReferenceTagKey (reflect::TypeId Type, uint32 FieldPathName, bool bRowSource)
+	{
+		const FStringView path = StripRowFieldHead(T.Names.Get(FieldPathName), bRowSource);
+		TStringMap<int32>& cache = ReferenceTagKeys[Type];
+		if (const auto found = cache.find(path); found != cache.end())
+		{
+			return found->second;
+		}
+		int32 key = -1;
+		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(Type);
+		const CTypeTable* table = FindTypeTable(T, Type);
+		if (info != nullptr && info->bBound && table != nullptr && !path.IsEmpty())
+		{
+			if (const reflect::SReferenceInfo* reference = FindReferenceField(*info, path); reference != nullptr)
+			{
+				const int32 found = FindTableKey(*table, reference->Path);
+				if (found >= 0)
+				{
+					const STagKeyDesc& desc = table->Keys[static_cast<uint32>(found)];
+					const bool bReference = desc.Type == ETagType::AssetRef || desc.Type == ETagType::RowRef;
+					key = bReference && !HasAnyFlags(desc.Flags, ETagFlags::MultiValue) ? found : -1;
+				}
+			}
+		}
+		cache.emplace(FString(path), key);
+		return key;
+	}
+
+	void WriteReferenceTags (uint32 Row)
+	{
+		const SAssetsTable& assets = T.Assets;
+		if (assets.File[Row] == InvalidRow)
+		{
+			return;
+		}
+		ForEachLiveEdge(T, Row, [&] (uint32 EdgeRef)
+		{
+			const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
+			const STargetRow& target = T.Graph.Targets[edge.Target];
+			if (edge.FieldPath == InvalidRow || target.Kind == ETargetKind::Guid)
+			{
+				return;   // the map form's tag came with the record
+			}
+			reflect::TypeId type = assets.Type[Row];
+			uint32 typeRow = assets.TypeRow[Row];
+			if (edge.FromSub != 0u)
+			{
+				if (edge.FromSub > assets.NumSubs[Row])
+				{
+					return;
+				}
+				const uint32 sub = assets.FirstSub[Row] + edge.FromSub - 1u;
+				type = T.SubEntries.Type[sub];
+				typeRow = T.SubEntries.TypeRow[sub];
+			}
+			if (type == reflect::InvalidTypeId || typeRow == InvalidRow)
+			{
+				return;
+			}
+			const int32 key = FindReferenceTagKey(type, edge.FieldPath, edge.FromSub != 0u);
+			if (key < 0)
+			{
+				return;
+			}
+			STagColumn& column = T.Types[type].Columns[static_cast<uint32>(key)];
+			if (target.State == ETargetState::Resolved && target.Resolved != InvalidRow)
+			{
+				const uint64 bits = MakeAssetId64(SAssetId { assets.Guid[target.Resolved], GetResolvedSub(T, target) }).Value;
+				column.Values.SetIfChanged(typeRow, bits, Epoch);
+				if (!column.PresentBits.Test(typeRow))
+				{
+					column.PresentBits.Set(typeRow, true, Epoch);
+				}
+			}
+			else if (column.PresentBits.Test(typeRow))
+			{
+				column.PresentBits.Set(typeRow, false, Epoch);
+			}
+		});
+	}
+
+	void WriteReferenceTagsOfChanged ()
+	{
+		std::vector<uint32> rows(ReferenceTagRecords.begin(), ReferenceTagRecords.end());
+		std::sort(rows.begin(), rows.end());
+		for (const uint32 row : rows)
+		{
+			WriteReferenceTags(row);
+		}
+		ReferenceTagRecords.clear();
+	}
+
 	// ---------------- Records ----------------
 
 	void Touch (uint32 AssetRow, bool bExistedBefore)
@@ -1739,6 +1844,7 @@ private:
 		MarkDirty(row);
 		RecordsWithViolations.insert(row);
 		ValidatedRecords.push_back(row);
+		ReferenceTagRecords.insert(row);   // its tags were written anew: the text forms' reference tags too
 
 		const SGuid guid = Upsert.Guid.IsValid() ? Upsert.Guid : MakeProvisionalGuid(path);
 		const uint64 id64 = MakeAssetId64(SAssetId { guid, 0u }).Value;
@@ -3771,6 +3877,7 @@ private:
 			MarkDirty(Entry.Source);
 			EdgesChanged.insert(Entry.Source);
 			RowRefsDirty.insert(Entry.Source);
+			ReferenceTagRecords.insert(Entry.Source);
 			if (!NewTargets.contains(Row))
 			{
 				RevalidateCandidates.insert(Entry.Source);   // what it names came, went or moved: its DATA007 may be stale
@@ -6214,6 +6321,7 @@ private:
 			ApplyTargetResolution(target);
 		}
 		TargetsToResolve.clear();
+		WriteReferenceTagsOfChanged();
 
 		// Registry problems of every record whose edges or targets changed.
 		std::vector<uint32> dirty(DirtyRecords.begin(), DirtyRecords.end());
@@ -6757,6 +6865,10 @@ private:
 	std::unordered_set<uint32> RevalidateCandidates;
 	std::unordered_set<uint32> NewTargets;
 	std::unordered_set<uint32> PresenceChanged;
+	// The text forms' reference tags (WriteReferenceTags): the records to write them for, and each source type's key
+	// by its field path without a row head (-1: none).
+	std::unordered_set<uint32> ReferenceTagRecords;
+	std::unordered_map<reflect::TypeId, TStringMap<int32>> ReferenceTagKeys;
 	bool bLedgerChanged = false;                     // a delta's IdLedgers changed W.LedgerByRoot (SyncLedgerAliases)
 	std::unordered_set<uint32> EdgesChanged;         // records whose edges this commit rewrote, or whose targets resolved anew
 	std::unordered_set<uint32> HardSeeds;            // of those, the ones RecomputeRegistryProblems found with resolved hard edges (REF004)
