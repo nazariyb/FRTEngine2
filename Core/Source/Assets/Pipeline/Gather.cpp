@@ -1085,23 +1085,11 @@ private:
 };
 #pragma warning(pop)
 
-// The typed half of one record or row: computed tags and layer 2 on a temporary instance (a worker builds it only for a
-// bWorkerConstructible type; the caller decides).
+// The worker's typed half (GatherTypedObject), with the lookup of the view the gather was issued under.
 void GatherTyped (TypeId Type, std::span<const HDataNode> Layers, const SAnalyzeInput& In, FStringView FieldPrefix, std::vector<STagDecl>& Tags,
 	std::vector<SDiagnostic>& Diagnostics)
 {
-	validation::CTemporaryInstance instance(Type);
-	if (!instance.IsValid())
-	{
-		return;
-	}
-	reflect::SWalkOptions options;
-	options.Subject = In.FileMountPath;
-	reflect::SWalkReport report;   // what it cannot read the walk above reported already
-	(void)reflect::ReadEffective(Type, Layers, instance.Get(), options, &report);
-	validation::ComputeTags(Type, instance.Get(), Tags);
-	const reflect::SValidateLookup* lookup = In.Context != nullptr ? In.Context->Lookup : nullptr;
-	validation::RunValidators(Type, instance.Get(), lookup, FieldPrefix, In, Diagnostics);
+	GatherTypedObject(Type, Layers, In, In.Context != nullptr ? In.Context->Lookup : nullptr, FieldPrefix, Tags, Diagnostics);
 }
 
 void ReportType001 (const SAnalyzeInput& In, SAnalyzeResult& Out, FString Message)
@@ -1247,6 +1235,22 @@ void GatherTable (const CTypeRegistry& Types, TypeId RowType, HDataNode Root, co
 }
 }
 
+
+void GatherTypedObject (reflect::TypeId Type, std::span<const reflect::HDataNode> Layers, const SAnalyzeInput& In,
+	const reflect::SValidateLookup* Lookup, FStringView FieldPrefix, std::vector<STagDecl>& Tags, std::vector<SDiagnostic>& Diagnostics)
+{
+	validation::CTemporaryInstance instance(Type);
+	if (!instance.IsValid())
+	{
+		return;
+	}
+	reflect::SWalkOptions options;
+	options.Subject = In.FileMountPath;
+	reflect::SWalkReport report;   // what it cannot read the untyped walk reported already
+	(void)reflect::ReadEffective(Type, Layers, instance.Get(), options, &report);
+	validation::ComputeTags(Type, instance.Get(), Tags);
+	validation::RunValidators(Type, instance.Get(), Lookup, FieldPrefix, In, Diagnostics);
+}
 
 void GatherFromTree (reflect::TypeId Type, reflect::TypeId RowType, const reflect::CDataTree& Tree, const SAnalyzeInput& In, SAnalyzeResult& Out)
 {

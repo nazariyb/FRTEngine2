@@ -1,14 +1,12 @@
 #pragma once
 
+#include <span>
+#include <vector>
+
 #include "Core.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Reflect/DataTree.h"
 #include "Reflect/TypeDesc.h"
-
-
-namespace frt::reflect
-{
-class CDataTree;
-}
 
 
 /**
@@ -35,4 +33,16 @@ namespace frt::assets
 {
 FRT_CORE_API void GatherFromTree (reflect::TypeId Type, reflect::TypeId RowType, const reflect::CDataTree& Tree,
 	const SAnalyzeInput& In, SAnalyzeResult& Out);
+
+/**
+ * The typed half of one record or row (decision 11), written once for both of its callers so that they give one
+ * document the same tags and problems: GatherFromTree on the worker for a bWorkerConstructible type, and the registry's
+ * main-thread step (AssetRegistry.cpp) for every other type. It builds a temporary instance of Type, reads the effective
+ * value of Layers onto it (bottom to top; ReadEffective adds the C++ defaults layer, and what it cannot read the
+ * untyped walk reported already), appends its computed tags to Tags and its meta::Validate problems (DATA007, field
+ * paths after FieldPrefix: "Rows.Rifle556") to Diagnostics, with registry lookups through Lookup (null: none), then
+ * destroys the instance. The caller decides where it runs: a worker only for a bWorkerConstructible type.
+ */
+FRT_CORE_API void GatherTypedObject (reflect::TypeId Type, std::span<const reflect::HDataNode> Layers, const SAnalyzeInput& In,
+	const reflect::SValidateLookup* Lookup, FStringView FieldPrefix, std::vector<STagDecl>& Tags, std::vector<SDiagnostic>& Diagnostics);
 }
