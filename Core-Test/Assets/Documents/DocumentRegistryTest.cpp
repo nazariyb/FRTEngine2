@@ -160,6 +160,7 @@ TEST(DocumentRegistryTest, ADataAssetAndATableCommitTheirTagsRowsAndEdgesAndAnsw
 	EXPECT_EQ(view.GetImporterName(rifle), "Document");
 	EXPECT_EQ(GetIntTag(view, rifle, "Damage"), 31);
 	EXPECT_EQ(GetIntTag(view, rifle, "DPS"), 62);
+	EXPECT_EQ(Count(view, "DPS>=60"), 1u) << "a computed tag gathered on the worker answers queries";
 	EXPECT_EQ(Count(view, "Damage>=30"), 1u);
 	EXPECT_EQ(Count(view, "Damage>=20"), 2u) << "the default (24) of a weapon that never wrote Damage";
 

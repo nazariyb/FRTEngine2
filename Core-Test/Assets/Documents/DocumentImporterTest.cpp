@@ -207,7 +207,7 @@ TEST(DocumentImporterTest, TypesThatAreNoDocumentTypeAreType001AndGetTheSchemaFr
 	tree.Write("A/Unknown.frt", "$type: Nope.Missing\nIcon: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\n");
 	tree.Write("A/Row.frt", "$type: DocTest.AmmoRow\nDamage: 3\n");
 	tree.Write("A/Material.frt", "$type: frt.Material\n");
-	tree.Write("A/Table.frt", "$type: frt.DataTable\n$rowType: Nope.Row\nRows:\n  A: { X: 1 }\n  B: {}\n");
+	tree.Write("A/Table.frt", "$type: frt.DataTable\n$rowType: Nope.Row\nRows:\n  A: { X: 1 }\n  B: {}\n  9bad: {}\n");
 	tree.Write("A/NoType.frt", "Damage: 3\n");
 
 	const SAnalyzeResult unknown = AnalyzeDocument(tree, "A/Unknown.frt");
@@ -235,6 +235,8 @@ TEST(DocumentImporterTest, TypesThatAreNoDocumentTypeAreType001AndGetTheSchemaFr
 	EXPECT_EQ(table.Type, reflect::core_types::Get().DataTable) << "still a table";
 	EXPECT_EQ(table.AssetType, EAssetTypeIndex::DataTable);
 	ASSERT_EQ(table.SubEntries.size(), 2u) << "generic rows";
+	ASSERT_EQ(WithCode(table, Row001).size(), 1u) << "the schema-free scan's row problems are ROW001 too";
+	EXPECT_EQ(WithCode(table, Row001)[0]->FieldPath, "Rows.9bad");
 	EXPECT_EQ(table.SubEntries[0].Type, reflect::core_types::Get().Unknown);
 	EXPECT_TRUE(HasAnyFlags(table.SubEntries[0].Flags, ERecordFlags::Schemaless));
 
