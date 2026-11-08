@@ -407,7 +407,7 @@ std::optional<FString> FormatSettingDefault (const reflect::STypeInfo& Type, con
 	case reflect::EKind::Double:
 		return FString::FromNumber(*static_cast<const double*>(Address));
 	case reflect::EKind::String:
-		return *static_cast<const FString*>(Address);   // a reflected String field, as CookedWriter reads one
+		return *reinterpret_cast<const FString*>(Address);   // a reflected String field, as CookedWriter reads one
 	default:
 		return std::nullopt;   // UInt64 (a rule's whole number is an int64), containers, structs, references, custom values
 	}
