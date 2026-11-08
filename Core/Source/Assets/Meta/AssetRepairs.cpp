@@ -12,6 +12,7 @@
 #include "Assets/FileWatcherService.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/IdLedger.h"
 #include "Assets/Meta/Lifecycle.h"
 #include "Assets/Meta/MetaFile.h"
@@ -90,6 +91,10 @@ struct SCaches
 
 [[nodiscard]] FString MakeActionKey (const SLifecycleAction& Action)
 {
+	if (Action.Kind == ELifecycleAction::PinRow)
+	{
+		return FString::Format("{}|{}|{}|{:016x}", enum_::ToString(Action.Kind), Action.Path, Action.Row, Action.Pin);
+	}
 	return FString::Format("{}|{}|{}", enum_::ToString(Action.Kind), Action.Path, Action.ToPath);
 }
 
@@ -1170,6 +1175,8 @@ private:
 			return;
 		}
 		std::map<uint8, std::vector<SLifecycleAction>> reGuids;
+		// The pins of one table: one rewrite, so that a second pin is not planned against the bytes the first replaces.
+		std::map<std::pair<uint8, FString>, std::vector<SLifecycleAction>> pins;
 		for (const SLifecycleAction& action : Actions)
 		{
 			const uint8 root = GetRootOf(action.Path);
@@ -1187,11 +1194,45 @@ private:
 				reGuids[root].push_back(action);
 				continue;
 			}
+			if (action.Kind == ELifecycleAction::PinRow)
+			{
+				pins[{ root, action.Path }].push_back(action);
+				continue;
+			}
 			PlanOne(root, std::span<const SLifecycleAction>(&action, 1u));
+		}
+		for (const auto& [table, actions] : pins)
+		{
+			PlanPins(table.first, table.second, actions);
 		}
 		for (const auto& [root, actions] : reGuids)
 		{
 			PlanOne(root, actions);
+		}
+	}
+
+	// PinRow actions of one table as one op, which carries the actions of the rows it pins (a row refused alone is no
+	// action of it: not run, its reason among the plan's problems).
+	void PlanPins (uint8 Root, FStringView Table, std::span<const SLifecycleAction> Actions)
+	{
+		std::vector<SRowPin> rows;
+		for (const SLifecycleAction& action : Actions)
+		{
+			rows.push_back(SRowPin { action.Row, action.Pin });
+		}
+		SPlannedOp planned;
+		planned.Root = Root;
+		std::vector<bool> pinned;
+		if (PlanRowPins(*In.Writers[Root], Table, rows, planned.Op, Out.PlanProblems, &pinned) && !planned.Op.Steps.empty())
+		{
+			for (size_t i = 0u; i < Actions.size(); ++i)
+			{
+				if (pinned[i])
+				{
+					planned.Actions.push_back(Actions[i]);
+				}
+			}
+			Out.Ops.push_back(std::move(planned));
 		}
 	}
 
@@ -2490,6 +2531,22 @@ std::vector<SLifecycleAction> CAssetRepairs::GetFixIts (const SDiagnostic& Probl
 	case Meta006: take(impl.FixIts, { FixMetaCase }); break;
 	case Meta008: take(impl.FixIts, { RestoreMeta, CreateMeta, MoveMeta }); break;
 	case Meta009: take(impl.FixIts, { MoveMeta }); break;
+	case Ref002:
+	{
+		// The registry's problem carries its pin as data (FindRowPinFix checks it against the live view); a CSV table's
+		// rows take no `$id`, so only a `.frt` table offers it.
+		const std::optional<SRowPinFix> pin = FindRowPinFix(impl.Desc.Host->GetLiveView(), Problem);
+		if (pin.has_value() && IsDocumentPath(pin->Table))
+		{
+			SLifecycleAction action;
+			action.Kind = PinRow;
+			action.Path = pin->Table;
+			action.Row = pin->Row;
+			action.Pin = pin->Pin;
+			found.push_back(std::move(action));
+		}
+		break;
+	}
 	case Vcs002:
 	{
 		std::vector<SLifecycleAction> refused;
@@ -2497,7 +2554,7 @@ std::vector<SLifecycleAction> CAssetRepairs::GetFixIts (const SDiagnostic& Probl
 		{
 			refused.push_back(entry.Action);
 		}
-		take(refused, { CreateMeta, RestoreMeta, MoveMeta, FixMetaCase, ReGuid, KeepAliasB });
+		take(refused, { CreateMeta, RestoreMeta, MoveMeta, FixMetaCase, ReGuid, KeepAliasB, PinRow });
 		break;
 	}
 	default: break;
@@ -2507,9 +2564,29 @@ std::vector<SLifecycleAction> CAssetRepairs::GetFixIts (const SDiagnostic& Probl
 
 SRepairReport CAssetRepairs::ApplyFix (const SLifecycleAction& FixIt)
 {
+	return ApplyFixes(std::span<const SLifecycleAction>(&FixIt, 1u));
+}
+
+SRepairReport CAssetRepairs::ApplyFixes (std::span<const SLifecycleAction> FixIts)
+{
 	SImpl& impl = *Impl;
 	SRepairReport report;
-	std::vector<SLifecycleAction> actions = impl.ExpandFix(FixIt);
+	std::vector<SLifecycleAction> actions;
+	for (const SLifecycleAction& fixIt : FixIts)
+	{
+		for (SLifecycleAction& action : impl.ExpandFix(fixIt))
+		{
+			const FString key = MakeActionKey(action);
+			if (std::none_of(actions.begin(), actions.end(), [&key] (const SLifecycleAction& Known) { return MakeActionKey(Known) == key; }))
+			{
+				actions.push_back(std::move(action));
+			}
+		}
+	}
+	if (actions.empty())
+	{
+		return report;
+	}
 	for (const SLifecycleAction& action : actions)
 	{
 		std::erase_if(impl.RefusedActions, [&] (const SImpl::SRefusedAction& Refused) { return MakeActionKey(Refused.Action) == MakeActionKey(action); });

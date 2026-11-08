@@ -508,6 +508,8 @@ struct SQueryColumn
 };
 
 constexpr FStringLiteral DefaultQueryColumns[] = { "$Name", "$Type", "$Path", "$Size", "$Problems" };
+// --rows without --columns: these, then the tag keys of the rows' types (CollectColumnKeys: what the Data Browser shows).
+constexpr FStringLiteral DefaultRowColumns[] = { "$Name", "$Path" };
 
 // The column named Name, or nullopt when no system column or tag key of any type has that name.
 std::optional<SQueryColumn> FindQueryColumn (FStringView Name)
@@ -572,6 +574,11 @@ void AddColumn (CJsonObject& Object, const assets::CRegistryView& View, assets::
 	const assets::STagValue& value = values.front();
 	switch (value.Type)
 	{
+	case assets::ETagType::Enum:
+		// By its entry's name, as the text table shows it (a value no entry has stays a number).
+		Object.AddString(Column.JsonName, assets::FormatColumnValue(value, assets::SColumnFormat { {}, assets::GetColumnFormat(View, Record,
+			Column.Key).EnumEntries }));
+		return;
 	case assets::ETagType::Int64:
 		Object.AddInt(Column.JsonName, value.AsInt64());
 		return;
@@ -589,7 +596,10 @@ void AddColumn (CJsonObject& Object, const assets::CRegistryView& View, assets::
  * query "<text>" [--columns=a,b] [--limit=n] [--rows]: the records matching a query in the §5.8 syntax, in the query
  * engine's deterministic order, one line (or JSON object) each with the columns asked for (default $Name, $Type,
  * $Path, $Size, $Problems), then {"matched","shown"}. Several arguments are one query text joined by spaces. A
- * query that does not parse or compile is a usage error with its position.
+ * query that does not parse or compile is a usage error with its position. --rows matches the rows of data tables
+ * (as the text's `rows` does: `rows type:AmmoRow`, `table:Ammo`); without --columns its columns are $Name (the row's
+ * key), $Path ("<table>#<key>") and every tag key of the rows' types that is not Hidden, in column order
+ * (CollectColumnKeys), enums by name and numbers with their units, as the Data Browser shows them.
  */
 int32 RunQuery (CCommandletContext& Context)
 {
@@ -605,6 +615,8 @@ int32 RunQuery (CCommandletContext& Context)
 	}
 
 	std::vector<SQueryColumn> columns;
+	const bool bRows = Context.HasOption("rows");
+	const bool bRowColumns = bRows && !Context.FindOption("columns").has_value();
 	if (const std::optional<FString> option = Context.FindOption("columns"))
 	{
 		for (const FStringView name : option->View().Split(','))
@@ -629,7 +641,7 @@ int32 RunQuery (CCommandletContext& Context)
 	}
 	else
 	{
-		for (const FStringLiteral name : DefaultQueryColumns)
+		for (const FStringLiteral name : bRows ? std::span<const FStringLiteral>(DefaultRowColumns) : std::span<const FStringLiteral>(DefaultQueryColumns))
 		{
 			columns.push_back(*FindQueryColumn(name));
 		}
@@ -651,7 +663,6 @@ int32 RunQuery (CCommandletContext& Context)
 	{
 		return FailQuery(Context, "query", text, error);
 	}
-	const bool bRows = Context.HasOption("rows");
 	if (bRows)
 	{
 		query->Scope(assets::ERecordScope::Rows);
@@ -676,12 +687,20 @@ int32 RunQuery (CCommandletContext& Context)
 	{
 		Context.PrintError(FString::Format("note: {}", note.Message));
 	}
-	if (bRows)
-	{
-		Context.PrintError("note: --rows: data-table rows arrive with M5; this matches nothing yet");
-	}
 	std::vector<assets::SRecordId> records;
 	const uint32 matched = view.Run(compiled, records);
+	if (bRowColumns)
+	{
+		std::vector<FString> keys;
+		assets::CollectColumnKeys(view, records, keys);
+		for (const FString& key : keys)
+		{
+			if (std::optional<SQueryColumn> column = FindQueryColumn(key); column.has_value())
+			{
+				columns.push_back(std::move(*column));
+			}
+		}
+	}
 
 	if (!Context.bJson)
 	{

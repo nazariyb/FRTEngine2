@@ -7,11 +7,16 @@
  * problems a module's code has by itself, which no lock can fix. Header-only: Core-Test compiles no verb.
  */
 #include <algorithm>
+#include <filesystem>
+#include <optional>
+#include <span>
 #include <vector>
 
+#include "Assets/AssetDiagnosticCodes.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Engine/GameModule.h"
+#include "Platform/FileSystem.h"
 #include "Reflect/SchemaLock.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -75,5 +80,105 @@ namespace frt::assettool::type_verbs
 	std::vector<SDiagnostic> problems;
 	reflect::CheckSchemaLock(Live, Live, Subject, problems);
 	return problems;
+}
+
+// File's text with every CR dropped, so a working copy git checked out with CRLF compares equal to the LF the writers
+// write; nullopt when it cannot be read (missing included).
+[[nodiscard]] inline std::optional<FString> ReadWithoutCarriageReturns (const std::filesystem::path& File)
+{
+	std::optional<FString> text = platform::ReadFileText(File, ETextFileEncoding::Raw);
+	if (text.has_value() && text->Contains('\r'))
+	{
+		*text = text->Replace("\r", "");
+	}
+	return text;
+}
+
+/**
+ * Whether `validate` checks the project's schema lock (TYPE002) in this run: always in a run over the whole project; in
+ * a limited one (named paths, --staged) only when it is --staged and StagedFiles (absolute paths as the VCS lists them)
+ * holds Lock itself, so that a commit of code alone is never refused for a lock its built module may not match yet (the
+ * pre-commit hook runs whatever DLL is built), and a run over named paths never checks it.
+ */
+[[nodiscard]] inline bool IsProjectLockChecked (bool bLimited, bool bStaged, std::span<const FString> StagedFiles, const std::filesystem::path& Lock)
+{
+	if (!bLimited)
+	{
+		return true;
+	}
+	const FString lock = FString::FromPath(Lock.lexically_normal().make_preferred()).FoldCase();
+	return bStaged && std::any_of(StagedFiles.begin(), StagedFiles.end(), [&] (const FString& File)
+	{
+		return FString::FromPath(File.ToPath().lexically_normal().make_preferred()).FoldCase() == lock;
+	});
+}
+
+/**
+ * What a module's committed schema lock says against the live code (`schema-lock` without --update, and `validate`'s
+ * project lock check): the lock at Root/GetSchemaLockPath(Module) read (CRs dropped) and checked (CheckSchemaLock), a
+ * lock of another module, a module with named types and no lock, and - with no lock to check against, when
+ * bWithLiveProblems - what the code breaks by itself (CheckLiveLock). Every problem TYPE002 (a lock that does not parse:
+ * its parse error) with Subject and File (relative to Root) set.
+ */
+struct SCommittedLockCheck
+{
+	reflect::SSchemaLock Live;
+	std::optional<FString> Current;      // the committed file's text; nullopt when there is none
+	std::vector<SDiagnostic> Problems;
+	bool bReadable = true;               // the committed file parsed (or there is none)
+};
+
+[[nodiscard]] inline SCommittedLockCheck CheckCommittedLock (const reflect::CTypeRegistry& Registry, FStringView Module,
+	const std::filesystem::path& Root, FStringView Subject, bool bEngine, bool bWithLiveProblems = true)
+{
+	SCommittedLockCheck out;
+	out.Live = reflect::BuildSchemaLock(Registry, Module);
+	const FString relative = reflect::GetSchemaLockPath(Module);
+	out.Current = ReadWithoutCarriageReturns((Root / relative.ToPath()).make_preferred());
+	const uint32 typeCount = static_cast<uint32>(out.Live.Types.size());
+	const auto make = [&] (FString Message)
+	{
+		SDiagnostic problem;
+		problem.Severity = ESeverity::Error;
+		problem.Code = assets::Type002;
+		problem.Subject = FString(Subject);
+		problem.Message = std::move(Message);
+		return problem;
+	};
+	if (out.Current.has_value())
+	{
+		reflect::SSchemaLock locked;
+		SDiagnostic error;
+		if (!reflect::ParseSchemaLock(*out.Current, locked, &error))
+		{
+			error.Subject = FString(Subject);
+			out.Problems.push_back(std::move(error));
+			out.bReadable = false;
+		}
+		else
+		{
+			if (locked.Module != Module)
+			{
+				out.Problems.push_back(make(FString::Format("the lock is {}'s, not {}'s: run FRT.bat assets schema-lock --update{}", locked.Module, Module,
+					bEngine ? " --engine" : "")));
+			}
+			reflect::CheckSchemaLock(locked, out.Live, Subject, out.Problems);
+		}
+	}
+	else if (typeCount != 0u)
+	{
+		out.Problems.push_back(make(FString::Format("{} registers {} reflected type{} and has no schema lock: FRT.bat assets schema-lock --update{} "
+			"writes it", Module, typeCount, typeCount == 1u ? "" : "s", bEngine ? " --engine" : "")));
+	}
+	if (!out.Current.has_value() && bWithLiveProblems)
+	{
+		std::vector<SDiagnostic> self = CheckLiveLock(out.Live, Subject);
+		out.Problems.insert(out.Problems.end(), self.begin(), self.end());
+	}
+	for (SDiagnostic& problem : out.Problems)
+	{
+		problem.File = relative;
+	}
+	return out;
 }
 }

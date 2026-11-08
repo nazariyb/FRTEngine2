@@ -48,6 +48,7 @@
 #include "Assets/Meta/Safety.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Engine/GameModule.h"
+#include "Engine/ProjectSchema.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Reflect/JsonSchemaWriter.h"
@@ -77,23 +78,6 @@ FString DisplayPath (const std::filesystem::path& Path)
 	return unicode::ToDisplayText(FString::FromPath(Path));
 }
 
-// A diagnostic as the meta verbs print it (MetaCommandlets.cpp): the text line, and {"kind":"problem",...} with --json.
-void PrintProblem (const CCommandletContext& Context, const SDiagnostic& Problem)
-{
-	const FString code = Problem.Code != 0u ? FormatDiagnosticCode(Problem.Code) : FString("-");
-	FString where;
-	if (!Problem.File.IsEmpty())
-	{
-		where = Problem.Line > 0u ? FString::Format(" ({}:{})", Problem.File, Problem.Line) : FString::Format(" ({})", Problem.File);
-	}
-	const FString field = Problem.FieldPath.IsEmpty() ? FString() : FString::Format(" {}", Problem.FieldPath);
-	Context.Print(FString::Format("  {:<8} {:<8} {}{}{}: {}", code, GetSeverityName(Problem.Severity), unicode::ToDisplayText(Problem.Subject),
-		field, where, Problem.Message));
-	Context.PrintJson(CJsonObject().AddString("kind", "problem").AddString("code", Problem.Code != 0u ? code.View() : FStringView())
-		.AddString("severity", GetSeverityName(Problem.Severity)).AddString("subject", Problem.Subject).AddString("file", Problem.File)
-		.AddUInt("line", Problem.Line).AddUInt("column", Problem.Column).AddString("field", Problem.FieldPath).AddString("message", Problem.Message));
-}
-
 // The game module of a project run that loaded (its name is the module its types were registered under, the name of its
 // lock file); nullptr with --engine, without a project, or when it did not load.
 const CGameModule* GetLoadedGameModule (const CCommandletContext& Context)
@@ -101,25 +85,11 @@ const CGameModule* GetLoadedGameModule (const CCommandletContext& Context)
 	return Context.GameModule != nullptr && Context.GameModule->IsLoaded() ? Context.GameModule : nullptr;
 }
 
+using type_verbs::CheckCommittedLock;
 using type_verbs::CheckLiveLock;
 using type_verbs::DescribeMissingGameModule;
 using type_verbs::FindRefusedLockTypes;
-
-// File's text with every CR dropped, so a working copy git checked out with CRLF compares equal to the LF the writers
-// write; nullopt when it cannot be read (missing included).
-std::optional<FString> ReadWithoutCarriageReturns (const std::filesystem::path& File)
-{
-	std::optional<FString> text = platform::ReadFileText(File, ETextFileEncoding::Raw);
-	if (!text.has_value())
-	{
-		return std::nullopt;
-	}
-	if (text->Contains('\r'))
-	{
-		*text = text->Replace("\r", "");
-	}
-	return text;
-}
+using type_verbs::ReadWithoutCarriageReturns;
 
 [[nodiscard]] bool Exists (const std::filesystem::path& File)
 {
@@ -555,13 +525,12 @@ int32 RunSchemas (CCommandletContext& Context)
 		Context.PrintError(FString::Format("warning: {}: the schema covers Core's types only (run schemas again once it loads)", why));
 	}
 
+	// The one function that makes it, so the owner editor's regeneration (Engine/ProjectSchema.h) writes the same bytes.
 	FString schema;
-	SDiagnostic error;
-	reflect::SJsonSchemaOptions options;
-	options.Modules = modules;
-	if (!reflect::WriteJsonSchema(CTypeRegistry::Get(), options, schema, &error))
+	FString error;
+	if (!MakeProjectSchema(game != nullptr ? game->GetName().View() : FStringView(), schema, &error))
 	{
-		return Context.Fail(ExitProblems, FString::Format("schemas: the schema cannot be written: {}", error.Message));
+		return Context.Fail(ExitProblems, FString::Format("schemas: the schema cannot be written: {}", error));
 	}
 
 	const std::optional<FString> current = ReadWithoutCarriageReturns(file);
@@ -659,10 +628,12 @@ int32 RunSchemaLock (CCommandletContext& Context)
 		Context.PrintError("warning: " + message + ": their entries in the lock are checked as gone");
 	}
 
-	const reflect::SSchemaLock live = reflect::BuildSchemaLock(registry, module);
-	const uint32 typeCount = static_cast<uint32>(live.Types.size());
+	// What the committed lock says against the code: TYPE002 each (the one check `validate` runs too).
 	const FStringView subject = Context.GetMountName();
-	const std::optional<FString> current = ReadWithoutCarriageReturns(file);
+	type_verbs::SCommittedLockCheck check = CheckCommittedLock(registry, module, Context.GetMountRoot(), subject, bEngine, !bUpdate);
+	const reflect::SSchemaLock& live = check.Live;
+	const uint32 typeCount = static_cast<uint32>(live.Types.size());
+	const std::optional<FString>& current = check.Current;
 	FString text;
 	if (typeCount != 0u)
 	{
@@ -673,55 +644,11 @@ int32 RunSchemaLock (CCommandletContext& Context)
 		}
 	}
 
-	// What the committed lock says against the code: TYPE002 each.
-	std::vector<SDiagnostic> problems;
-	bool bReadable = true;
-	if (current.has_value())
-	{
-		reflect::SSchemaLock locked;
-		SDiagnostic error;
-		if (!reflect::ParseSchemaLock(*current, locked, &error))
-		{
-			error.Subject = FString(subject);
-			problems.push_back(std::move(error));
-			bReadable = false;
-		}
-		else
-		{
-			if (locked.Module != module)
-			{
-				SDiagnostic wrong;
-				wrong.Severity = ESeverity::Error;
-				wrong.Code = assets::Type002;
-				wrong.Subject = FString(subject);
-				wrong.Message = FString::Format("the lock is {}'s, not {}'s: run FRT.bat assets schema-lock --update{}", locked.Module, module,
-					bEngine ? " --engine" : "");
-				problems.push_back(std::move(wrong));
-			}
-			reflect::CheckSchemaLock(locked, live, subject, problems);
-		}
-	}
-	else if (typeCount != 0u)
-	{
-		SDiagnostic missing;
-		missing.Severity = ESeverity::Error;
-		missing.Code = assets::Type002;
-		missing.Subject = FString(subject);
-		missing.Message = FString::Format("{} registers {} reflected type{} and has no schema lock: FRT.bat assets schema-lock --update{} writes it",
-			module, typeCount, typeCount == 1u ? "" : "s", bEngine ? " --engine" : "");
-		problems.push_back(std::move(missing));
-	}
+	std::vector<SDiagnostic>& problems = check.Problems;
+	const bool bReadable = check.bReadable;
 	// What the code breaks by itself (a former name that is a live type's name, or two types' former name): the check
 	// against a lock reports it too, but no lock fixes it, so --update writes nothing while there is one.
 	std::vector<SDiagnostic> selfProblems = CheckLiveLock(live, subject);
-	if (!current.has_value() && !bUpdate)
-	{
-		problems.insert(problems.end(), selfProblems.begin(), selfProblems.end());
-	}
-	for (SDiagnostic& problem : problems)
-	{
-		problem.File = relative;
-	}
 
 	if (bUpdate)
 	{

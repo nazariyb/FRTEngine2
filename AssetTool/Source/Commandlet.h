@@ -208,6 +208,10 @@ int32 RunTypes (CCommandletContext& Context);
 int32 RunSchemas (CCommandletContext& Context);
 int32 RunSchemaLock (CCommandletContext& Context);
 
+// A diagnostic as every verb prints it (CommandletContext.cpp): "  CODE  severity  subject field (file:line): message",
+// and {"kind":"problem","code","severity","subject","file","line","column","field","message"} with --json.
+void PrintProblem (const CCommandletContext& Context, const SDiagnostic& Problem);
+
 // "123 B", "4.5 KiB", "6.7 MiB", "8.9 GiB" (DdcCommandlets.cpp).
 [[nodiscard]] FString FormatBytes (uint64 Bytes);
 

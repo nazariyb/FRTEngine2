@@ -135,3 +135,21 @@ TEST(TypeCommandletsTest, AFormerTypeNameThatALiveTypeHasIsAProblemOfTheCodeThat
 		EXPECT_TRUE(problem.Message.Contains("TypeVerbTest.Weapon")) << problem.Message.CStr();
 	}
 }
+
+// validate's project lock check (TYPE002) runs in a whole-project run, and in a limited one only when it is --staged and
+// stages the lock itself (any spelling of its path the VCS gives): a commit of code alone, or a run over named paths, is
+// never refused for a lock its built module may not match yet.
+TEST(TypeCommandletsTest, ValidateChecksTheProjectLockInAWholeRunAndInAStagedRunThatStagesIt)
+{
+	const std::filesystem::path root = std::filesystem::temp_directory_path() / FStringView("Проєкт").ToPath();
+	const std::filesystem::path lock = root / reflect::GetSchemaLockPath("Game").ToPath();
+	const FString code[] = { FString::FromPath(root / "Source" / "Game.cpp") };
+	const FString withLock[] = { FString::FromPath(root / "Source" / "Game.cpp"),
+		FString::FromPath(root / "schemas" / "Sub" / ".." / "game.types.lock.yml").Replace("\\", "/") };
+	using assettool::type_verbs::IsProjectLockChecked;
+	EXPECT_TRUE(IsProjectLockChecked(false, false, {}, lock)) << "the whole project";
+	EXPECT_FALSE(IsProjectLockChecked(true, true, {}, lock)) << "--staged with nothing staged";
+	EXPECT_FALSE(IsProjectLockChecked(true, true, code, lock)) << "a code-only commit";
+	EXPECT_TRUE(IsProjectLockChecked(true, true, withLock, lock)) << "a commit that stages the lock";
+	EXPECT_FALSE(IsProjectLockChecked(true, false, withLock, lock)) << "named paths never check it";
+}

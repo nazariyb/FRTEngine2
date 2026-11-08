@@ -38,6 +38,8 @@
  *   VCS002    retry the repair the VCS refused
  *   VCS003    the provider's add command, shown and copied (FRT never stages); absent under None
  *   VCS004    a message only: `git lfs pull` fetches the content
+ *   REF002    pin the row that took the lost id's place (`$id` written into that row of the `.frt` table, M5), when the
+ *             registry's problem names one (FindRowPinFix); never for a CSV table
  *
  * An action is disabled, with the reason, in a mount this process does not write: a read-only editor, a guest, `/Engine`
  * outside engine-owner mode. In a live host ApplyFix only queues (AssetRepairs.h), so its outcome comes from the lifecycle
