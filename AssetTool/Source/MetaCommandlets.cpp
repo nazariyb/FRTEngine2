@@ -699,11 +699,12 @@ int32 RunResave (CCommandletContext& Context)
 			const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(options.Type);
 			const bool bDocumentType = info != nullptr && (info->Role == reflect::ETypeRole::DataAsset || info->Role == reflect::ETypeRole::TableRow
 				|| options.Type == reflect::core_types::Get().DataTable);
+			const FStringView typeName = info != nullptr ? info->Name : name->View();
 			if (!bDocumentType)
 			{
-				return Context.Fail(ExitUsage, FString::Format("resave --type: {} is no data asset or table row type: no document holds it", info->Name));
+				return Context.Fail(ExitUsage, FString::Format("resave --type: {} is no data asset or table row type: no document holds it", typeName));
 			}
-			mode = FString::Format("--type={}", info->Name);
+			mode = FString::Format("--type={}", typeName);
 		}
 		else
 		{
