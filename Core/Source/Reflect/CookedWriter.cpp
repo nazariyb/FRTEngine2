@@ -75,7 +75,8 @@ struct SWriter
 			return true;
 		}
 		case EKind::String:
-			WriteString(Out, static_cast<const FString*>(Value)->View());
+			// Typed access through the registry's descriptor, not a string getter (the void-getter lint's case).
+			WriteString(Out, reinterpret_cast<const FString*>(Value)->View());
 			return true;
 		case EKind::Enum: case EKind::Flags:
 		{

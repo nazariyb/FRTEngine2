@@ -151,6 +151,22 @@ struct SBaseField
 	int32 Value = 0;
 };
 
+struct SBaseItem
+{
+	FString DisplayName = "Item";
+	int32 Price = 100;
+};
+
+struct SArmor : SBaseItem
+{
+	float Defense = 5.f;
+};
+
+struct SBrokenList
+{
+	TArray<assets::TSoftAssetRef<SUnregistered>> Icons;
+};
+
 struct SCap1 {};
 struct SCap2 {};
 struct SCap3 {};
@@ -181,6 +197,9 @@ FRT_DECLARE_TYPE(regtest::SGappy, "RegTest.Gappy");
 FRT_DECLARE_TYPE(regtest::SGappyPlain, "RegTest.GappyPlain");
 FRT_DECLARE_TYPE(regtest::SCoreWithTag, "RegTest.CoreWithTag");
 FRT_DECLARE_TYPE(regtest::SBaseField, "RegTest.BaseField");
+FRT_DECLARE_TYPE(regtest::SBaseItem, "RegTest.BaseItem");
+FRT_DECLARE_TYPE(regtest::SArmor, "RegTest.Armor");
+FRT_DECLARE_TYPE(regtest::SBrokenList, "RegTest.BrokenList");
 FRT_DECLARE_TYPE(regtest::SCap1, "RegTest.Cap1");
 FRT_DECLARE_TYPE(regtest::SCap2, "RegTest.Cap2");
 FRT_DECLARE_TYPE(regtest::SCap3, "RegTest.Cap3");
@@ -278,6 +297,19 @@ FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(regtest::SBaseField, meta::DataAsset)
 	FRT_FIELD(Value, meta::Name("base"))
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SBaseItem)
+	FRT_FIELD(DisplayName)
+	FRT_FIELD(Price)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SArmor, meta::DataAsset, meta::Base<regtest::SBaseItem>())
+	FRT_FIELD(Defense)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(regtest::SBrokenList)
+	FRT_FIELD(Icons)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(regtest::SCap1)
@@ -709,6 +741,40 @@ TEST(TypeRegistryTest, AnUnknownReferenceTargetRefusesTheTypeNamingTheField)
 	EXPECT_TRUE(registry->IsBound(registry->Find("RegTest.FxData").Type));
 }
 
+TEST(TypeRegistryTest, AnUnknownTargetInsideAContainerIsNamedInTheMessage)
+{
+	auto registry = MakeLocalRegistry();
+	SFakeModule module;
+	ASSERT_NE(registry->Register(*test::TypeDescOf<regtest::SBrokenList>(), module.Context), InvalidTypeId);
+	registry->Finalize();
+	EXPECT_TRUE(InfoOf(*registry, "RegTest.BrokenList").bRefused);
+	EXPECT_TRUE(InfoOf(*registry, "Array<SoftAssetRef<RegTest.Missing>>").bRefused);
+	const FString error(registry->GetLastError());
+	EXPECT_TRUE(error.Contains("'Icons'") && error.Contains("RegTest.Missing")) << error.CStr();
+}
+
+TEST(TypeRegistryTest, ABaseIsResolvedByNameAndItsFieldsComeFirstInTheTagKeys)
+{
+	FRT_TEST_MEMORY_POOL();
+	test::CScopedTestTypes types { test::TypeDescOf<regtest::SBaseItem>(), test::TypeDescOf<regtest::SArmor>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const CTypeRegistry& registry = CTypeRegistry::Get();
+	const STypeInfo& armor = InfoOf(registry, "RegTest.Armor");
+	ASSERT_TRUE(armor.bBound && armor.bFinalized) << FString(registry.GetLastError()).CStr();
+	EXPECT_EQ(armor.Base, registry.Find("RegTest.BaseItem").Type);
+	ASSERT_EQ(armor.TagKeys.size(), 3u);
+	EXPECT_EQ(armor.TagKeys[0].Name, "DisplayName");
+	ASSERT_EQ(armor.TagKeys[0].FieldPath.size(), 2u);
+	EXPECT_EQ(armor.TagKeys[0].FieldPath[0], FieldPathBaseStep);
+	EXPECT_EQ(armor.TagKeys[0].FieldPath[1], 0u);
+	EXPECT_EQ(armor.TagKeys[0].DefaultText, "Item");
+	EXPECT_EQ(armor.TagKeys[1].DefaultBits, 100u);
+	EXPECT_EQ(armor.TagKeys[2].Name, "Defense");
+	ASSERT_EQ(armor.TagKeys[2].FieldPath.size(), 1u);
+	// The cooked default image holds the base's fields first.
+	EXPECT_GT(armor.DefaultImage.size(), InfoOf(registry, "RegTest.BaseItem").DefaultImage.size());
+}
+
 TEST(TypeRegistryTest, MalformedOrForbiddenDescriptorsAreRefusedWithAMessage)
 {
 	auto registry = MakeLocalRegistry();
@@ -821,6 +887,8 @@ TEST(TypeRegistryTest, AReleasedTypeIsReboundUnderItsTypeIdByNameAndByFormerType
 		EXPECT_TRUE(registry.IsBound(item));
 		EXPECT_EQ(registry.Get(item)->Fields.size(), 2u);
 		EXPECT_NE(registry.Get(item)->Schema.SchemaHashDev, v1.SchemaHashDev);
+		// What a reload compares to find the types that changed.
+		EXPECT_EQ(registry.Get(item)->PreviousSchema, v1);
 	}
 
 	// Renamed: a type whose FormerTypeNames lists the released name takes its TypeId.

@@ -148,6 +148,24 @@ struct TPool
 	}
 }
 
+// "Prefix<Inner>" into Buffer (2 * (MaxNameLength + 1) bytes); a longer result is cut and then refused by its length.
+[[nodiscard]] FStringView ComposeName (char* Buffer, FStringView Prefix, FStringView Inner) noexcept
+{
+	constexpr uint32 capacity = 2u * (CTypeRegistry::MaxNameLength + 1u);
+	uint32 length = 0u;
+	const auto append = [&] (FStringView Text)
+	{
+		const uint32 count = Text.Len() < capacity - length ? Text.Len() : capacity - length;
+		std::memcpy(Buffer + length, Text.GetData(), count);
+		length += count;
+	};
+	append(Prefix);
+	append("<");
+	append(Inner);
+	append(">");
+	return FStringView(Buffer, length);
+}
+
 [[nodiscard]] FStringView GetContainerPrefix (EKind Kind) noexcept
 {
 	switch (Kind)
@@ -528,6 +546,7 @@ void CFinalizer::Run ()
 		{
 			continue;
 		}
+		info.PreviousSchema = info.Schema;
 		info.Schema.SchemaHashDev = hashes::ComputeSchemaHash(Registry, id, false);
 		info.Schema.SchemaHashCook = hashes::ComputeSchemaHash(Registry, id, true);
 		info.Schema.LayoutHash = hashes::ComputeLayoutHash(Registry, id);
@@ -641,12 +660,17 @@ TypeId CFinalizer::FindBrokenType (TypeId Id, uint32 Depth) const noexcept
 	{
 		return InvalidTypeId;
 	}
+	// The innermost broken type first, so a message names a container's refused reference target.
 	const STypeInfo& info = Info(Id);
-	if (info.bRefused || !info.bBound)
+	if (IsContainerKind(info.Kind))
 	{
-		return Id;
+		const TypeId inner = FindBrokenType(info.Element, Depth + 1u);
+		if (inner != InvalidTypeId)
+		{
+			return inner;
+		}
 	}
-	return IsContainerKind(info.Kind) ? FindBrokenType(info.Element, Depth + 1u) : InvalidTypeId;
+	return info.bRefused || !info.bBound ? Id : InvalidTypeId;
 }
 
 void CFinalizer::PropagateRefusals ()
@@ -867,7 +891,7 @@ struct SWalkContext
 	FStringView Bundle;
 };
 
-constexpr uint16 BaseStep = 0xFFFFu;   // a FieldPath entry: the base struct, at offset 0
+constexpr uint16 BaseStep = FieldPathBaseStep;
 
 [[nodiscard]] assets::ETagType GetScalarTagType (EKind Kind, bool bTagAsName) noexcept
 {
@@ -1566,7 +1590,9 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 	}
 
 	// The name: its own, or its kind's and element's (containers) or target's (references).
-	FString synthesized;
+	// Written into a buffer on the stack: registration allocates nothing but on its error path.
+	char synthesizedBuffer[2u * (MaxNameLength + 1u)];
+	FStringView synthesized;
 	TypeId element = InvalidTypeId;
 	if (IsContainerKind(Desc.Kind))
 	{
@@ -1580,7 +1606,7 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 		{
 			return InvalidTypeId;
 		}
-		synthesized = FString::Format("{}<{}>", GetContainerPrefix(Desc.Kind), s.Types[element].Name);
+		synthesized = ComposeName(synthesizedBuffer, GetContainerPrefix(Desc.Kind), s.Types[element].Name);
 	}
 	else if (IsReferenceKind(Desc.Kind))
 	{
@@ -1589,9 +1615,9 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 			s.Fail("a {} descriptor whose target '{}' is not a type name", GetContainerPrefix(Desc.Kind), Desc.TargetTypeName);
 			return InvalidTypeId;
 		}
-		synthesized = FString::Format("{}<{}>", GetContainerPrefix(Desc.Kind), Desc.TargetTypeName);
+		synthesized = ComposeName(synthesizedBuffer, GetContainerPrefix(Desc.Kind), Desc.TargetTypeName);
 	}
-	const FStringView name = synthesized.IsEmpty() ? FStringView(Desc.Name) : synthesized.View();
+	const FStringView name = synthesized.IsEmpty() ? FStringView(Desc.Name) : synthesized;
 	if (name.Len() > MaxNameLength)
 	{
 		s.Fail("type '{}': the name is longer than {} bytes", name, MaxNameLength);
@@ -1668,7 +1694,10 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 		}
 		return refuse();
 	}
+	// The schema record stays until Finalize derives the new one (which keeps it as PreviousSchema).
+	const SSchemaRecord schema = bNew ? SSchemaRecord {} : info.Schema;
 	info = STypeInfo {};
+	info.Schema = schema;
 	info.Name = storedName;
 	info.Id = id;
 	info.Kind = Desc.Kind;

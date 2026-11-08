@@ -111,10 +111,14 @@ struct SComputedTagInfo
 	FStringView Unit;
 };
 
+// A FieldPath entry that steps into the struct's base (at offset 0) instead of naming a field.
+inline constexpr uint16 FieldPathBaseStep = 0xFFFFu;
+
 /**
  * One tag key of a struct type's table (§5.2 tag sources), in column order: the searchable field paths depth first in
  * descriptor order (a base's fields first), then the computed tags. FieldPath walks from the record type down, one
- * field index per level into that level's struct (an array's, optional's or nested struct's element type); a computed
+ * field index per level into that level's struct (an array's, optional's or nested struct's element type; containers
+ * add no entry), FieldPathBaseStep for a step into the base; a computed
  * tag has no path and ComputedTag set. The default value is the field's in the default instance, when it has one a
  * scalar tag can hold (none under an array, an empty optional or for a row reference).
  */
@@ -175,6 +179,10 @@ struct STypeInfo
 
 	// Derived by Finalize.
 	SSchemaRecord Schema;
+	// The record before the last Finalize that derived this type (all zero for a type derived once): after a module
+	// reload, the types of the reloaded module whose Schema differs from it are SModuleLoadInfo::ChangedTypes. A
+	// registration that rebinds a released type keeps its old Schema until Finalize, which moves it here.
+	SSchemaRecord PreviousSchema;
 	std::span<const STagKeyInfo> TagKeys;
 	std::span<const SReferenceInfo> References;
 	std::span<const TypeId> CodeTypeClosure;  // the types whose code a payload runs: itself, base, nested, containers, custom
