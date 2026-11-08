@@ -46,13 +46,6 @@ constexpr uint32 IndentWidth = 2u;
 	return Text.StartsWith('-') || Text.StartsWith('+') ? Text.RightChop(1u) : Text;
 }
 
-// [-+]?[0-9]+: what AsInt64 reads, in or out of its range.
-[[nodiscard]] bool HasIntegerSyntax (FStringView Text) noexcept
-{
-	const FStringView digits = SkipSign(Text);
-	return !digits.IsEmpty() && std::all_of(digits.begin(), digits.end(), IsDigit);
-}
-
 // Digits with YAML 1.1's '_' separators and at least one digit from Set: the tail of 0x, 0o and 0b integers.
 template <typename TIsSetDigit>
 [[nodiscard]] bool IsRadixTail (FStringView Tail, TIsSetDigit&& IsSetDigit) noexcept
@@ -74,36 +67,17 @@ template <typename TIsSetDigit>
 }
 
 /**
- * Whether some YAML reader takes this text for a number: YAML 1.2's core forms and 1.1's (`_` separators, 0x, 0o, 0b,
- * .Inf, .NaN). Over-approximates on purpose, like SGuid::HasNumericText: quoting a string that needed none costs nothing,
- * and leaving one unquoted changes its type in the first tool that reads the file with other rules.
+ * Body (no sign) in decimal or exponent form: digits, an optional '.' and digits, at least one digit, an optional exponent.
+ * bSeparators: YAML 1.1's '_' between digits too. Without them this is the syntax AsDouble reads, in or out of range.
  */
-[[nodiscard]] bool SpellsNumber (FStringView Text) noexcept
+[[nodiscard]] bool SpellsDecimal (FStringView body, bool bSeparators) noexcept
 {
-	const FStringView body = SkipSign(Text);
-	if (body == ".inf" || body == ".Inf" || body == ".INF" || Text == ".nan" || Text == ".NaN" || Text == ".NAN")
-	{
-		return true;
-	}
-	if (body.Len() > 2u && body[0] == '0' && (body[1] == 'x' || body[1] == 'X'))
-	{
-		return IsRadixTail(body.RightChop(2u), [] (char Ch) { return IsDigit(Ch) || (Ch >= 'a' && Ch <= 'f') || (Ch >= 'A' && Ch <= 'F'); });
-	}
-	if (body.Len() > 2u && body[0] == '0' && (body[1] == 'o' || body[1] == 'O'))
-	{
-		return IsRadixTail(body.RightChop(2u), [] (char Ch) { return Ch >= '0' && Ch <= '7'; });
-	}
-	if (body.Len() > 2u && body[0] == '0' && (body[1] == 'b' || body[1] == 'B'))
-	{
-		return IsRadixTail(body.RightChop(2u), [] (char Ch) { return Ch == '0' || Ch == '1'; });
-	}
-
 	uint32 i = 0u;
 	uint32 digits = 0u;
 	const uint32 length = body.Len();
 	const auto skipDigits = [&] ()
 	{
-		while (i < length && (IsDigit(body[i]) || body[i] == '_'))
+		while (i < length && (IsDigit(body[i]) || (bSeparators && body[i] == '_')))
 		{
 			digits += body[i] == '_' ? 0u : 1u;
 			++i;
@@ -137,6 +111,33 @@ template <typename TIsSetDigit>
 		}
 	}
 	return i == length;
+}
+
+/**
+ * Whether some YAML reader takes this text for a number: YAML 1.2's core forms and 1.1's (`_` separators, 0x, 0o, 0b,
+ * .Inf, .NaN). Over-approximates on purpose, like SGuid::HasNumericText: quoting a string that needed none costs nothing,
+ * and leaving one unquoted changes its type in the first tool that reads the file with other rules.
+ */
+[[nodiscard]] bool SpellsNumber (FStringView Text) noexcept
+{
+	const FStringView body = SkipSign(Text);
+	if (body == ".inf" || body == ".Inf" || body == ".INF" || Text == ".nan" || Text == ".NaN" || Text == ".NAN")
+	{
+		return true;
+	}
+	if (body.Len() > 2u && body[0] == '0' && (body[1] == 'x' || body[1] == 'X'))
+	{
+		return IsRadixTail(body.RightChop(2u), [] (char Ch) { return IsDigit(Ch) || (Ch >= 'a' && Ch <= 'f') || (Ch >= 'A' && Ch <= 'F'); });
+	}
+	if (body.Len() > 2u && body[0] == '0' && (body[1] == 'o' || body[1] == 'O'))
+	{
+		return IsRadixTail(body.RightChop(2u), [] (char Ch) { return Ch >= '0' && Ch <= '7'; });
+	}
+	if (body.Len() > 2u && body[0] == '0' && (body[1] == 'b' || body[1] == 'B'))
+	{
+		return IsRadixTail(body.RightChop(2u), [] (char Ch) { return Ch == '0' || Ch == '1'; });
+	}
+	return SpellsDecimal(body, true);
 }
 
 // What a YAML 1.1 or 1.2 reader, yaml-cpp's convert<bool> among them, takes for a boolean or a null.
@@ -300,12 +301,15 @@ struct SCanonicalScalar
  * `+5` and `007` keep their bytes, since without a descriptor nothing says which spelling is meant, and a file a person
  * wrote must not churn when FRT rewrites a key beside it. A value with a descriptor gets its one spelling before it gets
  * here: EmitDocument (Reflect/DocumentIO.h) re-texts descriptor-typed scalars through AppendCanonicalNumber, the one
- * place numbers are canonicalised.
+ * place numbers are canonicalised. A number in decimal or exponent form that its type cannot hold (`1e999`, like an
+ * integer past int64) is still a number's spelling: the typed read reports the range, and the text stays as written.
+ * What the strict typed reads take for text (`0x1F`, `1_000`, `.Inf`, `yes`, `True`) is text, quoted like any string
+ * that some YAML reader would type.
  */
 [[nodiscard]] bool SaysTypedValue (const HDataNode& Node)
 {
 	const FStringView text = Node.GetText();
-	return text == "true" || text == "false" || HasIntegerSyntax(text) || Node.AsDouble().has_value();
+	return text == "true" || text == "false" || SpellsDecimal(SkipSign(text), false) || Node.AsDouble().has_value();
 }
 
 [[nodiscard]] SCanonicalScalar MakeCanonicalScalar (const HDataNode& Node, bool bText, bool bInFlow)
@@ -470,6 +474,7 @@ private:
 			else
 			{
 				place(DocumentLeadKeys);
+				const size_t firstOtherDollar = order.size();
 				for (uint32 i = 0u; i < count; ++i)
 				{
 					if (!placed[i] && Map.GetKey(i).StartsWith('$'))
@@ -477,6 +482,14 @@ private:
 						placed[i] = true;
 						order.push_back(i);
 					}
+				}
+				// A map keyed by `$`-ids (entities by id, G4) merges per key, so a rule that sorts it sorts those too.
+				if (rule != nullptr && rule->bSortKeys)
+				{
+					std::sort(order.begin() + static_cast<std::ptrdiff_t>(firstOtherDollar), order.end(), [&Map] (uint32 A, uint32 B)
+					{
+						return Map.GetKey(A) < Map.GetKey(B);
+					});
 				}
 			}
 		}
@@ -732,7 +745,7 @@ bool EmitCanonical (const CDataTree& Tree, const SEmitPolicy& Policy, FString& O
 	// The output says what the tree says, and is a fixed point: its own canonical form, byte for byte.
 	CDataTree read;
 	SDiagnostic parseError;
-	if (!ParseYaml(Out.View(), read, &parseError))
+	if (!ParseYamlUncounted(Out.View(), read, &parseError))
 	{
 		if (OutError != nullptr)
 		{

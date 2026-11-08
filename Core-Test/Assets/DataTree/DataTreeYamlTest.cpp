@@ -16,6 +16,7 @@
 #include "Diagnostics/Diagnostics.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
+#include "Reflect/CanonicalEmitter.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeYaml.h"
 
@@ -661,6 +662,19 @@ TEST(DataTreeYamlTest, EveryParseYamlCallCountsOnceWhateverItsOutcome)
 	const CDataTree copy = decoded;
 	EXPECT_TRUE(copy == tree);
 	EXPECT_EQ(GetYamlParseCount(), before + 5u);
+}
+
+// The canonical emitter reads its own output back before it hands it out; that is no read of input, so a document
+// writer's resave does not look like a parse of the document to a test that counts them.
+TEST(DataTreeYamlTest, TheEmittersReadBackOfItsOwnOutputIsNoCountedParse)
+{
+	CDataTree tree;
+	ASSERT_TRUE(ParseYaml("$type: Game.Data\nA: [ 1, 2 ]\nB: { c: x }\n", tree));
+	const uint64 before = GetYamlParseCount();
+	FString text;
+	ASSERT_TRUE(EmitCanonical(tree, SEmitPolicy{ .bVerifyRoundTrip = true }, text));
+	EXPECT_FALSE(text.IsEmpty());
+	EXPECT_EQ(GetYamlParseCount(), before);
 }
 
 

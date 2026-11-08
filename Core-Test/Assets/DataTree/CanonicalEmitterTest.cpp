@@ -93,7 +93,7 @@ TEST (CanonicalEmitterTest, DollarKeysComeFirstInTheirFixedOrderEvenWhenTheFileH
 TEST (CanonicalEmitterTest, AnyDollarKeyLeadsItsMapAtAnyDepthAfterTheFixedOnes)
 {
 	// A world of entities with ids three maps down (the gameplay reservation G5): every map's $-keys come first, the
-	// unnamed ones in the order the tree has them, and a sorted path still sorts only the keys the $-keys leave.
+	// unnamed ones in the order the tree has them, and a sorted path sorts its other keys after them.
 	const SEmitRule rules[] = { { .Path = "Entities", .bSortKeys = true }, { .Path = "Entities.*.Components", .bSortKeys = true } };
 	ExpectText(
 		"$type: Game.World\n"
@@ -127,6 +127,30 @@ TEST (CanonicalEmitterTest, AnyDollarKeyLeadsItsMapAtAnyDepthAfterTheFixedOnes)
 		"        $instance: Base\n"
 		"        Range: 4\n",
 		{ .Rules = rules });
+}
+
+TEST (CanonicalEmitterTest, ASortedMapKeyedByDollarIdsIsSortedSoParallelAdditionsMerge)
+{
+	// Gameplay reservation G4: a mapping keyed by `$`-ids merges per key and is emitted sorted by key, so two people who
+	// add entities in parallel get the same bytes whatever order the tree holds them in. The fixed lead keys still lead,
+	// then the `$`-keys by bytes, then the rest by bytes.
+	const SEmitRule rules[] = { { .Path = "Entities", .bSortKeys = true } };
+	ExpectText(
+		"Entities:\n"
+		"  $00000000000000b0: { A: 1 }\n"
+		"  $00000000000000a0: { A: 2 }\n"
+		"  $00000000000000c0: { A: 3 }\n",
+		"Entities:\n"
+		"  $00000000000000a0:\n    A: 2\n"
+		"  $00000000000000b0:\n    A: 1\n"
+		"  $00000000000000c0:\n    A: 3\n",
+		{ .Rules = rules });
+	ExpectText(
+		"Entities:\n  Zed: 1\n  $b: 2\n  $note: hi\n  Alpha: 3\n  $a: 4\n  $type: T\n",
+		"Entities:\n  $type: T\n  $note: hi\n  $a: 4\n  $b: 2\n  Alpha: 3\n  Zed: 1\n",
+		{ .Rules = rules });
+	// Without the rule they keep the tree's order.
+	ExpectText("Entities:\n  $b: 1\n  $a: 2\n", "Entities:\n  $b: 1\n  $a: 2\n");
 }
 
 TEST (CanonicalEmitterTest, DeclaredKeysFollowTheDollarKeysAndUnknownKeysKeepTheirOriginalOrder)
@@ -292,6 +316,8 @@ TEST (CanonicalEmitterTest, APlainNumberKeepsItsTextSinceTheEmitterNeverRetextsA
 	static constexpr FStringLiteral Spellings[] = {
 		"0.1", "1.50", "1.0", "+5", "-12", "100000", "1e5", "10000.0", "2.5e-3", ".5", "1.", "1e21", "1E-7", "0.30000000000000004",
 		"0.1000000000000000055", ".inf", "+.inf", "-.inf", ".nan", "-9223372036854775808", "2.20", "1.0e0", "true", "false",
+		// Past what a double or an int64 holds: still a number's spelling, so the typed read reports the range.
+		"1e400", "1e999", "-1E+999", "99999999999999999999999",
 	};
 	for (const FStringLiteral text : Spellings)
 	{
@@ -430,7 +456,7 @@ TEST (CanonicalEmitterTest, TextThatYamlWouldRetypeIsQuotedWhateverTheStyleItCam
 {
 	static constexpr FStringLiteral Retyped[] = {
 		"yes", "Yes", "YES", "no", "No", "NO", "on", "On", "ON", "off", "Off", "OFF", "y", "Y", "n", "N", "True", "TRUE", "False", "FALSE",
-		"Null", "NULL", "0x1F", "0o17", "0b101", "1_000", ".Inf", "-.INF", ".NaN", ".NAN", "1e400",
+		"Null", "NULL", "0x1F", "0o17", "0b101", "1_000", ".Inf", "-.INF", ".NaN", ".NAN",
 	};
 	for (const FStringLiteral text : Retyped)
 	{

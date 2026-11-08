@@ -395,6 +395,11 @@ uint64 GetYamlParseCount () noexcept
 bool ParseYaml (FStringView Text, CDataTree& Out, SDiagnostic* OutError, EYamlFailure* OutFailure)
 {
 	YamlParseCount.fetch_add(1u, std::memory_order_relaxed);
+	return ParseYamlUncounted(Text, Out, OutError, OutFailure);
+}
+
+bool ParseYamlUncounted (FStringView Text, CDataTree& Out, SDiagnostic* OutError, EYamlFailure* OutFailure)
+{
 	Out = CDataTree();
 
 	// yaml-cpp skips a byte order mark before it starts counting positions; skipping it here keeps the marks

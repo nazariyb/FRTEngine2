@@ -311,6 +311,30 @@ TEST (TreeLruTest, PuttingAHashAgainReplacesItsTreeAndItsBytes)
 	EXPECT_EQ(lru.GetCount(), 1u);
 }
 
+TEST (TreeLruTest, EveryEntryCostsSomethingSoEmptyTreesCannotPileUp)
+{
+	// An empty document's tree estimates at 0 bytes; held at 0, it would never count toward the capacity and the Data
+	// Browser over many empty documents would keep every one. Each entry costs at least its overhead.
+	const std::shared_ptr<const CDataTree> empty = std::make_shared<const CDataTree>();
+	CTreeLru lru(10u * CTreeLru::EntryOverheadBytes);
+	for (uint32 i = 0u; i < 100u; ++i)
+	{
+		lru.Put(LruHash(i), empty);
+	}
+	EXPECT_EQ(lru.GetCount(), 10u);
+	EXPECT_EQ(lru.GetHeldBytes(), 10u * CTreeLru::EntryOverheadBytes);
+	// A smaller explicit size is raised to the floor too.
+	lru.Put(LruHash(1000u), LruTree(1u), 1u);
+	EXPECT_EQ(lru.GetCount(), 10u);
+	EXPECT_NE(lru.Find(LruHash(1000u)), nullptr);
+
+	// A capacity of 0 holds nothing at all.
+	CTreeLru none(0u);
+	none.Put(LruHash(1u), empty);
+	EXPECT_EQ(none.GetCount(), 0u);
+	EXPECT_EQ(none.GetHeldBytes(), 0u);
+}
+
 TEST (TreeLruTest, AnEvictedTreeLivesOnForTheReaderThatHoldsIt)
 {
 	CTreeLru lru(100u);

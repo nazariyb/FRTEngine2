@@ -64,6 +64,15 @@ FRT_CORE_API bool ParseYaml (FStringView Text, CDataTree& Out, SDiagnostic* OutE
  * configuration. What tests ask when a claim is "this parses nothing" (design §5.5: a `.frt` file is routed by its header
  * alone, a re-gather reads the binary tree cache): read it before and after, and compare. A parser that replaces yaml-cpp
  * behind ParseYaml keeps the count (§18 D7).
+ *
+ * It counts reads of input text, every kind: a document's, but also each meta ParseMeta reads and each Assets.yml rule
+ * file, so a test that claims a document was not parsed measures around that document's work alone (its meta read
+ * before it), or subtracts the metas and rule files the same work read. EmitCanonical's read-back of its own output is
+ * no input and is not counted (ParseYamlUncounted).
  */
 [[nodiscard]] FRT_CORE_API uint64 GetYamlParseCount () noexcept;
+
+// ParseYaml without the count: for Core's own read-back of text it has just written (EmitCanonical's round-trip check),
+// which is no input. Everything that reads a file or a caller's text calls ParseYaml.
+bool ParseYamlUncounted (FStringView Text, CDataTree& Out, SDiagnostic* OutError = nullptr, EYamlFailure* OutFailure = nullptr);
 }

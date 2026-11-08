@@ -91,6 +91,7 @@ class FRT_CORE_API CTreeLru
 {
 public:
 	static constexpr uint64 DefaultCapacityBytes = 64ull * 1024u * 1024u;
+	static constexpr uint64 EntryOverheadBytes = 64u;
 
 	explicit CTreeLru (uint64 InCapacityBytes = DefaultCapacityBytes) noexcept;
 	~CTreeLru ();
@@ -102,7 +103,9 @@ public:
 	[[nodiscard]] std::shared_ptr<const reflect::CDataTree> Find (const hash::SContentHash& ContentHash);
 	/**
 	 * Holds Tree as ContentHash's (replacing what was held for it), then drops least recently used trees until the held
-	 * bytes fit the capacity. A tree larger than the whole capacity is not held. Bytes 0: EstimateBytes(*Tree).
+	 * bytes fit the capacity. A tree larger than the whole capacity is not held. Bytes 0: EstimateBytes(*Tree). Every
+	 * entry costs at least EntryOverheadBytes (its list and index nodes), an empty tree's too, so the byte budget also
+	 * bounds how many entries are held.
 	 */
 	void Put (const hash::SContentHash& ContentHash, std::shared_ptr<const reflect::CDataTree> Tree, uint64 Bytes = 0u);
 	void Clear ();

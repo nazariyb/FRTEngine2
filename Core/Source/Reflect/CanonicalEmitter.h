@@ -27,7 +27,8 @@ struct SDiagnostic;
  *
  * What the bytes are, for any tree:
  * - **Keys of a map**, at any depth: `$type`, `$version`, `$rowType`, `$rowVersion`, `$rowIdMode`, `$id`, `$note`, then any
- *   other `$`-key in the order the tree has them (a map's `$`-keys always come first in it); then the rule's KeyOrder (a
+ *   other `$`-key in the order the tree has them, or by key bytes with bSortKeys (a map keyed by `$`-ids; a map's `$`-keys
+ *   always come first in it); then the rule's KeyOrder (a
  *   type's declared order, §3.2); then the rest in the order the tree has them, or all of the rest by key bytes with
  *   bSortKeys (table rows, keyed arrays and string maps: parallel additions merge). A reference (a map below the root
  *   holding `$asset`; the root is the document, whatever it holds) instead leads with `$asset`, `sub`, `row`, `id`,

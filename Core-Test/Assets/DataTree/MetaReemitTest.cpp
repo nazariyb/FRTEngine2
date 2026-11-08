@@ -54,7 +54,7 @@ std::vector<FString> MakeSpellings (const SSettingsField& Field)
 	switch (Field.Kind)
 	{
 	case ETagType::Double:
-		return { FString("2.20"), FString("1.0e0"), FString("+0.50"), FString("1.") };
+		return { FString("2.20"), FString("1.0e0"), FString("+0.50"), FString("1."), FString("1e999") };
 	case ETagType::Int64:
 		return { FString("+3"), FString("007"), FString("-0") };
 	case ETagType::Bool:

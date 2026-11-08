@@ -1,5 +1,6 @@
 #include "Assets/Pipeline/TreeCache.h"
 
+#include <algorithm>
 #include <optional>
 #include <vector>
 
@@ -151,7 +152,7 @@ void CTreeLru::Put (const hash::SContentHash& ContentHash, std::shared_ptr<const
 	{
 		return;
 	}
-	const uint64 bytes = Bytes != 0u ? Bytes : EstimateBytes(*Tree);
+	const uint64 bytes = std::max(Bytes != 0u ? Bytes : EstimateBytes(*Tree), EntryOverheadBytes);
 	const std::scoped_lock lock(Mutex);
 	const auto found = Index.find(ContentHash);
 	if (found != Index.end())
