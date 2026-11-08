@@ -1007,14 +1007,20 @@ void CFinalizer::DeriveClosure (TypeId Id)
 		{
 			rules.insert(rules.end(), static_cast<const uint8*>(Bytes), static_cast<const uint8*>(Bytes) + Size);
 		};
-		for (uint32 f = 0u; f < info.Desc->Fields.size(); ++f)
+		// Each rule is keyed by its field's serialized name, not its index: an FRT_TRANSIENT member added, removed or
+		// moved ahead of a ruled field is a layout change only and gathers nothing again.
+		for (const SFieldDesc& field : info.Desc->Fields)
 		{
-			const SFieldMeta* meta = info.Desc->Fields[f].Meta;
-			if (meta == nullptr || (std::isnan(meta->Min) && std::isnan(meta->Max) && meta->AllowedTypes.empty()))
+			const SFieldMeta* meta = field.Meta;
+			if (meta == nullptr || HasAnyFlags(field.Flags, EFieldFlags::Transient)
+				|| (std::isnan(meta->Min) && std::isnan(meta->Max) && meta->AllowedTypes.empty()))
 			{
 				continue;
 			}
-			append(&f, sizeof(f));
+			const FStringView fieldName(field.Name);
+			const uint32 nameLength = fieldName.Len();
+			append(&nameLength, sizeof(nameLength));
+			append(fieldName.GetData(), fieldName.Len());
 			append(&meta->Min, sizeof(meta->Min));
 			append(&meta->Max, sizeof(meta->Max));
 			const uint32 allowed = static_cast<uint32>(meta->AllowedTypes.size());

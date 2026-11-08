@@ -2,15 +2,18 @@
 // records are gathered again after a module reload or at a start over an older snapshot, so it covers everything
 // GatherFromTree reads from the type's closure, not only the tag keys, defaults and versions: a field's serialized name
 // (searchable or not), its former names, its gather-relevant flags (Required, Unique, Instanceable, Transient, ...), its
-// key field and, with editor data, its meta::Range and meta::AllowedTypes (with a byte saying whether the build has
-// editor data). A type's stub keeps the hash its last Finalize gave it. End to end, Core-TestGame's rules variant gives
+// key field, the shape of its type below the kind (an enum's entries, an array's element kind, a reference's target)
+// and, with editor data, its meta::Range and meta::AllowedTypes, keyed by field name (with a byte saying whether the
+// build has editor data). A type's stub keeps the hash its last Finalize gave it. End to end, Core-TestGame's rules variant gives
 // TestGame.Weapon's Damage a former name and a narrower range and nothing else: the reload gathers the rifle again, so a
 // document that said `Dmg` reads it as Damage (the tag follows, LoadedThroughRedirect, no TYPE003) and, with editor
 // data, the range problem appears. Core-TestGame exists in Debug and Development only: in Release that part skips.
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <iterator>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "TestCommon.h"
@@ -18,6 +21,7 @@
 #include "TestGame/TestGame.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRef.h"
 #include "Assets/AssetTypes.h"
 #include "Reflect/ReflectMacros.h"
 #include "Reflect/TypeRegistry.h"
@@ -82,6 +86,95 @@ FRT_REFLECT_STRUCT(tshtest::SItemRangedCount, meta::DataAsset)
 	FRT_FIELD(Note, meta::NotSearchable)
 FRT_REFLECT_END()
 
+// The shape of a field's type below its kind, each pair with the same keys (Count) and defaults: an untagged enum
+// field's entries (DATA004), an array's element kind (the value shapes the walk accepts), a reference's target
+// (REF003). And a leading FRT_TRANSIENT member in front of a ranged field, which must change nothing.
+namespace tshtest
+{
+enum class EGradeFull : uint8 { Low, High };
+enum class EGradeFewer : uint8 { Low };
+struct SGradedFull { int32 Count = 1; EGradeFull Grade = EGradeFull::Low; };
+struct SGradedFewer { int32 Count = 1; EGradeFewer Grade = EGradeFewer::Low; };
+struct SListInts { int32 Count = 1; TArray<int32> Values; };
+struct SListFloats { int32 Count = 1; TArray<float> Values; };
+struct STargetA { int32 Value = 0; };
+struct STargetB { int32 Value = 0; };
+struct SLinkA { int32 Count = 1; assets::TAssetRef<STargetA> Link; };
+struct SLinkB { int32 Count = 1; assets::TAssetRef<STargetB> Link; };
+struct STargetARenamed { int32 Value = 0; };
+struct SLinkRenamed { int32 Count = 1; assets::TAssetRef<STargetARenamed> Link; };
+struct SItemRangedTransient { int32 Cache = 0; int32 Count = 1; FString Note; };
+}
+
+FRT_DECLARE_ENUM_REFLECTION(tshtest::EGradeFull, FRT_ENUM_ENTRY(tshtest::EGradeFull, Low), FRT_ENUM_ENTRY(tshtest::EGradeFull, High));
+FRT_DECLARE_TYPE(tshtest::EGradeFull, "TagSchemaTest.Grade");
+FRT_DECLARE_ENUM_REFLECTION(tshtest::EGradeFewer, FRT_ENUM_ENTRY(tshtest::EGradeFewer, Low));
+FRT_DECLARE_TYPE(tshtest::EGradeFewer, "TagSchemaTest.Grade");
+FRT_DECLARE_TYPE(tshtest::SGradedFull, "TagSchemaTest.Graded");
+FRT_DECLARE_TYPE(tshtest::SGradedFewer, "TagSchemaTest.Graded");
+FRT_DECLARE_TYPE(tshtest::SListInts, "TagSchemaTest.List");
+FRT_DECLARE_TYPE(tshtest::SListFloats, "TagSchemaTest.List");
+FRT_DECLARE_TYPE(tshtest::STargetA, "TagSchemaTest.TargetA");
+FRT_DECLARE_TYPE(tshtest::STargetB, "TagSchemaTest.TargetB");
+FRT_DECLARE_TYPE(tshtest::SLinkA, "TagSchemaTest.Link");
+FRT_DECLARE_TYPE(tshtest::SLinkB, "TagSchemaTest.Link");
+FRT_DECLARE_TYPE(tshtest::STargetARenamed, "TagSchemaTest.TargetRenamed");
+FRT_DECLARE_TYPE(tshtest::SLinkRenamed, "TagSchemaTest.Link");
+FRT_DECLARE_TYPE(tshtest::SItemRangedTransient, "TagSchemaTest.Item");
+
+FRT_REFLECT_STRUCT(tshtest::SGradedFull, meta::DataAsset)
+	FRT_FIELD(Count)
+	FRT_FIELD(Grade, meta::NotSearchable)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(tshtest::SGradedFewer, meta::DataAsset)
+	FRT_FIELD(Count)
+	FRT_FIELD(Grade, meta::NotSearchable)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(tshtest::SListInts, meta::DataAsset)
+	FRT_FIELD(Count)
+	FRT_FIELD(Values, meta::NotSearchable)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(tshtest::SListFloats, meta::DataAsset)
+	FRT_FIELD(Count)
+	FRT_FIELD(Values, meta::NotSearchable)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(tshtest::STargetA, meta::DataAsset)
+	FRT_FIELD(Value)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(tshtest::STargetB, meta::DataAsset)
+	FRT_FIELD(Value)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(tshtest::SLinkA, meta::DataAsset)
+	FRT_FIELD(Count)
+	FRT_FIELD(Link, meta::NotSearchable)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(tshtest::SLinkB, meta::DataAsset)
+	FRT_FIELD(Count)
+	FRT_FIELD(Link, meta::NotSearchable)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(tshtest::STargetARenamed, meta::DataAsset, meta::FormerTypeNames("TagSchemaTest.TargetA"))
+	FRT_FIELD(Value)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(tshtest::SLinkRenamed, meta::DataAsset)
+	FRT_FIELD(Count)
+	FRT_FIELD(Link, meta::NotSearchable)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(tshtest::SItemRangedTransient, meta::DataAsset)
+	FRT_TRANSIENT(Cache)
+	FRT_FIELD(Count, meta::Range(0.0, 5.0))
+	FRT_FIELD(Note, meta::NotSearchable)
+FRT_REFLECT_END()
+
 
 namespace
 {
@@ -93,13 +186,14 @@ struct SBuild
 	reflect::TypeId Type = reflect::InvalidTypeId;
 };
 
-// One build of TagSchemaTest.Item registered alone: its TagSchemaHash while bound and after its release (the stub's).
-template <typename T>
+// One build of a type registered alone (with the types it references by name, TOthers): its TagSchemaHash while bound
+// and after its release (the stub's).
+template <typename T, typename... TOthers>
 SBuild HashOf ()
 {
 	SBuild build;
 	{
-		test::CScopedTestTypes types { test::TypeDescOf<T>() };
+		test::CScopedTestTypes types { test::TypeDescOf<T>(), test::TypeDescOf<TOthers>()... };
 		EXPECT_TRUE(types.IsRegistered()) << FString(reflect::CTypeRegistry::Get().GetLastErrorText()).CStr();
 		build.Type = test::CScopedTestTypes::Find<T>();
 		build.Hash = assets::ComputeTagSchemaHash(build.Type);
@@ -139,6 +233,38 @@ TEST(TagSchemaHashTest, WhatGatheringReadsBesidesTheTagKeysChangesTheHash)
 #else
 	EXPECT_EQ(ranged.Hash, item.Hash) << "no editor data: Range is not compiled in, and gathering never checks it";
 #endif
+	EXPECT_EQ(HashOf<tshtest::SItemRangedTransient>().Hash, ranged.Hash)
+		<< "a leading FRT_TRANSIENT member is layout only: the range is keyed by its field's name, not its index";
+}
+
+TEST(TagSchemaHashTest, TheShapeOfAFieldsTypeBelowItsKindChangesTheHash)
+{
+	FRT_TEST_MEMORY_POOL();
+	const std::pair<SBuild, SBuild> pairs[] = {
+		{ HashOf<tshtest::SGradedFull>(), HashOf<tshtest::SGradedFewer>() },
+		{ HashOf<tshtest::SListInts>(), HashOf<tshtest::SListFloats>() },
+		{ HashOf<tshtest::SLinkA, tshtest::STargetA, tshtest::STargetB>(),
+			HashOf<tshtest::SLinkB, tshtest::STargetA, tshtest::STargetB>() },
+	};
+	const char* const what[] = {
+		"an untagged enum field's enum lost an entry (DATA004 checks the names)",
+		"an array's element kind changed (the walk accepts other values)",
+		"a reference's target type changed (REF003 checks it)",
+	};
+	for (size_t i = 0u; i < std::size(pairs); ++i)
+	{
+		const SBuild& before = pairs[i].first;
+		const SBuild& after = pairs[i].second;
+		EXPECT_EQ(after.Type, before.Type);
+		EXPECT_EQ(before.KeyCount, 1u) << "Count alone: " << what[i];
+		EXPECT_EQ(after.KeyCount, before.KeyCount) << what[i];
+		EXPECT_EQ(after.StubHash, after.Hash) << what[i];
+		EXPECT_NE(after.Hash, before.Hash) << what[i];
+	}
+	EXPECT_EQ(HashOf<tshtest::SGradedFull>().Hash, pairs[0].first.Hash) << "the same build again";
+	// The reference's target renamed through FormerTypeNames is no retarget: the edges' expected type resolves through
+	// the redirect, so nothing is gathered again.
+	EXPECT_EQ((HashOf<tshtest::SLinkRenamed, tshtest::STargetARenamed>().Hash), pairs[2].first.Hash);
 }
 
 #if !FRT_MONOLITHIC

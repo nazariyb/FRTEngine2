@@ -195,7 +195,8 @@ struct STypeInfo
 	std::span<const TypeId> CodeTypeClosure;  // the types whose code a payload runs: itself, base, nested, containers, custom
 	std::span<const uint8> DefaultImage;      // cook-variant default value image (a struct's; empty for other kinds)
 	// XXH3 of the editor-data rules of the type's own fields that gathering checks (meta::Range's Min and Max, meta::
-	// AllowedTypes), in field order; 0 for a type with none and in a build without editor data. Copied out of the
+	// AllowedTypes), each keyed by its field's serialized name (FRT_TRANSIENT members have none); 0 for a type with none
+	// and in a build without editor data. Copied out of the
 	// descriptor while bound, so a released type's stub keeps it (hashes::ComputeGatherHash reads it).
 	uint64 EditorRulesHash = 0u;
 
@@ -354,9 +355,13 @@ inline constexpr FStringLiteral DataTableName = "frt.DataTable";
  * - DefaultsHash: the type's cook-variant default value image (STypeInfo::DefaultImage) and the version and upgrader
  *   versions of every type in its code closure.
  * - GatherHash: what gathering (Assets/Pipeline/Gather.cpp) reads from the structs of the type's code closure besides
- *   the tag keys and defaults: per serialized field its name, its type's kind (not the type's name, so renaming a nested
- *   type changes nothing), its gather-relevant flags (EditorOnly, Searchable, NotSearchable, Required, Unique,
- *   Instanceable, NoCook, TagAsName; an FRT_TRANSIENT member has no entry), its bundle, key field and former names; per struct STypeInfo::EditorRulesHash
+ *   the tag keys and defaults: per serialized field its name, its type's shape (the kind; through an array, string map
+ *   or optional the element's shape; an enum's or flags' entries, names and values, which DATA004 checks; a reference's
+ *   target, which REF003 checks, by its first former type name if it has one, else its name (a rename through
+ *   FormerTypeNames keeps it); a custom type's name; for a struct the kind alone, since the closure covers its
+ *   fields, so renaming a nested struct through FormerTypeNames changes nothing), its gather-relevant flags (EditorOnly,
+ *   Searchable, NotSearchable, Required, Unique, Instanceable, NoCook, TagAsName; an FRT_TRANSIENT member has no
+ *   entry), its bundle, key field and former names; per struct STypeInfo::EditorRulesHash
  *   (meta::Range, meta::AllowedTypes); and a byte saying whether the build has editor data. Unlike the others it depends
  *   on the build configuration, by design: it is compared only within one build (a module reload) and through the
  *   registry's TagSchemaHash (a snapshot of this build's), never with a cooked runtime.

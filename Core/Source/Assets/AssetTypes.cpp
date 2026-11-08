@@ -397,8 +397,8 @@ uint64 ComputeTagSchemaHash (reflect::TypeId Type) noexcept
 			AppendBytes(bytes, &node->UpgradeVersions[u], sizeof(uint32));
 		}
 	}
-	// v6: what else gathering reads from the closure's structs (field names, former names, gather-relevant flags, key
-	// fields, bundles and, with editor data, Range and AllowedTypes), as the schema record's GatherHash holds it.
+	// v6: what else gathering reads from the closure's structs (field names and type shapes, former names, gather-relevant
+	// flags, key fields, bundles and, with editor data, Range and AllowedTypes), as the schema record's GatherHash holds it.
 	AppendBytes(bytes, info->Schema.GatherHash.Bytes, sizeof(info->Schema.GatherHash.Bytes));
 	if (info->bHasFunctions)
 	{

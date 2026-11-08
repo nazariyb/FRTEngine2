@@ -161,12 +161,15 @@ FRT_CORE_API void RegisterCoreAssetTypes (CAssetTypeRegistry& Registry);
  * order, its name, ETagType, ETagFlags, unit and, for an Enum key, its enum's (name, value) table; then what the type's
  * DefaultsHash covers except type names - its default value image and the version and upgrader versions of each type of
  * its code closure - so a rename through FormerTypeNames keeps the table; then the schema record's GatherHash (v6: per
- * struct of the closure, its fields' names, kinds, gather-relevant flags, bundles, key fields and former names, and with
+ * struct of the closure, its fields' names, type shapes (element kinds, enum entries, reference targets), gather-relevant
+ * flags, bundles, key fields and former names, and with
  * editor data meta::Range and meta::AllowedTypes, whatever else gathering reads, so changing any of them gathers the
  * type's records again; a snapshot written by a build without editor data is gathered again by one with it); then its
  * CodeStamp when its code closure
  * declares functions (upgraders, computed tags, validators), so a rebuilt module re-gathers only those types. No TypeId
- * and no type name enters it, so it is the same in every process with the same type set. 0 for a type that is not a
+ * enters it, and no type name but a reference field's target (by its first former type name when it has one, so a rename
+ * through FormerTypeNames keeps the table) and a custom field's type, so it is the same in every process with the same
+ * type set. 0 for a type that is not a
  * record type.
  */
 [[nodiscard]] FRT_CORE_API uint64 ComputeTagSchemaHash (reflect::TypeId Type) noexcept;
