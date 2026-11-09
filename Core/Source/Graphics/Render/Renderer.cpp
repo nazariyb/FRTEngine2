@@ -232,7 +232,8 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 	}
 
 	Scene = std::make_unique<CGpuScene>();
-	Scene->Initialize(Rhi, Pipelines, WorkerPool);
+	// Its acceleration structures join the backend's guard, as every nvrhi object does.
+	Scene->Initialize(Rhi, Backend->GetLiveObjects(), Pipelines, WorkerPool);
 	PathTracerPrograms = std::make_unique<CPathTracerPrograms>();
 	PathTracerPrograms->Initialize(Rhi, Pipelines);
 	ReferenceResampler = CreateUpscaler(EUpscalerKind::None);
@@ -841,7 +842,9 @@ void CRenderer::RenderView (CRenderView& View, const SCameraView& Camera)
 	}
 	context.FrameConstantsVa = Rhi.GetUploadRing().Push(View.FrameConstants).Gpu;
 	context.Frame = &View.FrameConstants;
-	context.SceneTlasVa = Scene->GetTlasAddress();
+	// The native binders' root SRV t0 (until W6 and W8 bind the TLAS through nvrhi): the data buffer of the TLAS this
+	// frame's PrepareScene built and returned home (d3d12-raytracing.cpp:477-484).
+	context.SceneTlasVa = Scene->GetTlas()->getDeviceAddress();
 	context.BindCompute();
 
 	const bool bResetHistory = View.bForceReset || !View.bHasPrevFrame || View.PrevMode != Profile.Frame.Mode || View.PrevRenderMode != View.GetRenderMode();

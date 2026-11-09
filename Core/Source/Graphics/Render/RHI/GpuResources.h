@@ -39,7 +39,6 @@ struct SBufferDesc
 	EBufferViewKind UavKind = EBufferViewKind::None;
 	D3D12_HEAP_TYPE HeapType = D3D12_HEAP_TYPE_DEFAULT;   // DEFAULT or READBACK
 	D3D12_RESOURCE_FLAGS Flags = D3D12_RESOURCE_FLAG_NONE;
-	bool bAccelerationStructure = false;   // no views: bound as the root SRV t0
 	// Debug name, borrowed until CreateBuffer returns: a computed name lives in a local FString
 	// that outlives the call.
 	FStringView Name;

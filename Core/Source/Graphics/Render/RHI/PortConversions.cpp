@@ -99,8 +99,9 @@ constexpr bool IsExactOnEngineStates ()
 static_assert(IsExactOnEngineStates(), "the D3D12 and nvrhi resource states the engine uses must convert exactly both ways");
 
 // The values brief 4.4 and 2.6 name: NPSR | PSR is ShaderResource (nvrhi.h:358-360); COMMON and PRESENT are Common;
-// the batch's own states (UploadBuffer's CopyDest, a UAV barrier's UnorderedAccess and, on an acceleration structure
-// still an engine buffer, AccelStructWrite to AccelStructRead) are those of the D3D12 states they stand for.
+// the batch's own states (UploadBuffer's CopyDest and a UAV barrier's UnorderedAccess) are those of the D3D12 states
+// they stand for; and an acceleration structure's states are RAYTRACING_ACCELERATION_STRUCTURE, which the batch asserts
+// no engine buffer's transition names: a structure is an nvrhi object, not an engine buffer.
 static_assert(ToNvrhiStates(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
 	== nvrhi::ResourceStates::ShaderResource);
 static_assert(ToNvrhiStates(D3D12_RESOURCE_STATE_COMMON) == nvrhi::ResourceStates::Common);
@@ -235,26 +236,24 @@ nvrhi::TextureDesc ToNvrhiTextureDesc (const STextureDesc& Desc, STextureViews& 
 nvrhi::BufferDesc ToNvrhiBufferDesc (const SBufferDesc& Desc, SBufferViews& OutViews)
 {
 	frt_assert(Desc.HeapType == D3D12_HEAP_TYPE_DEFAULT || Desc.HeapType == D3D12_HEAP_TYPE_READBACK);
-	// Of the resource flags nvrhi expresses only ALLOW_UNORDERED_ACCESS (canHaveUAVs) and the acceleration
-	// structure's (isAccelStructStorage), which is all the engine asks for.
+	// Of the resource flags the engine asks only for ALLOW_UNORDERED_ACCESS, which nvrhi expresses as canHaveUAVs: an
+	// acceleration structure is no engine buffer (it comes from createAccelStruct).
 	frt_assert((Desc.Flags & ~D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) == 0);
 
 	nvrhi::BufferDesc out;
 	out.byteSize = Desc.Size;
 	out.structStride = Desc.Stride;
-	out.canHaveUAVs = Desc.UavKind != EBufferViewKind::None || Desc.bAccelerationStructure ||
-		(Desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
+	out.canHaveUAVs = Desc.UavKind != EBufferViewKind::None || (Desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
 	out.canHaveRawViews = Desc.SrvKind == EBufferViewKind::Raw || Desc.UavKind == EBufferViewKind::Raw;
-	out.isAccelStructStorage = Desc.bAccelerationStructure;
 	// Vertex and index buffers are bound natively until W8: SBufferDesc carries no such use, so neither flag is set
 	// here (W5 sets them where GpuScene's creation switches to nvrhi::BufferDesc).
 	out.isVertexBuffer = false;
 	out.isIndexBuffer = false;
 	out.cpuAccess = Desc.HeapType == D3D12_HEAP_TYPE_READBACK ? nvrhi::CpuAccessMode::Read : nvrhi::CpuAccessMode::None;
 	// The states the buffer is created in, which nvrhi forces as today's code did (d3d12-buffer.cpp:117-134):
-	// COPY_DEST on the readback heap, RAYTRACING_ACCELERATION_STRUCTURE for a structure, otherwise COMMON.
+	// COPY_DEST on the readback heap, otherwise COMMON.
 	out.initialState = Desc.HeapType == D3D12_HEAP_TYPE_READBACK ? nvrhi::ResourceStates::CopyDest
-		: (Desc.bAccelerationStructure ? nvrhi::ResourceStates::AccelStructRead : nvrhi::ResourceStates::Common);
+		: nvrhi::ResourceStates::Common;
 	out.keepInitialState = false;
 	out.debugName = FString(Desc.Name).CStr();
 
@@ -332,13 +331,9 @@ D3D12_RESOURCE_DESC MakeLegacyResourceDesc (const SBufferDesc& Desc)
 	resourceDesc.SampleDesc.Count = 1;
 	resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 	resourceDesc.Flags = Desc.Flags;
-	if (Desc.UavKind != EBufferViewKind::None || Desc.bAccelerationStructure)
+	if (Desc.UavKind != EBufferViewKind::None)
 	{
 		resourceDesc.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-	}
-	if (Desc.bAccelerationStructure)
-	{
-		resourceDesc.Flags |= D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE;
 	}
 	return resourceDesc;
 }

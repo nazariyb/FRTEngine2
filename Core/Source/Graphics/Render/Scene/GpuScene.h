@@ -101,11 +101,13 @@ struct SRasterAmbient
  * The game describes the scene every frame (instances, lights, portals, sky). Update() turns
  * that into GPU tables, creating per-model data lazily from the CPU arrays of SRenderModel:
  *   - a compact ray tracing vertex stream (28 B) + the index buffer, raster vertex buffer,
- *   - one BLAS per model (PREFER_FAST_TRACE | ALLOW_COMPACTION, compacted two frames later),
+ *   - one BLAS per model, an nvrhi acceleration structure (PreferFastTrace | AllowCompaction), compacted three
+ *     frames after its build,
  *   - material table entries with streamed textures,
  *   - emissive triangles registered as lights, a Walker alias table over all lights,
  *   - the baked sky environment + its luminance pyramid when sky parameters change,
- *   - a TLAS rebuilt every frame (cheap, best traversal quality; no refit drift).
+ *   - a TLAS rebuilt every frame (cheap, best traversal quality; no refit drift), into one of two nvrhi acceleration
+ *     structures in turn.
  * Nothing the GPU may still read is released early: replaced resources go through the
  * device's deferred-release queue.
  */
@@ -116,8 +118,11 @@ public:
 	CGpuScene (const CGpuScene&) = delete;
 	CGpuScene& operator= (const CGpuScene&) = delete;
 
+	// LiveObjects: the backend's live-object guard, which every acceleration structure joins (brief 4.0 rule 9): they
+	// come from nvrhi directly, without a bindless slot, so not through CDevice, which keeps its guard to itself.
 	// WorkerPool: where texture streaming decodes (CTextureManager::Initialize).
-	void Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipelines, jobs::CWorkerPool& WorkerPool);
+	void Initialize (rhi::CDevice& Device, rhi::CLiveNvrhiObjects& LiveObjects, rhi::CPipelineLibrary& Pipelines,
+		jobs::CWorkerPool& WorkerPool);
 	void Shutdown ();
 
 	// ---- frame description ----
@@ -132,7 +137,9 @@ public:
 	bool Update (CRenderContext& Context);
 
 	void FillFrameConstants (gpu::SFrameConstants& Frame) const;
-	D3D12_GPU_VIRTUAL_ADDRESS GetTlasAddress () const;
+	// The TLAS the last Update built and returned home, or Tlas[0], never built, before the first Update: both TLAS
+	// objects exist from Initialize to Shutdown.
+	nvrhi::rt::IAccelStruct* GetTlas () const;
 	const std::vector<SSceneDraw>& GetDraws () const { return Draws; }
 	const SSceneStats& GetStats () const { return Stats; }
 	CTextureManager& GetTextures () { return Textures; }
@@ -169,7 +176,10 @@ private:
 		rhi::SGpuBuffer RtVertices;
 		rhi::SGpuBuffer RasterVertices;
 		rhi::SGpuBuffer Indices;
-		rhi::SGpuBuffer Blas;
+		nvrhi::rt::AccelStructHandle Blas;       // a new object per build and per compaction
+		// The BLAS's data buffer as allocated (getAccelStructMemoryRequirements, GetResourceAllocationInfo's size), for
+		// the compaction's no-gain test and the BLAS stat: nvrhi tells no other size of it.
+		uint64 BlasSize = 0u;
 		rhi::SGpuBuffer CompactedSizeQuery;      // default heap UAV (postbuild info target)
 		rhi::SGpuBuffer CompactedSizeReadback;
 		uint64 CompactionRequestFrame = 0u;
@@ -201,6 +211,10 @@ private:
 	};
 
 	SModelEntry& EnsureModel (CRenderContext& Context, const SRenderModel& Model, bool& bOutChanged);
+	// createAccelStruct, and the structure joins the backend's guard as "acceleration structure '<debugName>'". A
+	// description nvrhi refuses (its validation layer returns no structure, after its error line) throws, as
+	// CDevice::CreateBuffer does.
+	nvrhi::rt::AccelStructHandle CreateAccelStruct (const nvrhi::rt::AccelStructDesc& Desc);
 	void BuildBlas (CRenderContext& Context, const SRenderModel& Model, SModelEntry& Entry);
 	void UpdateCompaction (CRenderContext& Context);
 	uint32 EnsureMaterial (const SMaterial* Material, bool& bOutChanged);
@@ -213,6 +227,7 @@ private:
 	void UpdateRasterLighting ();
 
 	rhi::CDevice* Device = nullptr;
+	rhi::CLiveNvrhiObjects* LiveObjects = nullptr;
 	rhi::CPipelineLibrary* Pipelines = nullptr;
 	CTextureManager Textures;
 
@@ -241,9 +256,10 @@ private:
 	rhi::SGpuBuffer AliasBuffer;
 	rhi::SGpuBuffer PortalBuffer;
 
-	rhi::SGpuBuffer Tlas[rhi::MaxFramesInFlight];
-	rhi::SGpuBuffer TlasScratch;
-	rhi::SGpuBuffer BlasScratch;
+	// Built in turn, one per Update: CurrentTlas advances before each build, so frame 1 builds Tlas[1]. Each one doubles
+	// its topLevelMaxInstances, as a new object, before a build of more instances than it holds.
+	nvrhi::rt::AccelStructHandle Tlas[rhi::MaxFramesInFlight];
+	std::vector<nvrhi::rt::InstanceDesc> TlasInstances;   // this frame's, rebuilt by every BuildTlas
 	uint32 CurrentTlas = 0u;
 
 	rhi::SGpuTexture SkyEnvironment;
