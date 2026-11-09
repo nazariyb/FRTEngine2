@@ -990,14 +990,16 @@ std::shared_ptr<const reflect::CDataTree> MakeDeferredTableTree (const SRecordUp
  * frame, the median of 51 edits. Then the 5k-row table of Bench.RowDeferred (table 0, with the 1,000 name references
  * into it) re-analyzed with one row changed: its first frame commits it TagsPending (no TagCount column until the step
  * publishes, never a stale one), the step computes 5,000 rows a slice at a time and publishes them in one follow-up
- * commit; its frames, judged like the table edit's commit, the settle time and frame count printed (median of 11). After
+ * commit; its frames, judged like the table edit's commit, and its settle time judged by a guard, the first frame and
+ * the frame count reported (median of 11). After
  * each settle every computed tag is there and correct (each row its own: the rows hold 0-3 Tags elements) and nothing is
  * TagsPending. The records go to the registry's store as Analyze results would (SAssetRegistryTestAccess::QueueAnalyzed):
  * no file is read, so the frames hold only the main thread's part. About 0.7 s in Release and 3.4 s in Debug (a 10k +
  * 50k-row project, 62 edits, 11 5k-row documents parsed; Debug a fifth of the project and 3 table edits): the gate's
  * 10k column.
  */
-void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudget& AssetFrame, const SBudget& TableFrame, bool bJudge)
+void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudget& AssetFrame, const SBudget& TableFrame, const SBudget& TableSettle,
+	bool bJudge)
 {
 	FRT_TEST_MEMORY_POOL();
 	const query_bench::CBenchTypes types;
@@ -1163,6 +1165,13 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 		FString::Format("(commit or deferred slice + follow-up commit, the slowest frame of each edit, median of {}; worst {:.3f} ms in frame {}; "
 			"first frame {:.3f} ms; settle {:.2f} ms in {} frames; {} compactions)", tableEdits, tableWorst, worstFrame + 1u, GetMedian(firstFrames),
 			GetMedian(tableSettles), GetMedian(tableFrameCounts), tableCompactions).CStr(), bJudge);
+	// The frame above sits at the slice deadline by construction (FrameBudgetMs less the margin), so a slower deferred
+	// step adds frames rather than moving it: the settle time (the sum of the edit's frames) shows it, judged by its
+	// guard; the first frame and the frame count are reported.
+	Check("FiveThousandRowTableSettleMs", GetMedian(tableSettles), TableSettle, "ms",
+		FString::Format("(from the commit to the computed column published, every frame, median of {})", tableEdits).CStr(), bJudge);
+	Check("FiveThousandRowTableFirstFrameMs", GetMedian(firstFrames), SBudget {}, "ms", "(the commit's frame, median)", false);
+	Check("FiveThousandRowTableFrames", GetMedian(tableFrameCounts), SBudget {}, "frames", "(frames until settled, median)", false);
 	registry.ShutDown();
 }
 }
@@ -1174,15 +1183,19 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 // leave room for it. Measured (Release, affinity 0xFFFF, median of 5 processes, the cross-piece fixes, interleaved with
 // 9701bf8 while other builds ran): 1.82 ms at 10k (3.84 before), settle 7.3 ms; at 100k + 500k 1.66 ms quiet (first
 // frames 1.65, worst 1.95), settle 7.1 ms in 7 frames. The guards are twice the figures alone (BenchmarkBudget.h);
-// FRT_PERF_STRICT judges 2 ms.
+// FRT_PERF_STRICT judges 2 ms. The settle time has no §5.11 figure: its Release guard is twice what it measures alone
+// (CCD0: 7.2 ms at 10k, 5.9-6.9 ms at 100k + 500k; 11.3-11.5 ms before the STORE fix); Development measured 9.4-13.4 ms
+// alone and beside a build, and its guard leaves room for the whole suite.
 TEST(RegistryBenchmarkTest, TheDeferredDataEditsFrameByFrameAt10kAssetsAnd50kRows)
 {
-	MeasureDeferredEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.15, 0.25 }, SBudget { 2.0, -1.0, 4.0, 4.0 }, true);
+	MeasureDeferredEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.15, 0.25 }, SBudget { 2.0, -1.0, 4.0, 4.0 },
+		SBudget { -1.0, -1.0, 15.0, 25.0 }, true);
 }
 
 TEST(RegistryBenchmarkTest, DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows)
 {
-	MeasureDeferredEdits(100000u, 500000u, true, SBudget { 2.0, -1.0, 0.3, 0.6 }, SBudget { 2.0, -1.0, 4.0, 4.0 }, true);
+	MeasureDeferredEdits(100000u, 500000u, true, SBudget { 2.0, -1.0, 0.3, 0.6 }, SBudget { 2.0, -1.0, 4.0, 4.0 }, SBudget { -1.0, -1.0, 15.0, 25.0 },
+		true);
 }
 
 TEST(RegistryBenchmarkTest, DISABLED_TheStoreAt1MAssetsAnd5MRows)

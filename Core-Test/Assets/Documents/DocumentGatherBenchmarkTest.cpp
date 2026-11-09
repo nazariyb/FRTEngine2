@@ -4,7 +4,7 @@
 // with parse + tree build, gather and the total printed separately so the share rule can be applied on a miss (parse +
 // tree build over 100 ms/MB: rapidyaml; otherwise the miss is GatherFromTree's). The 5k-row table runs in the normal
 // suite (judged in optimized builds; Debug runs FixtureSize(5000) once and prints); the 50k-row table and the 16-thread
-// run are DISABLED_ and run alone (the orchestrator's gate, FRT_PERF_STRICT=1, Release). The 5k-row Analyze job is the
+// run are DISABLED_ and run alone (the nightly's relative check; FRT_PERF_STRICT=1 in a manual Release run). The 5k-row Analyze job is the
 // whole DocumentImporter Analyze from a file in the OS cache (read + hash, header, parse, upgraders, gather, tree-cache
 // Put), each part printed, judged against §5.11's 150 ms worker. The row type is this file's (CScopedTestTypes), so the
 // suite runs on its own in every configuration: --gtest_filter=DocumentGatherBenchmark.* The row type also holds a struct
@@ -292,4 +292,6 @@ TEST(DocumentGatherBenchmark, DISABLED_SixteenThreadsEachParseAndGatherAFiveThou
 	}
 	std::printf("[d7] 16 threads x 5k rows: wall %.1f ms, aggregate %.1f MB/s, slowest thread %.1f ms = %.1f MB/s (%.1f ms/MB)\n", wallMs,
 		Threads * megabytes / (wallMs / 1000.0), slowest, megabytes / (slowest / 1000.0), slowest / megabytes);
+	ReportFigure("[d7]", "SixteenThreadAggregateMBps", Threads * megabytes / (wallMs / 1000.0), "MB/s", SBudget {}, false, EBetter::Higher);
+	ReportFigure("[d7]", "SixteenThreadSlowestMsPerMb", slowest / megabytes, "ms/MB", SBudget {}, false);
 }

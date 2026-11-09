@@ -19,6 +19,7 @@
 #include <system_error>
 #include <vector>
 
+#include "BenchmarkBudget.h"
 #include "Assets/BuildState.h"
 #include "Assets/KeyWriter.h"
 #include "BuildConfig.h"
@@ -533,11 +534,12 @@ TEST_F(BuildStateTest, AStepTooLargeForARecordKeepsItsFirstDiagnosticsOrIsRefuse
 // correctness alone. The measurements are always recorded (RecordProperty). `FRT.bat verify` runs this
 // inside the whole suite, on whatever else the machine is doing, where a load of 36 ms has been seen
 // against some 20 ms alone: so the test fails on a clear regression - twice a budget - and holds the
-// exact budgets only with FRT_PERF_STRICT=1 (run it alone on a quiet machine).
+// exact budgets only with FRT_PERF_STRICT=1 (run it alone on a quiet machine); FRT_PERF_JUDGE=0 judges neither
+// (BenchmarkBudget.h).
 TEST_F(BuildStateTest, IndexLoadAndAppendStayWithinTheirBudgets)
 {
 	constexpr bool bOptimized = !FRT_BUILD_DEBUG;
-	const bool bStrict = platform::GetEnvironmentValue("FRT_PERF_STRICT").value_or(FString()) == "1";
+	const bool bStrict = bench::IsPerfStrict();
 	const double slack = bStrict ? 1.0 : 2.0;
 	const uint32 count = bOptimized ? 100'000u : 20'000u;
 
@@ -590,7 +592,7 @@ TEST_F(BuildStateTest, IndexLoadAndAppendStayWithinTheirBudgets)
 	RecordProperty("AppendMicroseconds", FString::Format("{:.2f}", appendUs).CStr());
 	RecordProperty("IndexLoadMilliseconds", FString::Format("{:.2f}", loadMs).CStr());
 	RecordProperty("FileBytes", static_cast<int>(std::filesystem::file_size(LogPath)));
-	if (bOptimized)
+	if (bOptimized && bench::IsPerfJudged())
 	{
 		EXPECT_LE(appendUs, 20.0 * slack) << (bStrict ? "the budget" : "twice the budget");
 		EXPECT_LE(loadMs, 50.0 * slack) << (bStrict ? "the budget" : "twice the budget");

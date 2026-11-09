@@ -5,7 +5,8 @@
 // edit. A warm start is a reader's whole start - snapshots read and adopted on a worker, every mount stat-scanned
 // against them, the deltas committed - after a writer's run left Engine.snapshot (an engine-owner registry, as
 // FRT.bat assets scan --engine) and AssetRegistry.snapshot. The 200k-file warm start and the 100k cold scan are
-// DISABLED_ (nightly: --gtest_also_run_disabled_tests), judged by §5.11 under FRT_PERF_STRICT=1 and printed otherwise.
+// DISABLED_ (the nightly runs them, judged against a reference build: Tools/Verify/RelativePerf.py), judged by §5.11
+// under FRT_PERF_STRICT=1 (a manual run alone) and printed otherwise.
 // How a row is judged: ../BenchmarkBudget.h; Debug scales the trees down and prints only.
 #include <gtest/gtest.h>
 

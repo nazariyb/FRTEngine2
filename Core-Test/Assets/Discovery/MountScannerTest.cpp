@@ -1208,8 +1208,9 @@ TEST(MountScannerTest, HashFileStableHashesTheWholeFileOrNothing)
 // machine. The best of three warm scans, every file Unchanged against the first scan's records.
 TEST(MountScannerTest, AWarmScanOf20kFilesStaysWithinItsBudget)
 {
+	namespace bench = frt::assets::bench;
 	constexpr bool bOptimized = !FRT_BUILD_DEBUG;
-	const bool bStrict = frt::assets::bench::IsPerfStrict();
+	const bool bStrict = bench::IsPerfStrict();
 	const double slack = bStrict ? 1.0 : 2.0;
 	const uint32 FolderCount = bOptimized ? 200u : 20u;
 	constexpr uint32 FilesPerFolder = 100u;
@@ -1248,7 +1249,8 @@ TEST(MountScannerTest, AWarmScanOf20kFilesStaysWithinItsBudget)
 		FolderCount + (FolderCount + 19u) / 20u + 1u, pool->GetThreadCount(), best);
 	RecordProperty("Files", static_cast<int>(FolderCount * FilesPerFolder));
 	RecordProperty("WarmScanMilliseconds", FString::Format("{:.2f}", best).CStr());
-	if (bOptimized)
+	bench::ReportFigure("mount", "WarmScan20kFilesMs", best, "ms", bench::SBudget { 60.0, -1.0, 120.0, 120.0 }, true);
+	if (bOptimized && bench::IsPerfJudged())
 	{
 		EXPECT_LE(best, 60.0 * slack) << (bStrict ? "the budget" : "twice the budget");
 	}
