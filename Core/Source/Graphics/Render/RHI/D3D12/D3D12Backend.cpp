@@ -16,6 +16,7 @@
 #include "Window.h"
 #include "Containers/String.h"
 #include "Graphics/Render/RHI/PortConversions.h"
+#include "Graphics/Render/RHI/PortSwitches.h"
 #include "Log/Log.h"
 #include "Platform/Platform.h"
 
@@ -24,6 +25,17 @@ namespace frt::graphics::rhi
 {
 namespace
 {
+// Interim until W11 (brief 4.4, 2.9): W0c's barrier observer, which nvrhi's legacy commit calls with the array it is
+// about to pass to ResourceBarrier. Set only for FRT_PORT_LOG_BARRIERS in replay mode, where those arrays are the
+// barriers CBarrierBatch::Flush has nvrhi emit; the log keeps the calls of its frame.
+void ObserveBarriers (void* /*Context*/, const D3D12_RESOURCE_BARRIER* Barriers, uint32_t Count)
+{
+	if (port::IsBarrierLogRecording())
+	{
+		port::LogEmittedBarriers(Barriers, Count);
+	}
+}
+
 // Adapters in high-performance order, requiring DXR tier 1.1 (inline ray queries). WARP is
 // skipped: it reports ray tracing but is useless for it.
 ComPtr<IDXGIAdapter1> PickAdapter (IDXGIFactory6* Factory)
@@ -483,6 +495,15 @@ void CD3D12Backend::CreateNvrhiDevice ()
 	desc.enableHeapDirectlyIndexed = true;
 	// Legacy barriers, as the renderer has always recorded them (Q1).
 	desc.enableEnhancedBarriers = false;
+	// The barrier log's replay mode reads what nvrhi commits (interim until W11, brief 4.4). The port's switches are read
+	// here, first, so their lines come before nvrhi's device exists; without the log switch, or on the native path,
+	// which logs its own calls, nothing is observed.
+	const port::SPortSwitches& switches = port::GetPortSwitches();
+	if (switches.BarrierLogFrame != 0u && !switches.bNativeBarriers)
+	{
+		desc.barrierObserver = &ObserveBarriers;
+		desc.barrierObserverContext = nullptr;
+	}
 	NvrhiDevice = nvrhi::d3d12::createDevice(desc);
 	if (!NvrhiDevice)
 	{
@@ -636,9 +657,9 @@ void CD3D12Backend::ReleaseBackBuffers ()
 	}
 	if (NvrhiDevice)
 	{
-		// No nvrhi command uses a back buffer yet (the renderer records them natively until W4 and W8), but a command
-		// list's finished submission would hold the wrap it used until this collection. Then the guard holds the last
-		// reference to each wrap, and its sweep releases them.
+		// A frame list's finished submission holds each wrap the frame's barriers replayed into its tracker (W3:
+		// setTextureState keeps a reference until the submission is retired) until this collection; the caller's flush
+		// has waited for the GPU. Then the guard holds the last reference to each wrap, and its sweep releases them.
 		NvrhiDevice->runGarbageCollection();
 		LiveObjects.Sweep();
 	}
@@ -679,8 +700,10 @@ void CD3D12Backend::WrapBackBuffers ()
 		backBuffer.Format = backBuffer.Resource->GetDesc().Format;
 		backBuffer.Width = desc.width;
 		backBuffer.Height = desc.height;
-		// The engine state starts where a buffer the swap chain hands out is: PRESENT, the description's initial state.
-		backBuffer.State = port::ToD3D12States(desc.initialState);
+		// The engine state starts where a buffer the swap chain hands out is: D3D12's PRESENT, the description's initial
+		// state, which is COMMON. The engine names it Common, as the boundary converts the PRESENT the frame's last
+		// transition names, so that one D3D12 state has one engine value (port::GetCreationState).
+		backBuffer.State = port::GetCreationState(desc);
 	}
 }
 

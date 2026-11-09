@@ -101,23 +101,63 @@ private:
 };
 
 
-// Accumulates resource barriers and flushes them in one ResourceBarrier call.
+/**
+ * Every resource state change the engine makes goes through a batch (brief 2.6). Transition records a request
+ * {resource, State, After} and sets the engine state at once, unless the state is already the target: the
+ * exact-equality skip of before. Uav records a UAV barrier, {UnorderedAccess, UnorderedAccess}, or on an
+ * acceleration structure, still an engine buffer until W5, {AccelStructWrite, AccelStructRead}. Flush replays the
+ * requests, in the order recorded, into nvrhi's tracker of the command list and commits them there, so nvrhi emits
+ * the barriers. With FRT_PORT_LOG_BARRIERS on its frame, every request and emitted barrier goes to the barrier log
+ * (RHI/PortSwitches.h).
+ */
 class FRT_CORE_API CBarrierBatch
 {
 public:
+	// Both assert, in Debug and Development, what the engine never asks and the replay could not pass on: a transition
+	// between two states of one D3D12 state (nvrhi's commit emits none), and a transition of a CPU-visible buffer
+	// (nvrhi's tracker ignores its state) or of an acceleration structure's buffer (W3-W4: nvrhi's commit emits no
+	// transition to or from its state). D3D12 allows none of those barriers, so the native path would emit one the debug
+	// layer rejects, while the replay's nothing loses no barrier the GPU needs.
+	void Transition (SGpuTexture& Texture, nvrhi::ResourceStates After);
+	void Transition (SGpuBuffer& Buffer, nvrhi::ResourceStates After);
+	// Interim until W11 (brief 4.13): the call sites still name D3D12 states, converted here bit for bit
+	// (port::ToNvrhiStates), so a state skips or records exactly as it did as a D3D12 state.
 	void Transition (SGpuTexture& Texture, D3D12_RESOURCE_STATES After);
 	void Transition (SGpuBuffer& Buffer, D3D12_RESOURCE_STATES After);
-	void Transition (ID3D12Resource* Resource, D3D12_RESOURCE_STATES Before, D3D12_RESOURCE_STATES After,
-		uint32 Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
+	// Asserts that the texture is in UnorderedAccess: a UAV barrier orders two unordered accesses. One on a texture that
+	// does not exist logs "[rhi] error: ..." in every configuration first: the replay has nothing to pass on, where the
+	// native path emits D3D12's UAV barrier over every UAV access.
 	void Uav (const SGpuTexture& Texture);
+	// Asserts that the buffer is in UnorderedAccess, or in AccelStructRead for an acceleration structure; a buffer that
+	// does not exist is reported as a texture is.
 	void Uav (const SGpuBuffer& Buffer);
-	void Uav (ID3D12Resource* Resource);
-	// One ResourceBarrier call, on the D3D12 list under CommandList until W3 replays the requests into
-	// nvrhi's tracker.
+	// The replay (brief 2.6): each request in the order recorded, a texture's as beginTrackingTextureState(Before) and
+	// setTextureState(After) over every subresource, a buffer's as beginTrackingBufferState(Before) and
+	// setBufferState(After), with a commit first when the request would change a buffer that already has a barrier
+	// pending (nvrhi would OR the two into one), then a last commit. nvrhi writes each commit into the D3D12 list at
+	// once, in one ResourceBarrier call.
+	// Interim until W11: FRT_PORT_NATIVE_BARRIERS=1 keeps the native path, one ResourceBarrier call on the D3D12 list
+	// under CommandList with a barrier per request (a transition of every subresource, as D3D12 states, or a UAV
+	// barrier), the barriers the batch emitted before the states became nvrhi's, exactly.
 	void Flush (nvrhi::ICommandList* CommandList);
 
 private:
-	std::vector<D3D12_RESOURCE_BARRIER> Barriers;
+	struct SRequest
+	{
+		nvrhi::ITexture* Texture = nullptr;          // the resource: a texture or a buffer
+		nvrhi::IBuffer* Buffer = nullptr;
+		nvrhi::ResourceStates Before = nvrhi::ResourceStates::Unknown;
+		nvrhi::ResourceStates After = nvrhi::ResourceStates::Unknown;
+		// Interim until W11: the native path's barrier type. The replay needs only the states.
+		bool bNativeUav = false;
+	};
+
+	void Record (const SRequest& Request);
+	void FlushNative (nvrhi::ICommandList* CommandList);
+
+	std::vector<SRequest> Requests;
+	std::vector<nvrhi::IBuffer*> PendingBuffers;          // the replay's buffers with a barrier pending, per flush
+	std::vector<D3D12_RESOURCE_BARRIER> NativeBarriers;   // the native path's, reused from flush to flush
 };
 
 
@@ -193,13 +233,19 @@ public:
 	// texture's read as R32_FLOAT.
 	static nvrhi::Format GetSrvFormat (const nvrhi::TextureDesc& Desc, const STextureViews& Views);
 
-	// Uploads, recorded where they are called (R22): a batch transition to COPY_DEST, nvrhi's upload copy, a batch
+	// Uploads, recorded where they are called (R22): a batch transition to CopyDest, nvrhi's upload copy, a batch
 	// transition to FinalState, which the object records. nvrhi copies the data into the command list's upload pool
 	// at once, and reuses a chunk of that pool once the GPU has executed the frames that used it (the renderer
 	// replaces the list when the pool has grown large, Q13). Null Data uploads zeros (R23).
 	void UploadBuffer (nvrhi::ICommandList* CommandList, SGpuBuffer& Destination, const void* Data,
-		uint64 Size, uint64 DestinationOffset, D3D12_RESOURCE_STATES FinalState);
+		uint64 Size, uint64 DestinationOffset, nvrhi::ResourceStates FinalState);
 	// MipData holds MipCount mips from mip 0, each in tight rows of 4-byte texels: its row pitch is the mip's width x 4.
+	void UploadTexture (nvrhi::ICommandList* CommandList, SGpuTexture& Destination,
+		const void* const* MipData, uint32 MipCount, nvrhi::ResourceStates FinalState);
+	// Interim until W11, as CBarrierBatch's D3D12 Transition overloads: the call sites' D3D12 final states, converted
+	// bit for bit (port::ToNvrhiStates).
+	void UploadBuffer (nvrhi::ICommandList* CommandList, SGpuBuffer& Destination, const void* Data,
+		uint64 Size, uint64 DestinationOffset, D3D12_RESOURCE_STATES FinalState);
 	void UploadTexture (nvrhi::ICommandList* CommandList, SGpuTexture& Destination,
 		const void* const* MipData, uint32 MipCount, D3D12_RESOURCE_STATES FinalState);
 

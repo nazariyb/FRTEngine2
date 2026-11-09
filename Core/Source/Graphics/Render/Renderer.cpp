@@ -24,6 +24,7 @@
 #include "Graphics/Render/RenderView.h"
 #include "Graphics/Render/RHI/D3D12/D3D12Backend.h"
 #include "Graphics/Render/RHI/PortConversions.h"
+#include "Graphics/Render/RHI/PortSwitches.h"
 #include "Graphics/Render/Scene/GpuScene.h"
 #include "Log/Log.h"
 #include "Platform/Platform.h"
@@ -128,7 +129,8 @@ void ConfigureDumps (CFrameCapture& Capture)
 	}
 }
 
-// One output a pass dump copies: the resource and the state the frame left it in at that point.
+// One output a pass dump copies: the resource and the state the frame left it in at that point, as the D3D12 state
+// FrameCapture takes until W4 (rhi::port::ToD3D12States of the engine's state, brief 4.13).
 struct SDumpTarget
 {
 	FStringLiteral Name;
@@ -138,7 +140,7 @@ struct SDumpTarget
 	SDumpTarget (FStringLiteral InName, const rhi::SGpuTexture* Texture)
 		: Name(InName)
 		, Resource(Texture ? Texture->Resource.Get() : nullptr)
-		, State(Texture ? Texture->State : D3D12_RESOURCE_STATE_COMMON)
+		, State(Texture ? rhi::port::ToD3D12States(Texture->State) : D3D12_RESOURCE_STATE_COMMON)
 	{}
 	SDumpTarget (FStringLiteral InName, ID3D12Resource* InResource, D3D12_RESOURCE_STATES InState)
 		: Name(InName)
@@ -431,6 +433,10 @@ void CRenderer::BeginFrame ()
 
 void CRenderer::BeginRecording ()
 {
+	// FRT_PORT_LOG_BARRIERS (interim until W11): on its frame, counted as FRT_DUMP_FRAME counts, the barrier log
+	// gathers every request and emitted barrier from here to EndFrame's close().
+	rhi::port::BeginBarrierLogFrame(FrameNumber + 1u);
+
 	// The upload trim (Q13), while the list is closed. The old list and its upload pool go through the fence-keyed
 	// queue, so the chunks its last frames copied from live until the GPU is done with those frames; nothing the GPU
 	// sees changes.
@@ -1010,7 +1016,8 @@ void CRenderer::RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGp
 			{
 				std::filesystem::path pfm = request.Path;
 				pfm.replace_extension(".pfm");
-				Capture->Record(GetNativeCommandList(), View.LastHdrForCapture->Resource.Get(), View.LastHdrForCapture->State, pfm);
+				Capture->Record(GetNativeCommandList(), View.LastHdrForCapture->Resource.Get(),
+					rhi::port::ToD3D12States(View.LastHdrForCapture->State), pfm);
 			}
 		}
 		View.CaptureRequests.clear();
@@ -1055,7 +1062,7 @@ void CRenderer::EndFrame ()
 	{
 		std::filesystem::path png = path;
 		png.replace_extension(".png");
-		Capture->Record(GetNativeCommandList(), backBuffer.Resource.Get(), backBuffer.State, png);
+		Capture->Record(GetNativeCommandList(), backBuffer.Resource.Get(), rhi::port::ToD3D12States(backBuffer.State), png);
 	}
 	BackBufferCaptures.clear();
 
@@ -1066,12 +1073,15 @@ void CRenderer::EndFrame ()
 	GpuProfiler.ResolveFrame(GetNativeCommandList());
 	RayCounters.ResolveFrame(GetNativeCommandList());
 
-	// nvrhi's tracker holds nothing (no nvrhi call tracks a state yet), so close() records no barrier
-	// before the D3D12 Close. executeCommandList submits the list, then signals nvrhi's own fence on the
-	// queue, which tells it when the pooled list and allocator are free again.
+	// close() records no barrier before the D3D12 Close: every flush committed what it replayed into
+	// nvrhi's tracker, and no resource the list tracked keeps an initial state for close() to restore
+	// (keepInitialState is false on every one). executeCommandList submits the list, then signals nvrhi's
+	// own fence on the queue, which tells it when the pooled list and allocator are free again.
 	FrameList->close();
 	NativeCommandList.Reset();
 	bCommandListRecording = false;
+	// The frame's last barrier is recorded: the barrier log of FRT_PORT_LOG_BARRIERS's frame is written now.
+	rhi::port::EndBarrierLogFrame();
 	Backend->GetDevice()->executeCommandList(FrameList.Get());
 
 	// A removed device: DRED's report, then an exception (from the backend).

@@ -53,7 +53,9 @@ struct FRT_CORE_API SGpuBuffer
 	ComPtr<ID3D12Resource> Resource;
 	uint64 Size = 0u;                     // the requested size: views and copies cover it; the allocation is AlignUp(Size, 16)
 	uint32 Stride = 0u;
-	D3D12_RESOURCE_STATES State = D3D12_RESOURCE_STATE_COMMON;
+	// The engine's state of the whole buffer, kept across command lists and changed only by CBarrierBatch (brief 2.6):
+	// one nvrhi value per D3D12 state (port::ToNvrhiStates), from the state nvrhi created the buffer in.
+	nvrhi::ResourceStates State = nvrhi::ResourceStates::Common;
 	uint32 Srv = InvalidDescriptorIndex;
 	uint32 Uav = InvalidDescriptorIndex;
 	uint8* Mapped = nullptr;              // CPU-visible buffers: mapped once at creation, never re-mapped
@@ -95,7 +97,9 @@ struct FRT_CORE_API SGpuTexture
 	uint32 Height = 0u;
 	uint16 DepthOrArraySize = 1u;
 	uint16 MipLevels = 1u;
-	D3D12_RESOURCE_STATES State = D3D12_RESOURCE_STATE_COMMON;
+	// The engine's state of every subresource at once, kept across command lists and changed only by CBarrierBatch
+	// (brief 2.6): one nvrhi value per D3D12 state (port::ToNvrhiStates), from the state nvrhi created the texture in.
+	nvrhi::ResourceStates State = nvrhi::ResourceStates::Common;
 	uint32 Srv = InvalidDescriptorIndex;
 	uint32 Uav = InvalidDescriptorIndex;                 // mip 0
 	uint32 MipUavs[MaxTextureMips] = {

@@ -115,7 +115,7 @@ bool InvertRays (const SCameraRays& Rays, DirectX::XMFLOAT3& Row0, DirectX::XMFL
 // (e.g. the path tracer leaves its targets in NON_PIXEL | PIXEL); avoid a pointless barrier.
 void MakeComputeReadable (rhi::CBarrierBatch& Barriers, rhi::SGpuTexture& Texture)
 {
-	if ((Texture.State & D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) == 0u)
+	if ((Texture.State & nvrhi::ResourceStates::NonPixelShaderResource) == 0u)
 	{
 		Barriers.Transition(Texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	}

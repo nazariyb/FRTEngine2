@@ -35,36 +35,81 @@ constexpr SFormatRow kTextureFormats[] = {
 	{ DXGI_FORMAT_R32_TYPELESS, nvrhi::Format::D32, true },   // the depth targets: a D32 DSV and an R32_FLOAT SRV
 };
 
-struct SStateRow
-{
-	D3D12_RESOURCE_STATES D3d12;
-	nvrhi::ResourceStates State;
+// The conversion at the boundary is exact both ways on every state the engine uses (brief 4.4), checked here at
+// compile time. These are the D3D12 states that every CBarrierBatch::Transition and CDevice::Upload* call site, every
+// STextureDesc::InitialState and every creation state the engine records name, alone or combined as written there.
+constexpr D3D12_RESOURCE_STATES kEngineStates[] = {
+	D3D12_RESOURCE_STATE_COMMON,                       // the default heap's creation state; PRESENT is the same value
+	D3D12_RESOURCE_STATE_PRESENT,
+	D3D12_RESOURCE_STATE_RENDER_TARGET,
+	D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+	D3D12_RESOURCE_STATE_DEPTH_WRITE,
+	D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+	D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+	D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+	D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+	D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE,
+	D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDEX_BUFFER,
+	D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+	D3D12_RESOURCE_STATE_COPY_DEST,                    // also the readback heap's creation state
+	D3D12_RESOURCE_STATE_COPY_SOURCE,
+	D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,   // an acceleration structure's creation state
+	D3D12_RESOURCE_STATE_GENERIC_READ,                 // the upload heap's creation state
 };
 
-// Each D3D12 state bit and the nvrhi state nvrhi converts back to exactly that bit (d3d12-constants.cpp:243-276).
-constexpr SStateRow kStates[] = {
-	{ D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, nvrhi::ResourceStates::VertexBuffer },
-	{ D3D12_RESOURCE_STATE_INDEX_BUFFER, nvrhi::ResourceStates::IndexBuffer },
-	{ D3D12_RESOURCE_STATE_RENDER_TARGET, nvrhi::ResourceStates::RenderTarget },
-	{ D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nvrhi::ResourceStates::UnorderedAccess },
-	{ D3D12_RESOURCE_STATE_DEPTH_WRITE, nvrhi::ResourceStates::DepthWrite },
-	{ D3D12_RESOURCE_STATE_DEPTH_READ, nvrhi::ResourceStates::DepthRead },
-	{ D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nvrhi::ResourceStates::NonPixelShaderResource },
-	{ D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nvrhi::ResourceStates::PixelShaderResource },
-	{ D3D12_RESOURCE_STATE_STREAM_OUT, nvrhi::ResourceStates::StreamOut },
-	{ D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT, nvrhi::ResourceStates::IndirectArgument },
-	{ D3D12_RESOURCE_STATE_COPY_DEST, nvrhi::ResourceStates::CopyDest },
-	{ D3D12_RESOURCE_STATE_COPY_SOURCE, nvrhi::ResourceStates::CopySource },
-	{ D3D12_RESOURCE_STATE_RESOLVE_DEST, nvrhi::ResourceStates::ResolveDest },
-	{ D3D12_RESOURCE_STATE_RESOLVE_SOURCE, nvrhi::ResourceStates::ResolveSource },
-	{ D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, nvrhi::ResourceStates::AccelStructRead },
-	{ D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE, nvrhi::ResourceStates::ShadingRateSurface },
-};
+constexpr uint32 Bits (nvrhi::ResourceStates States) { return static_cast<uint32>(States); }
 
-bool Has (nvrhi::ResourceStates States, nvrhi::ResourceStates Bit)
+// Both ways: D3D12 to nvrhi and back is the identity, and so is nvrhi to D3D12 and back on the nvrhi states that
+// come from the engine's D3D12 states; two D3D12 states are equal exactly when their nvrhi states are, so the
+// exact-equality skip in CBarrierBatch::Transition decides as it did on D3D12 states; and a state holds
+// NON_PIXEL_SHADER_RESOURCE exactly when its nvrhi state holds NonPixelShaderResource (Denoiser.cpp's test).
+constexpr bool IsExactOnEngineStates ()
 {
-	return (States & Bit) != nvrhi::ResourceStates::Unknown;
+	for (const D3D12_RESOURCE_STATES state : kEngineStates)
+	{
+		const nvrhi::ResourceStates converted = ToNvrhiStates(state);
+		if (ToD3D12States(converted) != state || ToNvrhiStates(ToD3D12States(converted)) != converted)
+		{
+			return false;
+		}
+		const bool bNonPixel = (static_cast<uint32>(state) & static_cast<uint32>(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)) != 0u;
+		if (bNonPixel != ((Bits(converted) & Bits(nvrhi::ResourceStates::NonPixelShaderResource)) != 0u))
+		{
+			return false;
+		}
+		for (const D3D12_RESOURCE_STATES other : kEngineStates)
+		{
+			if ((state == other) != (converted == ToNvrhiStates(other)))
+			{
+				return false;
+			}
+		}
+	}
+	// Every bit nvrhi can express on its own, too.
+	for (const detail::SStateBit& bit : detail::kD3d12StateBits)
+	{
+		const D3D12_RESOURCE_STATES state = static_cast<D3D12_RESOURCE_STATES>(bit.D3d12);
+		if (Bits(ToNvrhiStates(state)) != bit.Nvrhi || ToD3D12States(ToNvrhiStates(state)) != state)
+		{
+			return false;
+		}
+	}
+	return true;
 }
+static_assert(IsExactOnEngineStates(), "the D3D12 and nvrhi resource states the engine uses must convert exactly both ways");
+
+// The values brief 4.4 and 2.6 name: NPSR | PSR is ShaderResource (nvrhi.h:358-360); COMMON and PRESENT are Common;
+// the batch's own states (UploadBuffer's CopyDest, a UAV barrier's UnorderedAccess and, on an acceleration structure
+// still an engine buffer, AccelStructWrite to AccelStructRead) are those of the D3D12 states they stand for.
+static_assert(ToNvrhiStates(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
+	== nvrhi::ResourceStates::ShaderResource);
+static_assert(ToNvrhiStates(D3D12_RESOURCE_STATE_COMMON) == nvrhi::ResourceStates::Common);
+static_assert(ToNvrhiStates(D3D12_RESOURCE_STATE_PRESENT) == nvrhi::ResourceStates::Common);
+static_assert(ToD3D12States(nvrhi::ResourceStates::Present) == D3D12_RESOURCE_STATE_PRESENT);
+static_assert(ToNvrhiStates(D3D12_RESOURCE_STATE_COPY_DEST) == nvrhi::ResourceStates::CopyDest);
+static_assert(ToNvrhiStates(D3D12_RESOURCE_STATE_UNORDERED_ACCESS) == nvrhi::ResourceStates::UnorderedAccess);
+static_assert(ToNvrhiStates(D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE) == nvrhi::ResourceStates::AccelStructRead);
+static_assert(ToD3D12States(nvrhi::ResourceStates::AccelStructWrite) == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
 }
 
 
@@ -101,62 +146,6 @@ nvrhi::Format ToNvrhiViewFormat (DXGI_FORMAT Format)
 	}
 	frt_assert(false);
 	return nvrhi::Format::UNKNOWN;
-}
-
-nvrhi::ResourceStates ToNvrhiStates (D3D12_RESOURCE_STATES States)
-{
-	if (States == D3D12_RESOURCE_STATE_COMMON)
-	{
-		return nvrhi::ResourceStates::Common;
-	}
-	nvrhi::ResourceStates result = nvrhi::ResourceStates::Unknown;
-	uint32 remaining = static_cast<uint32>(States);
-	for (const SStateRow& row : kStates)
-	{
-		if ((States & row.D3d12) == row.D3d12)
-		{
-			result = result | row.State;
-			remaining &= ~static_cast<uint32>(row.D3d12);
-		}
-	}
-	frt_assert(remaining == 0u);   // a state nvrhi cannot express (video, predication aside from indirect argument)
-	return result;
-}
-
-D3D12_RESOURCE_STATES ToD3D12States (nvrhi::ResourceStates States)
-{
-	using EStates = nvrhi::ResourceStates;
-	if (States == EStates::Common)
-	{
-		return D3D12_RESOURCE_STATE_COMMON;
-	}
-	D3D12_RESOURCE_STATES result = D3D12_RESOURCE_STATE_COMMON;
-	if (Has(States, EStates::ConstantBuffer)) { result |= D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER; }
-	if (Has(States, EStates::VertexBuffer)) { result |= D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER; }
-	if (Has(States, EStates::IndexBuffer)) { result |= D3D12_RESOURCE_STATE_INDEX_BUFFER; }
-	if (Has(States, EStates::IndirectArgument)) { result |= D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT; }
-	if (Has(States, EStates::PixelShaderResource)) { result |= D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE; }
-	if (Has(States, EStates::NonPixelShaderResource)) { result |= D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE; }
-	if (Has(States, EStates::UnorderedAccess)) { result |= D3D12_RESOURCE_STATE_UNORDERED_ACCESS; }
-	if (Has(States, EStates::RenderTarget)) { result |= D3D12_RESOURCE_STATE_RENDER_TARGET; }
-	if (Has(States, EStates::DepthWrite)) { result |= D3D12_RESOURCE_STATE_DEPTH_WRITE; }
-	if (Has(States, EStates::DepthRead)) { result |= D3D12_RESOURCE_STATE_DEPTH_READ; }
-	if (Has(States, EStates::StreamOut)) { result |= D3D12_RESOURCE_STATE_STREAM_OUT; }
-	if (Has(States, EStates::CopyDest)) { result |= D3D12_RESOURCE_STATE_COPY_DEST; }
-	if (Has(States, EStates::CopySource)) { result |= D3D12_RESOURCE_STATE_COPY_SOURCE; }
-	if (Has(States, EStates::ResolveDest)) { result |= D3D12_RESOURCE_STATE_RESOLVE_DEST; }
-	if (Has(States, EStates::ResolveSource)) { result |= D3D12_RESOURCE_STATE_RESOLVE_SOURCE; }
-	if (Has(States, EStates::Present)) { result |= D3D12_RESOURCE_STATE_PRESENT; }
-	if (Has(States, EStates::AccelStructRead)) { result |= D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE; }
-	if (Has(States, EStates::AccelStructWrite)) { result |= D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE; }
-	if (Has(States, EStates::AccelStructBuildInput)) { result |= D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE; }
-	if (Has(States, EStates::AccelStructBuildBlas)) { result |= D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE; }
-	if (Has(States, EStates::ShadingRateSurface)) { result |= D3D12_RESOURCE_STATE_SHADING_RATE_SOURCE; }
-	if (Has(States, EStates::OpacityMicromapBuildInput)) { result |= D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE; }
-	if (Has(States, EStates::OpacityMicromapWrite)) { result |= D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE; }
-	if (Has(States, EStates::ConvertCoopVecMatrixInput)) { result |= D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE; }
-	if (Has(States, EStates::ConvertCoopVecMatrixOutput)) { result |= D3D12_RESOURCE_STATE_UNORDERED_ACCESS; }
-	return result;
 }
 
 DXGI_FORMAT ToDxgiViewFormat (nvrhi::Format Format)
@@ -275,26 +264,26 @@ nvrhi::BufferDesc ToNvrhiBufferDesc (const SBufferDesc& Desc, SBufferViews& OutV
 	return out;
 }
 
-D3D12_RESOURCE_STATES GetCreationState (const nvrhi::TextureDesc& Desc)
+nvrhi::ResourceStates GetCreationState (const nvrhi::TextureDesc& Desc)
 {
-	return ToD3D12States(Desc.initialState);
+	// The texture's own initial state for every texture the engine creates (its D3D12 initial state converted, which
+	// the round trip gives back); the back buffers' Present becomes Common.
+	return ToNvrhiStates(ToD3D12States(Desc.initialState));
 }
 
-D3D12_RESOURCE_STATES GetCreationState (const nvrhi::BufferDesc& Desc)
+nvrhi::ResourceStates GetCreationState (const nvrhi::BufferDesc& Desc)
 {
 	switch (Desc.cpuAccess)
 	{
 		case nvrhi::CpuAccessMode::Read:
 			frt_assert(Desc.initialState != nvrhi::ResourceStates::ResolveDest);   // nvrhi's custom readback heap
-			return D3D12_RESOURCE_STATE_COPY_DEST;
+			return ToNvrhiStates(D3D12_RESOURCE_STATE_COPY_DEST);
 		case nvrhi::CpuAccessMode::Write:
-			return D3D12_RESOURCE_STATE_GENERIC_READ;
+			return ToNvrhiStates(D3D12_RESOURCE_STATE_GENERIC_READ);
 		case nvrhi::CpuAccessMode::None:
 		default:
-		{
-			const D3D12_RESOURCE_STATES state = ToD3D12States(Desc.initialState);
-			return state == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE ? state : D3D12_RESOURCE_STATE_COMMON;
-		}
+			return ToNvrhiStates(ToD3D12States(Desc.initialState) == D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE
+				? D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE : D3D12_RESOURCE_STATE_COMMON);
 	}
 }
 
