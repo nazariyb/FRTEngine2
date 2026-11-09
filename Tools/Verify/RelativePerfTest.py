@@ -598,6 +598,28 @@ class Reference(unittest.TestCase):
         (self.repo / 'b').write_text('changed', encoding='utf-8')
         self.assertTrue(rp.is_dirty(self.repo))
 
+    def test_the_stale_tip_warning_goes_by_the_sources_times(self):
+        # Built after its sources were written, then committed (and a commit touching no source): the executable holds
+        # the tip, though it is older than the newest commit - no warning.
+        old = time.time() - 3600.0
+        for name in ('a.cpp', 'b.h'):
+            (self.repo / name).write_text(name, encoding='utf-8')
+            os.utime(self.repo / name, (old, old))
+        exe = self.root / 'Core-Test.exe'
+        exe.write_bytes(b'x')
+        os.utime(exe, (old + 60.0, old + 60.0))
+        self.git('add', 'a.cpp', 'b.h')
+        self.git('commit', '-q', '-m', 'sources')
+        self.commit('notes.txt')
+        self.assertIsNone(rp.stale_tip_warning(exe, self.repo))
+        # A source written after the build (a checkout, an edit): warned, by name.
+        (self.repo / 'b.h').write_text('changed', encoding='utf-8')
+        self.assertIn('b.h', rp.stale_tip_warning(exe, self.repo) or '')
+        os.utime(self.repo / 'b.h', (old, old))
+        (self.repo / 'Fresh.cpp').write_text('int x;', encoding='utf-8')    # untracked, Premake's globs build it
+        self.assertIn('Fresh.cpp', rp.stale_tip_warning(exe, self.repo) or '')
+        self.assertIsNone(rp.stale_tip_warning(self.root / 'missing.exe', self.repo))
+
     def test_the_reference_tree_repairs_itself(self):
         a = self.commit('a')
         b = self.commit('b')
@@ -701,6 +723,78 @@ class MachineAndLocks(unittest.TestCase):
             code = rp.main(['--rejudge', str(Path(tempfile.gettempdir()) / 'no-such-results-file.json')])
         self.assertEqual(code, 2)
         self.assertTrue(out.getvalue().strip().splitlines()[-1].startswith('not judged: FileNotFoundError'))
+
+
+class ProcessTree(unittest.TestCase):
+    """The quiet check's foreign processes, from an injected process table [(pid, parent pid, name)] and creation
+    times: the driver's own tree (FRT.bat's premake5.exe above it under FRT.bat verify --nightly, the Core-Test
+    processes below it) is never foreign."""
+
+    # explorer > cmd (FRT.bat) > premake5 > cmd > python (Verify.py) > python (the driver, 50); another session's
+    # FRT.bat build beside it; the System processes.
+    TABLE = [(0, 0, '[System Process]'), (4, 0, 'System'), (1, 4, 'explorer.exe'), (10, 1, 'cmd.exe'), (20, 10, 'premake5.exe'),
+             (30, 20, 'cmd.exe'), (40, 30, 'python.exe'), (50, 40, 'python.exe'), (60, 1, 'premake5.exe'), (61, 60, 'cl.exe')]
+
+    def test_an_ancestor_premake5_is_not_foreign_and_an_unrelated_one_is(self):
+        self.assertEqual(rp.ancestors(self.TABLE, 50, None), [40, 30, 20, 10, 1, 4, 0])
+        self.assertEqual(rp.foreign_processes(50, self.TABLE, None), ['cl.exe', 'premake5.exe'])
+        alone = [row for row in self.TABLE if row[0] not in (60, 61)]
+        self.assertEqual(rp.foreign_processes(50, alone, None), [])
+        # Seen from the other session's premake5, the driver's ancestors are the foreign ones.
+        self.assertEqual(rp.foreign_processes(61, self.TABLE, None), ['premake5.exe'])
+
+    def test_the_processes_the_driver_starts_are_its_own(self):
+        table = self.TABLE + [(70, 50, 'Core-Test.exe'), (71, 70, 'link.exe'), (72, 40, 'Core-Test-Development-Default.exe')]
+        self.assertEqual(rp.own_process_tree(table, 50, None), {0, 1, 4, 10, 20, 30, 40, 50, 70, 71})
+        # 72 is Verify.py's other child, not the driver's: an ancestor's other descendants stay foreign.
+        self.assertEqual(rp.foreign_processes(50, table, None), ['Core-Test-Development-Default.exe', 'cl.exe', 'premake5.exe'])
+
+    def test_a_reused_pid_is_not_an_ancestor_or_a_child(self):
+        # The driver's parent is gone and its PID now belongs to another session's premake5, created after the driver.
+        table = [(1, 0, 'explorer.exe'), (40, 1, 'premake5.exe'), (50, 40, 'python.exe')]
+        self.assertEqual(rp.foreign_processes(50, table, {1: 10, 40: 900, 50: 500}.get), ['premake5.exe'])
+        self.assertEqual(rp.foreign_processes(50, table, {1: 10, 40: 400, 50: 500}.get), [])
+        self.assertEqual(rp.ancestors(table, 50, {1: 10, 40: 400, 50: 500}.get), [40, 1])    # 0 is not in the table: gone
+        # An unknown time is trusted; the youngest known time below still bounds the processes above it.
+        self.assertEqual(rp.foreign_processes(50, table, {1: 10, 50: 500}.get), [])
+        deeper = [(1, 0, 'explorer.exe'), (30, 1, 'premake5.exe'), (40, 30, 'cmd.exe'), (50, 40, 'python.exe')]
+        self.assertEqual(rp.ancestors(deeper, 50, {1: 10, 30: 700, 50: 500}.get), [40])
+        self.assertEqual(rp.foreign_processes(50, deeper, {1: 10, 30: 700, 50: 500}.get), ['premake5.exe'])
+        # A "child" older than the driver had an earlier process with the driver's PID as its parent.
+        children = table + [(55, 50, 'cl.exe'), (56, 50, 'Core-Test.exe')]
+        self.assertEqual(rp.foreign_processes(50, children, {1: 10, 40: 400, 50: 500, 55: 100, 56: 600}.get), ['cl.exe'])
+
+    def test_a_cycle_in_the_parent_pids_ends(self):
+        cycle = [(50, 40, 'python.exe'), (40, 30, 'premake5.exe'), (30, 50, 'cmd.exe'), (99, 99, 'premake5.exe')]
+        self.assertEqual(rp.ancestors(cycle, 50, None), [40, 30])
+        self.assertEqual(rp.own_process_tree(cycle, 50, None), {30, 40, 50})
+        self.assertEqual(rp.foreign_processes(50, cycle, None), ['premake5.exe'])
+        self.assertEqual(rp.own_process_tree(cycle, 99, None), {99})
+        self.assertEqual(rp.ancestors([(50, 50, 'python.exe')], 50, None), [])
+
+    def test_the_lock_held_check_tells_another_driver_from_the_caller(self):
+        own = {50, 40, 20}
+        driver = json.dumps({'pid': 77, 'since': '2026-11-09T12:00:00', 'what': 'RelativePerf.py timing run from P:/x'})
+        self.assertTrue(rp.another_drivers_lock(driver, own))
+        self.assertFalse(rp.another_drivers_lock(driver.replace('77', '40'), own))    # an ancestor took it: the caller
+        self.assertFalse(rp.another_drivers_lock('asset-manager session (nightly e2e) pid 275564 2026-11-09T11:32:45', own))
+        self.assertFalse(rp.another_drivers_lock('nvrhi-port session; W4 tooling; 2026-11-09T13:06:03', own))
+        self.assertFalse(rp.another_drivers_lock(json.dumps({'pid': 77, 'what': 'someone else'}), own))
+        self.assertFalse(rp.another_drivers_lock(None, own))
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Toolhelp and GetProcessTimes')
+    def test_this_process_tree_live(self):
+        table = rp.process_list()
+        self.assertTrue(table)
+        self.assertIsNotNone(rp.process_created(os.getpid()))
+        own = rp.own_process_tree(table, os.getpid())
+        self.assertIn(os.getppid(), own)    # the parent was created before this process
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], creationflags=rp._no_window())
+        try:
+            self.assertIn(child.pid, rp.own_process_tree(rp.process_list(), os.getpid()))
+        finally:
+            child.kill()
+            child.wait()
 
 
 class CpuSets(unittest.TestCase):

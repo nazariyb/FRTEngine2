@@ -29,7 +29,7 @@ Local/Design/Verify/Relative-Perf-Checks.md (not tracked).
                   FRT.bat generate, then MSBuild of the Core-Test target in Release); runs in the tree above it
   --ref-exe=<e>   a prebuilt reference Core-Test.exe, run in the tree above it: no checkout, no build
   --no-build-tip  the tip is built already (Verify has just built Release); warns when the executable is older than
-                  the newest commit or the newest changed source
+                  a source file of its tree (by modification time, as MSBuild sees it; not the newest commit's time)
   --lock-held     the caller holds Local/GpuRun.lock (Verify's nightly); alone, the driver takes it itself
   --out=<dir>     logs, figures and results (default Local/Verify/RelativePerf/<timestamp>)
   --aa            A/A self-test: the reference is the tip's own executable and tree; prints a calibration block and
@@ -51,7 +51,8 @@ MSBuild.
 Locks, always in this order: Local/GpuRun.lock (the machine, shared with every session's GPU and timing runs; its
 modification time refreshed every five minutes while held, as the other sessions' GpuRun.py expects), then
 Local/PerfRef/Run.lock (the reference tree). Verify's nightly holds GpuRun.lock already (--lock-held: the driver
-checks that it exists and takes it when it does not), so it takes Run.lock once; with the order kept, another driver
+checks that it exists and takes it when it does not, or when it is another driver's for a process outside its own
+tree, see below), so it takes Run.lock once; with the order kept, another driver
 holds Run.lock without the machine only while it builds (LOCK_WAIT). Alone, the driver builds the reference under
 Run.lock, releases it, takes GpuRun.lock, then Run.lock again and prepares the reference once more before measuring
 (a cache hit: a checkout and a copy, which also restores the tree if another driver moved it meanwhile).
@@ -62,8 +63,10 @@ it is judged here; memory keeps its guard), FRT_PERF_FIGURES=<a file per run> (B
 figure), a new FRT_USER_DATA_DIR per process, and without FRT_PERF_STRICT, FRT_ENGINE_DIR or GTEST_*. A reference that
 predates the figure file is read from gtest's JSON properties, joined to the tip's figure names (LEGACY_ALIASES); units,
 directions and which figures are gated always come from the tip. Before each pair it waits until the pinned CPUs are
-quiet (QUIET_BUSY) and no build, Core-Test, AssetTool, editor or launcher of anyone else runs (FOREIGN_PROCESSES); a
-pair during which such a process appeared is run again; past BUSY_BUDGET of waiting it gives up ("machine busy").
+quiet (QUIET_BUSY) and no build, Core-Test, AssetTool, editor or launcher of anyone else runs (FOREIGN_PROCESSES:
+any outside its own process tree - its ancestors, FRT.bat's premake5.exe and Verify.py among them, and the processes
+it starts - told apart by parent PID and creation time); a pair during which such a process appeared is run again;
+past BUSY_BUDGET of waiting it gives up ("machine busy").
 Round 1 runs every test once per side, the heavy ones last, after a short settle after the builds. Each test's cost
 then sets its screening pairs (SCREENING_PAIRS) and the confirmation pairs a flagged gated figure gets
 (CONFIRMATION_PAIRS); the first side alternates per round and test, so every test sees ABBA order. No run outlives the
@@ -1134,10 +1137,93 @@ def process_list():
     return processes
 
 
-def foreign_processes(own=()):
-    """The names of the builds, tests and engine processes of others running now (FOREIGN_PROCESSES)."""
-    own = set(own)
-    return sorted({name for pid, _, name in process_list() if pid not in own and FOREIGN_PROCESSES.match(name)})
+def process_created(pid):
+    """A process's creation time (100 ns units since 1601, GetProcessTimes), or None when it cannot be read (gone,
+    protected, the system's own processes, not Windows)."""
+    if sys.platform != 'win32' or pid <= 0:
+        return None
+    kernel = ctypes.windll.kernel32
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel.OpenProcess(0x1000, False, pid)    # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        created, exited, in_kernel, in_user = (ctypes.c_ulonglong(0) for _ in range(4))
+        if not kernel.GetProcessTimes(ctypes.c_void_p(handle), ctypes.byref(created), ctypes.byref(exited), ctypes.byref(in_kernel),
+                                      ctypes.byref(in_user)):
+            return None
+        return created.value or None
+    finally:
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+
+
+def ancestors(table, pid, created=process_created):
+    """The PIDs above process Pid in a process table [(pid, parent pid, name)], its parent first: under FRT.bat
+    verify, Verify.py, the shell premake5.exe started it with, premake5.exe itself (FRT.bat), and the shells above.
+    Created(pid) gives a creation time or None (unknown, trusted). A real ancestor is older than every process below
+    it: a recorded parent created after the youngest known process below it is another process that took a dead
+    parent's PID, and the chain ends there. A cycle in the recorded parents ends it too."""
+    parent_of = {p: parent for p, parent, _ in table}
+    chain, seen = [], {pid}
+    bound = created(pid) if created else None
+    child = pid
+    while True:
+        parent = parent_of.get(child)
+        if parent is None or parent in seen or parent not in parent_of:    # a cycle, or a parent that is gone
+            return chain
+        born = created(parent) if created else None
+        if born is not None and bound is not None and born > bound:
+            return chain
+        chain.append(parent)
+        seen.add(parent)
+        child, bound = parent, (born if born is not None else bound)
+
+
+def own_process_tree(table, pid, created=process_created):
+    """The PIDs of process Pid's own tree in a process table [(pid, parent pid, name)]: Pid, its ancestors (see
+    ancestors) and its descendants. A recorded child created before its parent took the PID of an earlier process and
+    is not one; unknown creation times are trusted; a cycle in the recorded parents ends the walk."""
+    own = {pid, *ancestors(table, pid, created)}
+    children = {}
+    for p, parent, _ in table:
+        if p != parent:
+            children.setdefault(parent, []).append(p)
+    stack = [(pid, created(pid) if created else None)]
+    while stack:
+        parent, born = stack.pop()
+        for child in children.get(parent, ()):
+            if child in own:
+                continue
+            child_born = created(child) if created else None
+            if child_born is not None and born is not None and child_born < born:
+                continue
+            own.add(child)
+            stack.append((child, child_born if child_born is not None else born))
+    return own
+
+
+def foreign_processes(pid=None, table=None, created=process_created):
+    """The names of the builds, tests and engine processes of others running now (FOREIGN_PROCESSES): those outside
+    the own process tree (own_process_tree) of Pid (default: this driver), read from one snapshot (Table, default
+    process_list()). The driver's ancestors are never foreign - under FRT.bat verify --nightly, FRT.bat's
+    premake5.exe waits for Verify.py, which waits for the driver, for the whole run - nor are the processes it starts.
+    Another session's premake5, cl, link, lib, Core-Test and the rest are."""
+    table = process_list() if table is None else table
+    own = own_process_tree(table, os.getpid() if pid is None else pid, created)
+    return sorted({name for p, _, name in table if p not in own and FOREIGN_PROCESSES.match(name)})
+
+
+def another_drivers_lock(line, own):
+    """Whether GpuRun.lock's Line is another RelativePerf.py driver's (its JSON names its PID; for GpuRun.lock its
+    'what' starts with RelativePerf.py) for a PID outside Own, this driver's own process tree: then --lock-held's
+    caller cannot hold it - another driver is measuring, or one died holding it. Any other line (GpuRun.py's text, a
+    session's own) is taken for the caller's, as --lock-held says."""
+    try:
+        data = json.loads(line)
+    except (TypeError, ValueError):
+        return False
+    return (isinstance(data, dict) and isinstance(data.get('pid'), int) and str(data.get('what', '')).startswith('RelativePerf.py')
+            and data['pid'] not in own)
 
 
 def pid_alive(pid):
@@ -1301,15 +1387,15 @@ class Lock:
                 time.sleep(0.5)
 
 
-def lock_holder(path):
-    """The first line of a lock file, or None when there is none."""
+def lock_holder(path, limit=200):
+    """The first line of a lock file (cut at Limit characters), or None when there is none."""
     try:
         text = Path(path).read_text(encoding='utf-8', errors='replace').strip()
     except FileNotFoundError:
         return None
     except OSError:
         return '(unreadable)'
-    return text.splitlines()[0][:200] if text else '(empty)'
+    return text.splitlines()[0][:limit] if text else '(empty)'
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -1471,25 +1557,27 @@ def prepare_reference(sha, tip_tree, main_root, out, env, flaky, deadline, say):
 
 
 def stale_tip_warning(exe, tree):
-    """A warning when the tip's executable is older than the newest commit or the newest changed source of its tree."""
+    """A warning when the tip's executable is older than a source file of its tree (SOURCE_SUFFIXES, tracked or
+    untracked and not ignored), by modification time as MSBuild sees it: a checkout writes the files it changes with
+    the time of the checkout. Not the newest commit's time: FRT.bat verify --nightly builds Release just before, and
+    after a commit made once its Release build was done, or one that touched no source, MSBuild links nothing new and
+    the executable, which holds the tip, stays older than the commit."""
     try:
         built = Path(exe).stat().st_mtime
     except OSError:
         return None
-    newest = float(git(tree, 'log', '-1', '--format=%ct', check=False) or 0)
-    changed = ''
-    for line in (git(tree, 'status', '--porcelain', check=False) or '').splitlines():
-        path = Path(tree) / line[3:].split(' -> ')[-1].strip().strip('"')
-        if path.suffix.lower() not in ('.h', '.hpp', '.cpp', '.inl', '.c', '.lua'):
+    newest, changed = 0.0, ''
+    for name in (git(tree, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', check=False) or '').split('\0'):
+        if Path(name).suffix.lower() not in SOURCE_SUFFIXES:
             continue
         try:
-            if path.is_file() and path.stat().st_mtime > newest:
-                newest, changed = path.stat().st_mtime, line[3:].strip()
+            modified = (Path(tree) / name).stat().st_mtime
         except OSError:
-            continue
+            continue    # deleted and not yet committed
+        if modified > newest:
+            newest, changed = modified, name
     if built < newest:
-        return (f'{exe} is older than ' + (f'the changed {changed}' if changed else 'the newest commit') +
-                ': it may not hold what is judged (build Release first, or drop --no-build-tip)')
+        return f'{exe} is older than {changed}: it may not hold what is judged (build Release first, or drop --no-build-tip)'
     return None
 
 
@@ -1584,7 +1672,7 @@ class Machine:
         runs. The load seen: busy share, busiest CPU, seconds waited, quiet or not, the foreign processes."""
         start = time.monotonic()
         while True:
-            foreign = foreign_processes([os.getpid()])
+            foreign = foreign_processes()
             mean, peak = busy_share(self.mask)
             waited = time.monotonic() - start
             quiet = not foreign and mean <= QUIET_BUSY
@@ -1607,7 +1695,7 @@ class Machine:
             runs = {}
             for side in (first, 'tip' if first == 'ref' else 'ref'):
                 runs[side] = self.run(side, ref_test or test if side == 'ref' else test, names_hint)
-            foreign = foreign_processes([os.getpid()])
+            foreign = foreign_processes()
             info = {'before': before, 'after_foreign': foreign, 'attempt': attempt, 'busy': bool(foreign) or not before['quiet']}
             kept = (runs['ref'], runs['tip'], info)
             if info['busy'] and attempt < PAIR_ATTEMPTS and self.busy_seconds < self.busy_budget:
@@ -1712,10 +1800,15 @@ def main(argv=None):
         print(f'[perf] tip {tip_describe}: {tip_exe}')
         print(f'[perf] ref {ref_sha[:10]} ({why})')
         print(f'[perf] CPU set {cpus}; output {out}')
+        table = process_list()
+        exe_names = {p: name for p, _, name in table}
+        above = [exe_names.get(p, '?') for p in ancestors(table, os.getpid())]
+        if above:
+            print('[perf] never foreign, its own process tree: this driver < ' + ' < '.join(above[:8]) + (' < ...' if len(above) > 8 else ''))
         if options.plan:
             mean, peak = busy_share(mask, 1.0)
             print(f'[perf] load now on that set: {100 * mean:.0f}% (busiest CPU {100 * peak:.0f}%); foreign processes: '
-                  f'{", ".join(foreign_processes([os.getpid()])) or "none"}')
+                  f'{", ".join(foreign_processes()) or "none"}')
             if tip_exe.exists():
                 env = base_environment(Path(os.environ.get('TEMP', '.')) / 'frt-relative-perf-plan')
                 tests = Machine({'tip': (tip_exe, tip_tree)}, out, env, None).list_tests('tip', gtest_filter)
@@ -1767,10 +1860,13 @@ def main(argv=None):
             # does not (a hand-run verify --nightly) gets it taken here.
             if options.lock_held:
                 holder = lock_holder(gpu_lock_path)
-                if holder is not None:
+                if holder is None:
+                    print(f'[perf] --lock-held, but {gpu_lock_path} does not exist: taking it')
+                elif another_drivers_lock(lock_holder(gpu_lock_path, limit=None), own_process_tree(process_list(), os.getpid())):
+                    print(f'[perf] --lock-held, but {gpu_lock_path} is another driver\'s ({holder}): taking it after that one')
+                else:
                     print(f'[perf] the machine: {gpu_lock_path} held by the caller ({holder})')
                     return
-                print(f'[perf] --lock-held, but {gpu_lock_path} does not exist: taking it')
             take(gpu_lock_path, f'RelativePerf.py timing run from {tip_tree}', GPU_LOCK_WAIT)
 
         def reference(deadline):
