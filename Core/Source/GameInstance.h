@@ -8,6 +8,7 @@
 namespace frt
 {
 class CWorldScene;
+struct SGameTypeRegistrar;
 }
 
 namespace frt::config
@@ -71,6 +72,18 @@ class FRT_CORE_API GameInstance
 {
 public:
 	virtual ~GameInstance ();
+
+	/**
+	 * The game's reflected types - data assets, table rows, the structs and enums they hold - registered
+	 * once per load of the module, before any asset is read (design §6.1):
+	 *     static void RegisterTypes (SGameTypeRegistrar& Registrar)
+	 *     {
+	 *         FRT_REGISTER_TYPES(Registrar.Types, EDamageType, SFireMode, SWeaponData);
+	 *     }
+	 * Static, and found by name from FRT_IMPLEMENT_GAME_MODULE (Engine/GameModule.h), so a game declares
+	 * it only when it has types: this one registers none.
+	 */
+	static void RegisterTypes (SGameTypeRegistrar& /*Registrar*/) {}
 
 	// Authors the world's content (entities, camera, environment) into an empty world.
 	virtual void BuildWorld (const SGameContext& Context) = 0;

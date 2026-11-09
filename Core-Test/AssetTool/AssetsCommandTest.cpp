@@ -7,13 +7,18 @@
 // non-ASCII name, on paths that fail before any build of AssetTool would start. FRT.bat new (design §13.3) on the same
 // scratch copy, with a throwaway template: its rename of the template's name keeps each source and its meta a pair
 // (X.png and X.png.meta, a name that contains the template's name too), copies a meta's bytes as they are but for LF,
-// and carries the template's Schemas/Migrations.yml over, so the new project is not behind the engine (MIG001).
+// and carries the template's Schemas/Migrations.yml over, so the new project is not behind the engine (MIG001). FRT.bat
+// setup with --project, and FRT.bat new, write the project's IDE hints for .frt files (design §3.8, §6.8): VS Code's
+// files.associations and yaml.schemas keys, merged into a settings.json whose other keys stay, and JetBrains' schema
+// mapping (the folder's .idea/ and Rider's .idea/.idea.<Solution>/.idea/), with the engine's committed schema copied
+// into the project's Local/Schemas when it has none; nothing of the engine's own setup runs for a project.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
 #include "TestProcess.h"
 
 #include <filesystem>
+#include <optional>
 #include <system_error>
 #include <vector>
 
@@ -134,6 +139,8 @@ TEST_F(AssetsCommandTest, NewKeepsEverySourceAndItsMetaAPairThroughTheTemplateRe
 	Write(tiny / "Content" / "Rocks" / "TinyRock.png", Png);
 	Write(tiny / "Content" / "Rocks" / "TinyRock.png.meta", RockMeta);
 	Write(tiny / "Schemas" / "Migrations.yml", Migrations);
+	constexpr FStringView EngineSchema = "{\n  \"title\": \"FRT documents\"\n}\n";
+	Write(Engine / "Schemas" / "frt.schema.json", EngineSchema);
 	ASSERT_FALSE(HasFatalFailure());
 
 	const std::filesystem::path location = Dir / FStringView("Проєкти").ToPath();
@@ -156,6 +163,97 @@ TEST_F(AssetsCommandTest, NewKeepsEverySourceAndItsMetaAPairThroughTheTemplateRe
 	const std::optional<SDiagnostic> gap = assets::FindMigrationGap(game, "/Project", false);
 	EXPECT_FALSE(gap.has_value()) << "a new project is not behind: " << (gap ? gap->Message.CStr() : "");
 	EXPECT_FALSE(std::filesystem::exists(game / "Game.sln", ec)) << "--no-generate";
+
+	// Its IDE hints: the engine's schema until the project writes its own, and the two VS Code keys.
+	EXPECT_EQ(ReadBytes(game / "Local" / "Schemas" / "frt.schema.json"), EngineSchema);
+	EXPECT_EQ(ReadBytes(game / ".vscode" / "settings.json"), "{\n    \"files.associations\": {\n        \"*.frt\": \"yaml\"\n    },\n"
+		"    \"yaml.schemas\": {\n        \"./Local/Schemas/frt.schema.json\": \"*.frt\"\n    }\n}\n");
+	EXPECT_TRUE(ReadBytes(game / ".idea" / ".idea.Game" / ".idea" / "jsonSchemas.xml").Contains(
+		"<option name=\"relativePathToSchema\" value=\"Local/Schemas/frt.schema.json\" />"));
+}
+
+// FRT.bat setup --project=<project>: the project's IDE hints, merged into what is there (another settings key keeps its
+// text and the file its indentation, the schema's other globs stay beside "*.frt", another JetBrains mapping and its CRLF
+// stay), the engine's schema copied, and nothing else: no registration, no solution. Run again it changes nothing: a
+// settings.json that has both keys already is not rewritten, whatever its layout. A settings.json with comments is left
+// alone, and a hint file that cannot be written is a warning, never a failed setup; an empty one (VS Code makes them) holds
+// no settings yet. Four Premake runs.
+TEST_F(AssetsCommandTest, SetupWithAProjectWritesItsIdeHintsAndKeepsEveryOtherSetting)
+{
+	const std::filesystem::path previousUserData = platform::GetEnvironmentPath("FRT_USER_DATA_DIR");
+	ASSERT_TRUE(platform::SetEnvironmentPath("FRT_USER_DATA_DIR", Dir / "User"));
+	struct SRestore
+	{
+		std::filesystem::path Saved;
+		~SRestore () { platform::SetEnvironmentPath("FRT_USER_DATA_DIR", Saved); }
+	} restore { previousUserData };
+
+	Write(Engine / "Engine.frtengine", "[Engine]\nName=FrtSetupTestEngine\n");
+	constexpr FStringView EngineSchema = "{\r\n  \"title\": \"FRT documents\"\r\n}\r\n";
+	Write(Engine / "Schemas" / "frt.schema.json", EngineSchema);
+	const std::filesystem::path project = Dir / FStringView("Гра 游戏").ToPath();
+	Write(project / "Game.frtproject", FString::Format("[Project]\nName=Game\nEngine={}\n", FString::FromPath(Engine)));
+	Write(project / ".vscode" / "settings.json", "{\n  \"editor.tabSize\": 2,\n  \"files.associations\": { \"*.inl\": \"cpp\" },\n"
+		"  \"x\": [ 2.50, \"a\\\"b\", null ],\n  \"yaml.schemas\": { \"./Local/Schemas/frt.schema.json\": [ \"*.yaml\" ] }\n}\n");
+	const std::filesystem::path rider = project / ".idea" / ".idea.Game" / ".idea" / "jsonSchemas.xml";
+	Write(rider, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n<project version=\"4\">\r\n"
+		"  <component name=\"JsonSchemaMappingsProjectConfiguration\">\r\n    <state>\r\n      <map>\r\n        <entry key=\"Other\">\r\n"
+		"          <value />\r\n        </entry>\r\n      </map>\r\n    </state>\r\n  </component>\r\n</project>\r\n");
+	ASSERT_FALSE(HasFatalFailure());
+
+	const std::vector<FString> arguments { "--file=" + FString::FromPath(Engine / "premake5.lua"), "setup",
+		"--project=" + FString::FromPath(project / "Game.frtproject") };
+	const test::SProcessResult first = test::RunProcess(Premake, arguments, Engine);
+	ASSERT_EQ(first.ExitCode, 0) << first.Output.CStr() << first.Errors.CStr();
+	EXPECT_EQ(ReadBytes(project / ".vscode" / "settings.json"), "{\n  \"editor.tabSize\": 2,\n  \"files.associations\": {\n"
+		"    \"*.inl\": \"cpp\",\n    \"*.frt\": \"yaml\"\n  },\n  \"x\": [\n    2.50,\n    \"a\\\"b\",\n    null\n  ],\n"
+		"  \"yaml.schemas\": {\n    \"./Local/Schemas/frt.schema.json\": [\n      \"*.yaml\",\n      \"*.frt\"\n    ]\n  }\n}\n");
+	const FString riderMapping = ReadBytes(rider);
+	EXPECT_TRUE(riderMapping.Contains("<entry key=\"Other\">\r\n")) << riderMapping.CStr();
+	EXPECT_TRUE(riderMapping.Contains("<option name=\"path\" value=\"*.frt\" />\r\n")) << riderMapping.CStr();
+	EXPECT_FALSE(riderMapping.Replace("\r\n", "").Contains('\n')) << "CRLF kept: " << riderMapping.CStr();
+	const FString folderMapping = ReadBytes(project / ".idea" / "jsonSchemas.xml");
+	EXPECT_TRUE(folderMapping.Contains("<option name=\"relativePathToSchema\" value=\"Local/Schemas/frt.schema.json\" />\n"))
+		<< folderMapping.CStr();
+	EXPECT_EQ(ReadBytes(project / "Local" / "Schemas" / "frt.schema.json"), EngineSchema);
+	std::error_code ec;
+	EXPECT_FALSE(std::filesystem::exists(Dir / "User" / "Engines.ini", ec)) << "a project's setup registers no engine";
+	EXPECT_FALSE(std::filesystem::exists(Engine / "FRTEngine2.sln", ec)) << "nor generates the engine's solution";
+
+	// Again: every file up to date, byte for byte; a settings.json laid out by hand that has both keys (the schema's among
+	// other globs) stays as it is.
+	constexpr FStringView HandLaidOut = "{\n  \"editor.rulers\": [80, 120],\n  \"files.associations\": {\"*.frt\": \"yaml\"},\n\n"
+		"  \"yaml.schemas\": {\"./Local/Schemas/frt.schema.json\": [\"*.yml\", \"*.frt\"]}\n}\n";
+	Write(project / ".vscode" / "settings.json", HandLaidOut);
+	const FString settings = ReadBytes(project / ".vscode" / "settings.json");
+	const test::SProcessResult second = test::RunProcess(Premake, arguments, Engine);
+	ASSERT_EQ(second.ExitCode, 0) << second.Output.CStr() << second.Errors.CStr();
+	EXPECT_EQ(ReadBytes(project / ".vscode" / "settings.json"), settings);
+	EXPECT_EQ(ReadBytes(rider), riderMapping);
+	EXPECT_EQ(ReadBytes(project / ".idea" / "jsonSchemas.xml"), folderMapping);
+	EXPECT_TRUE(second.Output.Contains("settings.json: up to date")) << second.Output.CStr();
+
+	// JSON with comments (VS Code reads them): left as it is, with the two keys to add by hand. And Rider's folder taken by
+	// a file: its mapping cannot be written, which setup says and goes on.
+	constexpr FStringView Commented = "{\n  // mine\n  \"editor.tabSize\": 2\n}\n";
+	Write(project / ".vscode" / "settings.json", Commented);
+	std::filesystem::remove_all(project / ".idea" / ".idea.Game", ec);
+	Write(project / ".idea" / ".idea.Game", "not a folder");
+	ASSERT_FALSE(HasFatalFailure());
+	const test::SProcessResult commented = test::RunProcess(Premake, arguments, Engine);
+	ASSERT_EQ(commented.ExitCode, 0) << commented.Output.CStr() << commented.Errors.CStr();
+	EXPECT_TRUE(commented.Output.Contains("warning: could not write")) << commented.Output.CStr();
+	EXPECT_TRUE(commented.Output.Contains("map *.frt to YAML once")) << "the hints after it still run: " << commented.Output.CStr();
+	EXPECT_EQ(ReadBytes(project / ".idea" / ".idea.Game"), "not a folder");
+	EXPECT_EQ(ReadBytes(project / ".vscode" / "settings.json"), Commented);
+	EXPECT_TRUE(commented.Output.Contains("is not plain JSON")) << commented.Output.CStr();
+	EXPECT_TRUE(commented.Output.Contains("\"yaml.schemas\": { \"./Local/Schemas/frt.schema.json\": \"*.frt\" }")) << commented.Output.CStr();
+
+	Write(project / ".vscode" / "settings.json", " \r\n");
+	const test::SProcessResult empty = test::RunProcess(Premake, arguments, Engine);
+	ASSERT_EQ(empty.ExitCode, 0) << empty.Output.CStr() << empty.Errors.CStr();
+	EXPECT_EQ(ReadBytes(project / ".vscode" / "settings.json"), "{\r\n    \"files.associations\": {\r\n        \"*.frt\": \"yaml\"\r\n    },\r\n"
+		"    \"yaml.schemas\": {\r\n        \"./Local/Schemas/frt.schema.json\": \"*.frt\"\r\n    }\r\n}\r\n");
 }
 
 TEST_F(AssetsCommandTest, AFailureBeforeAssetToolPrintsItsErrorObjectWithJson)

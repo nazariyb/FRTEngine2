@@ -142,13 +142,17 @@ struct SLifecycleFacts
  * Every loser of one run's duplicates is a ReGuid carrying the whole batch's map, and they are proposed together, because a
  * loser can refer to another loser. The planner puts them in one SAssetOp (AssetRepairs.h), so a crash between two losers'
  * rewrites is rolled forward rather than rerun: rerun, the second run would see fewer duplicates and a smaller map, and a
- * remaining loser would silently keep its reference to the original asset. In M4 the map applies to the losers' metas only
- * (SubAssets.Remap), since no file holds `$asset` until M5, which uses the same map. A loser keeps no Aliases, FormerPaths
- * or FormerNames: they belong to the GUID it gives up, which the winner keeps.
+ * remaining loser would silently keep its reference to the original asset. The map applies to the losers' metas
+ * (SubAssets.Remap) and, from M5, to the `$asset` of every reference in a loser that is a `.frt` document (decision 15,
+ * Assets/Meta/DocumentWriters.h). A loser keeps no Aliases, FormerPaths or FormerNames: they belong to the GUID it gives
+ * up, which the winner keeps.
  *
  * MoveMeta and FixMetaCase are apart because `fix` applies a case fix and never a relink.
+ *
+ * PinRow is no lifecycle proposal: it is REF002's fix-it (§4.3, M5), which CAssetRepairs::GetFixIts offers from the
+ * registry's problem (FindRowPinFix) so that the problems panel and `fix` apply it through ApplyFix like any other.
  */
-enum class ELifecycleAction : uint8 { CreateMeta, RestoreMeta, MoveMeta, FixMetaCase, ReGuid, KeepAliasB };
+enum class ELifecycleAction : uint8 { CreateMeta, RestoreMeta, MoveMeta, FixMetaCase, ReGuid, KeepAliasB, PinRow };
 
 /**
  * One flat struct, not a variant: it plans and logs simply, and one type runs from automatic repair to fix-it button.
@@ -159,6 +163,7 @@ enum class ELifecycleAction : uint8 { CreateMeta, RestoreMeta, MoveMeta, FixMeta
  *   FixMetaCase               Path: SLifecycleSource::MetaSpelling; ToPath: GetMetaPath(source)
  *   ReGuid                    Path: the loser's meta; Guid: its new GUID; Remap: the whole batch's map
  *   KeepAliasB                Path: the meta to rewrite; Guid: the GUID it keeps; Aliases: the ones that resolve to it
+ *   PinRow                    Path: the `.frt` table; Row: the row key that takes `$id`; Pin: the RowId it keeps
  */
 struct SLifecycleAction
 {
@@ -168,6 +173,8 @@ struct SLifecycleAction
 	SGuid Guid;                                       // invalid with DerivedAutoGuids off: the planner calls NewRandom
 	std::vector<SGuid> Aliases;
 	std::vector<std::pair<SGuid, SGuid>> Remap;       // old GUID, new GUID
+	FString Row;                                      // PinRow only
+	uint64 Pin = 0u;                                  // PinRow only
 };
 
 struct SLifecycleState
@@ -198,4 +205,5 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::assets::ELifecycleAction, MoveMeta),
 	FRT_ENUM_ENTRY(frt::assets::ELifecycleAction, FixMetaCase),
 	FRT_ENUM_ENTRY(frt::assets::ELifecycleAction, ReGuid),
-	FRT_ENUM_ENTRY(frt::assets::ELifecycleAction, KeepAliasB));
+	FRT_ENUM_ENTRY(frt::assets::ELifecycleAction, KeepAliasB),
+	FRT_ENUM_ENTRY(frt::assets::ELifecycleAction, PinRow));

@@ -319,9 +319,11 @@ public:
 	// Fails the builder from outside (a producer's own error), at that position. Ignored once failed.
 	void Fail (FStringView Message, uint32 Line, uint32 Column);
 
-	[[nodiscard]] bool HasFailed () const noexcept { return bFailed; }
+	// Out of line, like every member a module's custom op calls (module ABI v8): none compiles the private layout into
+	// the module's image.
+	[[nodiscard]] bool HasFailed () const noexcept;
 	// Open maps and sequences.
-	[[nodiscard]] uint32 GetDepth () const noexcept { return static_cast<uint32>(Open.size()); }
+	[[nodiscard]] uint32 GetDepth () const noexcept;
 	// True inside a map whose next event must be a Key.
 	[[nodiscard]] bool IsExpectingKey () const noexcept;
 

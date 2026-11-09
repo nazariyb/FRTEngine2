@@ -21,6 +21,34 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/Platform.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Reflect/ReflectMacros.h"
+#include "Reflect/ScopedTestTypes.h"
+#include "Reflect/TypeRegistry.h"
+
+// Reflected types for the Types lists (M5): a base, a type derived from it, and an unrelated one.
+namespace rulestypes
+{
+struct SItem { int32 Price = 1; };
+struct SSword : SItem { int32 Edge = 2; };
+struct SShield { int32 Block = 3; };
+struct SOtherItem { int32 Weight = 4; };   // a second type whose short name is Item
+}
+FRT_DECLARE_TYPE(rulestypes::SItem, "RulesTest.Item");
+FRT_DECLARE_TYPE(rulestypes::SSword, "RulesTest.Sword");
+FRT_DECLARE_TYPE(rulestypes::SShield, "RulesTest.Shield");
+FRT_REFLECT_STRUCT(rulestypes::SItem, meta::DataAsset)
+	FRT_FIELD(Price)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(rulestypes::SSword, meta::DataAsset, meta::Base<rulestypes::SItem>())
+	FRT_FIELD(Edge)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(rulestypes::SShield, meta::DataAsset)
+	FRT_FIELD(Block)
+FRT_REFLECT_END()
+FRT_DECLARE_TYPE(rulestypes::SOtherItem, "RulesOther.Item");
+FRT_REFLECT_STRUCT(rulestypes::SOtherItem, meta::DataAsset)
+	FRT_FIELD(Weight)
+FRT_REFLECT_END()
 
 using namespace frt;
 using namespace frt::assets;
@@ -231,7 +259,8 @@ TEST(RulesParse, TheSpecsFullExampleParsesIntoNormalisedEntries)
 	EXPECT_EQ(FindEntry(*file, "Validation", 1u)->Text, "REF010: Info");
 	EXPECT_EQ(FindEntry(*file, "Validation.Naming")->Text, "{ Type: frt.Texture, Pattern: \"T_*\" }");
 	EXPECT_EQ(FindEntry(*file, "Safety", 6u)->Text, "GuestProcesses: false");
-	EXPECT_EQ(FindEntry(*file, "PrimaryAssetTypes", 1u)->Text, "{ Type: \"DataTable\", Directories: [ \"Data/**\" ], Cook: Always }");
+	// M5: DataTable names Core's reflected frt.DataTable now, so it is written canonically.
+	EXPECT_EQ(FindEntry(*file, "PrimaryAssetTypes", 1u)->Text, "{ Type: frt.DataTable, Directories: [ \"Data/**\" ], Cook: Always }");
 }
 
 TEST(RulesParse, TheRulesHashIgnoresCommentsLayoutAndLinesButNotRules)
@@ -715,7 +744,7 @@ TEST(RulesEngine, TypeAndLabelSelectorsWaitForAnalyzeAndNeverChangeTheImporter)
 	EXPECT_EQ(before.RuleLabels, (std::vector<FString> { "Late" }));
 
 	SFileFacts facts;
-	facts.Type = asset_types::Texture;
+	facts.Type = reflect::core_types::Get().Texture;
 	const SEffectiveFileSettings typed = engine.ResolveFile(*project, "/Project/A.png", facts);
 	EXPECT_EQ(typed.Class, EFileClass::Raw) << "a Type rule's Final never stops the importer";
 	EXPECT_EQ(typed.Chunk, 4u);
@@ -726,7 +755,7 @@ TEST(RulesEngine, TypeAndLabelSelectorsWaitForAnalyzeAndNeverChangeTheImporter)
 	meta.Labels = { "prototype" };
 	facts.Meta = &meta;
 	EXPECT_EQ(engine.ResolveFile(*project, "/Project/A.png", facts).CookRule, ECookRule::DevelopmentOnly);
-	facts.Type = asset_types::Model;
+	facts.Type = reflect::core_types::Get().Model;
 	EXPECT_EQ(engine.ResolveFile(*project, "/Project/A.png", facts).CookRule, ECookRule::Auto);
 }
 
@@ -933,13 +962,13 @@ TEST(RulesEngine, TypesAndValidationFollowTheChain)
 	fixture.Tree.WriteProjectRules("FormatVersion: 1\nTypes:\n  Exclude: [ frt.Mesh ]\nValidation: { RULE002: Error }\n");
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
-	EXPECT_TRUE(engine.IsTypeIncluded(*project, asset_types::Texture));
-	EXPECT_FALSE(engine.IsTypeIncluded(*project, asset_types::Mesh));
+	EXPECT_TRUE(engine.IsTypeIncluded(*project, reflect::core_types::Get().Texture));
+	EXPECT_FALSE(engine.IsTypeIncluded(*project, reflect::core_types::Get().Mesh));
 	const auto onlyTextures = fixture.Enter(project, "/Project/Ui", FStringView("FormatVersion: 1\nTypes: { Include: [ Texture, Game.Icon ] }\n"
 		"Validation: { REF007: Info }\n"));
-	EXPECT_TRUE(engine.IsTypeIncluded(*onlyTextures, asset_types::Texture));
-	EXPECT_FALSE(engine.IsTypeIncluded(*onlyTextures, asset_types::Model));
-	EXPECT_FALSE(engine.IsTypeIncluded(*onlyTextures, asset_types::Mesh)) << "an outer Exclude still wins";
+	EXPECT_TRUE(engine.IsTypeIncluded(*onlyTextures, reflect::core_types::Get().Texture));
+	EXPECT_FALSE(engine.IsTypeIncluded(*onlyTextures, reflect::core_types::Get().Model));
+	EXPECT_FALSE(engine.IsTypeIncluded(*onlyTextures, reflect::core_types::Get().Mesh)) << "an outer Exclude still wins";
 
 	SDiagnostic diagnostic;
 	diagnostic.Code = Rule002;
@@ -955,9 +984,78 @@ TEST(RulesEngine, TypesAndValidationFollowTheChain)
 	EXPECT_EQ(diagnostic.Severity, ESeverity::Warning);
 
 	SFileFacts facts;
-	facts.Type = asset_types::Model;
+	facts.Type = reflect::core_types::Get().Model;
 	const SRuleExplanation explanation = engine.Explain(*onlyTextures, "/Project/Ui/Cursor.gltf", facts);
 	EXPECT_FALSE(explanation.bTypeIncluded);
+}
+
+TEST(RulesEngine, TypesListsMatchReflectedTypesByNameWithTheirDerivedTypes)
+{
+	// The rule files are read before the types register (a game module loaded later, M5): a name that matched nothing
+	// then matches once its type registers, and a type derived from a listed one (its Base chain) is listed with it.
+	SEngineFixture fixture("TypesReflected");
+	fixture.Tree.WriteEngineRules("FormatVersion: 1\n");
+	fixture.Tree.WriteProjectRules("FormatVersion: 1\nTypes:\n  Exclude: [ RulesTest.Item ]\n");
+	CRulesEngine& engine = fixture.Start();
+	const auto project = fixture.Open("/Project");
+	const test::CScopedTestTypes types { test::TypeDescOf<rulestypes::SItem>(), test::TypeDescOf<rulestypes::SSword>(),
+		test::TypeDescOf<rulestypes::SShield>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId item = test::CScopedTestTypes::Find<rulestypes::SItem>();
+	const reflect::TypeId sword = test::CScopedTestTypes::Find<rulestypes::SSword>();
+	const reflect::TypeId shield = test::CScopedTestTypes::Find<rulestypes::SShield>();
+	EXPECT_FALSE(engine.IsTypeIncluded(*project, item));
+	EXPECT_FALSE(engine.IsTypeIncluded(*project, sword)) << "derived types included (its Base is listed)";
+	EXPECT_TRUE(engine.IsTypeIncluded(*project, shield));
+	EXPECT_TRUE(engine.IsTypeIncluded(*project, reflect::core_types::Get().Texture));
+
+	// Read while the types are registered: a short name resolves (written canonically), and Include admits only it.
+	const auto shields = fixture.Enter(project, "/Project/Shields", FStringView("FormatVersion: 1\nTypes: { Include: [ Shield ] }\n"));
+	EXPECT_TRUE(engine.IsTypeIncluded(*shields, shield));
+	EXPECT_FALSE(engine.IsTypeIncluded(*shields, reflect::core_types::Get().Texture));
+	EXPECT_FALSE(engine.IsTypeIncluded(*shields, sword)) << "the outer Exclude still wins";
+
+	// The filter's part of the AnalyzeStamp hashes the lists as written, never TypeIds: the same in every process.
+	EXPECT_NE(engine.GetAnalyzeFilterHash(*project), 0u);
+	EXPECT_EQ(engine.GetAnalyzeFilterHash(*project), engine.GetAnalyzeFilterHash(*fixture.Open("/Project")));
+	EXPECT_NE(engine.GetAnalyzeFilterHash(*shields), engine.GetAnalyzeFilterHash(*project));
+}
+
+TEST(RulesEngine, ATypesListHashesAndMatchesTheSameWhetherItsGameTypesHadRegisteredWhenItWasRead)
+{
+	// A game module may be loaded in one process and not in another (the editor and a tool run without a built module):
+	// the analyze filter's hash and the rules text take the names as written, so a file's AnalyzeStamp does not flip
+	// between the two, and a short name read before its types registered still has to name exactly one type.
+	SEngineFixture fixture("TypesWritten");
+	fixture.Tree.WriteEngineRules("FormatVersion: 1\n");
+	fixture.Tree.WriteProjectRules("FormatVersion: 1\n");
+	CRulesEngine& engine = fixture.Start();
+	const auto project = fixture.Open("/Project");
+	const FStringView text = "FormatVersion: 1\nTypes: { Exclude: [ Shield, Item ] }\n";
+	const auto before = fixture.Enter(project, "/Project/Before", text);
+	const uint64 beforeHash = engine.GetAnalyzeFilterHash(*before);
+	std::vector<SDiagnostic> diagnostics;
+	const std::shared_ptr<const CRuleFile> fileBefore = Parse(text, diagnostics);
+	ASSERT_NE(fileBefore, nullptr) << DescribeDiagnostics(diagnostics).CStr();
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<rulestypes::SItem>(), test::TypeDescOf<rulestypes::SShield>(),
+			test::TypeDescOf<rulestypes::SOtherItem>() };
+		ASSERT_TRUE(types.IsRegistered());
+		const auto after = fixture.Enter(project, "/Project/After", text);
+		EXPECT_EQ(engine.GetAnalyzeFilterHash(*after), beforeHash) << "the same lists as written";
+		const std::shared_ptr<const CRuleFile> fileAfter = Parse(text, diagnostics);
+		ASSERT_NE(fileAfter, nullptr) << DescribeDiagnostics(diagnostics).CStr();
+		EXPECT_EQ(fileAfter->GetRulesHash(), fileBefore->GetRulesHash()) << "the rules text takes the names as written too";
+		EXPECT_EQ(FindEntry(*fileAfter, "Types.Exclude")->Text, "\"Shield\"");
+
+		const reflect::TypeId shield = test::CScopedTestTypes::Find<rulestypes::SShield>();
+		const reflect::TypeId item = test::CScopedTestTypes::Find<rulestypes::SItem>();
+		const reflect::TypeId otherItem = test::CScopedTestTypes::Find<rulestypes::SOtherItem>();
+		EXPECT_FALSE(engine.IsTypeIncluded(*before, shield)) << "a short name one type has matches once it registers";
+		// Item is RulesTest.Item's and RulesOther.Item's short name: ambiguous, so it names neither.
+		EXPECT_TRUE(engine.IsTypeIncluded(*before, item));
+		EXPECT_TRUE(engine.IsTypeIncluded(*before, otherItem));
+	}
 }
 
 TEST(RulesEngine, ExplainNamesWhatExcludedAFile)
@@ -1219,7 +1317,7 @@ TEST(RulesEngine, ASelectorRulesPresetWithoutAnalyzeRelevantFieldsBindsCleanly)
 		&diagnostics);
 	EXPECT_TRUE(diagnostics.empty()) << DescribeDiagnostics(diagnostics).CStr();
 	SFileFacts facts;
-	facts.Type = asset_types::Texture;
+	facts.Type = reflect::core_types::Get().Texture;
 	EXPECT_EQ(FindSetting(engine.ResolveFile(*art, "/Project/Art/A.png", facts), "MaxSize"), "256");
 }
 
@@ -1384,7 +1482,7 @@ TEST(RulesEngine, AMetaAppliesLastAndNamesItselfInTheProvenance)
 	meta.Labels = { "Hero" };
 	ASSERT_TRUE(reflect::ParseYaml("MaxSize: 512\nColorSpace: normal\nMips: Sideways\nNoSuchField: 1\n", meta.Settings));
 	ASSERT_TRUE(reflect::ParseYaml("Win64: { MaxSize: 256 }\nWin64-Headless: { MaxSize: 128 }\n", meta.Targets));
-	const SFileFacts facts { asset_types::Texture, &meta };
+	const SFileFacts facts { reflect::core_types::Get().Texture, &meta };
 
 	const SEffectiveFileSettings plain = engine.ResolveFile(*project, "/Project/Art/Камінь.png");
 	const SEffectiveFileSettings withMeta = engine.ResolveFile(*project, "/Project/Art/Камінь.png", facts);
@@ -1409,7 +1507,7 @@ TEST(RulesEngine, AMetaAppliesLastAndNamesItselfInTheProvenance)
 	// A Label rule matches the meta's labels (under the fold), never a rule's.
 	SAssetMeta labelled;
 	labelled.Labels = { "HERO" };
-	EXPECT_EQ(engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { asset_types::Texture, &labelled }).CookRule, ECookRule::Never);
+	EXPECT_EQ(engine.ResolveFile(*project, "/Project/Art/A.png", SFileFacts { reflect::core_types::Get().Texture, &labelled }).CookRule, ECookRule::Never);
 
 	// The pin: over the extension claim and Scan.Raw alike; Importers.Exclude still applies; an unknown name pins nothing.
 	SAssetMeta pinned;

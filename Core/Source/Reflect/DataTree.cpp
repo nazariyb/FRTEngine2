@@ -863,6 +863,16 @@ CDataTreeBuilder::CDataTreeBuilder (uint32 InMaxDepth) noexcept
 
 CDataTreeBuilder::~CDataTreeBuilder () = default;
 
+bool CDataTreeBuilder::HasFailed () const noexcept
+{
+	return bFailed;
+}
+
+uint32 CDataTreeBuilder::GetDepth () const noexcept
+{
+	return static_cast<uint32>(Open.size());
+}
+
 bool CDataTreeBuilder::IsExpectingKey () const noexcept
 {
 	return !Open.empty() && Open.back().bMap && !Open.back().bHasKey;

@@ -1,0 +1,128 @@
+FormatVersion: 2
+Module: Core
+Types:
+  frt.Color:
+    Kind: Custom
+    Role: Plain
+    Version: 1
+  frt.CsvTableSettings:
+    Kind: Struct
+    Role: ImporterSettings
+    Version: 1
+    Fields:
+      DecimalSeparator: { Kind: String, Type: string }
+      Delimiter: { Kind: String, Type: string }
+      KeyColumn: { Kind: String, Type: string }
+      RowType: { Kind: String, Type: string }
+  frt.DataTable:
+    Kind: Struct
+    Role: Plain
+    Version: 1
+  frt.GltfHierarchy:
+    Kind: Enum
+    Role: Plain
+    Version: 1
+    Entries: [ Flatten, Preserve ]
+  frt.GltfSettings:
+    Kind: Struct
+    Role: ImporterSettings
+    Version: 1
+    Fields:
+      Hierarchy: { Kind: Enum, Type: frt.GltfHierarchy }
+      ScaleFactor: { Kind: Double, Type: double }
+      Tangents: { Kind: Enum, Type: frt.GltfTangents }
+  frt.GltfTangents:
+    Kind: Enum
+    Role: Plain
+    Version: 1
+    Entries: [ Generate, Import ]
+  frt.Guid:
+    Kind: Custom
+    Role: Plain
+    Version: 1
+  frt.InputAction:
+    Kind: Struct
+    Role: Plain
+    Version: 1
+    Fields:
+      ValueType: { Kind: String, Type: string }
+  frt.InputActionMap:
+    Kind: Struct
+    Role: Plain
+    Version: 1
+    Fields:
+      Actions: { Kind: Array, Elements: [ String ], Type: Array<string> }
+  frt.Material:
+    Kind: Struct
+    Role: Plain
+    Version: 1
+  frt.Mesh:
+    Kind: Struct
+    Role: Plain
+    Version: 1
+    Fields:
+      TriangleCount: { Kind: Optional, Elements: [ Int64 ], Type: Optional<int64> }
+      VertexCount: { Kind: Optional, Elements: [ Int64 ], Type: Optional<int64> }
+  frt.Model:
+    Kind: Struct
+    Role: Plain
+    Version: 1
+    Fields:
+      ImageCount: { Kind: Optional, Elements: [ Int64 ], Type: Optional<int64> }
+      MaterialCount: { Kind: Optional, Elements: [ Int64 ], Type: Optional<int64> }
+      MeshCount: { Kind: Optional, Elements: [ Int64 ], Type: Optional<int64> }
+      TriangleCount: { Kind: Optional, Elements: [ Int64 ], Type: Optional<int64> }
+      VertexCount: { Kind: Optional, Elements: [ Int64 ], Type: Optional<int64> }
+  frt.Raw:
+    Kind: Struct
+    Role: Plain
+    Version: 1
+  frt.Texture:
+    Kind: Struct
+    Role: Plain
+    Version: 1
+    Fields:
+      Channels: { Kind: Optional, Elements: [ Int64 ], Type: Optional<int64> }
+      HasAlpha: { Kind: Optional, Elements: [ Bool ], Type: Optional<bool> }
+      Height: { Kind: Optional, Elements: [ Int64 ], Type: Optional<int64> }
+      Width: { Kind: Optional, Elements: [ Int64 ], Type: Optional<int64> }
+  frt.TextureColorSpace:
+    Kind: Enum
+    Role: Plain
+    Version: 1
+    Entries: [ Linear, Normal, Srgb ]
+  frt.TextureCompression:
+    Kind: Enum
+    Role: Plain
+    Version: 1
+    Entries: [ None ]
+  frt.TextureMips:
+    Kind: Enum
+    Role: Plain
+    Version: 1
+    Entries: [ Box, None ]
+  frt.TextureSettings:
+    Kind: Struct
+    Role: ImporterSettings
+    Version: 1
+    Fields:
+      ColorSpace: { Kind: Enum, Type: frt.TextureColorSpace }
+      Compression: { Kind: Enum, Type: frt.TextureCompression }
+      MaxSize: { Kind: Int64, Type: int64 }
+      Mips: { Kind: Enum, Type: frt.TextureMips }
+  frt.Transform:
+    Kind: Custom
+    Role: Plain
+    Version: 1
+  frt.Unknown:
+    Kind: Struct
+    Role: Plain
+    Version: 1
+  frt.Vector2f:
+    Kind: Custom
+    Role: Plain
+    Version: 1
+  frt.Vector3f:
+    Kind: Custom
+    Role: Plain
+    Version: 1

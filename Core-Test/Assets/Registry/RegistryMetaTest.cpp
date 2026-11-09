@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "../Rules/RulesTestUtils.h"
+#include "Reflect/TypeRegistry.h"
 #include "RegistryTestFixture.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -450,7 +451,7 @@ TEST(RegistryMeta, AnImporterPinClaimsAFileAndAWarmStartAnalyzesNothing)
 		const std::optional<SStoredFile> pinned = FindStoredFile(view, "/Project/Notes/дані.bin");
 		ASSERT_TRUE(pinned.has_value());
 		EXPECT_EQ(pinned->Class, EFileClass::Raw);
-		EXPECT_EQ(pinned->Type, asset_types::Raw);
+		EXPECT_EQ(pinned->Type, reflect::core_types::Get().Raw);
 		EXPECT_EQ(pinned->Guid, MakeGuid(GuidA));
 		const std::vector<SDiagnostic> unclaimed = ProblemsOf(view, Rule002);
 		ASSERT_EQ(unclaimed.size(), 1u);
@@ -717,7 +718,7 @@ TEST(RegistryMeta, TheStoreAnswersForTheSmallestPathOfAGuidAndForgetsAReplacedOn
 		Delta.FileUpserts.push_back(MakeFile(Path));
 		SRecordUpsert record = MakeRecord(Path);
 		record.Guid = Guid;
-		record.SubEntries.push_back(SSubEntryDecl { "image:Шар", MakeSubId("image:Шар"), asset_types::Texture, ERecordFlags::None, {} });
+		record.SubEntries.push_back(SSubEntryDecl { "image:Шар", MakeSubId("image:Шар"), reflect::core_types::Get().Texture, ERecordFlags::None, {} });
 		record.AuthoredLabels = { "Rock" };
 		record.RuleLabels = { "Environment" };
 		Delta.RecordUpserts.push_back(std::move(record));
@@ -739,7 +740,7 @@ TEST(RegistryMeta, TheStoreAnswersForTheSmallestPathOfAGuidAndForgetsAReplacedOn
 	texture(copy, "/Project/T/b.png", guid);
 	copy.FileUpserts.push_back(MakeFile("/Project/T/Камінь.png.meta", 60u, EFileClass::Meta));
 	copy.FileUpserts.push_back(MakeFile("/Project/M/m.frtmat.yml"));
-	SRecordUpsert material = MakeRecord("/Project/M/m.frtmat.yml", asset_types::Material, "Material.Legacy");
+	SRecordUpsert material = MakeRecord("/Project/M/m.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
 	SEdgeDecl edge;
 	edge.Target = SAssetId { guid, 0u };
 	edge.Flags = EDepFlags::Schemaless;
@@ -1031,7 +1032,7 @@ TEST(RegistryMeta, ABrokenMetaKeepsTheValuesOfItsLastGoodCopy)
 		EXPECT_TRUE(dump.View().Contains(FStringView("cook=Never"))) << Context.GetData() << "\n" << dump.CStr();
 		EXPECT_TRUE(dump.View().Contains(FStringView("labels authored:Rock\n"))) << Context.GetData() << "\n" << dump.CStr();
 		EXPECT_FALSE(dump.View().Contains(FStringView("Ours"))) << Context.GetData() << "\n" << dump.CStr();
-		EXPECT_EQ(FindStoredFile(view, "/Project/Notes/дані.bin")->Type, asset_types::Raw) << Context.GetData();
+		EXPECT_EQ(FindStoredFile(view, "/Project/Notes/дані.bin")->Type, reflect::core_types::Get().Raw) << Context.GetData();
 		const std::optional<SAssetData> torso = FindById(view, SAssetId { box, MakeSubId("mesh:Torso") });
 		ASSERT_TRUE(torso.has_value()) << Context.GetData() << "\n" << dump.CStr();
 		EXPECT_EQ(torso->Name, "mesh:Body");
@@ -1135,7 +1136,7 @@ TEST(RegistryMeta, ALostMetasValuesComeFromItsCopyWhenItsFileIsWorkedOn)
 	ASSERT_TRUE(registry->ScanPathsSynchronous(folder, 30.0));
 	const std::optional<SStoredFile> stored = FindStoredFile(registry->Live(), path);
 	ASSERT_TRUE(stored.has_value() && stored->Record.IsValid());
-	EXPECT_EQ(stored->Type, asset_types::Raw);
+	EXPECT_EQ(stored->Type, reflect::core_types::Get().Raw);
 	EXPECT_EQ(stored->Guid, MakeGuid(GuidA));
 	EXPECT_EQ(stored->MetaState, EMetaState::Paired) << "a lost meta's state is the lifecycle's to change";
 	EXPECT_TRUE(registry->Live().FindMetaCopy(MakeGuid(GuidA)).has_value());

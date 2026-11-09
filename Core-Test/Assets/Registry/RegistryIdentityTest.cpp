@@ -17,6 +17,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -80,7 +81,7 @@ TEST(RegistryIdentityTest, AConsolidatedGuidResolvesFindAndIdEdgesUntilARecordHo
 	rock.Aliases = { SAssetId { Guid("pebble"), 0u } };
 	delta.RecordUpserts.push_back(std::move(rock));
 	delta.FileUpserts.push_back(MakeFile("/Project/M/m.frtmat.yml"));
-	SRecordUpsert material = MakeRecord("/Project/M/m.frtmat.yml", asset_types::Material, "Material.Legacy");
+	SRecordUpsert material = MakeRecord("/Project/M/m.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
 	material.Edges = { MakeIdEdge(SAssetId { Guid("pebble"), 0u }) };
 	delta.RecordUpserts.push_back(std::move(material));
 	store.Commit(std::move(delta));
@@ -127,14 +128,14 @@ TEST(RegistryIdentityTest, ARenamedSubAssetsNewLabelResolvesToTheSubEntryThatKep
 	CRegistryStore store;
 	SRegistryDelta delta = MakeMountsDelta();
 	delta.FileUpserts.push_back(MakeFile("/Project/Box.gltf"));
-	SRecordUpsert model = MakeRecord("/Project/Box.gltf", asset_types::Model, "Model.Gltf");
+	SRecordUpsert model = MakeRecord("/Project/Box.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	model.Guid = Guid("box");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Torso", MakeSubId("mesh:Body"), asset_types::Mesh, ERecordFlags::None, {} });
+	model.SubEntries.push_back(SSubEntryDecl { "mesh:Torso", MakeSubId("mesh:Body"), reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
 	AppendRenamedSubAliases(model.Guid, model.SubEntries, model.Aliases);
 	ASSERT_EQ(model.Aliases, (std::vector<SAssetId> { SAssetId { Guid("box"), MakeSubId("mesh:Torso") } }));
 	delta.RecordUpserts.push_back(std::move(model));
 	delta.FileUpserts.push_back(MakeFile("/Project/M/m.frtmat.yml"));
-	SRecordUpsert material = MakeRecord("/Project/M/m.frtmat.yml", asset_types::Material, "Material.Legacy");
+	SRecordUpsert material = MakeRecord("/Project/M/m.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
 	material.Edges = { MakeIdEdge(SAssetId { Guid("box"), MakeSubId("mesh:Torso") }), MakeIdEdge(SAssetId { Guid("box"), MakeSubId("mesh:Body") }),
 		MakePathEdge("/Project/Box.gltf#mesh:Torso") };
 	delta.RecordUpserts.push_back(std::move(material));

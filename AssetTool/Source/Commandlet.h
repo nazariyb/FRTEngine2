@@ -12,6 +12,11 @@
 #include "Text/JsonWriter.h"
 
 
+namespace frt
+{
+class CGameModule;
+}
+
 namespace frt::config
 {
 class CConfig;
@@ -81,6 +86,10 @@ public:
 	std::filesystem::path ProjectRoot;
 	// The engine checkout this AssetTool belongs to.
 	std::filesystem::path EngineRoot;
+	// The project's game module as the engine loaded it, or tried to (CEngine::GetGameModule): its reflected types are
+	// registered while it IsLoaded(). Null with --engine and without a project, which load none. The type verbs name it
+	// and say what they could not check without it (TypeCommandlets.cpp).
+	const CGameModule* GameModule = nullptr;
 
 	// The mount the run acts on, as messages name it: "/Project" or "/Engine"; empty without either.
 	[[nodiscard]] FStringView GetMountName () const;
@@ -194,6 +203,14 @@ int32 RunFix (CCommandletContext& Context);
 int32 RunNewMeta (CCommandletContext& Context);
 int32 RunMigrate (CCommandletContext& Context);
 int32 RunResave (CCommandletContext& Context);
+// TypeCommandlets.cpp: the reflected types' verbs (design §13.2, §6.6, §6.8; M5): types, schemas, schema-lock.
+int32 RunTypes (CCommandletContext& Context);
+int32 RunSchemas (CCommandletContext& Context);
+int32 RunSchemaLock (CCommandletContext& Context);
+
+// A diagnostic as every verb prints it (CommandletContext.cpp): "  CODE  severity  subject field (file:line): message",
+// and {"kind":"problem","code","severity","subject","file","line","column","field","message"} with --json.
+void PrintProblem (const CCommandletContext& Context, const SDiagnostic& Problem);
 
 // "123 B", "4.5 KiB", "6.7 MiB", "8.9 GiB" (DdcCommandlets.cpp).
 [[nodiscard]] FString FormatBytes (uint64 Bytes);

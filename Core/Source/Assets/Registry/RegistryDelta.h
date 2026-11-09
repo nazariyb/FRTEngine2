@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -77,10 +78,22 @@
  *	  itself never writes either: the producer that removes a file or changes a record's GUID sends them, with its
  *	  time, without asking whether another record still holds the GUID.
  *	- A record's Aliases resolve to it (the alias index, §5.2): {B, 0} makes every {B, s} resolve to {this record, s}
- *	  (a consolidated GUID, the meta's Aliases), {own GUID, s} the one sub-entry whose label's MakeSubId is s (a
- *	  sub-asset renamed in the DCC: the sub-entry keeps the old label's id, SubAssets.Renamed). Its FormerPaths
+ *	  (a consolidated GUID, the meta's Aliases), {own GUID, s} the one sub-entry whose label's MakeLabelSubId is s and
+ *	  whose SubId is another (a sub-asset renamed in the DCC keeps the old label's id, SubAssets.Renamed; a pinned row
+ *	  resolves by its current key's id to its pin; a CSV row renamed through SubAssets.Renamed keeps its old key's id).
+ *	  Its FormerPaths
  *	  (mount paths, the meta's) resolve path edges and FindByPath when no record has the path under the portable
  *	  fold. An edge resolved through either keeps its target and adds REF006 (info) to its record's Registry list.
+ *	- Types (M5): a record's Type is a reflected TypeId (a registered struct type; anything else is frt.Unknown with a
+ *	  contract violation) and its AssetType an EAssetTypeIndex (Invalid: GetDefaultAssetType of the reflected type). A
+ *	  type's table is made with its first record; tag keys match the table's keys by name under the portable fold. An
+ *	  upsert or sub-entry with Pending set keeps its tags, by key name, in the store's pending table (SPendingTypeTags)
+ *	  instead, the entry frt.Unknown with Schemaless | StaleTags; a later upsert of the same record replaces them.
+ *	- An edge with TargetName is a name target (ETargetKind::Name): kept unresolved, one target per distinct name.
+ *	- ComputedTags (M5 decision 11) apply after RecordUpserts: each writes the computed columns of a record that waits
+ *	  for its main-thread step (TagsPending, not StaleTags, of the type it names) and of its rows in place, and clears
+ *	  TagsPending on the record and every sub-entry; nothing else of the record changes (no re-upsert of its rows, edges
+ *	  or labels). One whose record no longer waits (removed, analyzed again, another type) changes nothing.
  *	- No user callback runs inside Commit.
  *
  * Paths are mount paths (RegistryTypes.h) in on-disk spelling. Mount names are "Engine", "Project",
@@ -109,17 +122,57 @@ struct SFileUpsert
 };
 struct SRuleFileUpsert { FString MountName; FString FolderMountPath; uint64 RulesHash = 0; };  // empty folder = the mount's Config/Assets.yml
 struct STagDecl        { FString Key; STagValue Value; };                // a key of the record type's table; MultiValue keys repeat
-struct SSubEntryDecl   { FString Label; uint64 SubId = 0; reflect::TypeId Type = 0; ERecordFlags Flags{}; std::vector<STagDecl> Tags; };
+// A tag key of a type table as a snapshot stores it: name, type, flags (TYPETABLES, SPendingType::Keys).
+struct SImageTagKey
+{
+	FString Name;
+	ETagType Type = ETagType::None;
+	ETagFlags Flags = ETagFlags::None;
+	bool operator== (const SImageTagKey&) const = default;
+};
+/**
+ * A reflected type name this process does not know, with the TagSchemaHash its tags were gathered under (M5, §5.3): only
+ * a snapshot's or a journal's decode sets it, for a record or sub-entry gathered by a process with another module. The
+ * store keeps such an entry frt.Unknown with Schemaless | StaleTags (added by the store: the entry's Flags are as stored)
+ * and its Tags as given, by key name, until CRegistryStore::RefreshTypeTables finds the name registered with the same
+ * TagSchemaHash and binds them (no re-gather). Keys: the type table's keys in column order when the source carried them
+ * (a snapshot's TYPETABLES; a journal does not), written back verbatim by ExportImage so that a process with the type
+ * reads the table it would have written; null when unknown. Two are the same pending type by name and hash.
+ */
+struct SPendingType
+{
+	FString Name;
+	uint64 TagSchemaHash = 0u;
+	std::shared_ptr<const std::vector<SImageTagKey>> Keys;
+	bool operator== (const SPendingType& Other) const noexcept { return Name == Other.Name && TagSchemaHash == Other.TagSchemaHash; }
+};
+struct SSubEntryDecl
+{
+	FString Label; uint64 SubId = 0;
+	reflect::TypeId Type = reflect::InvalidTypeId;   // reflected (a row's row type); Invalid: frt.Unknown
+	ERecordFlags Flags{}; std::vector<STagDecl> Tags;
+	SPendingType Pending;                            // empty Name: none
+};
 
-// The aliases a record's sub-entries imply (§5.2 alias index): {Guid, MakeSubId(label)} of each sub-entry that keeps
-// another label's id (SubAssets.Renamed), pinned rows (ERecordFlags::PinnedId: M5's) aside. Every producer of a record
-// (an Analyze, a re-evaluation from the view) appends them before the meta's own Aliases.
+[[nodiscard]] FRT_CORE_API uint64 MakeRowId (FStringView Key) noexcept;   // RegistryTables.h: MakeSubId("row:" + Key)
+
+// The id a sub-entry's label gives it when nothing pins or renames it (§4.3): a table row's (its label is its key, which
+// holds no ':', §3.6) MakeRowId(key), an imported sub-asset's ("kind:name") MakeSubId(label).
+[[nodiscard]] inline uint64 MakeLabelSubId (FStringView Label) noexcept
+{
+	return Label.Contains(':') ? MakeSubId(Label) : MakeRowId(Label);
+}
+
+// The aliases a record's sub-entries imply (§5.2 alias index): {Guid, MakeLabelSubId(label)} of each sub-entry whose
+// SubId is another id - an imported sub-asset that keeps another label's id (SubAssets.Renamed), a pinned row (its `$id`
+// pin: the id of its current key resolves to the pin, M5) and a CSV row renamed through SubAssets.Renamed (its old key's
+// id). Every producer of a record (an Analyze, a re-evaluation from the view) appends them before the meta's own Aliases.
 inline void AppendRenamedSubAliases (const SGuid& Guid, std::span<const SSubEntryDecl> Subs, std::vector<SAssetId>& Out)
 {
 	for (const SSubEntryDecl& sub : Subs)
 	{
-		const uint64 labelId = MakeSubId(sub.Label);
-		if (sub.SubId != 0u && sub.SubId != labelId && !HasAnyFlags(sub.Flags, ERecordFlags::PinnedId))
+		const uint64 labelId = MakeLabelSubId(sub.Label);
+		if (sub.SubId != 0u && sub.SubId != labelId)
 		{
 			Out.push_back(SAssetId { Guid, labelId });
 		}
@@ -131,11 +184,45 @@ struct SEdgeDecl
 	SAssetId Target;         // valid: by id (canonical, then alias index); invalid: by TargetPath
 	FString TargetPath;      // mount path, relative URIs already resolved against the source's folder, '..' collapsed; "#label" allowed
 	EDepFlags Flags{}; FString FieldPath;
+	reflect::TypeId ExpectedType = reflect::InvalidTypeId;   // M5: the reflected type the field's reference names (REF003)
+	// M5: a name target (ETargetKind::Name) instead of Target and TargetPath: a primary id "Alias:Name" or a row
+	// "DataTable:T#Row" as the source wrote it. Stored and persisted unresolved; name resolution is I5's.
+	FString TargetName;
+};
+/**
+ * The result of the main-thread step of computed tags for a record Analyze committed TagsPending (M5 decision 11): the
+ * computed tags of the record (a data asset) or of its rows (a table), written in place. Every computed key of the
+ * record's type, and of the row type for each row named, is written from Tags (a key Tags does not name becomes absent);
+ * a tag naming a key that is not computed is a contract violation, dropped. Rows name their sub-entry by SubId, in the
+ * record's row order as a rule (matched in order first, else by id); a SubId the record lacks is skipped. A record that
+ * waits no more is left as it is: the step's result was for a record state that is gone.
+ *
+ * bReplayed: decoded from a journal (Journal.cpp sets it, never a producer). TagsPending is journaled StaleTags (it is
+ * never persisted), so a replayed record waits StaleTags instead; the replay clears that, provided the types the item
+ * names still have the TagSchemaHash it was journaled under (otherwise the decoder drops the item and the record stays
+ * StaleTags, to be analyzed again).
+ */
+struct SComputedTagRow
+{
+	uint64 SubId = 0u;
+	std::vector<STagDecl> Tags;
+};
+struct SComputedTagsSet
+{
+	FString FileMountPath;
+	reflect::TypeId Type = reflect::InvalidTypeId;      // the record's reflected type the step ran for
+	reflect::TypeId RowType = reflect::InvalidTypeId;   // a table's row type (Invalid: the record's own tags)
+	std::vector<STagDecl> Tags;                         // the record's computed tags (RowType Invalid)
+	std::vector<SComputedTagRow> Rows;                  // each row's (RowType valid)
+	bool bReplayed = false;
 };
 struct SRecordUpsert     // replaces the whole record of FileMountPath: tags, labels, sub-entries, edges, companions
 {
 	FString FileMountPath; SGuid Guid;               // the meta's; MakeProvisionalGuid(FileMountPath) only for a file with none yet
-	reflect::TypeId Type = 0; FString Importer;      // the store interns importer names into its own u16 table
+	// The reflected type (ASSETS.Type: which type table holds the tags; Invalid: frt.Unknown) and the asset type
+	// (ASSETS.AssetType; Invalid: GetDefaultAssetType(Type), the same-named asset type for every Core type).
+	reflect::TypeId Type = reflect::InvalidTypeId; EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
+	FString Importer;                                // the store interns importer names into its own u16 table
 	ERecordFlags Flags{}; ECookRule CookRule = ECookRule::Auto; uint16 Chunk = 0; std::vector<FString> RuleLabels;
 	std::vector<FString> AuthoredLabels;             // the meta's Labels (LABELS without the rule flag), beside RuleLabels
 	FString PrimaryName;                             // empty unless ERecordFlags::Primary
@@ -144,6 +231,7 @@ struct SRecordUpsert     // replaces the whole record of FileMountPath: tags, la
 	std::vector<FString> Companions;                 // mount paths this record's importer reads besides the file (glTF .bin)
 	std::vector<SAssetId> Aliases;                   // ids that resolve to this record: {B,0} consolidated, {own GUID,XXH3(new label)} renamed sub-asset
 	std::vector<FString> FormerPaths;                // the meta's: mount paths path lookups and path edges still resolve through
+	SPendingType Pending;                            // M5: the record's reflected type name this process lacks (see SPendingType)
 };
 /**
  * METAS (§5.3): the raw bytes of a meta's last Ok parse, verified by Hash (MetaFile.h HashMetaBytes, the source row's
@@ -161,6 +249,29 @@ enum class EProblemSource : uint8 { Scan, Rules, Analyze, Registry, Unclaimed, L
 struct SProblemsSet { FString Subject; EProblemSource Source = EProblemSource::Scan; std::vector<SDiagnostic> Diagnostics; };  // replaces that pair's list; empty clears
 // Clears every list of Source whose Subject equals MountPath or continues it with '/' or '#' (byte-exact).
 struct SProblemsClear { FString MountPath; EProblemSource Source = EProblemSource::Scan; };
+/**
+ * The redirects of one owner root's id ledger (Meta/IdLedger.h, §4.6, decision 16; M5): Retired resolves to Canonical
+ * through the alias index when Retired is no live id, and a vanished row id the ledger holds as a Canonical is REF002
+ * even with no referrer. Root names the root by its main mount ("Engine", "Project"). A set replaces that root's
+ * previous one, and an empty one drops it (no ledger, or Safety.IdLedger off). Applied after the record upserts; never
+ * journaled (CAssetRegistry reads the file again at every start).
+ */
+struct SIdLedgerAlias
+{
+	SAssetId Retired;
+	SAssetId Canonical;
+	bool operator== (const SIdLedgerAlias&) const = default;
+};
+struct SIdLedgerSet
+{
+	FString Root;
+	std::vector<SIdLedgerAlias> Aliases;
+};
+
+// SRegistryDelta::ValidatedAtRevision of a replayed delta whose validators looked things up before some earlier commit
+// of the process that journaled it: the store counts every target of the records the delta brings as changed since.
+inline constexpr uint64 ValidatedBeforeAnEarlierCommit = ~uint64(0);
+
 struct SRegistryDelta
 {
 	uint64 Sequence = 0;
@@ -179,6 +290,17 @@ struct SRegistryDelta
 	std::vector<SGuid> MetaCopyRemoves;
 	std::vector<STombstone> Tombstones;              // replace that GUID's tombstone
 	std::vector<SGuid> TombstoneRemoves;
+	std::vector<SIdLedgerSet> IdLedgers;             // M5: replace that root's ledger redirects (after the record upserts)
+	std::vector<SComputedTagsSet> ComputedTags;      // M5: the main-thread step's results (after the record upserts)
+	/**
+	 * M5: the revision of the view the delta's validators looked things up in (an Analyze job's, or a main-thread step's
+	 * as it began); 0: none, or unknown. A record the delta brings with a DATA007 is validated again when a record its
+	 * references resolve to was added or changed after that revision (the store marks it StaleTags; see
+	 * SRegistryCommitStats::RevalidateFiles). Journaled (format 6), and ReadJournal turns it into
+	 * ValidatedBeforeAnEarlierCommit when another commit of its process came between that view and the delta's own
+	 * revision, else 0: a replaying store's revisions are not the journal's, so it cannot tell what changed since.
+	 */
+	uint64 ValidatedAtRevision = 0;
 
 	// Nothing to apply (Sequence aside).
 	[[nodiscard]] bool IsEmpty () const noexcept
@@ -186,7 +308,7 @@ struct SRegistryDelta
 		return Mounts.empty() && FolderRemoves.empty() && FileRemoves.empty() && RecordRemoves.empty()
 			&& RuleFileRemoves.empty() && ProblemClears.empty() && FolderUpserts.empty() && FileUpserts.empty()
 			&& RuleFileUpserts.empty() && RecordUpserts.empty() && Problems.empty() && MetaCopies.empty()
-			&& MetaCopyRemoves.empty() && Tombstones.empty() && TombstoneRemoves.empty();
+			&& MetaCopyRemoves.empty() && Tombstones.empty() && TombstoneRemoves.empty() && IdLedgers.empty() && ComputedTags.empty();
 	}
 };
 }

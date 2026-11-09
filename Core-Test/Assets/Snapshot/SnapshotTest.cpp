@@ -15,6 +15,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/MountPaths.h"
 #include "Jobs/WorkerPool.h"
+#include "Reflect/TypeRegistry.h"
 #include "SnapshotTestUtils.h"
 
 using namespace frt;
@@ -374,7 +375,7 @@ TEST_F(SnapshotRoundTripTest, LostAnalyzeOutputsMakeOnlyTheirRecordsStale)
 		EXPECT_TRUE(HasDropped(report, ESnapshotSection::Types));
 		EXPECT_EQ(report.StaleRecords, Original.Live().GetRecordCount());
 		const SAssetData rock = GetData(loaded.Live(), "/Project/T/Rock.png");
-		EXPECT_EQ(rock.Type, asset_types::Unknown);
+		EXPECT_EQ(rock.Type, reflect::core_types::Get().Unknown);
 		EXPECT_TRUE(HasAnyFlags(rock.Flags, ERecordFlags::StaleTags));
 		EXPECT_EQ(GetAnalyzeStamp(loaded.Live(), "/Project/T/Rock.png"), 0u);
 	}
@@ -524,6 +525,59 @@ TEST_F(SnapshotRoundTripTest, ATypeTableOfAnotherTagSchemaIsGatheredAgain)
 	EXPECT_TRUE(loaded.Live().GetTag(FindRecord(loaded.Live(), "/Project/T/Rock.png"), "Width", value));
 }
 
+/**
+ * No snapshot of an intermediate M5 build is used for its records: ASSETS went to layout 6 and ALIASES to 5 at the
+ * cross-piece fixes (bytes unchanged), because such a file may hold a two-dot primary name in ASSETS and pinned rows'
+ * aliases in an ALIASES of layout 4. A file marked as one wrote it (ASSETS and DEPS at 5, the rest at 4) loses its
+ * records and aliases: its files keep their stats and hashes, and their records are analyzed again. A BASE (M4) file
+ * (every section at 4) is handled the same way, once, as before; this build's own file loads whole.
+ */
+TEST_F(SnapshotTest, AFileOfAnIntermediateM5BuildOrOfBaseLosesItsRecordsAndAliasesAndKeepsItsFiles)
+{
+	CRegistryStore original;
+	SRegistryDelta content = MakeContent();
+	SRecordUpsert& aliased = content.RecordUpserts.front();
+	aliased.Aliases.push_back(SAssetId { MakeTestGuid("consolidated"), 0u });
+	original.Commit(std::move(content));
+	const std::filesystem::path path = Dir / "AssetRegistry.snapshot";
+	const SGuid projectId = SGuid::NewRandom();
+	ASSERT_TRUE(WriteSnapshot(original.Live(), {}, path, projectId, 0u));
+	const std::vector<uint8> written = ReadBytes(path);
+	const SSnapshotSource sources[] = { SSnapshotSource { path, projectId } };
+	{
+		CRegistryStore loaded;
+		const SSnapshotLoadResult result = LoadSnapshots(loaded, sources);
+		ASSERT_TRUE(result.AnyLoaded());
+		EXPECT_TRUE(result.Files[0].DroppedSections.empty()) << result.Files[0].Message.CStr();
+		EXPECT_EQ(Dump(loaded.Live()), Dump(original.Live()));
+	}
+	// Each section's layout as an older build wrote it: ASSETS, DEPS, ALIASES (every other section at 4 in all three).
+	struct SOlderBuild { const char* Name; uint32 Assets; uint32 Deps; uint32 Aliases; };
+	for (const SOlderBuild older : { SOlderBuild { "an intermediate M5 build", 5u, 5u, 4u }, SOlderBuild { "BASE (M4)", 4u, 4u, 4u } })
+	{
+		SCOPED_TRACE(older.Name);
+		std::vector<uint8> bytes = written;
+		const uint64 count = binary::ReadLittleEndianAt(bytes, 12u, 4u);
+		for (uint64 i = 0u; i < count; ++i)
+		{
+			const size_t entry = SnapshotHeaderBytes + static_cast<size_t>(i) * SnapshotSectionEntryBytes;
+			const auto section = static_cast<ESnapshotSection>(binary::ReadLittleEndianAt(bytes, entry, 4u));
+			const uint32 layout = section == ESnapshotSection::Assets ? older.Assets : section == ESnapshotSection::Deps ? older.Deps
+				: section == ESnapshotSection::Aliases ? older.Aliases : 4u;
+			binary::WriteLittleEndianAt(bytes, entry + 4u, layout, 4u);
+		}
+		WriteBytes(path, bytes);
+		CRegistryStore loaded;
+		const SSnapshotLoadResult result = LoadSnapshots(loaded, sources);
+		ASSERT_EQ(result.Files.size(), 1u);
+		EXPECT_TRUE(HasDropped(result.Files[0], ESnapshotSection::Assets)) << result.Files[0].Message.CStr();
+		EXPECT_TRUE(HasDropped(result.Files[0], ESnapshotSection::Aliases)) << result.Files[0].Message.CStr();
+		EXPECT_EQ(loaded.Live().GetRecordCount(), 0u) << "every record is analyzed again";
+		EXPECT_EQ(loaded.Live().GetFileCount(), original.Live().GetFileCount()) << "the files keep their stats and hashes";
+		EXPECT_FALSE(loaded.Live().Find(SAssetId { MakeTestGuid("consolidated"), 0u }).has_value()) << "no alias of the old file";
+	}
+}
+
 TEST_F(SnapshotTest, ADamagedFileLeavesTheOtherFileIntact)
 {
 	CRegistryStore original;
@@ -585,7 +639,7 @@ TEST_F(SnapshotTest, ARecordOfATypeThisBuildDoesNotKnowWaitsSchemaless)
 	EXPECT_TRUE(report.DroppedSections.empty());
 	EXPECT_EQ(report.StaleRecords, 0u);   // not lost: waiting for its type
 	const SAssetData action = GetData(loaded.Live(), "/Project/Input/Jump.frtinputaction");
-	EXPECT_EQ(action.Type, asset_types::Unknown);
+	EXPECT_EQ(action.Type, reflect::core_types::Get().Unknown);
 	EXPECT_TRUE(HasAllFlags(action.Flags, ERecordFlags::Schemaless | ERecordFlags::StaleTags));
 	EXPECT_EQ(GetAnalyzeStamp(loaded.Live(), "/Project/Input/Jump.frtinputaction"), 0x77u);
 	STagValue value;

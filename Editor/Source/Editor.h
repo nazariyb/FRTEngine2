@@ -12,6 +12,7 @@
 
 #include "AssetProblemsPanel.h"
 #include "AssetsPanel.h"
+#include "DataBrowserPanel.h"
 #include "CursorCapture.h"
 #include "EditorCommands.h"
 #include "EditorInput.h"
@@ -66,8 +67,9 @@ class CEditorSmokeTest;
 class CEditor
 {
 public:
-	// Module is loaded; the editor reloads it when a newer build appears.
-	CEditor (CEngine& Engine, CGameModule& Module);
+	// The engine's game module (CEngine::GetGameModule) is loaded; the editor has the engine reload it when a newer
+	// build appears.
+	explicit CEditor (CEngine& Engine);
 	~CEditor ();
 	CEditor (const CEditor&) = delete;
 	CEditor& operator= (const CEditor&) = delete;
@@ -103,6 +105,8 @@ public:
 	CAssetsPanel& GetAssetsPanel () { return AssetsPanel; }
 	// The Asset problems panel: what `validate` lists, grouped by asset, with its fix-its (M4).
 	CAssetProblemsPanel& GetProblemsPanel () { return ProblemsPanel; }
+	// The Data Browser: the registry as a read-only spreadsheet (M5, §12.2).
+	CDataBrowserPanel& GetDataBrowser () { return DataBrowser; }
 	// Newer builds of the game module loaded so far.
 	uint32 GetGameReloads () const { return GameReloads; }
 	// Whether the asset registry's initial scan was complete when the first BuildWorld ran (design §5.4: game code
@@ -132,7 +136,7 @@ private:
 	int32 ResolveViewport (EViewportTarget Target) const;
 
 	CEngine& Engine;
-	CGameModule& Module;
+	CGameModule& Module;                               // the engine's (CEngine::GetGameModule)
 	double NextGamePoll = 0.0;                         // UI time to look for a newer build again
 	uint32 GameReloads = 0u;
 	bool bBuiltWorld = false;                          // BuildEditWorld ran once
@@ -169,6 +173,7 @@ private:
 	CDebugTools Tools;
 	CAssetsPanel AssetsPanel;
 	CAssetProblemsPanel ProblemsPanel;
+	CDataBrowserPanel DataBrowser;
 	graphics::SRenderExtractOptions Extract;
 	CCursorCapture Capture;
 

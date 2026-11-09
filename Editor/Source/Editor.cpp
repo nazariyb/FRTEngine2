@@ -56,10 +56,10 @@ bool HasAnyModifier (SFlags<input::EInputModifier> Modifiers)
 }
 }
 
-CEditor::CEditor (CEngine& InEngine, CGameModule& InModule)
+CEditor::CEditor (CEngine& InEngine)
 	: Engine(InEngine)
-	, Module(InModule)
-	, Play(InEngine, InModule)
+	, Module(InEngine.GetGameModule())
+	, Play(InEngine)
 	, Viewports { { EViewportKind::Scene, "Scene" }, { EViewportKind::Game, "Game" } }
 {
 }
@@ -127,6 +127,7 @@ void CEditor::ShutDown ()
 	// Its validation job reads the registry's mounts, rules and providers: done before the registry goes, and first, since
 	// waiting for a running one pumps the pool's completions while everything they may touch still stands.
 	ProblemsPanel.ShutDown();
+	DataBrowser.ShutDown();
 	graphics::CRenderer& renderer = *Engine.GetRenderer();
 	Capture.Release(*Engine.GetWindow());
 	renderer.FlushCommandQueue();
@@ -225,6 +226,7 @@ int CEditor::Run ()
 		Tools.Draw(tools);
 		AssetsPanel.Draw(Engine.GetAssetRegistry());
 		ProblemsPanel.Draw(Engine, AssetsPanel);
+		DataBrowser.Draw(Engine);
 
 		// ---- input: routed from what the panels reported ----
 		HandleShortcuts();
@@ -539,13 +541,14 @@ void CEditor::ReloadGame ()
 
 	// Everything holding the module's code goes before it does (CGameModule): the session's
 	// game instance and world, then the edit world, whose component pools the game made. Their
-	// GPU data may still be in flight.
+	// GPU data may still be in flight. Then the engine reloads it, through its release barrier
+	// (CEngine::ReloadGameModule).
 	StopPlay();
 	Engine.GetRenderer()->FlushCommandQueue();
 	EditWorld.reset();
 
 	GameProblem.Clear();
-	if (!Module.Load(name))
+	if (!Engine.ReloadGameModule())
 	{
 		GameProblem = FString::Format("No game: module '{}' did not load (see the log)", name);
 	}
@@ -673,6 +676,7 @@ void CEditor::DrawMainMenu ()
 		}
 		ImGui::MenuItem(CAssetsPanel::Name, nullptr, &AssetsPanel.bOpen);
 		ImGui::MenuItem(CAssetProblemsPanel::Name, nullptr, &ProblemsPanel.bOpen);
+		ImGui::MenuItem(CDataBrowserPanel::Name, nullptr, &DataBrowser.bOpen);
 		ImGui::Separator();
 		if (ImGui::MenuItem("Maximize Viewport", shortcut(EEditorCommand::ToggleMaximize), MaximizedViewport >= 0))
 		{

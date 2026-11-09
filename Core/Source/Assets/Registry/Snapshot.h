@@ -23,7 +23,13 @@
  * File layout (little-endian): the 48-byte header - Magic "FRTAREG1", FormatVersion, SectionCount,
  * ProjectId, JournalBase, RulesBasis (u64; 0 = unknown, what files written before it held) - then SectionCount entries { Id u32; LayoutVersion u32; Offset u64;
  * Size u64; Xxh3 u64 }, then the sections at 16-byte aligned offsets. FormatVersion gates the container only;
- * each section has its own LayoutVersion and checksum (ESnapshotSection lists them). Every section is at layout 4:
+ * each section has its own LayoutVersion and checksum (ESnapshotSection lists them). M5 put ASSETS (a record's asset type
+ * beside its reflected type, both indices into TYPES, which names reflected and asset types in one table as cooked
+ * RECORDS does) and DEPS (an edge's expected type, a TYPES index, and its target kind: path, id or name) at layout 5,
+ * then ASSETS at 6 and ALIASES at 5 (bytes unchanged: no file of an intermediate M5 build, whose ASSETS may hold a
+ * two-dot primary name and whose ALIASES the pinned rows' aliases under layout 4, is used); TYPETABLES are keyed by type
+ * name with this process's keys, and a type name this process lacks keeps its table's tags for its records as pending
+ * (SImageTypeSchema; RegistryDelta.h SPendingType) until the type registers. Every other section is at layout 4:
  * M4 filled ALIASES and FORMERPATHS (per record, sparse), METAS and TOMBSTONES (pruned at write after 30 days) at
  * layout 2; layout 3 writes a meta of a file of the image as that file's index (SImageFile::MetaSource), no folder and
  * no name; layout 4 writes METAS as the store keeps it, the copies' blocks of about 64 KiB, each a zstd frame
@@ -42,9 +48,10 @@
  *	- Analyze outputs lost - SUBENTRY, DEPS (edges and companions), a type table (TYPETABLES, per type: one
  *	  bad table drops only its type; a TagSchemaHash that differs from this build's drops it too), TYPES or
  *	  PROBLEMS: the records that had them are flagged ERecordFlags::StaleTags with AnalyzeStamp 0, the state
- *	  "Analyze again" has in §5.3. F3 re-analyzes every StaleTags record whose type is known. (A type name
- *	  this build does not know at all leaves its records frt.Unknown with Schemaless | StaleTags and their
- *	  stamps: they wait for their type, AdoptImage's rule.)
+ *	  "Analyze again" has in §5.3. F3 re-analyzes every StaleTags record whose type is known. (A reflected type
+ *	  name this process does not know - no module registered it, or only a released stub has it - leaves its
+ *	  records frt.Unknown with Schemaless | StaleTags, their stamps and, with an intact table, their tags as
+ *	  pending: they wait for their type, CRegistryStore::RefreshTypeTables binds them.)
  *	- Rule outputs lost - LABELS or PROBLEMS: the RULEFILES rows are dropped too, and every record of those
  *	  mounts is re-evaluated (the file's journal is replayed without its rule-file upserts and removes, which
  *	  would make some folders look current again). The metas' outputs - ALIASES, FORMERPATHS - and METAS count as

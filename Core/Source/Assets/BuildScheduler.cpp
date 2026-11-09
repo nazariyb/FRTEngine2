@@ -124,11 +124,18 @@ CBuildScheduler::CBuildScheduler (jobs::CWorkerPool& InPool, FBuildStepResolver 
 	, CommitOrder(Desc.CommitOrder.value_or(InPool.GetCommitOrder()))
 {
 	CheckOwnerThread();
+	// Refused only when the list is full: then a module's release would not reach this scheduler (the message says so).
+	bListening = platform::AddModuleReleaseListener(*this);
+	frt_assert(bListening);
 }
 
 CBuildScheduler::~CBuildScheduler ()
 {
 	CheckOwnerThread();
+	if (bListening)
+	{
+		platform::RemoveModuleReleaseListener(*this);
+	}
 	CancelAll();
 	// What was cancelled would commit in the next Tick: there is none. The pool discards the cancelled
 	// runs' completions (they hold `this`) unrun; a run still on a worker holds only its own context.
@@ -254,6 +261,51 @@ void CBuildScheduler::CancelAll ()
 	for (const uint64 id : open)
 	{
 		Cancel(id);
+	}
+}
+
+void CBuildScheduler::OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image)
+{
+	CheckOwnerThread();
+	if (Image.Begin == Image.End)
+	{
+		// A barrier that unloads no code (CGameModule::LoadFrom's before registering, when no module was loaded): no step,
+		// callback or resolver goes away, so nothing is cancelled. The drain's stopped and dropped runs are made stale by
+		// the epoch that follows, and RequeueStaleRuns runs them again at the next Tick.
+		return;
+	}
+	switch (Phase)
+	{
+		case platform::EModuleReleasePhase::Gate:
+			// Before the pool's drain: queued runs are dropped, running ones see IsCancelled, and no step is queued again
+			// once the drain's new epoch makes their runs stale (RequeueStaleRuns finds no step left to run).
+			CancelAll();
+			break;
+		case platform::EModuleReleasePhase::Callbacks:
+		{
+			// Whatever a Gate listener after this one requested meanwhile goes the same way.
+			CancelAll();
+			// The commits wait for the next Tick, after the unload: the module's callbacks go now, unrun.
+			for (auto& [id, record] : Requests)
+			{
+				if (record.OnComplete && record.OnComplete.RefersToImage(Image))
+				{
+					record.OnComplete = nullptr;
+				}
+			}
+			if (Resolver && Resolver.RefersToImage(Image))
+			{
+				Resolver = nullptr;
+			}
+			break;
+		}
+		case platform::EModuleReleasePhase::Discard:
+		case platform::EModuleReleasePhase::ReleaseImage:
+		case platform::EModuleReleasePhase::ReleaseTypes:
+		case platform::EModuleReleasePhase::ReleaseModule:
+		case platform::EModuleReleasePhase::Verify:
+		case platform::EModuleReleasePhase::AfterUnload:
+			break;
 	}
 }
 
@@ -628,6 +680,9 @@ void CBuildScheduler::Finish (SNode& Node, EBuildStepState State)
 		Dequeue(Node);
 	}
 	Node.State = State;
+	// A final step never runs again, and a run still on a worker holds its own reference: its callable - possibly a
+	// module's code, which a barrier after this may unload while the request waits to commit - goes now.
+	Node.Definition.reset();
 	++(State == EBuildStepState::Succeeded ? Totals.Succeeded : (State == EBuildStepState::Failed ? Totals.Failed : Totals.Cancelled));
 	const uint64 id = Node.Id;
 	const FString key = Node.Key;

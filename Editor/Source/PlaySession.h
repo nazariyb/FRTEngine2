@@ -64,7 +64,8 @@ bool CallGame (FStringLiteral What, TCall&& Call)
 class CPlaySession
 {
 public:
-	CPlaySession (CEngine& Engine, const CGameModule& Module);
+	// The game comes from the engine's game module (CEngine::GetGameModule).
+	explicit CPlaySession (CEngine& Engine);
 	~CPlaySession ();
 	CPlaySession (const CPlaySession&) = delete;
 	CPlaySession& operator= (const CPlaySession&) = delete;

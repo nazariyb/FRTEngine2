@@ -5,9 +5,11 @@
 -- runs too. In a project, the project's FRT.bat runs its engine's with --project=<the project>.
 --
 --   setup      registers this engine under its name (Engine.frtengine), so shared projects find
---              it, gives the checkout's hashed text files LF line endings (Line endings, below)
---              and generates its solution: the first thing to run in a new checkout. With
---              --hooks[=off] it only turns the pre-commit hook on or off for one clone
+--              it, gives the checkout's hashed text files LF line endings (Line endings, below),
+--              generates its solution and writes its IDE hints for .frt files (IDE hints, below):
+--              the first thing to run in a new checkout. With --project (a project's FRT.bat
+--              setup) it writes that project's IDE hints and nothing else. With --hooks[=off] it
+--              only turns the pre-commit hook on or off for one clone
 --   new        creates a project from a template, sets up its git repository, generates its
 --              solution: FRT.bat new --name=MyGame [--template=Demo] [--layout=embedded] [--build]
 --              (--no-generate: no solution)
@@ -349,7 +351,7 @@ local function isTemplateOnly(relative, templateName)
 	if top == "Template.ini" or top == templateName .. projectFileExtension then
 		return true
 	end
-	if top == "Binaries" or top == "Intermediate" or top == "Local" or top == ".vs" or top == ".idea" then
+	if top == "Binaries" or top == "Intermediate" or top == "Local" or top == ".vs" or top == ".idea" or top == ".vscode" then
 		return true
 	end
 	return relative:match("%.sln$") or relative:match("%.vcxproj") or relative:match("%.user$")
@@ -366,14 +368,18 @@ local function readBinary(file)
 end
 
 local function writeBinary(file, data)
-	os.mkdir(path.getdirectory(file))
-	local handle = io.open(file, "wb")
-	if not handle then
+	-- Premake's io.open makes the folder of a file opened for writing and raises when it cannot (a file in the way), as
+	-- os.mkdir may: no file can be written then.
+	if not pcall(os.mkdir, path.getdirectory(file)) then
 		return false
 	end
-	handle:write(data)
-	handle:close()
-	return true
+	local opened, handle = pcall(io.open, file, "wb")
+	if not opened or not handle then
+		return false
+	end
+	local written = handle:write(data)
+	local closed = handle:close()
+	return written ~= nil and closed == true
 end
 
 -- Templates/<Name> with a Template.ini: { Name, Dir, Description }.
@@ -1041,6 +1047,7 @@ end
 local function replaceBinary(target, data)
 	local temporary = target .. "." .. os.uuid() .. ".tmp"
 	if not writeBinary(temporary, data) then
+		os.remove(temporary)
 		return false
 	end
 	local move = "move /y " .. quoted(temporary) .. " " .. quoted(target) .. " >nul 2>&1"
@@ -1398,6 +1405,314 @@ local function exitCodeOf(ok, how, code)
 end
 
 -----------------------------------------
+--------------  IDE hints  --------------
+-----------------------------------------
+-- The two hints an IDE needs to edit .frt documents (design §3.8, §6.8, §13.2), which no IDE knows: *.frt is YAML, and
+-- *.frt validates against the generated JSON Schema, frt.schema.json (FRT.bat assets schemas). One glob, *.frt, is the one
+-- association; no file carries a modeline. FRT.bat setup writes them for the checkout it sets up - the engine's, pointing
+-- at the committed Schemas/frt.schema.json (Core's types), or with --project the project's, pointing at its
+-- Local/Schemas/frt.schema.json (Core's and the game module's types) - and FRT.bat new for the project it creates:
+--   VS Code    .vscode/settings.json: the key "*.frt" of files.associations set to "yaml", and the key of the schema in
+--              yaml.schemas (the YAML extension's; a path relative to the folder VS Code opens) set to "*.frt", or "*.frt"
+--              added to the globs it already lists. Every other key and its text stay as they are, and a file that
+--              already has both is not written at all (a rewrite indents every level alike). A settings.json that is not
+--              plain JSON (comments, trailing commas) is left alone, and setup says which two keys to add.
+--   JetBrains  jsonSchemas.xml, the schema mapping of *.frt, under .idea/ (an IDE that opens the folder) and under
+--              .idea/.idea.<Solution>/.idea/ (Rider with the generated solution); only its "FRT documents" entry is
+--              written. Their IDEs associate a file type per installation, not per project: setup says to map *.frt to
+--              YAML once.
+-- .vscode/ and .idea/ are ignored by git in the engine and in every project (Templates/Common/.gitignore). A fresh clone
+-- of a project has no Local/: the engine's committed schema is copied there when the project's is missing, until
+-- FRT.bat assets schemas (or the editor, after the game module loads) writes the project's own. The hint files are the
+-- person's (settings.json holds all of a workspace's settings): each is replaced in one step, never truncated in place,
+-- and one that cannot be written is a warning naming what to add by hand, so setup and new always finish.
+
+local ideSchemaName = "FRT documents"
+
+-- A JSON document read keeping what a rewrite of a few keys must keep: an object's keys in their order, and each key's
+-- and scalar's own text (escapes, number spelling). Objects are { keys = { raw text }, values = { [raw] = value } },
+-- arrays { items = { value } }, scalars { text = raw }. nil when the text is not one JSON object (JSONC's comments and
+-- trailing commas included: such a file is left alone). Its layout is not kept: a rewrite indents every level alike.
+local function parseJsonDocument(text)
+	local position = 1
+	local function skipSpace()
+		position = text:find("[^ \t\r\n]", position) or (#text + 1)
+	end
+	local function readString()
+		local i = position + 1
+		while true do
+			local c = text:sub(i, i)
+			if c == "" or c == "\n" then
+				return nil
+			elseif c == "\\" then
+				i = i + 2
+			elseif c == '"' then
+				break
+			else
+				i = i + 1
+			end
+		end
+		local raw = text:sub(position, i)
+		position = i + 1
+		return raw
+	end
+	local readValue
+	readValue = function()
+		skipSpace()
+		local c = text:sub(position, position)
+		if c == "{" or c == "[" then
+			local bObject = c == "{"
+			local value = bObject and { keys = {}, values = {} } or { items = {} }
+			local close = bObject and "}" or "]"
+			position = position + 1
+			skipSpace()
+			if text:sub(position, position) == close then
+				position = position + 1
+				return value
+			end
+			while true do
+				if bObject then
+					skipSpace()
+					local key = text:sub(position, position) == '"' and readString()
+					if not key then
+						return nil
+					end
+					skipSpace()
+					if text:sub(position, position) ~= ":" then
+						return nil
+					end
+					position = position + 1
+					local item = readValue()
+					if item == nil then
+						return nil
+					end
+					if value.values[key] == nil then
+						table.insert(value.keys, key)
+					end
+					value.values[key] = item
+				else
+					local item = readValue()
+					if item == nil then
+						return nil
+					end
+					table.insert(value.items, item)
+				end
+				skipSpace()
+				local separator = text:sub(position, position)
+				position = position + 1
+				if separator == close then
+					return value
+				elseif separator ~= "," then
+					return nil
+				end
+			end
+		elseif c == '"' then
+			local raw = readString()
+			return raw and { text = raw } or nil
+		end
+		local token = text:match("^[%w%.%+%-]+", position)
+		if not token or not (token == "true" or token == "false" or token == "null" or token:match("^%-?%d[%d%.eE%+%-]*$")) then
+			return nil
+		end
+		position = position + #token
+		return { text = token }
+	end
+	local document = readValue()
+	skipSpace()
+	if not document or not document.keys or position <= #text then
+		return nil
+	end
+	return document
+end
+
+-- A value as JSON text, Unit (the file's own indentation) per level; scalars and keys as they were read.
+local function emitJsonDocument(value, indent, unit)
+	if value.text then
+		return value.text
+	end
+	local inner = indent .. unit
+	local parts = {}
+	if value.items then
+		for _, item in ipairs(value.items) do
+			table.insert(parts, inner .. emitJsonDocument(item, inner, unit))
+		end
+		return #parts == 0 and "[]" or "[\n" .. table.concat(parts, ",\n") .. "\n" .. indent .. "]"
+	end
+	for _, key in ipairs(value.keys) do
+		table.insert(parts, inner .. key .. ": " .. emitJsonDocument(value.values[key], inner, unit))
+	end
+	return #parts == 0 and "{}" or "{\n" .. table.concat(parts, ",\n") .. "\n" .. indent .. "}"
+end
+
+local function jsonQuoted(text)
+	return '"' .. text:gsub("\\", "\\\\"):gsub('"', '\\"') .. '"'
+end
+
+-- Text written to File when it differs from what is there, keeping the file's CRLF if it had them, in one step
+-- (replaceBinary: a crash or a full disk leaves the old file, never a truncated one): "written", "unchanged", or nil when
+-- it could not be written.
+local function writeHintFile(file, text, previous)
+	if previous and previous:find("\r\n", 1, true) then
+		text = text:gsub("\r?\n", "\r\n")
+	end
+	if previous == text then
+		return "unchanged"
+	end
+	return replaceBinary(file, text) and "written" or nil
+end
+
+-- Dir's .vscode/settings.json with the two keys set. A line saying what was done.
+local function mergeVsCodeSettings(dir, schemaPath)
+	local file = path.join(dir, ".vscode/settings.json")
+	local schemaKey = jsonQuoted("./" .. schemaPath)
+	local previous = readBinary(file)
+	local text = previous or "{}"
+	local bom = text:sub(1, 3) == "\239\187\191" and text:sub(1, 3) or ""
+	local body = text:sub(#bom + 1)
+	-- An empty file (VS Code makes one) holds no settings yet.
+	local settings = parseJsonDocument(body:find("%S") and body or "{}")
+	local addBy = 'add "files.associations": { "*.frt": "yaml" } and "yaml.schemas": { ' .. schemaKey .. ': "*.frt" }'
+	if not settings then
+		return winpath(file) .. " is not plain JSON (comments or trailing commas?): left as it is; " .. addBy .. " by hand"
+	end
+	local bChanged = previous == nil
+	for _, entry in ipairs({ { '"files.associations"', '"*.frt"', '"yaml"' }, { '"yaml.schemas"', schemaKey, '"*.frt"' } }) do
+		local object = settings.values[entry[1]]
+		if object == nil then
+			object = { keys = {}, values = {} }
+			table.insert(settings.keys, entry[1])
+			settings.values[entry[1]] = object
+			bChanged = true
+		elseif not object.keys then
+			return winpath(file) .. ": " .. entry[1] .. " is not an object: left as it is; " .. addBy .. " by hand"
+		end
+		local value = object.values[entry[2]]
+		if value == nil then
+			table.insert(object.keys, entry[2])
+			object.values[entry[2]] = { text = entry[3] }
+			bChanged = true
+		elseif value.items and entry[1] == '"yaml.schemas"' then
+			-- The schema's globs: "*.frt" joins the person's own.
+			local bListed = false
+			for _, item in ipairs(value.items) do
+				bListed = bListed or item.text == entry[3]
+			end
+			if not bListed then
+				table.insert(value.items, { text = entry[3] })
+				bChanged = true
+			end
+		elseif value.text ~= entry[3] then
+			if entry[1] == '"yaml.schemas"' and value.text and value.text:sub(1, 1) == '"' then
+				-- Another glob of the person's: kept beside "*.frt".
+				object.values[entry[2]] = { items = { value, { text = entry[3] } } }
+			else
+				object.values[entry[2]] = { text = entry[3] }
+			end
+			bChanged = true
+		end
+	end
+	if not bChanged then
+		return winpath(file) .. ": up to date"
+	end
+	-- Indented as the file was (its first indented line), else as VS Code writes it: four spaces a level.
+	local unit = text:match("\n([ \t]+)%S") or "    "
+	local outcome = writeHintFile(file, bom .. emitJsonDocument(settings, "", unit) .. "\n", previous)
+	if not outcome then
+		return "warning: could not write " .. winpath(file) .. ": " .. addBy .. " by hand"
+	end
+	return winpath(file) .. (outcome == "written" and ": *.frt opens as YAML against " .. schemaPath or ": up to date")
+end
+
+-- A JetBrains schema mapping file with FRT's entry, the rest as it was. A line saying what was done.
+local function mergeJetBrainsMapping(file, schemaPath)
+	local entry = table.concat({
+		'        <entry key="' .. ideSchemaName .. '">',
+		'          <value>',
+		'            <SchemaInfo>',
+		'              <option name="name" value="' .. ideSchemaName .. '" />',
+		'              <option name="relativePathToSchema" value="' .. schemaPath .. '" />',
+		'              <option name="schemaVersion" value="JSON Schema version 7" />',
+		'              <option name="patterns">',
+		'                <list>',
+		'                  <Item>',
+		'                    <option name="pattern" value="true" />',
+		'                    <option name="path" value="*.frt" />',
+		'                    <option name="mappingKind" value="Pattern" />',
+		'                  </Item>',
+		'                </list>',
+		'              </option>',
+		'            </SchemaInfo>',
+		'          </value>',
+		'        </entry>',
+	}, "\n")
+	local previous = readBinary(file)
+	local text
+	if not previous then
+		text = table.concat({
+			'<?xml version="1.0" encoding="UTF-8"?>',
+			'<project version="4">',
+			'  <component name="JsonSchemaMappingsProjectConfiguration">',
+			'    <state>',
+			'      <map>',
+			entry,
+			'      </map>',
+			'    </state>',
+			'  </component>',
+			'</project>',
+			'',
+		}, "\n")
+	else
+		local plain = previous:gsub("\r\n", "\n")
+		local first = plain:find('<entry key="' .. ideSchemaName .. '">', 1, true)
+		if first then
+			-- From the start of its line to the end of its </entry> (a SchemaInfo holds no other entry).
+			local lineStart = first
+			while lineStart > 1 and plain:sub(lineStart - 1, lineStart - 1) ~= "\n" do
+				lineStart = lineStart - 1
+			end
+			local _, last = plain:find("</entry>", first, true)
+			if not last then
+				return winpath(file) .. ' has a broken "' .. ideSchemaName .. '" entry: left as it is'
+			end
+			text = plain:sub(1, lineStart - 1) .. entry .. plain:sub(last + 1)
+		else
+			local mapEnd = plain:find("[ \t]*</map>")
+			if not mapEnd then
+				return winpath(file) .. " holds no schema map: left as it is; map *.frt to " .. schemaPath ..
+					" in the IDE's JSON Schema settings"
+			end
+			text = plain:sub(1, mapEnd - 1) .. entry .. "\n" .. plain:sub(mapEnd)
+		end
+	end
+	local outcome = writeHintFile(file, text, previous)
+	if not outcome then
+		return "warning: could not write " .. winpath(file) .. ": map *.frt to " .. schemaPath .. " in the IDE's JSON Schema settings"
+	end
+	return winpath(file) .. (outcome == "written" and ": *.frt maps to " .. schemaPath or ": up to date")
+end
+
+-- The hints of the checkout or project in Dir (see above): SchemaPath relative to Dir, Solution the name of the solution
+-- FRT.bat generates there (Rider's .idea.<Solution>), Fallback the engine's committed schema, copied to SchemaPath when
+-- that is missing (nil for the engine itself). Says what it did.
+local function setupIdeHints(dir, schemaPath, solution, fallback)
+	print("IDE hints for " .. winpath(dir) .. ":")
+	local schema = path.join(dir, schemaPath)
+	if not os.isfile(schema) then
+		local bytes = fallback and readBinary(fallback)
+		if bytes and writeBinary(schema, bytes) then
+			print("  " .. winpath(schema) .. ": the engine's schema, copied (FRT.bat assets schemas writes the project's own)")
+		else
+			print("  " .. winpath(schema) .. " is not there yet: FRT.bat assets schemas" .. (fallback and "" or " --engine") ..
+				" writes it")
+		end
+	end
+	print("  " .. mergeVsCodeSettings(dir, schemaPath))
+	print("  " .. mergeJetBrainsMapping(path.join(dir, ".idea/jsonSchemas.xml"), schemaPath))
+	print("  " .. mergeJetBrainsMapping(path.join(dir, ".idea/.idea." .. solution .. "/.idea/jsonSchemas.xml"), schemaPath))
+	print("  JetBrains IDEs associate file types per installation: map *.frt to YAML once (Settings | Editor | File Types).")
+end
+
+-----------------------------------------
 ---------------  Actions  ---------------
 -----------------------------------------
 
@@ -1502,10 +1817,23 @@ end
 newaction
 {
 	trigger     = "setup",
-	description = "Register this engine for projects to find by name, give its text files LF, and generate its solution",
+	description = "Register this engine for projects to find by name, give its text files LF, generate its solution and " ..
+		"write its IDE hints; with --project, only write that project's IDE hints",
 	execute     = function ()
 		if _OPTIONS["hooks"] ~= nil then
 			setupHooks(_OPTIONS["hooks"])
+			return
+		end
+		-- A project's checkout: its own per-clone files only, which are its IDE hints. The engine it uses has its own
+		-- setup, run in the engine's checkout.
+		if _OPTIONS["project"] then
+			local project, delegated = commandProject("setup")
+			if delegated then
+				return
+			end
+			setupIdeHints(project.Dir, "Local/Schemas/frt.schema.json", project.Name, rootpath("Schemas/frt.schema.json"))
+			print("")
+			print("The engine's own setup (registration, line endings, its solution): " .. winpath(rootpath("FRT.bat")) .. " setup")
 			return
 		end
 		local engine = loadEngine(ROOT_DIR) or fail("setup: " .. rootpath(engineFileName) .. " has no [Engine] Name")
@@ -1521,6 +1849,8 @@ newaction
 		end
 		print("Registered " .. engine.Name .. " " .. engine.Version .. " in " .. winpath(ROOT_DIR) .. ".")
 		generate(nil)
+		print("")
+		setupIdeHints(ROOT_DIR, "Schemas/frt.schema.json", path.getbasename(solutionFile(nil)), nil)
 		print("")
 		print("Open " .. winpath(solutionFile(nil)) .. " and start the editor to create or open a project,")
 		print("or: FRT.bat new --name=MyGame [--template=Demo] [--layout=embedded] [--build]")
@@ -1647,6 +1977,9 @@ newaction
 				end
 			end
 		end
+
+		-- Its IDE hints, before git sees the tree: .vscode/, .idea/ and Local/ are ignored (Templates/Common/.gitignore).
+		setupIdeHints(projectDir, "Local/Schemas/frt.schema.json", name, rootpath("Schemas/frt.schema.json"))
 
 		if hasGit then
 			runCommand(git .. " add --all")

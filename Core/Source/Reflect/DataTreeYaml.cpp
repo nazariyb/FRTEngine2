@@ -1,5 +1,6 @@
 #include "Reflect/DataTreeYaml.h"
 
+#include <atomic>
 #include <exception>
 #include <istream>
 #include <streambuf>
@@ -19,6 +20,9 @@ namespace frt::reflect
 {
 namespace
 {
+// GetYamlParseCount's counter. Relaxed: it orders nothing, and a test reads it after the work it counts has joined.
+std::atomic<uint64> YamlParseCount = 0u;
+
 // yaml-cpp reads an std::istream; this one reads the caller's bytes in place instead of copying them into an
 // std::istringstream. putback (yaml-cpp's encoding probe) works because the whole text is the get area.
 class CMemoryStreamBuffer final : public std::streambuf
@@ -383,7 +387,18 @@ private:
 }
 
 
+uint64 GetYamlParseCount () noexcept
+{
+	return YamlParseCount.load(std::memory_order_relaxed);
+}
+
 bool ParseYaml (FStringView Text, CDataTree& Out, SDiagnostic* OutError, EYamlFailure* OutFailure)
+{
+	YamlParseCount.fetch_add(1u, std::memory_order_relaxed);
+	return ParseYamlUncounted(Text, Out, OutError, OutFailure);
+}
+
+bool ParseYamlUncounted (FStringView Text, CDataTree& Out, SDiagnostic* OutError, EYamlFailure* OutFailure)
 {
 	Out = CDataTree();
 

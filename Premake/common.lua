@@ -269,10 +269,14 @@ end
 -- project's own Binaries and Intermediate. In Debug and Development a DLL the hosts load - the
 -- editor, or the launcher, with -Project=<file>. In Release the game itself: the shipping
 -- executable, <Module>.exe, with the launcher's code, Core and every library linked in.
+-- Project.OutputDir, when set, takes the place of Project.Dir for everything the build writes
+-- (project files, Binaries, Intermediate): the engine's frozen game sources (core-test.lua) are
+-- tracked files and are built under the engine's Intermediate instead.
 function gameProject(Project)
+	local outputDir = Project.OutputDir or Project.Dir
 	project (Project.Module)
 	-- With the generated solution, out of the project's tracked files.
-	location (path.join(Project.Dir, "Intermediate/ProjectFiles"))
+	location (path.join(outputDir, "Intermediate/ProjectFiles"))
 
 	filter "configurations:not Release*"
 		kind "SharedLib"
@@ -289,7 +293,7 @@ function gameProject(Project)
 	-- FRT_IMPLEMENT_GAME_MODULE reports it, so a monolithic executable can say what it runs.
 	defines { 'FRT_GAME_MODULE_NAME="%{prj.name}"' }
 
-	flatBinaries(Project.Dir)
+	flatBinaries(outputDir)
 
 	files
 	{
@@ -321,8 +325,14 @@ function gameProject(Project)
 	-- executable. (Editor <Game>, gameEditorProject, opens it in the editor.) The launcher is
 	-- built first, so a start never runs a stale one.
 	dependson { "Launcher" }
-	debugdir (Project.Dir)
-	debugargs { '-Project="' .. winpath(Project.File) .. '"' }
+	-- A game built under OutputDir (the engine's frozen sources) is a compile test, never a project to run: a
+	-- run would write the project's Local/ and Intermediate/ beside the tracked sources.
+	if Project.OutputDir == nil then
+		debugdir (Project.Dir)
+		debugargs { '-Project="' .. winpath(Project.File) .. '"' }
+	else
+		debugdir (outputDir)
+	end
 	filter "configurations:not Release*"
 		debugcommand (rootpath("Binaries/%{cfg.platform}/Launcher-%{cfg.buildcfg}.exe"))
 	filter {}

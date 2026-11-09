@@ -8,5 +8,8 @@
 class BlankGame final : public frt::GameInstance
 {
 public:
+	// Its reflected types (data assets, table rows): none yet. FRT_REGISTER_TYPES(Registrar.Types, ...) adds them.
+	static void RegisterTypes (frt::SGameTypeRegistrar& /*Registrar*/) {}
+
 	void BuildWorld (const frt::SGameContext& Context) override;
 };

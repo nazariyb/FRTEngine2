@@ -328,7 +328,7 @@ TEST (MetaFileTest, ValuesInsideATreeTakeTheirCanonicalStyle)
 		"Targets: { Win64: { MaxSize: 1024 } }\n");
 	EXPECT_EQ(out.View(),
 		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n"
-		"Settings:\n  ScaleFactor: 1.5\n  Name: Rock\n  Quoted: \"12\"\n"
+		"Settings:\n  ScaleFactor: 1.50\n  Name: Rock\n  Quoted: \"12\"\n"
 		"Targets:\n  Win64:\n    MaxSize: 1024\n");
 }
 
@@ -446,7 +446,7 @@ TEST (MetaFileTest, UnknownKeysAreKeptAfterTheKnownOnesInFileOrderAndReported)
 
 	EXPECT_EQ(Emit(result.Meta).View(),
 		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n"
-		"Zeta: 1\nFuture:\n  Nested:\n    - a\n    - b: 2.5\nAlpha: null\n");
+		"Zeta: 1\nFuture:\n  Nested:\n    - a\n    - b: 2.50\nAlpha: null\n");
 }
 
 TEST (MetaFileTest, ACanonicalFileWithAnUnknownKeyIsStillCanonicalAndStillReported)

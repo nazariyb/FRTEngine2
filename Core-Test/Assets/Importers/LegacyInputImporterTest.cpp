@@ -9,6 +9,7 @@
 #include "ImporterTestUtils.h"
 
 #include "Assets/FileHash.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -39,7 +40,7 @@ TEST(LegacyInputImporterTest, DemoInputMapDeclaresItsActions)
 	const SAnalyzeResult result = AnalyzeAt(mounts, "/Project/Input/IAM_Editor.frtinputmap");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
-	EXPECT_EQ(result.Type, asset_types::InputActionMap);
+	EXPECT_EQ(result.Type, reflect::core_types::Get().InputActionMap);
 	EXPECT_EQ(GetNameTags(result, "Actions"), (std::vector<FString> { "IA_EnableMove", "IA_MoveForward", "IA_MoveLeft", "IA_MoveUp" }));
 	EXPECT_TRUE((result.Flags & ERecordFlags::Primary) != ERecordFlags::None);
 	EXPECT_EQ(result.PrimaryName, "IAM_Editor");
@@ -54,7 +55,7 @@ TEST(LegacyInputImporterTest, DemoInputMapDeclaresItsActions)
 
 	const SAnalyzeResult action = AnalyzeAt(mounts, "/Project/Input/IA_MoveForward.frtinputaction");
 	ASSERT_EQ(action.Status, EImportStatus::Analyzed) << DescribeDiagnostics(action).CStr();
-	EXPECT_EQ(action.Type, asset_types::InputAction);
+	EXPECT_EQ(action.Type, reflect::core_types::Get().InputAction);
 	EXPECT_EQ(GetNameTags(action, "ValueType"), (std::vector<FString> { "Button" }));
 	EXPECT_TRUE(action.Edges.empty());
 	EXPECT_TRUE((action.Flags & ERecordFlags::Primary) == ERecordFlags::None);

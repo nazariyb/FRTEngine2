@@ -21,6 +21,10 @@ project "Core-Test"
 	}
 	-- Core-TestModule's sources (below); the tests include its header and load the DLL.
 	removefiles { rootpath("%{prj.name}/TestModule/**.cpp") }
+	-- Game sources of the frozen templates (below): games of their own, never test code.
+	removefiles { rootpath("%{prj.name}/FrozenTemplates/**") }
+	-- Core-TestGame's and Core-TestGameStale's sources (below): game modules the tests load.
+	removefiles { rootpath("%{prj.name}/TestGame/**") }
 
 	includedirs
 	{
@@ -32,8 +36,10 @@ project "Core-Test"
 
 	defines { "_CONSOLE" }
 
-	-- AssetTool: its tests run the executable beside Core-Test (Core-Test/AssetTool).
-	dependson { "Core-TestModule", "AssetTool" }
+	-- AssetTool: its tests run the executable beside Core-Test (Core-Test/AssetTool). The test game modules and
+	-- the frozen Blank template: Core-Test/Engine/GameModuleTest.cpp loads them (Debug and Development; in Release
+	-- the test games build nothing and the tests that need them skip).
+	dependson { "Core-TestModule", "AssetTool", "Core-TestGame", "Core-TestGameStale", "FrozenTemplate-Blank" }
 
 	useCore()
 	useGoogleTest()
@@ -73,3 +79,78 @@ project "Core-TestModule"
 	engineWarnings()
 	engineSourceCharset()
 	applyPrecision()
+
+
+----------------------------------------------
+---------  Core-TestGame(Stale)  -------------
+----------------------------------------------
+-- Real game modules for the tests (Core-Test/TestGame/TestGame.h): FRT_IMPLEMENT_GAME_MODULE, linking Core the way a
+-- game does (useCore, no precompiled header), loaded through CGameModule beside Core-Test. Core-TestGame is the game
+-- the module tests load, unload with work in flight and reload (Core-Test/Engine/GameModuleTest.cpp); its
+-- RegisterTypes reads FRT_TEST_GAME_VARIANT, and its reflected types arrive with the registry's port (F5).
+-- Core-TestGameStale is a game built for the ABI version before this one, which the loader must refuse. Debug and
+-- Development only: Release links the game into the executable (Core-Test links none), so there the projects build
+-- nothing, like AssetTool.
+local function testGameProject(Name, SourceDir)
+	project (Name)
+	location (rootpath("Core-Test/TestGame/" .. SourceDir))
+
+	kind "SharedLib"
+	filter "configurations:Release*"
+		kind "Utility"
+	filter {}
+	-- As a game's (gameProject): hot reload loads a copy, and the DLL names its PDB without a directory.
+	filter "configurations:not Release*"
+		linkoptions { "/PDBALTPATH:%{cfg.buildtarget.basename}.pdb" }
+	filter {}
+
+	defines { 'FRT_GAME_MODULE_NAME="%{prj.name}"' }
+
+	flatBinaries()
+
+	files
+	{
+		rootpath("Core-Test/TestGame/*.h"),
+		rootpath("Core-Test/TestGame/" .. SourceDir .. "/**.h"),
+		rootpath("Core-Test/TestGame/" .. SourceDir .. "/**.cpp"),
+	}
+
+	includedirs
+	{
+		rootpath("Core-Test"),
+	}
+
+	useCore()
+end
+
+testGameProject("Core-TestGame", "Game")
+testGameProject("Core-TestGameStale", "Stale")
+
+
+----------------------------------------------
+-----------  FrozenTemplate-<Name>  ----------
+----------------------------------------------
+-- The game module ABI's compile test (Engine/GameModule.h, FRT_GAME_API_VERSION; design §16.1 item 7):
+-- Core-Test/FrozenTemplates/v<N>/ holds the templates' game sources exactly as they were at ABI
+-- version N, the version before the current one, and each is built as the game it is - by
+-- gameProject itself, so with every define, include and link a real game gets - against today's
+-- headers. When game code written for the previous version stops compiling, the engine's build
+-- fails here, before any game finds out. Debug and Development build each as a DLL; Release as the
+-- monolithic game executable (FRT.bat verify builds it with --nightly). Binaries and intermediates
+-- go to Intermediate/FrozenTemplates/<Name>, never beside the tracked sources, and starting one from
+-- the IDE never opens the frozen project (gameProject passes no -Project= for an OutputDir build).
+--
+-- Rule: the frozen copy is edited only by edits a migration note (README.md, the bump's commit)
+-- lists, each marked "// MIGRATION v<N>:" in the source. Version 8 (asset manager M5) lists none:
+-- GameInstance::RegisterTypes is optional. A milestone that bumps the version replaces the copy
+-- with its predecessor's templates.
+for _, name in ipairs({ "Blank", "Demo" }) do
+	local dir = rootpath("Core-Test/FrozenTemplates/v7/" .. name)
+	gameProject({
+		File = path.join(dir, name .. ".frtproject"),
+		Dir = dir,
+		Name = name,
+		Module = "FrozenTemplate-" .. name,
+		OutputDir = rootpath("Intermediate/FrozenTemplates/" .. name),
+	})
+end

@@ -1,0 +1,139 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$comment": "Generated from the reflected types by FRT.bat assets schemas: do not edit.",
+  "title": "FRT documents",
+  "type": "object",
+  "required": [
+    "$type"
+  ],
+  "properties": {
+    "$type": {
+      "enum": [
+        "frt.DataTable"
+      ]
+    },
+    "$version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "$note": {
+      "type": "string"
+    },
+    "$rowIdMode": {
+      "enum": [
+        "Derived",
+        "Random"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "$type": {
+            "const": "frt.DataTable"
+          }
+        },
+        "required": [
+          "$type"
+        ]
+      },
+      "then": {
+        "$ref": "#/$defs/frt.DataTable"
+      }
+    }
+  ],
+  "additionalProperties": true,
+  "$defs": {
+    "$assetRef": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "A reference to an asset (§4.4): its GUID, a sub-asset label or native id, and a path hint; or null.",
+      "required": [
+        "$asset"
+      ],
+      "properties": {
+        "$asset": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-fA-F]{32}$"
+        },
+        "sub": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "$rowRef": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "A reference to a table row (§4.4): the table's GUID, the row key, the row's id when it differs from the key's hash, and a path hint; or null.",
+      "required": [
+        "$asset",
+        "row"
+      ],
+      "properties": {
+        "$asset": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-fA-F]{32}$"
+        },
+        "row": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,62}$"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^\\$[0-9a-f]{16}$"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.DataTable": {
+      "type": "object",
+      "description": "A data table (§3.6): rows of one reflected row type, keyed by row key, storing overrides of Defaults and the row type's C++ defaults.",
+      "required": [
+        "$rowType"
+      ],
+      "properties": {
+        "$rowType": {
+          "type": "string"
+        },
+        "$rowVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "Defaults": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "Rows": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,62}$"
+          }
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

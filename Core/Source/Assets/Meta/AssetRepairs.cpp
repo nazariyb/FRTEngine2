@@ -12,6 +12,8 @@
 #include "Assets/FileWatcherService.h"
 #include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/DocumentWriters.h"
+#include "Assets/Meta/IdLedger.h"
 #include "Assets/Meta/Lifecycle.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
@@ -89,6 +91,10 @@ struct SCaches
 
 [[nodiscard]] FString MakeActionKey (const SLifecycleAction& Action)
 {
+	if (Action.Kind == ELifecycleAction::PinRow)
+	{
+		return FString::Format("{}|{}|{}|{:016x}", enum_::ToString(Action.Kind), Action.Path, Action.Row, Action.Pin);
+	}
 	return FString::Format("{}|{}|{}", enum_::ToString(Action.Kind), Action.Path, Action.ToPath);
 }
 
@@ -241,6 +247,20 @@ struct SCycleInput
 	bool bHold = false;
 	bool bCheckAllCrLf = false;
 	bool bNoHashing = false;                       // RunNow's SRepairOptions::bNoHashing
+	// The id ledger (decision 16): the owner root whose ledger this live run appends (empty: none - a guest, `--ci`, a
+	// read-only or a scripted run, RunNow, providers not settled yet), with the provider of its first ledger mount.
+	std::filesystem::path LedgerAppendRoot;
+	IVcsProvider* LedgerProvider = nullptr;
+	// Each owner root with mounts whose Safety.IdLedger is on (read on the owner thread): its directory, its first mount's
+	// root mount path (META010's subject) and those mounts.
+	struct SLedgerRoot
+	{
+		std::filesystem::path Path;
+		FString Subject;
+		bool bEngine = false;
+		std::vector<MountId> Mounts;
+	};
+	std::vector<SLedgerRoot> LedgerRoots;
 };
 
 struct SCycleOutput
@@ -260,6 +280,8 @@ struct SCycleOutput
 	bool bHeld = false;
 	bool bPending = false;                          // held with something to decide: run again when the hold ends
 	uint32 Runs = 0u;
+	uint32 LedgerAppended = 0u;                     // entries this run appended to the owner root's id ledger
+	std::filesystem::path LedgerPath;               // that ledger's file
 };
 
 /**
@@ -294,6 +316,7 @@ public:
 		}
 		RecheckUntracked();
 		AddMemoryProblems(problems);
+		RunIdLedgers(problems);
 		FinishProblems(problems);
 		AddStates();
 		if (HasWriters() && !In.bHold)
@@ -938,6 +961,64 @@ private:
 		}
 	}
 
+	/**
+	 * The id ledgers (decision 16, §4.6, §13.4 META010), in a run over the whole of its mounts: for each owner root (the
+	 * project directory, the engine checkout) with run mounts whose Safety.IdLedger is on, the live redirects of those
+	 * mounts that its Schemas/Ids.lock.yml lacks. A live owner's run appends them (LedgerAppendRoot: UpdateIdLedger's one
+	 * provider operation, CheckOut then WriteFileAtomic, on this worker; the registry reads the file again through the
+	 * watcher). Whatever is still missing, in any process - a guest, `--ci`, a read-only run, the owner after a failed
+	 * append - is META010 under the root's mount path, which the next run of the whole tree clears once the ledger holds it.
+	 */
+	void RunIdLedgers (std::vector<SDiagnostic>& Problems)
+	{
+		if (!In.Paths.empty())
+		{
+			return;
+		}
+		for (const SCycleInput::SLedgerRoot& ledgerRoot : In.LedgerRoots)
+		{
+			SCycleInput::SLedgerRoot root { ledgerRoot.Path, ledgerRoot.Subject, ledgerRoot.bEngine, {} };
+			for (const MountId mount : ledgerRoot.Mounts)
+			{
+				if (std::find(In.RunMounts.begin(), In.RunMounts.end(), mount) != In.RunMounts.end())
+				{
+					root.Mounts.push_back(mount);
+				}
+			}
+			if (root.Mounts.empty())
+			{
+				continue;
+			}
+			const FString& subject = root.Subject;
+			const bool bEngine = root.bEngine;
+			SIdLedger ledger;
+			SDiagnostic error;
+			if (!ReadIdLedger(root.Path, ledger, &error))
+			{
+				Problems.push_back(MakeIdLedgerGap({}, subject.View(), bEngine, error.Message.View()));
+				continue;
+			}
+			const std::vector<SIdLedgerEntry> missing = FindMissingLedgerEntries(CollectLiveRedirects(View, root.Mounts), ledger);
+			if (missing.empty())
+			{
+				continue;
+			}
+			FString failure;
+			if (!In.LedgerAppendRoot.empty() && root.Path == In.LedgerAppendRoot && !In.bHold)
+			{
+				const SIdLedgerUpdate update = AppendIdLedger(root.Path, ledger, missing, In.LedgerProvider);
+				if (update.Error.IsEmpty())
+				{
+					Out.LedgerAppended += update.Added;
+					Out.LedgerPath = GetIdLedgerPath(root.Path);
+					continue;
+				}
+				failure = update.Error;
+			}
+			Problems.push_back(MakeIdLedgerGap(missing, subject.View(), bEngine, failure.View()));
+		}
+	}
+
 	void FinishProblems (std::vector<SDiagnostic>& Problems)
 	{
 		std::map<FString, std::vector<SDiagnostic>> lists;
@@ -1094,6 +1175,8 @@ private:
 			return;
 		}
 		std::map<uint8, std::vector<SLifecycleAction>> reGuids;
+		// The pins of one table: one rewrite, so that a second pin is not planned against the bytes the first replaces.
+		std::map<std::pair<uint8, FString>, std::vector<SLifecycleAction>> pins;
 		for (const SLifecycleAction& action : Actions)
 		{
 			const uint8 root = GetRootOf(action.Path);
@@ -1111,11 +1194,45 @@ private:
 				reGuids[root].push_back(action);
 				continue;
 			}
+			if (action.Kind == ELifecycleAction::PinRow)
+			{
+				pins[{ root, action.Path }].push_back(action);
+				continue;
+			}
 			PlanOne(root, std::span<const SLifecycleAction>(&action, 1u));
+		}
+		for (const auto& [table, actions] : pins)
+		{
+			PlanPins(table.first, table.second, actions);
 		}
 		for (const auto& [root, actions] : reGuids)
 		{
 			PlanOne(root, actions);
+		}
+	}
+
+	// PinRow actions of one table as one op, which carries the actions of the rows it pins (a row refused alone is no
+	// action of it: not run, its reason among the plan's problems).
+	void PlanPins (uint8 Root, FStringView Table, std::span<const SLifecycleAction> Actions)
+	{
+		std::vector<SRowPin> rows;
+		for (const SLifecycleAction& action : Actions)
+		{
+			rows.push_back(SRowPin { action.Row, action.Pin });
+		}
+		SPlannedOp planned;
+		planned.Root = Root;
+		std::vector<bool> pinned;
+		if (PlanRowPins(*In.Writers[Root], Table, rows, planned.Op, Out.PlanProblems, &pinned) && !planned.Op.Steps.empty())
+		{
+			for (size_t i = 0u; i < Actions.size(); ++i)
+			{
+				if (pinned[i])
+				{
+					planned.Actions.push_back(Actions[i]);
+				}
+			}
+			Out.Ops.push_back(std::move(planned));
 		}
 	}
 
@@ -1353,6 +1470,29 @@ struct CAssetRepairs::SImpl
 	[[nodiscard]] bool HasWriter () const noexcept
 	{
 		return std::any_of(Writable.begin(), Writable.end(), [] (uint8 Value) { return Value != 0u; });
+	}
+
+	/**
+	 * A live run's id ledger append (RunIdLedgers): the owner root's ledger, by a writer whose lifecycle repairs (never a
+	 * guest, `--ci`, a read-only or a scripted run) once the providers are settled, and never /Engine's from engine-owner
+	 * mode (only its metas are written there).
+	 */
+	void SetLedgerAppend (SCycleInput& Input) const
+	{
+		if (!Desc.bWriter || !Lifecycle.bRepairs || bProvidersPending || Roots.empty())
+		{
+			return;
+		}
+		Input.LedgerAppendRoot = Roots[0].Path;
+		for (const MountId mount : Roots[0].Mounts)
+		{
+			const SMount* info = Desc.Mounts->Find(mount);
+			if (info != nullptr && Desc.Rules->GetSafety(info->Name).bIdLedger)
+			{
+				Input.LedgerProvider = mount < Input.Providers.size() ? Input.Providers[mount] : nullptr;
+				break;
+			}
+		}
 	}
 
 	// A writer exists for some root (they are made with the writable mounts, and only then).
@@ -1625,6 +1765,20 @@ struct CAssetRepairs::SImpl
 		}
 		input->Writable = Writable;
 		input->RunMounts = GetAllMounts();
+		for (const SMount& mount : Desc.Mounts->GetMounts())
+		{
+			auto root = std::find_if(input->LedgerRoots.begin(), input->LedgerRoots.end(), [&] (const SCycleInput::SLedgerRoot& Root) { return Root.Path == mount.OwnerRoot; });
+			if (root == input->LedgerRoots.end())
+			{
+				input->LedgerRoots.push_back(SCycleInput::SLedgerRoot { mount.OwnerRoot, mount.GetRootMountPath(), mount.Id == EngineMountId, {} });
+				root = input->LedgerRoots.end() - 1;
+			}
+			if (Desc.Rules->GetSafety(mount.Name).bIdLedger)
+			{
+				root->Mounts.push_back(mount.Id);
+			}
+		}
+		std::erase_if(input->LedgerRoots, [] (const SCycleInput::SLedgerRoot& Root) { return Root.Mounts.empty(); });
 		input->Events = Events;
 		for (const auto& [subject, problem] : Refusals)
 		{
@@ -1854,6 +2008,11 @@ struct CAssetRepairs::SImpl
 			[this, output, bFix = !Input->FixActions.empty(), FixTicket] ()
 			{
 				bWorking = false;
+				if (output->LedgerAppended != 0u)
+				{
+					log::Info(log::Assets, "{} entr{} appended to {}", output->LedgerAppended, output->LedgerAppended == 1u ? "y" : "ies",
+						unicode::ToDisplayText(FString::FromPath(output->LedgerPath)));
+				}
 				if (bStopping)
 				{
 					return;
@@ -2242,7 +2401,9 @@ void CAssetRepairs::Tick (uint64 NowMs)
 		return;
 	}
 	impl.PruneEvents(NowMs);
-	impl.StartCycle(impl.MakeInput(NowMs, false, bHold, true));
+	std::shared_ptr<SCycleInput> input = impl.MakeInput(NowMs, false, bHold, true);
+	impl.SetLedgerAppend(*input);
+	impl.StartCycle(std::move(input));
 }
 
 bool CAssetRepairs::Settle (uint64 NowMs, double TimeoutSeconds)
@@ -2370,6 +2531,22 @@ std::vector<SLifecycleAction> CAssetRepairs::GetFixIts (const SDiagnostic& Probl
 	case Meta006: take(impl.FixIts, { FixMetaCase }); break;
 	case Meta008: take(impl.FixIts, { RestoreMeta, CreateMeta, MoveMeta }); break;
 	case Meta009: take(impl.FixIts, { MoveMeta }); break;
+	case Ref002:
+	{
+		// The registry's problem carries its pin as data (FindRowPinFix checks it against the live view); a CSV table's
+		// rows take no `$id`, so only a `.frt` table offers it.
+		const std::optional<SRowPinFix> pin = FindRowPinFix(impl.Desc.Host->GetLiveView(), Problem);
+		if (pin.has_value() && IsDocumentPath(pin->Table))
+		{
+			SLifecycleAction action;
+			action.Kind = PinRow;
+			action.Path = pin->Table;
+			action.Row = pin->Row;
+			action.Pin = pin->Pin;
+			found.push_back(std::move(action));
+		}
+		break;
+	}
 	case Vcs002:
 	{
 		std::vector<SLifecycleAction> refused;
@@ -2377,7 +2554,7 @@ std::vector<SLifecycleAction> CAssetRepairs::GetFixIts (const SDiagnostic& Probl
 		{
 			refused.push_back(entry.Action);
 		}
-		take(refused, { CreateMeta, RestoreMeta, MoveMeta, FixMetaCase, ReGuid, KeepAliasB });
+		take(refused, { CreateMeta, RestoreMeta, MoveMeta, FixMetaCase, ReGuid, KeepAliasB, PinRow });
 		break;
 	}
 	default: break;
@@ -2387,9 +2564,29 @@ std::vector<SLifecycleAction> CAssetRepairs::GetFixIts (const SDiagnostic& Probl
 
 SRepairReport CAssetRepairs::ApplyFix (const SLifecycleAction& FixIt)
 {
+	return ApplyFixes(std::span<const SLifecycleAction>(&FixIt, 1u));
+}
+
+SRepairReport CAssetRepairs::ApplyFixes (std::span<const SLifecycleAction> FixIts)
+{
 	SImpl& impl = *Impl;
 	SRepairReport report;
-	std::vector<SLifecycleAction> actions = impl.ExpandFix(FixIt);
+	std::vector<SLifecycleAction> actions;
+	for (const SLifecycleAction& fixIt : FixIts)
+	{
+		for (SLifecycleAction& action : impl.ExpandFix(fixIt))
+		{
+			const FString key = MakeActionKey(action);
+			if (std::none_of(actions.begin(), actions.end(), [&key] (const SLifecycleAction& Known) { return MakeActionKey(Known) == key; }))
+			{
+				actions.push_back(std::move(action));
+			}
+		}
+	}
+	if (actions.empty())
+	{
+		return report;
+	}
 	for (const SLifecycleAction& action : actions)
 	{
 		std::erase_if(impl.RefusedActions, [&] (const SImpl::SRefusedAction& Refused) { return MakeActionKey(Refused.Action) == MakeActionKey(action); });
