@@ -7,6 +7,7 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Meta/IdLedger.h"
 #include "Assets/Meta/Lifecycle.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
@@ -98,17 +99,28 @@ public:
 	void Run (std::vector<SDiagnostic>& Out)
 	{
 		std::vector<SDiagnostic> found;
+		FStringSet unchecked;   // documents waiting for the missing game module's types (their TYPE001 left out)
 		View.ForEachProblem([&] (FStringView Subject, EProblemSource Source, const SDiagnostic& Diagnostic)
 		{
 			const FStringView subject = Diagnostic.Subject.IsEmpty() ? Subject : Diagnostic.Subject.View();
 			// A mount's own rule file is named by the mount root, which no staged content path is at or below.
 			const bool bStagedRules = Source == EProblemSource::Rules && IsInMountScope(subject) && IsStagedRuleMount(subject);
-			if (IsInScope(subject) || bStagedRules)
+			if (!IsInScope(subject) && !bStagedRules)
 			{
-				found.push_back(Diagnostic);
-				found.back().Subject = FString(subject);
+				return;
 			}
+			if (Source == EProblemSource::Analyze && Diagnostic.Code == Type001 && !Options.MissingGameModule.IsEmpty() && IsWaitingForTypes(subject))
+			{
+				unchecked.insert(FString(subject));
+				return;
+			}
+			found.push_back(Diagnostic);
+			found.back().Subject = FString(subject);
 		});
+		if (!Options.MissingGameModule.IsEmpty())
+		{
+			Own.push_back(MakeMissingGameModuleInfo(GetScopeRoot(), Options.MissingGameModule, static_cast<uint32>(unchecked.size())));
+		}
 
 		std::vector<SPair> pairs;
 		View.ForEachFile([&] (uint32 Row)
@@ -136,7 +148,9 @@ public:
 		});
 		CheckRuleFiles();
 		CheckTracking(pairs);
-		CheckMigrations();
+		const std::vector<const SMount*> roots = GetRoots();
+		CheckMigrations(roots);
+		CheckIdLedgers(roots);
 		ApplyValidation();
 
 		// The registry's first: a V-only rule's finding of what the lifecycle already reported (VCS001 of a meta, VCS003 of a
@@ -218,6 +232,34 @@ private:
 		const FString folded = FString(RootMountPath).FoldCase();
 		return std::any_of(Options.StagedRuleMounts.begin(), Options.StagedRuleMounts.end(),
 			[&] (const FString& Staged) { return FString(Staged).FoldCase() == folded; });
+	}
+
+	// A document (or CSV table) whose type is not registered, so it waits for a module (the importers flag it Schemaless |
+	// StaleTags); a wrong role is Schemaless only, and an error whatever is loaded.
+	[[nodiscard]] bool IsWaitingForTypes (FStringView Subject) const
+	{
+		const std::optional<uint32> row = View.FindFile(Subject);
+		SFileData file;
+		SAssetData data;
+		if (!row.has_value() || !View.GetFile(*row, file) || !file.Record.IsValid() || !View.GetRecord(file.Record, data))
+		{
+			return false;
+		}
+		const ERecordFlags waiting = ERecordFlags::Schemaless | ERecordFlags::StaleTags;
+		return (data.Flags & waiting) == waiting;
+	}
+
+	// The root mount path the run's own summary problems name: its first mount in scope ("/Project").
+	[[nodiscard]] FString GetScopeRoot () const
+	{
+		for (const SMount& mount : Mounts.GetMounts())
+		{
+			if (mount.Id < InScopeMount.size() && InScopeMount[mount.Id] != 0u)
+			{
+				return mount.GetRootMountPath();
+			}
+		}
+		return FString("/Project");
 	}
 
 	// A V-only problem about Subject (a file's or folder's mount path), File per the diagnostics convention.
@@ -302,6 +344,34 @@ private:
 		if (sourceFile.has_value())
 		{
 			CheckSettings(Meta.MountPath, *sourceFile, parsed.Meta);
+			CheckRenamedRows(Meta.MountPath, *sourceFile, parsed.Meta);
+		}
+	}
+
+	// A table's SubAssets.Renamed names rows as "row:<key>" (§3.6): written without the prefix, the old label's id is not the
+	// old row's (MakeSubId("GoldPile") is no MakeSubId("row:GoldPile")), so the row would keep the wrong id silently.
+	void CheckRenamedRows (FStringView MetaPath, const SFileData& Source, const SAssetMeta& Meta)
+	{
+		SAssetData data;
+		const reflect::HDataNode renamed = Meta.SubAssets.IsEmpty() ? reflect::HDataNode() : Meta.SubAssets.GetRoot().FindChild("Renamed");
+		if (!renamed.IsMap() || !Source.Record.IsValid() || !View.GetRecord(Source.Record, data) || data.AssetType != EAssetTypeIndex::DataTable)
+		{
+			return;
+		}
+		const auto bare = [] (FStringView Label) { return Label.StartsWith("row:") ? Label.RightChop(4u) : Label; };
+		for (const reflect::SDataChild& entry : renamed.GetChildren())
+		{
+			const std::optional<FStringView> old = entry.Value.AsText();
+			if (entry.Key.StartsWith("row:") && old.has_value() && old->StartsWith("row:"))
+			{
+				continue;
+			}
+			const FStringView oldText = old.value_or(FStringView());
+			SDiagnostic& problem = Add(ESeverity::Warning, 0u, MetaPath, FString::Format("SubAssets.Renamed: a table's rows are named "
+				"\"row:<key>\": write \"row:{}\": \"row:{}\", or the row keeps the id of the label '{}', not of the row", bare(entry.Key),
+				bare(oldText), oldText), FString::Format("SubAssets.Renamed.{}", entry.Key));
+			problem.Line = entry.KeyLine;
+			problem.Column = entry.KeyColumn;
 		}
 	}
 
@@ -328,7 +398,7 @@ private:
 			for (const reflect::SDataChild& child : Map.GetChildren())
 			{
 				const FString fieldPath = FString::Format("{}.{}", Prefix, child.Key);
-				const int32 field = importer->Settings != nullptr ? FindSettingsField(*importer->Settings, child.Key) : -1;
+				const int32 field = importer->GetSettings() != nullptr ? FindSettingsField(*importer->GetSettings(), child.Key) : -1;
 				if (field < 0)
 				{
 					SDiagnostic& problem = Add(ESeverity::Warning, 0u, MetaPath, FString::Format("{} is no setting of the importer {}: it is ignored",
@@ -336,7 +406,7 @@ private:
 					problem.Line = child.KeyLine;
 					continue;
 				}
-				const SSettingsField& definition = importer->Settings->Fields[static_cast<uint32>(field)];
+				const SSettingsField& definition = importer->GetSettings()->Fields[static_cast<uint32>(field)];
 				if (!NormalizeMetaSettingValue(child.Value, definition).has_value())
 				{
 					SDiagnostic& problem = Add(ESeverity::Warning, 0u, MetaPath, FString::Format("{}: '{}' is no value of {}'s {}: the rules' value "
@@ -491,7 +561,9 @@ private:
 
 	// ---- MIG001: each repository root of the scope ----
 
-	void CheckMigrations ()
+	// The first mount of each owner root in scope, /Project before its plugins; limited to the roots the paths ask about
+	// (MIG001's and META010's rule).
+	[[nodiscard]] std::vector<const SMount*> GetRoots () const
 	{
 		std::vector<const SMount*> roots;   // the first mount of each owner root, /Project before its plugins
 		for (const SMount& mount : Mounts.GetMounts())
@@ -523,7 +595,12 @@ private:
 					&& std::none_of(Options.StagedMigrationRoots.begin(), Options.StagedMigrationRoots.end(), ofRoot);
 			});
 		}
-		for (const SMount* mount : roots)
+		return roots;
+	}
+
+	void CheckMigrations (std::span<const SMount* const> Roots)
+	{
+		for (const SMount* mount : Roots)
 		{
 			// The hosts' gate reads the same (Migrations.h), so `validate` and a refused run say one thing.
 			std::optional<SDiagnostic> gap = FindMigrationGap(mount->OwnerRoot, mount->GetRootMountPath(), mount->Kind == EMountKind::Engine);
@@ -535,6 +612,50 @@ private:
 			problem.File = std::move(gap->File);
 			problem.Line = gap->Line;
 			problem.Column = gap->Column;
+		}
+	}
+
+	// ---- META010: each root's id ledger, where Safety.IdLedger is on (decision 16) ----
+
+	void CheckIdLedgers (std::span<const SMount* const> Roots)
+	{
+		if (Options.Rules == nullptr)
+		{
+			return;
+		}
+		for (const SMount* root : Roots)
+		{
+			std::vector<MountId> ledgerMounts;
+			for (const SMount& mount : Mounts.GetMounts())
+			{
+				if (mount.OwnerRoot == root->OwnerRoot && InScopeMount[mount.Id] != 0u && Options.Rules->GetSafety(mount.Name).bIdLedger)
+				{
+					ledgerMounts.push_back(mount.Id);
+				}
+			}
+			if (ledgerMounts.empty())
+			{
+				continue;
+			}
+			const bool bEngine = root->Kind == EMountKind::Engine;
+			SIdLedger ledger;
+			SDiagnostic error;
+			std::optional<SDiagnostic> gap;
+			if (!ReadIdLedger(root->OwnerRoot, ledger, &error))
+			{
+				gap = MakeIdLedgerGap({}, root->GetRootMountPath(), bEngine, error.Message.View());
+			}
+			else
+			{
+				gap = FindIdLedgerGap(View, ledgerMounts, ledger, root->GetRootMountPath(), bEngine);
+			}
+			if (gap.has_value())
+			{
+				SDiagnostic& problem = Add(gap->Severity, gap->Code, gap->Subject, std::move(gap->Message), gap->FieldPath);
+				problem.File = std::move(gap->File);
+				problem.Line = gap->Line;
+				problem.Column = gap->Column;
+			}
 		}
 	}
 
@@ -571,6 +692,17 @@ private:
 };
 }
 
+
+SDiagnostic MakeMissingGameModuleInfo (FStringView RootMountPath, FStringView Why, uint32 Documents)
+{
+	SDiagnostic info;
+	info.Severity = ESeverity::Info;
+	info.Code = Type001;
+	info.Subject = FString(RootMountPath);
+	info.Message = FString::Format("game module not loaded ({}): {} document{} not checked, nor the project's schema lock (TYPE002); build the "
+		"module and validate again", Why, Documents, Documents == 1u ? "" : "s");
+	return info;
+}
 
 void RunValidation (const CRegistryView& View, const SValidateOptions& Options, std::vector<SDiagnostic>& Out)
 {

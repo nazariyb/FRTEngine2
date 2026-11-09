@@ -24,6 +24,11 @@ namespace frt::jobs
 class CWorkerPool;
 }
 
+namespace frt::reflect
+{
+class CDataTree;
+}
+
 
 /**
  * The asset registry as a service (design §5.1, §5.4, §5.9; M3 "registry v0, read-only"): CRegistryStore (the tables,
@@ -99,11 +104,21 @@ class CWorkerPool;
  * changes (bRefreshAll when the ring cannot say: an image, a compaction, an overflow). Nobody keeps an SRecordId
  * across revisions.
  *
+ * The module barrier (§6.7). The registry is a module-release listener from construction to destruction, and needs no
+ * other listener in front of it: Gate lets its meta repairs' job in flight finish (the one job of its own whose loss to
+ * the drain it could not recover from), Discard pauses its commits and drops the queued results made under the pool
+ * epoch the barrier ended (decision 25: every queued delta carries the epoch its work was submitted in) and remembers
+ * their passes, ReleaseTypes marks the image's type tables Unbound, and OnModuleLoaded re-issues what was dropped (a
+ * scan of each pass cut short), re-gathers the types whose schema record changed (CRegistryStore::RefreshTypeTables:
+ * only those whose TagSchemaHash moved), leaves the records of a type that is gone StaleTags for a schema-free
+ * re-analysis, and binds the pending records of types the module registered.
+ *
  * Nothing here allocates from the engine's memory pool: std containers and FString.
  */
 namespace frt::assets
 {
 class CAssetRepairs;
+class CDerivedDataCache;
 class CFileWatcherService;
 class CRegistryJournal;
 struct SLifecycleDesc;
@@ -163,6 +178,10 @@ struct SAssetRegistryDesc
 	// (GetRepairs). Null: none, nothing is reported or written (tests and benchmarks that predate it). Every host passes
 	// one: CEngine's live, repairing for the writer and reporting otherwise; each AssetTool run its own (RegistryRun.h).
 	const SLifecycleDesc* Lifecycle = nullptr;
+	// M5: the derived-data cache whose Intermediate bucket keeps parsed documents in binary form (Assets/Pipeline/TreeCache.h,
+	// §5.5), so that a re-gather after a type change parses nothing; null: every Analyze of a document parses it. It
+	// outlives the registry.
+	CDerivedDataCache* Ddc = nullptr;
 };
 
 // What the registry did since construction.
@@ -179,6 +198,12 @@ struct SAssetRegistryCounters
 	uint64 Compactions = 0u;
 	uint64 RepairsApplied = 0u; // lifecycle repairs written (an action each: a meta created, restored, moved, re-GUIDed)
 	uint64 RepairsRefused = 0u; // lifecycle repairs the VCS or the writer refused (VCS002): kept as proposals
+	uint64 TypeTablesDropped = 0u;  // type tables a module load dropped (another TagSchemaHash): their types re-gathered
+	uint64 PendingBound = 0u;   // records of types this process lacked, bound when a module registered them (no Analyze)
+	uint64 DiscardedDeltas = 0u;    // queued results a module barrier dropped (made under an older pool epoch)
+	uint64 DeferredGathers = 0u;    // M5: records whose computed tags and validators the main-thread step published (TagsPending)
+	uint64 DeferredDropped = 0u;    // M5: main-thread steps a module barrier dropped (made under an older pool epoch), asked again after it
+	uint64 Revalidated = 0u;    // M5: records analyzed again because a validator's DATA007 may be stale (what it names changed since)
 	double CommitMs = 0.0;      // owner-thread time of the commits, journal appends included
 };
 
@@ -295,6 +320,13 @@ public:
 	 */
 	bool ScanPathsSynchronous (std::span<const FString> MountPaths, double TimeoutSeconds = -1.0);
 	/**
+	 * Analyzes the file at MountPath (as spelled on disk) again at its folder's next scan, which this queues, though
+	 * nothing about it changed: for a reader whose derived data of it went missing - the Data Browser's CSV slow cells,
+	 * whose mapped tree only Analyze puts in the DDC (CDataView::SetAnalyzeAgain). Does not wait. False before Start,
+	 * after ShutDown, or for a path that names no file the registry knows. Owner thread.
+	 */
+	bool RequestAnalyze (FStringView MountPath);
+	/**
 	 * Everything the disk did before the call is in the registry when it returns true: a writer fences the watcher
 	 * for the mounts it owns (CFileWatcherService::Flush of their content and rule-file directories, which writes
 	 * fence files there: /Project and its plugins for a Project owner, never /Engine; /Engine for an Engine owner),
@@ -326,10 +358,17 @@ public:
 	[[nodiscard]] CAssetRepairs* GetRepairs () noexcept;
 	[[nodiscard]] const CMountTable& GetMounts () const noexcept;
 	[[nodiscard]] const CRulesEngine& GetRules () const noexcept;
+	// The derived-data cache whose Intermediate bucket keeps this registry's parsed documents, as its tree cache reports
+	// it (SAssetRegistryDesc::Ddc handed on), null when it has none (every Analyze of a document parses it).
+	[[nodiscard]] const CDerivedDataCache* GetDerivedDataCache () const noexcept;
 	[[nodiscard]] bool IsWriter () const noexcept;
 	[[nodiscard]] EAssetRegistryOwner GetOwner () const noexcept;
 	// The snapshot file this registry writes as a writer (and reads as anyone).
 	[[nodiscard]] const std::filesystem::path& GetSnapshotPath () const noexcept;
+
+	// Core-Test only: Hook runs on the worker at the start of every file's Analyze (code of a test module in flight while a
+	// module barrier runs); null removes it. Owner thread.
+	void SetAnalyzeHookForTest (void (*Hook) (FStringView MountPath));
 
 	struct SImpl;
 
@@ -346,6 +385,16 @@ private:
 	// Every read of the meta at MountPath fails as for a file that cannot be opened (no access, an I/O error). Owner
 	// thread, before Start.
 	void SetMetaUnreadableForTest (FString MountPath);
+	// The store, and a commit as the registry's own (journal, published revision, snapshot dirty): for records no
+	// importer of this build produces (a game type's, M5). Owner thread, never while the snapshots load.
+	[[nodiscard]] CRegistryStore& GetStoreForTest () noexcept;
+	void CommitForTest (SRegistryDelta&& Delta);
+	// An Analyze result queued as a worker's is (the registry benchmark's deferred edits, M5 decision 11): the next Pump
+	// commits Delta within its frame budget, then the main-thread step of the record at Path (Type; RowType for a table)
+	// runs from Tree in slices, as for a record Analyze left TagsPending. Owner thread, after the snapshots loaded.
+	void QueueAnalyzedForTest (SRegistryDelta&& Delta, FString Path, reflect::TypeId Type, reflect::TypeId RowType,
+		std::shared_ptr<const reflect::CDataTree> Tree);
+
 
 	std::unique_ptr<SImpl> Impl;
 };

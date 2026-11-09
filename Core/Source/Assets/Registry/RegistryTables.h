@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #include "Core.h"
@@ -19,6 +20,12 @@
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
 
+
+namespace frt::reflect
+{
+struct SReferenceInfo;   // Reflect/TypeRegistry.h
+struct STypeInfo;
+}
 
 /**
  * The registry's tables as they are stored (design §5.2), for code inside Core/Source/Assets/Registry: the
@@ -184,6 +191,14 @@ inline std::optional<bool> EqualAsciiIgnoreCase (FStringView A, FStringView B) n
 	std::memcpy(&low, Guid.Bytes, 8u);
 	std::memcpy(&high, Guid.Bytes + 8u, 8u);
 	return MixRegistryKey(low ^ (high * 0x9E3779B97F4A7C15ull));
+}
+
+// The alias index's key of an alias id (SRegistryIndices::Aliases): a whole GUID ({B, 0}, a consolidated asset) by its
+// GUID, an id with a SubId (a renamed sub-asset's, a pinned row's) by GUID and SubId, so that looking up one id of a
+// table with thousands of pinned rows probes for that id alone, not for every alias of the GUID.
+[[nodiscard]] inline uint64 HashAliasKey (const SAssetId& Id) noexcept
+{
+	return Id.SubId == 0u ? HashGuid(Id.Guid) : HashGuid(Id.Guid) ^ MixRegistryKey(Id.SubId);
 }
 
 
@@ -392,11 +407,24 @@ struct SMountRow
 	uint32 ConfigRuleFile = InvalidRow; // the RULEFILES row of the mount's Config/Assets.yml
 };
 
-// FILES. Folder = InvalidRow: a removed row. Path is the full mount path in on-disk spelling (PATHS).
+/**
+ * FILES. Folder = InvalidRow: a removed row. Path is the full mount path in on-disk spelling (PATHS).
+ *
+ * A meta shares its source's bytes (§5.2; UE derives a package's .uexp/.ubulk paths from its one stored path the same
+ * way). Every row that is no meta stores its path, and its folded shadow, with the tail ".meta" (CStringPool tails), so
+ * a Meta row whose path is exactly a live row's path + ".meta" - every meta the lifecycle keeps, as it writes them -
+ * names those bytes extended (CStringPool::Extend): Path and FoldedPath cost a ref each, and LeafName is
+ * SharedMetaLeafBit | the source's row, nothing interned (GetFileLeafName). Its Path is still a whole PATHS string, so
+ * every reader sees an ordinary path. The source row may be removed later; its bytes, like all of PATHS, stay. Any
+ * other meta (an orphan stored before its source, a case that differs) stores its own path and name.
+ */
+inline constexpr uint32 SharedMetaLeafBit = 1u << 31u;
+inline constexpr FStringLiteral SharedMetaTail = ".meta";   // MetaPaths.h MetaFileSuffix, byte for byte
+
 struct SFilesTable
 {
 	CPagedColumn<uint32> Folder;
-	CPagedColumn<uint32> LeafName;                        // NAMES
+	CPagedColumn<uint32> LeafName;                        // NAMES, or SharedMetaLeafBit | the source's row
 	CPagedColumn<uint32> Path;                            // PATHS
 	CPagedColumn<CStringPool::SRef> FoldedPath;           // Path's folded shadow (FString::FoldCase) in PATHS' bytes
 	CPagedColumn<MountId> Mount;
@@ -443,8 +471,8 @@ struct SAssetsTable
 	CPagedColumn<SGuid> Guid;
 	CPagedColumn<uint64> AssetId64;
 	CPagedColumn<uint32> File;
-	CPagedColumn<reflect::TypeId> Type;
-	CPagedColumn<uint16> AssetType;                       // M3: equal to Type
+	CPagedColumn<reflect::TypeId> Type;                   // reflected (what its data looks like; its type table)
+	CPagedColumn<EAssetTypeIndex> AssetType;              // how it loads (CAssetTypeRegistry)
 	CPagedColumn<uint16> Importer;                        // index into SRegistryTables::Importers
 	CPagedColumn<ERecordFlags> Flags;
 	CPagedColumn<ECookRule> CookRule;
@@ -453,7 +481,7 @@ struct SAssetsTable
 	CPagedColumn<SPoolRange> Labels;                      // in SRegistryTables::Labels
 	CPagedColumn<uint32> FirstSub;
 	CPagedColumn<uint32> NumSubs;
-	CPagedColumn<uint32> TypeRow;                         // row in Types[Type]
+	CPagedColumn<uint32> TypeRow;                         // row in Types[Type] (Type: reflected)
 	CPagedColumn<EImportStatus> ImportStatus;
 	CPagedColumn<uint16> Problems;                        // diagnostics of the record's subjects (clamped)
 	CPagedColumn<uint64> AnalyzeStamp;
@@ -504,12 +532,41 @@ struct SRedirectsTable
 	CPagedColumn<SPoolRange> FormerPaths;                 // in SRegistryTables::FormerPaths (PATHS ids)
 };
 
-// METAS: one row per GUID, the meta's raw bytes in SRegistryTables::MetaBytes. Guid invalid: a removed row.
+/**
+ * METAS bytes (§5.3), in blocks. A copy is read only to restore a lost meta or to re-evaluate a file without its disk,
+ * so the bytes are kept compressed: copies lie end to end in blocks of about MetaBlockBytes, each a zstd frame of its
+ * own (about a fifth of the raw bytes for the metas FRT writes), and a reader decompresses the block it needs
+ * (ReadMetaCopyBytes). Copies arrive in the last block, which is open: raw, filled by the store in place (no view reads
+ * past the copies it knows, as in CStringPool) and compressed into a block of its own once full, at the commit that
+ * fills it. A snapshot keeps the blocks as they are (UE's editor bulk data keeps a payload's offset, size and hash
+ * resident and its bytes in the package the same way, there read from the file). Serial: a number no other block of
+ * the process has, for the readers' caches.
+ */
+inline constexpr uint32 MetaBlockBytes = 64u * 1024u;
+
+struct SMetaBlock
+{
+	std::unique_ptr<uint8[]> Data;   // the frame, or the open block's raw bytes (Capacity of them)
+	uint32 Size = 0u;                // a compressed block's frame bytes
+	uint32 RawSize = 0u;             // what a compressed block decompresses to; the open block's capacity
+	uint64 Serial = 0u;
+	bool bCompressed = false;
+};
+
+// Where a copy's bytes are: Size bytes at Offset of the raw bytes of block Block (SRegistryTables::MetaBlocks).
+struct SMetaBytesRef
+{
+	uint32 Block = InvalidRow;
+	uint32 Offset = 0u;
+	uint32 Size = 0u;
+};
+
+// METAS: one row per GUID, the meta's raw bytes in a block. Guid invalid: a removed row.
 struct SMetaCopiesTable
 {
 	CPagedColumn<SGuid> Guid;
 	CPagedColumn<uint64> Hash;                            // Xxh3_64 of the bytes (HashMetaBytes)
-	CPagedColumn<uint32> Bytes;                           // MetaBytes id
+	CPagedColumn<SMetaBytesRef> Bytes;
 	CPagedColumn<uint32> SourcePath;                      // PATHS
 };
 
@@ -537,7 +594,9 @@ struct STombstonesTable
  * record to point at (Resolved stays InvalidRow). It is re-resolved whenever that path's companion state
  * changes, in either commit order, like every other target.
  */
-enum class ETargetKind : uint8 { Path, Guid };
+// Name (M5): a primary id ("Weapon:Rifle") or a row ("DataTable:Ammo#Rifle556") as written (Text); stays Unresolved until
+// name resolution (piece I5) resolves it.
+enum class ETargetKind : uint8 { Path, Guid, Name };
 enum class ETargetState : uint8 { Unresolved, Resolved, Ambiguous, Companion };   // Ambiguous: PATH001, two records match
 
 struct STargetRow
@@ -569,9 +628,12 @@ struct SEdgeRow
 	uint32 Target = InvalidRow;         // TARGETS row
 	uint32 FieldPath = InvalidRow;      // NAMES
 	EDepFlags Flags {};                 // as declared, without Unresolved
+	reflect::TypeId ExpectedType = reflect::InvalidTypeId;   // M5: the type the field's reference names (in the padding)
 
 	bool operator== (const SEdgeRow&) const noexcept = default;
 };
+// The edge table is a line of §5.11's resident memory: ExpectedType lives in what was padding, and must stay there.
+static_assert(sizeof(SEdgeRow) == 16u, "SEdgeRow is 16 bytes: a wider EDepFlags or TypeId grows every edge");
 
 // A reverse entry: Source is the ASSETS row whose edge Edge (OverflowEdgeBit | an OverflowEdges index, else a
 // BaseEdges index) names the target. It is live while that edge is still one of Source's live edges.
@@ -644,8 +706,9 @@ struct STagColumn
 class CTypeTable
 {
 public:
-	reflect::TypeId Type = 0u;
-	uint64 TagSchemaHash = 0u;
+	reflect::TypeId Type = reflect::InvalidTypeId;   // reflected; Invalid: no table was made for this index yet
+	uint64 TagSchemaHash = 0u;                       // ComputeTagSchemaHash(Type) when the keys were taken (AssetTypes.h)
+	bool bBound = true;                              // false from its module's ReleaseTypes until the type is bound again
 	CPagedColumn<uint32> Records;
 	CPagedBitmap Dead;
 	std::vector<STagKeyDesc> Keys;
@@ -653,8 +716,83 @@ public:
 	uint32 LiveRows = 0u;
 };
 
-// XXH3 of the type's hand-written key list (name, type, flags per key): M3's TagSchemaHash (§5.3).
-[[nodiscard]] FRT_CORE_API uint64 ComputeTagSchemaHash (const SAssetTypeInfo& Type) noexcept;
+/**
+ * The records the store holds for reflected types this process does not know (RegistryDelta.h SPendingType): each
+ * type's name and TagSchemaHash, and per record (asset id64 of the record or of the sub-entry) its tags by key name,
+ * until RefreshTypeTables binds them. Replaced whole when it changes (rare: snapshots and journals of another module).
+ *
+ * The store marks a pending entry's row Schemaless | StaleTags, and its record's row StaleTags while a sub-entry is
+ * pending. Those marks are the store's own and go when the entry binds; the same flags an entry was stored with (a
+ * record a snapshot holds StaleTags: deferred computed tags, a dropped table) are its producer's and stay. Added keeps
+ * what the store added, per row, so that binding and ExportImage take away exactly that.
+ */
+struct SPendingTypeTags
+{
+	struct SEntry
+	{
+		uint32 Type = 0u;                                // index into Types
+		bool bSubEntry = false;
+		std::vector<STagDecl> Tags;
+	};
+	std::vector<SPendingType> Types;
+	std::unordered_map<uint64, SEntry> Entries;          // by AssetId64
+	// By AssetId64 of a record or sub-entry row: the flags (Schemaless, StaleTags) the store added because the row or,
+	// for a record, one of its sub-entries is pending, that the row's producer did not set. Absent: none.
+	std::unordered_map<uint64, ERecordFlags> Added;
+};
+
+// The flags the store added to a row (record or sub-entry, by AssetId64) for pending types (SPendingTypeTags::Added).
+[[nodiscard]] inline ERecordFlags GetPendingAddedFlags (const SPendingTypeTags* Pending, uint64 Id64) noexcept
+{
+	if (Pending == nullptr)
+	{
+		return ERecordFlags {};
+	}
+	const auto it = Pending->Added.find(Id64);
+	return it != Pending->Added.end() ? it->second : ERecordFlags {};
+}
+
+
+// ---------------- Primary names and row referrers (§5.2, §10.2; M5) ----------------
+
+/**
+ * The per-commit primary directory (§10.1's core, decision 18): one entry per live record that has a primary alias - its
+ * asset type's PrimaryAlias (frt.DataTable "DataTable", frt.InputActionMap "InputMap"), else its reflected type's
+ * (meta::Primary("Weapon")) - and its name: the producer's PrimaryName, else the record's stem ($Name, §10.2). Found
+ * through SRegistryIndices::PrimaryByName by HashPrimaryKey of the two under the portable fold, so `Weapon:rifle` finds
+ * `Weapon:Rifle`; two live entries equal under the fold are a duplicate (NAME001), and neither resolves by name.
+ * Record InvalidRow: a removed entry (its record went or lost its alias; garbage, few).
+ */
+struct SPrimaryTable
+{
+	CPagedColumn<uint32> Record;                          // ASSETS row, InvalidRow = removed
+	CPagedColumn<uint32> Alias;                           // NAMES
+	CPagedColumn<uint32> Name;                            // NAMES
+	uint32 Live = 0u;
+};
+
+/**
+ * Per table row, how many records reference it (§5.2 "RowId -> referrer count", for "used by 3" and the delete dialog):
+ * the distinct (referencing record or sub-entry, table row) pairs among the resolved live edges that name a row (Row
+ * edges, and name targets "DataTable:T#Row"). Entries are keyed by the table's ASSETS row and the RowId (SubId), so
+ * they survive CompactTables; an entry whose count fell to 0 stays (its row may come back) until a load rebuilds them.
+ */
+struct SRowReferrerTable
+{
+	CPagedColumn<uint32> Table;                           // ASSETS row of the table record
+	CPagedColumn<uint64> RowId;                           // the row's SubId
+	CPagedColumn<uint32> Count;
+};
+
+[[nodiscard]] inline uint64 HashPrimaryKey (FStringView Alias, FStringView Name) noexcept
+{
+	return MixRegistryKey(HashPortable(Alias) * 0x9E3779B97F4A7C15ull ^ HashPortable(Name));
+}
+
+[[nodiscard]] inline uint64 HashRowKey (uint32 TableRow, uint64 RowId) noexcept
+{
+	return MixRegistryKey(RowId ^ (static_cast<uint64>(TableRow) * 0xC2B2AE3D27D4EB4Full));
+}
 
 
 // ---------------- Problems ----------------
@@ -683,11 +821,22 @@ struct SRegistryIndices
 	CPagedHashIndex RecordsByPortablePath;    // ASSETS, HashPortable of the file path; several records per key
 	CPagedHashIndex RecordsByGuid { 4u };     // ASSETS, HashGuid; at most half full: Find(SAssetId) visits every match
 	CPagedHashIndex RecordsById64;            // ASSETS and SUBENTRY: AssetId64 -> SRecordId value
-	CPagedHashIndex Aliases;                  // HashGuid(alias GUID) -> SRegistryTables::AliasEntries index (§5.2, M4)
+	CPagedHashIndex Aliases;                  // HashAliasKey(alias id) -> SRegistryTables::AliasEntries index (§5.2, M4)
 	CPagedHashIndex RecordsByFormerPath;      // ASSETS, HashPortable of each former path; several records per key
 	CPagedHashIndex MetaCopiesByGuid;         // METAS rows, HashGuid
 	CPagedHashIndex TombstonesByGuid;         // TOMBSTONES rows, HashGuid
+	CPagedHashIndex PrimaryByName;            // SPrimaryTable rows, HashPrimaryKey(alias, name) (M5)
+	CPagedHashIndex PrimaryByRecord;          // SPrimaryTable rows, MixRegistryKey(ASSETS row) (M5)
+	CPagedHashIndex RowReferrersByRow;        // SRowReferrerTable rows, HashRowKey(table row, RowId) (M5)
+	// SUBENTRY rows whose key does not give their RowId (IsUnderivedRow: a `$id` pin, a CSV row renamed through the
+	// meta's SubAssets.Renamed), HashRowKey(owner's ASSETS row, MakeRowId(key)): FindTableRow finds any row by its key
+	// in two probes (the derived RowId, then this) with no scan of the table (M5). Few entries: rows are derived.
+	CPagedHashIndex UnderivedRowsByKey;
 };
+
+// A sub-entry that is a table row (its label holds no ':', §3.6) whose RowId is not MakeRowId(label): it goes into
+// SRegistryIndices::UnderivedRowsByKey. Defined in RegistryView.cpp.
+[[nodiscard]] FRT_CORE_API bool IsUnderivedRow (FStringView Label, uint64 SubId) noexcept;
 
 
 // ---------------- The view's tables ----------------
@@ -710,14 +859,20 @@ struct SRegistryTables
 	CPagedPool<uint32> Labels;                                   // NameId | RuleLabelBit
 	CPagedPool<uint32> Companions;                               // PATHS ids
 	SGraphTables Graph;
-	std::vector<CTypeTable> Types;                               // indexed by TypeId (CAssetTypeRegistry)
+	std::vector<CTypeTable> Types;                               // indexed by reflected TypeId; grown on first use
+	std::shared_ptr<const SPendingTypeTags> Pending;             // null: none
 	SProblemTables Problems;
 	CPagedColumn<SAliasEntry> AliasEntries;
 	CPagedPool<uint32> FormerPaths;                              // PATHS ids
 	SRedirectsTable Redirects;
 	SMetaCopiesTable MetaCopies;
-	CStringPool MetaBytes;                                       // METAS bytes (raw, not UTF-8 checked)
+	// METAS bytes (raw, not UTF-8 checked): compressed blocks, the last one open while MetaOpenFill < its RawSize.
+	std::vector<std::shared_ptr<const SMetaBlock>> MetaBlocks;
+	uint32 MetaOpenFill = 0u;                                    // bytes of the open block in use (this view's)
+	uint64 MetaRawBytes = 0u;                                    // raw bytes of every copy in a block, dead ones too
 	STombstonesTable Tombstones;
+	SPrimaryTable Primaries;                                     // derived per commit and at load, never persisted (M5)
+	SRowReferrerTable RowReferrers;                              // derived per commit and at load, never persisted (M5)
 	SRegistryIndices Indices;
 
 	uint32 LiveMetaCopies = 0u;
@@ -740,10 +895,22 @@ inline constexpr uint32 RuleLabelBit = 1u << 31u;   // SRegistryTables::Labels: 
 // The tables of a view (a free function so the view's public API stays §5.7's).
 [[nodiscard]] FRT_CORE_API const SRegistryTables& GetTables (const CRegistryView& View) noexcept;
 
-// GetAssetStem (ImporterTable.h: the record's $Name) of a file's leaf name, the same answer for every name: an ASCII
-// name compares its lowered tail with the importers' extensions, lowered once, instead of folding a compare per
-// extension (about 200 ns a name, most of what interning the stems cost a load); any other name asks GetAssetStem.
-[[nodiscard]] FRT_CORE_API FStringView GetRecordStem (FStringView LeafName) noexcept;
+// The pending tags (SPendingTypeTags) of the record or sub-entry whose AssetId64 is Id64; null when it has none.
+[[nodiscard]] inline const SPendingTypeTags::SEntry* FindPendingTags (const SRegistryTables& Tables, uint64 Id64) noexcept
+{
+	if (Tables.Pending == nullptr)
+	{
+		return nullptr;
+	}
+	const auto it = Tables.Pending->Entries.find(Id64);
+	return it != Tables.Pending->Entries.end() ? &it->second : nullptr;
+}
+
+// The type table of a reflected type; null while the store has made none for it (no record of that type yet).
+[[nodiscard]] inline const CTypeTable* FindTypeTable (const SRegistryTables& Tables, reflect::TypeId Type) noexcept
+{
+	return Type < Tables.Types.size() && Tables.Types[Type].Type == Type ? &Tables.Types[Type] : nullptr;
+}
 
 // The order SFilesTable::PathRank keeps: folded path bytes, then path bytes, then the row (two live files never
 // share a path; the row only makes the order total). < 0, 0, > 0.
@@ -754,6 +921,20 @@ inline constexpr uint32 RuleLabelBit = 1u << 31u;   // SRegistryTables::Labels: 
 [[nodiscard]] inline FStringView GetFoldedFilePath (const SRegistryTables& Tables, uint32 FileRow) noexcept
 {
 	return Tables.Paths.Resolve(Tables.Files.FoldedPath[FileRow]);
+}
+
+// A FILES row's leaf name: its NAMES entry, or for a meta sharing its source's bytes the last segment of its path.
+[[nodiscard]] inline FStringView GetFileLeafName (const SRegistryTables& Tables, uint32 FileRow) noexcept
+{
+	const uint32 name = Tables.Files.LeafName[FileRow];
+	return (name & SharedMetaLeafBit) == 0u ? Tables.Names.Get(name) : GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[FileRow]));
+}
+
+// The source row a meta's FILES row shares its bytes with (SFilesTable), else InvalidRow. The row may have been removed.
+[[nodiscard]] inline uint32 GetSharedMetaSource (const SRegistryTables& Tables, uint32 FileRow) noexcept
+{
+	const uint32 name = Tables.Files.LeafName[FileRow];
+	return (name & SharedMetaLeafBit) != 0u ? name & ~SharedMetaLeafBit : InvalidRow;
 }
 
 inline int32 CompareFileOrder (const SRegistryTables& Tables, uint32 A, uint32 B) noexcept
@@ -828,6 +1009,24 @@ FRT_CORE_API uint32 FindRecordRowsPortableHashed (const SRegistryTables& Tables,
 // The sub-entry row of an ASSETS row with that SubId, or InvalidRow.
 [[nodiscard]] FRT_CORE_API uint32 FindSubEntryRow (const SRegistryTables& Tables, uint32 AssetRow, uint64 SubId) noexcept;
 
+// A row's field path without its "Rows.<key>" or "Defaults" head (bRowSource: the path of a row's or a table default's
+// field, in its row type); any other path as it is.
+[[nodiscard]] FRT_CORE_API FStringView StripRowFieldHead (FStringView FieldPath, bool bRowSource) noexcept;
+// The reference field of Type that a field path names (StripRowFieldHead's for a row): its fields in order, array indices
+// and map keys between them skipped, ending at the reference field. Null when none matches.
+[[nodiscard]] FRT_CORE_API const reflect::SReferenceInfo* FindReferenceField (const reflect::STypeInfo& Type, FStringView FieldPath);
+/**
+ * The type an edge's reference field names (SReferenceInfo::Target), from the field path the edge records and the type
+ * that declares it (the record's type, or a row's row type with bRowSource): what the gatherer sets SEdgeDecl::
+ * ExpectedType to. InvalidTypeId when the type is not bound or no reference field matches. The decodes call it for a
+ * declared edge whose stored expected type this process cannot name (a snapshot or journal written where the type was
+ * missing), and binding a pending record does for its edges, so REF003 and DATA005 see the type again.
+ */
+[[nodiscard]] FRT_CORE_API reflect::TypeId FindReferenceTarget (reflect::TypeId SourceType, FStringView FieldPath, bool bRowSource);
+// FindReferenceTarget for each declared edge of a decoded record that holds no expected type (its row's type for an edge
+// from a sub-entry): what a snapshot's or a journal's decode calls once a record's types resolve.
+FRT_CORE_API void RestoreExpectedTypes (SRecordUpsert& Record);
+
 // The subject row of a problem subject, or InvalidRow.
 [[nodiscard]] FRT_CORE_API uint32 FindProblemSubject (const SRegistryTables& Tables, FStringView Subject) noexcept;
 
@@ -845,7 +1044,56 @@ FRT_CORE_API bool ResolveAlias (const SRegistryTables& Tables, const SAssetId& I
 [[nodiscard]] FRT_CORE_API uint64 GetResolvedSub (const SRegistryTables& Tables, const STargetRow& Target) noexcept;
 // The METAS and TOMBSTONES row of a GUID, or InvalidRow.
 [[nodiscard]] FRT_CORE_API uint32 FindMetaCopyRow (const SRegistryTables& Tables, const SGuid& Guid) noexcept;
+
+/**
+ * METAS blocks (SMetaBlock). ReadMetaBytes copies the Ref.Size bytes of a copy into Out, decompressing its block (about
+ * 50 us); each thread keeps the last block it decompressed, so reading the copies of one block in a row costs one. False
+ * (Out cleared) when Ref lies outside its block or the block does not decompress. ReadMetaBlock gives a block's raw
+ * bytes (OpenFill of them for the open block). MakeMetaBlock compresses raw bytes into a block of its own.
+ */
+FRT_CORE_API bool ReadMetaBytes (const SRegistryTables& Tables, const SMetaBytesRef& Ref, std::vector<uint8>& Out);
+FRT_CORE_API bool ReadMetaBlock (const SMetaBlock& Block, uint32 OpenFill, std::vector<uint8>& Out);
+[[nodiscard]] FRT_CORE_API std::shared_ptr<const SMetaBlock> MakeMetaBlock (std::span<const uint8> Raw);
+// A block made from a frame as a snapshot holds it (its bytes copied), with a serial of its own.
+[[nodiscard]] FRT_CORE_API std::shared_ptr<const SMetaBlock> MakeMetaBlockFromFrame (std::span<const uint8> Frame, uint32 RawSize);
+// An open block of Capacity raw bytes (the store fills it).
+[[nodiscard]] FRT_CORE_API std::shared_ptr<const SMetaBlock> MakeOpenMetaBlock (uint32 Capacity);
+// Whether a table compaction or a snapshot write keeps a block as it is, rather than packing its live copies anew: a
+// compressed block of at least half a block whose live copies hold more than three quarters of its bytes. Strictly
+// more, so the garbage kept blocks leave stays under a quarter of METAS and never makes the next compaction due alone.
+[[nodiscard]] inline bool KeepsMetaBlock (const SMetaBlock& Block, uint64 LiveBytes) noexcept
+{
+	return Block.bCompressed && Block.RawSize >= MetaBlockBytes / 2u && LiveBytes * 4u > static_cast<uint64>(Block.RawSize) * 3u;
+}
+
+// The bytes a block keeps resident (§5.11): its frame, or the open block's capacity.
+[[nodiscard]] inline uint64 GetMetaBlockResidentBytes (const SMetaBlock& Block) noexcept
+{
+	return sizeof(SMetaBlock) + (Block.bCompressed ? Block.Size : Block.RawSize);
+}
 [[nodiscard]] FRT_CORE_API uint32 FindTombstoneRow (const SRegistryTables& Tables, const SGuid& Guid) noexcept;
+
+/**
+ * Primary names and rows (§10.2, decision 18; M5). SplitPrimaryText splits "Alias:Name" or "Alias:Name#Row" (the text
+ * form of SPrimaryAssetId and of a row reference, §4.4): the alias ends at the first ':', a row key follows the last '#'
+ * (row keys hold neither, §3.6); false when there is no ':' or a part is empty. GetPrimaryAlias: the alias a record of
+ * those types is addressed by - the asset type's PrimaryAlias, else the reflected type's - empty for none.
+ */
+[[nodiscard]] FRT_CORE_API bool SplitPrimaryText (FStringView Text, FStringView& OutAlias, FStringView& OutName, FStringView& OutRow) noexcept;
+[[nodiscard]] FRT_CORE_API FStringView GetPrimaryAlias (EAssetTypeIndex AssetType, reflect::TypeId Type) noexcept;
+// Live SPrimaryTable entries named Alias:Name under the portable fold: how many, and in OutRow the ASSETS row of the one
+// with the lowest entry row (InvalidRow when none). More than one is a NAME001 duplicate: no lookup resolves it.
+FRT_CORE_API uint32 FindPrimaryRows (const SRegistryTables& Tables, FStringView Alias, FStringView Name, uint32& OutRow) noexcept;
+// The live SPrimaryTable row of an ASSETS row, or InvalidRow.
+[[nodiscard]] FRT_CORE_API uint32 FindPrimaryEntry (const SRegistryTables& Tables, uint32 AssetRow) noexcept;
+// The SUBENTRY row of a table record's row by its key, byte for byte (row keys are case-sensitive, §3.6): by its derived
+// RowId, else through UnderivedRowsByKey (a pinned or renamed row); InvalidRow for none, and for a key holding ':' (an
+// imported sub-asset's label, never a row's). Two hash probes at most, whatever the table's size.
+[[nodiscard]] FRT_CORE_API uint32 FindTableRow (const SRegistryTables& Tables, uint32 TableRow, FStringView Key) noexcept;
+// SRowReferrerTable's count for (table, RowId); 0 for none.
+[[nodiscard]] FRT_CORE_API uint32 GetRowReferrerCount (const SRegistryTables& Tables, uint32 TableRow, uint64 RowId) noexcept;
+// The SubId of a table row's key when no pin overrides it: MakeSubId("row:" + Key) (§4.3).
+[[nodiscard]] FRT_CORE_API uint64 MakeRowId (FStringView Key) noexcept;
 
 // The SUBENTRY row an edge of the ASSETS row AssetRow comes from, or InvalidRow for the record itself.
 [[nodiscard]] inline uint32 GetEdgeSourceSub (const SRegistryTables& Tables, uint32 AssetRow, const SEdgeRow& Edge) noexcept
@@ -948,7 +1196,8 @@ struct SRegistryMemoryStats
  *
  *  - Folders: every folder of the image's mounts, each mount's root included (Parent ~0u, Name = the mount
  *    name). A parent precedes its children.
- *  - Files: Class is the base class (what the scan said); the store derives Companion again.
+ *  - Files: Class is the base class (what the scan said); the store derives Companion again. A meta of a file of the
+ *    image names it as MetaSource instead of carrying its own name.
  *  - Records: Flags without HasProblems (derived again). Type indexes TypeNames; Importer indexes
  *    ImporterNames (~0 none). Ranges index Labels, SubEntries, Tags, Edges and Companions.
  *  - Edges: a Path target keeps the path the source wrote; a Guid target keeps its id - unless it resolved
@@ -971,7 +1220,10 @@ struct SImageFolder
 struct SImageFile
 {
 	uint32 Folder = ~0u;
-	uint32 LeafName = ~0u;            // Names
+	uint32 LeafName = ~0u;            // Names; ~0u with MetaSource
+	// A meta whose path is exactly that file's path + ".meta" (an earlier file of the image, in the same folder, no meta
+	// itself): its name is derived, and a loading store shares the source's bytes (SFilesTable). ~0u: LeafName names it.
+	uint32 MetaSource = ~0u;
 	uint64 Size = 0u;
 	int64 MTime = 0;
 	platform::SFileIdentity Identity;
@@ -1009,16 +1261,19 @@ struct SImageEdge
 {
 	uint64 FromSub = 0u;
 	SAssetId Target;                  // valid: a Guid target
-	uint32 TargetPath = ~0u;          // Strings: a Path target's text, or a Guid target's hint
+	uint32 TargetPath = ~0u;          // Strings: a Path target's text, a Guid target's hint, or a Name target's name
 	EDepFlags Flags {};
 	uint32 FieldPath = ~0u;           // Names
+	uint16 ExpectedType = 0xFFFFu;    // TypeNames (M5), 0xFFFF: none
+	bool bNameTarget = false;         // M5: TargetPath is a name target (ETargetKind::Name)
 };
 
 struct SImageRecord
 {
 	uint32 File = ~0u;
 	SGuid Guid;
-	uint16 Type = 0u;                 // TypeNames
+	uint16 Type = 0u;                 // TypeNames: the reflected type's name
+	uint16 AssetType = 0u;            // TypeNames: the asset type's name (M5; one name table for both, as cooked RECORDS)
 	uint16 Importer = 0xFFFFu;        // ImporterNames
 	ERecordFlags Flags {};
 	ECookRule CookRule = ECookRule::Auto;
@@ -1035,12 +1290,18 @@ struct SImageRecord
 	SPoolRange FormerPaths;           // into FormerPaths: Strings ids (M4)
 };
 
+// A copy's bytes are Size bytes at Offset of the raw bytes of a block of SRegistryImage::MetaBlocks, or (Block ~0u, the
+// store's open block or an image made by hand) Bytes. Its source path is an image file's path or a string.
 struct SImageMetaCopy
 {
 	SGuid Guid;
 	uint64 Hash = 0u;
-	std::vector<uint8> Bytes;
-	uint32 SourcePath = ~0u;          // Strings
+	std::vector<uint8> Bytes;         // Block ~0u only
+	uint32 SourcePath = ~0u;          // Strings, when SourceFile is ~0u
+	uint32 SourceFile = ~0u;          // Files: the file whose path is the source path
+	uint32 Block = ~0u;
+	uint32 Offset = 0u;
+	uint32 Size = 0u;
 };
 
 struct SImageTombstone
@@ -1059,12 +1320,26 @@ struct SImageProblems
 	std::vector<SDiagnostic> Diagnostics;
 };
 
+/**
+ * The tag schema of a type of the image that the loading process may not know (M5): the TagSchemaHash its tags were
+ * gathered under and its keys in column order. A snapshot's decode fills it for every type table whose type this
+ * process lacks; ExportImage for the pending types of the store (SPendingTypeTags), so a process without a module writes
+ * their tables back as it read them. Empty Keys and hash 0: the type is this process's (its registry entry says).
+ */
+struct SImageTypeSchema
+{
+	uint64 TagSchemaHash = 0u;
+	std::vector<SImageTagKey> Keys;
+	bool bPending = false;
+};
+
 struct SRegistryImage
 {
 	std::vector<SImageMount> Mounts;
 	std::vector<FString> Names;
 	std::vector<FString> Strings;
-	std::vector<FString> TypeNames;       // stable type names ("frt.Texture")
+	std::vector<FString> TypeNames;       // stable names, reflected and asset types alike ("frt.Texture", "frt.DataAsset")
+	std::vector<SImageTypeSchema> TypeSchemas;   // by TypeNames index, may be shorter: the pending types' schemas (M5)
 	std::vector<FString> ImporterNames;
 	std::vector<SImageFolder> Folders;
 	std::vector<SImageFile> Files;
@@ -1078,16 +1353,35 @@ struct SRegistryImage
 	std::vector<SImageProblems> Problems;
 	std::vector<SAssetId> Aliases;
 	std::vector<uint32> FormerPaths;      // Strings ids
-	std::vector<SImageMetaCopy> Metas;    // of the image's mounts (by SourcePath)
+	std::vector<SImageMetaCopy> Metas;    // of the image's mounts (by source path)
+	std::vector<std::shared_ptr<const SMetaBlock>> MetaBlocks;   // compressed blocks only, shared with the store
 	std::vector<SImageTombstone> Tombstones;
 };
 
 /**
- * The delta that recreates an image's contents (what CRegistryStore::AdoptImage commits). A record whose type
- * name CAssetTypeRegistry does not know becomes frt.Unknown with Schemaless | StaleTags and no tags (a
- * sub-entry likewise, flagging its record). Out-of-range indices drop the item they appear in.
+ * The delta that recreates an image's contents (what CRegistryStore::AdoptImage commits). Type names resolve at load:
+ * a record's Type in reflect::CTypeRegistry (FormerTypeNames honoured), its AssetType in CAssetTypeRegistry. A reflected
+ * name this process lacks makes the record (or sub-entry) frt.Unknown with Schemaless | StaleTags and its tags kept as
+ * pending (SRecordUpsert::Pending, with TypeSchemas' hash), bound when the type registers; an asset-type name it lacks
+ * is frt.Unknown. Out-of-range indices drop the item they appear in.
  */
 [[nodiscard]] FRT_CORE_API SRegistryDelta MakeImageDelta (SRegistryImage&& Image);
+
+/**
+ * An image's type names as this process resolves them (one name table for both columns, §5.3 TYPES): Reflected[i] is
+ * the record type TypeNames[i] names in reflect::CTypeRegistry (FormerTypeNames honoured), -1 when this process lacks it;
+ * ThroughRedirect[i] is 1 when that name is one of the type's FormerTypeNames (the type was renamed since the image was
+ * written: a record of it, or a record owning a sub-entry of it, decodes LoadedThroughRedirect, as an Analyze through the
+ * old name flags it; the sub-entry itself does not, as the gatherer flags no row);
+ * Asset[i] the asset type it names in CAssetTypeRegistry (by its exact name), frt.Unknown when it lacks it.
+ */
+struct SImageTypes
+{
+	std::vector<int32> Reflected;
+	std::vector<uint8> ThroughRedirect;
+	std::vector<EAssetTypeIndex> Asset;
+};
+[[nodiscard]] FRT_CORE_API SImageTypes ResolveImageTypes (const SRegistryImage& Image);
 }
 
 

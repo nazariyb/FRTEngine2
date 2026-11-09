@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -24,11 +25,13 @@
  * building anything - the record's type, typed tags, sub-entries (glTF meshes, materials, images; table rows),
  * declared edges (glTF URIs, legacy texture paths, input actions, $asset references), companions (glTF buffers and unclaimed images: no edge, no record of their own)
  * and diagnostics. One importer per available row of ImporterTable: Texture, Model.Gltf, Material.Legacy,
- * Input.Legacy, Raw.
+ * Input.Legacy, Raw, Document (M5: `.frt` data assets and tables, DocumentImporter.h), DataTable.Csv (M5: CSV tables,
+ * CsvTableImporter.h).
  *
- * Analyze outputs are facts of the source (§3.5.2): no M3 settings field is Analyze-relevant, so the settings are
- * passed for the interface's sake and the AnalyzeStamp (MakeAnalyzeStamp of the importer's AnalyzeVersion and the
- * settings' AnalyzeHash) changes only with a new importer version.
+ * Analyze outputs are facts of the source (§3.5.2), so no Texture or Model.Gltf setting is Analyze-relevant and their
+ * AnalyzeStamp (MakeAnalyzeStamp of the importer's AnalyzeVersion and the settings' AnalyzeHash) changes only with a new
+ * importer version; DataTable.Csv's four settings are (how the file is read, which row type gathers it), so an edit of
+ * one re-analyzes the files it applies to.
  *
  * Threading: importers are stateless singletons; Analyze is const and runs on CWorkerPool workers, many at once.
  * Everything here is std containers and FString (the CRT heap), never the engine's memory pool: the legacy readers
@@ -44,12 +47,33 @@
 namespace frt::reflect
 {
 class CDataTree;
+struct SValidateLookup;
 }
 
 
 namespace frt::assets
 {
 struct SAssetMeta;
+class CTreeCache;
+struct SDocumentTimings;
+
+/**
+ * What an Analyze may use beyond the file (M5): the rules engine's Types filter for the file's folder (the Document
+ * importer routes a document whose type the filter excludes without parsing it, decision 3), the binary tree cache (§5.5:
+ * a re-gather parses nothing), and the read-only registry lookups layer-2 validators make (SValidateContext::Lookup,
+ * over the view the Analyze was issued under). Every member may be null: every type included, no cache, no lookups.
+ * The registry fills one per file (RunAnalyze); it outlives the call.
+ */
+struct SAnalyzeContext
+{
+	const void* FilterUser = nullptr;
+	bool (*IsTypeIncluded) (const void* User, reflect::TypeId Type) = nullptr;
+	CTreeCache* TreeCache = nullptr;
+	const reflect::SValidateLookup* Lookup = nullptr;
+	SDocumentTimings* Timings = nullptr;     // benchmarks: where the Document importer's Analyze spends its time
+
+	[[nodiscard]] bool Includes (reflect::TypeId Type) const { return IsTypeIncluded == nullptr || IsTypeIncluded(FilterUser, Type); }
+};
 
 /**
  * The file to analyze. FileMountPath is its mount path as spelled on disk ("/Project/Models/Duck/Duck.gltf");
@@ -62,15 +86,17 @@ struct SAnalyzeInput
 	FString FileMountPath;
 	std::filesystem::path Path;
 	FString SourceFile;
+	const SAnalyzeContext* Context = nullptr;   // null: as an SAnalyzeContext with every member null
 
 	// nullopt when FileMountPath is not a well-formed file mount path of Mount.
 	[[nodiscard]] FRT_CORE_API static std::optional<SAnalyzeInput> FromMount (const SMount& Mount, FStringView FileMountPath);
 };
 
 /**
- * What Analyze found. Type is the record's type (the importer's main type for the file even when Analyze fails,
- * so `type:Texture` still lists a texture stb cannot read). Tags use exactly the keys of Type in
- * CAssetTypeRegistry. Sub-entries carry their label, SubId (MakeSubId of the label, or a row's pinned id), type
+ * What Analyze found. AssetType and Type are the record's asset type and reflected type (the importer's main type for
+ * the file and that asset type's own reflected type, even when Analyze fails, so `type:Texture` still lists a texture
+ * stb cannot read; a data asset: frt.DataAsset and its struct). Tags use exactly the tag keys of the reflected Type
+ * (AssetTypes.h GetTagKeys). Sub-entries carry their label, SubId (MakeSubId of the label, or a row's pinned id), type
  * and tags; edges come from the record (FromSub 0) or one of those SubIds. Diagnostics name the file (Subject =
  * FileMountPath, or FileMountPath#label for a sub-entry; File = SAnalyzeInput::SourceFile).
  *
@@ -81,7 +107,8 @@ struct SAnalyzeInput
  */
 struct SAnalyzeResult
 {
-	reflect::TypeId Type = asset_types::Unknown;
+	reflect::TypeId Type = reflect::InvalidTypeId;                 // reflected; Invalid: frt.Unknown
+	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;         // Invalid: GetDefaultAssetType(Type)
 	EImportStatus Status = EImportStatus::NotAnalyzed;
 	ERecordFlags Flags = ERecordFlags::None;
 	FString PrimaryName;                       // set with ERecordFlags::Primary (input maps)
@@ -92,6 +119,15 @@ struct SAnalyzeResult
 	std::vector<SDiagnostic> Diagnostics;
 	std::optional<hash::SContentHash> ContentHash;
 	bool bSourceChanged = false;
+	// M5: the document was read through a FormerTypeName, a field's FormerName or an upgrader (the record is
+	// ERecordFlags::LoadedThroughRedirect), and its computed tags wait for the main-thread step after the commit
+	// (ERecordFlags::TagsPending: the type is not bWorkerConstructible).
+	bool bThroughRedirect = false;
+	bool bComputedTagsDeferred = false;
+	// With bComputedTagsDeferred (the Document importer): the document's tree as gathered (upgraders applied) and its row
+	// type (InvalidTypeId for a data asset), for the registry's main-thread step after the commit.
+	std::shared_ptr<const reflect::CDataTree> DeferredTree;
+	reflect::TypeId DeferredRowType = reflect::InvalidTypeId;
 
 	void Reset () noexcept { *this = SAnalyzeResult {}; }
 };
@@ -140,7 +176,8 @@ FRT_CORE_API void RemoveSubEntries (SAnalyzeResult& Result, FStringView FileMoun
  * The file's meta `SubAssets` (§3.2, §4.3) over Analyze's sub-entries, after RemoveSubEntries and before
  * AppendRecordUpsert:
  * - Renamed (new label: old label): the sub-entry of the new label keeps the old label's id (MakeSubId of it), and
- *   the edges it declares move with it; an id another sub-entry has is a warning and the rename is skipped;
+ *   the edges it declares move with it; an id another sub-entry has is a warning and the rename is skipped. A table
+ *   row is named "row:<key>" there ("row:GoldPile": "row:Gold", §3.6: a CSV has no `$id`);
  * - Remap (label: external `$asset` reference): the sub-entry gains a Hard | Declared edge to that asset, FieldPath
  *   "SubAssets.Remap.<label>" (an extracted material replacing an imported one is used where the model is);
  * - Overrides (label: settings): settings of that sub-asset's build; no sub-entry tag of M4 is a setting, so they only
@@ -176,7 +213,7 @@ FRT_CORE_API void AppendRecordUpsert (SAnalyzeResult&& Result, const SEffectiveF
  *   well-formed mount path. A `$asset: null` is no reference; a malformed one is a warning and no edge.
  * - a document whose root has `$type: frt.DataTable` and a `Rows:` map gets one sub-entry per row (§3.6, §4.3):
  *   Label the row key, SubId its `$id` pin or MakeSubId("row:" + key), type frt.Unknown, flags Schemaless
- *   (+ PinnedId). Keys that break §3.6's pattern, case-only duplicates and SubId collisions are errors and the
+ *   (+ PinnedId). Keys that break §3.6's pattern, case-only duplicates and SubId collisions are ROW001 errors and the
  *   row is skipped. References inside a row come from the row (FromSub = its SubId).
  * Appends to Out.Edges, Out.SubEntries and Out.Diagnostics; In names the file in diagnostics.
  */

@@ -70,14 +70,18 @@ protected:
 
 	std::filesystem::path Root;
 };
+
+// Release has no smoke test and no [Render] ShaderRoot (FRT_WITH_DEV_TOOLS off): there every scripted run is read-only,
+// the scratch copy's included.
+constexpr bool bScratchEditsExist = FRT_WITH_DEV_TOOLS != 0;
 }
 
 // The scratch copy's run is its writer: everything the smoke test needs to edit files lies outside the engine.
 TEST_F(AutomationRulesTest, TheScratchCopysSmokeRunWithFileEditsIsTheCopysWriter)
 {
 	config::CConfig config = ScratchConfig(Outside() / "Shaders");
-	EXPECT_TRUE(CAutomation::IsScratchEditRun(config, Outside() / "Project", Engine()));
-	EXPECT_FALSE(IsReadOnlyAfterRules(config, Outside() / "Project", Engine()));
+	EXPECT_EQ(CAutomation::IsScratchEditRun(config, Outside() / "Project", Engine()), bScratchEditsExist);
+	EXPECT_EQ(IsReadOnlyAfterRules(config, Outside() / "Project", Engine()), !bScratchEditsExist);
 }
 
 // One condition short, the run stays read-only, as the smoke test then refuses to edit anything: what makes a writer is the
@@ -126,7 +130,7 @@ TEST_F(AutomationRulesTest, AScriptedRunOneConditionShortOfTheScratchEditsStaysR
 		SCOPED_TRACE("-Assets:EngineWritable=1 on the scratch command line: the copy's writer, never /Engine's");
 		config::CConfig config = ScratchConfig(Outside() / "Shaders");
 		config.SetOverride("Assets", "EngineWritable", "1");
-		EXPECT_FALSE(IsReadOnlyAfterRules(config, Outside() / "Project", Engine()));
+		EXPECT_EQ(IsReadOnlyAfterRules(config, Outside() / "Project", Engine()), !bScratchEditsExist);
 	}
 }
 

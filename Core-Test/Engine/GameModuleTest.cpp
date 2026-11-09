@@ -1,0 +1,1046 @@
+// The game module's loader and its release barrier (Engine/GameModule.h, Platform/Module.h, Platform/ModuleRelease.h;
+// design §6.1 "Module start-up and release", §6.7, M5 decision 29). Invariants: a module built for another ABI is refused
+// with the rebuild message, and v7 game code rebuilt against today's headers (the frozen Blank template) loads; modules
+// load, export and unload from any directory; a module's build stamp is its own and the same for every copy of one
+// build; and nothing of a module runs once it is unloaded - every job running or queued in its code is drained or
+// dropped, every pending callable it made is destroyed while its code is still mapped, a build of its step and a decode
+// in it end before the image goes, completions of the old epoch are discarded, and the image is really unmapped. The
+// barrier runs every phase in order around the drain and the unload, the CPU profiler collects the scopes the unload
+// itself recorded, and an engine's shutdown unloads its module through the same barrier.
+//
+// The modules: Core-TestGame and Core-TestGameStale (Core-Test/TestGame/TestGame.h) and the frozen v7 Blank template, all
+// DLLs in Debug and Development only (a test that needs one fails when it is missing there, and skips in Release, where
+// games are linked in); Core-TestModule (Core-Test/TestModule/TestModule.h), a DLL in every configuration.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <optional>
+#include <span>
+#include <system_error>
+#include <thread>
+#include <vector>
+
+#include "TestCommon.h"
+#include "TestProcess.h"
+#include "Assets/Meta/MigrationsTestUtils.h"
+#include "Assets/Rules/RulesTestUtils.h"
+#include "Assets/Vcs/GitTestUtils.h"
+#include "Assets/Vcs/RecordingVcsProvider.h"
+#include "TestGame/TestGame.h"
+#include "TestModule/TestModule.h"
+
+#include "Assets/AssetRegistry.h"
+#include "Assets/BuildScheduler.h"
+#include "Assets/Discovery/Mounts.h"
+#include "Assets/Meta/AssetRepairs.h"
+#include "EnginePaths.h"
+#include "Containers/String.h"
+#include "Engine/Engine.h"
+#include "Engine/GameModule.h"
+#include "Jobs/WorkerPool.h"
+#include "Platform/FileSystem.h"
+#include "Platform/Module.h"
+#include "Platform/ModuleRelease.h"
+#include "Platform/Platform.h"
+#include "Platform/Process.h"
+#include "Profiler/CpuProfiler.h"
+#include "Reflect/TypeRegistry.h"
+
+using namespace frt;
+using namespace frt::test_game;
+
+
+namespace
+{
+using platform::EModuleReleasePhase;
+
+constexpr std::chrono::seconds Watchdog(10);
+
+// A module the test needs, built with Core-Test in Debug and Development: missing is a failure, never a silent skip.
+::testing::AssertionResult IsBuilt (const std::filesystem::path& File)
+{
+	std::error_code ec;
+	if (std::filesystem::is_regular_file(File, ec))
+	{
+		return ::testing::AssertionSuccess();
+	}
+	return ::testing::AssertionFailure() << FString::FromPath(File).CStr()
+		<< " is missing: it is built with Core-Test (Premake/Projects/core-test.lua); build the engine (FRT.bat build)";
+}
+
+#if !FRT_MONOLITHIC
+const char* PhaseName (EModuleReleasePhase Phase)
+{
+	switch (Phase)
+	{
+		case EModuleReleasePhase::Gate: return "Gate";
+		case EModuleReleasePhase::Discard: return "Discard";
+		case EModuleReleasePhase::Callbacks: return "Callbacks";
+		case EModuleReleasePhase::ReleaseImage: return "ReleaseImage";
+		case EModuleReleasePhase::ReleaseTypes: return "ReleaseTypes";
+		case EModuleReleasePhase::ReleaseModule: return "ReleaseModule";
+		case EModuleReleasePhase::Verify: return "Verify";
+		case EModuleReleasePhase::AfterUnload: return "AfterUnload";
+	}
+	return "?";
+}
+
+// The phases every release runs, in order (Verify in Debug only).
+std::vector<EModuleReleasePhase> ExpectedPhases ()
+{
+	std::vector<EModuleReleasePhase> phases { EModuleReleasePhase::Gate, EModuleReleasePhase::Discard, EModuleReleasePhase::Callbacks,
+		EModuleReleasePhase::ReleaseImage, EModuleReleasePhase::ReleaseTypes, EModuleReleasePhase::ReleaseModule };
+#if FRT_BUILD_DEBUG
+	phases.push_back(EModuleReleasePhase::Verify);
+#endif
+	phases.push_back(EModuleReleasePhase::AfterUnload);
+	return phases;
+}
+
+// Records what it sees: each phase, whether the module's file was still mapped then and the pool's epoch; each load.
+// Removes itself when destroyed, as an object listener must.
+class CRecordingListener final : public platform::IModuleReleaseListener
+{
+public:
+	explicit CRecordingListener (const jobs::CWorkerPool* InPool = nullptr) : Pool(InPool)
+	{
+		const bool bAdded = platform::AddModuleReleaseListener(*this);
+		EXPECT_TRUE(bAdded);
+	}
+
+	~CRecordingListener () override
+	{
+		platform::RemoveModuleReleaseListener(*this);
+	}
+
+	void OnModuleRelease (EModuleReleasePhase Phase, const platform::SModuleImage& Image) override
+	{
+		Phases.push_back(Phase);
+		Images.push_back(Image);
+		Mapped.push_back(!WatchedFile.empty() && platform::IsModuleLoaded(WatchedFile));
+		Epochs.push_back(Pool != nullptr ? Pool->GetEpoch() : 0u);
+		if (OnPhase)
+		{
+			OnPhase(Phase, Image);
+		}
+	}
+
+	void OnModuleLoaded (const platform::SModuleLoadInfo& Info) override
+	{
+		Loads.push_back(SLoad { Info.Image, std::vector<uint16>(Info.ChangedTypes.begin(), Info.ChangedTypes.end()) });
+	}
+
+	// Forgets the phases seen so far (a load's own barrier), keeping the loads.
+	void ForgetPhases ()
+	{
+		Phases.clear();
+		Images.clear();
+		Mapped.clear();
+		Epochs.clear();
+	}
+
+	struct SLoad
+	{
+		platform::SModuleImage Image;
+		std::vector<uint16> ChangedTypes;
+	};
+
+	const jobs::CWorkerPool* Pool = nullptr;
+	std::filesystem::path WatchedFile;
+	TUniqueFunction<void (EModuleReleasePhase, const platform::SModuleImage&)> OnPhase;
+	std::vector<EModuleReleasePhase> Phases;
+	std::vector<platform::SModuleImage> Images;
+	std::vector<bool> Mapped;
+	std::vector<uint64> Epochs;
+	std::vector<SLoad> Loads;
+};
+
+size_t IndexOf (const std::vector<EModuleReleasePhase>& Phases, EModuleReleasePhase Phase)
+{
+	return static_cast<size_t>(std::find(Phases.begin(), Phases.end(), Phase) - Phases.begin());
+}
+
+template <typename F>
+F FindHook (const CGameModule& Module, const char* Name)
+{
+	return reinterpret_cast<F>(Module.FindSymbol(Name));
+}
+#endif
+
+// The hot-reload copies (<Directory>/HotReload/<pid>-<n>, GameModule.cpp) this process left in Directory: none once every
+// module it loaded from there was unloaded or refused.
+std::vector<std::filesystem::path> GetOwnHotReloadCopies (const std::filesystem::path& Directory)
+{
+	std::vector<std::filesystem::path> copies;
+	const FString prefix = FString::Format("{}-", platform::GetCurrentProcessId());
+	std::error_code ec;
+	for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(Directory / "HotReload", ec))
+	{
+		if (FString::FromPath(entry.path().filename()).StartsWith(prefix))
+		{
+			copies.push_back(entry.path());
+		}
+	}
+	return copies;
+}
+
+// Core-TestModule-<config>.dll copied into a directory whose name is not ASCII; removed with it.
+class CNonAsciiModuleCopy
+{
+public:
+	CNonAsciiModuleCopy ()
+	{
+		Dir = std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Модуль 模块 😀 {}", platform::GetCurrentProcessId()).ToPath();
+		std::error_code ec;
+		std::filesystem::remove_all(Dir, ec);
+		std::filesystem::create_directories(Dir, ec);
+		const std::filesystem::path source = test::GetTestModulePath();
+		File = Dir / source.filename();
+		std::filesystem::copy_file(source, File, std::filesystem::copy_options::overwrite_existing, ec);
+	}
+
+	~CNonAsciiModuleCopy ()
+	{
+		std::error_code ec;
+		std::filesystem::remove_all(Dir, ec);
+	}
+
+	std::filesystem::path Dir;
+	std::filesystem::path File;
+};
+}
+
+
+TEST(GameModule, ModulesLoadExportAndUnloadFromADirectoryWhoseNameIsNotAscii)
+{
+	const CNonAsciiModuleCopy copy;
+	ASSERT_TRUE(IsBuilt(test::GetTestModulePath()));
+	ASSERT_TRUE(IsBuilt(copy.File));
+
+	platform::SModuleLoadError error;
+	void* const module = platform::LoadModule(copy.File, &error);
+	ASSERT_NE(module, nullptr) << error.Code << ": " << error.Message.CStr();
+	EXPECT_TRUE(platform::IsModuleLoaded(copy.File));
+	EXPECT_EQ(platform::GetModuleImage(module).Begin, module) << "a module's handle is its image's base";
+
+	const auto addOne = platform::FindModuleFunction<test_module::AddOneFunction>(module, test_module::AddOneName);
+	ASSERT_NE(addOne, nullptr);
+	int total = 0;
+	addOne(total);
+	EXPECT_EQ(total, 1);
+	EXPECT_EQ(platform::FindModuleSymbol(module, "FrtTestModule_NoSuchExport"), nullptr);
+
+	ASSERT_TRUE(platform::UnloadModule(module));
+	EXPECT_FALSE(platform::IsModuleLoaded(copy.File)) << "the image is still mapped after its last reference went";
+}
+
+TEST(GameModule, AModuleThatDoesNotExistIsAFailureThatSaysWhy)
+{
+	platform::SModuleLoadError error;
+	const std::filesystem::path missing = std::filesystem::temp_directory_path() / "FRT Немає модуля" / "Nothing.dll";
+	EXPECT_EQ(platform::LoadModule(missing, &error), nullptr);
+	EXPECT_NE(error.Code, 0u);
+	EXPECT_FALSE(error.Message.IsEmpty());
+	EXPECT_FALSE(platform::IsModuleLoaded(missing));
+	EXPECT_FALSE(platform::UnloadModule(nullptr));
+}
+
+TEST(GameModule, TheExecutablesBuildStampIsItsLinkTime)
+{
+	const platform::SCodeStamp stamp = platform::GetModuleBuildStamp(platform::GetModuleImage(nullptr));
+	EXPECT_NE(stamp, platform::SCodeStamp {}) << "the executable has a TimeDateStamp";
+	for (size_t i = 4u; i < sizeof(stamp.Bytes); ++i)
+	{
+		EXPECT_EQ(stamp.Bytes[i], 0u) << "byte " << i << ": the executable's stamp is its 4-byte TimeDateStamp, zero-padded";
+	}
+	EXPECT_EQ(platform::GetModuleBuildStamp(platform::SModuleImage {}), platform::SCodeStamp {});
+}
+
+TEST(GameModule, FileWritesAndProcessesAreSeenAsTheyAre)
+{
+	const std::filesystem::path file = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Запис {}.bin", platform::GetCurrentProcessId()).ToPath();
+	{
+		std::ofstream writer(file, std::ios::binary);
+		ASSERT_TRUE(writer.is_open());
+		EXPECT_FALSE(platform::IsFileWriteFinished(file)) << "a file another handle has open is still being written";
+	}
+	EXPECT_TRUE(platform::IsFileWriteFinished(file));
+	std::error_code ec;
+	std::filesystem::remove(file, ec);
+	EXPECT_TRUE(platform::IsFileWriteFinished(file)) << "a missing file is finished";
+
+	EXPECT_TRUE(platform::IsProcessAlive(platform::GetCurrentProcessId()));
+	EXPECT_FALSE(platform::IsProcessAlive(0u));
+}
+
+// ---- The asset registry's work and the barrier's drain (child process: a hang must end in a failure) ----
+
+namespace
+{
+// Sets a flag in Gate. Registered before the registry, so its Gate runs first: a thread waiting for the flag knows the
+// release has begun, and the registry's Gate (which waits for its repairs) is about to run or running.
+class CGateFlag final : public platform::IModuleReleaseListener
+{
+public:
+	CGateFlag () { bAdded = platform::AddModuleReleaseListener(*this); }
+	~CGateFlag () override { platform::RemoveModuleReleaseListener(*this); }
+
+	void OnModuleRelease (EModuleReleasePhase Phase, const platform::SModuleImage&) override
+	{
+		if (Phase == EModuleReleasePhase::Gate)
+		{
+			bGate.store(true);
+		}
+	}
+
+	bool bAdded = false;
+	std::atomic<bool> bGate = false;
+};
+
+/**
+ * A writer registry with meta repairs whose run is queued on the pool (behind a job holding its only worker) when a
+ * module's barrier drains the pool, with no listener in front of the registry but a flag. Nobody else waits for the
+ * registry: its own Gate lets the run finish (a second thread frees the worker once Gate has begun), since a drain that
+ * destroyed the run's completion would leave the repairs working for good (no run of theirs would start again).
+ * Prints whether the repairs worked when the release began and after it, then that ShutDown returned (it waits until
+ * the repairs work no more, or nothing can change any more).
+ */
+int RunRegistryRepairsReleaseChild (std::span<const FString> /*Arguments*/)
+{
+	const test::rules::CRulesTree tree("Ремонт і реліз");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	for (int i = 0; i < 8; ++i)
+	{
+		tree.WriteProjectContent(FString::Format("Тека {}/Нотатка {}.txt", i % 2, i));
+	}
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	const CGateFlag flag;
+	test::CRecordingVcsProvider vcs;
+	assets::SLifecycleDesc lifecycle;
+	lifecycle.Providers = { { assets::ProjectMountId, &vcs } };
+	lifecycle.ProjectSalt = "release-repairs";
+	lifecycle.bRepairs = true;
+	assets::SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const assets::CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	desc.bWriter = true;
+	desc.bLoadSnapshots = false;
+	desc.bSnapshotAtShutDown = false;
+	desc.Lifecycle = &lifecycle;
+	assets::CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	assets::CAssetRepairs* repairs = registry.GetRepairs();
+	if (!flag.bAdded || repairs == nullptr || !registry.WaitForInitialScan(30.0) || !repairs->Settle(assets::GetLifecycleNowMs(), 30.0))
+	{
+		std::printf("no start\n");
+		return 3;
+	}
+
+	// The pool's only worker held; a run of the repairs queued behind it.
+	std::atomic<bool> bHolding = false;
+	std::atomic<bool> bFree = false;
+	pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&bHolding, &bFree]
+	{
+		bHolding.store(true);
+		const auto deadline = std::chrono::steady_clock::now() + Watchdog;
+		while (!bFree.load() && !jobs::CWorkerPool::IsCancelled() && std::chrono::steady_clock::now() < deadline)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	});
+	while (!bHolding.load())
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	repairs->OnRulesChanged();
+	repairs->Tick(assets::GetLifecycleNowMs());
+	const bool bWorkingBefore = repairs->IsWorking();
+	std::thread freer([&flag, &bFree]
+	{
+		const auto deadline = std::chrono::steady_clock::now() + Watchdog;
+		while (!flag.bGate.load() && std::chrono::steady_clock::now() < deadline)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		bFree.store(true);
+	});
+	static const uint8 fakeImage[16] = {};
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [&pool] { pool.CancelAllAndDrain(); };
+	platform::RunModuleRelease(platform::SModuleImage { fakeImage, fakeImage + sizeof(fakeImage) }, steps);
+	pool.BumpEpoch();   // as CGameModule::Unload does after AfterUnload
+	freer.join();
+	std::printf("working before %d after %d\n", bWorkingBefore ? 1 : 0, repairs->IsWorking() ? 1 : 0);
+	std::fflush(stdout);
+	registry.ShutDown();
+	std::printf("shut down\n");
+	std::fflush(stdout);
+	return 0;
+}
+
+const bool bRegistryRepairsReleaseChildRegistered = test::RegisterChildMode("engine-registry-repairs-release",
+	&RunRegistryRepairsReleaseChild);
+}
+
+// A module release while the asset registry's meta repairs have a run in flight, the one job of the registry's own that
+// no loss-aware path re-issues: the registry, a module-release listener needing no other in front of it (there is no
+// engine gate any more), lets the run finish at its own Gate, so the drain loses none of it and the registry still shuts
+// down - as it must when the editor reloads its game module while the repairs run. The registry's scans and snapshot
+// load across a drain: RegistryTypeTablesTest.AModuleBarrierThatDrainsThePoolLosesNoneOfTheRegistrysScansOrItsSnapshotLoad.
+TEST(GameModule, TheAssetRegistryFinishesItsRepairsRunAtGateBeforeTheBarrierDrainsThePool)
+{
+	const std::vector<FString> arguments { FString(test::ChildModeSwitch) + "engine-registry-repairs-release" };
+	const test::SProcessResult result = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
+	ASSERT_EQ(result.ExitCode, 0) << "the registry did not shut down after the drain (killed after 60 s): " << result.Output.CStr()
+		<< result.Errors.CStr();
+	EXPECT_EQ(result.Output.Replace("\r\n", "\n"), "working before 1 after 0\nshut down\n") << result.Errors.CStr();
+}
+
+// With the meta repairs idle, the registry's Gate waits for nothing and runs nothing: a pool completion waiting for the
+// pump - the module's code, for all the registry knows - is destroyed unrun by the barrier's drain (§6.7 step 3), never
+// run at the registry's Gate.
+TEST(GameModule, TheAssetRegistrysGateRunsNoPoolCompletionWhenItsRepairsAreIdle)
+{
+	const test::rules::CRulesTree tree("Ремонт без роботи");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Тека/Нотатка.txt");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	test::CRecordingVcsProvider vcs;
+	assets::SLifecycleDesc lifecycle;
+	lifecycle.Providers = { { assets::ProjectMountId, &vcs } };
+	lifecycle.ProjectSalt = "idle-repairs";
+	lifecycle.bRepairs = true;
+	assets::SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const assets::CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	desc.bWriter = true;
+	desc.bLoadSnapshots = false;
+	desc.bSnapshotAtShutDown = false;
+	desc.Lifecycle = &lifecycle;
+	assets::CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	assets::CAssetRepairs* repairs = registry.GetRepairs();
+	ASSERT_NE(repairs, nullptr);
+	ASSERT_TRUE(registry.WaitForInitialScan(30.0));
+	ASSERT_TRUE(repairs->Settle(assets::GetLifecycleNowMs(), 30.0));
+	ASSERT_TRUE(pool.PumpUntil([&] { return pool.IsIdle(); }, 30.0));
+	ASSERT_FALSE(repairs->IsWorking());
+
+	bool bCompletionRan = false;
+	std::atomic<bool> bWorked = false;
+	pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&bWorked] { bWorked.store(true); },
+		[&bCompletionRan] { bCompletionRan = true; });
+	// The task ended and handed its completion over in one step (WorkerPool.cpp RunTask): its worker is idle.
+	ASSERT_TRUE(test::WaitUntil([&]
+		{
+			const jobs::SWorkerPoolStats stats = pool.GetStats();
+			return bWorked.load() && stats.Running == 0u && stats.CompletionsWaiting >= 1u;
+		}, std::chrono::seconds(30)));
+
+	static const uint8 fakeImage[16] = {};
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [&pool] { pool.CancelAllAndDrain(); };
+	platform::RunModuleRelease(platform::SModuleImage { fakeImage, fakeImage + sizeof(fakeImage) }, steps);
+	pool.BumpEpoch();
+	pool.PumpCompletions();
+	EXPECT_FALSE(bCompletionRan) << "the registry's Gate pumped the pool's completions with its repairs idle";
+	registry.ShutDown();
+}
+
+#if FRT_MONOLITHIC
+
+// Release links Core-Test without a game: FrtCreateGame, FrtGameModuleAbi, FrtGameModuleName and FrtRegisterGameTypes
+// bind to their fallbacks (/ALTERNATENAME, Engine/GameModule.cpp), and the loader says no game is linked in.
+TEST(GameModule, CoreTestLinksWithoutAGameAndLoadsNone)
+{
+	CGameModule module;
+	module.SetQuiet(true);
+	EXPECT_FALSE(module.Load(ModuleName));
+	EXPECT_FALSE(module.IsLoaded());
+	EXPECT_TRUE(module.GetLoadError().Contains("no game module is linked")) << module.GetLoadError().CStr();
+	EXPECT_EQ(module.GetRegisteredTypeCount(), 0u);
+}
+
+TEST(GameModule, TheGameModulesOfTheTestsAreDllsOfDebugAndDevelopmentOnly)
+{
+	GTEST_SKIP() << "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
+		"Development only, so the tests that load them run there";
+}
+
+#else
+
+TEST(GameModule, AModuleBuiltForAnotherAbiIsRefusedWithTheRebuildMessage)
+{
+	const std::filesystem::path file = GetModuleFile(GetTestBinariesDir(), StaleModuleName);
+	ASSERT_TRUE(IsBuilt(file));
+	CRecordingListener listener;
+	CGameModule module;
+	module.SetQuiet(true);
+	EXPECT_FALSE(module.Load(StaleModuleName, GetTestBinariesDir()));
+	EXPECT_FALSE(module.IsLoaded());
+	EXPECT_TRUE(module.GetLoadError().Contains("was built for another engine ABI")) << module.GetLoadError().CStr();
+	EXPECT_TRUE(module.GetLoadError().Contains(FString::Printf("expected 0x%08x", FRT_GAME_MODULE_ABI))) << module.GetLoadError().CStr();
+	EXPECT_TRUE(module.GetLoadError().EndsWith("rebuild it")) << module.GetLoadError().CStr();
+	EXPECT_FALSE(module.IsMissing()) << "the build is there: it does not load";
+	EXPECT_EQ(module.GetName(), StaleModuleName) << "the name is kept, so the next build is loaded the same way";
+	EXPECT_TRUE(module.GetLoadedPath().empty());
+	EXPECT_EQ(module.GetRegisteredTypeCount(), 0u) << "a refused module registers nothing";
+	EXPECT_TRUE(listener.Phases.empty()) << "nothing was loaded, so nothing was released";
+	EXPECT_TRUE(listener.Loads.empty());
+	// By base name: the module was loaded from its hot-reload copy, never from the build output itself.
+	EXPECT_FALSE(platform::IsModuleLoaded(file.filename())) << "the refused module is still mapped";
+	EXPECT_TRUE(GetOwnHotReloadCopies(GetTestBinariesDir()).empty()) << "the refused module's copy stays in the binaries";
+}
+
+// v7 game code (Core-Test/FrozenTemplates/v7/Blank), rebuilt against today's headers by gameProject, is a v8 module:
+// RegisterTypes is optional, so it registers no type.
+TEST(GameModule, TheFrozenBlankTemplateLoadsPassesTheAbiCheckAndRegistersNoTypes)
+{
+	ASSERT_TRUE(IsBuilt(GetModuleFile(GetFrozenBlankBinariesDir(), "FrozenTemplate-Blank")));
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	const CCoreModuleReleaseListener core;
+	CGameModule module(&pool);
+	module.SetQuiet(true);
+	ASSERT_TRUE(module.Load("FrozenTemplate-Blank", GetFrozenBlankBinariesDir())) << module.GetLoadError().CStr();
+	EXPECT_TRUE(module.GetLoadError().IsEmpty());
+	EXPECT_EQ(module.GetRegisteredTypeCount(), 0u);
+	EXPECT_EQ(module.GetRefusedTypeCount(), 0u);
+	EXPECT_NE(module.GetCodeStamp(), platform::SCodeStamp {});
+	const std::filesystem::path loaded = module.GetLoadedPath();
+	EXPECT_TRUE(platform::IsModuleLoaded(loaded));
+	module.Unload();
+	EXPECT_FALSE(platform::IsModuleLoaded(loaded));
+}
+
+TEST(GameModule, AGameModulesBuildStampIsItsOwnAndTheSameForEveryLoadOfOneBuild)
+{
+	ASSERT_TRUE(IsBuilt(GetModuleFile(GetTestBinariesDir(), ModuleName)));
+	ASSERT_TRUE(IsBuilt(test::GetTestModulePath()));
+	const CCoreModuleReleaseListener core;
+	CGameModule module;
+	module.SetQuiet(true);
+
+	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
+	const platform::SCodeStamp first = module.GetCodeStamp();
+	EXPECT_EQ(first, platform::GetModuleBuildStamp(module.GetImage()));
+	const std::filesystem::path firstCopy = module.GetLoadedPath();
+	EXPECT_TRUE(platform::IsModuleLoaded(firstCopy.filename())) << "a loaded copy is found by its file's name alone";
+	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
+	const platform::SCodeStamp second = module.GetCodeStamp();
+	EXPECT_NE(module.GetLoadedPath(), firstCopy) << "hot reload loads every build from a copy of its own";
+	EXPECT_FALSE(platform::IsModuleLoaded(firstCopy));
+	module.Unload();
+
+	EXPECT_NE(first, platform::SCodeStamp {}) << "a DLL linked with a PDB has a CodeView record";
+	EXPECT_EQ(first, second) << "two copies of one build";
+
+	void* const other = platform::LoadModule(test::GetTestModulePath());
+	ASSERT_NE(other, nullptr);
+	const platform::SCodeStamp otherStamp = platform::GetModuleBuildStamp(platform::GetModuleImage(other));
+	platform::UnloadModule(other);
+	EXPECT_NE(otherStamp, platform::SCodeStamp {});
+	EXPECT_NE(otherStamp, first) << "another module, another PDB";
+}
+
+// Load: the ABI check, then FrtRegisterGameTypes (GameInstance::RegisterTypes, once per load, reading the variant), then
+// OnModuleLoaded for every listener. A reload of the same build changes no type's schema record; a Load that fails after
+// releasing a module still tells the listeners (an empty image: no module now).
+TEST(GameModule, LoadRegistersTheGamesTypesAndTellsTheListenersWhatChanged)
+{
+	ASSERT_TRUE(IsBuilt(GetModuleFile(GetTestBinariesDir(), ModuleName)));
+	// Given back however the test ends: a later test loading Core-TestGame in this process registers the base variant.
+	const test::CScopedEnvironment variant("FRT_TEST_GAME_VARIANT", "layout");
+	ASSERT_EQ(platform::GetEnvironmentValue("FRT_TEST_GAME_VARIANT"), FString("layout"));
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	const CCoreModuleReleaseListener core;
+	CRecordingListener listener(&pool);
+	CGameModule module(&pool);
+	module.SetQuiet(true);
+
+	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
+	const auto getVariant = FindHook<GetVariantFunction>(module, GetVariantName);
+	const auto getRegisterCalls = FindHook<GetRegisterCallsFunction>(module, GetRegisterCallsName);
+	ASSERT_NE(getVariant, nullptr);
+	ASSERT_NE(getRegisterCalls, nullptr);
+	EXPECT_STREQ(getVariant(), "layout");
+	EXPECT_EQ(getRegisterCalls(), 1u);
+	EXPECT_EQ(module.GetRefusedTypeCount(), 0u);
+	ASSERT_EQ(listener.Loads.size(), 1u);
+	EXPECT_EQ(listener.Loads[0].Image.Begin, module.GetImage().Begin);
+	EXPECT_EQ(listener.Loads[0].Image.End, module.GetImage().End);
+	// Whatever the first load registered is new; none of it is a Core type.
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	for (const uint16 type : listener.Loads[0].ChangedTypes)
+	{
+		const reflect::STypeInfo* info = types.Get(type);
+		ASSERT_NE(info, nullptr) << type;
+		EXPECT_TRUE(info->Desc != nullptr && module.GetImage().Contains(info->Desc)) << FString(info->Name).CStr();
+	}
+	// Nothing was loaded before, so nothing was released; the barrier ran all the same, with no image, because the
+	// registration changes the type registry that workers read between barriers.
+	EXPECT_EQ(listener.Phases, ExpectedPhases());
+	for (const platform::SModuleImage& image : listener.Images)
+	{
+		EXPECT_EQ(image.Begin, nullptr);
+	}
+	listener.ForgetPhases();
+
+	// The same build again: released, loaded, nothing changed.
+	const std::filesystem::path firstCopy = module.GetLoadedPath();
+	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
+	EXPECT_FALSE(platform::IsModuleLoaded(firstCopy)) << "the released module is still mapped";
+	EXPECT_EQ(FindHook<GetRegisterCallsFunction>(module, GetRegisterCallsName)(), 1u) << "once per load";
+	EXPECT_EQ(listener.Phases, ExpectedPhases());
+	ASSERT_EQ(listener.Loads.size(), 2u);
+	EXPECT_TRUE(listener.Loads[1].ChangedTypes.empty()) << listener.Loads[1].ChangedTypes.size() << " type(s) changed";
+
+	// A build that does not load: the old one is released all the same, and the listeners hear that no module came.
+	const std::filesystem::path secondCopy = module.GetLoadedPath();
+	EXPECT_FALSE(module.Load("Core-TestGameThatIsNotBuilt", GetTestBinariesDir()));
+	EXPECT_FALSE(platform::IsModuleLoaded(secondCopy)) << "the released module is still mapped";
+	EXPECT_FALSE(module.GetLoadError().IsEmpty());
+	EXPECT_TRUE(module.IsMissing()) << "no file: not built";
+	ASSERT_EQ(listener.Loads.size(), 3u);
+	EXPECT_EQ(listener.Loads[2].Image.Begin, nullptr);
+	EXPECT_EQ(listener.Loads[2].ChangedTypes, listener.Loads[0].ChangedTypes) << "every type of the released module is gone";
+}
+
+/**
+ * A load that released no module - here the next build after a load that failed, as an editor or a launcher retries -
+ * still registers its types behind a barrier (no image, nothing to unload): registering changes the type registry, which
+ * pool work reads lock-free between barriers (the asset registry's Analyze jobs and snapshot writes). A pool task reading
+ * CTypeRegistry::Find in a loop has stopped by Discard (the drain cancelled it and waited for it), the game's types are
+ * registered only after that, and the epoch moved on, so what resolved against the old registry resolves again.
+ */
+TEST(GameModule, ALoadThatReleasedNoModuleRegistersItsTypesBehindABarrier)
+{
+	ASSERT_TRUE(IsBuilt(GetModuleFile(GetTestBinariesDir(), ModuleName)));
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	const CCoreModuleReleaseListener core;
+	CRecordingListener listener(&pool);
+	CGameModule module(&pool);
+	module.SetQuiet(true);
+
+	EXPECT_FALSE(module.Load("Core-TestGameThatIsNotBuilt", GetTestBinariesDir()));
+	EXPECT_TRUE(listener.Phases.empty()) << "a load that failed registered nothing, so it needed no barrier";
+
+	std::atomic<bool> bReading = false;
+	std::atomic<bool> bReaderStopped = false;
+	pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&bReading, &bReaderStopped]
+	{
+		bReading.store(true);
+		const auto deadline = std::chrono::steady_clock::now() + Watchdog;
+		while (!jobs::CWorkerPool::IsCancelled() && std::chrono::steady_clock::now() < deadline)
+		{
+			(void)reflect::CTypeRegistry::Get().Find("frt.STransform");
+		}
+		bReaderStopped.store(true);
+	});
+	ASSERT_TRUE(test::WaitUntil([&] { return bReading.load(); }));
+	// Bound types: an earlier test's game types are released-type stubs now, which the load binds again.
+	const auto countBound = []
+	{
+		const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+		uint32 bound = 0u;
+		for (uint32 type = 0u; type < types.GetCount(); ++type)
+		{
+			bound += types.IsBound(static_cast<reflect::TypeId>(type)) ? 1u : 0u;
+		}
+		return bound;
+	};
+	const uint32 typesBefore = countBound();
+	bool bStoppedAtDiscard = false;
+	uint32 typesAtDiscard = 0u;
+	listener.OnPhase = [&] (EModuleReleasePhase Phase, const platform::SModuleImage&)
+	{
+		if (Phase == EModuleReleasePhase::Discard)
+		{
+			bStoppedAtDiscard = bReaderStopped.load();
+			typesAtDiscard = countBound();
+		}
+	};
+	const uint64 epochBefore = pool.GetEpoch();
+	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
+
+	EXPECT_EQ(listener.Phases, ExpectedPhases()) << "no barrier before the registration";
+	for (const platform::SModuleImage& image : listener.Images)
+	{
+		EXPECT_EQ(image.Begin, nullptr) << "a barrier with nothing to release has no image";
+	}
+	EXPECT_TRUE(bStoppedAtDiscard) << "the reader still ran when the types were about to be registered";
+	EXPECT_EQ(typesAtDiscard, typesBefore) << "types were registered before the drain";
+	EXPECT_GT(countBound(), typesBefore) << "Core-TestGame registers types";
+	EXPECT_GT(pool.GetEpoch(), epochBefore + 1u) << "the drain's epoch, and one more after the barrier";
+	ASSERT_FALSE(listener.Loads.empty());
+	EXPECT_EQ(listener.Loads.back().Image.Begin, module.GetImage().Begin);
+	module.Unload();
+}
+
+// Every phase across the listeners in order, the drain between Gate and Discard (a new epoch), the image mapped until
+// Verify and gone at AfterUnload, one more epoch after it; the CPU profiler collects the module's scopes by name before
+// the unload, and the scope its unload recorded (a static destructor at DLL_PROCESS_DETACH) without reading the name.
+TEST(GameModule, TheBarrierRunsEveryPhaseInOrderAroundTheDrainAndTheUnload)
+{
+	ASSERT_TRUE(IsBuilt(GetModuleFile(GetTestBinariesDir(), ModuleName)));
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	const CCoreModuleReleaseListener core;
+	CRecordingListener first(&pool);
+	CRecordingListener second(&pool);
+	std::vector<const CRecordingListener*> order;
+	first.OnPhase = [&] (EModuleReleasePhase, const platform::SModuleImage&) { order.push_back(&first); };
+	second.OnPhase = [&] (EModuleReleasePhase, const platform::SModuleImage&) { order.push_back(&second); };
+	CGameModule module(&pool);
+	module.SetQuiet(true);
+	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
+	// The load's own barrier (no image, nothing to unload) is another test's.
+	first.ForgetPhases();
+	second.ForgetPhases();
+	order.clear();
+	const platform::SModuleImage image = module.GetImage();
+	first.WatchedFile = module.GetLoadedPath();
+	const auto recordScope = FindHook<RecordScopeFunction>(module, RecordScopeName);
+	ASSERT_NE(recordScope, nullptr);
+
+	profiler::CCpuProfiler::BeginFrame();
+	recordScope();
+	const uint64 epochBefore = pool.GetEpoch();
+	module.Unload();
+	profiler::CCpuProfiler::BeginFrame();
+
+	const std::vector<EModuleReleasePhase> expected = ExpectedPhases();
+	EXPECT_EQ(first.Phases, expected);
+	EXPECT_EQ(second.Phases, expected);
+	ASSERT_EQ(order.size(), expected.size() * 2u);
+	for (size_t i = 0; i < order.size(); i += 2u)
+	{
+		EXPECT_EQ(order[i], &first) << "registration order within phase " << PhaseName(expected[i / 2u]);
+		EXPECT_EQ(order[i + 1u], &second) << "registration order within phase " << PhaseName(expected[i / 2u]);
+	}
+	for (size_t i = 0; i < first.Phases.size(); ++i)
+	{
+		EXPECT_EQ(first.Images[i].Begin, image.Begin) << PhaseName(first.Phases[i]);
+		EXPECT_EQ(first.Mapped[i], first.Phases[i] != EModuleReleasePhase::AfterUnload) << PhaseName(first.Phases[i]);
+	}
+	ASSERT_EQ(first.Epochs.size(), expected.size());
+	EXPECT_EQ(first.Epochs[0], epochBefore) << "Gate comes before the drain";
+	EXPECT_GT(first.Epochs[IndexOf(expected, EModuleReleasePhase::Discard)], epochBefore) << "the drain started an epoch";
+	EXPECT_GT(pool.GetEpoch(), first.Epochs.back()) << "and the barrier one more after the unload";
+	EXPECT_TRUE(module.GetLoadedPath().empty());
+	EXPECT_FALSE(module.IsLoaded());
+
+	const profiler::SCpuFrame& frame = profiler::CCpuProfiler::GetLastFrame();
+	const auto named = std::count_if(frame.Events.begin(), frame.Events.end(),
+		[] (const profiler::SCpuScopeEvent& Event) { return Event.Name == ScopeName; });
+	EXPECT_EQ(named, 1) << "collected by name in ReleaseModule, while the module was mapped";
+	const auto unloaded = std::count_if(frame.Events.begin(), frame.Events.end(), [] (const profiler::SCpuScopeEvent& Event)
+	{
+		return Event.Name == profiler::CCpuProfiler::UnloadedModuleName && Event.BeginTicks == DetachScopeBeginTicks
+			&& Event.EndTicks == DetachScopeEndTicks;
+	});
+	EXPECT_EQ(unloaded, 1) << "the unload's own scope, collected in AfterUnload without reading its name";
+}
+
+/**
+ * The module unloads while its code runs and is held everywhere the engine keeps work (design §6.7, §15 I20): a pool job
+ * blocked in it, a queued job holding a callable it made, a pending callback (TUniqueFunction) whose invoker it is, a
+ * build of its step (CBuildScheduler) and a decode in it (the shape of the renderer's texture streaming: a job with no
+ * completion writing a slot). A second thread releases the blocked code once Gate is observed; a 10 s watchdog
+ * releases it too and fails the test instead of hanging it. Before the image goes: every job ran to its end or was
+ * dropped, every callable of the module was destroyed (their destructors are its code), no completion ran; after it:
+ * the image is unmapped, the build is committed Cancelled, a completion submitted during the release (the old epoch)
+ * is discarded.
+ */
+TEST(GameModule, UnloadingWithWorkInFlightLeavesNothingOfTheModuleToRun)
+{
+	ASSERT_TRUE(IsBuilt(GetModuleFile(GetTestBinariesDir(), ModuleName)));
+	// What the workers and the pool's completions use, declared before the pool and the module so that it outlives their
+	// drain however the test ends: the gates the module's code blocks on, the counters, the decode's slot.
+	SModuleGate jobGate;
+	SModuleGate stepGate;
+	SModuleGate decodeGate;
+	SDestroyCounter queuedCounter;
+	SDestroyCounter pendingCounter;
+	std::atomic<int> completionsRun = 0;
+	std::atomic<bool> bQueuedRan = false;
+	std::atomic<int> lateCompletionsRun = 0;
+	std::optional<assets::EBuildOutcome> outcome;
+	const auto slot = std::make_shared<SDecodeSlot>();
+
+	// Three blocked workers; a fourth job stays queued.
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 3u });
+	const CCoreModuleReleaseListener core;
+	CGameModule module(&pool);
+	module.SetQuiet(true);
+	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
+	const std::filesystem::path loaded = module.GetLoadedPath();
+	const auto blockInModule = FindHook<BlockInModuleFunction>(module, BlockInModuleName);
+	const auto makeCallback = FindHook<MakeCallbackFunction>(module, MakeCallbackName);
+	const auto makeBuildStep = FindHook<MakeBuildStepFunction>(module, MakeBuildStepName);
+	const auto decode = FindHook<DecodeFunction>(module, DecodeName);
+	ASSERT_TRUE(blockInModule && makeCallback && makeBuildStep && decode);
+	assets::CBuildScheduler scheduler(pool);
+
+	// An ASSERT below returns with the module's code still blocked on the workers, before the releaser thread exists:
+	// this lets it go first (destroyed before the scheduler, the module and the pool), so the module's destructor drains
+	// the pool and the test fails instead of hanging.
+	struct SReleaseGatesOnExit
+	{
+		SModuleGate* Gates[3];
+		~SReleaseGatesOnExit ()
+		{
+			for (SModuleGate* gate : Gates)
+			{
+				gate->Release = true;
+			}
+		}
+	} const releaseOnExit { { &jobGate, &stepGate, &decodeGate } };
+
+	// 1. A job running the module's code, with a completion that must never run.
+	pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&jobGate, blockInModule] { blockInModule(&jobGate); },
+		[&completionsRun] { ++completionsRun; });
+	// 2. A build whose step is the module's callable.
+	assets::FBuildStepFunction step;
+	makeBuildStep(&step, &stepGate);
+	scheduler.Request(assets::SBuildStep { "TestGame.Step", std::move(step) }, assets::EBuildPriority::Visible,
+		[&outcome] (const assets::SBuildOutcome& Outcome) { outcome = Outcome.Outcome; });
+	scheduler.Tick();
+	// 3. A decode in the module's code, its slot the hand-over.
+	pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&decodeGate, decode, slot] { decode(&decodeGate, slot.get()); });
+	ASSERT_TRUE(test::WaitUntil([&] { return jobGate.Entered && stepGate.Entered && decodeGate.Entered; }))
+		<< "the module's code never started on the workers";
+	// 4. A job queued behind them, holding a callable the module made: dropped unrun.
+	test_game::TestCallback queued;
+	makeCallback(&queued, &queuedCounter);
+	pool.Submit(jobs::EWorkPriority::Low, jobs::NoCancelGroup, [callback = std::move(queued), &bQueuedRan] () mutable
+	{
+		int total = 0;
+		callback(total);
+		bQueuedRan = true;
+	}, [&completionsRun] { ++completionsRun; });
+	// 5. A pending callback of the module's, as a streamable request's OnComplete would be.
+	std::vector<test_game::TestCallback> pending(1u);
+	makeCallback(&pending[0], &pendingCounter);
+	ASSERT_TRUE(pending[0].RefersToImage(module.GetImage()));
+
+	// What the owners of the work do in the barrier (they are listeners): the scheduler is one itself (it cancels its
+	// requests at Gate, registered before this listener, so its Gate has run when this one's runs) and the pending
+	// callbacks of the image go in Callbacks; a completion submitted during the release is of the old types.
+	std::atomic<bool> bGateObserved = false;
+	struct SBeforeUnload
+	{
+		bool bSnapshot = false;
+		int QueuedDestroyed = -1;
+		int PendingDestroyed = -1;
+		int Returned = -1;
+		bool bDecodeFinished = false;
+		bool bMapped = false;
+	} beforeUnload;
+	CRecordingListener owners(&pool);
+	owners.WatchedFile = loaded;
+	owners.OnPhase = [&] (EModuleReleasePhase Phase, const platform::SModuleImage& Image)
+	{
+		switch (Phase)
+		{
+			case EModuleReleasePhase::Gate:
+				bGateObserved = true;
+				break;
+			case EModuleReleasePhase::Callbacks:
+				std::erase_if(pending, [&Image] (const test_game::TestCallback& Callback) { return Callback.RefersToImage(Image); });
+				pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [] {}, [&lateCompletionsRun] { ++lateCompletionsRun; });
+				break;
+			case EModuleReleasePhase::ReleaseModule:
+				beforeUnload.bSnapshot = true;
+				beforeUnload.QueuedDestroyed = queuedCounter.Destroyed;
+				beforeUnload.PendingDestroyed = pendingCounter.Destroyed;
+				beforeUnload.Returned = jobGate.Returned + stepGate.Returned + decodeGate.Returned;
+				beforeUnload.bDecodeFinished = slot->bFinished;
+				beforeUnload.bMapped = platform::IsModuleLoaded(loaded);
+				break;
+			default:
+				break;
+		}
+	};
+
+	std::atomic<bool> bUnloaded = false;
+	std::atomic<bool> bWatchdogFired = false;
+	const auto releaseAll = [&]
+	{
+		jobGate.Release = true;
+		stepGate.Release = true;
+		decodeGate.Release = true;
+	};
+	std::thread releaser([&]
+	{
+		const auto deadline = std::chrono::steady_clock::now() + Watchdog;
+		while (!bGateObserved && std::chrono::steady_clock::now() < deadline)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		releaseAll();
+		while (!bUnloaded && std::chrono::steady_clock::now() < deadline)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		if (!bUnloaded)
+		{
+			bWatchdogFired = true;
+		}
+	});
+	const uint64 epochBefore = pool.GetEpoch();
+	module.Unload();
+	bUnloaded = true;
+	releaser.join();
+
+	EXPECT_FALSE(bWatchdogFired) << "the unload took longer than " << Watchdog.count() << " s";
+	EXPECT_TRUE(bGateObserved);
+	EXPECT_FALSE(platform::IsModuleLoaded(loaded)) << "the image is still mapped";
+	ASSERT_TRUE(beforeUnload.bSnapshot);
+	EXPECT_TRUE(beforeUnload.bMapped);
+	EXPECT_EQ(beforeUnload.Returned, 3) << "every blocked call into the module returned before it was released";
+	EXPECT_TRUE(beforeUnload.bDecodeFinished);
+	EXPECT_EQ(beforeUnload.QueuedDestroyed, 1) << "the dropped job's callable was destroyed with the module's code";
+	EXPECT_EQ(beforeUnload.PendingDestroyed, 1) << "the pending callback was destroyed with the module's code";
+	EXPECT_TRUE(pending.empty());
+	EXPECT_FALSE(bQueuedRan) << "a queued job of the module ran during its release";
+
+	// After the unload: nothing of the old epoch completes, the build reports Cancelled, and the pool is empty.
+	EXPECT_GT(pool.GetEpoch(), epochBefore + 1u) << "the drain's epoch, and one more after the unload";
+	EXPECT_TRUE(pool.PumpUntil([&] { return pool.IsIdle(); }, 10.0));
+	scheduler.Tick();
+	EXPECT_EQ(completionsRun, 0) << "a completion of work in the module's code ran";
+	EXPECT_EQ(lateCompletionsRun, 0) << "a completion submitted during the release ran under the new epoch";
+	ASSERT_TRUE(outcome.has_value());
+	EXPECT_EQ(*outcome, assets::EBuildOutcome::Cancelled);
+	EXPECT_TRUE(scheduler.IsIdle());
+	EXPECT_EQ(stepGate.Returned, 1) << "the step ran once and was not queued again into freed code";
+	EXPECT_EQ(queuedCounter.Destroyed, 1);
+	EXPECT_EQ(pendingCounter.Destroyed, 1);
+}
+
+// ---- An engine's shutdown (child process: a CEngine owns process-wide state) ----
+
+namespace
+{
+// A tool-host engine whose game module is Core-TestGame: it prints "loaded", each release phase (with the worker pool
+// still there at Gate) and, after ShutDown, whether the module's file is still mapped.
+int RunEngineShutdownChild (std::span<const FString> /*Arguments*/)
+{
+	SEngineDesc desc;
+	desc.bToolHost = true;
+	desc.GameModule = FString(ModuleName);
+	CEngine engine;
+	if (!engine.StartUp(desc))
+	{
+		std::printf("no start\n");
+		return 3;
+	}
+	if (!engine.GetGameModule().IsLoaded())
+	{
+		std::printf("not loaded: %s\n", engine.GetGameModuleError().CStr());
+		return 4;
+	}
+	std::printf("loaded\n");
+	const std::filesystem::path loaded = engine.GetGameModule().GetLoadedPath();
+	{
+		CRecordingListener listener(&engine.GetWorkerPool());
+		listener.OnPhase = [&] (EModuleReleasePhase Phase, const platform::SModuleImage&)
+		{
+			std::printf("phase %s%s\n", PhaseName(Phase), Phase == EModuleReleasePhase::Gate && engine.GetWorkerPool().GetThreadCount() > 0u
+				? " pool" : "");
+		};
+		engine.ShutDown();
+	}
+	std::printf("mapped %d\n", platform::IsModuleLoaded(loaded) ? 1 : 0);
+	std::fflush(stdout);
+	return 0;
+}
+
+const bool bEngineShutdownChildRegistered = test::RegisterChildMode("engine-game-shutdown", &RunEngineShutdownChild);
+}
+
+// Exit is a module unload too (design §6.7): CEngine::ShutDown unloads its game module first, through the barrier, while
+// the worker pool it drains still stands, and the image is gone afterwards.
+TEST(GameModule, TheEnginesShutDownUnloadsItsModuleThroughTheBarrier)
+{
+	ASSERT_TRUE(IsBuilt(GetModuleFile(GetTestBinariesDir(), ModuleName)));
+	const std::vector<FString> arguments { FString(test::ChildModeSwitch) + "engine-game-shutdown" };
+	const test::SProcessResult result = test::RunProcess(platform::GetExecutablePath(), arguments);
+	ASSERT_EQ(result.ExitCode, 0) << result.Output.CStr() << result.Errors.CStr();
+	FString expected = "loaded\n";
+	for (const EModuleReleasePhase phase : ExpectedPhases())
+	{
+		expected.Append(FString::Format("phase {}{}\n", PhaseName(phase), phase == EModuleReleasePhase::Gate ? " pool" : ""));
+	}
+	expected.Append("mapped 0\n");
+	EXPECT_EQ(result.Output.Replace("\r\n", "\n"), expected) << result.Errors.CStr();
+}
+
+// AssetTool loads the project's game module, as every host does (design §6.1): a module that loads is silent, a build
+// that is there but does not load (built for another engine) is one warning on stderr, and the run goes on. Two runs of
+// newguid, which needs no project, over scratch projects whose Binaries hold a copy of each test game.
+TEST(GameModule, AssetToolLoadsTheProjectsModuleAndSaysOnceWhenABuiltOneDoesNotLoad)
+{
+	const std::filesystem::path assetTool = GetTestBinariesDir() / FString::Format("AssetTool-{}.exe", FRT_CONFIG_NAME).ToPath();
+	ASSERT_TRUE(IsBuilt(assetTool));
+	ASSERT_TRUE(IsBuilt(GetModuleFile(GetTestBinariesDir(), ModuleName)));
+	ASSERT_TRUE(IsBuilt(GetModuleFile(GetTestBinariesDir(), StaleModuleName)));
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Модуль гри 游戏 {}", platform::GetCurrentProcessId()).ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	const std::filesystem::path userData = platform::GetEnvironmentPath("FRT_USER_DATA_DIR");
+	ASSERT_TRUE(platform::SetEnvironmentPath("FRT_USER_DATA_DIR", dir / "UserData"));
+
+	// A project's module name has letters, digits and underscores only: each copy takes the project's.
+	const auto runWith = [&] (FStringView Built, FStringView Module)
+	{
+		const std::filesystem::path project = dir / FString(Module).ToPath();
+		const std::filesystem::path binaries = project / "Binaries" / GetTestBinariesDir().filename();
+		std::filesystem::create_directories(binaries, ec);
+		EXPECT_TRUE(platform::WriteFileText(project / "Game.frtproject", FString::Format("[Project]\nName=Game\nModule={}\nEngine={}\n",
+			Module, FString::FromPath(paths::GetEngineDir()))));
+		test::meta::WriteCurrentMigrations(project);
+		std::filesystem::copy_file(GetModuleFile(GetTestBinariesDir(), Built), GetModuleFile(binaries, Module),
+			std::filesystem::copy_options::overwrite_existing, ec);
+		EXPECT_FALSE(ec) << FString::FromUtf8Lossy(ec.message()).CStr();
+		const std::vector<FString> arguments { "newguid", "1", "-Project=" + FString::FromPath(project / "Game.frtproject") };
+		return test::RunProcess(assetTool, arguments, dir);
+	};
+	const auto countLines = [] (const FString& Text) { return std::count(Text.GetData(), Text.GetData() + Text.Len(), '\n'); };
+
+	const test::SProcessResult good = runWith(ModuleName, "TestGame");
+	EXPECT_EQ(good.ExitCode, 0) << good.Errors.CStr();
+	EXPECT_EQ(good.Errors, "") << "a module that loads says nothing";
+	EXPECT_EQ(countLines(good.Output), 1) << good.Output.CStr();
+
+	const test::SProcessResult stale = runWith(StaleModuleName, "StaleGame");
+	EXPECT_EQ(stale.ExitCode, 0) << stale.Errors.CStr();
+	EXPECT_TRUE(stale.Errors.StartsWith("warning: the game module did not load (")) << stale.Errors.CStr();
+	EXPECT_TRUE(stale.Errors.Contains("rebuild it")) << stale.Errors.CStr();
+	EXPECT_EQ(countLines(stale.Errors), 1) << "one line: " << stale.Errors.CStr();
+	EXPECT_EQ(countLines(stale.Output), 1) << "and the verb ran: " << stale.Output.CStr();
+
+	// Neither run left its hot-reload copy in the project's binaries: the loaded one goes at the unload, the refused one at
+	// once (each run's copies live in Binaries/<platform>/HotReload/<pid>-<n>).
+	for (const FStringView project : { FStringView("TestGame"), FStringView("StaleGame") })
+	{
+		const std::filesystem::path hotReload = dir / project.ToPath() / "Binaries" / GetTestBinariesDir().filename() / "HotReload";
+		const bool bEmpty = !std::filesystem::exists(hotReload, ec) || std::filesystem::is_empty(hotReload, ec);
+		EXPECT_TRUE(bEmpty) << FString(project).CStr() << ": a copy stays in " << FString::FromPath(hotReload).CStr();
+	}
+
+	platform::SetEnvironmentPath("FRT_USER_DATA_DIR", userData);
+	std::filesystem::remove_all(dir, ec);
+}
+
+#endif

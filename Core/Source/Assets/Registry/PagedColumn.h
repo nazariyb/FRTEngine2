@@ -294,12 +294,62 @@ public:
 	// Adds Parent + '/' + Child (a mount path from its folder's and its leaf) without building it elsewhere first.
 	uint32 AddJoined (FStringView Parent, FStringView Child, uint64 Epoch)
 	{
-		const SRef ref = Allocate(Parent.Len() + 1u + Child.Len());
+		return AddJoinedWithTail(Parent, Child, FStringView(), Epoch);
+	}
+
+	/**
+	 * Tails. A string stored with a tail has the tail's bytes right after its own, in the same allocation, while its
+	 * id names the string alone; Extend then names string + tail without storing either again (a `.meta` path is its
+	 * source's path with ".meta" after it, RegistryTables.h). The tail is written before any view can see the string
+	 * and never changes, like every byte of the pool.
+	 */
+	uint32 AddWithTail (FStringView Text, FStringView Tail, uint64 Epoch)
+	{
+		return Refs.Append(StoreWithTail(Text, Tail), Epoch);
+	}
+
+	SRef StoreWithTail (FStringView Text, FStringView Tail)
+	{
+		SRef ref = Allocate(Text.Len() + Tail.Len());
+		char* out = Blocks[ref.Block]->Data.get() + ref.Offset;
+		if (Text.Len() > 0u)
+		{
+			std::memcpy(out, Text.GetData(), Text.Len());
+		}
+		if (Tail.Len() > 0u)
+		{
+			std::memcpy(out + Text.Len(), Tail.GetData(), Tail.Len());
+		}
+		ref.Length = Text.Len();
+		return ref;
+	}
+
+	uint32 AddJoinedWithTail (FStringView Parent, FStringView Child, FStringView Tail, uint64 Epoch)
+	{
+		SRef ref = Allocate(Parent.Len() + 1u + Child.Len() + Tail.Len());
 		char* out = Blocks[ref.Block]->Data.get() + ref.Offset;
 		std::memcpy(out, Parent.GetData(), Parent.Len());
 		out[Parent.Len()] = '/';
 		std::memcpy(out + Parent.Len() + 1u, Child.GetData(), Child.Len());
+		if (Tail.Len() > 0u)
+		{
+			std::memcpy(out + Parent.Len() + 1u + Child.Len(), Tail.GetData(), Tail.Len());
+		}
+		ref.Length = Parent.Len() + 1u + Child.Len();
 		return Refs.Append(ref, Epoch);
+	}
+
+	// The string of Ref with the TailLength bytes of the tail it was stored with (StoreWithTail) after it.
+	[[nodiscard]] static SRef Extend (SRef Ref, uint32 TailLength) noexcept
+	{
+		Ref.Length += TailLength;
+		return Ref;
+	}
+
+	// An id for bytes the pool already holds (an Extend of a stored string's ref).
+	uint32 AddRef (const SRef& Ref, uint64 Epoch)
+	{
+		return Refs.Append(Ref, Epoch);
 	}
 
 	[[nodiscard]] const SRef& GetRef (uint32 Id) const noexcept { return Refs[Id]; }

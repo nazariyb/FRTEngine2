@@ -5,7 +5,11 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
 
   1. builds: the engine's solution and the templates' generated again (FRT.bat generate: Premake finds
      source files by glob, so a solution older than the sources would build without the new ones), then
-     the engine in Debug and Development (FRT.bat build), and the templates' game modules in both;
+     the engine in Debug and Development (FRT.bat build), and the templates' game modules in both. The
+     engine's build includes FrozenTemplate-Blank and FrozenTemplate-Demo (FROZEN_TEMPLATES): the templates'
+     game code as it was at the previous game module ABI (Core-Test/FrozenTemplates/v7), built as games
+     against today's headers, so game code of the last ABI that stops compiling fails the build step, which
+     checks that both were built (their Release, monolithic executables, with --nightly);
   2. Core-Test in Debug and Development;
   3. the lints: Tools/Lint/CheckStrings.py, Tools/Lint/CheckPipeline.py (the builder contract, over the
      files the build listed in Local/Build/PipelineSources.txt), Tools/Lint/CheckPlatform.py when it exists,
@@ -20,15 +24,23 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      of the engine (/Engine) and of each template (/Project) in place, on a tree git says is unchanged there,
      equal to Core-Test/Assets/Golden/Registry-*.txt and clean of PATH001-003, RULE001-002 and errors (Core-Test
      compares the same files over temp copies); and every verb of FRT.bat assets help --json and every code of
-     Core/Source/Assets/AssetDiagnosticCodes.h is named in Docs/Assets.md; in full mode also validate --ci of the
-     engine (--engine) and of each template, in place: clean (no error, no warning; REF007's infos stay until M7);
+     Core/Source/Assets/AssetDiagnosticCodes.h is named in Docs/Assets.md; the engine's committed schema artifacts
+     (design 6.6, 6.8): assets schemas --check --engine (Schemas/frt.schema.json is what the code writes) and
+     assets schema-lock --engine without --update (Schemas/Core.types.lock.yml holds, no TYPE002, and lists every
+     Core type); in full mode also validate --ci of the engine (--engine) and of each template, in place, with
+     the template's game module built and loaded: clean (no error, no warning; REF007's infos stay until M7),
+     and no "game module not loaded" info, which would mean its documents and schema lock went unchecked;
   5. the editor's smoke test (-Editor:SmokeTest=1) over Templates/Demo and Templates/Blank, in place, in
      Debug and Development, which also checks the asset registry's initial scan and the editor's Assets panel
      (its "[smoke] ok registry:" line; in Demo the panel lists textures) and that its Asset problems panel lists
-     what validate does over every mount, with the lifecycle's providers ("[smoke] ok the Asset problems panel lists"); then its steps that edit files, on a
+     what validate does over every mount, with the lifecycle's providers ("[smoke] ok the Asset problems panel lists"),
+     and that its Data Browser lists what the registry answers for type:frt.Texture with a Width column
+     (SMOKE_DATA_BROWSER_LINE; in Demo some textures); then its steps that edit files, on a
      scratch copy of Templates/Demo made with
      FRT.bat new and a copy of the shaders (Gate.smoke_scratch): a material rewritten must reload and a
-     shader include edited must rebuild exactly the programs that include it, through the file watcher, and a
+     shader include edited must rebuild exactly the programs that include it, through the file watcher, a
+     table whose $rowType is not registered (Content/SmokeTable.frt) must be listed by the Data Browser's rows
+     table:SmokeTable (the third of SCRATCH_EDIT_CHECKS), and a
      metaless PNG added must get its meta from the editor's lifecycle through the copy's Git provider, both files
      left untracked; then, with the copy's .git deleted and nothing rebuilt, the same run once more through None;
   6. automation captures of Templates/Demo through the launcher, in Debug and in Development: one raster,
@@ -45,15 +57,29 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
 Steps that later milestones bring print "skipped (M<n>)". It ends with a summary table and the timings a
 commit message reports (the hosts' "[assets] initial scan:" lines among them: the scan and how long
 BuildWorld waited for it - a Debug or Development host must print it before its first BuildWorld - and their
-"[world] BuildWorld:" and "[module] reload:" times), and exits with 1 when any step failed. --nightly also builds Release and runs its
-Core-Test.exe over the asset system's benchmark suites, the DISABLED_ 100k/1M/100k + 500k ones included, with
-FRT_PERF_STRICT=1, which holds design 5.11's figures, or the proposed revisions, exactly - each test in a process of
-its own, as the figures are for a test run alone (Development's Core-Test step judges the 10k suites by its
-regression guards).
+"[world] BuildWorld:" and "[module] reload:" times), and exits with 1 when any step failed. --nightly also builds Release
+(the frozen templates' monolithic executables with it) and runs its
+Core-Test.exe over the asset system's benchmark suites (NIGHTLY_REGISTRY_FILTER, each of whose patterns must name a
+test), the DISABLED_ 100k/1M/100k + 500k ones and the D7 YAML gate included, compared with a reference build of main
+on this machine (Development's Core-Test step judges the 10k suites by its regression guards, and REGISTRY_GATE_TESTS
+must exist and be enabled there).
+
+The nightly's benchmark step is relative (Tools/Verify/RelativePerf.py, whose unit tests every mode runs): the same
+tests on the tree under test and on main's merge-base (main's first parent on main; --perf-ref overrides), built in a
+reusable worktree under Local/PerfRef, each test a process of its own, interleaved and pinned to one CPU set, several
+rounds; a figure fails only when the tip is slower beyond a noise-aware threshold that extra rounds confirm. Design
+5.11's figures are design targets for the reference PC: printed met / MISSED, failing nothing. FRT_PERF_STRICT=1 holds
+them in a manual run: one Release test alone, pinned (start /affinity 0xFFFF Core-Test.exe --gtest_filter=<test>).
+A branch that is knowingly slower in a figure goes through with --perf-accept=<pattern>[,...]: that figure's SLOWER
+verdict becomes "accepted", which the step's summary counts with its ratio, naming any pattern that matched no
+confirmed SLOWER figure as unused (a slower? or reported figure does not count; it fails nothing); the accepted figures
+belong in the merge message.
 
     python -I Tools/Verify/Verify.py [--quick | --nightly] [--record-baselines] [--baselines=<dir>]
                                      [--pt-tolerance=<rmse>]
     python -I Tools/Verify/Verify.py --update-goldens
+    python -I Tools/Verify/Verify.py --nightly [--perf-ref=<commit>] [--perf-cpus=<set>]
+                                     [--perf-accept=<pattern>[,<pattern>...]]
 
   --quick             build Development, run its Core-Test, the lints and AssetTool: the pre-commit subset
   --nightly           everything, and the long checks (placeholders until they exist)
@@ -65,6 +91,11 @@ regression guards).
   --pt-tolerance=<x>  the relative RMSE a path-traced capture may differ by (default 1e-4)
   --update-goldens    write the registry's golden dumps again (Core-Test/Assets/Golden) from FRT.bat assets
                       dump registry, show what changed, and run nothing else: for a commit that changes content
+  --perf-ref=<commit> the nightly's benchmark reference instead of the merge-base with main (RelativePerf.py)
+  --perf-cpus=<set>   its CPU set: auto (default: the cores of the largest L3), all, 0xFFFF or 0-15
+  --perf-accept=<p>   figures the branch is knowingly slower in, let through as "accepted": fnmatch patterns
+                      (case-sensitive) on a figure's name or <Suite>.<Test>.<Figure>, the test with or without
+                      its DISABLED_ prefix, comma-separated or the option given again (RelativePerf.py)
 
 Baselines belong to a machine: a capture depends on the GPU, its driver and the display's scaling, which
 sets the window's size. Baseline.ini beside them says what took them, and a comparison with baselines
@@ -88,6 +119,7 @@ import array
 import datetime
 import difflib
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -123,21 +155,40 @@ GOLDENS = (
 )
 # Templates whose in-place smoke test must see textures in the editor's Assets panel (type:Texture).
 SMOKE_TEXTURES = ('Demo',)
-# Core-Test's tests the gate relies on: they must exist and not be disabled (each Core-Test step runs them).
+# Core-Test's tests the gate relies on: they must exist and not be disabled (each Core-Test step runs them). Since M5
+# the registry benchmarks measure real rows (the generator's Bench.Row tables); the D7 YAML gate's 5k-row cases, the
+# lookups at their fullest (FindPrimary, FindRow), the deferred computed-tag step frame by frame, the committed Core
+# schema lock and the second start over documents join them.
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
     'RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kAssets', 'QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets',
     'SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets',
     'AssetRegistryBudget.TwentyThousandFilesWarmStartWithinTheirBudgetAlsoAfterAMountRuleEdit',
+    'DocumentGatherBenchmark.FiveThousandRowTable*',
+    'RegistryBenchmarkTest.TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest',
+    'RegistryBenchmarkTest.TheDeferredDataEditsFrameByFrameAt10kAssetsAnd50kRows',
+    'CoreSchemaLockTest.*', 'DocumentRestartTest.*',
 )
-# --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included.
+# --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
+# one test of Release's Core-Test.exe (Gate.missing_nightly_patterns). RegistryBenchmarkTest.* includes
+# DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows (the deferred computed-tag step at 100k + 500k);
+# DocumentGatherBenchmark.* is the D7 YAML gate at 5k and 50k rows (and the 16-thread run, reported); SnapshotTest's
+# TypeRemap is the 100k + 500k load under shifted TypeIds; DataViewTest's DISABLED_ case prints the Data Browser's
+# 500k-row result (no budget).
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
-    'RulesScan.*Budget*',
+    'RulesScan.*Budget*', 'DocumentGatherBenchmark.*', 'SnapshotTest.*TypeRemap*',
+    'DataViewTest.DISABLED_ALargeResultAt100kAssetsAnd500kRows',
 ))
+# The game module ABI's compile test (Premake/Projects/core-test.lua): the templates' game code of the previous ABI,
+# built by every engine build as FrozenTemplate-<Name>, a DLL in Debug and Development and the monolithic game in
+# Release, under Intermediate/FrozenTemplates/<Name>.
+FROZEN_TEMPLATES = ('FrozenTemplate-Blank', 'FrozenTemplate-Demo')
 NIGHTLY_TIMEOUT = 7200
+# --nightly's relative benchmark check, and its unit tests (every mode).
+RELATIVE_PERF = ROOT / 'Tools' / 'Verify' / 'RelativePerf.py'
 SMOKE_CONFIGS = ('Debug', 'Development')
 CAPTURE_FRAME = 400
 # ||capture - baseline|| / ||baseline|| over every channel of every pixel of the linear HDR capture. Two
@@ -488,8 +539,23 @@ class Gate:
         errors = tail(log, since, lines=4, pattern=r'\berror\b|\bfailed\b')
         raise StepFailed('; '.join(errors) if errors else f'exit code {code}')
 
+    def build_engine_step(self, log, config):
+        """FRT.bat build of the engine in Config (build), which builds the whole solution, the frozen templates
+        (FROZEN_TEMPLATES) among them: their output lines must be in this build's part of Log, so a solution that lost
+        them, or a build that skipped them, fails the step instead of leaving the ABI's compile test unrun."""
+        since = log.stat().st_size if log.exists() else 0
+        retries = self.build(log, f'--config={config}')
+        with open(log, 'rb') as f:
+            f.seek(since)
+            text = f.read().decode('utf-8', errors='replace')
+        missing = [name for name in FROZEN_TEMPLATES if not re.search(r'\b' + re.escape(name) + r'\.vcxproj -> ', text)]
+        if missing:
+            raise StepFailed(f'{" and ".join(missing)} not built: the game module ABI\'s compile test (the previous ABI\'s '
+                             f'template code, Core-Test/FrozenTemplates) did not run')
+        return ', '.join(filter(None, (retries, f'with {" and ".join(FROZEN_TEMPLATES)}')))
+
     def build_engine(self, config):
-        if not self.step(f'build engine ({config})', self.build, f'--config={config}', needs=[('generate', 'engine')]):
+        if not self.step(f'build engine ({config})', self.build_engine_step, config, needs=[('generate', 'engine')]):
             self.broken.add(('engine', config))
 
     def build_template(self, name, config):
@@ -676,19 +742,47 @@ class Gate:
         return (f'8 verbs: {scan[0]["records"]} records, {textures[-1]["matched"]} textures, {len(refs)} edge(s) of a model, '
                 f'{records} records dumped')
 
+    # validate's info when a project's game module is not built or did not load (M5): its documents and its schema lock
+    # (TYPE002) were not checked.
+    MISSING_MODULE_INFO = re.compile(r'^game module not loaded \(')
+
     def assets_validate(self, log):
         """FRT.bat assets validate --ci over the engine (--engine) and each template, in place and read-only (design
         13.5, edit [11]): each exits with 0, which with --ci means clean - every included file has its committed meta,
-        each repository's Schemas/Migrations.yml is current, nothing is a META, VCS, MIG, PATH or RULE error or
-        warning; infos pass (REF007, legacy path references, until M7)."""
+        each repository's Schemas/Migrations.yml is current, nothing is a META, VCS, MIG, PATH, RULE, TYPE, DATA, ROW
+        or REF error or warning; infos pass (REF007, legacy path references, until M7). The templates' game modules
+        are built (the step needs them), so each must have loaded: validate's TYPE001 info "game module not loaded"
+        would mean the template's documents and schema lock went unchecked."""
         found = []
         for name, arguments in (('engine', ['--engine']), *((template, [f'-Project=Templates/{template}']) for template in TEMPLATES)):
             lines = self.assets_json(log, [FRT, 'assets', *arguments, 'validate', '--ci', '--json'], 0)
             summary = next((o for o in lines if o.get('kind') == 'summary'), None)
             if summary is None or not summary.get('clean') or summary.get('errors') or summary.get('warnings'):
                 raise StepFailed(f'validate --ci of {name}: {json.dumps(summary or lines[:2])[:160]}')
+            unloaded = next((o for o in lines if o.get('kind') == 'problem' and o.get('code') == 'TYPE001'
+                             and self.MISSING_MODULE_INFO.match(o.get('message', ''))), None)
+            if unloaded is not None and name != 'engine':
+                raise StepFailed(f'validate --ci of {name}: its built game module did not load: {unloaded["message"][:160]}')
             found.append(f'{name} {summary.get("infos", 0)} info')
         return 'clean: ' + ', '.join(found)
+
+    def assets_schema_check(self, log):
+        """The engine's committed schema artifacts against the code (design 6.6, 6.8; Docs/Assets.md, "Types and
+        reflection"): FRT.bat assets schemas --check --engine says Schemas/frt.schema.json is up to date (exit 0, state
+        upToDate), and FRT.bat assets schema-lock --engine (no --update) says Schemas/Core.types.lock.yml holds with no
+        TYPE002 and lists every Core type as the code has it (state upToDate; "holds" means a Core type or field was
+        added without schema-lock --update --engine). Read-only: neither writes without --update or without --check."""
+        schema = self.assets_json(log, [FRT, 'assets', '--engine', 'schemas', '--check', '--json'], 0)
+        state = next((o.get('state') for o in schema if o.get('kind') == 'schema'), None)
+        if state != 'upToDate':
+            raise StepFailed(f'schemas --check --engine: Schemas/frt.schema.json is {state or "not reported"} '
+                             f'(FRT.bat assets schemas --engine writes it): {json.dumps(schema)[:160]}')
+        lock = self.assets_json(log, [FRT, 'assets', '--engine', 'schema-lock', '--json'], 0)
+        report = next((o for o in lock if o.get('kind') == 'lock'), None)
+        if report is None or report.get('state') != 'upToDate' or report.get('problems'):
+            raise StepFailed(f'schema-lock --engine: Schemas/Core.types.lock.yml is {(report or {}).get("state", "not reported")} '
+                             f'(FRT.bat assets schema-lock --update --engine records what was added): {json.dumps(lock)[:160]}')
+        return f'frt.schema.json up to date; Core.types.lock.yml holds, {report.get("types", 0)} Core types'
 
     def golden_dump(self, log, name, template, arguments):
         """FRT.bat assets dump registry --text --ci for one golden dump (GOLDENS), in place, with LF line endings."""
@@ -827,38 +921,58 @@ class Gate:
                 tests.append(suite + name.strip())
         return tests
 
-    def nightly_registry(self, log):
-        """--nightly: Release's Core-Test.exe over the asset system's benchmark suites (NIGHTLY_REGISTRY_FILTER), the
-        DISABLED_ 100k/1M/100k + 500k ones included, with FRT_PERF_STRICT=1: design 5.11's figures, or the proposed
-        revisions where they exist, held exactly. Each test runs in a Core-Test process of its own, as those figures
-        hold for a test run alone - not after another test built 1.5 GB of fixtures in the same process. Run with
-        nothing else on the machine: the figures are for a quiet one."""
+    @classmethod
+    def missing_nightly_patterns(cls, exe):
+        """The patterns of NIGHTLY_REGISTRY_FILTER that name no test of Exe, the DISABLED_ ones included: a renamed
+        benchmark would otherwise drop out of the nightly while the filter as a whole still lists others."""
+        return [pattern for pattern in NIGHTLY_REGISTRY_FILTER.split(':') if not cls.list_tests(exe, pattern)]
+
+    def relative_perf_command(self, exe, out):
+        """RelativePerf.py's command line for nightly_relative: Exe, built already, under the caller's lock, results in
+        Out, and the --perf-* options, every --perf-accept given (RelativePerfTest.py checks it)."""
+        command = [sys.executable, '-I', str(RELATIVE_PERF), '--no-build-tip', '--lock-held', f'--tip-exe={exe}', f'--out={out}']
+        if self.options.perf_ref:
+            command.append(f'--perf-ref={self.options.perf_ref}')
+        if self.options.perf_cpus:
+            command.append(f'--cpus={self.options.perf_cpus}')
+        for patterns in self.options.perf_accept or []:
+            command.append(f'--perf-accept={patterns}')
+        return command
+
+    def nightly_relative(self, log):
+        """--nightly: the asset system's benchmark suites (NIGHTLY_REGISTRY_FILTER, the DISABLED_ ones included) judged
+        against a reference build of main by Tools/Verify/RelativePerf.py: interleaved, pinned, each test a process of
+        its own; a figure fails only when the tip is confirmed slower beyond the noise. Release's Core-Test.exe has just
+        been built. The machine is the caller's (Local/GpuRun.lock, --lock-held); when nobody holds that lock (a nightly
+        run by hand), the driver takes it. The driver's own deadlines, builds and measuring apart, end it before this
+        step's timeout (its STEP_TIMEOUT: the lock wait, both deadlines and the most a pair can run past them) would."""
         exe = BINARIES / 'Core-Test.exe'
         if not exe.exists():
             raise StepFailed(f'no {exe.name}')
-        tests = self.list_tests(exe, NIGHTLY_REGISTRY_FILTER)
-        if not tests:
-            raise StepFailed(f'{exe.name} lists no test for {NIGHTLY_REGISTRY_FILTER}')
-        env = dict(self.env_for(log), FRT_PERF_STRICT='1')
-        failed, timed_out, total = [], [], 0.0
-        start = Path(log).stat().st_size if Path(log).exists() else 0
-        for test in tests:
-            code, seconds = run([exe, '--gtest_brief=1', '--gtest_also_run_disabled_tests', f'--gtest_filter={test}'],
-                                log, cwd=ROOT, env=env, timeout=NIGHTLY_TIMEOUT)
-            total += seconds
-            if code is None:
-                timed_out.append(test)
-            elif code != 0:
-                failed.append(test)
-        with open(log, 'rb') as f:
-            f.seek(start)
-            text = f.read().decode('utf-8', errors='replace')
-        missed = len(re.findall(r'\bMISSED\b', text))
-        self.timings.append(('registry benchmarks, Release with the DISABLED_ suites, a process per test', f'{total:.1f} s'))
-        passed = len(tests) - len(failed) - len(timed_out)
-        if failed or timed_out:
-            raise StepFailed(f'{passed} of {len(tests)} passed; failed: ' + ', '.join((failed + [f'{t} (timed out)' for t in timed_out])[:5]))
-        return f'{passed} tests passed, each alone; {missed} row(s) print MISSED against 5.11 (see the log)'
+        missing = self.missing_nightly_patterns(exe)
+        if missing:
+            raise StepFailed(f'{exe.name} lists no test for ' + ', '.join(missing) + ' (renamed or removed? NIGHTLY_REGISTRY_FILTER)')
+        sys.dont_write_bytecode = True    # no __pycache__ in the tree (the git status step)
+        spec = importlib.util.spec_from_file_location('frt_relative_perf', RELATIVE_PERF)
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+        out = self.run_dir / 'RelativePerf'
+        code, _ = run(self.relative_perf_command(exe, out), log, cwd=ROOT, env=self.env_for(log), timeout=driver.STEP_TIMEOUT)
+        last = tail(log, lines=1)
+        summary = last[0].strip() if last else ''
+        try:
+            results = json.loads((out / 'results.json').read_text(encoding='utf-8'))
+            self.timings.append(('relative benchmarks', f'{results.get("measure_seconds", 0) / 60:.1f} min (builds '
+                                 f'{results.get("build_seconds", 0) / 60:.1f} min; {out / "results.txt"})'))
+        except (OSError, ValueError):
+            pass
+        if code is None:
+            raise StepFailed(f'timed out and was killed ({out / "results.json"} holds the pairs so far: RelativePerf.py --rejudge)')
+        if code == 1:
+            raise StepFailed(summary)
+        if code != 0:
+            raise StepFailed(summary if summary.startswith('not judged') else f'not judged: {summary}')
+        return summary
 
     # The hosts' start-up line (CAssetRegistry::WaitBeforeBuildWorld).
     INITIAL_SCAN_LINE = re.compile(r'\[assets\] initial scan: (\d+) files, (\d+) records, ([\d.]+) ms; BuildWorld waited ([\d.]+) ms')
@@ -949,6 +1063,9 @@ class Gate:
     SMOKE_PANEL_LINE = re.compile(r'^\[smoke\]\s+ok\s+the Assets panel shows (\d+) of (\d+) record\(s\) of type:Texture', re.MULTILINE)
     SMOKE_PROBLEMS_LINE = re.compile(r'^\[smoke\]\s+ok\s+the Asset problems panel lists (\d+) problem\(s\) in (\d+) asset\(s\), '
                                      r'as RunValidation does with its options', re.MULTILINE)
+    # The Data Browser's view model lists what the registry answers for type:frt.Texture, with the type's columns (M5, 12.2).
+    SMOKE_DATA_BROWSER_LINE = re.compile(r'^\[smoke\]\s+ok\s+the Data Browser shows (\d+) of (\d+) record\(s\) of type:frt\.Texture '
+                                         r'with a Width column', re.MULTILINE)
     # A read-only editor's registry runs the meta lifecycle too, reporting only (edit [55]): the in-place run is one.
     SMOKE_READER_LIFECYCLE_LINE = re.compile(r'^\[smoke\]\s+ok\s+the read-only registry runs the meta lifecycle, reporting only',
                                              re.MULTILINE)
@@ -956,7 +1073,8 @@ class Gate:
     def check_smoke_registry(self, name, config, text, log):
         """The smoke test's registry check: the initial scan completed (its "[smoke] ok registry:" line), the
         editor's Assets panel shows what the registry holds (in SMOKE_TEXTURES templates it lists textures), and its
-        Asset problems panel lists what validate does over the same mounts (design 12.8, edit [18]). Records
+        Asset problems panel lists what validate does over the same mounts (design 12.8, edit [18]), and the Data
+        Browser's view model lists what the registry answers for type:frt.Texture with a Width column (12.2). Records
         the host's "[assets] initial scan:" line, which must come before its first BuildWorld, for the summary. Returns
         a detail text, or raises StepFailed."""
         self.read_initial_scan(f'editor, {name} ({config})', log, required=True)
@@ -972,6 +1090,11 @@ class Gate:
         if not problems:
             raise StepFailed('no "[smoke] ok the Asset problems panel lists" line: the problems panel did not list what '
                              'RunValidation does with its options')
+        browser = self.SMOKE_DATA_BROWSER_LINE.search(text)
+        if not browser:
+            raise StepFailed('no "[smoke] ok the Data Browser shows" line: the Data Browser check did not pass')
+        if name in SMOKE_TEXTURES and int(browser.group(2)) == 0:
+            raise StepFailed(f'the Data Browser of {name} lists no texture (type:frt.Texture)')
         if not self.SMOKE_READER_LIFECYCLE_LINE.search(text):
             raise StepFailed('no "[smoke] ok the read-only registry runs the meta lifecycle, reporting only" line: the '
                              'read-only editor runs no meta lifecycle')
@@ -982,6 +1105,9 @@ class Gate:
     SCRATCH_EDIT_CHECKS = (
         ('the material reload', re.compile(r'^\[smoke\]\s+ok\s+.* reloaded: version', re.MULTILINE)),
         ('the shader rebuild', re.compile(r'^\[smoke\]\s+ok\s+exactly the \d+ program\(s\) that read ', re.MULTILINE)),
+        # M5 (12.2): a table whose $rowType is not registered (TYPE001, rows schema-free), listed by rows table:SmokeTable.
+        ('the Data Browser table', re.compile(r'^\[smoke\]\s+ok\s+the Data Browser lists 2 row\(s\) of rows table:SmokeTable, ',
+                                              re.MULTILINE)),
     )
     # The lifecycle's meta for the PNG the smoke test adds, through the provider named (edit [4]).
     SCRATCH_META_LINE = re.compile(r'^\[smoke\]\s+ok\s+the lifecycle created (\S+\.png)\.meta through the (\w+) provider', re.MULTILINE)
@@ -1339,6 +1465,7 @@ class Gate:
             self.step('lint platform', self.lint, 'Tools/Lint/CheckPlatform.py')
         else:
             self.skip('lint platform', 'skipped (no Tools/Lint/CheckPlatform.py)')
+        self.step('relative perf driver tests', self.lint, 'Tools/Verify/RelativePerfTest.py')
         if git('rev-parse', '--git-dir') is None:
             self.skip('line endings', 'skipped (not a git checkout)')
         else:
@@ -1350,9 +1477,11 @@ class Gate:
         # Before the steps that run the editor and games in place: their content as committed.
         self.step('registry golden dumps', self.registry_goldens, needs=[('engine', 'Development')])
         self.step('docs name every verb and code', self.docs_coverage, needs=[('engine', 'Development')])
+        self.step('assets schemas and schema-lock', self.assets_schema_check, needs=[('engine', 'Development')])
 
         if self.mode != 'quick':
-            self.step('assets validate --ci', self.assets_validate, needs=[('engine', 'Development')])
+            self.step('assets validate --ci', self.assets_validate,
+                      needs=[('engine', 'Development'), *((name, 'Development') for name in TEMPLATES)])
             for config in SMOKE_CONFIGS:
                 for name in TEMPLATES:
                     self.step(f'smoke {name} in place ({config})', self.smoke, name, config,
@@ -1375,7 +1504,7 @@ class Gate:
             self.skip('assets build --determinism-check', 'skipped (M1)')
             self.skip('captures with -Ddc:Verify=100', 'skipped (M1)')
             self.build_engine('Release')
-            self.step('registry benchmarks, DISABLED_ suites (Release, FRT_PERF_STRICT=1)', self.nightly_registry,
+            self.step('registry benchmarks relative to the reference (Release, pinned)', self.nightly_relative,
                       needs=[('engine', 'Release')])
             self.skip('assets cook --verify', 'skipped (M6)')
             self.skip('cold-cache start after a reboot', 'skipped (manual)')
@@ -1406,19 +1535,29 @@ class Gate:
         return 1 if failed else 0
 
 
-def main():
-    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+def parse_options(argv=None):
+    """The command line's options (default sys.argv)."""
     parser = argparse.ArgumentParser(description='The engine\'s merge gate (FRT.bat verify).')
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--quick', action='store_true', help='build Development, its Core-Test and the lints')
     group.add_argument('--nightly', action='store_true', help='everything, and the long checks')
     group.add_argument('--update-goldens', action='store_true',
                        help='write the registry\'s golden dumps again from FRT.bat assets, show the diff, run nothing else')
+    parser.add_argument('--perf-ref', metavar='COMMIT', help='--nightly: the benchmark reference (default: the merge-base with main)')
+    parser.add_argument('--perf-cpus', metavar='SET', help='--nightly: the benchmarks\' CPU set (auto, all, 0xFFFF, 0-15)')
+    parser.add_argument('--perf-accept', metavar='PATTERNS', action='append',
+                        help='--nightly: figures the branch is knowingly slower in, accepted (Figure or Suite.Test.Figure '
+                             'fnmatch patterns, comma-separated; quote them in the merge message)')
     parser.add_argument('--record-baselines', action='store_true', help='record the captures as the baselines')
     parser.add_argument('--baselines', metavar='DIR', help='the baselines (default Local/Verify/Baselines)')
     parser.add_argument('--pt-tolerance', metavar='RMSE', type=float, default=PATH_TRACED_TOLERANCE,
                         help=f'the relative RMSE a path-traced capture may differ by ({PATH_TRACED_TOLERANCE:g})')
-    options = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def main():
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    options = parse_options()
     if options.update_goldens:
         return Gate(options).update_goldens()
     return Gate(options).run()

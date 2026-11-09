@@ -2,16 +2,24 @@
 
 #include <filesystem>
 #include <memory>
+#include <vector>
 
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Precision.h"
 #include "Containers/String.h"
+#include "Engine/GameTypes.h"
+#include "Platform/ModuleImage.h"
 
 
 namespace frt
 {
 class GameInstance;
+}
+
+namespace frt::jobs
+{
+class CWorkerPool;
 }
 
 namespace frt::config
@@ -26,7 +34,34 @@ class CConfig;
 // IMGUI_USE_WCHAR32). Every name, text and path the game-facing types take or hold is an engine
 // string type (FString / FStringView / FStringLiteral) or a std::filesystem::path. Bump on any
 // change to them.
-#define FRT_GAME_API_VERSION 7u
+//
+// Since 8 (asset manager M5, design §6.3.1, §14.7) it covers reflection too: Core reads the
+// descriptor tables a module's image holds and calls the functions they point at, and the module
+// calls Core back. So the contract also names
+// - the descriptors (Reflect/TypeDesc.h): STypeDesc, SFieldDesc, SFieldMeta, SEnumDesc and
+//   SEnumEntry, SContainerOps, SCustomOps, SUpgradeStep, SComputedTagDesc; SComputedValue, the one
+//   value type a computed tag or a custom value's tag hands Core; SValidateContext with its
+//   SValidateLookup table of registry lookups;
+// - the registrar a module registers its types through without importing a Core symbol:
+//   SGameTypeRegistrar (Engine/GameTypes.h) and reflect::STypeRegistrar, identical in every
+//   configuration, and the fourth export, FrtRegisterGameTypes, calling GameInstance::RegisterTypes;
+// - the reference value types at their final layout: assets::TAssetRef, TSoftAssetRef (8 bytes),
+//   TRowRef, TSoftRowRef and SRowKey (16 bytes) (Assets/AssetRef.h);
+// - the opaque handles upgraders take, reflect::SDataNodeRef and SUpgradeContext, and the exported
+//   accessors of reflect::HDataNode and CDataTreeBuilder (Reflect/DataTree.h), which a module's
+//   builtin custom ops call (CDataTreeBuilder's are all out of line, so no private member of it is
+//   compiled into a module; a custom op writes events, never Finish). The function pointers'
+//   signatures are pinned as well; a custom op reports a read failure as a message (FString), so
+//   SDiagnostic is not part of the contract.
+// Core-Test/Engine/GameModuleAbiTest.cpp pins every size and offset of them, so a layout change
+// fails to compile until this number goes up with it. The asset interfaces become part of the
+// contract when game code first implements them: IAssetType, IAssetImporter, IAssetBuilder and
+// IDataValidator, with TAssetPtr, CStreamableHandle and CDataTree's inline code (M6, version 9).
+//
+// Each bump replaces Core-Test/FrozenTemplates/v<N> with the templates of the version before it,
+// so the build proves that game code written for it still compiles (a rebuild is all a game
+// needs, unless the bump's migration note in README.md says otherwise).
+#define FRT_GAME_API_VERSION 8u
 
 #if defined(FRT_HEADLESS)
 #define FRT_GAME_MODULE_HEADLESS 1u
@@ -58,10 +93,21 @@ class CConfig;
 #define FRT_GAME_MODULE_NAME ""
 #endif
 
+// FrtRegisterGameTypes: the game's reflected types (TGame::RegisterTypes; GameInstance's own
+// registers none). The host calls it after the ABI check and before the asset stage starts.
+// noexcept: an exception thrown while registering ends the process instead of crossing the C
+// boundary.
 #define FRT_IMPLEMENT_GAME_MODULE(TGame)\
 	FRT_GAME_MODULE_EXPORT ::frt::GameInstance* FrtCreateGame () { try { return new TGame(); } catch (...) { return nullptr; } }\
 	FRT_GAME_MODULE_EXPORT unsigned int FrtGameModuleAbi () { return FRT_GAME_MODULE_ABI; }\
-	FRT_GAME_MODULE_EXPORT const char* FrtGameModuleName () { return FRT_GAME_MODULE_NAME; }
+	FRT_GAME_MODULE_EXPORT const char* FrtGameModuleName () { return FRT_GAME_MODULE_NAME; }\
+	FRT_GAME_MODULE_EXPORT void FrtRegisterGameTypes (::frt::SGameTypeRegistrar* Registrar) noexcept\
+	{\
+		if (Registrar)\
+		{\
+			TGame::RegisterTypes(*Registrar);\
+		}\
+	}
 
 
 namespace frt
@@ -72,32 +118,88 @@ namespace frt
  * per game, and the game's code stays a unit that can be rebuilt while running. In a monolithic
  * (Release) build there is no module: the game is its own executable, the engine linked in.
  *
- * Everything whose code lives in the module - game instances, and worlds the game populated
- * (their component pools are instantiated in it) - must be destroyed before Unload(). Unload
- * itself releases the component types the module registered first (CComponentRegistry).
+ * One owner (design §6.1 "Module start-up and release"): CEngine holds the process's game module
+ * (SEngineDesc::GameModule, CEngine::GetGameModule) and loads it in StartUp, after the worker pool
+ * and before the asset stage, so the game's reflected types are registered before anything is
+ * scanned. No host keeps one of its own; tests make their own.
+ *
+ * Load: the module's file, the ABI check, then its types - FrtRegisterGameTypes through the
+ * registrar of reflect::MakeTypeRegistrar, under the module's image and build stamp
+ * (platform::GetModuleBuildStamp) - and reflect::FinalizeRegistrations; then every module-release
+ * listener's OnModuleLoaded learns which types changed (platform::NotifyModuleLoaded). The
+ * registration always happens behind a barrier, because it changes the type registry that pool work
+ * reads lock-free (Reflect/TypeRegistry.h): Unload's when a module was loaded, else one with no
+ * image and nothing to unload (the first load, or the next build after a load that failed), with
+ * its drain and its new epoch. A monolithic build calls the linked game's FrtRegisterGameTypes
+ * directly, once, at start-up.
+ *
+ * Unload, the only place a game DLL is freed, runs the module-release barrier
+ * (platform::RunModuleRelease, design §6.7, M5 decision 29): Gate, the worker pool's drain
+ * (CancelAllAndDrain: no work of the module's code still runs or is queued), Discard, Callbacks,
+ * ReleaseImage, ReleaseTypes, ReleaseModule (the type, component and CPU-profiler adapters
+ * CEngine::StartUp registers, CCoreModuleReleaseListener), Verify (Debug), the unload itself,
+ * AfterUnload, and then a new pool epoch, so a completion of work submitted during the release is
+ * discarded too. Everything whose code lives in the module - game instances, and worlds the game
+ * populated (their component pools are instantiated in it) - must be destroyed before Unload().
  *
  * Hot reload (FRT_WITH_GAME_HOT_RELOAD): a host polls HasNewerBuild, destroys all of the above
- * and calls Load(GetName()) again.
+ * and has the engine reload it (CEngine::ReloadGameModule: Load(GetName()) again).
  */
 class FRT_CORE_API CGameModule
 {
 public:
-	CGameModule () = default;
+	// Pool: the worker pool the barrier drains and whose epoch it bumps after the unload (the
+	// engine's); null for none (a test that runs no work).
+	explicit CGameModule (jobs::CWorkerPool* Pool = nullptr);
 	~CGameModule ();
 	CGameModule (const CGameModule&) = delete;
 	CGameModule& operator= (const CGameModule&) = delete;
 
-	// Loads <project>/Binaries/<platform>/<Name>-<Configuration>.dll (without a project: from the
-	// executable's directory) and checks it was built against this engine's ABI. With FRT_WITH_GAME_HOT_RELOAD the DLL is loaded from a copy, so the build
-	// can overwrite it while it runs (see HasNewerBuild). Monolithic builds: the game linked
-	// into the executable, whose name GetName() then returns; asking for another one only logs
-	// that it is not there. Logs and returns false otherwise - keeping the name, and with hot
-	// reload watching the build still, so that a fixed build can be loaded the same way.
+	// Unloads the module loaded so far (Unload), then loads
+	// <project>/Binaries/<platform>/<Name>-<Configuration>.dll (without a project: from the
+	// executable's directory), checks it was built against this engine's ABI and registers its
+	// types (see the class comment). With FRT_WITH_GAME_HOT_RELOAD the DLL is loaded from a copy,
+	// so the build can overwrite it while it runs (see HasNewerBuild). Monolithic builds: the game
+	// linked into the executable, whose name GetName() then returns; asking for another one only
+	// logs that it is not there. Logs and returns false otherwise (GetLoadError says why) -
+	// keeping the name, and with hot reload watching the build still, so that a fixed build can be
+	// loaded the same way.
 	bool Load (FStringView Name);
+	// The same from Directory: <Directory>/<Name>-<Configuration>.dll (the engine's frozen
+	// templates, which build outside any project).
+	bool Load (FStringView Name, const std::filesystem::path& Directory);
+	// The barrier (see the class comment); nothing when no module is loaded.
 	void Unload ();
 	bool IsLoaded () const { return CreateFunction != nullptr; }
 	// The module last asked for, loaded or not.
 	const FString& GetName () const { return Name; }
+	// Why the last Load failed, in one line; empty after one that succeeded, and before any.
+	const FString& GetLoadError () const { return LoadError; }
+	// The last Load failed because there was no module file at all: not built yet (a fresh clone, a
+	// clean), which a tool host takes in its stride, unlike a build that is there and does not load.
+	bool IsMissing () const { return bMissing; }
+
+	// The loaded module's image (the executable's in a monolithic build); empty when none is loaded.
+	const platform::SModuleImage& GetImage () const { return Image; }
+	// The file actually loaded - with hot reload the copy - while the module is loaded; empty
+	// otherwise and in monolithic builds.
+	const std::filesystem::path& GetLoadedPath () const { return LoadedPath; }
+	// The build its types were registered under (platform::GetModuleBuildStamp); zeros when none
+	// is loaded.
+	const platform::SCodeStamp& GetCodeStamp () const { return CodeStamp; }
+	// A symbol the loaded module exports besides the game's own (platform::FindModuleSymbol): a
+	// tool's or a test's hook. Null when none is loaded, it exports no such name, or in a
+	// monolithic build.
+	void* FindSymbol (const char* SymbolName) const;
+	// The types the module's FrtRegisterGameTypes handed the registrar at the last Load (each one a
+	// FRT_REGISTER_TYPES entry; the types they bring along are not counted), and how many of
+	// them the type registry refused.
+	uint32 GetRegisteredTypeCount () const { return RegisteredTypes; }
+	uint32 GetRefusedTypeCount () const { return RefusedTypes; }
+
+	// Prints nothing, not even failures (a tool host, whose standard output is its own; it reports
+	// GetLoadError itself). Off by default: Load says what it loaded on stdout, failures on stderr.
+	void SetQuiet (bool bInQuiet) { bQuiet = bInQuiet; }
 
 	// FRT_WITH_GAME_HOT_RELOAD: the module's DLL was rebuilt since the last Load - which may
 	// have failed - and the linker is done with it. Reloading is Load(GetName()) once
@@ -115,9 +217,30 @@ public:
 	static FString GetConfiguredName (const config::CConfig& Config);
 
 private:
+	// A type the module had registered and the schema record it had (reflect::SSchemaRecord), taken
+	// before the release, so the next Load can tell which types changed.
+	struct SReleasedType;
+
+	bool LoadFrom (FStringView Name, const std::filesystem::path* Directory);
+	bool Fail (FString Message);
+	void RegisterTypes ();
+	void NotifyLoaded ();
+
+	jobs::CWorkerPool* Pool = nullptr;
 	void* Handle = nullptr;
 	GameInstance* (*CreateFunction) () = nullptr;
+	void (*RegisterFunction) (SGameTypeRegistrar*) noexcept = nullptr;
 	FString Name;
+	FString LoadError;
+	platform::SModuleImage Image;
+	platform::SCodeStamp CodeStamp;
+	uint32 RegisteredTypes = 0u;
+	uint32 RefusedTypes = 0u;
+	bool bQuiet = false;
+	bool bMissing = false;
+	// The types of the module released last, until the next Load compares against them.
+	std::vector<SReleasedType> ReleasedTypes;
+	bool bReleasedSinceLoad = false;
 	// FRT_WITH_GAME_HOT_RELOAD: the build output, the copy actually loaded, and the output's
 	// write time when it was copied. In every build, so the layout does not vary.
 	std::filesystem::path SourcePath;

@@ -12,6 +12,7 @@
 
 #include "Assets/FileHash.h"
 #include "Assets/Pipeline/GltfParse.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -91,7 +92,7 @@ TEST(GltfImporterTest, DuckGivesItsNativeFacts)
 	const SAnalyzeResult result = AnalyzeAt(mounts, "/Project/Models/Duck/Duck.gltf");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
-	EXPECT_EQ(result.Type, asset_types::Model);
+	EXPECT_EQ(result.Type, reflect::core_types::Get().Model);
 
 	// Tags in the type's key order.
 	ASSERT_EQ(result.Tags.size(), 5u);
@@ -106,14 +107,14 @@ TEST(GltfImporterTest, DuckGivesItsNativeFacts)
 	EXPECT_EQ(GetLabels(result), (std::vector<FString> { "mesh:LOD3spShape", "material:blinn3-fx", "image:#0" }));
 	const SSubEntryDecl* mesh = FindSubEntry(result, "mesh:LOD3spShape");
 	ASSERT_NE(mesh, nullptr);
-	EXPECT_EQ(mesh->Type, asset_types::Mesh);
+	EXPECT_EQ(mesh->Type, reflect::core_types::Get().Mesh);
 	EXPECT_EQ(mesh->SubId, MakeSubId("mesh:LOD3spShape"));
 	EXPECT_EQ(GetIntTag(mesh->Tags, "VertexCount"), 2399);
 	EXPECT_EQ(GetIntTag(mesh->Tags, "TriangleCount"), 4212);
-	EXPECT_EQ(FindSubEntry(result, "material:blinn3-fx")->Type, asset_types::Material);
+	EXPECT_EQ(FindSubEntry(result, "material:blinn3-fx")->Type, reflect::core_types::Get().Material);
 	const SSubEntryDecl* image = FindSubEntry(result, "image:#0");
 	ASSERT_NE(image, nullptr);
-	EXPECT_EQ(image->Type, asset_types::Texture);
+	EXPECT_EQ(image->Type, reflect::core_types::Get().Texture);
 
 	ASSERT_EQ(result.Edges.size(), 1u);
 	const SEdgeDecl* texture = FindEdgeTo(result, "/Project/Models/Duck/DuckCM.png");
@@ -373,7 +374,7 @@ TEST(GltfImporterTest, MalformedDocumentsFailAndKeepTheModelType)
 		SCOPED_TRACE(file.ToStdString());
 		const SAnalyzeResult result = tree.Analyze(file);
 		EXPECT_EQ(result.Status, EImportStatus::AnalyzeFailed);
-		EXPECT_EQ(result.Type, asset_types::Model);
+		EXPECT_EQ(result.Type, reflect::core_types::Get().Model);
 		EXPECT_TRUE(result.SubEntries.empty());
 		ASSERT_EQ(CountDiagnostics(result, ESeverity::Error, 0u), 1u) << DescribeDiagnostics(result).CStr();
 		EXPECT_EQ(result.Diagnostics[0].Subject, CImporterTree::MountPath(file));

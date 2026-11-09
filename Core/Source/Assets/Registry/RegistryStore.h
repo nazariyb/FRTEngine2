@@ -75,6 +75,24 @@ struct SRegistryCommitStats
 	bool bCompactedGraph = false;
 	bool bCompactedTables = false;
 	bool bReplayedImage = false;        // AdoptImage replayed the image as a delta instead of taking it in bulk
+	// The last Commit's or type commit's derived work (M5): the targets it resolved again (a touched primary name's name
+	// targets, a touched path's or GUID's candidates) and the records whose row references it collected again. A
+	// value-only re-upsert of a table its name targets point into resolves none of them and collects nothing.
+	uint32 TargetsResolved = 0u;
+	uint32 RowReferenceRecords = 0u;
+	// The files whose records the last Commit flagged StaleTags because a validator's DATA007 may be stale (M5): what
+	// the record's references name came, went or changed after the view its validators looked in. Their folders are
+	// scanned again (CAssetRegistry), which analyzes them.
+	std::vector<FString> RevalidateFiles;
+};
+
+// What CRegistryStore::RefreshTypeTables did: the types whose tables it dropped, the pending entries it bound, and the
+// files whose records it flagged StaleTags (to be analyzed again).
+struct SStoreTypeRefresh
+{
+	std::vector<reflect::TypeId> Dropped;
+	uint32 Bound = 0u;
+	std::vector<FString> StaleFiles;
 };
 
 
@@ -120,8 +138,9 @@ public:
 	 * straight from the vectors, the CSR built once); a store that holds anything already, or an image with
 	 * an item the delta contract rejects, gets the image replayed as a delta, with the same result. Images of different mounts can be adopted one after the
 	 * other (Engine.snapshot, then AssetRegistry.snapshot). The change ring reports nothing for an image:
-	 * readers refresh everything (ForEachChangeSince returns false for older revisions). A type name the
-	 * table does not know leaves its records frt.Unknown with Schemaless | StaleTags and no tags. Aliases,
+	 * readers refresh everything (ForEachChangeSince returns false for older revisions). A reflected type name this
+	 * process does not know leaves its records frt.Unknown with Schemaless | StaleTags and their tags pending (an image
+	 * with any goes to the replay; MakeImageDelta). Aliases,
 	 * former paths, meta copies and tombstones (M4) are applied as a delta of the image would (a tombstone of a
 	 * GUID a record holds is dropped). Owner thread.
 	 *
@@ -140,14 +159,15 @@ public:
 	 * the owner (F3) asks NeedsCompaction at idle and inside PumpUntil and calls Compact then.
 	 *	- NeedsCompaction: the graph has at least 64k garbage edges and a quarter as many as live ones, or the
 	 *	  record tables have at least 4096 dead rows and a quarter of their rows dead, or at least 16k garbage
-	 *	  pool items and a quarter of the pools, or METAS at least 1 MiB of garbage bytes and a quarter of its pool.
+	 *	  pool items and a quarter of the pools, or METAS at least 1 MiB of garbage bytes and a quarter of its bytes.
 	 *	- Compact: compacts what NeedsCompaction names and publishes; nothing when nothing is due.
 	 *	- CompactGraph: rebuilds the forward and reverse CSR from the live edges. No row number changes, so it
 	 *	  publishes without a new revision.
 	 *	- CompactTables: rebuilds SUBENTRY (each live record's sub-entries in declared order, records by row),
 	 *	  every type table without dead rows, the label, companion, Multi and STRINGS pools, the AssetId64
-	 *	  index, and the identity state: the alias and former-path lists (the alias index rebuilt), METAS with
-	 *	  its bytes and TOMBSTONES (their GUID indices rebuilt). Sub-entry and type-table row numbers change, so it publishes a new revision (SRecordIds of an
+	 *	  index, and the identity state: the alias and former-path lists (the alias index rebuilt), METAS (a
+	 *	  block KeepsMetaBlock keeps stays, the live copies of the others are packed into new blocks) and
+	 *	  TOMBSTONES (their GUID indices rebuilt). Sub-entry and type-table row numbers change, so it publishes a new revision (SRecordIds of an
 	 *	  older view fail their check) with no change-ring entry: no record's content changed. FILES, FOLDERS
 	 *	  and ASSETS rows of removed items are not reclaimed (they are skipped by every scan); a restart, which
 	 *	  adopts a snapshot of the live rows, drops them.
@@ -159,6 +179,35 @@ public:
 	void CompactTables ();
 
 	[[nodiscard]] const SRegistryCommitStats& GetLastCommitStats () const noexcept { return LastStats; }
+
+	// ---- Types after a module load (M5; §5.2 TagSchemaHash, §6.7) ----
+
+	/**
+	 * Compares the tables of Types (only those: an empty span compares none) with the type registry now: a table whose
+	 * TagSchemaHash differs from its type's (a key, a default, an enum's values or, for a type with functions, the
+	 * module's build changed) is dropped and made again from the type's keys; its records and sub-entries keep a row
+	 * with no tags and are flagged StaleTags, so the next pass of their files analyzes them again (Analyze-only, nothing
+	 * else of the record changes). Then binds what is pending (SPendingTypeTags): an entry whose type name now resolves
+	 * with the hash it was gathered under moves to that type's table with its tags, with no Analyze; with another hash
+	 * it is dropped and its record stays StaleTags. A record bound through one of its type's FormerTypeNames, and, over
+	 * every table whatever Types holds, the records of a type a reload renamed in this process (its TypeId rebound
+	 * through FormerTypeNames) and the owners of its sub-entries, are flagged LoadedThroughRedirect, as a snapshot's or a
+	 * journal's decode flags them. One revision when anything changed (a table dropped, a pending name resolved, a type
+	 * renamed), none otherwise. Owner thread.
+	 */
+	SStoreTypeRefresh RefreshTypeTables (std::span<const reflect::TypeId> Types);
+	// RefreshTypeTables over every type the store has a table of (a store loaded while the type registry changed).
+	SStoreTypeRefresh RefreshAllTypeTables ();
+	// The records of Types (a type its module did not register again) flagged StaleTags, tags and edges kept until a
+	// pass analyzes them; returns their files. One revision. Owner thread.
+	std::vector<FString> MarkTypesStale (std::span<const reflect::TypeId> Types);
+	// The tables of Types bound or unbound (§6.7: ReleaseTypes unbinds the image's), seen from the next publish on.
+	void SetTypeTablesBound (std::span<const reflect::TypeId> Types, bool bBound);
+	[[nodiscard]] bool IsTypeTableBound (reflect::TypeId Type) const noexcept;
+	// How many times RefreshTypeTables dropped the type's table since construction (the re-gather count of a type).
+	[[nodiscard]] uint32 GetTypeTableDrops (reflect::TypeId Type) const noexcept;
+	// Pending entries (records and sub-entries whose type this process lacks) the store holds.
+	[[nodiscard]] uint32 GetPendingCount () const noexcept;
 
 	// What the store keeps resident (§5.11's budget): the live view's tables (CRegistryView::GetMemoryStats)
 	// plus the writer's own state - folder lists, target and companion maps, problem subjects - and the
@@ -172,6 +221,7 @@ private:
 	friend class CWriter;
 
 	void CheckOwnerThread ();
+	SStoreTypeRefresh RefreshTypes (std::span<const reflect::TypeId> Types, bool bAll);
 	void Publish ();
 	[[nodiscard]] bool IsEmpty () const noexcept;
 	[[nodiscard]] bool GraphNeedsCompaction () const noexcept;
@@ -182,6 +232,7 @@ private:
 	void CompactRecordTables ();
 	void InitTables ();
 	void ResetToEmpty ();
+	void FinishTypeCommit (CWriter& TypeWriter);
 
 	CRegistryView LiveView;
 	std::unique_ptr<SWriterState> Writer;

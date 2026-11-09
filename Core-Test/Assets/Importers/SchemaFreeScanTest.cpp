@@ -8,6 +8,7 @@
 
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -156,7 +157,7 @@ Rows:
 	ASSERT_EQ(result.SubEntries.size(), 4u);
 	EXPECT_EQ(result.SubEntries[0].Label, "Pistol9mm");
 	EXPECT_EQ(result.SubEntries[0].SubId, MakeSubId("row:Pistol9mm"));
-	EXPECT_EQ(result.SubEntries[0].Type, asset_types::Unknown);
+	EXPECT_EQ(result.SubEntries[0].Type, reflect::core_types::Get().Unknown);
 	EXPECT_EQ(result.SubEntries[0].Flags, ERecordFlags::Schemaless);
 	EXPECT_EQ(result.SubEntries[2].Label, "Shotgun12ga");
 	EXPECT_EQ(result.SubEntries[2].SubId, 0x4c1f9e27a05d3b68ull);

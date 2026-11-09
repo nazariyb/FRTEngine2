@@ -2,6 +2,7 @@
 
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Registry/RegistryTables.h"
+#include "Reflect/TypeRegistry.h"
 
 
 namespace frt::assets
@@ -30,11 +31,29 @@ std::optional<SStoredFile> FindStoredFile (const CRegistryView& View, FStringVie
 	stored.Record = SRecordId { record, static_cast<uint32>(tables.Revision) };
 	stored.Guid = assets.Guid[record];
 	stored.Type = assets.Type[record];
+	stored.AssetType = assets.AssetType[record];
 	stored.Flags = assets.Flags[record] & ~ERecordFlags::HasProblems;
 	const uint16 importer = assets.Importer[record];
 	stored.Importer = importer < tables.Importers->size() ? (*tables.Importers)[importer].View() : FStringView();
 	stored.ImportStatus = assets.ImportStatus[record];
 	stored.AnalyzeStamp = assets.AnalyzeStamp[record];
+	if (tables.Pending != nullptr && !tables.Pending->Entries.empty())
+	{
+		stored.bPendingType = FindPendingTags(tables, assets.AssetId64[record]) != nullptr;
+		for (uint32 i = 0u; i < assets.NumSubs[record] && !stored.bPendingType; ++i)
+		{
+			stored.bPendingType = FindPendingTags(tables, tables.SubEntries.AssetId64[assets.FirstSub[record] + i]) != nullptr;
+		}
+	}
+	// A type a module release left a stub (its table kept, Unbound): the record keeps its tags while it waits too (§5.5
+	// step 4), and the Document importer, finding no bound type, would replace them with the schema-free scan's.
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	const auto isStub = [&types] (reflect::TypeId Type) { return Type != reflect::InvalidTypeId && Type < types.GetCount() && !types.IsBound(Type); };
+	stored.bPendingType = stored.bPendingType || isStub(stored.Type);
+	for (uint32 i = 0u; i < assets.NumSubs[record] && !stored.bPendingType; ++i)
+	{
+		stored.bPendingType = isStub(tables.SubEntries.Type[assets.FirstSub[record] + i]);
+	}
 	return stored;
 }
 
@@ -77,8 +96,10 @@ SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Rec
 	upsert.FileMountPath = data.MountPath;
 	upsert.Guid = data.Id.Guid;
 	upsert.Type = data.Type;
+	upsert.AssetType = data.AssetType;
 	upsert.Importer = FString(View.GetImporterName(Record));
-	upsert.Flags = Flags & ~ERecordFlags::HasProblems;
+	// The store's own marks of a pending row (SPendingTypeTags::Added) are not the producer's: it adds them again.
+	upsert.Flags = Flags & ~ERecordFlags::HasProblems & ~GetPendingAddedFlags(tables.Pending.get(), data.Id64.Value);
 	upsert.CookRule = Settings.CookRule;
 	upsert.Chunk = Settings.Chunk;
 	upsert.RuleLabels = Settings.RuleLabels;
@@ -90,19 +111,34 @@ SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Rec
 	upsert.ImportStatus = tables.Assets.ImportStatus[row];
 	upsert.AnalyzeStamp = tables.Assets.AnalyzeStamp[row];
 	View.ForEachTag(Record, [&] (FStringView Key, const STagValue& Value) { upsert.Tags.push_back(STagDecl { FString(Key), Value }); });
+	if (const SPendingTypeTags::SEntry* pending = FindPendingTags(tables, data.Id64.Value))
+	{
+		upsert.Pending = tables.Pending->Types[pending->Type];
+		upsert.Tags = pending->Tags;
+	}
+	// The sub-entries' columns read straight from SUBENTRY (GetRecord would build each one's "path#label" too: a 5k-row
+	// table's follow-up after the deferred step reads 5,000 of them in one frame).
+	const SSubEntryTable& subs = tables.SubEntries;
+	upsert.SubEntries.reserve(tables.Assets.NumSubs[row]);
 	View.ForEachSubEntry(Record, [&] (SRecordId Sub)
 	{
-		SAssetData subData;
-		if (!View.GetRecord(Sub, subData))
+		if (!View.IsValid(Sub))
 		{
 			return;
 		}
+		const uint32 sub = Sub.Value & ~SubEntryBit;
+		const uint64 id64 = subs.AssetId64[sub];
 		SSubEntryDecl& decl = upsert.SubEntries.emplace_back();
-		decl.Label = subData.Name;
-		decl.SubId = subData.Id.SubId;
-		decl.Type = subData.Type;
-		decl.Flags = subData.Flags & ~ERecordFlags::HasProblems;
+		decl.Label = FString(tables.Names.Get(subs.Key[sub]));
+		decl.SubId = subs.SubId[sub];
+		decl.Type = subs.Type[sub];
+		decl.Flags = subs.Flags[sub] & ~ERecordFlags::HasProblems & ~GetPendingAddedFlags(tables.Pending.get(), id64);
 		View.ForEachTag(Sub, [&] (FStringView Key, const STagValue& Value) { decl.Tags.push_back(STagDecl { FString(Key), Value }); });
+		if (const SPendingTypeTags::SEntry* pending = FindPendingTags(tables, id64))
+		{
+			decl.Pending = tables.Pending->Types[pending->Type];
+			decl.Tags = pending->Tags;
+		}
 	});
 	View.ForEachDependency(Record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
 	{
@@ -112,7 +148,8 @@ SRecordUpsert MakeRecordUpsertFromView (const CRegistryView& View, SRecordId Rec
 		{
 			decl.Target = Edge.TargetId;
 		}
-		decl.TargetPath = FString(Edge.TargetPath);
+		(Edge.bNameTarget ? decl.TargetName : decl.TargetPath) = FString(Edge.TargetPath);
+		decl.ExpectedType = Edge.ExpectedType;
 		decl.Flags = Edge.Flags & ~EDepFlags::Unresolved;
 		decl.FieldPath = FString(Edge.FieldPath);
 	});

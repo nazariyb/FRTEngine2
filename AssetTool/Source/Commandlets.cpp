@@ -25,8 +25,11 @@ constexpr FStringLiteral ReferencersOptions[] = { "transitive" };
 constexpr FStringLiteral DumpOptions[] = { "text", "mount" };
 constexpr FStringLiteral ValidateOptions[] = { "staged", "quick", "fix" };
 constexpr FStringLiteral MigrateOptions[] = { "all", "dry-run" };
-// Every mode §13.2 names, so the later ones are refused naming their milestone rather than as unknown options.
+// Every mode §13.2 names, so the later one (--references, M7) is refused naming its milestone rather than as an unknown option.
 constexpr FStringLiteral ResaveOptions[] = { "metas", "references", "redirected", "type", "drop-unknown" };
+constexpr FStringLiteral TypesOptions[] = { "markdown" };
+constexpr FStringLiteral SchemasOptions[] = { "check" };
+constexpr FStringLiteral SchemaLockOptions[] = { "update" };
 
 /**
  * Every verb, in the order help lists them. A new verb is a function and a line here (§13.1: no
@@ -53,7 +56,8 @@ constexpr SCommandlet Commandlets[] =
 	{ "status", &RunStatus, "status: the registry's problems by code and source, each mount's VCS provider and files waiting for a meta, "
 		"unclaimed files by folder and extension, the scan state and the derived-data cache's size", false },
 	{ "query", &RunQuery, "query \"<text>\" [--columns=a,b] [--limit=<n>] [--rows]: the registry records a query matches, in the search "
-		"syntax (type:Texture Width>=1024 dir:/Project/Textures label:Hero -label:Debug ref:X is:broken-ref order:Width desc ...); a term "
+		"syntax (type:Texture Width>=1024 dir:/Project/Textures label:Hero -label:Debug ref:X is:broken-ref order:Width desc ...); --rows "
+		"matches data-table rows instead (rows type:AmmoRow, table:Ammo), its default columns $Name, $Path and the rows' fields; a term "
 		"may start with one dash, and every argument after -- is text", false, QueryOptions, true },
 	{ "refs", &RunRefs, "refs <asset>: the edges an asset declares (a mount path, #label for a sub-asset, or a unique name), with flags "
 		"and field paths", false },
@@ -70,20 +74,36 @@ constexpr SCommandlet Commandlets[] =
 	// root behind the engine's migrations (MIG001, while the gate is on) migrate alone writes: every other run that writes,
 	// validate --fix included (its WriteOption), exits with 1 (AssetTool.cpp).
 	{ "validate", &RunValidate, "validate [paths] [--staged] [--quick] [--fix] [--ci]: the rules of design §13.4 over the mounts (the registry's "
-		"problems, the lifecycle's META and VCS codes, non-canonical metas, metas of excluded files, CRLF in FRT text, VCS003, MIG001); "
+		"problems - documents' TYPE, DATA, ROW and REF codes included -, the lifecycle's META and VCS codes, non-canonical metas, metas of "
+		"excluded files, CRLF in FRT text, VCS003, MIG001, META010, the project's schema lock, TYPE002); without the game module one TYPE001 info "
+		"says what it could not check; "
 		"--staged only what the VCS has staged, --quick hashes nothing for the lifecycle and reads no text source but the paths asked for "
 		"(the scan still hashes new and changed files), --fix applies the safe repairs first (as fix); exit 1 on an error, "
 		"with --ci also on a warning", true, ValidateOptions, false, true, {}, "fix" },
-	{ "fix", &RunFix, "fix [paths]: validate --fix: creates missing metas, restores verified copies, fixes a meta's case and re-GUIDs "
-		"duplicates (with Safety.AutoResolveDuplicates), then prints what remains; never relinks, aliases or rewrites a meta by hand",
+	{ "fix", &RunFix, "fix [paths]: validate --fix: creates missing metas, restores verified copies, fixes a meta's case, re-GUIDs "
+		"duplicates (with Safety.AutoResolveDuplicates; a .frt copy's references to the other copies follow), pins the row a REF002 names "
+		"and appends the id ledger (Safety.IdLedger), then prints what remains; never relinks, aliases or rewrites a meta by hand",
 		true, {}, false, false },
 	{ "new-meta", &RunNewMeta, "new-meta <file...>: a meta now for each file named, with the derived GUID (not gated by "
 		"Safety.AutoRepairMetas); a file that has a meta is an error, and then nothing is written", true, {}, false, false },
 	{ "migrate", &RunMigrate, "migrate <step>|--all [--dry-run]: content migrations (design §14.8), each recorded in Schemas/Migrations.yml; "
 		"M4 has metas: a meta for every included file without one, with reproducible GUIDs; --dry-run writes nothing and takes no lock",
 		true, MigrateOptions, false, false, "dry-run", {}, true },
-	{ "resave", &RunResave, "resave --metas: rewrites every meta that is not canonical (META005), as its own commit; --references, "
-		"--redirected, --type and --drop-unknown arrive with M5", true, ResaveOptions, false, false },
+	{ "resave", &RunResave, "resave --metas: rewrites every meta that is not canonical (META005); resave --type=<T>|--redirected "
+		"[--drop-unknown=Type.Field]: rewrites the .frt documents of a reflected type, or those is:redirected lists, through their upgraders "
+		"and former names, canonically, dropping the unknown keys named; each as its own commit, never a newer build's document (TYPE005); "
+		"--references arrives with M7", true, ResaveOptions, false, false },
+	// The reflected types' verbs (M5; TypeCommandlets.cpp). They read the type registry the host filled (Core's types, the
+	// game module's when it loaded) and write no mount's files, so they take no writer lock; a read-only run writes nothing.
+	{ "types", &RunTypes, "types [--markdown]: every reflected type (Core's, and the game module's when it loads) with its kind, role, "
+		"version, module, fields, enum entries and computed tags, then the asset types; --markdown writes them as a Markdown reference",
+		false, TypesOptions },
+	{ "schemas", &RunSchemas, "schemas [--check]: writes the JSON Schema of .frt documents (with --engine Core's types into the committed "
+		"Schemas/frt.schema.json, through the VCS; for a project Core's and the game module's into Local/Schemas/frt.schema.json); "
+		"--check writes nothing and exits 1 when the file is missing or out of date", false, SchemasOptions },
+	{ "schema-lock", &RunSchemaLock, "schema-lock [--update]: checks the module's schema lock (with --engine Schemas/Core.types.lock.yml, "
+		"for a project Schemas/<Module>.types.lock.yml) against the code and exits 1 on TYPE002; --update writes it from the code, "
+		"through the VCS", false, SchemaLockOptions },
 };
 
 // What help says beyond the verbs: the options every verb takes (FindUnknownOption knows the same

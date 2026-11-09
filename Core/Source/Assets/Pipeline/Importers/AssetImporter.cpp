@@ -6,11 +6,17 @@
 #include <utility>
 
 #include "Asserts.h"
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetId.h"
 #include "BuildConfig.h"
 #include "Assets/Meta/MetaTypes.h"
+#include "Assets/Pipeline/Importers/CsvTableImporter.h"
+#include "Assets/Pipeline/Importers/DocumentImporter.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "Containers/StringMap.h"
 #include "Platform/Platform.h"
+#include "Reflect/TypeRegistry.h"
+#include "Unicode/Ascii.h"
 
 
 namespace frt::assets
@@ -43,6 +49,121 @@ const IAssetImporter& GetRawImporter () noexcept
 {
 	static const CRawImporter importer;
 	return importer;
+}
+
+bool IsValidRowKey (FStringView Key) noexcept
+{
+	constexpr uint32 MaxRowKeyLength = 63u;
+	if (Key.IsEmpty() || Key.Len() > MaxRowKeyLength || !(ascii::IsAlpha(Key[0]) || Key[0] == '_'))
+	{
+		return false;
+	}
+	for (uint32 i = 1u; i < Key.Len(); ++i)
+	{
+		const char ch = Key[i];
+		if (!(ascii::IsAlnum(ch) || ch == '_' || ch == '.' || ch == '-'))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+std::optional<uint64> ParseRowIdPin (FStringView Text) noexcept
+{
+	constexpr uint32 PinTextLength = 17u;   // '$' + 16 hex digits
+	if (Text.Len() != PinTextLength || Text[0] != '$')
+	{
+		return std::nullopt;
+	}
+	const FStringView digits = Text.RightChop(1u);
+	for (uint32 i = 0u; i < digits.Len(); ++i)
+	{
+		if (!ascii::IsHexDigit(digits[i]))
+		{
+			return std::nullopt;
+		}
+	}
+	return digits.ToUInt64(16u);
+}
+
+CTableRowIds::CTableRowIds (size_t Rows)
+{
+	Keys.reserve(Rows);
+	Ids.reserve(Rows);
+}
+
+bool CTableRowIds::AcceptKey (FStringView Key, uint32 KeyLine, uint32 KeyColumn, FStringView FieldPath, const SAnalyzeInput& In,
+	std::vector<SDiagnostic>& Out)
+{
+	const auto report = [&] (FString Message)
+	{
+		SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error, std::move(Message), Row001);
+		diagnostic.Line = KeyLine;
+		diagnostic.Column = KeyColumn;
+		diagnostic.FieldPath = FString(FieldPath);
+		Out.push_back(std::move(diagnostic));
+		return false;
+	};
+	if (!IsValidRowKey(Key))
+	{
+		return report(FString::Format("the row key '{}' is not [A-Za-z_][A-Za-z0-9_.-]{{0,62}}: the row is not registered", Key));
+	}
+	const auto [caseTwin, bNewKey] = Keys.try_emplace(FString(Key), FString(Key));
+	if (!bNewKey)
+	{
+		return report(FString::Format("the row keys '{}' and '{}' differ only in case: the second is not registered", caseTwin->second, Key));
+	}
+	return true;
+}
+
+bool CTableRowIds::AcceptValue (FStringView Key, reflect::HDataNode Value, FStringView FieldPath, const SAnalyzeInput& In,
+	std::vector<SDiagnostic>& Out)
+{
+	if (Value.IsMap() || Value.IsNull() || !Value.IsValid())
+	{
+		return true;
+	}
+	SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error,
+		FString::Format("the row '{}' is no map of its fields: it is not registered", Key), Data009);
+	diagnostic.Line = Value.GetLine();
+	diagnostic.Column = Value.GetColumn();
+	diagnostic.FieldPath = FString(FieldPath);
+	Out.push_back(std::move(diagnostic));
+	return false;
+}
+
+std::optional<CTableRowIds::SRowId> CTableRowIds::AssignId (FStringView Key, uint32 KeyLine, uint32 KeyColumn, reflect::HDataNode Pin,
+	FStringView FieldPath, const SAnalyzeInput& In, std::vector<SDiagnostic>& Out)
+{
+	SRowId id { MakeSubId(FString::Format("row:{}", Key)), false };
+	if (Pin.IsValid() && !Pin.IsNull())
+	{
+		const std::optional<uint64> pinned = Pin.IsScalar() ? ParseRowIdPin(Pin.GetText()) : std::nullopt;
+		if (!pinned)
+		{
+			SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error,
+				FString::Format("the row '{}' has a malformed $id pin (expected $ and 16 hex digits): the row is not registered", Key), Row001);
+			diagnostic.Line = Pin.GetLine();
+			diagnostic.Column = Pin.GetColumn();
+			diagnostic.FieldPath = FString::Format("{}.$id", FieldPath);
+			Out.push_back(std::move(diagnostic));
+			return std::nullopt;
+		}
+		id = SRowId { *pinned != 0u ? *pinned : 1u, true };
+	}
+	const auto [existing, bNewId] = Ids.try_emplace(id.SubId, FString(Key));
+	if (!bNewId)
+	{
+		SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error,
+			FString::Format("the rows '{}' and '{}' have the same id {:016x}: the second is not registered", existing->second, Key, id.SubId), Row001);
+		diagnostic.Line = KeyLine;
+		diagnostic.Column = KeyColumn;
+		diagnostic.FieldPath = FString(FieldPath);
+		Out.push_back(std::move(diagnostic));
+		return std::nullopt;
+	}
+	return id;
 }
 
 SDiagnostic MakeFileDiagnostic (const SAnalyzeInput& In, ESeverity Severity, FString Message, uint32 Code)
@@ -174,11 +295,13 @@ const IAssetImporter* const* GetImporterList () noexcept
 		&importers::GetLegacyMaterialImporter(),
 		&importers::GetLegacyInputImporter(),
 		&importers::GetRawImporter(),
+		&importers::GetDocumentImporter(),
+		&importers::GetCsvTableImporter(),
 	};
 	return list;
 }
 
-constexpr uint32 ImporterCount = 5u;
+constexpr uint32 ImporterCount = 7u;
 
 // Fills what the conventions of SAnalyzeResult ask and an importer may leave out.
 void CompleteDiagnostics (const SAnalyzeInput& In, SAnalyzeResult& Out)
@@ -203,8 +326,8 @@ void CheckTags (reflect::TypeId Type, const std::vector<STagDecl>& Tags)
 {
 	for (const STagDecl& tag : Tags)
 	{
-		const std::optional<uint32> key = CAssetTypeRegistry::FindKey(Type, tag.Key);
-		frt_assert(key.has_value() && CAssetTypeRegistry::Get(Type).Keys[*key].Type == tag.Value.Type);
+		const std::optional<uint32> key = FindTagKey(Type, tag.Key);
+		frt_assert(key.has_value() && GetTagKeys(Type)[*key].Type == tag.Value.Type);
 	}
 }
 #endif
@@ -230,6 +353,7 @@ void AppendRecordUpsertImpl (TResult&& Result, const SEffectiveFileSettings& Set
 	record.FileMountPath = FString(FileMountPath);
 	record.Guid = Guid.IsValid() ? Guid : MakeProvisionalGuid(FileMountPath);
 	record.Type = Result.Type;
+	record.AssetType = Result.AssetType;
 	if (Settings.Importer != nullptr)
 	{
 		record.Importer = FString(Settings.Importer->Name);
@@ -239,6 +363,14 @@ void AppendRecordUpsertImpl (TResult&& Result, const SEffectiveFileSettings& Set
 		}
 	}
 	record.Flags = Result.Flags;
+	if (Result.bThroughRedirect)
+	{
+		record.Flags |= ERecordFlags::LoadedThroughRedirect;
+	}
+	if (Result.bComputedTagsDeferred)
+	{
+		record.Flags |= ERecordFlags::TagsPending;
+	}
 	record.CookRule = Settings.CookRule;
 	record.Chunk = Settings.Chunk;
 	record.RuleLabels = Settings.RuleLabels;
@@ -332,7 +464,8 @@ bool AnalyzeFile (const SAnalyzeInput& In, const SEffectiveFileSettings& Setting
 	{
 		return false;
 	}
-	Out.Type = Settings.Importer->GetMainType(GetMountPathLeaf(In.FileMountPath));
+	Out.AssetType = Settings.Importer->GetMainType(GetMountPathLeaf(In.FileMountPath));
+	Out.Type = GetReflectedTypeOf(Out.AssetType);
 
 	const IAssetImporter* importer = FindAssetImporter(*Settings.Importer);
 	if (importer == nullptr)
@@ -417,10 +550,24 @@ void ApplySubAssetOverrides (SAnalyzeResult& Result, const SAnalyzeInput& In, co
 		diagnostic.FieldPath = FString::Format("SubAssets.{}.{}", Section, Entry.Key);
 		Result.Diagnostics.push_back(std::move(diagnostic));
 	};
+	// A sub-asset by its label; a table row also as "row:<key>" (§3.6: a CSV row renamed in its meta, "row:New": "row:Old",
+	// keeps the id of row:Old, MakeSubId("row:Old")), when the row has its key's own id.
 	const auto findSub = [&Result] (FStringView Label) -> SSubEntryDecl*
 	{
 		const auto found = std::find_if(Result.SubEntries.begin(), Result.SubEntries.end(), [Label] (const SSubEntryDecl& Sub) { return Sub.Label == Label; });
-		return found != Result.SubEntries.end() ? &*found : nullptr;
+		if (found != Result.SubEntries.end())
+		{
+			return &*found;
+		}
+		FStringView key = Label;
+		if (!key.RemoveFromStart("row:"))
+		{
+			return nullptr;
+		}
+		const uint64 rowId = MakeSubId(Label);
+		const auto row = std::find_if(Result.SubEntries.begin(), Result.SubEntries.end(),
+			[key, rowId] (const SSubEntryDecl& Sub) { return Sub.Label == key && Sub.SubId == rowId; });
+		return row != Result.SubEntries.end() ? &*row : nullptr;
 	};
 
 	if (const reflect::HDataNode renamed = root.FindChild("Renamed"); renamed.IsMap())

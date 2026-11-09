@@ -2,7 +2,8 @@
 // system columns, literals typed per key, AnyOf groups, the Records scopes (rows vs imported sub-assets),
 // deterministic order with OrderBy, Limit and Offset, positioned compile errors, a query refused by a view of
 // another revision, equal answers whatever order the content was committed in, and a seeded fuzz run: random
-// queries over the fixture's names never crash, and every error from text has a position.
+// queries over the fixture's names never crash, and every error from text has a position. The typed API (§5.7) works
+// with this file's includes alone: none of them is TypedQuery.h.
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -12,10 +13,28 @@
 
 #include "Assets/Registry/RegistryTables.h"
 #include "QueryTestFixture.h"
+#include "Reflect/ReflectMacros.h"
+#include "Reflect/ScopedTestTypes.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
 using namespace frt::assets::query_test;
+
+
+namespace enginetest
+{
+struct SProbe
+{
+	int32 Count = 0;
+};
+}
+
+FRT_DECLARE_TYPE(enginetest::SProbe, "QueryEngineTest.Probe");
+
+FRT_REFLECT_STRUCT(enginetest::SProbe, meta::DataAsset)
+	FRT_FIELD(Count)
+FRT_REFLECT_END()
 
 
 namespace
@@ -317,16 +336,16 @@ TEST(QueryEnginePendingMetaTest, OnlyAFileThatGetsAMetaWaitsForOne)
 	delta.FileUpserts.back().Class = EFileClass::Excluded;
 	delta.RecordUpserts.back().Flags = ERecordFlags::TypeExcluded;
 	delta.FileUpserts.push_back(MakeFile("/Project/T/Дані.txt", 10u, EFileClass::Raw));
-	delta.RecordUpserts.push_back(MakeRecord("/Project/T/Дані.txt", asset_types::Raw, "Raw"));
+	delta.RecordUpserts.push_back(MakeRecord("/Project/T/Дані.txt", reflect::core_types::Get().Raw, "Raw"));
 	delta.FileUpserts.push_back(MakeFile("/Project/M/Box.gltf", 100u));
-	SRecordUpsert model = MakeRecord("/Project/M/Box.gltf", asset_types::Model, "Model");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", MakeSubId("mesh:Body"), asset_types::Mesh, ERecordFlags::TypeExcluded,
+	SRecordUpsert model = MakeRecord("/Project/M/Box.gltf", reflect::core_types::Get().Model, "Model");
+	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", MakeSubId("mesh:Body"), reflect::core_types::Get().Mesh, ERecordFlags::TypeExcluded,
 		{} });
 	delta.RecordUpserts.push_back(std::move(model));
 	SFileUpsert paired = MakeFile("/Project/T/Пара.png", 4096u);
 	paired.Meta = SFileMetaState { EMetaState::Paired, 1u };
 	delta.FileUpserts.push_back(std::move(paired));
-	delta.RecordUpserts.push_back(MakeRecord("/Project/T/Пара.png", asset_types::Texture, "Texture"));
+	delta.RecordUpserts.push_back(MakeRecord("/Project/T/Пара.png", reflect::core_types::Get().Texture, "Texture"));
 	store.Commit(std::move(delta));
 
 	EXPECT_EQ(Query(store.Live(), "is:pending-meta"),
@@ -499,7 +518,7 @@ TEST_F(QueryEngineTest, RemovedAndRetypedRecordsLeaveTheResult)
 {
 	SRegistryDelta change;
 	change.FileRemoves.push_back("/Project/Textures/T_Rock.png");
-	SRecordUpsert retyped = MakeRecord("/Project/Textures/T_Sand.png", asset_types::Raw, "Raw");
+	SRecordUpsert retyped = MakeRecord("/Project/Textures/T_Sand.png", reflect::core_types::Get().Raw, "Raw");
 	change.RecordUpserts.push_back(std::move(retyped));
 	Store.Commit(std::move(change));
 	EXPECT_EQ(Query(View(), "type:Texture"), List({ "/Project/Textures/Hero/T_Hero.png", "/Project/Textures/Hero/T_Hero_N.png", "/Project/Textures/Old/T_Old.png" }));
@@ -644,11 +663,11 @@ TEST(QueryEngineOrderTest, ThePathOrderIsTheFoldThenTheBytesWhateverTheShapeOfTh
 		added.push_back(std::move(path));
 	}
 	delta.FileUpserts.push_back(MakeFile("/Project/Textures/Environment/Rocks/SM_Rock.gltf", 100u));
-	SRecordUpsert model = MakeRecord("/Project/Textures/Environment/Rocks/SM_Rock.gltf", asset_types::Model, "Model.Gltf");
+	SRecordUpsert model = MakeRecord("/Project/Textures/Environment/Rocks/SM_Rock.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	for (uint32 i = 0u; i < 40u; ++i)
 	{
 		const FString label = FString::Format("{}:Rock_Part_With_A_Long_Name_{}", i % 2u == 0u ? "mesh" : "material", i * 37u % 1000u);
-		model.SubEntries.push_back(SSubEntryDecl { label, 0u, i % 2u == 0u ? asset_types::Mesh : asset_types::Material, ERecordFlags::None, {} });
+		model.SubEntries.push_back(SSubEntryDecl { label, 0u, i % 2u == 0u ? reflect::core_types::Get().Mesh : reflect::core_types::Get().Material, ERecordFlags::None, {} });
 	}
 	delta.RecordUpserts.push_back(std::move(model));
 	store.Commit(std::move(delta));
@@ -686,7 +705,7 @@ SRegistryDelta MakeQueryStep (uint32 Step)
 	{
 		delta.FileUpserts.push_back(MakeFile("/Project/Materials/M_Gen.frtmat.yml", 100u));
 	}
-	SRecordUpsert material = MakeRecord("/Project/Materials/M_Gen.frtmat.yml", asset_types::Material, "Material.Legacy");
+	SRecordUpsert material = MakeRecord("/Project/Materials/M_Gen.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
 	for (uint32 k = Step >= 3u ? Step - 2u : 1u; k <= Step; ++k)
 	{
 		material.Edges.push_back(PathEdge(GenTexturePath(k).View(), EDepFlags::Build | EDepFlags::Path));
@@ -872,4 +891,25 @@ TEST_F(QueryEngineTest, RandomQueriesNeverCrashAndEveryErrorHasAPosition)
 	}
 	EXPECT_GT(ran, 100u);
 	EXPECT_GT(compileErrors, 100u);
+}
+
+// SAssetQuery::Where(&T::Field, ...) and CRegistryView::GetTag(Record, &T::Field, Out) are defined next to their
+// declarations (AssetQuery.h, RegistryView.h): a file that includes only those calls them and links.
+TEST_F(QueryEngineTest, TheTypedApiWorksWithOnlyTheQueryAndViewHeadersIncluded)
+{
+	const frt::test::CScopedTestTypes types { frt::test::TypeDescOf<enginetest::SProbe>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SRegistryDelta delta;
+	delta.FileUpserts.push_back(MakeFile("/Project/Data/Probe.frt", 10u));
+	SRecordUpsert probe = MakeRecord("/Project/Data/Probe.frt", frt::test::CScopedTestTypes::Find<enginetest::SProbe>(), "Document");
+	probe.Tags = { Int("Count", 3) };
+	delta.RecordUpserts.push_back(std::move(probe));
+	Store.Commit(std::move(delta));
+	EXPECT_EQ(Query(View(), SAssetQuery().Where(&enginetest::SProbe::Count, ECompare::Eq, 3)), List({ "/Project/Data/Probe.frt" }));
+	EXPECT_EQ(Query(View(), SAssetQuery().OfType<enginetest::SProbe>()), List({ "/Project/Data/Probe.frt" }));
+	int32 count = 0;
+	const std::optional<SRecordId> record = View().FindByPath("/Project/Data/Probe.frt");
+	ASSERT_TRUE(record.has_value());
+	EXPECT_TRUE(View().GetTag(*record, &enginetest::SProbe::Count, count));
+	EXPECT_EQ(count, 3);
 }

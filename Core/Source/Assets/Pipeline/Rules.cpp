@@ -11,6 +11,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/MetaTypes.h"
+#include "Assets/Pipeline/TypeNames.h"
 #include "Containers/PathGlob.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
@@ -18,6 +19,7 @@
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeJson.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Reflect/TypeRegistry.h"
 #include "Text/JsonWriter.h"
 #include "Unicode/Unicode.h"
 
@@ -138,13 +140,124 @@ struct STargetBlock
 	std::vector<SSettingDef> Settings;
 };
 
-// A type named in Types lists and `Type:` selectors: resolved for the engine's types, kept as text otherwise.
+/**
+ * A type named in Types lists and `Type:` selectors (M5): a reflected type, matched by name (MatchesTypeRef), never by
+ * TypeId, so the rules mean the same in every process and a game type registered after the file was read matches
+ * once it registers. Type is set when the name resolved while the file was read (always for frt. names, which must).
+ */
 struct STypeRef
 {
 	std::optional<reflect::TypeId> Type;
 	FString Name;        // canonical for a resolved type, as written otherwise
+	FString Written;     // as written in the file: what every hash of the rules takes (GetHashedTypeName)
 	uint32 Line = 0u;
 };
+
+/**
+ * The text of a type name that the rules hash and the analyze filter hash take: the canonical name of an engine type
+ * (frt.*, which every process has), else the name as written. A game type resolves only in a process that loaded its
+ * module, so its canonical name would make the hashes - and with them every file's AnalyzeStamp and the rule files'
+ * evaluation - differ between a process with the module and one without it.
+ */
+[[nodiscard]] FStringView GetHashedTypeName (const STypeRef& Ref) noexcept
+{
+	if (Ref.Type.has_value() && Ref.Name.View().StartsWith("frt."))
+	{
+		return Ref.Name.View();
+	}
+	return Ref.Written.IsEmpty() ? Ref.Name.View() : Ref.Written.View();
+}
+
+std::optional<reflect::TypeId> FindRuleType (FStringView Name) noexcept;
+
+/**
+ * Whether the reflected type Type is the type Ref names or derives from it (its Base chain: "derived types included",
+ * §3.5.2). A Ref resolved when its file was read matches each type's name, or a former type name, equal to Ref's under
+ * the portable fold. One that did not resolve then is resolved now, by FindRuleType's rule (the dotted name, a former
+ * name, or a short name exactly one record type has: an ambiguous short name matches nothing, as it would have been
+ * refused had its types been there when the file was read). A name that matches nothing registered matches nothing.
+ */
+bool MatchesTypeRef (const STypeRef& Ref, reflect::TypeId Type) noexcept
+{
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	const SStringEqualIgnoreCase equal;
+	std::optional<reflect::TypeId> target;
+	if (!Ref.Type.has_value())
+	{
+		target = FindRuleType(Ref.Name.View());
+		if (!target.has_value())
+		{
+			return false;
+		}
+	}
+	for (uint32 depth = 0u; depth < 64u; ++depth)
+	{
+		const reflect::STypeInfo* info = types.Get(Type);
+		if (info == nullptr)
+		{
+			return false;
+		}
+		if (target.has_value())
+		{
+			if (Type == *target)
+			{
+				return true;
+			}
+			Type = info->Base;
+			continue;
+		}
+		if (equal(info->Name, Ref.Name))
+		{
+			return true;
+		}
+		for (const FStringView former : info->FormerTypeNames)
+		{
+			if (equal(former, Ref.Name))
+			{
+				return true;
+			}
+		}
+		Type = info->Base;
+	}
+	return false;
+}
+
+/**
+ * The record type a rule file names: the dotted name under the portable fold, then a former type name, then a short
+ * name exactly one record type has. Bound types only: a released module's stub is a type this process lacks now (as a
+ * snapshot's decode counts it), so a name read while its module is unloaded resolves when it matches, as one read
+ * before the module loaded does. nullopt when none (or several) match.
+ */
+std::optional<reflect::TypeId> FindRuleType (FStringView Name) noexcept
+{
+	// Decision 28's rule, written once (TypeNames.h), over the record types; allocation-free, since MatchesTypeRef calls it
+	// per record for a name that did not resolve when its file was read.
+	const reflect::TypeId found = FindTypeByName(Name, [] (const reflect::STypeInfo& Info) { return IsBoundRecordType(Info.Id); });
+	return found != reflect::InvalidTypeId ? std::optional<reflect::TypeId>(found) : std::nullopt;
+}
+
+// The names of the record types whose name starts with "frt." (the known engine types an error lists), sorted.
+FString ListEngineTypeNames ()
+{
+	std::vector<FStringView> names;
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	for (uint32 t = 0u; t < types.GetCount(); ++t)
+	{
+		const FStringView name = GetTypeName(static_cast<reflect::TypeId>(t));
+		if (IsRecordType(static_cast<reflect::TypeId>(t)) && name.StartsWith("frt."))
+		{
+			names.push_back(name);
+		}
+	}
+	std::sort(names.begin(), names.end());
+	FString text;
+	for (const FStringView name : names)
+	{
+		text += text.IsEmpty() ? "" : ", ";
+		text += name;
+	}
+	return text;
+}
 
 struct SRuleDef
 {
@@ -155,7 +268,7 @@ struct SRuleDef
 	std::optional<FString> Label;
 	FString Preset;                         // canonical "<Importer>/<Name>"; empty: none
 	uint32 PresetLine = 0u;
-	const SSettingsTable* SettingsTable = nullptr;   // the table of For: (or Importer:), for Settings and Targets
+	const SSettingsSchema* SettingsTable = nullptr;   // the table of For: (or Importer:), for Settings and Targets
 	std::vector<SSettingDef> Settings;
 	const SImporterDesc* Importer = nullptr;
 	uint32 ImporterLine = 0u;
@@ -321,7 +434,7 @@ void AppendSettingValue (FString& Out, const SSettingsField& Field, FStringView 
 }
 
 // "{ ColorSpace: Srgb, MaxSize: 1024 }" in table field order.
-void AppendSettingsFlow (FString& Out, const SSettingsTable& Table, std::span<const SSettingDef> Values)
+void AppendSettingsFlow (FString& Out, const SSettingsSchema& Table, std::span<const SSettingDef> Values)
 {
 	std::vector<const SSettingDef*> sorted;
 	sorted.reserve(Values.size());
@@ -359,15 +472,16 @@ void AppendQuotedList (FString& Out, std::span<const SGlobEntry> Globs)
 	Out += " ]";
 }
 
+// The rules hash's text of a type name (GetHashedTypeName): an engine type canonical and plain, any other as written.
 void AppendTypeName (FString& Out, const STypeRef& Type)
 {
-	if (Type.Type.has_value())
+	if (Type.Type.has_value() && Type.Name.View().StartsWith("frt."))
 	{
 		Out += Type.Name;
 	}
 	else
 	{
-		AppendQuoted(Out, Type.Name);
+		AppendQuoted(Out, GetHashedTypeName(Type));
 	}
 }
 
@@ -680,19 +794,19 @@ private:
 		}
 		STypeRef type;
 		type.Line = Node.GetLine();
-		if (const std::optional<reflect::TypeId> id = CAssetTypeRegistry::Find(*text))
+		type.Written = FString(*text);
+		if (const std::optional<reflect::TypeId> id = FindRuleType(*text))
 		{
 			type.Type = *id;
-			type.Name = FString(CAssetTypeRegistry::Get(*id).Name);
+			type.Name = FString(GetTypeName(*id));
 			return type;
 		}
 		if (text->StartsWith<ESearchCase::IgnoreCase>("frt."))
 		{
-			ErrorAt(Node, FString::Format("unknown engine type '{}' (known: {})", *text,
-				JoinNames(CAssetTypeRegistry::GetTypes(), [] (const SAssetTypeInfo& Info) { return FStringView(Info.Name); })));
+			ErrorAt(Node, FString::Format("unknown engine type '{}' (known: {})", *text, ListEngineTypeNames()));
 			return std::nullopt;
 		}
-		type.Name = FString(*text);   // a reflected game type (M5): kept, matches nothing yet
+		type.Name = FString(*text);   // a game type no module registered (yet): kept, matches once one does
 		return type;
 	}
 
@@ -774,7 +888,7 @@ private:
 			Error(Line, Column, FString::Format("preset '{}': unknown importer '{}' (known: {})", Text, split.Left, ListImporterNames()));
 			return std::nullopt;
 		}
-		if (importer->Settings == nullptr)
+		if (importer->GetSettings() == nullptr)
 		{
 			Error(Line, Column, FString::Format("preset '{}': the importer {} has no settings", Text, importer->Name));
 			return std::nullopt;
@@ -783,7 +897,7 @@ private:
 	}
 
 	// A map of settings fields of Table, each validated and normalised.
-	bool ReadSettings (HNode Node, const SSettingsTable& Table, FStringView What, std::vector<SSettingDef>& Out)
+	bool ReadSettings (HNode Node, const SSettingsSchema& Table, FStringView What, std::vector<SSettingDef>& Out)
 	{
 		if (!Node.IsMap())
 		{
@@ -831,7 +945,7 @@ private:
 			{
 				return std::nullopt;
 			}
-			for (const FStringLiteral value : Field.EnumValues)
+			for (const FStringView value : Field.EnumValues)
 			{
 				if (text->Equals<ESearchCase::IgnoreCase>(value))
 				{
@@ -839,7 +953,7 @@ private:
 				}
 			}
 			ErrorAt(Node, FString::Format("'{}' is not a {} value ({})", *text, Field.Name,
-				JoinNames(Field.EnumValues, [] (FStringLiteral Value) { return FStringView(Value); })));
+				JoinNames(Field.EnumValues, [] (FStringView Value) { return Value; })));
 			return std::nullopt;
 		}
 		case ETagType::Int64:
@@ -878,6 +992,16 @@ private:
 				return std::nullopt;
 			}
 			return FString(*value ? "true" : "false");
+		}
+		case ETagType::String:
+		{
+			// A text, the empty one included: it can be a field's default (KeyColumn: "" is "the first column").
+			if (!Node.IsScalar())
+			{
+				ErrorAt(Node, FString::Format("{} must be a text", Field.Name));
+				return std::nullopt;
+			}
+			return FString(Node.GetText());
 		}
 		default:
 		{
@@ -1014,14 +1138,14 @@ private:
 			preset.Name = std::move(name->first);
 			preset.Importer = name->second;
 			preset.Line = child.KeyLine;
-			if (!ReadSettings(child.Value, *preset.Importer->Settings, FString::Format("the preset '{}'", child.Key), preset.Values))
+			if (!ReadSettings(child.Value, *preset.Importer->GetSettings(), FString::Format("the preset '{}'", child.Key), preset.Values))
 			{
 				continue;
 			}
 			FString text;
 			AppendQuoted(text, preset.Name);
 			text += ": ";
-			AppendSettingsFlow(text, *preset.Importer->Settings, preset.Values);
+			AppendSettingsFlow(text, *preset.Importer->GetSettings(), preset.Values);
 			AddEntry("Preset", std::move(text), preset.Line);
 			Data->Presets.push_back(std::move(preset));
 		}
@@ -1160,7 +1284,7 @@ private:
 		if (const HNode forNode = Node.FindChild("For"))
 		{
 			forImporter = ReadImporter(forNode, "For");
-			if (forImporter != nullptr && forImporter->Settings == nullptr)
+			if (forImporter != nullptr && forImporter->GetSettings() == nullptr)
 			{
 				ErrorAt(forNode, FString::Format("For: the importer {} has no settings", forImporter->Name));
 				forImporter = nullptr;
@@ -1176,8 +1300,8 @@ private:
 					"Analyze, which the importer decides");
 			}
 		}
-		rule.SettingsTable = forImporter != nullptr ? forImporter->Settings : (rule.Importer != nullptr ? rule.Importer->Settings : nullptr);
-		if (forImporter != nullptr && rule.Importer != nullptr && rule.Importer->Settings != forImporter->Settings)
+		rule.SettingsTable = forImporter != nullptr ? forImporter->GetSettings() : (rule.Importer != nullptr ? rule.Importer->GetSettings() : nullptr);
+		if (forImporter != nullptr && rule.Importer != nullptr && rule.Importer->GetSettings() != forImporter->GetSettings())
 		{
 			ErrorAt(Node.FindChild("For"), FString::Format("For: {} does not share the settings of the rule's Importer: {}", forImporter->Name,
 				rule.Importer->Name));
@@ -1241,7 +1365,7 @@ private:
 		// Type and Label rules are evaluated after Analyze, so nothing they set may change Analyze.
 		if (rule.IsSelectorRule())
 		{
-			const auto checkAnalyzeRelevant = [this] (const SSettingsTable* Table, std::span<const SSettingDef> Values)
+			const auto checkAnalyzeRelevant = [this] (const SSettingsSchema* Table, std::span<const SSettingDef> Values)
 			{
 				for (const SSettingDef& value : Values)
 				{
@@ -1300,7 +1424,7 @@ private:
 			key("Preset");
 			AppendQuoted(text, Rule.Preset);
 		}
-		if (Rule.SettingsTable != nullptr && (Rule.Importer == nullptr || Rule.Importer->Settings != Rule.SettingsTable))
+		if (Rule.SettingsTable != nullptr && (Rule.Importer == nullptr || Rule.Importer->GetSettings() != Rule.SettingsTable))
 		{
 			key("For");
 			text += Rule.SettingsTable->Name;
@@ -1619,10 +1743,11 @@ private:
 		{
 			STypeRef type;
 			type.Line = child.KeyLine;
-			if (const std::optional<reflect::TypeId> id = CAssetTypeRegistry::Find(child.Key))
+			type.Written = FString(child.Key);
+			if (const std::optional<reflect::TypeId> id = FindRuleType(child.Key))
 			{
 				type.Type = *id;
-				type.Name = FString(CAssetTypeRegistry::Get(*id).Name);
+				type.Name = FString(GetTypeName(*id));
 				if (bEngineFile)
 				{
 					ErrorAtKey(child, FString::Format("Cook.CookedTags names {}, one of /Engine's own types: own types choose their cooked "
@@ -1653,14 +1778,14 @@ private:
 				FString tag(items[i].first);
 				if (type.Type.has_value())
 				{
-					const std::optional<uint32> key = CAssetTypeRegistry::FindKey(*type.Type, items[i].first);
+					const std::optional<uint32> key = FindTagKey(*type.Type, items[i].first);
 					if (!key.has_value())
 					{
 						ErrorAt(items[i].second, FString::Format("{} has no tag '{}'", type.Name, items[i].first));
 						bOk = false;
 						continue;
 					}
-					tag = FString(CAssetTypeRegistry::Get(*type.Type).Keys[*key].Name);
+					tag = FString(GetTagKeys(*type.Type)[*key].Name);
 				}
 				if (i > 0u)
 				{
@@ -1919,11 +2044,11 @@ std::shared_ptr<const SScope> MakeScope (const SScope& Parent, const std::shared
 			// A Type or Label rule may not change Analyze through its preset either (its inline Settings were checked at
 			// parse time; the preset is known only along a chain). Resolving skips such a value anyway: this says so.
 			const SPresetDef& preset = *binding->Def;
-			if (rule.IsSelectorRule() && preset.Importer->Settings != nullptr)
+			if (rule.IsSelectorRule() && preset.Importer->GetSettings() != nullptr)
 			{
 				for (const SSettingDef& value : preset.Values)
 				{
-					const SSettingsField& field = preset.Importer->Settings->Fields[value.Field];
+					const SSettingsField& field = preset.Importer->GetSettings()->Fields[value.Field];
 					if (field.bAnalyzeRelevant)
 					{
 						report(rule.PresetLine, FString::Format("rule {}: a rule with a Type or Label selector cannot set '{}' through the preset "
@@ -2035,7 +2160,7 @@ public:
 				return false;
 			}
 		}
-		if (Rule.Type.has_value() && (!Rule.Type->Type.has_value() || *Rule.Type->Type != Facts.Type))
+		if (Rule.Type.has_value() && (Facts.Type == reflect::InvalidTypeId || !MatchesTypeRef(*Rule.Type, Facts.Type)))
 		{
 			return false;
 		}
@@ -2126,7 +2251,7 @@ std::optional<FString> NormalizeMetaSetting (reflect::HDataNode Node, const SSet
 		const std::optional<FStringView> text = Node.AsText();
 		if (text.has_value())
 		{
-			for (const FStringLiteral value : Field.EnumValues)
+			for (const FStringView value : Field.EnumValues)
 			{
 				if (text->Equals<ESearchCase::IgnoreCase>(value))
 				{
@@ -2150,6 +2275,12 @@ std::optional<FString> NormalizeMetaSetting (reflect::HDataNode Node, const SSet
 	{
 		const std::optional<bool> value = Node.AsBool();
 		return value.has_value() ? std::optional<FString>(FString(*value ? "true" : "false")) : std::nullopt;
+	}
+	case ETagType::String:
+	{
+		// The empty text too, as the parser's ReadSettingValue takes it: a String field's default may be empty.
+		const std::optional<FStringView> text = Node.AsText();
+		return text.has_value() ? std::optional<FString>(FString(*text)) : std::nullopt;
 	}
 	default:
 	{
@@ -2223,20 +2354,20 @@ uint64 ComputeSemanticsHash (FStringView Target)
 			add(extension);
 		}
 		add(importer.bAvailable ? FStringView("available") : FStringView("unavailable"));
-		add(FString::FromNumber(importer.MainType));
-		if (importer.Settings == nullptr)
+		add(CAssetTypeRegistry::Get().Get(importer.MainType).Name);   // a name, never a runtime index
+		if (importer.GetSettings() == nullptr)
 		{
 			add("no settings");
 			continue;
 		}
-		add(importer.Settings->Name);
-		for (const SSettingsField& field : importer.Settings->Fields)
+		add(importer.GetSettings()->Name);
+		for (const SSettingsField& field : importer.GetSettings()->Fields)
 		{
 			bytes += '\x1D';
 			add(field.Name);
 			add(enum_::ToString(field.Kind));
 			add(field.Default);
-			for (const FStringLiteral value : field.EnumValues)
+			for (const FStringView value : field.EnumValues)
 			{
 				add(value);
 			}
@@ -2808,7 +2939,7 @@ namespace
 {
 // The parts of a rule the fields pass can still use: false when everything the rule could set is decided already
 // (its Match globs need not be evaluated then). bStopAll: only Analyze-relevant settings are still open.
-bool CanContribute (const SRuleDef& Rule, const SScope& Scope, const SSettingsTable* Table, std::span<const bool> FieldSet, bool bCookSet,
+bool CanContribute (const SRuleDef& Rule, const SScope& Scope, const SSettingsSchema* Table, std::span<const bool> FieldSet, bool bCookSet,
 	bool bChunkSet, bool bStopAll) noexcept
 {
 	if (Rule.bFinal)
@@ -2832,7 +2963,7 @@ bool CanContribute (const SRuleDef& Rule, const SScope& Scope, const SSettingsTa
 	if (!Rule.Preset.IsEmpty() && Scope.Presets != nullptr)
 	{
 		const auto found = Scope.Presets->find(Rule.Preset);
-		if (found != Scope.Presets->end() && found->second.Def->Importer->Settings == Table)
+		if (found != Scope.Presets->end() && found->second.Def->Importer->GetSettings() == Table)
 		{
 			preset = found->second.Def;
 		}
@@ -3094,7 +3225,7 @@ struct SResolveTrace
 void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts& Facts, FStringView MetaFile, bool bProvenance, FStringView Target,
 	FStringView Platform, const SClassification& Classification, SEffectiveFileSettings& Out, SResolveTrace* Trace)
 {
-	const SSettingsTable* table = Out.Importer != nullptr ? Out.Importer->Settings : nullptr;
+	const SSettingsSchema* table = Out.Importer != nullptr ? Out.Importer->GetSettings() : nullptr;
 	const uint32 fieldCount = table != nullptr ? static_cast<uint32>(table->Fields.size()) : 0u;
 	Out.Settings.Table = table;
 	Out.Settings.Values.resize(fieldCount);
@@ -3204,7 +3335,7 @@ void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts&
 				if (!rule.Preset.IsEmpty() && Scope.Presets != nullptr)
 				{
 					const auto found = Scope.Presets->find(rule.Preset);
-					if (found != Scope.Presets->end() && found->second.Def->Importer->Settings == table)
+					if (found != Scope.Presets->end() && found->second.Def->Importer->GetSettings() == table)
 					{
 						preset = &found->second;
 					}
@@ -3462,7 +3593,7 @@ bool CRulesEngine::IsTypeIncluded (const SScanScope& Scope, reflect::TypeId Type
 	{
 		for (const STypeRef& excluded : file->GetData().TypeExcludes)
 		{
-			if (excluded.Type.has_value() && *excluded.Type == Type)
+			if (MatchesTypeRef(excluded, Type))
 			{
 				return false;
 			}
@@ -3472,7 +3603,7 @@ bool CRulesEngine::IsTypeIncluded (const SScanScope& Scope, reflect::TypeId Type
 	{
 		const std::vector<STypeRef>& includes = file->GetData().TypeIncludes;
 		if (!includes.empty() && std::none_of(includes.begin(), includes.end(),
-			[Type] (const STypeRef& Included) { return Included.Type.has_value() && *Included.Type == Type; }))
+			[Type] (const STypeRef& Included) { return MatchesTypeRef(Included, Type); }))
 		{
 			return false;
 		}
@@ -3507,14 +3638,26 @@ uint64 CRulesEngine::GetAnalyzeFilterHash (const SScanScope& Scope) const
 	{
 		return 0u;   // the common case, and every file's on a warm start: no text built
 	}
+	// The filter as written (each file's Types lists by name, chain order), never the set of types it excludes now: that
+	// set depends on which types this process has registered, and a module load must not change every file's stamp.
 	FString text;
-	const std::span<const SAssetTypeInfo> types = CAssetTypeRegistry::GetTypes();
-	for (uint32 type = 0u; type < types.size(); ++type)
+	for (const std::shared_ptr<const CRuleFile>& file : scope.Chain)
 	{
-		if (!IsTypeIncluded(Scope, static_cast<reflect::TypeId>(type)))
+		const CRuleFile::SData& data = file->GetData();
+		for (const auto& [list, label] : { std::pair(&data.TypeIncludes, "include"), std::pair(&data.TypeExcludes, "exclude") })
 		{
-			text.AppendFormat("type {}\n", types[type].Name);
+			std::vector<FString> names;
+			for (const STypeRef& type : *list)
+			{
+				names.push_back(FString(GetHashedTypeName(type)).FoldCase());
+			}
+			std::sort(names.begin(), names.end());
+			for (const FString& name : names)
+			{
+				text.AppendFormat("{} {}\n", label, name);
+			}
 		}
+		text += "|\n";
 	}
 	// The deepest file that lists a code wins (ApplyValidation), so the first sighting along the chain counts.
 	std::vector<std::pair<uint32, ESeverity>> overrides;
@@ -3592,7 +3735,7 @@ SRuleExplanation CRulesEngine::Explain (const SScanScope& Scope, FStringView Fil
 		if (!explanation.bTypeIncluded)
 		{
 			explanation.Notes.push_back(FString::Format("the type {} is filtered out by Types: registered as Excluded",
-				CAssetTypeRegistry::Get(Facts.Type).Name));
+				GetTypeName(Facts.Type)));
 		}
 	}
 	return explanation;

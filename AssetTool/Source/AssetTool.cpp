@@ -11,10 +11,11 @@
  * Options that neither the host nor the verb reads are usage errors (FindUnknownOption); "--" ends the
  * options, and a query's negated term (-label:Debug) is text (Commandlet.h, GetPositionalArguments).
  * It starts the engine as a tool host (SEngineDesc::bToolHost): CEngine::StartUp's first steps - components,
- * config layers and -Section:Key=Value, user settings, the memory pool, the worker pool
- * (CCommandletContext::GetWorkerPool) - in the one order every host shares, and no window, renderer or
- * game module: the game module joins with the game's types and importers (M5). Release builds no
- * AssetTool (it cannot load a game module).
+ * Core's reflected types, config layers and -Section:Key=Value, user settings, the memory pool, the worker pool
+ * (CCommandletContext::GetWorkerPool), the project's game module with its reflected types (none with --engine or
+ * without a project; a build that is there and does not load is one warning on stderr, and the run goes on with no game
+ * types, as it does when the module is not built) - in the one
+ * order every host shares, and no window or renderer. Release builds no AssetTool (it cannot load a game module).
  *
  * A commandlet that writes what only the mount's owner may write (SCommandlet::bWritesProject) runs
  * only while this process holds the mount's writer lock, Local/Assets/Owner.lock (§5.9): if another
@@ -51,6 +52,7 @@
 #include "Assets/MountPaths.h"
 #include "Assets/OwnerLock.h"
 #include "Engine/Engine.h"
+#include "Engine/GameModule.h"
 #include "Jobs/WorkerPool.h"
 #include "Assets/Vcs/VcsProviderSet.h"
 #include "Platform/FileLock.h"
@@ -204,12 +206,28 @@ int32 RunAssetTool ()
 	// the lock is gone.
 	SEngineDesc desc;
 	desc.bToolHost = true;
+	// The project's game module, for its reflected types (design §6.1): never /Engine's runs, which no game owns.
+	desc.bConfiguredGameModule = !context.bEngineOwner && !context.ProjectRoot.empty();
 	CEngine engine;
 	if (!engine.StartUp(desc))
 	{
 		return context.Fail(ExitInternalError, "the engine did not start");
 	}
+	if (desc.bConfiguredGameModule && !engine.GetGameModuleError().IsEmpty() && !engine.GetGameModule().IsMissing()
+		&& !engine.GetGameModule().GetName().IsEmpty())
+	{
+		// A build that is there and does not load (built for another engine, not a game module): documents of the game's
+		// types are read schema-free. One that is not built yet is no news to a tool run (a fresh clone, the pre-commit
+		// hook), nor a project that names no module (its module was never loaded, so it has no name): the verbs that
+		// check documents say what they could not check (type_verbs::DescribeMissingGameModule).
+		context.PrintError(FString::Format("warning: the game module did not load ({}): this run has no game types",
+			engine.GetGameModuleError()));
+	}
 	context.SetConfig(engine.GetConfig());
+	if (desc.bConfiguredGameModule)
+	{
+		context.GameModule = &engine.GetGameModule();
+	}
 	context.bReadOnly = context.bCi || engine.GetConfig().Get("Assets", "ReadOnly", false)
 		|| (!commandlet->ReadOnlyOption.IsEmpty() && context.HasOption(commandlet->ReadOnlyOption));
 	context.SetWorkerPool(engine.GetWorkerPool());

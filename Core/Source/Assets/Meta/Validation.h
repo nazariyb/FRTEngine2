@@ -19,8 +19,11 @@
  *
  * What it returns, for the mounts and paths asked for:
  *	- every problem the registry holds, whatever its source: Scan (PATH001-003), Rules (RULE001), Unclaimed (RULE002),
- *	  Analyze (REF007, an importer's failure), Registry (REF001, REF006) and Lifecycle (META001-004, 006, 008, 009,
- *	  VCS001-004 as the lifecycle's run committed them: a caller wanting those runs CAssetRepairs::RunNow first);
+ *	  Analyze (REF007, an importer's failure; from M5 the documents' and CSV tables' TYPE001/003/004/005, DATA001-004,
+ *	  DATA006-009 and ROW001), Registry (REF001, REF006; from M5 REF002, REF003, REF004, REF009, DATA005 and NAME001,
+ *	  derived again after a snapshot load, never stored in one) and Lifecycle (META001-004, 006, 008, 009, META010 of a
+ *	  live owner's ledger, VCS001-004 as the lifecycle's run committed them: a caller wanting those runs
+ *	  CAssetRepairs::RunNow first);
  *	- the rules only `validate` runs (§13.4 "V"), which read files the registry does not keep:
  *	  META005  a meta that parses but is not canonical (`resave --metas` rewrites it), plus a meta's unknown keys and a
  *	           FormatVersion newer than this engine's, as warnings with no code (§13.4 has none: they fail `--ci`);
@@ -34,7 +37,17 @@
  *	           File the half the VCS does not track (what the problems panel's add command names);
  *	  MIG001   a repository root of the scope whose Schemas/Migrations.yml lacks a step this engine requires (with Paths, a
  *	           root that one of them lies in, or whose Schemas/Migrations.yml is staged: StagedMigrationRoots).
+ *	  META010  a repository root of the scope with mounts whose Safety.IdLedger is on, whose Schemas/Ids.lock.yml lacks
+ *	           a live redirect of those mounts (FindIdLedgerGap; `fix` appends), or cannot be read (limited like MIG001);
+ *	  a table's meta whose SubAssets.Renamed names a row without its `row:` prefix ("Gold": "GoldPile"): the row would
+ *	  keep the id of the label, not of the row (`"row:Gold": "row:GoldPile"`), a warning with no code.
  *	MIG002 has no data in M4: the legacy patterns it names go with steps that arrive in M7 and M9a.
+ *
+ * Without the game module's types (SValidateOptions::MissingGameModule, a project run whose module is not built or did
+ * not load), a document or CSV table whose type is not registered waits for that module (Schemaless | StaleTags): its
+ * TYPE001 is not reported, and the scope gets one TYPE001 info instead ("game module not loaded: N documents not
+ * checked"), which also says that the project's schema lock (TYPE002, checked by the verb) was not checked. So a fresh
+ * clone or an unbuilt module passes `validate --ci` and the pre-commit hook (edit [46]).
  *
  * Each V-only problem carries Subject (the mount path as spelled), File (relative to its owner root) and the rule files'
  * `Validation:` severity for its folder when Rules is given. The list is deduplicated by code and subject, and sorted by
@@ -65,7 +78,14 @@ struct SValidateOptions
 	bool bQuick = false;                              // no reads of text sources but those in Paths (the lifecycle hashes
 	                                                  // nothing; the scan still hashes new and changed files)
 	std::vector<std::pair<MountId, IVcsProvider*>> Providers;   // VCS003; absent, null or None: no status asked
+	// A project run without its game module's types: why, as the info line says it ("the game module Demo is not built").
+	// Empty: the module's types are registered, or the run has none to miss (--engine).
+	FString MissingGameModule;
 };
+
+// The TYPE001 info a run without its game module reports once (Subject RootMountPath): N documents not checked, nor the
+// project's schema lock.
+[[nodiscard]] FRT_CORE_API SDiagnostic MakeMissingGameModuleInfo (FStringView RootMountPath, FStringView Why, uint32 Documents);
 
 FRT_CORE_API void RunValidation (const CRegistryView& View, const SValidateOptions& Options, std::vector<SDiagnostic>& Out);
 

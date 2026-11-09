@@ -2,14 +2,17 @@
 
 #include <filesystem>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #include "CoreTypes.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Containers/String.h"
+#include "Containers/StringMap.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
+#include "Reflect/DataTree.h"
 
 
 /**
@@ -64,4 +67,43 @@ enum class EReferenceProblem : uint8
 
 // "a reference that is not relative to the file's folder" and so on, for diagnostics.
 [[nodiscard]] FStringLiteral DescribeReferenceProblem (EReferenceProblem Problem) noexcept;
+
+// §3.6: a row key is [A-Za-z_][A-Za-z0-9_.-]{0,62}.
+[[nodiscard]] bool IsValidRowKey (FStringView Key) noexcept;
+// A `$id` pin's text, "$3f9c0a7e5d21b864" ('$' and 16 hex digits) -> the id; nullopt for anything else.
+[[nodiscard]] std::optional<uint64> ParseRowIdPin (FStringView Text) noexcept;
+
+/**
+ * The rows of one table registered by key (§3.6, §4.3): the one rule the typed gatherer and the schema-free scan share,
+ * so that a table keeps its RowIds whether its row type is registered or not (a table gathered schema-free while its
+ * module is missing, then typed after a module load, keeps its SubIds). In order: the key pattern (IsValidRowKey), no key
+ * twice under the portable fold (a case-only twin), the `$id` pin (PinnedId; a pin of 0 is 1) else MakeSubId("row:" +
+ * key), no id twice (two pins, or a key whose hash is another row's pin). Each refusal is a ROW001 error in Out about
+ * FieldPath ("Rows.<key>"; a malformed pin's at "Rows.<key>.$id", at the pin), and that row is not registered. A row's
+ * value is a map of its fields or null (every default); anything else is a DATA009 error at the value, and that row is
+ * not registered either (AcceptValue, between the key's checks and its id).
+ */
+class CTableRowIds
+{
+public:
+	struct SRowId
+	{
+		uint64 SubId = 0u;
+		bool bPinned = false;
+	};
+
+	explicit CTableRowIds (size_t Rows);
+
+	// The key's checks: false after a ROW001 (the row is not registered).
+	bool AcceptKey (FStringView Key, uint32 KeyLine, uint32 KeyColumn, FStringView FieldPath, const SAnalyzeInput& In, std::vector<SDiagnostic>& Out);
+	// The row's value: false after a DATA009 (neither a map nor null: the row is not registered).
+	bool AcceptValue (FStringView Key, reflect::HDataNode Value, FStringView FieldPath, const SAnalyzeInput& In, std::vector<SDiagnostic>& Out);
+	// The row's id from its `$id` pin node (invalid or null: none) and its key; nullopt after a ROW001.
+	std::optional<SRowId> AssignId (FStringView Key, uint32 KeyLine, uint32 KeyColumn, reflect::HDataNode Pin, FStringView FieldPath,
+		const SAnalyzeInput& In, std::vector<SDiagnostic>& Out);
+
+private:
+	TStringMapIgnoreCase<FString> Keys;      // folded key -> the key as first written
+	std::unordered_map<uint64, FString> Ids; // id -> the key that has it
+};
 }

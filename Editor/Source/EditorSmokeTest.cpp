@@ -18,6 +18,7 @@
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/ProblemList.h"
+#include "Assets/Registry/DataView.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Vcs/VcsProvider.h"
@@ -123,6 +124,20 @@ constexpr uint8 TinyPng[] = {
 
 // How long the lifecycle may take to create the meta: its creation delay and VCS settle time, and a slow machine.
 constexpr double MetaCreationTimeoutSeconds = 30.0;
+
+// What the smoke test opens in the Data Browser in place ("[smoke] ok the Data Browser shows <n> of <m> record(s) of
+// type:frt.Texture with a Width column"), and the table it writes on a scratch copy and lists there (M5, §12.2).
+constexpr FStringLiteral DataBrowserQuery = "type:frt.Texture";
+constexpr FStringLiteral SmokeTableName = "SmokeTable.frt";
+constexpr FStringLiteral SmokeTableQuery = "rows table:SmokeTable";
+// A table whose $rowType no module registers: TYPE001, and its rows gathered schema-free (§5.5 step 4).
+constexpr FStringLiteral SmokeTableText =
+	"$type: frt.DataTable\n"
+	"$rowType: Smoke.UnregisteredRow\n"
+	"Rows:\n"
+	"  Alpha: { Damage: 10 }\n"
+	"  Beta: { Damage: 20 }\n";
+constexpr uint32 SmokeTableRows = 2u;
 
 // Path is Directory or below it, as the disk resolves both (spelling, case and links do not matter).
 bool IsInside (const std::filesystem::path& Path, const std::filesystem::path& Directory)
@@ -623,6 +638,51 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 		// query of it matches (read-only, nothing here writes).
 		{ 3u, "asset registry", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G) { T.CheckAssetRegistry(E, G); } },
 		{ 6u, "Assets panel", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G) { T.CheckAssetsPanel(E, G); } },
+		// The Data Browser's view model lists what the registry answers for type:frt.Texture, with the type's columns (open or
+		// not: its state, not ImGui's, is checked).
+		{ 7u, "Data Browser", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
+		{
+			assets::CAssetRegistry* registry = G.GetAssetRegistry();
+			if (registry == nullptr)
+			{
+				return;   // the registry step logged the skip
+			}
+			CDataBrowserPanel& browser = E.GetDataBrowser();
+			browser.SetQuery(DataBrowserQuery);
+			const bool bRan = browser.RefreshNow(G);
+			std::vector<assets::SRecordId> records;
+			const std::optional<uint32> matched = registry->Live().RunText(DataBrowserQuery, records);
+			const assets::CDataView* view = browser.GetView();
+			const bool bSame = bRan && view != nullptr && view->GetError().IsEmpty() && view->GetShownRevision() == registry->GetRevision()
+				&& matched.has_value() && view->GetMatched() == *matched
+				&& view->GetFetchedCount() == std::min(*matched, assets::CDataView::PageRows);
+			T.Check(bSame && view->FindColumn("Width").has_value(), FString::Format("the Data Browser shows {} of {} record(s) of {} with a Width column",
+				view != nullptr ? view->GetFetchedCount() : 0u, view != nullptr ? view->GetMatched() : 0u, DataBrowserQuery));
+			// A saved view's sort survives the panel's first draw of its table (a new ImGui table reports a dirty sort of
+			// its own): opened here, checked at frame 10.
+			if (assets::CDataView* sortedView = browser.GetView())
+			{
+				assets::SDataViewSettings sorted;
+				sorted.Query = FString(DataBrowserQuery);
+				sorted.SortColumn = "Width";
+				sorted.bDescending = true;
+				sortedView->ApplySettings(sorted);
+				browser.bOpen = true;
+			}
+		} },
+		{ 10u, "Data Browser sort", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
+		{
+			if (G.GetAssetRegistry() == nullptr)
+			{
+				return;
+			}
+			CDataBrowserPanel& browser = E.GetDataBrowser();
+			const assets::CDataView* view = browser.GetView();
+			T.Check(view != nullptr && view->GetSortColumn().View() == "Width" && view->IsSortDescending() && view->GetError().IsEmpty(),
+				FString::Format("the open Data Browser kept a saved view's sort (Width descending) through its table's first draws: '{}'{}",
+					view != nullptr ? view->GetSortColumn() : FString(), view != nullptr && view->IsSortDescending() ? " descending" : ""));
+			browser.bOpen = false;
+		} },
 		// The Asset problems panel lists what `validate` does (and comes to the front for a capture); its "Go to" queries
 		// the Assets panel, checked two frames later.
 		{ 8u, "Asset problems panel", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G) { T.CheckProblemsPanel(E, G); } },
@@ -920,6 +980,51 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 		{ 1070u, "programs rebuilt", [] (CEditorSmokeTest& T, CEditor&, CEngine& G) { T.CheckProgramsRebuilt(G); } },
 		// The lifecycle, live (§4.7): a file added with no meta gets one from this writer, through /Project's provider.
 		{ 1080u, "add a metaless file", [] (CEditorSmokeTest& T, CEditor&, CEngine& G) { T.BeginMetaCreation(G); } },
+		// The Data Browser over a table the copy gains: its $rowType is not registered, so the table is TYPE001 and its rows are
+		// gathered schema-free; `rows table:SmokeTable` lists them, and the open panel draws them.
+		{ 1090u, "Data Browser table", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
+		{
+			if (!T.bCanEditFiles)
+			{
+				return;
+			}
+			assets::CAssetRegistry* registry = G.GetAssetRegistry();
+			const std::filesystem::path file = paths::GetProjectContentDir() / FStringView(SmokeTableName).ToPath();
+			FString error;
+			T.Check(platform::WriteFileAtomic(file, FStringView(SmokeTableText), true, &error),
+				FString::Format("{} written to Content/{}", SmokeTableName, error.IsEmpty() ? FString() : ": " + error));
+			const std::optional<FString> mountPath = registry->GetMounts().ToMountPath(file);
+			const FString scanned[] = { mountPath.value_or(FString()) };
+			T.Check(mountPath.has_value() && registry->ScanPathsSynchronous(scanned, 30.0), FString::Format("the registry scanned {}", SmokeTableName));
+			bool bType001 = false;
+			if (mountPath.has_value())
+			{
+				registry->Live().ForEachDiagnosticAt(mountPath->View(), [&] (assets::EProblemSource, const SDiagnostic& Problem)
+				{
+					bType001 = bType001 || Problem.Code == assets::Type001;
+				});
+			}
+			CDataBrowserPanel& browser = E.GetDataBrowser();
+			browser.SetQuery(SmokeTableQuery);
+			browser.bOpen = true;
+			const bool bRan = browser.RefreshNow(G);
+			const assets::CDataView* view = browser.GetView();
+			T.Check(bType001 && bRan && view != nullptr && view->GetError().IsEmpty() && view->GetMatched() == SmokeTableRows
+				&& view->GetFetchedCount() == SmokeTableRows,
+				FString::Format("the Data Browser lists {} row(s) of {}, a table whose $rowType is not registered (TYPE001: {})",
+					view != nullptr ? view->GetMatched() : 0u, SmokeTableQuery, bType001 ? "yes" : "no"));
+		} },
+		{ 1095u, "Data Browser drawn", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
+		{
+			if (!T.bCanEditFiles)
+			{
+				return;
+			}
+			CDataBrowserPanel& browser = E.GetDataBrowser();
+			T.Check(browser.GetDrawnRows() == SmokeTableRows, FString::Format("the open Data Browser drew {} row(s)", browser.GetDrawnRows()));
+			T.Capture(G, "21_data_browser");
+			browser.bOpen = false;
+		} },
 	};
 
 	// Hitches: the longest frame between two steps goes into the log with the next step.
@@ -964,6 +1069,16 @@ void CEditorSmokeTest::CheckAssetRegistry (CEditor& Editor, CEngine& Engine)
 	// the window's start-up) proves nothing about the wait before it.
 	Check(Editor.WasInitialScanCompleteAtFirstBuildWorld(), "the initial scan was complete when the first BuildWorld ran");
 	Check(registry->Exists(assets::SAssetId {}) == assets::EExists::No, "the registry answers Exists with Yes or No once its scan is complete");
+	// CEngine::StartUp hands the registry its DDC (4d): the tree cache keeps parsed documents there, so a re-gather after a
+	// type change parses nothing. Without a DDC (one that could not be opened) neither has one.
+	if (Engine.GetDerivedDataCache() != nullptr)
+	{
+		Check(registry->GetDerivedDataCache() == Engine.GetDerivedDataCache(), "registry tree cache: the engine's DDC");
+	}
+	else
+	{
+		Log("  skip  registry tree cache: the engine has no DDC");
+	}
 	Editor.GetAssetsPanel().SetQuery(AssetsPanelQuery);
 }
 

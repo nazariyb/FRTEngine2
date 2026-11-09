@@ -19,6 +19,7 @@
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
+#include "Reflect/TypeRegistry.h"
 
 
 namespace frt::assets::snapshot_test
@@ -106,7 +107,7 @@ inline void AddIdentityContent (SRegistryDelta& Delta)
 	Delta.RecordUpserts.push_back(std::move(moved));
 
 	Delta.FileUpserts.push_back(MakeStatFile("/Project/M/old.frtmat.yml", 310u, 97u));
-	SRecordUpsert material = MakeRecord("/Project/M/old.frtmat.yml", asset_types::Material, "Material.Legacy");
+	SRecordUpsert material = MakeRecord("/Project/M/old.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
 	material.Edges.push_back(MakePathEdge("/Project/T/stone.png", EDepFlags::Build | EDepFlags::Path, "albedo.texture"));
 	SEdgeDecl absorbed;
 	absorbed.Target = SAssetId { MakeTestGuid("absorbed"), 0u };
@@ -140,6 +141,14 @@ inline void AddIdentityContent (SRegistryDelta& Delta)
 	Delta.Tombstones.push_back(STombstone { MakeTestGuid("felled"), "/Plugin.Trees/Felled.png", hash::SContentHash {}, {}, now });
 }
 
+// A copy's bytes (ReadMetaCopyBytes), expected to read.
+inline std::vector<uint8> ReadCopyBytes (const CRegistryView& View, const SMetaCopyView& Copy)
+{
+	std::vector<uint8> bytes;
+	EXPECT_TRUE(View.ReadMetaCopyBytes(Copy, bytes)) << Copy.Guid.ToString().CStr();
+	return bytes;
+}
+
 // The identity state of two views agrees (M4): each record's aliases and former paths, the meta copies, the tombstones.
 inline void ExpectSameIdentity (const CRegistryView& Expected, const CRegistryView& Actual)
 {
@@ -151,7 +160,7 @@ inline void ExpectSameIdentity (const CRegistryView& Expected, const CRegistryVi
 		ASSERT_TRUE(other.has_value()) << Copy.Guid.ToString().CStr();
 		EXPECT_EQ(other->Hash, Copy.Hash);
 		EXPECT_EQ(other->SourcePath, Copy.SourcePath);
-		EXPECT_TRUE(std::equal(other->Bytes.begin(), other->Bytes.end(), Copy.Bytes.begin(), Copy.Bytes.end()));
+		EXPECT_EQ(ReadCopyBytes(Actual, *other), ReadCopyBytes(Expected, Copy));
 	});
 	Expected.ForEachTombstone([&] (const STombstoneView& Tombstone)
 	{
@@ -217,7 +226,7 @@ inline SRegistryDelta MakeContent (bool bCrossMountIdEdge = true)
 	{
 		delta.FileUpserts.push_back(MakeStatFile(Path, 300u + seed, seed));
 		++seed;
-		SRecordUpsert record = MakeRecord(Path, asset_types::Material, "Material.Legacy");
+		SRecordUpsert record = MakeRecord(Path, reflect::core_types::Get().Material, "Material.Legacy");
 		record.Flags = ERecordFlags::LegacyReferences;
 		for (const FStringView texture : Textures)
 		{
@@ -235,16 +244,16 @@ inline SRegistryDelta MakeContent (bool bCrossMountIdEdge = true)
 	delta.FileUpserts.push_back(MakeStatFile("/Project/Hero.gltf", 5000u, 90u));
 	delta.FileUpserts.push_back(MakeStatFile("/Project/Hero.bin", 50000u, 91u, EFileClass::Unclaimed));
 	delta.FileUpserts.push_back(MakeStatFile("/Project/notes.txt", 7u, 92u, EFileClass::Unclaimed));
-	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", asset_types::Model, "Model.Gltf");
+	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	model.Companions.push_back("/Project/Hero.bin");
 	model.RuleLabels = { "Hero", "Characters" };
 	model.AnalyzeStamp = 0x1234u;
 	model.CookRule = ECookRule::Always;
 	model.Chunk = 3u;
 	model.Tags = { MakeIntTag("MeshCount", 1), MakeIntTag("VertexCount", 9) };
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, asset_types::Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 9) } });
-	model.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, asset_types::Material, ERecordFlags::None, {} });
-	model.SubEntries.push_back(SSubEntryDecl { "image:#0", 0u, asset_types::Texture, ERecordFlags::None, { MakeIntTag("Width", 2) } });
+	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 9) } });
+	model.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
+	model.SubEntries.push_back(SSubEntryDecl { "image:#0", 0u, reflect::core_types::Get().Texture, ERecordFlags::None, { MakeIntTag("Width", 2) } });
 	model.Edges.push_back(MakePathEdge("/Project/Hero.bin", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
 	SEdgeDecl skin = MakePathEdge("/Project/M/m.frtmat.yml", EDepFlags::Hard, "materials[0]");
 	skin.FromSub = MakeSubId("material:Skin");
@@ -263,19 +272,19 @@ inline SRegistryDelta MakeContent (bool bCrossMountIdEdge = true)
 	delta.RecordUpserts.push_back(std::move(model));
 
 	delta.FileUpserts.push_back(MakeStatFile("/Project/Input/Map.frtinputmap", 80u, 93u));
-	SRecordUpsert map = MakeRecord("/Project/Input/Map.frtinputmap", asset_types::InputActionMap, "Input.Legacy");
+	SRecordUpsert map = MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
 	map.Tags = { STagDecl { "Actions", STagValue::FromName("Jump") }, STagDecl { "Actions", STagValue::FromName("Fire") } };
 	map.Flags = ERecordFlags::Primary;
 	map.PrimaryName = "Map";
 	map.Edges.push_back(MakePathEdge("/Project/Input/Jump.frtinputaction", EDepFlags::Path));
 	delta.RecordUpserts.push_back(std::move(map));
 	delta.FileUpserts.push_back(MakeStatFile("/Project/Input/Jump.frtinputaction", 20u, 94u));
-	SRecordUpsert action = MakeRecord("/Project/Input/Jump.frtinputaction", asset_types::InputAction, "Input.Legacy");
+	SRecordUpsert action = MakeRecord("/Project/Input/Jump.frtinputaction", reflect::core_types::Get().InputAction, "Input.Legacy");
 	action.Tags = { STagDecl { "ValueType", STagValue::FromName("Button") } };
 	delta.RecordUpserts.push_back(std::move(action));
 
 	delta.FileUpserts.push_back(MakeStatFile("/Project/Future.frt", 10u, 95u));
-	SRecordUpsert future = MakeRecord("/Project/Future.frt", asset_types::Raw, "Document");
+	SRecordUpsert future = MakeRecord("/Project/Future.frt", reflect::core_types::Get().Raw, "Document");
 	future.ImportStatus = EImportStatus::ImporterUnavailable;
 	delta.RecordUpserts.push_back(std::move(future));
 

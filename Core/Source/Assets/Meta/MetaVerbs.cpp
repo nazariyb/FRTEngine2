@@ -1,7 +1,6 @@
 #include "Assets/Meta/MetaVerbs.h"
 
 #include <algorithm>
-#include <map>
 #include <optional>
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -367,20 +366,11 @@ SResaveMetasResult ResaveMetas (CAssetRegistry& Registry, std::span<const MountI
 	{
 		return out;
 	}
-	// Each writer once, with the mounts it writes (/Project and its plugins share the owner root's).
-	std::map<CAssetWriter*, std::vector<MountId>> byWriter;
-	for (const MountId mount : Mounts)
-	{
-		if (CAssetWriter* writer = repairs->GetWriterOf(mount); writer != nullptr)
-		{
-			byWriter[writer].push_back(mount);
-		}
-	}
 	std::vector<FString> touched;
-	for (const auto& [writer, mounts] : byWriter)
+	for (const auto& [writer, mounts] : GroupMountsByWriter(*repairs, Mounts))
 	{
 		SResaveMetasResult planned;
-		const std::vector<SAssetOp> ops = PlanResaveMetas(*writer, Registry.Live(), mounts, planned);
+		std::vector<SAssetOp> ops = PlanResaveMetas(*writer, Registry.Live(), mounts, planned);
 		out.Canonical += planned.Canonical;
 		out.Broken.insert(out.Broken.end(), planned.Broken.begin(), planned.Broken.end());
 		out.Newer.insert(out.Newer.end(), planned.Newer.begin(), planned.Newer.end());
@@ -389,35 +379,95 @@ SResaveMetasResult ResaveMetas (CAssetRegistry& Registry, std::span<const MountI
 			out.Rewritten.insert(out.Rewritten.end(), planned.Rewritten.begin(), planned.Rewritten.end());
 			continue;
 		}
-		for (const SAssetOp& op : ops)
-		{
-			const SAssetCommandResult result = RunAssetOp(*writer, op);
-			if (!result.IsOk())
-			{
-				// Nothing of it was written, or what was is the journal's: the next run of the writer finishes it. A
-				// run that left one meta as it found it (changed meanwhile) wrote the others, which the registry reads
-				// again.
-				out.Problems.insert(out.Problems.end(), result.Problems.begin(), result.Problems.end());
-				if (result.Report.bChangedDisk)
-				{
-					for (const SAssetOpStep& step : op.Steps)
-					{
-						touched.push_back(step.Path);
-					}
-				}
-				continue;
-			}
-			for (const SAssetOpStep& step : op.Steps)
-			{
-				out.Rewritten.push_back(step.Path);
-				touched.push_back(step.Path);
-			}
-		}
+		SResaveRun run;
+		RunResaveOps(*writer, ops, "meta", run);
+		out.Rewritten.insert(out.Rewritten.end(), run.Rewritten.begin(), run.Rewritten.end());
+		out.Problems.insert(out.Problems.end(), run.Problems.begin(), run.Problems.end());
+		touched.insert(touched.end(), run.Touched.begin(), run.Touched.end());
 	}
+	// One order whatever the writers: by path.
+	const auto byPath = [] (const auto& A, const auto& B) { return LessPortableThenBytes(A, B); };
+	std::sort(out.Rewritten.begin(), out.Rewritten.end(), byPath);
+	std::sort(out.Broken.begin(), out.Broken.end(), byPath);
+	std::sort(out.Newer.begin(), out.Newer.end(), byPath);
+	std::stable_sort(out.Problems.begin(), out.Problems.end(), [&] (const SDiagnostic& A, const SDiagnostic& B) { return byPath(A.Subject, B.Subject); });
 	if (!touched.empty())
 	{
 		(void)Registry.ScanPathsSynchronous(touched);
 	}
 	return out;
+}
+
+
+// ---------------- The resaves' shared run ----------------
+
+std::vector<std::pair<CAssetWriter*, std::vector<MountId>>> GroupMountsByWriter (CAssetRepairs& Repairs, std::span<const MountId> Mounts)
+{
+	std::vector<std::pair<CAssetWriter*, std::vector<MountId>>> byWriter;
+	for (const MountId mount : Mounts)
+	{
+		CAssetWriter* writer = Repairs.GetWriterOf(mount);
+		if (writer == nullptr)
+		{
+			continue;
+		}
+		auto found = std::find_if(byWriter.begin(), byWriter.end(), [writer] (const auto& Entry) { return Entry.first == writer; });
+		if (found == byWriter.end())
+		{
+			found = byWriter.insert(byWriter.end(), { writer, {} });
+		}
+		found->second.push_back(mount);
+	}
+	return byWriter;
+}
+
+void RunResaveOps (CAssetWriter& Writer, std::span<SAssetOp> Ops, FStringView Noun, SResaveRun& Run)
+{
+	bool bUnfinished = false;
+	for (SAssetOp& op : Ops)
+	{
+		if (op.Steps.empty())
+		{
+			continue;
+		}
+		if (bUnfinished)
+		{
+			// The op left in the journal is rolled forward first by the writer's next run, and this one would be stale
+			// behind it or refused for the same cause: not run now (as CAssetRepairs runs a round's ops).
+			Run.bAllRan = false;
+			SDiagnostic problem = Writer.GetMounts() != nullptr ? MakeProblem(*Writer.GetMounts(), op.Steps.front().Path, FString())
+				: SDiagnostic {};
+			problem.Severity = ESeverity::Error;
+			problem.Subject = op.Steps.front().Path;
+			problem.Message = FString::Format("not run: {} {}{} from {} on, because an earlier resave op was left unfinished in the journal; "
+				"run resave again", op.Steps.size(), Noun, op.Steps.size() == 1u ? "" : "s", ToDisplayText(op.Steps.front().Path));
+			Run.Problems.push_back(std::move(problem));
+			continue;
+		}
+		const SAssetCommandResult result = RunAssetOp(Writer, op);
+		if (!result.IsOk())
+		{
+			// Nothing of it was written, or what was is the journal's: the next run of the writer finishes it. A run that left
+			// one file as it found it (changed meanwhile) wrote the others, which the registry reads again.
+			Run.bAllRan = false;
+			bUnfinished = result.Report.bLeftUnfinished;
+			Run.Problems.insert(Run.Problems.end(), result.Problems.begin(), result.Problems.end());
+			if (result.Report.bChangedDisk)
+			{
+				for (const SAssetOpStep& step : op.Steps)
+				{
+					Run.Touched.push_back(step.Path);
+				}
+			}
+			continue;
+		}
+		for (const SAssetOpStep& step : op.Steps)
+		{
+			Run.Rewritten.push_back(step.Path);
+			Run.Touched.push_back(step.Path);
+		}
+		// Its bytes are written: not held until the writer's last op ran.
+		std::vector<SAssetOpStep>().swap(op.Steps);
+	}
 }
 }

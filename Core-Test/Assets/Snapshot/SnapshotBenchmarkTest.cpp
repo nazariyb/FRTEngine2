@@ -9,6 +9,11 @@
 // together in both orders, and the loaded store's resident memory, right after the load and with its change ring
 // full. Core-Test runs 10k assets; the DISABLED_ tests run 100k and 100k + 500k rows on demand
 // (--gtest_also_run_disabled_tests). How a row is judged: ../BenchmarkBudget.h.
+//
+// M5 (I5): the generator's tables hold real rows of the reflected row type Bench.Row (CBenchTypes), so the snapshot's
+// TYPES table names them and the load resolves them by name. DISABLED_TypeRemapAt100kAssetsAnd500kRows loads a snapshot
+// written under one type numbering in a child process whose bench TypeIds are all shifted (a padding type registered
+// first), against the same 550 ms, with the type resolution's own time printed.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -17,6 +22,8 @@
 
 #include "../Query/QueryBenchmarkGenerator.h"
 #include "../BenchmarkBudget.h"
+#include "TestCommon.h"
+#include "TestProcess.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -55,6 +62,9 @@ FString DescribeLoad (const SSnapshotLoadResult& Load)
 
 void MeasureSnapshot (const std::filesystem::path& Dir, uint32 Assets, uint32 Rows, const SSnapshotBudgets& Budgets)
 {
+	FRT_TEST_MEMORY_POOL();
+	const query_bench::CBenchTypes types;
+	ASSERT_TRUE(types.IsRegistered());
 	CRegistryStore store;
 	query_bench::SGeneratorSpec spec;
 	spec.Assets = Assets;
@@ -314,8 +324,11 @@ void MeasureSnapshot (const std::filesystem::path& Dir, uint32 Assets, uint32 Ro
  */
 TEST_F(SnapshotTest, SnapshotAndJournalMeetTheirBudgetsAt10kAssets)
 {
+	// The load's proposed revision, 22 ms (accepted 2026-11-07): 14.8-19.1 ms alone on the 9950X3D (Release, RAM at 3600,
+	// either die), but 16.4-21.8 ms inside verify --nightly's registry step, where three of four runs missed 20 ms while
+	// the same process's later loads took 16.9-17.2 ms. M3 measured 15.6-18.6 ms on the i7: the margin was always thin.
 	SSnapshotBudgets budgets;
-	budgets.Load = SBudget { 20.0, -1.0, 36.0, 40.0 };
+	budgets.Load = SBudget { 20.0, 22.0, 36.0, 40.0 };
 	budgets.WriteCpu = SBudget { 10.0, -1.0, 14.5, 15.0 };
 	budgets.WriteTotal = SBudget {};
 	budgets.Append = SBudget { 0.1, -1.0, 0.05, 0.1 };
@@ -324,11 +337,13 @@ TEST_F(SnapshotTest, SnapshotAndJournalMeetTheirBudgetsAt10kAssets)
 	MeasureSnapshot(Dir, FixtureSize(10000u), 0u, budgets);
 }
 
+// With a meta per asset (edit [63]); §5.11 tightened after the metas were made smaller: a load of 245-301 ms and a write
+// of 112-134 ms CPU measured (Release, alone, 9950X3D), 201 / 87 ms without metas.
 TEST_F(SnapshotTest, DISABLED_SnapshotAndJournalAt100kAssets)
 {
 	SSnapshotBudgets budgets;
-	budgets.Load = SBudget { 400.0, -1.0, 400.0, 800.0 };
-	budgets.WriteCpu = SBudget { 210.0, -1.0, 215.0, 430.0 };
+	budgets.Load = SBudget { 330.0, -1.0, 350.0, 700.0 };
+	budgets.WriteCpu = SBudget { 150.0, -1.0, 160.0, 320.0 };
 	budgets.WriteTotal = SBudget {};
 	budgets.Append = SBudget { 0.1, -1.0, 0.05, 0.1 };
 	budgets.Restart = SBudget { -1.0, 1.0, 1.5, 2.0 };
@@ -339,13 +354,151 @@ TEST_F(SnapshotTest, DISABLED_SnapshotAndJournalAt100kAssets)
 TEST_F(SnapshotTest, DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows)
 {
 	SSnapshotBudgets budgets;
-	budgets.Load = SBudget { 600.0, -1.0, 610.0, 1150.0 };
-	budgets.WriteCpu = SBudget { -1.0, -1.0, 340.0, 680.0 };
+	budgets.Load = SBudget { 550.0, -1.0, 570.0, 1100.0 };
+	budgets.WriteCpu = SBudget { -1.0, -1.0, 320.0, 640.0 };
 	budgets.Append = SBudget { 0.1, -1.0, 0.05, 0.1 };
 	budgets.Restart = SBudget { -1.0, 1.0, 1.5, 2.0 };
-	// With a meta per asset (edit [63]): 197.2 MB measured (alone, 9950X3D), §5.11's 210 MB since M4 (150 MB before;
-	// RegistryBenchmarkTest has the breakdown).
-	budgets.Memory = SBudget { 210.0, -1.0, 205.0, 205.0 };
+	// With a meta per asset (edit [63]): a load of 440-504 ms and a write of 228-288 ms CPU, 171.8 MB (Release, alone,
+	// 9950X3D; 426-450 ms, 217 ms and 147.2 MB without metas). §5.11 is back at its pre-M4 550 ms, and has 180 MB, since
+	// the metas were made smaller (600 ms and 210 MB at M4, 150 MB before; RegistryBenchmarkTest has the breakdown).
+	budgets.Memory = SBudget { 180.0, -1.0, 175.0, 175.0 };
 	budgets.bMetas = true;
 	MeasureSnapshot(Dir, 100000u, 500000u, budgets);
+}
+
+namespace
+{
+// The bench types' TypeIds, one line ("row=7 rich=8 weapon=9 deferred=10").
+FString DescribeBenchTypeIds (const query_bench::CBenchTypes& Types)
+{
+	return FString::Format("row={} rich={} weapon={} deferred={}", Types.Row, Types.RichRow, Types.Weapon, Types.RowDeferred);
+}
+
+/**
+ * The child of the type-remap benchmark: registers the bench types shifted (a padding type first), prints their TypeIds,
+ * then loads the snapshot at the given path three times on the engine's worker count and prints the best load, its
+ * parts and the type resolution's own time (ResolveImageTypes over the decoded image). Exit 0 when every load bulk-adopted
+ * every record with nothing pending.
+ */
+int RunTypeRemapBenchmarkChild (std::span<const FString> Arguments)
+{
+	if (Arguments.size() != 2u)
+	{
+		return 2;
+	}
+	const std::filesystem::path path = Arguments[0].ToPath();
+	const SGuid projectId = *SGuid::Parse(Arguments[1].View());
+	FRT_TEST_MEMORY_POOL();
+	const query_bench::CBenchTypes types(true);
+	if (!types.IsRegistered())
+	{
+		return 3;
+	}
+	std::printf("types %s\n", DescribeBenchTypeIds(types).CStr());
+	jobs::CWorkerPool pool;
+	const SSnapshotSource source { path, projectId };
+	double best = 1e30;
+	FString parts;
+	uint32 records = 0u;
+	for (uint32 round = 0u; round < 3u; ++round)
+	{
+		CRegistryStore loaded;
+		const SSnapshotLoadResult result = LoadSnapshots(loaded, std::span(&source, 1u), {}, &pool);
+		if (result.Files.empty() || result.Files[0].State != ESnapshotFileState::Loaded || !result.bAdoptedInBulk || loaded.GetPendingCount() != 0u)
+		{
+			return 4;
+		}
+		records = loaded.Live().GetRecordCount();
+		if (result.TotalMs < best)
+		{
+			best = result.TotalMs;
+			parts = DescribeLoad(result);
+		}
+	}
+	SLoadedSnapshots image = ReadSnapshots(std::span(&source, 1u), {}, &pool);
+	double resolveMs = 1e30;
+	for (uint32 round = 0u; round < 5u; ++round)
+	{
+		const uint64 start = platform::ReadTimestamp();
+		const SImageTypes resolved = ResolveImageTypes(image.Image);
+		resolveMs = (std::min)(resolveMs, platform::TimestampToMilliseconds(platform::ReadTimestamp() - start));
+		if (resolved.Reflected.size() != image.Image.TypeNames.size())
+		{
+			return 5;
+		}
+	}
+	std::printf("load %.3f records %u resolve %.4f parts %s\n", best, records, resolveMs, parts.CStr());
+	return 0;
+}
+
+const bool bTypeRemapBenchmarkChildRegistered = test::RegisterChildMode("snapshot-type-remap-benchmark", &RunTypeRemapBenchmarkChild);
+
+// The value after Key in a child's output line ("load 432.1 ..."), or a negative number.
+double ParseChildFigure (FStringView Output, FStringView Key)
+{
+	const uint32 at = Output.Find(Key);
+	if (at == FStringView::NotFound)
+	{
+		return -1.0;
+	}
+	FStringView rest = Output.RightChop(at + Key.Len());
+	uint32 length = 0u;
+	while (length < rest.Len() && rest[length] != ' ' && rest[length] != '\n' && rest[length] != '\r')
+	{
+		++length;
+	}
+	return rest.Left(length).ToDouble().value_or(-1.0);
+}
+}
+
+/**
+ * The snapshot type remap at scale (§5.11, verification item "snapshot type remap"; decision 5's fixture): a snapshot of
+ * 100k assets (a meta each) and 500k Bench.Row rows written by this process, loaded by a child whose bench TypeIds are
+ * all shifted (a padding type registered first), so every record's type and every type table resolves to another id by
+ * name. The child must bulk-adopt with nothing pending, in at most the unshifted load's 550 ms; the unshifted load in
+ * this process and the type resolution's own time are printed beside it.
+ */
+TEST_F(SnapshotTest, DISABLED_TypeRemapAt100kAssetsAnd500kRows)
+{
+	FString unshiftedTypes;
+	const FStringView projectText = "4f1d2c3b5a6e47f8a9b0c1d2e3f4a5b6";
+	const SGuid projectId = *SGuid::Parse(projectText);
+	const std::filesystem::path path = Dir / "AssetRegistry.snapshot";
+	double unshiftedMs = 1e30;
+	{
+		FRT_TEST_MEMORY_POOL();
+		const query_bench::CBenchTypes types;
+		ASSERT_TRUE(types.IsRegistered());
+		unshiftedTypes = DescribeBenchTypeIds(types);
+		CRegistryStore store;
+		query_bench::SGeneratorSpec spec;
+		spec.Assets = 100000u;
+		spec.Rows = 500000u;
+		spec.bMetas = true;
+		ASSERT_TRUE(query_bench::Generate(store, spec).bRealRows);
+		const MountId mounts[] = { ProjectMountId };
+		FString error;
+		ASSERT_TRUE(WriteSnapshot(store.Live(), mounts, path, projectId, 0u, &error)) << error.CStr();
+		jobs::CWorkerPool pool;
+		const SSnapshotSource source { path, projectId };
+		for (uint32 round = 0u; round < 3u; ++round)
+		{
+			CRegistryStore loaded;
+			const SSnapshotLoadResult result = LoadSnapshots(loaded, std::span(&source, 1u), {}, &pool);
+			ASSERT_TRUE(result.bAdoptedInBulk);
+			unshiftedMs = (std::min)(unshiftedMs, result.TotalMs);
+		}
+	}
+	const std::vector<FString> arguments { FString(test::ChildModeSwitch) + "snapshot-type-remap-benchmark", FString::FromPath(path), FString(projectText) };
+	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments);
+	ASSERT_EQ(child.ExitCode, 0) << child.Output.CStr() << child.Errors.CStr();
+	std::printf("[snapshot] unshifted types %s; child: %s", unshiftedTypes.CStr(), child.Output.CStr());
+	ASSERT_FALSE(child.Output.View().Contains(FString::Format("types {}", unshiftedTypes).View())) << "the child's TypeIds did not move: vacuous";
+	EXPECT_TRUE(child.Output.View().Contains("records 100000")) << child.Output.CStr();
+	const double shiftedMs = ParseChildFigure(child.Output.View(), "load ");
+	const double resolveMs = ParseChildFigure(child.Output.View(), "resolve ");
+	ASSERT_GE(shiftedMs, 0.0);
+	Check("SnapshotLoadShiftedTypesMs", shiftedMs, SBudget { 550.0, -1.0, 570.0, 1100.0 }, "ms",
+		FString::Format("(a child with every bench TypeId shifted, best of 3; the unshifted load here {:.1f} ms; type resolution {:.4f} ms)", unshiftedMs,
+			resolveMs).CStr());
 }

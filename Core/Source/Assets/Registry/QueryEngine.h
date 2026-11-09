@@ -2,6 +2,7 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "Core.h"
@@ -11,6 +12,7 @@
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Functional/FunctionRef.h"
+#include "Reflect/TypeRegistry.h"
 
 
 /**
@@ -25,10 +27,14 @@
  * the view it was compiled against (type keys, folder rows, records of ref:/dep: targets), so Run refuses it on any
  * other revision or store: compile again after a commit or a reload.
  *
- * Compilation resolves type names (CAssetTypeRegistry: dotted, or a unique short name; M3 has no hierarchy, so
- * "derived types included" adds nothing), tag names to key indices per type in scope, literals per key type, folders
- * to pre-order intervals (all folders equal under the portable fold), labels, table names, ref:/dep: targets (a
- * mount path with an optional "#label", else a unique $Name) and the order key. Anything it cannot resolve fails
+ * Compilation resolves type names (M5 decision 28: a reflected record type first - dotted, a former type name - with
+ * its derived types through BaseName unless exact, matching ASSETS.Type/SUBENTRY.Type; else an asset type, matching
+ * ASSETS.AssetType, so type:frt.DataAsset lists every data asset; a short name - the segment after the last dot - when
+ * exactly one name across both registries has it), tag names to key indices per type in scope, literals per key type
+ * (enum values by their entries' names, M5), folders to pre-order intervals (all folders equal under the portable
+ * fold), labels, table names (table:Ammo is DataTable:Ammo first), ref:/dep: targets (a mount path with an optional
+ * "#label", a primary id "Weapon:Rifle", a row "DataTable:Ammo#Rifle556", else a unique $Name) and the order key.
+ * Anything it cannot resolve fails
  * the compile with one positioned diagnostic: Severity Error, Line 1 and the Column the parser recorded for the
  * term (0 for a term built in code). Terms that are valid but match nothing until their milestone (is:redirected,
  * is:unsaved, is:pending-meta) compile and leave a note in SCompiledQuery::Notes.
@@ -129,8 +135,27 @@ FRT_CORE_API void ForEachColumnValue (const CRegistryView& View, SRecordId Recor
 // One value as a result table shows it: numbers in decimal (doubles in shortest round-trip form), true/false, names
 // and strings as their text, references as 16 hex digits, "-" for none.
 [[nodiscard]] FRT_CORE_API FString FormatColumnValue (const STagValue& Value);
-// Every value of a record's column (ForEachColumnValue), formatted and joined with ", "; empty when it has none.
+/**
+ * How a tag key of a record's type is shown (M5): its unit (a field's meta::Unit, a computed tag's unit; "" for none)
+ * after a number, and an enum value by its entry's name. EnumEntries point into the type registry: use them at once.
+ */
+struct SColumnFormat
+{
+	FStringView Unit;
+	std::span<const reflect::SEnumEntryInfo> EnumEntries;
+};
+[[nodiscard]] FRT_CORE_API SColumnFormat GetColumnFormat (const CRegistryView& View, SRecordId Record, FStringView Key);
+// FormatColumnValue with the key's format: "12.5 m", "Fire" (a value no entry has stays a number).
+[[nodiscard]] FRT_CORE_API FString FormatColumnValue (const STagValue& Value, const SColumnFormat& Format);
+// Every value of a record's column (ForEachColumnValue), formatted with its key's format (enum names, units) and joined
+// with ", "; empty when it has none.
 [[nodiscard]] FRT_CORE_API FString FormatColumnValues (const CRegistryView& View, SRecordId Record, FStringView Key);
+/**
+ * The tag keys a result table of these records shows (`assets query --rows`, the Data Browser's columns; §12.2): every
+ * key of each record's type table that is not Hidden, in its type's column order, types in the order the records first
+ * name them, each name once (the portable fold).
+ */
+FRT_CORE_API void CollectColumnKeys (const CRegistryView& View, std::span<const SRecordId> Records, std::vector<FString>& Out);
 
 /**
  * The records the graph terms of a compiled query resolved their targets to (ref:X, dep:X: X's record, a sub-entry

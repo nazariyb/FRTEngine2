@@ -4,8 +4,10 @@
 #include <optional>
 #include <span>
 
+#include "Assets/AssetDiagnosticCodes.h"
 #include "Platform/Platform.h"
 #include "Project/Project.h"
+#include "Unicode/DisplayText.h"
 
 
 namespace frt::assettool
@@ -239,6 +241,22 @@ void CCommandletContext::PrintText (FStringView Text) const
 void CCommandletContext::PrintError (FStringView Line) const
 {
 	WriteLine(stderr, Line);
+}
+
+void PrintProblem (const CCommandletContext& Context, const SDiagnostic& Problem)
+{
+	const FString code = Problem.Code != 0u ? FormatDiagnosticCode(Problem.Code) : FString("-");
+	FString where;
+	if (!Problem.File.IsEmpty())
+	{
+		where = Problem.Line > 0u ? FString::Format(" ({}:{})", Problem.File, Problem.Line) : FString::Format(" ({})", Problem.File);
+	}
+	const FString field = Problem.FieldPath.IsEmpty() ? FString() : FString::Format(" {}", Problem.FieldPath);
+	Context.Print(FString::Format("  {:<8} {:<8} {}{}{}: {}", code, GetSeverityName(Problem.Severity), unicode::ToDisplayText(Problem.Subject),
+		field, where, Problem.Message));
+	Context.PrintJson(CJsonObject().AddString("kind", "problem").AddString("code", Problem.Code != 0u ? code.View() : FStringView())
+		.AddString("severity", GetSeverityName(Problem.Severity)).AddString("subject", Problem.Subject).AddString("file", Problem.File)
+		.AddUInt("line", Problem.Line).AddUInt("column", Problem.Column).AddString("field", Problem.FieldPath).AddString("message", Problem.Message));
 }
 
 int32 CCommandletContext::Fail (int32 ExitCode, FStringView Message) const

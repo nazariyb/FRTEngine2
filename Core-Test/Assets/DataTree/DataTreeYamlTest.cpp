@@ -10,16 +10,19 @@
 #include <vector>
 
 #include "../BenchmarkBudget.h"
+#include "DataTableFixture.h"
 
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
+#include "Reflect/CanonicalEmitter.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeYaml.h"
 
 using namespace frt;
 using namespace frt::reflect;
+using frt::test::MakeDataTable;
 
 
 namespace
@@ -47,49 +50,6 @@ void ExpectPosition (const HDataNode& Node, uint32 Line, uint32 Column)
 {
 	EXPECT_EQ(Node.GetLine(), Line) << FString(Node.GetText()).CStr();
 	EXPECT_EQ(Node.GetColumn(), Column) << FString(Node.GetText()).CStr();
-}
-
-/**
- * A data table in §3.6's format exactly: $type, $rowType, $rowVersion, Defaults, then Rows as a keyed mapping sorted
- * by key, one field per line, some rows pinning `$id: $<16 hex>` (plain scalars), some with a `$note`, some with an
- * `$asset` reference in a flow map. About 200 bytes per row, as the spec's 5k-row (1 MB) measurement.
- */
-FString MakeDataTable (uint32 RowCount)
-{
-	FString text;
-	text.Reserve(RowCount * 220u + 256u);
-	text += "# Content/Data/Ammo.frt\n";
-	text += "$type: frt.DataTable\n";
-	text += "$rowType: Game.AmmoRow          # one reflected row struct per table\n";
-	text += "$rowVersion: 2\n";
-	text += "Defaults:                       # applied before every row\n";
-	text += "  Penetration: 0.25\n";
-	text += "  Rarity: Common\n";
-	text += "Rows:\n";
-	static constexpr const char* rarities[] = { "Common", "Rare", "Epic", "Legendary" };
-	for (uint32 i = 0u; i < RowCount; ++i)
-	{
-		text.AppendFormat("  Ammo{:05}:\n", i);
-		if (i % 10u == 3u)
-		{
-			text.AppendFormat("    $id: ${:016x}\n", 0x4c1f9e27a05d3b68ull ^ (static_cast<uint64>(i) * 0x9E3779B97F4A7C15ull));
-		}
-		if (i % 7u == 0u)
-		{
-			text.AppendFormat("    $note: \"Pellet damage, x{} pellets\"\n", i % 9u + 1u);
-		}
-		text.AppendFormat("    Damage: {}\n", 5u + i % 60u);
-		text.AppendFormat("    Penetration: {}.{}\n", i % 3u, i % 100u);
-		text.AppendFormat("    Range: {}\n", 100u + i % 900u);
-		text.AppendFormat("    Rarity: {}\n", rarities[i % 4u]);
-		text.AppendFormat("    DisplayName: \"Ammo type {}\"\n", i);
-		if (i % 4u == 1u)
-		{
-			text.AppendFormat("    Tracer: {{ $asset: {:032x}, path: /Project/FX/Tracer{}.frt }}\n",
-				(static_cast<uint64>(i) * 0x9E3779B97F4A7C15ull) | 1u, i % 16u);
-		}
-	}
-	return text;
 }
 
 struct SParseRate
@@ -678,6 +638,46 @@ TEST(DataTreeYamlTest, HostileInputNeverCrashesOrThrows)
 }
 
 
+// ---------------- The parse counter ----------------
+
+// GetYamlParseCount is what "this parses nothing" is checked against (the header routing and the tree cache of §5.5):
+// it counts every call, a failed one too, and nothing else that reads YAML-shaped text.
+TEST(DataTreeYamlTest, EveryParseYamlCallCountsOnceWhateverItsOutcome)
+{
+	const uint64 before = GetYamlParseCount();
+	CDataTree tree;
+	EXPECT_TRUE(ParseYaml("A: 1\n", tree));
+	EXPECT_EQ(GetYamlParseCount(), before + 1u);
+	EXPECT_FALSE(ParseYaml("A: [ unclosed\n", tree));
+	EXPECT_FALSE(ParseYaml("A: 1\nA: 2\n", tree));
+	EXPECT_TRUE(ParseYaml("", tree));
+	EXPECT_EQ(GetYamlParseCount(), before + 4u);
+
+	// Reading the binary form and copying a tree are not parses.
+	ASSERT_TRUE(ParseYaml("B: [ x, y ]\n", tree));
+	std::vector<uint8> bytes;
+	tree.Serialize(bytes);
+	CDataTree decoded;
+	EXPECT_TRUE(decoded.Deserialize(bytes));
+	const CDataTree copy = decoded;
+	EXPECT_TRUE(copy == tree);
+	EXPECT_EQ(GetYamlParseCount(), before + 5u);
+}
+
+// The canonical emitter reads its own output back before it hands it out; that is no read of input, so a document
+// writer's resave does not look like a parse of the document to a test that counts them.
+TEST(DataTreeYamlTest, TheEmittersReadBackOfItsOwnOutputIsNoCountedParse)
+{
+	CDataTree tree;
+	ASSERT_TRUE(ParseYaml("$type: Game.Data\nA: [ 1, 2 ]\nB: { c: x }\n", tree));
+	const uint64 before = GetYamlParseCount();
+	FString text;
+	ASSERT_TRUE(EmitCanonical(tree, SEmitPolicy{ .bVerifyRoundTrip = true }, text));
+	EXPECT_FALSE(text.IsEmpty());
+	EXPECT_EQ(GetYamlParseCount(), before);
+}
+
+
 // ---------------- Round trips ----------------
 
 TEST(DataTreeYamlTest, ParsedTreesRoundTripThroughTheBinaryForm)
@@ -732,11 +732,15 @@ TEST(DataTreeYamlTest, DataTableFormatParsesAsTheSpecDescribes)
 // §5.11: "YAML parse + gather, worker: 8 MB/s per thread (yaml-cpp, measured 8.5)". This measures parse + tree
 // building (no gather yet) of a 5k-row table - the best of three, or of up to eight while the machine is busy - and
 // prints it. Timings mean something in optimized builds only; Debug prints them without judging. Like the other
-// budget tests it fails only on a clear regression (half the rate) unless FRT_PERF_STRICT=1.
+// budget tests it fails only on a clear regression (half the rate) unless FRT_PERF_STRICT=1. Under FRT_PERF_JUDGE=0
+// (the nightly's relative check) it takes the plain best of three: retrying only when slow would give a slower build
+// more attempts, and so a better best, which hides the very difference that check compares.
 TEST(DataTreeYamlTest, FiveThousandRowTableParsesAtTheBudgetRate)
 {
+	namespace bench = frt::assets::bench;
 	constexpr bool bOptimized = !FRT_BUILD_DEBUG;
-	const bool bStrict = frt::assets::bench::IsPerfStrict();
+	const bool bStrict = bench::IsPerfStrict();
+	const bool bJudged = bench::IsPerfJudged();
 	const double slack = bStrict ? 1.0 : 2.0;
 	constexpr uint32 rows = 5000u;
 
@@ -744,7 +748,7 @@ TEST(DataTreeYamlTest, FiveThousandRowTableParsesAtTheBudgetRate)
 	SParseRate rate = MeasureParse(table, rows, bOptimized ? 3u : 1u);
 	if constexpr (bOptimized)
 	{
-		if (rate.MegabytesPerSecond * slack < 8.0)
+		if (bJudged && rate.MegabytesPerSecond * slack < 8.0)
 		{
 			const SParseRate retry = MeasureParse(table, rows, 5u, 8.0 / slack);
 			rate = retry.MegabytesPerSecond > rate.MegabytesPerSecond ? retry : rate;
@@ -755,7 +759,9 @@ TEST(DataTreeYamlTest, FiveThousandRowTableParsesAtTheBudgetRate)
 	RecordProperty("Bytes", static_cast<int>(table.Len()));
 	RecordProperty("Milliseconds", FString::Format("{:.2f}", rate.BestMilliseconds).CStr());
 	RecordProperty("MegabytesPerSecond", FString::Format("{:.2f}", rate.MegabytesPerSecond).CStr());
-	if (bOptimized)
+	bench::ReportFigure("yaml", "ParseRateMBps5k", rate.MegabytesPerSecond, "MB/s", bench::SBudget { 8.0, -1.0, 4.0, 4.0 }, true,
+		bench::EBetter::Higher);
+	if (bOptimized && bJudged)
 	{
 		EXPECT_GE(rate.MegabytesPerSecond * slack, 8.0) << (bStrict ? "the budget" : "half the budget");
 	}
@@ -775,6 +781,8 @@ TEST(DataTreeYamlTest, FiveThousandRowTableParsesAtTheBudgetRate)
 	RecordProperty("BinaryBytes", static_cast<int>(bytes.size()));
 	RecordProperty("SerializeMilliseconds", FString::Format("{:.2f}", serializeMs).CStr());
 	RecordProperty("DeserializeMilliseconds", FString::Format("{:.2f}", deserializeMs).CStr());
+	bench::ReportFigure("yaml", "TreeSerializeMs5k", serializeMs, "ms", bench::SBudget {}, false);
+	bench::ReportFigure("yaml", "TreeDeserializeMs5k", deserializeMs, "ms", bench::SBudget {}, false);
 }
 
 // The 50k-row table (about 10 MB): run on demand with --gtest_also_run_disabled_tests.
@@ -788,4 +796,6 @@ TEST(DataTreeYamlTest, DISABLED_FiftyThousandRowTableParseRate)
 	RecordProperty("Bytes", static_cast<int>(table.Len()));
 	RecordProperty("Milliseconds", FString::Format("{:.2f}", rate.BestMilliseconds).CStr());
 	RecordProperty("MegabytesPerSecond", FString::Format("{:.2f}", rate.MegabytesPerSecond).CStr());
+	frt::assets::bench::ReportFigure("yaml", "ParseRateMBps50k", rate.MegabytesPerSecond, "MB/s", frt::assets::bench::SBudget {}, false,
+		frt::assets::bench::EBetter::Higher);
 }

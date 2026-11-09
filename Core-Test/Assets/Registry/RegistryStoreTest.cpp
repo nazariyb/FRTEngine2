@@ -13,6 +13,8 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Jobs/WorkerPool.h"
+#include "Reflect/TypeRegistry.h"
+#include "TestCommon.h"
 #include "RegistryTestFixture.h"
 
 using namespace frt;
@@ -60,15 +62,15 @@ TEST(RegistryStoreTest, ACommitAddsFoldersFilesRecordsSubEntriesAndTags)
 	SRegistryDelta delta = MakeMountsDelta();
 	AddTexture(delta, "/Project/Textures/Rock.png", 512, 256);
 	delta.FileUpserts.push_back(MakeFile("/Project/Models/Hero.gltf"));
-	SRecordUpsert model = MakeRecord("/Project/Models/Hero.gltf", asset_types::Model, "Model.Gltf");
+	SRecordUpsert model = MakeRecord("/Project/Models/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	model.Tags.push_back(MakeIntTag("MeshCount", 2));
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", MakeSubId("mesh:Body"), asset_types::Mesh, ERecordFlags::None,
+	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", MakeSubId("mesh:Body"), reflect::core_types::Get().Mesh, ERecordFlags::None,
 		{ MakeIntTag("VertexCount", 300) } });
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Armature/Head", 0u, asset_types::Mesh, ERecordFlags::None, {} });
+	model.SubEntries.push_back(SSubEntryDecl { "mesh:Armature/Head", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
 	model.RuleLabels = { "Hero", "Characters" };
 	delta.RecordUpserts.push_back(std::move(model));
 	delta.FileUpserts.push_back(MakeFile("/Project/Input/Map.frtinputmap"));
-	SRecordUpsert map = MakeRecord("/Project/Input/Map.frtinputmap", asset_types::InputActionMap, "Input.Legacy");
+	SRecordUpsert map = MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
 	map.Tags.push_back(STagDecl { "Actions", STagValue::FromName("Jump") });
 	map.Tags.push_back(STagDecl { "Actions", STagValue::FromName("Fire") });
 	map.Flags = ERecordFlags::Primary;
@@ -87,7 +89,7 @@ TEST(RegistryStoreTest, ACommitAddsFoldersFilesRecordsSubEntriesAndTags)
 	const SRecordId rock = FindRecord(view, "/Project/Textures/Rock.png");
 	SAssetData data;
 	ASSERT_TRUE(view.GetRecord(rock, data));
-	EXPECT_EQ(data.Type, asset_types::Texture);
+	EXPECT_EQ(data.Type, reflect::core_types::Get().Texture);
 	EXPECT_EQ(data.MountPath, "/Project/Textures/Rock.png");
 	EXPECT_EQ(data.Name, "Rock");
 	EXPECT_EQ(data.Id.Guid, MakeProvisionalGuid("/Project/Textures/Rock.png"));
@@ -119,7 +121,7 @@ TEST(RegistryStoreTest, ACommitAddsFoldersFilesRecordsSubEntriesAndTags)
 	ASSERT_TRUE(view.GetRecord(body, data));
 	EXPECT_EQ(data.MountPath, "/Project/Models/Hero.gltf#mesh:Body");
 	EXPECT_EQ(data.Name, "mesh:Body");
-	EXPECT_EQ(data.Type, asset_types::Mesh);
+	EXPECT_EQ(data.Type, reflect::core_types::Get().Mesh);
 	EXPECT_EQ(view.Find(data.Id), body);
 	EXPECT_EQ(view.Find(data.Id64), body);
 	ASSERT_TRUE(view.GetTag(body, "VertexCount", width));
@@ -402,6 +404,37 @@ TEST(RegistryStoreTest, TwoFilesEqualUnderTheFoldMakeEdgesAndLookupsFailWithPath
 	EXPECT_EQ(GetDiagnostics(store.Live(), material2, Ref006).size(), 1u);
 }
 
+// The portable fold maps U+212A KELVIN SIGN to 'k' (§5.2), so a path holding it folds to an ASCII text: an ASCII
+// lookup (compared against the files' folded shadows) and a non-ASCII one (compared key by key) both find the record
+// whose path folds as theirs does, with REF006 for the other spelling. A letter whose fold is not ASCII matches no
+// ASCII lookup.
+TEST(RegistryStoreTest, LookupsFindAPathWhoseFoldIsAsciiInEitherSpelling)
+{
+	const FString kelvinPath = "/Project/T/\xE2\x84\xAAiln.png";
+	const FString etePath = "/Project/T/\xC3\xA9t\xC3\xA9.png";   // été
+	CRegistryStore store;
+	SRegistryDelta delta = MakeMountsDelta();
+	AddTexture(delta, kelvinPath, 1, 1);
+	AddTexture(delta, "/Project/T/Kettle.png", 2, 2);
+	AddTexture(delta, etePath, 3, 3);
+	store.Commit(std::move(delta));
+	const CRegistryView& view = store.Live();
+	ASSERT_EQ(view.GetRecordCount(), 3u);
+	ASSERT_TRUE(FindRecord(view, kelvinPath).IsValid());
+	ASSERT_TRUE(FindRecord(view, etePath).IsValid());
+	ASSERT_NE(FindRecord(view, kelvinPath), FindRecord(view, "/Project/T/Kettle.png"));
+
+	SDiagnostic notice;
+	EXPECT_EQ(view.FindByPath("/project/t/KILN.png", nullptr, &notice).value_or(SRecordId {}), FindRecord(view, kelvinPath));
+	EXPECT_EQ(notice.Code, Ref006);
+	EXPECT_EQ(view.FindByPath("/Project/T/\xE2\x84\xAA" "ettle.png", nullptr, &notice).value_or(SRecordId {}), FindRecord(view, "/Project/T/Kettle.png"));
+	EXPECT_EQ(notice.Code, Ref006);
+	EXPECT_EQ(view.FindByPath(kelvinPath, nullptr, &notice).value_or(SRecordId {}), FindRecord(view, kelvinPath));
+	EXPECT_EQ(notice.Code, 0u);
+	EXPECT_FALSE(view.FindByPath("/Project/T/ete.png").has_value());
+	EXPECT_EQ(view.FindByPath("/Project/T/\xC3\x89T\xC3\x89.png").value_or(SRecordId {}), FindRecord(view, etePath));   // ÉTÉ
+}
+
 TEST(RegistryStoreTest, ACaseSensitiveMountFindsFilesAndFoldersByteExact)
 {
 	// /Project on a case-sensitive volume: its FILES and FOLDERS indices compare bytes, so the OS's two files
@@ -542,7 +575,7 @@ TEST(RegistryStoreTest, ARecordKeepsOneEdgePerTargetSubAndFlags)
 	SRegistryDelta delta = MakeMountsDelta();
 	AddTexture(delta, "/Project/T/a.png");
 	delta.FileUpserts.push_back(MakeFile("/Project/M/m.frtmat.yml"));
-	SRecordUpsert material = MakeRecord("/Project/M/m.frtmat.yml", asset_types::Material, "Material.Legacy");
+	SRecordUpsert material = MakeRecord("/Project/M/m.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
 	material.Edges.push_back(MakePathEdge("/Project/T/a.png", EDepFlags::Build | EDepFlags::Path, "albedo.texture"));
 	material.Edges.push_back(MakePathEdge("/Project/T/a.png", EDepFlags::Build | EDepFlags::Path, "emissive.texture"));
 	material.Edges.push_back(MakePathEdge("/Project/T/a.png", EDepFlags::Hard, "preview"));
@@ -563,12 +596,12 @@ TEST(RegistryStoreTest, LabelledTargetsResolveToSubEntriesAndHashesInFolderNames
 	CRegistryStore store;
 	SRegistryDelta delta = MakeMountsDelta();
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
-	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", asset_types::Model, "Model.Gltf");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, asset_types::Mesh, ERecordFlags::None, {} });
+	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
 	delta.RecordUpserts.push_back(std::move(model));
 	AddTexture(delta, "/Project/C#/x.png");
 	delta.FileUpserts.push_back(MakeFile("/Project/User.frtmat.yml"));
-	SRecordUpsert user = MakeRecord("/Project/User.frtmat.yml", asset_types::Material, "Material.Legacy");
+	SRecordUpsert user = MakeRecord("/Project/User.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
 	user.Edges.push_back(MakePathEdge("/Project/Hero.gltf#mesh:Body"));
 	user.Edges.push_back(MakePathEdge("/Project/Hero.gltf#mesh:Missing"));
 	user.Edges.push_back(MakePathEdge("/Project/C#/x.png"));
@@ -647,8 +680,8 @@ TEST(RegistryStoreTest, ClosuresAndWhyReferencedFollowResolvedEdges)
 	AddTexture(delta, "/Project/T/a.png");
 	AddMaterial(delta, "/Project/M/m.frtmat.yml", { "/Project/T/a.png" });
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
-	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", asset_types::Model, "Model.Gltf");
-	model.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, asset_types::Material, ERecordFlags::None, {} });
+	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+	model.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
 	SEdgeDecl edge = MakePathEdge("/Project/M/m.frtmat.yml");
 	edge.FromSub = MakeSubId("material:Skin");
 	model.Edges.push_back(edge);
@@ -702,9 +735,9 @@ TEST(RegistryStoreTest, AFileAndItsSubEntriesAreOneNodeForEveryTraversal)
 	AddTexture(delta, "/Project/T/skin.png");
 	AddTexture(delta, "/Project/Hero.bin");   // stands in for a buffer with a record of its own
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
-	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", asset_types::Model, "Model.Gltf");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, asset_types::Mesh, ERecordFlags::None, {} });
-	model.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, asset_types::Material, ERecordFlags::None, {} });
+	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
+	model.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
 	model.Edges.push_back(MakePathEdge("/Project/Hero.bin", EDepFlags::Build | EDepFlags::Path, "buffers[0].uri"));
 	SEdgeDecl skinEdge = MakePathEdge("/Project/T/skin.png", EDepFlags::Hard);
 	skinEdge.FromSub = MakeSubId("material:Skin");
@@ -784,20 +817,20 @@ namespace
 {
 SRecordUpsert MakeHero (uint32 Variant, int64 Vertices)
 {
-	SRecordUpsert record = MakeRecord("/Project/Hero.gltf", asset_types::Model, "Model.Gltf");
+	SRecordUpsert record = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	record.RuleLabels = { "Hero", "Characters" };
 	record.Companions = { "/Project/Hero.bin" };
 	record.Edges.push_back(MakePathEdge("/Project/Hero.bin", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
 	record.Tags = { MakeIntTag("MeshCount", 2) };
-	record.SubEntries.push_back(SSubEntryDecl { FString::Format("mesh:Body{}", Variant), 0u, asset_types::Mesh, ERecordFlags::None,
+	record.SubEntries.push_back(SSubEntryDecl { FString::Format("mesh:Body{}", Variant), 0u, reflect::core_types::Get().Mesh, ERecordFlags::None,
 		{ MakeIntTag("VertexCount", Vertices) } });
-	record.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, asset_types::Material, ERecordFlags::None, {} });
+	record.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
 	return record;
 }
 
 SRecordUpsert MakeInputMap (std::initializer_list<FStringView> Actions)
 {
-	SRecordUpsert record = MakeRecord("/Project/Input/Map.frtinputmap", asset_types::InputActionMap, "Input.Legacy");
+	SRecordUpsert record = MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
 	for (const FStringView action : Actions)
 	{
 		record.Tags.push_back(STagDecl { "Actions", STagValue::FromName(action) });
@@ -820,8 +853,8 @@ struct SPoolSizes
 SPoolSizes GetPoolSizes (const CRegistryView& View)
 {
 	const SRegistryTables& tables = GetTables(View);
-	return SPoolSizes { tables.SubEntries.Owner.Size(), tables.Types[asset_types::Mesh].Records.Size(), tables.Labels.Size(),
-		tables.Companions.Size(), tables.Paths.Size(), tables.Types[asset_types::InputActionMap].Columns[0].Multi.Size() };
+	return SPoolSizes { tables.SubEntries.Owner.Size(), tables.Types[reflect::core_types::Get().Mesh].Records.Size(), tables.Labels.Size(),
+		tables.Companions.Size(), tables.Paths.Size(), tables.Types[reflect::core_types::Get().InputActionMap].Columns[0].Multi.Size() };
 }
 }
 
@@ -902,7 +935,7 @@ TEST(RegistryStoreTest, ACompactionReclaimsDeadRowsAndPoolsAndRenumbersSubEntrie
 	EXPECT_EQ(view.GetRevision(), held->GetRevision() + 1u);
 	EXPECT_FALSE(view.IsValid(oldBody));
 	EXPECT_EQ(GetPoolSizes(view), (SPoolSizes { 2u, 1u, 2u, 1u, initial.Paths, 2u }));
-	EXPECT_EQ(GetTables(view).Types[asset_types::Texture].Records.Size(), 0u);
+	EXPECT_EQ(GetTables(view).Types[reflect::core_types::Get().Texture].Records.Size(), 0u);
 	EXPECT_EQ(GetTables(view).GarbagePoolItems, 0u);
 
 	const SRecordId body = FindRecord(view, "/Project/Hero.gltf#mesh:Body10");
@@ -936,10 +969,10 @@ TEST(RegistryStoreTest, EnoughDeadRowsMakeACompactionDueAndCommitsNeverRunIt)
 	// 64 sub-entries under new labels 70 times: some 4500 dead SUBENTRY rows and as many dead mesh rows.
 	for (uint32 round = 0u; round < 70u && !store.NeedsCompaction(); ++round)
 	{
-		SRecordUpsert model = MakeRecord("/Project/Big.gltf", asset_types::Model, "Model.Gltf");
+		SRecordUpsert model = MakeRecord("/Project/Big.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 		for (uint32 i = 0u; i < 64u; ++i)
 		{
-			model.SubEntries.push_back(SSubEntryDecl { FString::Format("mesh:R{}_{}", round, i), 0u, asset_types::Mesh, ERecordFlags::None, {} });
+			model.SubEntries.push_back(SSubEntryDecl { FString::Format("mesh:R{}_{}", round, i), 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
 		}
 		SRegistryDelta change;
 		change.RecordUpserts.push_back(std::move(model));
@@ -966,7 +999,7 @@ TEST(RegistryStoreTest, CompanionsAreClassifiedInEitherCommitOrder)
 {
 	const auto modelWith = [] (std::initializer_list<FStringView> Companions)
 	{
-		SRecordUpsert model = MakeRecord("/Project/Hero.gltf", asset_types::Model, "Model.Gltf");
+		SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 		for (const FStringView companion : Companions)
 		{
 			model.Companions.push_back(FString(companion));
@@ -1028,7 +1061,7 @@ TEST(RegistryStoreTest, EdgesToCompanionsAreSatisfiedInEitherCommitOrder)
 {
 	const auto model = [] (bool bNamesCompanion)
 	{
-		SRecordUpsert record = MakeRecord("/Project/Hero.gltf", asset_types::Model, "Model.Gltf");
+		SRecordUpsert record = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 		record.Edges = { MakePathEdge("/Project/hero.BIN", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers.0.uri") };
 		if (bNamesCompanion)
 		{
@@ -1204,8 +1237,8 @@ TEST(RegistryStoreTest, ProblemListsAreReplacedPerSubjectAndSource)
 	// A sub-entry's problems ("file#label") count for its record.
 	SRegistryDelta sub;
 	sub.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
-	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", asset_types::Model, "Model.Gltf");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, asset_types::Mesh, ERecordFlags::None, {} });
+	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
 	sub.RecordUpserts.push_back(std::move(model));
 	sub.Problems.push_back(SProblemsSet { "/Project/Hero.gltf#mesh:Body", EProblemSource::Analyze, { analyze } });
 	store.Commit(std::move(sub));
@@ -1289,8 +1322,8 @@ TEST(RegistryStoreTest, AProblemOnlyDeltaChangesTheRecordWhoseCountItChanges)
 	SRegistryDelta delta = MakeMountsDelta();
 	AddTexture(delta, "/Project/T/a.png");
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
-	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", asset_types::Model, "Model.Gltf");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, asset_types::Mesh, ERecordFlags::None, {} });
+	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
 	delta.RecordUpserts.push_back(std::move(model));
 	store.Commit(std::move(delta));
 	const auto changesSince = [&] (uint64 Revision)
@@ -1352,8 +1385,8 @@ TEST(RegistryStoreTest, ContractViolationsAreSkippedAndReported)
 	record.Tags.push_back(MakeIntTag("Width", 4));
 	record.Tags.push_back(MakeIntTag("Depth", 4));                     // not a key of frt.Texture
 	record.Tags.push_back(STagDecl { "Height", STagValue::FromBool(true) });   // wrong type
-	record.SubEntries.push_back(SSubEntryDecl { "image:a", 0u, asset_types::Texture, ERecordFlags::None, {} });
-	record.SubEntries.push_back(SSubEntryDecl { "image:a", 0u, asset_types::Texture, ERecordFlags::None, {} });   // same SubId
+	record.SubEntries.push_back(SSubEntryDecl { "image:a", 0u, reflect::core_types::Get().Texture, ERecordFlags::None, {} });
+	record.SubEntries.push_back(SSubEntryDecl { "image:a", 0u, reflect::core_types::Get().Texture, ERecordFlags::None, {} });   // same SubId
 	SEdgeDecl fromNowhere = MakePathEdge("/Project/b.png");
 	fromNowhere.FromSub = 12345u;
 	record.Edges.push_back(fromNowhere);
@@ -1448,9 +1481,9 @@ TEST(RegistryStoreTest, AnExportedImageAdoptedByAFreshStoreDumpsIdentically)
 	AddMaterial(delta, "/Plugin.Trees/Oak.frtmat.yml", { "/Project/T/Rock.png" });
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.bin", 5u, EFileClass::Unclaimed));
-	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", asset_types::Model, "Model.Gltf");
+	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	model.Companions.push_back("/Project/Hero.bin");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, asset_types::Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 9) } });
+	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 9) } });
 	model.RuleLabels = { "Hero" };
 	model.AnalyzeStamp = 0x1234u;
 	delta.RecordUpserts.push_back(std::move(model));
@@ -1499,13 +1532,13 @@ SRegistryDelta MakeRichContent ()
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.gltf"));
 	delta.FileUpserts.push_back(MakeFile("/Project/Hero.bin", 5u, EFileClass::Unclaimed));
 	delta.FileUpserts.push_back(MakeFile("/Project/notes.txt", 7u, EFileClass::Unclaimed));
-	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", asset_types::Model, "Model.Gltf");
+	SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
 	model.Companions.push_back("/Project/Hero.bin");
 	model.RuleLabels = { "Hero", "Characters" };
 	model.AnalyzeStamp = 0x1234u;
 	model.Tags = { MakeIntTag("MeshCount", 1) };
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, asset_types::Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 9) } });
-	model.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, asset_types::Material, ERecordFlags::None, {} });
+	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 9) } });
+	model.SubEntries.push_back(SSubEntryDecl { "material:Skin", 0u, reflect::core_types::Get().Material, ERecordFlags::None, {} });
 	model.Edges.push_back(MakePathEdge("/Project/Hero.bin", EDepFlags::Build | EDepFlags::Path | EDepFlags::Declared, "buffers[0].uri"));
 	SEdgeDecl skin = MakePathEdge("/Project/M/m.frtmat.yml", EDepFlags::Hard, "materials[0]");
 	skin.FromSub = MakeSubId("material:Skin");
@@ -1520,13 +1553,13 @@ SRegistryDelta MakeRichContent ()
 	model.Edges.push_back(missingId);
 	delta.RecordUpserts.push_back(std::move(model));
 	delta.FileUpserts.push_back(MakeFile("/Project/Input/Map.frtinputmap"));
-	SRecordUpsert map = MakeRecord("/Project/Input/Map.frtinputmap", asset_types::InputActionMap, "Input.Legacy");
+	SRecordUpsert map = MakeRecord("/Project/Input/Map.frtinputmap", reflect::core_types::Get().InputActionMap, "Input.Legacy");
 	map.Tags = { STagDecl { "Actions", STagValue::FromName("Jump") }, STagDecl { "Actions", STagValue::FromName("Fire") } };
 	map.Flags = ERecordFlags::Primary;
 	map.PrimaryName = "Map";
 	delta.RecordUpserts.push_back(std::move(map));
 	delta.FileUpserts.push_back(MakeFile("/Project/Future.frt"));
-	SRecordUpsert future = MakeRecord("/Project/Future.frt", asset_types::Raw, "Document");
+	SRecordUpsert future = MakeRecord("/Project/Future.frt", reflect::core_types::Get().Raw, "Document");
 	future.ImportStatus = EImportStatus::ImporterUnavailable;
 	delta.RecordUpserts.push_back(std::move(future));
 	delta.RuleFileUpserts.push_back(SRuleFileUpsert { "Project", "", 11u });
@@ -1614,8 +1647,8 @@ TEST(RegistryStoreTest, AFreshStoreAdoptsAnImageInBulkWithTheReplaysResult)
 		SRegistryDelta delta;
 		AddTexture(delta, "/Project/T/gone.png");
 		AddTexture(delta, "/Project/Nowhere.png");
-		SRecordUpsert model = MakeRecord("/Project/Hero.gltf", asset_types::Model, "Model.Gltf");
-		model.SubEntries.push_back(SSubEntryDecl { "mesh:Head", 0u, asset_types::Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 3) } });
+		SRecordUpsert model = MakeRecord("/Project/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+		model.SubEntries.push_back(SSubEntryDecl { "mesh:Head", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 3) } });
 		delta.RecordUpserts.push_back(std::move(model));
 		delta.FolderRemoves.push_back("/Project/T/Deep");
 		Store.Commit(std::move(delta));
@@ -1633,11 +1666,17 @@ TEST(RegistryStoreTest, ABulkAdoptionOnAPoolBuildsTheStoreOneThreadBuilds)
 {
 	// The bulk path rebuilds the file order, the FILES indices, the stems, the CSR, the record indices, the
 	// target keys and (in chunks of target pages) the targets' resolution on the pool at once: the store is the
-	// one a single thread builds. 12k generated assets give several chunks of each.
+	// one a single thread builds. 12k generated assets give several chunks of each, with rows of a reflected row type
+	// (Bench.Row) and data assets of a deferred type (Bench.Weapon, with name edges into the rows).
+	FRT_TEST_MEMORY_POOL();
+	const query_bench::CBenchTypes types;
+	ASSERT_TRUE(types.IsRegistered());
 	CRegistryStore original;
 	query_bench::SGeneratorSpec spec;
 	spec.Assets = 12000u;
-	query_bench::Generate(original, spec);
+	spec.Rows = 5000u;
+	spec.DataAssets = 120u;
+	ASSERT_TRUE(query_bench::Generate(original, spec).bRealRows);
 	jobs::SWorkerPoolDesc desc;
 	desc.ThreadCount = 4u;
 	desc.Name = "Adopt Pool Test";
@@ -1707,9 +1746,9 @@ TEST(RegistryStoreTest, AnImageWhoseSubEntryRangesDoNotTileItsSubEntriesIsReplay
 	// gives it to both) goes to the replay, and the answers are the replay's.
 	SRegistryDelta content = MakeRichContent();
 	content.FileUpserts.push_back(MakeFile("/Project/Villain.gltf"));
-	SRecordUpsert villain = MakeRecord("/Project/Villain.gltf", asset_types::Model, "Model.Gltf");
-	villain.SubEntries.push_back(SSubEntryDecl { "mesh:Cape", 0u, asset_types::Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 5) } });
-	villain.SubEntries.push_back(SSubEntryDecl { "mesh:Hood", 0u, asset_types::Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 7) } });
+	SRecordUpsert villain = MakeRecord("/Project/Villain.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+	villain.SubEntries.push_back(SSubEntryDecl { "mesh:Cape", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 5) } });
+	villain.SubEntries.push_back(SSubEntryDecl { "mesh:Hood", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, { MakeIntTag("VertexCount", 7) } });
 	content.RecordUpserts.push_back(std::move(villain));
 	CRegistryStore original;
 	original.Commit(std::move(content));
@@ -1776,7 +1815,7 @@ TEST(RegistryStoreTest, EdgesByIdResolveInEitherOrderAndLeaveAnImageByPath)
 	CRegistryStore store;
 	SRegistryDelta first = MakeMountsDelta();
 	first.FileUpserts.push_back(MakeFile("/Project/User.frtmat.yml"));
-	SRecordUpsert user = MakeRecord("/Project/User.frtmat.yml", asset_types::Material, "Material.Legacy");
+	SRecordUpsert user = MakeRecord("/Project/User.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
 	SEdgeDecl byId;
 	byId.Target = body;
 	byId.Flags = EDepFlags::Hard | EDepFlags::Declared;
@@ -1791,8 +1830,8 @@ TEST(RegistryStoreTest, EdgesByIdResolveInEitherOrderAndLeaveAnImageByPath)
 
 	SRegistryDelta second;
 	second.FileUpserts.push_back(MakeFile("/Engine/Hero.gltf"));
-	SRecordUpsert model = MakeRecord("/Engine/Hero.gltf", asset_types::Model, "Model.Gltf");
-	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, asset_types::Mesh, ERecordFlags::None, {} });
+	SRecordUpsert model = MakeRecord("/Engine/Hero.gltf", reflect::core_types::Get().Model, "Model.Gltf");
+	model.SubEntries.push_back(SSubEntryDecl { "mesh:Body", 0u, reflect::core_types::Get().Mesh, ERecordFlags::None, {} });
 	second.RecordUpserts.push_back(std::move(model));
 	store.Commit(std::move(second));
 	const CRegistryView& view = store.Live();
@@ -1836,7 +1875,7 @@ TEST(RegistryStoreTest, AnImageRecordOfAnUnknownTypeIsKeptSchemalessWithStaleTag
 	adopted.AdoptImage(std::move(image), 1u);
 	SAssetData data;
 	ASSERT_TRUE(adopted.Live().GetRecord(FindRecord(adopted.Live(), "/Project/a.png"), data));
-	EXPECT_EQ(data.Type, asset_types::Unknown);
+	EXPECT_EQ(data.Type, reflect::core_types::Get().Unknown);
 	EXPECT_TRUE(HasAllFlags(data.Flags, ERecordFlags::Schemaless | ERecordFlags::StaleTags));
 	STagValue value;
 	EXPECT_FALSE(adopted.Live().GetTag(data.Record, "Width", value));

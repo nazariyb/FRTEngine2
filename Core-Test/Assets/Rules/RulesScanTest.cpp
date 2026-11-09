@@ -251,8 +251,9 @@ TEST(RulesScan, TheCommittedEngineAndTemplateRulesRaiseNoRule001AndNoRule002)
 
 TEST(RulesScan, AFolderRuleEditReevaluatesAThousandFilesWithinTheBudget)
 {
+	namespace bench = frt::assets::bench;
 	constexpr bool bOptimized = !FRT_BUILD_DEBUG;
-	const bool bStrict = frt::assets::bench::IsPerfStrict();
+	const bool bStrict = bench::IsPerfStrict();
 	const double slack = bStrict ? 1.0 : 2.0;
 
 	CRulesTree tree("Budget");
@@ -326,7 +327,9 @@ TEST(RulesScan, AFolderRuleEditReevaluatesAThousandFilesWithinTheBudget)
 		bestWithProvenance);
 	RecordProperty("FolderEditMilliseconds", FString::Format("{:.3f}", best).CStr());
 	RecordProperty("FolderEditWithProvenanceMilliseconds", FString::Format("{:.3f}", bestWithProvenance).CStr());
-	if (bOptimized)
+	bench::ReportFigure("rules", "FolderRuleReevaluate1kMs", best, "ms", bench::SBudget { 2.0, -1.0, 4.0, 4.0 }, true);
+	bench::ReportFigure("rules", "FolderRuleReevaluate1kProvenanceMs", bestWithProvenance, "ms", bench::SBudget {}, false);
+	if (bOptimized && bench::IsPerfJudged())
 	{
 		EXPECT_LE(best, 2.0 * slack) << (bStrict ? "the budget" : "twice the budget");
 	}

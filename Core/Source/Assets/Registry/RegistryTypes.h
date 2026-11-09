@@ -9,6 +9,7 @@
 #include "Enum.h"
 #include "Assets/AssetId.h"
 #include "Containers/String.h"
+#include "Reflect/TypeDesc.h"
 
 
 /**
@@ -24,18 +25,29 @@
  * uses them, so the spellings never drift. The flag enums have one name per bit (no None entry): print a
  * combination bit by bit.
  */
-namespace frt::reflect
-{
-// A runtime type index. M3 numbers the asset types by hand (Assets/AssetTypes.h); M5's reflection keeps the
-// name and replaces only this definition. Never written to disk as such: snapshots store type names and
-// remap them at load (§5.2, §5.3).
-using TypeId = uint16;
-inline constexpr TypeId InvalidTypeId = 0xFFFFu;
-}
-
-
 namespace frt::assets
 {
+/**
+ * An asset type's runtime index in CAssetTypeRegistry (design §6.2): how an asset loads, the ASSETS.AssetType column.
+ * Distinct from reflect::TypeId (Reflect/TypeDesc.h: what its data looks like, ASSETS.Type) so the two id spaces
+ * cannot be mixed up. Never persisted as a number: snapshots and journals store asset-type names (§5.3). Core registers
+ * its asset types in this order at start-up (decision 9), so these values are fixed; a game's asset types follow them.
+ */
+enum class EAssetTypeIndex : uint16
+{
+	Unknown = 0u,          // frt.Unknown
+	Raw = 1u,              // frt.Raw
+	Texture = 2u,          // frt.Texture
+	Model = 3u,            // frt.Model
+	Mesh = 4u,             // frt.Mesh
+	Material = 5u,         // frt.Material
+	InputActionMap = 6u,   // frt.InputActionMap (primary, alias InputMap)
+	InputAction = 7u,      // frt.InputAction
+	DataAsset = 8u,        // frt.DataAsset: every reflected type of role DataAsset no asset type names as DocumentType
+	DataTable = 9u,        // frt.DataTable (primary, alias DataTable)
+	Invalid = 0xFFFFu,
+};
+
 /**
  * A mount's index in this process: 0 = /Engine, 1 = /Project, then /Plugin.<Name> from 2 in
  * SStringLessIgnoreCase order of Name (ties broken by byte order). Assigned at each start-up, never
@@ -74,14 +86,18 @@ enum class ERecordFlags : uint16
 {
 	None = 0, Primary = 1 << 0, HasProblems = 1 << 1, StaleTags = 1 << 2, LoadedThroughRedirect = 1 << 3,
 	Unsaved = 1 << 4 /* editor overlay */, EditorOnly = 1 << 5, PinnedId = 1 << 6, Schemaless = 1 << 7,
-	LegacyReferences = 1 << 8, Aliased = 1 << 9, TypeExcluded = 1 << 10
+	LegacyReferences = 1 << 8, Aliased = 1 << 9, TypeExcluded = 1 << 10,
+	// M5: the record's computed tags wait for the main-thread step after the commit (a type that is not
+	// bWorkerConstructible); its computed columns are absent meanwhile, never stale. Never persisted: a snapshot stores
+	// such a record StaleTags.
+	TagsPending = 1 << 11
 };
 FRT_DECLARE_FLAG_ENUM(ERecordFlags)
 
 enum class ETagType : uint8 { None, Int64, Double, Bool, Name, String, Enum, AssetRef, RowRef };
 enum class ETagFlags : uint16
 {
-	None = 0, CookToRuntime = 1 << 1, MultiValue = 1 << 2, Hidden = 1 << 3,
+	None = 0, CookTag = 1 << 1 /* ships in the cooked registry */, MultiValue = 1 << 2, Hidden = 1 << 3,
 	AfterBuild = 1 << 4 /* known only once built: MeanColor, VertexCount */, EditorOnly = 1 << 5
 };
 FRT_DECLARE_FLAG_ENUM(ETagFlags)
@@ -526,7 +542,8 @@ FRT_DECLARE_ENUM_REFLECTION(
 	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, Schemaless),
 	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, LegacyReferences),
 	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, Aliased),
-	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, TypeExcluded));
+	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, TypeExcluded),
+	FRT_ENUM_ENTRY(frt::assets::ERecordFlags, TagsPending));
 
 FRT_DECLARE_ENUM_REFLECTION(
 	frt::assets::ETagType,
@@ -543,7 +560,7 @@ FRT_DECLARE_ENUM_REFLECTION(
 // One entry per bit (no None).
 FRT_DECLARE_ENUM_REFLECTION(
 	frt::assets::ETagFlags,
-	FRT_ENUM_ENTRY(frt::assets::ETagFlags, CookToRuntime),
+	FRT_ENUM_ENTRY(frt::assets::ETagFlags, CookTag),
 	FRT_ENUM_ENTRY(frt::assets::ETagFlags, MultiValue),
 	FRT_ENUM_ENTRY(frt::assets::ETagFlags, Hidden),
 	FRT_ENUM_ENTRY(frt::assets::ETagFlags, AfterBuild),
