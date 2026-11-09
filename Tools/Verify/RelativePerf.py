@@ -14,7 +14,8 @@ Local/Design/Verify/Relative-Perf-Checks.md (not tracked).
     python -I Tools/Verify/RelativePerf.py [--perf-ref=<commit>] [--main=<ref>] [--cpus=auto|all|<mask>|<list>]
                                            [--filter=<gtest filter>] [--tip-exe=<exe>] [--ref-exe=<exe>]
                                            [--no-build-tip] [--lock-held] [--out=<dir>] [--aa] [--plan]
-    python -I Tools/Verify/RelativePerf.py --rejudge=<results.json>
+                                           [--perf-accept=<pattern>[,<pattern>...]]...
+    python -I Tools/Verify/RelativePerf.py --rejudge=<results.json> [--perf-accept=<pattern>[,<pattern>...]]...
 
   --perf-ref=<c>  the reference commit (default: on a branch, its merge-base with --main; on main, or a branch with
                   no commit of its own, the first parent HEAD^1 - main before its last merge - or HEAD itself when
@@ -36,6 +37,14 @@ Local/Design/Verify/Relative-Perf-Checks.md (not tracked).
                   writes <out>/noise.json, each figure's noise floor, to merge into Tools/Verify/RelativePerfNoise.json
   --plan          print the reference, the CPU set and the tests, and exit 0
   --rejudge=<f>   judge a results.json again with this driver's constants, run nothing
+  --perf-accept=<p>  let a figure the branch is knowingly slower in through: <pattern>[,<pattern>...], also given
+                  several times; a pattern matches a figure when fnmatch (case-sensitive) matches its bare name or
+                  <Suite>.<Test>.<Figure>, the test with or without its DISABLED_ prefix. A gated figure's SLOWER
+                  verdict it matches becomes 'accepted', which fails nothing; every other verdict, a tip failure and
+                  "not judged" stay as they are. The summary adds '<n> accepted (<Figure> +x%, ...)' and
+                  'unused --perf-accept <pattern>' for each pattern that matched no SLOWER figure (a stale accept).
+                  results.json records the patterns and --rejudge uses them, or the ones it is given (--perf-accept=
+                  for none). The accepted figures belong in the merge message.
 
 The reference build lives in one reusable detached worktree, <main checkout>/Local/PerfRef/Tree (Local/ is not
 tracked), shared by every worktree of the repository and guarded by Local/PerfRef/Run.lock. It is checked out at the
@@ -94,15 +103,17 @@ file-bound figures, sub-microsecond figures); extreme 35% with 3/4 agreeing (Wor
 rate 10%; memory 10% (deterministic, and also held by its guard in every run). A figure is gated when the tip reports it
 judged with a spec, revision or guard; every other figure is reported, its verdict in parentheses.
 
-Exit code 0: judged, no confirmed slowdown of a gated figure and no tip test failure; 1: a gated figure SLOWER (also
-when the deadline then cut the plan short), or a tip test failed, crashed or timed out; 2: not judged (no reference, a
-failed build, no figures, a locked reference tree past its wait, a busy machine, the deadline, a gated figure renamed
-beyond pairing, a bad CPU set, a usage error, any unexpected error). The last line of standard output is the one-line
-summary Verify shows; when the reference is the tip's own HEAD it says why. Windows, standard library only.
+Exit code 0: judged, no confirmed slowdown of a gated figure that --perf-accept does not accept, and no tip test
+failure; 1: a gated figure SLOWER and not accepted (also when the deadline then cut the plan short), or a tip test
+failed, crashed or timed out; 2: not judged (no reference, a failed build, no figures, a locked reference tree past
+its wait, a busy machine, the deadline, a gated figure renamed beyond pairing, a bad CPU set, a usage error, any
+unexpected error), whatever --perf-accept accepts. The last line of standard output is the one-line summary Verify
+shows; when the reference is the tip's own HEAD it says why. Windows, standard library only.
 """
 import argparse
 import ctypes
 import datetime
+import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -597,9 +608,36 @@ def figure_pairs(entry, name, ref_name=None, quiet_only=False):
 # ---------------------------------------------------------------------------------------------------------
 # Judging the results (pure: --rejudge runs only this)
 
-SEVERITY = {'SLOWER': 0, 'tip failed': 0, 'slower?': 1, '(SLOWER)': 2, '(slower?)': 3, 'no reference': 4, 'faster': 5,
-            'faster (unconfirmed)': 6, '(faster)': 7, '(faster (unconfirmed))': 7, 'new': 8, 'gone': 8, 'no data': 9,
-            '(no data)': 9, 'ok': 10, '(ok)': 11}
+SEVERITY = {'SLOWER': 0, 'tip failed': 0, 'accepted': 1, 'slower?': 2, '(SLOWER)': 3, '(slower?)': 4, 'no reference': 5,
+            'faster': 6, 'faster (unconfirmed)': 7, '(faster)': 8, '(faster (unconfirmed))': 8, 'new': 9, 'gone': 9,
+            'no data': 10, '(no data)': 10, 'ok': 11, '(ok)': 12}
+
+
+def parse_accept(values):
+    """The patterns of --perf-accept, given any number of times, each <pattern>[,<pattern>...]: a list without empty
+    ones, or None when the option was not given at all (--perf-accept= gives [], none)."""
+    if values is None:
+        return None
+    patterns = []
+    for value in values:
+        for pattern in value.split(','):
+            if pattern.strip() and pattern.strip() not in patterns:
+                patterns.append(pattern.strip())
+    return patterns
+
+
+def accept_matches(pattern, test, name):
+    """Whether a --perf-accept pattern names figure Name of Test (Suite.Test): fnmatch, case-sensitive, on the bare
+    figure name or on Suite.Test.Figure, the test written with or without its DISABLED_ prefix."""
+    suite, _, case = test.partition('.')
+    shown = case[len('DISABLED_'):] if case.startswith('DISABLED_') else case
+    return any(fnmatch.fnmatchcase(text, pattern) for text in (name, f'{suite}.{case}.{name}', f'{suite}.{shown}.{name}'))
+
+
+def accept_patterns(results, accept=None):
+    """The --perf-accept patterns a judgement uses: Accept when given (--rejudge's override), else those results.json
+    recorded (none in results from before the option)."""
+    return list(results.get('accept') or []) if accept is None else list(accept)
 
 
 def target_status(meta, value):
@@ -627,9 +665,11 @@ def renamed_figures(entry, ref_names):
     return {}, [f'{entry.get("name", "?")}: {", ".join(gained)} gained, {", ".join(gone)} lost']
 
 
-def evaluate(results, noise=None):
-    """(figure rows, test problems, exit code, summary line) of a results dict."""
+def evaluate(results, noise=None, accept=None):
+    """(figure rows, test problems, exit code, summary line) of a results dict. Accept: the --perf-accept patterns
+    (default: those the results recorded); a gated figure's SLOWER verdict they match becomes 'accepted'."""
     noise = noise or {}
+    patterns = accept_patterns(results, accept)
     rows, failures, broken, unpaired = [], [], [], []
     gone_gated = []          # (test, figure) of gated figures the tip no longer reports
     renamed_tests = []
@@ -705,8 +745,17 @@ def evaluate(results, noise=None):
     new_gated = {r['name'] for r in rows if r['verdict'] == 'new' and r['gated']}
     unpaired += [f'{test}: {name} gone, reported as new elsewhere' for test, name in gone_gated
                  if results['tests'].get(test, {}).get('side') == 'gone' and name in new_gated]
-    rows.sort(key=lambda r: (SEVERITY.get(r['verdict'], 10), r['test'], r['name']))
+    # --perf-accept: a gated figure the branch is knowingly slower in. Only SLOWER becomes accepted; every other verdict,
+    # a reported figure's (SLOWER) among them, stays as it is.
+    used = set()
+    for r in rows:
+        hits = [p for p in patterns if accept_matches(p, r['test'], r['name'])] if r['verdict'] == 'SLOWER' else []
+        if hits:
+            r['verdict'], r['reason'] = 'accepted', f'--perf-accept {hits[0]}'
+            used.update(hits)
+    rows.sort(key=lambda r: (SEVERITY.get(r['verdict'], 11), r['test'], r['name']))
     slower = [r for r in rows if r['verdict'] == 'SLOWER']
+    accepted = [r for r in rows if r['verdict'] == 'accepted']
     warned = [r for r in rows if r['verdict'] == 'slower?']
     faster = [r for r in rows if r['verdict'].strip('()').startswith('faster') and r['gated']]
     judged_rows = [r for r in rows if r['n'] > 0]
@@ -732,6 +781,10 @@ def evaluate(results, noise=None):
         parts.append(f'{len(failures)} tip test(s) failed ({failures[0]})')
     names = ', '.join(f'{r["name"]} {100.0 * (r["ratio"] - 1.0):+.0f}%' for r in slower[:3])
     parts.append(f'{len(slower)} slower' + (f' ({names}{", ..." if len(slower) > 3 else ""})' if slower else ''))
+    if patterns:
+        names = ', '.join(f'{r["name"]} {100.0 * (r["ratio"] - 1.0):+.0f}%' for r in accepted[:3])
+        parts.append(f'{len(accepted)} accepted' + (f' ({names}{", ..." if len(accepted) > 3 else ""})' if accepted else ''))
+        parts += [f'unused --perf-accept {p}' for p in patterns if p not in used]
     parts.append(f'{len(warned)} warned')
     parts.append(f'{len(faster)} faster')
     if not_judged:
@@ -1729,8 +1782,8 @@ def load_verify():
     return module
 
 
-def print_results(results, noise, say=print, out_dir=None):
-    rows, problems, code, summary = evaluate(results, noise)
+def print_results(results, noise, say=print, out_dir=None, accept=None):
+    rows, problems, code, summary = evaluate(results, noise, accept)
     lines = format_table(rows)
     reference, tip = results.get('reference', {}), results.get('tip', {})
     header = [f'[perf] tip {tip.get("describe", "?")}  vs  ref {reference.get("short", "?")} ({reference.get("why", "?")})',
@@ -1739,6 +1792,10 @@ def print_results(results, noise, say=print, out_dir=None):
               f'[perf] {len(results["tests"])} tests, {len(rows)} figures ({sum(1 for r in rows if r["gated"])} gated); '
               f'{sum(len(t["pairs"]) for t in results["tests"].values())} pairs ({results.get("discarded", 0)} run again) in '
               f'{(results.get("measure_seconds") or 0) / 60:.1f} min (+ builds {(results.get("build_seconds") or 0) / 60:.1f} min)']
+    patterns = accept_patterns(results, accept)
+    if patterns or accept is not None:
+        header.append('[perf] --perf-accept: ' + (', '.join(patterns) or 'none') +
+                      (f' (instead of the recorded {", ".join(results.get("accept") or []) or "none"})' if accept is not None else ''))
     text = header + lines + [f'[perf] problem: {p}' for p in problems]
     for line in text:
         say(line)
@@ -1763,14 +1820,16 @@ def main(argv=None):
     parser.add_argument('--aa', action='store_true')
     parser.add_argument('--plan', action='store_true')
     parser.add_argument('--rejudge', metavar='RESULTS_JSON')
+    parser.add_argument('--perf-accept', metavar='PATTERNS', action='append')
     options = parser.parse_args(argv)
+    accept = parse_accept(options.perf_accept)
     noise = load_noise()
 
     locks = []
     try:
         if options.rejudge:
             results = json.loads(Path(options.rejudge).read_text(encoding='utf-8'))
-            _, code, summary = print_results(results, noise)
+            _, code, summary = print_results(results, noise, accept=accept)
             print(summary)
             return code
         verify = load_verify()
@@ -1800,6 +1859,8 @@ def main(argv=None):
         print(f'[perf] tip {tip_describe}: {tip_exe}')
         print(f'[perf] ref {ref_sha[:10]} ({why})')
         print(f'[perf] CPU set {cpus}; output {out}')
+        if accept:
+            print(f'[perf] --perf-accept: {", ".join(accept)} (a SLOWER verdict these match is accepted)')
         table = process_list()
         exe_names = {p: name for p, _, name in table}
         above = [exe_names.get(p, '?') for p in ancestors(table, os.getpid())]
@@ -1919,6 +1980,7 @@ def main(argv=None):
         names = {}
         about = dict(reference={'sha': ref_sha, 'short': ref_sha[:7], 'why': why, 'exe': str(ref_exe), 'how': how, 'toolset': ref_toolset},
                      tip={'sha': head, 'describe': tip_describe, 'exe': str(tip_exe), 'toolset': tip_toolset}, cpus=cpus, mask=mask, seed=seed,
+                     accept=accept or [],
                      constants={'classes': CLASSES, 'floors': FLOORS, 'z': [Z_SCREEN, Z_FINAL], 'screening': SCREENING_PAIRS,
                                 'confirmation': CONFIRMATION_PAIRS, 'quiet_busy': QUIET_BUSY, 'floor_threshold_cap': FLOOR_THRESHOLD_CAP})
         print(f'[perf] toolsets: tip {tip_toolset}, ref {ref_toolset}' + ('' if tip_toolset == ref_toolset else '  (they differ!)'))

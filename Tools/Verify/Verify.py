@@ -70,11 +70,15 @@ reusable worktree under Local/PerfRef, each test a process of its own, interleav
 rounds; a figure fails only when the tip is slower beyond a noise-aware threshold that extra rounds confirm. Design
 5.11's figures are design targets for the reference PC: printed met / MISSED, failing nothing. FRT_PERF_STRICT=1 holds
 them in a manual run: one Release test alone, pinned (start /affinity 0xFFFF Core-Test.exe --gtest_filter=<test>).
+A branch that is knowingly slower in a figure goes through with --perf-accept=<pattern>[,...]: that figure's SLOWER
+verdict becomes "accepted", which the step's summary counts with its ratio, naming any pattern that matched no
+slower figure as unused; the accepted figures belong in the merge message.
 
     python -I Tools/Verify/Verify.py [--quick | --nightly] [--record-baselines] [--baselines=<dir>]
                                      [--pt-tolerance=<rmse>]
     python -I Tools/Verify/Verify.py --update-goldens
     python -I Tools/Verify/Verify.py --nightly [--perf-ref=<commit>] [--perf-cpus=<set>]
+                                     [--perf-accept=<pattern>[,<pattern>...]]
 
   --quick             build Development, run its Core-Test, the lints and AssetTool: the pre-commit subset
   --nightly           everything, and the long checks (placeholders until they exist)
@@ -88,6 +92,9 @@ them in a manual run: one Release test alone, pinned (start /affinity 0xFFFF Cor
                       dump registry, show what changed, and run nothing else: for a commit that changes content
   --perf-ref=<commit> the nightly's benchmark reference instead of the merge-base with main (RelativePerf.py)
   --perf-cpus=<set>   its CPU set: auto (default: the cores of the largest L3), all, 0xFFFF or 0-15
+  --perf-accept=<p>   figures the branch is knowingly slower in, let through as "accepted": fnmatch patterns
+                      (case-sensitive) on a figure's name or <Suite>.<Test>.<Figure>, the test with or without
+                      its DISABLED_ prefix, comma-separated or the option given again (RelativePerf.py)
 
 Baselines belong to a machine: a capture depends on the GPU, its driver and the display's scaling, which
 sets the window's size. Baseline.ini beside them says what took them, and a comparison with baselines
@@ -942,6 +949,8 @@ class Gate:
             command.append(f'--perf-ref={self.options.perf_ref}')
         if self.options.perf_cpus:
             command.append(f'--cpus={self.options.perf_cpus}')
+        for patterns in self.options.perf_accept or []:
+            command.append(f'--perf-accept={patterns}')
         code, _ = run(command, log, cwd=ROOT, env=self.env_for(log), timeout=driver.STEP_TIMEOUT)
         last = tail(log, lines=1)
         summary = last[0].strip() if last else ''
@@ -1530,6 +1539,9 @@ def main():
                        help='write the registry\'s golden dumps again from FRT.bat assets, show the diff, run nothing else')
     parser.add_argument('--perf-ref', metavar='COMMIT', help='--nightly: the benchmark reference (default: the merge-base with main)')
     parser.add_argument('--perf-cpus', metavar='SET', help='--nightly: the benchmarks\' CPU set (auto, all, 0xFFFF, 0-15)')
+    parser.add_argument('--perf-accept', metavar='PATTERNS', action='append',
+                        help='--nightly: figures the branch is knowingly slower in, accepted (Figure or Suite.Test.Figure '
+                             'fnmatch patterns, comma-separated; quote them in the merge message)')
     parser.add_argument('--record-baselines', action='store_true', help='record the captures as the baselines')
     parser.add_argument('--baselines', metavar='DIR', help='the baselines (default Local/Verify/Baselines)')
     parser.add_argument('--pt-tolerance', metavar='RMSE', type=float, default=PATH_TRACED_TOLERANCE,

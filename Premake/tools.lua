@@ -150,6 +150,13 @@ newoption
 
 newoption
 {
+	trigger     = "perf-accept",
+	value       = "PATTERNS",
+	description = "verify --nightly: figures the branch is knowingly slower in, let through as accepted: Figure or Suite.Test.Figure patterns (* ?), comma-separated; quote them in the merge message"
+}
+
+newoption
+{
 	trigger     = "update",
 	description = "check-builders: record the current source hash of every changed builder whose version GUID is new since HEAD"
 }
@@ -2352,7 +2359,7 @@ newaction
 			local tolerance = tonumber(_OPTIONS["pt-tolerance"]) or fail("verify: --pt-tolerance takes a number, e.g. 2e-4")
 			command = command .. " --pt-tolerance=" .. string.format("%.17g", tolerance)
 		end
-		for _, option in ipairs({ "perf-ref", "perf-cpus" }) do
+		for _, option in ipairs({ "perf-ref", "perf-cpus", "perf-accept" }) do
 			if _OPTIONS[option] then
 				if not _OPTIONS["nightly"] then
 					fail("verify: --" .. option .. " is for --nightly")

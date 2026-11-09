@@ -384,6 +384,107 @@ class Evaluation(unittest.TestCase):
         self.assertEqual(rp.evaluate(self.results({'S.T': entry(pairs, meta)}))[2], 0)
 
 
+class Accept(unittest.TestCase):
+    """--perf-accept: a gated figure the branch is knowingly slower in, let through visibly."""
+
+    def results(self, accept=None, **extra):
+        # S.DISABLED_T: A gated and twice as slow, B gated and the same, R reported and twice as slow.
+        meta = {'A': line('A'), 'B': line('B'), 'R': line('R', judged=False, guard=None, spec=None)}
+        pairs = [pair(run(figures={'A': 1.0, 'B': 1.0, 'R': 1.0}), run(figures={'A': 2.0, 'B': 1.0, 'R': 2.0}, meta=meta), phase)
+                 for phase in ['screen'] * 5 + ['confirm'] * 4]
+        data = {'version': 1, 'tests': {'S.DISABLED_T': entry(pairs, meta)}, 'incomplete': None, 'reference': {'short': 'abc1234'}}
+        if accept is not None:
+            data['accept'] = accept
+        data.update(extra)
+        return data
+
+    def verdicts(self, rows):
+        return {r['name']: r['verdict'] for r in rows}
+
+    def test_an_accepted_figure_passes_and_is_reported(self):
+        rows, _, code, summary = rp.evaluate(self.results(), accept=['A'])
+        self.assertEqual(self.verdicts(rows), {'A': 'accepted', 'B': 'ok', 'R': '(SLOWER)'})
+        self.assertEqual(code, 0)
+        self.assertIn('0 slower, 1 accepted (A +100%), 0 warned', summary)
+        self.assertNotIn('unused', summary)
+        self.assertIn('accepted [--perf-accept A]', '\n'.join(rp.format_table(rows)))
+        # Without it: SLOWER, exit 1, and no accept part in the summary.
+        rows, _, code, summary = rp.evaluate(self.results())
+        self.assertEqual(self.verdicts(rows)['A'], 'SLOWER')
+        self.assertEqual(code, 1)
+        self.assertNotIn('accepted', summary)
+        # Accepted sorts right after SLOWER, before the warnings.
+        self.assertLess(rp.SEVERITY['SLOWER'], rp.SEVERITY['accepted'])
+        self.assertLess(rp.SEVERITY['accepted'], rp.SEVERITY['slower?'])
+
+    def test_a_pattern_that_matches_no_slower_figure_is_unused(self):
+        for patterns in (['Z*'], ['B'], ['R'], ['a']):    # nothing, a figure that is ok, a reported one, another case
+            rows, _, code, summary = rp.evaluate(self.results(), accept=patterns)
+            self.assertEqual(self.verdicts(rows)['A'], 'SLOWER', patterns)
+            self.assertEqual(code, 1, patterns)
+            self.assertIn(f'1 slower (A +100%), 0 accepted, unused --perf-accept {patterns[0]}, 0 warned', summary)
+        rows, _, code, summary = rp.evaluate(self.results(), accept=rp.parse_accept(['A,Z', ' B ,', 'A']))
+        self.assertEqual(code, 0)
+        self.assertIn('1 accepted (A +100%), unused --perf-accept Z, unused --perf-accept B', summary)
+        self.assertEqual(rp.parse_accept(['A,Z', ' B ,', 'A']), ['A', 'Z', 'B'])
+        self.assertEqual(rp.parse_accept(['']), [])
+        self.assertIsNone(rp.parse_accept(None))
+
+    def test_the_disabled_prefix_is_optional_and_wildcards_match(self):
+        for pattern in ('S.T.A', 'S.DISABLED_T.A', 'S.*.A', 'S.T.*', '*', 'A*', '?', 'S.[DT]*.A'):
+            rows, _, code, _ = rp.evaluate(self.results(), accept=[pattern])
+            self.assertEqual((self.verdicts(rows)['A'], code), ('accepted', 0), pattern)
+        for pattern in ('S.Other.A', 'S.T.B', 's.t.a', 'T.A', 'S.DISABLED_T', 'DISABLED_T.A'):
+            self.assertEqual(rp.evaluate(self.results(), accept=[pattern])[2], 1, pattern)
+        self.assertTrue(rp.accept_matches('Suite.Case.Fig', 'Suite.Case', 'Fig'))
+        self.assertFalse(rp.accept_matches('Suite.DISABLED_Case.Fig', 'Suite.Case', 'Fig'))    # the prefix the test lacks
+
+    def test_accept_never_masks_a_tip_failure_or_a_run_not_judged(self):
+        meta = {'A': line('A')}
+        failed = self.results()
+        failed['tests']['S.U'] = entry([pair(run(figures={'A': 1.0}), run('crashed', figures={'A': 1.0}, meta=meta))], meta)
+        rows, _, code, summary = rp.evaluate(failed, accept=['*'])
+        self.assertEqual(code, 1)
+        self.assertIn('1 tip test(s) failed (S.U: crashed)', summary)
+        # Not judged stays exit 2: the deadline (a SLOWER would have given 1, an accepted figure does not), a busy machine.
+        self.assertEqual(rp.evaluate(self.results(incomplete='the deadline was reached'))[2], 1)
+        rows, _, code, summary = rp.evaluate(self.results(incomplete='the deadline was reached'), accept=['A'])
+        self.assertEqual(code, 2)
+        self.assertIn('1 accepted (A +100%)', summary)
+        self.assertIn('not judged: the deadline was reached', summary)
+        busy = self.results()
+        for p in busy['tests']['S.DISABLED_T']['pairs'][:3]:
+            p['info']['busy'] = True
+        self.assertEqual(rp.evaluate(busy, accept=['A'])[2], 2)
+
+    def test_rejudge_keeps_the_recorded_patterns_unless_given_others(self):
+        def rejudge(data, *arguments):
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / 'results.json'
+                path.write_text(json.dumps(data), encoding='utf-8')
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = rp.main(['--rejudge', str(path), *arguments])
+            return code, out.getvalue().strip().splitlines()
+
+        code, lines = rejudge(self.results(accept=['A']))
+        self.assertEqual(code, 0)
+        self.assertIn('1 accepted (A +100%)', lines[-1])
+        self.assertIn('[perf] --perf-accept: A', lines)
+        code, lines = rejudge(self.results(accept=['A']), '--perf-accept=')    # overridden with none
+        self.assertEqual(code, 1)
+        self.assertIn('[perf] --perf-accept: none (instead of the recorded A)', lines)
+        self.assertNotIn('accepted', lines[-1])
+        code, lines = rejudge(self.results(accept=['A']), '--perf-accept=Z', '--perf-accept=B')
+        self.assertEqual(code, 1)
+        self.assertIn('0 accepted, unused --perf-accept Z, unused --perf-accept B', lines[-1])
+        code, lines = rejudge(self.results(), '--perf-accept=S.T.*')    # results from before the option
+        self.assertEqual(code, 0)
+        code, lines = rejudge(self.results())
+        self.assertEqual(code, 1)
+        self.assertFalse(any(line.startswith('[perf] --perf-accept') for line in lines))
+
+
 class Schedule(unittest.TestCase):
     def test_heavy_light_and_abba(self):
         order = []
