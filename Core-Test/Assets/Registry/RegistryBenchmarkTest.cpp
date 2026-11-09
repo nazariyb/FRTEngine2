@@ -1185,16 +1185,16 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 // frames 1.65, worst 1.95), settle 7.1 ms in 7 frames. The guards are twice the figures alone (BenchmarkBudget.h);
 // FRT_PERF_STRICT judges 2 ms. The settle time has no §5.11 figure: its Release guard is twice what it measures alone
 // (CCD0: 7.2 ms at 10k, 5.9-6.9 ms at 100k + 500k; 11.3-11.5 ms before the STORE fix); Development measured 9.4-13.4 ms
-// alone and beside a build, and its guard leaves room for the whole suite.
+// alone and beside a build, and its 30 ms guard is more than twice that, as a row in the whole suite unpinned needs.
 TEST(RegistryBenchmarkTest, TheDeferredDataEditsFrameByFrameAt10kAssetsAnd50kRows)
 {
 	MeasureDeferredEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.15, 0.25 }, SBudget { 2.0, -1.0, 4.0, 4.0 },
-		SBudget { -1.0, -1.0, 15.0, 25.0 }, true);
+		SBudget { -1.0, -1.0, 15.0, 30.0 }, true);
 }
 
 TEST(RegistryBenchmarkTest, DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows)
 {
-	MeasureDeferredEdits(100000u, 500000u, true, SBudget { 2.0, -1.0, 0.3, 0.6 }, SBudget { 2.0, -1.0, 4.0, 4.0 }, SBudget { -1.0, -1.0, 15.0, 25.0 },
+	MeasureDeferredEdits(100000u, 500000u, true, SBudget { 2.0, -1.0, 0.3, 0.6 }, SBudget { 2.0, -1.0, 4.0, 4.0 }, SBudget { -1.0, -1.0, 15.0, 30.0 },
 		true);
 }
 

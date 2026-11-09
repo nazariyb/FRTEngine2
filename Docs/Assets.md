@@ -1145,5 +1145,5 @@ folders only. Invalid patterns are reported, never guessed at.
   commit in a reusable worktree, `Local/PerfRef`. Design §5.11's figures are design targets measured on the reference
   PC: every run prints them met / MISSED, the relative step's table reports them for both sides, and they fail nothing;
   `FRT_PERF_STRICT=1` holds them in a manual run of one Release test alone, pinned. Core-Test's own guards, about twice
-  what a test takes alone, judge every Debug and Development Core-Test step. `--nightly` also builds the frozen
-  templates' Release executables.
+  what a test takes alone, judge every Development Core-Test step (Debug prints only). `--nightly` also builds the
+  frozen templates' Release executables.
