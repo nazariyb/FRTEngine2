@@ -482,7 +482,10 @@ TEST(RegistryBenchmarkTest, TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFulle
 TEST(RegistryBenchmarkTest, DISABLED_TheLookupsAt100kScaleWithTheIndicesAtTheirFullest)
 {
 	// 196.5k assets is twice the 100k column: the lookups' cache misses there go to memory (GUID 65 ns, path 0.66 us
-	// measured, both over 5.11's figures, printed as MISSED); the guards hold what was measured.
+	// measured on the i7-13700K, both over 5.11's figures, printed as MISSED); the guards hold what was measured. On the
+	// 9950X3D (RAM at 3600, alone) the path lookup depends on the die: 0.19-0.35 us on the V-Cache one, whose L3 holds
+	// the tables, 0.46-0.61 us on the other, where an unpinned process runs; 0.36-0.39 us there since FindByPath compares
+	// the files' folded shadows (one dependent load less) and allocates nothing. GUID 24-30 ns on either.
 	MeasureLookupsAtFullLoad({ 131000u, 196500u }, SBudget { 50.0, -1.0, 90.0, 180.0 }, SBudget { 50.0, -1.0, 30.0, 60.0 }, SBudget { 0.5, -1.0, 0.9, 1.8 });
 }
 
