@@ -7,6 +7,7 @@ runs. Verify runs it in every mode (the 'relative perf driver tests' step).
 Standard library only.
 """
 import contextlib
+import copy
 import io
 import json
 import math
@@ -15,9 +16,11 @@ import random
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I leaves the script's directory off sys.path
 sys.dont_write_bytecode = True    # no __pycache__ in the tree (verify's git status)
@@ -384,19 +387,30 @@ class Evaluation(unittest.TestCase):
         self.assertEqual(rp.evaluate(self.results({'S.T': entry(pairs, meta)}))[2], 0)
 
 
+def slower_results(accept=None, warned=False, **extra):
+    """S.DISABLED_T: A gated and twice as slow, B gated and the same, R reported and twice as slow; with Warned, W gated,
+    twice as slow in screening only (slower?)."""
+    meta = {'A': line('A'), 'B': line('B'), 'R': line('R', judged=False, guard=None, spec=None)}
+    if warned:
+        meta['W'] = line('W')
+
+    def figures(a, b, r, w):
+        return dict({'A': a, 'B': b, 'R': r}, **({'W': w} if warned else {}))
+
+    pairs = [pair(run(figures=figures(1.0, 1.0, 1.0, 1.0)), run(figures=figures(2.0, 1.0, 2.0, 2.0 if phase == 'screen' else 1.0), meta=meta), phase)
+             for phase in ['screen'] * 5 + ['confirm'] * 4]
+    data ={'version': 1, 'tests': {'S.DISABLED_T': entry(pairs, meta)}, 'incomplete': None, 'reference': {'short': 'abc1234'}}
+    if accept is not None:
+        data['accept'] = accept
+    data.update(extra)
+    return data
+
+
 class Accept(unittest.TestCase):
     """--perf-accept: a gated figure the branch is knowingly slower in, let through visibly."""
 
     def results(self, accept=None, **extra):
-        # S.DISABLED_T: A gated and twice as slow, B gated and the same, R reported and twice as slow.
-        meta = {'A': line('A'), 'B': line('B'), 'R': line('R', judged=False, guard=None, spec=None)}
-        pairs = [pair(run(figures={'A': 1.0, 'B': 1.0, 'R': 1.0}), run(figures={'A': 2.0, 'B': 1.0, 'R': 2.0}, meta=meta), phase)
-                 for phase in ['screen'] * 5 + ['confirm'] * 4]
-        data = {'version': 1, 'tests': {'S.DISABLED_T': entry(pairs, meta)}, 'incomplete': None, 'reference': {'short': 'abc1234'}}
-        if accept is not None:
-            data['accept'] = accept
-        data.update(extra)
-        return data
+        return slower_results(accept, **extra)
 
     def verdicts(self, rows):
         return {r['name']: r['verdict'] for r in rows}
@@ -429,6 +443,22 @@ class Accept(unittest.TestCase):
         self.assertEqual(rp.parse_accept(['A,Z', ' B ,', 'A']), ['A', 'Z', 'B'])
         self.assertEqual(rp.parse_accept(['']), [])
         self.assertIsNone(rp.parse_accept(None))
+
+    def test_a_warned_figure_stays_warned_and_two_patterns_on_one_figure_are_both_used(self):
+        # W is slower in screening only: slower?, which a pattern does not accept - the pattern is unused, W still warned.
+        rows, _, code, summary = rp.evaluate(self.results(warned=True), accept=['A', 'W'])
+        self.assertEqual(self.verdicts(rows), {'A': 'accepted', 'B': 'ok', 'R': '(SLOWER)', 'W': 'slower?'})
+        self.assertEqual(code, 0)
+        self.assertIn('0 slower, 1 accepted (A +100%), unused --perf-accept W, 1 warned', summary)
+        rows, _, code, summary = rp.evaluate(self.results(warned=True), accept=['W'])    # an unused pattern fails nothing
+        self.assertEqual((self.verdicts(rows)['A'], code), ('SLOWER', 1))
+        self.assertIn('1 slower (A +100%), 0 accepted, unused --perf-accept W, 1 warned', summary)
+        # Both patterns that match A count as used.
+        rows, _, code, summary = rp.evaluate(self.results(), accept=['A', 'S.T.A'])
+        self.assertEqual((self.verdicts(rows)['A'], code), ('accepted', 0))
+        self.assertIn('[--perf-accept A]', '\n'.join(rp.format_table(rows)))
+        self.assertIn('0 slower, 1 accepted (A +100%), 0 warned', summary)
+        self.assertNotIn('unused', summary)
 
     def test_the_disabled_prefix_is_optional_and_wildcards_match(self):
         for pattern in ('S.T.A', 'S.DISABLED_T.A', 'S.*.A', 'S.T.*', '*', 'A*', '?', 'S.[DT]*.A'):
@@ -619,8 +649,9 @@ class Parsing(unittest.TestCase):
         self.assertEqual(rp.parse_test_listing(text), ['Suite.First', 'Suite.DISABLED_Second', 'Other.Third'])
 
 
-class Reference(unittest.TestCase):
-    """The reference choice in a temporary repository, independent of the machine's git configuration."""
+class TemporaryRepository:
+    """A unittest.TestCase's temporary git repository (self.repo in self.root), independent of the machine's git
+    configuration."""
 
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -655,6 +686,10 @@ class Reference(unittest.TestCase):
         self.git('add', name)
         self.git('commit', '-q', '-m', name)
         return self.git('rev-parse', 'HEAD')
+
+
+class Reference(TemporaryRepository, unittest.TestCase):
+    """The reference choice in a temporary repository."""
 
     def test_choices(self):
         a = self.commit('a')
@@ -699,26 +734,46 @@ class Reference(unittest.TestCase):
         (self.repo / 'b').write_text('changed', encoding='utf-8')
         self.assertTrue(rp.is_dirty(self.repo))
 
-    def test_the_stale_tip_warning_goes_by_the_sources_times(self):
+    def test_the_stale_tip_warning_goes_by_core_tests_inputs_times(self):
         # Built after its sources were written, then committed (and a commit touching no source): the executable holds
         # the tip, though it is older than the newest commit - no warning.
         old = time.time() - 3600.0
-        for name in ('a.cpp', 'b.h'):
-            (self.repo / name).write_text(name, encoding='utf-8')
-            os.utime(self.repo / name, (old, old))
+        inputs = ('Core/Source/a.cpp', 'Core-Test/b.h', 'ThirdParty/lib/c.c', 'AssetTool/Source/TypeCommandlets.h',
+                  'AssetTool/Source/CommandletContext.cpp')
+        others = ('Premake/tools.lua', 'premake5.lua', 'Editor/Source/e.cpp', 'AssetTool/Source/Commandlets.cpp', 'Launcher/l.cpp',
+                  'Templates/Blank/Source/g.cpp', 'Core/Config/Engine.ini', 'ThirdParty/premake/p.lua')
+        for name in inputs + others:
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name, encoding='utf-8')
+            os.utime(path, (old, old))
         exe = self.root / 'Core-Test.exe'
         exe.write_bytes(b'x')
         os.utime(exe, (old + 60.0, old + 60.0))
-        self.git('add', 'a.cpp', 'b.h')
+        self.git('add', '.')
         self.git('commit', '-q', '-m', 'sources')
         self.commit('notes.txt')
         self.assertIsNone(rp.stale_tip_warning(exe, self.repo))
-        # A source written after the build (a checkout, an edit): warned, by name.
-        (self.repo / 'b.h').write_text('changed', encoding='utf-8')
-        self.assertIn('b.h', rp.stale_tip_warning(exe, self.repo) or '')
-        os.utime(self.repo / 'b.h', (old, old))
-        (self.repo / 'Fresh.cpp').write_text('int x;', encoding='utf-8')    # untracked, Premake's globs build it
+        # Anything Core-Test.exe is not built from, written after the build (Premake's scripts, the Editor, AssetTool's
+        # verbs, ...): MSBuild relinks nothing, no warning.
+        for name in others:
+            (self.repo / name).write_text('changed', encoding='utf-8')
+            self.assertIsNone(rp.stale_tip_warning(exe, self.repo), name)
+            os.utime(self.repo / name, (old, old))
+        # One of its inputs written after the build (a checkout, an edit): warned, by name.
+        for name in inputs:
+            (self.repo / name).write_text('changed', encoding='utf-8')
+            self.assertIn(f'older than {name}:', rp.stale_tip_warning(exe, self.repo) or '', name)
+            os.utime(self.repo / name, (old, old))
+        fresh = self.repo / 'Core' / 'Source' / 'Fresh.cpp'
+        fresh.write_text('int x;', encoding='utf-8')    # untracked, Premake's globs build it
         self.assertIn('Fresh.cpp', rp.stale_tip_warning(exe, self.repo) or '')
+        fresh.unlink()
+        # A tracked input deleted after the build counts at its directory's time; deleted before the build, it does not.
+        (self.repo / 'Core-Test' / 'b.h').unlink()
+        self.assertIn('older than the deletion of Core-Test/b.h:', rp.stale_tip_warning(exe, self.repo) or '')
+        os.utime(self.repo / 'Core-Test', (old, old))
+        self.assertIsNone(rp.stale_tip_warning(exe, self.repo))
         self.assertIsNone(rp.stale_tip_warning(self.root / 'missing.exe', self.repo))
 
     def test_the_reference_tree_repairs_itself(self):
@@ -747,6 +802,92 @@ class Reference(unittest.TestCase):
         self.assertEqual(rp.git(tree, 'rev-parse', 'HEAD'), b)
 
 
+class DriverRun(TemporaryRepository, unittest.TestCase):
+    """main from its command line to results.json and its exit code in a temporary engine tree (FRT.bat, a stand-in
+    Core-Test.exe given as tip and reference), the test processes and the schedule stubbed: no Core-Test runs, and its
+    locks are the temporary tree's."""
+
+    def setUp(self):
+        super().setUp()
+        (self.repo / 'FRT.bat').write_text('rem a stand-in\n', encoding='utf-8')
+        (self.repo / 'Local').mkdir()
+        (self.repo / 'Local' / 'GenerationOptions.ini').write_text('[Options]\nmsvc=14.38\n', encoding='utf-8')    # no vswhere
+        (self.repo / '.gitignore').write_text('Local/\nBinaries/\n', encoding='utf-8')
+        self.exe = self.repo / 'Binaries' / 'Win64' / 'Core-Test.exe'
+        self.exe.parent.mkdir(parents=True)
+        self.exe.write_bytes(b'x')
+        self.git('add', '.')
+        self.git('commit', '-q', '-m', 'tree')
+        self.lock = self.repo / 'Local' / 'GpuRun.lock'
+        self.out = self.root / 'out'
+
+    def drive(self, *arguments):
+        tests = slower_results()['tests']
+
+        class Machine:
+            def __init__(self, *_, **__):
+                self.discarded, self.busy_seconds = 0, 0.0
+
+            def list_tests(self, side, gtest_filter):
+                return sorted(tests)
+
+        class Scheduler:
+            def __init__(self, *_, **__):
+                pass
+
+            def run(self):
+                return {'version': 1, 'tests': copy.deepcopy(tests), 'incomplete': None}
+
+        out = io.StringIO()
+        with mock.patch.object(rp, 'Machine', Machine), mock.patch.object(rp, 'Scheduler', Scheduler), contextlib.redirect_stdout(out):
+            code = rp.main(['--tip-exe', str(self.exe), '--ref-exe', str(self.exe), '--no-build-tip', '--lock-held', '--cpus=all',
+                            '--filter=S.*', f'--out={self.out}', *arguments])
+        recorded = json.loads((self.out / 'results.json').read_text(encoding='utf-8'))
+        return code, out.getvalue().strip().splitlines(), recorded
+
+    def test_perf_accept_reaches_the_verdict_and_results_json(self):
+        code, lines, recorded = self.drive('--perf-accept=A')
+        self.assertEqual(code, 0, '\n'.join(lines))
+        self.assertEqual(recorded['accept'], ['A'])
+        self.assertIn('1 accepted (A +100%)', lines[-1])
+        self.assertIn('accepted [--perf-accept A]', (self.out / 'results.txt').read_text(encoding='utf-8'))
+        code, lines, recorded = self.drive('--perf-accept=A,Z', '--perf-accept=B')
+        self.assertEqual(code, 0, '\n'.join(lines))
+        self.assertEqual(recorded['accept'], ['A', 'Z', 'B'])
+        self.assertIn('1 accepted (A +100%), unused --perf-accept Z, unused --perf-accept B', lines[-1])
+        code, lines, recorded = self.drive()
+        self.assertEqual(code, 1, '\n'.join(lines))
+        self.assertEqual(recorded['accept'], [])
+        self.assertIn('1 slower (A +100%)', lines[-1])
+        # --rejudge reads them back from results.json.
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rp.main(['--rejudge', str(self.out / 'results.json'), '--perf-accept=S.T.A']), 0)
+
+    def test_lock_held_takes_gpurun_lock_unless_the_caller_holds_it(self):
+        # No lock: taken for the run, released at its end.
+        code, lines, _ = self.drive('--perf-accept=A')
+        self.assertEqual(code, 0, '\n'.join(lines))
+        self.assertTrue(any('does not exist: taking it' in line for line in lines), lines)
+        self.assertFalse(self.lock.exists())
+        # The caller's: left alone.
+        self.lock.write_text('nvrhi-port session; W4 tooling; 2026-11-09T13:06:03\n', encoding='utf-8')
+        code, lines, _ = self.drive('--perf-accept=A')
+        self.assertEqual(code, 0, '\n'.join(lines))
+        self.assertTrue(any('held by the caller (nvrhi-port session' in line for line in lines), lines)
+        self.assertEqual(self.lock.read_text(encoding='utf-8'), 'nvrhi-port session; W4 tooling; 2026-11-09T13:06:03\n')
+        # Another driver's, which died holding it, from a worktree whose path runs past a display line's 200 characters:
+        # not the caller's - cleared, taken, released.
+        finished = subprocess.Popen([sys.executable, '-c', 'pass'])
+        finished.wait()
+        self.lock.write_text(json.dumps({'pid': finished.pid, 'since': '2026-11-09T12:00:00',
+                                         'what': 'RelativePerf.py timing run from P:/' + 'w' * 250}) + '\n', encoding='utf-8')
+        code, lines, _ = self.drive('--perf-accept=A')
+        self.assertEqual(code, 0, '\n'.join(lines))
+        self.assertTrue(any('is another driver\'s' in line for line in lines), lines)
+        self.assertTrue(any(f'PID {finished.pid} is gone' in line for line in lines), lines)
+        self.assertFalse(self.lock.exists())
+
+
 class MachineAndLocks(unittest.TestCase):
     def test_a_busy_pair_is_not_run_again_past_the_deadline(self):
         class Stub(rp.Machine):
@@ -766,6 +907,42 @@ class MachineAndLocks(unittest.TestCase):
         self.assertTrue(info['busy'])
         with self.assertRaises(rp.DeadlineReached):
             machine.run_pair('S.T', 1, 'screen', 'ref')
+
+    def test_the_quiet_check_and_the_check_after_a_pair_leave_out_the_drivers_own_tree(self):
+        # The live process table, as under FRT.bat verify --nightly: this process (the driver) below FRT.bat's premake5.
+        # Made-up PIDs, none of them this process's or its real parent's.
+        me = os.getpid()
+        fake = (pid for pid in range(4000000, 4100000, 4) if pid not in (me, os.getppid()))
+        shell, premake, other, cl, stale = (next(fake) for _ in range(5))
+        own = [(4, 0, 'System'), (shell, 4, 'cmd.exe'), (premake, shell, 'premake5.exe'), (me, premake, 'python.exe')]
+        others = [(other, 4, 'premake5.exe'), (cl, other, 'cl.exe')]
+        created = {shell: 100, premake: 200, me: 300, other: 400, cl: 450, stale: 50}
+        table = list(own)
+        appear = []    # what starts during the next pair
+
+        class Stub(rp.Machine):
+            def run(self, side, test, names_hint=None):
+                table.extend(appear)
+                return run(figures={'A': 1.0})
+
+        machine = Stub({}, tempfile.gettempdir(), {}, None, say=lambda *_: None, busy_budget=0.0)
+        with mock.patch.object(rp, 'process_list', lambda: list(table)), mock.patch.object(rp, 'process_created', created.get), \
+                mock.patch.object(rp, 'busy_share', lambda mask, seconds=rp.QUIET_SAMPLE: (0.01, 0.02)):
+            before = machine.wait_quiet()
+            self.assertEqual((before['quiet'], before['foreign']), (True, []))
+            _, _, info = machine.run_pair('S.T', 0, 'screen', 'ref')
+            self.assertEqual((info['busy'], info['after_foreign'], info['before']['foreign']), (False, [], []))
+            # Another session's build starts during a pair: busy after it, and before the next one.
+            appear.extend(others)
+            _, _, info = machine.run_pair('S.T', 1, 'screen', 'ref')
+            self.assertEqual((info['busy'], info['before']['foreign'], info['after_foreign']), (True, [], ['cl.exe', 'premake5.exe']))
+            before = machine.wait_quiet()
+            self.assertEqual((before['quiet'], before['foreign']), (False, ['cl.exe', 'premake5.exe']))
+            # A "child" of this process created before it: an earlier process with its PID was the parent - foreign, by
+            # the live creation times.
+            table[:] = own + [(stale, me, 'cl.exe')]
+            before = machine.wait_quiet()
+            self.assertEqual((before['quiet'], before['foreign']), (False, ['cl.exe']))
 
     def test_the_lock_protocol(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -865,6 +1042,19 @@ class ProcessTree(unittest.TestCase):
         children = table + [(55, 50, 'cl.exe'), (56, 50, 'Core-Test.exe')]
         self.assertEqual(rp.foreign_processes(50, children, {1: 10, 40: 400, 50: 500, 55: 100, 56: 600}.get), ['cl.exe'])
 
+    def test_each_ancestor_bounds_the_one_above_it_and_each_child_its_own_children(self):
+        # 30 took a dead parent's PID: created after its recorded child 40, though before the driver - not an ancestor.
+        table = [(1, 0, 'explorer.exe'), (30, 1, 'premake5.exe'), (40, 30, 'cmd.exe'), (50, 40, 'python.exe')]
+        times = {1: 10, 30: 300, 40: 200, 50: 500}.get
+        self.assertEqual(rp.ancestors(table, 50, times), [40])
+        self.assertEqual(rp.foreign_processes(50, table, times), ['premake5.exe'])
+        # 71 is older than its recorded parent 70, a Core-Test the driver started, though younger than the driver: its
+        # parent was an earlier process with 70's PID, and it is not the driver's.
+        table = [(1, 0, 'explorer.exe'), (50, 1, 'python.exe'), (70, 50, 'Core-Test.exe'), (71, 70, 'cl.exe')]
+        times = {1: 10, 50: 500, 70: 900, 71: 700}.get
+        self.assertEqual(rp.own_process_tree(table, 50, times), {1, 50, 70})
+        self.assertEqual(rp.foreign_processes(50, table, times), ['cl.exe'])
+
     def test_a_cycle_in_the_parent_pids_ends(self):
         cycle = [(50, 40, 'python.exe'), (40, 30, 'premake5.exe'), (30, 50, 'cmd.exe'), (99, 99, 'premake5.exe')]
         self.assertEqual(rp.ancestors(cycle, 50, None), [40, 30])
@@ -883,6 +1073,37 @@ class ProcessTree(unittest.TestCase):
         self.assertFalse(rp.another_drivers_lock(json.dumps({'pid': 77, 'what': 'someone else'}), own))
         self.assertFalse(rp.another_drivers_lock(None, own))
 
+    def test_the_lock_held_decision_reads_the_lock_once_and_whole(self):
+        own = {50, 40, 20}
+        said = []
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'GpuRun.lock'
+            self.assertFalse(rp.lock_held_by_caller(path, own, said.append, wait=0.0))
+            self.assertIn('does not exist: taking it', said[-1])
+            # Another driver's, from a worktree whose path runs past the 200 characters a display line is cut at.
+            line = json.dumps({'pid': 77, 'since': '2026-11-09T12:00:00', 'what': 'RelativePerf.py timing run from P:/' + 'w' * 250})
+            path.write_text(line + '\n', encoding='utf-8')
+            self.assertFalse(rp.lock_held_by_caller(path, own, said.append, wait=0.0))
+            self.assertIn('is another driver\'s', said[-1])
+            self.assertIn(line[:200], said[-1])
+            self.assertNotIn(line, said[-1])
+            path.write_text(line.replace('"pid": 77', '"pid": 40') + '\n', encoding='utf-8')    # an ancestor's: the caller
+            self.assertTrue(rp.lock_held_by_caller(path, own, said.append, wait=0.0))
+            self.assertIn('held by the caller', said[-1])
+            path.write_text('nvrhi-port session; W4 tooling; 2026-11-09T13:06:03\n', encoding='utf-8')
+            self.assertTrue(rp.lock_held_by_caller(path, own, said.append, wait=0.0))
+            # Just created, its line written a moment later: read again until it is there.
+            path.write_text('', encoding='utf-8')
+            writer = threading.Timer(0.3, lambda: path.write_text(line + '\n', encoding='utf-8'))
+            writer.start()
+            try:
+                self.assertFalse(rp.lock_held_by_caller(path, own, said.append, wait=10.0))
+            finally:
+                writer.join()
+            path.write_text('', encoding='utf-8')
+            self.assertEqual(rp.lock_holder(path), '(empty)')
+            self.assertEqual(rp.lock_holder(Path(folder)), '(unreadable)')    # a directory: cannot be read
+
     @unittest.skipUnless(sys.platform == 'win32', 'Toolhelp and GetProcessTimes')
     def test_this_process_tree_live(self):
         table = rp.process_list()
@@ -896,6 +1117,24 @@ class ProcessTree(unittest.TestCase):
         finally:
             child.kill()
             child.wait()
+
+
+class VerifyForwarding(unittest.TestCase):
+    """Verify.py --nightly's command line for the driver (Gate.relative_perf_command): its own options reach it."""
+
+    def test_every_perf_option_reaches_the_driver(self):
+        verify = rp.load_verify()
+        options = verify.parse_options(['--nightly', '--perf-ref=origin/main', '--perf-cpus=0-15', '--perf-accept=A,B',
+                                        '--perf-accept=C'])
+        command = verify.Gate(options).relative_perf_command(Path('X') / 'Core-Test.exe', Path('X') / 'out')
+        self.assertEqual(command[1:3], ['-I', str(verify.RELATIVE_PERF)])
+        for argument in ('--no-build-tip', '--lock-held', f'--tip-exe={Path("X") / "Core-Test.exe"}', f'--out={Path("X") / "out"}',
+                         '--perf-ref=origin/main', '--cpus=0-15', '--perf-accept=A,B', '--perf-accept=C'):
+            self.assertIn(argument, command)
+        given = [argument.partition('=')[2] for argument in command if argument.startswith('--perf-accept=')]
+        self.assertEqual(rp.parse_accept(given), ['A', 'B', 'C'])
+        bare = verify.Gate(verify.parse_options(['--nightly'])).relative_perf_command(Path('Core-Test.exe'), Path('out'))
+        self.assertFalse([argument for argument in bare if argument.startswith(('--perf', '--cpus'))])
 
 
 class CpuSets(unittest.TestCase):

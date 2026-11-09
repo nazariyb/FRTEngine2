@@ -72,7 +72,8 @@ rounds; a figure fails only when the tip is slower beyond a noise-aware threshol
 them in a manual run: one Release test alone, pinned (start /affinity 0xFFFF Core-Test.exe --gtest_filter=<test>).
 A branch that is knowingly slower in a figure goes through with --perf-accept=<pattern>[,...]: that figure's SLOWER
 verdict becomes "accepted", which the step's summary counts with its ratio, naming any pattern that matched no
-slower figure as unused; the accepted figures belong in the merge message.
+confirmed SLOWER figure as unused (a slower? or reported figure does not count; it fails nothing); the accepted figures
+belong in the merge message.
 
     python -I Tools/Verify/Verify.py [--quick | --nightly] [--record-baselines] [--baselines=<dir>]
                                      [--pt-tolerance=<rmse>]
@@ -926,6 +927,18 @@ class Gate:
         benchmark would otherwise drop out of the nightly while the filter as a whole still lists others."""
         return [pattern for pattern in NIGHTLY_REGISTRY_FILTER.split(':') if not cls.list_tests(exe, pattern)]
 
+    def relative_perf_command(self, exe, out):
+        """RelativePerf.py's command line for nightly_relative: Exe, built already, under the caller's lock, results in
+        Out, and the --perf-* options, every --perf-accept given (RelativePerfTest.py checks it)."""
+        command = [sys.executable, '-I', str(RELATIVE_PERF), '--no-build-tip', '--lock-held', f'--tip-exe={exe}', f'--out={out}']
+        if self.options.perf_ref:
+            command.append(f'--perf-ref={self.options.perf_ref}')
+        if self.options.perf_cpus:
+            command.append(f'--cpus={self.options.perf_cpus}')
+        for patterns in self.options.perf_accept or []:
+            command.append(f'--perf-accept={patterns}')
+        return command
+
     def nightly_relative(self, log):
         """--nightly: the asset system's benchmark suites (NIGHTLY_REGISTRY_FILTER, the DISABLED_ ones included) judged
         against a reference build of main by Tools/Verify/RelativePerf.py: interleaved, pinned, each test a process of
@@ -944,14 +957,7 @@ class Gate:
         driver = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(driver)
         out = self.run_dir / 'RelativePerf'
-        command = [sys.executable, '-I', RELATIVE_PERF, '--no-build-tip', '--lock-held', f'--tip-exe={exe}', f'--out={out}']
-        if self.options.perf_ref:
-            command.append(f'--perf-ref={self.options.perf_ref}')
-        if self.options.perf_cpus:
-            command.append(f'--cpus={self.options.perf_cpus}')
-        for patterns in self.options.perf_accept or []:
-            command.append(f'--perf-accept={patterns}')
-        code, _ = run(command, log, cwd=ROOT, env=self.env_for(log), timeout=driver.STEP_TIMEOUT)
+        code, _ = run(self.relative_perf_command(exe, out), log, cwd=ROOT, env=self.env_for(log), timeout=driver.STEP_TIMEOUT)
         last = tail(log, lines=1)
         summary = last[0].strip() if last else ''
         try:
@@ -1529,8 +1535,8 @@ class Gate:
         return 1 if failed else 0
 
 
-def main():
-    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+def parse_options(argv=None):
+    """The command line's options (default sys.argv)."""
     parser = argparse.ArgumentParser(description='The engine\'s merge gate (FRT.bat verify).')
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--quick', action='store_true', help='build Development, its Core-Test and the lints')
@@ -1546,7 +1552,12 @@ def main():
     parser.add_argument('--baselines', metavar='DIR', help='the baselines (default Local/Verify/Baselines)')
     parser.add_argument('--pt-tolerance', metavar='RMSE', type=float, default=PATH_TRACED_TOLERANCE,
                         help=f'the relative RMSE a path-traced capture may differ by ({PATH_TRACED_TOLERANCE:g})')
-    options = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def main():
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    options = parse_options()
     if options.update_goldens:
         return Gate(options).update_goldens()
     return Gate(options).run()

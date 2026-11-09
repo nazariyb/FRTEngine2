@@ -30,7 +30,9 @@ Local/Design/Verify/Relative-Perf-Checks.md (not tracked).
                   FRT.bat generate, then MSBuild of the Core-Test target in Release); runs in the tree above it
   --ref-exe=<e>   a prebuilt reference Core-Test.exe, run in the tree above it: no checkout, no build
   --no-build-tip  the tip is built already (Verify has just built Release); warns when the executable is older than
-                  a source file of its tree (by modification time, as MSBuild sees it; not the newest commit's time)
+                  one of its C/C++ inputs in its tree (Core, Core-Test, ThirdParty, the AssetTool part Core-Test
+                  compiles; by modification time, not the newest commit's; Premake's scripts, the Editor and the rest
+                  do not count)
   --lock-held     the caller holds Local/GpuRun.lock (Verify's nightly); alone, the driver takes it itself
   --out=<dir>     logs, figures and results (default Local/Verify/RelativePerf/<timestamp>)
   --aa            A/A self-test: the reference is the tip's own executable and tree; prints a calibration block and
@@ -42,9 +44,10 @@ Local/Design/Verify/Relative-Perf-Checks.md (not tracked).
                   <Suite>.<Test>.<Figure>, the test with or without its DISABLED_ prefix. A gated figure's SLOWER
                   verdict it matches becomes 'accepted', which fails nothing; every other verdict, a tip failure and
                   "not judged" stay as they are. The summary adds '<n> accepted (<Figure> +x%, ...)' and
-                  'unused --perf-accept <pattern>' for each pattern that matched no SLOWER figure (a stale accept).
-                  results.json records the patterns and --rejudge uses them, or the ones it is given (--perf-accept=
-                  for none). The accepted figures belong in the merge message.
+                  'unused --perf-accept <pattern>' for each pattern that matched no SLOWER figure (a stale accept; a
+                  slower? or a reported figure does not count), which fails nothing. results.json records the
+                  patterns and --rejudge uses them, or the ones it is given (--perf-accept= for none). The accepted
+                  figures belong in the merge message.
 
 The reference build lives in one reusable detached worktree, <main checkout>/Local/PerfRef/Tree (Local/ is not
 tracked), shared by every worktree of the repository and guarded by Local/PerfRef/Run.lock. It is checked out at the
@@ -914,6 +917,13 @@ def git(cwd, *arguments, check=True):
 
 SOURCE_SUFFIXES = ('.h', '.hpp', '.cpp', '.inl', '.c', '.lua', '.ixx')
 
+# The files of a tree whose change a Release build of Core-Test.exe compiles or links (Premake/Projects/core-test.lua
+# and core.lua): Core's and Core-Test's C and C++ files, the third-party code built with them, and the part of AssetTool
+# that Core-Test compiles (its headers, which the tests include, and CommandletContext.cpp). Not Premake's scripts, the
+# Editor, AssetTool's verbs, the Launcher or the templates: a change there leaves Core-Test.exe as it is.
+CORE_TEST_INPUTS = ('Core/*', 'Core-Test/*', 'ThirdParty/*', 'AssetTool/Source/*.h', 'AssetTool/Source/CommandletContext.cpp')
+CPP_SUFFIXES = tuple(suffix for suffix in SOURCE_SUFFIXES if suffix != '.lua')
+
 
 def is_dirty(tree):
     """Whether the tree holds changes a build would judge: tracked changes, or untracked source files (Premake adds
@@ -1255,13 +1265,15 @@ def own_process_tree(table, pid, created=process_created):
     return own
 
 
-def foreign_processes(pid=None, table=None, created=process_created):
+def foreign_processes(pid=None, table=None, created=None):
     """The names of the builds, tests and engine processes of others running now (FOREIGN_PROCESSES): those outside
-    the own process tree (own_process_tree) of Pid (default: this driver), read from one snapshot (Table, default
-    process_list()). The driver's ancestors are never foreign - under FRT.bat verify --nightly, FRT.bat's
-    premake5.exe waits for Verify.py, which waits for the driver, for the whole run - nor are the processes it starts.
-    Another session's premake5, cl, link, lib, Core-Test and the rest are."""
-    table = process_list() if table is None else table
+    the own process tree (own_process_tree) of Pid (default: this driver), read from one snapshot: Table, whose
+    creation times Created(pid) gives (None: none known), or by default the live process_list() with process_created.
+    The driver's ancestors are never foreign - under FRT.bat verify --nightly, FRT.bat's premake5.exe waits for
+    Verify.py, which waits for the driver, for the whole run - nor are the processes it starts. Another session's
+    premake5, cl, link, lib, Core-Test and the rest are."""
+    if table is None:
+        table, created = process_list(), process_created
     own = own_process_tree(table, os.getpid() if pid is None else pid, created)
     return sorted({name for p, _, name in table if p not in own and FOREIGN_PROCESSES.match(name)})
 
@@ -1440,15 +1452,41 @@ class Lock:
                 time.sleep(0.5)
 
 
-def lock_holder(path, limit=200):
-    """The first line of a lock file (cut at Limit characters), or None when there is none."""
-    try:
-        text = Path(path).read_text(encoding='utf-8', errors='replace').strip()
-    except FileNotFoundError:
-        return None
-    except OSError:
+def lock_holder(path, limit=200, wait=0.0):
+    """The first line of a lock file (cut at Limit characters), or None when there is none. A file that cannot be read
+    (Windows refuses to open one that is being deleted) or is empty (just created, its line not yet written) is read
+    again for up to Wait seconds, then is '(unreadable)' or '(empty)'."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            text = Path(path).read_text(encoding='utf-8', errors='replace').strip()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            text = None
+        if text or time.monotonic() >= deadline:
+            break
+        time.sleep(0.5)
+    if text is None:
         return '(unreadable)'
     return text.splitlines()[0][:limit] if text else '(empty)'
+
+
+def lock_held_by_caller(path, own, say=print, wait=LOCK_BUSY):
+    """--lock-held: whether GpuRun.lock (Path), read once (lock_holder, Wait), is the caller's. Not when it does not
+    exist - a caller that holds no lock, such as a hand-run verify --nightly - nor when it is another RelativePerf.py
+    driver's for a PID outside Own, this driver's own process tree (another_drivers_lock): then the driver takes it
+    itself, after that driver or at once when its process is gone. Any other line is the caller's. Says which."""
+    line = lock_holder(path, limit=None, wait=wait)
+    if line is None:
+        say(f'[perf] --lock-held, but {path} does not exist: taking it')
+        return False
+    shown = line[:200]
+    if another_drivers_lock(line, own):
+        say(f'[perf] --lock-held, but {path} is another driver\'s ({shown}): taking it after that one')
+        return False
+    say(f'[perf] the machine: {path} held by the caller ({shown})')
+    return True
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -1610,25 +1648,33 @@ def prepare_reference(sha, tip_tree, main_root, out, env, flaky, deadline, say):
 
 
 def stale_tip_warning(exe, tree):
-    """A warning when the tip's executable is older than a source file of its tree (SOURCE_SUFFIXES, tracked or
-    untracked and not ignored), by modification time as MSBuild sees it: a checkout writes the files it changes with
-    the time of the checkout. Not the newest commit's time: FRT.bat verify --nightly builds Release just before, and
-    after a commit made once its Release build was done, or one that touched no source, MSBuild links nothing new and
-    the executable, which holds the tip, stays older than the commit."""
+    """A warning when the tip's Release Core-Test.exe is older than one of its inputs in its tree (CORE_TEST_INPUTS
+    with CPP_SUFFIXES, tracked, or untracked and not ignored), by modification time: a checkout writes the files it
+    changes with its own time. A tracked input deleted and not yet committed counts at the time its directory last
+    changed (its deletion's, or later). Not the newest commit's time, and not every source of the tree: FRT.bat verify
+    --nightly builds Release just before, and after a commit made once that build was done, or a change to nothing
+    Core-Test.exe is built from (Premake's scripts, the Editor, ...), MSBuild links nothing new and the executable,
+    which holds the tip, stays older. Not seen: a deleted input git no longer lists (a checkout's, or a staged
+    deletion). A file of those directories that Core-Test.exe does not compile (Core-Test's test game modules, a
+    third-party library it does not link) can warn for nothing."""
     try:
         built = Path(exe).stat().st_mtime
     except OSError:
         return None
     newest, changed = 0.0, ''
     for name in (git(tree, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', check=False) or '').split('\0'):
-        if Path(name).suffix.lower() not in SOURCE_SUFFIXES:
+        if Path(name).suffix.lower() not in CPP_SUFFIXES or not any(fnmatch.fnmatchcase(name, p) for p in CORE_TEST_INPUTS):
             continue
-        try:
-            modified = (Path(tree) / name).stat().st_mtime
-        except OSError:
-            continue    # deleted and not yet committed
-        if modified > newest:
-            newest, changed = modified, name
+        path, modified = Path(tree) / name, None
+        while modified is None:
+            try:
+                modified = path.stat().st_mtime
+            except OSError:    # deleted and not yet committed: when its directory changed
+                if path == Path(tree) or path.parent == path:
+                    break
+                path = path.parent
+        if modified is not None and modified > newest:
+            newest, changed = modified, name if path == Path(tree) / name else f'the deletion of {name}'
     if built < newest:
         return f'{exe} is older than {changed}: it may not hold what is judged (build Release first, or drop --no-build-tip)'
     return None
@@ -1918,16 +1964,9 @@ def main(argv=None):
 
         def take_machine():
             # Always before Run.lock (see Locks in the docstring). With --lock-held the caller holds it; a caller that
-            # does not (a hand-run verify --nightly) gets it taken here.
-            if options.lock_held:
-                holder = lock_holder(gpu_lock_path)
-                if holder is None:
-                    print(f'[perf] --lock-held, but {gpu_lock_path} does not exist: taking it')
-                elif another_drivers_lock(lock_holder(gpu_lock_path, limit=None), own_process_tree(process_list(), os.getpid())):
-                    print(f'[perf] --lock-held, but {gpu_lock_path} is another driver\'s ({holder}): taking it after that one')
-                else:
-                    print(f'[perf] the machine: {gpu_lock_path} held by the caller ({holder})')
-                    return
+            # does not (a hand-run verify --nightly), or another driver's lock, gets it taken here.
+            if options.lock_held and lock_held_by_caller(gpu_lock_path, own_process_tree(process_list(), os.getpid())):
+                return
             take(gpu_lock_path, f'RelativePerf.py timing run from {tip_tree}', GPU_LOCK_WAIT)
 
         def reference(deadline):

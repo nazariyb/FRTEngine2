@@ -1145,8 +1145,9 @@ folders only. Invalid patterns are reported, never guessed at.
   in a figure goes through with `--perf-accept=<pattern>[,...]` (fnmatch, case-sensitive, on the figure's name or
   `Suite.Test.Figure`, the test with or without its `DISABLED_` prefix): that figure's SLOWER verdict becomes
   `accepted`, which fails nothing and which the step's summary counts with its ratio, naming any pattern that matched no
-  slower figure as unused; a tip test failure or a run not judged stays as it is. The accepted figures belong in the
-  merge message. The reference is built once per commit in a reusable worktree, `Local/PerfRef`. Design §5.11's figures are design targets measured on the reference
+  confirmed SLOWER figure as unused (a `slower?` or reported figure does not count; an unused pattern fails nothing); a
+  tip test failure or a run not judged stays as it is. Patterns go comma-separated or with the option given again. The
+  accepted figures belong in the merge message. The reference is built once per commit in a reusable worktree, `Local/PerfRef`. Design §5.11's figures are design targets measured on the reference
   PC: every run prints them met / MISSED, the relative step's table reports them for both sides, and they fail nothing;
   `FRT_PERF_STRICT=1` holds them in a manual run of one Release test alone, pinned. Core-Test's own guards, about twice
   what a test takes alone, judge every Development Core-Test step (Debug prints only). `--nightly` also builds the
