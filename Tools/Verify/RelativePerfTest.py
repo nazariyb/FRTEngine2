@@ -1,0 +1,472 @@
+"""Unit tests of Tools/Verify/RelativePerf.py: the decision rule on synthetic figures, the schedule with an injected
+runner, the figure readers, the reference choice in a temporary git repository and the CPU sets. No Core-Test process
+runs. Verify runs it in every mode (the 'relative perf driver tests' step).
+
+    python -I Tools/Verify/RelativePerfTest.py
+
+Standard library only.
+"""
+import json
+import math
+import os
+import random
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I leaves the script's directory off sys.path
+import RelativePerf as rp  # noqa: E402
+
+
+def noisy(rng, value, sigma):
+    return value * math.exp(rng.gauss(0.0, sigma))
+
+
+def make_pairs(rng, base, ratio, sigma, screen, confirm=0, confirm_ratio=None):
+    """Pairs (ref, tip, phase): each side its own lognormal noise; the tip Ratio times slower."""
+    pairs = []
+    for i in range(screen + confirm):
+        phase = 'screen' if i < screen else 'confirm'
+        factor = ratio if phase == 'screen' or confirm_ratio is None else confirm_ratio
+        pairs.append((noisy(rng, base, sigma), noisy(rng, base * factor, sigma), phase))
+    return pairs
+
+
+def run(status='passed', figures=None, meta=None, seconds=1.0, failures=None, problems=None):
+    return {'status': status, 'code': 0 if status == 'passed' else 1, 'seconds': seconds, 'failures': failures or [],
+            'figures': figures or {}, 'meta': meta or {}, 'problems': problems or [], 'source': 'figures'}
+
+
+def line(name, unit='ms', judged=True, guard=1.0, spec=2.0, better='lower', test='Suite.Test'):
+    return {'v': 1, 'test': test, 'prefix': 'registry', 'name': name, 'unit': unit, 'better': better, 'spec': spec,
+            'revision': None, 'guard': guard, 'target': spec, 'judged': judged, 'build': 'Release'}
+
+
+def entry(pairs, meta, cls='light', side='both'):
+    return {'index': 0, 'side': side, 'cost': 1.0, 'class': cls, 'pairs': pairs, 'meta': meta, 'stopped': None, 'single': None}
+
+
+def pair(ref_run, tip_run, phase='screen', busy=False):
+    return {'round': 0, 'phase': phase, 'first': 'ref', 'ref': ref_run, 'tip': tip_run, 'info': {'busy': busy}}
+
+
+class DecisionRule(unittest.TestCase):
+    def setUp(self):
+        self.rng = random.Random(1234)
+
+    def test_01_identical_distributions_are_ok(self):
+        verdict = rp.judge(make_pairs(self.rng, 10.0, 1.0, 0.03, 5), 'ms', 'lower', 'time')
+        self.assertEqual(verdict['verdict'], 'ok')
+        self.assertFalse(verdict['flagged'])
+
+    def test_02_a_quarter_slower_is_flagged_then_slower(self):
+        pairs = make_pairs(self.rng, 10.0, 1.25, 0.03, 5)
+        self.assertTrue(rp.judge(pairs, 'ms', 'lower', 'time')['flagged'])
+        verdict = rp.judge(make_pairs(self.rng, 10.0, 1.25, 0.03, 5, 4), 'ms', 'lower', 'time')
+        self.assertEqual(verdict['verdict'], 'SLOWER')
+        self.assertEqual(verdict['n'], 9)
+
+    def test_03_below_rel_min_is_ok(self):
+        self.assertEqual(rp.judge(make_pairs(self.rng, 10.0, 1.08, 0.01, 5, 4), 'ms', 'lower', 'time')['verdict'], 'ok')
+
+    def test_04_below_the_floor_is_ok(self):
+        pairs = [(0.0020, 0.0026, 'screen')] * 5 + [(0.0020, 0.0026, 'confirm')] * 4
+        verdict = rp.judge(pairs, 'ms', 'lower', 'time')
+        self.assertEqual(verdict['verdict'], 'ok')
+        self.assertEqual(verdict['reason'], 'below floor')
+
+    def test_05_one_outlying_pair_is_ok(self):
+        pairs = [(0.10, 0.10, 'screen')] * 4 + [(0.10, 3.55, 'screen')]
+        verdict = rp.judge(pairs, 'ms', 'lower', 'time')
+        self.assertEqual(verdict['verdict'], 'ok')
+        self.assertFalse(verdict['flagged'])
+
+    def test_06_a_noisy_figure_slightly_slower_is_not_slower(self):
+        verdict = rp.judge(make_pairs(self.rng, 10.0, 1.15, 0.20, 5, 4), 'ms', 'lower', 'time')
+        self.assertNotEqual(verdict['verdict'], 'SLOWER')
+
+    def test_07_rates_judge_the_other_way(self):
+        slower = rp.judge(make_pairs(self.rng, 15.0, 0.8, 0.02, 5, 4), 'MB/s', 'higher', 'rate')
+        self.assertEqual(slower['verdict'], 'SLOWER')
+        faster = rp.judge(make_pairs(self.rng, 15.0, 1.2, 0.02, 5), 'MB/s', 'higher', 'rate')
+        self.assertEqual(faster['verdict'], 'faster')
+
+    def test_08_faster_and_unconfirmed(self):
+        self.assertEqual(rp.judge(make_pairs(self.rng, 10.0, 0.7, 0.02, 5), 'ms', 'lower', 'time')['verdict'], 'faster')
+        self.assertEqual(rp.judge([(10.0, 7.0, 'screen')], 'ms', 'lower', 'time')['verdict'], 'faster (unconfirmed)')
+
+    def test_09_flagged_but_clean_in_confirmation_is_a_warning(self):
+        pairs = make_pairs(self.rng, 10.0, 1.2, 0.01, 5, 4, confirm_ratio=1.0)
+        verdict = rp.judge(pairs, 'ms', 'lower', 'time')
+        self.assertTrue(verdict['flagged'])
+        self.assertEqual(verdict['verdict'], 'slower?')
+
+    def test_10_memory(self):
+        self.assertEqual(rp.judge([(11.82, 13.24, 'screen')] * 5 + [(11.82, 13.24, 'confirm')] * 4, 'MB', 'lower', 'memory')['verdict'], 'SLOWER')
+        self.assertEqual(rp.judge([(11.82, 12.40, 'screen')] * 5, 'MB', 'lower', 'memory')['verdict'], 'ok')
+        self.assertEqual(rp.judge([(11.82, 11.85, 'screen')] * 5, 'MB', 'lower', 'memory')['verdict'], 'ok')
+
+    def test_11_extreme_figures(self):
+        name = 'NewFileBurstSlowestMs'
+        self.assertEqual(rp.figure_class(name, 'ms', 'light', 0.8), 'extreme')
+        self.assertEqual(rp.judge(make_pairs(self.rng, 0.8, 1.2, 0.02, 5, 4), 'ms', 'lower', 'extreme')['verdict'], 'ok')
+        self.assertEqual(rp.judge(make_pairs(self.rng, 0.8, 1.5, 0.02, 1, 3), 'ms', 'lower', 'extreme')['verdict'], 'SLOWER')
+        half = [(0.8, 1.2, 'screen'), (0.8, 1.2, 'confirm'), (0.8, 0.8, 'confirm'), (0.8, 0.8, 'confirm')]
+        self.assertNotEqual(rp.judge(half, 'ms', 'lower', 'extreme')['verdict'], 'SLOWER')
+
+    def test_12_ties_at_a_deadline_do_not_agree(self):
+        # The deferred frame sits at the slice deadline: 1.6512 against 1.6515 is no slowdown.
+        pairs = [(1.6512, 1.6515, 'screen')] * 5
+        self.assertEqual(rp.judge(pairs, 'ms', 'lower', 'time')['verdict'], 'ok')
+
+    def test_13_noise_floor_widens_the_threshold(self):
+        pairs = [(10.0, 12.6, 'screen')] * 5 + [(10.0, 12.6, 'confirm')] * 4
+        self.assertEqual(rp.judge(pairs, 'ms', 'lower', 'time')['verdict'], 'SLOWER')
+        self.assertNotEqual(rp.judge(pairs, 'ms', 'lower', 'time', noise_floor=0.3)['verdict'], 'SLOWER')
+
+    def test_14_classes(self):
+        self.assertEqual(rp.figure_class('GuidLookupNs', 'ns', 'light', 25.0), 'noisy')
+        self.assertEqual(rp.figure_class('PathLookupUs', 'us', 'light', 0.1), 'noisy')
+        self.assertEqual(rp.figure_class('ParseAndCompileUs', 'us', 'light', 4.2), 'time')
+        self.assertEqual(rp.figure_class('ThreePredicateRowMs', 'ms', 'heavy', 2.0), 'noisy')
+        self.assertEqual(rp.figure_class('WarmStart20kMs', 'ms', 'medium', 30.0), 'noisy')
+        self.assertEqual(rp.figure_class('OneEditCommitMs', 'ms', 'light', 0.04), 'time')
+        self.assertEqual(rp.figure_class('ResidentMemoryMB', 'MB', 'light', 11.8), 'memory')
+        self.assertEqual(rp.figure_class('FiveThousandRowTableFrames', 'frames', 'light', 6.0), 'unknown')
+
+
+class MonteCarlo(unittest.TestCase):
+    """The rule's error rates over the full screen-then-confirm sequence, with noise like the reference PC's on CCD0
+    (M5: the 100k warm start 257-342 ms over 5 processes, lookups 0.10-0.17 us, one process in 5-10 an outlier)."""
+
+    def simulate(self, cls, screen, confirm, sigma, ratio, trials, outlier=0.15, outlier_factor=1.35, seed=7):
+        rng = random.Random(seed)
+
+        def process(value):
+            v = noisy(rng, value, sigma)
+            return v * outlier_factor if rng.random() < outlier else v
+
+        slower = 0
+        for _ in range(trials):
+            pairs = [(process(100.0), process(100.0 * ratio), 'screen') for _ in range(screen)]
+            if rp.judge(pairs, 'ms', 'lower', cls)['flagged']:
+                pairs += [(process(100.0), process(100.0 * ratio), 'confirm') for _ in range(confirm)]
+            slower += rp.judge(pairs, 'ms', 'lower', cls)['verdict'] == 'SLOWER'
+        return slower / trials
+
+    def test_false_failures_are_rare_and_real_slowdowns_are_caught(self):
+        # Heavy tests: 1 screening pair, 4 confirmation pairs, the warm start's spread (about 10% a process).
+        self.assertLessEqual(self.simulate('noisy', 1, 4, 0.10, 1.0, 4000), 0.003)
+        self.assertGreaterEqual(self.simulate('noisy', 1, 4, 0.10, 2.0, 1000), 0.93)
+        self.assertGreaterEqual(self.simulate('noisy', 1, 4, 0.10, 1.6, 1000, outlier=0.0), 0.93)
+        # Light, sub-microsecond lookups: 5 + 4 pairs, about 15% a process.
+        self.assertLessEqual(self.simulate('noisy', 5, 4, 0.15, 1.0, 4000), 0.003)
+        self.assertGreaterEqual(self.simulate('noisy', 5, 4, 0.15, 2.0, 1000), 0.95)
+        # Medium, quiet figures (about 3%): 3 + 4 pairs; a 25% slowdown is caught, nearly always without outliers.
+        self.assertLessEqual(self.simulate('time', 3, 4, 0.03, 1.0, 4000, outlier=0.1), 0.001)
+        self.assertGreaterEqual(self.simulate('time', 3, 4, 0.03, 1.25, 1000, outlier=0.0), 0.98)
+        self.assertGreaterEqual(self.simulate('time', 3, 4, 0.03, 1.25, 1000, outlier=0.1), 0.80)
+
+
+class Evaluation(unittest.TestCase):
+    def results(self, tests, **extra):
+        data = {'version': 1, 'tests': tests, 'incomplete': None, 'reference': {'short': 'abc1234'}}
+        data.update(extra)
+        return data
+
+    def test_reported_figure_slower_does_not_fail(self):
+        meta = {'Reported': line('Reported', judged=False, guard=None, spec=None)}
+        pairs = [pair(run(figures={'Reported': 1.0}), run(figures={'Reported': 2.0}, meta=meta), phase) for phase in ['screen'] * 5 + ['confirm'] * 4]
+        rows, _, code, _ = rp.evaluate(self.results({'S.T': entry(pairs, meta)}))
+        self.assertEqual(rows[0]['verdict'], '(SLOWER)')
+        self.assertEqual(code, 0)
+
+    def test_gated_slower_fails(self):
+        meta = {'Gated': line('Gated')}
+        pairs = [pair(run(figures={'Gated': 1.0}), run(figures={'Gated': 2.0}, meta=meta), phase) for phase in ['screen'] * 5 + ['confirm'] * 4]
+        rows, _, code, summary = rp.evaluate(self.results({'S.T': entry(pairs, meta)}))
+        self.assertEqual(rows[0]['verdict'], 'SLOWER')
+        self.assertEqual(code, 1)
+        self.assertIn('1 slower (Gated +100%)', summary)
+
+    def test_new_gone_broken_failed_and_empty(self):
+        meta = {'A': line('A'), 'B': line('B')}
+        ok_pairs = [pair(run(figures={'A': 1.0, 'C': 1.0}), run(figures={'A': 1.0, 'B': 1.0}, meta=meta)) for _ in range(5)]
+        rows, _, code, _ = rp.evaluate(self.results({'S.T': entry(ok_pairs, meta)}))
+        verdicts = {r['name']: r['verdict'] for r in rows}
+        self.assertEqual(verdicts, {'A': 'ok', 'B': 'new', 'C': 'gone'})
+        self.assertEqual(code, 0)
+        # A broken reference: no reference, not the tip's fault.
+        broken = [pair(run('failed', failures=['Expected equality']), run(figures={'A': 1.0}, meta=meta))]
+        rows, problems, code, _ = rp.evaluate(self.results({'S.T': entry(broken, meta), 'S.U': entry(ok_pairs, meta)}))
+        self.assertIn('no reference', [r['verdict'] for r in rows])
+        self.assertTrue(any('reference failed' in p for p in problems))
+        self.assertEqual(code, 0)
+        # A legacy reference that failed only on its own guard counts.
+        guarded = [pair(run('failed', figures={'A': 1.0}, failures=['A (regression guard)']), run(figures={'A': 1.0}, meta=meta))]
+        rows, _, _, _ = rp.evaluate(self.results({'S.T': entry(guarded, meta)}))
+        self.assertEqual([r['verdict'] for r in rows if r['name'] == 'A'], ['ok'])
+        # Tip failures and timeouts fail the step.
+        for status in ('failed', 'timeout', 'crashed'):
+            failed = [pair(run(figures={'A': 1.0}), run(status, figures={'A': 1.0}, meta=meta))]
+            self.assertEqual(rp.evaluate(self.results({'S.T': entry(failed, meta)}))[2], 1, status)
+        # A name repeated by the tip is the tip's bug.
+        repeated = [pair(run(figures={'A': 1.0}), run(figures={'A': 1.0}, meta=meta, problems=['repeated: A (each name ...)']))]
+        self.assertEqual(rp.evaluate(self.results({'S.T': entry(repeated, meta)}))[2], 1)
+        # No figure at all: not judged.
+        empty = [pair(run(), run())]
+        self.assertEqual(rp.evaluate(self.results({'S.T': entry(empty, {}, cls='none')}))[2], 2)
+        # A new test and a test gone.
+        new = entry([], meta, side='new')
+        new['single'] = run(figures={'A': 1.0}, meta=meta)
+        gone = entry([], {}, side='gone')
+        gone['single'] = run(figures={'A': 1.0})
+        rows, _, code, _ = rp.evaluate(self.results({'S.New': new, 'S.Gone': gone, 'S.T': entry(ok_pairs, meta)}))
+        self.assertIn('new', [r['verdict'] for r in rows if r['test'] == 'S.New'])
+        self.assertIn('gone', [r['verdict'] for r in rows if r['test'] == 'S.Gone'])
+        self.assertEqual(code, 0)
+
+    def test_a_busy_machine_is_not_judged(self):
+        meta = {'A': line('A')}
+        pairs = [pair(run(figures={'A': 1.0}), run(figures={'A': 1.0}, meta=meta), busy=i < 2) for i in range(5)]
+        self.assertEqual(rp.evaluate(self.results({'S.T': entry(pairs, meta)}))[2], 2)
+        pairs[1]['info']['busy'] = False
+        self.assertEqual(rp.evaluate(self.results({'S.T': entry(pairs, meta)}))[2], 0)
+
+
+class Schedule(unittest.TestCase):
+    def test_heavy_light_and_abba(self):
+        order = []
+        meta = {'Heavy': line('Heavy', test='S.Heavy'), 'Light': line('Light', test='S.Light')}
+
+        def run_pair(test, round_index, phase, first):
+            order.append((test, round_index, phase, first))
+            seconds = 40.0 if test == 'S.Heavy' else 1.0
+            name = 'Heavy' if test == 'S.Heavy' else 'Light'
+            tip_value = 1.5 if test == 'S.Heavy' else 1.0
+            figures = {} if test == 'S.Functional' else {name: 1.0}
+            tip_figures = {} if test == 'S.Functional' else {name: tip_value}
+            tip_meta = {} if test == 'S.Functional' else {name: dict(meta[name], value=tip_value)}
+            return run(figures=figures, seconds=seconds), run(figures=tip_figures, meta=tip_meta, seconds=seconds), {'busy': False}
+
+        def run_single(side, test):
+            return run(figures={'X': 1.0}, meta={'X': line('X')} if side == 'tip' else {})
+
+        scheduler = rp.Scheduler(['S.Heavy', 'S.Light', 'S.Functional', 'S.Gone'], ['S.Heavy', 'S.Light', 'S.Functional', 'S.New'],
+                                 run_pair, run_single, random.Random(3), cost_hint={'S.Heavy': 40.0}, say=lambda *_: None)
+        results = scheduler.run()
+        heavy = [o for o in order if o[0] == 'S.Heavy']
+        self.assertEqual([o[2] for o in heavy], ['screen', 'confirm', 'confirm', 'confirm', 'confirm'])
+        self.assertEqual(results['tests']['S.Heavy']['class'], 'heavy')
+        light = [o for o in order if o[0] == 'S.Light']
+        self.assertEqual(len(light), 5)
+        self.assertEqual(len([o for o in order if o[0] == 'S.Functional']), 1)
+        self.assertEqual(results['tests']['S.Functional']['class'], 'none')
+        # ABBA: the first side alternates per round for each test.
+        firsts = [o[3] for o in light]
+        self.assertEqual(firsts, ['ref', 'tip', 'ref', 'tip', 'ref'] if firsts[0] == 'ref' else ['tip', 'ref', 'tip', 'ref', 'tip'])
+        self.assertEqual([o[3] for o in heavy], ['tip', 'ref', 'tip', 'ref', 'tip'] if heavy[0][3] == 'tip' else ['ref', 'tip', 'ref', 'tip', 'ref'])
+        # Heavy tests run last in round 1.
+        self.assertEqual(order[2][0], 'S.Heavy')
+        self.assertEqual(results['tests']['S.New']['side'], 'new')
+        self.assertEqual(results['tests']['S.Gone']['side'], 'gone')
+        rows, _, code, _ = rp.evaluate(results)
+        self.assertEqual([r['verdict'] for r in rows if r['name'] == 'Heavy'], ['SLOWER'])
+        self.assertEqual(code, 1)
+        # --rejudge: the stored results give the same verdicts again.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'results.json'
+            path.write_text(json.dumps(results), encoding='utf-8')
+            again = rp.evaluate(json.loads(path.read_text(encoding='utf-8')))
+        self.assertEqual([(r['test'], r['name'], r['verdict']) for r in rows], [(r['test'], r['name'], r['verdict']) for r in again[0]])
+
+    def test_a_failed_tip_test_stops(self):
+        calls = []
+
+        def run_pair(test, round_index, phase, first):
+            calls.append(test)
+            return run(figures={'A': 1.0}), run('failed', figures={'A': 1.0}, meta={'A': line('A')}), {}
+
+        results = rp.Scheduler(['S.T'], ['S.T'], run_pair, None, random.Random(1), say=lambda *_: None).run()
+        self.assertEqual(calls, ['S.T'])
+        self.assertEqual(rp.evaluate(results)[2], 1)
+
+    def test_the_deadline_stops_the_plan(self):
+        clock = iter(range(100))
+        results = rp.Scheduler(['S.T'], ['S.T'], lambda *a: (run(figures={'A': 1.0}), run(figures={'A': 1.0}, meta={'A': line('A')}), {}),
+                               None, random.Random(1), deadline=2, clock=lambda: next(clock), say=lambda *_: None).run()
+        self.assertTrue(results['incomplete'])
+        self.assertEqual(rp.evaluate(results)[2], 2)
+
+
+class Parsing(unittest.TestCase):
+    def test_figure_lines(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'f.jsonl'
+            first = json.dumps(line('A'))
+            second = json.dumps(dict(line('B', unit='MB/s', better='higher', spec=None, guard=None), value=15.8))
+            path.write_text(first.replace('"name"', '"value": 0.0412, "name"') + '\n' + second + '\n' + first.replace('"name"', '"value": 9, "name"')
+                            + '\n{"v":1,"test":"S.T","na', encoding='utf-8')
+            figures, meta, problems = rp.read_figure_lines(path)
+        self.assertEqual(figures, {'A': 0.0412, 'B': 15.8})
+        self.assertIsNone(meta['B']['spec'])
+        self.assertEqual(meta['B']['better'], 'higher')
+        self.assertTrue(any(p.startswith('repeated: A') for p in problems))
+        self.assertTrue(any('truncated' in p for p in problems))
+
+    def test_legacy_reference_from_gtest_json(self):
+        data = {'testsuites': [
+            {'name': 'RegistryBenchmarkTest', 'testsuite': [{'name': 'TheStoreMeetsItsBudgetsAt10kAssets', 'status': 'RUN',
+                                                             'result': 'COMPLETED', 'time': '1.2s', 'OneEditCommitMs': '0.0412',
+                                                             'GuidLookupNs': '27.6000', 'Unknown': 'x'}]},
+            {'name': 'DataTreeYamlTest', 'testsuite': [{'name': 'FiveThousandRowTableParsesAtTheBudgetRate', 'status': 'RUN',
+                                                        'result': 'COMPLETED', 'Bytes': '738648', 'MegabytesPerSecond': '13.56',
+                                                        'SerializeMilliseconds': '1.14', 'failures': [{'failure': 'x (regression guard)'}]}]}]}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'g.json'
+            path.write_text(json.dumps(data), encoding='utf-8')
+            status, failures, properties = rp.read_gtest_json(path, 'RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kAssets')
+            self.assertEqual(status, 'passed')
+            figures = rp.legacy_figures('RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kAssets', properties,
+                                        {'OneEditCommitMs', 'GuidLookupNs', 'PathLookupUs'})
+            self.assertEqual(figures, {'OneEditCommitMs': 0.0412, 'GuidLookupNs': 27.6})
+            test = 'DataTreeYamlTest.FiveThousandRowTableParsesAtTheBudgetRate'
+            status, failures, properties = rp.read_gtest_json(path, test)
+            self.assertEqual(status, 'failed')
+            self.assertTrue(rp.guard_only_failure(failures))
+            self.assertEqual(rp.legacy_figures(test, properties, {'ParseRateMBps5k', 'TreeSerializeMs5k'}),
+                             {'ParseRateMBps5k': 13.56, 'TreeSerializeMs5k': 1.14})
+            self.assertEqual(rp.read_gtest_json(path, 'Missing.Test')[0], None)
+
+    def test_listing(self):
+        text = 'Suite.\n  First\n  DISABLED_Second  # GetParam() = x\nOther.\n  Third\n'
+        self.assertEqual(rp.parse_test_listing(text), ['Suite.First', 'Suite.DISABLED_Second', 'Other.Third'])
+
+
+class Reference(unittest.TestCase):
+    """The reference choice in a temporary repository, independent of the machine's git configuration."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.root = Path(self.folder.name)
+        empty = self.root / 'empty.gitconfig'
+        empty.write_text('', encoding='utf-8')
+        self.saved = {k: os.environ.get(k) for k in ('GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_DIR', 'GIT_WORK_TREE')}
+        os.environ['GIT_CONFIG_GLOBAL'] = str(empty)
+        os.environ['GIT_CONFIG_NOSYSTEM'] = '1'
+        os.environ.pop('GIT_DIR', None)
+        os.environ.pop('GIT_WORK_TREE', None)
+        self.repo = self.root / 'repo'
+        self.repo.mkdir()
+        self.git('init', '-q', '-b', 'main')
+
+    def tearDown(self):
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        self.folder.cleanup()
+
+    def git(self, *arguments):
+        result = subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.hooksPath=', '-c', 'commit.gpgsign=false',
+                                 '-c', 'core.autocrlf=false', '-C', str(self.repo), *arguments], capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', errors='replace'))
+        return result.stdout.decode('utf-8').strip()
+
+    def commit(self, name):
+        (self.repo / name).write_text(name, encoding='utf-8')
+        self.git('add', name)
+        self.git('commit', '-q', '-m', name)
+        return self.git('rev-parse', 'HEAD')
+
+    def test_choices(self):
+        a = self.commit('a')
+        with self.assertRaises(rp.NotJudged):
+            rp.choose_reference(self.repo, dirty=False)    # a root commit has no parent
+        b = self.commit('b')
+        self.git('checkout', '-q', '-b', 'feature')
+        self.commit('c')
+        self.git('checkout', '-q', 'main')
+        self.git('merge', '-q', '--no-ff', '-m', 'merge', 'feature')
+        m = self.git('rev-parse', 'HEAD')
+        self.assertEqual(rp.choose_reference(self.repo, dirty=False), (b, f'first parent of main {m[:7]}'))
+        self.assertEqual(rp.choose_reference(self.repo, dirty=True)[0], m)    # uncommitted changes on main: HEAD
+        self.assertEqual(rp.choose_reference(self.repo, perf_ref=a, dirty=False), (a, '--perf-ref'))
+        with self.assertRaises(rp.NotJudged):
+            rp.choose_reference(self.repo, perf_ref='no-such-commit', dirty=False)
+        with self.assertRaises(rp.NotJudged):
+            rp.choose_reference(self.repo, main='no-such-branch', dirty=False)
+        self.git('checkout', '-q', '-b', 'fresh')    # a branch at main's tip, no commit of its own
+        self.assertEqual(rp.choose_reference(self.repo, dirty=False)[0], b)
+        (self.repo / 'b').write_text('changed', encoding='utf-8')
+        self.assertEqual(rp.choose_reference(self.repo)[0], m)    # dirty, detected
+        self.git('checkout', '-q', '--', 'b')
+        self.commit('d')
+        self.assertEqual(rp.choose_reference(self.repo, dirty=False), (m, 'merge-base with main'))
+        self.assertEqual(rp.choose_reference(self.repo, dirty=True)[0], m)    # a branch with commits keeps its merge-base
+        self.git('checkout', '-q', '--detach', b)    # detached on main's first-parent line
+        self.assertEqual(rp.choose_reference(self.repo, dirty=False)[0], a)
+
+
+class CpuSets(unittest.TestCase):
+    def test_parsing(self):
+        machine = (1 << 32) - 1
+        self.assertEqual(rp.parse_cpus('all', machine)[0], None)
+        self.assertEqual(rp.parse_cpus('0xFFFF', machine)[0], 0xFFFF)
+        self.assertEqual(rp.parse_cpus('0-15', machine)[0], 0xFFFF)
+        self.assertEqual(rp.parse_cpus('0-3,8-11', machine)[0], 0x0F0F)
+        for bad in ('0-40', '0x1FFFFFFFF', 'fast', '0x0'):
+            with self.assertRaises(rp.NotJudged, msg=bad):
+                rp.parse_cpus(bad, machine)
+
+    def test_auto(self):
+        machine = (1 << 32) - 1
+        cores_x3d = [(0b11 << (2 * i), 0) for i in range(16)]
+        caches_x3d = [(0xFFFF, 96 << 20), (0xFFFF0000, 32 << 20)]
+        self.assertEqual(rp.choose_auto(cores_x3d, caches_x3d, machine)[0], 0xFFFF)
+        self.assertEqual(rp.choose_auto(cores_x3d, [(0xFFFF0000, 32 << 20), (0xFFFF, 32 << 20)], machine)[0], 0xFFFF)
+        hybrid_machine = (1 << 24) - 1
+        hybrid = [(0b11 << (2 * i), 1) for i in range(8)] + [(1 << (16 + i), 0) for i in range(8)]
+        self.assertEqual(rp.choose_auto(hybrid, [(hybrid_machine, 30 << 20)], hybrid_machine)[0], 0xFFFF)
+        uniform = [(0b11 << (2 * i), 0) for i in range(8)]
+        self.assertEqual(rp.choose_auto(uniform, [((1 << 16) - 1, 32 << 20)], (1 << 16) - 1)[0], None)
+        self.assertEqual(rp.choose_auto([], [], machine)[0], None)
+
+
+class Options(unittest.TestCase):
+    def test_generation_options_copied(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tip, ref = Path(folder) / 'tip', Path(folder) / 'ref'
+            (tip / 'Local').mkdir(parents=True)
+            (tip / 'Local' / 'GenerationOptions.ini').write_text(
+                '[Options]\nthirdparty=prebuilt\nmsvc=14.38\nfatal-warnings=on\nnopch=on\nprecision=double\nnvrhi=on\n', encoding='utf-8')
+            options = rp.read_generation_options(tip)
+            self.assertEqual(options, {'msvc': '14.38', 'nopch': 'on', 'precision': 'double'})
+            rp.write_generation_options(ref, options)
+            text = (ref / 'Local' / 'GenerationOptions.ini').read_text(encoding='utf-8')
+            self.assertIn('thirdparty=source', text)
+            self.assertIn('fatal-warnings=off', text)
+            self.assertIn('msvc=14.38', text)
+
+    def test_release_binaries(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binaries = Path(folder)
+            for name in ('Core-Test.exe', 'Core-TestModule.dll', 'dxil.dll', 'Core-Test-Debug-Default.exe', 'Core-Debug-Default.dll',
+                         'Core-TestModule-Development-Default.dll', 'Core-Test.pdb', 'Core.lib'):
+                (binaries / name).write_bytes(b'x')
+            (binaries / 'D3D12').mkdir()
+            (binaries / 'D3D12' / 'D3D12Core.dll').write_bytes(b'x')
+            names = sorted(p.relative_to(binaries).as_posix() for p in rp.release_binaries(binaries))
+        self.assertEqual(names, ['Core-Test.exe', 'Core-TestModule.dll', 'D3D12/D3D12Core.dll', 'dxil.dll'])
+
+
+if __name__ == '__main__':
+    result = unittest.main(exit=False, verbosity=1).result
+    count = result.testsRun
+    if result.wasSuccessful():
+        print(f'relative perf driver: {count} tests passed')
+        sys.exit(0)
+    sys.exit(1)
