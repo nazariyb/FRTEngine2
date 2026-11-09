@@ -1137,5 +1137,18 @@ folders only. Invalid patterns are reported, never guessed at.
   and a clean `git status` at the end; the summary lists each host's initial scan and BuildWorld wait. `--quick` runs
   the pre-commit subset; `--record-baselines` records new baselines in `Local/Verify/Baselines`, which belong to the
   machine that took them; `--update-goldens` rewrites the golden dumps and runs nothing else; `--nightly` adds the
-  registry's 100k/1M benchmark suites and the D7 YAML gate in Release with `FRT_PERF_STRICT=1` (design §5.11's figures
-  exactly), and the frozen templates' Release build.
+  registry's benchmark suites (100k, 100k + 500k, 1M, the D7 YAML gate) in Release, **compared with a reference build
+  of main** (`Tools/Verify/RelativePerf.py`: the merge-base, or main's first parent on main; `--perf-ref` overrides),
+  each test a process of its own, interleaved with the reference's and pinned to one CPU set (`--perf-cpus`; by default
+  the cores of the largest L3, CCD0 on the reference PC), over several rounds: a figure fails only when the tip is
+  slower than the reference beyond a noise-aware threshold, confirmed by extra rounds. A branch that is knowingly slower
+  in a figure goes through with `--perf-accept=<pattern>[,...]` (fnmatch, case-sensitive, on the figure's name or
+  `Suite.Test.Figure`, the test with or without its `DISABLED_` prefix): that figure's SLOWER verdict becomes
+  `accepted`, which fails nothing and which the step's summary counts with its ratio, naming any pattern that matched no
+  confirmed SLOWER figure as unused (a `slower?` or reported figure does not count; an unused pattern fails nothing); a
+  tip test failure or a run not judged stays as it is. Patterns go comma-separated or with the option given again. The
+  accepted figures belong in the merge message. The reference is built once per commit in a reusable worktree, `Local/PerfRef`. Design §5.11's figures are design targets measured on the reference
+  PC: every run prints them met / MISSED, the relative step's table reports them for both sides, and they fail nothing;
+  `FRT_PERF_STRICT=1` holds them in a manual run of one Release test alone, pinned. Core-Test's own guards, about twice
+  what a test takes alone, judge every Development Core-Test step (Debug prints only). `--nightly` also builds the
+  frozen templates' Release executables.

@@ -288,7 +288,7 @@ Schemas/          — the JSON Schemas for IDE auto-completion and checks (frt.s
 Docs/             — short structured docs of systems in progress (Assets.md)
 Tools/Analysis/   — Python package + Jupyter notebook for profiling-session analysis
 Tools/Lint/       — CheckStrings.py (text and path rules), CheckPlatform.py (no OS calls outside Platform/), CheckPipeline.py (builders stay pure)
-Tools/Verify/     — Verify.py, behind FRT.bat verify
+Tools/Verify/     — Verify.py, behind FRT.bat verify; RelativePerf.py, the nightly's relative benchmark check
 ThirdParty/       — vendored libraries, built from source (ImGui, assimp, yaml-cpp, GoogleTest, xxHash, BLAKE3, zstd) or as shipped (Stb, D3D12 Agility SDK, DXC, Premake); see each VERSION.txt
 Premake/          — Premake5 scripts (configurations: workspace.lua; projects and the registry: project.lua; commands: tools.lua; third-party: thirdparty.lua)
 Binaries/         — the engine's DLLs / EXEs

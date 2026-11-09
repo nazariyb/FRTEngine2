@@ -732,11 +732,15 @@ TEST(DataTreeYamlTest, DataTableFormatParsesAsTheSpecDescribes)
 // §5.11: "YAML parse + gather, worker: 8 MB/s per thread (yaml-cpp, measured 8.5)". This measures parse + tree
 // building (no gather yet) of a 5k-row table - the best of three, or of up to eight while the machine is busy - and
 // prints it. Timings mean something in optimized builds only; Debug prints them without judging. Like the other
-// budget tests it fails only on a clear regression (half the rate) unless FRT_PERF_STRICT=1.
+// budget tests it fails only on a clear regression (half the rate) unless FRT_PERF_STRICT=1. Under FRT_PERF_JUDGE=0
+// (the nightly's relative check) it takes the plain best of three: retrying only when slow would give a slower build
+// more attempts, and so a better best, which hides the very difference that check compares.
 TEST(DataTreeYamlTest, FiveThousandRowTableParsesAtTheBudgetRate)
 {
+	namespace bench = frt::assets::bench;
 	constexpr bool bOptimized = !FRT_BUILD_DEBUG;
-	const bool bStrict = frt::assets::bench::IsPerfStrict();
+	const bool bStrict = bench::IsPerfStrict();
+	const bool bJudged = bench::IsPerfJudged();
 	const double slack = bStrict ? 1.0 : 2.0;
 	constexpr uint32 rows = 5000u;
 
@@ -744,7 +748,7 @@ TEST(DataTreeYamlTest, FiveThousandRowTableParsesAtTheBudgetRate)
 	SParseRate rate = MeasureParse(table, rows, bOptimized ? 3u : 1u);
 	if constexpr (bOptimized)
 	{
-		if (rate.MegabytesPerSecond * slack < 8.0)
+		if (bJudged && rate.MegabytesPerSecond * slack < 8.0)
 		{
 			const SParseRate retry = MeasureParse(table, rows, 5u, 8.0 / slack);
 			rate = retry.MegabytesPerSecond > rate.MegabytesPerSecond ? retry : rate;
@@ -755,7 +759,9 @@ TEST(DataTreeYamlTest, FiveThousandRowTableParsesAtTheBudgetRate)
 	RecordProperty("Bytes", static_cast<int>(table.Len()));
 	RecordProperty("Milliseconds", FString::Format("{:.2f}", rate.BestMilliseconds).CStr());
 	RecordProperty("MegabytesPerSecond", FString::Format("{:.2f}", rate.MegabytesPerSecond).CStr());
-	if (bOptimized)
+	bench::ReportFigure("yaml", "ParseRateMBps5k", rate.MegabytesPerSecond, "MB/s", bench::SBudget { 8.0, -1.0, 4.0, 4.0 }, true,
+		bench::EBetter::Higher);
+	if (bOptimized && bJudged)
 	{
 		EXPECT_GE(rate.MegabytesPerSecond * slack, 8.0) << (bStrict ? "the budget" : "half the budget");
 	}
@@ -775,6 +781,8 @@ TEST(DataTreeYamlTest, FiveThousandRowTableParsesAtTheBudgetRate)
 	RecordProperty("BinaryBytes", static_cast<int>(bytes.size()));
 	RecordProperty("SerializeMilliseconds", FString::Format("{:.2f}", serializeMs).CStr());
 	RecordProperty("DeserializeMilliseconds", FString::Format("{:.2f}", deserializeMs).CStr());
+	bench::ReportFigure("yaml", "TreeSerializeMs5k", serializeMs, "ms", bench::SBudget {}, false);
+	bench::ReportFigure("yaml", "TreeDeserializeMs5k", deserializeMs, "ms", bench::SBudget {}, false);
 }
 
 // The 50k-row table (about 10 MB): run on demand with --gtest_also_run_disabled_tests.
@@ -788,4 +796,6 @@ TEST(DataTreeYamlTest, DISABLED_FiftyThousandRowTableParseRate)
 	RecordProperty("Bytes", static_cast<int>(table.Len()));
 	RecordProperty("Milliseconds", FString::Format("{:.2f}", rate.BestMilliseconds).CStr());
 	RecordProperty("MegabytesPerSecond", FString::Format("{:.2f}", rate.MegabytesPerSecond).CStr());
+	frt::assets::bench::ReportFigure("yaml", "ParseRateMBps50k", rate.MegabytesPerSecond, "MB/s", frt::assets::bench::SBudget {}, false,
+		frt::assets::bench::EBetter::Higher);
 }

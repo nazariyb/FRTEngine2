@@ -136,6 +136,27 @@ newoption
 
 newoption
 {
+	trigger     = "perf-ref",
+	value       = "COMMIT",
+	description = "verify --nightly: the commit the benchmarks are compared with (default: the merge-base with main)"
+}
+
+newoption
+{
+	trigger     = "perf-cpus",
+	value       = "SET",
+	description = "verify --nightly: the benchmarks' CPU set: auto (default), all, 0xFFFF or 0-15"
+}
+
+newoption
+{
+	trigger     = "perf-accept",
+	value       = "PATTERNS",
+	description = "verify --nightly: figures the branch is knowingly slower in, let through as accepted: Figure or Suite.Test.Figure patterns (* ?), comma-separated or the option given again; quote them in the merge message"
+}
+
+newoption
+{
 	trigger     = "update",
 	description = "check-builders: record the current source hash of every changed builder whose version GUID is new since HEAD"
 }
@@ -1224,6 +1245,22 @@ local function argumentsText(arguments, layers)
 		table.insert(texts, argumentText(argument, layers))
 	end
 	return table.concat(texts, " ")
+end
+
+-- Every value an option was given on the command line, in order (--name=value or /name=value, the name in any case, as
+-- Premake reads it): _OPTIONS keeps only the last of an option given more than once.
+local function optionValues(name)
+	local values = {}
+	for _, argument in ipairs(_ARGV or {}) do
+		local key, value = argument:match("^%-%-([^=]+)=(.*)$")
+		if not key then
+			key, value = argument:match("^/([^=]+)=(.*)$")
+		end
+		if key and key:lower() == name then
+			table.insert(values, value)
+		end
+	end
+	return values
 end
 
 -- Whether the command line asks for --json, as AssetTool reads the switch (HasCommandLineSwitch:
@@ -2337,6 +2374,22 @@ newaction
 		if _OPTIONS["pt-tolerance"] then
 			local tolerance = tonumber(_OPTIONS["pt-tolerance"]) or fail("verify: --pt-tolerance takes a number, e.g. 2e-4")
 			command = command .. " --pt-tolerance=" .. string.format("%.17g", tolerance)
+		end
+		-- Not paths: quoted() would turn --perf-ref=origin/main into origin\main. Every --perf-accept given goes on,
+		-- where _OPTIONS keeps only the last.
+		for _, option in ipairs({ "perf-ref", "perf-cpus", "perf-accept" }) do
+			if _OPTIONS[option] then
+				if not _OPTIONS["nightly"] then
+					fail("verify: --" .. option .. " is for --nightly")
+				end
+				local values = option == "perf-accept" and optionValues(option) or {}
+				if #values == 0 then
+					values = { _OPTIONS[option] }
+				end
+				for _, value in ipairs(values) do
+					command = command .. " " .. argumentText("--" .. option .. "=" .. value)
+				end
+			end
 		end
 		if not runCommand(command) then
 			fail("verify failed (the summary above says what)")

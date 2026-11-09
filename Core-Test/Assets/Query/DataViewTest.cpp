@@ -47,6 +47,7 @@
 #include "Platform/Timestamp.h"
 #include "Reflect/DataTreeYaml.h"
 #include "Reflect/TypeRegistry.h"
+#include "Assets/BenchmarkBudget.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -1100,6 +1101,11 @@ void MeasureLargeResult (const query_bench::SGeneratorSpec& Spec, FStringView La
 	std::printf("[ DataView ] %.*s: %u rows - first run %.2f ms, a frame of %u visible rows %.3f ms; scroll to row %u %.2f ms "
 		"(frame %.3f ms); sort by VertexCount %.2f ms (frame %.3f ms)\n", static_cast<int>(Label.Len()), Label.GetData(), report.Rows,
 		firstRun, VisibleRows, topFrame, middle, scroll, middleFrame, sort, sortedFrame);
+	namespace bench = frt::assets::bench;
+	bench::ReportFigure("dataview", "DataViewFirstRunMs", firstRun, "ms", bench::SBudget {}, false);
+	bench::ReportFigure("dataview", "DataViewFrameMs", topFrame, "ms", bench::SBudget {}, false);
+	bench::ReportFigure("dataview", "DataViewScrollMs", scroll, "ms", bench::SBudget {}, false);
+	bench::ReportFigure("dataview", "DataViewSortMs", sort, "ms", bench::SBudget {}, false);
 }
 }
 
