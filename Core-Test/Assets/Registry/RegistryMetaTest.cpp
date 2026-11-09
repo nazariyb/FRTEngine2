@@ -806,7 +806,9 @@ TEST(RegistryMeta, AMetasAliasesAndFormerPathsResolveAndItsBytesAreKeptInMetas)
 
 	const std::optional<SMetaCopyView> copy = view.FindMetaCopy(MakeGuid(GuidA));
 	ASSERT_TRUE(copy.has_value());
-	EXPECT_EQ(FStringView(reinterpret_cast<const char*>(copy->Bytes.data()), static_cast<uint32>(copy->Bytes.size())), RedirectingMeta().View());
+	std::vector<uint8> bytes;
+	ASSERT_TRUE(view.ReadMetaCopyBytes(*copy, bytes));
+	EXPECT_EQ(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())), RedirectingMeta().View());
 	EXPECT_EQ(copy->Hash, HashMetaBytes(RedirectingMeta()));
 	EXPECT_EQ(copy->SourcePath, "/Project/Textures/Камінь.png");
 	EXPECT_EQ(view.GetMetaCopyCount(), 1u) << "a file without a meta has no copy";

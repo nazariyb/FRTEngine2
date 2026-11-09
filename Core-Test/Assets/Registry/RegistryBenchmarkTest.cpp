@@ -550,10 +550,11 @@ TEST(RegistryBenchmarkTest, DISABLED_TheStoreAt100kAssetsAnd500kRows)
 	budgets.GuidLookup = SBudget { 50.0, -1.0, 40.0, 80.0 };
 	budgets.AssetId64Lookup = SBudget { 50.0, -1.0, 20.0, 40.0 };
 	budgets.PathLookup = SBudget { 0.5, -1.0, 0.5, 1.0 };
-	// A meta per asset (edit [63]) costs about 51 MB here: 197.3 MB against 146.2 MB without them (Development, alone,
-	// 9950X3D): METAS 13.8, the metas' FILES rows 10.3, their paths 11.9 and names 7.8, indices 6.0. §5.11 was revised
-	// for it at M4, from 150 MB to 210 MB; making the meta rows smaller is planned work.
-	budgets.ResidentMemory = SBudget { 210.0, -1.0, 205.0, 205.0 };
+	// A meta per asset (edit [63]) costs about 25 MB here: 172.0 MB against 147.3 MB without them (alone, 9950X3D):
+	// the metas' FILES rows 10.3, their path refs 1.1, METAS 6.0 (columns 4.1, compressed blocks 1.9), their path and
+	// GUID indices 6.0, the writer's lists 1.3. At M4 it was 51 MB (197.3 MB; §5.11 revised to 210 MB): a meta's row
+	// now shares its source's path bytes and takes no name, and METAS keeps its copies compressed. §5.11: 180 MB since.
+	budgets.ResidentMemory = SBudget { 180.0, -1.0, 175.0, 175.0 };
 	budgets.bMetas = true;
 	MeasureStoreAtScale(100000u, 500000u, budgets);
 }

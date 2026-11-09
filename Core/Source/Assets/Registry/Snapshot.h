@@ -23,11 +23,14 @@
  * File layout (little-endian): the 48-byte header - Magic "FRTAREG1", FormatVersion, SectionCount,
  * ProjectId, JournalBase, RulesBasis (u64; 0 = unknown, what files written before it held) - then SectionCount entries { Id u32; LayoutVersion u32; Offset u64;
  * Size u64; Xxh3 u64 }, then the sections at 16-byte aligned offsets. FormatVersion gates the container only;
- * each section has its own LayoutVersion and checksum (ESnapshotSection lists them). Every section is at layout 2
- * since M4 filled ALIASES and FORMERPATHS (per record, sparse), METAS (the meta copies, their bytes one zstd frame,
- * each copy checked against its hash on load) and TOMBSTONES (pruned at write after 30 days); a layout 1 file is
- * not used. The image's string tables are written as they are (NAMES, STRINGS, TYPES by stable type name), so ids
- * of the writing process never leak into a file.
+ * each section has its own LayoutVersion and checksum (ESnapshotSection lists them). Every section is at layout 4:
+ * M4 filled ALIASES and FORMERPATHS (per record, sparse), METAS and TOMBSTONES (pruned at write after 30 days) at
+ * layout 2; layout 3 writes a meta of a file of the image as that file's index (SImageFile::MetaSource), no folder and
+ * no name; layout 4 writes METAS as the store keeps it, the copies' blocks of about 64 KiB, each a zstd frame
+ * (RegistryTables.h SMetaBlock), every copy naming its block, its place in it and its source file, and checked
+ * against its hash on load (a bad copy is dropped alone). A file of an older layout is not used. The image's string
+ * tables are written as they are (NAMES, STRINGS, TYPES by stable type name), so ids of the writing process never leak
+ * into a file.
  *
  * Validity is per section, never all-or-nothing (§5.3): a section whose LayoutVersion differs or whose
  * checksum fails is dropped with what depends on it, and what was lost is what the start-up rebuilds:

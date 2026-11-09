@@ -328,6 +328,7 @@ private:
 	std::vector<std::pair<FString, SDiagnostic>> CrLf;   // meta path, VCS001
 	TStringMap<SHashed> NewHashes;                       // hashed in this run (committed into FILES)
 	std::vector<SLifecycleState> States;
+	std::vector<uint8> CopyBytes;                        // scratch: a METAS copy read for its CRLF check
 
 	[[nodiscard]] const SMount* FindMount (MountId Id) const noexcept
 	{
@@ -513,9 +514,9 @@ private:
 					if (bAsked && guid.IsValid())
 					{
 						const std::optional<SMetaCopyView> copy = View.FindMetaCopy(guid);
-						if (copy.has_value() && copy->Hash == Source.MetaHash)
+						if (copy.has_value() && copy->Hash == Source.MetaHash && View.ReadMetaCopyBytes(*copy, CopyBytes))
 						{
-							CheckCrLf(meta.MountPath, HasCrLf(copy->Bytes));
+							CheckCrLf(meta.MountPath, HasCrLf(CopyBytes));
 						}
 					}
 				}

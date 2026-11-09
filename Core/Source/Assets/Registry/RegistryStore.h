@@ -140,14 +140,15 @@ public:
 	 * the owner (F3) asks NeedsCompaction at idle and inside PumpUntil and calls Compact then.
 	 *	- NeedsCompaction: the graph has at least 64k garbage edges and a quarter as many as live ones, or the
 	 *	  record tables have at least 4096 dead rows and a quarter of their rows dead, or at least 16k garbage
-	 *	  pool items and a quarter of the pools, or METAS at least 1 MiB of garbage bytes and a quarter of its pool.
+	 *	  pool items and a quarter of the pools, or METAS at least 1 MiB of garbage bytes and a quarter of its bytes.
 	 *	- Compact: compacts what NeedsCompaction names and publishes; nothing when nothing is due.
 	 *	- CompactGraph: rebuilds the forward and reverse CSR from the live edges. No row number changes, so it
 	 *	  publishes without a new revision.
 	 *	- CompactTables: rebuilds SUBENTRY (each live record's sub-entries in declared order, records by row),
 	 *	  every type table without dead rows, the label, companion, Multi and STRINGS pools, the AssetId64
-	 *	  index, and the identity state: the alias and former-path lists (the alias index rebuilt), METAS with
-	 *	  its bytes and TOMBSTONES (their GUID indices rebuilt). Sub-entry and type-table row numbers change, so it publishes a new revision (SRecordIds of an
+	 *	  index, and the identity state: the alias and former-path lists (the alias index rebuilt), METAS (a
+	 *	  block KeepsMetaBlock keeps stays, the live copies of the others are packed into new blocks) and
+	 *	  TOMBSTONES (their GUID indices rebuilt). Sub-entry and type-table row numbers change, so it publishes a new revision (SRecordIds of an
 	 *	  older view fail their check) with no change-ring entry: no record's content changed. FILES, FOLDERS
 	 *	  and ASSETS rows of removed items are not reclaimed (they are skipped by every scan); a restart, which
 	 *	  adopts a snapshot of the live rows, drops them.

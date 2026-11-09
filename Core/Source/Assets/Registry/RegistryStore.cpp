@@ -32,7 +32,7 @@ namespace
 // The epoch of the writer's own hash indices: they are never published, so their pages are never frozen.
 constexpr uint64 WriterEpoch = 0u;
 
-// MetaBytes of replaced or removed meta copies that make a table compaction due (with a quarter of the pool).
+// Bytes of replaced or removed meta copies that make a table compaction due (with a quarter of METAS's raw bytes).
 constexpr uint64 MetaBytesGarbageThreshold = 1024u * 1024u;
 
 // A companion path (portable fold) and how many committed records name it.
@@ -41,6 +41,80 @@ struct SCompanionRef
 	uint32 Path = InvalidRow;                          // PATHS: the spelling that first named it
 	uint32 Count = 0u;
 };
+
+/**
+ * METAS at a table compaction: kept blocks (KeepsMetaBlock) stay as they are, renumbered; the live copies of every
+ * other block (sparse or small ones, and the open one) are packed anew, in row order, into compressed blocks of up to
+ * MetaBlockBytes. Refs: the live rows' new places, in row order.
+ */
+struct SMetaRepack
+{
+	std::vector<std::shared_ptr<const SMetaBlock>> Blocks;
+	std::vector<SMetaBytesRef> Refs;
+	uint64 RawBytes = 0u;
+	uint64 GarbageBytes = 0u;                          // of the kept blocks
+};
+
+SMetaRepack RepackMetaCopies (const SRegistryTables& Tables)
+{
+	const SMetaCopiesTable& copies = Tables.MetaCopies;
+	std::vector<uint64> live(Tables.MetaBlocks.size(), 0u);
+	for (uint32 row = 0u; row < copies.Guid.Size(); ++row)
+	{
+		const SMetaBytesRef& ref = copies.Bytes[row];
+		if (copies.Guid[row].IsValid() && ref.Block < live.size())
+		{
+			live[ref.Block] += ref.Size;
+		}
+	}
+	SMetaRepack repack;
+	std::vector<uint32> keptAs(Tables.MetaBlocks.size(), InvalidRow);
+	for (uint32 block = 0u; block < Tables.MetaBlocks.size(); ++block)
+	{
+		if (KeepsMetaBlock(*Tables.MetaBlocks[block], live[block]))
+		{
+			keptAs[block] = static_cast<uint32>(repack.Blocks.size());
+			repack.Blocks.push_back(Tables.MetaBlocks[block]);
+			repack.RawBytes += Tables.MetaBlocks[block]->RawSize;
+			repack.GarbageBytes += Tables.MetaBlocks[block]->RawSize - live[block];
+		}
+	}
+	std::vector<uint8> pending;
+	std::vector<uint8> bytes;
+	const auto flush = [&]
+	{
+		if (!pending.empty())
+		{
+			repack.Blocks.push_back(MakeMetaBlock(pending));
+			repack.RawBytes += pending.size();
+			pending.clear();
+		}
+	};
+	repack.Refs.reserve(Tables.LiveMetaCopies);
+	for (uint32 row = 0u; row < copies.Guid.Size(); ++row)
+	{
+		if (!copies.Guid[row].IsValid())
+		{
+			continue;
+		}
+		const SMetaBytesRef& ref = copies.Bytes[row];
+		if (ref.Block < keptAs.size() && keptAs[ref.Block] != InvalidRow)
+		{
+			repack.Refs.push_back(SMetaBytesRef { keptAs[ref.Block], ref.Offset, ref.Size });
+			continue;
+		}
+		ReadMetaBytes(Tables, ref, bytes);   // never fails for bytes the store wrote; a short read packs what it read
+		if (!pending.empty() && pending.size() + bytes.size() > MetaBlockBytes)
+		{
+			flush();
+		}
+		repack.Refs.push_back(SMetaBytesRef { static_cast<uint32>(repack.Blocks.size()), static_cast<uint32>(pending.size()),
+			static_cast<uint32>(bytes.size()) });
+		pending.insert(pending.end(), bytes.begin(), bytes.end());
+	}
+	flush();
+	return repack;
+}
 }
 
 /**
@@ -235,9 +309,20 @@ public:
 		{
 			UpsertFolder(folder.MountPath);
 		}
+		// Sources before metas, so that a meta and its source new in one delta share their bytes (SFilesTable).
 		for (const SFileUpsert& file : Delta.FileUpserts)
 		{
-			UpsertFile(file);
+			if (file.Class != EFileClass::Meta)
+			{
+				UpsertFile(file);
+			}
+		}
+		for (const SFileUpsert& file : Delta.FileUpserts)
+		{
+			if (file.Class == EFileClass::Meta)
+			{
+				UpsertFile(file);
+			}
 		}
 		for (const SRuleFileUpsert& ruleFile : Delta.RuleFileUpserts)
 		{
@@ -838,8 +923,8 @@ private:
 		return W.CompanionRefs.empty() || BaseClass == EFileClass::Meta ? BaseClass : EffectiveClass(Path, BaseClass, HashPortable(Path));
 	}
 
-	// The FILES row of that exact spelling, created (with its folders) when missing. InvalidRow on a violation.
-	uint32 EnsureFile (FStringView Path, FStringView ItemPath, bool& bOutCreated)
+	// The FILES row of that exact spelling, created (with its folders) as Class when missing. InvalidRow on a violation.
+	uint32 EnsureFile (FStringView Path, FStringView ItemPath, bool& bOutCreated, EFileClass Class = EFileClass::Asset)
 	{
 		bOutCreated = false;
 		if (!IsWellFormedMountPath(Path) || !HasRelativePart(Path))
@@ -864,16 +949,34 @@ private:
 		}
 		bOutCreated = true;
 		SNewFile file;
-		file.LeafName = T.Names.Intern(GetMountPathLeaf(Path), Epoch);
+		file.Class = Class;
+		file.MetaSource = Class == EFileClass::Meta ? FindSharedMetaSource(Path) : InvalidRow;
+		if (file.MetaSource == InvalidRow)
+		{
+			file.LeafName = T.Names.Intern(GetMountPathLeaf(Path), Epoch);
+		}
 		return CreateFileRow(folder, Path, *mount, file);
+	}
+
+	// The live row whose path + ".meta" is MetaPath byte for byte, which is no meta (its bytes carry the tail), or
+	// InvalidRow: a meta created now shares its bytes (SFilesTable).
+	uint32 FindSharedMetaSource (FStringView MetaPath) const noexcept
+	{
+		if (!MetaPath.EndsWith(FStringView(SharedMetaTail)) || MetaPath.Len() <= SharedMetaTail.Len())
+		{
+			return InvalidRow;
+		}
+		const uint32 source = FindFileRowExact(T, MetaPath.LeftChop(SharedMetaTail.Len()));
+		return source != InvalidRow && T.Files.BaseClass[source] != EFileClass::Meta ? source : InvalidRow;
 	}
 
 	// What CreateFileRow writes into a new FILES row (an upsert's file starts as class Asset with no stats until
 	// the upsert says otherwise), and the hashes it shares with its caller.
 	struct SNewFile
 	{
-		uint32 PathId = InvalidRow;                 // PATHS; InvalidRow: CreateFileRow adds the path
-		uint32 LeafName = InvalidRow;               // NAMES
+		uint32 PathId = InvalidRow;                 // PATHS (with the tail unless Class is Meta); InvalidRow: CreateFileRow adds the path
+		uint32 LeafName = InvalidRow;               // NAMES; unused with MetaSource
+		uint32 MetaSource = InvalidRow;             // a meta's: the row whose bytes it shares (FindSharedMetaSource), PathId unused
 		uint64 MountRuleHash = 0u;                  // HashMountRule of the path; 0: CreateFileRow computes it
 		uint64 PortableHash = 0u;                   // out: HashPortable of the path
 		uint64 Size = 0u;
@@ -886,19 +989,31 @@ private:
 		bool bIndexLater = false;                   // the caller lists the row in the path indices (bulk adoption)
 	};
 
-	// A new FILES row in Folder, listed in the path indices.
+	// A new FILES row in Folder, listed in the path indices. Path: with MetaSource, the view of its shared bytes.
 	uint32 CreateFileRow (uint32 Folder, FStringView Path, const SMountRow& Mount, SNewFile& File)
 	{
 		SFilesTable& files = T.Files;
 		const uint32 row = files.Folder.Append(Folder, Epoch);
-		files.LeafName.Append(File.LeafName, Epoch);
-		const uint32 pathId = File.PathId != InvalidRow ? File.PathId : T.Paths.Add(Path, Epoch);
-		files.Path.Append(pathId, Epoch);
 		char buffer[registry_detail::FastCaseBytes];
 		FString heap;
 		const FStringView folded = FoldPortable(Path, buffer, heap);
 		File.PortableHash = folded.GetData() == buffer ? hash::HashBytes(buffer, folded.Len()) : HashPortable(Path);
-		files.FoldedPath.Append(folded == Path ? T.Paths.GetRef(pathId) : T.Paths.Store(folded), Epoch);
+		if (File.MetaSource != InvalidRow)
+		{
+			const uint32 tail = SharedMetaTail.Len();
+			files.LeafName.Append(SharedMetaLeafBit | File.MetaSource, Epoch);
+			files.Path.Append(T.Paths.AddRef(CStringPool::Extend(T.Paths.GetRef(files.Path[File.MetaSource]), tail), Epoch), Epoch);
+			files.FoldedPath.Append(CStringPool::Extend(files.FoldedPath[File.MetaSource], tail), Epoch);
+		}
+		else
+		{
+			// A row that is no meta keeps the tail after its path and folded path, for the meta that may share them.
+			const FStringView tail = File.Class != EFileClass::Meta ? FStringView(SharedMetaTail) : FStringView();
+			files.LeafName.Append(File.LeafName, Epoch);
+			const uint32 pathId = File.PathId != InvalidRow ? File.PathId : T.Paths.AddWithTail(Path, tail, Epoch);
+			files.Path.Append(pathId, Epoch);
+			files.FoldedPath.Append(folded == Path ? T.Paths.GetRef(pathId) : T.Paths.StoreWithTail(folded, tail), Epoch);
+		}
 		files.Mount.Append(Mount.Id, Epoch);
 		files.Size.Append(File.Size, Epoch);
 		files.MTime.Append(File.MTime, Epoch);
@@ -932,12 +1047,28 @@ private:
 	void UpsertFile (const SFileUpsert& Upsert)
 	{
 		bool bCreated = false;
-		const uint32 row = EnsureFile(Upsert.MountPath, Upsert.MountPath, bCreated);
+		const uint32 row = EnsureFile(Upsert.MountPath, Upsert.MountPath, bCreated, Upsert.Class);
 		if (row == InvalidRow)
 		{
 			return;
 		}
 		SFilesTable& files = T.Files;
+		if (files.BaseClass[row] == EFileClass::Meta && Upsert.Class != EFileClass::Meta)
+		{
+			// No meta any more (only a producer that contradicts the scanner's rule does this): a row that is no meta
+			// carries the tail and a name of its own, and a meta created later may share its bytes.
+			const FStringView path = T.Paths.Get(files.Path[row]);
+			const uint32 pathId = T.Paths.AddWithTail(path, SharedMetaTail, Epoch);
+			char buffer[registry_detail::FastCaseBytes];
+			FString heap;
+			const FStringView folded = FoldPortable(path, buffer, heap);
+			files.FoldedPath.Set(row, folded == path ? T.Paths.GetRef(pathId) : T.Paths.StoreWithTail(folded, SharedMetaTail), Epoch);
+			files.Path.Set(row, pathId, Epoch);
+			if ((files.LeafName[row] & SharedMetaLeafBit) != 0u)
+			{
+				files.LeafName.Set(row, T.Names.Intern(GetMountPathLeaf(path), Epoch), Epoch);
+			}
+		}
 		files.Size.SetIfChanged(row, Upsert.Size, Epoch);
 		files.MTime.SetIfChanged(row, Upsert.MTime, Epoch);
 		files.Identity.SetIfChanged(row, Upsert.Identity, Epoch);
@@ -1648,7 +1779,6 @@ private:
 	// A copy whose bytes do not hash to its Hash is never kept (METAS is verified against MetaHash, §5.3).
 	void UpsertMetaCopy (const SMetaCopy& Copy)
 	{
-		const FStringView bytes(reinterpret_cast<const char*>(Copy.Bytes.data()), static_cast<uint32>(Copy.Bytes.size()));
 		if (!Copy.Guid.IsValid() || !IsWellFormedMountPath(Copy.SourcePath) || !HasRelativePart(Copy.SourcePath))
 		{
 			Violation(Copy.SourcePath.IsEmpty() ? FStringView("/") : Copy.SourcePath.View(),
@@ -1661,28 +1791,72 @@ private:
 			return;
 		}
 		SMetaCopiesTable& copies = T.MetaCopies;
-		uint32 row = FindMetaCopyRow(T, Copy.Guid);
+		const uint32 row = FindMetaCopyRow(T, Copy.Guid);
 		if (row != InvalidRow && copies.Hash[row] == Copy.Hash && T.Paths.Get(copies.SourcePath[row]) == Copy.SourcePath.View())
 		{
 			return;
 		}
-		const uint32 bytesId = T.MetaBytes.Add(bytes, Epoch);
-		const uint32 file = FindFileRowExact(T, Copy.SourcePath);
-		const uint32 path = file != InvalidRow ? T.Files.Path[file] : T.Paths.Add(Copy.SourcePath, Epoch);
-		if (row == InvalidRow)
+		const uint32 path = FindSourcePathId(Copy.SourcePath);
+		SetMetaCopy(row, Copy.Guid, Copy.Hash, StoreMetaBytes(std::span<const uint8>(Copy.Bytes)), path);
+	}
+
+	// Row InvalidRow: a new row of that GUID; else the row's copy is replaced (its bytes become garbage).
+	void SetMetaCopy (uint32 Row, const SGuid& Guid, uint64 Hash, const SMetaBytesRef& Bytes, uint32 SourcePath)
+	{
+		SMetaCopiesTable& copies = T.MetaCopies;
+		if (Row == InvalidRow)
 		{
-			row = copies.Guid.Append(Copy.Guid, Epoch);
-			copies.Hash.Append(Copy.Hash, Epoch);
-			copies.Bytes.Append(bytesId, Epoch);
-			copies.SourcePath.Append(path, Epoch);
-			T.Indices.MetaCopiesByGuid.Insert(HashGuid(Copy.Guid), row, Epoch);
+			Row = copies.Guid.Append(Guid, Epoch);
+			copies.Hash.Append(Hash, Epoch);
+			copies.Bytes.Append(Bytes, Epoch);
+			copies.SourcePath.Append(SourcePath, Epoch);
+			T.Indices.MetaCopiesByGuid.Insert(HashGuid(Guid), Row, Epoch);
 			++T.LiveMetaCopies;
 			return;
 		}
-		T.GarbageMetaBytes += T.MetaBytes.Get(copies.Bytes[row]).Len();
-		copies.Hash.Set(row, Copy.Hash, Epoch);
-		copies.Bytes.Set(row, bytesId, Epoch);
-		copies.SourcePath.Set(row, path, Epoch);
+		T.GarbageMetaBytes += copies.Bytes[Row].Size;
+		copies.Hash.Set(Row, Hash, Epoch);
+		copies.Bytes.Set(Row, Bytes, Epoch);
+		copies.SourcePath.Set(Row, SourcePath, Epoch);
+	}
+
+	/**
+	 * A copy's bytes appended to the open block (RegistryTables.h SMetaBlock), which is compressed first when they do
+	 * not fit: a commit compresses about one 64 KiB block per 650 new copies (a fraction of a millisecond each), and a
+	 * view reads the raw bytes of the open one in place. Copies longer than a block get an open block of their own.
+	 */
+	SMetaBytesRef StoreMetaBytes (std::span<const uint8> Bytes)
+	{
+		const uint32 size = static_cast<uint32>(Bytes.size());
+		const bool bOpen = !T.MetaBlocks.empty() && !T.MetaBlocks.back()->bCompressed;
+		if (!bOpen || T.MetaOpenFill + size > T.MetaBlocks.back()->RawSize)
+		{
+			SealOpenMetaBlock();
+			T.MetaBlocks.push_back(MakeOpenMetaBlock((std::max)(size, MetaBlockBytes)));
+			T.MetaOpenFill = 0u;
+		}
+		const SMetaBlock& open = *T.MetaBlocks.back();
+		const SMetaBytesRef ref { static_cast<uint32>(T.MetaBlocks.size() - 1u), T.MetaOpenFill, size };
+		if (size > 0u)
+		{
+			std::memcpy(open.Data.get() + T.MetaOpenFill, Bytes.data(), size);   // past every byte a published view reads
+		}
+		T.MetaOpenFill += size;
+		T.MetaRawBytes += size;
+		return ref;
+	}
+
+	// The open block, if any, compressed into a block of its own at the same index: no copy's ref changes, and views
+	// published before keep the raw one.
+	void SealOpenMetaBlock ()
+	{
+		if (T.MetaBlocks.empty() || T.MetaBlocks.back()->bCompressed)
+		{
+			return;
+		}
+		const SMetaBlock& open = *T.MetaBlocks.back();
+		T.MetaBlocks.back() = MakeMetaBlock(std::span<const uint8>(open.Data.get(), T.MetaOpenFill));
+		T.MetaOpenFill = 0u;
 	}
 
 	void RemoveMetaCopy (const SGuid& Guid)
@@ -1696,7 +1870,7 @@ private:
 		{
 			T.Indices.MetaCopiesByGuid.Erase(HashGuid(Guid), row, Epoch);
 			T.MetaCopies.Guid.Set(row, SGuid {}, Epoch);
-			T.GarbageMetaBytes += T.MetaBytes.Get(T.MetaCopies.Bytes[row]).Len();
+			T.GarbageMetaBytes += T.MetaCopies.Bytes[row].Size;
 			--T.LiveMetaCopies;
 		}
 	}
@@ -2450,18 +2624,38 @@ public:
 		for (uint32 i = 0u; i < fileCount; ++i)
 		{
 			const SImageFile& image = Image.Files[i];
-			const FStringView leaf = nameAt(image.LeafName);
-			if (image.Folder >= folderCount || !IsPathSegment(leaf))
+			if (image.Folder >= folderCount)
 			{
 				return false;
 			}
 			const SMountRow& mount = (*T.Mounts)[Image.Mounts[folderMounts[image.Folder]].Id];
 			SNewFile file;
-			file.PathId = T.Paths.AddJoined(folderPaths[image.Folder], leaf, Epoch);
-			const FStringView path = T.Paths.Get(file.PathId);
+			FStringView path;
+			if (image.MetaSource != ~0u)
+			{
+				// A meta of an earlier file: its path is that file's bytes extended (SFilesTable), nothing stored.
+				if (image.MetaSource >= i || image.Class != EFileClass::Meta || Image.Files[image.MetaSource].Class == EFileClass::Meta
+					|| Image.Files[image.MetaSource].Folder != image.Folder)
+				{
+					return false;
+				}
+				file.MetaSource = fileRows[image.MetaSource];
+				path = T.Paths.Resolve(CStringPool::Extend(T.Paths.GetRef(T.Files.Path[file.MetaSource]), SharedMetaTail.Len()));
+			}
+			else
+			{
+				const FStringView leaf = nameAt(image.LeafName);
+				if (!IsPathSegment(leaf))
+				{
+					return false;
+				}
+				const FStringView tail = image.Class != EFileClass::Meta ? FStringView(SharedMetaTail) : FStringView();
+				file.PathId = T.Paths.AddJoinedWithTail(folderPaths[image.Folder], leaf, tail, Epoch);
+				path = T.Paths.Get(file.PathId);
+				file.LeafName = nameIdOf(image.LeafName);
+			}
 			file.MountRuleHash = HashMountRule(path, mount.bCaseSensitive);
 			file.bIndexLater = true;
-			file.LeafName = nameIdOf(image.LeafName);
 			file.Size = image.Size;
 			file.MTime = image.MTime;
 			file.Identity = image.Identity;
@@ -2872,13 +3066,119 @@ public:
 				UpsertTombstone(STombstone { image.Guid, FString(textAt(image.LastPath)), image.Hash, image.Identity, image.RemovedFileTime });
 			}
 		}
-		T.Indices.MetaCopiesByGuid.Reserve(static_cast<uint32>(Image.Metas.size()), Epoch);
-		for (SImageMetaCopy& image : Image.Metas)
-		{
-			UpsertMetaCopy(SMetaCopy { image.Guid, image.Hash, std::move(image.Bytes), FString(textAt(image.SourcePath)) });
-		}
+		AdoptMetaCopies(Image, fileRows, textAt);
 		FinishAdoption();
 		return true;
+	}
+
+	/**
+	 * METAS in bulk: the image's blocks join the store's as they are (shared, never decompressed: the snapshot's
+	 * loader checked every copy against its hash), each copy takes its source file's PATHS id (SourceFile) and goes
+	 * into the GUID index; a copy in no block goes through UpsertMetaCopy (checked, into the open block). A later
+	 * copy of a GUID replaces an earlier one, as in a delta. The bytes of the image's blocks that no copy uses are
+	 * garbage (a block of another mount's copies, or of copies replaced before the image was written).
+	 */
+	template <typename TTextAt>
+	void AdoptMetaCopies (SRegistryImage& Image, const std::vector<uint32>& FileRows, TTextAt&& TextAt)
+	{
+		SealOpenMetaBlock();
+		const uint32 blockBase = static_cast<uint32>(T.MetaBlocks.size());
+		uint64 imageRawBytes = 0u;
+		for (const std::shared_ptr<const SMetaBlock>& block : Image.MetaBlocks)
+		{
+			imageRawBytes += block->RawSize;
+			T.MetaBlocks.push_back(block);
+		}
+		T.MetaRawBytes += imageRawBytes;
+		T.GarbageMetaBytes += imageRawBytes;   // less each copy's bytes below
+		// The copies of the image's files in its blocks: their columns first, then the GUID index in home-slot order (as
+		// CPagedHashIndex::InsertBulk: the probes walk the table front to back), where a GUID met twice keeps its later
+		// copy, as a delta would. The rest (a copy in no block, or named by its path) goes one by one.
+		SMetaCopiesTable& copies = T.MetaCopies;
+		CPagedHashIndex& index = T.Indices.MetaCopiesByGuid;
+		index.Reserve(T.LiveMetaCopies + static_cast<uint32>(Image.Metas.size()), Epoch);
+		std::vector<std::pair<uint64, uint32>> entries;   // (HashGuid, row)
+		entries.reserve(Image.Metas.size());
+		std::vector<uint32> others;
+		for (uint32 i = 0u; i < Image.Metas.size(); ++i)
+		{
+			const SImageMetaCopy& image = Image.Metas[i];
+			const bool bFile = image.SourceFile < FileRows.size() && FileRows[image.SourceFile] != InvalidRow;
+			const bool bBlock = image.Block < Image.MetaBlocks.size()
+				&& static_cast<uint64>(image.Offset) + image.Size <= Image.MetaBlocks[image.Block]->RawSize;
+			if (!bFile || !bBlock || !image.Guid.IsValid())
+			{
+				others.push_back(i);
+				continue;
+			}
+			const uint32 row = copies.Guid.Append(image.Guid, Epoch);
+			copies.Hash.Append(image.Hash, Epoch);
+			copies.Bytes.Append(SMetaBytesRef { blockBase + image.Block, image.Offset, image.Size }, Epoch);
+			copies.SourcePath.Append(T.Files.Path[FileRows[image.SourceFile]], Epoch);
+			T.GarbageMetaBytes -= image.Size;
+			++T.LiveMetaCopies;
+			entries.emplace_back(HashGuid(image.Guid), row);
+		}
+		{
+			std::vector<std::pair<uint64, uint32>> scratch;
+			RadixSortByKey(entries, scratch, [&] (const std::pair<uint64, uint32>& Entry) { return static_cast<uint64>(index.GetHomeSlot(Entry.first)); });
+		}
+		const auto drop = [&] (uint32 Row)
+		{
+			copies.Guid.Set(Row, SGuid {}, Epoch);
+			T.GarbageMetaBytes += copies.Bytes[Row].Size;
+			--T.LiveMetaCopies;
+		};
+		for (const auto& [hash, row] : entries)
+		{
+			uint32 existing = InvalidRow;
+			index.ForEach(hash, [&] (uint32 Row)
+			{
+				existing = copies.Guid[Row] == copies.Guid[row] ? Row : InvalidRow;
+				return existing == InvalidRow;
+			});
+			if (existing != InvalidRow && existing > row)
+			{
+				drop(row);
+				continue;
+			}
+			if (existing != InvalidRow)
+			{
+				index.Erase(hash, existing, Epoch);
+				drop(existing);
+			}
+			index.Insert(hash, row, Epoch);
+		}
+		for (const uint32 i : others)
+		{
+			SImageMetaCopy& image = Image.Metas[i];
+			const bool bFile = image.SourceFile < FileRows.size() && FileRows[image.SourceFile] != InvalidRow;
+			const bool bBlock = image.Block < Image.MetaBlocks.size()
+				&& static_cast<uint64>(image.Offset) + image.Size <= Image.MetaBlocks[image.Block]->RawSize;
+			const FString sourcePath = bFile ? FString(T.Paths.Get(T.Files.Path[FileRows[image.SourceFile]])) : FString(TextAt(image.SourcePath));
+			if (image.Block == ~0u)
+			{
+				UpsertMetaCopy(SMetaCopy { image.Guid, image.Hash, std::move(image.Bytes), sourcePath });
+			}
+			else if (bBlock && image.Guid.IsValid() && IsWellFormedMountPath(sourcePath) && HasRelativePart(sourcePath))
+			{
+				T.GarbageMetaBytes -= image.Size;
+				SetMetaCopy(FindMetaCopyRow(T, image.Guid), image.Guid, image.Hash, SMetaBytesRef { blockBase + image.Block, image.Offset, image.Size },
+					FindSourcePathId(sourcePath));
+			}
+			else
+			{
+				Violation(sourcePath.IsEmpty() ? FStringView("/") : sourcePath.View(),
+					FString::Format("meta copy {{{}}} of '{}' is malformed: ignored", image.Guid.ToString(), sourcePath));
+			}
+		}
+	}
+
+	// The PATHS id of a source path: its file's, else a new one.
+	uint32 FindSourcePathId (FStringView Path)
+	{
+		const uint32 file = FindFileRowExact(T, Path);
+		return file != InvalidRow ? T.Files.Path[file] : T.Paths.Add(Path, Epoch);
 	}
 
 private:
@@ -3793,9 +4093,8 @@ bool CRegistryStore::RecordTablesNeedCompaction () const noexcept
 	deadRows += (tables.MetaCopies.Guid.Size() - tables.LiveMetaCopies) + (tables.Tombstones.Guid.Size() - tables.LiveTombstones);
 	poolItems += static_cast<uint64>(tables.AliasEntries.Size()) + tables.FormerPaths.Size() + tables.Redirects.Aliases.Size();
 	const uint64 garbage = tables.GarbagePoolItems;
-	const uint64 metaBytes = tables.MetaBytes.GetResidentBytes();
 	return (deadRows >= 4096u && deadRows * 4u >= rows) || (garbage >= 16384u && garbage * 4u >= poolItems)
-		|| (tables.GarbageMetaBytes >= MetaBytesGarbageThreshold && tables.GarbageMetaBytes * 4u >= metaBytes);
+		|| (tables.GarbageMetaBytes >= MetaBytesGarbageThreshold && tables.GarbageMetaBytes * 4u >= tables.MetaRawBytes);
 }
 
 bool CRegistryStore::NeedsCompaction () const noexcept
@@ -4033,10 +4332,10 @@ void CRegistryStore::CompactRecordTables ()
 		assets.Redirect.SetIfChanged(row, compacted, epoch);
 	}
 	SMetaCopiesTable metaCopies;
-	CStringPool metaBytes;
 	CPagedHashIndex metaCopiesByGuid;
 	metaCopiesByGuid.Reserve(tables.LiveMetaCopies, epoch);
-	for (uint32 row = 0u; row < tables.MetaCopies.Guid.Size(); ++row)
+	SMetaRepack metaRepack = RepackMetaCopies(tables);
+	for (uint32 row = 0u, live = 0u; row < tables.MetaCopies.Guid.Size(); ++row)
 	{
 		const SGuid& guid = tables.MetaCopies.Guid[row];
 		if (!guid.IsValid())
@@ -4045,7 +4344,7 @@ void CRegistryStore::CompactRecordTables ()
 		}
 		const uint32 compacted = metaCopies.Guid.Append(guid, epoch);
 		metaCopies.Hash.Append(tables.MetaCopies.Hash[row], epoch);
-		metaCopies.Bytes.Append(metaBytes.Add(tables.MetaBytes.Get(tables.MetaCopies.Bytes[row]), epoch), epoch);
+		metaCopies.Bytes.Append(metaRepack.Refs[live++], epoch);
 		metaCopies.SourcePath.Append(tables.MetaCopies.SourcePath[row], epoch);
 		metaCopiesByGuid.Insert(HashGuid(guid), compacted, epoch);
 	}
@@ -4079,12 +4378,14 @@ void CRegistryStore::CompactRecordTables ()
 	tables.Redirects = std::move(redirects);
 	tables.Indices.Aliases = std::move(aliasIndex);
 	tables.MetaCopies = std::move(metaCopies);
-	tables.MetaBytes = std::move(metaBytes);
+	tables.MetaBlocks = std::move(metaRepack.Blocks);
+	tables.MetaOpenFill = 0u;
+	tables.MetaRawBytes = metaRepack.RawBytes;
 	tables.Indices.MetaCopiesByGuid = std::move(metaCopiesByGuid);
 	tables.Tombstones = std::move(tombstones);
 	tables.Indices.TombstonesByGuid = std::move(tombstonesByGuid);
 	tables.GarbagePoolItems = 0u;
-	tables.GarbageMetaBytes = 0u;
+	tables.GarbageMetaBytes = metaRepack.GarbageBytes;
 }
 
 /**

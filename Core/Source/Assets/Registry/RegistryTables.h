@@ -392,11 +392,24 @@ struct SMountRow
 	uint32 ConfigRuleFile = InvalidRow; // the RULEFILES row of the mount's Config/Assets.yml
 };
 
-// FILES. Folder = InvalidRow: a removed row. Path is the full mount path in on-disk spelling (PATHS).
+/**
+ * FILES. Folder = InvalidRow: a removed row. Path is the full mount path in on-disk spelling (PATHS).
+ *
+ * A meta shares its source's bytes (§5.2; UE derives a package's .uexp/.ubulk paths from its one stored path the same
+ * way). Every row that is no meta stores its path, and its folded shadow, with the tail ".meta" (CStringPool tails), so
+ * a Meta row whose path is exactly a live row's path + ".meta" - every meta the lifecycle keeps, as it writes them -
+ * names those bytes extended (CStringPool::Extend): Path and FoldedPath cost a ref each, and LeafName is
+ * SharedMetaLeafBit | the source's row, nothing interned (GetFileLeafName). Its Path is still a whole PATHS string, so
+ * every reader sees an ordinary path. The source row may be removed later; its bytes, like all of PATHS, stay. Any
+ * other meta (an orphan stored before its source, a case that differs) stores its own path and name.
+ */
+inline constexpr uint32 SharedMetaLeafBit = 1u << 31u;
+inline constexpr FStringLiteral SharedMetaTail = ".meta";   // MetaPaths.h MetaFileSuffix, byte for byte
+
 struct SFilesTable
 {
 	CPagedColumn<uint32> Folder;
-	CPagedColumn<uint32> LeafName;                        // NAMES
+	CPagedColumn<uint32> LeafName;                        // NAMES, or SharedMetaLeafBit | the source's row
 	CPagedColumn<uint32> Path;                            // PATHS
 	CPagedColumn<CStringPool::SRef> FoldedPath;           // Path's folded shadow (FString::FoldCase) in PATHS' bytes
 	CPagedColumn<MountId> Mount;
@@ -504,12 +517,41 @@ struct SRedirectsTable
 	CPagedColumn<SPoolRange> FormerPaths;                 // in SRegistryTables::FormerPaths (PATHS ids)
 };
 
-// METAS: one row per GUID, the meta's raw bytes in SRegistryTables::MetaBytes. Guid invalid: a removed row.
+/**
+ * METAS bytes (§5.3), in blocks. A copy is read only to restore a lost meta or to re-evaluate a file without its disk,
+ * so the bytes are kept compressed: copies lie end to end in blocks of about MetaBlockBytes, each a zstd frame of its
+ * own (about a fifth of the raw bytes for the metas FRT writes), and a reader decompresses the block it needs
+ * (ReadMetaCopyBytes). Copies arrive in the last block, which is open: raw, filled by the store in place (no view reads
+ * past the copies it knows, as in CStringPool) and compressed into a block of its own once full, at the commit that
+ * fills it. A snapshot keeps the blocks as they are (UE's editor bulk data keeps a payload's offset, size and hash
+ * resident and its bytes in the package the same way, there read from the file). Serial: a number no other block of
+ * the process has, for the readers' caches.
+ */
+inline constexpr uint32 MetaBlockBytes = 64u * 1024u;
+
+struct SMetaBlock
+{
+	std::unique_ptr<uint8[]> Data;   // the frame, or the open block's raw bytes (Capacity of them)
+	uint32 Size = 0u;                // a compressed block's frame bytes
+	uint32 RawSize = 0u;             // what a compressed block decompresses to; the open block's capacity
+	uint64 Serial = 0u;
+	bool bCompressed = false;
+};
+
+// Where a copy's bytes are: Size bytes at Offset of the raw bytes of block Block (SRegistryTables::MetaBlocks).
+struct SMetaBytesRef
+{
+	uint32 Block = InvalidRow;
+	uint32 Offset = 0u;
+	uint32 Size = 0u;
+};
+
+// METAS: one row per GUID, the meta's raw bytes in a block. Guid invalid: a removed row.
 struct SMetaCopiesTable
 {
 	CPagedColumn<SGuid> Guid;
 	CPagedColumn<uint64> Hash;                            // Xxh3_64 of the bytes (HashMetaBytes)
-	CPagedColumn<uint32> Bytes;                           // MetaBytes id
+	CPagedColumn<SMetaBytesRef> Bytes;
 	CPagedColumn<uint32> SourcePath;                      // PATHS
 };
 
@@ -716,7 +758,10 @@ struct SRegistryTables
 	CPagedPool<uint32> FormerPaths;                              // PATHS ids
 	SRedirectsTable Redirects;
 	SMetaCopiesTable MetaCopies;
-	CStringPool MetaBytes;                                       // METAS bytes (raw, not UTF-8 checked)
+	// METAS bytes (raw, not UTF-8 checked): compressed blocks, the last one open while MetaOpenFill < its RawSize.
+	std::vector<std::shared_ptr<const SMetaBlock>> MetaBlocks;
+	uint32 MetaOpenFill = 0u;                                    // bytes of the open block in use (this view's)
+	uint64 MetaRawBytes = 0u;                                    // raw bytes of every copy in a block, dead ones too
 	STombstonesTable Tombstones;
 	SRegistryIndices Indices;
 
@@ -754,6 +799,20 @@ inline constexpr uint32 RuleLabelBit = 1u << 31u;   // SRegistryTables::Labels: 
 [[nodiscard]] inline FStringView GetFoldedFilePath (const SRegistryTables& Tables, uint32 FileRow) noexcept
 {
 	return Tables.Paths.Resolve(Tables.Files.FoldedPath[FileRow]);
+}
+
+// A FILES row's leaf name: its NAMES entry, or for a meta sharing its source's bytes the last segment of its path.
+[[nodiscard]] inline FStringView GetFileLeafName (const SRegistryTables& Tables, uint32 FileRow) noexcept
+{
+	const uint32 name = Tables.Files.LeafName[FileRow];
+	return (name & SharedMetaLeafBit) == 0u ? Tables.Names.Get(name) : GetMountPathLeaf(Tables.Paths.Get(Tables.Files.Path[FileRow]));
+}
+
+// The source row a meta's FILES row shares its bytes with (SFilesTable), else InvalidRow. The row may have been removed.
+[[nodiscard]] inline uint32 GetSharedMetaSource (const SRegistryTables& Tables, uint32 FileRow) noexcept
+{
+	const uint32 name = Tables.Files.LeafName[FileRow];
+	return (name & SharedMetaLeafBit) != 0u ? name & ~SharedMetaLeafBit : InvalidRow;
 }
 
 inline int32 CompareFileOrder (const SRegistryTables& Tables, uint32 A, uint32 B) noexcept
@@ -845,6 +904,33 @@ FRT_CORE_API bool ResolveAlias (const SRegistryTables& Tables, const SAssetId& I
 [[nodiscard]] FRT_CORE_API uint64 GetResolvedSub (const SRegistryTables& Tables, const STargetRow& Target) noexcept;
 // The METAS and TOMBSTONES row of a GUID, or InvalidRow.
 [[nodiscard]] FRT_CORE_API uint32 FindMetaCopyRow (const SRegistryTables& Tables, const SGuid& Guid) noexcept;
+
+/**
+ * METAS blocks (SMetaBlock). ReadMetaBytes copies the Ref.Size bytes of a copy into Out, decompressing its block (about
+ * 50 us); each thread keeps the last block it decompressed, so reading the copies of one block in a row costs one. False
+ * (Out cleared) when Ref lies outside its block or the block does not decompress. ReadMetaBlock gives a block's raw
+ * bytes (OpenFill of them for the open block). MakeMetaBlock compresses raw bytes into a block of its own.
+ */
+FRT_CORE_API bool ReadMetaBytes (const SRegistryTables& Tables, const SMetaBytesRef& Ref, std::vector<uint8>& Out);
+FRT_CORE_API bool ReadMetaBlock (const SMetaBlock& Block, uint32 OpenFill, std::vector<uint8>& Out);
+[[nodiscard]] FRT_CORE_API std::shared_ptr<const SMetaBlock> MakeMetaBlock (std::span<const uint8> Raw);
+// A block made from a frame as a snapshot holds it (its bytes copied), with a serial of its own.
+[[nodiscard]] FRT_CORE_API std::shared_ptr<const SMetaBlock> MakeMetaBlockFromFrame (std::span<const uint8> Frame, uint32 RawSize);
+// An open block of Capacity raw bytes (the store fills it).
+[[nodiscard]] FRT_CORE_API std::shared_ptr<const SMetaBlock> MakeOpenMetaBlock (uint32 Capacity);
+// Whether a table compaction or a snapshot write keeps a block as it is, rather than packing its live copies anew: a
+// compressed block of at least half a block whose live copies hold more than three quarters of its bytes. Strictly
+// more, so the garbage kept blocks leave stays under a quarter of METAS and never makes the next compaction due alone.
+[[nodiscard]] inline bool KeepsMetaBlock (const SMetaBlock& Block, uint64 LiveBytes) noexcept
+{
+	return Block.bCompressed && Block.RawSize >= MetaBlockBytes / 2u && LiveBytes * 4u > static_cast<uint64>(Block.RawSize) * 3u;
+}
+
+// The bytes a block keeps resident (§5.11): its frame, or the open block's capacity.
+[[nodiscard]] inline uint64 GetMetaBlockResidentBytes (const SMetaBlock& Block) noexcept
+{
+	return sizeof(SMetaBlock) + (Block.bCompressed ? Block.Size : Block.RawSize);
+}
 [[nodiscard]] FRT_CORE_API uint32 FindTombstoneRow (const SRegistryTables& Tables, const SGuid& Guid) noexcept;
 
 // The SUBENTRY row an edge of the ASSETS row AssetRow comes from, or InvalidRow for the record itself.
@@ -948,7 +1034,8 @@ struct SRegistryMemoryStats
  *
  *  - Folders: every folder of the image's mounts, each mount's root included (Parent ~0u, Name = the mount
  *    name). A parent precedes its children.
- *  - Files: Class is the base class (what the scan said); the store derives Companion again.
+ *  - Files: Class is the base class (what the scan said); the store derives Companion again. A meta of a file of the
+ *    image names it as MetaSource instead of carrying its own name.
  *  - Records: Flags without HasProblems (derived again). Type indexes TypeNames; Importer indexes
  *    ImporterNames (~0 none). Ranges index Labels, SubEntries, Tags, Edges and Companions.
  *  - Edges: a Path target keeps the path the source wrote; a Guid target keeps its id - unless it resolved
@@ -971,7 +1058,10 @@ struct SImageFolder
 struct SImageFile
 {
 	uint32 Folder = ~0u;
-	uint32 LeafName = ~0u;            // Names
+	uint32 LeafName = ~0u;            // Names; ~0u with MetaSource
+	// A meta whose path is exactly that file's path + ".meta" (an earlier file of the image, in the same folder, no meta
+	// itself): its name is derived, and a loading store shares the source's bytes (SFilesTable). ~0u: LeafName names it.
+	uint32 MetaSource = ~0u;
 	uint64 Size = 0u;
 	int64 MTime = 0;
 	platform::SFileIdentity Identity;
@@ -1035,12 +1125,18 @@ struct SImageRecord
 	SPoolRange FormerPaths;           // into FormerPaths: Strings ids (M4)
 };
 
+// A copy's bytes are Size bytes at Offset of the raw bytes of a block of SRegistryImage::MetaBlocks, or (Block ~0u, the
+// store's open block or an image made by hand) Bytes. Its source path is an image file's path or a string.
 struct SImageMetaCopy
 {
 	SGuid Guid;
 	uint64 Hash = 0u;
-	std::vector<uint8> Bytes;
-	uint32 SourcePath = ~0u;          // Strings
+	std::vector<uint8> Bytes;         // Block ~0u only
+	uint32 SourcePath = ~0u;          // Strings, when SourceFile is ~0u
+	uint32 SourceFile = ~0u;          // Files: the file whose path is the source path
+	uint32 Block = ~0u;
+	uint32 Offset = 0u;
+	uint32 Size = 0u;
 };
 
 struct SImageTombstone
@@ -1078,7 +1174,8 @@ struct SRegistryImage
 	std::vector<SImageProblems> Problems;
 	std::vector<SAssetId> Aliases;
 	std::vector<uint32> FormerPaths;      // Strings ids
-	std::vector<SImageMetaCopy> Metas;    // of the image's mounts (by SourcePath)
+	std::vector<SImageMetaCopy> Metas;    // of the image's mounts (by source path)
+	std::vector<std::shared_ptr<const SMetaBlock>> MetaBlocks;   // compressed blocks only, shared with the store
 	std::vector<SImageTombstone> Tombstones;
 };
 

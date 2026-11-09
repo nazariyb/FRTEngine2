@@ -80,13 +80,14 @@ struct SDependencyView
 	bool bRedirected = false;           // resolved through an alias or a FormerPath (REF006, is:redirected; M4)
 };
 
-// A METAS entry (M4): Bytes views the view's pool.
+// A METAS entry (M4). Its bytes are compressed with others' (RegistryTables.h SMetaBlock): ReadMetaCopyBytes reads them.
 struct SMetaCopyView
 {
 	SGuid Guid;
 	uint64 Hash = 0u;
-	std::span<const uint8> Bytes;
+	uint32 Size = 0u;                   // of the bytes
 	FStringView SourcePath;
+	uint32 Row = ~0u;                   // the METAS row in its view
 };
 
 // A TOMBSTONES entry (M4).
@@ -204,9 +205,16 @@ public:
 	void ForEachFormerPath (SRecordId Record, TFunctionRef<void (FStringView MountPath)> Visit) const;
 
 	// ---- Identity state (§5.3 METAS, TOMBSTONES; M4) ----
-	// The last Ok meta bytes kept for a GUID, verified against Hash; the views point into the view's pools.
+	// The last Ok meta bytes kept for a GUID, verified against Hash; SourcePath points into the view's pools.
 	[[nodiscard]] std::optional<SMetaCopyView> FindMetaCopy (const SGuid& Guid) const noexcept;
 	void ForEachMetaCopy (TFunctionRef<void (const SMetaCopyView&)> Visit) const;
+	/**
+	 * The bytes of a copy of this view (FindMetaCopy, ForEachMetaCopy), checked against its Hash. Its block is
+	 * decompressed (about 50 us; a thread reading copies of one block in a row decompresses it once, and copies lie in
+	 * blocks in the order they arrived, which is mostly row order and scan order). False, Out empty: they are not what
+	 * the copy claims (a damaged snapshot), which a caller treats as no copy.
+	 */
+	bool ReadMetaCopyBytes (const SMetaCopyView& Copy, std::vector<uint8>& Out) const;
 	[[nodiscard]] std::optional<STombstoneView> FindTombstone (const SGuid& Guid) const noexcept;
 	void ForEachTombstone (TFunctionRef<void (const STombstoneView&)> Visit) const;
 	[[nodiscard]] uint32 GetMetaCopyCount () const noexcept;

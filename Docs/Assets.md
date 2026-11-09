@@ -75,16 +75,19 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
 - **Identity state** (M4, design §5.2, §5.3), all keyed by GUID and travelling in the same deltas, journal and snapshot
   as the records:
   - `METAS`: the raw bytes of each meta's last Ok parse, one copy per GUID, kept only when they hash to the copy's
-    `MetaHash` (checked again at every load), for the lifecycle's verified restore. A re-evaluation (a changed rule
-    chain) and a pinned file's class take an unchanged meta's values from its copy, never from the disk; a meta that
-    changed is read from the file and its copy replaced. A broken meta, and a lost one, keep the values of the copy its
-    file last wrote while the record keeps that copy's GUID (Importer pin, settings, targets, cook rule, chunk, labels,
-    sub-asset renames and remaps), and the copy is never replaced by broken bytes. A broken meta with no such copy
-    blocks its record's import until it is fixed: the record is neither analyzed nor re-evaluated nor removed, and its
-    file row keeps the stat the record was made from, so an edit made meanwhile is analyzed once the meta is fixed. A
-    file first seen with a broken meta has nothing better than the rules: it is registered once, under the salvaged GUID
-    with the rules' values, so references to that GUID resolve. From then on it is a broken meta with no copy like any
-    other, so its import is blocked: a later rule edit reaches it only once the meta is fixed, when it is analyzed again.
+    `MetaHash` (checked again at every load and every read), for the lifecycle's verified restore. The bytes are kept
+    compressed: copies fill blocks of about 64 KiB, each compressed once full (a commit compresses about one block per
+    650 new copies), and a read decompresses the block it needs; a snapshot keeps the blocks as they are. A
+    re-evaluation (a changed rule chain) and a pinned file's class take an unchanged meta's values from its copy, never
+    from the disk; a meta that changed is read from the file and its copy replaced. A broken meta, and a lost one, keep
+    the values of the copy its file last wrote while the record keeps that copy's GUID (Importer pin, settings, targets,
+    cook rule, chunk, labels, sub-asset renames and remaps), and the copy is never replaced by broken bytes. A broken
+    meta with no such copy blocks its record's import until it is fixed: the record is neither analyzed nor re-evaluated
+    nor removed, and its file row keeps the stat the record was made from, so an edit made meanwhile is analyzed once
+    the meta is fixed. A file first seen with a broken meta has nothing better than the rules: it is registered once,
+    under the salvaged GUID with the rules' values, so references to that GUID resolve. From then on it is a broken meta
+    with no copy like any other, so its import is blocked: a later rule edit reaches it only once the meta is fixed,
+    when it is analyzed again.
   - `TOMBSTONES`: a record with a meta-given GUID whose file is removed, or whose GUID is edited by hand, leaves
     `{GUID, last path, content hash, file identity, time}`; a record that registers the GUID again (a move, a restore)
     clears it, a provisional id never leaves one, and a snapshot written more than 30 days later drops it. While
@@ -229,8 +232,10 @@ Errors carry the column of the term at fault.
 | `<root>/Local/Assets/OpJournal.log` | the planned steps of the meta operation in progress (checksummed frames, flushed before the first file is touched; removed when it ends), each write with what its file held when it was planned; rolled forward at the next start | the root's writer: the lifecycle's repairs and the meta verbs |
 
 A snapshot is sections with their own layout versions and checksums; a bad section is dropped alone and only what it
-held is rebuilt (design §5.3). Every section is at layout 2 since M4 filled `ALIASES`, `FORMERPATHS`, `METAS` (one
-zstd frame of every copy's bytes) and `TOMBSTONES`, so an M3 snapshot is not used: one cold start. Losing `METAS`,
+held is rebuilt (design §5.3). Every section is at layout 4: M4 filled `ALIASES`, `FORMERPATHS`, `METAS` and
+`TOMBSTONES` at layout 2, layout 3 writes a meta's `FILES` entry as its source's index, and layout 4 writes `METAS` as
+its blocks (each copy naming its block and its source file), so an older snapshot is not used: one cold start. In
+memory a meta's row shares its source's path bytes (the path plus `.meta`) and interns no name. Losing `METAS`,
 `ALIASES` or `FORMERPATHS` re-evaluates the file's mounts, which reads the metas again; losing `TOMBSTONES` forgets
 them. The journal is at format 4 (the identity state) and is replayed only beside its own snapshot. The journal holds the deltas committed since the snapshot (one checksummed frame per
 commit; a torn tail is dropped) and is replayed when its header names the snapshot. The **loss contract**: losing any

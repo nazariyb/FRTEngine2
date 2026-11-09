@@ -267,18 +267,17 @@ std::shared_ptr<const SReadMeta> ReadMetaCopy (const CRegistryView& View, const 
 		return nullptr;
 	}
 	const std::optional<SMetaCopyView> copy = View.FindMetaCopy(Stored.Guid);
-	if (!copy.has_value() || copy->Hash != Stored.MetaHash)
+	auto meta = std::make_shared<SReadMeta>();
+	if (!copy.has_value() || copy->Hash != Stored.MetaHash || !View.ReadMetaCopyBytes(*copy, meta->Bytes))
 	{
 		return nullptr;
 	}
-	auto meta = std::make_shared<SReadMeta>();
-	ParseMeta(FStringView(reinterpret_cast<const char*>(copy->Bytes.data()), static_cast<uint32>(copy->Bytes.size())), meta->Parse);
+	ParseMeta(FStringView(reinterpret_cast<const char*>(meta->Bytes.data()), static_cast<uint32>(meta->Bytes.size())), meta->Parse);
 	if (!meta->IsOk() || meta->Parse.Meta.Guid != Stored.Guid)
 	{
 		return nullptr;
 	}
 	meta->Hash = copy->Hash;
-	meta->Bytes.assign(copy->Bytes.begin(), copy->Bytes.end());
 	meta->bFromCopy = true;
 	return meta;
 }
@@ -296,19 +295,17 @@ std::shared_ptr<const SReadMeta> ReadLastGoodMeta (const CRegistryView& View, co
 		return nullptr;
 	}
 	const std::optional<SMetaCopyView> copy = View.FindMetaCopy(Stored.Guid);
-	if (!copy.has_value() || copy->SourcePath != Path)
+	auto meta = std::make_shared<SReadMeta>();
+	if (!copy.has_value() || copy->SourcePath != Path || !View.ReadMetaCopyBytes(*copy, meta->Bytes))
 	{
 		return nullptr;
 	}
-	auto meta = std::make_shared<SReadMeta>();
-	const FStringView bytes(reinterpret_cast<const char*>(copy->Bytes.data()), static_cast<uint32>(copy->Bytes.size()));
-	ParseMeta(bytes, meta->Parse);
+	ParseMeta(FStringView(reinterpret_cast<const char*>(meta->Bytes.data()), static_cast<uint32>(meta->Bytes.size())), meta->Parse);
 	if (!meta->IsOk() || meta->Parse.Meta.Guid != Stored.Guid)
 	{
 		return nullptr;
 	}
 	meta->Hash = copy->Hash;
-	meta->Bytes.assign(copy->Bytes.begin(), copy->Bytes.end());
 	meta->bFromCopy = true;
 	return meta;
 }
