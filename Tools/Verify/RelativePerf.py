@@ -1308,6 +1308,7 @@ def base_environment(user_data_root):
 
 
 def load_verify():
+    sys.dont_write_bytecode = True    # no __pycache__ in the tree
     spec = importlib.util.spec_from_file_location('frt_verify_for_relative_perf', VERIFY_SCRIPT)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

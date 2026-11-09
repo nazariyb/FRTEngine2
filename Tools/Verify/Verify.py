@@ -60,14 +60,21 @@ BuildWorld waited for it - a Debug or Development host must print it before its 
 "[world] BuildWorld:" and "[module] reload:" times), and exits with 1 when any step failed. --nightly also builds Release
 (the frozen templates' monolithic executables with it) and runs its
 Core-Test.exe over the asset system's benchmark suites (NIGHTLY_REGISTRY_FILTER, each of whose patterns must name a
-test), the DISABLED_ 100k/1M/100k + 500k ones and the D7 YAML gate included, with
-FRT_PERF_STRICT=1, which holds design 5.11's figures, or the proposed revisions, exactly - each test in a process of
-its own, as the figures are for a test run alone (Development's Core-Test step judges the 10k suites by its
-regression guards, and REGISTRY_GATE_TESTS must exist and be enabled there).
+test), the DISABLED_ 100k/1M/100k + 500k ones and the D7 YAML gate included, compared with a reference build of main
+on this machine (Development's Core-Test step judges the 10k suites by its regression guards, and REGISTRY_GATE_TESTS
+must exist and be enabled there).
+
+The nightly's benchmark step is relative (Tools/Verify/RelativePerf.py, whose unit tests every mode runs): the same
+tests on the tree under test and on main's merge-base (main's first parent on main; --perf-ref overrides), built in a
+reusable worktree under Local/PerfRef, each test a process of its own, interleaved and pinned to one CPU set, several
+rounds; a figure fails only when the tip is slower beyond a noise-aware threshold that extra rounds confirm. Design
+5.11's figures are design targets for the reference PC: printed met / MISSED, failing nothing. FRT_PERF_STRICT=1 holds
+them in a manual run: one Release test alone, pinned (start /affinity 0xFFFF Core-Test.exe --gtest_filter=<test>).
 
     python -I Tools/Verify/Verify.py [--quick | --nightly] [--record-baselines] [--baselines=<dir>]
                                      [--pt-tolerance=<rmse>]
     python -I Tools/Verify/Verify.py --update-goldens
+    python -I Tools/Verify/Verify.py --nightly [--perf-ref=<commit>] [--perf-cpus=<set>]
 
   --quick             build Development, run its Core-Test, the lints and AssetTool: the pre-commit subset
   --nightly           everything, and the long checks (placeholders until they exist)
@@ -79,6 +86,8 @@ regression guards, and REGISTRY_GATE_TESTS must exist and be enabled there).
   --pt-tolerance=<x>  the relative RMSE a path-traced capture may differ by (default 1e-4)
   --update-goldens    write the registry's golden dumps again (Core-Test/Assets/Golden) from FRT.bat assets
                       dump registry, show what changed, and run nothing else: for a commit that changes content
+  --perf-ref=<commit> the nightly's benchmark reference instead of the merge-base with main (RelativePerf.py)
+  --perf-cpus=<set>   its CPU set: auto (default: the cores of the largest L3), all, 0xFFFF or 0-15
 
 Baselines belong to a machine: a capture depends on the GPU, its driver and the display's scaling, which
 sets the window's size. Baseline.ini beside them says what took them, and a comparison with baselines
@@ -102,6 +111,7 @@ import array
 import datetime
 import difflib
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -169,6 +179,8 @@ NIGHTLY_REGISTRY_FILTER = ':'.join((
 # Release, under Intermediate/FrozenTemplates/<Name>.
 FROZEN_TEMPLATES = ('FrozenTemplate-Blank', 'FrozenTemplate-Demo')
 NIGHTLY_TIMEOUT = 7200
+# --nightly's relative benchmark check, and its unit tests (every mode).
+RELATIVE_PERF = ROOT / 'Tools' / 'Verify' / 'RelativePerf.py'
 SMOKE_CONFIGS = ('Debug', 'Development')
 CAPTURE_FRAME = 400
 # ||capture - baseline|| / ||baseline|| over every channel of every pixel of the linear HDR capture. Two
@@ -907,41 +919,44 @@ class Gate:
         benchmark would otherwise drop out of the nightly while the filter as a whole still lists others."""
         return [pattern for pattern in NIGHTLY_REGISTRY_FILTER.split(':') if not cls.list_tests(exe, pattern)]
 
-    def nightly_registry(self, log):
-        """--nightly: Release's Core-Test.exe over the asset system's benchmark suites (NIGHTLY_REGISTRY_FILTER), the
-        DISABLED_ 100k/1M/100k + 500k ones included, with FRT_PERF_STRICT=1: design 5.11's figures, or the proposed
-        revisions where they exist, held exactly. Each test runs in a Core-Test process of its own, as those figures
-        hold for a test run alone - not after another test built 1.5 GB of fixtures in the same process. Run with
-        nothing else on the machine: the figures are for a quiet one."""
+    def nightly_relative(self, log):
+        """--nightly: the asset system's benchmark suites (NIGHTLY_REGISTRY_FILTER, the DISABLED_ ones included) judged
+        against a reference build of main by Tools/Verify/RelativePerf.py: interleaved, pinned, each test a process of
+        its own; a figure fails only when the tip is confirmed slower beyond the noise. Release's Core-Test.exe has just
+        been built, and this run holds the machine (Local/GpuRun.lock is the caller's). The driver's own deadline,
+        builds and measuring apart, ends it before this step's timeout would."""
         exe = BINARIES / 'Core-Test.exe'
         if not exe.exists():
             raise StepFailed(f'no {exe.name}')
-        tests = self.list_tests(exe, NIGHTLY_REGISTRY_FILTER)
-        if not tests:
-            raise StepFailed(f'{exe.name} lists no test for {NIGHTLY_REGISTRY_FILTER}')
         missing = self.missing_nightly_patterns(exe)
         if missing:
             raise StepFailed(f'{exe.name} lists no test for ' + ', '.join(missing) + ' (renamed or removed? NIGHTLY_REGISTRY_FILTER)')
-        env = dict(self.env_for(log), FRT_PERF_STRICT='1')
-        failed, timed_out, total = [], [], 0.0
-        start = Path(log).stat().st_size if Path(log).exists() else 0
-        for test in tests:
-            code, seconds = run([exe, '--gtest_brief=1', '--gtest_also_run_disabled_tests', f'--gtest_filter={test}'],
-                                log, cwd=ROOT, env=env, timeout=NIGHTLY_TIMEOUT)
-            total += seconds
-            if code is None:
-                timed_out.append(test)
-            elif code != 0:
-                failed.append(test)
-        with open(log, 'rb') as f:
-            f.seek(start)
-            text = f.read().decode('utf-8', errors='replace')
-        missed = len(re.findall(r'\bMISSED\b', text))
-        self.timings.append(('registry benchmarks, Release with the DISABLED_ suites, a process per test', f'{total:.1f} s'))
-        passed = len(tests) - len(failed) - len(timed_out)
-        if failed or timed_out:
-            raise StepFailed(f'{passed} of {len(tests)} passed; failed: ' + ', '.join((failed + [f'{t} (timed out)' for t in timed_out])[:5]))
-        return f'{passed} tests passed, each alone; {missed} row(s) print MISSED against 5.11 (see the log)'
+        sys.dont_write_bytecode = True    # no __pycache__ in the tree (the git status step)
+        spec = importlib.util.spec_from_file_location('frt_relative_perf', RELATIVE_PERF)
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+        out = self.run_dir / 'RelativePerf'
+        command = [sys.executable, '-I', RELATIVE_PERF, '--no-build-tip', '--lock-held', f'--tip-exe={exe}', f'--out={out}']
+        if self.options.perf_ref:
+            command.append(f'--perf-ref={self.options.perf_ref}')
+        if self.options.perf_cpus:
+            command.append(f'--cpus={self.options.perf_cpus}')
+        code, _ = run(command, log, cwd=ROOT, env=self.env_for(log), timeout=driver.DEADLINE + 15 * 60)
+        last = tail(log, lines=1)
+        summary = last[0].strip() if last else ''
+        try:
+            results = json.loads((out / 'results.json').read_text(encoding='utf-8'))
+            self.timings.append(('relative benchmarks', f'{results.get("measure_seconds", 0) / 60:.1f} min (builds '
+                                 f'{results.get("build_seconds", 0) / 60:.1f} min; {out / "results.txt"})'))
+        except (OSError, ValueError):
+            pass
+        if code is None:
+            raise StepFailed('timed out and was killed (Local/PerfRef/Run.lock may be left behind)')
+        if code == 1:
+            raise StepFailed(summary)
+        if code != 0:
+            raise StepFailed(summary if summary.startswith('not judged') else f'not judged: {summary}')
+        return summary
 
     # The hosts' start-up line (CAssetRegistry::WaitBeforeBuildWorld).
     INITIAL_SCAN_LINE = re.compile(r'\[assets\] initial scan: (\d+) files, (\d+) records, ([\d.]+) ms; BuildWorld waited ([\d.]+) ms')
@@ -1434,6 +1449,7 @@ class Gate:
             self.step('lint platform', self.lint, 'Tools/Lint/CheckPlatform.py')
         else:
             self.skip('lint platform', 'skipped (no Tools/Lint/CheckPlatform.py)')
+        self.step('relative perf driver tests', self.lint, 'Tools/Verify/RelativePerfTest.py')
         if git('rev-parse', '--git-dir') is None:
             self.skip('line endings', 'skipped (not a git checkout)')
         else:
@@ -1472,7 +1488,7 @@ class Gate:
             self.skip('assets build --determinism-check', 'skipped (M1)')
             self.skip('captures with -Ddc:Verify=100', 'skipped (M1)')
             self.build_engine('Release')
-            self.step('registry benchmarks, DISABLED_ suites (Release, FRT_PERF_STRICT=1)', self.nightly_registry,
+            self.step('registry benchmarks relative to the reference (Release, pinned)', self.nightly_relative,
                       needs=[('engine', 'Release')])
             self.skip('assets cook --verify', 'skipped (M6)')
             self.skip('cold-cache start after a reboot', 'skipped (manual)')
@@ -1511,6 +1527,8 @@ def main():
     group.add_argument('--nightly', action='store_true', help='everything, and the long checks')
     group.add_argument('--update-goldens', action='store_true',
                        help='write the registry\'s golden dumps again from FRT.bat assets, show the diff, run nothing else')
+    parser.add_argument('--perf-ref', metavar='COMMIT', help='--nightly: the benchmark reference (default: the merge-base with main)')
+    parser.add_argument('--perf-cpus', metavar='SET', help='--nightly: the benchmarks\' CPU set (auto, all, 0xFFFF, 0-15)')
     parser.add_argument('--record-baselines', action='store_true', help='record the captures as the baselines')
     parser.add_argument('--baselines', metavar='DIR', help='the baselines (default Local/Verify/Baselines)')
     parser.add_argument('--pt-tolerance', metavar='RMSE', type=float, default=PATH_TRACED_TOLERANCE,

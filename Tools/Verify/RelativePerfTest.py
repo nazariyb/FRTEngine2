@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # -I leaves the script's directory off sys.path
+sys.dont_write_bytecode = True    # no __pycache__ in the tree (verify's git status)
 import RelativePerf as rp  # noqa: E402
 
 
