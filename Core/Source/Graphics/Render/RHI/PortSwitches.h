@@ -6,13 +6,17 @@
 
 
 /**
- * The nvrhi port's interim switches and the barrier log (brief N2, N4, 4.4; removed in W11 with the native barrier
- * path, brief 4.13). Both switches are environment variables, read once, at the first call of GetPortSwitches. Each
- * switch honoured logs "[rhi] warning: switch <NAME>=<value> active" then (N4), and a value that cannot be honoured
- * is ignored with a warning, so a gate that set it fails instead of passing on the default path:
+ * The nvrhi port's interim switches and the barrier log (brief N2, N4, 4.4, 4.5; removed in W11 with the native barrier
+ * path and the capture check, brief 4.13). The switches are environment variables, read once, at the first call of
+ * GetPortSwitches. Each switch honoured logs "[rhi] warning: switch <NAME>=<value> active" then (N4), and a value that
+ * cannot be honoured is ignored with a warning, so a gate that set it fails instead of passing on the default path:
  * - FRT_PORT_NATIVE_BARRIERS=1 keeps CBarrierBatch::Flush on the native path of before W3, one ResourceBarrier call
  *   on the D3D12 list; 0 asks for the default path, the replay into nvrhi's tracker (brief 2.6).
  * - FRT_PORT_LOG_BARRIERS=<frame> writes the barrier log of one frame (below).
+ * - FRT_PORT_CAPTURE_CHECK=1 has CFrameCapture also record the native readback of before W4 beside each copy into a
+ *   staging texture, and compare the two before it writes the file, which comes from the staging texture either way
+ *   (Passes/FrameCapture.h). The native copy records no barrier, so the barrier log is the same with the check as
+ *   without it. 0 keeps the check off, which is the default.
  */
 namespace frt::graphics::rhi::port
 {
@@ -24,6 +28,8 @@ struct SPortSwitches
 	// (the automation's frame N, as a scripted run records every frame: the frame CaptureFrame=N captures and
 	// FRT_DUMP_FRAME=N dumps). 0: no barrier log.
 	uint64 BarrierLogFrame = 0u;
+	// FRT_PORT_CAPTURE_CHECK=1.
+	bool bCaptureCheck = false;
 };
 
 const SPortSwitches& GetPortSwitches ();
@@ -52,7 +58,8 @@ const SPortSwitches& GetPortSwitches ();
  * it on nvrhi's device only for this switch, in replay mode), and <C> counts the observer's calls: every nvrhi commit
  * of the frame, inside CBarrierBatch::Flush, where a flush may take more than one. In native mode they are what
  * CBarrierBatch::Flush passes to ResourceBarrier, one call per flush, and <C> counts those calls. Either way the native
- * barriers the frame capture and the ray counters record (until W4 and W9) are not logged.
+ * barriers the ray counters record (until W9) are not logged; the frame capture's transitions are batch requests, logged
+ * as every other.
  */
 void BeginBarrierLogFrame (uint64 Frame);
 // After the frame's last flush, once the command list is closed.

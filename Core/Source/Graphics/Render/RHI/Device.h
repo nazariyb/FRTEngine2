@@ -182,7 +182,7 @@ public:
 
 	nvrhi::IDevice* GetNvrhi () const { return NvrhiDevice; }
 	// Interim until W8 (brief 4.13): pipelines, GpuScene's prebuild queries, the path tracer's state
-	// objects, the radiance cache's caps and the capture footprints still call D3D12.
+	// objects and the radiance cache's caps still call D3D12.
 	ID3D12Device5* GetNativeDevice () const { return Device; }
 	// Interim until W10 (brief 4.13, N14): nvrhi's D3D12 device under NvrhiDevice, cached once at Init from
 	// getNativeObject(Nvrhi_D3D12_Device), never a cast of the validation layer's wrapper: its descriptor heaps, for

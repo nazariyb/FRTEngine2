@@ -129,23 +129,16 @@ void ConfigureDumps (CFrameCapture& Capture)
 	}
 }
 
-// One output a pass dump copies: the resource and the state the frame left it in at that point, as the D3D12 state
-// FrameCapture takes until W4 (rhi::port::ToD3D12States of the engine's state, brief 4.13).
+// One output a pass dump copies: the texture, in the state the frame left it in at that point. Not const: the dump's
+// round trip to CopySource and back goes through the texture's state.
 struct SDumpTarget
 {
 	FStringLiteral Name;
-	ID3D12Resource* Resource = nullptr;
-	D3D12_RESOURCE_STATES State = D3D12_RESOURCE_STATE_COMMON;
+	rhi::SGpuTexture* Texture = nullptr;
 
-	SDumpTarget (FStringLiteral InName, const rhi::SGpuTexture* Texture)
+	SDumpTarget (FStringLiteral InName, rhi::SGpuTexture* InTexture)
 		: Name(InName)
-		, Resource(Texture ? Texture->Resource.Get() : nullptr)
-		, State(Texture ? rhi::port::ToD3D12States(Texture->State) : D3D12_RESOURCE_STATE_COMMON)
-	{}
-	SDumpTarget (FStringLiteral InName, ID3D12Resource* InResource, D3D12_RESOURCE_STATES InState)
-		: Name(InName)
-		, Resource(InResource)
-		, State(InState)
+		, Texture(InTexture)
 	{}
 };
 
@@ -161,9 +154,9 @@ void DumpTargets (CFrameCapture& Capture, CRenderContext& Context, const CRender
 	Context.FlushBarriers();
 	for (const SDumpTarget& target : Targets)
 	{
-		if (target.Resource)
+		if (target.Texture && target.Texture->IsValid())
 		{
-			Capture.RecordDump(Context.Native(), View.GetName(), target.Name, target.Resource, target.State);
+			Capture.RecordDump(Context.CommandList, Context.Barriers, View.GetName(), target.Name, *target.Texture);
 		}
 	}
 }
@@ -245,7 +238,8 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 	ReferenceResampler = CreateUpscaler(EUpscalerKind::None);
 	ReferenceResampler->Initialize(Rhi, Pipelines);
 	Capture = std::make_unique<CFrameCapture>();
-	Capture->Initialize(Rhi);
+	// Its staging textures join the backend's guard, as every nvrhi object does.
+	Capture->Initialize(Rhi, Backend->GetLiveObjects());
 	ConfigureDumps(*Capture);
 }
 
@@ -979,7 +973,7 @@ void CRenderer::RecordRaster (CRenderView& View, CRenderContext& Context, bool b
 void CRenderer::RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGpuTexture* Debug, bool bResetExposure)
 {
 	const bool bBackBuffer = View.GetTarget() == EViewTarget::BackBuffer;
-	ID3D12Resource* target = bBackBuffer ? Backend->GetBackBuffer(CurrentBackBuffer).Resource.Get() : View.Output.Resource.Get();
+	rhi::SGpuTexture& target = bBackBuffer ? Backend->GetBackBuffer(CurrentBackBuffer) : View.Output;
 	const D3D12_CPU_DESCRIPTOR_HANDLE rtv = bBackBuffer
 		? Rhi.GetRtvHeap().GetCpuHandle(BackBufferRtv[CurrentBackBuffer] - 1u)
 		: Rhi.GetRtvHeap().GetCpuHandle(View.Output.Rtv);
@@ -1001,8 +995,8 @@ void CRenderer::RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGp
 	post.DebugTexture = Debug;
 	post.bDebugIsLinear = true;
 	View.PostProcess->Execute(Context, post);
-	// The view's output is the render target here, as the captures below copy it.
-	DumpTargets(*Capture, Context, View, { { "Post.ViewOutput", target, D3D12_RESOURCE_STATE_RENDER_TARGET } });
+	// The view's output is the render target here, as the captures below copy it; each copy's round trip leaves it so.
+	DumpTargets(*Capture, Context, View, { { "Post.ViewOutput", &target } });
 
 	// Captures see exactly what the view shows, without the UI.
 	if (!View.CaptureRequests.empty())
@@ -1011,13 +1005,12 @@ void CRenderer::RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGp
 		{
 			std::filesystem::path png = request.Path;
 			png.replace_extension(".png");
-			Capture->Record(GetNativeCommandList(), target, D3D12_RESOURCE_STATE_RENDER_TARGET, png);
+			Capture->Record(Context.CommandList, Context.Barriers, target, png);
 			if (request.bHdr && View.LastHdrForCapture)
 			{
 				std::filesystem::path pfm = request.Path;
 				pfm.replace_extension(".pfm");
-				Capture->Record(GetNativeCommandList(), View.LastHdrForCapture->Resource.Get(),
-					rhi::port::ToD3D12States(View.LastHdrForCapture->State), pfm);
+				Capture->Record(Context.CommandList, Context.Barriers, *View.LastHdrForCapture, pfm);
 			}
 		}
 		View.CaptureRequests.clear();
@@ -1058,15 +1051,18 @@ void CRenderer::BeginUiPass ()
 void CRenderer::EndFrame ()
 {
 	rhi::SGpuTexture& backBuffer = Backend->GetBackBuffer(CurrentBackBuffer);
+	// Each after-UI capture's round trip flushes the batch on its own, so the transition to Present below is a flush of
+	// its own as well: in one flush, the back buffer's two barriers would share a ResourceBarrier call, which the debug
+	// layer warns about (WARNING #1008).
+	rhi::CBarrierBatch barriers;
 	for (const std::filesystem::path& path : BackBufferCaptures)
 	{
 		std::filesystem::path png = path;
 		png.replace_extension(".png");
-		Capture->Record(GetNativeCommandList(), backBuffer.Resource.Get(), rhi::port::ToD3D12States(backBuffer.State), png);
+		Capture->Record(FrameList.Get(), barriers, backBuffer, png);
 	}
 	BackBufferCaptures.clear();
 
-	rhi::CBarrierBatch barriers;
 	barriers.Transition(backBuffer, D3D12_RESOURCE_STATE_PRESENT);
 	barriers.Flush(FrameList.Get());
 

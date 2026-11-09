@@ -171,8 +171,9 @@ private:
 	void RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGpuTexture* Debug, bool bResetExposure);
 	void ShutdownView (CRenderView& View);
 	// The frame list's D3D12 list while it records (null between frames), for what CRenderer still
-	// records in D3D12: captures, the profiler's resolve and the ray counters until W4 and W9 (brief
-	// 4.13). It marks the frame native-dirty, as CRenderContext::Native does.
+	// records in D3D12: the profiler's resolve and the ray counters until W9, the UI pass and ImGui
+	// (GetCommandList) until W10 (brief 4.13). It marks the frame native-dirty, as CRenderContext::Native
+	// does.
 	ID3D12GraphicsCommandList4* GetNativeCommandList ();
 
 	// The device, its queue, nvrhi's device, the swap chain and the fence. Declared first, so the

@@ -52,6 +52,21 @@ SPortSwitches ReadPortSwitches ()
 			log::Warning("rhi", "warning: FRT_PORT_LOG_BARRIERS={} is not a frame number from 1: no barrier log", *value);
 		}
 	}
+	// A trimmed 1 or 0 and nothing else, as PortGate reads the switch: a value it calls neither, such as +1 or 01, is
+	// ignored here too, so the engine checks exactly when the gate holds a run to the check's lines.
+	if (const std::optional<FString> value = platform::GetEnvironmentValue("FRT_PORT_CAPTURE_CHECK"); value && !value->IsEmpty())
+	{
+		const FStringView trimmed = value->TrimStartAndEnd();
+		if (trimmed == "1" || trimmed == "0")
+		{
+			switches.bCaptureCheck = trimmed == "1";
+			log::Warning("rhi", "warning: switch FRT_PORT_CAPTURE_CHECK={} active", *value);
+		}
+		else
+		{
+			log::Warning("rhi", "warning: FRT_PORT_CAPTURE_CHECK={} is not 0 or 1: it is ignored", *value);
+		}
+	}
 	return switches;
 }
 
