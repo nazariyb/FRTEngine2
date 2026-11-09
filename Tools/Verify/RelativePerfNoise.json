@@ -1,6 +1,9 @@
 {
- "version": 1,
- "source": "A/A of the engine code: perf-relative-checks (5c82557, emitter and tests only) against main 2b70ea9, CCD0 (0xffff), 2026-11-09, 143 pairs with another session running; each value is the robust spread (1.4826 MAD) of a figure's log ratios over its n >= 3 pairs. Merge later A/A runs (RelativePerf.py --aa writes noise.json) by taking the larger value.",
+ "version": 2,
+ "about": "Each figure's noise floor for RelativePerf.py: the robust spread (1.4826 MAD) of its log ratios over n >= 5 quiet pairs of an A/A run (--aa writes noise.json; copy it here), the median over the runs in samples. A floor widens a figure's threshold up to +50% and no further.",
+ "sources": [
+  "A/A of the engine code: perf-relative-checks (5c82557, emitter and tests only) against main 2b70ea9, CCD0 (0xffff), 2026-11-09, 143 pairs (none busy by the quiet check, another session running); floors from the figures with n >= 5 pairs only"
+ ],
  "figures": {
   "AnalyzeBenchmarkTest.ColdAnalyzeCostPerFileKind|AnalyzeUs.K0": 0.2752,
   "AnalyzeBenchmarkTest.ColdAnalyzeCostPerFileKind|AnalyzeUs.K1": 0.2682,
@@ -9,13 +12,7 @@
   "AnalyzeBenchmarkTest.ColdAnalyzeCostPerFileKind|AnalyzeUs.K4": 0.1189,
   "AnalyzeBenchmarkTest.ColdAnalyzeCostPerFileKind|AnalyzeUs.K5": 0.1001,
   "AnalyzeBenchmarkTest.ColdAnalyzeCostPerFileKind|AnalyzeUs.K6": 0.1611,
-  "AssetRegistryBudget.AColdFullScanWithAnalyzeOf10kFilesStaysWithinItsBudget|ColdScan10kMs": 0.0064,
   "AssetRegistryBudget.TheDemoTemplateWarmStartsWithinItsBudget|DemoWarmStartMs": 0.1449,
-  "AssetRegistryBudget.TwentyThousandFilesWarmStartWithinTheirBudgetAlsoAfterAMountRuleEdit|WarmStart20kMs": 0.0266,
-  "AssetRegistryBudget.TwentyThousandFilesWarmStartWithinTheirBudgetAlsoAfterAMountRuleEdit|WarmStartAfterRuleEdit20kMs": 0.0727,
-  "AssetRegistryBudget.TwentyThousandFilesWarmStartWithinTheirBudgetAlsoAfterAMountRuleEdit|WarmStartRelabelAll20kMs": 0.0296,
-  "AssetRegistryBudget.TwentyThousandFilesWarmStartWithinTheirBudgetAlsoAfterAMountRuleEdit|WatchedEditCommitMs": 0.0237,
-  "AssetRegistryBudget.TwentyThousandFilesWarmStartWithinTheirBudgetAlsoAfterAMountRuleEdit|WatchedRuleEditLongestPumpMs": 0.3241,
   "DataTreeYamlTest.FiveThousandRowTableParsesAtTheBudgetRate|ParseRateMBps5k": 0.0495,
   "DataTreeYamlTest.FiveThousandRowTableParsesAtTheBudgetRate|TreeDeserializeMs5k": 0.1848,
   "DataTreeYamlTest.FiveThousandRowTableParsesAtTheBudgetRate|TreeSerializeMs5k": 0.0949,
@@ -26,7 +23,6 @@
   "DocumentGatherBenchmark.FiveThousandRowTableParsesAndGathersWithinTheD7Budget|GatherMsPerMb5k": 0.0455,
   "DocumentGatherBenchmark.FiveThousandRowTableParsesAndGathersWithinTheD7Budget|ParseGatherMsPerMb5k": 0.039,
   "DocumentGatherBenchmark.FiveThousandRowTableParsesAndGathersWithinTheD7Budget|ParseTreeMsPerMb5k": 0.0314,
-  "MountScannerTest.AWarmScanOf20kFilesStaysWithinItsBudget|WarmScan20kFilesMs": 0.043,
   "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|IsBrokenRefMs": 0.0517,
   "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|IsUnusedTexturesMs": 0.0058,
   "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|LabelAndFolderMs": 0.0198,
@@ -77,37 +73,6 @@
   "RegistryBenchmarkTest.DISABLED_TheDataEditsAt100kAssetsAnd500kRows|TableGrowTo5kRowsCommitMs": 0.2049,
   "RegistryBenchmarkTest.DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows|DataAssetEditFrameMs": 0.0659,
   "RegistryBenchmarkTest.DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows|FiveThousandRowTableEditFrameMs": 0.0289,
-  "RegistryBenchmarkTest.DISABLED_TheLookupsAt100kScaleWithTheIndicesAtTheirFullest|AssetId64LookupNs@131000": 0.2173,
-  "RegistryBenchmarkTest.DISABLED_TheLookupsAt100kScaleWithTheIndicesAtTheirFullest|AssetId64LookupNs@196500": 0.0467,
-  "RegistryBenchmarkTest.DISABLED_TheLookupsAt100kScaleWithTheIndicesAtTheirFullest|FindMissingRowUs@100000+500000": 0.0032,
-  "RegistryBenchmarkTest.DISABLED_TheLookupsAt100kScaleWithTheIndicesAtTheirFullest|FindPinnedRowUs@100000+500000": 0.011,
-  "RegistryBenchmarkTest.DISABLED_TheLookupsAt100kScaleWithTheIndicesAtTheirFullest|FindPrimaryUs@100000+500000": 0.025,
-  "RegistryBenchmarkTest.DISABLED_TheLookupsAt100kScaleWithTheIndicesAtTheirFullest|FindRowByIdUs@100000+500000": 0.0388,
-  "RegistryBenchmarkTest.DISABLED_TheLookupsAt100kScaleWithTheIndicesAtTheirFullest|FindRowUs@100000+500000": 0.0507,
-  "RegistryBenchmarkTest.DISABLED_TheLookupsAt100kScaleWithTheIndicesAtTheirFullest|GuidLookupNs@131000": 0.0652,
-  "RegistryBenchmarkTest.DISABLED_TheLookupsAt100kScaleWithTheIndicesAtTheirFullest|GuidLookupNs@196500": 0.0359,
-  "RegistryBenchmarkTest.DISABLED_TheLookupsAt100kScaleWithTheIndicesAtTheirFullest|PathLookupUs@131000": 0.3405,
-  "RegistryBenchmarkTest.DISABLED_TheLookupsAt100kScaleWithTheIndicesAtTheirFullest|PathLookupUs@196500": 0.4395,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssetsAnd500kRows|AdoptWithMetasMs": 0.0349,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssetsAnd500kRows|AssetId64LookupNs": 0.0069,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssetsAnd500kRows|GuidLookupNs": 0.0006,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssetsAnd500kRows|IdentityMemoryMB": 0.0,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssetsAnd500kRows|NewFileBurstSlowestMs": 0.2233,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssetsAnd500kRows|NewFileCommitMs": 0.0881,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssetsAnd500kRows|OneEditCommitMs": 0.1132,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssetsAnd500kRows|PathLookupUs": 0.4702,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssetsAnd500kRows|ResidentMemoryMB": 0.0,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssetsAnd500kRows|SubEntryId64LookupNs": 0.0044,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssets|AdoptWithMetasMs": 0.1959,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssets|AssetId64LookupNs": 0.3124,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssets|GuidLookupNs": 0.0463,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssets|IdentityMemoryMB": 0.0,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssets|NewFileBurstSlowestMs": 0.0507,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssets|NewFileCommitMs": 0.0498,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssets|OneEditCommitMs": 0.1899,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssets|PathLookupUs": 0.1798,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssets|ResidentMemoryMB": 0.0,
-  "RegistryBenchmarkTest.DISABLED_TheStoreAt100kAssets|SubEntryId64LookupNs": 0.0843,
   "RegistryBenchmarkTest.TheDataEditsMeetTheirBudgetsAt10kAssetsAnd50kRows|DataAssetEditCommitMs": 0.129,
   "RegistryBenchmarkTest.TheDataEditsMeetTheirBudgetsAt10kAssetsAnd50kRows|FiveThousandRowTableEditCommitMs": 0.0313,
   "RegistryBenchmarkTest.TheDataEditsMeetTheirBudgetsAt10kAssetsAnd50kRows|TableGrowTo5kRowsCommitMs": 0.0066,
@@ -140,7 +105,6 @@
   "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kGeneratedAssets|ResidentMemoryMB": 0.0,
   "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kGeneratedAssets|SubEntryId64LookupNs": 0.0631,
   "RegistryRulesEditBenchmark.AFolderRuleEditReevaluatesAThousandFilesAndCommitsOnlyTheChangedRecords|FolderEditCommitMs": 0.0142,
-  "RegistryRulesEditBenchmark.DISABLED_AFolderRuleEditAt100kAssetsAnd500kRows|FolderEditCommitMs": 0.3749,
   "RulesScan.AFolderRuleEditReevaluatesAThousandFilesWithinTheBudget|FolderRuleReevaluate1kMs": 0.0117,
   "RulesScan.AFolderRuleEditReevaluatesAThousandFilesWithinTheBudget|FolderRuleReevaluate1kProvenanceMs": 0.0078,
   "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|JournalAppendMs": 0.1332,
@@ -161,25 +125,6 @@
   "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|SnapshotReadUncachedMs": 0.1087,
   "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|SnapshotWriteCpuMs": 0.0906,
   "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|SnapshotWriteTotalMs": 0.0534,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|JournalAppendMs": 0.1768,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|JournalRestartCloseMs": 1.126,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|JournalRestartOneCallMs": 0.202,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|JournalRestartOwnerMs": 0.0507,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|JournalRestartOwnerWorstMs": 0.4681,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|JournalRestartWorkerMs": 0.074,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|LoadedIdentityMemoryMB": 0.0,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|LoadedMemoryFullRingMB": 0.0,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|LoadedMemoryMB": 0.0,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|SnapshotLoadAloneLaterMs": 0.0453,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|SnapshotLoadEngineFirstMs": 0.0844,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|SnapshotLoadFirstMs": 0.2833,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|SnapshotLoadMs": 0.0021,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|SnapshotLoadOneThreadMs": 0.0063,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|SnapshotLoadProjectFirstMs": 0.0878,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|SnapshotReadUncachedMs": 0.1,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|SnapshotWriteCpuMs": 0.1749,
-  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssets|SnapshotWriteTotalMs": 0.0384,
-  "SnapshotTest.DISABLED_TypeRemapAt100kAssetsAnd500kRows|SnapshotLoadShiftedTypesMs": 0.103,
   "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|JournalAppendMs": 0.5626,
   "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|JournalRestartCloseMs": 0.1809,
   "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|JournalRestartOneCallMs": 0.4486,
@@ -197,5 +142,418 @@
   "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|SnapshotReadUncachedMs": 0.2257,
   "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|SnapshotWriteCpuMs": 0.4077,
   "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|SnapshotWriteTotalMs": 0.1973
+ },
+ "samples": {
+  "AnalyzeBenchmarkTest.ColdAnalyzeCostPerFileKind|AnalyzeUs.K0": [
+   0.2752
+  ],
+  "AnalyzeBenchmarkTest.ColdAnalyzeCostPerFileKind|AnalyzeUs.K1": [
+   0.2682
+  ],
+  "AnalyzeBenchmarkTest.ColdAnalyzeCostPerFileKind|AnalyzeUs.K2": [
+   0.048
+  ],
+  "AnalyzeBenchmarkTest.ColdAnalyzeCostPerFileKind|AnalyzeUs.K3": [
+   0.126
+  ],
+  "AnalyzeBenchmarkTest.ColdAnalyzeCostPerFileKind|AnalyzeUs.K4": [
+   0.1189
+  ],
+  "AnalyzeBenchmarkTest.ColdAnalyzeCostPerFileKind|AnalyzeUs.K5": [
+   0.1001
+  ],
+  "AnalyzeBenchmarkTest.ColdAnalyzeCostPerFileKind|AnalyzeUs.K6": [
+   0.1611
+  ],
+  "AssetRegistryBudget.TheDemoTemplateWarmStartsWithinItsBudget|DemoWarmStartMs": [
+   0.1449
+  ],
+  "DataTreeYamlTest.FiveThousandRowTableParsesAtTheBudgetRate|ParseRateMBps5k": [
+   0.0495
+  ],
+  "DataTreeYamlTest.FiveThousandRowTableParsesAtTheBudgetRate|TreeDeserializeMs5k": [
+   0.1848
+  ],
+  "DataTreeYamlTest.FiveThousandRowTableParsesAtTheBudgetRate|TreeSerializeMs5k": [
+   0.0949
+  ],
+  "DocumentGatherBenchmark.DISABLED_FiftyThousandRowTableParsesAndGathersWithinTheD7Budget|GatherMsPerMb50k": [
+   0.0236
+  ],
+  "DocumentGatherBenchmark.DISABLED_FiftyThousandRowTableParsesAndGathersWithinTheD7Budget|ParseGatherMsPerMb50k": [
+   0.0783
+  ],
+  "DocumentGatherBenchmark.DISABLED_FiftyThousandRowTableParsesAndGathersWithinTheD7Budget|ParseTreeMsPerMb50k": [
+   0.0799
+  ],
+  "DocumentGatherBenchmark.FiveThousandRowTableAnalyzeJobFitsTheWorkersBudget|AnalyzeJobMs5k": [
+   0.101
+  ],
+  "DocumentGatherBenchmark.FiveThousandRowTableParsesAndGathersWithinTheD7Budget|GatherMsPerMb5k": [
+   0.0455
+  ],
+  "DocumentGatherBenchmark.FiveThousandRowTableParsesAndGathersWithinTheD7Budget|ParseGatherMsPerMb5k": [
+   0.039
+  ],
+  "DocumentGatherBenchmark.FiveThousandRowTableParsesAndGathersWithinTheD7Budget|ParseTreeMsPerMb5k": [
+   0.0314
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|IsBrokenRefMs": [
+   0.0517
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|IsUnusedTexturesMs": [
+   0.0058
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|LabelAndFolderMs": [
+   0.0198
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|NameSubstringBareLoopMs": [
+   0.0062
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|NameSubstringMs": [
+   0.0283
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|OrderByLimit50Ms": [
+   0.0281
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|OrderByTagLimit50Ms": [
+   0.0784
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|ParseAndCompileUs": [
+   0.0266
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|ResidentMemoryWithRowsMB": [
+   0.0
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|RichRowThreePredicateMs": [
+   0.0113
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|TextTermMs": [
+   0.0084
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|ThreePredicateRowLimit50Ms": [
+   0.006
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|ThreePredicateRowMs": [
+   0.0425
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|TransitiveDependenciesMs": [
+   0.0175
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|TransitiveReferencersMs": [
+   0.0065
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssetsAnd500kRows|UnindexedPredicateMs": [
+   0.3782
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssets|IsBrokenRefMs": [
+   0.6373
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssets|IsUnusedTexturesMs": [
+   0.1165
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssets|LabelAndFolderMs": [
+   0.1412
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssets|NameSubstringBareLoopMs": [
+   0.0942
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssets|NameSubstringMs": [
+   0.0342
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssets|OrderByLimit50Ms": [
+   0.0138
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssets|OrderByTagLimit50Ms": [
+   0.1002
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssets|ParseAndCompileUs": [
+   0.0823
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssets|ResidentMemoryWithRowsMB": [
+   0.0
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssets|TextTermMs": [
+   0.0151
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssets|TransitiveDependenciesMs": [
+   0.3528
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssets|TransitiveReferencersMs": [
+   0.4335
+  ],
+  "QueryBenchmarkTest.DISABLED_TheQueryEngineAt100kAssets|UnindexedPredicateMs": [
+   0.0172
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|IsBrokenRefMs": [
+   0.0314
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|IsUnusedTexturesMs": [
+   0.0468
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|LabelAndFolderMs": [
+   0.008
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|NameSubstringBareLoopMs": [
+   0.077
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|NameSubstringMs": [
+   0.0176
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|OrderByLimit50Ms": [
+   0.0157
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|OrderByTagLimit50Ms": [
+   0.4084
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|ParseAndCompileUs": [
+   0.0842
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|ResidentMemoryWithRowsMB": [
+   0.0
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|RichRowThreePredicateMs": [
+   0.0047
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|TextTermMs": [
+   0.0359
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|ThreePredicateRowLimit50Ms": [
+   0.0037
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|ThreePredicateRowMs": [
+   0.0435
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|TransitiveDependenciesMs": [
+   0.1455
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|TransitiveReferencersMs": [
+   0.0375
+  ],
+  "QueryBenchmarkTest.TheQueryEngineMeetsItsBudgetsAt10kAssets|UnindexedPredicateMs": [
+   0.3349
+  ],
+  "RegistryBenchmarkTest.DISABLED_TheDataEditsAt100kAssetsAnd500kRows|DataAssetEditCommitMs": [
+   0.0555
+  ],
+  "RegistryBenchmarkTest.DISABLED_TheDataEditsAt100kAssetsAnd500kRows|FiveThousandRowTableEditCommitMs": [
+   0.0348
+  ],
+  "RegistryBenchmarkTest.DISABLED_TheDataEditsAt100kAssetsAnd500kRows|TableGrowTo5kRowsCommitMs": [
+   0.2049
+  ],
+  "RegistryBenchmarkTest.DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows|DataAssetEditFrameMs": [
+   0.0659
+  ],
+  "RegistryBenchmarkTest.DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows|FiveThousandRowTableEditFrameMs": [
+   0.0289
+  ],
+  "RegistryBenchmarkTest.TheDataEditsMeetTheirBudgetsAt10kAssetsAnd50kRows|DataAssetEditCommitMs": [
+   0.129
+  ],
+  "RegistryBenchmarkTest.TheDataEditsMeetTheirBudgetsAt10kAssetsAnd50kRows|FiveThousandRowTableEditCommitMs": [
+   0.0313
+  ],
+  "RegistryBenchmarkTest.TheDataEditsMeetTheirBudgetsAt10kAssetsAnd50kRows|TableGrowTo5kRowsCommitMs": [
+   0.0066
+  ],
+  "RegistryBenchmarkTest.TheDeferredDataEditsFrameByFrameAt10kAssetsAnd50kRows|DataAssetEditFrameMs": [
+   0.2739
+  ],
+  "RegistryBenchmarkTest.TheDeferredDataEditsFrameByFrameAt10kAssetsAnd50kRows|FiveThousandRowTableEditFrameMs": [
+   0.1054
+  ],
+  "RegistryBenchmarkTest.TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest|AssetId64LookupNs@12250": [
+   0.1406
+  ],
+  "RegistryBenchmarkTest.TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest|AssetId64LookupNs@8150": [
+   0.0477
+  ],
+  "RegistryBenchmarkTest.TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest|FindMissingRowUs@10000+50000": [
+   0.0079
+  ],
+  "RegistryBenchmarkTest.TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest|FindPinnedRowUs@10000+50000": [
+   0.0062
+  ],
+  "RegistryBenchmarkTest.TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest|FindPrimaryUs@10000+50000": [
+   0.0265
+  ],
+  "RegistryBenchmarkTest.TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest|FindRowByIdUs@10000+50000": [
+   0.0252
+  ],
+  "RegistryBenchmarkTest.TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest|FindRowUs@10000+50000": [
+   0.2253
+  ],
+  "RegistryBenchmarkTest.TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest|GuidLookupNs@12250": [
+   0.4303
+  ],
+  "RegistryBenchmarkTest.TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest|GuidLookupNs@8150": [
+   0.0193
+  ],
+  "RegistryBenchmarkTest.TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest|PathLookupUs@12250": [
+   0.0156
+  ],
+  "RegistryBenchmarkTest.TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest|PathLookupUs@8150": [
+   0.0375
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kAssets|AssetId64LookupNs": [
+   0.3664
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kAssets|GuidLookupNs": [
+   0.4187
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kAssets|NameSubstringMs": [
+   0.0105
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kAssets|OneEditCommitMs": [
+   0.1062
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kAssets|PathLookupUs": [
+   0.032
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kAssets|ResidentMemoryMB": [
+   0.0
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kAssets|TransitiveReferencersMs": [
+   0.0288
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kGeneratedAssets|AssetId64LookupNs": [
+   0.0315
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kGeneratedAssets|GuidLookupNs": [
+   0.0093
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kGeneratedAssets|NewFileBurstSlowestMs": [
+   0.5195
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kGeneratedAssets|NewFileCommitMs": [
+   0.0679
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kGeneratedAssets|OneEditCommitMs": [
+   0.0382
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kGeneratedAssets|PathLookupUs": [
+   0.0072
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kGeneratedAssets|ResidentMemoryMB": [
+   0.0
+  ],
+  "RegistryBenchmarkTest.TheStoreMeetsItsBudgetsAt10kGeneratedAssets|SubEntryId64LookupNs": [
+   0.0631
+  ],
+  "RegistryRulesEditBenchmark.AFolderRuleEditReevaluatesAThousandFilesAndCommitsOnlyTheChangedRecords|FolderEditCommitMs": [
+   0.0142
+  ],
+  "RulesScan.AFolderRuleEditReevaluatesAThousandFilesWithinTheBudget|FolderRuleReevaluate1kMs": [
+   0.0117
+  ],
+  "RulesScan.AFolderRuleEditReevaluatesAThousandFilesWithinTheBudget|FolderRuleReevaluate1kProvenanceMs": [
+   0.0078
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|JournalAppendMs": [
+   0.1332
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|JournalRestartCloseMs": [
+   0.416
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|JournalRestartOneCallMs": [
+   0.4594
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|JournalRestartOwnerMs": [
+   0.3282
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|JournalRestartOwnerWorstMs": [
+   0.2576
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|JournalRestartWorkerMs": [
+   0.159
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|LoadedIdentityMemoryMB": [
+   0.0
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|LoadedMemoryFullRingMB": [
+   0.0
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|LoadedMemoryMB": [
+   0.0
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|SnapshotLoadAloneLaterMs": [
+   0.0391
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|SnapshotLoadEngineFirstMs": [
+   0.1205
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|SnapshotLoadFirstMs": [
+   0.0237
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|SnapshotLoadMs": [
+   0.0487
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|SnapshotLoadOneThreadMs": [
+   0.0557
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|SnapshotLoadProjectFirstMs": [
+   0.0946
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|SnapshotReadUncachedMs": [
+   0.1087
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|SnapshotWriteCpuMs": [
+   0.0906
+  ],
+  "SnapshotTest.DISABLED_SnapshotAndJournalAt100kAssetsAnd500kRows|SnapshotWriteTotalMs": [
+   0.0534
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|JournalAppendMs": [
+   0.5626
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|JournalRestartCloseMs": [
+   0.1809
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|JournalRestartOneCallMs": [
+   0.4486
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|JournalRestartOwnerMs": [
+   0.1223
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|JournalRestartOwnerWorstMs": [
+   0.2714
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|JournalRestartWorkerMs": [
+   0.2388
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|LoadedMemoryFullRingMB": [
+   0.0
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|LoadedMemoryMB": [
+   0.0
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|SnapshotLoadAloneLaterMs": [
+   0.0516
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|SnapshotLoadEngineFirstMs": [
+   0.0766
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|SnapshotLoadFirstMs": [
+   0.0984
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|SnapshotLoadMs": [
+   0.0842
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|SnapshotLoadOneThreadMs": [
+   0.0109
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|SnapshotLoadProjectFirstMs": [
+   0.0946
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|SnapshotReadUncachedMs": [
+   0.2257
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|SnapshotWriteCpuMs": [
+   0.4077
+  ],
+  "SnapshotTest.SnapshotAndJournalMeetTheirBudgetsAt10kAssets|SnapshotWriteTotalMs": [
+   0.1973
+  ]
  }
 }

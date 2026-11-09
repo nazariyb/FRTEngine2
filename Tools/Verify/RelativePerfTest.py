@@ -6,6 +6,8 @@ runs. Verify runs it in every mode (the 'relative perf driver tests' step).
 
 Standard library only.
 """
+import contextlib
+import io
 import json
 import math
 import os
@@ -13,6 +15,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -127,6 +130,46 @@ class DecisionRule(unittest.TestCase):
         self.assertEqual(rp.judge(pairs, 'ms', 'lower', 'time')['verdict'], 'SLOWER')
         self.assertNotEqual(rp.judge(pairs, 'ms', 'lower', 'time', noise_floor=0.3)['verdict'], 'SLOWER')
 
+    def test_15_the_confirmation_pairs_must_repeat_the_slowdown(self):
+        # Screening at 1.3x, confirmation at 1.08x: the median, the agree share (all above 1.05) and the threshold pass,
+        # but the confirmation pairs alone stay below 1 + rel_min (1.1 for 'time'): not SLOWER.
+        pairs = [(10.0, 13.0, 'screen')] * 5 + [(10.0, 10.8, 'confirm')] * 4
+        verdict = rp.judge(pairs, 'ms', 'lower', 'time')
+        self.assertTrue(verdict['flagged'])
+        self.assertEqual(verdict['agree'], '9/9')
+        self.assertEqual(verdict['verdict'], 'slower?')
+        self.assertEqual(verdict['reason'], 'the confirmation pairs did not repeat it')
+        # The same at 1.06x, just above the agree level: still not confirmed.
+        pairs = [(10.0, 13.0, 'screen')] * 5 + [(10.0, 10.6, 'confirm')] * 4
+        self.assertNotEqual(rp.judge(pairs, 'ms', 'lower', 'time')['verdict'], 'SLOWER')
+        # Screening alone, however clear, is never SLOWER.
+        self.assertEqual(rp.judge([(10.0, 20.0, 'screen')] * 9, 'ms', 'lower', 'time')['verdict'], 'slower?')
+
+    def test_16_three_pairs_are_never_slower(self):
+        pairs = [(10.0, 20.0, 'screen'), (10.0, 20.0, 'confirm'), (10.0, 20.0, 'confirm')]
+        verdict = rp.judge(pairs, 'ms', 'lower', 'time')
+        self.assertEqual(verdict['verdict'], 'slower?')
+        self.assertEqual(verdict['reason'], '3 pairs')
+        self.assertEqual(rp.judge(pairs + [(10.0, 20.0, 'confirm')], 'ms', 'lower', 'time')['verdict'], 'SLOWER')
+
+    def test_17_a_stored_floor_widens_the_threshold_only_up_to_the_cap(self):
+        cap = math.log1p(rp.FLOOR_THRESHOLD_CAP)
+        for n in (1, 3, 5, 9):
+            self.assertLessEqual(rp.threshold_of(rp.Z_FINAL, n, 0.0, 5.0, 0.25), cap + 1e-12)
+            self.assertLessEqual(rp.threshold_of(rp.Z_SCREEN, n, 0.0, 5.0, 0.25), cap + 1e-12)
+        # The run's own spread is not capped.
+        self.assertGreater(rp.threshold_of(rp.Z_FINAL, 5, 1.0, 0.0, 0.10), cap)
+        # A huge floor still lets a heavy test's 1.55x slowdown fail (1 screening pair, 4 confirmation pairs).
+        pairs = [(100.0, 155.0, 'screen')] + [(100.0, 155.0, 'confirm')] * 4
+        self.assertTrue(rp.judge(pairs[:1], 'ms', 'lower', 'noisy', noise_floor=1.1)['flagged'])
+        self.assertEqual(rp.judge(pairs, 'ms', 'lower', 'noisy', noise_floor=1.1)['verdict'], 'SLOWER')
+        self.assertNotEqual(rp.judge([(100.0, 145.0, p) for _, _, p in pairs], 'ms', 'lower', 'noisy', noise_floor=1.1)['verdict'], 'SLOWER')
+
+    def test_18_a_reported_figure_is_not_gated(self):
+        self.assertFalse(rp.is_gated(line('A', judged=False, guard=1.0, spec=2.0)))
+        self.assertTrue(rp.is_gated(line('A', judged=True, guard=None, spec=2.0)))
+        self.assertFalse(rp.is_gated(line('A', judged=True, guard=None, spec=None)))
+
     def test_14_classes(self):
         self.assertEqual(rp.figure_class('GuidLookupNs', 'ns', 'light', 25.0), 'noisy')
         self.assertEqual(rp.figure_class('PathLookupUs', 'us', 'light', 0.1), 'noisy')
@@ -142,7 +185,7 @@ class MonteCarlo(unittest.TestCase):
     """The rule's error rates over the full screen-then-confirm sequence, with noise like the reference PC's on CCD0
     (M5: the 100k warm start 257-342 ms over 5 processes, lookups 0.10-0.17 us, one process in 5-10 an outlier)."""
 
-    def simulate(self, cls, screen, confirm, sigma, ratio, trials, outlier=0.15, outlier_factor=1.35, seed=7):
+    def simulate(self, cls, screen, confirm, sigma, ratio, trials, outlier=0.15, outlier_factor=1.35, seed=7, floor=0.0):
         rng = random.Random(seed)
 
         def process(value):
@@ -152,9 +195,9 @@ class MonteCarlo(unittest.TestCase):
         slower = 0
         for _ in range(trials):
             pairs = [(process(100.0), process(100.0 * ratio), 'screen') for _ in range(screen)]
-            if rp.judge(pairs, 'ms', 'lower', cls)['flagged']:
+            if rp.judge(pairs, 'ms', 'lower', cls, floor)['flagged']:
                 pairs += [(process(100.0), process(100.0 * ratio), 'confirm') for _ in range(confirm)]
-            slower += rp.judge(pairs, 'ms', 'lower', cls)['verdict'] == 'SLOWER'
+            slower += rp.judge(pairs, 'ms', 'lower', cls, floor)['verdict'] == 'SLOWER'
         return slower / trials
 
     def test_false_failures_are_rare_and_real_slowdowns_are_caught(self):
@@ -169,6 +212,56 @@ class MonteCarlo(unittest.TestCase):
         self.assertLessEqual(self.simulate('time', 3, 4, 0.03, 1.0, 4000, outlier=0.1), 0.001)
         self.assertGreaterEqual(self.simulate('time', 3, 4, 0.03, 1.25, 1000, outlier=0.0), 0.98)
         self.assertGreaterEqual(self.simulate('time', 3, 4, 0.03, 1.25, 1000, outlier=0.1), 0.80)
+
+    def test_with_the_largest_shipped_floors(self):
+        # The largest floor RelativePerfNoise.json holds: a 2x slowdown of a noisy lookup (5 + 4 pairs) or of a medium
+        # test (3 + 4) is still caught, and A/A runs still pass. A heavy test (1 + 4) with such a floor screens at the
+        # cap (+50%) on its single pair, so a reference-side outlier hides a 2x slowdown about one time in ten.
+        largest = max(rp.load_noise().values())
+        self.assertGreaterEqual(self.simulate('noisy', 5, 4, 0.15, 2.0, 1000, floor=largest), 0.95)
+        self.assertGreaterEqual(self.simulate('noisy', 3, 4, 0.10, 2.0, 1000, floor=largest), 0.93)
+        self.assertGreaterEqual(self.simulate('noisy', 1, 4, 0.10, 2.0, 1000, floor=largest), 0.87)
+        self.assertLessEqual(self.simulate('noisy', 5, 4, 0.15, 1.0, 2000, floor=largest), 0.003)
+        self.assertLessEqual(self.simulate('noisy', 1, 4, 0.10, 1.0, 2000, floor=largest), 0.003)
+
+
+class NoiseFile(unittest.TestCase):
+    def test_every_gated_figure_can_fail_at_its_planned_pairs(self):
+        # Each figure of the shipped file, at every plan (light 5 + 4, medium 3 + 4, heavy 1 + 4) and every time class:
+        # a steady 1.55x slowdown is flagged at screening and SLOWER after confirmation.
+        noise = rp.load_noise()
+        self.assertTrue(noise, 'Tools/Verify/RelativePerfNoise.json holds no floor')
+        for key, floor in noise.items():
+            for cls in ('time', 'noisy', 'extreme', 'rate'):
+                for plan in ('light', 'medium', 'heavy'):
+                    screen = rp.SCREENING_PAIRS[plan]
+                    pairs = [(10.0, 15.5, 'screen')] * screen
+                    self.assertTrue(rp.judge(pairs, 'ms', 'lower', cls, floor)['flagged'], (key, cls, plan))
+                    pairs += [(10.0, 15.5, 'confirm')] * rp.CONFIRMATION_PAIRS[plan]
+                    self.assertEqual(rp.judge(pairs, 'ms', 'lower', cls, floor)['verdict'], 'SLOWER', (key, cls, plan))
+
+    def test_merging_takes_the_median(self):
+        data = rp.merge_noise({}, {'T|A': 0.10, 'T|B': 0.50}, 'one')
+        data = rp.merge_noise(data, {'T|A': 0.12}, 'two')
+        data = rp.merge_noise(data, {'T|A': 0.90, 'T|B': 0.20}, 'three (loaded)')
+        self.assertEqual(data['figures'], {'T|A': 0.12, 'T|B': 0.35})
+        self.assertEqual(data['samples']['T|A'], [0.10, 0.12, 0.90])
+        self.assertEqual(data['sources'], ['one', 'two', 'three (loaded)'])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'noise.json'
+            path.write_text(json.dumps(data), encoding='utf-8')
+            self.assertEqual(rp.load_noise(path), {'T|A': 0.12, 'T|B': 0.35})
+
+    def test_calibration_uses_quiet_pairs_only_and_enough_of_them(self):
+        meta = {'A': line('A')}
+        values = [1.0, 1.1, 0.9, 1.05, 0.95, 1.2]
+        quiet = [pair(run(figures={'A': 1.0}), run(figures={'A': v}, meta=meta)) for v in values]
+        busy = [pair(run(figures={'A': 1.0}), run(figures={'A': 3.0}, meta=meta), busy=True) for _ in range(3)]
+        _, floors, _ = rp.calibration({'tests': {'S.T': entry(quiet + busy, meta)}})
+        expected = rp.judge([(1.0, v, 'screen') for v in values], 'ms', 'lower', 'time')['spread']
+        self.assertAlmostEqual(floors['S.T|A'], round(expected, 4))
+        _, floors, _ = rp.calibration({'tests': {'S.T': entry(quiet[:4] + busy, meta)}})
+        self.assertNotIn('S.T|A', floors)
 
 
 class Evaluation(unittest.TestCase):
@@ -194,14 +287,42 @@ class Evaluation(unittest.TestCase):
 
     def test_new_gone_broken_failed_and_empty(self):
         meta = {'A': line('A'), 'B': line('B')}
+        # The tip lost C and gained the gated B, and the reference's unit of C is unknown: a rename that cannot be
+        # paired, so the run is not judged (a renamed and slower figure must not pass unseen).
         ok_pairs = [pair(run(figures={'A': 1.0, 'C': 1.0}), run(figures={'A': 1.0, 'B': 1.0}, meta=meta)) for _ in range(5)]
-        rows, _, code, _ = rp.evaluate(self.results({'S.T': entry(ok_pairs, meta)}))
+        rows, problems, code, summary = rp.evaluate(self.results({'S.T': entry(ok_pairs, meta)}))
         verdicts = {r['name']: r['verdict'] for r in rows}
         self.assertEqual(verdicts, {'A': 'ok', 'B': 'new', 'C': 'gone'})
+        self.assertEqual(code, 2)
+        self.assertIn('renamed or moved beyond pairing', summary)
+        self.assertIn('1 gated figure(s) not judged', summary)
+        self.assertTrue(any(p.startswith('possible rename: S.T') for p in problems))
+        # The reference reports C in the same unit: one lost, one gained, paired as a rename and judged.
+        ref_meta = {'C': line('C')}
+        renamed = [pair(run(figures={'A': 1.0, 'C': 1.0}, meta=ref_meta), run(figures={'A': 1.0, 'B': 2.0}, meta=meta), phase)
+                   for phase in ['screen'] * 5 + ['confirm'] * 4]
+        test_entry = entry(renamed, meta)
+        test_entry['ref_meta'] = rp.strip_values(ref_meta)
+        rows, _, code, summary = rp.evaluate(self.results({'S.T': test_entry}))
+        self.assertEqual({r['name']: (r['verdict'], r.get('renamed_from')) for r in rows}, {'A': ('ok', None), 'B': ('SLOWER', 'C')})
+        self.assertEqual(code, 1)
+        # Another unit: not a rename.
+        test_entry['ref_meta'] = {'C': dict(rp.strip_values(ref_meta)['C'], unit='us')}
+        self.assertEqual(rp.evaluate(self.results({'S.T': test_entry}))[2], 2)
+        # Only gained, or only lost: judged, the figures counted as not judged.
+        gained = [pair(run(figures={'A': 1.0}), run(figures={'A': 1.0, 'B': 1.0}, meta=meta)) for _ in range(5)]
+        rows, _, code, summary = rp.evaluate(self.results({'S.T': entry(gained, meta)}))
         self.assertEqual(code, 0)
+        self.assertIn('1 gated figure(s) not judged', summary)
+        lost = entry([pair(run(figures={'A': 1.0, 'C': 1.0}), run(figures={'A': 1.0}, meta={'A': line('A')})) for _ in range(5)], {'A': line('A')})
+        lost['ref_meta'] = rp.strip_values(ref_meta)
+        rows, _, code, summary = rp.evaluate(self.results({'S.T': lost}))
+        self.assertEqual(code, 0)
+        self.assertIn('1 gated figure(s) not judged', summary)
+        clean = [pair(run(figures={'A': 1.0}), run(figures={'A': 1.0}, meta={'A': line('A')})) for _ in range(5)]
         # A broken reference: no reference, not the tip's fault.
         broken = [pair(run('failed', failures=['Expected equality']), run(figures={'A': 1.0}, meta=meta))]
-        rows, problems, code, _ = rp.evaluate(self.results({'S.T': entry(broken, meta), 'S.U': entry(ok_pairs, meta)}))
+        rows, problems, code, _ = rp.evaluate(self.results({'S.T': entry(broken, meta), 'S.U': entry(clean, {'A': line('A')})}))
         self.assertIn('no reference', [r['verdict'] for r in rows])
         self.assertTrue(any('reference failed' in p for p in problems))
         self.assertEqual(code, 0)
@@ -224,10 +345,36 @@ class Evaluation(unittest.TestCase):
         new['single'] = run(figures={'A': 1.0}, meta=meta)
         gone = entry([], {}, side='gone')
         gone['single'] = run(figures={'A': 1.0})
-        rows, _, code, _ = rp.evaluate(self.results({'S.New': new, 'S.Gone': gone, 'S.T': entry(ok_pairs, meta)}))
+        rows, _, code, summary = rp.evaluate(self.results({'S.New': new, 'S.Gone': gone, 'S.T': entry(clean, {'A': line('A')})}))
         self.assertIn('new', [r['verdict'] for r in rows if r['test'] == 'S.New'])
         self.assertIn('gone', [r['verdict'] for r in rows if r['test'] == 'S.Gone'])
         self.assertEqual(code, 0)
+        self.assertIn('2 gated figure(s) not judged', summary)
+        # A gated figure of a test that is gone, reported as new by another test: moved, not judged.
+        gone['ref_meta'] = {'A': rp.strip_values({'A': line('A')})['A']}
+        moved = entry([], {'A': line('A')}, side='new')
+        moved['single'] = run(figures={'A': 1.0}, meta={'A': line('A')})
+        rows, _, code, summary = rp.evaluate(self.results({'S.Moved': moved, 'S.Gone': gone, 'S.T': entry(clean, {'A': line('A')})}))
+        self.assertEqual(code, 2)
+        self.assertIn('S.Gone: A gone, reported as new elsewhere', summary)
+
+    def test_slower_fails_even_when_the_deadline_cut_the_plan(self):
+        meta = {'Gated': line('Gated')}
+        pairs = [pair(run(figures={'Gated': 1.0}), run(figures={'Gated': 2.0}, meta=meta), phase) for phase in ['screen'] * 5 + ['confirm'] * 4]
+        rows, _, code, summary = rp.evaluate(self.results({'S.T': entry(pairs, meta)}, incomplete='the deadline was reached'))
+        self.assertEqual(code, 1)
+        self.assertIn('not judged: the deadline was reached', summary)
+        same = [pair(run(figures={'Gated': 1.0}), run(figures={'Gated': 1.0}, meta=meta)) for _ in range(5)]
+        self.assertEqual(rp.evaluate(self.results({'S.T': entry(same, meta)}, incomplete='the deadline was reached'))[2], 2)
+
+    def test_the_summary_says_when_the_reference_is_the_tip_itself(self):
+        meta = {'A': line('A')}
+        same = [pair(run(figures={'A': 1.0}), run(figures={'A': 1.0}, meta=meta)) for _ in range(5)]
+        data = self.results({'S.T': entry(same, meta)}, reference={'sha': 'a' * 40, 'short': 'aaaaaaa', 'why': 'HEAD: uncommitted changes judged'},
+                            tip={'sha': 'a' * 40})
+        self.assertTrue(rp.evaluate(data)[3].startswith('vs aaaaaaa (HEAD: uncommitted changes judged): '))
+        data['tip']['sha'] = 'b' * 40
+        self.assertTrue(rp.evaluate(data)[3].startswith('vs aaaaaaa: '))
 
     def test_a_busy_machine_is_not_judged(self):
         meta = {'A': line('A')}
@@ -242,7 +389,7 @@ class Schedule(unittest.TestCase):
         order = []
         meta = {'Heavy': line('Heavy', test='S.Heavy'), 'Light': line('Light', test='S.Light')}
 
-        def run_pair(test, round_index, phase, first):
+        def run_pair(test, round_index, phase, first, ref_test=None):
             order.append((test, round_index, phase, first))
             seconds = 40.0 if test == 'S.Heavy' else 1.0
             name = 'Heavy' if test == 'S.Heavy' else 'Light'
@@ -253,7 +400,8 @@ class Schedule(unittest.TestCase):
             return run(figures=figures, seconds=seconds), run(figures=tip_figures, meta=tip_meta, seconds=seconds), {'busy': False}
 
         def run_single(side, test):
-            return run(figures={'X': 1.0}, meta={'X': line('X')} if side == 'tip' else {})
+            name = 'X' if side == 'tip' else 'Y'    # no shared figure name: not a rename
+            return run(figures={name: 1.0}, meta={name: line(name)})
 
         scheduler = rp.Scheduler(['S.Heavy', 'S.Light', 'S.Functional', 'S.Gone'], ['S.Heavy', 'S.Light', 'S.Functional', 'S.New'],
                                  run_pair, run_single, random.Random(3), cost_hint={'S.Heavy': 40.0}, say=lambda *_: None)
@@ -283,10 +431,34 @@ class Schedule(unittest.TestCase):
             again = rp.evaluate(json.loads(path.read_text(encoding='utf-8')))
         self.assertEqual([(r['test'], r['name'], r['verdict']) for r in rows], [(r['test'], r['name'], r['verdict']) for r in again[0]])
 
+    def test_a_renamed_test_is_paired(self):
+        calls, saved = [], []
+
+        def run_pair(test, round_index, phase, first, ref_test=None):
+            calls.append((test, ref_test))
+            return run(figures={'A': 1.0, 'B': 1.0}), run(figures={'A': 2.0}, meta={'A': line('A')}), {}
+
+        def run_single(side, test):
+            return run(figures={'A': 1.0, 'B': 1.0} if side == 'ref' else {'A': 2.0}, meta={'A': line('A')})
+
+        results = rp.Scheduler(['S.Old', 'S.Other'], ['S.New', 'S.Other'], run_pair, run_single, random.Random(1), say=lambda *_: None,
+                               checkpoint=lambda r: saved.append(len(r['tests']))).run()
+        self.assertEqual(results['tests']['S.New']['side'], 'both')
+        self.assertEqual(results['tests']['S.New']['ref_test'], 'S.Old')
+        self.assertNotIn('S.Old', results['tests'])
+        self.assertIn(('S.New', 'S.Old'), calls)
+        self.assertIn(('S.Other', 'S.Other'), calls)
+        self.assertEqual(len(saved), len(calls))    # a checkpoint after every pair
+        rows, _, code, summary = rp.evaluate(results)
+        self.assertEqual([r['verdict'] for r in rows if r['test'] == 'S.New' and r['name'] == 'A'], ['SLOWER'])
+        self.assertIn('1 renamed test(s) paired', summary)
+        self.assertEqual(code, 1)
+        self.assertEqual(rp.match_renamed_tests({'N1': {'A', 'B'}, 'N2': {'A'}}, {'O1': {'A', 'B', 'C'}, 'O2': {'Z'}}), {'N1': 'O1'})
+
     def test_a_failed_tip_test_stops(self):
         calls = []
 
-        def run_pair(test, round_index, phase, first):
+        def run_pair(test, round_index, phase, first, ref_test=None):
             calls.append(test)
             return run(figures={'A': 1.0}), run('failed', figures={'A': 1.0}, meta={'A': line('A')}), {}
 
@@ -410,6 +582,125 @@ class Reference(unittest.TestCase):
         self.assertEqual(rp.choose_reference(self.repo, dirty=True)[0], m)    # a branch with commits keeps its merge-base
         self.git('checkout', '-q', '--detach', b)    # detached on main's first-parent line
         self.assertEqual(rp.choose_reference(self.repo, dirty=False)[0], a)
+
+    def test_only_changes_a_build_sees_make_the_tree_dirty(self):
+        self.commit('a')
+        b = self.commit('b')
+        m_parent = b
+        self.commit('c')
+        self.assertFalse(rp.is_dirty(self.repo))
+        (self.repo / 'notes.txt').write_text('a stray note', encoding='utf-8')
+        self.assertFalse(rp.is_dirty(self.repo))
+        self.assertEqual(rp.choose_reference(self.repo)[0], m_parent)    # still judges the last commit
+        (self.repo / 'Fresh.cpp').write_text('int x;', encoding='utf-8')    # Premake's globs would build it
+        self.assertTrue(rp.is_dirty(self.repo))
+        (self.repo / 'Fresh.cpp').unlink()
+        (self.repo / 'b').write_text('changed', encoding='utf-8')
+        self.assertTrue(rp.is_dirty(self.repo))
+
+    def test_the_reference_tree_repairs_itself(self):
+        a = self.commit('a')
+        b = self.commit('b')
+        tree = self.root / 'PerfRef' / 'Tree'
+        said = []
+        rp.checkout_reference_tree(tree, a, self.repo, said.append)
+        self.assertEqual(rp.git(tree, 'rev-parse', 'HEAD'), a)
+        # Left dirty at the right commit: cleaned without a manual fix.
+        (tree / 'a').write_text('modified', encoding='utf-8')
+        (tree / 'stray.txt').write_text('left over', encoding='utf-8')
+        rp.checkout_reference_tree(tree, a, self.repo, said.append)
+        self.assertEqual(rp.git(tree, 'status', '--porcelain'), '')
+        self.assertFalse((tree / 'stray.txt').exists())
+        # Moved to another commit.
+        rp.checkout_reference_tree(tree, b, self.repo, said.append)
+        self.assertEqual(rp.git(tree, 'rev-parse', 'HEAD'), b)
+        # A tree without its .git (a partial delete): removed and added again.
+        (tree / '.git').unlink()
+        rp.checkout_reference_tree(tree, a, self.repo, said.append)
+        self.assertEqual(rp.git(tree, 'rev-parse', 'HEAD'), a)
+        # The directory gone while still registered: added again (worktree add --force, no global prune).
+        rp.remove_tree(tree)
+        rp.checkout_reference_tree(tree, b, self.repo, said.append)
+        self.assertEqual(rp.git(tree, 'rev-parse', 'HEAD'), b)
+
+
+class MachineAndLocks(unittest.TestCase):
+    def test_a_busy_pair_is_not_run_again_past_the_deadline(self):
+        class Stub(rp.Machine):
+            calls = 0
+
+            def wait_quiet(self):
+                return {'busy': 0.9, 'peak': 1.0, 'waited': 0.0, 'quiet': False, 'foreign': ['cl.exe']}
+
+            def run(self, side, test, names_hint=None):
+                Stub.calls += 1
+                self.deadline = time.monotonic() - 1.0    # the deadline passes during the first pair
+                return run(figures={'A': 1.0})
+
+        machine = Stub({}, tempfile.gettempdir(), {}, None, say=lambda *_: None, deadline=time.monotonic() + 1000.0)
+        ref_run, tip_run, info = machine.run_pair('S.T', 0, 'screen', 'ref')
+        self.assertEqual(Stub.calls, 2)
+        self.assertTrue(info['busy'])
+        with self.assertRaises(rp.DeadlineReached):
+            machine.run_pair('S.T', 1, 'screen', 'ref')
+
+    def test_the_lock_protocol(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'GpuRun.lock'
+            lock = rp.Lock(path, 'test', say=lambda *_: None, refresh=0.05)
+            lock.acquire(1.0)
+            os.utime(path, (1000000000, 1000000000))
+            time.sleep(0.4)
+            self.assertGreater(path.stat().st_mtime, 1000000000 + 3600)    # refreshed while held
+            self.assertTrue(lock.owns())
+            lock.release()
+            self.assertFalse(path.exists())
+            # Held by a live process (this one, as another holder): gives up past its wait with NotJudged.
+            path.write_text(json.dumps({'pid': os.getpid(), 'what': 'someone'}) + '\n', encoding='utf-8')
+            with self.assertRaises(rp.NotJudged):
+                rp.Lock(path, 'test', say=lambda *_: None).acquire(0.0)
+            # A holder whose process is gone: removed, then taken.
+            finished = subprocess.Popen([sys.executable, '-c', 'pass'])
+            finished.wait()
+            path.write_text(json.dumps({'pid': finished.pid, 'what': 'gone'}) + '\n', encoding='utf-8')
+            lock = rp.Lock(path, 'test', say=lambda *_: None)
+            lock.acquire(0.0)
+            self.assertTrue(lock.owns())
+            # Someone else's line by release time (the lock was taken over): left alone.
+            path.write_text('nvrhi-port session; a capture; 2026-11-09T12:00:00\n', encoding='utf-8')
+            lock.release()
+            self.assertTrue(path.exists())
+            self.assertEqual(rp.lock_holder(path), 'nvrhi-port session; a capture; 2026-11-09T12:00:00')
+            path.unlink()
+            self.assertIsNone(rp.lock_holder(path))
+
+    def test_the_binary_cache(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bins = Path(folder)
+            now = time.time()
+            for index in range(6):
+                entry = bins / f'{index:040d}-key'
+                entry.mkdir()
+                (entry / 'manifest.json').write_text('{}', encoding='utf-8')
+                os.utime(entry / 'manifest.json', (now - 100 * index, now - 100 * index))
+            for name, age in (('partial-old', 7200), ('partial-new', 60)):
+                (bins / name).mkdir()
+                os.utime(bins / name, (now - age, now - age))
+            rp.prune_bin_cache(bins, keep=4, now=now)
+            self.assertEqual(sorted(p.name for p in bins.iterdir()),
+                             sorted([f'{i:040d}-key' for i in range(4)] + ['partial-new']))
+        options = {'msvc': '14.38'}
+        self.assertNotEqual(rp.build_key(options, '14.38'), rp.build_key({'msvc': '14.38', 'precision': 'double'}, '14.38'))
+        self.assertNotEqual(rp.build_key({}, '14.44.35207'), rp.build_key({}, '14.38.33130'))
+        self.assertEqual(rp.build_key({}, '14.44.35207'), rp.build_key({}, '14.44.35207'))
+        self.assertEqual(rp.vc_tools_version(options), '14.38')
+
+    def test_the_driver_never_exits_1_on_its_own_trouble(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = rp.main(['--rejudge', str(Path(tempfile.gettempdir()) / 'no-such-results-file.json')])
+        self.assertEqual(code, 2)
+        self.assertTrue(out.getvalue().strip().splitlines()[-1].startswith('not judged: FileNotFoundError'))
 
 
 class CpuSets(unittest.TestCase):

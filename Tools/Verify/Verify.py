@@ -923,8 +923,9 @@ class Gate:
         """--nightly: the asset system's benchmark suites (NIGHTLY_REGISTRY_FILTER, the DISABLED_ ones included) judged
         against a reference build of main by Tools/Verify/RelativePerf.py: interleaved, pinned, each test a process of
         its own; a figure fails only when the tip is confirmed slower beyond the noise. Release's Core-Test.exe has just
-        been built, and this run holds the machine (Local/GpuRun.lock is the caller's). The driver's own deadline,
-        builds and measuring apart, ends it before this step's timeout would."""
+        been built. The machine is the caller's (Local/GpuRun.lock, --lock-held); when nobody holds that lock (a nightly
+        run by hand), the driver takes it. The driver's own deadlines, builds and measuring apart, end it before this
+        step's timeout (its STEP_TIMEOUT: the lock wait, both deadlines and the most a pair can run past them) would."""
         exe = BINARIES / 'Core-Test.exe'
         if not exe.exists():
             raise StepFailed(f'no {exe.name}')
@@ -941,7 +942,7 @@ class Gate:
             command.append(f'--perf-ref={self.options.perf_ref}')
         if self.options.perf_cpus:
             command.append(f'--cpus={self.options.perf_cpus}')
-        code, _ = run(command, log, cwd=ROOT, env=self.env_for(log), timeout=driver.DEADLINE + 15 * 60)
+        code, _ = run(command, log, cwd=ROOT, env=self.env_for(log), timeout=driver.STEP_TIMEOUT)
         last = tail(log, lines=1)
         summary = last[0].strip() if last else ''
         try:
@@ -951,7 +952,7 @@ class Gate:
         except (OSError, ValueError):
             pass
         if code is None:
-            raise StepFailed('timed out and was killed (Local/PerfRef/Run.lock may be left behind)')
+            raise StepFailed(f'timed out and was killed ({out / "results.json"} holds the pairs so far: RelativePerf.py --rejudge)')
         if code == 1:
             raise StepFailed(summary)
         if code != 0:
