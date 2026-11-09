@@ -136,6 +136,20 @@ newoption
 
 newoption
 {
+	trigger     = "perf-ref",
+	value       = "COMMIT",
+	description = "verify --nightly: the commit the benchmarks are compared with (default: the merge-base with main)"
+}
+
+newoption
+{
+	trigger     = "perf-cpus",
+	value       = "SET",
+	description = "verify --nightly: the benchmarks' CPU set: auto (default), all, 0xFFFF or 0-15"
+}
+
+newoption
+{
 	trigger     = "update",
 	description = "check-builders: record the current source hash of every changed builder whose version GUID is new since HEAD"
 }
@@ -2337,6 +2351,14 @@ newaction
 		if _OPTIONS["pt-tolerance"] then
 			local tolerance = tonumber(_OPTIONS["pt-tolerance"]) or fail("verify: --pt-tolerance takes a number, e.g. 2e-4")
 			command = command .. " --pt-tolerance=" .. string.format("%.17g", tolerance)
+		end
+		for _, option in ipairs({ "perf-ref", "perf-cpus" }) do
+			if _OPTIONS[option] then
+				if not _OPTIONS["nightly"] then
+					fail("verify: --" .. option .. " is for --nightly")
+				end
+				command = command .. " --" .. option .. "=" .. quoted(_OPTIONS[option])
+			end
 		end
 		if not runCommand(command) then
 			fail("verify failed (the summary above says what)")
