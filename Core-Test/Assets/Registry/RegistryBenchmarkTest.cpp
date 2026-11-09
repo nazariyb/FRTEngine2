@@ -1186,9 +1186,11 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 // FRT_PERF_STRICT judges 2 ms. The settle time has no §5.11 figure: its Release guard is twice what it measures alone
 // (CCD0: 7.2 ms at 10k, 5.9-6.9 ms at 100k + 500k; 11.3-11.5 ms before the STORE fix); Development measured 9.4-13.4 ms
 // alone and beside a build, and its 30 ms guard is more than twice that, as a row in the whole suite unpinned needs.
+// Development's frame guard is likewise twice what the frame measures alone unpinned, where Windows mostly puts it on
+// CCD1: 4.1-4.7 ms there against 2.3 ms on CCD0 (2026-11-09), so 9 ms; the nightly's relative check judges the change.
 TEST(RegistryBenchmarkTest, TheDeferredDataEditsFrameByFrameAt10kAssetsAnd50kRows)
 {
-	MeasureDeferredEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.15, 0.25 }, SBudget { 2.0, -1.0, 4.0, 4.0 },
+	MeasureDeferredEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.15, 0.25 }, SBudget { 2.0, -1.0, 4.0, 9.0 },
 		SBudget { -1.0, -1.0, 15.0, 30.0 }, true);
 }
 
