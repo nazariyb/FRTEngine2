@@ -8,6 +8,7 @@
 #include "Containers/String.h"
 #include "Graphics/Render/RHI/BindlessTable.h"
 #include "Graphics/Render/RHI/DescriptorHeaps.h"
+#include "Graphics/Render/RHI/GlobalBindings.h"
 #include "Graphics/Render/RHI/GpuBackend.h"
 #include "Graphics/Render/RHI/GpuResources.h"
 
@@ -55,49 +56,6 @@ private:
 
 	std::mutex Mutex;
 	std::vector<SEntry> Entries;
-};
-
-
-// CPU-visible slice of an upload buffer. Valid until the frame recycles it.
-struct SUploadAllocation
-{
-	uint8* Cpu = nullptr;
-	D3D12_GPU_VIRTUAL_ADDRESS Gpu = 0u;
-	ID3D12Resource* Resource = nullptr;
-	uint64 Offset = 0u;
-	uint64 Size = 0u;
-};
-
-
-/**
- * Linear allocator over one persistently mapped UPLOAD buffer per frame in flight. Until W6 (brief 4.13) it carries
- * the constants rewritten every frame: the frame constants (b1) and the pass constants (b2). Reset when its frame slot
- * is reused, after the fence wait made that safe.
- */
-class FRT_CORE_API CUploadRing
-{
-public:
-	void Init (ID3D12Device* Device, uint64 BytesPerFrame);
-	void Shutdown ();
-	void BeginFrame (uint32 FrameSlot);
-
-	SUploadAllocation Allocate (uint64 Size, uint64 Alignment = 256u);
-
-	template <typename T>
-	SUploadAllocation Push (const T& Value, uint64 Alignment = 256u)
-	{
-		SUploadAllocation alloc = Allocate(sizeof(T), Alignment);
-		memcpy(alloc.Cpu, &Value, sizeof(T));
-		return alloc;
-	}
-
-private:
-	ComPtr<ID3D12Resource> Buffers[MaxFramesInFlight];
-	uint8* Mapped[MaxFramesInFlight] = {};
-	uint64 BytesPerFrame = 0u;
-	uint64 Cursor = 0u;
-	uint32 FrameSlot = 0u;
-	std::mutex Mutex;
 };
 
 
@@ -186,8 +144,9 @@ private:
 
 
 /**
- * Owner of GPU object lifetimes and of the bindless table. Textures and buffers are nvrhi's objects, and their
- * bindless views are written into nvrhi's shader-visible heap through the table.
+ * Owner of GPU object lifetimes, of the bindless table and of the global bindings (CGlobalBindings: the layout, the
+ * volatile constant buffers, the samplers and the sets every program binds). Textures and buffers are nvrhi's objects,
+ * and their bindless views are written into nvrhi's shader-visible heap through the table.
  *
  * Nothing a submitted command list may still touch is released immediately: DeferRelease
  * parks the reference until the fence value of the frame currently being recorded has been
@@ -198,32 +157,34 @@ class FRT_CORE_API CDevice
 {
 public:
 	// The bindless table first, before anything allocates from nvrhi's shader-visible heap, so it starts at heap
-	// index 0 (R29). LiveObjects: the backend's guard, to which every nvrhi object created here is added; it outlives
-	// this.
+	// index 0 (R29), then the global bindings, which take no descriptor until their first set. LiveObjects: the
+	// backend's guard, to which every nvrhi object created here is added; it outlives this.
 	void Init (nvrhi::IDevice* NvrhiDevice, const SDeviceCaps& Caps, CLiveNvrhiObjects& LiveObjects);
-	// The caller has flushed: the deferred releases, then the table, then the rest (brief 6.1 step 5).
+	// The caller has flushed: the global bindings into the deferred releases, the deferred releases, then the table,
+	// then the rest (brief 6.1 steps 4 and 5).
 	void Shutdown ();
 
 	nvrhi::IDevice* GetNvrhi () const { return NvrhiDevice; }
-	// Interim until W8 (brief 4.13): pipelines, the path tracer's state objects and the radiance cache's caps still
-	// call D3D12.
+	// Interim until W8 (brief 4.13): the engine root signatures and graphics PSOs and the path tracer's state objects
+	// still call D3D12. Since W6 compute pipelines are nvrhi's and the radiance cache reads its capability from the caps.
 	ID3D12Device5* GetNativeDevice () const { return Device; }
 	// Interim until W10 (brief 4.13, N14): nvrhi's D3D12 device under NvrhiDevice, cached once at Init from
 	// getNativeObject(Nvrhi_D3D12_Device), never a cast of the validation layer's wrapper: its descriptor heaps, for
 	// what still binds them natively and for ImGui's handles.
 	nvrhi::d3d12::IDevice* GetNativeNvrhiDevice () const { return NativeNvrhiDevice; }
 	// Interim until W10: nvrhi's two shader-visible heaps, CBV/SRV/UAV (the bindless table's) then sampler, as
-	// SetDescriptorHeaps takes them. The native root binders, the UI pass and ImGui bind both.
+	// SetDescriptorHeaps takes them. CRenderContext's native adapters, the UI pass and ImGui bind both.
 	void GetNativeShaderVisibleHeaps (ID3D12DescriptorHeap* (&OutHeaps)[2]) const;
 	const SDeviceCaps& GetCaps () const { return Caps; }
 
 	CBindlessTable& GetBindless () { return Bindless; }
+	CGlobalBindings& GetBindings () { return Bindings; }
+	const CGlobalBindings& GetBindings () const { return Bindings; }
 	CCpuDescriptorHeap& GetRtvHeap () { return RtvHeap; }
 	CCpuDescriptorHeap& GetDsvHeap () { return DsvHeap; }
-	CUploadRing& GetUploadRing () { return UploadRing; }
 
-	// Frame bookkeeping.
-	void BeginFrame (uint32 FrameSlot, uint64 SubmissionFenceValue);
+	// Frame bookkeeping: the fence value the frame being recorded will signal, which keys its releases.
+	void BeginFrame (uint64 SubmissionFenceValue);
 	void ProcessDeferredReleases (uint64 CompletedFenceValue);
 	uint64 GetSubmissionFenceValue () const { return SubmissionFence; }
 	// After a full queue flush between BeginFrame and the frame's signal: the value BeginFrame
@@ -295,9 +256,9 @@ private:
 	SDeviceCaps Caps;
 
 	CBindlessTable Bindless;
+	CGlobalBindings Bindings;
 	CCpuDescriptorHeap RtvHeap;
 	CCpuDescriptorHeap DsvHeap;
-	CUploadRing UploadRing;
 
 	std::mutex ReleaseMutex;
 	std::deque<SPendingRelease> PendingReleases;

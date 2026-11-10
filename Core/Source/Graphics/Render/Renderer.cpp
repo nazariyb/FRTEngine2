@@ -7,6 +7,8 @@
 #include <optional>
 #include <stdexcept>
 
+#include <nvrhi/d3d12.h>
+
 #include "imgui.h"
 
 #include "BuildConfig.h"
@@ -195,8 +197,8 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 	ShaderCompiler.Init(paths::GetShaderRootDir());
 	ShaderCache.Init(ShaderCompiler, ShaderCacheSettings);
 	// Hot reload of programs and materials, through the engine's file watcher (dev builds; Release
-	// has none and reloads nothing).
-	Pipelines.Init(Rhi, ShaderCache, FileWatcher);
+	// has none and reloads nothing). Its compute pipelines join the backend's guard, as every nvrhi object does.
+	Pipelines.Init(Rhi, Backend->GetLiveObjects(), ShaderCache, FileWatcher);
 	MaterialLibrary.SetFileWatcher(FileWatcher);
 #if !FRT_WITH_DEV_TOOLS
 	Pipelines.SetHotReloadEnabled(false);
@@ -272,6 +274,7 @@ CRenderer::~CRenderer ()
 	// submissions held. The live-object guard holds it to the backend's first sweep, before nvrhi's device.
 	Backend->GetDevice()->runGarbageCollection();
 	NativeCommandList.Reset();
+	NativeNvrhiCommandList = nullptr;
 	FrameList = nullptr;
 	// The members go next, the backend last (it is declared first): after every object holding a GPU
 	// resource and after the frame list, it releases the back buffers and nvrhi's device, ends the debug
@@ -364,6 +367,7 @@ void CRenderer::AbandonFrame ()
 	{
 		FrameList->close();
 		NativeCommandList.Reset();
+		NativeNvrhiCommandList = nullptr;
 		bCommandListRecording = false;
 	}
 }
@@ -423,7 +427,7 @@ void CRenderer::BeginFrame ()
 	Backend->GetDevice()->runGarbageCollection();
 	Capture->Poll(completed);
 	// Everything recorded this frame is retired by the signal EndFrame() will issue.
-	Rhi.BeginFrame(FrameSlot, FenceValue + 1u);
+	Rhi.BeginFrame(FenceValue + 1u);
 }
 
 void CRenderer::BeginRecording ()
@@ -455,9 +459,20 @@ void CRenderer::BeginRecording ()
 	Backend->OnCommandListOpened(*FrameList);
 	ID3D12GraphicsCommandList* native = FrameList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
 	THROW_IF_FAILED(native->QueryInterface(IID_PPV_ARGS(&NativeCommandList)));
+	// nvrhi's D3D12 list interface, through the native-object route its validation layer forwards (N14), after every
+	// open(), the trim's new list's included: the native adapters' getBufferGpuVA (interim until W10).
+	NativeNvrhiCommandList = FrameList->getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_CommandList);
+	frt_assert(NativeNvrhiCommandList);
 	bNativeDirty = false;
 	bCommandListRecording = true;
 	bBackBufferDrawn = false;
+
+	// b0 starts every frame at zero (it was undefined at a list's start: every reader reads only what its pass sets),
+	// and every volatile constant buffer is written before any state set can bind it: close() forgets the versions,
+	// and a state set that finds none logs nvrhi's error and skips the binding (brief 2.7, R10). The writes record no
+	// GPU command, so the counter clear below stays the frame's first GPU work.
+	RootConstants = {};
+	Rhi.GetBindings().WriteNeutralConstants(FrameList.Get());
 
 	GpuProfiler.BeginFrame();
 	RayCounters.BeginFrame();
@@ -757,19 +772,23 @@ void CRenderer::PrepareScene ()
 		ResetAccumulation();
 	}
 
-	// Scene passes read no camera data: neutral frame constants only give b1 a valid buffer.
-	gpu::SFrameConstants sceneConstants = {};
-	sceneConstants.RayCounterBuffer = sceneConstants.BlueNoiseTexture = FRT_INVALID_INDEX;
+	// Scene passes read no camera data: neutral frame constants only give b1 a valid buffer (the struct
+	// CGlobalBindings::WriteNeutralConstants writes after open() too).
+	const gpu::SFrameConstants sceneConstants = rhi::CGlobalBindings::MakeNeutralFrameConstants();
 	CRenderContext context;
 	context.Device = &Rhi;
 	context.Pipelines = &Pipelines;
 	context.CommandList = FrameList.Get();
 	context.NativeCommandList = NativeCommandList.Get();
 	context.bNativeDirty = &bNativeDirty;
+	context.NativeNvrhiCommandList = NativeNvrhiCommandList;
+	context.RootConstants = &RootConstants;
 	context.FrameNumber = FrameNumber;
-	context.FrameConstantsVa = Rhi.GetUploadRing().Push(sceneConstants).Gpu;
-	context.Frame = &sceneConstants;
-	context.BindCompute();
+	context.SetFrameConstants(sceneConstants);
+	// The TLAS the last Update built, or Tlas[0], created and never built, before the first (brief Q5): t0 of the scene
+	// dispatches' sets, which none of them reads. Update's TLAS build advances to the other one first, so a doubling
+	// there never replaces this one.
+	context.SceneTlas = Scene->GetTlas();
 	{
 		FRT_GPU_SCOPE(FrameList.Get(), "Scene_Update");
 		if (Scene->Update(context))
@@ -821,6 +840,8 @@ void CRenderer::RenderView (CRenderView& View, const SCameraView& Camera)
 	context.CommandList = FrameList.Get();
 	context.NativeCommandList = NativeCommandList.Get();
 	context.bNativeDirty = &bNativeDirty;
+	context.NativeNvrhiCommandList = NativeNvrhiCommandList;
+	context.RootConstants = &RootConstants;
 	context.FrameNumber = FrameNumber;
 
 	// Progressive accumulation bookkeeping (reference mode).
@@ -840,12 +861,11 @@ void CRenderer::RenderView (CRenderView& View, const SCameraView& Camera)
 		View.FrameConstants.AccumulationIndex = View.AccumulationFrames;
 		View.AccumulatedSamples = (View.AccumulationFrames + 1u) * (std::max)(View.PathTracer->Settings.SamplesPerPixel, 1u);
 	}
-	context.FrameConstantsVa = Rhi.GetUploadRing().Push(View.FrameConstants).Gpu;
-	context.Frame = &View.FrameConstants;
-	// The native binders' root SRV t0 (until W6 and W8 bind the TLAS through nvrhi): the data buffer of the TLAS this
-	// frame's PrepareScene built and returned home (d3d12-raytracing.cpp:477-484).
-	context.SceneTlasVa = Scene->GetTlas()->getDeviceAddress();
-	context.BindCompute();
+	context.SetFrameConstants(View.FrameConstants);
+	// t0: the TLAS this frame's PrepareScene built and returned home, bound by the view's compute sets as a table
+	// descriptor at its data buffer's address, and as root SRV t0 at that address by the native adapters (interim until
+	// W7 and W8; d3d12-raytracing.cpp:477-484).
+	context.SceneTlas = Scene->GetTlas();
 
 	const bool bResetHistory = View.bForceReset || !View.bHasPrevFrame || View.PrevMode != Profile.Frame.Mode || View.PrevRenderMode != View.GetRenderMode();
 	if (IsTracing(View))
@@ -954,7 +974,6 @@ void CRenderer::RecordRaster (CRenderView& View, CRenderContext& Context, bool b
 {
 	const float mipBias = View.Upscaler ? View.Upscaler->GetMipBias(View.RenderWidth, View.DisplayWidth) : 0.0f;
 	View.RasterPreview->Execute(Context, *Scene, mipBias);
-	Context.BindCompute();
 	DumpTargets(*Capture, Context, View, { { "Raster.Color", &View.RasterPreview->GetColor() },
 		{ "Raster.Motion", &View.RasterPreview->GetMotionVectors() }, { "Raster.ViewZ", &View.RasterPreview->GetViewZ() },
 		{ "Raster.AO", &View.RasterPreview->GetAmbientOcclusion() } });
@@ -1078,6 +1097,7 @@ void CRenderer::EndFrame ()
 	// own fence on the queue, which tells it when the pooled list and allocator are free again.
 	FrameList->close();
 	NativeCommandList.Reset();
+	NativeNvrhiCommandList = nullptr;
 	bCommandListRecording = false;
 	// The frame's last barrier is recorded: the barrier log of FRT_PORT_LOG_BARRIERS's frame is written now.
 	rhi::port::EndBarrierLogFrame();

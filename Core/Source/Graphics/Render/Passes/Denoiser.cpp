@@ -23,24 +23,21 @@ constexpr uint32 kMaxHistoryLengthLimit = 255u;     // lengths are exact integer
 constexpr float kReferenceHeight = 1080.0f;          // HistoryFixRadius is specified at this height
 
 // Final state of everything the renderer reads back (outputs, debug texture).
-constexpr D3D12_RESOURCE_STATES kShaderReadState =
-	D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+constexpr nvrhi::ResourceStates kShaderReadState = nvrhi::ResourceStates::ShaderResource;
 
 // Indexed by a-trous iteration.
 constexpr FStringLiteral kAtrousScopes[kMaxAtrousIterations] = {
 	"Denoiser_Atrous0", "Denoiser_Atrous1", "Denoiser_Atrous2", "Denoiser_Atrous3",
 	"Denoiser_Atrous4", "Denoiser_Atrous5", "Denoiser_Atrous6", "Denoiser_Atrous7" };
 
-rhi::STextureDesc MakeTarget (uint32 Width, uint32 Height, DXGI_FORMAT Format, FStringView Name)
+// A denoiser target (brief 4.7): written through its UAV slot, read through its SRV slot, and created in UnorderedAccess,
+// where its first request starts. The name is the one the barrier log prints.
+nvrhi::TextureDesc MakeTarget (uint32 Width, uint32 Height, nvrhi::Format Format, FStringLiteral Name)
 {
-	rhi::STextureDesc desc;
-	desc.Width = Width;
-	desc.Height = Height;
-	desc.Format = Format;
-	desc.bSrv = true;
-	desc.bUav = true;
-	desc.InitialState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-	desc.Name = Name;
+	nvrhi::TextureDesc desc;
+	desc.setWidth(Width).setHeight(Height).setFormat(Format).setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::UnorderedAccess).setKeepInitialState(false).setDebugName(Name.CStr());
+	desc.isShaderResource = true;
 	return desc;
 }
 
@@ -117,7 +114,7 @@ void MakeComputeReadable (rhi::CBarrierBatch& Barriers, rhi::SGpuTexture& Textur
 {
 	if ((Texture.State & nvrhi::ResourceStates::NonPixelShaderResource) == 0u)
 	{
-		Barriers.Transition(Texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		Barriers.Transition(Texture, nvrhi::ResourceStates::NonPixelShaderResource);
 	}
 }
 }
@@ -258,7 +255,7 @@ void CDenoiser::Resize (rhi::CDevice& Device, uint32 Width, uint32 Height)
 	s.Width = Width;
 	s.Height = Height;
 
-	const DXGI_FORMAT rgba16 = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	constexpr nvrhi::Format rgba16 = nvrhi::Format::RGBA16_FLOAT;
 	constexpr FStringLiteral guideNames[2] = { "Denoiser_Guide0", "Denoiser_Guide1" };
 	constexpr FStringLiteral diffHistoryNames[2] = { "Denoiser_DiffHistory0", "Denoiser_DiffHistory1" };
 	constexpr FStringLiteral specHistoryNames[2] = { "Denoiser_SpecHistory0", "Denoiser_SpecHistory1" };
@@ -267,7 +264,7 @@ void CDenoiser::Resize (rhi::CDevice& Device, uint32 Width, uint32 Height)
 	constexpr FStringLiteral specTempNames[3] = { "Denoiser_SpecTemp0", "Denoiser_SpecTemp1", "Denoiser_SpecTemp2" };
 	for (uint32 i = 0u; i < 2u; ++i)
 	{
-		s.Guide[i] = Device.CreateTexture(MakeTarget(Width, Height, DXGI_FORMAT_R32G32_UINT, guideNames[i]));
+		s.Guide[i] = Device.CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RG32_UINT, guideNames[i]));
 		s.DiffHistory[i] = Device.CreateTexture(MakeTarget(Width, Height, rgba16, diffHistoryNames[i]));
 		s.SpecHistory[i] = Device.CreateTexture(MakeTarget(Width, Height, rgba16, specHistoryNames[i]));
 		s.Fast[i] = Device.CreateTexture(MakeTarget(Width, Height, rgba16, fastNames[i]));
@@ -280,13 +277,13 @@ void CDenoiser::Resize (rhi::CDevice& Device, uint32 Width, uint32 Height)
 	s.MomentsHistory = Device.CreateTexture(MakeTarget(Width, Height, rgba16, "Denoiser_MomentsHistory"));
 	s.MomentsAccum = Device.CreateTexture(MakeTarget(Width, Height, rgba16, "Denoiser_MomentsAccum"));
 	s.Variance = Device.CreateTexture(MakeTarget(Width, Height, rgba16, "Denoiser_Variance"));
-	s.AtrousAux = Device.CreateTexture(MakeTarget(Width, Height, DXGI_FORMAT_R11G11B10_FLOAT, "Denoiser_AtrousAux"));
-	s.HistoryLength = Device.CreateTexture(MakeTarget(Width, Height, DXGI_FORMAT_R16_FLOAT, "Denoiser_HistoryLength"));
+	s.AtrousAux = Device.CreateTexture(MakeTarget(Width, Height, nvrhi::Format::R11G11B10_FLOAT, "Denoiser_AtrousAux"));
+	s.HistoryLength = Device.CreateTexture(MakeTarget(Width, Height, nvrhi::Format::R16_FLOAT, "Denoiser_HistoryLength"));
 	const uint32 tilesX = (Width + 7u) / 8u;
 	const uint32 tilesY = (Height + 7u) / 8u;
-	s.YoungTiles = Device.CreateTexture(MakeTarget(tilesX, tilesY, DXGI_FORMAT_R8_UINT, "Denoiser_YoungTiles"));
-	s.AntilagTiles[0] = Device.CreateTexture(MakeTarget(tilesX, tilesY, DXGI_FORMAT_R32G32B32A32_FLOAT, "Denoiser_AntilagTilesD"));
-	s.AntilagTiles[1] = Device.CreateTexture(MakeTarget(tilesX, tilesY, DXGI_FORMAT_R32G32B32A32_FLOAT, "Denoiser_AntilagTilesS"));
+	s.YoungTiles = Device.CreateTexture(MakeTarget(tilesX, tilesY, nvrhi::Format::R8_UINT, "Denoiser_YoungTiles"));
+	s.AntilagTiles[0] = Device.CreateTexture(MakeTarget(tilesX, tilesY, nvrhi::Format::RGBA32_FLOAT, "Denoiser_AntilagTilesD"));
+	s.AntilagTiles[1] = Device.CreateTexture(MakeTarget(tilesX, tilesY, nvrhi::Format::RGBA32_FLOAT, "Denoiser_AntilagTilesS"));
 	s.DiffOutput = Device.CreateTexture(MakeTarget(Width, Height, rgba16, "Denoiser_DiffuseOutput"));
 	s.SpecOutput = Device.CreateTexture(MakeTarget(Width, Height, rgba16, "Denoiser_SpecularOutput"));
 
@@ -323,16 +320,14 @@ void CDenoiser::Execute (CRenderContext& Context, const SDenoiserInputs& Inputs)
 	}
 
 	FRT_GPU_SCOPE(Context.CommandList, "Denoiser");
-	// Re-bind: makes the pass independent of what ran before it (ImGui, ray tracing).
-	Context.BindCompute();
 
 	rhi::CBarrierBatch& barriers = Context.Barriers;
 	for (rhi::SGpuTexture* input : { Inputs.Diffuse, Inputs.Specular, Inputs.NormalRoughness, Inputs.ViewZ, Inputs.MotionVectors })
 	{
 		MakeComputeReadable(barriers, *input);
 	}
-	auto read = [&barriers] (rhi::SGpuTexture& Texture) { barriers.Transition(Texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); };
-	auto write = [&barriers] (rhi::SGpuTexture& Texture) { barriers.Transition(Texture, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); };
+	auto read = [&barriers] (rhi::SGpuTexture& Texture) { barriers.Transition(Texture, nvrhi::ResourceStates::NonPixelShaderResource); };
+	auto write = [&barriers] (rhi::SGpuTexture& Texture) { barriers.Transition(Texture, nvrhi::ResourceStates::UnorderedAccess); };
 
 	const gpu::SFrameConstants& frame = *Context.Frame;
 	const uint32 cur = s.Current;
@@ -389,8 +384,8 @@ void CDenoiser::Execute (CRenderContext& Context, const SDenoiserInputs& Inputs)
 	c.YoungTilesUav = s.YoungTiles.Uav;
 
 	rhi::CPipelineLibrary& pipelines = *Context.Pipelines;
-	const bool bPipelinesReady = pipelines.Get(s.TemporalPipeline) && pipelines.Get(s.HistoryFixPipeline) &&
-		pipelines.Get(s.AtrousFirstPipeline) && pipelines.Get(s.AtrousPipeline);
+	const bool bPipelinesReady = pipelines.IsReady(s.TemporalPipeline) && pipelines.IsReady(s.HistoryFixPipeline) &&
+		pipelines.IsReady(s.AtrousFirstPipeline) && pipelines.IsReady(s.AtrousPipeline);
 	const bool bAnySignal = Settings.bDenoiseDiffuse || Settings.bDenoiseSpecular;
 
 	if (!Settings.bEnabled || !bAnySignal || !bPipelinesReady)

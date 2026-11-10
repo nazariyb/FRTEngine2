@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "Assets/FileWatcherService.h"
+#include "Log/Log.h"
 #include "Platform/FileSystem.h"
 #include "Graphics/Render/RHI/Device.h"
 
@@ -104,9 +105,11 @@ ComPtr<ID3D12RootSignature> CreateGlobalRootSignature (ID3D12Device* Device, boo
 }
 
 
-void CPipelineLibrary::Init (CDevice& InDevice, CShaderCache& InShaders, assets::CFileWatcherService* Watcher)
+void CPipelineLibrary::Init (CDevice& InDevice, CLiveNvrhiObjects& InLiveObjects, CShaderCache& InShaders,
+	assets::CFileWatcherService* Watcher)
 {
 	Device = &InDevice;
+	LiveObjects = &InLiveObjects;
 	Shaders = &InShaders;
 	ComputeRootSignature = CreateGlobalRootSignature(Device->GetNativeDevice(), false);
 	GraphicsRootSignature = CreateGlobalRootSignature(Device->GetNativeDevice(), true);
@@ -138,6 +141,15 @@ void CPipelineLibrary::Unwatch ()
 void CPipelineLibrary::Shutdown ()
 {
 	Unwatch();
+	// Through the fence-keyed queue, as every nvrhi object the engine drops (N8); CDevice::Shutdown retires it.
+	for (SProgram& program : Programs)
+	{
+		if (program.ComputePipeline)
+		{
+			Device->DeferRelease(program.ComputePipeline.Get());
+			program.ComputePipeline = nullptr;
+		}
+	}
 	Programs.clear();
 	for (TStringMap<uint32>& byName : ProgramIndex)
 	{
@@ -239,9 +251,45 @@ HShaderLibrary CPipelineLibrary::RegisterLibrary (FStringView Name, const SShade
 	return static_cast<HShaderLibrary>(FindOrAdd(EKind::Library, Name, std::move(program)));
 }
 
+bool CPipelineLibrary::IsReady (HPipeline Handle) const
+{
+	if (Handle >= Programs.size())
+	{
+		return false;
+	}
+	const SProgram& program = Programs[Handle];
+	switch (program.Kind)
+	{
+	case EKind::Compute:
+		return program.ComputePipeline != nullptr;
+	case EKind::Graphics:
+		return program.Pso != nullptr;
+	case EKind::Library:
+		return program.Library.bSuccess;
+	}
+	return false;
+}
+
+nvrhi::IComputePipeline* CPipelineLibrary::GetCompute (HPipeline Handle) const
+{
+	if (Handle >= Programs.size())
+	{
+		return nullptr;
+	}
+	frt_assert(Programs[Handle].Kind == EKind::Compute);
+	return Programs[Handle].ComputePipeline.Get();
+}
+
 ID3D12PipelineState* CPipelineLibrary::Get (HPipeline Handle) const
 {
-	return Handle < Programs.size() ? Programs[Handle].Pso.Get() : nullptr;
+	if (Handle >= Programs.size())
+	{
+		return nullptr;
+	}
+	// Graphics handles only (brief 4.7): a compute program has no native PSO since W6, so a compute readiness test
+	// still made through Get() would skip its pass silently. IsReady is the test for every kind.
+	frt_assert(Programs[Handle].Kind == EKind::Graphics);
+	return Programs[Handle].Pso.Get();
 }
 
 const SShaderBinary* CPipelineLibrary::GetLibrary (HShaderLibrary Handle) const
@@ -356,8 +404,6 @@ std::vector<std::pair<std::filesystem::path, uint32>> CPipelineLibrary::GetWatch
 
 bool CPipelineLibrary::Build (SProgram& Program)
 {
-	ID3D12Device5* device = Device->GetNativeDevice();
-
 	// Refresh the watch list's timestamps up front: a failed build must not be retried every
 	// frame, only after the next edit; and a write that lands while it compiles leaves a newer time
 	// behind, which that write's own report sees.
@@ -391,28 +437,42 @@ bool CPipelineLibrary::Build (SProgram& Program)
 			return false;
 		}
 
-		D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {};
-		desc.pRootSignature = ComputeRootSignature.Get();
-		desc.CS = cs.GetBytecode();
-		ComPtr<ID3D12PipelineState> pso;
-		const HRESULT hr = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pso));
-		if (FAILED(hr))
+		// The DXIL as cached, byte for byte: nvrhi copies it verbatim (d3d12-shader.cpp:66-74). nvrhi's validation layer
+		// takes only a Compute shader for a compute pipeline, and then returns none (validation-device.cpp:1198-1209).
+		nvrhi::IDevice* nvrhiDevice = Device->GetNvrhi();
+		nvrhi::ShaderDesc shaderDesc;
+		shaderDesc.shaderType = nvrhi::ShaderType::Compute;
+		shaderDesc.debugName = Program.Name.CStr();
+		shaderDesc.entryName = Program.Shader.EntryPoint.CStr();
+		const nvrhi::ShaderHandle shader = nvrhiDevice->createShader(shaderDesc, cs.Blob->GetBufferPointer(), cs.Blob->GetBufferSize());
+		// The PSO of before but for its root signature, the one nvrhi builds from the global binding contract and caches
+		// for every compute pipeline (d3d12-compute.cpp:44-97). nvrhi names no PSO, so debuggers show it unnamed.
+		nvrhi::ComputePipelineHandle pipeline;
+		if (shader)
 		{
-			Errors.push_back(Program.Name + ": CreateComputePipelineState failed");
-			std::fprintf(stderr, "[rhi] CreateComputePipelineState failed for %s (0x%08lx)\n", Program.Name.CStr(), hr);
+			nvrhi::ComputePipelineDesc pipelineDesc;
+			pipelineDesc.CS = shader;
+			pipelineDesc.bindingLayouts = Device->GetBindings().GetPipelineLayouts();
+			pipeline = nvrhiDevice->createComputePipeline(pipelineDesc);
+		}
+		if (!pipeline)
+		{
+			// The old pipeline stays. nvrhi's own line names no program (d3d12-compute.cpp:74), so this one does.
+			Errors.push_back(Program.Name + ": createComputePipeline failed");
+			log::Error("rhi", "error: compute pipeline {} could not be created", Program.Name);
 			return false;
 		}
-		SetDebugName(pso.Get(), Program.Name);
-		if (Program.Pso)
-		{
-			Device->DeferRelease(ComPtr<IUnknown>(Program.Pso));
-		}
-		Program.Pso = std::move(pso);
+		LiveObjects->Add(pipeline.Get(), "compute pipeline", Program.Name);
+		// A list that bound the old one holds it until its runGarbageCollection (d3d12-compute.cpp:124-129); the queue
+		// holds it until the frame's fence (N8).
+		Device->DeferRelease(Program.ComputePipeline.Get());
+		Program.ComputePipeline = std::move(pipeline);
 		++Program.Version;
 		return true;
 	}
 
 	// Graphics
+	ID3D12Device5* device = Device->GetNativeDevice();
 	const SGraphicsPipelineDesc& g = Program.Graphics;
 	SShaderBinary vs = Shaders->Compile(g.VertexShader);
 	SShaderBinary ps = Shaders->Compile(g.PixelShader);
@@ -507,46 +567,5 @@ bool CPipelineLibrary::RebuildChangedPrograms ()
 		Errors.clear();
 	}
 	return bAnyRebuilt;
-}
-
-void BindComputeRoot (
-	ID3D12GraphicsCommandList* CommandList,
-	CPipelineLibrary& Pipelines,
-	CDevice& Device,
-	D3D12_GPU_VIRTUAL_ADDRESS FrameConstants,
-	D3D12_GPU_VIRTUAL_ADDRESS SceneTlas)
-{
-	// nvrhi's two shader-visible heaps: the bindless slots live in the first. Before the root signature, which
-	// indexes the heap directly.
-	ID3D12DescriptorHeap* heaps[2] = {};
-	Device.GetNativeShaderVisibleHeaps(heaps);
-	CommandList->SetDescriptorHeaps(2, heaps);
-	CommandList->SetComputeRootSignature(Pipelines.GetComputeRootSignature());
-	CommandList->SetComputeRootConstantBufferView(RootParam_FrameConstants, FrameConstants);
-	// The pass slot must always hold a valid address; passes overwrite it.
-	CommandList->SetComputeRootConstantBufferView(RootParam_PassConstants, FrameConstants);
-	if (SceneTlas)
-	{
-		CommandList->SetComputeRootShaderResourceView(RootParam_SceneTlas, SceneTlas);
-	}
-}
-
-void BindGraphicsRoot (
-	ID3D12GraphicsCommandList* CommandList,
-	CPipelineLibrary& Pipelines,
-	CDevice& Device,
-	D3D12_GPU_VIRTUAL_ADDRESS FrameConstants,
-	D3D12_GPU_VIRTUAL_ADDRESS SceneTlas)
-{
-	ID3D12DescriptorHeap* heaps[2] = {};
-	Device.GetNativeShaderVisibleHeaps(heaps);
-	CommandList->SetDescriptorHeaps(2, heaps);
-	CommandList->SetGraphicsRootSignature(Pipelines.GetGraphicsRootSignature());
-	CommandList->SetGraphicsRootConstantBufferView(RootParam_FrameConstants, FrameConstants);
-	CommandList->SetGraphicsRootConstantBufferView(RootParam_PassConstants, FrameConstants);
-	if (SceneTlas)
-	{
-		CommandList->SetGraphicsRootShaderResourceView(RootParam_SceneTlas, SceneTlas);
-	}
 }
 }

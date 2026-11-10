@@ -143,15 +143,14 @@ void CRasterPreview::Resize (uint32 InWidth, uint32 InHeight)
 	depth.Name = "Raster_Depth";
 	Depth = Device->CreateTexture(depth);
 
-	rhi::STextureDesc ao;
-	ao.Width = Width;
-	ao.Height = Height;
-	ao.Format = DXGI_FORMAT_R8_UNORM;
-	ao.bUav = true;
-	ao.InitialState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-	ao.Name = "Raster_AoRaw";
+	// GTAO's raw and filtered occlusion, written through their UAV slots and read through their SRV slots. Created in
+	// ShaderResource, the state each frame's first request starts from (brief 4.7).
+	nvrhi::TextureDesc ao;
+	ao.setWidth(Width).setHeight(Height).setFormat(nvrhi::Format::R8_UNORM).setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::ShaderResource).setKeepInitialState(false).setDebugName("Raster_AoRaw");
+	ao.isShaderResource = true;
 	AoRaw = Device->CreateTexture(ao);
-	ao.Name = "Raster_Ao";
+	ao.setDebugName("Raster_Ao");
 	Ao = Device->CreateTexture(ao);
 }
 
@@ -203,8 +202,8 @@ void CRasterPreview::Execute (CRenderContext& Context, const CGpuScene& Scene, f
 		cmd->RSSetViewports(1, &viewport);
 		cmd->RSSetScissorRects(1, &scissor);
 		cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-		Context.BindGraphics();
-		Context.PushGraphicsPassConstants(constants);
+		Context.BindGraphicsNative();
+		Context.PushGraphicsPassConstantsNative(constants);
 		for (uint32 pass = 0; pass < 2u; ++pass)
 		{
 			ID3D12PipelineState* pso = Pipelines->Get(pass == 0u ? DepthPipeline : DepthMaskedPipeline);
@@ -228,21 +227,20 @@ void CRasterPreview::Execute (CRenderContext& Context, const CGpuScene& Scene, f
 	}
 
 	// ---- ambient occlusion from the prepass depth ----
-	if (Settings.bAmbientOcclusion && Pipelines->Get(AoPipeline) && Pipelines->Get(AoFilterPipeline))
+	if (Settings.bAmbientOcclusion && Pipelines->IsReady(AoPipeline) && Pipelines->IsReady(AoFilterPipeline))
 	{
 		FRT_GPU_SCOPE(Context.CommandList, "RasterPreview_Ao");
-		const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-		Context.BindCompute();
+		constexpr nvrhi::ResourceStates read = nvrhi::ResourceStates::ShaderResource;
 		uint32 ao[8] = { Depth.Srv, FRT_INVALID_INDEX, AoRaw.Uav, 0u, Width, Height, 0u, 0u };
 		const float radius = (std::max)(Settings.AmbientOcclusionRadius, 0.01f);
 		memcpy(&ao[3], &radius, sizeof(float));
-		Context.Barriers.Transition(AoRaw, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		Context.Barriers.Transition(AoRaw, nvrhi::ResourceStates::UnorderedAccess);
 		Context.SetRootConstants(ao, 8u);
 		Context.Dispatch2D(AoPipeline, Width, Height);
 		ao[1] = AoRaw.Srv;
 		ao[2] = Ao.Uav;
 		Context.Barriers.Transition(AoRaw, read);
-		Context.Barriers.Transition(Ao, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		Context.Barriers.Transition(Ao, nvrhi::ResourceStates::UnorderedAccess);
 		Context.SetRootConstants(ao, 8u);
 		Context.Dispatch2D(AoFilterPipeline, Width, Height);
 		Context.Barriers.Transition(Ao, read);
@@ -261,6 +259,9 @@ void CRasterPreview::Execute (CRenderContext& Context, const CGpuScene& Scene, f
 	const D3D12_CPU_DESCRIPTOR_HANDLE rtvs[3] = {
 		rtvHeap.GetCpuHandle(Color.Rtv), rtvHeap.GetCpuHandle(Motion.Rtv), rtvHeap.GetCpuHandle(ViewZ.Rtv) };
 	const float black[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	// A native island again after GTAO's dispatches, which cleared the native-dirty flag: fetched again, so that the
+	// frame is marked before the first native call (interim until W8).
+	cmd = Context.Native();
 	cmd->ClearRenderTargetView(rtvs[0], black, 0, nullptr);
 	cmd->ClearRenderTargetView(rtvs[1], black, 0, nullptr);
 	cmd->ClearRenderTargetView(rtvs[2], black, 0, nullptr);
@@ -269,8 +270,8 @@ void CRasterPreview::Execute (CRenderContext& Context, const CGpuScene& Scene, f
 	cmd->RSSetScissorRects(1, &scissor);
 	cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-	Context.BindGraphics();
-	Context.PushGraphicsPassConstants(constants);
+	Context.BindGraphicsNative();
+	Context.PushGraphicsPassConstantsNative(constants);
 
 	for (uint32 pass = 0; pass < 2; ++pass)
 	{

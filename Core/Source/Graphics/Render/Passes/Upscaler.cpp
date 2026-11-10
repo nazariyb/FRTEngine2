@@ -25,7 +25,7 @@ constexpr float MaxMipBias = 1.0f;
 
 constexpr uint32 MaxJitterPhases = 1024u;
 
-constexpr D3D12_RESOURCE_STATES ShaderReadState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+constexpr nvrhi::ResourceStates ShaderReadState = nvrhi::ResourceStates::NonPixelShaderResource;
 
 // Radical inverse of Index in Base (Halton 1964).
 float Halton (uint32 Index, uint32 Base)
@@ -141,15 +141,15 @@ void RecordResample (CRenderContext& Context, rhi::HPipeline Pipeline, const rhi
 	Context.Dispatch2D(Pipeline, Output.Width, Output.Height);
 }
 
-rhi::SGpuTexture CreateHistoryTexture (rhi::CDevice& Device, uint32 Width, uint32 Height, FStringView Name)
+// A texture of the display-resolution ping-pong (brief 4.7): RGBA16_FLOAT, written through its UAV slot, read through its
+// SRV slot, and created in Common, where its first request starts (nvrhi's default initial state is Unknown). The name
+// is the one the barrier log prints.
+rhi::SGpuTexture CreateHistoryTexture (rhi::CDevice& Device, uint32 Width, uint32 Height, const char* Name)
 {
-	rhi::STextureDesc desc;
-	desc.Width = Width;
-	desc.Height = Height;
-	desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-	desc.bSrv = true;
-	desc.bUav = true;
-	desc.Name = Name;
+	nvrhi::TextureDesc desc;
+	desc.setWidth(Width).setHeight(Height).setFormat(nvrhi::Format::RGBA16_FLOAT).setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false).setDebugName(Name);
+	desc.isShaderResource = true;
 	return Device.CreateTexture(desc);
 }
 }
@@ -301,7 +301,7 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 	SImpl& impl = *Impl;
 	rhi::CDevice& device = *Context.Device;
 
-	if (!Context.Pipelines->Get(impl.Resolve))
+	if (!Context.Pipelines->IsReady(impl.Resolve))
 	{
 		// The resolve failed its initial compile (hot reload keeps retrying). Output still has
 		// to be written, or post would present an uninitialised / stale DisplayColor.
@@ -310,10 +310,9 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 		{
 			impl.Fallback = Context.Pipelines->CreateCompute("Upscaler_ResolveFallback", MakeShaderDesc("Upscaler/Resample.hlsl", "main", "cs_6_6"));
 		}
-		Context.BindCompute();
 		FRT_GPU_SCOPE(Context.CommandList, "Upscaler_ResolveFallback");
 		Context.Barriers.Transition(*Inputs.Color, ShaderReadState);
-		Context.Barriers.Transition(Output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		Context.Barriers.Transition(Output, nvrhi::ResourceStates::UnorderedAccess);
 		RecordResample(Context, impl.Fallback, *Inputs.Color, Output);
 		return;
 	}
@@ -341,22 +340,24 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 		Inputs.ViewZ->Width == renderWidth && Inputs.ViewZ->Height == renderHeight
 		&& Inputs.MotionVectors->Width == renderWidth && Inputs.MotionVectors->Height == renderHeight;
 
-	// CopyResource needs an identical twin of ViewZ.
+	// The depth copy (copyTexture of mip 0 of slice 0) needs an identical twin of ViewZ, one mip of one slice.
 	if (settings.bDepthTest && bInputsConsistent
 		&& (!impl.PrevViewZ.IsValid() || impl.PrevViewZ.Width != Inputs.ViewZ->Width
 			|| impl.PrevViewZ.Height != Inputs.ViewZ->Height || impl.PrevViewZ.Format != Inputs.ViewZ->Format
 			|| impl.PrevViewZ.MipLevels != Inputs.ViewZ->MipLevels))
 	{
 		device.Destroy(impl.PrevViewZ);
-		rhi::STextureDesc desc;
-		desc.Width = Inputs.ViewZ->Width;
-		desc.Height = Inputs.ViewZ->Height;
-		desc.MipLevels = Inputs.ViewZ->MipLevels;
-		desc.Format = Inputs.ViewZ->Format;
-		desc.SrvFormat = Inputs.ViewZ->Format == DXGI_FORMAT_R32_TYPELESS ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_UNKNOWN;
-		desc.bSrv = true;
-		desc.Name = "Upscaler.PrevViewZ";
-		impl.PrevViewZ = device.CreateTexture(desc);
+		// ViewZ's own size, mips and format, read through an SRV slot (R32_FLOAT for a typeless ViewZ), created in Common,
+		// where its first request starts (brief 4.7).
+		const nvrhi::TextureDesc& viewZ = Inputs.ViewZ->Texture->getDesc();
+		nvrhi::TextureDesc desc;
+		desc.setWidth(viewZ.width).setHeight(viewZ.height).setMipLevels(viewZ.mipLevels).setFormat(viewZ.format)
+			.setIsTypeless(viewZ.isTypeless).setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false)
+			.setDebugName("Upscaler.PrevViewZ");
+		desc.isShaderResource = true;
+		rhi::STextureViews views;
+		views.SrvFormat = viewZ.isTypeless ? nvrhi::Format::R32_FLOAT : nvrhi::Format::UNKNOWN;
+		impl.PrevViewZ = device.CreateTexture(desc, views);
 		impl.bPrevViewZValid = false;
 	}
 
@@ -414,15 +415,13 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 
 	const bool bDebug = settings.DebugMode != gpu::UpscalerDebug_None && settings.DebugMode < gpu::UpscalerDebug_Count;
 	const bool bSharpen = !bDebug && std::isfinite(settings.Sharpness) && settings.Sharpness > 0.0f
-		&& Context.Pipelines->Get(impl.Sharpen) != nullptr;
+		&& Context.Pipelines->IsReady(impl.Sharpen);
 	const bool bUseDepthTest = settings.bDepthTest && bInputsConsistent && impl.PrevViewZ.IsValid();
 
 	rhi::SGpuTexture& historyIn = impl.History[impl.Latest];
 	rhi::SGpuTexture& historyOut = impl.History[impl.Latest ^ 1u];
 	rhi::SGpuTexture& momentsIn = impl.HistoryMoments[impl.Latest];
 	rhi::SGpuTexture& momentsOut = impl.HistoryMoments[impl.Latest ^ 1u];
-
-	Context.BindCompute();
 
 	{
 		FRT_GPU_SCOPE(Context.CommandList, "Upscaler_Resolve");
@@ -431,16 +430,16 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 		Context.Barriers.Transition(*Inputs.ViewZ, ShaderReadState);
 		Context.Barriers.Transition(*Inputs.MotionVectors, ShaderReadState);
 		Context.Barriers.Transition(historyIn, ShaderReadState);
-		Context.Barriers.Transition(historyOut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		Context.Barriers.Transition(historyOut, nvrhi::ResourceStates::UnorderedAccess);
 		Context.Barriers.Transition(momentsIn, ShaderReadState);
-		Context.Barriers.Transition(momentsOut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		Context.Barriers.Transition(momentsOut, nvrhi::ResourceStates::UnorderedAccess);
 		if (impl.PrevViewZ.IsValid())
 		{
 			Context.Barriers.Transition(impl.PrevViewZ, ShaderReadState);
 		}
 		if (!bSharpen)
 		{
-			Context.Barriers.Transition(Output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			Context.Barriers.Transition(Output, nvrhi::ResourceStates::UnorderedAccess);
 		}
 
 		uint32 flags = 0u;
@@ -514,7 +513,7 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 		FRT_GPU_SCOPE(Context.CommandList, "Upscaler_Sharpen");
 
 		Context.Barriers.Transition(historyOut, ShaderReadState);
-		Context.Barriers.Transition(Output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		Context.Barriers.Transition(Output, nvrhi::ResourceStates::UnorderedAccess);
 
 		gpu::SUpscalerSharpenConstants constants = {};
 		constants.Input = historyOut.Srv;
@@ -534,10 +533,16 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 	{
 		FRT_GPU_SCOPE(Context.CommandList, "Upscaler_CopyDepth");
 
-		Context.Barriers.Transition(*Inputs.ViewZ, D3D12_RESOURCE_STATE_COPY_SOURCE);
-		Context.Barriers.Transition(impl.PrevViewZ, D3D12_RESOURCE_STATE_COPY_DEST);
+		Context.Barriers.Transition(*Inputs.ViewZ, nvrhi::ResourceStates::CopySource);
+		Context.Barriers.Transition(impl.PrevViewZ, nvrhi::ResourceStates::CopyDest);
 		Context.FlushBarriers();
-		Context.Native()->CopyResource(impl.PrevViewZ.Resource.Get(), Inputs.ViewZ->Resource.Get());
+		// A CopyTextureRegion of mip 0 of slice 0, the whole box: for these twins of one mip and one slice the bits
+		// CopyResource copied, raw, so the path tracer's mirror flag in the lowest mantissa bit survives (brief 4.7). With
+		// automatic barriers off it requires no state and commits nothing, as the flush above left nothing pending, and it
+		// records nothing behind nvrhi's back, so the frame does not turn native-dirty.
+		frt_assert(Inputs.ViewZ->MipLevels == 1u && Inputs.ViewZ->DepthOrArraySize == 1u && impl.PrevViewZ.MipLevels == 1u
+			&& impl.PrevViewZ.DepthOrArraySize == 1u);
+		Context.CommandList->copyTexture(impl.PrevViewZ.Texture, nvrhi::TextureSlice(), Inputs.ViewZ->Texture, nvrhi::TextureSlice());
 		impl.bPrevViewZValid = true;
 	}
 	else
@@ -665,11 +670,10 @@ void CPassthroughUpscaler::Execute (CRenderContext& Context, const SUpscalerInpu
 		return;
 	}
 
-	Context.BindCompute();
 	FRT_GPU_SCOPE(Context.CommandList, "Upscaler_Resample");
 
 	Context.Barriers.Transition(*Inputs.Color, ShaderReadState);
-	Context.Barriers.Transition(Output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	Context.Barriers.Transition(Output, nvrhi::ResourceStates::UnorderedAccess);
 	RecordResample(Context, Resample, *Inputs.Color, Output);
 }
 

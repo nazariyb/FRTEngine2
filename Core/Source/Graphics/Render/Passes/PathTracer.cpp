@@ -14,16 +14,14 @@ namespace frt::graphics
 {
 namespace
 {
-rhi::STextureDesc MakeTarget (uint32 Width, uint32 Height, DXGI_FORMAT Format, FStringView Name)
+// A path-tracer target (brief 4.7): written through its UAV slot, read through its SRV slot, and created in
+// UnorderedAccess, where its first request starts. The name is the one the barrier log prints.
+nvrhi::TextureDesc MakeTarget (uint32 Width, uint32 Height, nvrhi::Format Format, FStringLiteral Name)
 {
-	rhi::STextureDesc desc;
-	desc.Width = Width;
-	desc.Height = Height;
-	desc.Format = Format;
-	desc.bUav = true;
-	desc.bSrv = true;
-	desc.InitialState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-	desc.Name = Name;
+	nvrhi::TextureDesc desc;
+	desc.setWidth(Width).setHeight(Height).setFormat(Format).setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::UnorderedAccess).setKeepInitialState(false).setDebugName(Name.CStr());
+	desc.isShaderResource = true;
 	return desc;
 }
 }
@@ -69,17 +67,17 @@ void CPathTracer::Resize (uint32 InWidth, uint32 InHeight)
 	DestroyTargets();
 	Width = (std::max)(InWidth, 1u);
 	Height = (std::max)(InHeight, 1u);
-	Targets.Diffuse = Device->CreateTexture(MakeTarget(Width, Height, DXGI_FORMAT_R16G16B16A16_FLOAT, "PT_Diffuse"));
-	Targets.Specular = Device->CreateTexture(MakeTarget(Width, Height, DXGI_FORMAT_R16G16B16A16_FLOAT, "PT_Specular"));
-	Targets.NormalRoughness = Device->CreateTexture(MakeTarget(Width, Height, DXGI_FORMAT_R16G16B16A16_FLOAT, "PT_NormalRoughness"));
-	Targets.ViewZ = Device->CreateTexture(MakeTarget(Width, Height, DXGI_FORMAT_R32_FLOAT, "PT_ViewZ"));
-	Targets.MotionVectors = Device->CreateTexture(MakeTarget(Width, Height, DXGI_FORMAT_R16G16_FLOAT, "PT_MotionVectors"));
-	Targets.DiffuseAlbedo = Device->CreateTexture(MakeTarget(Width, Height, DXGI_FORMAT_R8G8B8A8_UNORM, "PT_DiffuseAlbedo"));
-	Targets.SpecularAlbedo = Device->CreateTexture(MakeTarget(Width, Height, DXGI_FORMAT_R16G16B16A16_FLOAT, "PT_SpecularAlbedo"));
-	Targets.Emission = Device->CreateTexture(MakeTarget(Width, Height, DXGI_FORMAT_R16G16B16A16_FLOAT, "PT_Emission"));
-	Targets.Composite = Device->CreateTexture(MakeTarget(Width, Height, DXGI_FORMAT_R16G16B16A16_FLOAT, "PT_Composite"));
-	Targets.Accumulation = Device->CreateTexture(MakeTarget(Width, Height, DXGI_FORMAT_R32G32B32A32_FLOAT, "PT_Accumulation"));
-	Targets.Debug = Device->CreateTexture(MakeTarget(Width, Height, DXGI_FORMAT_R16G16B16A16_FLOAT, "PT_Debug"));
+	Targets.Diffuse = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_Diffuse"));
+	Targets.Specular = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_Specular"));
+	Targets.NormalRoughness = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_NormalRoughness"));
+	Targets.ViewZ = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::R32_FLOAT, "PT_ViewZ"));
+	Targets.MotionVectors = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RG16_FLOAT, "PT_MotionVectors"));
+	Targets.DiffuseAlbedo = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA8_UNORM, "PT_DiffuseAlbedo"));
+	Targets.SpecularAlbedo = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_SpecularAlbedo"));
+	Targets.Emission = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_Emission"));
+	Targets.Composite = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_Composite"));
+	Targets.Accumulation = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA32_FLOAT, "PT_Accumulation"));
+	Targets.Debug = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_Debug"));
 }
 
 bool CPathTracer::IsReady () const
@@ -143,11 +141,10 @@ void CPathTracer::Dispatch (CRenderContext& Context, bool bReference, bool bAccu
 		&Targets.MotionVectors, &Targets.DiffuseAlbedo, &Targets.SpecularAlbedo, &Targets.Emission, &Targets.Composite,
 		&Targets.Accumulation, &Targets.Debug })
 	{
-		Context.Barriers.Transition(*t, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		Context.Barriers.Transition(*t, nvrhi::ResourceStates::UnorderedAccess);
 	}
 	Context.FlushBarriers();
 
-	Context.BindCompute();
 	// (Validation modes, see above.) Idle also clears the cache when real-time rendering resumes.
 	if (!bReference && !bValidation)
 	{
@@ -159,6 +156,10 @@ void CPathTracer::Dispatch (CRenderContext& Context, bool bReference, bool bAccu
 		RadianceCache.MarkIdle();
 	}
 	Context.PushPassConstants(c);
+	// The DispatchRays island (interim until W7, brief 4.7): the engine compute root signature, the state object's
+	// global one, with b2 at the version just written. After the push, as a native root CBV never follows a later
+	// write; after the radiance cache's dispatches, which leave nvrhi's root signature bound.
+	Context.BindComputeRootNative();
 
 	{
 		// Scope name kept for the profiling pipeline (MetricsAggregator reads "RT_Dispatch").
@@ -174,7 +175,7 @@ void CPathTracer::Dispatch (CRenderContext& Context, bool bReference, bool bAccu
 		&Targets.MotionVectors, &Targets.DiffuseAlbedo, &Targets.SpecularAlbedo, &Targets.Emission, &Targets.Composite,
 		&Targets.Accumulation, &Targets.Debug })
 	{
-		Context.Barriers.Transition(*t, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+		Context.Barriers.Transition(*t, nvrhi::ResourceStates::ShaderResource);
 	}
 	Context.FlushBarriers();
 }
@@ -182,19 +183,18 @@ void CPathTracer::Dispatch (CRenderContext& Context, bool bReference, bool bAccu
 void CPathTracer::Remodulate (CRenderContext& Context, rhi::SGpuTexture& DiffuseIn, rhi::SGpuTexture& SpecularIn, rhi::SGpuTexture& Output)
 {
 	FRT_GPU_SCOPE(Context.CommandList, "PT_Remodulate");
-	const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+	constexpr nvrhi::ResourceStates read = nvrhi::ResourceStates::ShaderResource;
 	Context.Barriers.Transition(DiffuseIn, read);
 	Context.Barriers.Transition(SpecularIn, read);
 	Context.Barriers.Transition(Targets.DiffuseAlbedo, read);
 	Context.Barriers.Transition(Targets.SpecularAlbedo, read);
 	Context.Barriers.Transition(Targets.Emission, read);
-	Context.Barriers.Transition(Output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	Context.BindCompute();
+	Context.Barriers.Transition(Output, nvrhi::ResourceStates::UnorderedAccess);
 	const uint32 constants[8] = {
 		DiffuseIn.Srv, SpecularIn.Srv, Targets.DiffuseAlbedo.Srv, Targets.SpecularAlbedo.Srv,
 		Targets.Emission.Srv, Output.Uav, Width, Height };
-	Context.FlushBarriers();
 	Context.SetRootConstants(constants, 8u);
+	// Dispatch flushes the transitions above, at the point the explicit flush did: no request comes between.
 	Context.Dispatch2D(Programs->GetRemodulatePipeline(), Width, Height);
 	Context.Barriers.Transition(Output, read);
 	Context.FlushBarriers();

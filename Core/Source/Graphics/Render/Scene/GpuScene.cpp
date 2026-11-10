@@ -202,6 +202,18 @@ nvrhi::rt::AccelStructDesc MakeTlasDesc (size_t MaxInstances)
 	return desc;
 }
 
+// A bake's target (brief 4.7), a 2D texture of one mip unless the caller says otherwise: written by its bake through a
+// UAV slot per mip, read through an SRV slot over every mip, and created in Common, where frame 1's first request of
+// each starts (nvrhi's default initial state is Unknown). The name is the one the barrier log prints.
+nvrhi::TextureDesc MakeBakeTargetDesc (uint32 Width, uint32 Height, nvrhi::Format Format, const char* Name)
+{
+	nvrhi::TextureDesc desc;
+	desc.setWidth(Width).setHeight(Height).setFormat(Format).setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false).setDebugName(Name);
+	desc.isShaderResource = true;
+	return desc;
+}
+
 #if FRT_ASSERTIONS_ENABLED
 // Whether a BLAS build's geometries equal the ones its stored description keeps in every field but the two buffers,
 // which nvrhi nulls in that copy (d3d12-raytracing.cpp:916-937). Every build takes its size check and its scratch from a
@@ -257,50 +269,20 @@ void CGpuScene::Initialize (rhi::CDevice& InDevice, rhi::CLiveNvrhiObjects& InLi
 	SkyPrefilterPipeline = Pipelines->CreateCompute("SkyPrefilter", MakeShaderDesc("Scene/SkyBake.hlsl", "PrefilterSpecular", "cs_6_6"));
 	SkyIrradiancePipeline = Pipelines->CreateCompute("SkyIrradiance", MakeShaderDesc("Scene/SkyBake.hlsl", "ConvolveIrradiance", "cs_6_6"));
 
-	rhi::STextureDesc env;
-	env.Width = SkyEnvironmentSize;
-	env.Height = SkyEnvironmentSize;
-	env.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-	env.bUav = true;
-	env.Name = "SkyEnvironment";
-	SkyEnvironment = Device->CreateTexture(env);
-
-	rhi::STextureDesc pyramid;
-	pyramid.Width = SkyEnvironmentSize;
-	pyramid.Height = SkyEnvironmentSize;
-	pyramid.MipLevels = static_cast<uint16>(rhi::ComputeMipCount(SkyEnvironmentSize, SkyEnvironmentSize));
-	pyramid.Format = DXGI_FORMAT_R32_FLOAT;
-	pyramid.bUav = true;
-	pyramid.Name = "SkyLuminancePyramid";
-	SkyPyramid = Device->CreateTexture(pyramid);
-
-	rhi::STextureDesc lut;
-	lut.Width = 32u;
-	lut.Height = 32u;
-	lut.Format = DXGI_FORMAT_R16G16_FLOAT;
-	lut.bUav = true;
-	lut.Name = "GgxEnergyLut";
-	EnergyLut = Device->CreateTexture(lut);
+	SkyEnvironment = Device->CreateTexture(MakeBakeTargetDesc(SkyEnvironmentSize, SkyEnvironmentSize,
+		nvrhi::Format::RGBA16_FLOAT, "SkyEnvironment"));
+	// A UAV slot per mip: BakeSky builds each mip from the one before it.
+	SkyPyramid = Device->CreateTexture(MakeBakeTargetDesc(SkyEnvironmentSize, SkyEnvironmentSize, nvrhi::Format::R32_FLOAT,
+		"SkyLuminancePyramid").setMipLevels(rhi::ComputeMipCount(SkyEnvironmentSize, SkyEnvironmentSize)));
+	EnergyLut = Device->CreateTexture(MakeBakeTargetDesc(32u, 32u, nvrhi::Format::RG16_FLOAT, "GgxEnergyLut"));
 
 	// Image-based lighting for the raster preview: one prefiltered slice per roughness step,
 	// in a 3D texture so that trilinear filtering also interpolates between roughness levels.
-	rhi::STextureDesc prefiltered;
-	prefiltered.Width = SkyPrefilterSize;
-	prefiltered.Height = SkyPrefilterSize;
-	prefiltered.DepthOrArraySize = static_cast<uint16>(SkyPrefilterSlices);
-	prefiltered.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-	prefiltered.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-	prefiltered.bUav = true;
-	prefiltered.Name = "SkyPrefiltered";
-	SkyPrefiltered = Device->CreateTexture(prefiltered);
-
-	rhi::STextureDesc irradiance;
-	irradiance.Width = SkyIrradianceSize;
-	irradiance.Height = SkyIrradianceSize;
-	irradiance.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-	irradiance.bUav = true;
-	irradiance.Name = "SkyIrradiance";
-	SkyIrradiance = Device->CreateTexture(irradiance);
+	SkyPrefiltered = Device->CreateTexture(MakeBakeTargetDesc(SkyPrefilterSize, SkyPrefilterSize,
+		nvrhi::Format::RGBA16_FLOAT, "SkyPrefiltered").setDimension(nvrhi::TextureDimension::Texture3D)
+		.setDepth(SkyPrefilterSlices));
+	SkyIrradiance = Device->CreateTexture(MakeBakeTargetDesc(SkyIrradianceSize, SkyIrradianceSize,
+		nvrhi::Format::RGBA16_FLOAT, "SkyIrradiance"));
 
 	// Both TLAS objects from the start (brief Q5, 4.6), so that GetTlas never returns null; each Update builds the next.
 	for (nvrhi::rt::AccelStructHandle& tlas : Tlas)
@@ -1310,8 +1292,9 @@ void CGpuScene::BuildTlas (CRenderContext& Context)
 	// (validation-commandlist.cpp:1824-1832) and, once its prebuild outgrew the data buffer, skipped with an error by the
 	// backend (d3d12-raytracing.cpp:2669-2678): a stale TLAS either way. So the TLAS is replaced first by one of twice
 	// the instances, again until they fit, with the same flags and name, and the old one is retired through the
-	// fence-keyed queue (N8). W6 adds CGlobalBindings::ForgetTlas of the old one here, which releases the binding sets
-	// cached for it (brief 4.6, 2.7); until then t0 is bound natively and no set holds a TLAS.
+	// fence-keyed queue (N8), after CGlobalBindings::ForgetTlas has sent the binding sets cached for it the same way
+	// (brief 4.7, 2.7): the cache holds at most one entry per TLAS object. CurrentTlas advanced above, so this is never
+	// the TLAS PrepareScene's dispatches bind.
 	if (count > tlas->getDesc().topLevelMaxInstances)
 	{
 		size_t capacity = (std::max<size_t>)(tlas->getDesc().topLevelMaxInstances, 1u);
@@ -1321,6 +1304,7 @@ void CGpuScene::BuildTlas (CRenderContext& Context)
 		}
 		nvrhi::rt::AccelStructHandle grown = CreateAccelStruct(MakeTlasDesc(capacity));
 		frt_assert(grown->getDesc().buildFlags == kTlasBuildFlags);
+		Device->GetBindings().ForgetTlas(*Device, tlas.Get());
 		Device->DeferRelease(tlas.Get());
 		tlas = grown;
 	}
@@ -1360,7 +1344,6 @@ void CGpuScene::BakeSky (CRenderContext& Context)
 		SkyAverageLuminance = FrameSky.bSkyEnabled ? static_cast<float>(sum / rows) : 0.0f;
 	}
 
-	Context.BindCompute();
 	gpu::SSkyBakeConstants constants = {};
 	constants.Zenith = { sky.SkyZenithColor.R, sky.SkyZenithColor.G, sky.SkyZenithColor.B, 0.0f };
 	constants.Horizon = { sky.SkyHorizonColor.R, sky.SkyHorizonColor.G, sky.SkyHorizonColor.B, 0.0f };
@@ -1373,8 +1356,8 @@ void CGpuScene::BakeSky (CRenderContext& Context)
 	constants.InLuminance = FRT_INVALID_INDEX;
 	constants.LuminanceFloor = (std::max)(SkyAverageLuminance * 1e-3f, 1e-6f);
 
-	Context.Barriers.Transition(SkyEnvironment, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	Context.Barriers.Transition(SkyPyramid, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	Context.Barriers.Transition(SkyEnvironment, nvrhi::ResourceStates::UnorderedAccess);
+	Context.Barriers.Transition(SkyPyramid, nvrhi::ResourceStates::UnorderedAccess);
 	Context.PushPassConstants(constants);
 	Context.Dispatch2D(SkyBakePipeline, SkyEnvironmentSize, SkyEnvironmentSize);
 
@@ -1391,13 +1374,13 @@ void CGpuScene::BakeSky (CRenderContext& Context)
 		Context.Dispatch2D(SkyPyramidPipeline, size, size);
 	}
 	Context.Barriers.Uav(SkyPyramid);
-	Context.Barriers.Transition(SkyEnvironment, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-	Context.Barriers.Transition(SkyPyramid, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+	Context.Barriers.Transition(SkyEnvironment, nvrhi::ResourceStates::ShaderResource);
+	Context.Barriers.Transition(SkyPyramid, nvrhi::ResourceStates::ShaderResource);
 
 	// Image-based lighting for the raster preview (which cannot trace the sky): radiance
 	// pre-integrated over GGX lobes per roughness (split-sum) and cosine-convolved irradiance.
-	Context.Barriers.Transition(SkyPrefiltered, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	Context.Barriers.Transition(SkyIrradiance, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	Context.Barriers.Transition(SkyPrefiltered, nvrhi::ResourceStates::UnorderedAccess);
+	Context.Barriers.Transition(SkyIrradiance, nvrhi::ResourceStates::UnorderedAccess);
 	{
 		const uint32 filter[4] = { SkyEnvironment.Srv, SkyPrefiltered.Uav, SkyPrefilterSize, SkyPrefilterSlices };
 		Context.SetRootConstants(filter, 4u);
@@ -1408,25 +1391,24 @@ void CGpuScene::BakeSky (CRenderContext& Context)
 		Context.SetRootConstants(filter, 4u);
 		Context.Dispatch2D(SkyIrradiancePipeline, SkyIrradianceSize, SkyIrradianceSize);
 	}
-	Context.Barriers.Transition(SkyPrefiltered, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-	Context.Barriers.Transition(SkyIrradiance, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+	Context.Barriers.Transition(SkyPrefiltered, nvrhi::ResourceStates::ShaderResource);
+	Context.Barriers.Transition(SkyIrradiance, nvrhi::ResourceStates::ShaderResource);
 	Context.FlushBarriers();
 }
 
 void CGpuScene::BakeEnergyLut (CRenderContext& Context)
 {
-	if (!Pipelines->Get(EnergyLutPipeline))
+	if (!Pipelines->IsReady(EnergyLutPipeline))
 	{
 		return;
 	}
 	FRT_GPU_SCOPE(Context.CommandList, "Scene_BakeEnergyLut");
-	Context.BindCompute();
 	const uint32 constants[4] = { EnergyLut.Uav, 32u, 0u, 0u };
-	Context.Barriers.Transition(EnergyLut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	Context.Barriers.Transition(EnergyLut, nvrhi::ResourceStates::UnorderedAccess);
 	Context.FlushBarriers();
 	Context.SetRootConstants(constants, 4u);
 	Context.Dispatch2D(EnergyLutPipeline, 32u, 32u);
-	Context.Barriers.Transition(EnergyLut, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+	Context.Barriers.Transition(EnergyLut, nvrhi::ResourceStates::ShaderResource);
 	Context.FlushBarriers();
 	bEnergyLutBaked = true;
 }

@@ -296,8 +296,8 @@ void CRasterShadows::Execute (CRenderContext& Context, const CGpuScene& Scene, b
 	Context.Barriers.Transition(SunShadow, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 	Context.Barriers.Transition(LocalShadow, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 	Context.FlushBarriers();
-	Context.BindGraphics();
-	Context.PushGraphicsPassConstants(Constants);
+	Context.BindGraphicsNative();
+	Context.PushGraphicsPassConstantsNative(Constants);
 	cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
 	if (bSun)

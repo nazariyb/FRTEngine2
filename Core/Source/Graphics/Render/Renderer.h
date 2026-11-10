@@ -50,9 +50,9 @@ using Microsoft::WRL::ComPtr;
  *
  * Shared, owned here: the GPU backend (the device and queue, nvrhi's device over them, the swap
  * chain and the fence: RHI/GpuBackend.h), the frame's command list, frame slots and fence values, the
- * RHI (the bindless table, upload ring, deferred releases), the shader compiler and pipeline
- * library, materials, the GPU scene (one per renderer: only the active world is described),
- * the path tracer's programs, the GPU profiler, ray counters and frame captures.
+ * frame's b0 shadows, the RHI (the bindless table, the global bindings, deferred releases), the shader
+ * compiler and pipeline library, materials, the GPU scene (one per renderer: only the active world is
+ * described), the path tracer's programs, the GPU profiler, ray counters and frame captures.
  * Per view (CRenderView): pass instances with their histories, targets, camera state.
  *
  * Frame, in this order:
@@ -186,11 +186,18 @@ private:
 	// D3D12 list nvrhi opened, fetched after every open().
 	nvrhi::CommandListHandle FrameList;
 	ComPtr<ID3D12GraphicsCommandList4> NativeCommandList;
+	// Interim until W10 (brief 4.13, N14): the frame list's nvrhi::d3d12::ICommandList while it records, fetched after
+	// every open() through getNativeObject (which nvrhi's validation layer forwards, never a cast), for the volatile
+	// buffers' addresses the native adapters bind (CRenderContext). Null between frames.
+	nvrhi::d3d12::ICommandList* NativeNvrhiCommandList = nullptr;
+	// The frame list's b0 shadows (brief 2.7): zeroed after every open(), shared by the frame's contexts.
+	SRootConstantShadows RootConstants;
 	// Recorded frames since texture streaming was last busy, up to the upload trim's 60 (Q13): BeginRecording
 	// replaces the frame list then, if its upload pool has grown beyond 256 MiB.
 	uint32 StreamingIdleFrames = 0u;
-	// D3D12 was recorded on the frame list since it was opened, so nvrhi's cached state no longer
-	// describes it (interim until W8: from W6 the next nvrhi state set clears the state first).
+	// D3D12 was recorded on the frame list since it was opened, or since the last nvrhi state set, so nvrhi's
+	// cached state no longer describes it: the next nvrhi state set (CRenderContext::Dispatch) clears the
+	// list's state first (interim until W8).
 	bool bNativeDirty = false;
 
 	// The back buffers' RTVs in the engine's RTV heap (index + 1; 0 for none), for what still draws natively until W8.

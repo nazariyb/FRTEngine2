@@ -15,25 +15,6 @@ namespace frt::graphics::rhi
 {
 namespace
 {
-const D3D12_HEAP_PROPERTIES& HeapProps (D3D12_HEAP_TYPE Type)
-{
-	static D3D12_HEAP_PROPERTIES props[4] = {};
-	static bool bInit = false;
-	if (!bInit)
-	{
-		for (uint32 i = 0; i < 4; ++i)
-		{
-			props[i].Type = static_cast<D3D12_HEAP_TYPE>(i + 1);
-			props[i].CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
-			props[i].MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-			props[i].CreationNodeMask = 1;
-			props[i].VisibleNodeMask = 1;
-		}
-		bInit = true;
-	}
-	return props[static_cast<uint32>(Type) - 1];
-}
-
 // The bindless table's slots (brief 2.7, Q2): half of nvrhi's shader-visible heap of 131072 (the backend's
 // shaderResourceViewHeapSize), so the heap never grows.
 constexpr uint32 kBindlessCapacity = 65536u;
@@ -199,74 +180,6 @@ uint32 ComputeMipCount (uint32 Width, uint32 Height)
 		++levels;
 	}
 	return levels;
-}
-
-
-// ---------------------------------------------------------------------------------------------
-// CUploadRing
-// ---------------------------------------------------------------------------------------------
-
-void CUploadRing::Init (ID3D12Device* Device, uint64 InBytesPerFrame)
-{
-	BytesPerFrame = InBytesPerFrame;
-	for (uint32 i = 0; i < MaxFramesInFlight; ++i)
-	{
-		D3D12_RESOURCE_DESC desc = {};
-		desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-		desc.Width = BytesPerFrame;
-		desc.Height = 1;
-		desc.DepthOrArraySize = 1;
-		desc.MipLevels = 1;
-		desc.SampleDesc.Count = 1;
-		desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-		THROW_IF_FAILED(Device->CreateCommittedResource(
-			&HeapProps(D3D12_HEAP_TYPE_UPLOAD), D3D12_HEAP_FLAG_NONE, &desc,
-			D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&Buffers[i])));
-		SetDebugName(Buffers[i].Get(), "UploadRing");
-		const D3D12_RANGE noRead = { 0, 0 };
-		THROW_IF_FAILED(Buffers[i]->Map(0, &noRead, reinterpret_cast<void**>(&Mapped[i])));
-	}
-	Cursor = 0u;
-	FrameSlot = 0u;
-}
-
-void CUploadRing::Shutdown ()
-{
-	for (uint32 i = 0; i < MaxFramesInFlight; ++i)
-	{
-		if (Buffers[i])
-		{
-			Buffers[i]->Unmap(0, nullptr);
-		}
-		Buffers[i].Reset();
-		Mapped[i] = nullptr;
-	}
-}
-
-void CUploadRing::BeginFrame (uint32 InFrameSlot)
-{
-	FrameSlot = InFrameSlot;
-	Cursor = 0u;
-}
-
-SUploadAllocation CUploadRing::Allocate (uint64 Size, uint64 Alignment)
-{
-	std::lock_guard lock(Mutex);
-	const uint64 offset = AlignUp(Cursor, Alignment);
-	if (offset + Size > BytesPerFrame)
-	{
-		frt_assert(false);
-		throw std::runtime_error("Upload ring exhausted for this frame");
-	}
-	Cursor = offset + Size;
-
-	SUploadAllocation result;
-	result.Cpu = Mapped[FrameSlot] + offset;
-	result.Gpu = Buffers[FrameSlot]->GetGPUVirtualAddress() + offset;
-	result.Resource = Buffers[FrameSlot].Get();
-	result.Offset = offset;
-	result.Size = Size;
-	return result;
 }
 
 
@@ -531,8 +444,8 @@ void CDevice::Init (nvrhi::IDevice* InNvrhiDevice, const SDeviceCaps& InCaps, CL
 	port::GetPortSwitches();
 	NvrhiDevice = InNvrhiDevice;
 	LiveObjects = &InLiveObjects;
-	// The D3D12 device under nvrhi's (the validation layer forwards getNativeObject), for the RTVs and DSVs, the upload
-	// ring and the interim native users. The backend holds it, so no reference is kept here.
+	// The D3D12 device under nvrhi's (the validation layer forwards getNativeObject), for the RTVs and DSVs and the
+	// interim native users. The backend holds it, so no reference is kept here.
 	ID3D12Device* device = NvrhiDevice->getNativeObject(nvrhi::ObjectTypes::D3D12_Device);
 	ComPtr<ID3D12Device5> device5;
 	THROW_IF_FAILED(device->QueryInterface(IID_PPV_ARGS(&device5)));
@@ -547,18 +460,21 @@ void CDevice::Init (nvrhi::IDevice* InNvrhiDevice, const SDeviceCaps& InCaps, CL
 	Bindless.Init(NvrhiDevice, kBindlessCapacity,
 		NativeNvrhiDevice->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView));
 	LiveObjects->Add(Bindless.GetTable(), "descriptor table", "Bindless");
+	// Right after the table: its layout is the second of every pipeline's, and its sets, created on first use, take
+	// nvrhi's descriptors after the table's.
+	Bindings.Init(NvrhiDevice, Bindless, *LiveObjects);
 	RtvHeap.Init(Device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 256u);
 	DsvHeap.Init(Device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 64u);
-	UploadRing.Init(Device, 64ull * 1024ull * 1024ull);
 }
 
 void CDevice::Shutdown ()
 {
-	// Everything deferred, nvrhi's objects and slots included: the GPU is idle (brief 6.1 step 5). Then the table,
+	// The global bindings' sets, buffers, samplers and layout into the queue (brief 6.1 step 4, after the pipeline
+	// library). Then everything deferred, nvrhi's objects and slots included: the GPU is idle (step 5). Then the table,
 	// then what else this holds.
+	Bindings.Shutdown(*this);
 	ProcessDeferredReleases(~0ull);
 	Bindless.Shutdown();
-	UploadRing.Shutdown();
 	DsvHeap.Shutdown();
 	RtvHeap.Shutdown();
 	LiveObjects = nullptr;
@@ -572,10 +488,9 @@ void CDevice::GetNativeShaderVisibleHeaps (ID3D12DescriptorHeap* (&OutHeaps)[2])
 	OutHeaps[1] = NativeNvrhiDevice->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::Sampler)->getShaderVisibleHeap();
 }
 
-void CDevice::BeginFrame (uint32 FrameSlot, uint64 SubmissionFenceValue)
+void CDevice::BeginFrame (uint64 SubmissionFenceValue)
 {
 	SubmissionFence = SubmissionFenceValue;
-	UploadRing.BeginFrame(FrameSlot);
 }
 
 void CDevice::ProcessDeferredReleases (uint64 CompletedFenceValue)
@@ -760,8 +675,8 @@ SGpuBuffer CDevice::CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferVi
 SGpuBuffer CDevice::CreateBuffer (const SBufferDesc& Desc)
 {
 	frt_assert(Desc.Size > 0u);
-	// Per-frame data comes from the upload ring and uploads go through the frame list's upload pool, so a
-	// buffer lives in GPU memory or is a readback target.
+	// Per-frame constants are nvrhi's volatile constant buffers (CGlobalBindings) and uploads go through the frame
+	// list's upload pool, so a buffer lives in GPU memory or is a readback target.
 	frt_assert(Desc.HeapType == D3D12_HEAP_TYPE_DEFAULT || Desc.HeapType == D3D12_HEAP_TYPE_READBACK);
 	SBufferViews views;
 	const nvrhi::BufferDesc desc = port::ToNvrhiBufferDesc(Desc, views);

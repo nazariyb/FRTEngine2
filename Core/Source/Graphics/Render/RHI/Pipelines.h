@@ -5,6 +5,8 @@
 #include <utility>
 #include <vector>
 
+#include <nvrhi/nvrhi.h>
+
 #include "Containers/StringMap.h"
 #include "Functional/MulticastDelegate.h"
 #include "Graphics/Render/RHI/ShaderCache.h"
@@ -21,15 +23,20 @@ struct SFileChange;
 namespace frt::graphics::rhi
 {
 class CDevice;
+class CLiveNvrhiObjects;
 
 /**
- * Global root signature, shared by every compute, graphics and ray tracing pass:
+ * The engine's global root signatures, compute and graphics, which only native recording still binds (interim: the
+ * compute one until W7, the graphics one until W8, brief 4.13): the native graphics PSOs and CRenderContext's two
+ * native adapters, the graphics islands' and the one for DispatchRays, whose state object takes the compute one as its
+ * global root signature:
  *   param 0  b0  root constants (RootConstantCount DWORDs)  - small per-dispatch values
- *   param 1  b1  root CBV, frame constants                   - FrameConstants.hlsli
- *   param 2  b2  root CBV, pass constants                    - per pass, from the upload ring
+ *   param 1  b1  root CBV, frame constants                   - FrameData.h's SFrameConstants
+ *   param 2  b2  root CBV, pass constants                    - per pass: the kind's volatile pass constant buffer
  *   param 3  t0  root SRV, scene TLAS
- *   s0..s5       static samplers (see Samplers.hlsli)
- * All other resources are reached through ResourceDescriptorHeap[] with indices carried in the
+ *   s0..s5       static samplers (Common/Bindings.hlsli)
+ * Compute programs are nvrhi pipelines on the global binding contract instead (RHI/GlobalBindings.h), which reaches
+ * the same registers. All other resources are reached through ResourceDescriptorHeap[] with indices carried in the
  * constants, so a pass never builds descriptor tables.
  */
 enum ERootParameter : uint32
@@ -75,10 +82,13 @@ class FRT_CORE_API CPipelineLibrary
 {
 public:
 	// Programs are compiled through Shaders (the shader cache: DXIL from the DDC when it has it).
-	// Watcher: the file watcher hot reload listens to (Assets/FileWatcherService.h), which must
-	// outlive Shutdown; null watches nothing, and nothing is rebuilt (Release builds).
-	void Init (CDevice& Device, CShaderCache& Shaders, assets::CFileWatcherService* Watcher = nullptr);
-	// Releases every program and ends the watcher's subscriptions.
+	// LiveObjects: the backend's live-object guard (CDevice keeps its own private), which every compute pipeline joins
+	// and which outlives Shutdown. Watcher: the file watcher hot reload listens to (Assets/FileWatcherService.h), which
+	// must outlive Shutdown; null watches nothing, and nothing is rebuilt (Release builds).
+	void Init (CDevice& Device, CLiveNvrhiObjects& LiveObjects, CShaderCache& Shaders,
+		assets::CFileWatcherService* Watcher = nullptr);
+	// Releases every program, the compute pipelines through the device's fence-keyed queue (N8), and ends the
+	// watcher's subscriptions.
 	void Shutdown ();
 	CPipelineLibrary () = default;
 	// Ends the watcher's subscriptions, should Shutdown not have run.
@@ -87,14 +97,28 @@ public:
 	CPipelineLibrary (const CPipelineLibrary&) = delete;
 	CPipelineLibrary& operator= (const CPipelineLibrary&) = delete;
 
+	// Interim (brief 4.13): the compute one for the path tracer's state object and the DispatchRays adapter until W7,
+	// the graphics one for the graphics PSOs and the graphics adapter until W8.
 	ID3D12RootSignature* GetComputeRootSignature () const { return ComputeRootSignature.Get(); }
 	ID3D12RootSignature* GetGraphicsRootSignature () const { return GraphicsRootSignature.Get(); }
 
 	// Programs are identified by kind + name. Creating one that already exists returns the
 	// existing handle (debug builds assert the description matches), so every instance of a
 	// pass - one per render view - shares one compiled program and one hot-reload watch.
+	// A compute program is an nvrhi compute pipeline over the global binding contract
+	// (CGlobalBindings::GetPipelineLayouts); a graphics program is still a native PSO (until W8).
 	HPipeline CreateCompute (FStringView Name, const SShaderCompileDesc& Shader);
 	HPipeline CreateGraphics (FStringView Name, const SGraphicsPipelineDesc& Desc);
+	// Whether the program has a usable object, of any kind: its nvrhi pipeline for a compute program, its PSO for a
+	// graphics one, its DXIL for a library. So whether any build of it succeeded, as a failed rebuild keeps the old
+	// object (hot reload). False for an invalid handle.
+	bool IsReady (HPipeline Handle) const;
+	// The compute program's nvrhi pipeline: null for an invalid handle or before a build succeeded. Debug and
+	// Development assert that a valid handle names a compute program.
+	nvrhi::IComputePipeline* GetCompute (HPipeline Handle) const;
+	// The graphics program's PSO (interim until W8): null for an invalid handle or before a build succeeded. Graphics
+	// handles only: Debug and Development assert the kind, so a compute readiness test left on Get() stops the first
+	// frame instead of skipping its pass.
 	ID3D12PipelineState* Get (HPipeline Handle) const;
 
 	// DXIL libraries for ray tracing state objects. The owner compares GetLibraryVersion against
@@ -135,7 +159,8 @@ private:
 		EKind Kind = EKind::Compute;
 		SShaderCompileDesc Shader;           // compute / library
 		SGraphicsPipelineDesc Graphics;       // graphics
-		ComPtr<ID3D12PipelineState> Pso;
+		nvrhi::ComputePipelineHandle ComputePipeline;   // compute: the shader lives in its description
+		ComPtr<ID3D12PipelineState> Pso;                 // graphics (until W8)
 		SShaderBinary Library;
 		uint32 Version = 0u;
 		std::vector<SWatchedFile> Watched;
@@ -152,6 +177,7 @@ private:
 	void OnFilesChanged (std::span<const assets::SFileChange> Changes);
 
 	CDevice* Device = nullptr;
+	CLiveNvrhiObjects* LiveObjects = nullptr;
 	CShaderCache* Shaders = nullptr;
 	ComPtr<ID3D12RootSignature> ComputeRootSignature;
 	ComPtr<ID3D12RootSignature> GraphicsRootSignature;
@@ -164,19 +190,4 @@ private:
 	assets::CFileWatcherService* FileWatcher = nullptr;
 	std::vector<std::pair<std::filesystem::path, SDelegateHandle>> WatchedDirectories;
 };
-
-// Binds the global root signature + bindless heap for compute work on a command list.
-FRT_CORE_API void BindComputeRoot (
-	ID3D12GraphicsCommandList* CommandList,
-	CPipelineLibrary& Pipelines,
-	CDevice& Device,
-	D3D12_GPU_VIRTUAL_ADDRESS FrameConstants,
-	D3D12_GPU_VIRTUAL_ADDRESS SceneTlas);
-
-FRT_CORE_API void BindGraphicsRoot (
-	ID3D12GraphicsCommandList* CommandList,
-	CPipelineLibrary& Pipelines,
-	CDevice& Device,
-	D3D12_GPU_VIRTUAL_ADDRESS FrameConstants,
-	D3D12_GPU_VIRTUAL_ADDRESS SceneTlas);
 }
