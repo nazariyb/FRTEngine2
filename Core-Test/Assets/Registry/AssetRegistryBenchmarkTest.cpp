@@ -341,8 +341,10 @@ TEST(AssetRegistryBudget, TheDemoTemplateWarmStartsWithinItsBudget)
 TEST(AssetRegistryBudget, TwentyThousandFilesWarmStartWithinTheirBudgetAlsoAfterAMountRuleEdit)
 {
 	const uint32 files = bOptimized ? 20000u : 2000u;
-	// After the edit: §5.11 as revised at M3 (80 ms at 20k: the load, then 16k records re-evaluated in memory).
-	MeasureWarmStart(files, SBudget { 60.0, -1.0, 100.0, 150.0 }, SBudget { 80.0, -1.0, 120.0, 170.0 }, true);
+	// After the edit: §5.11 as revised at M3 (80 ms at 20k: the load, then 16k records re-evaluated in memory). Release's
+	// guards hold what this PC measured alone unpinned or on CCD1 (2026-11-10, BenchmarkBudget.h): up to 55.9 ms and, after
+	// the edit, 71.8 ms, so 120 and 150 ms (100 and 120 before); Development's 150 and 170 hold.
+	MeasureWarmStart(files, SBudget { 60.0, -1.0, 120.0, 150.0 }, SBudget { 80.0, -1.0, 150.0, 170.0 }, true);
 }
 
 TEST(AssetRegistryBudget, AColdFullScanWithAnalyzeOf10kFilesStaysWithinItsBudget)

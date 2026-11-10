@@ -16,12 +16,15 @@
 //	  figure measured the same way wherever P3 improved it, so losing an optimization fails the run where machine
 //	  noise does not. A guard is a regression check that holds on any reasonable machine, not §5.11's figure. The
 //	  DISABLED_ suites (100k assets and more) run alone, and their guards are set from runs alone. Since the nightly
-//	  judges by comparison with main (FRT_PERF_JUDGE below), a guard need only catch a gross regression: about twice
-//	  what the row takes on the reference PC, unpinned as verify runs it. There a memory-bound row lands mostly on
-//	  CCD1, whose L3 the desktop's programs share, and can take twice as long as on CCD0, and some rows take twice as
-//	  long inside the whole suite as alone. The rows where that failed M3's guards - the registry's AssetId64 and path
-//	  lookups, the 10k snapshot's write and load, the query parse + compile - were set again (2026-11-10; the
-//	  measurements are in their tests' comments) and no longer stay below their pre-P3 figures: the nightly's
+//	  judges by comparison with main (FRT_PERF_JUDGE below), a guard need only catch a gross regression without ever
+//	  failing a sound tree: about twice the upper end of what the row takes on the reference PC, unpinned as verify
+//	  runs it, alone or inside the whole suite. There a memory-bound row lands mostly on CCD1, whose L3 the desktop's
+//	  programs share, and can take twice as long as on CCD0; some rows take twice as long inside the whole suite as
+//	  alone; and with some sixty guarded rows a run, one row's rare slow reading fails the run. On 2026-11-10 every
+//	  guarded row of the everyday suites was measured that way (each test alone, unpinned and on CCD1, six runs per
+//	  build, beside seven whole runs per build): a guard below twice the largest alone reading, twice the median whole
+//	  run or 1.25 times the largest whole run, by more than 5%, was raised to that (two significant digits, rounded up).
+//	  Those rows' comments carry their measurements; they no longer stay below their pre-P3 figures, and the nightly's
 //	  relative check catches a lost optimization there.
 //	- FRT_PERF_STRICT=1 holds §5.11's figure (or the proposed revision) exactly instead, wherever one exists - also for
 //	  the DISABLED_ sizes, which have no guard: for a manual Release run of one test alone on the reference PC. Every

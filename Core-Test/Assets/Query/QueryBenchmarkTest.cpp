@@ -213,7 +213,9 @@ void RunSuite (uint32 Assets, uint32 Rows, EBudgetColumn Column)
 		referencers.References(GetTexturePath(0u), true);
 		const STimedRun run = TimeQuery(*view, referencers);
 		EXPECT_GT(run.Matched, 10u);
-		budget.Check("TransitiveReferencersMs", run.TotalMs, SBudget { 0.3, -1.0, 0.18, 0.32 }, SBudget { 5.0, -1.0, 2.0, 4.0 }, "ms", Detail(run).CStr());
+		// Development's 10k guard: up to 0.177 ms alone unpinned or on CCD1 (2026-11-10, BenchmarkBudget.h), so 0.36 ms (0.32
+		// before); Release's 0.18 holds.
+		budget.Check("TransitiveReferencersMs", run.TotalMs, SBudget { 0.3, -1.0, 0.18, 0.36 }, SBudget { 5.0, -1.0, 2.0, 4.0 }, "ms", Detail(run).CStr());
 		const STimedRun deps = TimeQuery(*view, FString::Format("dep:~{}", GetModelPath(0u)).View());
 		budget.Check("TransitiveDependenciesMs", deps.TotalMs, SBudget {}, SBudget {}, "ms", Detail(deps).CStr());
 	}
