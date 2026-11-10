@@ -139,7 +139,11 @@ void RunSuite (uint32 Assets, uint32 Rows, EBudgetColumn Column)
 			EXPECT_EQ(compiled, Batch);
 			bestUs = (std::min)(bestUs, platform::TimestampToMilliseconds(platform::ReadTimestamp() - start) * 1000.0 / Batch);
 		}
-		budget.Check("ParseAndCompileUs", bestUs, SBudget { 50.0, -1.0, 10.0, 12.0 }, SBudget { 50.0, -1.0, 10.0, 20.0 }, "us");
+		// Alone it does not depend on the die: 4.8-5.0 us in Development and 4.2-6.0 in Release (2026-11-10, 9950X3D; CCD0,
+		// CCD1 and unpinned, 6 runs each). Inside a whole Core-Test run it takes 6.7-10.1 us in either build, and 10.09 us
+		// failed Release's 10 us guard from the i7. The 10k guard is twice the median of those whole-run readings, 17 us in
+		// both builds; 5.11's 50 us is the design target.
+		budget.Check("ParseAndCompileUs", bestUs, SBudget { 50.0, -1.0, 17.0, 17.0 }, SBudget { 50.0, -1.0, 10.0, 20.0 }, "us");
 	}
 
 	// An unindexed predicate over one type: one column scan of the texture table (1 in 8 widths match).

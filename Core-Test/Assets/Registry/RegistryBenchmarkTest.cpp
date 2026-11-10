@@ -392,10 +392,11 @@ TEST(RegistryBenchmarkTest, TheStoreMeetsItsBudgetsAt10kAssets)
 	std::shuffle(paths.begin(), paths.end(), random);
 
 	const uint32 count = static_cast<uint32>(ids.size());
+	// The AssetId64 and path guards: see TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest.
 	Check("GuidLookupNs", TimeLookups(count, [&] (uint32 I) { return view->Find(ids[I]).has_value(); }), SBudget { 50.0, -1.0, 55.0, 60.0 }, "ns");
-	Check("AssetId64LookupNs", TimeLookups(count, [&] (uint32 I) { return view->Find(ids64[I]).has_value(); }), SBudget { 50.0, -1.0, 20.0, 30.0 }, "ns");
+	Check("AssetId64LookupNs", TimeLookups(count, [&] (uint32 I) { return view->Find(ids64[I]).has_value(); }), SBudget { 50.0, -1.0, 34.0, 46.0 }, "ns");
 	Check("PathLookupUs", TimeLookups(count, [&] (uint32 I) { return view->FindByPath(paths[I]).has_value(); }) / 1000.0,
-		SBudget { 0.5, -1.0, 0.34, 0.46 }, "us");
+		SBudget { 0.5, -1.0, 0.6, 0.6 }, "us");
 
 	// Transitive referencers of the most used texture: its materials, and the models that use those.
 	const SRecordId texture = view->FindByPath(TexturePath(0u)).value_or(SRecordId {});
@@ -622,9 +623,17 @@ void MeasurePrimaryAndRowLookups (uint32 Assets, uint32 Rows, const SBudget& Pri
 }
 }
 
+// The lookups' guards, here and in the two 10k store tests: twice what an unpinned run takes alone with the usual desktop
+// running (2026-11-10, 9950X3D, RAM at 3600, 6 runs per placement), as twice the median of the slower half of the unpinned
+// and CCD1 runs - verify's unpinned Core-Test mostly lands on CCD1, whose L3 the desktop's programs share. AssetId64
+// depends on the process, not the die: 24.7-35.6 ns at 8150 in Development and 18.2-26.5 in Release (guards 52 and 44 ns),
+// 19.0-31.0 and 14.0-21.2 ns at 10k (46 and 34); whole Development Core-Test runs had read up to 37.7 ns at 8150 and 30.2
+// at 10k, over M3's guards from the i7 (36 / 24 and 30 / 20 ns). The path lookup depends on the die: about 0.1 us on CCD0
+// in either build, but up to 0.42 us at 12250 and 0.39 at 10k unpinned or on CCD1, and 0.52 us at 12250 under load; so
+// one guard serves both builds, 0.7 us here and 0.6 at 10k. Smaller slowdowns are the nightly's relative check's.
 TEST(RegistryBenchmarkTest, TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest)
 {
-	MeasureLookupsAtFullLoad({ FixtureSize(8150u), FixtureSize(12250u) }, SBudget { 50.0, -1.0, 60.0, 75.0 }, SBudget { 50.0, -1.0, 24.0, 36.0 }, SBudget { 0.5, -1.0, 0.38, 0.46 });
+	MeasureLookupsAtFullLoad({ FixtureSize(8150u), FixtureSize(12250u) }, SBudget { 50.0, -1.0, 60.0, 75.0 }, SBudget { 50.0, -1.0, 44.0, 52.0 }, SBudget { 0.5, -1.0, 0.7, 0.7 });
 	MeasurePrimaryAndRowLookups(FixtureSize(10000u), FixtureSize(50000u), SBudget { 0.5, -1.0, 0.3, 0.45 }, SBudget { 0.5, -1.0, 0.3, 0.45 });
 }
 
@@ -646,8 +655,9 @@ TEST(RegistryBenchmarkTest, TheStoreMeetsItsBudgetsAt10kGeneratedAssets)
 	budgets.NewFileCommit = SBudget { 2.0, -1.0, 0.75, 0.75 };
 	budgets.RenumberCommit = SBudget { 2.0, -1.0, 2.0, 2.0 };
 	budgets.GuidLookup = SBudget { 50.0, -1.0, 55.0, 60.0 };
-	budgets.AssetId64Lookup = SBudget { 50.0, -1.0, 20.0, 30.0 };
-	budgets.PathLookup = SBudget { 0.5, -1.0, 0.34, 0.46 };
+	// The AssetId64 and path guards: see TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest.
+	budgets.AssetId64Lookup = SBudget { 50.0, -1.0, 34.0, 46.0 };
+	budgets.PathLookup = SBudget { 0.5, -1.0, 0.6, 0.6 };
 	budgets.ResidentMemory = SBudget { 15.0, -1.0, 13.0, 13.0 };
 	MeasureStoreAtScale(FixtureSize(10000u), 0u, budgets);
 }

@@ -327,9 +327,18 @@ TEST_F(SnapshotTest, SnapshotAndJournalMeetTheirBudgetsAt10kAssets)
 	// The load's proposed revision, 22 ms (accepted 2026-11-07): 14.8-19.1 ms alone on the 9950X3D (Release, RAM at 3600,
 	// either die), but 16.4-21.8 ms inside verify --nightly's registry step, where three of four runs missed 20 ms while
 	// the same process's later loads took 16.9-17.2 ms. M3 measured 15.6-18.6 ms on the i7: the margin was always thin.
+	//
+	// The guards are twice what an unpinned run takes alone with the usual desktop running (2026-11-10, 9950X3D, 6 runs
+	// per placement): such a process mostly lands on CCD1, whose L3 the desktop's programs share, and there the write and
+	// the load run in one of two modes. The write took 7.6-12.7 ms on CCD0 and 8.8-17.7 ms unpinned or on CCD1 in
+	// Development (Release 7.1-10.8 and 12.0-18.8 ms), the load 20.3-35.0 and 20.2-37.7 ms (Release 17.6-20.8 and
+	// 28.4-37.8 ms). Twice the median of the slower half of the unpinned and CCD1 runs: the write 34 ms in Development and
+	// 32 in Release, the load 72 in both. M3's guards from the i7 (the write 15 ms in Development and 14.5 in Release, the
+	// load 40 and 36) failed such runs alone - the write in both builds, the load in Release - and a whole Development
+	// Core-Test run that wrote in 16.7 ms. Smaller slowdowns are the nightly's relative check's.
 	SSnapshotBudgets budgets;
-	budgets.Load = SBudget { 20.0, 22.0, 36.0, 40.0 };
-	budgets.WriteCpu = SBudget { 10.0, -1.0, 14.5, 15.0 };
+	budgets.Load = SBudget { 20.0, 22.0, 72.0, 72.0 };
+	budgets.WriteCpu = SBudget { 10.0, -1.0, 32.0, 34.0 };
 	budgets.WriteTotal = SBudget {};
 	budgets.Append = SBudget { 0.1, -1.0, 0.05, 0.1 };
 	budgets.Restart = SBudget { -1.0, 1.0, 1.5, 2.0 };
