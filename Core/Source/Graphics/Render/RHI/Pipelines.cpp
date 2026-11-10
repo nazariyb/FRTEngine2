@@ -36,7 +36,9 @@ D3D12_STATIC_SAMPLER_DESC MakeSampler (
 	return desc;
 }
 
-ComPtr<ID3D12RootSignature> CreateGlobalRootSignature (ID3D12Device* Device, bool bInputAssembler)
+// The engine's global graphics root signature (Pipelines.h), with the input assembler for the raster programs' vertex
+// buffers (interim until W8, brief 4.13).
+ComPtr<ID3D12RootSignature> CreateGlobalRootSignature (ID3D12Device* Device)
 {
 	D3D12_ROOT_PARAMETER1 params[RootParam_Count] = {};
 
@@ -76,11 +78,8 @@ ComPtr<ID3D12RootSignature> CreateGlobalRootSignature (ID3D12Device* Device, boo
 	desc.Desc_1_1.pParameters = params;
 	desc.Desc_1_1.NumStaticSamplers = static_cast<UINT>(std::size(samplers));
 	desc.Desc_1_1.pStaticSamplers = samplers;
-	desc.Desc_1_1.Flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED;
-	if (bInputAssembler)
-	{
-		desc.Desc_1_1.Flags |= D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
-	}
+	desc.Desc_1_1.Flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED |
+		D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
 
 	ComPtr<ID3DBlob> blob;
 	ComPtr<ID3DBlob> error;
@@ -99,9 +98,39 @@ ComPtr<ID3D12RootSignature> CreateGlobalRootSignature (ID3D12Device* Device, boo
 
 	ComPtr<ID3D12RootSignature> rootSignature;
 	THROW_IF_FAILED(Device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&rootSignature)));
-	SetDebugName(rootSignature.Get(), bInputAssembler ? "GlobalRootSignature(Graphics)" : "GlobalRootSignature(Compute)");
+	SetDebugName(rootSignature.Get(), "GlobalRootSignature(Graphics)");
 	return rootSignature;
 }
+
+// A ray-tracing program's entries in its DXIL library and the names its pipeline exports them under (brief 4.8):
+// ray generation and miss under their own names, closest hit and any hit in the hit group, which nvrhi exports renamed
+// itself. MakeRayTracingPipelineDesc and the shader table name them from here, so the two always agree.
+constexpr const char* kRayGenShader = "RayGen";
+constexpr const char* kMissShader = "Miss";
+constexpr const char* kClosestHitShader = "ClosestHit";
+constexpr const char* kAnyHitShader = "AnyHit";
+constexpr const char* kHitGroup = "HitGroup";
+}
+
+
+nvrhi::rt::PipelineDesc MakeRayTracingPipelineDesc (const SRayTracingPipelineDesc& Desc, nvrhi::IShaderLibrary& Library,
+	const nvrhi::BindingLayoutVector& Layouts)
+{
+	// No local root signature anywhere: nothing has local arguments, so every shader-table record is an identifier.
+	nvrhi::rt::PipelineDesc desc;
+	desc.addShader(nvrhi::rt::PipelineShaderDesc().setExportName(kRayGenShader)
+		.setShader(Library.getShader(kRayGenShader, nvrhi::ShaderType::RayGeneration)).setBindingLayout(nullptr));
+	desc.addShader(nvrhi::rt::PipelineShaderDesc().setExportName(kMissShader)
+		.setShader(Library.getShader(kMissShader, nvrhi::ShaderType::Miss)).setBindingLayout(nullptr));
+	desc.addHitGroup(nvrhi::rt::PipelineHitGroupDesc().setExportName(kHitGroup)
+		.setClosestHitShader(Library.getShader(kClosestHitShader, nvrhi::ShaderType::ClosestHit))
+		.setAnyHitShader(Library.getShader(kAnyHitShader, nvrhi::ShaderType::AnyHit))
+		.setIntersectionShader(nullptr).setBindingLayout(nullptr).setIsProceduralPrimitive(false));
+	desc.globalBindingLayouts = Layouts;
+	desc.setMaxPayloadSize(Desc.MaxPayloadBytes).setMaxAttributeSize(Desc.MaxAttributeBytes)
+		.setMaxRecursionDepth(Desc.MaxRecursionDepth)
+		.setHlslExtensionsUAV(-1).setAllowOpacityMicromaps(false).setAllowClusters(false);
+	return desc;
 }
 
 
@@ -111,8 +140,7 @@ void CPipelineLibrary::Init (CDevice& InDevice, CLiveNvrhiObjects& InLiveObjects
 	Device = &InDevice;
 	LiveObjects = &InLiveObjects;
 	Shaders = &InShaders;
-	ComputeRootSignature = CreateGlobalRootSignature(Device->GetNativeDevice(), false);
-	GraphicsRootSignature = CreateGlobalRootSignature(Device->GetNativeDevice(), true);
+	GraphicsRootSignature = CreateGlobalRootSignature(Device->GetNativeDevice());
 	FileWatcher = Watcher;
 	// One subscription for the whole shader root, where every source and include lives: a file read
 	// from elsewhere gets one for its directory as a build finds it (Watch).
@@ -149,13 +177,23 @@ void CPipelineLibrary::Shutdown ()
 			Device->DeferRelease(program.ComputePipeline.Get());
 			program.ComputePipeline = nullptr;
 		}
+		// A shader table holds its pipeline, so either order releases both.
+		if (program.ShaderTable)
+		{
+			Device->DeferRelease(program.ShaderTable.Get());
+			program.ShaderTable = nullptr;
+		}
+		if (program.RayTracingPipeline)
+		{
+			Device->DeferRelease(program.RayTracingPipeline.Get());
+			program.RayTracingPipeline = nullptr;
+		}
 	}
 	Programs.clear();
 	for (TStringMap<uint32>& byName : ProgramIndex)
 	{
 		byName.clear();
 	}
-	ComputeRootSignature.Reset();
 	GraphicsRootSignature.Reset();
 }
 
@@ -208,6 +246,12 @@ namespace
 	}
 	return true;
 }
+
+[[maybe_unused]] bool SameRayTracing (const SRayTracingPipelineDesc& A, const SRayTracingPipelineDesc& B)
+{
+	return SameShader(A.Library, B.Library) && A.MaxPayloadBytes == B.MaxPayloadBytes &&
+		A.MaxAttributeBytes == B.MaxAttributeBytes && A.MaxRecursionDepth == B.MaxRecursionDepth;
+}
 }
 
 uint32 CPipelineLibrary::FindOrAdd (EKind Kind, FStringView Name, SProgram&& Program)
@@ -217,7 +261,9 @@ uint32 CPipelineLibrary::FindOrAdd (EKind Kind, FStringView Name, SProgram&& Pro
 	{
 		// Same name, different program: two passes picked one name for different shaders.
 		[[maybe_unused]] const SProgram& existing = Programs[it->second];
-		frt_assert(Kind == EKind::Graphics ? SameGraphics(existing.Graphics, Program.Graphics) : SameShader(existing.Shader, Program.Shader));
+		frt_assert(Kind == EKind::Graphics ? SameGraphics(existing.Graphics, Program.Graphics)
+			: Kind == EKind::RayTracing ? SameRayTracing(existing.RayTracing, Program.RayTracing)
+			: SameShader(existing.Shader, Program.Shader));
 		return it->second;
 	}
 
@@ -244,11 +290,11 @@ HPipeline CPipelineLibrary::CreateGraphics (FStringView Name, const SGraphicsPip
 	return static_cast<HPipeline>(FindOrAdd(EKind::Graphics, Name, std::move(program)));
 }
 
-HShaderLibrary CPipelineLibrary::RegisterLibrary (FStringView Name, const SShaderCompileDesc& Desc)
+HPipeline CPipelineLibrary::CreateRayTracing (FStringView Name, const SRayTracingPipelineDesc& Desc)
 {
 	SProgram program;
-	program.Shader = Desc;
-	return static_cast<HShaderLibrary>(FindOrAdd(EKind::Library, Name, std::move(program)));
+	program.RayTracing = Desc;
+	return static_cast<HPipeline>(FindOrAdd(EKind::RayTracing, Name, std::move(program)));
 }
 
 bool CPipelineLibrary::IsReady (HPipeline Handle) const
@@ -264,8 +310,8 @@ bool CPipelineLibrary::IsReady (HPipeline Handle) const
 		return program.ComputePipeline != nullptr;
 	case EKind::Graphics:
 		return program.Pso != nullptr;
-	case EKind::Library:
-		return program.Library.bSuccess;
+	case EKind::RayTracing:
+		return program.ShaderTable != nullptr;
 	}
 	return false;
 }
@@ -292,18 +338,70 @@ ID3D12PipelineState* CPipelineLibrary::Get (HPipeline Handle) const
 	return Programs[Handle].Pso.Get();
 }
 
-const SShaderBinary* CPipelineLibrary::GetLibrary (HShaderLibrary Handle) const
+nvrhi::rt::IShaderTable* CPipelineLibrary::GetShaderTable (HPipeline Handle)
 {
-	if (Handle >= Programs.size() || !Programs[Handle].Library.bSuccess)
+	if (Handle >= Programs.size())
 	{
 		return nullptr;
 	}
-	return &Programs[Handle].Library;
+	SProgram& program = Programs[Handle];
+	frt_assert(program.Kind == EKind::RayTracing);
+	if (program.Version != program.BuiltVersion && program.Library.bSuccess)
+	{
+		// Recorded before the build, so a library whose pipeline fails is tried again only at its next version and
+		// logs once, not every frame.
+		program.BuiltVersion = program.Version;
+		BuildRayTracingPipeline(program);
+	}
+	return program.ShaderTable.Get();
 }
 
-uint32 CPipelineLibrary::GetLibraryVersion (HShaderLibrary Handle) const
+bool CPipelineLibrary::BuildRayTracingPipeline (SProgram& Program)
 {
-	return Handle < Programs.size() ? Programs[Handle].Version : 0u;
+	// The DXIL as cached, byte for byte: nvrhi copies the library without parsing it (d3d12-shader.cpp:224-232).
+	nvrhi::IDevice* nvrhiDevice = Device->GetNvrhi();
+	const nvrhi::ShaderLibraryHandle library = nvrhiDevice->createShaderLibrary(Program.Library.Blob->GetBufferPointer(),
+		Program.Library.Blob->GetBufferSize());
+	// A root signature of its own from the global binding contract, equal to the compute pipelines' in content but not
+	// the object nvrhi caches for them (d3d12-raytracing.cpp:1800). nvrhi names neither it nor the state object.
+	nvrhi::rt::PipelineHandle pipeline;
+	if (library)
+	{
+		pipeline = nvrhiDevice->createRayTracingPipeline(MakeRayTracingPipelineDesc(Program.RayTracing, *library,
+			Device->GetBindings().GetPipelineLayouts()));
+	}
+	// Uncached: the table has no buffer, so nothing of it is ever transitioned. A cached one would commit a CopyDest and
+	// a ShaderResource barrier on its buffer at every rebuild, automatic barriers off or not
+	// (d3d12-raytracing.cpp:2109-2125). One record each, as every TraceRay of the libraries uses record index 0, so a
+	// miss or hit group added anywhere but at index 0 is a failure.
+	nvrhi::rt::ShaderTableHandle table;
+	if (pipeline)
+	{
+		table = pipeline->createShaderTable();
+	}
+	bool bComplete = false;
+	if (table)
+	{
+		table->setRayGenerationShader(kRayGenShader);
+		bComplete = table->addMissShader(kMissShader) == 0 && table->addHitGroup(kHitGroup) == 0;
+	}
+	if (!bComplete)
+	{
+		// The old pipeline and table stay. nvrhi's own line names no program (d3d12-raytracing.cpp:1895), so this one does.
+		Errors.push_back(Program.Name + ": createRayTracingPipeline failed");
+		log::Error("rhi", "error: ray-tracing pipeline {} could not be created", Program.Name);
+		return false;
+	}
+	LiveObjects->Add(pipeline.Get(), "ray-tracing pipeline", Program.Name);
+	LiveObjects->Add(table.Get(), "shader table", Program.Name);
+	// A list that set the old pair holds them until its fence (d3d12-raytracing.cpp:2130, 2157); the queue holds them
+	// until this frame's (N8).
+	Device->DeferRelease(Program.ShaderTable.Get());
+	Device->DeferRelease(Program.RayTracingPipeline.Get());
+	Program.RayTracingPipeline = std::move(pipeline);
+	Program.ShaderTable = std::move(table);
+	log::Info("rhi", "ray-tracing pipeline {} built (library version {})", Program.Name, Program.BuiltVersion);
+	return true;
 }
 
 void CPipelineLibrary::Watch (SProgram& Program, const std::vector<std::filesystem::path>& Dependencies)
@@ -413,9 +511,10 @@ bool CPipelineLibrary::Build (SProgram& Program)
 		file.WriteTime = std::filesystem::last_write_time(file.Path, ec);
 	}
 
-	if (Program.Kind == EKind::Library)
+	if (Program.Kind == EKind::RayTracing)
 	{
-		SShaderBinary binary = Shaders->Compile(Program.Shader);
+		// The library only: GetShaderTable builds the pipeline from it at the next frame that traces, once per version.
+		SShaderBinary binary = Shaders->Compile(Program.RayTracing.Library);
 		Watch(Program, binary.Dependencies);
 		if (!binary.bSuccess)
 		{

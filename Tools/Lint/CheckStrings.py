@@ -99,18 +99,18 @@ GATES = [
       'Core-Test/Assets/ArchiveTest.cpp']),
     # path.string() narrows through the code page: FString::FromPath(Path) instead.
     ('path-string', r'\.(u8|generic_|generic_u8)?w?string\(\)', []),
-    # Wide literals only as direct arguments of a *W call that takes fixed OS protocol text (L"open"), the DXR
-    # export names, _wfopen_s modes, and test inputs.
+    # Wide literals only as direct arguments of a *W call that takes fixed OS protocol text (L"open"), _wfopen_s
+    # modes, and test inputs.
     ('L-literal', r'\bL"',
-     ['PathTracerPrograms.cpp', 'Platform/Platform.cpp', 'Platform/Windows/', 'ToolProcess.cpp', 'ProjectManager.cpp',
-      'TextureManager.cpp', 'Core-Test/Containers/String', 'Core-Test/Unicode/', 'Core-Test/Platform/']),
+     ['Platform/Platform.cpp', 'Platform/Windows/', 'ToolProcess.cpp', 'ProjectManager.cpp', 'TextureManager.cpp',
+      'Core-Test/Containers/String', 'Core-Test/Unicode/', 'Core-Test/Platform/']),
     # UTF-16 buffers belong in frt::platform (Platform/Platform.cpp, its text-file decoding in
     # Platform/TextDecoding.cpp, and the Windows implementations in Platform/Windows/): a new one moves there
     # instead of joining this list.
     ('wchar_t', r'\bwchar_t\b',
      ['Containers/String', 'Containers/WideString', 'Unicode/', 'Platform/Platform.cpp', 'Platform/TextDecoding.cpp',
       'Platform/Windows/',
-      'PathTracerPrograms.cpp', 'Core-Test/Containers/String', 'Core-Test/Unicode/', 'Core-Test/Platform/',
+      'Core-Test/Containers/String', 'Core-Test/Unicode/', 'Core-Test/Platform/',
       'Core-Test/Assets/ArchiveTest.cpp']),
     # The converters and helpers the string types replaced.
     ('old-helpers', r'\benum_::EqualsIgnoreCase|\bToLowerAscii\b|text::(ToLowerCopy|TrimCopy|StripQuotes)|PathToUtf8'

@@ -1568,7 +1568,9 @@ namespace dxr_clusters
     
     rt::PipelineHandle Device::createRayTracingPipeline(const rt::PipelineDesc& desc)
     {
-        RayTracingPipeline* pso = new RayTracingPipeline(m_Context, this);
+        // FRT: ray-tracing pipeline release. The handle owns the new object from here on, so each failure return
+        // below releases it, with the copy of the description and the global root signature it holds by then.
+        RefCountPtr<RayTracingPipeline> pso = RefCountPtr<RayTracingPipeline>::Create(new RayTracingPipeline(m_Context, this));
         pso->desc = desc;
         pso->maxLocalRootParameters = 0;
 
@@ -1931,7 +1933,7 @@ namespace dxr_clusters
             pso->exports[hitGroupDesc.exportName] = RayTracingPipeline::ExportTableEntry{ hitGroupDesc.bindingLayout, pShaderIdentifier };
         }
 
-        return rt::PipelineHandle::Create(pso);
+        return rt::PipelineHandle(std::move(pso)); // FRT: ray-tracing pipeline release: its one reference, moved
     }
 
     void ShaderTable::bake(uint8_t* cpuVA, D3D12_GPU_VIRTUAL_ADDRESS gpuVA, DeviceResources& resources, ShaderTableState& state)

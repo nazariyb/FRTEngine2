@@ -165,15 +165,16 @@ public:
 	void Shutdown ();
 
 	nvrhi::IDevice* GetNvrhi () const { return NvrhiDevice; }
-	// Interim until W8 (brief 4.13): the engine root signatures and graphics PSOs and the path tracer's state objects
-	// still call D3D12. Since W6 compute pipelines are nvrhi's and the radiance cache reads its capability from the caps.
+	// Interim until W8 (brief 4.13): the engine graphics root signature and the graphics PSOs still call D3D12. Since W6
+	// compute pipelines are nvrhi's and the radiance cache reads its capability from the caps, and since W7 the path
+	// tracer's ray-tracing pipelines are nvrhi's too.
 	ID3D12Device5* GetNativeDevice () const { return Device; }
 	// Interim until W10 (brief 4.13, N14): nvrhi's D3D12 device under NvrhiDevice, cached once at Init from
 	// getNativeObject(Nvrhi_D3D12_Device), never a cast of the validation layer's wrapper: its descriptor heaps, for
 	// what still binds them natively and for ImGui's handles.
 	nvrhi::d3d12::IDevice* GetNativeNvrhiDevice () const { return NativeNvrhiDevice; }
 	// Interim until W10: nvrhi's two shader-visible heaps, CBV/SRV/UAV (the bindless table's) then sampler, as
-	// SetDescriptorHeaps takes them. CRenderContext's native adapters, the UI pass and ImGui bind both.
+	// SetDescriptorHeaps takes them. CRenderContext's native graphics adapter, the UI pass and ImGui bind both.
 	void GetNativeShaderVisibleHeaps (ID3D12DescriptorHeap* (&OutHeaps)[2]) const;
 	const SDeviceCaps& GetCaps () const { return Caps; }
 

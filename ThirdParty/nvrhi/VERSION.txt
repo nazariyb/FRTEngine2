@@ -54,14 +54,22 @@ Local changes (grep for FRT: to find every one):
   hex ("ID3D12GraphicsCommandList::Close call failed, HRESULT = 0x80004005"). Nothing else changes:
   a call that succeeds reports nothing, and after a failure the code goes on as before, with no
   early return and no exception.
+- Ray-tracing pipeline release (nvrhi port, wave W7's checkpoint 0; marked "FRT: ray-tracing
+  pipeline release"): src/d3d12/d3d12-raytracing.cpp createRayTracingPipeline holds the object it
+  creates in a RefCountPtr from its new and returns that handle, so each of its six failure returns
+  (the two around the HLSL extension slot, CreateStateObject, the pipeline info interface, a shader's
+  and a hit group's identifier) releases the object, with the copy of the description it holds (the
+  binding layouts, the shader library entries) and its global root signature (the layouts again),
+  where it leaked them before. The success path keeps every reference count: the handle returned
+  holds the object's one reference, as Create gave it before.
 - Barrier observer, interim (marked "FRT: barrier observer"; the port's W11 removes it, so it has no
   upstream draft): include/nvrhi/d3d12.h DeviceDesc::barrierObserver and barrierObserverContext,
   copied into the device context (src/d3d12/d3d12-backend.h, d3d12-device.cpp); the legacy
   commitBarriers (src/d3d12/d3d12-state-tracking.cpp) calls it right before ResourceBarrier with the
   same array. Null by default.
 
-Upstream pull request drafts for the guards, compaction, UTF-8 names, setPermanentBufferState and the
-command list HRESULTs are kept outside the repository, in Local/Design/RHI/Port/UpstreamPRs.
-Tools/NvrhiSpike checks every patch on the GPU (PatchChecks.cpp, CompactionCheck.cpp,
-CommandListResultCheck.cpp, and VulkanBackend.cpp for compactedSize on Vulkan): run it after any
-change here.
+Upstream pull request drafts for the guards, compaction, UTF-8 names, setPermanentBufferState, the
+command list HRESULTs and the ray-tracing pipeline release are kept outside the repository, in
+Local/Design/RHI/Port/UpstreamPRs. Tools/NvrhiSpike checks every patch on the GPU (PatchChecks.cpp,
+CompactionCheck.cpp, CommandListResultCheck.cpp, RayTracingPipelineCheck.cpp, and VulkanBackend.cpp
+for compactedSize on Vulkan): run it after any change here.

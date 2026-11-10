@@ -7,6 +7,8 @@
 // - BLAS compaction without RTXMU, against the engine's native build, and the misuses it refuses
 //   (CompactionCheck.cpp);
 // - with FRT_GBV=1, which wrong resource states GPU-based validation reports (GbvCheck.cpp, risk R21).
+// Later waves added the checks of their patches: the command list HRESULTs (CommandListResultCheck.cpp, W2) and the
+// release of a ray-tracing pipeline nvrhi fails to create (RayTracingPipelineCheck.cpp, W7).
 // They run in the D3D12 legacy-barrier pass: the port keeps enhanced barriers off (decision Q1), and the
 // observer sees legacy barriers only. The enhanced pass only checks that the observer stays silent there.
 #include "PatchChecks.h"
@@ -623,5 +625,6 @@ void RunPatchChecks (nvrhi::IDevice* Device, const std::filesystem::path& Shader
 	TestCompactionControls(Device, Report);
 	TestGbvCoverage(Device, ShaderDir, Report);
 	TestCommandListResults(Device, Report);
+	TestRayTracingPipelineRelease(Device, ShaderDir, Report);
 }
 }

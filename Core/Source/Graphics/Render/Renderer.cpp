@@ -19,7 +19,6 @@
 #include "Graphics/Render/Passes/Denoiser.h"
 #include "Graphics/Render/Passes/FrameCapture.h"
 #include "Graphics/Render/Passes/PathTracer.h"
-#include "Graphics/Render/Passes/PathTracerPrograms.h"
 #include "Graphics/Render/Passes/PostProcess.h"
 #include "Graphics/Render/Passes/RasterPreview.h"
 #include "Graphics/Render/Passes/Upscaler.h"
@@ -236,8 +235,11 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 	Scene = std::make_unique<CGpuScene>();
 	// Its acceleration structures join the backend's guard, as every nvrhi object does.
 	Scene->Initialize(Rhi, Backend->GetLiveObjects(), Pipelines, WorkerPool);
-	PathTracerPrograms = std::make_unique<CPathTracerPrograms>();
-	PathTracerPrograms->Initialize(Rhi, Pipelines);
+	// The path tracer's programs, compiled here in their order; every view's CPathTracer gets the same handles back from
+	// the library's dedupe. PrepareScene builds the two ray-tracing pipelines in the first frame a view traces.
+	const SPathTracerPrograms pathTracerPrograms = CPathTracer::RegisterPrograms(Pipelines, caps);
+	PathTracerBase = pathTracerPrograms.Base;
+	PathTracerSer = pathTracerPrograms.Ser;
 	ReferenceResampler = CreateUpscaler(EUpscalerKind::None);
 	ReferenceResampler->Initialize(Rhi, Pipelines);
 	Capture = std::make_unique<CFrameCapture>();
@@ -257,7 +259,6 @@ CRenderer::~CRenderer ()
 	Views.clear();
 	if (Capture) { Capture->Shutdown(); }
 	if (ReferenceResampler) { ReferenceResampler->Shutdown(Rhi); }
-	if (PathTracerPrograms) { PathTracerPrograms->Shutdown(); }
 	if (Scene) { Scene->Shutdown(); }
 	FlushCommandQueue();
 	GpuProfiler.Shutdown();
@@ -394,10 +395,14 @@ void CRenderer::FlushCommandQueue ()
 
 bool CRenderer::CanTrace () const
 {
-	return Rhi.GetCaps().RaytracingTier >= D3D12_RAYTRACING_TIER_1_1;
+	return Rhi.GetCaps().CanTrace();
 }
 
-bool CRenderer::IsRaytracingReady () const { return CanTrace() && PathTracerPrograms && PathTracerPrograms->IsReady(); }
+// Base or SER has a shader table: PrepareScene built one in a frame a view traced, and a failed rebuild keeps it.
+bool CRenderer::IsRaytracingReady () const
+{
+	return CanTrace() && (Pipelines.IsReady(PathTracerBase) || Pipelines.IsReady(PathTracerSer));
+}
 
 bool CRenderer::IsTracing (const CRenderView& View) const
 {
@@ -460,7 +465,7 @@ void CRenderer::BeginRecording ()
 	ID3D12GraphicsCommandList* native = FrameList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
 	THROW_IF_FAILED(native->QueryInterface(IID_PPV_ARGS(&NativeCommandList)));
 	// nvrhi's D3D12 list interface, through the native-object route its validation layer forwards (N14), after every
-	// open(), the trim's new list's included: the native adapters' getBufferGpuVA (interim until W10).
+	// open(), the trim's new list's included: the native graphics adapter's getBufferGpuVA (interim until W10).
 	NativeNvrhiCommandList = FrameList->getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_CommandList);
 	frt_assert(NativeNvrhiCommandList);
 	bNativeDirty = false;
@@ -498,10 +503,10 @@ void CRenderView::RequestCapture (const std::filesystem::path& Path, bool bHdr)
 CRenderView* CRenderer::CreateView (const SRenderViewDesc& Desc)
 {
 	// Pass instances are cheap to create: CPipelineLibrary hands every instance after the first
-	// the already compiled programs, and the path tracer's state objects are shared.
+	// the already compiled programs, and the path tracer's ray-tracing pipelines are shared.
 	std::unique_ptr<CRenderView> view(new CRenderView(Desc));
 	view->PathTracer = std::make_unique<CPathTracer>();
-	view->PathTracer->Initialize(Rhi, Pipelines, *PathTracerPrograms);
+	view->PathTracer->Initialize(Rhi, Pipelines);
 	view->Denoiser = std::make_unique<CDenoiser>();
 	view->Denoiser->Initialize(Rhi, Pipelines);
 	view->Upscaler = CreateUpscaler(Profile.Upscaler);
@@ -797,12 +802,18 @@ void CRenderer::PrepareScene ()
 		}
 	}
 
-	// Before any view traces: builds the state objects on first use and after a hot reload.
+	// Before any view traces: the path tracer's ray-tracing pipelines and their shader tables, Base, then SER where the
+	// device has it, built in the first frame a view traces and again after a hot reload of their library
+	// (CPipelineLibrary::GetShaderTable). Building records nothing on the frame list.
 	const bool bAnyTracing = std::any_of(Views.begin(), Views.end(),
 		[] (const std::unique_ptr<CRenderView>& v) { return v->GetRenderMode() == ERenderMode::Raytracing; });
 	if (CanTrace() && bAnyTracing)
 	{
-		PathTracerPrograms->Update(FrameList.Get());
+		Pipelines.GetShaderTable(PathTracerBase);
+		if (PathTracerSer != rhi::InvalidPipelineHandle)
+		{
+			Pipelines.GetShaderTable(PathTracerSer);
+		}
 	}
 }
 
@@ -862,9 +873,9 @@ void CRenderer::RenderView (CRenderView& View, const SCameraView& Camera)
 		View.AccumulatedSamples = (View.AccumulationFrames + 1u) * (std::max)(View.PathTracer->Settings.SamplesPerPixel, 1u);
 	}
 	context.SetFrameConstants(View.FrameConstants);
-	// t0: the TLAS this frame's PrepareScene built and returned home, bound by the view's compute sets as a table
-	// descriptor at its data buffer's address, and as root SRV t0 at that address by the native adapters (interim until
-	// W7 and W8; d3d12-raytracing.cpp:477-484).
+	// t0: the TLAS this frame's PrepareScene built and returned home, bound by the view's compute sets, which ray tracing
+	// binds too, as a table descriptor at its data buffer's address, and as root SRV t0 at that address by the native
+	// graphics adapter (interim until W8; d3d12-raytracing.cpp:477-484).
 	context.SceneTlas = Scene->GetTlas();
 
 	const bool bResetHistory = View.bForceReset || !View.bHasPrevFrame || View.PrevMode != Profile.Frame.Mode || View.PrevRenderMode != View.GetRenderMode();

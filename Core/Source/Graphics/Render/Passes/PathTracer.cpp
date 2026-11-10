@@ -7,6 +7,7 @@
 
 #include "imgui.h"
 
+#include "Log/Log.h"
 #include "Profiler/Profiler.h"
 
 
@@ -27,10 +28,56 @@ nvrhi::TextureDesc MakeTarget (uint32 Width, uint32 Height, nvrhi::Format Format
 }
 
 
-void CPathTracer::Initialize (rhi::CDevice& InDevice, rhi::CPipelineLibrary& InPipelines, const CPathTracerPrograms& InPrograms)
+rhi::SRayTracingPipelineDesc CPathTracer::MakeRayTracingDesc (bool bSer)
+{
+	rhi::SRayTracingPipelineDesc desc;
+	if (!bSer)
+	{
+		desc.Library = MakeShaderDesc("PathTracing/PathTracer.hlsl", "", "lib_6_8", { { "FRT_SER", "0" } });
+	}
+	else
+	{
+		desc.Library = MakeShaderDesc("PathTracing/PathTracer.hlsl", "", "lib_6_9", { { "FRT_SER", "1" } });
+		// With payload access qualifiers the lib_6_9 state object never makes closest-hit writes
+		// visible to the caller (plain TraceRay returns the caller's initial payload; observed on
+		// RTX 40 / Agility 1.619). The payload is tiny, so qualifiers buy nothing here anyway.
+		desc.Library.ExtraArguments.push_back("-disable-payload-qualifiers");
+		desc.Library.ExtraArguments.push_back("-Wno-payload-access-qualifier"); // the [raypayload] annotations are intentionally ignored here
+	}
+	// SHitPayload (PathTracer.hlsl) is 28 bytes: the instance, geometry and primitive indices, the barycentrics and the
+	// hit distance out, the any-hit salt in. The attributes are a triangle's barycentrics. Every bounce is traced from
+	// ray generation: recursion depth 1; shadow rays are inline.
+	desc.MaxPayloadBytes = 32u;
+	desc.MaxAttributeBytes = 8u;
+	desc.MaxRecursionDepth = 1u;
+	return desc;
+}
+
+rhi::SShaderCompileDesc CPathTracer::MakeRemodulateDesc ()
+{
+	return MakeShaderDesc("PathTracing/Remodulate.hlsl", "main", "cs_6_6");
+}
+
+SPathTracerPrograms CPathTracer::RegisterPrograms (rhi::CPipelineLibrary& Pipelines, const rhi::SDeviceCaps& Caps)
+{
+	SPathTracerPrograms programs;
+	programs.Base = Pipelines.CreateRayTracing("PathTracer", MakeRayTracingDesc(false));
+	// SER needs SM 6.9 and ray tracing tier 1.2 (the backend's cap): HitObject and MaybeReorderThread.
+	if (Caps.bShaderExecutionReordering)
+	{
+		programs.Ser = Pipelines.CreateRayTracing("PathTracer(SER)", MakeRayTracingDesc(true));
+	}
+	programs.Remodulate = Pipelines.CreateCompute("PathTracer_Remodulate", MakeRemodulateDesc());
+	return programs;
+}
+
+void CPathTracer::Initialize (rhi::CDevice& InDevice, rhi::CPipelineLibrary& InPipelines)
 {
 	Device = &InDevice;
-	Programs = &InPrograms;
+	Pipelines = &InPipelines;
+	// The renderer registered the programs at its start-up: CPipelineLibrary's dedupe by name hands back its handles,
+	// and nothing is compiled again.
+	Programs = RegisterPrograms(InPipelines, InDevice.GetCaps());
 	RadianceCache.Initialize(InDevice, InPipelines);
 }
 
@@ -80,20 +127,35 @@ void CPathTracer::Resize (uint32 InWidth, uint32 InHeight)
 	Targets.Debug = Device->CreateTexture(MakeTarget(Width, Height, nvrhi::Format::RGBA16_FLOAT, "PT_Debug"));
 }
 
-bool CPathTracer::IsReady () const
+bool CPathTracer::IsSerAvailable () const
 {
-	return Programs && Programs->IsReady();
+	return Pipelines && Pipelines->IsReady(Programs.Ser);
 }
 
 bool CPathTracer::IsSerActive () const
 {
-	return Settings.bShaderExecutionReordering && Programs && Programs->IsSerAvailable();
+	return Settings.bShaderExecutionReordering && IsSerAvailable();
+}
+
+rhi::HPipeline CPathTracer::SelectPipeline (bool bWantSer) const
+{
+	if (!Pipelines)
+	{
+		return rhi::InvalidPipelineHandle;
+	}
+	if (bWantSer && Pipelines->IsReady(Programs.Ser))
+	{
+		return Programs.Ser;
+	}
+	return Pipelines->IsReady(Programs.Base) ? Programs.Base : rhi::InvalidPipelineHandle;
 }
 
 void CPathTracer::Dispatch (CRenderContext& Context, bool bReference, bool bAccumulate)
 {
-	const CPathTracerPrograms::SVariant* variant = Programs ? Programs->Select(Settings.bShaderExecutionReordering) : nullptr;
-	if (!variant || !Targets.Diffuse.IsValid())
+	// Chosen before the constants are filled: SER when wanted and built, else Base, so a failed SER build falls back to
+	// Base (its build logged an error); with neither built nothing is recorded, the radiance cache's work included.
+	const rhi::HPipeline pipeline = SelectPipeline(Settings.bShaderExecutionReordering);
+	if (pipeline == rhi::InvalidPipelineHandle || !Targets.Diffuse.IsValid())
 	{
 		return;
 	}
@@ -108,7 +170,9 @@ void CPathTracer::Dispatch (CRenderContext& Context, bool bReference, bool bAccu
 	c.MinRoughness = Settings.MinRoughness;
 	c.DebugMode = Settings.DebugMode;
 	c.Flags = 0u;
-	if (variant->bReorder) { c.Flags |= gpu::PathFlag_Reorder; }
+	// From the pipeline bound: only the SER build's DXIL reorders, and Base's with the flag would send the bounces down
+	// plain TraceRay.
+	if (pipeline == Programs.Ser) { c.Flags |= gpu::PathFlag_Reorder; }
 	if (!bReference) { c.Flags |= gpu::PathFlag_SplitLobes; }
 	if (Settings.bPortalPreFilter) { c.Flags |= gpu::PathFlag_PortalPreFilter; }
 	if (Settings.bPathRegularization && !bReference) { c.Flags |= gpu::PathFlag_Regularize; }
@@ -156,19 +220,28 @@ void CPathTracer::Dispatch (CRenderContext& Context, bool bReference, bool bAccu
 		RadianceCache.MarkIdle();
 	}
 	Context.PushPassConstants(c);
-	// The DispatchRays island (interim until W7, brief 4.7): the engine compute root signature, the state object's
-	// global one, with b2 at the version just written. After the push, as a native root CBV never follows a later
-	// write; after the radiance cache's dispatches, which leave nvrhi's root signature bound.
-	Context.BindComputeRootNative();
-
+	// The ray-tracing state binds the compute set, so b2 at its latest version, which dispatchRays re-points at any later
+	// write (d3d12-raytracing.cpp:2175): the push may come before the state set or after it.
+	if (Context.SetRayTracingState(pipeline))
 	{
-		// Scope name kept for the profiling pipeline (MetricsAggregator reads "RT_Dispatch").
-		FRT_GPU_SCOPE(Context.CommandList, "RT_Dispatch");
-		D3D12_DISPATCH_RAYS_DESC desc = variant->DispatchTemplate;
-		desc.Width = Width;
-		desc.Height = Height;
-		Context.Native()->SetPipelineState1(variant->StateObject.Get());
-		Context.Native()->DispatchRays(&desc);
+		// The bound line, when the pipeline or the bounce mode differs from this view's last one. The bounces trace
+		// through TraceRay (HitObject's under SER) unless they are inline and not reordered (PathTracer.hlsl's
+		// TraceScene). Camera rays follow the inline flag but are never reordered, so under SER with inline bounces on
+		// they stay inline.
+		const bool bTraceRayBounces = (c.Flags & gpu::PathFlag_InlineBounces) == 0u || (c.Flags & gpu::PathFlag_Reorder) != 0u;
+		if (pipeline != LoggedPipeline || bTraceRayBounces != bLoggedTraceRayBounces)
+		{
+			LoggedPipeline = pipeline;
+			bLoggedTraceRayBounces = bTraceRayBounces;
+			log::Info("rhi", "path tracer: {} pipeline bound, {} bounces", pipeline == Programs.Ser ? "SER" : "Base",
+				bTraceRayBounces ? "TraceRay" : "inline");
+		}
+		{
+			// Scope name kept for the profiling pipeline (MetricsAggregator reads "RT_Dispatch"). It brackets the
+			// dispatch alone: the root signature, the pipeline and the bindings were set above.
+			FRT_GPU_SCOPE(Context.CommandList, "RT_Dispatch");
+			Context.CommandList->dispatchRays(nvrhi::rt::DispatchRaysArguments().setWidth(Width).setHeight(Height));
+		}
 	}
 
 	for (rhi::SGpuTexture* t : { &Targets.Diffuse, &Targets.Specular, &Targets.NormalRoughness, &Targets.ViewZ,
@@ -195,7 +268,7 @@ void CPathTracer::Remodulate (CRenderContext& Context, rhi::SGpuTexture& Diffuse
 		Targets.Emission.Srv, Output.Uav, Width, Height };
 	Context.SetRootConstants(constants, 8u);
 	// Dispatch flushes the transitions above, at the point the explicit flush did: no request comes between.
-	Context.Dispatch2D(Programs->GetRemodulatePipeline(), Width, Height);
+	Context.Dispatch2D(Programs.Remodulate, Width, Height);
 	Context.Barriers.Transition(Output, read);
 	Context.FlushBarriers();
 }
@@ -219,7 +292,7 @@ void CPathTracer::DrawSettingsUi (SPathTracerSettings& Edit, SRadianceCacheSetti
 	ImGui::Checkbox("Portal-guided sky sampling", &Edit.bPortalGuiding);
 	ImGui::Checkbox("Legacy portal pre-filter", &Edit.bPortalPreFilter);
 	ImGui::Checkbox("Primary surface replacement (mirrors)", &Edit.bPrimarySurfaceReplacement);
-	const bool bSerAvailable = Programs && Programs->IsSerAvailable();
+	const bool bSerAvailable = IsSerAvailable();
 	ImGui::BeginDisabled(!bSerAvailable);
 	ImGui::Checkbox("Shader execution reordering", &Edit.bShaderExecutionReordering);
 	ImGui::EndDisabled();

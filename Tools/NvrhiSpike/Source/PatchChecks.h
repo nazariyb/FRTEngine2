@@ -1,5 +1,5 @@
 // Shared by the checks of nvrhi's FRT: patches (PatchChecks.cpp, CompactionCheck.cpp, GbvCheck.cpp,
-// CommandListResultCheck.cpp).
+// CommandListResultCheck.cpp, RayTracingPipelineCheck.cpp).
 #pragma once
 
 #include "Spike.h"
@@ -20,4 +20,9 @@ void TestGbvCoverage (nvrhi::IDevice* Device, const std::filesystem::path& Shade
 // The command list HRESULTs nvrhi reports (W2 checkpoint 0): a failed Close and a failed Reset of a pooled allocator and
 // list, provoked natively, each reported as one error naming the call, on devices of their own (CommandListResultCheck.cpp).
 void TestCommandListResults (nvrhi::IDevice* Device, CReport& Report);
+
+// createRayTracingPipeline releases a pipeline it fails to create (W7 checkpoint 0): a hit group naming an any-hit export
+// the library lacks fails with one error, and the global layout's reference count is the same after the call as before,
+// on devices of their own (RayTracingPipelineCheck.cpp).
+void TestRayTracingPipelineRelease (nvrhi::IDevice* Device, const std::filesystem::path& ShaderDir, CReport& Report);
 }

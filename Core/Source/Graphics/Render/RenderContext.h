@@ -33,12 +33,14 @@ struct SRootConstantShadows
  *     version every later dispatch of the list binds, until the next write;
  *   - SetRootConstants writes b0, the frame's compute shadow, which Dispatch pushes whole;
  *   - Barriers collects transitions; Dispatch flushes it, then sets nvrhi's compute state (the pipeline, the global set
- *     of the scene's TLAS, the bindless table) and dispatches.
+ *     of the scene's TLAS, the bindless table) and dispatches;
+ *   - SetRayTracingState flushes it too and sets a ray-tracing program's state on the same compute set and table, for
+ *     the pass's own dispatchRays.
  * Resource states are tracked on the SGpuTexture / SGpuBuffer objects themselves.
  *
  * CommandList is nvrhi's frame list, which the RHI's functions take. Code that still records D3D12 reaches the D3D12
- * list under it through Native() until the waves that port it (brief N10), and the graphics islands and DispatchRays
- * bind the engine root signatures through the native adapters below (interim until W8 and W7).
+ * list under it through Native() until the waves that port it (brief N10), and the graphics islands bind the engine
+ * graphics root signature through the native graphics adapter below (interim until W8).
  */
 class FRT_CORE_API CRenderContext
 {
@@ -51,7 +53,7 @@ public:
 	ID3D12GraphicsCommandList4* NativeCommandList = nullptr;
 	bool* bNativeDirty = nullptr;
 	// Interim until W10 (brief 4.13, N14): the frame list's nvrhi::d3d12::ICommandList, fetched by CRenderer after every
-	// open(), for the volatile buffers' current addresses (getBufferGpuVA) that the native adapters bind.
+	// open(), for the volatile buffers' current addresses (getBufferGpuVA) that the native graphics adapter binds.
 	nvrhi::d3d12::ICommandList* NativeNvrhiCommandList = nullptr;
 	SRootConstantShadows* RootConstants = nullptr;   // the frame's, CRenderer's
 	const gpu::SFrameConstants* Frame = nullptr;
@@ -63,8 +65,9 @@ public:
 
 	// The frame list's D3D12 list, for recording D3D12 (interim until W8, brief N10). It marks the frame
 	// native-dirty: nvrhi's cached state no longer describes the list, so the next nvrhi state set clears
-	// the list's state first (Dispatch). A native island after an nvrhi state set calls this, or an adapter,
-	// before its first native call, as the flag is set here and not where its pointer is used.
+	// the list's state first (Dispatch, SetRayTracingState). A native island after an nvrhi state set calls
+	// this, or an adapter, before its first native call, as the flag is set here and not where its pointer
+	// is used.
 	ID3D12GraphicsCommandList4* Native ()
 	{
 		if (bNativeDirty)
@@ -105,6 +108,13 @@ public:
 		Dispatch(Pipeline, rhi::DivideRoundUp(Width, GroupSize), rhi::DivideRoundUp(Height, GroupSize), 1u);
 	}
 
+	// Flushes the barriers and sets the ray-tracing program's state for the caller's dispatchRays (brief 2.8): its shader
+	// table, which holds its pipeline, with the global compute set of the scene's TLAS (ray tracing binds as compute: b1,
+	// b2, the samplers and t0) and the bindless table; then the compute b0 shadow. False, recording nothing, when the
+	// program has no shader table: an invalid handle, or no build of it succeeded yet (CPipelineLibrary::GetShaderTable).
+	// b1 and b2 written after it still reach the dispatch, which binds their latest versions.
+	bool SetRayTracingState (rhi::HPipeline Pipeline);
+
 	// The native graphics adapter (interim until W8, brief 4.13), for the graphics islands, which keep the engine
 	// graphics root signature and native PSOs. BindGraphicsNative: Native(), nvrhi's two heaps, the engine graphics root
 	// signature, b1 and b2 at the volatile buffers' current versions (getBufferGpuVA) and root SRV t0 at the scene TLAS.
@@ -118,12 +128,6 @@ public:
 		PushGraphicsPassConstantsNative(&Constants, static_cast<uint32>(sizeof(T)));
 	}
 	void PushGraphicsPassConstantsNative (const void* Data, uint32 Size);
-
-	// The native DispatchRays adapter (interim until W7, brief 4.13): Native(), nvrhi's two heaps, the engine compute
-	// root signature (the state object's global root signature), the 16 constants of the compute shadow, b1 and b2 at
-	// the volatile buffers' current versions and root SRV t0 at the scene TLAS. Called after the path tracer's push and
-	// right before DispatchRays: a later write would not move the root CBV it binds.
-	void BindComputeRootNative ();
 };
 
 // Shader source path helper: "PathTracing/PathTracer.hlsl" -> <repo>/Core/Content/Shaders/...

@@ -39,7 +39,6 @@ class CFileWatcherService;
 namespace frt::graphics
 {
 class CGpuScene;
-class CPathTracerPrograms;
 class IUpscaler;
 class CFrameCapture;
 
@@ -188,7 +187,7 @@ private:
 	ComPtr<ID3D12GraphicsCommandList4> NativeCommandList;
 	// Interim until W10 (brief 4.13, N14): the frame list's nvrhi::d3d12::ICommandList while it records, fetched after
 	// every open() through getNativeObject (which nvrhi's validation layer forwards, never a cast), for the volatile
-	// buffers' addresses the native adapters bind (CRenderContext). Null between frames.
+	// buffers' addresses the native graphics adapter binds (CRenderContext). Null between frames.
 	nvrhi::d3d12::ICommandList* NativeNvrhiCommandList = nullptr;
 	// The frame list's b0 shadows (brief 2.7): zeroed after every open(), shared by the frame's contexts.
 	SRootConstantShadows RootConstants;
@@ -196,8 +195,8 @@ private:
 	// replaces the frame list then, if its upload pool has grown beyond 256 MiB.
 	uint32 StreamingIdleFrames = 0u;
 	// D3D12 was recorded on the frame list since it was opened, or since the last nvrhi state set, so nvrhi's
-	// cached state no longer describes it: the next nvrhi state set (CRenderContext::Dispatch) clears the
-	// list's state first (interim until W8).
+	// cached state no longer describes it: the next nvrhi state set (CRenderContext::Dispatch or
+	// SetRayTracingState) clears the list's state first (interim until W8).
 	bool bNativeDirty = false;
 
 	// The back buffers' RTVs in the engine's RTV heap (index + 1; 0 for none), for what still draws natively until W8.
@@ -230,7 +229,10 @@ private:
 	uint32 RayCounterUav = rhi::InvalidDescriptorIndex;
 
 	std::unique_ptr<CGpuScene> Scene;
-	std::unique_ptr<CPathTracerPrograms> PathTracerPrograms;   // shared by every view's CPathTracer
+	// The path tracer's two ray-tracing programs (CPathTracer::RegisterPrograms; Ser is InvalidPipelineHandle without
+	// SER). A view traces once either has a shader table (IsRaytracingReady); PrepareScene builds them.
+	rhi::HPipeline PathTracerBase = rhi::InvalidPipelineHandle;
+	rhi::HPipeline PathTracerSer = rhi::InvalidPipelineHandle;
 	std::unique_ptr<IUpscaler> ReferenceResampler;             // reference mode: plain resample (stateless)
 	std::unique_ptr<CFrameCapture> Capture;
 
