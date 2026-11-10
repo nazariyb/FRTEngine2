@@ -592,10 +592,13 @@ TEST_F(BuildStateTest, IndexLoadAndAppendStayWithinTheirBudgets)
 	RecordProperty("AppendMicroseconds", FString::Format("{:.2f}", appendUs).CStr());
 	RecordProperty("IndexLoadMilliseconds", FString::Format("{:.2f}", loadMs).CStr());
 	RecordProperty("FileBytes", static_cast<int>(std::filesystem::file_size(LogPath)));
-	if (bOptimized && bench::IsPerfJudged())
+	if constexpr (bOptimized)
 	{
-		EXPECT_LE(appendUs, 20.0 * slack) << (bStrict ? "the budget" : "twice the budget");
-		EXPECT_LE(loadMs, 50.0 * slack) << (bStrict ? "the budget" : "twice the budget");
+		if (bench::IsPerfJudged())
+		{
+			EXPECT_LE(appendUs, 20.0 * slack) << (bStrict ? "the budget" : "twice the budget");
+			EXPECT_LE(loadMs, 50.0 * slack) << (bStrict ? "the budget" : "twice the budget");
+		}
 	}
 }
 

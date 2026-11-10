@@ -329,8 +329,11 @@ TEST(RulesScan, AFolderRuleEditReevaluatesAThousandFilesWithinTheBudget)
 	RecordProperty("FolderEditWithProvenanceMilliseconds", FString::Format("{:.3f}", bestWithProvenance).CStr());
 	bench::ReportFigure("rules", "FolderRuleReevaluate1kMs", best, "ms", bench::SBudget { 2.0, -1.0, 4.0, 4.0 }, true);
 	bench::ReportFigure("rules", "FolderRuleReevaluate1kProvenanceMs", bestWithProvenance, "ms", bench::SBudget {}, false);
-	if (bOptimized && bench::IsPerfJudged())
+	if constexpr (bOptimized)
 	{
-		EXPECT_LE(best, 2.0 * slack) << (bStrict ? "the budget" : "twice the budget");
+		if (bench::IsPerfJudged())
+		{
+			EXPECT_LE(best, 2.0 * slack) << (bStrict ? "the budget" : "twice the budget");
+		}
 	}
 }

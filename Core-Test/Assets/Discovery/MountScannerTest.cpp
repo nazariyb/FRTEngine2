@@ -1250,8 +1250,11 @@ TEST(MountScannerTest, AWarmScanOf20kFilesStaysWithinItsBudget)
 	RecordProperty("Files", static_cast<int>(FolderCount * FilesPerFolder));
 	RecordProperty("WarmScanMilliseconds", FString::Format("{:.2f}", best).CStr());
 	bench::ReportFigure("mount", "WarmScan20kFilesMs", best, "ms", bench::SBudget { 60.0, -1.0, 120.0, 120.0 }, true);
-	if (bOptimized && bench::IsPerfJudged())
+	if constexpr (bOptimized)
 	{
-		EXPECT_LE(best, 60.0 * slack) << (bStrict ? "the budget" : "twice the budget");
+		if (bench::IsPerfJudged())
+		{
+			EXPECT_LE(best, 60.0 * slack) << (bStrict ? "the budget" : "twice the budget");
+		}
 	}
 }
