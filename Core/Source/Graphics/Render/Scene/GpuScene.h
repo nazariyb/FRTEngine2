@@ -51,8 +51,12 @@ struct SSceneStats
 // Raster preview draw (one per instance x section).
 struct SSceneDraw
 {
-	D3D12_VERTEX_BUFFER_VIEW VertexBuffer = {};
-	D3D12_INDEX_BUFFER_VIEW IndexBuffer = {};
+	// The section's model's vertex and index buffers, which the passes bind through nvrhi (brief 2.3): the stride is their
+	// programs' input layout's (sizeof(SVertex)), the index format R32_UINT their index binding's. Raw pointers to buffers
+	// the model's entry owns: every Update rebuilds the draws, and an evicted model's buffers go through the device's
+	// fence-keyed queue (CDevice::Destroy), so no draw outlives its buffers.
+	nvrhi::IBuffer* VertexBuffer = nullptr;
+	nvrhi::IBuffer* IndexBuffer = nullptr;
 	uint32 InstanceIndex = 0u;
 	uint32 GeometryIndex = 0u;     // global SGeometryData index
 	uint32 IndexCount = 0u;

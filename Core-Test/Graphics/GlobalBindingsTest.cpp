@@ -38,8 +38,9 @@ struct SExpectedSampler
 	float MaxAnisotropy = 1.0f;
 };
 
-// Pipelines.cpp's MakeSampler: s0 MIN_MAG_MIP_LINEAR wrap, s1 linear clamp, s2 MIN_MAG_MIP_POINT clamp, s3 point
-// wrap, s4 ANISOTROPIC wrap at 16, s5 linear border; MipLODBias 0, ComparisonFunc NEVER, TRANSPARENT_BLACK border.
+// f179a55's Pipelines.cpp MakeSampler (deleted in W8): s0 MIN_MAG_MIP_LINEAR wrap, s1 linear clamp, s2
+// MIN_MAG_MIP_POINT clamp, s3 point wrap, s4 ANISOTROPIC wrap at 16, s5 linear border; MipLODBias 0, ComparisonFunc
+// NEVER, TRANSPARENT_BLACK border.
 constexpr SExpectedSampler kExpectedSamplers[CGlobalBindings::SamplerCount] = {
 	{ true, nvrhi::SamplerAddressMode::Wrap, 1.0f },
 	{ true, nvrhi::SamplerAddressMode::Clamp, 1.0f },

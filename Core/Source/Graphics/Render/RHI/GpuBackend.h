@@ -64,7 +64,7 @@ struct SRefreshRate
 	uint32 Denominator = 1u;
 };
 
-// How many buffers the swap chain has. CRenderer keeps an RTV and a state per buffer.
+// How many buffers the swap chain has: the backend keeps an engine texture and a framebuffer per buffer.
 inline constexpr uint32 SwapChainBufferCount = 3u;
 
 struct SBackendDesc
@@ -105,13 +105,13 @@ public:
 	virtual uint64 GetCompletedValue () const = 0;
 
 	// The swap chain: 3 x RGBA8_UNORM, flip-discard. The caller has flushed the queue once, and this
-	// never flushes again (R24). First, in every branch, the back buffers are released at once, not
-	// through the fence-keyed queue (N8's exception), and nvrhi's garbage collection runs, so DXGI sees
-	// no reference to a buffer at ResizeBuffers or when the swap chain is dropped. Then the swap chain
-	// is resized, recreated (no swap chain yet, or the fullscreen state changes) or, for a window whose
-	// client area is empty, dropped until it has one again. The buffers of a swap chain are wrapped
-	// again, with descriptions of their real size. Returns whether the size really changed: histories
-	// reset only then.
+	// never flushes again (R24). First, in every branch, the back buffers' framebuffers and textures are
+	// released at once, not through the fence-keyed queue (N8's exception), and nvrhi's garbage collection
+	// runs, so DXGI sees no reference to a buffer at ResizeBuffers or when the swap chain is dropped. Then
+	// the swap chain is resized, recreated (no swap chain yet, or the fullscreen state changes) or, for a
+	// window whose client area is empty, dropped until it has one again. The buffers of a swap chain are
+	// wrapped again, with descriptions of their real size, and get a framebuffer each. Returns whether the
+	// size really changed: histories reset only then.
 	virtual bool ResizeSwapChain (bool bFullscreen, SRefreshRate RefreshRate) = 0;
 	// The swap chain exists and its buffers are wrapped: false from ResizeSwapChain's release until its
 	// wrap, and while the window's client area is empty. A windowed minimise keeps them: the engine
@@ -119,9 +119,13 @@ public:
 	virtual bool HasBackBuffers () const = 0;
 	virtual uint32 GetCurrentBackBufferIndex () const = 0;
 	// Back buffer Index, while HasBackBuffers(), as an engine texture: nvrhi's wrap of the swap chain's
-	// buffer and the engine's state, which every transition goes through CBarrierBatch for (PRESENT after
-	// each wrap). It has no bindless slot.
+	// buffer and the engine's state, which every transition goes through CBarrierBatch for (Common after
+	// each wrap: D3D12's PRESENT, which the engine names Common). It has no bindless slot.
 	virtual SGpuTexture& GetBackBuffer (uint32 Index) = 0;
+	// Back buffer Index's framebuffer, while HasBackBuffers() (Debug and Development assert both): its one
+	// colour attachment is GetBackBuffer(Index)'s texture, at the buffer's size. Made at each wrap and
+	// released with it; a draw into another buffer than the current one could reach a buffer DXGI presents.
+	virtual nvrhi::IFramebuffer* GetBackBufferFramebuffer (uint32 Index) const = 0;
 	virtual uint32 GetBackBufferWidth () const = 0;
 	virtual uint32 GetBackBufferHeight () const = 0;
 	// Presents the current back buffer. A removed or reset device logs DRED's report and throws, as the

@@ -21,8 +21,8 @@ constexpr uint32 kBindlessCapacity = 65536u;
 
 // The D3D12 list nvrhi opened under CommandList (the validation layer forwards getNativeObject):
 // CBarrierBatch::Flush's native path, FRT_PORT_NATIVE_BARRIERS=1's, records D3D12 on it until W11
-// (brief 4.13). Unlike CRenderContext::Native it leaves the frame's native-dirty flag alone: barriers
-// change none of the state nvrhi caches on the list (pipelines, root arguments, descriptor heaps).
+// (brief 4.13). Barriers change none of the state nvrhi caches on the list (pipelines, root arguments,
+// descriptor heaps), so nvrhi's next state set finds its cache true.
 ID3D12GraphicsCommandList* GetNativeList (nvrhi::ICommandList* CommandList)
 {
 	return CommandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
@@ -34,8 +34,10 @@ FStringView DebugName (const nvrhi::BufferDesc& Desc) { return FStringView(Desc.
 // The D3D12 resource under a barrier request's nvrhi texture, buffer or acceleration structure, as nvrhi holds it (its
 // validation layer wraps no texture or buffer, and its structure wrapper forwards getNativeObject), for CBarrierBatch's
 // native path and the barrier log's names, interim until W11. A structure's is its data buffer's resource
-// (d3d12-raytracing.cpp:469-475; validation-backend.h:138), named after the structure's debugName (:910). It comes from
-// nvrhi, not from SGpu*::Resource, the mirror W8 deletes. Null for a request on no resource.
+// (d3d12-raytracing.cpp:469-475; validation-backend.h:138), named after the structure's debugName (:910). The engine
+// keeps no D3D12 pointer of its own since W8 deleted the SGpu*::Resource mirrors, so CDevice::CreateTexture reads a
+// new texture's DXGI format through this too, and the Debug CheckCreatedResource calls take their resources from it.
+// Null for a request on no resource.
 ID3D12Resource* GetNativeResource (nvrhi::ITexture* Texture, nvrhi::IBuffer* Buffer, nvrhi::rt::IAccelStruct* AccelStruct)
 {
 	nvrhi::IResource* const resource = Texture ? static_cast<nvrhi::IResource*>(Texture)
@@ -189,10 +191,6 @@ uint32 ComputeMipCount (uint32 Width, uint32 Height)
 
 void CBarrierBatch::Transition (SGpuTexture& Texture, nvrhi::ResourceStates After)
 {
-	// nvrhi's handle and the interim D3D12 mirror are set and cleared together (CDevice::CreateTexture and Destroy, the
-	// backend's back buffers), so testing the handle skips exactly what testing the mirror skipped. This assertion and
-	// the buffer's are the batch's only use of the mirror: W8 deletes them with it.
-	frt_assert((Texture.Texture != nullptr) == (Texture.Resource != nullptr));
 	if (!Texture.Texture || Texture.State == After)
 	{
 		return;
@@ -211,7 +209,6 @@ void CBarrierBatch::Transition (SGpuTexture& Texture, nvrhi::ResourceStates Afte
 
 void CBarrierBatch::Transition (SGpuBuffer& Buffer, nvrhi::ResourceStates After)
 {
-	frt_assert((Buffer.Buffer != nullptr) == (Buffer.Resource != nullptr));
 	if (!Buffer.Buffer || Buffer.State == After)
 	{
 		return;
@@ -444,12 +441,6 @@ void CDevice::Init (nvrhi::IDevice* InNvrhiDevice, const SDeviceCaps& InCaps, CL
 	port::GetPortSwitches();
 	NvrhiDevice = InNvrhiDevice;
 	LiveObjects = &InLiveObjects;
-	// The D3D12 device under nvrhi's (the validation layer forwards getNativeObject), for the RTVs and DSVs and the
-	// interim native users. The backend holds it, so no reference is kept here.
-	ID3D12Device* device = NvrhiDevice->getNativeObject(nvrhi::ObjectTypes::D3D12_Device);
-	ComPtr<ID3D12Device5> device5;
-	THROW_IF_FAILED(device->QueryInterface(IID_PPV_ARGS(&device5)));
-	Device = device5.Get();
 	// nvrhi's D3D12 device, through the native-object route the validation layer forwards (N14).
 	NativeNvrhiDevice = NvrhiDevice->getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_Device);
 	frt_assert(NativeNvrhiDevice);
@@ -463,8 +454,6 @@ void CDevice::Init (nvrhi::IDevice* InNvrhiDevice, const SDeviceCaps& InCaps, CL
 	// Right after the table: its layout is the second of every pipeline's, and its sets, created on first use, take
 	// nvrhi's descriptors after the table's.
 	Bindings.Init(NvrhiDevice, Bindless, *LiveObjects);
-	RtvHeap.Init(Device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 256u);
-	DsvHeap.Init(Device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 64u);
 }
 
 void CDevice::Shutdown ()
@@ -475,8 +464,6 @@ void CDevice::Shutdown ()
 	Bindings.Shutdown(*this);
 	ProcessDeferredReleases(~0ull);
 	Bindless.Shutdown();
-	DsvHeap.Shutdown();
-	RtvHeap.Shutdown();
 	LiveObjects = nullptr;
 	NativeNvrhiDevice = nullptr;
 	NvrhiDevice = nullptr;
@@ -503,14 +490,7 @@ void CDevice::ProcessDeferredReleases (uint64 CompletedFenceValue)
 		}
 		while (!PendingDescriptors.empty() && PendingDescriptors.front().FenceValue <= CompletedFenceValue)
 		{
-			const SPendingDescriptor& entry = PendingDescriptors.front();
-			switch (entry.Heap)
-			{
-				case 0: Bindless.Free(entry.Index); break;
-				case 1: RtvHeap.Free(entry.Index); break;
-				case 2: DsvHeap.Free(entry.Index); break;
-				default: break;
-			}
+			Bindless.Free(PendingDescriptors.front().Index);
 			PendingDescriptors.pop_front();
 		}
 	}
@@ -520,26 +500,6 @@ void CDevice::ProcessDeferredReleases (uint64 CompletedFenceValue)
 	{
 		LiveObjects->Sweep();
 	}
-}
-
-void CDevice::DeferRelease (ComPtr<IUnknown> Object)
-{
-	if (!Object)
-	{
-		return;
-	}
-	std::lock_guard lock(ReleaseMutex);
-	PendingReleases.push_back({ SubmissionFence, std::move(Object) });
-}
-
-void CDevice::DeferRelease (ComPtr<ID3D12Resource> Resource)
-{
-	ComPtr<IUnknown> unknown;
-	if (Resource)
-	{
-		Resource.As(&unknown);
-	}
-	DeferRelease(std::move(unknown));
 }
 
 void CDevice::DeferRelease (nvrhi::IResource* Object)
@@ -561,27 +521,7 @@ void CDevice::DeferFreeDescriptor (uint32 BindlessIndex)
 		return;
 	}
 	std::lock_guard lock(ReleaseMutex);
-	PendingDescriptors.push_back({ SubmissionFence, BindlessIndex, 0u });
-}
-
-void CDevice::DeferFreeRtv (uint32 Index)
-{
-	if (Index == InvalidDescriptorIndex)
-	{
-		return;
-	}
-	std::lock_guard lock(ReleaseMutex);
-	PendingDescriptors.push_back({ SubmissionFence, Index, 1u });
-}
-
-void CDevice::DeferFreeDsv (uint32 Index)
-{
-	if (Index == InvalidDescriptorIndex)
-	{
-		return;
-	}
-	std::lock_guard lock(ReleaseMutex);
-	PendingDescriptors.push_back({ SubmissionFence, Index, 2u });
+	PendingDescriptors.push_back({ SubmissionFence, BindlessIndex });
 }
 
 void CDevice::Destroy (SGpuBuffer& Buffer)
@@ -592,7 +532,7 @@ void CDevice::Destroy (SGpuBuffer& Buffer)
 	}
 	DeferFreeDescriptor(Buffer.Srv);
 	DeferFreeDescriptor(Buffer.Uav);
-	// nvrhi's object holds the D3D12 resource, so the interim mirror goes now and the resource with the object.
+	// nvrhi's object holds the D3D12 resource, which goes with it.
 	DeferRelease(Buffer.Buffer.Get());
 	Buffer = {};
 }
@@ -604,8 +544,6 @@ void CDevice::Destroy (SGpuTexture& Texture)
 	{
 		DeferFreeDescriptor(Texture.MipUavs[mip]);
 	}
-	DeferFreeRtv(Texture.Rtv);
-	DeferFreeDsv(Texture.Dsv);
 	DeferRelease(Texture.Texture.Get());
 	Texture = {};
 }
@@ -632,7 +570,6 @@ SGpuBuffer CDevice::CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferVi
 		throw std::runtime_error("nvrhi: a buffer could not be created");
 	}
 	LiveObjects->Add(buffer.Buffer.Get(), "buffer", DebugName(Desc));
-	buffer.Resource = static_cast<ID3D12Resource*>(buffer.Buffer->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource));
 	buffer.Size = Desc.byteSize;
 	buffer.Stride = Desc.structStride;
 	// What nvrhi created it in: COMMON on the default heap (no engine buffer is an acceleration structure, asserted
@@ -682,7 +619,7 @@ SGpuBuffer CDevice::CreateBuffer (const SBufferDesc& Desc)
 	const nvrhi::BufferDesc desc = port::ToNvrhiBufferDesc(Desc, views);
 	SGpuBuffer buffer = CreateBuffer(desc, views);
 #if FRT_BUILD_DEBUG
-	port::CheckCreatedResource(buffer.Resource.Get(), Desc, desc);
+	port::CheckCreatedResource(GetNativeResource(nullptr, buffer.Buffer.Get(), nullptr), Desc, desc);
 	// Today's code recorded the state the runtime creates a buffer in: COPY_DEST on the readback heap, COMMON otherwise.
 	frt_assert(buffer.State == port::ToNvrhiStates(Desc.HeapType == D3D12_HEAP_TYPE_READBACK ? D3D12_RESOURCE_STATE_COPY_DEST
 		: D3D12_RESOURCE_STATE_COMMON));
@@ -702,9 +639,8 @@ SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextu
 	// The engine owns resource states (section 2.6): nvrhi never moves an engine resource on its own.
 	frt_assert(!Desc.keepInitialState);
 	const bool b3D = Desc.dimension == nvrhi::TextureDimension::Texture3D;
-	// The dimensions the engine creates, and the only ones the RTV and DSV below and DepthOrArraySize describe.
+	// The dimensions the engine creates, and the only ones DepthOrArraySize describes.
 	frt_assert(b3D || Desc.dimension == nvrhi::TextureDimension::Texture2DArray || Desc.dimension == nvrhi::TextureDimension::Texture2D);
-	const bool bDepth = nvrhi::getFormatInfo(Desc.format).hasDepth;
 
 	SGpuTexture texture;
 	texture.Texture = NvrhiDevice->createTexture(Desc);
@@ -714,10 +650,8 @@ SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextu
 		throw std::runtime_error("nvrhi: a texture could not be created");
 	}
 	LiveObjects->Add(texture.Texture.Get(), "texture", DebugName(Desc));
-	texture.Resource = static_cast<ID3D12Resource*>(texture.Texture->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource));
-	ID3D12Resource* const resource = texture.Resource.Get();
-	// The resource's own format: typeless for a typeless texture (d3d12-texture.cpp:243).
-	texture.Format = resource->GetDesc().Format;
+	// The resource's own format, DXGI until W11 (brief 4.13): typeless for a typeless texture (d3d12-texture.cpp:243).
+	texture.Format = GetNativeResource(texture.Texture.Get(), nullptr, nullptr)->GetDesc().Format;
 	texture.Width = Desc.width;
 	texture.Height = Desc.height;
 	texture.DepthOrArraySize = static_cast<uint16>(b3D ? Desc.depth : Desc.arraySize);
@@ -748,24 +682,6 @@ SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextu
 		texture.Uav = texture.MipUavs[0];
 	}
 
-	if (Desc.isRenderTarget && !bDepth)
-	{
-		texture.Rtv = RtvHeap.Allocate();
-		D3D12_RENDER_TARGET_VIEW_DESC rtv = {};
-		rtv.Format = port::ToDxgiViewFormat(Desc.format);
-		rtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
-		Device->CreateRenderTargetView(resource, &rtv, RtvHeap.GetCpuHandle(texture.Rtv));
-	}
-
-	if (Desc.isRenderTarget && bDepth)
-	{
-		texture.Dsv = DsvHeap.Allocate();
-		D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {};
-		dsv.Format = port::ToDxgiDepthFormat(Desc.format);
-		dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
-		Device->CreateDepthStencilView(resource, &dsv, DsvHeap.GetCpuHandle(texture.Dsv));
-	}
-
 	return texture;
 }
 
@@ -775,7 +691,7 @@ SGpuTexture CDevice::CreateTexture (const STextureDesc& Desc)
 	const nvrhi::TextureDesc desc = port::ToNvrhiTextureDesc(Desc, views);
 	SGpuTexture texture = CreateTexture(desc, views);
 #if FRT_BUILD_DEBUG
-	port::CheckCreatedResource(texture.Resource.Get(), Desc, desc, views);
+	port::CheckCreatedResource(GetNativeResource(texture.Texture.Get(), nullptr, nullptr), Desc, desc, views);
 	frt_assert(texture.State == port::ToNvrhiStates(Desc.InitialState) && texture.Format == Desc.Format);
 #endif
 	return texture;

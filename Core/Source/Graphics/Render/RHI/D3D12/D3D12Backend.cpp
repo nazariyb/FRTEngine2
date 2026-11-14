@@ -360,7 +360,7 @@ CD3D12Backend::CD3D12Backend (const SBackendDesc& Desc)
 // and nothing has been submitted since its last flush.
 CD3D12Backend::~CD3D12Backend ()
 {
-	// The back buffers' wraps, at once, then nvrhi's garbage collection.
+	// The back buffers' framebuffers and wraps, at once, then nvrhi's garbage collection.
 	ReleaseBackBuffers();
 	if (NvrhiDevice)
 	{
@@ -592,7 +592,7 @@ bool CD3D12Backend::ResizeSwapChain (bool bNewFullscreenState, SRefreshRate Refr
 	DisplayRefreshRate = { RefreshRate.Numerator, RefreshRate.Denominator };
 
 	// In every branch, before the swap chain is resized, recreated or dropped: the caller has flushed once, and a
-	// release keyed to the next fence value would leave the wraps holding the buffers (N8's exception).
+	// release keyed to the next fence value would leave the framebuffers and wraps holding the buffers (N8's exception).
 	ReleaseBackBuffers();
 
 	BOOL bWasFullscreenRaw = FALSE;
@@ -651,6 +651,10 @@ bool CD3D12Backend::ResizeSwapChain (bool bNewFullscreenState, SRefreshRate Refr
 void CD3D12Backend::ReleaseBackBuffers ()
 {
 	bFrameBuffersReady = false;
+	for (nvrhi::FramebufferHandle& framebuffer : BackBufferFramebuffers)
+	{
+		framebuffer = nullptr;
+	}
 	for (SGpuTexture& backBuffer : BackBuffers)
 	{
 		backBuffer = {};
@@ -658,8 +662,11 @@ void CD3D12Backend::ReleaseBackBuffers ()
 	if (NvrhiDevice)
 	{
 		// A frame list's finished submission holds each wrap the frame's barriers replayed into its tracker (W3:
-		// setTextureState keeps a reference until the submission is retired) until this collection; the caller's flush
-		// has waited for the GPU. Then the guard holds the last reference to each wrap, and its sweep releases them.
+		// setTextureState keeps a reference until the submission is retired), and each framebuffer a graphics state set
+		// bound or wrap a clear cleared (d3d12-graphics.cpp:353; d3d12-texture.cpp:1094), until this collection; the
+		// caller's flush has waited for the GPU. Then the guard holds the last reference to each framebuffer and wrap,
+		// and its sweep releases them: a framebuffer, then the wrap it held. A framebuffer kept past here would hold its
+		// buffer, and ResizeBuffers would fail.
 		NvrhiDevice->runGarbageCollection();
 		LiveObjects.Sweep();
 	}
@@ -696,14 +703,23 @@ void CD3D12Backend::WrapBackBuffers ()
 #if FRT_BUILD_DEBUG
 		port::CheckNativeWrap(resource.Get(), desc);
 #endif
-		backBuffer.Resource = std::move(resource);
-		backBuffer.Format = backBuffer.Resource->GetDesc().Format;
+		// The wrap holds the resource (d3d12-texture.cpp:533); the format is read from it here, DXGI until W11.
+		backBuffer.Format = resource->GetDesc().Format;
 		backBuffer.Width = desc.width;
 		backBuffer.Height = desc.height;
 		// The engine state starts where a buffer the swap chain hands out is: D3D12's PRESENT, the description's initial
-		// state, which is COMMON. The engine names it Common, as the boundary converts the PRESENT the frame's last
-		// transition names, so that one D3D12 state has one engine value (port::GetCreationState).
+		// state, which is COMMON. The engine names it Common, as the frame's last transition does, so that one D3D12 state
+		// has one engine value (port::GetCreationState).
 		backBuffer.State = port::GetCreationState(desc);
+		// What draws into the buffer, the final pass of a view that targets it: nvrhi makes the framebuffer's RTV
+		// (d3d12-graphics.cpp:218-269), at the wrap's size, and holds the wrap. The validation layer wants the wrap's
+		// isRenderTarget (validation-device.cpp:720-727).
+		BackBufferFramebuffers[i] = NvrhiDevice->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(backBuffer.Texture));
+		if (!BackBufferFramebuffers[i])
+		{
+			throw std::runtime_error("nvrhi: a back buffer's framebuffer could not be created");
+		}
+		LiveObjects.Add(BackBufferFramebuffers[i].Get(), "framebuffer", "BackBuffer");
 	}
 }
 
@@ -716,6 +732,13 @@ SGpuTexture& CD3D12Backend::GetBackBuffer (uint32 Index)
 {
 	frt_assert(Index < SwapChainBufferCount && bFrameBuffersReady);
 	return BackBuffers[Index];
+}
+
+nvrhi::IFramebuffer* CD3D12Backend::GetBackBufferFramebuffer (uint32 Index) const
+{
+	frt_assert(Index < SwapChainBufferCount);
+	frt_assert(HasBackBuffers());
+	return BackBufferFramebuffers[Index].Get();
 }
 
 void CD3D12Backend::CheckShaderVisibleHeaps ()

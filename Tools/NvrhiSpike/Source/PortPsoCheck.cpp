@@ -1,14 +1,17 @@
 // Port check 1, PSO equivalence (Port-Brief.md 4.1 W0c, R2-R5 and R7). The six graphics pipeline shapes the engine
 // creates are drawn twice, each time into targets of their own: with the PSO built exactly as Pipelines.cpp:427-465
 // builds it and recorded natively as the passes record today, and with nvrhi's pipeline from TranslateGraphicsPipeline,
-// recorded as wave W8 will record it. Every target is copied out after every shape and compared bit for bit. Today's
-// viewports and scissors are compared with what addViewportAndScissorRect gives nvrhi, and one more draw sets a scissor
-// smaller than the viewport, which nvrhi must keep (ImGui's clip rectangles). Three negative controls, built from
-// nvrhi's defaults, show the comparison catches R2, R4 and R7.
+// recorded as the engine records it since wave W8. Every target is copied out after every shape and compared bit for
+// bit. Today's viewports and scissors are compared with what addViewportAndScissorRect gives nvrhi, and one more draw
+// sets a scissor smaller than the viewport, which nvrhi must keep (ImGui's clip rectangles). Three negative controls,
+// built from nvrhi's defaults, show the comparison catches R2, R4 and R7.
 // Both recordings take their barriers as the end state does (Port-Brief.md 2.6): automatic barriers off and the
 // engine's states replayed into nvrhi's tracker. Under the shading passes the depth is in DepthRead | ShaderResource
 // behind a writable DSV, as RasterPreview.cpp:226 and 267 leave it (N6), with legacy barriers; under enhanced barriers,
 // where nvrhi asserts on that combination (Q1), it stays in DepthWrite.
+// The nvrhi side translates with the engine's own TranslateGraphicsPipeline (RHI/GraphicsPipelineState.h, through
+// PortChecks.h) since W8. What this file calls today's, and its line citations of the engine's code, are f179a55's
+// (the port's base).
 #include "PortChecks.h"
 
 #include <cstdio>
@@ -162,7 +165,7 @@ std::vector<nvrhi::VertexAttributeDesc> MakePortShadowAttributes ()
 	};
 }
 
-// One shape: today's description as the pass builds it, and the end state's as W8 will build it.
+// One shape: today's description as the pass builds it, and the end state's as the engine builds it since W8.
 enum EShape : uint32
 {
 	Shape_Depth,         // (a)
@@ -181,7 +184,7 @@ struct SShape
 	const wchar_t* VertexEntry = L"";
 	const wchar_t* PixelEntry = L"";
 	STodayGraphicsDesc Today;
-	SGraphicsPipelineDesc Port;
+	SGraphicsPipelineState Port;
 };
 
 std::vector<SShape> MakeShapes ()
@@ -306,11 +309,11 @@ const SMeshDraws& ShadingDraws (EShape Shape)
 	return Shape == Shape_Blend ? kBlendDraws : Shape == Shape_BlendEngine ? kEngineBlendDraws : kDraws;
 }
 
-// What CPipelineLibrary will do with a graphics program in W8: the translation, the program's shaders, an input layout
+// What CPipelineLibrary does with a graphics program since W8: the translation, the program's shaders, an input layout
 // for every program (an empty one included) and the pipeline layouts, then createGraphicsPipeline. Adjust is the
 // negative controls' hook into the translated description.
 template <typename TAdjust>
-nvrhi::GraphicsPipelineHandle CreatePortPipeline (nvrhi::IDevice* Device, const SGraphicsPipelineDesc& In, nvrhi::IShader* Vs,
+nvrhi::GraphicsPipelineHandle CreatePortPipeline (nvrhi::IDevice* Device, const SGraphicsPipelineState& In, nvrhi::IShader* Vs,
 	nvrhi::IShader* Ps, const nvrhi::BindingLayoutVector& Layouts, TAdjust&& Adjust)
 {
 	nvrhi::GraphicsPipelineDesc desc;
@@ -586,8 +589,9 @@ uint32 FloatBits (float Value)
 	return bits;
 }
 
-// Today's recording, natively inside an nvrhi command list as the W6-W8 adapters will record it: the barriers put the
-// targets in their states, a native island records exactly what the passes record today, then clearState.
+// Today's recording, natively inside an nvrhi command list as the W6 native graphics adapter recorded it until W8: the
+// barriers put the targets in their states, a native island records exactly what the passes record today, then
+// clearState.
 struct SNativePath
 {
 	ID3D12GraphicsCommandList* List = nullptr;
@@ -678,8 +682,9 @@ const nvrhi::Viewport kPortFullViewport{ float(kWidth), float(kHeight) };
 const nvrhi::Viewport kPortFaceViewport{ float(kFaceX), float(kFaceX + kFaceSize), float(kFaceY), float(kFaceY + kFaceSize), 0.0f, 1.0f };
 const nvrhi::Rect kPortSmallScissor{ int(kScissorLeft), int(kScissorRight), int(kScissorTop), int(kScissorBottom) };
 
-// The nvrhi recording W8 will do: one GraphicsState per pass, per draw the b0 shadow, the buffers with every field set
-// (R6), setGraphicsState and the whole 64-byte push (Context.SetGraphicsState, Port-Brief.md 2.8), then the draw.
+// The nvrhi recording the engine does since W8: one GraphicsState per pass, per draw the b0 shadow, the buffers with
+// every field set (R6), setGraphicsState and the whole 64-byte push (Context.SetGraphicsState, Port-Brief.md 2.8),
+// then the draw.
 struct SPortPath
 {
 	nvrhi::ICommandList* CommandList = nullptr;
@@ -951,7 +956,7 @@ void CheckPsoEquivalence (SPortContext& Context, CReport& Report)
 			Report.Check(false, "PSO check: the frame list's native objects");
 			return;
 		}
-		// b1 and b2 as the W6 native graphics adapter binds them: the volatile versions nvrhi wrote (N14).
+		// b1 and b2 as the W6 native graphics adapter bound them until W8: the volatile versions nvrhi wrote (N14).
 		native.FrameConstants = d3d12List->getBufferGpuVA(bindings.FrameConstants);
 		native.PassConstants = d3d12List->getBufferGpuVA(bindings.GraphicsPassConstants);
 		CPortBarriers barriers;

@@ -9,6 +9,7 @@
 
 #include "Containers/StringMap.h"
 #include "Functional/MulticastDelegate.h"
+#include "Graphics/Render/RHI/GraphicsPipelineState.h"
 #include "Graphics/Render/RHI/ShaderCache.h"
 #include "Graphics/Render/RHI/ShaderCompiler.h"
 
@@ -25,46 +26,31 @@ namespace frt::graphics::rhi
 class CDevice;
 class CLiveNvrhiObjects;
 
-/**
- * The engine's global graphics root signature, which only native code still uses (interim until W8, brief 4.13): the
- * native graphics PSOs and CRenderContext's native graphics adapter, for the graphics islands, take it:
- *   param 0  b0  root constants (RootConstantCount DWORDs)  - small per-draw values
- *   param 1  b1  root CBV, frame constants                   - FrameData.h's SFrameConstants
- *   param 2  b2  root CBV, pass constants                    - per pass: the graphics volatile pass constant buffer
- *   param 3  t0  root SRV, scene TLAS
- *   s0..s5       static samplers (Common/Bindings.hlsli)
- * Compute and ray-tracing programs are nvrhi pipelines on the global binding contract instead (RHI/GlobalBindings.h),
- * which reaches the same registers. All other resources are reached through ResourceDescriptorHeap[] with indices
- * carried in the constants, so a pass never builds descriptor tables.
- */
-enum ERootParameter : uint32
-{
-	RootParam_Constants = 0,
-	RootParam_FrameConstants = 1,
-	RootParam_PassConstants = 2,
-	RootParam_SceneTlas = 3,
-	RootParam_Count
-};
-
+// b0's size in DWORDs: the renderer's root-constant shadows, one per pipeline kind (SRootConstantShadows,
+// RenderContext.h), which every state set pushes whole as the global binding contract's 64 bytes of push constants
+// (CGlobalBindings::PushConstantBytes, RHI/GlobalBindings.h). Every program reaches b0, b1, b2, s0-s5 and t0 through
+// that contract and every other resource through ResourceDescriptorHeap[] with indices carried in the constants, so a
+// pass never builds descriptor tables.
 inline constexpr uint32 RootConstantCount = 16u;
 
 using HPipeline = uint32;
 inline constexpr uint32 InvalidPipelineHandle = 0xFFFFFFFFu;
 
-struct SGraphicsPipelineDesc
+// A graphics program (brief 4.9): its fixed-function state (RHI/GraphicsPipelineState.h, the one translation into
+// nvrhi's description) and its two shaders. CPipelineLibrary makes it an nvrhi graphics pipeline on the global binding
+// contract.
+struct SGraphicsPipelineDesc : SGraphicsPipelineState
 {
 	SShaderCompileDesc VertexShader;
 	SShaderCompileDesc PixelShader;
-	std::vector<D3D12_INPUT_ELEMENT_DESC> InputLayout;   // empty = no IA (fullscreen passes)
-	DXGI_FORMAT RenderTargetFormats[8] = {};
-	uint32 RenderTargetCount = 1u;
-	DXGI_FORMAT DepthFormat = DXGI_FORMAT_UNKNOWN;
-	bool bDepthTest = false;
-	bool bDepthWrite = false;
-	D3D12_COMPARISON_FUNC DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL; // reversed Z
-	D3D12_CULL_MODE CullMode = D3D12_CULL_MODE_NONE;
-	bool bAlphaBlend = false;
-	D3D12_PRIMITIVE_TOPOLOGY_TYPE Topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+};
+
+// A graphics program's description with the name CPipelineLibrary knows it by, as the passes' static description
+// functions give them.
+struct SNamedGraphicsPipelineDesc
+{
+	FStringLiteral Name;
+	SGraphicsPipelineDesc Desc;
 };
 
 // A ray-tracing program (brief 4.8): one DXIL library that exports RayGen, Miss, ClosestHit and AnyHit, made into a
@@ -101,13 +87,13 @@ class FRT_CORE_API CPipelineLibrary
 {
 public:
 	// Programs are compiled through Shaders (the shader cache: DXIL from the DDC when it has it).
-	// LiveObjects: the backend's live-object guard (CDevice keeps its own private), which every compute and ray-tracing
-	// pipeline and every shader table joins and which outlives Shutdown. Watcher: the file watcher hot reload listens to
-	// (Assets/FileWatcherService.h), which must outlive Shutdown; null watches nothing, and nothing is rebuilt (Release
-	// builds).
+	// LiveObjects: the backend's live-object guard (CDevice keeps its own private), which every compute, graphics and
+	// ray-tracing pipeline and every shader table joins and which outlives Shutdown. Watcher: the file watcher hot reload
+	// listens to (Assets/FileWatcherService.h), which must outlive Shutdown; null watches nothing, and nothing is rebuilt
+	// (Release builds).
 	void Init (CDevice& Device, CLiveNvrhiObjects& LiveObjects, CShaderCache& Shaders,
 		assets::CFileWatcherService* Watcher = nullptr);
-	// Releases every program, the compute and ray-tracing pipelines and the shader tables through the device's
+	// Releases every program, the compute, graphics and ray-tracing pipelines and the shader tables through the device's
 	// fence-keyed queue (N8), and ends the watcher's subscriptions.
 	void Shutdown ();
 	CPipelineLibrary () = default;
@@ -117,31 +103,29 @@ public:
 	CPipelineLibrary (const CPipelineLibrary&) = delete;
 	CPipelineLibrary& operator= (const CPipelineLibrary&) = delete;
 
-	// Interim until W8 (brief 4.13): the engine graphics root signature, for the graphics PSOs and the graphics adapter.
-	ID3D12RootSignature* GetGraphicsRootSignature () const { return GraphicsRootSignature.Get(); }
-
 	// Programs are identified by kind + name. Creating one that already exists returns the
 	// existing handle (debug builds assert the description matches), so every instance of a
 	// pass - one per render view - shares one compiled program and one hot-reload watch.
 	// A compute program is an nvrhi compute pipeline over the global binding contract
-	// (CGlobalBindings::GetPipelineLayouts); a graphics program is still a native PSO (until W8). A ray-tracing
-	// program compiles its library here, as the others compile their shaders, and GetShaderTable makes its nvrhi
-	// pipeline and shader table from it.
+	// (CGlobalBindings::GetPipelineLayouts), and so is a graphics program, made through TranslateGraphicsPipeline
+	// (RHI/GraphicsPipelineState.h) with an input layout of its own, an empty one for a program without vertices, so
+	// that every graphics pipeline shares one root signature. A ray-tracing program compiles its library here, as the
+	// others compile their shaders, and GetShaderTable makes its nvrhi pipeline and shader table from it.
 	HPipeline CreateCompute (FStringView Name, const SShaderCompileDesc& Shader);
 	HPipeline CreateGraphics (FStringView Name, const SGraphicsPipelineDesc& Desc);
 	HPipeline CreateRayTracing (FStringView Name, const SRayTracingPipelineDesc& Desc);
-	// Whether the program has a usable object, of any kind: its nvrhi pipeline for a compute program, its PSO for a
-	// graphics one, its shader table for a ray-tracing one. So whether any build of it succeeded, as a failed rebuild
-	// keeps the old object (hot reload). It builds nothing: a ray-tracing program has a table only once GetShaderTable
-	// built one. False for an invalid handle.
+	// Whether the program has a usable object, of any kind: its nvrhi pipeline for a compute or graphics program, its
+	// shader table for a ray-tracing one. So whether any build of it succeeded, as a failed rebuild keeps the old object
+	// (hot reload). It builds nothing: a ray-tracing program has a table only once GetShaderTable built one. False for an
+	// invalid handle.
 	bool IsReady (HPipeline Handle) const;
 	// The compute program's nvrhi pipeline: null for an invalid handle or before a build succeeded. Debug and
 	// Development assert that a valid handle names a compute program.
 	nvrhi::IComputePipeline* GetCompute (HPipeline Handle) const;
-	// The graphics program's PSO (interim until W8): null for an invalid handle or before a build succeeded. Graphics
-	// handles only: Debug and Development assert the kind, so a compute readiness test left on Get() stops the first
-	// frame instead of skipping its pass.
-	ID3D12PipelineState* Get (HPipeline Handle) const;
+	// The graphics program's nvrhi pipeline: null for an invalid handle or before a build succeeded. Debug and
+	// Development assert that a valid handle names a graphics program, so another kind's handle given here stops the
+	// first frame instead of skipping its pass.
+	nvrhi::IGraphicsPipeline* GetGraphics (HPipeline Handle) const;
 	// The ray-tracing program's shader table, over its nvrhi pipeline: null for an invalid handle and before a build
 	// succeeded. When the library compiled at a version no build was attempted at (its first, or a hot reload's), the
 	// attempt is recorded first and then the pipeline is built: createShaderLibrary over the DXIL,
@@ -187,7 +171,8 @@ private:
 		SGraphicsPipelineDesc Graphics;       // graphics
 		SRayTracingPipelineDesc RayTracing;   // ray tracing
 		nvrhi::ComputePipelineHandle ComputePipeline;   // compute: the shader lives in its description
-		ComPtr<ID3D12PipelineState> Pso;                 // graphics (until W8)
+		// Graphics: its description holds the shaders and the input layout, which hold no device state.
+		nvrhi::GraphicsPipelineHandle GraphicsPipeline;
 		SShaderBinary Library;                           // ray tracing: the DXIL of the last library that compiled
 		uint32 Version = 0u;
 		// Ray tracing: the library version GetShaderTable last attempted a build at (0: none yet), and what the last
@@ -213,7 +198,6 @@ private:
 	CDevice* Device = nullptr;
 	CLiveNvrhiObjects* LiveObjects = nullptr;
 	CShaderCache* Shaders = nullptr;
-	ComPtr<ID3D12RootSignature> GraphicsRootSignature;
 	std::vector<SProgram> Programs;
 	TStringMap<uint32> ProgramIndex[3];   // per EKind: name -> Programs index
 	std::vector<FString> Errors;

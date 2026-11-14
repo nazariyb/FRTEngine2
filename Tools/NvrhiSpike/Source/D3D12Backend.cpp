@@ -157,7 +157,8 @@ struct SSamplerPush
 };
 static_assert(sizeof(SSamplerPush) == 32u);
 
-// The engine's static samplers, exactly as Core/Source/Graphics/Render/RHI/Pipelines.cpp MakeSampler.
+// The engine's static samplers, exactly as Core/Source/Graphics/Render/RHI/Pipelines.cpp MakeSampler made them for its
+// root signatures, until W7 (compute) and W8 (graphics), at 54b58e5.
 D3D12_STATIC_SAMPLER_DESC MakeStaticSampler (UINT Register, D3D12_FILTER Filter, D3D12_TEXTURE_ADDRESS_MODE Address, UINT Anisotropy = 1u)
 {
 	D3D12_STATIC_SAMPLER_DESC desc = {};
@@ -177,8 +178,8 @@ D3D12_STATIC_SAMPLER_DESC MakeStaticSampler (UINT Register, D3D12_FILTER Filter,
 	return desc;
 }
 
-// The engine's compute root signature (Pipelines.cpp CreateGlobalRootSignature): b0 16 root constants,
-// b1/b2 root CBVs, t0 root SRV, static samplers s0-s5, directly indexed CBV/SRV/UAV heap.
+// The engine's compute root signature as Pipelines.cpp CreateGlobalRootSignature built it until W7 (at 54b58e5):
+// b0 16 root constants, b1/b2 root CBVs, t0 root SRV, static samplers s0-s5, directly indexed CBV/SRV/UAV heap.
 ComPtr<ID3D12RootSignature> CreateEngineRootSignature (ID3D12Device* Device)
 {
 	D3D12_ROOT_PARAMETER1 params[4] = {};

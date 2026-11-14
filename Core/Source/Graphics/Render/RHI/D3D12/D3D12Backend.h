@@ -18,9 +18,10 @@ namespace frt::graphics::rhi
  * builds leave it out.
  *
  * CRenderer still records native D3D12. It reaches the device and the queue through nvrhi's
- * getNativeObject, the back buffers' D3D12 resources through the engine textures GetBackBuffer returns
- * (their Resource mirror, until W8), and the adapter through GetAdapter until follow-up F1 (the
- * engine's display options).
+ * getNativeObject, a back buffer's RTV, for ImGui until W10, through the view nvrhi caches in the
+ * engine texture GetBackBuffer returns, and the adapter through GetAdapter until follow-up F1 (the
+ * engine's display options). It draws into a back buffer through the framebuffer
+ * GetBackBufferFramebuffer returns.
  */
 class CD3D12Backend final : public IGpuBackend
 {
@@ -43,6 +44,7 @@ public:
 	bool HasBackBuffers () const override { return bFrameBuffersReady && SwapChain; }
 	uint32 GetCurrentBackBufferIndex () const override;
 	SGpuTexture& GetBackBuffer (uint32 Index) override;
+	nvrhi::IFramebuffer* GetBackBufferFramebuffer (uint32 Index) const override;
 	uint32 GetBackBufferWidth () const override { return BackBufferWidth; }
 	uint32 GetBackBufferHeight () const override { return BackBufferHeight; }
 	bool Present (bool bVSync) override;
@@ -65,12 +67,14 @@ private:
 	void CreateDevice ();
 	void CreateNvrhiDevice ();
 	void CreateSwapChain (bool bFullscreen);
-	// N8's exception: the back buffers' wraps and their mirrors are released at once, then nvrhi's garbage collection
-	// drops what its finished submissions held and the live-object guard lets go of the wraps, so nothing holds a
-	// buffer of the swap chain any more. HasBackBuffers() is false from here until WrapBackBuffers.
+	// N8's exception: the back buffers' framebuffers and wraps are released at once, then nvrhi's garbage
+	// collection drops what its finished submissions held and the live-object guard lets go of the framebuffers and
+	// then of the wraps they held, so nothing holds a buffer of the swap chain any more. HasBackBuffers() is false from
+	// here until WrapBackBuffers.
 	void ReleaseBackBuffers ();
 	// After the swap chain got buffers of BackBufferWidth x BackBufferHeight: each one, from GetBuffer, wrapped by nvrhi
-	// with a description of the real resource (brief 4.3 checkpoint 4), as an engine texture in PRESENT.
+	// with a description of the real resource (brief 4.3 checkpoint 4), as an engine texture in Common (D3D12's
+	// PRESENT), and given a framebuffer of that one colour attachment.
 	void WrapBackBuffers ();
 	// Present's per-frame heap check (brief 2.4, Q2, R29): nvrhi's shader-visible SRV and sampler heaps
 	// are still the ones recorded at device creation. A change logs "[rhi] error: ..." once, in every
@@ -111,9 +115,12 @@ private:
 	// NvrhiDevice is released. Declared after the device, so its references go first even on implicit destruction.
 	CLiveNvrhiObjects LiveObjects;
 
-	// The swap chain's buffers as engine textures: nvrhi's wraps, which the guard sees too, and their D3D12 resources.
-	// Declared after the device and the guard, so even implicit member destruction releases them first.
+	// The swap chain's buffers as engine textures: nvrhi's wraps, which the guard sees too and which hold their D3D12
+	// resources. Then a framebuffer over each, which the guard sees too and which holds its wrap: declared after the
+	// wraps, so even implicit member destruction releases them first, and all of these after the device and the guard,
+	// so that they go before both.
 	SGpuTexture BackBuffers[SwapChainBufferCount];
+	nvrhi::FramebufferHandle BackBufferFramebuffers[SwapChainBufferCount];
 	bool bFrameBuffersReady = false;
 	uint32 BackBufferWidth = 0u;
 	uint32 BackBufferHeight = 0u;

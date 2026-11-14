@@ -20,7 +20,7 @@ namespace
 constexpr uint32 kMaxBloomLevels = 8u;
 constexpr uint32 kReadbackSlots = rhi::MaxFramesInFlight + 1u;
 constexpr nvrhi::Format kBloomFormat = nvrhi::Format::RGBA16_FLOAT;
-constexpr DXGI_FORMAT kDefaultOutputFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr nvrhi::Format kDefaultOutputFormat = nvrhi::Format::RGBA8_UNORM;
 constexpr uint32 kHistogramTile = 64u;      // pixels per histogram group side (ExposureHistogram.hlsl)
 
 // Read-only state usable by compute and pixel shaders at once.
@@ -288,23 +288,23 @@ struct SOutputEncoding
 	bool bScRgb = false;        // FP16 linear (no OETF, no dither)
 };
 
-SOutputEncoding ClassifyOutputFormat (DXGI_FORMAT Format)
+SOutputEncoding ClassifyOutputFormat (nvrhi::Format Format)
 {
 	SOutputEncoding encoding;
 	switch (Format)
 	{
-		case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-		case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-		case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+		case nvrhi::Format::SRGBA8_UNORM:
+		case nvrhi::Format::SBGRA8_UNORM:
+		case nvrhi::Format::SBGRX8_UNORM:
 			encoding.bSrgbTarget = true;
 			break;
-		case DXGI_FORMAT_R10G10B10A2_UNORM:
+		case nvrhi::Format::R10G10B10A2_UNORM:
 			encoding.QuantizationLevels = 1023.0f;
 			break;
-		case DXGI_FORMAT_R16G16B16A16_UNORM:
+		case nvrhi::Format::RGBA16_UNORM:
 			encoding.QuantizationLevels = 65535.0f;
 			break;
-		case DXGI_FORMAT_R16G16B16A16_FLOAT:
+		case nvrhi::Format::RGBA16_FLOAT:
 			encoding.bScRgb = true;
 			break;
 		default:
@@ -393,7 +393,7 @@ struct CPostProcess::SImpl
 {
 	struct SFinalPipeline
 	{
-		DXGI_FORMAT Format = DXGI_FORMAT_UNKNOWN;
+		nvrhi::Format Format = nvrhi::Format::UNKNOWN;
 		rhi::HPipeline Pipeline = rhi::InvalidPipelineHandle;
 	};
 
@@ -493,7 +493,7 @@ struct CPostProcess::SImpl
 		ChainHeight = Height;
 	}
 
-	rhi::HPipeline GetFinalPipeline (DXGI_FORMAT Format)
+	rhi::HPipeline GetFinalPipeline (nvrhi::Format Format)
 	{
 		for (const SFinalPipeline& entry : FinalPipelines)
 		{
@@ -502,16 +502,9 @@ struct CPostProcess::SImpl
 				return entry.Pipeline;
 			}
 		}
-		rhi::SGraphicsPipelineDesc desc;
-		desc.VertexShader = MakeShaderDesc("PostProcess/FinalPass.hlsl", "VSMain", "vs_6_6");
-		desc.PixelShader = MakeShaderDesc("PostProcess/FinalPass.hlsl", "PSMain", "ps_6_6");
-		desc.RenderTargetFormats[0] = Format;
-		desc.RenderTargetCount = 1u;
-		desc.CullMode = D3D12_CULL_MODE_NONE;
-		const FString name = FString::Format("PostProcess_Final_fmt{}", static_cast<uint32>(Format));
 		SFinalPipeline entry;
 		entry.Format = Format;
-		entry.Pipeline = Pipelines->CreateGraphics(name, desc);
+		entry.Pipeline = Pipelines->CreateGraphics(MakeFinalPipelineName(Format), MakeFinalPipelineDesc(Format));
 		FinalPipelines.push_back(entry);
 		return entry.Pipeline;
 	}
@@ -573,6 +566,30 @@ struct CPostProcess::SImpl
 	}
 };
 
+
+rhi::SGraphicsPipelineDesc CPostProcess::MakeFinalPipelineDesc (nvrhi::Format Format)
+{
+	// A full-screen triangle from SV_VertexID (FinalPass.hlsl), so no vertex attributes: the program's input layout is
+	// an empty one. The triangle is clockwise, front-facing with frontCounterClockwise false, and nothing is culled.
+	rhi::SGraphicsPipelineDesc desc;
+	desc.VertexShader = MakeShaderDesc("PostProcess/FinalPass.hlsl", "VSMain", "vs_6_6");
+	desc.PixelShader = MakeShaderDesc("PostProcess/FinalPass.hlsl", "PSMain", "ps_6_6");
+	desc.RenderTargetFormats[0] = Format;
+	desc.RenderTargetCount = 1u;
+	desc.DepthFormat = nvrhi::Format::UNKNOWN;
+	desc.bDepthTest = false;
+	desc.bDepthWrite = false;
+	desc.CullMode = nvrhi::RasterCullMode::None;
+	desc.bAlphaBlend = false;
+	return desc;
+}
+
+FString CPostProcess::MakeFinalPipelineName (nvrhi::Format Format)
+{
+	FString name = "PostProcess_Final_";
+	name << nvrhi::getFormatInfo(Format).name;
+	return name;
+}
 
 void CPostProcess::Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipelines)
 {
@@ -696,10 +713,19 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		outputWidth = hdr->Width;
 		outputHeight = hdr->Height;
 	}
-	if (outputWidth == 0u || outputHeight == 0u || Inputs.OutputRtv.ptr == 0u)
+	if (outputWidth == 0u || outputHeight == 0u || !Inputs.OutputFramebuffer)
 	{
 		return;
 	}
+#if FRT_BUILD_DEBUG
+	// The three name one target: the framebuffer's only colour attachment is OutputTexture, and its format OutputFormat.
+	{
+		const nvrhi::FramebufferDesc& framebufferDesc = Inputs.OutputFramebuffer->getDesc();
+		frt_assert(framebufferDesc.colorAttachments.size() == 1u && !framebufferDesc.depthAttachment.valid());
+		frt_assert(Inputs.OutputTexture && framebufferDesc.colorAttachments[0].texture == Inputs.OutputTexture);
+		frt_assert(Inputs.OutputTexture->getDesc().format == Inputs.OutputFormat);
+	}
+#endif
 
 	impl.ConsumeReadback(device);
 
@@ -876,18 +902,13 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		bloomResult = lower;
 	}
 
-	// ---- 3. Display transform (full-screen triangle into the back buffer) -------------------
+	// ---- 3. Display transform (full-screen triangle into the output framebuffer) -----------
 	{
 		FRT_GPU_SCOPE(Context.CommandList, "PostProcess_Final");
 
-		const DXGI_FORMAT outputFormat = Inputs.OutputFormat != DXGI_FORMAT_UNKNOWN ? Inputs.OutputFormat : kDefaultOutputFormat;
-		const rhi::HPipeline pipeline = impl.GetFinalPipeline(outputFormat);
-		ID3D12PipelineState* pso = Context.Pipelines->Get(pipeline);
+		const nvrhi::Format outputFormat = Inputs.OutputFormat != nvrhi::Format::UNKNOWN ? Inputs.OutputFormat : kDefaultOutputFormat;
+		nvrhi::IGraphicsPipeline* pipeline = Context.Pipelines->GetGraphics(impl.GetFinalPipeline(outputFormat));
 
-		// The pass's only native recording, a graphics island (interim until W8, brief 4.7): the frame turns native-dirty
-		// here, not before the exposure and bloom dispatches, which nvrhi records.
-		ID3D12GraphicsCommandList4* commandList = Context.Native();
-		Context.BindGraphicsNative();
 		if (hdr)
 		{
 			Context.Barriers.Transition(*hdr, kAnyShaderRead);
@@ -902,17 +923,12 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		}
 		Context.FlushBarriers();
 
-		commandList->OMSetRenderTargets(1u, &Inputs.OutputRtv, FALSE, nullptr);
-		const D3D12_VIEWPORT viewport = { 0.0f, 0.0f, static_cast<float>(outputWidth), static_cast<float>(outputHeight), 0.0f, 1.0f };
-		const D3D12_RECT scissor = { 0, 0, static_cast<LONG>(outputWidth), static_cast<LONG>(outputHeight) };
-		commandList->RSSetViewports(1u, &viewport);
-		commandList->RSSetScissorRects(1u, &scissor);
-
-		if (!pso || (!hdr && !debug))
+		if (!pipeline || (!hdr && !debug))
 		{
-			// Nothing to show (or the pass failed to compile): a defined black frame.
-			const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-			commandList->ClearRenderTargetView(Inputs.OutputRtv, black, 0u, nullptr);
+			// Nothing to show (or the pass failed to compile): a defined black frame, cleared through the attachment's RTV,
+			// which nvrhi makes and keeps in the texture (d3d12-texture.cpp:1096-1113). The target is a render target here
+			// (the caller's request), so with automatic barriers off the clear requests nothing.
+			Context.CommandList->clearTextureFloat(Inputs.OutputTexture, nvrhi::AllSubresources, nvrhi::Color(0.0f, 0.0f, 0.0f, 1.0f));
 		}
 		else
 		{
@@ -958,13 +974,19 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 			flags |= s.VignetteIntensity > 0.0f ? gpu::FinalFlag_Vignette : 0u;
 			constants.Flags = flags;
 
-			commandList->SetPipelineState(pso);
-			Context.PushGraphicsPassConstantsNative(constants);
-			commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-			commandList->DrawInstanced(3u, 1u, 0u, 0u);
+			// Graphics b2, which the state set binds; no b0, though SetGraphicsState pushes the graphics shadow, as nvrhi's
+			// validation wants after every state set. The viewport and its integer scissor cover the output, and the
+			// full-screen triangle's three vertices come from SV_VertexID, so no vertex or index buffer is bound.
+			Context.PushGraphicsPassConstants(constants);
+			nvrhi::GraphicsState state{};
+			state.setPipeline(pipeline).setFramebuffer(Inputs.OutputFramebuffer)
+				.setViewport(nvrhi::ViewportState().addViewportAndScissorRect(
+					nvrhi::Viewport(static_cast<float>(outputWidth), static_cast<float>(outputHeight))));
+			Context.SetGraphicsState(state);
+			Context.CommandList->draw(nvrhi::DrawArguments().setVertexCount(3u));
 		}
 
-		// Documented exit states (the RTV stays bound for the caller's UI pass).
+		// Documented exit states; the output stays a render target for the caller.
 		if (hdr)
 		{
 			Context.Barriers.Transition(*hdr, nvrhi::ResourceStates::NonPixelShaderResource);

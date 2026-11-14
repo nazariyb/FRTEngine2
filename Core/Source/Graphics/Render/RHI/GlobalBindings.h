@@ -68,10 +68,10 @@ public:
 	static constexpr uint32 SamplerCount = 6u;
 
 	// The sampler at s<Register>, 0 to 5 (Debug and Development assert it), as the static sampler it replaces
-	// (Pipelines.cpp's MakeSampler): s0 linear wrap, s1 linear clamp, s2 point clamp, s3 point wrap, s4 anisotropic 16
-	// wrap, s5 linear border; every one with the border (0,0,0,0), which is the static samplers' TRANSPARENT_BLACK
-	// (nvrhi's default border is (1,1,1,1), nvrhi.h:1329), so each descriptor nvrhi writes (d3d12-device.cpp:632-667)
-	// equals the static sampler field for field. Core-Test pins every field.
+	// (f179a55's Pipelines.cpp MakeSampler, deleted in W8): s0 linear wrap, s1 linear clamp, s2 point clamp, s3 point
+	// wrap, s4 anisotropic 16 wrap, s5 linear border; every one with the border (0,0,0,0), which is the static samplers'
+	// TRANSPARENT_BLACK (nvrhi's default border is (1,1,1,1), nvrhi.h:1329), so each descriptor nvrhi writes
+	// (d3d12-device.cpp:632-667) equals the static sampler field for field. Core-Test pins every field.
 	static nvrhi::SamplerDesc MakeSamplerDesc (uint32 Register);
 	// The global layout: visibility All, register space 0, and in this order PushConstants(0, 64),
 	// VolatileConstantBuffer(1), VolatileConstantBuffer(2), Sampler(0) to Sampler(5), RayTracingAccelStruct(0).

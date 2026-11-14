@@ -13,95 +13,6 @@ namespace frt::graphics::rhi
 {
 namespace
 {
-D3D12_STATIC_SAMPLER_DESC MakeSampler (
-	uint32 Register,
-	D3D12_FILTER Filter,
-	D3D12_TEXTURE_ADDRESS_MODE Address,
-	uint32 Anisotropy = 1u)
-{
-	D3D12_STATIC_SAMPLER_DESC desc = {};
-	desc.Filter = Filter;
-	desc.AddressU = Address;
-	desc.AddressV = Address;
-	desc.AddressW = Address;
-	desc.MipLODBias = 0.0f;
-	desc.MaxAnisotropy = Anisotropy;
-	desc.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
-	desc.BorderColor = D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK;
-	desc.MinLOD = 0.0f;
-	desc.MaxLOD = D3D12_FLOAT32_MAX;
-	desc.ShaderRegister = Register;
-	desc.RegisterSpace = 0u;
-	desc.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-	return desc;
-}
-
-// The engine's global graphics root signature (Pipelines.h), with the input assembler for the raster programs' vertex
-// buffers (interim until W8, brief 4.13).
-ComPtr<ID3D12RootSignature> CreateGlobalRootSignature (ID3D12Device* Device)
-{
-	D3D12_ROOT_PARAMETER1 params[RootParam_Count] = {};
-
-	params[RootParam_Constants].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-	params[RootParam_Constants].Constants.ShaderRegister = 0u;
-	params[RootParam_Constants].Constants.RegisterSpace = 0u;
-	params[RootParam_Constants].Constants.Num32BitValues = RootConstantCount;
-	params[RootParam_Constants].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-
-	params[RootParam_FrameConstants].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-	params[RootParam_FrameConstants].Descriptor.ShaderRegister = 1u;
-	params[RootParam_FrameConstants].Descriptor.Flags = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
-	params[RootParam_FrameConstants].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-
-	params[RootParam_PassConstants].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-	params[RootParam_PassConstants].Descriptor.ShaderRegister = 2u;
-	params[RootParam_PassConstants].Descriptor.Flags = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
-	params[RootParam_PassConstants].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-
-	params[RootParam_SceneTlas].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-	params[RootParam_SceneTlas].Descriptor.ShaderRegister = 0u;
-	params[RootParam_SceneTlas].Descriptor.Flags = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
-	params[RootParam_SceneTlas].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-
-	const D3D12_STATIC_SAMPLER_DESC samplers[] = {
-		MakeSampler(0, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_WRAP),
-		MakeSampler(1, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_CLAMP),
-		MakeSampler(2, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_CLAMP),
-		MakeSampler(3, D3D12_FILTER_MIN_MAG_MIP_POINT, D3D12_TEXTURE_ADDRESS_MODE_WRAP),
-		MakeSampler(4, D3D12_FILTER_ANISOTROPIC, D3D12_TEXTURE_ADDRESS_MODE_WRAP, 16u),
-		MakeSampler(5, D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_TEXTURE_ADDRESS_MODE_BORDER),
-	};
-
-	D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc = {};
-	desc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
-	desc.Desc_1_1.NumParameters = RootParam_Count;
-	desc.Desc_1_1.pParameters = params;
-	desc.Desc_1_1.NumStaticSamplers = static_cast<UINT>(std::size(samplers));
-	desc.Desc_1_1.pStaticSamplers = samplers;
-	desc.Desc_1_1.Flags = D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED |
-		D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
-
-	ComPtr<ID3DBlob> blob;
-	ComPtr<ID3DBlob> error;
-	const HRESULT hr = D3D12SerializeVersionedRootSignature(&desc, &blob, &error);
-	if (FAILED(hr))
-	{
-		if (error)
-		{
-			// Bytes, not a C string: the blob may or may not end in a NUL.
-			FString text(FStringView(static_cast<const char*>(error->GetBufferPointer()), error->GetBufferSize()));
-			text.TrimToNullTerminator();
-			std::fprintf(stderr, "[rhi] root signature: %s\n", text.CStr());
-		}
-		THROW_IF_FAILED(hr);
-	}
-
-	ComPtr<ID3D12RootSignature> rootSignature;
-	THROW_IF_FAILED(Device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&rootSignature)));
-	SetDebugName(rootSignature.Get(), "GlobalRootSignature(Graphics)");
-	return rootSignature;
-}
-
 // A ray-tracing program's entries in its DXIL library and the names its pipeline exports them under (brief 4.8):
 // ray generation and miss under their own names, closest hit and any hit in the hit group, which nvrhi exports renamed
 // itself. MakeRayTracingPipelineDesc and the shader table name them from here, so the two always agree.
@@ -140,7 +51,6 @@ void CPipelineLibrary::Init (CDevice& InDevice, CLiveNvrhiObjects& InLiveObjects
 	Device = &InDevice;
 	LiveObjects = &InLiveObjects;
 	Shaders = &InShaders;
-	GraphicsRootSignature = CreateGlobalRootSignature(Device->GetNativeDevice());
 	FileWatcher = Watcher;
 	// One subscription for the whole shader root, where every source and include lives: a file read
 	// from elsewhere gets one for its directory as a build finds it (Watch).
@@ -177,6 +87,11 @@ void CPipelineLibrary::Shutdown ()
 			Device->DeferRelease(program.ComputePipeline.Get());
 			program.ComputePipeline = nullptr;
 		}
+		if (program.GraphicsPipeline)
+		{
+			Device->DeferRelease(program.GraphicsPipeline.Get());
+			program.GraphicsPipeline = nullptr;
+		}
 		// A shader table holds its pipeline, so either order releases both.
 		if (program.ShaderTable)
 		{
@@ -194,7 +109,6 @@ void CPipelineLibrary::Shutdown ()
 	{
 		byName.clear();
 	}
-	GraphicsRootSignature.Reset();
 }
 
 namespace
@@ -221,8 +135,8 @@ namespace
 	if (!SameShader(A.VertexShader, B.VertexShader) || !SameShader(A.PixelShader, B.PixelShader) ||
 		A.RenderTargetCount != B.RenderTargetCount || A.DepthFormat != B.DepthFormat ||
 		A.bDepthTest != B.bDepthTest || A.bDepthWrite != B.bDepthWrite || A.DepthFunc != B.DepthFunc ||
-		A.CullMode != B.CullMode || A.bAlphaBlend != B.bAlphaBlend || A.Topology != B.Topology ||
-		A.InputLayout.size() != B.InputLayout.size())
+		A.CullMode != B.CullMode || A.bAlphaBlend != B.bAlphaBlend ||
+		A.VertexAttributes.size() != B.VertexAttributes.size())
 	{
 		return false;
 	}
@@ -233,13 +147,12 @@ namespace
 			return false;
 		}
 	}
-	for (size_t i = 0; i < A.InputLayout.size(); ++i)
+	for (size_t i = 0; i < A.VertexAttributes.size(); ++i)
 	{
-		const D3D12_INPUT_ELEMENT_DESC& a = A.InputLayout[i];
-		const D3D12_INPUT_ELEMENT_DESC& b = B.InputLayout[i];
-		if (FStringView(a.SemanticName) != FStringView(b.SemanticName) || a.SemanticIndex != b.SemanticIndex ||
-			a.Format != b.Format || a.InputSlot != b.InputSlot || a.AlignedByteOffset != b.AlignedByteOffset ||
-			a.InputSlotClass != b.InputSlotClass || a.InstanceDataStepRate != b.InstanceDataStepRate)
+		const nvrhi::VertexAttributeDesc& a = A.VertexAttributes[i];
+		const nvrhi::VertexAttributeDesc& b = B.VertexAttributes[i];
+		if (a.name != b.name || a.format != b.format || a.arraySize != b.arraySize || a.bufferIndex != b.bufferIndex ||
+			a.offset != b.offset || a.elementStride != b.elementStride || a.isInstanced != b.isInstanced)
 		{
 			return false;
 		}
@@ -309,7 +222,7 @@ bool CPipelineLibrary::IsReady (HPipeline Handle) const
 	case EKind::Compute:
 		return program.ComputePipeline != nullptr;
 	case EKind::Graphics:
-		return program.Pso != nullptr;
+		return program.GraphicsPipeline != nullptr;
 	case EKind::RayTracing:
 		return program.ShaderTable != nullptr;
 	}
@@ -326,16 +239,14 @@ nvrhi::IComputePipeline* CPipelineLibrary::GetCompute (HPipeline Handle) const
 	return Programs[Handle].ComputePipeline.Get();
 }
 
-ID3D12PipelineState* CPipelineLibrary::Get (HPipeline Handle) const
+nvrhi::IGraphicsPipeline* CPipelineLibrary::GetGraphics (HPipeline Handle) const
 {
 	if (Handle >= Programs.size())
 	{
 		return nullptr;
 	}
-	// Graphics handles only (brief 4.7): a compute program has no native PSO since W6, so a compute readiness test
-	// still made through Get() would skip its pass silently. IsReady is the test for every kind.
 	frt_assert(Programs[Handle].Kind == EKind::Graphics);
-	return Programs[Handle].Pso.Get();
+	return Programs[Handle].GraphicsPipeline.Get();
 }
 
 nvrhi::rt::IShaderTable* CPipelineLibrary::GetShaderTable (HPipeline Handle)
@@ -570,8 +481,7 @@ bool CPipelineLibrary::Build (SProgram& Program)
 		return true;
 	}
 
-	// Graphics
-	ID3D12Device5* device = Device->GetNativeDevice();
+	// Graphics, the one kind left.
 	const SGraphicsPipelineDesc& g = Program.Graphics;
 	SShaderBinary vs = Shaders->Compile(g.VertexShader);
 	SShaderBinary ps = Shaders->Compile(g.PixelShader);
@@ -583,57 +493,62 @@ bool CPipelineLibrary::Build (SProgram& Program)
 		return false;
 	}
 
-	D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = {};
-	desc.pRootSignature = GraphicsRootSignature.Get();
-	desc.VS = vs.GetBytecode();
-	desc.PS = ps.GetBytecode();
-	desc.BlendState.AlphaToCoverageEnable = FALSE;
-	desc.BlendState.IndependentBlendEnable = FALSE;
-	for (uint32 i = 0; i < 8; ++i)
+	// The DXIL as cached, byte for byte (d3d12-shader.cpp:66-74), each shader of its own type: nvrhi's validation layer
+	// refuses a pipeline whose shader has another, and then returns none (validation-device.cpp:1198-1209, 1244).
+	nvrhi::IDevice* nvrhiDevice = Device->GetNvrhi();
+	nvrhi::ShaderDesc vertexDesc;
+	vertexDesc.shaderType = nvrhi::ShaderType::Vertex;
+	vertexDesc.debugName = Program.Name.CStr();
+	vertexDesc.entryName = g.VertexShader.EntryPoint.CStr();
+	const nvrhi::ShaderHandle vertexShader = nvrhiDevice->createShader(vertexDesc, vs.Blob->GetBufferPointer(),
+		vs.Blob->GetBufferSize());
+	nvrhi::ShaderDesc pixelDesc;
+	pixelDesc.shaderType = nvrhi::ShaderType::Pixel;
+	pixelDesc.debugName = Program.Name.CStr();
+	pixelDesc.entryName = g.PixelShader.EntryPoint.CStr();
+	const nvrhi::ShaderHandle pixelShader = nvrhiDevice->createShader(pixelDesc, ps.Blob->GetBufferPointer(),
+		ps.Blob->GetBufferSize());
+	// nvrhi gives vertex buffer 0 its first attribute's stride and checks the others only with a Debug assert of its
+	// own (d3d12-shader.cpp:278-283): one stride for every attribute, or none at all (R5).
+	frt_assert(HasOneVertexStride(g.VertexAttributes));
+	// An input layout for every program, an empty one for a program without vertices: nvrhi keys the root signature on
+	// whether the pipeline has a layout object (d3d12-graphics.cpp:185), so every graphics pipeline shares one, with
+	// the input-assembler flag (map D49), and an empty layout leaves the PSO without one (d3d12-graphics.cpp:121-126).
+	nvrhi::InputLayoutHandle inputLayout;
+	if (vertexShader)
 	{
-		D3D12_RENDER_TARGET_BLEND_DESC& rt = desc.BlendState.RenderTarget[i];
-		rt.BlendEnable = g.bAlphaBlend ? TRUE : FALSE;
-		rt.SrcBlend = D3D12_BLEND_SRC_ALPHA;
-		rt.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
-		rt.BlendOp = D3D12_BLEND_OP_ADD;
-		rt.SrcBlendAlpha = D3D12_BLEND_ONE;
-		rt.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
-		rt.BlendOpAlpha = D3D12_BLEND_OP_ADD;
-		rt.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+		inputLayout = nvrhiDevice->createInputLayout(g.VertexAttributes.empty() ? nullptr : g.VertexAttributes.data(),
+			static_cast<uint32>(g.VertexAttributes.size()), vertexShader);
 	}
-	desc.SampleMask = UINT_MAX;
-	desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-	desc.RasterizerState.CullMode = g.CullMode;
-	desc.RasterizerState.FrontCounterClockwise = FALSE;
-	desc.RasterizerState.DepthClipEnable = TRUE;
-	desc.DepthStencilState.DepthEnable = g.bDepthTest ? TRUE : FALSE;
-	desc.DepthStencilState.DepthWriteMask = g.bDepthWrite ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-	desc.DepthStencilState.DepthFunc = g.DepthFunc;
-	desc.InputLayout.pInputElementDescs = g.InputLayout.empty() ? nullptr : g.InputLayout.data();
-	desc.InputLayout.NumElements = static_cast<UINT>(g.InputLayout.size());
-	desc.PrimitiveTopologyType = g.Topology;
-	desc.NumRenderTargets = g.RenderTargetCount;
-	for (uint32 i = 0; i < g.RenderTargetCount; ++i)
+	// The PSO of before but for its root signature, nvrhi's from the global binding contract (W6's five parameters,
+	// cached for every graphics pipeline, d3d12-resource-bindings.cpp:795-818), IndependentBlendEnable TRUE over eight
+	// equal targets, and stencil masks and operations D3D12 ignores with stencil off. nvrhi names no PSO.
+	nvrhi::GraphicsPipelineHandle pipeline;
+	if (vertexShader && pixelShader && inputLayout)
 	{
-		desc.RTVFormats[i] = g.RenderTargetFormats[i];
+		nvrhi::GraphicsPipelineDesc pipelineDesc;
+		nvrhi::FramebufferInfo framebufferInfo;
+		TranslateGraphicsPipeline(g, pipelineDesc, framebufferInfo);
+		pipelineDesc.VS = vertexShader;
+		pipelineDesc.PS = pixelShader;
+		pipelineDesc.inputLayout = inputLayout;
+		pipelineDesc.bindingLayouts = Device->GetBindings().GetPipelineLayouts();
+		pipeline = nvrhiDevice->createGraphicsPipeline(pipelineDesc, framebufferInfo);
 	}
-	desc.DSVFormat = g.DepthFormat;
-	desc.SampleDesc.Count = 1;
-
-	ComPtr<ID3D12PipelineState> pso;
-	const HRESULT hr = device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pso));
-	if (FAILED(hr))
+	if (!pipeline)
 	{
-		Errors.push_back(Program.Name + ": CreateGraphicsPipelineState failed");
-		std::fprintf(stderr, "[rhi] CreateGraphicsPipelineState failed for %s (0x%08lx)\n", Program.Name.CStr(), hr);
+		// The old pipeline stays, and nvrhi leaks nothing it failed to create (d3d12-graphics.cpp:200-216). Its own line
+		// names no program (d3d12-graphics.cpp:176), so this one does.
+		Errors.push_back(Program.Name + ": createGraphicsPipeline failed");
+		log::Error("rhi", "error: graphics pipeline {} could not be created", Program.Name);
 		return false;
 	}
-	SetDebugName(pso.Get(), Program.Name);
-	if (Program.Pso)
-	{
-		Device->DeferRelease(ComPtr<IUnknown>(Program.Pso));
-	}
-	Program.Pso = std::move(pso);
+	LiveObjects->Add(pipeline.Get(), "graphics pipeline", Program.Name);
+	// A list that bound the old one holds it until that submission retires (d3d12-graphics.cpp:337); the queue holds
+	// it until the frame's fence (N8). A rebuild has the same description, so the framebuffers made for the old one
+	// suit the new one.
+	Device->DeferRelease(Program.GraphicsPipeline.Get());
+	Program.GraphicsPipeline = std::move(pipeline);
 	++Program.Version;
 	return true;
 }

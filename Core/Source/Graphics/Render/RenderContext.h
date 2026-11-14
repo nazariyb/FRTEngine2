@@ -5,18 +5,12 @@
 #include "Shared/FrameData.h"
 
 
-namespace nvrhi::d3d12
-{
-class ICommandList;
-}
-
-
 namespace frt::graphics
 {
 // The frame list's b0 shadows, one per pipeline kind (brief 2.7). CRenderer owns them and zeroes them after every
 // open(); every context of the frame points at them, so b0 persists across passes and views as root constants did.
-// Dispatch pushes the whole 64 bytes of Compute after every state set, and ray tracing reads Compute; Graphics comes
-// into use with W8's SetGraphicsState (until then graphics b0 is set natively, per draw).
+// Dispatch pushes the whole 64 bytes of Compute after every state set, and ray tracing reads Compute; SetGraphicsState
+// pushes Graphics after every graphics state set, which every draw follows.
 struct SRootConstantShadows
 {
 	uint32 Compute[rhi::RootConstantCount] = {};
@@ -35,12 +29,14 @@ struct SRootConstantShadows
  *   - Barriers collects transitions; Dispatch flushes it, then sets nvrhi's compute state (the pipeline, the global set
  *     of the scene's TLAS, the bindless table) and dispatches;
  *   - SetRayTracingState flushes it too and sets a ray-tracing program's state on the same compute set and table, for
- *     the pass's own dispatchRays.
+ *     the pass's own dispatchRays;
+ *   - PushGraphicsPassConstants(T) writes graphics b2 and SetGraphicsRootConstants the graphics b0 shadow;
+ *     SetGraphicsState flushes the barriers and sets the caller's graphics state on the global graphics set and the
+ *     table, for the pass's own draws.
  * Resource states are tracked on the SGpuTexture / SGpuBuffer objects themselves.
  *
- * CommandList is nvrhi's frame list, which the RHI's functions take. Code that still records D3D12 reaches the D3D12
- * list under it through Native() until the waves that port it (brief N10), and the graphics islands bind the engine
- * graphics root signature through the native graphics adapter below (interim until W8).
+ * CommandList is nvrhi's frame list, which the RHI's functions take: the passes record on it alone, through these
+ * helpers and nvrhi's own copies, clears, draws and dispatchRays (brief 2.1).
  */
 class FRT_CORE_API CRenderContext
 {
@@ -48,13 +44,6 @@ public:
 	rhi::CDevice* Device = nullptr;
 	rhi::CPipelineLibrary* Pipelines = nullptr;
 	nvrhi::ICommandList* CommandList = nullptr;   // the frame list; automatic barriers off
-	// Interim until W8 (brief 4.13): the D3D12 list nvrhi opened for the frame list, and the frame's
-	// native-dirty flag, which CRenderer owns, so it holds across the frame's contexts.
-	ID3D12GraphicsCommandList4* NativeCommandList = nullptr;
-	bool* bNativeDirty = nullptr;
-	// Interim until W10 (brief 4.13, N14): the frame list's nvrhi::d3d12::ICommandList, fetched by CRenderer after every
-	// open(), for the volatile buffers' current addresses (getBufferGpuVA) that the native graphics adapter binds.
-	nvrhi::d3d12::ICommandList* NativeNvrhiCommandList = nullptr;
 	SRootConstantShadows* RootConstants = nullptr;   // the frame's, CRenderer's
 	const gpu::SFrameConstants* Frame = nullptr;
 	// What t0 binds: the scene's TLAS (CGpuScene::GetTlas), never null, as both TLAS objects exist from
@@ -62,20 +51,6 @@ public:
 	nvrhi::rt::IAccelStruct* SceneTlas = nullptr;
 	uint64 FrameNumber = 0u;
 	rhi::CBarrierBatch Barriers;
-
-	// The frame list's D3D12 list, for recording D3D12 (interim until W8, brief N10). It marks the frame
-	// native-dirty: nvrhi's cached state no longer describes the list, so the next nvrhi state set clears
-	// the list's state first (Dispatch, SetRayTracingState). A native island after an nvrhi state set calls
-	// this, or an adapter, before its first native call, as the flag is set here and not where its pointer
-	// is used.
-	ID3D12GraphicsCommandList4* Native ()
-	{
-		if (bNativeDirty)
-		{
-			*bNativeDirty = true;
-		}
-		return NativeCommandList;
-	}
 
 	// b1: writes the frame constants into the frame's volatile buffer, then points Frame at them.
 	void SetFrameConstants (const gpu::SFrameConstants& Constants);
@@ -89,9 +64,22 @@ public:
 		CommandList->writeBuffer(Device->GetBindings().GetPassConstants(rhi::EPipelineKind::Compute), &Constants, sizeof(T));
 	}
 
+	// Graphics b2: writes sizeof(T) bytes into the graphics pass buffer, as PushPassConstants does into the compute one.
+	// No command is recorded: the next graphics state set binds the new version, and a draw after a later write
+	// re-points it (d3d12-graphics.cpp:527-546).
+	template <typename T>
+	void PushGraphicsPassConstants (const T& Constants)
+	{
+		static_assert(sizeof(T) <= rhi::CGlobalBindings::PassConstantBytes, "pass constants exceed b2's buffer");
+		CommandList->writeBuffer(Device->GetBindings().GetPassConstants(rhi::EPipelineKind::Graphics), &Constants, sizeof(T));
+	}
+
 	// b0: writes Count DWORDs of the compute shadow from Offset and leaves the others as they are, as
 	// SetComputeRoot32BitConstants did.
 	void SetRootConstants (const uint32* Values, uint32 Count, uint32 Offset = 0u);
+	// Graphics b0: the same into the graphics shadow, which SetGraphicsState pushes whole, as
+	// SetGraphicsRoot32BitConstants set its DWORDs.
+	void SetGraphicsRootConstants (const uint32* Values, uint32 Count, uint32 Offset = 0u);
 
 	void FlushBarriers ()
 	{
@@ -115,19 +103,15 @@ public:
 	// b1 and b2 written after it still reach the dispatch, which binds their latest versions.
 	bool SetRayTracingState (rhi::HPipeline Pipeline);
 
-	// The native graphics adapter (interim until W8, brief 4.13), for the graphics islands, which keep the engine
-	// graphics root signature and native PSOs. BindGraphicsNative: Native(), nvrhi's two heaps, the engine graphics root
-	// signature, b1 and b2 at the volatile buffers' current versions (getBufferGpuVA) and root SRV t0 at the scene TLAS.
-	void BindGraphicsNative ();
-	// Graphics b2: writes the constants into the graphics pass buffer, then binds that version as the root CBV. A native
-	// root CBV never follows a later write, so the push comes after its island's BindGraphicsNative.
-	template <typename T>
-	void PushGraphicsPassConstantsNative (const T& Constants)
-	{
-		static_assert(sizeof(T) <= rhi::CGlobalBindings::PassConstantBytes, "pass constants exceed b2's buffer");
-		PushGraphicsPassConstantsNative(&Constants, static_cast<uint32>(sizeof(T)));
-	}
-	void PushGraphicsPassConstantsNative (const void* Data, uint32 Size);
+	// Flushes the barriers and sets State for the caller's draws (brief 2.8): its pipeline, framebuffer, viewports and
+	// buffers, with State.bindings set here to the global graphics set of the scene's TLAS (b1, graphics b2, the
+	// samplers and t0) and the bindless table; then the graphics b0 shadow, whole, as nvrhi's validation drops a draw
+	// that no push followed (validation-commandlist.cpp:678, 705). nvrhi re-sends only what changed since its last
+	// graphics state set. Callers value-initialize State (nvrhi::GraphicsState State{}) and build their buffer bindings
+	// from nvrhi::VertexBufferBinding() and nvrhi::IndexBufferBinding(): their slot, format and offset fields have no
+	// initializer (nvrhi.h:2767-2768, 2786-2787), and nvrhi compares and caches the index buffer binding even of a draw
+	// without one (d3d12-graphics.cpp:319, 510). b1 and b2 written after it still reach the next draw.
+	void SetGraphicsState (nvrhi::GraphicsState& State);
 };
 
 // Shader source path helper: "PathTracing/PathTracer.hlsl" -> <repo>/Core/Content/Shaders/...

@@ -4,10 +4,14 @@
 // row pitch, volatile constant buffers, a native island followed by clearState, and the bindless table. Each check
 // carries a negative control, run every time, that shows it can fail, and each must leave nvrhi, its validation layer
 // and the debug layer without a single error or warning.
+// Check 1 and the record programs of checks 5 and 6 translate with the engine's own TranslateGraphicsPipeline, from the
+// Core-free RHI/GraphicsPipelineState.h, included below by its path (brief 7.5 item 5): the spike links no Core.
+// The line citations of the engine's code in these files are f179a55's (the port's base), where check 1's reference,
+// today's PSO code copied verbatim, comes from.
 #pragma once
 
 #include "Spike.h"
-#include "PipelineTranslation.h"
+#include "../../../Core/Source/Graphics/Render/RHI/GraphicsPipelineState.h"
 
 #include <windows.h>
 #include <wrl/client.h>
@@ -22,6 +26,12 @@
 
 namespace spike
 {
+using uint32 = std::uint32_t;
+
+// The engine's graphics program state and its one translation into nvrhi's description.
+using frt::graphics::rhi::SGraphicsPipelineState;
+using frt::graphics::rhi::TranslateGraphicsPipeline;
+
 // Called by RunD3D12 after its own checks, while Scene (and its TLAS, the t0 of the port's global sets) is alive.
 void RunPortChecks (ID3D12Device* NativeDevice, ID3D12CommandQueue* Queue, nvrhi::IDevice* Device,
 	const std::filesystem::path& ShaderDir, bool bValidation, bool bEnhancedBarriers, STestScene& Scene, CReport& Report);
@@ -52,10 +62,10 @@ enum EPortSlot : uint32
 	PortSlot_Count = 17u
 };
 
-// The end state's binding contract (Port-Brief.md 2.7) as CGlobalBindings will create it: the global layout (b0 push
-// constants, b1 and b2 volatile constant buffers, s0-s5, t0), the bindless layout, the six samplers, the three volatile
-// constant buffers and one global set per pipeline kind, whose b2 are separate buffers (Q6). The table is the checks'
-// own, so its slots start at TableBase in the heap; the shaders get absolute indices (check 7 covers base 0).
+// The end state's binding contract (Port-Brief.md 2.7) as CGlobalBindings creates it since W6: the global layout (b0
+// push constants, b1 and b2 volatile constant buffers, s0-s5, t0), the bindless layout, the six samplers, the three
+// volatile constant buffers and one global set per pipeline kind, whose b2 are separate buffers (Q6). The table is the
+// checks' own, so its slots start at TableBase in the heap; the shaders get absolute indices (check 7 covers base 0).
 struct SPortBindings
 {
 	static constexpr uint32 PushConstantBytes = 64u;
@@ -98,9 +108,10 @@ nvrhi::BindingLayoutHandle CreatePortBindlessLayout (nvrhi::IDevice* Device, uin
 nvrhi::BindingSetHandle CreatePortGlobalSet (nvrhi::IDevice* Device, const SPortBindings& Bindings, nvrhi::IBuffer* PassConstants,
 	nvrhi::rt::IAccelStruct* Tlas);
 
-// The engine's global root signature, exactly as Pipelines.cpp CreateGlobalRootSignature builds it: b0 16 root
-// constants, b1 and b2 root CBVs and t0 a root SRV (all DATA_STATIC_WHILE_SET_AT_EXECUTE), the static samplers of
-// MakeSampler, the directly indexed CBV/SRV/UAV heap, and for graphics the input-assembler flag.
+// The engine's global root signature as Pipelines.cpp CreateGlobalRootSignature built it, the compute one until W7 and
+// the graphics one until W8 (at 54b58e5): b0 16 root constants, b1 and b2 root CBVs and t0 a root SRV (all
+// DATA_STATIC_WHILE_SET_AT_EXECUTE), the static samplers of MakeSampler, the directly indexed CBV/SRV/UAV heap, and for
+// graphics the input-assembler flag.
 Microsoft::WRL::ComPtr<ID3D12RootSignature> CreateEngineRootSignature (ID3D12Device* Device, bool bInputAssembler);
 
 // Today's SGraphicsPipelineDesc (Pipelines.h:50-64) without the shaders, which come as DXIL.

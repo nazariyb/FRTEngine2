@@ -16,7 +16,7 @@ namespace
 {
 D3D12_STATIC_SAMPLER_DESC MakeEngineSampler (UINT Register, D3D12_FILTER Filter, D3D12_TEXTURE_ADDRESS_MODE Address, UINT Anisotropy = 1u)
 {
-	// Pipelines.cpp MakeSampler.
+	// Pipelines.cpp MakeSampler, as the engine's root signatures took it until W7 (compute) and W8 (graphics), at 54b58e5.
 	D3D12_STATIC_SAMPLER_DESC desc = {};
 	desc.Filter = Filter;
 	desc.AddressU = Address;
@@ -257,7 +257,8 @@ void CExpectedMessageCallback::message (nvrhi::MessageSeverity Severity, const c
 
 bool CreateNativeStaging (ID3D12Device* Device, uint64_t Size, SNativeStaging& Out)
 {
-	// Device.cpp AllocateStaging's chunk: a committed UPLOAD buffer in GENERIC_READ, mapped once.
+	// Device.cpp AllocateStaging's chunk as it was until W2 (95e7d9a's Device.cpp): a committed UPLOAD buffer in
+	// GENERIC_READ, mapped once.
 	D3D12_HEAP_PROPERTIES heap = {};
 	heap.Type = D3D12_HEAP_TYPE_UPLOAD;
 	D3D12_RESOURCE_DESC desc = {};

@@ -83,7 +83,10 @@ public:
 	IDXGIAdapter1* GetAdapter ();
 	// The D3D12 device and queue under nvrhi's device, and the frame list's D3D12 list, which ImGui's DX12
 	// backend records on until W10 (brief 4.13). GetCommandList is for the frame's recording only, from
-	// BeginRecording to EndFrame (asserted): between frames the list is closed and it returns null.
+	// BeginRecording to EndFrame (asserted): between frames the list is closed and it returns null. Since W8
+	// nothing resets nvrhi's state cache after native recording (brief 4.9), so a caller may set state that nvrhi
+	// caches (root signatures and arguments, pipelines, render targets, viewports, scissors, topology, buffers,
+	// heaps) through it only after BeginUiPass, as ImGui does, and until W10 no nvrhi state set may follow that.
 	ID3D12Device5* GetDevice ();
 	ID3D12CommandQueue* GetCommandQueue ();
 	ID3D12GraphicsCommandList4* GetCommandList ();
@@ -105,9 +108,14 @@ public:
 	CRenderView* CreateView (const SRenderViewDesc& Desc);
 	// GPU resources are released once the frames that used them are done.
 	void DestroyView (CRenderView* View);
-	// Texture views, during the UI (after BeginFrame): a new output texture of this size, whose
-	// id GetTextureId() returns right away; the frame's RenderView fills it. No-op if unchanged.
+	// Texture views, during the UI (after BeginFrame): a new output texture of this size, with a
+	// framebuffer over it, whose id GetTextureId() returns right away; the frame's RenderView fills it.
+	// No-op if unchanged.
 	void SetViewSize (CRenderView& View, uint32 Width, uint32 Height);
+	// A texture view's output texture (SetViewSize): RGBA8_UNORM, display-encoded, a render target for the
+	// final pass and a shader resource for the UI, between frames in PixelShaderResource, D3D12's
+	// PIXEL_SHADER_RESOURCE, where the UI samples it; no clear value; named "ViewOutput".
+	static nvrhi::TextureDesc MakeViewOutputDesc (uint32 Width, uint32 Height);
 	// Every view starts its histories and accumulation over (scene edits, hot reload, Play/Stop).
 	void ResetAccumulation () { ++HistoryEpoch; }
 
@@ -171,8 +179,9 @@ private:
 	void ShutdownView (CRenderView& View);
 	// The frame list's D3D12 list while it records (null between frames), for what CRenderer still
 	// records in D3D12: the profiler's resolve and the ray counters until W9, the UI pass and ImGui
-	// (GetCommandList) until W10 (brief 4.13). It marks the frame native-dirty, as CRenderContext::Native
-	// does.
+	// (GetCommandList) until W10 (brief 4.13). None of it changes the state nvrhi caches between two of nvrhi's state
+	// sets (brief 4.9): the counter clear records before the frame's first, the resolves set none of that state, and the
+	// UI pass and ImGui record after the frame's last, so until W10 no nvrhi state set may follow BeginUiPass.
 	ID3D12GraphicsCommandList4* GetNativeCommandList ();
 
 	// The device, its queue, nvrhi's device, the swap chain and the fence. Declared first, so the
@@ -185,23 +194,14 @@ private:
 	// D3D12 list nvrhi opened, fetched after every open().
 	nvrhi::CommandListHandle FrameList;
 	ComPtr<ID3D12GraphicsCommandList4> NativeCommandList;
-	// Interim until W10 (brief 4.13, N14): the frame list's nvrhi::d3d12::ICommandList while it records, fetched after
-	// every open() through getNativeObject (which nvrhi's validation layer forwards, never a cast), for the volatile
-	// buffers' addresses the native graphics adapter binds (CRenderContext). Null between frames.
-	nvrhi::d3d12::ICommandList* NativeNvrhiCommandList = nullptr;
 	// The frame list's b0 shadows (brief 2.7): zeroed after every open(), shared by the frame's contexts.
 	SRootConstantShadows RootConstants;
 	// Recorded frames since texture streaming was last busy, up to the upload trim's 60 (Q13): BeginRecording
 	// replaces the frame list then, if its upload pool has grown beyond 256 MiB.
 	uint32 StreamingIdleFrames = 0u;
-	// D3D12 was recorded on the frame list since it was opened, or since the last nvrhi state set, so nvrhi's
-	// cached state no longer describes it: the next nvrhi state set (CRenderContext::Dispatch or
-	// SetRayTracingState) clears the list's state first (interim until W8).
-	bool bNativeDirty = false;
 
-	// The back buffers' RTVs in the engine's RTV heap (index + 1; 0 for none), for what still draws natively until W8.
-	// Their states are the backend's textures' (IGpuBackend::GetBackBuffer).
-	uint32 BackBufferRtv[rhi::SwapChainBufferCount] = {};
+	// The back buffer the frame draws into. Its texture, state and framebuffer are the backend's
+	// (IGpuBackend::GetBackBuffer, GetBackBufferFramebuffer).
 	uint32 CurrentBackBuffer = 0u;
 	bool bResizing = false;
 	bool bCommandListRecording = false;

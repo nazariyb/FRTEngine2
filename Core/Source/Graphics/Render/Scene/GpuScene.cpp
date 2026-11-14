@@ -517,7 +517,7 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 		// backend ignores (d3d12-buffer.cpp:62-135) and its validation layer and Vulkan read: the BLAS build's inputs
 		// (validation drops a build whose index or vertex buffer lacks isAccelStructBuildInput,
 		// validation-commandlist.cpp:1483-1492, 1592-1601) and the raster draws' vertex and index buffers (bound through
-		// nvrhi from W8). The final states are the D3D12 ones of before, bit for bit: NON_PIXEL_SHADER_RESOURCE |
+		// nvrhi since W8). The final states are the D3D12 ones of before, bit for bit: NON_PIXEL_SHADER_RESOURCE |
 		// PIXEL_SHADER_RESOURCE, VERTEX_AND_CONSTANT_BUFFER, and both read states with INDEX_BUFFER.
 		const rhi::SBufferViews rawSrv{ .Srv = rhi::EBufferViewKind::Raw };
 
@@ -1067,12 +1067,8 @@ bool CGpuScene::Update (CRenderContext& Context)
 		{
 			const SRenderSection& section = model.Sections[s];
 			SSceneDraw draw;
-			draw.VertexBuffer.BufferLocation = entry.RasterVertices.GetGpuAddress();
-			draw.VertexBuffer.SizeInBytes = static_cast<UINT>(entry.RasterVertices.Size);
-			draw.VertexBuffer.StrideInBytes = sizeof(SVertex);
-			draw.IndexBuffer.BufferLocation = entry.Indices.GetGpuAddress();
-			draw.IndexBuffer.SizeInBytes = static_cast<UINT>(entry.Indices.Size);
-			draw.IndexBuffer.Format = DXGI_FORMAT_R32_UINT;
+			draw.VertexBuffer = entry.RasterVertices.Buffer.Get();
+			draw.IndexBuffer = entry.Indices.Buffer.Get();
 			draw.InstanceIndex = static_cast<uint32>(i);
 			draw.GeometryIndex = entry.GeometryBase + s;
 			draw.IndexCount = section.IndexCount;

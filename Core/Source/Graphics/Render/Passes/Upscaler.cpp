@@ -539,7 +539,7 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 		// A CopyTextureRegion of mip 0 of slice 0, the whole box: for these twins of one mip and one slice the bits
 		// CopyResource copied, raw, so the path tracer's mirror flag in the lowest mantissa bit survives (brief 4.7). With
 		// automatic barriers off it requires no state and commits nothing, as the flush above left nothing pending, and it
-		// records nothing behind nvrhi's back, so the frame does not turn native-dirty.
+		// records nothing behind nvrhi's back.
 		frt_assert(Inputs.ViewZ->MipLevels == 1u && Inputs.ViewZ->DepthOrArraySize == 1u && impl.PrevViewZ.MipLevels == 1u
 			&& impl.PrevViewZ.DepthOrArraySize == 1u);
 		Context.CommandList->copyTexture(impl.PrevViewZ.Texture, nvrhi::TextureSlice(), Inputs.ViewZ->Texture, nvrhi::TextureSlice());

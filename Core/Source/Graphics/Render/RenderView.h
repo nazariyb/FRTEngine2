@@ -117,6 +117,7 @@ private:
 
 	rhi::SGpuTexture DisplayColor;           // upscaler output, display resolution, HDR
 	rhi::SGpuTexture Output;                 // Texture views: post-process output, display-encoded
+	nvrhi::FramebufferHandle OutputFramebuffer;   // Texture views: Output as the final pass's one colour attachment
 	rhi::SGpuTexture* LastHdrForCapture = nullptr;
 	uint64 TextureId = 0u;
 

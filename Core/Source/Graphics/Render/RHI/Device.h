@@ -7,7 +7,6 @@
 
 #include "Containers/String.h"
 #include "Graphics/Render/RHI/BindlessTable.h"
-#include "Graphics/Render/RHI/DescriptorHeaps.h"
 #include "Graphics/Render/RHI/GlobalBindings.h"
 #include "Graphics/Render/RHI/GpuBackend.h"
 #include "Graphics/Render/RHI/GpuResources.h"
@@ -79,8 +78,9 @@ public:
 	// barrier the GPU needs.
 	void Transition (SGpuTexture& Texture, nvrhi::ResourceStates After);
 	void Transition (SGpuBuffer& Buffer, nvrhi::ResourceStates After);
-	// Interim until W11 (brief 4.13): the call sites still name D3D12 states, converted here bit for bit
-	// (port::ToNvrhiStates), so a state skips or records exactly as it did as a D3D12 state.
+	// Interim until W11 (brief 4.13): uncalled since W8, as every call site names nvrhi states, and kept with
+	// PortConversions. A D3D12 state is converted bit for bit (port::ToNvrhiStates), so it skips or records exactly as
+	// the nvrhi state does.
 	void Transition (SGpuTexture& Texture, D3D12_RESOURCE_STATES After);
 	void Transition (SGpuBuffer& Buffer, D3D12_RESOURCE_STATES After);
 	// Asserts that the texture is in UnorderedAccess: a UAV barrier orders two unordered accesses. One on a texture that
@@ -165,24 +165,18 @@ public:
 	void Shutdown ();
 
 	nvrhi::IDevice* GetNvrhi () const { return NvrhiDevice; }
-	// Interim until W8 (brief 4.13): the engine graphics root signature and the graphics PSOs still call D3D12. Since W6
-	// compute pipelines are nvrhi's and the radiance cache reads its capability from the caps, and since W7 the path
-	// tracer's ray-tracing pipelines are nvrhi's too.
-	ID3D12Device5* GetNativeDevice () const { return Device; }
 	// Interim until W10 (brief 4.13, N14): nvrhi's D3D12 device under NvrhiDevice, cached once at Init from
 	// getNativeObject(Nvrhi_D3D12_Device), never a cast of the validation layer's wrapper: its descriptor heaps, for
 	// what still binds them natively and for ImGui's handles.
 	nvrhi::d3d12::IDevice* GetNativeNvrhiDevice () const { return NativeNvrhiDevice; }
 	// Interim until W10: nvrhi's two shader-visible heaps, CBV/SRV/UAV (the bindless table's) then sampler, as
-	// SetDescriptorHeaps takes them. CRenderContext's native graphics adapter, the UI pass and ImGui bind both.
+	// SetDescriptorHeaps takes them. The UI pass and ImGui bind both.
 	void GetNativeShaderVisibleHeaps (ID3D12DescriptorHeap* (&OutHeaps)[2]) const;
 	const SDeviceCaps& GetCaps () const { return Caps; }
 
 	CBindlessTable& GetBindless () { return Bindless; }
 	CGlobalBindings& GetBindings () { return Bindings; }
 	const CGlobalBindings& GetBindings () const { return Bindings; }
-	CCpuDescriptorHeap& GetRtvHeap () { return RtvHeap; }
-	CCpuDescriptorHeap& GetDsvHeap () { return DsvHeap; }
 
 	// Frame bookkeeping: the fence value the frame being recorded will signal, which keys its releases.
 	void BeginFrame (uint64 SubmissionFenceValue);
@@ -194,25 +188,23 @@ public:
 	void SetSubmissionFenceValue (uint64 Value) { SubmissionFence = Value; }
 
 	// Lifetime. Destroy retires the object and its slots with this frame's fence (R30).
-	void DeferRelease (ComPtr<IUnknown> Object);
-	void DeferRelease (ComPtr<ID3D12Resource> Resource);
 	void DeferRelease (nvrhi::IResource* Object);
 	void DeferFreeDescriptor (uint32 BindlessIndex);
-	void DeferFreeRtv (uint32 Index);
-	void DeferFreeDsv (uint32 Index);
 	void Destroy (SGpuBuffer& Buffer);
 	void Destroy (SGpuTexture& Texture);
 
 	// Creation through nvrhi, the one way in the end state (brief 2.4). Desc.keepInitialState must be false
 	// (asserted): the engine owns the states, and the texture starts in Desc.initialState. A texture that is a shader
-	// resource gets an SRV slot over every mip (in GetSrvFormat), isUAV one UAV slot per mip, a render target an RTV or
-	// DSV in the engine's CPU heaps (until W8). A buffer's Desc.byteSize is the requested size: the allocation is
-	// AlignUp(byteSize, 16) and its views cover byteSize (BufferRange(0, byteSize), R12); a CPU-visible buffer is
-	// mapped once here. The slots' views are written through the bindless table (writeDescriptorTable).
+	// resource gets an SRV slot over every mip (in GetSrvFormat), isUAV one UAV slot per mip, and a render target no view
+	// here: its framebuffers make their own, and nvrhi's clears theirs (brief 2.4). A buffer's Desc.byteSize is the
+	// requested size: the allocation is AlignUp(byteSize, 16) and its views cover byteSize (BufferRange(0, byteSize),
+	// R12); a CPU-visible buffer is mapped once here. The slots' views are written through the bindless table
+	// (writeDescriptorTable).
 	SGpuTexture CreateTexture (const nvrhi::TextureDesc& Desc, const STextureViews& Views = {});
 	SGpuBuffer CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferViews& Views = {});
-	// Interim until W11 (brief 4.13): today's descriptions, converted (RHI/PortConversions.h). In Debug the resource
-	// nvrhi created is compared with the one today's code created.
+	// Interim until W11 (brief 4.13): the descriptions of before the port, converted (RHI/PortConversions.h); in Debug
+	// the resource nvrhi created is compared with the one that code created. Uncalled since W7 (the buffer) and W8 (the
+	// texture), as every caller describes its resources in nvrhi's terms, and kept with PortConversions.
 	SGpuBuffer CreateBuffer (const SBufferDesc& Desc);
 	SGpuTexture CreateTexture (const STextureDesc& Desc);
 	// The format of a texture's SRV, always explicit (brief 4.3): Views.SrvFormat, else the texture's own, and a depth
@@ -228,8 +220,8 @@ public:
 	// MipData holds MipCount mips from mip 0, each in tight rows of 4-byte texels: its row pitch is the mip's width x 4.
 	void UploadTexture (nvrhi::ICommandList* CommandList, SGpuTexture& Destination,
 		const void* const* MipData, uint32 MipCount, nvrhi::ResourceStates FinalState);
-	// Interim until W11, as CBarrierBatch's D3D12 Transition overloads: the call sites' D3D12 final states, converted
-	// bit for bit (port::ToNvrhiStates).
+	// Interim until W11, as CBarrierBatch's D3D12 Transition overloads: a D3D12 final state, converted bit for bit
+	// (port::ToNvrhiStates). Uncalled since W7 (UploadBuffer) and W6 (UploadTexture), and kept with PortConversions.
 	void UploadBuffer (nvrhi::ICommandList* CommandList, SGpuBuffer& Destination, const void* Data,
 		uint64 Size, uint64 DestinationOffset, D3D12_RESOURCE_STATES FinalState);
 	void UploadTexture (nvrhi::ICommandList* CommandList, SGpuTexture& Destination,
@@ -239,27 +231,23 @@ private:
 	struct SPendingRelease
 	{
 		uint64 FenceValue = 0u;
-		ComPtr<IUnknown> Object;
 		nvrhi::RefCountPtr<nvrhi::IResource> NvrhiObject;
 	};
 
+	// A bindless slot to free once its fence is reached.
 	struct SPendingDescriptor
 	{
 		uint64 FenceValue = 0u;
 		uint32 Index = InvalidDescriptorIndex;
-		uint8 Heap = 0u; // 0 bindless, 1 rtv, 2 dsv
 	};
 
 	nvrhi::IDevice* NvrhiDevice = nullptr;
 	CLiveNvrhiObjects* LiveObjects = nullptr;
-	ID3D12Device5* Device = nullptr;   // the D3D12 device under NvrhiDevice
 	nvrhi::d3d12::IDevice* NativeNvrhiDevice = nullptr;   // nvrhi's D3D12 device under NvrhiDevice (N14)
 	SDeviceCaps Caps;
 
 	CBindlessTable Bindless;
 	CGlobalBindings Bindings;
-	CCpuDescriptorHeap RtvHeap;
-	CCpuDescriptorHeap DsvHeap;
 
 	std::mutex ReleaseMutex;
 	std::deque<SPendingRelease> PendingReleases;

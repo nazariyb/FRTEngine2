@@ -48,8 +48,6 @@ struct SBufferDesc
 struct FRT_CORE_API SGpuBuffer
 {
 	nvrhi::BufferHandle Buffer;
-	// Interim until W8 (brief 4.13): the D3D12 resource under Buffer, for what still records D3D12.
-	ComPtr<ID3D12Resource> Resource;
 	uint64 Size = 0u;                     // the requested size: views and copies cover it; the allocation is AlignUp(Size, 16)
 	uint32 Stride = 0u;
 	// The engine's state of the whole buffer, kept across command lists and changed only by CBarrierBatch (brief 2.6):
@@ -85,13 +83,14 @@ struct STextureDesc
 
 inline constexpr uint32 MaxTextureMips = 16u;
 
-// An engine texture: nvrhi's object, the engine's state and its bindless slots.
+// An engine texture: nvrhi's object, the engine's state and its bindless slots. A render target has no view here: its
+// framebuffers make their own.
 struct FRT_CORE_API SGpuTexture
 {
 	nvrhi::TextureHandle Texture;
-	// Interim until W8 (brief 4.13): the D3D12 resource under Texture, for what still records D3D12.
-	ComPtr<ID3D12Resource> Resource;
-	DXGI_FORMAT Format = DXGI_FORMAT_UNKNOWN;           // the resource's format (TYPELESS for a typeless texture)
+	// The resource's format (TYPELESS for a typeless texture), DXGI until W11 (brief 4.13), which CDevice::CreateTexture
+	// and the backend read from the resource under Texture.
+	DXGI_FORMAT Format = DXGI_FORMAT_UNKNOWN;
 	uint32 Width = 0u;
 	uint32 Height = 0u;
 	uint16 DepthOrArraySize = 1u;
@@ -106,8 +105,6 @@ struct FRT_CORE_API SGpuTexture
 		InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex,
 		InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex,
 		InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex };
-	uint32 Rtv = InvalidDescriptorIndex;                 // CPU RTV heap index
-	uint32 Dsv = InvalidDescriptorIndex;                 // CPU DSV heap index
 
 	bool IsValid () const { return Texture != nullptr; }
 };

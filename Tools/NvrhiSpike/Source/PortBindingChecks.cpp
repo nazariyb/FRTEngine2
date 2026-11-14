@@ -160,8 +160,8 @@ void CheckVolatileConstants (SPortContext& Context, CReport& Report)
 		return;
 	}
 
-	// The graphics program: one RGBA8 target of one pixel, no depth, no vertices, through the translation.
-	SGraphicsPipelineDesc recordDesc;
+	// The graphics program: one RGBA8 target of one pixel, no depth, no vertices, through the engine's translation.
+	SGraphicsPipelineState recordDesc;
 	recordDesc.RenderTargetFormats[0] = nvrhi::Format::RGBA8_UNORM;
 	recordDesc.RenderTargetCount = 1u;
 	nvrhi::GraphicsPipelineDesc graphicsDesc;
@@ -660,8 +660,8 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 	nvrhi::ShaderHandle ps = device->createShader(nvrhi::ShaderDesc().setShaderType(nvrhi::ShaderType::Pixel), psDxil.data(), psDxil.size());
 	nvrhi::ComputePipelineHandle compute = CreatePortComputePipeline(Context, L"PortConstants.hlsl", L"CsFirst", Report);
 
-	// The nvrhi program through the translation: one RGBA8 target of one pixel, no depth, no vertices.
-	SGraphicsPipelineDesc recordDesc;
+	// The nvrhi program through the engine's translation: one RGBA8 target of one pixel, no depth, no vertices.
+	SGraphicsPipelineState recordDesc;
 	recordDesc.RenderTargetFormats[0] = nvrhi::Format::RGBA8_UNORM;
 	recordDesc.RenderTargetCount = 1u;
 	nvrhi::GraphicsPipelineDesc graphicsDesc;
@@ -673,8 +673,8 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 	graphicsDesc.bindingLayouts = bindings.PipelineLayouts;
 	nvrhi::GraphicsPipelineHandle graphics = vs && ps ? device->createGraphicsPipeline(graphicsDesc, framebufferInfo) : nullptr;
 
-	// The island's PSOs, as the W6 adapter keeps them: the same record program, then the marker, both built as
-	// Pipelines.cpp builds them on the engine's graphics root signature.
+	// The island's PSOs, as the W6 adapter kept them until W8: the same record program, then the marker, both built as
+	// Pipelines.cpp built them on the engine's graphics root signature until W8.
 	ComPtr<ID3D12RootSignature> rootSignature = CreateEngineRootSignature(Context.NativeDevice, true);
 	STodayGraphicsDesc todayDesc;
 	todayDesc.RenderTargetFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -759,8 +759,8 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 			commandList->close();
 			return false;
 		}
-		// BindGraphicsNative: nvrhi's heaps, the engine's graphics root signature, b1 and graphics b2 from getBufferGpuVA,
-		// t0 from the TLAS address.
+		// The W6 adapter's BindGraphicsNative, until W8: nvrhi's heaps, the engine's graphics root signature, b1 and
+		// graphics b2 from getBufferGpuVA, t0 from the TLAS address.
 		native->SetDescriptorHeaps(2u, heaps);
 		native->SetGraphicsRootSignature(rootSignature.Get());
 		native->SetGraphicsRootConstantBufferView(1, d3d12List->getBufferGpuVA(bindings.FrameConstants));
@@ -863,11 +863,12 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 }
 }
 
-// Check 6, the W6-W8 interim pattern: passes that are not ported yet record natively inside the frame list, and the
-// next nvrhi state set is preceded by clearState(). Each part is recorded twice, each time in a command list and into
-// outputs of its own: as specified, and without clearState, the negative control, which must differ. The stale state
-// stays inside the negative control's own list, because close() clears nvrhi's state cache (d3d12-commandlist.cpp:336),
-// and the islands' last programs read no texture or sampler, so the stale bindings cannot fault the device.
+// Check 6, the W6-W8 interim pattern: passes that were not ported yet recorded natively inside the frame list, and the
+// next nvrhi state set was preceded by clearState() (the engine's lines, until W8). Each part is recorded twice, each
+// time in a command list and into outputs of its own: as specified, and without clearState, the negative control,
+// which must differ. The stale state stays inside the negative control's own list, because close() clears nvrhi's
+// state cache (d3d12-commandlist.cpp:336), and the islands' last programs read no texture or sampler, so the stale
+// bindings cannot fault the device.
 // - Compute: an nvrhi dispatch that samples through the six heap samplers of the global set (CsSample); a native island
 //   with the engine's compute root signature (static samplers) and the W6 native DispatchRays adapter's root arguments,
 //   b1 and b2 at the volatile versions nvrhi wrote (getBufferGpuVA on the list's nvrhi::d3d12::ICommandList, N14),
@@ -875,11 +876,11 @@ void CheckGraphicsIsland (SPortContext& Context, CReport& Report)
 //   island that binds only the SRV heap, as today's binders do, which leaves nvrhi's sampler heap unbound for clearState
 //   to restore. Every nvrhi dispatch must equal the first bit for bit, and the island's static samples must equal the
 //   heap samples (R1).
-// - Graphics, the W6 native graphics adapter (Port-Brief.md 4.7): an nvrhi draw; an island with BindGraphicsNative (both
-//   heaps, the engine's graphics root signature, b1, b2, t0) and PushGraphicsPassConstantsNative (writeBuffer of graphics
-//   b2 inside the island, then SetGraphicsRootConstantBufferView at its new version), drawing the record program and
-//   then a marker; clearState(); an nvrhi draw, which must read the version written inside the island, and an nvrhi
-//   dispatch, whose compute b2 that write must not move.
+// - Graphics, the W6 native graphics adapter's pattern, until W8 (Port-Brief.md 4.7): an nvrhi draw; an island with
+//   BindGraphicsNative (both heaps, the engine's graphics root signature, b1, b2, t0) and PushGraphicsPassConstantsNative
+//   (writeBuffer of graphics b2 inside the island, then SetGraphicsRootConstantBufferView at its new version), drawing
+//   the record program and then a marker; clearState(); an nvrhi draw, which must read the version written inside the
+//   island, and an nvrhi dispatch, whose compute b2 that write must not move.
 void CheckNativeIsland (SPortContext& Context, CReport& Report)
 {
 	CheckComputeIsland(Context, Report);

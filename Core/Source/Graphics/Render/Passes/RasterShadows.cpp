@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
+#include <utility>
 
 #include "Graphics/Render/Scene/GpuScene.h"
 #include "Profiler/Profiler.h"
@@ -15,12 +17,17 @@ namespace
 {
 constexpr float kPiF = 3.14159265358979323846f;
 
-std::vector<D3D12_INPUT_ELEMENT_DESC> MakeShadowVertexLayout ()
+// SVertex (GraphicsCoreTypes.h) read as position and uv, from vertex buffer 0, per vertex. The stride is the layout's,
+// SVertex's size on every attribute: nvrhi binds the buffer with it (d3d12-graphics.cpp:405), where the native
+// recording bound each draw's own vertex buffer view.
+std::vector<nvrhi::VertexAttributeDesc> MakeShadowVertexAttributes ()
 {
-	// SVertex (GraphicsCoreTypes.h) read as position + uv; the stride comes from the draw.
+	constexpr uint32 stride = static_cast<uint32>(sizeof(SVertex));
 	return {
-		{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-		{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+		nvrhi::VertexAttributeDesc().setName("POSITION").setFormat(nvrhi::Format::RGB32_FLOAT).setArraySize(1u)
+			.setBufferIndex(0u).setOffset(0u).setElementStride(stride).setIsInstanced(false),
+		nvrhi::VertexAttributeDesc().setName("TEXCOORD").setFormat(nvrhi::Format::RG32_FLOAT).setArraySize(1u)
+			.setBufferIndex(0u).setOffset(12u).setElementStride(stride).setIsInstanced(false),
 	};
 }
 
@@ -55,45 +62,87 @@ bool IsBoxOutsideView (const XMMATRIX& ViewProj, const XMFLOAT3& Min, const XMFL
 	return outsideAll != 0u;
 }
 
-void CRasterShadows::Initialize (rhi::CDevice& InDevice, rhi::CPipelineLibrary& InPipelines)
+std::array<rhi::SNamedGraphicsPipelineDesc, 2> CRasterShadows::MakePipelineDescs ()
+{
+	// Depth only into a map: no colour target, D32, tested and written in reversed Z, nothing blended.
+	rhi::SGraphicsPipelineDesc opaque;
+	opaque.VertexShader = MakeShaderDesc("Raster/Shadow.hlsl", "VsShadow", "vs_6_6");
+	opaque.PixelShader = MakeShaderDesc("Raster/Shadow.hlsl", "PsShadowOpaque", "ps_6_6");
+	opaque.VertexAttributes = MakeShadowVertexAttributes();
+	opaque.RenderTargetCount = 0u;
+	opaque.DepthFormat = nvrhi::Format::D32;
+	opaque.bDepthTest = true;
+	opaque.bDepthWrite = true;
+	opaque.DepthFunc = nvrhi::ComparisonFunc::GreaterOrEqual;
+	opaque.CullMode = nvrhi::RasterCullMode::None;   // thin and open meshes must shadow from both sides
+	opaque.bAlphaBlend = false;
+	// Alpha-tested casters run the main pass's alpha test, so cut-out leaves cast cut-out shadows (Shadow.hlsl).
+	rhi::SGraphicsPipelineDesc masked = opaque;
+	masked.PixelShader = MakeShaderDesc("Raster/Shadow.hlsl", "PsShadowMasked", "ps_6_6");
+	// The names as constants first: MSVC 14.38 rejects (C7595) a literal that initializes an FStringLiteral member of an
+	// aggregate built at run time (Containers/StringView.h).
+	constexpr FStringLiteral opaqueName = "RasterShadow_Opaque";
+	constexpr FStringLiteral maskedName = "RasterShadow_Masked";
+	return { rhi::SNamedGraphicsPipelineDesc{ opaqueName, std::move(opaque) },
+		rhi::SNamedGraphicsPipelineDesc{ maskedName, std::move(masked) } };
+}
+
+nvrhi::TextureDesc CRasterShadows::MakeShadowMapDesc (uint32 Width, uint32 Height, FStringLiteral Name)
+{
+	// What the STextureDesc it replaces converted to (port::ToNvrhiTextureDesc): a 2D texture of one mip, D32 over an
+	// R32_TYPELESS resource, so the framebuffer's DSV and the clears' are D32_FLOAT and the receivers' SRV R32_FLOAT;
+	// created in DepthWrite, where each frame's first request starts; the optimized clear value is depth 0 (reversed Z:
+	// far), which nvrhi reads from the colour's r (d3d12-texture.cpp:290-310).
+	nvrhi::TextureDesc desc;
+	desc.setWidth(Width).setHeight(Height).setFormat(nvrhi::Format::D32).setIsTypeless(true).setIsRenderTarget(true)
+		.setInitialState(nvrhi::ResourceStates::DepthWrite).setKeepInitialState(false).setClearValue(nvrhi::Color(0.0f))
+		.setDebugName(Name.CStr());
+	desc.isShaderResource = true;
+	return desc;
+}
+
+nvrhi::Viewport CRasterShadows::MakeSunViewport ()
+{
+	return nvrhi::Viewport(static_cast<float>(SunShadowSize), static_cast<float>(SunShadowSize));
+}
+
+nvrhi::Viewport CRasterShadows::MakeFaceViewport (uint32 Cube, uint32 Face)
+{
+	const uint32 x = Face * CubeTileSize;
+	const uint32 y = Cube * CubeTileSize;
+	return nvrhi::Viewport(static_cast<float>(x), static_cast<float>(x + CubeTileSize), static_cast<float>(y),
+		static_cast<float>(y + CubeTileSize), 0.0f, 1.0f);
+}
+
+void CRasterShadows::Initialize (rhi::CDevice& InDevice, rhi::CLiveNvrhiObjects& LiveObjects,
+	rhi::CPipelineLibrary& InPipelines)
 {
 	Device = &InDevice;
 	Pipelines = &InPipelines;
 
-	rhi::SGraphicsPipelineDesc desc;
-	desc.VertexShader = MakeShaderDesc("Raster/Shadow.hlsl", "VsShadow", "vs_6_6");
-	desc.PixelShader = MakeShaderDesc("Raster/Shadow.hlsl", "PsShadowOpaque", "ps_6_6");
-	desc.InputLayout = MakeShadowVertexLayout();
-	desc.RenderTargetCount = 0u;
-	desc.DepthFormat = DXGI_FORMAT_D32_FLOAT;
-	desc.bDepthTest = true;
-	desc.bDepthWrite = true;
-	desc.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
-	desc.CullMode = D3D12_CULL_MODE_NONE;   // thin and open meshes must shadow from both sides
-	OpaquePipeline = Pipelines->CreateGraphics("RasterShadow_Opaque", desc);
-	desc.PixelShader = MakeShaderDesc("Raster/Shadow.hlsl", "PsShadowMasked", "ps_6_6");
-	MaskedPipeline = Pipelines->CreateGraphics("RasterShadow_Masked", desc);
+	const std::array<rhi::SNamedGraphicsPipelineDesc, 2> programs = MakePipelineDescs();
+	OpaquePipeline = Pipelines->CreateGraphics(programs[0].Name, programs[0].Desc);
+	MaskedPipeline = Pipelines->CreateGraphics(programs[1].Name, programs[1].Desc);
 
-	auto makeDepth = [&] (uint32 Width, uint32 Height, FStringView Name)
+	SunShadow = Device->CreateTexture(MakeShadowMapDesc(SunShadowSize, SunShadowSize, "Raster_SunShadow"));
+	LocalShadow = Device->CreateTexture(MakeShadowMapDesc(6u * CubeTileSize, gpu::RasterMaxCubeShadows * CubeTileSize,
+		"Raster_CubeShadows"));
+
+	// Each map is the depth attachment of a framebuffer of its own, through a writable DSV that nvrhi makes and keeps
+	// in the framebuffer (d3d12-graphics.cpp:253-266): D32_FLOAT over mip 0, as the native recording's DSV was.
+	auto makeFramebuffer = [&] (const rhi::SGpuTexture& Map, FStringView Name)
 	{
-		D3D12_CLEAR_VALUE clear = {};
-		clear.Format = DXGI_FORMAT_D32_FLOAT;
-		clear.DepthStencil.Depth = 0.0f;
-		rhi::STextureDesc t;
-		t.Width = Width;
-		t.Height = Height;
-		t.Format = DXGI_FORMAT_R32_TYPELESS;
-		t.DsvFormat = DXGI_FORMAT_D32_FLOAT;
-		t.SrvFormat = DXGI_FORMAT_R32_FLOAT;
-		t.bDsv = true;
-		t.bSrv = true;
-		t.InitialState = D3D12_RESOURCE_STATE_DEPTH_WRITE;
-		t.ClearValue = &clear;
-		t.Name = Name;
-		return Device->CreateTexture(t);
+		nvrhi::FramebufferHandle framebuffer = Device->GetNvrhi()->createFramebuffer(nvrhi::FramebufferDesc()
+			.setDepthAttachment(nvrhi::FramebufferAttachment().setTexture(Map.Texture).setReadOnly(false)));
+		if (!framebuffer)
+		{
+			throw std::runtime_error("nvrhi: a shadow map's framebuffer could not be created");
+		}
+		LiveObjects.Add(framebuffer.Get(), "framebuffer", Name);
+		return framebuffer;
 	};
-	SunShadow = makeDepth(SunShadowSize, SunShadowSize, "Raster_SunShadow");
-	LocalShadow = makeDepth(6u * CubeTileSize, gpu::RasterMaxCubeShadows * CubeTileSize, "Raster_CubeShadows");
+	SunFramebuffer = makeFramebuffer(SunShadow, "RasterShadows_Sun");
+	AtlasFramebuffer = makeFramebuffer(LocalShadow, "RasterShadows_Atlas");
 }
 
 void CRasterShadows::Shutdown ()
@@ -102,6 +151,12 @@ void CRasterShadows::Shutdown ()
 	{
 		return;
 	}
+	// A frame in flight may still draw through the framebuffers, which hold the maps: both retire with this frame's
+	// fence, as the maps do (N8).
+	Device->DeferRelease(SunFramebuffer.Get());
+	Device->DeferRelease(AtlasFramebuffer.Get());
+	SunFramebuffer = nullptr;
+	AtlasFramebuffer = nullptr;
 	Device->Destroy(SunShadow);
 	Device->Destroy(LocalShadow);
 	Device = nullptr;
@@ -111,25 +166,25 @@ void CRasterShadows::RenderView (
 	CRenderContext& Context,
 	const CGpuScene& Scene,
 	uint32 ViewIndex,
-	const D3D12_VIEWPORT& Viewport,
+	nvrhi::IFramebuffer* Framebuffer,
+	const nvrhi::Viewport& Viewport,
 	const XMMATRIX& ViewProj,
 	uint32 SkipInstance)
 {
-	ID3D12GraphicsCommandList4* cmd = Context.Native();
-	const D3D12_RECT scissor = {
-		static_cast<LONG>(Viewport.TopLeftX), static_cast<LONG>(Viewport.TopLeftY),
-		static_cast<LONG>(Viewport.TopLeftX + Viewport.Width), static_cast<LONG>(Viewport.TopLeftY + Viewport.Height) };
-	cmd->RSSetViewports(1, &Viewport);
-	cmd->RSSetScissorRects(1, &scissor);
+	// The map's framebuffer and the view's viewport with its integer scissor (R7). Value-initialized: the index binding's
+	// format and offset have no initializer (nvrhi.h:2786-2787), and setGraphicsState compares them
+	// (d3d12-graphics.cpp:319).
+	nvrhi::GraphicsState state{};
+	state.setFramebuffer(Framebuffer).setViewport(nvrhi::ViewportState().addViewportAndScissorRect(Viewport));
 	// Opaque casters first, then the alpha-tested ones: two pipeline switches per view.
 	for (uint32 pass = 0; pass < 2u; ++pass)
 	{
-		ID3D12PipelineState* pso = Pipelines->Get(pass == 0u ? OpaquePipeline : MaskedPipeline);
-		if (!pso)
+		nvrhi::IGraphicsPipeline* pipeline = Pipelines->GetGraphics(pass == 0u ? OpaquePipeline : MaskedPipeline);
+		if (!pipeline)
 		{
 			continue;
 		}
-		cmd->SetPipelineState(pso);
+		state.setPipeline(pipeline);
 		for (const SSceneDraw& draw : Scene.GetDraws())
 		{
 			const bool bMasked = draw.bAlphaTested || draw.bAlphaBlend;
@@ -137,11 +192,21 @@ void CRasterShadows::RenderView (
 			{
 				continue;
 			}
+			// b0's first four DWORDs, which Shadow.hlsl reads; SetGraphicsState pushes the whole graphics shadow.
 			const gpu::SRasterShadowDrawConstants constants = { draw.InstanceIndex, draw.GeometryIndex, ViewIndex, 0u };
-			cmd->SetGraphicsRoot32BitConstants(rhi::RootParam_Constants, 4, &constants, 0);
-			cmd->IASetVertexBuffers(0, 1, &draw.VertexBuffer);
-			cmd->IASetIndexBuffer(&draw.IndexBuffer);
-			cmd->DrawIndexedInstanced(draw.IndexCount, 1, draw.IndexOffset, draw.VertexOffset, 0);
+			static_assert(sizeof(constants) == 4u * sizeof(uint32), "the shadow draw constants are four DWORDs");
+			Context.SetGraphicsRootConstants(reinterpret_cast<const uint32*>(&constants), 4u);
+			// The section's buffers with every binding field set (R6): slot 0 at offset 0, whose stride the program's input
+			// layout gives (R5), and R32_UINT indices from offset 0.
+			state.vertexBuffers = { nvrhi::VertexBufferBinding().setBuffer(draw.VertexBuffer).setSlot(0u).setOffset(0u) };
+			state.setIndexBuffer(nvrhi::IndexBufferBinding().setBuffer(draw.IndexBuffer).setFormat(nvrhi::Format::R32_UINT)
+				.setOffset(0u));
+			// nvrhi re-sends only what changed since the previous state set: from one draw to the next, the buffers when the
+			// draw's model differs.
+			Context.SetGraphicsState(state);
+			// The start vertex is the base vertex (d3d12-graphics.cpp:573); a section's vertex offset is never negative.
+			Context.CommandList->drawIndexed(nvrhi::DrawArguments().setVertexCount(draw.IndexCount)
+				.setStartIndexLocation(draw.IndexOffset).setStartVertexLocation(static_cast<uint32>(draw.VertexOffset)));
 		}
 	}
 }
@@ -149,7 +214,6 @@ void CRasterShadows::RenderView (
 void CRasterShadows::Execute (CRenderContext& Context, const CGpuScene& Scene, bool bShadows, uint32 MaxEmitters, gpu::SRasterConstants& Constants)
 {
 	FRT_GPU_SCOPE(Context.CommandList, "RasterShadows");
-	ID3D12GraphicsCommandList4* cmd = Context.Native();
 	const gpu::SFrameConstants& frame = *Context.Frame;
 
 	Constants.SunShadowMap = SunShadow.Srv;
@@ -293,26 +357,24 @@ void CRasterShadows::Execute (CRenderContext& Context, const CGpuScene& Scene, b
 	}
 
 	// ---- render ----
-	Context.Barriers.Transition(SunShadow, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-	Context.Barriers.Transition(LocalShadow, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+	Context.Barriers.Transition(SunShadow, nvrhi::ResourceStates::DepthWrite);
+	Context.Barriers.Transition(LocalShadow, nvrhi::ResourceStates::DepthWrite);
 	Context.FlushBarriers();
-	Context.BindGraphicsNative();
-	Context.PushGraphicsPassConstantsNative(Constants);
-	cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	// Graphics b2, whose views the vertex shader projects with: the version every state set below binds.
+	Context.PushGraphicsPassConstants(Constants);
 
 	if (bSun)
 	{
-		const D3D12_CPU_DESCRIPTOR_HANDLE dsv = Device->GetDsvHeap().GetCpuHandle(SunShadow.Dsv);
-		cmd->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);
-		cmd->OMSetRenderTargets(0, nullptr, FALSE, &dsv);
-		const D3D12_VIEWPORT viewport = { 0.0f, 0.0f, static_cast<float>(SunShadowSize), static_cast<float>(SunShadowSize), 0.0f, 1.0f };
-		RenderView(Context, Scene, gpu::RasterSunShadowView, viewport, sunViewProj, FRT_INVALID_INDEX);
+		// To the optimized clear value through the DSV nvrhi makes and keeps in the map (d3d12-texture.cpp:1140-1186):
+		// ClearDepthStencilView of depth 0, as before. With automatic barriers off it requests nothing; the map is in
+		// DepthWrite since the flush above.
+		Context.CommandList->clearDepthStencilTexture(SunShadow.Texture, nvrhi::AllSubresources, true, 0.0f, false, 0u);
+		RenderView(Context, Scene, gpu::RasterSunShadowView, SunFramebuffer, MakeSunViewport(), sunViewProj,
+			FRT_INVALID_INDEX);
 	}
 	if (cubeCount > 0u)
 	{
-		const D3D12_CPU_DESCRIPTOR_HANDLE dsv = Device->GetDsvHeap().GetCpuHandle(LocalShadow.Dsv);
-		cmd->ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0f, 0, 0, nullptr);
-		cmd->OMSetRenderTargets(0, nullptr, FALSE, &dsv);
+		Context.CommandList->clearDepthStencilTexture(LocalShadow.Texture, nvrhi::AllSubresources, true, 0.0f, false, 0u);
 		for (uint32 c = 0; c < cubeCount; ++c)
 		{
 			for (uint32 f = 0; f < 6u; ++f)
@@ -321,17 +383,15 @@ void CRasterShadows::Execute (CRenderContext& Context, const CGpuScene& Scene, b
 				{
 					continue;
 				}
-				const D3D12_VIEWPORT viewport = {
-					static_cast<float>(f * CubeTileSize), static_cast<float>(c * CubeTileSize),
-					static_cast<float>(CubeTileSize), static_cast<float>(CubeTileSize), 0.0f, 1.0f };
-				RenderView(Context, Scene, 1u + 6u * c + f, viewport, faceViewProj[c][f], cubes[c].SkipInstance);
+				RenderView(Context, Scene, 1u + 6u * c + f, AtlasFramebuffer, MakeFaceViewport(c, f), faceViewProj[c][f],
+					cubes[c].SkipInstance);
 			}
 		}
 	}
 
-	const D3D12_RESOURCE_STATES read = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-	Context.Barriers.Transition(SunShadow, read);
-	Context.Barriers.Transition(LocalShadow, read);
+	// NON_PIXEL_SHADER_RESOURCE | PIXEL_SHADER_RESOURCE, as before: nvrhi's ShaderResource (nvrhi.h:358-360).
+	Context.Barriers.Transition(SunShadow, nvrhi::ResourceStates::ShaderResource);
+	Context.Barriers.Transition(LocalShadow, nvrhi::ResourceStates::ShaderResource);
 	Context.FlushBarriers();
 }
 }
