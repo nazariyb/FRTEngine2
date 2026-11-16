@@ -762,8 +762,8 @@ void CD3D12Backend::CheckShaderVisibleHeaps ()
 	compare(d3d12Device->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::Sampler), SamplerHeap, "sampler");
 	if (!changes.IsEmpty())
 	{
-		// Every GPU handle the engine and ImGui hold now points into a released heap, and the views ImGui wrote straight
-		// into the old one are gone (a Grow copies nvrhi's CPU heap only, d3d12-descriptor-heap.cpp:85-119).
+		// A Grow released the shader-visible heap that the command lists in flight bind, and moved every GPU handle
+		// into its new one (d3d12-descriptor-heap.cpp:85-119).
 		if (!bHeapChangeReported)
 		{
 			bHeapChangeReported = true;

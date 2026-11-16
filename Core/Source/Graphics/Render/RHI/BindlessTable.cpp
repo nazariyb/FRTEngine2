@@ -2,18 +2,15 @@
 
 #include <stdexcept>
 
-#include <nvrhi/d3d12.h>
-
 #include "Log/Log.h"
 
 
 namespace frt::graphics::rhi
 {
-void CBindlessTable::Init (nvrhi::IDevice* InDevice, uint32 InCapacity, nvrhi::d3d12::IDescriptorHeap* InNativeHeap)
+void CBindlessTable::Init (nvrhi::IDevice* InDevice, uint32 InCapacity)
 {
-	frt_assert(InDevice && InNativeHeap && InCapacity > 0u);
+	frt_assert(InDevice && InCapacity > 0u);
 	Device = InDevice;
-	NativeHeap = InNativeHeap;
 	Capacity = InCapacity;
 
 	// Every pipeline lists this layout (brief 2.7): all stages, from slot 0, mutable SRV, UAV and CBV descriptors.
@@ -52,7 +49,6 @@ void CBindlessTable::Shutdown ()
 	FreeList.clear();
 	NextFresh = 0u;
 	InUse = 0u;
-	NativeHeap = nullptr;
 	Device = nullptr;
 }
 
@@ -103,15 +99,5 @@ void CBindlessTable::Write (uint32 Slot, nvrhi::BindingSetItem Item)
 			static_cast<uint32>(Item.type));
 		frt_assert(false);
 	}
-}
-
-D3D12_CPU_DESCRIPTOR_HANDLE CBindlessTable::GetNativeCpuHandle (uint32 Slot) const
-{
-	return NativeHeap->getCpuHandleShaderVisible(FirstDescriptor + Slot);
-}
-
-D3D12_GPU_DESCRIPTOR_HANDLE CBindlessTable::GetNativeGpuHandle (uint32 Slot) const
-{
-	return NativeHeap->getGpuHandle(FirstDescriptor + Slot);
 }
 }

@@ -17,11 +17,9 @@ namespace frt::graphics::rhi
  * layer's messages routed to the log (N3). Only IGpuBackend::CreateD3D12 creates it, and Headless
  * builds leave it out.
  *
- * CRenderer still records native D3D12. It reaches the device and the queue through nvrhi's
- * getNativeObject, a back buffer's RTV, for ImGui until W10, through the view nvrhi caches in the
- * engine texture GetBackBuffer returns, and the adapter through GetAdapter until follow-up F1 (the
- * engine's display options). It draws into a back buffer through the framebuffer
- * GetBackBufferFramebuffer returns.
+ * CRenderer records nothing natively. It reaches the adapter through GetAdapter until follow-up F1
+ * (the engine's display options), and draws into a back buffer, the views' final pass and the UI
+ * alike, through the framebuffer GetBackBufferFramebuffer returns.
  */
 class CD3D12Backend final : public IGpuBackend
 {

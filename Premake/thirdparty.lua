@@ -72,7 +72,7 @@ prebuiltThirdParty =
 
 -- Bump when a change to how the libraries are built makes older archives incompatible (runtime,
 -- defines that change their ABI, ...). Library versions are covered by their VERSION.txt.
-local thirdPartyBuildRevision = 1
+local thirdPartyBuildRevision = 2
 
 prebuiltThirdPartyDir = path.join(thirdPartyDir, "Prebuilt/Win64")
 

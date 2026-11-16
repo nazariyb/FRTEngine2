@@ -11,7 +11,6 @@
 
 #include "BuildConfig.h"
 #include "EnginePaths.h"
-#include "Exception.h"
 #include "Containers/String.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/Passes/Denoiser.h"
@@ -27,6 +26,7 @@
 #include "Log/Log.h"
 #include "Platform/Platform.h"
 #include "Profiler/Profiler.h"
+#include "UI/ImGuiRenderer.h"
 
 
 namespace frt::graphics
@@ -241,6 +241,13 @@ CRenderer::~CRenderer ()
 	if (Capture) { Capture->Shutdown(); }
 	if (ReferenceResampler) { ReferenceResampler->Shutdown(Rhi); }
 	if (Scene) { Scene->Shutdown(); }
+	// The UI renderer, when CImGuiLayer::ShutDown did not release it (ShutdownUi): its textures and buffers through the
+	// fence-keyed queue, without one ImGui call, as ImGui's context may be gone by now (brief 6.1 step 2).
+	if (UiRenderer)
+	{
+		UiRenderer->Release();
+		UiRenderer.reset();
+	}
 	FlushCommandQueue();
 	// The profiler's timer queries go through the fence-keyed queue (N8), which CDevice::Shutdown retires.
 	GpuProfiler.Shutdown(Rhi);
@@ -251,7 +258,6 @@ CRenderer::~CRenderer ()
 	// No nvrhi object may outlive nvrhi's device: the frame list goes once nvrhi has retired what its
 	// submissions held. The live-object guard holds it to the backend's first sweep, before nvrhi's device.
 	Backend->GetDevice()->runGarbageCollection();
-	NativeCommandList.Reset();
 	FrameList = nullptr;
 	// The members go next, the backend last (it is declared first): after every object holding a GPU
 	// resource and after the frame list, it releases the back buffers and nvrhi's device, ends the debug
@@ -292,31 +298,6 @@ void CRenderer::Resize (bool bNewFullscreenState)
 
 IDXGIAdapter1* CRenderer::GetAdapter () { return NativeBackend(*Backend).GetAdapter(); }
 
-// The backend's D3D12 device and queue, from under nvrhi's device (the validation layer forwards
-// getNativeObject): ImGui's DX12 backend takes them until W10 (brief 4.13).
-ID3D12Device5* CRenderer::GetDevice ()
-{
-	ID3D12Device* device = Backend->GetDevice()->getNativeObject(nvrhi::ObjectTypes::D3D12_Device);
-	ComPtr<ID3D12Device5> device5;
-	THROW_IF_FAILED(device->QueryInterface(IID_PPV_ARGS(&device5)));
-	// The backend holds the device, so the pointer stays valid without this reference.
-	return device5.Get();
-}
-
-ID3D12CommandQueue* CRenderer::GetCommandQueue ()
-{
-	return Backend->GetDevice()->getNativeQueue(nvrhi::ObjectTypes::D3D12_CommandQueue, nvrhi::CommandQueue::Graphics);
-}
-
-ID3D12GraphicsCommandList4* CRenderer::GetCommandList () { return GetNativeCommandList(); }
-
-ID3D12GraphicsCommandList4* CRenderer::GetNativeCommandList ()
-{
-	// The frame list is open from BeginRecording to EndFrame only.
-	frt_assert(bCommandListRecording);
-	return NativeCommandList.Get();
-}
-
 CMaterialLibrary& CRenderer::GetMaterialLibrary () { return MaterialLibrary; }
 
 void CRenderer::AbandonFrame ()
@@ -324,7 +305,6 @@ void CRenderer::AbandonFrame ()
 	if (bCommandListRecording)
 	{
 		FrameList->close();
-		NativeCommandList.Reset();
 		bCommandListRecording = false;
 	}
 }
@@ -418,8 +398,6 @@ void CRenderer::BeginRecording ()
 	FrameList->open();
 	FrameList->setEnableAutomaticBarriers(false);
 	Backend->OnCommandListOpened(*FrameList);
-	ID3D12GraphicsCommandList* native = FrameList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
-	THROW_IF_FAILED(native->QueryInterface(IID_PPV_ARGS(&NativeCommandList)));
 	bCommandListRecording = true;
 	bBackBufferDrawn = false;
 
@@ -537,8 +515,9 @@ void CRenderer::SetViewSize (CRenderView& View, uint32 Width, uint32 Height)
 		throw std::runtime_error("nvrhi: a view's output framebuffer could not be created");
 	}
 	Backend->GetLiveObjects().Add(View.OutputFramebuffer.Get(), "framebuffer", "ViewOutput");
-	// ImGui's DX12 backend draws a texture by its GPU handle in nvrhi's shader-visible heap (interim until W10).
-	View.TextureId = Rhi.GetBindless().GetNativeGpuHandle(View.Output.Srv).ptr;
+	// The UI draws a texture by its ImGui id, its bindless slot + 1 (ui::CImGuiRenderer::ToTextureId), so that ImGui's
+	// invalid id 0 names no view.
+	View.TextureId = ui::CImGuiRenderer::ToTextureId(View.Output.Srv);
 }
 
 nvrhi::TextureDesc CRenderer::MakeViewOutputDesc (uint32 Width, uint32 Height)
@@ -1031,27 +1010,51 @@ void CRenderer::BeginUiPass ()
 		// render target since BeginRecording. A swap chain's buffer has no optimized clear value to differ from.
 		FrameList->clearTextureFloat(backBuffer.Texture, nvrhi::AllSubresources, nvrhi::Color(0.0f, 0.0f, 0.0f, 1.0f));
 	}
-	// ImGui's DX12 backend draws natively until W10 (brief 4.13): the back buffer's RTV, which nvrhi creates once and
-	// keeps in the wrap until the wrap goes (d3d12-texture.cpp:95-114, 142-158), fetched every frame, so never one of a
-	// wrap a resize released. It is asked for under the key of the RTV clearTextureFloat makes, the format UNKNOWN and
-	// the buffer's one mip and slice as the clear resolves them (d3d12-texture.cpp:1092, 1107), so that the editor's
-	// clear above and ImGui share one. Then the full viewport and scissor and nvrhi's two heaps. These and ImGui set
-	// state nvrhi caches behind its back, so no nvrhi state set may follow them in the frame: re-sending only what
-	// differs from its cache, nvrhi would draw on ImGui's state (W0c's check 6). close() resets the cache for the next
-	// frame (d3d12-commandlist.cpp:359).
-	ID3D12GraphicsCommandList4* commandList = GetNativeCommandList();
-	const nvrhi::TextureSubresourceSet rtvSubresources(0u, 1u, 0u, 1u);
-	const D3D12_CPU_DESCRIPTOR_HANDLE rtv = { static_cast<SIZE_T>(backBuffer.Texture->getNativeView(
-		nvrhi::ObjectTypes::D3D12_RenderTargetViewDescriptor, nvrhi::Format::UNKNOWN, rtvSubresources).integer) };
-	commandList->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-	const D3D12_VIEWPORT viewport = { 0.0f, 0.0f, static_cast<float>(GetBackBufferWidth()), static_cast<float>(GetBackBufferHeight()), 0.0f, 1.0f };
-	const D3D12_RECT scissor = { 0, 0, static_cast<LONG>(GetBackBufferWidth()), static_cast<LONG>(GetBackBufferHeight()) };
-	commandList->RSSetViewports(1, &viewport);
-	commandList->RSSetScissorRects(1, &scissor);
-	// nvrhi's two shader-visible heaps (interim until W10).
-	ID3D12DescriptorHeap* heaps[2] = {};
-	Rhi.GetNativeShaderVisibleHeaps(heaps);
-	commandList->SetDescriptorHeaps(2, heaps);
+	// The UI draws after this, through RenderUi, as its draw data exists only after ImGui::Render() inside
+	// CImGuiLayer::Render (brief N15), with nvrhi's state sets into the back buffer's framebuffer: nothing is bound
+	// here.
+}
+
+void CRenderer::InitUi ()
+{
+	frt_assert(!UiRenderer);
+	UiRenderer = std::make_unique<ui::CImGuiRenderer>();
+	// The back buffers' format (the backend's wraps), as RecordPost names the final pass's.
+	UiRenderer->Init(Rhi, Pipelines, nvrhi::Format::RGBA8_UNORM);
+}
+
+void CRenderer::RenderUi (ImDrawData& DrawData)
+{
+	frt_assert(bCommandListRecording);
+	if (!UiRenderer)
+	{
+		return;
+	}
+	// The renderer keeps no context for the frame, so the UI gets one as each view does (RenderView): the frame list,
+	// its b0 shadows, and the scene's TLAS for t0 of the global graphics set, which GetGlobalSet requires; it is the
+	// TLAS the views of this frame bound, so their set serves the UI too. PrepareScene has run (b1 and both b2 were
+	// written after open()), so a frame without views (the project manager's) draws the same way.
+	CRenderContext context;
+	context.Device = &Rhi;
+	context.Pipelines = &Pipelines;
+	context.CommandList = FrameList.Get();
+	context.RootConstants = &RootConstants;
+	context.FrameNumber = FrameNumber;
+	context.SceneTlas = Scene->GetTlas();
+	// The current back buffer's framebuffer, never one kept from an earlier frame: a resize releases them (N8).
+	UiRenderer->Render(context, Backend->GetBackBufferFramebuffer(CurrentBackBuffer), DrawData);
+}
+
+void CRenderer::ShutdownUi ()
+{
+	if (!UiRenderer)
+	{
+		return;
+	}
+	// The engine has flushed (FlushCommandQueue set the releases' fence to FenceValue + 1): the destructor's flush
+	// signals and retires it, CPipelineLibrary::Shutdown defers the program, and CDevice::Shutdown retires the rest.
+	UiRenderer->Shutdown();
+	UiRenderer.reset();
 }
 
 void CRenderer::EndFrame ()
@@ -1083,7 +1086,6 @@ void CRenderer::EndFrame ()
 	// (keepInitialState is false on every one). executeCommandList submits the list, then signals nvrhi's
 	// own fence on the queue, which tells it when the pooled list and allocator are free again.
 	FrameList->close();
-	NativeCommandList.Reset();
 	bCommandListRecording = false;
 	// The frame's last barrier is recorded: the barrier log of FRT_PORT_LOG_BARRIERS's frame is written now.
 	rhi::port::EndBarrierLogFrame();
@@ -1128,38 +1130,6 @@ bool CRenderer::HasPendingCaptures () const
 		}
 	}
 	return !BackBufferCaptures.empty() || (Capture && Capture->HasPending());
-}
-
-void CRenderer::AllocateImGuiDescriptor (D3D12_CPU_DESCRIPTOR_HANDLE* OutCpu, D3D12_GPU_DESCRIPTOR_HANDLE* OutGpu)
-{
-	// A slot of the bindless table, whose view ImGui writes straight into the shader-visible heap: nvrhi copies only the
-	// slots it is asked to write, so the view stays as written (W0c check 7).
-	const uint32 slot = Rhi.GetBindless().Allocate();
-	if (OutCpu) { *OutCpu = Rhi.GetBindless().GetNativeCpuHandle(slot); }
-	if (OutGpu) { *OutGpu = Rhi.GetBindless().GetNativeGpuHandle(slot); }
-}
-
-void CRenderer::FreeImGuiDescriptor (D3D12_CPU_DESCRIPTOR_HANDLE Cpu, D3D12_GPU_DESCRIPTOR_HANDLE Gpu)
-{
-	(void)Cpu;
-	const D3D12_GPU_DESCRIPTOR_HANDLE start = Rhi.GetBindless().GetNativeGpuHandle(0u);
-	const UINT increment = GetDevice()->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-	const uint32 index = static_cast<uint32>((Gpu.ptr - start.ptr) / increment);
-	Rhi.DeferFreeDescriptor(index);
-}
-
-ID3D12DescriptorHeap* CRenderer::GetNativeBindlessHeap ()
-{
-	ID3D12DescriptorHeap* heaps[2] = {};
-	Rhi.GetNativeShaderVisibleHeaps(heaps);
-	return heaps[0];
-}
-
-ID3D12DescriptorHeap* CRenderer::GetNativeSamplerHeap ()
-{
-	ID3D12DescriptorHeap* heaps[2] = {};
-	Rhi.GetNativeShaderVisibleHeaps(heaps);
-	return heaps[1];
 }
 
 void CRenderer::DrawRendererUi (CRenderView& Inspected)

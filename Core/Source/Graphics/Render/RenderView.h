@@ -86,8 +86,8 @@ public:
 	uint32 GetDisplayHeight () const { return DisplayHeight; }
 	uint32 GetAccumulatedSamples () const { return AccumulatedSamples; }
 
-	// Texture views: the output as an ImGui texture id (the bindless SRV's GPU handle), 0 before
-	// the first CRenderer::SetViewSize. A new id replaces it on every resize.
+	// Texture views: the output as an ImGui texture id, its bindless SRV slot + 1 (ImGui's invalid id is
+	// 0), 0 before the first CRenderer::SetViewSize. A new id replaces it on every resize.
 	uint64 GetTextureId () const { return TextureId; }
 
 	// The next render starts every history over (camera cut, teleport).

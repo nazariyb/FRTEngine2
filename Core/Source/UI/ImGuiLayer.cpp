@@ -6,7 +6,6 @@
 #include <optional>
 
 #include "imgui.h"
-#include "backends/imgui_impl_dx12.h"
 #include "backends/imgui_impl_win32.h"
 
 #include "EnginePaths.h"
@@ -29,11 +28,10 @@ constexpr float ZoomStepPerNotch = 1.1f;
 
 struct CImGuiLayer::SImpl
 {
-	ImGui_ImplDX12_InitInfo Dx12InitInfo;
 	ImGuiStyle UnscaledStyle;     // reference style at scale 1.0, untinted
 };
 
-void CImGuiLayer::StartUp (CWindow& InWindow, graphics::CRenderer& Renderer, const std::filesystem::path& InIniPath)
+void CImGuiLayer::StartUp (CWindow& InWindow, graphics::CRenderer& InRenderer, const std::filesystem::path& InIniPath)
 {
 	frt_assert(!bStarted);
 	Window = &InWindow;
@@ -63,28 +61,10 @@ void CImGuiLayer::StartUp (CWindow& InWindow, graphics::CRenderer& Renderer, con
 
 	ImGui_ImplWin32_Init(Window->GetHandle());
 
-	ImGui_ImplDX12_InitInfo& info = Impl->Dx12InitInfo;
-	info = ImGui_ImplDX12_InitInfo();
-	info.Device = Renderer.GetDevice();
-	info.CommandQueue = Renderer.GetCommandQueue();
-	info.NumFramesInFlight = graphics::rhi::MaxFramesInFlight;
-	info.RTVFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
-	info.DSVFormat = DXGI_FORMAT_UNKNOWN;
-	info.UserData = &Renderer;
-	// nvrhi's shader-visible heap, where the bindless table's slots are (interim until W10): the backend writes its
-	// views there, into slots it takes from the table.
-	info.SrvDescriptorHeap = Renderer.GetNativeBindlessHeap();
-	info.SrvDescriptorAllocFn =
-		[] (ImGui_ImplDX12_InitInfo* InitInfo, D3D12_CPU_DESCRIPTOR_HANDLE* OutCpuHandle, D3D12_GPU_DESCRIPTOR_HANDLE* OutGpuHandle)
-		{
-			static_cast<graphics::CRenderer*>(InitInfo->UserData)->AllocateImGuiDescriptor(OutCpuHandle, OutGpuHandle);
-		};
-	info.SrvDescriptorFreeFn =
-		[] (ImGui_ImplDX12_InitInfo* InitInfo, D3D12_CPU_DESCRIPTOR_HANDLE CpuHandle, D3D12_GPU_DESCRIPTOR_HANDLE GpuHandle)
-		{
-			static_cast<graphics::CRenderer*>(InitInfo->UserData)->FreeImGuiDescriptor(CpuHandle, GpuHandle);
-		};
-	ImGui_ImplDX12_Init(&info);
+	// The renderer draws the UI (CRenderer::InitUi): before the first NewFrame, which must see that it renders ImGui's
+	// textures (RendererHasTextures).
+	Renderer = &InRenderer;
+	InRenderer.InitUi();
 	bStarted = true;
 }
 
@@ -100,9 +80,10 @@ void CImGuiLayer::ShutDown ()
 	{
 		SaveIniFile();
 	}
-	// The GPU must be idle (the engine flushes first): the backend releases its textures, whose
-	// descriptors go back to the renderer's bindless allocator.
-	ImGui_ImplDX12_Shutdown();
+	// The engine has flushed first. The renderer's releases of the UI's textures and buffers, slots included, are
+	// deferred to the renderer's own flush, as the renderer goes after this layer; ImGui's textures are left destroyed.
+	Renderer->ShutdownUi();
+	Renderer = nullptr;
 	ImGui_ImplWin32_Shutdown();
 	ImGui::DestroyContext();
 	Fonts.Release();
@@ -193,7 +174,6 @@ void CImGuiLayer::BeginFrame (const input::CInputSystem& Input)
 		bIniLoaded = true;
 	}
 
-	ImGui_ImplDX12_NewFrame();
 	ImGui_ImplWin32_NewFrame();
 	ImGui::NewFrame();
 
@@ -204,13 +184,12 @@ void CImGuiLayer::BeginFrame (const input::CInputSystem& Input)
 	}
 }
 
-void CImGuiLayer::Render (graphics::CRenderer& Renderer)
+void CImGuiLayer::Render (graphics::CRenderer& InRenderer)
 {
+	frt_assert(&InRenderer == Renderer);
 	ImGui::Render();
-	// Both of nvrhi's shader-visible heaps, as everything that binds heaps natively binds them.
-	ID3D12DescriptorHeap* heaps[] = { Renderer.GetNativeBindlessHeap(), Renderer.GetNativeSamplerHeap() };
-	Renderer.GetCommandList()->SetDescriptorHeaps(_countof(heaps), heaps);
-	ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), Renderer.GetCommandList());
+	// After BeginUiPass (Engine.cpp's order), into the current back buffer.
+	InRenderer.RenderUi(*ImGui::GetDrawData());
 }
 
 void CImGuiLayer::EndFrameWithoutRender ()

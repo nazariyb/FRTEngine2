@@ -185,7 +185,7 @@ end
 function coreDependencies(scope)
 	filter(scope)
 		libdirs { path.join(thirdPartyDir, "Dxc/lib/x64") }
-		links { "d3d12", "dxgi", "d3dcompiler", "dxcompiler" }
+		links { "d3d12", "dxgi", "dxcompiler" }
 	filter {}
 
 	-- nvrhi in Headless too: the RHI stays there (Premake/Projects/core.lua).

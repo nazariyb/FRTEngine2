@@ -3,12 +3,12 @@
 // Dear ImGui build configuration, selected for every project by the workspace-wide
 // IMGUI_USER_CONFIG define (Premake/workspace.lua), so all modules see the same layouts.
 //
-// ImGui and its Win32 / DX12 backends are compiled into their own ImGui DLL only
-// (Premake/Projects/thirdparty.lua). Every module - Core, the editor, games - imports them, so the
-// process has exactly one GImGui context and one allocator - the alternative, a second copy
-// per module, needs SetCurrentContext() and SetAllocatorFunctions() at every DLL boundary (see
-// "Context and Memory Allocators" in imgui.cpp). IMGUI_IMPL_API defaults to IMGUI_API, which
-// exports the backends as well.
+// ImGui and its Win32 backend alone are compiled into their own ImGui DLL only
+// (Premake/Projects/thirdparty.lua); Core renders the draw lists itself (UI/ImGuiRenderer.h). Every
+// module - Core, the editor, games - imports them, so the process has exactly one GImGui context
+// and one allocator - the alternative, a second copy per module, needs SetCurrentContext() and
+// SetAllocatorFunctions() at every DLL boundary (see "Context and Memory Allocators" in
+// imgui.cpp). IMGUI_IMPL_API defaults to IMGUI_API, which exports the Win32 backend as well.
 //
 // In monolithic builds (Release) ImGui is a static library linked into the executable like
 // everything else, so nothing is exported or imported.

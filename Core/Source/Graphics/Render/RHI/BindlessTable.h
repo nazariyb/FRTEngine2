@@ -8,12 +8,6 @@
 #include "Graphics/Render/RHI/RHICommon.h"
 
 
-namespace nvrhi::d3d12
-{
-class IDescriptorHeap;
-}
-
-
 namespace frt::graphics::rhi
 {
 /**
@@ -32,9 +26,7 @@ public:
 	// must start at heap index 0 (R29): createDescriptorTable allocates nothing (d3d12-resource-bindings.cpp:381-389),
 	// the resize does (:909-950). So it is called before anything else allocates from nvrhi's SRV heap. A table
 	// anywhere else logs "[rhi] error: ..." and throws, in every configuration.
-	// NativeHeap (interim until W10, brief 4.13): that heap's nvrhi::d3d12 interface, from CDevice's native nvrhi
-	// device (N14), for the handle accessors below.
-	void Init (nvrhi::IDevice* Device, uint32 Capacity, nvrhi::d3d12::IDescriptorHeap* NativeHeap);
+	void Init (nvrhi::IDevice* Device, uint32 Capacity);
 	void Shutdown ();
 
 	// The most recently freed slot, else the next one never used; throws when every slot is in use.
@@ -50,16 +42,8 @@ public:
 	uint32 GetInUse () const { return InUse; }
 	uint32 GetCapacity () const { return Capacity; }
 
-	// Interim until W10 (brief 4.13): ImGui's DX12 backend writes its views straight into the shader-visible heap and
-	// draws with GPU handles. A slot's CPU handle in the shader-visible heap (getCpuHandleShaderVisible) and its GPU
-	// handle (getGpuHandle). nvrhi never copies a slot it was not asked to write, so such a view stays as written
-	// while the heap never grows, which the backend checks every frame (W0c check 7).
-	D3D12_CPU_DESCRIPTOR_HANDLE GetNativeCpuHandle (uint32 Slot) const;
-	D3D12_GPU_DESCRIPTOR_HANDLE GetNativeGpuHandle (uint32 Slot) const;
-
 private:
 	nvrhi::IDevice* Device = nullptr;
-	nvrhi::d3d12::IDescriptorHeap* NativeHeap = nullptr;
 	nvrhi::BindingLayoutHandle Layout;
 	nvrhi::DescriptorTableHandle Table;
 	uint32 FirstDescriptor = 0u;   // the table's heap index: 0

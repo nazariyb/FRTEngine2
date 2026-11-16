@@ -42,7 +42,6 @@ thirdPartyProject("ImGui", "Imgui")
 	{
 		path.join(imguiDir, "*.h"),
 		path.join(imguiDir, "*.cpp"),
-		path.join(imguiDir, "backends/imgui_impl_dx12.*"),
 		path.join(imguiDir, "backends/imgui_impl_win32.*"),
 		path.join(imguiDir, "misc/cpp/imgui_stdlib.*"),
 		path.join(imguiDir, "misc/debuggers/imgui.natvis"),
@@ -52,8 +51,6 @@ thirdPartyProject("ImGui", "Imgui")
 
 	includedirs
 	{
-		-- The DX12 backend must see the Agility SDK's d3d12.h, not the Windows SDK's.
-		path.join(thirdPartyDir, "D3D12Agility/include"),
 		imguiDir,
 		-- IMGUI_USER_CONFIG (Premake/workspace.lua) names Core/Source/UI/ImGuiConfig.h.
 		rootpath("Core/Source"),
@@ -61,8 +58,6 @@ thirdPartyProject("ImGui", "Imgui")
 
 	filter "kind:SharedLib"
 		defines { "FRT_IMGUI_EXPORTS" }
-		-- The DX12 backend's; the executable links them where ImGui is static (coreDependencies).
-		links { "dxgi", "d3dcompiler" }
 	filter {}
 
 ------------------------

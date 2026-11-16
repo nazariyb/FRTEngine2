@@ -4,8 +4,6 @@
 #include <cstring>
 #include <stdexcept>
 
-#include <nvrhi/d3d12.h>
-
 #include "Log/Log.h"
 #include "Graphics/Render/RHI/PortConversions.h"
 #include "Graphics/Render/RHI/PortSwitches.h"
@@ -441,15 +439,11 @@ void CDevice::Init (nvrhi::IDevice* InNvrhiDevice, const SDeviceCaps& InCaps, CL
 	port::GetPortSwitches();
 	NvrhiDevice = InNvrhiDevice;
 	LiveObjects = &InLiveObjects;
-	// nvrhi's D3D12 device, through the native-object route the validation layer forwards (N14).
-	NativeNvrhiDevice = NvrhiDevice->getNativeObject(nvrhi::ObjectTypes::Nvrhi_D3D12_Device);
-	frt_assert(NativeNvrhiDevice);
 	Caps = InCaps;
 
 	// The bindless table before anything else takes a descriptor of nvrhi's shader-visible heap: device creation and
 	// the frame list take none, so the table starts at heap index 0 (R29), which Init checks.
-	Bindless.Init(NvrhiDevice, kBindlessCapacity,
-		NativeNvrhiDevice->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView));
+	Bindless.Init(NvrhiDevice, kBindlessCapacity);
 	LiveObjects->Add(Bindless.GetTable(), "descriptor table", "Bindless");
 	// Right after the table: its layout is the second of every pipeline's, and its sets, created on first use, take
 	// nvrhi's descriptors after the table's.
@@ -465,14 +459,7 @@ void CDevice::Shutdown ()
 	ProcessDeferredReleases(~0ull);
 	Bindless.Shutdown();
 	LiveObjects = nullptr;
-	NativeNvrhiDevice = nullptr;
 	NvrhiDevice = nullptr;
-}
-
-void CDevice::GetNativeShaderVisibleHeaps (ID3D12DescriptorHeap* (&OutHeaps)[2]) const
-{
-	OutHeaps[0] = NativeNvrhiDevice->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::ShaderResourceView)->getShaderVisibleHeap();
-	OutHeaps[1] = NativeNvrhiDevice->getDescriptorHeap(nvrhi::d3d12::DescriptorHeapType::Sampler)->getShaderVisibleHeap();
 }
 
 void CDevice::BeginFrame (uint64 SubmissionFenceValue)
