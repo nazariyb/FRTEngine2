@@ -22,7 +22,6 @@
 #include "Graphics/Render/Passes/Upscaler.h"
 #include "Graphics/Render/RenderView.h"
 #include "Graphics/Render/RHI/D3D12/D3D12Backend.h"
-#include "Graphics/Render/RHI/PortConversions.h"
 #include "Graphics/Render/RHI/PortSwitches.h"
 #include "Graphics/Render/Scene/GpuScene.h"
 #include "Log/Log.h"
@@ -177,7 +176,6 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 
 	FrameList = CreateFrameList(*Backend);
 
-	ID3D12Device5* device = GetDevice();
 	// Textures and buffers through nvrhi's device; the backend's guard sees each one (brief 4.3). The bindless table
 	// first: nothing has taken a descriptor of nvrhi's shader-visible heap yet, so it starts at heap index 0.
 	Rhi.Init(Backend->GetDevice(), Backend->GetCaps(), Backend->GetLiveObjects());
@@ -206,34 +204,14 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 	Pipelines.SetHotReloadEnabled(false);
 #endif
 
-	// Per view ~19 scopes (a real-time path-traced view), plus a few scene ones.
-	GpuProfiler.Init(device, GetCommandQueue(), 256u, rhi::MaxFramesInFlight);
-	RayCounters.Init(device, rhi::MaxFramesInFlight);
-	{
-		// The counters' native buffer as an nvrhi buffer, so that the bindless table writes its view (interim until W9,
-		// brief 4.13). nvrhi keeps the description as given and reads nothing back from the resource
-		// (d3d12-buffer.cpp:408-425): the view's range resolves against byteSize, which left at 0 would give the UAV no
-		// element, and a raw UAV needs both flags (validation-device.cpp). The first slot of the table, as it always was.
-		nvrhi::BufferDesc counterDesc;
-		counterDesc.byteSize = profiler::CRayCounters::GetBufferBytes();
-		counterDesc.canHaveUAVs = true;
-		counterDesc.canHaveRawViews = true;
-		counterDesc.debugName = "RayCounters";
-		NativeRayCounterWrap = Backend->GetDevice()->createHandleForNativeBuffer(nvrhi::ObjectTypes::D3D12_Resource,
-			RayCounters.GetResource(), counterDesc);
-		if (!NativeRayCounterWrap)
-		{
-			throw std::runtime_error("nvrhi: the ray counters' buffer could not be wrapped");
-		}
-		Backend->GetLiveObjects().Add(NativeRayCounterWrap.Get(), "buffer", "RayCounters");
-#if FRT_BUILD_DEBUG
-		// The wrap describes the resource (brief 4.3): it is at least byteSize long.
-		rhi::port::CheckNativeWrap(RayCounters.GetResource(), counterDesc);
-#endif
-		RayCounterUav = Rhi.GetBindless().Allocate();
-		Rhi.GetBindless().Write(RayCounterUav, nvrhi::BindingSetItem::RawBuffer_UAV(RayCounterUav, NativeRayCounterWrap,
-			nvrhi::BufferRange(0u, counterDesc.byteSize)));
-	}
+	// Per view ~19 scopes (a real-time path-traced view), plus a few scene ones. One nvrhi timer query per scope and
+	// frame slot, 512 in all, nvrhi's maxTimerQueries (the backend's device description); they join the backend's
+	// guard, as every nvrhi object does.
+	GpuProfiler.Init(Backend->GetDevice(), Backend->GetLiveObjects(), 256u, rhi::MaxFramesInFlight);
+	// The counters' buffers through CDevice, which the backend's guard sees, before anything else takes a bindless
+	// slot: the counter buffer's raw UAV is the table's first slot, 0, as it always was, which b1 names while they
+	// count.
+	RayCounters.Init(Rhi, rhi::MaxFramesInFlight);
 
 	Scene = std::make_unique<CGpuScene>();
 	// Its acceleration structures join the backend's guard, as every nvrhi object does.
@@ -264,14 +242,10 @@ CRenderer::~CRenderer ()
 	if (ReferenceResampler) { ReferenceResampler->Shutdown(Rhi); }
 	if (Scene) { Scene->Shutdown(); }
 	FlushCommandQueue();
-	GpuProfiler.Shutdown();
-	// The counters' slot and the wrap of their buffer go through the fence-keyed queue (N8), which CDevice::Shutdown
-	// retires; the wrap holds the buffer until then.
-	Rhi.DeferFreeDescriptor(RayCounterUav);
-	RayCounterUav = rhi::InvalidDescriptorIndex;
-	Rhi.DeferRelease(NativeRayCounterWrap.Get());
-	NativeRayCounterWrap = nullptr;
-	RayCounters.Shutdown();
+	// The profiler's timer queries go through the fence-keyed queue (N8), which CDevice::Shutdown retires.
+	GpuProfiler.Shutdown(Rhi);
+	// The counters' slot and buffers go through the fence-keyed queue (N8), which CDevice::Shutdown retires.
+	RayCounters.Shutdown(Rhi);
 	Pipelines.Shutdown();
 	Rhi.Shutdown();
 	// No nvrhi object may outlive nvrhi's device: the frame list goes once nvrhi has retired what its
@@ -319,8 +293,7 @@ void CRenderer::Resize (bool bNewFullscreenState)
 IDXGIAdapter1* CRenderer::GetAdapter () { return NativeBackend(*Backend).GetAdapter(); }
 
 // The backend's D3D12 device and queue, from under nvrhi's device (the validation layer forwards
-// getNativeObject): ImGui's DX12 backend, the profiler and the ray counters take them until W9 and W10
-// (brief 4.13).
+// getNativeObject): ImGui's DX12 backend takes them until W10 (brief 4.13).
 ID3D12Device5* CRenderer::GetDevice ()
 {
 	ID3D12Device* device = Backend->GetDevice()->getNativeObject(nvrhi::ObjectTypes::D3D12_Device);
@@ -459,7 +432,7 @@ void CRenderer::BeginRecording ()
 
 	GpuProfiler.BeginFrame();
 	RayCounters.BeginFrame();
-	RayCounters.ClearForFrame(GetNativeCommandList());
+	RayCounters.ClearForFrame(FrameList.Get());
 
 	CurrentBackBuffer = Backend->GetCurrentBackBufferIndex();
 	rhi::CBarrierBatch barriers;
@@ -703,7 +676,7 @@ void CRenderer::BuildFrameConstants (CRenderView& View, const SCameraView& Camer
 	if (Profile.Frame.bCollectRayCounters && (!CountersView || CountersView == &View))
 	{
 		Out.Flags |= gpu::FrameFlag_CountersEnabled;
-		Out.RayCounterBuffer = RayCounterUav;
+		Out.RayCounterBuffer = RayCounters.GetUav();
 	}
 	else
 	{
@@ -1101,8 +1074,9 @@ void CRenderer::EndFrame ()
 	barriers.Transition(backBuffer, nvrhi::ResourceStates::Common);
 	barriers.Flush(FrameList.Get());
 
-	GpuProfiler.ResolveFrame(GetNativeCommandList());
-	RayCounters.ResolveFrame(GetNativeCommandList());
+	// Records nothing: each scope's end resolved its pair of timestamps already. It checks that every scope was ended.
+	GpuProfiler.EndFrame();
+	RayCounters.ResolveFrame(FrameList.Get());
 
 	// close() records no barrier before the D3D12 Close: every flush committed what it replayed into
 	// nvrhi's tracker, and no resource the list tracked keeps an initial state for close() to restore

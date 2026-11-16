@@ -22,9 +22,12 @@ namespace frt::graphics::rhi
 {
 /**
  * The guard that no nvrhi object outlives nvrhi's device (brief 4.3 and 6.1, R30). Every nvrhi object CDevice, the
- * renderer and the backend create is added here (textures, buffers, the bindless table, the ray counters' wrap, the
- * back buffers' wraps and the frame lists now; every other kind as later waves create it) and held here as well,
- * until a sweep finds that nothing else holds it and releases it.
+ * renderer and the backend create whose destructor uses the device's state is added here and held here as well, until
+ * a sweep finds that nothing else holds it and releases it: textures, buffers and staging textures, the bindless table,
+ * the global binding layout, sets, volatile constant buffers and samplers, the compute, ray-tracing and graphics
+ * pipelines, the shader tables, acceleration structures, framebuffers, the profiler's timer queries, the back buffers'
+ * wraps and the frame lists, and ImGui's objects from W10; not the bindless layout, the compute shaders or the shader
+ * libraries (brief rule 4.0.9).
  * CDevice sweeps right after its deferred releases, so an object dropped through the fence-keyed queue is destroyed
  * when it was before. The backend owns the list and reports, right before it releases nvrhi's device, the objects
  * still alive: each would outlive the device, whose state its destructor uses (d3d12-texture.cpp:142-158). The

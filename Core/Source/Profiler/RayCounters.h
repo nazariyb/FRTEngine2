@@ -1,12 +1,15 @@
 #pragma once
 
-#include <d3d12.h>
-#include <wrl/client.h>
-
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Containers/Array.h"
+#include "Graphics/Render/RHI/GpuResources.h"
 
+
+namespace frt::graphics::rhi
+{
+class CDevice;
+}
 
 namespace frt::profiler
 {
@@ -38,37 +41,56 @@ struct SRayCounters
 };
 
 
-// GPU ray-counter buffer. Shader does atomic InterlockedAdd into a RWByteAddressBuffer
-// bound as a root UAV (u1) in raygen + hit signatures.
+// GPU ray counters: RC_Count 64-bit slots in one buffer, which the path tracer's shaders add to with atomics through
+// its raw UAV at bindless slot 0 (CounterAdd in Common/RayTracing.hlsli), the slot b1's RayCounterBuffer names while
+// the counters are on. Three kinds of CDevice buffer: the counter buffer, a zero buffer the clear copies from, and a
+// readback buffer per frame slot.
 //
-// Per-frame lifecycle (driven by CRenderer):
-//   BeginFrame()   — bump ring, read back the slot we're about to overwrite (N frames old)
-//   ClearForFrame()— CopyBufferRegion zero -> counter buffer (root UAVs can't ClearUAVUint)
-//   ... DispatchRays: shader increments ...
-//   ResolveFrame() — copy counter buffer -> this frame's readback slot
+// Per-frame lifecycle (driven by CRenderer), every frame, the counters on or off:
+//   BeginFrame()    - moves to the next frame slot and reads its readback buffer, the totals of the frame FrameCount
+//                     frames ago, whose fence the renderer has waited for.
+//   ClearForFrame() - the frame's first GPU work: a batch transition to CopyDest, a copy of zeros from the zero buffer,
+//                     a batch transition back to UnorderedAccess, each transition flushed alone.
+//   ... the shaders add ...
+//   ResolveFrame()  - after the back buffer's last transition: a batch transition to CopySource, a copy into the frame
+//                     slot's readback buffer, a batch transition back to UnorderedAccess, each flushed alone.
 //
-// GetLastTotals() returns the most recent read-back frame.
+// GetLastTotals() returns the most recent frame read back.
 class FRT_CORE_API CRayCounters
 {
 public:
-	bool Init (ID3D12Device* Device, uint32 FrameCount);
-	void Shutdown ();
+	// The counter buffer first, so that its raw UAV takes the bindless table's first slot, 0, asserted in Debug and
+	// Development (the slot reaches the shaders through b1 alone, so nothing else would show it moved); then the zero
+	// buffer and FrameCount readback buffers. Each comes from CDevice::CreateBuffer, which throws on a failure.
+	void Init (graphics::rhi::CDevice& Device, uint32 FrameCount);
+	// After the renderer's flush: the slot and the buffers go through the device's fence-keyed queue.
+	void Shutdown (graphics::rhi::CDevice& Device);
 
 	void BeginFrame ();
-	void ClearForFrame (ID3D12GraphicsCommandList* CmdList);
-	void ResolveFrame (ID3D12GraphicsCommandList* CmdList);
+	void ClearForFrame (nvrhi::ICommandList* CommandList);
+	void ResolveFrame (nvrhi::ICommandList* CommandList);
 
-	ID3D12Resource* GetResource () const { return CounterBuffer.Get(); }
+	// The counter buffer's raw UAV slot, which b1's RayCounterBuffer names while the counters are on.
+	uint32 GetUav () const { return Counter.Uav; }
 	static constexpr uint64 GetBufferBytes () { return static_cast<uint64>(RC_Count) * sizeof(uint64); }
 	const SRayCounters& GetLastTotals () const { return LastTotals; }
 
+	// The three buffers' descriptions, GetBufferBytes() each (CDevice allocates AlignUp(byteSize, 16)), which Core-Test
+	// pins. The counter buffer: GPU memory with a raw UAV, created in COMMON. The zero buffer: the upload heap, in
+	// GENERIC_READ for good. A readback buffer: the readback heap, in COPY_DEST for good. Neither CPU-visible kind is
+	// ever transitioned or gets a view.
+	static nvrhi::BufferDesc MakeCounterBufferDesc ();
+	static nvrhi::BufferDesc MakeZeroBufferDesc ();
+	static nvrhi::BufferDesc MakeReadbackBufferDesc ();
+	// The totals in a readback buffer's GetBufferBytes() bytes: each slot's 64 bits at slot x 8, its low word first.
+	static SRayCounters ReadTotals (const uint8* Data);
+
 private:
 	void ReadbackFrame (uint32 FrameSlot);
-	void Barrier (ID3D12GraphicsCommandList* CmdList, D3D12_RESOURCE_STATES Before, D3D12_RESOURCE_STATES After);
 
-	Microsoft::WRL::ComPtr<ID3D12Resource> CounterBuffer; // default heap, UAV
-	Microsoft::WRL::ComPtr<ID3D12Resource> ZeroBuffer;    // upload heap, all-zero source for clear
-	TArray<Microsoft::WRL::ComPtr<ID3D12Resource>> ReadbackBuffers;
+	graphics::rhi::SGpuBuffer Counter;             // the shaders' counters, in UnorderedAccess outside the copies
+	graphics::rhi::SGpuBuffer Zero;                // zeroed once at Init: the clear's source
+	TArray<graphics::rhi::SGpuBuffer> Readbacks;   // one per frame slot: the resolve's destination
 	TArray<bool> FrameRecorded;
 
 	SRayCounters LastTotals;
@@ -76,6 +98,5 @@ private:
 	uint32 FrameCount = 0u;
 	uint32 CurrentFrame = 0u;
 	bool bWarmedUp = false;
-	bool bFirstClear = true;
 };
 }

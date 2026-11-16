@@ -57,9 +57,9 @@ const SPortSwitches& GetPortSwitches ();
  * barriers are what nvrhi's commit passes to ResourceBarrier, as W0c's barrier observer reports them (the backend sets
  * it on nvrhi's device only for this switch, in replay mode), and <C> counts the observer's calls: every nvrhi commit
  * of the frame, inside CBarrierBatch::Flush, where a flush may take more than one. In native mode they are what
- * CBarrierBatch::Flush passes to ResourceBarrier, one call per flush, and <C> counts those calls. Either way the native
- * barriers the ray counters record (until W9) are not logged; the frame capture's transitions are batch requests, logged
- * as every other.
+ * CBarrierBatch::Flush passes to ResourceBarrier, one call per flush, and <C> counts those calls. Either way every
+ * barrier the frame records is logged: the ray counters' transitions are batch requests since W9, as the frame
+ * capture's are since W4.
  */
 void BeginBarrierLogFrame (uint64 Frame);
 // After the frame's last flush, once the command list is closed.

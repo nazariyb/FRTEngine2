@@ -3,114 +3,93 @@
 #include <cstring>
 
 #include "Asserts.h"
+#include "Graphics/Render/RHI/Device.h"
 
 
 namespace frt::profiler
 {
 static constexpr uint64 kCounterBytes = CRayCounters::GetBufferBytes();
 
-bool CRayCounters::Init (ID3D12Device* Device, uint32 InFrameCount)
+nvrhi::BufferDesc CRayCounters::MakeCounterBufferDesc ()
 {
-	if (!Device || InFrameCount == 0u)
-	{
-		return false;
-	}
+	// The shaders' RWByteAddressBuffer through ResourceDescriptorHeap: a raw view of a buffer that allows unordered
+	// access. nvrhi creates it on the default heap in COMMON, where its engine state starts (port::GetCreationState).
+	nvrhi::BufferDesc desc;
+	desc.byteSize = kCounterBytes;
+	desc.canHaveUAVs = true;
+	desc.canHaveRawViews = true;
+	desc.cpuAccess = nvrhi::CpuAccessMode::None;
+	desc.keepInitialState = false;
+	desc.debugName = "RayCounters";
+	return desc;
+}
 
+nvrhi::BufferDesc CRayCounters::MakeZeroBufferDesc ()
+{
+	// The upload heap, which nvrhi creates in GENERIC_READ, where it stays: the batch never moves a CPU-visible buffer,
+	// and nvrhi's tracker ignores its state.
+	nvrhi::BufferDesc desc;
+	desc.byteSize = kCounterBytes;
+	desc.cpuAccess = nvrhi::CpuAccessMode::Write;
+	desc.keepInitialState = false;
+	desc.debugName = "RayCountersZero";
+	return desc;
+}
+
+nvrhi::BufferDesc CRayCounters::MakeReadbackBufferDesc ()
+{
+	// The readback heap, which nvrhi creates in COPY_DEST, where it stays, as the exposure readback's slots do.
+	nvrhi::BufferDesc desc;
+	desc.byteSize = kCounterBytes;
+	desc.cpuAccess = nvrhi::CpuAccessMode::Read;
+	desc.initialState = nvrhi::ResourceStates::CopyDest;
+	desc.keepInitialState = false;
+	desc.debugName = "RayCountersReadback";
+	return desc;
+}
+
+void CRayCounters::Init (graphics::rhi::CDevice& Device, uint32 InFrameCount)
+{
+	frt_assert(InFrameCount > 0u);
 	FrameCount = InFrameCount;
 	CurrentFrame = FrameCount - 1u; // first BeginFrame wraps to 0
 	bWarmedUp = false;
 
-	D3D12_RESOURCE_DESC bufDesc = {};
-	bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-	bufDesc.Width = kCounterBytes;
-	bufDesc.Height = 1;
-	bufDesc.DepthOrArraySize = 1;
-	bufDesc.MipLevels = 1;
-	bufDesc.SampleDesc.Count = 1;
-	bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-	bufDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+	// The counter buffer first. CreateBuffer allocates its UAV slot and writes the raw view over the bytes asked for
+	// (26 elements from 0) through the bindless table: the table's first allocation, so slot 0, as it always was. The
+	// slot reaches the shaders through b1 alone, so nothing but this would show it moved.
+	graphics::rhi::SBufferViews counterViews;
+	counterViews.Uav = graphics::rhi::EBufferViewKind::Raw;
+	Counter = Device.CreateBuffer(MakeCounterBufferDesc(), counterViews);
+	frt_assert(Counter.Uav == 0u);
 
-	D3D12_HEAP_PROPERTIES defaultHeap = {};
-	defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
-	// Buffers are created in COMMON (the runtime ignores anything else) and promoted to
-	// UNORDERED_ACCESS on first use; the explicit transitions below start from UAV.
-	if (FAILED(Device->CreateCommittedResource(
-			&defaultHeap, D3D12_HEAP_FLAG_NONE, &bufDesc,
-			D3D12_RESOURCE_STATE_COMMON, nullptr,
-			IID_PPV_ARGS(CounterBuffer.GetAddressOf()))))
-	{
-		return false;
-	}
+	// Mapped once by CreateBuffer, with an empty read range, and zeroed here once over the bytes the clear copies.
+	Zero = Device.CreateBuffer(MakeZeroBufferDesc());
+	std::memset(Zero.Mapped, 0, static_cast<size_t>(kCounterBytes));
 
-	// All-zero upload buffer used as the clear source (CopyBufferRegion).
-	D3D12_RESOURCE_DESC zeroDesc = bufDesc;
-	zeroDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
-	D3D12_HEAP_PROPERTIES uploadHeap = {};
-	uploadHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
-	if (FAILED(Device->CreateCommittedResource(
-			&uploadHeap, D3D12_HEAP_FLAG_NONE, &zeroDesc,
-			D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
-			IID_PPV_ARGS(ZeroBuffer.GetAddressOf()))))
-	{
-		Shutdown();
-		return false;
-	}
-	{
-		void* mapped = nullptr;
-		const D3D12_RANGE noRead = { 0u, 0u };
-		if (SUCCEEDED(ZeroBuffer->Map(0, &noRead, &mapped)) && mapped)
-		{
-			std::memset(mapped, 0, static_cast<size_t>(kCounterBytes));
-			ZeroBuffer->Unmap(0, nullptr);
-		}
-	}
-
-	D3D12_RESOURCE_DESC rbDesc = bufDesc;
-	rbDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
-	D3D12_HEAP_PROPERTIES readbackHeap = {};
-	readbackHeap.Type = D3D12_HEAP_TYPE_READBACK;
-
-	ReadbackBuffers.Clear();
+	// Mapped once by CreateBuffer and read in BeginFrame, FrameCount frames after the resolve that wrote it.
+	Readbacks.Clear();
 	FrameRecorded.Clear();
 	for (uint32 i = 0; i < FrameCount; ++i)
 	{
-		Microsoft::WRL::ComPtr<ID3D12Resource> rb;
-		if (FAILED(Device->CreateCommittedResource(
-				&readbackHeap, D3D12_HEAP_FLAG_NONE, &rbDesc,
-				D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-				IID_PPV_ARGS(rb.GetAddressOf()))))
-		{
-			Shutdown();
-			return false;
-		}
-		ReadbackBuffers.Add(rb);
+		Readbacks.Add(Device.CreateBuffer(MakeReadbackBufferDesc()));
 		FrameRecorded.Add(false);
 	}
-
-	return true;
 }
 
-void CRayCounters::Shutdown ()
+void CRayCounters::Shutdown (graphics::rhi::CDevice& Device)
 {
-	CounterBuffer.Reset();
-	ZeroBuffer.Reset();
-	ReadbackBuffers.Clear();
+	// The slot and every buffer retire with the frame's fence, the CPU-visible ones unmapped first (CDevice::Destroy);
+	// CDevice::Shutdown retires the queue.
+	Device.Destroy(Counter);
+	Device.Destroy(Zero);
+	for (graphics::rhi::SGpuBuffer& readback : Readbacks)
+	{
+		Device.Destroy(readback);
+	}
+	Readbacks.Clear();
 	FrameRecorded.Clear();
 	FrameCount = 0u;
-}
-
-void CRayCounters::Barrier (
-	ID3D12GraphicsCommandList* CmdList,
-	D3D12_RESOURCE_STATES Before,
-	D3D12_RESOURCE_STATES After)
-{
-	D3D12_RESOURCE_BARRIER b = {};
-	b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-	b.Transition.pResource = CounterBuffer.Get();
-	b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-	b.Transition.StateBefore = Before;
-	b.Transition.StateAfter = After;
-	CmdList->ResourceBarrier(1, &b);
 }
 
 void CRayCounters::BeginFrame ()
@@ -131,29 +110,37 @@ void CRayCounters::BeginFrame ()
 	FrameRecorded[CurrentFrame] = false;
 }
 
-void CRayCounters::ClearForFrame (ID3D12GraphicsCommandList* CmdList)
+void CRayCounters::ClearForFrame (nvrhi::ICommandList* CommandList)
 {
-	if (!CmdList || !CounterBuffer)
+	if (!CommandList || !Counter.IsValid())
 	{
 		return;
 	}
-	// Counter buffer lives in UAV state; copy zero in, return to UAV for shader writes. The very
-	// first clear starts from COMMON (creation state); buffers promote implicitly from COMMON.
-	Barrier(CmdList, bFirstClear ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
-	bFirstClear = false;
-	CmdList->CopyBufferRegion(CounterBuffer.Get(), 0, ZeroBuffer.Get(), 0, kCounterBytes);
-	Barrier(CmdList, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	// From Common at the first clear, the buffer's creation state, and from UnorderedAccess after it, where the last
+	// resolve left it. Each transition is flushed alone, so each is a ResourceBarrier call of its own, as before, and
+	// the first is flushed before the copy: a batch transition only records, and the copy commits nothing of the batch.
+	// With automatic barriers off the copy requires no state either: it is the CopyBufferRegion of before.
+	graphics::rhi::CBarrierBatch barriers;
+	barriers.Transition(Counter, nvrhi::ResourceStates::CopyDest);
+	barriers.Flush(CommandList);
+	CommandList->copyBuffer(Counter.Buffer, 0u, Zero.Buffer, 0u, kCounterBytes);
+	barriers.Transition(Counter, nvrhi::ResourceStates::UnorderedAccess);
+	barriers.Flush(CommandList);
 }
 
-void CRayCounters::ResolveFrame (ID3D12GraphicsCommandList* CmdList)
+void CRayCounters::ResolveFrame (nvrhi::ICommandList* CommandList)
 {
-	if (!CmdList || !CounterBuffer || FrameCount == 0u)
+	if (!CommandList || !Counter.IsValid() || FrameCount == 0u)
 	{
 		return;
 	}
-	Barrier(CmdList, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-	CmdList->CopyBufferRegion(ReadbackBuffers[CurrentFrame].Get(), 0, CounterBuffer.Get(), 0, kCounterBytes);
-	Barrier(CmdList, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	// As the clear: each transition flushed alone, the first before the copy into the frame slot's readback buffer.
+	graphics::rhi::CBarrierBatch barriers;
+	barriers.Transition(Counter, nvrhi::ResourceStates::CopySource);
+	barriers.Flush(CommandList);
+	CommandList->copyBuffer(Readbacks[CurrentFrame].Buffer, 0u, Counter.Buffer, 0u, kCounterBytes);
+	barriers.Transition(Counter, nvrhi::ResourceStates::UnorderedAccess);
+	barriers.Flush(CommandList);
 	FrameRecorded[CurrentFrame] = true;
 }
 
@@ -163,21 +150,18 @@ void CRayCounters::ReadbackFrame (uint32 FrameSlot)
 	{
 		return;
 	}
+	// The renderer's BeginFrame has waited for the fence of the frame that wrote the slot; CDevice mapped it once.
+	LastTotals = ReadTotals(Readbacks[FrameSlot].Mapped);
+}
 
-	const D3D12_RANGE readRange = { 0u, static_cast<SIZE_T>(kCounterBytes) };
-	void* mapped = nullptr;
-	if (FAILED(ReadbackBuffers[FrameSlot]->Map(0, &readRange, &mapped)) || !mapped)
-	{
-		return;
-	}
-
-	const uint64* src = static_cast<const uint64*>(mapped);
+SRayCounters CRayCounters::ReadTotals (const uint8* Data)
+{
+	// The shaders add to the low word at slot x 8 and carry into the high word after it: a little-endian uint64.
+	SRayCounters totals;
 	for (uint32 i = 0; i < RC_Count; ++i)
 	{
-		LastTotals.Values[i] = src[i];
+		std::memcpy(&totals.Values[i], Data + i * sizeof(uint64), sizeof(uint64));
 	}
-
-	const D3D12_RANGE writeRange = { 0u, 0u };
-	ReadbackBuffers[FrameSlot]->Unmap(0, &writeRange);
+	return totals;
 }
 }

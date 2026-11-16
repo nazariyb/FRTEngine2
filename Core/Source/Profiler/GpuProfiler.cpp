@@ -1,23 +1,15 @@
 #include "Profiler/GpuProfiler.h"
 #include "Profiler/Profiler.h"
 
-#include <nvrhi/nvrhi.h>
+#include <cmath>
+#include <stdexcept>
+
+#include "Graphics/Render/RHI/Device.h"
+#include "Log/Log.h"
 
 
 namespace frt::profiler
 {
-namespace
-{
-// The D3D12 list nvrhi opened under CmdList (the validation layer forwards getNativeObject): the
-// profiler records its events and queries on it until W9 (brief 4.13). It leaves the frame's
-// native-dirty flag alone: PIX events and timestamp queries change none of the state nvrhi caches on
-// the list.
-ID3D12GraphicsCommandList* GetNativeList (nvrhi::ICommandList* CmdList)
-{
-	return CmdList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
-}
-}
-
 // ----- Singleton-ish current instance -----
 // Set on Init, cleared on Shutdown. CGpuScope dispatches through it.
 
@@ -33,10 +25,10 @@ CGpuScope::CGpuScope (nvrhi::ICommandList* CmdList, [[maybe_unused]] FStringLite
 	, ScopeIndex(-1)
 {
 #if FRT_PROFILE_PIX
-	// Minimal PIX-compatible ANSI event format. Visible in PIX captures
-	// without requiring WinPixEventRuntime as a build dependency.
-	static constexpr UINT PIX_EVENT_ANSI_VERSION = 1;
-	GetNativeList(CommandList)->BeginEvent(PIX_EVENT_ANSI_VERSION, Name.CStr(), Name.Len() + 1u);
+	// nvrhi's marker is the Windows SDK's PIXBeginEvent, whose const char* overload records the ANSI event,
+	// BeginEvent(PIX_EVENT_ANSI_VERSION, Name, strlen + 1): the event this scope always recorded, byte for byte, which
+	// PIX and RenderDoc show without WinPixEventRuntime as a build dependency.
+	CommandList->beginMarker(Name.CStr());
 #endif
 
 #if FRT_PROFILE_TIMESTAMPS
@@ -60,91 +52,76 @@ CGpuScope::~CGpuScope ()
 #endif
 
 #if FRT_PROFILE_PIX
-	GetNativeList(CommandList)->EndEvent();
+	// The SDK's PIXEndEvent: EndEvent.
+	CommandList->endMarker();
 #endif
 }
 
 
 // ----- CGpuProfiler -----
 
-bool CGpuProfiler::Init (
-	ID3D12Device* Device,
-	ID3D12CommandQueue* DirectQueue,
+void CGpuProfiler::Init (
+	nvrhi::IDevice* InDevice,
+	graphics::rhi::CLiveNvrhiObjects& LiveObjects,
 	uint32 InMaxScopesPerFrame,
 	uint32 InFrameCount)
 {
-	if (!Device || !DirectQueue || InMaxScopesPerFrame == 0u || InFrameCount == 0u)
-	{
-		return false;
-	}
+	frt_assert(InDevice && InMaxScopesPerFrame > 0u && InFrameCount > 0u);
 
+	Device = InDevice;
 	MaxScopesPerFrame = InMaxScopesPerFrame;
 	FrameCount = InFrameCount;
 	// Pre-decrement so first BeginFrame() lands on slot 0.
 	CurrentFrame = FrameCount - 1u;
 	bWarmedUp = false;
 
-	if (FAILED(DirectQueue->GetTimestampFrequency(&TimestampFrequency)) || TimestampFrequency == 0u)
+	// nvrhi's first createTimerQuery creates its one timestamp heap, two timestamps for each query of its pool, and the
+	// readback buffer every end resolves its pair into, 16 bytes a query; a fresh pool hands out its queries in order.
+	// Each query is a pair of timestamps, so one per scope and frame slot.
+	const uint32 queryCount = MaxScopesPerFrame * FrameCount;
+	Queries.Clear();
+	Queries.SetCapacity(queryCount);
+	for (uint32 i = 0; i < queryCount; ++i)
 	{
-		return false;
+		nvrhi::TimerQueryHandle query = Device->createTimerQuery();
+		if (!query)
+		{
+			// A null query would pass the validation layer and be dereferenced when it is recorded.
+			log::Error("rhi", "error: GPU profiler: timer query {} of {} could not be created (nvrhi's pool holds "
+				"maxTimerQueries, D3D12Backend.cpp)", i + 1u, queryCount);
+			throw std::runtime_error("nvrhi: a timer query of the GPU profiler could not be created");
+		}
+		LiveObjects.Add(query.Get(), "timer query", "GpuProfiler");
+		Queries.Add(std::move(query));
 	}
 
-	D3D12_QUERY_HEAP_DESC heapDesc = {};
-	heapDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
-	// 2 timestamps (begin + end) per scope, per frame slot.
-	heapDesc.Count = 2u * MaxScopesPerFrame * FrameCount;
-	heapDesc.NodeMask = 0;
-	if (FAILED(Device->CreateQueryHeap(&heapDesc, IID_PPV_ARGS(QueryHeap.GetAddressOf()))))
-	{
-		return false;
-	}
-
-	D3D12_HEAP_PROPERTIES readbackHeap = {};
-	readbackHeap.Type = D3D12_HEAP_TYPE_READBACK;
-
-	D3D12_RESOURCE_DESC bufDesc = {};
-	bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-	bufDesc.Width = sizeof(uint64) * 2u * MaxScopesPerFrame;
-	bufDesc.Height = 1;
-	bufDesc.DepthOrArraySize = 1;
-	bufDesc.MipLevels = 1;
-	bufDesc.SampleDesc.Count = 1;
-	bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
-	ReadbackBuffers.Clear();
 	Frames.Clear();
 	for (uint32 i = 0; i < FrameCount; ++i)
 	{
-		Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
-		const HRESULT hr = Device->CreateCommittedResource(
-			&readbackHeap, D3D12_HEAP_FLAG_NONE,
-			&bufDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-			IID_PPV_ARGS(buffer.GetAddressOf()));
-		if (FAILED(hr))
-		{
-			Shutdown();
-			return false;
-		}
-		ReadbackBuffers.Add(buffer);
-
 		SFrameData frame;
 		Frames.Add(std::move(frame));
 	}
 
 	gCurrent = this;
-	return true;
 }
 
-void CGpuProfiler::Shutdown ()
+void CGpuProfiler::Shutdown (graphics::rhi::CDevice& InDevice)
 {
 	if (gCurrent == this)
 	{
 		gCurrent = nullptr;
 	}
-	QueryHeap.Reset();
-	ReadbackBuffers.Clear();
+	for (nvrhi::TimerQueryHandle& query : Queries)
+	{
+		InDevice.DeferRelease(query.Get());
+	}
+	Queries.Clear();
 	Frames.Clear();
 	LastResults.Clear();
+	Device = nullptr;
+	// As before Init: without slots, a BeginFrame returns at once.
+	FrameCount = 0u;
+	bWarmedUp = false;
 }
 
 void CGpuProfiler::BeginFrame ()
@@ -154,8 +131,8 @@ void CGpuProfiler::BeginFrame ()
 		return;
 	}
 
-	// Cycle to next slot. The slot we land on holds results from FrameCount frames ago,
-	// which the GPU is guaranteed to have finished by now.
+	// Cycle to next slot. The slot we land on holds results from FrameCount frames ago, whose fence the renderer's
+	// BeginFrame has waited for: nvrhi signals its own fence right after the list's submission, before the frame's.
 	CurrentFrame = (CurrentFrame + 1u) % FrameCount;
 
 	if (bWarmedUp)
@@ -166,14 +143,15 @@ void CGpuProfiler::BeginFrame ()
 
 	SFrameData& frame = Frames[CurrentFrame];
 	frame.ScopeCount = 0u;
-	frame.bRecorded = false;
+	frame.bSubmitted = false;
 	frame.ScopeNames.Clear();
 	frame.ScopeViews.Clear();
+	frame.ScopeEnded.Clear();
 }
 
 int32 CGpuProfiler::BeginScope (nvrhi::ICommandList* CmdList, FStringLiteral Name)
 {
-	if (!CmdList || !QueryHeap)
+	if (!CmdList || Queries.IsEmpty())
 	{
 		return -1;
 	}
@@ -187,82 +165,98 @@ int32 CGpuProfiler::BeginScope (nvrhi::ICommandList* CmdList, FStringLiteral Nam
 	const int32 scopeIndex = static_cast<int32>(frame.ScopeCount);
 	frame.ScopeNames.Add(Name);
 	frame.ScopeViews.Add(CurrentView);
+	frame.ScopeEnded.Add(false);
 	++frame.ScopeCount;
 
-	const uint32 slot = (CurrentFrame * MaxScopesPerFrame + static_cast<uint32>(scopeIndex)) * 2u;
-	GetNativeList(CmdList)->EndQuery(QueryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot);
+	// The query's first timestamp, where the scope begins: nvrhi records it and nothing else, no barrier and no state.
+	CmdList->beginTimerQuery(Queries[CurrentFrame * MaxScopesPerFrame + static_cast<uint32>(scopeIndex)]);
 	return scopeIndex;
 }
 
 void CGpuProfiler::EndScope (nvrhi::ICommandList* CmdList, int32 ScopeIndex)
 {
-	if (!CmdList || !QueryHeap || ScopeIndex < 0)
-	{
-		return;
-	}
-
-	const uint32 slot = (CurrentFrame * MaxScopesPerFrame + static_cast<uint32>(ScopeIndex)) * 2u + 1u;
-	GetNativeList(CmdList)->EndQuery(QueryHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot);
-}
-
-void CGpuProfiler::ResolveFrame (ID3D12GraphicsCommandList* CmdList)
-{
-	if (!CmdList || !QueryHeap)
+	if (!CmdList || Queries.IsEmpty() || ScopeIndex < 0)
 	{
 		return;
 	}
 
 	SFrameData& frame = Frames[CurrentFrame];
-	if (frame.ScopeCount == 0u)
+	frt_assert(static_cast<uint32>(ScopeIndex) < frame.ScopeCount);
+	// The second timestamp, where the scope ends, then at once the resolve of the pair into nvrhi's readback buffer,
+	// which nothing else reaches: no barrier and no state either.
+	CmdList->endTimerQuery(Queries[CurrentFrame * MaxScopesPerFrame + static_cast<uint32>(ScopeIndex)]);
+	frame.ScopeEnded[ScopeIndex] = true;
+}
+
+void CGpuProfiler::EndFrame ()
+{
+	if (Frames.IsEmpty())
 	{
 		return;
 	}
 
-	const uint32 slotBase = CurrentFrame * MaxScopesPerFrame * 2u;
-	CmdList->ResolveQueryData(
-		QueryHeap.Get(),
-		D3D12_QUERY_TYPE_TIMESTAMP,
-		slotBase,
-		frame.ScopeCount * 2u,
-		ReadbackBuffers[CurrentFrame].Get(),
-		0u);
+	// A scope left open has no second timestamp and no resolve: its time would read 0 or the pair a scope at its pool
+	// index left in an earlier frame, and neither the validation layer nor the debug layer pairs the queries.
+	SFrameData& frame = Frames[CurrentFrame];
+	uint32 openScopes = 0u;
+	for (uint32 i = 0; i < frame.ScopeCount; ++i)
+	{
+		if (!frame.ScopeEnded[i])
+		{
+			log::Error("rhi", "error: GPU profiler: scope '{}' was begun and not ended in this frame",
+				frame.ScopeNames[i]);
+			++openScopes;
+		}
+	}
+	frt_assert(openScopes == 0u);
+	frame.bSubmitted = true;
+}
 
-	frame.bRecorded = true;
+double CGpuProfiler::ToDurationMs (float Seconds)
+{
+	const double milliseconds = static_cast<double>(Seconds) * 1000.0;
+	if (!std::isfinite(milliseconds))
+	{
+		return 0.0;
+	}
+	// An end before its begin wraps, far beyond 1 s, and reads 0 as the end-before-begin clamp did; only a scope longer
+	// than 1 s, which no frame has, reads 0 where its time was read before.
+	if (milliseconds < 0.0 || milliseconds > 1000.0)
+	{
+		return 0.0;
+	}
+	return milliseconds;
 }
 
 void CGpuProfiler::ReadbackFrame (uint32 FrameSlot)
 {
-	SFrameData& frame = Frames[FrameSlot];
-	if (!frame.bRecorded || frame.ScopeCount == 0u)
-	{
-		LastResults.Clear();
-		return;
-	}
-
-	const D3D12_RANGE readRange = { 0u, sizeof(uint64) * 2u * frame.ScopeCount };
-	void* mapped = nullptr;
-	if (FAILED(ReadbackBuffers[FrameSlot]->Map(0, &readRange, &mapped)) || !mapped)
-	{
-		return;
-	}
-
-	const uint64* timestamps = static_cast<const uint64*>(mapped);
-	const double msPerTick = 1000.0 / static_cast<double>(TimestampFrequency);
-
 	LastResults.Clear();
+	SFrameData& frame = Frames[FrameSlot];
+	if (!frame.bSubmitted || frame.ScopeCount == 0u)
+	{
+		return;
+	}
+
+	// In index order, a holder before what it holds. A submitted query's poll is true once nvrhi's fence for its list
+	// has passed, which it has here: poll never waits, while the read would wait on a pending fence, or read stale
+	// bytes without waiting for a query never submitted, so a false poll gives no result. Each read maps the 16 bytes
+	// of its pair. The reset makes the query report nothing until its next submission.
 	for (uint32 i = 0; i < frame.ScopeCount; ++i)
 	{
-		const uint64 begin = timestamps[i * 2u];
-		const uint64 end = timestamps[i * 2u + 1u];
-		const uint64 ticks = (end > begin) ? (end - begin) : 0u;
-
-		SGpuScopeResult& r = LastResults.Add();
-		r.Name = frame.ScopeNames[i];
-		r.View = frame.ScopeViews[i];
-		r.DurationMs = static_cast<double>(ticks) * msPerTick;
+		nvrhi::ITimerQuery* query = Queries[FrameSlot * MaxScopesPerFrame + i];
+		if (Device->pollTimerQuery(query))
+		{
+			SGpuScopeResult& r = LastResults.Add();
+			r.Name = frame.ScopeNames[i];
+			r.View = frame.ScopeViews[i];
+			r.DurationMs = ToDurationMs(Device->getTimerQueryTime(query));
+		}
+		else
+		{
+			log::Error("rhi", "error: GPU profiler: scope '{}' read before its frame's fence passed; no result",
+				frame.ScopeNames[i]);
+		}
+		Device->resetTimerQuery(query);
 	}
-
-	const D3D12_RANGE writeRange = { 0u, 0u };
-	ReadbackBuffers[FrameSlot]->Unmap(0, &writeRange);
 }
 }

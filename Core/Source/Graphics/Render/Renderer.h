@@ -178,10 +178,9 @@ private:
 	void RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGpuTexture* Debug, bool bResetExposure);
 	void ShutdownView (CRenderView& View);
 	// The frame list's D3D12 list while it records (null between frames), for what CRenderer still
-	// records in D3D12: the profiler's resolve and the ray counters until W9, the UI pass and ImGui
-	// (GetCommandList) until W10 (brief 4.13). None of it changes the state nvrhi caches between two of nvrhi's state
-	// sets (brief 4.9): the counter clear records before the frame's first, the resolves set none of that state, and the
-	// UI pass and ImGui record after the frame's last, so until W10 no nvrhi state set may follow BeginUiPass.
+	// records in D3D12: the UI pass and ImGui (GetCommandList) until W10 (brief 4.13). Neither changes the state nvrhi
+	// caches between two of nvrhi's state sets (brief 4.9): both record after the frame's last, so until W10 no nvrhi
+	// state set may follow BeginUiPass.
 	ID3D12GraphicsCommandList4* GetNativeCommandList ();
 
 	// The device, its queue, nvrhi's device, the swap chain and the fence. Declared first, so the
@@ -223,10 +222,6 @@ private:
 	CMaterialLibrary MaterialLibrary;
 	profiler::CGpuProfiler GpuProfiler;
 	profiler::CRayCounters RayCounters;
-	// The counters' native buffer as an nvrhi buffer, for the bindless table's view of it (interim until W9, brief
-	// 4.13), and that view's slot.
-	nvrhi::BufferHandle NativeRayCounterWrap;
-	uint32 RayCounterUav = rhi::InvalidDescriptorIndex;
 
 	std::unique_ptr<CGpuScene> Scene;
 	// The path tracer's two ray-tracing programs (CPathTracer::RegisterPrograms; Ser is InvalidPipelineHandle without
