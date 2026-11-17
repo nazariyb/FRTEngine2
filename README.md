@@ -8,7 +8,7 @@ A small experimental 3D engine built on Direct3D 12 and DirectX Raytracing (DXR)
 
 | System | Description |
 |---|---|
-| **Renderer** | D3D12 renderer with a raytracing pipeline (DXR). Manages the swap chain, command lists, descriptor heaps, and render resource allocators. |
+| **Renderer** | D3D12 renderer on NVIDIA's nvrhi, with a raytracing pipeline (DXR). A D3D12 backend owns the device, the swap chain and the back buffers; `CDevice`, `CBarrierBatch` and `CPipelineLibrary` add bindless slots, uploads, barriers and every program on nvrhi (see *Renderer on nvrhi* below). |
 | **Raytracing** | Path-traced direct + indirect lighting. Next-event estimation (NEE) over a unified light list (Point, Directional, AreaQuad, Sky) with multiple importance sampling (balance heuristic) against BRDF samples. Emissive surfaces are lit via the bounce path. Russian-roulette termination; runtime-tunable samples-per-pixel and max-bounce depth. |
 | **Portal pre-filter** | Analytic ray-vs-quad test (rectangular and ellipse portals) that rejects sky-NEE shadow rays before any TLAS dispatch. Portals are placed in the scene as a `Comp_Portal` entity component (with `GeometryScript`-generated visualization quads). The pre-filter is toggleable at runtime; per-portal counters and a thesis E[K] metric track its effectiveness. |
 | **World / Entity** | Scene graph built around a `CWorld` that owns a flat list of `CEntity` objects. Worlds drive per-frame `Tick` and `Present` calls. Entities carry names and a transform editor is available in-game. |
@@ -191,7 +191,7 @@ From the command line, build through a solution - `MSBuild FRTEngine2.sln -p:Con
 
 ### Third-party libraries
 
-Dear ImGui, assimp (glTF importers only), yaml-cpp, GoogleTest, xxHash, BLAKE3 and zstd are vendored in `ThirdParty/` (each directory's `VERSION.txt` says which version and what was left out) and are projects of the solution, in its `ThirdParty` folder. They build once per build type - Default and Headless share them - in a few seconds, with the same compiler, runtime and settings as the engine.
+Dear ImGui, assimp (glTF importers only), yaml-cpp, GoogleTest, xxHash, BLAKE3, zstd and nvrhi are vendored in `ThirdParty/` (each directory's `VERSION.txt` says which version and what was left out) and are projects of the solution, in its `ThirdParty` folder. They build once per build type - Default and Headless share them - in a few seconds, with the same compiler, runtime and settings as the engine.
 
 To skip building them, use prebuilt binaries:
 
@@ -287,9 +287,10 @@ Schemas/          — the JSON Schemas for IDE auto-completion and checks (frt.s
                     frtmat.schema.json for materials), Core's schema lock (Core.types.lock.yml) and the engine's Migrations.yml
 Docs/             — short structured docs of systems in progress (Assets.md)
 Tools/Analysis/   — Python package + Jupyter notebook for profiling-session analysis
-Tools/Lint/       — CheckStrings.py (text and path rules), CheckPlatform.py (no OS calls outside Platform/), CheckPipeline.py (builders stay pure)
-Tools/Verify/     — Verify.py, behind FRT.bat verify; RelativePerf.py, the nightly's relative benchmark check
-ThirdParty/       — vendored libraries, built from source (ImGui, assimp, yaml-cpp, GoogleTest, xxHash, BLAKE3, zstd) or as shipped (Stb, D3D12 Agility SDK, DXC, Premake); see each VERSION.txt
+Tools/Lint/       — CheckStrings.py (text and path rules), CheckPlatform.py (no OS calls outside Platform/, no GPU API in the asset system, native D3D12 only in the renderer's backend), CheckPipeline.py (builders stay pure)
+Tools/NvrhiSpike/ — a program that checks nvrhi's local patches and the binding model on the GPU
+Tools/Verify/     — Verify.py, behind FRT.bat verify; RelativePerf.py, the nightly's relative benchmark check; CompareDumps.py, two pass-dump directories compared
+ThirdParty/       — vendored libraries, built from source (ImGui, assimp, yaml-cpp, GoogleTest, xxHash, BLAKE3, zstd, nvrhi) or as shipped (Stb, D3D12 Agility SDK, DXC, Vulkan-Headers, Premake); see each VERSION.txt
 Premake/          — Premake5 scripts (configurations: workspace.lua; projects and the registry: project.lua; commands: tools.lua; third-party: thirdparty.lua)
 Binaries/         — the engine's DLLs / EXEs
 Intermediate/     — compiled object files
@@ -321,5 +322,3 @@ Engine types exist only where they add policy nvrhi lacks: `CDevice` (bindless s
 `IGpuBackend` (`Core/Source/Graphics/Render/RHI/GpuBackend.h`), implemented by `CD3D12Backend` (`RHI/D3D12/` beside it), owns the device, the queue, the fence, the swap chain and the back buffers' framebuffers, the caps, DRED and the debug layer's messages; a Vulkan backend would be its sibling. In the engine's sources, D3D12 and DXGI appear only there, in the shader compiler with its `RHICommon.h` shim, in `Engine/HostEntry.h`, in `GraphicsUtility.*` with `CRenderer::GetAdapter()` (until the display options move behind the backend) and in `CorePch.h`'s two includes. `Tools/Lint/CheckPlatform.py` enforces that, as it keeps nvrhi out of the asset system.
 
 Debugging: in Debug, or with `FRT_D3D_DEBUG=1`, nvrhi's validation layer wraps the device (`FRT_NVRHI_VALIDATION=0` turns it off for triage) and the debug layer's messages reach the log as `[rhi] D3D12 ...`. `FRT_DUMP_FRAME=<n>` with `FRT_DUMP_DIR=<dir>` writes every pass output of frame n raw, and `Tools/Verify/CompareDumps.py` compares two such directories. `Tools/NvrhiSpike` checks nvrhi's patches and the binding model on the GPU.
-
-This section supersedes the Systems table's Renderer row and the lists of vendored libraries and lint tools above, which predate the port.
