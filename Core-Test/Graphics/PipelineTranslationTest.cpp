@@ -414,10 +414,9 @@ TEST(PipelineTranslation, TheFinalPassProgramIsNamedAfterItsFormat)
 	EXPECT_EQ(CPostProcess::MakeFinalPipelineName(nvrhi::Format::RGBA16_FLOAT), "PostProcess_Final_RGBA16_FLOAT");
 }
 
-// A texture view's output texture, field by field as the STextureDesc it replaced converted: typed RGBA8, a render
-// target for the final pass's framebuffer and a shader resource for the UI, created in PixelShaderResource (0x20, D3D12's
-// PIXEL_SHADER_RESOURCE, never ShaderResource), where RecordPost returns it; no clear value, so no clear differs from
-// an optimized one.
+// A texture view's output texture, field by field: typed RGBA8, a render target for the final pass's framebuffer and a
+// shader resource for the UI, created in PixelShaderResource (0x20, D3D12's PIXEL_SHADER_RESOURCE, never
+// ShaderResource), where RecordPost returns it; no clear value, so no clear differs from an optimized one.
 TEST(PipelineTranslation, AViewsOutputTextureIsAnRgba8RenderTargetTheUiSamples)
 {
 	const nvrhi::TextureDesc desc = CRenderer::MakeViewOutputDesc(1280u, 720u);
@@ -521,11 +520,10 @@ TEST(PipelineTranslation, TheShadowProgramsDrawDepthOnlyFromPositionsAndUvs)
 	}
 }
 
-// Both maps, field by field as the STextureDescs they replaced converted (port::ToNvrhiTextureDesc): the sun map of
-// 2048 x 2048 and the cube atlas of six 512-texel tiles by RasterMaxCubeShadows rows, D32 over a typeless resource, a
-// depth target for the framebuffers and the clears and a shader resource whose SRV CDevice reads as R32_FLOAT; created
-// in DepthWrite, where each frame's first request starts; the optimized clear depth 0 (reversed Z), which every clear
-// uses, so none differs from it.
+// Both maps, field by field: the sun map of 2048 x 2048 and the cube atlas of six 512-texel tiles by
+// RasterMaxCubeShadows rows, D32 over a typeless resource, a depth target for the framebuffers and the clears and a
+// shader resource whose SRV CDevice reads as R32_FLOAT; created in DepthWrite, where each frame's first request starts;
+// the optimized clear depth 0 (reversed Z), which every clear uses, so none differs from it.
 TEST(PipelineTranslation, TheShadowMapsAreTypelessD32DepthTargetsTheShadingSamples)
 {
 	EXPECT_EQ(CRasterShadows::SunShadowSize, 2048u);
@@ -710,11 +708,11 @@ TEST(PipelineTranslation, TheRasterPreviewProgramsDrawTheDepthThenShadeThreeTarg
 	}
 }
 
-// The shading targets and the prepass depth, field by field as the STextureDescs they replaced converted
-// (port::ToNvrhiTextureDesc): Raster_Color RGBA16_FLOAT, Raster_Motion RG16_FLOAT and Raster_ViewZ R32_FLOAT, render
-// targets and shader resources created in RenderTarget with the optimized clear value (0,0,0,0); Raster_Depth as the
-// shadow maps are described, D32 over a typeless resource, a depth target and a shader resource read as R32_FLOAT,
-// created in DepthWrite with the optimized clear depth 0. Every clear uses those values, so none differs from them.
+// The shading targets and the prepass depth, field by field: Raster_Color RGBA16_FLOAT, Raster_Motion RG16_FLOAT and
+// Raster_ViewZ R32_FLOAT, render targets and shader resources created in RenderTarget with the optimized clear value
+// (0,0,0,0); Raster_Depth as the shadow maps are described, D32 over a typeless resource, a depth target and a shader
+// resource read as R32_FLOAT, created in DepthWrite with the optimized clear depth 0. Every clear uses those values, so
+// none differs from them.
 TEST(PipelineTranslation, TheRasterPreviewTargetsAreRenderTargetsOfTheirFormatsAndATypelessD32Depth)
 {
 	const auto expectCommon = [] (const nvrhi::TextureDesc& Desc)

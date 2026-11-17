@@ -2,18 +2,15 @@
 
 #include <DirectXPackedVector.h>
 #include <wincodec.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cstdio>
-#include <cstring>
-#include <exception>
 #include <fstream>
 #include <stdexcept>
 #include <utility>
 
 #include "Containers/String.h"
-#include "Graphics/Render/RHI/PortSwitches.h"
-#include "Log/Log.h"
 #include "Unicode/Ascii.h"
 
 #pragma comment(lib, "windowscodecs.lib")
@@ -25,15 +22,15 @@ namespace
 {
 bool WritePng (const std::filesystem::path& Path, uint32 Width, uint32 Height, const std::vector<uint8>& Rgba)
 {
-	rhi::ComPtr<IWICImagingFactory> factory;
+	Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
 	const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 	const bool bUninit = SUCCEEDED(init);
 	bool bOk = false;
 	if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))))
 	{
-		rhi::ComPtr<IWICStream> stream;
-		rhi::ComPtr<IWICBitmapEncoder> encoder;
-		rhi::ComPtr<IWICBitmapFrameEncode> frame;
+		Microsoft::WRL::ComPtr<IWICStream> stream;
+		Microsoft::WRL::ComPtr<IWICBitmapEncoder> encoder;
+		Microsoft::WRL::ComPtr<IWICBitmapFrameEncode> frame;
 		if (SUCCEEDED(factory->CreateStream(&stream)) &&
 			SUCCEEDED(stream->InitializeFromFilename(Path.c_str(), GENERIC_WRITE)) &&
 			SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
@@ -62,46 +59,6 @@ bool WritePng (const std::filesystem::path& Path, uint32 Width, uint32 Height, c
 		CoUninitialize();
 	}
 	return bOk;
-}
-
-// A DXGI format's name without DXGI_FORMAT_ for the uncompressed formats the renderer creates, DXGI_<number> for any
-// other: the names raw files and dumps.txt gave formats before the staging textures, which the table below keeps.
-// Interim until W11 (brief 4.13): FRT_PORT_CAPTURE_CHECK names the D3D12 resource's own format by it, beside the staging
-// texture's name from the table below.
-FString GetFormatName (DXGI_FORMAT Format)
-{
-	switch (Format)
-	{
-		case DXGI_FORMAT_R32G32B32A32_TYPELESS: return "R32G32B32A32_TYPELESS";
-		case DXGI_FORMAT_R32G32B32A32_FLOAT: return "R32G32B32A32_FLOAT";
-		case DXGI_FORMAT_R32G32B32A32_UINT: return "R32G32B32A32_UINT";
-		case DXGI_FORMAT_R32G32B32_FLOAT: return "R32G32B32_FLOAT";
-		case DXGI_FORMAT_R16G16B16A16_TYPELESS: return "R16G16B16A16_TYPELESS";
-		case DXGI_FORMAT_R16G16B16A16_FLOAT: return "R16G16B16A16_FLOAT";
-		case DXGI_FORMAT_R16G16B16A16_UNORM: return "R16G16B16A16_UNORM";
-		case DXGI_FORMAT_R32G32_FLOAT: return "R32G32_FLOAT";
-		case DXGI_FORMAT_R32G32_UINT: return "R32G32_UINT";
-		case DXGI_FORMAT_R10G10B10A2_UNORM: return "R10G10B10A2_UNORM";
-		case DXGI_FORMAT_R11G11B10_FLOAT: return "R11G11B10_FLOAT";
-		case DXGI_FORMAT_R8G8B8A8_TYPELESS: return "R8G8B8A8_TYPELESS";
-		case DXGI_FORMAT_R8G8B8A8_UNORM: return "R8G8B8A8_UNORM";
-		case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return "R8G8B8A8_UNORM_SRGB";
-		case DXGI_FORMAT_B8G8R8A8_UNORM: return "B8G8R8A8_UNORM";
-		case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB: return "B8G8R8A8_UNORM_SRGB";
-		case DXGI_FORMAT_R16G16_FLOAT: return "R16G16_FLOAT";
-		case DXGI_FORMAT_R16G16_UNORM: return "R16G16_UNORM";
-		case DXGI_FORMAT_R32_TYPELESS: return "R32_TYPELESS";
-		case DXGI_FORMAT_R32_FLOAT: return "R32_FLOAT";
-		case DXGI_FORMAT_R32_UINT: return "R32_UINT";
-		case DXGI_FORMAT_D32_FLOAT: return "D32_FLOAT";
-		case DXGI_FORMAT_R8G8_UNORM: return "R8G8_UNORM";
-		case DXGI_FORMAT_R16_FLOAT: return "R16_FLOAT";
-		case DXGI_FORMAT_R16_UNORM: return "R16_UNORM";
-		case DXGI_FORMAT_R16_UINT: return "R16_UINT";
-		case DXGI_FORMAT_R8_UNORM: return "R8_UNORM";
-		case DXGI_FORMAT_R8_UINT: return "R8_UINT";
-		default: return FString::Format("DXGI_{}", static_cast<uint32>(Format));
-	}
 }
 
 // The name a raw file and dumps.txt give a texture's format: the name of the DXGI format nvrhi creates its resource in,
@@ -206,32 +163,12 @@ bool WriteRaw (const std::filesystem::path& Path, uint32 Width, uint32 Height, u
 	file.close();
 	return !file.fail();
 }
-
-// The capture check's helpers below are interim until W11 (FRT_PORT_CAPTURE_CHECK=1, brief 4.13).
-
-// The D3D12 list nvrhi opened under CommandList (the validation layer forwards getNativeObject), on which the check's
-// native copy records, as Device.cpp's GetNativeList does for the native barriers. Unlike CRenderContext::Native it
-// leaves the frame's native-dirty flag alone: a copy changes none of the state nvrhi caches on the list (pipelines,
-// root arguments, descriptor heaps).
-ID3D12GraphicsCommandList* GetNativeList (nvrhi::ICommandList* CommandList)
-{
-	return CommandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
-}
-
-// FNV-1a 64, the hash of the bytes the check compared: the offset basis 14695981039346656037 and the prime
-// 1099511628211.
-constexpr uint64 kNativeCheckHashBasis = 0xcbf29ce484222325ull;
-constexpr uint64 kNativeCheckHashPrime = 0x100000001b3ull;
 }
 
 void CFrameCapture::Initialize (rhi::CDevice& InDevice, rhi::CLiveNvrhiObjects& InLiveObjects)
 {
 	Device = &InDevice;
 	LiveObjects = &InLiveObjects;
-	bNativeCheck = rhi::port::GetPortSwitches().bCaptureCheck;
-	NativeCompared = 0u;
-	NativeDiffered = 0u;
-	NativeUncompared = 0u;
 }
 
 void CFrameCapture::Shutdown ()
@@ -254,24 +191,12 @@ void CFrameCapture::Shutdown ()
 	{
 		std::fprintf(stderr, "[capture] dropped %zu captures: the renderer shut down before they were read back\n", Pending.size() - dumps);
 	}
-	// Retired through the fence-keyed queue, which CDevice::Shutdown empties before the guard's sweep destroys them, and
-	// so are the capture check's readback buffers (CDevice::Destroy unmaps one first).
+	// Retired through the fence-keyed queue, which CDevice::Shutdown empties before the guard's sweep destroys them.
 	for (SPending& p : Pending)
 	{
 		Device->DeferRelease(p.Staging.Get());
-		if (bNativeCheck)
-		{
-			Device->Destroy(p.NativeReadback);
-		}
 	}
 	Pending.clear();
-	// The capture check's closing line, once, after its last line: what it compared, what differed and what it could not
-	// compare. A dropped copy was never compared and is not counted.
-	if (bNativeCheck)
-	{
-		log::Info("rhi", "capture check ended: {} compared, {} differed, {} not compared", NativeCompared, NativeDiffered,
-			NativeUncompared);
-	}
 	LiveObjects = nullptr;
 	Device = nullptr;
 }
@@ -327,11 +252,6 @@ CFrameCapture::SPending& CFrameCapture::Enqueue (
 	// source and the staging texture in the list's instance until runGarbageCollection retires the submission
 	// (d3d12-texture.cpp copyTexture).
 	CommandList->copyTexture(capture.Staging, nvrhi::TextureSlice(), Source.Texture, nvrhi::TextureSlice());
-	// The capture check's native copy, inside the same CopySource window: it reads the source as the copy above does.
-	if (bNativeCheck)
-	{
-		RecordNativeCopy(CommandList, Source, capture);
-	}
 	Barriers.Transition(Source, sourceState);
 	Barriers.Flush(CommandList);
 
@@ -523,20 +443,11 @@ uint32 CFrameCapture::Poll (uint64 CompletedFenceValue)
 		size_t rowPitch = 0u;
 		const uint8* const base = static_cast<const uint8*>(device->mapStagingTexture(it->Staging, nvrhi::TextureSlice(),
 			nvrhi::CpuAccessMode::Read, &rowPitch));
-		// The capture check compares the staging texture with its native readback before the file is written from the
-		// staging texture, and logs its line after the writer's own lines, right before the capture's.
-		FString checkLine;
-		const ENativeCheck check = bNativeCheck ? CompareNative(*it, base, rowPitch, checkLine) : ENativeCheck::Uncompared;
 		bool bWritten = false;
 		if (base)
 		{
 			bWritten = WriteFile(*it, base, static_cast<uint32>(rowPitch));
 			device->unmapStagingTexture(it->Staging);
-		}
-		if (bNativeCheck)
-		{
-			LogNativeCheck(check, checkLine);
-			Device->Destroy(it->NativeReadback);
 		}
 		if (bWritten)
 		{
@@ -565,152 +476,5 @@ uint32 CFrameCapture::Poll (uint64 CompletedFenceValue)
 		WriteDumpList();
 	}
 	return written;
-}
-
-void CFrameCapture::RecordNativeCopy (nvrhi::ICommandList* CommandList, const rhi::SGpuTexture& Source, SPending& Capture)
-{
-	// The copy of before the staging textures (brief 4.5): GetCopyableFootprints of subresource 0, a readback buffer of
-	// that size, a CopyTextureRegion with no box. Its D3D12 objects are nvrhi's: the device, the source and the buffer
-	// through getNativeObject, never CDevice::GetNativeDevice or the SGpu*::Resource mirrors, which W8 deletes.
-	ID3D12Resource* const source = static_cast<ID3D12Resource*>(Source.Texture->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource));
-	ID3D12Device* const device = Device->GetNvrhi()->getNativeObject(nvrhi::ObjectTypes::D3D12_Device);
-	Capture.NativeDesc = source->GetDesc();
-	UINT rows = 0u;
-	UINT64 rowBytes = 0u;
-	UINT64 totalBytes = 0u;
-	device->GetCopyableFootprints(&Capture.NativeDesc, 0u, 1u, 0u, &Capture.NativeFootprint, &rows, &rowBytes, &totalBytes);
-	Capture.NativeRows = rows;
-	Capture.NativeRowBytes = rowBytes;
-
-	// A committed buffer on the readback heap, created in COPY_DEST, which no request moves (a CPU-visible buffer takes
-	// none), so the copy needs no barrier: the flush before the copy above left the source in COPY_SOURCE.
-	nvrhi::BufferDesc readback;
-	readback.byteSize = totalBytes;
-	readback.cpuAccess = nvrhi::CpuAccessMode::Read;
-	readback.initialState = nvrhi::ResourceStates::CopyDest;
-	readback.debugName = "FrameCaptureReadback";
-	try
-	{
-		Capture.NativeReadback = Device->CreateBuffer(readback);
-	}
-	catch (const std::exception& Error)
-	{
-		// Poll says so in the capture's check line; the file still comes from the staging texture.
-		Capture.NativeError = FString(Error.what());
-		return;
-	}
-
-	D3D12_TEXTURE_COPY_LOCATION destination = {};
-	destination.pResource = static_cast<ID3D12Resource*>(Capture.NativeReadback.Buffer->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource));
-	destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-	destination.PlacedFootprint = Capture.NativeFootprint;
-	D3D12_TEXTURE_COPY_LOCATION from = {};
-	from.pResource = source;
-	from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-	from.SubresourceIndex = 0u;
-	GetNativeList(CommandList)->CopyTextureRegion(&destination, 0u, 0u, 0u, &from, nullptr);
-}
-
-CFrameCapture::ENativeCheck CFrameCapture::CompareNative (const SPending& Capture, const uint8* Base, uint64 RowPitch,
-	FString& OutLine) const
-{
-	const FString file = FString::FromPath(Capture.Path.filename());
-	if (!Base)
-	{
-		OutLine = FString::Format("capture check: the staging texture could not be mapped: {}", file);
-		return ENativeCheck::Uncompared;
-	}
-	if (!Capture.NativeError.IsEmpty())
-	{
-		OutLine = FString::Format("capture check: the native readback could not be created ({}): {}", Capture.NativeError, file);
-		return ENativeCheck::Uncompared;
-	}
-	// The staging texture's description, which the file is written from, against the D3D12 resource's, each format named
-	// by its own key: the staging side as the raw format names it, the resource by its DXGI format.
-	const nvrhi::TextureDesc& staging = Capture.Staging->getDesc();
-	const FString format = GetFormatName(staging.format, staging.isTypeless);
-	const FString nativeFormat = GetFormatName(Capture.NativeDesc.Format);
-	if (staging.width != Capture.NativeDesc.Width || staging.height != Capture.NativeDesc.Height || format != nativeFormat)
-	{
-		OutLine = FString::Format("capture check: the staging texture is {}x{} {} where the resource is {}x{} {}: {}", staging.width,
-			staging.height, format, Capture.NativeDesc.Width, Capture.NativeDesc.Height, nativeFormat, file);
-		return ENativeCheck::Uncompared;
-	}
-	// Height rows of W x bytes per pixel, which the native footprint must hold as they are.
-	const uint32 width = staging.width;
-	const uint32 height = staging.height;
-	const uint64 rowBytes = static_cast<uint64>(width) * nvrhi::getFormatInfo(staging.format).bytesPerBlock;
-	if (Capture.NativeRows != height || Capture.NativeRowBytes != rowBytes)
-	{
-		OutLine = FString::Format("capture check: the native footprint has {} rows of {} bytes, not {} of {}: {}", Capture.NativeRows,
-			Capture.NativeRowBytes, height, rowBytes, file);
-		return ENativeCheck::Uncompared;
-	}
-
-	// The rows, each side read at its own pitch. The hash and the nonzero count are the staging rows', the bytes the file
-	// is written from, which they describe when the two are identical.
-	const uint8* const native = Capture.NativeReadback.Mapped + Capture.NativeFootprint.Offset;
-	const uint64 nativePitch = Capture.NativeFootprint.Footprint.RowPitch;
-	uint32 differing = 0u;
-	uint32 firstRow = 0u;
-	uint64 firstByte = 0u;
-	uint32 stagingByte = 0u;
-	uint32 nativeByte = 0u;
-	uint64 nonzero = 0u;
-	uint64 hash = kNativeCheckHashBasis;
-	for (uint32 y = 0; y < height; ++y)
-	{
-		const uint8* const stagingRow = Base + y * RowPitch;
-		const uint8* const nativeRow = native + y * nativePitch;
-		if (std::memcmp(stagingRow, nativeRow, static_cast<size_t>(rowBytes)) != 0)
-		{
-			if (differing == 0u)
-			{
-				const uint8* const at = std::mismatch(stagingRow, stagingRow + rowBytes, nativeRow).first;
-				firstRow = y;
-				firstByte = static_cast<uint64>(at - stagingRow);
-				stagingByte = *at;
-				nativeByte = nativeRow[firstByte];
-			}
-			++differing;
-		}
-		for (uint64 x = 0; x < rowBytes; ++x)
-		{
-			const uint8 value = stagingRow[x];
-			nonzero += value != 0u ? 1u : 0u;
-			hash = (hash ^ value) * kNativeCheckHashPrime;
-		}
-	}
-	if (differing != 0u)
-	{
-		OutLine = FString::Format("capture check: {}x{} {}, {} of {} rows differ, the first at row {} byte {} (staging 0x{:02x}, native "
-			"0x{:02x}), row pitch {} staging and {} native: {}", width, height, format, differing, height, firstRow, firstByte, stagingByte,
-			nativeByte, RowPitch, nativePitch, file);
-		return ENativeCheck::Differ;
-	}
-	OutLine = FString::Format("capture check: {}x{} {}, {} rows of {} bytes identical, row pitch {} staging and {} native, {} nonzero "
-		"bytes, hash 0x{:016x}: {}", width, height, format, height, rowBytes, RowPitch, nativePitch, nonzero, hash, file);
-	return ENativeCheck::Identical;
-}
-
-void CFrameCapture::LogNativeCheck (ENativeCheck Result, const FString& Line)
-{
-	switch (Result)
-	{
-		case ENativeCheck::Identical:
-			log::Info("rhi", "{}", Line);
-			++NativeCompared;
-			break;
-		case ENativeCheck::Differ:
-			log::Error("rhi", "error: {}", Line);
-			++NativeCompared;
-			++NativeDiffered;
-			break;
-		case ENativeCheck::Uncompared:
-		default:
-			log::Error("rhi", "error: {}", Line);
-			++NativeUncompared;
-			break;
-	}
 }
 }

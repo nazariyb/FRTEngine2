@@ -10,7 +10,8 @@ library in Release, like every other library here. Built without NVAPI, Aftermat
 preview-SDK DXR cluster path (NVRHI_D3D12_WITH_NVAPI=0, NVRHI_WITH_AFTERMATH=0,
 NVRHI_D3D12_WITH_DXRCLUSTER=0).
 
-Local changes (grep for FRT: to find every one):
+Local changes (FRT: marks every change to nvrhi's own sources, so a grep for it finds each one; the
+compat shim below is a file added beside those sources and has no marker):
 - compat/directx/d3d12.h: nvrhi includes <directx/d3d12.h> (the DirectX-Headers layout); the shim
   includes <d3d12.h>, which resolves to the vendored D3D12 Agility SDK headers because their
   directory comes first in the include path.
@@ -62,11 +63,6 @@ Local changes (grep for FRT: to find every one):
   binding layouts, the shader library entries) and its global root signature (the layouts again),
   where it leaked them before. The success path keeps every reference count: the handle returned
   holds the object's one reference, as Create gave it before.
-- Barrier observer, interim (marked "FRT: barrier observer"; the port's W11 removes it, so it has no
-  upstream draft): include/nvrhi/d3d12.h DeviceDesc::barrierObserver and barrierObserverContext,
-  copied into the device context (src/d3d12/d3d12-backend.h, d3d12-device.cpp); the legacy
-  commitBarriers (src/d3d12/d3d12-state-tracking.cpp) calls it right before ResourceBarrier with the
-  same array. Null by default.
 
 Upstream pull request drafts for the guards, compaction, UTF-8 names, setPermanentBufferState, the
 command list HRESULTs and the ray-tracing pipeline release are kept outside the repository, in

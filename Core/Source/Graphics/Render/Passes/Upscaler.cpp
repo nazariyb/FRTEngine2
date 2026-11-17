@@ -143,7 +143,7 @@ void RecordResample (CRenderContext& Context, rhi::HPipeline Pipeline, const rhi
 
 // A texture of the display-resolution ping-pong (brief 4.7): RGBA16_FLOAT, written through its UAV slot, read through its
 // SRV slot, and created in Common, where its first request starts (nvrhi's default initial state is Unknown). The name
-// is the one the barrier log prints.
+// is the one the debug layer, PIX and the guard show.
 rhi::SGpuTexture CreateHistoryTexture (rhi::CDevice& Device, uint32 Width, uint32 Height, const char* Name)
 {
 	nvrhi::TextureDesc desc;
@@ -344,6 +344,7 @@ void CTemporalUpscaler::Execute (CRenderContext& Context, const SUpscalerInputs&
 	if (settings.bDepthTest && bInputsConsistent
 		&& (!impl.PrevViewZ.IsValid() || impl.PrevViewZ.Width != Inputs.ViewZ->Width
 			|| impl.PrevViewZ.Height != Inputs.ViewZ->Height || impl.PrevViewZ.Format != Inputs.ViewZ->Format
+			|| impl.PrevViewZ.Texture->getDesc().isTypeless != Inputs.ViewZ->Texture->getDesc().isTypeless
 			|| impl.PrevViewZ.MipLevels != Inputs.ViewZ->MipLevels))
 	{
 		device.Destroy(impl.PrevViewZ);

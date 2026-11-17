@@ -108,9 +108,8 @@ std::array<rhi::SNamedGraphicsPipelineDesc, 5> CRasterPreview::MakePipelineDescs
 nvrhi::TextureDesc CRasterPreview::MakeColorTargetDesc (uint32 Width, uint32 Height, nvrhi::Format Format,
 	FStringLiteral Name)
 {
-	// What the STextureDesc it replaces converted to (port::ToNvrhiTextureDesc): a 2D texture of one mip in Format, so
-	// the framebuffer's RTV and the clears' are Format and the SRV too; created in RenderTarget, where each frame's
-	// first request starts; the optimized clear value is (0,0,0,0).
+	// A 2D texture of one mip in Format, so the framebuffer's RTV and the clears' are Format and the SRV too; created
+	// in RenderTarget, where each frame's first request starts; the optimized clear value is (0,0,0,0).
 	nvrhi::TextureDesc desc;
 	desc.setWidth(Width).setHeight(Height).setFormat(Format).setIsRenderTarget(true)
 		.setInitialState(nvrhi::ResourceStates::RenderTarget).setKeepInitialState(false).setClearValue(nvrhi::Color(0.0f))

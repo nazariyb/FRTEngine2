@@ -5,7 +5,7 @@
 
 #include <nvrhi/nvrhi.h>
 
-#include "Graphics/Render/RHI/RHICommon.h"
+#include "Graphics/Render/RHI/RHIConstants.h"
 
 
 namespace frt::graphics::rhi

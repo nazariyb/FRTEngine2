@@ -291,13 +291,7 @@ namespace nvrhi::d3d12
         }
 
         if (m_D3DBarriers.size() > 0)
-        {
-            // FRT: barrier observer
-            if (m_Context.barrierObserver)
-                m_Context.barrierObserver(m_Context.barrierObserverContext, m_D3DBarriers.data(), uint32_t(m_D3DBarriers.size()));
-
             m_ActiveCommandList->commandList->ResourceBarrier(uint32_t(m_D3DBarriers.size()), m_D3DBarriers.data());
-        } // FRT: barrier observer
 
         m_StateTracker.clearBarriers();
     }

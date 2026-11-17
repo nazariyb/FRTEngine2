@@ -15,8 +15,6 @@
 #include "Exception.h"
 #include "Window.h"
 #include "Containers/String.h"
-#include "Graphics/Render/RHI/PortConversions.h"
-#include "Graphics/Render/RHI/PortSwitches.h"
 #include "Log/Log.h"
 #include "Platform/Platform.h"
 
@@ -25,14 +23,13 @@ namespace frt::graphics::rhi
 {
 namespace
 {
-// Interim until W11 (brief 4.4, 2.9): W0c's barrier observer, which nvrhi's legacy commit calls with the array it is
-// about to pass to ResourceBarrier. Set only for FRT_PORT_LOG_BARRIERS in replay mode, where those arrays are the
-// barriers CBarrierBatch::Flush has nvrhi emit; the log keeps the calls of its frame.
-void ObserveBarriers (void* /*Context*/, const D3D12_RESOURCE_BARRIER* Barriers, uint32_t Count)
+// The one place the engine names a D3D12 object (ID3D12Object::SetName, as UTF-16): the device, the queue and the
+// frame's list, which nvrhi leaves unnamed.
+void SetDebugName (ID3D12Object* Object, FStringView Name)
 {
-	if (port::IsBarrierLogRecording())
+	if (Object && !Name.IsEmpty())
 	{
-		port::LogEmittedBarriers(Barriers, Count);
+		Object->SetName(ToWide(Name).CStr());
 	}
 }
 
@@ -163,6 +160,61 @@ void ReportDeviceRemoved (ID3D12Device5* Device)
 	}
 	std::fflush(stderr);
 }
+
+#if FRT_BUILD_DEBUG
+// Debug only: a back buffer's wrap describes the resource it wraps, as nvrhi keeps the description as given and reads
+// nothing back (d3d12-texture.cpp createHandleForNativeTexture): its dimension, width, height, format, mips, array
+// size and sample count are the resource's. A wrong extent shows in every capture of the back buffer, but a wrong
+// format nowhere, until a framebuffer disagrees with its pipeline. A difference logs "[rhi] error: ..." and asserts.
+void CheckBackBufferWrap (ID3D12Resource* Resource, const nvrhi::TextureDesc& Desc)
+{
+	frt_assert(Resource);
+	if (!Resource)
+	{
+		return;
+	}
+	// A typed colour format: convertFormat gives its view format, which is then the resource's own format too.
+	frt_assert(!Desc.isTypeless && !nvrhi::getFormatInfo(Desc.format).hasDepth);
+	D3D12_RESOURCE_DIMENSION dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+	uint64 depthOrArraySize = Desc.arraySize;
+	switch (Desc.dimension)
+	{
+		case nvrhi::TextureDimension::Texture1D:
+		case nvrhi::TextureDimension::Texture1DArray:
+			dimension = D3D12_RESOURCE_DIMENSION_TEXTURE1D;
+			break;
+		case nvrhi::TextureDimension::Texture3D:
+			dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+			depthOrArraySize = Desc.depth;
+			break;
+		default:
+			break;
+	}
+	const D3D12_RESOURCE_DESC actual = Resource->GetDesc();
+	FString differences;
+	const auto compare = [&differences] (const char* Field, uint64 Value, uint64 Described)
+	{
+		if (Value != Described)
+		{
+			differences += FString::Format(" {} {} where the description says {};", Field, Value, Described);
+		}
+	};
+	compare("Dimension", static_cast<uint64>(actual.Dimension), static_cast<uint64>(dimension));
+	compare("Width", actual.Width, Desc.width);
+	compare("Height", actual.Height, Desc.height);
+	compare("DepthOrArraySize", actual.DepthOrArraySize, depthOrArraySize);
+	compare("MipLevels", actual.MipLevels, Desc.mipLevels);
+	compare("Format", static_cast<uint64>(actual.Format),
+		static_cast<uint64>(nvrhi::d3d12::convertFormat(Desc.format)));
+	compare("SampleCount", actual.SampleDesc.Count, Desc.sampleCount);
+	if (!differences.IsEmpty())
+	{
+		log::Error("rhi", "error: the texture '{}' nvrhi wraps is not the one its description describes:{}",
+			FStringView(Desc.debugName.c_str(), Desc.debugName.size()), differences);
+		frt_assert(false);
+	}
+}
+#endif
 }
 
 /**
@@ -495,15 +547,6 @@ void CD3D12Backend::CreateNvrhiDevice ()
 	desc.enableHeapDirectlyIndexed = true;
 	// Legacy barriers, as the renderer has always recorded them (Q1).
 	desc.enableEnhancedBarriers = false;
-	// The barrier log's replay mode reads what nvrhi commits (interim until W11, brief 4.4). The port's switches are read
-	// here, first, so their lines come before nvrhi's device exists; without the log switch, or on the native path,
-	// which logs its own calls, nothing is observed.
-	const port::SPortSwitches& switches = port::GetPortSwitches();
-	if (switches.BarrierLogFrame != 0u && !switches.bNativeBarriers)
-	{
-		desc.barrierObserver = &ObserveBarriers;
-		desc.barrierObserverContext = nullptr;
-	}
 	NvrhiDevice = nvrhi::d3d12::createDevice(desc);
 	if (!NvrhiDevice)
 	{
@@ -701,16 +744,17 @@ void CD3D12Backend::WrapBackBuffers ()
 		}
 		LiveObjects.Add(backBuffer.Texture.Get(), "texture", "BackBuffer");
 #if FRT_BUILD_DEBUG
-		port::CheckNativeWrap(resource.Get(), desc);
+		CheckBackBufferWrap(resource.Get(), desc);
 #endif
-		// The wrap holds the resource (d3d12-texture.cpp:533); the format is read from it here, DXGI until W11.
-		backBuffer.Format = resource->GetDesc().Format;
+		// The wrap holds the resource (d3d12-texture.cpp:533). Its format is the description's, RGBA8_UNORM, which the
+		// check above holds to the resource's in Debug.
+		backBuffer.Format = desc.format;
 		backBuffer.Width = desc.width;
 		backBuffer.Height = desc.height;
 		// The engine state starts where a buffer the swap chain hands out is: D3D12's PRESENT, the description's initial
-		// state, which is COMMON. The engine names it Common, as the frame's last transition does, so that one D3D12 state
-		// has one engine value (port::GetCreationState).
-		backBuffer.State = port::GetCreationState(desc);
+		// state, which is COMMON. CDevice::GetCreationState names it Common, as the frame's last transition does, so
+		// that one D3D12 state has one engine value.
+		backBuffer.State = CDevice::GetCreationState(desc);
 		// What draws into the buffer, the final pass of a view that targets it: nvrhi makes the framebuffer's RTV
 		// (d3d12-graphics.cpp:218-269), at the wrap's size, and holds the wrap. The validation layer wants the wrap's
 		// isRenderTarget (validation-device.cpp:720-727).

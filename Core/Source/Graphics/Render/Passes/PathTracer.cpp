@@ -16,7 +16,7 @@ namespace frt::graphics
 namespace
 {
 // A path-tracer target (brief 4.7): written through its UAV slot, read through its SRV slot, and created in
-// UnorderedAccess, where its first request starts. The name is the one the barrier log prints.
+// UnorderedAccess, where its first request starts. The name is the one the debug layer, PIX and the guard show.
 nvrhi::TextureDesc MakeTarget (uint32 Width, uint32 Height, nvrhi::Format Format, FStringLiteral Name)
 {
 	nvrhi::TextureDesc desc;

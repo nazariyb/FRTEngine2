@@ -204,7 +204,7 @@ nvrhi::rt::AccelStructDesc MakeTlasDesc (size_t MaxInstances)
 
 // A bake's target (brief 4.7), a 2D texture of one mip unless the caller says otherwise: written by its bake through a
 // UAV slot per mip, read through an SRV slot over every mip, and created in Common, where frame 1's first request of
-// each starts (nvrhi's default initial state is Unknown). The name is the one the barrier log prints.
+// each starts (nvrhi's default initial state is Unknown). The name is the one the debug layer, PIX and the guard show.
 nvrhi::TextureDesc MakeBakeTargetDesc (uint32 Width, uint32 Height, nvrhi::Format Format, const char* Name)
 {
 	nvrhi::TextureDesc desc;

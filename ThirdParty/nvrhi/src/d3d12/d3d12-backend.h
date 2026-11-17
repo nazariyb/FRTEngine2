@@ -183,9 +183,6 @@ namespace nvrhi::d3d12
 
         bool logBufferLifetime = false;
         IMessageCallback* messageCallback = nullptr;
-        // FRT: barrier observer, DeviceDesc::barrierObserver and its context.
-        void (*barrierObserver)(void* context, const D3D12_RESOURCE_BARRIER* barriers, uint32_t count) = nullptr;
-        void* barrierObserverContext = nullptr;
         void error(const std::string& message) const;
         void info(const std::string& message) const;
     };

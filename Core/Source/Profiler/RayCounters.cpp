@@ -13,7 +13,8 @@ static constexpr uint64 kCounterBytes = CRayCounters::GetBufferBytes();
 nvrhi::BufferDesc CRayCounters::MakeCounterBufferDesc ()
 {
 	// The shaders' RWByteAddressBuffer through ResourceDescriptorHeap: a raw view of a buffer that allows unordered
-	// access. nvrhi creates it on the default heap in COMMON, where its engine state starts (port::GetCreationState).
+	// access. nvrhi creates it on the default heap in COMMON, where its engine state starts
+	// (CDevice::GetCreationState).
 	nvrhi::BufferDesc desc;
 	desc.byteSize = kCounterBytes;
 	desc.canHaveUAVs = true;

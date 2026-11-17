@@ -62,8 +62,8 @@ void PutWord (uint8* At, uint32 Word)
 // The three buffers CDevice::CreateBuffer makes (it allocates AlignUp(104, 16) = 112 bytes, and views and copies cover
 // 104): a raw UAV on the counter buffer alone, which the shaders' atomics reach through bindless slot 0; no CPU access
 // to it, write access to the zero buffer (the upload heap) and read access to the readbacks (the readback heap, created
-// in CopyDest); none keeping an initial state, as the engine owns the states; each named as the barrier log, the debug
-// layer and the live-object guard show it.
+// in CopyDest); none keeping an initial state, as the engine owns the states; each named as the debug layer and the
+// live-object guard show it.
 TEST(RayCounters, TheThreeBuffersHaveTheirSizeAccessViewStateAndName)
 {
 	struct SBuffer

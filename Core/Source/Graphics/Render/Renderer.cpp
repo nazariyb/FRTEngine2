@@ -21,7 +21,6 @@
 #include "Graphics/Render/Passes/Upscaler.h"
 #include "Graphics/Render/RenderView.h"
 #include "Graphics/Render/RHI/D3D12/D3D12Backend.h"
-#include "Graphics/Render/RHI/PortSwitches.h"
 #include "Graphics/Render/Scene/GpuScene.h"
 #include "Log/Log.h"
 #include "Platform/Platform.h"
@@ -62,13 +61,19 @@ nvrhi::CommandListHandle CreateFrameList (rhi::IGpuBackend& Backend)
 // The upload trim (Q13). nvrhi reuses the chunks of a list's upload pool once the GPU is done with them but frees none
 // while the list lives (d3d12-upload.cpp suballocateBuffer), so after a burst of streaming the pool stays at its peak.
 // Once texture streaming has been idle for this many frames and the pool holds more than this, the frame list is
-// replaced.
+// replaced. No pool measured holds more (brief 4.12, probe (1b), in 32 MiB chunks), so no gate or smoke run trims: the
+// launcher's holds 32 MiB after frame 1, 160 after frame 2 (128 in the resize gate's Raster run) and 256 from frame 3
+// to the last, in Raster and PathTraced alike, over 402 frames and over the resize gate's 1439; the editor smoke's
+// 224 MiB from frame 5 to its last, 1096, in Debug and Development; Blank's accumulation 64 MiB from frame 2. A fresh
+// list needs one chunk a frame: a trim at every idle frame (probe (1c)) replaced the list 337 times a run, 32 MiB each
+// after the first. Raster's capture stayed identical, but PathTraced's went past its tolerance in all five attempts
+// (rel-RMSE 1.3e-4 to 4.0e-4), for a cause not yet found, so a lower threshold waits until it is found.
 constexpr uint32 kUploadTrimIdleFrames = 60u;
 constexpr uint64 kUploadTrimBytes = 256ull * 1024ull * 1024ull;
 
 // A texture view's output between frames, where the UI samples it: the state MakeViewOutputDesc creates it in and
-// RecordPost returns it to. PixelShaderResource is what D3D12's PIXEL_SHADER_RESOURCE is in nvrhi's terms
-// (port::ToNvrhiStates), never ShaderResource, which would add NON_PIXEL_SHADER_RESOURCE.
+// RecordPost returns it to. PixelShaderResource is what D3D12's PIXEL_SHADER_RESOURCE is in nvrhi's terms, its one
+// nvrhi value (brief 2.6), never ShaderResource, which would add NON_PIXEL_SHADER_RESOURCE.
 constexpr nvrhi::ResourceStates kViewOutputIdleState = nvrhi::ResourceStates::PixelShaderResource;
 
 // Reversed-Z infinite perspective (row-vector convention): NDC z = Near / viewZ.
@@ -373,13 +378,9 @@ void CRenderer::BeginFrame ()
 
 void CRenderer::BeginRecording ()
 {
-	// FRT_PORT_LOG_BARRIERS (interim until W11): on its frame, counted as FRT_DUMP_FRAME counts, the barrier log
-	// gathers every request and emitted barrier from here to EndFrame's close().
-	rhi::port::BeginBarrierLogFrame(FrameNumber + 1u);
-
 	// The upload trim (Q13), while the list is closed. The old list and its upload pool go through the fence-keyed
-	// queue, so the chunks its last frames copied from live until the GPU is done with those frames; nothing the GPU
-	// sees changes.
+	// queue, so the chunks its last frames copied from live until the GPU is done with those frames. The new list
+	// uploads from fresh chunks, and a trim at every idle frame moved PathTraced's capture (kUploadTrimBytes, above).
 	StreamingIdleFrames = Scene->IsStreamingIdle() ? (std::min)(StreamingIdleFrames + 1u, kUploadTrimIdleFrames) : 0u;
 	if (StreamingIdleFrames >= kUploadTrimIdleFrames)
 	{
@@ -522,8 +523,7 @@ void CRenderer::SetViewSize (CRenderView& View, uint32 Width, uint32 Height)
 
 nvrhi::TextureDesc CRenderer::MakeViewOutputDesc (uint32 Width, uint32 Height)
 {
-	// What the STextureDesc it replaces converted to (port::ToNvrhiTextureDesc): a 2D texture of one mip, typed, so its
-	// SRV and the final pass's RTV are RGBA8_UNORM; the UI samples it as it is.
+	// A 2D texture of one mip, typed, so its SRV and the final pass's RTV are RGBA8_UNORM; the UI samples it as it is.
 	nvrhi::TextureDesc desc;
 	desc.setWidth(Width).setHeight(Height).setFormat(nvrhi::Format::RGBA8_UNORM).setIsRenderTarget(true)
 		.setInitialState(kViewOutputIdleState).setKeepInitialState(false).setDebugName("ViewOutput");
@@ -566,8 +566,7 @@ void CRenderer::UpdateResolution (CRenderView& View)
 		Rhi.Destroy(View.DisplayColor);
 	}
 	// The upscaler's output and the final pass's input: RGBA16_FLOAT with a UAV and an SRV slot, created in
-	// UnorderedAccess, where its first request starts (the barrier log names it), as the STextureDesc it replaces
-	// converted (port::ToNvrhiTextureDesc).
+	// UnorderedAccess, where its first request starts.
 	nvrhi::TextureDesc desc;
 	desc.setWidth(View.DisplayWidth).setHeight(View.DisplayHeight).setFormat(nvrhi::Format::RGBA16_FLOAT).setIsUAV(true)
 		.setInitialState(nvrhi::ResourceStates::UnorderedAccess).setKeepInitialState(false).setDebugName("DisplayColor");
@@ -1087,8 +1086,6 @@ void CRenderer::EndFrame ()
 	// own fence on the queue, which tells it when the pooled list and allocator are free again.
 	FrameList->close();
 	bCommandListRecording = false;
-	// The frame's last barrier is recorded: the barrier log of FRT_PORT_LOG_BARRIERS's frame is written now.
-	rhi::port::EndBarrierLogFrame();
 	Backend->GetDevice()->executeCommandList(FrameList.Get());
 
 	// A removed device: DRED's report, then an exception (from the backend).

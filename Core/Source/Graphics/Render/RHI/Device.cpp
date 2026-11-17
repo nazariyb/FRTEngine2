@@ -1,12 +1,9 @@
 #include "Graphics/Render/RHI/Device.h"
 
 #include <algorithm>
-#include <cstring>
 #include <stdexcept>
 
 #include "Log/Log.h"
-#include "Graphics/Render/RHI/PortConversions.h"
-#include "Graphics/Render/RHI/PortSwitches.h"
 
 
 namespace frt::graphics::rhi
@@ -17,36 +14,52 @@ namespace
 // shaderResourceViewHeapSize), so the heap never grows.
 constexpr uint32 kBindlessCapacity = 65536u;
 
-// The D3D12 list nvrhi opened under CommandList (the validation layer forwards getNativeObject):
-// CBarrierBatch::Flush's native path, FRT_PORT_NATIVE_BARRIERS=1's, records D3D12 on it until W11
-// (brief 4.13). Barriers change none of the state nvrhi caches on the list (pipelines, root arguments,
-// descriptor heaps), so nvrhi's next state set finds its cache true.
-ID3D12GraphicsCommandList* GetNativeList (nvrhi::ICommandList* CommandList)
+constexpr uint32 Bits (nvrhi::ResourceStates States) { return static_cast<uint32>(States); }
+
+// nvrhi's resource states as its legacy barriers convert them into D3D12's (convertResourceStates,
+// d3d12-constants.cpp:243-276), which nvrhi keeps to itself: these masks copy it by hand, so compare them with that
+// function whenever nvrhi is updated (brief 7.3). Plain integers, as nvrhi's flag operators are not constexpr
+// (nvrhi.h:37-43).
+// The alias bits, each converted into a D3D12 bit that another nvrhi bit also gives: ConstantBuffer into
+// VERTEX_AND_CONSTANT_BUFFER, as VertexBuffer; Present into PRESENT, which is COMMON (0), as Common;
+// AccelStructBuildInput, OpacityMicromapBuildInput and ConvertCoopVecMatrixInput into NON_PIXEL_SHADER_RESOURCE, as
+// NonPixelShaderResource; ConvertCoopVecMatrixOutput into UNORDERED_ACCESS, as UnorderedAccess; AccelStructWrite,
+// AccelStructBuildBlas and OpacityMicromapWrite into RAYTRACING_ACCELERATION_STRUCTURE, as AccelStructRead.
+constexpr uint32 kAliasStateBits = Bits(nvrhi::ResourceStates::ConstantBuffer) | Bits(nvrhi::ResourceStates::Present)
+	| Bits(nvrhi::ResourceStates::AccelStructWrite) | Bits(nvrhi::ResourceStates::AccelStructBuildInput)
+	| Bits(nvrhi::ResourceStates::AccelStructBuildBlas) | Bits(nvrhi::ResourceStates::OpacityMicromapWrite)
+	| Bits(nvrhi::ResourceStates::OpacityMicromapBuildInput) | Bits(nvrhi::ResourceStates::ConvertCoopVecMatrixInput)
+	| Bits(nvrhi::ResourceStates::ConvertCoopVecMatrixOutput);
+// The structure bits, the four converted into RAYTRACING_ACCELERATION_STRUCTURE, an acceleration structure's state.
+constexpr uint32 kStructureStateBits = Bits(nvrhi::ResourceStates::AccelStructRead)
+	| Bits(nvrhi::ResourceStates::AccelStructWrite) | Bits(nvrhi::ResourceStates::AccelStructBuildBlas)
+	| Bits(nvrhi::ResourceStates::OpacityMicromapWrite);
+
+// An engine state, the one nvrhi value of a D3D12 state (brief 2.6): not Unknown, no alias bit, and Common only
+// alone. Each other bit nvrhi converts into a D3D12 bit no other nvrhi bit gives, so two different engine states
+// are two D3D12 states.
+constexpr bool IsEngineState (nvrhi::ResourceStates States)
 {
-	return CommandList->getNativeObject(nvrhi::ObjectTypes::D3D12_GraphicsCommandList);
+	const uint32 bits = Bits(States);
+	const uint32 common = Bits(nvrhi::ResourceStates::Common);
+	return bits != 0u && (bits & kAliasStateBits) == 0u && (bits == common || (bits & common) == 0u);
 }
+
+// D3D12's GENERIC_READ, the upload heap's creation state (d3d12-buffer.cpp:133), as the engine's nvrhi state: the
+// nvrhi bit of each of its D3D12 bits.
+constexpr nvrhi::ResourceStates kGenericReadStates = static_cast<nvrhi::ResourceStates>(
+	Bits(nvrhi::ResourceStates::VertexBuffer) | Bits(nvrhi::ResourceStates::IndexBuffer)
+	| Bits(nvrhi::ResourceStates::IndirectArgument) | Bits(nvrhi::ResourceStates::PixelShaderResource)
+	| Bits(nvrhi::ResourceStates::NonPixelShaderResource) | Bits(nvrhi::ResourceStates::CopySource));
+static_assert(Bits(kGenericReadStates) == 0x207Cu);
 
 FStringView DebugName (const nvrhi::TextureDesc& Desc) { return FStringView(Desc.debugName.c_str(), Desc.debugName.size()); }
 FStringView DebugName (const nvrhi::BufferDesc& Desc) { return FStringView(Desc.debugName.c_str(), Desc.debugName.size()); }
 
-// The D3D12 resource under a barrier request's nvrhi texture, buffer or acceleration structure, as nvrhi holds it (its
-// validation layer wraps no texture or buffer, and its structure wrapper forwards getNativeObject), for CBarrierBatch's
-// native path and the barrier log's names, interim until W11. A structure's is its data buffer's resource
-// (d3d12-raytracing.cpp:469-475; validation-backend.h:138), named after the structure's debugName (:910). The engine
-// keeps no D3D12 pointer of its own since W8 deleted the SGpu*::Resource mirrors, so CDevice::CreateTexture reads a
-// new texture's DXGI format through this too, and the Debug CheckCreatedResource calls take their resources from it.
-// Null for a request on no resource.
-ID3D12Resource* GetNativeResource (nvrhi::ITexture* Texture, nvrhi::IBuffer* Buffer, nvrhi::rt::IAccelStruct* AccelStruct)
-{
-	nvrhi::IResource* const resource = Texture ? static_cast<nvrhi::IResource*>(Texture)
-		: Buffer ? static_cast<nvrhi::IResource*>(Buffer) : static_cast<nvrhi::IResource*>(AccelStruct);
-	return resource ? static_cast<ID3D12Resource*>(resource->getNativeObject(nvrhi::ObjectTypes::D3D12_Resource)) : nullptr;
-}
-
 // A UAV barrier asked for a texture or buffer that does not exist. The replay has no resource to pass to nvrhi, whose
-// tracker cannot express D3D12's UAV barrier over every UAV access, while the native path emits that barrier. No call
-// site asks for one; Uav's state assertion fails it in Debug and Development, and this line in every configuration
-// (frt_assert compiles out of Release), so a gate fails on it there too.
+// tracker cannot express D3D12's UAV barrier over every UAV access. No call site asks for one; Uav's state assertion
+// fails it in Debug and Development, and this line in every configuration (frt_assert compiles out of Release), so a
+// gate fails on it there too.
 void ReportUavWithoutResource (FStringView Kind)
 {
 	log::Error("rhi", "error: a UAV barrier was recorded for a {} that does not exist, which the replay into nvrhi's "
@@ -130,40 +143,39 @@ uint32 CLiveNvrhiObjects::ReportAndRelease ()
 }
 
 
-uint32 GetFormatBytesPerPixel (DXGI_FORMAT Format)
+uint32 GetFormatBytesPerPixel (nvrhi::Format Format)
 {
+	// The table the engine kept over DXGI's formats, row for row (brief 4.12): its typeless rows fold into their nvrhi
+	// formats, as a typeless texture keeps its format in its description, and R8_UINT is 0, as it was.
 	switch (Format)
 	{
-		case DXGI_FORMAT_R32G32B32A32_FLOAT:
-		case DXGI_FORMAT_R32G32B32A32_UINT:
-		case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+		case nvrhi::Format::RGBA32_FLOAT:
+		case nvrhi::Format::RGBA32_UINT:
 			return 16u;
-		case DXGI_FORMAT_R32G32B32_FLOAT:
+		case nvrhi::Format::RGB32_FLOAT:
 			return 12u;
-		case DXGI_FORMAT_R16G16B16A16_FLOAT:
-		case DXGI_FORMAT_R16G16B16A16_UNORM:
-		case DXGI_FORMAT_R16G16B16A16_TYPELESS:
-		case DXGI_FORMAT_R32G32_FLOAT:
-		case DXGI_FORMAT_R32G32_UINT:
+		case nvrhi::Format::RGBA16_FLOAT:
+		case nvrhi::Format::RGBA16_UNORM:
+		case nvrhi::Format::RG32_FLOAT:
+		case nvrhi::Format::RG32_UINT:
 			return 8u;
-		case DXGI_FORMAT_R8G8B8A8_UNORM:
-		case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-		case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-		case DXGI_FORMAT_B8G8R8A8_UNORM:
-		case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-		case DXGI_FORMAT_R10G10B10A2_UNORM:
-		case DXGI_FORMAT_R11G11B10_FLOAT:
-		case DXGI_FORMAT_R16G16_FLOAT:
-		case DXGI_FORMAT_R16G16_UNORM:
-		case DXGI_FORMAT_R32_FLOAT:
-		case DXGI_FORMAT_R32_UINT:
-		case DXGI_FORMAT_D32_FLOAT:
+		case nvrhi::Format::RGBA8_UNORM:
+		case nvrhi::Format::SRGBA8_UNORM:
+		case nvrhi::Format::BGRA8_UNORM:
+		case nvrhi::Format::SBGRA8_UNORM:
+		case nvrhi::Format::R10G10B10A2_UNORM:
+		case nvrhi::Format::R11G11B10_FLOAT:
+		case nvrhi::Format::RG16_FLOAT:
+		case nvrhi::Format::RG16_UNORM:
+		case nvrhi::Format::R32_FLOAT:
+		case nvrhi::Format::R32_UINT:
+		case nvrhi::Format::D32:
 			return 4u;
-		case DXGI_FORMAT_R8G8_UNORM:
-		case DXGI_FORMAT_R16_FLOAT:
-		case DXGI_FORMAT_R16_UNORM:
+		case nvrhi::Format::RG8_UNORM:
+		case nvrhi::Format::R16_FLOAT:
+		case nvrhi::Format::R16_UNORM:
 			return 2u;
-		case DXGI_FORMAT_R8_UNORM:
+		case nvrhi::Format::R8_UNORM:
 			return 1u;
 		default:
 			return 0u;
@@ -193,10 +205,9 @@ void CBarrierBatch::Transition (SGpuTexture& Texture, nvrhi::ResourceStates Afte
 	{
 		return;
 	}
-	// Two engine states are two D3D12 states (port::ToNvrhiStates), so a transition is one in D3D12 too: nvrhi's commit
-	// emits none between two nvrhi states of one D3D12 state (d3d12-state-tracking.cpp:233-235), the native path an
-	// empty one.
-	frt_assert(port::ToD3D12States(Texture.State) != port::ToD3D12States(After));
+	// Both are engine states, so two different ones are two D3D12 states and the transition is one in D3D12 too:
+	// nvrhi's commit emits none between two nvrhi states of one D3D12 state (d3d12-state-tracking.cpp:233-235).
+	frt_assert(IsEngineState(Texture.State) && IsEngineState(After));
 	SRequest request;
 	request.Texture = Texture.Texture.Get();
 	request.Before = Texture.State;
@@ -212,28 +223,19 @@ void CBarrierBatch::Transition (SGpuBuffer& Buffer, nvrhi::ResourceStates After)
 		return;
 	}
 	// As for a texture; and what the replay could not pass on, which the engine never asks: a CPU-visible buffer's state
-	// change, which nvrhi's tracker ignores (state-tracking.cpp:284-288), and a transition to or from an acceleration
-	// structure's state, which nvrhi's commit never emits (d3d12-state-tracking.cpp:271-273). A structure is no engine
-	// buffer: it is an nvrhi object, whose bracket has its own Transition.
-	frt_assert(port::ToD3D12States(Buffer.State) != port::ToD3D12States(After));
+	// change, which nvrhi's tracker ignores (state-tracking.cpp:284-288), and a transition to or from a state with a
+	// structure bit, an acceleration structure's RAYTRACING_ACCELERATION_STRUCTURE, which nvrhi's commit never emits
+	// (d3d12-state-tracking.cpp:271-273). A structure is no engine buffer: it is an nvrhi object, whose bracket has its
+	// own Transition.
+	frt_assert(IsEngineState(Buffer.State) && IsEngineState(After));
 	frt_assert(Buffer.Buffer->getDesc().cpuAccess == nvrhi::CpuAccessMode::None);
-	frt_assert(((port::ToD3D12States(Buffer.State) | port::ToD3D12States(After)) & D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE) == 0);
+	frt_assert(((Bits(Buffer.State) | Bits(After)) & kStructureStateBits) == 0u);
 	SRequest request;
 	request.Buffer = Buffer.Buffer.Get();
 	request.Before = Buffer.State;
 	request.After = After;
 	Record(request);
 	Buffer.State = After;
-}
-
-void CBarrierBatch::Transition (SGpuTexture& Texture, D3D12_RESOURCE_STATES After)
-{
-	Transition(Texture, port::ToNvrhiStates(After));
-}
-
-void CBarrierBatch::Transition (SGpuBuffer& Buffer, D3D12_RESOURCE_STATES After)
-{
-	Transition(Buffer, port::ToNvrhiStates(After));
 }
 
 void CBarrierBatch::Uav (const SGpuTexture& Texture)
@@ -248,7 +250,6 @@ void CBarrierBatch::Uav (const SGpuTexture& Texture)
 	request.Texture = Texture.Texture.Get();
 	request.Before = nvrhi::ResourceStates::UnorderedAccess;
 	request.After = nvrhi::ResourceStates::UnorderedAccess;
-	request.bNativeUav = true;
 	Record(request);
 }
 
@@ -264,7 +265,6 @@ void CBarrierBatch::Uav (const SGpuBuffer& Buffer)
 	request.Buffer = Buffer.Buffer.Get();
 	request.Before = nvrhi::ResourceStates::UnorderedAccess;
 	request.After = nvrhi::ResourceStates::UnorderedAccess;
-	request.bNativeUav = true;
 	Record(request);
 }
 
@@ -275,15 +275,15 @@ void CBarrierBatch::Transition (nvrhi::rt::IAccelStruct* AccelStruct, nvrhi::Res
 	{
 		return;
 	}
-	// nvrhi's homes, the states its keepInitialState data buffer is created in and starts every command list in
-	// (d3d12-raytracing.cpp:907-908; state-tracking.cpp:449-452), and which every bracket returns it to.
-	const nvrhi::ResourceStates home = AccelStruct->getDesc().isTopLevel ? nvrhi::ResourceStates::AccelStructRead
-		: nvrhi::ResourceStates::AccelStructBuildBlas;
+	// After is AccelStructWrite or nvrhi's home, the state its keepInitialState data buffer is created in and starts
+	// every command list in (d3d12-raytracing.cpp:907-908; state-tracking.cpp:449-452), and which every bracket returns
+	// it to: AccelStructRead for a TLAS, AccelStructBuildBlas for a BLAS. Only the assertion reads the home, so
+	// Release, which compiles assertions out, computes none.
 	const bool bWrite = After == nvrhi::ResourceStates::AccelStructWrite;
-	frt_assert(bWrite || After == home);
-	// A bracket opens and closes in this batch: a Write names a structure that is not in AccelStructWrite here, a return
-	// home one that is. A misuse would also log a Before nvrhi's tracker does not hold, and the barrier gate would see
-	// it: the native path emits a UAV barrier where the replay emits none.
+	frt_assert(bWrite || After == (AccelStruct->getDesc().isTopLevel ? nvrhi::ResourceStates::AccelStructRead
+		: nvrhi::ResourceStates::AccelStructBuildBlas));
+	// A bracket opens and closes in this batch: a Write names a structure that is not in AccelStructWrite here, a
+	// return home one that is.
 	const auto inWrite = std::find(AccelStructsInWrite.begin(), AccelStructsInWrite.end(), AccelStruct);
 	frt_assert(bWrite == (inWrite == AccelStructsInWrite.end()));
 	if (bWrite)
@@ -296,13 +296,7 @@ void CBarrierBatch::Transition (nvrhi::rt::IAccelStruct* AccelStruct, nvrhi::Res
 	}
 	SRequest request;
 	request.AccelStruct = AccelStruct;
-	// Interim until W11 (brief 4.13), with the native path: the Before, which only the barrier log reads. The replay
-	// passes After alone (Flush), and the native path's UAV barrier has no states.
-	request.Before = bWrite ? home : nvrhi::ResourceStates::AccelStructWrite;
 	request.After = After;
-	// Both are UAV barriers on the native path too: D3D12 has no transition from or to
-	// RAYTRACING_ACCELERATION_STRUCTURE, and the replay's commit emits a UAV barrier for each (Flush).
-	request.bNativeUav = true;
 	Record(request);
 }
 
@@ -314,11 +308,6 @@ CBarrierBatch::~CBarrierBatch ()
 
 void CBarrierBatch::Record (const SRequest& Request)
 {
-	if (port::IsBarrierLogRecording())
-	{
-		port::LogBarrierRequest(GetNativeResource(Request.Texture, Request.Buffer, Request.AccelStruct), Request.Before,
-			Request.After);
-	}
 	Requests.push_back(Request);
 }
 
@@ -328,16 +317,11 @@ void CBarrierBatch::Flush (nvrhi::ICommandList* CommandList)
 	{
 		return;
 	}
-	if (port::GetPortSwitches().bNativeBarriers)
-	{
-		FlushNative(CommandList);
-		return;
-	}
 
 	// The replay (brief 2.6). beginTracking*State overwrites what nvrhi's tracker holds for the resource with the
 	// request's before state (state-tracking.cpp:67-101), so every barrier starts from the engine's state, whatever the
-	// list tracked before; set*State then requires the after state, which queues the barrier the native path emits: a
-	// transition when the two differ (as D3D12 states, d3d12-state-tracking.cpp:233-244 and 269-281), or a UAV barrier
+	// list tracked before; set*State then requires the after state, which queues the request's barrier: a transition
+	// when the two differ (as D3D12 states, d3d12-state-tracking.cpp:233-244 and 269-281), or a UAV barrier
 	// for an UnorderedAccess request on UnorderedAccess (:255-260, 282-290). Automatic barriers are off on the frame list
 	// (W1), so nothing else in it queues a barrier, and the copies and builds between flushes commit nothing.
 	// nvrhi's commit writes the texture barriers before the buffer barriers (d3d12-state-tracking.cpp:216, 263), and
@@ -380,7 +364,7 @@ void CBarrierBatch::Flush (nvrhi::ICommandList* CommandList)
 				PendingBuffers.clear();
 			}
 			// No beginTracking: nvrhi knows the structure's state, its home at the start of every list
-			// (keepInitialState) and what the requests since moved it to, which is the request's Before.
+			// (keepInitialState) and what the requests since moved it to, so the request carries After alone.
 			CommandList->setAccelStructState(request.AccelStruct, request.After);
 			PendingBuffers.push_back(request.AccelStruct);
 		}
@@ -388,44 +372,9 @@ void CBarrierBatch::Flush (nvrhi::ICommandList* CommandList)
 		// tracker cannot express D3D12's UAV barrier over every UAV access.
 	}
 	// The flush's last commit, after which nothing of it is pending. nvrhi writes each commit, this one and any split
-	// above, into the D3D12 list at once, in one ResourceBarrier call per commit (W0c's barrier observer sees the call
-	// first, and with FRT_PORT_LOG_BARRIERS on its frame logs it: D3D12Backend.cpp).
+	// above, into the D3D12 list at once, in one ResourceBarrier call per commit.
 	CommandList->commitBarriers();
 	Requests.clear();
-}
-
-void CBarrierBatch::FlushNative (nvrhi::ICommandList* CommandList)
-{
-	// The native path (FRT_PORT_NATIVE_BARRIERS=1, interim until W11): each request as the barrier the batch recorded
-	// for it before W3, in the order recorded, in one call, on the D3D12 resource under its nvrhi object. A transition's
-	// states come back exactly (port::ToD3D12States of a state port::ToNvrhiStates gave), and they differ (Transition
-	// asserts it). An acceleration structure's request, new in W5, is a UAV barrier on its data buffer's resource
-	// (bNativeUav), the barrier the replay's commit emits for it.
-	NativeBarriers.clear();
-	for (const SRequest& request : Requests)
-	{
-		D3D12_RESOURCE_BARRIER barrier = {};
-		if (request.bNativeUav)
-		{
-			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-			barrier.UAV.pResource = GetNativeResource(request.Texture, request.Buffer, request.AccelStruct);
-		}
-		else
-		{
-			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-			barrier.Transition.pResource = GetNativeResource(request.Texture, request.Buffer, request.AccelStruct);
-			barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-			barrier.Transition.StateBefore = port::ToD3D12States(request.Before);
-			barrier.Transition.StateAfter = port::ToD3D12States(request.After);
-		}
-		NativeBarriers.push_back(barrier);
-	}
-	Requests.clear();
-	if (port::IsBarrierLogRecording())
-	{
-		port::LogEmittedBarriers(NativeBarriers.data(), static_cast<uint32>(NativeBarriers.size()));
-	}
-	GetNativeList(CommandList)->ResourceBarrier(static_cast<UINT>(NativeBarriers.size()), NativeBarriers.data());
 }
 
 
@@ -435,8 +384,6 @@ void CBarrierBatch::FlushNative (nvrhi::ICommandList* CommandList)
 
 void CDevice::Init (nvrhi::IDevice* InNvrhiDevice, const SDeviceCaps& InCaps, CLiveNvrhiObjects& InLiveObjects)
 {
-	// The port's switches, read once, here at the latest: each one honoured logs its line (N4) before the first frame.
-	port::GetPortSwitches();
 	NvrhiDevice = InNvrhiDevice;
 	LiveObjects = &InLiveObjects;
 	Caps = InCaps;
@@ -562,7 +509,7 @@ SGpuBuffer CDevice::CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferVi
 	// What nvrhi created it in: COMMON on the default heap (no engine buffer is an acceleration structure, asserted
 	// above), COPY_DEST on the readback heap, GENERIC_READ on the upload heap (d3d12-buffer.cpp:117-134), as the engine's
 	// nvrhi state.
-	buffer.State = port::GetCreationState(Desc);
+	buffer.State = GetCreationState(Desc);
 
 	if (Desc.cpuAccess != nvrhi::CpuAccessMode::None)
 	{
@@ -596,29 +543,43 @@ SGpuBuffer CDevice::CreateBuffer (const nvrhi::BufferDesc& Desc, const SBufferVi
 	return buffer;
 }
 
-SGpuBuffer CDevice::CreateBuffer (const SBufferDesc& Desc)
-{
-	frt_assert(Desc.Size > 0u);
-	// Per-frame constants are nvrhi's volatile constant buffers (CGlobalBindings) and uploads go through the frame
-	// list's upload pool, so a buffer lives in GPU memory or is a readback target.
-	frt_assert(Desc.HeapType == D3D12_HEAP_TYPE_DEFAULT || Desc.HeapType == D3D12_HEAP_TYPE_READBACK);
-	SBufferViews views;
-	const nvrhi::BufferDesc desc = port::ToNvrhiBufferDesc(Desc, views);
-	SGpuBuffer buffer = CreateBuffer(desc, views);
-#if FRT_BUILD_DEBUG
-	port::CheckCreatedResource(GetNativeResource(nullptr, buffer.Buffer.Get(), nullptr), Desc, desc);
-	// Today's code recorded the state the runtime creates a buffer in: COPY_DEST on the readback heap, COMMON otherwise.
-	frt_assert(buffer.State == port::ToNvrhiStates(Desc.HeapType == D3D12_HEAP_TYPE_READBACK ? D3D12_RESOURCE_STATE_COPY_DEST
-		: D3D12_RESOURCE_STATE_COMMON));
-#endif
-	return buffer;
-}
-
 nvrhi::Format CDevice::GetSrvFormat (const nvrhi::TextureDesc& Desc, const STextureViews& Views)
 {
 	const nvrhi::Format format = Views.SrvFormat != nvrhi::Format::UNKNOWN ? Views.SrvFormat : Desc.format;
 	// A depth texture is read through its typed colour format, as its R32_TYPELESS resource allows.
 	return format == nvrhi::Format::D32 ? nvrhi::Format::R32_FLOAT : format;
+}
+
+nvrhi::ResourceStates CDevice::GetCreationState (const nvrhi::TextureDesc& Desc)
+{
+	// nvrhi creates a texture in its initial state (d3d12-texture.cpp:344), Present and Unknown in D3D12's COMMON,
+	// which the engine names Common, as it names every COMMON.
+	const nvrhi::ResourceStates state = (Desc.initialState == nvrhi::ResourceStates::Present
+		|| Desc.initialState == nvrhi::ResourceStates::Unknown) ? nvrhi::ResourceStates::Common : Desc.initialState;
+	frt_assert(IsEngineState(state));
+	return state;
+}
+
+nvrhi::ResourceStates CDevice::GetCreationState (const nvrhi::BufferDesc& Desc)
+{
+	// The state of the buffer's heap, whatever its initial state says (d3d12-buffer.cpp:117-134).
+	switch (Desc.cpuAccess)
+	{
+		case nvrhi::CpuAccessMode::Read:
+			// The readback heap, in COPY_DEST. A ResolveDest initial state would select nvrhi's custom heap instead,
+			// created in COMMON (d3d12-buffer.cpp:137-144), which no engine buffer asks for.
+			frt_assert(Desc.initialState != nvrhi::ResourceStates::ResolveDest);
+			return nvrhi::ResourceStates::CopyDest;
+		case nvrhi::CpuAccessMode::Write:
+			// The upload heap, in GENERIC_READ, which no request reads: no CPU-visible buffer is ever transitioned.
+			return kGenericReadStates;
+		case nvrhi::CpuAccessMode::None:
+		default:
+			// The default heap, in COMMON, but for an acceleration structure's storage, which nvrhi creates in its
+			// RAYTRACING_ACCELERATION_STRUCTURE and no engine buffer is (CreateBuffer asserts it).
+			frt_assert((Bits(Desc.initialState) & kStructureStateBits) == 0u);
+			return nvrhi::ResourceStates::Common;
+	}
 }
 
 SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextureViews& Views)
@@ -637,14 +598,14 @@ SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextu
 		throw std::runtime_error("nvrhi: a texture could not be created");
 	}
 	LiveObjects->Add(texture.Texture.Get(), "texture", DebugName(Desc));
-	// The resource's own format, DXGI until W11 (brief 4.13): typeless for a typeless texture (d3d12-texture.cpp:243).
-	texture.Format = GetNativeResource(texture.Texture.Get(), nullptr, nullptr)->GetDesc().Format;
+	// The description's format: a typeless texture says so in its description (isTypeless).
+	texture.Format = Desc.format;
 	texture.Width = Desc.width;
 	texture.Height = Desc.height;
 	texture.DepthOrArraySize = static_cast<uint16>(b3D ? Desc.depth : Desc.arraySize);
 	texture.MipLevels = static_cast<uint16>(Desc.mipLevels);
 	// What nvrhi created it in, its initial state (d3d12-texture.cpp:344, 386-392), as the engine's nvrhi state.
-	texture.State = port::GetCreationState(Desc);
+	texture.State = GetCreationState(Desc);
 
 	// The views nvrhi writes from the texture's own description, at the dimension it was created with: an SRV over
 	// every mip and array slice, from mip 0, and per mip a UAV over every array slice, or for a 3D texture over its
@@ -670,39 +631,6 @@ SGpuTexture CDevice::CreateTexture (const nvrhi::TextureDesc& Desc, const STextu
 	}
 
 	return texture;
-}
-
-SGpuTexture CDevice::CreateTexture (const STextureDesc& Desc)
-{
-	STextureViews views;
-	const nvrhi::TextureDesc desc = port::ToNvrhiTextureDesc(Desc, views);
-	SGpuTexture texture = CreateTexture(desc, views);
-#if FRT_BUILD_DEBUG
-	port::CheckCreatedResource(GetNativeResource(texture.Texture.Get(), nullptr, nullptr), Desc, desc, views);
-	frt_assert(texture.State == port::ToNvrhiStates(Desc.InitialState) && texture.Format == Desc.Format);
-#endif
-	return texture;
-}
-
-void CDevice::UploadBuffer (
-	nvrhi::ICommandList* CommandList,
-	SGpuBuffer& Destination,
-	const void* Data,
-	uint64 Size,
-	uint64 DestinationOffset,
-	D3D12_RESOURCE_STATES FinalState)
-{
-	UploadBuffer(CommandList, Destination, Data, Size, DestinationOffset, port::ToNvrhiStates(FinalState));
-}
-
-void CDevice::UploadTexture (
-	nvrhi::ICommandList* CommandList,
-	SGpuTexture& Destination,
-	const void* const* MipData,
-	uint32 MipCount,
-	D3D12_RESOURCE_STATES FinalState)
-{
-	UploadTexture(CommandList, Destination, MipData, MipCount, port::ToNvrhiStates(FinalState));
 }
 
 void CDevice::UploadBuffer (

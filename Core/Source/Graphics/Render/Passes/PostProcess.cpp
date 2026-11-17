@@ -377,7 +377,7 @@ SResolvedSettings Resolve (const SPostProcessSettings& In)
 }
 
 // A level of the bloom pyramid (brief 4.7): written through its UAV slot, read through its SRV slot, and created in
-// UnorderedAccess, where its first request starts. The name is the one the barrier log prints.
+// UnorderedAccess, where its first request starts. The name is the one the debug layer, PIX and the guard show.
 nvrhi::TextureDesc MakeBloomDesc (uint32 Width, uint32 Height, const char* Name)
 {
 	nvrhi::TextureDesc desc;

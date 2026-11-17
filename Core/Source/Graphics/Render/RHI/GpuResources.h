@@ -2,8 +2,7 @@
 
 #include <nvrhi/nvrhi.h>
 
-#include "Containers/StringView.h"
-#include "Graphics/Render/RHI/RHICommon.h"
+#include "Graphics/Render/RHI/RHIConstants.h"
 
 
 namespace frt::graphics::rhi
@@ -29,74 +28,54 @@ struct SBufferViews
 	EBufferViewKind Uav = EBufferViewKind::None;
 };
 
-// Interim until W11 (brief 4.13), like STextureDesc: the old CDevice::CreateBuffer converts it to an nvrhi
-// description (RHI/PortConversions.h).
-struct SBufferDesc
-{
-	uint64 Size = 0u;
-	uint32 Stride = 0u;                 // Structured only
-	EBufferViewKind SrvKind = EBufferViewKind::None;
-	EBufferViewKind UavKind = EBufferViewKind::None;
-	D3D12_HEAP_TYPE HeapType = D3D12_HEAP_TYPE_DEFAULT;   // DEFAULT or READBACK
-	D3D12_RESOURCE_FLAGS Flags = D3D12_RESOURCE_FLAG_NONE;
-	// Debug name, borrowed until CreateBuffer returns: a computed name lives in a local FString
-	// that outlives the call.
-	FStringView Name;
-};
-
-// An engine buffer: nvrhi's object, the engine's state and its bindless slots.
+// An engine buffer: nvrhi's object, the engine's state and its bindless slots. Move-only (brief N9): CDevice::Destroy
+// frees the slots once, and a copy would split the state. A move copies the slots and Mapped and leaves them in the
+// source, so a named buffer moved from is reset at once (= {}), or destroying it would free its slots twice.
 struct FRT_CORE_API SGpuBuffer
 {
+	SGpuBuffer () = default;
+	SGpuBuffer (const SGpuBuffer&) = delete;
+	SGpuBuffer& operator= (const SGpuBuffer&) = delete;
+	SGpuBuffer (SGpuBuffer&&) noexcept = default;
+	SGpuBuffer& operator= (SGpuBuffer&&) noexcept = default;
+
 	nvrhi::BufferHandle Buffer;
 	uint64 Size = 0u;                     // the requested size: views and copies cover it; the allocation is AlignUp(Size, 16)
 	uint32 Stride = 0u;
 	// The engine's state of the whole buffer, kept across command lists and changed only by CBarrierBatch (brief 2.6):
-	// one nvrhi value per D3D12 state (port::ToNvrhiStates), from the state nvrhi created the buffer in.
+	// one nvrhi value per D3D12 state, from the state nvrhi created the buffer in (CDevice::GetCreationState).
 	nvrhi::ResourceStates State = nvrhi::ResourceStates::Common;
 	uint32 Srv = InvalidDescriptorIndex;
 	uint32 Uav = InvalidDescriptorIndex;
 	uint8* Mapped = nullptr;              // CPU-visible buffers: mapped once at creation, never re-mapped
 
 	bool IsValid () const { return Buffer != nullptr; }
-	D3D12_GPU_VIRTUAL_ADDRESS GetGpuAddress () const { return Buffer ? Buffer->getGpuVirtualAddress() : 0u; }
-};
-
-// Interim until W11 (brief 4.13), like SBufferDesc: the old CDevice::CreateTexture converts it.
-struct STextureDesc
-{
-	uint32 Width = 1u;
-	uint32 Height = 1u;
-	uint16 DepthOrArraySize = 1u;
-	uint16 MipLevels = 1u;
-	DXGI_FORMAT Format = DXGI_FORMAT_R8G8B8A8_UNORM;     // resource format (may be TYPELESS); UAVs and RTVs use it
-	DXGI_FORMAT SrvFormat = DXGI_FORMAT_UNKNOWN;          // UNKNOWN = Format
-	DXGI_FORMAT DsvFormat = DXGI_FORMAT_UNKNOWN;
-	D3D12_RESOURCE_DIMENSION Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-	D3D12_RESOURCE_STATES InitialState = D3D12_RESOURCE_STATE_COMMON;
-	bool bSrv = true;
-	bool bUav = false;          // UAV for every mip (Uav = mip 0, MipUavs[i])
-	bool bRtv = false;
-	bool bDsv = false;
-	const D3D12_CLEAR_VALUE* ClearValue = nullptr;
-	FStringView Name;                   // borrowed until CreateTexture returns, as SBufferDesc::Name
+	uint64 GetGpuAddress () const { return Buffer ? Buffer->getGpuVirtualAddress() : 0u; }
 };
 
 inline constexpr uint32 MaxTextureMips = 16u;
 
 // An engine texture: nvrhi's object, the engine's state and its bindless slots. A render target has no view here: its
-// framebuffers make their own.
+// framebuffers make their own. Move-only, as SGpuBuffer is, and a texture moved from keeps its slots the same way.
 struct FRT_CORE_API SGpuTexture
 {
+	SGpuTexture () = default;
+	SGpuTexture (const SGpuTexture&) = delete;
+	SGpuTexture& operator= (const SGpuTexture&) = delete;
+	SGpuTexture (SGpuTexture&&) noexcept = default;
+	SGpuTexture& operator= (SGpuTexture&&) noexcept = default;
+
 	nvrhi::TextureHandle Texture;
-	// The resource's format (TYPELESS for a typeless texture), DXGI until W11 (brief 4.13), which CDevice::CreateTexture
-	// and the backend read from the resource under Texture.
-	DXGI_FORMAT Format = DXGI_FORMAT_UNKNOWN;
+	// The texture's format, its nvrhi description's (format), which CDevice::CreateTexture and the back buffers' wrap
+	// copy from it; a typeless texture says so in its description (isTypeless), where its readers look.
+	nvrhi::Format Format = nvrhi::Format::UNKNOWN;
 	uint32 Width = 0u;
 	uint32 Height = 0u;
 	uint16 DepthOrArraySize = 1u;
 	uint16 MipLevels = 1u;
 	// The engine's state of every subresource at once, kept across command lists and changed only by CBarrierBatch
-	// (brief 2.6): one nvrhi value per D3D12 state (port::ToNvrhiStates), from the state nvrhi created the texture in.
+	// (brief 2.6): one nvrhi value per D3D12 state, from the state nvrhi created the texture in
+	// (CDevice::GetCreationState).
 	nvrhi::ResourceStates State = nvrhi::ResourceStates::Common;
 	uint32 Srv = InvalidDescriptorIndex;
 	uint32 Uav = InvalidDescriptorIndex;                 // mip 0
@@ -109,7 +88,8 @@ struct FRT_CORE_API SGpuTexture
 	bool IsValid () const { return Texture != nullptr; }
 };
 
-// Bytes per texel for the uncompressed formats the engine creates. 0 for unknown.
-FRT_CORE_API uint32 GetFormatBytesPerPixel (DXGI_FORMAT Format);
+// Bytes per texel for the uncompressed formats the engine creates; 0 for any other, R8_UINT included, which the
+// table has never listed (so the Denoiser panel's memory figure leaves its young-tile mask out).
+FRT_CORE_API uint32 GetFormatBytesPerPixel (nvrhi::Format Format);
 FRT_CORE_API uint32 ComputeMipCount (uint32 Width, uint32 Height);
 }

@@ -213,7 +213,7 @@ function useZstd()
 	filter {}
 end
 
--- nvrhi, the GPU layer the renderer is moving to. Its D3D12 header names D3D12 types, so a user
+-- nvrhi, the GPU layer the renderer records on. Its D3D12 header names D3D12 types, so a user
 -- also needs the Agility SDK headers first in its include path: Core's own include directories put
 -- them there, and useCore() does for every project linking Core. Headers only, because who links
 -- the library depends on where Core is static: coreDependencies (Premake/common.lua) links it into

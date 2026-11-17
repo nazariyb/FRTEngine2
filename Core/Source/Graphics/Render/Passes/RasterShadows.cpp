@@ -89,10 +89,10 @@ std::array<rhi::SNamedGraphicsPipelineDesc, 2> CRasterShadows::MakePipelineDescs
 
 nvrhi::TextureDesc CRasterShadows::MakeShadowMapDesc (uint32 Width, uint32 Height, FStringLiteral Name)
 {
-	// What the STextureDesc it replaces converted to (port::ToNvrhiTextureDesc): a 2D texture of one mip, D32 over an
-	// R32_TYPELESS resource, so the framebuffer's DSV and the clears' are D32_FLOAT and the receivers' SRV R32_FLOAT;
-	// created in DepthWrite, where each frame's first request starts; the optimized clear value is depth 0 (reversed Z:
-	// far), which nvrhi reads from the colour's r (d3d12-texture.cpp:290-310).
+	// A 2D texture of one mip, D32 over an R32_TYPELESS resource, so the framebuffer's DSV and the clears' are
+	// D32_FLOAT and the receivers' SRV R32_FLOAT; created in DepthWrite, where each frame's first request starts; the
+	// optimized clear value is depth 0 (reversed Z: far), which nvrhi reads from the colour's r
+	// (d3d12-texture.cpp:290-310).
 	nvrhi::TextureDesc desc;
 	desc.setWidth(Width).setHeight(Height).setFormat(nvrhi::Format::D32).setIsTypeless(true).setIsRenderTarget(true)
 		.setInitialState(nvrhi::ResourceStates::DepthWrite).setKeepInitialState(false).setClearValue(nvrhi::Color(0.0f))
