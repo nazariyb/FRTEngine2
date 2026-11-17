@@ -354,7 +354,7 @@ uint32 CTextureManager::GetResidentCount () const
 	return count;
 }
 
-bool CTextureManager::Update (ID3D12GraphicsCommandList* CommandList, uint64 UploadBudgetBytes)
+bool CTextureManager::Update (nvrhi::ICommandList* CommandList, uint64 UploadBudgetBytes)
 {
 	bool bAnyResident = false;
 	uint64 uploaded = 0u;
@@ -394,25 +394,26 @@ bool CTextureManager::Update (ID3D12GraphicsCommandList* CommandList, uint64 Upl
 		}
 
 		const SDecoded& decoded = *entry->Ready;
-		rhi::STextureDesc desc;
-		desc.Width = decoded.Width;
-		desc.Height = decoded.Height;
-		desc.MipLevels = static_cast<uint16>(decoded.Mips.size());
-		desc.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
-		desc.SrvFormat = entry->ColorSpace == ETextureColorSpace::Srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
-		desc.InitialState = D3D12_RESOURCE_STATE_COPY_DEST;
+		// RGBA8 typeless, read through an sRGB or a linear SRV by the texture's colour space, and named after its file.
+		// Created in CopyDest, so that its upload makes one request, CopyDest to ShaderResource (brief 4.7).
+		nvrhi::TextureDesc desc;
+		desc.setWidth(decoded.Width).setHeight(decoded.Height).setMipLevels(static_cast<uint32>(decoded.Mips.size()))
+			.setFormat(nvrhi::Format::RGBA8_UNORM).setIsTypeless(true)
+			.setInitialState(nvrhi::ResourceStates::CopyDest).setKeepInitialState(false);
+		desc.isShaderResource = true;
 		const FString nameUtf8 = FString::FromPath(entry->Path.filename());
-		desc.Name = nameUtf8;
-		entry->Texture = Device->CreateTexture(desc);
+		desc.debugName = nameUtf8.CStr();
+		rhi::STextureViews views;
+		views.SrvFormat = entry->ColorSpace == ETextureColorSpace::Srgb ? nvrhi::Format::SRGBA8_UNORM : nvrhi::Format::RGBA8_UNORM;
+		entry->Texture = Device->CreateTexture(desc, views);
 
 		const void* mipData[rhi::MaxTextureMips] = {};
 		for (size_t mip = 0; mip < decoded.Mips.size(); ++mip)
 		{
 			mipData[mip] = decoded.Mips[mip].data();
 		}
-		Device->UploadTexture(
-			CommandList, entry->Texture, mipData, static_cast<uint32>(decoded.Mips.size()),
-			D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		Device->UploadTexture(CommandList, entry->Texture, mipData, static_cast<uint32>(decoded.Mips.size()),
+			nvrhi::ResourceStates::ShaderResource);
 
 		entry->Average = decoded.Average;
 		entry->Ready.reset();

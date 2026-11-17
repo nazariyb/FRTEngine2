@@ -40,26 +40,26 @@ bool CMaterialYamlSerializer::Write (const std::filesystem::path& Path, const SM
 
 // ---------------- CMaterialLegacyTextSerializer ----------------
 
-static bool ParseLegacyCullMode (FStringView Input, D3D12_CULL_MODE& Out)
+static bool ParseLegacyCullMode (FStringView Input, ECullMode& Out)
 {
 	const auto matches = [Input] (FStringView Name) { return Input.Equals<ESearchCase::IgnoreCaseAscii>(Name); };
-	if (matches("none"))  { Out = D3D12_CULL_MODE_NONE;  return true; }
-	if (matches("front")) { Out = D3D12_CULL_MODE_FRONT; return true; }
-	if (matches("back"))  { Out = D3D12_CULL_MODE_BACK;  return true; }
+	if (matches("none"))  { Out = ECullMode::None;  return true; }
+	if (matches("front")) { Out = ECullMode::Front; return true; }
+	if (matches("back"))  { Out = ECullMode::Back;  return true; }
 	return false;
 }
 
-static bool ParseLegacyDepthFunc (FStringView Input, D3D12_COMPARISON_FUNC& Out)
+static bool ParseLegacyDepthFunc (FStringView Input, ECompareFunc& Out)
 {
 	const auto matches = [Input] (FStringView Name) { return Input.Equals<ESearchCase::IgnoreCaseAscii>(Name); };
-	if (matches("never"))                              { Out = D3D12_COMPARISON_FUNC_NEVER;         return true; }
-	if (matches("less"))                               { Out = D3D12_COMPARISON_FUNC_LESS;          return true; }
-	if (matches("equal"))                              { Out = D3D12_COMPARISON_FUNC_EQUAL;         return true; }
-	if (matches("less_equal") || matches("lequal"))    { Out = D3D12_COMPARISON_FUNC_LESS_EQUAL;    return true; }
-	if (matches("greater"))                            { Out = D3D12_COMPARISON_FUNC_GREATER;       return true; }
-	if (matches("not_equal") || matches("notequal"))   { Out = D3D12_COMPARISON_FUNC_NOT_EQUAL;     return true; }
-	if (matches("greater_equal") || matches("gequal")) { Out = D3D12_COMPARISON_FUNC_GREATER_EQUAL; return true; }
-	if (matches("always"))                             { Out = D3D12_COMPARISON_FUNC_ALWAYS;        return true; }
+	if (matches("never"))                              { Out = ECompareFunc::Never;        return true; }
+	if (matches("less"))                               { Out = ECompareFunc::Less;         return true; }
+	if (matches("equal"))                              { Out = ECompareFunc::Equal;        return true; }
+	if (matches("less_equal") || matches("lequal"))    { Out = ECompareFunc::LessEqual;    return true; }
+	if (matches("greater"))                            { Out = ECompareFunc::Greater;      return true; }
+	if (matches("not_equal") || matches("notequal"))   { Out = ECompareFunc::NotEqual;     return true; }
+	if (matches("greater_equal") || matches("gequal")) { Out = ECompareFunc::GreaterEqual; return true; }
+	if (matches("always"))                             { Out = ECompareFunc::Always;       return true; }
 	return false;
 }
 

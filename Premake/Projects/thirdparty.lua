@@ -42,7 +42,6 @@ thirdPartyProject("ImGui", "Imgui")
 	{
 		path.join(imguiDir, "*.h"),
 		path.join(imguiDir, "*.cpp"),
-		path.join(imguiDir, "backends/imgui_impl_dx12.*"),
 		path.join(imguiDir, "backends/imgui_impl_win32.*"),
 		path.join(imguiDir, "misc/cpp/imgui_stdlib.*"),
 		path.join(imguiDir, "misc/debuggers/imgui.natvis"),
@@ -52,8 +51,6 @@ thirdPartyProject("ImGui", "Imgui")
 
 	includedirs
 	{
-		-- The DX12 backend must see the Agility SDK's d3d12.h, not the Windows SDK's.
-		path.join(thirdPartyDir, "D3D12Agility/include"),
 		imguiDir,
 		-- IMGUI_USER_CONFIG (Premake/workspace.lua) names Core/Source/UI/ImGuiConfig.h.
 		rootpath("Core/Source"),
@@ -61,8 +58,6 @@ thirdPartyProject("ImGui", "Imgui")
 
 	filter "kind:SharedLib"
 		defines { "FRT_IMGUI_EXPORTS" }
-		-- The DX12 backend's; the executable links them where ImGui is static (coreDependencies).
-		links { "dxgi", "d3dcompiler" }
 	filter {}
 
 ------------------------
@@ -238,6 +233,56 @@ thirdPartyProject("zstd", "zstd")
 
 	filter "kind:SharedLib"
 		defines { "ZSTD_DLL_EXPORT=1" }
+	filter {}
+
+------------------------
+--------- nvrhi --------
+------------------------
+-- NVIDIA's RHI (ThirdParty/nvrhi/VERSION.txt): the D3D12 and Vulkan backends and the validation
+-- layer. The D3D12 backend compiles against the Agility SDK's headers (compat/directx/d3d12.h
+-- forwards to them); the Vulkan backend against Vulkan-Headers, header-only, with vulkan.hpp's
+-- dynamic dispatcher loading vulkan-1.dll at run time, so nothing Vulkan is linked.
+thirdPartyProject("nvrhi", "nvrhi")
+	files
+	{
+		path.join(nvrhiDir, "include/nvrhi/**.h"),
+		path.join(nvrhiDir, "src/common/*.h"),
+		path.join(nvrhiDir, "src/common/*.cpp"),
+		path.join(nvrhiDir, "src/validation/*.h"),
+		path.join(nvrhiDir, "src/validation/*.cpp"),
+		path.join(nvrhiDir, "src/d3d12/*.h"),
+		path.join(nvrhiDir, "src/d3d12/*.cpp"),
+		path.join(nvrhiDir, "src/vulkan/*.h"),
+		path.join(nvrhiDir, "src/vulkan/*.cpp"),
+		path.join(nvrhiDir, "tools/nvrhi.natvis"),
+		path.join(nvrhiDir, "compat/directx/d3d12.h"),
+		path.join(nvrhiDir, "VERSION.txt"),
+	}
+
+	includedirs
+	{
+		-- First, so <d3d12.h> is the Agility SDK's and not the Windows SDK's.
+		path.join(thirdPartyDir, "D3D12Agility/include"),
+		path.join(nvrhiDir, "include"),
+		path.join(nvrhiDir, "compat"),
+		path.join(vulkanHeadersDir, "include"),
+	}
+
+	-- What nvrhi's own CMake build defines for this feature set.
+	defines
+	{
+		"NVRHI_D3D12_WITH_NVAPI=0",
+		"NVRHI_WITH_AFTERMATH=0",
+		"NVRHI_D3D12_WITH_DXRCLUSTER=0",
+		"VK_USE_PLATFORM_WIN32_KHR",
+		"NOMINMAX",
+	}
+
+	buildoptions { "/bigobj" }
+
+	filter "kind:SharedLib"
+		defines { "NVRHI_SHARED_LIBRARY_BUILD" }
+		links { "d3d12", "dxgi" }
 	filter {}
 
 group ""

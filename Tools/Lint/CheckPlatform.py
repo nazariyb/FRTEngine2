@@ -1,4 +1,5 @@
-"""Keeps Win32, D3D12 and DirectStorage out of the asset system (design §8.15, §15 I27).
+"""Keeps Win32, D3D12, DirectStorage and nvrhi out of the asset system (design §8.15, §15 I27), and native D3D12
+inside the renderer's backend (nvrhi port, brief 2.1 rule 2, Q22).
 
 FRT is Windows/D3D12 today and meant to run elsewhere later, so every OS facility the asset system
 uses is a frt::platform declaration in Core/Source/Platform/*.h with its Windows implementation in
@@ -6,13 +7,25 @@ Core/Source/Platform/Windows/. That holds only if asset code never reaches past 
 `#include <Windows.h>` or a stray `CreateFileW` compiles today (the precompiled header has Windows.h
 anyway) and breaks the first port. Each gate below is a pattern that must not appear in the scanned
 sources. Core/Source/Platform/Windows/ is the only home for them, and the public platform headers
-are scanned too, so no Win32 type leaks into a platform signature.
+are scanned too, so no Win32 type leaks into a platform signature. nvrhi, the renderer's GPU layer,
+stays out of them as well: GPU pools are renderer code (AssetManager-Design §8.7).
+
+A second scan, over every source CheckStrings reads (the engine, the editor, the launcher, AssetTool,
+Core-Test and the templates' game sources), keeps native D3D12 and DXGI, d3dcommon's D3D_*, nvrhi's
+D3D12-only interfaces and the includes of their headers, of the shader compiler's RHI/RHICommon.h shim
+and of the backend's RHI/D3D12/ in the files the renderer allows them: the D3D12 backend, the shader
+compiler with its shim, the hosts' Engine/HostEntry.h and GraphicsUtility.*. An include is matched by
+the header's own name through any directory, separator or case the compiler takes: a quoted include is
+found beside its file first, and nvrhi's compat/ directory gives every user of Core <directx/d3d12.h>.
+A few lines elsewhere name D3D12 by design (CorePch.h's two Agility SDK includes; CRenderer::GetAdapter()
+until follow-up F1), each allowed by a pattern that must match exactly one line of its whole stripped file,
+so a stale allowance reports itself.
 
     python -I Tools/Lint/CheckPlatform.py
 
-Prints every hit, then a count per gate; exit code 1 when there is any. Comments are not checked;
-string literals are. Standard library only. Later milestones add their directories to SCANNED (the
-registry, the DDC, the loader).
+Prints every hit, then a count per gate of both scans and one for the allowances; exit code 1 when
+there is any. Comments are not checked; string literals are. Standard library only. Later milestones
+add their directories to SCANNED (the registry, the DDC, the loader).
 """
 import glob
 import os
@@ -80,6 +93,44 @@ GATES = [
                    r'|ComPtr|IUnknown|REFIID|CRITICAL_SECTION|SRWLOCK|CONDITION_VARIABLE)\b', 0),
     # The graphics and storage APIs belong to the RHI and the I/O backend (§8.15 "What is not abstracted").
     ('gpu-api', r'\b(ID3D12\w+|IDXGI\w+|IDStorage\w+|D3D12_\w+|DXGI_\w+|DSTORAGE_\w+|D3D12CreateDevice|DStorageGetFactory)\b', 0),
+    # Q22 (a), from W11: nvrhi is the renderer's (GPU pools are renderer code, AssetManager-Design §8.7): its headers
+    # through any separator or case, its names, and a namespace declaration, using-directive or alias that reaches them.
+    ('nvrhi', r'#\s*include\s*[<"](?i:nvrhi)[/\\]|\bnvrhi::|\bnamespace\s+(\w+\s*=\s*)?nvrhi\b', 0),
+]
+
+# Q22 (b), from W11: native D3D12 and DXGI, d3dcommon's D3D_* and nvrhi's D3D12-only interfaces only in the files of
+# brief 2.1 rule 2, over every source CheckStrings reads (Tools/NvrhiSpike, the D3D12 conformance program, is none).
+RENDERER_ROOTS = ['Core/Source', 'Editor/Source', 'Launcher/Source', 'AssetTool/Source', 'Core-Test',
+                  'Templates/*/Source']
+RENDERER_ALLOWED = ('Core/Source/Graphics/Render/RHI/D3D12/', 'Core/Source/Graphics/Render/RHI/ShaderCompiler.',
+                    'Core/Source/Graphics/Render/RHI/ShaderCache.', 'Core/Source/Graphics/Render/RHI/RHICommon.h',
+                    'Core/Source/Engine/HostEntry.h', 'Core/Source/Graphics/Render/GraphicsUtility.')
+RENDERER_GATES = [
+    # The headers by their own names, nvrhi's compat <directx/d3d12.h> among them.
+    ('d3d12-header', r'#\s*include\s*[<"](directx[/\\])?(d3d12\w*|d3dx12\w*|d3dcommon|d3dcompiler|dxgi\w*'
+                     r'|nvrhi[/\\]d3d12)(\.h)?[>"]', re.IGNORECASE),
+    # Q21: the shader compiler's shim, which brings d3d12.h and dxgi1_6.h, stays the shader compiler's.
+    ('shim-header', r'#\s*include\s*[<"]([^>"]*[/\\])?RHICommon\.h[>"]', re.IGNORECASE),
+    ('backend-header', r'#\s*include\s*[<"]([^>"]*[/\\])?D3D12[/\\]', re.IGNORECASE),
+    # \b before D3D12_ keeps the hosts' FRT_D3D12_AGILITY_EXPORTS (Engine/HostEntry.h) out; the last alternative
+    # takes the D3D12 and DXGI functions the list does not name (D3D12GetInterface, DXGIDeclareAdapterRemovalSupport).
+    ('d3d12-token', r'\b(ID3D12\w+|IDXGI\w+|D3D12_\w+|DXGI_\w+|D3D_\w+|D3D12CreateDevice|D3D12GetDebugInterface'
+                    r'|D3D12SerializeVersionedRootSignature|CreateDXGIFactory\w*|DXGIGetDebugInterface\w*'
+                    r'|Nvrhi_D3D12_\w+)\b|\bnvrhi::d3d12\b|\b(D3D12|DXGI)[A-Z]\w*\s*\(', 0),
+]
+# Lines elsewhere that name D3D12 by design, each to match exactly one stripped line of its file under its gate, so
+# that a stale one reports itself: CorePch.h's two Agility SDK includes; CRenderer::GetAdapter() with its header's
+# DXGI include and Renderer.cpp's include of the backend for its cast, until follow-up F1 (brief 7.4).
+RENDERER_LINE_ALLOWANCES = [
+    ('Core/Source/CorePch.h', 'd3d12-header', r'^#\s*include\s*<d3d12\.h>$'),
+    ('Core/Source/CorePch.h', 'd3d12-header', r'^#\s*include\s*<dxgi1_6\.h>$'),
+    ('Core/Source/Graphics/Render/Renderer.h', 'd3d12-header', r'^#\s*include\s*<dxgi1_6\.h>$'),
+    ('Core/Source/Graphics/Render/Renderer.h', 'd3d12-token', r'^IDXGIAdapter1\s*\*\s*GetAdapter\s*\(\s*\)\s*;$'),
+    ('Core/Source/Graphics/Render/Renderer.cpp', 'd3d12-token',
+     r'^IDXGIAdapter1\s*\*\s*CRenderer::GetAdapter\s*\(\s*\)\s*\{\s*return\s+NativeBackend\s*\(\s*\*\s*Backend\s*\)'
+     r'\s*\.\s*GetAdapter\s*\(\s*\)\s*;\s*\}$'),
+    ('Core/Source/Graphics/Render/Renderer.cpp', 'backend-header',
+     r'^#\s*include\s*"Graphics/Render/RHI/D3D12/D3D12Backend\.h"$'),
 ]
 
 
@@ -98,22 +149,71 @@ def scanned_files():
     return sorted(files - EXEMPT_FILES)
 
 
+def renderer_files():
+    """Repository-relative paths of every file the renderer gates apply to, sorted: the sources under RENDERER_ROOTS
+    (the templates' through glob), less the files RENDERER_ALLOWED gives the native API."""
+    roots = []
+    for root in RENDERER_ROOTS:
+        path = os.path.join(ROOT, *root.split('/'))
+        roots.extend(sorted(glob.glob(path)) if '*' in root else [path])
+    files = set()
+    for directory in roots:
+        for base, _, names in os.walk(directory):
+            for name in names:
+                if name.endswith(EXTENSIONS):
+                    relative = os.path.relpath(os.path.join(base, name), ROOT).replace(os.sep, '/')
+                    if not relative.startswith(RENDERER_ALLOWED):
+                        files.add(relative)
+    return sorted(files)
+
+
+def stripped_lines(relative):
+    """The file's lines with their comments blanked (line count kept)."""
+    with open(os.path.join(ROOT, relative), 'r', encoding='utf-8', errors='replace') as source:
+        return strip_comments(source.read()).split('\n')
+
+
 def main():
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     hits = {name: 0 for name, _, _ in GATES}
     files = scanned_files()
     for relative in files:
-        with open(os.path.join(ROOT, relative), 'r', encoding='utf-8', errors='replace') as source:
-            lines = strip_comments(source.read()).split('\n')
+        lines = stripped_lines(relative)
         for name, pattern, flags in GATES:
             for number, line in enumerate(lines, 1):
                 if re.search(pattern, line, flags):
                     hits[name] += 1
                     print(f'{name:12} {relative}:{number}: {line.strip()[:160]}')
-    for name, count in hits.items():
+
+    # The renderer scan. A line that an allowance of its file and gate matches counts for that allowance instead of
+    # as a hit; an allowance that did not count exactly once is a hit of its own.
+    renderer_hits = {name: 0 for name, _, _ in RENDERER_GATES}
+    allowance_counts = [0] * len(RENDERER_LINE_ALLOWANCES)
+    renderer = renderer_files()
+    for relative in renderer:
+        lines = stripped_lines(relative)
+        for name, pattern, flags in RENDERER_GATES:
+            for number, line in enumerate(lines, 1):
+                if not re.search(pattern, line, flags):
+                    continue
+                allowed = False
+                for index, (path, gate, allowance) in enumerate(RENDERER_LINE_ALLOWANCES):
+                    if path == relative and gate == name and re.search(allowance, line.strip()):
+                        allowance_counts[index] += 1
+                        allowed = True
+                if not allowed:
+                    renderer_hits[name] += 1
+                    print(f'{name:12} {relative}:{number}: {line.strip()[:160]}')
+    allowance_hits = 0
+    for (path, gate, allowance), count in zip(RENDERER_LINE_ALLOWANCES, allowance_counts):
+        if count != 1:
+            allowance_hits += 1
+            print(f'allowance   {path}: /{allowance}/ under {gate} matched {count} line(s), not 1')
+
+    for name, count in list(hits.items()) + list(renderer_hits.items()) + [('allowance', allowance_hits)]:
         print(f'gate {name:12} {count} hit(s)')
-    total = sum(hits.values())
-    print(f'total {total} hit(s) in {len(files)} file(s)')
+    total = sum(hits.values()) + sum(renderer_hits.values()) + allowance_hits
+    print(f'total {total} hit(s) in {len(set(files) | set(renderer))} file(s)')
     return 1 if total else 0
 
 

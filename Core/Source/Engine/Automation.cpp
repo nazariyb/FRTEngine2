@@ -178,6 +178,22 @@ void CAutomation::Update (CEngine& Engine, CWorldScene& World, graphics::CRender
 	}
 	const bool bCaptureWaiting = View && CaptureFrame >= 0 && !bCaptureRequested && frame >= CaptureFrame;
 	const bool bCapturesPending = bCaptureWaiting || (renderer && renderer->HasPendingCaptures());
+	// The exit's ray counters (PortGate --counters compares two builds' lines), as read back by the exit
+	// frame itself: the exit may then wait a frame or two for the capture files, as long as the GPU takes,
+	// and the counters read back by then would be another frame's from one run to the next.
+	if (ExitFrame >= 0 && frame == ExitFrame && renderer && renderer->Profile.Frame.bCollectRayCounters)
+	{
+		static_assert(profiler::RC_Count == 13u, "the counters line names every ray counter: add the new one to it");
+		const profiler::SRayCounters& counters = renderer->GetRayCounters().GetLastTotals();
+		const auto value = [&counters] (profiler::ERayCounter Counter) { return static_cast<unsigned long long>(counters.Values[Counter]); };
+		std::printf("[profile] counters primary=%llu bounce=%llu sun_shadow=%llu sky_attempted=%llu portal_pass=%llu portal_rej=%llu "
+			"reached_sky=%llu blocked=%llu portal_tests=%llu other_shadow=%llu escaped=%llu rr_terminated=%llu invalid_samples=%llu\n",
+			value(profiler::RC_Primary), value(profiler::RC_Bounce), value(profiler::RC_SunShadow), value(profiler::RC_SkyShadowAttempted),
+			value(profiler::RC_SkyShadowPortalPass), value(profiler::RC_SkyShadowPortalRej), value(profiler::RC_SkyShadowReachedSky),
+			value(profiler::RC_SkyShadowBlocked), value(profiler::RC_PortalTests), value(profiler::RC_OtherShadow),
+			value(profiler::RC_Escaped), value(profiler::RC_RussianRoulette), value(profiler::RC_InvalidSample));
+		std::fflush(stdout);
+	}
 #else
 	(void)View;
 	(void)RealDeltaSeconds;

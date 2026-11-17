@@ -56,9 +56,11 @@ googleTestDir = path.join(thirdPartyDir, "googletest")
 xxHashDir     = path.join(thirdPartyDir, "xxHash")
 blake3Dir     = path.join(thirdPartyDir, "BLAKE3")
 zstdDir       = path.join(thirdPartyDir, "zstd")
+nvrhiDir      = path.join(thirdPartyDir, "nvrhi")
+vulkanHeadersDir = path.join(thirdPartyDir, "Vulkan-Headers")
 
 -- Third-party projects, which are also the names their binaries start with.
-thirdPartyLibraries = { "ImGui", "assimp", "yaml-cpp", "gtest", "xxHash", "BLAKE3", "zstd" }
+thirdPartyLibraries = { "ImGui", "assimp", "yaml-cpp", "gtest", "xxHash", "BLAKE3", "zstd", "nvrhi" }
 
 -- Where a published archive lives. Fill in after uploading one made by package-thirdparty (e.g.
 -- as a GitHub release asset); --thirdparty-archive and --thirdparty-sha256 override both.
@@ -70,7 +72,7 @@ prebuiltThirdParty =
 
 -- Bump when a change to how the libraries are built makes older archives incompatible (runtime,
 -- defines that change their ABI, ...). Library versions are covered by their VERSION.txt.
-local thirdPartyBuildRevision = 1
+local thirdPartyBuildRevision = 2
 
 prebuiltThirdPartyDir = path.join(thirdPartyDir, "Prebuilt/Win64")
 
@@ -87,6 +89,8 @@ function thirdPartySourceStamp()
 		path.join(xxHashDir, "VERSION.txt"),
 		path.join(blake3Dir, "VERSION.txt"),
 		path.join(zstdDir, "VERSION.txt"),
+		path.join(nvrhiDir, "VERSION.txt"),
+		path.join(vulkanHeadersDir, "VERSION.txt"),
 		rootpath("Core/Source/UI/ImGuiConfig.h"),
 	}
 	for _, file in ipairs(files) do
@@ -207,6 +211,30 @@ function useZstd()
 	filter "configurations:not Release*"
 		defines { "ZSTD_DLL_IMPORT=1" }
 	filter {}
+end
+
+-- nvrhi, the GPU layer the renderer records on. Its D3D12 header names D3D12 types, so a user
+-- also needs the Agility SDK headers first in its include path: Core's own include directories put
+-- them there, and useCore() does for every project linking Core. Headers only, because who links
+-- the library depends on where Core is static: coreDependencies (Premake/common.lua) links it into
+-- Core where Core is a DLL and into every executable linking Core where it is static (Release), and
+-- outside Release useCore() also links the import library into every project linking Core.
+function useNvrhiHeaders()
+	useThirdPartyHeaders({ path.join(nvrhiDir, "include"), path.join(nvrhiDir, "compat") })
+	defines { "NVRHI_D3D12_WITH_DXRCLUSTER=0" }
+	filter "configurations:not Release*"
+		defines { "NVRHI_SHARED_LIBRARY_INCLUDE" }
+	filter {}
+end
+
+-- All of nvrhi for a program that does not link Core (the spike's test program): the headers,
+-- Vulkan-Headers for its Vulkan backend's types, and the library. Never on Core: the link is not
+-- scoped, and a static library's links become its librarian inputs (coreDependencies says why).
+function useNvrhi()
+	useNvrhiHeaders()
+	useThirdPartyHeaders({ path.join(vulkanHeadersDir, "include") })
+	defines { "VK_USE_PLATFORM_WIN32_KHR" }
+	linkThirdParty({}, { "nvrhi" })
 end
 
 -- Only test executables use it, so it links here too.

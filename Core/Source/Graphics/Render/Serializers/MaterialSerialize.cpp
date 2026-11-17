@@ -33,51 +33,57 @@ namespace frt::graphics
 {
 // ---------------- enum ↔ string ----------------
 
-static bool ParseCullMode (FStringView Input, D3D12_CULL_MODE& Out)
+// The words are the file format: every project's material files hold them, so they stay as they are
+// whatever the enums become.
+
+static bool ParseCullMode (FStringView Input, ECullMode& Out)
 {
 	const auto matches = [Input] (FStringView Name) { return Input.Equals<ESearchCase::IgnoreCaseAscii>(Name); };
-	if (matches("none"))  { Out = D3D12_CULL_MODE_NONE;  return true; }
-	if (matches("front")) { Out = D3D12_CULL_MODE_FRONT; return true; }
-	if (matches("back"))  { Out = D3D12_CULL_MODE_BACK;  return true; }
+	if (matches("none"))  { Out = ECullMode::None;  return true; }
+	if (matches("front")) { Out = ECullMode::Front; return true; }
+	if (matches("back"))  { Out = ECullMode::Back;  return true; }
 	return false;
 }
 
-static FStringLiteral CullModeToString (D3D12_CULL_MODE Mode)
+static FStringLiteral CullModeToString (ECullMode Mode)
 {
 	switch (Mode)
 	{
-		case D3D12_CULL_MODE_NONE:  return "none";
-		case D3D12_CULL_MODE_FRONT: return "front";
-		case D3D12_CULL_MODE_BACK:  return "back";
-		default:                    return "none";
+		case ECullMode::None:  return "none";
+		case ECullMode::Front: return "front";
+		case ECullMode::Back:  return "back";
+		default:               return "none";
 	}
 }
 
-static bool ParseDepthFunc (FStringView Input, D3D12_COMPARISON_FUNC& Out)
+// No "not_equal": the format has no word for it.
+static bool ParseDepthFunc (FStringView Input, ECompareFunc& Out)
 {
 	const auto matches = [Input] (FStringView Name) { return Input.Equals<ESearchCase::IgnoreCaseAscii>(Name); };
-	if (matches("never"))         { Out = D3D12_COMPARISON_FUNC_NEVER;         return true; }
-	if (matches("less"))          { Out = D3D12_COMPARISON_FUNC_LESS;          return true; }
-	if (matches("equal"))         { Out = D3D12_COMPARISON_FUNC_EQUAL;         return true; }
-	if (matches("less_equal"))    { Out = D3D12_COMPARISON_FUNC_LESS_EQUAL;    return true; }
-	if (matches("greater"))       { Out = D3D12_COMPARISON_FUNC_GREATER;       return true; }
-	if (matches("greater_equal")) { Out = D3D12_COMPARISON_FUNC_GREATER_EQUAL; return true; }
-	if (matches("always"))        { Out = D3D12_COMPARISON_FUNC_ALWAYS;        return true; }
+	if (matches("never"))         { Out = ECompareFunc::Never;        return true; }
+	if (matches("less"))          { Out = ECompareFunc::Less;         return true; }
+	if (matches("equal"))         { Out = ECompareFunc::Equal;        return true; }
+	if (matches("less_equal"))    { Out = ECompareFunc::LessEqual;    return true; }
+	if (matches("greater"))       { Out = ECompareFunc::Greater;      return true; }
+	if (matches("greater_equal")) { Out = ECompareFunc::GreaterEqual; return true; }
+	if (matches("always"))        { Out = ECompareFunc::Always;       return true; }
 	return false;
 }
 
-static FStringLiteral DepthFuncToString (D3D12_COMPARISON_FUNC Func)
+static FStringLiteral DepthFuncToString (ECompareFunc Func)
 {
 	switch (Func)
 	{
-		case D3D12_COMPARISON_FUNC_NEVER:         return "never";
-		case D3D12_COMPARISON_FUNC_LESS:          return "less";
-		case D3D12_COMPARISON_FUNC_EQUAL:         return "equal";
-		case D3D12_COMPARISON_FUNC_LESS_EQUAL:    return "less_equal";
-		case D3D12_COMPARISON_FUNC_GREATER:       return "greater";
-		case D3D12_COMPARISON_FUNC_GREATER_EQUAL: return "greater_equal";
-		case D3D12_COMPARISON_FUNC_ALWAYS:        return "always";
-		default:                                  return "less";
+		case ECompareFunc::Never:        return "never";
+		case ECompareFunc::Less:         return "less";
+		case ECompareFunc::Equal:        return "equal";
+		case ECompareFunc::LessEqual:    return "less_equal";
+		case ECompareFunc::Greater:      return "greater";
+		case ECompareFunc::GreaterEqual: return "greater_equal";
+		case ECompareFunc::Always:       return "always";
+		// A legacy file's not_equal has no word in this format: it is written as less, as it always was.
+		case ECompareFunc::NotEqual:     return "less";
+		default:                         return "less";
 	}
 }
 

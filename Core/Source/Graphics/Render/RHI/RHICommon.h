@@ -1,10 +1,9 @@
 #pragma once
 
-// Shared includes and small helpers for the D3D12 backend layer.
-//
-// Everything under Graphics/Render/RHI is a thin, explicit wrapper over D3D12: it owns
-// lifetimes (ComPtr + fence-keyed deferred release), bindless descriptor slots and
-// resource-state bookkeeping, and nothing else. Passes still talk D3D12 directly.
+// The shader compiler's D3D12 shim (brief Q21). ShaderCompiler.h includes it for the Windows, D3D12 and WRL headers
+// and the ComPtr alias that it and ShaderCompiler.cpp use: both are builder sources (BUILD003), unchanged until the
+// Shader.Dxil GUID bump (M12, or the Vulkan backend), and the shim goes with that bump. D3D12Backend.h includes it
+// for the backend. The renderer's API-neutral constants and helpers are in RHI/RHIConstants.h.
 
 #include <Windows.h>
 #include <d3d12.h>
@@ -21,49 +20,4 @@
 namespace frt::graphics::rhi
 {
 using Microsoft::WRL::ComPtr;
-
-// Sentinel for "no bindless descriptor". Shaders test against the same value.
-inline constexpr uint32 InvalidDescriptorIndex = 0xFFFFFFFFu;
-
-// Frames the CPU may record ahead of the GPU. Every per-frame ring is sized by this.
-inline constexpr uint32 MaxFramesInFlight = 2u;
-
-// The one place debug names become UTF-16 (ID3D12Object::SetName).
-inline void SetDebugName (ID3D12Object* Object, FStringView Name)
-{
-	if (Object && !Name.IsEmpty())
-	{
-		Object->SetName(ToWide(Name).CStr());
-	}
-}
-
-constexpr uint64 AlignUp (uint64 Value, uint64 Alignment)
-{
-	return (Value + Alignment - 1u) & ~(Alignment - 1u);
-}
-
-constexpr uint32 DivideRoundUp (uint32 Value, uint32 Divisor)
-{
-	return (Value + Divisor - 1u) / Divisor;
-}
-
-// Capabilities queried once at device creation. Passes read these to pick permutations.
-struct SDeviceCaps
-{
-	D3D_SHADER_MODEL HighestShaderModel = D3D_SHADER_MODEL_6_0;
-	D3D12_RAYTRACING_TIER RaytracingTier = D3D12_RAYTRACING_TIER_NOT_SUPPORTED;
-	D3D12_RESOURCE_BINDING_TIER ResourceBindingTier = D3D12_RESOURCE_BINDING_TIER_1;
-	uint32 WaveLaneCountMin = 32u;
-	uint32 WaveLaneCountMax = 32u;
-	uint32 AgilitySdkVersion = 0u;
-	bool bNative16BitOps = false;
-	bool bInt64Atomics = false;
-	bool bEnhancedBarriers = false;
-	bool bShaderExecutionReordering = false;   // SM 6.9 HitObject available
-	bool bSerActuallyReorders = false;         // driver reorders (vs. accepts and ignores)
-	bool bOpacityMicromaps = false;
-	bool bTypedUavLoadAdditionalFormats = false;
-
-	bool SupportsShaderModel (D3D_SHADER_MODEL Model) const { return HighestShaderModel >= Model; }
-};
 }

@@ -309,3 +309,17 @@ Local/            — what runs write, never committed: the editor's layout and 
 - **The first start of an M5 build** over an older registry snapshot analyzes every record once and evaluates every rule file once (Demo: 125 records; a 20,000-file project: 16,000); from the second start on nothing is analyzed again.
 
 **Game module ABI 8, migration from 7: rebuild your game module; `RegisterTypes` is optional.** No source edit is needed; `Core-Test/FrozenTemplates/v7` (the templates' game code as it was at version 7, built with the engine) proves it. Version 8 as released also includes two changes made during M5, neither of which needs a source edit: `SFieldDesc` gained `KeyField` (88 bytes, `KeyField` at offset 72; `SFieldMeta` is 136 bytes), and `ETypeRole::Component` and the kinds `EKind::EntityRef`, `GameplayTag` and `GameplayTagContainer` are reserved for the gameplay milestone (refused at registration until then).
+
+---
+
+## Renderer on nvrhi
+
+The renderer records on NVIDIA's nvrhi (`ThirdParty/nvrhi`: bf0bbd9 with the local `FRT:` patches its `VERSION.txt` lists; a DLL in Debug and Development, a static library in Release). Textures, buffers, compute, graphics and ray-tracing pipelines, acceleration structures, framebuffers and timer queries are nvrhi objects, and the passes record on `nvrhi::ICommandList`.
+
+Engine types exist only where they add policy nvrhi lacks: `CDevice` (bindless slots in one 65,536-slot descriptor table at heap index 0, uploads, fence-keyed releases), `CGlobalBindings` (b0 push constants, b1 and b2 volatile constant buffers, the samplers s0-s5, t0 the scene's TLAS), `CBarrierBatch` (the engine's resource states replayed into nvrhi's tracker, with automatic barriers off and legacy barriers), `CPipelineLibrary` (every program, with hot reload), `CRenderContext` and `ui::CImGuiRenderer`.
+
+`IGpuBackend` (`Core/Source/Graphics/Render/RHI/GpuBackend.h`), implemented by `CD3D12Backend` (`RHI/D3D12/` beside it), owns the device, the queue, the fence, the swap chain and the back buffers' framebuffers, the caps, DRED and the debug layer's messages; a Vulkan backend would be its sibling. In the engine's sources, D3D12 and DXGI appear only there, in the shader compiler with its `RHICommon.h` shim, in `Engine/HostEntry.h`, in `GraphicsUtility.*` with `CRenderer::GetAdapter()` (until the display options move behind the backend) and in `CorePch.h`'s two includes. `Tools/Lint/CheckPlatform.py` enforces that, as it keeps nvrhi out of the asset system.
+
+Debugging: in Debug, or with `FRT_D3D_DEBUG=1`, nvrhi's validation layer wraps the device (`FRT_NVRHI_VALIDATION=0` turns it off for triage) and the debug layer's messages reach the log as `[rhi] D3D12 ...`. `FRT_DUMP_FRAME=<n>` with `FRT_DUMP_DIR=<dir>` writes every pass output of frame n raw, and `Tools/Verify/CompareDumps.py` compares two such directories. `Tools/NvrhiSpike` checks nvrhi's patches and the binding model on the GPU.
+
+This section supersedes the Systems table's Renderer row and the lists of vendored libraries and lint tools above, which predate the port.

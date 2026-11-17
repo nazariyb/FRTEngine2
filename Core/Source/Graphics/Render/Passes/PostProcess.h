@@ -18,7 +18,8 @@ namespace frt::graphics
  *   3. Tone mapping + grading (exposure, white balance, saturation, contrast), output transform
  *      to the swap chain encoding (sRGB OETF for SDR; scRGB / PQ hooks for HDR), and
  *      triangular-PDF blue-noise dithering before quantisation to 8 bits.
- * The final pass is a full-screen triangle into the back buffer RTV.
+ * The final pass is a full-screen triangle into the output framebuffer: the back buffer's, or a
+ * texture view's output.
  *
  * Exposure convention: EV100 of a reflected-light meter, EV = log2(L) + 3 (ISO 100, K = 12.5);
  * exposure multiplier = 2^(Compensation - EV), so the metered average lands at 1/8. HDR inputs
@@ -31,8 +32,12 @@ namespace frt::graphics
 struct SPostProcessInputs
 {
 	rhi::SGpuTexture* HdrColor = nullptr;        // display resolution, RGBA16F
-	D3D12_CPU_DESCRIPTOR_HANDLE OutputRtv = {};  // back buffer
-	DXGI_FORMAT OutputFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+	// What the final pass draws into: a framebuffer of one colour attachment (the back buffer's or a texture view's
+	// output), OutputTexture that attachment (the black fallback clears it) and OutputFormat its format, which picks
+	// the final pipeline. Debug asserts that the three agree.
+	nvrhi::IFramebuffer* OutputFramebuffer = nullptr;
+	nvrhi::ITexture* OutputTexture = nullptr;
+	nvrhi::Format OutputFormat = nvrhi::Format::RGBA8_UNORM;
 	uint32 OutputWidth = 0u;
 	uint32 OutputHeight = 0u;
 	bool bResetExposure = false;                 // jump straight to the target exposure
@@ -49,9 +54,16 @@ public:
 	void Shutdown (rhi::CDevice& Device);
 	void Resize (rhi::CDevice& Device, uint32 DisplayWidth, uint32 DisplayHeight);
 
-	// Records exposure, bloom and the final full-screen pass into Inputs.OutputRtv (which
-	// must already be in RENDER_TARGET state). HdrColor is left in NON_PIXEL_SHADER_RESOURCE.
+	// Records exposure, bloom and the final full-screen pass into Inputs.OutputFramebuffer (whose
+	// attachment must already be in RenderTarget). HdrColor is left in NonPixelShaderResource.
 	void Execute (CRenderContext& Context, const SPostProcessInputs& Inputs);
+
+	// The final pass's program for an output format (brief 4.9, N11): PostProcess/FinalPass.hlsl's VSMain (vs_6_6) and
+	// PSMain (ps_6_6), no vertex attributes, one target of Format, no depth (test and write off), cull None, no blend.
+	static rhi::SGraphicsPipelineDesc MakeFinalPipelineDesc (nvrhi::Format Format);
+	// Its name, after the format's: "PostProcess_Final_" and nvrhi's name of the format ("PostProcess_Final_RGBA8_UNORM").
+	// The shader cache keys on the compile description, not on the name.
+	static FString MakeFinalPipelineName (nvrhi::Format Format);
 
 	// Exposure multiplier last read back (two frames old), for the UI and for pre-exposure.
 	float GetLastExposure () const;

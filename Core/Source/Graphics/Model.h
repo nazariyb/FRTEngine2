@@ -10,8 +10,6 @@
 #include "Render/GraphicsCoreTypes.h"
 #include "Render/Material.h"
 
-struct ID3D12Resource;
-
 
 namespace frt::graphics
 {

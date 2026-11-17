@@ -3,167 +3,78 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 #include <optional>
+#include <stdexcept>
 
 #include "imgui.h"
 
 #include "BuildConfig.h"
 #include "EnginePaths.h"
-#include "Exception.h"
-#include "Window.h"
 #include "Containers/String.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/Passes/Denoiser.h"
 #include "Graphics/Render/Passes/FrameCapture.h"
 #include "Graphics/Render/Passes/PathTracer.h"
-#include "Graphics/Render/Passes/PathTracerPrograms.h"
 #include "Graphics/Render/Passes/PostProcess.h"
 #include "Graphics/Render/Passes/RasterPreview.h"
 #include "Graphics/Render/Passes/Upscaler.h"
 #include "Graphics/Render/RenderView.h"
+#include "Graphics/Render/RHI/D3D12/D3D12Backend.h"
 #include "Graphics/Render/Scene/GpuScene.h"
 #include "Log/Log.h"
 #include "Platform/Platform.h"
 #include "Profiler/Profiler.h"
+#include "UI/ImGuiRenderer.h"
 
 
 namespace frt::graphics
 {
 namespace
 {
-// Adapters in high-performance order, requiring DXR tier 1.1 (inline ray queries). WARP is
-// skipped: it reports ray tracing but is useless for it.
-ComPtr<IDXGIAdapter1> PickAdapter (IDXGIFactory6* Factory)
+// The D3D12 side of the backend, for the adapter the engine's display options take, until follow-up F1
+// (brief 4.13).
+rhi::CD3D12Backend& NativeBackend (rhi::IGpuBackend& Backend)
 {
-	ComPtr<IDXGIAdapter1> fallback;
-	for (UINT index = 0; ; ++index)
-	{
-		ComPtr<IDXGIAdapter1> adapter;
-		if (Factory->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter)) == DXGI_ERROR_NOT_FOUND)
-		{
-			break;
-		}
-		DXGI_ADAPTER_DESC1 desc = {};
-		adapter->GetDesc1(&desc);
-		if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)
-		{
-			continue;
-		}
-		ComPtr<ID3D12Device> probe;
-		if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&probe))))
-		{
-			continue;
-		}
-		if (!fallback)
-		{
-			fallback = adapter;
-		}
-		D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
-		if (SUCCEEDED(probe->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))) &&
-			options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1)
-		{
-			return adapter;
-		}
-	}
-	return fallback;
+	return static_cast<rhi::CD3D12Backend&>(Backend);
 }
 
-rhi::SDeviceCaps QueryCaps (ID3D12Device5* Device)
+// The frame's command list. nvrhi creates a D3D12 list and allocator at open() when none of its pool is free, and
+// resets a pooled pair once its own fence shows the GPU is done with it. Not immediate: AbandonFrame closes it without
+// executing it (N13). Uploads suballocate 32 MiB chunks of its upload pool, acceleration-structure builds 16 MiB
+// chunks of its scratch pool. The backend's live-object guard sees it too, in every configuration: the device's own
+// count sees a command list only under the validation layer.
+nvrhi::CommandListHandle CreateFrameList (rhi::IGpuBackend& Backend)
 {
-	rhi::SDeviceCaps caps;
-	for (const D3D_SHADER_MODEL model : { D3D_SHADER_MODEL_6_9, D3D_SHADER_MODEL_6_8, D3D_SHADER_MODEL_6_7, D3D_SHADER_MODEL_6_6 })
+	nvrhi::CommandListHandle list = Backend.GetDevice()->createCommandList(nvrhi::CommandListParameters()
+		.setEnableImmediateExecution(false)
+		.setUploadChunkSize(32ull * 1024ull * 1024ull)
+		.setScratchChunkSize(16ull * 1024ull * 1024ull));
+	if (!list)
 	{
-		D3D12_FEATURE_DATA_SHADER_MODEL sm = { model };
-		if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))))
-		{
-			caps.HighestShaderModel = sm.HighestShaderModel;
-			break;
-		}
+		throw std::runtime_error("nvrhi: the frame's command list could not be created");
 	}
-	D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
-	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options))))
-	{
-		caps.ResourceBindingTier = options.ResourceBindingTier;
-		caps.bTypedUavLoadAdditionalFormats = options.TypedUAVLoadAdditionalFormats;
-	}
-	D3D12_FEATURE_DATA_D3D12_OPTIONS1 options1 = {};
-	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &options1, sizeof(options1))))
-	{
-		caps.WaveLaneCountMin = options1.WaveLaneCountMin;
-		caps.WaveLaneCountMax = options1.WaveLaneCountMax;
-	}
-	D3D12_FEATURE_DATA_D3D12_OPTIONS4 options4 = {};
-	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &options4, sizeof(options4))))
-	{
-		caps.bNative16BitOps = options4.Native16BitShaderOpsSupported;
-	}
-	D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
-	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))))
-	{
-		caps.RaytracingTier = options5.RaytracingTier;
-	}
-	D3D12_FEATURE_DATA_D3D12_OPTIONS9 options9 = {};
-	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS9, &options9, sizeof(options9))))
-	{
-		caps.bInt64Atomics = options9.AtomicInt64OnTypedResourceSupported;
-	}
-	D3D12_FEATURE_DATA_D3D12_OPTIONS12 options12 = {};
-	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &options12, sizeof(options12))))
-	{
-		caps.bEnhancedBarriers = options12.EnhancedBarriersSupported;
-	}
-	caps.bOpacityMicromaps = caps.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2;
-	caps.bShaderExecutionReordering = caps.HighestShaderModel >= D3D_SHADER_MODEL_6_9 && caps.RaytracingTier >= D3D12_RAYTRACING_TIER_1_2;
-	D3D12_FEATURE_DATA_D3D12_OPTIONS22 options22 = {};
-	if (SUCCEEDED(Device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS22, &options22, sizeof(options22))))
-	{
-		caps.bSerActuallyReorders = options22.ShaderExecutionReorderingActuallyReorders;
-	}
-	return caps;
+	Backend.GetLiveObjects().Add(list.Get(), "command list", "FRT Frame");
+	return list;
 }
 
-const char* ShaderModelName (D3D_SHADER_MODEL Model)
-{
-	switch (Model)
-	{
-		case D3D_SHADER_MODEL_6_9: return "6.9";
-		case D3D_SHADER_MODEL_6_8: return "6.8";
-		case D3D_SHADER_MODEL_6_7: return "6.7";
-		case D3D_SHADER_MODEL_6_6: return "6.6";
-		default: return "<6.6";
-	}
-}
+// The upload trim (Q13). nvrhi reuses the chunks of a list's upload pool once the GPU is done with them but frees none
+// while the list lives (d3d12-upload.cpp suballocateBuffer), so after a burst of streaming the pool stays at its peak.
+// Once texture streaming has been idle for this many frames and the pool holds more than this, the frame list is
+// replaced. No pool measured holds more (brief 4.12, probe (1b), in 32 MiB chunks), so no gate or smoke run trims: the
+// launcher's holds 32 MiB after frame 1, 160 after frame 2 (128 in the resize gate's Raster run) and 256 from frame 3
+// to the last, in Raster and PathTraced alike, over 402 frames and over the resize gate's 1439; the editor smoke's
+// 224 MiB from frame 5 to its last, 1096, in Debug and Development; Blank's accumulation 64 MiB from frame 2. A fresh
+// list needs one chunk a frame: a trim at every idle frame (probe (1c)) replaced the list 337 times a run, 32 MiB each
+// after the first. Raster's capture stayed identical, but PathTraced's went past its tolerance in all five attempts
+// (rel-RMSE 1.3e-4 to 4.0e-4), for a cause not yet found, so a lower threshold waits until it is found.
+constexpr uint32 kUploadTrimIdleFrames = 60u;
+constexpr uint64 kUploadTrimBytes = 256ull * 1024ull * 1024ull;
 
-void ReportDeviceRemoved (ID3D12Device5* Device)
-{
-	const HRESULT reason = Device->GetDeviceRemovedReason();
-	std::fprintf(stderr, "[renderer] DEVICE REMOVED: 0x%08lx\n", reason);
-	ComPtr<ID3D12DeviceRemovedExtendedData1> dred;
-	if (SUCCEEDED(Device->QueryInterface(IID_PPV_ARGS(&dred))))
-	{
-		D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 breadcrumbs = {};
-		if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput1(&breadcrumbs)))
-		{
-			for (const D3D12_AUTO_BREADCRUMB_NODE1* node = breadcrumbs.pHeadAutoBreadcrumbNode; node; node = node->pNext)
-			{
-				const uint32 completed = node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0u;
-				if (completed < node->BreadcrumbCount)
-				{
-					// No name pointer at all for a list that was never named.
-					const FString listName = FString::FromWide(node->pCommandListDebugNameW);
-					std::fprintf(stderr, "  [dred] list '%s' stopped at op %u / %u\n",
-						listName.IsEmpty() ? "?" : listName.CStr(), completed, node->BreadcrumbCount);
-				}
-			}
-		}
-		D3D12_DRED_PAGE_FAULT_OUTPUT1 pageFault = {};
-		if (SUCCEEDED(dred->GetPageFaultAllocationOutput1(&pageFault)) && pageFault.PageFaultVA)
-		{
-			std::fprintf(stderr, "  [dred] page fault at VA 0x%llx\n", static_cast<unsigned long long>(pageFault.PageFaultVA));
-		}
-	}
-	std::fflush(stderr);
-}
+// A texture view's output between frames, where the UI samples it: the state MakeViewOutputDesc creates it in and
+// RecordPost returns it to. PixelShaderResource is what D3D12's PIXEL_SHADER_RESOURCE is in nvrhi's terms, its one
+// nvrhi value (brief 2.6), never ShaderResource, which would add NON_PIXEL_SHADER_RESOURCE.
+constexpr nvrhi::ResourceStates kViewOutputIdleState = nvrhi::ResourceStates::PixelShaderResource;
 
 // Reversed-Z infinite perspective (row-vector convention): NDC z = Near / viewZ.
 DirectX::XMMATRIX MakeReversedInfinitePerspective (float FovY, float Aspect, float Near)
@@ -186,29 +97,104 @@ uint64 HashBytes (uint64 Hash, const void* Data, size_t Size)
 	}
 	return Hash;
 }
+
+// Pass dumps (N4): FRT_DUMP_FRAME=N records raw copies of every pass output on the N-th frame the
+// renderer records - the automation's frame N, as a scripted run records every frame - into
+// FRT_DUMP_DIR (by default <captures>/Dumps), listed in recording order in its dumps.txt
+// (CFrameCapture). Each variable honoured logs "[rhi] warning: switch <NAME>=<value> active": PortGate
+// requires that line of a switch it set, and fails a run that shows one it did not set.
+void ConfigureDumps (CFrameCapture& Capture)
+{
+	const std::optional<FString> frame = platform::GetEnvironmentValue("FRT_DUMP_FRAME");
+	if (!frame || frame->IsEmpty())
+	{
+		return;
+	}
+	const std::optional<uint64> number = frame->TrimStartAndEnd().TryParse<uint64>();
+	if (!number || *number == 0u)
+	{
+		log::Warning("rhi", "warning: FRT_DUMP_FRAME={} is not a frame number from 1: no pass dumps", *frame);
+		return;
+	}
+	std::filesystem::path directory = paths::GetCaptureDir() / "Dumps";
+	const std::optional<FString> directoryValue = platform::GetEnvironmentValue("FRT_DUMP_DIR");
+	const bool bDirectory = directoryValue && !directoryValue->IsEmpty();
+	if (bDirectory)
+	{
+		const std::optional<std::filesystem::path> path = directoryValue->TryToPath();
+		if (!path)
+		{
+			log::Warning("rhi", "warning: FRT_DUMP_DIR={} is not a path: no pass dumps", FString::FromUtf8Lossy(*directoryValue));
+			return;
+		}
+		directory = *path;
+	}
+	Capture.SetDumpFrame(*number, directory);
+	log::Warning("rhi", "warning: switch FRT_DUMP_FRAME={} active", *frame);
+	if (bDirectory)
+	{
+		log::Warning("rhi", "warning: switch FRT_DUMP_DIR={} active", *directoryValue);
+	}
 }
 
+// One output a pass dump copies: the texture, in the state the frame left it in at that point. Not const: the dump's
+// round trip to CopySource and back goes through the texture's state.
+struct SDumpTarget
+{
+	FStringLiteral Name;
+	rhi::SGpuTexture* Texture = nullptr;
+
+	SDumpTarget (FStringLiteral InName, rhi::SGpuTexture* InTexture)
+		: Name(InName)
+		, Texture(InTexture)
+	{}
+};
+
+// On the dump frame, raw copies of Targets as the frame's recording has left them at this point.
+void DumpTargets (CFrameCapture& Capture, CRenderContext& Context, const CRenderView& View, std::initializer_list<SDumpTarget> Targets)
+{
+	if (!Capture.IsDumpFrame(Context.FrameNumber + 1u))
+	{
+		return;
+	}
+	// A copy starts from the state a texture records, which a transition still queued has already
+	// moved on: the queue goes first.
+	Context.FlushBarriers();
+	for (const SDumpTarget& target : Targets)
+	{
+		if (target.Texture && target.Texture->IsValid())
+		{
+			Capture.RecordDump(Context.CommandList, Context.Barriers, View.GetName(), target.Name, *target.Texture);
+		}
+	}
+}
+}
 
 CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 	const rhi::SShaderCacheSettings& ShaderCacheSettings, assets::CFileWatcherService* FileWatcher)
-	: Window(InWindow)
 {
-	CreateDevice();
+	// The device, its queue and fence, and the window's swap chain (brief 6.1: created first,
+	// released last).
+	rhi::SBackendDesc backendDesc;
+	backendDesc.Window = InWindow;
+	Backend = rhi::IGpuBackend::CreateD3D12(backendDesc);
 
-	Rhi.Init(Device.Get(), CommandQueue.Get(), QueryCaps(Device.Get()));
+	FrameList = CreateFrameList(*Backend);
+
+	// Textures and buffers through nvrhi's device; the backend's guard sees each one (brief 4.3). The bindless table
+	// first: nothing has taken a descriptor of nvrhi's shader-visible heap yet, so it starts at heap index 0.
+	Rhi.Init(Backend->GetDevice(), Backend->GetCaps(), Backend->GetLiveObjects());
 	const rhi::SDeviceCaps& caps = Rhi.GetCaps();
 	{
-		DXGI_ADAPTER_DESC1 desc = {};
-		Adapter->GetDesc1(&desc);
 		std::fprintf(stdout, "[renderer] %s | SM %s | DXR tier %d.%d | SER %s%s | bindless tier %d\n",
-			FString::FromWide(desc.Description).CStr(), ShaderModelName(caps.HighestShaderModel),
+			FString(Backend->GetAdapterName()).CStr(), rhi::ShaderModelName(caps.HighestShaderModel),
 			caps.RaytracingTier / 10, caps.RaytracingTier % 10,
 			caps.bShaderExecutionReordering ? "yes" : "no",
 			caps.bShaderExecutionReordering ? (caps.bSerActuallyReorders ? " (reorders)" : " (no-op)") : "",
 			static_cast<int>(caps.ResourceBindingTier));
 		std::fflush(stdout);
 	}
-	if (caps.RaytracingTier < D3D12_RAYTRACING_TIER_1_1)
+	if (!caps.CanTrace())
 	{
 		std::fprintf(stderr, "[renderer] DXR tier 1.1 is required for the path tracer; raster preview only.\n");
 	}
@@ -216,31 +202,39 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 	ShaderCompiler.Init(paths::GetShaderRootDir());
 	ShaderCache.Init(ShaderCompiler, ShaderCacheSettings);
 	// Hot reload of programs and materials, through the engine's file watcher (dev builds; Release
-	// has none and reloads nothing).
-	Pipelines.Init(Rhi, ShaderCache, FileWatcher);
+	// has none and reloads nothing). Its compute pipelines join the backend's guard, as every nvrhi object does.
+	Pipelines.Init(Rhi, Backend->GetLiveObjects(), ShaderCache, FileWatcher);
 	MaterialLibrary.SetFileWatcher(FileWatcher);
 #if !FRT_WITH_DEV_TOOLS
 	Pipelines.SetHotReloadEnabled(false);
 #endif
 
-	// Per view ~19 scopes (a real-time path-traced view), plus a few scene ones.
-	GpuProfiler.Init(Device.Get(), CommandQueue.Get(), 256u, rhi::MaxFramesInFlight);
-	RayCounters.Init(Device.Get(), rhi::MaxFramesInFlight);
-	RayCounterUav = Rhi.GetBindlessHeap().AllocatePersistent();
-	Rhi.WriteBufferUav(RayCounterUav, RayCounters.GetResource(), rhi::EBufferViewKind::Raw, profiler::CRayCounters::GetBufferBytes(), 0u);
+	// Per view ~19 scopes (a real-time path-traced view), plus a few scene ones. One nvrhi timer query per scope and
+	// frame slot, 512 in all, nvrhi's maxTimerQueries (the backend's device description); they join the backend's
+	// guard, as every nvrhi object does.
+	GpuProfiler.Init(Backend->GetDevice(), Backend->GetLiveObjects(), 256u, rhi::MaxFramesInFlight);
+	// The counters' buffers through CDevice, which the backend's guard sees, before anything else takes a bindless
+	// slot: the counter buffer's raw UAV is the table's first slot, 0, as it always was, which b1 names while they
+	// count.
+	RayCounters.Init(Rhi, rhi::MaxFramesInFlight);
 
 	Scene = std::make_unique<CGpuScene>();
-	Scene->Initialize(Rhi, Pipelines, WorkerPool);
-	PathTracerPrograms = std::make_unique<CPathTracerPrograms>();
-	PathTracerPrograms->Initialize(Rhi, Pipelines);
+	// Its acceleration structures join the backend's guard, as every nvrhi object does.
+	Scene->Initialize(Rhi, Backend->GetLiveObjects(), Pipelines, WorkerPool);
+	// The path tracer's programs, compiled here in their order; every view's CPathTracer gets the same handles back from
+	// the library's dedupe. PrepareScene builds the two ray-tracing pipelines in the first frame a view traces.
+	const SPathTracerPrograms pathTracerPrograms = CPathTracer::RegisterPrograms(Pipelines, caps);
+	PathTracerBase = pathTracerPrograms.Base;
+	PathTracerSer = pathTracerPrograms.Ser;
 	ReferenceResampler = CreateUpscaler(EUpscalerKind::None);
 	ReferenceResampler->Initialize(Rhi, Pipelines);
 	Capture = std::make_unique<CFrameCapture>();
-	Capture->Initialize(Rhi);
-
-	CreateSwapChain(false);
+	// Its staging textures join the backend's guard, as every nvrhi object does.
+	Capture->Initialize(Rhi, Backend->GetLiveObjects());
+	ConfigureDumps(*Capture);
 }
 
+// The shutdown order of brief 6.1, steps 1 to 6; the backend is step 7.
 CRenderer::~CRenderer ()
 {
 	FlushCommandQueue();
@@ -251,119 +245,28 @@ CRenderer::~CRenderer ()
 	Views.clear();
 	if (Capture) { Capture->Shutdown(); }
 	if (ReferenceResampler) { ReferenceResampler->Shutdown(Rhi); }
-	if (PathTracerPrograms) { PathTracerPrograms->Shutdown(); }
 	if (Scene) { Scene->Shutdown(); }
-	for (uint32 i = 0; i < SwapChainBufferCount; ++i)
+	// The UI renderer, when CImGuiLayer::ShutDown did not release it (ShutdownUi): its textures and buffers through the
+	// fence-keyed queue, without one ImGui call, as ImGui's context may be gone by now (brief 6.1 step 2).
+	if (UiRenderer)
 	{
-		BackBuffers[i].Reset();
+		UiRenderer->Release();
+		UiRenderer.reset();
 	}
 	FlushCommandQueue();
+	// The profiler's timer queries go through the fence-keyed queue (N8), which CDevice::Shutdown retires.
+	GpuProfiler.Shutdown(Rhi);
+	// The counters' slot and buffers go through the fence-keyed queue (N8), which CDevice::Shutdown retires.
+	RayCounters.Shutdown(Rhi);
 	Pipelines.Shutdown();
-	GpuProfiler.Shutdown();
-	RayCounters.Shutdown();
 	Rhi.Shutdown();
-	if (FenceEvent)
-	{
-		CloseHandle(FenceEvent);
-	}
-}
-
-void CRenderer::CreateDevice ()
-{
-#if FRT_WITH_DEV_TOOLS
-	// FRT_D3D_DEBUG=0/1 in the environment overrides the build's default (BuildConfig.h); an empty
-	// value does not.
-	const std::optional<FString> gpuDebug = platform::GetEnvironmentValue("FRT_D3D_DEBUG");
-	const bool bGpuDebug = gpuDebug && !gpuDebug->IsEmpty()
-		? gpuDebug->StartsWith('1')
-		: FRT_GPU_DEBUG_BY_DEFAULT != 0;
-	if (bGpuDebug)
-	{
-		ComPtr<ID3D12Debug1> debug;
-		if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug))))
-		{
-			debug->EnableDebugLayer();
-			if (const std::optional<FString> gbv = platform::GetEnvironmentValue("FRT_GBV"); gbv && gbv->StartsWith('1'))
-			{
-				debug->SetEnableGPUBasedValidation(TRUE);
-			}
-		}
-		ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> dred;
-		if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dred))))
-		{
-			dred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-			dred->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
-		}
-	}
-	const UINT factoryFlags = bGpuDebug ? DXGI_CREATE_FACTORY_DEBUG : 0u;
-#else
-	const UINT factoryFlags = 0u;
-#endif
-
-	THROW_IF_FAILED(CreateDXGIFactory2(factoryFlags, IID_PPV_ARGS(&Factory)));
-	Adapter = PickAdapter(Factory.Get());
-	frt_assert(Adapter);
-
-	HRESULT hr = D3D12CreateDevice(Adapter.Get(), D3D_FEATURE_LEVEL_12_2, IID_PPV_ARGS(&Device));
-	if (FAILED(hr))
-	{
-		THROW_IF_FAILED(D3D12CreateDevice(Adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&Device)));
-	}
-	rhi::SetDebugName(Device.Get(), "FRT Device");
-
-	BOOL allowTearing = FALSE;
-	if (SUCCEEDED(Factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &allowTearing, sizeof(allowTearing))))
-	{
-		bTearingSupported = allowTearing == TRUE;
-	}
-
-	D3D12_COMMAND_QUEUE_DESC queueDesc = {};
-	queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-	THROW_IF_FAILED(Device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&CommandQueue)));
-	rhi::SetDebugName(CommandQueue.Get(), "FRT Direct Queue");
-
-	for (uint32 i = 0; i < rhi::MaxFramesInFlight; ++i)
-	{
-		THROW_IF_FAILED(Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&Frames[i].Allocator)));
-	}
-	THROW_IF_FAILED(Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, Frames[0].Allocator.Get(), nullptr, IID_PPV_ARGS(&CommandList)));
-	rhi::SetDebugName(CommandList.Get(), "FRT Frame");
-	CommandList->Close();
-
-	THROW_IF_FAILED(Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&Fence)));
-	FenceEvent = CreateEventEx(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
-}
-
-void CRenderer::CreateSwapChain (bool bFullscreen)
-{
-	for (uint32 i = 0; i < SwapChainBufferCount; ++i)
-	{
-		BackBuffers[i].Reset();
-	}
-	SwapChain.Reset();
-
-	const Vector2f size = Window->GetWindowSize();
-	DXGI_SWAP_CHAIN_DESC1 desc = {};
-	desc.Width = static_cast<UINT>(size.x);
-	desc.Height = static_cast<UINT>(size.y);
-	desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-	desc.SampleDesc.Count = 1;
-	desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-	desc.BufferCount = SwapChainBufferCount;
-	desc.Scaling = DXGI_SCALING_NONE;
-	desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-	desc.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
-	desc.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH | (bTearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u);
-
-	DXGI_SWAP_CHAIN_FULLSCREEN_DESC fullscreen = {};
-	fullscreen.RefreshRate = DisplayRefreshRate;
-	fullscreen.Windowed = !bFullscreen;
-
-	ComPtr<IDXGISwapChain1> swapChain1;
-	THROW_IF_FAILED(Factory->CreateSwapChainForHwnd(CommandQueue.Get(), Window->GetHandle(), &desc, &fullscreen, nullptr, &swapChain1));
-	THROW_IF_FAILED(swapChain1.As(&SwapChain));
-	// Alt+Enter is handled by the engine's display settings.
-	Factory->MakeWindowAssociation(Window->GetHandle(), DXGI_MWA_NO_ALT_ENTER);
+	// No nvrhi object may outlive nvrhi's device: the frame list goes once nvrhi has retired what its
+	// submissions held. The live-object guard holds it to the backend's first sweep, before nvrhi's device.
+	Backend->GetDevice()->runGarbageCollection();
+	FrameList = nullptr;
+	// The members go next, the backend last (it is declared first): after every object holding a GPU
+	// resource and after the frame list, it releases the back buffers and nvrhi's device, ends the debug
+	// layer's routing and releases the swap chain, the queue and the device.
 }
 
 void CRenderer::Resize (bool bNewFullscreenState)
@@ -375,65 +278,11 @@ void CRenderer::Resize (bool bNewFullscreenState)
 	bResizing = true;
 	FlushCommandQueue();
 
-	bFrameBuffersReady = false;
-	for (uint32 i = 0; i < SwapChainBufferCount; ++i)
+	// Releases the back buffers and their framebuffers, then resizes, recreates or (no client area) drops the swap
+	// chain, and wraps the buffers of a swap chain again, in Common (D3D12's PRESENT), each with a framebuffer.
+	const bool bSizeChanged = Backend->ResizeSwapChain(bNewFullscreenState, DisplayRefreshRate);
+	if (Backend->HasBackBuffers())
 	{
-		BackBuffers[i].Reset();
-		if (BackBufferRtv[i] != 0u)
-		{
-			Rhi.GetRtvHeap().Free(BackBufferRtv[i] - 1u);
-			BackBufferRtv[i] = 0u;
-		}
-	}
-
-	BOOL bWasFullscreenRaw = FALSE;
-	if (SwapChain)
-	{
-		SwapChain->GetFullscreenState(&bWasFullscreenRaw, nullptr);
-	}
-	const bool bWasFullscreen = bWasFullscreenRaw != FALSE;
-	if (SwapChain && bWasFullscreen && !bNewFullscreenState)
-	{
-		SwapChain->SetFullscreenState(FALSE, nullptr);
-	}
-
-	const Vector2f size = Window->GetWindowSize();
-	if (size.x > 0.0f && size.y > 0.0f)
-	{
-		if (!SwapChain || bWasFullscreen != bNewFullscreenState)
-		{
-			CreateSwapChain(bNewFullscreenState);
-		}
-		else
-		{
-			THROW_IF_FAILED(SwapChain->ResizeBuffers(
-				SwapChainBufferCount, static_cast<UINT>(size.x), static_cast<UINT>(size.y), DXGI_FORMAT_R8G8B8A8_UNORM,
-				DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH | (bTearingSupported ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0u)));
-		}
-		if (bWasFullscreen && bNewFullscreenState)
-		{
-			DXGI_MODE_DESC mode = {};
-			mode.Width = static_cast<UINT>(size.x);
-			mode.Height = static_cast<UINT>(size.y);
-			mode.RefreshRate = DisplayRefreshRate;
-			mode.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-			SwapChain->ResizeTarget(&mode);
-		}
-
-		DXGI_SWAP_CHAIN_DESC1 desc = {};
-		THROW_IF_FAILED(SwapChain->GetDesc1(&desc));
-		const bool bSizeChanged = desc.Width != BackBufferWidth || desc.Height != BackBufferHeight;
-		BackBufferWidth = desc.Width;
-		BackBufferHeight = desc.Height;
-		for (uint32 i = 0; i < SwapChainBufferCount; ++i)
-		{
-			THROW_IF_FAILED(SwapChain->GetBuffer(i, IID_PPV_ARGS(&BackBuffers[i])));
-			const uint32 rtv = Rhi.GetRtvHeap().Allocate();
-			Device->CreateRenderTargetView(BackBuffers[i].Get(), nullptr, Rhi.GetRtvHeap().GetCpuHandle(rtv));
-			BackBufferRtv[i] = rtv + 1u;
-			BackBufferState[i] = D3D12_RESOURCE_STATE_PRESENT;
-		}
-		bFrameBuffersReady = true;
 		// Only views drawing into the swap chain changed size, and only if it really changed;
 		// texture views keep their history. The window also resizes to the same size when it is
 		// shown - on the first frame or a few frames later, depending on timing - and that must not
@@ -449,43 +298,25 @@ void CRenderer::Resize (bool bNewFullscreenState)
 			}
 		}
 	}
-	else if (SwapChain)
-	{
-		// Minimised: drop the swap chain until a real size comes back.
-		SwapChain->SetFullscreenState(FALSE, nullptr);
-		SwapChain.Reset();
-	}
 	bResizing = false;
 }
 
-IDXGIAdapter1* CRenderer::GetAdapter () { return Adapter.Get(); }
-ID3D12Device5* CRenderer::GetDevice () { return Device.Get(); }
-ID3D12CommandQueue* CRenderer::GetCommandQueue () { return CommandQueue.Get(); }
-ID3D12GraphicsCommandList4* CRenderer::GetCommandList () { return CommandList.Get(); }
-CMaterialLibrary& CRenderer::GetMaterialLibrary () { return MaterialLibrary; }
+IDXGIAdapter1* CRenderer::GetAdapter () { return NativeBackend(*Backend).GetAdapter(); }
 
-void CRenderer::WaitForFenceValue (uint64 Value)
-{
-	if (Value == 0u || Fence->GetCompletedValue() >= Value)
-	{
-		return;
-	}
-	THROW_IF_FAILED(Fence->SetEventOnCompletion(Value, FenceEvent));
-	WaitForSingleObject(FenceEvent, INFINITE);
-}
+CMaterialLibrary& CRenderer::GetMaterialLibrary () { return MaterialLibrary; }
 
 void CRenderer::AbandonFrame ()
 {
 	if (bCommandListRecording)
 	{
-		CommandList->Close();
+		FrameList->close();
 		bCommandListRecording = false;
 	}
 }
 
 void CRenderer::FlushCommandQueue ()
 {
-	if (!CommandQueue || !Fence)
+	if (!Backend)
 	{
 		return;
 	}
@@ -493,9 +324,11 @@ void CRenderer::FlushCommandQueue ()
 	// list still references: the list is not part of the signal below.
 	frt_assert(!bCommandListRecording);
 	++FenceValue;
-	CommandQueue->Signal(Fence.Get(), FenceValue);
-	WaitForFenceValue(FenceValue);
-	Rhi.ProcessDeferredReleases(Fence->GetCompletedValue());
+	Backend->Signal(FenceValue);
+	Backend->WaitForValue(FenceValue);
+	Rhi.ProcessDeferredReleases(Backend->GetCompletedValue());
+	// What nvrhi's submitted lists held, retired once its own fence shows them done (Q11).
+	Backend->GetDevice()->runGarbageCollection();
 	// Releases deferred later this frame are retired by the frame's own signal (++FenceValue in
 	// EndFrame), not by the value BeginFrame chose, which the signal above just consumed.
 	Rhi.SetSubmissionFenceValue(FenceValue + 1u);
@@ -503,10 +336,14 @@ void CRenderer::FlushCommandQueue ()
 
 bool CRenderer::CanTrace () const
 {
-	return Rhi.GetCaps().RaytracingTier >= D3D12_RAYTRACING_TIER_1_1;
+	return Rhi.GetCaps().CanTrace();
 }
 
-bool CRenderer::IsRaytracingReady () const { return CanTrace() && PathTracerPrograms && PathTracerPrograms->IsReady(); }
+// Base or SER has a shader table: PrepareScene built one in a frame a view traced, and a failed rebuild keeps it.
+bool CRenderer::IsRaytracingReady () const
+{
+	return CanTrace() && (Pipelines.IsReady(PathTracerBase) || Pipelines.IsReady(PathTracerSer));
+}
 
 bool CRenderer::IsTracing (const CRenderView& View) const
 {
@@ -515,7 +352,7 @@ bool CRenderer::IsTracing (const CRenderView& View) const
 
 bool CRenderer::IsReadyToRender () const
 {
-	return bFrameBuffersReady && SwapChain && BackBufferWidth > 0u && BackBufferHeight > 0u;
+	return Backend->HasBackBuffers() && GetBackBufferWidth() > 0u && GetBackBufferHeight() > 0u;
 }
 
 void CRenderer::SetUpscalerKind (EUpscalerKind Kind)
@@ -530,30 +367,56 @@ void CRenderer::SetUpscalerKind (EUpscalerKind Kind)
 void CRenderer::BeginFrame ()
 {
 	FrameSlot = (FrameSlot + 1u) % rhi::MaxFramesInFlight;
-	WaitForFenceValue(Frames[FrameSlot].FenceValue);
-	const uint64 completed = Fence->GetCompletedValue();
+	Backend->WaitForValue(Frames[FrameSlot].FenceValue);
+	const uint64 completed = Backend->GetCompletedValue();
 	Rhi.ProcessDeferredReleases(completed);
+	Backend->GetDevice()->runGarbageCollection();
 	Capture->Poll(completed);
 	// Everything recorded this frame is retired by the signal EndFrame() will issue.
-	Rhi.BeginFrame(FrameSlot, FenceValue + 1u);
+	Rhi.BeginFrame(FenceValue + 1u);
 }
 
 void CRenderer::BeginRecording ()
 {
-	THROW_IF_FAILED(Frames[FrameSlot].Allocator->Reset());
-	THROW_IF_FAILED(CommandList->Reset(Frames[FrameSlot].Allocator.Get(), nullptr));
+	// The upload trim (Q13), while the list is closed. The old list and its upload pool go through the fence-keyed
+	// queue, so the chunks its last frames copied from live until the GPU is done with those frames. The new list
+	// uploads from fresh chunks, and a trim at every idle frame moved PathTraced's capture (kUploadTrimBytes, above).
+	StreamingIdleFrames = Scene->IsStreamingIdle() ? (std::min)(StreamingIdleFrames + 1u, kUploadTrimIdleFrames) : 0u;
+	if (StreamingIdleFrames >= kUploadTrimIdleFrames)
+	{
+		const uint64 uploadBytes = FrameList->getInternalMemoryUsage().uploadBytes;
+		if (uploadBytes > kUploadTrimBytes)
+		{
+			Rhi.DeferRelease(FrameList.Get());
+			FrameList = CreateFrameList(*Backend);
+			log::Info("rhi", "upload pool replaced: {} MiB", uploadBytes / (1024ull * 1024ull));
+		}
+	}
+
+	// nvrhi resets a pooled D3D12 list and allocator, which its fence (signalled before the frame fence
+	// BeginFrame waited for) shows the GPU is done with, or creates a new pair; it records nothing. The
+	// renderer records every barrier itself, so nvrhi adds none.
+	FrameList->open();
+	FrameList->setEnableAutomaticBarriers(false);
+	Backend->OnCommandListOpened(*FrameList);
 	bCommandListRecording = true;
 	bBackBufferDrawn = false;
 
+	// b0 starts every frame at zero (it was undefined at a list's start: every reader reads only what its pass sets),
+	// and every volatile constant buffer is written before any state set can bind it: close() forgets the versions,
+	// and a state set that finds none logs nvrhi's error and skips the binding (brief 2.7, R10). The writes record no
+	// GPU command, so the counter clear below stays the frame's first GPU work.
+	RootConstants = {};
+	Rhi.GetBindings().WriteNeutralConstants(FrameList.Get());
+
 	GpuProfiler.BeginFrame();
 	RayCounters.BeginFrame();
-	RayCounters.ClearForFrame(CommandList.Get());
+	RayCounters.ClearForFrame(FrameList.Get());
 
-	CurrentBackBuffer = SwapChain->GetCurrentBackBufferIndex();
+	CurrentBackBuffer = Backend->GetCurrentBackBufferIndex();
 	rhi::CBarrierBatch barriers;
-	barriers.Transition(BackBuffers[CurrentBackBuffer].Get(), BackBufferState[CurrentBackBuffer], D3D12_RESOURCE_STATE_RENDER_TARGET);
-	BackBufferState[CurrentBackBuffer] = D3D12_RESOURCE_STATE_RENDER_TARGET;
-	barriers.Flush(CommandList.Get());
+	barriers.Transition(Backend->GetBackBuffer(CurrentBackBuffer), nvrhi::ResourceStates::RenderTarget);
+	barriers.Flush(FrameList.Get());
 }
 
 CRenderView::CRenderView (const SRenderViewDesc& InDesc)
@@ -570,10 +433,10 @@ void CRenderView::RequestCapture (const std::filesystem::path& Path, bool bHdr)
 CRenderView* CRenderer::CreateView (const SRenderViewDesc& Desc)
 {
 	// Pass instances are cheap to create: CPipelineLibrary hands every instance after the first
-	// the already compiled programs, and the path tracer's state objects are shared.
+	// the already compiled programs, and the path tracer's ray-tracing pipelines are shared.
 	std::unique_ptr<CRenderView> view(new CRenderView(Desc));
 	view->PathTracer = std::make_unique<CPathTracer>();
-	view->PathTracer->Initialize(Rhi, Pipelines, *PathTracerPrograms);
+	view->PathTracer->Initialize(Rhi, Pipelines);
 	view->Denoiser = std::make_unique<CDenoiser>();
 	view->Denoiser->Initialize(Rhi, Pipelines);
 	view->Upscaler = CreateUpscaler(Profile.Upscaler);
@@ -585,7 +448,7 @@ CRenderView* CRenderer::CreateView (const SRenderViewDesc& Desc)
 	view->PostProcess = std::make_unique<CPostProcess>();
 	view->PostProcess->Initialize(Rhi, Pipelines);
 	view->RasterPreview = std::make_unique<CRasterPreview>();
-	view->RasterPreview->Initialize(Rhi, Pipelines);
+	view->RasterPreview->Initialize(Rhi, Backend->GetLiveObjects(), Pipelines);
 	view->SeenHistoryEpoch = HistoryEpoch;
 	Views.push_back(std::move(view));
 	return Views.back().get();
@@ -600,6 +463,8 @@ void CRenderer::ShutdownView (CRenderView& View)
 	View.Denoiser->Shutdown(Rhi);
 	View.PathTracer->Shutdown();
 	if (View.DisplayColor.IsValid()) { Rhi.Destroy(View.DisplayColor); }
+	Rhi.DeferRelease(View.OutputFramebuffer.Get());
+	View.OutputFramebuffer = nullptr;
 	if (View.Output.IsValid()) { Rhi.Destroy(View.Output); }
 	View.TextureId = 0u;
 }
@@ -635,27 +500,41 @@ void CRenderer::SetViewSize (CRenderView& View, uint32 Width, uint32 Height)
 	}
 	// The old texture may still be sampled by frames in flight - and by this frame's UI, if the
 	// id was handed out before the resize. Destroy is deferred to this frame's fence (BeginFrame
-	// ran before the UI), so neither the resource nor its descriptor slot is reused too early.
+	// ran before the UI), so neither the resource nor its descriptor slot is reused too early; so is
+	// the framebuffer over it, which a frame in flight may have drawn through.
+	Rhi.DeferRelease(View.OutputFramebuffer.Get());
+	View.OutputFramebuffer = nullptr;
 	if (View.Output.IsValid())
 	{
 		Rhi.Destroy(View.Output);
 	}
-	rhi::STextureDesc desc;
-	desc.Width = Width;
-	desc.Height = Height;
-	desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;   // display-encoded, sampled as is by the UI
-	desc.bSrv = true;
-	desc.bRtv = true;
-	desc.InitialState = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-	desc.Name = "ViewOutput";
-	View.Output = Rhi.CreateTexture(desc);
-	View.TextureId = Rhi.GetBindlessHeap().GetGpuHandle(View.Output.Srv).ptr;
+	View.Output = Rhi.CreateTexture(MakeViewOutputDesc(Width, Height));
+	// The final pass draws into it through a framebuffer of its own: nvrhi makes the RTV (d3d12-graphics.cpp:218-269).
+	View.OutputFramebuffer = Backend->GetDevice()->createFramebuffer(nvrhi::FramebufferDesc().addColorAttachment(View.Output.Texture));
+	if (!View.OutputFramebuffer)
+	{
+		throw std::runtime_error("nvrhi: a view's output framebuffer could not be created");
+	}
+	Backend->GetLiveObjects().Add(View.OutputFramebuffer.Get(), "framebuffer", "ViewOutput");
+	// The UI draws a texture by its ImGui id, its bindless slot + 1 (ui::CImGuiRenderer::ToTextureId), so that ImGui's
+	// invalid id 0 names no view.
+	View.TextureId = ui::CImGuiRenderer::ToTextureId(View.Output.Srv);
+}
+
+nvrhi::TextureDesc CRenderer::MakeViewOutputDesc (uint32 Width, uint32 Height)
+{
+	// A 2D texture of one mip, typed, so its SRV and the final pass's RTV are RGBA8_UNORM; the UI samples it as it is.
+	nvrhi::TextureDesc desc;
+	desc.setWidth(Width).setHeight(Height).setFormat(nvrhi::Format::RGBA8_UNORM).setIsRenderTarget(true)
+		.setInitialState(kViewOutputIdleState).setKeepInitialState(false).setDebugName("ViewOutput");
+	desc.isShaderResource = true;
+	return desc;
 }
 
 void CRenderer::UpdateResolution (CRenderView& View)
 {
-	uint32 displayW = BackBufferWidth;
-	uint32 displayH = BackBufferHeight;
+	uint32 displayW = GetBackBufferWidth();
+	uint32 displayH = GetBackBufferHeight();
 	if (View.GetTarget() == EViewTarget::Texture)
 	{
 		displayW = View.Output.Width;
@@ -686,13 +565,12 @@ void CRenderer::UpdateResolution (CRenderView& View)
 	{
 		Rhi.Destroy(View.DisplayColor);
 	}
-	rhi::STextureDesc desc;
-	desc.Width = View.DisplayWidth;
-	desc.Height = View.DisplayHeight;
-	desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-	desc.bUav = true;
-	desc.InitialState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-	desc.Name = "DisplayColor";
+	// The upscaler's output and the final pass's input: RGBA16_FLOAT with a UAV and an SRV slot, created in
+	// UnorderedAccess, where its first request starts.
+	nvrhi::TextureDesc desc;
+	desc.setWidth(View.DisplayWidth).setHeight(View.DisplayHeight).setFormat(nvrhi::Format::RGBA16_FLOAT).setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::UnorderedAccess).setKeepInitialState(false).setDebugName("DisplayColor");
+	desc.isShaderResource = true;
 	View.DisplayColor = Rhi.CreateTexture(desc);
 	View.bForceReset = true;
 }
@@ -776,7 +654,7 @@ void CRenderer::BuildFrameConstants (CRenderView& View, const SCameraView& Camer
 	if (Profile.Frame.bCollectRayCounters && (!CountersView || CountersView == &View))
 	{
 		Out.Flags |= gpu::FrameFlag_CountersEnabled;
-		Out.RayCounterBuffer = RayCounterUav;
+		Out.RayCounterBuffer = RayCounters.GetUav();
 	}
 	else
 	{
@@ -843,31 +721,40 @@ void CRenderer::PrepareScene ()
 		ResetAccumulation();
 	}
 
-	// Scene passes read no camera data: neutral frame constants only give b1 a valid buffer.
-	gpu::SFrameConstants sceneConstants = {};
-	sceneConstants.RayCounterBuffer = sceneConstants.BlueNoiseTexture = FRT_INVALID_INDEX;
+	// Scene passes read no camera data: neutral frame constants only give b1 a valid buffer (the struct
+	// CGlobalBindings::WriteNeutralConstants writes after open() too).
+	const gpu::SFrameConstants sceneConstants = rhi::CGlobalBindings::MakeNeutralFrameConstants();
 	CRenderContext context;
 	context.Device = &Rhi;
 	context.Pipelines = &Pipelines;
-	context.CommandList = CommandList.Get();
+	context.CommandList = FrameList.Get();
+	context.RootConstants = &RootConstants;
 	context.FrameNumber = FrameNumber;
-	context.FrameConstantsVa = Rhi.GetUploadRing().Push(sceneConstants).Gpu;
-	context.Frame = &sceneConstants;
-	context.BindCompute();
+	context.SetFrameConstants(sceneConstants);
+	// The TLAS the last Update built, or Tlas[0], created and never built, before the first (brief Q5): t0 of the scene
+	// dispatches' sets, which none of them reads. Update's TLAS build advances to the other one first, so a doubling
+	// there never replaces this one.
+	context.SceneTlas = Scene->GetTlas();
 	{
-		FRT_GPU_SCOPE(CommandList.Get(), "Scene_Update");
+		FRT_GPU_SCOPE(FrameList.Get(), "Scene_Update");
 		if (Scene->Update(context))
 		{
 			++SceneEpoch;
 		}
 	}
 
-	// Before any view traces: builds the state objects on first use and after a hot reload.
+	// Before any view traces: the path tracer's ray-tracing pipelines and their shader tables, Base, then SER where the
+	// device has it, built in the first frame a view traces and again after a hot reload of their library
+	// (CPipelineLibrary::GetShaderTable). Building records nothing on the frame list.
 	const bool bAnyTracing = std::any_of(Views.begin(), Views.end(),
 		[] (const std::unique_ptr<CRenderView>& v) { return v->GetRenderMode() == ERenderMode::Raytracing; });
 	if (CanTrace() && bAnyTracing)
 	{
-		PathTracerPrograms->Update(CommandList.Get());
+		Pipelines.GetShaderTable(PathTracerBase);
+		if (PathTracerSer != rhi::InvalidPipelineHandle)
+		{
+			Pipelines.GetShaderTable(PathTracerSer);
+		}
 	}
 }
 
@@ -902,7 +789,8 @@ void CRenderer::RenderView (CRenderView& View, const SCameraView& Camera)
 	CRenderContext context;
 	context.Device = &Rhi;
 	context.Pipelines = &Pipelines;
-	context.CommandList = CommandList.Get();
+	context.CommandList = FrameList.Get();
+	context.RootConstants = &RootConstants;
 	context.FrameNumber = FrameNumber;
 
 	// Progressive accumulation bookkeeping (reference mode).
@@ -922,10 +810,11 @@ void CRenderer::RenderView (CRenderView& View, const SCameraView& Camera)
 		View.FrameConstants.AccumulationIndex = View.AccumulationFrames;
 		View.AccumulatedSamples = (View.AccumulationFrames + 1u) * (std::max)(View.PathTracer->Settings.SamplesPerPixel, 1u);
 	}
-	context.FrameConstantsVa = Rhi.GetUploadRing().Push(View.FrameConstants).Gpu;
-	context.Frame = &View.FrameConstants;
-	context.SceneTlasVa = Scene->GetTlasAddress();
-	context.BindCompute();
+	context.SetFrameConstants(View.FrameConstants);
+	// t0: the TLAS this frame's PrepareScene built and returned home, bound by the view's compute sets, which ray tracing
+	// binds too, and by its graphics sets, each as a table descriptor at its data buffer's address
+	// (d3d12-raytracing.cpp:477-484).
+	context.SceneTlas = Scene->GetTlas();
 
 	const bool bResetHistory = View.bForceReset || !View.bHasPrevFrame || View.PrevMode != Profile.Frame.Mode || View.PrevRenderMode != View.GetRenderMode();
 	if (IsTracing(View))
@@ -965,6 +854,13 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	{
 		--View.AccumulationFrames; // hold the counter at the target
 	}
+	DumpTargets(*Capture, Context, View, {
+		{ "PathTracer.Diffuse", &targets.Diffuse }, { "PathTracer.Specular", &targets.Specular },
+		{ "PathTracer.NormalRoughness", &targets.NormalRoughness }, { "PathTracer.ViewZ", &targets.ViewZ },
+		{ "PathTracer.MotionVectors", &targets.MotionVectors }, { "PathTracer.DiffuseAlbedo", &targets.DiffuseAlbedo },
+		{ "PathTracer.SpecularAlbedo", &targets.SpecularAlbedo }, { "PathTracer.Emission", &targets.Emission },
+		{ "PathTracer.Composite", &targets.Composite }, { "PathTracer.Accumulation", &targets.Accumulation },
+		{ "PathTracer.Debug", &targets.Debug } });
 
 	rhi::SGpuTexture* hdr = &targets.Composite;
 	if (bReference)
@@ -983,12 +879,16 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 			inputs.MotionVectors = &targets.MotionVectors;
 			inputs.bResetHistory = bResetHistory;
 			View.Denoiser->Execute(Context, inputs);
+			DumpTargets(*Capture, Context, View, { { "Denoiser.DiffOutput", &View.Denoiser->GetDiffuseOutput() },
+				{ "Denoiser.SpecOutput", &View.Denoiser->GetSpecularOutput() },
+				{ "Denoiser.HistoryLength", View.Denoiser->GetHistoryLengthTexture() } });
 			View.PathTracer->Remodulate(Context, View.Denoiser->GetDiffuseOutput(), View.Denoiser->GetSpecularOutput(), targets.Composite);
 		}
 		else
 		{
 			View.PathTracer->Remodulate(Context, targets.Diffuse, targets.Specular, targets.Composite);
 		}
+		DumpTargets(*Capture, Context, View, { { "Remodulate.Composite", &targets.Composite } });
 	}
 
 	SUpscalerInputs up;
@@ -1008,6 +908,7 @@ void CRenderer::RecordRaytracing (CRenderView& View, CRenderContext& Context, bo
 	{
 		View.Upscaler->Execute(Context, up, View.DisplayColor);
 	}
+	DumpTargets(*Capture, Context, View, { { "Upscaler.DisplayColor", &View.DisplayColor } });
 	View.LastHdrForCapture = bReference ? &targets.Accumulation : &View.DisplayColor;
 
 	rhi::SGpuTexture* debug = View.PathTracer->Settings.DebugMode != gpu::PathDebug_None ? &targets.Debug : nullptr;
@@ -1022,7 +923,9 @@ void CRenderer::RecordRaster (CRenderView& View, CRenderContext& Context, bool b
 {
 	const float mipBias = View.Upscaler ? View.Upscaler->GetMipBias(View.RenderWidth, View.DisplayWidth) : 0.0f;
 	View.RasterPreview->Execute(Context, *Scene, mipBias);
-	Context.BindCompute();
+	DumpTargets(*Capture, Context, View, { { "Raster.Color", &View.RasterPreview->GetColor() },
+		{ "Raster.Motion", &View.RasterPreview->GetMotionVectors() }, { "Raster.ViewZ", &View.RasterPreview->GetViewZ() },
+		{ "Raster.AO", &View.RasterPreview->GetAmbientOcclusion() } });
 
 	SUpscalerInputs up;
 	up.Color = &View.RasterPreview->GetColor();
@@ -1033,6 +936,7 @@ void CRenderer::RecordRaster (CRenderView& View, CRenderContext& Context, bool b
 	up.bResetHistory = bResetHistory;
 	up.Exposure = View.PostProcess->GetLastExposure();
 	View.Upscaler->Execute(Context, up, View.DisplayColor);
+	DumpTargets(*Capture, Context, View, { { "Upscaler.DisplayColor", &View.DisplayColor } });
 	View.LastHdrForCapture = &View.DisplayColor;
 	RecordPost(View, Context, nullptr, bResetHistory);
 }
@@ -1040,28 +944,31 @@ void CRenderer::RecordRaster (CRenderView& View, CRenderContext& Context, bool b
 void CRenderer::RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGpuTexture* Debug, bool bResetExposure)
 {
 	const bool bBackBuffer = View.GetTarget() == EViewTarget::BackBuffer;
-	ID3D12Resource* target = bBackBuffer ? BackBuffers[CurrentBackBuffer].Get() : View.Output.Resource.Get();
-	const D3D12_CPU_DESCRIPTOR_HANDLE rtv = bBackBuffer
-		? Rhi.GetRtvHeap().GetCpuHandle(BackBufferRtv[CurrentBackBuffer] - 1u)
-		: Rhi.GetRtvHeap().GetCpuHandle(View.Output.Rtv);
+	rhi::SGpuTexture& target = bBackBuffer ? Backend->GetBackBuffer(CurrentBackBuffer) : View.Output;
+	// The current back buffer's framebuffer, never another one's, which DXGI may be presenting; or the view's own.
+	nvrhi::IFramebuffer* framebuffer = bBackBuffer ? Backend->GetBackBufferFramebuffer(CurrentBackBuffer)
+		: View.OutputFramebuffer.Get();
 	if (!bBackBuffer)
 	{
 		// The back buffer is already a render target (BeginRecording); the view's texture is
 		// shader-readable between frames, for the UI.
-		Context.Barriers.Transition(View.Output, D3D12_RESOURCE_STATE_RENDER_TARGET);
+		Context.Barriers.Transition(View.Output, nvrhi::ResourceStates::RenderTarget);
 		Context.FlushBarriers();
 	}
 
 	SPostProcessInputs post;
 	post.HdrColor = &View.DisplayColor;
-	post.OutputRtv = rtv;
-	post.OutputFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+	post.OutputFramebuffer = framebuffer;
+	post.OutputTexture = target.Texture.Get();
+	post.OutputFormat = nvrhi::Format::RGBA8_UNORM;
 	post.OutputWidth = View.DisplayWidth;
 	post.OutputHeight = View.DisplayHeight;
 	post.bResetExposure = bResetExposure && View.AccumulationFrames == 0u && !View.bHasPrevFrame;
 	post.DebugTexture = Debug;
 	post.bDebugIsLinear = true;
 	View.PostProcess->Execute(Context, post);
+	// The view's output is the render target here, as the captures below copy it; each copy's round trip leaves it so.
+	DumpTargets(*Capture, Context, View, { { "Post.ViewOutput", &target } });
 
 	// Captures see exactly what the view shows, without the UI.
 	if (!View.CaptureRequests.empty())
@@ -1070,12 +977,12 @@ void CRenderer::RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGp
 		{
 			std::filesystem::path png = request.Path;
 			png.replace_extension(".png");
-			Capture->Record(CommandList.Get(), target, D3D12_RESOURCE_STATE_RENDER_TARGET, png);
+			Capture->Record(Context.CommandList, Context.Barriers, target, png);
 			if (request.bHdr && View.LastHdrForCapture)
 			{
 				std::filesystem::path pfm = request.Path;
 				pfm.replace_extension(".pfm");
-				Capture->Record(CommandList.Get(), View.LastHdrForCapture->Resource.Get(), View.LastHdrForCapture->State, pfm);
+				Capture->Record(Context.CommandList, Context.Barriers, *View.LastHdrForCapture, pfm);
 			}
 		}
 		View.CaptureRequests.clear();
@@ -1087,64 +994,105 @@ void CRenderer::RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGp
 	}
 	else
 	{
-		Context.Barriers.Transition(View.Output, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+		Context.Barriers.Transition(View.Output, kViewOutputIdleState);
 		Context.FlushBarriers();
 	}
 }
 
 void CRenderer::BeginUiPass ()
 {
-	const D3D12_CPU_DESCRIPTOR_HANDLE rtv = Rhi.GetRtvHeap().GetCpuHandle(BackBufferRtv[CurrentBackBuffer] - 1u);
+	rhi::SGpuTexture& backBuffer = Backend->GetBackBuffer(CurrentBackBuffer);
 	if (!bBackBufferDrawn)
 	{
-		// Nothing was rendered behind the UI (editor: every view is a texture).
-		const float clear[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-		CommandList->ClearRenderTargetView(rtv, clear, 0u, nullptr);
+		// Nothing was rendered behind the UI (editor: every view is a texture). nvrhi clears a render target through
+		// its RTV (d3d12-texture.cpp:1096-1113) and, with automatic barriers off, requests nothing: the back buffer is a
+		// render target since BeginRecording. A swap chain's buffer has no optimized clear value to differ from.
+		FrameList->clearTextureFloat(backBuffer.Texture, nvrhi::AllSubresources, nvrhi::Color(0.0f, 0.0f, 0.0f, 1.0f));
 	}
-	CommandList->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-	const D3D12_VIEWPORT viewport = { 0.0f, 0.0f, static_cast<float>(BackBufferWidth), static_cast<float>(BackBufferHeight), 0.0f, 1.0f };
-	const D3D12_RECT scissor = { 0, 0, static_cast<LONG>(BackBufferWidth), static_cast<LONG>(BackBufferHeight) };
-	CommandList->RSSetViewports(1, &viewport);
-	CommandList->RSSetScissorRects(1, &scissor);
-	ID3D12DescriptorHeap* heaps[] = { Rhi.GetBindlessHeap().GetHeap() };
-	CommandList->SetDescriptorHeaps(1, heaps);
+	// The UI draws after this, through RenderUi, as its draw data exists only after ImGui::Render() inside
+	// CImGuiLayer::Render (brief N15), with nvrhi's state sets into the back buffer's framebuffer: nothing is bound
+	// here.
+}
+
+void CRenderer::InitUi ()
+{
+	frt_assert(!UiRenderer);
+	UiRenderer = std::make_unique<ui::CImGuiRenderer>();
+	// The back buffers' format (the backend's wraps), as RecordPost names the final pass's.
+	UiRenderer->Init(Rhi, Pipelines, nvrhi::Format::RGBA8_UNORM);
+}
+
+void CRenderer::RenderUi (ImDrawData& DrawData)
+{
+	frt_assert(bCommandListRecording);
+	if (!UiRenderer)
+	{
+		return;
+	}
+	// The renderer keeps no context for the frame, so the UI gets one as each view does (RenderView): the frame list,
+	// its b0 shadows, and the scene's TLAS for t0 of the global graphics set, which GetGlobalSet requires; it is the
+	// TLAS the views of this frame bound, so their set serves the UI too. PrepareScene has run (b1 and both b2 were
+	// written after open()), so a frame without views (the project manager's) draws the same way.
+	CRenderContext context;
+	context.Device = &Rhi;
+	context.Pipelines = &Pipelines;
+	context.CommandList = FrameList.Get();
+	context.RootConstants = &RootConstants;
+	context.FrameNumber = FrameNumber;
+	context.SceneTlas = Scene->GetTlas();
+	// The current back buffer's framebuffer, never one kept from an earlier frame: a resize releases them (N8).
+	UiRenderer->Render(context, Backend->GetBackBufferFramebuffer(CurrentBackBuffer), DrawData);
+}
+
+void CRenderer::ShutdownUi ()
+{
+	if (!UiRenderer)
+	{
+		return;
+	}
+	// The engine has flushed (FlushCommandQueue set the releases' fence to FenceValue + 1): the destructor's flush
+	// signals and retires it, CPipelineLibrary::Shutdown defers the program, and CDevice::Shutdown retires the rest.
+	UiRenderer->Shutdown();
+	UiRenderer.reset();
 }
 
 void CRenderer::EndFrame ()
 {
+	rhi::SGpuTexture& backBuffer = Backend->GetBackBuffer(CurrentBackBuffer);
+	// Each after-UI capture's round trip flushes the batch on its own, so the transition to Present below is a flush of
+	// its own as well: in one flush, the back buffer's two barriers would share a ResourceBarrier call, which the debug
+	// layer warns about (WARNING #1008).
+	rhi::CBarrierBatch barriers;
 	for (const std::filesystem::path& path : BackBufferCaptures)
 	{
 		std::filesystem::path png = path;
 		png.replace_extension(".png");
-		Capture->Record(CommandList.Get(), BackBuffers[CurrentBackBuffer].Get(), BackBufferState[CurrentBackBuffer], png);
+		Capture->Record(FrameList.Get(), barriers, backBuffer, png);
 	}
 	BackBufferCaptures.clear();
 
-	rhi::CBarrierBatch barriers;
-	barriers.Transition(BackBuffers[CurrentBackBuffer].Get(), BackBufferState[CurrentBackBuffer], D3D12_RESOURCE_STATE_PRESENT);
-	BackBufferState[CurrentBackBuffer] = D3D12_RESOURCE_STATE_PRESENT;
-	barriers.Flush(CommandList.Get());
+	// D3D12's PRESENT, which is COMMON, in nvrhi's terms: Common, never nvrhi's Present (another bit, which nvrhi
+	// would emit as PRESENT all the same but which the engine state would hold in another value).
+	barriers.Transition(backBuffer, nvrhi::ResourceStates::Common);
+	barriers.Flush(FrameList.Get());
 
-	GpuProfiler.ResolveFrame(CommandList.Get());
-	RayCounters.ResolveFrame(CommandList.Get());
+	// Records nothing: each scope's end resolved its pair of timestamps already. It checks that every scope was ended.
+	GpuProfiler.EndFrame();
+	RayCounters.ResolveFrame(FrameList.Get());
 
-	THROW_IF_FAILED(CommandList->Close());
+	// close() records no barrier before the D3D12 Close: every flush committed what it replayed into
+	// nvrhi's tracker, and no resource the list tracked keeps an initial state for close() to restore
+	// (keepInitialState is false on every one). executeCommandList submits the list, then signals nvrhi's
+	// own fence on the queue, which tells it when the pooled list and allocator are free again.
+	FrameList->close();
 	bCommandListRecording = false;
-	ID3D12CommandList* lists[] = { CommandList.Get() };
-	CommandQueue->ExecuteCommandLists(1, lists);
+	Backend->GetDevice()->executeCommandList(FrameList.Get());
 
-	BOOL bFullscreen = FALSE;
-	SwapChain->GetFullscreenState(&bFullscreen, nullptr);
-	const bool bTear = !bVSyncEnabled && bTearingSupported && !bFullscreen;
-	const HRESULT hr = SwapChain->Present(bVSyncEnabled ? 1u : 0u, bTear ? DXGI_PRESENT_ALLOW_TEARING : 0u);
-	if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
-	{
-		ReportDeviceRemoved(Device.Get());
-		THROW_IF_FAILED(hr);
-	}
+	// A removed device: DRED's report, then an exception (from the backend).
+	Backend->Present(bVSyncEnabled);
 
 	++FenceValue;
-	CommandQueue->Signal(Fence.Get(), FenceValue);
+	Backend->Signal(FenceValue);
 	Frames[FrameSlot].FenceValue = FenceValue;
 	++FrameNumber;
 
@@ -1181,26 +1129,10 @@ bool CRenderer::HasPendingCaptures () const
 	return !BackBufferCaptures.empty() || (Capture && Capture->HasPending());
 }
 
-void CRenderer::AllocateImGuiDescriptor (D3D12_CPU_DESCRIPTOR_HANDLE* OutCpu, D3D12_GPU_DESCRIPTOR_HANDLE* OutGpu)
-{
-	const uint32 index = Rhi.GetBindlessHeap().AllocatePersistent();
-	if (OutCpu) { *OutCpu = Rhi.GetBindlessHeap().GetCpuHandle(index); }
-	if (OutGpu) { *OutGpu = Rhi.GetBindlessHeap().GetGpuHandle(index); }
-}
-
-void CRenderer::FreeImGuiDescriptor (D3D12_CPU_DESCRIPTOR_HANDLE Cpu, D3D12_GPU_DESCRIPTOR_HANDLE Gpu)
-{
-	(void)Cpu;
-	const D3D12_GPU_DESCRIPTOR_HANDLE start = Rhi.GetBindlessHeap().GetGpuHandle(0u);
-	const UINT increment = Device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-	const uint32 index = static_cast<uint32>((Gpu.ptr - start.ptr) / increment);
-	Rhi.DeferFreeDescriptor(index);
-}
-
 void CRenderer::DrawRendererUi (CRenderView& Inspected)
 {
 	const rhi::SDeviceCaps& caps = Rhi.GetCaps();
-	ImGui::Text("SM %s  DXR %d.%d  SER %s", ShaderModelName(caps.HighestShaderModel),
+	ImGui::Text("SM %s  DXR %d.%d  SER %s", rhi::ShaderModelName(caps.HighestShaderModel),
 		caps.RaytracingTier / 10, caps.RaytracingTier % 10,
 		Inspected.PathTracer->IsSerActive() ? (caps.bSerActuallyReorders ? "active" : "active (no-op on this GPU)") : "off");
 	ImGui::Text("%s: render %ux%u -> display %ux%u", Inspected.GetName().CStr(), Inspected.RenderWidth, Inspected.RenderHeight, Inspected.DisplayWidth, Inspected.DisplayHeight);
@@ -1277,7 +1209,7 @@ void CRenderer::DrawRendererUi (CRenderView& Inspected)
 		ImGui::Text("Materials %u  lights %u  emissive triangles %u", s.Materials, s.AnalyticLights, s.EmissiveTriangles);
 		ImGui::Text("BLAS %.1f MB (%u compacted)", s.BlasBytes / (1024.0 * 1024.0), s.BlasCompacted);
 		ImGui::Text("Textures %u resident (%.1f MB), %u streaming", s.TexturesResident, s.TextureBytes / (1024.0 * 1024.0), s.TexturesPending);
-		ImGui::Text("Bindless descriptors %u / %u", Rhi.GetBindlessHeap().GetPersistentInUse(), Rhi.GetBindlessHeap().GetPersistentCapacity());
+		ImGui::Text("Bindless descriptors %u / %u", Rhi.GetBindless().GetInUse(), Rhi.GetBindless().GetCapacity());
 	}
 	const std::vector<FString>& errors = Pipelines.GetErrors();
 	if (!errors.empty() && ImGui::CollapsingHeader("Shader errors", ImGuiTreeNodeFlags_DefaultOpen))

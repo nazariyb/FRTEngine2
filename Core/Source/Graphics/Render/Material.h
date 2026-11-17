@@ -2,8 +2,6 @@
 
 #include <filesystem>
 
-#include <d3d12.h>
-
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Enum.h"
@@ -25,6 +23,27 @@ enum class EAlphaMode : uint8
 	Opaque = 0,
 	Mask,      // alpha test against AlphaCutoff
 	Blend,     // stochastic transparency in the path tracer, alpha blending in raster preview
+};
+
+// The raster state a material asks for. Material files spell the values as words
+// (Serializers/MaterialSerialize.cpp); no pipeline reads them yet.
+enum class ECullMode : uint8
+{
+	None = 0,
+	Front,
+	Back,
+};
+
+enum class ECompareFunc : uint8
+{
+	Never = 0,
+	Less,
+	Equal,
+	LessEqual,
+	Greater,
+	NotEqual,   // only a legacy (v1) file can say it; the YAML format writes it as less
+	GreaterEqual,
+	Always,
 };
 
 /**
@@ -83,8 +102,8 @@ struct FRT_CORE_API SMaterial
 	// Incremented on every (re)load so the GPU scene can tell when to refresh this material.
 	uint32 Version = 1u;
 
-	D3D12_CULL_MODE CullMode = D3D12_CULL_MODE_NONE;
-	D3D12_COMPARISON_FUNC DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+	ECullMode CullMode = ECullMode::None;
+	ECompareFunc DepthFunc = ECompareFunc::Less;
 	bool bDepthEnable = true;
 	bool bDepthWrite = true;
 	bool bAlphaBlend = false;

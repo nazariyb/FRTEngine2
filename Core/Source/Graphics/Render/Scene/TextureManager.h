@@ -69,7 +69,7 @@ public:
 
 	// Uploads finished textures. Returns true if any texture became resident this frame
 	// (materials referencing it need refreshing and progressive accumulation must restart).
-	bool Update (ID3D12GraphicsCommandList* CommandList, uint64 UploadBudgetBytes = 96ull * 1024ull * 1024ull);
+	bool Update (nvrhi::ICommandList* CommandList, uint64 UploadBudgetBytes = 96ull * 1024ull * 1024ull);
 
 	void SetDeterministic (bool bInDeterministic) { bDeterministic = bInDeterministic; }
 

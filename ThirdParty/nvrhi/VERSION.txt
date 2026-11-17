@@ -1,0 +1,71 @@
+NVRHI from https://github.com/NVIDIA-RTX/NVRHI, main at bf0bbd9b666a7297492beb1999a4ddc0dfded143
+(2026-10-28, "Merge branch 'fix-d3d12-virtual-as-flags' into 'main'"). MIT licence (LICENSE.txt).
+
+Vendored: include/, src/ (every backend's sources; the build compiles common, validation, d3d12 and
+vulkan), tools/nvrhi.natvis, LICENSE.txt, ThirdPartyLicenses.txt, README.md. Left out: CMake files,
+tests/, doc/, .github/.
+
+Built by Premake/Projects/thirdparty.lua (project "nvrhi"): a DLL in Debug and Development, a static
+library in Release, like every other library here. Built without NVAPI, Aftermath, RTXMU and the
+preview-SDK DXR cluster path (NVRHI_D3D12_WITH_NVAPI=0, NVRHI_WITH_AFTERMATH=0,
+NVRHI_D3D12_WITH_DXRCLUSTER=0).
+
+Local changes (FRT: marks every change to nvrhi's own sources, so a grep for it finds each one; the
+compat shim below is a file added beside those sources and has no marker):
+- compat/directx/d3d12.h: nvrhi includes <directx/d3d12.h> (the DirectX-Headers layout); the shim
+  includes <d3d12.h>, which resolves to the vendored D3D12 Agility SDK headers because their
+  directory comes first in the include path.
+- src/d3d12/d3d12-constants.cpp: three #if NVRHI_D3D12_WITH_COOP_VECTOR_COMMON guards marked FRT:
+  around D3D12_BARRIER_SYNC_CONVERT_LINEAR_ALGEBRA_MATRIX, a sync bit that only the preview Agility
+  SDK headers declare; upstream uses it outside its cooperative-vector guard, so nvrhi main did not
+  compile against the retail 1.619 headers. On every update, build against the retail headers first
+  and carry the guards over unless upstream fixed it.
+- BLAS compaction without RTXMU (nvrhi port, wave 0 lane W0c; marked "FRT: BLAS compaction without
+  RTXMU"). include/nvrhi/nvrhi.h: rt::AccelStructCompactedSizeOutput {buffer, offset};
+  rt::AccelStructDesc::compactedSize, which sizes a BLAS's data buffer instead of the prebuild info
+  (a TLAS ignores it); a trailing optional compactedSize parameter on
+  ICommandList::buildBottomLevelAccelStruct; a new ICommandList::compactAccelStruct(destination,
+  source). src/d3d12/d3d12-raytracing.cpp: the build passes one COMPACTED_SIZE postbuild description
+  to the same BuildRaytracingAccelerationStructure call (and to the NVAPI variant, compiled out here),
+  requiring UnorderedAccess on the buffer with automatic barriers; it refuses a BLAS created with
+  compactedSize, which the build would overrun, even without validation; compactAccelStruct copies
+  with COPY_MODE_COMPACT; createAccelStruct honours compactedSize; with RTXMU, the output is reported
+  and the BLAS built without it, and compactAccelStruct is reported. src/validation: both are
+  forwarded and checked (a buffer with canHaveUAVs, 8 bytes at an 8-aligned offset, checked without a
+  sum that can wrap; AllowCompaction at creation and in the call; no build into a compaction
+  destination; no TLAS with compactedSize; compactAccelStruct wants a source built with
+  AllowCompaction, which the wrapper now records, and D3D12), and the destination is marked built so
+  that buildTopLevelAccelStruct accepts it. src/vulkan: createAccelStruct honours compactedSize; the
+  output is reported and the BLAS built without it, and compactAccelStruct is reported, until the
+  Vulkan port adds vkCmdWriteAccelerationStructuresPropertiesKHR and a COMPACT copy. src/d3d11:
+  NotSupported stubs, so the vendored sources still compile.
+- UTF-8 debug names (marked "FRT: UTF-8 debug names"): src/d3d12/d3d12-backend.h and
+  d3d12-device.cpp add utf8ToWide (MultiByteToWideChar(CP_UTF8)), used where the D3D12 backend
+  widened a name byte by byte: buffers (d3d12-buffer.cpp), textures and the sampler-feedback texture
+  (d3d12-texture.cpp), heaps (d3d12-device.cpp). Ray-tracing export names are still widened byte by
+  byte: they are HLSL identifiers, not debug names.
+- Permanent buffer state (marked "FRT: permanent buffer state"): src/common/state-tracking.cpp
+  setPermanentBufferState sets permanentTransition on the buffer's tracking, as
+  setPermanentTextureState does, so close() no longer moves a buffer made permanent in that command
+  list back to its initial state.
+- Command list HRESULTs (nvrhi port, wave W2's checkpoint 0; marked "FRT: command list HRESULTs"):
+  src/d3d12/d3d12-commandlist.cpp reports a failed HRESULT of CreateCommandAllocator and
+  CreateCommandList (createInternalCommandList), of the allocator's and the list's Reset (open) and of
+  Close (close) through the device's message callback, as an error naming the call and the HRESULT in
+  hex ("ID3D12GraphicsCommandList::Close call failed, HRESULT = 0x80004005"). Nothing else changes:
+  a call that succeeds reports nothing, and after a failure the code goes on as before, with no
+  early return and no exception.
+- Ray-tracing pipeline release (nvrhi port, wave W7's checkpoint 0; marked "FRT: ray-tracing
+  pipeline release"): src/d3d12/d3d12-raytracing.cpp createRayTracingPipeline holds the object it
+  creates in a RefCountPtr from its new and returns that handle, so each of its six failure returns
+  (the two around the HLSL extension slot, CreateStateObject, the pipeline info interface, a shader's
+  and a hit group's identifier) releases the object, with the copy of the description it holds (the
+  binding layouts, the shader library entries) and its global root signature (the layouts again),
+  where it leaked them before. The success path keeps every reference count: the handle returned
+  holds the object's one reference, as Create gave it before.
+
+Upstream pull request drafts for the guards, compaction, UTF-8 names, setPermanentBufferState, the
+command list HRESULTs and the ray-tracing pipeline release are kept outside the repository, in
+Local/Design/RHI/Port/UpstreamPRs. Tools/NvrhiSpike checks every patch on the GPU (PatchChecks.cpp,
+CompactionCheck.cpp, CommandListResultCheck.cpp, RayTracingPipelineCheck.cpp, and VulkanBackend.cpp
+for compactedSize on Vulkan): run it after any change here.

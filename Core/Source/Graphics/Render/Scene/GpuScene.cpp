@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 
 #include "Graphics/Model.h"
 #include "Graphics/Render/Material.h"
@@ -174,12 +175,91 @@ bool IsMaterialNonOpaque (const SMaterial* Material)
 {
 	return Material && Material->AlphaMode != EAlphaMode::Opaque;
 }
+
+// Every BLAS's flags (brief 4.6), in its description and so in its build call, which passes the description's: the
+// fastest traversal, and compaction, which the build's compacted-size output and compactAccelStruct want in the
+// description and in the call (validation-commandlist.cpp:1404-1410). Never with AllowUpdate, which nvrhi's validation
+// layer refuses beside it (validation-device.cpp:1973-1981).
+const nvrhi::rt::AccelStructBuildFlags kBlasBuildFlags =
+	nvrhi::rt::AccelStructBuildFlags::PreferFastTrace | nvrhi::rt::AccelStructBuildFlags::AllowCompaction;
+
+// The TLAS's flags (brief 4.6), in its description and so in its build call, which passes the description's: the
+// fastest traversal, as the native build had. Never AllowCompaction, which nvrhi's validation layer refuses on a TLAS
+// (validation-device.cpp:1963-1972), nor AllowEmptyInstances, which creation would pass to D3D12's prebuild as another
+// flag (d3d12-raytracing.cpp:743) where builds strip it (2647).
+const nvrhi::rt::AccelStructBuildFlags kTlasBuildFlags = nvrhi::rt::AccelStructBuildFlags::PreferFastTrace;
+
+// The instances each TLAS holds from Initialize (brief Q5, 4.6); one that a frame outgrows doubles (BuildTlas).
+constexpr size_t kTlasInitialInstances = 256u;
+
+// A TLAS of MaxInstances instances, named "Tlas" as the engine buffer was. nvrhi sizes its data buffer from the
+// prebuild of that many instances (d3d12-raytracing.cpp:736-745, 882-913), and each build checks the prebuild of its own
+// instances against it (2669-2678).
+nvrhi::rt::AccelStructDesc MakeTlasDesc (size_t MaxInstances)
+{
+	nvrhi::rt::AccelStructDesc desc;
+	desc.setTopLevelMaxInstances(MaxInstances).setBuildFlags(kTlasBuildFlags).setDebugName("Tlas");
+	return desc;
+}
+
+// A bake's target (brief 4.7), a 2D texture of one mip unless the caller says otherwise: written by its bake through a
+// UAV slot per mip, read through an SRV slot over every mip, and created in Common, where frame 1's first request of
+// each starts (nvrhi's default initial state is Unknown). The name is the one the debug layer, PIX and the guard show.
+nvrhi::TextureDesc MakeBakeTargetDesc (uint32 Width, uint32 Height, nvrhi::Format Format, const char* Name)
+{
+	nvrhi::TextureDesc desc;
+	desc.setWidth(Width).setHeight(Height).setFormat(Format).setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false).setDebugName(Name);
+	desc.isShaderResource = true;
+	return desc;
+}
+
+#if FRT_ASSERTIONS_ENABLED
+// Whether a BLAS build's geometries equal the ones its stored description keeps in every field but the two buffers,
+// which nvrhi nulls in that copy (d3d12-raytracing.cpp:916-937). Every build takes its size check and its scratch from a
+// prebuild of the copy (2480-2498), so a field that differed would size them for another BLAS.
+bool SameGeometriesButBuffers (const std::vector<nvrhi::rt::GeometryDesc>& Stored,
+	const std::vector<nvrhi::rt::GeometryDesc>& Built)
+{
+	if (Stored.size() != Built.size())
+	{
+		return false;
+	}
+	for (size_t i = 0; i < Stored.size(); ++i)
+	{
+		const nvrhi::rt::GeometryDesc& stored = Stored[i];
+		const nvrhi::rt::GeometryDesc& built = Built[i];
+		// The engine builds triangles only: the union's other members alias the same bytes.
+		if (stored.geometryType != nvrhi::rt::GeometryType::Triangles
+			|| built.geometryType != nvrhi::rt::GeometryType::Triangles
+			|| stored.flags != built.flags || stored.useTransform != built.useTransform
+			|| std::memcmp(&stored.transform, &built.transform, sizeof(stored.transform)) != 0)
+		{
+			return false;
+		}
+		const nvrhi::rt::GeometryTriangles& a = stored.geometryData.triangles;
+		const nvrhi::rt::GeometryTriangles& b = built.geometryData.triangles;
+		if (a.indexFormat != b.indexFormat || a.vertexFormat != b.vertexFormat || a.indexOffset != b.indexOffset
+			|| a.vertexOffset != b.vertexOffset || a.indexCount != b.indexCount || a.vertexCount != b.vertexCount
+			|| a.vertexStride != b.vertexStride || a.opacityMicromap != b.opacityMicromap
+			|| a.ommIndexBuffer != b.ommIndexBuffer || a.ommIndexBufferOffset != b.ommIndexBufferOffset
+			|| a.ommIndexFormat != b.ommIndexFormat || a.pOmmUsageCounts != b.pOmmUsageCounts
+			|| a.numOmmUsageCounts != b.numOmmUsageCounts)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+#endif
 }
 
 
-void CGpuScene::Initialize (rhi::CDevice& InDevice, rhi::CPipelineLibrary& InPipelines, jobs::CWorkerPool& WorkerPool)
+void CGpuScene::Initialize (rhi::CDevice& InDevice, rhi::CLiveNvrhiObjects& InLiveObjects, rhi::CPipelineLibrary& InPipelines,
+	jobs::CWorkerPool& WorkerPool)
 {
 	Device = &InDevice;
+	LiveObjects = &InLiveObjects;
 	Pipelines = &InPipelines;
 	Textures.Initialize(InDevice, WorkerPool);
 
@@ -189,50 +269,27 @@ void CGpuScene::Initialize (rhi::CDevice& InDevice, rhi::CPipelineLibrary& InPip
 	SkyPrefilterPipeline = Pipelines->CreateCompute("SkyPrefilter", MakeShaderDesc("Scene/SkyBake.hlsl", "PrefilterSpecular", "cs_6_6"));
 	SkyIrradiancePipeline = Pipelines->CreateCompute("SkyIrradiance", MakeShaderDesc("Scene/SkyBake.hlsl", "ConvolveIrradiance", "cs_6_6"));
 
-	rhi::STextureDesc env;
-	env.Width = SkyEnvironmentSize;
-	env.Height = SkyEnvironmentSize;
-	env.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-	env.bUav = true;
-	env.Name = "SkyEnvironment";
-	SkyEnvironment = Device->CreateTexture(env);
-
-	rhi::STextureDesc pyramid;
-	pyramid.Width = SkyEnvironmentSize;
-	pyramid.Height = SkyEnvironmentSize;
-	pyramid.MipLevels = static_cast<uint16>(rhi::ComputeMipCount(SkyEnvironmentSize, SkyEnvironmentSize));
-	pyramid.Format = DXGI_FORMAT_R32_FLOAT;
-	pyramid.bUav = true;
-	pyramid.Name = "SkyLuminancePyramid";
-	SkyPyramid = Device->CreateTexture(pyramid);
-
-	rhi::STextureDesc lut;
-	lut.Width = 32u;
-	lut.Height = 32u;
-	lut.Format = DXGI_FORMAT_R16G16_FLOAT;
-	lut.bUav = true;
-	lut.Name = "GgxEnergyLut";
-	EnergyLut = Device->CreateTexture(lut);
+	SkyEnvironment = Device->CreateTexture(MakeBakeTargetDesc(SkyEnvironmentSize, SkyEnvironmentSize,
+		nvrhi::Format::RGBA16_FLOAT, "SkyEnvironment"));
+	// A UAV slot per mip: BakeSky builds each mip from the one before it.
+	SkyPyramid = Device->CreateTexture(MakeBakeTargetDesc(SkyEnvironmentSize, SkyEnvironmentSize, nvrhi::Format::R32_FLOAT,
+		"SkyLuminancePyramid").setMipLevels(rhi::ComputeMipCount(SkyEnvironmentSize, SkyEnvironmentSize)));
+	EnergyLut = Device->CreateTexture(MakeBakeTargetDesc(32u, 32u, nvrhi::Format::RG16_FLOAT, "GgxEnergyLut"));
 
 	// Image-based lighting for the raster preview: one prefiltered slice per roughness step,
 	// in a 3D texture so that trilinear filtering also interpolates between roughness levels.
-	rhi::STextureDesc prefiltered;
-	prefiltered.Width = SkyPrefilterSize;
-	prefiltered.Height = SkyPrefilterSize;
-	prefiltered.DepthOrArraySize = static_cast<uint16>(SkyPrefilterSlices);
-	prefiltered.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-	prefiltered.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-	prefiltered.bUav = true;
-	prefiltered.Name = "SkyPrefiltered";
-	SkyPrefiltered = Device->CreateTexture(prefiltered);
+	SkyPrefiltered = Device->CreateTexture(MakeBakeTargetDesc(SkyPrefilterSize, SkyPrefilterSize,
+		nvrhi::Format::RGBA16_FLOAT, "SkyPrefiltered").setDimension(nvrhi::TextureDimension::Texture3D)
+		.setDepth(SkyPrefilterSlices));
+	SkyIrradiance = Device->CreateTexture(MakeBakeTargetDesc(SkyIrradianceSize, SkyIrradianceSize,
+		nvrhi::Format::RGBA16_FLOAT, "SkyIrradiance"));
 
-	rhi::STextureDesc irradiance;
-	irradiance.Width = SkyIrradianceSize;
-	irradiance.Height = SkyIrradianceSize;
-	irradiance.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-	irradiance.bUav = true;
-	irradiance.Name = "SkyIrradiance";
-	SkyIrradiance = Device->CreateTexture(irradiance);
+	// Both TLAS objects from the start (brief Q5, 4.6), so that GetTlas never returns null; each Update builds the next.
+	for (nvrhi::rt::AccelStructHandle& tlas : Tlas)
+	{
+		tlas = CreateAccelStruct(MakeTlasDesc(kTlasInitialInstances));
+		frt_assert(tlas->getDesc().buildFlags == kTlasBuildFlags);
+	}
 }
 
 void CGpuScene::Shutdown ()
@@ -246,16 +303,24 @@ void CGpuScene::Shutdown ()
 		Device->Destroy(entry.RtVertices);
 		Device->Destroy(entry.RasterVertices);
 		Device->Destroy(entry.Indices);
-		Device->Destroy(entry.Blas);
+		// Through the fence-keyed queue, as every object the engine drops (N8).
+		Device->DeferRelease(entry.Blas.Get());
+		entry.Blas = nullptr;
 		Device->Destroy(entry.CompactedSizeQuery);
 		Device->Destroy(entry.CompactedSizeReadback);
 	}
 	Models.clear();
 	for (rhi::SGpuBuffer* buffer : { &MaterialBuffer, &GeometryBuffer, &InstanceBuffer, &LightBuffer, &EmissiveBuffer,
-		&AliasBuffer, &PortalBuffer, &TlasScratch, &BlasScratch, &Tlas[0], &Tlas[1] })
+		&AliasBuffer, &PortalBuffer })
 	{
 		Device->Destroy(*buffer);
 	}
+	for (nvrhi::rt::AccelStructHandle& tlas : Tlas)
+	{
+		Device->DeferRelease(tlas.Get());
+		tlas = nullptr;
+	}
+	TlasInstances.clear();
 	Device->Destroy(SkyEnvironment);
 	Device->Destroy(SkyPyramid);
 	Device->Destroy(EnergyLut);
@@ -263,6 +328,21 @@ void CGpuScene::Shutdown ()
 	Device->Destroy(SkyIrradiance);
 	Textures.Shutdown();
 	Device = nullptr;
+	LiveObjects = nullptr;
+}
+
+nvrhi::rt::AccelStructHandle CGpuScene::CreateAccelStruct (const nvrhi::rt::AccelStructDesc& Desc)
+{
+	nvrhi::rt::AccelStructHandle accelStruct = Device->GetNvrhi()->createAccelStruct(Desc);
+	if (!accelStruct)
+	{
+		// nvrhi has logged why, as "[nvrhi] error: ...": its validation layer returns no structure for a description it
+		// refuses (validation-device.cpp:1958-1990).
+		throw std::runtime_error("nvrhi: an acceleration structure could not be created");
+	}
+	// Its data buffer's destructor uses device state (d3d12-buffer.cpp:46-60): no structure may outlive nvrhi's device.
+	LiveObjects->Add(accelStruct.Get(), "acceleration structure", FStringView(Desc.debugName.c_str(), Desc.debugName.size()));
+	return accelStruct;
 }
 
 void CGpuScene::BeginFrame ()
@@ -315,21 +395,19 @@ void CGpuScene::UploadTable (
 		{
 			capacity *= 2u;
 		}
-		rhi::SBufferDesc desc;
-		desc.Size = capacity;
-		desc.Stride = Stride;
-		desc.SrvKind = rhi::EBufferViewKind::Structured;
-		desc.Name = Name;
-		Buffer = Device->CreateBuffer(desc);
+		// A structured SRV over the table, in Common as nvrhi creates every buffer of the default heap.
+		Buffer = Device->CreateBuffer(nvrhi::BufferDesc().setByteSize(capacity).setStructStride(Stride)
+			.setDebugName(FString(Name).CStr()), rhi::SBufferViews{ .Srv = rhi::EBufferViewKind::Structured });
 	}
+	// Read by every stage: D3D12's NON_PIXEL_SHADER_RESOURCE | PIXEL_SHADER_RESOURCE, bit for bit.
 	if (Size > 0u)
 	{
-		Device->UploadBuffer(Context.CommandList, Buffer, Data, Size, 0u, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+		Device->UploadBuffer(Context.CommandList, Buffer, Data, Size, 0u, nvrhi::ResourceStates::ShaderResource);
 	}
 	else
 	{
 		rhi::CBarrierBatch barriers;
-		barriers.Transition(Buffer, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+		barriers.Transition(Buffer, nvrhi::ResourceStates::ShaderResource);
 		barriers.Flush(Context.CommandList);
 	}
 }
@@ -348,7 +426,7 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 	}
 
 	const bool bGeometryStale = entry.ModelIdentity != Model.Identity.Value || entry.GeometryVersion != Model.GeometryVersion || !entry.RtVertices.IsValid();
-	if (!bGeometryStale && entry.OpacitySignature == opacity && entry.Blas.IsValid())
+	if (!bGeometryStale && entry.OpacitySignature == opacity && entry.Blas != nullptr)
 	{
 		return entry;
 	}
@@ -435,30 +513,30 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 			}
 		}
 
-		const D3D12_RESOURCE_STATES readState =
-			D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+		// Each buffer in Common, as nvrhi creates every buffer of the default heap, with the usage flags nvrhi's D3D12
+		// backend ignores (d3d12-buffer.cpp:62-135) and its validation layer and Vulkan read: the BLAS build's inputs
+		// (validation drops a build whose index or vertex buffer lacks isAccelStructBuildInput,
+		// validation-commandlist.cpp:1483-1492, 1592-1601) and the raster draws' vertex and index buffers (bound through
+		// nvrhi since W8). The final states are the D3D12 ones of before, bit for bit: NON_PIXEL_SHADER_RESOURCE |
+		// PIXEL_SHADER_RESOURCE, VERTEX_AND_CONSTANT_BUFFER, and both read states with INDEX_BUFFER.
+		const rhi::SBufferViews rawSrv{ .Srv = rhi::EBufferViewKind::Raw };
 
-		rhi::SBufferDesc rtDesc;
-		rtDesc.Size = rt.size();
-		rtDesc.SrvKind = rhi::EBufferViewKind::Raw;
-		rtDesc.Name = "RtVertices";
-		entry.RtVertices = Device->CreateBuffer(rtDesc);
-		Device->UploadBuffer(Context.CommandList, entry.RtVertices, rt.data(), rt.size(), 0u, readState);
+		entry.RtVertices = Device->CreateBuffer(nvrhi::BufferDesc().setByteSize(rt.size()).setCanHaveRawViews(true)
+			.setIsAccelStructBuildInput(true).setDebugName("RtVertices"), rawSrv);
+		Device->UploadBuffer(Context.CommandList, entry.RtVertices, rt.data(), rt.size(), 0u,
+			nvrhi::ResourceStates::ShaderResource);
 
-		rhi::SBufferDesc rasterDesc;
-		rasterDesc.Size = static_cast<uint64>(vertexCount) * sizeof(SVertex);
-		rasterDesc.Name = "RasterVertices";
-		entry.RasterVertices = Device->CreateBuffer(rasterDesc);
-		Device->UploadBuffer(Context.CommandList, entry.RasterVertices, Model.Vertices.GetData(), rasterDesc.Size, 0u,
-			D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+		const uint64 rasterBytes = static_cast<uint64>(vertexCount) * sizeof(SVertex);
+		entry.RasterVertices = Device->CreateBuffer(nvrhi::BufferDesc().setByteSize(rasterBytes).setIsVertexBuffer(true)
+			.setDebugName("RasterVertices"));
+		Device->UploadBuffer(Context.CommandList, entry.RasterVertices, Model.Vertices.GetData(), rasterBytes, 0u,
+			nvrhi::ResourceStates::VertexBuffer);
 
-		rhi::SBufferDesc ibDesc;
-		ibDesc.Size = static_cast<uint64>(Model.Indices.Count()) * sizeof(uint32);
-		ibDesc.SrvKind = rhi::EBufferViewKind::Raw;
-		ibDesc.Name = "Indices";
-		entry.Indices = Device->CreateBuffer(ibDesc);
-		Device->UploadBuffer(Context.CommandList, entry.Indices, Model.Indices.GetData(), ibDesc.Size, 0u,
-			readState | D3D12_RESOURCE_STATE_INDEX_BUFFER);
+		const uint64 indexBytes = static_cast<uint64>(Model.Indices.Count()) * sizeof(uint32);
+		entry.Indices = Device->CreateBuffer(nvrhi::BufferDesc().setByteSize(indexBytes).setCanHaveRawViews(true)
+			.setIsAccelStructBuildInput(true).setIsIndexBuffer(true).setDebugName("Indices"), rawSrv);
+		Device->UploadBuffer(Context.CommandList, entry.Indices, Model.Indices.GetData(), indexBytes, 0u,
+			nvrhi::ResourceStates::ShaderResource | nvrhi::ResourceStates::IndexBuffer);
 
 		entry.ModelIdentity = Model.Identity.Value;
 		entry.GeometryVersion = Model.GeometryVersion;
@@ -475,98 +553,87 @@ CGpuScene::SModelEntry& CGpuScene::EnsureModel (CRenderContext& Context, const S
 void CGpuScene::BuildBlas (CRenderContext& Context, const SRenderModel& Model, SModelEntry& Entry)
 {
 	FRT_GPU_SCOPE(Context.CommandList, "Scene_BuildBlas");
-	ID3D12Device5* device = Device->GetDevice();
 
-	std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries;
-	geometries.reserve(Model.Sections.Count());
+	// The description and the build from the same values (brief 4.6): one geometry per section, in section order, since
+	// DXR's GeometryIndex is the section index the shaders look up. This vector, buffers included, is the description's,
+	// so that nvrhi sizes the data buffer from a prebuild of the real addresses (as W0c check 2's BLAS was sized,
+	// CompactionCheck.cpp:407), and the build call's. The copy nvrhi keeps has its buffers nulled (d3d12-raytracing.cpp:
+	// 916-937) and never goes back into a call.
+	nvrhi::rt::AccelStructDesc desc;
+	desc.bottomLevelGeometries.reserve(Model.Sections.Count());
 	for (uint32 s = 0; s < Model.Sections.Count(); ++s)
 	{
 		const SRenderSection& section = Model.Sections[s];
 		const uint32 mi = section.MaterialIndex;
 		const SMaterial* material = mi < Model.Materials.Count() ? Model.Materials[mi].GetRawIgnoringLifetime() : nullptr;
 
-		D3D12_RAYTRACING_GEOMETRY_DESC g = {};
-		g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
+		nvrhi::rt::GeometryTriangles triangles;
+		triangles.setIndexBuffer(Entry.Indices.Buffer.Get())
+			.setIndexFormat(nvrhi::Format::R32_UINT)
+			.setIndexOffset(static_cast<uint64>(section.IndexOffset) * sizeof(uint32))
+			.setIndexCount(section.IndexCount)
+			.setVertexBuffer(Entry.RtVertices.Buffer.Get())
+			.setVertexFormat(nvrhi::Format::RGB32_FLOAT)
+			.setVertexOffset(static_cast<uint64>(section.VertexOffset) * gpu::RtVertexStride)
+			.setVertexCount(section.VertexCount)
+			.setVertexStride(gpu::RtVertexStride);
+		nvrhi::rt::GeometryDesc geometry;
 		// Opaque geometry never invokes any-hit; only alpha-tested/blended sections pay for it.
-		g.Flags = IsMaterialNonOpaque(material) ? D3D12_RAYTRACING_GEOMETRY_FLAG_NONE : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
-		g.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
-		g.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
-		g.Triangles.IndexCount = section.IndexCount;
-		g.Triangles.VertexCount = section.VertexCount;
-		g.Triangles.IndexBuffer = Entry.Indices.GetGpuAddress() + static_cast<uint64>(section.IndexOffset) * sizeof(uint32);
-		g.Triangles.VertexBuffer.StartAddress = Entry.RtVertices.GetGpuAddress() + static_cast<uint64>(section.VertexOffset) * gpu::RtVertexStride;
-		g.Triangles.VertexBuffer.StrideInBytes = gpu::RtVertexStride;
-		geometries.push_back(g);
+		geometry.setTriangles(triangles)
+			.setFlags(IsMaterialNonOpaque(material) ? nvrhi::rt::GeometryFlags::None : nvrhi::rt::GeometryFlags::Opaque);
+		desc.bottomLevelGeometries.push_back(geometry);
 	}
+	desc.setBuildFlags(kBlasBuildFlags).setDebugName("Blas");
 
-	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
-	inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
-	inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE |
-		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION;
-	inputs.NumDescs = static_cast<UINT>(geometries.size());
-	inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-	inputs.pGeometryDescs = geometries.data();
-
-	D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuild = {};
-	device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &prebuild);
-
-	if (!BlasScratch.IsValid() || BlasScratch.Size < prebuild.ScratchDataSizeInBytes)
-	{
-		Device->Destroy(BlasScratch);
-		rhi::SBufferDesc scratch;
-		scratch.Size = rhi::AlignUp((std::max<uint64>)(prebuild.ScratchDataSizeInBytes, 1ull << 20u), 65536u);
-		scratch.UavKind = rhi::EBufferViewKind::None;
-		scratch.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-		scratch.Name = "BlasScratch";
-		BlasScratch = Device->CreateBuffer(scratch);
-	}
-
-	Device->Destroy(Entry.Blas);
-	rhi::SBufferDesc result;
-	result.Size = rhi::AlignUp(prebuild.ResultDataMaxSizeInBytes, 256u);
-	result.bAccelerationStructure = true;
-	result.Name = "Blas";
-	Entry.Blas = Device->CreateBuffer(result);
+	// A new object per build: nvrhi's validation layer refuses to build an AllowCompaction BLAS again
+	// (validation-commandlist.cpp:1787-1794). The one it replaces goes through the fence-keyed queue (N8).
+	nvrhi::rt::AccelStructHandle blas = CreateAccelStruct(desc);
+	// Guards against a later edit or an nvrhi update, as both hold by construction here (brief 4.6): the stored
+	// description's flags are the constant, and its geometries, from which every build takes its size check and
+	// scratch, are the call's in every field but the buffers. Neither can see what the prebuild of that copy, whose
+	// buffer addresses are null, gives (R31): W0c check 2 and the exact gates cover it.
+	frt_assert(blas->getDesc().buildFlags == kBlasBuildFlags);
+	frt_assert(SameGeometriesButBuffers(blas->getDesc().bottomLevelGeometries, desc.bottomLevelGeometries));
+	Device->DeferRelease(Entry.Blas.Get());
+	Entry.Blas = blas;
+	Entry.BlasSize = Device->GetNvrhi()->getAccelStructMemoryRequirements(blas).size;
 	Entry.bCompacted = false;
 	Entry.bCompactionQueried = false;
-
-	rhi::CBarrierBatch barriers;
-	barriers.Transition(BlasScratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	barriers.Flush(Context.CommandList);
-
-	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {};
-	build.Inputs = inputs;
-	build.DestAccelerationStructureData = Entry.Blas.GetGpuAddress();
-	build.ScratchAccelerationStructureData = BlasScratch.GetGpuAddress();
 
 	// Ask for the compacted size in the same call; it is read back a couple of frames later.
 	if (!Entry.CompactedSizeQuery.IsValid())
 	{
-		rhi::SBufferDesc query;
-		query.Size = 16u;
-		query.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-		query.Name = "BlasCompactedSize";
-		Entry.CompactedSizeQuery = Device->CreateBuffer(query);
-		rhi::SBufferDesc readback;
-		readback.Size = 16u;
-		readback.HeapType = D3D12_HEAP_TYPE_READBACK;
-		readback.Name = "BlasCompactedSizeReadback";
-		Entry.CompactedSizeReadback = Device->CreateBuffer(readback);
+		Entry.CompactedSizeQuery = Device->CreateBuffer(nvrhi::BufferDesc().setByteSize(16u).setCanHaveUAVs(true)
+			.setDebugName("BlasCompactedSize"));
+		Entry.CompactedSizeReadback = Device->CreateBuffer(nvrhi::BufferDesc().setByteSize(16u)
+			.setCpuAccess(nvrhi::CpuAccessMode::Read).setInitialState(nvrhi::ResourceStates::CopyDest)
+			.setDebugName("BlasCompactedSizeReadback"));
 	}
-	barriers.Transition(Entry.CompactedSizeQuery, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	barriers.Flush(Context.CommandList);
 
-	D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC postbuild = {};
-	postbuild.InfoType = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE;
-	postbuild.DestBuffer = Entry.CompactedSizeQuery.GetGpuAddress();
-	Context.CommandList->BuildRaytracingAccelerationStructure(&build, 1, &postbuild);
-
-	// Scratch is reused by the next build; the BLAS is read by the TLAS build.
-	barriers.Uav(BlasScratch);
-	barriers.Uav(Entry.Blas);
-	barriers.Transition(Entry.CompactedSizeQuery, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	// The build's bracket (brief 2.6, 4.6), in this batch. Before the build, in one flush: the BLAS from its home to
+	// AccelStructWrite (a UAV barrier), then the query to UnorderedAccess (from Common, or from CopySource on a rebuild),
+	// the BLAS first as in W0c check 2 (CompactionCheck.cpp:445-449).
+	rhi::CBarrierBatch barriers;
+	barriers.Transition(blas.Get(), nvrhi::ResourceStates::AccelStructWrite);
+	barriers.Transition(Entry.CompactedSizeQuery, nvrhi::ResourceStates::UnorderedAccess);
 	barriers.Flush(Context.CommandList);
-	Context.CommandList->CopyBufferRegion(Entry.CompactedSizeReadback.Resource.Get(), 0, Entry.CompactedSizeQuery.Resource.Get(), 0, 8u);
+	// With automatic barriers off nvrhi requires no state for the build and commits nothing, the flush having left
+	// nothing pending: the inputs are in the read states their uploads left, the query in UnorderedAccess. The build
+	// call itself writes the compacted size (W0c's FRT: compaction patch), as the native build did, and nvrhi's scratch
+	// is the frame list's own, a region per build of a chunk no submission still uses (d3d12-upload.cpp:135-159).
+	nvrhi::rt::AccelStructCompactedSizeOutput compactedSize;
+	compactedSize.setBuffer(Entry.CompactedSizeQuery.Buffer.Get()).setOffset(0u);
+	Context.CommandList->buildBottomLevelAccelStruct(blas, desc.bottomLevelGeometries.data(), desc.bottomLevelGeometries.size(),
+		blas->getDesc().buildFlags, &compactedSize);
+	// After it, in one flush, before the copy and the TLAS build read them: the BLAS home (a UAV barrier), the query to
+	// CopySource.
+	barriers.Transition(blas.Get(), nvrhi::ResourceStates::AccelStructBuildBlas);
+	barriers.Transition(Entry.CompactedSizeQuery, nvrhi::ResourceStates::CopySource);
+	barriers.Flush(Context.CommandList);
+	// Into the readback buffer, mapped once at its creation: no barrier with automatic barriers off, and the list keeps
+	// it among its staging buffers, so nothing waits for it (d3d12-buffer.cpp:639-663).
+	Context.CommandList->copyBuffer(Entry.CompactedSizeReadback.Buffer, 0u, Entry.CompactedSizeQuery.Buffer, 0u,
+		sizeof(uint64));
 	Entry.CompactionRequestFrame = FrameNumber;
 	Entry.bCompactionQueried = true;
 }
@@ -575,7 +642,7 @@ void CGpuScene::UpdateCompaction (CRenderContext& Context)
 {
 	for (auto& [model, entry] : Models)
 	{
-		if (entry.bCompacted || !entry.bCompactionQueried || !entry.Blas.IsValid())
+		if (entry.bCompacted || !entry.bCompactionQueried || entry.Blas == nullptr)
 		{
 			continue;
 		}
@@ -588,26 +655,32 @@ void CGpuScene::UpdateCompaction (CRenderContext& Context)
 		uint64 compactedSize = 0u;
 		memcpy(&compactedSize, entry.CompactedSizeReadback.Mapped, sizeof(uint64));
 		entry.bCompactionQueried = false;
-		if (compactedSize == 0u || compactedSize >= entry.Blas.Size)
+		// Against the size allocated: at least the 256-aligned size of before, so every BLAS that compacted before still
+		// does.
+		if (compactedSize == 0u || compactedSize >= entry.BlasSize)
 		{
 			entry.bCompacted = true;
 			continue;
 		}
 
 		FRT_GPU_SCOPE(Context.CommandList, "Scene_CompactBlas");
-		rhi::SBufferDesc desc;
-		desc.Size = rhi::AlignUp(compactedSize, 256u);
-		desc.bAccelerationStructure = true;
-		desc.Name = "BlasCompacted";
-		rhi::SGpuBuffer compacted = Device->CreateBuffer(desc);
-		Context.CommandList->CopyRaytracingAccelerationStructure(
-			compacted.GetGpuAddress(), entry.Blas.GetGpuAddress(),
-			D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
+		// A structure of exactly the compacted size (d3d12-raytracing.cpp:885-886), with the source's flags.
+		nvrhi::rt::AccelStructDesc desc;
+		desc.setCompactedSize(compactedSize).setBuildFlags(entry.Blas->getDesc().buildFlags).setDebugName("BlasCompacted");
+		nvrhi::rt::AccelStructHandle compacted = CreateAccelStruct(desc);
+		frt_assert(compacted->getDesc().buildFlags == kBlasBuildFlags);
+		// Its bracket, each end a flush of its own (UAV barriers). The source gets no request: it was built in an
+		// earlier submission, which has completed, as the readback of its size has. compactAccelStruct commits nothing
+		// with automatic barriers off; the validation layer marks the destination built, which the TLAS build checks.
 		rhi::CBarrierBatch barriers;
-		barriers.Uav(compacted);
+		barriers.Transition(compacted.Get(), nvrhi::ResourceStates::AccelStructWrite);
 		barriers.Flush(Context.CommandList);
-		Device->Destroy(entry.Blas);
-		entry.Blas = std::move(compacted);
+		Context.CommandList->compactAccelStruct(compacted, entry.Blas);
+		barriers.Transition(compacted.Get(), nvrhi::ResourceStates::AccelStructBuildBlas);
+		barriers.Flush(Context.CommandList);
+		Device->DeferRelease(entry.Blas.Get());
+		entry.Blas = compacted;
+		entry.BlasSize = Device->GetNvrhi()->getAccelStructMemoryRequirements(compacted).size;
 		entry.bCompacted = true;
 	}
 }
@@ -673,7 +746,7 @@ bool CGpuScene::Update (CRenderContext& Context)
 {
 	++FrameNumber;
 	bool bChanged = false;
-	ID3D12GraphicsCommandList4* cmd = Context.CommandList;
+	nvrhi::ICommandList* cmd = Context.CommandList;
 
 	if (MaterialTable.empty())
 	{
@@ -719,7 +792,7 @@ bool CGpuScene::Update (CRenderContext& Context)
 			Device->Destroy(it->second.RtVertices);
 			Device->Destroy(it->second.RasterVertices);
 			Device->Destroy(it->second.Indices);
-			Device->Destroy(it->second.Blas);
+			Device->DeferRelease(it->second.Blas.Get());
 			Device->Destroy(it->second.CompactedSizeQuery);
 			Device->Destroy(it->second.CompactedSizeReadback);
 			it = Models.erase(it);
@@ -994,12 +1067,8 @@ bool CGpuScene::Update (CRenderContext& Context)
 		{
 			const SRenderSection& section = model.Sections[s];
 			SSceneDraw draw;
-			draw.VertexBuffer.BufferLocation = entry.RasterVertices.GetGpuAddress();
-			draw.VertexBuffer.SizeInBytes = static_cast<UINT>(entry.RasterVertices.Size);
-			draw.VertexBuffer.StrideInBytes = sizeof(SVertex);
-			draw.IndexBuffer.BufferLocation = entry.Indices.GetGpuAddress();
-			draw.IndexBuffer.SizeInBytes = static_cast<UINT>(entry.Indices.Size);
-			draw.IndexBuffer.Format = DXGI_FORMAT_R32_UINT;
+			draw.VertexBuffer = entry.RasterVertices.Buffer.Get();
+			draw.IndexBuffer = entry.Indices.Buffer.Get();
 			draw.InstanceIndex = static_cast<uint32>(i);
 			draw.GeometryIndex = entry.GeometryBase + s;
 			draw.IndexCount = section.IndexCount;
@@ -1032,7 +1101,7 @@ bool CGpuScene::Update (CRenderContext& Context)
 	Stats.Models = static_cast<uint32>(Models.size());
 	for (const auto& [model, entry] : Models)
 	{
-		Stats.BlasBytes += entry.Blas.Size;
+		Stats.BlasBytes += entry.BlasSize;
 		Stats.BlasCompacted += entry.bCompacted ? 1u : 0u;
 	}
 	for (const SSceneInstance& instance : FrameInstances)
@@ -1189,69 +1258,66 @@ void CGpuScene::BuildLightTables (CRenderContext& Context)
 void CGpuScene::BuildTlas (CRenderContext& Context)
 {
 	FRT_GPU_SCOPE(Context.CommandList, "Scene_BuildTlas");
-	ID3D12Device5* device = Device->GetDevice();
 
+	// One instance per frame instance, in order, field by field as the native descs were (brief 4.6, R32): the 3x4
+	// transform, instance ID 0, the mask, hit group contribution 0, no culling, and the model's BLAS, which every frame
+	// instance has (EnsureModel built it this frame or before). nvrhi copies the 64 bytes into D3D12's desc, writes the
+	// BLAS's data-buffer address over the pointer and keeps a reference to the BLAS (d3d12-raytracing.cpp:2709-2735;
+	// nvrhi.h:1783); each BLAS was built or compacted into behind its bracket's closing UAV barrier.
+	static_assert(sizeof(DirectX::XMFLOAT3X4) == sizeof(nvrhi::rt::AffineTransform), "a 3x4 row-major transform");
 	const uint32 count = static_cast<uint32>(FrameInstances.size());
-	rhi::SUploadAllocation descs = Device->GetUploadRing().Allocate(
-		(std::max<uint64>)(count, 1u) * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), 16u);
-	D3D12_RAYTRACING_INSTANCE_DESC* out = reinterpret_cast<D3D12_RAYTRACING_INSTANCE_DESC*>(descs.Cpu);
-	for (uint32 i = 0; i < count; ++i)
+	TlasInstances.clear();
+	TlasInstances.reserve(count);
+	for (const SSceneInstance& src : FrameInstances)
 	{
-		const SSceneInstance& src = FrameInstances[i];
-		D3D12_RAYTRACING_INSTANCE_DESC& d = out[i];
-		memset(&d, 0, sizeof(d));
-		memcpy(d.Transform, &src.ObjectToWorld, sizeof(d.Transform));
-		d.InstanceID = 0u;
-		d.InstanceMask = src.bHelper ? gpu::InstanceMask_Helper : gpu::InstanceMask_Scene;
-		d.InstanceContributionToHitGroupIndex = 0u;
-		// The path tracer decides facing itself; never let the hardware cull.
-		d.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
-		d.AccelerationStructure = Models[src.Model].Blas.GetGpuAddress();
+		nvrhi::rt::InstanceDesc instance;
+		memcpy(instance.transform, &src.ObjectToWorld, sizeof(instance.transform));
+		instance.setInstanceID(0u)
+			.setInstanceMask(src.bHelper ? gpu::InstanceMask_Helper : gpu::InstanceMask_Scene)
+			.setInstanceContributionToHitGroupIndex(0u)
+			// The path tracer decides facing itself; never let the hardware cull.
+			.setFlags(nvrhi::rt::InstanceFlags::TriangleCullDisable)
+			.setBLAS(Models[src.Model].Blas.Get());
+		frt_assert(instance.bottomLevelAS != nullptr);
+		TlasInstances.push_back(instance);
 	}
-
-	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
-	inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-	inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
-	inputs.NumDescs = count;
-	inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-	inputs.InstanceDescs = descs.Gpu;
-
-	D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO prebuild = {};
-	device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &prebuild);
 
 	CurrentTlas = (CurrentTlas + 1u) % rhi::MaxFramesInFlight;
-	rhi::SGpuBuffer& tlas = Tlas[CurrentTlas];
-	if (!tlas.IsValid() || tlas.Size < prebuild.ResultDataMaxSizeInBytes)
+	nvrhi::rt::AccelStructHandle& tlas = Tlas[CurrentTlas];
+	// A build of more instances than the TLAS holds would be refused by nvrhi's validation layer in Debug
+	// (validation-commandlist.cpp:1824-1832) and, once its prebuild outgrew the data buffer, skipped with an error by the
+	// backend (d3d12-raytracing.cpp:2669-2678): a stale TLAS either way. So the TLAS is replaced first by one of twice
+	// the instances, again until they fit, with the same flags and name, and the old one is retired through the
+	// fence-keyed queue (N8), after CGlobalBindings::ForgetTlas has sent the binding sets cached for it the same way
+	// (brief 4.7, 2.7): the cache holds at most one entry per TLAS object. CurrentTlas advanced above, so this is never
+	// the TLAS PrepareScene's dispatches bind.
+	if (count > tlas->getDesc().topLevelMaxInstances)
 	{
-		Device->Destroy(tlas);
-		rhi::SBufferDesc desc;
-		desc.Size = rhi::AlignUp((std::max<uint64>)(prebuild.ResultDataMaxSizeInBytes * 2u, 65536u), 256u);
-		desc.bAccelerationStructure = true;
-		desc.Name = "Tlas";
-		tlas = Device->CreateBuffer(desc);
-	}
-	if (!TlasScratch.IsValid() || TlasScratch.Size < prebuild.ScratchDataSizeInBytes)
-	{
-		Device->Destroy(TlasScratch);
-		rhi::SBufferDesc desc;
-		desc.Size = rhi::AlignUp((std::max<uint64>)(prebuild.ScratchDataSizeInBytes * 2u, 65536u), 256u);
-		desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-		desc.Name = "TlasScratch";
-		TlasScratch = Device->CreateBuffer(desc);
+		size_t capacity = (std::max<size_t>)(tlas->getDesc().topLevelMaxInstances, 1u);
+		while (capacity < count)
+		{
+			capacity *= 2u;
+		}
+		nvrhi::rt::AccelStructHandle grown = CreateAccelStruct(MakeTlasDesc(capacity));
+		frt_assert(grown->getDesc().buildFlags == kTlasBuildFlags);
+		Device->GetBindings().ForgetTlas(*Device, tlas.Get());
+		Device->DeferRelease(tlas.Get());
+		tlas = grown;
 	}
 
+	// The build's bracket (brief 2.6, 4.6), in this batch, each end a flush of its own: before the build, the TLAS from
+	// its home, AccelStructRead, to AccelStructWrite (a UAV barrier). With automatic barriers off nvrhi requires no state
+	// of the TLAS or its BLASes for the build and commits nothing; it puts the instances in the frame list's upload pool
+	// and the scratch in its scratch pool, a region per build of a chunk no submission still uses
+	// (d3d12-raytracing.cpp:2736-2770; d3d12-upload.cpp:135-159). The call passes the description's flags.
 	rhi::CBarrierBatch barriers;
-	barriers.Transition(TlasScratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	barriers.Transition(tlas.Get(), nvrhi::ResourceStates::AccelStructWrite);
 	barriers.Flush(Context.CommandList);
-
-	D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {};
-	build.Inputs = inputs;
-	build.DestAccelerationStructureData = tlas.GetGpuAddress();
-	build.ScratchAccelerationStructureData = TlasScratch.GetGpuAddress();
-	Context.CommandList->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
-
-	barriers.Uav(tlas);
-	barriers.Uav(TlasScratch);
+	Context.CommandList->buildTopLevelAccelStruct(tlas, TlasInstances.data(), TlasInstances.size(),
+		tlas->getDesc().buildFlags);
+	// After it, the TLAS home (a UAV barrier), before anything reads it: the views' t0, the radiance cache's ray queries
+	// and DispatchRays come later in the frame.
+	barriers.Transition(tlas.Get(), nvrhi::ResourceStates::AccelStructRead);
 	barriers.Flush(Context.CommandList);
 }
 
@@ -1274,7 +1340,6 @@ void CGpuScene::BakeSky (CRenderContext& Context)
 		SkyAverageLuminance = FrameSky.bSkyEnabled ? static_cast<float>(sum / rows) : 0.0f;
 	}
 
-	Context.BindCompute();
 	gpu::SSkyBakeConstants constants = {};
 	constants.Zenith = { sky.SkyZenithColor.R, sky.SkyZenithColor.G, sky.SkyZenithColor.B, 0.0f };
 	constants.Horizon = { sky.SkyHorizonColor.R, sky.SkyHorizonColor.G, sky.SkyHorizonColor.B, 0.0f };
@@ -1287,8 +1352,8 @@ void CGpuScene::BakeSky (CRenderContext& Context)
 	constants.InLuminance = FRT_INVALID_INDEX;
 	constants.LuminanceFloor = (std::max)(SkyAverageLuminance * 1e-3f, 1e-6f);
 
-	Context.Barriers.Transition(SkyEnvironment, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	Context.Barriers.Transition(SkyPyramid, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	Context.Barriers.Transition(SkyEnvironment, nvrhi::ResourceStates::UnorderedAccess);
+	Context.Barriers.Transition(SkyPyramid, nvrhi::ResourceStates::UnorderedAccess);
 	Context.PushPassConstants(constants);
 	Context.Dispatch2D(SkyBakePipeline, SkyEnvironmentSize, SkyEnvironmentSize);
 
@@ -1305,13 +1370,13 @@ void CGpuScene::BakeSky (CRenderContext& Context)
 		Context.Dispatch2D(SkyPyramidPipeline, size, size);
 	}
 	Context.Barriers.Uav(SkyPyramid);
-	Context.Barriers.Transition(SkyEnvironment, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-	Context.Barriers.Transition(SkyPyramid, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+	Context.Barriers.Transition(SkyEnvironment, nvrhi::ResourceStates::ShaderResource);
+	Context.Barriers.Transition(SkyPyramid, nvrhi::ResourceStates::ShaderResource);
 
 	// Image-based lighting for the raster preview (which cannot trace the sky): radiance
 	// pre-integrated over GGX lobes per roughness (split-sum) and cosine-convolved irradiance.
-	Context.Barriers.Transition(SkyPrefiltered, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-	Context.Barriers.Transition(SkyIrradiance, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	Context.Barriers.Transition(SkyPrefiltered, nvrhi::ResourceStates::UnorderedAccess);
+	Context.Barriers.Transition(SkyIrradiance, nvrhi::ResourceStates::UnorderedAccess);
 	{
 		const uint32 filter[4] = { SkyEnvironment.Srv, SkyPrefiltered.Uav, SkyPrefilterSize, SkyPrefilterSlices };
 		Context.SetRootConstants(filter, 4u);
@@ -1322,25 +1387,24 @@ void CGpuScene::BakeSky (CRenderContext& Context)
 		Context.SetRootConstants(filter, 4u);
 		Context.Dispatch2D(SkyIrradiancePipeline, SkyIrradianceSize, SkyIrradianceSize);
 	}
-	Context.Barriers.Transition(SkyPrefiltered, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-	Context.Barriers.Transition(SkyIrradiance, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+	Context.Barriers.Transition(SkyPrefiltered, nvrhi::ResourceStates::ShaderResource);
+	Context.Barriers.Transition(SkyIrradiance, nvrhi::ResourceStates::ShaderResource);
 	Context.FlushBarriers();
 }
 
 void CGpuScene::BakeEnergyLut (CRenderContext& Context)
 {
-	if (!Pipelines->Get(EnergyLutPipeline))
+	if (!Pipelines->IsReady(EnergyLutPipeline))
 	{
 		return;
 	}
 	FRT_GPU_SCOPE(Context.CommandList, "Scene_BakeEnergyLut");
-	Context.BindCompute();
 	const uint32 constants[4] = { EnergyLut.Uav, 32u, 0u, 0u };
-	Context.Barriers.Transition(EnergyLut, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	Context.Barriers.Transition(EnergyLut, nvrhi::ResourceStates::UnorderedAccess);
 	Context.FlushBarriers();
 	Context.SetRootConstants(constants, 4u);
 	Context.Dispatch2D(EnergyLutPipeline, 32u, 32u);
-	Context.Barriers.Transition(EnergyLut, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+	Context.Barriers.Transition(EnergyLut, nvrhi::ResourceStates::ShaderResource);
 	Context.FlushBarriers();
 	bEnergyLutBaked = true;
 }
@@ -1661,8 +1725,8 @@ void CGpuScene::FillFrameConstants (gpu::SFrameConstants& Frame) const
 	}
 }
 
-D3D12_GPU_VIRTUAL_ADDRESS CGpuScene::GetTlasAddress () const
+nvrhi::rt::IAccelStruct* CGpuScene::GetTlas () const
 {
-	return Tlas[CurrentTlas].GetGpuAddress();
+	return Tlas[CurrentTlas].Get();
 }
 }

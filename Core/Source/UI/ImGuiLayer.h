@@ -26,14 +26,15 @@ class CInputSystem;
 namespace frt
 {
 /**
- * The Dear ImGui context and its Win32 + DX12 backends: the engine's immediate-mode UI layer.
+ * The Dear ImGui context and its Win32 backend: the engine's immediate-mode UI layer. The renderer
+ * draws it (CRenderer::InitUi, RenderUi and ShutdownUi, through ui::CImGuiRenderer on nvrhi).
  *
  * UI scale is user zoom (Ctrl+Wheel) times the monitor DPI scale, applied to fonts
  * (style.FontScaleMain - 1.92 rasterises on demand, so it stays crisp) and to metrics
  * (ScaleAllSizes). ScaleAllSizes is not idempotent, so every change rebuilds the live style from
  * an unscaled copy - which is also where a tint (the editor's play-mode cue) is applied.
- * Font atlas and user textures live in the renderer's bindless heap, so view textures are
- * sampled straight from their bindless SRVs.
+ * Font atlas and user textures live in the renderer's bindless table, so view textures are
+ * sampled straight from their bindless SRVs: an ImGui texture id is a bindless slot + 1.
  */
 class FRT_CORE_API CImGuiLayer
 {
@@ -42,8 +43,9 @@ public:
 	CImGuiLayer (const CImGuiLayer&) = delete;
 	CImGuiLayer& operator= (const CImGuiLayer&) = delete;
 
-	// IniPath: where the layout is kept; empty = imgui.ini in the working directory.
-	void StartUp (CWindow& Window, graphics::CRenderer& Renderer, const std::filesystem::path& IniPath);
+	// IniPath: where the layout is kept; empty = imgui.ini in the working directory. InRenderer draws the UI from
+	// here to ShutDown.
+	void StartUp (CWindow& Window, graphics::CRenderer& InRenderer, const std::filesystem::path& IniPath);
 	void ShutDown ();
 
 	// No layout file from now on: none is written, and none is read if the first frame has not
@@ -53,8 +55,8 @@ public:
 
 	// Ctrl+Wheel zoom from this frame's input, then NewFrame.
 	void BeginFrame (const input::CInputSystem& Input);
-	// Draws the frame's UI into the bound back buffer.
-	void Render (graphics::CRenderer& Renderer);
+	// Draws the frame's UI into the current back buffer (CRenderer::RenderUi). InRenderer: StartUp's.
+	void Render (graphics::CRenderer& InRenderer);
 	// Closes a frame that will not be rendered (nothing to present to).
 	void EndFrameWithoutRender ();
 
@@ -69,6 +71,7 @@ private:
 	void SaveIniFile ();
 
 	CWindow* Window = nullptr;
+	graphics::CRenderer* Renderer = nullptr;   // StartUp's, which draws the UI and releases its renderer at ShutDown
 	// The layout goes through memory (LoadIniSettingsFromMemory / SaveIniSettingsToMemory), not
 	// ImGui's own file functions: they take the path as UTF-8 text, which cannot spell every name
 	// Windows allows (an unpaired surrogate becomes U+FFFD).
@@ -81,6 +84,6 @@ private:
 	float TintApplied[3] = { 1.0f, 1.0f, 1.0f };
 	bool bStarted = false;
 	struct SImpl;
-	SImpl* Impl = nullptr;                     // backend init info + unscaled style (keeps imgui.h out of this header)
+	SImpl* Impl = nullptr;                     // the unscaled style (keeps imgui.h out of this header)
 };
 }

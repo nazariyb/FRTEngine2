@@ -1,8 +1,6 @@
 #pragma once
 
-#include <d3d12.h>
 #include <dxgi1_6.h>
-#include <wrl/client.h>
 
 #include <filesystem>
 #include <memory>
@@ -14,15 +12,23 @@
 #include "Graphics/Render/RenderSettings.h"
 #include "Graphics/Render/RenderView.h"
 #include "Graphics/Render/RHI/Device.h"
+#include "Graphics/Render/RHI/GpuBackend.h"
 #include "Graphics/Render/RHI/Pipelines.h"
 #include "Graphics/Render/RHI/ShaderCache.h"
 #include "Graphics/Render/RHI/ShaderCompiler.h"
 #include "Profiler/GpuProfiler.h"
 #include "Profiler/RayCounters.h"
 
+struct ImDrawData;
+
 namespace frt
 {
 class CWindow;
+}
+
+namespace frt::ui
+{
+class CImGuiRenderer;
 }
 
 namespace frt::jobs
@@ -38,29 +44,29 @@ class CFileWatcherService;
 namespace frt::graphics
 {
 class CGpuScene;
-class CPathTracerPrograms;
 class IUpscaler;
 class CFrameCapture;
-
-using Microsoft::WRL::ComPtr;
 
 /**
  * The device, the swap chain and the frame: everything shared by the views it renders.
  *
- * Shared, owned here: the D3D12 device and queue, the swap chain, frame slots and fences, the
- * RHI (descriptor heaps, upload ring, deferred releases), the shader compiler and pipeline
- * library, materials, the GPU scene (one per renderer: only the active world is described),
- * the path tracer's programs, the GPU profiler, ray counters and frame captures.
+ * Shared, owned here: the GPU backend (the device and queue, nvrhi's device over them, the swap
+ * chain and the fence: RHI/GpuBackend.h), the frame's command list, frame slots and fence values, the
+ * frame's b0 shadows, the RHI (the bindless table, the global bindings, deferred releases), the shader
+ * compiler and pipeline library, materials, the GPU scene (one per renderer: only the active world is
+ * described), the path tracer's programs, the GPU profiler, ray counters, frame captures and the UI's
+ * renderer (ui::CImGuiRenderer, from InitUi to ShutdownUi).
  * Per view (CRenderView): pass instances with their histories, targets, camera state.
  *
  * Frame, in this order:
  *   BeginFrame        wait for the frame slot, retire deferred releases. Before the UI, so
  *                     whatever the UI creates or destroys belongs to this frame.
- *   (UI: SetViewSize, view texture ids handed to ImGui)
+ *   (UI: SetViewSize, view texture ids, bindless slots + 1, handed to ImGui)
  *   BeginRecording    open the command list
  *   PrepareScene      hot reload, GPU scene upload + acceleration structures (once per frame)
  *   RenderView        once per visible view: trace / rasterise, denoise, upscale, post
- *   BeginUiPass       back buffer bound for the UI (cleared when no view drew into it)
+ *   BeginUiPass       clear the back buffer when no view drew into it
+ *   RenderUi          the UI's draw data into the back buffer (CImGuiLayer::Render, after ImGui::Render)
  *   EndFrame          submit, present, signal
  */
 class FRT_CORE_API CRenderer
@@ -80,13 +86,7 @@ public:
 	void Resize (bool bNewFullscreenState);
 
 	IDXGIAdapter1* GetAdapter ();
-	ID3D12Device5* GetDevice ();
-	ID3D12CommandQueue* GetCommandQueue ();
-	ID3D12GraphicsCommandList4* GetCommandList ();
-	rhi::CDevice& GetRhi () { return Rhi; }
-	const rhi::SDeviceCaps& GetCaps () const { return Rhi.GetCaps(); }
 
-	void InitializeRendering ();
 	void FlushCommandQueue ();
 	// Drops a frame whose recording an exception cut short: the open command list is closed
 	// without being executed. No-op between frames. For shutdown paths, before the flush.
@@ -100,13 +100,34 @@ public:
 	void BeginUiPass ();
 	void EndFrame ();
 
+	// ---- the UI's renderer (brief N15), for CImGuiLayer: Engine.cpp calls BeginUiPass before CImGuiLayer::Render, and
+	// the draw data exists only after ImGui::Render() inside it, so the UI draws through RenderUi ----
+	// CImGuiLayer::StartUp, after ImGui::CreateContext, the fonts and the Win32 backend, before the first NewFrame:
+	// creates the UI renderer, which tells ImGui what it renders, and its program and buffers, for the back buffers'
+	// RGBA8_UNORM.
+	void InitUi ();
+	// CImGuiLayer::Render, after ImGui::Render(), while the frame records (asserted): draws DrawData into the current
+	// back buffer's framebuffer, fetched every frame, as a resize recreates it, on a context of its own (the frame's
+	// list, b0 shadows and the scene's TLAS). Nothing without InitUi.
+	void RenderUi (ImDrawData& DrawData);
+	// CImGuiLayer::ShutDown, after the engine's flush and before ImGui::DestroyContext: the UI renderer leaves ImGui's
+	// textures destroyed and its renderer fields cleared, and its releases are keyed to the next fence, which this
+	// renderer's destructor signals and retires. When the layer did not call it, the destructor releases the UI
+	// renderer itself, without ImGui.
+	void ShutdownUi ();
+
 	// ---- views ----
 	CRenderView* CreateView (const SRenderViewDesc& Desc);
 	// GPU resources are released once the frames that used them are done.
 	void DestroyView (CRenderView* View);
-	// Texture views, during the UI (after BeginFrame): a new output texture of this size, whose
-	// id GetTextureId() returns right away; the frame's RenderView fills it. No-op if unchanged.
+	// Texture views, during the UI (after BeginFrame): a new output texture of this size, with a
+	// framebuffer over it, whose id GetTextureId() returns right away; the frame's RenderView fills it.
+	// No-op if unchanged.
 	void SetViewSize (CRenderView& View, uint32 Width, uint32 Height);
+	// A texture view's output texture (SetViewSize): RGBA8_UNORM, display-encoded, a render target for the
+	// final pass and a shader resource for the UI, between frames in PixelShaderResource, D3D12's
+	// PIXEL_SHADER_RESOURCE, where the UI samples it; no clear value; named "ViewOutput".
+	static nvrhi::TextureDesc MakeViewOutputDesc (uint32 Width, uint32 Height);
 	// Every view starts its histories and accumulation over (scene edits, hot reload, Play/Stop).
 	void ResetAccumulation () { ++HistoryEpoch; }
 
@@ -117,8 +138,8 @@ public:
 	bool IsTracing (const CRenderView& View) const;
 	bool IsReadyToRender () const;
 
-	uint32 GetBackBufferWidth () const { return BackBufferWidth; }
-	uint32 GetBackBufferHeight () const { return BackBufferHeight; }
+	uint32 GetBackBufferWidth () const { return Backend->GetBackBufferWidth(); }
+	uint32 GetBackBufferHeight () const { return Backend->GetBackBufferHeight(); }
 
 	// Captures requested on any view and not yet written to disk.
 	bool HasPendingCaptures () const;
@@ -142,11 +163,6 @@ public:
 	profiler::CRayCounters& GetRayCounters () { return RayCounters; }
 	const profiler::CRayCounters& GetRayCounters () const { return RayCounters; }
 
-	// ImGui allocates its font atlas and user textures out of the bindless heap.
-	void AllocateImGuiDescriptor (D3D12_CPU_DESCRIPTOR_HANDLE* OutCpu, D3D12_GPU_DESCRIPTOR_HANDLE* OutGpu);
-	void FreeImGuiDescriptor (D3D12_CPU_DESCRIPTOR_HANDLE Cpu, D3D12_GPU_DESCRIPTOR_HANDLE Gpu);
-	ID3D12DescriptorHeap* GetBindlessHeap () { return Rhi.GetBindlessHeap().GetHeap(); }
-
 	// Edits Profile; per-view readouts (accumulation, histograms, history) come from Inspected.
 	void DrawRendererUi (CRenderView& Inspected);
 
@@ -154,12 +170,9 @@ public:
 	// the settings UI, launch configuration and profiling sessions.
 	SRenderProfile Profile;
 	bool bVSyncEnabled = true;
-	DXGI_RATIONAL DisplayRefreshRate = { 0u, 1u };
+	rhi::SRefreshRate DisplayRefreshRate;
 
 private:
-	void CreateDevice ();
-	void CreateSwapChain (bool bFullscreen);
-	void WaitForFenceValue (uint64 Value);
 	void ApplyProfile (CRenderView& View);
 	void UpdateResolution (CRenderView& View);
 	void BuildFrameConstants (CRenderView& View, const SCameraView& Camera, gpu::SFrameConstants& Out, bool bSceneValid) const;
@@ -169,37 +182,35 @@ private:
 	void RecordPost (CRenderView& View, CRenderContext& Context, rhi::SGpuTexture* Debug, bool bResetExposure);
 	void ShutdownView (CRenderView& View);
 
-	CWindow* Window = nullptr;
+	// The device, its queue, nvrhi's device, the swap chain and the fence. Declared first, so the
+	// members below, every object holding a GPU resource and the frame's command list among them, are
+	// destroyed before it (brief 6.1), on the destructor's path and when a constructor throws alike.
+	std::unique_ptr<rhi::IGpuBackend> Backend;
 
-	ComPtr<IDXGIFactory6> Factory;
-	ComPtr<IDXGIAdapter1> Adapter;
-	ComPtr<ID3D12Device5> Device;
-	ComPtr<ID3D12CommandQueue> CommandQueue;
-	ComPtr<ID3D12GraphicsCommandList4> CommandList;
-	ComPtr<IDXGISwapChain3> SwapChain;
-	bool bTearingSupported = false;
+	// The frame's command list, nvrhi's, with automatic barriers off: nvrhi pools the D3D12 lists and
+	// allocators under it, and its upload pool holds what the uploads copy from.
+	nvrhi::CommandListHandle FrameList;
+	// The frame list's b0 shadows (brief 2.7): zeroed after every open(), shared by the frame's contexts.
+	SRootConstantShadows RootConstants;
+	// Recorded frames since texture streaming was last busy, up to the upload trim's 60 (Q13): BeginRecording
+	// replaces the frame list then, if its upload pool has grown beyond 256 MiB.
+	uint32 StreamingIdleFrames = 0u;
 
-	static constexpr uint32 SwapChainBufferCount = 3u;
-	ComPtr<ID3D12Resource> BackBuffers[SwapChainBufferCount];
-	uint32 BackBufferRtv[SwapChainBufferCount] = {};
-	D3D12_RESOURCE_STATES BackBufferState[SwapChainBufferCount] = {};
+	// The back buffer the frame draws into. Its texture, state and framebuffer are the backend's
+	// (IGpuBackend::GetBackBuffer, GetBackBufferFramebuffer).
 	uint32 CurrentBackBuffer = 0u;
-	bool bFrameBuffersReady = false;
 	bool bResizing = false;
 	bool bCommandListRecording = false;
 
 	struct SFrameSlot
 	{
-		ComPtr<ID3D12CommandAllocator> Allocator;
 		uint64 FenceValue = 0u;
 	};
 	SFrameSlot Frames[rhi::MaxFramesInFlight];
 	uint32 FrameSlot = 0u;
 	uint64 FrameNumber = 0u;
 
-	ComPtr<ID3D12Fence> Fence;
 	uint64 FenceValue = 0u;
-	HANDLE FenceEvent = nullptr;
 
 	rhi::CDevice Rhi;
 	rhi::CShaderCompiler ShaderCompiler;
@@ -208,12 +219,16 @@ private:
 	CMaterialLibrary MaterialLibrary;
 	profiler::CGpuProfiler GpuProfiler;
 	profiler::CRayCounters RayCounters;
-	uint32 RayCounterUav = rhi::InvalidDescriptorIndex;
 
 	std::unique_ptr<CGpuScene> Scene;
-	std::unique_ptr<CPathTracerPrograms> PathTracerPrograms;   // shared by every view's CPathTracer
+	// The path tracer's two ray-tracing programs (CPathTracer::RegisterPrograms; Ser is InvalidPipelineHandle without
+	// SER). A view traces once either has a shader table (IsRaytracingReady); PrepareScene builds them.
+	rhi::HPipeline PathTracerBase = rhi::InvalidPipelineHandle;
+	rhi::HPipeline PathTracerSer = rhi::InvalidPipelineHandle;
 	std::unique_ptr<IUpscaler> ReferenceResampler;             // reference mode: plain resample (stateless)
 	std::unique_ptr<CFrameCapture> Capture;
+	// Dear ImGui's renderer (UI/ImGuiRenderer.h), from InitUi to ShutdownUi, or to the destructor's fallback.
+	std::unique_ptr<ui::CImGuiRenderer> UiRenderer;
 
 	std::vector<std::unique_ptr<CRenderView>> Views;
 	uint64 HistoryEpoch = 1u;              // views reset when theirs differs (ResetAccumulation)
@@ -223,8 +238,5 @@ private:
 	bool bShaderCacheReported = false;     // the shader cache's start-up line is printed (after the first frame)
 	const CRenderView* CountersView = nullptr;
 	std::vector<std::filesystem::path> BackBufferCaptures;
-
-	uint32 BackBufferWidth = 0u;
-	uint32 BackBufferHeight = 0u;
 };
 }

@@ -19,13 +19,12 @@ namespace
 {
 constexpr uint32 kMaxBloomLevels = 8u;
 constexpr uint32 kReadbackSlots = rhi::MaxFramesInFlight + 1u;
-constexpr DXGI_FORMAT kBloomFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
-constexpr DXGI_FORMAT kDefaultOutputFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
+constexpr nvrhi::Format kBloomFormat = nvrhi::Format::RGBA16_FLOAT;
+constexpr nvrhi::Format kDefaultOutputFormat = nvrhi::Format::RGBA8_UNORM;
 constexpr uint32 kHistogramTile = 64u;      // pixels per histogram group side (ExposureHistogram.hlsl)
 
 // Read-only state usable by compute and pixel shaders at once.
-constexpr D3D12_RESOURCE_STATES kAnyShaderRead =
-	D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+constexpr nvrhi::ResourceStates kAnyShaderRead = nvrhi::ResourceStates::ShaderResource;
 
 // Exposed values above this are clamped before the bloom pyramid. Every pyramid texel is a
 // convex combination of clamped inputs (normalised 13-tap / Karis weights, tent weights summing
@@ -289,23 +288,23 @@ struct SOutputEncoding
 	bool bScRgb = false;        // FP16 linear (no OETF, no dither)
 };
 
-SOutputEncoding ClassifyOutputFormat (DXGI_FORMAT Format)
+SOutputEncoding ClassifyOutputFormat (nvrhi::Format Format)
 {
 	SOutputEncoding encoding;
 	switch (Format)
 	{
-		case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-		case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-		case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+		case nvrhi::Format::SRGBA8_UNORM:
+		case nvrhi::Format::SBGRA8_UNORM:
+		case nvrhi::Format::SBGRX8_UNORM:
 			encoding.bSrgbTarget = true;
 			break;
-		case DXGI_FORMAT_R10G10B10A2_UNORM:
+		case nvrhi::Format::R10G10B10A2_UNORM:
 			encoding.QuantizationLevels = 1023.0f;
 			break;
-		case DXGI_FORMAT_R16G16B16A16_UNORM:
+		case nvrhi::Format::RGBA16_UNORM:
 			encoding.QuantizationLevels = 65535.0f;
 			break;
-		case DXGI_FORMAT_R16G16B16A16_FLOAT:
+		case nvrhi::Format::RGBA16_FLOAT:
 			encoding.bScRgb = true;
 			break;
 		default:
@@ -377,16 +376,14 @@ SResolvedSettings Resolve (const SPostProcessSettings& In)
 	return out;
 }
 
-rhi::STextureDesc MakeBloomDesc (uint32 Width, uint32 Height, FStringView Name)
+// A level of the bloom pyramid (brief 4.7): written through its UAV slot, read through its SRV slot, and created in
+// UnorderedAccess, where its first request starts. The name is the one the debug layer, PIX and the guard show.
+nvrhi::TextureDesc MakeBloomDesc (uint32 Width, uint32 Height, const char* Name)
 {
-	rhi::STextureDesc desc;
-	desc.Width = Width;
-	desc.Height = Height;
-	desc.Format = kBloomFormat;
-	desc.bSrv = true;
-	desc.bUav = true;
-	desc.InitialState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-	desc.Name = Name;
+	nvrhi::TextureDesc desc;
+	desc.setWidth(Width).setHeight(Height).setFormat(kBloomFormat).setIsUAV(true)
+		.setInitialState(nvrhi::ResourceStates::UnorderedAccess).setKeepInitialState(false).setDebugName(Name);
+	desc.isShaderResource = true;
 	return desc;
 }
 }
@@ -396,7 +393,7 @@ struct CPostProcess::SImpl
 {
 	struct SFinalPipeline
 	{
-		DXGI_FORMAT Format = DXGI_FORMAT_UNKNOWN;
+		nvrhi::Format Format = nvrhi::Format::UNKNOWN;
 		rhi::HPipeline Pipeline = rhi::InvalidPipelineHandle;
 	};
 
@@ -441,7 +438,7 @@ struct CPostProcess::SImpl
 
 	bool HasPipeline (rhi::HPipeline Handle) const
 	{
-		return Pipelines && Pipelines->Get(Handle) != nullptr;
+		return Pipelines && Pipelines->IsReady(Handle);
 	}
 
 	void DestroyBloomChain (rhi::CDevice& Device)
@@ -483,20 +480,20 @@ struct CPostProcess::SImpl
 				break;
 			}
 			const FString name = FString::Format("PostProcess.BloomDown{}", i);
-			BloomDown[i] = Device.CreateTexture(MakeBloomDesc(w, h, name));
+			BloomDown[i] = Device.CreateTexture(MakeBloomDesc(w, h, name.CStr()));
 			BloomLevelCount = i + 1u;
 		}
 		// Up[i] = Down[i] + upsampled coarser levels; the coarsest level is its own Up.
 		for (uint32 i = 0; i + 1u < BloomLevelCount; ++i)
 		{
 			const FString name = FString::Format("PostProcess.BloomUp{}", i);
-			BloomUp[i] = Device.CreateTexture(MakeBloomDesc(BloomDown[i].Width, BloomDown[i].Height, name));
+			BloomUp[i] = Device.CreateTexture(MakeBloomDesc(BloomDown[i].Width, BloomDown[i].Height, name.CStr()));
 		}
 		ChainWidth = Width;
 		ChainHeight = Height;
 	}
 
-	rhi::HPipeline GetFinalPipeline (DXGI_FORMAT Format)
+	rhi::HPipeline GetFinalPipeline (nvrhi::Format Format)
 	{
 		for (const SFinalPipeline& entry : FinalPipelines)
 		{
@@ -505,16 +502,9 @@ struct CPostProcess::SImpl
 				return entry.Pipeline;
 			}
 		}
-		rhi::SGraphicsPipelineDesc desc;
-		desc.VertexShader = MakeShaderDesc("PostProcess/FinalPass.hlsl", "VSMain", "vs_6_6");
-		desc.PixelShader = MakeShaderDesc("PostProcess/FinalPass.hlsl", "PSMain", "ps_6_6");
-		desc.RenderTargetFormats[0] = Format;
-		desc.RenderTargetCount = 1u;
-		desc.CullMode = D3D12_CULL_MODE_NONE;
-		const FString name = FString::Format("PostProcess_Final_fmt{}", static_cast<uint32>(Format));
 		SFinalPipeline entry;
 		entry.Format = Format;
-		entry.Pipeline = Pipelines->CreateGraphics(name, desc);
+		entry.Pipeline = Pipelines->CreateGraphics(MakeFinalPipelineName(Format), MakeFinalPipelineDesc(Format));
 		FinalPipelines.push_back(entry);
 		return entry.Pipeline;
 	}
@@ -577,6 +567,30 @@ struct CPostProcess::SImpl
 };
 
 
+rhi::SGraphicsPipelineDesc CPostProcess::MakeFinalPipelineDesc (nvrhi::Format Format)
+{
+	// A full-screen triangle from SV_VertexID (FinalPass.hlsl), so no vertex attributes: the program's input layout is
+	// an empty one. The triangle is clockwise, front-facing with frontCounterClockwise false, and nothing is culled.
+	rhi::SGraphicsPipelineDesc desc;
+	desc.VertexShader = MakeShaderDesc("PostProcess/FinalPass.hlsl", "VSMain", "vs_6_6");
+	desc.PixelShader = MakeShaderDesc("PostProcess/FinalPass.hlsl", "PSMain", "ps_6_6");
+	desc.RenderTargetFormats[0] = Format;
+	desc.RenderTargetCount = 1u;
+	desc.DepthFormat = nvrhi::Format::UNKNOWN;
+	desc.bDepthTest = false;
+	desc.bDepthWrite = false;
+	desc.CullMode = nvrhi::RasterCullMode::None;
+	desc.bAlphaBlend = false;
+	return desc;
+}
+
+FString CPostProcess::MakeFinalPipelineName (nvrhi::Format Format)
+{
+	FString name = "PostProcess_Final_";
+	name << nvrhi::getFormatInfo(Format).name;
+	return name;
+}
+
 void CPostProcess::Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipelines)
 {
 	if (Impl)
@@ -599,25 +613,28 @@ void CPostProcess::Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipe
 		MakeShaderDesc("PostProcess/BloomUpsample.hlsl", "main", "cs_6_6"));
 	impl.GetFinalPipeline(kDefaultOutputFormat);
 
-	rhi::SBufferDesc histogramDesc;
-	histogramDesc.Size = gpu::ExposureHistogramBins * sizeof(uint32);
-	histogramDesc.UavKind = rhi::EBufferViewKind::Raw;
-	histogramDesc.Name = "PostProcess.ExposureHistogram";
-	impl.HistogramBuffer = Device.CreateBuffer(histogramDesc);
+	// The histogram, a raw UAV slot; the exposure buffer, raw SRV and UAV slots; both created in Common (brief 4.7).
+	nvrhi::BufferDesc histogramDesc;
+	histogramDesc.setByteSize(gpu::ExposureHistogramBins * sizeof(uint32)).setCanHaveUAVs(true).setCanHaveRawViews(true)
+		.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false).setDebugName("PostProcess.ExposureHistogram");
+	rhi::SBufferViews histogramViews;
+	histogramViews.Uav = rhi::EBufferViewKind::Raw;
+	impl.HistogramBuffer = Device.CreateBuffer(histogramDesc, histogramViews);
 
-	rhi::SBufferDesc exposureDesc;
-	exposureDesc.Size = gpu::ExposureBufferBytes;
-	exposureDesc.SrvKind = rhi::EBufferViewKind::Raw;
-	exposureDesc.UavKind = rhi::EBufferViewKind::Raw;
-	exposureDesc.Name = "PostProcess.Exposure";
-	impl.ExposureBuffer = Device.CreateBuffer(exposureDesc);
+	nvrhi::BufferDesc exposureDesc;
+	exposureDesc.setByteSize(gpu::ExposureBufferBytes).setCanHaveUAVs(true).setCanHaveRawViews(true)
+		.setInitialState(nvrhi::ResourceStates::Common).setKeepInitialState(false).setDebugName("PostProcess.Exposure");
+	rhi::SBufferViews exposureViews;
+	exposureViews.Srv = rhi::EBufferViewKind::Raw;
+	exposureViews.Uav = rhi::EBufferViewKind::Raw;
+	impl.ExposureBuffer = Device.CreateBuffer(exposureDesc, exposureViews);
 
+	// The readback slots: read by the CPU, so created in CopyDest, where they stay, and mapped once by CreateBuffer.
+	nvrhi::BufferDesc readbackDesc;
+	readbackDesc.setByteSize(gpu::ExposureBufferBytes).setCpuAccess(nvrhi::CpuAccessMode::Read)
+		.setInitialState(nvrhi::ResourceStates::CopyDest).setKeepInitialState(false).setDebugName("PostProcess.ExposureReadback");
 	for (uint32 i = 0; i < kReadbackSlots; ++i)
 	{
-		rhi::SBufferDesc readbackDesc;
-		readbackDesc.Size = gpu::ExposureBufferBytes;
-		readbackDesc.HeapType = D3D12_HEAP_TYPE_READBACK;
-		readbackDesc.Name = "PostProcess.ExposureReadback";
 		impl.Readback[i].Buffer = Device.CreateBuffer(readbackDesc);
 	}
 	impl.bHistogramNeedsClear = true;
@@ -680,7 +697,6 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 	}
 	SImpl& impl = *Impl;
 	rhi::CDevice& device = *Context.Device;
-	ID3D12GraphicsCommandList4* commandList = Context.CommandList;
 
 	const SResolvedSettings resolved = Resolve(Settings);
 	const SPostProcessSettings& s = resolved.S;
@@ -697,13 +713,21 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		outputWidth = hdr->Width;
 		outputHeight = hdr->Height;
 	}
-	if (outputWidth == 0u || outputHeight == 0u || Inputs.OutputRtv.ptr == 0u)
+	if (outputWidth == 0u || outputHeight == 0u || !Inputs.OutputFramebuffer)
 	{
 		return;
 	}
+#if FRT_BUILD_DEBUG
+	// The three name one target: the framebuffer's only colour attachment is OutputTexture, and its format OutputFormat.
+	{
+		const nvrhi::FramebufferDesc& framebufferDesc = Inputs.OutputFramebuffer->getDesc();
+		frt_assert(framebufferDesc.colorAttachments.size() == 1u && !framebufferDesc.depthAttachment.valid());
+		frt_assert(Inputs.OutputTexture && framebufferDesc.colorAttachments[0].texture == Inputs.OutputTexture);
+		frt_assert(Inputs.OutputTexture->getDesc().format == Inputs.OutputFormat);
+	}
+#endif
 
 	impl.ConsumeReadback(device);
-	Context.BindCompute();
 
 	// Robust to a missed Resize: the pyramid always follows the HDR input.
 	if (hdr && (hdr->Width != impl.ChainWidth || hdr->Height != impl.ChainHeight || impl.BloomLevelCount == 0u))
@@ -725,7 +749,7 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 	// ---- 1. Auto exposure ------------------------------------------------------------------
 	if (bExposureBuffer && impl.HasPipeline(impl.ExposureAdapt))
 	{
-		FRT_GPU_SCOPE(commandList, "PostProcess_Exposure");
+		FRT_GPU_SCOPE(Context.CommandList, "PostProcess_Exposure");
 
 		gpu::SExposurePassConstants constants = {};
 		constants.InputTexture = hdr ? hdr->Srv : rhi::InvalidDescriptorIndex;
@@ -750,8 +774,8 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		constants.SpotInvTwoSigmaSq = 1.0f / (2.0f * s.MeteringSpotSize * s.MeteringSpotSize);
 		constants.FallbackDeltaTime = cpuDeltaTime;
 
-		Context.Barriers.Transition(impl.HistogramBuffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-		Context.Barriers.Transition(impl.ExposureBuffer, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		Context.Barriers.Transition(impl.HistogramBuffer, nvrhi::ResourceStates::UnorderedAccess);
+		Context.Barriers.Transition(impl.ExposureBuffer, nvrhi::ResourceStates::UnorderedAccess);
 
 		if (impl.bHistogramNeedsClear)
 		{
@@ -771,7 +795,7 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 			// no-op: order this pass's atomics after the reset written by a previous ExposureAdapt
 			// recorded into the same command list (e.g. two Execute calls in one frame).
 			Context.Barriers.Uav(impl.HistogramBuffer);
-			Context.Barriers.Transition(*hdr, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			Context.Barriers.Transition(*hdr, nvrhi::ResourceStates::NonPixelShaderResource);
 			constants.Flags = gpu::ExposureFlag_Auto;
 			Context.PushPassConstants(constants);
 			Context.Dispatch(impl.ExposureHistogram,
@@ -790,12 +814,14 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		Context.Dispatch(impl.ExposureAdapt, 1u, 1u, 1u);
 
 		// Readable by every later pass this frame and next frame, and by the readback copy.
-		Context.Barriers.Transition(impl.ExposureBuffer, kAnyShaderRead | D3D12_RESOURCE_STATE_COPY_SOURCE);
+		Context.Barriers.Transition(impl.ExposureBuffer, kAnyShaderRead | nvrhi::ResourceStates::CopySource);
 		Context.FlushBarriers();
 
 		if (SImpl::SReadbackSlot* slot = impl.AcquireReadbackSlot(device))
 		{
-			commandList->CopyBufferRegion(slot->Buffer.Resource.Get(), 0u, impl.ExposureBuffer.Resource.Get(), 0u, gpu::ExposureBufferBytes);
+			// The CopyBufferRegion of before (brief 4.7, R24): with automatic barriers off nvrhi's copy requires no state and
+			// commits nothing, as the flush above left nothing pending; the slot stays in the CopyDest it was created in.
+			Context.CommandList->copyBuffer(slot->Buffer.Buffer, 0u, impl.ExposureBuffer.Buffer, 0u, gpu::ExposureBufferBytes);
 			slot->Fence = device.GetSubmissionFenceValue();
 			slot->Serial = impl.ExecuteSerial;
 			slot->bPending = true;
@@ -809,7 +835,7 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		&& impl.HasPipeline(impl.BloomPrefilter) && impl.HasPipeline(impl.BloomDownsample) && impl.HasPipeline(impl.BloomUpsample);
 	if (bBloom)
 	{
-		FRT_GPU_SCOPE(commandList, "PostProcess_Bloom");
+		FRT_GPU_SCOPE(Context.CommandList, "PostProcess_Bloom");
 		bloomLevels = (std::min)(s.BloomMips, impl.BloomLevelCount);
 
 		gpu::SBloomPassConstants constants = {};
@@ -830,8 +856,8 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		};
 
 		// Level 0: exposed, sanitised, Karis-weighted 13-tap downsample of the HDR image.
-		Context.Barriers.Transition(*hdr, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-		Context.Barriers.Transition(impl.BloomDown[0], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		Context.Barriers.Transition(*hdr, nvrhi::ResourceStates::NonPixelShaderResource);
+		Context.Barriers.Transition(impl.BloomDown[0], nvrhi::ResourceStates::UnorderedAccess);
 		setLevel(*hdr, impl.BloomDown[0]);
 		Context.PushPassConstants(constants);
 		Context.Dispatch2D(impl.BloomPrefilter, impl.BloomDown[0].Width, impl.BloomDown[0].Height);
@@ -839,8 +865,8 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		// Downsample chain.
 		for (uint32 i = 1u; i < bloomLevels; ++i)
 		{
-			Context.Barriers.Transition(impl.BloomDown[i - 1u], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			Context.Barriers.Transition(impl.BloomDown[i], D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			Context.Barriers.Transition(impl.BloomDown[i - 1u], nvrhi::ResourceStates::NonPixelShaderResource);
+			Context.Barriers.Transition(impl.BloomDown[i], nvrhi::ResourceStates::UnorderedAccess);
 			setLevel(impl.BloomDown[i - 1u], impl.BloomDown[i]);
 			Context.PushPassConstants(constants);
 			Context.Dispatch2D(impl.BloomDownsample, impl.BloomDown[i].Width, impl.BloomDown[i].Height);
@@ -862,9 +888,9 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		{
 			rhi::SGpuTexture& current = impl.BloomDown[level];
 			rhi::SGpuTexture& output = impl.BloomUp[level];
-			Context.Barriers.Transition(*lower, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			Context.Barriers.Transition(current, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			Context.Barriers.Transition(output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			Context.Barriers.Transition(*lower, nvrhi::ResourceStates::NonPixelShaderResource);
+			Context.Barriers.Transition(current, nvrhi::ResourceStates::NonPixelShaderResource);
+			Context.Barriers.Transition(output, nvrhi::ResourceStates::UnorderedAccess);
 			setLevel(*lower, output);
 			constants.CurrentTexture = current.Srv;
 			tailWeight += levelWeights[level];
@@ -876,15 +902,13 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		bloomResult = lower;
 	}
 
-	// ---- 3. Display transform (full-screen triangle into the back buffer) -------------------
+	// ---- 3. Display transform (full-screen triangle into the output framebuffer) -----------
 	{
-		FRT_GPU_SCOPE(commandList, "PostProcess_Final");
+		FRT_GPU_SCOPE(Context.CommandList, "PostProcess_Final");
 
-		const DXGI_FORMAT outputFormat = Inputs.OutputFormat != DXGI_FORMAT_UNKNOWN ? Inputs.OutputFormat : kDefaultOutputFormat;
-		const rhi::HPipeline pipeline = impl.GetFinalPipeline(outputFormat);
-		ID3D12PipelineState* pso = Context.Pipelines->Get(pipeline);
+		const nvrhi::Format outputFormat = Inputs.OutputFormat != nvrhi::Format::UNKNOWN ? Inputs.OutputFormat : kDefaultOutputFormat;
+		nvrhi::IGraphicsPipeline* pipeline = Context.Pipelines->GetGraphics(impl.GetFinalPipeline(outputFormat));
 
-		Context.BindGraphics();
 		if (hdr)
 		{
 			Context.Barriers.Transition(*hdr, kAnyShaderRead);
@@ -899,17 +923,12 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 		}
 		Context.FlushBarriers();
 
-		commandList->OMSetRenderTargets(1u, &Inputs.OutputRtv, FALSE, nullptr);
-		const D3D12_VIEWPORT viewport = { 0.0f, 0.0f, static_cast<float>(outputWidth), static_cast<float>(outputHeight), 0.0f, 1.0f };
-		const D3D12_RECT scissor = { 0, 0, static_cast<LONG>(outputWidth), static_cast<LONG>(outputHeight) };
-		commandList->RSSetViewports(1u, &viewport);
-		commandList->RSSetScissorRects(1u, &scissor);
-
-		if (!pso || (!hdr && !debug))
+		if (!pipeline || (!hdr && !debug))
 		{
-			// Nothing to show (or the pass failed to compile): a defined black frame.
-			const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-			commandList->ClearRenderTargetView(Inputs.OutputRtv, black, 0u, nullptr);
+			// Nothing to show (or the pass failed to compile): a defined black frame, cleared through the attachment's RTV,
+			// which nvrhi makes and keeps in the texture (d3d12-texture.cpp:1096-1113). The target is a render target here
+			// (the caller's request), so with automatic barriers off the clear requests nothing.
+			Context.CommandList->clearTextureFloat(Inputs.OutputTexture, nvrhi::AllSubresources, nvrhi::Color(0.0f, 0.0f, 0.0f, 1.0f));
 		}
 		else
 		{
@@ -955,20 +974,26 @@ void CPostProcess::Execute (CRenderContext& Context, const SPostProcessInputs& I
 			flags |= s.VignetteIntensity > 0.0f ? gpu::FinalFlag_Vignette : 0u;
 			constants.Flags = flags;
 
-			commandList->SetPipelineState(pso);
+			// Graphics b2, which the state set binds; no b0, though SetGraphicsState pushes the graphics shadow, as nvrhi's
+			// validation wants after every state set. The viewport and its integer scissor cover the output, and the
+			// full-screen triangle's three vertices come from SV_VertexID, so no vertex or index buffer is bound.
 			Context.PushGraphicsPassConstants(constants);
-			commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-			commandList->DrawInstanced(3u, 1u, 0u, 0u);
+			nvrhi::GraphicsState state{};
+			state.setPipeline(pipeline).setFramebuffer(Inputs.OutputFramebuffer)
+				.setViewport(nvrhi::ViewportState().addViewportAndScissorRect(
+					nvrhi::Viewport(static_cast<float>(outputWidth), static_cast<float>(outputHeight))));
+			Context.SetGraphicsState(state);
+			Context.CommandList->draw(nvrhi::DrawArguments().setVertexCount(3u));
 		}
 
-		// Documented exit states (the RTV stays bound for the caller's UI pass).
+		// Documented exit states; the output stays a render target for the caller.
 		if (hdr)
 		{
-			Context.Barriers.Transition(*hdr, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			Context.Barriers.Transition(*hdr, nvrhi::ResourceStates::NonPixelShaderResource);
 		}
 		if (debug && debug != hdr)
 		{
-			Context.Barriers.Transition(*debug, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			Context.Barriers.Transition(*debug, nvrhi::ResourceStates::NonPixelShaderResource);
 		}
 		Context.FlushBarriers();
 	}

@@ -30,13 +30,16 @@ void DispatchPerEntry (CRenderContext& Context, rhi::HPipeline Pipeline, uint32 
 	Context.Dispatch(Pipeline, kResolveGroupsPerRow, rhi::DivideRoundUp(groups, kResolveGroupsPerRow), 1u);
 }
 
-rhi::SGpuBuffer MakeRawUavBuffer (rhi::CDevice& Device, uint64 Size, FStringView Name)
+// A cache buffer (brief 4.7): written and read through a raw UAV slot, created in Common, where its first request starts.
+// The name is the one the debug layer, PIX and the guard show.
+rhi::SGpuBuffer MakeRawUavBuffer (rhi::CDevice& Device, uint64 Size, const char* Name)
 {
-	rhi::SBufferDesc desc;
-	desc.Size = Size;
-	desc.UavKind = rhi::EBufferViewKind::Raw;
-	desc.Name = Name;
-	return Device.CreateBuffer(desc);
+	nvrhi::BufferDesc desc;
+	desc.setByteSize(Size).setCanHaveUAVs(true).setCanHaveRawViews(true).setInitialState(nvrhi::ResourceStates::Common)
+		.setKeepInitialState(false).setDebugName(Name);
+	rhi::SBufferViews views;
+	views.Uav = rhi::EBufferViewKind::Raw;
+	return Device.CreateBuffer(desc, views);
 }
 }
 
@@ -46,10 +49,10 @@ void CRadianceCache::Initialize (rhi::CDevice& InDevice, rhi::CPipelineLibrary& 
 	Device = &InDevice;
 	Pipelines = &InPipelines;
 
-	// The key inserts are 64-bit compare-exchanges on a bindless (descriptor heap) buffer.
-	D3D12_FEATURE_DATA_D3D12_OPTIONS11 options11 = {};
-	bSupported = SUCCEEDED(Device->GetDevice()->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS11, &options11, sizeof(options11))) &&
-		options11.AtomicInt64OnDescriptorHeapResourceSupported && Device->GetCaps().SupportsShaderModel(D3D_SHADER_MODEL_6_6);
+	// The key inserts are 64-bit compare-exchanges on a bindless (descriptor heap) buffer: OPTIONS11's
+	// AtomicInt64OnDescriptorHeapResourceSupported, which the backend queries once into the caps (brief 4.7), and
+	// SM 6.6, 0x66 in D3D12's encoding, as the caps hold every shader model.
+	bSupported = Device->GetCaps().bInt64AtomicsOnHeapResources && Device->GetCaps().SupportsShaderModel(0x66u);
 	if (!bSupported)
 	{
 		std::fprintf(stderr, "[radiance cache] 64-bit atomics on descriptor heap resources unsupported: cache disabled\n");
@@ -142,7 +145,7 @@ void CRadianceCache::Prepare (CRenderContext& Context, gpu::SRadianceCacheParams
 
 	for (rhi::SGpuBuffer* b : { &Keys, &Accumulation, &Resolved })
 	{
-		Context.Barriers.Transition(*b, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		Context.Barriers.Transition(*b, nvrhi::ResourceStates::UnorderedAccess);
 	}
 	if (bNeedsClear)
 	{

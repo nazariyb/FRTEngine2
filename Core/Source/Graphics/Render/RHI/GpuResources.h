@@ -1,7 +1,8 @@
 #pragma once
 
-#include "Containers/StringView.h"
-#include "Graphics/Render/RHI/RHICommon.h"
+#include <nvrhi/nvrhi.h>
+
+#include "Graphics/Render/RHI/RHIConstants.h"
 
 
 namespace frt::graphics::rhi
@@ -11,73 +12,71 @@ enum class EBufferViewKind : uint8
 	None,
 	Raw,         // ByteAddressBuffer / RWByteAddressBuffer
 	Structured,  // StructuredBuffer<T> with Stride
-	Typed,       // Buffer<T> with Format
 };
 
-struct SBufferDesc
+// The bindless views CDevice::CreateTexture gives a texture beside what its nvrhi description says: the SRV's
+// format (UNKNOWN: the texture's own).
+struct STextureViews
 {
-	uint64 Size = 0u;
-	uint32 Stride = 0u;                 // Structured only
-	DXGI_FORMAT Format = DXGI_FORMAT_UNKNOWN; // Typed only
-	EBufferViewKind SrvKind = EBufferViewKind::None;
-	EBufferViewKind UavKind = EBufferViewKind::None;
-	D3D12_HEAP_TYPE HeapType = D3D12_HEAP_TYPE_DEFAULT;
-	D3D12_RESOURCE_FLAGS Flags = D3D12_RESOURCE_FLAG_NONE;
-	D3D12_RESOURCE_STATES InitialState = D3D12_RESOURCE_STATE_COMMON;
-	bool bAccelerationStructure = false;
-	// Debug name, borrowed until CreateBuffer returns: a computed name lives in a local FString
-	// that outlives the call.
-	FStringView Name;
+	nvrhi::Format SrvFormat = nvrhi::Format::UNKNOWN;
 };
 
+// The bindless views CDevice::CreateBuffer gives a buffer: one SRV and one UAV slot at most.
+struct SBufferViews
+{
+	EBufferViewKind Srv = EBufferViewKind::None;
+	EBufferViewKind Uav = EBufferViewKind::None;
+};
+
+// An engine buffer: nvrhi's object, the engine's state and its bindless slots. Move-only (brief N9): CDevice::Destroy
+// frees the slots once, and a copy would split the state. A move copies the slots and Mapped and leaves them in the
+// source, so a named buffer moved from is reset at once (= {}), or destroying it would free its slots twice.
 struct FRT_CORE_API SGpuBuffer
 {
-	ComPtr<ID3D12Resource> Resource;
-	uint64 Size = 0u;
+	SGpuBuffer () = default;
+	SGpuBuffer (const SGpuBuffer&) = delete;
+	SGpuBuffer& operator= (const SGpuBuffer&) = delete;
+	SGpuBuffer (SGpuBuffer&&) noexcept = default;
+	SGpuBuffer& operator= (SGpuBuffer&&) noexcept = default;
+
+	nvrhi::BufferHandle Buffer;
+	uint64 Size = 0u;                     // the requested size: views and copies cover it; the allocation is AlignUp(Size, 16)
 	uint32 Stride = 0u;
-	D3D12_RESOURCE_STATES State = D3D12_RESOURCE_STATE_COMMON;
+	// The engine's state of the whole buffer, kept across command lists and changed only by CBarrierBatch (brief 2.6):
+	// one nvrhi value per D3D12 state, from the state nvrhi created the buffer in (CDevice::GetCreationState).
+	nvrhi::ResourceStates State = nvrhi::ResourceStates::Common;
 	uint32 Srv = InvalidDescriptorIndex;
 	uint32 Uav = InvalidDescriptorIndex;
-	uint8* Mapped = nullptr;              // upload/readback heaps only
+	uint8* Mapped = nullptr;              // CPU-visible buffers: mapped once at creation, never re-mapped
 
-	bool IsValid () const { return Resource != nullptr; }
-	D3D12_GPU_VIRTUAL_ADDRESS GetGpuAddress () const { return Resource ? Resource->GetGPUVirtualAddress() : 0u; }
-};
-
-struct STextureDesc
-{
-	uint32 Width = 1u;
-	uint32 Height = 1u;
-	uint16 DepthOrArraySize = 1u;
-	uint16 MipLevels = 1u;
-	DXGI_FORMAT Format = DXGI_FORMAT_R8G8B8A8_UNORM;     // resource format (may be TYPELESS)
-	DXGI_FORMAT SrvFormat = DXGI_FORMAT_UNKNOWN;          // UNKNOWN = Format
-	DXGI_FORMAT UavFormat = DXGI_FORMAT_UNKNOWN;          // UNKNOWN = Format
-	DXGI_FORMAT RtvFormat = DXGI_FORMAT_UNKNOWN;
-	DXGI_FORMAT DsvFormat = DXGI_FORMAT_UNKNOWN;
-	D3D12_RESOURCE_DIMENSION Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-	D3D12_RESOURCE_FLAGS Flags = D3D12_RESOURCE_FLAG_NONE;
-	D3D12_RESOURCE_STATES InitialState = D3D12_RESOURCE_STATE_COMMON;
-	bool bSrv = true;
-	bool bUav = false;          // UAV for every mip (Uav = mip 0, MipUavs[i])
-	bool bRtv = false;
-	bool bDsv = false;
-	bool bCube = false;
-	const D3D12_CLEAR_VALUE* ClearValue = nullptr;
-	FStringView Name;                   // borrowed until CreateTexture returns, as SBufferDesc::Name
+	bool IsValid () const { return Buffer != nullptr; }
+	uint64 GetGpuAddress () const { return Buffer ? Buffer->getGpuVirtualAddress() : 0u; }
 };
 
 inline constexpr uint32 MaxTextureMips = 16u;
 
+// An engine texture: nvrhi's object, the engine's state and its bindless slots. A render target has no view here: its
+// framebuffers make their own. Move-only, as SGpuBuffer is, and a texture moved from keeps its slots the same way.
 struct FRT_CORE_API SGpuTexture
 {
-	ComPtr<ID3D12Resource> Resource;
-	DXGI_FORMAT Format = DXGI_FORMAT_UNKNOWN;
+	SGpuTexture () = default;
+	SGpuTexture (const SGpuTexture&) = delete;
+	SGpuTexture& operator= (const SGpuTexture&) = delete;
+	SGpuTexture (SGpuTexture&&) noexcept = default;
+	SGpuTexture& operator= (SGpuTexture&&) noexcept = default;
+
+	nvrhi::TextureHandle Texture;
+	// The texture's format, its nvrhi description's (format), which CDevice::CreateTexture and the back buffers' wrap
+	// copy from it; a typeless texture says so in its description (isTypeless), where its readers look.
+	nvrhi::Format Format = nvrhi::Format::UNKNOWN;
 	uint32 Width = 0u;
 	uint32 Height = 0u;
 	uint16 DepthOrArraySize = 1u;
 	uint16 MipLevels = 1u;
-	D3D12_RESOURCE_STATES State = D3D12_RESOURCE_STATE_COMMON;
+	// The engine's state of every subresource at once, kept across command lists and changed only by CBarrierBatch
+	// (brief 2.6): one nvrhi value per D3D12 state, from the state nvrhi created the texture in
+	// (CDevice::GetCreationState).
+	nvrhi::ResourceStates State = nvrhi::ResourceStates::Common;
 	uint32 Srv = InvalidDescriptorIndex;
 	uint32 Uav = InvalidDescriptorIndex;                 // mip 0
 	uint32 MipUavs[MaxTextureMips] = {
@@ -85,14 +84,12 @@ struct FRT_CORE_API SGpuTexture
 		InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex,
 		InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex,
 		InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex, InvalidDescriptorIndex };
-	uint32 Rtv = InvalidDescriptorIndex;                 // CPU RTV heap index
-	uint32 Dsv = InvalidDescriptorIndex;                 // CPU DSV heap index
 
-	bool IsValid () const { return Resource != nullptr; }
+	bool IsValid () const { return Texture != nullptr; }
 };
 
-// Bytes per texel for the uncompressed formats the engine creates. 0 for unknown.
-FRT_CORE_API uint32 GetFormatBytesPerPixel (DXGI_FORMAT Format);
-FRT_CORE_API DXGI_FORMAT ToSrgbFormat (DXGI_FORMAT Format);
+// Bytes per texel for the uncompressed formats the engine creates; 0 for any other, R8_UINT included, which the
+// table has never listed (so the Denoiser panel's memory figure leaves its young-tile mask out).
+FRT_CORE_API uint32 GetFormatBytesPerPixel (nvrhi::Format Format);
 FRT_CORE_API uint32 ComputeMipCount (uint32 Width, uint32 Height);
 }

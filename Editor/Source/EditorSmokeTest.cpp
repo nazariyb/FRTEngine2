@@ -282,12 +282,33 @@ void CEditorSmokeTest::EditShaderInclude (CEngine& Engine)
 	{
 		return;
 	}
-	// The include the fewest programs read (then the first by path): the shortest rebuild.
+	// [Editor] SmokeTestInclude names the file to edit, relative to the shader root: any shader file a
+	// program reads, a .hlsl too (PortGate.py --smoke-edits --include). Without it, the include the fewest
+	// programs read (then the first by path): the shortest rebuild.
 	graphics::rhi::CPipelineLibrary& pipelines = Engine.GetRenderer()->GetPipelines();
 	const std::filesystem::path shaderRoot = paths::GetShaderRootDir();
+	const FString chosen = Engine.GetConfig().Get("Editor", "SmokeTestInclude", "");
+	if (!chosen.IsEmpty())
+	{
+		const std::optional<std::filesystem::path> named = chosen.TryToPath();
+		for (const auto& [file, programs] : pipelines.GetWatchedFiles())
+		{
+			std::error_code ec;
+			if (named && IsInside(file, shaderRoot) && std::filesystem::equivalent(file, shaderRoot / *named, ec))
+			{
+				EditedInclude = file;
+				IncludePrograms = programs;
+			}
+		}
+		if (EditedInclude.empty())
+		{
+			Check(false, FString::Format("a program reads {} ([Editor] SmokeTestInclude) from the shaders' copy", FString::FromUtf8Lossy(chosen)));
+			return;
+		}
+	}
 	for (const auto& [file, programs] : pipelines.GetWatchedFiles())
 	{
-		if (FString::FromPath(file.extension()).Equals<ESearchCase::IgnoreCaseAscii>(".hlsli") && IsInside(file, shaderRoot)
+		if (chosen.IsEmpty() && FString::FromPath(file.extension()).Equals<ESearchCase::IgnoreCaseAscii>(".hlsli") && IsInside(file, shaderRoot)
 			&& (EditedInclude.empty() || programs < IncludePrograms))
 		{
 			EditedInclude = file;
