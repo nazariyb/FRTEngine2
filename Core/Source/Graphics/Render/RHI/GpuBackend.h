@@ -7,6 +7,7 @@
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Containers/StringView.h"
+#include "Graphics/Render/RenderCommonTypes.h"
 
 
 namespace frt
@@ -94,6 +95,11 @@ public:
 	virtual nvrhi::IDevice* GetDevice () const = 0;
 	virtual const SDeviceCaps& GetCaps () const = 0;
 	virtual FStringView GetAdapterName () const = 0;   // UTF-8; the [renderer] line's first field
+	// The display settings' choices: every output of the adapter the device runs on, each with its resolutions and
+	// their refresh rates, in the order the display API lists them. When that adapter drives no display (a hybrid
+	// laptop's discrete GPU, whose panel hangs off the integrated one), the outputs of the first adapter that drives
+	// one. Walked on every call; the engine keeps what it got at start-up (CEngine::GetDisplayOptions).
+	virtual SDisplayOptions GetDisplayOptions () const = 0;
 	// The nvrhi objects CDevice and the backend created (RHI/Device.h): right before it releases nvrhi's device,
 	// the backend logs "[rhi] error: ..." for every one still alive, in every configuration, and asserts.
 	virtual CLiveNvrhiObjects& GetLiveObjects () = 0;

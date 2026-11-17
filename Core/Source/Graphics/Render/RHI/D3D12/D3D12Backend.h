@@ -13,13 +13,12 @@ namespace frt::graphics::rhi
 {
 /**
  * The D3D12 backend: the DXGI factory and adapter, the device and its direct queue, nvrhi's device
- * over them, the swap chain and its back buffers, the fence, the device's caps, DRED and the debug
- * layer's messages routed to the log (N3). Only IGpuBackend::CreateD3D12 creates it, and Headless
- * builds leave it out.
+ * over them, the swap chain and its back buffers, the fence, the device's caps, the display options
+ * (DXGI's outputs and their modes), DRED and the debug layer's messages routed to the log (N3). Only
+ * IGpuBackend::CreateD3D12 creates it, and Headless builds leave it out.
  *
- * CRenderer records nothing natively. It reaches the adapter through GetAdapter until follow-up F1
- * (the engine's display options), and draws into a back buffer, the views' final pass and the UI
- * alike, through the framebuffer GetBackBufferFramebuffer returns.
+ * CRenderer records nothing natively and reaches nothing native: it draws into a back buffer, the
+ * views' final pass and the UI alike, through the framebuffer GetBackBufferFramebuffer returns.
  */
 class CD3D12Backend final : public IGpuBackend
 {
@@ -32,6 +31,7 @@ public:
 	nvrhi::IDevice* GetDevice () const override { return NvrhiDevice.Get(); }
 	const SDeviceCaps& GetCaps () const override { return Caps; }
 	FStringView GetAdapterName () const override { return AdapterName; }
+	SDisplayOptions GetDisplayOptions () const override;
 	CLiveNvrhiObjects& GetLiveObjects () override { return LiveObjects; }
 
 	void Signal (uint64 Value) override;
@@ -47,8 +47,6 @@ public:
 	uint32 GetBackBufferHeight () const override { return BackBufferHeight; }
 	bool Present (bool bVSync) override;
 	void OnCommandListOpened (nvrhi::ICommandList& CommandList) override;
-
-	IDXGIAdapter1* GetAdapter () const { return Adapter.Get(); }
 
 private:
 	// One of nvrhi's shader-visible descriptor heaps as device creation left it: a reference to the

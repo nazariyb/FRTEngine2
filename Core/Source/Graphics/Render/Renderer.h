@@ -1,7 +1,5 @@
 #pragma once
 
-#include <dxgi1_6.h>
-
 #include <filesystem>
 #include <memory>
 #include <vector>
@@ -85,7 +83,8 @@ public:
 
 	void Resize (bool bNewFullscreenState);
 
-	IDXGIAdapter1* GetAdapter ();
+	// The display settings' choices, from the backend (IGpuBackend::GetDisplayOptions).
+	SDisplayOptions GetDisplayOptions () const;
 
 	void FlushCommandQueue ();
 	// Drops a frame whose recording an exception cut short: the open command list is closed

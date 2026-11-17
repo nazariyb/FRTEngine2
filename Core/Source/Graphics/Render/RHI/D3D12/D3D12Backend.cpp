@@ -1,9 +1,11 @@
 #include "Graphics/Render/RHI/D3D12/D3D12Backend.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <initializer_list>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -15,7 +17,9 @@
 #include "Exception.h"
 #include "Window.h"
 #include "Containers/String.h"
+#include "Graphics/Render/RenderCommonTypes.h"
 #include "Log/Log.h"
+#include "Math/MathUtility.h"
 #include "Platform/Platform.h"
 
 
@@ -68,6 +72,68 @@ ComPtr<IDXGIAdapter1> PickAdapter (IDXGIFactory6* Factory)
 		}
 	}
 	return fallback;
+}
+
+// The modes Output lists in Format, in DXGI's order.
+std::vector<DXGI_MODE_DESC> GetOutputDisplayModes (IDXGIOutput* Output, DXGI_FORMAT Format)
+{
+	uint32 count = 0;
+	uint32 flags = 0;
+
+	THROW_IF_FAILED(Output->GetDisplayModeList(Format, flags, &count, nullptr));
+
+	std::vector<DXGI_MODE_DESC> modes;
+	modes.resize(count);
+	THROW_IF_FAILED(Output->GetDisplayModeList(Format, flags, &count, modes.data()));
+	return modes;
+}
+
+// Fills Options from the outputs attached to Adapter, and reports how many there were. Leaves Options empty when the
+// adapter drives no display.
+uint8 CollectAdapterOutputs (IDXGIAdapter1* Adapter, SDisplayOptions& Options)
+{
+	ComPtr<IDXGIOutput> output;
+
+	auto& resolutions = Options.Resolutions;
+	auto& refreshRates = Options.RefreshRates;
+
+	Options.OutputsNum = 0;
+	while (Adapter->EnumOutputs(Options.OutputsNum, output.ReleaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND)
+	{
+		++Options.OutputsNum;
+
+		DXGI_OUTPUT_DESC outputDesc;
+		output->GetDesc(&outputDesc);
+		Options.OutputsNames.emplace_back(FString::FromWide(outputDesc.DeviceName));
+		const RECT& rect = outputDesc.DesktopCoordinates;
+		Options.OutputsRects.push_back({ rect.left, rect.top, rect.right, rect.bottom });
+
+		auto& resolutionsNum = Options.ResolutionOptionNums.emplace_back(0u);
+		const size_t outputFirstResolution = resolutions.size();
+
+		for (const DXGI_MODE_DESC& mode : GetOutputDisplayModes(output.Get(), DXGI_FORMAT_R8G8B8A8_UNORM))
+		{
+			const SResolution resolution { mode.Width, mode.Height };
+
+			// Rebuilt each iteration: the emplace_back below can reallocate.
+			const auto thisOutputResolutions = std::span(resolutions).subspan(outputFirstResolution);
+
+			if (!std::ranges::contains(thisOutputResolutions, resolution))
+			{
+				++resolutionsNum;
+				resolutions.emplace_back(resolution);
+				Options.RefreshRateOptionNums.emplace_back(0u);
+			}
+
+			// Relies on GetDisplayModeList grouping every mode of one resolution together, which it does - it sorts
+			// by width, then height, then refresh rate.
+			Options.RefreshRateOptionNums.back()++;
+			refreshRates.emplace_back(math::EncodeTwoIntoOne<uint32, uint64>(
+				mode.RefreshRate.Numerator, mode.RefreshRate.Denominator));
+		}
+	}
+
+	return Options.OutputsNum;
 }
 
 rhi::SDeviceCaps QueryCaps (ID3D12Device5* Device)
@@ -516,6 +582,33 @@ void CD3D12Backend::CreateDevice ()
 
 	THROW_IF_FAILED(Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&Fence)));
 	FenceEvent = CreateEventEx(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
+}
+
+SDisplayOptions CD3D12Backend::GetDisplayOptions () const
+{
+	SDisplayOptions options;
+
+	if (CollectAdapterOutputs(Adapter.Get(), options) > 0)
+	{
+		return options;
+	}
+
+	// A hybrid-graphics laptop wires the panel to the integrated GPU, so the discrete adapter the device runs on owns
+	// no DXGI outputs at all. Presenting still works - the driver does the cross-adapter copy - but mode enumeration
+	// has to come from whichever adapter actually drives a display, otherwise OutputsNum stays 0 and every OutputIndex
+	// lookup in SDisplayOptions asserts. Factory is the adapter's parent: PickAdapter enumerated the adapter there.
+	ComPtr<IDXGIAdapter1> adapter;
+	for (uint32 index = 0;
+		Factory->EnumAdapters1(index, adapter.ReleaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND;
+		++index)
+	{
+		if (CollectAdapterOutputs(adapter.Get(), options) > 0)
+		{
+			return options;
+		}
+	}
+
+	return options;
 }
 
 // nvrhi's device over the device and the queue CreateDevice made (brief 4.2 checkpoint 2). While the

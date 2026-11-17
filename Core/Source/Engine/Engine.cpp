@@ -36,7 +36,6 @@
 #if !defined(FRT_HEADLESS)
 #include "backends/imgui_impl_win32.h"
 #include "Window.h"
-#include "Graphics/Render/GraphicsUtility.h"
 #include "Graphics/Render/Renderer.h"
 #include "Graphics/Render/RHI/ShaderCache.h"
 #include "UI/ImGuiLayer.h"
@@ -447,7 +446,7 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 #endif
 	Graphics->Renderer = std::make_unique<graphics::CRenderer>(Graphics->Window.get(), *WorkerPool, shaderCache, FileWatcher.get());
 	Graphics->Renderer->Resize(display.FullscreenMode == EFullscreenMode::Fullscreen);
-	DisplayOptions = graphics::GetDisplayOptions(Graphics->Renderer->GetAdapter());
+	DisplayOptions = Graphics->Renderer->GetDisplayOptions();
 	// Clamp the config's monitor index before anything indexes per-monitor data with it.
 	display.MonitorIndex = DisplayOptions.ClampMonitorIndex(display.MonitorIndex);
 	display.ResolutionIndex = DisplayOptions.GetResolutionIndex(static_cast<uint8>(display.MonitorIndex), display.GetResolution());
