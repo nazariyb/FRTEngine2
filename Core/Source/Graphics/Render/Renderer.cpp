@@ -20,7 +20,6 @@
 #include "Graphics/Render/Passes/RasterPreview.h"
 #include "Graphics/Render/Passes/Upscaler.h"
 #include "Graphics/Render/RenderView.h"
-#include "Graphics/Render/RHI/D3D12/D3D12Backend.h"
 #include "Graphics/Render/Scene/GpuScene.h"
 #include "Log/Log.h"
 #include "Platform/Platform.h"
@@ -32,13 +31,6 @@ namespace frt::graphics
 {
 namespace
 {
-// The D3D12 side of the backend, for the adapter the engine's display options take, until follow-up F1
-// (brief 4.13).
-rhi::CD3D12Backend& NativeBackend (rhi::IGpuBackend& Backend)
-{
-	return static_cast<rhi::CD3D12Backend&>(Backend);
-}
-
 // The frame's command list. nvrhi creates a D3D12 list and allocator at open() when none of its pool is free, and
 // resets a pooled pair once its own fence shows the GPU is done with it. Not immediate: AbandonFrame closes it without
 // executing it (N13). Uploads suballocate 32 MiB chunks of its upload pool, acceleration-structure builds 16 MiB
@@ -301,7 +293,7 @@ void CRenderer::Resize (bool bNewFullscreenState)
 	bResizing = false;
 }
 
-IDXGIAdapter1* CRenderer::GetAdapter () { return NativeBackend(*Backend).GetAdapter(); }
+SDisplayOptions CRenderer::GetDisplayOptions () const { return Backend->GetDisplayOptions(); }
 
 CMaterialLibrary& CRenderer::GetMaterialLibrary () { return MaterialLibrary; }
 

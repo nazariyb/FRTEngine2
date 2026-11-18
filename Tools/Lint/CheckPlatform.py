@@ -14,12 +14,12 @@ A second scan, over every source CheckStrings reads (the engine, the editor, the
 Core-Test and the templates' game sources), keeps native D3D12 and DXGI, d3dcommon's D3D_*, nvrhi's
 D3D12-only interfaces and the includes of their headers, of the shader compiler's RHI/RHICommon.h shim
 and of the backend's RHI/D3D12/ in the files the renderer allows them: the D3D12 backend, the shader
-compiler with its shim, the hosts' Engine/HostEntry.h and GraphicsUtility.*. An include is matched by
-the header's own name through any directory, separator or case the compiler takes: a quoted include is
-found beside its file first, and nvrhi's compat/ directory gives every user of Core <directx/d3d12.h>.
-A few lines elsewhere name D3D12 by design (CorePch.h's two Agility SDK includes; CRenderer::GetAdapter()
-until follow-up F1), each allowed by a pattern that must match exactly one line of its whole stripped file,
-so a stale allowance reports itself.
+compiler with its shim and the hosts' Engine/HostEntry.h. An include is matched by the header's own name
+through any directory, separator or case the compiler takes: a quoted include is found beside its file
+first, and nvrhi's compat/ directory gives every user of Core <directx/d3d12.h>. Two lines elsewhere name
+D3D12 by design, CorePch.h's two Agility SDK includes, each allowed by a pattern that must match exactly
+one line of its whole stripped file, so a stale allowance reports itself. Since follow-up F1 the display
+options come from the backend too (IGpuBackend::GetDisplayOptions), so nothing else is allowed.
 
     python -I Tools/Lint/CheckPlatform.py
 
@@ -104,7 +104,7 @@ RENDERER_ROOTS = ['Core/Source', 'Editor/Source', 'Launcher/Source', 'AssetTool/
                   'Templates/*/Source']
 RENDERER_ALLOWED = ('Core/Source/Graphics/Render/RHI/D3D12/', 'Core/Source/Graphics/Render/RHI/ShaderCompiler.',
                     'Core/Source/Graphics/Render/RHI/ShaderCache.', 'Core/Source/Graphics/Render/RHI/RHICommon.h',
-                    'Core/Source/Engine/HostEntry.h', 'Core/Source/Graphics/Render/GraphicsUtility.')
+                    'Core/Source/Engine/HostEntry.h')
 RENDERER_GATES = [
     # The headers by their own names, nvrhi's compat <directx/d3d12.h> among them.
     ('d3d12-header', r'#\s*include\s*[<"](directx[/\\])?(d3d12\w*|d3dx12\w*|d3dcommon|d3dcompiler|dxgi\w*'
@@ -119,18 +119,12 @@ RENDERER_GATES = [
                     r'|Nvrhi_D3D12_\w+)\b|\bnvrhi::d3d12\b|\b(D3D12|DXGI)[A-Z]\w*\s*\(', 0),
 ]
 # Lines elsewhere that name D3D12 by design, each to match exactly one stripped line of its file under its gate, so
-# that a stale one reports itself: CorePch.h's two Agility SDK includes; CRenderer::GetAdapter() with its header's
-# DXGI include and Renderer.cpp's include of the backend for its cast, until follow-up F1 (brief 7.4).
+# that a stale one reports itself: CorePch.h's two Agility SDK includes. The four lines CRenderer::GetAdapter() needed
+# (its declaration and definition, Renderer.h's DXGI include, Renderer.cpp's include of the backend for its cast) went
+# with follow-up F1 (brief 7.4), which put the display options behind the backend.
 RENDERER_LINE_ALLOWANCES = [
     ('Core/Source/CorePch.h', 'd3d12-header', r'^#\s*include\s*<d3d12\.h>$'),
     ('Core/Source/CorePch.h', 'd3d12-header', r'^#\s*include\s*<dxgi1_6\.h>$'),
-    ('Core/Source/Graphics/Render/Renderer.h', 'd3d12-header', r'^#\s*include\s*<dxgi1_6\.h>$'),
-    ('Core/Source/Graphics/Render/Renderer.h', 'd3d12-token', r'^IDXGIAdapter1\s*\*\s*GetAdapter\s*\(\s*\)\s*;$'),
-    ('Core/Source/Graphics/Render/Renderer.cpp', 'd3d12-token',
-     r'^IDXGIAdapter1\s*\*\s*CRenderer::GetAdapter\s*\(\s*\)\s*\{\s*return\s+NativeBackend\s*\(\s*\*\s*Backend\s*\)'
-     r'\s*\.\s*GetAdapter\s*\(\s*\)\s*;\s*\}$'),
-    ('Core/Source/Graphics/Render/Renderer.cpp', 'backend-header',
-     r'^#\s*include\s*"Graphics/Render/RHI/D3D12/D3D12Backend\.h"$'),
 ]
 
 
