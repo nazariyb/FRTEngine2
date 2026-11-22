@@ -472,7 +472,8 @@ TEST(EnumFormerNamesTest, AnImporterSettingsEnumReadsAFormerNameInAFolderRuleAnd
 	const assets::SProvenance* const ruleSource = test::rules::FindProvenance(fromRule, "Grade");
 	ASSERT_NE(ruleSource, nullptr);
 	EXPECT_EQ(ruleSource->File, "Content/Скриня/Assets.yml");
-	const assets::SRuleListEntry* const listed = FindRuleEntry(engine.GetListing(), "/Project/Скриня");
+	const assets::SRulesListing listing = engine.GetListing();
+	const assets::SRuleListEntry* const listed = FindRuleEntry(listing, "/Project/Скриня");
 	ASSERT_NE(listed, nullptr);
 	EXPECT_EQ(listed->Text, "{ Match: [ \"*.loot\" ], For: EnumTest.Loot, Settings: { Grade: Epic, Level: 3 } }");
 
