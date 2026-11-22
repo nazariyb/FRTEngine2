@@ -59,7 +59,9 @@ enum class EIoChunkKind : uint8
 /**
  * A chunk's id, 12 bytes like UE's FIoChunkId: the asset's SAssetId64 (as two 32-bit halves, so the struct packs to 12
  * bytes with 4-byte alignment), the value index within the asset (Header = 0, then the builder's other values in order)
- * and the kind hint.
+ * and the kind hint. Identity is (asset, index) alone: operator== and std::hash ignore Kind and Reserved, so a table
+ * keyed by SIoChunkId finds a chunk whatever kind the asker assumed (the loader knows an asset's chunk count, not each
+ * chunk's kind - frt.Raw's Data may be cooked Bulk or Raw).
  */
 struct SIoChunkId
 {
@@ -79,7 +81,11 @@ struct SIoChunkId
 		return SAssetId64 { (static_cast<uint64>(AssetIdHigh) << 32u) | AssetIdLow };
 	}
 
-	constexpr bool operator== (const SIoChunkId&) const noexcept = default;
+	// The same chunk: the same asset and index, whatever the kind hint says.
+	[[nodiscard]] constexpr bool operator== (const SIoChunkId& Other) const noexcept
+	{
+		return AssetIdLow == Other.AssetIdLow && AssetIdHigh == Other.AssetIdHigh && Index == Other.Index;
+	}
 };
 
 static_assert(sizeof(SIoChunkId) == 12u && alignof(SIoChunkId) == 4u);
@@ -264,13 +270,13 @@ private:
 }
 
 
+// Over (asset, index), as operator== compares: the kind hint is not part of a chunk's identity.
 template <>
 struct std::hash<frt::assets::SIoChunkId>
 {
 	size_t operator() (const frt::assets::SIoChunkId& Id) const noexcept
 	{
 		const uint64 asset = Id.GetAssetId().Value;
-		return static_cast<size_t>((asset ^ (asset >> 29u)) * 0x9E3779B97F4A7C15ull + (static_cast<uint64>(Id.Index) << 8u) +
-			static_cast<uint64>(Id.Kind));
+		return static_cast<size_t>((asset ^ (asset >> 29u)) * 0x9E3779B97F4A7C15ull + static_cast<uint64>(Id.Index));
 	}
 };

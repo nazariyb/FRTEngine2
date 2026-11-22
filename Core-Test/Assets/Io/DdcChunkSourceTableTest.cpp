@@ -3,14 +3,16 @@
 // file the store holds is one FileIndex however many chunks name it, and an index never changes meaning, so a stale
 // completion cannot name another file; a publish replaces the asset's chunks and Forget drops them while the file table
 // keeps its paths; a location that could name a file outside the store is refused; a transient build's blocks resolve as
-// memory locations (that case needs B6's CAssetHeap and skips while the heap is S0's stub). The end-to-end case - DDC
-// values written by Put, located, published and read back through the dispatcher - is A6's DdcChunkSourceTest.
+// memory locations (that case needs B6's CAssetHeap and skips while the heap is S0's stub); a chunk id compares and
+// hashes by (asset, index) alone. The end-to-end case - DDC values written by Put, located, published and read back
+// through the dispatcher - is A6's DdcChunkSourceTest.
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <filesystem>
 #include <optional>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "Assets/DerivedDataCache.h"
@@ -52,6 +54,25 @@ constexpr SAssetId64 AssetA { 0x1111222233334444ull };
 constexpr SAssetId64 AssetB { 0x5555666677778888ull };
 }
 
+
+// A chunk's identity is (asset, index): the kind is a hint, so a table any piece keys by SIoChunkId (a loose cook's, a
+// pak's) finds a chunk whatever kind the loader assumed.
+static_assert(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Bulk) == SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Raw));
+static_assert(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Bulk) != SIoChunkId::Make(AssetA, 2u, EIoChunkKind::Bulk));
+static_assert(SIoChunkId::Make(AssetA, 0u, EIoChunkKind::Header) != SIoChunkId::Make(AssetB, 0u, EIoChunkKind::Header));
+
+TEST(DdcChunkSourceTable, AChunkIdHashesAndComparesByAssetAndIndexAlone)
+{
+	const std::hash<SIoChunkId> hasher;
+	EXPECT_EQ(hasher(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Bulk)), hasher(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Raw)));
+	EXPECT_EQ(hasher(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Bulk)), hasher(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::OptionalBulk)));
+	std::unordered_map<SIoChunkId, uint32> table;
+	table.emplace(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Raw), 7u);
+	const auto found = table.find(SIoChunkId::Make(AssetA, 1u, EIoChunkKind::Bulk));
+	ASSERT_NE(found, table.end());
+	EXPECT_EQ(found->second, 7u);
+	EXPECT_EQ(table.find(SIoChunkId::Make(AssetA, 0u, EIoChunkKind::Raw)), table.end());
+}
 
 TEST(DdcChunkSourceTable, PublishedValuesResolveByAssetAndChunkIndexHeaderFirst)
 {
