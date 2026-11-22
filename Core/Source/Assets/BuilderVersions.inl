@@ -37,3 +37,48 @@ FRT_BUILDER("Shader.Dxil", "6356584acd9c41a18b7b695fe38ea7e2", "3afe533586cc96fe
 // frt.Raw (fonts, a rule file's Raw list): the file's bytes as Data, its size in the §11.3 Header (M6 piece C6).
 FRT_BUILDER("Raw", "519a1b62d6604ec58ff6b19abb540b04", "26a9ca8e77df3fd5",
 	"Core/Source/Assets/Pipeline/Builders/RawBuilder.*")
+
+// frt.DataAsset documents (M6 piece H6): the cooked payload in descriptor order, inline in its §11.3 Header. The sources
+// are everything a document's bytes pass through on their way to the payload: the builder and the cooked container, the
+// YAML parser and the text decoding, the upgraders and the tree edit, the tree <-> cooked walkers with their per-kind
+// encoders, scalar conversions, reference reader and custom value types, the defaults tree (the C++ defaults layer) and
+// the asset ids.
+FRT_BUILDER("DataAsset", "16051f287d4f4453a94a55ec6ec90233", "8b8c4c55ad8f201b",
+	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
+	"Core/Source/Assets/Types/CookedContainer.*;"
+	"Core/Source/Reflect/TreeWalkers.cpp;"
+	"Core/Source/Reflect/CookedWriter.*;"
+	"Core/Source/Reflect/CustomOps.h;"
+	"Core/Source/Reflect/KindConversion.cpp;"
+	"Core/Source/Reflect/DataTree.cpp;"
+	"Core/Source/Reflect/DataTreeEdit.cpp;"
+	"Core/Source/Reflect/DataTreeYaml.cpp;"
+	"Core/Source/Reflect/DataTreeArchive.cpp;"
+	"Core/Source/Reflect/DataNodeRef.cpp;"
+	"Core/Source/Reflect/DefaultsTree.cpp;"
+	"Core/Source/Reflect/Upgrade.cpp;"
+	"Core/Source/Assets/AssetId.cpp;"
+	"Core/Source/Platform/TextDecoding.cpp")
+
+// frt.DataTable tables, `.frt` documents and CSV through DataTable.Csv's Translate (M6 piece H6): the table payload of §11.3
+// and §8.13. The DataAsset builder's sources (it shares the reading and cooking), the table builder, the CSV importer's
+// Translate and the CSV codec.
+FRT_BUILDER("DataTable", "b66dcb737f8545cbbc52a1c01554e650", "b462ba8e2d5271ee",
+	"Core/Source/Assets/Pipeline/Builders/DataTableBuilder.*;"
+	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
+	"Core/Source/Assets/Pipeline/Importers/CsvTableImporter.*;"
+	"Core/Source/Reflect/Csv.cpp;"
+	"Core/Source/Assets/Types/CookedContainer.*;"
+	"Core/Source/Reflect/TreeWalkers.cpp;"
+	"Core/Source/Reflect/CookedWriter.*;"
+	"Core/Source/Reflect/CustomOps.h;"
+	"Core/Source/Reflect/KindConversion.cpp;"
+	"Core/Source/Reflect/DataTree.cpp;"
+	"Core/Source/Reflect/DataTreeEdit.cpp;"
+	"Core/Source/Reflect/DataTreeYaml.cpp;"
+	"Core/Source/Reflect/DataTreeArchive.cpp;"
+	"Core/Source/Reflect/DataNodeRef.cpp;"
+	"Core/Source/Reflect/DefaultsTree.cpp;"
+	"Core/Source/Reflect/Upgrade.cpp;"
+	"Core/Source/Assets/AssetId.cpp;"
+	"Core/Source/Platform/TextDecoding.cpp")
