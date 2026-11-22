@@ -40,10 +40,12 @@ enum class EFileFailure : uint8
  * goes through while it is open - the reader keeps the old bytes. Whether the file changed while
  * it was read is the caller's question (ReadFileChunksStable in FileSystem.h answers it).
  *
- * This is the synchronous reader the tools, the cooker and the tests use. In M6 it also becomes
- * the synchronous IIoBackend (design §8.15); until then it is a plain class. Uses no engine
- * allocator: safe on worker threads and before the memory pool exists. A reader is not meant to
- * be shared between threads; open one per thread.
+ * This is the synchronous per-file reader the tools, the cooker and the tests use: BuildState,
+ * ReadFileChunksStable and ReadFileBytes read through it, and the synchronous IIoBackend,
+ * CBlockingIoBackend (Platform/BlockingIoBackend.h, M6 decision 13), holds one per open file
+ * from its OpenFile to its CloseFile. Uses no engine allocator: safe on worker threads and before
+ * the memory pool exists. A reader is not meant to be shared between threads; open one per
+ * thread, or use it from one thread at a time.
  */
 class FRT_CORE_API CBlockingFileReader
 {
