@@ -602,9 +602,17 @@ private:
 		Out.resize(Out.size() + fields.size() * TableIndexEntryBytes, 0u);
 		if (!fields.empty() && count != 0u)
 		{
-			// Every row's effective value: [C++ defaults, Defaults:, row] merged (§6.5), as the cooked row holds it.
+			// Every row's effective value: [C++ defaults, Defaults:, row] merged (§6.5), as the cooked row holds it. A field the
+			// merge leaves without a value - a tombstone (`Field: ~` in the row or in Defaults:) removes what every layer
+			// below gave, the C++ defaults layer included - has its C++ default, which the cook writes then (TreeWalkers.h's
+			// null rule), so its key is taken from the defaults tree too.
 			std::vector<reflect::CDataTree> effective(count);
 			const reflect::HDataNode cppDefaults = types.GetDefaultsTree(Row.Id);
+			const auto effectiveField = [&] (uint32 Index, FStringView Name) -> reflect::HDataNode
+			{
+				const reflect::HDataNode node = effective[Index].GetRoot().FindChild(Name);
+				return node.IsValid() && !node.IsNull() ? node : cppDefaults.FindChild(Name);
+			};
 			for (uint32 i = 0u; i < count; ++i)
 			{
 				reflect::HDataNode layers[3];
@@ -637,7 +645,7 @@ private:
 					std::vector<std::pair<FString, uint32>> texts;
 					for (uint32 i = 0u; i < count; ++i)
 					{
-						const reflect::HDataNode node = effective[i].GetRoot().FindChild(field.Field->Name);
+						const reflect::HDataNode node = effectiveField(i, field.Field->Name);
 						texts.emplace_back(node.IsScalar() && !node.IsNull() ? FString(node.GetText()) : FString(), i);
 					}
 					std::sort(texts.begin(), texts.end(), [] (const auto& A, const auto& B)
@@ -654,7 +662,7 @@ private:
 				{
 					for (uint32 i = 0u; i < count; ++i)
 					{
-						keyed.emplace_back(ReadIndexKey(field, effective[i].GetRoot().FindChild(field.Field->Name)), i);
+						keyed.emplace_back(ReadIndexKey(field, effectiveField(i, field.Field->Name)), i);
 					}
 					std::sort(keyed.begin(), keyed.end());
 				}

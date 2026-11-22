@@ -63,7 +63,7 @@ FRT_BUILDER("DataAsset", "16051f287d4f4453a94a55ec6ec90233", "8b8c4c55ad8f201b",
 // frt.DataTable tables, `.frt` documents and CSV through DataTable.Csv's Translate (M6 piece H6): the table payload of §11.3
 // and §8.13. The DataAsset builder's sources (it shares the reading and cooking), the table builder, the CSV importer's
 // Translate and the CSV codec.
-FRT_BUILDER("DataTable", "16a6306aa160499b94217944fa90dbae", "e2b315d76705dbc4",
+FRT_BUILDER("DataTable", "36698b46c127468195d757ff040c78e1", "66594e23dcb5be53",
 	"Core/Source/Assets/Pipeline/Builders/DataTableBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
 	"Core/Source/Assets/Pipeline/Importers/CsvTableImporter.*;"

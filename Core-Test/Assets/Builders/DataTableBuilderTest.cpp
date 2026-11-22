@@ -5,7 +5,8 @@
 // with the (RowId, Index) array sorted, a `$id` pin kept and found by key through the pinned-alias array; a bad key, a
 // case-only twin and an id collision each fail the build with ROW001, and so do a CSV's repeated key, keyless row and
 // case-only twin, which its codec reports (the first two never reach the builder); FindAll over every RuntimeIndex field
-// kind equals a linear scan; a CSV table and an equal `.frt` table build byte-identical Header chunks; non-POD rows that no worker may
+// kind equals a linear scan, and finds a row whose field a `~` tombstone left at its C++ default by that default; a CSV
+// table and an equal `.frt` table build byte-identical Header chunks; non-POD rows that no worker may
 // construct finalize across several calls with Continue (deterministic steps), their references canonical through the
 // context; a worker-constructible row type is built in Decode; Decode hands every table over as SDecodeOutput's
 // WorkerPayload inside Blocks[0], its blocks payloads of the slot's load set, and a discarded output passed to Unload
@@ -311,6 +312,40 @@ TEST(DataTableBuilderTest, FindAllOverEveryRuntimeIndexKindEqualsALinearScan)
 		check(gearTable, &SGearRow::Count, count);
 	}
 	EXPECT_TRUE(podTable.FindAll(&SPodRow::Tier, uint16 { 1 }).empty()) << "Tier is no RuntimeIndex field";
+}
+
+TEST(DataTableBuilderTest, ATombstonedRuntimeIndexFieldIsFoundByTheCppDefaultItsRowHolds)
+{
+	FRT_TEST_MEMORY_POOL();
+	STypes types;
+	// `~` on a number or enum field is a tombstone: it removes what Defaults: (and the C++ defaults layer) gave, so the row
+	// holds the C++ default (Damage 10, Grade Common).
+	CTypeDriver driver;
+	CFakeBuildContext context = MakeTable(
+		"$type: frt.DataTable\n$rowType: H6Test.PodRow\nDefaults: { Damage: 3, Grade: Rare }\nRows:\n"
+		"  A: { Damage: ~ }\n  B: {}\n  C: { Grade: ~, Damage: 7 }\n", types.PodRow);
+	const SDriveResult loaded = BuildAndLoad(driver, context, types.PodRow);
+	ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
+	const auto& table = *static_cast<const TDataTable<SPodRow>*>(loaded.Payload);
+	ASSERT_EQ(table.GetCount(), 3u);
+	EXPECT_EQ(table.Find("A")->Damage, 10);
+	EXPECT_EQ(table.Find("B")->Damage, 3);
+	EXPECT_EQ(table.Find("C")->Grade, EGrade::Common);
+	const auto indices = [] (std::span<const uint32> Found) { return std::vector<uint32>(Found.begin(), Found.end()); };
+	EXPECT_EQ(indices(table.FindAll(&SPodRow::Damage, 10)), std::vector<uint32>({ 0u })) << "A, by the default it holds";
+	EXPECT_TRUE(table.FindAll(&SPodRow::Damage, 0).empty()) << "never by a zero no row holds";
+	EXPECT_EQ(indices(table.FindAll(&SPodRow::Grade, EGrade::Common)), std::vector<uint32>({ 2u })) << "C";
+	EXPECT_EQ(indices(table.FindAll(&SPodRow::Grade, EGrade::Rare)), std::vector<uint32>({ 0u, 1u }));
+	// Every row is found by every index field's value it holds.
+	for (uint32 i = 0u; i < table.GetCount(); ++i)
+	{
+		const SPodRow& row = table.GetRows()[i];
+		const auto has = [i] (std::span<const uint32> Found) { return std::find(Found.begin(), Found.end(), i) != Found.end(); };
+		EXPECT_TRUE(has(table.FindAll(&SPodRow::Damage, row.Damage))) << i;
+		EXPECT_TRUE(has(table.FindAll(&SPodRow::Weight, row.Weight))) << i;
+		EXPECT_TRUE(has(table.FindAll(&SPodRow::Grade, row.Grade))) << i;
+		EXPECT_TRUE(has(table.FindAll(&SPodRow::Bias, row.Bias))) << i;
+	}
 }
 
 TEST(DataTableBuilderTest, ACsvTableAndAnEqualFrtTableBuildByteIdenticalHeaders)
