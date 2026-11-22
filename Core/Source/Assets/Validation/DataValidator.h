@@ -51,8 +51,9 @@ struct SDataValidatorInfo
  * - FindRow: the row of Table with Key (when Key is not empty), else the one whose RowId is RowId.
  * - GetTag: a tag of an asset (RowId 0) or of one of its rows (searchable fields and computed tags, §5.2).
  * - Query: runs a text query (§5.8, "type:Test.Named Damage>=10") and calls OnId for every matching asset in the
- *   view's stable order; false (OnId never called) when the query does not compile.
- * - GetMountPath: the record's mount path, for messages.
+ *   view's stable order (the tables' rows instead for a query that asks for them: `rows`, `table:`); false (OnId never
+ *   called) when the query does not compile.
+ * - GetMountPath: the record's mount path ("<file>#<label>" for a row), for messages.
  */
 struct SDataValidatorLookup
 {
@@ -83,7 +84,9 @@ struct SDataValidatorLookup
 /**
  * Where a validator reports (V6 turns each report into one DATA010 SDiagnostic: Subject the record's mount path,
  * FieldPath as given, the validator's Name in the message). One call per result; a result about several records names
- * them in its message and is reported once, on the first.
+ * them in its message and is reported once, on the first in the view's order - or, when they lie in more than one
+ * root, on the first outside /Engine: `assets validate` lists a result only when its record's mount is in the run's
+ * scope (a project's run leaves /Engine out), while the cook fails on every error-severity result.
  */
 struct SDataValidateContext
 {
@@ -117,14 +120,17 @@ public:
 [[nodiscard]] FRT_CORE_API SValidatorRegistrar MakeValidatorRegistrar (const reflect::SRegisterContext& Context);
 SValidatorRegistrar MakeValidatorRegistrar (const reflect::SRegisterContext&& Context) = delete;
 
-// ---- The validator registry (V6, Assets/Validation/DataValidators.cpp). Main thread. ----
+// ---- The validator registry (V6, Assets/Validation/DataValidators.cpp). Registration and release on the main thread;
+// a run on the main thread or on a worker of the pool the module barrier drains (the Asset problems panel's). ----
 
 /**
  * Registers Validator, owned by the module of Image (null: Core's, never released). Refused (false, a log line) when its
- * TypeName is empty, the same validator is registered already or the fixed storage is full.
+ * Name or TypeName is empty, the same validator is registered already, another holds its Name or the fixed storage is
+ * full.
  */
 FRT_CORE_API bool RegisterDataValidator (const IDataValidator& Validator, const platform::SModuleImage* Image = nullptr);
-// Forgets every validator whose object lies in Image (the core release listener's ReleaseModule phase).
+// Forgets every validator whose object lies in Image or that was registered under it (the core release listener's
+// ReleaseModule phase); an empty Image forgets none.
 FRT_CORE_API void ReleaseDataValidators (const platform::SModuleImage& Image);
 [[nodiscard]] FRT_CORE_API uint32 GetDataValidatorCount () noexcept;
 // Runs every registered validator over View and hands each result to Sink as a DATA010 SDiagnostic; returns how many.
