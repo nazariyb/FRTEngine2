@@ -19,6 +19,7 @@
 #include "Reflect/DataTree.h"
 #include "Reflect/DataTreeJson.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 #include "Text/JsonWriter.h"
 #include "Unicode/Unicode.h"
@@ -418,6 +419,51 @@ FString Quoted (FStringView Text)
 	FString out;
 	AppendQuoted(out, Text);
 	return out;
+}
+
+/**
+ * The entry of an Enum setting that Text names, for every reader of settings text (a rule file's settings, presets and
+ * Targets blocks; a meta's Settings and Targets; `validate` through NormalizeMetaSettingValue): reflect::FindEnumEntry over
+ * the field's enum - the entry names byte for byte, then their former names (M6 decision 8) - else the same two passes
+ * under the portable fold, as settings have always matched entry names. bFormer: a former name matched. The entry's Name
+ * (registry storage, which EnumValues view too) is what the reader writes, so a former name hashes and resolves as the
+ * entry. A field without its enum (hand-built; EnumType InvalidTypeId) matches EnumValues under the fold alone.
+ */
+std::optional<FStringView> MatchEnumSetting (const SSettingsField& Field, FStringView Text, bool& bFormer)
+{
+	bFormer = false;
+	const reflect::STypeInfo* const type = Field.EnumType != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(Field.EnumType) : nullptr;
+	if (type == nullptr || type->Kind != reflect::EKind::Enum)
+	{
+		for (const FStringView value : Field.EnumValues)
+		{
+			if (Text.Equals<ESearchCase::IgnoreCase>(value))
+			{
+				return value;
+			}
+		}
+		return std::nullopt;
+	}
+	const reflect::SEnumEntryInfo* found = reflect::FindEnumEntry(*type, Text, &bFormer);
+	for (const reflect::SEnumEntryInfo& entry : type->EnumEntries)
+	{
+		if (found == nullptr && Text.Equals<ESearchCase::IgnoreCase>(entry.Name))
+		{
+			found = &entry;
+		}
+	}
+	for (const reflect::SEnumEntryInfo& entry : type->EnumEntries)
+	{
+		for (const FStringView former : entry.FormerNames)
+		{
+			if (found == nullptr && Text.Equals<ESearchCase::IgnoreCase>(former))
+			{
+				found = &entry;
+				bFormer = true;
+			}
+		}
+	}
+	return found != nullptr ? std::optional<FStringView>(found->Name) : std::nullopt;
 }
 
 // A setting's value in canonical text: enums, numbers and bools plain, names and strings quoted.
@@ -945,12 +991,10 @@ private:
 			{
 				return std::nullopt;
 			}
-			for (const FStringView value : Field.EnumValues)
+			bool bFormer = false;
+			if (const std::optional<FStringView> entry = MatchEnumSetting(Field, *text, bFormer))
 			{
-				if (text->Equals<ESearchCase::IgnoreCase>(value))
-				{
-					return FString(value);
-				}
+				return FString(*entry);
 			}
 			ErrorAt(Node, FString::Format("'{}' is not a {} value ({})", *text, Field.Name,
 				JoinNames(Field.EnumValues, [] (FStringView Value) { return Value; })));
@@ -2239,8 +2283,9 @@ SProvenance MakeSource (const CRuleFile& File, uint32 Line, int32 RuleIndex)
 
 /**
  * A meta's value for a settings field, normalised as a rule file's is (the parser's ReadSettingValue): an enum value in
- * its canonical spelling, numbers through their parse, true or false. nullopt when it is no value of the field - a rule
- * file's would be RULE001; a meta's is left out (the rules' value stands) for `validate` to report.
+ * its canonical spelling (an entry's former name as the entry's name, MatchEnumSetting), numbers through their parse, true
+ * or false. nullopt when it is no value of the field - a rule file's would be RULE001; a meta's is left out (the rules'
+ * value stands) for `validate` to report.
  */
 std::optional<FString> NormalizeMetaSetting (reflect::HDataNode Node, const SSettingsField& Field)
 {
@@ -2249,17 +2294,9 @@ std::optional<FString> NormalizeMetaSetting (reflect::HDataNode Node, const SSet
 	case ETagType::Enum:
 	{
 		const std::optional<FStringView> text = Node.AsText();
-		if (text.has_value())
-		{
-			for (const FStringView value : Field.EnumValues)
-			{
-				if (text->Equals<ESearchCase::IgnoreCase>(value))
-				{
-					return FString(value);
-				}
-			}
-		}
-		return std::nullopt;
+		bool bFormer = false;
+		const std::optional<FStringView> entry = text.has_value() ? MatchEnumSetting(Field, *text, bFormer) : std::nullopt;
+		return entry.has_value() ? std::optional<FString>(FString(*entry)) : std::nullopt;
 	}
 	case ETagType::Int64:
 	{
@@ -2370,6 +2407,19 @@ uint64 ComputeSemanticsHash (FStringView Target)
 			for (const FStringView value : field.EnumValues)
 			{
 				add(value);
+			}
+			// The entries' former names (M6 decision 8) decide what a rule file's or a meta's text resolves to, so a build
+			// that adds one re-evaluates every file; an enum without them adds nothing, and the hash stays what it was.
+			const reflect::STypeInfo* const enumType =
+				field.EnumType != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(field.EnumType) : nullptr;
+			for (const reflect::SEnumEntryInfo& entry : enumType != nullptr ? enumType->EnumEntries : std::span<const reflect::SEnumEntryInfo> {})
+			{
+				for (const FStringView former : entry.FormerNames)
+				{
+					bytes += '\x1C';
+					add(entry.Name);
+					add(former);
+				}
 			}
 			add(field.bAnalyzeRelevant ? FStringView("analyze") : FStringView("-"));
 		}

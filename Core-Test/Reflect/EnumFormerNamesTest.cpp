@@ -6,7 +6,7 @@
 // ApplyFormerNames under `resave`); the schema lock's FormatVersion 3 stores each entry's former names, accepts an entry
 // renamed through one, refuses a former name another entry took (TYPE002), and a FormatVersion 2 lock still reads; the JSON
 // Schema's enum lists the former names after the names; adding a former name changes the gather hash and nothing else;
-// an importer-settings type refuses an enum field with former names until the settings readers take them.
+// an importer-settings enum (M6 X6) reads a former name in a folder rule and in a meta as the entry and writes its name.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -20,8 +20,12 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Meta/MetaTypes.h"
 #include "Assets/Pipeline/Gather.h"
+#include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Pipeline/Rules.h"
+#include "Assets/Pipeline/RuleTypes.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
 #include "Reflect/CookedWriter.h"
@@ -81,16 +85,10 @@ struct SClashHolder
 	EClash Value = EClash::A;
 };
 
-// Importer settings: one enum field with former names (refused until the settings readers take them), one without.
+// Importer settings whose enum field has former names (EGrade's Epic: Legendary, Mythic).
 struct SGradeSettings
 {
 	EGrade Grade = EGrade::Common;
-	int32 Level = 1;
-};
-
-struct SBareSettings
-{
-	EGradeBare Grade = EGradeBare::Common;
 	int32 Level = 1;
 };
 }
@@ -133,7 +131,6 @@ FRT_DECLARE_TYPE(enumformer::SLootRow, "EnumTest.LootRow");
 FRT_DECLARE_TYPE(enumformer::SAliasHolder, "EnumTest.AliasHolder");
 FRT_DECLARE_TYPE(enumformer::SClashHolder, "EnumTest.ClashHolder");
 FRT_DECLARE_TYPE(enumformer::SGradeSettings, "EnumTest.GradeSettings");
-FRT_DECLARE_TYPE(enumformer::SBareSettings, "EnumTest.BareSettings");
 
 FRT_REFLECT_STRUCT(enumformer::SItem, meta::DataAsset)
 	FRT_FIELD(Name)
@@ -161,11 +158,6 @@ FRT_REFLECT_STRUCT(enumformer::SClashHolder)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(enumformer::SGradeSettings, meta::ImporterSettings)
-	FRT_FIELD(Grade)
-	FRT_FIELD(Level)
-FRT_REFLECT_END()
-
-FRT_REFLECT_STRUCT(enumformer::SBareSettings, meta::ImporterSettings)
 	FRT_FIELD(Grade)
 	FRT_FIELD(Level)
 FRT_REFLECT_END()
@@ -273,6 +265,66 @@ std::vector<FString> CheckPaths (const SSchemaLock& Locked, const SSchemaLock& L
 	}
 	return paths;
 }
+
+// A game importer of the test's own, claiming ".loot", whose settings type is EnumTest.GradeSettings; Analyze records the
+// file and nothing else, as Core's Raw importer does.
+constexpr FStringLiteral LootImporterName = "EnumTest.Loot";
+constexpr FStringLiteral LootSettingsType = "EnumTest.GradeSettings";
+constexpr FStringLiteral LootExtensions[] = { ".loot" };
+
+class CLootImporter final : public assets::IAssetImporter
+{
+public:
+	[[nodiscard]] const assets::SImporterDesc& GetInfo () const noexcept override
+	{
+		static const assets::SImporterDesc desc { LootImporterName, LootExtensions,
+			assets::SGuid::Parse("6f1c2e9a4b7d4c0e9a3f5d2b8c1e7a40").value_or(assets::SGuid {}), assets::EAssetTypeIndex::Raw, LootSettingsType, true };
+		return desc;
+	}
+
+	bool Analyze (const assets::SAnalyzeInput& /*In*/, const assets::SResolvedSettings& /*Settings*/, assets::SAnalyzeResult& /*Out*/) const override
+	{
+		return true;
+	}
+};
+
+// The loot importer registered as a game importer of Types' module, with its settings type's schema published
+// (SetSettingsTypeForTest); both withdrawn on exit, before Types releases the type.
+struct SScopedLootImporter
+{
+	explicit SScopedLootImporter (const test::CScopedTestTypes& Types)
+	{
+		bRegistered = assets::RegisterGameImporter(Importer, Types.GetContext());
+		assets::SetSettingsTypeForTest(LootSettingsType, LootImporterName);
+	}
+
+	~SScopedLootImporter ()
+	{
+		assets::SetSettingsTypeForTest(FStringView());
+		(void)assets::UnregisterGameImporter(Importer);
+	}
+
+	SScopedLootImporter (const SScopedLootImporter&) = delete;
+	SScopedLootImporter& operator= (const SScopedLootImporter&) = delete;
+
+	CLootImporter Importer;
+	bool bRegistered = false;
+};
+
+const assets::SRuleListEntry* FindRuleEntry (const assets::SRulesListing& Listing, FStringView FolderMountPath)
+{
+	for (const assets::SRuleFileListing& file : Listing.Files)
+	{
+		for (const assets::SRuleListEntry& entry : file.Entries)
+		{
+			if (file.Origin.FolderMountPath == FolderMountPath && entry.Kind == "Rule")
+			{
+				return &entry;
+			}
+		}
+	}
+	return nullptr;
+}
 }
 
 
@@ -337,32 +389,111 @@ TEST(EnumFormerNamesTest, AFormerNameThatNamesAnotherEntryIsRefusedAtRegistratio
 	EXPECT_FALSE(registry->IsBound(registry->Find("EnumTest.ClashHolder").Type));
 }
 
-TEST(EnumFormerNamesTest, AnImporterSettingsTypeWhoseEnumFieldHasFormerNamesIsRefusedUntilTheSettingsReadersTakeThem)
+TEST(EnumFormerNamesTest, AnImporterSettingsEnumReadsAFormerNameInAFolderRuleAndAMetaAsTheEntryAndWritesItsName)
 {
-	// Rule files and a .meta's Settings match an enum setting by entry name alone (Rules.cpp over ImporterTable's
-	// EnumValues), so a former name there would be refused or silently dropped: the settings type is refused at finalize,
-	// naming the type, the field, the enum and the entry; the same settings over an enum without former names register.
+	// Settings text is read through reflect::FindEnumEntry (piece X6; finalize no longer refuses such a settings type): the
+	// schema carries the field's enum (SSettingsField::EnumType, Core's fields too), a folder rule's former name and a
+	// meta's (under the fold) resolve to the entry's name, the rule file lists the name, `validate`'s normalisation takes
+	// them, and a text neither current nor former stays RULE001 (listing the names alone) and is dropped from a meta.
 	FRT_TEST_MEMORY_POOL();
 	const CTypeRegistry& registry = CTypeRegistry::Get();
+	for (const assets::SImporterDesc& importer : assets::GetImporters())
 	{
-		const test::CScopedTestTypes types { test::TypeDescOf<enumformer::SGradeSettings>() };
-		ASSERT_TRUE(types.IsRegistered());
-		const FString error(registry.GetLastErrorText());
-		const STypeInfo* settings = registry.Get(registry.Find("EnumTest.GradeSettings").Type);
-		ASSERT_NE(settings, nullptr);
-		EXPECT_TRUE(settings->bRefused);
-		EXPECT_TRUE(error.Contains("type 'EnumTest.GradeSettings'") && error.Contains("field 'Grade'") && error.Contains("'EnumTest.Grade'")
-			&& error.Contains("entry 'Epic'") && error.Contains("importer settings")) << error.CStr();
-		const STypeInfo* grade = registry.Get(registry.Find("EnumTest.Grade").Type);
-		ASSERT_NE(grade, nullptr);
-		EXPECT_FALSE(grade->bRefused) << "the enum itself is fine; only the settings that read it by name are refused";
+		for (const assets::SSettingsField& field : importer.GetSettings() != nullptr ? importer.GetSettings()->Fields : std::span<const assets::SSettingsField> {})
+		{
+			SCOPED_TRACE(FString::Format("{}.{}", importer.Name, field.Name).CStr());
+			const STypeInfo* const type = registry.Get(field.EnumType);
+			EXPECT_EQ(type != nullptr, field.Kind == assets::ETagType::Enum);
+			if (type != nullptr)
+			{
+				std::vector<FString> names;
+				for (const SEnumEntryInfo& entry : type->EnumEntries)
+				{
+					names.emplace_back(entry.Name);
+				}
+				EXPECT_EQ(names, NamesOf(field.EnumValues));
+			}
+		}
 	}
-	const test::CScopedTestTypes bare { test::TypeDescOf<enumformer::SBareSettings>() };
-	ASSERT_TRUE(bare.IsRegistered());
-	const STypeInfo* settings = registry.Get(test::CScopedTestTypes::Find<enumformer::SBareSettings>());
-	ASSERT_NE(settings, nullptr);
-	EXPECT_FALSE(settings->bRefused) << FString(registry.GetLastErrorText()).CStr();
-	EXPECT_TRUE(settings->bFinalized);
+
+	const test::CScopedTestTypes types { test::TypeDescOf<enumformer::SGradeSettings>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const STypeInfo* const settingsType = registry.Get(registry.Find("EnumTest.GradeSettings").Type);
+	ASSERT_NE(settingsType, nullptr);
+	EXPECT_FALSE(settingsType->bRefused) << FString(registry.GetLastErrorText()).CStr();
+	EXPECT_TRUE(settingsType->bFinalized);
+	const SScopedLootImporter loot(types);
+	ASSERT_TRUE(loot.bRegistered);
+	const assets::SSettingsSchema* const schema = loot.Importer.GetInfo().GetSettings();
+	ASSERT_NE(schema, nullptr);
+	ASSERT_EQ(schema->Fields.size(), 2u);
+	const assets::SSettingsField& field = schema->Fields[0];
+	EXPECT_EQ(field.Kind, assets::ETagType::Enum);
+	EXPECT_EQ(field.EnumType, registry.Find("EnumTest.Grade").Type);
+	EXPECT_EQ(field.Default, "Common");
+	EXPECT_EQ(NamesOf(field.EnumValues), Names({ "Common", "Epic", "Rare" })) << "what messages list: the names, never the former ones";
+
+	// `validate` and the meta's reader: a former name in any case is the entry's name, a stranger is no value.
+	const std::pair<FStringView, FStringView> spellings[] = { { "Legendary", "Epic" }, { "mythic", "Epic" }, { "Epic", "Epic" }, { "rare", "Rare" } };
+	for (const auto& [text, expected] : spellings)
+	{
+		const CDataTree value = Parse(text);
+		const std::optional<FString> normalised = assets::NormalizeMetaSettingValue(value.GetRoot(), field);
+		ASSERT_TRUE(normalised.has_value()) << FString(text).CStr();
+		EXPECT_EQ(*normalised, FString(expected)) << FString(text).CStr();
+	}
+	const CDataTree stranger = Parse("Uncommon");
+	EXPECT_FALSE(assets::NormalizeMetaSettingValue(stranger.GetRoot(), field).has_value());
+
+	const test::rules::CRulesTree tree("Колишні налаштування");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Скриня/Assets.yml",
+		"FormatVersion: 1\nRules:\n  - { Match: \"*.loot\", For: EnumTest.Loot, Settings: { Grade: Legendary, Level: 3 } }\n");
+	tree.WriteProjectContent("Скриня/Золото.loot");
+	tree.WriteProjectContent("Інше/Assets.yml", "FormatVersion: 1\nRules:\n  - { Match: \"*.loot\", For: EnumTest.Loot, Settings: { Grade: Uncommon } }\n");
+	const assets::CMountTable mounts = tree.Resolve();
+	const assets::CRulesEngine engine(mounts);
+	std::vector<SDiagnostic> diagnostics;
+	const std::shared_ptr<const assets::SScanScope> chest = engine.OpenFolderScope("/Project/Скриня", diagnostics);
+	ASSERT_NE(chest, nullptr);
+	EXPECT_TRUE(diagnostics.empty()) << test::rules::DescribeDiagnostics(diagnostics).CStr();
+
+	// The folder rule: Legendary is Epic, from the rule file; the listing writes Epic.
+	constexpr FStringLiteral Gold = "/Project/Скриня/Золото.loot";
+	const assets::SEffectiveFileSettings fromRule = engine.ResolveFile(*chest, Gold);
+	EXPECT_EQ(fromRule.Importer, &loot.Importer.GetInfo());
+	EXPECT_EQ(assets::FindSettingValue(fromRule.Settings, "Grade"), "Epic");
+	EXPECT_EQ(assets::FindSettingValue(fromRule.Settings, "Level"), "3");
+	const assets::SProvenance* const ruleSource = test::rules::FindProvenance(fromRule, "Grade");
+	ASSERT_NE(ruleSource, nullptr);
+	EXPECT_EQ(ruleSource->File, "Content/Скриня/Assets.yml");
+	const assets::SRuleListEntry* const listed = FindRuleEntry(engine.GetListing(), "/Project/Скриня");
+	ASSERT_NE(listed, nullptr);
+	EXPECT_EQ(listed->Text, "{ Match: [ \"*.loot\" ], For: EnumTest.Loot, Settings: { Grade: Epic, Level: 3 } }");
+
+	// The meta beats the rule: mythic is Epic too, from the meta; a meta's stranger is dropped and the rule's value stands.
+	assets::SAssetMeta meta;
+	ASSERT_TRUE(ParseYaml("Grade: mythic\n", meta.Settings));
+	const assets::SEffectiveFileSettings fromMeta = engine.ResolveFile(*chest, Gold, assets::SFileFacts { InvalidTypeId, &meta });
+	EXPECT_EQ(assets::FindSettingValue(fromMeta.Settings, "Grade"), "Epic");
+	const assets::SProvenance* const metaSource = test::rules::FindProvenance(fromMeta, "Grade");
+	ASSERT_NE(metaSource, nullptr);
+	EXPECT_EQ(metaSource->File, "Content/Скриня/Золото.loot.meta");
+	ASSERT_TRUE(ParseYaml("Grade: Rare\n", meta.Settings));
+	EXPECT_EQ(assets::FindSettingValue(engine.ResolveFile(*chest, Gold, assets::SFileFacts { InvalidTypeId, &meta }).Settings, "Grade"), "Rare");
+	ASSERT_TRUE(ParseYaml("Grade: Uncommon\n", meta.Settings));
+	const assets::SEffectiveFileSettings dropped = engine.ResolveFile(*chest, Gold, assets::SFileFacts { InvalidTypeId, &meta });
+	EXPECT_EQ(assets::FindSettingValue(dropped.Settings, "Grade"), "Epic");
+	const assets::SProvenance* const droppedSource = test::rules::FindProvenance(dropped, "Grade");
+	ASSERT_NE(droppedSource, nullptr);
+	EXPECT_EQ(droppedSource->File, "Content/Скриня/Assets.yml") << "the rule's value stands";
+
+	// A rule's stranger is RULE001, naming the entries.
+	diagnostics.clear();
+	(void)engine.OpenFolderScope("/Project/Інше", diagnostics);
+	ASSERT_EQ(diagnostics.size(), 1u) << test::rules::DescribeDiagnostics(diagnostics).CStr();
+	EXPECT_EQ(diagnostics[0].Code, assets::Rule001);
+	EXPECT_TRUE(diagnostics[0].Message.Contains("'Uncommon' is not a Grade value (Common, Epic, Rare)")) << diagnostics[0].Message.CStr();
 }
 
 TEST(EnumFormerNamesTest, ATreeReadThroughAFormerNameIsTheEntryWithTheRedirectBitAndEveryWriterWritesTheCurrentName)

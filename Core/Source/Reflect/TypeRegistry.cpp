@@ -828,43 +828,6 @@ bool CFinalizer::CheckStructFields (TypeId Id)
 		}
 	}
 
-	// Importer settings read enum text by entry name alone (Assets/Pipeline/Rules.cpp over ImporterTable's EnumValues: a rule
-	// file's settings and a .meta's Settings), so an entry's former name (M6 decision 8) would fail in a rule file and be
-	// dropped from a .meta without a word, the asset importing with another value, while the schema lock accepts the rename.
-	// Until those readers take FindEnumEntry, a settings type refuses an enum field whose entries have former names.
-	if (info.Role == ETypeRole::ImporterSettings)
-	{
-		TypeId level = Id;
-		for (uint32 depth = 0u; level != InvalidTypeId && depth <= MaxRegisterDepth; ++depth)
-		{
-			const STypeInfo& levelInfo = Info(level);
-			for (const SFieldInfo& field : levelInfo.Fields)
-			{
-				TypeId type = field.Type;
-				for (uint32 optional = 0u; optional <= MaxRegisterDepth && type != InvalidTypeId && Info(type).Kind == EKind::Optional;
-					++optional)
-				{
-					type = Info(type).Element;
-				}
-				if (HasAnyFlags(field.Flags, EFieldFlags::Transient) || type == InvalidTypeId || Info(type).Kind != EKind::Enum)
-				{
-					continue;
-				}
-				for (const SEnumEntryInfo& entry : Info(type).EnumEntries)
-				{
-					if (!entry.FormerNames.empty())
-					{
-						S.Fail("type '{}': field '{}': its enum '{}' gives entry '{}' former names (FRT_ENUM_FORMER_NAMES), which "
-							"importer settings do not read yet: rule files and a .meta's Settings match entry names only, so a "
-							"former name would be refused there or dropped", info.Name, field.Name, Info(type).Name, entry.Name);
-						return false;
-					}
-				}
-			}
-			level = levelInfo.Base;
-		}
-	}
-
 	// meta::Keyed("Key"): the element struct has a string field of that name.
 	for (const SFieldInfo& field : info.Fields)
 	{

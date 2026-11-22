@@ -124,6 +124,12 @@ struct SImporterDesc
 // idempotent.
 FRT_CORE_API void RegisterImporterSettingsTypes ();
 
+// Tests (piece X6): GetSettings also answers, for an importer whose SettingsType names it, the schema of the registered
+// ImporterSettings struct TypeName (a test's own type, built as Core's are and fatal for one the rules engine cannot read),
+// named ImporterName (empty: TypeName) as Core's schemas are named by their first importer; an empty TypeName withdraws
+// it. Main thread, while nothing resolves settings; withdraw it before the type is released.
+FRT_CORE_API void SetSettingsTypeForTest (FStringView TypeName, FStringView ImporterName = FStringView());
+
 // A settings field's value at Address (a field of Type) as rule-file text, written as the rules engine normalises a
 // value: an enum's entry name, a whole number, a float's or a double's shortest round-trip spelling (FString::FromNumber of
 // the field's own type), true or false, the string itself. nullopt for a kind no setting can have: UInt64 (a rule's
