@@ -65,7 +65,8 @@ class CWorkerPool;
  * except an unsaved document's, whose key no later start builds again.
  *
  * Determinism (decision 48): -Ddc:Verify=<percent> (SBuildServiceDesc::VerifyPercent) rebuilds that share of DDC hits,
- * chosen by Key, and compares each value byte for byte; `assets build --determinism-check` (EBuildCheck::Determinism)
+ * chosen by Key, and compares each value byte for byte (a current BuildState entry it selects counts as a hit: it skips
+ * Ensure's main-thread publication and is verified on a worker); `assets build --determinism-check` (EBuildCheck::Determinism)
  * builds a step twice with the DDC bypassed. A difference is BUILD002: logged as an error line naming the step, counted,
  * and for a check the step's result.
  *

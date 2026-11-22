@@ -764,6 +764,12 @@ public:
 				Out.Entry.Diagnostics = Plan.Previous->Diagnostics;
 				Out.Entry.Status = EBuildStatus::Ok;
 				Out.bStateHit = true;
+				// -Ddc:Verify judges what loads read, and a current entry's locations are DDC values like a Get's: a warm
+				// start (or a scripted run over the owner's BuildState) would otherwise verify nothing.
+				if (IsSelectedForVerify(Plan.Previous->Key, Plan.VerifyPercent))
+				{
+					Verify(Plan.Previous->Key, source, settings);
+				}
 				return Succeed();
 			}
 			if (Plan.Previous->Status == EBuildStatus::Failed && !Plan.bRetry)
@@ -1861,8 +1867,10 @@ struct CBuildService::SImpl
 			p.Kind = EStepKind::Transient;
 		}
 
-		// 1. The fast path: a current BuildState entry, judged with no I/O.
-		if (p.Kind == EStepKind::Store && !p.bBypass && !p.bImporterHasSettings && p.Previous)
+		// 1. The fast path: a current BuildState entry, judged with no I/O. An entry -Ddc:Verify selects goes to a worker,
+		// which rebuilds and compares it (decision 48).
+		const bool bVerifyEntry = p.Previous && p.Previous->Status == EBuildStatus::Ok && IsSelectedForVerify(p.Previous->Key, Desc.VerifyPercent);
+		if (p.Kind == EStepKind::Store && !p.bBypass && !p.bImporterHasSettings && p.Previous && !bVerifyEntry)
 		{
 			if (const std::optional<hash::SContentHash> sourceHash = FindSourceHash(p))
 			{

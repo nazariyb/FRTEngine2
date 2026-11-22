@@ -1058,6 +1058,24 @@ TEST_F(BuildServiceTest, TheNondeterministicBuilderFailsBothDeterminismChecksAnd
 	CBuildService& plain = MakeService(none);
 	ASSERT_EQ(plain.EnsureNow(n), EEnsureResult::Ready);
 	EXPECT_EQ(plain.GetCounters().VerifyChecks, 0u) << "-Ddc:Verify=0 rebuilds no hit";
+
+	// -Ddc:Verify=100 over a current BuildState (a warm start, or a scripted run reading the owner's): the entries Ensure
+	// would publish at once are verified on a worker too, so a nightly capture run with it checks something.
+	CBuildService& owner = MakeService();
+	ASSERT_EQ(owner.EnsureNow(n), EEnsureResult::Ready);
+	ASSERT_EQ(owner.EnsureNow(a), EEnsureResult::Ready);
+	Services.clear();
+	SServiceOptions warm;
+	warm.bWriter = false;
+	warm.VerifyPercent = 100.0f;
+	CBuildService& warmVerifier = MakeService(warm);
+	ASSERT_EQ(warmVerifier.EnsureNow(n), EEnsureResult::Ready);
+	ASSERT_EQ(warmVerifier.EnsureNow(a), EEnsureResult::Ready);
+	const SBuildServiceCounters warmCounters = warmVerifier.GetCounters();
+	EXPECT_EQ(warmCounters.StateHits, 0u) << "not published from the main thread unverified";
+	EXPECT_EQ(warmCounters.WorkerStateHits, 2u);
+	EXPECT_EQ(warmCounters.VerifyChecks, 2u);
+	EXPECT_EQ(warmCounters.VerifyMismatches, 1u);
 }
 
 // ---------------- A DDC read failure (decision 36) ----------------
