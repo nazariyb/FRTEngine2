@@ -45,9 +45,8 @@ namespace
 
 /**
  * Walks Path through Type by the header's rules, calling Step(Segment, Field) once per segment in order: Field is the
- * struct field a struct segment names (Segment may be one of its former names), null for an entry or an element. Out is
- * what the whole path names; invalid (Out reset) when it names nothing, Step having seen the segments before the one that
- * failed.
+ * struct field a struct segment names (Segment may be one of its former names), null for an entry or an element. Returns
+ * what the whole path names, invalid when it names nothing (Step then saw only the segments before the one that failed).
  */
 template <typename FStep>
 SReflectedPath WalkReflectedPath (const CTypeRegistry& Registry, TypeId Type, FStringView Path, FStep&& Step) noexcept

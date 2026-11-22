@@ -1846,8 +1846,9 @@ void CFinalizer::DeriveDefaults (TypeId Id)
 		const bool bDev = bCook && bDevImage && cooksTo(cooked::EVariant::Dev, devImage);
 		if (!bDev)
 		{
+			// The report of the step that failed: the tree's write, a cook, or none when the Dev write itself failed.
 			const SWalkReport& report = !bWritten ? treeReport : cookReport;
-			const SDiagnostic* first = report.Diagnostics.empty() ? nullptr : &report.Diagnostics.front();
+			const SDiagnostic* first = report.Diagnostics.empty() || (bCook && !bDevImage) ? nullptr : &report.Diagnostics.front();
 			DestroyFilled(info, instance);
 			S.Fail("type '{}': its C++ default value has no faithful text form{} ({}{}{}): the defaults tree workers cook from "
 				"would differ from the instance (M6 decision 15)", info.Name,
@@ -1855,7 +1856,7 @@ void CFinalizer::DeriveDefaults (TypeId Id)
 				first != nullptr ? first->FieldPath.View() : FStringView(),
 				first != nullptr && !first->FieldPath.IsEmpty() ? FStringView(": ") : FStringView(),
 				first != nullptr ? first->Message.View()
-					: !bDevImage ? FStringView("its default value cannot be written in the dev variant")
+					: bCook && !bDevImage ? FStringView("its default value cannot be written in the dev variant")
 					: FStringView("its text cooks to other bytes, as a null reference in an engaged optional or a string-map entry does: "
 						"written ~, read as absent"));
 			Refuse(Id);
