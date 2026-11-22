@@ -720,6 +720,117 @@ TEST(EnumFormerNamesTest, EverySpellingOfASettingsEnumEntrysNameStaysThatEntryWh
 	EXPECT_TRUE(metaFormer.bSettingsThroughRedirect);
 }
 
+TEST(EnumFormerNamesTest, ARuleFilesHashSaysWhichOfItsSettingsSayAFormerNameSoEditingOneReevaluatesItsFiles)
+{
+	// The registry re-evaluates a folder only when its rule file's RulesHash changes, and the entries list an enum entry's
+	// name whether the file says it or a former name: so the hash marks each value read through a former name by its
+	// settings block and field, not only the file. Rule files whose entries are equal but whose former names sit in other
+	// values (another rule, a rule's Settings against its Targets block, a preset against a rule) hash apart; in the
+	// registry, an edit of one of two rules between a former and a current name changes its own file's redirect, while the
+	// other rule still says a former name.
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<enumformer::SGradeSettings>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const SScopedLootImporter loot(types);
+	ASSERT_TRUE(loot.bRegistered);
+	const auto twoRules = [] (FStringView Gold, FStringView Silver)
+	{
+		return FString::Format("FormatVersion: 1\nRules:\n"
+			"  - {{ Match: \"Золото.loot\", For: EnumTest.Loot, Settings: {{ Grade: {} }} }}\n"
+			"  - {{ Match: \"Срібло.loot\", For: EnumTest.Loot, Settings: {{ Grade: {} }} }}\n", Gold, Silver);
+	};
+	const auto withTarget = [] (FStringView Own, FStringView Target)
+	{
+		return FString::Format("FormatVersion: 1\nRules:\n"
+			"  - {{ Match: \"*.loot\", For: EnumTest.Loot, Settings: {{ Grade: {} }}, Targets: {{ Win64: {{ Settings: {{ Grade: {} }} }} }} }}\n",
+			Own, Target);
+	};
+	const auto withPreset = [] (FStringView Preset, FStringView Own)
+	{
+		return FString::Format("FormatVersion: 1\nPresets:\n  EnumTest.Loot/Treasure: {{ Grade: {} }}\nRules:\n"
+			"  - {{ Match: \"*.loot\", Preset: EnumTest.Loot/Treasure }}\n"
+			"  - {{ Match: \"Золото.loot\", For: EnumTest.Loot, Settings: {{ Grade: {} }} }}\n", Preset, Own);
+	};
+	const assets::SRuleFileOrigin origin { FString("Project"), FString("/Project/Скриня"), FString("Content/Скриня/Assets.yml"),
+		assets::ERuleFileLevel::Folder };
+	const auto parse = [&origin] (const FString& Text)
+	{
+		std::vector<SDiagnostic> problems;
+		const std::shared_ptr<const assets::CRuleFile> file = assets::CRuleFile::Parse(Text.View(), origin, problems);
+		EXPECT_NE(file, nullptr) << Text.CStr() << test::rules::DescribeDiagnostics(problems).CStr();
+		return file;
+	};
+	const std::pair<FString, FString> pairs[] = {
+		{ twoRules("Legendary", "Legendary"), twoRules("Epic", "Legendary") },
+		{ twoRules("Legendary", "Epic"), twoRules("Epic", "Legendary") },
+		{ withTarget("Legendary", "Epic"), withTarget("Epic", "Legendary") },
+		{ withPreset("Legendary", "Epic"), withPreset("Epic", "Legendary") },
+	};
+	for (const auto& [before, after] : pairs)
+	{
+		SCOPED_TRACE(after.CStr());
+		const std::shared_ptr<const assets::CRuleFile> a = parse(before);
+		const std::shared_ptr<const assets::CRuleFile> b = parse(after);
+		ASSERT_TRUE(a != nullptr && b != nullptr);
+		EXPECT_TRUE(std::ranges::equal(a->GetEntries(), b->GetEntries()));
+		EXPECT_NE(a->GetRulesHash(), b->GetRulesHash());
+	}
+	const std::shared_ptr<const assets::CRuleFile> plain = parse(twoRules("Epic", "Epic"));
+	const std::shared_ptr<const assets::CRuleFile> folded = parse(twoRules("epic", "EPIC"));
+	ASSERT_TRUE(plain != nullptr && folded != nullptr);
+	EXPECT_EQ(plain->GetRulesHash(), folded->GetRulesHash()) << "no former name, no mark";
+
+	const test::rules::CRulesTree tree("Два правила");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Скриня/Assets.yml", twoRules("Legendary", "Legendary").View());
+	tree.WriteProjectContent("Скриня/Золото.loot");
+	tree.WriteProjectContent("Скриня/Срібло.loot");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	assets::SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const assets::CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	assets::CAssetRegistry registry(desc);
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	const auto settle = [&]
+	{
+		return test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60));
+	};
+	ASSERT_TRUE(settle());
+	const auto redirected = [&registry]
+	{
+		std::vector<assets::SRecordId> records;
+		SDiagnostic error;
+		EXPECT_TRUE(registry.Live().RunText("is:redirected", records, &error).has_value()) << error.Message.CStr();
+		std::vector<FString> paths;
+		for (const assets::SRecordId record : records)
+		{
+			assets::SAssetData data;
+			EXPECT_TRUE(registry.Live().GetRecord(record, data));
+			paths.push_back(std::move(data.MountPath));
+		}
+		std::sort(paths.begin(), paths.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
+		return paths;
+	};
+	const FString gold("/Project/Скриня/Золото.loot");
+	const FString silver("/Project/Скриня/Срібло.loot");
+	const auto edit = [&] (FStringView Gold, FStringView Silver)
+	{
+		tree.WriteProjectContent("Скриня/Assets.yml", twoRules(Gold, Silver).View());
+		return registry.ScanPathsSynchronous(std::vector<FString> { FString("/Project/Скриня") }, 60.0) && settle();
+	};
+	EXPECT_EQ(redirected(), Names({ gold.View(), silver.View() })) << assets::registry_test::Dump(registry.Live()).CStr();
+
+	// The gold's rule says the name; the silver's still says a former one.
+	ASSERT_TRUE(edit("Epic", "Legendary"));
+	EXPECT_EQ(redirected(), Names({ silver.View() })) << assets::registry_test::Dump(registry.Live()).CStr();
+
+	// The other way round: the entries are the same again, the redirects swap.
+	ASSERT_TRUE(edit("Mythic", "Epic"));
+	EXPECT_EQ(redirected(), Names({ gold.View() })) << assets::registry_test::Dump(registry.Live()).CStr();
+	registry.ShutDown();
+}
+
 TEST(EnumFormerNamesTest, ATreeReadThroughAFormerNameIsTheEntryWithTheRedirectBitAndEveryWriterWritesTheCurrentName)
 {
 	FRT_TEST_MEMORY_POOL();

@@ -684,11 +684,14 @@ private:
 			normalised += entry.Text;
 			normalised += '\x1E';
 		}
-		if (bSettingsThroughRedirect)
+		if (!FormerNameReads.IsEmpty())
 		{
-			// The entries write an enum entry's name where the file says a former name, but the files it resolves are
-			// redirected (SEffectiveFileSettings::bSettingsThroughRedirect): an edit between the two re-evaluates them.
-			normalised += "\x1D" "former names";
+			// The entries write an enum entry's name where the file says a former name, but the files that value resolves
+			// are redirected (SEffectiveFileSettings::bSettingsThroughRedirect), and the registry re-evaluates a folder only
+			// when its RulesHash changes: so the hash says which values came through a former name (ReadSettings), and an
+			// edit of one value between the two re-evaluates its files while another value still says a former name.
+			normalised += "\x1D" "former names\x1F";
+			normalised += FormerNameReads;
 		}
 		uint64 rulesHash = hash::Xxh3_64(normalised.View());
 		if (rulesHash == 0u)
@@ -997,7 +1000,21 @@ private:
 				continue;
 			}
 			Out.push_back({ static_cast<uint16>(field), std::move(*value), child.KeyLine, bFormer });
-			bSettingsThroughRedirect = bSettingsThroughRedirect || bFormer;
+		}
+		if (!Out.empty())
+		{
+			// Each value read through a former name, for Finish's RulesHash: this block's place among the file's non-empty
+			// settings blocks (presets, then each rule's Settings and its Targets blocks, the order the entries list them
+			// in, an empty block listing nothing) and the field, which a block sets once. Equal entries thus list the same
+			// blocks in the same places, and the marks tell which of their values said a former name.
+			for (const SSettingDef& value : Out)
+			{
+				if (value.bThroughRedirect)
+				{
+					FormerNameReads.AppendFormat("{}:{}\x1E", SettingsBlockCount, value.Field);
+				}
+			}
+			++SettingsBlockCount;
 		}
 		return bOk;
 	}
@@ -1968,7 +1985,8 @@ private:
 	uint32 ErrorCount = 0u;
 	bool bMountLevel = false;
 	bool bEngineFile = false;
-	bool bSettingsThroughRedirect = false;   // a setting named an enum entry by a former name (ReadSettings)
+	FString FormerNameReads;           // "<block>:<field>" per value that named an enum entry by a former name (ReadSettings)
+	uint32 SettingsBlockCount = 0u;    // the non-empty settings blocks read so far
 };
 }
 
