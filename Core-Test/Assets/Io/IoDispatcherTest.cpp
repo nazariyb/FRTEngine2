@@ -6,8 +6,10 @@
 // and CloseFile closes a file only once its reads have reported; an open task whose completion the pool destroys unrun
 // closes its file, and the open is made again for the group that waits; a memory location completes at once, without the
 // backend and without a copy; DrainForBarrier returns only after every issued group reported (in a child process, since
-// a broken drain would hang). No destination is ever written after its group reported or after it was freed: the fake's
-// ViolationCount() is 0 in every case. Seeds are fixed and printed.
+// a broken drain would hang); the backend's sink makes both its wakes before the owner can see its report, so an owner
+// may destroy the dispatcher as soon as it has (in a child process with pinned threads). No destination is ever written
+// after its group reported or after it was freed: the fake's ViolationCount() is 0 in every case. Seeds are fixed and
+// printed.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -35,6 +37,8 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
+
+#include <Windows.h>
 
 using namespace frt;
 using namespace frt::assets;
@@ -1006,13 +1010,16 @@ TEST_F(IoDispatcherTest, ReportsThatFreeOpenFilePlacesGiveTheWaitingOpenItsPlace
 }
 
 
-// ---------------- The barrier's drain, in a child process ----------------
+// ---------------- The barrier's drain and the sink's exit, in child processes ----------------
 
 namespace
 {
-int ChildFailure (int Code, const char* What)
+constexpr const char* BarrierDrainMode = "io-barrier-drain";
+constexpr const char* SinkExitMode = "io-sink-exit";
+
+int ChildFailure (const char* Mode, int Code, const char* What)
 {
-	std::fprintf(stderr, "io-barrier-drain: %s\n", What);
+	std::fprintf(stderr, "%s: %s\n", Mode, What);
 	std::fflush(stderr);
 	return Code;
 }
@@ -1067,7 +1074,7 @@ int RunBarrierDrainChild (std::span<const FString> /*Arguments*/)
 					}
 					if (std::chrono::steady_clock::now() > deadline)
 					{
-						return ChildFailure(2, "the warm-up did not finish");
+						return ChildFailure(BarrierDrainMode, 2, "the warm-up did not finish");
 					}
 					pool.WaitForCompletions(0.002);
 				}
@@ -1083,7 +1090,7 @@ int RunBarrierDrainChild (std::span<const FString> /*Arguments*/)
 			batch.Issue();
 			if (fake.GetIssuedGroupCount() != 2u + 4u)
 			{
-				return ChildFailure(3, "the measured groups did not reach the backend at Issue");
+				return ChildFailure(BarrierDrainMode, 3, "the measured groups did not reach the backend at Issue");
 			}
 
 			std::atomic<int64> reportAt { 0 };
@@ -1106,52 +1113,169 @@ int RunBarrierDrainChild (std::span<const FString> /*Arguments*/)
 			}
 			if (pending != 0u)
 			{
-				return ChildFailure(4, "DrainForBarrier returned while the backend still had groups to report");
+				return ChildFailure(BarrierDrainMode, 4, "DrainForBarrier returned while the backend still had groups to report");
 			}
 			if (!bScheduled && returnedAt < reportAt.load())
 			{
-				return ChildFailure(5, "DrainForBarrier returned before the backend reported");
+				return ChildFailure(BarrierDrainMode, 5, "DrainForBarrier returned before the backend reported");
 			}
 			drain();
 			if (results.size() != 5u)
 			{
-				return ChildFailure(6, "the drained groups' results did not all wait for DrainCompletions");
+				return ChildFailure(BarrierDrainMode, 6, "the drained groups' results did not all wait for DrainCompletions");
 			}
 			for (const SIoGroupResult& result : results)
 			{
 				if (!result.bFailed || !result.bCancelled)
 				{
-					return ChildFailure(7, "a group came back uncancelled from the barrier's drain");
+					return ChildFailure(BarrierDrainMode, 7, "a group came back uncancelled from the barrier's drain");
 				}
 			}
 			if (!dispatcher.IsIdle())
 			{
-				return ChildFailure(8, "the dispatcher is not idle after the drain");
+				return ChildFailure(BarrierDrainMode, 8, "the dispatcher is not idle after the drain");
 			}
 			results.clear();
 			pool.CancelAllAndDrain();   // the barrier's pool drain: the cold file's open result, if any, closes its file
 		}
 		if (fake.ViolationCount() != 0u)
 		{
-			return ChildFailure(9, "a destination was written after its group reported or was freed");
+			return ChildFailure(BarrierDrainMode, 9, "a destination was written after its group reported or was freed");
 		}
 		if (fake.GetStats().FilesOpen != 0u)
 		{
-			return ChildFailure(10, "a file stayed open after the dispatcher went");
+			return ChildFailure(BarrierDrainMode, 10, "a file stayed open after the dispatcher went");
 		}
 	}
 	std::printf("io-barrier-drain: ok\n");
 	return 0;
 }
 
-const bool bBarrierDrainRegistered = test::RegisterChildMode("io-barrier-drain", &RunBarrierDrainChild);
+/**
+ * "Core-Test --frt-test-child=io-sink-exit": the owner may destroy the dispatcher as soon as it has seen a group's report
+ * (K6's shutdown: DrainForBarrier, then the destructor), so by then the backend's sink must be done with the dispatcher,
+ * both of its wakes included. That window is a few instructions wide, so the child pins the owner and a helper thread that
+ * reports the backend's group (ManualStep, CompleteNext) to one logical processor, the owner at
+ * THREAD_PRIORITY_TIME_CRITICAL and the helper at THREAD_PRIORITY_ABOVE_NORMAL: the helper runs only while the owner
+ * sleeps in DrainForBarrier's wait, and the sink's wake hands the processor to the owner at once. The owner returns from
+ * DrainForBarrier and pumps the pool while the helper stands wherever that wake left it. A sink with a wake still to make
+ * makes it once the owner lets the helper finish (join): then the pool has been woken since the owner's pump, and
+ * WaitForCompletions(0) says so. 8 iterations, seeds 83-90, each printed on failure; 0 on success.
+ */
+int RunSinkExitChild (std::span<const FString> /*Arguments*/)
+{
+	// Hard pins (SetThreadAffinityMask), not platform::ConfigureThread: its CPU sets are a preference the scheduler may
+	// break, and a helper on a second processor would run on beside the owner and close the window again.
+	const DWORD processor = std::min<DWORD>(GetCurrentProcessorNumber(), 63u);
+	const DWORD_PTR mask = DWORD_PTR(1) << processor;
+	if (SetThreadAffinityMask(GetCurrentThread(), mask) == 0 || !SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL))
+	{
+		return ChildFailure(SinkExitMode, 2, "cannot pin the owner thread");
+	}
+	CAssetHeap::EnableLiveTracking();
+	CAssetHeap heap;
+	CDdcChunkSource source(SourceRoot());
+	jobs::CWorkerPool pool(MakePoolDesc());   // its workers run the open task anywhere
+	CIoWorld world(source, heap);
+	const SAssetId64 asset = AssetOf(86u);
+	world.AddFileChunk(asset, "Records/T/83/r.rec", 100u);
+	world.Publish();
+
+	for (uint32 iteration = 0u; iteration < 8u; ++iteration)
+	{
+		const uint64 seed = 83u + iteration;
+		CFakeIoBackend::SDesc desc;
+		desc.Seed = seed;
+		desc.Mode = CFakeIoBackend::EMode::ManualStep;
+		CFakeIoBackend fake(desc);
+		world.Serve(fake);
+		bool bWokenLate = false;
+		{
+			CIoDispatcher dispatcher(fake, source, pool, &heap);
+			std::vector<SIoGroupResult> results;
+			const auto drain = [&] () { pool.PumpCompletions(); dispatcher.DrainCompletions([&] (SIoGroupResult& R) { results.push_back(std::move(R)); }); };
+
+			// Open the file, so the measured group reaches the backend at Issue.
+			{
+				CIoBatch warm = dispatcher.NewBatch(ELoadPriority::Normal);
+				world.AddAsset(warm, asset, SlotOf(90u), 1u);
+				warm.Issue();
+				const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+				while (results.empty())
+				{
+					drain();
+					fake.CompleteAll();
+					if (std::chrono::steady_clock::now() > deadline)
+					{
+						return ChildFailure(SinkExitMode, 3, "the warm-up did not finish");
+					}
+					pool.WaitForCompletions(0.002);
+				}
+				results.clear();
+			}
+
+			CIoBatch batch = dispatcher.NewBatch(ELoadPriority::Normal);
+			world.AddAsset(batch, asset, SlotOf(1u), 1u);
+			batch.Issue();
+			if (fake.GetPendingGroupCount() != 1u)
+			{
+				return ChildFailure(SinkExitMode, 4, "the measured group did not reach the backend at Issue");
+			}
+			std::thread helper([&] ()
+			{
+				SetThreadAffinityMask(GetCurrentThread(), mask);
+				SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+				// The owner sleeps in DrainForBarrier's wait by then: should anything block it briefly on its way there, the
+				// sleep lets it get there first.
+				std::this_thread::sleep_for(std::chrono::milliseconds(20));
+				fake.CompleteNext();
+			});
+			dispatcher.DrainForBarrier();
+			pool.PumpCompletions();   // what the pool has heard when the owner has seen the report
+			helper.join();            // the helper finishes its sink call
+			bWokenLate = pool.WaitForCompletions(0.0);
+			drain();
+			if (results.size() != 1u || !results[0].bCancelled)
+			{
+				return ChildFailure(SinkExitMode, 5, "the drained group did not come back cancelled");
+			}
+		}
+		if (bWokenLate)
+		{
+			std::fprintf(stderr, "%s: seed %llu\n", SinkExitMode, static_cast<unsigned long long>(seed));
+			return ChildFailure(SinkExitMode, 6, "the sink woke the pool after the owner had seen its report, so an owner that "
+				"destroys the dispatcher then frees what the sink still touches");
+		}
+		if (fake.ViolationCount() != 0u)
+		{
+			return ChildFailure(SinkExitMode, 7, "a destination was written after its group reported or was freed");
+		}
+	}
+	std::printf("io-sink-exit: ok\n");
+	return 0;
+}
+
+const bool bBarrierDrainRegistered = test::RegisterChildMode(BarrierDrainMode, &RunBarrierDrainChild);
+const bool bSinkExitRegistered = test::RegisterChildMode(SinkExitMode, &RunSinkExitChild);
 }
 
 TEST(IoDispatcherBarrier, DrainForBarrierReturnsOnlyAfterEveryIssuedGroupReported)
 {
 	ASSERT_TRUE(bBarrierDrainRegistered);
-	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "io-barrier-drain" };
+	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + BarrierDrainMode };
 	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
 	EXPECT_EQ(child.ExitCode, 0) << child.Output.CStr() << child.Errors.CStr();
 	EXPECT_TRUE(child.Output.Contains("io-barrier-drain: ok")) << child.Output.CStr();
+}
+
+// The sink posts and wakes the owner under its lock, so the owner that has seen a report may destroy the dispatcher at
+// once (RunSinkExitChild). A child process: its threads run pinned at raised priorities, and a sink that touches a
+// destroyed dispatcher can crash it.
+TEST(IoDispatcherSink, TheSinkMakesBothWakesBeforeTheOwnerCanSeeItsReport)
+{
+	ASSERT_TRUE(bSinkExitRegistered);
+	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + SinkExitMode };
+	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
+	EXPECT_EQ(child.ExitCode, 0) << child.Output.CStr() << child.Errors.CStr();
+	EXPECT_TRUE(child.Output.Contains("io-sink-exit: ok")) << child.Output.CStr();
 }

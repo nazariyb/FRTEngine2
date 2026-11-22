@@ -256,16 +256,20 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 
 	// ---- IIoCompletionSink: post, wake the owner, nothing else (decisions 16, 53) ----
 
+	// Both wakes happen under PostMutex too. The owner sees a post only by taking PostMutex (ProcessPosted, the barrier's
+	// wait, IsIdle), so once it has seen the last one this call is past its last use of the dispatcher, and the owner may
+	// destroy the dispatcher at once (K6's shutdown: DrainForBarrier, then the destructor). A wake after the unlock would
+	// touch a condition variable and a pool pointer the owner may already have freed. Lock order: PostMutex, then the
+	// pool's completion mutex inside NotifyExternal; the pool runs no dispatcher code under its locks, so the owner never
+	// holds one when it takes PostMutex.
 	void OnGroupsComplete (platform::HIoBatch Batch, std::span<const platform::SIoGroupStatus> Statuses) override
 	{
+		const std::lock_guard lock(PostMutex);
+		for (const platform::SIoGroupStatus& status : Statuses)
 		{
-			const std::lock_guard lock(PostMutex);
-			for (const platform::SIoGroupStatus& status : Statuses)
-			{
-				Posted.push_back(SPostedStatus { Batch.Value, status });
-			}
-			GroupsReported += Statuses.size();
+			Posted.push_back(SPostedStatus { Batch.Value, status });
 		}
+		GroupsReported += Statuses.size();
 		PostedEvent.notify_all();
 		Pool->NotifyExternal();
 	}
