@@ -159,8 +159,9 @@ public:
 	// ---- Tools and tests: build priorities directly (no load priority to convert) ----
 	[[nodiscard]] EEnsureResult Ensure (SAssetId64 Id, EBuildPriority Priority, EBuildCheck Check = EBuildCheck::None);
 	void Escalate (SAssetId64 Id, EBuildPriority Priority);
-	// Pumps the pool's completions and ticks until Done() holds (true), TimeoutSeconds runs out (negative: none) or
-	// nothing could change any more (false). The tools' wait; a host's waits are the streamable manager's PumpUntil.
+	// The scheduler's PumpUntil (it pumps the pool's completions and ticks) until Done() holds (true), TimeoutSeconds runs
+	// out (negative: none) or no request is open any more (false). The tools' wait; a host's waits are the streamable
+	// manager's PumpUntil.
 	bool PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds = -1.0);
 	// Ensure, then PumpUntil the answer is no longer Building: Ready or Failed.
 	[[nodiscard]] EEnsureResult EnsureNow (SAssetId64 Id, EBuildPriority Priority = EBuildPriority::Escalated,

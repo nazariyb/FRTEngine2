@@ -2118,27 +2118,13 @@ void CBuildService::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 bool CBuildService::PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds)
 {
 	frt_assert(Impl->Desc.Pool->IsOwnerThread());
-	const auto start = std::chrono::steady_clock::now();
-	for (;;)
+	// The scheduler's own wait (it pumps the pool's completions and ticks); the service only forgets the runs each round
+	// committed, as Tick does.
+	return Impl->Scheduler->PumpUntil([this, &Done] ()
 	{
-		Impl->Desc.Pool->PumpCompletions();
-		Tick(EPumpScope::Wait);
-		if (Done())
-		{
-			return true;
-		}
-		const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-		if (TimeoutSeconds >= 0.0 && elapsed >= TimeoutSeconds)
-		{
-			return false;
-		}
-		if (Impl->Scheduler->IsIdle() && Impl->Desc.Pool->IsIdle())
-		{
-			return Done();
-		}
-		const double remaining = TimeoutSeconds >= 0.0 ? TimeoutSeconds - elapsed : 0.25;
-		(void)Impl->Desc.Pool->WaitForCompletions((std::min)(remaining, 0.25));
-	}
+		Impl->ForgetFinishedRuns();
+		return Done();
+	}, TimeoutSeconds);
 }
 
 EEnsureResult CBuildService::EnsureNow (SAssetId64 Id, EBuildPriority Priority, EBuildCheck Check, double TimeoutSeconds)
