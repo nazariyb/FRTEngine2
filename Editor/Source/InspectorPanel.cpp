@@ -272,6 +272,11 @@ void CInspectorPanel::TakeRequests ()
 	{
 		return;
 	}
+	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	if (!GRequest.Target.has_value() && registry != nullptr && !registry->IsInitialScanComplete())
+	{
+		return;   // a path resolves once the registry has scanned: the request waits for it (a smoke step at start-up)
+	}
 	SInspectRequest request = std::move(GRequest);
 	GRequest = {};
 	if (request.Target.has_value())
@@ -279,8 +284,7 @@ void CInspectorPanel::TakeRequests ()
 		Open(*request.Target);
 		return;
 	}
-	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
-	if (registry == nullptr || !registry->IsInitialScanComplete())
+	if (registry == nullptr)
 	{
 		return;
 	}

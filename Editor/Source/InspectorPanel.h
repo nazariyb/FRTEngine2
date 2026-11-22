@@ -48,7 +48,8 @@ struct SInspectorTarget
  * Asking the inspector to show something, from the panels that select (the Data Browser's row, the Asset problems panel's
  * "Go to"), which hold no reference to it: the request waits until the inspector's next Draw, which opens the panel and
  * takes it. A record the registry has (InspectRecord) or a mount path ("<file>" or "<file>#<row>", InspectPath) that the
- * inspector resolves through the registry when it draws; one that names no data asset or table row is ignored. Main thread.
+ * inspector resolves through the registry when it draws, waiting while the registry's initial scan runs; one that names no
+ * data asset or table row is ignored (a later request replaces one still waiting). Main thread.
  */
 void InspectRecord (const assets::CRegistryView& View, assets::SRecordId Record);
 void InspectPath (FStringView MountPath);
