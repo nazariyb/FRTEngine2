@@ -1,0 +1,573 @@
+// The cross-asset validator registry and its run (Assets/Validation/DataValidator.h, design §6.8 layer 3, M6 decision 30;
+// piece V6), in every configuration, with the tests' own validators over DocTest documents. Invariants:
+// - a registration without a name or a type, of an object registered already, of a taken name, or past the fixed
+//   storage is refused, and the registry is as it was;
+// - ReleaseDataValidators forgets exactly the validators of the released image (the objects in it, or registered under
+//   it), an empty image releases nothing, and the others keep their order;
+// - RunDataValidators calls every validator once, in registration order, with lookups over the view it was given
+//   (the text query in the view's order, primaries, rows, tags, mount paths), and turns every report into one DATA010:
+//   the subject the record's mount path, the field path and severity as reported (an unknown severity an error), the
+//   message led by the validator's name; a report on an id the view does not hold keeps an empty subject and names the id;
+// - RunValidation (`validate`) lists those results with their File, under the folder's `Validation:` severity, keeps two
+//   results on one subject and field apart, takes them in a run limited to paths when a path lies in the record's root
+//   and not with an empty list or a scope without the record's mount; without the game module the M5 info line stays
+//   and no error appears.
+// Each test registers its validators under an image of its own and releases it, so none stays in the process-wide
+// registry for a later test.
+#include <gtest/gtest.h>
+
+#include <array>
+#include <functional>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include "TestCommon.h"
+#include "TestProcess.h"
+#include "Assets/Documents/DocumentTestTypes.h"
+#include "Assets/Meta/MigrationsTestUtils.h"
+#include "Assets/Registry/RegistryTestFixture.h"
+#include "Assets/Rules/RulesTestUtils.h"
+#include "Reflect/ScopedTestTypes.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetId.h"
+#include "Assets/AssetRegistry.h"
+#include "Assets/Discovery/Mounts.h"
+#include "Assets/Meta/Validation.h"
+#include "Assets/Registry/RegistryDelta.h"
+#include "Assets/Registry/RegistryView.h"
+#include "Assets/Validation/DataValidator.h"
+#include "Jobs/WorkerPool.h"
+#include "Log/Log.h"
+#include "Platform/ModuleImage.h"
+
+using namespace frt;
+using namespace frt::assets;
+using namespace frt::assets::registry_test;
+using namespace frt::test::documents;
+
+
+namespace
+{
+using FValidateBody = std::function<void (const SDataValidatorLookup&, SDataValidateContext&)>;
+
+// A validator whose Validate is the test's (counting its runs).
+class CTestValidator final : public IDataValidator
+{
+public:
+	CTestValidator (FStringLiteral Name, FStringLiteral TypeName, FValidateBody InBody = {})
+		: Info { Name, TypeName }
+		, Body(std::move(InBody))
+	{}
+
+	SDataValidatorInfo GetInfo () const noexcept override { return Info; }
+
+	void Validate (const SDataValidatorLookup& Lookup, SDataValidateContext& Context) const override
+	{
+		++Runs;
+		if (Body)
+		{
+			Body(Lookup, Context);
+		}
+	}
+
+	SDataValidatorInfo Info;
+	FValidateBody Body;
+	mutable uint32 Runs = 0u;
+};
+
+/**
+ * Validators registered as one test module's: each under Image, a buffer of this object's, so the destructor's
+ * ReleaseDataValidators(Image) forgets them all (registered under that image) and no test leaves one behind.
+ */
+class CScopedValidators
+{
+public:
+	explicit CScopedValidators (std::initializer_list<const IDataValidator*> Validators = {})
+		: Image { ImageBytes, ImageBytes + sizeof(ImageBytes) }
+	{
+		for (const IDataValidator* validator : Validators)
+		{
+			bRegistered = RegisterDataValidator(*validator, &Image) && bRegistered;
+		}
+	}
+
+	~CScopedValidators ()
+	{
+		ReleaseDataValidators(Image);
+	}
+
+	CScopedValidators (const CScopedValidators&) = delete;
+	CScopedValidators& operator= (const CScopedValidators&) = delete;
+
+	uint8 ImageBytes[16] = {};
+	platform::SModuleImage Image;
+	bool bRegistered = true;
+};
+
+// The assets log at Error while it lives: a test that is refused on purpose many times prints no warning per refusal.
+struct SQuietAssetsLog
+{
+	SQuietAssetsLog ()
+		: Previous(log::GetMinLevel(log::Assets))
+		, bOwnLevel(Previous != log::GetMinLevel("v6.no-such-category"))
+	{
+		(void)log::SetMinLevel(log::Assets, log::ELevel::Error);
+	}
+
+	~SQuietAssetsLog ()
+	{
+		if (bOwnLevel)
+		{
+			(void)log::SetMinLevel(log::Assets, Previous);
+		}
+		else
+		{
+			log::ResetMinLevel(log::Assets);
+		}
+	}
+
+	log::ELevel Previous;
+	bool bOwnLevel;
+};
+
+constexpr FStringLiteral AlphaPath = "/Project/Weapons/Alpha.frt";
+constexpr FStringLiteral GammaPath = "/Project/Weapons/Gamma.frt";
+constexpr FStringLiteral BetaPath = "/Project/Spares/Beta.frt";
+constexpr FStringLiteral AmmoPath = "/Project/Data/Ammo.frt";
+
+// Rule files, and both roots' Schemas/Migrations.yml up to date, so that `validate` finds no MIG001 there.
+void WriteRoots (const test::rules::CRulesTree& Tree)
+{
+	Tree.WriteEngineRules("FormatVersion: 1\n");
+	Tree.WriteProjectRules("FormatVersion: 1\n");
+	test::meta::WriteCurrentMigrations(Tree.Tree.EngineDir());
+	test::meta::WriteCurrentMigrations(Tree.Tree.ProjectDir());
+}
+
+// Three weapons (Alpha and Gamma share the DisplayName Sword; Beta is Axe) and an ammo table, in a tree of the test's.
+void WriteWeapons (const test::rules::CRulesTree& Tree)
+{
+	WriteRoots(Tree);
+	Tree.WriteProjectContent("Weapons/Alpha.frt", "$type: DocTest.Weapon\nDisplayName: Sword\nDamage: 30\n");
+	Tree.WriteProjectContent("Weapons/Gamma.frt", "$type: DocTest.Weapon\nDisplayName: Sword\n");
+	Tree.WriteProjectContent("Spares/Beta.frt", "$type: DocTest.Weapon\nDisplayName: Axe\n");
+	Tree.WriteProjectContent("Data/Ammo.frt", "$type: frt.DataTable\n$rowType: DocTest.AmmoRow\nRows:\n  Rifle556: { Damage: 12, Caliber: \"5.56\" }\n");
+}
+
+// A registry over Tree, scanned and idle.
+struct SScannedRegistry
+{
+	explicit SScannedRegistry (const test::rules::CRulesTree& Tree)
+		: Pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u })
+	{
+		SAssetRegistryDesc desc;
+		desc.Mounts = std::make_shared<const CMountTable>(Tree.Resolve());
+		desc.Pool = &Pool;
+		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
+		Registry->Start();
+		bSettled = Registry->WaitForInitialScan(60.0)
+			&& test::WaitUntil([&] { Pool.PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60));
+	}
+
+	~SScannedRegistry ()
+	{
+		Registry->ShutDown();
+	}
+
+	[[nodiscard]] const CRegistryView& View () const { return Registry->Live(); }
+
+	[[nodiscard]] SAssetId64 IdOf (FStringView Path) const
+	{
+		SAssetData data;
+		const SRecordId record = FindRecord(View(), Path);
+		return record.IsValid() && View().GetRecord(record, data) ? data.Id64 : SAssetId64 {};
+	}
+
+	jobs::CWorkerPool Pool;
+	std::unique_ptr<CAssetRegistry> Registry;
+	bool bSettled = false;
+};
+
+std::vector<SDiagnostic> RunAll (const CRegistryView& View, uint32* OutReturned = nullptr)
+{
+	std::vector<SDiagnostic> results;
+	const uint32 returned = RunDataValidators(View, [&] (const SDiagnostic& Result) { results.push_back(Result); });
+	if (OutReturned != nullptr)
+	{
+		*OutReturned = returned;
+	}
+	return results;
+}
+
+std::vector<const SDiagnostic*> FindCode (std::span<const SDiagnostic> Problems, uint32 Code)
+{
+	std::vector<const SDiagnostic*> found;
+	for (const SDiagnostic& problem : Problems)
+	{
+		if (problem.Code == Code)
+		{
+			found.push_back(&problem);
+		}
+	}
+	return found;
+}
+
+// Reports every DisplayName two or more DocTest.Weapon records share, once, on the first in the query's order, naming all
+// of them by mount path (Core-TestGame's rule over the tests' own type).
+void ReportSharedNames (const SDataValidatorLookup& Lookup, SDataValidateContext& Context, ESeverity Severity)
+{
+	std::vector<SAssetId64> ids;
+	if (!Lookup.QueryIds("type:DocTest.Weapon", ids))
+	{
+		return;
+	}
+	std::vector<bool> reported(ids.size(), false);
+	for (size_t i = 0u; i < ids.size(); ++i)
+	{
+		reflect::SComputedValue name;
+		if (reported[i] || !Lookup.GetTagValue(ids[i], "DisplayName", name) || name.Text.IsEmpty())
+		{
+			continue;
+		}
+		FString paths;
+		uint32 sharing = 0u;
+		for (size_t j = i; j < ids.size(); ++j)
+		{
+			reflect::SComputedValue other;
+			if (Lookup.GetTagValue(ids[j], "DisplayName", other) && other.Text == name.Text)
+			{
+				FString path;
+				EXPECT_TRUE(Lookup.GetPath(ids[j], path));
+				paths += sharing++ == 0u ? FString() : FString(", ");
+				paths += path;
+				reported[j] = true;
+			}
+		}
+		if (sharing > 1u)
+		{
+			Context.Report(Severity, ids[i], "DisplayName", FString::Format("'{}' is shared by {}", name.Text, paths).View());
+		}
+	}
+}
+}
+
+
+TEST(DataValidatorTest, ARegistrationIsRefusedWithoutANameOrATypeForAnObjectRegisteredAlreadyAndForATakenName)
+{
+	const uint32 before = GetDataValidatorCount();
+	const CTestValidator nameless("", "DocTest.Weapon");
+	const CTestValidator typeless("Test.Typeless", "");
+	const CTestValidator first("Test.Unique", "DocTest.Weapon");
+	const CTestValidator sameName("Test.Unique", "DocTest.Loadout");
+	const CTestValidator other("Test.Other", "DocTest.Weapon");
+	CScopedValidators scope;
+	EXPECT_FALSE(RegisterDataValidator(nameless, &scope.Image)) << "DATA010 names its validator";
+	EXPECT_FALSE(RegisterDataValidator(typeless, &scope.Image));
+	EXPECT_EQ(GetDataValidatorCount(), before);
+	ASSERT_TRUE(RegisterDataValidator(first, &scope.Image));
+	EXPECT_EQ(GetDataValidatorCount(), before + 1u);
+	EXPECT_FALSE(RegisterDataValidator(first, &scope.Image)) << "the same object twice";
+	EXPECT_FALSE(RegisterDataValidator(sameName, &scope.Image)) << "a name another validator holds";
+	EXPECT_EQ(GetDataValidatorCount(), before + 1u);
+	EXPECT_TRUE(RegisterDataValidator(other, &scope.Image));
+	EXPECT_EQ(GetDataValidatorCount(), before + 2u);
+
+	// The refused ones never run; the registered ones run once each.
+	const test::rules::CRulesTree tree("Відмови валідаторів");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	const SScannedRegistry registry(tree);
+	ASSERT_TRUE(registry.bSettled);
+	EXPECT_TRUE(RunAll(registry.View()).empty());
+	EXPECT_EQ(first.Runs, 1u);
+	EXPECT_EQ(other.Runs, 1u);
+	EXPECT_EQ(nameless.Runs + typeless.Runs + sameName.Runs, 0u);
+}
+
+namespace
+{
+// 100 distinct names as static constant arrays (FStringLiteral takes only those): more validators than the registry holds.
+template <uint32 I>
+struct TNumberedName
+{
+	static constexpr char Text[] = { 'C', 'a', 'p', '.', static_cast<char>('0' + I / 100u), static_cast<char>('0' + I / 10u % 10u),
+		static_cast<char>('0' + I % 10u), '\0' };
+	static constexpr FStringLiteral Name = Text;
+};
+
+template <uint32... Is>
+std::array<CTestValidator, sizeof...(Is)> MakeNumberedValidators (std::integer_sequence<uint32, Is...>)
+{
+	return { CTestValidator(TNumberedName<Is>::Name, "DocTest.Weapon")... };
+}
+}
+
+TEST(DataValidatorTest, AFullRegistryRefusesEveryValidatorAfterItsLastFreeEntry)
+{
+	const std::array<CTestValidator, 100u> validators = MakeNumberedValidators(std::make_integer_sequence<uint32, 100u>());
+	const uint32 before = GetDataValidatorCount();
+	uint32 accepted = 0u;
+	uint32 firstRefused = ~0u;
+	{
+		const SQuietAssetsLog quiet;   // one refusal line per validator past the last free entry
+		CScopedValidators scope;
+		for (uint32 i = 0u; i < validators.size(); ++i)
+		{
+			const bool bAccepted = RegisterDataValidator(validators[i], &scope.Image);
+			if (bAccepted)
+			{
+				++accepted;
+				EXPECT_EQ(firstRefused, ~0u) << "accepted after a refusal: " << i;
+			}
+			else if (firstRefused == ~0u)
+			{
+				firstRefused = i;
+			}
+		}
+		EXPECT_NE(firstRefused, ~0u) << "100 validators fit: the fixed storage is larger than this test assumes";
+		EXPECT_GE(before + accepted, 32u) << "a registry too small for a game's validators";
+		EXPECT_EQ(GetDataValidatorCount(), before + accepted);
+	}
+	EXPECT_EQ(GetDataValidatorCount(), before) << "the scope's release forgets every one it registered";
+}
+
+TEST(DataValidatorTest, ReleasingAnImageForgetsItsValidatorsAloneAndAnEmptyImageReleasesNothing)
+{
+	// The objects of image A lie in it; c is registered under A from outside it (the same-image rule); b is image B's.
+	struct SImageA
+	{
+		CTestValidator A1 { "Test.A1", "DocTest.Weapon" };
+		CTestValidator A2 { "Test.A2", "DocTest.Weapon" };
+	};
+	const auto a = std::make_unique<SImageA>();
+	const platform::SModuleImage imageA { a.get(), a.get() + 1 };
+	const CTestValidator b("Test.B", "DocTest.Weapon");
+	const CTestValidator c("Test.C", "DocTest.Weapon");
+	const CTestValidator again("Test.A1", "DocTest.Weapon");
+	CScopedValidators scopeB;
+	const uint32 before = GetDataValidatorCount();
+	ASSERT_TRUE(RegisterDataValidator(a->A1, &imageA));
+	ASSERT_TRUE(RegisterDataValidator(b, &scopeB.Image));
+	ASSERT_TRUE(RegisterDataValidator(c, &imageA));
+	ASSERT_TRUE(RegisterDataValidator(a->A2, &imageA));
+	ASSERT_EQ(GetDataValidatorCount(), before + 4u);
+
+	ReleaseDataValidators(platform::SModuleImage {});
+	EXPECT_EQ(GetDataValidatorCount(), before + 4u) << "a barrier that unloads no code releases nothing";
+
+	ReleaseDataValidators(imageA);
+	EXPECT_EQ(GetDataValidatorCount(), before + 1u);
+	// What remains runs; what went does not, and its names are free again.
+	const test::rules::CRulesTree tree("Звільнення образу");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	const SScannedRegistry registry(tree);
+	ASSERT_TRUE(registry.bSettled);
+	(void)RunAll(registry.View());
+	EXPECT_EQ(b.Runs, 1u);
+	EXPECT_EQ(a->A1.Runs + a->A2.Runs + c.Runs, 0u);
+	EXPECT_TRUE(RegisterDataValidator(again, &scopeB.Image)) << "the released validator's name is free";
+	EXPECT_EQ(GetDataValidatorCount(), before + 2u);
+}
+
+TEST(DataValidatorTest, EachValidatorRunsOnceOverTheViewThroughItsLookupsAndEveryReportIsOneData010OnItsRecordsMountPath)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Перехресні валідатори 校验");
+	WriteWeapons(tree);
+	const SScannedRegistry registry(tree);
+	ASSERT_TRUE(registry.bSettled);
+	const CRegistryView& view = registry.View();
+	const SAssetId64 alpha = registry.IdOf(AlphaPath);
+	const SAssetId64 beta = registry.IdOf(BetaPath);
+	const SAssetId64 gamma = registry.IdOf(GammaPath);
+	const SAssetId64 ammo = registry.IdOf(AmmoPath);
+	ASSERT_TRUE(alpha.IsValid() && beta.IsValid() && gamma.IsValid() && ammo.IsValid()) << Dump(view).CStr();
+
+	std::vector<FStringView> order;   // which validator ran when
+	const CTestValidator lookups("Test.Lookups", "DocTest.Weapon", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
+	{
+		order.push_back("Test.Lookups");
+		std::vector<SAssetId64> ids;
+		ASSERT_TRUE(Lookup.QueryIds("type:DocTest.Weapon", ids));
+		EXPECT_EQ(ids, (std::vector<SAssetId64> { beta, alpha, gamma })) << "the view's order: by mount path";
+		ids.clear();
+		ASSERT_TRUE(Lookup.QueryIds("type:DocTest.Weapon Damage>=30", ids));
+		EXPECT_EQ(ids, std::vector<SAssetId64> { alpha });
+		EXPECT_FALSE(Lookup.QueryIds("type:NoSuch.Type", ids)) << "a query that does not compile";
+		EXPECT_FALSE(Lookup.QueryIds("Damage>=", ids));
+
+		SAssetId64 primary;
+		ASSERT_NE(Lookup.FindPrimary, nullptr);
+		EXPECT_TRUE(Lookup.FindPrimary(Lookup.Context, "Weapon", "beta", &primary)) << "Alias:Name under the portable fold";
+		EXPECT_EQ(primary, beta);
+		EXPECT_FALSE(Lookup.FindPrimary(Lookup.Context, "Weapon", "Delta", &primary));
+		uint64 row = 0u;
+		ASSERT_NE(Lookup.FindRow, nullptr);
+		EXPECT_TRUE(Lookup.FindRow(Lookup.Context, ammo, "Rifle556", 0u, &row));
+		EXPECT_EQ(row, MakeRowId("Rifle556"));
+		EXPECT_FALSE(Lookup.FindRow(Lookup.Context, ammo, "Pistol9", 0u, &row));
+		reflect::SComputedValue damage;
+		EXPECT_TRUE(Lookup.GetTagValue(ammo, "Damage", damage, row)) << "a row's tag";
+		EXPECT_EQ(static_cast<int64>(damage.Bits), 12);
+		reflect::SComputedValue name;
+		EXPECT_TRUE(Lookup.GetTagValue(beta, "DisplayName", name));
+		EXPECT_EQ(name.Text, "Axe");
+		EXPECT_FALSE(Lookup.GetTagValue(beta, "NoSuchTag", name));
+		FString path;
+		EXPECT_TRUE(Lookup.GetPath(ammo, path));
+		EXPECT_EQ(path, AmmoPath);
+		EXPECT_FALSE(Lookup.GetPath(SAssetId64 { 0x0123456789abcdefull }, path));
+
+		Context.Report(ESeverity::Warning, beta, "Damage", "a warning about Beta");
+		Context.Report(static_cast<ESeverity>(7), gamma, "", "a severity no ESeverity names");
+		Context.Error(SAssetId64 { 0x0123456789abcdefull }, "about an asset the view does not hold");
+	});
+	const CTestValidator shared("Test.SharedNames", "DocTest.Weapon", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
+	{
+		order.push_back("Test.SharedNames");
+		ReportSharedNames(Lookup, Context, ESeverity::Error);
+	});
+	const CScopedValidators scope { &lookups, &shared };
+	ASSERT_TRUE(scope.bRegistered);
+
+	uint32 returned = 0u;
+	const std::vector<SDiagnostic> results = RunAll(view, &returned);
+	EXPECT_EQ(lookups.Runs, 1u);
+	EXPECT_EQ(shared.Runs, 1u);
+	EXPECT_EQ(order, (std::vector<FStringView> { "Test.Lookups", "Test.SharedNames" })) << "registration order";
+	ASSERT_EQ(results.size(), 4u) << test::rules::DescribeDiagnostics(results).CStr();
+	EXPECT_EQ(returned, 4u);
+	for (const SDiagnostic& result : results)
+	{
+		EXPECT_EQ(result.Code, Data010) << result.Message.CStr();
+		EXPECT_TRUE(result.File.IsEmpty()) << "the run knows no disk layout: validate fills File";
+	}
+	EXPECT_EQ(results[0].Severity, ESeverity::Warning);
+	EXPECT_EQ(results[0].Subject, BetaPath);
+	EXPECT_EQ(results[0].FieldPath, "Damage");
+	EXPECT_EQ(results[0].Message, "Test.Lookups: a warning about Beta");
+	EXPECT_EQ(results[1].Severity, ESeverity::Error) << "an unknown severity is an error";
+	EXPECT_EQ(results[1].Subject, GammaPath);
+	EXPECT_TRUE(results[2].Subject.IsEmpty());
+	EXPECT_EQ(results[2].Message, "Test.Lookups: about an asset the view does not hold (reported on asset 0123456789abcdef, which the "
+		"registry does not hold)");
+	EXPECT_EQ(results[3].Severity, ESeverity::Error);
+	EXPECT_EQ(results[3].Subject, AlphaPath) << "the first of the records sharing the name, in the query's order";
+	EXPECT_EQ(results[3].FieldPath, "DisplayName");
+	EXPECT_EQ(results[3].Message, FString::Format("Test.SharedNames: 'Sword' is shared by {}, {}", AlphaPath, GammaPath));
+}
+
+TEST(DataValidatorTest, ValidateListsData010InScopeWithItsFileTheFoldersSeverityAndARunLimitedToPathsAsksTheRecordsRoot)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Перевірка в validate");
+	WriteWeapons(tree);
+	tree.WriteProjectContent("Weapons/Assets.yml", "FormatVersion: 1\nValidation:\n  DATA010: Warning\n");
+	const SScannedRegistry registry(tree);
+	ASSERT_TRUE(registry.bSettled);
+	const SAssetId64 beta = registry.IdOf(BetaPath);
+	const SAssetId64 alpha = registry.IdOf(AlphaPath);
+	const CTestValidator shared("Test.SharedNames", "DocTest.Weapon", [] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
+	{
+		ReportSharedNames(Lookup, Context, ESeverity::Error);
+	});
+	// Two results on one subject and field, told apart by their messages only; one on Beta, outside Weapons/.
+	const CTestValidator twice("Test.Twice", "DocTest.Weapon", [&] (const SDataValidatorLookup&, SDataValidateContext& Context)
+	{
+		Context.Report(ESeverity::Error, alpha, "DisplayName", "first remark");
+		Context.Report(ESeverity::Error, alpha, "DisplayName", "second remark");
+		Context.Report(ESeverity::Error, beta, "", "about Beta");
+	});
+	const CScopedValidators scope { &shared, &twice };
+	ASSERT_TRUE(scope.bRegistered);
+
+	const CMountTable& mounts = registry.Registry->GetMounts();
+	SValidateOptions options;
+	options.Mounts = &mounts;
+	options.Rules = &registry.Registry->GetRules();
+	const auto validate = [&] (const SValidateOptions& Options)
+	{
+		std::vector<SDiagnostic> problems;
+		RunValidation(registry.View(), Options, problems);
+		return problems;
+	};
+
+	const std::vector<SDiagnostic> whole = validate(options);
+	const std::vector<const SDiagnostic*> found = FindCode(whole, Data010);
+	ASSERT_EQ(found.size(), 4u) << test::rules::DescribeDiagnostics(whole).CStr();
+	// Sorted by subject, then code and field path; the two remarks keep the order they were reported in.
+	EXPECT_EQ(found[0]->Subject, BetaPath);
+	EXPECT_EQ(found[0]->Severity, ESeverity::Error) << "Spares/ has no Validation: override";
+	EXPECT_EQ(found[0]->File, "Content/Spares/Beta.frt");
+	EXPECT_EQ(found[1]->Subject, AlphaPath);
+	EXPECT_EQ(found[1]->File, "Content/Weapons/Alpha.frt");
+	EXPECT_EQ(found[1]->FieldPath, "DisplayName");
+	for (size_t i = 1u; i < found.size(); ++i)
+	{
+		EXPECT_EQ(found[i]->Subject, AlphaPath) << i;
+		EXPECT_EQ(found[i]->Severity, ESeverity::Warning) << "Weapons/Assets.yml: DATA010 is a warning there; " << i;
+	}
+	EXPECT_TRUE(found[1]->Message.StartsWith("Test.SharedNames: 'Sword' is shared by")) << found[1]->Message.CStr();
+	EXPECT_EQ(found[2]->Message, "Test.Twice: first remark");
+	EXPECT_EQ(found[3]->Message, "Test.Twice: second remark");
+	const SValidationCounts counts = CountValidation(whole);
+	EXPECT_EQ(counts.Errors, 1u) << test::rules::DescribeDiagnostics(whole).CStr();
+
+	// Limited to a path of the records' root that is none of theirs: the cross-asset results are the root's.
+	SValidateOptions limited = options;
+	limited.Paths = std::vector<FString> { FString(AmmoPath) };
+	EXPECT_EQ(FindCode(validate(limited), Data010).size(), 4u);
+	limited.Paths = std::vector<FString> {};
+	EXPECT_TRUE(FindCode(validate(limited), Data010).empty()) << "a limited run that names nothing";
+	const SMount* engine = mounts.Find("Engine");
+	ASSERT_NE(engine, nullptr);
+	SValidateOptions engineOnly = options;
+	engineOnly.Scope = { engine->Id };
+	EXPECT_TRUE(FindCode(validate(engineOnly), Data010).empty()) << "the records' mount is out of scope";
+	EXPECT_EQ(shared.Runs, 3u) << "once per run, and not for a limited run that names nothing";
+}
+
+TEST(DataValidatorTest, WithoutTheGameModuleTheInfoLineStaysAndNoErrorAppears)
+{
+	// Documents of a type no module registered here (a project run whose module is not built).
+	const test::rules::CRulesTree tree("Без модуля гри");
+	WriteRoots(tree);
+	tree.WriteProjectContent("Named/Alpha.frt", "$type: Missing.Named\nDisplayName: Sword\n");
+	tree.WriteProjectContent("Named/Gamma.frt", "$type: Missing.Named\nDisplayName: Sword\n");
+	const SScannedRegistry registry(tree);
+	ASSERT_TRUE(registry.bSettled);
+	// A validator of that type (a Core one, say): its type does not compile in a query, so it finds nothing to report.
+	bool bQueried = true;
+	const CTestValidator missing("Test.MissingNamed", "Missing.Named", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext&)
+	{
+		std::vector<SAssetId64> ids;
+		bQueried = Lookup.QueryIds("type:Missing.Named", ids);
+	});
+	const CScopedValidators scope { &missing };
+	ASSERT_TRUE(scope.bRegistered);
+
+	SValidateOptions options;
+	options.Mounts = &registry.Registry->GetMounts();
+	options.Rules = &registry.Registry->GetRules();
+	// A project run: its own mounts (AssetTool's OwnMounts), whose root the info line names.
+	const SMount* project = registry.Registry->GetMounts().Find("Project");
+	ASSERT_NE(project, nullptr);
+	options.Scope = { project->Id };
+	options.MissingGameModule = "the game module Missing is not built";
+	std::vector<SDiagnostic> problems;
+	RunValidation(registry.View(), options, problems);
+	EXPECT_EQ(missing.Runs, 1u);
+	EXPECT_FALSE(bQueried);
+	EXPECT_TRUE(FindCode(problems, Data010).empty()) << test::rules::DescribeDiagnostics(problems).CStr();
+	const std::vector<const SDiagnostic*> infos = FindCode(problems, Type001);
+	ASSERT_EQ(infos.size(), 1u) << test::rules::DescribeDiagnostics(problems).CStr();
+	EXPECT_EQ(infos[0]->Severity, ESeverity::Info);
+	EXPECT_EQ(infos[0]->Subject, "/Project");
+	EXPECT_TRUE(infos[0]->Message.Contains("2 documents not checked")) << infos[0]->Message.CStr();
+	EXPECT_EQ(CountValidation(problems).Errors, 0u) << test::rules::DescribeDiagnostics(problems).CStr();
+}

@@ -42,6 +42,12 @@
  *	  a table's meta whose SubAssets.Renamed names a row without its `row:` prefix ("Gold": "GoldPile"): the row would
  *	  keep the id of the label, not of the row (`"row:Gold": "row:GoldPile"`), a warning with no code.
  *	MIG002 has no data in M4: the legacy patterns it names go with steps that arrive in M7 and M9a.
+ *	DATA010  what the cross-asset validators report (RunDataValidators, Assets/Validation/DataValidator.h; §6.8 layer 3,
+ *	           M6 decision 30), each result with the severity its validator gave and a message that starts with the
+ *	           validator's name. A result is about a set of records, reported on one: a whole run takes it when that
+ *	           record's mount is in scope, a run limited to paths when one of them lies in that record's repository root
+ *	           (MIG001's rule), none with an empty list. Validators read the registry only, so bQuick runs them too; without
+ *	           the game module none of its validators is registered, so only Core's run.
  *
  * Without the game module's types (SValidateOptions::MissingGameModule, a project run whose module is not built or did
  * not load), a document or CSV table whose type is not registered waits for that module (Schemaless | StaleTags): its

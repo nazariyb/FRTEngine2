@@ -15,6 +15,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Validation/DataValidator.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Containers/StringMap.h"
 #include "Platform/FileSystem.h"
@@ -151,6 +152,7 @@ public:
 		const std::vector<const SMount*> roots = GetRoots();
 		CheckMigrations(roots);
 		CheckIdLedgers(roots);
+		CheckDataValidators();
 		ApplyValidation();
 
 		// The registry's first: a V-only rule's finding of what the lifecycle already reported (VCS001 of a meta, VCS003 of a
@@ -160,7 +162,9 @@ public:
 		for (SDiagnostic& problem : found)
 		{
 			FString key = FString::Format("{:08x}\x1F{}\x1F{}", problem.Code, problem.Subject, problem.FieldPath);
-			if (problem.Code == 0u)
+			// No code, or DATA010: what tells two problems apart is their message (two validators, or one reporting two things
+			// about one field, report on one subject).
+			if (problem.Code == 0u || problem.Code == Data010)
 			{
 				key += '\x1F';
 				key += problem.Message;
@@ -657,6 +661,49 @@ private:
 				problem.Column = gap->Column;
 			}
 		}
+	}
+
+	// ---- DATA010: the cross-asset validators (§6.8 layer 3, M6 decision 30) ----
+
+	/**
+	 * A cross-asset result is about a set of records and is reported once, on one of them (Core-TestGame's validator: the
+	 * first of the records sharing a name). A whole run takes it when its subject's mount is in scope. A run limited to paths
+	 * (--staged, paths named) takes it when one of the paths lies in a mount of the subject's repository root, MIG001's rule:
+	 * the commit that brings the second of two records sharing a name sees the problem its validator reported on the first.
+	 */
+	[[nodiscard]] bool IsCrossAssetInScope (FStringView Subject) const
+	{
+		const SMount* mount = MountOf(Subject);
+		if (mount == nullptr || !IsInMountScope(Subject))
+		{
+			return false;
+		}
+		if (!Options.Paths.has_value())
+		{
+			return true;
+		}
+		return std::any_of(Options.Paths->begin(), Options.Paths->end(), [&] (const FString& Path)
+		{
+			const SMount* other = MountOf(Path);
+			return other != nullptr && other->OwnerRoot == mount->OwnerRoot && IsInMountScope(Path);
+		});
+	}
+
+	void CheckDataValidators ()
+	{
+		if (Options.Paths.has_value() && Options.Paths->empty())
+		{
+			return;   // a limited run that names nothing (a commit of code alone): no root asks
+		}
+		(void)RunDataValidators(View, [&] (const SDiagnostic& Result)
+		{
+			// A report about an id the view does not hold names it in its message: shown on the scope's root, not lost.
+			const FString subject = Result.Subject.IsEmpty() ? GetScopeRoot() : Result.Subject;
+			if (IsCrossAssetInScope(subject))
+			{
+				(void)Add(Result.Severity, Result.Code, subject, Result.Message, Result.FieldPath);
+			}
+		});
 	}
 
 	// ---- The rule files' Validation: severities, per folder ----
