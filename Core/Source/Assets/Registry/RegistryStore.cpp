@@ -29,7 +29,7 @@ namespace frt::assets
 
 namespace
 {
-// The test overrides (SetCodeStampOverridesForTest): bAny is the only thing a process without them reads.
+// The test overrides (SetCodeStampOverridesForTest): a process without them reads only GStampOverridesSet.
 std::atomic<bool> GStampOverridesSet = false;
 std::mutex GStampOverridesMutex;
 SCodeStampTestOverrides GStampOverrides;
@@ -7498,7 +7498,7 @@ void CRegistryStore::AdoptImage (SRegistryImage&& Image, uint64 Revision, jobs::
 			return;
 		}
 		ResetToEmpty();   // the image holds an item the bulk path does not take: the replay applies and reports it
-		CollectAdoptedStamps(Image);   // ResetToEmpty made a new writer state
+		CollectAdoptedStamps(Image);   // ResetToEmpty cleared the writer state
 	}
 	SRegistryTables& tables = LiveView.Tables;
 	// A store that held tables already: they keep their pairs and take the image's for the configurations they lack.
@@ -7541,8 +7541,13 @@ void CRegistryStore::CollectAdoptedStamps (const SRegistryImage& Image)
 	SWriterState& state = *Writer;
 	state.AdoptedStamps.clear();
 	state.AdoptedPendingStamps.clear();
-	const SImageTypes resolved = ResolveImageTypes(Image);
 	const size_t count = (std::min)(Image.TypeSchemas.size(), Image.TypeNames.size());
+	if (std::none_of(Image.TypeSchemas.begin(), Image.TypeSchemas.begin() + static_cast<ptrdiff_t>(count),
+		[] (const SImageTypeSchema& Schema) { return !Schema.Stamps.IsEmpty(); }))
+	{
+		return;   // no type with functions: nothing to resolve
+	}
+	const SImageTypes resolved = ResolveImageTypes(Image);
 	for (size_t t = 0u; t < count; ++t)
 	{
 		const SImageTypeSchema& schema = Image.TypeSchemas[t];

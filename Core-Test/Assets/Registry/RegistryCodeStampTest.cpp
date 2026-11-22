@@ -12,8 +12,8 @@
 //	- TYPETABLES of an older layout are refused whole and counted, and the start after that re-gathers nothing.
 // Each start is a new CAssetRegistry over the snapshot the last one wrote at its Quiesce; the starts run in one child
 // process (RegisterChildMode), because the configuration and the stamps are process-wide test overrides
-// (CodeStampTestUtils.h). Core-TestGame exists in Debug and Development only: in Release the test skips. Over 2 s in
-// Debug: ten registry starts, each loading and writing a snapshot, are the matrix the decision needs.
+// (CodeStampTestUtils.h). Core-TestGame exists in Debug and Development only: in Release the test skips. The ten
+// starts take under a second in Debug and Development, the child process included.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
