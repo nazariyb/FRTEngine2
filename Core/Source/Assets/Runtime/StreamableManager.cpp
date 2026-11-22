@@ -1286,7 +1286,14 @@ void CStreamableManager::SImpl::OnAssetChanged (SAssetId64 Id)
 			}
 			break;
 		case EAssetState::Cached:
-			FreeSlotNow(slot);   // the next request loads the new data
+			if (bHeld)
+			{
+				load->bChanged = true;   // a ref taken since the drain (TryGet): revived Ready next Pump, then G6b's reload
+			}
+			else
+			{
+				FreeSlotNow(slot);   // the next request loads the new data
+			}
 			break;
 		default:
 			// Ready and loading slots reload through G6b's shadow load and swap (decision 37).
