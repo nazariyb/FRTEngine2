@@ -20,7 +20,8 @@
 //   recorded with the inputs its builder read, so one caused by an absent upstream ends when that asset appears, and a
 //   step that failed only because its input failed is not recorded at all;
 // - Quiesce lets a running step finish and commits it to BuildState before it closes the logs; after it nothing is
-//   appended: a later ensure is refused, and a barrier and the destruction leave both logs byte-unchanged; the destruction waits for a step a worker still holds (its plan points at the service's journal);
+//   appended: a later ensure is refused, and a barrier and the destruction leave both logs byte-unchanged; the
+//   destruction waits for a step a worker still holds (its plan points at the service's journal);
 // - --determinism-check and -Ddc:Verify=100 report the nondeterministic builder's BUILD002 and pass the counting builder;
 // - a DDC read failure deletes the record and rebuilds once;
 // - `assets build` builds a project's Raw file into the DDC and BuildState, and `assets status --json` lists a failed

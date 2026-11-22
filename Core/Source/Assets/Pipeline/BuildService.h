@@ -76,9 +76,9 @@ class CWorkerPool;
  *
  * Determinism (decision 48): -Ddc:Verify=<percent> (SBuildServiceDesc::VerifyPercent) rebuilds that share of DDC hits,
  * chosen by Key, and compares each value byte for byte (a current BuildState entry it selects counts as a hit: it skips
- * Ensure's main-thread publication and is verified on a worker); `assets build --determinism-check` (EBuildCheck::Determinism)
- * builds a step twice with the DDC bypassed. A difference is BUILD002: logged as an error line naming the step, counted,
- * and for a check the step's result.
+ * Ensure's main-thread publication and is verified on a worker); `assets build --determinism-check`
+ * (EBuildCheck::Determinism) builds a step twice with the DDC bypassed. A difference is BUILD002: logged as an error line
+ * naming the step, counted, and for a check the step's result.
  *
  * Quiesce (decision 6): gates new steps (an Ensure that needs one answers Failed, RunTransient starts none), cancels queued
  * ones, lets running ones finish and commits them, then compacts and closes BuildState.log and BuildJournal.log; after it
@@ -87,7 +87,8 @@ class CWorkerPool;
  * Threads: every member function on the pool's owner thread (the main thread), which is also where the scheduler commits.
  * The registry, the DDC, the chunk source, the dispatcher and the pool outlive the service. Not a module-release listener
  * of its own: its scheduler is one, which cancels every step at a barrier's Gate (a game builder's code included), and
- * a module's builders key by its CodeStamp, so a reload rebuilds them.
+ * a module's builders key by its CodeStamp, so a reload rebuilds them. The destructor cancels everything and waits, with
+ * no deadline, until no worker holds a step of the service (a cancelled builder returns at its next IsCancelled).
  */
 namespace frt::assets
 {
