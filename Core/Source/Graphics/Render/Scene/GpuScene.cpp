@@ -294,6 +294,7 @@ void CGpuScene::Initialize (rhi::CDevice& InDevice, rhi::CLiveNvrhiObjects& InLi
 
 void CGpuScene::Shutdown ()
 {
+	ResidencyTick.Reset();
 	if (!Device)
 	{
 		return;
@@ -343,6 +344,11 @@ nvrhi::rt::AccelStructHandle CGpuScene::CreateAccelStruct (const nvrhi::rt::Acce
 	// Its data buffer's destructor uses device state (d3d12-buffer.cpp:46-60): no structure may outlive nvrhi's device.
 	LiveObjects->Add(accelStruct.Get(), "acceleration structure", FStringView(Desc.debugName.c_str(), Desc.debugName.size()));
 	return accelStruct;
+}
+
+void CGpuScene::SetResidencyTick (TUniqueFunction<void (CRenderContext&)> Tick)
+{
+	ResidencyTick = std::move(Tick);
 }
 
 void CGpuScene::BeginFrame ()
@@ -769,6 +775,13 @@ bool CGpuScene::Update (CRenderContext& Context)
 
 	{
 		FRT_GPU_SCOPE(cmd, "Scene_TextureUploads");
+		// The asset system's GPU residency tick (asset-manager M6 decision 40), at the position M8's texture pool takes over
+		// from Textures.Update, through the streamable manager the renderer attached; none attached, no call. No pool
+		// registers before M8, so in M6 it records nothing and changes nothing the image depends on.
+		if (ResidencyTick)
+		{
+			ResidencyTick(Context);
+		}
 		if (Textures.Update(cmd))
 		{
 			// New texture residency changes material entries (and the image).
