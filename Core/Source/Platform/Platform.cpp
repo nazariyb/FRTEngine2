@@ -1,5 +1,6 @@
 #include "Platform/Platform.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <system_error>
 
@@ -9,6 +10,7 @@
 #include "Containers/WideString.h"
 #include "Platform/BlockingFileReader.h"
 #include "Platform/FileSystem.h"
+#include "Platform/Process.h"
 #include "Platform/Windows/WindowsCommon.h"
 
 
@@ -367,6 +369,16 @@ void OutputDebugText (FStringView Text) noexcept
 
 void ShowErrorMessage (FStringView Title, FStringView Text) noexcept
 {
+	if (IsUnattended())
+	{
+		// No one would dismiss the box, and the script that runs this process reads stderr.
+		std::fwrite(Title.GetData(), 1u, Title.Len(), stderr);
+		std::fputs(": ", stderr);
+		std::fwrite(Text.GetData(), 1u, Text.Len(), stderr);
+		std::fputc('\n', stderr);
+		std::fflush(stderr);
+		return;
+	}
 	MessageBoxW(nullptr, ToWide(Text).CStr(), ToWide(Title).CStr(), MB_OK | MB_ICONERROR);
 }
 

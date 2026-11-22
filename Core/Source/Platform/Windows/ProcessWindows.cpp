@@ -19,6 +19,7 @@ namespace frt::platform
 namespace
 {
 std::atomic<int32> gCrashExitCode = 3;
+std::atomic<bool> gUnattended = false;
 
 // One line on stderr, written straight to the handle: whatever crashed may have been inside the CRT
 // (a heap or stdio lock held), and a stack overflow leaves little stack. No allocation, no CRT.
@@ -286,11 +287,15 @@ int64 GetProcessStartTime () noexcept
 void ExitOnCrash (int32 ExitCode) noexcept
 {
 	gCrashExitCode = ExitCode;
+	gUnattended = true;
 	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 	SetUnhandledExceptionFilter(&OnUnhandledException);
 	_set_abort_behavior(0u, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 	std::signal(SIGABRT, &OnAbort);
 	_set_invalid_parameter_handler(&OnInvalidParameter);
+	// A failed C assert() prints to stderr and aborts (above) in a windowed program as well, where the CRT
+	// would ask Abort, Retry or Ignore in a message box; the CRT's runtime error messages print too.
+	_set_error_mode(_OUT_TO_STDERR);
 #if defined(_DEBUG)
 	// The debug CRT's assertion and error reports (a debug iterator's, a failed _ASSERTE) print
 	// instead of asking Abort, Retry or Ignore. The release CRT has none.
@@ -299,6 +304,11 @@ void ExitOnCrash (int32 ExitCode) noexcept
 	_CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
 	_CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
 #endif
+}
+
+bool IsUnattended () noexcept
+{
+	return gUnattended.load();
 }
 
 SToolProcessResult RunToolProcess (const SToolProcessDesc& Desc)

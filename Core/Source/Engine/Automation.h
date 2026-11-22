@@ -42,6 +42,8 @@ namespace frt
  *   TimeOfDayFrame / TimeOfDayValue          a lighting change mid-run (lag tests)
  *   DeterministicStreaming                   default true; false streams textures as interactive
  *                                            runs do (captures are then not repeatable)
+ *   Visible                                  the window of any scripted run, smoke tests included, on
+ *                                            the screen to watch it; still never activated (below)
  * Update runs once per frame after the frame's camera was taken, so motion lands a frame later -
  * captures depend on that timing.
  *
@@ -64,10 +66,27 @@ namespace frt
  * edits on a scratch copy (IsScratchEditRun, the same decision the smoke test's BeginFileEdits makes; FRT.bat
  * verify makes the copy with FRT.bat new): that run is the copy's writer, so its lifecycle creates the meta of
  * the file it adds through the copy's VCS provider (edit [4]).
+ *
+ * Scripted runs also keep out of the way of whoever works at the desktop while they run: CEngine::StartUp opens their
+ * window on no monitor and never activates it (EWindowPresence::OffScreen, Window.h), or with [Automation] Visible=1
+ * on the screen, still never activated or raised (NoActivate). No such window takes the keyboard focus, comes to the
+ * front or maximizes: a maximize (the editor's, as it opens a project) and the editor's fullscreen give it the sizes
+ * they would give on screen without the states that only activation brings, so every capture is the size it would
+ * be on screen. Posted input (the smoke test's keys) needs no focus.
+ *
+ * Nor does a scripted run ever stop at a dialog: CEngine::StartUp calls platform::ExitOnCrash first, so a crash (an
+ * access violation, a failed frt_assert or C assert(), an abort) ends it at once with CrashExitCode after one line on
+ * stderr, and a message that would be a message box prints instead (platform::ShowErrorMessage). A debugger attached
+ * before the crash still sees it first.
  */
 class FRT_CORE_API CAutomation
 {
 public:
+	// The exit code of a scripted run that crashed (platform::ExitOnCrash; FRT.bat verify reports it as a crash). The
+	// others: 0 passed, 1 failed (it could not start, a capture failed, or an exception reached the host), 2 the smoke
+	// test's checks failed (Editor/Source/EditorSmokeTest.h).
+	static constexpr int32 CrashExitCode = 3;
+
 	// The run Config describes is scripted: an [Automation] key that makes a run scripted (IsActive),
 	// or [Editor] SmokeTest.
 	[[nodiscard]] static bool IsScriptedRun (const config::CConfig& Config);

@@ -243,7 +243,8 @@ int CProjectManager::Run ()
 		Draw();
 		UpdateSmokeTest();
 		Engine.RenderFrame({});
-		if (!window.IsForeground())
+		// A smoke run's window is never activated (EWindowPresence): it runs at full speed, as the editor's does.
+		if (!window.IsForeground() && !bSmokeTest)
 		{
 			std::this_thread::sleep_for(BackgroundFrameSleep);
 		}
