@@ -380,6 +380,18 @@ struct SStepRun
 // ---------------- The build context ----------------
 
 /**
+ * What a Build:Path input names, through View, the one resolution ResolvePath records and both currency checks repeat:
+ * a mount path (with an optional `#label`) by FindByPath, and the §4.4 name forms a reference text may take instead
+ * (`Alias:Name`, `DataTable:Table#Row`) by FindPrimaryText; the record's id, invalid when none answers.
+ */
+SAssetId ResolvePathText (const CRegistryView& View, FStringView Text)
+{
+	SAssetData data;
+	const std::optional<SRecordId> record = Text.StartsWith('/') ? View.FindByPath(Text) : View.FindPrimaryText(Text);
+	return record && View.GetRecord(*record, data) ? data.Id : SAssetId {};
+}
+
+/**
  * IBuildContext over one run of a step, on its worker: every input recorded as an SDdcInput (the step's discovered
  * inputs), upstream outputs read from the DDC through the summaries the scheduler hands the restarted step.
  */
@@ -512,15 +524,7 @@ public:
 	SAssetId ResolvePath (FStringView MountPath, FStringView Label) override
 	{
 		const FString path = Label.IsEmpty() ? FString(MountPath) : FString::Format("{}#{}", MountPath, Label);
-		SAssetId id;
-		if (Plan.View)
-		{
-			SAssetData data;
-			if (const std::optional<SRecordId> record = Plan.View->FindByPath(path); record && Plan.View->GetRecord(*record, data))
-			{
-				id = data.Id;
-			}
-		}
+		const SAssetId id = Plan.View ? ResolvePathText(*Plan.View, path.View()) : SAssetId {};
 		Inputs.push_back(SDdcInput { "Path", path, HashPathResolution(id), 0u });
 		return id;
 	}
@@ -626,15 +630,7 @@ bool IsInputCurrentOnWorker (const SStepPlan& Plan, const CBuildStepContext& Ste
 	}
 	if (Input.Kind == "Path")
 	{
-		SAssetId id;
-		if (Plan.View)
-		{
-			SAssetData data;
-			if (const std::optional<SRecordId> record = Plan.View->FindByPath(Input.Name); record && Plan.View->GetRecord(*record, data))
-			{
-				id = data.Id;
-			}
-		}
+		const SAssetId id = Plan.View ? ResolvePathText(*Plan.View, Input.Name.View()) : SAssetId {};
 		return CBuildContext::HashPathResolution(id) == Input.Hash;
 	}
 	if (Input.Kind == "Upstream")
@@ -1558,13 +1554,7 @@ struct CBuildService::SImpl
 			}
 			else if (input.Kind == "Path")
 			{
-				SAssetId id;
-				SAssetData data;
-				if (const std::optional<SRecordId> record = view.FindByPath(input.Name); record && view.GetRecord(*record, data))
-				{
-					id = data.Id;
-				}
-				if (CBuildContext::HashPathResolution(id) != input.Hash)
+				if (CBuildContext::HashPathResolution(ResolvePathText(view, input.Name.View())) != input.Hash)
 				{
 					return false;
 				}
