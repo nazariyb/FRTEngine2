@@ -1,13 +1,27 @@
 #include "Assets/Io/LooseChunkSource.h"
 
+#include <system_error>
+
 #include "Assets/Catalog/CookedRegistry.h"
 
 
 namespace frt::assets
 {
+namespace
+{
+// IChunkSource::OpenFile gives an absolute path, opened on workers: a relative directory is resolved once, here.
+std::filesystem::path MakeAbsolute (const std::filesystem::path& Path)
+{
+	std::error_code ec;
+	std::filesystem::path absolute = std::filesystem::absolute(Path, ec);
+	return ec ? Path : absolute;
+}
+}
+
+
 CLooseChunkSource::CLooseChunkSource (const CCookedRegistry& InRegistry, const std::filesystem::path& InContentDir)
 	: Registry(InRegistry)
-	, ContentDir(InContentDir)
+	, ContentDir(MakeAbsolute(InContentDir))
 {}
 
 CLooseChunkSource::~CLooseChunkSource () = default;

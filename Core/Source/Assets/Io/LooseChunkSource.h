@@ -31,7 +31,8 @@ class FRT_CORE_API CLooseChunkSource final : public IChunkSource
 {
 public:
 	// ContentDir: the package's (or a cook's) Content/ directory, which holds Chunks/ and the AssetRegistry.bin that
-	// Registry mounted.
+	// Registry mounted. A relative one is made absolute here, against the current directory now: OpenFile's paths are
+	// absolute, as IChunkSource promises, whatever the current directory is when a worker opens them.
 	CLooseChunkSource (const CCookedRegistry& Registry, const std::filesystem::path& ContentDir);
 	~CLooseChunkSource () override;
 

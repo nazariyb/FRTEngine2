@@ -305,6 +305,14 @@ TEST(CookedRegistryTest, AWrittenRegistryMountsAndAnswersEveryCatalogQueryAsDesc
 	EXPECT_FALSE(source.OpenFile(header.FileIndex + 1u, path)) << "only a Header's index names a file";
 	EXPECT_FALSE(source.OpenFile(~0u, path));
 	EXPECT_EQ(source.GetChunkCount(SAssetId64 { 12345u }), 0u);
+	// A relative ContentDir is made absolute when the source is made: OpenFile's path is opened on a worker, whatever the
+	// current directory is by then (IChunkSource promises an absolute path).
+	const std::filesystem::path relativeContent = FStringView("Пакунок/Content").ToPath();
+	CLooseChunkSource relative(registry, relativeContent);
+	FString relativePath;
+	ASSERT_TRUE(relative.OpenFile(header.FileIndex, relativePath));
+	EXPECT_TRUE(relativePath.ToPath().is_absolute()) << relativePath.CStr();
+	EXPECT_EQ(relativePath, FString::FromPath((std::filesystem::current_path() / relativeContent / GetLooseChunkPath(IdOf(9u)).ToPath()).make_preferred()));
 
 	// The dump is deterministic and names every record.
 	FString dumpA;
