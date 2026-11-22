@@ -936,7 +936,8 @@ TEST(StreamableScan, AnUnknownPathIsOneFailedSlotLoggedOnceHoweverOftenItIsAsked
 }
 
 // A wait drives the catalog's commits (Tick(Wait)): a LoadNow of an id the "registry" commits during the wait waits for
-// exactly that record, not for the whole scan.
+// exactly that record, not for the whole scan. (LoadNow's High request and wait, the wait bounded: a regression fails the
+// test instead of spinning on the catalog's deadline for good.)
 TEST(StreamableScan, ALoadNowDrivesTheCatalogsCommitsUntilItsOwnRecordArrives)
 {
 	CStreamableTestWorld world;
@@ -951,7 +952,9 @@ TEST(StreamableScan, ALoadNowDrivesTheCatalogsCommitsUntilItsOwnRecordArrives)
 		}
 	};
 	world.Catalog.NextDeadline = 0.0;   // the registry has more to commit at once
-	const HAsset slot = world.Get().LoadNowSlot(a);
+	CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&a, 1u), ELoadPriority::High);
+	ASSERT_TRUE(load.WaitUntilComplete(10.0));
+	const HAsset slot = load.GetSlot();
 	world.Catalog.NextDeadline = -1.0;
 	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
 	EXPECT_EQ(world.TextOf(slot), "font");
@@ -1040,7 +1043,8 @@ TEST(StreamableScan, ARecordCommittedInsideAWaitDoesNotMarkWhatThatWaitLoadedAsC
 // Decision 53's wake: a group the backend reports on another thread, 50 ms after its read was issued, wakes the waiting
 // PumpUntil within 10 ms of the report (the best of three tries, so one descheduled moment on a loaded machine does not
 // fail it); the report itself is made by a helper thread through the ManualStep fake, so the Windows timer's granularity
-// cannot delay it.
+// cannot delay it. The wait is LoadNow's (a High request and its wait) with a 5 s timeout, so a broken wake fails the test
+// instead of hanging the run.
 TEST(StreamableWake, AGroupReportedOnAnotherThreadWakesTheWaitAtOnce)
 {
 	double best = 1e9;
@@ -1061,10 +1065,12 @@ TEST(StreamableWake, AGroupReportedOnAnotherThreadWakesTheWaitAtOnce)
 			reportedAt = std::chrono::steady_clock::now().time_since_epoch().count();
 			(void)world.Fake.CompleteNext();
 		});
-		const HAsset slot = world.Get().LoadNowSlot(a);
+		CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&a, 1u), ELoadPriority::High);
+		const bool bLoaded = load.WaitUntilComplete(5.0);
 		const auto end = std::chrono::steady_clock::now();
 		backend.join();
-		EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+		EXPECT_TRUE(bLoaded);
+		EXPECT_EQ(world.StateOf(load.GetSlot()), EAssetState::Ready);
 		ASSERT_NE(reportedAt.load(), 0);
 		EXPECT_GE(std::chrono::duration<double>(end - start).count(), 0.050) << "it waited for the report";
 		const double latency = std::chrono::duration<double>(end.time_since_epoch() - std::chrono::steady_clock::duration(reportedAt.load())).count();
@@ -1073,7 +1079,8 @@ TEST(StreamableWake, AGroupReportedOnAnotherThreadWakesTheWaitAtOnce)
 	EXPECT_LT(best, 0.010) << "the wait woke within 10 ms of the report (best of three: " << best << " s)";
 }
 
-// A wait nothing can end returns false at once, without a timeout, with one "wait cannot progress" line and the dump.
+// A wait nothing can end returns false at once - long before its timeout, which only bounds a regression - with one
+// "wait cannot progress" line and the dump.
 TEST(StreamableWake, AWaitOnABuildThatFailedReturnsFalseWithoutATimeout)
 {
 	CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
@@ -1084,7 +1091,7 @@ TEST(StreamableWake, AWaitOnABuildThatFailedReturnsFalseWithoutATimeout)
 	CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
 	const HAsset slot = handle.GetSlot();
 	const auto start = std::chrono::steady_clock::now();
-	EXPECT_FALSE(world.Get().PumpUntil([&] { return assets::detail::IsReady(slot); }));
+	EXPECT_FALSE(world.Get().PumpUntil([&] { return assets::detail::IsReady(slot); }, 10.0));
 	EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), 2.0);
 	EXPECT_EQ(world.StateOf(slot), EAssetState::Failed);
 	EXPECT_EQ(CountLines(capture, "wait cannot progress"), 1u);
