@@ -55,7 +55,8 @@ class CWorkerPool;
  * Failures (decision 54). A failed step writes nothing to the DDC; its BuildState entry records the StaticKey it failed
  * under with the last good Key and locations, which stay published (Ensure: Ready, GetFailure: why); with no last good
  * output Ensure answers Failed. A step whose B line has no E (its process crashed) is refused until Retry or until its
- * StaticKey changes. Neither builds again on an unchanged key until Retry.
+ * StaticKey changes: Ensure answers Failed and publishes no earlier output. Neither builds again on an unchanged key until
+ * Retry.
  *
  * Transient builds (decisions 25, 46): RunTransient, a builder declaring ECachePolicy::Transient, a source flagged VCS001,
  * and the rebuild after a read failure whose record could not be deleted build in memory: outputs in CAssetHeap blocks

@@ -1691,7 +1691,9 @@ struct CBuildService::SImpl
 			AppendState(entry);
 		}
 		log::Error(log::Assets, "{}: {}", run->Plan.AssetMountPath, why);
-		const std::vector<SDdcValueLocation>* lastGood = run->Plan.Previous && run->Plan.Previous->Status != EBuildStatus::Crashed
+		// A failed step keeps its last good output in service; a crashed one does not (decision 54: Ensure answers Failed,
+		// naming the step, until a Retry or a source change), so nothing older is published for it.
+		const std::vector<SDdcValueLocation>* lastGood = !out.bCrashRefused && run->Plan.Previous && run->Plan.Previous->Status != EBuildStatus::Crashed
 			&& !run->Plan.Previous->Locations.empty() ? &run->Plan.Previous->Locations : nullptr;
 		if (lastGood != nullptr)
 		{

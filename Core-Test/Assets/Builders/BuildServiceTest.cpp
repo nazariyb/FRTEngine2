@@ -12,7 +12,8 @@
 // - a read-only service appends nothing to BuildState.log or BuildJournal.log;
 // - a facet-None step keys alike for Win64-D3D12 and Win64-Headless (a DDC hit across targets), a facet-Rhi step does not;
 // - Test.Blob's key carries its module's CodeStamp: another stamp rebuilds it, the same stamp hits;
-// - a process killed inside a builder leaves the step Crashed in the next process, which builds it 0 times until Retry;
+// - a process killed inside a builder leaves the step Crashed in the next process, which builds it 0 times until Retry
+//   and answers Failed without publishing the output from before the edit that crashed;
 //   a failed rebuild keeps the previous locations in service, and so does a new service over that state;
 // - Quiesce lets a running step finish and commits it to BuildState before it closes the logs; after it nothing is
 //   appended: a later ensure is refused, and a barrier and the destruction leave both logs byte-unchanged; the destruction waits for a step a worker still holds (its plan points at the service's journal);
@@ -844,7 +845,19 @@ TEST_F(BuildServiceTest, TestBlobsKeyChangesWithItsModulesCodeStampAndNotOtherwi
 
 TEST_F(BuildServiceTest, AProcessKilledInsideABuilderLeavesTheStepCrashedUntilRetry)
 {
+	// A good output first, under the old source: the crash under the edited source must not bring it back (decision 54).
 	WriteContent("Data/A.counting", "alpha");
+	StartRegistry();
+	{
+		CBuildService& first = MakeService();
+		ASSERT_EQ(first.EnsureNow(IdOf("/Project/Data/A.counting")), EEnsureResult::Ready);
+		Services.clear();
+	}
+	Registry->ShutDown();
+	Registry.reset();
+	test::GCountingTestBuilder.ResetBuildCount();
+	WriteContent("Data/A.counting", "alpha, edited");
+
 	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "build-service-crash", FString::FromPath(Tree->Tree.EngineDir()),
 		FString::FromPath(Tree->Tree.EngineContent()), FString::FromPath(Tree->Tree.EngineConfig()), FString::FromPath(ProjectDir()),
 		FString::FromPath(DdcDir), "/Project/Data/A.counting" };
@@ -858,10 +871,12 @@ TEST_F(BuildServiceTest, AProcessKilledInsideABuilderLeavesTheStepCrashedUntilRe
 	StartRegistry();
 	CBuildService& service = MakeService();
 	const SAssetId64 a = IdOf("/Project/Data/A.counting");
-	EXPECT_EQ(service.EnsureNow(a), EEnsureResult::Failed);
+	EXPECT_EQ(service.EnsureNow(a), EEnsureResult::Failed) << "Failed, not the last good output";
 	EXPECT_TRUE(Failure(service, a).Contains("crashed")) << Failure(service, a).CStr();
 	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 0u) << "a crashed step is refused, not run";
 	EXPECT_EQ(service.GetCounters().CrashedRefusals, 1u);
+	EXPECT_FALSE(service.GetLocations(a).has_value()) << "the output from before the edit is not published";
+	EXPECT_EQ(LastChunks().GetChunkCount(a), 0u);
 	const std::vector<SBuildStepProblem> problems = service.GetProblems();
 	ASSERT_EQ(problems.size(), 1u);
 	EXPECT_EQ(problems[0].Status, EBuildStatus::Crashed);
@@ -870,6 +885,7 @@ TEST_F(BuildServiceTest, AProcessKilledInsideABuilderLeavesTheStepCrashedUntilRe
 	service.Retry(a);
 	EXPECT_EQ(service.EnsureNow(a), EEnsureResult::Ready) << Failure(service, a).CStr();
 	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u);
+	EXPECT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:alpha, edited")));
 	EXPECT_TRUE(service.GetProblems().empty());
 	service.Quiesce();
 	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "its end cleared the crash";
