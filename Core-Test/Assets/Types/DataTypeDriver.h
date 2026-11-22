@@ -26,6 +26,8 @@ struct SDriveResult
 	assets::EFinalizeResult Finalize = assets::EFinalizeResult::Failed;
 	void* Payload = nullptr;
 	bool bWorkerPayload = false;     // Decode built the payload
+	bool bPayloadInFirstBlock = false;   // ... inside Blocks[0] (SDecodeOutput's contract)
+	uint32 DecodedBlocks = 0u;       // SDecodeOutput::Blocks.size()
 	uint32 Continues = 0u;
 	uint32 ErrorCode = 0u;
 	FString ErrorText;
@@ -94,6 +96,13 @@ public:
 			return result;
 		}
 		result.bWorkerPayload = out.WorkerPayload != nullptr;
+		result.DecodedBlocks = static_cast<uint32>(out.Blocks.size());
+		if (result.bWorkerPayload && !out.Blocks.empty())
+		{
+			const uint8* const first = static_cast<const uint8*>(out.Blocks[0].GetData());
+			const uint8* const payload = static_cast<const uint8*>(out.WorkerPayload);
+			result.bPayloadInFirstBlock = payload >= first && payload < first + out.Blocks[0].GetSize();
+		}
 
 		assets::SFinalizeContext context;
 		context.Slot = result.Slot;

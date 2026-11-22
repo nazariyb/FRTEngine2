@@ -16,7 +16,8 @@
  * - Decode (worker) reads the Header chunk the DataAsset builder wrote (Assets/Types/CookedContainer.h) and checks it
  *   against the registry's type: TypeVersion, TypeId (XXH3 of the type's name or one of its FormerTypeNames), the cook
  *   SchemaHash, no LayoutHash. A bWorkerConstructible type without references is built there, in a CAssetHeap block
- *   (its references would need the catalog's canonical ids, which only Finalize has, decision 22).
+ *   that is the output's only block, Blocks[0], with SDecodeOutput::WorkerPayload (its references would need the
+ *   catalog's canonical ids, which only Finalize has, decision 22).
  * - Finalize (main thread) adopts that payload, or constructs the instance in a CAssetHeap block and reads the cooked
  *   stream onto it (ReadCooked) with the import table resolved through SFinalizeContext::ResolveId: canonical ids, a zero
  *   GUID naming the asset itself; an import the catalog does not know keeps its authored id (a soft reference to a

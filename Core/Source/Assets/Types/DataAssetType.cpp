@@ -143,12 +143,12 @@ public:
 		{
 			return FailDecode(Out, Load001, std::move(why));
 		}
-		Out.Blocks.push_back(In.Chunks[0]);
 		Out.Values[0] = view.ImportCount;
 		Out.ResidentBytes = HolderBytes + info->Size;
 		if (!info->bWorkerConstructible || info->bHasRefs)
 		{
-			return EDecodeResult::Ok;   // Finalize constructs it (TLSF, or references to resolve)
+			Out.Blocks.push_back(In.Chunks[0]);   // Finalize constructs it (TLSF, or references to resolve) from the cooked stream
+			return EDecodeResult::Ok;
 		}
 		CAssetHeap& heap = In.Heap != nullptr ? *In.Heap : CAssetHeap::Get();
 		SAssetHeapBlock block;
@@ -156,15 +156,17 @@ public:
 		void* const instance = ConstructInstance(*info, heap, SAssetHeapTag { EAssetHeapClass::Payload, In.Tag.AssetType, In.Tag.LoadSet }, block);
 		if (instance == nullptr)
 		{
-			return EDecodeResult::Ok;   // Finalize reports why it cannot be constructed
+			Out.Blocks.push_back(In.Chunks[0]);   // Finalize reports why it cannot be constructed
+			return EDecodeResult::Ok;
 		}
 		if (reflect::ReadCooked(In.Type, view.Payload, instance, {}) != view.Payload.size())
 		{
 			DestroyInstance(instance);
-			Out.Blocks.clear();
 			return FailDecode(Out, Load004, FString::Format("the cooked payload of {} does not read (an import index outside its table of {}, or "
 				"bytes the type cannot take)", info->Name, view.ImportCount));
 		}
+		// Built here: the payload's block is Blocks[0] and the output's only block (SDecodeOutput's contract); the Header
+		// chunk is not kept, the instance holds everything it read.
 		Out.WorkerPayload = instance;
 		Out.ResidentBytes = block.GetSize();
 		Out.Blocks.push_back(std::move(block));
@@ -175,9 +177,9 @@ public:
 	{
 		if (In.WorkerPayload != nullptr)
 		{
-			// Built on the worker: the block (Blocks[1]) now owns itself until Unload.
-			frt_assert(In.Blocks.size() == 2u);
-			GetHolder(In.WorkerPayload)->Self = std::move(In.Blocks[1]);
+			// Built on the worker: its block (Blocks[0]) now owns itself until Unload.
+			frt_assert(In.Blocks.size() == 1u);
+			GetHolder(In.WorkerPayload)->Self = std::move(In.Blocks[0]);
 			InOutPayload = In.WorkerPayload;
 			In.WorkerPayload = nullptr;
 			return EFinalizeResult::Done;

@@ -338,6 +338,8 @@ TEST(DataAssetBuilderTest, AWorkerConstructibleTypeIsBuiltOnTheWorkerAndTheOther
 		if (type == types.Probe)
 		{
 			EXPECT_TRUE(loaded.bWorkerPayload);
+			EXPECT_TRUE(loaded.bPayloadInFirstBlock) << "the instance's block is Blocks[0], as SDecodeOutput says";
+			EXPECT_EQ(loaded.DecodedBlocks, 1u) << "the Header chunk is not kept";
 			EXPECT_EQ(GetProbeThread().load(), worker) << "built by Decode, on the worker";
 			EXPECT_EQ(static_cast<const SProbe*>(loaded.Payload)->Value, 5);
 		}
