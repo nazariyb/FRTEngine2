@@ -15,6 +15,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -23,6 +24,7 @@
 #include "GameInstance.h"
 #include "Assets/AssetRef.h"
 #include "Assets/AssetRefConst.h"
+#include "Assets/Catalog/Catalog.h"
 #include "Assets/KeyWriter.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Manager/LoadSet.h"
@@ -37,6 +39,8 @@
 #include "Assets/Targets.h"
 #include "Assets/Validation/DataValidator.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Functional/FunctionRef.h"
+#include "Functional/UniqueFunction.h"
 #include "Engine/GameModule.h"
 #include "Engine/GameTypes.h"
 #include "Reflect/DataTree.h"
@@ -312,6 +316,40 @@ static_assert(offsetof(assets::SStreamingStats, ReadFailuresTotal) == 184u);
 // SLoadingPhaseScope's two members (a manager pointer and a phase number) are private and every member function is out
 // of line: its size is the pin.
 static_assert(sizeof(assets::SLoadingPhaseScope) == 16u && alignof(assets::SLoadingPhaseScope) == 8u);
+
+// The function wrappers those members take (PumpUntil, CStreamableHandle::OnComplete, ICatalog::ForEachHardDependency):
+// a module builds them with inline code and Core uses them, TUniqueFunction through the manager function the module
+// instantiated, called with EFunctionOp's values.
+static_assert(sizeof(TFunctionRef<bool ()>) == 16u && alignof(TFunctionRef<bool ()>) == 8u);
+static_assert(sizeof(TFunctionRef<void (assets::SAssetId64, bool)>) == 16u);
+static_assert(sizeof(TUniqueFunction<void (assets::CStreamableHandle&)>) == 48u
+	&& alignof(TUniqueFunction<void (assets::CStreamableHandle&)>) == 8u);
+static_assert(TUniqueFunction<void (assets::CStreamableHandle&)>::InlineSize == 32u
+	&& TUniqueFunction<void (assets::CStreamableHandle&)>::InlineAlignment == 8u);
+static_assert(sizeof(frt::detail::EFunctionOp) == 1u && static_cast<uint32>(frt::detail::EFunctionOp::Relocate) == 0u
+	&& static_cast<uint32>(frt::detail::EFunctionOp::Destroy) == 1u && static_cast<uint32>(frt::detail::EFunctionOp::Target) == 2u
+	&& static_cast<uint32>(frt::detail::EFunctionOp::IsOnHeap) == 3u);
+static_assert(std::is_same_v<frt::detail::ManagerFunction, const void* (*) (frt::detail::EFunctionOp, void*, void*) noexcept>);
+
+// ICatalog's const queries, which game code calls through GetCatalog (appended virtuals only), and what Find returns.
+static_assert(sizeof(assets::SCatalogEntry) == 12u && alignof(assets::SCatalogEntry) == 4u);
+static_assert(offsetof(assets::SCatalogEntry, AssetType) == 0u && offsetof(assets::SCatalogEntry, Type) == 2u);
+static_assert(offsetof(assets::SCatalogEntry, Index) == 4u && offsetof(assets::SCatalogEntry, RowType) == 8u);
+static_assert(std::is_same_v<decltype(&assets::ICatalog::ResolveAlias), assets::SAssetId64 (assets::ICatalog::*) (assets::SAssetId64) const>);
+static_assert(std::is_same_v<decltype(&assets::ICatalog::Find),
+	std::optional<assets::SCatalogEntry> (assets::ICatalog::*) (assets::SAssetId64) const>);
+static_assert(std::is_same_v<decltype(&assets::ICatalog::ForEachHardDependency),
+	void (assets::ICatalog::*) (assets::SAssetId64, TFunctionRef<void (assets::SAssetId64, bool)>) const>);
+static_assert(std::is_same_v<decltype(&assets::ICatalog::ResolvePath),
+	std::optional<assets::SAssetId64> (assets::ICatalog::*) (FStringView) const>);
+static_assert(std::is_same_v<decltype(&assets::ICatalog::ResolvePrimary),
+	std::optional<assets::SAssetId64> (assets::ICatalog::*) (FStringView, FStringView) const>);
+static_assert(std::is_same_v<decltype(&assets::ICatalog::ResolveRow),
+	std::optional<assets::SAssetId64> (assets::ICatalog::*) (assets::SAssetId64, FStringView) const>);
+static_assert(std::is_same_v<decltype(&assets::ICatalog::GetDebugName), void (assets::ICatalog::*) (assets::SAssetId64, FString&) const>);
+static_assert(std::is_same_v<decltype(&assets::ICatalog::IsInitialScanComplete), bool (assets::ICatalog::*) () const>);
+static_assert(std::is_same_v<decltype(&assets::ICatalog::GetNextDeadline), double (assets::ICatalog::*) () const>);
+static_assert(sizeof(std::optional<assets::SCatalogEntry>) == 16u && sizeof(std::optional<assets::SAssetId64>) == 16u);
 
 // ---- The pipeline interfaces (v9, decisions 2, 3, 30): virtual signatures and every type they pass ----
 

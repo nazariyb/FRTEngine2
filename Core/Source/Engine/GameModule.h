@@ -84,7 +84,14 @@ class CConfig;
 // - what that code passes and reads by value (Assets/Runtime/StreamableManager.h, SlotApi.h,
 //   Priorities.h): SStreamingStats (SlotsPerState sized AssetStateCapacity, not AssetStateCount),
 //   SStreamableChange and SLoadingPhaseScope, and the values of EAssetState, ELoadPriority,
-//   EAssetChange and EPumpScope, which only grow by appending.
+//   EAssetChange and EPumpScope, which only grow by appending;
+// - the function wrappers those members take, whose inline code the module compiles
+//   (Functional/): TFunctionRef (PumpUntil, ICatalog::ForEachHardDependency) and TUniqueFunction
+//   with its manager protocol, EFunctionOp (CStreamableHandle::OnComplete: Core relocates,
+//   destroys and invokes a callable through functions the module instantiated);
+// - ICatalog's const queries with SCatalogEntry (Assets/Catalog/Catalog.h), which game code
+//   reaches through CAssetManager::GetCatalog and CStreamableManager::GetCatalog: ICatalog, which
+//   Core implements and the game calls, grows only by appending virtuals, like IBuildContext.
 // Core-Test/Engine/GameModuleAbiTest.cpp pins every size and offset of them, so a layout change
 // fails to compile until this number goes up with it.
 //

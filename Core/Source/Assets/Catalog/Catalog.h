@@ -37,6 +37,11 @@ enum class EPumpScope : uint8;   // Assets/Runtime/StreamableManager.h
  * so a LoadNow waits for exactly the record it needs. GetNextDeadline is the registry's next retry deadline (a re-scan
  * or settle window), one of the times PumpUntil's wait wakes at. A cooked catalog commits nothing: the defaults.
  *
+ * Module ABI v9 (decision 2, Engine/GameModule.h): game code reaches the const queries through CAssetManager::GetCatalog
+ * and CStreamableManager::GetCatalog, so ICatalog, which Core implements and the game calls, grows only by appending
+ * virtuals (as IBuildContext does; declaration order is vtable order), and SCatalogEntry and the queries' signatures are
+ * pinned by Core-Test/Engine/GameModuleAbiTest.cpp. The non-const members are the manager's alone.
+ *
  * Threads: the main thread (the manager's owner). A cooked catalog's reads are lock-free and safe anywhere; callers do
  * not rely on that.
  */
