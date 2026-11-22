@@ -1463,6 +1463,7 @@ class Gate:
         self.step('lint pipeline', self.lint, 'Tools/Lint/CheckPipeline.py')
         if (ROOT / 'Tools' / 'Lint' / 'CheckPlatform.py').exists():
             self.step('lint platform', self.lint, 'Tools/Lint/CheckPlatform.py')
+            self.step('lint platform self-test', self.lint, 'Tools/Lint/CheckPlatformTest.py')
         else:
             self.skip('lint platform', 'skipped (no Tools/Lint/CheckPlatform.py)')
         self.step('relative perf driver tests', self.lint, 'Tools/Verify/RelativePerfTest.py')
