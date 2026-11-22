@@ -379,8 +379,8 @@ public:
 	/**
 	 * How many times this registry dropped the table of the type of that stable name, so that its records were gathered
 	 * again (M6 decision 9): the snapshot load's drops (another TagSchemaHash, another stamp for the running configuration,
-	 * a damaged table) and the module loads' (RefreshTypeTables). TYPETABLES refused whole for their layout count for no
-	 * type (TypeTableLayoutsRefused).
+	 * a damaged table), once however many of the loaded files held a table of it, and the module loads'
+	 * (RefreshTypeTables). TYPETABLES refused whole for their layout count for no type (TypeTableLayoutsRefused).
 	 */
 	[[nodiscard]] uint32 GetTypeReGatherCount (FStringView TypeName) const noexcept;
 	// The meta lifecycle's runtime (SAssetRegistryDesc::Lifecycle), null without one. Owner thread.

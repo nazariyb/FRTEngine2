@@ -1104,6 +1104,61 @@ TEST(RegistryTypeTablesTest, AJournalKeepsTheTagsOfATypeWithFunctionsOnlyForTheC
 	}
 }
 
+TEST(RegistryTypeTablesTest, ATypeWhoseTableTheEngineAndTheProjectSnapshotBothDropIsGatheredAgainOnce)
+{
+	// GetTypeReGatherCount counts how many times a type's records were gathered again. A project registry loads the
+	// Engine snapshot and its own; when both hold a table of a type that is not current here (frt.InputAction given a
+	// stamp by the test, M5 note 21, the Core type of RegistryCodeStampTest) both tables drop - two in the per-file
+	// stamp counter - and the one initial scan gathers the records of both mounts again: one re-gather.
+	const test::rules::CRulesTree tree("Два знімки");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteEngineContent("Input/IA_Рушій.frtinputaction", "version: 1\naction: IA_Рушій\ntype: Button\n");
+	tree.WriteProjectContent("Input/IA_Стрибок.frtinputaction", "version: 1\naction: IA_Стрибок\ntype: Button\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SMountRoots engineRoots;
+	engineRoots.EngineDir = tree.Tree.EngineDir();
+	engineRoots.EngineContentDir = tree.Tree.EngineContent();
+	engineRoots.EngineConfigDir = tree.Tree.EngineConfig();
+	const auto engineOnly = std::make_shared<const CMountTable>(CMountTable::Resolve(engineRoots, nullptr));
+	const auto project = std::make_shared<const CMountTable>(tree.Resolve());
+	// One writer start to idle; Check sees it before its ShutDown writes the snapshot.
+	const auto run = [&] (EAssetRegistryOwner Owner, const std::shared_ptr<const CMountTable>& Mounts, const auto& Check)
+	{
+		SAssetRegistryDesc desc;
+		desc.Mounts = Mounts;
+		desc.Pool = &pool;
+		desc.Owner = Owner;
+		desc.bWriter = true;
+		CAssetRegistry registry(std::move(desc));
+		registry.Start();
+		ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+		ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+		Check(registry);
+		registry.ShutDown();
+	};
+	run(EAssetRegistryOwner::Engine, engineOnly, [] (const CAssetRegistry& Registry) { EXPECT_EQ(Registry.GetCounters().Analyzed, 1u); });
+	run(EAssetRegistryOwner::Project, project, [] (const CAssetRegistry& Registry)
+	{
+		EXPECT_EQ(Registry.GetCounters().Analyzed, 1u) << "the Engine snapshot was loaded: only the project's file is new";
+	});
+
+	const code_stamp_test::CScopedCodeStamps stamps(GetStampConfiguration(), {}, { { FString("frt.InputAction"), code_stamp_test::MakeTestStamp(77u) } });
+	run(EAssetRegistryOwner::Project, project, [] (const CAssetRegistry& Registry)
+	{
+		const std::span<const SSnapshotFileReport> reports = Registry.GetSnapshotReports();
+		ASSERT_EQ(reports.size(), 2u);
+		for (const SSnapshotFileReport& report : reports)
+		{
+			EXPECT_EQ(report.StampDroppedTypeTables, (std::vector<FString> { "frt.InputAction" })) << FString::FromPath(report.Path).CStr();
+		}
+		EXPECT_EQ(Registry.GetCounters().TypeTablesStampDropped, 2u);
+		EXPECT_EQ(Registry.GetCounters().Analyzed, 2u) << "the records of both mounts gathered again";
+		EXPECT_EQ(Registry.GetTypeReGatherCount("frt.InputAction"), 1u);
+		EXPECT_EQ(Registry.GetTypeReGatherCount("frt.InputActionMap"), 0u);
+	});
+}
+
 TEST(RegistryTypeTablesTest, ReorderingAnEnumsValuesGathersItsTypeAgain)
 {
 	CRegistryStore store;

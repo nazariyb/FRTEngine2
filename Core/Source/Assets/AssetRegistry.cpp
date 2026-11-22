@@ -1865,8 +1865,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			{
 				log::Info(LogCategory, "{} not used: {}", FString::FromPath(report.Path.filename()), report.Message);
 			}
-			CountLoadReGathers(report);
 		}
+		CountLoadReGathers(SnapshotReports);
 		if (State == EScanState::ShutDown)
 		{
 			return;
@@ -1985,15 +1985,22 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		}
 	}
 
-	// ... and those a snapshot load dropped (decision 9), by the names their files stored.
-	void CountLoadReGathers (const SSnapshotFileReport& Report)
+	// ... and those a snapshot load dropped (decision 9), by the names their files stored: once per type however many of
+	// the files held a table of it (the Engine and the project snapshot), since the one initial scan gathers its records
+	// again. The counters count tables, per file.
+	void CountLoadReGathers (std::span<const SSnapshotFileReport> Reports)
 	{
-		for (const FString& name : Report.DroppedTypeTables)
+		FStringSet dropped;
+		for (const SSnapshotFileReport& report : Reports)
+		{
+			dropped.insert(report.DroppedTypeTables.begin(), report.DroppedTypeTables.end());
+			Counters.TypeTablesStampDropped += report.StampDroppedTypeTables.size();
+			Counters.TypeTableLayoutsRefused += report.bTypeTablesLayoutRefused ? 1u : 0u;
+		}
+		for (const FString& name : dropped)
 		{
 			++ReGathers[name];
 		}
-		Counters.TypeTablesStampDropped += Report.StampDroppedTypeTables.size();
-		Counters.TypeTableLayoutsRefused += Report.bTypeTablesLayoutRefused ? 1u : 0u;
 	}
 
 	// ---- the watcher ----
