@@ -1,0 +1,91 @@
+#pragma once
+
+#include <vector>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Containers/String.h"
+
+
+/**
+ * A cook's report (AssetManager-Design §11.5; M6 decisions 32, 34; piece I6): `Local/Cooked/<Target>/Metadata/
+ * CookReport.json`, what `assets size` renders and `assets why` reads the instigator chains from. Per cooked asset its id,
+ * GUID, mount path, asset type and type, chunk, chunk count, raw and stored sizes and its chunk file's size, its first
+ * instigator chain and the rule that set its cook rule; the references to kinds M6 does not cook, which the packager copies
+ * raw (`raw`, with the asset and field that reference them); the assets the target excludes; totals per asset type and per
+ * chunk; the 50 largest assets by stored bytes.
+ *
+ * Deterministic: no time, no absolute path, no machine name; every list in a fixed order (assets and excluded by mount path
+ * in byte order, raw references by target then referrer then field, totals by name and number, the largest by stored bytes
+ * then mount path), so two cooks of the same inputs write the same bytes. One JSON object, one list element per line.
+ * Read back through reflect::ParseJson (Reflect/DataTreeJson.h, the engine's one JSON reader).
+ */
+namespace frt::assets
+{
+inline constexpr uint32 CookReportFormat = 1u;
+inline constexpr uint32 CookReportLargestCount = 50u;
+
+struct SCookReportAsset
+{
+	FString Id;              // 16 hex digits
+	FString Guid;            // 32 hex digits
+	FString Path;            // mount path
+	FString AssetType;       // frt.Raw
+	FString Type;            // the reflected type
+	uint32 Chunk = 0u;
+	uint32 Chunks = 0u;
+	uint64 RawBytes = 0u;
+	uint64 StoredBytes = 0u;
+	uint64 FileBytes = 0u;   // its chunk file
+	FString Instigator;      // the first instigator chain ("AllIncluded", "Always (Config/Assets.yml:4)", ...)
+	FString RuleSource;      // where its cook rule came from ("default", "Config/Assets.yml:4 (rule 2)", a meta)
+};
+
+struct SCookReportRaw
+{
+	FString Path;            // the referenced asset, copied raw by the packager
+	FString AssetType;
+	FString From;            // the cooked asset that references it
+	FString Field;
+};
+
+struct SCookReportExcluded
+{
+	FString Path;
+	FString AssetType;
+	FString Reason;          // "the Texture builder needs an RHI", "Cook: Never (Config/Assets.yml:7)"
+};
+
+struct SCookReport
+{
+	uint32 Format = CookReportFormat;
+	FString Target;
+	FString CookId;          // 40 hex digits
+	bool bDevelopmentContent = false;
+	std::vector<SCookReportAsset> Assets;
+	std::vector<SCookReportRaw> Raw;
+	std::vector<SCookReportExcluded> Excluded;
+};
+
+// A totals row (per asset type, or per chunk with Name its number).
+struct SCookReportTotal
+{
+	FString Name;
+	uint32 Assets = 0u;
+	uint64 RawBytes = 0u;
+	uint64 StoredBytes = 0u;
+	uint64 FileBytes = 0u;
+};
+
+// The report's per-type and per-chunk totals and its largest assets (the order the file lists them in).
+[[nodiscard]] FRT_CORE_API std::vector<SCookReportTotal> GetCookReportTypeTotals (const SCookReport& Report);
+[[nodiscard]] FRT_CORE_API std::vector<SCookReportTotal> GetCookReportChunkTotals (const SCookReport& Report);
+[[nodiscard]] FRT_CORE_API std::vector<const SCookReportAsset*> GetCookReportLargest (const SCookReport& Report, uint32 Count);
+
+// Sorts the report's lists into the file's order (see above); WriteCookReport does it on a copy.
+FRT_CORE_API void SortCookReport (SCookReport& Report);
+// The bytes of CookReport.json.
+[[nodiscard]] FRT_CORE_API FString WriteCookReport (const SCookReport& Report);
+// Reads CookReport.json's text back; false, with the reason, when it is not one (or of another format).
+FRT_CORE_API bool ReadCookReport (FStringView Text, SCookReport& Out, FString* OutError = nullptr);
+}

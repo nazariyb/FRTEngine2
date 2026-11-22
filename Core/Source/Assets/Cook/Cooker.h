@@ -1,0 +1,98 @@
+#pragma once
+
+#include <filesystem>
+#include <vector>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Assets/Cook/CookReport.h"
+#include "Assets/Pipeline/BuildService.h"
+#include "Assets/Registry/RegistryTypes.h"
+#include "Assets/Targets.h"
+#include "Containers/String.h"
+#include "Diagnostics/Diagnostics.h"
+#include "Hash/StableHash.h"
+
+
+/**
+ * Cook v0 (AssetManager-Design §11.1-§11.3, §11.5; M6 decisions 31-34, 47, 48; piece I6): one target's loose cook of a
+ * project, `<root>/Local/Cooked/<Target>/`:
+ *
+ *   Content/Chunks/<aa>/<AssetId64>.chunk   one file per cooked asset (Assets/Cook/ChunkWriter.h)
+ *   Content/AssetRegistry.bin               the cooked registry (Assets/Catalog/CookedRegistry.h)
+ *   Metadata/CookReport.json                the report (Assets/Cook/CookReport.h)
+ *   Metadata/CookedSources.txt              the mount paths of every source the cook converted, one per line, sorted by
+ *                                           bytes: what the packager (O6a) does not copy raw
+ *
+ * Everything is written into `<Target>.tmp` and moved into place at the end, so a failed cook leaves the last good one.
+ *
+ * The cook set (decision 32, §11.1 v1 AllIncluded): every asset record of a kind M6 cooks (frt.DataAsset, frt.DataTable,
+ * frt.Raw) in the registry's mounts, minus those whose effective cook rule for the target (the rule files and the meta,
+ * the target's Targets: blocks applied) is Never or EditorOnly, or DevelopmentOnly without bDevelopmentContent, minus
+ * EditorOnly and type-excluded records, minus the target-excluded ones (an importer whose builder needs an RHI, for a
+ * target without one), each a root whose first instigator is "AllIncluded" ("Always (<rule>)" for a Cook: Always one).
+ * The closure (§11.2): every Hard, Soft and Row edge of a cooked asset that is neither EditorOnly nor Build (references
+ * under meta::NoCook and EditorOnly fields gather EditorOnly) must reach an asset that is cooked, target-excluded or of a
+ * kind M6 copies raw (Texture, Model, Mesh, Material, InputActionMap, InputAction: listed `raw` in the report); anything
+ * else - an edge that resolves to nothing, a Never/EditorOnly/DevelopmentOnly asset, a kind with no cooked form - is
+ * COOK001 with the instigator chain. COOK002: two cooked records with one SAssetId64, an alias that is another record's
+ * id or names two, two paths or primary names with one hash and different records, two type names with one hash.
+ * Failing problems: every error-severity diagnostic of a cooked asset's record (layers 1-2, as `validate --ci` reports
+ * them) and every error of RunDataValidators (layer 3, DATA010) about one, each with its code and subject.
+ *
+ * Builds go through Service (the run's CBuildService for the target, EBuildPriority::Cook); a value's stored bytes are
+ * copied from the DDC as the service located them. A value that cannot be read or fails its raw hash is a DDC miss: the
+ * service rebuilds it (ReportReadFailure) and the copy is tried once more. A build that ran in memory only (a VCS001
+ * source, a Transient builder) has nothing in the DDC to cook and fails the cook.
+ *
+ * Without bKeepGoing the cook stops at the first failure; with it, it lists every failure it can find (problems, closure,
+ * builds) and still fails. Either way a failed cook moves nothing into place.
+ *
+ * Threads: the caller's, which must be the build service's (the pool's owner) thread; the registry's initial scan must be
+ * complete. Compiled in every configuration; only dev hosts call it (AssetTool's cook verb, Core-Test).
+ */
+namespace frt::assets
+{
+class CAssetRegistry;
+
+inline constexpr FStringLiteral CookedDirectory = "Local/Cooked";
+inline constexpr FStringLiteral CookReportFileName = "CookReport.json";
+inline constexpr FStringLiteral CookedSourcesFileName = "CookedSources.txt";
+
+// Root/Local/Cooked/<Target>: where a root's cook for Target lives.
+[[nodiscard]] FRT_CORE_API std::filesystem::path GetCookedDir (const std::filesystem::path& Root, ETarget Target);
+
+struct SCookOptions
+{
+	bool bDevelopmentContent = false;   // --development-content: DevelopmentOnly assets are cooked
+	bool bKeepGoing = false;            // --keep-going: list every failure, not the first
+	bool bDebugNames = true;            // the records' debug names in NAMES (every M6 cook: no shipping cook yet)
+	// PATHS' hash function (null: cooked_registry::HashCookedText): a test seam that makes two paths collide (COOK002).
+	uint64 (*PathHashForTest) (FStringView MountPath) = nullptr;
+};
+
+struct SCookDesc
+{
+	const CAssetRegistry* Registry = nullptr;   // required; its initial scan complete
+	CBuildService* Service = nullptr;           // required; it builds for the cook's target (GetTarget)
+	std::filesystem::path OutputDir;            // required: <root>/Local/Cooked/<Target> (GetCookedDir)
+	SCookOptions Options;
+};
+
+struct SCookResult
+{
+	bool bSucceeded = false;
+	// What failed the cook: COOK001, COOK002, the cooked records' errors, DATA010 errors, failed builds and copies (code
+	// 0), an output that could not be written. Every one with bKeepGoing, the first otherwise.
+	std::vector<SDiagnostic> Problems;
+	SCookReport Report;                  // also on a failure: what was planned (sizes once copied)
+	std::vector<FString> CookedSources;  // sorted by bytes
+	hash::SContentHash CookId;
+	uint64 RegistryBytes = 0u;
+	uint64 ChunkFileBytes = 0u;          // every chunk file together
+	uint32 Retried = 0u;                 // copies that met a DDC miss and were rebuilt
+	SBuildServiceCounters Builds;        // what the service did during the cook (the difference of its counters)
+};
+
+[[nodiscard]] FRT_CORE_API SCookResult RunCook (const SCookDesc& Desc);
+}
