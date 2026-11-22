@@ -230,6 +230,14 @@ and `Registry`, whose severities are fixed.
 | `REF009` | a hard reference in a `TableRow` type, or a hard `TRowRef` in a `Primary` type, with its closure size | warning | Registry |
 | `NAME001` | two primary assets with one `Alias:Name`; neither resolves by name | error | Registry (at commit, on both assets) |
 | `META010` | the id ledger (`Schemas/Ids.lock.yml`, `Safety.IdLedger`) is behind the live row pins and aliases; `fix` appends the missing entries | warning | `validate` (`fix` appends the missing entries; the owner editor appends them when idle) |
+| `LOAD001` | a load failed and its placeholder was published: a failed build or decode, a type gone after a module reload, an unknown id once the initial scan is complete, a typed handle of the wrong type | error (logged once, with the instigator chain) | M6, in progress: the streamable manager and the slot API at run time |
+| `LOAD002` | a synchronous load outside a loading phase | warning; error with `SyncLoadPolicy=Fail` | M6, in progress: the streamable manager at run time |
+| `LOAD003` | an asset not in the package: the cooked catalog does not hold the id, or a loose chunk failed to read | error | M6, in progress: the streamable manager over a cooked catalog |
+| `LOAD004` | a decoder met a reference the catalog did not list (an import index outside the cooked import table) | error | M6, in progress: the data, table and raw decoders |
+| `LOAD005` | a loose cook's cooked registry does not match the executable: an unknown type name, a `TypeVersion`, `SchemaHash`, `DefaultsHash` or `LayoutHash` mismatch, a bad section hash, `CookId` or `Target` | fatal | M6, in progress: the cooked-registry mount at start-up (Release) |
+| `COOK001` | a cooked asset references an uncooked or `Never` asset, with the instigator chain | error | M6, in progress: `cook` |
+| `COOK002` | an `SAssetId64` or path-hash collision in the cook | error | M6, in progress: `cook` |
+| `DATA010` | a cross-asset validator (`IDataValidator`) failed; the message names the validator | the validator's; error by default | M6, in progress: `validate` and `cook` (never the editor's commit path) |
 
 The engine and the templates are clean of PATH001-003, RULE001-002 and errors, and every file of theirs that takes a
 meta has its committed one: the golden dumps assert it (Core-Test runs them with the lifecycle reporting, so a

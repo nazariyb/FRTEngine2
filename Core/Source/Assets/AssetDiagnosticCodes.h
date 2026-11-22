@@ -68,6 +68,18 @@
  *	NAME001  two primary assets with one `Alias:Name`; neither resolves by name (error)
  *	META010  the id ledger (`Schemas/Ids.lock.yml`, `Safety.IdLedger`) is behind the live row pins and aliases; `assets
  *	         fix` appends the missing entries (warning)
+ * The runtime loader's, the cook's and the cross-asset validators' (M6 decision 31; reported as the pieces that report
+ * each land, Docs/Assets.md says which):
+ *	LOAD001  a load failed and its placeholder was published: a failed build or decode, a type gone after a reload, an
+ *	         unknown id once the initial scan is complete, a typed handle of the wrong type (error, logged once)
+ *	LOAD002  a synchronous load outside a loading phase (warning; error with SyncLoadPolicy=Fail)
+ *	LOAD003  an asset not in the package: a cooked catalog does not hold the id, or a loose chunk failed to read (error)
+ *	LOAD004  a decoder met a reference the catalog did not list (an import index outside the cooked import table) (error)
+ *	LOAD005  a loose cook's (or the Base pak's) cooked registry does not match the executable: an unknown type name, a
+ *	         TypeVersion, SchemaHash, DefaultsHash or LayoutHash mismatch, a bad section hash, CookId or Target (fatal)
+ *	COOK001  a cooked asset references an uncooked or `Never` asset, with the instigator chain (error)
+ *	COOK002  an SAssetId64 or path-hash collision in the cook (error)
+ *	DATA010  a cross-asset validator (IDataValidator) failed, naming the validator (the validator's severity)
  */
 namespace frt::assets
 {
@@ -114,6 +126,14 @@ inline constexpr uint32 Ref004 = DiagnosticCode("REF004");
 inline constexpr uint32 Ref009 = DiagnosticCode("REF009");
 inline constexpr uint32 Name001 = DiagnosticCode("NAME001");
 inline constexpr uint32 Meta010 = DiagnosticCode("META010");
+inline constexpr uint32 Load001 = DiagnosticCode("LOAD001");
+inline constexpr uint32 Load002 = DiagnosticCode("LOAD002");
+inline constexpr uint32 Load003 = DiagnosticCode("LOAD003");
+inline constexpr uint32 Load004 = DiagnosticCode("LOAD004");
+inline constexpr uint32 Load005 = DiagnosticCode("LOAD005");
+inline constexpr uint32 Cook001 = DiagnosticCode("COOK001");
+inline constexpr uint32 Cook002 = DiagnosticCode("COOK002");
+inline constexpr uint32 Data010 = DiagnosticCode("DATA010");
 
 /**
  * REF002's pin fix-it as text (design §4.3, decision 15): SDiagnostic carries no fix-it payload (Diagnostics.h, edit

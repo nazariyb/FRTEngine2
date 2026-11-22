@@ -12,6 +12,7 @@
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Assets/AssetId.h"
+#include "Assets/Io/ChunkCodec.h"
 #include "Containers/String.h"
 #include "Functional/FunctionRef.h"
 #include "Hash/StableHash.h"
@@ -136,7 +137,8 @@ struct SDdcInput
 
 // One named output of a record ("Dxil", "Mip0"). Bytes are the raw bytes; RawHash and RawSize describe
 // them, filled by the cache (on Put) and checked by it (on Get). Bytes stay empty when a record is
-// read without its values.
+// read without its values. bInline, bZstd, StoredOffset and StoredSize say how the record that was read
+// stores the value (informational: Put decides anew), for LocateValue.
 struct SDdcValue
 {
 	FString Name;
@@ -144,6 +146,28 @@ struct SDdcValue
 	uint64 RawSize = 0u;
 	bool bInline = false;   // where the record that was read keeps it (informational; Put decides anew)
 	std::vector<uint8> Bytes;
+	bool bZstd = false;          // stored as one zstd frame (inline or in its .val file)
+	uint64 StoredOffset = 0u;    // inline values: the offset of the stored bytes in the record file
+	uint64 StoredSize = 0u;      // inline values: the stored bytes' size (external: 0, the .val file knows)
+};
+
+/**
+ * Where one value's stored bytes are on disk (M6 decision 36), so the runtime reads it like any chunk: File is relative
+ * to the store's root, '/' separated - the record file for an inline value ("Records/<Bucket>/<k0k1>/<key>.rec", Offset
+ * the inline bytes'), or the value's .val file ("Values/<h0h1>/<h2h3>/<hash>.val", Offset 36, past its header). Codec,
+ * StoredSize, RawSize and RawHash describe the bytes there. The build service records these in BuildState and publishes
+ * them into the stage's CDdcChunkSource (Assets/Io/DdcChunkSource.h).
+ */
+struct SDdcValueLocation
+{
+	FString File;
+	uint64 Offset = 0u;
+	uint32 StoredSize = 0u;
+	uint32 RawSize = 0u;
+	EChunkCodec Codec = EChunkCodec::None;
+	hash::SContentHash RawHash;
+
+	[[nodiscard]] bool operator== (const SDdcValueLocation&) const = default;
 };
 
 // What a build step produced, as one record. LogHash is the hash of the step's log (its text lives in
@@ -160,6 +184,15 @@ struct SDdcRecord
 
 	// The value named Name, or nullptr.
 	[[nodiscard]] FRT_CORE_API const SDdcValue* FindValue (FStringView Name) const noexcept;
+};
+
+// A record as GetRecord or Get read it (either EDdcRead), with the bucket and the Key that name its file: what
+// LocateValue needs. Record must outlive the view.
+struct SDdcRecordView
+{
+	FStringView Bucket;
+	hash::SContentHash Key;
+	const SDdcRecord* Record = nullptr;
 };
 
 // Whether a read loads the values' bytes, or only what the record says about them (names, hashes,
@@ -341,6 +374,25 @@ public:
 	// The raw bytes of a large value by its raw hash (RawSize as the record says), checked like
 	// GetRecord's values. nullopt when missing or corrupt (then deleted).
 	[[nodiscard]] std::optional<std::vector<uint8>> ReadValue (const hash::SContentHash& RawHash, uint64 RawSize);
+
+	/**
+	 * Where the value ValueName of a record read through GetRecord or Get is stored (M6 decision 36; see
+	 * SDdcValueLocation): an inline value is a range of the record file, found with no I/O; an external value is its
+	 * .val file from offset 36, and a zstd one's stored size is its file's size less the header (one stat, so call it
+	 * where file I/O is allowed: a worker, or the main thread of a tool). nullopt when the record has no such value,
+	 * an external value's file is missing, or a size exceeds 32 bits (no chunk is that large: §11.4's 16 MiB requests).
+	 */
+	[[nodiscard]] std::optional<SDdcValueLocation> LocateValue (const SDdcRecordView& Record, FStringView ValueName) const;
+
+	/**
+	 * Deletes the record of Key in Bucket and every external value file it names, so the next Put writes all of them
+	 * anew (decision 36's miss path: a value that failed its raw-hash check may be a .val file of the right size, which
+	 * PutRecord would otherwise reuse). Values are content-addressed: another record that names one of them sees a miss
+	 * and rebuilds, never a bad hit. A record that cannot be parsed is deleted alone. True when the record is gone
+	 * afterwards (deleted now, or there was none); false when it exists and could not be deleted (another program holds
+	 * it). Thread-safe like the other calls.
+	 */
+	bool DeleteRecord (FStringView Bucket, const hash::SContentHash& Key);
 
 	// Puts (Key, Inputs) first in StaticKey's manifest: any older set with the same Key goes, and at
 	// most DdcMaxManifestSets stay. Read-modify-write, serialized per manifest within the process (other

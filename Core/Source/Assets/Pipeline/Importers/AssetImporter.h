@@ -10,6 +10,7 @@
 #include "CoreTypes.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/RuleTypes.h"
 #include "Assets/Registry/RegistryDelta.h"
@@ -133,10 +134,17 @@ struct SAnalyzeResult
 };
 
 /**
- * One importer (§7.2's subset for M3: no GetBuilds, no Translate). GetInfo is its ImporterTable row. Analyze
- * fills Out (which the caller reset and gave the main type of the file) and returns false when the file cannot
- * be analyzed - unreadable, not the format the importer reads, changed while read - after adding a diagnostic
- * saying why. Use AnalyzeFile rather than calling it directly: it applies the conventions above.
+ * One importer (§7.2). GetInfo is its ImporterTable row. Analyze fills Out (which the caller reset and gave the main
+ * type of the file) and returns false when the file cannot be analyzed - unreadable, not the format the importer reads,
+ * changed while read - after adding a diagnostic saying why. Use AnalyzeFile rather than calling it directly: it applies
+ * the conventions above.
+ *
+ * M6 (decision 3): GetBuilds names the builder of each (sub)asset Analysis found (the build service asks it, C6); Translate
+ * is the importer's own step for formats a builder reads translated (DataTable.Csv returns the mapped tree, H6). Both
+ * have defaults - no builds; Translate Failed - so the Analyze-only importers (Texture, Model.Gltf, the legacy material and
+ * input ones) compile unchanged until their milestones. Module ABI v9 (decision 2): this vtable is frozen at v9, game
+ * importers register through SGameTypeRegistrar::Importers (SImporterRegistrar), and a new virtual Core calls needs an
+ * ABI bump.
  */
 class IAssetImporter
 {
@@ -144,6 +152,33 @@ public:
 	virtual ~IAssetImporter () = default;
 	[[nodiscard]] virtual const SImporterDesc& GetInfo () const noexcept = 0;
 	virtual bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out) const = 0;
+	// The builder per (sub)asset of Analysis (appended to Out). Safe on workers.
+	virtual void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const
+	{
+		(void)Analysis;
+		(void)Out;
+	}
+	// Only importers that declare a Translate step override it (a step like a builder's, through the same context).
+	virtual EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const
+	{
+		(void)Context;
+		(void)Settings;
+		(void)Out;
+		return EBuildResult::Failed;
+	}
+};
+
+/**
+ * The registrar member for a game's importers (SGameTypeRegistrar::Importers, decision 2): a POD like
+ * reflect::STypeRegistrar; null in Release. Game importers are appended after Core's and released at the module barrier;
+ * Add returns false when Register is null or the registration was refused.
+ */
+struct SImporterRegistrar
+{
+	void* Context = nullptr;
+	bool (*Register) (void* Context, const IAssetImporter* Importer) = nullptr;
+
+	bool Add (const IAssetImporter& Instance) const { return Register != nullptr && Register(Context, &Instance); }
 };
 
 // Every importer with an Analyze implementation, in ImporterTable's order (the available rows).

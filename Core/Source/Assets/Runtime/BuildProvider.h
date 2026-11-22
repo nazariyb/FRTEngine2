@@ -1,0 +1,75 @@
+#pragma once
+
+#include "CoreTypes.h"
+#include "Assets/AssetId.h"
+#include "Assets/Runtime/Priorities.h"
+#include "Containers/String.h"
+
+
+namespace frt::reflect
+{
+class CDataTree;
+}
+
+namespace frt::assets
+{
+enum class EPumpScope : uint8;   // Assets/Runtime/StreamableManager.h
+}
+
+
+/**
+ * Build on demand (AssetManager-Design §8.5 step 2, §7.4, §9.3; M6 decisions 25, 36, 52-54): how the streamable manager
+ * gets a dev asset's values into the stage's CDdcChunkSource. The dev hosts' implementation is C6's CBuildService
+ * (Assets/Pipeline/BuildService.h, CreateBuildService); Release and a cooked-mode stage have none (the manager's
+ * provider is null and every chunk is cooked).
+ *
+ * Main thread only. Ensure never blocks: a current BuildState entry publishes its recorded locations at once (no I/O, no
+ * record parse); otherwise the build runs as scheduler steps on workers, committed by Tick on the main thread, and a later
+ * Ensure answers Ready. A failed step keeps the last good output in service (decision 54); a crashed one is refused until
+ * Retry or a source change.
+ */
+namespace frt::assets
+{
+enum class EEnsureResult : uint8
+{
+	Ready,      // every value of the asset has a published location in the stage's CDdcChunkSource
+	Building,   // scheduled or running; Ensure again after a Tick
+	Failed,     // the build failed or crashed (GetFailure says why): the slot is Failed with LOAD001
+};
+
+class IBuildProvider
+{
+public:
+	virtual ~IBuildProvider () = default;
+
+	[[nodiscard]] virtual EEnsureResult Ensure (SAssetId64 Id, ELoadPriority Priority) = 0;
+	// Raises the priority of Id's queued or running build (a wait escalates what it waits for, decision 20).
+	virtual void Escalate (SAssetId64 Id, ELoadPriority Priority) = 0;
+	// Clears a crashed or failed step so the next Ensure builds it again (decision 54: the Loaded assets window's Retry,
+	// `assets build --retry`).
+	virtual void Retry (SAssetId64 Id) = 0;
+	// Commits finished steps, restarts NeedInputs steps and resolves DDC hits for new loads. EPumpScope::Wait commits
+	// whole results unbudgeted (a PumpUntil drives it like the frame's tick, decision 52).
+	virtual void Tick (EPumpScope Scope) = 0;
+	// The transient build of an open document's unsaved state (decision 25): Tree is a copy of the document's tree at
+	// Revision; outputs stay in CAssetHeap blocks published through CDdcChunkSource::PublishTransient, never written to
+	// the DDC or BuildState. At most one build per document in flight plus the latest pending; a result publishes only
+	// if its revision is newer than the last published one.
+	virtual void RunTransient (SAssetId64 Id, const reflect::CDataTree& Tree, uint64 Revision) = 0;
+
+	/**
+	 * Decision 36's miss path: a DDC read of Id's values failed (a failed I/O group, a short read, a raw-hash mismatch).
+	 * The provider closes the files through the dispatcher once their in-flight groups reported, deletes the record
+	 * (CDerivedDataCache::DeleteRecord) and rebuilds: Building. A second miss in the same load: Failed (LOAD001).
+	 */
+	[[nodiscard]] virtual EEnsureResult ReportReadFailure (SAssetId64 Id) = 0;
+
+	// Why Id failed (a build's diagnostics, a crashed step's name), appended to Out; false when it did not fail.
+	virtual bool GetFailure (SAssetId64 Id, FString& Out) const = 0;
+	// The platform-clock time (seconds) by which Tick must run again (a scheduler or registry retry deadline), for
+	// PumpUntil's wait timeout (decision 53); negative: none.
+	[[nodiscard]] virtual double GetNextDeadline () const = 0;
+	// Nothing queued, building or waiting to be committed.
+	[[nodiscard]] virtual bool IsIdle () const = 0;
+};
+}

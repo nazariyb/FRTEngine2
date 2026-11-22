@@ -535,8 +535,30 @@ std::optional<SParsedRecord> ParseRecord (std::span<const uint8> Bytes, const ha
 		out.RawHash = value.RawHash;
 		out.RawSize = value.RawSize;
 		out.bInline = (value.Flags & ValueFlagInline) != 0u;
+		out.bZstd = (value.Flags & ValueFlagZstd) != 0u;
+		if (out.bInline)
+		{
+			// The body starts at the file's first byte, so an offset into it is an offset into the file.
+			out.StoredOffset = static_cast<uint64>(value.Stored.data() - body->data());
+			out.StoredSize = value.Stored.size();
+		}
 	}
 	return parsed;
+}
+
+// A path below the store's root as SDdcValueLocation::File spells it: '/' separated.
+FString JoinRelative (std::initializer_list<FStringView> Parts)
+{
+	FString path;
+	for (const FStringView part : Parts)
+	{
+		if (!path.IsEmpty())
+		{
+			path += '/';
+		}
+		path += part;
+	}
+	return path;
 }
 
 // The raw bytes of a stored value: decompressed when Zstd, checked against RawHash when bVerify.
@@ -1182,6 +1204,97 @@ std::optional<SDdcRecord> CDerivedDataCache::GetRecord (FStringView Bucket, cons
 	Counters.RecordHits.fetch_add(1u, std::memory_order_relaxed);
 	LogAccess(Bucket, Key);
 	return std::move(parsed->Record);
+}
+
+std::optional<SDdcValueLocation> CDerivedDataCache::LocateValue (const SDdcRecordView& Record, FStringView ValueName) const
+{
+	const SCallScope call(*this);
+	if (!IsOpen() || Record.Record == nullptr || !IsValidBucket(Record.Bucket))
+	{
+		return std::nullopt;
+	}
+	const SDdcValue* value = Record.Record->FindValue(ValueName);
+	constexpr uint64 maxSize = 0xFFFFFFFFull;
+	if (value == nullptr || value->RawSize > maxSize)
+	{
+		return std::nullopt;
+	}
+	SDdcValueLocation location;
+	location.RawSize = static_cast<uint32>(value->RawSize);
+	location.RawHash = value->RawHash;
+	location.Codec = value->bZstd ? EChunkCodec::Zstd : EChunkCodec::None;
+	if (value->bInline)
+	{
+		if (value->StoredSize > maxSize)
+		{
+			return std::nullopt;
+		}
+		const hash::SContentHash& key = Record.Key;
+		location.File = JoinRelative({ RecordsDir, Record.Bucket, FanOut(key, 0u), ToHex(key) + ".rec" });
+		location.Offset = value->StoredOffset;
+		location.StoredSize = static_cast<uint32>(value->StoredSize);
+		return location;
+	}
+
+	const hash::SContentHash& hash = value->RawHash;
+	location.File = JoinRelative({ ValuesDir, FanOut(hash, 0u), FanOut(hash, 1u), ToHex(hash) + ".val" });
+	location.Offset = ValueHeaderBytes;
+	uint64 stored = value->RawSize;
+	if (value->bZstd)
+	{
+		// The record knows only the raw size of an external zstd value; its file holds the frame after the header.
+		const std::optional<platform::SFileStat> stat = platform::Stat(GetValuePath(hash));
+		if (!stat || stat->bDirectory || stat->Size < ValueHeaderBytes)
+		{
+			return std::nullopt;
+		}
+		stored = stat->Size - ValueHeaderBytes;
+	}
+	if (stored > maxSize)
+	{
+		return std::nullopt;
+	}
+	location.StoredSize = static_cast<uint32>(stored);
+	return location;
+}
+
+bool CDerivedDataCache::DeleteRecord (FStringView Bucket, const hash::SContentHash& Key)
+{
+	FRT_CPU_SCOPE("Assets.Ddc.DeleteRecord");
+	const SCallScope call(*this);
+	if (!IsOpen() || !IsValidBucket(Bucket))
+	{
+		return false;
+	}
+	const std::filesystem::path path = GetRecordPath(Bucket, Key);
+	std::vector<uint8> bytes;
+	switch (ReadWholeFile(path, bytes))
+	{
+		case EReadResult::Missing:
+			return true;
+		case EReadResult::Ok:
+			// The values first: a crash in between leaves a record that misses (dangling) - never one that a later Put
+			// would complete with a damaged value file it reuses.
+			if (const std::optional<SParsedRecord> parsed = ParseRecord(bytes, Key))
+			{
+				for (const SParsedValue& value : parsed->Values)
+				{
+					if ((value.Flags & ValueFlagInline) == 0u)
+					{
+						platform::RemoveFile(GetValuePath(value.RawHash));
+					}
+				}
+			}
+			break;
+		case EReadResult::Failed:
+			break;   // deleted alone, if it can be
+	}
+	FString error;
+	if (platform::RemoveFile(path, &error))
+	{
+		return true;
+	}
+	return !platform::Stat(path).has_value();
 }
 
 
