@@ -379,8 +379,12 @@ public:
 	 * Where the value ValueName of a record read through GetRecord or Get is stored (M6 decision 36; see
 	 * SDdcValueLocation): an inline value is a range of the record file, found with no I/O; an external value is its
 	 * .val file from offset 36, and a zstd one's stored size is its file's size less the header (one stat, so call it
-	 * where file I/O is allowed: a worker, or the main thread of a tool). nullopt when the record has no such value,
-	 * an external value's file is missing, or a size exceeds 32 bits (no chunk is that large: §11.4's 16 MiB requests).
+	 * where file I/O is allowed: a worker, or the main thread of a tool). The codec is the record's (its value flags),
+	 * not read from the .val file's header. nullopt when the record has no such value, an external zstd value's file is
+	 * missing (that stat fails), or a size exceeds 32 bits (no chunk is that large: §11.4's 16 MiB requests). An
+	 * external value stored without compression is located with no I/O - its stored size is the raw size the record
+	 * names - so its file is not checked here: a missing or damaged one is a failed read later, which the loader treats
+	 * as a miss (decision 36), never a failure.
 	 */
 	[[nodiscard]] std::optional<SDdcValueLocation> LocateValue (const SDdcRecordView& Record, FStringView ValueName) const;
 
