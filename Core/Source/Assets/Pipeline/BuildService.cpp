@@ -251,19 +251,28 @@ std::optional<reflect::SSchemaRecord> FindSchema (FStringView TypeName)
 // (judged once the registry's initial scan is complete), so what it made fail builds again when the asset appears.
 constexpr FStringLiteral AbsentAssetInputKind = "Asset";
 
-// What a step's Output holds for a step that needs it (GetUpstream): the bucket and Key of its record.
-std::vector<uint8> EncodeUpstreamSummary (FStringView Bucket, const hash::SContentHash& Key)
+// What a step's Output holds for a step that needs it (GetUpstream): the bucket and Key of its record, or, for a step
+// built in memory only (no record to read), why it was.
+struct SUpstreamSummary
+{
+	FString Bucket;
+	hash::SContentHash Key;
+	FString InMemory;   // empty: stored in the DDC under Bucket and Key
+};
+
+std::vector<uint8> EncodeUpstreamSummary (FStringView Bucket, const hash::SContentHash& Key, FStringView InMemory = FStringView())
 {
 	std::vector<uint8> bytes;
 	AppendText(bytes, Bucket);
 	AppendHash(bytes, Key);
+	AppendText(bytes, InMemory);
 	return bytes;
 }
 
-bool DecodeUpstreamSummary (std::span<const uint8> Bytes, FString& OutBucket, hash::SContentHash& OutKey)
+bool DecodeUpstreamSummary (std::span<const uint8> Bytes, SUpstreamSummary& Out)
 {
 	CByteReader reader(Bytes);
-	return reader.ReadText(OutBucket) && reader.ReadHash(OutKey) && reader.IsAtEnd();
+	return reader.ReadText(Out.Bucket) && reader.ReadHash(Out.Key) && reader.ReadText(Out.InMemory) && reader.IsAtEnd();
 }
 
 
@@ -414,14 +423,32 @@ public:
 			}
 			return EInputResult::NotReady;
 		}
-		FString bucket;
-		hash::SContentHash recordKey;
-		if (!DecodeUpstreamSummary(*summary, bucket, recordKey))
+		SUpstreamSummary upstream;
+		if (!DecodeUpstreamSummary(*summary, upstream))
 		{
 			bUnreliable = true;
 			return EInputResult::Failed;
 		}
-		std::optional<SDdcRecord> record = Plan.Ddc->GetRecord(bucket, recordKey, EDdcRead::Values);
+		if (!upstream.InMemory.IsEmpty())
+		{
+			// Built in memory only (decision 46): no record holds its outputs, and a stored build must not depend on bytes
+			// no DDC has. Failed, saying why; the input never reads as current, so the next build asks again once that is
+			// fixed.
+			FString name = ToHex64(id64.Value);
+			SAssetData data;
+			if (const std::optional<SRecordId> record = Plan.View ? Plan.View->Find(id64) : std::nullopt; record && Plan.View->GetRecord(*record, data))
+			{
+				name = data.MountPath;
+			}
+			SDiagnostic diagnostic;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = FString::Format("its upstream {} is built in memory only ({}), so no build can read its '{}' value; "
+				"fix that and this builds again", name, upstream.InMemory, Value);
+			Report(diagnostic);
+			Inputs.push_back(SDdcInput { "Upstream", inputName, hash::SContentHash {}, 0u });
+			return EInputResult::Failed;
+		}
+		std::optional<SDdcRecord> record = Plan.Ddc->GetRecord(upstream.Bucket, upstream.Key, EDdcRead::Values);
 		const SDdcValue* const value = record ? record->FindValue(Value) : nullptr;
 		if (value == nullptr)
 		{
@@ -596,13 +623,12 @@ bool IsInputCurrentOnWorker (const SStepPlan& Plan, const CBuildStepContext& Ste
 		const FStringView idText = rest.ConsumeToken('/');
 		const std::optional<SAssetId64> id = ParseId64(idText);
 		const std::vector<uint8>* summary = id ? Step.FindInput(MakeStoreKey(*id)) : nullptr;
-		FString bucket;
-		hash::SContentHash key;
-		if (summary == nullptr || !DecodeUpstreamSummary(*summary, bucket, key))
+		SUpstreamSummary upstream;
+		if (summary == nullptr || !DecodeUpstreamSummary(*summary, upstream) || !upstream.InMemory.IsEmpty())
 		{
 			return false;
 		}
-		const std::optional<SDdcRecord> record = Plan.Ddc->GetRecord(bucket, key, EDdcRead::MetadataOnly);
+		const std::optional<SDdcRecord> record = Plan.Ddc->GetRecord(upstream.Bucket, upstream.Key, EDdcRead::MetadataOnly);
 		const SDdcValue* const value = record ? record->FindValue(rest) : nullptr;
 		return value != nullptr && value->RawHash == Input.Hash && value->RawSize == Input.Size;
 	}
@@ -780,7 +806,10 @@ public:
 			|| (!Plan.TransientTree && IsCrLfHashedText(Plan.FileMountPath, source));
 		if (bTransient)
 		{
-			return RunTransient(source, settings);
+			const FString why = Plan.TransientTree ? FString("an unsaved edit")
+				: Plan.BuilderInfo.Cache == ECachePolicy::Transient ? FString::Format("the {} builder keeps its outputs in memory", Plan.BuilderInfo.Name)
+				: FString::Format("VCS001: its source {} has CRLF line endings", Plan.FileMountPath);
+			return RunTransient(source, settings, why);
 		}
 
 		// 4. BuildState: the recorded entry is still current.
@@ -821,7 +850,7 @@ public:
 		}
 		if (bForceTransient)
 		{
-			return RunTransient(source, settings);
+			return RunTransient(source, settings, "its DDC record is held and could not be replaced");
 		}
 		if (!Plan.bBypass)
 		{
@@ -1093,7 +1122,8 @@ private:
 		return SBuildStepResult::Success();
 	}
 
-	SBuildStepResult RunTransient (std::span<const uint8> Source, const SResolvedSettings& Settings)
+	// An in-memory build (decisions 25, 46). InMemory says why, for a step that needs this one as its upstream.
+	SBuildStepResult RunTransient (std::span<const uint8> Source, const SResolvedSettings& Settings, FStringView InMemory)
 	{
 		Out.bTransient = true;
 		SBuildOutputs outputs;
@@ -1140,7 +1170,7 @@ private:
 		}
 		Out.Entry.Status = EBuildStatus::Ok;
 		Out.bSucceeded = true;
-		return SBuildStepResult::Success();
+		return SBuildStepResult::Success(EncodeUpstreamSummary(FStringView(), hash::SContentHash {}, InMemory));
 	}
 
 	SBuildStepResult Succeed ()

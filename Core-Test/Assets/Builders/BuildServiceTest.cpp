@@ -706,6 +706,18 @@ TEST_F(BuildServiceTest, ACrlfSourceBuildsInMemoryAndStillPublishes)
 	EXPECT_FALSE(location.IsMemory());
 	EXPECT_EQ(Ddc.GetCounters().RecordWrites, 1u);
 	EXPECT_EQ(ReadEntries(ProjectDir()).size(), 1u);
+
+	// A build that needs the CRLF asset's output cannot read it from any record: it fails naming VCS001, not a summary it
+	// could not decode; the LF asset serves as an upstream as usual.
+	WriteContent("Data/OnCrlf.upstream", FString::Format("upstream {}\n", GuidOf("/Project/Data/Crlf.counting.yml").ToString()).View());
+	WriteContent("Data/OnLf.upstream", FString::Format("upstream {}\n", GuidOf("/Project/Data/Lf.counting.yml").ToString()).View());
+	Rescan("/Project/Data");
+	const SAssetId64 onCrlf = IdOf("/Project/Data/OnCrlf.upstream");
+	EXPECT_EQ(service.EnsureNow(onCrlf), EEnsureResult::Failed);
+	EXPECT_TRUE(Failure(service, onCrlf).Contains("VCS001")) << Failure(service, onCrlf).CStr();
+	EXPECT_TRUE(Failure(service, onCrlf).Contains("built in memory only")) << Failure(service, onCrlf).CStr();
+	const SAssetId64 onLf = IdOf("/Project/Data/OnLf.upstream");
+	EXPECT_EQ(service.EnsureNow(onLf), EEnsureResult::Ready) << Failure(service, onLf).CStr();
 }
 
 TEST_F(BuildServiceTest, AReadOnlyRunAppendsNothingToBuildStateOrTheJournal)
