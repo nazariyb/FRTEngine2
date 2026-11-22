@@ -3,8 +3,9 @@
 // POD row type's table is §11.3's payload with the rows in their in-memory layout, padding zero, byte for byte, and loads
 // in place - the rows point into the decoded block, no copy; `Defaults:` applies under every row; rows are in key order
 // with the (RowId, Index) array sorted, a `$id` pin kept and found by key through the pinned-alias array; a bad key, a
-// case-only twin and an id collision each fail the build with ROW001; FindAll over every RuntimeIndex field kind equals
-// a linear scan; a CSV table and an equal `.frt` table build byte-identical Header chunks; non-POD rows that no worker may
+// case-only twin and an id collision each fail the build with ROW001, and so do a CSV's repeated key, keyless row and
+// case-only twin, which its codec reports (the first two never reach the builder); FindAll over every RuntimeIndex field
+// kind equals a linear scan; a CSV table and an equal `.frt` table build byte-identical Header chunks; non-POD rows that no worker may
 // construct finalize across several calls with Continue (deterministic steps), their references canonical through the
 // context; a worker-constructible row type is built in Decode; Decode hands every table over as SDecodeOutput's
 // WorkerPayload inside Blocks[0], its blocks payloads of the slot's load set, and a discarded output passed to Unload
@@ -217,6 +218,27 @@ TEST(DataTableBuilderTest, ABadKeyACaseOnlyTwinAndAnIdCollisionEachFailTheBuildW
 		CFakeBuildContext context = MakeTable(text, types.LabelRow);
 		EBuildResult result = EBuildResult::Ok;
 		EXPECT_FALSE(BuildHeader(GetDataTableBuilder(), context, {}, &result).has_value());
+		EXPECT_EQ(result, EBuildResult::Failed);
+		EXPECT_TRUE(context.HasCode(Row001)) << context.Describe().CStr();
+	}
+
+	// The same through DataTable.Csv's Translate: a repeated key and a row without a key, which the CSV codec leaves out of
+	// the tree (the builder never sees them), and a case-only twin.
+	const SResolvedSettings settings = MakeCsvSettings("H6Test.LabelRow");
+	ASSERT_NE(settings.Table, nullptr);
+	const FStringView csvCases[] = {
+		"Key,Label\nSword,a\nSword,b\n",
+		"Key,Label\nSword,a\n,b\n",
+		"Key,Label\nAmmo,a\nammo,b\n",
+	};
+	for (const FStringView text : csvCases)
+	{
+		SCOPED_TRACE(FString(text).CStr());
+		CFakeBuildContext context = MakeTable(text, types.LabelRow);
+		context.Path = FString("/Project/Data/Ammo.csv");
+		context.Asset.MountPath = context.Path.View();
+		EBuildResult result = EBuildResult::Ok;
+		EXPECT_FALSE(BuildHeader(GetDataTableBuilder(), context, settings, &result).has_value());
 		EXPECT_EQ(result, EBuildResult::Failed);
 		EXPECT_TRUE(context.HasCode(Row001)) << context.Describe().CStr();
 	}

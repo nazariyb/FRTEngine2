@@ -54,8 +54,9 @@
  * mapped tree in a table document's shape, `{ $type: frt.DataTable, $rowType: <RowType>, Rows: { ... } }`
  * (TranslateCsvTable), which the DataTable builder cooks exactly as an equal `.frt` table; Translate itself writes it as
  * one value, "Intermediate", the tree's binary form (CDataTree::Serialize). It reads nothing but the step's source,
- * settings and the type registry, and reports through the context (the codec's ROW001 is left to the DataTable builder,
- * which checks every key itself). No `.meta` is read: a settings problem is reported at its setting's field path.
+ * settings and the type registry, and reports through the context; any error of the codec fails it, ROW001 included (a
+ * row without a key or with a repeated key is not in the tree, so the DataTable builder, which checks every key it gets,
+ * could not see it). No `.meta` is read: a settings problem is reported at its setting's field path.
  *
  * Tables are primary with alias DataTable: the record has ERecordFlags::Primary and PrimaryName = the file's stem
  * (`Ammo.table.csv` is DataTable:Ammo). Safe on workers; reads nothing but the file, the type registry and the context,
@@ -105,8 +106,9 @@ struct SBuildOutputs;
 /**
  * DataTable.Csv's Translate as a tree (see above): the step's CSV source read with Settings (frt.CsvTableSettings, resolved
  * for the file) and mapped to its RowType, into Out as a table document. False after an error was reported through
- * Context: text that is no UTF-8, a Delimiter or DecimalSeparator the codec cannot read with, no header or key column, a
- * RowType that names no bound row type. A builder source (the DataTable row of Assets/BuilderVersions.inl); any thread.
+ * Context: text that is no UTF-8, a Delimiter or DecimalSeparator the codec cannot read with, no header or key column, any
+ * error the codec reports (a row without a key, a repeated or case-only key: ROW001; a ragged row: DATA008), a RowType that
+ * names no bound row type. A builder source (the DataTable row of Assets/BuilderVersions.inl); any thread.
  */
 [[nodiscard]] FRT_CORE_API bool TranslateCsvTable (IBuildContext& Context, const SResolvedSettings& Settings, reflect::CDataTree& Out);
 

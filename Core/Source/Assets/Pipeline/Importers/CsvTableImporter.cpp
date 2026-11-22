@@ -741,18 +741,17 @@ bool TranslateCsvTable (IBuildContext& Context, const SResolvedSettings& Setting
 	reflect::SCsvReadResult csv;
 	const bool bRead = reflect::ReadCsv(text->View(), options, csv);
 	text.reset();
+	// Every codec problem, ROW001 included: a row the codec does not read (no key, or a key that repeats an earlier row's)
+	// is gone from the tree, so no later check could report it, and a case-only twin fails here as the builder would fail
+	// it. An error fails the step: a build never writes a table that lost or misread rows.
 	bool bErrors = false;
 	for (SDiagnostic& diagnostic : csv.Diagnostics)
 	{
-		if (diagnostic.Code == Row001)
-		{
-			continue;   // the DataTable builder checks every key and reports ROW001 itself
-		}
 		bErrors = bErrors || diagnostic.Severity == ESeverity::Error;
 		diagnostic.Subject = FString(Context.GetAsset().MountPath);
 		Context.Report(diagnostic);
 	}
-	if (!bRead)
+	if (!bRead || bErrors)
 	{
 		if (!bErrors)
 		{
