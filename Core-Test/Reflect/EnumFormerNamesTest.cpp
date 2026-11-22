@@ -5,7 +5,8 @@
 // `is:redirected` in the registry), a query's enum comparison - while every writer writes the current name (WriteTree,
 // ApplyFormerNames under `resave`); the schema lock's FormatVersion 3 stores each entry's former names, accepts an entry
 // renamed through one, refuses a former name another entry took (TYPE002), and a FormatVersion 2 lock still reads; the JSON
-// Schema's enum lists the former names after the names; adding a former name changes the gather hash and nothing else.
+// Schema's enum lists the former names after the names; adding a former name changes the gather hash and nothing else;
+// an importer-settings type refuses an enum field with former names until the settings readers take them.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -79,6 +80,19 @@ struct SClashHolder
 {
 	EClash Value = EClash::A;
 };
+
+// Importer settings: one enum field with former names (refused until the settings readers take them), one without.
+struct SGradeSettings
+{
+	EGrade Grade = EGrade::Common;
+	int32 Level = 1;
+};
+
+struct SBareSettings
+{
+	EGradeBare Grade = EGradeBare::Common;
+	int32 Level = 1;
+};
 }
 
 FRT_DECLARE_ENUM_REFLECTION(enumformer::EGrade,
@@ -118,6 +132,8 @@ FRT_DECLARE_TYPE(enumformer::SItemBare, "EnumTest.Item");
 FRT_DECLARE_TYPE(enumformer::SLootRow, "EnumTest.LootRow");
 FRT_DECLARE_TYPE(enumformer::SAliasHolder, "EnumTest.AliasHolder");
 FRT_DECLARE_TYPE(enumformer::SClashHolder, "EnumTest.ClashHolder");
+FRT_DECLARE_TYPE(enumformer::SGradeSettings, "EnumTest.GradeSettings");
+FRT_DECLARE_TYPE(enumformer::SBareSettings, "EnumTest.BareSettings");
 
 FRT_REFLECT_STRUCT(enumformer::SItem, meta::DataAsset)
 	FRT_FIELD(Name)
@@ -142,6 +158,16 @@ FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(enumformer::SClashHolder)
 	FRT_FIELD(Value)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(enumformer::SGradeSettings, meta::ImporterSettings)
+	FRT_FIELD(Grade)
+	FRT_FIELD(Level)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(enumformer::SBareSettings, meta::ImporterSettings)
+	FRT_FIELD(Grade)
+	FRT_FIELD(Level)
 FRT_REFLECT_END()
 
 
@@ -309,6 +335,34 @@ TEST(EnumFormerNamesTest, AFormerNameThatNamesAnotherEntryIsRefusedAtRegistratio
 	// A struct holding it is refused with it.
 	EXPECT_EQ(registry->Register(*test::TypeDescOf<enumformer::SClashHolder>(), module.Context), InvalidTypeId);
 	EXPECT_FALSE(registry->IsBound(registry->Find("EnumTest.ClashHolder").Type));
+}
+
+TEST(EnumFormerNamesTest, AnImporterSettingsTypeWhoseEnumFieldHasFormerNamesIsRefusedUntilTheSettingsReadersTakeThem)
+{
+	// Rule files and a .meta's Settings match an enum setting by entry name alone (Rules.cpp over ImporterTable's
+	// EnumValues), so a former name there would be refused or silently dropped: the settings type is refused at finalize,
+	// naming the type, the field, the enum and the entry; the same settings over an enum without former names register.
+	FRT_TEST_MEMORY_POOL();
+	const CTypeRegistry& registry = CTypeRegistry::Get();
+	{
+		const test::CScopedTestTypes types { test::TypeDescOf<enumformer::SGradeSettings>() };
+		ASSERT_TRUE(types.IsRegistered());
+		const FString error(registry.GetLastErrorText());
+		const STypeInfo* settings = registry.Get(registry.Find("EnumTest.GradeSettings").Type);
+		ASSERT_NE(settings, nullptr);
+		EXPECT_TRUE(settings->bRefused);
+		EXPECT_TRUE(error.Contains("type 'EnumTest.GradeSettings'") && error.Contains("field 'Grade'") && error.Contains("'EnumTest.Grade'")
+			&& error.Contains("entry 'Epic'") && error.Contains("importer settings")) << error.CStr();
+		const STypeInfo* grade = registry.Get(registry.Find("EnumTest.Grade").Type);
+		ASSERT_NE(grade, nullptr);
+		EXPECT_FALSE(grade->bRefused) << "the enum itself is fine; only the settings that read it by name are refused";
+	}
+	const test::CScopedTestTypes bare { test::TypeDescOf<enumformer::SBareSettings>() };
+	ASSERT_TRUE(bare.IsRegistered());
+	const STypeInfo* settings = registry.Get(test::CScopedTestTypes::Find<enumformer::SBareSettings>());
+	ASSERT_NE(settings, nullptr);
+	EXPECT_FALSE(settings->bRefused) << FString(registry.GetLastErrorText()).CStr();
+	EXPECT_TRUE(settings->bFinalized);
 }
 
 TEST(EnumFormerNamesTest, ATreeReadThroughAFormerNameIsTheEntryWithTheRedirectBitAndEveryWriterWritesTheCurrentName)
