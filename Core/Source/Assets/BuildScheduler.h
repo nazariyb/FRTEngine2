@@ -233,7 +233,7 @@ public:
 	// Raises a request (and what it needs) to Priority, when that is more urgent. False when it
 	// already finished or does not exist.
 	bool Escalate (uint64 Request, EBuildPriority Priority);
-	// Cancels every open request.
+	// Cancels every open request, starting none of their steps: the workers it frees wait for the next Tick.
 	void CancelAll ();
 
 	// Admits queued steps to the pool and commits finished requests (see the class comment). Returns how
@@ -300,6 +300,8 @@ private:
 	using SQueueEntry = std::tuple<uint8, uint64, uint64>;
 
 	void CheckOwnerThread () const;
+	// Cancel without its Admit (CancelAll admits nothing).
+	bool CancelRequest (uint64 RequestId);
 	SNode* FindNode (uint64 Id);
 	const SNode* FindNode (uint64 Id) const;
 	// The node for Step's key, created (queued) when there is none.

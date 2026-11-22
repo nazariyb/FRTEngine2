@@ -4,7 +4,7 @@
 // their outputs; a fourth Need, or steps that need each other, fail with a cycle error instead of waiting
 // forever; a failed or missing input fails its step without another run; cancelling a request cancels its
 // step only when nothing else needs it, a running step sees IsCancelled and its inputs nobody else needs go
-// too; every request's OnComplete runs exactly once, on the owner thread in a Tick, in request order with
+// too, and cancelling every request starts none of the steps it cancels; every request's OnComplete runs exactly once, on the owner thread in a Tick, in request order with
 // jobs::ECommitOrder::Sequence whatever finishes first; a step whose run the pool discards (a new epoch,
 // the module barrier) runs again, never beside its first run, and its request completes; a scheduler is a
 // module-release listener for its whole life, which cancels every request at the barrier's Gate (its owner does
@@ -748,6 +748,35 @@ TEST(BuildSchedulerTest, PumpUntilEndsWhenNothingIsOpenOrTheTimeRunsOut)
 	EXPECT_EQ(outcomes.List[0].Outcome, EBuildOutcome::Cancelled);
 }
 
+// CancelAll cancels in request order, so the running step goes first and frees its worker. That worker must not go to
+// the queued step the same call cancels next: the pool could start it before its cancel arrives, and at a module
+// barrier's Gate that is the module's code running once more. Nothing reaches the pool, both requests commit
+// Cancelled, and the queued step never runs.
+TEST(BuildSchedulerTest, CancelAllStartsNoneOfTheStepsItCancels)
+{
+	SGate gate;
+	CRunLog log;
+	jobs::CWorkerPool pool(Threads(1));
+	CBuildScheduler scheduler(pool);
+	SOutcomes outcomes;
+	scheduler.Request(MakeStep("Running", GatedStep(gate, log)), EBuildPriority::Visible, outcomes.Collect());
+	scheduler.Request(MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible, outcomes.Collect());
+	ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
+
+	scheduler.CancelAll();
+	EXPECT_EQ(pool.GetStats().Submitted, 1u) << "CancelAll submitted a step it was about to cancel";
+	EXPECT_EQ(scheduler.GetStats().Runs, 1u);
+	ASSERT_TRUE(scheduler.PumpUntil([&] { return outcomes.List.size() == 2u; }, TestTimeoutSeconds));
+	for (const SBuildOutcome& outcome : outcomes.List)
+	{
+		EXPECT_EQ(outcome.Outcome, EBuildOutcome::Cancelled) << outcome.Key.CStr();
+	}
+	EXPECT_TRUE(pool.PumpUntil([&] { return pool.IsIdle(); }, TestTimeoutSeconds));
+	EXPECT_TRUE(scheduler.IsIdle());
+	EXPECT_EQ(log.Count("Running"), 1u);
+	EXPECT_EQ(log.Count("Queued"), 0u);
+}
+
 TEST(BuildSchedulerTest, DestroyingTheSchedulerCancelsItsWorkWithoutCallingBack)
 {
 	SGate gate;
@@ -760,6 +789,9 @@ TEST(BuildSchedulerTest, DestroyingTheSchedulerCancelsItsWorkWithoutCallingBack)
 		scheduler.Request(MakeStep("Queued", QuickStep(log)), EBuildPriority::Visible, [&] (const SBuildOutcome&) { bCalled = true; });
 		ASSERT_TRUE(test::WaitUntil([&] { return gate.bReached.load(); }, WorkerTimeout));
 	}
+	// The queued step never reached the pool: had the destructor handed it the worker the cancelled running step
+	// freed, that worker could start it before its own cancel arrived (CancelAllStartsNoneOfTheStepsItCancels).
+	EXPECT_EQ(pool.GetStats().Submitted, 1u);
 	pool.CancelAllAndDrain();
 	pool.PumpCompletions();
 	EXPECT_FALSE(bCalled);
@@ -1016,6 +1048,7 @@ TEST(BuildSchedulerTest, AModuleBarrierCancelsEveryRequestAndDropsTheModulesCall
 	platform::RunModuleRelease(image, steps);
 	pool.BumpEpoch();   // as CGameModule::Unload does after AfterUnload
 	EXPECT_EQ(*destroyedCount, 1) << "the module's OnComplete was not destroyed in the barrier";
+	EXPECT_EQ(pool.GetStats().Submitted, 1u) << "the Gate submitted the queued step it cancels";
 
 	EXPECT_EQ(scheduler.Tick(), 2u);
 	EXPECT_FALSE(bModuleCallbackRan);
@@ -1026,6 +1059,7 @@ TEST(BuildSchedulerTest, AModuleBarrierCancelsEveryRequestAndDropsTheModulesCall
 	scheduler.Tick();
 	EXPECT_TRUE(scheduler.IsIdle());
 	EXPECT_EQ(log.Count("Running"), 1u) << "the cancelled step was queued again after the barrier";
+	EXPECT_EQ(log.Count("Queued"), 0u);
 	(void)running;
 }
 

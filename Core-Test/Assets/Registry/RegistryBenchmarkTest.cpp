@@ -392,10 +392,11 @@ TEST(RegistryBenchmarkTest, TheStoreMeetsItsBudgetsAt10kAssets)
 	std::shuffle(paths.begin(), paths.end(), random);
 
 	const uint32 count = static_cast<uint32>(ids.size());
+	// The AssetId64 and path guards: see TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest.
 	Check("GuidLookupNs", TimeLookups(count, [&] (uint32 I) { return view->Find(ids[I]).has_value(); }), SBudget { 50.0, -1.0, 55.0, 60.0 }, "ns");
-	Check("AssetId64LookupNs", TimeLookups(count, [&] (uint32 I) { return view->Find(ids64[I]).has_value(); }), SBudget { 50.0, -1.0, 20.0, 30.0 }, "ns");
+	Check("AssetId64LookupNs", TimeLookups(count, [&] (uint32 I) { return view->Find(ids64[I]).has_value(); }), SBudget { 50.0, -1.0, 43.0, 63.0 }, "ns");
 	Check("PathLookupUs", TimeLookups(count, [&] (uint32 I) { return view->FindByPath(paths[I]).has_value(); }) / 1000.0,
-		SBudget { 0.5, -1.0, 0.34, 0.46 }, "us");
+		SBudget { 0.5, -1.0, 0.8, 0.8 }, "us");
 
 	// Transitive referencers of the most used texture: its materials, and the models that use those.
 	const SRecordId texture = view->FindByPath(TexturePath(0u)).value_or(SRecordId {});
@@ -410,7 +411,9 @@ TEST(RegistryBenchmarkTest, TheStoreMeetsItsBudgetsAt10kAssets)
 	}
 	EXPECT_GT(referencers.size(), 100u);
 	std::printf("[registry] transitive referencers of a shared texture: %zu records\n", referencers.size());
-	Check("TransitiveReferencersMs", referencersMs, SBudget { 0.3, -1.0, 0.035, 0.07 }, "ms");
+	// Release's guard (0.035 ms from the i7 before) holds what this PC measured on 2026-11-10: 0.011 ms in a whole Core-Test
+	// run as a rule, but 0.040 once, and up to 0.022 alone (BenchmarkBudget.h). Development's 0.07 had the margin.
+	Check("TransitiveReferencersMs", referencersMs, SBudget { 0.3, -1.0, 0.051, 0.07 }, "ms");
 
 	// A substring over every record's name, through the folded shadows of NAMES (what a query's Text does).
 	const SRegistryTables& tables = GetTables(*view);
@@ -431,7 +434,9 @@ TEST(RegistryBenchmarkTest, TheStoreMeetsItsBudgetsAt10kAssets)
 		substringMs = (std::min)(substringMs, platform::TimestampToMilliseconds(platform::ReadTimestamp() - begin));
 	}
 	EXPECT_GT(hits, 0u);
-	Check("NameSubstringMs", substringMs, SBudget { 0.2, -1.0, 0.17, 0.26 }, "ms", "(a bare loop over the folded names; the engine's: QueryBenchmarkTest)");
+	// Release: 0.056 ms as a rule, up to 0.113 alone unpinned or on CCD1 (2026-11-10), so 0.23 ms (0.17 before);
+	// Development's 0.26 holds.
+	Check("NameSubstringMs", substringMs, SBudget { 0.2, -1.0, 0.23, 0.26 }, "ms", "(a bare loop over the folded names; the engine's: QueryBenchmarkTest)");
 
 	const SRegistryMemoryStats memory = store.GetMemoryStats();
 	PrintMemory(memory);
@@ -622,9 +627,17 @@ void MeasurePrimaryAndRowLookups (uint32 Assets, uint32 Rows, const SBudget& Pri
 }
 }
 
+// The lookups' guards, here and in the two 10k store tests, follow BenchmarkBudget.h's rule (2026-11-10, 9950X3D, RAM at
+// 3600): about twice the upper end of what a lookup takes unpinned, as verify runs Core-Test - such a process mostly lands
+// on CCD1, whose L3 the desktop's programs share - alone or inside the whole suite. AssetId64 depends on the process, not
+// the die: alone 24.7-35.6 ns at 8150 in Development and 18.2-26.5 in Release, 19.0-31.0 and 14.0-21.2 ns at 10k; whole
+// Development runs read up to 37.7 ns at 8150 and 30.2 at 10k, over M3's guards from the i7 (36 / 24 and 30 / 20 ns). Its
+// guards: 72 / 54 ns here, 63 / 43 at 10k. The path lookup depends on the die: about 0.1 us on CCD0 in either build, but up
+// to 0.42 us at 12250 and 0.39 at 10k unpinned or on CCD1, 0.41 at 10k in a whole run and 0.52 at 12250 under load; one
+// guard serves both builds, 0.85 us here and 0.8 at 10k. Smaller slowdowns are the nightly's relative check's.
 TEST(RegistryBenchmarkTest, TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest)
 {
-	MeasureLookupsAtFullLoad({ FixtureSize(8150u), FixtureSize(12250u) }, SBudget { 50.0, -1.0, 60.0, 75.0 }, SBudget { 50.0, -1.0, 24.0, 36.0 }, SBudget { 0.5, -1.0, 0.38, 0.46 });
+	MeasureLookupsAtFullLoad({ FixtureSize(8150u), FixtureSize(12250u) }, SBudget { 50.0, -1.0, 60.0, 75.0 }, SBudget { 50.0, -1.0, 54.0, 72.0 }, SBudget { 0.5, -1.0, 0.85, 0.85 });
 	MeasurePrimaryAndRowLookups(FixtureSize(10000u), FixtureSize(50000u), SBudget { 0.5, -1.0, 0.3, 0.45 }, SBudget { 0.5, -1.0, 0.3, 0.45 });
 }
 
@@ -644,10 +657,12 @@ TEST(RegistryBenchmarkTest, TheStoreMeetsItsBudgetsAt10kGeneratedAssets)
 	SScaleBudgets budgets;
 	budgets.OneEditCommit = SBudget { 2.0, -1.0, 0.1, 0.1 };
 	budgets.NewFileCommit = SBudget { 2.0, -1.0, 0.75, 0.75 };
-	budgets.RenumberCommit = SBudget { 2.0, -1.0, 2.0, 2.0 };
+	// Release's burst of new files took up to 1.31 ms alone unpinned or on CCD1 (2026-11-10), so 2.7 ms (2 before).
+	budgets.RenumberCommit = SBudget { 2.0, -1.0, 2.7, 2.0 };
 	budgets.GuidLookup = SBudget { 50.0, -1.0, 55.0, 60.0 };
-	budgets.AssetId64Lookup = SBudget { 50.0, -1.0, 20.0, 30.0 };
-	budgets.PathLookup = SBudget { 0.5, -1.0, 0.34, 0.46 };
+	// The AssetId64 and path guards: see TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest.
+	budgets.AssetId64Lookup = SBudget { 50.0, -1.0, 43.0, 63.0 };
+	budgets.PathLookup = SBudget { 0.5, -1.0, 0.8, 0.8 };
 	budgets.ResidentMemory = SBudget { 15.0, -1.0, 13.0, 13.0 };
 	MeasureStoreAtScale(FixtureSize(10000u), 0u, budgets);
 }
@@ -830,9 +845,11 @@ void MeasureDataEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudget& A
 }
 }
 
+// The 5k-row table's edit commit takes 1.1-3.6 ms alone unpinned or on CCD1 in Release (2026-11-10, 9950X3D): its guard is
+// about twice the upper end, 7.2 ms (4 ms before; BenchmarkBudget.h). Development's 8 ms holds.
 TEST(RegistryBenchmarkTest, TheDataEditsMeetTheirBudgetsAt10kAssetsAnd50kRows)
 {
-	MeasureDataEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.2, 0.3 }, SBudget { 2.0, -1.0, 4.0, 8.0 }, true);
+	MeasureDataEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.2, 0.3 }, SBudget { 2.0, -1.0, 7.2, 8.0 }, true);
 }
 
 TEST(RegistryBenchmarkTest, DISABLED_TheDataEditsAt100kAssetsAnd500kRows)
@@ -1188,10 +1205,14 @@ void MeasureDeferredEdits (uint32 Assets, uint32 Rows, bool bMetas, const SBudge
 // alone and beside a build, and its 30 ms guard is more than twice that, as a row in the whole suite unpinned needs.
 // Development's frame guard is likewise twice what the frame measures alone unpinned, where Windows mostly puts it on
 // CCD1: 4.1-4.7 ms there against 2.3 ms on CCD0 (2026-11-09), so 9 ms; the nightly's relative check judges the change.
+// Release's frame runs in the same two modes unpinned or on CCD1, 2.1-2.8 or 3.6-5.0 ms alone, and read 4.19 ms in a whole
+// Core-Test run, which failed its 4 ms guard. Since 2026-11-10 both builds' guards are about twice the upper end of those
+// runs (BenchmarkBudget.h): the frame up to 5.1 ms alone in Development and 5.0 in Release, so 11 and 10 ms; Release's
+// settle up to 12.4 ms, so 24 ms.
 TEST(RegistryBenchmarkTest, TheDeferredDataEditsFrameByFrameAt10kAssetsAnd50kRows)
 {
-	MeasureDeferredEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.15, 0.25 }, SBudget { 2.0, -1.0, 4.0, 9.0 },
-		SBudget { -1.0, -1.0, 15.0, 30.0 }, true);
+	MeasureDeferredEdits(FixtureSize(10000u), FixtureSize(50000u), false, SBudget { 2.0, -1.0, 0.15, 0.25 }, SBudget { 2.0, -1.0, 10.0, 11.0 },
+		SBudget { -1.0, -1.0, 24.0, 30.0 }, true);
 }
 
 TEST(RegistryBenchmarkTest, DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows)

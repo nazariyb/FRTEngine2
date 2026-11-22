@@ -761,9 +761,12 @@ TEST(DataTreeYamlTest, FiveThousandRowTableParsesAtTheBudgetRate)
 	RecordProperty("MegabytesPerSecond", FString::Format("{:.2f}", rate.MegabytesPerSecond).CStr());
 	bench::ReportFigure("yaml", "ParseRateMBps5k", rate.MegabytesPerSecond, "MB/s", bench::SBudget { 8.0, -1.0, 4.0, 4.0 }, true,
 		bench::EBetter::Higher);
-	if (bOptimized && bJudged)
+	if constexpr (bOptimized)
 	{
-		EXPECT_GE(rate.MegabytesPerSecond * slack, 8.0) << (bStrict ? "the budget" : "half the budget");
+		if (bJudged)
+		{
+			EXPECT_GE(rate.MegabytesPerSecond * slack, 8.0) << (bStrict ? "the budget" : "half the budget");
+		}
 	}
 
 	// The binary tree cache's rates, for the record (what a re-gather reads instead of YAML).

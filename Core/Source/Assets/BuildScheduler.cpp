@@ -218,6 +218,17 @@ uint64 CBuildScheduler::Request (FStringView Key, EBuildPriority Priority, FBuil
 bool CBuildScheduler::Cancel (uint64 RequestId)
 {
 	CheckOwnerThread();
+	if (!CancelRequest(RequestId))
+	{
+		return false;
+	}
+	// A worker the cancelled step freed goes to the next queued step.
+	Admit();
+	return true;
+}
+
+bool CBuildScheduler::CancelRequest (uint64 RequestId)
+{
 	const auto it = Requests.find(RequestId);
 	if (it == Requests.end() || it->second.bCancelled || ReadyToCommit.contains(RequestId))
 	{
@@ -230,7 +241,6 @@ bool CBuildScheduler::Cancel (uint64 RequestId)
 	{
 		Unpin(node);
 	}
-	Admit();
 	return true;
 }
 
@@ -258,9 +268,13 @@ void CBuildScheduler::CancelAll ()
 	{
 		open.push_back(id);
 	}
+	// No Admit between the cancels, nor after them. Cancelling a running step frees its worker, and admitting then would
+	// hand it to a queued step this loop cancels next: the pool could start that run before the cancel reached it, and at
+	// a module barrier's Gate a step's callable - possibly the module's code - would run once more. With every request
+	// cancelled no step is left to admit; the next Tick admits whatever else there is.
 	for (const uint64 id : open)
 	{
-		Cancel(id);
+		CancelRequest(id);
 	}
 }
 

@@ -256,9 +256,11 @@ void MeasureFolderEdit (uint32 Assets, uint32 Rows, const SBudget& Budget)
 }
 }
 
+// The guards hold what this PC measured alone unpinned or on CCD1 (2026-11-10, BenchmarkBudget.h): up to 1.74 ms in Release
+// and 2.13 in Development, whole Core-Test runs up to 1.98 and 2.41, so 3.5 and 4.3 ms (3 and 4 before).
 TEST(RegistryRulesEditBenchmark, AFolderRuleEditReevaluatesAThousandFilesAndCommitsOnlyTheChangedRecords)
 {
-	MeasureFolderEdit(FixtureSize(10000u), 0u, SBudget { 2.0, -1.0, 3.0, 4.0 });
+	MeasureFolderEdit(FixtureSize(10000u), 0u, SBudget { 2.0, -1.0, 3.5, 4.3 });
 }
 
 TEST(RegistryRulesEditBenchmark, DISABLED_AFolderRuleEditAt100kAssetsAnd500kRows)
