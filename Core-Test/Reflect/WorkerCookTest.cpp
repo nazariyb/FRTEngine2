@@ -3,7 +3,8 @@
 // the walker and document test types a CScopedTestTypes scope registers - cooks from eight threads at once to the bytes
 // and imports the typed writer gives on the main thread for the same layers (ReadEffective onto a default instance, then
 // cooked::WriteValue); the defaults tree holds every field, meta::Deprecated ones included; finalize refuses a type whose
-// C++ default has no faithful text form; and a nested `$version` ([G7]) is skipped by the cook and left in the tree.
+// C++ default has no faithful text form in either variant (EditorOnly fields in Dev's); and a nested `$version` ([G7]) is
+// skipped by the cook and left in the tree.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <optional>
 #include <random>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "TestCommon.h"
@@ -59,6 +61,20 @@ struct SNullEntry
 {
 	TStringMap<assets::TSoftAssetRef<walktest::STarget>> Icons { { FString("Fire"), {} } };
 };
+
+// The same two shapes under EditorOnly fields: the Cook variant strips them, so only the Dev variant's comparison sees
+// them, and a builder's Dev cook would write "absent" where the typed writer writes "present, null".
+struct SEditorEngagedNull
+{
+	int32 Kept = 1;
+	std::optional<assets::TSoftAssetRef<walktest::STarget>> Preview = assets::TSoftAssetRef<walktest::STarget> {};
+};
+
+struct SEditorNullEntry
+{
+	int32 Kept = 1;
+	TStringMap<assets::TSoftAssetRef<walktest::STarget>> Previews { { FString("Fire"), {} } };
+};
 }
 
 FRT_DECLARE_ENUM_REFLECTION(workercook::EGrade,
@@ -69,6 +85,8 @@ FRT_DECLARE_TYPE(workercook::SRetired, "WorkerCook.Retired");
 FRT_DECLARE_TYPE(workercook::SUnnamed, "WorkerCook.Unnamed");
 FRT_DECLARE_TYPE(workercook::SEngagedNull, "WorkerCook.EngagedNull");
 FRT_DECLARE_TYPE(workercook::SNullEntry, "WorkerCook.NullEntry");
+FRT_DECLARE_TYPE(workercook::SEditorEngagedNull, "WorkerCook.EditorEngagedNull");
+FRT_DECLARE_TYPE(workercook::SEditorNullEntry, "WorkerCook.EditorNullEntry");
 
 FRT_REFLECT_STRUCT(workercook::SRetired, meta::DataAsset)
 	FRT_FIELD(Kept)
@@ -86,6 +104,16 @@ FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(workercook::SNullEntry, meta::DataAsset)
 	FRT_FIELD(Icons)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(workercook::SEditorEngagedNull, meta::DataAsset)
+	FRT_FIELD(Kept)
+	FRT_FIELD(Preview, meta::EditorOnly)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(workercook::SEditorNullEntry, meta::DataAsset)
+	FRT_FIELD(Kept)
+	FRT_FIELD(Previews, meta::EditorOnly)
 FRT_REFLECT_END()
 
 
@@ -298,8 +326,11 @@ TEST(WorkerCookTest, TheDefaultsTreeHoldsDeprecatedFieldsAndATypeWhoseDefaultHas
 		<< unnamedError.CStr();
 
 	// A null reference as an engaged optional's value or a string-map entry: refused, the text form saying absent where the
-	// instance says present.
-	for (const STypeDesc* desc : { test::TypeDescOf<workercook::SEngagedNull>(), test::TypeDescOf<workercook::SNullEntry>() })
+	// instance says present; under an EditorOnly field too, which only the Dev variant writes, so the message names it.
+	const std::pair<const STypeDesc*, bool> refusals[] = { { test::TypeDescOf<workercook::SEngagedNull>(), false },
+		{ test::TypeDescOf<workercook::SNullEntry>(), false }, { test::TypeDescOf<workercook::SEditorEngagedNull>(), true },
+		{ test::TypeDescOf<workercook::SEditorNullEntry>(), true } };
+	for (const auto& [desc, bDevOnly] : refusals)
 	{
 		const test::CScopedTestTypes scope { test::TypeDescOf<walktest::STarget>(), desc };
 		ASSERT_TRUE(scope.IsRegistered());
@@ -309,6 +340,7 @@ TEST(WorkerCookTest, TheDefaultsTreeHoldsDeprecatedFieldsAndATypeWhoseDefaultHas
 		const FString error(registry.GetLastErrorText());
 		EXPECT_TRUE(error.Contains(FString::Format("type '{}'", FStringView(desc->Name))) && error.Contains("written ~, read as absent"))
 			<< error.CStr();
+		EXPECT_EQ(error.Contains("in the dev variant"), bDevOnly) << error.CStr();
 	}
 }
 

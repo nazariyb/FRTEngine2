@@ -287,8 +287,9 @@ public:
 	// meta::Deprecated ones included; every reference null, as M6 decision 7 requires), derived at finalize from the same
 	// temporary instance as the default image, so that any thread reads it with no instance: the asset pipeline's gatherer
 	// takes what a document leaves out from it (Assets/Pipeline/Gather.cpp), and WriteCookedFromTree on a builder's worker
-	// (M6 decision 15). Finalize refuses a type whose tree would not cook to its default image's bytes. Kept, like the side
-	// arrays, until the type is finalized again. Invalid for a type that is no finalized struct.
+	// (M6 decision 15). Finalize refuses a type whose tree would not cook to the instance's bytes in either variant (the
+	// default image's in Cook; Dev's, which keeps EditorOnly fields, alongside). Kept, like the side arrays, until the type
+	// is finalized again. Invalid for a type that is no finalized struct.
 	[[nodiscard]] HDataNode GetDefaultsTree (TypeId Type) const noexcept;
 
 	// The module-release barrier's ReleaseTypes/ReleaseModule work for Image (§6.7): default instances destroyed, every
