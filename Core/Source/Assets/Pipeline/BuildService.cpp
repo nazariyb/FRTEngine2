@@ -667,6 +667,10 @@ public:
 	{
 		Out = SStepOutcome {};
 		Out.Entry.Step = Plan.Step;
+		if (CBuildStepContext::IsCancelled())
+		{
+			return SBuildStepResult::Failure("cancelled");   // dropped before it read or journaled anything
+		}
 		if (Plan.Previous)
 		{
 			// The last good output stays unless this run replaces it.
@@ -928,6 +932,10 @@ private:
 		std::vector<FString>& OutNeeded, std::vector<SDiagnostic>& OutDiagnostics, bool bJournal)
 	{
 		CBuildContext context(Plan, Step, Source);
+		if (CBuildStepContext::IsCancelled())
+		{
+			return EBuildResult::Cancelled;   // no B line for a build that never starts
+		}
 		if (bJournal && Plan.Journal != nullptr)
 		{
 			FString error;
@@ -1098,6 +1106,37 @@ private:
 	SStepOutcome& Out;
 	CBuildStepContext& Step;
 };
+
+// One live step callable in the service's count (SImpl::LiveSteps): counted when made, uncounted when destroyed. Move-only,
+// as the scheduler's step callables are.
+class CStepToken
+{
+public:
+	explicit CStepToken (std::shared_ptr<std::atomic<uint32>> InLive) noexcept
+		: Live(std::move(InLive))
+	{
+		Live->fetch_add(1u, std::memory_order_acq_rel);
+	}
+
+	CStepToken (CStepToken&& Other) noexcept
+		: Live(std::move(Other.Live))
+	{}
+
+	CStepToken (const CStepToken&) = delete;
+	CStepToken& operator= (const CStepToken&) = delete;
+	CStepToken& operator= (CStepToken&&) = delete;
+
+	~CStepToken ()
+	{
+		if (Live)
+		{
+			Live->fetch_sub(1u, std::memory_order_acq_rel);
+		}
+	}
+
+private:
+	std::shared_ptr<std::atomic<uint32>> Live;
+};
 }
 
 
@@ -1164,7 +1203,9 @@ struct CBuildService::SImpl
 	std::set<SAssetId64> Changed;
 	SBuildServiceCounters Counters;
 	std::atomic<void (*) (const SBuildStepId&)> ReadSourceHook { nullptr };
-	std::shared_ptr<std::atomic<uint32>> ActiveRuns = std::make_shared<std::atomic<uint32>>(0u);   // step runs on workers now
+	// Step callables alive (CStepToken): counted on the owner thread when Resolve makes one, uncounted wherever the
+	// scheduler or a worker destroys it, so a run a worker popped but has not started yet is counted too.
+	std::shared_ptr<std::atomic<uint32>> LiveSteps = std::make_shared<std::atomic<uint32>>(0u);
 
 	[[nodiscard]] CAssetHeap& GetHeap () const { return Desc.Heap != nullptr ? *Desc.Heap : CAssetHeap::Get(); }
 
@@ -1468,16 +1509,11 @@ struct CBuildService::SImpl
 		Runs[FString(Key)] = run;
 		SBuildStep step;
 		step.Key = Key;
-		step.Run = [run, active = ActiveRuns] (CBuildStepContext& Context) -> SBuildStepResult
+		// Counted from here until the callable dies: a run the scheduler cancelled may still be on a worker (popped, not
+		// started, or going on until it sees IsCancelled), and the service waits for every one before it goes (its plan
+		// points at the service's journal and hook and the registry's rules).
+		step.Run = [run, token = CStepToken(LiveSteps)] (CBuildStepContext& Context) -> SBuildStepResult
 		{
-			// Counted while it runs: a run the scheduler cancelled may go on until it sees IsCancelled, and the service waits
-			// for it before it goes (its plan points at the service's journal and the registry's rules).
-			active->fetch_add(1u, std::memory_order_acq_rel);
-			struct SDone
-			{
-				std::atomic<uint32>& Active;
-				~SDone () { Active.fetch_sub(1u, std::memory_order_acq_rel); }
-			} done { *active };
 			CStepRunner runner(*run, Context);
 			return runner.Execute();
 		};
@@ -1941,20 +1977,26 @@ CBuildService::~CBuildService ()
 	if (Impl)
 	{
 		frt_assert(Impl->Desc.Pool->IsOwnerThread());
-		// Every open request is cancelled; a run already on a worker stops at its next IsCancelled and is waited for, since
-		// its plan points at this service's journal and the registry's rules. Then the scheduler drops its callbacks unrun,
-		// and the logs close with the members.
+		// Every open request is cancelled and the scheduler goes, dropping its callbacks unrun and the callables of steps
+		// no worker holds. A run a worker holds - popped and about to start, or going on until its next IsCancelled - keeps
+		// its callable until the worker lets go of it, and the service waits for every one, however long it takes: its plan
+		// points at this service's journal and hook and at the registry's rules. Then the logs close with the members.
 		Impl->Scheduler->CancelAll();
-		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-		while (Impl->ActiveRuns->load(std::memory_order_acquire) != 0u && std::chrono::steady_clock::now() < deadline)
-		{
-			Impl->Desc.Pool->PumpCompletions();
-			(void)Impl->Desc.Pool->WaitForCompletions(0.01);
-		}
-		frt_assert(Impl->ActiveRuns->load(std::memory_order_acquire) == 0u);
 		Impl->Scheduler.reset();
 		Impl->Pending.clear();
 		Impl->Runs.clear();
+		auto nextWarning = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		while (Impl->LiveSteps->load(std::memory_order_acquire) != 0u)
+		{
+			Impl->Desc.Pool->PumpCompletions();
+			(void)Impl->Desc.Pool->WaitForCompletions(0.05);
+			if (std::chrono::steady_clock::now() >= nextWarning)
+			{
+				log::Warning(log::Assets, "build service: still waiting for {} cancelled build step(s) to return from their builders",
+					Impl->LiveSteps->load(std::memory_order_acquire));
+				nextWarning += std::chrono::seconds(10);
+			}
+		}
 	}
 }
 

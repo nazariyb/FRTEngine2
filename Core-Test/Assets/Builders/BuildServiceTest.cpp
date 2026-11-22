@@ -15,13 +15,14 @@
 // - a process killed inside a builder leaves the step Crashed in the next process, which builds it 0 times until Retry;
 //   a failed rebuild keeps the previous locations in service, and so does a new service over that state;
 // - after Quiesce, nothing is appended: a later ensure is refused, and a barrier and the destruction leave both logs
-//   byte-unchanged;
+//   byte-unchanged; the destruction waits for a step a worker still holds (its plan points at the service's journal);
 // - --determinism-check and -Ddc:Verify=100 report the nondeterministic builder's BUILD002 and pass the counting builder;
 // - a DDC read failure deletes the record and rebuilds once;
 // - `assets build` builds a project's Raw file into the DDC and BuildState, and `assets status --json` lists a failed
 //   step's diagnostics (two AssetTool launches).
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -30,6 +31,7 @@
 #include <set>
 #include <span>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include "TestCommon.h"
@@ -376,6 +378,31 @@ protected:
 void ExitInsideTheBuilder (const SBuildStepId& /*Step*/)
 {
 	std::_Exit(7);   // as a crashing builder takes its process down: no destructor, no E line
+}
+
+// A builder that takes a while: the hook holds each build for HoldMilliseconds inside its ReadSource, counting who entered
+// and who left.
+std::atomic<uint32> GHeldEntered { 0u };
+std::atomic<uint32> GHeldLeft { 0u };
+constexpr uint32 HoldMilliseconds = 150u;
+
+void HoldInsideTheBuilder (const SBuildStepId& /*Step*/)
+{
+	GHeldEntered.fetch_add(1u, std::memory_order_acq_rel);
+	std::this_thread::sleep_for(std::chrono::milliseconds(HoldMilliseconds));
+	GHeldLeft.fetch_add(1u, std::memory_order_acq_rel);
+}
+
+void ResetHeld ()
+{
+	GHeldEntered.store(0u, std::memory_order_release);
+	GHeldLeft.store(0u, std::memory_order_release);
+}
+
+// Spins until a held build has entered its hook (10 s at most).
+bool WaitUntilHeld ()
+{
+	return test::WaitUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, std::chrono::seconds(10));
 }
 
 // "Core-Test --frt-test-child=build-service-crash <engine> <engine content> <engine config> <project> <ddc> <mount path>":
@@ -935,6 +962,24 @@ TEST_F(BuildServiceTest, AfterQuiesceNothingIsAppendedAndTheBarrierAndTheDestruc
 	ASSERT_TRUE(reopened.Open(GetBuildStatePath(ProjectDir())));
 	EXPECT_EQ(reopened.GetStats().Records, static_cast<uint32>(entries.size() * 2u)) << "each step's record and its KeyBlob";
 	EXPECT_EQ(reopened.GetStats().DeadBytes, 0u);
+}
+
+TEST_F(BuildServiceTest, DestroyingTheServiceWaitsForAStepStillOnAWorker)
+{
+	// The step's plan points at the service's journal and hook: the destructor returns only once the worker let go of it.
+	WriteContent("Data/A.counting", "alpha");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	ResetHeld();
+	service.SetReadSourceHookForTest(&HoldInsideTheBuilder);
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Escalated), EEnsureResult::Building);
+	ASSERT_TRUE(WaitUntilHeld());
+	const auto start = std::chrono::steady_clock::now();
+	Services.clear();
+	EXPECT_EQ(GHeldLeft.load(std::memory_order_acquire), 1u) << "the builder left its hook before the service went";
+	EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
+	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "its B line got its E line";
 }
 
 // ---------------- Determinism ----------------
