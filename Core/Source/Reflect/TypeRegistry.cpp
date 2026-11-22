@@ -12,6 +12,7 @@
 #include "Log/Log.h"
 #include "Reflect/Builtins.h"
 #include "Reflect/CookedWriter.h"
+#include "Reflect/DefaultsTree.h"
 #include "Reflect/TreeWalkers.h"
 
 
@@ -1813,52 +1814,15 @@ void CFinalizer::DeriveDefaults (TypeId Id)
 	}
 
 	// The C++ defaults as a full tree, every field (Deprecated ones too) and no reference (decision 7 above), for readers on
-	// any thread (GetDefaultsTree): gathering, and WriteCookedFromTree on a builder's worker (M6 decision 15). It must say
-	// what the instance says: a value its text form cannot hold (an enum value no entry names, flag bits no entry names, a
-	// custom value its ops cannot write), or one that does not come back from the text to the same cooked bytes, would make
-	// a worker cook other bytes than the typed writer, so the type is refused. Both variants are compared: Cook strips
-	// EditorOnly fields (the image above is Cook's), so a field only the Dev variant writes is checked by Dev alone.
+	// any thread (GetDefaultsTree): gathering, and WriteCookedFromTree on a builder's worker (M6 decision 15). A tree that
+	// does not say what the instance says refuses the type (Reflect/DefaultsTree.h, a source of the data builders).
 	{
-		SWalkOptions treeOptions;
-		treeOptions.Registry = &Registry;
-		SWalkReport treeReport;
-		auto tree = std::make_unique<CDataTree>();
-		const bool bWritten = WriteDefaultValueTree(Id, instance, *tree, treeOptions, &treeReport);
-		std::vector<uint8> devImage;
-		SDefaultReferences devReferences;
-		const bool bDevImage = cooked::WriteValue(Registry, Id, instance, cooked::EVariant::Dev,
-			cooked::SReferenceSink { &devReferences, &SDefaultReferences::ImportIndex }, devImage);
-		struct SNoImports final : SCookSink
+		FString treeError;
+		std::unique_ptr<CDataTree> tree = detail::MakeDefaultsTree(Registry, Id, instance, std::span<const uint8>(image.data(), valueBytes), treeError);
+		if (tree == nullptr)
 		{
-			uint32 ImportIndex (assets::SAssetId64 /*Target*/, assets::EDepFlags /*Flags*/) override { return cooked::NullImportIndex; }
-		};
-		SNoImports noImports;
-		SWalkReport cookReport;
-		std::vector<uint8> fromTree;
-		const auto cooksTo = [&] (cooked::EVariant Variant, std::span<const uint8> Expected)
-		{
-			fromTree.clear();
-			cookReport = {};
-			return detail::WriteCookedFromDefaults(Id, tree->GetRoot(), {}, noImports, fromTree, Variant, treeOptions, &cookReport)
-				&& std::ranges::equal(fromTree, Expected);
-		};
-		const bool bCook = bWritten && !tree->IsEmpty() && cooksTo(cooked::EVariant::Cook, std::span<const uint8>(image.data(), valueBytes));
-		const bool bDev = bCook && bDevImage && cooksTo(cooked::EVariant::Dev, devImage);
-		if (!bDev)
-		{
-			// The report of the step that failed: the tree's write, a cook, or none when the Dev write itself failed.
-			const SWalkReport& report = !bWritten ? treeReport : cookReport;
-			const SDiagnostic* first = report.Diagnostics.empty() || (bCook && !bDevImage) ? nullptr : &report.Diagnostics.front();
 			DestroyFilled(info, instance);
-			S.Fail("type '{}': its C++ default value has no faithful text form{} ({}{}{}): the defaults tree workers cook from "
-				"would differ from the instance (M6 decision 15)", info.Name,
-				bCook ? FStringView(" in the dev variant, which keeps EditorOnly fields") : FStringView(),
-				first != nullptr ? first->FieldPath.View() : FStringView(),
-				first != nullptr && !first->FieldPath.IsEmpty() ? FStringView(": ") : FStringView(),
-				first != nullptr ? first->Message.View()
-					: bCook && !bDevImage ? FStringView("its default value cannot be written in the dev variant")
-					: FStringView("its text cooks to other bytes, as a null reference in an engaged optional or a string-map entry does: "
-						"written ~, read as absent"));
+			S.Fail("type '{}': {}", info.Name, treeError);
 			Refuse(Id);
 			return;
 		}
