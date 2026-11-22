@@ -440,10 +440,16 @@ void CInspectorPanel::DrawHeader (assets::CDocumentSet& Documents, assets::CData
 	}
 	ImGui::EndDisabled();
 	ImGui::SameLine();
-	ImGui::BeginDisabled(!Document.IsDirty() && Document.GetUndoStack().empty());
+	// A read-only document can always be read again: what made it read-only may have gone since (a check-out the VCS
+	// refused: the lock released, the server back), and Revert asks again (the next edit checks out anew).
+	ImGui::BeginDisabled(!Document.IsDirty() && Document.GetUndoStack().empty() && !Document.IsReadOnly());
 	if (ImGui::Button("Revert"))
 	{
 		Documents.RequestRevert(id);
+	}
+	if (Document.IsReadOnly() && ImGui::IsItemHovered())
+	{
+		ImGui::SetTooltip("Read the file again, and ask again whether it can be written");
 	}
 	ImGui::EndDisabled();
 	ImGui::SameLine();

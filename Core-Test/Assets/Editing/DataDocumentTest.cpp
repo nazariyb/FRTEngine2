@@ -638,6 +638,13 @@ TEST(DataDocumentTest, ARefusedCheckOutLeavesTheDocumentReadOnlyNamingTheOwner)
 	EXPECT_EQ(Emitted(*document), before);
 	EXPECT_FALSE(document->Save(&error));
 	EXPECT_EQ(fixture.Tree.Read(ItemPath), FString(ItemText));
+
+	// The lock released: Revert reads the file again and asks again, so the next edit checks it out.
+	fixture.Tree.Vcs.Refuse("CheckOut", EVcsError::None);
+	ASSERT_TRUE(document->Revert(&error)) << error.CStr();
+	EXPECT_FALSE(document->IsReadOnly()) << document->GetReadOnlyReason().CStr();
+	ASSERT_TRUE(document->Execute(SAssetCommand { document->GetId(), Edit(reflect::EReflectedEditOp::Set, "Count", "11") }, &error)) << error.CStr();
+	EXPECT_TRUE(document->IsDirty());
 }
 
 TEST(DataDocumentTest, AReadOnlyRunCannotEditOrWriteAndANewerBuildsDocumentOpensReadOnly)

@@ -178,8 +178,10 @@ public:
 	 * journalled step. OutResult: the writer's result when it ran.
 	 */
 	bool Save (FString* OutError = nullptr, bool* bOutBusy = nullptr, SAssetCommandResult* OutResult = nullptr);
-	// Reads the file again (a document whose file changed, or edits to drop); both stacks are emptied. False, with OutError
-	// and the document as it was, when the file cannot be read or parsed.
+	// Reads the file again (a document whose file changed, or edits to drop); both stacks are emptied. It also asks again
+	// whether the document may be written: read-only from a refused check-out ends (the next edit asks the VCS again), while
+	// what the file (TYPE005, a failed upgrade) or the process (GetWriteAccess) says stays. False, with OutError and the
+	// document as it was, when the file cannot be read or parsed.
 	bool Revert (FString* OutError = nullptr);
 
 	// The last thing Save, Revert or a queued command said about this document (the inspector's status line).
