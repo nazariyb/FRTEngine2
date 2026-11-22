@@ -120,12 +120,14 @@ std::vector<std::vector<FString>> GetRequiredRuns (FStringView Pattern)
 	return alternatives;
 }
 
-// One setting value: Field indexes its table's Fields; Text is the normalised rule-file text.
+// One setting value: Field indexes its table's Fields; Text is the normalised rule-file text. bThroughRedirect: the file
+// named an enum entry by a former name (MatchEnumSetting), and Text is the entry's name.
 struct SSettingDef
 {
 	uint16 Field = 0u;
 	FString Text;
 	uint32 Line = 0u;
+	bool bThroughRedirect = false;
 };
 
 // A `Targets:` block of a rule: a platform ("Win64") or a full target ("Win64-Headless").
@@ -669,6 +671,12 @@ private:
 			normalised += entry.Text;
 			normalised += '\x1E';
 		}
+		if (bSettingsThroughRedirect)
+		{
+			// The entries write an enum entry's name where the file says a former name, but the files it resolves are
+			// redirected (SEffectiveFileSettings::bSettingsThroughRedirect): an edit between the two re-evaluates them.
+			normalised += "\x1D" "former names";
+		}
 		uint64 rulesHash = hash::Xxh3_64(normalised.View());
 		if (rulesHash == 0u)
 		{
@@ -968,19 +976,23 @@ private:
 				continue;
 			}
 			const SSettingsField& desc = Table.Fields[static_cast<uint32>(field)];
-			std::optional<FString> value = ReadSettingValue(child.Value, desc);
+			bool bFormer = false;
+			std::optional<FString> value = ReadSettingValue(child.Value, desc, bFormer);
 			if (!value.has_value())
 			{
 				bOk = false;
 				continue;
 			}
-			Out.push_back({ static_cast<uint16>(field), std::move(*value), child.KeyLine });
+			Out.push_back({ static_cast<uint16>(field), std::move(*value), child.KeyLine, bFormer });
+			bSettingsThroughRedirect = bSettingsThroughRedirect || bFormer;
 		}
 		return bOk;
 	}
 
-	std::optional<FString> ReadSettingValue (HNode Node, const SSettingsField& Field)
+	// bFormer: an Enum's text was an entry's former name (the value is the entry's name).
+	std::optional<FString> ReadSettingValue (HNode Node, const SSettingsField& Field, bool& bFormer)
 	{
+		bFormer = false;
 		SDiagnostic error;
 		switch (Field.Kind)
 		{
@@ -991,7 +1003,6 @@ private:
 			{
 				return std::nullopt;
 			}
-			bool bFormer = false;
 			if (const std::optional<FStringView> entry = MatchEnumSetting(Field, *text, bFormer))
 			{
 				return FString(*entry);
@@ -1944,6 +1955,7 @@ private:
 	uint32 ErrorCount = 0u;
 	bool bMountLevel = false;
 	bool bEngineFile = false;
+	bool bSettingsThroughRedirect = false;   // a setting named an enum entry by a former name (ReadSettings)
 };
 }
 
@@ -2285,9 +2297,9 @@ SProvenance MakeSource (const CRuleFile& File, uint32 Line, int32 RuleIndex)
  * A meta's value for a settings field, normalised as a rule file's is (the parser's ReadSettingValue): an enum value in
  * its canonical spelling (an entry's former name as the entry's name, MatchEnumSetting), numbers through their parse, true
  * or false. nullopt when it is no value of the field - a rule file's would be RULE001; a meta's is left out (the rules'
- * value stands) for `validate` to report.
+ * value stands) for `validate` to report. *bOutFormer: the value came through a former name.
  */
-std::optional<FString> NormalizeMetaSetting (reflect::HDataNode Node, const SSettingsField& Field)
+std::optional<FString> NormalizeMetaSetting (reflect::HDataNode Node, const SSettingsField& Field, bool* bOutFormer = nullptr)
 {
 	switch (Field.Kind)
 	{
@@ -2296,6 +2308,10 @@ std::optional<FString> NormalizeMetaSetting (reflect::HDataNode Node, const SSet
 		const std::optional<FStringView> text = Node.AsText();
 		bool bFormer = false;
 		const std::optional<FStringView> entry = text.has_value() ? MatchEnumSetting(Field, *text, bFormer) : std::nullopt;
+		if (bOutFormer != nullptr)
+		{
+			*bOutFormer = entry.has_value() && bFormer;
+		}
 		return entry.has_value() ? std::optional<FString>(FString(*entry)) : std::nullopt;
 	}
 	case ETagType::Int64:
@@ -3279,16 +3295,18 @@ void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts&
 	const uint32 fieldCount = table != nullptr ? static_cast<uint32>(table->Fields.size()) : 0u;
 	Out.Settings.Table = table;
 	Out.Settings.Values.resize(fieldCount);
+	// Per field: set by a rule or the meta; and its value read through an enum entry's former name.
 	constexpr uint32 MaxInlineFields = 32u;
-	std::array<bool, MaxInlineFields> inlineFieldSet {};
+	std::array<bool, 2u * MaxInlineFields> inlineFieldSet {};
 	bool* fieldSetData = inlineFieldSet.data();
 	std::unique_ptr<bool[]> heapFields;
 	if (fieldCount > MaxInlineFields)
 	{
-		heapFields = std::make_unique<bool[]>(fieldCount);
+		heapFields = std::make_unique<bool[]>(2u * fieldCount);
 		fieldSetData = heapFields.get();
 	}
 	const std::span<bool> fieldSet(fieldSetData, fieldCount);
+	const std::span<bool> fieldRedirect(fieldSetData + fieldCount, fieldCount);
 	std::vector<SProvenance> fieldSources(bProvenance ? fieldCount : 0u);
 	bool bCookSet = false;
 	bool bChunkSet = false;
@@ -3431,6 +3449,7 @@ void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts&
 						continue;
 					}
 					fieldSet[field] = true;
+					fieldRedirect[field] = value->bThroughRedirect;
 					Out.Settings.Values[field].Field = static_cast<uint16>(field);
 					Out.Settings.Values[field].Text = value->Text;
 					if (bProvenance)
@@ -3497,13 +3516,15 @@ void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts&
 					{
 						continue;   // not a field of this importer's settings (`validate` reports it), or set by a more specific block
 					}
-					std::optional<FString> value = NormalizeMetaSetting(child.Value, table->Fields[static_cast<uint32>(field)]);
+					bool bFormer = false;
+					std::optional<FString> value = NormalizeMetaSetting(child.Value, table->Fields[static_cast<uint32>(field)], &bFormer);
 					if (!value.has_value())
 					{
 						continue;
 					}
 					setByMeta[static_cast<uint32>(field)] = true;
 					fieldSet[static_cast<uint32>(field)] = true;
+					fieldRedirect[static_cast<uint32>(field)] = bFormer;
 					Out.Settings.Values[static_cast<uint32>(field)].Field = static_cast<uint16>(field);
 					Out.Settings.Values[static_cast<uint32>(field)].Text = std::move(*value);
 					if (bProvenance)
@@ -3554,8 +3575,18 @@ void ResolveRules (const SScope& Scope, CFileMatcher& Matcher, const SFileFacts&
 			analyzeBytes += value.Text;
 			analyzeBytes += '\0';
 		}
+		Out.bSettingsThroughRedirect = Out.bSettingsThroughRedirect || (fieldSet[field] && fieldRedirect[field]);
 	}
 	Out.Settings.AnalyzeHash = bAnyRelevant ? hash::Xxh3_64(analyzeBytes.View()) : 0u;
+	if (Out.bSettingsThroughRedirect)
+	{
+		// A value read through an enum entry's former name makes the record LoadedThroughRedirect, which Analyze commits
+		// (AppendRecordUpsert): the stamp tells it from the same value under the entry's name, so an edit between the two
+		// analyzes the file again and the flag follows.
+		FString marked("FormerNames\x1F");
+		marked.AppendFormat("{:016x}", Out.Settings.AnalyzeHash);
+		Out.Settings.AnalyzeHash = hash::Xxh3_64(marked.View());
+	}
 	if (Facts.Meta != nullptr && !Facts.Meta->SubAssets.IsEmpty())
 	{
 		// SubAssets (Renamed, Remap, Overrides) is applied to Analyze's sub-entries (ApplySubAssetOverrides), so an edit
