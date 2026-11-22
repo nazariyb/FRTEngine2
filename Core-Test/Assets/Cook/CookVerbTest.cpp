@@ -6,7 +6,9 @@
 // chunk` checks each chunk of a chunk file against the cooked registry beside it; `dump cooked-registry` mounts the file
 // and says this executable would mount it. Six AssetTool launches, each scanning /Engine, and the cooks build the engine's
 // four fonts into their empty DDCs: 0.8 s in Development, 2.3 s in Debug (the Debug AssetTool), which is over the ~2 s rule
-// for that reason alone.
+// for that reason alone. The target is this configuration's own (an AssetTool of the same suffix cooks for it by default:
+// Win64-D3D12, or Win64-Headless under a *-Headless Core-Test), and the environment the runs need is put back and the
+// scratch directory removed however the test ends.
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -32,6 +34,43 @@ using namespace frt;
 using namespace frt::assets;
 
 
+namespace
+{
+// FRT_USER_DATA_DIR and FRT_DDC_DIR pointed into Dir for the AssetTool runs, and on any exit (a failed ASSERT returns early)
+// put back as they were, with Dir removed: nothing of this test reaches the tests after it.
+class CScopedCookVerbEnvironment
+{
+public:
+	explicit CScopedCookVerbEnvironment (std::filesystem::path InDir)
+		: Dir(std::move(InDir))
+		, PreviousUserData(platform::GetEnvironmentPath("FRT_USER_DATA_DIR"))
+		, PreviousDdc(platform::GetEnvironmentPath("FRT_DDC_DIR"))
+	{}
+
+	~CScopedCookVerbEnvironment ()
+	{
+		platform::SetEnvironmentPath("FRT_USER_DATA_DIR", PreviousUserData);
+		platform::SetEnvironmentPath("FRT_DDC_DIR", PreviousDdc);
+		std::error_code ec;
+		std::filesystem::remove_all(Dir, ec);
+	}
+
+	CScopedCookVerbEnvironment (const CScopedCookVerbEnvironment&) = delete;
+	CScopedCookVerbEnvironment& operator= (const CScopedCookVerbEnvironment&) = delete;
+
+	[[nodiscard]] bool Set (const std::filesystem::path& UserData, const std::filesystem::path& Ddc) const
+	{
+		return platform::SetEnvironmentPath("FRT_USER_DATA_DIR", UserData) && platform::SetEnvironmentPath("FRT_DDC_DIR", Ddc);
+	}
+
+private:
+	std::filesystem::path Dir;
+	std::filesystem::path PreviousUserData;
+	std::filesystem::path PreviousDdc;
+};
+}
+
+
 TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 {
 #if FRT_BUILD_RELEASE
@@ -49,6 +88,7 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 		/ FString::Format("FRT Кукінг AssetTool 烹饪 {}", platform::GetCurrentProcessId()).ToPath();
 	std::error_code ec;
 	std::filesystem::remove_all(dir, ec);
+	const CScopedCookVerbEnvironment environment(dir);
 	const std::filesystem::path project = dir / FStringView("Гра 游戏").ToPath();
 	ASSERT_TRUE(std::filesystem::create_directories(project / "Content" / "Bin", ec));
 	const std::filesystem::path projectFile = project / "CookVerb.frtproject";
@@ -62,10 +102,9 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 	FString metaText;
 	ASSERT_TRUE(EmitMeta(meta, metaText));
 	ASSERT_TRUE(platform::WriteFileText(project / "Content" / "Bin" / FStringView("Шрифт.bin.meta").ToPath(), metaText));
-	const std::filesystem::path previousUserData = platform::GetEnvironmentPath("FRT_USER_DATA_DIR");
-	const std::filesystem::path previousDdc = platform::GetEnvironmentPath("FRT_DDC_DIR");
-	ASSERT_TRUE(platform::SetEnvironmentPath("FRT_USER_DATA_DIR", dir / "UserData"));
-	ASSERT_TRUE(platform::SetEnvironmentPath("FRT_DDC_DIR", dir / FStringView("Кеш DDC").ToPath()));
+	ASSERT_TRUE(environment.Set(dir / "UserData", dir / FStringView("Кеш DDC").ToPath()));
+	const ETarget target = GetCurrentTarget();
+	const FStringView targetName = GetTargetDesc(target).Name;
 	const FString projectOption = "-Project=" + FString::FromPath(projectFile);
 	const auto run = [&] (std::vector<FString> Arguments)
 	{
@@ -75,8 +114,8 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 
 	const test::SProcessResult cook = run({ "cook", "--json" });
 	EXPECT_EQ(cook.ExitCode, 0) << cook.Output.CStr() << cook.Errors.CStr();
-	EXPECT_TRUE(cook.Output.Contains("\"kind\":\"cook\",\"target\":\"Win64-D3D12\",\"succeeded\":true")) << cook.Output.CStr();
-	const std::filesystem::path cooked = GetCookedDir(project, ETarget::Win64_D3D12);
+	EXPECT_TRUE(cook.Output.Contains(FString::Format("\"kind\":\"cook\",\"target\":\"{}\",\"succeeded\":true", targetName))) << cook.Output.CStr();
+	const std::filesystem::path cooked = GetCookedDir(project, target);
 	const std::optional<FString> sources = platform::ReadFileText(cooked / "Metadata" / CookedSourcesFileName.ToPath(), ETextFileEncoding::Raw);
 	ASSERT_TRUE(sources.has_value());
 	EXPECT_TRUE(sources->Contains("/Project/Bin/Шрифт.bin\n")) << sources->CStr();
@@ -93,7 +132,7 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 
 	const test::SProcessResult size = run({ "size", "--json", "--top=2" });
 	EXPECT_EQ(size.ExitCode, 0) << size.Output.CStr() << size.Errors.CStr();
-	EXPECT_TRUE(size.Output.Contains("\"kind\":\"cook\",\"target\":\"Win64-D3D12\",\"assets\":5")) << "the project's file and the engine's four fonts"
+	EXPECT_TRUE(size.Output.Contains(FString::Format("\"kind\":\"cook\",\"target\":\"{}\",\"assets\":5", targetName))) << "the project's file and the engine's four fonts"
 		<< size.Output.CStr();
 
 	const std::vector<FString> chunks = [&] ()
@@ -116,11 +155,7 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 
 	const test::SProcessResult dumpRegistry = run({ "dump", "cooked-registry", FString::FromPath(cooked / "Content" / CookedRegistryFileName.ToPath()) });
 	EXPECT_EQ(dumpRegistry.ExitCode, 0) << dumpRegistry.Output.CStr() << dumpRegistry.Errors.CStr();
-	EXPECT_TRUE(dumpRegistry.Output.Contains("cooked registry: format 1, target Win64-D3D12")) << dumpRegistry.Output.CStr();
+	EXPECT_TRUE(dumpRegistry.Output.Contains(FString::Format("cooked registry: format 1, target {}", targetName))) << dumpRegistry.Output.CStr();
 	EXPECT_TRUE(dumpRegistry.Output.Contains("this executable mounts it")) << dumpRegistry.Output.CStr();
-
-	platform::SetEnvironmentPath("FRT_USER_DATA_DIR", previousUserData);
-	platform::SetEnvironmentPath("FRT_DDC_DIR", previousDdc);
-	std::filesystem::remove_all(dir, ec);
 #endif
 }
