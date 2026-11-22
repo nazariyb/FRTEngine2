@@ -18,6 +18,7 @@
 //   worker-built payload (a cancel while its output waits, a completion dropped unrun) is destroyed with its type's Unload.
 // - Decisions 52 and 53: an id unknown while the scan runs stays Queued without LOAD001 and loads once the scan commits it;
 //   unknown after the scan it fails with LOAD001 once, and so does an unknown path-only constant (one slot per path); a
+//   record a wait commits does not mark the slot that wait loads from it as changed; a
 //   backend completing on its own thread wakes a wait at once; a wait
 //   nothing can end returns false with one "wait cannot progress" line; a callback's nested LoadNow publishes in the same
 //   GetChanges and its own callback runs a frame later.
@@ -956,6 +957,84 @@ TEST(StreamableScan, ALoadNowDrivesTheCatalogsCommitsUntilItsOwnRecordArrives)
 	EXPECT_EQ(world.TextOf(slot), "font");
 	EXPECT_FALSE(world.Catalog.IsInitialScanComplete()) << "the scan is still running: only the record was waited for";
 	EXPECT_GE(waitTicks, 3u);
+}
+
+// Decision 52's commits inside a wait are drained in that wait: the record a wait commits for the request it waits for does
+// not mark the slot that wait then loads as changed - released, it stays Cached; held and Failed, asking again stays
+// silent - while a slot that predates such a commit still takes its change at the next Pump (Cached: freed, then loaded
+// anew).
+TEST(StreamableScan, ARecordCommittedInsideAWaitDoesNotMarkWhatThatWaitLoadedAsChanged)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 font = TestId(1u);
+	const SAssetId64 broken = TestId(2u);
+	const SAssetId64 earlier = TestId(3u);
+	const SAssetId64 extra = TestId(4u);
+	world.AddAsset(earlier, test::STestAssetTypes::BlobIndex, { "earlier v1" });
+	world.AddAsset(extra, test::STestAssetTypes::BlobIndex, { "extra" });
+	{
+		CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&earlier, 1u));
+		ASSERT_TRUE(first.WaitUntilComplete(10.0));
+	}
+	world.Pump();
+	const HAsset earlierSlot = world.Table.Find(earlier);
+	ASSERT_EQ(world.StateOf(earlierSlot), EAssetState::Cached);
+
+	// What the "registry" commits at the next Wait tick, each with the change note a commit makes.
+	world.Catalog.SetInitialScanComplete(false);
+	std::vector<std::function<void ()>> commits;
+	world.Catalog.OnTick = [&] (EPumpScope Scope)
+	{
+		if (Scope == EPumpScope::Wait && !commits.empty())
+		{
+			std::vector<std::function<void ()>> now;
+			now.swap(commits);
+			for (const std::function<void ()>& commit : now)
+			{
+				commit();
+			}
+		}
+	};
+	test::CLogCapture capture;
+	commits.push_back([&] { world.AddAsset(font, test::STestAssetTypes::BlobIndex, { "font" }); world.Catalog.MarkChanged(font); });
+	{
+		CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&font, 1u), ELoadPriority::High);
+		ASSERT_TRUE(load.WaitUntilComplete(10.0));
+	}
+	const HAsset fontSlot = world.Table.Find(font);
+	world.Pump();
+	EXPECT_TRUE(world.Table.IsLive(fontSlot));
+	EXPECT_EQ(world.StateOf(fontSlot), EAssetState::Cached) << "loaded from the committed record: not changed since";
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Unloaded), 0u);
+
+	commits.push_back([&] { world.AddAsset(broken, test::STestAssetTypes::BlobIndex, { "fail-decode" }); world.Catalog.MarkChanged(broken); });
+	CStreamableHandle held = world.Get().Request(std::span<const SAssetId64>(&broken, 1u), ELoadPriority::High);
+	ASSERT_TRUE(held.WaitUntilComplete(10.0));
+	EXPECT_TRUE(held.HasFailures());
+	world.Pump();
+	const uint32 decodes = world.Types.Blob.Decodes;
+	CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&broken, 1u));
+	ASSERT_TRUE(again.WaitUntilComplete(10.0));
+	EXPECT_TRUE(again.HasFailures());
+	EXPECT_EQ(world.Types.Blob.Decodes, decodes) << "not retried: its asset did not change after it loaded";
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+
+	commits.push_back([&]
+	{
+		world.SetChunks(earlier, { "earlier v2" });
+		world.Republish(earlier);
+		world.Catalog.MarkChanged(earlier);
+	});
+	{
+		CStreamableHandle other = world.Get().Request(std::span<const SAssetId64>(&extra, 1u), ELoadPriority::High);
+		ASSERT_TRUE(other.WaitUntilComplete(10.0));
+	}
+	EXPECT_TRUE(commits.empty()) << "committed inside that wait";
+	world.Pump();
+	EXPECT_FALSE(world.Table.IsLive(earlierSlot)) << "it predates the commit: changed, and freed as an unheld Cached slot";
+	CStreamableHandle reloaded = world.Get().Request(std::span<const SAssetId64>(&earlier, 1u));
+	ASSERT_TRUE(reloaded.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.TextOf(reloaded.GetSlot()), "earlier v2");
 }
 
 // Decision 53's wake: a group the backend reports on another thread, 50 ms after its read was issued, wakes the waiting

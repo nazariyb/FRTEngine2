@@ -225,6 +225,15 @@ struct SManagerLink
 	std::atomic<uint32> DecodesInFlight { 0u };
 };
 
+// A change a wait's registry commit or build reported (decision 52), for a slot that existed then: applied at the next full
+// Pump while the slot is still on the load the change found (LoadEpoch).
+struct SDeferredChange
+{
+	SAssetId64 Id;
+	HAsset Slot;
+	uint32 LoadEpoch = 0u;
+};
+
 // A loading phase (§8.11).
 struct SLoadingPhase
 {
@@ -291,6 +300,7 @@ struct CStreamableManager::SImpl
 	std::vector<SDecodeDone> DecodeDone;
 	std::vector<SStreamableChange> Pending;
 	std::vector<SStreamableChange> Published;
+	std::vector<SDeferredChange> WaitChanges;
 	std::vector<IResidencyPool*> Pools;
 	TUniqueFunction<void ()> DirtyDocumentsHook;
 	std::unordered_set<FString> SyncLoadLocations;   // "file:line" logged once
@@ -372,6 +382,10 @@ struct CStreamableManager::SImpl
 	void ReviveCachedWithRefs ();
 	void DrainChangedFeeds ();
 	void OnAssetChanged (SAssetId64 Id);
+	// A wait's commits: the change feeds drained right after the wait's ticks, before that round resolves or loads anything,
+	// kept only for slots that existed (DeferWaitChanges), applied by the next full Pump (ApplyWaitChanges, step 2).
+	void DeferWaitChanges ();
+	void ApplyWaitChanges ();
 
 	uint32 WaitRound (EPumpScope Scope);
 	[[nodiscard]] bool CanProgress () const;

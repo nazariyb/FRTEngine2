@@ -1526,6 +1526,41 @@ void CStreamableManager::SImpl::DrainChangedFeeds ()
 	}
 }
 
+void CStreamableManager::SImpl::DeferWaitChanges ()
+{
+	// Decision 52: a wait commits registry deltas (and the provider builds) so a LoadNow finds its own record. A slot made
+	// after such a commit - the very slot that wait then loads - reads the new record, so the change is not its; and a load
+	// still Queued has not asked for its data yet. Only a slot further on keeps the change, for the next full Pump: a wait
+	// frees nothing (§8.11).
+	const auto defer = [this] (SAssetId64 Id)
+	{
+		const HAsset slot = Table.Find(Id);
+		if (Table.IsLive(slot) && Table.GetState(slot) != EAssetState::Queued)
+		{
+			WaitChanges.push_back(SDeferredChange { Id, slot, Table.GetLoadEpoch(slot) });
+		}
+	};
+	Catalog.DrainChanged(defer);
+	if (Provider != nullptr)
+	{
+		Provider->DrainChanged(defer);
+	}
+}
+
+void CStreamableManager::SImpl::ApplyWaitChanges ()
+{
+	std::vector<SDeferredChange> changes;
+	changes.swap(WaitChanges);
+	for (const SDeferredChange& change : changes)
+	{
+		// Still the slot the change found, on the same load: a load started since read the new data.
+		if (Table.IsLive(change.Slot) && Table.GetLoadEpoch(change.Slot) == change.LoadEpoch && Table.Find(change.Id) == change.Slot)
+		{
+			OnAssetChanged(change.Id);
+		}
+	}
+}
+
 void CStreamableManager::SImpl::OnAssetChanged (SAssetId64 Id)
 {
 	const HAsset slot = Table.Find(Id);
@@ -1580,6 +1615,7 @@ uint32 CStreamableManager::SImpl::WaitRound (EPumpScope Scope)
 		Provider->Tick(Scope);
 	}
 	--NoWaitDepth;
+	DeferWaitChanges();
 	progressed += ResolvePendingRequests();
 	progressed += AdvanceLoads();
 	progressed += DrainIo();
@@ -1771,8 +1807,8 @@ void CStreamableManager::SImpl::Pump (const SPumpParams& Params)
 	Table.DrainZeroQueue([this] (HAsset Slot) { OnZero(Slot); });
 	ReviveCachedWithRefs();
 
-	// 2. Registry commits and the provider's tick (whole deltas, decision 52), then the change feeds and the ids the
-	// scan has committed since.
+	// 2. Registry commits and the provider's tick (whole deltas, decision 52), then the change feeds (the changes earlier
+	// waits kept first) and the ids the scan has committed since.
 	(void)Pool.PumpCompletions();
 	++NoWaitDepth;
 	Catalog.Tick(EPumpScope::Frame);
@@ -1781,6 +1817,7 @@ void CStreamableManager::SImpl::Pump (const SPumpParams& Params)
 		Provider->Tick(EPumpScope::Frame);
 	}
 	--NoWaitDepth;
+	ApplyWaitChanges();
 	DrainChangedFeeds();
 	(void)ResolvePendingRequests();
 
