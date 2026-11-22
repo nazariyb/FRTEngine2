@@ -22,11 +22,22 @@
 // only. The zero queue is an intrusive Treiber stack through the QueueNext column: producers on any thread push with a
 // CAS on ZeroHead, and the main thread takes the whole stack at once with an exchange, so pushes never allocate and the
 // ABA case of a stack is harmless (a pusher writes only its own node's link, and the consumer never pops one node).
+//
+// The zero state column (SlotTable.h names the four values) keeps one rule: an index is in the stack exactly while its
+// state is Queued or Stale. Releasers on any thread only ever move Armed to Queued; every other move is the main
+// thread's (ArmZero, SettleZero, the drain), so a main-thread transition out of Queued or Stale never races a releaser,
+// and one out of Armed is a compare-exchange that a racing releaser's push makes fail and retry.
 namespace frt::assets
 {
 namespace
 {
 constexpr uint32 ZeroQueueEmpty = 0xFFFFFFFFu;
+
+// The zero state column. 0 is Settled, so a slot of a freshly committed step (pages read as zero) has nothing to report.
+constexpr uint8 ZeroSettled = 0u;
+constexpr uint8 ZeroArmed = 1u;
+constexpr uint8 ZeroQueued = 2u;
+constexpr uint8 ZeroStale = 3u;
 
 // Flags column.
 constexpr uint8 FlagAllocated = 1u << 0u;
@@ -247,7 +258,7 @@ enum EColumn : uint32
 	ColumnContentVersion,
 	ColumnPayload,
 	ColumnId,
-	ColumnQueued,
+	ColumnZeroState,
 	ColumnQueueNext,
 	ColumnFlags,
 	ColumnCold,
@@ -446,6 +457,9 @@ struct CSlotTable::SImpl
 	TListPool<reflect::TypeId> Closures;
 	std::vector<uint32> DrainScratch;
 
+	std::atomic<FZeroReleaseHook> ZeroReleaseHook { nullptr };   // SetZeroReleaseHookForTest
+	std::atomic<void*> ZeroReleaseContext { nullptr };
+
 	// Frees what a slot's cold record owns and resets the fields FreeSlot resets for every slot.
 	void ResetColdLoad (SSlotCold& Record)
 	{
@@ -511,7 +525,7 @@ CSlotTable::CSlotTable (uint32 InCapacity)
 		{ sizeof(std::atomic<uint32>), &ConstructElements<std::atomic<uint32>> },        // ContentVersion
 		{ sizeof(std::atomic<const void*>), &ConstructElements<std::atomic<const void*>> },   // Payload
 		{ sizeof(std::atomic<uint64>), &ConstructElements<std::atomic<uint64>> },        // Id
-		{ sizeof(std::atomic<uint8>), &ConstructElements<std::atomic<uint8>> },          // Queued
+		{ sizeof(std::atomic<uint8>), &ConstructElements<std::atomic<uint8>> },          // ZeroState
 		{ sizeof(std::atomic<uint32>), &ConstructElements<std::atomic<uint32>> },        // QueueNext
 		{ sizeof(uint8), &ConstructElements<uint8> },                                     // Flags
 		{ sizeof(SSlotCold), &ConstructElements<SSlotCold> },                             // Cold
@@ -552,7 +566,7 @@ CSlotTable::CSlotTable (uint32 InCapacity)
 	ContentVersions = reinterpret_cast<std::atomic<uint32>*>(Impl->Columns[ColumnContentVersion].Base);
 	Payloads = reinterpret_cast<std::atomic<const void*>*>(Impl->Columns[ColumnPayload].Base);
 	Ids = reinterpret_cast<std::atomic<uint64>*>(Impl->Columns[ColumnId].Base);
-	Queued = reinterpret_cast<std::atomic<uint8>*>(Impl->Columns[ColumnQueued].Base);
+	ZeroStates = reinterpret_cast<std::atomic<uint8>*>(Impl->Columns[ColumnZeroState].Base);
 	QueueNext = reinterpret_cast<std::atomic<uint32>*>(Impl->Columns[ColumnQueueNext].Base);
 	Flags = reinterpret_cast<uint8*>(Impl->Columns[ColumnFlags].Base);
 	Impl->Cold = reinterpret_cast<SSlotCold*>(Impl->Columns[ColumnCold].Base);
@@ -606,7 +620,7 @@ uint32 CSlotTable::ShutDown ()
 		ContentVersions[i].store(0u, std::memory_order_relaxed);
 		Payloads[i].store(nullptr, std::memory_order_relaxed);
 		Ids[i].store(0u, std::memory_order_relaxed);
-		Queued[i].store(0u, std::memory_order_relaxed);
+		ZeroStates[i].store(ZeroSettled, std::memory_order_relaxed);   // the stack is emptied below
 		Flags[i] = 0u;
 		Impl->Cold[i] = SSlotCold {};
 	}
@@ -661,7 +675,9 @@ void CSlotTable::InitSlot (uint32 Index, uint32 Generation, const SSlotInit& Ini
 	Payloads[Index].store(Init.Payload, std::memory_order_release);
 	Ids[Index].store(Init.Id64.Value, std::memory_order_relaxed);
 	Flags[Index] = static_cast<uint8>(FlagAllocated | (bCooked ? FlagCooked : 0u));
-	// Queued is left alone: an entry for an earlier occupant may still be in the queue, and the drain clears it.
+	// A new occupant has nothing to report; an entry an earlier occupant left in the queue stays there as Stale, and the
+	// drain retires it.
+	SettleZero(Index);
 	SSlotCold& cold = Impl->Cold[Index];
 	cold = SSlotCold {};
 	cold.Id = Init.Id;
@@ -753,6 +769,9 @@ void CSlotTable::FreeSlot (HAsset Slot)
 	ContentVersions[index].store(0u, std::memory_order_relaxed);
 	Flags[index] = static_cast<uint8>(Flags[index] & ~FlagWrongTypeReported);
 	Generations[index].store(NextGeneration(Slot.Generation), std::memory_order_release);
+	// Freed at zero, perhaps before the drain reported it: nothing is reported for it now, and a releaser that saw its
+	// zero but has not pushed yet finds the slot settled.
+	SettleZero(index);
 	if ((Flags[index] & FlagCooked) != 0u)
 	{
 		return;   // recycled in place: same index, id still mapped, a new generation
@@ -858,6 +877,12 @@ uint32 CSlotTable::AddRef (HAsset Slot, ESlotCount Count) noexcept
 	// Raising a count from zero races with the drain and with eviction, which run on the main thread only (§8.3).
 	frt_assert(previous != 0u || IsMainThread());
 	frt_assert(previous != 0xFFFFFFFFu);
+	if (previous == 0u)
+	{
+		// Before any other thread can hold this count (it gets one only after this returns), so the next drop of all three
+		// to zero pushes.
+		ArmZero(Slot.Index);
+	}
 	return previous + 1u;
 }
 
@@ -879,13 +904,21 @@ uint32 CSlotTable::ReleaseRef (HAsset Slot, ESlotCount Count) noexcept
 	if (previous == 1u)
 	{
 		// The other two, seq_cst after the decrement: of two releasers that each drop a different count to zero, at least
-		// one sees the other's zero (the store-buffering case), and the Queued exchange lets only one of them push.
+		// one sees the other's zero (the store-buffering case), and the Armed -> Queued exchange lets only one of them
+		// push - and none once the drain has reported this zero (Settled) or holds an entry for it (Queued).
 		const uint32 kind = static_cast<uint32>(Count);
 		if (Counts[(kind + 1u) % SlotCountKinds][index].load(std::memory_order_seq_cst) == 0u
-			&& Counts[(kind + 2u) % SlotCountKinds][index].load(std::memory_order_seq_cst) == 0u
-			&& Queued[index].exchange(1u, std::memory_order_seq_cst) == 0u)
+			&& Counts[(kind + 2u) % SlotCountKinds][index].load(std::memory_order_seq_cst) == 0u)
 		{
-			PushZero(index);
+			if (const FZeroReleaseHook hook = Impl->ZeroReleaseHook.load(std::memory_order_acquire))
+			{
+				hook(Impl->ZeroReleaseContext.load(std::memory_order_relaxed), Slot);
+			}
+			uint8 armed = ZeroArmed;
+			if (ZeroStates[index].compare_exchange_strong(armed, ZeroQueued, std::memory_order_seq_cst))
+			{
+				PushZero(index);
+			}
 		}
 	}
 	return previous - 1u;
@@ -905,6 +938,43 @@ void CSlotTable::PushZero (uint32 Index) noexcept
 	}
 	while (!ZeroHead.compare_exchange_weak(head, Index, std::memory_order_release, std::memory_order_relaxed));
 	ZeroPushes.fetch_add(1u, std::memory_order_relaxed);
+}
+
+void CSlotTable::ArmZero (uint32 Index) noexcept
+{
+	// Settled and Stale only change on the main thread, so a failed exchange means the state was Armed or Queued, which
+	// a raise leaves as it is.
+	uint8 settled = ZeroSettled;
+	if (!ZeroStates[Index].compare_exchange_strong(settled, ZeroArmed, std::memory_order_seq_cst) && settled == ZeroStale)
+	{
+		ZeroStates[Index].store(ZeroQueued, std::memory_order_seq_cst);   // the entry in the queue is this occupant's now
+	}
+}
+
+void CSlotTable::SettleZero (uint32 Index) noexcept
+{
+	uint8 state = ZeroStates[Index].load(std::memory_order_seq_cst);
+	for (;;)
+	{
+		const uint8 settled = state == ZeroQueued || state == ZeroStale ? ZeroStale : ZeroSettled;
+		// Fails only when a releaser moved Armed to Queued meanwhile (and pushed): then the entry becomes Stale.
+		if (state == settled || ZeroStates[Index].compare_exchange_weak(state, settled, std::memory_order_seq_cst))
+		{
+			return;
+		}
+	}
+}
+
+bool CSlotTable::AreCountsZero (uint32 Index) const noexcept
+{
+	return Counts[0][Index].load(std::memory_order_seq_cst) == 0u && Counts[1][Index].load(std::memory_order_seq_cst) == 0u
+		&& Counts[2][Index].load(std::memory_order_seq_cst) == 0u;
+}
+
+void CSlotTable::SetZeroReleaseHookForTest (FZeroReleaseHook Hook, void* Context) noexcept
+{
+	Impl->ZeroReleaseContext.store(Context, std::memory_order_relaxed);
+	Impl->ZeroReleaseHook.store(Hook, std::memory_order_release);
 }
 
 uint32 CSlotTable::DrainZeroQueue (TFunctionRef<void (HAsset)> Visit)
@@ -930,18 +1000,39 @@ uint32 CSlotTable::DrainZeroQueue (TFunctionRef<void (HAsset)> Visit)
 		std::sort(batch.begin(), batch.end());
 		for (const uint32 index : batch)
 		{
-			// Cleared before the re-check: a releaser that drops a count to zero after this sees the flag clear and pushes
-			// again, and one that dropped it before is seen by the loads below.
-			Queued[index].store(0u, std::memory_order_seq_cst);
-			if (!IsStarted() || index >= HighWater.load() || (Flags[index] & FlagAllocated) == 0u)
+			// Each index is in the batch once, Queued or Stale; only this thread moves it out of either.
+			const uint8 state = ZeroStates[index].load(std::memory_order_seq_cst);
+			if (state != ZeroQueued)
 			{
-				continue;
+				if (state == ZeroStale)
+				{
+					ZeroStates[index].store(ZeroSettled, std::memory_order_seq_cst);   // an earlier occupant's entry
+				}
+				continue;   // anything else: a push that raced a ShutDown, not this table's entry any more
 			}
-			if (Counts[0][index].load(std::memory_order_seq_cst) == 0u && Counts[1][index].load(std::memory_order_seq_cst) == 0u
-				&& Counts[2][index].load(std::memory_order_seq_cst) == 0u)
+			const bool bAllocated = IsStarted() && index < HighWater.load() && (Flags[index] & FlagAllocated) != 0u;
+			frt_assert(bAllocated);   // FreeSlot turns Queued into Stale
+			if (bAllocated && AreCountsZero(index))
 			{
+				// The zero it was pushed for, still holding: reported once, and a releaser still on its way to push the
+				// same zero finds Settled.
+				ZeroStates[index].store(ZeroSettled, std::memory_order_seq_cst);
 				++visited;
 				Visit(HAsset { index, Generations[index].load(std::memory_order_relaxed) });
+				continue;
+			}
+			// Raised again since the push. Armed before the re-check: a releaser that drops the last count after this
+			// pushes again, and one that dropped it before (seeing Queued, so not pushing) is seen by the loads below.
+			ZeroStates[index].store(bAllocated ? ZeroArmed : ZeroSettled, std::memory_order_seq_cst);
+			if (bAllocated && AreCountsZero(index))
+			{
+				uint8 armed = ZeroArmed;
+				if (ZeroStates[index].compare_exchange_strong(armed, ZeroSettled, std::memory_order_seq_cst))
+				{
+					++visited;
+					Visit(HAsset { index, Generations[index].load(std::memory_order_relaxed) });
+				}
+				// Otherwise a releaser pushed it again; that entry is in the next batch.
 			}
 		}
 	}

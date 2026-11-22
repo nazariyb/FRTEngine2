@@ -1,8 +1,10 @@
 // The slot table and the exported slot functions (AssetManager-Design §8.2, §8.3, §8.7, §8.9; M6 decisions 2, 21, 50,
 // 51; piece B6). Invariants: a slot is never freed while any of its three counts is held, and every slot whose counts
 // all reach zero is pushed to the zero queue exactly once, however many threads release at once (TAssetPtr copies and
-// drops from one or more on 16 threads; two counts dropped to zero by two threads at the same moment); the drain reports
-// what holds when it looks, not what held at the push; a stale HAsset (its slot freed and reused) resolves invalid and
+// drops from one or more on 16 threads; two counts dropped to zero by two threads at the same moment); each drop to zero
+// is reported once, even when a releaser that saw it reaches its push only after the drain reported it; the drain
+// reports what holds when it looks, not what held at the push, and never reports a slot for an entry its index's earlier
+// occupant left; a stale HAsset (its slot freed and reused) resolves invalid and
 // changes nothing; columns commit in 64 KiB steps as slots are first used, and a full table refuses the next slot; the
 // id map answers as std::unordered_map does over a million random operations; ids are found by state (FindResident:
 // Ready or Cached, FindLoaded: Failed too); cooked slots are their record index and recycle in place; the cold columns
@@ -18,9 +20,11 @@
 #include <algorithm>
 #include <atomic>
 #include <barrier>
+#include <chrono>
 #include <filesystem>
 #include <latch>
 #include <random>
+#include <semaphore>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -333,7 +337,7 @@ TEST(SlotTable, SixteenThreadsCopyingAndDroppingRefsNeverFreeAHeldSlotAndPushEac
 
 // The store-buffering case on its own: one thread drops the last public ref while another drops the last load pin, at
 // the same moment, FixtureSize(5000) times. Each time at least one of them sees the other's zero (the seq_cst
-// decrement-then-load), and the Queued exchange lets only one push: exactly one push and one report per slot.
+// decrement-then-load), and the Armed -> Queued exchange lets only one push: exactly one push and one report per slot.
 TEST(SlotTable, TwoThreadsDroppingTwoCountsToZeroAtOncePushTheSlotExactlyOnce)
 {
 	const uint32 rounds = assets::bench::FixtureSize(5000u);
@@ -384,9 +388,66 @@ TEST(SlotTable, TwoThreadsDroppingTwoCountsToZeroAtOncePushTheSlotExactlyOnce)
 	EXPECT_EQ(wrongPushes, 0u) << "of " << rounds << " rounds";
 }
 
+// The window between a releaser's look at the counts and its push, held open with the release hook: the slot is already
+// queued for an earlier drop (raised again before the drain looked); a thread drops its last count, sees all three at
+// zero and is held before its push while the main thread drains and reports that zero, keeping the slot allocated (as a
+// soft-cached asset stays). Let go, the releaser must find the zero reported: no second push, and no second report
+// however often the main thread drains; the slot's next drop is reported again. The waits are bounded (10 s each), so a
+// releaser that never reaches the hook fails the test instead of hanging it.
+TEST(SlotTable, AReleaserThatReachesItsPushAfterTheDrainReportedItsZeroPushesNothing)
+{
+	CSlotTableFixture fixture;
+	CSlotTable& table = fixture.Table;
+	const HAsset slot = fixture.Create(1u, fixture.Item);
+	table.AddRef(slot, ESlotCount::Public);
+	table.ReleaseRef(slot, ESlotCount::Public);    // pushed
+	table.AddRef(slot, ESlotCount::InFlight);       // raised again before the drain looked
+	const uint64 pushes = table.GetZeroQueuePushCount();
+
+	struct SGate
+	{
+		std::binary_semaphore Held { 0 };
+		std::binary_semaphore Drained { 0 };
+		std::atomic<uint32> Calls { 0u };
+		std::atomic<bool> bDrainedInTime { false };
+	} gate;
+	table.SetZeroReleaseHookForTest([] (void* Context, HAsset)
+	{
+		SGate& held = *static_cast<SGate*>(Context);
+		held.Calls.fetch_add(1u);
+		held.Held.release();
+		held.bDrainedInTime.store(held.Drained.try_acquire_for(std::chrono::seconds(10)));
+	}, &gate);
+	std::thread releaser([&table, slot] () { table.ReleaseRef(slot, ESlotCount::InFlight); });
+	const bool bHeld = gate.Held.try_acquire_for(std::chrono::seconds(10));
+	uint32 reports = 0u;
+	const auto count = [&] (HAsset Zero) { reports += Zero == slot ? 1u : 100u; };
+	const uint32 reportedWhileHeld = table.DrainZeroQueue(count);   // the earlier entry, and the counts all zero now
+	gate.Drained.release();
+	releaser.join();
+	table.SetZeroReleaseHookForTest(nullptr, nullptr);
+	table.DrainZeroQueue(count);
+	table.DrainZeroQueue(count);
+
+	EXPECT_TRUE(bHeld) << "the releaser never saw the zero";
+	EXPECT_EQ(gate.Calls.load(), 1u);
+	EXPECT_TRUE(gate.bDrainedInTime.load());
+	EXPECT_EQ(reportedWhileHeld, 1u);
+	EXPECT_EQ(reports, 1u) << "one drop to zero, one report";
+	EXPECT_EQ(table.GetZeroQueuePushCount(), pushes) << "its zero was queued already, then reported: nothing to push";
+	EXPECT_TRUE(table.IsLive(slot));
+
+	table.AddRef(slot, ESlotCount::Public);
+	table.ReleaseRef(slot, ESlotCount::Public);
+	EXPECT_EQ(table.GetZeroQueuePushCount(), pushes + 1u);
+	EXPECT_EQ(table.DrainZeroQueue(count), 1u) << "the next drop is reported";
+	EXPECT_EQ(reports, 2u);
+}
+
 // The drain reports what holds when it looks: a slot raised again before the drain is not reported, and its second drop
 // to zero pushes nothing more (its entry is still queued) but is reported then; a slot freed while queued is skipped;
-// and an entry of a freed slot reports the slot's next occupant only if that one is at zero too.
+// an entry a freed slot left reports nothing for the index's next occupant, whose counts were never raised, and once
+// that occupant is raised and dropped it is its own drop that is reported.
 TEST(SlotTable, TheDrainReportsOnlySlotsThatAreAllocatedAndAtZeroWhenItLooks)
 {
 	CSlotTableFixture fixture;
@@ -432,6 +493,23 @@ TEST(SlotTable, TheDrainReportsOnlySlotsThatAreAllocatedAndAtZeroWhenItLooks)
 	table.ReleaseRef(occupant, ESlotCount::Public);
 	EXPECT_EQ(table.DrainZeroQueue(collect), 1u) << "its own zero is pushed and reported: the old entry was cleared";
 	EXPECT_EQ(reported.back(), occupant);
+
+	const HAsset leftBehind = fixture.Create(5u, fixture.Item);
+	table.AddRef(leftBehind, ESlotCount::InFlight);
+	table.ReleaseRef(leftBehind, ESlotCount::InFlight);
+	table.FreeSlot(leftBehind);
+	const HAsset fresh = fixture.Create(6u, fixture.Item);
+	ASSERT_EQ(fresh.Index, leftBehind.Index);
+	const uint64 pushesBeforeFresh = table.GetZeroQueuePushCount();
+	reported.clear();
+	EXPECT_EQ(table.DrainZeroQueue(collect), 0u) << "a slot whose counts were never raised dropped to no zero";
+	table.AddRef(fresh, ESlotCount::Private);
+	table.ReleaseRef(fresh, ESlotCount::Private);
+	EXPECT_EQ(table.GetZeroQueuePushCount(), pushesBeforeFresh + 1u) << "the old entry was retired: its own drop pushes";
+	EXPECT_EQ(table.DrainZeroQueue(collect), 1u);
+	ASSERT_EQ(reported.size(), 1u);
+	EXPECT_EQ(reported[0], fresh);
+	EXPECT_EQ(table.DrainZeroQueue(collect), 0u) << "a slot left allocated at zero is not reported again";
 }
 
 // A stale handle - its slot freed and the index handed to a new occupant (most recently freed first) - resolves invalid
