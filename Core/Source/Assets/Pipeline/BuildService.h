@@ -66,8 +66,9 @@ class CWorkerPool;
  * builds a step twice with the DDC bypassed. A difference is BUILD002: logged as an error line naming the step, counted,
  * and for a check the step's result.
  *
- * Quiesce (decision 6): gates new steps, cancels queued ones, lets running ones finish and commits them, then compacts
- * and closes BuildState.log and BuildJournal.log; after it nothing is appended, whatever finishes.
+ * Quiesce (decision 6): gates new steps (an Ensure that needs one answers Failed, RunTransient starts none), cancels queued
+ * ones, lets running ones finish and commits them, then compacts and closes BuildState.log and BuildJournal.log; after it
+ * nothing is appended, whatever finishes.
  *
  * Threads: every member function on the pool's owner thread (the main thread), which is also where the scheduler commits.
  * The registry, the DDC, the chunk source, the dispatcher and the pool outlive the service. Not a module-release listener

@@ -959,8 +959,12 @@ TEST_F(BuildServiceTest, AfterQuiesceNothingIsAppendedAndTheBarrierAndTheDestruc
 	EXPECT_EQ(service.Ensure(a, EBuildPriority::Escalated), EEnsureResult::Ready) << "what is current is still published";
 	reflect::CDataTree edit;
 	ASSERT_TRUE(reflect::ParseYaml("Value: 1\n", edit));
+	const SBuildServiceCounters beforeEdit = service.GetCounters();
 	service.RunTransient(a, edit, 1u);
+	EXPECT_TRUE(service.IsIdle()) << "an unsaved edit starts no step after Quiesce either";
 	(void)service.PumpUntil([&service] { return service.IsIdle(); }, 10.0);
+	EXPECT_EQ(service.GetCounters().Builds, beforeEdit.Builds);
+	EXPECT_EQ(service.GetCounters().TransientBuilds, beforeEdit.TransientBuilds);
 
 	static const uint8 fakeImage[64] = {};
 	platform::RunModuleRelease(platform::SModuleImage { fakeImage, fakeImage + sizeof(fakeImage) }, platform::SModuleReleaseSteps {});

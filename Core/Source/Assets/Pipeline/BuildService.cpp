@@ -1755,6 +1755,13 @@ struct CBuildService::SImpl
 
 	void StartTransient (SAssetId64 Id, std::shared_ptr<const reflect::CDataTree> Tree, uint64 Revision)
 	{
+		if (bQuiesced)
+		{
+			// Decision 6's gate: no step starts after Quiesce, an unsaved edit's included (the barrier runs no builder).
+			log::Verbose(log::Assets, "transient build of asset {} (revision {}) skipped: the build service has quiesced", ToHex64(Id.Value),
+				Revision);
+			return;
+		}
 		SPlanResult plan = MakePlan(Id, EStepKind::Transient);
 		if (!plan.Run)
 		{
