@@ -1,0 +1,237 @@
+// Reflected access (Reflect/ReflectedAccess.h; design §12, §12.3; M6 decisions 44 and 45, [G6], [G7]; piece F6): a typed
+// instance read through CTypedInstanceAccess shows its fields in descriptor order (a base's first, transient members left
+// out), and every value it shows is what ReadTyped reads back into the same type, at any depth (nested structs, keyed
+// arrays by key with the key field marked, plain arrays by index, string maps, components); presence is "differs from
+// the C++ default"; it is read-only (RequestEdit refuses and changes nothing); field paths resolve by the walkers' rules,
+// former names included, and a `$`-key or an unknown name names nothing; SReflectedEdit is the copyable, comparable
+// record the undo stack keeps.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <vector>
+
+#include "TestCommon.h"
+#include "WalkerTestTypes.h"
+
+#include "Reflect/DataTreeEdit.h"
+#include "Reflect/ReflectedAccess.h"
+#include "Reflect/TreeWalkers.h"
+#include "Reflect/TypeRegistry.h"
+
+using namespace frt;
+using namespace frt::reflect;
+using namespace walktest;
+
+
+namespace
+{
+// A loadout with a value in every field, none of them the default.
+void FillLoadout (SLoadout& L)
+{
+	L.DisplayName = "Rifle \"Mk2\"";
+	L.Damage = 0.1f;
+	L.Precise = 1e-300;
+	L.Small = -128;
+	L.Big = 18446744073709551615ull;
+	L.bAuto = true;
+	L.DamageType = EDamage::Shock;
+	L.Modes = BurstAndAuto;
+	L.Recoil = { 3.f, 4.f };
+	L.Sway = { 5.f, 6.f };
+	L.Ammo.Add(7);
+	L.Ammo.Add(-8);
+	L.FireModes.Add(SFireMode { "Single", 300.f, 0 });
+	L.FireModes.Add(SFireMode { "Auto", 900.f, 3 });
+	L.Counts[FString("b")] = 2;
+	L.Counts[FString("a")] = 1;
+	L.Charge = 42;
+	L.Muzzle.Id = TargetId();
+	L.Icon.Id = IconId();
+	const assets::SRowKey row = RowKeyOf("Rifle556");
+	L.AmmoRow.Table = row.Table;
+	L.AmmoRow.RowId = row.RowId;
+	L.Tint = SColor(0.5f, 0.25f, 1.f, 0.75f);
+	L.MagazineSize = 40;
+	L.Notes = "designer";
+	L.Health = { 50.f, 120.f };
+	L.Parts[FString("$00000000000000a1")] = SHealth { 1.f, 2.f };
+}
+
+CFakeReferences MakeReferences ()
+{
+	CFakeReferences references;
+	references.AddAsset(TargetRef());
+	references.AddAsset(IconRef());
+	references.AddRow(RowRef("Rifle556"));
+	return references;
+}
+
+std::vector<FString> FieldNames (const IReflectedAccess& Access, FStringView Path)
+{
+	std::vector<FString> names;
+	EXPECT_TRUE(Access.ForEachField(Path, [&names] (const SReflectedField& Field) { names.emplace_back(Field.Field->Name); }));
+	return names;
+}
+}
+
+
+TEST(ReflectedAccessTest, ATypedInstanceShowsItsFieldsInDescriptorOrderAndEveryValueReadsBackThroughReadTypedAsTheInstance)
+{
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	const CFakeReferences references = MakeReferences();
+	SWalkOptions options;
+	options.References = &references;
+	SLoadout loadout;
+	FillLoadout(loadout);
+	const CTypedInstanceAccess access(types.Loadout, &loadout, options);
+	EXPECT_EQ(access.GetType(), types.Loadout);
+	EXPECT_TRUE(access.GetReport().Diagnostics.empty());
+
+	// Descriptor order, not member order (TreeWalkersTest.cpp's FRT_REFLECT_STRUCT of WalkTest.Loadout).
+	const std::vector<FString> expected = { "DisplayName", "Damage", "Precise", "Small", "Big", "bAuto", "DamageType", "Modes",
+		"Recoil", "Sway", "Ammo", "FireModes", "Counts", "Charge", "Muzzle", "Icon", "AmmoRow", "Tint", "MagazineSize", "Notes",
+		"Health", "Parts" };
+	EXPECT_EQ(FieldNames(access, ""), expected);
+
+	// The values, put back together field by field, read back through ReadTyped as the instance; every one differs from its
+	// C++ default, so every one is present.
+	CDataTreeEdit assembled;
+	const uint32 root = assembled.ResetToMap();
+	ASSERT_TRUE(access.ForEachField("", [&] (const SReflectedField& Field)
+	{
+		EXPECT_TRUE(Field.Value.IsValid()) << Field.Path.CStr();
+		EXPECT_TRUE(Field.bPresent) << Field.Path.CStr();
+		EXPECT_FALSE(Field.bKeyField);
+		EXPECT_EQ(Field.Path, Field.Field->Name);
+		(void)assembled.SetSubtree(root, Field.Field->Name, Field.Value);
+	}));
+	const CDataTree tree = assembled.Finish();
+	SLoadout readBack;
+	SWalkReport report;
+	ASSERT_TRUE(ReadTyped(types.Loadout, tree.GetRoot(), &readBack, options, &report));
+	EXPECT_EQ(Fingerprint(types.Loadout, &readBack), Fingerprint(types.Loadout, &loadout));
+
+	// Nested values by path, each what ReadTyped reads into its field's type.
+	SRecoil recoil;
+	ASSERT_TRUE(ReadTyped(types.Recoil, access.Read("Recoil"), &recoil));
+	EXPECT_EQ(recoil.Pitch, 3.f);
+	EXPECT_EQ(recoil.Yaw, 4.f);
+	EXPECT_EQ(access.Read("Recoil.Yaw").GetText(), "4");
+	EXPECT_EQ(access.Read("FireModes.Auto.Burst").GetText(), "3") << "a keyed array's element by its key";
+	EXPECT_EQ(access.Read("Ammo.1").GetText(), "-8") << "a plain array's by its index";
+	EXPECT_EQ(access.Read("Counts.b").GetText(), "2");
+	EXPECT_EQ(access.Read("Parts.$00000000000000a1.Max").GetText(), "2") << "a string map's `$`-id key is an entry";
+	EXPECT_EQ(access.Read("Charge").GetText(), "42") << "an optional is its value";
+	EXPECT_EQ(access.Read("Icon").FindChild("$asset").GetText(), FStringView(IconGuid));
+
+	// A struct below the root: its fields, a keyed element's key field marked and given no node.
+	EXPECT_EQ(FieldNames(access, "Recoil"), (std::vector<FString> { "Pitch", "Yaw" }));
+	std::vector<std::pair<FString, bool>> modeFields;
+	ASSERT_TRUE(access.ForEachField("FireModes.Auto", [&] (const SReflectedField& Field)
+	{
+		modeFields.emplace_back(Field.Path, Field.bKeyField);
+		EXPECT_EQ(Field.Value.IsValid(), !Field.bKeyField) << Field.Path.CStr();
+	}));
+	EXPECT_EQ(modeFields, (std::vector<std::pair<FString, bool>> { { "FireModes.Auto.Name", true }, { "FireModes.Auto.Rate", false },
+		{ "FireModes.Auto.Burst", false } }));
+	EXPECT_EQ(FieldNames(access, "Parts.$00000000000000a1"), (std::vector<FString> { "Current", "Max" }));
+	EXPECT_FALSE(access.ForEachField("Ammo", [] (const SReflectedField&) { ADD_FAILURE(); })) << "no struct";
+	EXPECT_FALSE(access.ForEachField("FireModes.Burst", [] (const SReflectedField&) { ADD_FAILURE(); })) << "no such entry";
+}
+
+TEST(ReflectedAccessTest, PresenceIsWhatDiffersFromTheCppDefaultAndATypedInstanceIsReadOnly)
+{
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	const SLoadout defaults;
+	const CTypedInstanceAccess untouched(types.Loadout, &defaults);
+	ASSERT_TRUE(untouched.ForEachField("", [] (const SReflectedField& Field) { EXPECT_FALSE(Field.bPresent) << Field.Path.CStr(); }));
+
+	// A plain struct overrides whole (its every sub-field is the override, as a document writes it), an Instanceable one
+	// per sub-field (§6.5's granularity, MakeOverrides).
+	SLoadout changed;
+	changed.Damage = 25.f;
+	changed.Recoil.Pitch = 9.f;
+	changed.Sway.Yaw = 8.f;
+	CTypedInstanceAccess access(types.Loadout, &changed);
+	std::vector<FString> present;
+	ASSERT_TRUE(access.ForEachField("", [&present] (const SReflectedField& Field)
+	{
+		if (Field.bPresent)
+		{
+			present.push_back(Field.Path);
+		}
+	}));
+	EXPECT_EQ(present, (std::vector<FString> { "Damage", "Recoil", "Sway" }));
+	EXPECT_TRUE(access.IsPresent("Recoil.Pitch"));
+	EXPECT_TRUE(access.IsPresent("Recoil.Yaw")) << "a plain struct is one value";
+	EXPECT_TRUE(access.IsPresent("Sway.Yaw"));
+	EXPECT_FALSE(access.IsPresent("Sway.Pitch")) << "an Instanceable struct's sub-fields are overrides of their own";
+	EXPECT_FALSE(access.IsPresent("")) << "the root is no key";
+
+	// Read-only: every op is refused and nothing changes.
+	EXPECT_TRUE(access.IsReadOnly());
+	SReflectedEdit edit;
+	edit.Op = EReflectedEditOp::Set;
+	edit.FieldPath = FString("Damage");
+	CDataTreeEdit value;
+	(void)value.ResetToMap();
+	edit.Value = value.Finish();
+	for (const EReflectedEditOp op : { EReflectedEditOp::Set, EReflectedEditOp::Reset, EReflectedEditOp::AddKey, EReflectedEditOp::RemoveKey,
+		EReflectedEditOp::MoveItem })
+	{
+		edit.Op = op;
+		EXPECT_FALSE(access.RequestEdit(edit));
+	}
+	EXPECT_EQ(access.Read("Damage").GetText(), "25");
+
+	// The record the undo stack keeps: copies compare equal, a changed field does not.
+	const SReflectedEdit copy = edit;
+	EXPECT_EQ(copy, edit);
+	SReflectedEdit moved = copy;
+	moved.ToIndex = 2u;
+	EXPECT_FALSE(moved == edit);
+}
+
+TEST(ReflectedAccessTest, FieldPathsResolveByTheWalkersRulesAndADollarKeyOrAnUnknownNameNamesNothing)
+{
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	const CTypeRegistry& registry = CTypeRegistry::Get();
+	const TypeId fireMode = registry.Find("WalkTest.FireMode").Type;
+
+	const SReflectedPath keyed = ResolveReflectedPath(registry, types.Loadout, "FireModes.Burst");
+	EXPECT_TRUE(keyed.bValid);
+	EXPECT_EQ(keyed.Type, fireMode);
+	EXPECT_EQ(keyed.KeyField, "Name");
+	EXPECT_EQ(keyed.Field, nullptr) << "an entry, no field";
+	const SReflectedPath rate = ResolveReflectedPath(registry, types.Loadout, "FireModes.Burst.Rate");
+	ASSERT_TRUE(rate.bValid && rate.Field != nullptr);
+	EXPECT_EQ(rate.Field->Name, "Rate");
+	const SReflectedPath former = ResolveReflectedPath(registry, types.Loadout, "ClipSize");
+	ASSERT_TRUE(former.bValid && former.Field != nullptr);
+	EXPECT_EQ(former.Field->Name, "MagazineSize") << "a former name is accepted";
+	EXPECT_TRUE(ResolveReflectedPath(registry, types.Loadout, "Counts.any key").bValid);
+	EXPECT_TRUE(ResolveReflectedPath(registry, types.Loadout, "Charge").bValid);
+	EXPECT_TRUE(ResolveReflectedPath(registry, types.Loadout, "Ammo.12").bValid);
+	EXPECT_FALSE(ResolveReflectedPath(registry, types.Loadout, "Ammo.first").bValid) << "a plain array takes an index";
+	EXPECT_FALSE(ResolveReflectedPath(registry, types.Loadout, "Nope").bValid);
+	EXPECT_FALSE(ResolveReflectedPath(registry, types.Loadout, "Damage.Inner").bValid) << "a scalar has no fields";
+	// [G7]: a `$`-key of a struct's map is the document's, never a field, at any depth.
+	EXPECT_FALSE(ResolveReflectedPath(registry, types.Loadout, "$version").bValid);
+	EXPECT_FALSE(ResolveReflectedPath(registry, types.Loadout, "Recoil.$version").bValid);
+	EXPECT_FALSE(ResolveReflectedPath(registry, types.Loadout, "FireModes.Burst.$id").bValid);
+
+	SLoadout loadout;
+	const CTypedInstanceAccess access(types.Loadout, &loadout);
+	EXPECT_FALSE(access.Read("$version").IsValid());
+	EXPECT_FALSE(access.Read("Recoil.$version").IsValid());
+	EXPECT_FALSE(access.Read("Nope").IsValid());
+	EXPECT_TRUE(access.Read("").IsMap());
+	std::vector<FString> names = FieldNames(access, "");
+	EXPECT_TRUE(std::none_of(names.begin(), names.end(), [] (const FString& Name) { return Name.View().StartsWith('$'); }));
+}
