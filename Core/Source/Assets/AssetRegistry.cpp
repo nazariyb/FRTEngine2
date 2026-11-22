@@ -2779,6 +2779,9 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		bool bInitial = pass.bInitial;
 		const bool bRuleFilesChanged = pass.bRuleFilesChanged;
 		const bool bReEvaluated = pass.bReEvaluateAll;
+		// The exit (Quiesce) cut it short: its files are not all committed, so it completes no initial scan - a registry
+		// quiesced during its initial scan keeps saying so (IsInitialScanComplete, the report, no bScanCompleted).
+		const bool bCutShortByExit = bStopping && pass.bLost;
 		if (pass.bLostInRelease && !bStopping)
 		{
 			// A module barrier dropped its work (§6.7): the subtree is scanned again, which analyzes what the dropped work
@@ -2808,7 +2811,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		{
 			WriteRulesCache();
 		}
-		if (bInitial && InitialPassesLeft > 0u && --InitialPassesLeft == 0u)
+		if (bInitial && !bCutShortByExit && InitialPassesLeft > 0u && --InitialPassesLeft == 0u)
 		{
 			CompleteInitialScan();
 		}
@@ -4014,9 +4017,10 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	/**
 	 * The exit order's registry half (decision 6). The exit snapshot is written only when nothing was left undone. A pass
 	 * cut short persists nothing that claims work it did not do (a file analyzed later keeps its old row, the RULEFILES
-	 * rows wait for the pass's last delta), so what was committed is in the journal either way, and the next start's scan
-	 * finds the rest. The deferred computed tags run before it, with the module's types bound, so the snapshot holds
-	 * every game type table with its tags and the start after it gathers nothing. Afterwards bQuiesced gates every write.
+	 * rows wait for the pass's last delta) and completes no initial scan (FinishPass), so what was committed is in the
+	 * journal either way, and the next start's scan finds the rest. The deferred computed tags run before it, with the
+	 * module's types bound, so the snapshot holds every game type table with its tags and the start after it gathers
+	 * nothing. Afterwards bQuiesced gates every write.
 	 */
 	void Quiesce ()
 	{
@@ -4242,9 +4246,9 @@ void CAssetRegistry::Pump ()
 
 bool CAssetRegistry::WaitForInitialScan (double TimeoutSeconds)
 {
-	if (Impl->State == EScanState::NotStarted || Impl->State == EScanState::ShutDown)
+	if (Impl->State == EScanState::NotStarted || Impl->State == EScanState::ShutDown || Impl->bQuiesced)
 	{
-		return Impl->Initial.bComplete;
+		return Impl->Initial.bComplete;   // after Quiesce the scan state never moves: nothing to wait for
 	}
 	return Impl->WaitUntil([this] { return Impl->State == EScanState::Ready; }, TimeoutSeconds);
 }
@@ -4253,7 +4257,7 @@ double CAssetRegistry::WaitBeforeBuildWorld ()
 {
 	SImpl& impl = *Impl;
 	const uint64 start = platform::ReadTimestamp();
-	if (impl.State != EScanState::Ready && impl.State != EScanState::NotStarted && impl.State != EScanState::ShutDown)
+	if (impl.State != EScanState::Ready && impl.State != EScanState::NotStarted && impl.State != EScanState::ShutDown && !impl.bQuiesced)
 	{
 		// The M3 form of §5.4's progress bar: a line now and then while the wait lasts.
 		uint64 nextLine = platform::MakeDeadline(1.0);

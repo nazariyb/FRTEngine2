@@ -3,13 +3,17 @@
 // the exit snapshot while the module's types are still bound - so the snapshot holds every game type table with its
 // tags - and closes its journal. After it the registry writes no file: the module barrier, ShutDown and every request
 // that would write (a snapshot now, a watcher fence, a scan) leave the snapshot, the journal and Rules.cache untouched,
-// while the registry stays readable and idle. The "game" types are a test module's (query_bench::CBenchTypes through
+// while the registry stays readable and idle. A Quiesce during the initial scan leaves the scan incomplete for good, and
+// the waits for it return at once. The "game" types are a test module's (query_bench::CBenchTypes through
 // CScopedTestTypes: Bench.Weapon's DPS is a main-thread step), every configuration; a tree with non-ASCII names in the
 // temp directory. The start after a quiesced exit is DocumentRestartTest's.
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <optional>
+#include <thread>
 #include <vector>
 
 #include "../Query/QueryBenchmarkGenerator.h"
@@ -210,4 +214,60 @@ TEST(RegistryQuiesceTest, ShutDownWithoutAQuiesceStillQuiescesAndASecondQuiesceD
 		registry.ShutDown();
 		EXPECT_EQ(registry.GetCounters().SnapshotsWritten, 0u);
 	}
+}
+
+TEST(RegistryQuiesceTest, AnInitialScanThatQuiesceCutShortStaysIncompleteAndTheWaitsForItReturnAtOnce)
+{
+	// An exit during the initial scan: Quiesce cuts every initial pass short, and from then on the registry says the scan
+	// is not complete - not Ready, no complete report, no change set with bScanCompleted, no exit snapshot - since the
+	// files it did not analyze are not in it. Its waits for the scan return at once instead of pumping until the pool,
+	// which the engine shares with other work, has nothing left: here another task holds a worker for up to 5 s.
+	const test::rules::CRulesTree tree("Вихід під час сканування");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	constexpr uint32 FileCount = 16u;
+	for (uint32 i = 0u; i < FileCount; ++i)
+	{
+		tree.WriteProjectContent(FString::Format("Input/IA_Дія{}.frtinputaction", i), FString::Format("version: 1\naction: IA_Дія{}\ntype: Button\n", i));
+	}
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	desc.bWriter = true;
+	CAssetRegistry registry(desc);
+	bool bScanCompleted = false;
+	const SDelegateHandle handle = registry.OnAssetsChanged().Add([&] (const SAssetChangeSet& Changes) { bScanCompleted = bScanCompleted || Changes.bScanCompleted; });
+	registry.Start();
+	// No pump ran since Start, so no scan batch was taken yet: Quiesce takes each one as the pass's last.
+	registry.Quiesce();
+	ASSERT_TRUE(registry.IsQuiesced());
+	EXPECT_FALSE(registry.IsInitialScanComplete());
+	EXPECT_NE(registry.GetScanState(), EScanState::Ready);
+	EXPECT_FALSE(registry.GetInitialScanReport().bComplete);
+	EXPECT_LT(registry.Live().GetRecordCount(), FileCount) << "the scan was cut short before it analyzed every file";
+	EXPECT_EQ(registry.GetCounters().SnapshotsWritten, 0u) << "something was left undone: no exit snapshot";
+
+	std::atomic<bool> bRelease = false;
+	pool.Submit(jobs::EWorkPriority::Normal, jobs::NoCancelGroup, [&bRelease]
+	{
+		const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (!bRelease.load() && std::chrono::steady_clock::now() < until)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+	});
+	const auto start = std::chrono::steady_clock::now();
+	EXPECT_FALSE(registry.WaitForInitialScan());
+	(void)registry.WaitBeforeBuildWorld();
+	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	bRelease.store(true);
+	EXPECT_LT(seconds, 2.0) << "the waits waited for the other task";
+	EXPECT_TRUE(pool.PumpUntil([&] { return pool.IsIdle(); }, 10.0));
+	registry.Pump();
+	EXPECT_FALSE(registry.IsInitialScanComplete());
+	EXPECT_FALSE(bScanCompleted) << "no change set said the scan completed";
+	registry.OnAssetsChanged().Remove(handle);
+	registry.ShutDown();
+	EXPECT_EQ(registry.GetCounters().SnapshotsWritten, 0u);
 }

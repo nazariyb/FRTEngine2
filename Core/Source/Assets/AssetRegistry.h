@@ -298,8 +298,10 @@ public:
 	 * writes the exit snapshot (a writer, when nothing was left undone) while the game's types are still bound, and closes
 	 * the journal. From then on the registry writes no file until it is destroyed - the module barrier and ShutDown after
 	 * it write nothing - while its views, queries and the catalog over it keep answering (IsIdle is true, Pump commits
-	 * nothing). Owner thread; before the worker pool's drain, which would drop the snapshot write unrun. A second call does
-	 * nothing.
+	 * nothing). The scan state stays as Quiesce left it: an initial scan it cut short stays incomplete for good
+	 * (IsInitialScanComplete false, no bScanCompleted), and WaitForInitialScan and WaitBeforeBuildWorld return at once, so
+	 * what waits for the scan must take IsQuiesced as "it will never complete". Owner thread; before the worker pool's
+	 * drain, which would drop the snapshot write unrun. A second call does nothing.
 	 */
 	void Quiesce ();
 	[[nodiscard]] bool IsQuiesced () const noexcept;
@@ -316,14 +318,15 @@ public:
 	/**
 	 * Waits until the initial scan is complete - the registry's own pump loop (pool completions, commits without a
 	 * limit, retry deadlines), never a bare CWorkerPool::PumpUntil, which neither commits nor waits for a retry timer.
-	 * False when TimeoutSeconds (negative: none) ran out first.
+	 * False when TimeoutSeconds (negative: none) ran out first. Before Start, after Quiesce and after ShutDown it returns
+	 * at once whether the scan completed.
 	 */
 	bool WaitForInitialScan (double TimeoutSeconds = -1.0);
 	/**
 	 * What the hosts call before their first BuildWorld (§5.4 policies: game code never sees "unknown"): waits for the
-	 * initial scan when it is not complete, with a progress line while it waits, then logs
-	 * `[assets] initial scan: <files> files, <records> records, <ms> ms; BuildWorld waited <ms> ms (analyzed <a>,
-	 * hashed <h>)`. Returns the time it waited, in milliseconds.
+	 * initial scan when it is not complete (and can still complete: not after Quiesce), with a progress line while it
+	 * waits, then logs `[assets] initial scan: <files> files, <records> records, <ms> ms; BuildWorld waited <ms> ms
+	 * (analyzed <a>, hashed <h>)`. Returns the time it waited, in milliseconds.
 	 */
 	double WaitBeforeBuildWorld ();
 	[[nodiscard]] bool IsInitialScanComplete () const noexcept;
