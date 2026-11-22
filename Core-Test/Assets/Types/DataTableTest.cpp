@@ -3,7 +3,8 @@
 // over the slot table's id map) with the row of its RowId, null for a row it lacks; TAssetPtr<TDataTable<TRow>> checks the
 // row type when it is made - the right one gives a typed view (Find, GetRows, FindAll), another one an empty handle with
 // one LOAD001 line outside Debug, where it asserts; the empty table of a row type is one engine-owned placeholder for every
-// table of that type, with no rows, made on first use and freed by ReleaseTablePlaceholders.
+// table of that type, with no rows, made on first use and freed by ReleaseTablePlaceholders - at the barrier only once its
+// row type is unbound, never the table of no row type, which no slot is pointed away from.
 #include <gtest/gtest.h>
 
 #include <vector>
@@ -108,9 +109,17 @@ TEST(DataTableTest, TheEmptyTableOfARowTypeIsOnePlaceholderMadeOnFirstUseAndFree
 	EXPECT_EQ(loading->GetRowType().Name, FStringView("H6Test.PodRow"));
 	EXPECT_EQ(loading->FindByKey("Heavy"), nullptr);
 	EXPECT_TRUE(loading->FindAll(0u, STagValue::FromInt64(1)).empty());
-	EXPECT_EQ(GetTablePlaceholderCount(), 2u);
+	// An empty table whose catalog entry names no row type serves the table of no row type.
+	const auto* const untyped = static_cast<const CDataTable*>(type.GetPlaceholder(EPlaceholder::Loading, table, reflect::InvalidTypeId));
+	ASSERT_NE(untyped, nullptr);
+	EXPECT_EQ(untyped->GetRowTypeId(), reflect::InvalidTypeId);
+	EXPECT_EQ(untyped->GetCount(), 0u);
+	EXPECT_EQ(GetTablePlaceholderCount(), 3u);
 	EXPECT_EQ(ReleaseTablePlaceholders(true), 0u) << "both row types are bound";
 	types.Scope.Release();
-	EXPECT_EQ(ReleaseTablePlaceholders(true), 2u) << "their module went: step 6 frees them";
+	EXPECT_EQ(ReleaseTablePlaceholders(true), 2u) << "their module went: step 6 frees them, never the table of no row type";
+	EXPECT_EQ(GetTablePlaceholderCount(), 1u);
+	EXPECT_EQ(type.GetPlaceholder(EPlaceholder::Failed, table, reflect::InvalidTypeId), untyped) << "the slots that hold it still may";
+	EXPECT_EQ(ReleaseTablePlaceholders(false), 1u) << "ShutDown frees it";
 	EXPECT_EQ(GetTablePlaceholderCount(), 0u);
 }

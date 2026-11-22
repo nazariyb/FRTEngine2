@@ -37,7 +37,8 @@ inline constexpr uint32 TableMinRowsPerStep = 16u;
 /**
  * Frees the engine-owned empty tables (decision 23's placeholders): those whose row type is no longer bound (bUnboundOnly:
  * §6.7 step 6, after a module's types became stubs and every slot holding one of them was pointed at the Unbound
- * sentinel), or all of them (the asset stage's ShutDown). Main thread. Returns how many were freed.
+ * sentinel; the table of no row type, which belongs to no image, is kept), or all of them (the asset stage's ShutDown).
+ * Main thread. Returns how many were freed.
  */
 FRT_CORE_API uint32 ReleaseTablePlaceholders (bool bUnboundOnly);
 // How many empty tables are held (tests).

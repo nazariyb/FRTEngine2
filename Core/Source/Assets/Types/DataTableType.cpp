@@ -387,8 +387,10 @@ uint32 ReleaseTablePlaceholders (bool bUnboundOnly)
 	uint32 freed = 0u;
 	for (auto it = placeholders.begin(); it != placeholders.end();)
 	{
-		const bool bBound = it->first != reflect::InvalidTypeId && reflect::CTypeRegistry::Get().IsBound(it->first);
-		if (!bUnboundOnly || !bBound)
+		// At the barrier the table of no row type stays with the bound ones: it belongs to no image, so step 5 points no
+		// slot away from it (an empty table whose entry names no row type serves it while Loading or Failed).
+		const bool bKept = it->first == reflect::InvalidTypeId || reflect::CTypeRegistry::Get().IsBound(it->first);
+		if (!bUnboundOnly || !bKept)
 		{
 			it = placeholders.erase(it);
 			++freed;
