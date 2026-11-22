@@ -17,7 +17,9 @@
 // - after Quiesce, nothing is appended: a later ensure is refused, and a barrier and the destruction leave both logs
 //   byte-unchanged;
 // - --determinism-check and -Ddc:Verify=100 report the nondeterministic builder's BUILD002 and pass the counting builder;
-// - a DDC read failure deletes the record and rebuilds once.
+// - a DDC read failure deletes the record and rebuilds once;
+// - `assets build` builds a project's Raw file into the DDC and BuildState, and `assets status --json` lists a failed
+//   step's diagnostics (two AssetTool launches).
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -1006,3 +1008,72 @@ TEST_F(BuildServiceTest, AReadFailureDeletesTheRecordAndRebuildsOnce)
 	EXPECT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:alpha")));
 }
 
+
+// ---------------- The verb (two AssetTool launches) ----------------
+
+TEST(BuildServiceVerbTest, AssetsBuildBuildsARawFileAndStatusListsAFailedStep)
+{
+#if FRT_BUILD_RELEASE
+	GTEST_SKIP() << "Release builds no AssetTool";
+#else
+	const FString suffix = [] ()
+	{
+		const FString stem = FString::FromPath(platform::GetExecutablePath().stem());
+		constexpr FStringLiteral prefix = "Core-Test";
+		return FString(stem.View().RightChop(stem.StartsWith(prefix) ? prefix.Len() : stem.Len()));
+	} ();
+	const std::filesystem::path exe = platform::GetExecutablePath().parent_path() / ("AssetTool" + suffix + ".exe").ToPath();
+	ASSERT_TRUE(std::filesystem::exists(exe)) << FString::FromPath(exe).CStr();
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Збірка AssetTool 构建 {}", platform::GetCurrentProcessId()).ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	const std::filesystem::path project = dir / FStringView("Гра 游戏").ToPath();
+	ASSERT_TRUE(std::filesystem::create_directories(project / "Content" / "Bin", ec));
+	const std::filesystem::path projectFile = project / "BuildVerb.frtproject";
+	ASSERT_TRUE(platform::WriteFileText(projectFile, FString::Format("[Project]\nName=BuildVerb\nEngine={}\n", FString::FromPath(paths::GetEngineDir()))));
+	test::meta::WriteCurrentMigrations(project);
+	ASSERT_TRUE(platform::WriteFileText(project / "Config" / "Assets.yml", "FormatVersion: 1\nScan:\n  Raw: [ \"/Project/Bin/*.bin\" ]\n"));
+	const std::vector<uint8> font = NoiseBytes(4000u, 41u);
+	WriteBytes(project / "Content" / "Bin" / "Font.bin", font);
+	const std::filesystem::path previousUserData = platform::GetEnvironmentPath("FRT_USER_DATA_DIR");
+	const std::filesystem::path previousDdc = platform::GetEnvironmentPath("FRT_DDC_DIR");
+	ASSERT_TRUE(platform::SetEnvironmentPath("FRT_USER_DATA_DIR", dir / "UserData"));
+	ASSERT_TRUE(platform::SetEnvironmentPath("FRT_DDC_DIR", dir / FStringView("Кеш DDC").ToPath()));
+
+	// Launch 1: the project's Raw file (the query leaves the engine's fonts out) built into the DDC, BuildState written.
+	const std::vector<FString> buildArguments { "build", "-Project=" + FString::FromPath(projectFile), "--json", "dir:/Project" };
+	const test::SProcessResult build = test::RunProcess(exe, buildArguments, project, std::chrono::seconds(120));
+	EXPECT_EQ(build.ExitCode, 0) << build.Output.CStr() << build.Errors.CStr();
+	EXPECT_TRUE(build.Output.Contains("\"kind\":\"summary\"")) << build.Output.CStr();
+	EXPECT_TRUE(build.Output.Contains("\"built\":1")) << build.Output.CStr();
+	EXPECT_TRUE(build.Output.Contains("\"failed\":0")) << build.Output.CStr();
+	EXPECT_TRUE(build.Output.Contains("\"writer\":true")) << build.Output.CStr();
+	std::vector<SBuildStateEntry> entries = ReadEntries(project);
+	ASSERT_EQ(entries.size(), 1u) << "the Raw file's step";
+	EXPECT_EQ(entries[0].Step.Builder, FString("Raw"));
+	EXPECT_EQ(entries[0].Status, EBuildStatus::Ok);
+	EXPECT_EQ(entries[0].Locations.size(), 2u);
+
+	// A failed step, as a builder leaves one, then launch 2: status lists it with its diagnostic.
+	{
+		CBuildStateLog log;
+		ASSERT_TRUE(log.Open(GetBuildStatePath(project)));
+		SBuildStateEntry failed = entries[0];
+		failed.Step.Asset = "0123456789abcdef0123456789abcdef";
+		failed.Status = EBuildStatus::Failed;
+		failed.Diagnostics = { "error: build step X: the builder could not read its input" };
+		ASSERT_TRUE(log.Append(failed));
+	}
+	const std::vector<FString> statusArguments { "status", "-Project=" + FString::FromPath(projectFile), "--json" };
+	const test::SProcessResult status = test::RunProcess(exe, statusArguments, project, std::chrono::seconds(120));
+	EXPECT_EQ(status.ExitCode, 1) << "a failed step is an error" << status.Output.CStr() << status.Errors.CStr();
+	EXPECT_TRUE(status.Output.Contains("\"kind\":\"build\",\"status\":\"Failed\"")) << status.Output.CStr();
+	EXPECT_TRUE(status.Output.Contains("the builder could not read its input")) << status.Output.CStr();
+	EXPECT_TRUE(status.Output.Contains("\"asset\":\"0123456789abcdef0123456789abcdef\"")) << status.Output.CStr();
+
+	platform::SetEnvironmentPath("FRT_USER_DATA_DIR", previousUserData);
+	platform::SetEnvironmentPath("FRT_DDC_DIR", previousDdc);
+	std::filesystem::remove_all(dir, ec);
+#endif
+}

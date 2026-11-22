@@ -5,6 +5,11 @@
 #include <span>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRegistry.h"
+#include "Assets/DerivedDataCache.h"
+#include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Pipeline/BuildService.h"
+#include "Config/Config.h"
 #include "Platform/Platform.h"
 #include "Project/Project.h"
 #include "Unicode/DisplayText.h"
@@ -180,6 +185,77 @@ std::optional<FString> FindUnknownOption (std::span<const FString> CommandLine, 
 	return std::nullopt;
 }
 
+
+// The run's build service and what it was made with (GetBuildService), destroyed service first.
+struct CCommandletContext::SBuildRun
+{
+	const assets::CAssetRegistry* Registry = nullptr;
+	assets::ETarget Target = assets::ETarget::Win64_D3D12;
+	assets::CDerivedDataCache Ddc;
+	std::unique_ptr<assets::CDdcChunkSource> ChunkSource;
+	std::unique_ptr<assets::CBuildService> Service;
+
+	~SBuildRun ()
+	{
+		Service.reset();
+		ChunkSource.reset();
+	}
+};
+
+CCommandletContext::CCommandletContext () = default;
+
+CCommandletContext::~CCommandletContext ()
+{
+	ReleaseBuildService();
+}
+
+assets::CBuildService* CCommandletContext::GetBuildService (const assets::CAssetRegistry& Registry, assets::ETarget Target, FString* OutError)
+{
+	if (BuildRun && BuildRun->Registry == &Registry && BuildRun->Target == Target && BuildRun->Service)
+	{
+		return BuildRun->Service.get();
+	}
+	ReleaseBuildService();
+	auto run = std::make_unique<SBuildRun>();
+	run->Registry = &Registry;
+	run->Target = Target;
+	FString error;
+	if (!run->Ddc.OpenDefault(Config, &error))
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = FString::Format("the derived-data cache cannot be opened: {}", error);
+		}
+		return nullptr;
+	}
+	run->ChunkSource = std::make_unique<assets::CDdcChunkSource>(run->Ddc.GetRoot());
+	assets::SBuildServiceDesc desc;
+	desc.Ddc = &run->Ddc;
+	desc.Registry = &Registry;
+	desc.Pool = WorkerPool;
+	desc.ChunkSource = run->ChunkSource.get();
+	desc.StateRoot = GetMountRoot();
+	// The host took the mount's writer lock exactly when the run is not read-only (a bWritesProject verb).
+	desc.bWriter = !bReadOnly && !desc.StateRoot.empty();
+	desc.Target = Target;
+	desc.VerifyPercent = Config != nullptr ? Config->Get("Ddc", "Verify", 0.0f) : 0.0f;
+	run->Service = assets::CreateBuildService(desc, &error);
+	if (!run->Service)
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = std::move(error);
+		}
+		return nullptr;
+	}
+	BuildRun = std::move(run);
+	return BuildRun->Service.get();
+}
+
+void CCommandletContext::ReleaseBuildService ()
+{
+	BuildRun.reset();
+}
 
 FStringView CCommandletContext::GetMountName () const
 {

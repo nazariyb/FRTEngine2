@@ -42,6 +42,7 @@
 #include "Assets/Meta/Lifecycle.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/AssetQuery.h"
@@ -487,6 +488,26 @@ int32 RunStatus (CCommandletContext& Context)
 	}
 	Context.PrintJson(CJsonObject().AddString("kind", "ddc").AddString("ddc", ddc.Root).AddBool("exists", ddc.bExists)
 		.AddString("error", ddc.Error).AddUInt("contentBytes", ddc.ContentBytes).AddUInt("totalBytes", ddc.TotalBytes).AddUInt("files", ddc.Files));
+
+	// Builds (M6 decision 54): the failed and crashed steps of the mount's BuildState.log and BuildJournal.log, read without
+	// writing either. Each is an error: its asset loads its last good output or a placeholder.
+	const std::vector<assets::SBuildStepProblem> builds = Context.GetMountRoot().empty() ? std::vector<assets::SBuildStepProblem>()
+		: assets::ReadBuildStepProblems(Context.GetMountRoot());
+	Context.Print(builds.empty() ? FString("Builds: no failed or crashed step") : FString("Builds: failed and crashed steps:"));
+	for (const assets::SBuildStepProblem& build : builds)
+	{
+		++counts.Errors;
+		const FString step = build.Step.ToString();
+		const FStringView status = assets::GetBuildStatusName(build.Status);
+		Context.Print(FString::Format("  {:<8} {}", status, step));
+		for (const FString& line : build.Diagnostics)
+		{
+			Context.Print(FString::Format("           {}", line));
+		}
+		Context.PrintJson(CJsonObject().AddString("kind", "build").AddString("status", status).AddString("step", step)
+			.AddString("asset", build.Step.Asset).AddString("builder", build.Step.Builder).AddString("label", build.Step.Label)
+			.AddString("target", build.Step.Target).AddStringArray("diagnostics", build.Diagnostics));
+	}
 
 	Context.Print(FString::Format("{} error(s), {} warning(s), {} info", counts.Errors, counts.Warnings, counts.Infos));
 	Context.PrintJson(CJsonObject().AddString("kind", "summary").AddUInt("errors", counts.Errors).AddUInt("warnings", counts.Warnings)
