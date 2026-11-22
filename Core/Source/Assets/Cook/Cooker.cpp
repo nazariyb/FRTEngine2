@@ -347,6 +347,27 @@ SCookResult RunCook (const SCookDesc& Desc)
 		result.bSucceeded = !problems.Any();
 		return std::move(result);
 	};
+	const auto moveDirectory = [&options] (const std::filesystem::path& From, const std::filesystem::path& To, FString* OutError)
+	{
+		return options.MoveForTest != nullptr ? options.MoveForTest(From, To, OutError) : platform::MoveFileNoReplace(From, To, OutError);
+	};
+
+	// 0. A cook that ended between its two moves (step 10: a crash, a restore that failed) left the last good cook only in
+	// <Target>.old. It goes back first, so <Target> holds the last good cook whatever this one does.
+	const std::filesystem::path old = WithSuffix(Desc.OutputDir, ".old");
+	{
+		std::error_code ec;
+		if (!std::filesystem::exists(Desc.OutputDir, ec) && std::filesystem::exists(old, ec))
+		{
+			FString error;
+			if (!moveDirectory(old, Desc.OutputDir, &error))
+			{
+				problems.Add(MakeProblem(0u, FString::FromPath(old), FString::Format("the last good cook cannot be moved back to {}: {}",
+					FString::FromPath(Desc.OutputDir), error)));
+				return finish();
+			}
+		}
+	}
 
 	// 1. The cook set: every included record of a kind M6 cooks, less the excluded ones (decision 32).
 	std::vector<SRecordId> records;
@@ -899,21 +920,23 @@ SCookResult RunCook (const SCookDesc& Desc)
 	if (!problems.Any())
 	{
 		std::error_code ec;
-		const std::filesystem::path old = WithSuffix(Desc.OutputDir, ".old");
-		std::filesystem::remove_all(old, ec);
 		std::filesystem::create_directories(Desc.OutputDir.parent_path(), ec);
 		const bool bHadCook = std::filesystem::exists(Desc.OutputDir, ec);
-		bool bMoved = !bHadCook || platform::MoveFileNoReplace(Desc.OutputDir, old, &error);
-		if (bMoved && !platform::MoveFileNoReplace(temp, Desc.OutputDir, &error))
+		if (bHadCook)
+		{
+			std::filesystem::remove_all(old, ec);   // a leftover beside the last good cook (step 0 put a lone one back)
+		}
+		bool bMoved = !bHadCook || moveDirectory(Desc.OutputDir, old, &error);
+		if (bMoved && !moveDirectory(temp, Desc.OutputDir, &error))
 		{
 			bMoved = false;
 			// The new cook did not go in: the last good one goes back where it was before anything is deleted.
 			if (bHadCook)
 			{
 				FString restoreError;
-				if (!platform::MoveFileNoReplace(old, Desc.OutputDir, &restoreError))
+				if (!moveDirectory(old, Desc.OutputDir, &restoreError))
 				{
-					error.AppendFormat("; the previous cook stays in {}: {}", FString::FromPath(old), restoreError);
+					error.AppendFormat("; the previous cook stays in {}, and the next cook moves it back: {}", FString::FromPath(old), restoreError);
 				}
 			}
 		}

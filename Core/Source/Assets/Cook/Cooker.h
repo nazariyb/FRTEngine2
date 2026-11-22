@@ -24,7 +24,10 @@
  *   Metadata/CookedSources.txt              the mount paths of every source the cook converted, one per line, sorted by
  *                                           bytes: what the packager (O6a) does not copy raw
  *
- * Everything is written into `<Target>.tmp` and moved into place at the end, so a failed cook leaves the last good one.
+ * Everything is written into `<Target>.tmp` and moved into place at the end, so a failed cook leaves the last good one:
+ * `<Target>` goes to `<Target>.old`, `<Target>.tmp` to `<Target>`, and `<Target>.old` is deleted; when the second move
+ * fails, `<Target>.old` goes back. A cook that ended between the moves (a crash, a restore that failed) leaves the last
+ * good cook only in `<Target>.old`: the next cook moves it back before anything else, whether that cook succeeds or not.
  *
  * The cook set (decision 32, §11.1 v1 AllIncluded): every asset record of a kind M6 cooks (frt.DataAsset, frt.DataTable,
  * frt.Raw) in the registry's mounts, minus those whose effective cook rule for the target (the rule files and the meta,
@@ -78,6 +81,8 @@ struct SCookOptions
 	bool bDebugNames = true;            // the records' debug names in NAMES (every M6 cook: no shipping cook yet)
 	// PATHS' hash function (null: cooked_registry::HashCookedText): a test seam that makes two paths collide (COOK002).
 	uint64 (*PathHashForTest) (FStringView MountPath) = nullptr;
+	// The cook's directory moves (null: platform::MoveFileNoReplace): a test seam that makes one fail.
+	bool (*MoveForTest) (const std::filesystem::path& From, const std::filesystem::path& To, FString* OutError) = nullptr;
 };
 
 struct SCookDesc

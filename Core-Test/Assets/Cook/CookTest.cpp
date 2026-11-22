@@ -20,6 +20,8 @@
 //   non-cooked file's path resolves to nothing - none of it COOK002.
 // - a build that fails now fails the cook even though the build service keeps its last good output in service
 //   (decision 54), and the last good cook stays in place.
+// - a cook whose new output cannot be moved into place puts the last good one back from <Target>.old; when that fails
+//   too, the next cook moves the lone <Target>.old back first, whether it succeeds or not (a seam makes the moves fail).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -60,6 +62,7 @@
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/BlockingIoBackend.h"
+#include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 
@@ -230,6 +233,26 @@ std::vector<FString> ListFiles (const std::filesystem::path& Root)
 	return ::testing::AssertionSuccess();
 }
 
+// SCookOptions::MoveForTest: a move whose source ends with one of these suffixes is refused; any other is the real one.
+std::vector<FString> GRefusedMoveSources;
+
+bool MoveRefusingSources (const std::filesystem::path& From, const std::filesystem::path& To, FString* OutError)
+{
+	const FString from = FString::FromPath(From);
+	for (const FString& suffix : GRefusedMoveSources)
+	{
+		if (from.View().EndsWith(suffix.View()))
+		{
+			if (OutError != nullptr)
+			{
+				*OutError = FString::Format("the test refuses to move {}", suffix);
+			}
+			return false;
+		}
+	}
+	return platform::MoveFileNoReplace(From, To, OutError);
+}
+
 FString DescribeProblems (std::span<const SDiagnostic> Problems)
 {
 	FString text;
@@ -265,6 +288,7 @@ protected:
 
 	void TearDown () override
 	{
+		GRefusedMoveSources.clear();
 		Services.clear();
 		Chunks.clear();
 		ExtraDdcs.clear();
@@ -741,4 +765,58 @@ TEST_F(CookTest, ABuildThatFailsNowFailsTheCookThoughTheServiceKeepsItsLastGoodO
 	EXPECT_EQ(service.Ensure(id, EBuildPriority::Cook), EEnsureResult::Ready);
 	EXPECT_TRUE(service.GetFailure(id, why));
 	EXPECT_EQ(service.GetLocations(id), lastGood);
+}
+
+TEST_F(CookTest, ACookThatCannotMoveIntoPlacePutsTheLastGoodOneBackAndTheNextCookRecoversALoneOldOne)
+{
+	WriteContent("Bin/Шум.bin", NoiseBytes(2500u, 41u));
+	WriteContent("Звук.cookcount", "counting");
+	StartRegistry();
+	CBuildService& service = MakeService({});
+	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+	const std::filesystem::path temp = FString::FromPath(output).Append(".tmp").ToPath();
+	const std::filesystem::path old = FString::FromPath(output).Append(".old").ToPath();
+	const SCookResult good = Cook(service, output);
+	ASSERT_TRUE(good.bSucceeded) << DescribeProblems(good.Problems).CStr();
+	const std::filesystem::path kept = Tree->Tree.Root / "Збережений";
+	std::error_code ec;
+	std::filesystem::copy(output, kept, std::filesystem::copy_options::recursive, ec);
+	ASSERT_FALSE(ec);
+	SCookOptions options;
+	options.MoveForTest = &MoveRefusingSources;
+
+	// The new cook cannot go in: the last good one is moved back from <Target>.old.
+	GRefusedMoveSources = { ".tmp" };
+	const SCookResult refused = Cook(service, output, options);
+	EXPECT_FALSE(refused.bSucceeded);
+	ASSERT_EQ(refused.Problems.size(), 1u) << DescribeProblems(refused.Problems).CStr();
+	EXPECT_TRUE(refused.Problems[0].Message.Contains("cannot be moved into place")) << refused.Problems[0].Message.CStr();
+	EXPECT_TRUE(SameFiles(kept, output)) << "the last good cook is back in place";
+	EXPECT_FALSE(std::filesystem::exists(temp));
+	EXPECT_FALSE(std::filesystem::exists(old));
+
+	// The move back fails too (as if the process had died between the moves): the last good cook stays in <Target>.old...
+	GRefusedMoveSources = { ".tmp", ".old" };
+	const SCookResult stranded = Cook(service, output, options);
+	EXPECT_FALSE(stranded.bSucceeded);
+	ASSERT_EQ(stranded.Problems.size(), 1u) << DescribeProblems(stranded.Problems).CStr();
+	EXPECT_TRUE(stranded.Problems[0].Message.Contains("the previous cook stays in")) << stranded.Problems[0].Message.CStr();
+	EXPECT_FALSE(std::filesystem::exists(output));
+	EXPECT_TRUE(SameFiles(kept, old));
+	GRefusedMoveSources.clear();
+
+	// ...and the next cook moves it back before anything else, even one that fails (COOK002 through the hash seam)...
+	SCookOptions collide;
+	collide.PathHashForTest = [] (FStringView) -> uint64 { return 0xC00C002ull; };
+	const SCookResult collided = Cook(service, output, collide);
+	EXPECT_FALSE(collided.bSucceeded);
+	EXPECT_TRUE(SameFiles(kept, output)) << "the lone .old is the last good cook again";
+	EXPECT_FALSE(std::filesystem::exists(old));
+
+	// ...and a good cook replaces it as usual.
+	const SCookResult next = Cook(service, output);
+	ASSERT_TRUE(next.bSucceeded) << DescribeProblems(next.Problems).CStr();
+	EXPECT_TRUE(SameFiles(kept, output)) << "nothing changed, so the same bytes";
+	EXPECT_FALSE(std::filesystem::exists(old));
+	EXPECT_FALSE(std::filesystem::exists(temp));
 }
