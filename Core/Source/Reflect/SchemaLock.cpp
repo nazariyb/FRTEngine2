@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <span>
 #include <utility>
 
 #include "Enum.h"
@@ -18,7 +19,7 @@ namespace frt::reflect
 namespace
 {
 constexpr FStringLiteral RootKeys[] = { "FormatVersion", "Module", "Types" };
-constexpr FStringLiteral TypeKeys[] = { "Kind", "Role", "Version", "Base", "FormerNames", "Entries", "Fields" };
+constexpr FStringLiteral TypeKeys[] = { "Kind", "Role", "Version", "Base", "FormerNames", "Entries", "EntryFormerNames", "Fields" };
 // The module name of Core's types (CTypeRegistry's): its lock is written with `schema-lock --update --engine`.
 constexpr FStringLiteral CoreLockModule = "Core";
 constexpr FStringLiteral FieldKeys[] = { "Kind", "Elements", "Keyed", "Type", "FormerNames" };
@@ -29,6 +30,8 @@ constexpr SEmitRule LockRules[] = {
 	{ .Path = "Types.*", .KeyOrder = TypeKeys, .bKeyOrderOnly = true },
 	{ .Path = "Types.*.FormerNames", .bFlow = true },
 	{ .Path = "Types.*.Entries", .bFlow = true },
+	{ .Path = "Types.*.EntryFormerNames", .bSortKeys = true },
+	{ .Path = "Types.*.EntryFormerNames.*", .bFlow = true },
 	{ .Path = "Types.*.Fields", .bSortKeys = true },
 	{ .Path = "Types.*.Fields.*", .KeyOrder = FieldKeys, .bFlow = true, .bKeyOrderOnly = true },
 };
@@ -106,6 +109,46 @@ void SortFields (std::vector<SSchemaLockField>& Fields)
 void SortNames (std::vector<FString>& Names)
 {
 	std::sort(Names.begin(), Names.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
+}
+
+void SortEntryFormerNames (std::vector<SSchemaLockEntryFormerNames>& Entries)
+{
+	std::stable_sort(Entries.begin(), Entries.end(),
+		[] (const SSchemaLockEntryFormerNames& A, const SSchemaLockEntryFormerNames& B) { return A.Entry.View() < B.Entry.View(); });
+}
+
+// The former names a lock holds for an entry of Type (empty for none).
+[[nodiscard]] std::span<const FString> GetEntryFormerNames (const SSchemaLockType& Type, FStringView Entry) noexcept
+{
+	for (const SSchemaLockEntryFormerNames& entry : Type.EntryFormerNames)
+	{
+		if (entry.Entry.View() == Entry)
+		{
+			return entry.FormerNames;
+		}
+	}
+	return {};
+}
+
+// The entry of Type a text names: the entry of that name, else the entry that lists it among its former names (FindEnumEntry's
+// order); empty when none does.
+[[nodiscard]] FStringView MatchEntry (const SSchemaLockType& Type, FStringView Text) noexcept
+{
+	for (const FString& entry : Type.Entries)
+	{
+		if (entry.View() == Text)
+		{
+			return entry.View();
+		}
+	}
+	for (const SSchemaLockEntryFormerNames& entry : Type.EntryFormerNames)
+	{
+		if (std::any_of(entry.FormerNames.begin(), entry.FormerNames.end(), [Text] (const FString& F) { return F.View() == Text; }))
+		{
+			return entry.Entry.View();
+		}
+	}
+	return {};
 }
 
 
@@ -300,6 +343,29 @@ struct SReader
 			return false;
 		}
 		SortNames(Out.Entries);
+		// FormatVersion 3: the former names of the entries that have some.
+		const HDataNode entryFormerNames = Child.Value.FindChild("EntryFormerNames");
+		if (entryFormerNames.IsValid() && !entryFormerNames.IsNull())
+		{
+			if (!entryFormerNames.IsMap())
+			{
+				return Fail(entryFormerNames, FString::Format("the EntryFormerNames of {} are not a map", where));
+			}
+			for (const SDataChild& entry : entryFormerNames.GetChildren())
+			{
+				SSchemaLockEntryFormerNames names;
+				names.Entry = FString(entry.Key);
+				if (!ReadNames(entry.Value, FString::Format("the former names of entry {}.{}", Out.Name, entry.Key), names.FormerNames))
+				{
+					return false;
+				}
+				if (!names.FormerNames.empty())
+				{
+					Out.EntryFormerNames.push_back(std::move(names));
+				}
+			}
+			SortEntryFormerNames(Out.EntryFormerNames);
+		}
 		const HDataNode fields = Child.Value.FindChild("Fields");
 		if (!fields.IsValid() || fields.IsNull())
 		{
@@ -597,38 +663,58 @@ struct SChecker
 	}
 
 	// Locked's entries against Live's: one enum by itself (Nested null: no field of the module leads to it), or the leaf
-	// enums of one field, the same enum or another one.
+	// enums of one field, the same enum or another one. An entry renamed with its old name among its former names
+	// (FRT_ENUM_FORMER_NAMES, M6 decision 8) is still there; a former name the lock holds for an entry, now another
+	// entry's name or former name, is reported whatever the excuse, as a field's is.
 	void CheckEntries (const SSchemaLockType& Locked, const SSchemaLockType& Live, const SVersionExcuse& Excuse,
 		const SNested* Nested) const
 	{
+		for (const SSchemaLockEntryFormerNames& locked : Locked.EntryFormerNames)
+		{
+			const FStringView continued = MatchEntry(Live, locked.Entry.View());
+			for (const FString& former : locked.FormerNames)
+			{
+				const FStringView user = MatchEntry(Live, former.View());
+				if (!user.IsEmpty() && user != continued)
+				{
+					Report(Nested != nullptr ? Nested->Path : FString::Format("{}.{}", Live.Name, former).View(),
+						FString::Format("entry '{}' of {} takes '{}', a former name of entry '{}': files that still say '{}' "
+						"would be read as the new entry; give the new entry another name or former name", user, Live.Name,
+						former, locked.Entry, former));
+				}
+			}
+		}
 		if (Excuse.bUpgraded)
 		{
 			return;
 		}
 		for (const FString& entry : Locked.Entries)
 		{
-			if (Contains(Live.Entries, entry.View()))
+			if (!MatchEntry(Live, entry.View()).IsEmpty())
 			{
 				continue;
 			}
 			if (Nested == nullptr)
 			{
 				Report(FString::Format("{}.{}", Live.Name, entry).View(), FString::Format("entry '{}' of {} is gone, but "
-					"files may still say '{}': keep the entry (no field of this module holds {}, so the documents that may "
-					"say it are other modules', whose types' meta::Version and upgraders must rewrite it); if no file can say "
-					"it, run {}", entry, Live.Name, entry, Live.Name, UpdateCommand));
+					"files may still say '{}': keep the entry, or name it in FRT_ENUM_FORMER_NAMES of the entry that replaces "
+					"it (no field of this module holds {}, so the documents that may say it are other modules', whose types' "
+					"meta::Version and upgraders must rewrite it otherwise); if no file can say it, run {}", entry, Live.Name,
+					entry, Live.Name, UpdateCommand));
 			}
 			else if (Nested->bChangedType)
 			{
-				Report(Nested->Path, FString::Format("{} now holds a {} instead of a {}, which has no entry '{}', but files "
-					"may still say '{}' there: add the entry to {}{}; if no file can say it, run {}", Nested->Path, Live.Name,
-					Locked.Name, entry, entry, Live.Name, UpgradeHint(Nested->Owner), UpdateCommand));
+				Report(Nested->Path, FString::Format("{} now holds a {} instead of a {}, which has no entry '{}' (nor an "
+					"entry with that former name), but files may still say '{}' there: add the entry to {}, or name it in "
+					"FRT_ENUM_FORMER_NAMES of the entry that replaces it{}; if no file can say it, run {}", Nested->Path,
+					Live.Name, Locked.Name, entry, entry, Live.Name, UpgradeHint(Nested->Owner), UpdateCommand));
 			}
 			else
 			{
 				Report(Nested->Path, FString::Format("entry '{}' of {} is gone, but files of {} may still say '{}' in {}: "
-					"keep the entry{}; if no file can say it, run {}", entry, Live.Name, Nested->Owner.Name, entry,
-					Nested->Path, UpgradeHint(Nested->Owner), UpdateCommand));
+					"keep the entry, or name it in FRT_ENUM_FORMER_NAMES of the entry that replaces it{}; if no file can say "
+					"it, run {}", entry, Live.Name, Nested->Owner.Name, entry, Nested->Path, UpgradeHint(Nested->Owner),
+					UpdateCommand));
 			}
 		}
 	}
@@ -841,6 +927,30 @@ struct SChecker
 					}
 				}
 			}
+			// The same of an enum's entries (registration refuses these, so only a lock written by hand holds one).
+			for (size_t e = 0u; e < type.EntryFormerNames.size(); ++e)
+			{
+				const SSchemaLockEntryFormerNames& entry = type.EntryFormerNames[e];
+				const FString path = FString::Format("{}.{}", type.Name, entry.Entry);
+				for (const FString& former : entry.FormerNames)
+				{
+					if (Contains(type.Entries, former.View()))
+					{
+						Report(path.View(), FString::Format("entry '{}' of {} lists '{}' among its former names, but an entry of "
+							"that name exists: a value '{}' cannot mean both; remove the former name or rename the entry", entry.Entry,
+							type.Name, former, former));
+					}
+					for (size_t o = 0u; o < e; ++o)
+					{
+						if (Contains(type.EntryFormerNames[o].FormerNames, former.View()))
+						{
+							Report(path.View(), FString::Format("entries '{}' and '{}' of {} both list '{}' among their former "
+								"names: a value '{}' cannot mean both", type.EntryFormerNames[o].Entry, entry.Entry, type.Name, former,
+								former));
+						}
+					}
+				}
+			}
 			for (size_t f = 0u; f < type.Fields.size(); ++f)
 			{
 				const SSchemaLockField& field = type.Fields[f];
@@ -905,8 +1015,18 @@ SSchemaLock BuildSchemaLock (const CTypeRegistry& Registry, FStringView Module)
 		for (const SEnumEntryInfo& entry : info->EnumEntries)
 		{
 			type.Entries.emplace_back(entry.Name);
+			if (!entry.FormerNames.empty())
+			{
+				SSchemaLockEntryFormerNames& names = type.EntryFormerNames.emplace_back();
+				names.Entry = FString(entry.Name);
+				for (const FStringView former : entry.FormerNames)
+				{
+					names.FormerNames.emplace_back(former);
+				}
+			}
 		}
 		SortNames(type.Entries);
+		SortEntryFormerNames(type.EntryFormerNames);
 		if (info->Kind == EKind::Struct)
 		{
 			AppendFields(Registry, *info, 0u, type.Fields);
@@ -949,6 +1069,20 @@ bool EmitSchemaLock (const SSchemaLock& Lock, FString& Out, SDiagnostic* OutErro
 		std::vector<FString> entries = type.Entries;
 		SortNames(entries);
 		AddNames(builder, "Entries", entries);
+		if (std::any_of(type.EntryFormerNames.begin(), type.EntryFormerNames.end(),
+			[] (const SSchemaLockEntryFormerNames& Entry) { return !Entry.FormerNames.empty(); }))
+		{
+			builder.Key("EntryFormerNames", 0u, 0u);
+			builder.BeginMap(0u, 0u);
+			for (const SSchemaLockEntryFormerNames& entry : type.EntryFormerNames)
+			{
+				if (!entry.FormerNames.empty())
+				{
+					AddNames(builder, entry.Entry.View(), entry.FormerNames);
+				}
+			}
+			builder.End();
+		}
 		if (!type.Fields.empty())
 		{
 			builder.Key("Fields", 0u, 0u);

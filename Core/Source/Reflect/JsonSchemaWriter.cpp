@@ -735,13 +735,31 @@ private:
 
 	void WriteEnumDef (const STypeInfo& Info)
 	{
+		// The entries' names in declaration order, then their former names (M6 decision 8), which documents may still say,
+		// as the root's `$type` lists FormerTypeNames; each name once.
 		const auto writeNames = [&]
 		{
 			Key("enum");
 			B.BeginSequence(0u, 0u);
+			std::vector<FStringView> written;
+			const auto add = [&] (FStringView Name)
+			{
+				if (std::find(written.begin(), written.end(), Name) == written.end())
+				{
+					written.push_back(Name);
+					Text(Name);
+				}
+			};
 			for (const SEnumEntryInfo& entry : Info.EnumEntries)
 			{
-				Text(entry.Name);
+				add(entry.Name);
+			}
+			for (const SEnumEntryInfo& entry : Info.EnumEntries)
+			{
+				for (const FStringView former : entry.FormerNames)
+				{
+					add(former);
+				}
 			}
 			B.End();
 		};

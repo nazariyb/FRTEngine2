@@ -50,6 +50,7 @@ struct SEntry
 	TSlots<uint32> VersionSlots;
 	TSlots<SComputedTagInfo> ComputedTagSlots;
 	TSlots<SEnumEntryInfo> EnumEntrySlots;
+	TSlots<FStringView> EnumFormerNameSlots;    // every enum entry's former names, one block
 	TSlots<STagKeyInfo> TagKeySlots;
 	TSlots<SReferenceInfo> ReferenceSlots;
 	TSlots<uint16> PathSlots;                   // every tag key's and reference's field path, one block
@@ -267,6 +268,11 @@ struct TPool
 		{
 			h = MixHash(h, entry.Name);
 			h = MixHash(h, static_cast<uint64>(entry.Value));
+			h = MixHash(h, static_cast<uint64>(entry.FormerNames.size()));
+			for (const FStringLiteral& former : entry.FormerNames)
+			{
+				h = MixHash(h, former);
+			}
 		}
 	}
 	if (Desc.Element != nullptr)
@@ -537,14 +543,20 @@ private:
 	void SwapEntries (TypeId A, TypeId B) noexcept;
 	void CollectDirty ();
 	void Resolve ();
-	// The checks that need resolved types: no field serialized as `base` anywhere in a data asset's base chain (§6.4), and
-	// every meta::Keyed key naming a string field of the array's element. False (with the message) when one fails.
+	// The checks that need resolved types: no field serialized as `base` anywhere in a data asset's base chain (§6.4), no
+	// importer-settings enum field whose entries have former names (the settings readers match names only), and every
+	// meta::Keyed key naming a string field of the array's element. False (with the message) when one fails.
 	[[nodiscard]] bool CheckStructFields (TypeId Id);
 	void PropagateRefusals ();
 	void CheckExhaustive (TypeId Id);
 	void DeriveClosure (TypeId Id);
 	void DeriveTagsAndReferences (TypeId Id);
 	void DeriveDefaults (TypeId Id);
+	// Decision 7 (M6): whether the value of Type at Value holds a non-null reference at any depth, Path then naming the
+	// first one's field path in the walkers' spelling ("Icon", "Gear.Hard", "Icons.Fire", a keyed array element by its key,
+	// "Shots.Single.Icon", a plain one by its index). KeyField: the meta::Keyed key of the field Value is held in.
+	[[nodiscard]] bool FindHeldReference (TypeId Type, const void* Value, FStringView KeyField, std::vector<FString>& Path,
+		uint32 Depth) const;
 
 	// The first refused or unresolved type a field's value reaches (through containers), or InvalidTypeId.
 	[[nodiscard]] TypeId FindBrokenType (TypeId Id, uint32 Depth) const noexcept;
@@ -810,6 +822,43 @@ bool CFinalizer::CheckStructFields (TypeId Id)
 						"(§6.4), not even as a former name", info.Name, field.Name,
 						level == Id ? FString() : FString::Format(" (of its base '{}')", levelInfo.Name));
 					return false;
+				}
+			}
+			level = levelInfo.Base;
+		}
+	}
+
+	// Importer settings read enum text by entry name alone (Assets/Pipeline/Rules.cpp over ImporterTable's EnumValues: a rule
+	// file's settings and a .meta's Settings), so an entry's former name (M6 decision 8) would fail in a rule file and be
+	// dropped from a .meta without a word, the asset importing with another value, while the schema lock accepts the rename.
+	// Until those readers take FindEnumEntry, a settings type refuses an enum field whose entries have former names.
+	if (info.Role == ETypeRole::ImporterSettings)
+	{
+		TypeId level = Id;
+		for (uint32 depth = 0u; level != InvalidTypeId && depth <= MaxRegisterDepth; ++depth)
+		{
+			const STypeInfo& levelInfo = Info(level);
+			for (const SFieldInfo& field : levelInfo.Fields)
+			{
+				TypeId type = field.Type;
+				for (uint32 optional = 0u; optional <= MaxRegisterDepth && type != InvalidTypeId && Info(type).Kind == EKind::Optional;
+					++optional)
+				{
+					type = Info(type).Element;
+				}
+				if (HasAnyFlags(field.Flags, EFieldFlags::Transient) || type == InvalidTypeId || Info(type).Kind != EKind::Enum)
+				{
+					continue;
+				}
+				for (const SEnumEntryInfo& entry : Info(type).EnumEntries)
+				{
+					if (!entry.FormerNames.empty())
+					{
+						S.Fail("type '{}': field '{}': its enum '{}' gives entry '{}' former names (FRT_ENUM_FORMER_NAMES), which "
+							"importer settings do not read yet: rule files and a .meta's Settings match entry names only, so a "
+							"former name would be refused there or dropped", info.Name, field.Name, Info(type).Name, entry.Name);
+						return false;
+					}
 				}
 			}
 			level = levelInfo.Base;
@@ -1591,6 +1640,104 @@ void DestroyFilled (const STypeInfo& Info, void* Instance) noexcept
 	::operator delete(Instance, std::align_val_t { Info.Alignment == 0u ? 1u : Info.Alignment });
 }
 
+bool CFinalizer::FindHeldReference (TypeId Type, const void* Value, FStringView KeyField, std::vector<FString>& Path,
+	uint32 Depth) const
+{
+	if (Type >= S.TypeCount || Value == nullptr || Depth > MaxWalkDepth)
+	{
+		return false;
+	}
+	const STypeInfo& info = Info(Type);
+	const SContainerOps* ops = info.bBound && info.Desc != nullptr ? info.Desc->Container : nullptr;
+	switch (info.Kind)
+	{
+	case EKind::AssetRef: case EKind::SoftAssetRef: case EKind::RowRef: case EKind::SoftRowRef:
+	{
+		// Null is all zero bytes (an asset reference's id, a row reference's table and row ids).
+		const uint8* bytes = static_cast<const uint8*>(Value);
+		return std::any_of(bytes, bytes + info.Size, [] (uint8 Byte) { return Byte != 0u; });
+	}
+	case EKind::Struct:
+	{
+		if (info.Base != InvalidTypeId && FindHeldReference(info.Base, Value, {}, Path, Depth + 1u))
+		{
+			return true;
+		}
+		for (const SFieldInfo& field : info.Fields)
+		{
+			if (HasAnyFlags(field.Flags, EFieldFlags::Transient) || field.Type == InvalidTypeId)
+			{
+				continue;
+			}
+			Path.emplace_back(field.Name);
+			if (FindHeldReference(field.Type, static_cast<const uint8*>(Value) + field.Offset, field.KeyField, Path, Depth + 1u))
+			{
+				return true;
+			}
+			Path.pop_back();
+		}
+		return false;
+	}
+	case EKind::Optional:
+		return ops != nullptr && ops->GetCount(Value) != 0u
+			&& FindHeldReference(info.Element, ops->GetElement(Value, 0u), KeyField, Path, Depth + 1u);
+	case EKind::Array:
+	{
+		if (ops == nullptr)
+		{
+			return false;
+		}
+		const SFieldInfo* key = KeyField.IsEmpty() ? nullptr : FindSerializedField(Registry, info.Element, KeyField);
+		const uint32 count = ops->GetCount(Value);
+		for (uint32 i = 0u; i < count; ++i)
+		{
+			const void* element = ops->GetElement(Value, i);
+			Path.push_back(key != nullptr && Info(key->Type).Kind == EKind::String
+				? *reinterpret_cast<const FString*>(static_cast<const uint8*>(element) + key->Offset) : FString::Format("{}", i));
+			if (FindHeldReference(info.Element, element, {}, Path, Depth + 1u))
+			{
+				return true;
+			}
+			Path.pop_back();
+		}
+		return false;
+	}
+	case EKind::StringMap:
+	{
+		if (ops == nullptr || ops->ForEach == nullptr)
+		{
+			return false;
+		}
+		struct SVisit
+		{
+			const CFinalizer* Finalizer;
+			TypeId Element;
+			std::vector<FString>* Path;
+			uint32 Depth;
+			bool bFound = false;
+		};
+		SVisit visit { this, info.Element, &Path, Depth };
+		ops->ForEach(Value, &visit, [] (void* User, FStringView Key, const void* Element)
+		{
+			SVisit& state = *static_cast<SVisit*>(User);
+			if (state.bFound)
+			{
+				return;
+			}
+			state.Path->emplace_back(Key);
+			state.bFound = state.Finalizer->FindHeldReference(state.Element, Element, {}, *state.Path, state.Depth + 1u);
+			if (!state.bFound)
+			{
+				state.Path->pop_back();
+			}
+		});
+		return visit.bFound;
+	}
+	default:
+		return false;
+	}
+}
+
 void CFinalizer::DeriveDefaults (TypeId Id)
 {
 	STypeInfo& info = Info(Id);
@@ -1604,6 +1751,27 @@ void CFinalizer::DeriveDefaults (TypeId Id)
 	void* instance = ConstructFilled(info, 0x00u);
 	if (instance == nullptr)
 	{
+		return;
+	}
+
+	// Decision 7 (M6, §6.4): no reference in a C++ default. References live in documents and tables' Defaults:, which give
+	// edges, REF003, DATA005, Unique values and cook dependencies; a default-held id would give none of them.
+	if (std::vector<FString> path; FindHeldReference(Id, instance, {}, path, 0u))
+	{
+		FString joined;
+		for (const FString& segment : path)
+		{
+			if (!joined.IsEmpty())
+			{
+				joined += '.';
+			}
+			joined += segment;
+		}
+		DestroyFilled(info, instance);
+		S.Fail("type '{}': field '{}': its C++ default holds a non-null reference; a reference field's C++ default must be "
+			"null (M6 decision 7): set the reference in the documents, or in the table's Defaults:, and name assets in code "
+			"with FRT_ASSET", info.Name, joined);
+		Refuse(Id);
 		return;
 	}
 
@@ -1635,22 +1803,66 @@ void CFinalizer::DeriveDefaults (TypeId Id)
 		}
 	}
 #endif
-	// The references the defaults hold, after the image, which numbers them in first-seen order.
+	// The references the defaults hold, after the image, which numbers them in first-seen order (none since M6 decision 7:
+	// the count stays, so the image's format and DefaultsHash do not move).
+	const size_t valueBytes = image.size();
 	cooked::WriteCount(image, static_cast<uint32>(referencesSeen.Ids.size()));
 	for (const uint64 target : referencesSeen.Ids)
 	{
 		cooked::WriteInteger(image, target, 8u);
 	}
 
-	// The C++ defaults as a full tree, for readers on any thread (GetDefaultsTree). A typed reference has no text form here
-	// and is written as null (its id is the default image's), which the report says and nobody needs.
+	// The C++ defaults as a full tree, every field (Deprecated ones too) and no reference (decision 7 above), for readers on
+	// any thread (GetDefaultsTree): gathering, and WriteCookedFromTree on a builder's worker (M6 decision 15). It must say
+	// what the instance says: a value its text form cannot hold (an enum value no entry names, flag bits no entry names, a
+	// custom value its ops cannot write), or one that does not come back from the text to the same cooked bytes, would make
+	// a worker cook other bytes than the typed writer, so the type is refused. Both variants are compared: Cook strips
+	// EditorOnly fields (the image above is Cook's), so a field only the Dev variant writes is checked by Dev alone.
 	{
 		SWalkOptions treeOptions;
 		treeOptions.Registry = &Registry;
 		SWalkReport treeReport;
 		auto tree = std::make_unique<CDataTree>();
-		(void)WriteTree(Id, instance, nullptr, *tree, treeOptions, &treeReport);
-		S.Entries[Id].DefaultsTree = tree->IsEmpty() ? nullptr : std::move(tree);
+		const bool bWritten = WriteDefaultValueTree(Id, instance, *tree, treeOptions, &treeReport);
+		std::vector<uint8> devImage;
+		SDefaultReferences devReferences;
+		const bool bDevImage = cooked::WriteValue(Registry, Id, instance, cooked::EVariant::Dev,
+			cooked::SReferenceSink { &devReferences, &SDefaultReferences::ImportIndex }, devImage);
+		struct SNoImports final : SCookSink
+		{
+			uint32 ImportIndex (assets::SAssetId64 /*Target*/, assets::EDepFlags /*Flags*/) override { return cooked::NullImportIndex; }
+		};
+		SNoImports noImports;
+		SWalkReport cookReport;
+		std::vector<uint8> fromTree;
+		const auto cooksTo = [&] (cooked::EVariant Variant, std::span<const uint8> Expected)
+		{
+			fromTree.clear();
+			cookReport = {};
+			return detail::WriteCookedFromDefaults(Id, tree->GetRoot(), {}, noImports, fromTree, Variant, treeOptions, &cookReport)
+				&& std::ranges::equal(fromTree, Expected);
+		};
+		const bool bCook = bWritten && !tree->IsEmpty() && cooksTo(cooked::EVariant::Cook, std::span<const uint8>(image.data(), valueBytes));
+		const bool bDev = bCook && bDevImage && cooksTo(cooked::EVariant::Dev, devImage);
+		if (!bDev)
+		{
+			// The report of the step that failed: the tree's write, a cook, or none when the Dev write itself failed.
+			const SWalkReport& report = !bWritten ? treeReport : cookReport;
+			const SDiagnostic* first = report.Diagnostics.empty() || (bCook && !bDevImage) ? nullptr : &report.Diagnostics.front();
+			DestroyFilled(info, instance);
+			S.Fail("type '{}': its C++ default value has no faithful text form{} ({}{}{}): the defaults tree workers cook from "
+				"would differ from the instance (M6 decision 15)", info.Name,
+				bCook ? FStringView(" in the dev variant, which keeps EditorOnly fields") : FStringView(),
+				first != nullptr ? first->FieldPath.View() : FStringView(),
+				first != nullptr && !first->FieldPath.IsEmpty() ? FStringView(": ") : FStringView(),
+				first != nullptr ? first->Message.View()
+					: bCook && !bDevImage ? FStringView("its default value cannot be written in the dev variant")
+					: FStringView("its text cooks to other bytes, as a null reference in an engaged optional or a string-map entry does: "
+						"written ~, read as absent"));
+			Refuse(Id);
+			return;
+		}
+		S.Entries[Id].DefaultsTree = std::move(tree);
 	}
 
 	// Default tag values: a scalar path's value in the default instance.
@@ -2203,16 +2415,58 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 
 	if (Desc.Enum != nullptr && (Desc.Kind == EKind::Enum || Desc.Kind == EKind::Flags))
 	{
-		SEnumEntryInfo* entries = s.EnumEntries.Take(entry.EnumEntrySlots, static_cast<uint32>(Desc.Enum->Entries.size()));
-		if (entries == nullptr && !Desc.Enum->Entries.empty())
+		// An entry's former names (M6 decision 8) name it to every enum text reader, so none may be empty, its own name or
+		// another entry's name or former name: a text would mean two entries (an entry's own name would also always win).
+		const std::span<const SEnumEntry> descEntries = Desc.Enum->Entries;
+		uint32 formerNameCount = 0u;
+		for (size_t i = 0u; i < descEntries.size(); ++i)
+		{
+			formerNameCount += static_cast<uint32>(descEntries[i].FormerNames.size());
+			for (const FStringLiteral& former : descEntries[i].FormerNames)
+			{
+				bool bClash = former.IsEmpty();
+				for (size_t j = 0u; j < descEntries.size() && !bClash; ++j)
+				{
+					bClash = FStringView(descEntries[j].Name) == FStringView(former);
+					for (size_t k = 0u; j != i && k < descEntries[j].FormerNames.size() && !bClash; ++k)
+					{
+						bClash = FStringView(descEntries[j].FormerNames[k]) == FStringView(former);
+					}
+				}
+				for (const FStringLiteral& other : descEntries[i].FormerNames)
+				{
+					bClash = bClash || (&other != &former && FStringView(other) == FStringView(former));
+				}
+				if (bClash)
+				{
+					s.Fail("type '{}': enum entry '{}': former name '{}' is empty, or names another entry or an entry's former name",
+						name, FStringView(descEntries[i].Name), FStringView(former));
+					return refuse();
+				}
+			}
+		}
+		SEnumEntryInfo* entries = s.EnumEntries.Take(entry.EnumEntrySlots, static_cast<uint32>(descEntries.size()));
+		if (entries == nullptr && !descEntries.empty())
 		{
 			s.Fail("type '{}': the enum entry table is full ({} entries)", name, s.EnumEntries.Capacity);
 			return refuse();
 		}
-		for (size_t i = 0u; i < Desc.Enum->Entries.size(); ++i)
+		FStringView* formerNames = s.NameLists.Take(entry.EnumFormerNameSlots, formerNameCount);
+		if (formerNames == nullptr && formerNameCount != 0u)
 		{
-			entries[i].Name = s.Intern(Desc.Enum->Entries[i].Name, &bFull);
-			entries[i].Value = Desc.Enum->Entries[i].Value;
+			s.Fail("type '{}': the name-list table is full ({} names)", name, s.NameLists.Capacity);
+			return refuse();
+		}
+		uint32 formerNameCursor = 0u;
+		for (size_t i = 0u; i < descEntries.size(); ++i)
+		{
+			entries[i].Name = s.Intern(descEntries[i].Name, &bFull);
+			entries[i].Value = descEntries[i].Value;
+			if (!s.CopyNames(descEntries[i].FormerNames, formerNames + formerNameCursor, entries[i].FormerNames))
+			{
+				bFull = true;
+			}
+			formerNameCursor += static_cast<uint32>(descEntries[i].FormerNames.size());
 		}
 		info.EnumEntries = std::span<const SEnumEntryInfo>(entries, Desc.Enum->Entries.size());
 		info.EnumUnderlyingSize = Desc.Enum->UnderlyingSize;
@@ -2619,6 +2873,10 @@ bool CTypeRegistry::VerifyReleased (const platform::SModuleImage& Image) const
 		for (const SEnumEntryInfo& entry : info.EnumEntries)
 		{
 			checkView(info, entry.Name, "an enum entry name");
+			for (const FStringView former : entry.FormerNames)
+			{
+				checkView(info, former, "a former enum entry name");
+			}
 		}
 		for (const SComputedTagInfo& tag : info.ComputedTags)
 		{

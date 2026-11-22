@@ -27,7 +27,8 @@ struct SDiagnostic;
  *
  * What a lock holds, per named type of the module (a struct, enum, flag enum or custom value type; scalars, containers
  * and references are named after what they hold and have no entry of their own): its name, kind, role, version, base
- * type (meta::Base, FormatVersion 2) and former names; for an enum or flag enum its entry names (files write enums by name, §6.3.3), sorted; and per field -
+ * type (meta::Base, FormatVersion 2) and former names; for an enum or flag enum its entry names (files write enums by name, §6.3.3), sorted, and
+ * each entry's former names (FRT_ENUM_FORMER_NAMES, FormatVersion 3, M6 decision 8); and per field -
  * the type's own fields after its base chain's, so what a document of the type holds - the serialized name, the kind,
  * the kinds of the elements below a container (TArray, TStringMap, std::optional) down to the leaf, the field type's
  * registered name ("int32", "Game.FireMode", "Array<Game.FireMode>", "SoftAssetRef<frt.Texture>"), a keyed array's key
@@ -36,7 +37,7 @@ struct SDiagnostic;
  *
  * The bytes, written by the canonical emitter (§3.7; LF, final newline, no BOM):
  *
- *     FormatVersion: 2
+ *     FormatVersion: 3
  *     Module: DemoGame
  *     Types:
  *       Game.WeaponData:
@@ -53,11 +54,14 @@ struct SDiagnostic;
  *         Role: Plain
  *         Version: 1
  *         Entries: [Common, Epic, Rare]
+ *         EntryFormerNames:
+ *           Epic: [Legendary]
  *
  * Types, fields and entries are sorted by name (ordinal), so the file does not change when C++ members are reordered
  * (which changes nothing in files either, §6.6) and two people adding different types or fields merge cleanly.
  * Base and FormerNames are omitted when empty, Elements for a field that is no container, Keyed for a field that is no keyed
- * array, Entries for a type that is no enum.
+ * array, Entries for a type that is no enum, EntryFormerNames when no entry has a former name (an entry without one is
+ * not listed there).
  *
  * Roots and nested types. A DataAsset or TableRow type is a root: documents name it (`$type`, `$rowType`) and its
  * meta::Version and upgraders convert what its files hold, nested structs included (RunUpgraders runs the document
@@ -76,8 +80,8 @@ struct SDiagnostic;
  *   under its name nor as a former name of one of its fields, unless the owning document type's Version went up past
  *   the locked one with an upgrader whose FromVersion is the locked version or later (the check assumes that upgrader
  *   rewrites the name: a version step without an upgrader is the identity, and which upgrader handles which name is not
- *   in the lock); an entry of a locked enum or flag enum that the live one lacks, under the same rule (enum entries have
- *   no former names in this ABI, so a renamed entry is an entry gone); a DataAsset or TableRow type (its name is a
+ *   in the lock); an entry of a locked enum or flag enum that the live one has neither under its name nor as a former
+ *   name of one of its entries (FRT_ENUM_FORMER_NAMES), under the same rule; a DataAsset or TableRow type (its name is a
  *   document's `$type` or `$rowType`) that no live type of the module has under its name or its FormerTypeNames, or
  *   whose live type now has another role (documents naming it stop routing, TYPE001); a Plain struct or enum, an
  *   importer-settings or a component type gone that no locked field of the module leads to (one a field leads to is
@@ -94,8 +98,10 @@ struct SDiagnostic;
  *   locked key in its meta::FormerNames (files hold the keys as map keys, which fill the renamed field alike);
  * - a former name reused: a former name of a live type that is also a live type's name or another live type's former
  *   name, a former name of a live field that is also another field's name or former name in the same type, or a former
- *   name the lock holds (of a type, or of a field of a locked type) that the module now uses, as a name or a former
- *   name, for a different type or field.
+ *   name the lock holds (of a type, or of a field of a locked type, or of an entry of a locked enum) that the module now
+ *   uses, as a name or a former name, for a different type, field or entry; and the same inside a live enum (an entry's
+ *   former name that is another entry's name or former name; registration refuses these, so only a lock built by hand
+ *   holds one).
  * Each diagnostic has the caller's Subject (the lock file's mount path), FieldPath "Type", "Type.Field", "Type.Entry"
  * or a field path through a root, and a message that says what to do, naming `FRT.bat assets schema-lock --update`
  * (with --engine for Core's lock) for a change no file can be affected by. Types of other modules, added types, fields
@@ -107,8 +113,9 @@ namespace frt::reflect
 {
 class CTypeRegistry;
 
-// 2: a type's Base. A lock of FormatVersion 1 reads (its types have no Base); `schema-lock --update` rewrites it.
-inline constexpr uint32 SchemaLockFormatVersion = 2u;
+// 2: a type's Base. 3: each enum entry's former names (M6 decision 8). Locks of FormatVersion 1 (no Base) and 2 (no entry
+// former names) read; `schema-lock --update` rewrites them at 3.
+inline constexpr uint32 SchemaLockFormatVersion = 3u;
 
 struct SSchemaLockField
 {
@@ -123,6 +130,15 @@ struct SSchemaLockField
 	[[nodiscard]] bool operator== (const SSchemaLockField&) const = default;
 };
 
+// One enum entry that has former names (FormatVersion 3).
+struct SSchemaLockEntryFormerNames
+{
+	FString Entry;
+	std::vector<FString> FormerNames;       // FRT_ENUM_FORMER_NAMES, in declaration order
+
+	[[nodiscard]] bool operator== (const SSchemaLockEntryFormerNames&) const = default;
+};
+
 struct SSchemaLockType
 {
 	FString Name;
@@ -132,6 +148,8 @@ struct SSchemaLockType
 	FString Base;                           // meta::Base: the base type's name; empty for none
 	std::vector<FString> FormerNames;       // meta::FormerTypeNames, in declaration order
 	std::vector<FString> Entries;           // Enum, Flags: the entry names, sorted (ordinal); empty otherwise
+	// Enum, Flags: the entries that have former names, sorted by entry name (ordinal); empty otherwise.
+	std::vector<SSchemaLockEntryFormerNames> EntryFormerNames;
 	std::vector<SSchemaLockField> Fields;   // the base chain's fields and the type's own, sorted by name (ordinal)
 	// FromVersion of each upgrader (meta::Upgrade): filled by BuildSchemaLock for the check, never written or read.
 	std::vector<uint32> UpgradeVersions;

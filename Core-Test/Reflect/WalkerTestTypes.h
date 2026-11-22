@@ -150,22 +150,25 @@ inline assets::SAssetId64 IconId ()
 	return assets::MakeAssetId64(IconRef().Id);
 }
 
-// References whose C++ defaults are not null.
+// A hard and a soft reference, null in C++ (M6 decision 7: no C++ default holds a reference; KitDefaults sets them).
 struct SGear
 {
-	assets::TAssetRef<STarget> Hard { TargetId() };
-	assets::TSoftAssetRef<STarget> Soft { IconId() };
+	assets::TAssetRef<STarget> Hard;
+	assets::TSoftAssetRef<STarget> Soft;
 };
 
-// A data asset whose containers, optional and references have C++ defaults that are not empty: the C++ defaults layer
-// of the merge (keyed arrays and string maps merge with their default entries per key) and the null rule.
+// A table row whose containers and optional have C++ defaults that are not empty: the C++ defaults layer of the merge
+// (keyed arrays and string maps merge with their default entries per key) and the null rule. Its references are null in
+// C++ (M6 decision 7); the table's `Defaults:` layer (KitDefaults) gives them, so the null rule over a referenced lower
+// layer is tested there. Core-Test/Reflect/ReferenceDefaultsTest.cpp keeps the old non-null C++ defaults as the refusal's
+// cases.
 struct SKit
 {
 	TStringMap<int32> Resist { { FString("Fire"), 10 } };
 	TArray<SFireMode> Modes { SFireMode { "Single", 300.f, 0 }, SFireMode { "Auto", 900.f, 0 } };
 	std::optional<int32> Charge = 5;
-	assets::TSoftAssetRef<STarget> Icon { TargetId() };
-	TStringMap<assets::TSoftAssetRef<STarget>> Icons { { FString("Fire"), assets::TSoftAssetRef<STarget> { IconId() } } };
+	assets::TSoftAssetRef<STarget> Icon;
+	TStringMap<assets::TSoftAssetRef<STarget>> Icons;
 	SGear Gear;
 };
 
@@ -182,6 +185,21 @@ struct STreeNode
 FRT_DECLARE_TYPE(walktest::SGear, "WalkTest.Gear");
 FRT_DECLARE_TYPE(walktest::SKit, "WalkTest.Kit");
 FRT_DECLARE_TYPE(walktest::STreeNode, "WalkTest.TreeNode");
+
+
+namespace walktest
+{
+// The table's `Defaults:` of WalkTest.Kit rows: the references the old C++ defaults held (Icon, Icons.Fire, Gear's two),
+// now where references live. ReadEffective(Kit, { KitDefaults, row }) is what the C++ defaults alone used to give.
+inline FString KitDefaults ()
+{
+	return FString::Format(
+		"Icon: {{ $asset: {0}, path: /Project/Data/Target.frt }}\n"
+		"Icons: {{ Fire: {{ $asset: {1}, path: /Project/UI/Icon.frt }} }}\n"
+		"Gear: {{ Hard: {{ $asset: {0}, path: /Project/Data/Target.frt }}, Soft: {{ $asset: {1}, path: /Project/UI/Icon.frt }} }}\n",
+		TargetGuid, IconGuid);
+}
+}
 
 
 namespace walktest
