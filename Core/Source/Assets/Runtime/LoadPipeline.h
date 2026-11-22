@@ -92,6 +92,10 @@ struct SDecodeJob
 	CAssetHeap* Heap = nullptr;
 	SAssetHeapTag Tag;
 	bool bVerifyRawHashes = false;   // Debug and Development (decision 36)
+	uint64 TypeEpoch = 0u;           // the worker pool's epoch it was submitted in (§6.7)
+
+	// Main thread: its completion was dropped unrun (its task cancelled, an old epoch) and handed the job back anyway.
+	bool bDiscarded = false;
 
 	// Out.
 	bool bReadFailure = false;       // a chunk did not decompress or its raw hash did not match: a DDC miss (decision 36)
@@ -333,6 +337,18 @@ struct CStreamableManager::SImpl
 	void OnReadFailure (HAsset Slot, SSlotLoad& Load, FStringView Error);
 	void SubmitDecode (HAsset Slot, SSlotLoad& Load, std::vector<pipeline::SReadChunk> Chunks);
 	uint32 ProcessDecodeResults ();
+	/**
+	 * A decode output nobody will finalize: its blocks freed and its worker-built payload (SDecodeOutput::WorkerPayload,
+	 * bWorkerConstructible) destroyed first with its type's Unload, as H6's types expect - unless it is of an older epoch
+	 * than the pool's, which only engine code may free (§6.7 step 3: its blocks, no type code). DiscardLoadOutput does it
+	 * for a load's held output (one a Finalize adopted is the load's Payload, not discarded twice); DiscardDecodeDone for
+	 * the jobs queued and not yet handled.
+	 */
+	void DiscardOutput (HAsset Slot, const IAssetType* Type, SDecodeOutput& Output, uint64 TypeEpoch, SAssetId64 Id, EAssetTypeIndex AssetType,
+		reflect::TypeId ReflectedType);
+	void DiscardLoadOutput (HAsset Slot, SSlotLoad& Load);
+	void DiscardDecodeJob (pipeline::SDecodeJob& Job);
+	void DiscardDecodeDone ();
 	uint32 FinalizePass (EPumpScope Scope, double BudgetMs);
 	bool FinalizeOne (HAsset Slot, SSlotLoad& Load, double DeadlineSeconds);
 	void Publish (HAsset Slot, SSlotLoad& Load);

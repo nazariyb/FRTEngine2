@@ -87,6 +87,40 @@ struct SDecodeToken
 	}
 };
 
+/**
+ * A decode job's way back to the manager, held by its completion: it hands the job over when the completion runs, and when
+ * the completion is dropped unrun (its task cancelled, an old epoch) it still hands it over, marked discarded, so a
+ * worker-built payload is destroyed with its type's code in the manager's next round rather than lost with its blocks.
+ * Completions die on the pool's owner thread, the manager's.
+ */
+struct SDecodeReturn
+{
+	std::shared_ptr<pipeline::SDecodeJob> Job;
+	std::shared_ptr<SManagerLink> Link;
+
+	SDecodeReturn (std::shared_ptr<pipeline::SDecodeJob> InJob, std::shared_ptr<SManagerLink> InLink) noexcept
+		: Job(std::move(InJob)), Link(std::move(InLink))
+	{}
+	SDecodeReturn (SDecodeReturn&& Other) noexcept = default;
+	SDecodeReturn& operator= (SDecodeReturn&&) = delete;
+	SDecodeReturn (const SDecodeReturn&) = delete;
+	SDecodeReturn& operator= (const SDecodeReturn&) = delete;
+	~SDecodeReturn ()
+	{
+		HandOver(true);
+	}
+
+	void HandOver (bool bDiscarded)
+	{
+		if (Job && Link && Link->Impl != nullptr)
+		{
+			Job->bDiscarded = bDiscarded;
+			Link->Impl->DecodeDone.push_back(SDecodeDone { std::move(Job) });
+		}
+		Job.reset();
+	}
+};
+
 SAssetId64 ResolveFinalizeId (void* Manager, const SAssetId& Authored)
 {
 	CStreamableManager::SImpl& impl = *static_cast<CStreamableManager::SImpl*>(Manager);
@@ -175,7 +209,7 @@ CStreamableManager::~CStreamableManager ()
 			impl.AbortLoad(slot, *load);
 		}
 	}
-	impl.DecodeDone.clear();
+	impl.DiscardDecodeDone();
 	CStreamableManager* expected = this;
 	GCurrentManager.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
 }
@@ -542,7 +576,7 @@ void CStreamableManager::SImpl::StartLoad (HAsset Slot, ELoadPriority Priority)
 	load.Misses = 0u;
 	load.DecodeGroup = 0u;
 	load.bDecodeInFlight = false;
-	load.Output.reset();
+	DiscardLoadOutput(Slot, load);
 	load.Payload = nullptr;
 	load.FinalizeSteps = 0u;
 	load.bPendingFailure = false;
@@ -587,7 +621,7 @@ void CStreamableManager::SImpl::PendFailure (HAsset Slot, SSlotLoad& Load, uint3
 	Load.FailCode = Code;
 	Load.FailText = std::move(Text);
 	Load.FailCause = Cause;
-	Load.Output.reset();
+	DiscardLoadOutput(Slot, Load);
 	Table.SetState(Slot, EAssetState::WaitingDeps);
 }
 
@@ -757,6 +791,10 @@ void CStreamableManager::SImpl::AbortLoad (HAsset Slot, SSlotLoad& Load)
 		Pool.Cancel(Load.DecodeGroup);   // its completion, run or not, finds the slot gone
 		Load.bDecodeInFlight = false;
 	}
+	if (Load.Output.has_value() && Load.Output->WorkerPayload == Load.Payload)
+	{
+		Load.Output->WorkerPayload = nullptr;   // adopted by a Finalize that returned Continue: the Payload below is it
+	}
 	if (Load.Payload != nullptr && Load.Type != nullptr)
 	{
 		// A Finalize that returned Continue left a partial payload.
@@ -766,7 +804,7 @@ void CStreamableManager::SImpl::AbortLoad (HAsset Slot, SSlotLoad& Load)
 		--NoWaitDepth;
 	}
 	Load.Payload = nullptr;
-	Load.Output.reset();
+	DiscardLoadOutput(Slot, Load);
 	std::vector<pipeline::SReadChunk>().swap(Load.TransientChunks);
 	Load.bPendingFailure = false;
 	RemoveActive(Slot.Index);
@@ -1015,16 +1053,14 @@ void CStreamableManager::SImpl::SubmitDecode (HAsset Slot, SSlotLoad& Load, std:
 	Load.DecodeGroup = Pool.CreateCancelGroup();
 	Load.bDecodeInFlight = true;
 	Load.TypeEpoch = Pool.GetEpoch();
+	job->TypeEpoch = Load.TypeEpoch;
 	Table.SetState(Slot, EAssetState::Decoding);
 	std::shared_ptr<SManagerLink> link = Link;
 	const uint64 sequence = Pool.Submit(ToWorkPriority(Load.Priority), Load.DecodeGroup, [job] () { pipeline::RunDecode(*job); },
-		[job, link, token = SDecodeToken(link)] () mutable
+		[back = SDecodeReturn(job, link), token = SDecodeToken(link)] () mutable
 		{
 			// The owner thread, inside whoever pumps the pool: only queued here, handled in the manager's next round.
-			if (link->Impl != nullptr)
-			{
-				link->Impl->DecodeDone.push_back(SDecodeDone { std::move(job) });
-			}
+			back.HandOver(false);
 		});
 	if (sequence == 0u)
 	{
@@ -1049,20 +1085,28 @@ uint32 CStreamableManager::SImpl::ProcessDecodeResults ()
 		SSlotLoad* load = LoadOf(job.Slot);
 		if (load == nullptr || Table.GetLoadEpoch(job.Slot) != job.LoadEpoch || Table.GetState(job.Slot) != EAssetState::Decoding)
 		{
-			continue;   // stale: its blocks die with the job
+			DiscardDecodeJob(job);   // stale (V18): its blocks freed, its worker-built payload destroyed
+			continue;
 		}
 		load->bDecodeInFlight = false;
 		load->DecodeGroup = 0u;
 		++handled;
-		if (job.bReadFailure)
+		if (job.bDiscarded)
+		{
+			// Its completion was dropped by a cancel this load did not make (a barrier): it loads again, never Failed.
+			DiscardDecodeJob(job);
+			StartLoad(job.Slot, load->Priority);
+		}
+		else if (job.bReadFailure)
 		{
 			OnReadFailure(job.Slot, *load, job.ReadError);
 		}
 		else if (job.Result != EDecodeResult::Ok)
 		{
 			const uint32 code = job.Output.ErrorCode != 0u ? job.Output.ErrorCode : Load001;
-			PendFailure(job.Slot, *load, code, job.Output.ErrorText.IsEmpty() ? FString("decode failed") : FString::Format("decode failed: {}", job.Output.ErrorText),
-				EFailCause::Load);
+			FString text = job.Output.ErrorText.IsEmpty() ? FString("decode failed") : FString::Format("decode failed: {}", job.Output.ErrorText);
+			DiscardDecodeJob(job);   // a Decode that failed after it built a payload
+			PendFailure(job.Slot, *load, code, std::move(text), EFailCause::Load);
 		}
 		else
 		{
@@ -1071,6 +1115,53 @@ uint32 CStreamableManager::SImpl::ProcessDecodeResults ()
 		}
 	}
 	return handled;
+}
+
+void CStreamableManager::SImpl::DiscardOutput (HAsset Slot, const IAssetType* Type, SDecodeOutput& Output, uint64 TypeEpoch, SAssetId64 Id,
+	EAssetTypeIndex AssetType, reflect::TypeId ReflectedType)
+{
+	if (Output.WorkerPayload != nullptr && Type != nullptr && TypeEpoch == Pool.GetEpoch())
+	{
+		SUnloadContext context { Slot, Id, AssetType, ReflectedType, false, false };
+		++NoWaitDepth;
+		Type->Unload(Output.WorkerPayload, context);
+		--NoWaitDepth;
+	}
+	Output.WorkerPayload = nullptr;
+	Output.Blocks.clear();
+}
+
+void CStreamableManager::SImpl::DiscardLoadOutput (HAsset Slot, SSlotLoad& Load)
+{
+	if (!Load.Output.has_value())
+	{
+		return;
+	}
+	if (Load.Output->WorkerPayload == Load.Payload)
+	{
+		Load.Output->WorkerPayload = nullptr;   // a Finalize adopted it: it is the load's Payload, unloaded as that
+	}
+	DiscardOutput(Slot, Load.Type, *Load.Output, Load.TypeEpoch, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot));
+	Load.Output.reset();
+}
+
+void CStreamableManager::SImpl::DiscardDecodeJob (pipeline::SDecodeJob& Job)
+{
+	DiscardOutput(Job.Slot, Job.Type, Job.Output, Job.TypeEpoch, Job.Id, Job.AssetType, Job.ReflectedType);
+}
+
+void CStreamableManager::SImpl::DiscardDecodeDone ()
+{
+	// A job a dropped completion hands back while these are discarded queues behind them and is discarded too.
+	while (!DecodeDone.empty())
+	{
+		std::vector<SDecodeDone> done;
+		done.swap(DecodeDone);
+		for (SDecodeDone& entry : done)
+		{
+			DiscardDecodeJob(*entry.Job);
+		}
+	}
 }
 
 bool CStreamableManager::SImpl::AreDepsSettled (const SSlotLoad& Load) const noexcept
@@ -1268,6 +1359,10 @@ bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, SSlotLoad& Load, doubl
 		case EFinalizeResult::Failed:
 			break;
 	}
+	if (Load.Output.has_value() && Load.Output->WorkerPayload == Load.Payload)
+	{
+		Load.Output->WorkerPayload = nullptr;   // adopted before it failed: unloaded below as the Payload
+	}
 	if (Load.Payload != nullptr)
 	{
 		SUnloadContext unload { Slot, context.Id, context.AssetType, context.Type, false, false };
@@ -1293,7 +1388,7 @@ void CStreamableManager::SImpl::Publish (HAsset Slot, SSlotLoad& Load)
 	Table.SetState(Slot, EAssetState::Ready);
 	const uint32 version = Table.BumpContentVersion(Slot);
 	TakeDepRefs(Load);
-	Load.Output.reset();
+	Load.Output.reset();   // consumed: Finalize built the payload from it, or adopted its worker-built one
 	std::vector<pipeline::SReadChunk>().swap(Load.TransientChunks);
 	Load.Failed = EFailCause::None;
 	RemoveActive(Slot.Index);
@@ -1312,7 +1407,7 @@ void CStreamableManager::SImpl::FailSlot (HAsset Slot, SSlotLoad& Load)
 	Load.Failed = Load.FailCause != EFailCause::None ? Load.FailCause : EFailCause::Load;
 	Load.bPendingFailure = false;
 	Load.bChanged = false;
-	Load.Output.reset();
+	DiscardLoadOutput(Slot, Load);
 	RemoveActive(Slot.Index);
 	Pending.push_back(SStreamableChange { Slot, Table.GetId64(Slot), EAssetChange::Failed, version });
 	++Totals.FailedTotal;
@@ -2046,7 +2141,7 @@ uint32 CStreamableManager::CEngineAccess::UnloadAll ()
 			}
 		}
 	}
-	impl.DecodeDone.clear();
+	impl.DiscardDecodeDone();
 	std::vector<HAsset> slots;
 	impl.Table.ForEachLive([&] (HAsset Slot)
 	{

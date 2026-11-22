@@ -13,7 +13,8 @@
 //   completes with no Failed change, its callback once, the cancelled one's never; a loading owner a ref still holds
 //   keeps its hard dependency loading when the request that pinned both goes (the owner holds it, §8.7).
 // - V18: a freed slot's index comes back with a new generation; a stale I/O group, decode output and build result of the
-//   earlier occupant are discarded; the occupant's payload is its own and the heap's counters return to zero.
+//   earlier occupant are discarded; the occupant's payload is its own and the heap's counters return to zero; a discarded
+//   worker-built payload (a cancel while its output waits, a completion dropped unrun) is destroyed with its type's Unload.
 // - Decisions 52 and 53: an id unknown while the scan runs stays Queued without LOAD001 and loads once the scan commits it;
 //   unknown after the scan it fails with LOAD001 once; a backend completing on its own thread wakes a wait at once; a wait
 //   nothing can end returns false with one "wait cannot progress" line; a callback's nested LoadNow publishes in the same
@@ -769,6 +770,55 @@ TEST(StreamableReuse, AStaleGroupDecodeAndBuildResultOfAFreedSlotsEarlierOccupan
 	}
 	EXPECT_EQ(world->Heap.GetTotal().Blocks, 0u);
 	EXPECT_EQ(world->LeakedSlots, 0u);
+}
+
+
+// A worker-built payload nobody finalizes is destroyed with its type's Unload before its blocks go (the destructor counter
+// moves), both when its load is cancelled while the manager holds its decode output (WaitingDeps) and when its decode
+// finishes after the cancel (the completion dropped unrun hands the job back); afterwards the heap's counters are zero.
+TEST(StreamableReuse, ADiscardedWorkerBuiltPayloadIsDestroyedWithItsTypesCode)
+{
+	auto world = std::make_unique<CStreamableTestWorld>(ManualDev());
+	const SAssetId64 waiting = TestId(1u);
+	const SAssetId64 dep = TestId(2u);
+	const SAssetId64 late = TestId(3u);
+	world->AddAsset(waiting, test::STestAssetTypes::WorkerIndex, { "waits for its dependency" });
+	world->AddAsset(dep, test::STestAssetTypes::BlobIndex, { "dep" });
+	world->AddAsset(late, test::STestAssetTypes::WorkerIndex, { "decoded after its cancel" });
+	world->Catalog.AddHardDependency(waiting, dep);
+	world->Types.Blob.DecodeGate.Close();
+
+	CStreamableHandle first = world->Get().Request(std::span<const SAssetId64>(&waiting, 1u));
+	const HAsset slot = first.GetSlot();
+	ASSERT_TRUE(WaitForReads(*world, 2u));
+	world->Fake.CompleteAll();
+	ASSERT_TRUE(WaitFor(*world, [&] { return world->StateOf(slot) == EAssetState::WaitingDeps; }));
+	ASSERT_EQ(world->Types.Worker.Decodes, 1u);
+	first.Cancel();
+	EXPECT_EQ(world->Types.Worker.Destroyed, 1u) << "the held decode output's payload, destroyed at the cancel";
+	EXPECT_EQ(world->Types.Worker.Unloads, 1u);
+	world->Types.Blob.DecodeGate.Open();
+
+	world->Types.Worker.DecodeGate.Close();
+	CStreamableHandle second = world->Get().Request(std::span<const SAssetId64>(&late, 1u));
+	const HAsset lateSlot = second.GetSlot();
+	ASSERT_TRUE(WaitForReads(*world, 1u));
+	world->Fake.CompleteAll();
+	ASSERT_TRUE(WaitFor(*world, [&] { return world->StateOf(lateSlot) == EAssetState::Decoding; }));
+	ASSERT_TRUE(world->Types.Worker.DecodeGate.WaitForEntered(2u));
+	second.Cancel();
+	world->Types.Worker.DecodeGate.Open();
+	EXPECT_TRUE(WaitFor(*world, [&] { return world->Types.Worker.Destroyed == 2u; })) << "the dropped completion's payload";
+	EXPECT_EQ(world->Types.Worker.Decodes, 2u);
+	EXPECT_EQ(world->Types.Worker.Finalizes, 0u);
+	EXPECT_EQ(world->Fake.ViolationCount(), 0u);
+
+	world->ShutDown();
+	for (const EAssetHeapClass heapClass : { EAssetHeapClass::Io, EAssetHeapClass::Decode, EAssetHeapClass::Payload })
+	{
+		EXPECT_EQ(world->Heap.GetClassCounters(heapClass).Bytes, 0u) << static_cast<int>(heapClass);
+	}
+	EXPECT_EQ(world->Types.Worker.Destroyed, 2u) << "nothing destroyed twice";
 }
 
 
