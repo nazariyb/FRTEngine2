@@ -39,7 +39,8 @@
  * references have no name of their own and are named after their kind and element or target ("Array<Game.FireMode>",
  * "SoftAssetRef<frt.Texture>"). A registration is refused, with a message GetLastErrorText keeps, for a malformed descriptor,
  * a name outside the key grammar ([A-Za-z_][A-Za-z0-9_.-]* for types, [A-Za-z_][A-Za-z0-9_]* for fields, at most
- * MaxNameLength bytes), a duplicate field name, a data asset field serialized as `base` (§6.4), a kind M5 does not
+ * MaxNameLength bytes), a duplicate field name, an enum entry's former name that is empty, its own name or another
+ * entry's name or former name (M6 decision 8), a data asset field serialized as `base` (§6.4), a kind M5 does not
  * support, a Core type that declares functions (decision 17), or a full table.
  *
  * Finalize (FinalizeRegistrations) is incremental: it derives the side arrays of the types registered or rebound since
@@ -88,11 +89,13 @@ struct SSchemaRecord
 	[[nodiscard]] bool operator== (const SSchemaRecord&) const = default;
 };
 
-// One value of a reflected enum, copied.
+// One value of a reflected enum, copied: its name and the names it had (FRT_ENUM_FORMER_NAMES, M6 decision 8), which the
+// enum text readers accept through FindEnumEntry (Reflect/TreeWalkers.h) and no writer writes.
 struct SEnumEntryInfo
 {
 	FStringView Name;
 	int64 Value = 0;
+	std::span<const FStringView> FormerNames;
 };
 
 /**
@@ -243,7 +246,7 @@ public:
 		uint32 MaxPathEntries = 1u << 17u;
 		uint32 MaxClosureEntries = 1u << 16u;
 		uint32 MaxDefaultImageBytes = 1u << 21u;
-		uint32 MaxNameListEntries = 16384u;  // former names, upgrade versions, computed tags
+		uint32 MaxNameListEntries = 16384u;  // former names (types', fields', enum entries'), upgrade versions, computed tags
 		uint32 MaxModules = 64u;
 	};
 
@@ -367,7 +370,8 @@ inline constexpr FStringLiteral DataTableName = "frt.DataTable";
  *   versions of every type in its code closure.
  * - GatherHash: what gathering (Assets/Pipeline/Gather.cpp) reads from the structs of the type's code closure besides
  *   the tag keys and defaults: per serialized field its name, its type's shape (the kind; through an array, string map
- *   or optional the element's shape; an enum's or flags' entries, names and values, which DATA004 checks; a reference's
+ *   or optional the element's shape; an enum's or flags' entries, names, values and former names, which DATA004 checks
+ *   (writer "FRT reflect gather v3" since the former names, M6 decision 8); a reference's
  *   target, which REF003 checks, by its first former type name if it has one, else its name (a rename through
  *   FormerTypeNames keeps it); a custom type's name; for a struct the kind alone, since the closure covers its
  *   fields, so renaming a nested struct through FormerTypeNames changes nothing), its gather-relevant flags (EditorOnly,

@@ -1,0 +1,595 @@
+// Enum entry former names (design §6.6, M6 decision 8; piece F6): FRT_ENUM_FORMER_NAMES (Enum.h) carries an entry's old
+// names into its descriptor and the registry's copy (an alias entry of the same value carries none, a clash is refused);
+// every enum text reader takes a former name as the entry and sets the redirect bit - a tree read typed or cooked
+// (ReadTyped, WriteCookedFromTree), gathered tags (a `.frt` document and a CSV cell, LoadedThroughRedirect and
+// `is:redirected` in the registry), a query's enum comparison - while every writer writes the current name (WriteTree,
+// ApplyFormerNames under `resave`); the schema lock's FormatVersion 3 stores each entry's former names, accepts an entry
+// renamed through one, refuses a former name another entry took (TYPE002), and a FormatVersion 2 lock still reads; the JSON
+// Schema's enum lists the former names after the names; adding a former name changes the gather hash and nothing else.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <vector>
+
+#include "TestCommon.h"
+#include "TestProcess.h"
+#include "Assets/Registry/RegistryTestFixture.h"
+#include "Assets/Rules/RulesTestUtils.h"
+#include "Reflect/ScopedTestTypes.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRegistry.h"
+#include "Assets/Pipeline/Gather.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Registry/RegistryView.h"
+#include "Jobs/WorkerPool.h"
+#include "Reflect/CookedWriter.h"
+#include "Reflect/DataTreeEdit.h"
+#include "Reflect/DataTreeJson.h"
+#include "Reflect/DataTreeYaml.h"
+#include "Reflect/DocumentIO.h"
+#include "Reflect/JsonSchemaWriter.h"
+#include "Reflect/ReflectMacros.h"
+#include "Reflect/SchemaLock.h"
+#include "Reflect/TreeWalkers.h"
+#include "Reflect/TypeRegistry.h"
+
+using namespace frt;
+using namespace frt::reflect;
+
+
+namespace enumformer
+{
+enum class EGrade : uint8 { Common, Epic, Rare };
+enum class ETraits : uint16 { None = 0, Loud = 1u << 0u, Heavy = 1u << 1u };
+FRT_DECLARE_FLAG_ENUM(ETraits)
+// Also shares Second's value: only the first entry of a value carries the value's former names.
+enum class EAlias : uint8 { First, Second, Also = Second };
+// B's former name is A, an entry's name: registration refuses it.
+enum class EClash : uint8 { A, B };
+// EnumTest.Grade again without former names: the gather-hash pair, each in a registry of its own.
+enum class EGradeBare : uint8 { Common, Epic, Rare };
+
+struct SItem
+{
+	FString Name;
+	EGrade Grade = EGrade::Common;
+	ETraits Traits = ETraits::None;
+};
+
+struct SItemBare
+{
+	FString Name;
+	EGradeBare Grade = EGradeBare::Common;
+	ETraits Traits = ETraits::None;
+};
+
+struct SLootRow
+{
+	EGrade Grade = EGrade::Common;
+	int32 Weight = 1;
+};
+
+struct SAliasHolder
+{
+	EAlias Value = EAlias::First;
+};
+
+struct SClashHolder
+{
+	EClash Value = EClash::A;
+};
+}
+
+FRT_DECLARE_ENUM_REFLECTION(enumformer::EGrade,
+	FRT_ENUM_ENTRY(enumformer::EGrade, Common),
+	FRT_ENUM_ENTRY(enumformer::EGrade, Epic),
+	FRT_ENUM_ENTRY(enumformer::EGrade, Rare));
+FRT_ENUM_FORMER_NAMES(enumformer::EGrade, Epic, "Legendary", "Mythic");
+FRT_DECLARE_TYPE(enumformer::EGrade, "EnumTest.Grade");
+
+FRT_DECLARE_ENUM_REFLECTION(enumformer::ETraits,
+	FRT_ENUM_ENTRY(enumformer::ETraits, Loud),
+	FRT_ENUM_ENTRY(enumformer::ETraits, Heavy));
+FRT_ENUM_FORMER_NAMES(enumformer::ETraits, Heavy, "Bulky");
+FRT_DECLARE_TYPE(enumformer::ETraits, "EnumTest.Traits");
+
+FRT_DECLARE_ENUM_REFLECTION(enumformer::EAlias,
+	FRT_ENUM_ENTRY(enumformer::EAlias, First),
+	FRT_ENUM_ENTRY(enumformer::EAlias, Second),
+	FRT_ENUM_ENTRY(enumformer::EAlias, Also));
+FRT_ENUM_FORMER_NAMES(enumformer::EAlias, Second, "Old");
+FRT_DECLARE_TYPE(enumformer::EAlias, "EnumTest.Alias");
+
+FRT_DECLARE_ENUM_REFLECTION(enumformer::EClash,
+	FRT_ENUM_ENTRY(enumformer::EClash, A),
+	FRT_ENUM_ENTRY(enumformer::EClash, B));
+FRT_ENUM_FORMER_NAMES(enumformer::EClash, B, "A");
+FRT_DECLARE_TYPE(enumformer::EClash, "EnumTest.Clash");
+
+FRT_DECLARE_ENUM_REFLECTION(enumformer::EGradeBare,
+	FRT_ENUM_ENTRY(enumformer::EGradeBare, Common),
+	FRT_ENUM_ENTRY(enumformer::EGradeBare, Epic),
+	FRT_ENUM_ENTRY(enumformer::EGradeBare, Rare));
+FRT_DECLARE_TYPE(enumformer::EGradeBare, "EnumTest.Grade");
+
+FRT_DECLARE_TYPE(enumformer::SItem, "EnumTest.Item");
+FRT_DECLARE_TYPE(enumformer::SItemBare, "EnumTest.Item");
+FRT_DECLARE_TYPE(enumformer::SLootRow, "EnumTest.LootRow");
+FRT_DECLARE_TYPE(enumformer::SAliasHolder, "EnumTest.AliasHolder");
+FRT_DECLARE_TYPE(enumformer::SClashHolder, "EnumTest.ClashHolder");
+
+FRT_REFLECT_STRUCT(enumformer::SItem, meta::DataAsset)
+	FRT_FIELD(Name)
+	FRT_FIELD(Grade)
+	FRT_FIELD(Traits)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(enumformer::SItemBare, meta::DataAsset)
+	FRT_FIELD(Name)
+	FRT_FIELD(Grade)
+	FRT_FIELD(Traits)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(enumformer::SLootRow, meta::TableRow)
+	FRT_FIELD(Grade)
+	FRT_FIELD(Weight)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(enumformer::SAliasHolder)
+	FRT_FIELD(Value)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(enumformer::SClashHolder)
+	FRT_FIELD(Value)
+FRT_REFLECT_END()
+
+
+namespace
+{
+constexpr FStringLiteral TestModule = "EnumTest.Module";
+
+std::unique_ptr<CTypeRegistry> MakeLocalRegistry ()
+{
+	auto registry = std::make_unique<CTypeRegistry>();
+	for (const STypeDesc* type : { &BoolTypeDesc, &Int8TypeDesc, &Int16TypeDesc, &Int32TypeDesc, &Int64TypeDesc, &UInt8TypeDesc,
+		&UInt16TypeDesc, &UInt32TypeDesc, &UInt64TypeDesc, &FloatTypeDesc, &DoubleTypeDesc, &StringTypeDesc })
+	{
+		EXPECT_NE(registry->RegisterCore(*type), InvalidTypeId);
+	}
+	return registry;
+}
+
+struct SFakeModule
+{
+	uint8 Bytes[16] = {};
+	SRegisterContext Context;
+
+	SFakeModule ()
+	{
+		Context.Image = platform::SModuleImage { Bytes, Bytes + sizeof(Bytes) };
+		Context.ModuleName = TestModule;
+	}
+};
+
+CDataTree Parse (FStringView Text)
+{
+	CDataTree tree;
+	SDiagnostic error;
+	EXPECT_TRUE(ParseYaml(Text, tree, &error)) << error.Message.CStr();
+	return tree;
+}
+
+std::vector<FString> NamesOf (std::span<const FStringView> Views)
+{
+	return std::vector<FString>(Views.begin(), Views.end());
+}
+
+std::vector<FString> Names (std::initializer_list<FStringView> Views)
+{
+	return std::vector<FString>(Views.begin(), Views.end());
+}
+
+const assets::STagDecl* FindTag (const std::vector<assets::STagDecl>& Tags, FStringView Key)
+{
+	const auto found = std::find_if(Tags.begin(), Tags.end(), [Key] (const assets::STagDecl& Tag) { return Tag.Key == Key; });
+	return found != Tags.end() ? &*found : nullptr;
+}
+
+assets::SAnalyzeResult Gather (TypeId Type, TypeId RowType, FStringView Yaml)
+{
+	assets::SAnalyzeInput input;
+	input.FileMountPath = FString("/Project/Data/Скарб.frt");
+	input.SourceFile = FString("Content/Data/Скарб.frt");
+	assets::SAnalyzeResult result;
+	const CDataTree tree = Parse(Yaml);
+	assets::GatherFromTree(Type, RowType, tree, input, result);
+	return result;
+}
+
+// A lock type for the checks: an enum with its entries and the former names of some.
+SSchemaLockType LockedEnum (FStringView Name, std::initializer_list<FStringView> Entries,
+	std::initializer_list<std::pair<FStringView, std::initializer_list<FStringView>>> FormerNames = {})
+{
+	SSchemaLockType type;
+	type.Name = FString(Name);
+	type.Kind = EKind::Enum;
+	type.Entries = Names(Entries);
+	std::sort(type.Entries.begin(), type.Entries.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
+	for (const auto& [entry, names] : FormerNames)
+	{
+		type.EntryFormerNames.push_back(SSchemaLockEntryFormerNames { FString(entry), Names(names) });
+	}
+	return type;
+}
+
+SSchemaLock MakeLock (std::vector<SSchemaLockType> Types)
+{
+	SSchemaLock lock;
+	lock.Module = FString("Game");
+	lock.Types = std::move(Types);
+	return lock;
+}
+
+std::vector<FString> CheckPaths (const SSchemaLock& Locked, const SSchemaLock& Live, std::vector<SDiagnostic>* OutProblems = nullptr)
+{
+	std::vector<SDiagnostic> problems;
+	CheckSchemaLock(Locked, Live, "/Project/Schemas/Game.types.lock.yml", problems);
+	std::vector<FString> paths;
+	for (const SDiagnostic& problem : problems)
+	{
+		EXPECT_EQ(problem.Code, assets::Type002);
+		paths.push_back(problem.FieldPath);
+	}
+	if (OutProblems != nullptr)
+	{
+		*OutProblems = std::move(problems);
+	}
+	return paths;
+}
+}
+
+
+TEST(EnumFormerNamesTest, TheAttributeCarriesAnEntrysFormerNamesIntoItsDescriptorAndTheRegistrysCopy)
+{
+	// The descriptor: Epic's two names, nothing on the others; an alias entry of a former-named value carries none.
+	const SEnumDesc& grade = *TTypeDescOf<enumformer::EGrade>::Value->Enum;
+	ASSERT_EQ(grade.Entries.size(), 3u);
+	EXPECT_TRUE(grade.Entries[0].FormerNames.empty());
+	ASSERT_EQ(grade.Entries[1].FormerNames.size(), 2u);
+	EXPECT_EQ(FStringView(grade.Entries[1].FormerNames[0]), "Legendary");
+	EXPECT_EQ(FStringView(grade.Entries[1].FormerNames[1]), "Mythic");
+	EXPECT_TRUE(grade.Entries[2].FormerNames.empty());
+	const SEnumDesc& alias = *TTypeDescOf<enumformer::EAlias>::Value->Enum;
+	ASSERT_EQ(alias.Entries.size(), 3u);
+	EXPECT_EQ(alias.Entries[1].FormerNames.size(), 1u);
+	EXPECT_TRUE(alias.Entries[2].FormerNames.empty()) << "Also shares Second's value: the name is Second's alone";
+	// A declaration without the attribute compiles as before, with no former names (a Core enum).
+	for (const SEnumEntry& entry : reflect::detail::EnumEntries<EKind>)
+	{
+		EXPECT_TRUE(entry.FormerNames.empty()) << FStringView(entry.Name).ToStdString();
+	}
+
+	// The registry's copy: interned names in its own storage, the same lists.
+	const std::unique_ptr<CTypeRegistry> registry = MakeLocalRegistry();
+	const SFakeModule module;
+	ASSERT_NE(registry->Register(*test::TypeDescOf<enumformer::SItem>(), module.Context), InvalidTypeId)
+		<< FString(registry->GetLastErrorText()).CStr();
+	ASSERT_NE(registry->Register(*test::TypeDescOf<enumformer::SAliasHolder>(), module.Context), InvalidTypeId);
+	registry->Finalize();
+	ASSERT_EQ(registry->GetErrorCount(), 0u) << FString(registry->GetLastErrorText()).CStr();
+	const STypeInfo* info = registry->Get(registry->Find("EnumTest.Grade").Type);
+	ASSERT_NE(info, nullptr);
+	ASSERT_EQ(info->EnumEntries.size(), 3u);
+	EXPECT_EQ(NamesOf(info->EnumEntries[1].FormerNames), Names({ "Legendary", "Mythic" }));
+	EXPECT_NE(info->EnumEntries[1].FormerNames[0].GetData(), FStringView(grade.Entries[1].FormerNames[0]).GetData())
+		<< "a copy, never a view into the module's image";
+	EXPECT_TRUE(info->EnumEntries[0].FormerNames.empty());
+	const STypeInfo* traits = registry->Get(registry->Find("EnumTest.Traits").Type);
+	ASSERT_NE(traits, nullptr);
+	EXPECT_EQ(NamesOf(traits->EnumEntries[1].FormerNames), Names({ "Bulky" }));
+
+	// The one lookup: a name first, then a former name (bFormer), nothing for a stranger.
+	bool bFormer = true;
+	EXPECT_EQ(FindEnumEntry(*info, "Epic", &bFormer), &info->EnumEntries[1]);
+	EXPECT_FALSE(bFormer);
+	EXPECT_EQ(FindEnumEntry(*info, "Mythic", &bFormer), &info->EnumEntries[1]);
+	EXPECT_TRUE(bFormer);
+	EXPECT_EQ(FindEnumEntry(*info, "legendary"), nullptr) << "byte for byte";
+	EXPECT_EQ(FindEnumEntry(*info, "Uncommon"), nullptr);
+}
+
+TEST(EnumFormerNamesTest, AFormerNameThatNamesAnotherEntryIsRefusedAtRegistrationNamingTheEntry)
+{
+	const std::unique_ptr<CTypeRegistry> registry = MakeLocalRegistry();
+	const SFakeModule module;
+	EXPECT_EQ(registry->Register(*TTypeDescOf<enumformer::EClash>::Value, module.Context), InvalidTypeId);
+	const FString error(registry->GetLastErrorText());
+	EXPECT_TRUE(error.Contains("EnumTest.Clash") && error.Contains("entry 'B'") && error.Contains("former name 'A'")) << error.CStr();
+	// A struct holding it is refused with it.
+	EXPECT_EQ(registry->Register(*test::TypeDescOf<enumformer::SClashHolder>(), module.Context), InvalidTypeId);
+	EXPECT_FALSE(registry->IsBound(registry->Find("EnumTest.ClashHolder").Type));
+}
+
+TEST(EnumFormerNamesTest, ATreeReadThroughAFormerNameIsTheEntryWithTheRedirectBitAndEveryWriterWritesTheCurrentName)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<enumformer::SItem>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const TypeId item = test::CScopedTestTypes::Find<enumformer::SItem>();
+	ASSERT_TRUE(CTypeRegistry::Get().IsBound(item)) << FString(CTypeRegistry::Get().GetLastErrorText()).CStr();
+
+	// Tree -> typed: the entry, and the redirect bit only for the former names (a flag's former name in its sequence too).
+	const CDataTree former = Parse("Name: Sword\nGrade: Legendary\nTraits: [ Loud, Bulky ]\n");
+	const CDataTree current = Parse("Name: Sword\nGrade: Epic\nTraits: [ Loud, Heavy ]\n");
+	enumformer::SItem fromFormer;
+	SWalkReport formerReport;
+	ASSERT_TRUE(ReadTyped(item, former.GetRoot(), &fromFormer, {}, &formerReport));
+	EXPECT_EQ(fromFormer.Grade, enumformer::EGrade::Epic);
+	EXPECT_EQ(static_cast<uint16>(fromFormer.Traits), 3u);
+	EXPECT_TRUE(formerReport.bThroughRedirect);
+	enumformer::SItem fromCurrent;
+	SWalkReport currentReport;
+	ASSERT_TRUE(ReadTyped(item, current.GetRoot(), &fromCurrent, {}, &currentReport));
+	EXPECT_FALSE(currentReport.bThroughRedirect);
+	const CDataTree flagOnly = Parse("Traits: [ Bulky ]\n");
+	SWalkReport flagReport;
+	enumformer::SItem fromFlag;
+	ASSERT_TRUE(ReadTyped(item, flagOnly.GetRoot(), &fromFlag, {}, &flagReport));
+	EXPECT_TRUE(flagReport.bThroughRedirect) << "a flag named by its former name";
+	EXPECT_FALSE(ReadTyped(item, Parse("Grade: legendary\n").GetRoot(), &fromFlag)) << "a former name is byte for byte too";
+
+	// Tree -> cooked: the same bytes as the current name, and the redirect bit.
+	for (const cooked::EVariant variant : { cooked::EVariant::Dev, cooked::EVariant::Cook })
+	{
+		struct SNoImports final : SCookSink
+		{
+			uint32 ImportIndex (assets::SAssetId64, assets::EDepFlags) override { return 0u; }
+		};
+		SNoImports sink;
+		std::vector<uint8> formerBytes;
+		std::vector<uint8> currentBytes;
+		SWalkReport cookReport;
+		const HDataNode formerLayers[] = { former.GetRoot() };
+		const HDataNode currentLayers[] = { current.GetRoot() };
+		ASSERT_TRUE(WriteCookedFromTree(item, formerLayers, sink, formerBytes, variant, {}, &cookReport));
+		EXPECT_TRUE(cookReport.bThroughRedirect);
+		ASSERT_TRUE(WriteCookedFromTree(item, currentLayers, sink, currentBytes, variant));
+		EXPECT_EQ(formerBytes, currentBytes);
+	}
+
+	// Typed -> tree writes the current names.
+	CDataTree written;
+	ASSERT_TRUE(WriteTree(item, &fromFormer, nullptr, written));
+	EXPECT_EQ(written.Find("Grade").GetText(), "Epic");
+	EXPECT_EQ(written.Find("Traits.1").GetText(), "Heavy");
+
+	// ApplyFormerNames (RunUpgraders, so `resave --redirected`) renames the values; EmitDocument then writes current names.
+	CDataTreeEdit edit(Parse("$type: EnumTest.Item\nName: Sword\nGrade: Mythic\nTraits: [ Bulky ]\n"));
+	EXPECT_TRUE(ApplyFormerNames(item, edit, edit.GetRoot()));
+	EXPECT_FALSE(ApplyFormerNames(item, edit, edit.GetRoot())) << "nothing left to rename";
+	CDataTree renamed;
+	ASSERT_TRUE(edit.Finish(renamed));
+	FString text;
+	SDiagnostic error;
+	ASSERT_TRUE(EmitDocument(renamed, item, text, &error)) << error.Message.CStr();
+	EXPECT_EQ(text, "$type: EnumTest.Item\nName: Sword\nGrade: Epic\nTraits: [ Heavy ]\n");
+}
+
+TEST(EnumFormerNamesTest, AFormerNameGathersAsItsEntrysTagAndFlagsTheRecordRedirected)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<enumformer::SItem>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const TypeId item = test::CScopedTestTypes::Find<enumformer::SItem>();
+
+	const assets::SAnalyzeResult former = Gather(item, InvalidTypeId, "$type: EnumTest.Item\nGrade: Mythic\nTraits: [ Bulky ]\n");
+	EXPECT_TRUE(former.Diagnostics.empty()) << (former.Diagnostics.empty() ? "" : former.Diagnostics[0].Message.CStr());
+	const assets::STagDecl* grade = FindTag(former.Tags, "Grade");
+	ASSERT_NE(grade, nullptr);
+	EXPECT_EQ(grade->Value.Type, assets::ETagType::Enum);
+	EXPECT_EQ(grade->Value.Bits, static_cast<uint64>(enumformer::EGrade::Epic));
+	const assets::STagDecl* traits = FindTag(former.Tags, "Traits");
+	ASSERT_NE(traits, nullptr);
+	EXPECT_EQ(traits->Value.Bits, static_cast<uint64>(enumformer::ETraits::Heavy));
+	EXPECT_TRUE(former.bThroughRedirect);
+
+	const assets::SAnalyzeResult current = Gather(item, InvalidTypeId, "$type: EnumTest.Item\nGrade: Epic\n");
+	EXPECT_FALSE(current.bThroughRedirect);
+	ASSERT_NE(FindTag(current.Tags, "Grade"), nullptr);
+	EXPECT_EQ(FindTag(current.Tags, "Grade")->Value.Bits, grade->Value.Bits);
+
+	// A name neither current nor former is still DATA004.
+	const assets::SAnalyzeResult unknown = Gather(item, InvalidTypeId, "$type: EnumTest.Item\nGrade: Uncommon\n");
+	ASSERT_EQ(unknown.Diagnostics.size(), 1u);
+	EXPECT_EQ(unknown.Diagnostics[0].Code, assets::Data004);
+	EXPECT_FALSE(unknown.bThroughRedirect);
+}
+
+TEST(EnumFormerNamesTest, InTheRegistryADocumentAndACsvCellThatSayAFormerNameAreRedirectedAndAQueryByAFormerNameFindsThem)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<enumformer::SItem>(), test::TypeDescOf<enumformer::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Колишні імена");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules(
+		"FormatVersion: 1\nRules:\n  - { Match: \"Data/*.csv\", Importer: DataTable.Csv, Settings: { RowType: EnumTest.LootRow } }\n");
+	tree.WriteProjectContent("Items/Old.frt", "$type: EnumTest.Item\nName: Old\nGrade: Legendary\n");
+	tree.WriteProjectContent("Items/New.frt", "$type: EnumTest.Item\nName: New\nGrade: Epic\n");
+	tree.WriteProjectContent("Items/Plain.frt", "$type: EnumTest.Item\nName: Plain\nGrade: Rare\n");
+	tree.WriteProjectContent("Data/Здобич.csv", "Key,Grade,Weight\nGem,Mythic,3\nCoin,Common,9\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	assets::SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const assets::CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	assets::CAssetRegistry registry(desc);
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+
+	const assets::CRegistryView& view = registry.Live();
+	const auto query = [&view] (FStringView Text)
+	{
+		std::vector<assets::SRecordId> records;
+		SDiagnostic error;
+		EXPECT_TRUE(view.RunText(Text, records, &error).has_value()) << FString(Text).CStr() << ": " << error.Message.CStr();
+		std::vector<FString> paths;
+		for (const assets::SRecordId record : records)
+		{
+			assets::SAssetData data;
+			EXPECT_TRUE(view.GetRecord(record, data));
+			paths.push_back(std::move(data.MountPath));
+		}
+		std::sort(paths.begin(), paths.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
+		return paths;
+	};
+	const FString table("/Project/Data/Здобич.csv");
+	EXPECT_EQ(query("is:redirected"), Names({ table.View(), "/Project/Items/Old.frt" })) << assets::registry_test::Dump(view).CStr();
+	// The gathered tags are the entry's: a query by the current name and by a former name (any case) finds the same records,
+	// and the same rows of the CSV.
+	const std::vector<FString> epic = Names({ "/Project/Items/New.frt", "/Project/Items/Old.frt" });
+	EXPECT_EQ(query("Grade=Epic"), epic) << assets::registry_test::Dump(view).CStr();
+	EXPECT_EQ(query("Grade=Legendary"), epic);
+	EXPECT_EQ(query("grade=mythic"), epic) << "a former name under the portable fold";
+	const FString gem = table + "#Gem";
+	EXPECT_EQ(query("rows Grade=Epic"), Names({ gem.View() }));
+	EXPECT_EQ(query("rows Grade=Mythic"), Names({ gem.View() }));
+	EXPECT_EQ(query("rows Grade=Common"), Names({ FString(table + "#Coin").View() }));
+	registry.ShutDown();
+}
+
+TEST(EnumFormerNamesTest, LockVersion3AcceptsAnEntryRenamedThroughAFormerNameAndRefusesAFormerNameAnotherEntryTook)
+{
+	// Epic renamed to Legendary, which lists Epic: the files that say Epic still read. Without the former name, gone.
+	const SSchemaLock locked = MakeLock({ LockedEnum("Game.Grade", { "Common", "Epic", "Rare" }) });
+	EXPECT_TRUE(CheckPaths(locked, MakeLock({ LockedEnum("Game.Grade", { "Common", "Legendary", "Rare" }, { { "Legendary", { "Epic" } } }) })).empty());
+	std::vector<SDiagnostic> gone;
+	EXPECT_EQ(CheckPaths(locked, MakeLock({ LockedEnum("Game.Grade", { "Common", "Legendary", "Rare" }) }), &gone),
+		Names({ "Game.Grade.Epic" }));
+	ASSERT_EQ(gone.size(), 1u);
+	EXPECT_TRUE(gone[0].Message.Contains("FRT_ENUM_FORMER_NAMES")) << gone[0].Message.CStr();
+
+	// A former name the lock holds for an entry, taken by another entry: files that say it would read as the new one.
+	const SSchemaLock lockedV3 = MakeLock({ LockedEnum("Game.Grade", { "Common", "Epic", "Rare" }, { { "Epic", { "Mythic" } } }) });
+	std::vector<SDiagnostic> reused;
+	EXPECT_EQ(CheckPaths(lockedV3, MakeLock({ LockedEnum("Game.Grade", { "Common", "Legendary", "Mythic", "Rare" },
+		{ { "Legendary", { "Epic" } } }) }), &reused), Names({ "Game.Grade.Mythic" }));
+	ASSERT_EQ(reused.size(), 1u);
+	EXPECT_TRUE(reused[0].Message.Contains("'Mythic'") && reused[0].Message.Contains("'Epic'")) << reused[0].Message.CStr();
+	EXPECT_EQ(CheckPaths(lockedV3, MakeLock({ LockedEnum("Game.Grade", { "Common", "Epic", "Rare" }, { { "Rare", { "Mythic" } } }) })),
+		Names({ "Game.Grade.Mythic" })) << "as a former name of another entry too";
+	EXPECT_TRUE(CheckPaths(lockedV3, MakeLock({ LockedEnum("Game.Grade", { "Common", "Legendary", "Rare" },
+		{ { "Legendary", { "Epic", "Mythic" } } }) })).empty()) << "the renamed entry keeps every old name";
+
+	// The live enum by itself: a former name that is an entry's name, or two entries', cannot mean both.
+	// (Against itself, as `schema-lock --update` checks the code, the lock-held former name is reported as taken too.)
+	const SSchemaLock clashing = MakeLock({ LockedEnum("Game.Grade", { "Common", "Epic" }, { { "Epic", { "Common" } } }) });
+	EXPECT_EQ(CheckPaths(clashing, clashing), Names({ "Game.Grade.Common", "Game.Grade.Epic" }));
+	const SSchemaLock shared = MakeLock({ LockedEnum("Game.Grade", { "Common", "Epic" }, { { "Common", { "Old" } }, { "Epic", { "Old" } } }) });
+	EXPECT_EQ(CheckPaths(MakeLock({ LockedEnum("Game.Grade", { "Common", "Epic" }) }), shared), Names({ "Game.Grade.Epic" }));
+
+	// The live lock: BuildSchemaLock records the former names; the text round-trips at FormatVersion 3.
+	const test::CScopedTestTypes scoped({ test::TypeDescOf<enumformer::SItem>() }, TestModule);
+	ASSERT_TRUE(scoped.IsRegistered());
+	const SSchemaLock live = BuildSchemaLock(CTypeRegistry::Get(), TestModule);
+	const auto grade = std::find_if(live.Types.begin(), live.Types.end(), [] (const SSchemaLockType& T) { return T.Name == "EnumTest.Grade"; });
+	ASSERT_NE(grade, live.Types.end());
+	ASSERT_EQ(grade->EntryFormerNames.size(), 1u);
+	EXPECT_EQ(grade->EntryFormerNames[0].Entry, "Epic");
+	EXPECT_EQ(grade->EntryFormerNames[0].FormerNames, Names({ "Legendary", "Mythic" }));
+	FString text;
+	ASSERT_TRUE(EmitSchemaLock(live, text));
+	EXPECT_TRUE(text.StartsWith("FormatVersion: 3\n")) << text.CStr();
+	EXPECT_TRUE(text.Contains("  EnumTest.Grade:\n    Kind: Enum\n    Role: Plain\n    Version: 1\n    Entries: [ Common, Epic, Rare ]\n"
+		"    EntryFormerNames:\n      Epic: [ Legendary, Mythic ]\n")) << text.CStr();
+	SSchemaLock read;
+	SDiagnostic error;
+	ASSERT_TRUE(ParseSchemaLock(text.View(), read, &error)) << error.Message.CStr();
+	SSchemaLock expected = live;
+	for (SSchemaLockType& type : expected.Types)
+	{
+		type.UpgradeVersions.clear();   // read from the live registry for the check, never written
+	}
+	EXPECT_EQ(read, expected);
+}
+
+TEST(EnumFormerNamesTest, AVersion2LockStillReadsAndChecksALaterRenameThroughAFormerName)
+{
+	const FStringView v2 =
+		"FormatVersion: 2\n"
+		"Module: Game\n"
+		"Types:\n"
+		"  Game.Grade:\n"
+		"    Kind: Enum\n"
+		"    Role: Plain\n"
+		"    Version: 1\n"
+		"    Entries: [ Common, Epic, Rare ]\n";
+	SSchemaLock lock;
+	SDiagnostic error;
+	ASSERT_TRUE(ParseSchemaLock(v2, lock, &error)) << error.Message.CStr();
+	EXPECT_EQ(lock.FormatVersion, 2u);
+	ASSERT_EQ(lock.Types.size(), 1u);
+	EXPECT_EQ(lock.Types[0].Entries, Names({ "Common", "Epic", "Rare" }));
+	EXPECT_TRUE(lock.Types[0].EntryFormerNames.empty());
+	EXPECT_TRUE(CheckPaths(lock, MakeLock({ LockedEnum("Game.Grade", { "Common", "Legendary", "Rare" }, { { "Legendary", { "Epic" } } }) })).empty());
+	EXPECT_EQ(CheckPaths(lock, MakeLock({ LockedEnum("Game.Grade", { "Common", "Rare" }) })), Names({ "Game.Grade.Epic" }));
+
+	// A version 3 map that is no map of name lists is refused with the reason.
+	EXPECT_FALSE(ParseSchemaLock("FormatVersion: 3\nTypes:\n  Game.A:\n    Kind: Enum\n    EntryFormerNames: [ x ]\n", lock, &error));
+	EXPECT_TRUE(error.Message.Contains("EntryFormerNames of type Game.A")) << error.Message.CStr();
+	EXPECT_FALSE(ParseSchemaLock("FormatVersion: 3\nTypes:\n  Game.A:\n    Kind: Enum\n    EntryFormerNames: { B: 5 }\n", lock, &error));
+	EXPECT_TRUE(error.Message.Contains("former names of entry Game.A.B")) << error.Message.CStr();
+}
+
+TEST(EnumFormerNamesTest, TheJsonSchemaListsAnEnumsFormerNamesAfterItsNames)
+{
+	if constexpr (!FRT_WITH_EDITOR_DATA)
+	{
+		GTEST_SKIP() << "this build has no editor data, so it writes no JSON Schema";
+	}
+	const test::CScopedTestTypes types({ test::TypeDescOf<enumformer::SItem>() }, TestModule);
+	ASSERT_TRUE(types.IsRegistered());
+	const FStringView modules[] = { "Core", TestModule };
+	SJsonSchemaOptions options;
+	options.Modules = modules;
+	FString text;
+	SDiagnostic error;
+	ASSERT_TRUE(WriteJsonSchema(CTypeRegistry::Get(), options, text, &error)) << error.Message.CStr();
+	CDataTree schema;
+	ASSERT_TRUE(ParseJson(text.View(), schema, &error)) << error.Message.CStr();
+	const HDataNode defs = schema.GetRoot().FindChild("$defs");
+	const auto names = [] (HDataNode List)
+	{
+		std::vector<FString> out;
+		for (uint32 i = 0u; i < List.GetCount(); ++i)
+		{
+			out.emplace_back(List.GetValue(i).GetText());
+		}
+		return out;
+	};
+	EXPECT_EQ(names(defs.FindChild("EnumTest.Grade").FindChild("enum")), Names({ "Common", "Epic", "Rare", "Legendary", "Mythic" }));
+	EXPECT_EQ(names(defs.FindChild("EnumTest.Traits").FindChild("items").FindChild("enum")), Names({ "Loud", "Heavy", "Bulky" }));
+}
+
+TEST(EnumFormerNamesTest, AddingAFormerNameChangesTheGatherHashAndNoOtherHashOfTheRecord)
+{
+	// One record type in two builds whose enum differs only by Epic's former names, each in a registry of its own.
+	const auto record = [] (const STypeDesc& Item)
+	{
+		const std::unique_ptr<CTypeRegistry> registry = MakeLocalRegistry();
+		const SFakeModule module;
+		const TypeId type = registry->Register(Item, module.Context);
+		EXPECT_NE(type, InvalidTypeId) << FString(registry->GetLastErrorText()).CStr();
+		registry->Finalize();
+		const STypeInfo* info = registry->Get(type);
+		return info != nullptr ? info->Schema : SSchemaRecord {};
+	};
+	const SSchemaRecord with = record(*test::TypeDescOf<enumformer::SItem>());
+	const SSchemaRecord without = record(*test::TypeDescOf<enumformer::SItemBare>());
+	ASSERT_TRUE(with.GatherHash.IsValid() && without.GatherHash.IsValid());
+	EXPECT_NE(with.GatherHash, without.GatherHash) << "gathering accepts other names: the tag schema moves";
+	EXPECT_EQ(with.SchemaHashDev, without.SchemaHashDev) << "an enum cooks as its value: no payload rebuilds";
+	EXPECT_EQ(with.SchemaHashCook, without.SchemaHashCook);
+	EXPECT_EQ(with.LayoutHash, without.LayoutHash);
+	EXPECT_EQ(with.DefaultsHash, without.DefaultsHash);
+}

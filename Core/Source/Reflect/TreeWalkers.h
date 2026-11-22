@@ -54,6 +54,7 @@
 namespace frt::reflect
 {
 class CTypeRegistry;
+struct SEnumEntryInfo;
 struct SFieldInfo;
 struct STypeInfo;
 
@@ -77,6 +78,15 @@ inline constexpr uint32 MaxWalkDepth = 64u;
  * map is an unknown key; callers check that (the current name wins).
  */
 [[nodiscard]] FRT_CORE_API const SFieldInfo* FindSerializedField (const CTypeRegistry& Registry, TypeId Type, FStringView Key,
+	bool* bFormer = nullptr) noexcept;
+
+/**
+ * An enum's or flags' entry by its text (§6.6, M6 decision 8), the one lookup every enum text reader uses (ReadTyped and
+ * WriteCookedFromTree, gathering's tags and DATA004, CSV cells through gathering, ApplyFormerNames, the query's enum
+ * comparison): an entry's name byte for byte first, then the entries' FormerNames (*bFormer true: the reader sets the
+ * redirect bit, and a writer writes the entry's Name). Null when no entry has the text.
+ */
+[[nodiscard]] FRT_CORE_API const SEnumEntryInfo* FindEnumEntry (const STypeInfo& Enum, FStringView Text,
 	bool* bFormer = nullptr) noexcept;
 
 /**
@@ -224,7 +234,9 @@ enum class EMergeUnit : uint8
 
 /**
  * Renames, in the map Node of Tree (a value of type Type) and at every depth the descriptors reach, each key that is a
- * field's FormerName to the field's name, unless the name is already there. True when anything was renamed.
+ * field's FormerName to the field's name, unless the name is already there, and each enum value (a scalar, or a name in a
+ * flags sequence) that is an entry's FormerName to the entry's name (FindEnumEntry; M6 decision 8). True when anything
+ * was renamed. RunUpgraders calls it, so `assets resave --redirected` writes current names.
  */
 FRT_CORE_API bool ApplyFormerNames (TypeId Type, CDataTreeEdit& Tree, uint32 Node, const SWalkOptions& Options = {});
 

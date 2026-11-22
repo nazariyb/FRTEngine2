@@ -325,20 +325,24 @@ protected:
 		return static_cast<int64>(bits);
 	}
 
-	// An enum's value from its name (or a flags' from a sequence of names); false with the reason reported.
+	// An enum's value from its name (or a flags' from a sequence of names), a former name of an entry included (the
+	// redirect bit); false with the reason reported.
 	bool ParseEnum (const STypeInfo& Enum, HDataNode Node, uint64& OutBits)
 	{
-		const auto findValue = [&Enum] (FStringView Name, int64& Out)
+		const auto findValue = [this, &Enum] (FStringView Name, int64& Out)
 		{
-			for (const SEnumEntryInfo& entry : Enum.EnumEntries)
+			bool bFormer = false;
+			const SEnumEntryInfo* entry = FindEnumEntry(Enum, Name, &bFormer);
+			if (entry == nullptr)
 			{
-				if (entry.Name == Name)
-				{
-					Out = entry.Value;
-					return true;
-				}
+				return false;
 			}
-			return false;
+			if (bFormer)
+			{
+				Redirected();
+			}
+			Out = entry->Value;
+			return true;
 		};
 		const auto listNames = [&Enum]
 		{
@@ -1458,9 +1462,32 @@ public:
 			return bRenamed;
 		case EKind::Optional:
 			return RenameFormer(Edit, Node, info->Element, bKeyed, Level + 1u);
+		case EKind::Enum: case EKind::Flags:
+			// A value written under an entry's former name gets the entry's name (a flags' sequence name by name).
+			if (Edit.GetKind(Node) == EDataNodeKind::Sequence && info->Kind == EKind::Flags)
+			{
+				for (uint32 i = 0u; i < Edit.GetCount(Node); ++i)
+				{
+					bRenamed = RenameEnumValue(Edit, Edit.GetValue(Node, i), *info) || bRenamed;
+				}
+				return bRenamed;
+			}
+			return RenameEnumValue(Edit, Node, *info);
 		default:
 			return false;
 		}
+	}
+
+private:
+	[[nodiscard]] static bool RenameEnumValue (CDataTreeEdit& Edit, uint32 Node, const STypeInfo& Enum)
+	{
+		if (Edit.GetKind(Node) != EDataNodeKind::Scalar)
+		{
+			return false;
+		}
+		bool bFormer = false;
+		const SEnumEntryInfo* entry = FindEnumEntry(Enum, Edit.GetText(Node), &bFormer);
+		return entry != nullptr && bFormer && Edit.SetScalarText(Node, entry->Name, EScalarStyle::Plain);
 	}
 };
 
@@ -2480,6 +2507,33 @@ const SFieldInfo* FindSerializedField (const CTypeRegistry& Registry, TypeId Typ
 				}
 			}
 			current = info->Base;
+		}
+	}
+	return nullptr;
+}
+
+const SEnumEntryInfo* FindEnumEntry (const STypeInfo& Enum, FStringView Text, bool* bFormer) noexcept
+{
+	for (const SEnumEntryInfo& entry : Enum.EnumEntries)
+	{
+		if (entry.Name == Text)
+		{
+			if (bFormer != nullptr)
+			{
+				*bFormer = false;
+			}
+			return &entry;
+		}
+	}
+	for (const SEnumEntryInfo& entry : Enum.EnumEntries)
+	{
+		if (std::any_of(entry.FormerNames.begin(), entry.FormerNames.end(), [Text] (FStringView F) { return F == Text; }))
+		{
+			if (bFormer != nullptr)
+			{
+				*bFormer = true;
+			}
+			return &entry;
 		}
 	}
 	return nullptr;

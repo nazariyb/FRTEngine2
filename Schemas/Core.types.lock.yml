@@ -1,4 +1,4 @@
-FormatVersion: 2
+FormatVersion: 3
 Module: Core
 Types:
   frt.Color:

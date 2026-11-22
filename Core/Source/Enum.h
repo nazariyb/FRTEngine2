@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <array>
+#include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -369,5 +370,35 @@ template <> struct TEnumTraits<EnumType>\
 {\
 	static constexpr auto Entries = std::to_array<std::pair<EnumType, ::frt::FStringLiteral>>({ __VA_ARGS__ });\
 	static constexpr bool bIsDefined = true;\
+};\
+}
+
+
+namespace frt::enum_
+{
+// The names an entry had (FRT_ENUM_FORMER_NAMES below): none unless declared. Names is a span here and an array in a
+// declared entry's specialization; std::span<const FStringLiteral>(Names) reads both.
+template <typename E, E Value>
+struct TEnumFormerNames
+{
+	static constexpr std::span<const FStringLiteral> Names {};
+};
+}
+
+/**
+ * The names an entry of a reflected enum had (design §6.6, M6 decision 8): the enum macro family's one attribute for
+ * them, written at global scope next to the enum, after its FRT_DECLARE_ENUM_REFLECTION and before anything uses the
+ * enum's descriptor (a second declaration for one entry, or one after that use, does not compile). The reflected readers
+ * of an enum's text (a document read into a typed value or cooked, gathered tags, a query's enum comparison, CSV cells)
+ * accept a former name as the entry and set the redirect bit (is:redirected); writers write the current name. An entry
+ * that shares its value with an earlier one carries none. TryParse and ToString above know only the current names.
+ *
+ *     FRT_ENUM_FORMER_NAMES(Game::EDamageType, Fire, "Burn", "Flame");
+ */
+#define FRT_ENUM_FORMER_NAMES(EnumType, Value, ...)\
+namespace frt::enum_ {\
+template <> struct TEnumFormerNames<EnumType, EnumType::Value>\
+{\
+	static constexpr ::frt::FStringLiteral Names[] = { __VA_ARGS__ };\
 };\
 }

@@ -50,6 +50,7 @@ struct SEntry
 	TSlots<uint32> VersionSlots;
 	TSlots<SComputedTagInfo> ComputedTagSlots;
 	TSlots<SEnumEntryInfo> EnumEntrySlots;
+	TSlots<FStringView> EnumFormerNameSlots;    // every enum entry's former names, one block
 	TSlots<STagKeyInfo> TagKeySlots;
 	TSlots<SReferenceInfo> ReferenceSlots;
 	TSlots<uint16> PathSlots;                   // every tag key's and reference's field path, one block
@@ -267,6 +268,11 @@ struct TPool
 		{
 			h = MixHash(h, entry.Name);
 			h = MixHash(h, static_cast<uint64>(entry.Value));
+			h = MixHash(h, static_cast<uint64>(entry.FormerNames.size()));
+			for (const FStringLiteral& former : entry.FormerNames)
+			{
+				h = MixHash(h, former);
+			}
 		}
 	}
 	if (Desc.Element != nullptr)
@@ -2203,16 +2209,58 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 
 	if (Desc.Enum != nullptr && (Desc.Kind == EKind::Enum || Desc.Kind == EKind::Flags))
 	{
-		SEnumEntryInfo* entries = s.EnumEntries.Take(entry.EnumEntrySlots, static_cast<uint32>(Desc.Enum->Entries.size()));
-		if (entries == nullptr && !Desc.Enum->Entries.empty())
+		// An entry's former names (M6 decision 8) name it to every enum text reader, so none may be empty, its own name or
+		// another entry's name or former name: a text would mean two entries (an entry's own name would also always win).
+		const std::span<const SEnumEntry> descEntries = Desc.Enum->Entries;
+		uint32 formerNameCount = 0u;
+		for (size_t i = 0u; i < descEntries.size(); ++i)
+		{
+			formerNameCount += static_cast<uint32>(descEntries[i].FormerNames.size());
+			for (const FStringLiteral& former : descEntries[i].FormerNames)
+			{
+				bool bClash = former.IsEmpty();
+				for (size_t j = 0u; j < descEntries.size() && !bClash; ++j)
+				{
+					bClash = FStringView(descEntries[j].Name) == FStringView(former);
+					for (size_t k = 0u; j != i && k < descEntries[j].FormerNames.size() && !bClash; ++k)
+					{
+						bClash = FStringView(descEntries[j].FormerNames[k]) == FStringView(former);
+					}
+				}
+				for (const FStringLiteral& other : descEntries[i].FormerNames)
+				{
+					bClash = bClash || (&other != &former && FStringView(other) == FStringView(former));
+				}
+				if (bClash)
+				{
+					s.Fail("type '{}': enum entry '{}': former name '{}' is empty, or names another entry or an entry's former name",
+						name, FStringView(descEntries[i].Name), FStringView(former));
+					return refuse();
+				}
+			}
+		}
+		SEnumEntryInfo* entries = s.EnumEntries.Take(entry.EnumEntrySlots, static_cast<uint32>(descEntries.size()));
+		if (entries == nullptr && !descEntries.empty())
 		{
 			s.Fail("type '{}': the enum entry table is full ({} entries)", name, s.EnumEntries.Capacity);
 			return refuse();
 		}
-		for (size_t i = 0u; i < Desc.Enum->Entries.size(); ++i)
+		FStringView* formerNames = s.NameLists.Take(entry.EnumFormerNameSlots, formerNameCount);
+		if (formerNames == nullptr && formerNameCount != 0u)
 		{
-			entries[i].Name = s.Intern(Desc.Enum->Entries[i].Name, &bFull);
-			entries[i].Value = Desc.Enum->Entries[i].Value;
+			s.Fail("type '{}': the name-list table is full ({} names)", name, s.NameLists.Capacity);
+			return refuse();
+		}
+		uint32 formerNameCursor = 0u;
+		for (size_t i = 0u; i < descEntries.size(); ++i)
+		{
+			entries[i].Name = s.Intern(descEntries[i].Name, &bFull);
+			entries[i].Value = descEntries[i].Value;
+			if (!s.CopyNames(descEntries[i].FormerNames, formerNames + formerNameCursor, entries[i].FormerNames))
+			{
+				bFull = true;
+			}
+			formerNameCursor += static_cast<uint32>(descEntries[i].FormerNames.size());
 		}
 		info.EnumEntries = std::span<const SEnumEntryInfo>(entries, Desc.Enum->Entries.size());
 		info.EnumUnderlyingSize = Desc.Enum->UnderlyingSize;
@@ -2619,6 +2667,10 @@ bool CTypeRegistry::VerifyReleased (const platform::SModuleImage& Image) const
 		for (const SEnumEntryInfo& entry : info.EnumEntries)
 		{
 			checkView(info, entry.Name, "an enum entry name");
+			for (const FStringView former : entry.FormerNames)
+			{
+				checkView(info, former, "a former enum entry name");
+			}
 		}
 		for (const SComputedTagInfo& tag : info.ComputedTags)
 		{

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <span>
 #include <type_traits>
 #include <utility>
 
@@ -16,17 +17,35 @@
  * entries, copied (§6.1).
  *
  * The names are copies of the traits' FStringLiterals made inside an index_sequence expansion, never literals passed
- * through a forwarding call (C7595 on 14.38), and nothing recurses at compile time.
+ * through a forwarding call (C7595 on 14.38), and nothing recurses at compile time. Each entry's FormerNames view the
+ * array of its FRT_ENUM_FORMER_NAMES (Enum.h; M6 decision 8), a static of the same header, so the span is a constant.
  */
 namespace frt::reflect
 {
 namespace detail
 {
+// Entry I's former names: its FRT_ENUM_FORMER_NAMES, keyed by its value, so only the first entry of a value carries them
+// (an alias entry of the same value carries none, and no former name is listed twice).
+template <typename E, size_t I>
+constexpr std::span<const FStringLiteral> GetEnumEntryFormerNames () noexcept
+{
+	constexpr E value = enum_::TEnumTraits<E>::Entries[I].first;
+	for (size_t j = 0u; j < I; ++j)
+	{
+		if (enum_::TEnumTraits<E>::Entries[j].first == value)
+		{
+			return {};
+		}
+	}
+	return std::span<const FStringLiteral>(enum_::TEnumFormerNames<E, value>::Names);
+}
+
 template <typename E, size_t... I>
 constexpr std::array<SEnumEntry, sizeof...(I)> MakeEnumEntries (std::index_sequence<I...>) noexcept
 {
 	return { SEnumEntry { enum_::TEnumTraits<E>::Entries[I].second,
-		static_cast<int64>(static_cast<std::underlying_type_t<E>>(enum_::TEnumTraits<E>::Entries[I].first)) }... };
+		static_cast<int64>(static_cast<std::underlying_type_t<E>>(enum_::TEnumTraits<E>::Entries[I].first)),
+		GetEnumEntryFormerNames<E, I>() }... };
 }
 
 template <typename E>

@@ -1,6 +1,7 @@
 // The schema lock (design §6.6, M5 brief G5): a module's lock lists its named types (name, kind, role, version, base,
 // former names, an enum's entries) and their serialized fields (name, kind chain, type name, former names), sorted, and
-// round-trips through its canonical text (FormatVersion 2; a FormatVersion 1 lock still reads); the check reports
+// round-trips through its canonical text (FormatVersion 3; FormatVersion 1 and 2 locks still read; the enum entries'
+// former names of version 3 are EnumFormerNamesTest.cpp's); the check reports
 // TYPE002 exactly for a serialized name gone without a FormerName or upgrader (a field, an enum entry, a document type,
 // a Plain struct or enum no locked field leads to, or a field's or entry's name below a field that leads to a struct or
 // enum of the module), a document type's role change, a kind change outside the built-in conversions without a version
@@ -671,7 +672,7 @@ TEST(SchemaLockTest, TheLockTextIsCanonicalAndReadsBackAsTheSameLock)
 	FString text;
 	ASSERT_TRUE(EmitSchemaLock(lock, text));
 	EXPECT_EQ(text,
-		"FormatVersion: 2\n"
+		"FormatVersion: 3\n"
 		"Module: Game\n"
 		"Types:\n"
 		"  Game.Grade:\n"
@@ -719,7 +720,7 @@ TEST(SchemaLockTest, ALockThisBuildCannotReadIsRefusedWithTheReason)
 		EXPECT_TRUE(lock.Types.empty());
 	};
 	refuse("Types: {}\n", "no FormatVersion");
-	refuse("FormatVersion: 3\nModule: Game\n", "newer");
+	refuse("FormatVersion: 4\nModule: Game\n", "newer");
 	refuse("FormatVersion: 2\nTypes:\n  Game.A:\n    Base: [ x ]\n", "Base of type Game.A");
 	refuse("FormatVersion: 1\nTypes:\n  Game.A:\n    Kind: Strukt\n", "Kind of type Game.A");
 	refuse("FormatVersion: 1\nTypes:\n  Game.A:\n    Version: 0\n", "Version of type Game.A");

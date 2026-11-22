@@ -13,6 +13,7 @@
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Platform/Timestamp.h"
+#include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 
 
@@ -950,25 +951,28 @@ private:
 		return info.Type == ETagType::Enum && valueType != nullptr && !valueType->EnumEntries.empty() ? info.ValueType : reflect::InvalidTypeId;
 	}
 
-	// An enum literal by its entry's name (decision: `DamageType=Fire`, M5): the name byte for byte, else under the
-	// portable fold; the entry's value as the tag's bits (sign-extended, as gathering stores it).
+	// An enum literal by its entry's name (decision: `DamageType=Fire`, M5) or one of the entry's former names (M6 decision
+	// 8): byte for byte through reflect::FindEnumEntry (the names, then the former names), else under the portable fold
+	// (the names, then the former names); the entry's value as the tag's bits (sign-extended, as gathering stores it).
 	bool ConvertEnumLiteral (const SQueryPredicate& Predicate, FStringView Key, FStringView Text, SCompiledValues& Out)
 	{
 		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(EnumType);
-		const reflect::SEnumEntryInfo* found = nullptr;
-		for (const reflect::SEnumEntryInfo& entry : info->EnumEntries)
-		{
-			if (entry.Name == Text)
-			{
-				found = &entry;
-				break;
-			}
-		}
+		const reflect::SEnumEntryInfo* found = reflect::FindEnumEntry(*info, Text);
 		for (const reflect::SEnumEntryInfo& entry : info->EnumEntries)
 		{
 			if (found == nullptr && EqualPortable(entry.Name, Text))
 			{
 				found = &entry;
+			}
+		}
+		for (const reflect::SEnumEntryInfo& entry : info->EnumEntries)
+		{
+			for (const FStringView former : entry.FormerNames)
+			{
+				if (found == nullptr && EqualPortable(former, Text))
+				{
+					found = &entry;
+				}
 			}
 		}
 		if (found != nullptr)

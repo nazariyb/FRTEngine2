@@ -41,7 +41,8 @@ struct SDiagnostic;
  *   later `$prefab`, `$instance`, `$entity`): a keyed array's or string map's object, whose other keys are entries,
  *   exempts them through `patternProperties` (a `$` key in §4.3's native id form is an entry keyed by id, and stays one).
  * - Kinds: booleans, integers (with the range of the 8- and 16-bit and the unsigned kinds), numbers, strings; an enum
- *   by its names; a flag enum as an array of names; a nested struct by `$ref`; an array as an array, or with
+ *   by its names, then its entries' former names (FRT_ENUM_FORMER_NAMES, M6 decision 8), as `$type` lists
+ *   FormerTypeNames; a flag enum as an array of those names; a nested struct by `$ref`; an array as an array, or with
  *   meta::Keyed as an object keyed by the key field; a string map as an object; std::optional as its value or null; an
  *   asset or row reference by `$ref` to `$assetRef`/`$rowRef` (each also null); the custom value types by their text
  *   form (frt.Color, frt.Vector2f, frt.Vector3f, frt.Transform, frt.Guid; any other custom type accepts anything).
