@@ -22,7 +22,7 @@ int32 RunLock (CCommandletContext& Context);
 constexpr FStringLiteral DdcOptions[] = { "max-gb", "ddc" };
 constexpr FStringLiteral QueryOptions[] = { "rows", "columns", "limit" };
 constexpr FStringLiteral ReferencersOptions[] = { "transitive" };
-constexpr FStringLiteral DumpOptions[] = { "text", "mount" };
+constexpr FStringLiteral DumpOptions[] = { "text", "mount", "target" };
 constexpr FStringLiteral ValidateOptions[] = { "staged", "quick", "fix" };
 constexpr FStringLiteral MigrateOptions[] = { "all", "dry-run" };
 // Every mode §13.2 names, so the later one (--references, M7) is refused naming its milestone rather than as an unknown option.
@@ -31,6 +31,8 @@ constexpr FStringLiteral TypesOptions[] = { "markdown" };
 constexpr FStringLiteral SchemasOptions[] = { "check" };
 constexpr FStringLiteral SchemaLockOptions[] = { "update" };
 constexpr FStringLiteral BuildOptions[] = { "target", "determinism-check", "retry" };
+constexpr FStringLiteral CookOptions[] = { "target", "loose", "development-content", "keep-going", "verify" };
+constexpr FStringLiteral SizeOptions[] = { "target", "top" };
 
 /**
  * Every verb, in the order help lists them. A new verb is a function and a line here (§13.1: no
@@ -69,7 +71,9 @@ constexpr SCommandlet Commandlets[] =
 	{ "list-rules", &RunListRules, "list-rules: every rule file of the mounts with its entries (--json: the lines of Local/Assets/Rules.cache)",
 		false },
 	{ "dump", &RunDump, "dump registry [--text|--json] [--mount=<name>,...]: the registry's deterministic dump, of every mount or of the "
-		"ones named (the golden files)", false, DumpOptions },
+		"ones named (the golden files); dump asset <asset> [--target=<T>]: an asset's built chunks, its cooked header and, for a data asset, "
+		"its payload as a document; dump chunk <file>: a loose cook's chunk file, each chunk checked against the cooked registry beside it; "
+		"dump cooked-registry <file>: a cooked registry's deterministic dump", false, DumpOptions },
 	// The meta verbs (M4; MetaCommandlets.cpp), each with a lifecycle of its own over the run's mounts (/Project and its plugins,
 	// or /Engine with --engine). They take the writer lock unless read-only; only validate runs as a read-only guest. In a
 	// root behind the engine's migrations (MIG001, while the gate is on) migrate alone writes: every other run that writes,
@@ -112,6 +116,17 @@ constexpr SCommandlet Commandlets[] =
 		"Win64-Headless), and prints built, hit and failed counts; --retry clears crashed and failed steps first; "
 		"--determinism-check builds each step twice without the DDC and compares the bytes (BUILD002), writing nothing", true,
 		BuildOptions, true },
+	// Cook v0 (M6; CookCommandlets.cpp). It builds through the same service as build, so it takes the writer lock to append
+	// BuildState; a read-only or guest run keeps it in memory. Its output, Local/Cooked/<Target>/, is the cook's own.
+	{ "cook", &RunCook, "cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify]: cooks the mounts' data assets, "
+		"tables and raw files for each target (a target, or a platform: Win64 is every target of it; default this build's own) into "
+		"Local/Cooked/<Target>/ (loose: Content/Chunks, Content/AssetRegistry.bin, Metadata/CookReport.json and CookedSources.txt), moved into "
+		"place only when the whole cook succeeds; --development-content cooks DevelopmentOnly assets, --keep-going lists every failure "
+		"(COOK001, COOK002, errors, builds) instead of the first, --verify cooks twice from empty DDCs and compares the bytes", true, CookOptions },
+	{ "why", &RunWhy, "why <asset>: the build steps BuildState records for an asset (status, key, inputs, diagnostics) and, per target, "
+		"its first instigator chain in the last cook, or why that cook left it out", false },
+	{ "size", &RunSize, "size [--target=<T>] [--top=N]: each cook's size from its CookReport.json: totals per asset type and per chunk, "
+		"then the N largest assets (default 20)", false, SizeOptions },
 };
 
 // What help says beyond the verbs: the options every verb takes (FindUnknownOption knows the same

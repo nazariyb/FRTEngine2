@@ -24,9 +24,11 @@
  * the positioned message; 3 when the registry could not finish.
  */
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
 #include <system_error>
@@ -38,19 +40,26 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Catalog/CookedRegistry.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/Lifecycle.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/Builders/RawBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
+#include "Platform/BlockingFileReader.h"
 #include "Platform/FileSystem.h"
+#include "Platform/Platform.h"
 #include "Project/Project.h"
+#include "Reflect/DocumentIO.h"
+#include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 
 #include "Commandlet.h"
@@ -1253,17 +1262,376 @@ int32 RunListRules (CCommandletContext& Context)
 
 // ---- dump ----
 
+namespace
+{
+// The build service goes before the run's registry, whatever way the verb returns.
+struct SReleaseDumpBuildService
+{
+	CCommandletContext& Context;
+	~SReleaseDumpBuildService () { Context.ReleaseBuildService(); }
+};
+
+[[nodiscard]] uint16 LoadU16 (std::span<const uint8> Bytes, size_t At) { return static_cast<uint16>(Bytes[At] | (Bytes[At + 1u] << 8u)); }
+[[nodiscard]] uint32 LoadU32 (std::span<const uint8> Bytes, size_t At)
+{
+	return static_cast<uint32>(LoadU16(Bytes, At)) | (static_cast<uint32>(LoadU16(Bytes, At + 2u)) << 16u);
+}
+[[nodiscard]] uint64 LoadU64 (std::span<const uint8> Bytes, size_t At)
+{
+	return static_cast<uint64>(LoadU32(Bytes, At)) | (static_cast<uint64>(LoadU32(Bytes, At + 4u)) << 32u);
+}
+
+// §11.3's cooked container at the front of a Header chunk (Pipeline/Builders/RawBuilder.h lays its 52 bytes out), then
+// its import table (SCookedImport { SGuid; u64 SubId }) and bulk table (SCookedBulk, 16 bytes) as far as they fit.
+struct SCookedHeaderView
+{
+	uint16 ContainerVersion = 0u;
+	uint16 TypeVersion = 0u;
+	uint8 ByteOrder = 0u;
+	uint64 TypeId = 0u;
+	uint64 SchemaHash = 0u;
+	uint64 LayoutHash = 0u;
+	std::vector<assets::SAssetId> Imports;
+	struct SBulk
+	{
+		uint16 Index = 0u;
+		uint8 Kind = 0u;
+		uint8 Destination = 0u;
+		uint32 Flags = 0u;
+		uint64 RawSize = 0u;
+	};
+	std::vector<SBulk> Bulks;
+	uint32 PayloadOffset = 0u;
+	uint32 PayloadSize = 0u;
+};
+
+std::optional<SCookedHeaderView> ParseCookedHeader (std::span<const uint8> Bytes)
+{
+	if (Bytes.size() < assets::CookedHeaderBytes || Bytes[0] != 'F' || Bytes[1] != 'R' || Bytes[2] != 'T' || Bytes[3] != 'C')
+	{
+		return std::nullopt;
+	}
+	SCookedHeaderView out;
+	out.ContainerVersion = LoadU16(Bytes, 4u);
+	out.TypeVersion = LoadU16(Bytes, 6u);
+	out.ByteOrder = Bytes[8];
+	const uint32 imports = LoadU32(Bytes, 12u);
+	out.TypeId = LoadU64(Bytes, 16u);
+	out.SchemaHash = LoadU64(Bytes, 24u);
+	out.LayoutHash = LoadU64(Bytes, 32u);
+	const uint32 bulks = LoadU32(Bytes, 40u);
+	out.PayloadOffset = LoadU32(Bytes, 44u);
+	out.PayloadSize = LoadU32(Bytes, 48u);
+	size_t at = assets::CookedHeaderBytes;
+	for (uint32 i = 0u; i < imports && at + 24u <= Bytes.size(); ++i, at += 24u)
+	{
+		assets::SAssetId& id = out.Imports.emplace_back();
+		std::memcpy(id.Guid.Bytes, Bytes.data() + at, 16u);
+		id.SubId = LoadU64(Bytes, at + 16u);
+	}
+	for (uint32 i = 0u; i < bulks && at + assets::CookedBulkBytes <= Bytes.size(); ++i, at += assets::CookedBulkBytes)
+	{
+		SCookedHeaderView::SBulk& bulk = out.Bulks.emplace_back();
+		bulk.Index = LoadU16(Bytes, at);
+		bulk.Kind = Bytes[at + 2u];
+		bulk.Destination = Bytes[at + 3u];
+		bulk.Flags = LoadU32(Bytes, at + 4u);
+		bulk.RawSize = LoadU64(Bytes, at + 8u);
+	}
+	return out;
+}
+
+// The stored bytes of one chunk as raw bytes (a zstd chunk decompressed), and whether they match their raw hash.
+struct SChunkBytes
+{
+	std::optional<std::vector<uint8>> Raw;
+	bool bHashMatches = false;
+};
+
+SChunkBytes DecodeChunk (std::span<const uint8> Stored, assets::EChunkCodec Codec, uint32 RawSize, const hash::SContentHash& RawHash)
+{
+	SChunkBytes out;
+	if (Codec == assets::EChunkCodec::Zstd)
+	{
+		out.Raw = compression::DecompressZstd(Stored, RawSize);
+	}
+	else
+	{
+		out.Raw = std::vector<uint8>(Stored.begin(), Stored.end());
+	}
+	out.bHashMatches = out.Raw && hash::HashContent(*out.Raw) == RawHash;
+	return out;
+}
+
+// Prints a chunk and, for a Header chunk, its container; Type: the reflected type its record names (a data asset's payload
+// is then shown as a document, read back through the reflected cooked reader).
+void PrintChunk (const CCommandletContext& Context, uint32 Index, assets::EChunkCodec Codec, uint64 Offset, uint32 StoredSize, uint32 RawSize,
+	const hash::SContentHash& RawHash, const SChunkBytes& Bytes, reflect::TypeId Type)
+{
+	Context.Print(FString::Format("  chunk {}: {} at {}, {} stored, {} raw, hash {} {}", Index, Codec == assets::EChunkCodec::Zstd ? "zstd" : "stored",
+		Offset, StoredSize, RawSize, RawHash.ToString(), !Bytes.Raw ? "(cannot be decoded)" : Bytes.bHashMatches ? "(matches)" : "(MISMATCH)"));
+	Context.PrintJson(CJsonObject().AddString("kind", "chunk").AddUInt("index", Index).AddString("codec", Codec == assets::EChunkCodec::Zstd ? "zstd" : "stored")
+		.AddUInt("offset", Offset).AddUInt("storedBytes", StoredSize).AddUInt("rawBytes", RawSize).AddString("rawHash", RawHash.ToString())
+		.AddBool("decoded", Bytes.Raw.has_value()).AddBool("hashMatches", Bytes.bHashMatches));
+	if (Index != 0u || !Bytes.Raw)
+	{
+		return;
+	}
+	const std::optional<SCookedHeaderView> header = ParseCookedHeader(*Bytes.Raw);
+	if (!header)
+	{
+		Context.Print("    no cooked container (no FRTC magic)");
+		return;
+	}
+	const reflect::STypeInfo* const typeInfo = Type != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(Type) : nullptr;
+	const bool bTypeMatches = typeInfo != nullptr && assets::cooked_registry::HashTypeName(typeInfo->Name) == header->TypeId;
+	Context.Print(FString::Format("    container {}, type version {}, byte order {}, type id {:016x}{}, schema {:016x}, layout {:016x}, {} import(s), "
+		"{} bulk value(s), payload {} bytes at {}", header->ContainerVersion, header->TypeVersion, header->ByteOrder, header->TypeId,
+		bTypeMatches ? FString::Format(" ({})", typeInfo->Name) : FString(), header->SchemaHash, header->LayoutHash, header->Imports.size(),
+		header->Bulks.size(), header->PayloadSize, header->PayloadOffset));
+	for (uint32 i = 0u; i < header->Imports.size(); ++i)
+	{
+		Context.Print(FString::Format("    import {}: {{{}}}{}", i, header->Imports[i].Guid.ToString(),
+			header->Imports[i].SubId != 0u ? FString::Format("#{:016x}", header->Imports[i].SubId) : FString()));
+	}
+	for (const SCookedHeaderView::SBulk& bulk : header->Bulks)
+	{
+		Context.Print(FString::Format("    bulk {}: kind {}, destination {}, flags {}, {} raw bytes", bulk.Index, bulk.Kind, bulk.Destination, bulk.Flags,
+			bulk.RawSize));
+	}
+	// A reflected struct's payload (a data asset; SchemaHash 0 marks a hand-written layout such as Raw's): read back into an
+	// instance and written as its document.
+	if (header->SchemaHash == 0u)
+	{
+		Context.Print(FString::Format("    payload: a hand-written layout (SchemaHash 0), {} bytes", header->PayloadSize));
+		return;
+	}
+	if (!bTypeMatches || typeInfo->Kind != reflect::EKind::Struct || typeInfo->Desc == nullptr || typeInfo->Desc->Construct == nullptr
+		|| static_cast<uint64>(header->PayloadOffset) + header->PayloadSize > Bytes.Raw->size())
+	{
+		return;
+	}
+	std::vector<assets::SAssetId64> imports;
+	for (const assets::SAssetId& import : header->Imports)
+	{
+		imports.push_back(import.Guid.IsValid() ? assets::MakeAssetId64(import) : assets::SAssetId64 {});
+	}
+	const std::align_val_t alignment { static_cast<size_t>(typeInfo->Alignment > 0u ? typeInfo->Alignment : 1u) };
+	void* const object = ::operator new(typeInfo->Size > 0u ? typeInfo->Size : 1u, alignment);
+	typeInfo->Desc->Construct(object);
+	const std::span<const uint8> payload(Bytes.Raw->data() + header->PayloadOffset, header->PayloadSize);
+	reflect::CDataTree tree;
+	FString document;
+	if (reflect::ReadCooked(Type, payload, object, imports) > 0u && reflect::WriteDefaultValueTree(Type, object, tree)
+		&& reflect::EmitDocument(tree, Type, document))
+	{
+		Context.Print("    payload as a document:");
+		for (const FStringView line : document.View().Lines())
+		{
+			Context.Print(FString::Format("      {}", line));
+		}
+		Context.PrintJson(CJsonObject().AddString("kind", "payload").AddString("type", typeInfo->Name).AddString("document", document));
+	}
+	else
+	{
+		Context.Print("    payload: the reflected cooked reader refuses it");
+	}
+	if (typeInfo->Desc->Destruct != nullptr)
+	{
+		typeInfo->Desc->Destruct(object);
+	}
+	::operator delete(object, alignment);
+}
+
+// dump asset <asset> [--target=<T>]: built through the run's build service, each chunk read back from the DDC.
+int32 DumpAsset (CCommandletContext& Context, FStringView Asset)
+{
+	assets::ETarget target = assets::GetCurrentTarget();
+	if (const std::optional<FString> option = Context.FindOption("target"))
+	{
+		const std::optional<assets::ETarget> found = assets::FindTarget(option->View());
+		if (!found)
+		{
+			return Context.Fail(ExitUsage, FString::Format("dump asset: --target={} names no target", *option));
+		}
+		target = *found;
+	}
+	SRegistryRun run;
+	if (const int32 result = OpenRegistry(Context, "dump", {}, run); result != ExitSuccess)
+	{
+		return result;
+	}
+	const assets::CRegistryView& view = run.View();
+	assets::SCompiledQuery compiled;
+	assets::SRecordId record;
+	int32 exitCode = ExitSuccess;
+	if (!ResolveAsset(Context, "dump asset", view, assets::SAssetQuery().ReferencedBy(Asset), Asset, compiled, record, exitCode))
+	{
+		return exitCode;
+	}
+	assets::SAssetData data;
+	(void)view.GetRecord(record, data);
+	const SReleaseDumpBuildService release { Context };
+	FString error;
+	assets::CBuildService* const service = Context.GetBuildService(*run.Registry, target, &error);
+	if (service == nullptr)
+	{
+		return Context.Fail(ExitInternalError, FString::Format("dump asset: {}", error));
+	}
+	Context.Print(FString::Format("{} ({:016x}, {} {}) for {}", ToDisplayText(data.MountPath), data.Id64.Value,
+		assets::CAssetTypeRegistry::Get().Get(data.AssetType).Name, assets::GetTypeName(data.Type), assets::GetTargetDesc(target).Name));
+	if (!service->HasBuild(data.Id64))
+	{
+		return Context.Fail(ExitProblems, FString::Format("dump asset: {} has no build", data.MountPath));
+	}
+	if (service->EnsureNow(data.Id64) != assets::EEnsureResult::Ready)
+	{
+		FString why;
+		(void)service->GetFailure(data.Id64, why);
+		return Context.Fail(ExitProblems, FString::Format("dump asset: {} did not build: {}", data.MountPath, why));
+	}
+	const std::optional<std::vector<assets::SDdcValueLocation>> locations = service->GetLocations(data.Id64);
+	if (!locations)
+	{
+		return Context.Fail(ExitProblems, FString::Format("dump asset: {} built in memory only (VCS001 or a Transient builder)", data.MountPath));
+	}
+	bool bAllMatch = true;
+	for (uint32 i = 0u; i < locations->size(); ++i)
+	{
+		const assets::SDdcValueLocation& location = (*locations)[i];
+		std::vector<uint8> stored(location.StoredSize);
+		platform::CBlockingFileReader reader;
+		const bool bRead = reader.Open(service->GetDdc().GetRoot() / location.File.ToPath()) && reader.ReadExactAt(location.Offset, stored);
+		const SChunkBytes bytes = bRead ? DecodeChunk(stored, location.Codec, location.RawSize, location.RawHash) : SChunkBytes {};
+		bAllMatch = bAllMatch && bytes.bHashMatches;
+		PrintChunk(Context, i, location.Codec, location.Offset, location.StoredSize, location.RawSize, location.RawHash, bytes, data.Type);
+	}
+	return bAllMatch ? ExitSuccess : ExitProblems;
+}
+
+// dump chunk <file>: a loose chunk file, read against the cooked registry of its Content/ directory when there is one.
+int32 DumpChunk (CCommandletContext& Context, FStringView Argument)
+{
+	const std::filesystem::path file = std::filesystem::absolute(Argument.ToPath());
+	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(file);
+	if (!bytes)
+	{
+		return Context.Fail(ExitUsage, FString::Format("dump chunk: {} cannot be read", ToDisplayText(FString::FromPath(file))));
+	}
+	const std::optional<uint64> id = FString::FromPath(file.stem()).View().TryParse<uint64>(16u);
+	Context.Print(FString::Format("{}: {} bytes{}", ToDisplayText(FString::FromPath(file)), bytes->size(),
+		id ? FString::Format(", asset {:016x}", *id) : FString(", not named by an asset id")));
+	// Content/Chunks/<aa>/<id>.chunk: the registry is three levels up.
+	const std::filesystem::path registryFile = file.parent_path().parent_path().parent_path() / assets::CookedRegistryFileName.ToPath();
+	assets::CCookedRegistry registry;
+	std::optional<std::vector<uint8>> registryBytes = platform::ReadFileBytes(registryFile);
+	assets::SCookedMountOptions options;
+	options.bRemapTypes = false;
+	SDiagnostic error;
+	const bool bMounted = registryBytes && registry.MountBytes(std::move(*registryBytes), options, FString::FromPath(registryFile), &error);
+	const std::optional<uint32> record = bMounted && id ? registry.FindRecord(assets::SAssetId64 { *id }) : std::nullopt;
+	if (!record)
+	{
+		Context.Print(bMounted ? FString("  the cooked registry beside it has no such asset; the file read as one Header chunk:")
+			: FString::Format("  no cooked registry beside it{}; the file read as one Header chunk:", error.Message.IsEmpty() ? FString() : ": " + error.Message));
+		const hash::SContentHash rawHash = hash::HashContent(*bytes);
+		PrintChunk(Context, 0u, assets::EChunkCodec::None, 0u, static_cast<uint32>(bytes->size()), static_cast<uint32>(bytes->size()), rawHash,
+			SChunkBytes { *bytes, true }, reflect::InvalidTypeId);
+		return ExitSuccess;
+	}
+	const assets::SCookedType* type = registry.GetType(*record);
+	const reflect::TypeId runtimeType = type != nullptr ? reflect::CTypeRegistry::Get().Find(type->Name).Type : reflect::InvalidTypeId;
+	Context.Print(FString::Format("  {} {}", registry.GetDebugNameOf(*record), type != nullptr ? type->Name : FStringView()));
+	bool bAllMatch = true;
+	const auto [first, count] = registry.GetChunkRange(*record);
+	for (uint32 c = first; c < first + count; ++c)
+	{
+		const assets::SCookedChunk& chunk = registry.GetChunks()[c];
+		const bool bInside = chunk.Offset + chunk.StoredSize <= bytes->size();
+		const SChunkBytes decoded = bInside ? DecodeChunk(std::span<const uint8>(bytes->data() + chunk.Offset, chunk.StoredSize), chunk.Codec,
+			chunk.RawSize, chunk.RawHash) : SChunkBytes {};
+		bAllMatch = bAllMatch && decoded.bHashMatches;
+		PrintChunk(Context, chunk.Id.Index, chunk.Codec, chunk.Offset, chunk.StoredSize, chunk.RawSize, chunk.RawHash, decoded, runtimeType);
+	}
+	return bAllMatch ? ExitSuccess : ExitProblems;
+}
+
+// dump cooked-registry <file>: CCookedRegistry::DumpText, and whether this executable would mount it.
+int32 DumpCookedRegistry (CCommandletContext& Context, FStringView Argument)
+{
+	const std::filesystem::path file = std::filesystem::absolute(Argument.ToPath());
+	std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(file);
+	if (!bytes)
+	{
+		return Context.Fail(ExitUsage, FString::Format("dump cooked-registry: {} cannot be read", ToDisplayText(FString::FromPath(file))));
+	}
+	std::vector<uint8> copy = *bytes;
+	assets::CCookedRegistry registry;
+	assets::SCookedMountOptions options;
+	options.bRemapTypes = false;
+	SDiagnostic error;
+	if (!registry.MountBytes(std::move(*bytes), options, FString::FromPath(file), &error))
+	{
+		return Context.Fail(ExitProblems, FString::Format("dump cooked-registry: {} {}", FormatDiagnosticCode(error.Code), error.Message));
+	}
+	assets::CCookedRegistry remapped;
+	const assets::SCookedMountOptions remap;
+	SDiagnostic remapError;
+	const bool bRemaps = remapped.MountBytes(std::move(copy), remap, FString::FromPath(file), &remapError);
+	if (Context.bJson)
+	{
+		Context.PrintJson(CJsonObject().AddString("kind", "cooked-registry").AddString("target", registry.GetTargetName())
+			.AddString("cookId", registry.GetCookId().ToString()).AddUInt("records", registry.GetRecordCount()).AddUInt("types", registry.GetTypes().size())
+			.AddUInt("chunks", registry.GetChunks().size()).AddUInt("bytes", registry.GetFileSize()).AddBool("mountsHere", bRemaps)
+			.AddString("refusal", bRemaps ? FString() : remapError.Message));
+		for (uint32 r = 0u; r < registry.GetRecordCount(); ++r)
+		{
+			const assets::SCookedType* assetType = registry.GetAssetType(r);
+			const assets::SCookedType* type = registry.GetType(r);
+			Context.PrintJson(CJsonObject().AddString("kind", "record").AddString("id", FString::Format("{:016x}", registry.GetIds()[r]))
+				.AddString("guid", registry.GetAssetId(r).Guid.ToString()).AddString("assetType", assetType != nullptr ? assetType->Name : FStringView())
+				.AddString("type", type != nullptr ? type->Name : FStringView()).AddString("name", registry.GetDebugNameOf(r))
+				.AddUInt("chunks", registry.GetChunkRange(r).second));
+		}
+		return ExitSuccess;
+	}
+	FString text;
+	registry.DumpText(text);
+	text.AppendFormat("this executable {}\n", bRemaps ? FString("mounts it (every type remaps)") : FString::Format("refuses it: {}", remapError.Message));
+	Context.PrintText(text);
+	return ExitSuccess;
+}
+}
+
 /**
  * dump registry [--text|--json] [--mount=<name>[,<name>...]]: the registry's deterministic dump (§5.3; the golden
  * files), of every mount or of the ones named ("Project", "/Plugin.X"). --json prints CRegistryView::DumpJson's lines.
  * Equal content dumps identically, fresh or warm, on any machine.
+ * dump asset <asset> [--target=<T>], dump chunk <file>, dump cooked-registry <file> (M6 decision 48; piece I6): an asset's
+ * built chunks with its §11.3 container and a data asset's payload as a document (the reflected cooked reader), a loose
+ * cook's chunk file checked against the cooked registry beside it, and a cooked registry's deterministic dump
+ * (CCookedRegistry::DumpText) with whether this executable would mount it. Exit 1 when a chunk does not match its hash or
+ * the file is no cooked registry.
  */
 int32 RunDump (CCommandletContext& Context)
 {
-	if (Context.Arguments.size() != 1u || !Context.Arguments[0].View().Equals<ESearchCase::IgnoreCaseAscii>("registry"))
+	const FStringView kind = Context.Arguments.empty() ? FStringView() : Context.Arguments[0].View();
+	if (Context.Arguments.size() == 2u && kind.Equals<ESearchCase::IgnoreCaseAscii>("asset"))
 	{
-		return Context.Fail(ExitUsage, "dump: takes 'registry' (dump registry [--text|--json] [--mount=<name>,...]); asset and chunk dumps "
-			"come with cooked data (M6)");
+		return DumpAsset(Context, Context.Arguments[1].View());
+	}
+	if (Context.Arguments.size() == 2u && kind.Equals<ESearchCase::IgnoreCaseAscii>("chunk"))
+	{
+		return DumpChunk(Context, Context.Arguments[1].View());
+	}
+	if (Context.Arguments.size() == 2u && kind.Equals<ESearchCase::IgnoreCaseAscii>("cooked-registry"))
+	{
+		return DumpCookedRegistry(Context, Context.Arguments[1].View());
+	}
+	if (Context.Arguments.size() != 1u || !kind.Equals<ESearchCase::IgnoreCaseAscii>("registry"))
+	{
+		return Context.Fail(ExitUsage, "dump: takes registry [--text|--json] [--mount=<name>,...], asset <asset> [--target=<T>], chunk <file> or "
+			"cooked-registry <file>");
 	}
 	if (Context.HasOption("text") && Context.bJson)
 	{

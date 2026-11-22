@@ -38,7 +38,7 @@ namespace frt::assets
 {
 std::filesystem::path GetCookedDir (const std::filesystem::path& Root, ETarget Target)
 {
-	return Root / CookedDirectory.ToPath() / FStringView(GetTargetDesc(Target).Name).ToPath();
+	return Root / "Local" / "Cooked" / FStringView(GetTargetDesc(Target).Name).ToPath();
 }
 
 
