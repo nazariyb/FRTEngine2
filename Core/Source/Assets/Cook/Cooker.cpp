@@ -583,16 +583,24 @@ SCookResult RunCook (const SCookDesc& Desc)
 		}
 		return bDone;
 	});
-	for (const SCookAsset& asset : assets)
+	for (SCookAsset& asset : assets)
 	{
+		FString why;
 		if (asset.Build != EEnsureResult::Ready)
 		{
-			FString why;
 			if (!service.GetFailure(asset.Data.Id64, why))
 			{
 				why = asset.Build == EEnsureResult::Building ? FString("it did not finish") : FString("it failed");
 			}
 			problems.Add(MakeProblem(0u, asset.Data.MountPath, FString::Format("its build failed: {}", why)));
+		}
+		else if (service.GetFailure(asset.Data.Id64, why))
+		{
+			// Decision 54: a step that fails now keeps its last good output in service (Ensure answers Ready), which no longer
+			// matches the source. An editor may load it; a package must not ship it.
+			asset.Build = EEnsureResult::Failed;
+			problems.Add(MakeProblem(0u, asset.Data.MountPath, FString::Format("its build failed: {} (the last good output it keeps in service "
+				"is not cooked)", why)));
 		}
 	}
 	if (problems.ShouldStop())
@@ -654,8 +662,10 @@ SCookResult RunCook (const SCookDesc& Desc)
 			// A DDC miss (decision 36): the service deletes the record and rebuilds; the copy is tried once more.
 			++result.Retried;
 			(void)service.ReportReadFailure(asset.Data.Id64);
-			if (service.EnsureNow(asset.Data.Id64, EBuildPriority::Cook) != EEnsureResult::Ready)
+			FString why;
+			if (service.EnsureNow(asset.Data.Id64, EBuildPriority::Cook) != EEnsureResult::Ready || service.GetFailure(asset.Data.Id64, why))
 			{
+				asset.Chunks.Error.AppendFormat("; its rebuild failed{}{}", why.IsEmpty() ? "" : ": ", why);
 				break;
 			}
 		}

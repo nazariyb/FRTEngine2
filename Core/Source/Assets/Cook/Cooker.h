@@ -50,7 +50,9 @@
  * Builds go through Service (the run's CBuildService for the target, EBuildPriority::Cook); a value's stored bytes are
  * copied from the DDC as the service located them. A value that cannot be read or fails its raw hash is a DDC miss: the
  * service rebuilds it (ReportReadFailure) and the copy is tried once more. A build that ran in memory only (a VCS001
- * source, a Transient builder) has nothing in the DDC to cook and fails the cook.
+ * source, a Transient builder) has nothing in the DDC to cook and fails the cook. So does a build that fails now while
+ * the service keeps its last good output in service (decision 54: Ensure answers Ready, GetFailure says why): that output
+ * no longer matches its source, and a package never ships it.
  *
  * Without bKeepGoing the cook stops at the first failure; with it, it lists every failure it can find (problems, closure,
  * builds) and still fails. Either way a failed cook moves nothing into place.

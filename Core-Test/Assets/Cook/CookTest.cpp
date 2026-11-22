@@ -18,6 +18,8 @@
 // - a path resolves in the cook as dev's FindByPath resolves it: a file at another file's former path takes it over, of two
 //   files listing one former path the first in path order wins, and a cooked file's former path that is a live
 //   non-cooked file's path resolves to nothing - none of it COOK002.
+// - a build that fails now fails the cook even though the build service keeps its last good output in service
+//   (decision 54), and the last good cook stays in place.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -94,10 +96,12 @@ private:
 
 constexpr FStringLiteral CountingExtensions[] = { ".cookcount" };
 constexpr FStringLiteral RhiExtensions[] = { ".cookrhi" };
+constexpr FStringLiteral UpstreamExtensions[] = { ".cookup" };
 const CCookTestImporter GCookCountingImporter("Test.CookCountingImporter", CountingExtensions, "Test.Counting", "5b1e9c7a2d4f4e60a8c3b5d7e9f1a2c4");
 const CCookTestImporter GCookRhiImporter("Test.CookRhiImporter", RhiExtensions, "Test.Rhi", "6c2f0d8b3e5a4f71b9d4c6e8f0a2b3d5");
-const CCookTestImporter* const CookImporters[] = { &GCookCountingImporter, &GCookRhiImporter };
-const test::CTestBuilderBase* const CookBuilders[] = { &test::GCountingTestBuilder, &test::GRhiTestBuilder };
+const CCookTestImporter GCookUpstreamImporter("Test.CookUpstreamImporter", UpstreamExtensions, "Test.Upstream", "7d3a1e9c4f6b4a82ac5e7d9f1b3c4e6a");
+const CCookTestImporter* const CookImporters[] = { &GCookCountingImporter, &GCookRhiImporter, &GCookUpstreamImporter };
+const test::CTestBuilderBase* const CookBuilders[] = { &test::GCountingTestBuilder, &test::GRhiTestBuilder, &test::GUpstreamTestBuilder };
 
 bool RegisterCookPipeline ()
 {
@@ -306,6 +310,13 @@ protected:
 		EXPECT_TRUE(Registry->WaitForInitialScan(60.0));
 		EXPECT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
 		return *Registry;
+	}
+
+	// The registry sees a changed file now (no watcher wait).
+	void Rescan (FStringView MountPath)
+	{
+		const std::vector<FString> paths { FString(MountPath) };
+		ASSERT_TRUE(Registry->ScanPathsSynchronous(paths, 60.0));
 	}
 
 	void StopRegistry ()
@@ -695,4 +706,39 @@ TEST_F(CookTest, APathResolvesInTheCookAsInDevWhenAFileTakesOverAnotherFilesForm
 	{
 		EXPECT_EQ(registry.ResolvePath(path), devAnswer(path)) << FString(path).CStr();
 	}
+}
+
+TEST_F(CookTest, ABuildThatFailsNowFailsTheCookThoughTheServiceKeepsItsLastGoodOutput)
+{
+	// Decision 54: once the source names an upstream no record has, Test.Upstream fails and the service keeps the last good
+	// output in service (Ensure: Ready, GetFailure: why). The cook must not ship it.
+	WriteContent("Збірка.cookup", "plain\n");
+	WriteContent("Bin/Шум.bin", NoiseBytes(1500u, 31u));
+	StartRegistry();
+	CBuildService& service = MakeService({});
+	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+	const SCookResult good = Cook(service, output);
+	ASSERT_TRUE(good.bSucceeded) << DescribeProblems(good.Problems).CStr();
+	const std::filesystem::path kept = Tree->Tree.Root / "Збережений";
+	std::error_code ec;
+	std::filesystem::copy(output, kept, std::filesystem::copy_options::recursive, ec);
+	ASSERT_FALSE(ec);
+	const SAssetId64 id = IdOf("/Project/Збірка.cookup");
+	const std::optional<std::vector<SDdcValueLocation>> lastGood = service.GetLocations(id);
+	ASSERT_TRUE(lastGood.has_value());
+
+	WriteContent("Збірка.cookup", "upstream 0123456789abcdef0123456789abcdef\n");
+	Rescan("/Project/Збірка.cookup");
+	const SCookResult stale = Cook(service, output);
+	EXPECT_FALSE(stale.bSucceeded);
+	ASSERT_EQ(stale.Problems.size(), 1u) << DescribeProblems(stale.Problems).CStr();
+	EXPECT_EQ(stale.Problems[0].Subject, "/Project/Збірка.cookup");
+	EXPECT_TRUE(stale.Problems[0].Message.Contains("its build failed")) << stale.Problems[0].Message.CStr();
+	EXPECT_TRUE(SameFiles(kept, output)) << "the last good cook stays in place";
+	EXPECT_FALSE(std::filesystem::exists(FString::FromPath(output).Append(".tmp").ToPath()));
+	// The scenario is decision 54's: the service still answers Ready with the old locations, and says why it failed.
+	FString why;
+	EXPECT_EQ(service.Ensure(id, EBuildPriority::Cook), EEnsureResult::Ready);
+	EXPECT_TRUE(service.GetFailure(id, why));
+	EXPECT_EQ(service.GetLocations(id), lastGood);
 }
