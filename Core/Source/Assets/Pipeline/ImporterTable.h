@@ -43,7 +43,10 @@ namespace frt::assets
  * (CTypeRegistry's copy: Name and EnumValues point into registry storage, which lives as long as the process). Kind says
  * how its text is read and written (Enum, Int64 for any integer but UInt64, Double for float and double, Bool, String);
  * Default is the C++ default as rule-file text (FormatSettingDefault: "Srgb", "0", "1", ""); EnumValues are an Enum
- * field's entry names in declaration order; bAnalyzeRelevant is the field's EFieldFlags::AnalyzeRelevant.
+ * field's entry names in declaration order; bAnalyzeRelevant is the field's EFieldFlags::AnalyzeRelevant. EnumType is an
+ * Enum field's reflected enum (InvalidTypeId for every other kind), through which the rules engine also reads its entries'
+ * former names (reflect::FindEnumEntry; M6 decision 8); it sits in the padding after bAnalyzeRelevant, so no offset of the
+ * v9 layout moved (an S0 amendment of piece X6).
  */
 struct SSettingsField
 {
@@ -52,6 +55,7 @@ struct SSettingsField
 	FString Default;
 	std::span<const FStringView> EnumValues;
 	bool bAnalyzeRelevant = false;
+	reflect::TypeId EnumType = reflect::InvalidTypeId;
 };
 
 /**
