@@ -407,14 +407,9 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 		}
 		else if (load->bDepsKnown && state != EAssetState::Failed)
 		{
-			// Loading, Ready or Cached: its own deps, pinned with it (a Cached owner revives with them).
-			for (const HAsset dep : load->Deps)
-			{
-				if (Table.IsLive(dep))
-				{
-					node.Deps.push_back(Table.GetId64(dep));
-				}
-			}
+			// Loading, Ready or Cached: its own deps, by id, pinned with it. A dependency that went while the owner was Cached
+			// (its asset changed; G6b: an eviction) is made again here and loads; leave hands the owner the new slot.
+			node.Deps = load->DepIds;
 		}
 		onStack.insert(slot.Index);
 		stack.push_back(std::move(node));
@@ -436,14 +431,38 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 			// taken on it mid-load (a TAssetPtr, CLoadSet::AddSlot) keeps them loading once the request goes.
 			DropDepRefs(*load);   // a Failed owner restarting holds none (FailSlot dropped them)
 			load->Deps = std::move(Node.Children);
+			load->DepIds.clear();
+			for (const HAsset dep : load->Deps)
+			{
+				load->DepIds.push_back(Table.GetId64(dep));
+			}
 			load->bDepsKnown = true;
 			TakeDepRefs(*load);
 			load->OrderKey = key;
 			load->IssueFrame = Request.IssueFrame;
 			StartLoad(Node.Slot, Request.Priority);
 			Started.push_back(Node.Slot);
+			return;
 		}
-		else if (load->bActive)
+		// A dependency that went while this owner was Cached was made again by the walk (by its id): the owner takes the
+		// new slot, then revives - waiting in WaitingDeps while that dependency loads.
+		for (size_t i = 0u; i < load->Deps.size() && i < load->DepIds.size(); ++i)
+		{
+			if (Table.IsLive(load->Deps[i]))
+			{
+				continue;
+			}
+			if (const auto it = visited.find(load->DepIds[i].Value); it != visited.end() && Table.IsLive(it->second))
+			{
+				load->Deps[i] = it->second;
+				if (load->bPrivateRefsHeld)
+				{
+					Table.AddRef(it->second, ESlotCount::Private);
+				}
+			}
+		}
+		ReviveIfCached(Node.Slot);
+		if (load->bActive)
 		{
 			if (key < load->OrderKey)
 			{
@@ -452,7 +471,6 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 			}
 			RaiseSlotPriority(Node.Slot, Request.Priority);
 		}
-		ReviveIfCached(Node.Slot);
 	};
 
 	root = enter(RootId, HAsset {});
@@ -596,9 +614,9 @@ void CStreamableManager::SImpl::ReviveIfCached (HAsset Slot)
 		return;
 	}
 	SSlotLoad* load = LoadOf(Slot);
-	Table.SetState(Slot, EAssetState::Ready);
 	if (load == nullptr)
 	{
+		Table.SetState(Slot, EAssetState::Ready);
 		return;
 	}
 	if (load->CachedPos != ~0u)
@@ -612,16 +630,64 @@ void CStreamableManager::SImpl::ReviveIfCached (HAsset Slot)
 	if (!load->bPrivateRefsHeld)
 	{
 		// §8.7: a revived owner takes its private refs again; its Cached dependencies revive with them.
-		load->bPrivateRefsHeld = true;
+		TakeDepRefs(*load);
 		for (const HAsset dep : load->Deps)
 		{
-			if (Table.IsLive(dep))
-			{
-				Table.AddRef(dep, ESlotCount::Private);
-				ReviveIfCached(dep);
-			}
+			ReviveIfCached(dep);
 		}
 	}
+	if (AreDepsSettled(*load))
+	{
+		Table.SetState(Slot, EAssetState::Ready);
+		return;
+	}
+	// §8.7: a dependency it lost while Cached loads again - the owner waits in WaitingDeps with its payload, and the
+	// finalize pass makes it Ready once its dependencies settled (CompleteRevive: no Finalize, no new ContentVersion). The
+	// walk that revives it gives it its order key (after the dependency's) and priority.
+	load->bRevive = true;
+	load->OrderKey = SOrderKey {};
+	load->IssueFrame = CurrentFrame;
+	load->Priority = ELoadPriority::Background;
+	Table.SetState(Slot, EAssetState::WaitingDeps);
+	if (!load->bActive)
+	{
+		load->bActive = true;
+		load->ActivePos = static_cast<uint32>(ActiveLoads.size());
+		ActiveLoads.push_back(Slot.Index);
+	}
+}
+
+void CStreamableManager::SImpl::CompleteRevive (HAsset Slot, SSlotLoad& Load)
+{
+	Load.bRevive = false;
+	Table.SetState(Slot, EAssetState::Ready);
+	RemoveActive(Slot.Index);
+}
+
+void CStreamableManager::SImpl::ReviveHeldCached (HAsset Slot)
+{
+	// A walk of its own, as a request's (its pins go at once: the revived owner's private refs keep what loads), so a
+	// dependency that went while it was Cached is made again and loads.
+	const SAssetId64 id = Table.GetId64(Slot);
+	if (Table.Find(id) != Slot)
+	{
+		ReviveIfCached(Slot);   // a slot no id lookup finds
+		return;
+	}
+	SRequest walk;
+	walk.Priority = ELoadPriority::Normal;
+	walk.Sequence = NextRequestSequence++;
+	walk.IssueFrame = CurrentFrame;
+	const SSlotRequester requester = Table.GetFirstRequester(Slot);
+	walk.RequesterFile = requester.File;
+	walk.RequesterLine = requester.Line;
+	std::vector<HAsset> started;
+	(void)WalkClosure(walk, 0u, id, started);
+	if (!started.empty())
+	{
+		AdvanceLoads(started);
+	}
+	DropPins(walk);
 }
 
 void CStreamableManager::SImpl::TakeDepRefs (SSlotLoad& Load)
@@ -673,6 +739,14 @@ void CStreamableManager::SImpl::RemoveActive (uint32 Index)
 
 void CStreamableManager::SImpl::AbortLoad (HAsset Slot, SSlotLoad& Load)
 {
+	if (Load.bRevive)
+	{
+		// A revival nobody waits for any more: the slot holds its published payload, Cached again for the caller to free.
+		Load.bRevive = false;
+		Table.SetState(Slot, EAssetState::Cached);
+		RemoveActive(Slot.Index);
+		return;
+	}
 	const EAssetState state = Table.GetState(Slot);
 	if (state == EAssetState::Reading)
 	{
@@ -700,13 +774,13 @@ void CStreamableManager::SImpl::AbortLoad (HAsset Slot, SSlotLoad& Load)
 void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 {
 	SSlotLoad* load = LoadOf(Slot);
-	const EAssetState state = Table.GetState(Slot);
 	if (load != nullptr)
 	{
 		if (load->bActive)
 		{
 			AbortLoad(Slot, *load);
 		}
+		const EAssetState state = Table.GetState(Slot);   // after the abort: a revival is Cached again
 		DropDepRefs(*load);
 		if ((state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr)
 		{
@@ -1045,6 +1119,12 @@ uint32 CStreamableManager::SImpl::FinalizePass (EPumpScope Scope, double BudgetM
 			{
 				break;
 			}
+			if (load->bRevive)
+			{
+				CompleteRevive(slot, *load);
+				++finalized;
+				continue;
+			}
 			while (load->bActive && FinalizeOne(slot, *load, 0.0))
 			{
 			}
@@ -1128,6 +1208,12 @@ uint32 CStreamableManager::SImpl::FinalizePass (EPumpScope Scope, double BudgetM
 			}
 			stepped.insert(index);
 			++finalized;
+			if (load->bRevive)
+			{
+				CompleteRevive(slot, *load);
+				bAgain = true;   // an owner waiting for it may complete now
+				continue;
+			}
 			if (!FinalizeOne(slot, *load, deadline))
 			{
 				bAgain = true;
@@ -1261,15 +1347,16 @@ void CStreamableManager::SImpl::OnZero (HAsset Slot)
 
 void CStreamableManager::SImpl::ReviveCachedWithRefs ()
 {
-	// A Cached slot somebody took a ref to outside a request (TryGet, a copied TAssetPtr) is Ready again.
+	// A Cached slot somebody took a ref to outside a request (TryGet, a copied TAssetPtr) is Ready again, or waits for a
+	// dependency it lost while Cached.
 	const std::vector<uint32> cached = CachedSlots;
 	for (const uint32 index : cached)
 	{
 		const HAsset slot = Table.GetHandle(index);
-		if (Table.IsLive(slot) && (Table.GetCount(slot, ESlotCount::Public) != 0u || Table.GetCount(slot, ESlotCount::Private) != 0u
-			|| Table.GetCount(slot, ESlotCount::InFlight) != 0u))
+		if (Table.IsLive(slot) && Table.GetState(slot) == EAssetState::Cached && (Table.GetCount(slot, ESlotCount::Public) != 0u
+			|| Table.GetCount(slot, ESlotCount::Private) != 0u || Table.GetCount(slot, ESlotCount::InFlight) != 0u))
 		{
-			ReviveIfCached(slot);
+			ReviveHeldCached(slot);
 		}
 	}
 }
@@ -1960,7 +2047,10 @@ uint32 CStreamableManager::CEngineAccess::UnloadAll ()
 	{
 		for (const HAsset dep : impl.LoadOf(slot)->Deps)
 		{
-			++dependents[dep.Index];
+			if (impl.Table.IsLive(dep))
+			{
+				++dependents[dep.Index];   // a dependency gone while its owner was Cached counts for nobody
+			}
 		}
 	}
 	uint32 unloaded = 0u;
@@ -1980,7 +2070,10 @@ uint32 CStreamableManager::CEngineAccess::UnloadAll ()
 			SSlotLoad* load = impl.LoadOf(slot);
 			for (const HAsset dep : load->Deps)
 			{
-				--dependents[dep.Index];
+				if (impl.Table.IsLive(dep))
+				{
+					--dependents[dep.Index];
+				}
 			}
 			const EAssetState state = impl.Table.GetState(slot);
 			impl.DropDepRefs(*load);

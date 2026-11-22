@@ -2,7 +2,8 @@
 // decisions 19-23, 36, 51-53; piece G6, first half) over the fake catalog, the fake build provider, the fake I/O backend
 // and the test asset types (FakeCatalog.h, TestAssetTypes.h). Invariants:
 // - V10, the state table: a load goes Building (dev) -> Reading -> Decoding -> WaitingDeps -> Finalizing -> Ready, a
-//   resident asset is complete at once, zero refs make Ready Cached and a request or a ref revives it, a load nobody wants
+//   resident asset is complete at once, zero refs make Ready Cached and a request or a ref revives it (waiting in
+//   WaitingDeps while a dependency it lost while Cached loads again), a load nobody wants
 //   any more is freed (never Failed); a real error is Failed with its Failed placeholder and one LOADxxx line, stays silent
 //   when asked again, and loads again after its asset changed or (a failed build) after Retry; a DDC read failure is a
 //   miss rebuilt once per load (decision 36), a second one fails, and over a cooked catalog a failed read is LOAD003.
@@ -236,6 +237,89 @@ TEST(StreamableStateTable, AnOwnerWaitsForItsDependencyAndAContinueTypeStaysFina
 	EXPECT_EQ(states, expected) << "Continue twice, one step per call, then Done";
 	EXPECT_EQ(world.Types.Continue.Finalizes, 3u);
 	EXPECT_EQ(world.TextOf(tableSlot), "table");
+}
+
+namespace
+{
+// A model owning one blob, both loaded, released and Cached; then the blob's asset changes, which frees the unheld Cached
+// blob. Returns the model's slot.
+HAsset CacheOwnerAndChangeItsDependency (CStreamableTestWorld& World, SAssetId64 Owner, SAssetId64 Dep)
+{
+	World.AddAsset(Owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", test::TestGuid(2u).ToString()) });
+	World.AddAsset(Dep, test::STestAssetTypes::BlobIndex, { "dep v1" });
+	World.Catalog.AddHardDependency(Owner, Dep);
+	{
+		CStreamableHandle first = World.Get().Request(std::span<const SAssetId64>(&Owner, 1u));
+		EXPECT_TRUE(WaitForReads(World, 2u));
+		World.Fake.CompleteAll();
+		EXPECT_TRUE(first.WaitUntilComplete(10.0));
+	}
+	World.Pump();
+	const HAsset ownerSlot = World.Table.Find(Owner);
+	const HAsset oldDep = World.Table.Find(Dep);
+	EXPECT_EQ(World.StateOf(ownerSlot), EAssetState::Cached);
+	EXPECT_EQ(World.StateOf(oldDep), EAssetState::Cached);
+	World.SetChunks(Dep, { "dep v2" });
+	World.Republish(Dep);
+	World.Catalog.MarkChanged(Dep);
+	World.Pump();
+	EXPECT_FALSE(World.Table.IsLive(oldDep)) << "the changed Cached dependency went";
+	EXPECT_EQ(World.StateOf(ownerSlot), EAssetState::Cached);
+	return ownerSlot;
+}
+}
+
+// §8.7: a request reviving a Cached owner whose hard dependency went meanwhile makes the dependency again; the owner waits
+// in WaitingDeps with its payload (not decoded or finalized again, ContentVersion unchanged) and is Ready - completing the
+// request - only once the dependency loaded its new data.
+TEST(StreamableStateTable, ARevivedOwnerWaitsForTheDependencyItLostWhileCached)
+{
+	CStreamableTestWorld world(ManualDev());
+	const SAssetId64 owner = TestId(1u);
+	const SAssetId64 dep = TestId(2u);
+	const HAsset ownerSlot = CacheOwnerAndChangeItsDependency(world, owner, dep);
+
+	CStreamableHandle revived = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+	EXPECT_FALSE(revived.IsComplete()) << "the owner waits for the dependency it lost";
+	EXPECT_EQ(world.StateOf(ownerSlot), EAssetState::WaitingDeps);
+	EXPECT_TRUE(world.TextOf(ownerSlot).StartsWith("model")) << "its payload stays";
+	const HAsset newDep = world.Table.Find(dep);
+	ASSERT_TRUE(newDep.IsValid()) << "made again by the revival's walk";
+	EXPECT_EQ(world.CountOf(newDep, ESlotCount::Private), 1u) << "the reviving owner holds it";
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(revived.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.StateOf(ownerSlot), EAssetState::Ready);
+	EXPECT_EQ(world.StateOf(newDep), EAssetState::Ready);
+	EXPECT_EQ(world.TextOf(newDep), "dep v2");
+	EXPECT_EQ(world.Types.Model.Decodes, 1u);
+	EXPECT_EQ(world.Types.Model.Finalizes, 1u);
+	EXPECT_EQ(assets::detail::GetContentVersion(ownerSlot), 1u);
+	world.Pump();
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Published), 1u) << "the dependency's; a revival publishes nothing";
+}
+
+// The same through a ref outside a request (TryGet's path): the next Pump revives the owner through a walk of its own,
+// which makes the lost dependency again; the owner is Ready once it loaded.
+TEST(StreamableStateTable, AnOwnerRevivedByARefWaitsForTheDependencyItLostWhileCached)
+{
+	CStreamableTestWorld world(ManualDev());
+	const SAssetId64 owner = TestId(1u);
+	const SAssetId64 dep = TestId(2u);
+	const HAsset ownerSlot = CacheOwnerAndChangeItsDependency(world, owner, dep);
+
+	assets::detail::AddPublicRef(ownerSlot);
+	world.Pump();
+	EXPECT_EQ(world.StateOf(ownerSlot), EAssetState::WaitingDeps);
+	const HAsset newDep = world.Table.Find(dep);
+	ASSERT_TRUE(newDep.IsValid());
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(ownerSlot) == EAssetState::Ready; }));
+	EXPECT_EQ(world.TextOf(newDep), "dep v2");
+	EXPECT_EQ(world.CountOf(newDep, ESlotCount::Private), 1u);
+	EXPECT_EQ(world.CountOf(newDep, ESlotCount::InFlight), 0u) << "the revival walk's pins went";
+	assets::detail::ReleasePublicRef(ownerSlot);
 }
 
 // Failed: a decode error publishes the Failed placeholder with one LOAD001 line naming the instigator chain; asking again

@@ -45,6 +45,11 @@
  * its owner. Interactive finalize goes by (priority, key); deterministic mode finalizes strictly by key among the loads
  * its frame or its wait may publish, so a capture never depends on completion order.
  *
+ * The soft cache (§8.7): a Cached owner holds no refs, so a dependency of it may go meanwhile (its asset changed; G6b: an
+ * eviction). Every revival is a closure walk over the owner's dependency ids, which makes such a dependency again; the
+ * owner then waits in WaitingDeps with its published payload until the dependency settled (no Finalize, no new
+ * ContentVersion), so a Ready owner's hard dependencies are always Ready or Failed.
+ *
  * Counts (§8.7): a request holds one public ref per entry it resolved and one load pin per slot of its hard closure,
  * taken when the closure is walked (admission control, G6b, moves that to admission) and dropped when the request
  * completes or goes; an owner holds one private ref per direct hard dependency from the start of its load (so a ref taken
@@ -171,8 +176,11 @@ struct SSlotLoad
 	uint64 IssueFrame = 0u;
 	uint64 TypeEpoch = 0u;                   // the worker pool's epoch when the load started
 	std::vector<HAsset> Deps;                // direct hard dependencies (the closure walk's)
+	std::vector<SAssetId64> DepIds;          // their ids, entry for entry: a later walk finds or makes each again by id
 	bool bDepsKnown = false;
 	bool bPrivateRefsHeld = false;           // one private ref on each live entry of Deps (loading, Ready)
+	bool bRevive = false;                    // a Cached owner revived while a dependency it lost loads again: WaitingDeps,
+	                                         // its published payload kept, Ready once its dependencies settled (§8.7)
 	HAsset Instigator;                       // the owner whose walk first reached it (invalid for a requested root)
 
 	uint32 Misses = 0u;                      // DDC misses of this LoadEpoch (decision 36: the second one fails)
@@ -305,7 +313,12 @@ struct CStreamableManager::SImpl
 	HAsset CreateUnknownSlot (SAssetId64 Id, FStringView Path, SRequest& Request, std::vector<HAsset>& Started);
 	void StartLoad (HAsset Slot, ELoadPriority Priority);
 	void PendFailure (HAsset Slot, SSlotLoad& Load, uint32 Code, FString Text, EFailCause Cause);
+	// A Cached slot Ready again (§8.7): its private refs taken again, Ready at once when its dependencies are settled, else
+	// WaitingDeps (bRevive) until they are. A closure walk calls it after it made again any dependency that went.
 	void ReviveIfCached (HAsset Slot);
+	void CompleteRevive (HAsset Slot, SSlotLoad& Load);
+	// A Cached slot a ref outside a request holds (TryGet, a copied TAssetPtr): revived through a closure walk of its own.
+	void ReviveHeldCached (HAsset Slot);
 	bool NeedsRetry (HAsset Slot, SSlotLoad& Load);
 	void RaiseSlotPriority (HAsset Slot, ELoadPriority Priority);
 
