@@ -18,7 +18,9 @@
  *    give the build service its row type);
  * 2. the rows' keys checked as the registry checks them (§3.6, §4.3): the key pattern, no case-only twin, a `$id` pin
  *    of `$` and 16 hex digits (a pin of 0 is 1), else MakeSubId("row:" + key), no id twice - each a ROW001 error, and any
- *    error fails the build; a row's value is a map of its fields or null (else DATA009);
+ *    error fails the build; a row's value is a map of its fields or null (else DATA009); then the file's `.meta`
+ *    SubAssets.Renamed, read through IBuildContext::ReadInputFile (a recorded File input), applied as the registry
+ *    applies it: a renamed row keeps its old label's id and is pinned (a CSV's row renames live there);
  * 3. rows in key order (byte order); each cooked with WriteCookedFromTree over [GetDefaultsTree(RowType), `Defaults:`,
  *    row], Cook variant, through one import table for the whole table (DataAssetBuilder.h's CImportTable), text-form
  *    references resolved first;

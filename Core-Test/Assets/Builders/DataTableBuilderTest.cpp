@@ -2,7 +2,8 @@
 // DataTableType.h, DataTable.h; AssetManager-Design §7.1, §8.13, §11.3; M6 decisions 15, 22, 23; piece H6). Invariants: a
 // POD row type's table is §11.3's payload with the rows in their in-memory layout, padding zero, byte for byte, and loads
 // in place - the rows point into the decoded block, no copy; `Defaults:` applies under every row; rows are in key order
-// with the (RowId, Index) array sorted, a `$id` pin kept and found by key through the pinned-alias array; a bad key, a
+// with the (RowId, Index) array sorted, a `$id` pin kept and found by key through the pinned-alias array, and a row the
+// file's meta renames (SubAssets.Renamed, read as a recorded input) keeping its old label's id as a pin; a bad key, a
 // case-only twin and an id collision each fail the build with ROW001, and so do a CSV's repeated key, keyless row and
 // case-only twin, which its codec reports (the first two never reach the builder); FindAll over every RuntimeIndex field
 // kind equals a linear scan, and finds a row whose field a `~` tombstone left at its C++ default by that default; a CSV
@@ -378,6 +379,43 @@ TEST(DataTableBuilderTest, ACsvTableAndAnEqualFrtTableBuildByteIdenticalHeaders)
 	EXPECT_EQ(importer->Translate(csv, settings, translated), EBuildResult::Ok);
 	ASSERT_EQ(translated.Values.size(), 1u);
 	EXPECT_EQ(translated.Values[0].Name, FStringView("Intermediate"));
+}
+
+TEST(DataTableBuilderTest, ARowRenamedInTheMetaKeepsItsOldIdAndIsFoundByItsNewKey)
+{
+	FRT_TEST_MEMORY_POOL();
+	STypes types;
+	const SResolvedSettings settings = MakeCsvSettings("H6Test.LabelRow");
+	ASSERT_NE(settings.Table, nullptr);
+	CTypeDriver driver;
+	CFakeBuildContext context = MakeTable("Key,Label\nGoldPile,gold\nSilver,silver\nCopper,copper\n", types.LabelRow);
+	context.Path = FString("/Project/Data/Ammo.csv");
+	context.Asset.MountPath = context.Path.View();
+	// GoldPile was Gold; Silver cannot keep Gold's id, which GoldPile now has; Lead names no row.
+	context.Files.emplace_back(FString("/Project/Data/Ammo.csv.meta"), FString::Format("FormatVersion: 1\nGuid: {}\nSubAssets:\n  Renamed:\n"
+		"    \"row:GoldPile\": \"row:Gold\"\n    \"row:Silver\": \"row:Gold\"\n    \"row:Lead\": \"row:Tin\"\n", TableGuid));
+	const SDriveResult loaded = BuildAndLoad(driver, context, types.LabelRow, nullptr, settings);
+	ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
+	EXPECT_EQ(context.FilesAsked, std::vector<FString>({ FString("/Project/Data/Ammo.csv.meta") })) << "the meta is a recorded input";
+	const auto& table = *static_cast<const TDataTable<SLabelRow>*>(loaded.Payload);
+	const SLabelRow* const gold = table.Find("GoldPile");
+	ASSERT_NE(gold, nullptr) << "by its new key, through the pinned-alias array";
+	EXPECT_EQ(gold->Label, FStringView("gold"));
+	EXPECT_EQ(table.Find(RowIdOf("Gold")), gold) << "its RowId is the old label's, as the registry gives it";
+	EXPECT_EQ(table.Find(RowIdOf("GoldPile")), nullptr);
+	EXPECT_EQ(table.FindByRowRef(RowIdOf("GoldPile")), gold) << "a reference by the new key alone, through the pins";
+	ASSERT_NE(table.Find(RowIdOf("Silver")), nullptr) << "an id another row has is not taken";
+	EXPECT_EQ(table.Find(RowIdOf("Silver"))->Label, FStringView("silver"));
+	ASSERT_NE(table.Find(RowIdOf("Copper")), nullptr);
+	EXPECT_EQ(table.Find(RowIdOf("Copper"))->Label, FStringView("copper"));
+
+	// Without the meta every row has its key's id.
+	CFakeBuildContext plain = MakeTable("Key,Label\nGoldPile,gold\n", types.LabelRow);
+	plain.Path = context.Path;
+	plain.Asset.MountPath = plain.Path.View();
+	const SDriveResult plainLoaded = BuildAndLoad(driver, plain, types.LabelRow, nullptr, settings, 1u);
+	ASSERT_EQ(plainLoaded.Finalize, EFinalizeResult::Done) << plainLoaded.ErrorText.CStr();
+	EXPECT_NE(static_cast<const TDataTable<SLabelRow>*>(plainLoaded.Payload)->Find(RowIdOf("GoldPile")), nullptr);
 }
 
 TEST(DataTableBuilderTest, NonPodRowsFinalizeAcrossSeveralCallsWithContinueAndTheirReferencesLoadCanonical)

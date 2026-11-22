@@ -4,6 +4,7 @@
 #include <bit>
 #include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <utility>
 #include <vector>
@@ -12,11 +13,14 @@
 #include "Assets/AssetId.h"
 #include "Assets/BuilderGuard.h"
 #include "Assets/KeyWriter.h"
+#include "Assets/Meta/MetaPaths.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Builders/DataAssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/CsvTableImporter.h"
 #include "Assets/Types/CookedContainer.h"
+#include "Platform/Platform.h"
+#include "Reflect/DataTreeYaml.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -108,6 +112,87 @@ struct SRow
 	uint64 Id = 0u;
 	bool bPinned = false;
 };
+
+/**
+ * The file's `.meta` SubAssets.Renamed applied to Rows' ids, as the registry applies it to a table's rows
+ * (Pipeline/Importers/AssetImporter.cpp, ApplySubAssetOverrides; §3.6, §4.3: a CSV records its row renames there,
+ * "row:GoldPile": "row:Gold"), so the cooked table answers the ids the registry and the editor resolve: each entry in
+ * order, its key a row's key, or "row:" and the key of a row that has its key's own id; its value the label whose id the
+ * row keeps (MakeSubId of it). An entry without a label, naming no row, or keeping an id another row has changes nothing
+ * (the registry warns about it at Analyze). A renamed row's RowId differs from its key's hash, so it is pinned: the
+ * pinned-alias array finds it by key. The meta is read through the context, a recorded File input, so an edit of it
+ * rebuilds the table; no meta, or one that does not parse, renames nothing.
+ */
+void ApplyRowRenames (IBuildContext& Context, std::vector<SRow>& Rows)
+{
+	std::vector<uint8> bytes;
+	if (Rows.empty() || Context.ReadInputFile(GetMetaPath(Context.GetAsset().MountPath).View(), bytes) != EInputResult::Ok || bytes.empty()
+		|| bytes.size() > 0xFFFFFFFFull)
+	{
+		return;
+	}
+	const std::optional<FString> text = platform::DecodeTextFile(FString(FStringView(reinterpret_cast<const char*>(bytes.data()),
+		static_cast<uint32>(bytes.size()))));
+	reflect::CDataTree meta;
+	if (!text.has_value() || !text->IsValidUtf8() || !reflect::ParseYaml(text->View(), meta, nullptr))
+	{
+		return;
+	}
+	const reflect::HDataNode renamed = meta.GetRoot().FindChild("SubAssets").FindChild("Renamed");
+	if (!renamed.IsMap())
+	{
+		return;
+	}
+	std::set<uint64> ids;
+	for (const SRow& row : Rows)
+	{
+		ids.insert(row.Id);
+	}
+	// A row by its label (its key), or by "row:" and its key when it has its key's own id (the registry's findSub).
+	const auto find = [&Rows] (FStringView Label) -> SRow*
+	{
+		for (SRow& row : Rows)
+		{
+			if (row.Key == Label)
+			{
+				return &row;
+			}
+		}
+		FStringView key = Label;
+		if (!key.RemoveFromStart("row:"))
+		{
+			return nullptr;
+		}
+		const uint64 rowId = MakeSubId(Label);
+		for (SRow& row : Rows)
+		{
+			if (row.Key == key && row.Id == rowId)
+			{
+				return &row;
+			}
+		}
+		return nullptr;
+	};
+	for (uint32 i = 0u; i < renamed.GetCount(); ++i)
+	{
+		const reflect::SDataChild entry = renamed.GetChild(i);
+		const std::optional<FStringView> oldLabel = entry.Value.AsText();
+		SRow* const row = oldLabel.has_value() && !oldLabel->IsEmpty() ? find(entry.Key) : nullptr;
+		if (row == nullptr)
+		{
+			continue;
+		}
+		const uint64 kept = MakeSubId(*oldLabel);
+		if (kept == row->Id || ids.contains(kept))
+		{
+			continue;
+		}
+		ids.erase(row->Id);
+		ids.insert(kept);
+		row->Id = kept;
+		row->bPinned = true;
+	}
+}
 
 // One leaf of an in-place row: its offset in the row and its width, in cooked order.
 struct SPodLeaf
@@ -411,6 +496,7 @@ public:
 		{
 			return EBuildResult::Failed;
 		}
+		ApplyRowRenames(Context, rows);
 		std::sort(rows.begin(), rows.end(), [] (const SRow& A, const SRow& B) { return A.Key < B.Key; });
 		if (Context.IsCancelled())
 		{

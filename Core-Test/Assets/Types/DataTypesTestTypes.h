@@ -221,7 +221,7 @@ struct STypes
 
 /**
  * A build step's context for a builder driven directly: the source, the asset, the types GetType records, the text-form
- * references ResolvePath knows, and what the builder reported and referenced.
+ * references ResolvePath knows, the files ReadInputFile reads, and what the builder reported and referenced.
  */
 class CFakeBuildContext final : public assets::IBuildContext
 {
@@ -239,7 +239,19 @@ public:
 	}
 
 	std::span<const uint8> ReadSource () override { ++SourceReads; return Source; }
-	assets::EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { return assets::EInputResult::Missing; }
+	assets::EInputResult ReadInputFile (FStringView MountPath, std::vector<uint8>& Out) override
+	{
+		FilesAsked.emplace_back(MountPath);
+		for (const auto& [path, text] : Files)
+		{
+			if (path.View() == MountPath)
+			{
+				Out.assign(reinterpret_cast<const uint8*>(text.GetData()), reinterpret_cast<const uint8*>(text.GetData()) + text.Len());
+				return assets::EInputResult::Ok;
+			}
+		}
+		return assets::EInputResult::Missing;
+	}
 	assets::EInputResult GetUpstream (const assets::SAssetId&, FStringView, assets::SBlobView&) override { return assets::EInputResult::Missing; }
 	assets::EInputResult GetConfig (FStringView, FStringView, FString&) override { return assets::EInputResult::Missing; }
 	reflect::TypeId GetType (FStringView Name) override
@@ -297,6 +309,8 @@ public:
 	assets::SBuildAssetInfo Asset;
 	assets::STargetView Target;
 	std::vector<std::pair<FString, assets::SAssetId>> Paths;
+	std::vector<std::pair<FString, FString>> Files;   // what ReadInputFile reads, by mount path (a meta beside the source)
+	std::vector<FString> FilesAsked;
 	std::vector<FString> TypesAsked;
 	std::vector<FString> PathsAsked;
 	std::vector<std::pair<assets::SAssetId, assets::EDepFlags>> References;
