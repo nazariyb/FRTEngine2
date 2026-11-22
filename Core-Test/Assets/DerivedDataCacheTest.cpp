@@ -1458,6 +1458,32 @@ TEST_F(DerivedDataCacheTest, DeleteRecordRemovesTheRecordAndTheValueFilesItNames
 	EXPECT_FALSE(Ddc.DeleteRecord("Bad/Bucket", key));
 }
 
+TEST_F(DerivedDataCacheTest, DeleteRecordKeepsTheRecordWhileAValueFileItNamesCannotBeDeleted)
+{
+	FString error;
+	const std::vector<uint8> largeValue = RandomBytes(200u * 1024u, 7u);
+	const SDdcRecord record = MakeRecord({ MakeValue("Data", largeValue) });
+	const hash::SContentHash key = MakeStaticKey(4u);
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
+	const std::filesystem::path recordPath = Ddc.GetRecordPath("Test", key);
+	const std::filesystem::path valuePath = Ddc.GetValuePath(hash::HashContent(largeValue));
+
+	// Held open without FILE_SHARE_DELETE, as another program may: the value file cannot go, so the record stays and
+	// the call says so - with the record gone, the next Put would skip the file (its size is right) and name it again.
+	const HANDLE holder = CreateFileW(valuePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	const bool bDeletedWhileHeld = Ddc.DeleteRecord("Test", key);
+	CloseHandle(holder);
+	EXPECT_FALSE(bDeletedWhileHeld);
+	EXPECT_TRUE(std::filesystem::exists(recordPath));
+	EXPECT_TRUE(std::filesystem::exists(valuePath));
+
+	// Once the holder lets go, a second call finds the file through the kept record and deletes both.
+	EXPECT_TRUE(Ddc.DeleteRecord("Test", key));
+	EXPECT_FALSE(std::filesystem::exists(recordPath));
+	EXPECT_FALSE(std::filesystem::exists(valuePath));
+}
+
 
 // ---------------- Open and Close ----------------
 

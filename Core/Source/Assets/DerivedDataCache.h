@@ -392,9 +392,11 @@ public:
 	 * Deletes the record of Key in Bucket and every external value file it names, so the next Put writes all of them
 	 * anew (decision 36's miss path: a value that failed its raw-hash check may be a .val file of the right size, which
 	 * PutRecord would otherwise reuse). Values are content-addressed: another record that names one of them sees a miss
-	 * and rebuilds, never a bad hit. A record that cannot be parsed is deleted alone. True when the record is gone
-	 * afterwards (deleted now, or there was none); false when it exists and could not be deleted (another program holds
-	 * it). Thread-safe like the other calls.
+	 * and rebuilds, never a bad hit. A record that cannot be parsed is deleted alone. True when the record and every
+	 * value file it names are gone afterwards (deleted now, or there was none). False when one of them still exists
+	 * (another program holds it without share-delete): then the record is kept whenever a value file stayed, so a later
+	 * call can still find that file, and a Put would not replace it - the caller must not rebuild into the DDC expecting
+	 * fresh bytes. Thread-safe like the other calls.
 	 */
 	bool DeleteRecord (FStringView Bucket, const hash::SContentHash& Key);
 

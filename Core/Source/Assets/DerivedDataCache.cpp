@@ -1274,15 +1274,26 @@ bool CDerivedDataCache::DeleteRecord (FStringView Bucket, const hash::SContentHa
 			return true;
 		case EReadResult::Ok:
 			// The values first: a crash in between leaves a record that misses (dangling) - never one that a later Put
-			// would complete with a damaged value file it reuses.
+			// would complete with a damaged value file it reuses. A value file that stays (another program holds it
+			// without share-delete) keeps the record too, so a later call can still find and delete it: with the record
+			// gone, the next Put would skip writing a file of the expected size and name the damaged bytes again.
 			if (const std::optional<SParsedRecord> parsed = ParseRecord(bytes, Key))
 			{
+				bool bValuesGone = true;
 				for (const SParsedValue& value : parsed->Values)
 				{
 					if ((value.Flags & ValueFlagInline) == 0u)
 					{
-						platform::RemoveFile(GetValuePath(value.RawHash));
+						const std::filesystem::path valuePath = GetValuePath(value.RawHash);
+						if (!platform::RemoveFile(valuePath) && platform::Stat(valuePath).has_value())
+						{
+							bValuesGone = false;
+						}
 					}
+				}
+				if (!bValuesGone)
+				{
+					return false;
 				}
 			}
 			break;
