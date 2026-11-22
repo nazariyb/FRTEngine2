@@ -1,0 +1,1008 @@
+// The build service (Assets/Pipeline/BuildService.h; AssetManager-Design §7.2-§7.4, §7.9, §7.13, §9.3; M6 decisions 36,
+// 46, 48, 54, 55; piece C6), over a scratch project with non-ASCII paths, a DDC of its own (never the machine's), the Raw
+// builder, the test builder family (TestBuilders.h, registered as module builders behind small test importers) and
+// Core-TestGame's Test.Blob. Invariants:
+// - a cold ensure builds and publishes every value, and each location resolves through the chunk source to the bytes
+//   built; a new service over the same BuildState builds nothing, reads no DDC manifest or record and publishes every
+//   location from Ensure on the main thread; a source edit rebuilds exactly that asset;
+// - a builder whose upstream is not built yet restarts once and completes; a step that needs itself, or two that need
+//   each other, fail with the scheduler's cycle error instead of waiting;
+// - a transient build (an unsaved edit) and a CRLF source (VCS001) build in memory, publish blocks, and write nothing to
+//   the DDC or BuildState; a newer revision replaces an older one and an older one is ignored;
+// - a read-only service appends nothing to BuildState.log or BuildJournal.log;
+// - a facet-None step keys alike for Win64-D3D12 and Win64-Headless (a DDC hit across targets), a facet-Rhi step does not;
+// - Test.Blob's key carries its module's CodeStamp: another stamp rebuilds it, the same stamp hits;
+// - a process killed inside a builder leaves the step Crashed in the next process, which builds it 0 times until Retry;
+//   a failed rebuild keeps the previous locations in service, and so does a new service over that state;
+// - after Quiesce, nothing is appended: a later ensure is refused, and a barrier and the destruction leave both logs
+//   byte-unchanged;
+// - --determinism-check and -Ddc:Verify=100 report the nondeterministic builder's BUILD002 and pass the counting builder;
+// - a DDC read failure deletes the record and rebuilds once.
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <set>
+#include <span>
+#include <system_error>
+#include <vector>
+
+#include "TestCommon.h"
+#include "TestProcess.h"
+#include "Assets/Builders/TestBuilders.h"
+#include "Assets/Meta/MigrationsTestUtils.h"
+#include "Assets/Rules/RulesTestUtils.h"
+#include "TestGame/TestGame.h"
+
+#include "Assets/AssetRegistry.h"
+#include "Assets/BuildState.h"
+#include "Assets/DerivedDataCache.h"
+#include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Io/IoTypes.h"
+#include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/BuilderRegistry.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/StreamableManager.h"
+#include "BuildConfig.h"
+#include "EnginePaths.h"
+#include "Engine/Engine.h"
+#include "Engine/GameModule.h"
+#include "Jobs/WorkerPool.h"
+#include "Platform/FileSystem.h"
+#include "Platform/ModuleRelease.h"
+#include "Platform/Platform.h"
+#include "Platform/Process.h"
+#include "Reflect/DataTree.h"
+#include "Reflect/DataTreeYaml.h"
+#include "Reflect/TypeRegistry.h"
+
+using namespace frt;
+using namespace frt::assets;
+
+
+namespace
+{
+// ---------------- The route from a test file to a test builder ----------------
+
+// A test importer: claims its extensions, records frt.Raw (Analyze reads nothing) and names one builder for the main asset.
+class CTestImporter final : public IAssetImporter
+{
+public:
+	CTestImporter (FStringLiteral Name, std::span<const FStringLiteral> Extensions, FStringLiteral Builder, FStringView Version)
+		: BuilderName(Builder)
+	{
+		Desc.Name = Name;
+		Desc.Extensions = Extensions;
+		Desc.AnalyzeVersion = SGuid::Parse(Version).value_or(SGuid {});
+		Desc.MainType = EAssetTypeIndex::Raw;
+		Desc.bAvailable = true;
+	}
+
+	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override { return true; }
+	void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override { Out.push_back(SBuildRequest { BuilderName, 0u }); }
+
+private:
+	SImporterDesc Desc {};
+	FStringLiteral BuilderName;
+};
+
+constexpr FStringLiteral CountingExtensions[] = { ".counting", ".counting.yml" };
+constexpr FStringLiteral RhiExtensions[] = { ".rhi" };
+constexpr FStringLiteral UpstreamExtensions[] = { ".upstream" };
+constexpr FStringLiteral NondeterministicExtensions[] = { ".nondet" };
+
+const CTestImporter GCountingImporter("Test.CountingImporter", CountingExtensions, "Test.Counting", "1d7e5f0a3b2c4d6e8f9a0b1c2d3e4f50");
+const CTestImporter GRhiImporter("Test.RhiImporter", RhiExtensions, "Test.Rhi", "2e8f6a1b4c3d4e7f9a0b1c2d3e4f5061");
+const CTestImporter GUpstreamImporter("Test.UpstreamImporter", UpstreamExtensions, "Test.Upstream", "3f9a7b2c5d4e4f80ab1c2d3e4f506172");
+const CTestImporter GNondeterministicImporter("Test.NondeterministicImporter", NondeterministicExtensions, "Test.Nondeterministic",
+	"4a0b8c3d6e5f4091bc2d3e4f50617283");
+
+const CTestImporter* const TestImporters[] = { &GCountingImporter, &GRhiImporter, &GUpstreamImporter, &GNondeterministicImporter };
+const test::CTestBuilderBase* const TestBuilderList[] = { &test::GCountingTestBuilder, &test::GRhiTestBuilder, &test::GUpstreamTestBuilder,
+	&test::GNondeterministicTestBuilder };
+
+// The register context the tests' importers and builders arrive with: no module image, a CodeStamp of their own.
+reflect::SRegisterContext MakeTestRegisterContext ()
+{
+	reflect::SRegisterContext context;
+	context.ModuleName = "Core-Test";
+	for (uint8& byte : context.CodeStamp.Bytes)
+	{
+		byte = 0x5Au;
+	}
+	return context;
+}
+
+// Registers the test importers and builders (a child process calls it too, before GoogleTest exists: no assertion here).
+bool RegisterTestPipeline ()
+{
+	static const reflect::SRegisterContext context = MakeTestRegisterContext();
+	bool bRegistered = true;
+	for (const CTestImporter* importer : TestImporters)
+	{
+		bRegistered = RegisterGameImporter(*importer, context) && bRegistered;
+	}
+	for (const test::CTestBuilderBase* builder : TestBuilderList)
+	{
+		bRegistered = CBuilderRegistry::Get().RegisterModule(*builder, context) && bRegistered;
+		const_cast<test::CTestBuilderBase*>(builder)->ResetBuildCount();
+	}
+	return bRegistered;
+}
+
+void UnregisterTestPipeline ()
+{
+	for (const CTestImporter* importer : TestImporters)
+	{
+		(void)UnregisterGameImporter(*importer);
+	}
+	for (const test::CTestBuilderBase* builder : TestBuilderList)
+	{
+		(void)CBuilderRegistry::Get().Unregister(*builder);
+	}
+}
+
+// Deterministic bytes that zstd cannot shrink by 5%, so the DDC stores them as they are.
+std::vector<uint8> NoiseBytes (uint32 Size, uint64 Seed)
+{
+	std::vector<uint8> bytes(Size);
+	uint64 state = Seed * 0x9E3779B97F4A7C15ull + 1u;
+	for (uint8& byte : bytes)
+	{
+		state ^= state << 13u;
+		state ^= state >> 7u;
+		state ^= state << 17u;
+		byte = static_cast<uint8>(state >> 32u);
+	}
+	return bytes;
+}
+
+std::vector<uint8> ToBytes (FStringView Text)
+{
+	return std::vector<uint8>(reinterpret_cast<const uint8*>(Text.GetData()), reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
+}
+
+std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
+{
+	std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Path);
+	return bytes ? std::move(*bytes) : std::vector<uint8>();
+}
+
+void WriteBytes (const std::filesystem::path& Path, std::span<const uint8> Bytes)
+{
+	ASSERT_TRUE(platform::WriteFileBytes(Path, Bytes)) << FString::FromPath(Path).CStr();
+}
+
+// A chunk's bytes as a loader would read them: through the chunk source's location, from its file or its block (stored
+// values only: the test data never compresses).
+std::optional<std::vector<uint8>> ReadChunk (const CDdcChunkSource& Chunks, SAssetId64 Id, uint16 Index)
+{
+	SIoChunkLocation location;
+	if (!Chunks.Resolve(SIoChunkId::Make(Id, Index, EIoChunkKind::Header), location))
+	{
+		return std::nullopt;
+	}
+	if (location.IsMemory())
+	{
+		const std::span<const uint8> bytes = location.Memory.GetBytes();
+		return std::vector<uint8>(bytes.begin(), bytes.end());
+	}
+	FString path;
+	if (location.Codec != EChunkCodec::None || !Chunks.OpenFile(location.FileIndex, path))
+	{
+		return std::nullopt;
+	}
+	const std::vector<uint8> file = ReadBytes(path.ToPath());
+	if (location.Offset + location.StoredSize > file.size())
+	{
+		return std::nullopt;
+	}
+	return std::vector<uint8>(file.begin() + static_cast<ptrdiff_t>(location.Offset),
+		file.begin() + static_cast<ptrdiff_t>(location.Offset + location.StoredSize));
+}
+
+// A chunk's location as the chunk source resolves it: its raw size and the BLAKE3 of its raw bytes, which a zstd-stored
+// chunk (Raw's header compresses) is checked by without a decoder.
+std::optional<std::pair<uint32, hash::SContentHash>> ResolveRaw (const CDdcChunkSource& Chunks, SAssetId64 Id, uint16 Index)
+{
+	SIoChunkLocation location;
+	if (!Chunks.Resolve(SIoChunkId::Make(Id, Index, EIoChunkKind::Header), location) || location.IsMemory())
+	{
+		return std::nullopt;
+	}
+	return std::make_pair(location.RawSize, location.RawHash);
+}
+
+std::vector<SBuildStateEntry> ReadEntries (const std::filesystem::path& Root)
+{
+	std::vector<SBuildStateEntry> entries;
+	(void)CBuildStateLog::ReadEntries(GetBuildStatePath(Root), [&entries] (const SBuildStateEntry& Entry) { entries.push_back(Entry); });
+	return entries;
+}
+
+bool Contains (std::span<const uint8> Bytes, FStringView Text)
+{
+	const FStringView view(reinterpret_cast<const char*>(Bytes.data()), static_cast<uint32>(Bytes.size()));
+	return view.Contains(Text);
+}
+
+
+// ---------------- The fixture ----------------
+
+class BuildServiceTest : public ::testing::Test
+{
+protected:
+	void SetUp () override
+	{
+#if !FRT_WITH_DEV_TOOLS
+		GTEST_SKIP() << "the build service is a dev tool: Release hosts read cooked chunks and register no builder";
+#else
+		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
+		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Збірка 构建 {}", test->name()).View());
+		Tree->WriteEngineRules("FormatVersion: 1\n");
+		Tree->WriteProjectRules("FormatVersion: 1\nScan:\n  Raw: [ \"/Project/Bin/*.bin\" ]\n");
+		DdcDir = Tree->Tree.Root / FStringView("Кеш DDC 缓存").ToPath();
+		FString error;
+		ASSERT_TRUE(Ddc.Open(DdcDir, &error)) << error.CStr();
+		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 4u });
+		ASSERT_TRUE(RegisterTestPipeline());
+#endif
+	}
+
+	void TearDown () override
+	{
+		Services.clear();
+		Chunks.clear();
+		if (Registry)
+		{
+			Registry->ShutDown();
+			Registry.reset();
+		}
+		Pool.reset();
+		UnregisterTestPipeline();
+		Ddc.Close();
+		Tree.reset();
+	}
+
+	[[nodiscard]] std::filesystem::path ProjectDir () const { return Tree->Tree.ProjectDir(); }
+	[[nodiscard]] std::filesystem::path ContentPath (FStringView Relative) const { return Tree->Tree.ProjectContent() / Relative.ToPath(); }
+
+	void WriteContent (FStringView Relative, std::span<const uint8> Bytes) const
+	{
+		std::error_code ec;
+		std::filesystem::create_directories(ContentPath(Relative).parent_path(), ec);
+		WriteBytes(ContentPath(Relative), Bytes);
+	}
+
+	void WriteContent (FStringView Relative, FStringView Text) const
+	{
+		WriteContent(Relative, ToBytes(Text));
+	}
+
+	CAssetRegistry& StartRegistry ()
+	{
+		SAssetRegistryDesc desc;
+		desc.Mounts = std::make_shared<const CMountTable>(Tree->Resolve());
+		desc.Pool = Pool.get();
+		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
+		Registry->Start();
+		EXPECT_TRUE(Registry->WaitForInitialScan(60.0));
+		EXPECT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
+		return *Registry;
+	}
+
+	void Rescan (FStringView MountPath)
+	{
+		const std::vector<FString> paths { FString(MountPath) };
+		ASSERT_TRUE(Registry->ScanPathsSynchronous(paths, 60.0));
+	}
+
+	struct SServiceOptions
+	{
+		bool bWriter = true;
+		bool bState = true;               // false: no StateRoot, every entry in memory
+		ETarget Target = ETarget::Win64_D3D12;
+		float VerifyPercent = 0.0f;
+	};
+
+	CBuildService& MakeService (const SServiceOptions& Options)
+	{
+		Chunks.push_back(std::make_unique<CDdcChunkSource>(Ddc.GetRoot()));
+		SBuildServiceDesc desc;
+		desc.Ddc = &Ddc;
+		desc.Registry = Registry.get();
+		desc.Pool = Pool.get();
+		desc.ChunkSource = Chunks.back().get();
+		desc.Heap = &Heap;
+		desc.StateRoot = Options.bState ? ProjectDir() : std::filesystem::path();
+		desc.bWriter = Options.bWriter;
+		desc.Target = Options.Target;
+		desc.VerifyPercent = Options.VerifyPercent;
+		FString error;
+		std::unique_ptr<CBuildService> service = CreateBuildService(desc, &error);
+		EXPECT_NE(service, nullptr) << error.CStr();
+		Services.push_back(std::move(service));
+		return *Services.back();
+	}
+
+	CBuildService& MakeService () { return MakeService(SServiceOptions {}); }
+	[[nodiscard]] CDdcChunkSource& LastChunks () const { return *Chunks.back(); }
+
+	[[nodiscard]] SAssetId64 IdOf (FStringView MountPath) const
+	{
+		const CRegistryView& view = Registry->Live();
+		SAssetData data;
+		const std::optional<SRecordId> record = view.FindByPath(MountPath);
+		EXPECT_TRUE(record.has_value()) << FString(MountPath).CStr() << " has no record";
+		return record && view.GetRecord(*record, data) ? data.Id64 : SAssetId64 {};
+	}
+
+	[[nodiscard]] SGuid GuidOf (FStringView MountPath) const
+	{
+		const CRegistryView& view = Registry->Live();
+		SAssetData data;
+		const std::optional<SRecordId> record = view.FindByPath(MountPath);
+		return record && view.GetRecord(*record, data) ? data.Id.Guid : SGuid {};
+	}
+
+	static FString Failure (CBuildService& Service, SAssetId64 Id)
+	{
+		FString why;
+		(void)Service.GetFailure(Id, why);
+		return why;
+	}
+
+	std::unique_ptr<test::rules::CRulesTree> Tree;
+	std::filesystem::path DdcDir;
+	CDerivedDataCache Ddc;
+	CAssetHeap Heap;
+	std::unique_ptr<jobs::CWorkerPool> Pool;
+	std::unique_ptr<CAssetRegistry> Registry;
+	std::vector<std::unique_ptr<CDdcChunkSource>> Chunks;
+	std::vector<std::unique_ptr<CBuildService>> Services;
+};
+
+
+// ---------------- The crashing child ----------------
+
+void ExitInsideTheBuilder (const SBuildStepId& /*Step*/)
+{
+	std::_Exit(7);   // as a crashing builder takes its process down: no destructor, no E line
+}
+
+// "Core-Test --frt-test-child=build-service-crash <engine> <engine content> <engine config> <project> <ddc> <mount path>":
+// builds the asset at <mount path> through an owner's build service whose test builder dies inside its Build.
+int RunBuildServiceCrash (std::span<const FString> Arguments)
+{
+	if (Arguments.size() < 6u || !RegisterTestPipeline())
+	{
+		return 2;
+	}
+	SMountRoots roots;
+	roots.EngineDir = Arguments[0].ToPath();
+	roots.EngineContentDir = Arguments[1].ToPath();
+	roots.EngineConfigDir = Arguments[2].ToPath();
+	roots.ProjectDir = Arguments[3].ToPath();
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc registryDesc;
+	registryDesc.Mounts = std::make_shared<const CMountTable>(CMountTable::Resolve(roots, nullptr));
+	registryDesc.Pool = &pool;
+	CAssetRegistry* registry = new CAssetRegistry(std::move(registryDesc));   // never deleted: the process dies holding it
+	registry->Start();
+	if (!registry->WaitForInitialScan(60.0))
+	{
+		return 3;
+	}
+	CDerivedDataCache* ddc = new CDerivedDataCache();
+	if (!ddc->Open(Arguments[4].ToPath()))
+	{
+		return 4;
+	}
+	SBuildServiceDesc desc;
+	desc.Ddc = ddc;
+	desc.Registry = registry;
+	desc.Pool = &pool;
+	desc.StateRoot = roots.ProjectDir;
+	desc.bWriter = true;
+	std::unique_ptr<CBuildService> service = CreateBuildService(desc);
+	if (!service)
+	{
+		return 5;
+	}
+	service->SetReadSourceHookForTest(&ExitInsideTheBuilder);
+	SAssetData data;
+	const std::optional<SRecordId> record = registry->Live().FindByPath(Arguments[5]);
+	if (!record || !registry->Live().GetRecord(*record, data))
+	{
+		return 6;
+	}
+	(void)service->EnsureNow(data.Id64);
+	return 8;   // the builder returned: the hook never ran
+}
+
+const bool bBuildServiceCrashRegistered = test::RegisterChildMode("build-service-crash", &RunBuildServiceCrash);
+}
+
+
+// ---------------- Building and publishing ----------------
+
+TEST_F(BuildServiceTest, AColdEnsureBuildsAndPublishesEveryValue)
+{
+	const std::vector<uint8> font = NoiseBytes(3000u, 11u);
+	WriteContent("Bin/Font.bin", font);
+	WriteContent("Data/A.counting", "alpha");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 fontId = IdOf("/Project/Bin/Font.bin");
+	const SAssetId64 countingId = IdOf("/Project/Data/A.counting");
+
+	EXPECT_EQ(service.Ensure(fontId, EBuildPriority::Visible), EEnsureResult::Building) << "nothing is current yet: a step builds it";
+	EXPECT_EQ(service.EnsureNow(fontId), EEnsureResult::Ready) << Failure(service, fontId).CStr();
+	EXPECT_EQ(service.EnsureNow(countingId), EEnsureResult::Ready) << Failure(service, countingId).CStr();
+	const SBuildServiceCounters counters = service.GetCounters();
+	EXPECT_EQ(counters.Builds, 2u);
+	EXPECT_EQ(counters.Steps, 2u);
+	EXPECT_EQ(counters.DdcHits, 0u);
+	EXPECT_EQ(counters.StateAppends, 2u);
+	EXPECT_EQ(counters.JournalAppends, 4u) << "B and E around each build";
+
+	// Raw's two values, as a loader reads them through the chunk source.
+	SBuildOutputs raw;
+	WriteRawOutputs(font, raw);
+	EXPECT_EQ(LastChunks().GetChunkCount(fontId), 2u);
+	const auto header = ResolveRaw(LastChunks(), fontId, 0u);
+	ASSERT_TRUE(header.has_value());
+	EXPECT_EQ(header->first, raw.Values[0].Bytes.size());
+	EXPECT_EQ(header->second, hash::HashContent(raw.Values[0].Bytes));
+	EXPECT_EQ(ReadChunk(LastChunks(), fontId, 1u), std::optional<std::vector<uint8>>(font)) << "noise: stored as it is";
+	EXPECT_EQ(ReadChunk(LastChunks(), countingId, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:alpha")));
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u);
+
+	// BuildState holds both steps with the published locations and the source's stamp.
+	const std::vector<SBuildStateEntry> entries = ReadEntries(ProjectDir());
+	ASSERT_EQ(entries.size(), 2u);
+	for (const SBuildStateEntry& entry : entries)
+	{
+		EXPECT_EQ(entry.Status, EBuildStatus::Ok);
+		EXPECT_TRUE(entry.Source.Hash.IsValid());
+		EXPECT_TRUE(entry.Source.Identity.IsValid()) << "hashed at the registry's stat";
+		const SAssetId64 id = entry.Step.Builder == "Raw" ? fontId : countingId;
+		EXPECT_EQ(service.GetLocations(id), std::optional<std::vector<SDdcValueLocation>>(entry.Locations));
+		EXPECT_EQ(service.FindStep(id), std::optional<SBuildStepId>(entry.Step));
+		EXPECT_TRUE(entry.Step.Target.IsEmpty()) << "facet None: no target in the step";
+	}
+	// A second ensure answers at once.
+	EXPECT_EQ(service.Ensure(countingId, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(service.GetCounters().Steps, 2u);
+}
+
+TEST_F(BuildServiceTest, ANewServiceOverTheSameBuildStateBuildsNothingReadsNoRecordAndPublishesEveryLocation)
+{
+	WriteContent("Bin/Font.bin", NoiseBytes(2000u, 21u));
+	WriteContent("Data/A.counting", "alpha");
+	WriteContent("Data/B.counting", "beta");
+	StartRegistry();
+	const SAssetId64 ids[] = { IdOf("/Project/Bin/Font.bin"), IdOf("/Project/Data/A.counting"), IdOf("/Project/Data/B.counting") };
+	std::vector<std::vector<SDdcValueLocation>> built;
+	{
+		CBuildService& first = MakeService();
+		for (const SAssetId64 id : ids)
+		{
+			ASSERT_EQ(first.EnsureNow(id), EEnsureResult::Ready) << Failure(first, id).CStr();
+			built.push_back(first.GetLocations(id).value_or(std::vector<SDdcValueLocation>()));
+		}
+		Services.clear();
+	}
+	Ddc.ResetCounters();
+	test::GCountingTestBuilder.ResetBuildCount();
+
+	CBuildService& second = MakeService();
+	for (size_t i = 0u; i < std::size(ids); ++i)
+	{
+		// Ready from Ensure itself, on the main thread: no step, no I/O.
+		EXPECT_EQ(second.Ensure(ids[i], EBuildPriority::Visible), EEnsureResult::Ready) << i;
+		EXPECT_EQ(second.GetLocations(ids[i]), std::optional<std::vector<SDdcValueLocation>>(built[i])) << i;
+		EXPECT_EQ(LastChunks().GetChunkCount(ids[i]), built[i].size()) << i;
+		for (uint16 chunk = 0u; chunk < built[i].size(); ++chunk)
+		{
+			SIoChunkLocation location;
+			EXPECT_TRUE(LastChunks().Resolve(SIoChunkId::Make(ids[i], chunk, EIoChunkKind::Header), location)) << i << "/" << chunk;
+		}
+	}
+	const SBuildServiceCounters counters = second.GetCounters();
+	EXPECT_EQ(counters.StateHits, 3u);
+	EXPECT_EQ(counters.Steps, 0u);
+	EXPECT_EQ(counters.Builds, 0u);
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 0u);
+	const SDdcCounters ddc = Ddc.GetCounters();
+	EXPECT_EQ(ddc.ManifestHits + ddc.ManifestMisses, 0u) << "no manifest read";
+	EXPECT_EQ(ddc.RecordHits + ddc.RecordMisses, 0u) << "no record read";
+	EXPECT_TRUE(second.IsIdle());
+}
+
+TEST_F(BuildServiceTest, ASourceEditRebuildsExactlyThatAsset)
+{
+	WriteContent("Data/A.counting", "alpha");
+	WriteContent("Data/B.counting", "beta");
+	WriteContent("Data/C.counting", "gamma");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	const SAssetId64 b = IdOf("/Project/Data/B.counting");
+	const SAssetId64 c = IdOf("/Project/Data/C.counting");
+	for (const SAssetId64 id : { a, b, c })
+	{
+		ASSERT_EQ(service.EnsureNow(id), EEnsureResult::Ready);
+	}
+	const std::optional<std::vector<SDdcValueLocation>> before = service.GetLocations(b);
+
+	WriteContent("Data/B.counting", "beta, edited");
+	Rescan("/Project/Data/B.counting");
+	service.ResetCounters();
+	test::GCountingTestBuilder.ResetBuildCount();
+	for (const SAssetId64 id : { a, b, c })
+	{
+		EXPECT_EQ(service.EnsureNow(id), EEnsureResult::Ready) << Failure(service, id).CStr();
+	}
+	const SBuildServiceCounters counters = service.GetCounters();
+	EXPECT_EQ(counters.Builds, 1u);
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u);
+	EXPECT_EQ(counters.StateHits, 2u) << "A and C still current, judged on the main thread";
+	EXPECT_NE(service.GetLocations(b), before);
+	EXPECT_EQ(ReadChunk(LastChunks(), b, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:beta, edited")));
+	std::set<SAssetId64> changed;
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_EQ(changed, std::set<SAssetId64>({ b })) << "a rebuild replaced what B's loads read";
+}
+
+TEST_F(BuildServiceTest, TheNotReadyOnceBuilderRestartsAndCompletesAndACycleIsReported)
+{
+	WriteContent("Data/B.counting", "base");
+	WriteContent("Data/C.upstream", "placeholder");
+	WriteContent("Data/D.upstream", "placeholder");
+	WriteContent("Data/Self.upstream", "placeholder");
+	WriteContent("Data/A.upstream", "placeholder");
+	StartRegistry();
+	const SGuid b = GuidOf("/Project/Data/B.counting");
+	const SGuid c = GuidOf("/Project/Data/C.upstream");
+	const SGuid d = GuidOf("/Project/Data/D.upstream");
+	const SGuid self = GuidOf("/Project/Data/Self.upstream");
+	WriteContent("Data/A.upstream", FString::Format("upstream {}\n", b.ToString()).View());
+	WriteContent("Data/C.upstream", FString::Format("upstream {}\n", d.ToString()).View());
+	WriteContent("Data/D.upstream", FString::Format("upstream {}\n", c.ToString()).View());
+	WriteContent("Data/Self.upstream", FString::Format("upstream {}\n", self.ToString()).View());
+	Rescan("/Project/Data");
+	CBuildService& service = MakeService();
+
+	const SAssetId64 a = IdOf("/Project/Data/A.upstream");
+	ASSERT_EQ(service.EnsureNow(a), EEnsureResult::Ready) << Failure(service, a).CStr();
+	EXPECT_EQ(test::GUpstreamTestBuilder.GetBuildCount(), 2u) << "NotReady once, then built";
+	EXPECT_GE(service.GetCounters().Restarts, 1u);
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u) << "the upstream built through the restart";
+	std::vector<uint8> expected = ToBytes(FString::Format("upstream:upstream {}\n", b.ToString()).View());
+	const hash::SContentHash upstreamHash = hash::HashContent(ToBytes("counting:base"));
+	expected.insert(expected.end(), std::begin(upstreamHash.Bytes), std::end(upstreamHash.Bytes));
+	EXPECT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(expected));
+
+	const SAssetId64 selfId = IdOf("/Project/Data/Self.upstream");
+	EXPECT_EQ(service.EnsureNow(selfId, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed);
+	EXPECT_TRUE(Failure(service, selfId).Contains("cycle")) << Failure(service, selfId).CStr();
+	const SAssetId64 cId = IdOf("/Project/Data/C.upstream");
+	EXPECT_EQ(service.EnsureNow(cId, EBuildPriority::Escalated, EBuildCheck::None, 30.0), EEnsureResult::Failed) << "C and D need each other";
+	EXPECT_FALSE(Failure(service, cId).IsEmpty());
+	EXPECT_TRUE(service.IsIdle());
+}
+
+// ---------------- In memory only ----------------
+
+TEST_F(BuildServiceTest, ATransientBuildWritesNothingToTheDdcOrBuildStateAndTheNewestRevisionWins)
+{
+	WriteContent("Data/A.counting", "alpha");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	ASSERT_EQ(service.EnsureNow(a), EEnsureResult::Ready);
+	service.DrainChanged([] (SAssetId64) {});
+	const std::vector<uint8> logBefore = ReadBytes(GetBuildStatePath(ProjectDir()));
+	const std::vector<uint8> journalBefore = ReadBytes(GetBuildJournalPath(ProjectDir()));
+	Ddc.ResetCounters();
+
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml("Value: 7\n", edit));
+	service.RunTransient(a, edit, 1u);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	std::set<SAssetId64> changed;
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_EQ(changed, std::set<SAssetId64>({ a }));
+	SIoChunkLocation location;
+	ASSERT_TRUE(LastChunks().Resolve(SIoChunkId::Make(a, 0u, EIoChunkKind::Header), location));
+	EXPECT_TRUE(location.IsMemory());
+	const std::optional<std::vector<uint8>> header = ReadChunk(LastChunks(), a, 0u);
+	ASSERT_TRUE(header.has_value());
+	EXPECT_TRUE(Contains(*header, "counting:")) << "the asset's own builder ran";
+	EXPECT_TRUE(Contains(*header, "Value: 7"));
+	EXPECT_EQ(service.GetCounters().TransientBuilds, 1u);
+
+	// An older or equal revision is ignored; a newer one replaces it.
+	const uint64 builds = service.GetCounters().Builds;
+	service.RunTransient(a, edit, 1u);
+	EXPECT_TRUE(service.IsIdle());
+	EXPECT_EQ(service.GetCounters().Builds, builds);
+	reflect::CDataTree newer;
+	ASSERT_TRUE(reflect::ParseYaml("Value: 8\n", newer));
+	service.RunTransient(a, newer, 2u);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	EXPECT_TRUE(Contains(ReadChunk(LastChunks(), a, 0u).value_or(std::vector<uint8>()), "Value: 8"));
+
+	const SDdcCounters ddc = Ddc.GetCounters();
+	EXPECT_EQ(ddc.RecordWrites + ddc.ValueWrites + ddc.ManifestWrites, 0u) << "nothing written to the DDC";
+	EXPECT_EQ(ReadBytes(GetBuildStatePath(ProjectDir())), logBefore) << "nothing appended to BuildState.log";
+	EXPECT_EQ(ReadBytes(GetBuildJournalPath(ProjectDir())), journalBefore);
+}
+
+TEST_F(BuildServiceTest, ACrlfSourceBuildsInMemoryAndStillPublishes)
+{
+	WriteContent("Data/Crlf.counting.yml", "first\r\nsecond\r\n");
+	WriteContent("Data/Lf.counting.yml", "first\nsecond\n");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 crlf = IdOf("/Project/Data/Crlf.counting.yml");
+	const SAssetId64 lf = IdOf("/Project/Data/Lf.counting.yml");
+	Ddc.ResetCounters();
+	ASSERT_EQ(service.EnsureNow(crlf), EEnsureResult::Ready) << Failure(service, crlf).CStr();
+	SIoChunkLocation location;
+	ASSERT_TRUE(LastChunks().Resolve(SIoChunkId::Make(crlf, 0u, EIoChunkKind::Header), location));
+	EXPECT_TRUE(location.IsMemory()) << "VCS001: built in memory (decision 46)";
+	EXPECT_EQ(ReadChunk(LastChunks(), crlf, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:first\r\nsecond\r\n")));
+	EXPECT_EQ(Ddc.GetCounters().RecordWrites, 0u);
+	EXPECT_TRUE(ReadEntries(ProjectDir()).empty()) << "never recorded in BuildState";
+	EXPECT_EQ(service.GetCounters().TransientBuilds, 1u);
+
+	// The same text with LF is stored as usual: the control.
+	ASSERT_EQ(service.EnsureNow(lf), EEnsureResult::Ready);
+	ASSERT_TRUE(LastChunks().Resolve(SIoChunkId::Make(lf, 0u, EIoChunkKind::Header), location));
+	EXPECT_FALSE(location.IsMemory());
+	EXPECT_EQ(Ddc.GetCounters().RecordWrites, 1u);
+	EXPECT_EQ(ReadEntries(ProjectDir()).size(), 1u);
+}
+
+TEST_F(BuildServiceTest, AReadOnlyRunAppendsNothingToBuildStateOrTheJournal)
+{
+	WriteContent("Data/A.counting", "alpha");
+	StartRegistry();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	{
+		CBuildService& owner = MakeService();
+		ASSERT_EQ(owner.EnsureNow(a), EEnsureResult::Ready);
+		Services.clear();
+	}
+	const std::vector<uint8> log = ReadBytes(GetBuildStatePath(ProjectDir()));
+	const std::vector<uint8> journal = ReadBytes(GetBuildJournalPath(ProjectDir()));
+	ASSERT_FALSE(log.empty());
+
+	WriteContent("Data/B.counting", "beta");
+	Rescan("/Project/Data/B.counting");
+	SServiceOptions readOnly;
+	readOnly.bWriter = false;
+	CBuildService& guest = MakeService(readOnly);
+	EXPECT_FALSE(guest.IsWriter());
+	EXPECT_EQ(guest.Ensure(a, EBuildPriority::Visible), EEnsureResult::Ready) << "the owner's entries are read";
+	const SAssetId64 b = IdOf("/Project/Data/B.counting");
+	ASSERT_EQ(guest.EnsureNow(b), EEnsureResult::Ready) << Failure(guest, b).CStr();
+	EXPECT_EQ(guest.GetCounters().Builds, 1u);
+	EXPECT_EQ(guest.GetCounters().StateAppends, 0u);
+	EXPECT_EQ(guest.GetCounters().JournalAppends, 0u);
+	EXPECT_EQ(guest.Ensure(b, EBuildPriority::Visible), EEnsureResult::Ready) << "its own entry lives in memory";
+	guest.Quiesce();
+	Services.clear();
+	EXPECT_EQ(ReadBytes(GetBuildStatePath(ProjectDir())), log);
+	EXPECT_EQ(ReadBytes(GetBuildJournalPath(ProjectDir())), journal);
+}
+
+// ---------------- Keys ----------------
+
+TEST_F(BuildServiceTest, AFacetNoneStepKeysAlikeForBothTargetsAndAFacetRhiStepDoesNot)
+{
+	WriteContent("Data/A.counting", "alpha");
+	WriteContent("Data/R.rhi", "shader");
+	StartRegistry();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	const SAssetId64 r = IdOf("/Project/Data/R.rhi");
+	SServiceOptions d3d12;
+	d3d12.bState = false;
+	CBuildService& client = MakeService(d3d12);
+	ASSERT_EQ(client.EnsureNow(a), EEnsureResult::Ready);
+	ASSERT_EQ(client.EnsureNow(r), EEnsureResult::Ready);
+	EXPECT_EQ(client.GetCounters().Builds, 2u);
+	EXPECT_EQ(client.FindStep(a)->Target, FString());
+	EXPECT_EQ(client.FindStep(r)->Target, FString("D3D12"));
+	EXPECT_EQ(ReadChunk(LastChunks(), r, 0u), std::optional<std::vector<uint8>>(ToBytes("rhi:D3D12:shader")));
+
+	SServiceOptions headless = d3d12;
+	headless.Target = ETarget::Win64_Headless;
+	CBuildService& server = MakeService(headless);
+	ASSERT_EQ(server.EnsureNow(a), EEnsureResult::Ready);
+	EXPECT_EQ(server.GetCounters().DdcHits, 1u) << "the same key: Win64-D3D12's output serves Win64-Headless";
+	EXPECT_EQ(server.GetCounters().Builds, 0u);
+	EXPECT_EQ(server.GetLocations(a), client.GetLocations(a));
+	ASSERT_EQ(server.EnsureNow(r), EEnsureResult::Ready);
+	EXPECT_EQ(server.GetCounters().Builds, 1u) << "facet Rhi: another key per RHI";
+	EXPECT_EQ(server.FindStep(r)->Target, FString("None"));
+	EXPECT_NE(server.GetLocations(r), client.GetLocations(r));
+	EXPECT_EQ(ReadChunk(LastChunks(), r, 0u), std::optional<std::vector<uint8>>(ToBytes("rhi:None:shader")));
+}
+
+#if FRT_MONOLITHIC
+
+TEST_F(BuildServiceTest, TestBlobsKeyChangesWithItsModulesCodeStampAndNotOtherwise)
+{
+	GTEST_SKIP() << "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
+		"Development only, so the tests that load them run there";
+}
+
+#else
+
+TEST_F(BuildServiceTest, TestBlobsKeyChangesWithItsModulesCodeStampAndNotOtherwise)
+{
+	const std::filesystem::path file = test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName);
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::is_regular_file(file, ec)) << FString::FromPath(file).CStr() << " is missing";
+	const CCoreModuleReleaseListener core;
+	CGameModule game(Pool.get());
+	game.SetQuiet(true);
+	ASSERT_TRUE(game.Load(test_game::ModuleName, test_game::GetTestBinariesDir())) << game.GetLoadError().CStr();
+	const std::vector<uint8> blob = NoiseBytes(1500u, 31u);
+	WriteContent("Data/Sample.testblob", blob);
+	StartRegistry();
+	const SAssetId64 id = IdOf("/Project/Data/Sample.testblob");
+	SServiceOptions inMemory;
+	inMemory.bState = false;
+
+	CBuildService& first = MakeService(inMemory);
+	ASSERT_EQ(first.EnsureNow(id), EEnsureResult::Ready) << Failure(first, id).CStr();
+	EXPECT_EQ(first.GetCounters().Builds, 1u);
+	EXPECT_EQ(ReadChunk(LastChunks(), id, 1u), std::optional<std::vector<uint8>>(std::vector<uint8>(blob.rbegin(), blob.rend())))
+		<< "Test.Blob ran: Data is the source reversed";
+	EXPECT_EQ(first.FindStep(id)->Builder, FString(test_game::BlobBuilderName));
+
+	CBuildService& same = MakeService(inMemory);
+	ASSERT_EQ(same.EnsureNow(id), EEnsureResult::Ready);
+	EXPECT_EQ(same.GetCounters().DdcHits, 1u) << "the same stamp keys alike";
+	EXPECT_EQ(same.GetCounters().Builds, 0u);
+
+	// The module rebuilt: its builder registers under another CodeStamp.
+	const IAssetBuilder* builder = CBuilderRegistry::Get().Find(test_game::BlobBuilderName)->Builder;
+	reflect::SRegisterContext context;
+	context.Image = game.GetImage();
+	context.CodeStamp = game.GetCodeStamp();
+	context.ModuleName = test_game::ModuleName;
+	context.CodeStamp.Bytes[0] ^= 0xFFu;
+	ASSERT_TRUE(CBuilderRegistry::Get().Unregister(*builder));
+	ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(*builder, context));
+	CBuildService& rebuilt = MakeService(inMemory);
+	ASSERT_EQ(rebuilt.EnsureNow(id), EEnsureResult::Ready);
+	EXPECT_EQ(rebuilt.GetCounters().Builds, 1u) << "another stamp, another key (decision 55)";
+	EXPECT_EQ(rebuilt.GetCounters().DdcHits, 0u);
+	EXPECT_NE(rebuilt.GetLocations(id), first.GetLocations(id)) << "its record is another, under another key";
+
+	// Back to the module's own stamp: its first key, a hit.
+	context.CodeStamp = game.GetCodeStamp();
+	ASSERT_TRUE(CBuilderRegistry::Get().Unregister(*builder));
+	ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(*builder, context));
+	CBuildService& again = MakeService(inMemory);
+	ASSERT_EQ(again.EnsureNow(id), EEnsureResult::Ready);
+	EXPECT_EQ(again.GetCounters().DdcHits, 1u);
+	EXPECT_EQ(again.GetCounters().Builds, 0u);
+	EXPECT_EQ(again.GetLocations(id), first.GetLocations(id));
+
+	Services.clear();
+	Chunks.clear();
+	Registry->ShutDown();
+	Registry.reset();
+	game.Unload();
+}
+
+#endif
+
+// ---------------- Crashed and failed steps ----------------
+
+TEST_F(BuildServiceTest, AProcessKilledInsideABuilderLeavesTheStepCrashedUntilRetry)
+{
+	WriteContent("Data/A.counting", "alpha");
+	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "build-service-crash", FString::FromPath(Tree->Tree.EngineDir()),
+		FString::FromPath(Tree->Tree.EngineContent()), FString::FromPath(Tree->Tree.EngineConfig()), FString::FromPath(ProjectDir()),
+		FString::FromPath(DdcDir), "/Project/Data/A.counting" };
+	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments);
+	ASSERT_EQ(child.ExitCode, 7) << child.Errors.CStr();
+	const std::vector<SCrashedBuildStep> crashed = CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir()));
+	ASSERT_EQ(crashed.size(), 1u);
+	EXPECT_EQ(crashed[0].Step.Builder, FString("Test.Counting"));
+	EXPECT_TRUE(crashed[0].StaticKey.has_value());
+
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	EXPECT_EQ(service.EnsureNow(a), EEnsureResult::Failed);
+	EXPECT_TRUE(Failure(service, a).Contains("crashed")) << Failure(service, a).CStr();
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 0u) << "a crashed step is refused, not run";
+	EXPECT_EQ(service.GetCounters().CrashedRefusals, 1u);
+	const std::vector<SBuildStepProblem> problems = service.GetProblems();
+	ASSERT_EQ(problems.size(), 1u);
+	EXPECT_EQ(problems[0].Status, EBuildStatus::Crashed);
+	EXPECT_EQ(problems[0].Step, crashed[0].Step);
+
+	service.Retry(a);
+	EXPECT_EQ(service.EnsureNow(a), EEnsureResult::Ready) << Failure(service, a).CStr();
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u);
+	EXPECT_TRUE(service.GetProblems().empty());
+	service.Quiesce();
+	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "its end cleared the crash";
+}
+
+TEST_F(BuildServiceTest, AFailedRebuildKeepsThePreviousLocationsInService)
+{
+	WriteContent("Data/U.upstream", "plain\n");
+	StartRegistry();
+	const SAssetId64 u = IdOf("/Project/Data/U.upstream");
+	std::optional<std::vector<SDdcValueLocation>> good;
+	hash::SContentHash goodStaticKey;
+	{
+		CBuildService& service = MakeService();
+		ASSERT_EQ(service.EnsureNow(u), EEnsureResult::Ready) << Failure(service, u).CStr();
+		good = service.GetLocations(u);
+		goodStaticKey = ReadEntries(ProjectDir()).at(0).StaticKey;
+
+		// Now it names an upstream no record has: the rebuild fails, the last good output stays.
+		WriteContent("Data/U.upstream", "upstream 0123456789abcdef0123456789abcdef\n");
+		Rescan("/Project/Data/U.upstream");
+		EXPECT_EQ(service.EnsureNow(u), EEnsureResult::Ready) << "the last good output stays in service";
+		EXPECT_FALSE(Failure(service, u).IsEmpty());
+		EXPECT_EQ(service.GetLocations(u), good);
+		EXPECT_EQ(ReadChunk(LastChunks(), u, 0u), std::optional<std::vector<uint8>>(ToBytes("upstream:plain\n")));
+		const std::vector<SBuildStateEntry> entries = ReadEntries(ProjectDir());
+		ASSERT_EQ(entries.size(), 1u);
+		EXPECT_EQ(entries[0].Status, EBuildStatus::Failed);
+		EXPECT_NE(entries[0].StaticKey, goodStaticKey) << "recorded under the key it failed with";
+		EXPECT_EQ(std::optional<std::vector<SDdcValueLocation>>(entries[0].Locations), good);
+		EXPECT_FALSE(entries[0].Diagnostics.empty());
+		Services.clear();
+	}
+
+	// A new service keeps it so without building, until a Retry.
+	test::GUpstreamTestBuilder.ResetBuildCount();
+	CBuildService& next = MakeService();
+	EXPECT_EQ(next.Ensure(u, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_FALSE(Failure(next, u).IsEmpty());
+	EXPECT_EQ(next.GetLocations(u), good);
+	EXPECT_EQ(test::GUpstreamTestBuilder.GetBuildCount(), 0u);
+	ASSERT_EQ(next.GetProblems().size(), 1u);
+	EXPECT_EQ(next.GetProblems()[0].Status, EBuildStatus::Failed);
+	next.Retry(u);
+	EXPECT_EQ(next.EnsureNow(u), EEnsureResult::Ready);
+	EXPECT_EQ(test::GUpstreamTestBuilder.GetBuildCount(), 1u) << "a Retry builds it again (and it fails again)";
+	EXPECT_EQ(next.GetLocations(u), good);
+}
+
+// ---------------- Exit ----------------
+
+TEST_F(BuildServiceTest, AfterQuiesceNothingIsAppendedAndTheBarrierAndTheDestructionLeaveTheLogsUnchanged)
+{
+	WriteContent("Data/A.counting", "alpha");
+	WriteContent("Data/B.counting", "beta");
+	WriteContent("Data/C.counting", "gamma");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	const SAssetId64 b = IdOf("/Project/Data/B.counting");
+	const SAssetId64 c = IdOf("/Project/Data/C.counting");
+	ASSERT_EQ(service.EnsureNow(a), EEnsureResult::Ready);
+	ASSERT_EQ(service.EnsureNow(a, EBuildPriority::Visible, EBuildCheck::None), EEnsureResult::Ready);
+	// B's step is queued or running when the exit begins: cancelled, or finished and committed before the logs close.
+	(void)service.Ensure(b, EBuildPriority::Background);
+	service.Quiesce();
+	EXPECT_TRUE(service.IsQuiesced());
+	EXPECT_TRUE(service.IsIdle());
+	const std::vector<uint8> log = ReadBytes(GetBuildStatePath(ProjectDir()));
+	const std::vector<uint8> journal = ReadBytes(GetBuildJournalPath(ProjectDir()));
+	const std::vector<SBuildStateEntry> entries = ReadEntries(ProjectDir());
+	EXPECT_GE(entries.size(), 1u);
+	EXPECT_LE(entries.size(), 2u);
+
+	EXPECT_EQ(service.Ensure(c, EBuildPriority::Escalated), EEnsureResult::Failed) << "no new step after Quiesce";
+	EXPECT_TRUE(Failure(service, c).Contains("quiesced")) << Failure(service, c).CStr();
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Escalated), EEnsureResult::Ready) << "what is current is still published";
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml("Value: 1\n", edit));
+	service.RunTransient(a, edit, 1u);
+	(void)service.PumpUntil([&service] { return service.IsIdle(); }, 10.0);
+
+	static const uint8 fakeImage[64] = {};
+	platform::RunModuleRelease(platform::SModuleImage { fakeImage, fakeImage + sizeof(fakeImage) }, platform::SModuleReleaseSteps {});
+	service.Tick(EPumpScope::Frame);
+	Services.clear();
+	EXPECT_EQ(ReadBytes(GetBuildStatePath(ProjectDir())), log);
+	EXPECT_EQ(ReadBytes(GetBuildJournalPath(ProjectDir())), journal);
+	// Quiesce compacted the log: one record per step.
+	CBuildStateLog reopened;
+	ASSERT_TRUE(reopened.Open(GetBuildStatePath(ProjectDir())));
+	EXPECT_EQ(reopened.GetStats().Records, static_cast<uint32>(entries.size() * 2u)) << "each step's record and its KeyBlob";
+	EXPECT_EQ(reopened.GetStats().DeadBytes, 0u);
+}
+
+// ---------------- Determinism ----------------
+
+TEST_F(BuildServiceTest, TheNondeterministicBuilderFailsBothDeterminismChecksAndTheCountingBuilderPasses)
+{
+	WriteContent("Data/N.nondet", "noise");
+	WriteContent("Data/A.counting", "alpha");
+	StartRegistry();
+	const SAssetId64 n = IdOf("/Project/Data/N.nondet");
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	SServiceOptions inMemory;
+	inMemory.bState = false;
+
+	// assets build --determinism-check: two builds with the DDC bypassed, nothing written.
+	CBuildService& check = MakeService(inMemory);
+	EXPECT_EQ(check.EnsureNow(n, EBuildPriority::Escalated, EBuildCheck::Determinism), EEnsureResult::Failed);
+	EXPECT_TRUE(Failure(check, n).Contains("BUILD002")) << Failure(check, n).CStr();
+	EXPECT_EQ(check.EnsureNow(a, EBuildPriority::Escalated, EBuildCheck::Determinism), EEnsureResult::Ready) << Failure(check, a).CStr();
+	EXPECT_EQ(check.GetCounters().DeterminismChecks, 2u);
+	EXPECT_EQ(check.GetCounters().DeterminismMismatches, 1u);
+	EXPECT_EQ(check.GetCounters().Builds, 4u);
+	EXPECT_EQ(Ddc.GetCounters().RecordWrites, 0u) << "a check writes nothing";
+	EXPECT_FALSE(check.GetLocations(n).has_value());
+
+	// -Ddc:Verify=100: every DDC hit is built again and compared.
+	CBuildService& store = MakeService(inMemory);
+	ASSERT_EQ(store.EnsureNow(n), EEnsureResult::Ready);
+	ASSERT_EQ(store.EnsureNow(a), EEnsureResult::Ready);
+	SServiceOptions verify = inMemory;
+	verify.VerifyPercent = 100.0f;
+	CBuildService& verifier = MakeService(verify);
+	ASSERT_EQ(verifier.EnsureNow(n), EEnsureResult::Ready) << "the DDC's output still serves";
+	ASSERT_EQ(verifier.EnsureNow(a), EEnsureResult::Ready);
+	const SBuildServiceCounters counters = verifier.GetCounters();
+	EXPECT_EQ(counters.DdcHits, 2u);
+	EXPECT_EQ(counters.VerifyChecks, 2u);
+	EXPECT_EQ(counters.VerifyMismatches, 1u) << "BUILD002 for the nondeterministic builder only";
+
+	SServiceOptions none = inMemory;
+	none.VerifyPercent = 0.0f;
+	CBuildService& plain = MakeService(none);
+	ASSERT_EQ(plain.EnsureNow(n), EEnsureResult::Ready);
+	EXPECT_EQ(plain.GetCounters().VerifyChecks, 0u) << "-Ddc:Verify=0 rebuilds no hit";
+}
+
+// ---------------- A DDC read failure (decision 36) ----------------
+
+TEST_F(BuildServiceTest, AReadFailureDeletesTheRecordAndRebuildsOnce)
+{
+	WriteContent("Data/A.counting", "alpha");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	ASSERT_EQ(service.EnsureNow(a), EEnsureResult::Ready);
+	const std::vector<SDdcValueLocation> before = service.GetLocations(a).value_or(std::vector<SDdcValueLocation>());
+	ASSERT_EQ(before.size(), 1u);
+	const std::filesystem::path record = Ddc.GetRoot() / before[0].File.ToPath();
+	ASSERT_TRUE(std::filesystem::exists(record));
+	// The loader read garbage there: the bytes changed under the DDC.
+	std::vector<uint8> bytes = ReadBytes(record);
+	bytes[static_cast<size_t>(before[0].Offset)] ^= 0xFFu;
+	WriteBytes(record, bytes);
+
+	EXPECT_EQ(service.ReportReadFailure(a), EEnsureResult::Building);
+	ASSERT_TRUE(service.PumpUntil([&] { return service.Ensure(a, EBuildPriority::Escalated) != EEnsureResult::Building; }, 30.0));
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Escalated), EEnsureResult::Ready) << Failure(service, a).CStr();
+	EXPECT_EQ(service.GetCounters().Misses, 1u);
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 2u) << "rebuilt once, not served from BuildState or the DDC";
+	EXPECT_EQ(service.GetLocations(a), std::optional<std::vector<SDdcValueLocation>>(before)) << "the same key, written anew";
+	EXPECT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:alpha")));
+}
+
