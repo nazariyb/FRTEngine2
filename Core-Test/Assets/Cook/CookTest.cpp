@@ -5,7 +5,8 @@
 // - a loose cook writes one chunk file per asset (Header at 0, each bulk chunk at a 4 KiB boundary), AssetRegistry.bin,
 //   CookReport.json and CookedSources.txt, through <Target>.tmp; read back through CLooseChunkSource, CIoDispatcher and
 //   CBlockingIoBackend, every chunk is exactly the stored bytes of the DDC value the build service located, and a warm
-//   cook builds nothing and writes the same bytes;
+//   cook builds nothing and writes the same bytes; every record is in chunk 0, whatever a meta's Chunk: says
+//   (decision 32);
 // - V25: a Win64-Headless cook after a Win64-D3D12 one into the same DDC builds no facet-None artifact - its DDC and
 //   BuildState hits are the facet-None artifact count, and those chunk files are byte-identical in the two cooks - while
 //   the facet-Rhi test builder builds again, once per artifact;
@@ -313,13 +314,14 @@ protected:
 
 	void WriteContent (FStringView Relative, FStringView Text) const { WriteContent(Relative, Text.AsBytes()); }
 
-	// Relative's meta, with that GUID and those FormerPaths (what a move writes into it).
-	void WriteMeta (FStringView Relative, FStringView Guid, std::vector<FString> FormerPaths = {}) const
+	// Relative's meta, with that GUID and those FormerPaths (what a move writes into it), and a Chunk: when given.
+	void WriteMeta (FStringView Relative, FStringView Guid, std::vector<FString> FormerPaths = {}, std::optional<uint16> Chunk = {}) const
 	{
 		SAssetMeta meta;
 		meta.Guid = SGuid::Parse(Guid).value_or(SGuid {});
 		ASSERT_TRUE(meta.Guid.IsValid()) << FString(Guid).CStr();
 		meta.FormerPaths = std::move(FormerPaths);
+		meta.Chunk = Chunk;
 		FString text;
 		ASSERT_TRUE(EmitMeta(meta, text));
 		WriteContent(FString::Format("{}.meta", Relative).View(), text.View());
@@ -429,6 +431,7 @@ TEST_F(CookTest, ALooseCookReadsBackThroughTheLooseChunkSourceAsTheDdcValuesAndA
 	WriteContent("Bin/Шум.bin", noise);
 	WriteContent("Bin/Текст.bin", text);
 	WriteContent("Звук.cookcount", "counting source");
+	WriteMeta("Звук.cookcount", "6c6a0b2c3d4e4f5a8b6c7d8e9f0a1b2c", {}, uint16 { 3u });   // a Chunk: M6 does not cook into
 	StartRegistry();
 	CBuildService& service = MakeService({});
 	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
@@ -456,6 +459,7 @@ TEST_F(CookTest, ALooseCookReadsBackThroughTheLooseChunkSourceAsTheDdcValuesAndA
 		EXPECT_EQ(asset.Instigator, "AllIncluded") << asset.Path.CStr();
 		EXPECT_EQ(asset.RuleSource, "default") << asset.Path.CStr();
 		EXPECT_EQ(asset.AssetType, "frt.Raw") << asset.Path.CStr();
+		EXPECT_EQ(asset.Chunk, 0u) << asset.Path.CStr() << ": cook v0 cooks chunk 0 (decision 32)";
 	}
 
 	// The cooked registry mounts for the target; every chunk read through the loose source, the dispatcher and the
@@ -466,6 +470,10 @@ TEST_F(CookTest, ALooseCookReadsBackThroughTheLooseChunkSourceAsTheDdcValuesAndA
 	ASSERT_TRUE(registry.Mount(content, ETarget::Win64_D3D12, &mountError)) << mountError.Message.CStr();
 	ASSERT_EQ(registry.GetRecordCount(), 3u);
 	EXPECT_EQ(registry.GetCookId(), result.CookId);
+	for (uint32 record = 0u; record < registry.GetRecordCount(); ++record)
+	{
+		EXPECT_EQ(registry.GetChunkId(record), 0u) << "record " << record << ": chunk 0, whatever its meta's Chunk: says";
+	}
 	EXPECT_EQ(registry.ResolvePath("/project/ЗВУК.cookcount"), IdOf("/Project/Звук.cookcount")) << "the portable fold";
 	CLooseChunkSource source(registry, content);
 	platform::CBlockingIoBackend backend;

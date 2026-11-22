@@ -112,12 +112,12 @@ enum class ECookKind : uint8
 	return diagnostic;
 }
 
-// A file's cook rule and chunk for the cook's target: the rule files with that target's Targets: blocks, then its meta
-// (importer default < rules < meta, as explain resolves them), with the provenance of the rule.
+// A file's cook rule for the cook's target: the rule files with that target's Targets: blocks, then its meta (importer
+// default < rules < meta, as explain resolves them), with the provenance of the rule. Its Chunk: is not read: cook v0
+// cooks everything into chunk 0 (decision 32; chunks are M12's paks).
 struct SCookRule
 {
 	ECookRule Rule = ECookRule::Auto;
-	uint16 Chunk = 0u;
 	FString Source;
 };
 
@@ -155,7 +155,6 @@ public:
 		{
 			const SEffectiveFileSettings settings = Rules.ResolveFile(*scope, Data.MountPath, facts, true);
 			rule.Rule = settings.CookRule;
-			rule.Chunk = settings.Chunk;
 			const SProvenance* source = nullptr;
 			for (const auto& [field, provenance] : settings.Provenance)
 			{
@@ -744,7 +743,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 					}
 				});
 			}
-			record.Chunk = asset.Rule.Chunk;
+			record.Chunk = 0u;   // decision 32: chunk 0
 			record.Chunks = asset.Chunks.Chunks;
 			record.HardDependencies = asset.HardDependencies;
 			record.Paths = paths[i];
@@ -875,7 +874,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 		entry.Path = data.MountPath;
 		entry.AssetType = FString(GetAssetTypeName(data.AssetType));
 		entry.Type = FString(GetTypeName(data.Type));
-		entry.Chunk = asset.Rule.Chunk;
+		entry.Chunk = 0u;
 		entry.Chunks = static_cast<uint32>(asset.Chunks.Chunks.size());
 		for (const SCookedChunkDesc& chunk : asset.Chunks.Chunks)
 		{

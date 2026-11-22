@@ -32,7 +32,7 @@ struct SCookReportAsset
 	FString Path;            // mount path
 	FString AssetType;       // frt.Raw
 	FString Type;            // the reflected type
-	uint32 Chunk = 0u;
+	uint32 Chunk = 0u;       // the chunk it is cooked into (§11.2): 0 in M6 (decision 32), whatever a rule's Chunk: says
 	uint32 Chunks = 0u;
 	uint64 RawBytes = 0u;
 	uint64 StoredBytes = 0u;
