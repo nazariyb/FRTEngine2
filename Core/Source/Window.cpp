@@ -1,18 +1,97 @@
 ﻿#include "Window.h"
 
+#include <ShellScalingApi.h>
+
 #include <iostream>
+#include <iterator>
+#include <optional>
 #include <vector>
 
 #include "CoreUtils.h"
 #include "Containers/WideString.h"
 #include "Input/PlatformInputWin32.h"
+#include "Log/Log.h"
 #include "Math/Math.h"
 #include "Platform/Platform.h"
 
 #include "imgui.h"
 #include "Graphics/Render/RenderCommonTypes.h"
 
+// GetDpiForMonitor.
+#pragma comment(lib, "Shcore.lib")
+
 NAMESPACE_FRT_START
+namespace
+{
+// Between an OffScreen window and the virtual screen: wider than the shadow DWM draws around a window.
+constexpr int OffScreenGap = 256;
+
+// The monitor a CW_USEDEFAULT window opens on, whose sizes an OffScreen window takes.
+HMONITOR PrimaryMonitor ()
+{
+	return MonitorFromPoint(POINT { 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+}
+
+// The monitor's effective DPI, the one Windows gives a per-monitor aware window on it; 0 when it cannot say.
+UINT MonitorDpi (HMONITOR Monitor)
+{
+	UINT dpiX = 0;
+	UINT dpiY = 0;
+	return SUCCEEDED(GetDpiForMonitor(Monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) ? dpiX : 0;
+}
+
+// Where a Width x Height window is on no monitor and still has the primary monitor's DPI: Windows gives a window
+// that is on no monitor the DPI of its nearest one, and the frame, so the client area, scales with it. Past each
+// edge of the virtual screen, centred on the primary monitor along that edge, so a window narrower (or, past the
+// left and right edges, lower) than the primary monitor overlaps no neighbour's span and is nearer to the primary
+// than to a neighbour level with it. The first candidate whose nearest monitor is the primary wins; failing that,
+// the first whose nearest monitor has the primary's DPI (neighbours that reach further out than the primary, such
+// as portrait monitors beside a landscape one, are nearer past the edges they reach). None when no candidate has
+// that DPI: a desktop whose other monitors surround the primary and scale differently.
+std::optional<POINT> FindOffScreenPosition (int Width, int Height)
+{
+	const int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+	const int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+	const int right = left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+	const int bottom = top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+	const HMONITOR primary = PrimaryMonitor();
+	MONITORINFO info = { sizeof(info) };
+	if (!GetMonitorInfo(primary, &info))
+	{
+		return std::nullopt;
+	}
+	const int centreX = info.rcMonitor.left + (info.rcMonitor.right - info.rcMonitor.left) / 2;
+	const int centreY = info.rcMonitor.top + (info.rcMonitor.bottom - info.rcMonitor.top) / 2;
+	const POINT candidates[] =
+	{
+		{ left - Width - OffScreenGap, centreY - Height / 2 },
+		{ right + OffScreenGap, centreY - Height / 2 },
+		{ centreX - Width / 2, top - Height - OffScreenGap },
+		{ centreX - Width / 2, bottom + OffScreenGap },
+	};
+	HMONITOR nearest[std::size(candidates)] = {};
+	for (size_t index = 0; index < std::size(candidates); ++index)
+	{
+		const POINT& candidate = candidates[index];
+		const RECT rect = { candidate.x, candidate.y, candidate.x + Width, candidate.y + Height };
+		nearest[index] = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+		if (nearest[index] == primary)
+		{
+			return candidate;
+		}
+	}
+	const UINT primaryDpi = MonitorDpi(primary);
+	for (size_t index = 0; index < std::size(candidates); ++index)
+	{
+		if (primaryDpi != 0 && MonitorDpi(nearest[index]) == primaryDpi)
+		{
+			return candidates[index];
+		}
+	}
+	return std::nullopt;
+}
+}
+
 CWindow::~CWindow ()
 {}
 
@@ -26,10 +105,27 @@ CWindow::CWindow (const SWindowParams& Params)
 	RECT wr{ .left = Params.StartX, .top = Params.StartY, .right = right, .bottom = bottom };
 	AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, false);
 
+	// Where Windows places it (CW_USEDEFAULT: the STARTUPINFO's position when the process was started with
+	// STARTF_USEPOSITION), except a window that is to be on no monitor and can be.
+	POINT position = { CW_USEDEFAULT, CW_USEDEFAULT };
+	bool bBehindEverything = false;
+	if (Params.Presence == EWindowPresence::OffScreen)
+	{
+		if (const std::optional<POINT> offScreen = FindOffScreenPosition(Params.Width, Params.Height))
+		{
+			position = *offScreen;
+		}
+		else
+		{
+			StayOnScreen(Params.Width, Params.Height);
+			bBehindEverything = true;
+		}
+	}
+
 	Title = Params.Title;
 	hWindow = CreateWindowExW(
 		0 /*dwExStyle*/, ToWide(Params.ClassName).CStr(), ToWide(Title).CStr(),
-		WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+		WS_OVERLAPPEDWINDOW, position.x, position.y,
 		Params.Width, Params.Height,
 		nullptr /*hWndParent*/, nullptr /*hMenu*/, Params.hInst,
 		this /*lpParam*/);
@@ -39,7 +135,19 @@ CWindow::CWindow (const SWindowParams& Params)
 		platform::ShowErrorMessage("FRTEngine", "CreateWindow failed.");
 	}
 
-	ShowWindow(hWindow, SW_SHOWDEFAULT);
+	// SW_SHOWDEFAULT shows it as the STARTUPINFO says (STARTF_USESHOWWINDOW), else as SW_SHOWNORMAL, which activates
+	// it. A window that is not Interactive is shown without that. One that could not go off screen goes behind every
+	// other window before it shows, and again after in case showing it raised it.
+	constexpr UINT bottomFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+	if (bBehindEverything)
+	{
+		SetWindowPos(hWindow, HWND_BOTTOM, 0, 0, 0, 0, bottomFlags);
+	}
+	ShowWindow(hWindow, Params.Presence == EWindowPresence::Interactive ? SW_SHOWDEFAULT : SW_SHOWNOACTIVATE);
+	if (bBehindEverything)
+	{
+		SetWindowPos(hWindow, HWND_BOTTOM, 0, 0, 0, 0, bottomFlags);
+	}
 	UpdateWindow(hWindow);
 
 	// Raw mouse motion (WM_INPUT) for captured cameras: unaccelerated, and it keeps coming while
@@ -57,6 +165,66 @@ bool CWindow::IsForeground () const
 	return GetForegroundWindow() == hWindow;
 }
 
+void CWindow::Maximize ()
+{
+	if (Params.Presence == EWindowPresence::Interactive)
+	{
+		ShowWindow(hWindow, SW_MAXIMIZE);
+		return;
+	}
+	MONITORINFO monitor = { sizeof(monitor) };
+	if (!GetMonitorInfo(PresenceMonitor(), &monitor))
+	{
+		return;
+	}
+	// Where DefWindowProc puts a maximized window (WM_GETMINMAXINFO): the work area with the sizing borders past its
+	// edges, so the client area is the work area less the caption. The frame is { -border, -(border + caption),
+	// border, border } at the window's DPI.
+	RECT frame = {};
+	AdjustWindowRectExForDpi(&frame, static_cast<DWORD>(GetWindowLongPtr(hWindow, GWL_STYLE)), FALSE,
+		static_cast<DWORD>(GetWindowLongPtr(hWindow, GWL_EXSTYLE)), GetDpiForWindow(hWindow));
+	const RECT& work = monitor.rcWork;
+	PlaceUnobtrusively(RECT { work.left + frame.left, work.top - frame.bottom, work.right + frame.right, work.bottom + frame.bottom }, 0u);
+}
+
+HMONITOR CWindow::PresenceMonitor () const
+{
+	return Params.Presence == EWindowPresence::OffScreen ? PrimaryMonitor()
+		: MonitorFromWindow(hWindow, MONITOR_DEFAULTTONEAREST);
+}
+
+void CWindow::PlaceUnobtrusively (const RECT& Rect, UINT Flags)
+{
+	const int width = Rect.right - Rect.left;
+	const int height = Rect.bottom - Rect.top;
+	POINT position = { Rect.left, Rect.top };
+	HWND insertAfter = nullptr;
+	UINT order = SWP_NOZORDER;
+	if (Params.Presence == EWindowPresence::OffScreen)
+	{
+		if (const std::optional<POINT> offScreen = FindOffScreenPosition(width, height))
+		{
+			position = *offScreen;
+		}
+		else
+		{
+			// Rect itself, on the primary monitor, behind every other window.
+			StayOnScreen(width, height);
+			insertAfter = HWND_BOTTOM;
+			order = 0;
+		}
+	}
+	SetWindowPos(hWindow, insertAfter, position.x, position.y, width, height,
+		Flags | order | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+}
+
+void CWindow::StayOnScreen (int Width, int Height)
+{
+	Params.Presence = EWindowPresence::NoActivate;
+	log::Warning("window", "no place off screen has the primary monitor's DPI for a {}x{} window: it stays on the screen, "
+		"never activated, behind every other window", Width, Height);
+}
+
 void CWindow::SetImmersive (bool bInImmersive)
 {
 	if (bInImmersive == bImmersive)
@@ -64,27 +232,44 @@ void CWindow::SetImmersive (bool bInImmersive)
 		return;
 	}
 	// Raymond Chen, "How do I switch a window between normal and fullscreen?"
+	const bool bInteractive = Params.Presence == EWindowPresence::Interactive;
 	if (bInImmersive)
 	{
 		MONITORINFO monitor = { sizeof(monitor) };
-		if (!GetWindowPlacement(hWindow, &PlacementBeforeImmersive) ||
-			!GetMonitorInfo(MonitorFromWindow(hWindow, MONITOR_DEFAULTTONEAREST), &monitor))
+		if (!GetWindowPlacement(hWindow, &PlacementBeforeImmersive) || !GetWindowRect(hWindow, &RectBeforeImmersive) ||
+			!GetMonitorInfo(PresenceMonitor(), &monitor))
 		{
 			return;
 		}
 		StyleBeforeImmersive = GetWindowLongPtr(hWindow, GWL_STYLE);
 		SetWindowLongPtr(hWindow, GWL_STYLE, StyleBeforeImmersive & ~WS_OVERLAPPEDWINDOW);
-		SetWindowPos(hWindow, HWND_TOP,
-			monitor.rcMonitor.left, monitor.rcMonitor.top,
-			monitor.rcMonitor.right - monitor.rcMonitor.left, monitor.rcMonitor.bottom - monitor.rcMonitor.top,
-			SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+		if (bInteractive)
+		{
+			SetWindowPos(hWindow, HWND_TOP,
+				monitor.rcMonitor.left, monitor.rcMonitor.top,
+				monitor.rcMonitor.right - monitor.rcMonitor.left, monitor.rcMonitor.bottom - monitor.rcMonitor.top,
+				SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+		}
+		else
+		{
+			PlaceUnobtrusively(monitor.rcMonitor, SWP_FRAMECHANGED);
+		}
 	}
 	else
 	{
 		SetWindowLongPtr(hWindow, GWL_STYLE, StyleBeforeImmersive);
-		SetWindowPlacement(hWindow, &PlacementBeforeImmersive);
-		SetWindowPos(hWindow, nullptr, 0, 0, 0, 0,
-			SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+		if (bInteractive)
+		{
+			SetWindowPlacement(hWindow, &PlacementBeforeImmersive);
+			SetWindowPos(hWindow, nullptr, 0, 0, 0, 0,
+				SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+		}
+		else
+		{
+			SetWindowPos(hWindow, nullptr, RectBeforeImmersive.left, RectBeforeImmersive.top,
+				RectBeforeImmersive.right - RectBeforeImmersive.left, RectBeforeImmersive.bottom - RectBeforeImmersive.top,
+				SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+		}
 	}
 	bImmersive = bInImmersive;
 }

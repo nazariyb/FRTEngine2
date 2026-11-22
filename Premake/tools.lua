@@ -157,6 +157,12 @@ newoption
 
 newoption
 {
+	trigger     = "visible",
+	description = "verify: show the editor and game windows to watch them (still never activated); by default they are off screen"
+}
+
+newoption
+{
 	trigger     = "update",
 	description = "check-builders: record the current source hash of every changed builder whose version GUID is new since HEAD"
 }
@@ -2350,7 +2356,7 @@ newaction
 newaction
 {
 	trigger     = "verify",
-	description = "Check the engine before a merge (Tools/Verify/Verify.py): [--quick|--nightly] [--record-baselines], or --update-goldens",
+	description = "Check the engine before a merge (Tools/Verify/Verify.py): [--quick|--nightly] [--record-baselines] [--visible], or --update-goldens",
 	execute     = function ()
 		if _OPTIONS["project"] then
 			fail("verify: checks the engine and its templates; it takes no --project")
@@ -2363,7 +2369,7 @@ newaction
 		end
 		local interpreter = python() or fail("verify: needs Python 3 (the py launcher or python on PATH)")
 		local command = interpreter .. " -I " .. quoted(rootpath("Tools/Verify/Verify.py"))
-		for _, switch in ipairs({ "quick", "nightly", "record-baselines", "update-goldens" }) do
+		for _, switch in ipairs({ "quick", "nightly", "record-baselines", "update-goldens", "visible" }) do
 			if _OPTIONS[switch] then
 				command = command .. " --" .. switch
 			end

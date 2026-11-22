@@ -86,7 +86,8 @@ enum class EShellOpen : uint8
 [[nodiscard]] FRT_CORE_API EShellOpen OpenWithShell (const std::filesystem::path& File);
 // The file manager (Explorer) with File selected.
 [[nodiscard]] FRT_CORE_API EShellOpen ShowInFileManager (const std::filesystem::path& File);
-// MessageBoxW with MB_OK | MB_ICONERROR, no owner window. Blocks until it is dismissed.
+// MessageBoxW with MB_OK | MB_ICONERROR, no owner window. Blocks until it is dismissed. In a process no one
+// attends (IsUnattended, Platform/Process.h: a scripted run, a console tool) it writes "Title: Text" to stderr instead.
 FRT_CORE_API void ShowErrorMessage (FStringView Title, FStringView Text) noexcept;
 // The system's text for a Win32 error code or an HRESULT (FormatMessageW, in the user's language),
 // trailing whitespace and line breaks trimmed. Empty when the system has no text for the code.
