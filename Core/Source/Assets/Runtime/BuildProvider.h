@@ -70,8 +70,9 @@ public:
 
 	// Why Id failed (a build's diagnostics, a crashed step's name), appended to Out; false when it did not fail.
 	virtual bool GetFailure (SAssetId64 Id, FString& Out) const = 0;
-	// The platform-clock time (seconds) by which Tick must run again (a scheduler or registry retry deadline), for
-	// PumpUntil's wait timeout (decision 53); negative: none.
+	// The platform-clock time (seconds) by which Tick must run again (the build scheduler's next deadline), for
+	// PumpUntil's wait timeout (decision 53); negative: none. The registry's retry deadline is the catalog's
+	// (ICatalog::GetNextDeadline).
 	[[nodiscard]] virtual double GetNextDeadline () const = 0;
 	// Nothing queued, building or waiting to be committed.
 	[[nodiscard]] virtual bool IsIdle () const = 0;

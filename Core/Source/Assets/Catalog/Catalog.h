@@ -10,6 +10,12 @@
 #include "Reflect/TypeDesc.h"
 
 
+namespace frt::assets
+{
+enum class EPumpScope : uint8;   // Assets/Runtime/StreamableManager.h
+}
+
+
 /**
  * The loader's read interface to the asset database (AssetManager-Design §5.1, §8.1, §8.5 step 1; M6 decisions 4, 22,
  * 50, 52): ids, types, hard edges, paths and primary names, with no I/O. Two implementations: CRegistryCatalog over the
@@ -24,6 +30,12 @@
  * The initial scan (decision 52). While a dev registry's initial scan is incomplete, an id or path it does not hold yet is
  * "not known yet", not unknown: IsInitialScanComplete() is false, and the manager keeps such a request Queued (no slot
  * Failed, no LOAD001) until the scan commits it. A cooked catalog is always complete.
+ *
+ * Commits (decisions 52, 53). A dev registry commits its deltas on the main thread, and the manager is the only thing
+ * that drives it once a stage owns a manager: Tick(EPumpScope::Frame) is §8.4's full Pump, step 2 (the registry's frame
+ * pump), and every PumpUntil iteration calls Tick(EPumpScope::Wait), which commits pending deltas whole and unbudgeted,
+ * so a LoadNow waits for exactly the record it needs. GetNextDeadline is the registry's next retry deadline (a re-scan
+ * or settle window), one of the times PumpUntil's wait wakes at. A cooked catalog commits nothing: the defaults.
  *
  * Threads: the main thread (the manager's owner). A cooked catalog's reads are lock-free and safe anywhere; callers do
  * not rely on that.
@@ -72,6 +84,13 @@ public:
 
 	// Decision 52: false while a dev registry's initial scan has not committed every mount; a cooked catalog: true.
 	[[nodiscard]] virtual bool IsInitialScanComplete () const = 0;
+
+	// Commits what the registry has finished (see "Commits" above): Frame from the manager's full Pump, Wait from each
+	// PumpUntil iteration. Main thread; never blocks. Default: nothing to commit.
+	virtual void Tick (EPumpScope Scope) { (void)Scope; }
+	// The platform-clock time (seconds) by which Tick must run again (the registry's next retry deadline), for
+	// PumpUntil's wait timeout (decision 53); negative: none. Default: none.
+	[[nodiscard]] virtual double GetNextDeadline () const { return -1.0; }
 };
 
 // The query engine's column view (§10.6), for CAssetManager::Query and QueryRows in M10. Declared so M10 adds members
