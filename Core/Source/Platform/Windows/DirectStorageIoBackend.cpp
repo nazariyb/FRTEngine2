@@ -568,8 +568,11 @@ bool CDirectStorageIoBackend::Initialize (const SIoBackendDesc& Desc, const std:
 	}
 
 	Thread = std::thread([this] { Run(); });
-	log::Verbose(LogCategory, "DirectStorage I/O: '{}', {}, staging {} MiB, {} file queues of {} entries with CPU destinations",
-		FString::FromPath(DllPath), DescribeConfiguration(MakeConfiguration(Desc)), Desc.StagingMB, IoPriorityCount, QueueCapacity);
+	// The core dstorage.dll mapped for itself: the one beside the executable, unless Windows ships one in System32, which
+	// dstorage.dll tries first - so a host log shows which core it runs.
+	log::Verbose(LogCategory, "DirectStorage I/O: '{}' with its core '{}', {}, staging {} MiB, {} file queues of {} entries with CPU "
+		"destinations", FString::FromPath(DllPath), FString::FromPath(GetLoadedModulePath("dstoragecore.dll")),
+		DescribeConfiguration(MakeConfiguration(Desc)), Desc.StagingMB, IoPriorityCount, QueueCapacity);
 	return true;
 }
 

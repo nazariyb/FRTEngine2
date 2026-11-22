@@ -7,7 +7,8 @@
 // reported (canaries), cancelled ones included; CPU destinations need no device (V12's unit half) and a GPU destination
 // fails its group in M6; GpuDecompression=Off sets DisableGpuDecompression and a dev host buffers its files (the
 // configuration seam); a missing runtime or entry point fails with a message naming it; the runtime loads from beside
-// the executable, whose directory is where dstorage.dll looks for its core (the layout proof, in child processes); a
+// the executable, whose directory is where dstorage.dll looks for its core after System32 (the layout proof, in child
+// processes); a
 // DirectStorage handle shares reading only, so it blocks a replace or a delete of its file until it closes (the share
 // mode), and the dispatcher therefore closes DDC files once their groups reported; no image imports dstorage.dll, and
 // AssetTool starts without the runtime.
@@ -41,6 +42,7 @@
 #include "Containers/String.h"
 #include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
+#include "Log/Log.h"
 #include "Platform/BlockingFileReader.h"
 #include "Platform/BlockingIoBackend.h"
 #include "Platform/FileSystem.h"
@@ -905,7 +907,8 @@ void WriteOutput (const FString& Text)
  * The layout proof's child (decision 18): a fresh process creates the backend - through the host factory, or over the
  * runtime directory given - opens File, reads its first Size bytes, checks they are file Seed's and prints which
  * dstorage.dll and dstoragecore.dll it has mapped: "dstorage=<path>", "dstoragecore=<path>", "read=ok|failed|wrong".
- * Arguments: <file> <seed> <size> [<runtime directory>].
+ * The platform log is verbose, so its standard error holds the backend's start-up line naming its core. Arguments:
+ * <file> <seed> <size> [<runtime directory>].
  */
 int RunLayoutChild (std::span<const FString> Arguments)
 {
@@ -913,6 +916,7 @@ int RunLayoutChild (std::span<const FString> Arguments)
 	{
 		return 2;
 	}
+	log::SetMinLevel(log::Platform, log::ELevel::Verbose);
 	FString error;
 	std::unique_ptr<IIoBackend> backend = Arguments.size() > 3u
 		? platform::CreateDirectStorageIoBackend(GameDesc(), Arguments[3].ToPath(), &error)
@@ -1140,13 +1144,24 @@ TEST_F(DirectStorageIoBackendTest, TheRuntimeLoadsBesideTheExecutableAndItsCoreC
 {
 	// The layout proof (decision 18), in fresh processes. dstorage.dll maps DStorageCore.dll from System32 if Windows has
 	// one, else from beside the executable - never from beside itself - so the runtime lives beside the executable, as
-	// the prebuild copies it, and not in a DirectStorage/ subdirectory (where every entry point answered E_NOTIMPL).
+	// the prebuild copies it, and not in a DirectStorage/ subdirectory (where every entry point answered E_NOTIMPL). No
+	// Windows this ran on shipped a core; where one does, it is expected as well as the executable's.
 	const std::filesystem::path exeDir = platform::GetExecutablePath().parent_path();
 	ASSERT_TRUE(std::filesystem::is_regular_file(exeDir / "dstorage.dll"));
 	ASSERT_TRUE(std::filesystem::is_regular_file(exeDir / "dstoragecore.dll"));
 	const FString file = WriteTestFile("Розкладка 布局.bin", 88u, 70000u);
+	wchar_t systemDirectory[MAX_PATH + 1u] {};
+	const UINT systemLength = GetSystemDirectoryW(systemDirectory, MAX_PATH + 1u);
+	std::error_code ec;
+	const std::filesystem::path systemCore = systemLength != 0u && systemLength <= MAX_PATH
+		? std::filesystem::path(systemDirectory) / L"dstoragecore.dll" : std::filesystem::path();
+	const bool bSystemCore = !systemCore.empty() && std::filesystem::is_regular_file(systemCore, ec);
+	const auto isExpectedCore = [&] (const FString& Core)
+	{
+		return IsSameFile(Core.ToPath(), exeDir / "dstoragecore.dll") || (bSystemCore && IsSameFile(Core.ToPath(), systemCore));
+	};
 
-	// The host's way: both from beside the executable, and a read through them lands.
+	// The host's way: both from beside the executable (or the core from System32), and a read through them lands.
 	const FString hostArguments[] = { FString(test::ChildModeSwitch) + LayoutChildMode, file, "88", "70000" };
 	const test::SProcessResult host = test::RunProcess(platform::GetExecutablePath(), hostArguments, {}, std::chrono::seconds(60));
 	EXPECT_EQ(host.ExitCode, 0) << host.Output.CStr() << host.Errors.CStr();
@@ -1154,11 +1169,13 @@ TEST_F(DirectStorageIoBackendTest, TheRuntimeLoadsBesideTheExecutableAndItsCoreC
 	const FString hostRuntime = OutputValue(host.Output, "dstorage");
 	const FString hostCore = OutputValue(host.Output, "dstoragecore");
 	EXPECT_TRUE(IsSameFile(hostRuntime.ToPath(), exeDir / "dstorage.dll")) << hostRuntime.CStr();
-	EXPECT_TRUE(IsSameFile(hostCore.ToPath(), exeDir / "dstoragecore.dll")) << hostCore.CStr();
+	EXPECT_TRUE(isExpectedCore(hostCore)) << hostCore.CStr();
+	// The backend's start-up line names the core it runs, so a host log shows a core from System32.
+	EXPECT_TRUE(host.Errors.Contains(FString::Format("with its core '{}'", hostCore))) << host.Errors.CStr();
 
-	// dstorage.dll loaded from a directory that holds both DLLs: its core still comes from beside the executable.
+	// dstorage.dll loaded from a directory that holds both DLLs: its core still comes from beside the executable (or from
+	// System32), never from beside its loader.
 	const std::filesystem::path elsewhere = Dir / FStringView("Деінде 别处").ToPath();
-	std::error_code ec;
 	ASSERT_TRUE(std::filesystem::create_directories(elsewhere, ec));
 	ASSERT_TRUE(std::filesystem::copy_file(exeDir / "dstorage.dll", elsewhere / "dstorage.dll", ec));
 	ASSERT_TRUE(std::filesystem::copy_file(exeDir / "dstoragecore.dll", elsewhere / "dstoragecore.dll", ec));
@@ -1168,9 +1185,11 @@ TEST_F(DirectStorageIoBackendTest, TheRuntimeLoadsBesideTheExecutableAndItsCoreC
 	const FString otherRuntime = OutputValue(other.Output, "dstorage");
 	const FString otherCore = OutputValue(other.Output, "dstoragecore");
 	EXPECT_TRUE(IsSameFile(otherRuntime.ToPath(), elsewhere / "dstorage.dll")) << otherRuntime.CStr();
-	EXPECT_TRUE(IsSameFile(otherCore.ToPath(), exeDir / "dstoragecore.dll")) << otherCore.CStr() << " (not the one beside its loader)";
-	std::printf("[          ] host: dstorage=%s dstoragecore=%s\n[          ] runtime elsewhere: dstorage=%s dstoragecore=%s\n",
-		hostRuntime.CStr(), hostCore.CStr(), otherRuntime.CStr(), otherCore.CStr());
+	EXPECT_TRUE(isExpectedCore(otherCore)) << otherCore.CStr() << " (not the one beside its loader)";
+	EXPECT_FALSE(IsSameFile(otherCore.ToPath(), elsewhere / "dstoragecore.dll")) << otherCore.CStr();
+	std::printf("[          ] host: dstorage=%s dstoragecore=%s\n[          ] runtime elsewhere: dstorage=%s dstoragecore=%s\n"
+		"[          ] System32: %s\n", hostRuntime.CStr(), hostCore.CStr(), otherRuntime.CStr(), otherCore.CStr(),
+		bSystemCore ? FString::FromPath(systemCore).CStr() : "no dstoragecore.dll");
 }
 
 TEST_F(DirectStorageIoBackendTest, ADirectStorageHandleSharesOnlyReadingSoItBlocksAReplaceOrDeleteUntilItCloses)
