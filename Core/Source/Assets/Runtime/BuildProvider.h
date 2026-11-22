@@ -60,7 +60,11 @@ public:
 	/**
 	 * Decision 36's miss path: a DDC read of Id's values failed (a failed I/O group, a short read, a raw-hash mismatch).
 	 * The provider closes the files through the dispatcher once their in-flight groups reported, deletes the record
-	 * (CDerivedDataCache::DeleteRecord) and rebuilds: Building. A second miss in the same load: Failed (LOAD001).
+	 * (CDerivedDataCache::DeleteRecord) and rebuilds: Building (Failed only when the rebuild cannot be scheduled, as
+	 * Ensure would answer). "Once per load" is the manager's count, not the provider's: the manager knows the load
+	 * (its LoadEpoch), calls this only for the first miss of a load and fails a second miss in the same load itself
+	 * (LOAD001), so the provider keeps no per-load or per-asset miss count and every call rebuilds. When DeleteRecord
+	 * returns false (a value file is held), a Put would not replace that file: the rebuild then runs Transient.
 	 */
 	[[nodiscard]] virtual EEnsureResult ReportReadFailure (SAssetId64 Id) = 0;
 
