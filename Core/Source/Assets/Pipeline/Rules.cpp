@@ -425,11 +425,14 @@ FString Quoted (FStringView Text)
 
 /**
  * The entry of an Enum setting that Text names, for every reader of settings text (a rule file's settings, presets and
- * Targets blocks; a meta's Settings and Targets; `validate` through NormalizeMetaSettingValue): reflect::FindEnumEntry over
- * the field's enum - the entry names byte for byte, then their former names (M6 decision 8) - else the same two passes
- * under the portable fold, as settings have always matched entry names. bFormer: a former name matched. The entry's Name
- * (registry storage, which EnumValues view too) is what the reader writes, so a former name hashes and resolves as the
- * entry. A field without its enum (hand-built; EnumType InvalidTypeId) matches EnumValues under the fold alone.
+ * Targets blocks; a meta's Settings and Targets; `validate` through NormalizeMetaSettingValue), over the field's enum: an
+ * entry's name byte for byte, then under the portable fold (as settings have always matched entry names), then a former
+ * name (M6 decision 8) byte for byte (reflect::FindEnumEntry), then under the fold. Every spelling of an entry's name
+ * stays that entry, so a former name that folds to another entry's name (registration compares byte for byte) never
+ * changes what a settings text meant; two former names that fold together resolve to the first entry declared, as two
+ * names that fold together always have. bFormer: a former name matched. The entry's Name (registry storage, which
+ * EnumValues view too) is what the reader writes, so a former name hashes and resolves as the entry. A field without its
+ * enum (hand-built; EnumType InvalidTypeId) matches EnumValues under the fold alone.
  */
 std::optional<FStringView> MatchEnumSetting (const SSettingsField& Field, FStringView Text, bool& bFormer)
 {
@@ -446,26 +449,36 @@ std::optional<FStringView> MatchEnumSetting (const SSettingsField& Field, FStrin
 		}
 		return std::nullopt;
 	}
-	const reflect::SEnumEntryInfo* found = reflect::FindEnumEntry(*type, Text, &bFormer);
+	bool bExactFormer = false;
+	const reflect::SEnumEntryInfo* const exact = reflect::FindEnumEntry(*type, Text, &bExactFormer);
+	if (exact != nullptr && !bExactFormer)
+	{
+		return FStringView(exact->Name);
+	}
 	for (const reflect::SEnumEntryInfo& entry : type->EnumEntries)
 	{
-		if (found == nullptr && Text.Equals<ESearchCase::IgnoreCase>(entry.Name))
+		if (Text.Equals<ESearchCase::IgnoreCase>(entry.Name))
 		{
-			found = &entry;
+			return FStringView(entry.Name);
 		}
+	}
+	bFormer = true;
+	if (exact != nullptr)
+	{
+		return FStringView(exact->Name);
 	}
 	for (const reflect::SEnumEntryInfo& entry : type->EnumEntries)
 	{
 		for (const FStringView former : entry.FormerNames)
 		{
-			if (found == nullptr && Text.Equals<ESearchCase::IgnoreCase>(former))
+			if (Text.Equals<ESearchCase::IgnoreCase>(former))
 			{
-				found = &entry;
-				bFormer = true;
+				return FStringView(entry.Name);
 			}
 		}
 	}
-	return found != nullptr ? std::optional<FStringView>(found->Name) : std::nullopt;
+	bFormer = false;
+	return std::nullopt;
 }
 
 // A setting's value in canonical text: enums, numbers and bools plain, names and strings quoted.

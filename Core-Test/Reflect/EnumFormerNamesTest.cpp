@@ -96,6 +96,14 @@ struct SGradeSettings
 	EGrade Grade = EGrade::Common;
 	int32 Level = 1;
 };
+
+// Linear's former name "SRGB" folds to the entry Srgb's name: registration compares byte for byte, so it registers.
+enum class EColorSpace : uint8 { Srgb, Linear };
+
+struct SSwatchSettings
+{
+	EColorSpace ColorSpace = EColorSpace::Srgb;
+};
 }
 
 FRT_DECLARE_ENUM_REFLECTION(enumformer::EGrade,
@@ -137,6 +145,13 @@ FRT_DECLARE_TYPE(enumformer::SAliasHolder, "EnumTest.AliasHolder");
 FRT_DECLARE_TYPE(enumformer::SClashHolder, "EnumTest.ClashHolder");
 FRT_DECLARE_TYPE(enumformer::SGradeSettings, "EnumTest.GradeSettings");
 
+FRT_DECLARE_ENUM_REFLECTION(enumformer::EColorSpace,
+	FRT_ENUM_ENTRY(enumformer::EColorSpace, Srgb),
+	FRT_ENUM_ENTRY(enumformer::EColorSpace, Linear));
+FRT_ENUM_FORMER_NAMES(enumformer::EColorSpace, Linear, "SRGB", "Gamma");
+FRT_DECLARE_TYPE(enumformer::EColorSpace, "EnumTest.ColorSpace");
+FRT_DECLARE_TYPE(enumformer::SSwatchSettings, "EnumTest.SwatchSettings");
+
 FRT_REFLECT_STRUCT(enumformer::SItem, meta::DataAsset)
 	FRT_FIELD(Name)
 	FRT_FIELD(Grade)
@@ -165,6 +180,10 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(enumformer::SGradeSettings, meta::ImporterSettings)
 	FRT_FIELD(Grade)
 	FRT_FIELD(Level)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(enumformer::SSwatchSettings, meta::ImporterSettings)
+	FRT_FIELD(ColorSpace)
 FRT_REFLECT_END()
 
 
@@ -271,8 +290,8 @@ std::vector<FString> CheckPaths (const SSchemaLock& Locked, const SSchemaLock& L
 	return paths;
 }
 
-// A game importer of the test's own, claiming ".loot", whose settings type is EnumTest.GradeSettings; Analyze records the
-// file and nothing else, as Core's Raw importer does.
+// A game importer of the test's own, claiming ".loot", whose settings type is EnumTest.GradeSettings (or another
+// importer's name, extensions and settings type); Analyze records the file and nothing else, as Core's Raw importer does.
 constexpr FStringLiteral LootImporterName = "EnumTest.Loot";
 constexpr FStringLiteral LootSettingsType = "EnumTest.GradeSettings";
 constexpr FStringLiteral LootExtensions[] = { ".loot" };
@@ -280,27 +299,36 @@ constexpr FStringLiteral LootExtensions[] = { ".loot" };
 class CLootImporter final : public assets::IAssetImporter
 {
 public:
+	CLootImporter (FStringLiteral Name, FStringLiteral SettingsType, std::span<const FStringLiteral> Extensions)
+		: Desc { Name, Extensions, assets::SGuid::Parse("6f1c2e9a4b7d4c0e9a3f5d2b8c1e7a40").value_or(assets::SGuid {}),
+			assets::EAssetTypeIndex::Raw, SettingsType, true }
+	{
+	}
+
 	[[nodiscard]] const assets::SImporterDesc& GetInfo () const noexcept override
 	{
-		static const assets::SImporterDesc desc { LootImporterName, LootExtensions,
-			assets::SGuid::Parse("6f1c2e9a4b7d4c0e9a3f5d2b8c1e7a40").value_or(assets::SGuid {}), assets::EAssetTypeIndex::Raw, LootSettingsType, true };
-		return desc;
+		return Desc;
 	}
 
 	bool Analyze (const assets::SAnalyzeInput& /*In*/, const assets::SResolvedSettings& /*Settings*/, assets::SAnalyzeResult& /*Out*/) const override
 	{
 		return true;
 	}
+
+private:
+	assets::SImporterDesc Desc;
 };
 
 // The loot importer registered as a game importer of Types' module, with its settings type's schema published
 // (SetSettingsTypeForTest); both withdrawn on exit, before Types releases the type.
 struct SScopedLootImporter
 {
-	explicit SScopedLootImporter (const test::CScopedTestTypes& Types)
+	explicit SScopedLootImporter (const test::CScopedTestTypes& Types, FStringLiteral Name = LootImporterName,
+		FStringLiteral SettingsType = LootSettingsType, std::span<const FStringLiteral> Extensions = LootExtensions)
+		: Importer(Name, SettingsType, Extensions)
 	{
 		bRegistered = assets::RegisterGameImporter(Importer, Types.GetContext());
-		assets::SetSettingsTypeForTest(LootSettingsType, LootImporterName);
+		assets::SetSettingsTypeForTest(SettingsType, Name);
 	}
 
 	~SScopedLootImporter ()
@@ -605,6 +633,91 @@ TEST(EnumFormerNamesTest, InTheRegistryAFileWhoseSettingSaysAFormerNameIsRedirec
 	ASSERT_TRUE(settle());
 	EXPECT_TRUE(redirected().empty()) << assets::registry_test::Dump(registry.Live()).CStr();
 	registry.ShutDown();
+}
+
+TEST(EnumFormerNamesTest, EverySpellingOfASettingsEnumEntrysNameStaysThatEntryWhenAnotherEntrysFormerNameFoldsToIt)
+{
+	// Settings text has always matched an entry's name under the portable fold, and a former name is tried only after every
+	// name (MatchEnumSetting): Linear's former name "SRGB" registers beside the entry Srgb (registration compares byte for
+	// byte), yet "SRGB" in `validate`, a meta and a rule file stays Srgb, unredirected, as it was before Linear took the
+	// name, while Linear's other former name, in any case, is Linear through a redirect.
+	FRT_TEST_MEMORY_POOL();
+	const CTypeRegistry& registry = CTypeRegistry::Get();
+	const test::CScopedTestTypes types { test::TypeDescOf<enumformer::SSwatchSettings>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const STypeInfo* const settingsType = registry.Get(registry.Find("EnumTest.SwatchSettings").Type);
+	ASSERT_NE(settingsType, nullptr);
+	EXPECT_FALSE(settingsType->bRefused) << FString(registry.GetLastErrorText()).CStr();
+	constexpr FStringLiteral SwatchImporterName = "EnumTest.Swatch";
+	constexpr FStringLiteral SwatchExtensions[] = { ".swatch" };
+	const SScopedLootImporter swatch(types, SwatchImporterName, "EnumTest.SwatchSettings", SwatchExtensions);
+	ASSERT_TRUE(swatch.bRegistered);
+	const assets::SSettingsSchema* const schema = swatch.Importer.GetInfo().GetSettings();
+	ASSERT_NE(schema, nullptr);
+	ASSERT_EQ(schema->Fields.size(), 1u);
+	const assets::SSettingsField& field = schema->Fields[0];
+	ASSERT_EQ(field.EnumType, registry.Find("EnumTest.ColorSpace").Type);
+
+	const std::pair<FStringView, FStringView> spellings[] = {
+		{ "Srgb", "Srgb" }, { "SRGB", "Srgb" }, { "srgb", "Srgb" }, { "Linear", "Linear" }, { "Gamma", "Linear" }, { "gAMMA", "Linear" },
+	};
+	for (const auto& [text, expected] : spellings)
+	{
+		const CDataTree value = Parse(text);
+		const std::optional<FString> normalised = assets::NormalizeMetaSettingValue(value.GetRoot(), field);
+		ASSERT_TRUE(normalised.has_value()) << FString(text).CStr();
+		EXPECT_EQ(*normalised, FString(expected)) << FString(text).CStr();
+	}
+
+	// A rule file: "SRGB" lists and hashes as "Srgb" does; "gamma" lists as "Linear" does, with the redirect marker.
+	const assets::SRuleFileOrigin origin { FString("Project"), FString("/Project/Палітра"), FString("Content/Палітра/Assets.yml"),
+		assets::ERuleFileLevel::Folder };
+	const auto parse = [&origin] (FStringView ColorSpace)
+	{
+		std::vector<SDiagnostic> problems;
+		const std::shared_ptr<const assets::CRuleFile> file = assets::CRuleFile::Parse(FString::Format(
+			"FormatVersion: 1\nRules:\n  - {{ Match: \"*.swatch\", For: EnumTest.Swatch, Settings: {{ ColorSpace: {} }} }}\n", ColorSpace).View(),
+			origin, problems);
+		EXPECT_NE(file, nullptr) << test::rules::DescribeDiagnostics(problems).CStr();
+		return file;
+	};
+	const std::shared_ptr<const assets::CRuleFile> srgb = parse("Srgb");
+	const std::shared_ptr<const assets::CRuleFile> upper = parse("SRGB");
+	const std::shared_ptr<const assets::CRuleFile> linear = parse("Linear");
+	const std::shared_ptr<const assets::CRuleFile> gamma = parse("gamma");
+	ASSERT_TRUE(srgb != nullptr && upper != nullptr && linear != nullptr && gamma != nullptr);
+	ASSERT_FALSE(upper->GetEntries().empty());
+	EXPECT_EQ(upper->GetEntries().back().Text, "{ Match: [ \"*.swatch\" ], For: EnumTest.Swatch, Settings: { ColorSpace: Srgb } }");
+	EXPECT_EQ(upper->GetRulesHash(), srgb->GetRulesHash());
+	EXPECT_TRUE(std::ranges::equal(gamma->GetEntries(), linear->GetEntries()));
+	EXPECT_NE(gamma->GetRulesHash(), linear->GetRulesHash());
+
+	// Resolved: the rule's "SRGB" is Srgb and no redirect; a meta's "SRGB" too; a meta's "GAMMA" is Linear, redirected.
+	const test::rules::CRulesTree tree("Палітра кольорів");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Палітра/Assets.yml",
+		"FormatVersion: 1\nRules:\n  - { Match: \"*.swatch\", For: EnumTest.Swatch, Settings: { ColorSpace: SRGB } }\n");
+	tree.WriteProjectContent("Палітра/Небо.swatch");
+	const assets::CMountTable mounts = tree.Resolve();
+	const assets::CRulesEngine engine(mounts);
+	std::vector<SDiagnostic> diagnostics;
+	const std::shared_ptr<const assets::SScanScope> palette = engine.OpenFolderScope("/Project/Палітра", diagnostics);
+	ASSERT_NE(palette, nullptr);
+	EXPECT_TRUE(diagnostics.empty()) << test::rules::DescribeDiagnostics(diagnostics).CStr();
+	constexpr FStringLiteral Sky = "/Project/Палітра/Небо.swatch";
+	const assets::SEffectiveFileSettings fromRule = engine.ResolveFile(*palette, Sky);
+	EXPECT_EQ(fromRule.Importer, &swatch.Importer.GetInfo());
+	EXPECT_EQ(assets::FindSettingValue(fromRule.Settings, "ColorSpace"), "Srgb");
+	EXPECT_FALSE(fromRule.bSettingsThroughRedirect);
+	assets::SAssetMeta meta;
+	ASSERT_TRUE(ParseYaml("ColorSpace: SRGB\n", meta.Settings));
+	const assets::SEffectiveFileSettings metaName = engine.ResolveFile(*palette, Sky, assets::SFileFacts { InvalidTypeId, &meta });
+	EXPECT_EQ(assets::FindSettingValue(metaName.Settings, "ColorSpace"), "Srgb");
+	EXPECT_FALSE(metaName.bSettingsThroughRedirect);
+	ASSERT_TRUE(ParseYaml("ColorSpace: GAMMA\n", meta.Settings));
+	const assets::SEffectiveFileSettings metaFormer = engine.ResolveFile(*palette, Sky, assets::SFileFacts { InvalidTypeId, &meta });
+	EXPECT_EQ(assets::FindSettingValue(metaFormer.Settings, "ColorSpace"), "Linear");
+	EXPECT_TRUE(metaFormer.bSettingsThroughRedirect);
 }
 
 TEST(EnumFormerNamesTest, ATreeReadThroughAFormerNameIsTheEntryWithTheRedirectBitAndEveryWriterWritesTheCurrentName)
