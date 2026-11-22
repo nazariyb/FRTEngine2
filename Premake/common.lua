@@ -157,10 +157,15 @@ end
 -- identical. A host running from Binaries has these files loaded, and overwriting a loaded image
 -- fails even with the same bytes, so unchanged files must be left alone. Any real failure fails
 -- the event: MSBuild runs a build event as one batch and only sees its last command's result.
+-- Two prebuild steps may copy the same file into one Binaries directory at the same moment (Core's
+-- and NvrhiSpike's both start once nvrhi is built, so a fresh checkout's first build races them):
+-- the copy that loses on the sharing violation waits a second and passes if the winner's bytes
+-- are identical, else it copies once more.
 function copyIfChanged(Source, DestinationDir)
 	local destination = DestinationDir .. "/" .. path.getname(Source)
-	return string.format('fc /B %%[%s] %%[%s] >nul 2>&1 || copy /B /Y %%[%s] %%[%s] >nul || exit /b 1',
-		Source, destination, Source, DestinationDir)
+	return string.format('fc /B %%[%s] %%[%s] >nul 2>&1 || copy /B /Y %%[%s] %%[%s] >nul 2>&1 || ' ..
+		'(ping -n 2 127.0.0.1 >nul & fc /B %%[%s] %%[%s] >nul 2>&1) || copy /B /Y %%[%s] %%[%s] >nul || exit /b 1',
+		Source, destination, Source, DestinationDir, Source, destination, Source, DestinationDir)
 end
 
 -- One directory per platform, configurations separated by the target name: a single place to
