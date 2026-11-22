@@ -4,7 +4,8 @@
 // its reads landed; a cancel fails exactly the groups it reaches, and a cancelled read lands, if at all, before its
 // group's status; injected failures, missing files, short reads and GPU destinations fail their group alone; a wrapped
 // backend does the reads while the fake holds the reports; a destination freed before its group reported is a violation
-// that writes nothing - whether or not the read lands, and even when the heap has handed the address to a new block.
+// that writes nothing - whether or not the read lands, and even when the heap has handed the address to a new block -
+// and a wrapped backend that reports a group twice, a group its batch lacks or a batch it never returned is one too.
 // Seeds are fixed and printed.
 #include <gtest/gtest.h>
 
@@ -461,4 +462,65 @@ TEST(FakeIoBackend, ADestinationFreedBeforeACancelledOrFailingReadReportsIsAViol
 	{
 		EXPECT_EQ(report.Status.bFailed, report.Status.Group != 2u) << "group " << report.Status.Group;
 	}
+}
+
+namespace
+{
+// An inner backend that breaks the "each group exactly once" contract on purpose: inside Issue it reports Script, one
+// status per call, for the batch it returns; the test may report more through LastSink afterwards.
+class CScriptedInnerBackend final : public platform::IIoBackend
+{
+public:
+	std::vector<SIoGroupStatus> Script;
+	platform::IIoCompletionSink* LastSink = nullptr;
+	uint64 LastBatch = 0u;
+
+	[[nodiscard]] FStringView GetName () const noexcept override { return "Scripted"; }
+	HIoFile OpenFile (FStringView /*Path*/, FString* /*OutError*/) override { return HIoFile { 1u }; }
+	void CloseFile (HIoFile /*File*/) override {}
+	void AttachGpuDevice (void* /*NativeDevice*/) override {}
+	HIoBatch Issue (std::span<const SIoRead> /*Reads*/, std::span<const uint32> /*GroupEnds*/, platform::EIoPriority /*Priority*/,
+		platform::IIoCompletionSink& Sink) override
+	{
+		LastSink = &Sink;
+		LastBatch = 40u + (++Batches);
+		for (const SIoGroupStatus& status : Script)
+		{
+			Sink.OnGroupsComplete(HIoBatch { LastBatch }, std::span<const SIoGroupStatus>(&status, 1u));
+		}
+		return HIoBatch { LastBatch };
+	}
+	void Cancel (uint64 /*TagMask*/, uint64 /*TagValue*/) override {}
+	bool GetGpuFence (HIoBatch /*Batch*/, platform::SNativeFence& /*Out*/) const override { return false; }
+	[[nodiscard]] platform::SIoBackendStats GetStats () const override { return {}; }
+
+private:
+	uint64 Batches = 0u;
+};
+}
+
+TEST(FakeIoBackend, AWrappedBackendThatReportsAGroupTwiceAnUnknownGroupOrAnUnknownBatchIsAViolation)
+{
+	CScriptedInnerBackend inner;
+	inner.Script = { SIoGroupStatus { 0u }, SIoGroupStatus { 1u }, SIoGroupStatus { 0u }, SIoGroupStatus { 7u } };
+	CFakeIoBackend outer(ManualDesc(31u));
+	outer.DisableLivenessCheckForPlainMemory();
+	outer.SetInner(&inner);
+	const HIoFile file = outer.OpenFile("/inner");
+	ASSERT_TRUE(file.IsValid());
+	SBatch batch = MakeBatch(file, 2u);
+	CRecordingSink sink;
+	outer.Issue(batch.Reads, batch.GroupEnds, platform::EIoPriority::Normal, sink);
+	EXPECT_EQ(outer.ViolationCount(), 2u) << "group 0 twice, and group 7 of a two-group batch";
+
+	EXPECT_EQ(outer.CompleteAll(), 2u);
+	EXPECT_EQ(sink.Get().size(), 2u) << "the outer sink still hears each group once";
+	// After the outer report: a late status for a group the caller owns again, and one for a batch never returned.
+	ASSERT_NE(inner.LastSink, nullptr);
+	const SIoGroupStatus late { 1u };
+	inner.LastSink->OnGroupsComplete(HIoBatch { inner.LastBatch }, std::span<const SIoGroupStatus>(&late, 1u));
+	EXPECT_EQ(outer.ViolationCount(), 3u);
+	inner.LastSink->OnGroupsComplete(HIoBatch { 999u }, std::span<const SIoGroupStatus>(&late, 1u));
+	EXPECT_EQ(outer.ViolationCount(), 4u) << "a batch the inner backend never returned";
+	EXPECT_EQ(sink.Get().size(), 2u);
 }

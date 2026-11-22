@@ -49,10 +49,13 @@
  * whether it lands, is cancelled or fails, since the destination stays the issuer's only once its group reported, and a
  * real backend may write into a cancelled or failing read - it compares the serial again, so a block freed early is
  * caught even when the heap has handed its address to a new block meanwhile (wrapped: also when the inner backend reports
- * the group it wrote). It never writes into a destination that is not the block it was handed. ViolationCount() counts
- * each of these once (a read at most once), and a write into a group it has already reported, and must be 0 in every
- * test that uses the fake. The constructor enables the heap's live tracking, so construct the fake before allocating
- * destinations. DisableLivenessCheckForPlainMemory is for the fake's own self-test over test-owned buffers only.
+ * the group it wrote). It never writes into a destination that is not the block it was handed. Wrapped, a status from
+ * the inner backend for a group it has already reported, for a group the batch does not have, or for a batch it never
+ * returned (an orphan still unclaimed once no Issue is in flight) is a violation too: the inner backend may have written
+ * into a destination its caller already owns again. ViolationCount() counts each of these once (a read at most once) and
+ * must be 0 in every test that uses the fake. The constructor enables the heap's live tracking, so construct the fake
+ * before allocating destinations. DisableLivenessCheckForPlainMemory is for the fake's own self-test over test-owned
+ * buffers only.
  *
  * CompletionOrders() lists the reported groups' sequence numbers (0-based, every group of every batch in issue order) in
  * the order they were reported, so a test can prove its seeds changed the order.
@@ -227,7 +230,16 @@ public:
 	[[nodiscard]] uint32 ViolationCount () const
 	{
 		const std::lock_guard lock(Mutex);
-		return Violations;
+		uint32 orphans = 0u;
+		if (IssuesInFlight == 0u)
+		{
+			// Every Issue has mapped its inner batch: what is still unclaimed names a batch the inner never returned.
+			for (const auto& [innerBatch, statuses] : OrphanStatuses)
+			{
+				orphans += static_cast<uint32>(statuses.size());
+			}
+		}
+		return Violations + orphans;
 	}
 
 	[[nodiscard]] std::vector<uint64> CompletionOrders () const
@@ -390,11 +402,14 @@ public:
 		// Wrapped: the inner backend reads into the destinations and reports to this object (OnGroupsComplete), which
 		// holds each status until the schedule releases it. A synchronous inner reports before Issue returns, so the
 		// batch is attributed through IssuingBatch until the inner's batch id is known.
+		InnerReports.insert_or_assign(batchSequence, std::vector<bool>(GroupEnds.size(), false));
 		IssuingBatch = batchSequence;
 		IssuingThread = std::this_thread::get_id();
+		++IssuesInFlight;
 		lock.unlock();
 		const platform::HIoBatch innerBatch = inner->Issue(Reads, GroupEnds, Priority, *this);
 		lock.lock();
+		--IssuesInFlight;
 		IssuingBatch = 0u;
 		InnerBatches.insert_or_assign(innerBatch.Value, batchSequence);
 		if (const auto orphans = OrphanStatuses.find(innerBatch.Value); orphans != OrphanStatuses.end())
@@ -524,22 +539,36 @@ private:
 
 	void ApplyInnerStatusesLocked (uint64 BatchSequence, std::span<const platform::SIoGroupStatus> Statuses)
 	{
+		std::vector<bool>* reported = nullptr;
+		if (const auto it = InnerReports.find(BatchSequence); it != InnerReports.end())
+		{
+			reported = &it->second;
+		}
 		for (const platform::SIoGroupStatus& status : Statuses)
 		{
-			for (SGroup& group : Pending)
+			// Each group of the batch exactly once: a second status, or one for a group the batch does not have, means
+			// the inner backend may have written into a destination whose group its caller already owns again.
+			if (reported == nullptr || status.Group >= reported->size() || (*reported)[status.Group])
 			{
-				if (group.Batch.Value != BatchSequence || group.GroupIndex != status.Group)
-				{
-					continue;
-				}
-				group.bInnerReported = true;
-				group.InnerStatus = status;
-				// The inner backend wrote its reads before reporting them: every destination must still be its block.
-				for (SRead& read : group.Reads)
-				{
-					CheckLiveLocked(read);
-				}
-				break;
+				++Violations;
+				continue;
+			}
+			(*reported)[status.Group] = true;
+			const auto group = std::find_if(Pending.begin(), Pending.end(), [&] (const SGroup& Group)
+			{
+				return Group.Batch.Value == BatchSequence && Group.GroupIndex == status.Group;
+			});
+			if (group == Pending.end())
+			{
+				++Violations;   // not pending, yet not reported by the inner backend before: cannot happen, counted anyway
+				continue;
+			}
+			group->bInnerReported = true;
+			group->InnerStatus = status;
+			// The inner backend wrote its reads before reporting them: every destination must still be its block.
+			for (SRead& read : group->Reads)
+			{
+				CheckLiveLocked(read);
 			}
 		}
 	}
@@ -714,7 +743,9 @@ private:
 
 	uint64 IssuingBatch = 0u;
 	std::thread::id IssuingThread;
+	uint32 IssuesInFlight = 0u;                        // wrapped Issues whose inner batch id is not mapped yet
 	std::unordered_map<uint64, uint64> InnerBatches;   // the inner backend's batch id -> this one's batch sequence
 	std::unordered_map<uint64, std::vector<platform::SIoGroupStatus>> OrphanStatuses;
+	std::unordered_map<uint64, std::vector<bool>> InnerReports;   // per wrapped batch: which groups the inner reported
 };
 }
