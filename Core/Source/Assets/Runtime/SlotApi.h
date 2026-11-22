@@ -80,8 +80,12 @@ FRT_CORE_API SAssetId64 GetSlotId (HAsset Slot) noexcept;
 // Main thread: Slot when its generation is still the slot's, else an invalid handle.
 FRT_CORE_API HAsset Resolve (HAsset Slot) noexcept;
 // Main thread: the slot of Id when it is resident (Ready or Cached), else an invalid handle. An id lookup in the slot
-// table's map: no catalog, no I/O, no build, no ref taken.
+// table's map: no catalog, no I/O, no build, no ref taken. What soft references and TryGet use.
 FRT_CORE_API HAsset FindResident (SAssetId64 Id) noexcept;
+// Main thread: the slot of Id when its load has an answer - Ready, Cached or Failed (a Failed slot serves its type's
+// Failed placeholder, §8.9) - else an invalid handle; otherwise as FindResident. What hard references (TAssetRef::Get,
+// TRowRef::Get and GetTable) use: their owner's private ref holds the target through either outcome.
+FRT_CORE_API HAsset FindLoaded (SAssetId64 Id) noexcept;
 
 // Main thread: the reflected TypeId of a type name (byte for byte, FormerTypeNames followed; reflect::CTypeRegistry), for
 // the inline code of typed handles; InvalidTypeId when unknown.

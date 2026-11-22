@@ -68,6 +68,11 @@ HAsset FindResident (SAssetId64 /*Id*/) noexcept
 	return {};
 }
 
+HAsset FindLoaded (SAssetId64 /*Id*/) noexcept
+{
+	return {};
+}
+
 reflect::TypeId FindRefTypeId (FStringView /*TypeName*/) noexcept
 {
 	return reflect::InvalidTypeId;
