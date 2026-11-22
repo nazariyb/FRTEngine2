@@ -400,4 +400,10 @@ TEST(DataAssetBuilderTest, TheBuilderIsFacetNoneCarriesItsRowsVersionAndIsACoreB
 	const SBuilderInfo* const row = FindBuilder(DataAssetBuilderName);
 	ASSERT_NE(row, nullptr) << "Assets/BuilderVersions.inl has a DataAsset row";
 	EXPECT_EQ(info.Version, row->Version);
+#if FRT_WITH_DEV_TOOLS
+	const std::optional<SRegisteredBuilder> registered = CBuilderRegistry::Get().Find(DataAssetBuilderName);
+	ASSERT_TRUE(registered.has_value());
+	EXPECT_EQ(registered->Builder, &GetDataAssetBuilder());
+	EXPECT_EQ(registered->Origin, EBuilderOrigin::Core);
+#endif
 }

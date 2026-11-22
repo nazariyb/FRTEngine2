@@ -433,4 +433,9 @@ TEST(DataTableBuilderTest, TheBuilderIsFacetNoneCarriesItsRowsVersionAndIsACoreB
 	const SBuilderInfo* const row = FindBuilder(DataTableBuilderName);
 	ASSERT_NE(row, nullptr) << "Assets/BuilderVersions.inl has a DataTable row";
 	EXPECT_EQ(info.Version, row->Version);
+#if FRT_WITH_DEV_TOOLS
+	const std::optional<SRegisteredBuilder> registered = CBuilderRegistry::Get().Find(DataTableBuilderName);
+	ASSERT_TRUE(registered.has_value());
+	EXPECT_EQ(registered->Builder, &GetDataTableBuilder());
+#endif
 }
