@@ -692,6 +692,29 @@ void ReportTranslate (IBuildContext& Context, ESeverity Severity, uint32 Code, F
 	Context.Report(diagnostic);
 }
 
+/**
+ * The effective text of Settings' field Name for Translate, found as ImporterTable.h's FindSettingValue finds it (the field
+ * by its name under the portable fold, then its value; empty when there is none). Here because Translate's output depends
+ * on the lookup and this file is a source of the DataTable builder (Assets/BuilderVersions.inl), while ImporterTable.cpp,
+ * which holds the importer registry's globals, is not.
+ */
+FStringView FindTranslateSetting (const SResolvedSettings& Settings, FStringView Name) noexcept
+{
+	if (Settings.Table == nullptr)
+	{
+		return FStringView();
+	}
+	const SStringEqualIgnoreCase equal;
+	for (const SSettingValue& value : Settings.Values)
+	{
+		if (value.Field < Settings.Table->Fields.size() && equal(Name, Settings.Table->Fields[value.Field].Name))
+		{
+			return value.Text;
+		}
+	}
+	return FStringView();
+}
+
 // One character of a settings field for Translate (the type's default without settings); nullopt after a DATA008.
 std::optional<char> ReadTranslateChar (IBuildContext& Context, const SResolvedSettings& Settings, FStringView Field, char Default)
 {
@@ -699,7 +722,7 @@ std::optional<char> ReadTranslateChar (IBuildContext& Context, const SResolvedSe
 	{
 		return Default;
 	}
-	const FStringView text = FindSettingValue(Settings, Field);
+	const FStringView text = FindTranslateSetting(Settings, Field);
 	if (text.Len() == 1u)
 	{
 		return text[0];
@@ -737,7 +760,7 @@ bool TranslateCsvTable (IBuildContext& Context, const SResolvedSettings& Setting
 	reflect::SCsvReadOptions options;
 	options.Delimiter = *delimiter;
 	options.DecimalSeparator = *decimal;
-	options.KeyColumn = FindSettingValue(Settings, "KeyColumn");
+	options.KeyColumn = FindTranslateSetting(Settings, "KeyColumn");
 	reflect::SCsvReadResult csv;
 	const bool bRead = reflect::ReadCsv(text->View(), options, csv);
 	text.reset();
@@ -760,7 +783,7 @@ bool TranslateCsvTable (IBuildContext& Context, const SResolvedSettings& Setting
 		return false;
 	}
 
-	const FStringView rowTypeName = FindSettingValue(Settings, "RowType");
+	const FStringView rowTypeName = FindTranslateSetting(Settings, "RowType");
 	const TypeId rowTypeId = rowTypeName.IsEmpty() ? reflect::InvalidTypeId : Context.GetType(rowTypeName);
 	const STypeInfo* const rowType = rowTypeId != reflect::InvalidTypeId ? CTypeRegistry::Get().Get(rowTypeId) : nullptr;
 	if (rowType == nullptr || !rowType->bBound || rowType->Role != reflect::ETypeRole::TableRow || rowType->Kind != EKind::Struct)
