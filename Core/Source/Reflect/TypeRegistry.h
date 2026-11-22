@@ -49,7 +49,9 @@
  * of module reloads (and Core-Test's scoped test types) uses the fixed pools no further than the largest version of
  * each type did.
  * It resolves BaseName and every reference's TargetTypeName (an unknown target, or a row reference to a type that is not
- * a TableRow, refuses the type with a message naming its field), checks exhaustiveness in Debug (fields and
+ * a TableRow, refuses the type with a message naming its field), refuses a type whose default value holds a non-null
+ * TAssetRef, TSoftAssetRef, TRowRef or TSoftRowRef at any depth, naming the type and the field path (M6 decision 7, §6.4:
+ * references live in documents and tables' Defaults:), checks exhaustiveness in Debug (fields and
  * FRT_TRANSIENT members tile sizeof(T); on by default for every role but Plain), and derives per type: the schema record
  * (SchemaHash dev and cook, LayoutHash, DefaultsHash, CodeStamp; Reflect/TypeHashes.cpp), the tag keys (searchable
  * field paths and computed tags, §5.2), the reference fields with their bundles, the REF009 facts, the code-type closure,

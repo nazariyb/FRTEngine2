@@ -81,7 +81,7 @@ FRT_REFLECT_STRUCT(walktest::SGear)
 	FRT_FIELD(Soft)
 FRT_REFLECT_END()
 
-FRT_REFLECT_STRUCT(walktest::SKit, meta::DataAsset)
+FRT_REFLECT_STRUCT(walktest::SKit, meta::TableRow)
 	FRT_FIELD(Resist)
 	FRT_FIELD(Modes, meta::Keyed("Name"))
 	FRT_FIELD(Charge)
@@ -97,20 +97,21 @@ FRT_REFLECT_STRUCT(walktest::STreeNode, meta::DataAsset)
 	FRT_FIELD(Children)
 FRT_REFLECT_END()
 
-// A keyed array whose C++ default is out of key order, one soft reference per element, reached only through element
+// A keyed array whose C++ default is out of key order, a distinct value per element, reached only through element
 // defaults: a new element of Entries (its Shots absent) and a new element of Holders (its Entry absent, the keyed array
-// one struct deeper).
+// one struct deeper). (Its elements held references until M6 decision 7 refused references in C++ defaults; that
+// definition is ReferenceDefaultsTest.cpp's array-element case now.)
 namespace walkdefault
 {
 struct SShot
 {
 	FString Name;
-	assets::TSoftAssetRef<walktest::STarget> Icon;
+	int32 Rounds = 0;
 };
 
 struct SEntry
 {
-	TArray<SShot> Shots { SShot { "Single", { walktest::TargetId() } }, SShot { "Auto", { walktest::IconId() } } };
+	TArray<SShot> Shots { SShot { "Single", 1 }, SShot { "Auto", 3 } };
 };
 
 struct SHolder
@@ -132,7 +133,7 @@ FRT_DECLARE_TYPE(walkdefault::SPack, "WalkDefault.Pack");
 
 FRT_REFLECT_STRUCT(walkdefault::SShot)
 	FRT_FIELD(Name)
-	FRT_FIELD(Icon)
+	FRT_FIELD(Rounds)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(walkdefault::SEntry)
@@ -210,13 +211,14 @@ uint32 ForwardToRecorder (void* User, assets::SAssetId64 Target, assets::EDepFla
 	return static_cast<SRecordingSink*>(User)->ImportIndex(Target, Flags);
 }
 
-// Tree -> cooked of a kit document gives the bytes and the imports (with their edge flags) of its effective value
-// written by the typed writer, in both variants; and cooked -> typed reads that value back.
-void ExpectCookAgreesWithTheEffectiveValue (TypeId Kit, FStringView Text)
+// Tree -> cooked of a kit row over its table's Defaults (empty: none) gives the bytes and the imports (with their edge
+// flags) of its effective value written by the typed writer, in both variants; and cooked -> typed reads that value back.
+void ExpectCookAgreesWithTheEffectiveValue (TypeId Kit, FStringView Defaults, FStringView Text)
 {
-	SCOPED_TRACE(::testing::Message() << "document: " << FString(Text).CStr());
+	SCOPED_TRACE(::testing::Message() << "defaults: " << FString(Defaults).CStr() << "row: " << FString(Text).CStr());
+	const CDataTree defaults = Parse(Defaults.IsEmpty() ? FStringView("{}\n") : Defaults);
 	const CDataTree document = Parse(Text);
-	const HDataNode layers[] = { document.GetRoot() };
+	const HDataNode layers[] = { defaults.GetRoot(), document.GetRoot() };
 	SKit effective;
 	SWalkReport report;
 	EXPECT_TRUE(ReadEffective(Kit, layers, &effective, {}, &report)) << Messages(report).CStr();
@@ -944,10 +946,13 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergeWithTheEntriesOfTheirCppDefau
 	EXPECT_EQ(kit.Resist.size(), 3u);
 	EXPECT_EQ(kit.Resist[FString("Shock")], 1);
 
-	// A default entry's reference is read back by its ids (no text form is needed for what the document leaves alone).
+	// A string map of references merges per key with the entries of a lower layer, the table's Defaults (M6 decision 7: no
+	// C++ default holds a reference).
+	const FString kitDefaults = KitDefaults();
+	const CDataTree defaultsLayer = Parse(kitDefaults.View());
 	const FString iconsText = FString::Format("Icons: {{ Ice: {{ $asset: {}, path: /Project/Data/Target.frt }} }}\n", TargetGuid);
 	const CDataTree icons = Parse(iconsText.View());
-	kit = effective({ icons.GetRoot() });
+	kit = effective({ defaultsLayer.GetRoot(), icons.GetRoot() });
 	ASSERT_EQ(kit.Icons.size(), 2u);
 	EXPECT_EQ(kit.Icons[FString("Fire")].Id, IconId());
 	EXPECT_EQ(kit.Icons[FString("Ice")].Id, TargetId());
@@ -976,27 +981,28 @@ TEST(TreeWalkersTest, AKeyedArrayAndAStringMapMergeWithTheEntriesOfTheirCppDefau
 	const SKit read = effective({ overrides.GetRoot() });
 	EXPECT_EQ(Fingerprint(types.Kit, &read), Fingerprint(types.Kit, &object));
 
-	// Tree -> cooked merges the same way, and a default's references keep the edge flags of the field holding them
+	// Tree -> cooked merges the same way, and a lower layer's references keep the edge flags of the field holding them
 	// (Gear is EditorOnly and Bundle: its hard reference is Hard and EditorOnly, its soft one EditorOnly and Bundle).
-	ExpectCookAgreesWithTheEffectiveValue(types.Kit, "{}\n");
-	ExpectCookAgreesWithTheEffectiveValue(types.Kit, "Resist: { Ice: 5 }\n");
-	ExpectCookAgreesWithTheEffectiveValue(types.Kit, iconsText.View());
-	ExpectCookAgreesWithTheEffectiveValue(types.Kit, "Modes: { Burst: { Rate: 1200 }, Auto: ~ }\n");
+	ExpectCookAgreesWithTheEffectiveValue(types.Kit, {}, "{}\n");
+	ExpectCookAgreesWithTheEffectiveValue(types.Kit, kitDefaults.View(), "{}\n");
+	ExpectCookAgreesWithTheEffectiveValue(types.Kit, kitDefaults.View(), "Resist: { Ice: 5 }\n");
+	ExpectCookAgreesWithTheEffectiveValue(types.Kit, kitDefaults.View(), iconsText.View());
+	ExpectCookAgreesWithTheEffectiveValue(types.Kit, kitDefaults.View(), "Modes: { Burst: { Rate: 1200 }, Auto: ~ }\n");
 	SRecordingSink sink;
 	std::vector<uint8> bytes;
 	const CDataTree empty = Parse("{}\n");
-	const HDataNode emptyLayers[] = { empty.GetRoot() };
+	const HDataNode emptyLayers[] = { defaultsLayer.GetRoot(), empty.GetRoot() };
 	ASSERT_TRUE(WriteCookedFromTree(types.Kit, emptyLayers, sink, bytes, cooked::EVariant::Dev));
 	ASSERT_GE(sink.Calls.size(), 2u);
 	EXPECT_EQ(sink.Calls[sink.Calls.size() - 2u], std::make_pair(TargetId(), assets::EDepFlags::Hard | assets::EDepFlags::EditorOnly));
 	EXPECT_EQ(sink.Calls.back(), std::make_pair(IconId(), assets::EDepFlags::EditorOnly | assets::EDepFlags::Bundle));
 }
 
-TEST(TreeWalkersTest, AKeyedArrayTakenFromAnElementsDefaultIsCookedInKeyOrderWithItsReferencesVisitedAsCooked)
+TEST(TreeWalkersTest, AKeyedArrayTakenFromAnElementsDefaultIsCookedInKeyOrder)
 {
 	// The typed writer sorts a keyed array by its key wherever it sits; the tree-to-cooked walker writes a default it
-	// takes from an element's default (the field absent from the new element) the same way, and visits its references in
-	// that order: '[ {} ]' cooks as its effective value does, the keyed default one struct deep or two.
+	// takes from an element's default (the field absent from the new element) the same way: '[ {} ]' cooks as its
+	// effective value does, the keyed default one struct deep or two, and reads back with Auto (3 rounds) first.
 	FRT_TEST_MEMORY_POOL();
 	SWalkTypes types;
 	const test::CScopedTestTypes packTypes { test::TypeDescOf<walkdefault::SPack>() };
@@ -1021,10 +1027,14 @@ TEST(TreeWalkersTest, AKeyedArrayTakenFromAnElementsDefaultIsCookedInKeyOrderWit
 			ASSERT_TRUE(cooked::WriteValue(CTypeRegistry::Get(), pack, &effective, variant,
 				cooked::SReferenceSink { &typedSink, &ForwardToRecorder }, typedBytes));
 			EXPECT_EQ(bytes, typedBytes);
-			EXPECT_EQ(sink.Calls, typedSink.Calls);
-			ASSERT_GE(typedSink.Calls.size(), 2u);
-			EXPECT_EQ(typedSink.Calls[0].first, IconId()) << "Auto's reference first: the key order";
-			EXPECT_EQ(typedSink.Calls[1].first, TargetId());
+			EXPECT_TRUE(sink.Calls.empty() && typedSink.Calls.empty());
+			walkdefault::SPack cooked;
+			ASSERT_EQ(ReadCooked(pack, bytes, &cooked, {}, variant), bytes.size());
+			const TArray<walkdefault::SShot>& shots = !cooked.Entries.IsEmpty() ? cooked.Entries[0].Shots : cooked.Holders[0].Entry.Shots;
+			ASSERT_EQ(shots.Count(), 2u);
+			EXPECT_EQ(shots[0].Name, "Auto") << "the key order";
+			EXPECT_EQ(shots[0].Rounds, 3);
+			EXPECT_EQ(shots[1].Name, "Single");
 		}
 	}
 }
@@ -1037,10 +1047,16 @@ TEST(TreeWalkersTest, ANullEmptiesAnOptionalOrAReferenceAndIsATombstoneEverywher
 	FString text("Charge: ~\nIcon: ~\nResist: { Ice: ~, Shock: 2 }\nIcons: { Fire: ~ }\n");
 	text += "Modes: { Burst: ~ }\n";
 	const CDataTree document = Parse(text.View());
-	const HDataNode layers[] = { document.GetRoot() };
+	// The references' lower layer is the table's Defaults (M6 decision 7: no C++ default holds a reference).
+	const FString kitDefaults = KitDefaults();
+	const CDataTree defaultsLayer = Parse(kitDefaults.View());
+	const HDataNode layers[] = { defaultsLayer.GetRoot(), document.GetRoot() };
 
-	// As written: the optional and the reference are empty, a null entry is no entry (not one of 0 or a default element).
+	// As written onto an instance that holds the references: the optional and the reference are empty, a null entry is no
+	// entry (not one of 0 or a default element).
 	SKit asWritten;
+	asWritten.Icon.Id = TargetId();
+	asWritten.Icons[FString("Fire")].Id = IconId();
 	SWalkReport report;
 	ASSERT_TRUE(ReadTyped(types.Kit, document.GetRoot(), &asWritten, {}, &report)) << Messages(report).CStr();
 	EXPECT_FALSE(asWritten.Charge.has_value());
@@ -1050,16 +1066,18 @@ TEST(TreeWalkersTest, ANullEmptiesAnOptionalOrAReferenceAndIsATombstoneEverywher
 	EXPECT_TRUE(asWritten.Icons.empty());
 	EXPECT_EQ(asWritten.Modes.Count(), 0u);
 
-	// The effective value: the same nulls over the C++ defaults (an engaged default does not come back).
+	// The effective value: the same nulls over the C++ defaults and the Defaults layer (an engaged default or a lower
+	// layer's reference does not come back).
 	SKit effective;
 	ASSERT_TRUE(ReadEffective(types.Kit, layers, &effective, {}, &report)) << Messages(report).CStr();
 	EXPECT_FALSE(effective.Charge.has_value());
 	EXPECT_FALSE(effective.Icon.Id.IsValid());
 	EXPECT_EQ(effective.Resist.size(), 2u);   // the default's Fire and the document's Shock
-	EXPECT_TRUE(effective.Icons.empty());     // the default's Fire removed
+	EXPECT_TRUE(effective.Icons.empty());     // the Defaults layer's Fire removed
 	EXPECT_EQ(effective.Modes.Count(), 2u);
+	EXPECT_EQ(effective.Gear.Hard.Id, TargetId()) << "what the row leaves alone comes from the Defaults layer";
 	// Tree -> cooked -> typed says the same.
-	ExpectCookAgreesWithTheEffectiveValue(types.Kit, text.View());
+	ExpectCookAgreesWithTheEffectiveValue(types.Kit, kitDefaults.View(), text.View());
 
 	// Over a lower layer's value the null is still the empty value, not a way back to the C++ default.
 	const CDataTree lower = Parse("Charge: 7\n");
@@ -1072,12 +1090,16 @@ TEST(TreeWalkersTest, ANullEmptiesAnOptionalOrAReferenceAndIsATombstoneEverywher
 	ASSERT_TRUE(ReadEffective(types.Kit, stack, &overLower));
 	EXPECT_FALSE(overLower.Charge.has_value());
 
-	// Typed -> tree -> typed keeps an empty optional and a null reference against engaged defaults, with or without a
-	// baseline.
+	// Typed -> tree -> typed keeps an empty optional and a null reference against an engaged default and a referenced
+	// Defaults layer, with or without a baseline (the Defaults layer's effective value, as a row's overrides are written).
 	const CFakeReferences references = MakeReferences();
 	SWalkOptions options;
 	options.References = &references;
-	SKit cleared;
+	const HDataNode defaultsOnly[] = { defaultsLayer.GetRoot() };
+	SKit baseline;
+	ASSERT_TRUE(ReadEffective(types.Kit, defaultsOnly, &baseline, {}, &report)) << Messages(report).CStr();
+	ASSERT_EQ(baseline.Icon.Id, TargetId());
+	SKit cleared = baseline;
 	cleared.Charge.reset();
 	cleared.Icon.Id = {};
 	CDataTree full;
@@ -1088,13 +1110,12 @@ TEST(TreeWalkersTest, ANullEmptiesAnOptionalOrAReferenceAndIsATombstoneEverywher
 	ASSERT_TRUE(ReadTyped(types.Kit, full.GetRoot(), &back, options, &report)) << Messages(report).CStr();
 	EXPECT_FALSE(back.Charge.has_value());
 	EXPECT_FALSE(back.Icon.Id.IsValid());
-	const SKit baseline;
 	CDataTree overrides;
 	ASSERT_TRUE(WriteTree(types.Kit, &cleared, &baseline, overrides, {}, &report)) << Messages(report).CStr();
 	EXPECT_EQ(overrides.GetRoot().GetCount(), 2u);
 	EXPECT_TRUE(overrides.Find("Charge").IsNull());
 	EXPECT_TRUE(overrides.Find("Icon").IsNull());
-	const HDataNode overrideLayers[] = { overrides.GetRoot() };
+	const HDataNode overrideLayers[] = { defaultsLayer.GetRoot(), overrides.GetRoot() };
 	SKit reread;
 	ASSERT_TRUE(ReadEffective(types.Kit, overrideLayers, &reread, {}, &report)) << Messages(report).CStr();
 	EXPECT_FALSE(reread.Charge.has_value());

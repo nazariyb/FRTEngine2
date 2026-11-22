@@ -551,6 +551,11 @@ private:
 	void DeriveClosure (TypeId Id);
 	void DeriveTagsAndReferences (TypeId Id);
 	void DeriveDefaults (TypeId Id);
+	// Decision 7 (M6): whether the value of Type at Value holds a non-null reference at any depth, Path then naming the
+	// first one's field path in the walkers' spelling ("Icon", "Gear.Hard", "Icons.Fire", a keyed array element by its key,
+	// "Shots.Single.Icon", a plain one by its index). KeyField: the meta::Keyed key of the field Value is held in.
+	[[nodiscard]] bool FindHeldReference (TypeId Type, const void* Value, FStringView KeyField, std::vector<FString>& Path,
+		uint32 Depth) const;
 
 	// The first refused or unresolved type a field's value reaches (through containers), or InvalidTypeId.
 	[[nodiscard]] TypeId FindBrokenType (TypeId Id, uint32 Depth) const noexcept;
@@ -1597,6 +1602,104 @@ void DestroyFilled (const STypeInfo& Info, void* Instance) noexcept
 	::operator delete(Instance, std::align_val_t { Info.Alignment == 0u ? 1u : Info.Alignment });
 }
 
+bool CFinalizer::FindHeldReference (TypeId Type, const void* Value, FStringView KeyField, std::vector<FString>& Path,
+	uint32 Depth) const
+{
+	if (Type >= S.TypeCount || Value == nullptr || Depth > MaxWalkDepth)
+	{
+		return false;
+	}
+	const STypeInfo& info = Info(Type);
+	const SContainerOps* ops = info.bBound && info.Desc != nullptr ? info.Desc->Container : nullptr;
+	switch (info.Kind)
+	{
+	case EKind::AssetRef: case EKind::SoftAssetRef: case EKind::RowRef: case EKind::SoftRowRef:
+	{
+		// Null is all zero bytes (an asset reference's id, a row reference's table and row ids).
+		const uint8* bytes = static_cast<const uint8*>(Value);
+		return std::any_of(bytes, bytes + info.Size, [] (uint8 Byte) { return Byte != 0u; });
+	}
+	case EKind::Struct:
+	{
+		if (info.Base != InvalidTypeId && FindHeldReference(info.Base, Value, {}, Path, Depth + 1u))
+		{
+			return true;
+		}
+		for (const SFieldInfo& field : info.Fields)
+		{
+			if (HasAnyFlags(field.Flags, EFieldFlags::Transient) || field.Type == InvalidTypeId)
+			{
+				continue;
+			}
+			Path.emplace_back(field.Name);
+			if (FindHeldReference(field.Type, static_cast<const uint8*>(Value) + field.Offset, field.KeyField, Path, Depth + 1u))
+			{
+				return true;
+			}
+			Path.pop_back();
+		}
+		return false;
+	}
+	case EKind::Optional:
+		return ops != nullptr && ops->GetCount(Value) != 0u
+			&& FindHeldReference(info.Element, ops->GetElement(Value, 0u), KeyField, Path, Depth + 1u);
+	case EKind::Array:
+	{
+		if (ops == nullptr)
+		{
+			return false;
+		}
+		const SFieldInfo* key = KeyField.IsEmpty() ? nullptr : FindSerializedField(Registry, info.Element, KeyField);
+		const uint32 count = ops->GetCount(Value);
+		for (uint32 i = 0u; i < count; ++i)
+		{
+			const void* element = ops->GetElement(Value, i);
+			Path.push_back(key != nullptr && Info(key->Type).Kind == EKind::String
+				? *reinterpret_cast<const FString*>(static_cast<const uint8*>(element) + key->Offset) : FString::Format("{}", i));
+			if (FindHeldReference(info.Element, element, {}, Path, Depth + 1u))
+			{
+				return true;
+			}
+			Path.pop_back();
+		}
+		return false;
+	}
+	case EKind::StringMap:
+	{
+		if (ops == nullptr || ops->ForEach == nullptr)
+		{
+			return false;
+		}
+		struct SVisit
+		{
+			const CFinalizer* Finalizer;
+			TypeId Element;
+			std::vector<FString>* Path;
+			uint32 Depth;
+			bool bFound = false;
+		};
+		SVisit visit { this, info.Element, &Path, Depth };
+		ops->ForEach(Value, &visit, [] (void* User, FStringView Key, const void* Element)
+		{
+			SVisit& state = *static_cast<SVisit*>(User);
+			if (state.bFound)
+			{
+				return;
+			}
+			state.Path->emplace_back(Key);
+			state.bFound = state.Finalizer->FindHeldReference(state.Element, Element, {}, *state.Path, state.Depth + 1u);
+			if (!state.bFound)
+			{
+				state.Path->pop_back();
+			}
+		});
+		return visit.bFound;
+	}
+	default:
+		return false;
+	}
+}
+
 void CFinalizer::DeriveDefaults (TypeId Id)
 {
 	STypeInfo& info = Info(Id);
@@ -1610,6 +1713,27 @@ void CFinalizer::DeriveDefaults (TypeId Id)
 	void* instance = ConstructFilled(info, 0x00u);
 	if (instance == nullptr)
 	{
+		return;
+	}
+
+	// Decision 7 (M6, §6.4): no reference in a C++ default. References live in documents and tables' Defaults:, which give
+	// edges, REF003, DATA005, Unique values and cook dependencies; a default-held id would give none of them.
+	if (std::vector<FString> path; FindHeldReference(Id, instance, {}, path, 0u))
+	{
+		FString joined;
+		for (const FString& segment : path)
+		{
+			if (!joined.IsEmpty())
+			{
+				joined += '.';
+			}
+			joined += segment;
+		}
+		DestroyFilled(info, instance);
+		S.Fail("type '{}': field '{}': its C++ default holds a non-null reference; a reference field's C++ default must be "
+			"null (M6 decision 7): set the reference in the documents, or in the table's Defaults:, and name assets in code "
+			"with FRT_ASSET", info.Name, joined);
+		Refuse(Id);
 		return;
 	}
 
@@ -1641,7 +1765,8 @@ void CFinalizer::DeriveDefaults (TypeId Id)
 		}
 	}
 #endif
-	// The references the defaults hold, after the image, which numbers them in first-seen order.
+	// The references the defaults hold, after the image, which numbers them in first-seen order (none since M6 decision 7:
+	// the count stays, so the image's format and DefaultsHash do not move).
 	cooked::WriteCount(image, static_cast<uint32>(referencesSeen.Ids.size()));
 	for (const uint64 target : referencesSeen.Ids)
 	{
