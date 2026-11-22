@@ -1,0 +1,606 @@
+#pragma once
+
+#include <algorithm>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <set>
+#include <system_error>
+#include <vector>
+
+#include "Assets/Runtime/FakeIoBackend.h"
+#include "Assets/Runtime/TestAssetTypes.h"
+
+#include "Assets/AssetId.h"
+#include "Assets/Catalog/Catalog.h"
+#include "Assets/DerivedDataCache.h"
+#include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Io/IoTypes.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/BuildProvider.h"
+#include "Assets/Runtime/SlotApi.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Runtime/StreamableManager.h"
+#include "Containers/String.h"
+#include "Hash/Compression.h"
+#include "Hash/StableHash.h"
+#include "Jobs/WorkerPool.h"
+#include "Platform/FileSystem.h"
+#include "Platform/Process.h"
+#include "Platform/Timestamp.h"
+
+
+/**
+ * The streamable manager's test world (M6 brief, G6; the only fake catalog):
+ *
+ * - CFakeCatalog: an ICatalog over records the test adds (id, asset type, reflected type, path, row type, hard edges),
+ *   aliases, rows, primary names, a settable initial-scan state, ids it reports changed, a hook run in every Tick (a
+ *   registry committing during a wait) and a settable next deadline.
+ * - CFakeBuildProvider: an IBuildProvider whose answer per id the test scripts - Ready (the default for an id it was never
+ *   told about), Building for a number of ticks (or until Finish), Failed - with the calls it received recorded; a build
+ *   that finishes, a rebuild after ReportReadFailure and a Retry run the test's OnBuilt first (to publish the chunks).
+ * - CStreamableTestAccess: the fixture class CStreamableManager::CEngineAccess befriends (Pump, SetDeterministic,
+ *   UnloadAll ...).
+ * - CStreamableTestWorld: a manager over all of these, with its own CAssetHeap, slot table, worker pool, CFakeIoBackend (or
+ *   one wrapping CBlockingIoBackend over real files), CDdcChunkSource under a non-ASCII temp directory and CIoDispatcher;
+ *   AddAsset publishes an asset's chunks (one file per asset) and describes it to the catalog. Its destructor releases,
+ *   unloads, drains and checks the fake's ViolationCount and the heap's counters in that order.
+ */
+namespace frt::test
+{
+// Deterministic test ids: the canonical id64 of GUID n (so "upstream <guid>" lines resolve through the catalog too).
+[[nodiscard]] inline assets::SGuid TestGuid (uint32 N) noexcept
+{
+	assets::SGuid guid;
+	guid.Bytes[0] = 0xA5u;
+	guid.Bytes[1] = 0x6Cu;
+	std::memcpy(guid.Bytes + 4u, &N, sizeof(N));
+	guid.Bytes[15] = 0x01u;
+	return guid;
+}
+
+[[nodiscard]] inline SAssetId64 TestId (uint32 N) noexcept
+{
+	return assets::MakeAssetId64(assets::SAssetId { TestGuid(N), 0u });
+}
+
+class CFakeCatalog final : public assets::ICatalog
+{
+public:
+	struct SRecord
+	{
+		assets::SCatalogEntry Entry;
+		FString Path;
+		std::vector<std::pair<SAssetId64, bool>> HardDeps;
+	};
+
+	void Add (SAssetId64 Id, assets::EAssetTypeIndex AssetType, reflect::TypeId Type = reflect::InvalidTypeId, FStringView Path = {},
+		reflect::TypeId RowType = reflect::InvalidTypeId)
+	{
+		SRecord& record = Records[Id.Value];
+		record.Entry.AssetType = AssetType;
+		record.Entry.Type = Type;
+		record.Entry.Index = static_cast<uint32>(Records.size() - 1u);
+		record.Entry.RowType = RowType;
+		record.Path = Path;
+	}
+
+	void AddHardDependency (SAssetId64 Owner, SAssetId64 Target, bool bRow = false)
+	{
+		Records[Owner.Value].HardDeps.emplace_back(Target, bRow);
+	}
+
+	void Remove (SAssetId64 Id) { Records.erase(Id.Value); }
+	void AddAlias (SAssetId64 Alias, SAssetId64 Canonical) { Aliases[Alias.Value] = Canonical.Value; }
+	void AddRow (SAssetId64 Table, FStringView Key, SAssetId64 Row) { Rows[{ Table.Value, FString(Key) }] = Row.Value; }
+	void AddPrimary (FStringView Alias, FStringView Name, SAssetId64 Id) { Primaries[{ FString(Alias), FString(Name) }] = Id.Value; }
+	void SetInitialScanComplete (bool bComplete) { bScanComplete = bComplete; }
+	void MarkChanged (SAssetId64 Id) { Changed.push_back(Id); }
+
+	// Runs at the start of every Tick, with its scope (a registry committing a delta inside a wait or a frame).
+	std::function<void (assets::EPumpScope)> OnTick;
+	// What GetNextDeadline answers (platform-clock seconds; negative: none).
+	double NextDeadline = -1.0;
+	uint32 FrameTicks = 0u;
+	uint32 WaitTicks = 0u;
+
+	[[nodiscard]] bool Contains (SAssetId64 Id) const { return Records.contains(Id.Value); }
+
+	// ---- ICatalog ----
+	[[nodiscard]] SAssetId64 ResolveAlias (SAssetId64 Id) const override
+	{
+		if (Records.contains(Id.Value))
+		{
+			return Id;
+		}
+		const auto it = Aliases.find(Id.Value);
+		return it != Aliases.end() && Records.contains(it->second) ? SAssetId64 { it->second } : SAssetId64 {};
+	}
+
+	[[nodiscard]] std::optional<assets::SCatalogEntry> Find (SAssetId64 Id) const override
+	{
+		const auto it = Records.find(Id.Value);
+		return it != Records.end() ? std::optional<assets::SCatalogEntry>(it->second.Entry) : std::nullopt;
+	}
+
+	void ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (SAssetId64 Target, bool bRow)> Visit) const override
+	{
+		const auto it = Records.find(Id.Value);
+		if (it == Records.end())
+		{
+			return;
+		}
+		for (const auto& [target, bRow] : it->second.HardDeps)
+		{
+			Visit(target, bRow);
+		}
+	}
+
+	[[nodiscard]] std::optional<SAssetId64> ResolvePath (FStringView MountPath) const override
+	{
+		for (const auto& [id, record] : Records)
+		{
+			if (record.Path == MountPath)
+			{
+				return SAssetId64 { id };
+			}
+		}
+		return std::nullopt;
+	}
+
+	[[nodiscard]] std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const override
+	{
+		const auto it = Primaries.find({ FString(Alias), FString(Name) });
+		return it != Primaries.end() ? std::optional<SAssetId64>(SAssetId64 { it->second }) : std::nullopt;
+	}
+
+	[[nodiscard]] std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const override
+	{
+		const auto it = Rows.find({ Table.Value, FString(RowKey) });
+		return it != Rows.end() ? std::optional<SAssetId64>(SAssetId64 { it->second }) : std::nullopt;
+	}
+
+	void GetDebugName (SAssetId64 Id, FString& Out) const override
+	{
+		const auto it = Records.find(Id.Value);
+		Out += it != Records.end() && !it->second.Path.IsEmpty() ? it->second.Path : FString::Format("{:016x}", Id.Value);
+	}
+
+	[[nodiscard]] bool IsInitialScanComplete () const override { return bScanComplete; }
+
+	void Tick (assets::EPumpScope Scope) override
+	{
+		(Scope == assets::EPumpScope::Wait ? WaitTicks : FrameTicks) += 1u;
+		if (OnTick)
+		{
+			OnTick(Scope);
+		}
+	}
+
+	[[nodiscard]] double GetNextDeadline () const override { return NextDeadline; }
+
+	void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) override
+	{
+		std::vector<SAssetId64> changed;
+		changed.swap(Changed);
+		for (const SAssetId64 id : changed)
+		{
+			Visit(id);
+		}
+	}
+
+private:
+	std::map<uint64, SRecord> Records;
+	std::map<uint64, uint64> Aliases;
+	std::map<std::pair<uint64, FString>, uint64> Rows;
+	std::map<std::pair<FString, FString>, uint64> Primaries;
+	std::vector<SAssetId64> Changed;
+	bool bScanComplete = true;
+};
+
+class CFakeBuildProvider final : public assets::IBuildProvider
+{
+public:
+	static constexpr uint32 Held = ~0u;   // Building until Finish
+
+	// Publishes an id's chunks when a build of it finishes (a first build, a rebuild after a read failure, a Retry).
+	std::function<void (SAssetId64)> OnBuilt;
+	uint32 RebuildTicks = 1u;
+
+	void SetReady (SAssetId64 Id) { Assets[Id.Value] = SAsset {}; }
+	void SetBuilding (SAssetId64 Id, uint32 Ticks) { Assets[Id.Value] = SAsset { EState::Building, Ticks, {} }; }
+	void SetFailed (SAssetId64 Id, FStringView Why) { Assets[Id.Value] = SAsset { EState::Failed, 0u, FString(Why) }; }
+	// A held build finishes now (OnBuilt runs) and Ensure answers Ready.
+	void Finish (SAssetId64 Id)
+	{
+		Assets[Id.Value] = SAsset {};
+		if (OnBuilt)
+		{
+			OnBuilt(Id);
+		}
+	}
+	void MarkChanged (SAssetId64 Id) { Changed.push_back(Id); }
+
+	uint32 Ensures = 0u;
+	uint32 ReadFailures = 0u;
+	uint32 Retries = 0u;
+	uint32 Builds = 0u;   // builds that finished
+	std::vector<std::pair<SAssetId64, assets::ELoadPriority>> Escalations;
+	std::vector<assets::ELoadPriority> EnsurePriorities;
+
+	// ---- IBuildProvider ----
+	[[nodiscard]] assets::EEnsureResult Ensure (SAssetId64 Id, assets::ELoadPriority Priority) override
+	{
+		++Ensures;
+		EnsurePriorities.push_back(Priority);
+		const auto it = Assets.find(Id.Value);
+		if (it == Assets.end())
+		{
+			return assets::EEnsureResult::Ready;
+		}
+		switch (it->second.State)
+		{
+			case EState::Building: return assets::EEnsureResult::Building;
+			case EState::Failed: return assets::EEnsureResult::Failed;
+			default: return assets::EEnsureResult::Ready;
+		}
+	}
+
+	void Escalate (SAssetId64 Id, assets::ELoadPriority Priority) override { Escalations.emplace_back(Id, Priority); }
+
+	void Retry (SAssetId64 Id) override
+	{
+		++Retries;
+		const auto it = Assets.find(Id.Value);
+		if (it != Assets.end() && it->second.State == EState::Failed)
+		{
+			it->second = SAsset { EState::Building, 1u, {} };
+		}
+	}
+
+	void Tick (assets::EPumpScope /*Scope*/) override
+	{
+		std::vector<uint64> finished;
+		for (auto& [id, asset] : Assets)
+		{
+			if (asset.State == EState::Building && asset.TicksLeft != Held && --asset.TicksLeft == 0u)
+			{
+				finished.push_back(id);
+			}
+		}
+		for (const uint64 id : finished)
+		{
+			Assets[id] = SAsset {};
+			++Builds;
+			if (OnBuilt)
+			{
+				OnBuilt(SAssetId64 { id });
+			}
+		}
+	}
+
+	void RunTransient (SAssetId64 /*Id*/, const reflect::CDataTree& /*Tree*/, uint64 /*Revision*/) override {}
+
+	[[nodiscard]] assets::EEnsureResult ReportReadFailure (SAssetId64 Id) override
+	{
+		++ReadFailures;
+		Assets[Id.Value] = SAsset { EState::Building, RebuildTicks, {} };
+		return assets::EEnsureResult::Building;
+	}
+
+	bool GetFailure (SAssetId64 Id, FString& Out) const override
+	{
+		const auto it = Assets.find(Id.Value);
+		if (it == Assets.end() || it->second.State != EState::Failed)
+		{
+			return false;
+		}
+		Out += it->second.Failure;
+		return true;
+	}
+
+	// Now while a counted build runs (a wait polls the ticks along), none otherwise.
+	[[nodiscard]] double GetNextDeadline () const override
+	{
+		const bool bCounting = std::any_of(Assets.begin(), Assets.end(), [] (const auto& Entry)
+		{
+			return Entry.second.State == EState::Building && Entry.second.TicksLeft != Held;
+		});
+		return bCounting ? platform::TimestampToSeconds(platform::ReadTimestamp()) : -1.0;
+	}
+
+	[[nodiscard]] bool IsIdle () const override
+	{
+		return std::none_of(Assets.begin(), Assets.end(), [] (const auto& Entry) { return Entry.second.State == EState::Building; });
+	}
+
+	void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) override
+	{
+		std::vector<SAssetId64> changed;
+		changed.swap(Changed);
+		for (const SAssetId64 id : changed)
+		{
+			Visit(id);
+		}
+	}
+
+private:
+	enum class EState : uint8
+	{
+		Ready,
+		Building,
+		Failed,
+	};
+
+	struct SAsset
+	{
+		EState State = EState::Ready;
+		uint32 TicksLeft = 0u;
+		FString Failure;
+	};
+
+	std::map<uint64, SAsset> Assets;
+	std::vector<SAssetId64> Changed;
+};
+
+// The fixture CStreamableManager::CEngineAccess befriends.
+class CStreamableTestAccess
+{
+public:
+	[[nodiscard]] static assets::CStreamableManager::CEngineAccess Engine (assets::CStreamableManager& Manager)
+	{
+		return assets::CStreamableManager::CEngineAccess(Manager);
+	}
+};
+
+struct SStreamableWorldDesc
+{
+	uint64 Seed = 1u;
+	CFakeIoBackend::EMode Mode = CFakeIoBackend::EMode::Scheduled;
+	double MaxDelayMs = 0.0;
+	double LateFraction = 0.0;
+	double LateDelayMs = 0.0;
+	bool bProvider = false;                  // a CFakeBuildProvider (dev: unknown ids are LOAD001, read failures are misses)
+	uint32 Threads = 2u;
+	platform::IIoBackend* Inner = nullptr;   // the fake wraps it (CBlockingIoBackend): the chunks are written to real files
+	bool bSharedFile = false;                // every asset's chunks in one file (one open: a request's groups go out as one batch)
+	FStringView Name = "Streamable";         // part of the temp directory's name
+};
+
+class CStreamableTestWorld
+{
+public:
+	explicit CStreamableTestWorld (const SStreamableWorldDesc& Desc = {})
+		: Fake(MakeFakeDesc(Desc))
+		, Pool(jobs::SWorkerPoolDesc { .ThreadCount = Desc.Threads, .Name = "FRT StreamTest" })
+		, Root(MakeRoot(Desc.Name))
+		, Source(Root)
+		, Dispatcher(Fake, Source, Pool, &Heap)
+	{
+		bWritesFiles = Desc.Inner != nullptr;
+		bSharedFile = Desc.bSharedFile;
+		if (Desc.Inner != nullptr)
+		{
+			Fake.SetInner(Desc.Inner);
+		}
+		Table.StartUp();
+		if (Desc.bProvider)
+		{
+			Provider.OnBuilt = [this] (SAssetId64 Id) { Republish(Id); };
+		}
+		assets::SStreamableDesc desc;
+		desc.Catalog = &Catalog;
+		desc.Dispatcher = &Dispatcher;
+		desc.BuildProvider = Desc.bProvider ? &Provider : nullptr;
+		desc.AssetTypes = &Types.Registry;
+		desc.WorkerPool = &Pool;
+		desc.Heap = &Heap;
+		Manager = std::make_unique<assets::CStreamableManager>(desc);
+	}
+
+	~CStreamableTestWorld ()
+	{
+		ShutDown();
+		std::error_code ec;
+		std::filesystem::remove_all(Root, ec);
+	}
+
+	CStreamableTestWorld (const CStreamableTestWorld&) = delete;
+	CStreamableTestWorld& operator= (const CStreamableTestWorld&) = delete;
+
+	// Releases what the test still holds, unloads every slot, drains the dispatcher and the pool, destroys the manager and
+	// shuts the slot table down; afterwards ViolationCount and the heap's counters can be checked. Idempotent.
+	void ShutDown ()
+	{
+		if (!Manager)
+		{
+			return;
+		}
+		Handles.clear();
+		Engine().UnloadAll();
+		Dispatcher.DrainForBarrier();
+		(void)Dispatcher.DrainCompletions([] (assets::SIoGroupResult&) {});
+		Pool.CancelAllAndDrain();
+		Manager.reset();
+		(void)Dispatcher.DrainCompletions([] (assets::SIoGroupResult&) {});
+		LeakedSlots = Table.ShutDown();
+		for (const SAssetId64 id : Published)
+		{
+			Source.Forget(id);
+		}
+	}
+
+	[[nodiscard]] assets::CStreamableManager& Get () { return *Manager; }
+	[[nodiscard]] assets::CStreamableManager::CEngineAccess Engine () { return CStreamableTestAccess::Engine(*Manager); }
+
+	// One frame: CEngineAccess::Pump with the next frame number.
+	void Pump (double FinalizeBudgetMs = 1000.0)
+	{
+		++Frame;
+		Engine().Pump(assets::SPumpParams { Frame, FinalizeBudgetMs });
+	}
+
+	// Publishes an asset's chunks (chunk 0 the Header) as one file served by the fake (or written to disk when the fake
+	// wraps a real backend), and adds it to the catalog. Zstd stores each chunk as one zstd frame.
+	void AddAsset (SAssetId64 Id, assets::EAssetTypeIndex AssetType, std::vector<FString> Chunks, assets::EChunkCodec Codec = assets::EChunkCodec::None,
+		reflect::TypeId Type = reflect::InvalidTypeId)
+	{
+		SAssetFiles& files = Assets[Id.Value];
+		files.Chunks = std::move(Chunks);
+		files.Codec = Codec;
+		Catalog.Add(Id, AssetType, Type, FString::Format("/Project/Test/{:016x}", Id.Value));
+		Republish(Id);
+	}
+
+	// Writes the asset's file and publishes its locations again (what a finished build does). With bSharedFile the chunks
+	// are appended to the one shared file (an asset published once).
+	void Republish (SAssetId64 Id)
+	{
+		const auto it = Assets.find(Id.Value);
+		if (it == Assets.end())
+		{
+			return;
+		}
+		const SAssetFiles& asset = it->second;
+		const FString file = bSharedFile ? FString("c/shared.chunk") : FString::Format("c/{:016x}-{}.chunk", Id.Value, asset.Version);
+		std::vector<uint8> own;
+		std::vector<uint8>& bytes = bSharedFile ? SharedBytes : own;
+		std::vector<assets::SDdcValueLocation> locations;
+		for (const FString& chunk : asset.Chunks)
+		{
+			const std::span<const uint8> raw(reinterpret_cast<const uint8*>(chunk.GetData()), chunk.Len());
+			std::vector<uint8> stored(raw.begin(), raw.end());
+			if (asset.Codec == assets::EChunkCodec::Zstd)
+			{
+				stored = compression::CompressZstd(raw);
+			}
+			bytes.resize((bytes.size() + 15u) & ~size_t(15u), 0xA5u);
+			assets::SDdcValueLocation& location = locations.emplace_back();
+			location.File = file;
+			location.Offset = bytes.size();
+			location.StoredSize = static_cast<uint32>(stored.size());
+			location.RawSize = static_cast<uint32>(raw.size());
+			location.Codec = asset.Codec;
+			location.RawHash = hash::HashContent(raw);
+			bytes.insert(bytes.end(), stored.begin(), stored.end());
+		}
+		(void)Source.Publish(Id, locations);
+		Published.insert(Id);
+		const FString path = PathOf(file);
+		if (bWritesFiles && bSharedFile)
+		{
+			bSharedDirty = true;   // written once, by WriteSharedFile, before the first request reads it
+		}
+		else if (bWritesFiles)
+		{
+			std::error_code ec;
+			std::filesystem::create_directories(path.ToPath().parent_path(), ec);
+			(void)platform::WriteFileBytes(path.ToPath(), bytes);
+		}
+		else
+		{
+			Fake.AddFile(path, bytes);
+		}
+	}
+
+	// bSharedFile over real files: writes the shared file once every asset was added.
+	void WriteSharedFile ()
+	{
+		if (!bSharedDirty)
+		{
+			return;
+		}
+		bSharedDirty = false;
+		const FString path = PathOf("c/shared.chunk");
+		std::error_code ec;
+		std::filesystem::create_directories(path.ToPath().parent_path(), ec);
+		(void)platform::WriteFileBytes(path.ToPath(), SharedBytes);
+	}
+
+	// Changes an asset's chunks: the next publication (a build finishing, Republish) serves them.
+	void SetChunks (SAssetId64 Id, std::vector<FString> Chunks)
+	{
+		SAssetFiles& asset = Assets[Id.Value];
+		asset.Chunks = std::move(Chunks);
+		++asset.Version;
+	}
+
+	// The absolute path the dispatcher's open task asks the backend for (CDdcChunkSource's).
+	[[nodiscard]] FString PathOf (FStringView File) const
+	{
+		const std::optional<uint32> index = Source.FindFileIndex(File);
+		FString path;
+		if (index.has_value())
+		{
+			(void)Source.OpenFile(*index, path);
+		}
+		return path;
+	}
+	[[nodiscard]] FString FileOf (SAssetId64 Id) const
+	{
+		const auto it = Assets.find(Id.Value);
+		return PathOf(FString::Format("c/{:016x}-{}.chunk", Id.Value, it != Assets.end() ? it->second.Version : 0u));
+	}
+
+	// The payload text of a slot (every test payload is an STestBlob).
+	[[nodiscard]] FString TextOf (assets::HAsset Slot) const
+	{
+		const auto* payload = static_cast<const STestBlob*>(assets::detail::GetPayload(Slot));
+		return payload != nullptr ? payload->Text : FString("<null>");
+	}
+
+	[[nodiscard]] assets::EAssetState StateOf (assets::HAsset Slot) const { return Table.GetState(Slot); }
+	[[nodiscard]] uint32 CountOf (assets::HAsset Slot, assets::ESlotCount Count) const { return Table.GetCount(Slot, Count); }
+
+	// Declared first, destroyed last: every block goes back into it. The fake comes before any destination (liveness).
+	assets::CAssetHeap Heap;
+	CFakeIoBackend Fake;
+	assets::CSlotTable Table { 64u * 1024u };
+	jobs::CWorkerPool Pool;
+	std::filesystem::path Root;
+	assets::CDdcChunkSource Source;
+	assets::CIoDispatcher Dispatcher;
+	CFakeCatalog Catalog;
+	CFakeBuildProvider Provider;
+	STestAssetTypes Types;
+	std::unique_ptr<assets::CStreamableManager> Manager;
+	std::vector<assets::CStreamableHandle> Handles;   // released first at ShutDown
+	uint64 Frame = 0u;
+	uint32 LeakedSlots = 0u;
+
+private:
+	struct SAssetFiles
+	{
+		std::vector<FString> Chunks;
+		assets::EChunkCodec Codec = assets::EChunkCodec::None;
+		uint32 Version = 0u;
+	};
+
+	static CFakeIoBackend::SDesc MakeFakeDesc (const SStreamableWorldDesc& Desc)
+	{
+		CFakeIoBackend::SDesc fake;
+		fake.Seed = Desc.Seed;
+		fake.Mode = Desc.Mode;
+		fake.MaxDelayMs = Desc.MaxDelayMs;
+		fake.LateFraction = Desc.LateFraction;
+		fake.LateDelayMs = Desc.LateDelayMs;
+		fake.bReportCancelledAtOnce = Desc.Mode == CFakeIoBackend::EMode::ManualStep;
+		return fake;
+	}
+
+	static std::filesystem::path MakeRoot (FStringView Name)
+	{
+		static std::atomic<uint32> counter { 0u };
+		return std::filesystem::temp_directory_path()
+			/ FString::Format("FRT Потік 流 {} {} {}", Name, platform::GetCurrentProcessId(), counter.fetch_add(1u)).ToPath();
+	}
+
+	std::map<uint64, SAssetFiles> Assets;
+	std::set<SAssetId64> Published;
+	std::vector<uint8> SharedBytes;
+	bool bWritesFiles = false;
+	bool bSharedFile = false;
+	bool bSharedDirty = false;
+};
+}
