@@ -15,6 +15,8 @@
 
 #include <cstddef>
 #include <cstring>
+#include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
 #include <type_traits>
@@ -404,7 +406,20 @@ static_assert(sizeof(assets::ETargetFacet) == 1u && static_cast<uint32>(assets::
 	&& static_cast<uint32>(assets::ETargetFacet::Rhi) == 1u && static_cast<uint32>(assets::ETargetFacet::Platform) == 2u);
 static_assert(sizeof(assets::EAssetTypeIndex) == 2u && sizeof(assets::EImportStatus) == 1u && sizeof(assets::ERecordFlags) == 2u
 	&& sizeof(assets::EDepFlags) == 2u && sizeof(assets::ETagType) == 1u && sizeof(TypeId) == 2u);
-static_assert(sizeof(FStringView) == 16u && sizeof(std::filesystem::path) == 32u && sizeof(hash::SContentHash) == 20u);
+static_assert(sizeof(FStringView) == 16u && sizeof(hash::SContentHash) == 20u);
+
+// Standard containers are larger in Debug (_ITERATOR_DEBUG_LEVEL 2 adds a container proxy pointer), and a module is always
+// built in its host's configuration (a Debug game module with the Debug engine), so the pins of types that hold them are
+// written over these sizes: they pin member order and padding in every configuration, and the literal values in the
+// comments outside Debug.
+constexpr uint32 VectorBytes = sizeof(std::vector<uint8>);                // 24 (Debug: 32)
+constexpr uint32 PathBytes = sizeof(std::filesystem::path);                // 32 (Debug: 40)
+constexpr uint32 SharedPtrBytes = sizeof(std::shared_ptr<const CDataTree>); // 16
+static_assert(VectorBytes % 8u == 0u && PathBytes % 8u == 0u && SharedPtrBytes == 16u);
+static_assert(sizeof(std::vector<SDiagnostic>) == VectorBytes && sizeof(std::vector<std::pair<FString, FString>>) == VectorBytes);
+#if _ITERATOR_DEBUG_LEVEL == 0
+static_assert(VectorBytes == 24u && PathBytes == 32u);
+#endif
 
 static_assert(sizeof(assets::SGuid) == 16u && alignof(assets::SGuid) == 1u);
 static_assert(sizeof(assets::SAssetId) == 24u && alignof(assets::SAssetId) == 8u);
@@ -427,11 +442,12 @@ static_assert(sizeof(assets::SBuildAssetInfo) == 56u && alignof(assets::SBuildAs
 static_assert(offsetof(assets::SBuildAssetInfo, Id) == 0u && offsetof(assets::SBuildAssetInfo, Id64) == 24u);
 static_assert(offsetof(assets::SBuildAssetInfo, MountPath) == 32u && offsetof(assets::SBuildAssetInfo, AssetType) == 48u);
 static_assert(offsetof(assets::SBuildAssetInfo, Type) == 50u && offsetof(assets::SBuildAssetInfo, RowType) == 52u);
-static_assert(sizeof(assets::SBuildOutputValue) == 56u && offsetof(assets::SBuildOutputValue, Name) == 0u);
-static_assert(offsetof(assets::SBuildOutputValue, Bytes) == 24u && offsetof(assets::SBuildOutputValue, Destination) == 48u
-	&& offsetof(assets::SBuildOutputValue, bOptional) == 49u);
-static_assert(sizeof(assets::SBuildOutputs) == 48u && offsetof(assets::SBuildOutputs, Values) == 0u
-	&& offsetof(assets::SBuildOutputs, Tags) == 24u);
+// SBuildOutputValue: 56 bytes, Destination at 48; SBuildOutputs: 48 bytes, Tags at 24.
+static_assert(sizeof(assets::SBuildOutputValue) == 32u + VectorBytes && offsetof(assets::SBuildOutputValue, Name) == 0u);
+static_assert(offsetof(assets::SBuildOutputValue, Bytes) == 24u && offsetof(assets::SBuildOutputValue, Destination) == 24u + VectorBytes
+	&& offsetof(assets::SBuildOutputValue, bOptional) == 25u + VectorBytes);
+static_assert(sizeof(assets::SBuildOutputs) == 2u * VectorBytes && offsetof(assets::SBuildOutputs, Values) == 0u
+	&& offsetof(assets::SBuildOutputs, Tags) == VectorBytes);
 static_assert(std::is_same_v<decltype(assets::SBuildOutputs::Values), std::vector<assets::SBuildOutputValue>>);
 static_assert(std::is_same_v<decltype(assets::SBuildOutputs::Tags), std::vector<std::pair<FString, FString>>>);
 static_assert(sizeof(assets::SBuildRequest) == 24u && offsetof(assets::SBuildRequest, Builder) == 0u
@@ -440,7 +456,7 @@ static_assert(sizeof(assets::STargetView) == 32u && offsetof(assets::STargetView
 // CKeyWriter: a game builder's WriteKeySettings calls its members, all out of line but HasError and GetError, which read
 // its private Error member; KeyWriter.h is a source of every builder's key (BuilderVersions.inl), so instead of moving
 // them out of line the size is pinned here and Error's offset by GameModuleAbiTest.CKeyWriterKeepsItsErrorWhereInlineCodeReadsIt.
-static_assert(sizeof(assets::CKeyWriter) == 48u && alignof(assets::CKeyWriter) == 8u);
+static_assert(sizeof(assets::CKeyWriter) == VectorBytes + 24u && alignof(assets::CKeyWriter) == 8u);   // 48
 
 // Importers (Assets/Pipeline/Importers/AssetImporter.h, Assets/Pipeline/ImporterTable.h, Assets/Registry/RegistryDelta.h).
 static_assert(sizeof(assets::SImporterDesc) == 80u && alignof(assets::SImporterDesc) == 8u);
@@ -453,18 +469,26 @@ static_assert(offsetof(assets::SAnalyzeContext, TreeCache) == 16u && offsetof(as
 static_assert(offsetof(assets::SAnalyzeContext, Timings) == 32u);
 static_assert(std::is_same_v<decltype(assets::SAnalyzeContext::IsTypeIncluded), bool (*) (const void*, TypeId)>);
 static_assert(std::is_same_v<decltype(assets::SAnalyzeContext::Lookup), const SValidateLookup*>);
-static_assert(sizeof(assets::SAnalyzeInput) == 88u);
+// SAnalyzeInput: 88 bytes, SourceFile at 56, Context at 80.
+static_assert(sizeof(assets::SAnalyzeInput) == 56u + PathBytes);
 static_assert(offsetof(assets::SAnalyzeInput, FileMountPath) == 0u && offsetof(assets::SAnalyzeInput, Path) == 24u);
-static_assert(offsetof(assets::SAnalyzeInput, SourceFile) == 56u && offsetof(assets::SAnalyzeInput, Context) == 80u);
-static_assert(sizeof(assets::SAnalyzeResult) == 200u && alignof(assets::SAnalyzeResult) == 8u);
+static_assert(offsetof(assets::SAnalyzeInput, SourceFile) == 24u + PathBytes && offsetof(assets::SAnalyzeInput, Context) == 48u + PathBytes);
+// SAnalyzeResult: 200 bytes; SubEntries 56, Edges 80, Companions 104, Diagnostics 128, ContentHash 152 (21 bytes),
+// bSourceChanged 173, bThroughRedirect 174, bComputedTagsDeferred 175, DeferredTree 176, DeferredRowType 192.
+static_assert(sizeof(assets::SAnalyzeResult) == 64u + 5u * VectorBytes + SharedPtrBytes && alignof(assets::SAnalyzeResult) == 8u);
 static_assert(offsetof(assets::SAnalyzeResult, Type) == 0u && offsetof(assets::SAnalyzeResult, AssetType) == 2u);
 static_assert(offsetof(assets::SAnalyzeResult, Status) == 4u && offsetof(assets::SAnalyzeResult, Flags) == 6u);
 static_assert(offsetof(assets::SAnalyzeResult, PrimaryName) == 8u && offsetof(assets::SAnalyzeResult, Tags) == 32u);
-static_assert(offsetof(assets::SAnalyzeResult, SubEntries) == 56u && offsetof(assets::SAnalyzeResult, Edges) == 80u);
-static_assert(offsetof(assets::SAnalyzeResult, Companions) == 104u && offsetof(assets::SAnalyzeResult, Diagnostics) == 128u);
-static_assert(offsetof(assets::SAnalyzeResult, ContentHash) == 152u && offsetof(assets::SAnalyzeResult, bSourceChanged) == 173u);
-static_assert(offsetof(assets::SAnalyzeResult, bThroughRedirect) == 174u && offsetof(assets::SAnalyzeResult, bComputedTagsDeferred) == 175u);
-static_assert(offsetof(assets::SAnalyzeResult, DeferredTree) == 176u && offsetof(assets::SAnalyzeResult, DeferredRowType) == 192u);
+static_assert(offsetof(assets::SAnalyzeResult, SubEntries) == 32u + VectorBytes && offsetof(assets::SAnalyzeResult, Edges) == 32u + 2u * VectorBytes);
+static_assert(offsetof(assets::SAnalyzeResult, Companions) == 32u + 3u * VectorBytes
+	&& offsetof(assets::SAnalyzeResult, Diagnostics) == 32u + 4u * VectorBytes);
+static_assert(sizeof(std::optional<hash::SContentHash>) == 21u && alignof(std::optional<hash::SContentHash>) == 1u);
+static_assert(offsetof(assets::SAnalyzeResult, ContentHash) == 32u + 5u * VectorBytes
+	&& offsetof(assets::SAnalyzeResult, bSourceChanged) == 53u + 5u * VectorBytes);
+static_assert(offsetof(assets::SAnalyzeResult, bThroughRedirect) == 54u + 5u * VectorBytes
+	&& offsetof(assets::SAnalyzeResult, bComputedTagsDeferred) == 55u + 5u * VectorBytes);
+static_assert(offsetof(assets::SAnalyzeResult, DeferredTree) == 56u + 5u * VectorBytes
+	&& offsetof(assets::SAnalyzeResult, DeferredRowType) == 56u + 5u * VectorBytes + SharedPtrBytes);
 static_assert(std::is_same_v<decltype(assets::SAnalyzeResult::Tags), std::vector<assets::STagDecl>>
 	&& std::is_same_v<decltype(assets::SAnalyzeResult::SubEntries), std::vector<assets::SSubEntryDecl>>
 	&& std::is_same_v<decltype(assets::SAnalyzeResult::Edges), std::vector<assets::SEdgeDecl>>
@@ -475,17 +499,18 @@ static_assert(sizeof(assets::STagValue) == 40u && offsetof(assets::STagValue, Ty
 static_assert(sizeof(assets::STagDecl) == 64u && offsetof(assets::STagDecl, Key) == 0u && offsetof(assets::STagDecl, Value) == 24u);
 static_assert(sizeof(assets::SPendingType) == 48u && offsetof(assets::SPendingType, Name) == 0u
 	&& offsetof(assets::SPendingType, TagSchemaHash) == 24u && offsetof(assets::SPendingType, Keys) == 32u);
-static_assert(sizeof(assets::SSubEntryDecl) == 112u);
+// SSubEntryDecl: 112 bytes, Pending at 64.
+static_assert(sizeof(assets::SSubEntryDecl) == 88u + VectorBytes);
 static_assert(offsetof(assets::SSubEntryDecl, Label) == 0u && offsetof(assets::SSubEntryDecl, SubId) == 24u);
 static_assert(offsetof(assets::SSubEntryDecl, Type) == 32u && offsetof(assets::SSubEntryDecl, Flags) == 34u);
-static_assert(offsetof(assets::SSubEntryDecl, Tags) == 40u && offsetof(assets::SSubEntryDecl, Pending) == 64u);
+static_assert(offsetof(assets::SSubEntryDecl, Tags) == 40u && offsetof(assets::SSubEntryDecl, Pending) == 40u + VectorBytes);
 static_assert(sizeof(assets::SEdgeDecl) == 120u);
 static_assert(offsetof(assets::SEdgeDecl, FromSub) == 0u && offsetof(assets::SEdgeDecl, Target) == 8u);
 static_assert(offsetof(assets::SEdgeDecl, TargetPath) == 32u && offsetof(assets::SEdgeDecl, Flags) == 56u);
 static_assert(offsetof(assets::SEdgeDecl, FieldPath) == 64u && offsetof(assets::SEdgeDecl, ExpectedType) == 88u);
 static_assert(offsetof(assets::SEdgeDecl, TargetName) == 96u);
-static_assert(sizeof(assets::SResolvedSettings) == 40u && offsetof(assets::SResolvedSettings, Table) == 0u
-	&& offsetof(assets::SResolvedSettings, Values) == 8u && offsetof(assets::SResolvedSettings, AnalyzeHash) == 32u);
+static_assert(sizeof(assets::SResolvedSettings) == 16u + VectorBytes && offsetof(assets::SResolvedSettings, Table) == 0u   // 40
+	&& offsetof(assets::SResolvedSettings, Values) == 8u && offsetof(assets::SResolvedSettings, AnalyzeHash) == 8u + VectorBytes);
 static_assert(sizeof(assets::SProvenance) == 32u && offsetof(assets::SProvenance, File) == 0u
 	&& offsetof(assets::SProvenance, Line) == 24u && offsetof(assets::SProvenance, RuleIndex) == 28u);
 static_assert(sizeof(assets::SSettingValue) == 64u && offsetof(assets::SSettingValue, Field) == 0u
@@ -650,7 +675,8 @@ TEST(GameModuleAbiTest, CKeyWriterKeepsItsErrorWhereInlineCodeReadsIt)
 	writer.WriteStr("", "an empty name is a mistake");
 	ASSERT_TRUE(writer.HasError());
 	const ptrdiff_t offset = reinterpret_cast<const char*>(&writer.GetError()) - reinterpret_cast<const char*>(&writer);
-	EXPECT_EQ(offset, 24) << "CKeyWriter::Error moved: module ABI 9 compiled its inline accessors at offset 24";
+	EXPECT_EQ(offset, static_cast<ptrdiff_t>(VectorBytes)) << "CKeyWriter::Error moved: module ABI 9 compiled its inline "
+		"accessors right after its record stack (offset 24; Debug 32)";
 }
 
 TEST(GameModuleAbiTest, TheReferenceValueTypesAreNullUntilSet)
