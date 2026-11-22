@@ -22,6 +22,7 @@
 //   (decision 54), and the last good cook stays in place.
 // - a cook whose new output cannot be moved into place puts the last good one back from <Target>.old; when that fails
 //   too, the next cook moves the lone <Target>.old back first, whether it succeeds or not (a seam makes the moves fail).
+// - a located DDC value that no longer matches its raw hash is rebuilt once (ReportReadFailure) and cooked as before.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -819,4 +820,41 @@ TEST_F(CookTest, ACookThatCannotMoveIntoPlacePutsTheLastGoodOneBackAndTheNextCoo
 	EXPECT_TRUE(SameFiles(kept, output)) << "nothing changed, so the same bytes";
 	EXPECT_FALSE(std::filesystem::exists(old));
 	EXPECT_FALSE(std::filesystem::exists(temp));
+}
+
+TEST_F(CookTest, AValueWhoseDdcBytesNoLongerMatchIsRebuiltOnceAndCookedAsBefore)
+{
+	// Decision 36 under the cooker: a located value that fails its raw hash is a DDC miss; the service rebuilds it and the
+	// copy is tried once more.
+	WriteContent("Bin/Шум.bin", NoiseBytes(3000u, 51u));
+	StartRegistry();
+	CBuildService& service = MakeService({});
+	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+	const SCookResult good = Cook(service, output);
+	ASSERT_TRUE(good.bSucceeded) << DescribeProblems(good.Problems).CStr();
+	EXPECT_EQ(good.Retried, 0u);
+	const std::filesystem::path kept = Tree->Tree.Root / "Збережений";
+	std::error_code ec;
+	std::filesystem::copy(output, kept, std::filesystem::copy_options::recursive, ec);
+	ASSERT_FALSE(ec);
+
+	// One byte of the Data value flipped where the DDC stores it (inline in its record: 3000 bytes zstd cannot shrink).
+	const std::optional<std::vector<SDdcValueLocation>> locations = service.GetLocations(IdOf("/Project/Bin/Шум.bin"));
+	ASSERT_TRUE(locations.has_value());
+	ASSERT_EQ(locations->size(), 2u);
+	const SDdcValueLocation& data = (*locations)[1];
+	ASSERT_EQ(data.Codec, EChunkCodec::None);
+	const std::filesystem::path file = Ddc.GetRoot() / data.File.ToPath();
+	std::vector<uint8> bytes = ReadBytes(file);
+	ASSERT_LE(data.Offset + data.StoredSize, bytes.size());
+	bytes[static_cast<size_t>(data.Offset + data.StoredSize / 2u)] ^= 0xFFu;
+	FString error;
+	ASSERT_TRUE(platform::WriteFileBytes(file, bytes, false, &error)) << error.CStr();
+
+	const SCookResult retried = Cook(service, output);
+	ASSERT_TRUE(retried.bSucceeded) << DescribeProblems(retried.Problems).CStr();
+	EXPECT_EQ(retried.Retried, 1u);
+	EXPECT_EQ(retried.Builds.Misses, 1u) << "one ReportReadFailure";
+	EXPECT_EQ(retried.Builds.Builds, 1u) << "the Raw builder ran again for it";
+	EXPECT_TRUE(SameFiles(kept, output)) << "the rebuilt value is cooked byte for byte as before";
 }
