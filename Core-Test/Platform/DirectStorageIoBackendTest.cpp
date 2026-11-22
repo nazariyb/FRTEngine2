@@ -114,7 +114,8 @@ SIoRead MakeRead (HIoFile File, uint64 Offset, std::span<uint8> Destination, uin
 }
 
 // Records every report, in the order the sink heard them, with the thread that made it, as the dispatcher's sink would
-// post it; OnReport runs first, on the reporting thread.
+// post it; OnReport runs first, on the reporting thread. It notifies under its lock: a waiter whose count is reached may
+// return and destroy the sink as soon as it gets the lock, so the reporting thread touches nothing of it after the unlock.
 class CRecordingSink : public platform::IIoCompletionSink
 {
 public:
@@ -133,13 +134,11 @@ public:
 			OnReport(Batch.Value, status);
 		}
 		const FString threadName = platform::GetCurrentThreadName();
+		const std::lock_guard lock(Mutex);
+		++Calls;
+		for (const SIoGroupStatus& status : Groups)
 		{
-			const std::lock_guard lock(Mutex);
-			++Calls;
-			for (const SIoGroupStatus& status : Groups)
-			{
-				Reports.push_back(SReport { Batch.Value, status, std::this_thread::get_id(), threadName });
-			}
+			Reports.push_back(SReport { Batch.Value, status, std::this_thread::get_id(), threadName });
 		}
 		Changed.notify_all();
 	}
