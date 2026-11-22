@@ -1190,8 +1190,8 @@ struct CBuildService::SImpl
 	std::unique_ptr<CBuildScheduler> Scheduler;
 	CBuildStateLog StateLog;
 	CBuildJournal Journal;
-	bool bLogsOpen = false;                     // the owner's logs are open for appending
-	bool bQuiesced = false;
+	bool bLogsOpen = false;                     // the owner's logs are open for appending (until Quiesce closes them)
+	bool bQuiesced = false;                     // the gate: no step starts (Quiesce's first act); finished ones still commit
 	std::map<FString, SBuildStateEntry> Entries;   // by step text: the latest of each step, the log's and this run's
 	std::map<FString, std::optional<hash::SContentHash>> Crashed;   // by step text
 	std::map<SAssetId64, SAssetState> Assets;
@@ -1560,7 +1560,7 @@ struct CBuildService::SImpl
 	void AppendState (const SBuildStateEntry& Entry)
 	{
 		Entries[Entry.Step.ToString()] = Entry;
-		if (bLogsOpen && !bQuiesced)
+		if (bLogsOpen)   // also while Quiesce lets the running steps finish: it closes the logs after them
 		{
 			FString error;
 			if (StateLog.Append(Entry, &error))
@@ -2042,7 +2042,7 @@ void CBuildService::Retry (SAssetId64 Id)
 		state.StepText = plan.Run->Plan.StepText;
 		state.Step = plan.Run->Plan.Step;
 	}
-	if (Impl->Crashed.erase(state.StepText) > 0u && Impl->bLogsOpen && !Impl->bQuiesced)
+	if (Impl->Crashed.erase(state.StepText) > 0u && Impl->bLogsOpen)
 	{
 		FString error;
 		if (Impl->Journal.Retry(state.Step, &error))

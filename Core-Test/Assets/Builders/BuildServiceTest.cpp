@@ -14,14 +14,15 @@
 // - Test.Blob's key carries its module's CodeStamp: another stamp rebuilds it, the same stamp hits;
 // - a process killed inside a builder leaves the step Crashed in the next process, which builds it 0 times until Retry;
 //   a failed rebuild keeps the previous locations in service, and so does a new service over that state;
-// - after Quiesce, nothing is appended: a later ensure is refused, and a barrier and the destruction leave both logs
-//   byte-unchanged; the destruction waits for a step a worker still holds (its plan points at the service's journal);
+// - Quiesce lets a running step finish and commits it to BuildState before it closes the logs; after it nothing is
+//   appended: a later ensure is refused, and a barrier and the destruction leave both logs byte-unchanged; the destruction waits for a step a worker still holds (its plan points at the service's journal);
 // - --determinism-check and -Ddc:Verify=100 report the nondeterministic builder's BUILD002 and pass the counting builder;
 // - a DDC read failure deletes the record and rebuilds once;
 // - `assets build` builds a project's Raw file into the DDC and BuildState, and `assets status --json` lists a failed
 //   step's diagnostics (two AssetTool launches).
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -932,16 +933,26 @@ TEST_F(BuildServiceTest, AfterQuiesceNothingIsAppendedAndTheBarrierAndTheDestruc
 	const SAssetId64 c = IdOf("/Project/Data/C.counting");
 	ASSERT_EQ(service.EnsureNow(a), EEnsureResult::Ready);
 	ASSERT_EQ(service.EnsureNow(a, EBuildPriority::Visible, EBuildCheck::None), EEnsureResult::Ready);
-	// B's step is queued or running when the exit begins: cancelled, or finished and committed before the logs close.
-	(void)service.Ensure(b, EBuildPriority::Background);
+	// B's step is running when the exit begins (held 150 ms inside its builder): it finishes and commits before the logs
+	// close (decision 6).
+	ResetHeld();
+	service.SetReadSourceHookForTest(&HoldInsideTheBuilder);
+	EXPECT_EQ(service.Ensure(b, EBuildPriority::Background), EEnsureResult::Building);
+	ASSERT_TRUE(WaitUntilHeld());
 	service.Quiesce();
+	service.SetReadSourceHookForTest(nullptr);
 	EXPECT_TRUE(service.IsQuiesced());
 	EXPECT_TRUE(service.IsIdle());
+	EXPECT_EQ(GHeldLeft.load(std::memory_order_acquire), 1u);
 	const std::vector<uint8> log = ReadBytes(GetBuildStatePath(ProjectDir()));
 	const std::vector<uint8> journal = ReadBytes(GetBuildJournalPath(ProjectDir()));
 	const std::vector<SBuildStateEntry> entries = ReadEntries(ProjectDir());
-	EXPECT_GE(entries.size(), 1u);
-	EXPECT_LE(entries.size(), 2u);
+	ASSERT_EQ(entries.size(), 2u) << "B's entry, committed while Quiesce let its step finish";
+	EXPECT_TRUE(std::any_of(entries.begin(), entries.end(), [&] (const SBuildStateEntry& Entry)
+	{
+		return Entry.Status == EBuildStatus::Ok && service.FindStep(b) == std::optional<SBuildStepId>(Entry.Step);
+	}));
+	EXPECT_EQ(service.Ensure(b, EBuildPriority::Escalated), EEnsureResult::Ready) << "and published";
 
 	EXPECT_EQ(service.Ensure(c, EBuildPriority::Escalated), EEnsureResult::Failed) << "no new step after Quiesce";
 	EXPECT_TRUE(Failure(service, c).Contains("quiesced")) << Failure(service, c).CStr();
