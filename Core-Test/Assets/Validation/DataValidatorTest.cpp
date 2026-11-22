@@ -11,7 +11,8 @@
 // - RunValidation (`validate`) lists those results with their File (a row's: its table's file, the subject keeping the
 //   row), under the folder's `Validation:` severity, keeps two results on one subject and field apart, takes them in a
 //   run limited to paths when a path lies in the record's root and not with an empty list or a scope without the
-//   record's mount; without the game module the M5 info line stays and no error appears.
+//   record's mount; a result on an id the view does not hold is shown on the scope's /Project root (else its root)
+//   under the same root rule; without the game module the M5 info line stays and no error appears.
 // Each test registers its validators under an image of its own and releases it, so none stays in the process-wide
 // registry for a later test.
 #include <gtest/gtest.h>
@@ -592,6 +593,61 @@ TEST(DataValidatorTest, AData010OnATableRowKeepsTheRowAsItsSubjectAndNamesTheTab
 	EXPECT_EQ(found[0]->Message, "Test.Rows: a remark about the row");
 	EXPECT_EQ(found[0]->Severity, ESeverity::Warning) << "Data/Assets.yml: DATA010 is a warning in the table's folder";
 	EXPECT_EQ(rows.Runs, 1u);
+}
+
+TEST(DataValidatorTest, AData010OnAnIdTheRegistryDoesNotHoldIsShownOnTheProjectsRootAndAskedForByThatRootsPaths)
+{
+	const test::rules::CRulesTree tree("Невідомий ідентифікатор");
+	WriteRoots(tree);
+	const SScannedRegistry registry(tree);
+	ASSERT_TRUE(registry.bSettled);
+	const CTestValidator unheld("Test.Unheld", "DocTest.Weapon", [] (const SDataValidatorLookup&, SDataValidateContext& Context)
+	{
+		Context.Error(SAssetId64 { 0x0123456789abcdefull }, "a stale id");
+	});
+	const CScopedValidators scope { &unheld };
+	ASSERT_TRUE(scope.bRegistered);
+
+	const CMountTable& mounts = registry.Registry->GetMounts();
+	const SMount* project = mounts.Find("Project");
+	const SMount* engine = mounts.Find("Engine");
+	ASSERT_TRUE(project != nullptr && engine != nullptr);
+	SValidateOptions options;
+	options.Mounts = &mounts;
+	options.Rules = &registry.Registry->GetRules();
+	// The subjects of the DATA010s a run lists.
+	const auto listed = [&] (const SValidateOptions& Options)
+	{
+		std::vector<SDiagnostic> problems;
+		RunValidation(registry.View(), Options, problems);
+		std::vector<FString> subjects;
+		for (const SDiagnostic* problem : FindCode(problems, Data010))
+		{
+			EXPECT_EQ(problem->Message, "Test.Unheld: a stale id (reported on asset 0123456789abcdef, which the registry does not hold)");
+			EXPECT_EQ(problem->Severity, ESeverity::Error);
+			EXPECT_TRUE(problem->File.IsEmpty()) << "a root is no file: " << problem->File.CStr();
+			subjects.push_back(problem->Subject);
+		}
+		return subjects;
+	};
+	using FSubjects = std::vector<FString>;
+
+	EXPECT_EQ(listed(options), FSubjects { FString("/Project") }) << "every mount in scope (the problems panel's), /Engine first";
+	SValidateOptions projectOnly = options;
+	projectOnly.Scope = { project->Id };
+	EXPECT_EQ(listed(projectOnly), FSubjects { FString("/Project") }) << "a project's run";
+	SValidateOptions engineOnly = options;
+	engineOnly.Scope = { engine->Id };
+	EXPECT_EQ(listed(engineOnly), FSubjects { FString("/Engine") }) << "a scope without /Project: its root";
+
+	SValidateOptions limited = options;
+	limited.Paths = FSubjects { FString("/Project/Notes/Readme.txt") };
+	EXPECT_EQ(listed(limited), FSubjects { FString("/Project") }) << "a path of the project's root asks (no file need be there)";
+	limited.Paths = FSubjects { FString("/Engine/Fonts/None.ttf") };
+	EXPECT_TRUE(listed(limited).empty()) << "a path of the engine's root alone does not ask the project's";
+	limited.Paths = FSubjects {};
+	EXPECT_TRUE(listed(limited).empty()) << "a limited run that names nothing";
+	EXPECT_EQ(unheld.Runs, 5u) << "once per run, and not for a limited run that names nothing";
 }
 
 TEST(DataValidatorTest, WithoutTheGameModuleTheInfoLineStaysAndNoErrorAppears)

@@ -697,6 +697,23 @@ private:
 	}
 
 	/**
+	 * Where a result about an id the view does not hold is shown, having no record: the root of the scope's /Project
+	 * (the Asset problems panel's scope is every mount, /Engine first, and a game's validator is no engine matter), else
+	 * the scope's root.
+	 */
+	[[nodiscard]] FString GetUnheldResultRoot () const
+	{
+		for (const SMount& mount : Mounts.GetMounts())
+		{
+			if (mount.Kind == EMountKind::Project && mount.Id < InScopeMount.size() && InScopeMount[mount.Id] != 0u)
+			{
+				return mount.GetRootMountPath();
+			}
+		}
+		return GetScopeRoot();
+	}
+
+	/**
 	 * The file a record's mount path lies in: a row's ("<file>#<label>") is its table's, the part before a '#' that is a
 	 * file of the view (a label, like a file name, may hold a '#' of its own); any other path is its own.
 	 */
@@ -722,10 +739,11 @@ private:
 		{
 			return;   // a limited run that names nothing (a commit of code alone): no root asks
 		}
+		const FString unheldRoot = GetUnheldResultRoot();
 		(void)RunDataValidators(View, [&] (const SDiagnostic& Result)
 		{
-			// A report about an id the view does not hold names it in its message: shown on the scope's root, not lost.
-			const FString subject = Result.Subject.IsEmpty() ? GetScopeRoot() : Result.Subject;
+			// A report about an id the view does not hold names it in its message: shown on a root, not lost.
+			const FString subject = Result.Subject.IsEmpty() ? unheldRoot : Result.Subject;
 			if (IsCrossAssetInScope(subject))
 			{
 				SDiagnostic& problem = Add(Result.Severity, Result.Code, subject, Result.Message, Result.FieldPath);

@@ -46,8 +46,10 @@
  *	           M6 decision 30), each result with the severity its validator gave and a message that starts with the
  *	           validator's name. A result is about a set of records, reported on one: a whole run takes it when that
  *	           record's mount is in scope, a run limited to paths when one of them lies in that record's repository root
- *	           (MIG001's rule), none with an empty list. Validators read the registry only, so bQuick runs them too; without
- *	           the game module none of its validators is registered, so only Core's run.
+ *	           (MIG001's rule), none with an empty list. A row's result names its table's file as File. A result about an
+ *	           id the view does not hold (no record, so no root of its own) is shown on the root of the scope's /Project,
+ *	           else on the scope's root, under the same rule. Validators read the registry only, so bQuick runs them
+ *	           too; without the game module none of its validators is registered, so only Core's run.
  *
  * Without the game module's types (SValidateOptions::MissingGameModule, a project run whose module is not built or did
  * not load), a document or CSV table whose type is not registered waits for that module (Schemaless | StaleTags): its
