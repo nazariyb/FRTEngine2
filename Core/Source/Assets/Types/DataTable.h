@@ -93,6 +93,7 @@ private:
 	bool bInPlace = false;     // the rows point into the Header chunk: nothing to destroy
 	const uint8* Rows = nullptr;
 	std::span<const uint8> Payload;   // the table payload inside HeaderBlock
+	uint32 RowsOffset = 0u;           // the cooked rows' offset table (rows not in place: what Finalize builds rows from)
 	uint32 IdsOffset = 0u;
 	uint32 PinnedOffset = 0u;
 	uint32 PinnedCount = 0u;

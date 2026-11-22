@@ -38,12 +38,13 @@ EDecodeResult FailDecode (SDecodeOutput& Out, uint32 Code, FString Text)
 	return EDecodeResult::Failed;
 }
 
-// The cooked bytes of row Index (rows not in place), from a payload ReadTablePayloadHeader checked.
-std::span<const uint8> GetCookedRow (std::span<const uint8> Payload, const STablePayloadHeader& Table, uint32 Index) noexcept
+// The cooked bytes of row Index of RowCount (rows not in place) behind the offset table at RowsOffset, of a payload
+// ReadTablePayloadHeader checked once (Decode): O(1), so no Finalize step re-reads the payload.
+std::span<const uint8> GetCookedRow (std::span<const uint8> Payload, uint32 RowsOffset, uint32 RowCount, uint32 Index) noexcept
 {
-	const uint64 base = Table.RowsOffset + (static_cast<uint64>(Table.RowCount) + 1u) * 4u;
-	const uint64 begin = ReadCookedLe(Payload, Table.RowsOffset + static_cast<uint64>(Index) * 4u, 4u);
-	const uint64 end = ReadCookedLe(Payload, Table.RowsOffset + (static_cast<uint64>(Index) + 1u) * 4u, 4u);
+	const uint64 base = RowsOffset + (static_cast<uint64>(RowCount) + 1u) * 4u;
+	const uint64 begin = ReadCookedLe(Payload, RowsOffset + static_cast<uint64>(Index) * 4u, 4u);
+	const uint64 end = ReadCookedLe(Payload, RowsOffset + (static_cast<uint64>(Index) + 1u) * 4u, 4u);
 	return Payload.subspan(static_cast<size_t>(base + begin), static_cast<size_t>(end - begin));
 }
 
@@ -186,7 +187,7 @@ public:
 			{
 				void* const object = data + static_cast<size_t>(i) * row->Size;
 				row->Desc->Construct(object);
-				const std::span<const uint8> bytes = GetCookedRow(view.Payload, table, i);
+				const std::span<const uint8> bytes = GetCookedRow(view.Payload, table.RowsOffset, table.RowCount, i);
 				if (reflect::ReadCooked(row->Id, bytes, object, {}) != bytes.size())
 				{
 					DestroyRows(row->Id, data, row->Size, i + 1u);
@@ -224,8 +225,6 @@ public:
 			return FailTable(Context, table, InOutPayload, Load001, FString::Format("the table's row type {} cannot be constructed",
 				row != nullptr ? row->Name : FStringView("(unregistered)")));
 		}
-		STablePayloadHeader header;
-		(void)ReadTablePayloadHeader(table->Payload, header);
 		const SFinalizeState& state = *static_cast<const SFinalizeState*>(table->Finalizing);
 		uint8* const rows = static_cast<uint8*>(table->RowsBlock.GetData());
 		const uint32 stepEnd = Context.bDeterministic ? std::min(table->Count, table->Constructed + TableRowsPerStep) : table->Count;
@@ -236,7 +235,7 @@ public:
 			void* const object = rows + static_cast<size_t>(index) * table->Stride;
 			row->Desc->Construct(object);
 			++table->Constructed;
-			const std::span<const uint8> bytes = GetCookedRow(table->Payload, header, index);
+			const std::span<const uint8> bytes = GetCookedRow(table->Payload, table->RowsOffset, table->Count, index);
 			if (reflect::ReadCooked(row->Id, bytes, object, state.Imports) != bytes.size())
 			{
 				return FailTable(Context, table, InOutPayload, Load004, FString::Format("row '{}' of the table does not read as {} (an import index "
@@ -308,6 +307,7 @@ private:
 		table->HeaderBlock = std::move(In.Blocks[0]);
 		table->Payload = view.Payload;
 		table->Count = header.RowCount;
+		table->RowsOffset = header.RowsOffset;
 		table->IdsOffset = header.IdsOffset;
 		table->PinnedOffset = header.PinnedOffset;
 		table->PinnedCount = header.PinnedCount;
