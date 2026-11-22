@@ -1,17 +1,30 @@
 // The importers' common contract (E3, design §7.2, §5.2): every available ImporterTable row has an Analyze
-// implementation and no unavailable one does; AnalyzeFile sets the import status (Analyzed, AnalyzeFailed with the
-// record kept, ImporterUnavailable, NotAnalyzed without an importer); AppendRecordUpsert writes the whole record -
-// provisional id, importer, AnalyzeStamp, the rules' cook rule, chunk and labels - and replaces the file's Analyze
-// problems per subject; and what the importers produce commits into the registry store with every edge and companion
-// resolved.
+// implementation and no unavailable one does; a game importer's row (M6 decision 2) is implemented by its module's
+// importer, so FindAssetImporter finds it and its files are analyzed, never recorded ImporterUnavailable; AnalyzeFile
+// sets the import status (Analyzed, AnalyzeFailed with the record kept, ImporterUnavailable, NotAnalyzed without an
+// importer); AppendRecordUpsert writes the whole record - provisional id, importer, AnalyzeStamp, the rules' cook rule,
+// chunk and labels - and replaces the file's Analyze problems per subject; and what the importers produce commits into
+// the registry store with every edge and companion resolved.
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <filesystem>
+#include <memory>
+#include <system_error>
 #include <vector>
 
 #include "ImporterTestUtils.h"
+#include "TestProcess.h"
+#include "TestGame/TestGame.h"
 
+#include "Assets/AssetRegistry.h"
+#include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryView.h"
+#include "BuildConfig.h"
+#include "Engine/Engine.h"
+#include "Engine/GameModule.h"
+#include "Jobs/WorkerPool.h"
 #include "Reflect/TypeRegistry.h"
 
 using namespace frt;
@@ -57,6 +70,73 @@ TEST(AssetImporterTest, EveryAvailableImporterHasAnImplementation)
 	EXPECT_EQ(FindAssetImporter("Texture.Psd"), nullptr);
 	EXPECT_EQ(FindAssetImporter("NoSuchImporter"), nullptr);
 }
+
+#if FRT_MONOLITHIC
+
+TEST(AssetImporterTest, AGameImportersFilesAreAnalyzedByItsModulesImporterAndNeverRecordedUnavailable)
+{
+	GTEST_SKIP() << "Release is monolithic: Core-TestGame, Core-TestGameStale and the frozen templates' DLLs exist in Debug and "
+		"Development only, so the tests that load them run there";
+}
+
+#else
+
+TEST(AssetImporterTest, AGameImportersFilesAreAnalyzedByItsModulesImporterAndNeverRecordedUnavailable)
+{
+	// Core-TestGame's importer Test.Blob (ABI 9's registrar, .testblob, records of frt.Raw) is the implementation of its own
+	// row: FindAssetImporter gives it by the row and by name, AnalyzeFile runs it, and the registry records its files
+	// Analyzed. Before the fix the lookup searched Core's importers alone and every such file was ImporterUnavailable.
+	const std::filesystem::path module = test_game::GetModuleFile(test_game::GetTestBinariesDir(), test_game::ModuleName);
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::is_regular_file(module, ec)) << FString::FromPath(module).CStr()
+		<< " is missing: it is built with Core-Test (Premake/Projects/core-test.lua)";
+	const CImporterTree tree("Ігровий імпортер");
+	const std::vector<uint8> blob { 0x46u, 0x52u, 0x54u, 0x00u, 0xFFu, 0x10u };
+	tree.WriteBinary("Дані/Зразок.testblob", blob);
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	const CCoreModuleReleaseListener core;
+	CGameModule game(&pool);
+	game.SetQuiet(true);
+	ASSERT_TRUE(game.Load(test_game::ModuleName, test_game::GetTestBinariesDir())) << game.GetLoadError().CStr();
+
+	const SImporterDesc* const row = FindImporter(test_game::BlobImporterName);
+	ASSERT_NE(row, nullptr);
+	const IAssetImporter* const importer = FindGameImporter(*row);
+	ASSERT_NE(importer, nullptr);
+	EXPECT_TRUE(game.GetImage().Contains(importer));
+	EXPECT_EQ(FindAssetImporter(*row), importer) << "the module's importer implements its row";
+	EXPECT_EQ(FindAssetImporter("test.BLOB"), importer) << "by name, under the portable fold";
+	EXPECT_EQ(FindImporterImplementation(*row), importer);
+	EXPECT_EQ(FindAssetImporter("Raw"), FindAssetImporter(*FindImporter("Raw"))) << "Core's rows still find Core's importers";
+
+	const FString blobPath = CImporterTree::MountPath("Дані/Зразок.testblob");
+	const SAnalyzeResult analyzed = tree.Analyze("Дані/Зразок.testblob");
+	EXPECT_EQ(analyzed.Status, EImportStatus::Analyzed) << DescribeDiagnostics(analyzed).CStr();
+	EXPECT_EQ(analyzed.Type, reflect::core_types::Get().Raw);
+	EXPECT_TRUE(analyzed.Diagnostics.empty()) << DescribeDiagnostics(analyzed).CStr();
+
+	{
+		SAssetRegistryDesc desc;
+		desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+		desc.Pool = &pool;
+		CAssetRegistry registry(desc);
+		registry.Start();
+		ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+		ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+		const std::optional<SStoredFile> stored = FindStoredFile(registry.Live(), blobPath);
+		ASSERT_TRUE(stored.has_value());
+		EXPECT_EQ(stored->ImportStatus, EImportStatus::Analyzed) << "never ImporterUnavailable";
+		EXPECT_EQ(stored->Importer, FStringView(test_game::BlobImporterName));
+		EXPECT_EQ(stored->Type, reflect::core_types::Get().Raw);
+		registry.ShutDown();
+	}
+
+	game.Unload();   // the release barrier forgets the module's importer with its row
+	EXPECT_EQ(FindImporter(test_game::BlobImporterName), nullptr);
+	EXPECT_EQ(FindAssetImporter(test_game::BlobImporterName), nullptr);
+}
+
+#endif
 
 TEST(AssetImporterTest, AnalyzeFileSetsTheImportStatus)
 {
