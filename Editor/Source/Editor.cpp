@@ -133,6 +133,7 @@ void CEditor::ShutDown ()
 	// waiting for a running one pumps the pool's completions while everything they may touch still stands.
 	ProblemsPanel.ShutDown();
 	DataBrowser.ShutDown();
+	Inspector.ShutDown();
 	if (const size_t dirty = Documents.GetDirtyDocuments().size(); dirty != 0u)
 	{
 		std::printf("[editor] %u document(s) had unsaved edits; they were not saved\n", static_cast<unsigned>(dirty));

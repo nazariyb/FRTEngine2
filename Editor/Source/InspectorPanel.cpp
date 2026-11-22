@@ -256,6 +256,20 @@ CInspectorPanel::CInspectorPanel (CEngine& InEngine) noexcept
 
 CInspectorPanel::~CInspectorPanel () = default;
 
+void CInspectorPanel::ShutDown ()
+{
+	CloseCsvView();
+}
+
+void CInspectorPanel::CloseCsvView ()
+{
+	if (CsvView != nullptr)
+	{
+		CsvView->CancelReads();   // queued reads dropped; running ones finish on their own state
+	}
+	CsvView.reset();
+}
+
 void CInspectorPanel::Open (const SInspectorTarget& NewTarget)
 {
 	if (!(NewTarget.Id == Target.Id && NewTarget.MountPath == Target.MountPath))
@@ -304,7 +318,7 @@ void CInspectorPanel::Sync (assets::CDocumentSet& Documents)
 	if (bTargetChanged)
 	{
 		Access.reset();
-		CsvView.reset();
+		CloseCsvView();
 		OpenError.Clear();
 		Problems.clear();
 		ProblemsRevision = ~0ull;
@@ -518,7 +532,8 @@ void CInspectorPanel::DrawCsvRow ()
 	}
 	if (CsvView == nullptr)
 	{
-		CsvView = std::make_unique<assets::CDataView>(Engine.GetDerivedDataCache());
+		// Slow reads on the pool, as the Data Browser's, whose epoch tells the view a module barrier rebound the row's type.
+		CsvView = std::make_unique<assets::CDataView>(Engine.GetDerivedDataCache(), &Engine.GetWorkerPool());
 	}
 	CsvView->SetQuery(assets::CDataView::MakeOpenQuery(view, *record));
 	for (const assets::SDataColumn& column : CsvView->GetOptionalColumns())

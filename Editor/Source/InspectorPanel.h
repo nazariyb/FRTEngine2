@@ -117,6 +117,8 @@ public:
 	CInspectorPanel (const CInspectorPanel&) = delete;
 	CInspectorPanel& operator= (const CInspectorPanel&) = delete;
 
+	// Before the registry and the DDC go (CEditor::ShutDown): the CSV row's queued slow reads are dropped.
+	void ShutDown ();
 	// Every frame (also when closed: it takes requests then, and returns).
 	void Draw (assets::CDocumentSet& Documents);
 	// Shows Target (opening its document at the next Draw) and opens the panel.
@@ -137,6 +139,7 @@ private:
 	void RefreshProblems ();
 	void DrawHeader (assets::CDocumentSet& Documents, assets::CDataDocument& Document);
 	void DrawCsvRow ();
+	void CloseCsvView ();
 
 	CEngine& Engine;
 	CRegistryReferenceResolver References;
