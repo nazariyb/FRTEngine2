@@ -33,3 +33,7 @@ FRT_BUILDER("Shader.Dxil", "6356584acd9c41a18b7b695fe38ea7e2", "3afe533586cc96fe
 	"Core/Source/Graphics/Render/RHI/ShaderCompiler.*;"
 	"Core/Source/Graphics/Render/RHI/ShaderCache.*;"
 	"Core/Source/Platform/TextDecoding.cpp")
+
+// frt.Raw (fonts, a rule file's Raw list): the file's bytes as Data, its size in the §11.3 Header (M6 piece C6).
+FRT_BUILDER("Raw", "519a1b62d6604ec58ff6b19abb540b04", "26a9ca8e77df3fd5",
+	"Core/Source/Assets/Pipeline/Builders/RawBuilder.*")

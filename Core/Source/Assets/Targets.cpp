@@ -1,40 +1,65 @@
 #include "Assets/Targets.h"
 
+#include <iterator>
+
 #include "Asserts.h"
 
 
-// Stage-0 stub (design M6 brief, S0 item 7): the table is Targets.inl (Targets.h's TargetTable), but nothing looks a
-// target up before C6, so every function asserts and answers emptily. Piece C6 replaces this file with the lookups.
+// The lookups over Targets.inl (AssetManager-Design §7.13; M6 piece C6). Compiled into Release: a package checks a cooked
+// registry's or pak's target against its own (GetCurrentTarget, FindTarget).
 namespace frt::assets
 {
-const STargetDesc& GetTargetDesc (ETarget /*Target*/) noexcept
+static_assert(std::size(TargetTable) == TargetCount, "Targets.h's table and enum disagree");
+
+const STargetDesc& GetTargetDesc (ETarget Target) noexcept
 {
-	frt_assert(false);   // GetTargetDesc is not implemented until C6
-	static constexpr STargetDesc empty;
-	return empty;
+	const uint32 index = static_cast<uint32>(Target);
+	frt_assert(index < TargetCount);
+	return TargetTable[index < TargetCount ? index : 0u];
 }
 
 std::span<const STargetDesc> GetTargets () noexcept
 {
-	frt_assert(false);   // GetTargets is not implemented until C6
-	return {};
+	return std::span<const STargetDesc>(TargetTable, TargetCount);
 }
 
-std::optional<ETarget> FindTarget (FStringView /*Name*/) noexcept
+std::optional<ETarget> FindTarget (FStringView Name) noexcept
 {
-	frt_assert(false);   // FindTarget is not implemented until C6
+	for (uint32 i = 0u; i < TargetCount; ++i)
+	{
+		if (Name == FStringView(TargetTable[i].Name))
+		{
+			return static_cast<ETarget>(i);
+		}
+	}
 	return std::nullopt;
 }
 
 ETarget GetCurrentTarget () noexcept
 {
-	frt_assert(false);   // GetCurrentTarget is not implemented until C6
+#if defined(FRT_HEADLESS)
+	return ETarget::Win64_Headless;
+#else
 	return ETarget::Win64_D3D12;
+#endif
 }
 
-STargetView MakeTargetView (ETarget /*Target*/, ETargetFacet /*Facet*/) noexcept
+STargetView MakeTargetView (ETarget Target, ETargetFacet Facet) noexcept
 {
-	frt_assert(false);   // MakeTargetView is not implemented until C6
-	return {};
+	const STargetDesc& desc = GetTargetDesc(Target);
+	STargetView view;
+	switch (Facet)
+	{
+		case ETargetFacet::None:
+			break;
+		case ETargetFacet::Rhi:
+			view.Rhi = desc.Rhi;
+			break;
+		case ETargetFacet::Platform:
+			view.Rhi = desc.Rhi;
+			view.Name = desc.Name;
+			break;
+	}
+	return view;
 }
 }
