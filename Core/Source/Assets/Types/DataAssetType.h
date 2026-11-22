@@ -18,8 +18,10 @@
  *   SchemaHash, no LayoutHash. A bWorkerConstructible type without references is built there, in a CAssetHeap block
  *   that is the output's only block, Blocks[0], with SDecodeOutput::WorkerPayload (its references would need the
  *   catalog's canonical ids, which only Finalize has, decision 22).
- * - Finalize (main thread) adopts that payload, or constructs the instance in a CAssetHeap block and reads the cooked
- *   stream onto it (ReadCooked) with the import table resolved through SFinalizeContext::ResolveId: canonical ids, a zero
+ * - Finalize (main thread) adopts that payload, or constructs the instance in the CAssetHeap block Decode allocated for it
+ *   (Blocks[1]; Decode tags every payload block with the slot's asset type and load set, which Finalize does not know)
+ *   and reads the cooked stream onto it (ReadCooked) with the import table resolved through SFinalizeContext::ResolveId:
+ *   canonical ids, a zero
  *   GUID naming the asset itself; an import the catalog does not know keeps its authored id (a soft reference to a
  *   missing asset reads as one that resolves to nothing). A stream that does not read - an import index outside the
  *   table, or bytes the type cannot take - fails the asset with LOAD004.

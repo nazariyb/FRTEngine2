@@ -13,9 +13,11 @@
  * SAssetTypeInfo::Runtime (Assets/CoreAssetTypes.cpp).
  *
  * Decode reads the Raw Header chunk with ReadRawHeader (Pipeline/Builders/RawBuilder.h, the one reader of the format
- * WriteRawOutputs writes) and checks that the Data chunk (chunk 1, kind Raw) holds exactly the size it names; Finalize
- * publishes an SRawPayload whose span covers the Data chunk's block, without a copy. The placeholder is an empty span
- * (§8.9). Pool: the one SetDataTypesPool names; reload cost: the file's size.
+ * WriteRawOutputs writes) and checks that the Data chunk (chunk 1, kind Raw) holds exactly the size it names; it builds the
+ * SRawPayload, whose span covers the Data chunk's block without a copy, in a block of its own tagged with the slot's asset
+ * type and load set, and hands it over as Blocks[0] with SDecodeOutput::WorkerPayload; Finalize adopts it (a discarded
+ * output is passed to Unload, like a data asset's). The placeholder is an empty span (§8.9). Pool: the one
+ * SetDataTypesPool names; reload cost: the file's size.
  */
 namespace frt::assets
 {

@@ -3,6 +3,7 @@
 #include <new>
 #include <optional>
 #include <type_traits>
+#include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Pipeline/Builders/RawBuilder.h"
@@ -55,38 +56,45 @@ public:
 		{
 			return FailDecode(Out, FString("the header chunk is not frt.Raw's"));
 		}
-		if (*size == 0u)
-		{
-			return EDecodeResult::Ok;   // an empty file: no bytes to hold
-		}
-		if (In.Chunks.size() < 2u || In.Chunks[1].GetSize() != *size)
+		if (*size != 0u && (In.Chunks.size() < 2u || In.Chunks[1].GetSize() != *size))
 		{
 			return FailDecode(Out, FString::Format("the data chunk holds {} bytes, the header says {}",
 				In.Chunks.size() < 2u ? 0u : In.Chunks[1].GetSize(), *size));
 		}
-		Out.Blocks.push_back(In.Chunks[1]);
+		// The payload, built here (a span and two block references, no TLSF) in a block of its own that is the output's only
+		// block, Blocks[0], with WorkerPayload: a payload of the slot's asset type and load set (SDecodeInput::Tag), which
+		// Finalize, which only adopts it, does not know.
+		CAssetHeap& heap = In.Heap != nullptr ? *In.Heap : CAssetHeap::Get();
+		SAssetHeapBlock self = heap.Allocate(sizeof(SRawHolder), alignof(SRawHolder) < 16u ? 16u : alignof(SRawHolder),
+			SAssetHeapTag { EAssetHeapClass::Payload, In.Tag.AssetType, In.Tag.LoadSet });
+		if (!self.IsValid())
+		{
+			return FailDecode(Out, FString("no memory for the raw payload"));
+		}
+		SRawHolder* const holder = new (self.GetData()) SRawHolder();
+		if (*size != 0u)
+		{
+			holder->Data = In.Chunks[1];   // an empty file holds no bytes
+			holder->Payload.Bytes = std::span<const uint8>(holder->Data.GetBytes());
+		}
 		Out.Values[0] = *size;
-		Out.ResidentBytes = *size;
+		Out.ResidentBytes = *size + self.GetSize();
+		Out.WorkerPayload = &holder->Payload;
+		Out.Blocks.push_back(std::move(self));
 		return EDecodeResult::Ok;
 	}
 
 	EFinalizeResult Finalize (SFinalizeContext& Context, SDecodeOutput&& In, void*& InOutPayload) const override
 	{
-		const SAssetHeapTag tag { EAssetHeapClass::Payload, static_cast<uint16>(Context.AssetType), 0u };
-		SAssetHeapBlock block = CAssetHeap::Get().Allocate(sizeof(SRawHolder), alignof(SRawHolder) < 16u ? 16u : alignof(SRawHolder), tag);
-		if (!block.IsValid())
+		if (In.WorkerPayload == nullptr || In.Blocks.empty() || !In.Blocks[0].IsValid())
 		{
 			Context.ErrorCode = Load001;
-			Context.ErrorText = FString("no memory for the raw payload");
+			Context.ErrorText = FString("the decoded raw payload is gone");
 			return EFinalizeResult::Failed;
 		}
-		SRawHolder* const holder = new (block.GetData()) SRawHolder();
-		if (!In.Blocks.empty())
-		{
-			holder->Data = std::move(In.Blocks[0]);
-			holder->Payload.Bytes = std::span<const uint8>(holder->Data.GetBytes());
-		}
-		holder->Self = std::move(block);
+		// Adopted: its block (Blocks[0]) now owns itself until Unload.
+		SRawHolder* const holder = static_cast<SRawHolder*>(std::exchange(In.WorkerPayload, nullptr));
+		holder->Self = std::move(In.Blocks[0]);
 		InOutPayload = &holder->Payload;
 		return EFinalizeResult::Done;
 	}

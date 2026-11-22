@@ -45,24 +45,31 @@ EDecodeResult FailDecode (SDecodeOutput& Out, uint32 Code, FString Text)
 	return EDecodeResult::Failed;
 }
 
-/**
- * A new instance of Info in a block of its own (Tag), default-constructed, its holder filled; null when the type cannot be
- * constructed (unbound, no descriptor) or is aligned beyond HolderBytes, or the block cannot be had.
- */
-void* ConstructInstance (const reflect::STypeInfo& Info, CAssetHeap& Heap, const SAssetHeapTag& Tag, SAssetHeapBlock& OutBlock)
+// Whether this build can construct an instance of Info in a holder's block: bound, with a descriptor, aligned up to
+// HolderBytes.
+bool IsConstructible (const reflect::STypeInfo& Info) noexcept
 {
-	if (!Info.bBound || Info.Desc == nullptr || Info.Desc->Construct == nullptr || Info.Alignment > HolderBytes || Info.Size == 0u)
+	return Info.bBound && Info.Desc != nullptr && Info.Desc->Construct != nullptr && Info.Alignment <= HolderBytes && Info.Size != 0u;
+}
+
+// The block an instance of Info lives in (its holder first), allocated as Tag (a payload of the slot's asset type and load
+// set); empty when the type cannot be constructed or the block cannot be had.
+SAssetHeapBlock AllocateInstance (const reflect::STypeInfo& Info, CAssetHeap& Heap, const SAssetHeapTag& Tag)
+{
+	return IsConstructible(Info) ? Heap.Allocate(HolderBytes + Info.Size, HolderBytes, Tag) : SAssetHeapBlock {};
+}
+
+// A new instance of Info in Block (AllocateInstance's), default-constructed, its holder filled; null when the type cannot be
+// constructed or Block cannot hold it.
+void* ConstructInstance (const reflect::STypeInfo& Info, const SAssetHeapBlock& Block)
+{
+	if (!IsConstructible(Info) || Block.GetSize() < HolderBytes + Info.Size)
 	{
 		return nullptr;
 	}
-	OutBlock = Heap.Allocate(HolderBytes + Info.Size, HolderBytes, Tag);
-	if (!OutBlock.IsValid())
-	{
-		return nullptr;
-	}
-	uint8* const data = static_cast<uint8*>(OutBlock.GetData());
+	uint8* const data = static_cast<uint8*>(Block.GetData());
 	SDataAssetHolder* const holder = new (data) SDataAssetHolder();
-	holder->Bytes = OutBlock.GetSize();
+	holder->Bytes = Block.GetSize();
 	holder->Type = Info.Id;
 	void* const instance = data + HolderBytes;
 	Info.Desc->Construct(instance);
@@ -145,20 +152,23 @@ public:
 		}
 		Out.Values[0] = view.ImportCount;
 		Out.ResidentBytes = HolderBytes + info->Size;
-		if (!info->bWorkerConstructible || info->bHasRefs)
-		{
-			Out.Blocks.push_back(In.Chunks[0]);   // Finalize constructs it (TLSF, or references to resolve) from the cooked stream
-			return EDecodeResult::Ok;
-		}
+		// The payload's own block, allocated here for every data asset: counted as a payload of the slot's asset type and
+		// load set (SDecodeInput::Tag, which Finalize does not have), not as a decode output. Empty when the type cannot be
+		// constructed: Finalize reports why.
 		CAssetHeap& heap = In.Heap != nullptr ? *In.Heap : CAssetHeap::Get();
-		SAssetHeapBlock block;
-		// The payload's own block: counted as a payload (of the slot's asset type and set), not as a decode output.
-		void* const instance = ConstructInstance(*info, heap, SAssetHeapTag { EAssetHeapClass::Payload, In.Tag.AssetType, In.Tag.LoadSet }, block);
-		if (instance == nullptr)
+		SAssetHeapBlock block = AllocateInstance(*info, heap, SAssetHeapTag { EAssetHeapClass::Payload, In.Tag.AssetType, In.Tag.LoadSet });
+		if (!info->bWorkerConstructible || info->bHasRefs || !block.IsValid())
 		{
-			Out.Blocks.push_back(In.Chunks[0]);   // Finalize reports why it cannot be constructed
+			// Finalize constructs it (TLSF, or references to resolve) from the cooked stream (Blocks[0]) into that block
+			// (Blocks[1]).
+			Out.Blocks.push_back(In.Chunks[0]);
+			if (block.IsValid())
+			{
+				Out.Blocks.push_back(std::move(block));
+			}
 			return EDecodeResult::Ok;
 		}
+		void* const instance = ConstructInstance(*info, block);
 		if (reflect::ReadCooked(In.Type, view.Payload, instance, {}) != view.Payload.size())
 		{
 			DestroyInstance(instance);
@@ -190,9 +200,9 @@ public:
 		{
 			return FailFinalize(Context, Load001, FString("the decoded header is gone"));
 		}
-		SAssetHeapBlock block;
-		const SAssetHeapTag tag { EAssetHeapClass::Payload, static_cast<uint16>(Context.AssetType), 0u };
-		void* const instance = ConstructInstance(*info, CAssetHeap::Get(), tag, block);
+		// The block Decode allocated for it (Blocks[1]); none when the type could not be constructed then.
+		SAssetHeapBlock block = In.Blocks.size() > 1u ? std::move(In.Blocks[1]) : SAssetHeapBlock {};
+		void* const instance = ConstructInstance(*info, block);
 		if (instance == nullptr)
 		{
 			return FailFinalize(Context, Load001, FString::Format("{} cannot be constructed (not bound, or aligned beyond {} bytes)", info->Name,
