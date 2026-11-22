@@ -10,7 +10,7 @@
 //	  stamp by the test (M5 note 21: a Core type with functions), which re-gathers like a game type, once, while every
 //	  other Core type stays untouched;
 //	- TYPETABLES of an older layout are refused whole and counted, and the start after that re-gathers nothing.
-// Each start is a new CAssetRegistry over the snapshot the last one wrote at its exit; the starts run in one child
+// Each start is a new CAssetRegistry over the snapshot the last one wrote at its Quiesce; the starts run in one child
 // process (RegisterChildMode), because the configuration and the stamps are process-wide test overrides
 // (CodeStampTestUtils.h). Core-TestGame exists in Debug and Development only: in Release the test skips. Over 2 s in
 // Debug: ten registry starts, each loading and writing a snapshot, are the matrix the decision needs.
@@ -169,6 +169,7 @@ int RunCodeStampChild (std::span<const FString> /*Arguments*/)
 		}
 		line += FString::Format(" stamp-dropped={} layout-refused={}", registry.GetCounters().TypeTablesStampDropped,
 			registry.GetCounters().TypeTableLayoutsRefused);
+		registry.Quiesce();
 		registry.ShutDown();
 		std::printf("%s\n", line.CStr());
 		std::fflush(stdout);

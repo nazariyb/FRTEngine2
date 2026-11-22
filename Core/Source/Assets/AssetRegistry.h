@@ -88,7 +88,7 @@ class CDataTree;
  * the lifecycle repair /Engine's metas and nothing else): engine files changed since the last `FRT.bat assets scan
  * --engine` are analyzed in memory at every start (logged once).
  * Snapshots are written from an acquired view on a worker after a batch of SnapshotBatchRecords records, after
- * SnapshotIdleSeconds without a commit, and at ShutDown (clean exit).
+ * SnapshotIdleSeconds without a commit, and at Quiesce (clean exit; ShutDown quiesces when nothing did before it).
  *
  * The meta lifecycle (M4, §4.7). With SAssetRegistryDesc::Lifecycle the registry owns a CAssetRepairs (GetRepairs):
  * its Start rolls an unfinished operation of the owner root's OpJournal forward before the first scan; every finished
@@ -112,7 +112,8 @@ class CDataTree;
  * scan of each pass cut short), re-gathers the types whose schema record changed (CRegistryStore::RefreshTypeTables:
  * only those whose TagSchemaHash moved, or whose CodeStamp for the running configuration did, decision 9), leaves the
  * records of a type that is gone StaleTags for a schema-free re-analysis, and binds the pending records of types the
- * module registered.
+ * module registered. After Quiesce (exit, decision 6) the barrier only follows the type registry in memory (which tables
+ * are bound) and writes nothing.
  *
  * Nothing here allocates from the engine's memory pool: std containers and FString.
  */
@@ -290,9 +291,21 @@ public:
 	 */
 	void Start ();
 	/**
-	 * Ends the work (§5.9 clean exit): unsubscribes from the watcher, cancels queued Analyze work, waits for the scans
-	 * and the snapshot load that cannot be cancelled, commits what arrived, writes the exit snapshot (a writer) and
-	 * closes the journal. Owner thread; before the worker pool's drain, which would drop the snapshot write unrun.
+	 * The registry's half of the exit order (M6 decision 6: CAssetStage::UnloadGameModuleForExit, after the build service's
+	 * Quiesce, before the game module's barrier): unsubscribes from the watcher and gates new work (scans, Analyze, meta
+	 * repairs, fences, Rules.cache), finishes the main-thread steps of the deferred computed tags (module code), cancels
+	 * queued Analyze work, waits for the scans and the snapshot load that cannot be cancelled, commits what arrived,
+	 * writes the exit snapshot (a writer, when nothing was left undone) while the game's types are still bound, and closes
+	 * the journal. From then on the registry writes no file until it is destroyed - the module barrier and ShutDown after
+	 * it write nothing - while its views, queries and the catalog over it keep answering (IsIdle is true, Pump commits
+	 * nothing). Owner thread; before the worker pool's drain, which would drop the snapshot write unrun. A second call does
+	 * nothing.
+	 */
+	void Quiesce ();
+	[[nodiscard]] bool IsQuiesced () const noexcept;
+	/**
+	 * Ends the work (§5.9 clean exit): Quiesce when it has not run (the exit snapshot included), then the registry is shut
+	 * down; after a Quiesce it writes nothing (no second snapshot). Owner thread; before the worker pool's drain.
 	 */
 	void ShutDown ();
 
