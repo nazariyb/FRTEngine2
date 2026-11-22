@@ -10,7 +10,9 @@
 
 #include "Asserts.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Hash/StableHash.h"
+#include "Log/Log.h"
 #include "Reflect/ReflectMacros.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -574,5 +576,35 @@ uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash) noexce
 		bytes[SGuid::Size + i] = static_cast<uint8>(AnalyzeHash >> (8u * i));
 	}
 	return hash::Xxh3_64(bytes);
+}
+}
+
+
+// ---- Game importers (M6 decision 2): SGameTypeRegistrar::Importers ----
+
+// Stage-0 stub (design M6 brief, S0 item 8): the table takes no game importer yet - every registration is refused with
+// one Verbose line (never fatal: CGameModule counts it; Verbose, so the many test loads of Core-TestGame print
+// nothing), and a release has nothing to forget. Piece C6 replaces this part with game importers appended after Core's,
+// claimed like rows and released at the barrier.
+namespace frt::assets
+{
+namespace
+{
+bool RefuseGameImporter (void* Context, const IAssetImporter* Importer)
+{
+	const reflect::SRegisterContext& context = *static_cast<const reflect::SRegisterContext*>(Context);
+	log::Verbose(log::Assets, "{}: game importer '{}' refused: the importer table takes game importers from M6 piece C6",
+		context.ModuleName, Importer != nullptr ? FStringView(Importer->GetInfo().Name) : FStringView());
+	return false;
+}
+}
+
+SImporterRegistrar MakeImporterRegistrar (const reflect::SRegisterContext& Context)
+{
+	return SImporterRegistrar { const_cast<reflect::SRegisterContext*>(&Context), &RefuseGameImporter };
+}
+
+void ReleaseGameImporters (const platform::SModuleImage& /*Image*/)
+{
 }
 }

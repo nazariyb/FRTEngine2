@@ -10,6 +10,7 @@
 #include "EnginePaths.h"
 #include "GameInstance.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Manager/LoadSet.h"
 #include "Window.h"
 #include "WorldScene.h"
 #include "Engine/Engine.h"
@@ -59,6 +60,7 @@ bool HasAnyModifier (SFlags<input::EInputModifier> Modifiers)
 CEditor::CEditor (CEngine& InEngine)
 	: Engine(InEngine)
 	, Module(InEngine.GetGameModule())
+	, EditWorldAssets(std::make_unique<assets::CLoadSet>("World"))
 	, Play(InEngine)
 	, Viewports { { EViewportKind::Scene, "Scene" }, { EViewportKind::Game, "Game" } }
 {
@@ -138,6 +140,7 @@ void CEditor::ShutDown ()
 	}
 	// Before the game module unloads: the world's component pools were instantiated in its code.
 	EditWorld.reset();
+	EditWorldAssets->Clear();
 	SmokeTest.reset();
 	bStarted = false;
 }
@@ -505,7 +508,8 @@ bool CEditor::BuildEditWorld ()
 		const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
 		bScanCompleteAtFirstBuildWorld = registry == nullptr || registry->IsInitialScanComplete();
 	}
-	const SGameContext context { *EditWorld, Engine.GetMaterials(), Engine.GetInputActions(), Engine.GetConfig() };
+	const SGameContext context { *EditWorld, Engine.GetAssets(), *EditWorldAssets, Engine.GetModuleAssets(), Engine.GetMaterials(),
+		Engine.GetInputActions(), Engine.GetConfig() };
 	// The game's own time (FRT.bat verify reports it beside the registry's wait before it).
 	const uint64 start = platform::ReadTimestamp();
 	const bool bBuilt = CallGame("BuildWorld", [&] { builder->BuildWorld(context); });
@@ -546,6 +550,7 @@ void CEditor::ReloadGame ()
 	StopPlay();
 	Engine.GetRenderer()->FlushCommandQueue();
 	EditWorld.reset();
+	EditWorldAssets->Clear();
 
 	GameProblem.Clear();
 	if (!Engine.ReloadGameModule())

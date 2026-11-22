@@ -7,7 +7,7 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      source files by glob, so a solution older than the sources would build without the new ones), then
      the engine in Debug and Development (FRT.bat build), and the templates' game modules in both. The
      engine's build includes FrozenTemplate-Blank and FrozenTemplate-Demo (FROZEN_TEMPLATES): the templates'
-     game code as it was at the previous game module ABI (Core-Test/FrozenTemplates/v7), built as games
+     game code as it was at the previous game module ABI (Core-Test/FrozenTemplates/v8), built as games
      against today's headers, so game code of the last ABI that stops compiling fails the build step, which
      checks that both were built (their Release, monolithic executables, with --nightly);
   2. Core-Test in Debug and Development;

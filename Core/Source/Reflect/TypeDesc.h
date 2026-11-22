@@ -22,7 +22,7 @@
  * compile time: no constructor runs, nothing allocates, and an FStringLiteral member is built at the macro site (the
  * consteval rule of Enum.h's FRT_ENUM_ENTRY), never inside a forwarding call or a conditional operator (C7595 on 14.38).
  *
- * Module ABI v8 (Engine/GameModule.h): a game image hands these to Core through SGameTypeRegistrar
+ * Module ABI since v8 (Engine/GameModule.h): a game image hands these to Core through SGameTypeRegistrar
  * (Engine/GameTypes.h), Core calls the function pointers they hold, and the image calls the exported accessors of
  * HDataNode and CDataTreeBuilder from its builtin custom ops. So every struct below, SComputedValue, SValidateContext with
  * SValidateLookup, the opaque handles SDataNodeRef and SUpgradeContext, and STypeRegistrar are layout-pinned by
@@ -309,11 +309,15 @@ struct SComputedTagDesc
 };
 
 // One value of a reflected enum, bridged from TEnumTraits<E>::Entries (Enum.h). Value: the enumerator's value,
-// sign-extended from a signed underlying type.
+// sign-extended from a signed underlying type. FormerNames (module ABI v9, M6 decision 8): names the entry had, which
+// every enum text reader accepts as a redirect while writers write Name; declared next to the enum through one attribute
+// of the enum macro family (piece F6), and empty for every declaration without it, so an aggregate { Name, Value } still
+// compiles unchanged.
 struct SEnumEntry
 {
 	FStringLiteral Name;
 	int64 Value = 0;
+	std::span<const FStringLiteral> FormerNames;
 };
 
 struct SEnumDesc

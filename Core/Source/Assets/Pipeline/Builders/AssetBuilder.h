@@ -11,8 +11,15 @@
 #include "Assets/Targets.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Engine/GameTypes.h"
 #include "Hash/StableHash.h"
 #include "Reflect/TypeDesc.h"
+
+
+namespace frt::reflect
+{
+struct SRegisterContext;
+}
 
 
 /**
@@ -32,8 +39,9 @@
  * appending virtuals, which old modules never call (RunTool, §7.12, is appended with the first external tool); IAssetBuilder
  * and IAssetImporter (Pipeline/Importers/AssetImporter.h), which the game implements and Core calls, are frozen at v9, and
  * a new virtual that Core calls needs an ABI bump. SAssetBuilderInfo, SBuildOutputs, SBlobView, SBuildAssetInfo and
- * SBuildRequest are v9 layouts. Game builders register through SGameTypeRegistrar::Builders (SBuilderRegistrar); their
- * keys carry their module's CodeStamp for the running configuration (decision 55).
+ * SBuildRequest are v9 layouts. Game builders register through SGameTypeRegistrar::Builders (SBuilderRegistrar,
+ * Engine/GameTypes.h); their keys carry their module's CodeStamp for the running configuration (decision 55). A game
+ * builder that produces frt.Raw records writes them with WriteRawOutputs.
  */
 namespace frt::assets
 {
@@ -200,15 +208,20 @@ struct SBuildRequest
 };
 
 /**
- * The registrar member for a game's builders (SGameTypeRegistrar::Builders, decision 2): a POD like
- * reflect::STypeRegistrar, identical in every configuration; null in Release. Add returns false when Register is null or
- * the registration was refused (counted apart from GetRefusedTypeCount). Released at the module barrier.
+ * Raw's outputs (§7.11, §11.3: Header = the size, Data = the bytes unchanged) for Bytes, appended to Out: the one writer
+ * of frt.Raw's format, which the Raw builder uses and a game builder producing frt.Raw records calls (Core-TestGame's
+ * Test.Blob), so CRawType reads both alike. Defined by the Raw builder (Pipeline/Builders/RawBuilder.cpp, piece C6). Any
+ * thread; a pure function of Bytes.
  */
-struct SBuilderRegistrar
-{
-	void* Context = nullptr;
-	bool (*Register) (void* Context, const IAssetBuilder* Builder) = nullptr;
+FRT_CORE_API void WriteRawOutputs (std::span<const uint8> Bytes, SBuildOutputs& Out);
 
-	bool Add (const IAssetBuilder& Instance) const { return Register != nullptr && Register(Context, &Instance); }
-};
+/**
+ * The registrar member SGameTypeRegistrar::Builders (SBuilderRegistrar, Engine/GameTypes.h) for the module Context names:
+ * its Register adds a game builder to the builder registry, owned by Context.Image and keyed with Context.CodeStamp
+ * (decision 55), and CBuilderRegistry::ReleaseModule forgets it at the barrier. CGameModule calls it in dev builds only
+ * (the member is null in Release). Context is kept by address until the module's registration returns. Defined in
+ * Pipeline/BuilderRegistry.cpp (piece C6).
+ */
+[[nodiscard]] FRT_CORE_API SBuilderRegistrar MakeBuilderRegistrar (const reflect::SRegisterContext& Context);
+SBuilderRegistrar MakeBuilderRegistrar (const reflect::SRegisterContext&& Context) = delete;
 }

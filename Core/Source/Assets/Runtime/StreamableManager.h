@@ -108,7 +108,7 @@ enum class EAssetChange : uint8
 	Unbound,     // its type's module was released (§6.7)
 };
 
-struct SAssetChange
+struct SStreamableChange
 {
 	HAsset Slot;
 	SAssetId64 Id;
@@ -300,7 +300,7 @@ public:
 	// Nothing queued, building, reading, decoding, unpublished or reloading, and every registered pool idle.
 	[[nodiscard]] bool IsIdle () const;
 	// What the last full Pump published, in order; valid until the next full Pump.
-	[[nodiscard]] std::span<const SAssetChange> GetChanges () const;
+	[[nodiscard]] std::span<const SStreamableChange> GetChanges () const;
 	[[nodiscard]] SLoadingPhaseScope BeginLoadingPhase (FStringView Name, std::source_location Where = std::source_location::current());
 	[[nodiscard]] bool IsInLoadingPhase () const;
 	[[nodiscard]] bool IsDeterministic () const;

@@ -11,12 +11,18 @@
 #include "Assets/Runtime/AssetHandle.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Containers/String.h"
+#include "Engine/GameTypes.h"
 #include "Reflect/TypeDesc.h"
 
 
 namespace frt::graphics
 {
 class CRenderContext;
+}
+
+namespace frt::reflect
+{
+struct SRegisterContext;
 }
 
 
@@ -202,16 +208,11 @@ public:
 };
 
 /**
- * The registrar member for a game's asset types (SGameTypeRegistrar::AssetTypes, decision 2): a POD like
- * reflect::STypeRegistrar. In v9 it refuses every registration with a log line naming M9a (MakeAssetTypeRegistrar,
- * Engine/GameModule.cpp): game asset types open with ABI v10. Add returns false when Register is null (a member of an
- * older host) or the registration was refused.
+ * The registrar member SGameTypeRegistrar::AssetTypes (SAssetTypeRegistrar, Engine/GameTypes.h) for the module Context
+ * names, in every configuration: in v9 its Register refuses every registration with one warning naming the module and M9a
+ * (game asset types open with ABI v10, decision 2) and never calls into the object, whose vtable is not v9 ABI. Context is
+ * kept by address until the module's registration returns. Defined with the registrar's assembly (Engine/GameModule.cpp).
  */
-struct SAssetTypeRegistrar
-{
-	void* Context = nullptr;
-	bool (*Register) (void* Context, const IAssetType* Type) = nullptr;
-
-	bool Add (const IAssetType& Instance) const { return Register != nullptr && Register(Context, &Instance); }
-};
+[[nodiscard]] FRT_CORE_API SAssetTypeRegistrar MakeAssetTypeRegistrar (const reflect::SRegisterContext& Context);
+SAssetTypeRegistrar MakeAssetTypeRegistrar (const reflect::SRegisterContext&& Context) = delete;
 }

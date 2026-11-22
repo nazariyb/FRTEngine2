@@ -19,6 +19,7 @@
 #include "GameInstance.h"
 #include "WorldScene.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Manager/LoadSet.h"
 #include "Engine/Automation.h"
 #include "Engine/Engine.h"
 #include "Engine/GameModule.h"
@@ -53,10 +54,16 @@ int RunGameLoop (CEngine& Engine)
 	std::cout << "Working path: " << FString::FromPath(std::filesystem::current_path()) << std::endl;
 
 	// Replaced together on a hot reload: the world's component pools are the game module's
-	// code as much as the game is.
+	// code as much as the game is. The world's load set (SGameContext::WorldAssets) is emptied
+	// once the world is gone, and outlives both.
+	assets::CLoadSet worldAssets("World");
 	std::unique_ptr<CWorldScene> world;
 	std::unique_ptr<GameInstance> game;
-	const auto makeContext = [&] { return SGameContext { *world, Engine.GetMaterials(), Engine.GetInputActions(), config }; };
+	const auto makeContext = [&]
+	{
+		return SGameContext { *world, Engine.GetAssets(), worldAssets, Engine.GetModuleAssets(), Engine.GetMaterials(),
+			Engine.GetInputActions(), config };
+	};
 	CAutomation automation;
 
 	// A new world, built by a new game; an empty one if there is no game.
@@ -144,6 +151,7 @@ int RunGameLoop (CEngine& Engine)
 				renderer.FlushCommandQueue();
 #endif
 				world.reset();
+				worldAssets.Clear();
 				Engine.ReloadGameModule();
 				const bool bBuilt = buildGame();
 				// Unload, load and the new world's BuildWorld, as the editor logs it.

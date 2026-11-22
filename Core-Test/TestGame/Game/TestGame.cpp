@@ -1,15 +1,22 @@
-// Core-TestGame (Core-Test/TestGame/TestGame.h): a game module whose game builds nothing, and the hooks the module tests
-// call by name so that the code they release and unload is this module's.
+// Core-TestGame (Core-Test/TestGame/TestGame.h): a game module whose game builds nothing, its v9 registrations (an
+// importer, a builder, a data-asset type, a validator), and the hooks the module tests call by name so that the code they
+// release and unload is this module's.
 #include "TestGame/TestGame.h"
 
+#include <algorithm>
 #include <chrono>
 #include <optional>
+#include <span>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "GameInstance.h"
 #include "Assets/AssetRef.h"
 #include "Assets/BuildScheduler.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Validation/DataValidator.h"
 #include "Engine/GameModule.h"
 #include "Profiler/CpuProfiler.h"
 #include "Reflect/ReflectMacros.h"
@@ -32,6 +39,9 @@ using namespace frt::test_game;
  *	- field    TestGame.Weapon gains a searchable field, Weight (its TagSchemaHash changes, no other type's does);
  *	- rules    TestGame.Weapon's Damage gains meta::FormerNames("Dmg") and meta::Range(0, 11): the same tag keys, defaults
  *	           and schema record, only what gathering reads besides them (TagSchemaHash v6) changes.
+ * Every variant registers Test.Named (ABI 9, M6 brief S0 item 9) last, after its own types, so no TypeId of the M5 types
+ * moves in a fresh process: a data asset with one field, DisplayName, whose destructor counts into the module's payload
+ * counter (FrtTestGame_GetPayloadCounters).
  */
 namespace frt::test_game::types
 {
@@ -96,6 +106,22 @@ struct SInserted
 	int32 Value = 1;
 };
 
+// What Test.Named's destructor counts into: every destruction of an instance (a payload, a default instance, a copy).
+inline SDestroyCounter NamedDestroyed;
+
+struct SNamed
+{
+	FString DisplayName;
+
+	SNamed () = default;
+	SNamed (const SNamed&) = default;
+	SNamed& operator= (const SNamed&) = default;
+	~SNamed ()
+	{
+		NamedDestroyed.Destroyed.fetch_add(1, std::memory_order_acq_rel);
+	}
+};
+
 template <typename TWeapon>
 float ComputeDps (const TWeapon& Weapon)
 {
@@ -129,6 +155,7 @@ FRT_DECLARE_TYPE(frt::test_game::types::SWeaponRules, "TestGame.Weapon");
 FRT_DECLARE_TYPE(frt::test_game::types::SBlaster, "TestGame.Blaster");
 FRT_DECLARE_TYPE(frt::test_game::types::SGadget, "TestGame.Gadget");
 FRT_DECLARE_TYPE(frt::test_game::types::SInserted, "TestGame.Inserted");
+FRT_DECLARE_TYPE(frt::test_game::types::SNamed, "Test.Named");
 
 FRT_REFLECT_STRUCT(frt::test_game::types::SAmmoRow, meta::TableRow)
 	FRT_FIELD(Damage)
@@ -208,6 +235,10 @@ FRT_REFLECT_STRUCT(frt::test_game::types::SInserted, meta::DataAsset)
 	FRT_FIELD(Value)
 FRT_REFLECT_END()
 
+FRT_REFLECT_STRUCT(frt::test_game::types::SNamed, meta::DataAsset)
+	FRT_FIELD(DisplayName)
+FRT_REFLECT_END()
+
 namespace
 {
 // The variant's types, in registration order (the Weapon first: its closure brings the enum and the row type).
@@ -242,7 +273,149 @@ void RegisterVariantTypes (const reflect::STypeRegistrar& Registrar, FStringView
 	{
 		(void)FRT_REGISTER_TYPES(Registrar, SWeapon, SAmmoRow, SGadget);
 	}
+	// Last in every variant: no TypeId of the types above moves because of it.
+	(void)FRT_REGISTER_TYPES(Registrar, SNamed);
 }
+}
+
+
+/**
+ * The v9 registrar members' game side (M6 brief, S0 item 9), registered in every variant; C6, V6, H6b, I6b and K6 test
+ * against them. Until their owners land, the importer, builder and validator members refuse (counted by CGameModule,
+ * never fatal), and in Release the members are null.
+ *	- The importer Test.Blob claims ".testblob": its records are frt.Raw (MainType), Analyze records nothing (as Core's Raw
+ *	  importer), and GetBuilds asks for the builder Test.Blob for the main asset.
+ *	- The builder Test.Blob (facet None) writes Raw's outputs, Header and Data, through WriteRawOutputs with the source's
+ *	  bytes reversed, so its records load through Core's CRawType and a test can tell the game builder ran.
+ *	- The validator Test.UniqueDisplayName (DATA010 through V6) reports every DisplayName two or more Test.Named records
+ *	  share, once, on the first of them in the query's order, naming them all; an empty DisplayName is no name and is
+ *	  never reported.
+ */
+namespace frt::test_game::assets_v9
+{
+constexpr FStringLiteral BlobExtensions[] = { ".testblob" };
+
+class CBlobImporter final : public assets::IAssetImporter
+{
+public:
+	const assets::SImporterDesc& GetInfo () const noexcept override
+	{
+		static const assets::SImporterDesc desc { BlobImporterName, BlobExtensions,
+			assets::SGuid::Parse("526dd503af6a44008c8bdffc782882a2").value_or(assets::SGuid {}), assets::EAssetTypeIndex::Raw, {},
+			true };
+		return desc;
+	}
+
+	bool Analyze (const assets::SAnalyzeInput& /*In*/, const assets::SResolvedSettings& /*Settings*/,
+		assets::SAnalyzeResult& /*Out*/) const override
+	{
+		return true;
+	}
+
+	void GetBuilds (const assets::SAnalyzeResult& /*Analysis*/, std::vector<assets::SBuildRequest>& Out) const override
+	{
+		Out.push_back(assets::SBuildRequest { BlobBuilderName, 0u });
+	}
+};
+
+class CBlobBuilder final : public assets::IAssetBuilder
+{
+public:
+	CBlobBuilder ()
+	{
+		Info.Name = BlobBuilderName;
+		Info.Bucket = BlobBuilderName;
+		Info.Version = assets::SGuid::Parse("2573a2c0708b427896be86d4d7f9c57c").value_or(assets::SGuid {});
+		Info.Facet = assets::ETargetFacet::None;
+	}
+
+	const assets::SAssetBuilderInfo& GetInfo () const override { return Info; }
+
+	void WriteKeySettings (const assets::SResolvedSettings& /*Settings*/, const assets::STargetView& /*Target*/,
+		assets::CKeyWriter& /*Writer*/) const override
+	{}
+
+	assets::EBuildResult Build (assets::IBuildContext& Context, const assets::SResolvedSettings& /*Settings*/,
+		assets::SBuildOutputs& Out) const override
+	{
+		if (Context.IsCancelled())
+		{
+			return assets::EBuildResult::Cancelled;
+		}
+		const std::span<const uint8> source = Context.ReadSource();
+		const std::vector<uint8> reversed(source.rbegin(), source.rend());
+		assets::WriteRawOutputs(reversed, Out);
+		return assets::EBuildResult::Ok;
+	}
+
+private:
+	assets::SAssetBuilderInfo Info;
+};
+
+class CUniqueDisplayNameValidator final : public assets::IDataValidator
+{
+public:
+	assets::SDataValidatorInfo GetInfo () const noexcept override
+	{
+		return assets::SDataValidatorInfo { UniqueDisplayNameValidatorName, NamedTypeName };
+	}
+
+	void Validate (const assets::SDataValidatorLookup& Lookup, assets::SDataValidateContext& Context) const override
+	{
+		std::vector<assets::SAssetId64> ids;
+		if (!Lookup.QueryIds(FString::Format("type:{}", NamedTypeName).View(), ids))
+		{
+			return;
+		}
+		// (name, position in the query's order): sorted by name, then position, so each run starts with its first record.
+		std::vector<std::pair<FString, uint32>> names;
+		for (uint32 i = 0u; i < static_cast<uint32>(ids.size()); ++i)
+		{
+			reflect::SComputedValue value;
+			if (Lookup.GetTagValue(ids[i], "DisplayName", value) && !value.Text.IsEmpty())
+			{
+				names.emplace_back(std::move(value.Text), i);
+			}
+		}
+		std::sort(names.begin(), names.end(), [] (const auto& A, const auto& B)
+		{
+			return A.first != B.first ? A.first.View() < B.first.View() : A.second < B.second;
+		});
+		for (size_t begin = 0u; begin < names.size();)
+		{
+			size_t end = begin + 1u;
+			while (end < names.size() && names[end].first == names[begin].first)
+			{
+				++end;
+			}
+			if (end - begin > 1u)
+			{
+				FString records;
+				for (size_t i = begin; i < end; ++i)
+				{
+					FString path;
+					if (!Lookup.GetPath(ids[names[i].second], path))
+					{
+						path = FString::Format("{:016x}", ids[names[i].second].Value);
+					}
+					if (i != begin)
+					{
+						records += ", ";
+					}
+					records += path;
+				}
+				Context.Report(ESeverity::Error, ids[names[begin].second], "DisplayName",
+					FString::Format("DisplayName '{}' is shared by {} {} records: {}", names[begin].first, end - begin, NamedTypeName,
+						records).View());
+			}
+			begin = end;
+		}
+	}
+};
+
+const CBlobImporter BlobImporter;
+const CBlobBuilder BlobBuilder;
+const CUniqueDisplayNameValidator UniqueDisplayNameValidator;
 }
 
 
@@ -300,6 +473,11 @@ public:
 		const std::optional<FString> variant = platform::GetEnvironmentValue("FRT_TEST_GAME_VARIANT");
 		Variant = variant.has_value() && !variant->IsEmpty() ? *variant : FString("base");
 		RegisterVariantTypes(Registrar.Types, Variant.View());
+		// ABI 9's members, in every variant. A refusal is no failure: until C6 and V6 land these members refuse (CGameModule
+		// counts it), and in Release they are null.
+		(void)Registrar.Importers.Add(test_game::assets_v9::BlobImporter);
+		(void)Registrar.Builders.Add(test_game::assets_v9::BlobBuilder);
+		(void)Registrar.Validators.Add(test_game::assets_v9::UniqueDisplayNameValidator);
 	}
 
 	void BuildWorld (const SGameContext& /*Context*/) override {}
@@ -366,4 +544,9 @@ extern "C" __declspec(dllexport) const char* FrtTestGame_GetVariant ()
 extern "C" __declspec(dllexport) uint32 FrtTestGame_GetRegisterCalls ()
 {
 	return RegisterCalls;
+}
+
+extern "C" __declspec(dllexport) SDestroyCounter* FrtTestGame_GetPayloadCounters ()
+{
+	return &test_game::types::NamedDestroyed;
 }

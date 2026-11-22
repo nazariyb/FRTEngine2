@@ -12,10 +12,15 @@
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/FileWatcherService.h"
+#include "Assets/Manager/AssetManager.h"
+#include "Assets/Manager/LoadSet.h"
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/Migrations.h"
 #include "Assets/MountPaths.h"
 #include "Assets/OwnerLock.h"
+#include "Assets/Pipeline/BuilderRegistry.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Validation/DataValidator.h"
 #include "Assets/Vcs/VcsProviderSet.h"
 #include "ECS/ComponentRegistry.h"
 #include "ECS/CoreComponents.h"
@@ -81,6 +86,13 @@ void CCoreModuleReleaseListener::OnModuleRelease (platform::EModuleReleasePhase 
 			// The types and component types the module registered refer to its image (their descriptors, names, functions):
 			// released-type stubs from here on.
 			reflect::CTypeRegistry::Get().ReleaseModule(Image);
+#if FRT_WITH_DEV_TOOLS
+			// The game's builders, importers and cross-asset validators (ABI 9's registrar members, M6 decision 2): objects of
+			// its image, which only dev builds register.
+			assets::CBuilderRegistry::Get().ReleaseModule(Image);
+			assets::ReleaseGameImporters(Image);
+			assets::ReleaseDataValidators(Image);
+#endif
 			CComponentRegistry::Get().ReleaseModule(Image);
 			break;
 		case platform::EModuleReleasePhase::Verify:
@@ -387,6 +399,11 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	}
 #endif
 
+	// 4e. The asset stage's front door and the module's set (SGameContext::Assets, ::ModuleAssets), in every host that runs
+	//     a frame: stand-ins until the asset stage takes this place (M6 decisions 39, 50; piece K6).
+	Assets = std::make_unique<assets::CAssetManager>(assets::SAssetManagerDesc {});
+	ModuleAssets = std::make_unique<assets::CLoadSet>("Module");
+
 	// 5. Real-time clock.
 	Clock = std::make_unique<CTimer>();
 	Clock->Reset();
@@ -554,6 +571,9 @@ void CEngine::ShutDown ()
 	}
 #endif
 	HeadlessMaterials.reset();
+	// The asset stage's stand-ins, after the renderer, where the stage's ShutDown will be (M6 decision 6).
+	ModuleAssets.reset();
+	Assets.reset();
 	// After the renderer, whose libraries subscribe to it; the input actions (a member, destroyed
 	// later) end theirs first. Ends every subscription left.
 	InputActions.SetFileWatcher(nullptr);
@@ -705,6 +725,18 @@ graphics::CMaterialLibrary& CEngine::GetMaterials ()
 #else
 	return *HeadlessMaterials;
 #endif
+}
+
+assets::CAssetManager& CEngine::GetAssets ()
+{
+	frt_assert(Assets);
+	return *Assets;
+}
+
+assets::CLoadSet& CEngine::GetModuleAssets ()
+{
+	frt_assert(ModuleAssets);
+	return *ModuleAssets;
 }
 
 bool CEngine::IsExclusiveFullscreen () const

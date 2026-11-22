@@ -19,7 +19,13 @@
  * field: the variants of the M5 brief's conventions) and registers the variant's types: TestGame.Weapon (a primary data
  * asset with a reference of each kind to every Core asset type that has a reflected type, frt.Transform and frt.Color
  * fields, the enum TestGame.Damage, the computed tag DPS and an upgrader from version 1), TestGame.AmmoRow (a row type)
- * and TestGame.Gadget (a data asset with no functions); Game/TestGame.cpp says what each variant changes. Besides the game, it exports hooks a test calls by name, so the code they run - a job blocked in the module, a
+ * and TestGame.Gadget (a data asset with no functions); Game/TestGame.cpp says what each variant changes. Every variant
+ * then registers Test.Named (a data asset with one field, DisplayName, whose destructor counts into a module counter),
+ * last, so no TypeId of the others moves. Through ABI 9's registrar members (M6 brief, S0 item 9) it also registers, in
+ * dev builds, the importer Test.Blob (claims .testblob, records of frt.Raw), the builder Test.Blob (facet None; Raw's
+ * Header and Data through WriteRawOutputs, the source's bytes reversed) and the validator Test.UniqueDisplayName
+ * (DATA010 for a DisplayName two Test.Named records share); members whose owner has not landed refuse, which never fails
+ * the load. Besides the game, it exports hooks a test calls by name, so the code they run - a job blocked in the module, a
  * callable whose invoker and manager the module instantiated, a build step, a decode - is in the module's image when
  * the module is released and unloaded (Core-Test/Engine/GameModuleTest.cpp).
  *
@@ -37,6 +43,13 @@ inline constexpr FStringLiteral AmmoRowTypeName = "TestGame.AmmoRow";
 inline constexpr FStringLiteral GadgetTypeName = "TestGame.Gadget";
 inline constexpr FStringLiteral InsertedTypeName = "TestGame.Inserted";    // the insert variant's first type
 inline constexpr FStringLiteral DamageTypeName = "TestGame.Damage";
+inline constexpr FStringLiteral NamedTypeName = "Test.Named";            // registered last in every variant (ABI 9)
+
+// ABI 9's registrar members, game side (Game/TestGame.cpp).
+inline constexpr FStringLiteral BlobImporterName = "Test.Blob";          // claims BlobExtension; records of frt.Raw
+inline constexpr FStringLiteral BlobExtension = ".testblob";
+inline constexpr FStringLiteral BlobBuilderName = "Test.Blob";           // Raw's Header and Data, the source reversed
+inline constexpr FStringLiteral UniqueDisplayNameValidatorName = "Test.UniqueDisplayName";   // DATA010 on Test.Named
 
 // What a hook blocked in the module waits on. Entered once the module's code runs, Release set by the test (a second
 // thread, or its watchdog), Returned once the module's code has returned.
@@ -98,6 +111,12 @@ using GetVariantFunction = const char* (*) ();
 // uint32 (): how many times RegisterTypes ran in this load of the module.
 inline constexpr char GetRegisterCallsName[] = "FrtTestGame_GetRegisterCalls";
 using GetRegisterCallsFunction = uint32 (*) ();
+
+// SDestroyCounter* (): the counter Test.Named's destructor increments - every destruction of an instance: a payload, a
+// default instance, a copy. It lives in the module, so it is read only while the module is mapped: before Unload, or
+// from a release listener's phase before the unload (ReleaseModule, after CCoreModuleReleaseListener's).
+inline constexpr char GetPayloadCountersName[] = "FrtTestGame_GetPayloadCounters";
+using GetPayloadCountersFunction = SDestroyCounter* (*) ();
 
 /**
  * Where the test modules are. CGameModule::Load(Name, Directory) loads <Directory>/<Name>-<Configuration>.dll: the test

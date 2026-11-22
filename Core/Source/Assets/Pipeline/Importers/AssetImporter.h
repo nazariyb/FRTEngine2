@@ -17,6 +17,7 @@
 #include "Assets/Registry/RegistryTypes.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Engine/GameTypes.h"
 #include "Functional/FunctionRef.h"
 #include "Hash/StableHash.h"
 
@@ -45,9 +46,15 @@
  * the same pass through platform::ReadFileChunksStable and return the hash in SAnalyzeResult::ContentHash, so the
  * registry need not read the file a second time.
  */
+namespace frt::platform
+{
+struct SModuleImage;
+}
+
 namespace frt::reflect
 {
 class CDataTree;
+struct SRegisterContext;
 struct SValidateLookup;
 }
 
@@ -143,8 +150,8 @@ struct SAnalyzeResult
  * is the importer's own step for formats a builder reads translated (DataTable.Csv returns the mapped tree, H6). Both
  * have defaults - no builds; Translate Failed - so the Analyze-only importers (Texture, Model.Gltf, the legacy material and
  * input ones) compile unchanged until their milestones. Module ABI v9 (decision 2): this vtable is frozen at v9, game
- * importers register through SGameTypeRegistrar::Importers (SImporterRegistrar), and a new virtual Core calls needs an
- * ABI bump.
+ * importers register through SGameTypeRegistrar::Importers (SImporterRegistrar, Engine/GameTypes.h; MakeImporterRegistrar
+ * below), and a new virtual Core calls needs an ABI bump.
  */
 class IAssetImporter
 {
@@ -169,17 +176,16 @@ public:
 };
 
 /**
- * The registrar member for a game's importers (SGameTypeRegistrar::Importers, decision 2): a POD like
- * reflect::STypeRegistrar; null in Release. Game importers are appended after Core's and released at the module barrier;
- * Add returns false when Register is null or the registration was refused.
+ * The registrar member SGameTypeRegistrar::Importers (SImporterRegistrar, Engine/GameTypes.h) for the module Context
+ * names: its Register appends a game importer after Core's in the importer table (its extensions claimed like a row's),
+ * owned by Context.Image. CGameModule calls it in dev builds only (the member is null in Release). Context is kept by
+ * address until the module's registration returns. Defined in Pipeline/ImporterTable.cpp (piece C6).
  */
-struct SImporterRegistrar
-{
-	void* Context = nullptr;
-	bool (*Register) (void* Context, const IAssetImporter* Importer) = nullptr;
-
-	bool Add (const IAssetImporter& Instance) const { return Register != nullptr && Register(Context, &Instance); }
-};
+[[nodiscard]] FRT_CORE_API SImporterRegistrar MakeImporterRegistrar (const reflect::SRegisterContext& Context);
+SImporterRegistrar MakeImporterRegistrar (const reflect::SRegisterContext&& Context) = delete;
+// Forgets every game importer whose object lies in Image (the core release listener's ReleaseModule phase, beside
+// CBuilderRegistry::ReleaseModule). Defined in Pipeline/ImporterTable.cpp (piece C6).
+FRT_CORE_API void ReleaseGameImporters (const platform::SModuleImage& Image);
 
 // Every importer with an Analyze implementation, in ImporterTable's order (the available rows).
 [[nodiscard]] FRT_CORE_API std::span<const IAssetImporter* const> GetAssetImporters () noexcept;

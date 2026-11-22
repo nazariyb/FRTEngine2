@@ -15,6 +15,7 @@ void BlankGame::BuildWorld (const SGameContext& Context)
 {
 	CWorldScene& world = Context.World;
 	CMaterialLibrary& materials = Context.Materials;
+	// Data loads through Context.Assets (FRT_ASSET constants), and the world keeps what it uses in Context.WorldAssets.
 	// The project's Content/, where its assets are.
 	const std::filesystem::path content = paths::GetProjectContentDir();
 

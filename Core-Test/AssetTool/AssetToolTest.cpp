@@ -1845,7 +1845,9 @@ TEST_F(AssetToolTypesTest, TypesListsTheGamesTypesAndTheSchemaLockCatchesAFieldT
 	EXPECT_EQ(weaponType->Role, reflect::ETypeRole::DataAsset);
 	for (const reflect::SSchemaLockType& type : lock.Types)
 	{
-		EXPECT_TRUE(type.Name.StartsWith("TestGame.")) << "only the module's own types: " << type.Name.CStr();
+		// TestGame.* and, since ABI 9, Test.Named (Core-Test/TestGame/TestGame.h).
+		EXPECT_TRUE(type.Name.StartsWith("TestGame.") || type.Name == test_game::NamedTypeName)
+			<< "only the module's own types: " << type.Name.CStr();
 	}
 
 	// A field the committed lock holds and the code no longer has, in a CRLF working copy of the lock.

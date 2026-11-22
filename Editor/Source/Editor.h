@@ -29,6 +29,11 @@ class CGameModule;
 class CWorldScene;
 }
 
+namespace frt::assets
+{
+class CLoadSet;
+}
+
 namespace frt::editor
 {
 class CEditorSmokeTest;
@@ -144,6 +149,8 @@ private:
 	FString GameProblem;                               // why there is no game or world; shown until a build fixes it
 
 	std::unique_ptr<CWorldScene> EditWorld;
+	// The edit world's load set (SGameContext::WorldAssets of BuildEditWorld): emptied whenever the edit world goes.
+	std::unique_ptr<assets::CLoadSet> EditWorldAssets;
 	graphics::CCamera SceneCamera;                     // the Scene view's camera: the editor's, not the world's
 	CViewportCameraController SceneCameraController;
 

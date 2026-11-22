@@ -5,6 +5,7 @@
 #include "Assets/AssetId.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Engine/GameTypes.h"
 #include "Functional/FunctionRef.h"
 #include "Reflect/TypeDesc.h"
 
@@ -12,6 +13,11 @@
 namespace frt::platform
 {
 struct SModuleImage;
+}
+
+namespace frt::reflect
+{
+struct SRegisterContext;
 }
 
 
@@ -24,8 +30,8 @@ struct SModuleImage;
  * No registry class becomes module ABI: the lookup is a POD function table like reflect::SValidateLookup plus a text
  * query that returns ids, and results go through a POD reporting table. Module ABI v9 (decision 2): IDataValidator's
  * vtable is frozen at v9, and SDataValidatorInfo, SDataValidatorLookup, SDataValidateContext and SValidatorRegistrar are
- * v9 layouts. Game validators register through SGameTypeRegistrar::Validators and are released at the module barrier
- * (ReleaseDataValidators from the core release listener).
+ * v9 layouts. Game validators register through SGameTypeRegistrar::Validators (Engine/GameTypes.h) and are released at the
+ * module barrier (ReleaseDataValidators from the core release listener).
  */
 namespace frt::assets
 {
@@ -103,16 +109,12 @@ public:
 };
 
 /**
- * The registrar member for a game's validators (SGameTypeRegistrar::Validators, decision 2): a POD like
- * reflect::STypeRegistrar; null in Release. Add returns false when Register is null or the registration was refused.
+ * The registrar member SGameTypeRegistrar::Validators (SValidatorRegistrar, Engine/GameTypes.h) for the module Context
+ * names: its Register is RegisterDataValidator with Context.Image as the owner. CGameModule calls it in dev builds only
+ * (the member is null in Release). Context is kept by address until the module's registration returns.
  */
-struct SValidatorRegistrar
-{
-	void* Context = nullptr;
-	bool (*Register) (void* Context, const IDataValidator* Validator) = nullptr;
-
-	bool Add (const IDataValidator& Instance) const { return Register != nullptr && Register(Context, &Instance); }
-};
+[[nodiscard]] FRT_CORE_API SValidatorRegistrar MakeValidatorRegistrar (const reflect::SRegisterContext& Context);
+SValidatorRegistrar MakeValidatorRegistrar (const reflect::SRegisterContext&& Context) = delete;
 
 // ---- The validator registry (V6, Assets/Validation/DataValidators.cpp). Main thread. ----
 

@@ -45,7 +45,7 @@ bool CStreamableManager::IsIdle () const
 	return true;
 }
 
-std::span<const SAssetChange> CStreamableManager::GetChanges () const
+std::span<const SStreamableChange> CStreamableManager::GetChanges () const
 {
 	return {};
 }

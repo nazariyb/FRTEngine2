@@ -27,8 +27,10 @@ class CWindow;
 
 namespace frt::assets
 {
+class CAssetManager;
 class CAssetRegistry;
 class CDerivedDataCache;
+class CLoadSet;
 class CFileWatcherService;
 class CMountTable;
 class CVcsProviderSet;
@@ -98,8 +100,10 @@ struct SEngineDesc
 /**
  * The module-release barrier's adapter for Core's process-wide registries (design §6.1, §6.7; Platform/ModuleRelease.h),
  * which know nothing of Engine/: in ReleaseModule the CPU profiler collects its pending scopes first
- * (CCpuProfiler::CollectPending: names still readable), then the type registry and the component registry release the
- * image's entries (CTypeRegistry::ReleaseModule, CComponentRegistry::ReleaseModule); in Verify (Debug) the type
+ * (CCpuProfiler::CollectPending: names still readable), then the type registry, in dev builds the registries of game
+ * builders, importers and validators (CBuilderRegistry::ReleaseModule, ReleaseGameImporters, ReleaseDataValidators: ABI 9's
+ * registrar members, M6 decision 2), and the component registry release the image's entries
+ * (CTypeRegistry::ReleaseModule, CComponentRegistry::ReleaseModule); in Verify (Debug) the type
  * registry asserts it keeps no pointer into the image; in AfterUnload the profiler collects what the unload itself
  * recorded (CCpuProfiler::ReleaseModule: scopes of DLL_PROCESS_DETACH, named without reading their names).
  *
@@ -131,8 +135,9 @@ struct SViewToRender
  * GEA "Subsystem Start-Up and Shut-Down") - never through static construction order:
  *   StartUp:  components, Core's reflected types, config (+ command line, user settings), memory,
  *             worker pool, the game module (loaded, its types registered) and the types finalized,
- *             derived-data cache, file watcher, mounts and asset registry (dev builds), clock, window,
- *             renderer, input actions, UI; a tool host stops once the types are finalized
+ *             derived-data cache, file watcher, mounts and asset registry (dev builds), the asset
+ *             manager and the module's load set, clock, window, renderer, input actions, UI; a tool
+ *             host stops once the types are finalized
  *             (SEngineDesc::bToolHost).
  *   ShutDown: the asset registry, then the game module (its release barrier, design §6.7), then
  *             the exact reverse, after the GPU is idle.
@@ -231,6 +236,13 @@ public:
 	void EndAssetRegistry ();
 	// The renderer's library, or a standalone one when headless.
 	graphics::CMaterialLibrary& GetMaterials ();
+	// The asset manager (Assets/Manager/AssetManager.h), SGameContext::Assets: the front door over the asset stage's catalog
+	// and streamable manager. And the stage's one ModuleAssets set (Assets/Manager/LoadSet.h), SGameContext::ModuleAssets,
+	// which the module's release barrier clears. Valid from StartUp to ShutDown in every host but a tool host, Release and
+	// Headless included. Until the asset stage (Engine/AssetStage.h, M6 piece K6) owns them they are stand-ins: a manager
+	// that resolves and loads nothing and a set that holds nothing (M6 brief, S0 item 8).
+	assets::CAssetManager& GetAssets ();
+	assets::CLoadSet& GetModuleAssets ();
 
 	// The game module (SEngineDesc::GameModule): loaded or not, from StartUp to ShutDown; it never changes owner (design
 	// §6.1). Hosts create game instances from it (CGameModule::CreateGame) and poll it for a newer build.
@@ -304,6 +316,10 @@ private:
 	std::unique_ptr<assets::SLifecycleDesc> AssetLifecycle;
 	std::unique_ptr<assets::CVcsProviderSet> VcsProviders;
 	std::unique_ptr<assets::CAssetRegistry> AssetRegistry;
+	// The asset stage's front door and its ModuleAssets set (GetAssets, GetModuleAssets): created after the registry and
+	// destroyed after the renderer, where the stage will be (M6 decisions 6, 39, 50). Members in every build.
+	std::unique_ptr<assets::CAssetManager> Assets;
+	std::unique_ptr<assets::CLoadSet> ModuleAssets;
 	std::unique_ptr<CTimer> Clock;
 	// Window, renderer, UI. One opaque block defined in Engine.cpp: headless builds compile none
 	// of them, yet the class layout must not depend on FRT_HEADLESS.

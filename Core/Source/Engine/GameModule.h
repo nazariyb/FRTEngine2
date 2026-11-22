@@ -53,15 +53,33 @@ class CConfig;
 //   compiled into a module; a custom op writes events, never Finish). The function pointers'
 //   signatures are pinned as well; a custom op reports a read failure as a message (FString), so
 //   SDiagnostic is not part of the contract.
+// Since 9 (asset manager M6, design §10.7, §14.7, M6 decision 2) game code reaches the asset
+// runtime and implements the pipeline's interfaces, so the contract also names
+// - SGameContext's Assets, WorldAssets and ModuleAssets (GameInstance.h), and the registrar's five
+//   members { Types; AssetTypes; Importers; Builders; Validators; } (80 bytes,
+//   Engine/GameTypes.h), each a POD with an inline Add, the dev members null in Release.
+//   AssetTypes refuses every registration in 9: IAssetType, its decode, finalize and unload
+//   structs and IResidencyPool are not module ABI, and game asset types open with 10 (M9a);
+// - the vtables of IAssetImporter, IAssetBuilder, IBuildContext and IDataValidator
+//   (Assets/Pipeline/Importers/AssetImporter.h, Assets/Pipeline/Builders/AssetBuilder.h,
+//   Assets/Validation/DataValidator.h) with the structs they pass. The vtable rule:
+//   IBuildContext, which Core implements and the game calls, grows only by appending virtuals;
+//   IAssetImporter, IAssetBuilder and IDataValidator, which the game implements and Core calls,
+//   are frozen at 9, and a new virtual Core calls needs a bump;
+// - SEnumEntry::FormerNames (40 bytes); SAssetRefConst and FRT_ASSET (Assets/AssetRefConst.h);
+//   HAsset, TAssetHandle, TAssetPtr and CStreamableHandle (8 bytes each) and TAssetClone
+//   (Assets/Runtime/); the reference value types' member functions; CDataTree's inline code.
+//   The out-of-line rule: inline code in a game-visible runtime type touches no slot column - it
+//   calls exported functions (Assets/Runtime/SlotApi.h) - and CAssetManager, CStreamableManager
+//   and CLoadSet reach game code by reference only, so the slot table's layout is never module
+//   ABI.
 // Core-Test/Engine/GameModuleAbiTest.cpp pins every size and offset of them, so a layout change
-// fails to compile until this number goes up with it. The asset interfaces become part of the
-// contract when game code first implements them: IAssetType, IAssetImporter, IAssetBuilder and
-// IDataValidator, with TAssetPtr, CStreamableHandle and CDataTree's inline code (M6, version 9).
+// fails to compile until this number goes up with it.
 //
 // Each bump replaces Core-Test/FrozenTemplates/v<N> with the templates of the version before it,
 // so the build proves that game code written for it still compiles (a rebuild is all a game
 // needs, unless the bump's migration note in README.md says otherwise).
-#define FRT_GAME_API_VERSION 8u
+#define FRT_GAME_API_VERSION 9u
 
 #if defined(FRT_HEADLESS)
 #define FRT_GAME_MODULE_HEADLESS 1u
@@ -124,7 +142,9 @@ namespace frt
  * scanned. No host keeps one of its own; tests make their own.
  *
  * Load: the module's file, the ABI check, then its types - FrtRegisterGameTypes through the
- * registrar of reflect::MakeTypeRegistrar, under the module's image and build stamp
+ * registrar of reflect::MakeTypeRegistrar and, from ABI 9, the asset members' adapters
+ * (MakeAssetTypeRegistrar, MakeImporterRegistrar, MakeBuilderRegistrar, MakeValidatorRegistrar; the
+ * last three in dev builds only), under the module's image and build stamp
  * (platform::GetModuleBuildStamp) - and reflect::FinalizeRegistrations; then every module-release
  * listener's OnModuleLoaded learns which types changed (platform::NotifyModuleLoaded). The
  * registration always happens behind a barrier, because it changes the type registry that pool work
@@ -197,6 +217,24 @@ public:
 	uint32 GetRegisteredTypeCount () const { return RegisteredTypes; }
 	uint32 GetRefusedTypeCount () const { return RefusedTypes; }
 
+	// What the module handed the registrar's asset members at the last Load (ABI 9, M6 decision 2), counted apart from
+	// the types: a refused registration never fails a load. Offered counts the calls that reached Core (a member Core left
+	// null - Importers, Builders and Validators in Release - reaches nothing), Refused those Core turned down (AssetTypes
+	// always, in ABI 9).
+	struct SRegistrationCount
+	{
+		uint32 Offered = 0u;
+		uint32 Refused = 0u;
+	};
+	struct SAssetRegistrations
+	{
+		SRegistrationCount AssetTypes;
+		SRegistrationCount Importers;
+		SRegistrationCount Builders;
+		SRegistrationCount Validators;
+	};
+	const SAssetRegistrations& GetAssetRegistrations () const { return AssetRegistrations; }
+
 	// Prints nothing, not even failures (a tool host, whose standard output is its own; it reports
 	// GetLoadError itself). Off by default: Load says what it loaded on stdout, failures on stderr.
 	void SetQuiet (bool bInQuiet) { bQuiet = bInQuiet; }
@@ -236,6 +274,7 @@ private:
 	platform::SCodeStamp CodeStamp;
 	uint32 RegisteredTypes = 0u;
 	uint32 RefusedTypes = 0u;
+	SAssetRegistrations AssetRegistrations;
 	bool bQuiet = false;
 	bool bMissing = false;
 	// The types of the module released last, until the next Load compares against them.

@@ -1,16 +1,20 @@
 // The game module ABI (Engine/GameModule.h, FRT_GAME_API_VERSION; design §6.3.1 "Module ABI", §14.7): every type a game
-// module's image and Core exchange since version 8 - the reflection descriptors, the value and validation types, the
-// registrar, the reference value types and the opaque upgrade handles - has its size and member offsets pinned here.
-// A layout edit to any of them fails to compile until the version is bumped with it - or, for a descriptor change
-// within one ABI version (an S0 amendment), ReflectLayoutVersion is - and this file is updated in the same commit, so a
-// module built against the old layout is refused: by the ABI check, or by registration's LayoutVersion check.
-// The frozen v7 templates (Core-Test/FrozenTemplates/v7, built by FrozenTemplate-<Name>) prove the other half: game code
-// written for version 7 still compiles against these headers without an edit.
+// module's image and Core exchange - since version 8 the reflection descriptors, the value and validation types, the
+// registrar, the reference value types and the opaque upgrade handles; since version 9 (M6 decision 2) SGameContext's new
+// members, the registrar's five members, SEnumEntry::FormerNames, SAssetRefConst and the runtime handles - has its size
+// and member offsets pinned here. A layout edit to any of them fails to compile (SGameContext, whose members are
+// references offsetof cannot name, fails its test instead) until the version is bumped with it - or, for a change within
+// one ABI version (an S0 amendment), ReflectLayoutVersion is or the merge's migration note names it - and this file is
+// updated in the same commit, so a module built against the old layout is refused: by the ABI check, or by
+// registration's LayoutVersion check. The frozen v8 templates (Core-Test/FrozenTemplates/v8, built by
+// FrozenTemplate-<Name>) prove the other half: game code written for version 8 still compiles against these headers
+// without an edit.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
 
 #include <cstddef>
+#include <cstring>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -18,11 +22,19 @@
 
 #include "GameInstance.h"
 #include "Assets/AssetRef.h"
+#include "Assets/AssetRefConst.h"
+#include "Assets/Manager/AssetManager.h"
+#include "Assets/Manager/LoadSet.h"
+#include "Assets/Runtime/AssetHandle.h"
+#include "Assets/Runtime/AssetPtr.h"
+#include "Assets/Runtime/AssetType.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "Engine/GameModule.h"
 #include "Engine/GameTypes.h"
 #include "Reflect/DataTree.h"
 #include "Reflect/TypeDesc.h"
 #include "Reflect/TypeRegistry.h"
+#include "Log/LogCapture.h"
 
 using namespace frt;
 using namespace frt::reflect;
@@ -35,7 +47,7 @@ struct SAbiTarget {};
 
 // ---- The version ----
 
-static_assert(FRT_GAME_API_VERSION == 8u, "a layout change below goes with a version bump: update this file with it");
+static_assert(FRT_GAME_API_VERSION == 9u, "a layout change below goes with a version bump: update this file with it");
 static_assert(((FRT_GAME_MODULE_ABI) >> 16u) == FRT_GAME_API_VERSION);
 static_assert(ReflectLayoutVersion == 2u);   // 2: SFieldDesc gained KeyField (88 bytes)
 
@@ -109,8 +121,9 @@ static_assert(offsetof(SFieldMeta, AllowedTypes) == 112u);
 static_assert(offsetof(SFieldMeta, Validate) == 128u);
 #endif
 
-static_assert(sizeof(SEnumEntry) == 24u);
+static_assert(sizeof(SEnumEntry) == 40u && alignof(SEnumEntry) == 8u);   // v9: FormerNames (M6 decision 8)
 static_assert(offsetof(SEnumEntry, Name) == 0u && offsetof(SEnumEntry, Value) == 16u);
+static_assert(offsetof(SEnumEntry, FormerNames) == 24u);
 static_assert(sizeof(SEnumDesc) == 24u);
 static_assert(offsetof(SEnumDesc, Entries) == 0u && offsetof(SEnumDesc, UnderlyingSize) == 16u);
 static_assert(offsetof(SEnumDesc, bSigned) == 17u && offsetof(SEnumDesc, bFlags) == 18u);
@@ -179,7 +192,26 @@ static_assert(sizeof(SUpgradeContext) == 8u && offsetof(SUpgradeContext, Impl) =
 
 static_assert(sizeof(STypeRegistrar) == 16u);
 static_assert(offsetof(STypeRegistrar, Context) == 0u && offsetof(STypeRegistrar, Register) == 8u);
-static_assert(sizeof(SGameTypeRegistrar) == 16u && offsetof(SGameTypeRegistrar, Types) == 0u);
+
+// v9 (M6 decision 2): five members, 16 -> 80 bytes, the same in every configuration.
+static_assert(sizeof(SGameTypeRegistrar) == 80u && alignof(SGameTypeRegistrar) == 8u);
+static_assert(offsetof(SGameTypeRegistrar, Types) == 0u);
+static_assert(offsetof(SGameTypeRegistrar, AssetTypes) == 16u);
+static_assert(offsetof(SGameTypeRegistrar, Importers) == 32u);
+static_assert(offsetof(SGameTypeRegistrar, Builders) == 48u);
+static_assert(offsetof(SGameTypeRegistrar, Validators) == 64u);
+namespace
+{
+// Each member is { void* Context; bool (*Register) (void*, const X*); } with an inline Add, like STypeRegistrar.
+template <typename TMember, typename TObject>
+constexpr bool IsRegistrarMember = sizeof(TMember) == 16u && offsetof(TMember, Context) == 0u
+	&& offsetof(TMember, Register) == 8u && std::is_same_v<decltype(TMember::Register), bool (*) (void*, const TObject*)>
+	&& std::is_standard_layout_v<TMember>;
+}
+static_assert(IsRegistrarMember<assets::SAssetTypeRegistrar, assets::IAssetType>);
+static_assert(IsRegistrarMember<assets::SImporterRegistrar, assets::IAssetImporter>);
+static_assert(IsRegistrarMember<assets::SBuilderRegistrar, assets::IAssetBuilder>);
+static_assert(IsRegistrarMember<assets::SValidatorRegistrar, assets::IDataValidator>);
 
 // The registrar keeps its context by address, so MakeTypeRegistrar takes no temporary (it would dangle by the time the
 // module calls Register).
@@ -190,6 +222,45 @@ concept CanMakeRegistrarFrom = requires (TContext&& Context) { MakeTypeRegistrar
 }
 static_assert(CanMakeRegistrarFrom<SRegisterContext&> && CanMakeRegistrarFrom<const SRegisterContext&>);
 static_assert(!CanMakeRegistrarFrom<SRegisterContext> && !CanMakeRegistrarFrom<const SRegisterContext>);
+// The same for the adapter every configuration has (the other three fill the dev members).
+namespace
+{
+template <typename TContext>
+concept CanMakeAssetTypeRegistrarFrom = requires (TContext&& Context)
+{
+	assets::MakeAssetTypeRegistrar(std::forward<TContext>(Context));
+};
+}
+static_assert(CanMakeAssetTypeRegistrarFrom<const SRegisterContext&> && !CanMakeAssetTypeRegistrarFrom<SRegisterContext>);
+
+// ---- SGameContext (v9: Assets, WorldAssets and ModuleAssets after World, §10.7) ----
+
+// Seven references, 8 bytes each. offsetof cannot name a reference member (MSVC 14.38 computes the referent's address
+// instead), so the order is pinned by GameModuleAbiTest.SGameContextHoldsItsReferencesInTheV9Order below.
+static_assert(sizeof(SGameContext) == 56u && alignof(SGameContext) == 8u);
+static_assert(std::is_same_v<decltype(SGameContext::World), CWorldScene&>);
+static_assert(std::is_same_v<decltype(SGameContext::Assets), assets::CAssetManager&>);
+static_assert(std::is_same_v<decltype(SGameContext::WorldAssets), assets::CLoadSet&>);
+static_assert(std::is_same_v<decltype(SGameContext::ModuleAssets), assets::CLoadSet&>);
+static_assert(std::is_same_v<decltype(SGameContext::Materials), graphics::CMaterialLibrary&>);
+static_assert(std::is_same_v<decltype(SGameContext::InputActions), input::CInputActionLibrary&>);
+static_assert(std::is_same_v<decltype(SGameContext::Config), const config::CConfig&>);
+
+// ---- Asset references by constant and runtime handles (v9, decisions 2, 5, 51) ----
+
+static_assert(sizeof(assets::SGuid) == 16u);
+static_assert(sizeof(assets::SAssetRefConst) == 32u && alignof(assets::SAssetRefConst) == 8u);
+static_assert(offsetof(assets::SAssetRefConst, Guid) == 0u && offsetof(assets::SAssetRefConst, Path) == 16u);
+static_assert(sizeof(assets::HAsset) == 8u && alignof(assets::HAsset) == 4u);
+static_assert(offsetof(assets::HAsset, Index) == 0u && offsetof(assets::HAsset, Generation) == 4u);
+static_assert(sizeof(assets::TAssetHandle<SAbiTarget>) == 8u && offsetof(assets::TAssetHandle<SAbiTarget>, Handle) == 0u);
+static_assert(std::is_trivially_copyable_v<assets::HAsset> && std::is_trivially_copyable_v<assets::TAssetHandle<SAbiTarget>>);
+// TAssetPtr's one member (an HAsset) and CStreamableHandle's two (uint32 Index, Generation) are private: their sizes are
+// the pins, every member function being out of line or over exported functions (the out-of-line rule).
+static_assert(sizeof(assets::TAssetPtr<SAbiTarget>) == 8u && alignof(assets::TAssetPtr<SAbiTarget>) == 4u);
+static_assert(sizeof(assets::CStreamableHandle) == 8u && alignof(assets::CStreamableHandle) == 4u);
+static_assert(sizeof(assets::TAssetClone<uint64>) == 16u && offsetof(assets::TAssetClone<uint64>, Value) == 0u
+	&& offsetof(assets::TAssetClone<uint64>, Source) == 8u);
 
 // ---- Reference value types (§8.3: final from M5; M6 adds member functions only) ----
 
@@ -203,12 +274,118 @@ static_assert(sizeof(assets::SRowKey) == 16u && offsetof(assets::SRowKey, RowId)
 
 TEST(GameModuleAbiTest, AGameWithoutTypesNeedsNoRegisterTypesOfItsOwn)
 {
-	// What FRT_IMPLEMENT_GAME_MODULE's FrtRegisterGameTypes calls for a game written for version 7: GameInstance's own,
-	// which registers nothing and leaves the registrar untouched.
+	// What FRT_IMPLEMENT_GAME_MODULE's FrtRegisterGameTypes calls for a game that declares no RegisterTypes: GameInstance's
+	// own, which registers nothing and leaves the registrar untouched.
 	SGameTypeRegistrar registrar;
 	GameInstance::RegisterTypes(registrar);
 	EXPECT_EQ(registrar.Types.Context, nullptr);
 	EXPECT_EQ(registrar.Types.Register, nullptr);
+	EXPECT_EQ(registrar.AssetTypes.Register, nullptr);
+	EXPECT_EQ(registrar.Importers.Register, nullptr);
+	EXPECT_EQ(registrar.Builders.Register, nullptr);
+	EXPECT_EQ(registrar.Validators.Register, nullptr);
+}
+
+TEST(GameModuleAbiTest, SGameContextHoldsItsReferencesInTheV9Order)
+{
+	// Seven distinct addresses bound to the members in declaration order, then read back slot by slot: a reference member
+	// is stored as the address it refers to, so the k-th 8 bytes of the context must hold the k-th address.
+	alignas(8) unsigned char objects[7][8] = {};
+	const SGameContext context {
+		*reinterpret_cast<CWorldScene*>(objects[0]),
+		*reinterpret_cast<assets::CAssetManager*>(objects[1]),
+		*reinterpret_cast<assets::CLoadSet*>(objects[2]),
+		*reinterpret_cast<assets::CLoadSet*>(objects[3]),
+		*reinterpret_cast<graphics::CMaterialLibrary*>(objects[4]),
+		*reinterpret_cast<input::CInputActionLibrary*>(objects[5]),
+		*reinterpret_cast<const config::CConfig*>(objects[6]),
+	};
+	const void* slots[7] = {};
+	static_assert(sizeof(slots) == sizeof(SGameContext));
+	std::memcpy(slots, &context, sizeof(slots));
+	const char* const names[7] = { "World", "Assets", "WorldAssets", "ModuleAssets", "Materials", "InputActions", "Config" };
+	for (uint32 i = 0u; i < 7u; ++i)
+	{
+		EXPECT_EQ(slots[i], static_cast<const void*>(objects[i])) << names[i] << " is not at offset " << i * 8u;
+	}
+}
+
+namespace
+{
+// An IAssetType a game would hand the AssetTypes member: Core never calls it in v9 (every function fails the test).
+class CRefusedAssetType final : public assets::IAssetType
+{
+public:
+	const assets::SAssetTypeInfo& GetInfo () const override
+	{
+		ADD_FAILURE() << "a refused asset type was called";
+		static const assets::SAssetTypeInfo info {};
+		return info;
+	}
+	assets::EDecodeResult Decode (const assets::SDecodeInput& /*In*/, assets::SDecodeOutput& /*Out*/) const override
+	{
+		ADD_FAILURE() << "a refused asset type was called";
+		return assets::EDecodeResult::Failed;
+	}
+	assets::EFinalizeResult Finalize (assets::SFinalizeContext& /*Ctx*/, assets::SDecodeOutput&& /*In*/,
+		void*& /*InOutPayload*/) const override
+	{
+		ADD_FAILURE() << "a refused asset type was called";
+		return assets::EFinalizeResult::Failed;
+	}
+	void Unload (void* /*Payload*/, assets::SUnloadContext& /*Ctx*/) const override
+	{
+		ADD_FAILURE() << "a refused asset type was called";
+	}
+	const void* GetPlaceholder (assets::EPlaceholder /*Kind*/, TypeId /*Type*/, TypeId /*RowType*/) const override
+	{
+		ADD_FAILURE() << "a refused asset type was called";
+		return nullptr;
+	}
+	assets::IResidencyPool* GetPool () const override
+	{
+		ADD_FAILURE() << "a refused asset type was called";
+		return nullptr;
+	}
+};
+}
+
+// M6 decision 2: in v9 the registrar's AssetTypes member, which every configuration fills, refuses every registration
+// with one warning naming the module and M9a, without calling into the object; a refusal is a false from Add, never an
+// abort. The game implements no IAssetType, so Core-Test calls the member as CGameModule hands it over.
+TEST(GameModuleAbiTest, TheAssetTypesMemberRefusesEveryRegistrationNamingM9a)
+{
+	const SRegisterContext context { platform::SModuleImage {}, platform::SCodeStamp {}, "Core-TestGame" };
+	SGameTypeRegistrar registrar;
+	registrar.AssetTypes = assets::MakeAssetTypeRegistrar(context);
+	ASSERT_NE(registrar.AssetTypes.Register, nullptr) << "AssetTypes is filled in every configuration";
+	const CRefusedAssetType first;
+	const CRefusedAssetType second;
+	test::CLogCapture log;
+	EXPECT_FALSE(registrar.AssetTypes.Add(first));
+	EXPECT_FALSE(registrar.AssetTypes.Add(second));
+	ASSERT_EQ(log.GetEntries().size(), 2u) << "one line per refused registration";
+	for (const test::CLogCapture::SEntry& entry : log.GetEntries())
+	{
+		EXPECT_EQ(entry.Category, FString("assets"));
+		EXPECT_EQ(entry.Level, log::ELevel::Warning);
+		EXPECT_TRUE(entry.Text.Contains("Core-TestGame")) << entry.Line.CStr();
+		EXPECT_TRUE(entry.Text.Contains("M9a")) << entry.Line.CStr();
+		EXPECT_TRUE(entry.Text.Contains("module ABI 10")) << entry.Line.CStr();
+	}
+}
+
+// A member Core leaves null - the dev members in Release, every member of a registrar no host filled - refuses through
+// its inline Add without a call, which is how v8 code built against v9 headers never notices the members exist.
+TEST(GameModuleAbiTest, AMemberCoreLeavesNullRefusesThroughAddWithoutACall)
+{
+	const SGameTypeRegistrar registrar;
+	const CRefusedAssetType type;
+	EXPECT_FALSE(registrar.AssetTypes.Add(type));
+	// Add only takes the object's address on to Register: an object of another interface never needs to exist.
+	EXPECT_FALSE(registrar.Importers.Add(*reinterpret_cast<const assets::IAssetImporter*>(&type)));
+	EXPECT_FALSE(registrar.Builders.Add(*reinterpret_cast<const assets::IAssetBuilder*>(&type)));
+	EXPECT_FALSE(registrar.Validators.Add(*reinterpret_cast<const assets::IDataValidator*>(&type)));
 }
 
 TEST(GameModuleAbiTest, TheReferenceValueTypesAreNullUntilSet)

@@ -11,6 +11,12 @@ class CWorldScene;
 struct SGameTypeRegistrar;
 }
 
+namespace frt::assets
+{
+class CAssetManager;
+class CLoadSet;
+}
+
 namespace frt::config
 {
 class CConfig;
@@ -32,9 +38,21 @@ namespace frt
 {
 // What a game may use while it runs. Everything else - window, renderer, UI - belongs to the
 // host (the launcher, the editor), never to the game.
+//
+// Module ABI v9 (asset manager M6, design §10.7, decision 2): references in this order, pinned by
+// Core-Test/Engine/GameModuleAbiTest.cpp. Game code names fields, never positions, so v8 code
+// compiles unchanged; a module uses what it names (Assets/Manager/AssetManager.h, LoadSet.h).
+//   Assets        the front door: resolve FRT_ASSET constants and text, LoadNow, TryGet, ReadRaw
+//   WorldAssets   the host's set for the world being built or played: the edit or launcher
+//                 world's, or the play session's SessionAssets during Play (§10.5)
+//   ModuleAssets  the stage's one set for the module, cleared by the module's release barrier
+//   Materials     the legacy material library until M7, then a shim over frt.Material (§14.7)
 struct SGameContext
 {
 	CWorldScene& World;
+	assets::CAssetManager& Assets;
+	assets::CLoadSet& WorldAssets;
+	assets::CLoadSet& ModuleAssets;
 	graphics::CMaterialLibrary& Materials;
 	input::CInputActionLibrary& InputActions;
 	const config::CConfig& Config;
@@ -79,6 +97,7 @@ public:
 	 *     static void RegisterTypes (SGameTypeRegistrar& Registrar)
 	 *     {
 	 *         FRT_REGISTER_TYPES(Registrar.Types, EDamageType, SFireMode, SWeaponData);
+	 *         Registrar.Builders.Add(GWeaponIconBuilder);   // from v9: importers, builders, validators (dev builds)
 	 *     }
 	 * Static, and found by name from FRT_IMPLEMENT_GAME_MODULE (Engine/GameModule.h), so a game declares
 	 * it only when it has types: this one registers none.

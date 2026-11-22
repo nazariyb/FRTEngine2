@@ -1,6 +1,6 @@
 // The game module's loader and its release barrier (Engine/GameModule.h, Platform/Module.h, Platform/ModuleRelease.h;
 // design §6.1 "Module start-up and release", §6.7, M5 decision 29). Invariants: a module built for another ABI is refused
-// with the rebuild message, and v7 game code rebuilt against today's headers (the frozen Blank template) loads; modules
+// with the rebuild message, and v8 game code rebuilt against today's headers (the frozen Blank template) loads; modules
 // load, export and unload from any directory; a module's build stamp is its own and the same for every copy of one
 // build; and nothing of a module runs once it is unloaded - every job running or queued in its code is drained or
 // dropped, every pending callable it made is destroyed while its code is still mapped, a build of its step and a decode
@@ -8,7 +8,7 @@
 // barrier runs every phase in order around the drain and the unload, the CPU profiler collects the scopes the unload
 // itself recorded, and an engine's shutdown unloads its module through the same barrier.
 //
-// The modules: Core-TestGame and Core-TestGameStale (Core-Test/TestGame/TestGame.h) and the frozen v7 Blank template, all
+// The modules: Core-TestGame and Core-TestGameStale (Core-Test/TestGame/TestGame.h) and the frozen v8 Blank template, all
 // DLLs in Debug and Development only (a test that needs one fails when it is missing there, and skips in Release, where
 // games are linked in); Core-TestModule (Core-Test/TestModule/TestModule.h), a DLL in every configuration.
 #include <gtest/gtest.h>
@@ -502,8 +502,8 @@ TEST(GameModule, AModuleBuiltForAnotherAbiIsRefusedWithTheRebuildMessage)
 	EXPECT_TRUE(GetOwnHotReloadCopies(GetTestBinariesDir()).empty()) << "the refused module's copy stays in the binaries";
 }
 
-// v7 game code (Core-Test/FrozenTemplates/v7/Blank), rebuilt against today's headers by gameProject, is a v8 module:
-// RegisterTypes is optional, so it registers no type.
+// v8 game code (Core-Test/FrozenTemplates/v8/Blank), rebuilt against today's headers by gameProject, is a v9 module:
+// it declares an empty RegisterTypes and touches none of the registrar's new members, so it registers nothing.
 TEST(GameModule, TheFrozenBlankTemplateLoadsPassesTheAbiCheckAndRegistersNoTypes)
 {
 	ASSERT_TRUE(IsBuilt(GetModuleFile(GetFrozenBlankBinariesDir(), "FrozenTemplate-Blank")));
@@ -515,6 +515,9 @@ TEST(GameModule, TheFrozenBlankTemplateLoadsPassesTheAbiCheckAndRegistersNoTypes
 	EXPECT_TRUE(module.GetLoadError().IsEmpty());
 	EXPECT_EQ(module.GetRegisteredTypeCount(), 0u);
 	EXPECT_EQ(module.GetRefusedTypeCount(), 0u);
+	const CGameModule::SAssetRegistrations& registrations = module.GetAssetRegistrations();
+	EXPECT_EQ(registrations.AssetTypes.Offered + registrations.Importers.Offered + registrations.Builders.Offered
+		+ registrations.Validators.Offered, 0u) << "v8 game code knows no asset member of the registrar";
 	EXPECT_NE(module.GetCodeStamp(), platform::SCodeStamp {});
 	const std::filesystem::path loaded = module.GetLoadedPath();
 	EXPECT_TRUE(platform::IsModuleLoaded(loaded));
@@ -613,6 +616,89 @@ TEST(GameModule, LoadRegistersTheGamesTypesAndTellsTheListenersWhatChanged)
 	ASSERT_EQ(listener.Loads.size(), 3u);
 	EXPECT_EQ(listener.Loads[2].Image.Begin, nullptr);
 	EXPECT_EQ(listener.Loads[2].ChangedTypes, listener.Loads[0].ChangedTypes) << "every type of the released module is gone";
+}
+
+/**
+ * ABI 9's registrar (M6 decision 2, brief S0 items 8 and 9): Load hands the module every member, counts what it registers
+ * through the asset members apart from the types, and a refusal there - every one, until C6 and V6 replace the stage-0
+ * adapters - never fails the load or touches GetRefusedTypeCount. Core-TestGame registers one importer, one builder and
+ * one validator in every variant, and no asset type (the game implements no IAssetType). The counts of offers hold
+ * whatever the owners decide; each owner's own test asserts its refusals are 0.
+ */
+TEST(GameModule, LoadHandsTheModuleTheV9RegistrarAndARefusedRegistrationNeverFailsTheLoad)
+{
+	ASSERT_TRUE(IsBuilt(GetModuleFile(GetTestBinariesDir(), ModuleName)));
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	const CCoreModuleReleaseListener core;
+	CGameModule module(&pool);
+	module.SetQuiet(true);
+
+	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
+	EXPECT_TRUE(module.GetLoadError().IsEmpty());
+	EXPECT_EQ(module.GetRefusedTypeCount(), 0u) << "the asset members' refusals are counted apart";
+	const CGameModule::SAssetRegistrations& registrations = module.GetAssetRegistrations();
+	EXPECT_EQ(registrations.AssetTypes.Offered, 0u);
+	EXPECT_EQ(registrations.Importers.Offered, 1u);
+	EXPECT_EQ(registrations.Builders.Offered, 1u);
+	EXPECT_EQ(registrations.Validators.Offered, 1u);
+	EXPECT_LE(registrations.Importers.Refused, registrations.Importers.Offered);
+	EXPECT_LE(registrations.Builders.Refused, registrations.Builders.Offered);
+	EXPECT_LE(registrations.Validators.Refused, registrations.Validators.Offered);
+
+	// A reload counts afresh: the counts are the last Load's, not a running total.
+	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
+	EXPECT_EQ(module.GetAssetRegistrations().Importers.Offered, 1u);
+	EXPECT_EQ(module.GetAssetRegistrations().Builders.Offered, 1u);
+	EXPECT_EQ(module.GetAssetRegistrations().Validators.Offered, 1u);
+	module.Unload();
+}
+
+/**
+ * Test.Named (brief S0 item 9) is registered last in every variant, after TestGame.Weapon (or its variant), its enum, its
+ * row type and TestGame.Gadget, so its arrival moved no TypeId of theirs; and FrtTestGame_GetPayloadCounters is the
+ * counter its destructor - the module's code - increments: the default instance the type registry made is destroyed by
+ * the barrier's ReleaseModule phase, one count, while the image is still mapped.
+ */
+TEST(GameModule, TestNamedIsRegisteredLastAndItsDestructorCountsIntoThePayloadCounter)
+{
+	ASSERT_TRUE(IsBuilt(GetModuleFile(GetTestBinariesDir(), ModuleName)));
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	const CCoreModuleReleaseListener core;
+	// Constructed after core: in each phase it runs after CCoreModuleReleaseListener, which destroys default instances in
+	// ReleaseModule.
+	CRecordingListener listener(&pool);
+	CGameModule module(&pool);
+	module.SetQuiet(true);
+
+	ASSERT_TRUE(module.Load(ModuleName, GetTestBinariesDir())) << module.GetLoadError().CStr();
+	reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	const reflect::TypeId named = types.Find(NamedTypeName).Type;
+	ASSERT_NE(named, reflect::InvalidTypeId);
+	for (const FStringLiteral other : { WeaponTypeName, AmmoRowTypeName, GadgetTypeName, DamageTypeName })
+	{
+		const reflect::TypeId type = types.Find(other).Type;
+		ASSERT_NE(type, reflect::InvalidTypeId) << FString(other).CStr();
+		EXPECT_LT(type, named) << FString(other).CStr() << " was registered after Test.Named";
+	}
+
+	const auto getCounters = FindHook<GetPayloadCountersFunction>(module, GetPayloadCountersName);
+	ASSERT_NE(getCounters, nullptr);
+	SDestroyCounter* const counter = getCounters();
+	ASSERT_NE(counter, nullptr);
+	ASSERT_TRUE(module.GetImage().Contains(counter)) << "the counter is the module's";
+	ASSERT_NE(types.GetDefaultInstance(named), nullptr);
+	const int before = counter->Destroyed.load(std::memory_order_acquire);
+	std::optional<int> atReleaseModule;
+	listener.OnPhase = [&] (EModuleReleasePhase Phase, const platform::SModuleImage& /*Image*/)
+	{
+		if (Phase == EModuleReleasePhase::ReleaseModule)
+		{
+			atReleaseModule = counter->Destroyed.load(std::memory_order_acquire);
+		}
+	};
+	module.Unload();
+	ASSERT_TRUE(atReleaseModule.has_value());
+	EXPECT_EQ(*atReleaseModule, before + 1) << "the default instance was destroyed with the module's code, before the unload";
 }
 
 /**
