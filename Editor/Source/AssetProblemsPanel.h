@@ -29,7 +29,7 @@ class CAssetsPanel;
 /**
  * The Asset problems panel (design §12.8, M4's H4; edits [14], [18], [33]): every problem `validate` would list, over every
  * mount of the editor's registry, filterable by severity, code, type and folder and grouped by asset. Each entry has "Go to"
- * (the Assets panel lists its asset; the inspector target arrives with M6), "Open" (the file it names, and its line and
+ * (the Assets panel lists its asset, and the inspector opens it when it is a data asset or a table row, M6), "Open" (the file it names, and its line and
  * column to copy) and the fix-its M4 has (Assets/Meta/ProblemList.h): the lifecycle's actions, applied through
  * CAssetRepairs::ApplyFix and disabled where this process writes nothing, and the commands a person runs elsewhere, shown
  * and copied, never run.
@@ -60,7 +60,8 @@ public:
 	// A new list now, on a worker as always, waited for, and made again until it is of the registry's current revision (the
 	// smoke test: the pump may commit while it waits).
 	void RefreshNow (CEngine& Engine);
-	// "Go to": the Assets panel lists Entry's asset (its record, or what its folder holds) and comes to the front.
+	// "Go to": the Assets panel lists Entry's asset (its record, or what its folder holds) and comes to the front; the
+	// inspector opens the problem's subject at its next draw when it is a data asset or a table row (InspectPath).
 	void GoTo (CAssetsPanel& Assets, const assets::SProblemEntry& Entry);
 	// Before the registry shuts down: cancels a job not started yet and waits for a running one, which reads the registry's
 	// mounts, rules and providers.

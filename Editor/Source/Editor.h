@@ -8,6 +8,7 @@
 #include "Containers/String.h"
 #include "Graphics/Camera.h"
 #include "Graphics/Render/Scene/WorldExtraction.h"
+#include "Assets/Editing/DocumentSet.h"
 #include "UI/DebugTools.h"
 
 #include "AssetProblemsPanel.h"
@@ -17,6 +18,7 @@
 #include "EditorCommands.h"
 #include "EditorInput.h"
 #include "EditorLayout.h"
+#include "InspectorPanel.h"
 #include "PlaySession.h"
 #include "ViewportCamera.h"
 #include "ViewportPanel.h"
@@ -112,6 +114,11 @@ public:
 	CAssetProblemsPanel& GetProblemsPanel () { return ProblemsPanel; }
 	// The Data Browser: the registry as a read-only spreadsheet (M5, §12.2).
 	CDataBrowserPanel& GetDataBrowser () { return DataBrowser; }
+	// The inspector: the selected data asset or table row, edited through its open document (M6, §12.3).
+	CInspectorPanel& GetInspector () { return Inspector; }
+	// The open data documents and their command queue, applied at the start of each frame (M6 decision 25: K6 reads the
+	// dirty list).
+	assets::CDocumentSet& GetDocuments () { return Documents; }
 	// Newer builds of the game module loaded so far.
 	uint32 GetGameReloads () const { return GameReloads; }
 	// Whether the asset registry's initial scan was complete when the first BuildWorld ran (design §5.4: game code
@@ -181,6 +188,10 @@ private:
 	CAssetsPanel AssetsPanel;
 	CAssetProblemsPanel ProblemsPanel;
 	CDataBrowserPanel DataBrowser;
+	// The inspector's documents (declared before the inspector, whose accessor reads them, so it goes first).
+	CEditorDocumentHost DocumentHost;
+	assets::CDocumentSet Documents;
+	CInspectorPanel Inspector;
 	graphics::SRenderExtractOptions Extract;
 	CCursorCapture Capture;
 

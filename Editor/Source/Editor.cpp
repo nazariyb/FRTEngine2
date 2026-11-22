@@ -63,6 +63,9 @@ CEditor::CEditor (CEngine& InEngine)
 	, EditWorldAssets(std::make_unique<assets::CLoadSet>("World"))
 	, Play(InEngine)
 	, Viewports { { EViewportKind::Scene, "Scene" }, { EViewportKind::Game, "Game" } }
+	, DocumentHost(InEngine)
+	, Documents(&DocumentHost)
+	, Inspector(InEngine)
 {
 }
 
@@ -130,6 +133,10 @@ void CEditor::ShutDown ()
 	// waiting for a running one pumps the pool's completions while everything they may touch still stands.
 	ProblemsPanel.ShutDown();
 	DataBrowser.ShutDown();
+	if (const size_t dirty = Documents.GetDirtyDocuments().size(); dirty != 0u)
+	{
+		std::printf("[editor] %u document(s) had unsaved edits; they were not saved\n", static_cast<unsigned>(dirty));
+	}
 	graphics::CRenderer& renderer = *Engine.GetRenderer();
 	Capture.Release(*Engine.GetWindow());
 	renderer.FlushCommandQueue();
@@ -230,6 +237,7 @@ int CEditor::Run ()
 		AssetsPanel.Draw(Engine.GetAssetRegistry());
 		ProblemsPanel.Draw(Engine, AssetsPanel);
 		DataBrowser.Draw(Engine);
+		Inspector.Draw(Documents);
 
 		// ---- input: routed from what the panels reported ----
 		HandleShortcuts();
@@ -360,6 +368,9 @@ void CEditor::ApplyCommands ()
 	{
 		ApplyCommand(command);
 	}
+	// The inspector's edits and its Save, Revert, Undo and Redo (SAssetCommand, M6 decision 44): at frame start too, so no
+	// tree changes while a panel draws from it.
+	(void)Documents.ApplyPending();
 }
 
 void CEditor::ApplyCommand (const SEditorCommand& Command)
@@ -682,6 +693,7 @@ void CEditor::DrawMainMenu ()
 		ImGui::MenuItem(CAssetsPanel::Name, nullptr, &AssetsPanel.bOpen);
 		ImGui::MenuItem(CAssetProblemsPanel::Name, nullptr, &ProblemsPanel.bOpen);
 		ImGui::MenuItem(CDataBrowserPanel::Name, nullptr, &DataBrowser.bOpen);
+		ImGui::MenuItem(CInspectorPanel::Name, nullptr, &Inspector.bOpen);
 		ImGui::Separator();
 		if (ImGui::MenuItem("Maximize Viewport", shortcut(EEditorCommand::ToggleMaximize), MaximizedViewport >= 0))
 		{
