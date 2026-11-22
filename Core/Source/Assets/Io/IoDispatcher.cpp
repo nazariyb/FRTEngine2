@@ -22,18 +22,23 @@
  * (the pool destroys a completion it does not run on the owner thread too, so that one is the owner's as well).
  *
  * A group goes through: Add (its chunks recorded) -> Issue (resolved through the source; memory locations adopted; file
- * destinations allocated; the files it reads acquired in the LRU) -> waiting for its files' open tasks -> ready -> issued
- * to the backend in one batch per I/O priority with the other ready groups -> reported by the sink -> finished, its
- * result queued for DrainCompletions. A group that does not resolve, cannot get a destination, or whose file does not
- * open finishes failed before any read; a cancelled group that was not issued yet finishes cancelled at once; a group
- * with nothing to read (memory locations, empty chunks) finishes at Issue.
+ * destinations allocated) -> waiting for places under the open-file cap -> admitted (the files it reads acquired in the
+ * LRU, the missing ones' open tasks submitted) -> waiting for its files' open tasks -> ready -> issued to the backend in
+ * one batch per I/O priority with the other ready groups -> reported by the sink -> finished, its result queued for
+ * DrainCompletions. A group that does not resolve, cannot get a destination, reads more files than MaxOpenFiles or whose
+ * file does not open finishes failed before any read; a cancelled group that was not issued yet finishes cancelled at
+ * once; a group with nothing to read (memory locations, empty chunks) finishes at Issue.
  *
  * Files. One SFileHandle per backend file handle. ByIndex is the LRU: the current handle of each file index, open,
- * opening or queued for a place. A handle counts against MaxOpenFiles from its open task's submission until it closes;
- * at the cap a queued open waits until an idle handle (open, current, no group using it) can be closed - the least
- * recently idle first - so the LRU never closes a file a group still reads. CloseFile detaches a file index's handle
- * (a later read opens a new one) and closes it once no group uses it. Ready groups are issued at the end of Issue and at
- * the start of DrainCompletions, so the groups that several open tasks made ready in one pool pump go out as one batch.
+ * opening, or queued again after its open was discarded. A handle counts against MaxOpenFiles from its open task's
+ * submission until it closes. A group is admitted only when every file it reads can have its place at once - free, or
+ * made by closing an idle handle (open, current, no group using it), the least recently idle first - so the LRU never
+ * closes a file a group still reads, and no group holds a place while it waits for another: groups that share files
+ * could otherwise hold all MaxOpenFiles places, each waiting for a file none of them would ever give a place to.
+ * Waiting groups queue per work priority, most urgent first, each queue in order; a group whose files are all open or
+ * opening already takes no place and is admitted at Issue. CloseFile detaches a file index's handle (a later read opens
+ * a new one) and closes it once no group uses it. Ready groups are issued at the end of Issue and at the start of
+ * DrainCompletions, so the groups that several open tasks made ready in one pool pump go out as one batch.
  *
  * Open tasks. Their work opens the file through the backend (synchronous, on a worker) under the task's mutex; their
  * completion is an RAII result (COpenResult) that hands the file to the dispatcher when it runs and closes it when the
@@ -84,14 +89,15 @@ struct SGroupKeyHasher
 
 enum class EGroupState : uint8
 {
-	WaitingForOpen,   // a file it reads is queued or opening
+	WaitingForPlaces, // queued until every file it reads can have a place under MaxOpenFiles; holds no file
+	WaitingForOpen,   // admitted: a file it reads is opening (or queued again after a discarded open)
 	Ready,            // every file open; issued at the next flush
 	Issued,           // in a backend batch, until the sink reports it
 };
 
 enum class EHandleState : uint8
 {
-	Queued,    // waiting for a place under MaxOpenFiles
+	Queued,    // created, or its open was discarded: its open task is submitted next (a place is its own)
 	Opening,   // its open task is in the pool
 	Open,
 };
@@ -102,7 +108,8 @@ struct SChunkEntry
 	SIoChunkId Id;
 	SIoChunkLocation Location;
 	SAssetHeapBlock Destination;          // the stored bytes' block: the caller's, one allocated, or the memory location's
-	struct SFileHandle* Handle = nullptr; // the file it is read from; null for memory locations and empty chunks
+	uint32 FileSlot = 0u;                 // its file's index in SGroup::Files (file chunks)
+	struct SFileHandle* Handle = nullptr; // the file it is read from, once admitted; null for memory locations and empty chunks
 };
 
 struct SGroup
@@ -112,10 +119,12 @@ struct SGroup
 	uint32 LoadEpoch = 0u;
 	uint64 CancelTag = 0u;
 	platform::EIoPriority IoPriority = platform::EIoPriority::Normal;
-	EGroupState State = EGroupState::WaitingForOpen;
+	jobs::EWorkPriority WorkPriority = jobs::EWorkPriority::Normal;   // its open tasks' and its place in the admission queues
+	EGroupState State = EGroupState::WaitingForPlaces;
 	bool bCancelled = false;
 	std::vector<SChunkEntry> Chunks;
-	std::vector<struct SFileHandle*> Handles;   // distinct, each counted in its GroupsUsing
+	std::vector<uint32> Files;                  // the distinct file indices it reads, in the order its chunks name them
+	std::vector<struct SFileHandle*> Handles;   // once admitted: distinct, each counted in its GroupsUsing
 	uint32 HandlesPending = 0u;                 // of Handles, not open yet
 	uint64 BytesToRead = 0u;
 	// Once issued: where its reads are in the backend batch.
@@ -153,7 +162,6 @@ struct SFileHandle
 	platform::HIoFile File;
 	FString Path;                                  // once open: for messages
 	jobs::EWorkPriority Priority = jobs::EWorkPriority::Low;   // its open task's: the most urgent group's that waits
-	jobs::EWorkPriority QueuedAt = jobs::EWorkPriority::Low;   // the open queue that holds it, while Queued
 	bool bAttached = true;                         // the current handle of its file index (in ByIndex)
 	uint32 GroupsUsing = 0u;
 	std::vector<uint64> Waiting;                   // ids of groups waiting for the open
@@ -233,8 +241,8 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 
 	std::unordered_map<uint64, std::unique_ptr<SFileHandle>> Handles;
 	std::unordered_map<uint32, SFileHandle*> ByIndex;             // the LRU: each file index's current handle
-	std::deque<uint64> OpenQueues[jobs::WorkPriorityCount];        // queued handles' ids, most urgent queue first
-	std::vector<uint64> RetryOpens;                                // discarded opens to queue again at the next service
+	std::deque<uint64> AdmitQueues[jobs::WorkPriorityCount];       // ids of groups waiting for places, most urgent queue first
+	std::vector<uint64> RetryOpens;                                // discarded opens to submit again at the next service
 	std::list<SFileHandle*> IdleList;                              // open, current, unused: least recently idle first
 	uint64 NextHandleId = 1u;
 	uint32 OpenCount = 0u;                                         // handles Opening or Open
@@ -313,6 +321,7 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		group.LoadEpoch = Pending.LoadEpoch;
 		group.CancelTag = MakeCancelTag(Pending.Slot, Pending.LoadEpoch);
 		group.IoPriority = IoPriority;
+		group.WorkPriority = WorkPriority;
 		group.Chunks.reserve(Pending.Chunks.size());
 		Groups.emplace(group.Id, std::move(owned));
 		GroupsByTag[group.CancelTag].push_back(group.Id);
@@ -377,40 +386,46 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 
 		for (SChunkEntry& entry : group.Chunks)
 		{
-			if (entry.Location.IsMemory() || entry.Location.StoredSize == 0u)
+			if (!ReadsFile(entry))
 			{
 				continue;
 			}
-			SFileHandle* handle = AcquireHandle(entry.Location.FileIndex, WorkPriority);
-			entry.Handle = handle;
-			if (std::find(group.Handles.begin(), group.Handles.end(), handle) != group.Handles.end())
+			const auto file = std::find(group.Files.begin(), group.Files.end(), entry.Location.FileIndex);
+			entry.FileSlot = static_cast<uint32>(file - group.Files.begin());
+			if (file == group.Files.end())
 			{
-				continue;
-			}
-			group.Handles.push_back(handle);
-			UseHandle(*handle);
-			if (handle->State != EHandleState::Open)
-			{
-				handle->Waiting.push_back(group.Id);
-				++group.HandlesPending;
+				group.Files.push_back(entry.Location.FileIndex);
 			}
 		}
-
-		if (group.Handles.empty())
+		if (group.Files.empty())
 		{
 			// Nothing for the backend: memory locations and empty chunks complete at once.
 			++Stats.GroupsFromMemory;
 			FinishGroup(group, false, false, {});
+			return;
 		}
-		else if (group.HandlesPending == 0u)
+		if (group.Files.size() > CIoDispatcher::MaxOpenFiles)
 		{
-			group.State = EGroupState::Ready;
-			ReadyGroups.push_back(group.Id);
+			// It could never have every file it reads open at once: failed now, rather than waiting for places forever.
+			FinishGroup(group, true, false, FString::Format("asset {:016x}: its chunks are in {} files, more than the {} the open-file LRU holds open at once",
+				group.Chunks.front().Id.GetAssetId().Value, group.Files.size(), CIoDispatcher::MaxOpenFiles));
+			return;
+		}
+		group.State = EGroupState::WaitingForPlaces;
+		if (CountPlaces(group).Needed == 0u)
+		{
+			Admit(group);   // every file it reads is open or opening already: it takes no place, so it waits for none
 		}
 		else
 		{
-			group.State = EGroupState::WaitingForOpen;
+			AdmitQueues[ToIndex(WorkPriority)].push_back(group.Id);
 		}
+	}
+
+	// A chunk the backend reads: neither a memory location nor empty.
+	[[nodiscard]] static bool ReadsFile (const SChunkEntry& Entry) noexcept
+	{
+		return !Entry.Location.IsMemory() && Entry.Location.StoredSize != 0u;
 	}
 
 	// The group's result goes to Finished; its files are released and the group is gone. Any state.
@@ -482,35 +497,139 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		FinishGroup(Group, true, true, "cancelled before it was read");
 	}
 
+	// ---- admission: a group takes its places under MaxOpenFiles all at once, or none ----
+
+	struct SPlaces
+	{
+		uint32 Needed = 0u;    // its files with no handle: each needs a place
+		uint32 OwnIdle = 0u;   // idle handles of its own files: in use once it is admitted, so not closable for it
+	};
+
+	[[nodiscard]] SPlaces CountPlaces (const SGroup& Group) const
+	{
+		SPlaces places;
+		for (const uint32 file : Group.Files)
+		{
+			const auto it = ByIndex.find(file);
+			if (it == ByIndex.end())
+			{
+				++places.Needed;
+			}
+			else if (it->second->bIdle)
+			{
+				++places.OwnIdle;
+			}
+			// Open or opening: it has its place. Queued again after a discarded open: ServiceOpens gives it one before
+			// it admits any group.
+		}
+		return places;
+	}
+
+	// Admits Group when every file it reads can have a place now; false, with nothing changed, when they cannot all.
+	[[nodiscard]] bool TryAdmit (SGroup& Group)
+	{
+		const SPlaces places = CountPlaces(Group);
+		const uint32 free = CIoDispatcher::MaxOpenFiles - std::min(OpenCount, CIoDispatcher::MaxOpenFiles);
+		const uint32 closable = static_cast<uint32>(IdleList.size()) - places.OwnIdle;
+		if (places.Needed > free + closable)
+		{
+			return false;
+		}
+		Admit(Group);
+		return true;
+	}
+
+	// Acquires every file Group reads - the handles it shares first, then a new handle, in a place, with its open task,
+	// for each other file - and makes it ready or waiting for its opens. The caller has counted the places.
+	void Admit (SGroup& Group)
+	{
+		frt_assert(Group.State == EGroupState::WaitingForPlaces);
+		std::vector<SFileHandle*> handles(Group.Files.size(), nullptr);
+		// In use from here on: no place made below closes one of them.
+		for (size_t i = 0u; i < Group.Files.size(); ++i)
+		{
+			if (const auto it = ByIndex.find(Group.Files[i]); it != ByIndex.end())
+			{
+				handles[i] = it->second;
+				AttachToGroup(Group, *handles[i]);
+			}
+		}
+		for (size_t i = 0u; i < Group.Files.size(); ++i)
+		{
+			if (handles[i] != nullptr)
+			{
+				continue;
+			}
+			const bool bPlace = MakePlace();
+			frt_assert(bPlace);   // TryAdmit counted it
+			(void)bPlace;
+			handles[i] = CreateHandle(Group.Files[i], Group.WorkPriority);
+			AttachToGroup(Group, *handles[i]);   // before the submit: a pool that is draining discards the open at once
+			SubmitOpen(*handles[i]);
+		}
+		for (SChunkEntry& entry : Group.Chunks)
+		{
+			if (ReadsFile(entry))
+			{
+				entry.Handle = handles[entry.FileSlot];
+			}
+		}
+		if (Group.HandlesPending == 0u)
+		{
+			Group.State = EGroupState::Ready;
+			ReadyGroups.push_back(Group.Id);
+		}
+		else
+		{
+			Group.State = EGroupState::WaitingForOpen;
+		}
+	}
+
+	void AttachToGroup (SGroup& Group, SFileHandle& Handle)
+	{
+		Group.Handles.push_back(&Handle);
+		UseHandle(Handle);
+		if (Handle.State == EHandleState::Open)
+		{
+			return;
+		}
+		Handle.Waiting.push_back(Group.Id);
+		++Group.HandlesPending;
+		if (IsMoreUrgent(Group.WorkPriority, Handle.Priority))
+		{
+			Handle.Priority = Group.WorkPriority;   // queued again: its next submit; opening: the next open of the file, if any
+		}
+	}
+
+	// A place under MaxOpenFiles for one more open: a free one, or one made by closing the least recently idle file.
+	// False when every open file is in use.
+	[[nodiscard]] bool MakePlace ()
+	{
+		if (OpenCount < CIoDispatcher::MaxOpenFiles)
+		{
+			return true;
+		}
+		if (IdleList.empty())
+		{
+			return false;
+		}
+		CloseAndDestroy(*IdleList.front());
+		return true;
+	}
+
 	// ---- files ----
 
-	SFileHandle* AcquireHandle (uint32 FileIndex, jobs::EWorkPriority Priority)
+	SFileHandle* CreateHandle (uint32 FileIndex, jobs::EWorkPriority Priority)
 	{
-		if (const auto it = ByIndex.find(FileIndex); it != ByIndex.end())
-		{
-			SFileHandle* handle = it->second;
-			if (handle->State == EHandleState::Queued && IsMoreUrgent(Priority, handle->Priority))
-			{
-				handle->Priority = Priority;
-				handle->QueuedAt = Priority;
-				OpenQueues[ToIndex(Priority)].push_back(handle->Id);   // the stale entry in the other queue is skipped
-			}
-			else if (handle->State != EHandleState::Open && IsMoreUrgent(Priority, handle->Priority))
-			{
-				handle->Priority = Priority;   // opening already: the next open of the file, if any, takes it
-			}
-			return handle;
-		}
+		frt_assert(!ByIndex.contains(FileIndex));
 		auto owned = std::make_unique<SFileHandle>();
 		SFileHandle* handle = owned.get();
 		handle->Id = NextHandleId++;
 		handle->FileIndex = FileIndex;
 		handle->State = EHandleState::Queued;
 		handle->Priority = Priority;
-		handle->QueuedAt = Priority;
 		Handles.emplace(handle->Id, std::move(owned));
 		ByIndex.emplace(FileIndex, handle);
-		OpenQueues[ToIndex(Priority)].push_back(handle->Id);
 		return handle;
 	}
 
@@ -534,7 +653,7 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 	}
 
 	// No group uses Handle any more: an open current one becomes idle (evictable), an open detached one closes. A queued
-	// one is dropped by the next ServiceOpens, an opening one decides when its open finishes.
+	// one (a discarded open) is dropped by the next ServiceOpens, an opening one decides when its open finishes.
 	void OnHandleUnused (SFileHandle& Handle)
 	{
 		if (Handle.State != EHandleState::Open)
@@ -556,13 +675,14 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		}
 	}
 
+	// A discarded open or a group waits for a place (or an id of a group that finished meanwhile is still queued).
 	[[nodiscard]] bool HasQueuedOpens () const noexcept
 	{
 		if (!RetryOpens.empty())
 		{
 			return true;
 		}
-		for (const std::deque<uint64>& ids : OpenQueues)
+		for (const std::deque<uint64>& ids : AdmitQueues)
 		{
 			if (!ids.empty())
 			{
@@ -612,49 +732,55 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		return it != Handles.end() ? it->second.get() : nullptr;
 	}
 
-	// Submits the open tasks the cap allows, most urgent queue first; an idle handle is closed to make room.
+	// Gives out the places under MaxOpenFiles: first to the discarded opens (an admitted group waits for each), then to
+	// the groups waiting for places, most urgent queue first, each queue in order. A group that does not fit yet holds
+	// back the groups behind it until the files in use report.
 	void ServiceOpens ()
 	{
 		frt_assert(IsOwnerThread());
-		// Discarded opens queue again here, never from inside the pool's discard: a pool that is draining drops a new
-		// task at once, and its discard would only queue it again.
-		for (const uint64 id : std::exchange(RetryOpens, {}))
+		// Discarded opens are submitted again here, never from inside the pool's discard: a pool that is draining drops a
+		// new task at once, and its discard would only queue it again. Each gave its place back when it was discarded,
+		// and no group is admitted before they have taken theirs again, so they find them.
+		const std::vector<uint64> retries = std::exchange(RetryOpens, {});
+		for (size_t i = 0u; i < retries.size(); ++i)
 		{
-			if (SFileHandle* handle = FindHandle(id); handle != nullptr && handle->State == EHandleState::Queued)
+			SFileHandle* handle = FindHandle(retries[i]);
+			if (handle == nullptr || handle->State != EHandleState::Queued)
 			{
-				handle->QueuedAt = handle->Priority;
-				OpenQueues[ToIndex(handle->Priority)].push_back(id);
+				continue;
 			}
+			if (handle->GroupsUsing == 0u)
+			{
+				Detach(*handle);   // every group that wanted it finished meanwhile
+				Handles.erase(uint64 { handle->Id });
+				continue;
+			}
+			if (!MakePlace())
+			{
+				RetryOpens.insert(RetryOpens.begin(), retries.begin() + static_cast<ptrdiff_t>(i), retries.end());
+				return;   // (not expected, see above) and no group may take the place it waits for
+			}
+			SubmitOpen(*handle);
 		}
-		for (uint32 queue = 0u; queue < jobs::WorkPriorityCount; ++queue)
+		for (std::deque<uint64>& ids : AdmitQueues)
 		{
-			std::deque<uint64>& ids = OpenQueues[queue];
 			while (!ids.empty())
 			{
-				SFileHandle* handle = FindHandle(ids.front());
-				if (handle == nullptr || handle->State != EHandleState::Queued || ToIndex(handle->QueuedAt) != queue)
+				if (!RetryOpens.empty())
 				{
-					ids.pop_front();   // gone, open already, or queued again more urgently
+					return;   // an open submitted here was discarded at once (a draining pool): its retry takes its place first
+				}
+				SGroup* group = FindGroup(ids.front());
+				if (group == nullptr || group->State != EGroupState::WaitingForPlaces)
+				{
+					ids.pop_front();   // finished meanwhile (cancelled)
 					continue;
 				}
-				if (handle->GroupsUsing == 0u)
+				if (!TryAdmit(*group))
 				{
-					ids.pop_front();   // every group that wanted it finished meanwhile
-					Detach(*handle);
-					Handles.erase(uint64 { handle->Id });
-					continue;
-				}
-				if (OpenCount >= CIoDispatcher::MaxOpenFiles)
-				{
-					if (IdleList.empty())
-					{
-						return;   // every open file has a read in flight: wait for one to report
-					}
-					SFileHandle* victim = IdleList.front();
-					CloseAndDestroy(*victim);
+					return;   // the files in use report first: no group behind it overtakes it
 				}
 				ids.pop_front();
-				SubmitOpen(*handle);
 			}
 		}
 	}
@@ -918,6 +1044,10 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 			{
 				CancelGroup(*group);
 			}
+		}
+		for (std::deque<uint64>& queued : AdmitQueues)
+		{
+			queued.clear();   // every group waiting for places has finished
 		}
 	}
 

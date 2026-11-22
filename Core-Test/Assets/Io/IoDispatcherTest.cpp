@@ -3,7 +3,9 @@
 // seeds, a fifth in Debug, whose fake completion orders differ); cancelling one slot's load fails that slot's group alone,
 // before or after it reached the backend; a result whose tags no longer match its slot is still handed back, intact, for
 // the owner to discard, and its blocks die with it; the open-file LRU never closes a file a read is still in flight on,
-// and CloseFile closes a file only once its reads have reported; an open task whose completion the pool destroys unrun
+// and CloseFile closes a file only once its reads have reported; a group takes its open-file places all at once, so
+// groups that share files never hold every place while each waits for another, and a group that reads more files than
+// the LRU holds fails at Issue instead of waiting forever; an open task whose completion the pool destroys unrun
 // closes its file, and the open is made again for the group that waits; a memory location completes at once, without the
 // backend and without a copy; DrainForBarrier returns only after every issued group reported (in a child process, since
 // a broken drain would hang); the backend's sink makes both its wakes before the owner can see its report, so an owner
@@ -1006,6 +1008,104 @@ TEST_F(IoDispatcherTest, ReportsThatFreeOpenFilePlacesGiveTheWaitingOpenItsPlace
 	ASSERT_TRUE(Settle(dispatcher, fake));
 	ASSERT_EQ(Results.size(), FileCount);
 	EXPECT_EQ(Describe(*FindResult(SlotOf(FileCount - 1u))), World.Expected(assets.back()));
+	EXPECT_EQ(fake.ViolationCount(), 0u);
+}
+
+
+// A group can only be read with every file it reads open at once, so one that reads more files than the open-file LRU
+// holds (65) fails at Issue with a message instead of holding 64 places while it waits forever for a 65th; one that reads
+// exactly 64 is read, and a group that needs a place while those 64 are in use waits for their report, then is read too.
+// A broken dispatcher shows as a 5-second Settle timeout, not a hang (the fake reports what it holds at exit).
+TEST_F(IoDispatcherTest, AGroupReadingMoreFilesThanTheOpenFileLruHoldsFailsAtIssueAndOneReadingExactlyThatManyIsRead)
+{
+	const SAssetId64 wide = AssetOf(500u), full = AssetOf(501u), other = AssetOf(502u);
+	for (uint32 i = 0u; i <= CIoDispatcher::MaxOpenFiles; ++i)
+	{
+		World.AddFileChunk(wide, FString::Format("Values/50/{:02}/w.val", i), 40u + i);
+	}
+	for (uint32 i = 0u; i < CIoDispatcher::MaxOpenFiles; ++i)
+	{
+		World.AddFileChunk(full, FString::Format("Values/50/{:02}/w.val", i), 20u + i);   // 64 of wide's files
+	}
+	World.AddFileChunk(other, "Records/T/50/other.rec", 30u);
+	ASSERT_NO_FATAL_FAILURE(World.Publish());
+
+	CFakeIoBackend::SDesc desc;
+	desc.Seed = 500u;
+	desc.Mode = CFakeIoBackend::EMode::ManualStep;
+	CFakeIoBackend fake(desc);
+	World.Serve(fake);
+	CIoDispatcher dispatcher(fake, Source, Pool, &Heap);
+	const CReportPendingOnExit reportPendingOnExit(fake);
+
+	CIoBatch batch = dispatcher.NewBatch(ELoadPriority::Normal);
+	World.AddAsset(batch, wide, SlotOf(1u), 1u);
+	World.AddAsset(batch, full, SlotOf(2u), 1u);
+	World.AddAsset(batch, other, SlotOf(3u), 1u);
+	ASSERT_EQ(batch.Issue(), 3u);
+	// The wide group failed at Issue, before any open; the full one's 64 opens take every place.
+	EXPECT_EQ(dispatcher.DrainCompletions([this] (SIoGroupResult& Result) { Results.push_back(std::move(Result)); }), 1u);
+	ASSERT_NE(FindResult(SlotOf(1u)), nullptr);
+	EXPECT_TRUE(Describe(*FindResult(SlotOf(1u))).Contains("65 files, more than the 64")) << Describe(*FindResult(SlotOf(1u))).CStr();
+	ASSERT_TRUE(Pump(dispatcher, [&] { return fake.GetPendingGroupCount() == 1u; }));
+	EXPECT_EQ(fake.GetStats().FilesOpened, CIoDispatcher::MaxOpenFiles);   // other.rec waits for a place
+
+	ASSERT_TRUE(Settle(dispatcher, fake, 5.0));
+	ASSERT_EQ(Results.size(), 3u);
+	EXPECT_EQ(Describe(*FindResult(SlotOf(2u))), World.Expected(full));
+	EXPECT_EQ(Describe(*FindResult(SlotOf(3u))), World.Expected(other));
+	EXPECT_EQ(fake.GetStats().FilesOpened, CIoDispatcher::MaxOpenFiles + 1u);
+	EXPECT_LE(fake.GetStats().FilesOpen, CIoDispatcher::MaxOpenFiles);
+	EXPECT_EQ(fake.ViolationCount(), 0u);
+}
+
+// Groups that share files must never hold every place of the open-file LRU while each waits for another file: a group
+// takes its places only when it can have all of them. The layout that would deadlock a dispatcher whose waiting groups
+// hold their open files: in one batch, 64 groups G_i each read file s_i, then 64 groups H_i each read s_i and t_i (DDC
+// value files are content-addressed, so two assets with the same large value share one). The s_i fill all 64 places;
+// once the G_i reported, an s_i still held by its waiting H_i could never be closed for t_i. Every group must be read; a
+// deadlock shows as a 5-second Settle timeout (seed 64).
+TEST_F(IoDispatcherTest, GroupsThatShareFilesNeverHoldEveryOpenFilePlaceWhileEachWaitsForAnother)
+{
+	constexpr uint32 PairCount = CIoDispatcher::MaxOpenFiles;
+	std::vector<SAssetId64> single, pair;
+	for (uint32 i = 0u; i < PairCount; ++i)
+	{
+		single.push_back(AssetOf(600u + i));
+		pair.push_back(AssetOf(700u + i));
+		World.AddFileChunk(single.back(), FString::Format("Values/60/{:02}/s.val", i), 24u + i);
+		World.AddFileChunk(pair.back(), FString::Format("Values/60/{:02}/s.val", i), 8u + i);
+		World.AddFileChunk(pair.back(), FString::Format("Values/61/{:02}/t.val", i), 16u + i);
+	}
+	ASSERT_NO_FATAL_FAILURE(World.Publish());
+
+	CFakeIoBackend::SDesc desc;
+	desc.Seed = 64u;
+	desc.Mode = CFakeIoBackend::EMode::ManualStep;
+	CFakeIoBackend fake(desc);
+	World.Serve(fake);
+	CIoDispatcher dispatcher(fake, Source, Pool, &Heap);
+	const CReportPendingOnExit reportPendingOnExit(fake);
+
+	CIoBatch batch = dispatcher.NewBatch(ELoadPriority::Normal);
+	for (uint32 i = 0u; i < PairCount; ++i)
+	{
+		World.AddAsset(batch, single[i], SlotOf(i), 1u);
+	}
+	for (uint32 i = 0u; i < PairCount; ++i)
+	{
+		World.AddAsset(batch, pair[i], SlotOf(PairCount + i), 1u);
+	}
+	ASSERT_EQ(batch.Issue(), 2u * PairCount);
+
+	ASSERT_TRUE(Settle(dispatcher, fake, 5.0)) << "seed 64: " << Results.size() << " of " << 2u * PairCount << " groups read";
+	ASSERT_EQ(Results.size(), 2u * PairCount);
+	for (uint32 i = 0u; i < PairCount; ++i)
+	{
+		EXPECT_EQ(Describe(*FindResult(SlotOf(i))), World.Expected(single[i])) << i;
+		EXPECT_EQ(Describe(*FindResult(SlotOf(PairCount + i))), World.Expected(pair[i])) << i;
+	}
+	EXPECT_LE(fake.GetStats().FilesOpen, CIoDispatcher::MaxOpenFiles);
 	EXPECT_EQ(fake.ViolationCount(), 0u);
 }
 
