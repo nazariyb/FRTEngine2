@@ -29,7 +29,10 @@
  * then ASSETS at 6 and ALIASES at 5 (bytes unchanged: no file of an intermediate M5 build, whose ASSETS may hold a
  * two-dot primary name and whose ALIASES the pinned rows' aliases under layout 4, is used); TYPETABLES are keyed by type
  * name with this process's keys, and a type name this process lacks keeps its table's tags for its records as pending
- * (SImageTypeSchema; RegistryDelta.h SPendingType) until the type registers. Every other section is at layout 4:
+ * (SImageTypeSchema; RegistryDelta.h SPendingType) until the type registers. M6 (decision 9) put TYPETABLES at layout 5:
+ * each table's (configuration id, CodeStamp) pairs (RegistryTables.h STypeStamps) after its TagSchemaHash, which mixes no
+ * CodeStamp any more; a table is taken when its hash is this build's and the running configuration's pair is the type's
+ * stamp now, and its pairs travel with its type either way. Every other section is at layout 4:
  * M4 filled ALIASES and FORMERPATHS (per record, sparse), METAS and TOMBSTONES (pruned at write after 30 days) at
  * layout 2; layout 3 writes a meta of a file of the image as that file's index (SImageFile::MetaSource), no folder and
  * no name; layout 4 writes METAS as the store keeps it, the copies' blocks of about 64 KiB, each a zstd frame
@@ -46,7 +49,8 @@
  *	  which leave those sections alone, not for a layout change or damage in NAMES or FOLDERS.
  *	- ASSETS lost: files keep their stat and hashes (no re-hash) but have no records: F3 analyzes them.
  *	- Analyze outputs lost - SUBENTRY, DEPS (edges and companions), a type table (TYPETABLES, per type: one
- *	  bad table drops only its type; a TagSchemaHash that differs from this build's drops it too), TYPES or
+ *	  bad table drops only its type; a TagSchemaHash that differs from this build's drops it too, and so does
+ *	  another recorded CodeStamp for the running configuration; TYPETABLES of an older layout go whole), TYPES or
  *	  PROBLEMS: the records that had them are flagged ERecordFlags::StaleTags with AnalyzeStamp 0, the state
  *	  "Analyze again" has in §5.3. F3 re-analyzes every StaleTags record whose type is known. (A reflected type
  *	  name this process does not know - no module registered it, or only a released stub has it - leaves its
@@ -112,7 +116,7 @@ enum class ESnapshotSection : uint32
 	SubEntry = 8,
 	Labels = 9,
 	Types = 10,          // per-file type index -> stable type name
-	TypeTables = 11,     // per type: name, TagSchemaHash, keys by name, columns
+	TypeTables = 11,     // per type: name, TagSchemaHash, (configuration id, CodeStamp) pairs, keys by name, columns
 	Deps = 12,           // edges and companions
 	Aliases = 13,        // per record with any: its aliases (M4; empty in M3)
 	FormerPaths = 14,    // per record with any: its former paths (STRINGS)
@@ -207,7 +211,13 @@ struct SSnapshotFileReport
 	std::vector<FString> Mounts;                       // mounts loaded from this file
 	std::vector<FString> SkippedMounts;                // in the file, not loaded (see Message)
 	std::vector<ESnapshotSection> DroppedSections;     // bad, or lost with a section they depend on
-	std::vector<FString> DroppedTypeTables;            // type tables dropped alone (bad, or another TagSchemaHash)
+	std::vector<FString> DroppedTypeTables;            // type tables dropped alone (bad, another TagSchemaHash or stamp)
+	// Of DroppedTypeTables, those whose TagSchemaHash matched but whose stamp for the running configuration did not
+	// (decision 9: another build of the type's functions there, or none recorded for it yet).
+	std::vector<FString> StampDroppedTypeTables;
+	// TYPETABLES of another layout (a file of a build before M6, decision 43): refused whole, every record of a type with
+	// keys gathered again; also in DroppedSections.
+	bool bTypeTablesLayoutRefused = false;
 	uint32 Records = 0u;
 	uint32 StaleRecords = 0u;                          // flagged StaleTags with AnalyzeStamp 0 (see the header comment)
 	bool bRuleFilesDropped = false;                    // no RulesHash survived: the mounts re-evaluate every record

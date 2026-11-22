@@ -136,6 +136,7 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 		{
 			schema.TagSchemaHash = pending.TagSchemaHash;
 			schema.bPending = true;
+			schema.Stamps = Entry.Type < tables.Pending->Stamps.size() ? tables.Pending->Stamps[Entry.Type] : STypeStamps {};
 			if (pending.Keys != nullptr)
 			{
 				schema.Keys = *pending.Keys;
@@ -605,6 +606,26 @@ SRegistryImage CRegistryView::ExportImage (std::span<const MountId> Mounts) cons
 	{
 		image.Tombstones.push_back(SImageTombstone { tables.Tombstones.Guid[row], pathOf(tables.Tombstones.LastPath[row]), tables.Tombstones.Hash[row],
 			tables.Tombstones.Identity[row], tables.Tombstones.RemovedFileTime[row] });
+	}
+	// Each exported type's table's (configuration id, CodeStamp) pairs (decision 9), which TYPETABLES writes beside its
+	// TagSchemaHash: the store's, never this process's stamps now, so a table not yet compared after a reload is written as
+	// what it is. A pending type's are its own (pendingTypeOf).
+	for (uint32 type = 0u; type < typeIds.size() && type < tables.Types.size(); ++type)
+	{
+		const CTypeTable& table = tables.Types[type];
+		if (typeIds[type] == ~0u || table.Type != type || table.Stamps.IsEmpty())
+		{
+			continue;
+		}
+		const uint32 index = typeIds[type];
+		if (image.TypeSchemas.size() <= index)
+		{
+			image.TypeSchemas.resize(static_cast<size_t>(index) + 1u);
+		}
+		if (!image.TypeSchemas[index].bPending)
+		{
+			image.TypeSchemas[index].Stamps = table.Stamps;
+		}
 	}
 	return image;
 }
