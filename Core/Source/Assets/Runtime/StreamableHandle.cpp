@@ -352,25 +352,31 @@ void CStreamableManager::SImpl::ReleaseRequest (SRequest& Request, uint32 Index,
 	if (bCancel)
 	{
 		// Cancel acts at once (§8.4): a load nobody pins or holds any more stops now - its reads cancelled (CancelSlot reaches
-		// only its own group), its decode dropped - and its slot is freed. Never Failed (§8.5 step 5).
-		for (const HAsset slot : touched)
+		// only its own group), its decode dropped - and its slot is freed. Never Failed (§8.5 step 5). A freed owner drops
+		// its private refs, so its dependencies may be free to go too: again until nothing more goes.
+		for (bool bFreed = true; bFreed;)
 		{
-			if (!Table.IsLive(slot) || Table.GetCount(slot, ESlotCount::Public) != 0u || Table.GetCount(slot, ESlotCount::Private) != 0u
-				|| Table.GetCount(slot, ESlotCount::InFlight) != 0u)
+			bFreed = false;
+			for (const HAsset slot : touched)
 			{
-				continue;
+				if (!Table.IsLive(slot) || Table.GetCount(slot, ESlotCount::Public) != 0u || Table.GetCount(slot, ESlotCount::Private) != 0u
+					|| Table.GetCount(slot, ESlotCount::InFlight) != 0u)
+				{
+					continue;
+				}
+				const EAssetState state = Table.GetState(slot);
+				if (state != EAssetState::Queued && state != EAssetState::Building && state != EAssetState::Reading && state != EAssetState::Decoding
+					&& state != EAssetState::WaitingDeps && state != EAssetState::Finalizing)
+				{
+					continue;
+				}
+				if (SSlotLoad* load = LoadOf(slot))
+				{
+					AbortLoad(slot, *load);
+				}
+				FreeSlotNow(slot);
+				bFreed = true;
 			}
-			const EAssetState state = Table.GetState(slot);
-			if (state != EAssetState::Queued && state != EAssetState::Building && state != EAssetState::Reading && state != EAssetState::Decoding
-				&& state != EAssetState::WaitingDeps && state != EAssetState::Finalizing)
-			{
-				continue;
-			}
-			if (SSlotLoad* load = LoadOf(slot))
-			{
-				AbortLoad(slot, *load);
-			}
-			FreeSlotNow(slot);
 		}
 	}
 }

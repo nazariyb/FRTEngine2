@@ -47,9 +47,10 @@
  *
  * Counts (§8.7): a request holds one public ref per entry it resolved and one load pin per slot of its hard closure,
  * taken when the closure is walked (admission control, G6b, moves that to admission) and dropped when the request
- * completes or goes; a Ready owner holds one private ref per hard dependency, released while it is Cached. Zero-count
- * slots are handled in the full Pump's step 1: Ready goes Cached, a load nobody wants any more is aborted and its slot
- * freed, Failed stays (silent until its asset changes).
+ * completes or goes; an owner holds one private ref per direct hard dependency from the start of its load (so a ref taken
+ * on a loading owner keeps its dependencies loading after the request goes) while it loads and while it is Ready, drops
+ * them when it fails and releases them while it is Cached. Zero-count slots are handled in the full Pump's step 1: Ready
+ * goes Cached, a load nobody wants any more is aborted and its slot freed, Failed stays (silent until its asset changes).
  */
 namespace frt::assets
 {
@@ -171,7 +172,7 @@ struct SSlotLoad
 	uint64 TypeEpoch = 0u;                   // the worker pool's epoch when the load started
 	std::vector<HAsset> Deps;                // direct hard dependencies (the closure walk's)
 	bool bDepsKnown = false;
-	bool bPrivateRefsHeld = false;
+	bool bPrivateRefsHeld = false;           // one private ref on each live entry of Deps (loading, Ready)
 	HAsset Instigator;                       // the owner whose walk first reached it (invalid for a requested root)
 
 	uint32 Misses = 0u;                      // DDC misses of this LoadEpoch (decision 36: the second one fails)
@@ -321,6 +322,9 @@ struct CStreamableManager::SImpl
 	void Publish (HAsset Slot, SSlotLoad& Load);
 	void FailSlot (HAsset Slot, SSlotLoad& Load);
 	[[nodiscard]] bool AreDepsSettled (const SSlotLoad& Load) const noexcept;
+	// The owner's private refs on its live direct hard dependencies (bPrivateRefsHeld), taken or dropped once.
+	void TakeDepRefs (SSlotLoad& Load);
+	void DropDepRefs (SSlotLoad& Load);
 	void RemoveActive (uint32 Index);
 	void AbortLoad (HAsset Slot, SSlotLoad& Load);
 	void FreeSlotNow (HAsset Slot);

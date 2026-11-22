@@ -9,7 +9,8 @@
 //   (Reloading and Unbound are G6b's: the reload swap and the barrier.)
 // - V17: two requests of one asset share its HAsset; the first instigated the load; cancelling it in any state (Building,
 //   Reading, Decoding, WaitingDeps, Finalizing; Queued needs G6b's admission) leaves the asset loading for the other, which
-//   completes with no Failed change, its callback once, the cancelled one's never.
+//   completes with no Failed change, its callback once, the cancelled one's never; a loading owner a ref still holds
+//   keeps its hard dependency loading when the request that pinned both goes (the owner holds it, §8.7).
 // - V18: a freed slot's index comes back with a new generation; a stale I/O group, decode output and build result of the
 //   earlier occupant are discarded; the occupant's payload is its own and the heap's counters return to zero.
 // - Decisions 52 and 53: an id unknown while the scan runs stays Queued without LOAD001 and loads once the scan commits it;
@@ -208,7 +209,7 @@ TEST(StreamableStateTable, AnOwnerWaitsForItsDependencyAndAContinueTypeStaysFina
 	ASSERT_EQ(model->Deps.size(), 1u);
 	EXPECT_EQ(model->Deps[0], depSlot);
 	EXPECT_TRUE(model->bDepsSettled) << "dependencies first";
-	EXPECT_EQ(world.CountOf(depSlot, ESlotCount::Private), 1u) << "the pin became the owner's private ref";
+	EXPECT_EQ(world.CountOf(depSlot, ESlotCount::Private), 1u) << "the owner's private ref";
 	EXPECT_EQ(world.CountOf(depSlot, ESlotCount::InFlight), 0u) << "the complete request dropped its pins";
 
 	handle.Release();
@@ -559,6 +560,57 @@ TEST(StreamableCancel, CancellingTheInstigatingRequestWhileReadingLeavesTheLoadT
 TEST(StreamableCancel, CancellingTheInstigatingRequestWhileDecodingLeavesTheLoadToTheOther) { RunCancelCase(ECancelAt::Decoding); }
 TEST(StreamableCancel, CancellingTheInstigatingRequestWhileWaitingForDepsLeavesTheLoadToTheOther) { RunCancelCase(ECancelAt::WaitingDeps); }
 TEST(StreamableCancel, CancellingTheInstigatingRequestWhileFinalizingLeavesTheLoadToTheOther) { RunCancelCase(ECancelAt::Finalizing); }
+
+// A loading owner holds its hard dependencies itself (§8.7): a ref taken on it mid-load (CLoadSet::AddSlot) keeps its
+// dependency loading after the request that pinned both is released or cancelled, and the owner finalizes after it, with
+// it, failing nothing.
+TEST(StreamableCancel, AnOwnerHeldMidLoadKeepsItsDependencyWhenItsRequestGoes)
+{
+	for (const bool bCancel : { false, true })
+	{
+		SCOPED_TRACE(bCancel ? "Cancel" : "Release");
+		CStreamableTestWorld world(ManualDev());
+		const SAssetId64 owner = TestId(1u);
+		const SAssetId64 dep = TestId(2u);
+		world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", test::TestGuid(2u).ToString()) });
+		world.AddAsset(dep, test::STestAssetTypes::BlobIndex, { "dep" });
+		world.Catalog.AddHardDependency(owner, dep);
+		world.Types.Blob.DecodeGate.Close();
+
+		CStreamableHandle request = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+		const HAsset ownerSlot = request.GetSlot();
+		const HAsset depSlot = world.Table.Find(dep);
+		ASSERT_TRUE(WaitForReads(world, 2u));
+		world.Fake.CompleteAll();
+		ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(ownerSlot) == EAssetState::WaitingDeps && world.StateOf(depSlot) == EAssetState::Decoding; }));
+		ASSERT_TRUE(world.Types.Blob.DecodeGate.WaitForEntered(1u));
+		EXPECT_EQ(world.CountOf(depSlot, ESlotCount::Private), 1u) << "the loading owner's own ref";
+
+		CLoadSet keep("Keep");
+		keep.AddSlot(ownerSlot);
+		if (bCancel)
+		{
+			request.Cancel();
+		}
+		else
+		{
+			request.Release();
+		}
+		world.Pump();
+		EXPECT_TRUE(world.Table.IsLive(depSlot)) << "the dependency goes on loading";
+		world.Types.Blob.DecodeGate.Open();
+		ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(ownerSlot) == EAssetState::Ready; }));
+		EXPECT_EQ(world.StateOf(depSlot), EAssetState::Ready);
+		const auto* model = static_cast<const test::STestModel*>(assets::detail::GetPayload(ownerSlot));
+		ASSERT_EQ(model->Deps.size(), 1u);
+		EXPECT_EQ(model->Deps[0], depSlot);
+		EXPECT_TRUE(model->bDepsSettled) << "dependencies first, and still there";
+		EXPECT_EQ(world.CountOf(depSlot, ESlotCount::Private), 1u);
+		world.Pump();
+		EXPECT_EQ(world.Get().GetStats().FailedTotal, 0u);
+		keep.Clear();
+	}
+}
 
 
 // ---------------- V18: a reused slot and stale results ----------------

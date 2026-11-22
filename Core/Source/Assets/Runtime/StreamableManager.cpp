@@ -432,8 +432,12 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 		const SOrderKey key { Request.Sequence, (static_cast<uint64>(EntryIndex) << 32u) | post++ };
 		if (Node.bStart)
 		{
+			// The owner holds its direct hard dependencies from now on (§8.7), not only through this request's pins: a ref
+			// taken on it mid-load (a TAssetPtr, CLoadSet::AddSlot) keeps them loading once the request goes.
+			DropDepRefs(*load);   // a Failed owner restarting holds none (FailSlot dropped them)
 			load->Deps = std::move(Node.Children);
 			load->bDepsKnown = true;
+			TakeDepRefs(*load);
 			load->OrderKey = key;
 			load->IssueFrame = Request.IssueFrame;
 			StartLoad(Node.Slot, Request.Priority);
@@ -620,6 +624,38 @@ void CStreamableManager::SImpl::ReviveIfCached (HAsset Slot)
 	}
 }
 
+void CStreamableManager::SImpl::TakeDepRefs (SSlotLoad& Load)
+{
+	if (Load.bPrivateRefsHeld)
+	{
+		return;
+	}
+	Load.bPrivateRefsHeld = true;
+	for (const HAsset dep : Load.Deps)
+	{
+		if (Table.IsLive(dep))
+		{
+			Table.AddRef(dep, ESlotCount::Private);
+		}
+	}
+}
+
+void CStreamableManager::SImpl::DropDepRefs (SSlotLoad& Load)
+{
+	if (!Load.bPrivateRefsHeld)
+	{
+		return;
+	}
+	Load.bPrivateRefsHeld = false;
+	for (const HAsset dep : Load.Deps)
+	{
+		if (Table.IsLive(dep))
+		{
+			Table.ReleaseRef(dep, ESlotCount::Private);   // the last count: to the zero queue, handled in a Pump's step 1
+		}
+	}
+}
+
 void CStreamableManager::SImpl::RemoveActive (uint32 Index)
 {
 	SSlotLoad& load = Loads[Index];
@@ -671,14 +707,7 @@ void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 		{
 			AbortLoad(Slot, *load);
 		}
-		if (load->bPrivateRefsHeld)
-		{
-			load->bPrivateRefsHeld = false;
-			for (const HAsset dep : load->Deps)
-			{
-				Table.ReleaseRef(dep, ESlotCount::Private);
-			}
-		}
+		DropDepRefs(*load);
 		if ((state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr)
 		{
 			SUnloadContext context { Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false };
@@ -1162,23 +1191,13 @@ bool CStreamableManager::SImpl::FinalizeOne (HAsset Slot, SSlotLoad& Load, doubl
 
 void CStreamableManager::SImpl::Publish (HAsset Slot, SSlotLoad& Load)
 {
-	// §8.5 step 4: the payload published, ContentVersion + 1, and the request's pins on the hard dependencies become the
-	// owner's private refs (the pins themselves go when the requests complete).
+	// §8.5 step 4: the payload published, ContentVersion + 1; the owner keeps the private refs on its hard dependencies it
+	// took when its load started (the request's pins go when the requests complete).
 	Table.SetPayload(Slot, Load.Payload);
 	Load.Payload = nullptr;
 	Table.SetState(Slot, EAssetState::Ready);
 	const uint32 version = Table.BumpContentVersion(Slot);
-	if (!Load.bPrivateRefsHeld)
-	{
-		Load.bPrivateRefsHeld = true;
-		for (const HAsset dep : Load.Deps)
-		{
-			if (Table.IsLive(dep))
-			{
-				Table.AddRef(dep, ESlotCount::Private);
-			}
-		}
-	}
+	TakeDepRefs(Load);
 	Load.Output.reset();
 	Load.Failed = EFailCause::None;
 	RemoveActive(Slot.Index);
@@ -1192,6 +1211,7 @@ void CStreamableManager::SImpl::FailSlot (HAsset Slot, SSlotLoad& Load)
 	Table.SetErrorText(Slot, Load.FailText);
 	Table.SetState(Slot, EAssetState::Failed);
 	const uint32 version = Table.BumpContentVersion(Slot);
+	DropDepRefs(Load);   // a Failed owner needs none of its dependencies
 	Load.Failed = Load.FailCause != EFailCause::None ? Load.FailCause : EFailCause::Load;
 	Load.bPendingFailure = false;
 	Load.bChanged = false;
@@ -1220,14 +1240,7 @@ void CStreamableManager::SImpl::OnZero (HAsset Slot)
 		// The soft cache: still Ready for TryGet, its private refs released so its dependencies can go Cached in their own
 		// pools. Eviction is the CpuData pool's (G6b).
 		Table.SetState(Slot, EAssetState::Cached);
-		if (load->bPrivateRefsHeld)
-		{
-			load->bPrivateRefsHeld = false;
-			for (const HAsset dep : load->Deps)
-			{
-				Table.ReleaseRef(dep, ESlotCount::Private);   // pushed to the zero queue, drained in this same call
-			}
-		}
+		DropDepRefs(*load);   // a dependency left at zero is pushed to the zero queue, drained in this same call
 		if (load->CachedPos == ~0u)
 		{
 			load->CachedPos = static_cast<uint32>(CachedSlots.size());
@@ -1970,14 +1983,7 @@ uint32 CStreamableManager::CEngineAccess::UnloadAll ()
 				--dependents[dep.Index];
 			}
 			const EAssetState state = impl.Table.GetState(slot);
-			if (load->bPrivateRefsHeld)
-			{
-				load->bPrivateRefsHeld = false;
-				for (const HAsset dep : load->Deps)
-				{
-					impl.Table.ReleaseRef(dep, ESlotCount::Private);
-				}
-			}
+			impl.DropDepRefs(*load);
 			if ((state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr)
 			{
 				SUnloadContext context { slot, impl.Table.GetId64(slot), impl.Table.GetAssetType(slot), impl.Table.GetType(slot), false, true };
