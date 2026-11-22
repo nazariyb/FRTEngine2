@@ -2,16 +2,18 @@
 // Core-Test file that loads DirectStorage (and the one that may call platform::CreateHostIoBackend): CPU-destination
 // reads of many groups at every priority land exactly their own bytes and each group is reported exactly once, on the
 // backend's I/O thread, a failed read failing only its own group; 20,000 single-read groups in one Issue (more than one
-// submission slice and more than the status ring holds) each report once; a cancelled group fails alone, and no
-// destination changes after its group was reported (canaries), cancelled ones included; CPU destinations need no
-// device (V12's unit half) and a GPU destination fails its group in M6; GpuDecompression=Off sets
-// DisableGpuDecompression and a dev host buffers its files (the configuration seam); a missing runtime or entry point
-// fails with a message naming it; the runtime loads from <exe dir>/DirectStorage/ in a process with no dstoragecore.dll
-// beside its exe (the layout proof); a DirectStorage handle never blocks an atomic replace or a delete of its file (the
-// share mode the DDC relies on); no image imports dstorage.dll, and AssetTool starts without the runtime.
+// submission slice and more than the status ring holds) each report once; workers opening and closing files beside the
+// owner's reads never mix up handles; a cancelled group fails alone, and no destination changes after its group was
+// reported (canaries), cancelled ones included; CPU destinations need no device (V12's unit half) and a GPU destination
+// fails its group in M6; GpuDecompression=Off sets DisableGpuDecompression and a dev host buffers its files (the
+// configuration seam); a missing runtime or entry point fails with a message naming it; the runtime loads from beside
+// the executable, whose directory is where dstorage.dll looks for its core (the layout proof, in child processes); a
+// DirectStorage handle shares reading only, so it blocks a replace or a delete of its file until it closes (the share
+// mode), and the dispatcher therefore closes DDC files once their groups reported; no image imports dstorage.dll, and
+// AssetTool starts without the runtime.
 //
-// No DirectStorage header, type or name appears here (the platform lint's dstorage gate covers Core-Test): the backend is
-// reached through IIoBackend, the host factory and the two seams declared below.
+// No DirectStorage header, type or name appears here (the platform lint's dstorage gate covers Core-Test): the backend
+// is reached through IIoBackend, the host factory and the two seams declared below.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -67,7 +69,8 @@ using platform::SIoRead;
 
 namespace
 {
-// Byte Offset of the file Seed: differs from file to file and offset to offset, so a read of the wrong file or place shows.
+// Byte Offset of the file Seed: differs from file to file and offset to offset, so a read of the wrong file or place
+// shows.
 uint8 FileByte (uint64 Seed, uint64 Offset)
 {
 	uint64 value = (Seed * 0x9E3779B97F4A7C15ull) ^ (Offset * 0xBF58476D1CE4E5B9ull);
@@ -647,7 +650,8 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGroupFailsAloneAndNoDestinationChan
 			EXPECT_EQ(report.Status.FirstFailure, group * 2u) << "group " << group;   // its first read: both carry the tag
 		}
 	}
-	// The groups cancelled at once are the batch's last 12 MiB, which cannot be read in the microseconds before the cancel.
+	// The groups cancelled at once are the batch's last 12 MiB, which cannot be read in the microseconds before the
+	// cancel.
 	EXPECT_GE(cancelledFailed, 12u);
 	std::printf("[          ] %u cancelled groups failed, %u of them with their bytes landed anyway\n", cancelledFailed, cancelledLanded);
 
@@ -1051,11 +1055,12 @@ TEST_F(DirectStorageIoBackendTest, TheRuntimeLoadsBesideTheExecutableAndItsCoreC
 TEST_F(DirectStorageIoBackendTest, ADirectStorageHandleSharesOnlyReadingSoItBlocksAReplaceOrDeleteUntilItCloses)
 {
 	// The share mode (decision 18 / D6b). The DDC shares its files lock-free: another writer replaces a value file
-	// atomically (ReplaceFileAtomic) and a miss deletes its record's files (DeleteRecord) while a reader may hold them, which
-	// works with A6's CBlockingFileReader (it shares read, write and delete). A DirectStorage handle, buffered (a dev host)
-	// or not, shares reading only: while it is open neither a delete nor a replace gets the file, and once the backend
-	// closed it both go through at once. So the dispatcher closes a DDC file as soon as no group reads it (its cross-batch
-	// LRU is for loose cooked chunks, which nothing replaces), which DdcFilesTheDispatcherReads... below proves end to end.
+	// atomically (ReplaceFileAtomic) and a miss deletes its record's files (DeleteRecord) while a reader may hold them,
+	// which works with A6's CBlockingFileReader (it shares read, write and delete). A DirectStorage handle, buffered (a
+	// dev host) or not, shares reading only: while it is open neither a delete nor a replace gets the file, and once the
+	// backend closed it both go through at once. So the dispatcher closes a DDC file as soon as no group reads it (its
+	// cross-batch LRU is for loose cooked chunks, which nothing replaces), which DdcFilesTheDispatcherReads... below
+	// proves end to end.
 	for (const platform::SIoBackendDesc& desc : { DevHostDesc(), GameDesc() })
 	{
 		SCOPED_TRACE(desc.bDevHost ? "dev host" : "game");

@@ -41,8 +41,9 @@
  * creates this backend (AssetTool, the cooker, Core-Test outside its DirectStorage test) never maps it. A missing file
  * or entry point fails the factory with a message naming it, which the host shows before it stops. The runtime is
  * loaded once per process and stays mapped until the process ends (its threads and its factory singleton outlive any
- * one backend); a second backend in the same process (the tests) reuses it, and its configuration must then be the
- * one applied, or DirectStorage refuses it.
+ * one backend); a later backend in the same process (the tests) reuses it. DirectStorage takes a new configuration once
+ * the earlier backend's queues, files and factory reference are gone; while they live it answers
+ * E_DSTORAGE_STAGING_BUFFER_LOCKED, which passes only for the configuration already applied.
  *
  * Set-up. DStorageSetConfiguration1 before the factory (MakeConfiguration: telemetry off; DisableGpuDecompression for
  * [Assets] GpuDecompression=Off; ForceFileBuffering with the DisableBypassIO it requires for a dev host, whose warm OS
@@ -65,17 +66,18 @@
  *   every request before it has: in order) and reports each finished group's status to its batch's sink, which only
  *   posts and calls CWorkerPool::NotifyExternal (decision 53). A ring slot is reused only after its entry was read.
  *
- * Groups and cancel (decision 16). Each group (one asset's reads) ends with its own status entry, so a failure fails only
- * its asset. DirectStorage counts a cancelled request neither in the status nor in the error record, and a cancelled
- * read may still land: so Cancel(Mask, Value) marks every group not yet reported that has a matching CancelTag, and the
- * mark fails it whatever its status says. A marked group that is still waiting is never enqueued (reported at once); a
- * marked group on a queue is reported only once its status entry completes, so its destinations stay the caller's until
- * DirectStorage can no longer write them. The I/O thread passes each Cancel to CancelRequestsWithTag on every queue
- * before it enqueues any group issued after that Cancel, so a cancel never reaches a later request with the same tag.
+ * Groups and cancel (decision 16). Each group (one asset's reads) ends with its own status entry, so a failure fails
+ * only its asset. DirectStorage does not count a cancelled request as a failure in its status entry (dstorage.h; its
+ * error record may still name an aborted read, ERROR_OPERATION_ABORTED), and a cancelled read may still land: so
+ * Cancel(Mask, Value) marks every group not yet reported that has a matching CancelTag, and the mark fails it whatever
+ * its status says. A marked group that is still waiting is never enqueued (reported at once); a marked group on a queue
+ * is reported only once its status entry completes, so its destinations stay the caller's until DirectStorage can no
+ * longer write them. The I/O thread passes each Cancel to CancelRequestsWithTag on every queue before it enqueues any
+ * group issued after that Cancel, so a cancel never reaches a later request with the same tag.
  *
- * Refused (the group fails at once, logged, nothing read): a GPU destination (M8), a memory source (M8), GDeflate (M12),
- * a raw size that differs from the stored size, a missing destination, an unknown file handle, a read larger than the
- * staging buffer (DirectStorage would fail it), and a group with more reads than one slice holds.
+ * Refused (the group fails at once, logged, nothing read): a GPU destination (M8), a memory source (M8), GDeflate
+ * (M12), a raw size that differs from the stored size, a missing destination, an unknown file handle, a read larger
+ * than the staging buffer (DirectStorage would fail it), and a group with more reads than one slice holds.
  */
 namespace frt::platform
 {

@@ -17,12 +17,12 @@ FRT_CORE_API std::unique_ptr<IIoBackend> CreateDirectStorageIoBackend (const SIo
 	FString* OutError);
 
 /**
- * The game and editor hosts' I/O backend (AssetManager-Design §8.6, §8.15; M6 decisions 10, 17, 18): CDirectStorageIoBackend
- * over the dstorage.dll and dstoragecore.dll the prebuild step copies beside the executable. Beside it, not in a
- * subdirectory: dstorage.dll looks for DStorageCore.dll in System32 and then in the executable's directory only
- * (DirectStorageIoBackendTest's layout proof). CAssetStage creates one per process from the [Assets] keys
- * (SIoBackendDesc). There is no fallback (§18 D13): a missing runtime file or entry point returns null with the message
- * naming it, logged here and given to the host, which shows it and stops. AssetTool and the cooker use
+ * The game and editor hosts' I/O backend (AssetManager-Design §8.6, §8.15; M6 decisions 10, 17, 18):
+ * CDirectStorageIoBackend over the dstorage.dll and dstoragecore.dll the prebuild step copies beside the executable.
+ * Beside it, not in a subdirectory: dstorage.dll looks for DStorageCore.dll in System32 and then in the executable's
+ * directory only (DirectStorageIoBackendTest's layout proof). CAssetStage creates one per process from the [Assets]
+ * keys (SIoBackendDesc). There is no fallback (§18 D13): a missing runtime file or entry point returns null with the
+ * message naming it, logged here and given to the host, which shows it and stops. AssetTool and the cooker use
  * CreateBlockingIoBackend and never load DirectStorage.
  */
 std::unique_ptr<IIoBackend> CreateHostIoBackend (const SIoBackendDesc& Desc, FString* OutError)
