@@ -483,8 +483,9 @@ TEST_F(SnapshotRoundTripTest, OneDamagedTypeTableDropsOnlyItsType)
 	std::vector<uint8> bytes = ReadBytes(Path);
 	const size_t texture = FindTypeTable(bytes, "frt.Texture");
 	ASSERT_GT(texture, 0u);
-	// Past the schema hash (8), the payload size (one varint byte here) and the checksum (8): the payload.
-	bytes[texture + 8u + 1u + 8u + 2u] ^= 0x33u;
+	// Past the schema hash (8), the stamps (a count byte: frt.Texture has no functions, decision 9), the payload size (one
+	// varint byte here) and the checksum (8): the payload.
+	bytes[texture + 8u + 1u + 1u + 8u + 2u] ^= 0x33u;
 	WriteBytes(Path, bytes);
 
 	CRegistryStore loaded;
@@ -523,6 +524,77 @@ TEST_F(SnapshotRoundTripTest, ATypeTableOfAnotherTagSchemaIsGatheredAgain)
 	STagValue value;
 	EXPECT_FALSE(loaded.Live().GetTag(FindRecord(loaded.Live(), "/Project/Hero.gltf#mesh:Body"), "VertexCount", value));
 	EXPECT_TRUE(loaded.Live().GetTag(FindRecord(loaded.Live(), "/Project/T/Rock.png"), "Width", value));
+}
+
+/**
+ * TYPETABLES of an M5 file (layout 4: TagSchemaHashes that mixed a CodeStamp, no stamp pairs) are refused whole and
+ * counted (decision 43): every record of a type with keys is analyzed again once, while its file keeps its stats and
+ * hashes and its record its rule outputs; this build's own layout (5) loads whole, and a damaged section of the right
+ * layout is no layout refusal.
+ */
+TEST_F(SnapshotRoundTripTest, TypeTablesOfAnOlderLayoutAreRefusedWholeAndCounted)
+{
+	const std::vector<uint8> written = ReadBytes(Path);
+	{
+		CRegistryStore loaded;
+		const SSnapshotFileReport report = Load(loaded, Path, ProjectId).Files[0];
+		EXPECT_FALSE(report.bTypeTablesLayoutRefused);
+		EXPECT_FALSE(HasDropped(report, ESnapshotSection::TypeTables));
+	}
+	std::vector<uint8> bytes = written;
+	const uint64 count = binary::ReadLittleEndianAt(bytes, 12u, 4u);
+	bool bPatched = false;
+	for (uint64 i = 0u; i < count; ++i)
+	{
+		const size_t entry = SnapshotHeaderBytes + static_cast<size_t>(i) * SnapshotSectionEntryBytes;
+		if (static_cast<ESnapshotSection>(binary::ReadLittleEndianAt(bytes, entry, 4u)) == ESnapshotSection::TypeTables)
+		{
+			ASSERT_EQ(binary::ReadLittleEndianAt(bytes, entry + 4u, 4u), 5u) << "M6's TYPETABLES layout";
+			binary::WriteLittleEndianAt(bytes, entry + 4u, 4u, 4u);
+			bPatched = true;
+		}
+	}
+	ASSERT_TRUE(bPatched);
+	WriteBytes(Path, bytes);
+	CRegistryStore loaded;
+	const SSnapshotFileReport report = Load(loaded, Path, ProjectId).Files[0];
+	ASSERT_EQ(report.State, ESnapshotFileState::Loaded) << report.Message.CStr();
+	EXPECT_TRUE(report.bTypeTablesLayoutRefused);
+	EXPECT_TRUE(HasDropped(report, ESnapshotSection::TypeTables));
+	EXPECT_TRUE(report.DroppedTypeTables.empty()) << "whole, not table by table";
+	EXPECT_FALSE(report.bRuleFilesDropped) << "rule outputs survive: no re-evaluation";
+	EXPECT_EQ(loaded.Live().GetRecordCount(), Original.Live().GetRecordCount());
+	EXPECT_EQ(loaded.Live().GetFileCount(), Original.Live().GetFileCount());
+	// Every record that had a tag is analyzed again with none; the count is the decoder's.
+	uint32 tagged = 0u;
+	Original.Live().ForEachRecord([&] (SRecordId Record)
+	{
+		SAssetData data;
+		ASSERT_TRUE(Original.Live().GetRecord(Record, data));
+		bool bTags = false;
+		Original.Live().ForEachTag(Record, [&] (FStringView, const STagValue&) { bTags = true; });
+		if (!bTags)
+		{
+			return;
+		}
+		++tagged;
+		const SAssetData after = GetData(loaded.Live(), data.MountPath);
+		EXPECT_TRUE(HasAnyFlags(after.Flags, ERecordFlags::StaleTags)) << data.MountPath.CStr();
+		bool bAfterTags = false;
+		loaded.Live().ForEachTag(FindRecord(loaded.Live(), data.MountPath), [&] (FStringView, const STagValue&) { bAfterTags = true; });
+		EXPECT_FALSE(bAfterTags) << data.MountPath.CStr();
+	});
+	EXPECT_GT(tagged, 2u);
+	EXPECT_GE(report.StaleRecords, tagged);
+
+	// The right layout with a damaged checksum drops tables, never as a layout refusal.
+	bytes = written;
+	const std::optional<std::pair<size_t, size_t>> section = FindSection(bytes, ESnapshotSection::TypeTables);
+	ASSERT_TRUE(section.has_value());
+	bytes[section->first + section->second - 1u] ^= 0x5Au;
+	WriteBytes(Path, bytes);
+	CRegistryStore damaged;
+	EXPECT_FALSE(Load(damaged, Path, ProjectId).Files[0].bTypeTablesLayoutRefused);
 }
 
 /**

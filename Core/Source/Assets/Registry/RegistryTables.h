@@ -11,6 +11,7 @@
 #include "CoreTypes.h"
 #include "Assets/AssetId.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/ByteStream.h"
 #include "Assets/Registry/PagedColumn.h"
 #include "Assets/Registry/RegistryDelta.h"
 #include "Assets/Registry/RegistryTypes.h"
@@ -688,6 +689,185 @@ struct STagKeyDesc
 	uint32 UnitNameId = InvalidRow;
 };
 
+// ---------------- Per-configuration CodeStamps (M6 decision 9; §5.3 TYPETABLES, §6.3.1 CodeStamp) ----------------
+
+/**
+ * The build configurations of one checkout that share its snapshot, each with a compile-time id (stored in TYPETABLES
+ * and journals: never renumbered). Release builds have no registry (None).
+ */
+enum class EStampConfiguration : uint8
+{
+	None = 0,
+	Debug = 1,
+	Development = 2,
+	DebugHeadless = 3,
+	DevelopmentHeadless = 4,
+};
+inline constexpr uint32 StampConfigurationCount = 4u;
+
+// This build's configuration (FRT_BUILD_DEBUG / FRT_BUILD_DEVELOPMENT, FRT_HEADLESS).
+#if FRT_BUILD_DEBUG && defined(FRT_HEADLESS)
+inline constexpr EStampConfiguration BuildStampConfiguration = EStampConfiguration::DebugHeadless;
+#elif FRT_BUILD_DEBUG
+inline constexpr EStampConfiguration BuildStampConfiguration = EStampConfiguration::Debug;
+#elif FRT_BUILD_DEVELOPMENT && defined(FRT_HEADLESS)
+inline constexpr EStampConfiguration BuildStampConfiguration = EStampConfiguration::DevelopmentHeadless;
+#elif FRT_BUILD_DEVELOPMENT
+inline constexpr EStampConfiguration BuildStampConfiguration = EStampConfiguration::Development;
+#else
+inline constexpr EStampConfiguration BuildStampConfiguration = EStampConfiguration::None;
+#endif
+
+/**
+ * A type table's (configuration id, CodeStamp) pairs, at most one per configuration (decision 9): the build of the
+ * type's module each configuration last gathered the table's tags with. TagSchemaHash mixes no CodeStamp ("frt.TagSchema.v7"),
+ * so a table is current for the running configuration when its TagSchemaHash is the type's and that configuration's
+ * recorded stamp equals the type's stamp now (IsTypeStampCurrent); otherwise its records are gathered again once and
+ * only that configuration's pair changes. Configurations of one checkout are taken to build the same sources, so a
+ * source change re-gathers once per configuration as each rebuilds, and switching between the Debug editor and the
+ * Development AssetTool re-gathers nothing. An absent pair reads as the zero stamp, which is every stamp of a type
+ * without functions: such a type never re-gathers on a stamp. Absent slots hold zero bytes, so == compares contents.
+ */
+struct STypeStamps
+{
+	hash::SContentHash Stamps[StampConfigurationCount] = {};
+	uint8 Present = 0u;   // bit (id - 1) per configuration that has a pair
+
+	// The configuration's stamp; zero when it has none (or the id is no configuration's).
+	[[nodiscard]] hash::SContentHash Get (EStampConfiguration Configuration) const noexcept
+	{
+		const uint32 slot = static_cast<uint32>(Configuration) - 1u;
+		return slot < StampConfigurationCount && (Present & (1u << slot)) != 0u ? Stamps[slot] : hash::SContentHash {};
+	}
+
+	// The configuration's pair set to Stamp; a zero stamp removes it. An id that names no configuration changes nothing.
+	void Set (EStampConfiguration Configuration, const hash::SContentHash& Stamp) noexcept
+	{
+		const uint32 slot = static_cast<uint32>(Configuration) - 1u;
+		if (slot >= StampConfigurationCount)
+		{
+			return;
+		}
+		if (Stamp.IsValid())
+		{
+			Stamps[slot] = Stamp;
+			Present = static_cast<uint8>(Present | (1u << slot));
+		}
+		else
+		{
+			Stamps[slot] = hash::SContentHash {};
+			Present = static_cast<uint8>(Present & ~(1u << slot));
+		}
+	}
+
+	// Other's pairs for the configurations this has none of.
+	void MergeAbsent (const STypeStamps& Other) noexcept
+	{
+		for (uint32 slot = 0u; slot < StampConfigurationCount; ++slot)
+		{
+			if ((Present & (1u << slot)) == 0u && (Other.Present & (1u << slot)) != 0u)
+			{
+				Stamps[slot] = Other.Stamps[slot];
+				Present = static_cast<uint8>(Present | (1u << slot));
+			}
+		}
+	}
+
+	[[nodiscard]] bool IsEmpty () const noexcept { return Present == 0u; }
+	[[nodiscard]] uint32 Count () const noexcept
+	{
+		uint32 count = 0u;
+		for (uint32 slot = 0u; slot < StampConfigurationCount; ++slot)
+		{
+			count += (Present >> slot) & 1u;
+		}
+		return count;
+	}
+	[[nodiscard]] bool operator== (const STypeStamps& Other) const noexcept
+	{
+		if (Present != Other.Present)
+		{
+			return false;
+		}
+		for (uint32 slot = 0u; slot < StampConfigurationCount; ++slot)
+		{
+			if (!(Stamps[slot] == Other.Stamps[slot]))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+};
+
+// The pairs as TYPETABLES (layout 5) and the journal's type names (format 7) store them: a count byte, then per pair in
+// configuration order the configuration id byte and the 20 stamp bytes.
+inline void AppendTypeStamps (std::vector<uint8>& Out, const STypeStamps& Stamps)
+{
+	Out.push_back(static_cast<uint8>(Stamps.Count()));
+	for (uint32 slot = 0u; slot < StampConfigurationCount; ++slot)
+	{
+		if ((Stamps.Present & (1u << slot)) != 0u)
+		{
+			Out.push_back(static_cast<uint8>(slot + 1u));
+			Out.insert(Out.end(), Stamps.Stamps[slot].Bytes, Stamps.Stamps[slot].Bytes + hash::SContentHash::Size);
+		}
+	}
+}
+
+// False when the bytes run out. A pair of an id that names no configuration is read and not kept.
+inline bool ReadTypeStamps (binary::CByteReader& Reader, STypeStamps& Out)
+{
+	Out = STypeStamps {};
+	uint8 count = 0u;
+	if (!Reader.ReadU8(count))
+	{
+		return false;
+	}
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		uint8 id = 0u;
+		hash::SContentHash stamp;
+		if (!Reader.ReadU8(id) || !Reader.ReadHash(stamp))
+		{
+			return false;
+		}
+		Out.Set(static_cast<EStampConfiguration>(id), stamp);
+	}
+	return true;
+}
+
+// The configuration the registry records and checks stamps for: this build's, unless a test chose another
+// (SetCodeStampOverridesForTest). Any thread.
+[[nodiscard]] FRT_CORE_API EStampConfiguration GetStampConfiguration () noexcept;
+/**
+ * The type's CodeStamp as decision 9 compares it: its schema record's (the registering module's build for a type whose
+ * code closure declares functions - upgraders, computed tags, meta::Validate - zero for every other type and every Core
+ * type), unless a test gave the type, or its module, another one. Zero for a type that is not a record type. Any thread
+ * that may read the type registry.
+ */
+[[nodiscard]] FRT_CORE_API hash::SContentHash GetTypeCodeStamp (reflect::TypeId Type) noexcept;
+// Recorded's stamp for the running configuration (absent: zero) equals the type's now.
+[[nodiscard]] FRT_CORE_API bool IsTypeStampCurrent (const STypeStamps& Recorded, reflect::TypeId Type) noexcept;
+// Recorded with the running configuration's pair set to the type's stamp now (removed when that is zero), the others kept.
+[[nodiscard]] FRT_CORE_API STypeStamps StampForThisConfiguration (STypeStamps Recorded, reflect::TypeId Type) noexcept;
+
+/**
+ * Core-Test only (decision 9's tests, M5 note 21): process-wide, read by every snapshot decode, journal replay and store of
+ * the process, so a test sets it while no registry or snapshot load runs (a child process, as a start of another
+ * configuration would be). Configuration: the configuration to stamp for (None: this build's). ModuleStamp, when valid:
+ * the stamp of every type whose own is valid (another build of its module). TypeStamps: the named types' stamps
+ * whatever they declare (a Core type given functions); a zero stamp there removes the type's.
+ */
+struct SCodeStampTestOverrides
+{
+	EStampConfiguration Configuration = EStampConfiguration::None;
+	hash::SContentHash ModuleStamp;
+	std::vector<std::pair<FString, hash::SContentHash>> TypeStamps;
+};
+FRT_CORE_API void SetCodeStampOverridesForTest (const SCodeStampTestOverrides& Overrides);
+FRT_CORE_API void ClearCodeStampOverridesForTest ();
+
 // One key's column: Values (int64 | double bits | bool | NameId | STRINGS id | AssetId64 | row key), Present
 // (absent = no value, never zero), MultiValue keys' per-row lists in Multi. MultiRanges and Multi hold rows
 // only for a MultiValue key (another key's are empty: Size() 0); Values holds such a row's first item.
@@ -708,6 +888,9 @@ class CTypeTable
 public:
 	reflect::TypeId Type = reflect::InvalidTypeId;   // reflected; Invalid: no table was made for this index yet
 	uint64 TagSchemaHash = 0u;                       // ComputeTagSchemaHash(Type) when the keys were taken (AssetTypes.h)
+	// Each configuration's CodeStamp its tags were gathered under (decision 9): the running one's set when the table is
+	// made, the others' carried from the table it replaces, the snapshot it was adopted from or the pending type it binds.
+	STypeStamps Stamps;
 	bool bBound = true;                              // false from its module's ReleaseTypes until the type is bound again
 	CPagedColumn<uint32> Records;
 	CPagedBitmap Dead;
@@ -735,6 +918,9 @@ struct SPendingTypeTags
 		std::vector<STagDecl> Tags;
 	};
 	std::vector<SPendingType> Types;
+	// By Types index (may be shorter: none): the (configuration id, CodeStamp) pairs the type's snapshot table carried
+	// (decision 9), checked when the type binds and written back by ExportImage. A journal's pending names carry none.
+	std::vector<STypeStamps> Stamps;
 	std::unordered_map<uint64, SEntry> Entries;          // by AssetId64
 	// By AssetId64 of a record or sub-entry row: the flags (Schemaless, StaleTags) the store added because the row or,
 	// for a record, one of its sub-entries is pending, that the row's producer did not set. Absent: none.
@@ -1325,11 +1511,15 @@ struct SImageProblems
  * gathered under and its keys in column order. A snapshot's decode fills it for every type table whose type this
  * process lacks; ExportImage for the pending types of the store (SPendingTypeTags), so a process without a module writes
  * their tables back as it read them. Empty Keys and hash 0: the type is this process's (its registry entry says).
+ * Stamps (decision 9), for every type with a table, pending or not: the table's (configuration id, CodeStamp) pairs -
+ * ExportImage's from the store's tables, which the snapshot writes; a decode's as the file stored them, for a table it
+ * took and for one it dropped alike, so the store keeps the other configurations' pairs (CRegistryStore::AdoptImage).
  */
 struct SImageTypeSchema
 {
 	uint64 TagSchemaHash = 0u;
 	std::vector<SImageTagKey> Keys;
+	STypeStamps Stamps;
 	bool bPending = false;
 };
 

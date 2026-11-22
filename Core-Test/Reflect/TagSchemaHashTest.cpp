@@ -4,7 +4,10 @@
 // (searchable or not), its former names, its gather-relevant flags (Required, Unique, Instanceable, Transient, ...), its
 // key field, the shape of its type below the kind (an enum's entries, an array's element kind, a reference's target)
 // and, with editor data, its meta::Range and meta::AllowedTypes, keyed by field name (with a byte saying whether the
-// build has editor data). A type's stub keeps the hash its last Finalize gave it. End to end, Core-TestGame's rules variant gives
+// build has editor data). A type's stub keeps the hash its last Finalize gave it. From M6 (decision 9) the hash mixes no
+// CodeStamp: another build of a module whose type declares functions leaves the hash as it was (the type table's
+// per-configuration stamps follow the build instead, RegistryTypeTablesTest and RegistryCodeStampTest). Only relations are
+// asserted (the hash changes, or does not), never a literal value. End to end, Core-TestGame's rules variant gives
 // TestGame.Weapon's Damage a former name and a narrower range and nothing else: the reload gathers the rifle again, so a
 // document that said `Dmg` reads it as Damage (the tag follows, LoadedThroughRedirect, no TYPE003) and, with editor
 // data, the range problem appears. Core-TestGame exists in Debug and Development only: in Release that part skips.
@@ -175,6 +178,18 @@ FRT_REFLECT_STRUCT(tshtest::SItemRangedTransient, meta::DataAsset)
 	FRT_FIELD(Note, meta::NotSearchable)
 FRT_REFLECT_END()
 
+// A type whose code closure declares a function (a computed tag), for the module build: decision 9 keeps it out of the hash.
+namespace tshtest
+{
+struct SScored { int32 Count = 1; };
+int64 ComputeDoubled (const SScored& Scored) { return static_cast<int64>(Scored.Count) * 2; }
+}
+
+FRT_DECLARE_TYPE(tshtest::SScored, "TagSchemaTest.Scored");
+FRT_REFLECT_STRUCT(tshtest::SScored, meta::DataAsset, meta::ComputedTag<&tshtest::ComputeDoubled>("Doubled"))
+	FRT_FIELD(Count)
+FRT_REFLECT_END()
+
 
 namespace
 {
@@ -265,6 +280,50 @@ TEST(TagSchemaHashTest, TheShapeOfAFieldsTypeBelowItsKindChangesTheHash)
 	// The reference's target renamed through FormerTypeNames is no retarget: the edges' expected type resolves through
 	// the redirect, so nothing is gathered again.
 	EXPECT_EQ((HashOf<tshtest::SLinkRenamed, tshtest::STargetARenamed>().Hash), pairs[2].first.Hash);
+}
+
+TEST(TagSchemaHashTest, AnotherBuildOfTheModuleChangesTheStampOfATypeWithFunctionsAndNoHash)
+{
+	// Two builds of one module (decision 9): the schema record's CodeStamp follows the build for the type whose closure
+	// declares a function and stays zero for the type without one; the TagSchemaHash of neither follows the build, so a
+	// rebuilt module re-gathers only through the type table's stamp of the running configuration.
+	FRT_TEST_MEMORY_POOL();
+	struct SModuleBuild
+	{
+		uint64 ScoredHash = 0u;
+		hash::SContentHash ScoredStamp;
+		uint64 ItemHash = 0u;
+		hash::SContentHash ItemStamp;
+	};
+	const auto build = [] (uint8 Seed)
+	{
+		platform::SCodeStamp stamp;
+		for (uint32 i = 0u; i < sizeof(stamp.Bytes); ++i)
+		{
+			stamp.Bytes[i] = static_cast<uint8>(Seed * 7u + i);
+		}
+		const test::CScopedTestTypes types { { test::TypeDescOf<tshtest::SScored>(), test::TypeDescOf<tshtest::SItem>() }, "Core-Test.TagSchemaModule",
+			stamp };
+		EXPECT_TRUE(types.IsRegistered()) << FString(reflect::CTypeRegistry::Get().GetLastErrorText()).CStr();
+		const reflect::TypeId scored = test::CScopedTestTypes::Find<tshtest::SScored>();
+		const reflect::TypeId item = test::CScopedTestTypes::Find<tshtest::SItem>();
+		SModuleBuild out;
+		out.ScoredHash = assets::ComputeTagSchemaHash(scored);
+		out.ScoredStamp = reflect::CTypeRegistry::Get().Get(scored)->Schema.CodeStamp;
+		out.ItemHash = assets::ComputeTagSchemaHash(item);
+		out.ItemStamp = reflect::CTypeRegistry::Get().Get(item)->Schema.CodeStamp;
+		return out;
+	};
+	const SModuleBuild first = build(1u);
+	const SModuleBuild second = build(2u);
+	ASSERT_NE(first.ScoredHash, 0u);
+	EXPECT_TRUE(first.ScoredStamp.IsValid()) << "a type with a computed tag records its module's build";
+	EXPECT_NE(first.ScoredStamp, second.ScoredStamp) << "... and follows it";
+	EXPECT_EQ(first.ScoredHash, second.ScoredHash) << "no CodeStamp in the TagSchemaHash (frt.TagSchema.v7)";
+	EXPECT_FALSE(first.ItemStamp.IsValid()) << "a type without functions has no stamp";
+	EXPECT_EQ(first.ItemHash, second.ItemHash);
+	EXPECT_EQ(first.ItemHash, HashOf<tshtest::SItem>().Hash) << "nor does the module's name or stamp reach a plain type's hash";
+	EXPECT_NE(first.ScoredHash, first.ItemHash);
 }
 
 #if !FRT_MONOLITHIC

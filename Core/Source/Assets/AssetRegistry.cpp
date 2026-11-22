@@ -1865,6 +1865,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			{
 				log::Info(LogCategory, "{} not used: {}", FString::FromPath(report.Path.filename()), report.Message);
 			}
+			CountLoadReGathers(report);
 		}
 		if (State == EScanState::ShutDown)
 		{
@@ -1971,7 +1972,28 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		const SStoreTypeRefresh refresh = Store->RefreshAllTypeTables();
 		Counters.TypeTablesDropped += refresh.Dropped.size();
 		Counters.PendingBound += refresh.Bound;
+		CountReGathers(refresh.Dropped);
 		PublishedRevision.store(Store->GetRevision(), std::memory_order_release);
+	}
+
+	// GetTypeReGatherCount's counts: the tables a refresh dropped, by their types' names now.
+	void CountReGathers (std::span<const reflect::TypeId> Dropped)
+	{
+		for (const reflect::TypeId type : Dropped)
+		{
+			++ReGathers[FString(GetTypeName(type))];
+		}
+	}
+
+	// ... and those a snapshot load dropped (decision 9), by the names their files stored.
+	void CountLoadReGathers (const SSnapshotFileReport& Report)
+	{
+		for (const FString& name : Report.DroppedTypeTables)
+		{
+			++ReGathers[name];
+		}
+		Counters.TypeTablesStampDropped += Report.StampDroppedTypeTables.size();
+		Counters.TypeTableLayoutsRefused += Report.bTypeTablesLayoutRefused ? 1u : 0u;
 	}
 
 	// ---- the watcher ----
@@ -3035,6 +3057,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		SStoreTypeRefresh refresh = Store->RefreshTypeTables(changed);
 		Counters.TypeTablesDropped += refresh.Dropped.size();
 		Counters.PendingBound += refresh.Bound;
+		CountReGathers(refresh.Dropped);
 		AppendMoved(files, refresh.StaleFiles);
 		if (!changed.empty())
 		{
@@ -4038,6 +4061,8 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	EScanState State = EScanState::NotStarted;
 	bool bLoading = false;
 	bool bStopping = false;
+	// Per stable type name: how many times its table was dropped and its records gathered again (GetTypeReGatherCount).
+	TStringMap<uint32> ReGathers;
 
 	std::filesystem::path EngineDir;
 	std::filesystem::path OwnerRoot;
@@ -4369,6 +4394,12 @@ TMulticastDelegate<const SAssetChangeSet&>& CAssetRegistry::OnAssetsChanged () n
 CAssetRepairs* CAssetRegistry::GetRepairs () noexcept
 {
 	return Impl->Repairs.get();
+}
+
+uint32 CAssetRegistry::GetTypeReGatherCount (FStringView TypeName) const noexcept
+{
+	const auto found = Impl->ReGathers.find(TypeName);
+	return found != Impl->ReGathers.end() ? found->second : 0u;
 }
 
 const SAssetRegistryCounters& CAssetRegistry::GetCounters () const noexcept

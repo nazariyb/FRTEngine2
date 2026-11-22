@@ -357,7 +357,9 @@ uint64 ComputeTagSchemaHash (reflect::TypeId Type) noexcept
 	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
 	std::vector<uint8> bytes;
 	bytes.reserve(64u + info->TagKeys.size() * 48u);
-	AppendText(bytes, "frt.TagSchema.v6");
+	// v7 (M6 decision 9): no CodeStamp. A type with functions keeps each configuration's stamp beside the hash in its
+	// type table instead (Registry/RegistryTables.h STypeStamps), so one checkout's configurations share one snapshot.
+	AppendText(bytes, "frt.TagSchema.v7");
 	const uint32 keyCount = static_cast<uint32>(info->TagKeys.size());
 	AppendBytes(bytes, &keyCount, sizeof(keyCount));
 	for (const reflect::STagKeyInfo& key : info->TagKeys)
@@ -409,10 +411,6 @@ uint64 ComputeTagSchemaHash (reflect::TypeId Type) noexcept
 	// gathering reads from the closure's structs (field names and type shapes, former names, gather-relevant
 	// flags, key fields, bundles and, with editor data, Range and AllowedTypes), as the schema record's GatherHash holds it.
 	AppendBytes(bytes, info->Schema.GatherHash.Bytes, sizeof(info->Schema.GatherHash.Bytes));
-	if (info->bHasFunctions)
-	{
-		AppendBytes(bytes, info->Schema.CodeStamp.Bytes, sizeof(info->Schema.CodeStamp.Bytes));
-	}
 	return hash::Xxh3_64(std::span<const uint8>(bytes));
 }
 

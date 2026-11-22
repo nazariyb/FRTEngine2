@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <optional>
 #include <thread>
@@ -17,6 +18,7 @@
 #include "TestCommon.h"
 #include "TestProcess.h"
 #include "Assets/Registry/AssetRegistryTestAccess.h"
+#include "Assets/Registry/CodeStampTestUtils.h"
 #include "Assets/Registry/RegistryTestFixture.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Vcs/GitTestUtils.h"
@@ -777,10 +779,10 @@ TEST(RegistryTypeTablesTest, ATextFormReferenceGetsItsTagWhenItsPendingRecordBin
 
 // ---------------- TagSchemaHash: what a type's table follows ----------------
 
-TEST(RegistryTypeTablesTest, TheModulesCodeStampReachesOnlyTheTagSchemaOfTypesWithFunctions)
+TEST(RegistryTypeTablesTest, TheModulesCodeStampReachesOnlyTheTablesOfTypesWithFunctionsAndNoTagSchemaHash)
 {
 	// Core's types declare no functions (decision 17): their schema records hold no stamp, so a rebuilt Core.dll changes
-	// no TagSchemaHash and re-gathers nothing.
+	// no table and re-gathers nothing.
 	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
 	for (uint32 type = 0u; type < registry.GetCount(); ++type)
 	{
@@ -792,6 +794,14 @@ TEST(RegistryTypeTablesTest, TheModulesCodeStampReachesOnlyTheTagSchemaOfTypesWi
 		}
 	}
 
+	// From M6 (decision 9) the stamp is no part of the TagSchemaHash: the table keeps it per configuration instead.
+	const code_stamp_test::CScopedCodeStamps configuration(EStampConfiguration::Debug);
+	const auto stampOf = [] (uint8 Seed)
+	{
+		hash::SContentHash stamp;
+		std::memcpy(stamp.Bytes, MakeStamp(Seed).Bytes, hash::SContentHash::Size);
+		return stamp;
+	};
 	CRegistryStore store;
 	reflect::TypeId weapon = reflect::InvalidTypeId;
 	reflect::TypeId gadget = reflect::InvalidTypeId;
@@ -810,6 +820,11 @@ TEST(RegistryTypeTablesTest, TheModulesCodeStampReachesOnlyTheTagSchemaOfTypesWi
 		AddDataAsset(delta, "/Project/Box.frt", gadget, { MakeIntTag("Charges", 3) });
 		store.Commit(std::move(delta));
 		EXPECT_EQ(GetIntTag(store.Live(), "/Project/Rifle.frt", "Twice"), 20);
+		const CTypeTable* weaponTable = FindTypeTable(GetTables(store.Live()), weapon);
+		ASSERT_NE(weaponTable, nullptr);
+		EXPECT_EQ(weaponTable->Stamps.Get(EStampConfiguration::Debug), stampOf(1u)) << "the build its tags were gathered with, here";
+		EXPECT_EQ(weaponTable->Stamps.Count(), 1u);
+		EXPECT_TRUE(FindTypeTable(GetTables(store.Live()), gadget)->Stamps.IsEmpty()) << "no function, no stamp";
 	}
 
 	// The same types from another build of their module: the same TypeIds, a new stamp.
@@ -817,12 +832,15 @@ TEST(RegistryTypeTablesTest, TheModulesCodeStampReachesOnlyTheTagSchemaOfTypesWi
 		"Core-Test.Stamped", MakeStamp(2u) };
 	ASSERT_TRUE(types.IsRegistered());
 	EXPECT_EQ(test::CScopedTestTypes::Find<stamptest::SStampedWeapon>(), weapon);
-	EXPECT_NE(ComputeTagSchemaHash(weapon), weaponA) << "a computed tag's code may have changed";
+	EXPECT_EQ(ComputeTagSchemaHash(weapon), weaponA) << "decision 9: the build is no part of the TagSchemaHash";
 	EXPECT_EQ(ComputeTagSchemaHash(gadget), gadgetA) << "no function: the build does not matter";
+	EXPECT_EQ(GetTypeCodeStamp(weapon), stampOf(2u));
+	EXPECT_FALSE(GetTypeCodeStamp(gadget).IsValid());
 
 	const reflect::TypeId both[] = { weapon, gadget };
 	const SStoreTypeRefresh refresh = store.RefreshTypeTables(both);
-	EXPECT_EQ(refresh.Dropped, (std::vector<reflect::TypeId> { weapon }));
+	EXPECT_EQ(refresh.Dropped, (std::vector<reflect::TypeId> { weapon })) << "a computed tag's code may have changed";
+	EXPECT_EQ(FindTypeTable(GetTables(store.Live()), weapon)->Stamps.Get(EStampConfiguration::Debug), stampOf(2u));
 	EXPECT_EQ(refresh.StaleFiles, (std::vector<FString> { "/Project/Rifle.frt" }));
 	EXPECT_EQ(store.GetTypeTableDrops(weapon), 1u);
 	EXPECT_EQ(store.GetTypeTableDrops(gadget), 0u);
@@ -837,6 +855,253 @@ TEST(RegistryTypeTablesTest, TheModulesCodeStampReachesOnlyTheTagSchemaOfTypesWi
 	const uint64 revision = store.GetRevision();
 	EXPECT_TRUE(store.RefreshAllTypeTables().Dropped.empty());
 	EXPECT_EQ(store.GetRevision(), revision);
+}
+
+// ---------------- Per-configuration CodeStamps (M6 decision 9) ----------------
+
+namespace
+{
+hash::SContentHash ToHash (const platform::SCodeStamp& Stamp)
+{
+	hash::SContentHash out;
+	std::memcpy(out.Bytes, Stamp.Bytes, hash::SContentHash::Size);
+	return out;
+}
+
+// The two stamped types under a build of their module (CScopedTestTypes): the previous build released first.
+void RegisterStamped (std::optional<test::CScopedTestTypes>& Types, uint8 Seed)
+{
+	Types.reset();
+	Types.emplace(std::initializer_list<const reflect::STypeDesc*> { test::TypeDescOf<stamptest::SStampedWeapon>(), test::TypeDescOf<stamptest::SPlainGadget>() },
+		"Core-Test.Stamped", MakeStamp(Seed));
+}
+
+SRegistryDelta MakeStampedContent (reflect::TypeId Weapon, reflect::TypeId Gadget)
+{
+	SRegistryDelta delta = MakeProjectMountDelta();
+	AddDataAsset(delta, "/Project/Rifle.frt", Weapon, { MakeIntTag("Damage", 10), MakeIntTag("Twice", 20) });
+	AddDataAsset(delta, "/Project/Box.frt", Gadget, { MakeIntTag("Charges", 3) });
+	return delta;
+}
+
+// LoadSnapshots of one /Project file into Into, as RoundTrip's second half: the report.
+SSnapshotFileReport LoadProjectSnapshot (CRegistryStore& Into, const std::filesystem::path& File)
+{
+	const SGuid projectId = *SGuid::Parse("5d2b7e1c9a8f4c3db6e0a1f2c3d4e5f6");
+	const SSnapshotSource sources[] = { SSnapshotSource { File, projectId, false, 0u } };
+	const std::vector<SMountUpsert> mountRows = MakeProjectMountDelta().Mounts;
+	const SSnapshotLoadResult load = LoadSnapshots(Into, sources, mountRows);
+	return load.Files.empty() ? SSnapshotFileReport {} : load.Files[0];
+}
+
+bool WriteProjectSnapshot (const CRegistryView& View, const std::filesystem::path& File)
+{
+	const SGuid projectId = *SGuid::Parse("5d2b7e1c9a8f4c3db6e0a1f2c3d4e5f6");
+	const MountId mounts[] = { ProjectMountId };
+	return WriteSnapshot(View, mounts, File, projectId, 0u);
+}
+}
+
+TEST(RegistryTypeTablesTest, ATableKeepsOneStampPerConfigurationSoSwitchingConfigurationsReGathersOnceAndOnlyItsOwnPairMoves)
+{
+	// Decision 9 at store level: a table's (configuration id, CodeStamp) pairs. Development, which never gathered the
+	// weapon, re-gathers it once and adds its pair; Debug, whose pair is still right, re-gathers nothing; a rebuilt module
+	// in Debug moves only Debug's pair, so Development, still at its own build, re-gathers nothing either. The gadget
+	// (no function) never re-gathers.
+	code_stamp_test::CScopedCodeStamps stamps(EStampConfiguration::Debug);
+	std::optional<test::CScopedTestTypes> types;
+	RegisterStamped(types, 1u);
+	ASSERT_TRUE(types->IsRegistered());
+	const reflect::TypeId weapon = test::CScopedTestTypes::Find<stamptest::SStampedWeapon>();
+	const reflect::TypeId gadget = test::CScopedTestTypes::Find<stamptest::SPlainGadget>();
+	CRegistryStore store;
+	store.Commit(MakeStampedContent(weapon, gadget));
+	const auto table = [&] (reflect::TypeId Type) { return FindTypeTable(GetTables(store.Live()), Type); };
+	ASSERT_NE(table(weapon), nullptr);
+	EXPECT_EQ(table(weapon)->Stamps.Get(EStampConfiguration::Debug), ToHash(MakeStamp(1u)));
+
+	stamps.Set(EStampConfiguration::Development);
+	SStoreTypeRefresh refresh = store.RefreshAllTypeTables();
+	EXPECT_EQ(refresh.Dropped, (std::vector<reflect::TypeId> { weapon })) << "never gathered in Development";
+	EXPECT_EQ(refresh.StaleFiles, (std::vector<FString> { "/Project/Rifle.frt" }));
+	EXPECT_EQ(table(weapon)->Stamps.Get(EStampConfiguration::Debug), ToHash(MakeStamp(1u))) << "Debug's pair kept";
+	EXPECT_EQ(table(weapon)->Stamps.Get(EStampConfiguration::Development), ToHash(MakeStamp(1u)));
+	EXPECT_TRUE(table(gadget)->Stamps.IsEmpty());
+	store.Commit(MakeStampedContent(weapon, gadget));   // gathered again (its next pass)
+	EXPECT_TRUE(store.RefreshAllTypeTables().Dropped.empty()) << "once";
+
+	stamps.Set(EStampConfiguration::Debug);
+	uint64 revision = store.GetRevision();
+	EXPECT_TRUE(store.RefreshAllTypeTables().Dropped.empty()) << "back in Debug: its pair is still right";
+	EXPECT_EQ(store.GetRevision(), revision);
+
+	RegisterStamped(types, 2u);   // the module rebuilt; Debug runs the new build
+	ASSERT_TRUE(types->IsRegistered());
+	ASSERT_EQ(test::CScopedTestTypes::Find<stamptest::SStampedWeapon>(), weapon);
+	refresh = store.RefreshAllTypeTables();
+	EXPECT_EQ(refresh.Dropped, (std::vector<reflect::TypeId> { weapon }));
+	EXPECT_EQ(table(weapon)->Stamps.Get(EStampConfiguration::Debug), ToHash(MakeStamp(2u)));
+	EXPECT_EQ(table(weapon)->Stamps.Get(EStampConfiguration::Development), ToHash(MakeStamp(1u))) << "only the running configuration's pair moves";
+	store.Commit(MakeStampedContent(weapon, gadget));
+
+	stamps.Set(EStampConfiguration::Development, ToHash(MakeStamp(1u)));   // Development not rebuilt yet
+	revision = store.GetRevision();
+	EXPECT_TRUE(store.RefreshAllTypeTables().Dropped.empty());
+	EXPECT_EQ(store.GetRevision(), revision);
+	EXPECT_EQ(store.GetTypeTableDrops(weapon), 2u);
+	EXPECT_EQ(store.GetTypeTableDrops(gadget), 0u);
+	EXPECT_EQ(GetIntTag(store.Live(), "/Project/Box.frt", "Charges"), 3);
+
+	// A type that loses its functions there (zero now, a pair recorded) is gathered once more, then has no pair.
+	stamps.Set(EStampConfiguration::Development, {}, { { FString("StampTest.Weapon"), hash::SContentHash {} } });
+	EXPECT_EQ(store.RefreshAllTypeTables().Dropped, (std::vector<reflect::TypeId> { weapon }));
+	EXPECT_EQ(table(weapon)->Stamps.Get(EStampConfiguration::Development), hash::SContentHash {});
+	EXPECT_EQ(table(weapon)->Stamps.Get(EStampConfiguration::Debug), ToHash(MakeStamp(2u)));
+}
+
+TEST(RegistryTypeTablesTest, ASnapshotCarriesEveryConfigurationsStampsAndALoadDropsOnlyTheTablesNotCurrentHere)
+{
+	// TYPETABLES layout 5 (decision 9): each table with its pairs. Debug writes; a Development load drops the weapon's table
+	// alone (counted in StampDroppedTypeTables), keeps Debug's pair and adds its own; the snapshot that load writes carries
+	// both, so Debug and Development each load it whole; another build in Debug drops the weapon again.
+	const SScratchDir dir("Штампи конфігурацій");
+	code_stamp_test::CScopedCodeStamps stamps(EStampConfiguration::Debug);
+	std::optional<test::CScopedTestTypes> types;
+	RegisterStamped(types, 1u);
+	const reflect::TypeId weapon = test::CScopedTestTypes::Find<stamptest::SStampedWeapon>();
+	const reflect::TypeId gadget = test::CScopedTestTypes::Find<stamptest::SPlainGadget>();
+	{
+		CRegistryStore debug;
+		debug.Commit(MakeStampedContent(weapon, gadget));
+		ASSERT_TRUE(WriteProjectSnapshot(debug.Live(), dir.Path / "debug.snapshot"));
+	}
+
+	stamps.Set(EStampConfiguration::Development);
+	CRegistryStore development;
+	SSnapshotFileReport report = LoadProjectSnapshot(development, dir.Path / "debug.snapshot");
+	ASSERT_EQ(report.State, ESnapshotFileState::Loaded) << report.Message.CStr();
+	EXPECT_EQ(report.DroppedTypeTables, (std::vector<FString> { "StampTest.Weapon" }));
+	EXPECT_EQ(report.StampDroppedTypeTables, (std::vector<FString> { "StampTest.Weapon" }));
+	EXPECT_FALSE(report.bTypeTablesLayoutRefused);
+	EXPECT_EQ(report.StaleRecords, 1u);
+	EXPECT_TRUE(HasAnyFlags(GetFlags(development.Live(), "/Project/Rifle.frt"), ERecordFlags::StaleTags));
+	EXPECT_FALSE(GetIntTag(development.Live(), "/Project/Rifle.frt", "Twice").has_value());
+	EXPECT_EQ(GetIntTag(development.Live(), "/Project/Box.frt", "Charges"), 3) << "no function: taken";
+	const CTypeTable* table = FindTypeTable(GetTables(development.Live()), weapon);
+	ASSERT_NE(table, nullptr);
+	EXPECT_EQ(table->Stamps.Get(EStampConfiguration::Debug), ToHash(MakeStamp(1u))) << "the file's pair, though its table was dropped";
+	EXPECT_EQ(table->Stamps.Get(EStampConfiguration::Development), ToHash(MakeStamp(1u)));
+	development.Commit(MakeStampedContent(weapon, gadget));   // the re-gather
+	ASSERT_TRUE(WriteProjectSnapshot(development.Live(), dir.Path / "both.snapshot"));
+
+	for (const EStampConfiguration configuration : { EStampConfiguration::Debug, EStampConfiguration::Development })
+	{
+		SCOPED_TRACE(static_cast<int>(configuration));
+		stamps.Set(configuration);
+		CRegistryStore loaded;
+		report = LoadProjectSnapshot(loaded, dir.Path / "both.snapshot");
+		ASSERT_EQ(report.State, ESnapshotFileState::Loaded) << report.Message.CStr();
+		EXPECT_TRUE(report.DroppedTypeTables.empty());
+		EXPECT_EQ(report.StaleRecords, 0u);
+		EXPECT_EQ(GetIntTag(loaded.Live(), "/Project/Rifle.frt", "Twice"), 20);
+		EXPECT_EQ(Dump(loaded.Live()), Dump(development.Live()));
+	}
+
+	stamps.Set(EStampConfiguration::Debug, ToHash(MakeStamp(9u)));   // Debug rebuilt the module
+	CRegistryStore rebuilt;
+	report = LoadProjectSnapshot(rebuilt, dir.Path / "both.snapshot");
+	EXPECT_EQ(report.StampDroppedTypeTables, (std::vector<FString> { "StampTest.Weapon" }));
+	const CTypeTable* rebuiltTable = FindTypeTable(GetTables(rebuilt.Live()), weapon);
+	ASSERT_NE(rebuiltTable, nullptr);
+	EXPECT_EQ(rebuiltTable->Stamps.Get(EStampConfiguration::Debug), ToHash(MakeStamp(9u)));
+	EXPECT_EQ(rebuiltTable->Stamps.Get(EStampConfiguration::Development), ToHash(MakeStamp(1u)));
+}
+
+TEST(RegistryTypeTablesTest, AProcessWithoutATypeWritesItsStampsBackAndThePendingTypeBindsOnlyWhereItsStampIsCurrent)
+{
+	// A type-less process keeps a table's pairs with its pending type and writes them back (ExportImage): the process with
+	// the type, in Debug at the same build, takes the table whole; in Development, where nothing recorded a pair, or at
+	// another build, the weapon's pending records are gathered again (no bind).
+	const SScratchDir dir("Штампи без типу");
+	code_stamp_test::CScopedCodeStamps stamps(EStampConfiguration::Debug);
+	std::optional<test::CScopedTestTypes> types;
+	RegisterStamped(types, 1u);
+	reflect::TypeId weapon = test::CScopedTestTypes::Find<stamptest::SStampedWeapon>();
+	{
+		CRegistryStore debug;
+		debug.Commit(MakeStampedContent(weapon, test::CScopedTestTypes::Find<stamptest::SPlainGadget>()));
+		ASSERT_TRUE(WriteProjectSnapshot(debug.Live(), dir.Path / "debug.snapshot"));
+	}
+	types.reset();   // a process without the module
+
+	CRegistryStore pending;
+	ASSERT_EQ(LoadProjectSnapshot(pending, dir.Path / "debug.snapshot").State, ESnapshotFileState::Loaded);
+	ASSERT_EQ(pending.GetPendingCount(), 2u);
+	ASSERT_TRUE(WriteProjectSnapshot(pending.Live(), dir.Path / "typeless.snapshot"));
+	CRegistryStore pendingElsewhere;   // for the bind at another build, below
+	ASSERT_EQ(LoadProjectSnapshot(pendingElsewhere, dir.Path / "debug.snapshot").State, ESnapshotFileState::Loaded);
+
+	RegisterStamped(types, 1u);
+	weapon = test::CScopedTestTypes::Find<stamptest::SStampedWeapon>();
+	{
+		CRegistryStore direct;
+		const SSnapshotFileReport report = LoadProjectSnapshot(direct, dir.Path / "typeless.snapshot");
+		ASSERT_EQ(report.State, ESnapshotFileState::Loaded) << report.Message.CStr();
+		EXPECT_TRUE(report.DroppedTypeTables.empty()) << "the type-less process wrote the weapon's pairs back";
+		EXPECT_EQ(report.StaleRecords, 0u);
+		EXPECT_EQ(GetIntTag(direct.Live(), "/Project/Rifle.frt", "Twice"), 20);
+		const CTypeTable* table = FindTypeTable(GetTables(direct.Live()), weapon);
+		ASSERT_NE(table, nullptr);
+		EXPECT_EQ(table->Stamps.Get(EStampConfiguration::Debug), ToHash(MakeStamp(1u)));
+	}
+	// The pending entries in the stores themselves: bound with no Analyze here, where the stamp is current.
+	SStoreTypeRefresh refresh = pending.RefreshAllTypeTables();
+	EXPECT_EQ(refresh.Bound, 2u);
+	EXPECT_TRUE(refresh.StaleFiles.empty());
+	EXPECT_EQ(GetIntTag(pending.Live(), "/Project/Rifle.frt", "Twice"), 20);
+
+	stamps.Set(EStampConfiguration::Development);
+	{
+		CRegistryStore development;
+		const SSnapshotFileReport report = LoadProjectSnapshot(development, dir.Path / "typeless.snapshot");
+		EXPECT_EQ(report.StampDroppedTypeTables, (std::vector<FString> { "StampTest.Weapon" }));
+		EXPECT_TRUE(HasAnyFlags(GetFlags(development.Live(), "/Project/Rifle.frt"), ERecordFlags::StaleTags));
+	}
+	stamps.Set(EStampConfiguration::Debug, ToHash(MakeStamp(5u)));
+	refresh = pendingElsewhere.RefreshAllTypeTables();
+	EXPECT_EQ(refresh.Bound, 1u) << "the gadget binds; the weapon was gathered with another build";
+	EXPECT_EQ(refresh.StaleFiles, (std::vector<FString> { "/Project/Rifle.frt" }));
+	EXPECT_FALSE(GetIntTag(pendingElsewhere.Live(), "/Project/Rifle.frt", "Twice").has_value());
+}
+
+TEST(RegistryTypeTablesTest, AJournalKeepsTheTagsOfATypeWithFunctionsOnlyForTheConfigurationAndBuildThatGatheredThem)
+{
+	// Journal format 7 (decision 9): each type name with the writing configuration's stamp. Replayed there at the same
+	// build the weapon keeps its tags; in Development, or after a rebuild, they go and the record is gathered again; the
+	// gadget (no function) keeps its tags everywhere.
+	code_stamp_test::CScopedCodeStamps stamps(EStampConfiguration::Debug);
+	std::optional<test::CScopedTestTypes> types;
+	RegisterStamped(types, 1u);
+	const reflect::TypeId weapon = test::CScopedTestTypes::Find<stamptest::SStampedWeapon>();
+	const reflect::TypeId gadget = test::CScopedTestTypes::Find<stamptest::SPlainGadget>();
+	std::vector<uint8> bytes;
+	EncodeRegistryDelta(MakeStampedContent(weapon, gadget), bytes);
+
+	struct SReplay { EStampConfiguration Configuration; uint8 Build; bool bWeaponKeepsTags; };
+	for (const SReplay replay : { SReplay { EStampConfiguration::Debug, 0u, true }, SReplay { EStampConfiguration::Development, 0u, false },
+		SReplay { EStampConfiguration::Debug, 7u, false } })
+	{
+		SCOPED_TRACE(FString::Format("configuration {} build {}", static_cast<int>(replay.Configuration), replay.Build).CStr());
+		stamps.Set(replay.Configuration, replay.Build != 0u ? ToHash(MakeStamp(replay.Build)) : hash::SContentHash {});
+		std::optional<SRegistryDelta> decoded = DecodeRegistryDelta(bytes);
+		ASSERT_TRUE(decoded.has_value());
+		CRegistryStore store;
+		store.Commit(std::move(*decoded));
+		EXPECT_EQ(GetIntTag(store.Live(), "/Project/Rifle.frt", "Twice").has_value(), replay.bWeaponKeepsTags);
+		EXPECT_EQ(HasAnyFlags(GetFlags(store.Live(), "/Project/Rifle.frt"), ERecordFlags::StaleTags), !replay.bWeaponKeepsTags);
+		EXPECT_EQ(GetIntTag(store.Live(), "/Project/Box.frt", "Charges"), 3);
+		EXPECT_FALSE(HasAnyFlags(GetFlags(store.Live(), "/Project/Box.frt"), ERecordFlags::StaleTags));
+	}
 }
 
 TEST(RegistryTypeTablesTest, ReorderingAnEnumsValuesGathersItsTypeAgain)

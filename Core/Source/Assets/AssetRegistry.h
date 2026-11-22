@@ -110,8 +110,9 @@ class CDataTree;
  * epoch the barrier ended (decision 25: every queued delta carries the epoch its work was submitted in) and remembers
  * their passes, ReleaseTypes marks the image's type tables Unbound, and OnModuleLoaded re-issues what was dropped (a
  * scan of each pass cut short), re-gathers the types whose schema record changed (CRegistryStore::RefreshTypeTables:
- * only those whose TagSchemaHash moved), leaves the records of a type that is gone StaleTags for a schema-free
- * re-analysis, and binds the pending records of types the module registered.
+ * only those whose TagSchemaHash moved, or whose CodeStamp for the running configuration did, decision 9), leaves the
+ * records of a type that is gone StaleTags for a schema-free re-analysis, and binds the pending records of types the
+ * module registered.
  *
  * Nothing here allocates from the engine's memory pool: std containers and FString.
  */
@@ -198,7 +199,12 @@ struct SAssetRegistryCounters
 	uint64 Compactions = 0u;
 	uint64 RepairsApplied = 0u; // lifecycle repairs written (an action each: a meta created, restored, moved, re-GUIDed)
 	uint64 RepairsRefused = 0u; // lifecycle repairs the VCS or the writer refused (VCS002): kept as proposals
-	uint64 TypeTablesDropped = 0u;  // type tables a module load dropped (another TagSchemaHash): their types re-gathered
+	uint64 TypeTablesDropped = 0u;  // type tables a module load dropped (another TagSchemaHash or stamp): their types re-gathered
+	// M6 (decision 9): type tables the snapshot load dropped because the running configuration's recorded CodeStamp was not
+	// the type's now (SSnapshotFileReport::StampDroppedTypeTables); and snapshot files whose TYPETABLES had another
+	// layout (an older build's, decision 43), refused whole.
+	uint64 TypeTablesStampDropped = 0u;
+	uint64 TypeTableLayoutsRefused = 0u;
 	uint64 PendingBound = 0u;   // records of types this process lacked, bound when a module registered them (no Analyze)
 	uint64 DiscardedDeltas = 0u;    // queued results a module barrier dropped (made under an older pool epoch)
 	uint64 DeferredGathers = 0u;    // M5: records whose computed tags and validators the main-thread step published (TagsPending)
@@ -354,6 +360,13 @@ public:
 	[[nodiscard]] TMulticastDelegate<const SAssetChangeSet&>& OnAssetsChanged () noexcept;
 
 	[[nodiscard]] const SAssetRegistryCounters& GetCounters () const noexcept;
+	/**
+	 * How many times this registry dropped the table of the type of that stable name, so that its records were gathered
+	 * again (M6 decision 9): the snapshot load's drops (another TagSchemaHash, another stamp for the running configuration,
+	 * a damaged table) and the module loads' (RefreshTypeTables). TYPETABLES refused whole for their layout count for no
+	 * type (TypeTableLayoutsRefused).
+	 */
+	[[nodiscard]] uint32 GetTypeReGatherCount (FStringView TypeName) const noexcept;
 	// The meta lifecycle's runtime (SAssetRegistryDesc::Lifecycle), null without one. Owner thread.
 	[[nodiscard]] CAssetRepairs* GetRepairs () noexcept;
 	[[nodiscard]] const CMountTable& GetMounts () const noexcept;

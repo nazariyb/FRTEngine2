@@ -115,8 +115,13 @@ bool ReadRuleFile (CByteReader& Reader, SRuleFileUpsert& Out)
  * Types are stored by their stable name, never by TypeId or EAssetTypeIndex (runtime indices another process numbers
  * differently, AssetTypes.h): each delta carries the names its records, sub-entries and edges use - reflected and asset
  * types in one table - in first-use order, each with the TagSchemaHash its tags were gathered under (0 for a name used
- * only as an asset type), and they refer to them by index. Decoding resolves each name in its own registry
- * (reflect::CTypeRegistry with FormerTypeNames for a reflected type, CAssetTypeRegistry for an asset type).
+ * only as an asset type) and (format 7, decision 9) the (configuration id, CodeStamp) pairs they were gathered under:
+ * the writing process's own pair for a type it has (none for a type without functions), none for a pending name or an
+ * asset type. They refer to them by index. Decoding resolves each name in its own registry (reflect::CTypeRegistry with
+ * FormerTypeNames for a reflected type, CAssetTypeRegistry for an asset type); a type's tags are kept when its
+ * TagSchemaHash is the stored one and the stored pairs hold the replaying configuration's stamp now, so a journal of
+ * another configuration's process re-gathers its records of types with functions (after a crash: a snapshot carries
+ * every configuration's pairs).
  */
 class CDeltaTypeNames
 {
@@ -171,6 +176,7 @@ public:
 		{
 			AppendText(Out, entry.Name);
 			AppendLittleEndian(Out, entry.TagSchemaHash, 8u);
+			AppendTypeStamps(Out, entry.Stamps);
 		}
 	}
 
@@ -189,6 +195,7 @@ private:
 	{
 		FString Name;
 		uint64 TagSchemaHash = 0u;
+		STypeStamps Stamps;        // this process's pair for a reflected type it has (none without functions)
 		bool bReflected = false;   // TagSchemaHash is set (the name is used as a reflected type)
 	};
 	std::vector<SEntry> Entries;
@@ -220,15 +227,17 @@ private:
 		{
 			return;   // the hash once per name and delta: a commit of many records of one type hashes its schema once
 		}
-		const uint64 hash = Pending.Name.IsEmpty() ? ComputeTagSchemaHash(IsRecordType(Type) ? Type : reflect::core_types::Get().Unknown)
-			: Pending.TagSchemaHash;
+		const reflect::TypeId stored = IsRecordType(Type) ? Type : reflect::core_types::Get().Unknown;
+		const uint64 hash = Pending.Name.IsEmpty() ? ComputeTagSchemaHash(stored) : Pending.TagSchemaHash;
+		const STypeStamps stamps = Pending.Name.IsEmpty() ? StampForThisConfiguration(STypeStamps {}, stored) : STypeStamps {};
 		if (index == Entries.size())
 		{
-			Entries.push_back(SEntry { FString(name), hash, true });
+			Entries.push_back(SEntry { FString(name), hash, stamps, true });
 		}
 		else
 		{
 			Entries[index].TagSchemaHash = hash;   // a name met first as an asset type
+			Entries[index].Stamps = stamps;
 			Entries[index].bReflected = true;
 		}
 	}
@@ -238,7 +247,7 @@ private:
 		const FStringView name = CAssetTypeRegistry::Get().Get(Type).Name;
 		if (IndexOfName(name) == Entries.size())
 		{
-			Entries.push_back(SEntry { FString(name), 0u, false });
+			Entries.push_back(SEntry { FString(name), 0u, STypeStamps {}, false });
 		}
 	}
 };
@@ -248,8 +257,10 @@ private:
 struct SDecodedType
 {
 	SPendingType Name;                                     // as stored
+	STypeStamps Stamps;                                    // as stored (format 7)
 	std::optional<reflect::TypeId> Reflected;              // nullopt: this process lacks it
-	bool bSameSchema = false;                              // Reflected's TagSchemaHash is the stored one
+	// Reflected's TagSchemaHash is the stored one, and the stored pairs hold this configuration's stamp of it now.
+	bool bSameSchema = false;
 	bool bThroughRedirect = false;                         // the stored name is one of Reflected's FormerTypeNames
 	EAssetTypeIndex Asset = EAssetTypeIndex::Unknown;
 };
@@ -272,13 +283,16 @@ bool ReadTypeNames (CByteReader& Reader, TDecodedTypes& Out, TDecodedTypeCache* 
 	for (uint32 i = 0u; i < count; ++i)
 	{
 		SDecodedType type;
-		if (!Reader.ReadText(type.Name.Name) || !ReadU64(Reader, type.Name.TagSchemaHash))
+		if (!Reader.ReadText(type.Name.Name) || !ReadU64(Reader, type.Name.TagSchemaHash) || !ReadTypeStamps(Reader, type.Stamps))
 		{
 			return false;
 		}
 		if (Cache != nullptr)
 		{
-			const auto cached = std::find_if(Cache->begin(), Cache->end(), [&] (const SDecodedType& Cached) { return Cached.Name == type.Name; });
+			const auto cached = std::find_if(Cache->begin(), Cache->end(), [&] (const SDecodedType& Cached)
+			{
+				return Cached.Name == type.Name && Cached.Stamps == type.Stamps;
+			});
 			if (cached != Cache->end())
 			{
 				Out.push_back(*cached);
@@ -289,7 +303,7 @@ bool ReadTypeNames (CByteReader& Reader, TDecodedTypes& Out, TDecodedTypeCache* 
 		{
 			type.Reflected = found.Type;
 			type.bThroughRedirect = found.bThroughRedirect;
-			type.bSameSchema = ComputeTagSchemaHash(found.Type) == type.Name.TagSchemaHash;
+			type.bSameSchema = ComputeTagSchemaHash(found.Type) == type.Name.TagSchemaHash && IsTypeStampCurrent(type.Stamps, found.Type);
 		}
 		type.Asset = CAssetTypeRegistry::Get().FindExact(type.Name.Name).value_or(EAssetTypeIndex::Unknown);
 		if (Cache != nullptr)
@@ -314,8 +328,9 @@ bool ReadTypeIndex (CByteReader& Reader, const TDecodedTypes& Types, const SDeco
 
 /**
  * A record's or sub-entry's reflected type from its decoded name (Snapshot.h's rules for TYPES and TYPETABLES): this
- * process's type with the same TagSchemaHash keeps the tags; with another hash the tags go and the entry is StaleTags (it
- * is gathered again); a name this process lacks keeps the tags as pending (SPendingType): the store makes the entry
+ * process's type with the same TagSchemaHash and this configuration's stamp keeps the tags; with another hash or stamp
+ * the tags go and the entry is StaleTags (it is gathered again); a name this process lacks keeps the tags as pending
+ * (SPendingType, without pairs: it binds only where the store holds its snapshot table's): the store makes the entry
  * frt.Unknown with Schemaless | StaleTags until its type registers, and tells those flags from the ones the entry was
  * stored with (Flags stays as stored). Returns whether the owner record must be StaleTags (another schema only).
  */
@@ -463,9 +478,10 @@ bool ReadRecord (CByteReader& Reader, const TDecodedTypes& Types, SRecordUpsert&
 
 /**
  * A main-thread step's result (SComputedTagsSet), its own item kind of the delta encoding (journal format 6): the record's
- * path, its type and row type by stable name with the TagSchemaHash the tags were computed under (an empty name: no row
- * type), the record's computed tags and each row's (SubId, tags). Decoding resolves the names as the record decode does:
- * an item whose type this process lacks, or has with another TagSchemaHash, does not apply (OutApplies false) and its
+ * path, its type and row type by stable name with the TagSchemaHash and (format 7) the writing process's (configuration
+ * id, CodeStamp) pair the tags were computed under (an empty name: no row type), the record's computed tags and each
+ * row's (SubId, tags). Decoding resolves the names as the record decode does: an item whose type this process lacks, or
+ * has with another TagSchemaHash or another stamp for this configuration, does not apply (OutApplies false) and its
  * record stays StaleTags, as the journal stored its TagsPending; one that applies is bReplayed.
  */
 void AppendComputedTypeName (std::vector<uint8>& Out, reflect::TypeId Type)
@@ -473,6 +489,7 @@ void AppendComputedTypeName (std::vector<uint8>& Out, reflect::TypeId Type)
 	const bool bType = IsRecordType(Type);
 	AppendText(Out, bType ? GetTypeName(Type) : FStringView());
 	AppendLittleEndian(Out, bType ? ComputeTagSchemaHash(Type) : 0u, 8u);
+	AppendTypeStamps(Out, bType ? StampForThisConfiguration(STypeStamps {}, Type) : STypeStamps {});
 }
 
 void AppendComputedTags (std::vector<uint8>& Out, const SComputedTagsSet& Computed)
@@ -489,12 +506,14 @@ void AppendComputedTags (std::vector<uint8>& Out, const SComputedTagsSet& Comput
 	}
 }
 
-// The TypeId of a stored name with the same TagSchemaHash; InvalidTypeId for an empty name. False: it does not resolve so.
+// The TypeId of a stored name with the same TagSchemaHash and this configuration's stamp; InvalidTypeId for an empty
+// name. False: it does not resolve so.
 bool ResolveComputedTypeName (CByteReader& Reader, reflect::TypeId& OutType, bool& bOutResolves)
 {
 	FString name;
 	uint64 hash = 0u;
-	if (!Reader.ReadText(name) || !ReadU64(Reader, hash))
+	STypeStamps stamps;
+	if (!Reader.ReadText(name) || !ReadU64(Reader, hash) || !ReadTypeStamps(Reader, stamps))
 	{
 		return false;
 	}
@@ -504,7 +523,7 @@ bool ResolveComputedTypeName (CByteReader& Reader, reflect::TypeId& OutType, boo
 		return true;
 	}
 	const reflect::STypeLookup found = reflect::CTypeRegistry::Get().Find(name);
-	if (IsBoundRecordType(found.Type) && ComputeTagSchemaHash(found.Type) == hash)
+	if (IsBoundRecordType(found.Type) && ComputeTagSchemaHash(found.Type) == hash && IsTypeStampCurrent(stamps, found.Type))
 	{
 		OutType = found.Type;
 	}

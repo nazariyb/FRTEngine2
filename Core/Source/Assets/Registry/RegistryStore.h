@@ -184,12 +184,14 @@ public:
 
 	/**
 	 * Compares the tables of Types (only those: an empty span compares none) with the type registry now: a table whose
-	 * TagSchemaHash differs from its type's (a key, a default, an enum's values or, for a type with functions, the
-	 * module's build changed) is dropped and made again from the type's keys; its records and sub-entries keep a row
-	 * with no tags and are flagged StaleTags, so the next pass of their files analyzes them again (Analyze-only, nothing
-	 * else of the record changes). Then binds what is pending (SPendingTypeTags): an entry whose type name now resolves
-	 * with the hash it was gathered under moves to that type's table with its tags, with no Analyze; with another hash
-	 * it is dropped and its record stays StaleTags. A record bound through one of its type's FormerTypeNames, and, over
+	 * TagSchemaHash differs from its type's (a key, a default, an enum's values changed), or whose recorded CodeStamp for
+	 * the running configuration is not its type's now (decision 9: for a type with functions, the module's build changed;
+	 * RegistryTables.h STypeStamps), is dropped and made again from the type's keys, keeping the other configurations'
+	 * stamps; its records and sub-entries keep a row with no tags and are flagged StaleTags, so the next pass of their
+	 * files analyzes them again (Analyze-only, nothing else of the record changes). Then binds what is pending
+	 * (SPendingTypeTags): an entry whose type name now resolves with the hash and this configuration's stamp it was
+	 * gathered under moves to that type's table with its tags (the table taking the pending type's other stamps), with no
+	 * Analyze; with another hash or stamp it is dropped and its record stays StaleTags. A record bound through one of its type's FormerTypeNames, and, over
 	 * every table whatever Types holds, the records of a type a reload renamed in this process (its TypeId rebound
 	 * through FormerTypeNames) and the owners of its sub-entries, are flagged LoadedThroughRedirect, as a snapshot's or a
 	 * journal's decode flags them. One revision when anything changed (a table dropped, a pending name resolved, a type
@@ -233,6 +235,7 @@ private:
 	void InitTables ();
 	void ResetToEmpty ();
 	void FinishTypeCommit (CWriter& TypeWriter);
+	void CollectAdoptedStamps (const SRegistryImage& Image);
 
 	CRegistryView LiveView;
 	std::unique_ptr<SWriterState> Writer;
