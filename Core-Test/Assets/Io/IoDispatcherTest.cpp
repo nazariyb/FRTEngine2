@@ -363,7 +363,7 @@ protected:
 
 
 // Iterations: FixtureSize(1000) seeds (200 in Debug), seed i for iteration i; each a fresh fake and dispatcher over the
-// same published world, one batch of 12 groups: file groups sharing files, a group across two files, a memory group, an
+// same published world, one batch of 12 groups: file groups sharing files, a group across three files, a memory group, an
 // empty chunk, an injected read failure, a file that does not open, a chunk that does not resolve and a slot cancelled
 // while its reads are in flight. The groups complete one at a time in the seed's order, the dispatcher drained after
 // each; every slot's result must equal what the world says, whatever the order.
@@ -431,7 +431,7 @@ TEST_F(IoDispatcherTest, AResultNeverDependsOnTheOrderTheGroupsOfItsBatchComplet
 		}
 		ASSERT_EQ(batch.Issue(), assets.size());
 		dispatcher.CancelSlot(SlotOf(11u), 1u);
-		// Every file group but the missing file's is in one backend batch now; the memory, empty-free and unresolved ones
+		// Every file group but the missing file's is in one backend batch now; the memory and the unresolved groups
 		// finished at Issue; the missing file's open fails on a worker.
 		constexpr uint32 BackendGroups = 9u;   // a1-a6, faulty, empty, cancelled
 		EXPECT_EQ(fake.GetPendingGroupCount(), BackendGroups);
