@@ -33,8 +33,14 @@
 #include <vector>
 
 #include "Assets/BenchmarkBudget.h"
+#include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Io/IoTypes.h"
+#include "Assets/Runtime/AssetHeap.h"
 #include "Containers/String.h"
+#include "Hash/StableHash.h"
+#include "Jobs/WorkerPool.h"
 #include "Platform/BlockingFileReader.h"
+#include "Platform/BlockingIoBackend.h"
 #include "Platform/FileSystem.h"
 #include "Platform/IoBackend.h"
 #include "Platform/Platform.h"
@@ -1197,4 +1203,98 @@ TEST_F(DirectStorageIoBackendTest, AssetToolStartsInADirectoryWithoutTheDirectSt
 	EXPECT_EQ(help.ExitCode, 0) << help.Output.CStr() << help.Errors.CStr();
 	EXPECT_TRUE(help.Output.ToLower().Contains("newguid")) << help.Output.CStr();
 #endif
+}
+
+TEST_F(DirectStorageIoBackendTest, DdcFilesTheDispatcherReadsThroughDirectStorageCloseOnceTheirGroupsReportedSoAReplaceAndADeleteGoThrough)
+{
+	// The share-mode finding's consequence (A6's dispatcher, the D6b follow-up): DirectStorage shares reading only, so
+	// under CDdcChunkSource the dispatcher keeps no idle DDC file open - once a file's groups reported, its handle is
+	// closed and the DDC can replace or delete the file at once - while with a backend that shares delete (the blocking
+	// one) the files stay in the LRU for the next batch.
+	const std::filesystem::path root = Dir / FStringView("Сховище 存储").ToPath();
+	const assets::SAssetId64 assetsToLoad[2] = { assets::SAssetId64 { 0xD6B0000000000001ull }, assets::SAssetId64 { 0xD6B0000000000002ull } };
+	const char* const files[2] = { "Values/d6/один.val", "Values/b0/два.val" };
+	assets::CDdcChunkSource source(root);
+	for (uint32 a = 0u; a < 2u; ++a)
+	{
+		const std::vector<uint8> bytes = FileBytes(100u + a, 5000u + a * 1000u);
+		ASSERT_TRUE(platform::WriteFileBytes(root / FStringView(files[a]).ToPath(), bytes));
+		assets::SDdcValueLocation location;
+		location.File = files[a];
+		location.StoredSize = static_cast<uint32>(bytes.size());
+		location.RawSize = location.StoredSize;
+		location.RawHash = hash::HashContent(bytes);
+		ASSERT_TRUE(source.Publish(assetsToLoad[a], std::span<const assets::SDdcValueLocation>(&location, 1u)));
+	}
+
+	assets::CAssetHeap heap;
+	jobs::SWorkerPoolDesc poolDesc;
+	poolDesc.ThreadCount = 2u;
+	poolDesc.Name = "FRT DsTest";
+	jobs::CWorkerPool pool(poolDesc);
+	// Loads both assets through a dispatcher over Backend; returns how many files the backend still holds open after.
+	const auto load = [&] (IIoBackend& Backend, uint32 LoadEpoch) -> uint64
+	{
+		std::vector<assets::SIoGroupResult> results;
+		{
+			assets::CIoDispatcher dispatcher(Backend, source, pool, &heap);
+			assets::CIoBatch batch = dispatcher.NewBatch(assets::ELoadPriority::Normal);
+			for (uint32 a = 0u; a < 2u; ++a)
+			{
+				batch.Add(assets::SIoChunkId::Make(assetsToLoad[a], 0u, assets::EIoChunkKind::Header), {}, assets::HAsset { a + 1u, 1u }, LoadEpoch);
+			}
+			EXPECT_EQ(batch.Issue(), 2u);
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+			while (!dispatcher.IsIdle() || results.size() < 2u)
+			{
+				pool.PumpCompletions();
+				dispatcher.DrainCompletions([&] (assets::SIoGroupResult& Result) { results.push_back(std::move(Result)); });
+				if (std::chrono::steady_clock::now() > deadline)
+				{
+					ADD_FAILURE() << "the dispatcher did not finish";
+					break;
+				}
+				pool.WaitForCompletions(0.002);
+			}
+			EXPECT_EQ(results.size(), 2u);
+			for (const assets::SIoGroupResult& result : results)
+			{
+				EXPECT_FALSE(result.bFailed) << result.Error.CStr();
+				const uint32 a = result.Slot.Index - 1u;
+				if (result.Chunks.size() != 1u)
+				{
+					ADD_FAILURE() << "asset " << a << " has " << result.Chunks.size() << " chunks";
+					continue;
+				}
+				const std::span<const uint8> bytes(static_cast<const uint8*>(result.Chunks[0].Block.GetData()), result.Chunks[0].StoredSize);
+				EXPECT_EQ(std::vector<uint8>(bytes.begin(), bytes.end()), FileBytes(100u + a, 5000u + a * 1000u)) << "asset " << a;
+			}
+			EXPECT_EQ(dispatcher.GetStats().FilesOpen, Backend.GetStats().FilesOpen);
+			results.clear();
+			const uint64 open = Backend.GetStats().FilesOpen;
+			if (open != 0u)
+			{
+				return open;   // the dispatcher closes them as it goes
+			}
+			// Nothing holds the files: the DDC's own writes go through at once.
+			const auto start = std::chrono::steady_clock::now();
+			FString error;
+			EXPECT_TRUE(platform::WriteFileAtomic(root / FStringView(files[0]).ToPath(), FileBytes(100u, 5000u), true, &error)) << error.CStr();
+			EXPECT_TRUE(platform::TouchFile(root / FStringView(files[1]).ToPath(), &error)) << error.CStr();
+			EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(500));
+		}
+		return 0u;
+	};
+
+	{
+		platform::CBlockingIoBackend blocking;
+		EXPECT_EQ(load(blocking, 1u), 2u);   // shares delete: its files stay in the LRU
+	}
+	std::unique_ptr<IIoBackend> backend = CreateBackend(DevHostDesc());
+	ASSERT_NE(backend, nullptr);
+	EXPECT_EQ(load(*backend, 2u), 0u);
+	// And a delete of a file the last load read goes through at once too.
+	FString error;
+	EXPECT_TRUE(platform::RemoveFile(root / FStringView(files[1]).ToPath(), &error)) << error.CStr();
+	EXPECT_EQ(heap.GetTotal().Blocks, 0u);
 }
