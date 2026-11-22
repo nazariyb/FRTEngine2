@@ -4,10 +4,12 @@
 // arrays by key with the key field marked, plain arrays by index, string maps, components); presence is "differs from
 // the C++ default"; it is read-only (RequestEdit refuses and changes nothing); field paths resolve by the walkers' rules,
 // former names included, and a `$`-key or an unknown name names nothing; SReflectedEdit is the copyable, comparable
-// record the undo stack keeps.
+// record the undo stack keeps; an accessor is neither copied nor moved (its nodes point into its own trees).
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <optional>
+#include <type_traits>
 #include <vector>
 
 #include "TestCommon.h"
@@ -194,6 +196,36 @@ TEST(ReflectedAccessTest, PresenceIsWhatDiffersFromTheCppDefaultAndATypedInstanc
 	SReflectedEdit moved = copy;
 	moved.ToIndex = 2u;
 	EXPECT_FALSE(moved == edit);
+}
+
+TEST(ReflectedAccessTest, AnAccessorIsNeitherCopiedNorMovedAndOneEmplacedInPlaceReadsItsOwnTrees)
+{
+	// An accessor's nodes point into the trees it holds: a copy or a move would read the source's trees after the source is
+	// gone, so neither compiles, and the Loaded assets window's pattern (one accessor per selection, emplaced in place over
+	// the last) reads the new instance's values with the old instance and accessor gone.
+	static_assert(!std::is_copy_constructible_v<CTypedInstanceAccess> && !std::is_move_constructible_v<CTypedInstanceAccess>);
+	static_assert(!std::is_copy_assignable_v<CTypedInstanceAccess> && !std::is_move_assignable_v<CTypedInstanceAccess>);
+	static_assert(!std::is_copy_constructible_v<CTreeLayersAccess> && !std::is_move_constructible_v<CTreeLayersAccess>);
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	std::optional<CTypedInstanceAccess> selected;
+	{
+		SLoadout first;
+		first.Damage = 25.f;
+		selected.emplace(types.Loadout, &first);
+		EXPECT_EQ(selected->Read("Damage").GetText(), "25");
+	}
+	EXPECT_EQ(selected->Read("Damage").GetText(), "25") << "the instance need not outlive the accessor";
+	{
+		SLoadout second;
+		second.Damage = 50.f;
+		second.Recoil.Pitch = 9.f;
+		selected.emplace(types.Loadout, &second);
+	}
+	EXPECT_EQ(selected->Read("Damage").GetText(), "50");
+	EXPECT_EQ(selected->Read("Recoil.Pitch").GetText(), "9");
+	EXPECT_TRUE(selected->IsPresent("Recoil"));
 }
 
 TEST(ReflectedAccessTest, FieldPathsResolveByTheWalkersRulesAndADollarKeyOrAnUnknownNameNamesNothing)

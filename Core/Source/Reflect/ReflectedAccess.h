@@ -111,10 +111,20 @@ struct SReflectedPath
  * IReflectedAccess over two trees of one value: Own, the source's own keys (presence), and Effective, the merged value
  * (reads). The document accessor (J6) and CTypedInstanceAccess derive from it and keep the trees alive; SetTrees points
  * it at new ones after an edit. Read-only until a derived class says otherwise.
+ *
+ * Neither copyable nor movable: Own and Effective point into trees the derived object holds (an HDataNode is its tree's
+ * address and an index), so a copy or a move would keep reading the source object's trees after it is gone. Hold an
+ * accessor in place (std::optional::emplace, TUniquePtr). A derived class that wants copies writes them itself, through
+ * the protected constructor and SetTrees over its own trees.
  */
 class FRT_CORE_API CTreeLayersAccess : public IReflectedAccess
 {
 public:
+	CTreeLayersAccess (const CTreeLayersAccess&) = delete;
+	CTreeLayersAccess (CTreeLayersAccess&&) = delete;
+	CTreeLayersAccess& operator= (const CTreeLayersAccess&) = delete;
+	CTreeLayersAccess& operator= (CTreeLayersAccess&&) = delete;
+
 	[[nodiscard]] TypeId GetType () const override { return Type; }
 	bool ForEachField (FStringView Path, TFunctionRef<void (const SReflectedField&)> Visit) const override;
 	[[nodiscard]] HDataNode Read (FStringView Path) const override;
@@ -143,7 +153,8 @@ private:
  * value it shows is what ReadTyped reads back into the same type. Presence is "differs from the type's C++ default"
  * (MakeOverrides of the defaults tree, CTypeRegistry::GetDefaultsTree, and the instance's tree): the override marker
  * a payload can have. References become text through Options.References; one it does not know is null and reported
- * (GetReport). Object need not outlive the accessor.
+ * (GetReport). Object need not outlive the accessor. Not copyable or movable (CTreeLayersAccess): the Loaded assets window
+ * keeps one per selection in place, emplacing a new one when the selection changes.
  */
 class FRT_CORE_API CTypedInstanceAccess final : public CTreeLayersAccess
 {
