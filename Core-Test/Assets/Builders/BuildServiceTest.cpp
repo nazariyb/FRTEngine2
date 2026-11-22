@@ -15,7 +15,9 @@
 // - Test.Blob's key carries its module's CodeStamp: another stamp rebuilds it, the same stamp hits;
 // - a process killed inside a builder leaves the step Crashed in the next process, which builds it 0 times until Retry
 //   and answers Failed without publishing the output from before the edit that crashed;
-//   a failed rebuild keeps the previous locations in service, and so does a new service over that state;
+//   a failed rebuild keeps the previous locations in service, and so does a new service over that state; a failure is
+//   recorded with the inputs its builder read, so one caused by an absent upstream ends when that asset appears, and a
+//   step that failed only because its input failed is not recorded at all;
 // - Quiesce lets a running step finish and commits it to BuildState before it closes the logs; after it nothing is
 //   appended: a later ensure is refused, and a barrier and the destruction leave both logs byte-unchanged; the destruction waits for a step a worker still holds (its plan points at the service's journal);
 // - --determinism-check and -Ddc:Verify=100 report the nondeterministic builder's BUILD002 and pass the counting builder;
@@ -936,6 +938,49 @@ TEST_F(BuildServiceTest, AFailedRebuildKeepsThePreviousLocationsInService)
 	EXPECT_EQ(next.EnsureNow(u), EEnsureResult::Ready);
 	EXPECT_EQ(test::GUpstreamTestBuilder.GetBuildCount(), 1u) << "a Retry builds it again (and it fails again)";
 	EXPECT_EQ(next.GetLocations(u), good);
+}
+
+TEST_F(BuildServiceTest, AFailureCausedByAnUpstreamEndsWhenThatUpstreamAppears)
+{
+	// X needs Y, and Y needs an asset no record has. Y's builder fails and is recorded with an "Asset" input that holds
+	// only while that asset is absent; X fails because its input failed, which is Y's failure and not recorded under X's
+	// key. When the asset appears, both build without a Retry.
+	constexpr FStringView lateGuid = "0123456789abcdef0123456789abcdef";
+	WriteContent("Data/X.upstream", "placeholder");
+	WriteContent("Data/Y.upstream", "placeholder");
+	StartRegistry();
+	const SGuid y = GuidOf("/Project/Data/Y.upstream");
+	WriteContent("Data/X.upstream", FString::Format("upstream {}\n", y.ToString()).View());
+	WriteContent("Data/Y.upstream", FString::Format("upstream {}\n", lateGuid).View());
+	Rescan("/Project/Data");
+	const SAssetId64 x = IdOf("/Project/Data/X.upstream");
+	const SAssetId64 yId = IdOf("/Project/Data/Y.upstream");
+	CBuildService& service = MakeService();
+
+	EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Failed);
+	EXPECT_EQ(service.EnsureNow(yId), EEnsureResult::Failed);
+	std::vector<SBuildStateEntry> entries = ReadEntries(ProjectDir());
+	ASSERT_EQ(entries.size(), 1u) << "Y's failure only";
+	EXPECT_EQ(entries[0].Status, EBuildStatus::Failed);
+	EXPECT_EQ(std::optional<SBuildStepId>(entries[0].Step), service.FindStep(yId));
+	ASSERT_EQ(entries[0].Inputs.size(), 1u);
+	EXPECT_EQ(entries[0].Inputs[0].Kind, FString("Asset"));
+	EXPECT_FALSE(entries[0].Inputs[0].Hash.IsValid());
+
+	// Unchanged, Y's recorded failure holds (judged on the main thread): no build.
+	test::GUpstreamTestBuilder.ResetBuildCount();
+	WriteContent("Data/Unrelated.counting", "unrelated");
+	Rescan("/Project/Data/Unrelated.counting");
+	EXPECT_EQ(service.Ensure(yId, EBuildPriority::Visible), EEnsureResult::Failed);
+	EXPECT_EQ(test::GUpstreamTestBuilder.GetBuildCount(), 0u);
+
+	// The asset appears (its meta gives it that GUID).
+	WriteContent("Data/Late.counting", "late");
+	WriteContent("Data/Late.counting.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", lateGuid).View());
+	Rescan("/Project/Data");
+	EXPECT_EQ(service.EnsureNow(x), EEnsureResult::Ready) << Failure(service, x).CStr();
+	EXPECT_EQ(service.EnsureNow(yId), EEnsureResult::Ready) << Failure(service, yId).CStr();
+	EXPECT_TRUE(service.GetProblems().empty());
 }
 
 // ---------------- Exit ----------------

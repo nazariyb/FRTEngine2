@@ -247,6 +247,10 @@ std::optional<reflect::SSchemaRecord> FindSchema (FStringView TypeName)
 	return info->Schema;
 }
 
+// A discovered input "Asset" <id64>, hash zero: GetUpstream found no record for that asset. Current while no record has it
+// (judged once the registry's initial scan is complete), so what it made fail builds again when the asset appears.
+constexpr FStringLiteral AbsentAssetInputKind = "Asset";
+
 // What a step's Output holds for a step that needs it (GetUpstream): the bucket and Key of its record.
 std::vector<uint8> EncodeUpstreamSummary (FStringView Bucket, const hash::SContentHash& Key)
 {
@@ -296,6 +300,7 @@ struct SStepPlan
 	const CRulesEngine* Rules = nullptr;
 	const CMountTable* Mounts = nullptr;
 	std::shared_ptr<const CRegistryView> View;
+	bool bScanComplete = true;           // the registry's initial scan had ended: an id View lacks is absent, not unknown yet
 	CDerivedDataCache* Ddc = nullptr;
 	CAssetHeap* Heap = nullptr;
 	CBuildJournal* Journal = nullptr;    // the owner's, else null
@@ -326,7 +331,10 @@ struct SStepOutcome
 	bool bVerifyMismatch = false;
 	bool bDeterminismMismatch = false;
 	bool bTransient = false;             // built in memory (also a Store step whose record could not be deleted)
-	bool bRestarted = false;
+	bool bRestarted = false;             // the last run returned NeedInputs (a failure after it is the scheduler's)
+	// A failure BuildState may keep under the StaticKey (decision 54): the builder's, judged by its recorded inputs. Not a
+	// DDC write or read-back failure, nor an input lost outside the inputs (a record gone): the next Ensure tries again.
+	bool bRecordFailure = true;
 	uint32 JournalLines = 0u;            // BuildJournal.log lines this run wrote
 	SBuildStateEntry Entry;              // StaticKey, KeyBlob, Inputs, Key, Locations, Source, Status, Diagnostics
 	std::vector<SAssetHeapBlock> Blocks; // transient outputs, in chunk order
@@ -389,9 +397,17 @@ public:
 	{
 		const SAssetId64 id64 = MakeAssetId64(Id);
 		const FString key = MakeStoreKey(id64);
+		const FString inputName = FString::Format("{}/{}", ToHex64(id64.Value), Value);
 		const std::vector<uint8>* summary = StepContext.FindInput(key);
 		if (summary == nullptr)
 		{
+			if (Plan.bScanComplete && Plan.View && !Plan.View->Find(id64))
+			{
+				// No record has it: Missing now, recorded as an input that stays current only while that holds, so a
+				// failure it causes ends when the asset appears.
+				Inputs.push_back(SDdcInput { AbsentAssetInputKind, ToHex64(id64.Value), hash::SContentHash {}, 0u });
+				return EInputResult::Missing;
+			}
 			if (std::find(Needed.begin(), Needed.end(), key) == Needed.end())
 			{
 				Needed.push_back(key);
@@ -402,18 +418,26 @@ public:
 		hash::SContentHash recordKey;
 		if (!DecodeUpstreamSummary(*summary, bucket, recordKey))
 		{
+			bUnreliable = true;
 			return EInputResult::Failed;
 		}
 		std::optional<SDdcRecord> record = Plan.Ddc->GetRecord(bucket, recordKey, EDdcRead::Values);
 		const SDdcValue* const value = record ? record->FindValue(Value) : nullptr;
 		if (value == nullptr)
 		{
-			return record ? EInputResult::Missing : EInputResult::Failed;
+			if (!record)
+			{
+				bUnreliable = true;   // the record went (a GC): no fact about the inputs, so not worth recording
+				return EInputResult::Failed;
+			}
+			// The upstream writes no such value: an input no later run finds current, so the next build asks again.
+			Inputs.push_back(SDdcInput { "Upstream", inputName, hash::SContentHash {}, 0u });
+			return EInputResult::Missing;
 		}
 		UpstreamBytes.push_back(std::make_unique<std::vector<uint8>>(value->Bytes));
 		Out.Bytes = *UpstreamBytes.back();
 		Out.Hash = value->RawHash;
-		Inputs.push_back(SDdcInput { "Upstream", FString::Format("{}/{}", ToHex64(id64.Value), Value), value->RawHash, value->RawSize });
+		Inputs.push_back(SDdcInput { "Upstream", inputName, value->RawHash, value->RawSize });
 		return EInputResult::Ok;
 	}
 
@@ -528,6 +552,7 @@ public:
 	std::vector<SDiagnostic> Diagnostics;
 	std::vector<SAssetHeapBlock> Scratch;
 	std::vector<std::unique_ptr<std::vector<uint8>>> UpstreamBytes;
+	bool bUnreliable = false;   // an input could not be read for a reason outside the inputs (a DDC record gone)
 };
 
 
@@ -580,6 +605,11 @@ bool IsInputCurrentOnWorker (const SStepPlan& Plan, const CBuildStepContext& Ste
 		const std::optional<SDdcRecord> record = Plan.Ddc->GetRecord(bucket, key, EDdcRead::MetadataOnly);
 		const SDdcValue* const value = record ? record->FindValue(rest) : nullptr;
 		return value != nullptr && value->RawHash == Input.Hash && value->RawSize == Input.Size;
+	}
+	if (Input.Kind == AbsentAssetInputKind)
+	{
+		const std::optional<SAssetId64> id = ParseId64(Input.Name);
+		return id && !Input.Hash.IsValid() && Plan.bScanComplete && Plan.View && !Plan.View->Find(*id);
 	}
 	return false;
 }
@@ -777,6 +807,7 @@ public:
 				Out.Entry.Status = EBuildStatus::Failed;
 				Out.Entry.Inputs = Plan.Previous->Inputs;
 				Out.Entry.Diagnostics = Plan.Previous->Diagnostics;
+				Out.bStateHit = true;   // the recorded failure still holds: nothing new to record
 				return SBuildStepResult::Failure(Out.Entry.Diagnostics.empty() ? FString("it failed") : Out.Entry.Diagnostics.front());
 			}
 		}
@@ -836,10 +867,14 @@ public:
 			case EBuildResult::Cancelled:
 				return SBuildStepResult::Failure("cancelled");
 			case EBuildResult::Failed:
+				// Recorded with what the builder read, so the failure ends when one of those inputs changes (a missing
+				// input file or upstream that appears), not only at a Retry or a change of the step's own key.
+				Out.Entry.Inputs = CDerivedDataCache::NormalizeInputs(inputs);
 				return Fail(FString::Format("the {} builder failed", Plan.BuilderInfo.Name));
 		}
 		if (const FString why = CheckOutputs(outputs); !why.IsEmpty())
 		{
+			Out.Entry.Inputs = CDerivedDataCache::NormalizeInputs(inputs);
 			return Fail(FString::Format("the {} builder's outputs cannot be stored: {}", Plan.BuilderInfo.Name, why));
 		}
 
@@ -858,12 +893,14 @@ public:
 		const std::optional<hash::SContentHash> key = Plan.Ddc->Put(Plan.Bucket, Out.Entry.StaticKey, inputs, record, &putError);
 		if (!key)
 		{
+			Out.bRecordFailure = false;   // a full disk or a held file: the next Ensure tries again
 			return Fail(FString::Format("its outputs cannot be written to the DDC: {}", putError));
 		}
 		const std::optional<SDdcRecord> written = Plan.Ddc->GetRecord(Plan.Bucket, *key, EDdcRead::MetadataOnly);
 		std::vector<SDdcValueLocation> locations;
 		if (!written || !Locate(*written, *key, locations))
 		{
+			Out.bRecordFailure = false;   // a concurrent GC, say: the next Ensure tries again
 			return Fail("its record cannot be read back from the DDC to locate its values");
 		}
 		Out.Entry.Key = *key;
@@ -968,6 +1005,10 @@ private:
 			{
 				++Out.JournalLines;
 			}
+		}
+		if (context.bUnreliable)
+		{
+			Out.bRecordFailure = false;
 		}
 		OutInputs = std::move(context.Inputs);
 		OutNeeded = std::move(context.Needed);
@@ -1337,6 +1378,7 @@ struct CBuildService::SImpl
 		plan.Rules = &Desc.Registry->GetRules();
 		plan.Mounts = &Desc.Registry->GetMounts();
 		plan.View = Desc.Registry->Acquire();
+		plan.bScanComplete = Desc.Registry->IsInitialScanComplete();
 		plan.Ddc = Desc.Ddc;
 		plan.Heap = &GetHeap();
 		plan.Journal = bLogsOpen && !bQuiesced ? &Journal : nullptr;
@@ -1483,6 +1525,14 @@ struct CBuildService::SImpl
 					|| file.Size != input.Size)
 				{
 					return false;
+				}
+			}
+			else if (input.Kind == AbsentAssetInputKind)
+			{
+				const std::optional<SAssetId64> id = ParseId64(input.Name);
+				if (!id || input.Hash.IsValid() || !Desc.Registry->IsInitialScanComplete() || view.Find(*id))
+				{
+					return false;   // it appeared (or the scan cannot tell yet)
 				}
 			}
 			else
@@ -1671,11 +1721,18 @@ struct CBuildService::SImpl
 			why = FString::Format("build step {} failed", run->Plan.StepText);
 		}
 		state.Failure = why;
+		// What BuildState keeps: a builder's failure, under the key it failed with and with the inputs it read. Not a crash
+		// refusal (the journal holds it), not an in-memory step's (decision 46: never written to BuildState), not a failure
+		// the scheduler gave a step whose input failed or that is part of a cycle (the input's own step records its failure;
+		// with no inputs recorded here, it would refuse this step after that input is fixed), not a DDC write or read-back
+		// failure, and not a recorded failure found still current with the same source stamp (nothing new).
+		const bool bSchedulerFailure = out.bRestarted;
+		const bool bUnchangedRecord = out.bStateHit && run->Plan.Previous && out.Entry.Source == run->Plan.Previous->Source;
 		if (out.bCrashRefused)
 		{
 			++Counters.CrashedRefusals;
 		}
-		else if (out.Entry.StaticKey.IsValid())
+		else if (out.Entry.StaticKey.IsValid() && out.bRecordFailure && !out.bTransient && !bSchedulerFailure && !bUnchangedRecord)
 		{
 			// Recorded under the key it failed with, beside the last good output (decision 54).
 			SBuildStateEntry entry = out.Entry;
