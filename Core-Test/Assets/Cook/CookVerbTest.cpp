@@ -5,7 +5,8 @@
 // gives the asset's BuildState step and its instigator in the last cook; `size --json` reports the cook's assets; `dump
 // chunk` checks each chunk of a chunk file against the cooked registry beside it; `dump cooked-registry` mounts the file
 // and says this executable would mount it. Six AssetTool launches, each scanning /Engine, and the cooks build the engine's
-// four fonts into their empty DDCs: about 1 s in Development.
+// four fonts into their empty DDCs: 0.8 s in Development, 2.3 s in Debug (the Debug AssetTool), which is over the ~2 s rule
+// for that reason alone.
 #include <gtest/gtest.h>
 
 #include <chrono>
