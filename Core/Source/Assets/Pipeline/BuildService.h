@@ -1,0 +1,233 @@
+#pragma once
+
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <vector>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Assets/AssetId.h"
+#include "Assets/BuildScheduler.h"
+#include "Assets/BuildState.h"
+#include "Assets/DerivedDataCache.h"
+#include "Assets/Runtime/BuildProvider.h"
+#include "Assets/Targets.h"
+#include "Containers/String.h"
+#include "Functional/FunctionRef.h"
+
+
+namespace frt::jobs
+{
+class CWorkerPool;
+}
+
+
+/**
+ * The build service (AssetManager-Design §7.2-§7.4, §7.9, §7.13, §9.3; M6 decisions 3, 36, 46, 48, 54, 55; piece C6): the
+ * dev hosts' IBuildProvider. It turns a registry record into its builders' outputs in the DDC and publishes where those
+ * values lie into the stage's CDdcChunkSource, so the streamable manager loads them as chunks.
+ *
+ * One factory, CreateBuildService, for every host - CAssetStage::StartUp (K6) and AssetTool's
+ * CCommandletContext::GetBuildService (the build and cook verbs) - so every host keys steps alike (V25).
+ *
+ * A step (one per (sub)asset, builder and value of its declared target facet; SBuildStepId) is found by asking the
+ * record's importer for its builds (GetImporterBuilds) and the builder registry for the builder. Its StaticKey's KeyBlob
+ * holds Builder, Version and BuildSystem (Core builders through their BuilderVersions.inl row and the source guard; a
+ * module's builder its own version and, as a Discriminators field, its module's CodeStamp for the running configuration,
+ * decision 55), the declared facet's part of the target only (§7.13), the builder's WriteKeySettings, the source's
+ * content hash and size, the sub-asset label, and for documents (data assets and tables) the cook SchemaHash,
+ * DefaultsHash and LayoutHash of the record's type (and a table's row type).
+ *
+ * Ensure, on the main thread:
+ *   1. a BuildState entry whose StaticKey still matches - recomputed from the registry's file hash, or from the entry's
+ *      source stamp when the registry's stat of the file is the one the entry was hashed at - and whose recorded inputs
+ *      are verifiable without I/O publishes the recorded locations at once: no I/O, no record parse (GetCounters'
+ *      StateHits; the DDC's own counters stay still);
+ *   2. otherwise a scheduler step on a worker reads and hashes the source, compares BuildState again, then asks the
+ *      DDC (Get: manifest, then record metadata; each value located with LocateValue) and on a miss runs the builder
+ *      through an IBuildContext that records its inputs (journal B before, E after, owner only), Puts values, record
+ *      and manifest, and locates what it wrote. The main thread commits in Tick: the BuildState entry with its locations
+ *      (owner only; read-only runs keep it in memory), the publication, the diagnostics.
+ * A GetUpstream that answers NotReady makes the builder return NeedInputs; the scheduler builds the upstream's step (key
+ * "A:<id64>") and restarts, MaxBuildStepRestarts times at most, then reports a cycle.
+ *
+ * Failures (decision 54). A failed step writes nothing to the DDC; its BuildState entry records the StaticKey it failed
+ * under, the inputs its builder read (an upstream no record has as an "Asset" input that holds while it is absent) and
+ * the last good Key and locations, which stay published (Ensure: Ready, GetFailure: why); with no last good output Ensure
+ * answers Failed. Only a builder's failure is recorded: a step that failed because its input failed or in a cycle, a DDC
+ * write or read-back failure and an in-memory step's failure are tried again at the next Ensure that plans anew. A step
+ * whose B line has no E (its process crashed) is refused until Retry or until its StaticKey changes: Ensure answers Failed
+ * and publishes no earlier output. Neither builds again on an unchanged key (and, for a failure, unchanged recorded
+ * inputs) until Retry.
+ *
+ * Transient builds (decisions 25, 46): RunTransient, a builder declaring ECachePolicy::Transient, a source flagged VCS001,
+ * and the rebuild after a read failure whose record could not be deleted build in memory: outputs in CAssetHeap blocks
+ * published through CDdcChunkSource::PublishTransient, never written to the DDC or BuildState. An unsaved document's
+ * build (RunTransient) stays in service until the registry sees its file change (a save, a revert on disk): Ensure answers
+ * Ready without publishing the stored output over it, a stored step that was running when it published leaves it, and
+ * the first stored (or in-memory) output after the file changed replaces it.
+ * DrainChanged (BuildProvider.h) lists only what changed without a catalog change: an unsaved build published, and an
+ * unsaved build dropped for the output of its changed file. A stored output replacing another (a source, settings or
+ * input change, which the manager hears from the catalog and loads itself) and the in-memory output of a VCS001 source or
+ * Transient builder (the answer to the manager's own load) are not listed.
+ * Every builder run is journaled (an in-memory build, a -Ddc:Verify rebuild and a determinism check's two builds too),
+ * except an unsaved document's, whose key no later start builds again.
+ *
+ * Determinism (decision 48): -Ddc:Verify=<percent> (SBuildServiceDesc::VerifyPercent) rebuilds that share of DDC hits,
+ * chosen by Key, and compares each value byte for byte (a current BuildState entry it selects counts as a hit: it skips
+ * Ensure's main-thread publication and is verified on a worker); `assets build --determinism-check`
+ * (EBuildCheck::Determinism) builds a step twice with the DDC bypassed. A difference is BUILD002: logged as an error line
+ * naming the step, counted, and for a check the step's result.
+ *
+ * Quiesce (decision 6): gates new steps (an Ensure that needs one answers Failed, RunTransient starts none), cancels queued
+ * ones, lets running ones finish and commits them, then compacts and closes BuildState.log and BuildJournal.log; after it
+ * nothing is appended, whatever finishes.
+ *
+ * Threads: every member function on the pool's owner thread (the main thread), which is also where the scheduler commits.
+ * The registry, the DDC, the chunk source, the dispatcher and the pool outlive the service. Not a module-release listener
+ * of its own: its scheduler is one, which cancels every step at a barrier's Gate (a game builder's code included), and
+ * a module's builders key by its CodeStamp, so a reload rebuilds them. The destructor cancels everything and waits, with
+ * no deadline, until no worker holds a step of the service (a cancelled builder returns at its next IsCancelled).
+ */
+namespace frt::assets
+{
+class CAssetHeap;
+class CAssetRegistry;
+class CDdcChunkSource;
+class CIoDispatcher;
+
+struct SBuildServiceDesc
+{
+	CDerivedDataCache* Ddc = nullptr;            // open; required
+	const CAssetRegistry* Registry = nullptr;    // the records, files, mounts and rules; required
+	jobs::CWorkerPool* Pool = nullptr;           // required; its owner thread is the service's
+	CDdcChunkSource* ChunkSource = nullptr;      // where the locations of Ready assets are published; null: none (a tool)
+	CIoDispatcher* Dispatcher = nullptr;         // closes a failed read's files (decision 36); null in tools
+	CAssetHeap* Heap = nullptr;                  // transient outputs and scratch; null: CAssetHeap::Get()
+	// The owner root whose Local/Assets/BuildState.log and BuildJournal.log hold the steps (the project's, or the engine's
+	// for an engine-owner run); empty: nothing is read or written, every entry lives in memory.
+	std::filesystem::path StateRoot;
+	// The process holds StateRoot's Owner.lock: only then are the logs appended (decision 36). Otherwise the logs are read
+	// once and every addition stays in memory (read-only, guest and scripted runs).
+	bool bWriter = false;
+	ETarget Target = GetCurrentTarget();
+	float VerifyPercent = 0.0f;                  // -Ddc:Verify=<percent>
+	uint32 MaxInFlight = 0u;                     // steps on workers at once; 0: the pool's thread count
+	std::optional<jobs::ECommitOrder> CommitOrder;
+};
+
+// Whether a step builds normally or checks itself (`assets build --determinism-check`).
+enum class EBuildCheck : uint8
+{
+	None,
+	Determinism,   // built twice with the DDC bypassed and compared; writes nothing
+};
+
+struct SBuildServiceCounters
+{
+	uint64 Steps = 0u;                  // scheduler steps run to their end (restarts not counted)
+	uint64 Builds = 0u;                 // builder runs (a determinism check counts two)
+	uint64 StateHits = 0u;              // current BuildState entries published without a step (Ensure on the main thread)
+	uint64 WorkerStateHits = 0u;        // ... found current by a step (the source had to be hashed first)
+	uint64 DdcHits = 0u;
+	uint64 Restarts = 0u;               // steps that returned NeedInputs
+	uint64 Misses = 0u;                 // ReportReadFailure calls (decision 36)
+	uint64 TransientBuilds = 0u;
+	uint64 Failed = 0u;                 // steps that failed (a crashed step's refusal included)
+	uint64 CrashedRefusals = 0u;
+	uint64 VerifyChecks = 0u;           // DDC hits rebuilt by -Ddc:Verify
+	uint64 VerifyMismatches = 0u;       // ... that differed (BUILD002)
+	uint64 DeterminismChecks = 0u;
+	uint64 DeterminismMismatches = 0u;  // BUILD002
+	uint64 StateAppends = 0u;           // BuildState.log records written
+	uint64 JournalAppends = 0u;         // BuildJournal.log lines written
+	uint64 Publications = 0u;           // CDdcChunkSource::Publish and PublishTransient calls
+};
+
+// A failed or crashed step, as `assets status` lists it (decision 54).
+struct SBuildStepProblem
+{
+	SBuildStepId Step;
+	EBuildStatus Status = EBuildStatus::Failed;   // Failed or Crashed
+	std::vector<FString> Diagnostics;
+};
+
+class FRT_CORE_API CBuildService final : public IBuildProvider
+{
+public:
+	~CBuildService () override;
+	CBuildService (const CBuildService&) = delete;
+	CBuildService& operator= (const CBuildService&) = delete;
+
+	// ---- IBuildProvider (BuildProvider.h) ----
+	[[nodiscard]] EEnsureResult Ensure (SAssetId64 Id, ELoadPriority Priority) override;
+	void Escalate (SAssetId64 Id, ELoadPriority Priority) override;
+	void Retry (SAssetId64 Id) override;
+	void Tick (EPumpScope Scope) override;
+	void RunTransient (SAssetId64 Id, const reflect::CDataTree& Tree, uint64 Revision) override;
+	[[nodiscard]] EEnsureResult ReportReadFailure (SAssetId64 Id) override;
+	bool GetFailure (SAssetId64 Id, FString& Out) const override;
+	[[nodiscard]] double GetNextDeadline () const override;
+	[[nodiscard]] bool IsIdle () const override;
+	void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) override;
+
+	// ---- Tools and tests: build priorities directly (no load priority to convert) ----
+	[[nodiscard]] EEnsureResult Ensure (SAssetId64 Id, EBuildPriority Priority, EBuildCheck Check = EBuildCheck::None);
+	void Escalate (SAssetId64 Id, EBuildPriority Priority);
+	// The scheduler's PumpUntil (it pumps the pool's completions and ticks) until Done() holds (true), TimeoutSeconds runs
+	// out (negative: none) or no request is open any more (false). The tools' wait; a host's waits are the streamable
+	// manager's PumpUntil.
+	bool PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds = -1.0);
+	// Ensure, then PumpUntil the answer is no longer Building: Ready or Failed.
+	[[nodiscard]] EEnsureResult EnsureNow (SAssetId64 Id, EBuildPriority Priority = EBuildPriority::Escalated,
+		EBuildCheck Check = EBuildCheck::None, double TimeoutSeconds = -1.0);
+
+	// ---- Exit (decision 6) ----
+	void Quiesce ();
+	[[nodiscard]] bool IsQuiesced () const noexcept;
+
+	// ---- State ----
+	// The locations published for Id (in chunk order), nullopt when none; a transient output reports none.
+	[[nodiscard]] std::optional<std::vector<SDdcValueLocation>> GetLocations (SAssetId64 Id) const;
+	// Whether Id builds at all: false for a record whose importer is unavailable or names no build for it (a texture
+	// until M8, a table's row), which is never built; true otherwise, a missing builder included (that one fails).
+	[[nodiscard]] bool HasBuild (SAssetId64 Id);
+	// The step Ensure resolved Id to, nullopt before that.
+	[[nodiscard]] std::optional<SBuildStepId> FindStep (SAssetId64 Id) const;
+	// Failed and crashed steps (assets status' builds section), in step order.
+	[[nodiscard]] std::vector<SBuildStepProblem> GetProblems () const;
+	[[nodiscard]] SBuildServiceCounters GetCounters () const;
+	void ResetCounters ();
+	[[nodiscard]] ETarget GetTarget () const noexcept;
+	[[nodiscard]] bool IsWriter () const noexcept;
+	[[nodiscard]] CDerivedDataCache& GetDdc () const noexcept;
+
+	/**
+	 * Core-Test: Hook runs on the worker inside IBuildContext::ReadSource of every step - inside the builder's Build, after
+	 * the journal's B line - with the step; null removes it. Owner thread, while no step runs.
+	 */
+	void SetReadSourceHookForTest (void (*Hook) (const SBuildStepId& Step));
+
+	struct SImpl;
+
+private:
+	friend FRT_CORE_API std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc, FString* OutError);
+	explicit CBuildService (std::unique_ptr<SImpl> InImpl);
+
+	std::unique_ptr<SImpl> Impl;
+};
+
+/**
+ * The build service over Desc (see the class comment): its scheduler made, and - when Desc names a StateRoot - BuildState
+ * and the crash journal read once (an owner opens both for appending; anyone else reads them without writing). Null, with
+ * the reason, when a required member is missing or the DDC is not open. Owner thread.
+ */
+[[nodiscard]] FRT_CORE_API std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc, FString* OutError = nullptr);
+
+/**
+ * The failed and crashed steps of the owner root Root, read from its BuildState.log and BuildJournal.log without opening
+ * either for writing: `assets status`' builds section in a process that runs no build service. Empty when neither exists.
+ */
+[[nodiscard]] FRT_CORE_API std::vector<SBuildStepProblem> ReadBuildStepProblems (const std::filesystem::path& Root);
+}

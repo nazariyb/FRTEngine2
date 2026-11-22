@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstring>
 #include <filesystem>
 #include <mutex>
 #include <optional>
@@ -77,10 +78,38 @@ struct SBuildStepId
 };
 
 
-// A step's last build. KeyBlob is the canonical KeyBlob it was keyed by (Assets/KeyWriter.h): kept so
-// a rebuild can say which field changed (§7.4 "Rebuild reasons"); StaticKey = MakeStaticKey(KeyBlob).
-// Inputs are its discovered inputs, Key its DDC key (CDerivedDataCache::ComputeKey). Diagnostics are
-// the step's problems as text lines until structured diagnostics are stored per step.
+/**
+ * The source file a step's StaticKey was computed from, as the registry stats it (M6): its content hash and size (the
+ * key's Source record) and the stat it was hashed at. The registry hashes lazily (§5.4), so a warm start that finds the
+ * file's size, write time and identity unchanged takes Hash from here and recomputes the StaticKey on the main thread
+ * with no I/O (decision 36). All zero: the step read no source.
+ */
+struct SBuildSourceStamp
+{
+	hash::SContentHash Hash;
+	uint64 Size = 0u;
+	int64 LastWriteTime = 0;
+	platform::SFileIdentity Identity;
+
+	[[nodiscard]] bool operator== (const SBuildSourceStamp& Other) const noexcept
+	{
+		return Hash == Other.Hash && Size == Other.Size && LastWriteTime == Other.LastWriteTime
+			&& std::memcmp(Identity.Bytes, Other.Identity.Bytes, sizeof(Identity.Bytes)) == 0;
+	}
+};
+
+/**
+ * A step's last build. KeyBlob is the canonical KeyBlob it was keyed by (Assets/KeyWriter.h): kept so a rebuild can say
+ * which field changed (§7.4 "Rebuild reasons"); StaticKey = MakeStaticKey(KeyBlob). Inputs are its discovered inputs,
+ * Key its DDC key (CDerivedDataCache::ComputeKey). Diagnostics are the step's problems as text lines until structured
+ * diagnostics are stored per step.
+ *
+ * M6 (decision 36): Locations are where the Key's values lie in the DDC, in chunk order (Values[0] the Header), which the
+ * build service publishes into the stage's CDdcChunkSource without parsing a record; Source is the stamp of the source
+ * the StaticKey was computed from. A Failed step (decision 54) records the StaticKey it failed under with the last good
+ * Key and Locations (none when it never built), so the last good output stays in service and an unchanged StaticKey is
+ * not built again until a Retry.
+ */
 struct SBuildStateEntry
 {
 	SBuildStepId Step;
@@ -90,6 +119,8 @@ struct SBuildStateEntry
 	hash::SContentHash Key;
 	EBuildStatus Status = EBuildStatus::Ok;
 	std::vector<FString> Diagnostics;
+	std::vector<SDdcValueLocation> Locations;
+	SBuildSourceStamp Source;
 };
 
 // Whether Find reads the step's KeyBlob too (a second record): only a rebuild-reason report needs it.
@@ -116,12 +147,18 @@ struct SBuildStateLogStats
  *
  * Every record is framed and checksummed:
  *
- *   File   = "FRTBSLG1", Record*
+ *   File   = "FRTBSLG2", Record*
  *   Record = FE 42 53 A7 (magic), u32 PayloadSize, u8 Kind, Payload, u64 XXH3_64 of (PayloadSize, Kind, Payload)
  *   Kind 1 (step)    = Str Asset, Str Builder, Str Label, Str Target, Hash StaticKey, Hash Key, u8 Status,
  *                      varint InputCount, (Str Kind, Str Name, Hash, varint Size) * InputCount,
- *                      varint DiagnosticCount, Str * DiagnosticCount
+ *                      varint DiagnosticCount, Str * DiagnosticCount,
+ *                      varint LocationCount, (Str File, varint Offset, varint StoredSize, varint RawSize, u8 Codec,
+ *                      Hash RawHash) * LocationCount,
+ *                      Hash SourceHash, varint SourceSize, u64 SourceLastWriteTime, 24 bytes SourceIdentity
  *   Kind 2 (KeyBlob) = Hash StaticKey, the KeyBlob's bytes (the rest of the payload)
+ *
+ * The header's last character is the format version: 2 (M6, decision 36) added the locations and the source stamp. A log
+ * of another version is started anew, like any foreign file (no host appended to BuildState.log before M6).
  *
  * (integers little-endian, varint unsigned LEB128, Str = varint length + UTF-8, Hash = 20 bytes).
  * KeyBlobs are stored once per distinct blob - most steps share builder, version and settings blocks
@@ -175,6 +212,11 @@ public:
 	// A file that is missing or not a log of this format is left as it is - nullopt, OutError saying
 	// why - where Open would start it anew.
 	[[nodiscard]] static std::optional<std::vector<hash::SContentHash>> ReadKeys (const std::filesystem::path& File,
+		FString* OutError = nullptr);
+	// Every step's latest record of the log at File, in byte order of the step's fields (KeyBlobs not read), read once
+	// and never opened for writing: a read-only or guest run's view of the owner's log (M6). False, OutError saying why,
+	// for a file that is missing or not a log of this format (nothing visited).
+	static bool ReadEntries (const std::filesystem::path& File, TFunctionRef<void (const SBuildStateEntry&)> Visit,
 		FString* OutError = nullptr);
 
 	// Rewrites the log with only the latest record of each step and the KeyBlobs those name.
@@ -231,17 +273,28 @@ private:
 
 
 /**
- * Local/Assets/BuildJournal.log, the crash journal (§7.9): "B <step> <time>" is appended before a step
- * runs and "E <step> <result>" after it, so a step that takes the process down leaves a B without an
- * E. Open reports every such step as crashed and keeps it so - across restarts too - until EndStep or
- * Retry clears it: a crashing importer cannot crash-loop the editor.
+ * Local/Assets/BuildJournal.log, the crash journal (§7.9): "B <step> <time> [<statickey>]" is appended
+ * before a step runs and "E <step> <result>" after it, so a step that takes the process down leaves a B
+ * without an E. Open reports every such step as crashed and keeps it so - across restarts too - until
+ * EndStep or Retry clears it: a crashing importer cannot crash-loop the editor.
  *
- * Lines are text: <step> is SBuildStepId's text form, <time> UTC as 2026-10-24T12:34:56Z, <result> a
+ * Lines are text: <step> is SBuildStepId's text form, <time> UTC as 2026-10-24T12:34:56Z, <statickey>
+ * (M6, decision 54) the 40 hex digits of the StaticKey the step ran under - the build service refuses a
+ * crashed step only while its StaticKey is unchanged, so a source change builds it again -, <result> a
  * status name or "Retry". A last line without its line break (torn by the crash) is ignored. Open
  * rewrites the file with only the still-open B lines, so it never grows past the steps in flight.
  * Appends reach the OS before the step runs, so they survive the process dying (not a power loss,
  * which the journal does not need to survive). Thread-safe: steps begin and end on worker threads.
+ * Only the Owner.lock owner opens it; a read-only run reads the crashed steps with ReadCrashedSteps,
+ * which writes nothing, and keeps its own pairs in memory (the build service).
  */
+// A step the journal saw begin and never end, with the StaticKey it began under (nullopt: a B line without one).
+struct SCrashedBuildStep
+{
+	SBuildStepId Step;
+	std::optional<hash::SContentHash> StaticKey;
+};
+
 class FRT_CORE_API CBuildJournal
 {
 public:
@@ -259,9 +312,15 @@ public:
 
 	// The steps that began and never ended, in byte order of their text form.
 	[[nodiscard]] std::vector<SBuildStepId> GetCrashedSteps () const;
+	// The same with the StaticKey each began under.
+	[[nodiscard]] std::vector<SCrashedBuildStep> GetCrashedStepKeys () const;
 	[[nodiscard]] bool IsCrashed (const SBuildStepId& Step) const;
+	// The crashed steps of the journal at File, read without rewriting it or opening it for writing (a read-only run),
+	// in byte order of their text form; empty for a missing file.
+	[[nodiscard]] static std::vector<SCrashedBuildStep> ReadCrashedSteps (const std::filesystem::path& File);
 
-	bool BeginStep (const SBuildStepId& Step, FString* OutError = nullptr);
+	// StaticKey, when given, is written into the B line (see the class comment).
+	bool BeginStep (const SBuildStepId& Step, FString* OutError = nullptr, const hash::SContentHash* StaticKey = nullptr);
 	// Clears the step's crashed state too (it ran to its end).
 	bool EndStep (const SBuildStepId& Step, EBuildStatus Result, FString* OutError = nullptr);
 	// The user's Retry: the step is no longer crashed.
@@ -272,6 +331,7 @@ private:
 	std::filesystem::path Path;
 	platform::CAppendFile Writer;
 	std::vector<FString> Crashed;   // text forms, sorted
+	std::vector<std::optional<hash::SContentHash>> CrashedKeys;   // Crashed's StaticKeys, in its order
 
 	bool AppendLineLocked (FStringView Line, FString* OutError);
 	void ClearCrashedLocked (const FString& StepText);

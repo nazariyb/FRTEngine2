@@ -13,6 +13,7 @@
 namespace frt::reflect
 {
 struct STypeInfo;
+struct SRegisterContext;
 }
 
 
@@ -152,4 +153,42 @@ struct SResolvedSettings { const SSettingsSchema* Table = nullptr; std::vector<S
  * changed Analyze-relevant setting.
  */
 [[nodiscard]] FRT_CORE_API uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash) noexcept;
+
+
+/**
+ * Game importers (M6 decision 2; piece C6): a module's IAssetImporters, registered through SGameTypeRegistrar::Importers
+ * (MakeImporterRegistrar, Pipeline/Importers/AssetImporter.h) and appended after Core's rows. FindImporter and
+ * FindImporterForFile see them - by name after every Core row, and by extension like a row appended to the table (a longer
+ * claim wins; Core's wins a tie) - and the core release listener forgets them at their module's barrier
+ * (ReleaseGameImporters). Fixed storage, read without a lock on any thread; registrations and releases run on the main
+ * thread while no worker analyzes (before a host's registry starts, or after a barrier drained the pool). A game
+ * importer's SImporterDesc is its own (GetInfo) and lives with its module: hold none across a barrier.
+ */
+class IAssetImporter;
+struct SAnalyzeResult;
+struct SBuildRequest;
+
+// §7.11's builder names, which Core's importers route their records to (GetImporterBuilds) and their builders register as.
+inline constexpr FStringLiteral DataAssetBuilderName = "DataAsset";
+inline constexpr FStringLiteral DataTableBuilderName = "DataTable";
+
+// A module's importer, owned by Context.Image. Refused (false, a Warning naming the module) for an empty name, a zero
+// AnalyzeVersion, an extension without a leading '.', a name another importer has, or a full table. Main thread.
+FRT_CORE_API bool RegisterGameImporter (const IAssetImporter& Importer, const reflect::SRegisterContext& Context);
+// Removes Importer (tests); false when it is not registered. Main thread.
+FRT_CORE_API bool UnregisterGameImporter (const IAssetImporter& Importer);
+// The game importer whose GetInfo() is Desc; null for Core's rows and unknown descs. Any thread.
+[[nodiscard]] FRT_CORE_API const IAssetImporter* FindGameImporter (const SImporterDesc& Desc) noexcept;
+[[nodiscard]] FRT_CORE_API uint32 GetGameImporterCount () noexcept;
+// The implementation behind Desc: a game importer's, else Core's (FindAssetImporter); null for an unavailable row.
+[[nodiscard]] FRT_CORE_API const IAssetImporter* FindImporterImplementation (const SImporterDesc& Desc) noexcept;
+
+/**
+ * The builds of a record (§7.2): Importer's GetBuilds over Analysis (the build service reconstructs it from the record:
+ * type, asset type, status, sub-entries). Core's importers that name no builds of their own yet get §7.11's routing here:
+ * Raw -> Raw; Document and DataTable.Csv -> DataTable for a table, DataAsset for a data asset (other documents, materials
+ * and input maps, build from their milestones). A game importer's builds are its GetBuilds alone. Appends to Out. Any
+ * thread.
+ */
+FRT_CORE_API void GetImporterBuilds (const SImporterDesc& Importer, const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out);
 }

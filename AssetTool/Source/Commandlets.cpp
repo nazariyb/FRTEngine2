@@ -30,6 +30,7 @@ constexpr FStringLiteral ResaveOptions[] = { "metas", "references", "redirected"
 constexpr FStringLiteral TypesOptions[] = { "markdown" };
 constexpr FStringLiteral SchemasOptions[] = { "check" };
 constexpr FStringLiteral SchemaLockOptions[] = { "update" };
+constexpr FStringLiteral BuildOptions[] = { "target", "determinism-check", "retry" };
 
 /**
  * Every verb, in the order help lists them. A new verb is a function and a line here (§13.1: no
@@ -104,6 +105,13 @@ constexpr SCommandlet Commandlets[] =
 	{ "schema-lock", &RunSchemaLock, "schema-lock [--update]: checks the module's schema lock (with --engine Schemas/Core.types.lock.yml, "
 		"for a project Schemas/<Module>.types.lock.yml) against the code and exits 1 on TYPE002; --update writes it from the code, "
 		"through the VCS", false, SchemaLockOptions },
+	// The build service (M6; BuildCommandlets.cpp). It appends the mount's BuildState.log, which only the writer lock's holder
+	// does: read-only and guest runs build into the shared DDC and keep their BuildState in memory.
+	{ "build", &RunBuild, "build [--target=<T>] [--determinism-check] [--retry] [query]: builds the outputs of the assets a query "
+		"matches (every record without one) into the derived-data cache, for this build's target or the one named (Win64-D3D12, "
+		"Win64-Headless), and prints built, hit and failed counts; --retry clears crashed and failed steps first; "
+		"--determinism-check builds each step twice without the DDC and compares the bytes (BUILD002), writing nothing", true,
+		BuildOptions, true },
 };
 
 // What help says beyond the verbs: the options every verb takes (FindUnknownOption knows the same
