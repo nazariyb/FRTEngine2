@@ -14,6 +14,8 @@
 // - a field a keyed entry, a map entry or an optional's value leaves out reads as its element type's default, in the
 //   accessor as in ReadEffective, and an edit inside such a value keeps what it wrote (FindLeftOutDefault);
 // - the set's queue changes nothing until ApplyPending, and a save waits while the writer is busy;
+// - a clean open document whose file changed on disk is read again and a dirty one says so, once per registry hash, and
+//   a registry that has not seen a save yet changes nothing;
 // - revisions never repeat: a document closed and opened again has a newer one, and its accessor reads the new document;
 // - an empty optional of every kind (custom value types too) takes the value the inspector gives it (MakeDefaultEditValue).
 // Types are registered per test (CScopedTestTypes, every configuration); each test writes at most four files under a
@@ -21,6 +23,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -36,6 +39,7 @@
 #include "Containers/Array.h"
 #include "Containers/StringMap.h"
 #include "Graphics/SColor.h"
+#include "Hash/StableHash.h"
 #include "Math/Math.h"
 #include "Reflect/DataTreeYaml.h"
 #include "Reflect/DocumentIO.h"
@@ -890,4 +894,73 @@ TEST(DataDocumentTest, AnEmptyOptionalOfEveryKindTakesTheValueTheInspectorGivesI
 	EXPECT_EQ(typed.Count, std::optional<int32>(0));
 	EXPECT_EQ(typed.Label, std::optional<FString>(FString()));
 	EXPECT_EQ(typed.Grade, std::optional<edittest::EGrade>(edittest::EGrade::Mid)) << "the entry of value 0";
+}
+
+TEST(DataDocumentTest, AnOpenDocumentWhoseFileChangedOnDiskIsReadAgainWhenCleanAndSaysSoWhenDirty)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - змінений на диску");
+	CDocumentSet set(&fixture.Host);
+	const SAssetId item { Guid(ItemGuid), 0u };
+	const SAssetId table { Guid(TableGuid), 0u };
+	CDataDocument* itemDocument = set.Open(item, ItemPath);
+	CDataDocument* tableDocument = set.Open(table, TablePath);
+	ASSERT_NE(itemDocument, nullptr);
+	ASSERT_NE(tableDocument, nullptr);
+	// The registry's view of the files: what it hashed them as when it last analysed them.
+	std::map<FString, hash::SContentHash> registry { { FString(ItemPath), itemDocument->GetDiskHash() }, { FString(TablePath), tableDocument->GetDiskHash() } };
+	const auto lookup = [&registry] (FStringView MountPath)
+	{
+		const auto found = registry.find(FString(MountPath));
+		return found != registry.end() ? found->second : hash::SContentHash {};
+	};
+	const auto writeAndAnalyse = [&] (FStringView MountPath, FStringView Text)
+	{
+		fixture.Tree.Write(MountPath, Text);
+		registry[FString(MountPath)] = hash::HashContent(Text.AsBytes());
+	};
+	EXPECT_EQ(set.ReconcileWithDisk(lookup), 0u) << "as read";
+	EXPECT_FALSE(set.HasPending());
+
+	// A pull rewrote the clean item (not shown anywhere): read again, so coming back to it shows the new bytes.
+	writeAndAnalyse(ItemPath, "$type: EditTest.Item\nCount: 40\n");
+	EXPECT_EQ(set.ReconcileWithDisk(lookup), 1u);
+	ASSERT_TRUE(set.HasPending());
+	EXPECT_EQ(set.ApplyPending(), 1u);
+	EXPECT_EQ(EffectiveText(*itemDocument, item, "Count"), FString("40"));
+	EXPECT_EQ(set.ReconcileWithDisk(lookup), 0u) << "once per registry hash";
+
+	// The dirty table keeps its edits and says so; Save is refused as stale, Revert takes the new bytes.
+	FString error;
+	ASSERT_TRUE(tableDocument->Execute(SAssetCommand { RowId("Bow"), Edit(reflect::EReflectedEditOp::Set, "Gold", "12") }, &error)) << error.CStr();
+	writeAndAnalyse(TablePath, FString::Format("{}  Dagger: {{ Gold: 2 }}\n", TableText));
+	EXPECT_EQ(set.ReconcileWithDisk(lookup), 1u);
+	EXPECT_FALSE(set.HasPending()) << "a dirty document is never read again by itself";
+	EXPECT_TRUE(tableDocument->IsDirty());
+	EXPECT_TRUE(tableDocument->IsStatusError());
+	EXPECT_NE(tableDocument->GetStatus().View().Find("changed on disk"), FStringView::NotFound) << tableDocument->GetStatus().CStr();
+	EXPECT_EQ(EffectiveText(*tableDocument, RowId("Bow"), "Gold"), FString("12"));
+	EXPECT_EQ(set.ReconcileWithDisk(lookup), 0u);
+
+	// A save of ours the registry has not analysed yet (it still has the hash it had before) changes nothing.
+	ASSERT_TRUE(itemDocument->Execute(SAssetCommand { item, Edit(reflect::EReflectedEditOp::Set, "Count", "41") }, &error)) << error.CStr();
+	ASSERT_TRUE(itemDocument->Save(&error)) << error.CStr();
+	EXPECT_EQ(set.ReconcileWithDisk(lookup), 0u);
+	EXPECT_FALSE(set.HasPending());
+	registry[FString(ItemPath)] = itemDocument->GetDiskHash();
+	EXPECT_EQ(set.ReconcileWithDisk(lookup), 0u) << "the registry caught up with the save";
+
+	// Nothing while requests wait. Then the table, its edit undone, is clean but older than its file: read again too.
+	writeAndAnalyse(ItemPath, "$type: EditTest.Item\nCount: 50\n");
+	set.RequestUndo(table);
+	EXPECT_EQ(set.ReconcileWithDisk(lookup), 0u);
+	EXPECT_EQ(set.ApplyPending(), 1u);
+	EXPECT_FALSE(tableDocument->IsDirty());
+	EXPECT_EQ(set.ReconcileWithDisk(lookup), 2u);
+	EXPECT_EQ(set.ApplyPending(), 2u);
+	EXPECT_EQ(EffectiveText(*itemDocument, item, "Count"), FString("50"));
+	EXPECT_FALSE(tableDocument->FindRowKey(MakeRowId("Dagger")).IsEmpty()) << "the table as the pull wrote it";
+	EXPECT_EQ(set.ReconcileWithDisk(lookup), 0u);
 }

@@ -1,5 +1,6 @@
 #include "InspectorPanel.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "imgui.h"
@@ -307,7 +308,6 @@ void CInspectorPanel::Sync (assets::CDocumentSet& Documents)
 		OpenError.Clear();
 		Problems.clear();
 		ProblemsRevision = ~0ull;
-		SeenFileHash = {};
 		bTargetChanged = false;
 	}
 	if (!Target.IsValid() || Target.bCsv)
@@ -339,30 +339,38 @@ void CInspectorPanel::Sync (assets::CDocumentSet& Documents)
 		}
 		Access.emplace(Documents, Target.Id, document->GetObjectType());
 	}
+}
 
-	// The file changed on disk (a pull, another editor): read again when nothing would be lost.
+void CInspectorPanel::ReconcileDocuments (assets::CDocumentSet& Documents)
+{
+	// Every open document, shown or not, at each registry revision and after any document changed (opened, edited, undone:
+	// revisions are new at each change and never repeat, so the newest one and the count say it), so that coming back to a
+	// document never shows the bytes its file had before a pull (CDocumentSet::ReconcileWithDisk). Not while requests wait:
+	// a queued Revert or Save is about to change what the documents last read.
 	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
-	if (registry != nullptr && registry->IsInitialScanComplete() && !Documents.HasPending())
+	if (registry == nullptr || !registry->IsInitialScanComplete() || Documents.HasPending() || Documents.GetCount() == 0u)
 	{
-		const assets::CRegistryView& view = registry->Live();
-		assets::SFileData file;
-		const std::optional<uint32> row = view.FindFile(document->GetMountPath());
-		if (row.has_value() && view.GetFile(*row, file) && file.ContentHash != hash::SContentHash {})
-		{
-			if (SeenFileHash != hash::SContentHash {} && file.ContentHash != SeenFileHash && file.ContentHash != document->GetDiskHash())
-			{
-				if (!document->IsDirty())
-				{
-					Documents.RequestRevert(document->GetId());
-				}
-				else
-				{
-					document->SetStatus("The file changed on disk: Revert takes that version (your edits go), Save is refused", true);
-				}
-			}
-			SeenFileHash = file.ContentHash;
-		}
+		return;
 	}
+	uint64 newest = 0u;
+	for (const assets::CDataDocument* document : Documents.GetDocuments())
+	{
+		newest = std::max(newest, document->GetRevision());
+	}
+	if (registry->GetRevision() == ReconciledRevision && Documents.GetCount() == ReconciledCount && newest == ReconciledDocumentRevision)
+	{
+		return;
+	}
+	ReconciledRevision = registry->GetRevision();
+	ReconciledCount = Documents.GetCount();
+	ReconciledDocumentRevision = newest;
+	const assets::CRegistryView& view = registry->Live();
+	(void)Documents.ReconcileWithDisk([&view] (FStringView MountPath)
+	{
+		assets::SFileData file;
+		const std::optional<uint32> row = view.FindFile(MountPath);
+		return row.has_value() && view.GetFile(*row, file) ? file.ContentHash : hash::SContentHash {};
+	});
 }
 
 void CInspectorPanel::RefreshProblems ()
@@ -542,6 +550,7 @@ void CInspectorPanel::Draw (assets::CDocumentSet& Documents)
 {
 	TakeRequests();
 	GInspected = Target.Id;
+	ReconcileDocuments(Documents);
 	if (!bOpen)
 	{
 		bWasVisible = false;

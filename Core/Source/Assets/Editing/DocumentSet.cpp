@@ -97,6 +97,47 @@ std::vector<CDataDocument*> CDocumentSet::GetDirtyDocuments () const
 	return out;
 }
 
+uint32 CDocumentSet::ReconcileWithDisk (TFunctionRef<hash::SContentHash (FStringView MountPath)> RegistryHash)
+{
+	if (!Pending.empty())
+	{
+		return 0u;
+	}
+	uint32 changed = 0u;
+	std::map<SGuid, SReconciled> reconciled;
+	for (const auto& [guid, document] : Documents)
+	{
+		const hash::SContentHash registry = RegistryHash(document->GetMountPath());
+		if (registry == hash::SContentHash {})
+		{
+			continue;
+		}
+		const auto last = ReconciledHashes.find(guid);
+		const bool bNewHash = last == ReconciledHashes.end() || last->second.Hash != registry;
+		// A dirty document flagged for this hash that has become clean since (its edits undone) reads the file again now.
+		const bool bUndoneSinceFlagged = !bNewHash && last->second.bFlagged && !document->IsDirty();
+		SReconciled& entry = reconciled[guid];
+		entry.Hash = registry;
+		if (registry == document->GetDiskHash() || (!bNewHash && !bUndoneSinceFlagged))
+		{
+			entry.bFlagged = !bNewHash && last->second.bFlagged && document->IsDirty();
+			continue;
+		}
+		++changed;
+		if (!document->IsDirty())
+		{
+			RequestRevert(document->GetId());
+		}
+		else
+		{
+			document->SetStatus("The file changed on disk: Revert takes that version (your edits go), Save is refused", true);
+			entry.bFlagged = true;
+		}
+	}
+	ReconciledHashes.swap(reconciled);
+	return changed;
+}
+
 void CDocumentSet::Enqueue (SAssetCommand Command)
 {
 	SRequest& request = Pending.emplace_back();

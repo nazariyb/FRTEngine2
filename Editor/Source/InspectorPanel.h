@@ -103,8 +103,9 @@ private:
  * and why it is read-only, with Save, Revert, Undo and Redo (also Ctrl+S, Ctrl+Z, Ctrl+Y while the panel has focus); the
  * status line says what the last of them did. A row of a CSV table is read-only, saying so, and shows its record's
  * values (editing CSV is M11). Everything it does is a request the editor applies at the next frame's start
- * (CDocumentSet::ApplyPending). A document whose file changed on disk while it has no unsaved edits is read again. The
- * record's problems are shown under their fields. Closed until opened from the View menu or by a selection.
+ * (CDocumentSet::ApplyPending). Every open document whose file changed on disk, shown or not, is read again when it has
+ * no unsaved edits and says so when it has (CDocumentSet::ReconcileWithDisk, at each registry revision). The record's
+ * problems are shown under their fields. Closed until opened from the View menu or by a selection.
  */
 class CInspectorPanel
 {
@@ -131,6 +132,8 @@ public:
 private:
 	void TakeRequests ();
 	void Sync (assets::CDocumentSet& Documents);
+	// Reads again every clean open document whose file changed on disk, and flags a dirty one (see the .cpp).
+	void ReconcileDocuments (assets::CDocumentSet& Documents);
 	void RefreshProblems ();
 	void DrawHeader (assets::CDocumentSet& Documents, assets::CDataDocument& Document);
 	void DrawCsvRow ();
@@ -144,7 +147,9 @@ private:
 	FString OpenError;
 	std::vector<SDiagnostic> Problems;
 	uint64 ProblemsRevision = ~0ull;
-	hash::SContentHash SeenFileHash;             // the registry's hash of the document's file when last looked at
+	uint64 ReconciledRevision = ~0ull;                // the registry revision ReconcileDocuments last ran at
+	uint32 ReconciledCount = 0u;                      // how many documents were open then
+	uint64 ReconciledDocumentRevision = 0u;           // the newest document revision then
 	bool bFocusNextDraw = false;
 	bool bWasVisible = false;
 };

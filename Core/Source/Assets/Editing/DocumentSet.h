@@ -56,6 +56,19 @@ public:
 	// The documents with unsaved edits, by id.
 	[[nodiscard]] std::vector<CDataDocument*> GetDirtyDocuments () const;
 
+	/**
+	 * The open documents against what the registry hashes their files as now (RegistryHash: the content hash of the file at
+	 * a mount path, zero when it has none): a document whose file the registry hashes differently from the bytes the
+	 * document last read or saved (GetDiskHash) changed on disk, a pull or another tool. A clean one reads it again (a
+	 * queued Revert, so coming back to it never shows the old bytes); a dirty one says so in its status (its Save is refused
+	 * as stale; Revert takes the new bytes) and reads it again once its edits are undone. Each registry hash is acted on
+	 * once per document, so a registry that has not yet seen a save of ours (the hash it had before, seen already) changes
+	 * nothing. Does nothing while requests wait
+	 * (a queued Revert or Save is about to change what a document last read). Returns how many documents it found changed.
+	 * The editor calls it at each registry revision.
+	 */
+	uint32 ReconcileWithDisk (TFunctionRef<hash::SContentHash (FStringView MountPath)> RegistryHash);
+
 	// ---- The command queue (applied by ApplyPending, at frame start) ----
 	void Enqueue (SAssetCommand Command);
 	void RequestUndo (const SAssetId& Document);
@@ -79,9 +92,18 @@ private:
 		SAssetCommand Command;  // Edit only
 	};
 
+	// Per open document, what ReconcileWithDisk last saw: the registry's hash, and whether it only flagged the document
+	// (dirty) for it, so that the document reads the file once its edits are undone.
+	struct SReconciled
+	{
+		hash::SContentHash Hash;
+		bool bFlagged = false;
+	};
+
 	IDataDocumentHost* Host = nullptr;
 	std::map<SGuid, std::unique_ptr<CDataDocument>> Documents;
 	std::vector<SRequest> Pending;
+	std::map<SGuid, SReconciled> ReconciledHashes;
 };
 
 
