@@ -63,7 +63,14 @@ class CWorkerPool;
  *
  * Transient builds (decisions 25, 46): RunTransient, a builder declaring ECachePolicy::Transient, a source flagged VCS001,
  * and the rebuild after a read failure whose record could not be deleted build in memory: outputs in CAssetHeap blocks
- * published through CDdcChunkSource::PublishTransient, never written to the DDC or BuildState. DrainChanged lists them.
+ * published through CDdcChunkSource::PublishTransient, never written to the DDC or BuildState. An unsaved document's
+ * build (RunTransient) stays in service until the registry sees its file change (a save, a revert on disk): Ensure answers
+ * Ready without publishing the stored output over it, a stored step that was running when it published leaves it, and
+ * the first stored (or in-memory) output after the file changed replaces it.
+ * DrainChanged (BuildProvider.h) lists only what changed without a catalog change: an unsaved build published, and an
+ * unsaved build dropped for the output of its changed file. A stored output replacing another (a source, settings or
+ * input change, which the manager hears from the catalog and loads itself) and the in-memory output of a VCS001 source or
+ * Transient builder (the answer to the manager's own load) are not listed.
  * Every builder run is journaled (an in-memory build, a -Ddc:Verify rebuild and a determinism check's two builds too),
  * except an unsaved document's, whose key no later start builds again.
  *

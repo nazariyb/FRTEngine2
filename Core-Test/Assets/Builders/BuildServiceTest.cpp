@@ -9,7 +9,8 @@
 //   each other, fail with the scheduler's cycle error instead of waiting;
 // - a transient build (an unsaved edit) and a CRLF source (VCS001) build in memory, publish blocks, and write nothing to
 //   the DDC or BuildState; a newer revision replaces an older one and an older one is ignored; the CRLF source's build
-//   is journaled (B and E), the unsaved edit's is not;
+//   is journaled (B and E), the unsaved edit's is not; the unsaved build serves until its own file changes, and
+//   DrainChanged lists only its publication and its drop, never a stored or VCS001 rebuild;
 // - a read-only service appends nothing to BuildState.log or BuildJournal.log;
 // - a facet-None step keys alike for Win64-D3D12 and Win64-Headless (a DDC hit across targets), a facet-Rhi step does not;
 // - Test.Blob's key carries its module's CodeStamp: another stamp rebuilds it, the same stamp hits;
@@ -592,7 +593,7 @@ TEST_F(BuildServiceTest, ASourceEditRebuildsExactlyThatAsset)
 	EXPECT_EQ(ReadChunk(LastChunks(), b, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:beta, edited")));
 	std::set<SAssetId64> changed;
 	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
-	EXPECT_EQ(changed, std::set<SAssetId64>({ b })) << "a rebuild replaced what B's loads read";
+	EXPECT_TRUE(changed.empty()) << "a source edit reaches the manager through the catalog, not DrainChanged (BuildProvider.h)";
 }
 
 TEST_F(BuildServiceTest, TheNotReadyOnceBuilderRestartsAndCompletesAndACycleIsReported)
@@ -680,6 +681,52 @@ TEST_F(BuildServiceTest, ATransientBuildWritesNothingToTheDdcOrBuildStateAndTheN
 	EXPECT_EQ(ReadBytes(GetBuildJournalPath(ProjectDir())), journalBefore);
 }
 
+TEST_F(BuildServiceTest, AnUnsavedBuildServesUntilItsFileChangesAndOnlyTransientChangesAreListed)
+{
+	// Decision 25 and BuildProvider.h's DrainChanged: an unsaved edit's build stays in service while the registry moves
+	// on for other files, and is dropped (and listed) only when its own file changes.
+	WriteContent("Data/A.counting", "alpha");
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	ASSERT_EQ(service.EnsureNow(a), EEnsureResult::Ready);
+	std::set<SAssetId64> changed;
+	const auto drain = [&] { changed.clear(); service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); }); return changed; };
+	EXPECT_TRUE(drain().empty()) << "a first publication answers the load that asked for it";
+
+	reflect::CDataTree edit;
+	ASSERT_TRUE(reflect::ParseYaml("Value: 7\n", edit));
+	service.RunTransient(a, edit, 1u);
+	ASSERT_TRUE(service.PumpUntil([&service] { return service.IsIdle(); }, 30.0));
+	EXPECT_EQ(drain(), std::set<SAssetId64>({ a })) << "a transient build published";
+
+	// Another file changes: the registry's revision moves, so Ensure plans again - and keeps the unsaved build.
+	WriteContent("Data/Other.counting", "other");
+	Rescan("/Project/Data/Other.counting");
+	const uint64 steps = service.GetCounters().Steps;
+	EXPECT_EQ(service.Ensure(a, EBuildPriority::Escalated), EEnsureResult::Ready);
+	EXPECT_EQ(service.GetCounters().Steps, steps) << "no step: nothing replaces it";
+	EXPECT_TRUE(Contains(ReadChunk(LastChunks(), a, 0u).value_or(std::vector<uint8>()), "Value: 7")) << "still the unsaved build";
+	EXPECT_TRUE(drain().empty());
+
+	// Its file changes (a save): the stored output of the new file replaces it, and that drop is listed once.
+	WriteContent("Data/A.counting", "alpha, saved");
+	Rescan("/Project/Data/A.counting");
+	EXPECT_EQ(service.EnsureNow(a), EEnsureResult::Ready) << Failure(service, a).CStr();
+	SIoChunkLocation location;
+	ASSERT_TRUE(LastChunks().Resolve(SIoChunkId::Make(a, 0u, EIoChunkKind::Header), location));
+	EXPECT_FALSE(location.IsMemory());
+	EXPECT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:alpha, saved")));
+	EXPECT_EQ(drain(), std::set<SAssetId64>({ a })) << "the transient dropped for the stored output";
+
+	// A later source edit rebuilds and republishes without being listed: the catalog tells the manager about it.
+	WriteContent("Data/A.counting", "alpha, edited");
+	Rescan("/Project/Data/A.counting");
+	EXPECT_EQ(service.EnsureNow(a), EEnsureResult::Ready);
+	EXPECT_EQ(ReadChunk(LastChunks(), a, 0u), std::optional<std::vector<uint8>>(ToBytes("counting:alpha, edited")));
+	EXPECT_TRUE(drain().empty());
+}
+
 TEST_F(BuildServiceTest, ACrlfSourceBuildsInMemoryAndStillPublishes)
 {
 	WriteContent("Data/Crlf.counting.yml", "first\r\nsecond\r\n");
@@ -718,6 +765,14 @@ TEST_F(BuildServiceTest, ACrlfSourceBuildsInMemoryAndStillPublishes)
 	EXPECT_TRUE(Failure(service, onCrlf).Contains("built in memory only")) << Failure(service, onCrlf).CStr();
 	const SAssetId64 onLf = IdOf("/Project/Data/OnLf.upstream");
 	EXPECT_EQ(service.EnsureNow(onLf), EEnsureResult::Ready) << Failure(service, onLf).CStr();
+
+	// The registry moved on (the rescan above): the CRLF asset builds in memory again, and like every first or stored
+	// publication here it answers a load, so DrainChanged lists nothing (no shadow reload of unchanged content).
+	ASSERT_EQ(service.EnsureNow(crlf), EEnsureResult::Ready);
+	EXPECT_EQ(service.GetCounters().TransientBuilds, 2u);
+	std::set<SAssetId64> changed;
+	service.DrainChanged([&changed] (SAssetId64 Id) { changed.insert(Id); });
+	EXPECT_TRUE(changed.empty());
 }
 
 TEST_F(BuildServiceTest, AReadOnlyRunAppendsNothingToBuildStateOrTheJournal)

@@ -127,6 +127,27 @@ bool HasAllIdentity (const platform::SFileIdentity& A, const platform::SFileIden
 	return std::memcmp(A.Bytes, B.Bytes, sizeof(A.Bytes)) == 0;
 }
 
+// A source file's row in the registry, as far as a change of it goes (a save through WriteFileAtomic replaces the file:
+// another identity and write time). The content hash is left out: the registry may hash a file lazily, later.
+struct SSourceFileStamp
+{
+	uint64 Size = 0u;
+	int64 MTime = 0;
+	platform::SFileIdentity Identity;
+
+	[[nodiscard]] bool operator== (const SSourceFileStamp& Other) const noexcept
+	{
+		return Size == Other.Size && MTime == Other.MTime && HasAllIdentity(Identity, Other.Identity);
+	}
+};
+
+// An unsaved document's transient build in service (RunTransient), over its file as the registry had it then.
+struct SUnsavedPublication
+{
+	FString FileMountPath;
+	SSourceFileStamp Stamp;
+};
+
 // What a step's key is made of besides its source, captured on the main thread (plain values: the plan travels to a worker).
 struct SKeyParts
 {
@@ -1283,7 +1304,8 @@ struct CBuildService::SImpl
 	std::map<SAssetId64, SCheckState> Checks;
 	std::map<FString, std::shared_ptr<SStepRun>> Pending;   // plans made for a key, taken by the resolver
 	std::map<FString, std::shared_ptr<SStepRun>> Runs;      // every live step this service made, by key
-	std::map<SAssetId64, std::vector<SDdcValueLocation>> Published;
+	std::map<SAssetId64, std::vector<SDdcValueLocation>> Published;   // stored outputs in the chunk source
+	std::map<SAssetId64, SUnsavedPublication> Unsaved;                // unsaved documents' transient builds in it
 	std::set<SAssetId64> Changed;
 	SBuildServiceCounters Counters;
 	std::atomic<void (*) (const SBuildStepId&)> ReadSourceHook { nullptr };
@@ -1623,10 +1645,50 @@ struct CBuildService::SImpl
 		return Scheduler->Request(key.View(), Priority, std::move(OnComplete));
 	}
 
+	// ---- Publications and DrainChanged (BuildProvider.h) ----
+	//
+	// DrainChanged lists what changed without a catalog change: an unsaved document's transient build published, and that
+	// transient dropped for the stored (or a VCS001 in-memory) output once its file changed. A stored output replacing
+	// another is a source, settings or input change the manager hears from the catalog and loads itself; an in-memory
+	// output of a VCS001 source or a Transient builder answers the manager's own load. Neither is listed.
+
+	// The registry's row of a source file, as far as a change of it goes (a save through WriteFileAtomic replaces the file).
+	[[nodiscard]] SSourceFileStamp ReadFileStamp (FStringView FileMountPath) const
+	{
+		SSourceFileStamp stamp;
+		const CRegistryView& view = Desc.Registry->Live();
+		if (const std::optional<uint32> fileRow = view.FindFileExact(FileMountPath))
+		{
+			SFileData file;
+			if (view.GetFile(*fileRow, file))
+			{
+				stamp.Size = file.Size;
+				stamp.MTime = file.MTime;
+				stamp.Identity = file.Identity;
+			}
+		}
+		return stamp;
+	}
+
+	[[nodiscard]] static SSourceFileStamp GetPlanStamp (const SStepPlan& Plan) noexcept
+	{
+		return SSourceFileStamp { Plan.FileSize, Plan.FileTime, Plan.FileIdentity };
+	}
+
+	// Id's publication is an unsaved document's transient build whose file still has Stamp: it stays in service, over
+	// whatever a stored step brings (decision 25: the runtime never reverts to the saved values behind the inspector's
+	// back).
+	[[nodiscard]] bool KeepsUnsaved (SAssetId64 Id, const SSourceFileStamp& Stamp) const
+	{
+		const auto unsaved = Unsaved.find(Id);
+		return unsaved != Unsaved.end() && unsaved->second.Stamp == Stamp;
+	}
+
 	void Publish (SAssetId64 Id, const std::vector<SDdcValueLocation>& Locations)
 	{
 		auto published = Published.find(Id);
-		if (published != Published.end() && published->second == Locations)
+		const bool bReplacesUnsaved = Unsaved.contains(Id);
+		if (!bReplacesUnsaved && published != Published.end() && published->second == Locations)
 		{
 			return;
 		}
@@ -1639,15 +1701,12 @@ struct CBuildService::SImpl
 			}
 			++Counters.Publications;
 		}
-		if (published != Published.end())
+		if (bReplacesUnsaved)
 		{
-			Changed.insert(Id);   // a rebuild replaced what loads read
-			published->second = Locations;
+			Unsaved.erase(Id);
+			Changed.insert(Id);   // the unsaved transient dropped for the stored output
 		}
-		else
-		{
-			Published.emplace(Id, Locations);
-		}
+		Published[Id] = Locations;
 	}
 
 	void AppendState (const SBuildStateEntry& Entry)
@@ -1697,12 +1756,23 @@ struct CBuildService::SImpl
 		state.bRetry = false;
 		state.StepText = run->Plan.StepText;
 		state.Step = run->Plan.Step;
+		// An unsaved document's transient build published while this step ran, over a file this step read unchanged: it
+		// stays in service, and this step only records what it found.
+		const bool bKeepUnsaved = KeepsUnsaved(Id, GetPlanStamp(run->Plan));
 
 		if (Outcome.Outcome == EBuildOutcome::Succeeded && out.bSucceeded)
 		{
 			if (out.bTransient)
 			{
-				CommitTransientBlocks(Id, out);
+				if (bKeepUnsaved)
+				{
+					++Counters.TransientBuilds;
+					out.Blocks.clear();
+				}
+				else
+				{
+					CommitTransientBlocks(Id, out, nullptr);
+				}
 				state.Failure.Clear();
 				MarkDecided(state, EAssetStatus::Ready);
 				return;
@@ -1726,7 +1796,10 @@ struct CBuildService::SImpl
 				// It ran to its end: a crash recorded for it is over (the journal's E line said so too).
 				Crashed.erase(run->Plan.StepText);
 			}
-			Publish(Id, out.Entry.Locations);
+			if (!bKeepUnsaved)
+			{
+				Publish(Id, out.Entry.Locations);
+			}
 			state.Failure.Clear();
 			MarkDecided(state, EAssetStatus::Ready);
 			return;
@@ -1795,7 +1868,11 @@ struct CBuildService::SImpl
 		// naming the step, until a Retry or a source change), so nothing older is published for it.
 		const std::vector<SDdcValueLocation>* lastGood = !out.bCrashRefused && run->Plan.Previous && run->Plan.Previous->Status != EBuildStatus::Crashed
 			&& !run->Plan.Previous->Locations.empty() ? &run->Plan.Previous->Locations : nullptr;
-		if (lastGood != nullptr)
+		if (bKeepUnsaved && !out.bCrashRefused)
+		{
+			MarkDecided(state, EAssetStatus::Ready);   // the unsaved transient still serves
+		}
+		else if (lastGood != nullptr)
 		{
 			Publish(Id, *lastGood);
 			MarkDecided(state, EAssetStatus::Ready);
@@ -1806,7 +1883,13 @@ struct CBuildService::SImpl
 		}
 	}
 
-	void CommitTransientBlocks (SAssetId64 Id, SStepOutcome& Out)
+	/**
+	 * Publishes an in-memory output's blocks. Unsaved (an unsaved document's build, RunTransient) holds the registry's
+	 * stamp of its file: the publication is listed and stays in service over stored outputs until that file changes. Null
+	 * (a VCS001 source, a Transient builder, a rebuild whose record is held: the answer to a load) is listed only when it
+	 * drops an unsaved one.
+	 */
+	void CommitTransientBlocks (SAssetId64 Id, SStepOutcome& Out, const SUnsavedPublication* UnsavedPublication)
 	{
 		++Counters.TransientBuilds;
 		if (Desc.ChunkSource != nullptr && Desc.ChunkSource->PublishTransient(Id, Out.Blocks))
@@ -1814,7 +1897,15 @@ struct CBuildService::SImpl
 			++Counters.Publications;
 		}
 		Published.erase(Id);
-		Changed.insert(Id);
+		if (UnsavedPublication != nullptr)
+		{
+			Unsaved[Id] = *UnsavedPublication;
+			Changed.insert(Id);   // a transient build published
+		}
+		else if (Unsaved.erase(Id) > 0u)
+		{
+			Changed.insert(Id);   // an unsaved transient dropped for the in-memory output of the changed file
+		}
 		Out.Blocks.clear();
 	}
 
@@ -1833,7 +1924,9 @@ struct CBuildService::SImpl
 			Counters.Builds += out.BuildCount;
 			if (Outcome.Outcome == EBuildOutcome::Succeeded && out.bSucceeded && Revision > transient.PublishedRevision)
 			{
-				CommitTransientBlocks(Id, out);
+				// The file's stamp now, not at the request: a save the registry committed meanwhile is already in it.
+				const SUnsavedPublication unsaved { runIt->second->Plan.FileMountPath, ReadFileStamp(runIt->second->Plan.FileMountPath) };
+				CommitTransientBlocks(Id, out, &unsaved);
 				transient.PublishedRevision = Revision;
 			}
 			else if (Outcome.Outcome == EBuildOutcome::Failed)
@@ -1907,6 +2000,21 @@ struct CBuildService::SImpl
 			return EnsureCheck(Id, Priority);
 		}
 		SAssetState& state = Assets[Id];
+		if (state.Status != EAssetStatus::Building)
+		{
+			if (const auto unsaved = Unsaved.find(Id); unsaved != Unsaved.end())
+			{
+				if (ReadFileStamp(unsaved->second.FileMountPath) == unsaved->second.Stamp)
+				{
+					// An unsaved document's transient build serves until its file changes (decision 25), whatever else the
+					// registry committed: no stored output is published over it.
+					state.Failure.Clear();
+					MarkDecided(state, EAssetStatus::Ready);
+					return EEnsureResult::Ready;
+				}
+				state.Status = EAssetStatus::Unknown;   // its file changed: the stored output replaces it, and DrainChanged says so
+			}
+		}
 		switch (state.Status)
 		{
 			case EAssetStatus::Building:
@@ -2200,6 +2308,11 @@ EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)
 	if (state.Status == SImpl::EAssetStatus::Building)
 	{
 		return EEnsureResult::Building;
+	}
+	if (const auto unsaved = Impl->Unsaved.find(Id);
+		unsaved != Impl->Unsaved.end() && Impl->ReadFileStamp(unsaved->second.FileMountPath) == unsaved->second.Stamp)
+	{
+		return EEnsureResult::Ready;   // the failed read was of an earlier stored output: an unsaved build in memory serves now
 	}
 	// The files of what was published close once their groups reported (the dispatcher's CloseFile), then the record goes
 	// in the rebuild's step (DeleteRecord on its worker).
