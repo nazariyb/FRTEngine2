@@ -123,6 +123,8 @@ private:
 	SAssetId Target;
 	reflect::TypeId ObjectType = reflect::InvalidTypeId;
 	mutable const CDataDocument* BuiltFor = nullptr;
+	// Revisions never repeat across documents, so a document closed and opened again, even at the old one's address, is
+	// never taken for the one these trees were built from.
 	mutable uint64 BuiltRevision = 0u;
 	mutable reflect::SSchemaRecord BuiltSchema;
 	mutable bool bBuiltBound = false;

@@ -28,8 +28,9 @@
  *   nothing there (the host's GetWriteAccess: -Assets:ReadOnly=1, a scripted run outside a scratch copy, a guest).
  * - Apply(command) edits the working copy (a CDataTreeEdit, the one way to change a tree) and returns the inverse: the
  *   subtree the edit changed as it was before, at MakeOverrides' granularity (below), so undo, redo and an edit are one
- *   path. Execute, Undo and Redo keep the per-document stacks. Every change bumps Revision (never reset: a transient build
- *   publishes only a newer one, decision 25, K6); IsDirty compares the canonical bytes with the ones last read or saved.
+ *   path. Execute, Undo and Redo keep the per-document stacks. Every change takes a new Revision from one counter of the
+ *   process, so a revision never goes back and never repeats, not even for a document closed and opened again (a transient
+ *   build publishes only a newer one, decision 25, K6); IsDirty compares the canonical bytes with the ones last read or saved.
  * - The first edit checks the file out through the mount's VCS provider (the writer's FindProvider): a refusal makes the
  *   document read-only, naming the owner the provider reports (StatusOf). Busy refuses that edit only.
  * - Save writes EmitDocument's canonical bytes as one journalled op of the owner root's CAssetWriter ("save-document": the
@@ -111,7 +112,8 @@ public:
 
 	// The working copy as a tree (what EmitDocument writes and a transient build reads); valid until the next change.
 	[[nodiscard]] const reflect::CDataTree& GetTree () const noexcept { return Finished; }
-	// Bumped by every change (Apply, Undo, Redo, Revert); never goes back.
+	// New at every change (Open, Apply, Undo, Redo, Revert), from one counter of the process: it never goes back, and no two
+	// documents ever share one (a document closed and opened again starts above the closed one's).
 	[[nodiscard]] uint64 GetRevision () const noexcept { return Revision; }
 	// The canonical bytes differ from the ones last read or saved.
 	[[nodiscard]] bool IsDirty () const noexcept { return bDirty; }

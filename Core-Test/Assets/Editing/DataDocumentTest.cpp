@@ -10,7 +10,8 @@
 // - a refused check-out leaves the document read-only with the owner the VCS names; a read-only run edits and writes
 //   nothing; a newer build's document (TYPE005) opens read-only;
 // - unknown keys, `$note` and a nested `$version` ([G7]) survive an edit and a save, inside a whole value too;
-// - the set's queue changes nothing until ApplyPending, and a save waits while the writer is busy.
+// - the set's queue changes nothing until ApplyPending, and a save waits while the writer is busy;
+// - revisions never repeat: a document closed and opened again has a newer one, and its accessor reads the new document.
 // Types are registered per test (CScopedTestTypes, every configuration); each test writes at most four files under a
 // non-ASCII scratch tree, with the recording VCS provider.
 #include <gtest/gtest.h>
@@ -656,4 +657,34 @@ TEST(DataDocumentTest, TheSetsQueueChangesNothingUntilApplyPendingAndASaveWaitsF
 	EXPECT_EQ(access.GetDocument(), nullptr);
 	EXPECT_TRUE(access.IsReadOnly()) << "a closed document's accessor edits nothing";
 	EXPECT_FALSE(access.RequestEdit(Edit(reflect::EReflectedEditOp::Set, "Count", "6")));
+}
+
+TEST(DataDocumentTest, ADocumentClosedAndOpenedAgainHasANewerRevisionAndItsAccessorReadsTheNewDocument)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - знову відкритий");
+	CDocumentSet set(&fixture.Host);
+	const SAssetId item { Guid(ItemGuid), 0u };
+	CDataDocument* first = set.Open(item, ItemPath);
+	ASSERT_NE(first, nullptr);
+	CDataDocument* table = set.Open(SAssetId { Guid(TableGuid), 0u }, TablePath);
+	ASSERT_NE(table, nullptr);
+	EXPECT_NE(table->GetRevision(), first->GetRevision()) << "no two documents share a revision";
+	CDocumentAccess access(set, item, first->GetObjectType());
+	EXPECT_EQ(access.Read("Count").GetText(), FStringView("3"));
+	const uint64 closedRevision = first->GetRevision();
+
+	// Closed while clean (CloseClean, as a reload of the project's view does), its file changed, opened again: possibly at
+	// the same address, but never with a revision the closed one had, so the accessor builds its trees again.
+	fixture.Tree.Write(ItemPath, "$type: EditTest.Item\nCount: 40\n");
+	set.CloseClean();
+	EXPECT_EQ(set.GetCount(), 0u);
+	CDataDocument* again = set.Open(item, ItemPath);
+	ASSERT_NE(again, nullptr);
+	EXPECT_GT(again->GetRevision(), closedRevision) << "a transient build of the new document is newer than the closed one's";
+	EXPECT_EQ(access.GetDocument(), again);
+	EXPECT_EQ(access.Read("Count").GetText(), FStringView("40"));
+	EXPECT_EQ(access.Read("Stats.Health").GetText(), FStringView("10"));
 }

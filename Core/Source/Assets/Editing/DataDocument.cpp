@@ -1,6 +1,7 @@
 #include "Assets/Editing/DataDocument.h"
 
 #include <algorithm>
+#include <atomic>
 #include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -39,6 +40,17 @@ constexpr uint32 InvalidNode = CDataTreeEdit::InvalidNode;
 // Undo records kept per document: past this, the oldest go.
 constexpr size_t MaxUndo = 1000u;
 constexpr FStringLiteral NoteKey = "$note";
+
+// Every document's revisions come from this one counter, so a revision never repeats in the process: a document closed and
+// opened again (CDocumentSet::Close, CloseClean) starts above every revision the closed one had, so its transient build is
+// newer (decision 25), and a cache keyed on a revision (CDocumentAccess) never takes the new document for the old one,
+// even at the old one's address.
+std::atomic<uint64> GLastRevision { 0u };
+
+[[nodiscard]] uint64 NextRevision () noexcept
+{
+	return GLastRevision.fetch_add(1u, std::memory_order_relaxed) + 1u;
+}
 
 [[nodiscard]] const reflect::CTypeRegistry& Types () noexcept
 {
@@ -568,7 +580,7 @@ bool CDataDocument::Load (SDiagnostic* OutProblem)
 			MakeReadOnly(access.Reason.IsEmpty() ? FString("this process writes nothing there") : access.Reason);
 		}
 	}
-	++Revision;
+	Revision = NextRevision();
 	return true;
 }
 
@@ -583,7 +595,7 @@ void CDataDocument::Refinish ()
 	Finished = Tree.Finish();
 	FString text;
 	bDirty = !Emit(text) || text != SavedText;
-	++Revision;
+	Revision = NextRevision();
 }
 
 bool CDataDocument::Emit (FString& Out, SDiagnostic* OutError) const
