@@ -28,7 +28,8 @@ struct STypeInfo;
  * owns: POD rows whose LayoutHash matches point into the decoded Header chunk (load in place); other rows were
  * constructed once, on a worker for a bWorkerConstructible row type, else in Finalize on the main thread (CDataTableType,
  * Assets/Types/DataTableType.h). Its lookups read the cooked arrays the DataTable builder wrote (CookedContainer.h): the
- * sorted (RowId, Index) array (FindById: a binary search), the pinned-alias array (FindByKey's second look), the key
+ * sorted (RowId, Index) array (FindById: a binary search), the pinned-alias array (FindByKey's and FindByRowRef's second
+ * look), the key
  * strings (always kept in M6, decision 33) and the meta::RuntimeIndex arrays (FindAll: an equal_range).
  *
  * The out-of-line rule (decision 2): every CDataTable member is exported and out of line, so TDataTable's inline code
@@ -64,6 +65,12 @@ public:
 	[[nodiscard]] const void* FindById (uint64 RowId) const noexcept;
 	// The row of Key: MakeSubId("row:" + Key) (§4.3), then the pinned-alias array (a row whose `$id` pin is its RowId).
 	[[nodiscard]] const void* FindByKey (FStringView Key) const noexcept;
+	/**
+	 * A row reference's row (TRowRef::Get; §4.4's resolution order, "row through id if present, else XXH3 of the key, then
+	 * pins"): FindById, then the pinned-alias array, so a reference that names a pinned row by its key alone (its RowId the
+	 * key's hash, no `id`) still finds it. Null when neither has RowId.
+	 */
+	[[nodiscard]] const void* FindByRowRef (uint64 RowId) const noexcept;
 	// The key of the row at Index (always kept in M6, decision 33); empty outside the table.
 	[[nodiscard]] FStringView GetKey (uint32 Index) const noexcept;
 	/**
@@ -85,6 +92,10 @@ public:
 
 private:
 	friend class CDataTableType;
+
+	// The row the pinned-alias array names under KeyHash (a key's MakeSubId("row:" + key)): the first whose key is Key, or
+	// the first at all when Key is empty; null when none.
+	[[nodiscard]] const void* FindPinned (uint64 KeyHash, FStringView Key) const noexcept;
 
 	reflect::TypeId RowType = reflect::InvalidTypeId;
 	uint32 Count = 0u;

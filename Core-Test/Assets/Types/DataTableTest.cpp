@@ -1,6 +1,7 @@
 // Tables at run time through their handles (Assets/Types/DataTable.h, Assets/AssetRef.h; AssetManager-Design §8.3, §8.9,
 // §8.13; M6 decisions 21, 23, 51; piece H6). Invariants: a loaded table's slot answers TRowRef::Get (detail::FindTableRow
-// over the slot table's id map) with the row of its RowId, null for a row it lacks; TAssetPtr<TDataTable<TRow>> checks the
+// over the slot table's id map) with the row of its RowId - a pin, or the key's hash, which finds a pinned row through the
+// pinned-alias array (§4.4) - null for a row it lacks; TAssetPtr<TDataTable<TRow>> checks the
 // row type when it is made - the right one gives a typed view (Find, GetRows, FindAll), another one an empty handle with
 // one LOAD001 line outside Debug, where it asserts; the empty table of a row type is one engine-owned placeholder for every
 // table of that type, with no rows, made on first use and freed by ReleaseTablePlaceholders - at the barrier only once its
@@ -56,6 +57,10 @@ TEST(DataTableTest, ARowReferenceFindsItsRowInTheLoadedTableThroughTheSlotTable)
 	const TRowRef<SPodRow> pinned { TableId(), 0x1234u };
 	ASSERT_NE(pinned.Get(), nullptr);
 	EXPECT_EQ(pinned.Get()->Damage, 9);
+	// A reference that names the pinned row by its key alone (no `id`: its RowId is the key's hash) resolves through the
+	// pinned-alias array (§4.4: the id, else the key's hash, then pins).
+	const TRowRef<SPodRow> byKey { TableId(), RowIdOf("Pinned") };
+	EXPECT_EQ(byKey.Get(), pinned.Get());
 	EXPECT_EQ((TRowRef<SPodRow> { TableId(), RowIdOf("Missing") }.Get()), nullptr);
 	EXPECT_EQ((TRowRef<SPodRow> { SAssetId64 { 0x1u }, RowIdOf("Heavy") }.Get()), nullptr) << "no slot holds that table";
 	const TSoftRowRef<SPodRow> soft { TableId(), RowIdOf("Light") };

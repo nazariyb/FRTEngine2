@@ -93,12 +93,26 @@ const void* CDataTable::FindByKey (FStringView Key) const noexcept
 			return row;
 		}
 	}
+	return FindPinned(hash, Key);
+}
+
+const void* CDataTable::FindByRowRef (uint64 RowId) const noexcept
+{
+	if (const void* const row = FindById(RowId))
+	{
+		return row;   // the id wins (a pin, or an unpinned row's key hash)
+	}
+	return FindPinned(RowId, FStringView());
+}
+
+const void* CDataTable::FindPinned (uint64 KeyHash, FStringView Key) const noexcept
+{
 	uint32 low = 0u;
 	uint32 high = PinnedCount;
 	while (low < high)
 	{
 		const uint32 middle = low + (high - low) / 2u;
-		if (ReadCookedLe(Payload, PinnedOffset + static_cast<uint64>(middle) * TableIdEntryBytes, 8u) < hash)
+		if (ReadCookedLe(Payload, PinnedOffset + static_cast<uint64>(middle) * TableIdEntryBytes, 8u) < KeyHash)
 		{
 			low = middle + 1u;
 		}
@@ -107,10 +121,10 @@ const void* CDataTable::FindByKey (FStringView Key) const noexcept
 			high = middle;
 		}
 	}
-	for (; low < PinnedCount && ReadCookedLe(Payload, PinnedOffset + static_cast<uint64>(low) * TableIdEntryBytes, 8u) == hash; ++low)
+	for (; low < PinnedCount && ReadCookedLe(Payload, PinnedOffset + static_cast<uint64>(low) * TableIdEntryBytes, 8u) == KeyHash; ++low)
 	{
 		const uint32 index = static_cast<uint32>(ReadCookedLe(Payload, PinnedOffset + static_cast<uint64>(low) * TableIdEntryBytes + 8u, 4u));
-		if (GetKey(index) == Key)
+		if (Key.IsEmpty() || GetKey(index) == Key)
 		{
 			return GetRow(index);
 		}
@@ -269,7 +283,7 @@ const void* FindTableRow (HAsset Table, reflect::TypeId RowType, uint64 RowId) n
 		return nullptr;
 	}
 	const CDataTable* const table = static_cast<const CDataTable*>(GetPayload(Table));
-	return table != nullptr ? table->FindById(RowId) : nullptr;
+	return table != nullptr ? table->FindByRowRef(RowId) : nullptr;
 }
 }
 }
