@@ -31,8 +31,9 @@
  *   path. Execute, Undo and Redo keep the per-document stacks. Every change takes a new Revision from one counter of the
  *   process, so a revision never goes back and never repeats, not even for a document closed and opened again (a transient
  *   build publishes only a newer one, decision 25, K6); IsDirty compares the canonical bytes with the ones last read or saved.
- * - The first edit checks the file out through the mount's VCS provider (the writer's FindProvider): a refusal makes the
- *   document read-only, naming the owner the provider reports (StatusOf). Busy refuses that edit only.
+ * - The first edit that applies checks the file out through the mount's VCS provider (the writer's FindProvider), after
+ *   the change is made on the working copy and before it is kept (an edit that does not apply asks the VCS nothing): a
+ *   refusal makes the document read-only, naming the owner the provider reports (StatusOf). Busy refuses that edit only.
  * - Save writes EmitDocument's canonical bytes as one journalled op of the owner root's CAssetWriter ("save-document": the
  *   writer's check-out, WriteFileAtomic, the operation journal), with the bytes last read as the step's precondition, so a
  *   file changed meanwhile is never overwritten (the save fails stale: Revert takes the new version). The meta is never
@@ -177,6 +178,9 @@ private:
 
 	// Reads the file into the working copy (Open and Revert).
 	bool Load (SDiagnostic* OutProblem);
+	// Apply's change of the working copy (Tree) and its inverse; nullopt, with Tree as Finished, when it does not apply.
+	// Neither checks the file out nor finishes the tree.
+	[[nodiscard]] std::optional<SAssetCommand> ChangeWorkingCopy (const SAssetCommand& Command, FString* OutError);
 	void Refinish ();
 	bool CheckOutForEdit (FString* OutError);
 	void MakeReadOnly (FString Reason);

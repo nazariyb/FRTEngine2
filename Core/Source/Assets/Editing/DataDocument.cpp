@@ -731,6 +731,24 @@ bool CDataDocument::CheckOutForEdit (FString* OutError)
 
 std::optional<SAssetCommand> CDataDocument::Apply (const SAssetCommand& Command, FString* OutError)
 {
+	std::optional<SAssetCommand> inverse = ChangeWorkingCopy(Command, OutError);
+	if (!inverse.has_value())
+	{
+		return std::nullopt;
+	}
+	// Only an edit that applies checks the file out: one that does not (a key that exists, nothing to reset) asks the VCS
+	// nothing, so it never opens a file for edit that no edit changes.
+	if (!CheckOutForEdit(OutError))
+	{
+		Tree.Reset(Finished);
+		return std::nullopt;
+	}
+	Refinish();
+	return inverse;
+}
+
+std::optional<SAssetCommand> CDataDocument::ChangeWorkingCopy (const SAssetCommand& Command, FString* OutError)
+{
 	const SReflectedEdit& edit = Command.Edit;
 	if (bReadOnly)
 	{
@@ -799,10 +817,6 @@ std::optional<SAssetCommand> CDataDocument::Apply (const SAssetCommand& Command,
 	if (bNote && (edit.Op == EReflectedEditOp::Set ? !edit.Value.GetRoot().IsScalar() : edit.Op != EReflectedEditOp::Reset))
 	{
 		(void)Fail(OutError, "$note takes Set with text, or Reset");
-		return std::nullopt;
-	}
-	if (!CheckOutForEdit(OutError))
-	{
 		return std::nullopt;
 	}
 
@@ -1034,7 +1048,6 @@ std::optional<SAssetCommand> CDataDocument::Apply (const SAssetCommand& Command,
 		}
 		return std::nullopt;
 	}
-	Refinish();
 	return inverse;
 }
 

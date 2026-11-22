@@ -5,8 +5,9 @@
 //   in a command names its field;
 // - Reset deletes the own key, so the effective value comes from a table's `Defaults:`; removing an inherited entry writes
 //   a tombstone; a row edit changes only that row's bytes;
-// - Save checks the file out before it writes, never writes the meta, and writes canonical bytes; a file changed since it
-//   was read is never overwritten (stale), and Revert reads it again;
+// - the first edit that applies checks the file out, and one that does not apply asks the VCS nothing; Save checks the file
+//   out before it writes, never writes the meta, and writes canonical bytes; a file changed since it was read is never
+//   overwritten (stale), and Revert reads it again;
 // - a refused check-out leaves the document read-only with the owner the VCS names; a read-only run edits and writes
 //   nothing; a newer build's document (TYPE005) opens read-only;
 // - unknown keys, `$note` and a nested `$version` ([G7]) survive an edit and a save, inside a whole value too;
@@ -471,6 +472,9 @@ TEST(DataDocumentTest, SaveChecksOutBeforeItWritesNeverWritesTheMetaAndWritesCan
 	EXPECT_TRUE(fixture.Tree.Vcs.GetWriteCalls().empty()) << "opening asks the VCS nothing";
 	using reflect::EReflectedEditOp;
 	FString error;
+	EXPECT_FALSE(document->Execute(SAssetCommand { document->GetId(), Edit(EReflectedEditOp::AddKey, "Modes.Burst") }, &error));
+	EXPECT_FALSE(document->Execute(SAssetCommand { document->GetId(), Edit(EReflectedEditOp::Reset, "Spare.Speed") }, &error));
+	EXPECT_TRUE(fixture.Tree.Vcs.GetCalls().empty()) << "an edit that does not apply asks the VCS nothing";
 	ASSERT_TRUE(document->Execute(SAssetCommand { document->GetId(), Edit(EReflectedEditOp::Set, "Count", "11") }, &error)) << error.CStr();
 	const std::vector<test::CRecordingVcsProvider::SCall> firstEdit = fixture.Tree.Vcs.GetWriteCalls();
 	ASSERT_EQ(firstEdit.size(), 1u) << "the first edit checks the file out";
