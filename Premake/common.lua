@@ -277,10 +277,13 @@ function copyRuntimeFiles()
 		copyIfChanged(path.join(thirdPartyDir, "D3D12Agility/bin/x64/d3d12SDKLayers.dll"), "%{cfg.buildtarget.directory}/D3D12"),
 		-- DirectStorage runtime: the DirectStorage I/O backend loads <exe dir>/DirectStorage/dstorage.dll
 		-- by full path and takes its entry points through GetProcAddress. Nothing links dstorage.lib
-		-- or delay-loads it, so no image imports it (ThirdParty/DirectStorage/VERSION.txt).
+		-- or delay-loads it, so no image imports it (ThirdParty/DirectStorage/VERSION.txt). NOTICES.txt,
+		-- the notices of the third-party code built into the DLLs, goes wherever they go (the license
+		-- forbids removing them), so a package that copies this directory carries it.
 		"{MKDIR} %[%{cfg.buildtarget.directory}/DirectStorage]",
 		copyIfChanged(path.join(thirdPartyDir, "DirectStorage/bin/x64/dstorage.dll"), "%{cfg.buildtarget.directory}/DirectStorage"),
 		copyIfChanged(path.join(thirdPartyDir, "DirectStorage/bin/x64/dstoragecore.dll"), "%{cfg.buildtarget.directory}/DirectStorage"),
+		copyIfChanged(path.join(thirdPartyDir, "DirectStorage/NOTICES.txt"), "%{cfg.buildtarget.directory}/DirectStorage"),
 	}
 end
 

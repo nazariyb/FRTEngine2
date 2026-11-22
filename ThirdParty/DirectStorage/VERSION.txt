@@ -13,7 +13,9 @@ LICENSE.txt section 2 lets an application redistribute the files that distributa
 dstoragecore.dll); NOTICES.txt holds the notices of the third-party code inside those binaries (Boost, C++/WinRT), which
 section 3c forbids removing, so it goes wherever the DLLs go.
 
-Nothing links dstorage.lib and nothing is delay-loaded: no image imports dstorage.dll. The Core prebuild step copies both
-DLLs to <bin>/DirectStorage/, and the Windows DirectStorage I/O backend loads <exe dir>/DirectStorage/dstorage.dll by full
-path and takes its entry points through GetProcAddress. dstorage.lib is vendored only because the asset manager's
-design lists it; the cooker's later DStorageCreateCompressionCodec goes through GetProcAddress as well.
+Nothing links dstorage.lib and nothing is delay-loaded: no image imports dstorage.dll. Every prebuild step that copies
+D3D12/ (Premake/common.lua, copyRuntimeFiles) copies both DLLs and NOTICES.txt to <bin>/DirectStorage/, so a package
+that copies that directory ships the notices with the DLLs. The Windows DirectStorage I/O backend loads
+<exe dir>/DirectStorage/dstorage.dll by full path and takes its entry points through GetProcAddress. dstorage.lib is
+vendored only because the asset manager's design lists it; the cooker's later DStorageCreateCompressionCodec goes
+through GetProcAddress as well.
