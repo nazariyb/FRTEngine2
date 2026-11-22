@@ -91,6 +91,15 @@ public:
 	// The platform-clock time (seconds) by which Tick must run again (the registry's next retry deadline), for
 	// PumpUntil's wait timeout (decision 53); negative: none. Default: none.
 	[[nodiscard]] virtual double GetNextDeadline () const { return -1.0; }
+
+	/**
+	 * Asset reload's feed (decision 37, §9.1): visits, once each, the canonical id of every record a committed delta
+	 * added, changed (source, settings, type, edges: anything that can change its build key or its closure) or removed
+	 * since the last call, and forgets them. The manager drains it in its full Pump after Tick and re-requests each
+	 * resident slot as a shadow load, so the old payload serves until the swap (step 7). Main thread. Default: nothing
+	 * changes (a cooked catalog).
+	 */
+	virtual void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) { (void)Visit; }
 };
 
 // The query engine's column view (§10.6), for CAssetManager::Query and QueryRows in M10. Declared so M10 adds members

@@ -4,6 +4,7 @@
 #include "Assets/AssetId.h"
 #include "Assets/Runtime/Priorities.h"
 #include "Containers/String.h"
+#include "Functional/FunctionRef.h"
 
 
 namespace frt::reflect
@@ -76,5 +77,14 @@ public:
 	[[nodiscard]] virtual double GetNextDeadline () const = 0;
 	// Nothing queued, building or waiting to be committed.
 	[[nodiscard]] virtual bool IsIdle () const = 0;
+
+	/**
+	 * Visits, once each, every id whose published locations changed since the last call without a catalog change - a
+	 * transient build published (RunTransient, decision 25) or a transient dropped for the stored output - and forgets
+	 * them. The manager drains it in its full Pump after Tick and swaps each resident slot through a shadow load, as for
+	 * a catalog change (decision 37); a source edit reaches the manager through ICatalog::DrainChanged instead. Main
+	 * thread.
+	 */
+	virtual void DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit) = 0;
 };
 }
