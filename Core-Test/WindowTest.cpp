@@ -1,12 +1,17 @@
 // A scripted run's window stays out of the way of whoever works at the desktop (EWindowPresence, Window.h): an
-// OffScreen window opens on no monitor, the primary one still its nearest, and is never activated; Maximize gives it
-// a maximized window's client area without moving it onto a monitor; immersive mode gives it the monitor's size off
-// screen and back. Every window here is off screen: nothing shows while the tests run.
+// OffScreen window opens on no monitor with the primary monitor's DPI, and is never activated; Maximize gives it the
+// primary monitor's maximized client area without moving it onto a monitor; immersive mode gives it that monitor's
+// size off screen and back. Every window here is off screen: nothing shows while the tests run. On a desktop where
+// no place off screen has the primary monitor's DPI for a window's size (other monitors around the primary that
+// scale differently) the window stays on the screen, behind every other window, and the test is skipped.
 #include <gtest/gtest.h>
 
 #if !defined(FRT_HEADLESS)
 
 #include <Windows.h>
+#include <ShellScalingApi.h>
+
+#pragma comment(lib, "Shcore.lib")
 
 #include "Containers/String.h"
 #include "Window.h"
@@ -71,6 +76,23 @@ MONITORINFO PrimaryMonitor ()
 	return info;
 }
 
+// The DPI Windows gives this process's windows on the primary monitor.
+UINT PrimaryMonitorDpi ()
+{
+	UINT dpiX = 0;
+	UINT dpiY = 0;
+	GetDpiForMonitor(MonitorFromPoint(POINT { 0, 0 }, MONITOR_DEFAULTTOPRIMARY), MDT_EFFECTIVE_DPI, &dpiX, &dpiY);
+	return dpiX;
+}
+
+// Why a test cannot check an OffScreen window on this desktop, or empty when it can: the window found no place off
+// screen with the primary monitor's DPI at its present size and stayed on the screen (CWindow::StayOnScreen).
+const char* NoPlaceOffScreen (const CWindow& Window)
+{
+	return Window.GetPresence() == EWindowPresence::OffScreen ? ""
+		: "no place off screen has the primary monitor's DPI for this window on this desktop";
+}
+
 // Neither this thread's active or focus window nor the foreground window.
 void ExpectNotActivated (HWND Window)
 {
@@ -86,10 +108,14 @@ TEST(WindowPresenceTest, AnOffScreenWindowOpensOnNoMonitorWithoutBeingActivated)
 	COffScreenWindow test;
 	const HWND window = test.Window.GetHandle();
 	ASSERT_NE(window, nullptr);
+	if (*NoPlaceOffScreen(test.Window))
+	{
+		GTEST_SKIP() << NoPlaceOffScreen(test.Window);
+	}
 	EXPECT_TRUE(IsWindowVisible(window));
 	EXPECT_FALSE(IsOnAMonitor(window));
 	// Its DPI, so its frame and client size, are the primary monitor's, where a CW_USEDEFAULT window opens.
-	EXPECT_EQ(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), MonitorFromPoint(POINT { 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
+	EXPECT_EQ(GetDpiForWindow(window), PrimaryMonitorDpi());
 	const RECT rect = WindowRect(window);
 	EXPECT_EQ(rect.right - rect.left, 640);
 	EXPECT_EQ(rect.bottom - rect.top, 480);
@@ -102,6 +128,10 @@ TEST(WindowPresenceTest, MaximizeGivesAnOffScreenWindowAMaximizedClientAreaOffSc
 	COffScreenWindow test;
 	const HWND window = test.Window.GetHandle();
 	test.Window.Maximize();
+	if (*NoPlaceOffScreen(test.Window))
+	{
+		GTEST_SKIP() << NoPlaceOffScreen(test.Window);
+	}
 	EXPECT_FALSE(IsOnAMonitor(window));
 	EXPECT_FALSE(IsZoomed(window));
 	ExpectNotActivated(window);
@@ -121,6 +151,11 @@ TEST(WindowPresenceTest, ImmersiveModeGivesAnOffScreenWindowTheMonitorsSizeAndBa
 	const SIZE clientBefore = ClientSize(window);
 
 	test.Window.SetImmersive(true);
+	if (*NoPlaceOffScreen(test.Window))
+	{
+		test.Window.SetImmersive(false);
+		GTEST_SKIP() << NoPlaceOffScreen(test.Window);
+	}
 	EXPECT_TRUE(test.Window.IsImmersive());
 	EXPECT_FALSE(IsOnAMonitor(window));
 	const RECT& monitor = PrimaryMonitor().rcMonitor;

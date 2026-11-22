@@ -28,8 +28,10 @@ enum class EWindowPresence : uint8
 	// SW_SHOWMAXIMIZED), so Maximize gives it a maximized window's rectangle without the maximized state.
 	NoActivate,
 	// NoActivate, and on no monitor: opened past an edge of the virtual screen, where the primary monitor is still the
-	// nearest one, so it has that monitor's DPI and therefore the client size it would have there. A maximize and
-	// immersive mode give it the sizes they would give on that monitor and leave it off screen.
+	// nearest one or, failing that, the nearest one has the primary's DPI, so it has the primary's DPI and therefore
+	// the client size it would have there. A maximize and immersive mode give it the sizes they would give on the
+	// primary monitor and leave it off screen. Where no such place exists for its size (other monitors around the
+	// primary that scale differently), it becomes NoActivate behind every other window, and the log says so.
 	OffScreen,
 };
 
@@ -73,16 +75,17 @@ public:
 
 	EWindowPresence GetPresence () const { return Params.Presence; }
 
-	// Maximized over the window's monitor (an editor that opens a project). Only an Interactive window gets the
-	// maximized state; any other gets the rectangle a maximized window has there - its sizing borders past the work
-	// area's edges, its caption inside - so its client area, and every capture of its back buffer, is the same size.
+	// Maximized over the window's monitor, the primary one for an OffScreen window (an editor that opens a project).
+	// Only an Interactive window gets the maximized state; any other gets the rectangle a maximized window has there -
+	// its sizing borders past the work area's edges, its caption inside - so its client area, and every capture of its
+	// back buffer, is the same size.
 	void Maximize ();
 
 	// Borderless fullscreen over the window's monitor, and back to the exact previous placement
 	// (Unreal's immersive mode, the editor's F11). Never DXGI exclusive: tools must survive focus
 	// changes. The swap chain follows through the regular WM_SIZE path. A window that is not
 	// Interactive is neither activated nor raised, and an OffScreen one stays off screen at the
-	// monitor's size.
+	// primary monitor's size.
 	void SetImmersive (bool bImmersive);
 	bool IsImmersive () const { return bImmersive; }
 
@@ -101,8 +104,14 @@ protected:
 	LRESULT CALLBACK WindowProcessMessage (HWND hWnd, UINT Message, WPARAM wParam, LPARAM lParam);
 
 	// Gives a window that is not Interactive the rectangle Rect (window coordinates, frame included) without
-	// activating or raising it: there when it is NoActivate, Rect's size off screen when it is OffScreen.
-	void PlaceUnobtrusively (const RECT& Rect, UINT Flags) const;
+	// activating or raising it: there when it is NoActivate, Rect's size off screen when it is OffScreen, and Rect
+	// behind every other window when no place off screen has the primary monitor's DPI for that size (StayOnScreen).
+	void PlaceUnobtrusively (const RECT& Rect, UINT Flags);
+	// The monitor whose sizes Maximize and immersive mode take: the primary for an OffScreen window, else the nearest.
+	HMONITOR PresenceMonitor () const;
+	// An OffScreen window that cannot be off screen at Width x Height with the primary monitor's DPI is NoActivate from
+	// then on; logged.
+	void StayOnScreen (int Width, int Height);
 
 	void ResizeWithMove (const Vector2u& NewSize, const graphics::SRect& MonitorRect) const;
 	void ResizeWithSetPos (const Vector2u& NewSize, const graphics::SRect& MonitorRect) const;

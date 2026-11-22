@@ -1,16 +1,24 @@
 ﻿#include "Window.h"
 
+#include <ShellScalingApi.h>
+
 #include <iostream>
+#include <iterator>
+#include <optional>
 #include <vector>
 
 #include "CoreUtils.h"
 #include "Containers/WideString.h"
 #include "Input/PlatformInputWin32.h"
+#include "Log/Log.h"
 #include "Math/Math.h"
 #include "Platform/Platform.h"
 
 #include "imgui.h"
 #include "Graphics/Render/RenderCommonTypes.h"
+
+// GetDpiForMonitor.
+#pragma comment(lib, "Shcore.lib")
 
 NAMESPACE_FRT_START
 namespace
@@ -18,38 +26,69 @@ namespace
 // Between an OffScreen window and the virtual screen: wider than the shadow DWM draws around a window.
 constexpr int OffScreenGap = 256;
 
-// Where a Width x Height window is on no monitor while the primary monitor - the one a CW_USEDEFAULT window opens
-// on - is still the nearest: Windows gives a window the DPI of its nearest monitor, and the frame, so the client
-// area, scales with it. Past the virtual screen's left edge, level with the primary monitor; past its right, top
-// or bottom edge when another monitor would be nearer there.
-POINT OffScreenPosition (int Width, int Height)
+// The monitor a CW_USEDEFAULT window opens on, whose sizes an OffScreen window takes.
+HMONITOR PrimaryMonitor ()
+{
+	return MonitorFromPoint(POINT { 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+}
+
+// The monitor's effective DPI, the one Windows gives a per-monitor aware window on it; 0 when it cannot say.
+UINT MonitorDpi (HMONITOR Monitor)
+{
+	UINT dpiX = 0;
+	UINT dpiY = 0;
+	return SUCCEEDED(GetDpiForMonitor(Monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) ? dpiX : 0;
+}
+
+// Where a Width x Height window is on no monitor and still has the primary monitor's DPI: Windows gives a window
+// that is on no monitor the DPI of its nearest one, and the frame, so the client area, scales with it. Past each
+// edge of the virtual screen, centred on the primary monitor along that edge, so a window narrower (or, past the
+// left and right edges, lower) than the primary monitor overlaps no neighbour's span and is nearer to the primary
+// than to a neighbour level with it. The first candidate whose nearest monitor is the primary wins; failing that,
+// the first whose nearest monitor has the primary's DPI (neighbours that reach further out than the primary, such
+// as portrait monitors beside a landscape one, are nearer past the edges they reach). None when no candidate has
+// that DPI: a desktop whose other monitors surround the primary and scale differently.
+std::optional<POINT> FindOffScreenPosition (int Width, int Height)
 {
 	const int left = GetSystemMetrics(SM_XVIRTUALSCREEN);
 	const int top = GetSystemMetrics(SM_YVIRTUALSCREEN);
 	const int right = left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
 	const int bottom = top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
-	const HMONITOR primary = MonitorFromPoint(POINT { 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+	const HMONITOR primary = PrimaryMonitor();
 	MONITORINFO info = { sizeof(info) };
 	if (!GetMonitorInfo(primary, &info))
 	{
-		info.rcMonitor = RECT { 0, 0, 0, 0 };
+		return std::nullopt;
 	}
+	const int centreX = info.rcMonitor.left + (info.rcMonitor.right - info.rcMonitor.left) / 2;
+	const int centreY = info.rcMonitor.top + (info.rcMonitor.bottom - info.rcMonitor.top) / 2;
 	const POINT candidates[] =
 	{
-		{ left - Width - OffScreenGap, info.rcMonitor.top },
-		{ right + OffScreenGap, info.rcMonitor.top },
-		{ info.rcMonitor.left, top - Height - OffScreenGap },
-		{ info.rcMonitor.left, bottom + OffScreenGap },
+		{ left - Width - OffScreenGap, centreY - Height / 2 },
+		{ right + OffScreenGap, centreY - Height / 2 },
+		{ centreX - Width / 2, top - Height - OffScreenGap },
+		{ centreX - Width / 2, bottom + OffScreenGap },
 	};
-	for (const POINT& candidate : candidates)
+	HMONITOR nearest[std::size(candidates)] = {};
+	for (size_t index = 0; index < std::size(candidates); ++index)
 	{
+		const POINT& candidate = candidates[index];
 		const RECT rect = { candidate.x, candidate.y, candidate.x + Width, candidate.y + Height };
-		if (MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) == primary)
+		nearest[index] = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+		if (nearest[index] == primary)
 		{
 			return candidate;
 		}
 	}
-	return candidates[0];
+	const UINT primaryDpi = MonitorDpi(primary);
+	for (size_t index = 0; index < std::size(candidates); ++index)
+	{
+		if (primaryDpi != 0 && MonitorDpi(nearest[index]) == primaryDpi)
+		{
+			return candidates[index];
+		}
+	}
+	return std::nullopt;
 }
 }
 
@@ -67,11 +106,20 @@ CWindow::CWindow (const SWindowParams& Params)
 	AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, false);
 
 	// Where Windows places it (CW_USEDEFAULT: the STARTUPINFO's position when the process was started with
-	// STARTF_USEPOSITION), except a window that is to be on no monitor.
+	// STARTF_USEPOSITION), except a window that is to be on no monitor and can be.
 	POINT position = { CW_USEDEFAULT, CW_USEDEFAULT };
+	bool bBehindEverything = false;
 	if (Params.Presence == EWindowPresence::OffScreen)
 	{
-		position = OffScreenPosition(Params.Width, Params.Height);
+		if (const std::optional<POINT> offScreen = FindOffScreenPosition(Params.Width, Params.Height))
+		{
+			position = *offScreen;
+		}
+		else
+		{
+			StayOnScreen(Params.Width, Params.Height);
+			bBehindEverything = true;
+		}
 	}
 
 	Title = Params.Title;
@@ -88,8 +136,18 @@ CWindow::CWindow (const SWindowParams& Params)
 	}
 
 	// SW_SHOWDEFAULT shows it as the STARTUPINFO says (STARTF_USESHOWWINDOW), else as SW_SHOWNORMAL, which activates
-	// it. A window that is not Interactive is shown without that.
+	// it. A window that is not Interactive is shown without that. One that could not go off screen goes behind every
+	// other window before it shows, and again after in case showing it raised it.
+	constexpr UINT bottomFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+	if (bBehindEverything)
+	{
+		SetWindowPos(hWindow, HWND_BOTTOM, 0, 0, 0, 0, bottomFlags);
+	}
 	ShowWindow(hWindow, Params.Presence == EWindowPresence::Interactive ? SW_SHOWDEFAULT : SW_SHOWNOACTIVATE);
+	if (bBehindEverything)
+	{
+		SetWindowPos(hWindow, HWND_BOTTOM, 0, 0, 0, 0, bottomFlags);
+	}
 	UpdateWindow(hWindow);
 
 	// Raw mouse motion (WM_INPUT) for captured cameras: unaccelerated, and it keeps coming while
@@ -115,7 +173,7 @@ void CWindow::Maximize ()
 		return;
 	}
 	MONITORINFO monitor = { sizeof(monitor) };
-	if (!GetMonitorInfo(MonitorFromWindow(hWindow, MONITOR_DEFAULTTONEAREST), &monitor))
+	if (!GetMonitorInfo(PresenceMonitor(), &monitor))
 	{
 		return;
 	}
@@ -129,12 +187,42 @@ void CWindow::Maximize ()
 	PlaceUnobtrusively(RECT { work.left + frame.left, work.top - frame.bottom, work.right + frame.right, work.bottom + frame.bottom }, 0u);
 }
 
-void CWindow::PlaceUnobtrusively (const RECT& Rect, UINT Flags) const
+HMONITOR CWindow::PresenceMonitor () const
+{
+	return Params.Presence == EWindowPresence::OffScreen ? PrimaryMonitor()
+		: MonitorFromWindow(hWindow, MONITOR_DEFAULTTONEAREST);
+}
+
+void CWindow::PlaceUnobtrusively (const RECT& Rect, UINT Flags)
 {
 	const int width = Rect.right - Rect.left;
 	const int height = Rect.bottom - Rect.top;
-	const POINT position = Params.Presence == EWindowPresence::OffScreen ? OffScreenPosition(width, height) : POINT { Rect.left, Rect.top };
-	SetWindowPos(hWindow, nullptr, position.x, position.y, width, height, Flags | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+	POINT position = { Rect.left, Rect.top };
+	HWND insertAfter = nullptr;
+	UINT order = SWP_NOZORDER;
+	if (Params.Presence == EWindowPresence::OffScreen)
+	{
+		if (const std::optional<POINT> offScreen = FindOffScreenPosition(width, height))
+		{
+			position = *offScreen;
+		}
+		else
+		{
+			// Rect itself, on the primary monitor, behind every other window.
+			StayOnScreen(width, height);
+			insertAfter = HWND_BOTTOM;
+			order = 0;
+		}
+	}
+	SetWindowPos(hWindow, insertAfter, position.x, position.y, width, height,
+		Flags | order | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+}
+
+void CWindow::StayOnScreen (int Width, int Height)
+{
+	Params.Presence = EWindowPresence::NoActivate;
+	log::Warning("window", "no place off screen has the primary monitor's DPI for a {}x{} window: it stays on the screen, "
+		"never activated, behind every other window", Width, Height);
 }
 
 void CWindow::SetImmersive (bool bInImmersive)
@@ -149,7 +237,7 @@ void CWindow::SetImmersive (bool bInImmersive)
 	{
 		MONITORINFO monitor = { sizeof(monitor) };
 		if (!GetWindowPlacement(hWindow, &PlacementBeforeImmersive) || !GetWindowRect(hWindow, &RectBeforeImmersive) ||
-			!GetMonitorInfo(MonitorFromWindow(hWindow, MONITOR_DEFAULTTONEAREST), &monitor))
+			!GetMonitorInfo(PresenceMonitor(), &monitor))
 		{
 			return;
 		}
