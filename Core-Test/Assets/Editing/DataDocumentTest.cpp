@@ -13,7 +13,8 @@
 // - unknown keys, `$note` and a nested `$version` ([G7]) survive an edit and a save, inside a whole value too;
 // - a field a keyed entry, a map entry or an optional's value leaves out reads as its element type's default, in the
 //   accessor as in ReadEffective, and an edit inside such a value keeps what it wrote (FindLeftOutDefault);
-// - the set's queue changes nothing until ApplyPending, and a save waits while the writer is busy;
+// - the set's queue changes nothing until ApplyPending, and a save waits while the writer is busy; with a host pool the
+//   first check-out runs on a worker while the edit waits in the queue, and an edit that does not apply asks nothing;
 // - a clean open document whose file changed on disk is read again and a dirty one says so, once per registry hash, and
 //   a registry that has not seen a save yet changes nothing;
 // - revisions never repeat: a document closed and opened again has a newer one, and its accessor reads the new document;
@@ -23,8 +24,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <map>
+#include <mutex>
 #include <optional>
+#include <thread>
 #include <vector>
 
 #include "TestCommon.h"
@@ -40,7 +45,9 @@
 #include "Containers/StringMap.h"
 #include "Graphics/SColor.h"
 #include "Hash/StableHash.h"
+#include "Jobs/WorkerPool.h"
 #include "Math/Math.h"
+#include "Platform/Timestamp.h"
 #include "Reflect/DataTreeYaml.h"
 #include "Reflect/DocumentIO.h"
 #include "Reflect/ReflectMacros.h"
@@ -289,11 +296,13 @@ public:
 		return { Tree.Writer.get(), {} };
 	}
 	void AfterWrite (const SAssetOp&) override { ++Writes; }
+	jobs::CWorkerPool* GetWorkerPool () override { return Pool; }
 
 	test::meta::CWriterTree& Tree;
 	FString ReadOnlyReason;
 	bool bBusy = false;
 	uint32 Writes = 0u;
+	jobs::CWorkerPool* Pool = nullptr;   // null: the first check-out runs at once, on the test's thread
 };
 
 // The scratch project with the item, the table and their metas.
@@ -970,4 +979,88 @@ TEST(DataDocumentTest, AnOpenDocumentWhoseFileChangedOnDiskIsReadAgainWhenCleanA
 	EXPECT_EQ(EffectiveText(*itemDocument, item, "Count"), FString("50"));
 	EXPECT_FALSE(tableDocument->FindRowKey(MakeRowId("Dagger")).IsEmpty()) << "the table as the pull wrote it";
 	EXPECT_EQ(set.ReconcileWithDisk(lookup), 0u);
+}
+
+TEST(DataDocumentTest, WithAPoolTheFirstCheckOutRunsOnAWorkerWhileItsEditWaitsInTheQueue)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - видача на потоці");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	fixture.Host.Pool = &pool;
+	CDocumentSet set(&fixture.Host);
+	const SAssetId item { Guid(ItemGuid), 0u };
+	CDataDocument* document = set.Open(item, ItemPath);
+	ASSERT_NE(document, nullptr);
+	CDocumentAccess access(set, item, document->GetObjectType());
+	// Applies the queue until it is empty, pumping the pool; false after 10 s.
+	const auto applyAll = [&]
+	{
+		const uint64 deadline = platform::MakeDeadline(10.0);
+		while (set.HasPending() && platform::ReadTimestamp() < deadline)
+		{
+			(void)pool.WaitForCompletions(0.01);
+			(void)pool.PumpCompletions();
+			(void)set.ApplyPending();
+		}
+		return !set.HasPending();
+	};
+
+	// An edit that does not apply asks the VCS nothing and starts no job.
+	set.Enqueue(SAssetCommand { item, Edit(reflect::EReflectedEditOp::AddKey, "Modes.Burst") });
+	EXPECT_EQ(set.ApplyPending(), 1u);
+	EXPECT_TRUE(document->IsStatusError());
+	EXPECT_FALSE(set.HasPending());
+	EXPECT_TRUE(fixture.Tree.Vcs.GetCalls().empty());
+
+	// The check-out is held inside the provider until the test has looked: the edits wait, the test's thread never blocks.
+	std::mutex mutex;
+	std::condition_variable released;
+	bool bRelease = false;
+	std::thread::id checkOutThread;
+	fixture.Tree.Vcs.SetDuringNextCheckOut([&]
+	{
+		std::unique_lock lock(mutex);
+		checkOutThread = std::this_thread::get_id();
+		(void)released.wait_for(lock, std::chrono::seconds(10), [&] { return bRelease; });
+	});
+	ASSERT_TRUE(access.RequestEdit(Edit(reflect::EReflectedEditOp::Set, "Count", "5")));
+	ASSERT_TRUE(access.RequestEdit(Edit(reflect::EReflectedEditOp::Set, "Label", "\"Інший\"")));
+	EXPECT_EQ(set.ApplyPending(), 0u);
+	EXPECT_EQ(set.ApplyPending(), 0u);
+	EXPECT_TRUE(set.HasPending());
+	EXPECT_FALSE(document->IsDirty()) << "the edits wait for the check-out";
+	EXPECT_EQ(access.Read("Count").GetText(), FStringView("3"));
+	{
+		const std::lock_guard lock(mutex);
+		bRelease = true;
+	}
+	released.notify_all();
+	ASSERT_TRUE(applyAll());
+	{
+		const std::lock_guard lock(mutex);
+		EXPECT_NE(checkOutThread, std::thread::id()) << "the provider was asked";
+		EXPECT_NE(checkOutThread, std::this_thread::get_id()) << "on a worker, never on the owner thread";
+	}
+	EXPECT_EQ(access.Read("Count").GetText(), FStringView("5"));
+	EXPECT_EQ(access.Read("Label").GetText(), FStringView("Інший"));
+	EXPECT_EQ(document->GetUndoStack().size(), 2u);
+	ASSERT_EQ(fixture.Tree.Vcs.GetWriteCalls().size(), 1u);
+	EXPECT_EQ(fixture.Tree.Vcs.GetWriteCalls()[0].Name, FString("CheckOut"));
+	ASSERT_TRUE(access.RequestEdit(Edit(reflect::EReflectedEditOp::Set, "Count", "6")));
+	EXPECT_EQ(set.ApplyPending(), 1u) << "checked out: the next edit applies at once";
+
+	// A refusal on the worker leaves the table read-only, naming the owner StatusOf gave there.
+	fixture.Tree.Vcs.Refuse("CheckOut", EVcsError::LockedByOther, "locked in another workspace");
+	fixture.Tree.Vcs.SetStatus(fixture.Tree.VcsPath(TablePath), SVcsStatus { EVcsState::LockedByOther, FString("Олеся") });
+	CDataDocument* table = set.Open(SAssetId { Guid(TableGuid), 0u }, TablePath);
+	ASSERT_NE(table, nullptr);
+	set.Enqueue(SAssetCommand { RowId("Axe"), Edit(reflect::EReflectedEditOp::Set, "Gold", "1") });
+	ASSERT_TRUE(applyAll());
+	EXPECT_TRUE(table->IsReadOnly());
+	EXPECT_NE(table->GetReadOnlyReason().View().Find("Олеся"), FStringView::NotFound) << table->GetReadOnlyReason().CStr();
+	EXPECT_TRUE(table->IsStatusError());
+	EXPECT_FALSE(table->IsDirty());
+	set.ShutDown();
 }

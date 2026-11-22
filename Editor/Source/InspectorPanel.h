@@ -64,6 +64,7 @@ void InspectPath (FStringView MountPath);
  * path's owner root (CAssetRepairs::GetWriterOf). Nothing writes in a read-only run (-Assets:ReadOnly=1 and every
  * scripted run but the smoke test's scratch copy) or a guest, which the reason says; while the lifecycle's own op runs
  * on a worker the writer is busy and a save waits for the next frame. A save's expected write goes to the file watcher.
+ * A document's first check-out runs on the engine's worker pool.
  */
 class CEditorDocumentHost final : public assets::IDataDocumentHost
 {
@@ -72,6 +73,7 @@ public:
 
 	[[nodiscard]] const assets::CMountTable* GetMounts () override;
 	[[nodiscard]] assets::SDocumentWriteAccess GetWriteAccess (FStringView MountPath) override;
+	[[nodiscard]] jobs::CWorkerPool* GetWorkerPool () override;
 	void BeforeWrite (const assets::SAssetOp& Op) override;
 	void AfterWrite (const assets::SAssetOp& Op) override;
 

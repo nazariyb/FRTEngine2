@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <vector>
@@ -27,7 +28,8 @@
  *   the document's status line (CDataDocument::GetStatus).
  * - The dirty list (GetDirtyDocuments): what K6's transient builds and the module barrier re-run (decision 25).
  *
- * Threads: the main thread. Documents live in unique_ptrs: a pointer to one stays valid until it is closed.
+ * Threads: the main thread; only a first check-out's VCS calls run on the host's pool (ApplyPending, ShutDown). Documents
+ * live in unique_ptrs: a pointer to one stays valid until it is closed.
  */
 namespace frt::assets
 {
@@ -79,9 +81,15 @@ public:
 	/**
 	 * Applies the queue in order: each edit through CDataDocument::Execute, each request through Undo, Redo, Save or Revert,
 	 * its outcome the document's status line. A save the writer cannot run yet (busy) stays queued for the next call, and
-	 * so does everything after it for that document. Returns how many were applied.
+	 * so does everything after it for that document. With a host pool (IDataDocumentHost::GetWorkerPool), a document's
+	 * first edit that applies starts its check-out on a worker (the VCS's calls spawn processes) and waits in the queue,
+	 * with everything after it for that document, until a later call finds the answer; an edit that does not apply asks
+	 * nothing. Returns how many were applied.
 	 */
 	uint32 ApplyPending ();
+	// Before the pool and the VCS providers go (CEditor::ShutDown): a check-out not started is dropped, a running one waited
+	// for (pumping the pool, PumpUntil). The destructor touches no pool.
+	void ShutDown ();
 
 private:
 	enum class ERequest : uint8 { Edit, Undo, Redo, Save, Revert };
@@ -100,10 +108,26 @@ private:
 		bool bFlagged = false;
 	};
 
+	// A first check-out on a worker: the worker writes Outcome and bRan; bFinished is set when its work is gone, run or
+	// dropped (a module barrier's drain), by the guard the work holds.
+	struct SCheckOutJob
+	{
+		CDataDocument::SCheckOutOutcome Outcome;
+		std::atomic<bool> bRan = false;
+		std::atomic<bool> bFinished = false;
+	};
+	enum class ECheckOutWait : uint8 { Ready, Hold, Refused };
+	// The check-out an edit of Document waits for: Ready (checked out now), Hold (asked, or the writer busy: keep the
+	// request), Refused (the edit does not apply, or the document is read-only now: OutError says why).
+	ECheckOutWait StepCheckOut (jobs::CWorkerPool& Pool, CDataDocument& Document, const SAssetCommand& Command, FString& OutError);
+
 	IDataDocumentHost* Host = nullptr;
 	std::map<SGuid, std::unique_ptr<CDataDocument>> Documents;
 	std::vector<SRequest> Pending;
 	std::map<SGuid, SReconciled> ReconciledHashes;
+	std::map<SGuid, std::shared_ptr<SCheckOutJob>> CheckOuts;   // by document
+	jobs::CWorkerPool* CheckOutPool = nullptr;                   // the pool CheckOutGroup belongs to
+	uint64 CheckOutGroup = 0u;
 };
 
 

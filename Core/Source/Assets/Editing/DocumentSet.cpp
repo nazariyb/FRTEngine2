@@ -1,7 +1,9 @@
 #include "Assets/Editing/DocumentSet.h"
 
+#include <algorithm>
 #include <utility>
 
+#include "Jobs/WorkerPool.h"
 #include "Reflect/TreeWalkers.h"
 
 
@@ -23,6 +25,80 @@ CDocumentSet::CDocumentSet (IDataDocumentHost* InHost) noexcept
 {}
 
 CDocumentSet::~CDocumentSet () = default;
+
+void CDocumentSet::ShutDown ()
+{
+	if (CheckOutPool != nullptr && !CheckOuts.empty())
+	{
+		// One not started yet is dropped (its guard says finished); one running is waited for.
+		(void)CheckOutPool->Cancel(CheckOutGroup);
+		(void)CheckOutPool->PumpUntil([this]
+		{
+			return std::all_of(CheckOuts.begin(), CheckOuts.end(), [] (const auto& Entry) { return Entry.second->bFinished.load(std::memory_order_acquire); });
+		});
+	}
+	CheckOuts.clear();
+}
+
+CDocumentSet::ECheckOutWait CDocumentSet::StepCheckOut (jobs::CWorkerPool& Pool, CDataDocument& Document, const SAssetCommand& Command,
+	FString& OutError)
+{
+	const SGuid guid = Document.GetId().Guid;
+	if (const auto found = CheckOuts.find(guid); found != CheckOuts.end())
+	{
+		const std::shared_ptr<SCheckOutJob> job = found->second;
+		if (!job->bFinished.load(std::memory_order_acquire))
+		{
+			return ECheckOutWait::Hold;
+		}
+		CheckOuts.erase(found);
+		if (job->bRan.load(std::memory_order_acquire))
+		{
+			return Document.FinishCheckOut(job->Outcome, &OutError) ? ECheckOutWait::Ready : ECheckOutWait::Refused;
+		}
+		// Dropped before it ran (a module barrier drained the pool): asked again below.
+	}
+	// An edit that does not apply asks the VCS nothing.
+	if (!Document.CanApply(Command, &OutError))
+	{
+		return ECheckOutWait::Refused;
+	}
+	CDataDocument::SCheckOutTask task;
+	switch (Document.PrepareCheckOut(task, &OutError))
+	{
+	case CDataDocument::ECheckOutStep::Done:
+		return ECheckOutWait::Ready;
+	case CDataDocument::ECheckOutStep::Busy:
+		return ECheckOutWait::Hold;
+	case CDataDocument::ECheckOutStep::Refused:
+		return ECheckOutWait::Refused;
+	case CDataDocument::ECheckOutStep::Run:
+		break;
+	}
+	if (CheckOutPool != &Pool)
+	{
+		CheckOutPool = &Pool;
+		CheckOutGroup = Pool.CreateCancelGroup();
+	}
+	// The work holds the job's state and the task (the provider outlives it: ShutDown waits before the providers go), never
+	// this set or the document, which may be closed meanwhile.
+	struct SFinishGuard
+	{
+		std::shared_ptr<SCheckOutJob> Job;
+		explicit SFinishGuard (std::shared_ptr<SCheckOutJob> InJob) : Job(std::move(InJob)) {}
+		SFinishGuard (SFinishGuard&& Other) noexcept = default;
+		SFinishGuard& operator= (SFinishGuard&&) = delete;
+		~SFinishGuard () { if (Job) { Job->bFinished.store(true, std::memory_order_release); } }
+	};
+	auto job = std::make_shared<SCheckOutJob>();
+	CheckOuts.emplace(guid, job);
+	(void)Pool.Submit(jobs::EWorkPriority::High, CheckOutGroup, [guard = SFinishGuard(job), task = std::move(task)] ()
+	{
+		guard.Job->Outcome = CDataDocument::RunCheckOut(task);
+		guard.Job->bRan.store(true, std::memory_order_release);
+	});
+	return ECheckOutWait::Hold;
+}
 
 CDataDocument* CDocumentSet::Open (const SAssetId& Id, FStringView MountPath, SDiagnostic* OutProblem)
 {
@@ -54,6 +130,8 @@ bool CDocumentSet::Close (const SAssetId& Id, bool bDiscard)
 		return false;
 	}
 	std::erase_if(Pending, [&] (const SRequest& Request) { return Request.Document.Guid == Id.Guid; });
+	CheckOuts.erase(Id.Guid);   // a check-out in flight finishes on its own state; its answer is dropped
+	ReconciledHashes.erase(Id.Guid);
 	Documents.erase(found);
 	return true;
 }
@@ -171,7 +249,7 @@ uint32 CDocumentSet::ApplyPending ()
 	std::vector<SRequest> requests;
 	requests.swap(Pending);
 	uint32 applied = 0u;
-	std::vector<SGuid> held;   // documents whose save waits for a busy writer: their later requests wait with it
+	std::vector<SGuid> held;   // documents whose save waits for a busy writer, or whose edit for its check-out: the rest waits too
 	for (SRequest& request : requests)
 	{
 		if (std::find(held.begin(), held.end(), request.Document.Guid) != held.end())
@@ -189,12 +267,30 @@ uint32 CDocumentSet::ApplyPending ()
 		switch (request.Kind)
 		{
 		case ERequest::Edit:
+		{
+			// The first check-out on the host's pool, never on this thread: the edit (and what follows it) waits for it.
+			jobs::CWorkerPool* pool = Host != nullptr ? Host->GetWorkerPool() : nullptr;
+			if (pool != nullptr && document->NeedsCheckOut())
+			{
+				const ECheckOutWait wait = StepCheckOut(*pool, *document, request.Command, error);
+				if (wait == ECheckOutWait::Hold)
+				{
+					held.push_back(request.Document.Guid);
+					Pending.push_back(std::move(request));
+					continue;
+				}
+				if (wait == ECheckOutWait::Refused)
+				{
+					break;
+				}
+			}
 			bOk = document->Execute(request.Command, &error);
 			if (bOk)
 			{
 				document->SetStatus(DescribeAssetCommand(request.Command), false);
 			}
 			break;
+		}
 		case ERequest::Undo:
 		{
 			const FString what = document->CanUndo() ? DescribeAssetCommand(document->GetUndoStack().back()) : FString();

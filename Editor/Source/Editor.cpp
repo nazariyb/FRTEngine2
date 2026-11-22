@@ -134,6 +134,8 @@ void CEditor::ShutDown ()
 	ProblemsPanel.ShutDown();
 	DataBrowser.ShutDown();
 	Inspector.ShutDown();
+	// A first check-out on the pool uses a VCS provider: waited for before the registry and the providers go.
+	Documents.ShutDown();
 	if (const size_t dirty = Documents.GetDirtyDocuments().size(); dirty != 0u)
 	{
 		std::printf("[editor] %u document(s) had unsaved edits; they were not saved\n", static_cast<unsigned>(dirty));

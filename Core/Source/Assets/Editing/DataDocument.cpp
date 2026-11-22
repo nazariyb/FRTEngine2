@@ -661,9 +661,30 @@ std::vector<HDataNode> CDataDocument::GetLayers (const SAssetId& Target) const
 
 bool CDataDocument::CheckOutForEdit (FString* OutError)
 {
+	SCheckOutTask task;
+	switch (PrepareCheckOut(task, OutError))
+	{
+	case ECheckOutStep::Done:
+		return true;
+	case ECheckOutStep::Busy:
+	case ECheckOutStep::Refused:
+		return false;
+	case ECheckOutStep::Run:
+		break;
+	}
+	return FinishCheckOut(RunCheckOut(task), OutError);
+}
+
+CDataDocument::ECheckOutStep CDataDocument::PrepareCheckOut (SCheckOutTask& OutTask, FString* OutError)
+{
 	if (bCheckedOut)
 	{
-		return true;
+		return ECheckOutStep::Done;
+	}
+	if (bReadOnly)
+	{
+		(void)Fail(OutError, FString::Format("read-only: {}", ReadOnlyReason));
+		return ECheckOutStep::Refused;
 	}
 	const SDocumentWriteAccess access = Host != nullptr ? Host->GetWriteAccess(MountPath) : SDocumentWriteAccess {};
 	const CMountTable* mounts = Host != nullptr ? Host->GetMounts() : nullptr;
@@ -671,39 +692,73 @@ bool CDataDocument::CheckOutForEdit (FString* OutError)
 	{
 		if (access.bBusy)
 		{
-			return Fail(OutError, "the asset writer is busy: try again");
+			(void)Fail(OutError, "the asset writer is busy: try again");
+			return ECheckOutStep::Busy;
 		}
 		MakeReadOnly(access.Reason.IsEmpty() ? FString("this process writes nothing there") : access.Reason);
-		return Fail(OutError, ReadOnlyReason);
+		(void)Fail(OutError, ReadOnlyReason);
+		return ECheckOutStep::Refused;
 	}
 	IVcsProvider* provider = access.Writer->FindProvider(MountPath);
 	const std::optional<std::filesystem::path> path = mounts != nullptr ? mounts->FromMountPath(MountPath) : std::nullopt;
 	if (provider == nullptr || !path.has_value())
 	{
 		MakeReadOnly(FString::Format("{} is in no mount this process writes", unicode::ToDisplayText(MountPath)));
-		return Fail(OutError, ReadOnlyReason);
+		(void)Fail(OutError, ReadOnlyReason);
+		return ECheckOutStep::Refused;
 	}
-	const FString file = FString::FromPath(*path);
-	const SVcsResult checkedOut = provider->CheckOut(std::span<const FString>(&file, 1u));
-	if (checkedOut.Error == EVcsError::None)
+	OutTask.Provider = provider;
+	OutTask.File = FString::FromPath(*path);
+	return ECheckOutStep::Run;
+}
+
+CDataDocument::SCheckOutOutcome CDataDocument::RunCheckOut (const SCheckOutTask& Task)
+{
+	SCheckOutOutcome outcome;
+	if (Task.Provider == nullptr)
+	{
+		outcome.Result = { EVcsError::Failed, "no version control provider" };
+		return outcome;
+	}
+	const std::span<const FString> file(&Task.File, 1u);
+	outcome.Result = Task.Provider->CheckOut(file);
+	if (outcome.Result.Error != EVcsError::None && outcome.Result.Error != EVcsError::Busy)
+	{
+		// Who holds it, as the provider says (Perforce: the user who has it open; a lock's owner).
+		std::vector<SVcsStatus> status;
+		if (Task.Provider->StatusOf(file, status).Error == EVcsError::None && !status.empty())
+		{
+			outcome.Owner = status.front().Owner;
+		}
+	}
+	return outcome;
+}
+
+bool CDataDocument::FinishCheckOut (const SCheckOutOutcome& Outcome, FString* OutError)
+{
+	if (bReadOnly)
+	{
+		return Fail(OutError, FString::Format("read-only: {}", ReadOnlyReason));
+	}
+	if (Outcome.Result.Error == EVcsError::None)
 	{
 		bCheckedOut = true;
 		return true;
 	}
-	if (checkedOut.Error == EVcsError::Busy)
+	if (Outcome.Result.Error == EVcsError::Busy)
 	{
-		return Fail(OutError, FString::Format("the version control is busy ({}): try again", checkedOut.Message));
+		return Fail(OutError, FString::Format("the version control is busy ({}): try again", Outcome.Result.Message));
 	}
-	// Who holds it, as the provider says (Perforce: the user who has it open; a lock's owner).
-	FString owner;
-	std::vector<SVcsStatus> status;
-	if (provider->StatusOf(std::span<const FString>(&file, 1u), status).Error == EVcsError::None && !status.empty())
-	{
-		owner = status.front().Owner;
-	}
-	MakeReadOnly(owner.IsEmpty() ? FString::Format("the version control refused to check it out: {}", checkedOut.Message)
-		: FString::Format("checked out by {}: {}", owner, checkedOut.Message));
+	MakeReadOnly(Outcome.Owner.IsEmpty() ? FString::Format("the version control refused to check it out: {}", Outcome.Result.Message)
+		: FString::Format("checked out by {}: {}", Outcome.Owner, Outcome.Result.Message));
 	return Fail(OutError, ReadOnlyReason);
+}
+
+bool CDataDocument::CanApply (const SAssetCommand& Command, FString* OutError)
+{
+	const bool bApplies = ChangeWorkingCopy(Command, OutError).has_value();
+	Tree.Reset(Finished);
+	return bApplies;
 }
 
 std::optional<SAssetCommand> CDataDocument::Apply (const SAssetCommand& Command, FString* OutError)

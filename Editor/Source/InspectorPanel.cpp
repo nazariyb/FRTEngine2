@@ -137,6 +137,11 @@ assets::SDocumentWriteAccess CEditorDocumentHost::GetWriteAccess (FStringView Mo
 	return { writer, {} };
 }
 
+jobs::CWorkerPool* CEditorDocumentHost::GetWorkerPool ()
+{
+	return &Engine.GetWorkerPool();
+}
+
 void CEditorDocumentHost::BeforeWrite (const assets::SAssetOp& Op)
 {
 	assets::CFileWatcherService* watcher = Engine.GetFileWatcher();

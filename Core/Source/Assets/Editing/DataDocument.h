@@ -34,6 +34,8 @@
  * - The first edit that applies checks the file out through the mount's VCS provider (the writer's FindProvider), after
  *   the change is made on the working copy and before it is kept (an edit that does not apply asks the VCS nothing): a
  *   refusal makes the document read-only, naming the owner the provider reports (StatusOf). Busy refuses that edit only.
+ *   The VCS's calls spawn processes, so the editor's CDocumentSet runs them on a worker (PrepareCheckOut, RunCheckOut,
+ *   FinishCheckOut) while the edit waits in its queue; Apply runs them at once only where no pool is given.
  * - Save writes EmitDocument's canonical bytes as one journalled op of the owner root's CAssetWriter ("save-document": the
  *   writer's check-out, WriteFileAtomic, the operation journal), with the bytes last read as the step's precondition, so a
  *   file changed meanwhile is never overwritten (the save fails stale: Revert takes the new version). The meta is never
@@ -55,8 +57,16 @@
  * object's own map or a nested own map; other `$`-keys are never touched, at any depth ([G5], [G7]: a nested `$version`
  * stays as written), and unknown keys stay where they are.
  *
- * Threads: the main thread (the editor applies commands at frame start). Not copyable.
+ * Threads: the main thread (the editor applies commands at frame start), except RunCheckOut (any thread). Save runs the
+ * writer's op on the main thread: the owner root's writer is CAssetRepairs', which runs its own ops on a worker one job at a
+ * time, and nothing lets another op join that queue yet, so the save waits while the lifecycle works (GetWriteAccess's
+ * bBusy) rather than share the writer with a job. Not copyable.
  */
+namespace frt::jobs
+{
+class CWorkerPool;
+}
+
 namespace frt::assets
 {
 class CAssetWriter;
@@ -82,6 +92,9 @@ public:
 	virtual ~IDataDocumentHost () = default;
 	[[nodiscard]] virtual const CMountTable* GetMounts () = 0;
 	[[nodiscard]] virtual SDocumentWriteAccess GetWriteAccess (FStringView MountPath) = 0;
+	// Where CDocumentSet runs a document's first check-out (the VCS calls spawn processes, which never run on the owner
+	// thread: VcsProvider.h). Null: at once, on the calling thread (a tool host, a test).
+	[[nodiscard]] virtual jobs::CWorkerPool* GetWorkerPool () { return nullptr; }
 	// Before Save runs its op (the editor registers the expected writes with the file watcher), and after it changed the disk.
 	virtual void BeforeWrite (const SAssetOp& /*Op*/) {}
 	virtual void AfterWrite (const SAssetOp& /*Op*/) {}
@@ -168,6 +181,39 @@ public:
 	[[nodiscard]] bool CanRedo () const noexcept { return !RedoStack.empty(); }
 	[[nodiscard]] std::span<const SAssetCommand> GetUndoStack () const noexcept { return UndoStack; }
 	[[nodiscard]] std::span<const SAssetCommand> GetRedoStack () const noexcept { return RedoStack; }
+	// Whether Command would apply now; changes nothing and asks the VCS nothing.
+	[[nodiscard]] bool CanApply (const SAssetCommand& Command, FString* OutError = nullptr);
+
+	/**
+	 * The first check-out in three steps, so CDocumentSet can run the VCS's part on a worker (the calls spawn processes,
+	 * VcsProvider.h) while the edit that needs it waits in its queue; Apply runs the three at once when it is not done.
+	 * PrepareCheckOut (main thread) says what to ask whom; RunCheckOut (any thread) asks it - CheckOut, and StatusOf for the
+	 * owner when that is refused - touching no document; FinishCheckOut (main thread) takes the answer as Apply would.
+	 */
+	struct SCheckOutTask
+	{
+		IVcsProvider* Provider = nullptr;   // the mount's provider (the writer's FindProvider); outlives the task
+		FString File;                       // absolute
+	};
+	struct SCheckOutOutcome
+	{
+		SVcsResult Result;
+		FString Owner;                      // who holds it, when refused and the provider says
+	};
+	enum class ECheckOutStep : uint8
+	{
+		Done,      // checked out already: nothing to ask
+		Run,       // ask what the task says
+		Busy,      // the writer is busy (the lifecycle's op): try again at the next frame
+		Refused,   // read-only (now, or already): OutError says why
+	};
+	// No check-out yet, and nothing that makes the document read-only.
+	[[nodiscard]] bool NeedsCheckOut () const noexcept { return !bReadOnly && !bCheckedOut; }
+	[[nodiscard]] ECheckOutStep PrepareCheckOut (SCheckOutTask& OutTask, FString* OutError);
+	[[nodiscard]] static SCheckOutOutcome RunCheckOut (const SCheckOutTask& Task);
+	// True when the file is checked out now; false with OutError when refused (read-only now, naming the owner) or when the
+	// VCS was busy (that edit only).
+	bool FinishCheckOut (const SCheckOutOutcome& Outcome, FString* OutError);
 
 	// The canonical bytes Save would write (EmitDocument of GetTree with the document's type).
 	[[nodiscard]] bool Emit (FString& Out, SDiagnostic* OutError = nullptr) const;
