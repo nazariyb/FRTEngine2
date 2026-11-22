@@ -24,6 +24,7 @@
 #include "Graphics/Render/Scene/GpuScene.h"
 #include "Log/Log.h"
 #include "Platform/Platform.h"
+#include "Platform/Timestamp.h"
 #include "Profiler/Profiler.h"
 #include "UI/ImGuiRenderer.h"
 
@@ -72,6 +73,9 @@ constexpr nvrhi::ResourceStates kViewOutputIdleState = nvrhi::ResourceStates::Pi
 // How long AttachAssets(nullptr) waits for the streamable manager to be idle before it detaches anyway (asset-manager
 // M6 decision 6: the exit's wait, which logs and goes on).
 constexpr double kAssetsDetachTimeoutSeconds = 10.0;
+// A wait that ends false within this of the timeout counts as the timeout: a timed wait may round its timeout down to
+// whole milliseconds or to the system timer's tick (15.6 ms) and return that much early.
+constexpr double kAssetsDetachTimeoutSlackSeconds = 0.016;
 
 // Reversed-Z infinite perspective (row-vector convention): NDC z = Near / viewZ.
 DirectX::XMMATRIX MakeReversedInfinitePerspective (float FovY, float Aspect, float Near)
@@ -315,17 +319,29 @@ void CRenderer::AttachAssets (assets::CStreamableManager* Manager)
 		// Nothing may still be reading into or ticking what the renderer is about to release. The outermost wait, outside
 		// any frame, so a full pump each round: a Wait-scope pump publishes nothing (design §8.11), and a slot it finalized
 		// would keep the manager from ever reporting idle.
+		const uint64 waitStart = platform::ReadTimestamp();
 		const bool bIdle = attached->PumpUntil([attached] { return attached->IsIdle(); }, kAssetsDetachTimeoutSeconds,
 			assets::EPumpScope::Frame);
 		if (!bIdle)
 		{
-			log::Warning(log::Assets, "exit: not idle after {} s", kAssetsDetachTimeoutSeconds);
-			FString loaded;
-			attached->DumpLoaded(loaded);
-			loaded.TrimEndInline();
-			if (!loaded.IsEmpty())
+			// PumpUntil ends false for two reasons (decision 53): the timeout, which is decision 6's line, or a predicate
+			// nothing can change any more, which it returns at once and has already logged as "wait cannot progress" with
+			// DumpLoaded. Only a wait that lasted the timeout may say it did.
+			const double waitedSeconds = platform::TimestampToSeconds(platform::ReadTimestamp() - waitStart);
+			if (waitedSeconds + kAssetsDetachTimeoutSlackSeconds >= kAssetsDetachTimeoutSeconds)
 			{
-				log::Warning(log::Assets, "{}", loaded);
+				log::Warning(log::Assets, "exit: not idle after {} s", kAssetsDetachTimeoutSeconds);
+				FString loaded;
+				attached->DumpLoaded(loaded);
+				loaded.TrimEndInline();
+				if (!loaded.IsEmpty())
+				{
+					log::Warning(log::Assets, "{}", loaded);
+				}
+			}
+			else
+			{
+				log::Warning(log::Assets, "exit: not idle, the wait cannot progress ({:.3f} s)", waitedSeconds);
 			}
 		}
 		Scene->SetResidencyTick(nullptr);

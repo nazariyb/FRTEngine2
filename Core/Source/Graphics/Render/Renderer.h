@@ -93,7 +93,8 @@ public:
 	// CStreamableManager::CEngineAccess::AttachGpuDevice; "[assets] gpu device: attached" when it is not null), and the
 	// GPU scene's Update ticks the manager's GPU residency pools (CEngineAccess::TickGpu; none before M8).
 	// Null: first the manager's PumpUntil(IsIdle) for up to 10 s - a timeout logs "[assets] exit: not idle after 10 s"
-	// and what DumpLoaded lists, and goes on - then the scene's tick stops and the I/O backend gets a null device.
+	// and what DumpLoaded lists, a wait that cannot progress (PumpUntil logs that itself) "[assets] exit: not idle, the
+	// wait cannot progress", and either goes on - then the scene's tick stops and the I/O backend gets a null device.
 	// Attaching another manager detaches the first; the attached one again, or null with none attached, does nothing.
 	// The manager outlives its attachment: the destructor detaches one still attached. Headless builds have no renderer.
 	void AttachAssets (assets::CStreamableManager* Manager);
