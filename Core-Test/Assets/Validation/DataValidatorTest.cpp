@@ -341,16 +341,39 @@ TEST(DataValidatorTest, ReleasingAnImageForgetsItsValidatorsAloneAndAnEmptyImage
 		CTestValidator A1 { "Test.A1", "DocTest.Weapon" };
 		CTestValidator A2 { "Test.A2", "DocTest.Weapon" };
 	};
-	const auto a = std::make_unique<SImageA>();
+	auto a = std::make_unique<SImageA>();
+	auto c = std::make_unique<CTestValidator>(FStringLiteral("Test.C"), FStringLiteral("DocTest.Weapon"));
 	const platform::SModuleImage imageA { a.get(), a.get() + 1 };
+	const uint32 before = GetDataValidatorCount();
+	/**
+	 * Image A's release however the test returns (a failed ASSERT included), before its validators are freed. When the
+	 * registry still holds more than it did before, image A's objects are leaked instead: a broken release fails this test
+	 * alone, and a later test meets a stale validator, never a freed one.
+	 */
+	struct SReleaseOnExit
+	{
+		const platform::SModuleImage& Image;
+		uint32 Before;
+		std::unique_ptr<SImageA>& A;
+		std::unique_ptr<CTestValidator>& C;
+		~SReleaseOnExit ()
+		{
+			ReleaseDataValidators(Image);
+			if (GetDataValidatorCount() != Before)
+			{
+				ADD_FAILURE() << "image A's release kept a validator: its objects are leaked so that no later test calls a freed one";
+				(void)A.release();
+				(void)C.release();
+			}
+		}
+	} const releaseA { imageA, before, a, c };
+	// Image B's, released first (declared after image A's guard).
 	const CTestValidator b("Test.B", "DocTest.Weapon");
-	const CTestValidator c("Test.C", "DocTest.Weapon");
 	const CTestValidator again("Test.A1", "DocTest.Weapon");
 	CScopedValidators scopeB;
-	const uint32 before = GetDataValidatorCount();
 	ASSERT_TRUE(RegisterDataValidator(a->A1, &imageA));
 	ASSERT_TRUE(RegisterDataValidator(b, &scopeB.Image));
-	ASSERT_TRUE(RegisterDataValidator(c, &imageA));
+	ASSERT_TRUE(RegisterDataValidator(*c, &imageA));
 	ASSERT_TRUE(RegisterDataValidator(a->A2, &imageA));
 	ASSERT_EQ(GetDataValidatorCount(), before + 4u);
 
@@ -367,7 +390,7 @@ TEST(DataValidatorTest, ReleasingAnImageForgetsItsValidatorsAloneAndAnEmptyImage
 	ASSERT_TRUE(registry.bSettled);
 	(void)RunAll(registry.View());
 	EXPECT_EQ(b.Runs, 1u);
-	EXPECT_EQ(a->A1.Runs + a->A2.Runs + c.Runs, 0u);
+	EXPECT_EQ(a->A1.Runs + a->A2.Runs + c->Runs, 0u);
 	EXPECT_TRUE(RegisterDataValidator(again, &scopeB.Image)) << "the released validator's name is free";
 	EXPECT_EQ(GetDataValidatorCount(), before + 2u);
 }
