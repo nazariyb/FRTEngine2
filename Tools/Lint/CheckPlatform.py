@@ -14,7 +14,8 @@ A second scan, over every source CheckStrings reads (the engine, the editor, the
 Core-Test and the templates' game sources), keeps native D3D12 and DXGI, d3dcommon's D3D_*, nvrhi's
 D3D12-only interfaces and the includes of their headers, of the shader compiler's RHI/RHICommon.h shim
 and of the backend's RHI/D3D12/ in the files the renderer allows them: the D3D12 backend, the shader
-compiler with its shim and the hosts' Engine/HostEntry.h. An include is matched by the header's own name
+compiler with its shim, the hosts' Engine/HostEntry.h and the platform I/O layer's DirectStorage backend (whose header
+includes d3d12.h, and which M8 gives the renderer's device). An include is matched by the header's own name
 through any directory, separator or case the compiler takes: a quoted include is found beside its file
 first, and nvrhi's compat/ directory gives every user of Core <directx/d3d12.h>. Two lines elsewhere name
 D3D12 by design, CorePch.h's two Agility SDK includes, each allowed by a pattern that must match exactly
@@ -114,9 +115,13 @@ GATES = [
 # brief 2.1 rule 2, over every source CheckStrings reads (Tools/NvrhiSpike, the D3D12 conformance program, is none).
 RENDERER_ROOTS = ['Core/Source', 'Editor/Source', 'Launcher/Source', 'AssetTool/Source', 'Core-Test',
                   'Templates/*/Source']
+# An entry that is a whole file name (it ends in one of EXTENSIONS) allows that file alone; a directory ('/' at the end)
+# or a file stem ('.' at the end) allows every file it starts.
 RENDERER_ALLOWED = ('Core/Source/Graphics/Render/RHI/D3D12/', 'Core/Source/Graphics/Render/RHI/ShaderCompiler.',
                     'Core/Source/Graphics/Render/RHI/ShaderCache.', 'Core/Source/Graphics/Render/RHI/RHICommon.h',
-                    'Core/Source/Engine/HostEntry.h')
+                    'Core/Source/Engine/HostEntry.h',
+                    # M6 decision 11: the one D3D12- and DirectStorage-aware file of the platform I/O layer (no header).
+                    'Core/Source/Platform/Windows/DirectStorageIoBackend.cpp')
 RENDERER_GATES = [
     # The headers by their own names, nvrhi's compat <directx/d3d12.h> among them.
     ('d3d12-header', r'#\s*include\s*[<"](directx[/\\])?(d3d12\w*|d3dx12\w*|d3dcommon|d3dcompiler|dxgi\w*'
@@ -140,9 +145,9 @@ RENDERER_LINE_ALLOWANCES = [
 ]
 
 # M6 decision 11: DirectStorage only in the platform I/O layer's DirectStorage backend, over every source under
-# RENDERER_ROOTS, the RENDERER_ALLOWED ones included. Its allowed files are exact paths, each one that must exist;
-# empty until D6b adds Core/Source/Platform/Windows/DirectStorageIoBackend.cpp with the file.
-DSTORAGE_ALLOWED = ()
+# RENDERER_ROOTS, the RENDERER_ALLOWED ones included. Its allowed files are exact paths, each one that must exist: the
+# backend's .cpp alone (it has no header; HostIoBackendWindows.cpp declares its factory, so no SDK type leaves it).
+DSTORAGE_ALLOWED = ('Core/Source/Platform/Windows/DirectStorageIoBackend.cpp',)
 DSTORAGE_GATES = [
     # The headers through any directory, separator or case (dstorage.h, dstorageerr.h); the names in code: the
     # interfaces, the structs, enums and macros, and the functions (DStorageGetFactory, DStorageSetConfiguration).
@@ -169,6 +174,12 @@ def is_under_renderer_roots(relative):
     return relative.endswith(EXTENSIONS) and any(re.match(glob_regex(root) + '/', relative) for root in RENDERER_ROOTS)
 
 
+def is_renderer_allowed(relative):
+    """Whether RENDERER_ALLOWED gives the repository-relative path the native API: a whole file name exactly, a
+    directory or file stem as a prefix."""
+    return any(relative == entry if entry.endswith(EXTENSIONS) else relative.startswith(entry) for entry in RENDERER_ALLOWED)
+
+
 def gate_groups(relative):
     """The gate lists that apply to the repository-relative path: GATES for the asset system, RENDERER_GATES
     outside the files RENDERER_ALLOWED gives the native API, DSTORAGE_GATES outside DSTORAGE_ALLOWED."""
@@ -176,7 +187,7 @@ def gate_groups(relative):
     if is_scanned(relative):
         groups.append(GATES)
     if is_under_renderer_roots(relative):
-        if not relative.startswith(RENDERER_ALLOWED):
+        if not is_renderer_allowed(relative):
             groups.append(RENDERER_GATES)
         if relative not in DSTORAGE_ALLOWED:
             groups.append(DSTORAGE_GATES)
