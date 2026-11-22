@@ -3,8 +3,10 @@
 // every configuration (Release mounts it at start-up). Invariants:
 // - a registry written from a description mounts and answers every ICatalog query as described: ids in ascending order
 //   (record index = slot index), types remapped by name onto this process's TypeIds, hard dependencies in their order,
-//   paths and primary names under the portable fold (FormerPaths too), aliases, a row through its key's derived id,
-//   debug names; CLooseChunkSource resolves each chunk in one lookup to its file range, the asset's file named by its
+//   paths and primary names under the portable fold (FormerPaths too), aliases, debug names; a table's row by its key
+//   (byte for byte) through its derived id and the row-key aliases AppendRowKeyAliases gives a pinned or renamed row,
+//   and "path#key" through the table's path, as dev's FindTableRow and FindByPath answer them; no row of a record that
+//   is no table; CLooseChunkSource resolves each chunk in one lookup to its file range, the asset's file named by its
 //   Header's index; the same description writes the same bytes in any record order, and CookId is the BLAKE3-160 of
 //   CHUNKS;
 // - the mount refuses a damaged header, a bad section checksum, a wrong target, a CookId CHUNKS does not hash to, an
@@ -270,8 +272,8 @@ TEST(CookedRegistryTest, AWrittenRegistryMountsAndAnswersEveryCatalogQueryAsDesc
 	EXPECT_FALSE(registry.Find(alias).has_value());
 	EXPECT_FALSE(registry.ResolveAlias(SAssetId64 { 12345u }).IsValid());
 	EXPECT_EQ(registry.GetAliasCount(), (Count + 6u) / 7u);
-	// A row resolves through its key's derived id (no ROWTABLES in M6).
-	EXPECT_EQ(registry.ResolveRow(IdOf(3u), "Rifle"), MakeAssetId64(SAssetId { MakeTestGuid(3u), MakeSubId("row:Rifle") }));
+	// Only a table has rows (ARowResolves... covers tables).
+	EXPECT_FALSE(registry.ResolveRow(IdOf(3u), "Rifle").has_value());
 	EXPECT_FALSE(registry.ResolveRow(SAssetId64 { 12345u }, "Rifle").has_value());
 
 	// The chunk table, through the loose chunk source: one lookup, the file named by its Header's index.
@@ -313,6 +315,55 @@ TEST(CookedRegistryTest, AWrittenRegistryMountsAndAnswersEveryCatalogQueryAsDesc
 	again.DumpText(dumpB);
 	EXPECT_EQ(dumpA, dumpB);
 	EXPECT_TRUE(dumpA.Contains(PathOf(Count - 1u)));
+}
+
+TEST(CookedRegistryTest, ARowResolvesByItsKeyAPinnedRowThroughItsKeyAliasAndAKeyPathThroughItsTable)
+{
+	// A table beside three Raw records: Підлога derived, Стіна renamed from Колона (it keeps Колона's id), Двері pinned to
+	// Вікно's derived id while Вікно itself is pinned elsewhere, and an imported sub-asset's label.
+	const SGuid tableGuid = MakeTestGuid(100u);
+	const uint64 wallOld = MakeSubId("row:Колона");
+	const std::vector<std::pair<FString, uint64>> rows = { { "Підлога", MakeSubId("row:Підлога") }, { "Стіна", wallOld },
+		{ "Вікно", 0x0123456789ABCDEFull }, { "Двері", MakeSubId("row:Вікно") }, { "mip:0", MakeSubId("mip:0") } };
+	std::vector<std::pair<SAssetId64, SAssetId64>> aliases;
+	AppendRowKeyAliases(tableGuid, rows, aliases);
+	const auto rowId = [&] (uint64 SubId) { return MakeAssetId64(SAssetId { tableGuid, SubId }); };
+	const std::vector<std::pair<SAssetId64, SAssetId64>> expected = {
+		{ rowId(MakeSubId("row:Стіна")), rowId(wallOld) },
+		{ rowId(MakeSubId("row:Двері")), rowId(MakeSubId("row:Вікно")) } };
+	EXPECT_EQ(aliases, expected) << "a derived row, a ':' label and a key whose derived id is another row's id get none";
+
+	SCookedRegistryDesc desc = MakeSyntheticRegistry(3u);
+	desc.Types.push_back(*DescribeCookedAssetType(EAssetTypeIndex::DataTable));
+	SCookedRecordDesc& table = desc.Records.emplace_back();
+	table.Id = SAssetId { tableGuid, 0u };
+	table.AssetType = FString(CAssetTypeRegistry::Get().Get(EAssetTypeIndex::DataTable).Name);
+	table.Paths = { "/Project/Дані/Таблиця.frt" };
+	const SAssetId64 tableId = MakeAssetId64(table.Id);
+	desc.Aliases.insert(desc.Aliases.end(), aliases.begin(), aliases.end());
+	CCookedRegistry registry;
+	SCookedMountOptions options;
+	options.Target = GetCurrentTarget();
+	SDiagnostic error;
+	ASSERT_TRUE(registry.MountBytes(Write(desc), options, "test.bin", &error)) << error.Message.CStr();
+
+	EXPECT_EQ(registry.ResolveRow(tableId, "Підлога"), rowId(MakeSubId("row:Підлога")));
+	EXPECT_EQ(registry.ResolveRow(tableId, "Стіна"), rowId(wallOld)) << "a renamed or pinned row by its key, as FindTableRow finds it";
+	EXPECT_EQ(registry.ResolveRow(tableId, "Двері"), rowId(MakeSubId("row:Вікно")));
+	EXPECT_NE(registry.ResolveRow(tableId, "підлога"), rowId(MakeSubId("row:Підлога"))) << "row keys are case-sensitive";
+	EXPECT_FALSE(registry.ResolveRow(tableId, "mip:0").has_value()) << "a ':' label is no row key";
+	EXPECT_FALSE(registry.ResolveRow(tableId, "").has_value());
+	EXPECT_FALSE(registry.ResolveRow(IdOf(1u), "Підлога").has_value()) << "a Raw record has no rows";
+
+	// "path#key": the file part under the fold, the key through ResolveRow; nothing for a sub-asset label, a file that is no
+	// table, or a file no record has.
+	EXPECT_EQ(registry.ResolvePath("/Project/Дані/Таблиця.frt"), tableId);
+	EXPECT_EQ(registry.ResolvePath("/project/ДАНІ/таблиця.FRT#Стіна"), rowId(wallOld));
+	EXPECT_EQ(registry.ResolvePath("/Project/Дані/Таблиця.frt#Підлога"), rowId(MakeSubId("row:Підлога")));
+	EXPECT_FALSE(registry.ResolvePath("/Project/Дані/Таблиця.frt#mip:0").has_value());
+	EXPECT_FALSE(registry.ResolvePath("/Project/Дані/Таблиця.frt#").has_value());
+	EXPECT_FALSE(registry.ResolvePath(FString::Format("{}#Підлога", PathOf(1u)).View()).has_value());
+	EXPECT_FALSE(registry.ResolvePath("/Project/Дані/Немає.frt#Підлога").has_value());
 }
 
 TEST(CookedRegistryTest, TheMountRefusesABadChecksumAWrongTargetACookIdMismatchAnUnknownTypeAndAChangedSchemaHash)

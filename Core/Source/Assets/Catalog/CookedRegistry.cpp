@@ -211,6 +211,32 @@ struct CCookedRegistry::SImpl
 		return AliasValues[static_cast<size_t>(it - AliasKeys.begin())];
 	}
 
+	[[nodiscard]] std::optional<uint64> FindPath (FStringView MountPath) const noexcept
+	{
+		const uint64 key = HashCookedText(MountPath);
+		const auto it = std::lower_bound(Paths.begin(), Paths.end(), std::pair<uint64, uint64>(key, 0u));
+		if (it == Paths.end() || it->first != key)
+		{
+			return std::nullopt;
+		}
+		return it->second;
+	}
+
+	// Whether the record is a table (its asset type frt.DataTable, remapped or by name): only a table has rows.
+	[[nodiscard]] bool IsTable (uint32 Record) const noexcept
+	{
+		const SCookedType* const type = GetTypeEntry(AssetType[Record]);
+		if (type == nullptr)
+		{
+			return false;
+		}
+		if (type->AssetType != EAssetTypeIndex::Invalid)
+		{
+			return type->AssetType == EAssetTypeIndex::DataTable;
+		}
+		return type->Name == CAssetTypeRegistry::Get().Get(EAssetTypeIndex::DataTable).Name;
+	}
+
 	[[nodiscard]] FStringView GetString (uint32 Offset) const noexcept
 	{
 		return Offset == NoString ? FStringView() : ReadPoolString(StringsPool, Offset).value_or(FStringView());
@@ -817,13 +843,27 @@ void CCookedRegistry::ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (S
 
 std::optional<SAssetId64> CCookedRegistry::ResolvePath (FStringView MountPath) const
 {
-	const uint64 key = HashCookedText(MountPath);
-	const auto it = std::lower_bound(Impl->Paths.begin(), Impl->Paths.end(), std::pair<uint64, uint64>(key, 0u));
-	if (it == Impl->Paths.end() || it->first != key)
+	if (const std::optional<uint64> id = Impl->FindPath(MountPath))
 	{
-		return std::nullopt;
+		return SAssetId64 { *id };
 	}
-	return SAssetId64 { it->second };
+	// A sub-entry path, split as dev's FindByPath splits it: before each '#' from the last to the first (one at offset 0
+	// names no file), the first file part PATHS holds deciding. Its label is a row key of that table (ResolveRow); a label
+	// holding ':' names an imported sub-asset, which M6 does not cook.
+	for (uint32 split = MountPath.Len(); split > 1u; --split)
+	{
+		if (MountPath[split - 1u] != '#')
+		{
+			continue;
+		}
+		const std::optional<uint64> file = Impl->FindPath(MountPath.Left(split - 1u));
+		if (!file)
+		{
+			continue;
+		}
+		return ResolveRow(SAssetId64 { *file }, MountPath.RightChop(split));
+	}
+	return std::nullopt;
 }
 
 std::optional<SAssetId64> CCookedRegistry::ResolvePrimary (FStringView Alias, FStringView Name) const
@@ -845,7 +885,7 @@ std::optional<SAssetId64> CCookedRegistry::ResolvePrimary (FStringView Alias, FS
 std::optional<SAssetId64> CCookedRegistry::ResolveRow (SAssetId64 Table, FStringView RowKey) const
 {
 	const std::optional<uint32> record = Impl->FindRecord(ResolveAlias(Table).Value);
-	if (!record || RowKey.IsEmpty())
+	if (!record || RowKey.IsEmpty() || RowKey.Contains(':') || !Impl->IsTable(*record))
 	{
 		return std::nullopt;
 	}

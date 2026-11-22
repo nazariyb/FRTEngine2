@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -101,6 +102,18 @@ struct SCookedRegistryDesc
 	// PATHS' hash (null: cooked_registry::HashCookedText): a test seam that makes two paths collide (COOK002).
 	uint64 (*HashPath) (FStringView MountPath) = nullptr;
 };
+
+/**
+ * The ALIASES a table needs so that CCookedRegistry::ResolveRow finds each of its rows by key as dev's FindTableRow does,
+ * with no ROWTABLES (M10): for each row (key, SubId) of the table Table whose SubId is not the id its key derives
+ * (MakeSubId("row:" + key): a `$id` pin, a row renamed through the meta's SubAssets.Renamed), the derived id -> the row's
+ * id, appended to Out in Rows' order. Left out: an empty key or one holding ':' (no row's), and a derived id that is
+ * another row's SubId (that row keeps its own id; the key then resolves to it in a package, where dev finds the pinned
+ * row - a pin onto another row's key, which nothing else needs). The cooker adds them after the live aliases, each where
+ * no live alias has that id.
+ */
+FRT_CORE_API void AppendRowKeyAliases (const SGuid& Table, std::span<const std::pair<FString, uint64>> Rows,
+	std::vector<std::pair<SAssetId64, SAssetId64>>& Out);
 
 /**
  * Writes Desc as a cooked registry into Out (replaced); OutCookId: the CookId it wrote (the BLAKE3-160 of CHUNKS). False,

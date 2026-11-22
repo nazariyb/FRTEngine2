@@ -119,6 +119,27 @@ struct STypeKey
 }
 
 
+void AppendRowKeyAliases (const SGuid& Table, std::span<const std::pair<FString, uint64>> Rows, std::vector<std::pair<SAssetId64, SAssetId64>>& Out)
+{
+	std::unordered_set<uint64> subIds;
+	for (const auto& [key, subId] : Rows)
+	{
+		subIds.insert(subId);
+	}
+	for (const auto& [key, subId] : Rows)
+	{
+		if (key.IsEmpty() || key.Contains(':'))
+		{
+			continue;
+		}
+		const uint64 derived = MakeSubId(FString::Format("row:{}", key));
+		if (derived != subId && !subIds.contains(derived))
+		{
+			Out.emplace_back(MakeAssetId64(SAssetId { Table, derived }), MakeAssetId64(SAssetId { Table, subId }));
+		}
+	}
+}
+
 bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& Out, hash::SContentHash* OutCookId, FString* OutError)
 {
 	const auto fail = [OutError] (FString Why)

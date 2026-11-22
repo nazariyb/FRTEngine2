@@ -738,7 +738,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 			}
 		}
 		// Aliases: the registry's live redirects (consolidated GUIDs, renamed sub-assets and rows, pinned rows) and, where a
-		// mount's Safety.IdLedger is on, its ledger's entries, each kept when the asset it names is cooked.
+		// mount's Safety.IdLedger is on, its ledger's entries, each kept when the asset it names is cooked; then the tables'
+		// row-key aliases.
 		std::vector<MountId> mounts;
 		std::vector<std::filesystem::path> ledgerRoots;
 		for (const SMount& mount : Desc.Registry->GetMounts().GetMounts())
@@ -787,6 +788,33 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				problems.Add(MakeProblem(Cook002, assets[byId.at(canonicalAsset)].Data.MountPath, FString::Format("the alias {} resolves to {:016x} "
 					"and {:016x}", FormatLedgerId(entry.Retired), it->second, canonical)));
+			}
+		}
+		// Each table's row-key aliases, so ResolveRow finds a pinned or renamed row by its key as dev's FindTableRow does
+		// (no ROWTABLES until M10); a live alias of the same id is kept.
+		for (const SCookAsset& asset : assets)
+		{
+			if (asset.Data.AssetType != EAssetTypeIndex::DataTable)
+			{
+				continue;
+			}
+			std::vector<std::pair<FString, uint64>> rows;
+			view.ForEachSubEntry(asset.Record, [&] (SRecordId Sub)
+			{
+				SAssetData row;
+				if (view.GetRecord(Sub, row))
+				{
+					rows.emplace_back(row.Name, row.Id.SubId);
+				}
+			});
+			std::vector<std::pair<SAssetId64, SAssetId64>> rowAliases;
+			AppendRowKeyAliases(asset.Data.Id.Guid, rows, rowAliases);
+			for (const auto& [alias, canonical] : rowAliases)
+			{
+				if (!byId.contains(alias.Value))
+				{
+					aliases.emplace(alias.Value, canonical.Value);
+				}
 			}
 		}
 		for (const auto& [alias, canonical] : aliases)

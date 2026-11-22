@@ -51,11 +51,12 @@
  *              of the target table). The preload closure's edges (§8.5 step 1), in a stable order, each target once.
  *   Closure    Count 0 until M10 (no format change then).
  *   Aliases    Count K: u64 Alias[K] strictly ascending, then u64 Canonical[K]: live aliases (and the id ledger's entries
- *              when Safety.IdLedger is on).
+ *              when Safety.IdLedger is on), then the row-key aliases of each table (the id a row's key derives -> the row's
+ *              id, for a pinned or renamed row; AppendRowKeyAliases), each where no live alias has that id already.
  *   Paths      Count P: { u64 Hash; u64 Id } ascending, Hash = HashCookedText(mount path): the paths that resolve to each
  *              record as dev's FindByPath resolves them - its own (unless a case-only twin makes it ambiguous) and the
  *              FormerPaths dev gives it (no live file at that path, and the first in file order of the records listing
- *              it).
+ *              it). A "path#label" resolves through its file's path and ResolveRow (a row key; M6 cooks no sub-asset).
  *   Primary    Count Q: { u64 AliasHash; u64 NameHash; u64 Id; u32 Alias; u32 Name } ascending by (AliasHash,
  *              NameHash), Alias and Name STRINGS offsets: `Alias:Name` resolves as in dev (decision 4).
  *   Bundles    Count 0 until M10.
@@ -222,8 +223,11 @@ public:
 	void ForEachHardDependency (SAssetId64 Id, TFunctionRef<void (SAssetId64 Target, bool bRow)> Visit) const override;
 	[[nodiscard]] std::optional<SAssetId64> ResolvePath (FStringView MountPath) const override;
 	[[nodiscard]] std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const override;
-	// M6 holds no ROWTABLES (M10): the row's id is the one its key derives (MakeSubId("row:" + key)), through ALIASES (a
-	// pinned row's alias); nullopt when Table is not a record here.
+	// The id RowKey derives (MakeSubId("row:" + key)) through ALIASES, where the cook maps the key of every row whose id is
+	// not that (a `$id` pin, a renamed row) to the row's id, so a key resolves as dev's FindTableRow resolves it. nullopt
+	// when Table is no table record here, or the key is empty or holds ':'. M6 holds no ROWTABLES (M10), so a key the
+	// table lacks still answers the id it derives, where dev answers nullopt: the miss shows when the loaded table is asked
+	// for the row (TRowRef::Get is null). Dev parity holds for every key the table has.
 	[[nodiscard]] std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const override;
 	// The record's debug name (NAMES), or "<16 hex digits>" without one.
 	void GetDebugName (SAssetId64 Id, FString& Out) const override;
