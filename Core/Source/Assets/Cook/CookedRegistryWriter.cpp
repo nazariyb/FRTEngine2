@@ -386,6 +386,12 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 				const uint64 key = hashPath(path.View());
 				if (const auto [it, bAdded] = byHash.emplace(key, std::pair(ids[i], path)); !bAdded && it->second.first != ids[i])
 				{
+					// One text (under the fold) for two records is the caller's to settle (the cooker keeps the one dev
+					// resolves it to); only two different texts with one hash are a collision.
+					if (FString(it->second.second).FoldCase() == FString(path).FoldCase())
+					{
+						return fail(FString::Format("the path {} is given to two records, {:016x} and {:016x}", path, it->second.first, ids[i]));
+					}
 					return fail(FString::Format("COOK002: the paths {} and {} have one hash {:016x}", it->second.second, path, key));
 				}
 				paths.emplace_back(key, ids[i]);

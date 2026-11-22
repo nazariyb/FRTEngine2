@@ -52,8 +52,10 @@
  *   Closure    Count 0 until M10 (no format change then).
  *   Aliases    Count K: u64 Alias[K] strictly ascending, then u64 Canonical[K]: live aliases (and the id ledger's entries
  *              when Safety.IdLedger is on).
- *   Paths      Count P: { u64 Hash; u64 Id } ascending, Hash = HashCookedText(mount path, "#label" for a sub-entry):
- *              each record's path and its FormerPaths (Cook.PathLookup).
+ *   Paths      Count P: { u64 Hash; u64 Id } ascending, Hash = HashCookedText(mount path): the paths that resolve to each
+ *              record as dev's FindByPath resolves them - its own (unless a case-only twin makes it ambiguous) and the
+ *              FormerPaths dev gives it (no live file at that path, and the first in file order of the records listing
+ *              it).
  *   Primary    Count Q: { u64 AliasHash; u64 NameHash; u64 Id; u32 Alias; u32 Name } ascending by (AliasHash,
  *              NameHash), Alias and Name STRINGS offsets: `Alias:Name` resolves as in dev (decision 4).
  *   Bundles    Count 0 until M10.

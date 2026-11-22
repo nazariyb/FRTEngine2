@@ -14,7 +14,10 @@
 // - a reference to a texture (a kind M6 copies raw) is satisfied and listed `raw`; one to a `Cook: Never` asset is COOK001
 //   naming the field, the target, the rule and the instigator; a failed cook moves nothing into place;
 // - two paths whose hashes collide (a test seam over PATHS' hash) are COOK002, and that failed cook leaves the last good
-//   cook where it was.
+//   cook where it was;
+// - a path resolves in the cook as dev's FindByPath resolves it: a file at another file's former path takes it over, of two
+//   files listing one former path the first in path order wins, and a cooked file's former path that is a live
+//   non-cooked file's path resolves to nothing - none of it COOK002.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -44,6 +47,8 @@
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Io/LooseChunkSource.h"
+#include "Assets/Meta/MetaFile.h"
+#include "Assets/Meta/MetaTypes.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/BuilderRegistry.h"
 #include "Assets/Pipeline/ImporterTable.h"
@@ -278,6 +283,18 @@ protected:
 	}
 
 	void WriteContent (FStringView Relative, FStringView Text) const { WriteContent(Relative, Text.AsBytes()); }
+
+	// Relative's meta, with that GUID and those FormerPaths (what a move writes into it).
+	void WriteMeta (FStringView Relative, FStringView Guid, std::vector<FString> FormerPaths = {}) const
+	{
+		SAssetMeta meta;
+		meta.Guid = SGuid::Parse(Guid).value_or(SGuid {});
+		ASSERT_TRUE(meta.Guid.IsValid()) << FString(Guid).CStr();
+		meta.FormerPaths = std::move(FormerPaths);
+		FString text;
+		ASSERT_TRUE(EmitMeta(meta, text));
+		WriteContent(FString::Format("{}.meta", Relative).View(), text.View());
+	}
 
 	CAssetRegistry& StartRegistry ()
 	{
@@ -635,4 +652,47 @@ TEST_F(CookTest, TwoPathsWithOneHashAreCook002AndTheFailedCookLeavesTheLastGoodO
 	EXPECT_TRUE(collided.Problems[0].Message.Contains("have one hash")) << collided.Problems[0].Message.CStr();
 	EXPECT_TRUE(SameFiles(kept, output)) << "the last good cook stays in place";
 	EXPECT_FALSE(std::filesystem::exists(FString::FromPath(output).Append(".tmp").ToPath()));
+}
+
+TEST_F(CookTest, APathResolvesInTheCookAsInDevWhenAFileTakesOverAnotherFilesFormerPath)
+{
+	// Брила.bin was moved from Камінь.bin (its meta keeps the old path) and a new file sits at the old path now; А.bin and
+	// Б.bin both list Старий.bin; Плитка.bin lists a texture's current path. None of it is a collision: each path goes to the
+	// record dev's FindByPath answers it with, or nowhere when that record is not cooked.
+	WriteContent("Bin/Брила.bin", NoiseBytes(1000u, 21u));
+	WriteMeta("Bin/Брила.bin", "1c6a0b2c3d4e4f5a8b6c7d8e9f0a1b2c", { "/Project/Bin/Камінь.bin" });
+	WriteContent("Bin/Камінь.bin", NoiseBytes(1000u, 22u));
+	WriteMeta("Bin/Камінь.bin", "2c6a0b2c3d4e4f5a8b6c7d8e9f0a1b2c");
+	WriteContent("Bin/А.bin", NoiseBytes(1000u, 23u));
+	WriteMeta("Bin/А.bin", "3c6a0b2c3d4e4f5a8b6c7d8e9f0a1b2c", { "/Project/Bin/Старий.bin" });
+	WriteContent("Bin/Б.bin", NoiseBytes(1000u, 24u));
+	WriteMeta("Bin/Б.bin", "4c6a0b2c3d4e4f5a8b6c7d8e9f0a1b2c", { "/Project/Bin/Старий.bin" });
+	WriteContent("Textures/Плитка.png", MakePng(4u, 4u));
+	WriteContent("Bin/Плитка.bin", NoiseBytes(1000u, 25u));
+	WriteMeta("Bin/Плитка.bin", "5c6a0b2c3d4e4f5a8b6c7d8e9f0a1b2c", { "/Project/Textures/Плитка.png" });
+	StartRegistry();
+	CBuildService& service = MakeService({});
+	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+	const SCookResult result = Cook(service, output);
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	CCookedRegistry registry;
+	ASSERT_TRUE(registry.Mount(output / "Content", ETarget::Win64_D3D12));
+
+	const CRegistryView& view = Registry->Live();
+	const auto devAnswer = [&] (FStringView Path) -> std::optional<SAssetId64>
+	{
+		SAssetData data;
+		const std::optional<SRecordId> record = view.FindByPath(Path);
+		return record && view.GetRecord(*record, data) && registry.Find(data.Id64).has_value() ? std::optional<SAssetId64>(data.Id64) : std::nullopt;
+	};
+	EXPECT_EQ(registry.ResolvePath("/Project/Bin/Камінь.bin"), IdOf("/Project/Bin/Камінь.bin")) << "the file now at the old path";
+	EXPECT_EQ(registry.ResolvePath("/Project/Bin/Брила.bin"), IdOf("/Project/Bin/Брила.bin"));
+	EXPECT_EQ(devAnswer("/Project/Bin/Старий.bin"), IdOf("/Project/Bin/А.bin")) << "dev's pick: the first file in path order";
+	EXPECT_EQ(registry.ResolvePath("/Project/Bin/старий.bin"), IdOf("/Project/Bin/А.bin"));
+	EXPECT_FALSE(registry.ResolvePath("/Project/Textures/Плитка.png").has_value()) << "dev answers the texture, which no cook holds";
+	for (const FStringView path : { FStringView("/Project/Bin/Камінь.bin"), FStringView("/Project/Bin/Брила.bin"), FStringView("/Project/Bin/Старий.bin"),
+		FStringView("/Project/Textures/Плитка.png"), FStringView("/Project/Bin/Плитка.bin") })
+	{
+		EXPECT_EQ(registry.ResolvePath(path), devAnswer(path)) << FString(path).CStr();
+	}
 }

@@ -399,6 +399,13 @@ TEST(CookedRegistryTest, TheWriterRefusesTwoRecordsWithOneIdCollidingPathsAndADe
 		EXPECT_TRUE(error.Contains("COOK002: the paths")) << error.CStr();
 	}
 	{
+		// One path (under the fold) for two records is no hash collision: the caller decides who holds it.
+		SCookedRegistryDesc desc = MakeSyntheticRegistry(3u);
+		desc.Records[2].Paths.push_back(FString(PathOf(1u)).ToUpper());
+		EXPECT_FALSE(WriteCookedRegistry(desc, bytes, nullptr, &error));
+		EXPECT_TRUE(error.Contains("is given to two records") && !error.Contains("COOK002")) << error.CStr();
+	}
+	{
 		SCookedRegistryDesc desc = MakeSyntheticRegistry(3u);
 		desc.Records[2].HardDependencies.emplace_back(SAssetId64 { 77u }, false);
 		EXPECT_FALSE(WriteCookedRegistry(desc, bytes, nullptr, &error));

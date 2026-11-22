@@ -521,21 +521,38 @@ SCookResult RunCook (const SCookDesc& Desc)
 		}), asset.HardDependencies.end());
 	}
 
-	// 5. COOK002 among the names the cooked registry keys by hash: paths (FormerPaths too) and primary names.
+	// 5. PATHS, and COOK002 among the paths the cooked registry keys by hash. A path answers in a package as dev's FindByPath
+	// answers it (decision 4): a cooked record's own path goes in unless another live record's path equals it under the fold
+	// (PATH001 in dev, where nothing resolves); one of its FormerPaths goes in only where dev resolves it to this record - no
+	// live record is at that path now (a file at an old path takes it over) and, of the records that list it, this one's
+	// file comes first in CompareFileOrder (FindRecordRowsByFormerPath's pick). So no text goes to two records, and two
+	// paths with one hash are two different texts: a real collision, COOK002.
 	uint64 (*const hashPath) (FStringView) = options.PathHashForTest != nullptr ? options.PathHashForTest : &cooked_registry::HashCookedText;
 	std::vector<std::vector<FString>> paths(assets.size());
 	{
 		std::unordered_map<uint64, std::pair<uint32, FString>> byHash;
-		std::map<std::pair<uint64, uint64>, uint32> primaryByHash;
 		for (uint32 i = 0u; i < assets.size(); ++i)
 		{
 			const SCookAsset& asset = assets[i];
-			paths[i].push_back(asset.Data.MountPath);
-			view.ForEachFormerPath(asset.Record, [&] (FStringView Former) { paths[i].emplace_back(Former); });
+			uint32 row = InvalidRow;
+			if (FindRecordRowsPortable(tables, asset.Data.MountPath.View(), row) <= 1u)
+			{
+				paths[i].push_back(asset.Data.MountPath);
+			}
+			view.ForEachFormerPath(asset.Record, [&] (FStringView Former)
+			{
+				uint32 owner = InvalidRow;
+				if (FindRecordRowsPortable(tables, Former, owner) == 0u
+					&& FindRecordRowsByFormerPath(tables, Former, HashPortable(Former), owner) > 0u && owner == asset.Record.Value)
+				{
+					paths[i].emplace_back(Former);
+				}
+			});
 			for (const FString& path : paths[i])
 			{
 				const uint64 key = hashPath(path.View());
-				if (const auto [it, bAdded] = byHash.emplace(key, std::pair(i, path)); !bAdded && it->second.first != i)
+				const auto [it, bAdded] = byHash.emplace(key, std::pair(i, path));
+				if (!bAdded && it->second.first != i)
 				{
 					problems.Add(MakeProblem(Cook002, asset.Data.MountPath, FString::Format("the paths {} ({}) and {} ({}) have one hash {:016x}",
 						it->second.second, assets[it->second.first].Data.MountPath, path, asset.Data.MountPath, key)));

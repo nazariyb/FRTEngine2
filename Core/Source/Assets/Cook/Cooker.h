@@ -36,7 +36,14 @@
  * kind M6 copies raw (Texture, Model, Mesh, Material, InputActionMap, InputAction: listed `raw` in the report); anything
  * else - an edge that resolves to nothing, a Never/EditorOnly/DevelopmentOnly asset, a kind with no cooked form - is
  * COOK001 with the instigator chain. COOK002: two cooked records with one SAssetId64, an alias that is another record's
- * id or names two, two paths or primary names with one hash and different records, two type names with one hash.
+ * id or names two, two different paths or primary names with one hash and different records, two type names with one
+ * hash.
+ *
+ * PATHS (decision 4: a path resolves in a package as dev's FindByPath resolves it): each cooked record's mount path, unless
+ * another live record's path equals it under the portable fold (PATH001 in dev: neither resolves), and each of its
+ * FormerPaths that dev resolves to it - no live record is at that path now (a file at an old path takes it over) and, of
+ * the records listing it, its file comes first in CompareFileOrder. Moving a file and creating another at its old path is
+ * therefore no collision.
  * Failing problems: every error-severity diagnostic of a cooked asset's record (layers 1-2, as `validate --ci` reports
  * them) and every error of RunDataValidators (layer 3, DATA010) about one, each with its code and subject.
  *

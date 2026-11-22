@@ -32,8 +32,10 @@
  * Refusals (false, the reason in OutError; nothing is written): a record without an id or asset type, two records with
  * one SAssetId64, a type name no SCookedTypeDesc describes (or of the wrong kind), two type names with one NameHash, more
  * than 65535 types or chunks of one record, a hard dependency on an id no record has, an alias that is a record's id or
- * maps to two ids, two paths (or primary names) with one hash and different records - the collisions COOK002 names
- * (the cooker checks them first, to name the assets; this is the writer's own guard).
+ * maps to two ids, two different paths (or primary names) with one hash and different records - the collisions COOK002
+ * names (the cooker checks them first, to name the assets; this is the writer's own guard) - and one path (under the
+ * portable fold) given to two records, which is no collision but the caller's to settle (the cooker gives each path to
+ * the record dev's FindByPath resolves it to).
  *
  * Compiled in every configuration; only the cooker and Core-Test call it (FRT_WITH_DEV_TOOLS hosts).
  */
@@ -81,7 +83,9 @@ struct SCookedRecordDesc
 	std::vector<SCookedChunkDesc> Chunks;
 	// The canonical targets of its hard edges (bRow: a row of the target table), each once, in a stable order.
 	std::vector<std::pair<SAssetId64, bool>> HardDependencies;
-	std::vector<FString> Paths;     // its mount path ("#label" for a sub-entry), then its FormerPaths
+	// The paths that resolve to it: its mount path, then those of its FormerPaths that dev resolves to it (the cooker leaves
+	// out a path another live record holds or a former path another record wins, Assets/Cook/Cooker.h).
+	std::vector<FString> Paths;
 	FString PrimaryAlias;           // both set: in PRIMARY as Alias:Name
 	FString PrimaryName;
 };
