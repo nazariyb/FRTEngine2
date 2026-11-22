@@ -3,13 +3,15 @@
 // out), and every value it shows is what ReadTyped reads back into the same type, at any depth (nested structs, keyed
 // arrays by key with the key field marked, plain arrays by index, string maps, components); presence is "differs from
 // the C++ default"; it is read-only (RequestEdit refuses and changes nothing); field paths resolve by the walkers' rules,
-// former names included, and a `$`-key or an unknown name names nothing; SReflectedEdit is the copyable, comparable
-// record the undo stack keeps; an accessor is neither copied nor moved (its nodes point into its own trees).
+// a former name naming its field for every read (own keys still under one are present), and a `$`-key or an unknown name
+// names nothing; SReflectedEdit is the copyable, comparable record the undo stack keeps; an accessor is neither copied
+// nor moved (its nodes point into its own trees).
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <optional>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "TestCommon.h"
@@ -25,8 +27,60 @@ using namespace frt::reflect;
 using namespace walktest;
 
 
+namespace reflaccess
+{
+// Former names below the root: a nested struct's field and the field holding the struct are both renamed.
+struct SPace
+{
+	int32 Speed = 1;   // formerly Pace
+};
+
+struct SRenamed
+{
+	SPace Stats;                // formerly Numbers
+	TStringMap<SPace> ByMode;
+};
+}
+
+FRT_DECLARE_TYPE(reflaccess::SPace, "ReflectedAccess.Pace");
+FRT_DECLARE_TYPE(reflaccess::SRenamed, "ReflectedAccess.Renamed");
+
+FRT_REFLECT_STRUCT(reflaccess::SPace)
+	FRT_FIELD(Speed, meta::FormerNames("Pace"))
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(reflaccess::SRenamed, meta::DataAsset)
+	FRT_FIELD(Stats, meta::FormerNames("Numbers"))
+	FRT_FIELD(ByMode)
+FRT_REFLECT_END()
+
+
 namespace
 {
+// J6's shape: an accessor over a source's own keys and their merged value, holding both trees.
+class CLayersOver final : public CTreeLayersAccess
+{
+public:
+	CLayersOver (TypeId InType, CDataTree InOwn, CDataTree InEffective)
+		: CTreeLayersAccess(InType, {})
+		, OwnTree(std::move(InOwn))
+		, EffectiveTree(std::move(InEffective))
+	{
+		SetTrees(OwnTree.GetRoot(), EffectiveTree.GetRoot());
+	}
+
+private:
+	CDataTree OwnTree;
+	CDataTree EffectiveTree;
+};
+
+std::vector<FString> FieldPaths (const IReflectedAccess& Access, FStringView Path)
+{
+	std::vector<FString> paths;
+	EXPECT_TRUE(Access.ForEachField(Path, [&paths] (const SReflectedField& Field) { paths.push_back(Field.Path); }));
+	return paths;
+}
+
 // A loadout with a value in every field, none of them the default.
 void FillLoadout (SLoadout& L)
 {
@@ -196,6 +250,76 @@ TEST(ReflectedAccessTest, PresenceIsWhatDiffersFromTheCppDefaultAndATypedInstanc
 	SReflectedEdit moved = copy;
 	moved.ToIndex = 2u;
 	EXPECT_FALSE(moved == edit);
+}
+
+TEST(ReflectedAccessTest, AFormerNameNamesItsFieldForEveryReadAndAnOwnKeyStillSayingOneIsPresent)
+{
+	// A path that resolves names a value: a former name at any depth reads, tests presence and enumerates as the current
+	// name does; ForEachField and CanonicalReflectedPath spell current names; own keys that still say a former name (a
+	// document not resaved since the rename) are present, the current name winning when both stand there.
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes walkTypes;
+	const test::CScopedTestTypes types { test::TypeDescOf<reflaccess::SRenamed>() };
+	ASSERT_TRUE(walkTypes.Types.IsRegistered() && types.IsRegistered());
+	const CTypeRegistry& registry = CTypeRegistry::Get();
+	const TypeId renamed = test::CScopedTestTypes::Find<reflaccess::SRenamed>();
+
+	SLoadout loadout;
+	loadout.MagazineSize = 40;
+	const CTypedInstanceAccess loadoutAccess(walkTypes.Loadout, &loadout);
+	EXPECT_EQ(loadoutAccess.Read("ClipSize").GetText(), "40");
+	EXPECT_TRUE(loadoutAccess.IsPresent("ClipSize"));
+
+	reflaccess::SRenamed value;
+	value.Stats.Speed = 5;
+	value.ByMode[FString("Pace")] = reflaccess::SPace { 3 };
+	const CTypedInstanceAccess access(renamed, &value);
+	EXPECT_EQ(access.Read("Numbers.Pace").GetText(), "5");
+	EXPECT_EQ(access.Read("Stats.Pace").GetText(), "5");
+	EXPECT_EQ(access.Read("Numbers.Speed").GetText(), "5");
+	EXPECT_EQ(access.Read("ByMode.Pace.Pace").GetText(), "3") << "an entry's key is its own, a former name below it is the field's";
+	EXPECT_TRUE(access.IsPresent("Numbers.Pace"));
+	EXPECT_FALSE(access.Read("Numbers.Nope").IsValid());
+	EXPECT_EQ(FieldPaths(access, "Numbers"), (std::vector<FString> { "Stats.Speed" }));
+	EXPECT_EQ(FieldPaths(access, "ByMode.Pace"), (std::vector<FString> { "ByMode.Pace.Speed" }));
+
+	FString canonical("stale");
+	EXPECT_TRUE(CanonicalReflectedPath(registry, renamed, "Numbers.Pace", canonical));
+	EXPECT_EQ(canonical, "Stats.Speed");
+	EXPECT_TRUE(CanonicalReflectedPath(registry, renamed, "ByMode.Pace.Pace", canonical));
+	EXPECT_EQ(canonical, "ByMode.Pace.Speed");
+	EXPECT_TRUE(CanonicalReflectedPath(registry, renamed, "", canonical));
+	EXPECT_TRUE(canonical.IsEmpty());
+	EXPECT_FALSE(CanonicalReflectedPath(registry, renamed, "Numbers.Nope", canonical));
+	EXPECT_TRUE(canonical.IsEmpty());
+
+	// Own keys under former names, the effective value merged by MergeLayers (which renames them on the way).
+	const FStringView ownText = "Numbers: { Pace: 7 }\nByMode: { fast: { Pace: 9 } }\n";
+	const CDataTree own = Parse(ownText);
+	const HDataNode ownLayer[] = { own.GetRoot() };
+	CLayersOver document(renamed, Parse(ownText), MergeLayers(renamed, ownLayer));
+	EXPECT_EQ(document.Read("Stats.Speed").GetText(), "7");
+	EXPECT_EQ(document.Read("Numbers.Pace").GetText(), "7");
+	EXPECT_TRUE(document.IsPresent("Stats"));
+	EXPECT_TRUE(document.IsPresent("Stats.Speed"));
+	EXPECT_TRUE(document.IsPresent("ByMode.fast.Speed"));
+	std::vector<std::pair<FString, bool>> shown;
+	ASSERT_TRUE(document.ForEachField("", [&shown] (const SReflectedField& Field) { shown.emplace_back(Field.Path, Field.bPresent); }));
+	EXPECT_EQ(shown, (std::vector<std::pair<FString, bool>> { { "Stats", true }, { "ByMode", true } }));
+	ASSERT_TRUE(document.ForEachField("Numbers", [] (const SReflectedField& Field)
+	{
+		EXPECT_EQ(Field.Path, "Stats.Speed");
+		EXPECT_TRUE(Field.bPresent);
+		EXPECT_EQ(Field.Value.GetText(), "7");
+	}));
+
+	// Both names in one map: the current name's key is the one, through either name.
+	CLayersOver both(renamed, Parse("Stats: { Speed: 2, Pace: 8 }\n"), Parse("Stats: { Speed: 2, Pace: 8 }\n"));
+	EXPECT_TRUE(both.IsPresent("Stats.Pace"));
+	EXPECT_FALSE(both.IsPresent("Stats.Nope"));
+	ASSERT_TRUE(both.ForEachField("Stats", [] (const SReflectedField& Field) { EXPECT_EQ(Field.Value.GetText(), "2"); }));
+	EXPECT_EQ(both.Read("Stats.Pace").GetText(), "2");
+	EXPECT_EQ(both.Read("Stats.Speed").GetText(), "2");
 }
 
 TEST(ReflectedAccessTest, AnAccessorIsNeitherCopiedNorMovedAndOneEmplacedInPlaceReadsItsOwnTrees)

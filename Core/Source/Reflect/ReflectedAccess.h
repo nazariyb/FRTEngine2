@@ -25,11 +25,14 @@
  *   Loaded assets window's payloads).
  *
  * Field paths are the walkers' and SDiagnostic::FieldPath's spelling: segments separated by '.', a struct field by its
- * serialized name (a former name is accepted), a keyed array's or string map's entry by its key, a plain array's element
- * by its decimal index, an optional transparent ("FireModes.Burst.Rate", "Ammo.1", "Parts.$00000000000000a1.Current"). A
- * key holding '.' cannot be named, as in every FieldPath. `$`-keys of a struct's map ($version, $id, $note) are the
- * document's, never a field: enumeration skips them and a path through one names nothing ([G7]: they may stand at any
- * depth and stay untouched).
+ * serialized name, a keyed array's or string map's entry by its key, a plain array's element by its decimal index, an
+ * optional transparent ("FireModes.Burst.Rate", "Ammo.1", "Parts.$00000000000000a1.Current"). A key holding '.' cannot be
+ * named, as in every FieldPath. A field's former name names the field, as every reader takes it: an accessor reads,
+ * tests presence and enumerates through it, ForEachField's paths spell current names (CanonicalReflectedPath gives that
+ * spelling for any path, for an undo record kept across a rename), and a source's own keys that still say a former name
+ * (a document not resaved since the rename) count as present, the current name winning when both are there. `$`-keys of
+ * a struct's map ($version, $id, $note) are the document's, never a field: enumeration skips them and a path through one
+ * names nothing ([G7]: they may stand at any depth and stay untouched).
  *
  * Threads: an accessor belongs to the thread that made it (the main thread for the inspector and the Loaded assets
  * window). The nodes it hands out live until its next edit (a document accessor) or for its lifetime (CTypedInstanceAccess).
@@ -69,7 +72,7 @@ struct SReflectedEdit
 struct SReflectedField
 {
 	const SFieldInfo* Field = nullptr;  // the registry's copy: name, TypeId, flags (SFieldMeta: the bound descriptor's)
-	FString Path;                       // its field path from the value's root
+	FString Path;                       // its field path from the value's root, in current names
 	HDataNode Value;                    // its effective value; invalid when nothing gives one (and for bKeyField)
 	bool bPresent = false;              // the override marker: the source holds the key itself
 	bool bKeyField = false;             // a keyed array element's key field: its value is the entry's key, Path's last segment
@@ -106,6 +109,9 @@ struct SReflectedPath
 
 // Field path -> what it names in Type, by the rules above, through the registry's STypeInfo alone (any thread).
 [[nodiscard]] FRT_CORE_API SReflectedPath ResolveReflectedPath (const CTypeRegistry& Registry, TypeId Type, FStringView Path) noexcept;
+// Path with every struct segment spelled by its field's current name (a former name replaced; entries and indices as
+// given) into Out, the key a tree written by today's writers holds it under; false, Out empty, when Path names nothing.
+FRT_CORE_API bool CanonicalReflectedPath (const CTypeRegistry& Registry, TypeId Type, FStringView Path, FString& Out);
 
 /**
  * IReflectedAccess over two trees of one value: Own, the source's own keys (presence), and Effective, the merged value

@@ -42,10 +42,15 @@ namespace
 	}
 	return Type;
 }
-}
 
-
-SReflectedPath ResolveReflectedPath (const CTypeRegistry& Registry, TypeId Type, FStringView Path) noexcept
+/**
+ * Walks Path through Type by the header's rules, calling Step(Segment, Field) once per segment in order: Field is the
+ * struct field a struct segment names (Segment may be one of its former names), null for an entry or an element. Out is
+ * what the whole path names; invalid (Out reset) when it names nothing, Step having seen the segments before the one that
+ * failed.
+ */
+template <typename FStep>
+SReflectedPath WalkReflectedPath (const CTypeRegistry& Registry, TypeId Type, FStringView Path, FStep&& Step) noexcept
 {
 	SReflectedPath out;
 	out.Type = Type;
@@ -81,6 +86,7 @@ SReflectedPath ResolveReflectedPath (const CTypeRegistry& Registry, TypeId Type,
 			out.Field = field;
 			out.KeyField = {};
 			keyField = field->KeyField;
+			Step(segment, field);
 			break;
 		}
 		case EKind::Array:
@@ -92,18 +98,73 @@ SReflectedPath ResolveReflectedPath (const CTypeRegistry& Registry, TypeId Type,
 			out.Field = nullptr;
 			out.KeyField = keyField;
 			keyField = {};
+			Step(segment, static_cast<const SFieldInfo*>(nullptr));
 			break;
 		case EKind::StringMap:
 			out.Type = info->Element;
 			out.Field = nullptr;
 			out.KeyField = {};
 			keyField = {};
+			Step(segment, static_cast<const SFieldInfo*>(nullptr));
 			break;
 		default:
 			return {};
 		}
 	}
 	return out;
+}
+
+// Field's value in the struct map Node: its current name's key, else a former name's (the own keys of a document not
+// resaved since the rename; the current name wins when both stand there, as in every reader).
+[[nodiscard]] HDataNode FindFieldKey (HDataNode Node, const SFieldInfo& Field) noexcept
+{
+	if (!Node.IsMap())
+	{
+		return {};
+	}
+	if (const HDataNode value = Node.FindChild(Field.Name); value.IsValid())
+	{
+		return value;
+	}
+	for (const FStringView former : Field.FormerNames)
+	{
+		if (const HDataNode value = Node.FindChild(former); value.IsValid())
+		{
+			return value;
+		}
+	}
+	return {};
+}
+
+// Path spelled with every struct segment's current name into Out (cleared first): the resolved path and the canonical one.
+SReflectedPath ResolveCanonical (const CTypeRegistry& Registry, TypeId Type, FStringView Path, FString& Out)
+{
+	Out.Clear();
+	const SReflectedPath resolved = WalkReflectedPath(Registry, Type, Path, [&Out] (FStringView Segment, const SFieldInfo* Field)
+	{
+		if (!Out.IsEmpty())
+		{
+			Out += '.';
+		}
+		Out += Field != nullptr ? Field->Name : Segment;
+	});
+	if (!resolved.bValid)
+	{
+		Out.Clear();
+	}
+	return resolved;
+}
+}
+
+
+SReflectedPath ResolveReflectedPath (const CTypeRegistry& Registry, TypeId Type, FStringView Path) noexcept
+{
+	return WalkReflectedPath(Registry, Type, Path, [] (FStringView, const SFieldInfo*) noexcept {});
+}
+
+bool CanonicalReflectedPath (const CTypeRegistry& Registry, TypeId Type, FStringView Path, FString& Out)
+{
+	return ResolveCanonical(Registry, Type, Path, Out).bValid;
 }
 
 
@@ -124,11 +185,15 @@ HDataNode CTreeLayersAccess::Find (HDataNode Root, FStringView Path) const
 	{
 		return Root;
 	}
-	if (!ResolveReflectedPath(GetRegistryOf(Options), Type, Path).bValid)
-	{
-		return {};
-	}
-	return Root.Find(Path);
+	// Segment by segment with the type: a struct segment (a former name too) finds its field's key under the current name
+	// or a former one, an entry or element its own key or index.
+	HDataNode node = Root;
+	const SReflectedPath resolved = WalkReflectedPath(GetRegistryOf(Options), Type, Path,
+		[&node] (FStringView Segment, const SFieldInfo* Field) noexcept
+		{
+			node = Field != nullptr ? FindFieldKey(node, *Field) : (node.IsValid() ? node.Find(Segment) : HDataNode());
+		});
+	return resolved.bValid ? node : HDataNode();
 }
 
 HDataNode CTreeLayersAccess::Read (FStringView Path) const
@@ -144,7 +209,8 @@ bool CTreeLayersAccess::IsPresent (FStringView Path) const
 bool CTreeLayersAccess::ForEachField (FStringView Path, TFunctionRef<void (const SReflectedField&)> Visit) const
 {
 	const CTypeRegistry& registry = GetRegistryOf(Options);
-	const SReflectedPath resolved = ResolveReflectedPath(registry, Type, Path);
+	FString canonical;   // the fields' paths are spelled with current names, whatever names Path used
+	const SReflectedPath resolved = ResolveCanonical(registry, Type, Path, canonical);
 	const TypeId structType = resolved.bValid ? SkipOptionals(registry, resolved.Type) : InvalidTypeId;
 	const STypeInfo* info = registry.Get(structType);
 	const HDataNode effective = Read(Path);
@@ -173,10 +239,10 @@ bool CTreeLayersAccess::ForEachField (FStringView Path, TFunctionRef<void (const
 			}
 			SReflectedField shown;
 			shown.Field = &field;
-			shown.Path = Path.IsEmpty() ? FString(field.Name) : FString::Format("{}.{}", Path, field.Name);
+			shown.Path = canonical.IsEmpty() ? FString(field.Name) : FString::Format("{}.{}", canonical, field.Name);
 			shown.bKeyField = !resolved.KeyField.IsEmpty() && field.Name == resolved.KeyField;
-			shown.Value = shown.bKeyField || !effective.IsMap() ? HDataNode() : effective.FindChild(field.Name);
-			shown.bPresent = own.IsMap() && own.FindChild(field.Name).IsValid();
+			shown.Value = shown.bKeyField ? HDataNode() : FindFieldKey(effective, field);
+			shown.bPresent = FindFieldKey(own, field).IsValid();
 			Visit(shown);
 		}
 	}
