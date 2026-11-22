@@ -613,3 +613,27 @@ SAssetCommandResult DeleteAssets (CAssetWriter& Writer, std::span<const SAssetDe
 	return PlanAndRun(Writer, [&] (SAssetOp& Op, std::vector<SDiagnostic>& Problems) { return PlanDeleteAssets(Writer, Deletes, Op, Problems); });
 }
 }
+
+
+namespace frt::assets
+{
+FString DescribeAssetCommand (const SAssetCommand& Command)
+{
+	const reflect::SReflectedEdit& edit = Command.Edit;
+	const FStringView path = edit.FieldPath.IsEmpty() ? FStringView("the whole value") : edit.FieldPath.View();
+	switch (edit.Op)
+	{
+	case reflect::EReflectedEditOp::Set:
+		return FString::Format("Set {}", path);
+	case reflect::EReflectedEditOp::Reset:
+		return FString::Format("Reset {}", path);
+	case reflect::EReflectedEditOp::AddKey:
+		return FString::Format("Add {}", path);
+	case reflect::EReflectedEditOp::RemoveKey:
+		return FString::Format("Remove {}", path);
+	case reflect::EReflectedEditOp::MoveItem:
+		return FString::Format("Move {} to {}", path, edit.ToIndex);
+	}
+	return FString(path);
+}
+}

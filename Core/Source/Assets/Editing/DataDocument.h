@@ -1,0 +1,203 @@
+#pragma once
+
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Assets/AssetId.h"
+#include "Assets/Meta/AssetCommands.h"
+#include "Containers/String.h"
+#include "Diagnostics/Diagnostics.h"
+#include "Hash/StableHash.h"
+#include "Reflect/DataTree.h"
+#include "Reflect/DataTreeEdit.h"
+#include "Reflect/TypeDesc.h"
+
+
+/**
+ * An open data document (design §12.3, §9.3's document part; M6 decisions 25 and 44; piece J6): one `.frt` data asset or
+ * `.frt` table as the editor edits it, between the file it was read from and the file Save writes.
+ *
+ * - Opened from the file once (ReadDocumentForWrite: the bytes read stably, parsed, routed by `$type`/`$rowType`), then
+ *   brought to its type's current version and names (RunUpgraders), so every own key says a field's current name. A
+ *   document a newer build wrote (TYPE005), one whose upgrade failed, or one EmitDocument cannot write opens read-only,
+ *   saying why (ReadOnlyReason) and with the problem in GetProblems; so does every document of a process that writes
+ *   nothing there (the host's GetWriteAccess: -Assets:ReadOnly=1, a scripted run outside a scratch copy, a guest).
+ * - Apply(command) edits the working copy (a CDataTreeEdit, the one way to change a tree) and returns the inverse: the
+ *   subtree the edit changed as it was before, at MakeOverrides' granularity (below), so undo, redo and an edit are one
+ *   path. Execute, Undo and Redo keep the per-document stacks. Every change bumps Revision (never reset: a transient build
+ *   publishes only a newer one, decision 25, K6); IsDirty compares the canonical bytes with the ones last read or saved.
+ * - The first edit checks the file out through the mount's VCS provider (the writer's FindProvider): a refusal makes the
+ *   document read-only, naming the owner the provider reports (StatusOf). Busy refuses that edit only.
+ * - Save writes EmitDocument's canonical bytes as one journalled op of the owner root's CAssetWriter ("save-document": the
+ *   writer's check-out, WriteFileAtomic, the operation journal), with the bytes last read as the step's precondition, so a
+ *   file changed meanwhile is never overwritten (the save fails stale: Revert takes the new version). The meta is never
+ *   written. Revert reads the file again and drops both stacks.
+ *
+ * The granularity. An edit's FieldPath is canonicalised (CanonicalReflectedPath: a former name, e.g. in an undo record kept
+ * across a rename, names its field). Its unit root is the first prefix whose value merges whole (GetMergeUnit: a nested
+ * struct that is not Instanceable, a plain array, a reference, a keyed entry's struct, a scalar); above it the own keys
+ * are per field or per key. Set or add or remove at or above the unit root writes that own key; below it, inside a whole
+ * value, the own value at the unit root becomes the effective value (the layers merged) with the change, reduced to what
+ * differs from the C++ default there when it is a struct (MakeOverrides), since a whole value replaces what the layers
+ * below gave. RemoveKey of an inherited keyed entry or string-map entry writes a tombstone (`~`), of an own one deletes it.
+ * Reset deletes the own key, so the value falls back to the layers below (a table's `Defaults:`, the C++ default). The
+ * inverse names the shallowest prefix whose own key the edit created, else the unit root, and holds its old own subtree
+ * (Set) or nothing (Reset), so an edit and its undo leave the emitted bytes as they were.
+ *
+ * `$note` (a struct map's comment) is edited by a FieldPath whose last segment is `$note` (Set with a scalar, Reset), on the
+ * object's own map or a nested own map; other `$`-keys are never touched, at any depth ([G5], [G7]: a nested `$version`
+ * stays as written), and unknown keys stay where they are.
+ *
+ * Threads: the main thread (the editor applies commands at frame start). Not copyable.
+ */
+namespace frt::assets
+{
+class CAssetWriter;
+class CMountTable;
+struct SAssetCommandResult;
+
+// Who writes a document's file in this process (IDataDocumentHost::GetWriteAccess).
+struct SDocumentWriteAccess
+{
+	CAssetWriter* Writer = nullptr;   // the owner root's writer; null: nothing is written at that path, Reason says why
+	FString Reason;
+	bool bBusy = false;               // a writer whose own op is in flight (the lifecycle's): try again at the next frame
+};
+
+/**
+ * What a document needs from its process: the mount table its paths resolve in, and the writer of a path's owner root
+ * (the editor: the registry's CAssetRepairs::GetWriterOf, null for a read-only run or a guest; a test: its own writer).
+ * Asked when needed, never kept: the editor's writer is rebuilt when a VCS provider settles. Main thread.
+ */
+class IDataDocumentHost
+{
+public:
+	virtual ~IDataDocumentHost () = default;
+	[[nodiscard]] virtual const CMountTable* GetMounts () = 0;
+	[[nodiscard]] virtual SDocumentWriteAccess GetWriteAccess (FStringView MountPath) = 0;
+	// Before Save runs its op (the editor registers the expected writes with the file watcher), and after it changed the disk.
+	virtual void BeforeWrite (const SAssetOp& /*Op*/) {}
+	virtual void AfterWrite (const SAssetOp& /*Op*/) {}
+};
+
+class FRT_CORE_API CDataDocument
+{
+public:
+	/**
+	 * The document of the main asset Id (SubId 0) at MountPath, read and upgraded; null, with OutProblem, when the file
+	 * cannot be read or parsed, or its `$type`/`$rowType` names no type this build has (TYPE001: nothing to draw it by).
+	 * Host may be null (a read-only document, "no host").
+	 */
+	[[nodiscard]] static std::unique_ptr<CDataDocument> Open (IDataDocumentHost* Host, const SAssetId& Id, FStringView MountPath,
+		SDiagnostic* OutProblem = nullptr);
+
+	~CDataDocument ();
+	CDataDocument (const CDataDocument&) = delete;
+	CDataDocument& operator= (const CDataDocument&) = delete;
+
+	[[nodiscard]] const SAssetId& GetId () const noexcept { return Id; }
+	[[nodiscard]] const FString& GetMountPath () const noexcept { return MountPath; }
+	// The document's type: a data asset's, or frt.DataTable.
+	[[nodiscard]] reflect::TypeId GetType () const noexcept { return Type; }
+	// A table's row type; InvalidTypeId for a data asset.
+	[[nodiscard]] reflect::TypeId GetRowType () const noexcept { return RowType; }
+	[[nodiscard]] bool IsTable () const noexcept { return RowType != reflect::InvalidTypeId; }
+	// The type an edit of Target's value walks (the data asset's, or the row type).
+	[[nodiscard]] reflect::TypeId GetObjectType () const noexcept { return IsTable() ? RowType : Type; }
+
+	// The working copy as a tree (what EmitDocument writes and a transient build reads); valid until the next change.
+	[[nodiscard]] const reflect::CDataTree& GetTree () const noexcept { return Finished; }
+	// Bumped by every change (Apply, Undo, Redo, Revert); never goes back.
+	[[nodiscard]] uint64 GetRevision () const noexcept { return Revision; }
+	// The canonical bytes differ from the ones last read or saved.
+	[[nodiscard]] bool IsDirty () const noexcept { return bDirty; }
+	[[nodiscard]] bool IsReadOnly () const noexcept { return bReadOnly; }
+	[[nodiscard]] const FString& GetReadOnlyReason () const noexcept { return ReadOnlyReason; }
+	// What opening it found (TYPE005, an upgrader's reports), then the record's problems the host set.
+	[[nodiscard]] const std::vector<SDiagnostic>& GetProblems () const noexcept { return Problems; }
+	void SetRecordProblems (std::vector<SDiagnostic> InProblems);
+	// The hash of the bytes last read or saved: the file as this document last saw it.
+	[[nodiscard]] const hash::SContentHash& GetDiskHash () const noexcept { return DiskHash; }
+
+	// A table's row key whose id (its `$id` pin, else MakeRowId(key)) is RowId; empty when no row has it.
+	[[nodiscard]] FString FindRowKey (uint64 RowId) const;
+	// The row's id as the registry gives it.
+	[[nodiscard]] uint64 GetRowId (FStringView RowKey) const;
+	// The row keys in document order.
+	[[nodiscard]] std::vector<FString> GetRowKeys () const;
+	// Target's own node (the data asset's root, the row's value) and its layers in merge order (the C++ defaults tree, a
+	// table's `Defaults:`, the own node); invalid when Target names nothing here.
+	[[nodiscard]] reflect::HDataNode GetOwnNode (const SAssetId& Target) const;
+	[[nodiscard]] std::vector<reflect::HDataNode> GetLayers (const SAssetId& Target) const;
+
+	/**
+	 * Applies Command and returns its inverse (Target unchanged); nullopt, with OutError and nothing changed, when the
+	 * document is read-only, the check-out was refused, Target is not this document's (or no row of it), the path names
+	 * nothing, or the op does not apply there (a key that exists, an index out of range, a Reset of a key the source does
+	 * not hold, a RemoveKey of an entry no layer has).
+	 */
+	[[nodiscard]] std::optional<SAssetCommand> Apply (const SAssetCommand& Command, FString* OutError = nullptr);
+	// Apply, the inverse onto the undo stack, the redo stack emptied.
+	bool Execute (const SAssetCommand& Command, FString* OutError = nullptr);
+	bool Undo (FString* OutError = nullptr);
+	bool Redo (FString* OutError = nullptr);
+	[[nodiscard]] bool CanUndo () const noexcept { return !UndoStack.empty(); }
+	[[nodiscard]] bool CanRedo () const noexcept { return !RedoStack.empty(); }
+	[[nodiscard]] std::span<const SAssetCommand> GetUndoStack () const noexcept { return UndoStack; }
+	[[nodiscard]] std::span<const SAssetCommand> GetRedoStack () const noexcept { return RedoStack; }
+
+	// The canonical bytes Save would write (EmitDocument of GetTree with the document's type).
+	[[nodiscard]] bool Emit (FString& Out, SDiagnostic* OutError = nullptr) const;
+	/**
+	 * Writes the document through the host's writer (see the class comment). True when the file holds the canonical bytes
+	 * afterwards (also when they were there already); false with OutError otherwise: read-only, no writer, a busy writer
+	 * (bOutBusy: try again later), the VCS refused (VCS002), the file changed since it was read (stale), too large for one
+	 * journalled step. OutResult: the writer's result when it ran.
+	 */
+	bool Save (FString* OutError = nullptr, bool* bOutBusy = nullptr, SAssetCommandResult* OutResult = nullptr);
+	// Reads the file again (a document whose file changed, or edits to drop); both stacks are emptied. False, with OutError
+	// and the document as it was, when the file cannot be read or parsed.
+	bool Revert (FString* OutError = nullptr);
+
+	// The last thing Save, Revert or a queued command said about this document (the inspector's status line).
+	[[nodiscard]] const FString& GetStatus () const noexcept { return Status; }
+	[[nodiscard]] bool IsStatusError () const noexcept { return bStatusIsError; }
+	void SetStatus (FString Text, bool bError);
+
+private:
+	CDataDocument () = default;
+
+	struct SOpPlan;
+
+	// Reads the file into the working copy (Open and Revert).
+	bool Load (SDiagnostic* OutProblem);
+	void Refinish ();
+	bool CheckOutForEdit (FString* OutError);
+	void MakeReadOnly (FString Reason);
+
+	IDataDocumentHost* Host = nullptr;
+	SAssetId Id;
+	FString MountPath;
+	reflect::TypeId Type = reflect::InvalidTypeId;
+	reflect::TypeId RowType = reflect::InvalidTypeId;
+	reflect::CDataTreeEdit Tree;
+	reflect::CDataTree Finished;
+	FString SavedText;                 // EmitDocument's bytes when last read or saved: IsDirty compares with them
+	hash::SContentHash DiskHash;       // hash::HashContent of the file's bytes when last read or saved
+	uint64 Revision = 0u;
+	bool bDirty = false;
+	bool bReadOnly = false;
+	bool bCheckedOut = false;
+	FString ReadOnlyReason;
+	std::vector<SDiagnostic> OpenProblems;
+	std::vector<SDiagnostic> Problems;
+	std::vector<SAssetCommand> UndoStack;
+	std::vector<SAssetCommand> RedoStack;
+	FString Status;
+	bool bStatusIsError = false;
+};
+}

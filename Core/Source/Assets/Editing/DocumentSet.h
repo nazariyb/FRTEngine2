@@ -1,0 +1,132 @@
+#pragma once
+
+#include <map>
+#include <memory>
+#include <vector>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Assets/AssetId.h"
+#include "Assets/Editing/DataDocument.h"
+#include "Assets/Meta/AssetCommands.h"
+#include "Containers/String.h"
+#include "Reflect/DataTree.h"
+#include "Reflect/ReflectedAccess.h"
+#include "Reflect/TypeRegistry.h"
+
+
+/**
+ * The editor's open data documents (design §12.3; M6 decisions 25, 44 and 45; piece J6): CDataDocument by asset id, the
+ * command queue the frame applies, the dirty list, and the document accessor the inspector draws through.
+ *
+ * - Open documents by their main asset's id (a table's rows share its document). Open reads a document once and keeps it
+ *   until Close; a dirty one is kept until it is saved, reverted or closed with bDiscard.
+ * - The command queue: the inspector's edits (CDocumentAccess::RequestEdit wraps each SReflectedEdit into an
+ *   SAssetCommand) and its Save, Revert, Undo and Redo requests wait here until ApplyPending, which the editor calls at
+ *   the start of a frame (CEditor::ApplyCommands), so nothing changes a tree while a panel draws from it. Each outcome is
+ *   the document's status line (CDataDocument::GetStatus).
+ * - The dirty list (GetDirtyDocuments): what K6's transient builds and the module barrier re-run (decision 25).
+ *
+ * Threads: the main thread. Documents live in unique_ptrs: a pointer to one stays valid until it is closed.
+ */
+namespace frt::assets
+{
+class FRT_CORE_API CDocumentSet
+{
+public:
+	explicit CDocumentSet (IDataDocumentHost* InHost = nullptr) noexcept;
+	~CDocumentSet ();
+	CDocumentSet (const CDocumentSet&) = delete;
+	CDocumentSet& operator= (const CDocumentSet&) = delete;
+
+	void SetHost (IDataDocumentHost* InHost) noexcept { Host = InHost; }
+	[[nodiscard]] IDataDocumentHost* GetHost () const noexcept { return Host; }
+
+	// The open document of Id's main asset, opened from MountPath first when it is not; null, with OutProblem, when it
+	// cannot be opened (CDataDocument::Open).
+	CDataDocument* Open (const SAssetId& Id, FStringView MountPath, SDiagnostic* OutProblem = nullptr);
+	// The open document of Id's main asset (any SubId), or null.
+	[[nodiscard]] CDataDocument* Find (const SAssetId& Id) const noexcept;
+	// Closes it; a dirty one only with bDiscard. False when it stays open (dirty) or was not open.
+	bool Close (const SAssetId& Id, bool bDiscard = false);
+	// Closes every clean document (a reload of the project's view, a module barrier that left a type unbound is not one).
+	void CloseClean ();
+	[[nodiscard]] uint32 GetCount () const noexcept { return static_cast<uint32>(Documents.size()); }
+	[[nodiscard]] std::vector<CDataDocument*> GetDocuments () const;
+	// The documents with unsaved edits, by id.
+	[[nodiscard]] std::vector<CDataDocument*> GetDirtyDocuments () const;
+
+	// ---- The command queue (applied by ApplyPending, at frame start) ----
+	void Enqueue (SAssetCommand Command);
+	void RequestUndo (const SAssetId& Document);
+	void RequestRedo (const SAssetId& Document);
+	void RequestSave (const SAssetId& Document);
+	void RequestRevert (const SAssetId& Document);
+	[[nodiscard]] bool HasPending () const noexcept { return !Pending.empty(); }
+	/**
+	 * Applies the queue in order: each edit through CDataDocument::Execute, each request through Undo, Redo, Save or Revert,
+	 * its outcome the document's status line. A save the writer cannot run yet (busy) stays queued for the next call, and
+	 * so does everything after it for that document. Returns how many were applied.
+	 */
+	uint32 ApplyPending ();
+
+private:
+	enum class ERequest : uint8 { Edit, Undo, Redo, Save, Revert };
+	struct SRequest
+	{
+		ERequest Kind = ERequest::Edit;
+		SAssetId Document;      // the main asset's id
+		SAssetCommand Command;  // Edit only
+	};
+
+	IDataDocumentHost* Host = nullptr;
+	std::map<SGuid, std::unique_ptr<CDataDocument>> Documents;
+	std::vector<SRequest> Pending;
+};
+
+
+/**
+ * The document accessor (M6 decisions 12 and 45; [G6]): IReflectedAccess over one target of an open document - a data
+ * asset's root, or one row of a `.frt` table - for DrawReflectedObject. Reads are the document's: presence is the own
+ * key (the override marker), values are effective (MergeLayers of the C++ defaults tree, a table's `Defaults:` and the
+ * own value; a field a whole value leaves out reads as its C++ default there, as ReadEffective reads it). It follows the document: each read rebuilds the trees when the document's revision or the type's schema
+ * moved since (an edit applied, a revert, a module barrier that rebound the type), so a node it hands out is valid until
+ * the next edit is applied (frame start) or the type is rebound. A path whose last segment is `$note` reads the own
+ * map's comment there. RequestEdit never changes anything at once: it wraps the edit into an SAssetCommand for the set's
+ * queue (false when the document is read-only, closed or not of this target), which the frame applies.
+ *
+ * Neither copyable nor movable (CTreeLayersAccess): the inspector emplaces a new one when its target changes.
+ */
+class FRT_CORE_API CDocumentAccess final : public reflect::CTreeLayersAccess
+{
+public:
+	// Target: a data asset (SubId 0) or a row (its SubId) of a document Set holds open.
+	CDocumentAccess (CDocumentSet& InSet, const SAssetId& InTarget, reflect::TypeId ObjectType);
+
+	bool ForEachField (FStringView Path, TFunctionRef<void (const reflect::SReflectedField&)> Visit) const override;
+	[[nodiscard]] reflect::HDataNode Read (FStringView Path) const override;
+	[[nodiscard]] bool IsPresent (FStringView Path) const override;
+	[[nodiscard]] bool IsReadOnly () const override;
+	bool RequestEdit (const reflect::SReflectedEdit& Edit) override;
+
+	[[nodiscard]] const SAssetId& GetTarget () const noexcept { return Target; }
+	// The document, while it is open.
+	[[nodiscard]] CDataDocument* GetDocument () const noexcept { return Set->Find(Target); }
+
+private:
+	// Rebuilds the trees when the document or its type moved (see the class comment); false when nothing can be read.
+	bool EnsureCurrent () const;
+	// The C++ default at a canonical Path: what a field a whole value leaves out reads as (ReadEffective's rule).
+	[[nodiscard]] reflect::HDataNode FindDefault (FStringView Path) const;
+
+	CDocumentSet* Set = nullptr;
+	SAssetId Target;
+	reflect::TypeId ObjectType = reflect::InvalidTypeId;
+	mutable const CDataDocument* BuiltFor = nullptr;
+	mutable uint64 BuiltRevision = 0u;
+	mutable reflect::SSchemaRecord BuiltSchema;
+	mutable bool bBuiltBound = false;
+	mutable reflect::CDataTree Effective;
+	mutable reflect::HDataNode Own;
+};
+}

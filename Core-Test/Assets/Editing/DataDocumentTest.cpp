@@ -1,0 +1,659 @@
+// Open data documents, their commands and undo (design §12.3, §9.3's document part; M6 decisions 25 and 44, piece J6;
+// Assets/Editing/DataDocument.h, DocumentSet.h). Invariants:
+// - every op of the one edit-op vocabulary (Set, Reset, AddKey, RemoveKey, MoveItem), at the unit root and inside a whole
+//   value, and its undo leave EmitDocument's bytes exactly as they were; redo gives the edit's bytes again; a former name
+//   in a command names its field;
+// - Reset deletes the own key, so the effective value comes from a table's `Defaults:`; removing an inherited entry writes
+//   a tombstone; a row edit changes only that row's bytes;
+// - Save checks the file out before it writes, never writes the meta, and writes canonical bytes; a file changed since it
+//   was read is never overwritten (stale), and Revert reads it again;
+// - a refused check-out leaves the document read-only with the owner the VCS names; a read-only run edits and writes
+//   nothing; a newer build's document (TYPE005) opens read-only;
+// - unknown keys, `$note` and a nested `$version` ([G7]) survive an edit and a save, inside a whole value too;
+// - the set's queue changes nothing until ApplyPending, and a save waits while the writer is busy.
+// Types are registered per test (CScopedTestTypes, every configuration); each test writes at most four files under a
+// non-ASCII scratch tree, with the recording VCS provider.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <optional>
+#include <vector>
+
+#include "TestCommon.h"
+#include "Assets/Meta/AssetWriterTestUtils.h"
+#include "Reflect/ScopedTestTypes.h"
+
+#include "Assets/AssetId.h"
+#include "Assets/Editing/DataDocument.h"
+#include "Assets/Editing/DocumentSet.h"
+#include "Assets/Meta/AssetCommands.h"
+#include "Assets/Registry/RegistryDelta.h"
+#include "Containers/Array.h"
+#include "Containers/StringMap.h"
+#include "Reflect/DataTreeYaml.h"
+#include "Reflect/DocumentIO.h"
+#include "Reflect/ReflectMacros.h"
+#include "Reflect/TreeWalkers.h"
+#include "Reflect/TypeRegistry.h"
+
+using namespace frt;
+using namespace frt::assets;
+
+
+namespace edittest
+{
+struct SStats
+{
+	int32 Health = 10;
+	float Speed = 1.5f;
+};
+
+struct SMode
+{
+	FString Name;
+	int32 Rate = 300;
+};
+
+// A data asset with a value of every merge unit the inspector edits.
+struct SItem
+{
+	int32 Count = 1;
+	FString Label;
+	SStats Stats;               // a whole value
+	SStats Tuned;               // meta::Instanceable: per field
+	SStats Spare;               // a whole value no document below sets
+	TArray<int32> Ammo;
+	TArray<SMode> Modes;        // meta::Keyed("Name"): per key
+	TStringMap<int32> Tags;     // per key
+};
+
+struct SLootRow
+{
+	int32 Gold = 1;
+	FString Name;
+	TStringMap<int32> Mods;
+};
+}
+
+FRT_DECLARE_TYPE(edittest::SStats, "EditTest.Stats");
+FRT_DECLARE_TYPE(edittest::SMode, "EditTest.Mode");
+FRT_DECLARE_TYPE(edittest::SItem, "EditTest.Item");
+FRT_DECLARE_TYPE(edittest::SLootRow, "EditTest.LootRow");
+
+FRT_REFLECT_STRUCT(edittest::SStats)
+	FRT_FIELD(Health)
+	FRT_FIELD(Speed)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(edittest::SMode)
+	FRT_FIELD(Name)
+	FRT_FIELD(Rate)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(edittest::SItem, meta::DataAsset)
+	FRT_FIELD(Count)
+	FRT_FIELD(Label, meta::FormerNames("Title"))
+	FRT_FIELD(Stats)
+	FRT_FIELD(Tuned, meta::Instanceable)
+	FRT_FIELD(Spare)
+	FRT_FIELD(Ammo)
+	FRT_FIELD(Modes, meta::Keyed("Name"))
+	FRT_FIELD(Tags)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(edittest::SLootRow, meta::TableRow)
+	FRT_FIELD(Gold)
+	FRT_FIELD(Name)
+	FRT_FIELD(Mods)
+FRT_REFLECT_END()
+
+
+namespace
+{
+constexpr FStringLiteral ItemGuid = "4e1a7a3b9c0f42d68e1a2b3c4d5e6f71";
+constexpr FStringLiteral TableGuid = "4e2a7a3b9c0f42d68e1a2b3c4d5e6f72";
+constexpr FStringLiteral ItemPath = "/Project/Дані/Предмет.frt";
+constexpr FStringLiteral TablePath = "/Project/Дані/Здобич.frt";
+
+constexpr FStringLiteral ItemText =
+	"$type: EditTest.Item\n"
+	"$note: a crate of ammunition\n"
+	"Count: 3\n"
+	"Label: Ящик\n"
+	"Stats:\n"
+	"  Health: 20\n"
+	"Tuned:\n"
+	"  $version: 1\n"
+	"  $note: tuned by hand\n"
+	"  Health: 5\n"
+	"Ammo: [1, 2, 3]\n"
+	"Modes:\n"
+	"  Burst: { Rate: 900 }\n"
+	"  Single: { Rate: 100 }\n"
+	"Tags:\n"
+	"  heavy: 1\n"
+	"Legacy: kept as written\n";
+
+constexpr FStringLiteral TableText =
+	"$type: frt.DataTable\n"
+	"$rowType: EditTest.LootRow\n"
+	"Defaults:\n"
+	"  Gold: 5\n"
+	"  Mods:\n"
+	"    sharp: 1\n"
+	"Rows:\n"
+	"  Axe:\n"
+	"    Gold: 9\n"
+	"    Name: Сокира\n"
+	"  Bow:\n"
+	"    Name: Лук\n"
+	"  Club: ~\n";
+
+SGuid Guid (FStringView Text)
+{
+	return SGuid::Parse(Text).value_or(SGuid {});
+}
+
+reflect::CDataTree Yaml (FStringView Text)
+{
+	reflect::CDataTree tree;
+	EXPECT_TRUE(reflect::ParseYaml(Text, tree)) << FString(Text).CStr();
+	return tree;
+}
+
+reflect::SReflectedEdit Edit (reflect::EReflectedEditOp Op, FStringView Path, FStringView Value = {}, uint32 ToIndex = 0u)
+{
+	reflect::SReflectedEdit edit;
+	edit.Op = Op;
+	edit.FieldPath = FString(Path);
+	if (!Value.IsEmpty())
+	{
+		edit.Value = Yaml(Value);
+	}
+	edit.ToIndex = ToIndex;
+	return edit;
+}
+
+SAssetId RowId (FStringView Key)
+{
+	return SAssetId { Guid(TableGuid), MakeRowId(Key) };
+}
+
+// The documents' process: the scratch tree's mounts and writer, read-only or busy on demand, counting the writes.
+class CTestHost final : public IDataDocumentHost
+{
+public:
+	explicit CTestHost (test::meta::CWriterTree& InTree) : Tree(InTree) {}
+
+	const CMountTable* GetMounts () override { return &Tree.Mounts; }
+	SDocumentWriteAccess GetWriteAccess (FStringView) override
+	{
+		if (!ReadOnlyReason.IsEmpty())
+		{
+			return { nullptr, ReadOnlyReason };
+		}
+		if (bBusy)
+		{
+			return { nullptr, {}, true };
+		}
+		return { Tree.Writer.get(), {} };
+	}
+	void AfterWrite (const SAssetOp&) override { ++Writes; }
+
+	test::meta::CWriterTree& Tree;
+	FString ReadOnlyReason;
+	bool bBusy = false;
+	uint32 Writes = 0u;
+};
+
+// The scratch project with the item, the table and their metas.
+struct SFixture
+{
+	explicit SFixture (FStringView Name)
+		: Tree(Name)
+		, Host(Tree)
+	{
+		Tree.Write(ItemPath, ItemText);
+		Tree.Write(FString::Format("{}.meta", ItemPath), test::meta::MakeMetaText(Guid(ItemGuid)));
+		Tree.Write(TablePath, TableText);
+		Tree.Write(FString::Format("{}.meta", TablePath), test::meta::MakeMetaText(Guid(TableGuid)));
+	}
+
+	std::unique_ptr<CDataDocument> OpenItem ()
+	{
+		SDiagnostic problem;
+		std::unique_ptr<CDataDocument> document = CDataDocument::Open(&Host, SAssetId { Guid(ItemGuid), 0u }, ItemPath, &problem);
+		EXPECT_NE(document, nullptr) << problem.Message.CStr();
+		return document;
+	}
+
+	std::unique_ptr<CDataDocument> OpenTable ()
+	{
+		SDiagnostic problem;
+		std::unique_ptr<CDataDocument> document = CDataDocument::Open(&Host, SAssetId { Guid(TableGuid), 0u }, TablePath, &problem);
+		EXPECT_NE(document, nullptr) << problem.Message.CStr();
+		return document;
+	}
+
+	test::meta::CWriterTree Tree;
+	CTestHost Host;
+};
+
+FString Emitted (const CDataDocument& Document)
+{
+	FString text;
+	SDiagnostic error;
+	EXPECT_TRUE(Document.Emit(text, &error)) << error.Message.CStr();
+	return text;
+}
+
+// The effective value at Path of Target (the layers merged), as text; "" when absent.
+FString EffectiveText (const CDataDocument& Document, const SAssetId& Target, FStringView Path)
+{
+	const reflect::CDataTree merged = reflect::MergeLayers(Document.GetObjectType(), Document.GetLayers(Target));
+	const reflect::HDataNode value = merged.GetRoot().Find(Path);
+	return value.IsScalar() ? FString(value.GetText()) : FString();
+}
+
+// The lines of Text without the block of the row Key (its "  Key:" line and the deeper lines after it).
+FString WithoutRow (FStringView Text, FStringView Key)
+{
+	FString out;
+	bool bInRow = false;
+	FStringView rest = Text;
+	const FString head = FString::Format("  {}:", Key);
+	while (!rest.IsEmpty())
+	{
+		const SStringSplit split = rest.SplitFirst('\n');
+		const FStringView line = split.Left;
+		rest = split.bFound ? split.Right : FStringView();
+		if (line.StartsWith(head.View()))
+		{
+			bInRow = true;
+			continue;
+		}
+		if (bInRow && line.StartsWith("    "))
+		{
+			continue;
+		}
+		bInRow = false;
+		out += line;
+		out += '\n';
+	}
+	return out;
+}
+}
+
+
+TEST(DataDocumentTest, EveryOpAndItsUndoLeaveTheEmittedBytesAsTheyWereAndRedoGivesTheEditAgain)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - кожна дія");
+	using reflect::EReflectedEditOp;
+	struct SCase
+	{
+		const char* What;
+		reflect::SReflectedEdit Edit;
+	};
+	const SCase cases[] = {
+		{ "a scalar at the root", Edit(EReflectedEditOp::Set, "Count", "7") },
+		{ "a string", Edit(EReflectedEditOp::Set, "Label", "\"Новий ящик\"") },
+		{ "a former name", Edit(EReflectedEditOp::Set, "Title", "Перейменований") },
+		{ "inside a whole value the source holds", Edit(EReflectedEditOp::Set, "Stats.Speed", "4") },
+		{ "inside a whole value no layer sets", Edit(EReflectedEditOp::Set, "Spare.Health", "77") },
+		{ "an Instanceable struct's field", Edit(EReflectedEditOp::Set, "Tuned.Speed", "2.25") },
+		{ "a keyed entry's field", Edit(EReflectedEditOp::Set, "Modes.Burst.Rate", "1200") },
+		{ "a new keyed entry", Edit(EReflectedEditOp::AddKey, "Modes.Auto") },
+		{ "a new map entry", Edit(EReflectedEditOp::AddKey, "Tags.light", "2") },
+		{ "an item inserted", Edit(EReflectedEditOp::AddKey, "Ammo.1", "9") },
+		{ "an item appended", Edit(EReflectedEditOp::AddKey, "Ammo.3") },
+		{ "an own keyed entry removed", Edit(EReflectedEditOp::RemoveKey, "Modes.Single") },
+		{ "an item removed", Edit(EReflectedEditOp::RemoveKey, "Ammo.0") },
+		{ "an item moved", Edit(EReflectedEditOp::MoveItem, "Ammo.2", {}, 0u) },
+		{ "a reset at the root", Edit(EReflectedEditOp::Reset, "Count") },
+		{ "a reset inside a whole value", Edit(EReflectedEditOp::Reset, "Stats.Health") },
+		{ "a whole value set", Edit(EReflectedEditOp::Set, "Stats", "{ Health: 1, Speed: 2 }") },
+		{ "the root's $note", Edit(EReflectedEditOp::Set, "$note", "\"changed\"") },
+		{ "a nested $note reset", Edit(EReflectedEditOp::Reset, "Tuned.$note") },
+	};
+	for (const SCase& testCase : cases)
+	{
+		SCOPED_TRACE(testCase.What);
+		std::unique_ptr<CDataDocument> document = fixture.OpenItem();
+		ASSERT_NE(document, nullptr);
+		ASSERT_FALSE(document->IsReadOnly()) << document->GetReadOnlyReason().CStr();
+		const FString before = Emitted(*document);
+		const uint64 revision = document->GetRevision();
+		FString error;
+		ASSERT_TRUE(document->Execute(SAssetCommand { document->GetId(), testCase.Edit }, &error)) << error.CStr();
+		const FString edited = Emitted(*document);
+		EXPECT_NE(edited, before) << "the edit changes the bytes";
+		EXPECT_TRUE(document->IsDirty());
+		EXPECT_GT(document->GetRevision(), revision);
+		ASSERT_TRUE(document->Undo(&error)) << error.CStr();
+		EXPECT_EQ(Emitted(*document), before) << "undo leaves the bytes as they were:\n" << edited.CStr();
+		EXPECT_FALSE(document->IsDirty());
+		ASSERT_TRUE(document->Redo(&error)) << error.CStr();
+		EXPECT_EQ(Emitted(*document), edited) << "redo gives the edit's bytes again";
+		ASSERT_TRUE(document->Undo(&error)) << error.CStr();
+		EXPECT_EQ(Emitted(*document), before);
+	}
+
+	// What some of them mean.
+	std::unique_ptr<CDataDocument> document = fixture.OpenItem();
+	const SAssetId item = document->GetId();
+	ASSERT_TRUE(document->Execute(SAssetCommand { item, Edit(EReflectedEditOp::Set, "Title", "Перейменований") }));
+	EXPECT_EQ(EffectiveText(*document, item, "Label"), FString("Перейменований")) << "a former name names its field";
+	EXPECT_FALSE(document->GetTree().GetRoot().FindChild("Title").IsValid());
+	ASSERT_TRUE(document->Execute(SAssetCommand { item, Edit(EReflectedEditOp::Set, "Spare.Health", "77") }));
+	const reflect::HDataNode spare = document->GetTree().GetRoot().FindChild("Spare");
+	ASSERT_TRUE(spare.IsMap());
+	EXPECT_EQ(spare.GetCount(), 1u) << "a whole value the source writes holds what differs from the C++ default";
+	{
+		// The value read as ReadEffective reads it: the field the whole value leaves out is its C++ default.
+		edittest::SItem typed;
+		const reflect::HDataNode root = document->GetTree().GetRoot();
+		ASSERT_TRUE(reflect::ReadEffective(document->GetType(), std::span<const reflect::HDataNode>(&root, 1u), &typed));
+		EXPECT_EQ(typed.Spare.Health, 77);
+		EXPECT_EQ(typed.Spare.Speed, 1.5f);
+		EXPECT_EQ(typed.Stats.Health, 20);
+	}
+	ASSERT_TRUE(document->Execute(SAssetCommand { item, Edit(EReflectedEditOp::Set, "Stats.Speed", "4") }));
+	EXPECT_EQ(EffectiveText(*document, item, "Stats.Health"), FString("20")) << "the sibling the source holds stays";
+	ASSERT_TRUE(document->Execute(SAssetCommand { item, Edit(EReflectedEditOp::MoveItem, "Ammo.2", {}, 0u) }));
+	const reflect::HDataNode ammo = document->GetTree().GetRoot().FindChild("Ammo");
+	ASSERT_EQ(ammo.GetCount(), 3u);
+	EXPECT_EQ(ammo.GetValue(0u).GetText(), FStringView("3"));
+	EXPECT_EQ(document->GetUndoStack().size(), 3u + 1u);
+
+	// Edits that do not apply change nothing and are not recorded.
+	const FString kept = Emitted(*document);
+	FString error;
+	EXPECT_FALSE(document->Execute(SAssetCommand { item, Edit(EReflectedEditOp::AddKey, "Modes.Burst") }, &error)) << "a key that exists";
+	EXPECT_FALSE(error.IsEmpty());
+	EXPECT_FALSE(document->Execute(SAssetCommand { item, Edit(EReflectedEditOp::MoveItem, "Ammo.0", {}, 5u) }, &error)) << "past the end";
+	EXPECT_FALSE(document->Execute(SAssetCommand { item, Edit(EReflectedEditOp::Reset, "Spare.Speed") }, &error)) << "not held";
+	EXPECT_FALSE(document->Execute(SAssetCommand { item, Edit(EReflectedEditOp::Set, "NoSuchField", "1") }, &error));
+	EXPECT_FALSE(document->Execute(SAssetCommand { item, Edit(EReflectedEditOp::Set, "Count") }, &error)) << "Set needs a value";
+	EXPECT_FALSE(document->Execute(SAssetCommand { SAssetId { Guid(TableGuid), 0u }, Edit(EReflectedEditOp::Set, "Count", "1") }, &error));
+	EXPECT_EQ(Emitted(*document), kept);
+	EXPECT_EQ(document->GetUndoStack().size(), 4u);
+	EXPECT_TRUE(document->GetRedoStack().empty());
+	ASSERT_TRUE(document->Undo());
+	EXPECT_EQ(document->GetRedoStack().size(), 1u);
+	ASSERT_TRUE(document->Execute(SAssetCommand { item, Edit(EReflectedEditOp::Set, "Count", "8") }));
+	EXPECT_TRUE(document->GetRedoStack().empty()) << "a new edit empties the redo stack";
+}
+
+TEST(DataDocumentTest, ResetDeletesTheKeyAndTheValueComesFromTheTablesDefaultsAndAnInheritedEntryIsTombstoned)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - скидання");
+	std::unique_ptr<CDataDocument> table = fixture.OpenTable();
+	ASSERT_NE(table, nullptr);
+	ASSERT_TRUE(table->IsTable());
+	EXPECT_EQ(table->FindRowKey(MakeRowId("Axe")), FString("Axe"));
+	using reflect::EReflectedEditOp;
+	const SAssetId axe = RowId("Axe");
+	const SAssetId bow = RowId("Bow");
+	EXPECT_EQ(EffectiveText(*table, axe, "Gold"), FString("9"));
+	const FString before = Emitted(*table);
+
+	FString error;
+	ASSERT_TRUE(table->Execute(SAssetCommand { axe, Edit(EReflectedEditOp::Reset, "Gold") }, &error)) << error.CStr();
+	EXPECT_FALSE(table->GetOwnNode(axe).FindChild("Gold").IsValid()) << "reset deletes the key";
+	EXPECT_EQ(EffectiveText(*table, axe, "Gold"), FString("5")) << "the effective value comes from Defaults:";
+	ASSERT_TRUE(table->Undo(&error)) << error.CStr();
+	EXPECT_EQ(Emitted(*table), before);
+
+	// An entry Defaults: gives is tombstoned in the row; an own one is deleted.
+	ASSERT_TRUE(table->Execute(SAssetCommand { bow, Edit(EReflectedEditOp::RemoveKey, "Mods.sharp") }, &error)) << error.CStr();
+	const reflect::HDataNode tombstone = table->GetOwnNode(bow).Find("Mods.sharp");
+	ASSERT_TRUE(tombstone.IsValid());
+	EXPECT_TRUE(tombstone.IsNull());
+	const reflect::CDataTree merged = reflect::MergeLayers(table->GetObjectType(), table->GetLayers(bow));
+	EXPECT_FALSE(merged.GetRoot().Find("Mods.sharp").IsValid());
+	EXPECT_FALSE(table->Execute(SAssetCommand { bow, Edit(EReflectedEditOp::RemoveKey, "Mods.sharp") }, &error)) << "removed already";
+	ASSERT_TRUE(table->Execute(SAssetCommand { bow, Edit(EReflectedEditOp::AddKey, "Mods.keen", "3") }, &error)) << error.CStr();
+	ASSERT_TRUE(table->Execute(SAssetCommand { bow, Edit(EReflectedEditOp::RemoveKey, "Mods.keen") }, &error)) << error.CStr();
+	EXPECT_FALSE(table->GetOwnNode(bow).Find("Mods.keen").IsValid()) << "an own entry is deleted, not tombstoned";
+	while (table->CanUndo())
+	{
+		ASSERT_TRUE(table->Undo(&error)) << error.CStr();
+	}
+	EXPECT_EQ(Emitted(*table), before);
+
+	// A row written as null (every default) takes an edit, and its undo writes null again.
+	const SAssetId club = RowId("Club");
+	ASSERT_TRUE(table->Execute(SAssetCommand { club, Edit(EReflectedEditOp::Set, "Name", "Палиця") }, &error)) << error.CStr();
+	EXPECT_EQ(EffectiveText(*table, club, "Name"), FString("Палиця"));
+	EXPECT_EQ(EffectiveText(*table, club, "Gold"), FString("5"));
+	ASSERT_TRUE(table->Undo(&error)) << error.CStr();
+	EXPECT_EQ(Emitted(*table), before);
+	EXPECT_FALSE(table->Execute(SAssetCommand { SAssetId { Guid(TableGuid), 0u }, Edit(EReflectedEditOp::Set, "Gold", "1") }, &error))
+		<< "a table's edits name a row";
+	EXPECT_FALSE(table->Execute(SAssetCommand { RowId("Nope"), Edit(EReflectedEditOp::Set, "Gold", "1") }, &error));
+}
+
+TEST(DataDocumentTest, ARowEditChangesOnlyThatRowsBytes)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - рядок");
+	std::unique_ptr<CDataDocument> table = fixture.OpenTable();
+	ASSERT_NE(table, nullptr);
+	const FString before = Emitted(*table);
+	using reflect::EReflectedEditOp;
+	for (const reflect::SReflectedEdit& edit : { Edit(EReflectedEditOp::Set, "Gold", "12"), Edit(EReflectedEditOp::AddKey, "Mods.keen", "2"),
+		Edit(EReflectedEditOp::RemoveKey, "Mods.sharp"), Edit(EReflectedEditOp::Set, "Name", "\"Довгий лук\"") })
+	{
+		ASSERT_TRUE(table->Execute(SAssetCommand { RowId("Bow"), edit }));
+	}
+	const FString after = Emitted(*table);
+	EXPECT_NE(after, before);
+	EXPECT_EQ(WithoutRow(after, "Bow"), WithoutRow(before, "Bow")) << "before:\n" << before.CStr() << "after:\n" << after.CStr();
+	EXPECT_NE(WithoutRow(after, "Axe"), WithoutRow(before, "Axe"));
+}
+
+TEST(DataDocumentTest, SaveChecksOutBeforeItWritesNeverWritesTheMetaAndWritesCanonicalBytes)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - збереження");
+	const FString metaPath = FString::Format("{}.meta", ItemPath);
+	const FString meta = fixture.Tree.Read(metaPath);
+	std::unique_ptr<CDataDocument> document = fixture.OpenItem();
+	ASSERT_NE(document, nullptr);
+	EXPECT_TRUE(fixture.Tree.Vcs.GetWriteCalls().empty()) << "opening asks the VCS nothing";
+	using reflect::EReflectedEditOp;
+	FString error;
+	ASSERT_TRUE(document->Execute(SAssetCommand { document->GetId(), Edit(EReflectedEditOp::Set, "Count", "11") }, &error)) << error.CStr();
+	const std::vector<test::CRecordingVcsProvider::SCall> firstEdit = fixture.Tree.Vcs.GetWriteCalls();
+	ASSERT_EQ(firstEdit.size(), 1u) << "the first edit checks the file out";
+	EXPECT_EQ(firstEdit[0].Name, FString("CheckOut"));
+	EXPECT_EQ(firstEdit[0].Files, std::vector<FString> { fixture.Tree.VcsPath(ItemPath) });
+	ASSERT_TRUE(document->Execute(SAssetCommand { document->GetId(), Edit(EReflectedEditOp::Set, "Count", "12") }, &error));
+	EXPECT_EQ(fixture.Tree.Vcs.GetWriteCalls().size(), 1u) << "once";
+
+	FString fileDuringCheckOut;
+	fixture.Tree.Vcs.SetDuringNextCheckOut([&] { fileDuringCheckOut = fixture.Tree.Read(ItemPath); });
+	ASSERT_TRUE(document->Save(&error)) << error.CStr();
+	EXPECT_EQ(fileDuringCheckOut, FString(ItemText)) << "the save's check-out comes before its write";
+	const FString saved = fixture.Tree.Read(ItemPath);
+	EXPECT_EQ(saved, Emitted(*document));
+	EXPECT_NE(saved.View().Find("Count: 12"), FStringView::NotFound);
+	EXPECT_EQ(fixture.Tree.Read(metaPath), meta) << "the meta is never written";
+	for (const test::CRecordingVcsProvider::SCall& call : fixture.Tree.Vcs.GetWriteCalls())
+	{
+		EXPECT_EQ(call.Name, FString("CheckOut")) << "a save adds, moves and deletes nothing";
+	}
+	EXPECT_FALSE(document->IsDirty());
+	EXPECT_EQ(fixture.Host.Writes, 1u);
+
+	// Canonical: the saved bytes parsed and emitted again are the same bytes.
+	reflect::CDataTree reread = Yaml(saved);
+	FString again;
+	ASSERT_TRUE(reflect::EmitDocument(reread, document->GetType(), again));
+	EXPECT_EQ(again, saved);
+}
+
+TEST(DataDocumentTest, AFileChangedSinceItWasReadIsNeverOverwrittenAndRevertReadsItAgain)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - застаріле");
+	std::unique_ptr<CDataDocument> document = fixture.OpenItem();
+	ASSERT_NE(document, nullptr);
+	ASSERT_TRUE(document->Execute(SAssetCommand { document->GetId(), Edit(reflect::EReflectedEditOp::Set, "Count", "11") }));
+	constexpr FStringLiteral theirs = "$type: EditTest.Item\nCount: 40\n";
+	fixture.Tree.Write(ItemPath, theirs);
+	FString error;
+	EXPECT_FALSE(document->Save(&error));
+	EXPECT_NE(error.View().Find("changed on disk"), FStringView::NotFound) << error.CStr();
+	EXPECT_EQ(fixture.Tree.Read(ItemPath), FString(theirs)) << "never overwritten";
+	EXPECT_TRUE(document->IsDirty());
+	ASSERT_TRUE(document->Revert(&error)) << error.CStr();
+	EXPECT_FALSE(document->IsDirty());
+	EXPECT_FALSE(document->CanUndo());
+	EXPECT_EQ(EffectiveText(*document, document->GetId(), "Count"), FString("40"));
+	EXPECT_EQ(EffectiveText(*document, document->GetId(), "Stats.Health"), FString("10"));
+}
+
+TEST(DataDocumentTest, ARefusedCheckOutLeavesTheDocumentReadOnlyNamingTheOwner)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - відмова");
+	fixture.Tree.Vcs.Refuse("CheckOut", EVcsError::LockedByOther, "locked in another workspace");
+	fixture.Tree.Vcs.SetStatus(fixture.Tree.VcsPath(ItemPath), SVcsStatus { EVcsState::LockedByOther, FString("Олеся") });
+	std::unique_ptr<CDataDocument> document = fixture.OpenItem();
+	ASSERT_NE(document, nullptr);
+	EXPECT_FALSE(document->IsReadOnly()) << "nothing is asked before the first edit";
+	const FString before = Emitted(*document);
+	FString error;
+	EXPECT_FALSE(document->Execute(SAssetCommand { document->GetId(), Edit(reflect::EReflectedEditOp::Set, "Count", "11") }, &error));
+	EXPECT_TRUE(document->IsReadOnly());
+	EXPECT_NE(document->GetReadOnlyReason().View().Find("Олеся"), FStringView::NotFound) << document->GetReadOnlyReason().CStr();
+	EXPECT_EQ(Emitted(*document), before);
+	EXPECT_FALSE(document->Save(&error));
+	EXPECT_EQ(fixture.Tree.Read(ItemPath), FString(ItemText));
+}
+
+TEST(DataDocumentTest, AReadOnlyRunCannotEditOrWriteAndANewerBuildsDocumentOpensReadOnly)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - лише читання");
+	fixture.Host.ReadOnlyReason = "this process is read-only (-Assets:ReadOnly=1)";
+	std::unique_ptr<CDataDocument> document = fixture.OpenItem();
+	ASSERT_NE(document, nullptr);
+	EXPECT_TRUE(document->IsReadOnly());
+	EXPECT_EQ(document->GetReadOnlyReason(), fixture.Host.ReadOnlyReason);
+	FString error;
+	EXPECT_FALSE(document->Execute(SAssetCommand { document->GetId(), Edit(reflect::EReflectedEditOp::Set, "Count", "11") }, &error));
+	EXPECT_FALSE(document->Save(&error));
+	EXPECT_TRUE(fixture.Tree.Vcs.GetCalls().empty()) << "a read-only run asks the VCS nothing";
+	EXPECT_EQ(fixture.Tree.Read(ItemPath), FString(ItemText));
+	EXPECT_EQ(fixture.Host.Writes, 0u);
+
+	// TYPE005: written by a newer build.
+	fixture.Host.ReadOnlyReason.Clear();
+	fixture.Tree.Write(ItemPath, "$type: EditTest.Item\n$version: 9\nCount: 2\n");
+	std::unique_ptr<CDataDocument> newer = fixture.OpenItem();
+	ASSERT_NE(newer, nullptr);
+	EXPECT_TRUE(newer->IsReadOnly());
+	EXPECT_NE(newer->GetReadOnlyReason().View().Find("TYPE005"), FStringView::NotFound) << newer->GetReadOnlyReason().CStr();
+	EXPECT_FALSE(newer->Execute(SAssetCommand { newer->GetId(), Edit(reflect::EReflectedEditOp::Set, "Count", "3") }, &error));
+}
+
+TEST(DataDocumentTest, UnknownKeysNotesAndANestedVersionSurviveAnEditAndASave)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - невідомі ключі");
+	// A whole value holding a `$version`, a `$note` and an unknown key, edited inside: they stay too.
+	fixture.Tree.Write(ItemPath, FString::Format("{}Spare:\n  $version: 2\n  $note: spare note\n  Health: 3\n  Retired: 1\n", ItemText));
+	std::unique_ptr<CDataDocument> document = fixture.OpenItem();
+	ASSERT_NE(document, nullptr);
+	using reflect::EReflectedEditOp;
+	FString error;
+	const SAssetId item = document->GetId();
+	for (const reflect::SReflectedEdit& edit : { Edit(EReflectedEditOp::Set, "Count", "5"), Edit(EReflectedEditOp::Set, "Tuned.Speed", "3"),
+		Edit(EReflectedEditOp::Set, "Spare.Speed", "6"), Edit(EReflectedEditOp::Set, "Stats.Speed", "2") })
+	{
+		ASSERT_TRUE(document->Execute(SAssetCommand { item, edit }, &error)) << error.CStr();
+	}
+	ASSERT_TRUE(document->Save(&error)) << error.CStr();
+	const FString saved = fixture.Tree.Read(ItemPath);
+	for (const FStringView kept : { FStringView("Legacy: kept as written"), FStringView("$note: a crate of ammunition"),
+		FStringView("$note: tuned by hand"), FStringView("$version: 1"), FStringView("$version: 2"), FStringView("$note: spare note"),
+		FStringView("Retired: 1") })
+	{
+		EXPECT_NE(saved.View().Find(kept), FStringView::NotFound) << FString(kept).CStr() << " in\n" << saved.CStr();
+	}
+	const reflect::CDataTree reread = Yaml(saved);
+	EXPECT_EQ(reread.GetRoot().Find("Tuned.$version").GetText(), FStringView("1"));
+	EXPECT_EQ(reread.GetRoot().Find("Spare.$version").GetText(), FStringView("2"));
+	EXPECT_EQ(reread.GetRoot().Find("Spare.Speed").GetText(), FStringView("6"));
+}
+
+TEST(DataDocumentTest, TheSetsQueueChangesNothingUntilApplyPendingAndASaveWaitsForABusyWriter)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SItem>(), test::TypeDescOf<edittest::SLootRow>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - черга");
+	CDocumentSet set(&fixture.Host);
+	const SAssetId item { Guid(ItemGuid), 0u };
+	CDataDocument* document = set.Open(item, ItemPath);
+	ASSERT_NE(document, nullptr);
+	EXPECT_EQ(set.Open(item, ItemPath), document) << "one document per asset";
+	CDocumentAccess access(set, item, document->GetObjectType());
+	EXPECT_FALSE(access.IsReadOnly());
+	EXPECT_EQ(access.Read("Count").GetText(), FStringView("3"));
+	EXPECT_TRUE(access.IsPresent("Count"));
+	EXPECT_FALSE(access.IsPresent("Spare"));
+	EXPECT_EQ(access.Read("Spare.Speed").GetText(), FStringView("1.5")) << "the effective value: the C++ default";
+	EXPECT_EQ(access.Read("$note").GetText(), FStringView("a crate of ammunition"));
+	EXPECT_EQ(access.Read("Tuned.$note").GetText(), FStringView("tuned by hand"));
+	uint32 fields = 0u;
+	EXPECT_TRUE(access.ForEachField("", [&] (const reflect::SReflectedField&) { ++fields; }));
+	EXPECT_EQ(fields, 8u);
+
+	ASSERT_TRUE(access.RequestEdit(Edit(reflect::EReflectedEditOp::Set, "Count", "5")));
+	EXPECT_TRUE(set.HasPending());
+	EXPECT_EQ(access.Read("Count").GetText(), FStringView("3")) << "queued, not applied";
+	EXPECT_EQ(set.ApplyPending(), 1u);
+	EXPECT_EQ(access.Read("Count").GetText(), FStringView("5"));
+	EXPECT_EQ(document->GetStatus(), FString("Set Count"));
+	ASSERT_EQ(set.GetDirtyDocuments().size(), 1u);
+	EXPECT_EQ(set.GetDirtyDocuments().front(), document);
+	EXPECT_FALSE(set.Close(item)) << "a dirty document stays open";
+
+	fixture.Host.bBusy = true;
+	set.RequestSave(item);
+	set.RequestUndo(item);
+	EXPECT_EQ(set.ApplyPending(), 0u);
+	EXPECT_TRUE(set.HasPending()) << "the save, and what follows it, wait for the writer";
+	EXPECT_EQ(fixture.Tree.Read(ItemPath), FString(ItemText));
+	fixture.Host.bBusy = false;
+	EXPECT_EQ(set.ApplyPending(), 2u);
+	EXPECT_FALSE(set.HasPending());
+	EXPECT_NE(fixture.Tree.Read(ItemPath).View().Find("Count: 5"), FStringView::NotFound);
+	EXPECT_EQ(access.Read("Count").GetText(), FStringView("3")) << "the undo after the save";
+	EXPECT_TRUE(document->IsDirty());
+	set.RequestRevert(item);
+	EXPECT_EQ(set.ApplyPending(), 1u);
+	EXPECT_EQ(access.Read("Count").GetText(), FStringView("5")) << "revert reads the saved file";
+	EXPECT_TRUE(set.Close(item));
+	EXPECT_EQ(access.GetDocument(), nullptr);
+	EXPECT_TRUE(access.IsReadOnly()) << "a closed document's accessor edits nothing";
+	EXPECT_FALSE(access.RequestEdit(Edit(reflect::EReflectedEditOp::Set, "Count", "6")));
+}
