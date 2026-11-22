@@ -1463,7 +1463,13 @@ void CStreamableManager::SImpl::OnZero (HAsset Slot)
 		return;   // a cooked slot never loaded
 	}
 	const EAssetState state = Table.GetState(Slot);
-	if (state == EAssetState::Ready)
+	if (state == EAssetState::Ready && (load->bTransient || load->bChanged))
+	{
+		// Not for the soft cache: nothing could revive a transient (no id lookup finds it), and a payload whose asset changed
+		// while it was held is stale (G6b's reload swaps a held one). It goes; a request loads the new data.
+		FreeSlotNow(Slot);
+	}
+	else if (state == EAssetState::Ready)
 	{
 		// The soft cache: still Ready for TryGet, its private refs released so its dependencies can go Cached in their own
 		// pools. Eviction is the CpuData pool's (G6b).

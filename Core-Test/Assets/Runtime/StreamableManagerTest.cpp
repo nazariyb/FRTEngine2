@@ -2,7 +2,8 @@
 // decisions 19-23, 36, 51-53; piece G6, first half) over the fake catalog, the fake build provider, the fake I/O backend
 // and the test asset types (FakeCatalog.h, TestAssetTypes.h). Invariants:
 // - V10, the state table: a load goes Building (dev) -> Reading -> Decoding -> WaitingDeps -> Finalizing -> Ready, a
-//   resident asset is complete at once, zero refs make Ready Cached and a request or a ref revives it (waiting in
+//   resident asset is complete at once, zero refs make Ready Cached (a transient, or an asset changed while held, is
+//   freed instead) and a request or a ref revives it (waiting in
 //   WaitingDeps while a dependency it lost while Cached loads again), a load nobody wants
 //   any more is freed (never Failed); a real error is Failed with its Failed placeholder and one LOADxxx line, stays silent
 //   when asked again, and loads again after its asset changed or (a failed build) after Retry; a DDC read failure is a
@@ -453,6 +454,42 @@ TEST(StreamableStateTable, AHeldFailedSlotOfAnUnknownIdOrAChangedTypeStaysFailed
 	EXPECT_EQ(world.TextOf(loadedRetyped.GetSlot()), "now a model");
 	EXPECT_EQ(world.Table.GetAssetType(loadedRetyped.GetSlot()), test::STestAssetTypes::ModelIndex) << "made again with its new type";
 	EXPECT_EQ(world.Types.Model.Decodes, 1u);
+}
+
+// At zero refs a slot nothing could revive, or whose payload is stale, is freed rather than Cached: a released transient
+// (no id lookup finds it) and a Ready asset whose asset changed while a handle held it - each payload unloaded, Unloaded
+// listed, the soft cache empty - and a request then loads the changed asset's new data.
+TEST(StreamableStateTable, AReleasedTransientAndAnAssetChangedWhileHeldAreFreedNotCached)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "v1" });
+	SAssetHeapBlock bytes = world.Heap.Allocate(9u, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
+	std::memcpy(bytes.GetData(), "transient", 9u);
+	CStreamableHandle transient = world.Engine().RegisterTransient(SDerivedIdentity { "Test.Generator", 9u }, test::STestAssetTypes::BlobIndex,
+		reflect::InvalidTypeId, std::span<const SAssetHeapBlock>(&bytes, 1u));
+	CStreamableHandle held = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	ASSERT_TRUE(transient.WaitUntilComplete(10.0));
+	ASSERT_TRUE(held.WaitUntilComplete(10.0));
+	const HAsset transientSlot = transient.GetSlot();
+	const HAsset slot = held.GetSlot();
+	world.SetChunks(a, { "v2" });
+	world.Republish(a);
+	world.Catalog.MarkChanged(a);
+	world.Pump();
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready) << "held: it serves until its reload (G6b)";
+
+	transient.Release();
+	held.Release();
+	world.Pump();
+	EXPECT_FALSE(world.Table.IsLive(transientSlot));
+	EXPECT_FALSE(world.Table.IsLive(slot));
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Unloaded), 2u);
+	EXPECT_EQ(world.Types.Blob.Destroyed, 2u);
+	EXPECT_EQ(world.Get().GetStats().SoftCacheCount, 0u);
+	CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	ASSERT_TRUE(again.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.TextOf(again.GetSlot()), "v2");
 }
 
 // Cancel and Release never fail a slot: a cancelled read stops at once and its slot is freed; a released load is freed at
