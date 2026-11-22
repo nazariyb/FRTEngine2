@@ -306,6 +306,66 @@ TEST(StreamableStateTable, AFailedBuildLoadsAgainAfterRetry)
 	EXPECT_EQ(world.TextOf(slot), "built");
 }
 
+// A held Failed slot loads again in place only as what it was made as: an id that was unknown (no runtime type) and an
+// asset whose catalog entry now names another type stay Failed - no read, no decode - while a handle holds them, even after
+// their asset changed; once nothing holds them, the next request makes each again from the catalog and it loads.
+TEST(StreamableStateTable, AHeldFailedSlotOfAnUnknownIdOrAChangedTypeStaysFailedUntilReleased)
+{
+	CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+	const SAssetId64 unknown = TestId(1u);
+	const SAssetId64 retyped = TestId(2u);
+	world.AddAsset(retyped, test::STestAssetTypes::BlobIndex, { "fail-decode as a blob" });
+	test::CLogCapture capture;
+
+	CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&unknown, 1u));
+	CStreamableHandle firstRetyped = world.Get().Request(std::span<const SAssetId64>(&retyped, 1u));
+	ASSERT_TRUE(first.WaitUntilComplete(10.0));
+	ASSERT_TRUE(firstRetyped.WaitUntilComplete(10.0));
+	const HAsset unknownSlot = first.GetSlot();
+	const HAsset retypedSlot = firstRetyped.GetSlot();
+	EXPECT_EQ(world.StateOf(unknownSlot), EAssetState::Failed);
+	EXPECT_EQ(world.StateOf(retypedSlot), EAssetState::Failed);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u);
+
+	// Both assets change while the first handles hold the Failed slots: the unknown id appears, the blob becomes a model.
+	world.AddAsset(unknown, test::STestAssetTypes::BlobIndex, { "arrived" });
+	world.SetChunks(retyped, { "now a model" });
+	world.Catalog.Add(retyped, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId, FString::Format("/Project/Test/{:016x}", retyped.Value));
+	world.Republish(retyped);
+	world.Catalog.MarkChanged(unknown);
+	world.Catalog.MarkChanged(retyped);
+	world.Pump();
+	const uint64 issued = world.Fake.GetIssuedGroupCount();
+	{
+		CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&unknown, 1u));
+		CStreamableHandle againRetyped = world.Get().Request(std::span<const SAssetId64>(&retyped, 1u));
+		ASSERT_TRUE(again.WaitUntilComplete(10.0));
+		ASSERT_TRUE(againRetyped.WaitUntilComplete(10.0));
+		EXPECT_EQ(again.GetSlot(), unknownSlot);
+		EXPECT_EQ(againRetyped.GetSlot(), retypedSlot);
+		EXPECT_TRUE(again.HasFailures());
+		EXPECT_TRUE(againRetyped.HasFailures());
+	}
+	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), issued) << "nothing read while held";
+	EXPECT_EQ(world.Types.Blob.Decodes, 1u) << "only the first, failed decode";
+	EXPECT_EQ(world.Types.Model.Decodes, 0u) << "never decoded by the old slot's type";
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u);
+
+	first.Release();
+	firstRetyped.Release();
+	world.Pump();
+	CStreamableHandle loaded = world.Get().Request(std::span<const SAssetId64>(&unknown, 1u));
+	CStreamableHandle loadedRetyped = world.Get().Request(std::span<const SAssetId64>(&retyped, 1u));
+	ASSERT_TRUE(loaded.WaitUntilComplete(10.0));
+	ASSERT_TRUE(loadedRetyped.WaitUntilComplete(10.0));
+	EXPECT_FALSE(loaded.HasFailures());
+	EXPECT_FALSE(loadedRetyped.HasFailures());
+	EXPECT_EQ(world.TextOf(loaded.GetSlot()), "arrived");
+	EXPECT_EQ(world.TextOf(loadedRetyped.GetSlot()), "now a model");
+	EXPECT_EQ(world.Table.GetAssetType(loadedRetyped.GetSlot()), test::STestAssetTypes::ModelIndex) << "made again with its new type";
+	EXPECT_EQ(world.Types.Model.Decodes, 1u);
+}
+
 // Cancel and Release never fail a slot: a cancelled read stops at once and its slot is freed; a released load is freed at
 // the next Pump's zero-ref drain; neither publishes Failed.
 TEST(StreamableStateTable, CancelAndReleaseFreeALoadNobodyWantsWithoutFailingIt)

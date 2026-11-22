@@ -353,7 +353,7 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 			const SSlotLoad* load = LoadOf(slot);
 			const std::optional<SCatalogEntry> entry = Catalog.Find(Id);
 			if (load != nullptr && (load->Failed == EFailCause::Unknown || load->bChanged) && entry.has_value()
-				&& (entry->AssetType != Table.GetAssetType(slot) || entry->Type != Table.GetType(slot)))
+				&& (entry->AssetType != Table.GetAssetType(slot) || entry->Type != Table.GetType(slot) || entry->RowType != load->RowType))
 			{
 				FreeSlotNow(slot);
 				slot = {};
@@ -493,20 +493,21 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 bool CStreamableManager::SImpl::NeedsRetry (HAsset Slot, SSlotLoad& Load)
 {
 	// V10: a Failed slot loads again after its asset changed, or - for a failed build - once the provider would build it
-	// again (Retry, a source change); an unknown id once the catalog knows it.
+	// again (Retry, a source change). It loads again in place only as what it was made as: a slot with no runtime type (an
+	// id that was unknown, a type with no loader) or whose catalog entry now names another type stays Failed while it is
+	// held, and the first request after nobody holds it makes it again from the catalog (WalkClosure).
+	if (Load.Type == nullptr)
+	{
+		return false;
+	}
+	const SAssetId64 id = Table.GetId64(Slot);
 	if (Load.bChanged)
 	{
-		return true;
+		const std::optional<SCatalogEntry> entry = Catalog.Find(id);
+		return entry.has_value() && entry->AssetType == Table.GetAssetType(Slot) && entry->Type == Table.GetType(Slot)
+			&& entry->RowType == Load.RowType;
 	}
-	switch (Load.Failed)
-	{
-		case EFailCause::Unknown:
-			return Load.Type != nullptr && Catalog.Find(Table.GetId64(Slot)).has_value();
-		case EFailCause::Build:
-			return Provider != nullptr && Provider->Ensure(Table.GetId64(Slot), Load.Priority) != EEnsureResult::Failed;
-		default:
-			return false;
-	}
+	return Load.Failed == EFailCause::Build && Provider != nullptr && Provider->Ensure(id, Load.Priority) != EEnsureResult::Failed;
 }
 
 void CStreamableManager::SImpl::StartLoad (HAsset Slot, ELoadPriority Priority)
@@ -548,10 +549,12 @@ void CStreamableManager::SImpl::StartLoad (HAsset Slot, ELoadPriority Priority)
 	{
 		Table.SetPayload(Slot, load.Type->GetPlaceholder(EPlaceholder::Loading, Table.GetType(Slot), load.RowType));
 	}
-	else if (Table.GetAssetType(Slot) != EAssetTypeIndex::Invalid)
+	else
 	{
+		// Nothing could decode it, so it never reads (an unknown id's slot pends its own reason right after this).
 		const EAssetTypeIndex assetType = Table.GetAssetType(Slot);
-		PendFailure(Slot, load, Load001, FString::Format("asset type {} has no runtime loader", Types.Get(assetType).Name), EFailCause::Load);
+		PendFailure(Slot, load, Load001, assetType != EAssetTypeIndex::Invalid ? FString::Format("asset type {} has no runtime loader", Types.Get(assetType).Name)
+			: FString("it has no asset type"), EFailCause::Load);
 	}
 }
 
@@ -879,6 +882,12 @@ void CStreamableManager::SImpl::OnReadFailure (HAsset Slot, SSlotLoad& Load, FSt
 
 void CStreamableManager::SImpl::SubmitDecode (HAsset Slot, SSlotLoad& Load, std::vector<pipeline::SReadChunk> Chunks)
 {
+	if (Load.Type == nullptr)
+	{
+		// Never a decode without a decoder (StartLoad already fails such a load before it reads).
+		PendFailure(Slot, Load, Load001, FString("it has no runtime loader to decode it"), EFailCause::Load);
+		return;
+	}
 	auto job = std::make_shared<pipeline::SDecodeJob>();
 	job->Type = Load.Type;
 	job->Slot = Slot;
