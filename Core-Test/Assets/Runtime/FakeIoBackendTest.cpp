@@ -4,7 +4,7 @@
 // its reads landed; a cancel fails exactly the groups it reaches, and a cancelled read lands, if at all, before its
 // group's status; injected failures, missing files, short reads and GPU destinations fail their group alone; a wrapped
 // backend does the reads while the fake holds the reports; and a write into a freed CAssetHeap block is a violation that
-// writes nothing (that case needs B6's heap and skips while CAssetHeap is S0's stub). Seeds are fixed and printed.
+// writes nothing. Seeds are fixed and printed.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -322,10 +322,7 @@ TEST(FakeIoBackend, AWriteIntoAFreedHeapBlockIsAViolationAndWritesNothing)
 	assets::CAssetHeap heap;
 	assets::SAssetHeapBlock live = heap.Allocate(64u, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
 	assets::SAssetHeapBlock freed = heap.Allocate(64u, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
-	if (!live.IsValid() || !freed.IsValid())
-	{
-		GTEST_SKIP() << "CAssetHeap allocates nothing until B6 replaces S0's stub";
-	}
+	ASSERT_TRUE(live.IsValid() && freed.IsValid());
 	backend.AddFile("/f", Pattern(128u, 2u));
 	const HIoFile file = backend.OpenFile("/f");
 	std::vector<SIoRead> reads(2u);

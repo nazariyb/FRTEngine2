@@ -3,9 +3,8 @@
 // file the store holds is one FileIndex however many chunks name it, and an index never changes meaning, so a stale
 // completion cannot name another file; a publish replaces the asset's chunks and Forget drops them while the file table
 // keeps its paths; a location that could name a file outside the store is refused; a transient build's blocks resolve as
-// memory locations (that case needs B6's CAssetHeap and skips while the heap is S0's stub); a chunk id compares and
-// hashes by (asset, index) alone. The end-to-end case - DDC values written by Put, located, published and read back
-// through the dispatcher - is A6's DdcChunkSourceTest.
+// memory locations; a chunk id compares and hashes by (asset, index) alone. The end-to-end case - DDC values written by
+// Put, located, published and read back through the dispatcher - is A6's DdcChunkSourceTest.
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -224,10 +223,7 @@ TEST(DdcChunkSourceTable, ATransientBuildsBlocksResolveAsMemoryLocations)
 	CAssetHeap heap;
 	SAssetHeapBlock header = heap.Allocate(64u, 16u, SAssetHeapTag { EAssetHeapClass::Test });
 	SAssetHeapBlock data = heap.Allocate(4096u, 16u, SAssetHeapTag { EAssetHeapClass::Test });
-	if (!header.IsValid() || !data.IsValid())
-	{
-		GTEST_SKIP() << "CAssetHeap allocates nothing until B6 replaces S0's stub";
-	}
+	ASSERT_TRUE(header.IsValid() && data.IsValid());
 	const uint32 refsBefore = header.GetRefCount();
 	ASSERT_TRUE(source.PublishTransient(AssetA, std::vector<SAssetHeapBlock> { header, data }));
 	EXPECT_EQ(header.GetRefCount(), refsBefore + 1u) << "the source holds one reference per block";

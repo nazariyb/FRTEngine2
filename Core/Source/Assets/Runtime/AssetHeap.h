@@ -19,8 +19,9 @@
  * packages. In Debug a freed small block is filled with 0xDD and a freed large range is decommitted at once, so a late
  * reader sees poison or faults. No Win32 call.
  *
- * Every message between threads that carries bytes carries an SAssetHeapBlock (Conventions, "Threads"). The test hook
- * IsLiveRange lets CFakeIoBackend (Core-Test) check, in every configuration, that a destination it writes is still live.
+ * Every message between threads that carries bytes carries an SAssetHeapBlock (Conventions, "Threads"). The test hooks
+ * GetLiveSerial and IsLiveRange let CFakeIoBackend (Core-Test) check, in every configuration, that a destination it
+ * writes is still the live block it was handed, not a freed one or a later block at the same address.
  */
 namespace frt::assets
 {
@@ -128,11 +129,16 @@ public:
 	[[nodiscard]] SAssetHeapCounters GetLoadSetCounters (uint32 LoadSet) const noexcept;
 
 	/**
-	 * Test hook, in every configuration: whether [Address, Address + Bytes) lies inside one block of any CAssetHeap that
-	 * is allocated and not yet freed. Tracking starts with EnableLiveTracking and covers the blocks allocated after it
-	 * (CFakeIoBackend's constructor calls it, before a test allocates); without it, or for an untracked block, false.
-	 * Never reads the block's memory, so a freed block's address is safe to ask about.
+	 * Test hooks, in every configuration. GetLiveSerial: the serial of the block of any CAssetHeap that holds
+	 * [Address, Address + Bytes) and is allocated and not yet freed; 0 when there is none. Every allocation gets a new
+	 * serial (nonzero, never reused in the process), so a caller that recorded a block's serial tells "still that block"
+	 * from "freed, and the address handed out again" (CFakeIoBackend records it at Issue and compares it before each
+	 * write and report). IsLiveRange: GetLiveSerial(Address, Bytes) != 0. Tracking starts with EnableLiveTracking and
+	 * covers the blocks allocated after it (CFakeIoBackend's constructor calls it, before a test allocates); without it,
+	 * or for an untracked block, 0 and false. Neither reads the block's memory, so a freed block's address is safe to ask
+	 * about.
 	 */
+	[[nodiscard]] static uint64 GetLiveSerial (const void* Address, uint64 Bytes) noexcept;
 	[[nodiscard]] static bool IsLiveRange (const void* Address, uint64 Bytes) noexcept;
 	// Turns tracking on for the rest of the process (idempotent; a heap may track always and ignore it).
 	static void EnableLiveTracking () noexcept;
