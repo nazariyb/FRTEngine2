@@ -29,8 +29,9 @@ struct SRegisterContext;
  *
  * No registry class becomes module ABI: the lookup is a POD function table like reflect::SValidateLookup plus a text
  * query that returns ids, and results go through a POD reporting table. Module ABI v9 (decision 2): IDataValidator's
- * vtable is frozen at v9, and SDataValidatorInfo, SDataValidatorLookup, SDataValidateContext and SValidatorRegistrar are
- * v9 layouts. Game validators register through SGameTypeRegistrar::Validators (Engine/GameTypes.h) and are released at the
+ * vtable is frozen at v9, and SDataValidatorInfo, SDataValidatorLookup, SDataValidateContext (with their function
+ * pointers' signatures) and SValidatorRegistrar are v9 layouts, pinned by Core-Test/Engine/GameModuleAbiTest.cpp.
+ * Game validators register through SGameTypeRegistrar::Validators (Engine/GameTypes.h) and are released at the
  * module barrier (ReleaseDataValidators from the core release listener).
  */
 namespace frt::assets

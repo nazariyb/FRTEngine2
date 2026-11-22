@@ -52,7 +52,7 @@ class CConfig;
 //   builtin custom ops call (CDataTreeBuilder's are all out of line, so no private member of it is
 //   compiled into a module; a custom op writes events, never Finish). The function pointers'
 //   signatures are pinned as well; a custom op reports a read failure as a message (FString), so
-//   SDiagnostic is not part of the contract.
+//   SDiagnostic was not part of the contract in 8 (it is from 9, below).
 // Since 9 (asset manager M6, design §10.7, §14.7, M6 decision 2) game code reaches the asset
 // runtime and implements the pipeline's interfaces, so the contract also names
 // - SGameContext's Assets, WorldAssets and ModuleAssets (GameInstance.h), and the registrar's five
@@ -62,7 +62,15 @@ class CConfig;
 //   structs and IResidencyPool are not module ABI, and game asset types open with 10 (M9a);
 // - the vtables of IAssetImporter, IAssetBuilder, IBuildContext and IDataValidator
 //   (Assets/Pipeline/Importers/AssetImporter.h, Assets/Pipeline/Builders/AssetBuilder.h,
-//   Assets/Validation/DataValidator.h) with the structs they pass. The vtable rule:
+//   Assets/Validation/DataValidator.h): each virtual's signature, in declaration order (the
+//   vtable's order), and the types they pass - SImporterDesc; SAnalyzeContext, SAnalyzeInput and
+//   SAnalyzeResult with the elements of its vectors (STagDecl and STagValue, SSubEntryDecl and
+//   SPendingType, SEdgeDecl, SDiagnostic, which so joins the contract); SResolvedSettings with
+//   SSettingValue, SProvenance, SSettingsSchema and SSettingsField; SAssetBuilderInfo, SBlobView,
+//   SBuildAssetInfo, SBuildOutputs and SBuildOutputValue, SBuildRequest, STargetView and SAssetId;
+//   SDataValidatorInfo, SDataValidatorLookup and SDataValidateContext with their function pointers;
+//   the enums they carry; and CKeyWriter, whose size and the offset of the Error member its inline
+//   HasError and GetError read are pinned (its other members are out of line). The vtable rule:
 //   IBuildContext, which Core implements and the game calls, grows only by appending virtuals;
 //   IAssetImporter, IAssetBuilder and IDataValidator, which the game implements and Core calls,
 //   are frozen at 9, and a new virtual Core calls needs a bump;

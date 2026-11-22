@@ -38,8 +38,10 @@ struct SRegisterContext;
  * Module ABI v9 (decision 2). The vtable rule: IBuildContext, which Core implements and the game calls, grows only by
  * appending virtuals, which old modules never call (RunTool, §7.12, is appended with the first external tool); IAssetBuilder
  * and IAssetImporter (Pipeline/Importers/AssetImporter.h), which the game implements and Core calls, are frozen at v9, and
- * a new virtual that Core calls needs an ABI bump. SAssetBuilderInfo, SBuildOutputs, SBlobView, SBuildAssetInfo and
- * SBuildRequest are v9 layouts. Game builders register through SGameTypeRegistrar::Builders (SBuilderRegistrar,
+ * a new virtual that Core calls needs an ABI bump. Never reorder the virtuals: declaration order is vtable order.
+ * SAssetBuilderInfo, SBuildOutputs, SBuildOutputValue, SBlobView, SBuildAssetInfo, SBuildRequest, STargetView, the enums
+ * here and the virtuals' signatures are v9 layouts, pinned by Core-Test/Engine/GameModuleAbiTest.cpp (an S0 amendment
+ * changes them with their pins). Game builders register through SGameTypeRegistrar::Builders (SBuilderRegistrar,
  * Engine/GameTypes.h); their keys carry their module's CodeStamp for the running configuration (decision 55). A game
  * builder that produces frt.Raw records writes them with WriteRawOutputs.
  */

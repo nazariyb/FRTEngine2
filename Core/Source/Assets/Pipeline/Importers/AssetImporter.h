@@ -151,7 +151,8 @@ struct SAnalyzeResult
  * have defaults - no builds; Translate Failed - so the Analyze-only importers (Texture, Model.Gltf, the legacy material and
  * input ones) compile unchanged until their milestones. Module ABI v9 (decision 2): this vtable is frozen at v9, game
  * importers register through SGameTypeRegistrar::Importers (SImporterRegistrar, Engine/GameTypes.h; MakeImporterRegistrar
- * below), and a new virtual Core calls needs an ABI bump.
+ * below), and a new virtual Core calls needs an ABI bump. The virtuals' signatures and order, SAnalyzeContext,
+ * SAnalyzeInput, SAnalyzeResult and the types they hold are v9 layouts, pinned by Core-Test/Engine/GameModuleAbiTest.cpp.
  */
 class IAssetImporter
 {
