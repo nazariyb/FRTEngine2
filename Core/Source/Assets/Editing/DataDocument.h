@@ -44,8 +44,9 @@
  * struct that is not Instanceable, a plain array, a reference, a keyed entry's struct, a scalar); above it the own keys
  * are per field or per key. Set or add or remove at or above the unit root writes that own key; below it, inside a whole
  * value, the own value at the unit root becomes the effective value (the layers merged) with the change, reduced to what
- * differs from the C++ default there when it is a struct (MakeOverrides), since a whole value replaces what the layers
- * below gave. RemoveKey of an inherited keyed entry or string-map entry writes a tombstone (`~`), of an own one deletes it.
+ * differs from the default its left-out fields read as when it is a struct (MakeOverrides against FindWholeValueDefaults:
+ * the enclosing C++ default's value, or a keyed entry's, map entry's, list item's or optional's element type's), since a
+ * whole value replaces what the layers below gave. RemoveKey of an inherited keyed entry or string-map entry writes a tombstone (`~`), of an own one deletes it.
  * Reset deletes the own key, so the value falls back to the layers below (a table's `Defaults:`, the C++ default). The
  * inverse names the shallowest prefix whose own key the edit created, else the unit root, and holds its old own subtree
  * (Set) or nothing (Reset), so an edit and its undo leave the emitted bytes as they were.
@@ -85,6 +86,21 @@ public:
 	virtual void BeforeWrite (const SAssetOp& /*Op*/) {}
 	virtual void AfterWrite (const SAssetOp& /*Op*/) {}
 };
+
+/**
+ * What a field reads as when a whole value holding it leaves it out (ReadEffective's rule, which the document's edits
+ * inside a whole value and the accessor's reads share): what ReadTyped leaves there, the C++ default it read the value
+ * onto. Along struct fields that is the enclosing default's nested value. But ReadTyped clears a container and constructs
+ * each element afresh, and constructs an optional's value afresh when it fills it, so from a list item, a keyed or
+ * string-map entry, or an optional's value on, it is that element type's own defaults tree (as the cook takes it,
+ * ElementDefault in TreeWalkers.cpp). CanonicalPath is from ObjectType's root (CanonicalReflectedPath). Invalid where no
+ * default is known (a path that names nothing, a scalar item). Any thread (CTypeRegistry::GetDefaultsTree).
+ */
+[[nodiscard]] FRT_CORE_API reflect::HDataNode FindLeftOutDefault (reflect::TypeId ObjectType, FStringView CanonicalPath);
+// The defaults a struct value written whole at CanonicalPath takes what it leaves out from: FindLeftOutDefault there, or
+// the struct's own defaults tree when the path ends on an optional (its value is constructed afresh) or finds no map.
+// Invalid for a value that is no struct.
+[[nodiscard]] FRT_CORE_API reflect::HDataNode FindWholeValueDefaults (reflect::TypeId ObjectType, FStringView CanonicalPath);
 
 class FRT_CORE_API CDataDocument
 {

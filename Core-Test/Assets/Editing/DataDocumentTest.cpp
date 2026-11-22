@@ -11,6 +11,8 @@
 // - a refused check-out leaves the document read-only with the owner the VCS names; a read-only run edits and writes
 //   nothing; a newer build's document (TYPE005) opens read-only;
 // - unknown keys, `$note` and a nested `$version` ([G7]) survive an edit and a save, inside a whole value too;
+// - a field a keyed entry, a map entry or an optional's value leaves out reads as its element type's default, in the
+//   accessor as in ReadEffective, and an edit inside such a value keeps what it wrote (FindLeftOutDefault);
 // - the set's queue changes nothing until ApplyPending, and a save waits while the writer is busy;
 // - revisions never repeat: a document closed and opened again has a newer one, and its accessor reads the new document.
 // Types are registered per test (CScopedTestTypes, every configuration); each test writes at most four files under a
@@ -75,12 +77,37 @@ struct SLootRow
 	FString Name;
 	TStringMap<int32> Mods;
 };
+
+struct SCharge
+{
+	int32 Power = 1;
+	int32 Delay = 0;
+};
+
+struct SBurst
+{
+	FString Name;
+	int32 Rate = 1;
+	int32 Spread = 0;
+};
+
+// A data asset whose C++ default holds a keyed entry, a string-map entry and an engaged optional whose values differ from
+// their element types' defaults: each merges whole, and ReadTyped constructs an element (and an optional's value) afresh.
+struct SRig
+{
+	TArray<SBurst> Modes { SBurst { "Burst", 10, 2 } };                      // meta::Keyed("Name")
+	TStringMap<SCharge> Slots { { FString("main"), SCharge { 5, 7 } } };
+	std::optional<SCharge> Charge = SCharge { 5, 7 };
+};
 }
 
 FRT_DECLARE_TYPE(edittest::SStats, "EditTest.Stats");
 FRT_DECLARE_TYPE(edittest::SMode, "EditTest.Mode");
 FRT_DECLARE_TYPE(edittest::SItem, "EditTest.Item");
 FRT_DECLARE_TYPE(edittest::SLootRow, "EditTest.LootRow");
+FRT_DECLARE_TYPE(edittest::SCharge, "EditTest.Charge");
+FRT_DECLARE_TYPE(edittest::SBurst, "EditTest.Burst");
+FRT_DECLARE_TYPE(edittest::SRig, "EditTest.Rig");
 
 FRT_REFLECT_STRUCT(edittest::SStats)
 	FRT_FIELD(Health)
@@ -104,6 +131,20 @@ FRT_REFLECT_STRUCT(edittest::SLootRow, meta::TableRow)
 	FRT_FIELD(Gold)
 	FRT_FIELD(Name)
 	FRT_FIELD(Mods)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(edittest::SCharge)
+	FRT_FIELD(Power)
+	FRT_FIELD(Delay)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(edittest::SBurst)
+	FRT_FIELD(Name)
+	FRT_FIELD(Rate)
+	FRT_FIELD(Spread)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(edittest::SRig, meta::DataAsset)
+	FRT_FIELD(Modes, meta::Keyed("Name"))
+	FRT_FIELD(Slots)
+	FRT_FIELD(Charge)
 FRT_REFLECT_END()
 
 
@@ -147,6 +188,18 @@ constexpr FStringLiteral TableText =
 	"  Bow:\n"
 	"    Name: Лук\n"
 	"  Club: ~\n";
+
+constexpr FStringLiteral RigGuid = "4e3a7a3b9c0f42d68e1a2b3c4d5e6f73";
+constexpr FStringLiteral RigPath = "/Project/Дані/Спорядження.frt";
+// The keyed entry and the optional write a field equal to the enclosing C++ default's value but not to the element type's;
+// the map entry leaves one out.
+constexpr FStringLiteral RigText =
+	"$type: EditTest.Rig\n"
+	"Modes:\n"
+	"  Burst: { Rate: 10, Spread: 5 }\n"
+	"Slots:\n"
+	"  main: { Delay: 8 }\n"
+	"Charge: { Power: 5, Delay: 9 }\n";
 
 SGuid Guid (FStringView Text)
 {
@@ -691,4 +744,71 @@ TEST(DataDocumentTest, ADocumentClosedAndOpenedAgainHasANewerRevisionAndItsAcces
 	EXPECT_EQ(access.GetDocument(), again);
 	EXPECT_EQ(access.Read("Count").GetText(), FStringView("40"));
 	EXPECT_EQ(access.Read("Stats.Health").GetText(), FStringView("10"));
+}
+
+TEST(DataDocumentTest, WhatAnEntryOrAnOptionalLeavesOutIsItsElementTypesDefaultInReadsAndInEditsInsideIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SRig>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - елементи");
+	fixture.Tree.Write(RigPath, RigText);
+	fixture.Tree.Write(FString::Format("{}.meta", RigPath), test::meta::MakeMetaText(Guid(RigGuid)));
+	CDocumentSet set(&fixture.Host);
+	const SAssetId rig { Guid(RigGuid), 0u };
+	SDiagnostic problem;
+	CDataDocument* document = set.Open(rig, RigPath, &problem);
+	ASSERT_NE(document, nullptr) << problem.Message.CStr();
+	CDocumentAccess access(set, rig, document->GetObjectType());
+	const FString before = Emitted(*document);
+
+	// The accessor reads, field by field, what ReadEffective gives the game.
+	const auto expectAsReadEffective = [&] (const char* When)
+	{
+		SCOPED_TRACE(When);
+		edittest::SRig typed;
+		const reflect::HDataNode root = document->GetTree().GetRoot();
+		ASSERT_TRUE(reflect::ReadEffective(document->GetType(), std::span<const reflect::HDataNode>(&root, 1u), &typed));
+		ASSERT_EQ(typed.Modes.size(), 1u);
+		ASSERT_EQ(typed.Slots.count(FString("main")), 1u);
+		ASSERT_TRUE(typed.Charge.has_value());
+		const std::pair<const char*, int32> fields[] = {
+			{ "Modes.Burst.Rate", typed.Modes[0].Rate }, { "Modes.Burst.Spread", typed.Modes[0].Spread },
+			{ "Slots.main.Power", typed.Slots.at(FString("main")).Power }, { "Slots.main.Delay", typed.Slots.at(FString("main")).Delay },
+			{ "Charge.Power", typed.Charge->Power }, { "Charge.Delay", typed.Charge->Delay },
+		};
+		for (const auto& [path, value] : fields)
+		{
+			EXPECT_EQ(access.Read(path).GetText(), FString::Format("{}", value).View()) << path;
+		}
+		std::vector<FString> paths;
+		(void)access.ForEachField("Slots.main", [&] (const reflect::SReflectedField& Field)
+		{
+			EXPECT_EQ(Field.Value.GetText(), access.Read(Field.Path).GetText()) << Field.Path.CStr();
+			paths.push_back(Field.Path);
+		});
+		EXPECT_EQ(paths.size(), 2u);
+	};
+	expectAsReadEffective("as written");
+	EXPECT_EQ(access.Read("Slots.main.Power").GetText(), FStringView("1")) << "the map entry's left-out field: SCharge's default";
+
+	// An edit inside each whole value keeps what the entry wrote, though it equals the enclosing default's value.
+	using reflect::EReflectedEditOp;
+	FString error;
+	for (const reflect::SReflectedEdit& edit : { Edit(EReflectedEditOp::Set, "Modes.Burst.Spread", "6"),
+		Edit(EReflectedEditOp::Set, "Slots.main.Delay", "3"), Edit(EReflectedEditOp::Set, "Charge.Delay", "4") })
+	{
+		ASSERT_TRUE(document->Execute(SAssetCommand { rig, edit }, &error)) << error.CStr();
+	}
+	expectAsReadEffective("after the edits");
+	EXPECT_EQ(access.Read("Modes.Burst.Rate").GetText(), FStringView("10"));
+	EXPECT_EQ(access.Read("Charge.Power").GetText(), FStringView("5"));
+	EXPECT_EQ(access.Read("Slots.main.Power").GetText(), FStringView("1"));
+	EXPECT_EQ(document->GetTree().GetRoot().Find("Modes.Burst.Rate").GetText(), FStringView("10")) << "kept in the entry";
+	EXPECT_FALSE(document->GetTree().GetRoot().Find("Slots.main.Power").IsValid()) << "SCharge's default: not written";
+	while (document->CanUndo())
+	{
+		ASSERT_TRUE(document->Undo(&error)) << error.CStr();
+	}
+	EXPECT_EQ(Emitted(*document), before);
 }

@@ -337,15 +337,57 @@ uint32 EnsureMaps (CDataTreeEdit& Tree, uint32 Node, std::span<const FStringView
 	}
 }
 
-// The C++ default at Segments of ObjectType (an enclosing default's nested value), else that struct type's own defaults tree.
-[[nodiscard]] HDataNode FindDefaultAt (TypeId ObjectType, std::span<const FStringView> Segments, TypeId ValueType) noexcept
+// FindLeftOutDefault's walk: the C++ default the value at Path reads as when a whole value holding it leaves it out, and
+// the type there (an optional's own when the path ends on one).
+struct SLeftOutDefault
 {
-	const HDataNode found = FindPath(Types().GetDefaultsTree(ObjectType), Segments);
-	if (found.IsMap())
+	HDataNode Node;
+	TypeId Type = reflect::InvalidTypeId;
+};
+
+[[nodiscard]] SLeftOutDefault WalkLeftOutDefault (TypeId ObjectType, FStringView Path)
+{
+	const reflect::CTypeRegistry& registry = Types();
+	SLeftOutDefault at { registry.GetDefaultsTree(ObjectType), ObjectType };
+	FString prefix;
+	FStringView rest = Path;
+	while (!rest.IsEmpty())
 	{
-		return found;
+		const SStringSplit split = rest.SplitFirst('.');
+		const FStringView segment = split.Left;
+		rest = split.bFound ? split.Right : FStringView();
+		// Inside an optional's value, which ReadTyped constructs afresh when it fills it.
+		const TypeId outer = SkipOptionals(at.Type);
+		if (outer != at.Type)
+		{
+			at.Node = registry.GetDefaultsTree(outer);
+		}
+		const STypeInfo* info = registry.Get(outer);
+		prefix = prefix.IsEmpty() ? FString(segment) : FString::Format("{}.{}", prefix, segment);
+		const reflect::SReflectedPath resolved = reflect::ResolveReflectedPath(registry, ObjectType, prefix);
+		if (!resolved.bValid || info == nullptr)
+		{
+			return {};
+		}
+		if (info->Kind == EKind::Array || info->Kind == EKind::StringMap)
+		{
+			// A list item, a keyed or string-map entry: ReadTyped clears the container and constructs each element afresh.
+			at.Node = registry.GetDefaultsTree(SkipOptionals(resolved.Type));
+		}
+		else
+		{
+			HDataNode child = at.Node.IsMap() ? at.Node.FindChild(segment) : HDataNode();
+			if (!child.IsValid())
+			{
+				// No enclosing default holds the struct here: its own defaults tree from here on.
+				const HDataNode own = registry.GetDefaultsTree(outer);
+				child = own.IsMap() ? own.FindChild(segment) : HDataNode();
+			}
+			at.Node = child;
+		}
+		at.Type = resolved.Type;
 	}
-	return Types().GetDefaultsTree(SkipOptionals(ValueType));
+	return at;
 }
 
 // The order that moves the item at From to To (SetEntryOrder's: entry i becomes the one at Order[i]).
@@ -463,6 +505,23 @@ bool ApplyInsideUnit (CDataTreeEdit& Unit, std::span<const FStringView> Rel, std
 	}
 	return Fail(OutError, "that edit does not apply inside a whole value");
 }
+}
+
+
+HDataNode FindLeftOutDefault (TypeId ObjectType, FStringView CanonicalPath)
+{
+	return WalkLeftOutDefault(ObjectType, CanonicalPath).Node;
+}
+
+HDataNode FindWholeValueDefaults (TypeId ObjectType, FStringView CanonicalPath)
+{
+	const SLeftOutDefault at = WalkLeftOutDefault(ObjectType, CanonicalPath);
+	const TypeId value = SkipOptionals(at.Type);
+	if (value != at.Type || !at.Node.IsMap())
+	{
+		return Types().GetDefaultsTree(value);
+	}
+	return at.Node;
 }
 
 
@@ -926,7 +985,8 @@ std::optional<SAssetCommand> CDataDocument::ChangeWorkingCopy (const SAssetComma
 				base = CopySubtree(inherited);
 			}
 			const bool bStruct = KindOf(unitType) == EKind::Struct;
-			const HDataNode defaults = bStruct ? FindDefaultAt(objectType, unitSegments, unitType) : HDataNode();
+			// What the whole value takes the fields it leaves out from: a keyed entry's or an optional's from its element type.
+			const HDataNode defaults = bStruct ? FindWholeValueDefaults(objectType, JoinPath(unitSegments)) : HDataNode();
 			if (base.IsEmpty() || !(base.GetRoot().IsMap() || base.GetRoot().IsSequence()))
 			{
 				base = MakeEmpty(KindOf(unitType) == EKind::Array);

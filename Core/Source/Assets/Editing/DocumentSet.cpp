@@ -257,38 +257,9 @@ bool CDocumentAccess::ForEachField (FStringView Path, TFunctionRef<void (const r
 			return;
 		}
 		reflect::SReflectedField filled = Field;
-		filled.Value = FindDefault(Field.Path);
+		filled.Value = FindLeftOutDefault(ObjectType, Field.Path);
 		Visit(filled);
 	});
-}
-
-reflect::HDataNode CDocumentAccess::FindDefault (FStringView Path) const
-{
-	// The C++ default at Path: the enclosing default's nested value, else - where the enclosing default has none (a new
-	// entry, a whole value of a struct the default does not hold) - the struct type's own defaults tree from there on.
-	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
-	reflect::HDataNode node = registry.GetDefaultsTree(ObjectType);
-	FString prefix;
-	FStringView rest = Path;
-	while (!rest.IsEmpty())
-	{
-		const SStringSplit split = rest.SplitFirst('.');
-		const FStringView segment = split.Left;
-		rest = split.bFound ? split.Right : FStringView();
-		if (!node.IsValid())
-		{
-			// The type at the prefix reached so far: its own defaults when it is a struct.
-			const reflect::SReflectedPath at = reflect::ResolveReflectedPath(registry, ObjectType, prefix);
-			node = at.bValid ? registry.GetDefaultsTree(at.Type) : reflect::HDataNode();
-			if (!node.IsValid())
-			{
-				return {};
-			}
-		}
-		node = node.IsMap() ? node.FindChild(segment) : node.Find(segment);
-		prefix = prefix.IsEmpty() ? FString(segment) : FString::Format("{}.{}", prefix, segment);
-	}
-	return node;
 }
 
 reflect::HDataNode CDocumentAccess::Read (FStringView Path) const
@@ -322,7 +293,8 @@ reflect::HDataNode CDocumentAccess::Read (FStringView Path) const
 		return value;
 	}
 	FString canonical;
-	return reflect::CanonicalReflectedPath(reflect::CTypeRegistry::Get(), ObjectType, Path, canonical) ? FindDefault(canonical) : reflect::HDataNode();
+	return reflect::CanonicalReflectedPath(reflect::CTypeRegistry::Get(), ObjectType, Path, canonical) ? FindLeftOutDefault(ObjectType, canonical)
+		: reflect::HDataNode();
 }
 
 bool CDocumentAccess::IsPresent (FStringView Path) const

@@ -89,7 +89,9 @@ private:
  * The document accessor (M6 decisions 12 and 45; [G6]): IReflectedAccess over one target of an open document - a data
  * asset's root, or one row of a `.frt` table - for DrawReflectedObject. Reads are the document's: presence is the own
  * key (the override marker), values are effective (MergeLayers of the C++ defaults tree, a table's `Defaults:` and the
- * own value; a field a whole value leaves out reads as its C++ default there, as ReadEffective reads it). It follows the document: each read rebuilds the trees when the document's revision or the type's schema
+ * own value; a field a whole value leaves out reads as ReadEffective reads it, FindLeftOutDefault: the enclosing C++
+ * default's value, or inside a container's entry or an optional's value the element type's default). It follows the
+ * document: each read rebuilds the trees when the document's revision or the type's schema
  * moved since (an edit applied, a revert, a module barrier that rebound the type), so a node it hands out is valid until
  * the next edit is applied (frame start) or the type is rebound. A path whose last segment is `$note` reads the own
  * map's comment there. RequestEdit never changes anything at once: it wraps the edit into an SAssetCommand for the set's
@@ -116,8 +118,6 @@ public:
 private:
 	// Rebuilds the trees when the document or its type moved (see the class comment); false when nothing can be read.
 	bool EnsureCurrent () const;
-	// The C++ default at a canonical Path: what a field a whole value leaves out reads as (ReadEffective's rule).
-	[[nodiscard]] reflect::HDataNode FindDefault (FStringView Path) const;
 
 	CDocumentSet* Set = nullptr;
 	SAssetId Target;
