@@ -152,7 +152,8 @@ public:
 		}
 		CAssetHeap& heap = In.Heap != nullptr ? *In.Heap : CAssetHeap::Get();
 		SAssetHeapBlock block;
-		void* const instance = ConstructInstance(*info, heap, In.Tag, block);
+		// The payload's own block: counted as a payload (of the slot's asset type and set), not as a decode output.
+		void* const instance = ConstructInstance(*info, heap, SAssetHeapTag { EAssetHeapClass::Payload, In.Tag.AssetType, In.Tag.LoadSet }, block);
 		if (instance == nullptr)
 		{
 			return EDecodeResult::Ok;   // Finalize reports why it cannot be constructed

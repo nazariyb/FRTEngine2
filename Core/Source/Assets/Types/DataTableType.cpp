@@ -149,6 +149,8 @@ public:
 			return EDecodeResult::Ok;
 		}
 		CAssetHeap& heap = In.Heap != nullptr ? *In.Heap : CAssetHeap::Get();
+		// The rows' block becomes the payload's: counted as a payload (of the slot's asset type and set).
+		const SAssetHeapTag rowsTag { EAssetHeapClass::Payload, In.Tag.AssetType, In.Tag.LoadSet };
 		if ((table.Flags & TableRowsInPlace) != 0u)
 		{
 			if (table.LayoutHash != GetCookedHashPrefix(row->Schema.LayoutHash) || table.RowStride != row->Size || table.RowAlignment != row->Alignment)
@@ -160,7 +162,7 @@ public:
 			if (reinterpret_cast<uintptr_t>(rows) % row->Alignment != 0u)
 			{
 				// A block aligned below the rows' alignment (the chunk's is the reader's choice): one copy, still no row built.
-				SAssetHeapBlock copy = heap.Allocate(static_cast<uint64>(table.RowCount) * row->Size, CookedPayloadAlignment, In.Tag);
+				SAssetHeapBlock copy = heap.Allocate(static_cast<uint64>(table.RowCount) * row->Size, CookedPayloadAlignment, rowsTag);
 				if (!copy.IsValid())
 				{
 					return FailDecode(Out, Load001, FString::Format("no memory for {} rows of {}", table.RowCount, row->Name));
@@ -171,7 +173,7 @@ public:
 			}
 			return EDecodeResult::Ok;
 		}
-		SAssetHeapBlock rows = heap.Allocate(static_cast<uint64>(table.RowCount) * row->Size, row->Alignment < 16u ? 16u : row->Alignment, In.Tag);
+		SAssetHeapBlock rows = heap.Allocate(static_cast<uint64>(table.RowCount) * row->Size, row->Alignment < 16u ? 16u : row->Alignment, rowsTag);
 		if (!rows.IsValid())
 		{
 			return FailDecode(Out, Load001, FString::Format("no memory for {} rows of {}", table.RowCount, row->Name));
