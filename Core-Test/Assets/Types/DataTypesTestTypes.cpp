@@ -12,6 +12,12 @@ std::atomic<uint64>& GetProbeThread () noexcept
 	return thread;
 }
 
+std::atomic<int64>& GetLiveCountedRows () noexcept
+{
+	static std::atomic<int64> live { 0 };
+	return live;
+}
+
 namespace
 {
 // v1 stored Dmg; v2 calls it DamageBase.
@@ -66,6 +72,11 @@ FRT_REFLECT_STRUCT(frt::test::datatypes::SGearRow, meta::TableRow)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(frt::test::datatypes::SLabelRow, meta::TableRow)
+	FRT_FIELD(Label)
+	FRT_FIELD(Order)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(frt::test::datatypes::SCountedRow, meta::TableRow)
 	FRT_FIELD(Label)
 	FRT_FIELD(Order)
 FRT_REFLECT_END()

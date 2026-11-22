@@ -75,25 +75,7 @@ public:
 		init.bMapId = Table.Find(init.Id64).IsValid() == false;
 		result.Slot = Table.CreateSlot(init);
 
-		for (const std::vector<uint8>& chunk : Chunks)
-		{
-			assets::SAssetHeapBlock block = assets::CAssetHeap::Get().Allocate(chunk.empty() ? 1u : chunk.size(), 64u,
-				assets::SAssetHeapTag { assets::EAssetHeapClass::Test, static_cast<uint16>(AssetType), 0u });
-			if (!chunk.empty())
-			{
-				std::copy(chunk.begin(), chunk.end(), static_cast<uint8*>(block.GetData()));
-			}
-			result.Chunks.push_back(std::move(block));
-		}
-		// A chunk's block is exactly its bytes: an empty chunk is an empty block.
-		for (size_t i = 0u; i < Chunks.size(); ++i)
-		{
-			if (Chunks[i].empty())
-			{
-				result.Chunks[i].Reset();
-			}
-		}
-
+		result.Chunks = MakeChunks(Chunks, AssetType);
 		assets::SDecodeInput in;
 		in.Slot = result.Slot;
 		in.Id = init.Id64;
@@ -102,16 +84,9 @@ public:
 		in.RowType = RowType;
 		in.Chunks = result.Chunks;
 		in.Heap = &assets::CAssetHeap::Get();
-		in.Tag = assets::SAssetHeapTag { assets::EAssetHeapClass::Decode, static_cast<uint16>(AssetType), 0u };
+		in.Tag = assets::SAssetHeapTag { assets::EAssetHeapClass::Decode, static_cast<uint16>(AssetType), LoadSet };
 		assets::SDecodeOutput out;
-		bool bDone = false;
-		Pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&]
-		{
-			DecodeThread = std::this_thread::get_id();
-			result.Decode = Type.Decode(in, out);
-			bDone = true;
-		});
-		Pool.PumpUntil([&] { return bDone; });
+		result.Decode = Decode(Type, in, out);
 		if (result.Decode != assets::EDecodeResult::Ok)
 		{
 			result.ErrorCode = out.ErrorCode;
@@ -144,6 +119,13 @@ public:
 		{
 			result.ErrorCode = context.ErrorCode;
 			result.ErrorText = context.ErrorText;
+			if (out.WorkerPayload != nullptr)
+			{
+				// Discarded before Finalize adopted it: Unload, then the blocks (the pipeline's order).
+				assets::SUnloadContext unload;
+				Type.Unload(out.WorkerPayload, unload);
+				out.WorkerPayload = nullptr;
+			}
 			return result;
 		}
 		result.Payload = payload;
@@ -151,6 +133,39 @@ public:
 		Table.SetPayload(result.Slot, payload);
 		Table.SetState(result.Slot, assets::EAssetState::Ready);
 		return result;
+	}
+
+	// Chunks in CAssetHeap blocks (the reader's class Test), each block exactly its chunk: an empty chunk is an empty block.
+	[[nodiscard]] static std::vector<assets::SAssetHeapBlock> MakeChunks (std::span<const std::vector<uint8>> Chunks, assets::EAssetTypeIndex AssetType)
+	{
+		std::vector<assets::SAssetHeapBlock> blocks;
+		for (const std::vector<uint8>& chunk : Chunks)
+		{
+			assets::SAssetHeapBlock block;
+			if (!chunk.empty())
+			{
+				block = assets::CAssetHeap::Get().Allocate(chunk.size(), 64u,
+					assets::SAssetHeapTag { assets::EAssetHeapClass::Test, static_cast<uint16>(AssetType), 0u });
+				std::copy(chunk.begin(), chunk.end(), static_cast<uint8*>(block.GetData()));
+			}
+			blocks.push_back(std::move(block));
+		}
+		return blocks;
+	}
+
+	// Type's Decode of In on the driver's worker (DecodeThread records it), into Out.
+	assets::EDecodeResult Decode (const assets::IAssetType& Type, const assets::SDecodeInput& In, assets::SDecodeOutput& Out)
+	{
+		assets::EDecodeResult decoded = assets::EDecodeResult::Failed;
+		bool bDone = false;
+		Pool.Submit(jobs::EWorkPriority::High, jobs::NoCancelGroup, [&]
+		{
+			DecodeThread = std::this_thread::get_id();
+			decoded = Type.Decode(In, Out);
+			bDone = true;
+		});
+		Pool.PumpUntil([&] { return bDone; });
+		return decoded;
 	}
 
 	void Unload (void* Payload)
@@ -166,6 +181,8 @@ public:
 
 	// Authored id -> canonical id (decision 22's alias resolution, as the catalog would answer it).
 	std::map<uint64, assets::SAssetId64> Aliases;
+	// The load set Decode's blocks are tagged with (SDecodeInput::Tag: the slot's set).
+	uint32 LoadSet = 0u;
 	std::thread::id DecodeThread;
 	assets::CSlotTable Table;
 	jobs::CWorkerPool Pool;

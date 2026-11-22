@@ -15,14 +15,17 @@
  *   name or a FormerTypeName (RowTypeHash), its cook SchemaHash, and, for rows written in their in-memory layout, its
  *   LayoutHash, size and alignment. POD rows whose layout matches are used in place: the rows are a pointer into the
  *   decoded block, no copy. Other rows get one block of RowCount x sizeof(row); a bWorkerConstructible row type without
- *   references is constructed and read into it there.
- * - Finalize (main thread) makes the CDataTable and, for the remaining rows, constructs and reads them (ReadCooked with
+ *   references is constructed and read into it there. Decode makes the CDataTable itself, in a block of its own that it
+ *   hands over as Blocks[0] with SDecodeOutput::WorkerPayload (the output's only block; the table holds the Header chunk
+ *   and the rows), every block it allocates tagged as a payload of the slot's asset type and load set.
+ * - Finalize (main thread) adopts that CDataTable and, for the remaining rows, constructs and reads them (ReadCooked with
  *   the import table resolved through the context, decision 22), returning Continue when its step is used up: a fixed
  *   TableRowsPerStep rows in deterministic mode (§8.10), else until the context's deadline (at least TableMinRowsPerStep).
  *   A row that does not read fails the table with LOAD004 (an import index outside the table, or bytes the type cannot
  *   take) after destroying the rows built so far.
- * - Unload destroys the constructed rows with the row type's code and frees the blocks (also for a payload Finalize left
- *   between two Continue steps).
+ * - Unload destroys the constructed rows with the row type's code and frees the blocks: for a published payload, for one
+ *   Finalize left between two Continue steps, and for a discarded decode output's WorkerPayload, which the pipeline passes
+ *   to Unload before it drops the output's blocks (so rows built on the worker are destroyed with the row type's code).
  * - The Loading and Failed placeholder is an engine-owned empty CDataTable per row type, made on first use (main thread,
  *   decision 23); ReleaseTablePlaceholders frees them.
  */

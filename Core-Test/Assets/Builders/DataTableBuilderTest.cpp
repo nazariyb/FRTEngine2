@@ -6,7 +6,9 @@
 // case-only twin and an id collision each fail the build with ROW001; FindAll over every RuntimeIndex field kind equals
 // a linear scan; a CSV table and an equal `.frt` table build byte-identical Header chunks; non-POD rows that no worker may
 // construct finalize across several calls with Continue (deterministic steps), their references canonical through the
-// context; a worker-constructible row type is built in Decode; a row naming an import outside the table is LOAD004; a
+// context; a worker-constructible row type is built in Decode; Decode hands every table over as SDecodeOutput's
+// WorkerPayload inside Blocks[0], its blocks payloads of the slot's load set, and a discarded output passed to Unload
+// destroys the rows its worker built and frees every block; a row naming an import outside the table is LOAD004; a
 // nested `$version` inside a row's struct value builds and is skipped ([G7]); the builder is facet None and a Core
 // builder with its BuilderVersions.inl row.
 #include <gtest/gtest.h>
@@ -339,7 +341,7 @@ TEST(DataTableBuilderTest, NonPodRowsFinalizeAcrossSeveralCallsWithContinueAndTh
 	CFakeBuildContext context = MakeTable(text.View(), types.GearRow);
 	const SDriveResult loaded = BuildAndLoad(driver, context, types.GearRow);
 	ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
-	EXPECT_FALSE(loaded.bWorkerPayload);
+	EXPECT_TRUE(loaded.bWorkerPayload) << "Decode hands the table over, its rows left to Finalize";
 	EXPECT_EQ(loaded.Continues, (rowCount + TableRowsPerStep - 1u) / TableRowsPerStep - 1u) << "deterministic steps of TableRowsPerStep rows";
 	const auto& table = *static_cast<const TDataTable<SGearRow>*>(loaded.Payload);
 	ASSERT_EQ(table.GetCount(), rowCount);
@@ -374,6 +376,55 @@ TEST(DataTableBuilderTest, AWorkerConstructibleRowTypeIsBuiltInDecode)
 	EXPECT_EQ(loaded.Continues, 0u) << "every row was built on the worker";
 	const auto& table = *static_cast<const TDataTable<SLabelRow>*>(loaded.Payload);
 	EXPECT_EQ(table.Find("L42")->Label, FStringView("Мітка 42"));
+}
+
+TEST(DataTableBuilderTest, ADiscardedDecodeOutputUnloadsTheTableWithTheRowsItsWorkerBuilt)
+{
+	FRT_TEST_MEMORY_POOL();
+	STypes types;
+	ASSERT_TRUE(reflect::CTypeRegistry::Get().Get(types.CountedRow)->bWorkerConstructible);
+	constexpr uint32 RowCount = 20u;
+	FString text("$type: frt.DataTable\n$rowType: H6Test.CountedRow\nRows:\n");
+	for (uint32 i = 0u; i < RowCount; ++i)
+	{
+		text.AppendFormat("  C{}: {{ Label: \"Рядок {}, a label too long for any small-string buffer\", Order: {} }}\n", i, i, i);
+	}
+	CFakeBuildContext context = MakeTable(text.View(), types.CountedRow);
+	const std::optional<std::vector<uint8>> header = BuildHeader(GetDataTableBuilder(), context);
+	ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
+
+	// Decode as the pipeline runs it, the slot's load set in its tag.
+	CTypeDriver driver;
+	constexpr uint32 LoadSet = 0x48360001u;
+	CAssetHeap& heap = CAssetHeap::Get();
+	const int64 live = GetLiveCountedRows().load();
+	const std::vector<std::vector<uint8>> chunks { *header };
+	const std::vector<SAssetHeapBlock> blocks = CTypeDriver::MakeChunks(chunks, EAssetTypeIndex::DataTable);
+	SDecodeInput in;
+	in.Id = context.Asset.Id64;
+	in.AssetType = EAssetTypeIndex::DataTable;
+	in.Type = reflect::core_types::Get().DataTable;
+	in.RowType = types.CountedRow;
+	in.Chunks = blocks;
+	in.Heap = &heap;
+	in.Tag = SAssetHeapTag { EAssetHeapClass::Decode, static_cast<uint16>(EAssetTypeIndex::DataTable), LoadSet };
+	SDecodeOutput out;
+	ASSERT_EQ(driver.Decode(GetDataTableType(), in, out), EDecodeResult::Ok) << out.ErrorText.CStr();
+	EXPECT_EQ(GetLiveCountedRows().load() - live, static_cast<int64>(RowCount)) << "the worker built every row";
+	ASSERT_NE(out.WorkerPayload, nullptr) << "the table Decode made is handed over";
+	ASSERT_EQ(out.Blocks.size(), 1u);
+	const uint8* const first = static_cast<const uint8*>(out.Blocks[0].GetData());
+	EXPECT_TRUE(static_cast<const uint8*>(out.WorkerPayload) >= first && static_cast<const uint8*>(out.WorkerPayload) < first + out.Blocks[0].GetSize())
+		<< "inside Blocks[0], as SDecodeOutput says";
+	EXPECT_EQ(heap.GetLoadSetCounters(LoadSet).Blocks, 2u) << "the table and its rows, payload blocks of the slot's load set";
+
+	// Discarded (a cancel, a stale epoch): Unload, then the output's blocks.
+	SUnloadContext unload;
+	GetDataTableType().Unload(out.WorkerPayload, unload);
+	out.WorkerPayload = nullptr;
+	out.Blocks.clear();
+	EXPECT_EQ(GetLiveCountedRows().load(), live) << "every row the worker built is destroyed";
+	EXPECT_EQ(heap.GetLoadSetCounters(LoadSet).Blocks, 0u) << "and every block of the table freed";
 }
 
 TEST(DataTableBuilderTest, ARowNamingAnImportOutsideTheTableIsLoad004)

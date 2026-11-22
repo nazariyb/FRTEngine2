@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <utility>
 #include <vector>
 
 #include "Asserts.h"
@@ -21,10 +22,6 @@ namespace frt::assets
 {
 namespace
 {
-// SDecodeOutput::Values[0]'s bits.
-constexpr uint64 DecodedInPlace = 1u << 0u;      // the rows are in the Header chunk (Blocks[0])
-constexpr uint64 DecodedRowsBuilt = 1u << 1u;    // every row was constructed and read on the worker (Blocks[1])
-
 // Finalize's state between two Continue steps.
 struct SFinalizeState
 {
@@ -141,64 +138,87 @@ public:
 				return FailDecode(Out, Load001, FString("the table's id arrays name a row outside it"));
 			}
 		}
-		Out.Blocks.push_back(In.Chunks[0]);
-		Out.Values[1] = view.ImportCount;
-		Out.ResidentBytes = In.Chunks[0].GetSize();
-		if (table.RowCount == 0u)
-		{
-			Out.Values[0] = DecodedRowsBuilt;
-			return EDecodeResult::Ok;
-		}
+		// The table object, built here for every table (blocks and numbers only, no TLSF), in a block of its own that is
+		// Blocks[0] (SDecodeOutput::WorkerPayload): Finalize adopts it, and a discarded decode output passed to Unload destroys
+		// the rows built here. Its blocks become the payload's: counted as a payload (of the slot's asset type and set).
 		CAssetHeap& heap = In.Heap != nullptr ? *In.Heap : CAssetHeap::Get();
-		// The rows' block becomes the payload's: counted as a payload (of the slot's asset type and set).
-		const SAssetHeapTag rowsTag { EAssetHeapClass::Payload, In.Tag.AssetType, In.Tag.LoadSet };
-		if ((table.Flags & TableRowsInPlace) != 0u)
+		const SAssetHeapTag payloadTag { EAssetHeapClass::Payload, In.Tag.AssetType, In.Tag.LoadSet };
+		SAssetHeapBlock self = heap.Allocate(sizeof(CDataTable), alignof(CDataTable) < 16u ? 16u : alignof(CDataTable), payloadTag);
+		if (!self.IsValid())
+		{
+			return FailDecode(Out, Load001, FString("no memory for the table"));
+		}
+		CDataTable* const result = new (self.GetData()) CDataTable(In.RowType);
+		result->HeaderBlock = In.Chunks[0];
+		result->Payload = view.Payload;
+		result->Count = table.RowCount;
+		result->RowsOffset = table.RowsOffset;
+		result->IdsOffset = table.IdsOffset;
+		result->PinnedOffset = table.PinnedOffset;
+		result->PinnedCount = table.PinnedCount;
+		result->KeysOffset = table.KeysOffset;
+		result->IndexOffset = table.IndexOffset;
+		result->IndexCount = table.IndexCount;
+		// A failure from here destroys the table (and the rows built so far); its block goes with self.
+		const auto fail = [&] (uint32 Code, FString Text)
+		{
+			Destroy(result);
+			return FailDecode(Out, Code, std::move(Text));
+		};
+		if (table.RowCount != 0u && (table.Flags & TableRowsInPlace) != 0u)
 		{
 			if (table.LayoutHash != GetCookedHashPrefix(row->Schema.LayoutHash) || table.RowStride != row->Size || table.RowAlignment != row->Alignment)
 			{
-				return FailDecode(Out, Load001, FString::Format("the table's rows were cooked for another memory layout of {} (rebuild it)", row->Name));
+				return fail(Load001, FString::Format("the table's rows were cooked for another memory layout of {} (rebuild it)", row->Name));
 			}
-			Out.Values[0] = DecodedInPlace;
-			const uint8* const rows = view.Payload.data() + table.RowsOffset;
-			if (reinterpret_cast<uintptr_t>(rows) % row->Alignment != 0u)
+			result->bInPlace = true;
+			result->Stride = table.RowStride;
+			result->Constructed = table.RowCount;
+			result->Rows = view.Payload.data() + table.RowsOffset;
+			if (reinterpret_cast<uintptr_t>(result->Rows) % row->Alignment != 0u)
 			{
 				// A block aligned below the rows' alignment (the chunk's is the reader's choice): one copy, still no row built.
-				SAssetHeapBlock copy = heap.Allocate(static_cast<uint64>(table.RowCount) * row->Size, CookedPayloadAlignment, rowsTag);
+				SAssetHeapBlock copy = heap.Allocate(static_cast<uint64>(table.RowCount) * row->Size, CookedPayloadAlignment, payloadTag);
 				if (!copy.IsValid())
 				{
-					return FailDecode(Out, Load001, FString::Format("no memory for {} rows of {}", table.RowCount, row->Name));
+					return fail(Load001, FString::Format("no memory for {} rows of {}", table.RowCount, row->Name));
 				}
-				std::copy_n(rows, static_cast<size_t>(table.RowCount) * row->Size, static_cast<uint8*>(copy.GetData()));
-				Out.ResidentBytes += copy.GetSize();
-				Out.Blocks.push_back(std::move(copy));
+				std::copy_n(result->Rows, static_cast<size_t>(table.RowCount) * row->Size, static_cast<uint8*>(copy.GetData()));
+				result->RowsBlock = std::move(copy);
+				result->Rows = static_cast<const uint8*>(result->RowsBlock.GetData());
 			}
-			return EDecodeResult::Ok;
 		}
-		SAssetHeapBlock rows = heap.Allocate(static_cast<uint64>(table.RowCount) * row->Size, row->Alignment < 16u ? 16u : row->Alignment, rowsTag);
-		if (!rows.IsValid())
+		else if (table.RowCount != 0u)
 		{
-			return FailDecode(Out, Load001, FString::Format("no memory for {} rows of {}", table.RowCount, row->Name));
-		}
-		Out.ResidentBytes += rows.GetSize();
-		if (row->bWorkerConstructible && !row->bHasRefs && row->bBound && row->Desc != nullptr && row->Desc->Construct != nullptr)
-		{
-			uint8* const data = static_cast<uint8*>(rows.GetData());
-			for (uint32 i = 0u; i < table.RowCount; ++i)
+			// One block of RowCount rows; a worker-constructible row type without references is built and read into it here,
+			// any other in Finalize (TLSF, or references to resolve, decision 22).
+			result->RowsBlock = heap.Allocate(static_cast<uint64>(table.RowCount) * row->Size, row->Alignment < 16u ? 16u : row->Alignment, payloadTag);
+			if (!result->RowsBlock.IsValid())
 			{
-				void* const object = data + static_cast<size_t>(i) * row->Size;
-				row->Desc->Construct(object);
-				const std::span<const uint8> bytes = GetCookedRow(view.Payload, table.RowsOffset, table.RowCount, i);
-				if (reflect::ReadCooked(row->Id, bytes, object, {}) != bytes.size())
+				return fail(Load001, FString::Format("no memory for {} rows of {}", table.RowCount, row->Name));
+			}
+			result->Rows = static_cast<const uint8*>(result->RowsBlock.GetData());
+			result->Stride = row->Size;
+			if (row->bWorkerConstructible && !row->bHasRefs && row->bBound && row->Desc != nullptr && row->Desc->Construct != nullptr)
+			{
+				uint8* const data = static_cast<uint8*>(result->RowsBlock.GetData());
+				for (uint32 i = 0u; i < table.RowCount; ++i)
 				{
-					DestroyRows(row->Id, data, row->Size, i + 1u);
-					Out.Blocks.clear();
-					return FailDecode(Out, Load004, FString::Format("row {} of the table does not read as {} (an import index outside its table, or "
-						"bytes the type cannot take)", i, row->Name));
+					void* const object = data + static_cast<size_t>(i) * row->Size;
+					row->Desc->Construct(object);
+					++result->Constructed;
+					const std::span<const uint8> bytes = GetCookedRow(view.Payload, table.RowsOffset, table.RowCount, i);
+					if (reflect::ReadCooked(row->Id, bytes, object, {}) != bytes.size())
+					{
+						return fail(Load004, FString::Format("row {} of the table does not read as {} (an import index outside its table, or "
+							"bytes the type cannot take)", i, row->Name));
+					}
 				}
 			}
-			Out.Values[0] = DecodedRowsBuilt;
 		}
-		Out.Blocks.push_back(std::move(rows));
+		Out.ResidentBytes = In.Chunks[0].GetSize() + self.GetSize() + result->RowsBlock.GetSize();
+		Out.WorkerPayload = result;
+		Out.Blocks.push_back(std::move(self));
 		return EDecodeResult::Ok;
 	}
 
@@ -207,12 +227,28 @@ public:
 		CDataTable* table = static_cast<CDataTable*>(InOutPayload);
 		if (table == nullptr)
 		{
-			table = MakeTable(Context, In);
-			if (table == nullptr)
+			// The first step adopts the table Decode built: its block (Blocks[0]) now owns itself until Unload.
+			if (In.WorkerPayload == nullptr || In.Blocks.empty() || !In.Blocks[0].IsValid())
 			{
+				Context.ErrorCode = Load001;
+				Context.ErrorText = FString("the decoded table is gone");
 				return EFinalizeResult::Failed;
 			}
+			table = static_cast<CDataTable*>(std::exchange(In.WorkerPayload, nullptr));
+			table->Self = std::move(In.Blocks[0]);
 			InOutPayload = table;
+			if (table->Constructed < table->Count)
+			{
+				// The rows Finalize builds read their references through the import table, resolved once (decision 22).
+				SCookedDataView view;
+				if (!ReadCookedDataChunk(table->HeaderBlock.GetBytes(), view))
+				{
+					return FailTable(Context, table, InOutPayload, Load001, FString("the decoded table's header does not read"));
+				}
+				auto state = std::make_unique<SFinalizeState>();
+				detail::ResolveCookedImports(Context, view, state->Imports);
+				table->Finalizing = state.release();
+			}
 		}
 		if (table->Constructed == table->Count)
 		{
@@ -283,72 +319,6 @@ public:
 	}
 
 private:
-	// The table object, in a block of its own, over the decode output; null (Context's error set) when it cannot be made.
-	static CDataTable* MakeTable (SFinalizeContext& Context, SDecodeOutput& In)
-	{
-		SCookedDataView view;
-		STablePayloadHeader header;
-		if (In.Blocks.empty() || !ReadCookedDataChunk(In.Blocks[0].GetBytes(), view) || !ReadTablePayloadHeader(view.Payload, header))
-		{
-			Context.ErrorCode = Load001;
-			Context.ErrorText = FString("the decoded table is gone");
-			return nullptr;
-		}
-		const SAssetHeapTag tag { EAssetHeapClass::Payload, static_cast<uint16>(Context.AssetType), 0u };
-		SAssetHeapBlock block = CAssetHeap::Get().Allocate(sizeof(CDataTable), alignof(CDataTable) < 16u ? 16u : alignof(CDataTable), tag);
-		if (!block.IsValid())
-		{
-			Context.ErrorCode = Load001;
-			Context.ErrorText = FString("no memory for the table");
-			return nullptr;
-		}
-		CDataTable* const table = new (block.GetData()) CDataTable(Context.RowType);
-		table->Self = std::move(block);
-		table->HeaderBlock = std::move(In.Blocks[0]);
-		table->Payload = view.Payload;
-		table->Count = header.RowCount;
-		table->RowsOffset = header.RowsOffset;
-		table->IdsOffset = header.IdsOffset;
-		table->PinnedOffset = header.PinnedOffset;
-		table->PinnedCount = header.PinnedCount;
-		table->KeysOffset = header.KeysOffset;
-		table->IndexOffset = header.IndexOffset;
-		table->IndexCount = header.IndexCount;
-		const uint64 decoded = In.Values[0];
-		if ((decoded & DecodedInPlace) != 0u)
-		{
-			table->bInPlace = true;
-			table->Stride = header.RowStride;
-			table->Constructed = table->Count;
-			if (In.Blocks.size() > 1u)
-			{
-				table->RowsBlock = std::move(In.Blocks[1]);   // the aligned copy Decode made
-				table->Rows = static_cast<const uint8*>(table->RowsBlock.GetData());
-			}
-			else
-			{
-				table->Rows = view.Payload.data() + header.RowsOffset;
-			}
-			return table;
-		}
-		const reflect::STypeInfo* const row = reflect::CTypeRegistry::Get().Get(Context.RowType);
-		table->Stride = row != nullptr ? row->Size : 0u;
-		if (In.Blocks.size() > 1u)
-		{
-			table->RowsBlock = std::move(In.Blocks[1]);
-			table->Rows = static_cast<const uint8*>(table->RowsBlock.GetData());
-		}
-		if ((decoded & DecodedRowsBuilt) != 0u)
-		{
-			table->Constructed = table->Count;
-			return table;
-		}
-		auto state = std::make_unique<SFinalizeState>();
-		detail::ResolveCookedImports(Context, view, state->Imports);
-		table->Finalizing = state.release();
-		return table;
-	}
-
 	static EFinalizeResult FailTable (SFinalizeContext& Context, CDataTable* Table, void*& InOutPayload, uint32 Code, FString Text)
 	{
 		Destroy(Table);

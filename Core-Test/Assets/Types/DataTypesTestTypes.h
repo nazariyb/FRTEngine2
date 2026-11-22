@@ -9,7 +9,8 @@
 //	  tables load in place; four meta::RuntimeIndex fields (a signed int, a float, an unsigned enum, a signed enum).
 //	- H6Test.GearRow: a row type no worker may construct (TArray), with every reference kind, an optional, an EditorOnly
 //	  field and two RuntimeIndex fields (a string and an int), whose rows Finalize constructs across Continue steps.
-//	- H6Test.LabelRow: a row type a worker can construct (strings and ints, no reference) that is no POD.
+//	- H6Test.LabelRow: a row type a worker can construct (strings and ints, no reference) that is no POD; H6Test.CountedRow,
+//	  the same shape with instances that count themselves (GetLiveCountedRows).
 //	- H6Test.Weapon: a data asset no worker may construct, at Version 3 with two upgraders (v1 Dmg -> v2 DamageBase -> v3
 //	  Damage = 2 x DamageBase): a nested struct, a keyed array, a string map, an optional, every reference kind, an
 //	  EditorOnly field.
@@ -85,6 +86,20 @@ struct SLabelRow
 {
 	FString Label;
 	int32 Order = 0;
+};
+
+// The H6Test.CountedRow instances alive: constructed (or copied) and not yet destroyed.
+[[nodiscard]] std::atomic<int64>& GetLiveCountedRows () noexcept;
+
+// SLabelRow's shape (a worker can construct it: a string and an int, no reference) with instances that count themselves.
+struct SCountedRow
+{
+	FString Label;
+	int32 Order = 0;
+	SCountedRow () noexcept { GetLiveCountedRows().fetch_add(1); }
+	SCountedRow (const SCountedRow& Other) : Label(Other.Label), Order(Other.Order) { GetLiveCountedRows().fetch_add(1); }
+	SCountedRow& operator= (const SCountedRow&) = default;
+	~SCountedRow () { GetLiveCountedRows().fetch_sub(1); }
 };
 
 struct SMode
@@ -166,6 +181,7 @@ FRT_DECLARE_TYPE(frt::test::datatypes::SVec2, "H6Test.Vec2");
 FRT_DECLARE_TYPE(frt::test::datatypes::SPodRow, "H6Test.PodRow");
 FRT_DECLARE_TYPE(frt::test::datatypes::SGearRow, "H6Test.GearRow");
 FRT_DECLARE_TYPE(frt::test::datatypes::SLabelRow, "H6Test.LabelRow");
+FRT_DECLARE_TYPE(frt::test::datatypes::SCountedRow, "H6Test.CountedRow");
 FRT_DECLARE_TYPE(frt::test::datatypes::SMode, "H6Test.Mode");
 FRT_DECLARE_TYPE(frt::test::datatypes::SStats, "H6Test.Stats");
 FRT_DECLARE_TYPE(frt::test::datatypes::SWeapon, "H6Test.Weapon");
@@ -190,12 +206,13 @@ inline constexpr const char* SelfGuid = "8c3e2a7d4f914a5cbdae9f8a7b6c5d43";
 struct STypes
 {
 	test::CScopedTestTypes Scope { test::TypeDescOf<STarget>(), test::TypeDescOf<SPodRow>(), test::TypeDescOf<SGearRow>(),
-		test::TypeDescOf<SLabelRow>(), test::TypeDescOf<SWeapon>(), test::TypeDescOf<SSimple>(), test::TypeDescOf<SProbe>(),
-		test::TypeDescOf<SHeavyProbe>() };
+		test::TypeDescOf<SLabelRow>(), test::TypeDescOf<SCountedRow>(), test::TypeDescOf<SWeapon>(), test::TypeDescOf<SSimple>(),
+		test::TypeDescOf<SProbe>(), test::TypeDescOf<SHeavyProbe>() };
 	reflect::TypeId Target = test::CScopedTestTypes::Find<STarget>();
 	reflect::TypeId PodRow = test::CScopedTestTypes::Find<SPodRow>();
 	reflect::TypeId GearRow = test::CScopedTestTypes::Find<SGearRow>();
 	reflect::TypeId LabelRow = test::CScopedTestTypes::Find<SLabelRow>();
+	reflect::TypeId CountedRow = test::CScopedTestTypes::Find<SCountedRow>();
 	reflect::TypeId Weapon = test::CScopedTestTypes::Find<SWeapon>();
 	reflect::TypeId Simple = test::CScopedTestTypes::Find<SSimple>();
 	reflect::TypeId Probe = test::CScopedTestTypes::Find<SProbe>();
