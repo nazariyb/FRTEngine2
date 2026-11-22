@@ -6,6 +6,7 @@
 #include <optional>
 #include <source_location>
 #include <span>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -206,6 +207,8 @@ struct SSlotLoad
 
 	uint64 TotalBytes = 0u;                  // its chunks' stored bytes, once known (progress)
 	bool bBytesKnown = false;
+
+	FString UnknownPath;                     // the Failed slot of a path-only constant the catalog did not hold
 };
 
 // A decode task's completion, queued on the main thread for the manager's next pump round.
@@ -291,6 +294,9 @@ struct CStreamableManager::SImpl
 	std::vector<IResidencyPool*> Pools;
 	TUniqueFunction<void ()> DirtyDocumentsHook;
 	std::unordered_set<FString> SyncLoadLocations;   // "file:line" logged once
+	// The Failed slot of each path-only constant unknown after the scan (it has no id to map it by): asked again, the same
+	// slot, silent; forgotten (and freed once unheld) when the path resolves.
+	std::unordered_map<FString, HAsset> UnknownPaths;
 	uint32 NoWaitDepth = 0u;                          // inside Finalize, Unload, a pool tick or a registry tick
 	uint32 FullPumpDepth = 0u;
 	uint64 WaitBlocks = 0u;                           // PumpUntil rounds that slept on the pool's event
@@ -318,6 +324,8 @@ struct CStreamableManager::SImpl
 	// The Failed slot of an id the catalog does not hold once its scan is complete (the one already made, or a new one
 	// whose failure is published in issue order), pinned for Request.
 	HAsset CreateUnknownSlot (SAssetId64 Id, FStringView Path, SRequest& Request, std::vector<HAsset>& Started);
+	// The path resolves now: its unknown slot is forgotten, and freed when nothing holds it (else at its zero refs).
+	void ForgetUnknownPath (const FString& Path);
 	void StartLoad (HAsset Slot, ELoadPriority Priority);
 	void PendFailure (HAsset Slot, SSlotLoad& Load, uint32 Code, FString Text, EFailCause Cause);
 	// A Cached slot Ready again (§8.7): its private refs taken again, Ready at once when its dependencies are settled, else

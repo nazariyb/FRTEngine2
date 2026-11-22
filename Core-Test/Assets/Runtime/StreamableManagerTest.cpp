@@ -16,7 +16,8 @@
 //   earlier occupant are discarded; the occupant's payload is its own and the heap's counters return to zero; a discarded
 //   worker-built payload (a cancel while its output waits, a completion dropped unrun) is destroyed with its type's Unload.
 // - Decisions 52 and 53: an id unknown while the scan runs stays Queued without LOAD001 and loads once the scan commits it;
-//   unknown after the scan it fails with LOAD001 once; a backend completing on its own thread wakes a wait at once; a wait
+//   unknown after the scan it fails with LOAD001 once, and so does an unknown path-only constant (one slot per path); a
+//   backend completing on its own thread wakes a wait at once; a wait
 //   nothing can end returns false with one "wait cannot progress" line; a callback's nested LoadNow publishes in the same
 //   GetChanges and its own callback runs a frame later.
 // - Nested waits run no callback and publish nothing; a LoadNow inside Finalize asserts; a phase's end waits for its
@@ -38,6 +39,7 @@
 #include "Reflect/ScopedTestTypes.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRefConst.h"
 #include "Assets/Manager/LoadSet.h"
 #include "Assets/Runtime/AssetPtr.h"
 #include "Assets/Runtime/SlotApi.h"
@@ -856,6 +858,42 @@ TEST(StreamableScan, AnIdNotKnownYetWaitsForTheScanAndAnUnknownOneFailsOnceAfter
 	world.Pump();
 	EXPECT_TRUE(again.HasFailures());
 	EXPECT_EQ(again.GetSlot(), unknown.GetSlot());
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+}
+
+// A path-only constant still unknown after the scan is one Failed slot, like an unknown id: asked again by any number of
+// load sets it is the same slot and LOAD001 is logged once; once the path exists, the next request loads it and the
+// path's Failed slot goes.
+TEST(StreamableScan, AnUnknownPathIsOneFailedSlotLoggedOnceHoweverOftenItIsAsked)
+{
+	constexpr SAssetRefConst missing = FRT_ASSET("/Project/Data/Missing.bin");
+	CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+	test::CLogCapture capture;
+	const auto failedSlots = [&]
+	{
+		uint32 count = 0u;
+		world.Table.ForEachLive([&] (HAsset Slot) { count += world.StateOf(Slot) == EAssetState::Failed ? 1u : 0u; });
+		return count;
+	};
+	for (uint32 i = 0u; i < 3u; ++i)
+	{
+		CLoadSet level("Level");
+		level.Preload({ missing });
+		ASSERT_TRUE(level.WaitUntilComplete(10.0));
+		world.Pump();
+	}
+	EXPECT_EQ(world.Table.GetLiveCount(), 1u) << "one slot for the path";
+	EXPECT_EQ(failedSlots(), 1u);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "logged once";
+
+	const SAssetId64 id = TestId(1u);
+	world.AddAsset(id, test::STestAssetTypes::BlobIndex, { "found" });
+	world.Catalog.Add(id, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Data/Missing.bin");
+	CLoadSet found("Found");
+	found.Preload({ missing });
+	ASSERT_TRUE(found.WaitUntilComplete(10.0));
+	EXPECT_EQ(failedSlots(), 0u) << "the path's Failed slot went";
+	EXPECT_EQ(world.TextOf(world.Table.Find(id)), "found");
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
 }
 

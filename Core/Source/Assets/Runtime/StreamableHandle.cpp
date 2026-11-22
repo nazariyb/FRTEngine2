@@ -163,6 +163,10 @@ void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 			{
 				canonical = Catalog.ResolveAlias(*byPath);
 			}
+			if (canonical.IsValid())
+			{
+				ForgetUnknownPath(entry.Path);   // a Failed slot of the path from before it existed
+			}
 		}
 		else
 		{
@@ -685,7 +689,7 @@ CStreamableHandle CStreamableHandle::Combine (std::span<CStreamableHandle> Handl
 		{
 			SRequestEntry copy;
 			copy.Id = entry.Id;
-			copy.Path = entry.bResolved ? FString() : entry.Path;
+			copy.Path = entry.Id.IsValid() ? FString() : entry.Path;   // a path that resolved to no id stays a path
 			entries.push_back(std::move(copy));
 		}
 	}

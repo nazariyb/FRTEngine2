@@ -316,6 +316,14 @@ HAsset CStreamableManager::SImpl::CreateSlot (SAssetId64 Id, const SCatalogEntry
 HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView Path, SRequest& Request, std::vector<HAsset>& Started)
 {
 	HAsset slot = Id.IsValid() ? Table.Find(Id) : HAsset {};
+	const bool bByPath = !Id.IsValid() && !Path.IsEmpty();
+	if (bByPath)
+	{
+		if (const auto it = UnknownPaths.find(FString(Path)); it != UnknownPaths.end() && Table.IsLive(it->second))
+		{
+			slot = it->second;
+		}
+	}
 	if (Table.IsLive(slot))
 	{
 		// The Failed slot an earlier request made: asking again stays silent until the asset changes.
@@ -337,6 +345,11 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView 
 		return {};
 	}
 	SSlotLoad& load = NewLoadRecord(slot, nullptr, reflect::InvalidTypeId);
+	if (bByPath)
+	{
+		load.UnknownPath = Path;
+		UnknownPaths[load.UnknownPath] = slot;
+	}
 	Table.SetFirstRequester(slot, Request.RequesterFile, Request.RequesterLine);
 	Table.AddRef(slot, ESlotCount::InFlight);
 	Request.Pins.push_back(slot);
@@ -351,6 +364,22 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView 
 	PendFailure(slot, load, Provider != nullptr ? Load001 : Load003, what, EFailCause::Unknown);
 	Started.push_back(slot);
 	return slot;
+}
+
+void CStreamableManager::SImpl::ForgetUnknownPath (const FString& Path)
+{
+	const auto it = UnknownPaths.find(Path);
+	if (it == UnknownPaths.end())
+	{
+		return;
+	}
+	const HAsset slot = it->second;
+	UnknownPaths.erase(it);
+	if (Table.IsLive(slot) && Table.GetCount(slot, ESlotCount::Public) == 0u && Table.GetCount(slot, ESlotCount::Private) == 0u
+		&& Table.GetCount(slot, ESlotCount::InFlight) == 0u)
+	{
+		FreeSlotNow(slot);
+	}
 }
 
 HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIndex, SAssetId64 RootId, std::vector<HAsset>& Started)
@@ -821,6 +850,13 @@ void CStreamableManager::SImpl::FreeSlotNow (HAsset Slot)
 		}
 		const EAssetState state = Table.GetState(Slot);   // after the abort: a revival is Cached again
 		DropDepRefs(*load);
+		if (!load->UnknownPath.IsEmpty())
+		{
+			if (const auto it = UnknownPaths.find(load->UnknownPath); it != UnknownPaths.end() && it->second == Slot)
+			{
+				UnknownPaths.erase(it);
+			}
+		}
 		if ((state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr)
 		{
 			SUnloadContext context { Slot, Table.GetId64(Slot), Table.GetAssetType(Slot), Table.GetType(Slot), false, false };
@@ -1448,6 +1484,14 @@ void CStreamableManager::SImpl::OnZero (HAsset Slot)
 	else if (state == EAssetState::Failed && load->bChanged)
 	{
 		FreeSlotNow(Slot);
+	}
+	else if (state == EAssetState::Failed && !load->UnknownPath.IsEmpty())
+	{
+		// An unknown path's slot its path no longer names (the path resolved while a handle held it): nothing finds it.
+		if (const auto it = UnknownPaths.find(load->UnknownPath); it == UnknownPaths.end() || it->second != Slot)
+		{
+			FreeSlotNow(Slot);
+		}
 	}
 }
 
@@ -2217,6 +2261,7 @@ uint32 CStreamableManager::CEngineAccess::UnloadAll ()
 			}
 		}
 	}
+	impl.UnknownPaths.clear();
 	// Slots nobody holds go; those a leaked ref still holds keep a placeholder until CSlotTable::ShutDown.
 	for (const HAsset slot : slots)
 	{
