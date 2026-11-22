@@ -14,7 +14,8 @@
 // - a field a keyed entry, a map entry or an optional's value leaves out reads as its element type's default, in the
 //   accessor as in ReadEffective, and an edit inside such a value keeps what it wrote (FindLeftOutDefault);
 // - the set's queue changes nothing until ApplyPending, and a save waits while the writer is busy;
-// - revisions never repeat: a document closed and opened again has a newer one, and its accessor reads the new document.
+// - revisions never repeat: a document closed and opened again has a newer one, and its accessor reads the new document;
+// - an empty optional of every kind (custom value types too) takes the value the inspector gives it (MakeDefaultEditValue).
 // Types are registered per test (CScopedTestTypes, every configuration); each test writes at most four files under a
 // non-ASCII scratch tree, with the recording VCS provider.
 #include <gtest/gtest.h>
@@ -34,6 +35,8 @@
 #include "Assets/Registry/RegistryDelta.h"
 #include "Containers/Array.h"
 #include "Containers/StringMap.h"
+#include "Graphics/SColor.h"
+#include "Math/Math.h"
 #include "Reflect/DataTreeYaml.h"
 #include "Reflect/DocumentIO.h"
 #include "Reflect/ReflectMacros.h"
@@ -91,6 +94,20 @@ struct SBurst
 	int32 Spread = 0;
 };
 
+// Value 0 is not the first entry: a new value takes the one of value 0, as a value-initialized enum holds.
+enum class EGrade : uint8 { Low = 1, Mid = 0, High = 2 };
+
+// An optional of every kind the inspector gives a value to: custom value types, a struct, a scalar, a string, an enum.
+struct SOptionals
+{
+	std::optional<SColor> Tint;
+	std::optional<Vector3f> Offset;
+	std::optional<SStats> Stats;
+	std::optional<int32> Count;
+	std::optional<FString> Label;
+	std::optional<EGrade> Grade;
+};
+
 // A data asset whose C++ default holds a keyed entry, a string-map entry and an engaged optional whose values differ from
 // their element types' defaults: each merges whole, and ReadTyped constructs an element (and an optional's value) afresh.
 struct SRig
@@ -108,6 +125,12 @@ FRT_DECLARE_TYPE(edittest::SLootRow, "EditTest.LootRow");
 FRT_DECLARE_TYPE(edittest::SCharge, "EditTest.Charge");
 FRT_DECLARE_TYPE(edittest::SBurst, "EditTest.Burst");
 FRT_DECLARE_TYPE(edittest::SRig, "EditTest.Rig");
+FRT_DECLARE_ENUM_REFLECTION(edittest::EGrade,
+	FRT_ENUM_ENTRY(edittest::EGrade, Low),
+	FRT_ENUM_ENTRY(edittest::EGrade, Mid),
+	FRT_ENUM_ENTRY(edittest::EGrade, High));
+FRT_DECLARE_TYPE(edittest::EGrade, "EditTest.Grade");
+FRT_DECLARE_TYPE(edittest::SOptionals, "EditTest.Optionals");
 
 FRT_REFLECT_STRUCT(edittest::SStats)
 	FRT_FIELD(Health)
@@ -145,6 +168,14 @@ FRT_REFLECT_STRUCT(edittest::SRig, meta::DataAsset)
 	FRT_FIELD(Modes, meta::Keyed("Name"))
 	FRT_FIELD(Slots)
 	FRT_FIELD(Charge)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(edittest::SOptionals, meta::DataAsset)
+	FRT_FIELD(Tint)
+	FRT_FIELD(Offset)
+	FRT_FIELD(Stats)
+	FRT_FIELD(Count)
+	FRT_FIELD(Label)
+	FRT_FIELD(Grade)
 FRT_REFLECT_END()
 
 
@@ -188,6 +219,9 @@ constexpr FStringLiteral TableText =
 	"  Bow:\n"
 	"    Name: Лук\n"
 	"  Club: ~\n";
+
+constexpr FStringLiteral OptionalsGuid = "4e4a7a3b9c0f42d68e1a2b3c4d5e6f74";
+constexpr FStringLiteral OptionalsPath = "/Project/Дані/Опції.frt";
 
 constexpr FStringLiteral RigGuid = "4e3a7a3b9c0f42d68e1a2b3c4d5e6f73";
 constexpr FStringLiteral RigPath = "/Project/Дані/Спорядження.frt";
@@ -811,4 +845,49 @@ TEST(DataDocumentTest, WhatAnEntryOrAnOptionalLeavesOutIsItsElementTypesDefaultI
 		ASSERT_TRUE(document->Undo(&error)) << error.CStr();
 	}
 	EXPECT_EQ(Emitted(*document), before);
+}
+
+TEST(DataDocumentTest, AnEmptyOptionalOfEveryKindTakesTheValueTheInspectorGivesIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<edittest::SOptionals>() };
+	ASSERT_TRUE(types.IsRegistered());
+	SFixture fixture("Документ - опції");
+	fixture.Tree.Write(OptionalsPath, "$type: EditTest.Optionals\n");
+	fixture.Tree.Write(FString::Format("{}.meta", OptionalsPath), test::meta::MakeMetaText(Guid(OptionalsGuid)));
+	SDiagnostic problem;
+	std::unique_ptr<CDataDocument> document = CDataDocument::Open(&fixture.Host, SAssetId { Guid(OptionalsGuid), 0u }, OptionalsPath, &problem);
+	ASSERT_NE(document, nullptr) << problem.Message.CStr();
+	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
+
+	// The inspector's checkbox sets an empty optional to MakeDefaultEditValue of its value type: never `~`, which would leave
+	// it empty (a custom value type's default is what writing a default-constructed one gives).
+	for (const FStringView field : { FStringView("Tint"), FStringView("Offset"), FStringView("Stats"), FStringView("Count"),
+		FStringView("Label"), FStringView("Grade") })
+	{
+		SCOPED_TRACE(FString(field).CStr());
+		const reflect::SReflectedPath resolved = reflect::ResolveReflectedPath(registry, document->GetType(), field);
+		ASSERT_TRUE(resolved.bValid);
+		const reflect::STypeInfo* optional = registry.Get(resolved.Type);
+		ASSERT_NE(optional, nullptr);
+		ASSERT_EQ(optional->Kind, reflect::EKind::Optional);
+		reflect::SReflectedEdit edit;
+		edit.Op = reflect::EReflectedEditOp::Set;
+		edit.FieldPath = FString(field);
+		edit.Value = MakeDefaultEditValue(optional->Element);
+		ASSERT_FALSE(edit.Value.IsEmpty());
+		EXPECT_FALSE(edit.Value.GetRoot().IsNull()) << "a null would leave the optional empty";
+		FString error;
+		ASSERT_TRUE(document->Execute(SAssetCommand { document->GetId(), edit }, &error)) << error.CStr();
+	}
+	edittest::SOptionals typed;
+	const reflect::HDataNode root = document->GetTree().GetRoot();
+	ASSERT_TRUE(reflect::ReadEffective(document->GetType(), std::span<const reflect::HDataNode>(&root, 1u), &typed));
+	EXPECT_TRUE(typed.Tint.has_value());
+	EXPECT_TRUE(typed.Offset.has_value());
+	ASSERT_TRUE(typed.Stats.has_value());
+	EXPECT_EQ(typed.Stats->Health, 10);
+	EXPECT_EQ(typed.Count, std::optional<int32>(0));
+	EXPECT_EQ(typed.Label, std::optional<FString>(FString()));
+	EXPECT_EQ(typed.Grade, std::optional<edittest::EGrade>(edittest::EGrade::Mid)) << "the entry of value 0";
 }

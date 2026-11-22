@@ -118,4 +118,13 @@ struct SAssetCommand
 
 // "Set Stats.Health", "Add FireModes.Burst", "Move Ammo.2 to 0": a command as a person reads it (the undo menu, the log).
 [[nodiscard]] FRT_CORE_API FString DescribeAssetCommand (const SAssetCommand& Command);
+
+/**
+ * The value an edit gives a new value of Type that it names no value for (CDataDocument's AddKey with no value; the
+ * inspector giving an empty optional a value): a struct an empty map (every field its C++ default, by the reading rules;
+ * a keyed element's key is the entry's key, never repeated in it), a container an empty one, an optional or a reference
+ * null, a scalar its zero, an enum the entry of value 0 (else the first), a custom value type (a vector, a colour) what
+ * writing a default-constructed one gives. Main thread (it constructs a custom value).
+ */
+[[nodiscard]] FRT_CORE_API reflect::CDataTree MakeDefaultEditValue (reflect::TypeId Type);
 }

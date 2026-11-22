@@ -255,88 +255,6 @@ uint32 EnsureMaps (CDataTreeEdit& Tree, uint32 Node, std::span<const FStringView
 	return out;
 }
 
-[[nodiscard]] CDataTree MakeScalar (FStringView Text, reflect::EScalarStyle Style = reflect::EScalarStyle::Plain)
-{
-	CDataTree out;
-	CDataTreeBuilder builder;
-	(void)builder.Scalar(Text, Style, 0u, 0u);
-	(void)builder.Finish(out);
-	return out;
-}
-
-[[nodiscard]] CDataTree MakeNull ()
-{
-	CDataTree out;
-	CDataTreeBuilder builder;
-	(void)builder.Null(0u, 0u);
-	(void)builder.Finish(out);
-	return out;
-}
-
-/**
- * The C++ default of a value of Type in tree form, for an entry added with no value: a struct is an empty map (every field
- * its C++ default, by the reading rules; a keyed element's key is the entry's key, never repeated in it), a container an
- * empty one, an optional or a reference null, a scalar its zero, an enum the entry of value 0 (else the first), a custom
- * value what writing a default-constructed one gives.
- */
-[[nodiscard]] CDataTree MakeDefaultValue (TypeId Type)
-{
-	const STypeInfo* info = Types().Get(Type);
-	if (info == nullptr)
-	{
-		return MakeNull();
-	}
-	switch (info->Kind)
-	{
-	case EKind::Bool:
-		return MakeScalar("false");
-	case EKind::Int8: case EKind::Int16: case EKind::Int32: case EKind::Int64:
-	case EKind::UInt8: case EKind::UInt16: case EKind::UInt32: case EKind::UInt64:
-	case EKind::Float: case EKind::Double:
-	{
-		FString text;
-		reflect::AppendScalarText(text, info->Kind, 0u);
-		return MakeScalar(text);
-	}
-	case EKind::String:
-		return MakeScalar("", reflect::EScalarStyle::DoubleQuoted);
-	case EKind::Enum:
-	{
-		if (info->EnumEntries.empty())
-		{
-			return MakeNull();
-		}
-		const auto zero = std::find_if(info->EnumEntries.begin(), info->EnumEntries.end(), [] (const reflect::SEnumEntryInfo& Entry) { return Entry.Value == 0; });
-		return MakeScalar(zero != info->EnumEntries.end() ? zero->Name : info->EnumEntries.front().Name);
-	}
-	case EKind::Flags:
-	case EKind::Array:
-		return MakeEmpty(true);
-	case EKind::Struct:
-	case EKind::StringMap:
-		return MakeEmpty(false);
-	case EKind::Custom:
-	{
-		if (info->Desc == nullptr || info->Desc->Construct == nullptr || info->Size == 0u)
-		{
-			return MakeNull();
-		}
-		std::vector<std::max_align_t> storage((info->Size + sizeof(std::max_align_t) - 1u) / sizeof(std::max_align_t));
-		void* object = storage.data();
-		info->Desc->Construct(object);
-		CDataTree out;
-		(void)reflect::WriteTree(Type, object, nullptr, out);
-		if (info->Desc->Destruct != nullptr)
-		{
-			info->Desc->Destruct(object);
-		}
-		return out.IsEmpty() ? MakeNull() : out;
-	}
-	default:
-		return MakeNull();
-	}
-}
-
 // FindLeftOutDefault's walk: the C++ default the value at Path reads as when a whole value holding it leaves it out, and
 // the type there (an optional's own when the path ends on one).
 struct SLeftOutDefault
@@ -997,7 +915,7 @@ std::optional<SAssetCommand> CDataDocument::ChangeWorkingCopy (const SAssetComma
 				base = reflect::MergeLayers(SkipOptionals(unitType), layers);
 			}
 			CDataTreeEdit unit(base);
-			const CDataTree defaultValue = edit.Op == EReflectedEditOp::AddKey && edit.Value.IsEmpty() ? MakeDefaultValue(steps.back().Type) : CDataTree();
+			const CDataTree defaultValue = edit.Op == EReflectedEditOp::AddKey && edit.Value.IsEmpty() ? MakeDefaultEditValue(steps.back().Type) : CDataTree();
 			const HDataNode value = edit.Value.IsEmpty() ? defaultValue.GetRoot() : edit.Value.GetRoot();
 			if (!ApplyInsideUnit(unit, std::span<const FStringView>(segments).subspan(unitRoot), std::span<const SStep>(steps).subspan(unitRoot),
 				edit, value, OutError))
@@ -1071,7 +989,7 @@ std::optional<SAssetCommand> CDataDocument::ChangeWorkingCopy (const SAssetComma
 						(void)Fail(OutError, FString::Format("'{}' is there already", last));
 						return std::nullopt;
 					}
-					const CDataTree defaultValue = edit.Value.IsEmpty() ? MakeDefaultValue(steps.back().Type) : CDataTree();
+					const CDataTree defaultValue = edit.Value.IsEmpty() ? MakeDefaultEditValue(steps.back().Type) : CDataTree();
 					const HDataNode value = edit.Value.IsEmpty() ? defaultValue.GetRoot() : edit.Value.GetRoot();
 					bOk = Tree.SetSubtree(EnsureMaps(Tree, object, parentSegments), last, value) != InvalidNode;
 					break;

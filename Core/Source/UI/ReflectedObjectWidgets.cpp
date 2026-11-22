@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "Assets/Meta/AssetCommands.h"
 #include "Reflect/DataTreeArchive.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
@@ -584,7 +585,7 @@ private:
 			ImGui::BeginDisabled(bReadOnly);
 			if (ImGui::Checkbox("##set", &bSet))
 			{
-				Request(EReflectedEditOp::Set, Row.Path, bSet ? DefaultValueTree(valueType) : NullTree());
+				Request(EReflectedEditOp::Set, Row.Path, bSet ? assets::MakeDefaultEditValue(valueType) : NullTree());
 			}
 			ImGui::EndDisabled();
 			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -716,51 +717,6 @@ private:
 	{
 		const reflect::SReflectedPath resolved = reflect::ResolveReflectedPath(Types(), Access.GetType(), Path);
 		return resolved.Field != nullptr && !resolved.Field->KeyField.IsEmpty();
-	}
-
-	[[nodiscard]] static CDataTree DefaultValueTree (TypeId Type)
-	{
-		const STypeInfo* info = Types().Get(Type);
-		if (info == nullptr)
-		{
-			return NullTree();
-		}
-		CDataTree out;
-		CDataTreeBuilder builder;
-		switch (info->Kind)
-		{
-		case EKind::Struct:
-		case EKind::StringMap:
-			(void)builder.BeginMap(0u, 0u);
-			(void)builder.End();
-			break;
-		case EKind::Array:
-		case EKind::Flags:
-			(void)builder.BeginSequence(0u, 0u, reflect::ECollectionStyle::Flow);
-			(void)builder.End();
-			break;
-		case EKind::String:
-			(void)builder.Scalar("", reflect::EScalarStyle::DoubleQuoted, 0u, 0u);
-			break;
-		case EKind::Bool:
-			(void)builder.Scalar("false", reflect::EScalarStyle::Plain, 0u, 0u);
-			break;
-		case EKind::Enum:
-			(void)builder.Scalar(info->EnumEntries.empty() ? FStringView() : info->EnumEntries.front().Name, reflect::EScalarStyle::Plain, 0u, 0u);
-			break;
-		default:
-			if (info->Kind >= EKind::Int8 && info->Kind <= EKind::Double)
-			{
-				(void)builder.Scalar("0", reflect::EScalarStyle::Plain, 0u, 0u);
-			}
-			else
-			{
-				(void)builder.Null(0u, 0u);
-			}
-			break;
-		}
-		(void)builder.Finish(out);
-		return out;
 	}
 
 	// The value column of a row whose value is engaged.
