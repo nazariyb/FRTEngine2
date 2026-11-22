@@ -847,17 +847,29 @@ SCookResult RunCook (const SCookDesc& Desc)
 		const std::filesystem::path old = WithSuffix(Desc.OutputDir, ".old");
 		std::filesystem::remove_all(old, ec);
 		std::filesystem::create_directories(Desc.OutputDir.parent_path(), ec);
-		bool bMoved = true;
-		if (std::filesystem::exists(Desc.OutputDir, ec))
+		const bool bHadCook = std::filesystem::exists(Desc.OutputDir, ec);
+		bool bMoved = !bHadCook || platform::MoveFileNoReplace(Desc.OutputDir, old, &error);
+		if (bMoved && !platform::MoveFileNoReplace(temp, Desc.OutputDir, &error))
 		{
-			bMoved = platform::MoveFileNoReplace(Desc.OutputDir, old, &error);
+			bMoved = false;
+			// The new cook did not go in: the last good one goes back where it was before anything is deleted.
+			if (bHadCook)
+			{
+				FString restoreError;
+				if (!platform::MoveFileNoReplace(old, Desc.OutputDir, &restoreError))
+				{
+					error.AppendFormat("; the previous cook stays in {}: {}", FString::FromPath(old), restoreError);
+				}
+			}
 		}
-		bMoved = bMoved && platform::MoveFileNoReplace(temp, Desc.OutputDir, &error);
 		if (!bMoved)
 		{
 			problems.Add(MakeProblem(0u, FString::FromPath(Desc.OutputDir), FString::Format("the cook cannot be moved into place: {}", error)));
 		}
-		std::filesystem::remove_all(old, ec);
+		if (bMoved || !std::filesystem::exists(old, ec) || std::filesystem::exists(Desc.OutputDir, ec))
+		{
+			std::filesystem::remove_all(old, ec);
+		}
 	}
 	if (problems.Any())
 	{
