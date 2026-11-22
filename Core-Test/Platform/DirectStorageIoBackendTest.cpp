@@ -548,68 +548,161 @@ TEST_F(DirectStorageIoBackendTest, WorkersOpeningAndClosingFilesWhileTheOwnerRea
 
 TEST_F(DirectStorageIoBackendTest, ACancelledGroupFailsAloneAndNoDestinationChangesAfterItsGroupReported)
 {
-	// Canaries: as each group is reported, the sink (on the I/O thread) checks its bytes and fills its destination with a
-	// pattern. A write DirectStorage made after the group's status entry completed - a cancelled read landing late -
-	// would show in the pattern once everything has settled.
-	constexpr uint32 Groups = 48u;
-	constexpr uint32 GroupBytes = 1u << 20u;
+	// A group that was not reported when its Cancel returned fails, whatever DirectStorage did with its reads; a cancel
+	// fails no other group; and no destination changes after its group was reported, cancelled or not. Canaries: as each
+	// group is reported the sink (on the I/O thread) checks its bytes and fills its destination with a pattern, which a
+	// cancelled read landing late would break once everything has settled.
+	//
+	// When the backend decides a group's outcome is its own business, and when the sink records the report says nothing
+	// about it; what the test can know is which groups had been reported when it cancelled. So the sink holds its first
+	// call (on the I/O thread, deliberately against IIoCompletionSink's rule) until the test has made its cancels: a
+	// group outside that call was not reported when its Cancel returned and must fail, and a group inside it was
+	// reported before any cancel made while the call is held, which then changes nothing. Group 48 reads nothing and is
+	// reported without I/O, so the first call comes while the 1 MiB groups 0..47 are still on the queue. The batch holds
+	// 8448 groups, more than the status ring's 8192 entries (a queue's capacity), so its last ones cannot have been
+	// enqueued before the first report however fast the reads are: their cancels are decided exactly in every run.
+	constexpr uint32 BigGroups = 48u;          // 0..47: two halves of 512 KiB each
+	constexpr uint32 BigBytes = 1u << 20u;
+	constexpr uint32 EmptyGroup = BigGroups;   // 48: one read of no bytes
+	constexpr uint32 Groups = 8448u;           // 49..8447: one read of 64 bytes each
+	constexpr uint32 SmallBytes = 64u;
+	constexpr uint64 Seed = 55u;
 	constexpr uint64 Epoch = 7u;
 	constexpr uint8 Canary = 0xC5u;
-	std::unique_ptr<IIoBackend> backend = CreateBackend();
-	ASSERT_NE(backend, nullptr);
-	const HIoFile file = Open(*backend, WriteTestFile("Скасування 取消.bin", 55u, uint64(Groups) * GroupBytes));
-	ASSERT_TRUE(file.IsValid());
+	const auto tagOf = [] (uint32 Group) { return (Epoch << 32u) | Group; };
 
-	std::vector<std::vector<uint8>> destinations(Groups, std::vector<uint8>(GroupBytes, 0u));
-	std::vector<SIoRead> reads;
-	std::vector<uint32> groupEnds;
-	for (uint32 group = 0u; group < Groups; ++group)
-	{
-		// Two reads per group (halves), one cancel tag per group: (epoch << 32) | slot.
-		const uint64 tag = (Epoch << 32u) | group;
-		reads.push_back(MakeRead(file, uint64(group) * GroupBytes, std::span<uint8>(destinations[group]).first(GroupBytes / 2u), tag));
-		reads.push_back(MakeRead(file, uint64(group) * GroupBytes + GroupBytes / 2u, std::span<uint8>(destinations[group]).last(GroupBytes / 2u), tag));
-		groupEnds.push_back(static_cast<uint32>(reads.size()));
-	}
+	std::vector<std::vector<uint8>> destinations(Groups);
+	std::vector<uint64> offsets(Groups, 0u);
 
 	class CCanarySink final : public CRecordingSink
 	{
 	public:
-		explicit CCanarySink (std::vector<std::vector<uint8>>& InDestinations) : Destinations(InDestinations), BytesRight(InDestinations.size(), 0u) {}
+		CCanarySink (std::vector<std::vector<uint8>>& InDestinations, const std::vector<uint64>& InOffsets)
+			: Destinations(InDestinations), Offsets(InOffsets), BytesRight(InDestinations.size(), 0u)
+		{
+		}
+
+		void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Statuses) override
+		{
+			{
+				std::unique_lock lock(GateMutex);
+				if (!bHeld)
+				{
+					for (const SIoGroupStatus& status : Statuses)
+					{
+						FirstCall.push_back(status.Group);
+					}
+					bHeld = true;
+					GateChanged.notify_all();
+					GateChanged.wait_for(lock, std::chrono::seconds(30), [&] { return bReleased; });
+				}
+			}
+			CRecordingSink::OnGroupsComplete(Batch, Statuses);
+		}
+
+		// The groups of the first call, which waits until Release; empty when none came within 30 s.
+		std::vector<uint32> WaitUntilHeld ()
+		{
+			std::unique_lock lock(GateMutex);
+			GateChanged.wait_for(lock, std::chrono::seconds(30), [&] { return bHeld; });
+			return FirstCall;
+		}
+
+		void Release ()
+		{
+			const std::lock_guard lock(GateMutex);
+			bReleased = true;
+			GateChanged.notify_all();
+		}
 
 		std::vector<std::vector<uint8>>& Destinations;
+		const std::vector<uint64>& Offsets;
 		std::vector<uint8> BytesRight;   // the group's bytes were the file's when it was reported (written by the I/O thread)
 
 	protected:
 		void OnReport (uint64 /*Batch*/, const SIoGroupStatus& Status) override
 		{
 			std::vector<uint8>& destination = Destinations[Status.Group];
-			BytesRight[Status.Group] = FindWrongByte(destination, 55u, uint64(Status.Group) * GroupBytes) == destination.size() ? 1u : 0u;
-			std::memset(destination.data(), Canary, destination.size());
+			BytesRight[Status.Group] = FindWrongByte(destination, Seed, Offsets[Status.Group]) == destination.size() ? 1u : 0u;
+			if (!destination.empty())
+			{
+				std::memset(destination.data(), Canary, destination.size());
+			}
 		}
-	} sink(destinations);
+
+	private:
+		std::mutex GateMutex;
+		std::condition_variable GateChanged;
+		std::vector<uint32> FirstCall;
+		bool bHeld = false;
+		bool bReleased = false;
+	};
+	// The sink outlives the backend, whose destructor reports what is left; the first call is released before that.
+	CCanarySink sink(destinations, offsets);
+	std::unique_ptr<IIoBackend> backend = CreateBackend();
+	ASSERT_NE(backend, nullptr);
+	struct SReleaseOnExit
+	{
+		CCanarySink& Sink;
+		~SReleaseOnExit () { Sink.Release(); }
+	} releaseOnExit { sink };
+
+	const uint64 fileSize = uint64(BigGroups) * BigBytes + uint64(Groups - EmptyGroup - 1u) * SmallBytes;
+	const HIoFile file = Open(*backend, WriteTestFile("Скасування 取消.bin", Seed, fileSize));
+	ASSERT_TRUE(file.IsValid());
+	std::vector<SIoRead> reads;
+	std::vector<uint32> groupEnds;
+	std::vector<uint32> firstReads(Groups, 0u);
+	for (uint32 group = 0u; group < Groups; ++group)
+	{
+		// One cancel tag per group: (epoch << 32) | slot.
+		firstReads[group] = static_cast<uint32>(reads.size());
+		std::vector<uint8>& destination = destinations[group];
+		if (group < BigGroups)
+		{
+			offsets[group] = uint64(group) * BigBytes;
+			destination.assign(BigBytes, 0u);
+			reads.push_back(MakeRead(file, offsets[group], std::span<uint8>(destination).first(BigBytes / 2u), tagOf(group)));
+			reads.push_back(MakeRead(file, offsets[group] + BigBytes / 2u, std::span<uint8>(destination).last(BigBytes / 2u), tagOf(group)));
+		}
+		else if (group == EmptyGroup)
+		{
+			reads.push_back(MakeRead(file, 0u, {}, tagOf(group)));
+		}
+		else
+		{
+			offsets[group] = uint64(BigGroups) * BigBytes + uint64(group - EmptyGroup - 1u) * SmallBytes;
+			destination.assign(SmallBytes, 0u);
+			reads.push_back(MakeRead(file, offsets[group], destination, tagOf(group)));
+		}
+		groupEnds.push_back(static_cast<uint32>(reads.size()));
+	}
 
 	const HIoBatch batch = backend->Issue(reads, groupEnds, platform::EIoPriority::Low, sink);
 	// Right away: groups 32..39 by one masked cancel (the low three bits free), 41, 43, 45 and 47 one by one.
-	const size_t reportedBeforeFirstCancels = sink.GetCount();
-	backend->Cancel(~0ull ^ 7ull, (Epoch << 32u) | 32u);
+	backend->Cancel(~0ull ^ 7ull, tagOf(32u));
 	for (const uint32 group : { 41u, 43u, 45u, 47u })
 	{
-		backend->Cancel(~0ull, (Epoch << 32u) | group);
+		backend->Cancel(~0ull, tagOf(group));
 	}
-	const size_t reportedAfterFirstCancels = sink.GetCount();
-	// A little later, while the batch is likely on the queue: groups 20..23.
-	std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	const size_t reportedBeforeLateCancels = sink.GetCount();
+	// While the sink holds its first call: groups 20..23, likely on the queue, and the last twelve, which cannot have been
+	// enqueued yet - 8432, 8434, 8436 and 8438 one by one, 8440..8447 by one masked cancel.
+	const std::vector<uint32> firstCall = sink.WaitUntilHeld();
+	ASSERT_FALSE(firstCall.empty()) << "no group was reported";
 	for (uint32 group = 20u; group < 24u; ++group)
 	{
-		backend->Cancel(~0ull, (Epoch << 32u) | group);
+		backend->Cancel(~0ull, tagOf(group));
 	}
-	const size_t reportedAfterLateCancels = sink.GetCount();
+	for (const uint32 group : { 8432u, 8434u, 8436u, 8438u })
+	{
+		backend->Cancel(~0ull, tagOf(group));
+	}
+	backend->Cancel(~0ull ^ 7ull, tagOf(8440u));
 	// A cancel of a tag no read carries changes nothing.
 	backend->Cancel(~0ull, (Epoch + 1u) << 32u);
+	sink.Release();
 
-	ASSERT_TRUE(sink.WaitFor(Groups));
+	ASSERT_TRUE(sink.WaitFor(Groups)) << sink.GetCount() << " of " << Groups << " reported";
 	// Everything settles - the last statuses, any error event and its record - and then some.
 	std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	EXPECT_EQ(backend->GetStats().GroupsInFlight, 0u);
@@ -617,52 +710,81 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGroupFailsAloneAndNoDestinationChan
 
 	const std::vector<CRecordingSink::SReport> reports = sink.GetReports();
 	ASSERT_EQ(reports.size(), Groups);
-	const auto isCancelled = [] (uint32 Group) { return (Group >= 32u && Group < 40u) || (Group > 40u && Group % 2u == 1u) || (Group >= 20u && Group < 24u); };
+	const auto isCancelledAtOnce = [] (uint32 Group) { return (Group >= 32u && Group < 40u) || (Group > 40u && Group < BigGroups && Group % 2u == 1u); };
+	const auto isCancelledWhileHeld = [] (uint32 Group) { return (Group >= 20u && Group < 24u) || (Group >= 8432u && (Group >= 8440u || Group % 2u == 0u)); };
+	const auto wasReportedFirst = [&] (uint32 Group) { return std::find(firstCall.begin(), firstCall.end(), Group) != firstCall.end(); };
+	std::vector<uint8> seen(Groups, 0u);
+	uint32 othersFailed = 0u;        // groups no cancel matched: each must succeed with its bytes
+	uint32 othersWrong = 0u;
+	uint32 firstBadOther = Groups;
 	uint32 cancelledFailed = 0u;
+	uint32 decidedExactly = 0u;      // cancelled groups that were not reported when their cancel returned
 	uint32 cancelledLanded = 0u;
-	for (size_t order = 0u; order < reports.size(); ++order)
+	for (const CRecordingSink::SReport& report : reports)
 	{
-		const CRecordingSink::SReport& report = reports[order];
 		const uint32 group = report.Status.Group;
 		ASSERT_EQ(report.Batch, batch.Value);
-		if (!isCancelled(group))
+		ASSERT_LT(group, Groups);
+		++seen[group];
+		if (!isCancelledAtOnce(group) && !isCancelledWhileHeld(group))
 		{
-			EXPECT_FALSE(report.Status.bFailed) << "group " << group << " was not cancelled";
-			EXPECT_TRUE(sink.BytesRight[group]) << "group " << group;
+			othersFailed += report.Status.bFailed ? 1u : 0u;
+			othersWrong += sink.BytesRight[group] ? 0u : 1u;
+			if (report.Status.bFailed || !sink.BytesRight[group])
+			{
+				firstBadOther = std::min(firstBadOther, group);
+			}
 			continue;
 		}
-		const bool bLate = group < 24u;
-		// Reported once its cancel had returned: it must fail, whatever DirectStorage did with its reads.
-		if (order >= (bLate ? reportedAfterLateCancels : reportedAfterFirstCancels))
+		if (!wasReportedFirst(group))
 		{
-			EXPECT_TRUE(report.Status.bFailed) << "group " << group << " reported after its cancel";
+			// Every cancel was made before the first call was released, and until then no other group was reported.
+			EXPECT_TRUE(report.Status.bFailed) << "group " << group << " was not reported when its cancel returned";
+			++decidedExactly;
 		}
-		// Reported before the cancel was made: it completed normally.
-		if (order < (bLate ? reportedBeforeLateCancels : reportedBeforeFirstCancels))
+		else if (isCancelledWhileHeld(group))
 		{
-			EXPECT_FALSE(report.Status.bFailed) << "group " << group << " reported before its cancel";
+			EXPECT_FALSE(report.Status.bFailed) << "group " << group << " was reported before its cancel";
 		}
+		// A group cancelled at once and reported in the first call may have been decided before its cancel or after it.
 		if (report.Status.bFailed)
 		{
 			++cancelledFailed;
 			cancelledLanded += sink.BytesRight[group];
-			EXPECT_EQ(report.Status.FirstFailure, group * 2u) << "group " << group;   // its first read: both carry the tag
+			EXPECT_EQ(report.Status.FirstFailure, firstReads[group]) << "group " << group;   // its first read: every read carries the tag
+		}
+		else
+		{
+			EXPECT_TRUE(sink.BytesRight[group]) << "group " << group;
 		}
 	}
-	// The groups cancelled at once are the batch's last 12 MiB, which cannot be read in the microseconds before the
-	// cancel.
-	EXPECT_GE(cancelledFailed, 12u);
-	std::printf("[          ] %u cancelled groups failed, %u of them with their bytes landed anyway\n", cancelledFailed, cancelledLanded);
+	EXPECT_EQ(std::count(seen.begin(), seen.end(), uint8(1u)), Groups);
+	EXPECT_EQ(othersFailed, 0u) << "first: group " << firstBadOther;
+	EXPECT_EQ(othersWrong, 0u) << "first: group " << firstBadOther;
+	// The last twelve at least: none of them was enqueued before the first report.
+	EXPECT_GE(decidedExactly, 12u);
+	const auto lateReportedFirst = std::count_if(firstCall.begin(), firstCall.end(), [] (uint32 Group) { return Group >= 20u && Group < 24u; });
+	std::printf("[          ] the sink's first call held %zu group(s), %d of groups 20..23 among them; %u cancelled groups failed, %u of them "
+		"not reported when their cancel returned, %u with their bytes landed anyway\n", firstCall.size(), static_cast<int>(lateReportedFirst),
+		cancelledFailed, decidedExactly, cancelledLanded);
 
 	// Every canary intact: nothing was written into any destination after its group was reported.
+	uint32 changed = 0u;
 	for (uint32 group = 0u; group < Groups; ++group)
 	{
 		const auto wrong = std::find_if(destinations[group].begin(), destinations[group].end(), [] (uint8 Byte) { return Byte != Canary; });
-		EXPECT_EQ(wrong, destinations[group].end()) << "group " << group << " changed at byte " << (wrong - destinations[group].begin())
-			<< " after it was reported";
+		if (wrong != destinations[group].end())
+		{
+			ADD_FAILURE() << "group " << group << " changed at byte " << (wrong - destinations[group].begin())
+				<< " after it was reported";
+			if (++changed == 10u)
+			{
+				break;
+			}
+		}
 	}
 	const platform::SIoBackendStats stats = backend->GetStats();
-	EXPECT_EQ(stats.CancelCalls, 1u + 4u + 4u + 1u);
+	EXPECT_EQ(stats.CancelCalls, 1u + 4u + 4u + 4u + 1u + 1u);
 	EXPECT_EQ(stats.GroupsFailed, cancelledFailed);
 	backend->CloseFile(file);
 }
