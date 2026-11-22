@@ -8,7 +8,8 @@
 // - a builder whose upstream is not built yet restarts once and completes; a step that needs itself, or two that need
 //   each other, fail with the scheduler's cycle error instead of waiting;
 // - a transient build (an unsaved edit) and a CRLF source (VCS001) build in memory, publish blocks, and write nothing to
-//   the DDC or BuildState; a newer revision replaces an older one and an older one is ignored;
+//   the DDC or BuildState; a newer revision replaces an older one and an older one is ignored; the CRLF source's build
+//   is journaled (B and E), the unsaved edit's is not;
 // - a read-only service appends nothing to BuildState.log or BuildJournal.log;
 // - a facet-None step keys alike for Win64-D3D12 and Win64-Headless (a DDC hit across targets), a facet-Rhi step does not;
 // - Test.Blob's key carries its module's CodeStamp: another stamp rebuilds it, the same stamp hits;
@@ -694,6 +695,8 @@ TEST_F(BuildServiceTest, ACrlfSourceBuildsInMemoryAndStillPublishes)
 	EXPECT_EQ(Ddc.GetCounters().RecordWrites, 0u);
 	EXPECT_TRUE(ReadEntries(ProjectDir()).empty()) << "never recorded in BuildState";
 	EXPECT_EQ(service.GetCounters().TransientBuilds, 1u);
+	EXPECT_EQ(service.GetCounters().JournalAppends, 2u) << "journaled like any build, so a crash in it is refused at the next start";
+	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty());
 
 	// The same text with LF is stored as usual: the control.
 	ASSERT_EQ(service.EnsureNow(lf), EEnsureResult::Ready);

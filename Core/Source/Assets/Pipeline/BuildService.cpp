@@ -815,7 +815,7 @@ public:
 		std::vector<SDdcInput> inputs;
 		std::vector<FString> needed;
 		std::vector<SDiagnostic> diagnostics;
-		const EBuildResult result = Build(source, settings, outputs, inputs, needed, diagnostics, true);
+		const EBuildResult result = Build(source, settings, outputs, inputs, needed, diagnostics);
 		for (const SDiagnostic& diagnostic : diagnostics)
 		{
 			Out.Entry.Diagnostics.push_back(DescribeDiagnostic(diagnostic));
@@ -928,15 +928,22 @@ private:
 		return !OutLocations.empty();
 	}
 
+	/**
+	 * One builder run. Every run is journaled (decision 54: B before, E after, owner only) - a stored build, an in-memory
+	 * one (VCS001, a Transient builder, a rebuild whose record stayed), a -Ddc:Verify rebuild and both builds of a
+	 * determinism check - so a builder that takes the process down is refused at the next start instead of crashing it
+	 * again. Only an unsaved document's build is not: its key is the edit's, which no later start builds again.
+	 */
 	EBuildResult Build (std::span<const uint8> Source, const SResolvedSettings& Settings, SBuildOutputs& Outputs, std::vector<SDdcInput>& OutInputs,
-		std::vector<FString>& OutNeeded, std::vector<SDiagnostic>& OutDiagnostics, bool bJournal)
+		std::vector<FString>& OutNeeded, std::vector<SDiagnostic>& OutDiagnostics)
 	{
 		CBuildContext context(Plan, Step, Source);
 		if (CBuildStepContext::IsCancelled())
 		{
 			return EBuildResult::Cancelled;   // no B line for a build that never starts
 		}
-		if (bJournal && Plan.Journal != nullptr)
+		const bool bJournal = Plan.Journal != nullptr && !Plan.TransientTree;
+		if (bJournal)
 		{
 			FString error;
 			if (Plan.Journal->BeginStep(Plan.Step, &error, &Out.Entry.StaticKey))
@@ -947,7 +954,7 @@ private:
 		++Out.BuildCount;
 		Out.bBuilt = true;
 		const EBuildResult result = Plan.Builder->Build(context, Settings, Outputs);
-		if (bJournal && Plan.Journal != nullptr)
+		if (bJournal)
 		{
 			const EBuildStatus status = result == EBuildResult::Ok || result == EBuildResult::NeedInputs ? EBuildStatus::Ok : EBuildStatus::Failed;
 			FString error;
@@ -974,7 +981,7 @@ private:
 		std::vector<SDdcInput> inputs;
 		std::vector<FString> needed;
 		std::vector<SDiagnostic> diagnostics;
-		if (Build(Source, Settings, outputs, inputs, needed, diagnostics, false) != EBuildResult::Ok)
+		if (Build(Source, Settings, outputs, inputs, needed, diagnostics) != EBuildResult::Ok)
 		{
 			return;   // NeedInputs or a failure: nothing to compare (verification judges determinism, not availability)
 		}
@@ -999,7 +1006,7 @@ private:
 		std::vector<SDdcInput> inputs;
 		std::vector<FString> needed;
 		std::vector<SDiagnostic> diagnostics;
-		const EBuildResult a = Build(Source, Settings, first, inputs, needed, diagnostics, false);
+		const EBuildResult a = Build(Source, Settings, first, inputs, needed, diagnostics);
 		if (a == EBuildResult::NeedInputs)
 		{
 			Out.bRestarted = true;
@@ -1013,7 +1020,7 @@ private:
 			}
 			return Fail(FString::Format("the {} builder failed", Plan.BuilderInfo.Name));
 		}
-		const EBuildResult b = Build(Source, Settings, second, inputs, needed, diagnostics, false);
+		const EBuildResult b = Build(Source, Settings, second, inputs, needed, diagnostics);
 		if (b != EBuildResult::Ok)
 		{
 			return Fail(FString::Format("the {} builder failed its second build", Plan.BuilderInfo.Name));
@@ -1046,7 +1053,7 @@ private:
 		std::vector<SDdcInput> inputs;
 		std::vector<FString> needed;
 		std::vector<SDiagnostic> diagnostics;
-		const EBuildResult result = Build(Source, Settings, outputs, inputs, needed, diagnostics, false);
+		const EBuildResult result = Build(Source, Settings, outputs, inputs, needed, diagnostics);
 		for (const SDiagnostic& diagnostic : diagnostics)
 		{
 			Out.Entry.Diagnostics.push_back(DescribeDiagnostic(diagnostic));

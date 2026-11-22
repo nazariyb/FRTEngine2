@@ -61,6 +61,8 @@ class CWorkerPool;
  * Transient builds (decisions 25, 46): RunTransient, a builder declaring ECachePolicy::Transient, a source flagged VCS001,
  * and the rebuild after a read failure whose record could not be deleted build in memory: outputs in CAssetHeap blocks
  * published through CDdcChunkSource::PublishTransient, never written to the DDC or BuildState. DrainChanged lists them.
+ * Every builder run is journaled (an in-memory build, a -Ddc:Verify rebuild and a determinism check's two builds too),
+ * except an unsaved document's, whose key no later start builds again.
  *
  * Determinism (decision 48): -Ddc:Verify=<percent> (SBuildServiceDesc::VerifyPercent) rebuilds that share of DDC hits,
  * chosen by Key, and compares each value byte for byte; `assets build --determinism-check` (EBuildCheck::Determinism)
