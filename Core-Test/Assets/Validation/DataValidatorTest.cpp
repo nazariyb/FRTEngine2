@@ -4,6 +4,8 @@
 //   storage is refused, and the registry is as it was;
 // - ReleaseDataValidators forgets exactly the validators of the released image (the objects in it, or registered under
 //   it), an empty image releases nothing, and the others keep their order;
+// - a run on a worker while validators register and release calls one snapshot of the registry, in registration order,
+//   each validator once, without holding the registry's mutex (in a child process, seed and size at the test);
 // - RunDataValidators calls every validator once, in registration order, with lookups over the view it was given
 //   (the text query in the view's order, primaries, rows, tags, mount paths), and turns every report into one DATA010:
 //   the subject the record's mount path, the field path and severity as reported (an unknown severity an error), the
@@ -18,13 +20,20 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
+#include <cstdio>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <random>
+#include <span>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "TestCommon.h"
 #include "TestProcess.h"
+#include "Assets/BenchmarkBudget.h"
 #include "Assets/Documents/DocumentTestTypes.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
 #include "Assets/Registry/RegistryTestFixture.h"
@@ -37,11 +46,13 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Registry/RegistryDelta.h"
+#include "Assets/Registry/RegistryStore.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Validation/DataValidator.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/ModuleImage.h"
+#include "Platform/Platform.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -394,6 +405,186 @@ TEST(DataValidatorTest, ReleasingAnImageForgetsItsValidatorsAloneAndAnEmptyImage
 	EXPECT_EQ(a->A1.Runs + a->A2.Runs + c->Runs, 0u);
 	EXPECT_TRUE(RegisterDataValidator(again, &scopeB.Image)) << "the released validator's name is free";
 	EXPECT_EQ(GetDataValidatorCount(), before + 2u);
+}
+
+namespace
+{
+// The concurrency child's fixed seed and size (FixtureSize: Debug runs a fifth of the cycles).
+constexpr uint64 ConcurrencySeed = 0xDA7A010ull;
+constexpr uint32 ConcurrencyWorkers = 3u;
+constexpr uint32 ChurnCount = 8u;
+constexpr FStringLiteral ChurnNames[ChurnCount] = { "Churn.0", "Churn.1", "Churn.2", "Churn.3", "Churn.4", "Churn.5", "Churn.6", "Churn.7" };
+
+// The indices of the validators the current run on this thread called, in call order (0: the resident one).
+thread_local std::vector<uint32> RunLog;
+
+// Notes its index in its thread's RunLog; the resident one also reads the registry's count from inside its Validate.
+class CConcurrentValidator final : public IDataValidator
+{
+public:
+	static constexpr FStringLiteral TypeName = "DocTest.Weapon";
+
+	CConcurrentValidator (FStringLiteral Name, uint32 InIndex)
+		: Info { Name, TypeName }
+		, Index(InIndex)
+	{}
+
+	SDataValidatorInfo GetInfo () const noexcept override { return Info; }
+
+	void Validate (const SDataValidatorLookup&, SDataValidateContext&) const override
+	{
+		RunLog.push_back(Index);
+		// A run holding the registry's mutex deadlocks in this call; ~0u notes a count without this validator in it.
+		if (Index == 0u && GetDataValidatorCount() == 0u)
+		{
+			RunLog.push_back(~0u);
+		}
+	}
+
+	SDataValidatorInfo Info;
+	uint32 Index;
+};
+
+// What is wrong with one run's RunLog, or empty: the resident validator first and once, then churn validators in
+// registration (index) order, each once.
+FString DescribeRunLogViolation (std::span<const uint32> Log)
+{
+	if (Log.empty() || Log[0] != 0u)
+	{
+		return FString("the resident validator did not run first");
+	}
+	for (size_t i = 1u; i < Log.size(); ++i)
+	{
+		if (Log[i] == ~0u)
+		{
+			return FString("the resident validator read a count of 0 while it was registered");
+		}
+		if (Log[i] == 0u || Log[i] > ChurnCount || Log[i] <= Log[i - 1u])
+		{
+			return FString::Format("entry {} is {} after {}: not one snapshot in registration order", i, Log[i], Log[i - 1u]);
+		}
+	}
+	return FString();
+}
+
+/**
+ * The concurrency child (no arguments). ConcurrencyWorkers threads run RunDataValidators over an empty view again and
+ * again while this thread, Cycles times, registers a seeded subset of ChurnCount validators under an image (in index
+ * order) and releases that image. Every validator object outlives every run, as the barrier's drain guarantees for a
+ * module's. Prints seed, cycles, runs, refused, violations (with the first few described) and afterRelease; a child that
+ * reached the end exits 0.
+ */
+int RunConcurrencyChild (std::span<const FString> Arguments)
+{
+	if (!Arguments.empty())
+	{
+		return 2;
+	}
+	const uint32 cycles = bench::FixtureSize(2000u);
+	std::printf("seed=%llx\ncycles=%u\n", static_cast<unsigned long long>(ConcurrencySeed), cycles);
+	std::fflush(stdout);   // the seed survives a deadlock the parent kills
+	const CRegistryStore store;
+	const CRegistryView& view = store.Live();
+	const uint32 before = GetDataValidatorCount();
+
+	uint8 residentBytes[1] = {};
+	const platform::SModuleImage residentImage { residentBytes, residentBytes + 1 };
+	const CConcurrentValidator resident("Concurrent.Resident", 0u);
+	if (before != 0u || !RegisterDataValidator(resident, &residentImage))
+	{
+		std::printf("setup: %u validators registered before the child's\n", before);
+		return 3;
+	}
+	std::vector<CConcurrentValidator> churn;
+	churn.reserve(ChurnCount);
+	for (uint32 i = 0u; i < ChurnCount; ++i)
+	{
+		churn.emplace_back(ChurnNames[i], i + 1u);
+	}
+	uint8 churnBytes[1] = {};
+	const platform::SModuleImage churnImage { churnBytes, churnBytes + 1 };
+
+	std::atomic<uint32> started { 0u };
+	std::atomic<bool> bStop { false };
+	std::atomic<uint64> runs { 0u };
+	std::atomic<uint32> violations { 0u };
+	std::mutex printMutex;
+	std::vector<std::thread> workers;
+	for (uint32 w = 0u; w < ConcurrencyWorkers; ++w)
+	{
+		workers.emplace_back([&]
+		{
+			bool bFirst = true;
+			do
+			{
+				RunLog.clear();
+				(void)RunDataValidators(view, [] (const SDiagnostic&) {});
+				runs.fetch_add(1u, std::memory_order_relaxed);
+				if (bFirst)
+				{
+					started.fetch_add(1u);
+					bFirst = false;
+				}
+				if (const FString why = DescribeRunLogViolation(RunLog); !why.IsEmpty() && violations.fetch_add(1u) < 4u)
+				{
+					const std::lock_guard lock(printMutex);
+					std::printf("violation: %s\n", why.CStr());
+				}
+			}
+			while (!bStop.load());
+		});
+	}
+	while (started.load() < ConcurrencyWorkers)
+	{
+		std::this_thread::yield();   // every worker runs before the churn starts
+	}
+
+	std::mt19937_64 random(ConcurrencySeed);
+	uint32 refused = 0u;
+	for (uint32 cycle = 0u; cycle < cycles; ++cycle)
+	{
+		const uint64 subset = random();
+		for (uint32 i = 0u; i < ChurnCount; ++i)
+		{
+			if ((subset >> i) & 1u)
+			{
+				refused += RegisterDataValidator(churn[i], &churnImage) ? 0u : 1u;
+			}
+		}
+		ReleaseDataValidators(churnImage);
+	}
+	bStop.store(true);
+	for (std::thread& worker : workers)
+	{
+		worker.join();
+	}
+	ReleaseDataValidators(residentImage);
+	std::printf("runs=%llu\nrefused=%u\nviolations=%u\nafterRelease=%u\n", static_cast<unsigned long long>(runs.load()), refused,
+		violations.load(), GetDataValidatorCount());
+	return 0;
+}
+
+const bool bConcurrencyChildRegistered = test::RegisterChildMode("data-validator-concurrency", &RunConcurrencyChild);
+}
+
+/**
+ * Runs on workers (the Asset problems panel's) alongside registration and release: each run calls one snapshot of the
+ * registry, in registration order, each validator once, and calls them without the registry's mutex (the resident
+ * validator reads the count from inside its Validate). In a child process, since a run that held the mutex there would
+ * deadlock: seed 0xDA7A010, 3 workers, FixtureSize(2000) cycles of a seeded subset of 8 validators registered and
+ * released.
+ */
+TEST(DataValidatorTest, RunsOnWorkersCallOneSnapshotInRegistrationOrderWithoutTheLockWhileValidatorsRegisterAndRelease)
+{
+	const std::vector<FString> arguments { FString(test::ChildModeSwitch) + "data-validator-concurrency" };
+	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
+	const FString output = child.Output.Replace("\r\n", "\n");
+	const FString seed = FString::Format("seed {:x}: ", ConcurrencySeed);
+	ASSERT_EQ(child.ExitCode, 0) << seed.CStr() << "(-1: killed after 60 s, a run holding the lock?)\n" << output.CStr()
+		<< child.Errors.CStr();
+	EXPECT_TRUE(output.Contains(FString::Format("seed={:x}\ncycles={}\n", ConcurrencySeed, bench::FixtureSize(2000u)))) << output.CStr();
+	EXPECT_TRUE(output.Contains("\nrefused=0\nviolations=0\nafterRelease=0\n")) << seed.CStr() << output.CStr();
+	EXPECT_FALSE(output.Contains("\nruns=0\n")) << output.CStr();
 }
 
 TEST(DataValidatorTest, EachValidatorRunsOnceOverTheViewThroughItsLookupsAndEveryReportIsOneData010OnItsRecordsMountPath)
