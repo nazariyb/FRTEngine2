@@ -228,9 +228,9 @@ TEST(WorkerCookTest, EveryRegisteredStructCooksFromEightThreadsAtOnceToTheBytesT
 		EXPECT_EQ(CookOnThisThread(job), job.Expected) << job.Name.CStr() << (job.Variant == cooked::EVariant::Dev ? " dev" : " cook");
 	}
 
-	// Eight threads, each over every job in its own seeded order, Rounds times (a fifth in Debug).
+	// Eight threads, each over every job in its own seeded order, 50 rounds (a fifth in Debug).
 	constexpr uint32 ThreadCount = 8u;
-	const uint32 rounds = assets::bench::FixtureSize(10u);
+	const uint32 rounds = assets::bench::FixtureSize(50u);
 	const uint32 seed = std::random_device {}();
 	std::vector<std::vector<FString>> mismatches(ThreadCount);
 	{
