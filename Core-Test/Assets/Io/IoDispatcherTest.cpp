@@ -887,6 +887,125 @@ TEST_F(IoDispatcherTest, AGroupThatCannotBeReadFailsAloneAndAGivenDestinationIsT
 }
 
 
+// Decision 53's one wake, as CStreamableManager::PumpUntil will use it: an owner that sleeps only in the pool's
+// WaitForCompletions, with no timeout of its own, is woken for every step of a load - an open task's result, a group made
+// ready, a report from the backend's own thread (a Scheduled fake), and a place under the open cap freed by a report -
+// so 100 files through the 64-file LRU never leave it asleep. A missing wake shows as a 2-second timeout (seed 53).
+TEST_F(IoDispatcherTest, AnOwnerThatWaitsOnlyOnThePoolsEventIsWokenForEveryStepOfALoad)
+{
+	constexpr uint32 FileCount = 100u;
+	std::vector<SAssetId64> assets;
+	for (uint32 i = 0u; i < FileCount; ++i)
+	{
+		assets.push_back(AssetOf(200u + i));
+		World.AddFileChunk(assets.back(), FString::Format("Records/T/90/w{}.rec", i), 32u + i);
+	}
+	ASSERT_NO_FATAL_FAILURE(World.Publish());
+
+	CFakeIoBackend::SDesc desc;
+	desc.Seed = 53u;
+	desc.Mode = CFakeIoBackend::EMode::Scheduled;
+	desc.MaxDelayMs = 1.0;
+	CFakeIoBackend fake(desc);
+	World.Serve(fake);
+	CIoDispatcher dispatcher(fake, Source, Pool, &Heap);
+
+	for (const uint32 round : { 1u, 2u })
+	{
+		CIoBatch batch = dispatcher.NewBatch(round == 1u ? ELoadPriority::Normal : ELoadPriority::Critical);
+		for (uint32 i = 0u; i < FileCount; ++i)
+		{
+			World.AddAsset(batch, assets[i], SlotOf(i), round);
+		}
+		batch.Issue();
+		uint32 timeouts = 0u;
+		for (;;)
+		{
+			Pool.PumpCompletions();
+			dispatcher.DrainCompletions([this] (SIoGroupResult& Result) { Results.push_back(std::move(Result)); });
+			if (Results.size() == FileCount && dispatcher.IsIdle())
+			{
+				break;
+			}
+			if (!Pool.WaitForCompletions(2.0) && ++timeouts == 3u)
+			{
+				break;
+			}
+		}
+		EXPECT_EQ(timeouts, 0u) << "round " << round << ", seed 53";
+		ASSERT_EQ(Results.size(), FileCount) << "round " << round;
+		for (uint32 i = 0u; i < FileCount; ++i)
+		{
+			const SIoGroupResult* result = FindResult(SlotOf(i), round);
+			ASSERT_NE(result, nullptr) << i;
+			EXPECT_EQ(Describe(*result), World.Expected(assets[i])) << i;
+		}
+		Results.clear();
+	}
+	EXPECT_LE(fake.GetStats().FilesOpen, CIoDispatcher::MaxOpenFiles);
+	EXPECT_GE(fake.GetStats().FilesOpened, FileCount + (FileCount - CIoDispatcher::MaxOpenFiles));   // the LRU recycled places
+	EXPECT_EQ(fake.ViolationCount(), 0u);
+}
+
+
+// The deterministic case of that wake: 64 reads in flight hold every place of the open-file LRU and a 65th file's open
+// waits; all 64 report at once, before the owner pumps. Its one DrainCompletions sees the reports, so it must give the
+// waiting open its place right there (or wake its owner to), because no other event will come: a missing wake shows as
+// a 2-second timeout instead of the 65th group reaching the backend.
+TEST_F(IoDispatcherTest, ReportsThatFreeOpenFilePlacesGiveTheWaitingOpenItsPlaceWithoutAnotherEvent)
+{
+	constexpr uint32 FileCount = CIoDispatcher::MaxOpenFiles + 1u;
+	std::vector<SAssetId64> assets;
+	for (uint32 i = 0u; i < FileCount; ++i)
+	{
+		assets.push_back(AssetOf(400u + i));
+		World.AddFileChunk(assets.back(), FString::Format("Records/T/91/v{}.rec", i), 16u + i);
+	}
+	ASSERT_NO_FATAL_FAILURE(World.Publish());
+
+	CFakeIoBackend::SDesc desc;
+	desc.Seed = 65u;
+	desc.Mode = CFakeIoBackend::EMode::ManualStep;
+	CFakeIoBackend fake(desc);
+	World.Serve(fake);
+	CIoDispatcher dispatcher(fake, Source, Pool, &Heap);
+	const CReportPendingOnExit reportPendingOnExit(fake);
+
+	CIoBatch first = dispatcher.NewBatch(ELoadPriority::Normal);
+	for (uint32 i = 0u; i < CIoDispatcher::MaxOpenFiles; ++i)
+	{
+		World.AddAsset(first, assets[i], SlotOf(i), 1u);
+	}
+	first.Issue();
+	ASSERT_TRUE(Pump(dispatcher, [&] { return fake.GetPendingGroupCount() == CIoDispatcher::MaxOpenFiles; }));
+	CIoBatch last = dispatcher.NewBatch(ELoadPriority::Normal);
+	World.AddAsset(last, assets.back(), SlotOf(FileCount - 1u), 1u);
+	last.Issue();
+	ASSERT_EQ(fake.CompleteAll(), CIoDispatcher::MaxOpenFiles);   // every report before the owner's next pump
+
+	uint32 timeouts = 0u;
+	for (;;)
+	{
+		Pool.PumpCompletions();
+		dispatcher.DrainCompletions([this] (SIoGroupResult& Result) { Results.push_back(std::move(Result)); });
+		if (fake.GetPendingGroupCount() == 1u)
+		{
+			break;
+		}
+		if (!Pool.WaitForCompletions(2.0))
+		{
+			++timeouts;
+			break;
+		}
+	}
+	EXPECT_EQ(timeouts, 0u);
+	ASSERT_TRUE(Settle(dispatcher, fake));
+	ASSERT_EQ(Results.size(), FileCount);
+	EXPECT_EQ(Describe(*FindResult(SlotOf(FileCount - 1u))), World.Expected(assets.back()));
+	EXPECT_EQ(fake.ViolationCount(), 0u);
+}
+
+
 // ---------------- The barrier's drain, in a child process ----------------
 
 namespace

@@ -546,6 +546,26 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		{
 			CloseAndDestroy(Handle);
 		}
+		if (HasQueuedOpens())
+		{
+			Pool->NotifyExternal();   // a place under the cap may be free: the owner's next DrainCompletions takes it
+		}
+	}
+
+	[[nodiscard]] bool HasQueuedOpens () const noexcept
+	{
+		if (!RetryOpens.empty())
+		{
+			return true;
+		}
+		for (const std::deque<uint64>& ids : OpenQueues)
+		{
+			if (!ids.empty())
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	// Removes Handle from ByIndex (a later read of its file index gets a new handle).
@@ -1169,6 +1189,9 @@ uint32 CIoDispatcher::DrainCompletions (TFunctionRef<void (SIoGroupResult&)> OnG
 	Impl->ServiceOpens();
 	Impl->FlushReady();
 	Impl->ProcessPosted();
+	// The groups just finished may have left files idle: a queued open takes such a place now, not a pump later (nothing
+	// else would wake an owner that waits for it).
+	Impl->ServiceOpens();
 	std::deque<SIoGroupResult> results = std::exchange(Impl->Finished, {});
 	for (SIoGroupResult& result : results)
 	{
