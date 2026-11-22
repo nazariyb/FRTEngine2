@@ -169,4 +169,9 @@ bool SLoadingPhaseScope::End (double /*TimeoutSeconds*/)
 	Phase = 0u;
 	return true;
 }
+
+bool SLoadingPhaseScope::IsActive () const noexcept
+{
+	return Manager != nullptr;
+}
 }

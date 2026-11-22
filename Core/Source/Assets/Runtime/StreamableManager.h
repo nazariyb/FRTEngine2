@@ -99,6 +99,11 @@ struct SPumpParams
 };
 
 // What the last full Pump published (GetChanges), in order. §9.1's OnAssetsReloaded is this list (decision 37).
+//
+// Module ABI v9: code holding SGameContext::Assets reads EAssetChange, SStreamableChange (GetChanges' span),
+// SStreamingStats (GetStats returns it by value) and SLoadingPhaseScope (BeginLoadingPhase returns it by value), and
+// passes EPumpScope to PumpUntil, so their layouts and values are pinned by Core-Test/Engine/GameModuleAbiTest.cpp: a new
+// enumerator or field is an S0 amendment until v9 is released, and a bump after.
 enum class EAssetChange : uint8
 {
 	Published,   // first Ready of a load
@@ -120,7 +125,7 @@ struct SStreamableChange
 // unless named total.
 struct SStreamingStats
 {
-	uint32 SlotsPerState[AssetStateCount] = {};
+	uint32 SlotsPerState[AssetStateCapacity] = {};   // by EAssetState; the entries from AssetStateCount on stay 0
 	uint32 Requests = 0u;               // open requests (handles not released)
 	uint32 ReadsInFlight = 0u;          // I/O groups
 	uint64 BytesInFlight = 0u;
@@ -221,7 +226,8 @@ public:
 
 	// Waits for the phase's requests and closes it; idempotent. False when the wait timed out or could not progress.
 	bool End (double TimeoutSeconds = -1.0);
-	[[nodiscard]] bool IsActive () const noexcept { return Manager != nullptr; }
+	// Out of line like every member (the out-of-line rule): game code holds scopes, so no field offset is compiled in.
+	[[nodiscard]] bool IsActive () const noexcept;
 
 private:
 	friend class CStreamableManager;

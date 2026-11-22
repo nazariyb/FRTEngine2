@@ -80,7 +80,11 @@ class CConfig;
 //   The out-of-line rule: inline code in a game-visible runtime type touches no slot column - it
 //   calls exported functions (Assets/Runtime/SlotApi.h) - and CAssetManager, CStreamableManager
 //   and CLoadSet reach game code by reference only, so the slot table's layout is never module
-//   ABI.
+//   ABI;
+// - what that code passes and reads by value (Assets/Runtime/StreamableManager.h, SlotApi.h,
+//   Priorities.h): SStreamingStats (SlotsPerState sized AssetStateCapacity, not AssetStateCount),
+//   SStreamableChange and SLoadingPhaseScope, and the values of EAssetState, ELoadPriority,
+//   EAssetChange and EPumpScope, which only grow by appending.
 // Core-Test/Engine/GameModuleAbiTest.cpp pins every size and offset of them, so a layout change
 // fails to compile until this number goes up with it.
 //

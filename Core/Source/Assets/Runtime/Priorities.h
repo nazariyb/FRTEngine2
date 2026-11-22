@@ -33,7 +33,8 @@ enum class EBuildPriority : uint8;  // Assets/BuildScheduler.h
 namespace frt::assets
 {
 // A load's priority (§8.4). Admission control holds Background and Normal back while their pool is over budget; High and
-// Critical overrun it, and every wait escalates what it waits for to High (decision 20).
+// Critical overrun it, and every wait escalates what it waits for to High (decision 20). Game code passes it to Request:
+// its values are module ABI v9, pinned by Core-Test/Engine/GameModuleAbiTest.cpp.
 enum class ELoadPriority : uint8
 {
 	Background,

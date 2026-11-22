@@ -12,8 +12,10 @@
  * The exported slot functions (AssetManager-Design §8.2, §8.3, §8.7; M6 decisions 2, 21, 50, 51): the only way inline code
  * in a game-visible type (TAssetPtr, TAssetHandle, the reference value types, CStreamableHandle's templates) reaches a
  * slot. The out-of-line rule: no inline code touches a slot column, so the slot table's layout is never module ABI and
- * M8-M12 change it without an ABI bump. B6 defines these in Assets/Runtime/SlotApi.cpp over its slot table
- * (Assets/Runtime/SlotTable.h).
+ * M8-M12 change it without an ABI bump. EAssetState is the exception: its values reach game code (GetState, and
+ * SStreamingStats::SlotsPerState, indexed by it), so they are module ABI v9, pinned by
+ * Core-Test/Engine/GameModuleAbiTest.cpp - a new state is appended, below AssetStateCapacity, never inserted. B6 defines
+ * these in Assets/Runtime/SlotApi.cpp over its slot table (Assets/Runtime/SlotTable.h).
  *
  * Threads (decision 21, §8.8): a count rises from zero only on the main thread; a holder of a reference may copy, drop and
  * read through it on any thread; id lookups and weak-to-strong conversions assert the main thread. After
@@ -24,7 +26,8 @@ namespace frt::assets
 {
 /**
  * A slot's load state (§8.5). Reloading is not a state: a Ready slot reloads while its old payload serves (§9.1).
- * Registered: the slot exists (a cooked catalog creates every record's at mount) and nothing loads it.
+ * Registered: the slot exists (a cooked catalog creates every record's at mount) and nothing loads it. The values are
+ * module ABI v9 (see above): append only.
  */
 enum class EAssetState : uint8
 {
@@ -43,6 +46,9 @@ enum class EAssetState : uint8
 };
 
 inline constexpr uint32 AssetStateCount = 12u;
+// How many states SStreamingStats::SlotsPerState holds (module ABI v9): room for states M8-M12 append without a bump.
+inline constexpr uint32 AssetStateCapacity = 16u;
+static_assert(AssetStateCount <= AssetStateCapacity, "a new state needs room in SStreamingStats (or an ABI bump)");
 
 namespace detail
 {

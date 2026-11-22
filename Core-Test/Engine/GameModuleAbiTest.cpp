@@ -271,6 +271,48 @@ static_assert(sizeof(assets::CStreamableHandle) == 8u && alignof(assets::CStream
 static_assert(sizeof(assets::TAssetClone<uint64>) == 16u && offsetof(assets::TAssetClone<uint64>, Value) == 0u
 	&& offsetof(assets::TAssetClone<uint64>, Source) == 8u);
 
+// ---- What game code reads from the streamable manager by value (v9, decision 2: request, wait, stats, changes) ----
+
+// The values: game code receives EAssetState (GetState), EAssetChange (GetChanges) and indexes SlotsPerState by state, and
+// passes ELoadPriority and EPumpScope. New enumerators are appended; a state needs room below AssetStateCapacity.
+static_assert(sizeof(assets::EAssetState) == 1u && assets::AssetStateCount == 12u && assets::AssetStateCapacity == 16u);
+static_assert(static_cast<uint32>(assets::EAssetState::Registered) == 0u && static_cast<uint32>(assets::EAssetState::Queued) == 1u
+	&& static_cast<uint32>(assets::EAssetState::Building) == 2u && static_cast<uint32>(assets::EAssetState::Reading) == 3u
+	&& static_cast<uint32>(assets::EAssetState::Decoding) == 4u && static_cast<uint32>(assets::EAssetState::WaitingDeps) == 5u
+	&& static_cast<uint32>(assets::EAssetState::Finalizing) == 6u && static_cast<uint32>(assets::EAssetState::Ready) == 7u
+	&& static_cast<uint32>(assets::EAssetState::Cached) == 8u && static_cast<uint32>(assets::EAssetState::Failed) == 9u
+	&& static_cast<uint32>(assets::EAssetState::Unloading) == 10u && static_cast<uint32>(assets::EAssetState::Unbound) == 11u);
+static_assert(sizeof(assets::ELoadPriority) == 1u && assets::LoadPriorityCount == 4u
+	&& static_cast<uint32>(assets::ELoadPriority::Background) == 0u && static_cast<uint32>(assets::ELoadPriority::Normal) == 1u
+	&& static_cast<uint32>(assets::ELoadPriority::High) == 2u && static_cast<uint32>(assets::ELoadPriority::Critical) == 3u);
+static_assert(sizeof(assets::EAssetChange) == 1u && static_cast<uint32>(assets::EAssetChange::Published) == 0u
+	&& static_cast<uint32>(assets::EAssetChange::Reloaded) == 1u && static_cast<uint32>(assets::EAssetChange::Failed) == 2u
+	&& static_cast<uint32>(assets::EAssetChange::Unloaded) == 3u && static_cast<uint32>(assets::EAssetChange::Unbound) == 4u);
+static_assert(sizeof(assets::EPumpScope) == 1u && static_cast<uint32>(assets::EPumpScope::Frame) == 0u
+	&& static_cast<uint32>(assets::EPumpScope::Wait) == 1u);
+
+static_assert(sizeof(assets::SStreamableChange) == 24u && alignof(assets::SStreamableChange) == 8u);
+static_assert(offsetof(assets::SStreamableChange, Slot) == 0u && offsetof(assets::SStreamableChange, Id) == 8u);
+static_assert(offsetof(assets::SStreamableChange, Change) == 16u && offsetof(assets::SStreamableChange, ContentVersion) == 20u);
+
+static_assert(sizeof(assets::SStreamingStats) == 192u && alignof(assets::SStreamingStats) == 8u);
+static_assert(std::is_same_v<decltype(assets::SStreamingStats::SlotsPerState), uint32[16]>);
+static_assert(offsetof(assets::SStreamingStats, SlotsPerState) == 0u && offsetof(assets::SStreamingStats, Requests) == 64u);
+static_assert(offsetof(assets::SStreamingStats, ReadsInFlight) == 68u && offsetof(assets::SStreamingStats, BytesInFlight) == 72u);
+static_assert(offsetof(assets::SStreamingStats, DecodesQueued) == 80u && offsetof(assets::SStreamingStats, FinalizePending) == 84u);
+static_assert(offsetof(assets::SStreamingStats, CpuDataResidentBytes) == 88u && offsetof(assets::SStreamingStats, CpuDataBudgetBytes) == 96u);
+static_assert(offsetof(assets::SStreamingStats, SoftCacheCount) == 104u && offsetof(assets::SStreamingStats, SoftCacheBytes) == 112u);
+static_assert(offsetof(assets::SStreamingStats, AdmissionWaiting) == 120u && offsetof(assets::SStreamingStats, PublishedTotal) == 128u);
+static_assert(offsetof(assets::SStreamingStats, FailedTotal) == 136u && offsetof(assets::SStreamingStats, EvictionsTotal) == 144u);
+static_assert(offsetof(assets::SStreamingStats, AdmissionWaitsTotal) == 152u && offsetof(assets::SStreamingStats, LoadNowTotal) == 160u);
+static_assert(offsetof(assets::SStreamingStats, SyncLoadsInGameplay) == 168u
+	&& offsetof(assets::SStreamingStats, DeterministicWaitsTotal) == 176u);
+static_assert(offsetof(assets::SStreamingStats, ReadFailuresTotal) == 184u);
+
+// SLoadingPhaseScope's two members (a manager pointer and a phase number) are private and every member function is out
+// of line: its size is the pin.
+static_assert(sizeof(assets::SLoadingPhaseScope) == 16u && alignof(assets::SLoadingPhaseScope) == 8u);
+
 // ---- The pipeline interfaces (v9, decisions 2, 3, 30): virtual signatures and every type they pass ----
 
 // Declaration order is vtable order; these pin each virtual's signature (a reorder is the headers' "never reorder" rule).
