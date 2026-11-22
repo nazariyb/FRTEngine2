@@ -40,7 +40,8 @@ struct STypeInfo;
  */
 namespace frt::assets
 {
-// The runtime loader of an asset type (§8.5): declared here, defined from M6, null for every M5 asset type.
+// The runtime loader of an asset type (§8.5; Runtime/AssetType.h): frt.Raw's, frt.DataAsset's and frt.DataTable's from
+// M6 (Assets/Types/), null for every other asset type until its milestone.
 class IAssetType;
 
 enum class EAssetRole : uint8 { Secondary, Primary };      // Primary: Alias:Name lookup, bundles, cook roots (§10)
@@ -55,7 +56,7 @@ struct SAssetTypeInfo
 	EAssetRole Role = EAssetRole::Secondary;
 	FStringView PrimaryAlias;                     // "DataTable" for frt.DataTable; data types take theirs from reflection
 	uint16 TypeVersion = 1u;                      // cooked layout version of hand-written payloads
-	const IAssetType* Runtime = nullptr;          // loader (§8.5); null for editor-only types (all of M5's)
+	const IAssetType* Runtime = nullptr;          // loader (§8.5); null for a type nothing loads at run time yet
 	EReloadPolicy Reload = EReloadPolicy::SwapPayload;
 	FStringView DocumentType;                     // reflected type whose .frt documents are assets of this type; empty: none
 	FStringView DocumentBuilder;                  // builder the Document importer requests for them; empty = "DataAsset"
@@ -164,9 +165,10 @@ FRT_CORE_API void RegisterCoreAssetTypes (CAssetTypeRegistry& Registry);
  * struct of the closure, its fields' names, type shapes (element kinds, enum entries, reference targets), gather-relevant
  * flags, bundles, key fields and former names, and with
  * editor data meta::Range and meta::AllowedTypes, whatever else gathering reads, so changing any of them gathers the
- * type's records again; a snapshot written by a build without editor data is gathered again by one with it); then its
- * CodeStamp when its code closure
- * declares functions (upgraders, computed tags, validators), so a rebuilt module re-gathers only those types. No TypeId
+ * type's records again; a snapshot written by a build without editor data is gathered again by one with it). No CodeStamp
+ * (M6 decision 9, frt.TagSchema.v7): a type whose code closure declares functions (upgraders, computed tags, validators)
+ * keeps each configuration's stamp beside the hash in its type table (Registry/RegistryTables.h STypeStamps), so a
+ * rebuilt module re-gathers only those types, once per configuration. No TypeId
  * enters it, and no type name but a reference field's target (by its first former type name when it has one, so a rename
  * through FormerTypeNames keeps the table) and a custom field's type, so it is the same in every process with the same
  * type set. 0 for a type that is not a
