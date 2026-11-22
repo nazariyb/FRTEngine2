@@ -3,13 +3,16 @@
 // and differs between seeds; ManualStep completes nothing until asked; every group is reported exactly once and after
 // its reads landed; a cancel fails exactly the groups it reaches, and a cancelled read lands, if at all, before its
 // group's status; injected failures, missing files, short reads and GPU destinations fail their group alone; a wrapped
-// backend does the reads while the fake holds the reports; and a write into a freed CAssetHeap block is a violation that
-// writes nothing. Seeds are fixed and printed.
+// backend does the reads while the fake holds the reports; a destination freed before its group reported is a violation
+// that writes nothing - whether or not the read lands, and even when the heap has handed the address to a new block.
+// Seeds are fixed and printed.
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstring>
 #include <mutex>
 #include <set>
+#include <span>
 #include <vector>
 
 #include "Assets/Runtime/AssetHeap.h"
@@ -344,4 +347,118 @@ TEST(FakeIoBackend, AWriteIntoAFreedHeapBlockIsAViolationAndWritesNothing)
 	EXPECT_EQ(backend.ViolationCount(), 1u);
 	const std::vector<uint8> expected = Pattern(128u, 2u);
 	EXPECT_TRUE(std::equal(live.GetBytes().begin(), live.GetBytes().end(), expected.begin()));
+}
+
+TEST(FakeIoBackend, TheHeapGivesEveryLiveBlockItsOwnSerial)
+{
+	CFakeIoBackend backend(ManualDesc(19u));   // enables live tracking
+	assets::CAssetHeap heap;
+	assets::SAssetHeapBlock a = heap.Allocate(64u, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
+	assets::SAssetHeapBlock b = heap.Allocate(64u, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
+	ASSERT_TRUE(a.IsValid() && b.IsValid());
+	const uint64 serialA = assets::CAssetHeap::GetLiveSerial(a.GetData(), 64u);
+	const uint64 serialB = assets::CAssetHeap::GetLiveSerial(b.GetData(), 64u);
+	EXPECT_NE(serialA, 0u);
+	EXPECT_NE(serialB, 0u);
+	EXPECT_NE(serialA, serialB);
+	EXPECT_EQ(assets::CAssetHeap::GetLiveSerial(static_cast<uint8*>(a.GetData()) + 16, 48u), serialA) << "a range inside";
+	EXPECT_EQ(assets::CAssetHeap::GetLiveSerial(a.GetData(), 65u), 0u) << "past the block's end";
+	EXPECT_TRUE(assets::CAssetHeap::IsLiveRange(a.GetData(), 64u));
+	const void* address = a.GetData();
+	a.Reset();
+	EXPECT_EQ(assets::CAssetHeap::GetLiveSerial(address, 64u), 0u);
+	EXPECT_FALSE(assets::CAssetHeap::IsLiveRange(address, 64u));
+}
+
+// The bug the serial exists for: the owner frees a destination early and the heap hands its address to a new block before
+// the group reports. A liveness check by address alone would see a live block there and write into its new owner.
+TEST(FakeIoBackend, ADestinationFreedAndHandedOutAgainIsStillAViolationAndWritesNothing)
+{
+	CFakeIoBackend backend(ManualDesc(23u));
+	assets::CAssetHeap heap;
+	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Test };
+	assets::SAssetHeapBlock first = heap.Allocate(64u, 16u, tag);
+	ASSERT_TRUE(first.IsValid());
+	backend.AddFile("/f", Pattern(64u, 4u));
+	const HIoFile file = backend.OpenFile("/f");
+	SIoRead read;
+	read.File = file;
+	read.Size = 64u;
+	read.RawSize = 64u;
+	read.Memory = first.GetData();
+	const std::vector<uint32> groupEnds { 1u };
+	CRecordingSink sink;
+	backend.Issue(std::span<const SIoRead>(&read, 1u), groupEnds, platform::EIoPriority::Normal, sink);
+	void* const address = first.GetData();
+	first.Reset();
+
+	// Allocate blocks of the same size until the heap reuses the address (the CRT usually does at once).
+	std::vector<assets::SAssetHeapBlock> blocks;
+	assets::SAssetHeapBlock* reused = nullptr;
+	for (uint32 i = 0u; i < 4096u && reused == nullptr; ++i)
+	{
+		assets::SAssetHeapBlock& block = blocks.emplace_back(heap.Allocate(64u, 16u, tag));
+		ASSERT_TRUE(block.IsValid());
+		std::memset(block.GetData(), 0xAB, 64u);
+		if (block.GetData() == address)
+		{
+			reused = &block;
+		}
+	}
+	if (reused == nullptr)
+	{
+		GTEST_SKIP() << "the heap did not hand the freed address out again in 4096 allocations";
+	}
+	ASSERT_TRUE(assets::CAssetHeap::IsLiveRange(address, 64u)) << "by address alone, the destination looks live";
+
+	backend.CompleteAll();
+	EXPECT_EQ(backend.ViolationCount(), 1u);
+	EXPECT_EQ(std::vector<uint8>(reused->GetBytes().begin(), reused->GetBytes().end()), std::vector<uint8>(64u, 0xABu))
+		<< "the new owner's bytes are untouched";
+	ASSERT_EQ(sink.Get().size(), 1u);
+	EXPECT_TRUE(sink.Get()[0].Status.bFailed);
+}
+
+// A destination stays the issuer's until its group reported, cancelled or failing alike: freeing it earlier is the bug
+// even when nothing lands in it here, since DirectStorage may still write into a cancelled or failing read.
+TEST(FakeIoBackend, ADestinationFreedBeforeACancelledOrFailingReadReportsIsAViolation)
+{
+	CFakeIoBackend::SDesc desc = ManualDesc(29u);
+	desc.bCancelledReadsMayLand = false;
+	CFakeIoBackend backend(desc);
+	assets::CAssetHeap heap;
+	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Test };
+	backend.AddFile("/f", Pattern(64u * 3u, 5u));
+	const HIoFile file = backend.OpenFile("/f");
+	backend.SetFaultHook([] (const CFakeIoBackend::SReadInfo& Read) { return CFakeIoBackend::SReadFault { 0.0, Read.Group == 1u }; });
+	std::vector<assets::SAssetHeapBlock> blocks;
+	std::vector<SIoRead> reads(3u);
+	std::vector<uint32> groupEnds;
+	for (uint32 g = 0u; g < 3u; ++g)
+	{
+		blocks.push_back(heap.Allocate(64u, 16u, tag));
+		ASSERT_TRUE(blocks.back().IsValid());
+		reads[g].File = file;
+		reads[g].Offset = 64u * g;
+		reads[g].Size = 64u;
+		reads[g].RawSize = 64u;
+		reads[g].Memory = blocks.back().GetData();
+		reads[g].CancelTag = 100u + g;
+		groupEnds.push_back(g + 1u);
+	}
+	CRecordingSink sink;
+	backend.Issue(reads, groupEnds, platform::EIoPriority::Normal, sink);
+	backend.Cancel(~0ull, 100u);   // group 0: cancelled, and (bCancelledReadsMayLand false) it will not land
+	blocks[0].Reset();             // freed before the cancelled group reported
+	blocks[1].Reset();             // freed before the failing group reported
+	EXPECT_EQ(backend.ViolationCount(), 0u) << "nothing is counted before the reports";
+
+	backend.CompleteAll();
+	EXPECT_EQ(backend.ViolationCount(), 2u);
+	const std::vector<CRecordingSink::SReport> reports = sink.Get();
+	ASSERT_EQ(reports.size(), 3u);
+	for (const CRecordingSink::SReport& report : reports)
+	{
+		EXPECT_EQ(report.Status.bFailed, report.Status.Group != 2u) << "group " << report.Status.Group;
+	}
 }

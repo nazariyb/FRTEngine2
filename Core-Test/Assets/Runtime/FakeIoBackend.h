@@ -44,12 +44,15 @@
  * bReportCancelledAtOnce (ManualStep), Cancel reports the groups it reached on the calling thread before it returns,
  * so a barrier's DrainForBarrier needs no helper thread.
  *
- * Liveness, in every configuration: before each write into a destination (wrapped: when the inner backend reports the
- * group it wrote) the fake asks CAssetHeap::IsLiveRange whether the destination is still a live block, and counts a write
- * into a freed block, or into a group it has already reported, in ViolationCount() - which must be 0 in every test that
- * uses the fake. It never writes into a destination that is not live. The constructor enables the heap's live tracking,
- * so construct the fake before allocating destinations. DisableLivenessCheckForPlainMemory is for the fake's own
- * self-test over test-owned buffers only.
+ * Liveness, in every configuration. At Issue the fake records each destination's CAssetHeap::GetLiveSerial (a
+ * destination that is not a live block then is a violation at once); before each write and each report - every read,
+ * whether it lands, is cancelled or fails, since the destination stays the issuer's only once its group reported, and a
+ * real backend may write into a cancelled or failing read - it compares the serial again, so a block freed early is
+ * caught even when the heap has handed its address to a new block meanwhile (wrapped: also when the inner backend reports
+ * the group it wrote). It never writes into a destination that is not the block it was handed. ViolationCount() counts
+ * each of these once (a read at most once), and a write into a group it has already reported, and must be 0 in every
+ * test that uses the fake. The constructor enables the heap's live tracking, so construct the fake before allocating
+ * destinations. DisableLivenessCheckForPlainMemory is for the fake's own self-test over test-owned buffers only.
  *
  * CompletionOrders() lists the reported groups' sequence numbers (0-based, every group of every batch in issue order) in
  * the order they were reported, so a test can prove its seeds changed the order.
@@ -349,6 +352,15 @@ public:
 				SRead& read = group.Reads.emplace_back();
 				read.Read = Reads[i];
 				read.bLandsIfCancelled = (FakeIoMix(base ^ (0xCA9CE1ull + i)) & 1u) != 0u;
+				if (read.Read.Memory != nullptr && bCheckLiveness)
+				{
+					read.LiveSerial = assets::CAssetHeap::GetLiveSerial(read.Read.Memory, GetDestinationBytes(read.Read));
+					if (read.LiveSerial == 0u)
+					{
+						++Violations;   // issued into something that is not a live CAssetHeap block
+						read.bViolated = true;
+					}
+				}
 				const auto file = OpenFiles.find(Reads[i].File.Value);
 				if (file != OpenFiles.end())
 				{
@@ -467,6 +479,8 @@ private:
 		bool bInjectedFailure = false;
 		bool bCancelled = false;
 		bool bLandsIfCancelled = false;
+		uint64 LiveSerial = 0u;   // the destination's CAssetHeap serial at Issue (0: not checked, or not live)
+		bool bViolated = false;   // counted in Violations already: never counted twice, never written
 	};
 
 	struct SGroup
@@ -520,17 +534,41 @@ private:
 				}
 				group.bInnerReported = true;
 				group.InnerStatus = status;
-				// The inner backend wrote its reads before reporting them: every destination must still be live.
-				for (const SRead& read : group.Reads)
+				// The inner backend wrote its reads before reporting them: every destination must still be its block.
+				for (SRead& read : group.Reads)
 				{
-					if (read.Read.Memory != nullptr && bCheckLiveness && !assets::CAssetHeap::IsLiveRange(read.Read.Memory, read.Read.RawSize))
-					{
-						++Violations;
-					}
+					CheckLiveLocked(read);
 				}
 				break;
 			}
 		}
+	}
+
+	// The bytes a read's destination must hold.
+	[[nodiscard]] static uint64 GetDestinationBytes (const platform::SIoRead& Io) noexcept
+	{
+		return std::max<uint64>(Io.Size, Io.RawSize);
+	}
+
+	// Whether Read's destination is still the CAssetHeap block it was at Issue (always, for unchecked plain memory or no
+	// destination); a destination freed since - even if its address now belongs to a new block - is counted, once.
+	bool CheckLiveLocked (SRead& Read)
+	{
+		if (Read.bViolated)
+		{
+			return false;
+		}
+		if (Read.Read.Memory == nullptr || Read.LiveSerial == 0u)
+		{
+			return true;
+		}
+		if (assets::CAssetHeap::GetLiveSerial(Read.Read.Memory, GetDestinationBytes(Read.Read)) != Read.LiveSerial)
+		{
+			++Violations;
+			Read.bViolated = true;
+			return false;
+		}
+		return true;
 	}
 
 	// ---- Completing a group ----
@@ -579,7 +617,9 @@ private:
 		for (uint32 i = 0u; i < Group.Reads.size(); ++i)
 		{
 			SRead& read = Group.Reads[i];
-			bool bOk = Group.bWrapped || WriteLocked(read);
+			// Every destination, landing or not: the issuer may free it only once this report is out.
+			const bool bLive = CheckLiveLocked(read);
+			bool bOk = Group.bWrapped || (bLive && WriteLocked(read));
 			if (read.bCancelled || read.bInjectedFailure)
 			{
 				bOk = false;
@@ -601,7 +641,8 @@ private:
 		return status;
 	}
 
-	// One unwrapped read into its destination; false when it fails. A cancelled read lands or not by the seed.
+	// One unwrapped read into its destination, whose liveness FinishLocked checked; false when it fails. A cancelled read
+	// lands or not by the seed.
 	bool WriteLocked (const SRead& Read)
 	{
 		const platform::SIoRead& io = Read.Read;
@@ -613,11 +654,6 @@ private:
 			|| io.Codec != platform::EIoCodec::None || io.RawSize != io.Size || io.Offset > Read.Source->size()
 			|| Read.Source->size() - io.Offset < io.Size)
 		{
-			return false;
-		}
-		if (bCheckLiveness && !assets::CAssetHeap::IsLiveRange(io.Memory, io.Size))
-		{
-			++Violations;
 			return false;
 		}
 		if (io.Size != 0u)
