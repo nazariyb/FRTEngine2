@@ -216,11 +216,13 @@ TEST(DdcChunkSourceTable, OpenFileAndFindFileIndexWorkFromAnyThread)
 
 TEST(DdcChunkSourceTable, ATransientBuildsBlocksResolveAsMemoryLocations)
 {
+	// The heap outlives the source: a failed expectation that returns early leaves the source holding blocks, which its
+	// destructor then releases into a live heap instead of tripping ~CAssetHeap's every-block-freed assert.
+	CAssetHeap heap;
 	CDdcChunkSource source(TestRoot());
 	EXPECT_FALSE(source.PublishTransient(AssetA, std::vector<SAssetHeapBlock>(1u))) << "an empty block is refused";
 	EXPECT_FALSE(source.IsPublished(AssetA));
 
-	CAssetHeap heap;
 	SAssetHeapBlock header = heap.Allocate(64u, 16u, SAssetHeapTag { EAssetHeapClass::Test });
 	SAssetHeapBlock data = heap.Allocate(4096u, 16u, SAssetHeapTag { EAssetHeapClass::Test });
 	ASSERT_TRUE(header.IsValid() && data.IsValid());
