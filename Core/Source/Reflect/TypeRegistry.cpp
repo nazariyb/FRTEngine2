@@ -1767,21 +1767,48 @@ void CFinalizer::DeriveDefaults (TypeId Id)
 #endif
 	// The references the defaults hold, after the image, which numbers them in first-seen order (none since M6 decision 7:
 	// the count stays, so the image's format and DefaultsHash do not move).
+	const size_t valueBytes = image.size();
 	cooked::WriteCount(image, static_cast<uint32>(referencesSeen.Ids.size()));
 	for (const uint64 target : referencesSeen.Ids)
 	{
 		cooked::WriteInteger(image, target, 8u);
 	}
 
-	// The C++ defaults as a full tree, for readers on any thread (GetDefaultsTree). A typed reference has no text form here
-	// and is written as null (its id is the default image's), which the report says and nobody needs.
+	// The C++ defaults as a full tree, every field (Deprecated ones too) and no reference (decision 7 above), for readers on
+	// any thread (GetDefaultsTree): gathering, and WriteCookedFromTree on a builder's worker (M6 decision 15). It must say
+	// what the instance says: a value its text form cannot hold (an enum value no entry names, flag bits no entry names, a
+	// custom value its ops cannot write), or one that does not come back from the text to the same cooked bytes, would make
+	// a worker cook other bytes than the typed writer, so the type is refused.
 	{
 		SWalkOptions treeOptions;
 		treeOptions.Registry = &Registry;
 		SWalkReport treeReport;
 		auto tree = std::make_unique<CDataTree>();
-		(void)WriteTree(Id, instance, nullptr, *tree, treeOptions, &treeReport);
-		S.Entries[Id].DefaultsTree = tree->IsEmpty() ? nullptr : std::move(tree);
+		const bool bWritten = WriteDefaultValueTree(Id, instance, *tree, treeOptions, &treeReport);
+		std::vector<uint8> fromTree;
+		struct SNoImports final : SCookSink
+		{
+			uint32 ImportIndex (assets::SAssetId64 /*Target*/, assets::EDepFlags /*Flags*/) override { return cooked::NullImportIndex; }
+		};
+		SNoImports noImports;
+		SWalkReport cookReport;
+		const bool bCooked = bWritten && !tree->IsEmpty()
+			&& detail::WriteCookedFromDefaults(Id, tree->GetRoot(), {}, noImports, fromTree, cooked::EVariant::Cook, treeOptions, &cookReport);
+		if (!bWritten || !bCooked || fromTree.size() != valueBytes || !std::equal(fromTree.begin(), fromTree.end(), image.begin()))
+		{
+			const SWalkReport& report = !bWritten ? treeReport : cookReport;
+			const SDiagnostic* first = report.Diagnostics.empty() ? nullptr : &report.Diagnostics.front();
+			DestroyFilled(info, instance);
+			S.Fail("type '{}': its C++ default value has no faithful text form ({}{}{}): the defaults tree workers cook from "
+				"would differ from the instance (M6 decision 15)", info.Name, first != nullptr ? first->FieldPath.View() : FStringView(),
+				first != nullptr && !first->FieldPath.IsEmpty() ? FStringView(": ") : FStringView(),
+				first != nullptr ? first->Message.View()
+					: FStringView("its text cooks to other bytes, as a null reference in an engaged optional or a string-map entry does: "
+						"written ~, read as absent"));
+			Refuse(Id);
+			return;
+		}
+		S.Entries[Id].DefaultsTree = std::move(tree);
 	}
 
 	// Default tag values: a scalar path's value in the default instance.

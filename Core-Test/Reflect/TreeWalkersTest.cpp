@@ -1,6 +1,7 @@
 // The generic walkers between a reflected type's forms (Reflect/TreeWalkers.h, design §6.3.3, §6.5, M5 brief E5): every
 // kind survives typed -> tree -> typed; tree -> cooked -> typed equals tree -> typed (the cooked writer takes what the
-// tree leaves out from the default instance, as a typed read onto a default instance keeps it) and the cook sink sees
+// tree leaves out from the C++ default in tree form, CTypeRegistry::GetDefaultsTree, as a typed read onto a default
+// instance keeps it; WorkerCookTest.cpp runs it on workers) and the cook sink sees
 // one import per reference with its edge flags, the flags a gathered edge of the same field has; the one merge rule (C++ default < `Defaults:` < own key, `~` removes an
 // inherited key, keyed arrays and string maps per key, plain arrays and non-Instanceable structs whole, Instanceable
 // structs and components per sub-field) and its inverse round-trip over a stack of three layers; a FormerName is read

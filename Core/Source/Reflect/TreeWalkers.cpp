@@ -731,9 +731,10 @@ public:
 class CTreeWriter final : public CWalker
 {
 public:
-	CTreeWriter (const SWalkOptions& InOptions, SWalkReport* InReport, bool bInRawUnresolved) noexcept
+	CTreeWriter (const SWalkOptions& InOptions, SWalkReport* InReport, bool bInRawUnresolved, bool bInDeprecated = false) noexcept
 		: CWalker(InOptions, InReport)
 		, bRawUnresolved(bInRawUnresolved)
+		, bDeprecated(bInDeprecated)
 	{}
 
 	bool Write (TypeId Type, const void* Value, CDataTree& Out)
@@ -980,13 +981,13 @@ private:
 	}
 
 	// Fields in descriptor order, a base's first, except SkipField (a keyed element's key) and Deprecated fields (read,
-	// never written). An empty optional is null: its value, which an engaged C++ default must not take back (the null
-	// rule).
+	// never written; but a defaults tree holds them, bDeprecated). An empty optional is null: its value, which an engaged
+	// C++ default must not take back (the null rule).
 	void WriteFields (TypeId Type, const void* Value, FStringView SkipField, CDataTreeBuilder& B)
 	{
 		ForEachField(Type, [&] (const SFieldInfo& field)
 		{
-			if ((!SkipField.IsEmpty() && field.Name == SkipField) || HasAnyFlags(field.Flags, EFieldFlags::Deprecated))
+			if ((!SkipField.IsEmpty() && field.Name == SkipField) || (!bDeprecated && HasAnyFlags(field.Flags, EFieldFlags::Deprecated)))
 			{
 				return;
 			}
@@ -1090,6 +1091,7 @@ private:
 	}
 
 	bool bRawUnresolved = false;
+	bool bDeprecated = false;
 };
 
 
@@ -1530,6 +1532,106 @@ void CopyResolvingRaw (HDataNode Node, CDataTreeBuilder& Builder, std::vector<FS
 
 // ---- Tree -> cooked ----
 
+/**
+ * The C++ defaults layer of a merge stack from a type's defaults tree (WriteCookedFromTree, M6 decision 15): the subset
+ * CTreeWriter::WriteDefaultsLayer takes from a default instance for ReadEffective - every keyed array and string map with
+ * entries (whole), reached through fields that merge per field, an engaged optional there (whole) - copied from the tree,
+ * so the merge needs no instance. Empty (Out empty) for most types.
+ */
+class CDefaultsLayerWriter final : public CWalker
+{
+public:
+	using CWalker::CWalker;
+
+	bool Write (TypeId Type, HDataNode Defaults, CDataTree& Out)
+	{
+		Out = CDataTree();
+		const STypeInfo* info = Info(Type);
+		if (info == nullptr || info->Kind != EKind::Struct || !Defaults.IsMap() || !HasMergeDefaults(Type, Defaults, 0u))
+		{
+			return true;
+		}
+		CDataTreeBuilder builder;
+		builder.BeginMap(0u, 0u, ECollectionStyle::Block);
+		WriteMergeDefaults(Type, Defaults, builder, 0u);
+		builder.End();
+		SDiagnostic error;
+		if (!builder.Finish(Out, &error))
+		{
+			Error({}, std::move(error.Message));
+			Out = CDataTree();
+		}
+		return !HasFailed();
+	}
+
+private:
+	enum class EMergeDefault : uint8 { None, Whole, Nested };
+
+	[[nodiscard]] EMergeDefault Classify (const SFieldInfo& Field, HDataNode Node, uint32 Level) const
+	{
+		const STypeInfo* info = Info(Field.Type);
+		if (info == nullptr || !Node.IsValid() || Node.IsNull() || Level > MaxWalkDepth)
+		{
+			return EMergeDefault::None;
+		}
+		const EMergeUnit unit = GetMergeUnit(Field.Type, Field.Flags, !Field.KeyField.IsEmpty(), Options);
+		if (unit == EMergeUnit::Whole)
+		{
+			return EMergeDefault::None;
+		}
+		if (info->Kind == EKind::Optional)
+		{
+			return EMergeDefault::Whole;   // engaged: not null
+		}
+		if (unit == EMergeUnit::PerKey)
+		{
+			return Node.GetCount() != 0u ? EMergeDefault::Whole : EMergeDefault::None;
+		}
+		return info->Kind == EKind::Struct && HasMergeDefaults(Field.Type, Node, Level + 1u) ? EMergeDefault::Nested
+			: EMergeDefault::None;
+	}
+
+	[[nodiscard]] bool HasMergeDefaults (TypeId Type, HDataNode Map, uint32 Level) const
+	{
+		bool bAny = false;
+		ForEachField(Type, [&] (const SFieldInfo& field)
+		{
+			bAny = bAny || (Map.IsMap() && Classify(field, Map.FindChild(field.Name), Level) != EMergeDefault::None);
+		});
+		return bAny;
+	}
+
+	void WriteMergeDefaults (TypeId Type, HDataNode Map, CDataTreeBuilder& B, uint32 Level)
+	{
+		ForEachField(Type, [&] (const SFieldInfo& field)
+		{
+			const HDataNode value = Map.FindChild(field.Name);
+			const EMergeDefault what = Classify(field, value, Level);
+			if (what == EMergeDefault::None)
+			{
+				return;
+			}
+			B.Key(field.Name, 0u, 0u);
+			if (what == EMergeDefault::Whole)
+			{
+				std::vector<FString> unresolved;   // a defaults tree holds no Raw node
+				CopyResolvingRaw(value, B, unresolved);
+				return;
+			}
+			B.BeginMap(0u, 0u, ECollectionStyle::Block);
+			WriteMergeDefaults(field.Type, value, B, Level + 1u);
+			B.End();
+		});
+	}
+};
+
+/**
+ * Tree -> cooked over trees alone (M6 decision 15): what a field leaves out comes from a C++ default in tree form - the
+ * enclosing default's member, or a new element's type's CTypeRegistry::GetDefaultsTree - never from a default instance,
+ * so a worker may run it for any type. A defaults tree holds every serialized field (Deprecated ones included) and no
+ * reference (decision 7), so its value cooks as the typed writer cooks the default instance; the registry checks that per
+ * type at finalize. The only temporaries are custom value types read through their ops (no TLSF: SColor, vectors, ...).
+ */
 class CCookWriter final : public CWalker
 {
 public:
@@ -1541,142 +1643,26 @@ public:
 		, Out(InOut)
 	{}
 
-	bool CookRoot (TypeId Type, HDataNode Node)
+	// Defaults: the C++ default of Type in tree form (its defaults tree), invalid for a type that is no struct.
+	bool CookRoot (TypeId Type, HDataNode Node, HDataNode Defaults)
 	{
 		const STypeInfo* info = Info(Type);
-		const void* defaults = info != nullptr && info->Kind == EKind::Struct ? Registry.GetDefaultInstance(Type) : nullptr;
-		if (info != nullptr && info->Kind == EKind::Struct && defaults == nullptr)
+		if (info != nullptr && info->Kind == EKind::Struct && !Defaults.IsMap())
 		{
-			Error(Node, FString::Format("the type '{}' has no default instance (unbound, or it cannot be constructed)", info->Name));
+			Error(Node, FString::Format("the type '{}' has no C++ defaults tree (unfinalized, refused, or it cannot be constructed)",
+				info->Name));
 			return false;
 		}
-		CookValue(Type, Node, defaults, assets::EDepFlags {}, {});
+		CookValue(Type, Node, Defaults, assets::EDepFlags {}, {});
 		return !HasFailed();
 	}
 
 private:
-	struct SDefaultSink
-	{
-		CCookWriter* Writer = nullptr;
-		std::vector<std::pair<assets::SAssetId64, assets::EDepFlags>> Imports;   // in the typed writer's order
-		size_t Next = 0u;
-		bool bMismatch = false;
-	};
-
-	static uint32 ForwardImport (void* User, assets::SAssetId64 Target, assets::EDepFlags Flags)
-	{
-		// The typed writer starts with no inherited flags and cannot say a reference's kind: the edge flags are the ones
-		// CollectImports gave the same reference by the tree path's rules, so a key left out and a key written agree.
-		SDefaultSink& sink = *static_cast<SDefaultSink*>(User);
-		assets::EDepFlags flags = Flags;
-		if (sink.Next < sink.Imports.size() && sink.Imports[sink.Next].first == Target)
-		{
-			flags = sink.Imports[sink.Next++].second;
-		}
-		else
-		{
-			sink.bMismatch = true;
-		}
-		return sink.Writer->Sink.ImportIndex(Target, flags);
-	}
-
-	// The non-null references of the value of Type at Value, in cooked::WriteValue's order (bases first, fields in
-	// descriptor order without Transient fields or, in the cook variant, EditorOnly ones, elements in
-	// cooked::GetElementsInCookedOrder's order - a keyed array's sorted by key -, string maps by key), with the edge flags
-	// the tree path gives them under Flags. KeyField: the meta::Keyed key of the field Value is held in (its array's).
-	void CollectImports (TypeId Type, const void* Value, assets::EDepFlags Flags,
-		std::vector<std::pair<assets::SAssetId64, assets::EDepFlags>>& Imports, uint32 Level, FStringView KeyField = {}) const
-	{
-		const STypeInfo* info = Info(Type);
-		if (info == nullptr || Level > MaxWalkDepth)
-		{
-			return;
-		}
-		switch (info->Kind)
-		{
-		case EKind::Struct:
-			if (info->Base != InvalidTypeId)
-			{
-				CollectImports(info->Base, Value, Flags, Imports, Level + 1u);
-			}
-			for (const SFieldInfo& field : info->Fields)
-			{
-				if (HasAnyFlags(field.Flags, EFieldFlags::Transient)
-					|| (Variant == cooked::EVariant::Cook && HasAnyFlags(field.Flags, EFieldFlags::EditorOnly)))
-				{
-					continue;
-				}
-				CollectImports(field.Type, static_cast<const uint8*>(Value) + field.Offset, cooked::GetFieldDepFlags(Flags, field.Flags, !field.Bundle.IsEmpty()), Imports,
-					Level + 1u, field.KeyField);
-			}
-			return;
-		case EKind::Array: case EKind::Optional:
-		{
-			const SContainerOps* ops = GetContainerOps(*info);
-			if (ops == nullptr || ops->GetCount == nullptr || ops->GetElement == nullptr)
-			{
-				return;
-			}
-			if (info->Kind == EKind::Optional)
-			{
-				if (ops->GetCount(Value) != 0u)
-				{
-					CollectImports(info->Element, ops->GetElement(Value, 0u), Flags, Imports, Level + 1u);
-				}
-				return;
-			}
-			std::vector<const void*> elements;
-			(void)cooked::GetElementsInCookedOrder(Registry, *info, Value, KeyField, elements);
-			for (const void* element : elements)
-			{
-				CollectImports(info->Element, element, Flags, Imports, Level + 1u);
-			}
-			return;
-		}
-		case EKind::StringMap:
-		{
-			const SContainerOps* ops = GetContainerOps(*info);
-			if (ops == nullptr || ops->ForEach == nullptr)
-			{
-				return;
-			}
-			struct SVisit
-			{
-				const CCookWriter* Writer;
-				TypeId Element;
-				assets::EDepFlags Flags;
-				std::vector<std::pair<assets::SAssetId64, assets::EDepFlags>>* Imports;
-				uint32 Level;
-			};
-			SVisit visit { this, info->Element, Flags, &Imports, Level };
-			ops->ForEach(Value, &visit, [] (void* User, FStringView /*Key*/, const void* Element)
-			{
-				const SVisit& state = *static_cast<const SVisit*>(User);
-				state.Writer->CollectImports(state.Element, Element, state.Flags, *state.Imports, state.Level + 1u);
-			});
-			return;
-		}
-		case EKind::AssetRef: case EKind::SoftAssetRef:
-			if (const assets::SAssetId64 id = LoadId(Value); id.IsValid())
-			{
-				Imports.emplace_back(id, cooked::GetReferenceDepFlags(info->Kind, Flags));
-			}
-			return;
-		case EKind::RowRef: case EKind::SoftRowRef:
-			if (const assets::SRowKey key = LoadRowKey(Value); key.Table.IsValid())
-			{
-				Imports.emplace_back(key.Table, cooked::GetReferenceDepFlags(info->Kind, Flags));
-			}
-			return;
-		default:
-			return;
-		}
-	}
-
-	// The default's bytes (absent from the tree): the enclosing default's member, or a new element's type default.
-	// KeyField: the meta::Keyed key of the field the value is held in, so a keyed array's default goes out sorted by key as
-	// cooked::WriteValue writes it inside its enclosing struct (and as CookArray writes a spelled-out keyed map).
-	void CookDefault (TypeId Type, const void* Default, assets::EDepFlags Flags, HDataNode Where, FStringView KeyField = {})
+	// What a value the tree leaves out cooks as: Default, the C++ default in tree form (the enclosing default's member or a
+	// new element's type's defaults tree), which is full and holds no reference, so it cooks with no deeper default; with
+	// none, what a default-constructed value of the kind is. KeyField: the meta::Keyed key of the field the value is held
+	// in, so a keyed array's default goes out sorted by key as cooked::WriteValue writes it.
+	void CookDefault (TypeId Type, HDataNode Default, assets::EDepFlags Flags, HDataNode Where, FStringView KeyField = {})
 	{
 		const STypeInfo* info = Info(Type);
 		if (info == nullptr)
@@ -1684,23 +1670,11 @@ private:
 			Error(Where, FString("the field's type is not registered"));
 			return;
 		}
-		if (Default != nullptr)
+		if (Default.IsValid())
 		{
-			SDefaultSink state;
-			state.Writer = this;
-			CollectImports(Type, Default, Flags, state.Imports, 0u, KeyField);
-			const cooked::SReferenceSink sink { &state, &ForwardImport };
-			if (!cooked::WriteValue(Registry, Type, Default, Variant, sink, Out, KeyField))
-			{
-				Error(Where, FString::Format("the default value of '{}' cannot be written cooked", info->Name));
-			}
-			else if (state.bMismatch || state.Next != state.Imports.size())
-			{
-				Error(Where, FString::Format("the references of the default value of '{}' were not visited as cooked", info->Name));
-			}
+			CookValue(Type, Default, {}, Flags, KeyField);
 			return;
 		}
-		// No instance to take it from: what a default-constructed value of the kind is.
 		switch (info->Kind)
 		{
 		case EKind::Bool: case EKind::Int8: case EKind::Int16: case EKind::Int32: case EKind::Int64:
@@ -1726,21 +1700,63 @@ private:
 			cooked::WriteImportIndex(Out, cooked::NullImportIndex);
 			cooked::WriteRowId(Out, 0u);
 			return;
-		case EKind::Struct: case EKind::Custom:
+		case EKind::Struct:
 		{
-			const void* instance = Registry.GetDefaultInstance(Type);
-			if (instance == nullptr)
+			const HDataNode tree = Registry.GetDefaultsTree(Type);
+			if (!tree.IsMap())
 			{
-				Error(Where, FString::Format("the type '{}' has no default instance", info->Name));
+				Error(Where, FString::Format("the type '{}' has no C++ defaults tree", info->Name));
 				return;
 			}
-			CookDefault(Type, instance, Flags, Where);
+			CookValue(Type, tree, {}, Flags, {});
 			return;
 		}
+		case EKind::Custom:
+			CookCustom(*info, {}, {}, Where);
+			return;
 		default:
 			Error(Where, FString::Format("the kind {} is not cooked in M5", enum_::ToString(info->Kind)));
 			return;
 		}
+	}
+
+	// A custom value read onto a default-constructed one (the C++ default's text first, when there is one, as ReadTyped
+	// reads onto the instance), then written by its own ops; Node invalid: the default alone.
+	void CookCustom (const STypeInfo& Custom, HDataNode Node, HDataNode Default, HDataNode Where)
+	{
+		const SCustomOps* ops = GetCustomOps(Custom);
+		const STypeDesc* desc = Custom.bBound ? Custom.Desc : nullptr;
+		if (ops == nullptr || ops->ReadTree == nullptr || ops->WriteCooked == nullptr || desc == nullptr
+			|| desc->Construct == nullptr || desc->Destruct == nullptr)
+		{
+			Error(Where, FString::Format("the custom type '{}' is not bound", Custom.Name));
+			return;
+		}
+		const size_t size = Custom.Size == 0u ? 1u : Custom.Size;
+		const std::align_val_t alignment { Custom.Alignment == 0u ? 1u : Custom.Alignment };
+		void* value = ::operator new(size, alignment);
+		std::memset(value, 0, size);
+		desc->Construct(value);
+		FString message;
+		bool bRead = true;
+		if (Default.IsValid() && !Default.IsNull())
+		{
+			bRead = ops->ReadTree(Default, value, &message);
+		}
+		if (bRead && Node.IsValid())
+		{
+			bRead = ops->ReadTree(Node, value, &message);
+		}
+		if (bRead)
+		{
+			ops->WriteCooked(value, Out);
+		}
+		else
+		{
+			Error(Where, message.IsEmpty() ? FString::Format("not a value of {}", Custom.Name) : std::move(message));
+		}
+		desc->Destruct(value);
+		::operator delete(value, alignment);
 	}
 
 	// A keyed array's or string map's entries in their keys' byte order, without null ones (tombstones with nothing below
@@ -1752,16 +1768,15 @@ private:
 		return entries;
 	}
 
-	// The default of a new element (array, string map, optional): its type's default instance; null for kinds without
-	// one (CookDefault writes their zero).
-	[[nodiscard]] const void* ElementDefault (TypeId Element)
+	// The default of a new element (array, string map, optional): its type's defaults tree for a struct; invalid for the
+	// other kinds (CookDefault writes their zero, a custom type its default-constructed value).
+	[[nodiscard]] HDataNode ElementDefault (TypeId Element) const
 	{
 		const STypeInfo* info = Info(Element);
-		return info != nullptr && (info->Kind == EKind::Struct || info->Kind == EKind::Custom)
-			? Registry.GetDefaultInstance(Element) : nullptr;
+		return info != nullptr && info->Kind == EKind::Struct ? Registry.GetDefaultsTree(Element) : HDataNode();
 	}
 
-	void CookValue (TypeId Type, HDataNode Node, const void* Default, assets::EDepFlags Flags, FStringView KeyField)
+	void CookValue (TypeId Type, HDataNode Node, HDataNode Default, assets::EDepFlags Flags, FStringView KeyField)
 	{
 		const STypeInfo* info = Info(Type);
 		if (info == nullptr)
@@ -1854,7 +1869,7 @@ private:
 				Error(Node, FString::Format("expected a map, found {}", DescribeNode(Node)));
 				return;
 			}
-			const void* elementDefault = ElementDefault(info->Element);
+			const HDataNode elementDefault = ElementDefault(info->Element);
 			const std::vector<uint32> entries = LiveEntries(Node);
 			cooked::WriteCount(Out, static_cast<uint32>(entries.size()));
 			for (const uint32 i : entries)
@@ -1888,46 +1903,15 @@ private:
 			return;
 		}
 		case EKind::Custom:
-		{
-			const SCustomOps* ops = GetCustomOps(*info);
-			const STypeDesc* desc = info->bBound ? info->Desc : nullptr;
-			if (ops == nullptr || ops->ReadTree == nullptr || ops->WriteCooked == nullptr || desc == nullptr
-				|| desc->Construct == nullptr || desc->Destruct == nullptr)
-			{
-				Error(Node, FString::Format("the custom type '{}' is not bound", info->Name));
-				return;
-			}
-			// Read onto the value it replaces (as ReadTyped does onto the instance), then written by its own ops.
-			const size_t size = info->Size == 0u ? 1u : info->Size;
-			const std::align_val_t alignment { info->Alignment == 0u ? 1u : info->Alignment };
-			void* value = ::operator new(size, alignment);
-			std::memset(value, 0, size);
-			desc->Construct(value);
-			const void* base = Default != nullptr ? Default : ElementDefault(Type);
-			if (base != nullptr && desc->Copy != nullptr)
-			{
-				desc->Copy(value, base);
-			}
-			FString message;
-			if (ops->ReadTree(Node, value, &message))
-			{
-				ops->WriteCooked(value, Out);
-			}
-			else
-			{
-				Error(Node, message.IsEmpty() ? FString::Format("not a value of {}", info->Name) : std::move(message));
-			}
-			desc->Destruct(value);
-			::operator delete(value, alignment);
+			CookCustom(*info, Node, Default, Node);
 			return;
-		}
 		default:
 			Error(Node, FString::Format("the kind {} is not cooked in M5", enum_::ToString(info->Kind)));
 			return;
 		}
 	}
 
-	void CookStruct (TypeId Type, HDataNode Node, const void* Default, assets::EDepFlags Flags, FStringView KeyField,
+	void CookStruct (TypeId Type, HDataNode Node, HDataNode Default, assets::EDepFlags Flags, FStringView KeyField,
 		FStringView KeyText)
 	{
 		const STypeInfo* info = Info(Type);
@@ -1953,14 +1937,14 @@ private:
 				continue;
 			}
 			const HDataNode child = Node.IsMap() ? FindFieldNode(Node, field) : HDataNode {};
-			const void* fieldDefault = Default != nullptr ? static_cast<const uint8*>(Default) + field.Offset : nullptr;
+			const HDataNode fieldDefault = Default.IsMap() ? Default.FindChild(field.Name) : HDataNode {};
 			CookValue(field.Type, child, fieldDefault, cooked::GetFieldDepFlags(Flags, field.Flags, !field.Bundle.IsEmpty()), field.KeyField);
 		}
 	}
 
 	void CookArray (const STypeInfo& Array, HDataNode Node, assets::EDepFlags Flags, FStringView KeyField)
 	{
-		const void* elementDefault = ElementDefault(Array.Element);
+		const HDataNode elementDefault = ElementDefault(Array.Element);
 		const bool bKeyed = !KeyField.IsEmpty();
 		if (bKeyed ? !Node.IsMap() : !Node.IsSequence())
 		{
@@ -2288,17 +2272,14 @@ bool MergeStack (TypeId Type, std::span<const HDataNode> Layers, const SWalkOpti
 }
 
 /**
- * [the C++ defaults layer of the instance at Defaults, Layers...] as one tree: Out holds the merge when more than one
+ * [DefaultsLayer (the C++ defaults layer; empty: none), Layers...] as one tree: Out holds the merge when more than one
  * layer holds anything, and *OutRoot is the tree to read or cook (the one such layer itself when only one does; invalid
- * when none does). False when a layer could not be made or merged (reported).
+ * when none does). False when the merge reported an error.
  */
-bool MakeEffectiveTree (TypeId Type, const void* Defaults, std::span<const HDataNode> Layers, const SWalkOptions& Options,
-	SWalkReport* Report, CDataTree& DefaultsLayer, CDataTree& Out, HDataNode& OutRoot)
+bool MergeOverDefaults (TypeId Type, const CDataTree& DefaultsLayer, std::span<const HDataNode> Layers, const SWalkOptions& Options,
+	SWalkReport* Report, CDataTree& Out, HDataNode& OutRoot)
 {
-	SWalkOptions layerOptions = Options;
-	layerOptions.References = nullptr;   // references in the layer are their ids
-	CTreeWriter writer(layerOptions, Report, true);
-	bool bOk = writer.WriteDefaultsLayer(Type, Defaults, DefaultsLayer);
+	bool bOk = true;
 	std::vector<HDataNode> stack;
 	stack.reserve(Layers.size() + 1u);
 	if (!DefaultsLayer.IsEmpty())
@@ -2345,11 +2326,16 @@ bool ReadEffective (TypeId Type, std::span<const HDataNode> Layers, void* Object
 	{
 		return false;
 	}
+	// The C++ defaults layer from the caller's instance, which holds the defaults (references in it are their ids).
+	SWalkOptions layerOptions = Options;
+	layerOptions.References = nullptr;
+	CTreeWriter layerWriter(layerOptions, Report, true);
 	CDataTree defaultsLayer;
+	const bool bLayer = layerWriter.WriteDefaultsLayer(Type, Object, defaultsLayer);
 	CDataTree merged;
 	HDataNode root;
-	const bool bMerged = MakeEffectiveTree(Type, Object, Layers, Options, Report, defaultsLayer, merged, root);
-	return ReadTyped(Type, root, Object, Options, Report) && bMerged;
+	const bool bMerged = MergeOverDefaults(Type, defaultsLayer, Layers, Options, Report, merged, root);
+	return ReadTyped(Type, root, Object, Options, Report) && bMerged && bLayer;
 }
 
 bool WriteTree (TypeId Type, const void* Object, const void* Baseline, CDataTree& Out, const SWalkOptions& Options,
@@ -2567,15 +2553,34 @@ bool ApplyFormerNames (TypeId Type, CDataTreeEdit& Tree, uint32 Node, const SWal
 bool WriteCookedFromTree (TypeId Type, std::span<const HDataNode> Layers, SCookSink& Sink, std::vector<uint8>& Out,
 	cooked::EVariant Variant, const SWalkOptions& Options, SWalkReport* Report)
 {
-	CTypeRegistry& registry = GetRegistry(Options);
+	const CTypeRegistry& registry = GetRegistry(Options);
 	const STypeInfo* info = registry.Get(Type);
-	const void* defaults = info != nullptr && info->Kind == EKind::Struct ? registry.GetDefaultInstance(Type) : nullptr;
+	const HDataNode defaults = info != nullptr && info->Kind == EKind::Struct ? registry.GetDefaultsTree(Type) : HDataNode();
+	return detail::WriteCookedFromDefaults(Type, defaults, Layers, Sink, Out, Variant, Options, Report);
+}
+
+bool detail::WriteCookedFromDefaults (TypeId Type, HDataNode Defaults, std::span<const HDataNode> Layers, SCookSink& Sink,
+	std::vector<uint8>& Out, cooked::EVariant Variant, const SWalkOptions& Options, SWalkReport* Report)
+{
+	CDefaultsLayerWriter layerWriter(Options, Report);
 	CDataTree defaultsLayer;
+	const bool bLayer = layerWriter.Write(Type, Defaults, defaultsLayer);
 	CDataTree merged;
 	HDataNode root;
-	const bool bMerged = MakeEffectiveTree(Type, defaults, Layers, Options, Report, defaultsLayer, merged, root);
+	const bool bMerged = MergeOverDefaults(Type, defaultsLayer, Layers, Options, Report, merged, root);
 	CCookWriter writer(Options, Report, Sink, Variant, Out);
-	return writer.CookRoot(Type, root) && bMerged;
+	return writer.CookRoot(Type, root, Defaults) && bMerged && bLayer;
+}
+
+bool WriteDefaultValueTree (TypeId Type, const void* Object, CDataTree& Out, const SWalkOptions& Options, SWalkReport* Report)
+{
+	Out = CDataTree();
+	if (Object == nullptr)
+	{
+		return false;
+	}
+	CTreeWriter writer(Options, Report, false, true);
+	return writer.Write(Type, Object, Out);
 }
 
 uint32 ReadCooked (TypeId Type, std::span<const uint8> Bytes, void* Object, std::span<const assets::SAssetId64> Imports,

@@ -47,9 +47,13 @@
  * Threads: ReadTyped, ReadEffective (its C++ defaults layer comes from the caller's default instance), MergeLayers,
  * MakeOverrides, ApplyFormerNames, the conversions and ReadCooked are pure (they read the registry, read-only after
  * registration, and touch only the caller's data), so a worker may run them on types whose instances it may construct
- * (bWorkerConstructible: no TLSF). WriteTree without a baseline only reads the instance it is given. WriteTree with a
- * baseline, WriteDefaultsTree and WriteCookedFromTree read default instances (CTypeRegistry::GetDefaultInstance: lazy,
- * main thread) and run on the main thread in M5.
+ * (bWorkerConstructible: no TLSF). WriteCookedFromTree is worker-safe for every type (M6 decision 15: builders run on
+ * workers and never create a typed instance): its C++ defaults come from CTypeRegistry::GetDefaultsTree (any thread),
+ * never from the lazy main-thread default instance, and it reads only STypeInfo, trees and CookedWriter's per-kind
+ * encoders (a custom value type's ops through a default-constructed temporary of it, which allocates nothing). WriteTree
+ * without a baseline and WriteDefaultValueTree only read the instance they are given. WriteTree with a baseline and
+ * WriteDefaultsTree read default instances (CTypeRegistry::GetDefaultInstance: lazy, main thread) and run on the main
+ * thread.
  */
 namespace frt::reflect
 {
@@ -182,6 +186,12 @@ FRT_CORE_API bool WriteTree (TypeId Type, const void* Object, const void* Baseli
 FRT_CORE_API bool WriteDefaultsTree (TypeId Type, CDataTree& Out, const SWalkOptions& Options = {},
 	SWalkReport* Report = nullptr);
 
+// The registry's defaults tree of an instance (CTypeRegistry::GetDefaultsTree, derived at finalize): WriteTree without a
+// baseline plus every meta::Deprecated field, so it holds every serialized field's value and WriteCookedFromTree, which
+// takes the C++ defaults from it (M6 decision 15), writes what the typed writer writes. Reads only the instance.
+FRT_CORE_API bool WriteDefaultValueTree (TypeId Type, const void* Object, CDataTree& Out, const SWalkOptions& Options = {},
+	SWalkReport* Report = nullptr);
+
 
 // ---- The one merge rule ([G4], §6.5) ----
 
@@ -264,14 +274,23 @@ struct SCookSink
  * The cooked bytes (§6.3.3; the per-kind encoders of Reflect/CookedWriter.h, the same ones the typed writer uses) of the
  * effective value of Layers (ReadEffective's layers: [`Defaults:`, row] for a row, [document] for a data asset) of type
  * Type, appended to Out. The layers are merged over the C++ defaults layer exactly as ReadEffective merges them, and a
- * field the merged tree leaves out takes its value from the default instance (a nested struct's from the enclosing
- * default, a new element's from its type's), so the bytes equal those of ReadEffective onto a default instance followed
- * by cooked::WriteValue. A keyed array is written in its keys' byte order. A null reference is NullImportIndex without a
- * sink call. Main thread (GetDefaultInstance). False (Out holding a partial stream) when a layer holds a value its field
- * cannot take.
+ * field the merged tree leaves out takes its value from the C++ default in tree form (CTypeRegistry::GetDefaultsTree: a
+ * nested struct's from the enclosing default's, a new element's from its type's), so the bytes equal those of
+ * ReadEffective onto a default instance followed by cooked::WriteValue (the registry checks each type's default at
+ * finalize). A keyed array is written in its keys' byte order. A null reference is NullImportIndex without a sink call.
+ * Any thread, any type (M6 decision 15; a builder's worker). False (Out holding a partial stream) when a layer holds a
+ * value its field cannot take, or a struct type has no defaults tree (not finalized, refused, not constructible).
  */
 FRT_CORE_API bool WriteCookedFromTree (TypeId Type, std::span<const HDataNode> Layers, SCookSink& Sink, std::vector<uint8>& Out,
 	cooked::EVariant Variant = cooked::EVariant::Cook, const SWalkOptions& Options = {}, SWalkReport* Report = nullptr);
+
+namespace detail
+{
+// WriteCookedFromTree with Type's defaults tree given (Defaults: the struct's C++ default in tree form, invalid for any
+// other kind): the registry's finalize check cooks a type's defaults tree before GetDefaultsTree answers for it.
+FRT_CORE_API bool WriteCookedFromDefaults (TypeId Type, HDataNode Defaults, std::span<const HDataNode> Layers, SCookSink& Sink,
+	std::vector<uint8>& Out, cooked::EVariant Variant, const SWalkOptions& Options = {}, SWalkReport* Report = nullptr);
+}
 
 /**
  * Reads a value of type Type from the front of Bytes onto the constructed instance at Object (containers cleared and

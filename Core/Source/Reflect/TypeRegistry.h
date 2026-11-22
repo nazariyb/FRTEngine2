@@ -55,7 +55,8 @@
  * FRT_TRANSIENT members tile sizeof(T); on by default for every role but Plain), and derives per type: the schema record
  * (SchemaHash dev and cook, LayoutHash, DefaultsHash, CodeStamp; Reflect/TypeHashes.cpp), the tag keys (searchable
  * field paths and computed tags, §5.2), the reference fields with their bundles, the REF009 facts, the code-type closure,
- * bWorkerConstructible, the default tag values and the cook-variant default value image (Reflect/CookedWriter.h). The
+ * bWorkerConstructible, the default tag values, the cook-variant default value image (Reflect/CookedWriter.h) and the
+ * defaults tree (GetDefaultsTree; a type whose tree does not cook to the image's bytes is refused, M6 decision 15). The
  * default image and tag values come from a temporary instance built and destroyed there: a type whose default
  * constructor allocates from the TLSF pool (a TArray filled by a member initializer) is finalized after the memory pool
  * exists, as CEngine::StartUp does; Core's types allocate nothing when default-constructed.
@@ -282,11 +283,12 @@ public:
 	// Main thread, lazily constructed (CRT memory, aligned); null for an unbound type or one that cannot be constructed.
 	// Destroyed when its module is released.
 	[[nodiscard]] const void* GetDefaultInstance (TypeId Type);
-	// The type's C++ default value as a full tree (WriteTree of the default instance, every field; a typed reference, which
-	// holds no text form, is null), derived at finalize from the same temporary instance as the default image, so that
-	// any thread reads it with no instance: the asset pipeline's gatherer takes what a document leaves out from it
-	// (Assets/Pipeline/Gather.cpp). Kept, like the side arrays, until the type is finalized again. Invalid for a type
-	// that is no finalized struct.
+	// The type's C++ default value as a full tree (WriteDefaultValueTree of the default instance: every serialized field,
+	// meta::Deprecated ones included; every reference null, as M6 decision 7 requires), derived at finalize from the same
+	// temporary instance as the default image, so that any thread reads it with no instance: the asset pipeline's gatherer
+	// takes what a document leaves out from it (Assets/Pipeline/Gather.cpp), and WriteCookedFromTree on a builder's worker
+	// (M6 decision 15). Finalize refuses a type whose tree would not cook to its default image's bytes. Kept, like the side
+	// arrays, until the type is finalized again. Invalid for a type that is no finalized struct.
 	[[nodiscard]] HDataNode GetDefaultsTree (TypeId Type) const noexcept;
 
 	// The module-release barrier's ReleaseTypes/ReleaseModule work for Image (§6.7): default instances destroyed, every

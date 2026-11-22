@@ -101,14 +101,17 @@ struct SGearHolder
 	SGear Gear;
 };
 
-// Null references in every container, nested and keyed: registers.
+// Null references in every container a document can say them in, nested and keyed: registers. (A null reference as an
+// engaged optional's value or a string-map entry has no text form - it is written `~`, which reads as absent - so
+// decision 15 refuses those: WorkerCookTest.cpp.)
 struct SNulls
 {
 	assets::TAssetRef<STarget> Hard;
 	walktest::SGear Gear;
-	TStringMap<assets::TSoftAssetRef<STarget>> Icons { { FString("Fire"), {} } };
+	TArray<assets::TSoftAssetRef<STarget>> List { assets::TSoftAssetRef<STarget> {} };
 	TArray<SShot> Shots { SShot { "Single", {} } };
-	std::optional<assets::TSoftAssetRef<STarget>> Maybe = assets::TSoftAssetRef<STarget> {};
+	std::optional<assets::TSoftAssetRef<STarget>> Maybe;
+	TStringMap<assets::TSoftAssetRef<STarget>> Icons;
 	assets::TSoftRowRef<walktest::SRow> Ammo;
 };
 }
@@ -176,9 +179,10 @@ FRT_REFLECT_END()
 FRT_REFLECT_STRUCT(refdefault::SNulls, meta::DataAsset)
 	FRT_FIELD(Hard)
 	FRT_FIELD(Gear)
-	FRT_FIELD(Icons)
+	FRT_FIELD(List)
 	FRT_FIELD(Shots, meta::Keyed("Name"))
 	FRT_FIELD(Maybe)
+	FRT_FIELD(Icons)
 	FRT_FIELD(Ammo)
 FRT_REFLECT_END()
 
