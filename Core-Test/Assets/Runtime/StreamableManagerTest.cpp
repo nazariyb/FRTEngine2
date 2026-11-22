@@ -21,7 +21,8 @@
 // - Nested waits run no callback and publish nothing; a LoadNow inside Finalize asserts; a phase's end waits for its
 //   requests; a sync load outside a phase is counted and logged once (LOAD002 an error under SyncLoadPolicy=Fail);
 //   Combine, bytes-weighted progress and SetPriority on work not yet issued; Clone copies a payload and keeps its source;
-//   zstd chunks, worker-built payloads and RegisterTransient load like the rest.
+//   zstd chunks, worker-built payloads and RegisterTransient load like the rest, and a transient whose load starts again
+//   (a new pool epoch) decodes its own chunks again.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -1106,5 +1107,28 @@ TEST(StreamableHandles, TypedHandlesClonesWorkerPayloadsZstdChunksAndTransients)
 	EXPECT_EQ(world.TextOf(transient.GetSlot()), "transient");
 	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), issued) << "no I/O";
 	EXPECT_FALSE(assets::detail::FindResident(transient.GetId()).IsValid()) << "never found by id: no deduplication";
+	world.Handles.push_back(std::move(transient));
+}
+
+// A transient's chunks exist only in memory: when its load starts again because the worker pool's epoch moved while it
+// decoded (what a module barrier does), it decodes them again - no Ensure, no read, no LOAD001 or LOAD003.
+TEST(StreamableHandles, ATransientStartedAgainByANewEpochDecodesItsChunksAgain)
+{
+	CStreamableTestWorld world;
+	SAssetHeapBlock bytes = world.Heap.Allocate(9u, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
+	std::memcpy(bytes.GetData(), "transient", 9u);
+	world.Types.Blob.DecodeGate.Close();
+	test::CLogCapture capture;
+	CStreamableHandle transient = world.Engine().RegisterTransient(SDerivedIdentity { "Test.Generator", 7u }, test::STestAssetTypes::BlobIndex,
+		reflect::InvalidTypeId, std::span<const SAssetHeapBlock>(&bytes, 1u));
+	ASSERT_TRUE(world.Types.Blob.DecodeGate.WaitForEntered(1u));
+	(void)world.Pool.BumpEpoch();
+	world.Types.Blob.DecodeGate.Open();
+	ASSERT_TRUE(transient.WaitUntilComplete(10.0));
+	EXPECT_FALSE(transient.HasFailures());
+	EXPECT_EQ(world.TextOf(transient.GetSlot()), "transient");
+	EXPECT_EQ(world.Types.Blob.Decodes, 2u) << "the first decode was of the old epoch: decoded again";
+	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), 0u) << "no I/O";
+	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
 	world.Handles.push_back(std::move(transient));
 }

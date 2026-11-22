@@ -767,6 +767,7 @@ void CStreamableManager::SImpl::AbortLoad (HAsset Slot, SSlotLoad& Load)
 	}
 	Load.Payload = nullptr;
 	Load.Output.reset();
+	std::vector<pipeline::SReadChunk>().swap(Load.TransientChunks);
 	Load.bPendingFailure = false;
 	RemoveActive(Slot.Index);
 }
@@ -831,6 +832,14 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 		}
 		if (state != EAssetState::Queued && state != EAssetState::Building)
 		{
+			return;
+		}
+		if (load->bTransient)
+		{
+			// A transient started again (the pool's epoch moved, a refused submit): its chunks are in memory, not in the
+			// catalog or the chunk source - decoded again from them.
+			SubmitDecode(Slot, *load, load->TransientChunks);
+			++progressed;
 			return;
 		}
 		const SAssetId64 id = Table.GetId64(Slot);
@@ -1285,6 +1294,7 @@ void CStreamableManager::SImpl::Publish (HAsset Slot, SSlotLoad& Load)
 	const uint32 version = Table.BumpContentVersion(Slot);
 	TakeDepRefs(Load);
 	Load.Output.reset();
+	std::vector<pipeline::SReadChunk>().swap(Load.TransientChunks);
 	Load.Failed = EFailCause::None;
 	RemoveActive(Slot.Index);
 	Pending.push_back(SStreamableChange { Slot, Table.GetId64(Slot), EAssetChange::Published, version });
@@ -1298,6 +1308,7 @@ void CStreamableManager::SImpl::FailSlot (HAsset Slot, SSlotLoad& Load)
 	Table.SetState(Slot, EAssetState::Failed);
 	const uint32 version = Table.BumpContentVersion(Slot);
 	DropDepRefs(Load);   // a Failed owner needs none of its dependencies
+	std::vector<pipeline::SReadChunk>().swap(Load.TransientChunks);
 	Load.Failed = Load.FailCause != EFailCause::None ? Load.FailCause : EFailCause::Load;
 	Load.bPendingFailure = false;
 	Load.bChanged = false;
@@ -1963,6 +1974,7 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 	}
 	SSlotLoad& load = impl.NewLoadRecord(slot, type, reflect::InvalidTypeId);
 	load.bDepsKnown = true;
+	load.bTransient = true;
 	CStreamableHandle handle = impl.MakeRequest({}, Priority, "RegisterTransient", 0u);
 	SRequest* request = impl.FindRequest(handle);
 	if (request == nullptr)
@@ -1991,6 +2003,7 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 			const uint32 size = static_cast<uint32>(block.GetSize());
 			chunks.push_back(pipeline::SReadChunk { block, size, size, EChunkCodec::None, hash::SContentHash {}, true });
 		}
+		load.TransientChunks = chunks;   // kept (refcounted blocks) until it publishes: a restart decodes them again
 		impl.SubmitDecode(slot, load, std::move(chunks));
 	}
 	return handle;

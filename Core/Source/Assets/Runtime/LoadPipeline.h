@@ -181,6 +181,9 @@ struct SSlotLoad
 	bool bPrivateRefsHeld = false;           // one private ref on each live entry of Deps (loading, Ready)
 	bool bRevive = false;                    // a Cached owner revived while a dependency it lost loads again: WaitingDeps,
 	                                         // its published payload kept, Ready once its dependencies settled (§8.7)
+	bool bTransient = false;                 // RegisterTransient's: never read, never in the id map
+	std::vector<pipeline::SReadChunk> TransientChunks;   // its source chunks until it publishes or fails: a load that
+	                                         // starts again (the pool's epoch moved, a refused submit) decodes them again
 	HAsset Instigator;                       // the owner whose walk first reached it (invalid for a requested root)
 
 	uint32 Misses = 0u;                      // DDC misses of this LoadEpoch (decision 36: the second one fails)
