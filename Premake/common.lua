@@ -259,7 +259,7 @@ function useCore()
 end
 
 -- Build-event commands putting the files the engine loads at run time - DXC, the D3D12 Agility
--- SDK - beside an executable or Core.
+-- SDK, DirectStorage - beside an executable or Core.
 function copyRuntimeFiles()
 	prebuildcommands
 	{
@@ -270,6 +270,12 @@ function copyRuntimeFiles()
 		"{MKDIR} %[%{cfg.buildtarget.directory}/D3D12]",
 		copyIfChanged(path.join(thirdPartyDir, "D3D12Agility/bin/x64/D3D12Core.dll"), "%{cfg.buildtarget.directory}/D3D12"),
 		copyIfChanged(path.join(thirdPartyDir, "D3D12Agility/bin/x64/d3d12SDKLayers.dll"), "%{cfg.buildtarget.directory}/D3D12"),
+		-- DirectStorage runtime: the DirectStorage I/O backend loads <exe dir>/DirectStorage/dstorage.dll
+		-- by full path and takes its entry points through GetProcAddress. Nothing links dstorage.lib
+		-- or delay-loads it, so no image imports it (ThirdParty/DirectStorage/VERSION.txt).
+		"{MKDIR} %[%{cfg.buildtarget.directory}/DirectStorage]",
+		copyIfChanged(path.join(thirdPartyDir, "DirectStorage/bin/x64/dstorage.dll"), "%{cfg.buildtarget.directory}/DirectStorage"),
+		copyIfChanged(path.join(thirdPartyDir, "DirectStorage/bin/x64/dstoragecore.dll"), "%{cfg.buildtarget.directory}/DirectStorage"),
 	}
 end
 

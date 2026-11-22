@@ -97,6 +97,10 @@ project "Core"
 		-- C++/HLSL shared structs live with the shaders (Shared/*.h is compiled by both).
 		rootpath("%{prj.name}/Content/Shaders"),
 		path.join(thirdPartyDir, "Dxc/inc"),
+		-- DirectStorage's headers, for its types only: nothing links dstorage.lib, and the DLL is
+		-- loaded by full path at run time (ThirdParty/DirectStorage/VERSION.txt). Core's own include
+		-- path, not useCore's: no header Core exports names a DirectStorage type.
+		path.join(thirdPartyDir, "DirectStorage/include"),
 		-- What the prebuild step below generates (BuilderSourceHashes.gen.h).
 		rootpath("Intermediate/Generated"),
 	}
