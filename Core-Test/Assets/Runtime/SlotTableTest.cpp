@@ -1019,3 +1019,41 @@ TEST(SlotTable, EveryExportedFunctionIsANoOpAfterShutDownAndStartUpMayRunAgain)
 	EXPECT_FALSE(assets::detail::Resolve(slot).IsValid());
 	EXPECT_EQ(assets::detail::Resolve(again), again);
 }
+
+// ShutDown answers the leak count: the slots a count still held - a leaked handle, a private ref, a load pin, a cooked
+// slot's included - not the cooked slots unloading recycled in place nor a slot left allocated at zero, though it frees
+// every one of them.
+TEST(SlotTable, ShutDownCountsOnlyTheSlotsALeakedCountStillHolds)
+{
+	CSlotTableFixture fixture;
+	CSlotTable& table = fixture.Table;
+	ASSERT_TRUE(table.MountCooked(4u, [&] (uint32 Index, SSlotInit& Out)
+	{
+		Out.Id64 = TestId(200u + Index);
+		Out.Type = fixture.Item;
+		Out.AssetType = EAssetTypeIndex::DataAsset;
+		Out.Payload = &CSlotTableFixture::Placeholder;
+	}));
+	table.FreeSlot(table.Find(TestId(201u)));   // unloaded: recycled in place, still allocated
+	const HAsset cookedPinned = table.Find(TestId(202u));
+	table.AddRef(cookedPinned, ESlotCount::InFlight);
+	const HAsset cached = fixture.Create(1u, fixture.Item);   // allocated, every count 0
+	const HAsset privateHeld = fixture.Create(2u, fixture.Item);
+	table.AddRef(privateHeld, ESlotCount::Private);
+	const HAsset publicHeld = fixture.Create(3u, fixture.Item);
+	TAssetPtr<SItem> leaked = TAssetPtr<SItem>::FromSlot(publicHeld);
+	ASSERT_TRUE(leaked.IsValid());
+	ASSERT_EQ(table.GetLiveCount(), 7u);
+	std::vector<HAsset> live;
+	table.ForEachLive([&] (HAsset Slot) { live.push_back(Slot); });
+
+	EXPECT_EQ(table.ShutDown(), 3u) << "the pinned cooked slot, the private ref and the leaked handle";
+	EXPECT_EQ(table.GetLiveCount(), 0u);
+	uint32 stillLive = 0u;
+	for (const HAsset slot : live)
+	{
+		stillLive += table.IsLive(slot) ? 1u : 0u;
+	}
+	EXPECT_EQ(stillLive, 0u) << "every slot is freed, counted or not";
+	EXPECT_FALSE(table.IsLive(cached));
+}

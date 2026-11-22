@@ -176,7 +176,9 @@ public:
 	 * Main thread, once per StartUp (a second call does nothing): frees every slot still allocated (bumping its
 	 * generation; slots leaked public refs hold included), empties the id map, the free list, the zero queue and the
 	 * cold pools, and turns every exported slot function into a no-op. Payloads are not touched: CAssetStage unloads
-	 * every slot first. Returns how many slots it freed.
+	 * every slot first. Returns how many slots still held a count (Public, Private or InFlight): the references that
+	 * leaked. A slot merely still allocated with every count 0 - every cooked slot, which unloading recycles in place,
+	 * or a cached one - is freed but not counted.
 	 */
 	uint32 ShutDown ();
 	// Any thread: between StartUp and ShutDown.

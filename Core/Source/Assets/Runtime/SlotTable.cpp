@@ -603,13 +603,13 @@ uint32 CSlotTable::ShutDown ()
 	Impl->bShutDownDone = true;
 	// The exported functions stop first, so nothing reads a column while it is reset.
 	Phase.store(EPhase::ShutDown, std::memory_order_release);
-	uint32 freed = 0u;
+	uint32 leaked = 0u;
 	const uint32 highWater = HighWater.load();
 	for (uint32 i = 0u; i < highWater; ++i)
 	{
 		if ((Flags[i] & FlagAllocated) != 0u)
 		{
-			++freed;
+			leaked += AreCountsZero(i) ? 0u : 1u;
 			Generations[i].store(NextGeneration(Generations[i].load()), std::memory_order_release);
 		}
 		for (uint32 k = 0u; k < SlotCountKinds; ++k)
@@ -634,7 +634,7 @@ uint32 CSlotTable::ShutDown ()
 	Impl->CookedCount = 0u;
 	Impl->LiveCount = 0u;
 	HighWater.store(0u, std::memory_order_release);
-	return freed;
+	return leaked;
 }
 
 bool CSlotTable::IsMainThread () const noexcept
