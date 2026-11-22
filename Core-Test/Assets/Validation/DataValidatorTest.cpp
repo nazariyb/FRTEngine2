@@ -8,10 +8,10 @@
 //   (the text query in the view's order, primaries, rows, tags, mount paths), and turns every report into one DATA010:
 //   the subject the record's mount path, the field path and severity as reported (an unknown severity an error), the
 //   message led by the validator's name; a report on an id the view does not hold keeps an empty subject and names the id;
-// - RunValidation (`validate`) lists those results with their File, under the folder's `Validation:` severity, keeps two
-//   results on one subject and field apart, takes them in a run limited to paths when a path lies in the record's root
-//   and not with an empty list or a scope without the record's mount; without the game module the M5 info line stays
-//   and no error appears.
+// - RunValidation (`validate`) lists those results with their File (a row's: its table's file, the subject keeping the
+//   row), under the folder's `Validation:` severity, keeps two results on one subject and field apart, takes them in a
+//   run limited to paths when a path lies in the record's root and not with an empty list or a scope without the
+//   record's mount; without the game module the M5 info line stays and no error appears.
 // Each test registers its validators under an image of its own and releases it, so none stays in the process-wide
 // registry for a later test.
 #include <gtest/gtest.h>
@@ -530,6 +530,45 @@ TEST(DataValidatorTest, ValidateListsData010InScopeWithItsFileTheFoldersSeverity
 	engineOnly.Scope = { engine->Id };
 	EXPECT_TRUE(FindCode(validate(engineOnly), Data010).empty()) << "the records' mount is out of scope";
 	EXPECT_EQ(shared.Runs, 3u) << "once per run, and not for a limited run that names nothing";
+}
+
+TEST(DataValidatorTest, AData010OnATableRowKeepsTheRowAsItsSubjectAndNamesTheTablesFile)
+{
+	const test::CScopedTestTypes types { test::TypeDescOf<SAmmoRow>(), test::TypeDescOf<SWeaponData>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Рядок таблиці 行");
+	WriteWeapons(tree);
+	tree.WriteProjectContent("Data/Assets.yml", "FormatVersion: 1\nValidation:\n  DATA010: Warning\n");
+	const SScannedRegistry registry(tree);
+	ASSERT_TRUE(registry.bSettled);
+	const FString rowPath = FString(AmmoPath) + "#Rifle556";
+	// A validator over the rows' type: a query for rows hands it the row, and it reports on the row.
+	const CTestValidator rows("Test.Rows", "DocTest.AmmoRow", [&] (const SDataValidatorLookup& Lookup, SDataValidateContext& Context)
+	{
+		std::vector<SAssetId64> ids;
+		ASSERT_TRUE(Lookup.QueryIds("rows type:DocTest.AmmoRow", ids));
+		ASSERT_EQ(ids.size(), 1u) << "`rows` lists the table's rows";
+		FString path;
+		EXPECT_TRUE(Lookup.GetPath(ids[0], path));
+		EXPECT_EQ(path, rowPath);
+		Context.Report(ESeverity::Error, ids[0], "Caliber", "a remark about the row");
+	});
+	const CScopedValidators scope { &rows };
+	ASSERT_TRUE(scope.bRegistered);
+
+	SValidateOptions options;
+	options.Mounts = &registry.Registry->GetMounts();
+	options.Rules = &registry.Registry->GetRules();
+	std::vector<SDiagnostic> problems;
+	RunValidation(registry.View(), options, problems);
+	const std::vector<const SDiagnostic*> found = FindCode(problems, Data010);
+	ASSERT_EQ(found.size(), 1u) << test::rules::DescribeDiagnostics(problems).CStr();
+	EXPECT_EQ(found[0]->Subject, rowPath);
+	EXPECT_EQ(found[0]->File, "Content/Data/Ammo.frt") << "the row's table: no file is named after a row";
+	EXPECT_EQ(found[0]->FieldPath, "Caliber");
+	EXPECT_EQ(found[0]->Message, "Test.Rows: a remark about the row");
+	EXPECT_EQ(found[0]->Severity, ESeverity::Warning) << "Data/Assets.yml: DATA010 is a warning in the table's folder";
+	EXPECT_EQ(rows.Runs, 1u);
 }
 
 TEST(DataValidatorTest, WithoutTheGameModuleTheInfoLineStaysAndNoErrorAppears)

@@ -266,6 +266,18 @@ private:
 		return FString("/Project");
 	}
 
+	// File per the diagnostics convention for a file's or folder's mount path; empty for a mount root or no mount.
+	[[nodiscard]] FString GetSourceFileOf (FStringView MountPath) const
+	{
+		FStringView mountName;
+		FStringView relative;
+		if (const SMount* mount = MountOf(MountPath); mount != nullptr && SplitMountPath(MountPath, mountName, relative) && !relative.IsEmpty())
+		{
+			return mount->GetSourceFile(relative);
+		}
+		return FString();
+	}
+
 	// A V-only problem about Subject (a file's or folder's mount path), File per the diagnostics convention.
 	SDiagnostic& Add (ESeverity Severity, uint32 Code, FStringView Subject, FString Message, FStringView FieldPath = {})
 	{
@@ -275,12 +287,7 @@ private:
 		problem.Subject = FString(Subject);
 		problem.FieldPath = FString(FieldPath);
 		problem.Message = std::move(Message);
-		FStringView mountName;
-		FStringView relative;
-		if (const SMount* mount = MountOf(Subject); mount != nullptr && SplitMountPath(Subject, mountName, relative) && !relative.IsEmpty())
-		{
-			problem.File = mount->GetSourceFile(relative);
-		}
+		problem.File = GetSourceFileOf(Subject);
 		return problem;
 	}
 
@@ -689,6 +696,26 @@ private:
 		});
 	}
 
+	/**
+	 * The file a record's mount path lies in: a row's ("<file>#<label>") is its table's, the part before a '#' that is a
+	 * file of the view (a label, like a file name, may hold a '#' of its own); any other path is its own.
+	 */
+	[[nodiscard]] FStringView GetRecordFile (FStringView MountPath) const
+	{
+		if (View.FindFile(MountPath).has_value())
+		{
+			return MountPath;
+		}
+		for (uint32 hash = MountPath.FindLast('#'); hash != FStringView::NotFound && hash > 0u; hash = MountPath.FindLast('#', hash))
+		{
+			if (View.FindFile(MountPath.Left(hash)).has_value())
+			{
+				return MountPath.Left(hash);
+			}
+		}
+		return MountPath;
+	}
+
 	void CheckDataValidators ()
 	{
 		if (Options.Paths.has_value() && Options.Paths->empty())
@@ -701,7 +728,9 @@ private:
 			const FString subject = Result.Subject.IsEmpty() ? GetScopeRoot() : Result.Subject;
 			if (IsCrossAssetInScope(subject))
 			{
-				(void)Add(Result.Severity, Result.Code, subject, Result.Message, Result.FieldPath);
+				SDiagnostic& problem = Add(Result.Severity, Result.Code, subject, Result.Message, Result.FieldPath);
+				// A row is no file: File names its table's, while the Subject keeps the row.
+				problem.File = GetSourceFileOf(GetRecordFile(subject));
 			}
 		});
 	}
