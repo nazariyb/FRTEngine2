@@ -4,9 +4,9 @@
 // every block is freed, and its peak is the most bytes ever live at once under that tag; blocks of LargeBlockBytes or
 // more each get a range of their own (counted as a virtual range, started on the allocation granularity) and those
 // ranges go back to the OS; every block is aligned as asked and exactly as large as asked; the last reference frees;
-// dev metadata counts under its own class; and in Debug a late reader sees poison (small blocks, 0xDD) or faults
-// (large ranges are decommitted at once and stay reserved for a while), while other builds release a large range at
-// once. Seeds are fixed and printed with every failure.
+// dev metadata counts under its own class; and in Debug a late reader sees poison (small blocks, filled with 0xDD by the
+// heap before the CRT frees them) or faults (large ranges are decommitted at once and stay reserved for a while), while
+// other builds release a large range at once. Seeds are fixed and printed with every failure.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -23,6 +23,9 @@
 #include "Platform/VirtualMemory.h"
 
 #include <Windows.h>
+#if FRT_BUILD_DEBUG
+#include <crtdbg.h>
+#endif
 
 using namespace frt;
 using namespace frt::assets;
@@ -371,23 +374,77 @@ TEST(AssetHeap, AFreedLargeRangeIsDecommittedAtOnceInDebugAndReleasedAtOnceOther
 }
 
 #if FRT_BUILD_DEBUG
-// Debug: a freed small block reads as 0xDD past its first 64 bytes (the CRT may keep its own free-list words at the
-// start of a freed allocation). The debug CRT fills freed blocks with the same byte, so this pins the contract a late
-// reader sees rather than which of the two wrote it.
-TEST(AssetHeap, AFreedSmallBlockReadsAsPoisonInDebug)
+namespace
 {
+// The debug CRT's allocation hook, armed around one free on one thread. The CRT calls it for the free of the CRT block
+// that holds an aligned allocation before it fills that block with its own 0xDD (ucrt debug_heap.cpp, _free_dbg_nolock),
+// so it sees whether the heap had already poisoned Data.
+struct SPoisonProbe
+{
+	std::atomic<bool> bArmed { false };
+	DWORD Thread = 0u;
+	const uint8* Data = nullptr;
+	size_t Size = 0u;
+	_CRT_ALLOC_HOOK Previous = nullptr;
+	bool bSawFree = false;
+	bool bPoisonedBeforeTheCrtFree = false;
+};
+
+SPoisonProbe GPoisonProbe;
+
+int __cdecl PoisonProbeHook (int AllocType, void* UserData, size_t Size, int BlockType, long Request, const unsigned char* File,
+	int Line)
+{
+	SPoisonProbe& probe = GPoisonProbe;
+	if (AllocType == _HOOK_FREE && UserData != nullptr && probe.bArmed.load() && GetCurrentThreadId() == probe.Thread)
+	{
+		// The CRT block of an aligned allocation starts a little below the aligned header, and the data follows that.
+		const uintptr_t block = reinterpret_cast<uintptr_t>(UserData);
+		const uintptr_t data = reinterpret_cast<uintptr_t>(probe.Data);
+		if (block < data && data - block <= 512u)
+		{
+			probe.bSawFree = true;
+			probe.bPoisonedBeforeTheCrtFree = std::all_of(probe.Data, probe.Data + probe.Size, [] (uint8 Byte) { return Byte == 0xDDu; });
+		}
+	}
+	return probe.Previous != nullptr ? probe.Previous(AllocType, UserData, Size, BlockType, Request, File, Line) : TRUE;
+}
+}
+
+// Debug: the heap fills a freed small block with 0xDD before the CRT gets it back. The debug CRT fills freed blocks with
+// the same byte afterwards, so the check runs inside the CRT's allocation hook, which the CRT calls before its own fill:
+// without the heap's poison the data still holds what the test wrote (0x5A) there. Afterwards a late reader sees 0xDD
+// past the first 64 bytes (the CRT may keep its own free-list words at the start of a freed allocation).
+TEST(AssetHeap, AFreedSmallBlockIsPoisonedBeforeTheCrtGetsItBackInDebug)
+{
+	constexpr uint32 Bytes = 2048u;
 	CAssetHeap heap;
-	SAssetHeapBlock block = heap.Allocate(2048u, 16u, SAssetHeapTag { EAssetHeapClass::Test });
+	SAssetHeapBlock block = heap.Allocate(Bytes, 16u, SAssetHeapTag { EAssetHeapClass::Test });
 	ASSERT_TRUE(block.IsValid());
-	std::memset(block.GetData(), 0x5A, 2048u);
+	std::memset(block.GetData(), 0x5A, Bytes);
 	const volatile uint8* const bytes = static_cast<const uint8*>(block.GetData());
+
+	SPoisonProbe& probe = GPoisonProbe;
+	probe.Thread = GetCurrentThreadId();
+	probe.Data = static_cast<const uint8*>(block.GetData());
+	probe.Size = Bytes;
+	probe.bSawFree = false;
+	probe.bPoisonedBeforeTheCrtFree = false;
+	probe.Previous = _CrtSetAllocHook(&PoisonProbeHook);
+	probe.bArmed.store(true);
 	block.Reset();
+	probe.bArmed.store(false);
+	_CrtSetAllocHook(probe.Previous);
+	// Read before any expectation: a failing one allocates its message, which may reuse the freed block.
 	uint32 poisoned = 0u;
-	for (uint32 i = 64u; i < 2048u; ++i)
+	for (uint32 i = 64u; i < Bytes; ++i)
 	{
 		poisoned += bytes[i] == 0xDDu ? 1u : 0u;
 	}
-	EXPECT_EQ(poisoned, 2048u - 64u);
+
+	EXPECT_TRUE(probe.bSawFree) << "the CRT hook never saw the block's free";
+	EXPECT_TRUE(probe.bPoisonedBeforeTheCrtFree) << "the heap did not fill the block with 0xDD before freeing it";
+	EXPECT_EQ(poisoned, Bytes - 64u);
 }
 
 // Debug: reading a freed large block faults. GoogleTest would catch the access violation as a test failure inside the
