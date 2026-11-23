@@ -1,8 +1,8 @@
 # Assets
 
 FRTEngine2's asset system is being built in milestones (M0-M13). This file describes what exists, briefly and
-structurally; every milestone updates it. Today, after **M5 (reflection; data assets and tables in the registry; game
-module ABI 8)**, shaders are compiled once and served from the derived-data cache, everything that reloads files in dev
+structurally; every milestone updates it. Today, after **M6 (runtime core; data at run time; first cooked packages;
+game module ABI 9)**, shaders are compiled once and served from the derived-data cache, everything that reloads files in dev
 builds learns about changes from one file watcher, and the asset registry catalogs every mount - rules, records, typed
 tags, dependencies - for queries from `FRT.bat assets` and the editor's Assets, Asset problems and Data Browser panels.
 Every included file of the engine and the templates has a committed `.meta` whose GUID is its identity; the editor that
@@ -11,9 +11,12 @@ only metas into `Content/` (the material and input libraries' create-on-load wri
 Since M5 the engine knows the shape of data: Core and the game module declare reflected types, `.frt` data assets and
 data tables (and CSV tables) are gathered into per-type columns whose every field is searchable, rows have stable ids
 with pins and an opt-in id ledger, and a committed schema lock and one generated JSON Schema keep files and code honest
-("Types and reflection" and the sections after it). Nothing reads assets through the registry yet: materials,
-textures, models and input files still load by path as before, no `.frt` is built or loaded (M6), and no runtime code
-or package reads a meta.
+("Types and reflection" and the sections after it). Since M6 data assets, tables and raw files (the UI's fonts) build
+into the derived-data cache and load at run time through one streamable manager, in the editor and the launcher from
+the cache, in a package from the cook's loose chunks, read through DirectStorage in every game and editor host; the
+editor edits data in an inspector, `FRT.bat package` cooks, and every exit and module reload runs the barrier with live
+payloads ("Loading at run time (M6)" and the sections after it). Materials, textures, models and input files still
+load by path as before (M7-M10), and no runtime code or package reads a meta.
 
 ## Where it is going
 
@@ -120,7 +123,9 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
   external URIs as `Build|Path|Declared` edges, buffers as companions), `Material.Legacy` (`.frtmat.yml`: texture paths
   as `Build|Path` edges, `REF007` each), `Input.Legacy` (`.frtinputmap`: Actions, an edge per action, Primary;
   `.frtinputaction`: ValueType), `Raw`; since M5 `Document` (`.frt` data assets and tables, "Documents" below) and
-  `DataTable.Csv` (a `.csv` a rule or its meta claims, "Data tables" below). A schema-free scan finds `$asset`
+  `DataTable.Csv` (a `.csv` a rule or its meta claims, "Data tables" below); since M6 a game module's own importers
+  (`SGameTypeRegistrar::Importers`), whose files its module's importer analyzes (`FindAssetImporter` falls back to the
+  game rows; they are never recorded `ImporterUnavailable`). A schema-free scan finds `$asset`
   references in any parsed tree, and gathers a document of a type no module registered (`Schemaless | StaleTags`).
 - **Two types per record** (M5): an asset type (how it loads: `CAssetTypeRegistry`, `Assets/AssetTypes.h`, indexed by
   `EAssetTypeIndex`: `frt.Unknown`, `frt.Raw`, `frt.Texture`, `frt.Model`, `frt.Mesh`, `frt.Material`,
@@ -203,14 +208,14 @@ and `Registry`, whose severities are fixed.
 | `META007` | a meta beside a file the rules exclude (a rule file too), or beside one of a class that takes no meta (a companion, an unclaimed file) | warning | `validate` |
 | `META008` | `MissingMeta`: a lost meta that no repair will restore (no verified copy, its GUID live in another meta, a read-only file or `Safety.AutoRepairMetas: false`), or a new file that an orphan meta matches and that is not paired automatically (ambiguous, read-only, or `Safety.OrphanPairing: false`) | error | Lifecycle |
 | `META009` | an orphan meta that matches a new file and is not paired with it automatically: by content outside the move window, or a match that `META008` reports (relink suggestion) | info | Lifecycle |
-| `VCS001` | CRLF in a hashed FRT text file (detected only in M4; blocking DDC writes arrives with the first asset builder) | error | Lifecycle (metas), `validate` (rule files; `.yml`, `.frt`, `.csv`, `.ini`, `.frtinputmap`, `.frtinputaction` sources) |
+| `VCS001` | CRLF in a hashed FRT text file; since M6 such a source builds Transient (in memory, never written to the DDC or `BuildState`) and still loads | error | Lifecycle (metas), `validate` (rule files; `.yml`, `.frt`, `.csv`, `.ini`, `.frtinputmap`, `.frtinputaction` sources), the build service (a source it builds) |
 | `VCS002` | the VCS refused a write (`CheckOut`, `Move` or `Delete` failed); the command wrote nothing | error | the command |
 | `VCS003` | an asset and its meta tracked differently ("generated locally: commit it") | warning | Lifecycle (a meta this process created), `validate` (every pair, one `StatusOf` per provider) |
 | `VCS004` | a Git LFS pointer file where a source is expected; never imported or hashed into a GUID | error | Lifecycle |
 | `MIG001` | a repository behind the engine: its `Schemas/Migrations.yml` is missing, malformed or lacks a step this engine requires; or ahead of it, the file a newer engine's `FormatVersion` (open it with that engine) | error | `validate`; the hosts' gate (`scan`, `status`, a refused AssetTool run, `CEngine`) |
 | `MIG002` | a leftover legacy pattern, such as `<stem>_mat<N>` beside a model without `SubAssets.Remap` | warning; nothing reports it in M4: its patterns go with the steps of M7 and M9a | `validate` |
 | `TYPE001` | a missing or unknown `$type`, a registered type of a role other than `DataAsset` that no asset type names as its document type, or a `$rowType` that is missing, unknown or not of role `TableRow`; the data is preserved | error | Analyze (`Document`, `DataTable.Csv` at `Settings.RowType`); `validate`'s one info per project whose game module is not loaded ("N document(s) not checked") |
-| `TYPE002` | the schema lock does not match the code: a serialized name gone without a FormerName or upgrader, a kind changed outside the built-in conversions without a version bump, a former name reused | error | `schema-lock`, `validate` (the project's lock), Core-Test (Core's, `CoreSchemaLockTest`) |
+| `TYPE002` | the schema lock does not match the code: a serialized name gone without a FormerName or upgrader, a kind changed outside the built-in conversions without a version bump, a former name reused, or an enum entry's former name reused (another entry's name or former name) | error | `schema-lock`, `validate` (the project's lock), Core-Test (Core's, `CoreSchemaLockTest`) |
 | `TYPE003` | unknown fields in a data file, preserved and written back | warning | Analyze (once per CSV column, at its header cell) |
 | `TYPE004` | `$type` is not the first key of a `.frt` document: not canonical, the next save moves it first | warning | Analyze |
 | `TYPE005` | a `$version` or `$rowVersion` above the registered type's: written by a newer build, gathered by the fields that match and never rewritten | warning | Analyze; `resave` skips such a document |
@@ -230,14 +235,14 @@ and `Registry`, whose severities are fixed.
 | `REF009` | a hard reference in a `TableRow` type, or a hard `TRowRef` in a `Primary` type, with its closure size | warning | Registry |
 | `NAME001` | two primary assets with one `Alias:Name`; neither resolves by name | error | Registry (at commit, on both assets) |
 | `META010` | the id ledger (`Schemas/Ids.lock.yml`, `Safety.IdLedger`) is behind the live row pins and aliases; `fix` appends the missing entries | warning | `validate` (`fix` appends the missing entries; the owner editor appends them when idle) |
-| `LOAD001` | a load failed and its placeholder was published: a failed build or decode, a type gone after a module reload, an unknown id once the initial scan is complete, a typed handle of the wrong type | error (logged once, with the instigator chain) | M6, in progress: the streamable manager and the slot API at run time |
-| `LOAD002` | a synchronous load outside a loading phase | warning; error with `SyncLoadPolicy=Fail` | M6, in progress: the streamable manager at run time |
-| `LOAD003` | an asset not in the package: the cooked catalog does not hold the id, or a loose chunk failed to read | error | M6, in progress: the streamable manager over a cooked catalog |
-| `LOAD004` | a decoder met a reference the catalog did not list (an import index outside the cooked import table) | error | M6, in progress: the data, table and raw decoders |
-| `LOAD005` | a loose cook's cooked registry does not match the executable: an unknown type name, a `TypeVersion`, `SchemaHash`, `DefaultsHash` or `LayoutHash` mismatch, a bad section hash, `CookId` or `Target` | fatal | M6, in progress: the cooked-registry mount at start-up (Release) |
-| `COOK001` | a cooked asset references an uncooked or `Never` asset, with the instigator chain | error | M6, in progress: `cook` |
-| `COOK002` | an `SAssetId64` or path-hash collision in the cook | error | M6, in progress: `cook` |
-| `DATA010` | a cross-asset validator (`IDataValidator`) failed; the message names the validator | the validator's; error by default | M6, in progress: `validate` and `cook` (never the editor's commit path) |
+| `LOAD001` | a load failed and its placeholder was published: a failed build or decode, a DDC read that missed twice in one load, a type gone after a module reload (or no runtime loader for it), an asset gone or now of another type while its slot loads, an unknown id or name once the initial scan is complete (dev), a typed handle of the wrong type; the line says which | error (logged once, with the instigator chain) | the streamable manager and the slot API at run time (M6) |
+| `LOAD002` | a synchronous load outside a loading phase | warning; error with `SyncLoadPolicy=Fail` | the streamable manager at run time (M6) |
+| `LOAD003` | an asset not in the package: the cooked catalog does not hold the id or name, or a loose chunk failed to read | error | the streamable manager over a cooked catalog (M6) |
+| `LOAD004` | a cooked stream that does not read: an import index outside the cooked import table, or bytes the type cannot take (an import the catalog cannot resolve is no failure: it keeps its authored id) | error | the data, table and raw decoders (M6) |
+| `LOAD005` | a loose cook's cooked registry does not match the executable: a missing file, an unknown type name, a `TypeVersion`, `SchemaHash`, `DefaultsHash` or (rows loaded in place) `LayoutHash` mismatch, a bad header or section hash, `CookId` or `Target`, a malformed section | fatal | the cooked-registry mount at start-up (Release, M6) |
+| `COOK001` | a cooked asset references an uncooked or `Never` asset, with the instigator chain (`<instigator> → <referrer>.<field> → <target>: <reason>`) | error | `cook` (M6) |
+| `COOK002` | an `SAssetId64` or path-hash collision in the cook (two different texts with one hash) | error | `cook` (M6) |
+| `DATA010` | a cross-asset validator (`IDataValidator`) reported a problem; the message starts with the validator's name | the validator's; error by default (a folder's `Validation:` list applies) | `validate`, the Asset problems panel and `cook` (M6; never the editor's commit path) |
 
 The engine and the templates are clean of PATH001-003, RULE001-002 and errors, and every file of theirs that takes a
 meta has its committed one: the golden dumps assert it (Core-Test runs them with the lifecycle reporting, so a
@@ -259,14 +264,17 @@ an optional `#label`, an `Alias:Name`, an `Alias:Name#Row`, or a unique name), `
   otherwise a positioned error lists the candidates.
 - **Rows** (M5): `rows` matches the rows of data tables instead of assets (`rows type:AmmoRow Damage>10`), `table:Ammo`
   the rows of one table (`DataTable:Ammo` first, then a mount path); a row's `$Name` is its key and its `$Path`
-  `<table>#<key>`. Enum tags compare by name (`DamageType=Fire`); result columns show enum names and units.
+  `<table>#<key>`. Enum tags compare by name (`DamageType=Fire`); result columns show enum names and units. A query's
+  enum literal, like settings text, matches an entry's name byte for byte, then in any case, then a former name byte for
+  byte, then in any case (M6), so a former name never shadows an entry's name.
 
 - `is:` with data: `broken-ref`, `unused`, `legacy-ref`, `excluded`, `problem`, `stale-tags`, `primary`,
   `redirected` (an edge of its own resolved through an alias or a former path) and `pending-meta` (its file gets a
   meta and has none yet; a type-excluded file never gets one); since M5 `redirected` also lists records loaded through
   a former name, a former type name or an upgrader (`LoadedThroughRedirect`) and rows resolved through a pin or a CSV
-  rename, and `broken-ref` a row reference whose table lacks the row. `unsaved` parses and matches nothing until M6 (a
-  note says so).
+  rename, and `broken-ref` a row reference whose table lacks the row. `unsaved` parses and matches nothing until M11 (a
+  note says so): M6 runs an open document's unsaved edits as transient builds, and the registry's overlay of them is
+  M11's.
 - System columns, for predicates, `order:` and result columns: `$Type`, `$Name`, `$Path`, `$Folder`, `$Labels`,
   `$Size`, `$ImportStatus`, `$Problems`, `$Referencers` (distinct referencing files), `$Dependencies`, `$CookRule`,
   `$Chunk`, `$PrimaryName`; tag keys per type (`frt.Texture`: Width, Height, Channels, HasAlpha; `frt.Model`:
@@ -298,7 +306,7 @@ A snapshot is sections with their own layout versions and checksums; a bad secti
 held is rebuilt (design §5.3). Every section other than `ASSETS` and `DEPS` is at layout 4: M4 filled `ALIASES`,
 `FORMERPATHS`, `METAS` and `TOMBSTONES` at layout 2, layout 3 writes a meta's `FILES` entry as its source's index, and
 layout 4 writes `METAS` as its blocks (each copy naming its block and its source file), so an older snapshot is not
-used: one cold start. M5 moved `ASSETS` and `DEPS` to layout 5 (two type columns, type names in one `TYPES` table
+used: one cold start (M6 moved `TYPETABLES` to layout 5 and the journal to format 7: see "First start after M6"). M5 moved `ASSETS` and `DEPS` to layout 5 (two type columns, type names in one `TYPES` table
 indexed by both, `TYPETABLES` keyed by name, an edge's expected type and name targets), then `ASSETS` to 6 and `ALIASES`
 to 5 so that no snapshot of an unmerged M5 build is used, and the journal to format 6 (M4's identity state of format 4,
 plus a record's type names, an edge's expected type and name targets, the computed tags of a deferred step, and the
@@ -313,9 +321,11 @@ Snapshots are written from a view on a worker after 1000 records, after 60 s idl
 
 ### Registry service (`Assets/AssetRegistry.h`)
 
-`CAssetRegistry` keeps the registry store (`Assets/Registry/RegistryStore.h`) current from the disk. `CEngine` owns one in
-Debug and Development hosts with a project, headless too (`GetAssetRegistry()`; null in Release, in tool hosts, in the
-project manager and with `[Assets] Registry=0`); game code never reaches it. Start-up (design §5.4): `CEngine` resolves
+`CAssetRegistry` keeps the registry store (`Assets/Registry/RegistryStore.h`) current from the disk. The asset stage
+(`CAssetStage`, M6; "Loading at run time (M6)") owns one in Debug and Development hosts with a project, headless too
+(Development-Headless opens the DDC and builds like Development since M6), and `CEngine::GetAssetRegistry()` forwards
+to it (null in Release, in tool hosts, in the project manager and with `[Assets] Registry=0`, where the stage runs a
+private, read-only registry of `/Engine` for the fonts); game code never reaches it. Start-up (design §5.4): `CEngine` resolves
 the mounts once (`CMountTable`: `/Engine`, `/Project`, `/Plugin.<Name>`), adds every mount's content and rule-file
 directory to the watcher and installs the table for `paths::ToMountPath`; the registry reads the mount rule files,
 subscribes to the watcher (changes are buffered until the initial scan is complete), loads the snapshots on a worker
@@ -325,9 +335,14 @@ changed, has no record or a `StaleTags` one, or its `AnalyzeStamp` or importer c
 snapshot whose `RulesBasis` differs) is re-evaluated in memory; anything else costs a stat. `RULE002` is computed per
 folder once companions are known; a record that starts or stops naming a companion in a folder its scan did not cover
 queues a scan of that folder, which recomputes its `RULE002`. The editor and the dev Launcher wait for the initial scan before their first
-`BuildWorld` and log `[assets] initial scan: <files> files, <records> records, <ms> ms; BuildWorld waited <ms> ms
-(analyzed <a>, hashed <h>)`. `Pump` (in `BeginFrame`, right after the worker completions) commits at most 2 ms of
-deltas per frame; panels poll `GetRevision()`, engine systems may subscribe to `OnAssetsChanged`.
+`BuildWorld` (since M6 `CAssetStage::WaitBeforeBuildWorld`, the streamable manager's `PumpUntil(IsInitialScanComplete)`,
+so the scan wait and the asset loads share one wait) and log `[assets] initial scan: <files> files, <records> records,
+<ms> ms; BuildWorld waited <ms> ms (analyzed <a>, hashed <h>)`. `Pump` (in `BeginFrame`; since M6 the registry catalog's
+tick in the stage's `Pump`) commits at most 2 ms of deltas per frame, and a wait commits whole deltas; panels poll
+`GetRevision()`, engine systems may subscribe to `OnAssetsChanged`. At exit `Quiesce()` (M6, decision 6) stops repairs
+and the watcher, finishes the deferred computed tags, commits what is queued, writes the exit snapshot while the game's
+types are bound and closes the journal; after it the registry writes nothing, its scan state never moves (a scan it cut
+short stays incomplete), and `ShutDown()` writes no second snapshot.
 
 Writes are the lock holder's alone. The editor (`SEngineDesc::bAssetWriter`) takes `<project>/Local/Assets/Owner.lock`
 unless the run is read-only; holding it, the registry writes `Local/Assets/AssetRegistry.snapshot` (`/Project` and its
@@ -389,7 +404,7 @@ no provider) or before detection settles. Each problem gets its asset
 (a meta's problem goes with its source, a sub-entry's with its file) and that asset's type; the list is grouped by asset
 in the registry's order and filtered by severity, code (its start, any case), type and folder (under the fold). Each
 entry has **Go to** (the Assets panel lists the asset by `$Path=`, a folder or mount root by `dir:`, a file without a record
-by its folder; the inspector target is M6's), **Open** (the file the problem names, relative to its mount's owner root,
+by its folder; since M6 a data asset or a `.frt` table row also opens in the inspector), **Open** (the file the problem names, relative to its mount's owner root,
 else the asset; disabled while it does not exist, and **Show** in Explorer instead for a file the shell would run) and **Copy line** when it has a line. Fix-its are not stored on diagnostics: `GetProblemFixIts` asks
 `CAssetRepairs::GetFixIts`, so a button applies the lifecycle's own action through `ApplyFix` - create a meta, restore the
 verified copy, relink an orphan, rename a meta to its source's case, re-GUID a copy (with its whole set), keep A alias B,
@@ -430,7 +445,8 @@ FRT_REFLECT_STRUCT(SWeaponData, meta::Primary("Weapon"), meta::ComputedTag<&Comp
 	FRT_FIELD(Ammo)
 FRT_REFLECT_END()
 
-// The game class (GameInstance): optional, ABI 8.
+// The game class (GameInstance): optional since ABI 8; ABI 9 adds the registrar's AssetTypes (refused until ABI 10),
+// Importers, Builders and Validators members, each Add(object) (null in Release but Types).
 static void RegisterTypes (SGameTypeRegistrar& Registrar) { FRT_REGISTER_TYPES(Registrar.Types, SWeaponData, SAmmoRow); }
 ```
 
@@ -458,24 +474,59 @@ static void RegisterTypes (SGameTypeRegistrar& Registrar) { FRT_REGISTER_TYPES(R
   module-release listener through Gate, the worker pool's drain, Discard, Callbacks, ReleaseImage, ReleaseTypes,
   ReleaseModule, (Debug) a scan that no registry keeps a pointer into the image, the unload, and the pool epoch is
   bumped, so work and results made before a reload are dropped and done again. The asset registry is a listener: after
-  a reload it gathers again only the types whose tag schema changed.
+  a reload it gathers again only the types whose tag schema changed. Since M6 the streamable manager is one too, with
+  live payloads, and every exit runs the barrier ("Module reload with data").
+- **Enum former names** (M6): `FRT_ENUM_FORMER_NAMES(EnumType, Entry, "Old", ...)`, next to the enum after its
+  `FRT_DECLARE_ENUM_REFLECTION`, gives an entry former names: documents, CSV cells, gathered tags, queries and importer
+  settings (a rule file's settings, presets and `Targets` blocks, a meta's `Settings` and `Targets`, `validate`) accept
+  one in any case as the entry, and the record is `is:redirected` (for settings, until the meta or the rule file says
+  the name); every writer writes, and settings hash, the entry's current name, and `resave --redirected` rewrites
+  documents. Text matches an entry's name in any case before any former name. Registration refuses a former name that
+  is empty, the entry's own name, listed twice, or equal in any case to another entry's name or former name, naming the
+  type, both entries and the name (a former name that differs from its own entry's name only in case is a case-only
+  rename, and allowed). The schema lock (FormatVersion 3, `EntryFormerNames`) accepts an entry renamed through one and
+  reports `TYPE002` when another entry takes a former name; the JSON Schema lists them after the names; former names
+  enter the gather hash.
+- **References in C++ defaults** (M6, decision 7): a reference field's C++ default must be null. Finalize refuses a type
+  whose default holds a reference at any depth, naming the field path: set references in documents or a table's
+  `Defaults:`, and name assets in code with `FRT_ASSET`. A type's C++ default must also have a faithful text form, in
+  both variants (EditorOnly fields count): no enum value or flag bits outside the entries, no null reference in an
+  engaged optional or as a string-map entry, because builders cook on workers from the defaults tree
+  (`CTypeRegistry::GetDefaultsTree`, `Reflect/DefaultsTree.h`), never from a typed instance.
+- **Cross-asset validators** (§6.8 layer 3, M6). A game registers an `IDataValidator` in `RegisterTypes` with
+  `Registrar.Validators.Add(MyValidator)` (dev builds; the member is null in Release). It names the type whose records it
+  validates, and runs once per `assets validate`, the Asset problems panel and the cook, over the registry, with
+  read-only lookups: `QueryIds` (a text query returning ids in the view's order; rows with `rows` or `table:`),
+  `FindPrimary`, `FindRow`, `GetTagValue` and `GetPath`. Each report is a `DATA010` whose message starts with the
+  validator's name, on the record it names, with the severity it gave; a row's `DATA010` names its table's file, and a
+  report on an id the registry does not hold is shown on the project's root. A result about several records is reported
+  once, on the first outside `/Engine` when they span roots: `validate` lists only results on records of its run's
+  mounts, while the cook fails on every error. A folder's `Validation: { DATA010: Warning }` changes that severity in
+  `validate` and the cook. `validate --staged` or a run on named paths lists a `DATA010` when one of the paths lies in
+  the record's repository root. Validators run outside gathering, never on the editor's commit path, register and run
+  on the main thread or a pool worker the barrier drains, and go with their module at the reload barrier.
 - **What is searchable.** Every field of a `DataAsset` or `TableRow` type is a tag key by default (nested structs by
   dotted path, arrays as multi-value keys, keyed arrays by key, `TagAsName` strings as names), unless `NotSearchable`;
   `Plain`, `Component` and settings types opt fields in with `Searchable`. A computed tag (`meta::ComputedTag<&Fn>("Key")`)
   is a column of its result type.
-- **Hashes.** Per type a schema record: SchemaHash (dev and cook: names, kinds, versions, targets, enum entries),
-  LayoutHash (plus offsets and sizes), DefaultsHash (the cooked default value image) and, for game types with functions
-  (upgraders, computed tags, validators), the module's CodeStamp (its PDB GUID and age). A type table follows its
-  TagSchemaHash (keys, defaults, enum values, CodeStamp where it applies), so a changed C++ default re-gathers that
-  type's records, and a Core.dll rebuild re-gathers nothing.
+- **Hashes.** Per type a schema record: SchemaHash (dev and cook: names, kinds, versions, targets, enum entries and
+  their former names), LayoutHash (plus offsets and sizes), DefaultsHash (the cooked default value image) and, for game
+  types with functions (upgraders, computed tags, `meta::Validate`; an `IDataValidator` does not count), the module's
+  CodeStamp (its PDB GUID and age). A type table follows its TagSchemaHash (keys, defaults, enum values, what gathering
+  reads; no CodeStamp from M6) and keeps one CodeStamp per configuration (Debug, Development, Debug-Headless,
+  Development-Headless; decision 9): a changed default re-gathers that type's records, a rebuilt game module re-gathers
+  its types with functions once in each configuration as each runs the new build, switching between the Debug editor
+  and the Development AssetTool re-gathers nothing, and a Core.dll rebuild re-gathers nothing.
 - **The schema lock** (`Reflect/SchemaLock.h`, design §6.6): each module's serialized shape is committed in
   `Schemas/<Module>.types.lock.yml` (the engine's `Schemas/Core.types.lock.yml`, a project's
   `<project>/Schemas/<Module>.types.lock.yml`; a module without named types has none): every named type with its kind,
-  role, version and former names, its enum entries, and per field its serialized name, kind chain, type name, key field
-  and former names, all sorted by name so reordering members changes nothing. `assets schema-lock --update` writes it;
+  role, version and former names, its enum entries with their former names (FormatVersion 3, `EntryFormerNames`; a
+  version-2 lock still reads), and per field its serialized name, kind chain, type name, key field and former names, all
+  sorted by name so reordering members changes nothing. `assets schema-lock --update` writes it;
   `assets schema-lock`, `validate` and Core-Test check it and report `TYPE002` when a serialized name disappears without
-  a FormerName or upgrader, a kind changes outside the built-in conversions without a version bump, or a former name is
-  reused. `FRT.bat verify` requires the engine's to hold and list every Core type.
+  a FormerName or upgrader, a kind changes outside the built-in conversions without a version bump, or a former name
+  (of a field, a type or an enum entry) is reused. `FRT.bat verify` requires the engine's to hold and list every Core
+  type.
 - **The JSON Schema** (`Reflect/JsonSchemaWriter.h`, design §6.8): `assets schemas` writes one draft-07 schema for every
   `.frt` document type, discriminated by `$type` (and by `$rowType` for `frt.DataTable`): the engine's committed
   `Schemas/frt.schema.json` (Core's types: today `frt.DataTable` alone), a project's `Local/Schemas/frt.schema.json`
@@ -538,7 +589,7 @@ Rows:
   unknown key or `$note`, keeps its source text), fields in declared order and then unknown keys as written, rows,
   keyed arrays and string maps sorted, enums by name. Three writers use it in M5, each through the VCS and the op
   journal: `assets resave --type|--redirected`, the dedupe's `$asset` rewrite of a re-GUIDed copy, and the `REF002` pin
-  fix-it. None rewrites a `TYPE005` document, and each leaves every other reference as read. The canonical emitter
+  fix-it; M6 adds the inspector's Save ("The inspector (M6)"). None rewrites a `TYPE005` document, and each leaves every other reference as read. The canonical emitter
   never re-texts a number in a meta either.
 
 ## Data tables, rows and the id ledger (M5)
@@ -598,9 +649,422 @@ a table analyzed with no DDC) the browser asks the registry to analyze the table
 with no DDC at all its slow cells say "?". A filter row appends a predicate per column; clicking a header sorts,
 which partial-sorts the rows fetched so far; rows are virtualized. A reference cell opens its target, and a row's menu
 opens its referencers (`ref:...`). Views (query, columns, filters, sort) are saved in `Local/Editor/DataViews.yml` only
-with Save, never in a scripted run. No inline edit and no CSV export until M6/M11. The smoke test checks it against the
+with Save, never in a scripted run. A selected data asset or `.frt` table row opens in the inspector (M6); no inline
+edit and no CSV export until M11. The smoke test checks it against the
 registry's own answer for `type:frt.Texture`, and on the scratch copy lists the rows of a table whose row type is not
 registered.
+
+## Loading at run time (M6)
+
+From M6 data assets, tables and raw files (the engine's fonts) load at run time through one streamable manager, in every
+host and configuration: in Debug, Development and Development-Headless from the values the build service puts in the
+derived-data cache, in a package from the cook's loose chunks, through the same decoders (design §8). Textures, models,
+materials and input still load by path, as before (M7-M10).
+
+- **The asset stage** (`CAssetStage`, `Engine/AssetStage.{h,cpp}`) owns the asset runtime of a host: the registry (dev),
+  the build service (dev), the I/O backend, the dispatcher and its chunk source, the streamable manager, the asset
+  manager, the `CpuData` pool, the data, table and raw asset types and the Global and `ModuleAssets` sets. `CEngine` holds
+  one; its accessors keep their signatures (`GetAssetRegistry` forwards to the stage, null where the stage has no project
+  registry) and add `GetAssets()` (`CAssetManager&`), `GetModuleAssets()` and `GetAssetStage()`. It runs in one of three
+  modes:
+  - **dev** (Debug, Development and, since M6, Development-Headless, which opens the DDC and runs the registry and the
+    build service as Development does; decision 35): the project registry, the build service and `CDdcChunkSource`;
+  - **dev without a project registry** (the project manager, `[Assets] Registry=0`): a private, read-only registry of
+    `/Engine` alone (no lock, writes nothing), so the engine's fonts resolve the one way; `GetAssetRegistry()` stays null
+    there;
+  - **cooked** (Release, Release-Headless): it mounts `<exe dir>/Content/AssetRegistry.bin` ("Cooking and packages
+    (M6)") with `CLooseChunkSource`, and every record's slot is made at its record index. Without that file the host
+    stops with "No cooked registry at ...: this build reads cooked data only. Make a package with FRT.bat package."; a
+    file it refuses stops it with its `LOAD005`.
+
+  `CEngine::StartUp` brings it up after the game module and `FinalizeRegistrations`, with the DDC, the watcher and the
+  mounts, before the clock, the window and the renderer: the renderer then attaches (below), and the UI reads its fonts.
+- **Game code** reaches it through `SGameContext` (ABI 9): `Assets` (the asset manager), `WorldAssets` (the load set of
+  the world being built or played) and `ModuleAssets` (the module's own set, cleared by the barrier), and
+  `SGameTypeRegistrar` gains `AssetTypes`, `Importers`, `Builders` and `Validators`, each registering one object with
+  `Add` (`Importers`, `Builders` and `Validators` are null in Release; `AssetTypes` refuses every registration until ABI
+  10, since `IAssetType` changes in M8 and M9a: game importers and builders make records of Core's asset types). It can
+  request, wait, read and query, never pump or reconfigure: `Pump`, `TickGpu`, `RegisterPool`, `AttachGpuDevice`,
+  `SetDeterministic` and the barrier hooks are on `CStreamableManager::CEngineAccess`, which only `CAssetStage`,
+  `CRenderer` and the tests construct.
+- **Handles** (`Assets/Runtime/`; module ABI 9, 8 bytes each). `HAsset` is a slot index and generation; `TAssetPtr<T>`
+  (`AssetPtr.h`) is the strong live handle over it: a copy is an atomic increment from at least one, legal on any
+  thread, a destruction that drops the last public ref only enqueues the slot, and `Get()` returns the payload when
+  Ready, else the type's placeholder, never null for a valid handle of a bound type; raw pointers from `Get()` are valid
+  until the next full `Pump`. `Clone()` gives a `TAssetClone<T>`, the game's mutable copy. A typed handle is made on the
+  main thread, where its slot's type is checked once: a slot of an unrelated type gives an empty handle (Debug asserts;
+  Development and Release log `LOAD001`). `TAssetPtr` is `{ HAsset }` and calls exported slot functions
+  (`Assets/Runtime/SlotApi.h`), so no inline code touches a slot column and the slot table's layout is not module ABI.
+- **The reference types' run-time half** (`Assets/AssetRef.h`; design §8.3): `TSoftAssetRef<T>::TryGet` (resident or
+  Cached only, never a load), `TAssetRef<T>::Get` (the owner's private ref keeps a hard target resident), `TRowRef::Get`
+  and `GetTable` (a soft table: resident or Cached only), `TAssetHandle::Resolve` and `CStreamableHandle::Get` resolve
+  through the slot table's id map, so they assert the main thread (decision 21); a payload's references hold canonical
+  ids (aliases, renamed labels and row pins resolve at load). `FRT_ASSET("<32 hex digits>", "/Engine/...")`
+  (`Assets/AssetRefConst.h`) is a `constexpr` `SAssetRefConst` whose GUID is parsed at compile time (a malformed literal
+  does not compile): it resolves to its id with no lookup; the path-only form is one path lookup (the registry in dev,
+  the cooked `PATHS` in a package), and dev builds check a constant's path hint once and log a stale one.
+  `Assets/BuiltinAssets.h` holds the engine's constants (the four fonts, with the GUIDs of their committed metas).
+- **`CAssetManager`** (`Assets/Manager/AssetManager.h`), the front door over the stage's catalog and streamable manager,
+  with no index of its own: `Resolve` (a constant, or the three text forms: a mount path with an optional `#label`,
+  `Alias:Name`, `DataTable:Name#Row`), `LoadNow<T>` and `LoadNowSlot` (both forms), `TryGet`, `ReadRaw` (a raw asset's
+  bytes, copied), `GetStreamableManager`, `GetCatalog`, `IsIdle`, `DumpLoaded`, `ExplainResidency`. Text resolves the same
+  in dev and in a package. A text `LoadNow` waits as decision 52 says: a mount path waits for its record, `Alias:Name`
+  and `DataTable:Name#Row` wait for the initial scan, and a name still unknown after it logs `LOAD001` (dev) or
+  `LOAD003` (cooked) once per name and returns an empty handle.
+- **`CStreamableManager`** (`Assets/Runtime/StreamableManager.h`; its state, `SImpl`, is in the internal
+  `LoadPipeline.h`) loads through an `ICatalog` - `CRegistryCatalog` over the live registry in dev hosts,
+  `CCookedRegistry` in packages - and the `IIoBackend` below. `Request(ids, priority)` returns a `CStreamableHandle`
+  (move-only; destroying it releases): `IsComplete`, `HasFailures` (the requested ids only, not their dependencies),
+  `GetProgress` (bytes-weighted), `SetPriority` (work not yet issued), `Release` (no longer needed: pins and refs drop,
+  pending callbacks go), `Cancel` (the same now, and the reads and builds nobody else pins stop), `WaitUntilComplete`,
+  `Get<T>(i)`, `OnComplete` (runs inside the full `Pump`, in the frame the request completes), `Combine`. An empty
+  request is a completed handle, never null. `LoadNow` is an explicit, accounted synchronous load; `TryGet` never does
+  I/O; `GetChanges()` lists what the last full `Pump` published (`Published`, `Reloaded`, `Failed`, `Unloaded`,
+  `Unbound`, each with its `ContentVersion`): the one notification, §9.1's `OnAssetsReloaded`. The request walks the hard
+  closure through the catalog with no I/O and pins every slot of it, one I/O group per asset (the Header chunk first);
+  every wait escalates its requests to High; failures publish in issue order; an owner holds a private ref on each direct
+  hard dependency from the start of its load; and a revived owner whose dependency went while it was Cached waits in
+  `WaitingDeps` while that dependency loads again. One Failed slot serves each unknown path; a released transient, or an
+  asset that changed while it was held, is freed rather than Cached; an asset removed or retyped while its slot loads
+  fails once (`LOAD001`), and the next request after release loads it anew. In dev an id or path the initial scan has
+  not reached yet keeps its request `Queued` (no `LOAD001`) until the scan commits it; `CRegistryCatalog` reports the scan
+  complete once the registry is quiesced. A record committed inside a wait does not mark what that wait loads from it
+  as changed.
+- **Load states:** `Registered`, `Queued` (admission, the initial scan, a barrier's gate), `Building` (dev: the build
+  service ensures the asset's values), `Reading`, `Decoding` (on a worker), `WaitingDeps`, `Finalizing` (main thread;
+  `Continue` keeps a big table here across pumps), `Ready`, `Cached` (Ready with no public refs: the soft cache),
+  `Failed` (a real error, its placeholder serving, logged once as `LOADxxx` with the instigator chain), `Unloading`,
+  `Unbound` (its type's module was released). Cancel and Release never fail a slot. A Failed slot loads again after its
+  asset changes, or after the build service's Retry for a failed build. A DDC read failure (a failed group, a short read,
+  a raw-hash mismatch, checked in Debug and Development) is a miss, rebuilt once per load: a second miss is `LOAD001`.
+- **`Pump` and the one wait.** `Pump` runs once per frame (`CAssetStage::Pump`, from `CEngine::BeginFrame`): zero-ref
+  drain, registry and build commits (the catalog's tick pumps the registry), new requests, deterministic wait, I/O and
+  decode completions, finalize in issue order under `[Assets] FinalizeBudgetMs`, reload swaps, pool ticks, callbacks,
+  `GetChanges`. Every wait is `PumpUntil(Done, timeout, scope)`: `LoadNow`, `WaitUntilComplete`, a load set's wait, a
+  loading phase's end, the hosts' scan wait and deterministic step 4. It blocks on one event, the worker pool's
+  completion event, which the dispatcher's sink also signals from the I/O thread (`CWorkerPool::NotifyExternal()`, any
+  thread); its timeout is the nearest of the caller's, the registry's next retry and the scheduler's. When nothing can
+  progress it returns false at once with one `[assets] wait cannot progress` line and `DumpLoaded`. A Wait-scope wait
+  (nested, the default) publishes nothing, evicts nothing and runs no callback; `LoadNow` or `WaitUntilComplete` inside an
+  `OnComplete` callback is allowed. `PumpUntil(..., EPumpScope::Frame)` is the outermost wait: its rounds are full
+  pumps, so `IsIdle` can hold after the exit barrier (the renderer's detach waits that way). `IsIdle`: nothing queued,
+  building, reading, decoding, unpublished or reloading.
+- **Loading phases and sync loads.** `BeginLoadingPhase(name)` returns an RAII scope whose end waits for the requests
+  made in it. The hosts wrap the UI's start-up (the fonts), `BuildWorld`, `BeginPlay`, `ApplyCommands` and a module
+  reload in phases. A synchronous load outside a phase is counted (`SyncLoadsInGameplay`, with its first location) and
+  logged once as `LOAD002`; `[Assets] SyncLoadPolicy=Fail` makes it an error (the captures that hold it are M10's).
+- **Load sets** (`CLoadSet`, `Assets/Manager/LoadSet.h`): `Preload(ids or FRT_ASSET constants)`, `Add(handle or
+  pointer)`, `WaitUntilComplete`, `GetProgress`, `GetResidentBytes`, `Clear`. Who owns which: each host's world has
+  one, `SGameContext::WorldAssets`, so `BuildWorld`'s loads live as long as the world (the editor's edit world, the
+  Launcher's game world); a play session has its own (`CPlaySession`, cleared at Stop); `ModuleAssets` is the stage's,
+  one per loaded module, cleared by the barrier; the Global set is the engine's (empty in M6). Two sets that share assets
+  keep them loaded once (GEA Table 7.2: `Y.Preload` before `X.Clear` reloads nothing they share).
+- **Deterministic mode** (`[Automation] DeterministicStreaming`, on by default in automation runs; set at stage start, so
+  the fonts and the first world load deterministically too): loads publish in request order, closures in post-order
+  (dependencies first), `Pump` step 4 waits until everything issued up to `Frame - LatencyFrames` (0) is decoded, a
+  table finalizes in the `Pump` that starts it, and what publishes in which frame depends only on the requests, not on
+  I/O timing or the backend. Textures keep `CTextureManager::SetDeterministic` until M8. The capture gate also waits
+  for `Assets.IsIdle()`.
+- **Placeholders** (design §8.9): a data asset's Loading and Failed placeholder is its type's default instance; a
+  table's is an engine-owned empty table of its row type (made on first use); a raw asset's is an empty span.
+  `Payload` is always valid: a payload, a placeholder or, after a module release, the Unbound sentinel.
+- **The `CpuData` pool** (`Assets/Runtime/CpuDataPool.h`), the manager's first residency pool: it charges each slot with
+  the TLSF bytes its `Finalize` allocated plus its decode output's `CAssetHeap` bytes, keeps Cached slots as a soft cache
+  and evicts them by load priority, last-used frame, reload cost and id when the budget is exceeded (budget and
+  high-water trims ignore `SoftCacheMinFrames`; the high-water callback, at 90% of the engine's 2 GB TLSF arena, only
+  notes, and the next `Pump` trims). A Background or Normal request made over budget is held without pins (a reserved
+  `Queued` slot for a new id) and admitted in issue order once under budget or escalated; a request whose assets are
+  already resident is admitted at once; High and Critical are admitted over budget with one line each.
+- **The `[Assets]` keys** (read once at stage start; decision 38): `CpuDataBudgetMB` (512), `FinalizeBudgetMs` (2;
+  ignored in deterministic mode), `SoftCacheMinFrames` (120), `SyncLoadPolicy` (`Count`, or `Fail`), `GpuDecompression`
+  (`Auto`, or `Off`), `IoStagingMB` (128); with `Registry`, `ReadOnly` and `Watch` from earlier milestones.
+- **Fonts** (design §14.6): the UI's four fonts are `frt.Raw` assets, `CImGuiLayer::StartUp(Window, Renderer,
+  CAssetManager&, IniPath)` reads them with `ReadRaw` in its "UI start-up" loading phase (`CFontSet::AddTo` takes their
+  bytes), and on a cold start they wait for their own records. Without a DDC in dev or a cook in Release no font
+  reads, and the UI falls back to ImGui's built-in font (a missing fallback is left out).
+- **The renderer's attach point** (`CRenderer::AttachAssets`, decisions 6, 10, 40): it hands the backend's native device
+  (`IGpuBackend::GetNativeDeviceForIo`) to the manager's I/O backend and makes `CGpuScene::Update` call the manager's GPU
+  residency tick (empty until M8). `AttachAssets(nullptr)` waits up to 10 s for the manager to be idle (a Frame-scope
+  wait), then detaches; a wait that times out logs `[assets] exit: not idle after 10 s` with `DumpLoaded`, one that
+  cannot progress `[assets] exit: not idle, the wait cannot progress (<s> s)`. Headless hosts attach nothing.
+- **The slot table and the heap** (design §8.2): `CSlotTable` (`Assets/Runtime/SlotTable.h`) reserves 4M slots and
+  commits each column in 64 KiB steps; a drop of a slot's counts to zero only enqueues it, and the next `Pump` decides;
+  after `CAssetStage::ShutDown` every exported slot function is a no-op. `CAssetHeap` (`Assets/Runtime/AssetHeap.h`)
+  holds I/O, decode and payload blocks: blocks of 1 MiB or more get their own virtual range; Debug poisons freed small
+  blocks with 0xDD and decommits freed large ranges at once (a 64-range quarantine).
+- **Stable log lines** (for smoke runs and verify): `[assets] stage: backend=<DirectStorage|Blocking> target=<T>
+  source=<ddc|loose>` at start-up; `[assets] gpu device: attached` where a renderer runs; the registry's `[assets] initial
+  scan: ...` before the first `BuildWorld` (dev); `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>), failed
+  <m>, sync loads <k>` once, when the loads are first idle after the first `BuildWorld`; `[module] reload: resident <a>
+  -> <b>, builds <n>, reads <m>` after every module reload; `[assets] exit: released <n> game payloads, <m> leaked` once
+  per run; a leak as `[assets] leaked <k> public ref(s) of <name> (first requested at <file>:<line>...)`, a warning.
+- **`[Automation] ReloadGameModuleAtFrame=<n>`** (decision 27): at frame n the Launcher reloads its game module as a
+  newer build would (`EndPlay`, the game and the world reset, the barrier, the load, `BuildWorld`, `BeginPlay`), with no
+  file touched, logs `[launcher] reloading game module '<name>' at frame <n> ([Automation] ReloadGameModuleAtFrame)` and
+  the reload line. It makes a run scripted, so read-only; builds without hot reload ignore it with a line.
+
+## I/O (M6)
+
+- **Two backends implement `platform::IIoBackend`** (`Platform/IoBackend.h`): `CDirectStorageIoBackend`
+  (`Platform/Windows/DirectStorageIoBackend.cpp`, no header; `platform::CreateHostIoBackend(desc, &error)`) serves every
+  game and editor host, Development-Headless included; `CBlockingIoBackend` (`Platform/BlockingIoBackend.h`;
+  `CreateBlockingIoBackend`) serves AssetTool, the cooker and Core-Test: one `CBlockingFileReader` per open file, no
+  cache, every group reported before `Issue` returns. Both read stored bytes into CPU memory, and the decoders
+  decompress zstd (decompression has one site, the decoder); GPU destinations and memory sources (M8) and GDeflate (M12)
+  fail their group. `Issue` takes per-asset groups (each group, one asset, reports on its own) and per-request cancel
+  tags (`(LoadEpoch << 32) | Slot`); the sink posts to the dispatcher and wakes the owner's wait.
+- **`CIoDispatcher`** (`Assets/Io/IoTypes.h`) resolves chunks through one `IChunkSource` - `CDdcChunkSource` (dev: the
+  DDC value locations the build service publishes; a DDC read failure is a miss, never a failure) or `CLooseChunkSource`
+  (a package's `Content/Chunks/`; a failed read is `LOAD003`) - opens files with worker open tasks through one 64-file
+  LRU that never closes a file with a read in flight (a group waits for places before its opens, all or nothing, and a
+  group reading more than 64 files fails at `Issue`), issues one backend batch per priority, adopts a transient build's
+  blocks without a copy, and hands every finished group back to the main thread through `DrainCompletions`, cancelled
+  and stale ones included, for the manager to discard; `DrainForBarrier` returns only once the backend has reported
+  everything it was given. `CDerivedDataCache::LocateValue` gives a value's on-disk location for the runtime, and
+  `DeleteRecord` removes a record with its value files (the miss path, decision 36).
+- **Distribution.** DirectStorage 1.3.0 is vendored in `ThirdParty/DirectStorage/`. The prebuild copies `dstorage.dll`
+  and `dstoragecore.dll` beside every executable, with `NOTICES.txt` as `DirectStorage-NOTICES.txt`; a package ships all
+  three beside the game. The backend loads `<exe dir>/dstorage.dll` by full path and takes its entry points through
+  `GetProcAddress`: nothing links `dstorage.lib` or delay-loads it, so no image imports it and AssetTool starts without
+  it. The DLLs cannot sit in a subdirectory: `dstorage.dll` loads `DStorageCore.dll` from System32 when Windows ships one
+  there, else from the executable's directory, never from its own (FRT exports no `DStorageSDKPath`); the backend's
+  Verbose start-up line names the core it mapped. A missing DLL or entry point stops a host at start-up with a message
+  naming it: DirectStorage is not optional and has no fallback. `Tools/Lint/CheckPlatform.py`'s `dstorage` gate keeps
+  every DirectStorage name out of every other file, the renderer's included.
+- **`[Assets] GpuDecompression=Off`** sets DirectStorage's `DisableGpuDecompression`, process-wide and before the
+  factory. Both decompression paths are lossless, so captures do not depend on it, and M6 has no GDeflate data to
+  affect. Telemetry is always off. Dev hosts (editor, dev Launcher) set `ForceFileBuffering` with `DisableBypassIO`, so
+  the OS cache serves the DDC's small files.
+- **`[Assets] IoStagingMB`** (default 128, 1-4095) sizes DirectStorage's staging buffer; a read larger than it fails its
+  group.
+- **Queues and thread.** Four file queues (Background..Critical, mapped to Low..Realtime) of 8192 entries each, with
+  CPU destinations and no D3D12 device: the renderer's device (`AttachAssets`) is only stored until M8. One thread, "FRT
+  I/O", submits slices of whole groups below the auto-submit point; each group gets its own status entry, so a failure
+  fails one asset. A cancelled group always fails, and its destination stays the caller's until its status has
+  completed.
+- **Share mode.** A DirectStorage handle shares reading only, so while it is open nothing can replace or delete the
+  file. Under DirectStorage the dispatcher therefore closes a DDC file as soon as its groups have reported: it keeps no
+  idle DDC handle, and every load pass opens every file it reads. Loose cooked chunks, and every source under the
+  blocking backend, keep the 64-file LRU. Opening a file through DirectStorage costs more than through the blocking
+  reader; the warm-DDC benchmarks print the open tasks' total time (`OpenTaskMs`) and the files opened per pass, so a
+  miss of §8.6's figure can be attributed.
+- **One publish sequence through either backend.** In deterministic mode what `GetChanges` publishes in which frame
+  depends only on the requests and their frames. `DirectStorageIoBackendTest` loads 105 small DDC values through the
+  streamable manager (separate value files and values inside records, stored and zstd, a three-level model-like
+  closure, a failing decode, a request cancelled at once) and gets the same sequence - frames, changes, content versions
+  and every published payload's XXH3-64 - through `CBlockingIoBackend` and through `CDirectStorageIoBackend` directly
+  under the dispatcher (10 runs each, every configuration, no raw-hash rebuild), and again through a `CFakeIoBackend`
+  that wraps DirectStorage and delays and reorders its completions (seeds 1-100; 1-20 in Debug). The runs execute in
+  child processes with a timeout, because the manager's waits have no deadline. In interactive mode publication follows
+  completion order, which differs between backends and runs.
+- **The 10k figure.** §8.6's "10k small data assets from a warm DDC in ≤ 300 ms" names DirectStorage:
+  `DirectStorageIoBackendTest.DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDdc` measures it with N6's method and
+  fixture (a warm-up pass, then the median of 5, each a new manager over a warm BuildState and DDC), the twin of
+  `StreamableBenchmarkTest.DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDdc` (`CBlockingIoBackend`), with the same
+  figures. Both are the dev hosts' path and run in Development (Release's Core-Test skips them): run both in one
+  process, pinned to CCD0 (`start /affinity 0xFFFF`), and the 10k set is built cold only once. `verify --nightly` runs
+  both and the 10k cooked-registry mount and prints their figures as design targets.
+
+## Builders and BuildState (M6)
+
+- **One build service** (`CBuildService`, `Assets/Pipeline/BuildService.h`; `CreateBuildService`) builds asset outputs
+  into the DDC for every host: the editor, the dev Launcher, AssetTool's `build` and `cook`. It is the manager's build
+  provider (`IBuildProvider`: `Ensure`, `Escalate`, `ReportReadFailure`, `Retry`), on the worker pool over
+  `CBuildScheduler`; build steps commit only in its `Tick`, which the manager runs in every `Pump` and wait round. A
+  step's key is the StaticKey of its builder, version, target facets, settings, source hash and the cook `SchemaHash`,
+  `DefaultsHash` and `LayoutHash` of the record's type, then its discovered inputs (`NeedInputs` restarts the step, at
+  most 3 times). Builders run on workers and never create a typed instance: `WriteCookedFromTree` cooks from the
+  registry's defaults tree (decision 15).
+- **Builders and importers register at run time** (`CBuilderRegistry`, `Assets/Pipeline/BuilderRegistry.h`): Core's
+  (`Raw`, `DataAsset`, `DataTable`; each with a `BuilderVersions.inl` row whose GUID equals its version) and a game's
+  through `SGameTypeRegistrar::Builders` and `Importers` (dev builds; null in Release), released with their module. A
+  game importer's files are analyzed by its module's importer (`FindAssetImporter` falls back to the game rows), never
+  recorded `ImporterUnavailable`; a game builder's key always carries its module's CodeStamp for the running
+  configuration (decision 55), so its outputs rebuild after every module rebuild and are never shared. Targets
+  (`Assets/Targets.inl`: `Win64-D3D12`, `Win64-Headless`) give each facet only its part: a facet-`None` step keys alike
+  for both targets.
+- **`BuildState` live** (`Local/Assets/BuildState.log`, format 2, `FRTBSLG2`): each step's entry holds its KeyBlob,
+  inputs, Key, status, diagnostics, the DDC value locations of its outputs (`SDdcValueLocation`: DDC-relative file,
+  offset, sizes, codec, raw hash; in chunk order, Values[0] the Header) and its source's stamp (hash, size, write time,
+  file identity). A warm start resolves a load with no record parse on the main thread: it recomputes the StaticKey,
+  compares the recorded inputs and publishes the recorded locations into `CDdcChunkSource`. A version-1 log is started
+  anew with an Info line (no host used it before M6). Only the `Owner.lock` holder appends to `BuildState.log` and
+  `BuildJournal.log`; read-only, guest and scripted runs keep their additions in memory.
+- **Crashed and failed builds** (decision 54). Every build step appends `B <step>` (with its StaticKey) before it runs and
+  `E <step> <result>` after it, so a `B` with no `E` at start-up marks the step crashed: `Ensure` answers Failed with an
+  error naming it until a Retry (`IBuildProvider::Retry`: the Loaded assets window's Retry, `assets build --retry`) or a
+  source change. A failed step writes nothing to the DDC and keeps the last good output and locations in service; its
+  diagnostics stay in its `BuildState` entry, recorded with the inputs the builder read (an absent upstream is an "Asset"
+  input that stays current only while the id is still absent), and `assets status` lists them in a "builds" section.
+  Scheduler-level, DDC-I/O and in-memory failures are not recorded, so `status` lists builder failures only.
+- **Transient builds** (`ECachePolicy::Transient`, in memory, never written to the DDC or `BuildState`): an open
+  document's unsaved edits (decision 25, "The inspector (M6)"), a source flagged `VCS001` (CRLF in a hashed text file:
+  it builds in memory and still loads) and a builder that always builds transient. A dependent of such an upstream
+  fails with an error naming it: a stored build never depends on bytes no DDC record holds.
+- **Determinism checks** (decision 48): `assets build --determinism-check` builds each matching step twice with the DDC
+  bypassed and compares the bytes, a difference being `BUILD002`; `-Ddc:Verify=<percent>` rebuilds that share of the DDC
+  hits (shader programs and asset steps alike) and compares them, a mismatch logging `BUILD002` at Error and making
+  `assets build` exit 1 while the DDC value keeps serving. `verify --nightly` runs both, and `assets cook --verify`.
+- **The data builders** (`Assets/Pipeline/Builders/{DataAssetBuilder,DataTableBuilder}.h`) build data assets and tables
+  into one Header chunk (§11.3; `Assets/Types/CookedContainer.h`): the payload inline, imports as authored with a zero
+  GUID for the asset itself, resolved to canonical ids at load. They read the `.frt` source (a CSV table through
+  `DataTable.Csv`'s `Translate`) and run the type's upgraders; a table row keeps its old id when its file's meta
+  `SubAssets.Renamed` renames it, and is then pinned; a CSV's codec errors (a missing, repeated or case-only key, a
+  ragged row) and a `DATA009` fail the build. The `Raw` builder writes Raw's §11.3 Header and the bytes unchanged as
+  chunk 1.
+
+## Data at run time
+
+- **Data assets** (`frt.DataAsset`, `Assets/Types/DataAssetType.h`) load as their reflected type's instance: built on a
+  worker when the type is `bWorkerConstructible` and reference-free, otherwise in `Finalize` on the main thread.
+- **Tables** (`frt.DataTable`, `Assets/Types/DataTable.h`): `CDataTable` holds the rows in key order with their ids
+  (`FindById`, a binary search; `FindByRowRef`, which also finds a pinned row by its key's hash through the pinned-alias
+  array; `GetRowType`, the registry's `STypeInfo`, and `GetRowTypeId`), and `TDataTable<TRow>` is its typed view (a
+  handle checks the row type once). POD row types (numbers, bool, enums, nested POD structs; no reference, EditorOnly or
+  transient field; alignment ≤ 16) load in place; other rows are constructed once, on a worker when bWorkerConstructible
+  and reference-free, otherwise in `Finalize` with `Continue`. In interactive mode a table whose rows are built in
+  `Finalize` spreads over frames under `[Assets] FinalizeBudgetMs`, its row type's empty table serving meanwhile; in
+  deterministic mode it finalizes in one `Pump`. `meta::RuntimeIndex` indexes numbers, bool, enums and strings
+  (`FindAll` is an `equal_range`). An empty table has no row type in the registry catalog, so a `TAssetPtr<TDataTable<T>>`
+  to one is `LOAD001` (listed for M7).
+- **Raw files** (`frt.Raw`, `Assets/Types/RawType.h`) load as `SRawPayload { std::span<const uint8> Bytes; }` over the
+  data chunk, without a copy; `CAssetManager::ReadRaw` copies from it.
+- **`LOAD004`** means a cooked stream that does not read: an import index outside the cooked import table, or bytes the
+  type cannot take. An import the catalog cannot resolve does not fail the asset: it keeps the id of its authored GUID,
+  so a soft reference to a missing asset resolves to nothing.
+- **Blank's world is built from data** (decision 42): `Blank.SceneData` (`Content/Data/BlankScene.frt`: the camera's
+  translation and `Shapes`, hard row references in spawn order) and `Blank.ShapeRow` (`Content/Data/BlankShapes.frt`:
+  Floor, Cube, Sphere, Light). `BuildWorld` preloads the scene into `WorldAssets` (`FRT_ASSET` with its GUID), waits
+  once, then spawns from the payload; every value equals the old literals bit for bit, so captures are unchanged
+  (`BlankDataTest`). A row whose divisions are outside 2..1024 is refused by `Range` and skipped with one `[game]` line.
+
+## Cooking and packages (M6)
+
+- **Cook v0** (design §11; `Assets/Cook/Cooker.h`; `assets cook`) cooks `frt.DataAsset`, `frt.DataTable` and `frt.Raw`
+  (the engine's fonts) into `Local/Cooked/<Target>/`:
+  - `Content/Chunks/<aa>/<AssetId64>.chunk`, one file per asset, the Header chunk at 0 and each bulk chunk at a 4 KiB
+    boundary, the DDC's stored bytes unchanged; every asset in chunk 0 (M6);
+  - `Content/AssetRegistry.bin`, the cooked registry, format 1;
+  - `Metadata/CookReport.json` (per asset its sizes and first instigator; raw references; totals; no time, no absolute
+    path) and `Metadata/CookedSources.txt` (the converted sources' mount paths, for the packager).
+
+  Everything is written into `<Target>.tmp` and moved into place only when the whole cook succeeds. A failed cook moves
+  nothing. If the move into place fails, the last good cook is put back; if even that fails, or the cook stopped between
+  the moves, the next cook moves `<Target>.old` back before doing anything else.
+- **What it cooks** (decision 32): every included asset of those kinds minus `Cook: Never`, `EditorOnly`, without
+  `--development-content` `DevelopmentOnly`, and target-excluded ones (the target's `Targets:` blocks and the meta
+  applied). A reference to anything but a cooked, target-excluded or raw-copied asset (textures, models, meshes,
+  materials and input still ship raw, `raw` in the report) is `COOK001` with its instigator chain, an id or path-hash
+  collision `COOK002`. A cooked asset's error-severity problem fails the cook, and so does a build that fails, even when
+  the build service keeps the asset's last good output for the editor (decision 54). The cook fails on every
+  error-severity `DATA010`, whichever record it is reported on (a result about several records is reported on one of
+  them; one about an id the registry does not hold, on none), with the severity `validate` gives it: a folder's
+  `Validation:` list applies (the project's root's for an id the registry does not hold). Unlike `validate --ci`, a
+  warning does not fail the cook.
+- **`AssetRegistry.bin`, format 1** (design §5.10): a header with its XXH3 and a 15-entry section table, each section
+  16-byte aligned with its own XXH3: `IDS`, `RECORDS`, `REMOVES`, `HARDDEPS`, `CLOSURE`, `ALIASES`, `PATHS`, `PRIMARY`,
+  `BUNDLES`, `TYPES`, `TYPETABLES`, `ROWTABLES`, `NAMES`, `STRINGS`, `CHUNKS`. `CookId` is the BLAKE3-160 of `CHUNKS`.
+  `REMOVES`, `CLOSURE`, `BUNDLES`, `TYPETABLES` and `ROWTABLES` are empty until M10/M12. `HARDDEPS` lists cooked targets
+  only. `PATHS`: a path resolves in a package as in dev - each record's own path unless another file's path differs from
+  it only in case, each `FormerPath` only where dev resolves it to that record, and `path#key` through the table's path
+  and its row key. `ALIASES`: live aliases, the id ledger's entries when `Safety.IdLedger` is on, then each table's
+  row-key aliases (a pinned or renamed row's derived id → its id). Debug names are always written. The mount checks
+  every hash, the target, the `CookId` and every `TYPES` entry by name (`TypeVersion`, the cook `SchemaHash` and
+  `DefaultsHash`; `LayoutHash` only for rows that load in place, none in M6), and refuses with `LOAD005`. Until M10's
+  `ROWTABLES` a cooked `ResolveRow` or `path#key` answers the derived id of a key the table lacks, where dev answers
+  nothing; for a renamed row's old key that is the row itself (its `$id` pin).
+- **`FRT.bat package`** (design §11.7) builds the game module and AssetTool in Development, cooks the project with
+  `AssetTool -Project=<p> -Run=Cook -Target=<T> --loose` (`Win64-D3D12`; `Win64-Headless` for Release-Headless; any exit
+  code but 0 ends the package before anything is written, and a failed Development build says to close the editor,
+  Launcher or AssetTool running the Development build), builds Release, and only then copies. Every copy is planned
+  first: a missing source or two files for one path fail while the old package is still whole. The package holds the
+  exe, `dxcompiler.dll`/`dxil.dll` (until M12) and `D3D12/` (a Release-Headless package has no renderer and ships none
+  of the three), DirectStorage's `dstorage.dll`, `dstoragecore.dll` and `DirectStorage-NOTICES.txt` beside the exe
+  (whenever the checkout vendors `ThirdParty/DirectStorage/`), the cook's `Content/Chunks/` and `Content/AssetRegistry.bin`,
+  the raw `Content/` and the engine's shaders without metas and without every source in the cook's
+  `Metadata/CookedSources.txt` (Lua copies the list C++ wrote), `Config/`, `Engine/Config/Engine.ini`,
+  `Engine/Content/Fonts/` without the fonts, which ship cooked (`OFL.txt`, `Roboto-LICENSE.txt` and `README.md`: the
+  fonts' licenses), and the `.frtpackage` marker. Nothing of `Local/` is copied, and an `--output` inside
+  `Local/Cooked` is refused. A packaged run mounts the cook (`[assets] stage: ... source=loose`) and reads the data
+  assets, tables and fonts from its chunks.
+
+## The inspector (M6)
+
+View > Inspector (`Editor/Source/InspectorPanel.h`; closed by default, docked beside the Renderer panel), a Data Browser
+row (a data asset or a `.frt` table row) or the Asset problems panel's Go to opens it. It draws the value through
+`ui::DrawReflectedObject` (`UI/ReflectedObjectWidgets.h`) over a document accessor (`Assets/Editing/DataDocument.h`).
+
+- **Edits are commands** (`SAssetCommand { SAssetId Target; reflect::SReflectedEdit Edit; }`, `Assets/Meta/AssetCommands.h`:
+  Set, Reset, AddKey, RemoveKey, MoveItem) applied at the next frame's start, with Undo and Redo per document (Ctrl+Z,
+  Ctrl+Y). Save (Ctrl+S) writes the canonical bytes through the asset writer (check-out, atomic write, the operation
+  journal) and never the meta; Revert reads the file again (also for a read-only document, so a refused check-out can be
+  retried). A dot and a bold label mark a value the document holds; Reset deletes it so it inherits again; inherited
+  values are greyed. An edit inside a whole value (a nested struct that is not `Instanceable`, a list, a keyed entry)
+  writes that whole value, reduced to what differs from its C++ default.
+- **Check-out.** The first edit checks the file out (on a worker); a refused check-out makes the document read-only and
+  names who holds it. A save waits a frame while the meta lifecycle's writer is busy.
+- **Read-only**: `-Assets:ReadOnly=1` and scripted runs except a smoke scratch copy, guests, `/Engine` in a project
+  editor, a document a newer build wrote (`TYPE005`), a failed upgrade. CSV rows are read-only until M11.
+- **On disk.** A clean open document whose file changes on disk is read again; a dirty one says so.
+- **Unsaved edits run** (decision 25): every applied edit publishes the document's tree as a transient build, which the
+  running editor loads in place of the file's; it never reaches the DDC or `BuildState`, survives a game-module reload
+  (re-run for every dirty document), is undone with Undo (a clean document that was built before rebuilds when its
+  revision moves) and goes once the file's own build replaces it. The registry's `unsaved` overlay is M11's.
+
+## The Loaded assets window
+
+The Loaded assets window (`Core/Source/UI/LoadedAssetsPanel.{h,cpp}`; the debug tools' Stats panel opens it with its
+"Loaded assets" button, in the editor and the Launcher) shows the streamable manager: slots per state, open requests,
+reads and bytes in flight, decodes, `CpuData` resident and budget, the soft cache, evictions, admission waits, serial
+`LoadNow` calls and sync loads in gameplay with each one's first location; the load sets that hold slots with their
+resident bytes; every live slot (debug name, type, state, public and private refs and pins, bytes, `ContentVersion`,
+first requester), filtered by name or Failed only and sorted by slot, name, state or bytes, of which only the visible
+rows are formatted; and for the selected slot its `ExplainResidency`, Retry on a slot whose build failed (the build
+service's Retry, then the asset loaded again inside a loading phase; a Retry whose wait times out stops a load nothing
+else holds) and, where editor data is compiled, its payload read-only (a data asset's fields, a table's selected row, a
+raw file's size; a placeholder is named as one). "Dump loaded" writes `DumpLoaded` to the log. The window holds no
+request or ref of the manager between frames, only its link. The Stats panel itself shows one line: "Streaming: N
+slot(s), N ready, N failed; CpuData x of y MiB".
+
+`StreamableBenchmarkTest` (`Core-Test/Assets/Runtime/DataAssetFixture.h`'s set, built cold once per Core-Test process)
+measures the warm-DDC load of 1k small data assets (normal suite, Development; its figures guarded) and of 10k (nightly,
+§8.6's 300 ms), and the idle `Pump` at 10k Ready slots; `DISABLED_LaysTheTenThousandSetOutAsAProjectForTheEditorStartFigure`
+writes the 10k set into `$FRT_N6_PROJECT_DIR` (a `FRT.bat new` copy), whose game module it makes register the fixture's
+type (generate and build the project afterwards).
+
+## Module reload with data
+
+Every game-module reload and every exit runs the module barrier (design §6.7) with live payloads:
+
+- **The barrier's steps, as the streamable manager takes them** (`Assets/Runtime/Unbound.cpp`, a module-release
+  listener): Gate (new requests queue; nothing is issued, decoded or finalized); the worker pool's drain and Discard
+  (the dispatcher's `DrainForBarrier`; reads, decodes, waits for dependencies and finalizes in flight start again under a
+  new `LoadEpoch`; reload shadows are dropped; a discarded worker-built output is destroyed through its type while the
+  image is mapped); Callbacks (those whose code is in the image are destroyed, `ModuleAssets` is cleared, and in Debug a
+  Global-set request made from the image asserts); ReleaseImage (payloads of the image's types are unloaded with the old
+  code, and each such slot, its placeholders and never-loaded cooked slots included, points at the Unbound sentinel:
+  `[assets] module barrier: <n> slot(s) unbound, <m> load(s) to issue again`); then the type registry and the core
+  listener release (the image row types' empty tables go). An empty-image barrier (a first module load) is like any
+  other. The resume, at the next module load (`CEngineAccess::OnModuleLoaded`, before the dirty-documents hook) or the
+  next `Pump` or wait round after a barrier no load follows, frees unheld Unbound slots, reloads held ones whose type is
+  back (Reloaded if they had published), and logs `LOAD001` once for a type gone after a module load; a held transient
+  whose type is back stays Unbound silently and goes when released.
+- **What reloads**: a type whose schema record is unchanged re-finalizes from the DDC with no build; a changed default
+  rebuilds that type's assets; a renamed type keeps its slots through `FormerTypeNames`; dirty documents re-run their
+  transient builds. The hosts log `[module] reload: resident <a> -> <b>, builds <n>, reads <m>`; verify requires
+  `a == b` and no build for Blank's reload by automation.
+- **Asset reload** (decision 37): a committed registry change to a resident slot's source or key loads it again through
+  a hidden shadow slot at High, pinning its new closure, and swaps it in at `Pump` step 7 (`Reloaded`, `ContentVersion`
+  + 1); a failed reload keeps the old payload with one `LOAD001`. An asset whose type changed cannot swap: `LOAD001`,
+  the old payload kept until released.
+- **The exit order** (decision 6): `CAssetStage::UnloadGameModuleForExit` first - the build service quiesces, then the
+  registry (the exit snapshot written while the game's types are bound), the leak report names what a game-module
+  static still holds, and the module unloads through the barrier, so soft-cached game payloads never outlive their
+  code - then the UI, input, the renderer (`AttachAssets(nullptr)` after its idle wait) and the window, and last
+  `CAssetStage::ShutDown` (once, idempotent; it quiesces the build service and the registry if no exit barrier did):
+  the leak report, the drains, every remaining slot unloaded (dependents first; in Release the only release of game
+  payloads, as monolithic Release runs no barrier), then the managers, the build service, the dispatcher, the chunk
+  source and the backend, the registry and the owner locks. The next start analyzes nothing.
 
 ## First start after M5
 
@@ -614,6 +1078,20 @@ with a settings type) entered the rules semantics hash. From the second start on
 0 in 4 ms); the 20k-file fixture analyzed 16,000 and hashed 2,000 in 462 ms (the second start: 0 and 0 in 88 ms).
 Snapshots written by unmerged M5 builds are handled the same way: their `ASSETS` and `ALIASES` layouts are older, so
 their records are analyzed once again.
+
+## First start after M6
+
+A snapshot's `TYPETABLES` moved to layout 5 (one CodeStamp per build configuration, decision 9) and the journal to
+format 7, and an older layout is refused whole, so the first start of an M6 build over a snapshot of an earlier build
+analyzes once every record whose type table it dropped - the records with tags - and re-evaluates the rest of the
+mount's rules in memory; `BuildState.log`'s new format (`FRTBSLG2`) costs nothing, since no host used the old one. From
+the second start on nothing is analyzed or hashed (decision 43). Measured over a project snapshot written by the BASE
+build (f326e97's Development AssetTool, M5 with the quiet-windows merge) on a fresh copy of Demo's 265 tracked files,
+with the M6 Development AssetTool's `scan` (asset-manager-m6 at a933447; its `--json` summary; five rounds, unpinned, other worktrees
+possibly building, so the times are indications only): the first start analyzed 90 of Demo's 129 records and hashed
+11, re-evaluated 35, in 11-12 ms (`loadMs` 3-4); the second start analyzed and hashed nothing, in 4-5 ms; BASE's own
+cold scan of the same copy analyzed 129 and hashed 46 in 172-190 ms. The 20k-file fixture and figures taken alone on
+a quiet machine are the orchestrator's (the merge report).
 
 ## Version control (M4, `Assets/Vcs/`)
 
@@ -927,7 +1405,10 @@ and pair with its record (`[smoke] ok the lifecycle created ... through the <Pro
 project outside the engine checkout and with the shaders read from a copy, `-Render:ShaderRoot=<dir>` (dev builds).
 `FRT.bat verify` runs it on a scratch copy of `Templates/Demo` made with `FRT.bat new` in `%TEMP%` (a git repository:
 Git, and `git status` must list the PNG and its meta untracked, since FRT never stages), then once more on the same
-copy with its `.git` deleted and nothing rebuilt (None).
+copy with its `.git` deleted and nothing rebuilt (None). Since M6 it also runs it on scratch copies of `Templates/Blank`,
+through Git and then through None, each on a fresh copy: there the smoke test also edits Blank's scene in the inspector
+(the unsaved edit in its payload, across a module reload, Undo, then Redo and Save, canonical bytes through the copy's
+provider), plays, stops and plays again, and exits with its payloads released (verification V19, V20, V22).
 
 ## Tool host, worker pool, derived-data cache, shader cache (M1)
 
@@ -949,7 +1430,7 @@ run from the engine checkout's own `FRT.bat`: a project's `FRT.bat` always names
 | `lock` | holds the mount's writer lock until Enter (for tests and scripts) |
 | `ddc stats`, `ddc gc [--max-gb=<n>]`, `ddc verify [--ddc=<dir>]` | the derived-data cache: counts, LRU trim (a dry run with `--ci`), re-check and delete corrupt files |
 | `scan [--engine]` | scans the mounts into the registry and, under the writer lock, writes the snapshot (`--engine`: `Engine.snapshot`); with `--ci` writes nothing. It never writes a meta: its lifecycle only reports, so a metaless file is a `META001` error and stays `PendingMeta` (the meta verbs below write them). Exit 1 on an error-severity problem |
-| `status` | problems by code, severity and source; each mount's VCS provider (detected, so git runs once per mount) and its files waiting for a meta (`PendingMeta`); unclaimed files by folder and extension; the scan state; the DDC's size. Exit 1 on an error-severity problem |
+| `status` | problems by code, severity and source; each mount's VCS provider (detected, so git runs once per mount) and its files waiting for a meta (`PendingMeta`); unclaimed files by folder and extension; the scan state; the DDC's size; since M6 a "builds" section, the build steps `BuildState` holds as failed or crashed (decision 54), each an error with its diagnostics. Exit 1 on an error-severity problem |
 | `query "<text>" [--columns=a,b] [--limit=<n>] [--rows]` | the records a query matches (default columns `$Name,$Type,$Path,$Size,$Problems`; several arguments are one text; a term with one dash is text, so `query -label:Debug` and `query "-label:Debug type:Model"` work, and after `--` every argument is; `--rows` matches the rows of data tables instead, as the text's `rows` does (`query "table:Ammo Damage>10" --rows`), with default columns `$Name` (the row's key), `$Path` (`<table>#<key>`) and every tag key of the rows' types that is not Hidden, in column order, enums by name and numbers with their units, as the Data Browser shows them) |
 | `refs <asset>` | the edges an asset declares, with flags and field paths (`<asset>`: a mount path, `#label` for a sub-asset, or a unique name, resolved as `dep:` resolves it) |
 | `referencers <asset> [--transitive]` | the edges that reach an asset; with `--transitive` every record that reaches it (`ref:~X`) |
@@ -980,7 +1461,12 @@ not parse or compile, and an `<asset>` that names no record or several, exit wit
 | Verb | Lines and fields |
 |---|---|
 | `scan` | one: `verb`, `mounts`, `owner` (`Project`/`Engine`), `writer`, `files`, `records`, `subEntries`, `folders`, `analyzed`, `hashed`, `reEvaluated`, `scanned`, `committed`, `loadMs`, `totalMs`, `errors`, `warnings`, `infos` (`errors` counts `MIG001`), `snapshot` (the file written, else ""), `migration` (while the `MIG001` gate is on and the root is behind the engine: its message, else "") |
-| `status` | `{"kind":"scan"}` (`mounts`, `state`, `files`, `records`, `subEntries`, `folders`, `totalMs`, `analyzed`, `hashed`), one `{"kind":"mount"}` per mount (`mount`, `provider`: `Git` or `None`, `pendingMetas`), one `{"kind":"problems"}` per (`code`, `severity`, `source`) with `count` (a root behind the engine while the `MIG001` gate is on: `MIG001`, `error`, `Lifecycle`, 1), one `{"kind":"unclaimed"}` per (`folder`, `extension`) with `count`, `{"kind":"ddc"}` (`ddc`, `exists`, `error`, `contentBytes`, `totalBytes`, `files`), `{"kind":"summary"}` (`errors`, `warnings`, `infos`) |
+| `status` | `{"kind":"scan"}` (`mounts`, `state`, `files`, `records`, `subEntries`, `folders`, `totalMs`, `analyzed`, `hashed`), one `{"kind":"mount"}` per mount (`mount`, `provider`: `Git` or `None`, `pendingMetas`), one `{"kind":"problems"}` per (`code`, `severity`, `source`) with `count` (a root behind the engine while the `MIG001` gate is on: `MIG001`, `error`, `Lifecycle`, 1), one `{"kind":"unclaimed"}` per (`folder`, `extension`) with `count`, `{"kind":"ddc"}` (`ddc`, `exists`, `error`, `contentBytes`, `totalBytes`, `files`), one `{"kind":"build"}` per failed or crashed step (`status`: `Failed` or `Crashed`, `step`, `asset`, `builder`, `label`, `target`, `diagnostics`), `{"kind":"summary"}` (`errors`, `warnings`, `infos`) |
+| `build` | one `{"kind":"build"}` per asset whose step failed (`asset`, `result`: `failed`, or `failed-kept-last-good` when its last good output stays in service, `message`), then `{"kind":"summary"}` (`target`, `assets`, `built`, `hit`, `ddcHits`, `stateHits`, `failed`, `skipped`, `checked` and `differed` of `--determinism-check`, `verifyMismatches` of `-Ddc:Verify`, `writer`) |
+| `cook` | one `{"kind":"problem"}` per failure (as `validate`'s; a failed build has `"code":""`), then per target `{"kind":"cook"}` (`target`, `succeeded`, `output`, `assets`, `problems`, `chunkFileBytes`, `registryBytes`, `cookId`, `built`, `hit`, `ddcHits`, `stateHits`, `retried`, `raw`, `excluded`, `milliseconds`); `--verify`: one `{"kind":"difference"}` per difference (`target`, `message`) and per target `{"kind":"verify"}` (`target`, `files`, `differences`, `cookId`, `milliseconds`) |
+| `why` | one `{"kind":"step"}` per `BuildState` step of the asset (`asset`, `builder`, `label`, `target`, `status`, `key`, `inputs`, `diagnostics`), one `{"kind":"cook"}` per target (`asset`, `target`, `state`, `chain`) |
+| `size` | per cook `{"kind":"cook"}` (`target`, `assets`, `rawBytes`, `storedBytes`, `fileBytes`, `cookId`), one `{"kind":"type"}` per asset type and one `{"kind":"chunk"}` per chunk (`target`, `assetType` or `chunk`, `assets`, `rawBytes`, `storedBytes`), one `{"kind":"asset"}` per largest asset (`target`, `path`, `assetType`, `storedBytes`, `rawBytes`) |
+| `dump asset`, `dump chunk`, `dump cooked-registry` | `asset`: one `{"kind":"chunk"}` per chunk (`index`, `codec`, `offset`, `storedBytes`, `rawBytes`, `rawHash`, `decoded`, `hashMatches`) and, for a reflected payload, `{"kind":"payload"}` (`type`, `document`); `cooked-registry`: `{"kind":"cooked-registry"}` (`target`, `cookId`, `records`, `types`, `chunks`, `bytes`, `mountsHere`, `refusal`) and one `{"kind":"record"}` per record (`id`, `guid`, `assetType`, `type`, `name`, `chunks`) |
 | `query` | one per record: a field per column (`$Size` -> `size`, `$ImportStatus` -> `importStatus`, a tag key as named; counts as numbers, `$Labels` and multi-value tags as arrays), then `{"matched","shown"}` |
 | `refs`, `referencers` | one per edge: `from`, `target` (as written), `resolved` (the record reached, else ""), `flags` (array), `field`, `state` (`Resolved`, `Unresolved`, `Ambiguous`, `Companion`); `referencers --transitive`: one per record, `path`, `type` |
 | `explain` | one: `path`, `excluded`, `excludedBy`, `importer`, `class`, `quiet`, `cook`, `chunk`, each source as `{"file","line","rule"}` (`importerSource`, `cookSource`, `chunkSource`), `labels` (with `source` and `authored`) and `settings` (with `source`), `settingsTable`, `typeIncluded`, `chain`, `notes`, `record`, `recordType`, `meta` (`state`; with a meta also `file`, `path`, `guid`, `parses`), `aliases`, `formerPaths` |
@@ -1011,7 +1497,9 @@ writes them again from `dump registry --text --ci` and shows the diff.
 `CWorkerPool` runs on engine-owned threads (`cores - 2`, at least 1, named through `platform::ConfigureThread`), with
 three priorities, 64-bit cancel groups and an MPSC completion queue. Completions run on the owner thread, in batch or
 strict submission order, when it pumps (`PumpCompletions`, `PumpUntil`); a wait is always a pump loop, never a bare
-block. `BumpEpoch` discards completions of older work; `CancelAllAndDrain` is the barrier a game-module reload will use.
+block. `BumpEpoch` discards completions of older work; `CancelAllAndDrain` is the barrier a game-module reload uses.
+`NotifyExternal()` (M6) wakes a waiting owner from any thread: the I/O dispatcher's sink calls it, so the streamable
+manager's one wait (`PumpUntil`) also wakes for a finished read.
 `CEngine` owns one pool (`GetWorkerPool()`, pumped in `BeginFrame`); texture decoding runs on it. Workers never touch
 TLSF, `TArray` or `TRefShared`: in Debug, `CMemoryPool` asserts when another thread uses it.
 
@@ -1031,8 +1519,12 @@ worktree on the machine shares it, without locks.
   manifest ends in a checksum, every value's raw hash is checked on read: anything that fails is a miss and is deleted.
 - **Never in a key:** paths, the asset's own GUID, timestamps, machine names.
 - **Per-project state**: `Local/Assets/BuildState.log` (append-only, checksummed step records: KeyBlob, inputs, Key,
-  status) and `Local/Assets/BuildJournal.log` (a step that began and never ended is reported as crashed). Only the
-  writer-lock holder writes them.
+  status; since M6 format 2 with each step's value locations and source stamp) and `Local/Assets/BuildJournal.log` (a
+  step that began and never ended is reported as crashed). Only the writer-lock holder writes them ("Builders and
+  BuildState (M6)").
+- **For the runtime** (M6, decision 36): `LocateValue` gives a value's on-disk location (`SDdcValueLocation`: the record
+  or `.val` file, offset, sizes, codec, raw hash), which the build service publishes for the streamable manager to read
+  through `CDdcChunkSource`; `DeleteRecord` deletes a record and its value files (a read that misses rebuilds once).
 
 ### Shader cache (`Graphics/Render/RHI/ShaderCache.h`)
 
@@ -1060,7 +1552,9 @@ file access, config or paths outside the recorded inputs, no TLSF types, no hash
 
 `CBuildScheduler` is the skeleton later milestones build on: requests with a priority (`Escalated`, `Visible`,
 `Background`, `Cook`) and a sequence, steps on the worker pool, a step that needs other steps first is restarted at most
-3 times (then a cycle error), cancellation, and the pool's commit-order modes.
+3 times (then a cycle error), cancellation, and the pool's commit-order modes. Since M6 the build service runs on it
+("Builders and BuildState (M6)"); the streamable manager's load priorities map onto it, onto the I/O priorities and onto
+the worker pool's through one table (`Assets/Runtime/Priorities.h`).
 
 ## Identity and hashing (`Assets/AssetId.h`, `Hash/StableHash.h`, `Assets/KeyWriter.h`)
 
@@ -1082,7 +1576,9 @@ values. `hash::HashBytes` (wyhash) stays in-memory only: it is never written to 
 
 ## Platform layer (`Platform/*.h`, Windows in `Platform/Windows/`)
 
-Asset code never calls the OS directly; `python -I Tools/Lint/CheckPlatform.py` enforces it. v1 implements Windows only.
+Asset code never calls the OS directly; `python -I Tools/Lint/CheckPlatform.py` enforces it (no `<windows.h>`, Win32 call,
+D3D12 or DirectStorage header in asset code; DirectStorage names only in `Platform/Windows/DirectStorageIoBackend.cpp`;
+`Tools/Lint/CheckPlatformTest.py` is its self-test). v1 implements Windows only.
 
 | Function | Use |
 |---|---|
@@ -1091,7 +1587,8 @@ Asset code never calls the OS directly; `python -I Tools/Lint/CheckPlatform.py` 
 | `WriteFileAtomic`, `ReplaceFileAtomic` | temp file in the same directory, flushed, then replaced: a crash never leaves a torn file |
 | `WriteFileBytes` | the one in-place writer (`WriteFileText` forwards to it) |
 | `ReadFileChunksStable` | streams a file and reports `Changed` if it changed while being read, so a hash is never recorded for bytes that are gone |
-| `CBlockingFileReader` | synchronous ranged reads, files over 2 GB included |
+| `CBlockingFileReader` | synchronous ranged reads, files over 2 GB included; the per-file reader of `BuildState`, `ReadFileChunksStable` and `ReadFileBytes` |
+| `IIoBackend` (`Platform/IoBackend.h`, M6) | the asset runtime's reads: per-asset groups of ranged reads into CPU memory, per-request cancel tags, a completion sink; `CreateHostIoBackend` gives a game or editor host's (DirectStorage), `CreateBlockingIoBackend` the tools' and tests' (`CBlockingIoBackend`, `Platform/BlockingIoBackend.h`); see "I/O (M6)" |
 | `MoveToTrash` | the Recycle Bin, so editor deletes can be undone |
 | `MoveFileNoReplace` (`Platform/FileMove.h`) | a durable rename that fails if its target exists, unless that is the same file in another case; `ReplaceFileAtomic` and `std::filesystem::rename` both overwrite |
 | `RunToolProcess`, `FindOnPath` (`Platform/Process.h`) | a console tool run to its end with both streams captured and a timeout: no shell, no window, killed with its host (a job object); the executable found on `PATH` alone, never in the working directory |
@@ -1136,19 +1633,34 @@ folders only. Invalid patterns are reported, never guessed at.
   are but for LF (`.meta` is no templated extension: its GUID is never rewritten, so projects from one template share
   asset GUIDs, design §13.3). `Schemas/` comes along. `--no-generate` makes the project and its repository and no
   solution (`AssetsCommandTest` pins the pairs with it). `Cook.ContentId` is not written: that is M12's.
-- `FRT.bat package` ships no meta: every tree it copies (`Content`, `Config`, the engine's shaders and fonts) skips a
-  file whose name ends in `.meta`, in any case, and nothing of `Local/` is copied. The runtime loads by path and never
-  reads a meta; ids reach packages through the cook (M12). Verify's package step fails on a `.meta` or a `Local`
-  directory in a package.
+- `FRT.bat package` ships no meta: every tree it copies (`Content`, `Config`, the engine's shaders and the fonts'
+  directory) skips a file whose name ends in `.meta`, in any case, and nothing of `Local/` is copied. No runtime reads a
+  meta: since M6 the cook gives every asset it converts its id in `Content/AssetRegistry.bin`, and the kinds it does not
+  convert yet still load by path ("Cooking and packages (M6)"). Verify's package step fails on a `.meta` or a `Local`
+  directory in a package, on a package without the fonts' licenses (`OFL.txt`, `Roboto-LICENSE.txt`), on a renderer's
+  runtime in a Release-Headless package or its lack in a Release one, and on a package without DirectStorage's runtime
+  while the checkout vendors it.
 - `FRT.bat verify` is the merge gate: builds (the frozen templates of the previous game module ABI among them),
   Core-Test, lints, the registry verbs with `--json`, the registry's golden dumps, a check that this file names every
   `FRT.bat assets` verb and every diagnostic code, the committed schema and Core lock (`schemas --check --engine`,
   `schema-lock --engine`), `validate --ci` of the engine and both templates with their game modules (full mode), the editor's smoke tests (in place, read-only, with the registry, Assets panel
   and Asset problems panel checks and the Data Browser's, and with file edits, a table of an unregistered row type and a
-  meta created on a scratch copy, through Git and then None), automation
+  meta created on a scratch copy, through Git and then None; since M6 the same on scratch copies of Blank, whose data
+  the inspector edits), automation
   captures against baselines (raster byte for byte, path tracing within a tolerance), the Release package's captures,
-  and a clean `git status` at the end; the summary lists each host's initial scan and BuildWorld wait. `--quick` runs
-  the pre-commit subset; `--record-baselines` records new baselines in `Local/Verify/Baselines`, which belong to the
+  and a clean `git status` at the end; the summary lists each host's initial scan and BuildWorld wait. From M6 verify
+  also takes Demo's captures and Blank's raster capture from an empty DDC and again from that DDC warm (identical;
+  Demo's equal to its baselines); reloads Blank's game module in the launcher by automation (`[Automation]
+  ReloadGameModuleAtFrame`: as many assets resident after as before, no build); loads Blank's data in the
+  Development-Headless launcher (DirectStorage, no GPU device); checks every host's `[assets] stage:` line
+  (`backend=DirectStorage`; `source=ddc` in place, `loose` in a package) and `[assets] gpu device: attached` where a
+  renderer runs, and in every editor smoke the fonts and the template's data loaded, none failed, the resident counts
+  kept across each module reload and none leaked at exit (over Blank also its data's checks); runs each package with
+  automation (`source=loose`, no `LOAD` line, raw 4, Blank's data 2 released at exit, none leaked); checks each package
+  holds `OFL.txt` and `Roboto-LICENSE.txt`, and reports each template's cook time. The gate's own tests
+  (`REGISTRY_GATE_TESTS`) include M6's state-machine, GEA, publish-sequence, asset-stage and cook-reproducibility tests
+  and its normal-suite runtime benchmarks. `--quick` runs
+  the pre-commit subset (it builds the templates' game modules too, for the golden dumps); `--record-baselines` records new baselines in `Local/Verify/Baselines`, which belong to the
   machine that took them; `--update-goldens` rewrites the golden dumps and runs nothing else; `--nightly` adds the
   registry's benchmark suites (100k, 100k + 500k, 1M, the D7 YAML gate) in Release, **compared with a reference build
   of main** (`Tools/Verify/RelativePerf.py`: the merge-base, or main's first parent on main; `--perf-ref` overrides),
@@ -1164,4 +1676,9 @@ folders only. Invalid patterns are reported, never guessed at.
   PC: every run prints them met / MISSED, the relative step's table reports them for both sides, and they fail nothing;
   `FRT_PERF_STRICT=1` holds them in a manual run of one Release test alone, pinned. Core-Test's own guards, about twice
   what a test takes alone, judge every Development Core-Test step (Debug prints only). `--nightly` also builds the
-  frozen templates' Release executables.
+  frozen templates' Release executables, and since M6 adds `assets build --determinism-check` and `assets cook --verify
+  --target=Win64` over both templates, Demo's raster captures with `-Ddc:Verify=100` (no `BUILD002`), a
+  Release-Headless package of Blank (no Agility SDK, no DXC) that runs, and the 10k design targets in Development's
+  Core-Test (the warm-DDC load of 10k small data assets through the blocking backend and through DirectStorage, and the
+  10k cooked-registry mount): printed against §8.6's and §5.10's figures, failing only when a test fails, since the
+  figures that count are taken alone on CCD0. Its benchmark filter adds `StreamableBenchmarkTest.*` and the 10k mount.
