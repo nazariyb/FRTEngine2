@@ -19,7 +19,7 @@
 //   at DLL_PROCESS_DETACH without touching freed memory; a pointer released after ShutDown is a no-op; a cooked stage
 //   shuts down with Cached data and unloads every slot (the Release path); a ShutDown with no exit before it destroys a
 //   worker-built table nobody finalized through its type although its drain moved the pool's epoch, and ends while the
-//   initial scan is in flight;
+//   initial scan is in flight; a barrier under a cooked stage points the never-loaded slots of the image at the sentinel;
 // - V19 and decisions 24-26: reloads of Core-TestGame with the stage running - a table decode blocked inside the module
 //   finishes before the old image unmaps, its output is freed before the resume and the re-issued decode runs the new
 //   image's code (a child process: a deadlock fails instead of hanging); reads a backend holds report before the barrier
@@ -1083,6 +1083,47 @@ TEST_F(AssetStageTest, ACookedStageShutsDownWithCachedDataAndUnloadsEverySlot)
 	EXPECT_EQ(counters()->Destroyed.load(), destroyed + 1) << "Hero's payload, by its type's code";
 	EXPECT_EQ(CountLines(capture, "exit: released 3 game payloads, 0 leaked"), 1u) << DescribeLines(capture).CStr();
 	World->Stage.reset();
+}
+
+// A cooked stage in a process whose module reloads (a Development test; Release runs no barrier): the slots MountCooked
+// made for game types that never loaded show their types' Loading placeholders, which the barrier destroys - a default
+// instance, an empty table of the module's rows - so its ReleaseImage points them at the Unbound sentinel too, and an
+// engine type's slot keeps its placeholder. After the reload such a slot loads like any other.
+TEST_F(AssetStageTest, ACookedStageBarrierUnbindsTheNeverLoadedSlotsOfTheImageAndTheyLoadAfterTheReload)
+{
+	Start();
+	const SCookResult cook = World->Cook();
+	ASSERT_TRUE(cook.bSucceeded) << DescribeProblems(cook.Problems).CStr();
+	World->Exit(false);
+	SStageWorld::SOptions cooked;
+	cooked.Mode = EAssetStageMode::Cooked;
+	Start(cooked);
+	const CSlotTable& table = SStageWorld::Table();
+	const auto slotOf = [&] (const SAssetRefConst& Ref)
+	{
+		const std::optional<uint32> record = World->Stage->GetCookedRegistry()->FindRecord(GetIdOf(Ref));
+		return record.has_value() ? table.GetHandle(*record) : HAsset {};
+	};
+	const HAsset pistol = slotOf(PistolRef);
+	const HAsset ammo = slotOf(AmmoRef);
+	const HAsset blob = slotOf(BlobRef);
+	for (const HAsset slot : { pistol, ammo, blob })
+	{
+		ASSERT_TRUE(table.IsLive(slot));
+		ASSERT_EQ(table.GetState(slot), EAssetState::Registered);
+		ASSERT_NE(table.GetPayload(slot), nullptr);
+		ASSERT_NE(table.GetPayload(slot), CSlotTable::GetUnboundSentinel());
+	}
+	const void* const blobPlaceholder = table.GetPayload(blob);
+	ASSERT_TRUE(World->Reload("base").IsEmpty());
+	EXPECT_EQ(table.GetPayload(pistol), CSlotTable::GetUnboundSentinel()) << "TestGame.Weapon's default instance went with the image";
+	EXPECT_EQ(table.GetPayload(ammo), CSlotTable::GetUnboundSentinel()) << "the empty TestGame.AmmoRow table went at the barrier";
+	EXPECT_EQ(table.GetPayload(blob), blobPlaceholder) << "frt.Raw's placeholder is the engine's";
+	EXPECT_EQ(table.GetState(pistol), EAssetState::Registered) << "nothing held it: only its payload changed";
+	const HAsset loaded = World->Assets().LoadNowSlot(PistolRef);
+	EXPECT_EQ(loaded, pistol);
+	ASSERT_TRUE(assets::detail::IsReady(loaded));
+	EXPECT_EQ(DamageOf(loaded), 10);
 }
 
 
