@@ -388,11 +388,6 @@ bool CStreamableManager::SImpl::AreTypesBound (HAsset Slot) const
 
 bool CStreamableManager::SImpl::CanRebind (HAsset Slot, const SSlotLoad& Load) const
 {
-	if (Load.Type == nullptr || bGated || !AreTypesBound(Slot))
-	{
-		return false;
-	}
-	const std::optional<SCatalogEntry> entry = Catalog.Find(Table.GetId64(Slot));
-	return entry.has_value() && entry->AssetType == Table.GetAssetType(Slot) && entry->Type == Table.GetType(Slot) && entry->RowType == Load.RowType;
+	return Load.Type != nullptr && !bGated && AreTypesBound(Slot) && MatchesCatalog(Slot, Load);
 }
 }

@@ -294,6 +294,45 @@ TEST(StreamableReload, ALoadingAssetThatChangesLoadsAgainAndAHeldFailedOneRetrie
 	EXPECT_EQ(failed.GetSlot(), slotB);
 }
 
+// A slot's type columns are fixed: an asset that becomes another type while its slot reads is never decoded by the type the
+// slot was made as - the restarted load fails before it reads, once, with LOAD001, and its request completes with failures
+// - and the slot stays marked changed, so once released it is freed (not kept Failed) and the next request makes it again
+// from the catalog and loads the new type.
+TEST(StreamableReload, AnAssetRetypedWhileItsSlotReadsFailsOnceAndTheNextRequestLoadsTheNewType)
+{
+	CStreamableTestWorld world(ManualDev());
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a blob" });
+	test::CLogCapture capture;
+	CStreamableHandle loading = RequestOne(world, a);
+	const HAsset slot = loading.GetSlot();
+	ASSERT_TRUE(WaitForReads(world, 1u));
+
+	world.SetChunks(a, { "now a model" });
+	world.Catalog.Add(a, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId, FString::Format("/Project/Test/{:016x}", a.Value));
+	world.Republish(a);
+	world.Catalog.MarkChanged(a);
+	world.Pump();   // step 2: the change restarts the load, which fails before it reads
+	ASSERT_TRUE(WaitFor(world, [&] { return loading.IsComplete(); }));
+	EXPECT_TRUE(loading.HasFailures());
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Failed);
+	EXPECT_EQ(world.Types.Blob.Decodes, 0u) << "the cancelled read was never decoded";
+	EXPECT_EQ(world.Types.Model.Decodes, 0u) << "never decoded into a blob slot";
+	EXPECT_EQ(CountLines(capture, "cannot hold"), 1u);
+
+	loading.Release();
+	world.Pump();
+	EXPECT_FALSE(world.Table.IsLive(slot)) << "marked changed: freed at zero refs";
+	CStreamableHandle again = RequestOne(world, a);
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(again.WaitUntilComplete(10.0));
+	EXPECT_FALSE(again.HasFailures());
+	EXPECT_EQ(world.Table.GetAssetType(again.GetSlot()), test::STestAssetTypes::ModelIndex) << "made again with its new type";
+	EXPECT_EQ(world.TextOf(again.GetSlot()), "now a model");
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+}
+
 // A reload pins the closure its asset now has (§9.1): an owner whose changed record names another hard dependency makes
 // and pins it before the swap; after the swap the owner's payload and private ref name the new dependency, the reload's
 // pins are gone, and the old dependency, held by nothing, drops to the soft cache.
@@ -591,6 +630,61 @@ TEST(StreamableCancel, CancellingTheInstigatingRequestWhileQueuedLeavesTheLoadTo
 	world.Pump();
 	EXPECT_EQ(secondRuns, 1u) << "the surviving callback runs once";
 	EXPECT_EQ(firstRuns, 0u) << "the cancelled one never runs";
+}
+
+// Decision 20 meets a catalog change: the reserved slots of two held requests whose assets change while they wait - one
+// becomes another type, one goes - start no read and no decode when the requests are admitted; each fails once (the
+// retyped one as a slot that cannot hold its asset, the removed one as unknown), so both requests complete with failures
+// instead of waiting for a load nothing would start; the retyped asset, once released, loads as its new type.
+TEST(StreamableAdmission, AReservedSlotWhoseAssetIsRetypedOrRemovedWhileHeldFailsAtAdmissionAndItsRequestCompletes)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 retyped = TestId(1u);
+	const SAssetId64 removed = TestId(2u);
+	const SAssetId64 filler = TestId(3u);
+	world.AddAsset(retyped, test::STestAssetTypes::BlobIndex, { "a blob" });
+	world.AddAsset(removed, test::STestAssetTypes::BlobIndex, { "removed" });
+	world.AddAsset(filler, test::STestAssetTypes::BlobIndex, { Repeat(12u, 'f') });
+	CStreamableHandle fill = RequestOne(world, filler, ELoadPriority::High);
+	ASSERT_TRUE(fill.WaitUntilComplete(10.0));
+	CCpuDataPool& pool = GetCpuDataPool(world.Get());
+	pool.SetBudgetBytes(pool.GetResidentBytes() - 1u);
+	CStreamableHandle heldRetyped = RequestOne(world, retyped);
+	CStreamableHandle heldRemoved = RequestOne(world, removed);
+	const HAsset retypedSlot = heldRetyped.GetSlot();
+	const HAsset removedSlot = heldRemoved.GetSlot();
+	ASSERT_EQ(world.StateOf(retypedSlot), EAssetState::Queued) << "reserved";
+	ASSERT_EQ(world.StateOf(removedSlot), EAssetState::Queued) << "reserved";
+	ASSERT_EQ(world.Get().GetStats().AdmissionWaiting, 2u);
+	test::CLogCapture capture;
+
+	world.SetChunks(retyped, { "now a model" });
+	world.Catalog.Add(retyped, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId, FString::Format("/Project/Test/{:016x}", retyped.Value));
+	world.Republish(retyped);
+	world.Catalog.Remove(removed);
+	world.Catalog.MarkChanged(retyped);
+	world.Catalog.MarkChanged(removed);
+	const uint64 issued = world.Fake.GetIssuedGroupCount();
+	pool.SetBudgetBytes(1024u * 1024u);
+	world.Pump();   // step 8: under budget, both admitted
+	ASSERT_TRUE(WaitFor(world, [&] { return heldRetyped.IsComplete() && heldRemoved.IsComplete(); }));
+	EXPECT_TRUE(heldRetyped.HasFailures());
+	EXPECT_TRUE(heldRemoved.HasFailures());
+	EXPECT_EQ(heldRetyped.GetSlot(), retypedSlot);
+	EXPECT_EQ(heldRemoved.GetSlot(), removedSlot);
+	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), issued) << "nothing read";
+	EXPECT_EQ(world.Types.Blob.Decodes, 1u) << "only the filler";
+	EXPECT_EQ(world.Types.Model.Decodes, 0u);
+	EXPECT_EQ(CountLines(capture, "cannot hold"), 1u);
+	EXPECT_EQ(CountLines(capture, "names no asset the catalog holds"), 1u);
+
+	heldRetyped.Release();
+	world.Pump();
+	EXPECT_FALSE(world.Table.IsLive(retypedSlot));
+	CStreamableHandle again = RequestOne(world, retyped);
+	ASSERT_TRUE(again.WaitUntilComplete(10.0));
+	EXPECT_FALSE(again.HasFailures());
+	EXPECT_EQ(world.TextOf(again.GetSlot()), "now a model");
 }
 
 // Every wait escalates (decision 20): with the 1 MB budget filled by Cached data (the budget lowered after they were cached,

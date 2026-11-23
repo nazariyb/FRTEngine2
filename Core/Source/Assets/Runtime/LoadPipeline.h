@@ -150,6 +150,8 @@ enum class EFailCause : uint8
 	Unknown,     // the catalog did not hold the id (re-resolved at the next request)
 	Build,       // the provider failed it (Ensure asked again at the next request: Retry or a source change)
 	Load,        // a read, decode or finalize failed: retried only after its asset changed
+	Changed,     // its asset went or now has another type while it loaded (the slot's type columns are fixed): it stays marked
+	             // changed, so it is freed once nothing holds it and the next request makes it again from the catalog
 };
 
 // A request entry: an id, or a path-only FRT_ASSET constant until the catalog resolves it (decision 52).
@@ -427,6 +429,9 @@ struct CStreamableManager::SImpl
 	// A Cached slot a ref outside a request holds (TryGet, a copied TAssetPtr): revived through a closure walk of its own.
 	void ReviveHeldCached (HAsset Slot);
 	bool NeedsRetry (HAsset Slot, SSlotLoad& Load);
+	// The catalog still describes Slot's id as what the slot was made as - present, with the same asset type, type and row
+	// type - so a load may read it into the slot (its type columns are fixed).
+	[[nodiscard]] bool MatchesCatalog (HAsset Slot, const SSlotLoad& Load) const;
 	void RaiseSlotPriority (HAsset Slot, ELoadPriority Priority);
 
 	// Queued and Building loads one step on (Ensure, then one I/O group each, batched per priority): Only's slots, or every

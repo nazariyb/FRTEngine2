@@ -379,12 +379,26 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView 
 			slot = it->second;
 		}
 	}
+	// LOAD001 in dev (a provider), LOAD003 over a cooked catalog (decision 52, §13.4).
+	const auto why = [&]
+	{
+		return !Path.IsEmpty() ? FString::Format("the path {} names no asset the catalog holds", Path)
+			: FString::Format("the id {:016x} names no asset the catalog holds", Id.Value);
+	};
 	if (Table.IsLive(slot))
 	{
 		// The Failed slot an earlier request made: asking again stays silent until the asset changes.
 		Table.AddRef(slot, ESlotCount::InFlight);
 		Request.Pins.push_back(slot);
 		Request.bPinsHeld = true;
+		if (SSlotLoad* load = LoadOf(slot); load != nullptr && load->bReserved)
+		{
+			// A held request's reserved slot whose asset went while the request was held (decision 20): it never loaded,
+			// so it fails now as unknown - in issue order, like any failure - and the requests holding it complete.
+			StartLoad(slot, Request.Priority);
+			PendFailure(slot, *load, Provider != nullptr ? Load001 : Load003, why(), EFailCause::Unknown);
+			Started.push_back(slot);
+		}
 		return slot;
 	}
 	SSlotInit init;
@@ -413,10 +427,7 @@ HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView 
 	load.IssueFrame = Request.IssueFrame;
 	load.Priority = Request.Priority;
 	StartLoad(slot, Request.Priority);
-	// LOAD001 in dev (a provider), LOAD003 over a cooked catalog (decision 52, §13.4).
-	const FString what = !Path.IsEmpty() ? FString::Format("the path {} names no asset the catalog holds", Path)
-		: FString::Format("the id {:016x} names no asset the catalog holds", Id.Value);
-	PendFailure(slot, load, Provider != nullptr ? Load001 : Load003, what, EFailCause::Unknown);
+	PendFailure(slot, load, Provider != nullptr ? Load001 : Load003, why(), EFailCause::Unknown);
 	Started.push_back(slot);
 	return slot;
 }
@@ -660,14 +671,17 @@ bool CStreamableManager::SImpl::NeedsRetry (HAsset Slot, SSlotLoad& Load)
 	{
 		return false;
 	}
-	const SAssetId64 id = Table.GetId64(Slot);
 	if (Load.bChanged)
 	{
-		const std::optional<SCatalogEntry> entry = Catalog.Find(id);
-		return entry.has_value() && entry->AssetType == Table.GetAssetType(Slot) && entry->Type == Table.GetType(Slot)
-			&& entry->RowType == Load.RowType;
+		return MatchesCatalog(Slot, Load);
 	}
-	return Load.Failed == EFailCause::Build && Provider != nullptr && Provider->Ensure(id, Load.Priority) != EEnsureResult::Failed;
+	return Load.Failed == EFailCause::Build && Provider != nullptr && Provider->Ensure(Table.GetId64(Slot), Load.Priority) != EEnsureResult::Failed;
+}
+
+bool CStreamableManager::SImpl::MatchesCatalog (HAsset Slot, const SSlotLoad& Load) const
+{
+	const std::optional<SCatalogEntry> entry = Catalog.Find(Table.GetId64(Slot));
+	return entry.has_value() && entry->AssetType == Table.GetAssetType(Slot) && entry->Type == Table.GetType(Slot) && entry->RowType == Load.RowType;
 }
 
 void CStreamableManager::SImpl::StartLoad (HAsset Slot, ELoadPriority Priority)
@@ -1014,6 +1028,17 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 			// A transient started again (the pool's epoch moved, a refused submit): its chunks are in memory, not in the
 			// catalog or the chunk source - decoded again from them.
 			SubmitDecode(Slot, *load, load->TransientChunks);
+			++progressed;
+			return;
+		}
+		if (state == EAssetState::Queued && !MatchesCatalog(Slot, *load))
+		{
+			// Before anything is built or read for this load: the slot's type columns are fixed, so an asset that went or now
+			// has another type (a reserved slot admitted after its asset changed, a load restarted by a change, a commit a
+			// wait made) is never decoded by the type the slot was made as. It fails, stays marked changed, and the first
+			// request once nothing holds it makes the slot again from the catalog.
+			PendFailure(Slot, *load, Load001, FString("its asset changed into one this slot cannot hold (removed, or now another type)"),
+				EFailCause::Changed);
 			++progressed;
 			return;
 		}
@@ -1586,7 +1611,7 @@ void CStreamableManager::SImpl::FailSlot (HAsset Slot, SSlotLoad& Load)
 	std::vector<pipeline::SReadChunk>().swap(Load.TransientChunks);
 	Load.Failed = Load.FailCause != EFailCause::None ? Load.FailCause : EFailCause::Load;
 	Load.bPendingFailure = false;
-	Load.bChanged = false;
+	Load.bChanged = Load.Failed == EFailCause::Changed;   // freed at zero refs, made again by the next request (WalkClosure)
 	DiscardLoadOutput(Slot, Load);
 	RemoveActive(Slot.Index);
 	Pending.push_back(SStreamableChange { Slot, Table.GetId64(Slot), EAssetChange::Failed, version });
@@ -1720,7 +1745,8 @@ void CStreamableManager::SImpl::OnAssetChanged (SAssetId64 Id)
 	}
 	if (load->bReserved)
 	{
-		return;   // nothing read yet: its load, once admitted, reads the new data
+		return;   // nothing read yet: its load, once admitted, reads the new data (or fails before it reads, if the asset went or
+		          // now has another type: AdvanceLoads)
 	}
 	const bool bHeld = Table.GetCount(slot, ESlotCount::Public) != 0u || Table.GetCount(slot, ESlotCount::Private) != 0u
 		|| Table.GetCount(slot, ESlotCount::InFlight) != 0u;
@@ -1814,7 +1840,8 @@ void CStreamableManager::SImpl::StartQueuedReloads ()
 			case EAssetState::WaitingDeps:
 			case EAssetState::Finalizing:
 				// What it read may be the old data: it loads again (a revival waits for its dependencies and is reloaded
-				// once Ready; a reserved slot has read nothing).
+				// once Ready; a reserved slot has read nothing). An asset that went or now has another type fails the
+				// restarted load before it reads (AdvanceLoads), never decoded by the slot's old type.
 				if (!load->bRevive && !load->bReserved && load->Type != nullptr)
 				{
 					RestartInPlace(slot, load->Priority);
@@ -1839,8 +1866,7 @@ void CStreamableManager::SImpl::StartShadow (HAsset Slot)
 		owner = LoadOf(Slot);
 	}
 	const SAssetId64 id = Table.GetId64(Slot);
-	const std::optional<SCatalogEntry> entry = Catalog.Find(id);
-	if (!entry.has_value() || entry->AssetType != Table.GetAssetType(Slot) || entry->Type != Table.GetType(Slot) || entry->RowType != owner->RowType)
+	if (!MatchesCatalog(Slot, *owner))
 	{
 		// The slot's type columns are fixed: an asset that went or now has another type cannot swap into it. The old payload
 		// serves until it is released (it is stale, so it is freed then, not Cached) and a request loads the new one.
