@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <source_location>
 #include <vector>
 
@@ -904,6 +905,48 @@ TEST(StreamableBarrier, AHeldSlotWhoseTypeLostANestedStructInTheReloadLoadsAgain
 
 	second.Release();
 	EXPECT_EQ(world.StateOf(slot), EAssetState::Unbound) << "the next barrier finds it by the type it has now";
+}
+
+// A held transient build of a game type (decision 25: an inspector's unsaved edit) after a hot reload that brings its type
+// back stays Unbound with no LOAD001 - it is in no catalog and its chunks went when it published, and the dirty-documents
+// hook builds a new one - and goes once released; a held slot whose asset the reload removed says why it stays Unbound,
+// once, and not that its type is gone.
+TEST(StreamableBarrier, AHeldTransientWhoseTypeIsBackStaysUnboundSilentlyAndGoesWhenReleased)
+{
+	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId blobType = test::CScopedTestTypes::Find<test::STestBlob>();
+	CStreamableTestWorld world;
+	const SAssetId64 removed = TestId(1u);
+	world.AddAsset(removed, test::STestAssetTypes::BlobIndex, { "removed" }, EChunkCodec::None, blobType);
+	CStreamableHandle heldRemoved = RequestOne(world, removed);
+	ASSERT_TRUE(heldRemoved.WaitUntilComplete(10.0));
+	SAssetHeapBlock bytes = world.Heap.Allocate(9u, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
+	std::memcpy(bytes.GetData(), "transient", 9u);
+	CStreamableHandle transient = world.Engine().RegisterTransient(SDerivedIdentity { "Test.Inspector", 3u }, test::STestAssetTypes::BlobIndex,
+		blobType, std::span<const SAssetHeapBlock>(&bytes, 1u));
+	ASSERT_TRUE(transient.WaitUntilComplete(10.0));
+	const HAsset transientSlot = transient.GetSlot();
+	const HAsset removedSlot = heldRemoved.GetSlot();
+	test::CLogCapture capture;
+
+	types.Release();
+	EXPECT_EQ(world.StateOf(transientSlot), EAssetState::Unbound);
+	world.Catalog.Remove(removed);   // the rebuilt module's project has it no more
+	test::CScopedTestTypes again { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(again.IsRegistered());
+	world.Engine().OnModuleLoaded();
+	EXPECT_EQ(world.StateOf(transientSlot), EAssetState::Unbound) << "nothing to load it from";
+	EXPECT_EQ(world.StateOf(removedSlot), EAssetState::Unbound);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "the removed asset's, not the transient's";
+	EXPECT_EQ(CountLines(capture, "its type is gone"), 0u);
+	EXPECT_EQ(CountLines(capture, "its asset is gone or now another type"), 1u);
+	world.Engine().OnModuleLoaded();
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "said once";
+
+	transient.Release();
+	world.Pump();
+	EXPECT_FALSE(world.Table.IsLive(transientSlot)) << "released: freed";
 }
 
 #if FRT_BUILD_DEBUG
