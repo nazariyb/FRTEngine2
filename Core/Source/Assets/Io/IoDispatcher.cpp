@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "Asserts.h"
+#include "Assets/Io/DdcChunkSource.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 
@@ -39,6 +40,12 @@
  * opening already takes no place and is admitted at Issue. CloseFile detaches a file index's handle (a later read opens
  * a new one) and closes it once no group uses it. Ready groups are issued at the end of Issue and at the start of
  * DrainCompletions, so the groups that several open tasks made ready in one pool pump go out as one batch.
+ *
+ * DDC files under DirectStorage keep no idle handle. DirectStorage opens a file sharing reading only
+ * (DirectStorageIoBackendTest's share-mode proof), so an idle DDC handle would block another writer's atomic replace of
+ * the file and DeleteRecord. With a CDdcChunkSource and that backend a handle closes as soon as no group reads it (once
+ * its batch reported); the cross-batch LRU keeps the files nothing replaces while they are open - loose cooked chunks -
+ * and every file under a backend that shares delete, as CBlockingIoBackend does.
  *
  * Open tasks. Their work opens the file through the backend (synchronous, on a worker) under the task's mutex; their
  * completion is an RAII result (COpenResult) that hands the file to the dispatcher when it runs and closes it when the
@@ -232,6 +239,7 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 	CAssetHeap* Heap = nullptr;
 	std::shared_ptr<SDispatcherLink> Link;
 	uint64 OpenCancelGroup = jobs::NoCancelGroup;
+	bool bCloseUnusedFiles = false;   // no idle handles: DDC files under DirectStorage (see the file comment)
 
 	// ---- owner thread ----
 	std::unordered_map<uint64, std::unique_ptr<SGroup>> Groups;   // every group from Issue until it finished
@@ -652,15 +660,16 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		OnHandleUnused(Handle);
 	}
 
-	// No group uses Handle any more: an open current one becomes idle (evictable), an open detached one closes. A queued
-	// one (a discarded open) is dropped by the next ServiceOpens, an opening one decides when its open finishes.
+	// No group uses Handle any more: an open current one becomes idle (evictable), an open detached one closes, and so
+	// does every open one when the dispatcher keeps no idle handles (bCloseUnusedFiles). A queued one (a discarded open)
+	// is dropped by the next ServiceOpens, an opening one decides when its open finishes.
 	void OnHandleUnused (SFileHandle& Handle)
 	{
 		if (Handle.State != EHandleState::Open)
 		{
 			return;
 		}
-		if (Handle.bAttached)
+		if (Handle.bAttached && !bCloseUnusedFiles)
 		{
 			Handle.IdleIt = IdleList.insert(IdleList.end(), &Handle);
 			Handle.bIdle = true;
@@ -1250,6 +1259,9 @@ CIoDispatcher::CIoDispatcher (platform::IIoBackend& Backend, IChunkSource& Sourc
 	Impl->Link = std::make_shared<SDispatcherLink>();
 	Impl->Link->Impl = Impl.get();
 	Impl->OpenCancelGroup = Pool.CreateCancelGroup();
+	// DirectStorage shares reading only, and DDC files are replaced and deleted while a dev host runs (the file comment).
+	Impl->bCloseUnusedFiles = Backend.GetName() == FStringView("DirectStorage")
+		&& dynamic_cast<const CDdcChunkSource*>(&Source) != nullptr;
 }
 
 CIoDispatcher::~CIoDispatcher ()

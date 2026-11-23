@@ -18,6 +18,7 @@ from CheckStrings import strip_comments  # noqa: E402
 
 ASSET_FILE = 'Core/Source/Assets/Runtime/LoadPipeline.cpp'
 BLOCKING_BACKEND = 'Core/Source/Platform/BlockingIoBackend.cpp'
+DSTORAGE_BACKEND = 'Core/Source/Platform/Windows/DirectStorageIoBackend.cpp'
 
 
 def gates_hit(relative, text):
@@ -89,6 +90,31 @@ class RendererAndDirectStorageGates(unittest.TestCase):
 
     def test_directx_d3d12_include_outside_the_asset_system_hits_only_the_renderer_gate(self):
         self.assertEqual(gates_hit('Editor/Source/Editor.cpp', '#include <directx/d3d12.h>\n'), ['d3d12-header'])
+
+    def test_the_dstorage_gate_admits_only_the_direct_storage_backends_cpp(self):
+        # Decision 11 (D6b): the backend's .cpp alone, by its exact path - not a header beside it, not its neighbours,
+        # not a longer name that starts with it, not its test.
+        self.assertEqual(cp.DSTORAGE_ALLOWED, (DSTORAGE_BACKEND,))
+        text = ('#include <dstorage.h>\n'
+                'IDStorageFactory* Factory = nullptr;\n'
+                'DSTORAGE_QUEUE_DESC Desc {};\n'
+                'Runtime.GetFactory(IID_PPV_ARGS(&Factory)); DStorageGetFactory (Iid, &Factory);\n')
+        self.assertEqual(gates_hit(DSTORAGE_BACKEND, text), [])
+        for path in ('Core/Source/Platform/Windows/DirectStorageIoBackend.h',
+                     'Core/Source/Platform/Windows/DirectStorageIoBackend.cpp.inl',
+                     'Core/Source/Platform/Windows/HostIoBackendWindows.cpp',
+                     'Core/Source/Platform/DirectStorageIoBackend.cpp',
+                     'Core-Test/Platform/DirectStorageIoBackendTest.cpp'):
+            with self.subTest(path=path):
+                self.assertIn('dstorage', gates_hit(path, text))
+        # The same exact entry in RENDERER_ALLOWED lets it name D3D12 (M8 hands it the renderer's device); its
+        # neighbours and a longer name starting with its own may not.
+        d3d12 = '#include <d3d12.h>\nID3D12Device* Device = nullptr;\n'
+        self.assertEqual(gates_hit(DSTORAGE_BACKEND, d3d12), [])
+        for path in ('Core/Source/Platform/Windows/HostIoBackendWindows.cpp',
+                     'Core/Source/Platform/Windows/DirectStorageIoBackend.cpp.inl'):
+            with self.subTest(path=path):
+                self.assertEqual(gates_hit(path, d3d12), ['d3d12-header', 'd3d12-token'])
 
     def test_a_line_allowance_counts_instead_of_a_hit(self):
         hits, allowed = cp.check_lines('Core/Source/CorePch.h', ['#include <d3d12.h>', '#include <dxgi1_6.h>'])

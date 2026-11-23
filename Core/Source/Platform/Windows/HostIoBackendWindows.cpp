@@ -1,21 +1,42 @@
 #include "Platform/IoBackend.h"
 
-#include "Platform/BlockingIoBackend.h"
+#include <filesystem>
+#include <utility>
+
+#include "Log/Log.h"
+#include "Platform/Platform.h"
 
 
 namespace frt::platform
 {
+// CDirectStorageIoBackend's factory (Platform/Windows/DirectStorageIoBackend.cpp, which has no header, so that no
+// DirectStorage type leaves it): a backend over RuntimeDirectory/dstorage.dll, or null with the reason - the file or
+// an entry point missing, the configuration or a queue refused - in OutError. DirectStorageIoBackendTest declares it
+// too, for a runtime directory of its own.
+FRT_CORE_API std::unique_ptr<IIoBackend> CreateDirectStorageIoBackend (const SIoBackendDesc& Desc, const std::filesystem::path& RuntimeDirectory,
+	FString* OutError);
+
 /**
- * The game and editor hosts' I/O backend (AssetManager-Design §8.6, §8.15; M6 decisions 13, 17). CAssetStage creates one
- * per process from the [Assets] keys (SIoBackendDesc).
- *
- * On M6's integration branch, until piece D6b merges CDirectStorageIoBackend, this returns the synchronous
- * CBlockingIoBackend, so a host's main thread reads synchronously there and Desc changes nothing (decision 17). That
- * body never reaches main: verify's host steps require "backend=DirectStorage" once D6b is in (O6b), and D6b replaces
- * exactly this function's body (and declares its backend's factory here, so no DirectStorage type leaves its file).
+ * The game and editor hosts' I/O backend (AssetManager-Design §8.6, §8.15; M6 decisions 10, 17, 18):
+ * CDirectStorageIoBackend over the dstorage.dll and dstoragecore.dll the prebuild step copies beside the executable.
+ * Beside it, not in a subdirectory: dstorage.dll looks for DStorageCore.dll in System32 and then in the executable's
+ * directory only (DirectStorageIoBackendTest's layout proof). CAssetStage creates one per process from the [Assets]
+ * keys (SIoBackendDesc). There is no fallback (§18 D13): a missing runtime file or entry point returns null with the
+ * message naming it, logged here and given to the host, which shows it and stops. AssetTool and the cooker use
+ * CreateBlockingIoBackend and never load DirectStorage.
  */
-std::unique_ptr<IIoBackend> CreateHostIoBackend (const SIoBackendDesc& /*Desc*/)
+std::unique_ptr<IIoBackend> CreateHostIoBackend (const SIoBackendDesc& Desc, FString* OutError)
 {
-	return std::make_unique<CBlockingIoBackend>();
+	FString error;
+	std::unique_ptr<IIoBackend> backend = CreateDirectStorageIoBackend(Desc, GetExecutablePath().parent_path(), &error);
+	if (backend == nullptr)
+	{
+		log::Error("platform", "{}", error);
+		if (OutError != nullptr)
+		{
+			*OutError = std::move(error);
+		}
+	}
+	return backend;
 }
 }

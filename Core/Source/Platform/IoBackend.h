@@ -188,5 +188,7 @@ public:
 
 // The game and editor hosts' backend: CDirectStorageIoBackend once D6b is in; a CBlockingIoBackend on the integration
 // branch until then (decision 17). A6 defines it (Platform/Windows/HostIoBackendWindows.cpp), D6b replaces its body.
-[[nodiscard]] FRT_CORE_API std::unique_ptr<IIoBackend> CreateHostIoBackend (const SIoBackendDesc& Desc);
+// Null when the host cannot read through it - a missing DirectStorage file or entry point (decision 18) - with the
+// message naming it in OutError when given, which the host shows as its start-up error before it stops.
+[[nodiscard]] FRT_CORE_API std::unique_ptr<IIoBackend> CreateHostIoBackend (const SIoBackendDesc& Desc, FString* OutError = nullptr);
 }

@@ -14,8 +14,11 @@ dstoragecore.dll); NOTICES.txt holds the notices of the third-party code inside 
 section 3c forbids removing, so it goes wherever the DLLs go.
 
 Nothing links dstorage.lib and nothing is delay-loaded: no image imports dstorage.dll. Every prebuild step that copies
-D3D12/ (Premake/common.lua, copyRuntimeFiles) copies both DLLs and NOTICES.txt to <bin>/DirectStorage/, so a package
-that copies that directory ships the notices with the DLLs. The Windows DirectStorage I/O backend loads
-<exe dir>/DirectStorage/dstorage.dll by full path and takes its entry points through GetProcAddress. dstorage.lib is
+D3D12/ (Premake/common.lua, copyRuntimeFiles) copies both DLLs beside the executable or Core, with NOTICES.txt as
+DirectStorage-NOTICES.txt, so a package that copies the DLLs ships the notices with them. The Windows DirectStorage I/O
+backend loads <exe dir>/dstorage.dll by full path and takes its entry points through GetProcAddress. dstorage.dll
+loads DStorageCore.dll from System32 first, else from the executable's directory joined with the executable's
+DStorageSDKPath export (an undocumented counterpart of D3D12SDKPath; FRT does not export it), never from its own
+directory, so the DLLs cannot live in a subdirectory (DirectStorageIoBackendTest proves the layout). dstorage.lib is
 vendored only because the asset manager's design lists it; the cooker's later DStorageCreateCompressionCodec goes
 through GetProcAddress as well.
