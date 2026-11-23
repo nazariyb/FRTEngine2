@@ -1065,7 +1065,20 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 					return;
 				}
 				case EEnsureResult::Ready:
+				{
+					// Decision 54: a step that fails now keeps its last good output in service - Ensure answers Ready and
+					// GetFailure says why. A first load takes that output; a reload has nothing new to swap in, so it is a
+					// failed reload (decision 37): the old payload and its ContentVersion stay, no Reloaded change, LOAD001
+					// once (FailShadow), not the old values decoded again and listed as Reloaded.
+					FString why;
+					if (load->ShadowOf.IsValid() && Provider->GetFailure(id, why))
+					{
+						PendFailure(Slot, *load, Load001, FString::Format("its build failed: {}", why), EFailCause::Build);
+						++progressed;
+						return;
+					}
 					break;
+				}
 			}
 		}
 		const uint32 count = Dispatcher.GetChunkCount(id);
