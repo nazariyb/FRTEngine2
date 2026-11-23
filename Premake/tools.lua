@@ -2334,12 +2334,13 @@ newaction
 
 		-- The shader sources, which Release compiles at start-up until the cook ships DXIL (M12); not the
 		-- stale Bin/ an old build left there, which nothing reads. The fonts ship cooked, and what is beside
-		-- them ships where it was, by the raw Content/'s rule: OFL.txt, the Noto fonts' license, and
-		-- README.md, the only file that names Roboto's (Apache License 2.0). A license file added there
-		-- later ships with no change here.
+		-- them ships where it was, by the raw Content/'s rule: the fonts' licenses - OFL.txt, the Noto
+		-- fonts', and Roboto-LICENSE.txt, Roboto's (Apache License 2.0), both required - and README.md,
+		-- which says which font each covers. A license file added there later ships with no change here.
 		planFiles(plan, rootpath("Core/Content/Shaders"), path.join(dir, "Engine/Content/Shaders"), { "Bin/" },
 			packageSkippedSuffixes, cookedSourcesBelow(cookedSources, "Engine", "Shaders/"))
 		requireFiles({ rootpath("Core/Content/Fonts/OFL.txt") }, "the license of the Noto fonts, which every package ships")
+		requireFiles({ rootpath("Core/Content/Fonts/Roboto-LICENSE.txt") }, "the license of Roboto, which every package ships")
 		planFiles(plan, rootpath("Core/Content/Fonts"), path.join(dir, "Engine/Content/Fonts"), nil, packageSkippedSuffixes,
 			cookedSourcesBelow(cookedSources, "Engine", "Fonts/"))
 		planFile(plan, rootpath("Core/Config/Engine.ini"), path.join(dir, "Engine/Config/Engine.ini"))
