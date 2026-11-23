@@ -38,7 +38,11 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      (its "[smoke] ok registry:" line; in Demo the panel lists textures) and that its Asset problems panel lists
      what validate does over every mount, with the lifecycle's providers ("[smoke] ok the Asset problems panel lists"),
      and that its Data Browser lists what the registry answers for type:frt.Texture with a Width column
-     (SMOKE_DATA_BROWSER_LINE; in Demo some textures); then its steps that edit files, on a
+     (SMOKE_DATA_BROWSER_LINE; in Demo some textures), and what each run shows of the asset runtime
+     (check_smoke_assets: the fonts and the template's data loaded, none failed, as many assets resident after each
+     module reload as before, none leaked at exit; over Blank, its data's checks, DATA_SMOKE_CHECKS: resident once the
+     edit world is built, Play, Stop, Play leaving every slot as it was, its payloads released at exit, the inspector
+     showing its scene read-only); then its steps that edit files, on a
      scratch copy of Templates/Demo made with
      FRT.bat new and a copy of the shaders (Gate.smoke_scratch): a material rewritten must reload and a
      shader include edited must rebuild exactly the programs that include it, through the file watcher, a
@@ -182,6 +186,9 @@ CAPTURED_IN_PLACE = ('Demo',)
 SCRATCH_TEMPLATE = 'Demo'
 SCRATCH_NAME = 'Scratch'
 SCRATCH_CONFIG = 'Development'
+# The template whose data the editor's smoke test checks (Editor/Source/EditorSmokeTest.cpp, M6 piece L6: Blank's scene and
+# its shapes' table): in place, and with the inspector's edits on scratch copies of its own (verification V19, V20, V22).
+DATA_SMOKE_TEMPLATE = 'Blank'
 CAPTURE_CONFIGS = ('Debug', 'Development')
 # M6 verification V24 (design 16.1 item 3): (template, capture kinds) taken in place from an empty DDC and again from that
 # DDC warm, in each of CAPTURE_CONFIGS. Demo's are also compared with its baselines (CAPTURED_IN_PLACE); Blank, whose
@@ -1235,7 +1242,8 @@ class Gate:
         shaders = self.check_shader_cache(config, f'smoke {name}', log)
         registry = self.check_smoke_registry(name, config, text, log)
         stage = self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=True)
-        return (f'{checks} checks passed' + (f', {skips} skipped' if skips else '') + f'; {shaders}; {registry}; '
+        assets = self.check_smoke_assets(name, text, log, scratch=False)
+        return (f'{checks} checks passed' + (f', {skips} skipped' if skips else '') + f'; {shaders}; {registry}; {assets}; '
                 + (f'{stage}; ' if stage else '') + f'output in {output}')
 
     SMOKE_REGISTRY_LINE = re.compile(r'^\[smoke\]\s+ok\s+registry: (\d+) records, initial scan (\d+) ms', re.MULTILINE)
@@ -1291,9 +1299,73 @@ class Gate:
     # The lifecycle's meta for the PNG the smoke test adds, through the provider named (edit [4]).
     SCRATCH_META_LINE = re.compile(r'^\[smoke\]\s+ok\s+the lifecycle created (\S+\.png)\.meta through the (\w+) provider', re.MULTILINE)
 
-    def scratch_smoke_run(self, log, env, config, project, project_dir, shaders, output, provider, root):
-        """One editor smoke run with file edits over the scratch copy (Env: the user-data directory FRT.bat new
-        registered the engine in); the meta it creates goes through Provider."""
+    # M6 piece L6 (verification V19, V20, V22): the smoke test's checks of DATA_SMOKE_TEMPLATE's data (Blank's scene, a
+    # data asset, and its shapes' table), which every editor smoke over that template must have passed, in place and on a
+    # scratch copy: the scene and table resident once the edit world is built, Play, Stop, Play leaving every slot's
+    # counts and state as they were, the session's set taking exactly one public ref, at exit only the edit world's set
+    # holding the scene, and the exit barrier releasing Blank's game payloads, its scene and table at least, none leaked.
+    DATA_SMOKE_CHECKS = (
+        ('its scene and table resident after BuildEditWorld',
+         re.compile(r"^\[smoke\]\s+ok\s+Blank's scene and table are resident after BuildEditWorld", re.MULTILINE)),
+        ("the session's set", re.compile(r"^\[smoke\]\s+ok\s+the session's set holds .+: its public refs rose by exactly 1", re.MULTILINE)),
+        ('the first Stop', re.compile(r"^\[smoke\]\s+ok\s+after the first Stop: every slot's counts and state are as before the "
+                                      r"first Play \(identical\)", re.MULTILINE)),
+        ('the second Play', re.compile(r"^\[smoke\]\s+ok\s+every slot's counts and state at the same point of the second Play are the "
+                                       r"first's \(identical\)", re.MULTILINE)),
+        ('the second Stop', re.compile(r"^\[smoke\]\s+ok\s+after the second Stop: every slot's counts and state are as before the "
+                                       r"first Play \(identical\)", re.MULTILINE)),
+        ('the exit', re.compile(r"^\[smoke\]\s+ok\s+at exit only the edit world's set holds ", re.MULTILINE)),
+        ("the exit barrier's release", re.compile(r'^\[assets\] exit: released ([2-9]|\d\d+) game payloads, 0 leaked', re.MULTILINE)),
+    )
+    # The inspector shows the scene with its fields: read-only in place (-Assets:ReadOnly=1), editable on a scratch copy,
+    # whose writer the smoke run is.
+    DATA_SMOKE_INSPECTOR = re.compile(r"^\[smoke\]\s+ok\s+the inspector shows \S+ (read-only|editable \(the scratch copy's writer\)) "
+                                      r"with its fields CameraTranslation, Shapes", re.MULTILINE)
+    # The scratch copy's only (V19, decision 26): an unsaved inspector edit of the scene shows in its payload as a transient
+    # build, survives a module reload, is undone, then redone and saved canonically.
+    DATA_SCRATCH_CHECKS = (
+        ('the unsaved edit', re.compile(r'^\[smoke\]\s+ok\s+an unsaved edit of .+ shows in its payload', re.MULTILINE)),
+        ('the unsaved edit across a module reload', re.compile(r'^\[smoke\]\s+ok\s+the unsaved edit survives a module reload', re.MULTILINE)),
+        ('Undo', re.compile(r'^\[smoke\]\s+ok\s+Undo restores ', re.MULTILINE)),
+        ('Redo and Save', re.compile(r'^\[smoke\]\s+ok\s+Redo and Save wrote .+ canonically', re.MULTILINE)),
+    )
+
+    def check_smoke_assets(self, name, text, log, scratch):
+        """What one editor smoke run over Name (its output Text; Scratch: on a scratch copy, the copy's writer) shows of the
+        asset runtime (M6 pieces K6 and L6): no LOAD00x line; the "[assets] idle at frame" line with the template's data
+        (TEMPLATE_DATA) and the engine's fonts (ENGINE_FONTS) loaded, none failed; every "[module] reload: resident <a> ->
+        <b>" line of the smoke test's module reloads with a == b and, in place, nothing built (a read-only run's reload
+        re-finalizes from the DDC; on a scratch copy an unsaved edit builds in memory); the exit line with none leaked and
+        the template's data released. Over DATA_SMOKE_TEMPLATE also L6's checks of its data: DATA_SMOKE_CHECKS, the
+        inspector read-only in place and editable on a scratch copy, and there DATA_SCRATCH_CHECKS. Returns a detail text,
+        or raises StepFailed."""
+        data = TEMPLATE_DATA.get(name)
+        loads = self.check_asset_loads(text, log, data=data, raw=ENGINE_FONTS, released=data or None)
+        reloads = list(self.MODULE_RELOAD_FIGURES_LINE.finditer(text))
+        if not reloads:
+            raise StepFailed(f'no "[module] reload: resident" line: the smoke test\'s module reloads reported no resident counts (log: {log})')
+        for reload in reloads:
+            before, after, builds, _ = (int(group) for group in reload.groups())
+            if before != after:
+                raise StepFailed(f'{reload.group(0)}: {after} resident after the reload, {before} before (log: {log})')
+            if builds and not scratch:
+                raise StepFailed(f'{reload.group(0)}: {builds} built by a reload in a read-only run (log: {log})')
+        detail = f'{loads}; {len(reloads)} module reload(s), each with as many assets resident after it as before'
+        if name != DATA_SMOKE_TEMPLATE:
+            return detail
+        missing = [what for what, pattern in self.DATA_SMOKE_CHECKS + (self.DATA_SCRATCH_CHECKS if scratch else ())
+                   if not pattern.search(text)]
+        inspector = self.DATA_SMOKE_INSPECTOR.search(text)
+        shown = 'editable' if scratch else 'read-only'
+        if not inspector or not inspector.group(1).startswith(shown):
+            missing.append(f'the inspector showing the scene {shown}')
+        if missing:
+            raise StepFailed(f'no check of {", ".join(missing)} passed ({name}\'s data; log: {log})')
+        return detail + f'; {name}\'s data checked' + (' (V19: an unsaved edit across a reload, Undo, Redo and Save)' if scratch else '')
+
+    def scratch_smoke_run(self, log, env, config, project, project_dir, shaders, output, provider, root, template=SCRATCH_TEMPLATE):
+        """One editor smoke run with file edits over a scratch copy of Template (Env: the user-data directory FRT.bat new
+        registered the engine in); the meta it creates goes through Provider. Returns (its output, the PNG it added)."""
         exe = BINARIES / f'Editor-{config}-Default.exe'
         since = Path(log).stat().st_size if Path(log).exists() else 0
         code, seconds = run([exe, f'-Project={project}', '-Editor:SmokeTest=1', f'-Editor:SmokeTestDir={output}',
@@ -1310,6 +1382,10 @@ class Gate:
         if missing:
             raise StepFailed(f'no check of {" or ".join(missing)} passed ({provider}; the copy is kept: {root})')
         self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=True)
+        try:
+            self.check_smoke_assets(template, text, log, scratch=True)
+        except StepFailed as failure:
+            raise StepFailed(f'{failure} ({provider}; the copy is kept: {root})') from None
         metas = [m for m in self.SCRATCH_META_LINE.finditer(text) if m.group(2) == provider]
         if not metas:
             raise StepFailed(f'no "[smoke] ok the lifecycle created ... through the {provider} provider" line (the copy is kept: {root})')
