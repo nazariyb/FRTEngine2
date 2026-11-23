@@ -335,6 +335,22 @@ FRT_CORE_API bool RemoveFile (const std::filesystem::path& Path, FString* OutErr
 template <NarrowText T>
 bool RemoveFile (const T&, FString* = nullptr) = delete;
 
+// Deletes Path for good - no Recycle Bin - and, when it is a directory, everything below it: for FRT's own output trees,
+// which are made again rather than restored (a cook's <Target>.tmp and <Target>.old, cook --verify's directory). True when
+// nothing is at Path afterwards, also when nothing was there. A link (a junction, a symbolic link) is deleted itself, never
+// what it points to; a read-only file is deleted too, as std::filesystem::remove_all deletes it. On a failure (a file
+// someone holds open without sharing its deletion, no access) it still deletes everything else it can, keeps the
+// directories above what it could not delete, and *OutError names the first entry it could not list or delete.
+//
+// Windows: EnumerateDirectory, then a delete of each entry by a handle to it with POSIX semantics (RemoveFile's, plus
+// FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE), every path in its extended-length form where it passes MAX_PATH, so it
+// deletes whatever tree the file layer can write. std::filesystem::remove_all hands its paths to Win32 as they are and
+// fails at MAX_PATH: FRT has no longPathAware manifest, and LongPathsEnabled is off on most machines.
+FRT_CORE_API bool RemoveTree (const std::filesystem::path& Path, FString* OutError = nullptr);
+
+template <NarrowText T>
+bool RemoveTree (const T&, FString* = nullptr) = delete;
+
 
 // Sets the last write time of the file at Path to now; its bytes and identity stay. For FRT's own
 // caches, whose collectors judge a file by its write time: the derived-data cache's writer reuses a

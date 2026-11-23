@@ -1597,6 +1597,7 @@ D3D12 or DirectStorage header in asset code; DirectStorage names only in `Platfo
 | `CBlockingFileReader` | synchronous ranged reads, files over 2 GB included; the per-file reader of `BuildState`, `ReadFileChunksStable` and `ReadFileBytes` |
 | `IIoBackend` (`Platform/IoBackend.h`, M6) | the asset runtime's reads: per-asset groups of ranged reads into CPU memory, per-request cancel tags, a completion sink; `CreateHostIoBackend` gives a game or editor host's (DirectStorage), `CreateBlockingIoBackend` the tools' and tests' (`CBlockingIoBackend`, `Platform/BlockingIoBackend.h`); see "I/O (M6)" |
 | `MoveToTrash` | the Recycle Bin, so editor deletes can be undone |
+| `RemoveTree` | deletes a file, or a directory with everything below it, for good: links as links (never their targets), read-only files too, at any path length; for FRT's own output trees (the cook's `<Target>.tmp` and `<Target>.old`, `cook --verify`'s directory) |
 | `MoveFileNoReplace` (`Platform/FileMove.h`) | a durable rename that fails if its target exists, unless that is the same file in another case; `ReplaceFileAtomic` and `std::filesystem::rename` both overwrite |
 | `RunToolProcess`, `FindOnPath` (`Platform/Process.h`) | a console tool run to its end with both streams captured and a timeout: no shell, no window, killed with its host (a job object); the executable found on `PATH` alone, never in the working directory |
 | `QueryVolumeInfo` | case sensitivity (per volume and per directory), remote and cloud volumes |

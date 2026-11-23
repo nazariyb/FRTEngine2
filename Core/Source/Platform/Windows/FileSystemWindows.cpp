@@ -1003,6 +1003,117 @@ bool RemoveFile (const std::filesystem::path& Path, FString* OutError)
 	return false;
 }
 
+namespace
+{
+// Deletes the one entry at Path by a handle to it: a file, an empty directory, or a link itself (never its target), a
+// read-only one too. ERROR_SUCCESS when it is gone, also when it was not there; else the error that refused it.
+DWORD DeleteEntry (const std::filesystem::path& Path, bool bDirectory)
+{
+	const DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | (bDirectory ? FILE_FLAG_BACKUP_SEMANTICS : 0u);
+	const CScopedHandle entry(CreateFileW(windows::ToWin32Path(Path).c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		nullptr, OPEN_EXISTING, flags, nullptr));
+	if (!entry.IsValid())
+	{
+		const DWORD error = GetLastError();
+		return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? static_cast<DWORD>(ERROR_SUCCESS) : error;
+	}
+	FILE_DISPOSITION_INFO_EX posix = {};
+	posix.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
+	if (SetFileInformationByHandle(entry.Get(), FileDispositionInfoEx, &posix, sizeof(posix)))
+	{
+		return ERROR_SUCCESS;
+	}
+	const DWORD error = GetLastError();
+	if (!IsUnsupportedRename(error))
+	{
+		return error;
+	}
+	// No POSIX semantics here (FAT, older systems): deleted when the last handle closes, and a read-only file is refused.
+	FILE_DISPOSITION_INFO classic = {};
+	classic.DeleteFile = TRUE;
+	return SetFileInformationByHandle(entry.Get(), FileDispositionInfo, &classic, sizeof(classic)) ? static_cast<DWORD>(ERROR_SUCCESS)
+		: GetLastError();
+}
+}
+
+bool RemoveTree (const std::filesystem::path& Path, FString* OutError)
+{
+	// Path's own attributes: a link's, never its target's.
+	const DWORD attributes = GetFileAttributesW(windows::ToWin32Path(Path).c_str());
+	if (attributes == INVALID_FILE_ATTRIBUTES)
+	{
+		const DWORD error = GetLastError();
+		if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+		{
+			return true;
+		}
+		windows::SetError(OutError, "Cannot delete", Path, error);
+		return false;
+	}
+	const bool bDirectory = (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0u;
+	const bool bLink = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u;
+
+	FString firstError;
+	const auto failed = [&firstError] (const std::filesystem::path& Entry, DWORD Error)
+	{
+		if (Error != ERROR_SUCCESS && firstError.IsEmpty())
+		{
+			windows::SetError(&firstError, "Cannot delete", Entry, Error);
+		}
+	};
+	if (bDirectory && !bLink)
+	{
+		// Every directory of the tree in the order it was found (breadth first, so each comes after its parent), listed once:
+		// the files and links in it are deleted then, the directories afterwards, in reverse order, so each one is empty by
+		// the time its turn comes (a POSIX delete takes the name away at once).
+		std::vector<std::filesystem::path> directories { Path };
+		std::vector<std::pair<std::filesystem::path, bool>> entries;   // path, and whether it is a directory link
+		for (size_t next = 0u; next < directories.size(); ++next)
+		{
+			const std::filesystem::path directory = directories[next];   // a copy: the listing below adds to directories
+			entries.clear();
+			FString listError;
+			const bool bListed = EnumerateDirectory(directory, [&] (const SDirectoryEntry& Entry)
+			{
+				std::filesystem::path child = directory / Entry.Name.ToPath();
+				if (Entry.Stat.bDirectory && !Entry.bReparsePoint)
+				{
+					directories.push_back(std::move(child));
+				}
+				else
+				{
+					entries.emplace_back(std::move(child), Entry.Stat.bDirectory);
+				}
+			}, &listError);
+			if (!bListed && firstError.IsEmpty())
+			{
+				firstError = std::move(listError);
+			}
+			for (const auto& [entry, bDirectoryLink] : entries)
+			{
+				failed(entry, DeleteEntry(entry, bDirectoryLink));
+			}
+		}
+		for (auto directory = directories.rbegin(); directory != directories.rend(); ++directory)
+		{
+			failed(*directory, DeleteEntry(*directory, true));
+		}
+	}
+	else
+	{
+		failed(Path, DeleteEntry(Path, bDirectory));
+	}
+	if (firstError.IsEmpty())
+	{
+		return true;
+	}
+	if (OutError != nullptr)
+	{
+		*OutError = std::move(firstError);
+	}
+	return false;
+}
+
 
 // ---------------- Times ----------------
 
