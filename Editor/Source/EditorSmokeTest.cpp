@@ -5,15 +5,23 @@
 #include <cstdio>
 #include <fstream>
 #include <optional>
+#include <span>
 #include <system_error>
+#include <vector>
 
 #include "EnginePaths.h"
 #include "Timer.h"
 #include "Window.h"
+#include "GameInstance.h"
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRefConst.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Editing/DataDocument.h"
+#include "Assets/Editing/DocumentSet.h"
 #include "Assets/FileWatcherService.h"
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Manager/AssetManager.h"
+#include "Assets/Manager/LoadSet.h"
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
@@ -21,6 +29,8 @@
 #include "Assets/Registry/DataView.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Runtime/SlotApi.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Config/Config.h"
 #include "Containers/String.h"
@@ -28,6 +38,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameModule.h"
 #include "Entity.h"
+#include "Functional/FunctionRef.h"
 #include "WorldScene.h"
 #include "Graphics/Camera.h"
 #include "Graphics/Render/MaterialLibrary.h"
@@ -35,7 +46,10 @@
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
+#include "Reflect/DataTreeYaml.h"
+#include "Reflect/ReflectedAccess.h"
 #include "UI/DebugTools.h"
+#include "UI/LoadedAssetsPanel.h"
 
 #include "imgui.h"
 
@@ -143,6 +157,305 @@ constexpr uint32 SmokeTableRows = 2u;
 bool IsInside (const std::filesystem::path& Path, const std::filesystem::path& Directory)
 {
 	return platform::IsAtOrBelowResolved(Path, Directory);
+}
+
+// ---- Blank's data (M6 piece L6: decision 42, V19, V20 and V22's smoke halves) ----
+
+// Blank's scene and shapes table by the GUIDs of their committed metas (Templates/Blank/Content/Data), which a project made
+// from Blank keeps (FRT.bat new never rewrites a meta, only the file names: its scene is <Name>Scene.frt). Their ids need no
+// lookup (GetIdOf), so a renamed copy's stale path hints are never checked.
+constexpr assets::SAssetRefConst BlankSceneAsset = FRT_ASSET("7c425d2180ca46f7a016c462d46a7e47", "/Project/Data/BlankScene.frt");
+constexpr assets::SAssetRefConst BlankShapesAsset = FRT_ASSET("f76cdedce397466ea378aca646519fc1", "/Project/Data/BlankShapes.frt");
+
+// The field the scratch copy's inspector edits, the two values it toggles between (the template's is the first) and the
+// line the canonical emitter writes for each: a copy edited and saved by an earlier run holds the second.
+constexpr FStringLiteral EditedField = "CameraTranslation";
+constexpr float CameraYs[] = { 1.5f, 2.5f };
+constexpr FStringLiteral CameraValues[] = { "[ 0, 1.5, -6 ]", "[ 0, 2.5, -6 ]" };
+constexpr FStringLiteral CameraLines[] = { "CameraTranslation: [ 0, 1.5, -6 ]", "CameraTranslation: [ 0, 2.5, -6 ]" };
+
+// How long a scratch-copy edit step waits for its check-out, its transient build, a module reload or a save.
+constexpr double DataEditTimeoutSeconds = 30.0;
+
+/**
+ * What the data steps keep between frames. File-scope, as the header's members are not L6's to change: one smoke test runs
+ * in a process. Strings are FStrings, whose blocks come from the CRT heap, so a run that ends early destroys them safely.
+ */
+struct SDataSmoke
+{
+	bool bScene = false;          // the project has Blank's scene (a record of its GUID)
+	FString ScenePath;            // its mount path
+	assets::SAssetId SceneId;     // its main asset id (the document's)
+	// V22: every live slot's counts and state before the first Play, and at the same point of the first Play.
+	FString BeforePlay;
+	FString DuringPlay;
+	uint32 ShapesPublicBefore = 0u;
+	// V19's smoke half, on a scratch copy: a state machine stepped every frame from its first step on.
+	enum class EStep : uint8 { Idle, AwaitDocument, AwaitEdit, AwaitReload, AwaitUndo, AwaitSave, Done };
+	EStep Step = EStep::Idle;
+	uint64 Deadline = 0u;         // platform::ReadTimestamp ticks
+	std::filesystem::path File;   // the scene's file
+	FString FileText;             // its bytes before the edits
+	uint32 From = 0u;             // which of CameraLines the file holds; the edit sets the other
+	uint64 Revision = 0u;         // the document's revision before the step's request
+	uint32 GameReloads = 0u;
+	bool bPayloadEdited = false;  // AwaitReload: the reload's resume put the file's value back first (checked, then the edit)
+};
+
+SDataSmoke& GetDataSmoke ()
+{
+	static SDataSmoke state;
+	return state;
+}
+
+// The row the Loaded assets window shows for Id (ui::CLoadedAssetsModel, which reads the slot table's counts and state);
+// an empty row (invalid Slot) when no live slot has it.
+ui::SLoadedAssetRow DescribeAsset (CEngine& Engine, assets::SAssetId64 Id)
+{
+	ui::CLoadedAssetsModel model;
+	model.Refresh(Engine.GetAssets().GetStreamableManager());
+	for (uint32 i = 0u; i < model.GetRowCount(); ++i)
+	{
+		if (model.GetRowSlot(i).IsValid())
+		{
+			ui::SLoadedAssetRow row = model.DescribeRow(i);
+			if (row.Id == Id)
+			{
+				return row;
+			}
+		}
+	}
+	return {};
+}
+
+/**
+ * V22's snapshot: every live slot's id, debug name, state and public, private and pin counts, one line each, sorted by id,
+ * as the Loaded assets window reads them; and the load sets that hold slots ("set <name>: <n> slot(s)").
+ */
+FString SnapshotSlots (CEngine& Engine)
+{
+	ui::CLoadedAssetsModel model;
+	model.Refresh(Engine.GetAssets().GetStreamableManager());
+	std::vector<FString> lines;
+	for (uint32 i = 0u; i < model.GetRowCount(); ++i)
+	{
+		const ui::SLoadedAssetRow row = model.DescribeRow(i);
+		lines.push_back(FString::Format("{:016x} {} state {} public {} private {} pins {}", row.Id.Value, row.Name, static_cast<uint32>(row.State),
+			row.PublicRefs, row.PrivateRefs, row.Pins));
+	}
+	std::sort(lines.begin(), lines.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
+	for (const ui::SLoadedAssetSet& set : model.GetSets())
+	{
+		lines.push_back(FString::Format("set {}: {} slot(s)", set.Name, set.Slots));
+	}
+	FString text;
+	for (const FString& line : lines)
+	{
+		text += line;
+		text += '\n';
+	}
+	return text;
+}
+
+// "identical" or the first line in which two snapshots differ.
+FString CompareSnapshots (FStringView Expected, FStringView Actual)
+{
+	std::vector<FStringView> a;
+	std::vector<FStringView> b;
+	for (const FStringView line : Expected.Lines())
+	{
+		a.push_back(line);
+	}
+	for (const FStringView line : Actual.Lines())
+	{
+		b.push_back(line);
+	}
+	for (size_t i = 0u; i < a.size() || i < b.size(); ++i)
+	{
+		const FStringView left = i < a.size() ? a[i] : FStringView("(none)");
+		const FStringView right = i < b.size() ? b[i] : FStringView("(none)");
+		if (left != right)
+		{
+			return FString::Format("line {}: '{}', now '{}'", i + 1u, left, right);
+		}
+	}
+	return FString("identical");
+}
+
+// A load set holds slots under that name now.
+bool HasSet (CEngine& Engine, FStringView Name)
+{
+	ui::CLoadedAssetsModel model;
+	model.Refresh(Engine.GetAssets().GetStreamableManager());
+	return std::any_of(model.GetSets().begin(), model.GetSets().end(), [&] (const ui::SLoadedAssetSet& Set) { return Set.Name == Name; });
+}
+
+// A [x, y, z] value's y; nullopt for anything else.
+std::optional<float> ReadVectorY (reflect::HDataNode Value)
+{
+	if (!Value.IsSequence() || Value.GetCount() != 3u)
+	{
+		return std::nullopt;
+	}
+	const std::optional<double> y = Value.GetValue(1u).AsDouble();
+	return y.has_value() ? std::optional<float>(static_cast<float>(*y)) : std::nullopt;
+}
+
+// The y of Field in the payload of Id's slot, read as the Loaded assets window's payload view reads it (the typed instance
+// through reflection: the editor cannot name the game's types); nullopt when it has none.
+std::optional<float> ReadPayloadY (CEngine& Engine, assets::SAssetId64 Id, FStringView Field)
+{
+	ui::CLoadedAssetsModel model;
+	assets::CStreamableManager& manager = Engine.GetAssets().GetStreamableManager();
+	model.Refresh(manager);
+	model.Select(assets::detail::FindLoaded(Id));
+	model.Refresh(manager);
+	const reflect::IReflectedAccess* access = model.GetPayloadAccess();
+	return access != nullptr ? ReadVectorY(access->Read(Field)) : std::nullopt;
+}
+
+// A file's bytes as text; empty when it cannot be read.
+FString ReadFileText (const std::filesystem::path& File)
+{
+	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(File);
+	return bytes.has_value() ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
+}
+
+/**
+ * V19's smoke half on a scratch copy, one step per call (every frame while it runs; Check is the smoke test's): an unsaved
+ * inspector edit of the scene's CameraTranslation shows in its payload (a transient build) while the file is unchanged;
+ * it survives a module reload (TouchGameBuild: the dirty-documents hook builds it again); Undo restores the file's value
+ * in the payload and leaves the document clean; Redo and Save write the canonical file, which differs from what it was
+ * in exactly that field's line. A step not done within DataEditTimeoutSeconds fails and ends the sequence.
+ */
+void UpdateDataEdits (CEditor& Editor, CEngine& Engine, TFunctionRef<void (bool, FStringView)> Check, TFunctionRef<void ()> TouchGameBuild)
+{
+	using EStep = SDataSmoke::EStep;
+	SDataSmoke& data = GetDataSmoke();
+	const bool bLate = platform::ReadTimestamp() >= data.Deadline;
+	CInspectorPanel& inspector = Editor.GetInspector();
+	assets::CDocumentAccess* access = inspector.GetAccess();
+	assets::CDataDocument* document = access != nullptr && inspector.GetTarget().Id == data.SceneId ? access->GetDocument() : nullptr;
+	assets::CDocumentSet& documents = Editor.GetDocuments();
+	const assets::SAssetId64 scene = assets::GetIdOf(BlankSceneAsset);
+	const uint32 to = 1u - data.From;
+	const std::optional<float> payloadY = ReadPayloadY(Engine, scene, EditedField);
+	const FString payloadText = payloadY.has_value() ? FString::Format("{}", *payloadY) : FString("none");
+	const auto next = [&] (EStep Step)
+	{
+		data.Step = Step;
+		data.Deadline = platform::MakeDeadline(DataEditTimeoutSeconds);
+	};
+	const auto late = [&] (FStringView What)
+	{
+		Check(false, What);
+		data.Step = EStep::Done;
+	};
+
+	switch (data.Step)
+	{
+	case EStep::AwaitDocument:
+	{
+		if (document == nullptr || document->IsReadOnly())
+		{
+			if (bLate)
+			{
+				late(FString::Format("the inspector opened {} for writing ({})", data.ScenePath, document == nullptr ? FStringView("no document")
+					: document->GetReadOnlyReason().View()));
+			}
+			return;
+		}
+		reflect::SReflectedEdit edit;
+		edit.Op = reflect::EReflectedEditOp::Set;
+		edit.FieldPath = FString(EditedField);
+		const bool bParsed = reflect::ParseYaml(FStringView(CameraValues[to]), edit.Value);
+		data.Revision = document->GetRevision();
+		Check(bParsed && access->RequestEdit(edit), FString::Format("the inspector asks to set {} of {} to {}", EditedField, data.ScenePath,
+			CameraValues[to]));
+		next(EStep::AwaitEdit);
+		return;
+	}
+	case EStep::AwaitEdit:
+	{
+		// The first edit checks the file out on a worker (J6), then the transient build swaps into the slot in a full Pump.
+		const bool bApplied = document != nullptr && document->GetRevision() != data.Revision && document->IsDirty() && !documents.HasPending();
+		if (!bApplied || payloadY != CameraYs[to])
+		{
+			if (bLate)
+			{
+				late(FString::Format("an unsaved edit of {}'s {} shows in its payload (applied: {}; the payload's y: {})", data.ScenePath, EditedField,
+					bApplied, payloadText));
+			}
+			return;
+		}
+		Check(ReadFileText(data.File) == data.FileText, FString::Format("an unsaved edit of {}'s {} shows in its payload (y {}, a transient "
+			"build), and the file is unchanged", data.ScenePath, EditedField, payloadText));
+		data.GameReloads = Editor.GetGameReloads();
+		TouchGameBuild();
+		next(EStep::AwaitReload);
+		return;
+	}
+	case EStep::AwaitReload:
+	{
+		// The reload (at the next frame), then the dirty-documents hook's transient build once the new module loaded.
+		if (Editor.GetGameReloads() == data.GameReloads || payloadY != CameraYs[to])
+		{
+			if (bLate)
+			{
+				late(FString::Format("the unsaved edit survives a module reload (reloads {} -> {}; the payload's y: {})", data.GameReloads,
+					Editor.GetGameReloads(), payloadText));
+			}
+			return;
+		}
+		Check(document != nullptr && document->IsDirty(), FString::Format("the unsaved edit survives a module reload: the payload's y is {} "
+			"again, the document still unsaved", payloadText));
+		data.Revision = document != nullptr ? document->GetRevision() : 0u;
+		documents.RequestUndo(data.SceneId);
+		next(EStep::AwaitUndo);
+		return;
+	}
+	case EStep::AwaitUndo:
+	{
+		const bool bUndone = document != nullptr && document->GetRevision() != data.Revision && !document->IsDirty() && !documents.HasPending();
+		if (!bUndone || payloadY != CameraYs[data.From])
+		{
+			if (bLate)
+			{
+				late(FString::Format("Undo restores {} (undone: {}; the payload's y: {})", data.ScenePath, bUndone, payloadText));
+			}
+			return;
+		}
+		Check(ReadFileText(data.File) == data.FileText, FString::Format("Undo restores the file's {} in the payload (y {}) and leaves {} clean",
+			EditedField, payloadText, data.ScenePath));
+		documents.RequestRedo(data.SceneId);
+		documents.RequestSave(data.SceneId);
+		next(EStep::AwaitSave);
+		return;
+	}
+	case EStep::AwaitSave:
+	{
+		// Saved, and the redone edit's transient build (the document clean again, its revision moved) swapped into the slot.
+		const FString text = ReadFileText(data.File);
+		if (document == nullptr || documents.HasPending() || document->IsDirty() || text == data.FileText || payloadY != CameraYs[to])
+		{
+			if (bLate)
+			{
+				late(FString::Format("Redo and Save write {} ({}; the payload's y: {})", data.ScenePath, document != nullptr
+					? document->GetStatus().View() : FStringView("no document"), payloadText));
+			}
+			return;
+		}
+		// What git diff shows of the copy (everything is staged by FRT.bat new): that one line, and nothing else.
+		const FString expected = data.FileText.Replace(CameraLines[data.From], CameraLines[to]);
+		Check(expected != data.FileText && text == expected, FString::Format("Redo and Save wrote {} canonically: it differs from what it was "
+			"only in the line '{}' (the payload's y: {})", data.ScenePath, CameraLines[to], payloadText));
+		data.Step = EStep::Done;
+		return;
+	}
+	case EStep::Idle:
+	case EStep::Done:
+		return;
+	}
 }
 }
 
@@ -693,6 +1006,79 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 		} },
 		{ 13u, "Asset problems Go to", [] (CEditorSmokeTest& T, CEditor& E, CEngine&) { T.GoToProblem(E); } },
 		{ 15u, "Asset problems Go to listed", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G) { T.CheckProblemsGoTo(E, G); } },
+		// Blank's data (M6 piece L6): its scene and table are resident after BuildEditWorld, held as BuildWorld holds them; the
+		// inspector shows the scene, read-only in place (the scratch copy's writer may edit it, below). A project without
+		// Blank's scene skips these.
+		{ 16u, "Blank's data", [] (CEditorSmokeTest& T, CEditor&, CEngine& G)
+		{
+			SDataSmoke& data = GetDataSmoke();
+			assets::CAssetRegistry* registry = G.GetAssetRegistry();
+			const std::optional<assets::SRecordId> record = registry != nullptr ? registry->Live().Find(assets::GetIdOf(BlankSceneAsset))
+				: std::nullopt;
+			assets::SAssetData scene;
+			if (!record.has_value() || !registry->Live().GetRecord(*record, scene))
+			{
+				T.Log("  skip  Blank's data: this project has no Blank scene (no record of BlankScene.frt's GUID)");
+				return;
+			}
+			data.bScene = true;
+			data.ScenePath = scene.MountPath;
+			data.SceneId = scene.Id;
+			const ui::SLoadedAssetRow sceneRow = DescribeAsset(G, assets::GetIdOf(BlankSceneAsset));
+			const ui::SLoadedAssetRow shapesRow = DescribeAsset(G, assets::GetIdOf(BlankShapesAsset));
+			T.Check(sceneRow.State == assets::EAssetState::Ready && shapesRow.State == assets::EAssetState::Ready && sceneRow.PublicRefs >= 1u
+				&& shapesRow.PrivateRefs >= 1u && sceneRow.Pins == 0u && shapesRow.Pins == 0u,
+				FString::Format("Blank's scene and table are resident after BuildEditWorld: {} (public {}, private {}), {} (public {}, private {})",
+					sceneRow.Name, sceneRow.PublicRefs, sceneRow.PrivateRefs, shapesRow.Name, shapesRow.PublicRefs, shapesRow.PrivateRefs));
+		} },
+		{ 17u, "inspector: Blank's scene", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
+		{
+			const SDataSmoke& data = GetDataSmoke();
+			if (!data.bScene)
+			{
+				return;
+			}
+			const assets::CRegistryView& view = G.GetAssetRegistry()->Live();
+			const std::optional<assets::SRecordId> record = view.Find(assets::GetIdOf(BlankSceneAsset));
+			const std::optional<SInspectorTarget> target = record.has_value() ? MakeInspectorTarget(view, *record) : std::nullopt;
+			T.Check(target.has_value(), FString::Format("the inspector can show {}", data.ScenePath));
+			if (target.has_value())
+			{
+				E.GetInspector().Open(*target);
+			}
+		} },
+		{ 20u, "inspector shows Blank's scene", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
+		{
+			const SDataSmoke& data = GetDataSmoke();
+			if (!data.bScene)
+			{
+				return;
+			}
+			CInspectorPanel& inspector = E.GetInspector();
+			assets::CDocumentAccess* access = inspector.GetAccess();
+			const assets::CDataDocument* document = access != nullptr ? access->GetDocument() : nullptr;
+			// What DrawReflectedObject draws: the scene's fields through the document accessor, in descriptor order.
+			FString fields;
+			if (access != nullptr)
+			{
+				(void)access->ForEachField("", [&] (const reflect::SReflectedField& Field) { fields += fields.IsEmpty() ? Field.Path : ", " + Field.Path; });
+			}
+			const std::optional<float> y = access != nullptr ? ReadVectorY(access->Read(EditedField)) : std::nullopt;
+			const std::optional<float> payloadY = ReadPayloadY(G, assets::GetIdOf(BlankSceneAsset), EditedField);
+			const bool bWriter = G.GetAssetRegistry()->IsWriter();
+			T.Check(inspector.bOpen && document != nullptr && inspector.GetTarget().Id == data.SceneId && access->IsReadOnly() == !bWriter
+				&& fields == "CameraTranslation, Shapes" && y.has_value() && y == payloadY,
+				FString::Format("the inspector shows {} {} with its fields {} (CameraTranslation's y {}, as in the payload)", data.ScenePath,
+					bWriter ? "editable (the scratch copy's writer)" : "read-only", fields, y.has_value() ? FString::Format("{}", *y) : FString("none")));
+			T.Capture(G, "22_inspector");
+		} },
+		{ 21u, "inspector closed", [] (CEditorSmokeTest&, CEditor& E, CEngine&)
+		{
+			if (GetDataSmoke().bScene)
+			{
+				E.GetInspector().bOpen = false;
+			}
+		} },
 		{ 30u, "docked", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
 		{
 			T.Check(E.GetViewport(EViewportTarget::Scene).GetFrame().bVisible, "the Scene view is visible");
@@ -735,6 +1121,8 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			T.Check(E.GetViewport(EViewportTarget::Scene).GetFrame().bVisible, "the Scene tab is selected again");
 			T.Capture(G, "08_windowed");
 			T.EditWorldHash = HashWorld(E.GetEditWorld());
+			// V22: every slot as the first Play finds it; each Stop must leave it so.
+			GetDataSmoke().BeforePlay = SnapshotSlots(G);
 			E.Execute(EEditorCommand::Play);
 		} },
 		{ 151u, "play, first frame", [] (CEditorSmokeTest& T, CEditor&, CEngine& G) { T.Capture(G, "09_play_first_frame"); } },
@@ -750,12 +1138,30 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			T.Check(T.PlayWorldHash != T.EditWorldHash, "the session's world diverged from the edit world");
 			T.Check(HashWorld(E.GetEditWorld()) == T.EditWorldHash, "the edit world is untouched while playing");
 			T.Capture(G, "10_playing");
+			// V22: the session's set preloads Blank's table through the session's game context, as game code would.
+			SDataSmoke& data = GetDataSmoke();
+			if (data.bScene && play.IsPlaying())
+			{
+				data.ShapesPublicBefore = DescribeAsset(G, assets::GetIdOf(BlankShapesAsset)).PublicRefs;
+				const SGameContext context = play.MakeContext();
+				const assets::SAssetId64 shapes[] = { assets::GetIdOf(BlankShapesAsset) };
+				context.WorldAssets.Preload(shapes);
+			}
 			E.Execute(EEditorCommand::TogglePause);
 		} },
-		{ 200u, "paused", [] (CEditorSmokeTest& T, CEditor& E, CEngine&)
+		{ 200u, "paused", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
 		{
 			const CPlaySession& play = E.GetPlaySession();
 			T.Check(play.IsPlaying() && play.IsPaused(), "paused");
+			SDataSmoke& data = GetDataSmoke();
+			if (data.bScene)
+			{
+				const ui::SLoadedAssetRow shapes = DescribeAsset(G, assets::GetIdOf(BlankShapesAsset));
+				T.Check(shapes.PublicRefs == data.ShapesPublicBefore + 1u && shapes.State == assets::EAssetState::Ready && HasSet(G, "Play"),
+					FString::Format("the session's set holds {}: its public refs rose by exactly 1 ({} -> {})", shapes.Name,
+						data.ShapesPublicBefore, shapes.PublicRefs));
+			}
+			data.DuringPlay = SnapshotSlots(G);
 			T.PausedFrames = play.GetWorld()->Clock.SimulatedFrames;
 			E.Execute(EEditorCommand::Step);
 		} },
@@ -771,6 +1177,13 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 		{
 			T.Check(!E.GetPlaySession().IsPlaying() && &E.GetActiveWorld() == &E.GetEditWorld(), "back in edit mode");
 			T.Check(HashWorld(E.GetEditWorld()) == T.EditWorldHash, "Stop left the edit world exactly as Play found it");
+			{
+				const SDataSmoke& data = GetDataSmoke();
+				const FString slots = SnapshotSlots(G);
+				T.Check(slots == data.BeforePlay, FString::Format("{}: every slot's counts and state are as before the first Play ({})", "after the first Stop",
+					CompareSnapshots(data.BeforePlay, slots)));
+				T.Check(!HasSet(G, "Play"), FString::Format("{}: no session set holds an asset", "after the first Stop"));
+			}
 			T.Capture(G, "13_stopped");
 			E.Execute(EEditorCommand::ToggleMaximize, EViewportTarget::Game);
 		} },
@@ -793,17 +1206,48 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			T.Check(E.GetMaximizedViewport() == &E.GetViewport(EViewportTarget::Scene), "the Scene view is maximized");
 			E.Execute(EEditorCommand::Play);
 		} },
+		{ 290u, "play again: the session's set preloads", [] (CEditorSmokeTest&, CEditor& E, CEngine& G)
+		{
+			const CPlaySession& play = E.GetPlaySession();
+			// V22: the session's set preloads Blank's table through the session's game context, as game code would.
+			SDataSmoke& data = GetDataSmoke();
+			if (data.bScene && play.IsPlaying())
+			{
+				data.ShapesPublicBefore = DescribeAsset(G, assets::GetIdOf(BlankShapesAsset)).PublicRefs;
+				const SGameContext context = play.MakeContext();
+				const assets::SAssetId64 shapes[] = { assets::GetIdOf(BlankShapesAsset) };
+				context.WorldAssets.Preload(shapes);
+			}
+		} },
 		{ 300u, "playing maximized", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
 		{
 			const SViewportFrame& game = E.GetViewport(EViewportTarget::Game).GetFrame();
 			T.Check(E.GetMaximizedViewport() == &E.GetViewport(EViewportTarget::Game), "the Game view took the maximized place");
 			T.Check(game.bVisible && game.bFocused, "... visible and focused");
 			T.Capture(G, "14_playing_maximized");
+			SDataSmoke& data = GetDataSmoke();
+			if (data.bScene)
+			{
+				const ui::SLoadedAssetRow shapes = DescribeAsset(G, assets::GetIdOf(BlankShapesAsset));
+				T.Check(shapes.PublicRefs == data.ShapesPublicBefore + 1u && shapes.State == assets::EAssetState::Ready && HasSet(G, "Play"),
+					FString::Format("the session's set holds {}: its public refs rose by exactly 1 ({} -> {})", shapes.Name,
+						data.ShapesPublicBefore, shapes.PublicRefs));
+			}
+			const FString slots = SnapshotSlots(G);
+			T.Check(slots == data.DuringPlay, FString::Format("every slot's counts and state at the same point of the second Play are the first's ({})",
+				CompareSnapshots(data.DuringPlay, slots)));
 			E.Execute(EEditorCommand::Stop);
 		} },
-		{ 320u, "done", [] (CEditorSmokeTest& T, CEditor& E, CEngine&)
+		{ 320u, "done", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
 		{
 			T.Check(!E.GetPlaySession().IsPlaying() && HashWorld(E.GetEditWorld()) == T.EditWorldHash, "stopped, edit world unchanged");
+			{
+				const SDataSmoke& data = GetDataSmoke();
+				const FString slots = SnapshotSlots(G);
+				T.Check(slots == data.BeforePlay, FString::Format("{}: every slot's counts and state are as before the first Play ({})", "after the second Stop",
+					CompareSnapshots(data.BeforePlay, slots)));
+				T.Check(!HasSet(G, "Play"), FString::Format("{}: no session set holds an asset", "after the second Stop"));
+			}
 		} },
 		// ---- input bindings, end to end ----
 		{ 330u, "shipped bindings", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
@@ -1025,6 +1469,40 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			T.Capture(G, "21_data_browser");
 			browser.bOpen = false;
 		} },
+		// The inspector edits Blank's scene (M6 piece L6, V19's smoke half), stepped every frame by UpdateDataEdits: an unsaved
+		// edit shows in the payload, survives a module reload, and Undo restores it; Redo and Save write the canonical file.
+		{ 1100u, "inspector edits", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
+		{
+			if (!T.bCanEditFiles)
+			{
+				return;   // the file edits' step said why
+			}
+			SDataSmoke& data = GetDataSmoke();
+			if (!data.bScene)
+			{
+				T.Log("  skip  inspector edits: this project has no Blank scene");
+				return;
+			}
+			const std::optional<std::filesystem::path> file = G.GetAssetRegistry()->GetMounts().FromMountPath(data.ScenePath);
+			data.File = file.value_or(std::filesystem::path());
+			data.FileText = ReadFileText(data.File);
+			const bool bTemplate = data.FileText.Contains(CameraLines[0]);
+			data.From = bTemplate ? 0u : 1u;
+			const bool bKnown = bTemplate || data.FileText.Contains(CameraLines[1]);
+			T.Check(bKnown, FString::Format("{} holds one of the two camera lines the edits toggle between ('{}')", data.ScenePath, CameraLines[0]));
+			if (!bKnown)
+			{
+				return;
+			}
+			const assets::CRegistryView& view = G.GetAssetRegistry()->Live();
+			const std::optional<assets::SRecordId> record = view.Find(assets::GetIdOf(BlankSceneAsset));
+			if (const std::optional<SInspectorTarget> target = record.has_value() ? MakeInspectorTarget(view, *record) : std::nullopt)
+			{
+				E.GetInspector().Open(*target);
+			}
+			data.Step = SDataSmoke::EStep::AwaitDocument;
+			data.Deadline = platform::MakeDeadline(DataEditTimeoutSeconds);
+		} },
 	};
 
 	// Hitches: the longest frame between two steps goes into the log with the next step.
@@ -1032,6 +1510,12 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	if (MetaStep == EMetaStep::AwaitProvider || MetaStep == EMetaStep::AwaitMeta)
 	{
 		UpdateMetaCreation(Engine);
+	}
+	SDataSmoke& data = GetDataSmoke();
+	const bool bDataEdits = data.Step != SDataSmoke::EStep::Idle && data.Step != SDataSmoke::EStep::Done;
+	if (bDataEdits)
+	{
+		UpdateDataEdits(Editor, Engine, [this] (bool bPassed, FStringView What) { Check(bPassed, What); }, [&] { TouchGameBuild(Editor); });
 	}
 	while (NextStep < std::size(steps) && frame >= steps[NextStep].Frame)
 	{
@@ -1042,10 +1526,23 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	}
 
 	// Done: quit once the captures are on disk and nothing is awaited.
-	const bool bAwaiting = MetaStep == EMetaStep::AwaitProvider || MetaStep == EMetaStep::AwaitMeta;
+	const bool bAwaiting = MetaStep == EMetaStep::AwaitProvider || MetaStep == EMetaStep::AwaitMeta
+		|| (data.Step != SDataSmoke::EStep::Idle && data.Step != SDataSmoke::EStep::Done);
 	if (NextStep == std::size(steps) && !bFinished && !bAwaiting && !Engine.GetRenderer()->HasPendingCaptures())
 	{
 		bFinished = true;
+		// V20's smoke half (M6 piece L6): only the edit world's set holds Blank's scene, so the exit drops it to the soft
+		// cache with the world (CEditor::ShutDown), where the exit barrier releases its payload: the "[assets] exit:
+		// released <n> game payloads, 0 leaked" line after this.
+		if (data.bScene)
+		{
+			FString residency;
+			Engine.GetAssets().ExplainResidency(assets::GetIdOf(BlankSceneAsset), residency);
+			const ui::SLoadedAssetRow scene = DescribeAsset(Engine, assets::GetIdOf(BlankSceneAsset));
+			Check(scene.State == assets::EAssetState::Ready && scene.PublicRefs == 1u && residency.Contains("set World: holds it")
+				&& !HasSet(Engine, "Play"), FString::Format("at exit only the edit world's set holds {} (public {}): it drops to the soft cache "
+				"with the world, and the exit barrier releases its payload", scene.Name, scene.PublicRefs));
+		}
 		// Glyphs are rasterised as text first needs them: the atlas grows with what the run drew.
 		const ImTextureData* atlas = ImGui::GetIO().Fonts->TexData;
 		Log(FString::Format("UI font atlas: {}x{}", atlas->Width, atlas->Height));
