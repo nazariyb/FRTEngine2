@@ -245,9 +245,30 @@ struct SSettingsStore
 	std::vector<SSettingsSchema> Schemas;
 	std::vector<std::vector<SSettingsField>> Fields;
 	std::vector<std::vector<FStringView>> EnumValues;
+	FString ImporterName;   // SetSettingsTypeForTest's store: what its schema's Name views
 };
 
 std::atomic<const SSettingsStore*> PublishedSettings { nullptr };
+// SetSettingsTypeForTest's store: one test settings type's schema, replaced and freed on the main thread while nothing
+// reads settings.
+std::atomic<const SSettingsStore*> TestSettings { nullptr };
+
+const SSettingsSchema* FindSchema (const std::atomic<const SSettingsStore*>& Published, FStringView TypeName) noexcept
+{
+	const SSettingsStore* store = Published.load(std::memory_order_acquire);
+	if (store == nullptr)
+	{
+		return nullptr;
+	}
+	for (const SSettingsSchema& schema : store->Schemas)
+	{
+		if (schema.TypeName == TypeName)
+		{
+			return &schema;
+		}
+	}
+	return nullptr;
+}
 
 // A settings type the rules engine cannot read is a bug in Core's declarations, fatal in every build: without it every
 // importer of the type would silently have no settings, and the rules semantics hash would change with it.
@@ -302,7 +323,8 @@ ETagType GetSettingKind (reflect::EKind Kind) noexcept
 
 /**
  * One settings field of the default instance Object: its kind, its default as rule-file text (FormatSettingDefault) and
- * an Enum's entry names. False for a kind no setting can have.
+ * an Enum's entry names and enum type (whose entries' former names the rules engine reads too). False for a kind no
+ * setting can have.
  */
 bool DescribeSettingsField (const reflect::CTypeRegistry& Registry, const reflect::SFieldInfo& Field, const uint8* Object, SSettingsField& Out,
 	std::vector<FStringView>& OutEnumValues)
@@ -323,6 +345,7 @@ bool DescribeSettingsField (const reflect::CTypeRegistry& Registry, const reflec
 	Out.bAnalyzeRelevant = reflect::HasAnyFlags(Field.Flags, reflect::EFieldFlags::AnalyzeRelevant);
 	if (type->Kind == reflect::EKind::Enum)
 	{
+		Out.EnumType = type->Id;
 		for (const reflect::SEnumEntryInfo& entry : type->EnumEntries)
 		{
 			OutEnumValues.push_back(entry.Name);
@@ -444,19 +467,22 @@ const SSettingsSchema* SImporterDesc::GetSettings () const noexcept
 	{
 		return nullptr;
 	}
-	const SSettingsStore* store = PublishedSettings.load(std::memory_order_acquire);
-	if (store == nullptr)
+	const SSettingsSchema* const schema = FindSchema(PublishedSettings, type);
+	return schema != nullptr ? schema : FindSchema(TestSettings, type);
+}
+
+void SetSettingsTypeForTest (FStringView TypeName, FStringView ImporterName)
+{
+	delete TestSettings.exchange(nullptr, std::memory_order_acq_rel);
+	if (TypeName.IsEmpty())
 	{
-		return nullptr;
+		return;
 	}
-	for (const SSettingsSchema& schema : store->Schemas)
-	{
-		if (schema.TypeName == type)
-		{
-			return &schema;
-		}
-	}
-	return nullptr;
+	SSettingsStore* const store = new SSettingsStore();
+	store->ImporterName = FString(ImporterName.IsEmpty() ? TypeName : ImporterName);
+	BuildSchema(TypeName, store->ImporterName.View(), *store);
+	store->Schemas.back().Fields = std::span<const SSettingsField>(store->Fields.back().data(), store->Fields.back().size());
+	TestSettings.store(store, std::memory_order_release);
 }
 
 void RegisterImporterSettingsTypes ()

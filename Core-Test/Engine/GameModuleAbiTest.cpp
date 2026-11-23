@@ -520,7 +520,8 @@ static_assert(sizeof(assets::SSettingsSchema) == 56u && offsetof(assets::SSettin
 	&& offsetof(assets::SSettingsSchema, Fields) == 40u);
 static_assert(sizeof(assets::SSettingsField) == 72u && offsetof(assets::SSettingsField, Name) == 0u
 	&& offsetof(assets::SSettingsField, Kind) == 16u && offsetof(assets::SSettingsField, Default) == 24u
-	&& offsetof(assets::SSettingsField, EnumValues) == 48u && offsetof(assets::SSettingsField, bAnalyzeRelevant) == 64u);
+	&& offsetof(assets::SSettingsField, EnumValues) == 48u && offsetof(assets::SSettingsField, bAnalyzeRelevant) == 64u
+	&& offsetof(assets::SSettingsField, EnumType) == 66u);   // X6's S0 amendment: in the former padding, nothing moved
 
 // Validators (Assets/Validation/DataValidator.h).
 static_assert(sizeof(assets::SDataValidatorInfo) == 32u && offsetof(assets::SDataValidatorInfo, Name) == 0u
