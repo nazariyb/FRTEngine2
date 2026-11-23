@@ -4,6 +4,7 @@
 #include <unordered_set>
 
 #include "Asserts.h"
+#include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Catalog/Catalog.h"
 #include "Assets/Runtime/LoadPipeline.h"
@@ -71,6 +72,45 @@ struct CAssetManager::SImpl
 			return std::nullopt;
 		}
 		return Catalog().ResolvePath(Ref.Path);
+	}
+
+	/**
+	 * LoadNow of a mount path (an optional "#label"), from a path-only constant or text: the id when the catalog holds the
+	 * path, else one request by path (decision 52), which waits Queued for the initial scan to commit it - or fails once as
+	 * unknown after the scan (LOAD001, LOAD003 over a cooked catalog), as CLoadSet::Preload's path-only constants do.
+	 */
+	HAsset LoadNowByPath (FStringView Path, std::source_location Where)
+	{
+		CStreamableManager& manager = *Desc.Streamable;
+		if (const std::optional<SAssetId64> id = Catalog().ResolvePath(Path))
+		{
+			return manager.LoadNowSlot(*id, Where);
+		}
+		CStreamableManager::SImpl& impl = CStreamableManager::SImpl::Of(manager);
+		frt_assert(impl.IsMainThread());
+		++impl.Totals.LoadNowTotal;
+		impl.AccountSyncLoad(Where);
+		SRequestEntry entry;
+		entry.Path = Path;
+		CStreamableHandle handle = impl.MakeRequest(std::span<const SRequestEntry>(&entry, 1u), ELoadPriority::High, Where.file_name(),
+			Where.line(), 0u);
+		(void)handle.WaitUntilComplete();
+		return handle.GetSlot(0u);
+	}
+
+	// The names LoadNow was asked for that named nothing once the catalog knew every name: each said once.
+	std::unordered_set<FString> UnknownNames;
+
+	void ReportUnknownName (FStringView Text)
+	{
+		if (!UnknownNames.insert(FString(Text)).second)
+		{
+			return;
+		}
+		// LOAD001 in dev (a build provider), LOAD003 over a cooked catalog, as for an unknown id (decision 52, §13.4).
+		const bool bDev = CStreamableManager::SImpl::Of(*Desc.Streamable).Provider != nullptr;
+		log::Error(log::Assets, "{} LoadNow(\"{}\"): the name names no asset the catalog holds", FormatDiagnosticCode(bDev ? Load001 : Load003),
+			Text);
 	}
 };
 
@@ -149,31 +189,32 @@ HAsset CAssetManager::LoadNowSlot (SAssetRefConst Ref, std::source_location Wher
 		Impl->CheckHint(Ref, id);
 		return manager.LoadNowSlot(id, Where);
 	}
-	if (Ref.Path.IsEmpty())
-	{
-		return {};
-	}
-	if (const std::optional<SAssetId64> id = Impl->Catalog().ResolvePath(Ref.Path))
-	{
-		return manager.LoadNowSlot(*id, Where);
-	}
-	// A path the catalog does not hold yet: one request by path (decision 52), which waits Queued for the initial scan to
-	// commit it - or fails once as unknown after the scan - as CLoadSet::Preload's path-only constants do.
-	CStreamableManager::SImpl& impl = CStreamableManager::SImpl::Of(manager);
-	frt_assert(impl.IsMainThread());
-	++impl.Totals.LoadNowTotal;
-	impl.AccountSyncLoad(Where);
-	SRequestEntry entry;
-	entry.Path = Ref.Path;
-	CStreamableHandle handle = impl.MakeRequest(std::span<const SRequestEntry>(&entry, 1u), ELoadPriority::High, Where.file_name(), Where.line(), 0u);
-	(void)handle.WaitUntilComplete();
-	return handle.GetSlot(0u);
+	return Ref.Path.IsEmpty() ? HAsset {} : Impl->LoadNowByPath(Ref.Path, Where);
 }
 
 HAsset CAssetManager::LoadNowSlot (FStringView Text, std::source_location Where)
 {
-	const std::optional<SAssetId64> id = Resolve(Text);
-	return id.has_value() ? Impl->Desc.Streamable->LoadNowSlot(*id, Where) : HAsset {};
+	// Decision 52 for text: a LoadNow never fails for timing. A mount path waits for its own record (a request by path).
+	if (Text.StartsWith('/'))
+	{
+		return Impl->LoadNowByPath(Text, Where);
+	}
+	// "Alias:Name" and "DataTable:Name#Row" have no request form, and the catalog knows names only once its initial scan is
+	// complete: the wait is for the scan (a Wait-scope round commits the registry's deltas whole, as LoadNow's own wait).
+	CStreamableManager& manager = *Impl->Desc.Streamable;
+	if (!manager.IsInitialScanComplete())
+	{
+		(void)manager.PumpUntil([&] { return manager.IsInitialScanComplete(); }, -1.0, EPumpScope::Wait);
+	}
+	if (const std::optional<SAssetId64> id = Resolve(Text))
+	{
+		return manager.LoadNowSlot(*id, Where);
+	}
+	if (manager.IsInitialScanComplete())
+	{
+		Impl->ReportUnknownName(Text);
+	}
+	return {};
 }
 
 HAsset CAssetManager::TryGetSlot (SAssetRefConst Ref) const

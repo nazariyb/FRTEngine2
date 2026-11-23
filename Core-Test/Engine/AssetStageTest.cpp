@@ -6,7 +6,8 @@
 //   through its private /Engine registry; an id a file added after the scan creates fails once with LOAD001; Resolve
 //   answers a GUID constant, a path-only constant, a former path, Alias:Name and DataTable:T#Row with the same ids in dev
 //   mode and in cooked mode over a loose cook, and a stale path hint resolves by GUID and logs one line (decisions 4, 5);
-//   the [Assets] keys are read at StartUp (decision 38); IsIdle counts a registry quiesced mid-scan as done;
+//   the [Assets] keys are read at StartUp (decision 38); IsIdle counts a registry quiesced mid-scan as done; LoadNow by
+//   text while the scan runs waits (a path for its record, a name for the scan) and an unknown name logs LOAD001 once;
 // - asset reload of data (decision 37): a rewritten document reloads into the same slot with ContentVersion + 1, one
 //   Reloaded change; a malformed rewrite keeps the old payload and logs LOAD001 once;
 // - invariant 10: dev and cooked mode publish the same (id, change, ContentVersion) sequence and payload values;
@@ -706,6 +707,35 @@ TEST_F(AssetStageTest, ARequestForAnIdAFileAddedAfterTheScanCreatesFailsWithLoad
 	EXPECT_TRUE(assets::detail::HasFailed(second));
 	World->Frame();
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << DescribeLines(capture).CStr();
+}
+
+// Decision 52 for LoadNow by text: while the initial scan runs, a mount path waits for its own record and "Alias:Name"
+// for the scan (the catalog knows names once it is complete), so neither fails for timing; a name still unknown after the
+// scan fails with LOAD001 once, however often it is asked for. Two stages, so each form starts with the scan incomplete.
+TEST_F(AssetStageTest, LoadNowByTextWhileTheScanRunsWaitsInsteadOfFailingAndAnUnknownNameLogsLoad001Once)
+{
+	test::CLogCapture capture;
+	SStageWorld::SOptions options;
+	options.bWaitForScan = false;
+	Start(options);
+	ASSERT_FALSE(World->Manager().IsInitialScanComplete()) << "the scan was complete: nothing was tested";
+	const HAsset hero = World->Assets().LoadNowSlot(FStringView("/Project/Data/Hero.frt"));
+	ASSERT_TRUE(assets::detail::IsReady(hero));
+	EXPECT_EQ(DisplayNameOf(hero), "Hero");
+	ASSERT_TRUE(World->WaitForScan());
+	World->Exit(false);
+
+	Start(options);
+	ASSERT_FALSE(World->Manager().IsInitialScanComplete()) << "the scan was complete: nothing was tested";
+	const HAsset rifle = World->Assets().LoadNowSlot(FStringView("Weapon:Rifle"));
+	ASSERT_TRUE(assets::detail::IsReady(rifle));
+	EXPECT_EQ(SStageWorld::Table().GetId64(rifle), GetIdOf(RifleRef));
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u) << DescribeLines(capture).CStr();
+
+	EXPECT_FALSE(World->Assets().LoadNowSlot(FStringView("Weapon:Nothing")).IsValid());
+	EXPECT_FALSE(World->Assets().LoadNowSlot(FStringView("Weapon:Nothing")).IsValid());
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "Weapon:Nothing"), 1u) << "names what was asked for: " << DescribeLines(capture).CStr();
 }
 
 
