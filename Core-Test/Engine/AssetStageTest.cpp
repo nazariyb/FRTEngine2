@@ -41,7 +41,9 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <regex>
 #include <span>
+#include <string>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -63,10 +65,14 @@
 #include "Assets/Cook/Cooker.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Editing/DataDocument.h"
+#include "Assets/Editing/DocumentSet.h"
 #include "Assets/FileWatcherService.h"
 #include "Assets/Io/IoTypes.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Manager/LoadSet.h"
+#include "Assets/Meta/AssetCommands.h"
+#include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Pipeline/BuildService.h"
@@ -854,6 +860,120 @@ TEST_F(AssetStageFontTest, AnExitDuringTheInitialScanCountsTheQuiescedRegistryAs
 	EXPECT_TRUE(World->Manager().PumpUntil([&] { return World->Manager().IsIdle(); }, 10.0, EPumpScope::Frame));
 	EXPECT_LT(NowSeconds() - start, 1.0);
 	World->Stage->ShutDown();
+}
+
+
+// ---------------- The hosts' services (decisions 27, 52; the stable lines) ----------------
+
+namespace
+{
+// The lines of Capture that match Pattern (std::regex_search over "[category] text\n").
+std::vector<std::smatch> MatchLines (const test::CLogCapture& Capture, const std::regex& Pattern, std::vector<std::string>& Storage)
+{
+	Storage.clear();
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		Storage.push_back(entry.Line.View().ToStdString());
+	}
+	std::vector<std::smatch> matches;
+	for (const std::string& line : Storage)
+	{
+		std::smatch match;
+		if (std::regex_search(line, match, Pattern))
+		{
+			matches.push_back(match);
+		}
+	}
+	return matches;
+}
+}
+
+// Decision 52: the hosts' wait before their first BuildWorld is the manager's PumpUntil, which carries a cold registry's
+// scan to completion, saying it waits, then logging the registry's `[assets] initial scan:` line, the one FRT.bat verify
+// reads (Verify.py's INITIAL_SCAN_LINE), with the record count the registry reports; once the scan is complete the line
+// comes alone; without a project registry nothing is waited for or said.
+TEST_F(AssetStageFontTest, TheWaitBeforeBuildWorldCompletesAColdScanAndLogsTheLineVerifyReads)
+{
+	SStageWorld::SOptions options;
+	options.bWaitForScan = false;
+	Start(options);
+	ASSERT_FALSE(World->Manager().IsInitialScanComplete()) << "the scan was complete: nothing was tested";
+	const std::regex summary(R"(^\[assets\] initial scan: (\d+) files, (\d+) records, ([\d.]+) ms; BuildWorld waited ([\d.]+) ms \(analyzed (\d+), hashed (\d+)\)\n?$)");
+	std::vector<std::string> storage;
+	{
+		test::CLogCapture capture;
+		const double waited = World->Stage->WaitBeforeBuildWorld();
+		EXPECT_TRUE(World->Manager().IsInitialScanComplete());
+		EXPECT_GT(waited, 0.0);
+		EXPECT_EQ(CountLines(capture, "waiting for the initial scan of 2 mount(s)"), 1u) << DescribeLines(capture).CStr();
+		const std::vector<std::smatch> lines = MatchLines(capture, summary, storage);
+		ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();
+		const SInitialScanReport& report = World->Stage->GetCatalogRegistry()->GetInitialScanReport();
+		EXPECT_EQ(std::stoul(lines[0][1].str()), report.Files);
+		EXPECT_EQ(std::stoul(lines[0][2].str()), report.Records);
+		EXPECT_EQ(report.Records, 9u) << "the four fonts and the five project files";
+		EXPECT_EQ(std::stoul(lines[0][5].str()), report.Analyzed);
+	}
+	{
+		test::CLogCapture capture;
+		(void)World->Stage->WaitBeforeBuildWorld();
+		EXPECT_EQ(CountLines(capture, "waiting for"), 0u);
+		EXPECT_EQ(MatchLines(capture, summary, storage).size(), 1u) << DescribeLines(capture).CStr();
+	}
+	World->Exit(false);
+	options.bProject = false;
+	options.bWriter = false;
+	Start(options);
+	test::CLogCapture capture;
+	EXPECT_EQ(World->Stage->WaitBeforeBuildWorld(), 0.0);
+	EXPECT_EQ(CountLines(capture, "initial scan"), 0u) << DescribeLines(capture).CStr();
+}
+
+// The idle line: once the host's first BuildWorld ran (NoteWorldBuilt), the first Pump in which the front door is idle logs
+// `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>), failed <m>, sync loads <k>`, once: n counts every asset
+// published since StartUp once - the fonts read during the cold scan, which went to the soft cache since, too - d the data
+// assets and tables, r the raw files; k the loads outside a loading phase. Never before NoteWorldBuilt, never twice.
+TEST_F(AssetStageFontTest, TheIdleLineIsLoggedOnceAfterTheWorldIsBuiltAndCountsEveryAssetPublishedSinceStartUpByKind)
+{
+	SStageWorld::SOptions options;
+	options.bWaitForScan = false;
+	Start(options);
+	test::CLogCapture capture;
+	{
+		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("UI start-up");
+		for (const SAssetRefConst& font : builtin::UiFonts)
+		{
+			std::vector<uint8> bytes;
+			ASSERT_TRUE(World->Assets().ReadRaw(font, bytes));
+		}
+	}
+	(void)World->Stage->WaitBeforeBuildWorld();
+	CLoadSet set("World");
+	{
+		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
+		set.Preload({ HeroRef, AmmoRef });
+	}
+	std::vector<uint8> blob;
+	ASSERT_TRUE(World->Assets().ReadRaw(BlobRef, blob));   // outside a phase: one gameplay sync load
+	ASSERT_TRUE(World->WaitIdle());
+	EXPECT_EQ(CountLines(capture, "idle at frame"), 0u) << "not before the world is built";
+	World->Stage->NoteWorldBuilt();
+	ASSERT_TRUE(World->FramesUntil([&] { return CountLines(capture, "idle at frame") != 0u; }));
+	const uint64 frame = World->FrameNumber;
+	for (uint32 i = 0u; i < 4u; ++i)
+	{
+		World->Frame();
+	}
+	std::vector<std::string> storage;
+	const std::vector<std::smatch> lines = MatchLines(capture,
+		std::regex(R"(^\[assets\] idle at frame (\d+): loaded (\d+) \(data (\d+), raw (\d+)\), failed (\d+), sync loads (\d+)\n?$)"), storage);
+	ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(std::stoull(lines[0][1].str()), frame);
+	EXPECT_EQ(lines[0][2].str(), "7") << "Hero, Ammo, Blob and the four fonts";
+	EXPECT_EQ(lines[0][3].str(), "2");
+	EXPECT_EQ(lines[0][4].str(), "5");
+	EXPECT_EQ(lines[0][5].str(), "0");
+	EXPECT_EQ(lines[0][6].str(), "1");
 }
 
 
@@ -1690,6 +1810,16 @@ TEST_F(AssetStageTest, BaseToBaseReFinalizesFromTheDdcWithNoBuild)
 	EXPECT_EQ(phases.EmptyBarriers, 1u);
 	const SAssetStageFigures after = World->Stage->GetFigures();
 	EXPECT_EQ(after.Builds, before.Builds) << "re-finalized from the DDC";
+	EXPECT_GT(after.Reads, before.Reads) << "read again from the DDC";
+	EXPECT_EQ(after.Resident + 1u, before.Resident) << "the Cached Pistol, which nothing held, was freed (decision 24)";
+	// Decision 27's line around a host's reload, from the same figures.
+	{
+		test::CLogCapture capture;
+		World->Stage->LogModuleReload(before);
+		ASSERT_EQ(capture.GetEntries().size(), 1u);
+		EXPECT_EQ(capture.GetEntries()[0].Line, FString::Format("[module] reload: resident {} -> {}, builds 0, reads {}\n", before.Resident,
+			after.Resident, after.Reads - before.Reads));
+	}
 	EXPECT_EQ(assets::detail::FindLoaded(GetIdOf(HeroRef)), held.Hero) << "the same slots";
 	EXPECT_EQ(assets::detail::FindLoaded(GetIdOf(RifleRef)), held.Rifle);
 	EXPECT_TRUE(assets::detail::IsReady(held.Hero));
@@ -1835,5 +1965,111 @@ TEST_F(AssetStageTest, ADirtyDocumentsEditSurvivesTheReloadWithNoDdcWrite)
 	EXPECT_EQ(ddcAfter.RecordWrites, ddcBefore.RecordWrites);
 	EXPECT_EQ(ddcAfter.ValueWrites, ddcBefore.ValueWrites);
 	World->Stage->SetDirtyDocumentsHook({});
+}
+
+namespace
+{
+// The editor's document host over the stage's registry (as CEditorDocumentHost): its mounts, the lifecycle's writer of
+// /Project, busy while the lifecycle's own op runs.
+class CStageDocumentHost final : public IDataDocumentHost
+{
+public:
+	explicit CStageDocumentHost (CAssetRegistry& InRegistry) : Registry(InRegistry) {}
+
+	const CMountTable* GetMounts () override { return &Registry.GetMounts(); }
+	SDocumentWriteAccess GetWriteAccess (FStringView) override
+	{
+		CAssetRepairs* repairs = Registry.GetRepairs();
+		CAssetWriter* writer = repairs != nullptr ? repairs->GetWriterOf(ProjectMountId) : nullptr;
+		if (writer == nullptr)
+		{
+			return { nullptr, "no writer of /Project" };
+		}
+		if (repairs->IsWorking())
+		{
+			return { nullptr, {}, true };
+		}
+		return { writer, {} };
+	}
+
+	CAssetRegistry& Registry;
+};
+}
+
+// Decision 25 through the editor's documents (CAssetStage::UpdateTransientBuilds): an edit of an open document builds its
+// working copy and the held payload shows it in its slot; asking again with nothing changed builds nothing; an undo back to
+// the file's bytes publishes the file's tree again, a redo the edit; after a module reload whose barrier released the
+// weapon's type, the dirty-documents hook (bAll) builds the edit again over the new layout; nothing reaches the DDC.
+TEST_F(AssetStageTest, AnOpenDocumentsEditsLoadAsTransientBuildsAnUndoRestoresTheFileAndTheEditSurvivesAReload)
+{
+	Start();
+	SHeldWorld held(*World);
+	ASSERT_TRUE(held.Load());
+	ASSERT_EQ(DamageOf(held.Rifle), 10);
+	CAssetStage& stage = *World->Stage;
+	CStageDocumentHost host(*stage.GetAssetRegistry());
+	CDocumentSet documents(&host);
+	const SAssetId rifleId { RifleRef.Guid, 0u };
+	SDiagnostic problem;
+	CDataDocument* document = documents.Open(rifleId, RifleRef.Path, &problem);
+	ASSERT_NE(document, nullptr) << problem.Message.CStr();
+	ASSERT_FALSE(document->IsReadOnly()) << document->GetReadOnlyReason().CStr();
+	const SDdcCounters ddcBefore = World->Ddc.GetCounters();
+	const auto builds = [&] { return stage.GetBuildService()->GetCounters().Builds; };
+	const uint64 buildsAtOpen = builds();
+	stage.UpdateTransientBuilds(documents);
+	for (uint32 i = 0u; i < 3u; ++i)
+	{
+		World->Frame();
+	}
+	EXPECT_EQ(builds(), buildsAtOpen) << "an opened, clean document builds nothing";
+
+	// Applies what the documents queued (a check-out may wait for the lifecycle), then builds what changed.
+	const auto apply = [&]
+	{
+		const bool bApplied = World->FramesUntil([&] { (void)documents.ApplyPending(); return !documents.HasPending(); });
+		stage.UpdateTransientBuilds(documents);
+		return bApplied;
+	};
+	reflect::SReflectedEdit edit;
+	edit.Op = reflect::EReflectedEditOp::Set;
+	edit.FieldPath = "Damage";
+	ASSERT_TRUE(reflect::ParseYaml("42", edit.Value));
+	documents.Enqueue(SAssetCommand { rifleId, edit });
+	ASSERT_TRUE(apply());
+	ASSERT_TRUE(document->IsDirty());
+	ASSERT_TRUE(World->FramesUntil([&] { return DamageOf(held.Rifle) == 42; })) << DamageOf(held.Rifle).value_or(-1);
+	EXPECT_EQ(assets::detail::FindLoaded(GetIdOf(RifleRef)), held.Rifle) << "in the same slot";
+	const uint64 buildsAfterEdit = builds();
+	stage.UpdateTransientBuilds(documents);
+	ASSERT_TRUE(World->WaitIdle());
+	EXPECT_EQ(builds(), buildsAfterEdit) << "nothing changed: nothing builds again";
+
+	documents.RequestUndo(rifleId);
+	ASSERT_TRUE(apply());
+	EXPECT_FALSE(document->IsDirty());
+	ASSERT_TRUE(World->FramesUntil([&] { return DamageOf(held.Rifle) == 10; })) << "the file's tree again";
+	documents.RequestRedo(rifleId);
+	ASSERT_TRUE(apply());
+	ASSERT_TRUE(World->FramesUntil([&] { return DamageOf(held.Rifle) == 42; }));
+	const SDdcCounters ddcAfter = World->Ddc.GetCounters();
+	EXPECT_EQ(ddcAfter.RecordWrites, ddcBefore.RecordWrites) << "an unsaved edit is never written to the DDC";
+	EXPECT_EQ(ddcAfter.ValueWrites, ddcBefore.ValueWrites);
+
+	uint32 hookRuns = 0u;
+	stage.SetDirtyDocumentsHook([&]
+	{
+		++hookRuns;
+		stage.UpdateTransientBuilds(documents, true);
+	});
+	const uint64 buildsBeforeReload = builds();
+	ASSERT_TRUE(World->Reload("layout").IsEmpty());
+	ASSERT_TRUE(World->FramesUntil([&] { return World->Assets().IsIdle() && DamageOf(held.Rifle) == 42; }))
+		<< DamageOf(held.Rifle).value_or(-1);
+	EXPECT_EQ(hookRuns, 1u);
+	EXPECT_GT(builds(), buildsBeforeReload) << "the edit built again over the new layout";
+	EXPECT_TRUE(assets::detail::IsReady(held.Rifle));
+	stage.SetDirtyDocumentsHook({});
+	documents.ShutDown();
 }
 #endif

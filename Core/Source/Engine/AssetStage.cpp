@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <optional>
 #include <system_error>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -12,10 +13,13 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Catalog/Catalog.h"
 #include "Assets/Catalog/CookedRegistry.h"
 #include "Assets/Catalog/RegistryCatalog.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Editing/DataDocument.h"
+#include "Assets/Editing/DocumentSet.h"
 #include "Assets/FileWatcherService.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Io/IoTypes.h"
@@ -26,6 +30,7 @@
 #include "Assets/Meta/Migrations.h"
 #include "Assets/Meta/Safety.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/CpuDataPool.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Runtime/StreamableManager.h"
@@ -34,12 +39,14 @@
 #include "Assets/Vcs/VcsProviderSet.h"
 #include "Config/Config.h"
 #include "Engine/GameModule.h"
+#include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/FileLock.h"
 #include "Platform/IoBackend.h"
 #include "Platform/Platform.h"
 #include "Platform/Thread.h"
+#include "Platform/Timestamp.h"
 #include "Reflect/TypeRegistry.h"
 
 
@@ -90,6 +97,36 @@ struct CAssetStage::SImpl
 	uint64 StartReads = 0u;
 	// The leak report's lines already logged (the exit barrier's, in dev): ShutDown's report repeats none of them.
 	std::unordered_set<FString> ReportedLeaks;
+
+	// The idle line (NoteWorldBuilt): the distinct ids published since StartUp, with their kinds, kept until it is logged.
+	bool bIdleLineArmed = false;
+	bool bIdleLineLogged = false;
+	std::unordered_map<uint64, assets::EAssetTypeIndex> Published;
+
+	// Decision 25's transient builds (UpdateTransientBuilds), by the document's main id.
+	struct STransientDocument
+	{
+		uint64 Revision = 0u;            // the document's revision last looked at
+		bool bBuilt = false;             // a transient build of it was asked for
+		hash::SContentHash FileHash;     // the registry's hash of its file at the last build
+	};
+	std::unordered_map<uint64, STransientDocument> TransientDocuments;
+	uint64 TransientRevision = 0u;       // the stage's own revisions, one per RunTransient: always newer
+	uint64 TransientRegistryRevision = ~0ull;
+
+	// Every Published change of the manager's last publication, once each, with its kind (the catalog's).
+	void NotePublished ()
+	{
+		for (const assets::SStreamableChange& change : Manager->GetChanges())
+		{
+			if (change.Change != assets::EAssetChange::Published || Published.contains(change.Id.Value))
+			{
+				continue;
+			}
+			const std::optional<assets::SCatalogEntry> entry = GetCatalog()->Find(change.Id);
+			Published.emplace(change.Id.Value, entry.has_value() ? entry->AssetType : assets::EAssetTypeIndex::Invalid);
+		}
+	}
 
 	[[nodiscard]] assets::ICatalog* GetCatalog () const noexcept
 	{
@@ -630,9 +667,34 @@ void CAssetStage::Pump (uint64 Frame)
 	{
 		return;
 	}
+	// What a frame wait outside the frame published (a Frame-scope PumpUntil leaves it in GetChanges until this Pump).
+	if (!s.bIdleLineLogged)
+	{
+		s.NotePublished();
+	}
 	// The registry's commits and the build service's tick are the full Pump's step 2 (the catalog's Tick): nothing else
 	// pumps the registry.
 	CStreamableManager::CEngineAccess(*s.Manager).Pump(assets::SPumpParams { Frame, s.FinalizeBudgetMs });
+	if (s.bIdleLineLogged)
+	{
+		return;
+	}
+	s.NotePublished();
+	if (s.bIdleLineArmed && s.Assets->IsIdle())
+	{
+		uint32 data = 0u;
+		uint32 raw = 0u;
+		for (const auto& [id, kind] : s.Published)
+		{
+			data += kind == assets::EAssetTypeIndex::DataAsset || kind == assets::EAssetTypeIndex::DataTable ? 1u : 0u;
+			raw += kind == assets::EAssetTypeIndex::Raw ? 1u : 0u;
+		}
+		const assets::SStreamingStats stats = s.Manager->GetStats();
+		log::Info(log::Assets, "idle at frame {}: loaded {} (data {}, raw {}), failed {}, sync loads {}", Frame, s.Published.size(), data, raw,
+			stats.FailedTotal, stats.SyncLoadsInGameplay);
+		s.bIdleLineLogged = true;
+		s.Published = {};
+	}
 }
 
 void CAssetStage::UnloadGameModuleForExit (CGameModule& Module)
@@ -917,5 +979,117 @@ SAssetStageFigures CAssetStage::GetFigures () const
 #endif
 	figures.Reads = s.Dispatcher->GetStats().GroupsIssued - s.StartReads;
 	return figures;
+}
+
+double CAssetStage::WaitBeforeBuildWorld ()
+{
+	SImpl& s = *Impl;
+	assets::CAssetRegistry* registry = GetAssetRegistry();
+	if (!s.bRunning || registry == nullptr)
+	{
+		return 0.0;
+	}
+	const uint64 start = platform::ReadTimestamp();
+	CStreamableManager& manager = *s.Manager;
+	// A quiesced registry's scan state never moves again: nothing to wait for (its scan will not complete).
+	const auto done = [&] { return manager.IsInitialScanComplete() || registry->IsQuiesced(); };
+	if (!done())
+	{
+		// The M3 form of §5.4's progress bar: a line now and then while the wait lasts. Each PumpUntil ends at the next
+		// line's time at the latest; one that ends sooner without the scan cannot progress (it said so).
+		log::Info(log::Assets, "waiting for the initial scan of {} mount(s)", registry->GetMounts().GetMounts().size());
+		constexpr double LineSeconds = 1.0;
+		for (;;)
+		{
+			const uint64 roundStart = platform::ReadTimestamp();
+			if (manager.PumpUntil(done, LineSeconds) || done())
+			{
+				break;
+			}
+			if (platform::TimestampToSeconds(platform::ReadTimestamp() - roundStart) < LineSeconds * 0.5)
+			{
+				log::Warning(log::Assets, "the initial scan cannot complete: BuildWorld runs without it");
+				break;
+			}
+			const assets::SAssetRegistryCounters& counters = registry->GetCounters();
+			log::Info(log::Assets, "initial scan: {} files listed, {} analyzed so far", counters.Scanned, counters.Analyzed);
+		}
+	}
+	const double waited = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
+	const assets::SInitialScanReport& report = registry->GetInitialScanReport();
+	log::Info(log::Assets, "initial scan: {} files, {} records, {:.1f} ms; BuildWorld waited {:.1f} ms (analyzed {}, hashed {})", report.Files,
+		report.Records, report.TotalMs, waited, report.Analyzed, report.Hashed);
+	return waited;
+}
+
+void CAssetStage::NoteWorldBuilt ()
+{
+	Impl->bIdleLineArmed = true;
+}
+
+void CAssetStage::LogModuleReload (const SAssetStageFigures& Before) const
+{
+	const SAssetStageFigures after = GetFigures();
+	log::Info("module", "reload: resident {} -> {}, builds {}, reads {}", Before.Resident, after.Resident,
+		after.Builds - std::min(after.Builds, Before.Builds), after.Reads - std::min(after.Reads, Before.Reads));
+}
+
+void CAssetStage::UpdateTransientBuilds (const assets::CDocumentSet& Documents, bool bAll)
+{
+#if FRT_WITH_DEV_TOOLS
+	SImpl& s = *Impl;
+	if (!s.bRunning || s.BuildService == nullptr)
+	{
+		return;
+	}
+	// A dirty document's file changed since it built (a pull, another tool): the service dropped its unsaved build for the
+	// file's, so it builds again - looked at only when the registry committed something since the last call.
+	const assets::CAssetRegistry* registry = s.Registry.get();
+	const uint64 registryRevision = registry != nullptr ? registry->GetRevision() : 0u;
+	const bool bRegistryMoved = registryRevision != s.TransientRegistryRevision;
+	s.TransientRegistryRevision = registryRevision;
+	const auto fileHashOf = [&] (FStringView MountPath)
+	{
+		hash::SContentHash contentHash;
+		if (registry != nullptr)
+		{
+			const assets::CRegistryView& view = registry->Live();
+			assets::SFileData file;
+			if (const std::optional<uint32> row = view.FindFile(MountPath); row.has_value() && view.GetFile(*row, file))
+			{
+				contentHash = file.ContentHash;
+			}
+		}
+		return contentHash;
+	};
+	std::unordered_set<uint64> open;
+	for (const assets::CDataDocument* document : Documents.GetDocuments())
+	{
+		const assets::SAssetId64 id = assets::MakeAssetId64(assets::SAssetId { document->GetId().Guid, 0u });
+		open.insert(id.Value);
+		SImpl::STransientDocument& state = s.TransientDocuments[id.Value];
+		const bool bMoved = document->GetRevision() != state.Revision;
+		state.Revision = document->GetRevision();
+		bool bBuild = bAll ? document->IsDirty() || state.bBuilt : bMoved && (document->IsDirty() || state.bBuilt);
+		hash::SContentHash fileHash;
+		if (bBuild || (document->IsDirty() && state.bBuilt && bRegistryMoved))
+		{
+			fileHash = fileHashOf(document->GetMountPath());
+			bBuild = bBuild || fileHash != state.FileHash;
+		}
+		if (!bBuild)
+		{
+			continue;
+		}
+		state.bBuilt = true;
+		state.FileHash = fileHash;
+		s.BuildService->RunTransient(id, document->GetTree(), ++s.TransientRevision);
+	}
+	// Closed documents are forgotten: the editor closes only clean ones, whose last build (if any) was their file's tree.
+	std::erase_if(s.TransientDocuments, [&] (const auto& Entry) { return !open.contains(Entry.first); });
+#else
+	(void)Documents;
+	(void)bAll;
+#endif
 }
 }

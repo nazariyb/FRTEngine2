@@ -43,6 +43,7 @@ class CAssetRegistry;
 class CBuildService;
 class CCookedRegistry;
 class CDerivedDataCache;
+class CDocumentSet;
 class CFileWatcherService;
 class CIoDispatcher;
 class CLoadSet;
@@ -133,7 +134,8 @@ struct SAssetStageFigures
  *   GpuDecompression (Auto | Off), IoStagingMB (128). It logs `[assets] stage: backend=<name> target=<T> source=ddc|loose`.
  *
  * Pump(Frame), once per frame from CEngine::BeginFrame after input and the worker completions: the manager's full Pump,
- * whose step 2 ticks the catalog (the registry's commits) and the build service - nothing else pumps the registry.
+ * whose step 2 ticks the catalog (the registry's commits) and the build service - nothing else pumps the registry - and,
+ * once a host's first BuildWorld ran (NoteWorldBuilt), the `[assets] idle at frame` line the first time all is idle.
  *
  * Exit (decision 6). UnloadGameModuleForExit first: the build service and the registry quiesce (the registry writes its
  * exit snapshot while the game's types are still bound), the leak report of the refs still held then (the Module set
@@ -204,9 +206,44 @@ public:
 	void OnModuleLoaded (const CGameModule& Module);
 	// [Automation] DeterministicStreaming (§8.10).
 	void SetDeterministic (bool bEnabled, uint32 LatencyFrames = 0u);
-	// Decision 25: re-runs the transient build of every dirty document after a module load.
+	// Decision 25: re-runs the transient build of every dirty document after a module load (the editor's:
+	// UpdateTransientBuilds with bAll).
 	void SetDirtyDocumentsHook (TUniqueFunction<void ()> Hook);
 	[[nodiscard]] SAssetStageFigures GetFigures () const;
+
+	// ---- The hosts' services (decisions 25, 27, 52; the stable log lines of piece K6) ----
+	/**
+	 * What a host calls before its first BuildWorld (decision 52; §5.4: game code never sees "unknown"): the manager's
+	 * PumpUntil(IsInitialScanComplete), the one wait, which drives the registry's commits, with the progress lines
+	 * CAssetRegistry::WaitBeforeBuildWorld printed while it lasts (`[assets] waiting for the initial scan of <n> mount(s)`,
+	 * then about once a second `[assets] initial scan: <listed> files listed, <analyzed> analyzed so far`), then
+	 * `[assets] initial scan: <files> files, <records> records, <ms> ms; BuildWorld waited <ms> ms (analyzed <a>, hashed
+	 * <h>)`. A quiesced registry's scan never completes: no wait then. Without a project registry (cooked mode, no project,
+	 * [Assets] Registry=0) it logs nothing and returns 0. Returns the milliseconds waited.
+	 */
+	double WaitBeforeBuildWorld ();
+	/**
+	 * The host's first BuildWorld ran: the first Pump after it in which the asset manager is idle (CAssetManager::IsIdle)
+	 * logs, once, `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>), failed <m>, sync loads <k>` - n the distinct
+	 * assets published since StartUp (fonts that dropped to the soft cache count), d of them data assets and tables, r raw
+	 * files; m the loads failed (FailedTotal), k the synchronous loads outside a loading phase (SyncLoadsInGameplay).
+	 */
+	void NoteWorldBuilt ();
+	// Decision 27's line around a host's module reload: `[module] reload: resident <a> -> <b>, builds <n>, reads <m>`, a
+	// from Before (GetFigures before the reload path began), the rest from now.
+	void LogModuleReload (const SAssetStageFigures& Before) const;
+	/**
+	 * Decision 25, the editor's half: Documents' unsaved edits load as transient builds (CBuildService::RunTransient: the
+	 * document's builder over a copy of its working tree, never written to the DDC or BuildState; a result publishes only
+	 * if newer, and swaps into the slot in a full Pump). The editor calls it once its frame applied the documents' commands:
+	 * every open document whose revision moved since the last call builds its working copy when it is dirty, or when it was
+	 * built before (an undo or revert back to the file's bytes publishes the file's tree, so no edit stays on screen), and
+	 * a dirty document builds again when the registry hashes its file differently from when it last built (the service
+	 * dropped its unsaved build for the changed file's). bAll (the dirty-documents hook after a module load, whose barrier
+	 * released the old builds' types): every dirty or once-built document builds again. Each build takes a newer revision
+	 * of the stage's own, so the service never refuses one as old. Nothing without a build service (Release).
+	 */
+	void UpdateTransientBuilds (const assets::CDocumentSet& Documents, bool bAll = false);
 
 	struct SImpl;
 
