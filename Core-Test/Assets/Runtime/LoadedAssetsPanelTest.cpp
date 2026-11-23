@@ -9,6 +9,8 @@
 // - Retry is offered on a Failed slot of a manager with a build provider and only there; it calls IBuildProvider::Retry,
 //   loads the asset again inside a loading phase (no gameplay sync load) and leaves no request open;
 // - "Dump loaded" is the manager's DumpLoaded;
+// - a manager that went is never read again (the model answers as if it had none until the next Refresh), and a selection
+//   made over one manager does not carry over to the next, whose table hands out the same handles;
 // - where editor data is compiled, the payload view of a data asset (H6Test.Simple, built by the real DataAsset builder
 //   and loaded by frt.DataAsset's type) lists its fields with their values, a loading slot's view is its type's
 //   placeholder and says so, a table's view is its selected row (clamped to its rows), and a test blob has none; in
@@ -18,6 +20,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <vector>
 
 #include "TestCommon.h"
@@ -308,6 +311,54 @@ TEST(LoadedAssetsPanelTest, WithoutABuildProviderNoSlotOffersRetry)
 	model.Refresh(world.Get());
 	EXPECT_FALSE(model.CanRetry(slot));
 	EXPECT_EQ(model.Retry(slot), EAssetState::Failed);
+}
+
+TEST(LoadedAssetsPanelTest, AManagerThatWentIsNotReadAgainAndASelectionDoesNotCarryOverToTheNextManager)
+{
+	FRT_TEST_MEMORY_POOL();
+	ui::CLoadedAssetsModel model;
+	HAsset firstSlot;
+	{
+		CStreamableTestWorld world(test::SStreamableWorldDesc { .bProvider = true, .Name = "LoadedAssetsFirst" });
+		const SAssetId64 broken = TestId(31u);
+		world.AddAsset(broken, test::STestAssetTypes::BlobIndex, { "first" });
+		world.Provider.SetFailed(broken, "the test builder refuses it");
+		world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&broken, 1u)));
+		ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete(); }, 10.0));
+		firstSlot = world.Table.Find(broken);
+		model.Select(firstSlot);
+		model.Refresh(world.Get());
+		ASSERT_TRUE(model.HasManager());
+		ASSERT_EQ(model.GetSelection(), firstSlot);
+		ASSERT_EQ(model.GetRowCount(), 1u);
+		ASSERT_TRUE(model.CanRetry(firstSlot));
+	}
+
+	// Its manager went with no Refresh since (the window closed or collapsed while the stage ended): nothing reads it.
+	EXPECT_FALSE(model.HasManager());
+	EXPECT_FALSE(model.DescribeSlot(firstSlot).Slot.IsValid());
+	EXPECT_FALSE(model.DescribeRow(0u).Slot.IsValid()) << "the last Refresh's rows name nothing now";
+	EXPECT_TRUE(model.ExplainSelection().IsEmpty());
+	EXPECT_FALSE(model.CanRetry(firstSlot));
+	EXPECT_EQ(model.Retry(firstSlot), EAssetState::Registered);
+	EXPECT_TRUE(model.DumpLoaded().IsEmpty());
+
+	// The next manager's table hands out handles of its own, the first one most likely equal to the first table's (and its
+	// manager may sit where the first one did): the old selection is not this manager's.
+	CStreamableTestWorld world(test::SStreamableWorldDesc { .bProvider = true, .Name = "LoadedAssetsSecond" });
+	const SAssetId64 other = TestId(32u);
+	world.AddAsset(other, test::STestAssetTypes::BlobIndex, { "second" });
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&other, 1u)));
+	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete(); }, 10.0));
+	const HAsset secondSlot = world.Table.Find(other);
+	std::printf("[loaded assets] first slot %u/%u, second slot %u/%u\n", firstSlot.Index, firstSlot.Generation, secondSlot.Index,
+		secondSlot.Generation);
+	model.Refresh(world.Get());
+	EXPECT_TRUE(model.HasManager());
+	EXPECT_FALSE(model.GetSelection().IsValid()) << "a selection never carries over to another manager";
+	ASSERT_EQ(model.GetRowCount(), 1u);
+	EXPECT_EQ(model.DescribeRow(0u).Id, other);
+	EXPECT_FALSE(model.CanRetry(secondSlot));
 }
 
 TEST(LoadedAssetsPanelTest, ThePayloadViewShowsADataAssetsFieldsATablesRowAndNamesAPlaceholder)

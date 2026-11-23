@@ -27,7 +27,8 @@
 // The Loaded assets window (LoadedAssetsPanel.h; M6 decision 29, piece N6). The model reads the manager's insides
 // (Assets/Runtime/LoadPipeline.h: its slot table, catalog, asset-type registry, build provider and sync-load locations)
 // the way the manager's own DumpLoaded does, on the main thread, and keeps nothing of them past the call but slot handles,
-// which a later Refresh checks against the table before it uses them.
+// which a later Refresh checks against the table before it uses them, and the manager's link, through which every call
+// reaches the manager only while it runs.
 namespace frt::ui
 {
 using assets::CSlotTable;
@@ -171,7 +172,11 @@ private:
 
 struct CLoadedAssetsModel::SImpl
 {
+	// The manager the last Refresh read, and its link (LoadPipeline.h: what its decode completions hold, cleared when the
+	// manager goes). Every call reaches the manager only while the link still names it, so neither a manager that went nor
+	// one made since at the same address (it has a link of its own) is reached through the pointer.
 	CStreamableManager* Manager = nullptr;
+	std::shared_ptr<assets::SManagerLink> Link;
 	assets::SStreamingStats Stats;
 	std::vector<SLoadedAssetSet> Sets;
 	std::vector<FString> SyncLoads;
@@ -199,9 +204,14 @@ struct CLoadedAssetsModel::SImpl
 	EAssetState ViewState = EAssetState::Registered;
 	bool bViewBuilt = false;
 
+	// The last Refresh's manager while it runs, else null.
 	[[nodiscard]] CStreamableManager::SImpl* GetManagerImpl () const noexcept
 	{
-		return Manager != nullptr ? &CStreamableManager::SImpl::Of(*Manager) : nullptr;
+		return Link != nullptr ? Link->Impl : nullptr;
+	}
+	[[nodiscard]] CStreamableManager* GetManager () const noexcept
+	{
+		return GetManagerImpl() != nullptr ? Manager : nullptr;
 	}
 
 	void ResetView ()
@@ -319,14 +329,17 @@ void CLoadedAssetsModel::Refresh (CStreamableManager& Manager)
 {
 	SImpl& self = *Impl;
 	CStreamableManager::SImpl& impl = CStreamableManager::SImpl::Of(Manager);
-	if (self.Manager != &Manager)
+	if (self.Link != impl.Link)
 	{
-		// Another manager: nothing read from the last one holds. A selection made before the first Refresh (no manager
-		// yet) is this one's.
-		const HAsset selection = self.Manager == nullptr ? self.Selection : HAsset {};
-		const uint32 selectedRow = self.Manager == nullptr ? self.SelectedRow : 0u;
+		// Another manager (by its link: one made where a gone one was has a new link), or the first: nothing read from the
+		// last one holds - a slot handle of its table can name another asset in this one's. A selection made while no
+		// manager was read (none yet, or after Clear) is this one's.
+		const bool bKeepSelection = self.Link == nullptr;
+		const HAsset selection = bKeepSelection ? self.Selection : HAsset {};
+		const uint32 selectedRow = bKeepSelection ? self.SelectedRow : 0u;
 		Clear();
 		self.Manager = &Manager;
+		self.Link = impl.Link;
 		self.Selection = selection;
 		self.SelectedRow = selectedRow;
 	}
@@ -446,6 +459,7 @@ void CLoadedAssetsModel::Clear ()
 {
 	SImpl& self = *Impl;
 	self.Manager = nullptr;
+	self.Link.reset();
 	self.Stats = assets::SStreamingStats {};
 	self.Sets.clear();
 	self.SyncLoads.clear();
@@ -459,7 +473,7 @@ void CLoadedAssetsModel::Clear ()
 
 bool CLoadedAssetsModel::HasManager () const noexcept
 {
-	return Impl->Manager != nullptr;
+	return Impl->GetManagerImpl() != nullptr;
 }
 
 void CLoadedAssetsModel::SetFilter (FStringView Text, bool bFailedOnly)
@@ -561,7 +575,7 @@ FString CLoadedAssetsModel::ExplainSelection () const
 	const CStreamableManager::SImpl* impl = Impl->GetManagerImpl();
 	if (impl != nullptr && impl->Table.IsLive(Impl->Selection))
 	{
-		Impl->Manager->ExplainResidency(impl->Table.GetId64(Impl->Selection), text);
+		Impl->GetManager()->ExplainResidency(impl->Table.GetId64(Impl->Selection), text);
 	}
 	return text;
 }
@@ -599,8 +613,9 @@ EAssetState CLoadedAssetsModel::Retry (HAsset Slot, double TimeoutSeconds)
 	{
 		// The request lives only for this call: the window holds nothing between frames (a host may end its stage while
 		// the window is open). A slot something else holds keeps loading if the wait times out.
-		assets::SLoadingPhaseScope phase = Impl->Manager->BeginLoadingPhase("Loaded assets: Retry");
-		assets::CStreamableHandle handle = Impl->Manager->Request(std::span<const SAssetId64>(&id, 1u), assets::ELoadPriority::High);
+		CStreamableManager& manager = *Impl->GetManager();
+		assets::SLoadingPhaseScope phase = manager.BeginLoadingPhase("Loaded assets: Retry");
+		assets::CStreamableHandle handle = manager.Request(std::span<const SAssetId64>(&id, 1u), assets::ELoadPriority::High);
 		if (!phase.End(TimeoutSeconds))
 		{
 			log::Warning(log::Assets, "Loaded assets: Retry of {} did not complete within {} s", name, TimeoutSeconds);
@@ -615,11 +630,12 @@ EAssetState CLoadedAssetsModel::Retry (HAsset Slot, double TimeoutSeconds)
 FString CLoadedAssetsModel::DumpLoaded () const
 {
 	FString text;
-	if (Impl->Manager == nullptr)
+	CStreamableManager* manager = Impl->GetManager();
+	if (manager == nullptr)
 	{
 		return text;
 	}
-	Impl->Manager->DumpLoaded(text);
+	manager->DumpLoaded(text);
 	log::Info(log::Assets, "Loaded assets: Dump loaded\n{}", text.View().TrimEnd("\n"));
 	return text;
 }

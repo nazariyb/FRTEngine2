@@ -37,8 +37,11 @@ class IReflectedAccess;
  *
  * CLoadedAssetsModel is the window without ImGui (what Core-Test checks: the rows it would draw); CLoadedAssetsPanel draws
  * it (ImGui builds; Headless builds declare Draw and define nothing). Both read the streamable manager the caller passes -
- * the debug tools pass the process's current one (the asset stage's), none before a stage exists - and hold no request,
- * ref or pointer into it across frames, so a host may shut its asset stage down while the window is open. Main thread.
+ * the debug tools pass the process's current one (the asset stage's), none before a stage exists - and hold no request
+ * or ref of it across frames, only its link (Assets/Runtime/LoadPipeline.h: the token its decode completions hold, cleared
+ * when it goes), through which every call reaches it while it runs. So a host may end its asset stage, or replace it,
+ * whether the window is open, closed or collapsed: a manager that went is never read again, and nothing read from one
+ * (a selection, a payload view) carries over to the next, even one made at the same address. Main thread.
  */
 namespace frt::ui
 {
@@ -98,12 +101,15 @@ public:
 	/**
 	 * Reads Manager now: its stats, the load sets, the sync-load locations and the list of live slots that pass the
 	 * filter, in the chosen order (only the sort column's values are computed for every slot); drops a selection whose
-	 * slot is gone and rebuilds the payload view when the selection's payload changed. Main thread, outside the
-	 * manager's Pump.
+	 * slot is gone and rebuilds the payload view when the selection's payload changed. A manager other than the last
+	 * Refresh's (told apart by its link, not its address) starts from nothing: the selection goes too. Main thread,
+	 * outside the manager's Pump.
 	 */
 	void Refresh (assets::CStreamableManager& Manager);
 	// Forgets the manager and everything read from it (the window's state when no manager runs).
 	void Clear ();
+	// The last Refresh's manager still runs. Every call below that reads the manager reads nothing once it went (an empty
+	// row or text, no Retry), until a Refresh with the next one.
 	[[nodiscard]] bool HasManager () const noexcept;
 
 	// Text: a case-insensitive part of the debug name (empty: every slot); bFailedOnly: Failed slots only. Applies at the

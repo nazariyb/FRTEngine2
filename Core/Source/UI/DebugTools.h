@@ -65,8 +65,9 @@ public:
 	float GetMsPerFrame () const { return StatMsPerFrame; }
 
 	bool bShowDisplaySettings = true;   // the game's display settings (not the editor's window)
-	// The Loaded assets window (its close button and the Stats panel's button toggle it). It holds nothing of the
-	// streamable manager between frames, so a host may end its asset stage while it is open.
+	// The Loaded assets window (its close button and the Stats panel's button toggle it). It holds no request or ref of
+	// the streamable manager between frames, only the manager's link, so a host may end or replace its asset stage
+	// whether the window is open or not.
 	bool bShowLoadedAssets = false;
 
 private:
