@@ -26,7 +26,8 @@
 //   ends and are issued again; base -> base re-finalizes with 0 builds; base -> default changes the payload and the
 //   Damage>=11 query; base -> renamed keeps the slot (a child process: renamed cannot share a process with base); base ->
 //   layout rebuilds; base -> gone leaves held slots Unbound with LOAD001 and frees the rest; a dirty document's edit
-//   survives with no DDC write; the empty-image barrier at the first module load is counted (M5's N6).
+//   survives with no DDC write; the empty-image barrier at the first module load is counted (M5's N6); a reload whose
+//   build fails to load logs no LOAD001 and runs no dirty-documents hook.
 // Core-TestGame exists in Debug and Development only, and the dev pipeline in dev builds: in Release only the cooked
 // stage's refusal, the idempotent shutdown and the font constants' GUIDs run.
 #include <gtest/gtest.h>
@@ -414,7 +415,7 @@ struct SStageWorld
 	FString Reload (FStringView InVariant)
 	{
 		FString error = LoadGame(InVariant);
-		Stage->OnModuleLoaded();
+		Stage->OnModuleLoaded(Module);
 		return error;
 	}
 
@@ -1650,6 +1651,41 @@ TEST_F(AssetStageTest, BaseToGoneLeavesHeldSlotsUnboundWithLoad001AndFreesUnheld
 	EXPECT_FALSE(SStageWorld::Table().IsLive(held.Pistol)) << "nothing held it: freed";
 	EXPECT_TRUE(assets::detail::IsReady(held.Hero));
 	EXPECT_TRUE(assets::detail::IsReady(held.Ammo));
+}
+
+// A reload whose new build does not load: the release listener resumed already, with no module loaded, so the held Rifle
+// stays Unbound and silent; the stage's OnModuleLoaded, which CEngine::ReloadGameModule calls after every Load, then does
+// nothing - no LOAD001 blaming a type that is merely not loaded yet, no dirty-documents hook over released types. The
+// next build that loads binds it again.
+TEST_F(AssetStageTest, AReloadWhoseBuildFailsToLoadLogsNoLoad001AndRunsNoDirtyDocumentsHook)
+{
+	Start();
+	CLoadSet held("Test");
+	held.Preload({ RifleRef });
+	ASSERT_TRUE(held.WaitUntilComplete(30.0));
+	World->Frame();
+	const HAsset rifle = assets::detail::FindLoaded(GetIdOf(RifleRef));
+	ASSERT_TRUE(assets::detail::IsReady(rifle));
+	uint32 hookRuns = 0u;
+	World->Stage->SetDirtyDocumentsHook([&] { ++hookRuns; });
+	test::CLogCapture capture;
+	EXPECT_FALSE(World->Module.Load("FrtTestGameThatIsNeverBuilt", GetTestBinariesDir()));
+	World->Stage->OnModuleLoaded(World->Module);
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		World->Frame();
+	}
+	EXPECT_EQ(assets::detail::GetState(rifle), EAssetState::Unbound);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(hookRuns, 0u);
+
+	ASSERT_TRUE(World->Reload("base").IsEmpty());
+	ASSERT_TRUE(World->WaitIdle());
+	EXPECT_TRUE(assets::detail::IsReady(rifle)) << "the build that loads binds it again";
+	EXPECT_EQ(DamageOf(rifle), 10);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(hookRuns, 1u);
+	World->Stage->SetDirtyDocumentsHook({});
 }
 
 // Decision 25: an unsaved edit (a transient build of Hero's tree) survives a module reload - the dirty-documents hook

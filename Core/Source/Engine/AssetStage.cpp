@@ -872,9 +872,11 @@ EAssetStageMode CAssetStage::GetMode () const noexcept
 	return Impl->Desc.Mode;
 }
 
-void CAssetStage::OnModuleLoaded ()
+void CAssetStage::OnModuleLoaded (const CGameModule& Module)
 {
-	if (Impl->bRunning)
+	// A Load that failed told the release listener already (CGameModule::Fail), with no image: that resume left the
+	// released types' slots Unbound and silent. A second, "loaded" resume would blame each one's type with a LOAD001.
+	if (Impl->bRunning && Module.IsLoaded())
 	{
 		CStreamableManager::CEngineAccess(*Impl->Manager).OnModuleLoaded();
 	}

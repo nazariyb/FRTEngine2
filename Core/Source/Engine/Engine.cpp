@@ -398,10 +398,11 @@ bool CEngine::ReloadGameModule ()
 		return false;
 	}
 	const bool bLoaded = GameModule->Load(name);
-	// The stage's resume (decision 24) and the dirty documents' transient builds (decision 25), loaded or not.
+	// The stage's resume (decision 24) and the dirty documents' transient builds (decision 25) when it loaded; the stage
+	// does nothing after a Load that failed.
 	if (AssetStage)
 	{
-		AssetStage->OnModuleLoaded();
+		AssetStage->OnModuleLoaded(*GameModule);
 	}
 	return bLoaded;
 }

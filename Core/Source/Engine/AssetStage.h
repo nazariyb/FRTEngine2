@@ -198,8 +198,10 @@ public:
 	[[nodiscard]] EAssetStageMode GetMode () const noexcept;
 
 	// ---- Engine operations (CStreamableManager::CEngineAccess, which only the stage, the renderer and tests reach) ----
-	// After CGameModule::Load: the manager's resume and the dirty-documents hook (decision 25).
-	void OnModuleLoaded ();
+	// After every CGameModule::Load of Module: when it loaded, the manager's resume and the dirty-documents hook (decision
+	// 25); when it did not, nothing - the release listener already resumed with no module loaded, so the slots of the
+	// released types stay Unbound without a LOAD001 blaming their types, and no transient build runs over released types.
+	void OnModuleLoaded (const CGameModule& Module);
 	// [Automation] DeterministicStreaming (§8.10).
 	void SetDeterministic (bool bEnabled, uint32 LatencyFrames = 0u);
 	// Decision 25: re-runs the transient build of every dirty document after a module load.

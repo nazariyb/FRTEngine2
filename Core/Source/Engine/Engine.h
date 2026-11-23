@@ -255,8 +255,9 @@ public:
 	const FString& GetGameModuleError () const;
 	// Loads the game module again (CGameModule::Load of its name): the release barrier, then the new build, its types
 	// registered and finalized, every module-release listener told which types changed, and the asset stage's resume
-	// (CAssetStage::OnModuleLoaded: Unbound slots load again, the dirty documents build again). Precondition: the host has
-	// destroyed everything holding the module's code - game instances, the worlds they populated, play sessions. Returns
+	// (CAssetStage::OnModuleLoaded: Unbound slots load again, the dirty documents build again; nothing when the new build
+	// did not load, whose slots stay Unbound until one does). Precondition: the host has destroyed everything holding the
+	// module's code - game instances, the worlds they populated, play sessions. Returns
 	// whether the module loaded; false also when none was ever asked for. Every owner of work that may reach the
 	// module's code is a listener of the barrier itself (the asset registry, a build scheduler): nothing waits here first.
 	bool ReloadGameModule ();
