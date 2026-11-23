@@ -9,6 +9,7 @@
 #include "Profiler/MetricsAggregator.h"
 #include "Profiler/ProfilingSession.h"
 #include "Profiler/SceneDescriptor.h"
+#include "UI/LoadedAssetsPanel.h"
 
 
 namespace frt
@@ -30,8 +31,10 @@ namespace frt
 /**
  * The engine's debug tools (GEA "Debugging and Development Tools"): frame stats and GPU
  * timings, ray-counter metrics, profiling sessions, and the Stats, Renderer, Sky / Sun, Editor
- * and DisplaySettings panels. Shared by the runtime (an overlay, toggled with I) and the editor
- * (docked panels). Window names are stable: saved ImGui layouts keep finding them.
+ * and DisplaySettings panels, plus the Loaded assets window (ui::CLoadedAssetsPanel, M6 decision
+ * 29), closed until the Stats panel's "Loaded assets" button opens it. Shared by the runtime (an
+ * overlay, toggled with I) and the editor (docked panels). Window names are stable: saved ImGui
+ * layouts keep finding them.
  */
 class FRT_CORE_API CDebugTools
 {
@@ -62,6 +65,9 @@ public:
 	float GetMsPerFrame () const { return StatMsPerFrame; }
 
 	bool bShowDisplaySettings = true;   // the game's display settings (not the editor's window)
+	// The Loaded assets window (its close button and the Stats panel's button toggle it). It holds nothing of the
+	// streamable manager between frames, so a host may end its asset stage while it is open.
+	bool bShowLoadedAssets = false;
 
 private:
 	void DrawStatsPanel (const SContext& Context);
@@ -105,5 +111,7 @@ private:
 	// the panel's (63 bytes, what its field shows): CEntity::Name itself has none.
 	static constexpr uint32 MaxEntityNameBytes = 63u;
 	FString EntityNameEdit;
+
+	ui::CLoadedAssetsPanel LoadedAssets;
 };
 }

@@ -1,0 +1,949 @@
+#include "UI/LoadedAssetsPanel.h"
+
+#include <algorithm>
+#include <cstring>
+#include <optional>
+#include <unordered_map>
+#include <utility>
+
+#include "Asserts.h"
+#include "Assets/AssetRef.h"
+#include "Assets/AssetTypes.h"
+#include "Assets/Catalog/Catalog.h"
+#include "Assets/Runtime/BuildProvider.h"
+#include "Assets/Runtime/CpuDataPool.h"
+#include "Assets/Runtime/LoadPipeline.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Types/DataTable.h"
+#include "Assets/Types/RawType.h"
+#include "Log/Log.h"
+#include "Reflect/ReflectedAccess.h"
+#include "Reflect/TreeWalkers.h"
+#include "Reflect/TypeDesc.h"
+#include "Reflect/TypeRegistry.h"
+#include "UI/ReflectedObjectWidgets.h"
+
+
+// The Loaded assets window (LoadedAssetsPanel.h; M6 decision 29, piece N6). The model reads the manager's insides
+// (Assets/Runtime/LoadPipeline.h: its slot table, catalog, asset-type registry, build provider and sync-load locations)
+// the way the manager's own DumpLoaded does, on the main thread, and keeps nothing of them past the call but slot handles,
+// which a later Refresh checks against the table before it uses them.
+namespace frt::ui
+{
+using assets::CSlotTable;
+using assets::CStreamableManager;
+using assets::EAssetState;
+using assets::ESlotCount;
+using assets::HAsset;
+using assets::SAssetId64;
+
+FStringLiteral GetAssetStateName (EAssetState State) noexcept
+{
+	switch (State)
+	{
+		case EAssetState::Registered: return "Registered";
+		case EAssetState::Queued: return "Queued";
+		case EAssetState::Building: return "Building";
+		case EAssetState::Reading: return "Reading";
+		case EAssetState::Decoding: return "Decoding";
+		case EAssetState::WaitingDeps: return "WaitingDeps";
+		case EAssetState::Finalizing: return "Finalizing";
+		case EAssetState::Ready: return "Ready";
+		case EAssetState::Cached: return "Cached";
+		case EAssetState::Failed: return "Failed";
+		case EAssetState::Unloading: return "Unloading";
+		case EAssetState::Unbound: return "Unbound";
+	}
+	return "?";
+}
+
+namespace
+{
+constexpr FStringView DataAssetTypeName = "frt.DataAsset";
+constexpr FStringView DataTableTypeName = "frt.DataTable";
+constexpr FStringView RawTypeName = "frt.Raw";
+
+[[nodiscard]] bool IsResidentState (EAssetState State) noexcept
+{
+	return State == EAssetState::Ready || State == EAssetState::Cached;
+}
+
+// The bytes every residency pool charges the slot (CpuData, GpuTextures, GpuGeometry, Audio).
+[[nodiscard]] uint64 GetChargedBytes (const CSlotTable& Table, HAsset Slot) noexcept
+{
+	uint64 bytes = 0u;
+	for (uint32 pool = 0u; pool < assets::SlotPoolCount; ++pool)
+	{
+		bytes += Table.GetResidentBytes(Slot, pool);
+	}
+	return bytes;
+}
+
+[[nodiscard]] FString GetDebugName (const CStreamableManager::SImpl& Impl, SAssetId64 Id)
+{
+	FString name;
+	Impl.Catalog.GetDebugName(Id, name);
+	return name;
+}
+
+[[nodiscard]] FStringView GetAssetTypeName (const CStreamableManager::SImpl& Impl, HAsset Slot) noexcept
+{
+	const assets::EAssetTypeIndex assetType = Impl.Table.GetAssetType(Slot);
+	return Impl.Types.IsValid(assetType) ? Impl.Types.Get(assetType).Name : FStringView("?");
+}
+
+/**
+ * Payload references as the window shows them (reflect::IReferenceText for CTypedInstanceAccess): the target's debug name
+ * as the path, and its identity - the slot table's when the target has a slot, else one made from the 64-bit id, for
+ * display only (the accessor is read-only, so it is never written back). A row of a resident table is named by its key.
+ * Main thread, while the manager it is bound to runs.
+ */
+class CPayloadReferenceText final : public reflect::IReferenceText
+{
+public:
+	void Bind (const CStreamableManager::SImpl* InImpl) noexcept { Impl = InImpl; }
+
+	bool AssetToText (SAssetId64 Id, assets::SArchiveRef& Out) const override
+	{
+		if (Impl == nullptr || !Id.IsValid())
+		{
+			return false;
+		}
+		Out = assets::SArchiveRef {};
+		Out.Id = IdentityOf(Id);
+		Impl->Catalog.GetDebugName(Id, Out.Path);
+		return true;
+	}
+
+	bool RowToText (const assets::SRowKey& Row, assets::SArchiveRef& Out) const override
+	{
+		if (Impl == nullptr || Row.IsNull())
+		{
+			return false;
+		}
+		Out = assets::SArchiveRef {};
+		Out.Id = IdentityOf(Row.Table);
+		Impl->Catalog.GetDebugName(Row.Table, Out.Path);
+		Out.Row = RowKeyOf(Row);
+		return true;
+	}
+
+private:
+	[[nodiscard]] assets::SAssetId IdentityOf (SAssetId64 Id) const
+	{
+		const HAsset slot = Impl->Table.Find(Id);
+		if (Impl->Table.IsLive(slot))
+		{
+			const assets::SAssetId id = Impl->Table.GetAssetId(slot);
+			if (id.IsValid())
+			{
+				return id;
+			}
+		}
+		assets::SAssetId made;
+		std::memcpy(made.Guid.Bytes, &Id.Value, sizeof(Id.Value));
+		made.Guid.Bytes[assets::SGuid::Size - 1u] = 0x6Eu;   // never all zero: a null reference reads as one
+		return made;
+	}
+
+	[[nodiscard]] FString RowKeyOf (const assets::SRowKey& Row) const
+	{
+		const HAsset table = Impl->Table.Find(Row.Table);
+		if (Impl->Table.IsLive(table) && IsResidentState(Impl->Table.GetState(table)) && GetAssetTypeName(*Impl, table) == DataTableTypeName)
+		{
+			if (const auto* payload = static_cast<const assets::CDataTable*>(Impl->Table.GetPayload(table)))
+			{
+				const auto* row = static_cast<const uint8*>(payload->FindByRowRef(Row.RowId));
+				const auto* rows = static_cast<const uint8*>(payload->GetRowData());
+				if (row != nullptr && rows != nullptr && payload->GetRowStride() != 0u)
+				{
+					return FString(payload->GetKey(static_cast<uint32>((row - rows) / payload->GetRowStride())));
+				}
+			}
+		}
+		return FString::Format("#{:016x}", Row.RowId);
+	}
+
+	const CStreamableManager::SImpl* Impl = nullptr;
+};
+}
+
+
+struct CLoadedAssetsModel::SImpl
+{
+	CStreamableManager* Manager = nullptr;
+	assets::SStreamingStats Stats;
+	std::vector<SLoadedAssetSet> Sets;
+	std::vector<FString> SyncLoads;
+	std::vector<HAsset> Rows;
+	uint32 LiveCount = 0u;
+
+	FString Filter;
+	bool bFailedOnly = false;
+	ELoadedAssetsSort Sort = ELoadedAssetsSort::Slot;
+	bool bDescending = false;
+
+	HAsset Selection;
+	uint32 SelectedRow = 0u;
+
+	// The payload view, rebuilt when what it was built from changes (FRT_WITH_EDITOR_DATA).
+	CPayloadReferenceText References;
+#if FRT_WITH_EDITOR_DATA
+	std::optional<reflect::CTypedInstanceAccess> Access;
+#endif
+	FString PayloadNote;
+	HAsset ViewSlot;
+	const void* ViewPayload = nullptr;
+	uint32 ViewVersion = 0u;
+	uint32 ViewRow = ~0u;
+	EAssetState ViewState = EAssetState::Registered;
+	bool bViewBuilt = false;
+
+	[[nodiscard]] CStreamableManager::SImpl* GetManagerImpl () const noexcept
+	{
+		return Manager != nullptr ? &CStreamableManager::SImpl::Of(*Manager) : nullptr;
+	}
+
+	void ResetView ()
+	{
+#if FRT_WITH_EDITOR_DATA
+		Access.reset();
+#endif
+		PayloadNote.Clear();
+		ViewSlot = HAsset {};
+		ViewPayload = nullptr;
+		ViewVersion = 0u;
+		ViewRow = ~0u;
+		ViewState = EAssetState::Registered;
+		bViewBuilt = false;
+	}
+
+	void UpdatePayloadView (const CStreamableManager::SImpl& Impl);
+};
+
+void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SImpl& Impl)
+{
+#if FRT_WITH_EDITOR_DATA
+	const CSlotTable& table = Impl.Table;
+	if (!table.IsLive(Selection))
+	{
+		ResetView();
+		return;
+	}
+	const void* payload = table.GetPayload(Selection);
+	const EAssetState state = table.GetState(Selection);
+	const uint32 version = table.GetContentVersion(Selection);
+	if (bViewBuilt && ViewSlot == Selection && ViewPayload == payload && ViewVersion == version && ViewState == state && ViewRow == SelectedRow)
+	{
+		return;
+	}
+	ResetView();
+	bViewBuilt = true;
+	ViewSlot = Selection;
+	ViewPayload = payload;
+	ViewVersion = version;
+	ViewState = state;
+	ViewRow = SelectedRow;
+
+	if (payload == nullptr || payload == CSlotTable::GetUnboundSentinel() || state == EAssetState::Unbound || state == EAssetState::Unloading)
+	{
+		PayloadNote = FString::Format("no payload ({})", GetAssetStateName(state));
+		return;
+	}
+	References.Bind(&Impl);
+	const reflect::SWalkOptions options { .References = &References };
+	// A slot that is not resident serves its type's placeholder (§8.9, decision 23): shown, and named as one.
+	const FString prefix = IsResidentState(state) ? FString() : FString::Format("placeholder ({}): ", GetAssetStateName(state));
+	const FStringView assetType = GetAssetTypeName(Impl, Selection);
+	if (assetType == DataTableTypeName)
+	{
+		const auto* data = static_cast<const assets::CDataTable*>(payload);
+		const uint32 count = data->GetCount();
+		if (count == 0u)
+		{
+			PayloadNote = FString::Format("{}an empty table", prefix);
+			return;
+		}
+		SelectedRow = std::min(SelectedRow, count - 1u);
+		ViewRow = SelectedRow;
+		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(data->GetRowTypeId());
+		if (info == nullptr || info->Kind != reflect::EKind::Struct)
+		{
+			PayloadNote = FString::Format("{}{} row(s) of a row type this process does not know", prefix, count);
+			return;
+		}
+		Access.emplace(data->GetRowTypeId(), data->GetRow(SelectedRow), options);
+		PayloadNote = FString::Format("{}row {} of {}: {} ({})", prefix, SelectedRow + 1u, count, data->GetKey(SelectedRow), info->Name);
+		return;
+	}
+	if (assetType == RawTypeName)
+	{
+		const auto* raw = static_cast<const assets::SRawPayload*>(payload);
+		PayloadNote = FString::Format("{}{} byte(s) of raw data", prefix, raw->Bytes.size());
+		return;
+	}
+	if (assetType == DataAssetTypeName)
+	{
+		const reflect::TypeId type = table.GetType(Selection);
+		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(type);
+		if (info == nullptr || info->Kind != reflect::EKind::Struct)
+		{
+			PayloadNote = FString::Format("{}a data asset of a type this process does not know", prefix);
+			return;
+		}
+		Access.emplace(type, payload, options);
+		PayloadNote = FString::Format("{}{}", prefix, info->Name);
+		return;
+	}
+	PayloadNote = FString::Format("no payload view for {}", assetType);
+#else
+	(void)Impl;
+	PayloadNote = "payloads are shown where editor data is compiled";
+#endif
+}
+
+
+CLoadedAssetsModel::CLoadedAssetsModel ()
+	: Impl(std::make_unique<SImpl>())
+{}
+
+CLoadedAssetsModel::~CLoadedAssetsModel () = default;
+
+void CLoadedAssetsModel::Refresh (CStreamableManager& Manager)
+{
+	SImpl& self = *Impl;
+	CStreamableManager::SImpl& impl = CStreamableManager::SImpl::Of(Manager);
+	if (self.Manager != &Manager)
+	{
+		// Another manager: nothing read from the last one holds. A selection made before the first Refresh (no manager
+		// yet) is this one's.
+		const HAsset selection = self.Manager == nullptr ? self.Selection : HAsset {};
+		const uint32 selectedRow = self.Manager == nullptr ? self.SelectedRow : 0u;
+		Clear();
+		self.Manager = &Manager;
+		self.Selection = selection;
+		self.SelectedRow = selectedRow;
+	}
+	const CSlotTable& table = impl.Table;
+	self.Stats = Manager.GetStats();
+
+	// One walk over the live slots: the sets they list, and the ones the filter lets through (in slot order).
+	std::unordered_map<uint32, SLoadedAssetSet> sets;
+	self.Rows.clear();
+	self.LiveCount = 0u;
+	FString name;
+	table.ForEachLive([&] (HAsset Slot)
+	{
+		++self.LiveCount;
+		for (const uint32 tag : table.GetSets(Slot))
+		{
+			SLoadedAssetSet& set = sets[tag];
+			set.Tag = tag;
+			++set.Slots;
+			set.ResidentBytes += table.GetResidentBytes(Slot, assets::CpuDataPoolColumn);
+		}
+		if (self.bFailedOnly && table.GetState(Slot) != EAssetState::Failed)
+		{
+			return;
+		}
+		if (!self.Filter.IsEmpty())
+		{
+			name.Clear();
+			impl.Catalog.GetDebugName(table.GetId64(Slot), name);
+			if (!name.Contains<ESearchCase::IgnoreCase>(self.Filter.View()))
+			{
+				return;
+			}
+		}
+		self.Rows.push_back(Slot);
+	});
+
+	self.Sets.clear();
+	self.Sets.reserve(sets.size());
+	for (auto& [tag, set] : sets)
+	{
+		set.Name = assets::detail::GetLoadSetName(tag);
+		if (set.Name.IsEmpty())
+		{
+			set.Name = FString::Format("set {}", tag);
+		}
+		self.Sets.push_back(std::move(set));
+	}
+	std::sort(self.Sets.begin(), self.Sets.end(), [] (const SLoadedAssetSet& A, const SLoadedAssetSet& B)
+	{
+		const int32 order = A.Name.Compare(B.Name.View());
+		return order != 0 ? order < 0 : A.Tag < B.Tag;
+	});
+
+	self.SyncLoads.assign(impl.SyncLoadLocations.begin(), impl.SyncLoadLocations.end());
+	std::sort(self.SyncLoads.begin(), self.SyncLoads.end(), [] (const FString& A, const FString& B) { return A.Compare(B.View()) < 0; });
+
+	// The order: slot order as walked; any other column sorts by its value, ties in slot order.
+	const bool bDescending = self.bDescending;
+	switch (self.Sort)
+	{
+		case ELoadedAssetsSort::Slot:
+			if (bDescending)
+			{
+				std::reverse(self.Rows.begin(), self.Rows.end());
+			}
+			break;
+		case ELoadedAssetsSort::Name:
+		{
+			std::vector<std::pair<FString, HAsset>> named;
+			named.reserve(self.Rows.size());
+			for (const HAsset slot : self.Rows)
+			{
+				named.emplace_back(GetDebugName(impl, table.GetId64(slot)), slot);
+			}
+			std::stable_sort(named.begin(), named.end(), [bDescending] (const auto& A, const auto& B)
+			{
+				const int32 order = A.first.Compare(B.first.View());
+				return bDescending ? order > 0 : order < 0;
+			});
+			for (size_t i = 0u; i < named.size(); ++i)
+			{
+				self.Rows[i] = named[i].second;
+			}
+			break;
+		}
+		case ELoadedAssetsSort::State:
+		case ELoadedAssetsSort::Bytes:
+		{
+			const bool bState = self.Sort == ELoadedAssetsSort::State;
+			std::vector<std::pair<uint64, HAsset>> keyed;
+			keyed.reserve(self.Rows.size());
+			for (const HAsset slot : self.Rows)
+			{
+				keyed.emplace_back(bState ? static_cast<uint64>(table.GetState(slot)) : GetChargedBytes(table, slot), slot);
+			}
+			std::stable_sort(keyed.begin(), keyed.end(), [bDescending] (const auto& A, const auto& B)
+			{
+				return bDescending ? A.first > B.first : A.first < B.first;
+			});
+			for (size_t i = 0u; i < keyed.size(); ++i)
+			{
+				self.Rows[i] = keyed[i].second;
+			}
+			break;
+		}
+	}
+
+	if (!table.IsLive(self.Selection))
+	{
+		self.Selection = HAsset {};
+	}
+	self.UpdatePayloadView(impl);
+}
+
+void CLoadedAssetsModel::Clear ()
+{
+	SImpl& self = *Impl;
+	self.Manager = nullptr;
+	self.Stats = assets::SStreamingStats {};
+	self.Sets.clear();
+	self.SyncLoads.clear();
+	self.Rows.clear();
+	self.LiveCount = 0u;
+	self.Selection = HAsset {};
+	self.SelectedRow = 0u;
+	self.ResetView();
+	self.References.Bind(nullptr);
+}
+
+bool CLoadedAssetsModel::HasManager () const noexcept
+{
+	return Impl->Manager != nullptr;
+}
+
+void CLoadedAssetsModel::SetFilter (FStringView Text, bool bFailedOnly)
+{
+	Impl->Filter = Text;
+	Impl->bFailedOnly = bFailedOnly;
+}
+
+void CLoadedAssetsModel::SetSort (ELoadedAssetsSort Sort, bool bDescending)
+{
+	Impl->Sort = Sort;
+	Impl->bDescending = bDescending;
+}
+
+const assets::SStreamingStats& CLoadedAssetsModel::GetStats () const noexcept
+{
+	return Impl->Stats;
+}
+
+std::span<const SLoadedAssetSet> CLoadedAssetsModel::GetSets () const noexcept
+{
+	return Impl->Sets;
+}
+
+std::span<const FString> CLoadedAssetsModel::GetSyncLoadLocations () const noexcept
+{
+	return Impl->SyncLoads;
+}
+
+uint32 CLoadedAssetsModel::GetLiveCount () const noexcept
+{
+	return Impl->LiveCount;
+}
+
+uint32 CLoadedAssetsModel::GetRowCount () const noexcept
+{
+	return static_cast<uint32>(Impl->Rows.size());
+}
+
+HAsset CLoadedAssetsModel::GetRowSlot (uint32 Index) const noexcept
+{
+	return Index < Impl->Rows.size() ? Impl->Rows[Index] : HAsset {};
+}
+
+SLoadedAssetRow CLoadedAssetsModel::DescribeRow (uint32 Index) const
+{
+	frt_assert(Index < Impl->Rows.size());
+	return DescribeSlot(GetRowSlot(Index));
+}
+
+SLoadedAssetRow CLoadedAssetsModel::DescribeSlot (HAsset Slot) const
+{
+	SLoadedAssetRow row;
+	const CStreamableManager::SImpl* impl = Impl->GetManagerImpl();
+	if (impl == nullptr || !impl->Table.IsLive(Slot))
+	{
+		return row;
+	}
+	const CSlotTable& table = impl->Table;
+	row.Slot = Slot;
+	row.Id = table.GetId64(Slot);
+	row.Name = GetDebugName(*impl, row.Id);
+	row.AssetType = GetAssetTypeName(*impl, Slot);
+	row.Type = assets::GetTypeName(table.GetType(Slot));
+	row.State = table.GetState(Slot);
+	row.PublicRefs = table.GetCount(Slot, ESlotCount::Public);
+	row.PrivateRefs = table.GetCount(Slot, ESlotCount::Private);
+	row.Pins = table.GetCount(Slot, ESlotCount::InFlight);
+	row.Bytes = GetChargedBytes(table, Slot);
+	row.ContentVersion = table.GetContentVersion(Slot);
+	const assets::SSlotRequester requester = table.GetFirstRequester(Slot);
+	if (requester.IsSet())
+	{
+		row.FirstRequester = FString::Format("{}:{}", requester.File, requester.Line);
+	}
+	row.Error = table.GetErrorText(Slot);
+	const assets::SSlotLoad* load = impl->LoadOf(Slot);
+	row.bReload = load != nullptr && load->ShadowOf.IsValid();
+	return row;
+}
+
+void CLoadedAssetsModel::Select (HAsset Slot)
+{
+	if (Impl->Selection != Slot)
+	{
+		Impl->Selection = Slot;
+		Impl->SelectedRow = 0u;
+	}
+}
+
+HAsset CLoadedAssetsModel::GetSelection () const noexcept
+{
+	return Impl->Selection;
+}
+
+FString CLoadedAssetsModel::ExplainSelection () const
+{
+	FString text;
+	const CStreamableManager::SImpl* impl = Impl->GetManagerImpl();
+	if (impl != nullptr && impl->Table.IsLive(Impl->Selection))
+	{
+		Impl->Manager->ExplainResidency(impl->Table.GetId64(Impl->Selection), text);
+	}
+	return text;
+}
+
+void CLoadedAssetsModel::SelectRow (uint32 Row)
+{
+	Impl->SelectedRow = Row;
+}
+
+uint32 CLoadedAssetsModel::GetSelectedRow () const noexcept
+{
+	return Impl->SelectedRow;
+}
+
+bool CLoadedAssetsModel::CanRetry (HAsset Slot) const
+{
+	const CStreamableManager::SImpl* impl = Impl->GetManagerImpl();
+	return impl != nullptr && impl->Provider != nullptr && impl->Table.IsLive(Slot) && impl->Table.GetState(Slot) == EAssetState::Failed;
+}
+
+EAssetState CLoadedAssetsModel::Retry (HAsset Slot, double TimeoutSeconds)
+{
+	CStreamableManager::SImpl* impl = Impl->GetManagerImpl();
+	if (impl == nullptr || !impl->Table.IsLive(Slot))
+	{
+		return EAssetState::Registered;
+	}
+	if (!CanRetry(Slot))
+	{
+		return impl->Table.GetState(Slot);
+	}
+	const SAssetId64 id = impl->Table.GetId64(Slot);
+	const FString name = GetDebugName(*impl, id);
+	impl->Provider->Retry(id);
+	{
+		// The request lives only for this call: the window holds nothing between frames (a host may end its stage while
+		// the window is open). A slot something else holds keeps loading if the wait times out.
+		assets::SLoadingPhaseScope phase = Impl->Manager->BeginLoadingPhase("Loaded assets: Retry");
+		assets::CStreamableHandle handle = Impl->Manager->Request(std::span<const SAssetId64>(&id, 1u), assets::ELoadPriority::High);
+		if (!phase.End(TimeoutSeconds))
+		{
+			log::Warning(log::Assets, "Loaded assets: Retry of {} did not complete within {} s", name, TimeoutSeconds);
+		}
+		handle.Release();
+	}
+	const EAssetState state = impl->Table.GetState(Slot);
+	log::Info(log::Assets, "Loaded assets: Retry of {}: {}", name, GetAssetStateName(state));
+	return state;
+}
+
+FString CLoadedAssetsModel::DumpLoaded () const
+{
+	FString text;
+	if (Impl->Manager == nullptr)
+	{
+		return text;
+	}
+	Impl->Manager->DumpLoaded(text);
+	log::Info(log::Assets, "Loaded assets: Dump loaded\n{}", text.View().TrimEnd("\n"));
+	return text;
+}
+
+reflect::IReflectedAccess* CLoadedAssetsModel::GetPayloadAccess () const noexcept
+{
+#if FRT_WITH_EDITOR_DATA
+	return Impl->Access.has_value() ? &*Impl->Access : nullptr;
+#else
+	return nullptr;
+#endif
+}
+
+FStringView CLoadedAssetsModel::GetPayloadNote () const noexcept
+{
+	return Impl->PayloadNote.View();
+}
+
+bool CLoadedAssetsModel::DescribePayload (std::vector<SLoadedAssetField>& Out) const
+{
+	Out.clear();
+	const reflect::IReflectedAccess* access = GetPayloadAccess();
+	if (access == nullptr)
+	{
+		return false;
+	}
+	(void)access->ForEachField("", [&] (const reflect::SReflectedField& Field)
+	{
+		Out.push_back(SLoadedAssetField { Field.Path, Field.Value.IsValid() ? FormatReflectedValue(Field.Value) : FString("~") });
+	});
+	return true;
+}
+
+
+// ---------------- CLoadedAssetsPanel ----------------
+
+CLoadedAssetsPanel::CLoadedAssetsPanel () = default;
+CLoadedAssetsPanel::~CLoadedAssetsPanel () = default;
+
+CStreamableManager* CLoadedAssetsPanel::GetCurrentManager () noexcept
+{
+	return assets::detail::GetCurrentStreamableManager();
+}
+}
+
+
+#if !defined(FRT_HEADLESS)
+
+#include "imgui.h"
+
+#include "UI/ImGuiString.h"
+
+
+namespace frt::ui
+{
+namespace
+{
+constexpr double MiB = 1024.0 * 1024.0;
+
+[[nodiscard]] double ToMiB (uint64 Bytes) noexcept
+{
+	return static_cast<double>(Bytes) / MiB;
+}
+
+// "Queued 2, Ready 10, Failed 1": the states that have slots, in state order.
+FString FormatSlotsPerState (const assets::SStreamingStats& Stats)
+{
+	FString text;
+	for (uint32 state = 0u; state < assets::AssetStateCount; ++state)
+	{
+		if (Stats.SlotsPerState[state] != 0u)
+		{
+			text.AppendFormat("{}{} {}", text.IsEmpty() ? "" : ", ", GetAssetStateName(static_cast<EAssetState>(state)), Stats.SlotsPerState[state]);
+		}
+	}
+	return text.IsEmpty() ? FString("none") : text;
+}
+
+// The file name of a "path:line" requester, for the list (the full text is in the tooltip and in ExplainResidency).
+FStringView ShortRequester (FStringView Requester) noexcept
+{
+	const uint32 slash = Requester.FindLastOf("/\\");
+	return slash != FStringView::NotFound ? Requester.RightChop(slash + 1u) : Requester;
+}
+
+void DrawStats (const CLoadedAssetsModel& Model)
+{
+	const assets::SStreamingStats& stats = Model.GetStats();
+	ui::TextUnformatted(FString::Format("Slots: {} live ({})", Model.GetLiveCount(), FormatSlotsPerState(stats)));
+	ui::TextUnformatted(FString::Format("Requests: {} open; reads in flight {} ({:.2f} MiB); decodes {}; finalize pending {}", stats.Requests,
+		stats.ReadsInFlight, ToMiB(stats.BytesInFlight), stats.DecodesQueued, stats.FinalizePending));
+	ui::TextUnformatted(FString::Format("CpuData: {:.2f} of {:.2f} MiB; soft cache {} slot(s), {:.2f} MiB; evictions {}", ToMiB(stats.CpuDataResidentBytes),
+		ToMiB(stats.CpuDataBudgetBytes), stats.SoftCacheCount, ToMiB(stats.SoftCacheBytes), stats.EvictionsTotal));
+	ui::TextUnformatted(FString::Format("Admission: {} waiting, {} waits in all; published {}, failed {}, read failures {}", stats.AdmissionWaiting,
+		stats.AdmissionWaitsTotal, stats.PublishedTotal, stats.FailedTotal, stats.ReadFailuresTotal));
+	ui::TextUnformatted(FString::Format("Serial LoadNow calls {}; sync loads in gameplay {}; deterministic waits {}", stats.LoadNowTotal,
+		stats.SyncLoadsInGameplay, stats.DeterministicWaitsTotal));
+	const std::span<const FString> syncLoads = Model.GetSyncLoadLocations();
+	if (!syncLoads.empty() && ImGui::TreeNode("##syncloads", "Sync loads in gameplay: first locations (%u)", static_cast<uint32>(syncLoads.size())))
+	{
+		for (const FString& location : syncLoads)
+		{
+			ui::TextUnformatted(location);
+		}
+		ImGui::TreePop();
+	}
+}
+
+void DrawSets (const CLoadedAssetsModel& Model)
+{
+	const std::span<const SLoadedAssetSet> sets = Model.GetSets();
+	if (sets.empty())
+	{
+		ImGui::TextDisabled("No load set holds a slot.");
+		return;
+	}
+	constexpr ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingFixedFit;
+	if (ImGui::BeginTable("##sets", 3, flags))
+	{
+		ImGui::TableSetupColumn("Set");
+		ImGui::TableSetupColumn("Slots");
+		ImGui::TableSetupColumn("Resident");
+		ImGui::TableHeadersRow();
+		for (const SLoadedAssetSet& set : sets)
+		{
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ui::TextUnformatted(set.Name);
+			ImGui::TableNextColumn();
+			ui::TextUnformatted(FString::Format("{}", set.Slots));
+			ImGui::TableNextColumn();
+			ui::TextUnformatted(FString::Format("{:.3f} MiB", ToMiB(set.ResidentBytes)));
+		}
+		ImGui::EndTable();
+	}
+}
+}
+
+void CLoadedAssetsPanel::Draw (CStreamableManager* Manager, bool* bOpen)
+{
+	if (bOpen != nullptr && !*bOpen)
+	{
+		return;
+	}
+	if (!ImGui::Begin(Name, bOpen))
+	{
+		ImGui::End();
+		return;
+	}
+	if (Manager == nullptr)
+	{
+		Model.Clear();
+		ImGui::TextDisabled("No streamable manager runs (no asset stage).");
+		ImGui::End();
+		return;
+	}
+	Model.SetFilter(FilterText.View(), bFailedOnly);
+	Model.Refresh(*Manager);
+
+	if (ImGui::CollapsingHeader("Stats", ImGuiTreeNodeFlags_DefaultOpen))
+	{
+		DrawStats(Model);
+	}
+	if (ImGui::CollapsingHeader("Load sets"))
+	{
+		DrawSets(Model);
+	}
+
+	if (ImGui::Button("Dump loaded"))
+	{
+		const FString dump = Model.DumpLoaded();
+		LastAction = FString::Format("Dumped {} slot(s) to the log", Model.GetLiveCount());
+	}
+	ImGui::SameLine();
+	ImGui::SetNextItemWidth(220.0f);
+	ui::InputTextWithHint("##filter", "filter by name", FilterText, ui::SMaxBytes(255u));
+	ImGui::SameLine();
+	ImGui::Checkbox("Failed only", &bFailedOnly);
+	ImGui::SameLine();
+	ImGui::TextDisabled("%u of %u slot(s)", Model.GetRowCount(), Model.GetLiveCount());
+	if (!LastAction.IsEmpty())
+	{
+		ImGui::TextDisabled("%s", LastAction.CStr());
+	}
+
+	// The slot list: only the rows the clipper shows are formatted.
+	constexpr ImGuiTableFlags tableFlags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY
+		| ImGuiTableFlags_ScrollX | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_Sortable;
+	const float listHeight = std::max(120.0f, ImGui::GetContentRegionAvail().y * 0.5f);
+	if (ImGui::BeginTable("##slots", 10, tableFlags, ImVec2(0.0f, listHeight)))
+	{
+		ImGui::TableSetupScrollFreeze(1, 1);
+		ImGui::TableSetupColumn("Slot", ImGuiTableColumnFlags_DefaultSort);
+		ImGui::TableSetupColumn("Name");
+		ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_NoSort);
+		ImGui::TableSetupColumn("State");
+		ImGui::TableSetupColumn("Public", ImGuiTableColumnFlags_NoSort);
+		ImGui::TableSetupColumn("Private", ImGuiTableColumnFlags_NoSort);
+		ImGui::TableSetupColumn("Pins", ImGuiTableColumnFlags_NoSort);
+		ImGui::TableSetupColumn("Bytes", ImGuiTableColumnFlags_PreferSortDescending);
+		ImGui::TableSetupColumn("Version", ImGuiTableColumnFlags_NoSort);
+		ImGui::TableSetupColumn("First requester", ImGuiTableColumnFlags_NoSort);
+		ImGui::TableHeadersRow();
+		if (ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs(); specs != nullptr && specs->SpecsDirty)
+		{
+			// Applied from the next Refresh on.
+			ELoadedAssetsSort sort = ELoadedAssetsSort::Slot;
+			bool bDescending = false;
+			if (specs->SpecsCount > 0)
+			{
+				const ImGuiTableColumnSortSpecs& column = specs->Specs[0];
+				sort = column.ColumnIndex == 1 ? ELoadedAssetsSort::Name : column.ColumnIndex == 3 ? ELoadedAssetsSort::State
+					: column.ColumnIndex == 7 ? ELoadedAssetsSort::Bytes : ELoadedAssetsSort::Slot;
+				bDescending = column.SortDirection == ImGuiSortDirection_Descending;
+			}
+			Model.SetSort(sort, bDescending);
+			specs->SpecsDirty = false;
+		}
+
+		ImGuiListClipper clipper;
+		clipper.Begin(static_cast<int>(Model.GetRowCount()));
+		while (clipper.Step())
+		{
+			for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+			{
+				const SLoadedAssetRow row = Model.DescribeRow(static_cast<uint32>(i));
+				ImGui::PushID(i);
+				ImGui::TableNextRow();
+				ImGui::TableNextColumn();
+				const bool bSelected = Model.GetSelection() == row.Slot;
+				if (ImGui::Selectable(FString::Format("{}", row.Slot.Index).CStr(), bSelected, ImGuiSelectableFlags_SpanAllColumns))
+				{
+					Model.Select(row.Slot);
+				}
+				ImGui::TableNextColumn();
+				ui::TextUnformatted(row.bReload ? FString::Format("{} (a reload)", row.Name) : row.Name);
+				ImGui::TableNextColumn();
+				ui::TextUnformatted(row.Type.IsEmpty() ? row.AssetType : FString::Format("{} ({})", row.Type, assets::GetShortTypeName(row.AssetType)));
+				ImGui::TableNextColumn();
+				if (row.State == EAssetState::Failed)
+				{
+					ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", GetAssetStateName(row.State).CStr());
+					if (!row.Error.IsEmpty() && ImGui::IsItemHovered())
+					{
+						ImGui::SetTooltip("%s", row.Error.CStr());
+					}
+				}
+				else
+				{
+					ui::TextUnformatted(GetAssetStateName(row.State));
+				}
+				ImGui::TableNextColumn();
+				ImGui::Text("%u", row.PublicRefs);
+				ImGui::TableNextColumn();
+				ImGui::Text("%u", row.PrivateRefs);
+				ImGui::TableNextColumn();
+				ImGui::Text("%u", row.Pins);
+				ImGui::TableNextColumn();
+				ImGui::Text("%llu", static_cast<unsigned long long>(row.Bytes));
+				ImGui::TableNextColumn();
+				ImGui::Text("%u", row.ContentVersion);
+				ImGui::TableNextColumn();
+				ui::TextUnformatted(ShortRequester(row.FirstRequester));
+				if (!row.FirstRequester.IsEmpty() && ImGui::IsItemHovered())
+				{
+					ImGui::SetTooltip("%s", row.FirstRequester.CStr());
+				}
+				ImGui::PopID();
+			}
+		}
+		ImGui::EndTable();
+	}
+
+	// The selection: its residency, Retry, its payload.
+	const HAsset selection = Model.GetSelection();
+	if (selection.IsValid())
+	{
+		const SLoadedAssetRow row = Model.DescribeSlot(selection);
+		ImGui::SeparatorText("Selection");
+		ui::TextUnformatted(FString::Format("{} - {}", row.Name, GetAssetStateName(row.State)));
+		if (!row.Error.IsEmpty())
+		{
+			ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.35f, 1.0f), "%s", row.Error.CStr());
+		}
+		if (Model.CanRetry(selection))
+		{
+			ImGui::SameLine();
+			if (ImGui::Button("Retry"))
+			{
+				const EAssetState state = Model.Retry(selection);
+				LastAction = FString::Format("Retry of {}: {}", row.Name, GetAssetStateName(state));
+			}
+		}
+		if (ImGui::BeginChild("##selection", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None))
+		{
+			if (ImGui::TreeNodeEx("Residency", ImGuiTreeNodeFlags_DefaultOpen))
+			{
+				ui::TextUnformatted(Model.ExplainSelection());
+				ImGui::TreePop();
+			}
+#if FRT_WITH_EDITOR_DATA
+			if (ImGui::TreeNodeEx("Payload", ImGuiTreeNodeFlags_DefaultOpen))
+			{
+				ui::TextUnformatted(Model.GetPayloadNote());
+				if (row.AssetType.View() == FStringView("frt.DataTable") && Model.GetPayloadAccess() != nullptr)
+				{
+					int shown = static_cast<int>(Model.GetSelectedRow()) + 1;
+					ImGui::SetNextItemWidth(120.0f);
+					if (ImGui::InputInt("Row", &shown))
+					{
+						Model.SelectRow(static_cast<uint32>(std::max(shown, 1) - 1));
+					}
+				}
+				if (reflect::IReflectedAccess* access = Model.GetPayloadAccess())
+				{
+					ImGui::PushID("payload");
+					SReflectedObjectOptions options;
+					options.bShowNote = false;
+					options.bDefaultOpen = true;
+					DrawReflectedObject(*access, options);
+					ImGui::PopID();
+				}
+				ImGui::TreePop();
+			}
+#endif
+		}
+		ImGui::EndChild();
+	}
+	ImGui::End();
+}
+}
+
+#endif // !FRT_HEADLESS
