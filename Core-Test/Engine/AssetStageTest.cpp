@@ -1,0 +1,1536 @@
+// The asset stage (Engine/AssetStage.h; AssetManager-Design §8.1, §6.7, §9.1, §10.7; M6 decisions 4-6, 24-26, 37, 50, 52;
+// piece K6): CAssetStage over a scratch project with non-ASCII paths, its own DDC (never the machine's), Core-TestGame as
+// the game module, no window and no device. Invariants:
+// - start-up and resolution: a cold start with no snapshot reads every engine font through ReadRaw, byte-equal to its file,
+//   while the initial scan still runs, with no LOAD001 (decision 52); a stage with no project registry resolves them
+//   through its private /Engine registry; an id a file added after the scan creates fails once with LOAD001; Resolve
+//   answers a GUID constant, a path-only constant, a former path, Alias:Name and DataTable:T#Row with the same ids in dev
+//   mode and in cooked mode over a loose cook, and a stale path hint resolves by GUID and logs one line (decisions 4, 5);
+//   the [Assets] keys are read at StartUp (decision 38); IsIdle counts a registry quiesced mid-scan as done;
+// - asset reload of data (decision 37): a rewritten document reloads into the same slot with ContentVersion + 1, one
+//   Reloaded change; a malformed rewrite keeps the old payload and logs LOAD001 once;
+// - invariant 10: dev and cooked mode publish the same (id, change, ContentVersion) sequence and payload values;
+// - V20 (decision 6): the exit destroys soft-cached game payloads before the image unmaps, the exit snapshot keeps the
+//   game's type tables, and a second start (a child process) analyzes 0 records and hashes 0 files;
+// - V22's unit half: Play-like sessions leave every slot's counts and state as they found them, and a leaked pointer
+//   makes that check fail (the test asserts its own check can fail);
+// - lifetimes (decision 50): a game-module static holding a Core asset is named by the exit's leak report and released
+//   at DLL_PROCESS_DETACH without touching freed memory; a pointer released after ShutDown is a no-op; a cooked stage
+//   shuts down with Cached data and unloads every slot (the Release path);
+// - V19 and decisions 24-26: reloads of Core-TestGame with the stage running - a table decode blocked inside the module
+//   finishes before the old image unmaps, its output is freed before the resume and the re-issued decode runs the new
+//   image's code (a child process: a deadlock fails instead of hanging); reads a backend holds report before the barrier
+//   ends and are issued again; base -> base re-finalizes with 0 builds; base -> default changes the payload and the
+//   Damage>=11 query; base -> renamed keeps the slot (a child process: renamed cannot share a process with base); base ->
+//   layout rebuilds; base -> gone leaves held slots Unbound with LOAD001 and frees the rest; a dirty document's edit
+//   survives with no DDC write; the empty-image barrier at the first module load is counted (M5's N6).
+// Core-TestGame exists in Debug and Development only, and the dev pipeline in dev builds: in Release only the cooked
+// stage's refusal, the idempotent shutdown and the font constants' GUIDs run.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <system_error>
+#include <thread>
+#include <vector>
+
+#include "TestCommon.h"
+#include "TestProcess.h"
+#include "Assets/Discovery/DiscoveryTestUtils.h"
+#include "Assets/Meta/MigrationsTestUtils.h"
+#include "Assets/Runtime/FakeIoBackend.h"
+#include "Assets/Vcs/GitTestUtils.h"
+#include "Log/LogCapture.h"
+#include "TestGame/TestGame.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRegistry.h"
+#include "Assets/BuiltinAssets.h"
+#include "Assets/Catalog/Catalog.h"
+#include "Assets/Catalog/CookedRegistry.h"
+#include "Assets/Cook/Cooker.h"
+#include "Assets/DerivedDataCache.h"
+#include "Assets/Discovery/Mounts.h"
+#include "Assets/FileWatcherService.h"
+#include "Assets/Io/IoTypes.h"
+#include "Assets/Manager/AssetManager.h"
+#include "Assets/Manager/LoadSet.h"
+#include "Assets/Meta/MetaFile.h"
+#include "Assets/Meta/MetaTypes.h"
+#include "Assets/Pipeline/BuildService.h"
+#include "Assets/Registry/RegistryView.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/AssetPtr.h"
+#include "Assets/Runtime/SlotApi.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Runtime/StreamableManager.h"
+#include "Assets/Types/DataTable.h"
+#include "Assets/Types/RawType.h"
+#include "BuildConfig.h"
+#include "Config/Config.h"
+#include "Engine/AssetStage.h"
+#include "Engine/Engine.h"
+#include "Engine/GameModule.h"
+#include "EnginePaths.h"
+#include "Jobs/WorkerPool.h"
+#include "Memory/MemoryPool.h"
+#include "Platform/FileSystem.h"
+#include "Platform/ModuleRelease.h"
+#include "Platform/Platform.h"
+#include "Platform/Thread.h"
+#include "Platform/Timestamp.h"
+#include "Reflect/DataTreeYaml.h"
+#include "Reflect/ReflectMacros.h"
+#include "Reflect/TypeRegistry.h"
+
+using namespace frt;
+using namespace frt::assets;
+
+
+// ---------------- What every configuration runs ----------------
+
+// Release mounts a cook or does not start: with none, StartUp fails naming FRT.bat package, and the stage still shuts down
+// cleanly (ShutDown after a failed StartUp, twice, and Pump after it, do nothing).
+TEST(AssetStage, ACookedStageWithNoCookFailsNamingFrtBatPackageAndStillShutsDownTwice)
+{
+	const test::discovery::CDiscoveryTree tree("Стадія без куку 无");
+	config::CConfig config;
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 1u });
+	CAssetStage stage;
+	SAssetStageDesc desc;
+	desc.Mode = EAssetStageMode::Cooked;
+	desc.Config = &config;
+	desc.Pool = &pool;
+	desc.bHostBackend = false;
+	desc.CookedContentDir = tree.Root / "Content";
+	EXPECT_FALSE(stage.StartUp(desc));
+	EXPECT_TRUE(stage.GetStartUpError().Contains("FRT.bat package")) << stage.GetStartUpError().CStr();
+	EXPECT_TRUE(stage.GetStartUpError().Contains("AssetRegistry.bin")) << stage.GetStartUpError().CStr();
+	EXPECT_FALSE(stage.IsStarted());
+	EXPECT_EQ(stage.GetStreamableManager(), nullptr);
+	stage.Pump(1u);
+	stage.ShutDown();
+	EXPECT_TRUE(stage.IsShutDown());
+	stage.ShutDown();
+	stage.Pump(2u);
+}
+
+// The engine's font constants carry the GUIDs of the committed metas beside the files (BuiltinAssets.h): parsed at compile
+// time (pinned here byte by byte at the ends) and equal to what the metas say.
+static_assert(builtin::RobotoMediumFont.Guid.Bytes[0] == 0x71u && builtin::RobotoMediumFont.Guid.Bytes[15] == 0x3cu);
+static_assert(builtin::NotoSansCjkFont.Guid.Bytes[0] == 0xcfu && builtin::NotoSansCjkFont.Guid.Bytes[15] == 0x90u);
+static_assert(builtin::NotoEmojiFont.Guid.Bytes[0] == 0xa4u && builtin::NotoEmojiFont.Guid.Bytes[15] == 0x2au);
+static_assert(builtin::NotoSymbolsFont.Guid.Bytes[0] == 0x84u && builtin::NotoSymbolsFont.Guid.Bytes[15] == 0xa7u);
+static_assert(std::size(builtin::UiFonts) == 4u);
+
+TEST(AssetStage, TheBuiltinFontConstantsCarryTheGuidsOfTheCommittedMetas)
+{
+	for (const SAssetRefConst& font : builtin::UiFonts)
+	{
+		const FStringView path = font.Path;
+		ASSERT_TRUE(path.StartsWith("/Engine/")) << FString(path).CStr();
+		const std::filesystem::path meta = paths::GetEngineContentDir() / FString::Format("{}.meta", path.Mid(8u)).ToPath();
+		const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(meta);
+		ASSERT_TRUE(bytes.has_value()) << FString::FromPath(meta).CStr();
+		const FString text(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())));
+		EXPECT_TRUE(text.Contains(FString::Format("Guid: {}", font.Guid.ToString()))) << FString(path).CStr() << "\n" << text.CStr();
+	}
+}
+
+
+#if FRT_WITH_DEV_TOOLS && !FRT_MONOLITHIC
+namespace
+{
+using namespace frt::test_game;
+
+// ---------------- The scratch project ----------------
+
+// Hero: a Test.Named document (moved from /Project/Old/Hero.frt: its meta keeps the former path). Rifle and Pistol:
+// TestGame.Weapon (Primary "Weapon"; Damage left to its C++ default). Ammo: a table of TestGame.AmmoRow. Blob: a Raw file.
+#define FRT_STAGE_HERO_GUID "6b2f0c1d3e4a4f5b9c6d7e8f9a0b1c2d"
+#define FRT_STAGE_RIFLE_GUID "7c3a1d2e4f5b405c8d7e9f0a1b2c3d4e"
+#define FRT_STAGE_PISTOL_GUID "8d4b2e3f5a6c416d9e8f0a1b2c3d4e5f"
+#define FRT_STAGE_AMMO_GUID "9e5c3f4a6b7d427e8f9a1b2c3d4e5f60"
+#define FRT_STAGE_BLOB_GUID "a06d4a5b7c8e438f9a0b2c3d4e5f6071"
+#define FRT_STAGE_LATE_GUID "b17e5b6c8d9f4490ab1c3d4e5f607182"
+
+constexpr SAssetRefConst HeroRef = FRT_ASSET(FRT_STAGE_HERO_GUID, "/Project/Data/Hero.frt");
+constexpr SAssetRefConst RifleRef = FRT_ASSET(FRT_STAGE_RIFLE_GUID, "/Project/Weapons/Rifle.frt");
+constexpr SAssetRefConst PistolRef = FRT_ASSET(FRT_STAGE_PISTOL_GUID, "/Project/Weapons/Pistol.frt");
+constexpr SAssetRefConst AmmoRef = FRT_ASSET(FRT_STAGE_AMMO_GUID, "/Project/Data/Ammo.frt");
+constexpr SAssetRefConst BlobRef = FRT_ASSET(FRT_STAGE_BLOB_GUID, "/Project/Raw/Blob.bin");
+constexpr SAssetRefConst LateRef = FRT_ASSET(FRT_STAGE_LATE_GUID, "/Project/Data/Late.frt");
+
+constexpr FStringLiteral HeroText = "$type: Test.Named\nDisplayName: Hero\n";
+constexpr FStringLiteral RifleText = "$type: TestGame.Weapon\n$version: 2\nDamageType: Fire\n";
+constexpr FStringLiteral PistolText = "$type: TestGame.Weapon\n$version: 2\nRoundsPerMinute: 300\n";
+constexpr FStringLiteral AmmoText = "$type: frt.DataTable\n$rowType: TestGame.AmmoRow\nRows:\n  Rifle556: { Damage: 9, Caliber: \"5.56\" }\n"
+	"  Pistol9: { Speed: 250 }\n";
+constexpr FStringLiteral BlobText = "raw bytes of the blob \xD0\x91\xD0\xBB\xD0\xBE\xD0\xB1";
+
+// A Core asset type's reference target, as Core-TestGame names it: TAssetPtr<STestRawTarget> holds a frt.Raw slot.
+struct STestRawTarget {};
+}
+
+FRT_DECLARE_TYPE(STestRawTarget, "frt.Raw");
+
+namespace
+{
+std::filesystem::path EngineDirOf (const std::filesystem::path& Root) { return Root / "Engine"; }
+std::filesystem::path ProjectDirOf (const std::filesystem::path& Root) { return Root / FStringView("Проєкт 项目").ToPath(); }
+std::filesystem::path DdcDirOf (const std::filesystem::path& Root) { return Root / FStringView("Кеш DDC 缓存").ToPath(); }
+
+bool WriteText (const std::filesystem::path& Path, FStringView Text)
+{
+	return platform::WriteFileBytes(Path, Text.AsBytes());
+}
+
+// Content below the project's Content/, with its meta (that GUID, those former paths).
+bool WriteProjectFile (const std::filesystem::path& Root, FStringView Relative, FStringView Text, FStringView Guid,
+	std::vector<FString> FormerPaths = {})
+{
+	const std::filesystem::path path = ProjectDirOf(Root) / "Content" / Relative.ToPath();
+	SAssetMeta meta;
+	meta.Guid = SGuid::Parse(Guid).value_or(SGuid {});
+	meta.FormerPaths = std::move(FormerPaths);
+	FString metaText;
+	return meta.Guid.IsValid() && EmitMeta(meta, metaText) && WriteText(path, Text)
+		&& WriteText(std::filesystem::path(path) += ".meta", metaText.View());
+}
+
+/**
+ * The scratch project below Root: the rule files (the engine's fonts and the project's Raw/*.bin are frt.Raw), current
+ * migrations at both roots (no MIG001), Hero, Rifle, Pistol, Ammo and Blob with their metas, and - with bFonts - a copy of
+ * the engine's four fonts with their committed metas (about 7.5 MB).
+ */
+bool WriteProject (const std::filesystem::path& Root, bool bFonts)
+{
+	const std::filesystem::path engine = EngineDirOf(Root);
+	const std::filesystem::path project = ProjectDirOf(Root);
+	std::error_code ec;
+	std::filesystem::create_directories(engine / "Content", ec);
+	std::filesystem::create_directories(project / "Content", ec);
+	bool bOk = WriteText(engine / "Config" / "Assets.yml", "FormatVersion: 1\nScan:\n  Raw: [ \"/Engine/Fonts/*.{ttf,otf}\" ]\n")
+		&& WriteText(project / "Config" / "Assets.yml", "FormatVersion: 1\nScan:\n  Raw: [ \"/Project/Raw/*.bin\" ]\n");
+	test::meta::WriteCurrentMigrations(engine);
+	test::meta::WriteCurrentMigrations(project);
+	bOk = bOk && WriteProjectFile(Root, "Data/Hero.frt", HeroText, FRT_STAGE_HERO_GUID, { FString("/Project/Old/Hero.frt") });
+	bOk = bOk && WriteProjectFile(Root, "Weapons/Rifle.frt", RifleText, FRT_STAGE_RIFLE_GUID);
+	bOk = bOk && WriteProjectFile(Root, "Weapons/Pistol.frt", PistolText, FRT_STAGE_PISTOL_GUID);
+	bOk = bOk && WriteProjectFile(Root, "Data/Ammo.frt", AmmoText, FRT_STAGE_AMMO_GUID);
+	bOk = bOk && WriteProjectFile(Root, "Raw/Blob.bin", BlobText, FRT_STAGE_BLOB_GUID);
+	if (bFonts)
+	{
+		const std::filesystem::path fonts = engine / "Content" / "Fonts";
+		std::filesystem::create_directories(fonts, ec);
+		for (const SAssetRefConst& font : builtin::UiFonts)
+		{
+			const FString name(FStringView(font.Path).Mid(14u));   // after "/Engine/Fonts/"
+			const std::filesystem::path source = paths::GetEngineContentDir() / "Fonts" / name.ToPath();
+			for (const std::filesystem::path& file : { source, std::filesystem::path(source) += ".meta" })
+			{
+				bOk = bOk && std::filesystem::copy_file(file, fonts / file.filename(), std::filesystem::copy_options::overwrite_existing, ec);
+			}
+		}
+	}
+	return bOk;
+}
+
+SMountRoots RootsOf (const std::filesystem::path& Root, bool bProject = true)
+{
+	SMountRoots roots;
+	roots.EngineDir = EngineDirOf(Root);
+	roots.EngineContentDir = EngineDirOf(Root) / "Content";
+	roots.EngineConfigDir = EngineDirOf(Root) / "Config";
+	roots.ProjectDir = bProject ? ProjectDirOf(Root) : std::filesystem::path();
+	return roots;
+}
+
+double NowSeconds ()
+{
+	return platform::TimestampToSeconds(platform::ReadTimestamp());
+}
+
+// A release listener that counts barriers (and the empty-image ones) and runs a hook in each phase.
+class CPhaseListener final : public platform::IModuleReleaseListener
+{
+public:
+	CPhaseListener ()
+	{
+		bAdded = platform::AddModuleReleaseListener(*this);
+	}
+	~CPhaseListener () override
+	{
+		if (bAdded)
+		{
+			platform::RemoveModuleReleaseListener(*this);
+		}
+	}
+
+	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override
+	{
+		if (Phase == platform::EModuleReleasePhase::Gate)
+		{
+			++Barriers;
+			EmptyBarriers += Image.Begin == nullptr && Image.End == nullptr ? 1u : 0u;
+		}
+		if (OnPhase)
+		{
+			OnPhase(Phase, Image);
+		}
+	}
+
+	std::function<void (platform::EModuleReleasePhase, const platform::SModuleImage&)> OnPhase;
+	uint32 Barriers = 0u;
+	uint32 EmptyBarriers = 0u;
+	bool bAdded = false;
+};
+
+/**
+ * The stage over the scratch project at Root, with Core-TestGame loaded first (decision 39's order): a pool, the core
+ * release listener, the module, a DDC below Root, a config ([AssetsEditor] VcsProvider=None: no git), optionally a watcher.
+ * Usable in a child process (no GoogleTest): every step answers whether it worked.
+ */
+struct SStageWorld
+{
+	struct SOptions
+	{
+		EAssetStageMode Mode = EAssetStageMode::Dev;
+		bool bProject = true;            // false: no project (the stage's private /Engine registry)
+		bool bWriter = true;
+		bool bLoadSnapshots = false;
+		bool bWatcher = false;
+		bool bWaitForScan = true;
+		// The stage reads through CFakeIoBackend (ManualStep, cancelled reads reported at once) wrapping a blocking backend:
+		// no read reaches the stage until the test completes it (Fake->CompleteNext and friends).
+		bool bManualReads = false;
+		FStringView Variant = "base";
+		bool bLoadGame = true;
+	};
+
+	explicit SStageWorld (const std::filesystem::path& InRoot, uint32 Threads = 4u)
+		: Root(InRoot)
+		, Variant("FRT_TEST_GAME_VARIANT", "base")
+		, Pool(jobs::SWorkerPoolDesc { .ThreadCount = Threads, .Name = "FRT StageTest" })
+		, Module(&Pool)
+	{
+		Module.SetQuiet(true);
+		Config.SetOverride("AssetsEditor", "VcsProvider", "None");
+		bDdc = Ddc.Open(DdcDirOf(Root));
+	}
+
+	~SStageWorld ()
+	{
+		Exit();
+		Module.Unload();
+		Watcher.reset();
+		Ddc.Close();
+	}
+
+	FString LoadGame (FStringView InVariant)
+	{
+		platform::SetEnvironmentValue("FRT_TEST_GAME_VARIANT", InVariant);
+		if (!Module.Load(ModuleName, GetTestBinariesDir()))
+		{
+			return Module.GetLoadError();
+		}
+		return Module.GetRefusedTypeCount() == 0u ? FString() : FString(reflect::CTypeRegistry::Get().GetLastErrorText());
+	}
+
+	// Starts the stage (the game first, when asked): empty when it started (and, with bWaitForScan, scanned).
+	FString Start (const SOptions& Options)
+	{
+		if (!bDdc)
+		{
+			return "the DDC did not open";
+		}
+		if (Options.bLoadGame && !Module.IsLoaded())
+		{
+			if (FString error = LoadGame(Options.Variant); !error.IsEmpty())
+			{
+				return error;
+			}
+		}
+		Mounts = std::make_shared<const CMountTable>(CMountTable::Resolve(RootsOf(Root, Options.bProject), nullptr));
+		if (Options.bWatcher && Watcher == nullptr)
+		{
+			SFileWatcherSettings settings;
+			settings.SettleMs = 50u;
+			Watcher = std::make_unique<CFileWatcherService>(settings);
+			for (const SMount& mount : Mounts->GetMounts())
+			{
+				Watcher->AddMount(mount.ContentDir);
+				Watcher->AddMount(mount.RulesFile.parent_path());
+			}
+		}
+		if (Options.bManualReads && Fake == nullptr)
+		{
+			test::CFakeIoBackend::SDesc fake;
+			fake.Seed = 7u;
+			fake.Mode = test::CFakeIoBackend::EMode::ManualStep;
+			fake.bReportCancelledAtOnce = true;
+			Fake = std::make_unique<test::CFakeIoBackend>(fake);
+			Inner = platform::CreateBlockingIoBackend();
+			Fake->SetInner(Inner.get());
+		}
+		Stage = std::make_unique<CAssetStage>();
+		SAssetStageDesc desc;
+		desc.Mode = Options.Mode;
+		desc.Config = &Config;
+		desc.Pool = &Pool;
+		desc.Backend = Options.bManualReads ? Fake.get() : nullptr;
+		desc.bHostBackend = false;
+		desc.Mounts = Mounts;
+		desc.Watcher = Options.bWatcher ? Watcher.get() : nullptr;
+		desc.Ddc = &Ddc;
+		desc.ProjectDir = Options.bProject ? ProjectDirOf(Root) : std::filesystem::path();
+		desc.bAssetWriter = Options.bWriter;
+		desc.bLoadSnapshots = Options.bLoadSnapshots;
+		desc.CookedContentDir = GetCookedDir(ProjectDirOf(Root), GetCurrentTarget()) / "Content";
+		if (!Stage->StartUp(desc))
+		{
+			return FString::Format("StartUp failed: {}", Stage->GetStartUpError());
+		}
+		if (Options.bWaitForScan && !WaitForScan())
+		{
+			return "the initial scan did not complete within 60 s";
+		}
+		return {};
+	}
+
+	// The module again, as CEngine::ReloadGameModule loads it (the barrier, the new build, the stage's resume), with the
+	// variant InVariant; empty when it loaded.
+	FString Reload (FStringView InVariant)
+	{
+		FString error = LoadGame(InVariant);
+		Stage->OnModuleLoaded();
+		return error;
+	}
+
+	// Decision 52: what the hosts wait with before BuildWorld.
+	bool WaitForScan ()
+	{
+		CStreamableManager& manager = Manager();
+		return manager.PumpUntil([&] { return manager.IsInitialScanComplete(); }, 60.0);
+	}
+
+	// One frame of a host: the pool's completions, then the stage's full Pump.
+	void Frame ()
+	{
+		Pool.PumpCompletions();
+		Stage->Pump(++FrameNumber);
+	}
+
+	// Frames until Done holds after one (at most Seconds); returns whether it did. Done sees each frame's GetChanges.
+	template <typename F>
+	bool FramesUntil (F&& Done, double Seconds = 20.0)
+	{
+		const double deadline = NowSeconds() + Seconds;
+		do
+		{
+			if (NowSeconds() > deadline)
+			{
+				return false;
+			}
+			Frame();
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		while (!Done());
+		return true;
+	}
+
+	bool WaitIdle (double Seconds = 30.0)
+	{
+		return FramesUntil([&] { return Assets().IsIdle(); }, Seconds);
+	}
+
+	// Decision 6's exit, then decision 50's shutdown; the module stays loaded only without bUnload.
+	void Exit (bool bUnload = true)
+	{
+		if (Stage != nullptr)
+		{
+			if (bUnload)
+			{
+				Stage->UnloadGameModuleForExit(Module);
+			}
+			Stage->ShutDown();
+			Stage.reset();
+		}
+	}
+
+	// Cooks the project for this executable's target through the running dev stage's registry and build service.
+	SCookResult Cook ()
+	{
+		SCookDesc desc;
+		desc.Registry = Stage->GetCatalogRegistry();
+		desc.Service = Stage->GetBuildService();
+		desc.OutputDir = GetCookedDir(ProjectDirOf(Root), GetCurrentTarget());
+		return RunCook(desc);
+	}
+
+	[[nodiscard]] CAssetManager& Assets () const { return Stage->GetAssets(); }
+	[[nodiscard]] CStreamableManager& Manager () const { return *Stage->GetStreamableManager(); }
+	[[nodiscard]] static CSlotTable& Table () { return *CSlotTable::GetCurrent(); }
+
+	std::filesystem::path Root;
+	test::CScopedEnvironment Variant;
+	jobs::CWorkerPool Pool;
+	const CCoreModuleReleaseListener Core;
+	CGameModule Module;
+	CDerivedDataCache Ddc;
+	bool bDdc = false;
+	config::CConfig Config;
+	std::shared_ptr<const CMountTable> Mounts;
+	std::unique_ptr<CFileWatcherService> Watcher;
+	// Before the stage: they outlive it (decision 50's order: the stage drains the dispatcher before the backend goes).
+	std::unique_ptr<platform::IIoBackend> Inner;
+	std::unique_ptr<test::CFakeIoBackend> Fake;
+	std::unique_ptr<CAssetStage> Stage;
+	uint64 FrameNumber = 0u;
+};
+
+// A field of a payload, by its reflected name and offset (the test cannot name the module's structs).
+template <typename T>
+const T* FieldOf (const void* Payload, reflect::TypeId Type, FStringView Field)
+{
+	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(Type);
+	if (Payload == nullptr || info == nullptr)
+	{
+		return nullptr;
+	}
+	for (const reflect::SFieldInfo& field : info->Fields)
+	{
+		if (field.Name == Field)
+		{
+			return reinterpret_cast<const T*>(static_cast<const uint8*>(Payload) + field.Offset);
+		}
+	}
+	return nullptr;
+}
+
+FString DisplayNameOf (HAsset Slot)
+{
+	const FString* name = FieldOf<FString>(assets::detail::GetPayload(Slot), SStageWorld::Table().GetType(Slot), "DisplayName");
+	return name != nullptr ? *name : FString("<none>");
+}
+
+std::optional<int32> DamageOf (HAsset Slot)
+{
+	const int32* damage = FieldOf<int32>(assets::detail::GetPayload(Slot), SStageWorld::Table().GetType(Slot), "Damage");
+	return damage != nullptr ? std::optional<int32>(*damage) : std::nullopt;
+}
+
+uint32 CountLines (const test::CLogCapture& Capture, FStringView Text)
+{
+	return static_cast<uint32>(std::count_if(Capture.GetEntries().begin(), Capture.GetEntries().end(),
+		[&] (const test::CLogCapture::SEntry& Entry) { return Entry.Line.Contains(Text); }));
+}
+
+FString DescribeLines (const test::CLogCapture& Capture)
+{
+	FString text;
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		text += entry.Line;
+	}
+	return text;
+}
+
+FString DescribeProblems (std::span<const SDiagnostic> Problems)
+{
+	FString text;
+	for (const SDiagnostic& problem : Problems)
+	{
+		text.AppendFormat("\n  [{}] {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.FieldPath, problem.Message);
+	}
+	return text;
+}
+
+::testing::AssertionResult IsTestGameBuilt ()
+{
+	std::error_code ec;
+	const std::filesystem::path file = GetModuleFile(GetTestBinariesDir(), ModuleName);
+	return std::filesystem::is_regular_file(file, ec) ? ::testing::AssertionSuccess()
+		: (::testing::AssertionFailure() << FString::FromPath(file).CStr() << " is not built: build Core-TestGame (it builds with Core-Test)");
+}
+
+// Every live slot's (public refs, private refs, pins, state), by id: what a Play-like session must leave as it found it.
+struct SSlotSnapshot
+{
+	uint64 Id = 0u;
+	uint32 Public = 0u;
+	uint32 Private = 0u;
+	uint32 InFlight = 0u;
+	EAssetState State = EAssetState::Registered;
+
+	auto operator<=> (const SSlotSnapshot&) const = default;
+};
+
+std::vector<SSlotSnapshot> SnapshotSlots ()
+{
+	std::vector<SSlotSnapshot> slots;
+	const CSlotTable& table = SStageWorld::Table();
+	table.ForEachLive([&] (HAsset Slot)
+	{
+		slots.push_back(SSlotSnapshot { table.GetId64(Slot).Value, table.GetCount(Slot, ESlotCount::Public),
+			table.GetCount(Slot, ESlotCount::Private), table.GetCount(Slot, ESlotCount::InFlight), table.GetState(Slot) });
+	});
+	std::sort(slots.begin(), slots.end());
+	return slots;
+}
+}
+
+
+// ---------------- The fixture ----------------
+
+class AssetStageTest : public ::testing::Test
+{
+protected:
+	void SetUp () override
+	{
+		ASSERT_TRUE(IsTestGameBuilt());
+		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
+		Tree = std::make_unique<test::discovery::CDiscoveryTree>(FString::Format("Стадія 阶段 {}", test->name()).View());
+		ASSERT_TRUE(WriteProject(Tree->Root, WantsFonts()));
+		World = std::make_unique<SStageWorld>(Tree->Root);
+		ASSERT_TRUE(World->bDdc);
+	}
+
+	void TearDown () override
+	{
+		World.reset();
+		Tree.reset();
+	}
+
+	[[nodiscard]] virtual bool WantsFonts () const { return false; }
+
+	void Start (const SStageWorld::SOptions& Options = {})
+	{
+		const FString error = World->Start(Options);
+		ASSERT_TRUE(error.IsEmpty()) << error.CStr();
+	}
+
+	std::unique_ptr<test::discovery::CDiscoveryTree> Tree;
+	std::unique_ptr<SStageWorld> World;
+};
+
+class AssetStageFontTest : public AssetStageTest
+{
+protected:
+	[[nodiscard]] bool WantsFonts () const override { return true; }
+};
+
+
+// ---------------- Fonts and the initial scan (decision 52) ----------------
+
+// A cold start (no snapshot) reads every font while the initial scan still runs: each ReadRaw waits for its own record,
+// never fails for timing, and the bytes are the file's.
+TEST_F(AssetStageFontTest, AColdStartWithNoSnapshotReadsEveryEngineFontThroughReadRawByteEqualToItsFile)
+{
+	test::CLogCapture capture;
+	SStageWorld::SOptions options;
+	options.bWaitForScan = false;
+	Start(options);
+	EXPECT_EQ(World->Stage->GetCatalogRegistry()->GetSnapshotReports().size(), 0u);
+	for (const SAssetRefConst& font : builtin::UiFonts)
+	{
+		std::vector<uint8> bytes;
+		ASSERT_TRUE(World->Assets().ReadRaw(font, bytes)) << FStringView(font.Path).ToStdString();
+		const std::filesystem::path file = EngineDirOf(Tree->Root) / "Content" / FStringView(font.Path).Mid(8u).ToPath();
+		const std::optional<std::vector<uint8>> expected = platform::ReadFileBytesUncached(file);
+		ASSERT_TRUE(expected.has_value());
+		EXPECT_EQ(bytes, *expected) << FStringView(font.Path).ToStdString();
+	}
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(World->Manager().GetStats().FailedTotal, 0u);
+	// The copies are the caller's: nothing holds a font after the next Pump (a slot is Cached, or freed when the scan's
+	// later commits changed its record after it loaded).
+	World->Frame();
+	for (const SAssetRefConst& font : builtin::UiFonts)
+	{
+		const HAsset slot = assets::detail::FindLoaded(GetIdOf(font));
+		EXPECT_EQ(SStageWorld::Table().GetCount(slot, ESlotCount::Public), 0u) << FStringView(font.Path).ToStdString();
+		EXPECT_NE(assets::detail::GetState(slot), EAssetState::Ready) << FStringView(font.Path).ToStdString();
+	}
+}
+
+// Decision 52: where no project registry runs (no project; [Assets] Registry=0), the stage reads a private read-only
+// registry over /Engine alone - the fonts resolve; GetAssetRegistry stays null; nothing of /Project is known.
+TEST_F(AssetStageFontTest, AStageWithNoProjectRegistryResolvesTheEngineFontsThroughAPrivateEngineRegistry)
+{
+	for (const bool bProject : { false, true })
+	{
+		SCOPED_TRACE(bProject ? "[Assets] Registry=0" : "no project");
+		if (bProject)
+		{
+			World->Config.SetOverride("Assets", "Registry", "0");
+		}
+		SStageWorld::SOptions options;
+		options.bProject = bProject;
+		options.bWriter = false;
+		Start(options);
+		EXPECT_EQ(World->Stage->GetAssetRegistry(), nullptr);
+		ASSERT_NE(World->Stage->GetCatalogRegistry(), nullptr);
+		EXPECT_FALSE(World->Stage->GetCatalogRegistry()->IsWriter());
+		std::vector<uint8> bytes;
+		EXPECT_TRUE(World->Assets().ReadRaw(builtin::RobotoMediumFont, bytes));
+		EXPECT_FALSE(bytes.empty());
+		EXPECT_EQ(World->Assets().Resolve(FStringView("/Engine/Fonts/Roboto-Medium.ttf")), GetIdOf(builtin::RobotoMediumFont));
+		EXPECT_FALSE(World->Assets().Resolve(FStringView("/Project/Data/Hero.frt")).has_value());
+		World->Exit(false);
+	}
+}
+
+// An id the catalog does not hold once the scan is complete fails, LOAD001 logged once however often it is asked for:
+// the file was added after the scan and no watcher told the registry.
+TEST_F(AssetStageTest, ARequestForAnIdAFileAddedAfterTheScanCreatesFailsWithLoad001Once)
+{
+	Start();
+	ASSERT_TRUE(World->Manager().IsInitialScanComplete());
+	ASSERT_TRUE(WriteProjectFile(Tree->Root, "Data/Late.frt", "$type: Test.Named\nDisplayName: Late\n", FRT_STAGE_LATE_GUID));
+	test::CLogCapture capture;
+	const HAsset first = World->Assets().LoadNowSlot(LateRef);
+	EXPECT_TRUE(assets::detail::HasFailed(first));
+	World->Frame();
+	const HAsset second = World->Assets().LoadNowSlot(LateRef);
+	EXPECT_TRUE(assets::detail::HasFailed(second));
+	World->Frame();
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << DescribeLines(capture).CStr();
+}
+
+
+// The [Assets] keys of decision 38 are read once at StartUp: CpuDataBudgetMB sets the CpuData pool's budget, SyncLoadPolicy
+// (in any case) makes a synchronous load outside a loading phase LOAD002's error, and a value of neither form keeps the
+// default with a warning.
+TEST_F(AssetStageTest, TheAssetsKeysSetTheCpuDataBudgetAndTheSyncLoadPolicy)
+{
+	World->Config.SetOverride("Assets", "CpuDataBudgetMB", "64");
+	World->Config.SetOverride("Assets", "SyncLoadPolicy", "fail");
+	World->Config.SetOverride("Assets", "GpuDecompression", "Sometimes");
+	test::CLogCapture capture;
+	Start();
+	EXPECT_EQ(World->Manager().GetStats().CpuDataBudgetBytes, 64ull * 1024u * 1024u);
+	EXPECT_EQ(CountLines(capture, "GpuDecompression=Sometimes is neither Auto nor Off"), 1u) << DescribeLines(capture).CStr();
+	(void)World->Assets().LoadNowSlot(BlobRef);
+	EXPECT_EQ(CountLines(capture, "SyncLoadPolicy=Fail"), 1u) << DescribeLines(capture).CStr();
+	{
+		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("Test");
+		(void)World->Assets().LoadNowSlot(HeroRef);
+	}
+	EXPECT_EQ(CountLines(capture, "LOAD002"), 1u) << "inside a loading phase a synchronous load is no gameplay load: " << DescribeLines(capture).CStr();
+}
+
+// IsIdle counts a quiesced registry's scan as done (S1 hand-off): an exit while the initial scan still runs leaves the
+// scan incomplete for good, and the front door is idle at once, so the renderer's exit wait does not run into its 10 s.
+TEST_F(AssetStageFontTest, AnExitDuringTheInitialScanCountsTheQuiescedRegistryAsIdle)
+{
+	SStageWorld::SOptions options;
+	options.bWaitForScan = false;
+	Start(options);
+	World->Stage->UnloadGameModuleForExit(World->Module);
+	ASSERT_TRUE(World->Stage->GetCatalogRegistry()->IsQuiesced());
+	EXPECT_FALSE(World->Stage->GetCatalogRegistry()->IsInitialScanComplete()) << "the exit did not cut the scan short: nothing was tested";
+	EXPECT_TRUE(World->Assets().IsIdle());
+	const double start = NowSeconds();
+	EXPECT_TRUE(World->Manager().PumpUntil([&] { return World->Manager().IsIdle(); }, 10.0, EPumpScope::Frame));
+	EXPECT_LT(NowSeconds() - start, 1.0);
+	World->Stage->ShutDown();
+}
+
+
+// ---------------- Resolution (decisions 4, 5) ----------------
+
+namespace
+{
+struct SResolved
+{
+	std::optional<SAssetId64> Guid, PathOnly, FormerPath, Primary, Row, Label, Table;
+
+	auto operator<=> (const SResolved&) const = default;
+};
+
+SResolved ResolveEveryForm (const CAssetManager& Assets)
+{
+	SResolved resolved;
+	resolved.Guid = Assets.Resolve(HeroRef);
+	resolved.PathOnly = Assets.Resolve(FRT_ASSET("/Project/Data/Hero.frt"));
+	resolved.FormerPath = Assets.Resolve(FStringView("/Project/Old/Hero.frt"));
+	resolved.Primary = Assets.Resolve(FStringView("Weapon:Rifle"));
+	resolved.Row = Assets.Resolve(FStringView("DataTable:Ammo#Rifle556"));
+	resolved.Label = Assets.Resolve(FStringView("/Project/Data/Ammo.frt#Rifle556"));
+	resolved.Table = Assets.Resolve(FStringView("DataTable:Ammo"));
+	return resolved;
+}
+}
+
+// Every form of decision 4 answers in dev; the cooked registry of a loose cook answers each with the same id; a GUID
+// constant needs no lookup, and its stale path hint resolves by GUID and logs one line (decision 5).
+TEST_F(AssetStageTest, ResolveAnswersTheSameIdsInDevAndInCookedModeForEveryForm)
+{
+	Start();
+	const SResolved dev = ResolveEveryForm(World->Assets());
+	ASSERT_EQ(dev.Guid, GetIdOf(HeroRef));
+	EXPECT_EQ(dev.PathOnly, dev.Guid);
+	EXPECT_EQ(dev.FormerPath, dev.Guid);
+	EXPECT_EQ(dev.Primary, GetIdOf(RifleRef));
+	EXPECT_EQ(dev.Table, GetIdOf(AmmoRef));
+	ASSERT_TRUE(dev.Row.has_value());
+	EXPECT_NE(dev.Row, dev.Table);
+	EXPECT_EQ(dev.Label, dev.Row);
+	EXPECT_FALSE(World->Assets().Resolve(FStringView("Weapon:Nothing")).has_value());
+	EXPECT_FALSE(World->Assets().Resolve(FStringView("NoColon")).has_value());
+	{
+		test::CLogCapture capture;
+		constexpr SAssetRefConst stale = FRT_ASSET(FRT_STAGE_HERO_GUID, "/Project/Data/Moved.frt");
+		EXPECT_EQ(World->Assets().Resolve(stale), dev.Guid);
+		EXPECT_EQ(World->Assets().Resolve(stale), dev.Guid);
+		EXPECT_EQ(CountLines(capture, "path hint is stale"), 1u) << DescribeLines(capture).CStr();
+		EXPECT_EQ(CountLines(capture, "the asset is Test.Named:Hero"), 1u) << "names the asset: " << DescribeLines(capture).CStr();
+	}
+
+	const SCookResult cook = World->Cook();
+	ASSERT_TRUE(cook.bSucceeded) << DescribeProblems(cook.Problems).CStr();
+	World->Exit(false);
+	SStageWorld::SOptions cooked;
+	cooked.Mode = EAssetStageMode::Cooked;
+	Start(cooked);
+	EXPECT_EQ(World->Stage->GetMode(), EAssetStageMode::Cooked);
+	EXPECT_EQ(World->Stage->GetBuildService(), nullptr);
+	EXPECT_EQ(ResolveEveryForm(World->Assets()), dev);
+}
+
+
+// ---------------- Asset reload of data (decision 37) ----------------
+
+// A rewritten document reloads into the slot that holds it (the old handle sees the new value) with one Reloaded change
+// and ContentVersion + 1; a malformed rewrite keeps the old payload and logs LOAD001 once.
+TEST_F(AssetStageTest, RewritingALoadedDocumentReloadsItInTheSameSlotAndAMalformedRewriteKeepsTheOldPayload)
+{
+	SStageWorld::SOptions options;
+	options.bWatcher = true;
+	Start(options);
+	CLoadSet held("Test");
+	held.Preload({ HeroRef, AmmoRef });
+	ASSERT_TRUE(held.WaitUntilComplete(30.0));
+	World->Frame();
+	const HAsset hero = assets::detail::FindLoaded(GetIdOf(HeroRef));
+	ASSERT_TRUE(assets::detail::IsReady(hero));
+	EXPECT_EQ(DisplayNameOf(hero), "Hero");
+	const uint32 version = assets::detail::GetContentVersion(hero);
+
+	const std::filesystem::path file = ProjectDirOf(Tree->Root) / "Content" / "Data" / "Hero.frt";
+	ASSERT_TRUE(WriteText(file, "$type: Test.Named\nDisplayName: Hero Reloaded\n"));
+	ASSERT_TRUE(World->Stage->GetCatalogRegistry()->Flush(30.0));
+	std::vector<SStreamableChange> reloads;
+	ASSERT_TRUE(World->FramesUntil([&]
+	{
+		for (const SStreamableChange& change : World->Manager().GetChanges())
+		{
+			if (change.Id == GetIdOf(HeroRef))
+			{
+				reloads.push_back(change);
+			}
+		}
+		return !reloads.empty();
+	}));
+	ASSERT_TRUE(World->WaitIdle());
+	ASSERT_EQ(reloads.size(), 1u);
+	EXPECT_EQ(reloads[0].Change, EAssetChange::Reloaded);
+	EXPECT_EQ(reloads[0].Slot, hero) << "the same slot";
+	EXPECT_EQ(reloads[0].ContentVersion, version + 1u);
+	EXPECT_EQ(assets::detail::GetContentVersion(hero), version + 1u);
+	EXPECT_EQ(DisplayNameOf(hero), "Hero Reloaded") << "the handle held since before the reload sees the new value";
+
+	test::CLogCapture capture;
+	ASSERT_TRUE(WriteText(file, "$type: [ Test.Named\nDisplayName: {\n"));
+	ASSERT_TRUE(World->Stage->GetCatalogRegistry()->Flush(30.0));
+	EXPECT_TRUE(World->FramesUntil([&] { return CountLines(capture, "LOAD001") != 0u; }));
+	for (uint32 i = 0u; i < 10u; ++i)
+	{
+		World->Frame();
+	}
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_TRUE(assets::detail::IsReady(hero));
+	EXPECT_EQ(DisplayNameOf(hero), "Hero Reloaded") << "the old payload stays";
+	EXPECT_EQ(assets::detail::GetContentVersion(hero), version + 1u);
+}
+
+
+// ---------------- Invariant 10: dev and cooked publish alike ----------------
+
+namespace
+{
+struct SPublished
+{
+	std::vector<FString> Changes;   // "<frame>:<id>:<change>:<version>", HAsset excluded (cooked slots are record indices)
+	FString Values;
+};
+
+SPublished LoadAndRecord (SStageWorld& World)
+{
+	SPublished published;
+	World.Stage->SetDeterministic(true, 0u);
+	World.FrameNumber = 0u;
+	const SAssetRefConst refs[] = { HeroRef, RifleRef, AmmoRef, PistolRef };
+	std::vector<CStreamableHandle> handles;
+	for (uint32 frame = 0u; frame < 8u; ++frame)
+	{
+		if (frame < std::size(refs))
+		{
+			const SAssetId64 id = GetIdOf(refs[frame]);
+			handles.push_back(World.Manager().Request(std::span<const SAssetId64>(&id, 1u)));
+		}
+		World.Frame();
+		for (const SStreamableChange& change : World.Manager().GetChanges())
+		{
+			published.Changes.push_back(FString::Format("{}:{:016x}:{}:{}", World.FrameNumber, change.Id.Value, static_cast<int>(change.Change),
+				change.ContentVersion));
+		}
+	}
+	const HAsset hero = handles[0].GetSlot();
+	const HAsset rifle = handles[1].GetSlot();
+	const HAsset ammo = handles[2].GetSlot();
+	const auto* table = static_cast<const CDataTable*>(assets::detail::GetPayload(ammo));
+	const void* row = table != nullptr ? table->FindByKey("Rifle556") : nullptr;
+	const int32* rowDamage = row != nullptr ? FieldOf<int32>(row, table->GetRowTypeId(), "Damage") : nullptr;
+	const FString* caliber = row != nullptr ? FieldOf<FString>(row, table->GetRowTypeId(), "Caliber") : nullptr;
+	published.Values = FString::Format("hero={} rifle.damage={} ammo.rows={} rifle556.damage={} rifle556.caliber={}", DisplayNameOf(hero),
+		DamageOf(rifle).value_or(-1), table != nullptr ? table->GetCount() : 0u, rowDamage != nullptr ? *rowDamage : -1,
+		caliber != nullptr ? *caliber : FString("<none>"));
+	handles.clear();
+	World.Frame();
+	return published;
+}
+}
+
+TEST_F(AssetStageTest, TheSameDataPublishesTheSameChangesAndPayloadsInDevAndInCookedMode)
+{
+	Start();
+	const SCookResult cook = World->Cook();
+	ASSERT_TRUE(cook.bSucceeded) << DescribeProblems(cook.Problems).CStr();
+	const SPublished dev = LoadAndRecord(*World);
+	World->Exit(false);
+	SStageWorld::SOptions cooked;
+	cooked.Mode = EAssetStageMode::Cooked;
+	Start(cooked);
+	const SPublished loose = LoadAndRecord(*World);
+	EXPECT_EQ(dev.Values, "hero=Hero rifle.damage=10 ammo.rows=2 rifle556.damage=9 rifle556.caliber=5.56");
+	EXPECT_EQ(loose.Values, dev.Values);
+	EXPECT_EQ(dev.Changes.size(), 4u);
+	EXPECT_EQ(loose.Changes, dev.Changes);
+}
+
+
+// ---------------- V22's unit half: sessions leave every slot as they found it ----------------
+
+// Two Play-like sessions over a set holding an asset nothing else holds: after each End the asset is Cached with no public
+// ref, and every slot's counts and state equal the snapshot taken before the sessions. A session that leaks one TAssetPtr
+// changes the snapshot - the check must be able to fail, so the test asserts that it does.
+TEST_F(AssetStageTest, TwoPlaySessionsLeaveEverySlotAsTheyFoundItAndALeakedPointerFailsTheComparison)
+{
+	Start();
+	// Loaded once and released: Cached, held by nothing.
+	(void)World->Assets().LoadNowSlot(BlobRef);
+	World->Frame();
+	const HAsset blob = assets::detail::FindLoaded(GetIdOf(BlobRef));
+	ASSERT_EQ(assets::detail::GetState(blob), EAssetState::Cached);
+	const std::vector<SSlotSnapshot> before = SnapshotSlots();
+
+	const auto session = [&] (bool bLeak) -> TAssetPtr<STestRawTarget>
+	{
+		CLoadSet play("Play");
+		play.Preload({ BlobRef });
+		EXPECT_TRUE(play.WaitUntilComplete(30.0));
+		World->Frame();
+		EXPECT_EQ(assets::detail::GetState(blob), EAssetState::Ready);
+		TAssetPtr<STestRawTarget> leaked;
+		if (bLeak)
+		{
+			leaked = TAssetPtr<STestRawTarget>::FromSlot(blob);
+			EXPECT_TRUE(leaked.IsValid());
+		}
+		play.Clear();
+		World->Frame();
+		return leaked;
+	};
+	for (uint32 i = 0u; i < 2u; ++i)
+	{
+		(void)session(false);
+		EXPECT_EQ(assets::detail::GetState(blob), EAssetState::Cached) << "session " << i;
+		EXPECT_EQ(SStageWorld::Table().GetCount(blob, ESlotCount::Public), 0u) << "session " << i;
+		EXPECT_EQ(SnapshotSlots(), before) << "session " << i;
+	}
+	TAssetPtr<STestRawTarget> leaked = session(true);
+	EXPECT_NE(SnapshotSlots(), before) << "a leaked pointer must fail the comparison";
+	EXPECT_EQ(assets::detail::GetState(blob), EAssetState::Ready);
+	leaked.Reset();
+	World->Frame();
+	EXPECT_EQ(SnapshotSlots(), before);
+}
+
+
+// ---------------- Lifetimes (decision 50) ----------------
+
+// A static of the game module holds a TAssetPtr to a Core asset (frt.Raw): the exit's leak report names it with its first
+// requester; the module's unload (DLL_PROCESS_DETACH) releases it - the slot's count drops, its payload is still the
+// loaded one (a Core type's, which the barrier leaves alone) - and nothing asserts.
+TEST_F(AssetStageTest, AGameStaticHoldingACoreAssetIsNamedByTheExitLeakReportAndReleasedSafelyAtUnload)
+{
+	Start();
+	const HAsset blob = World->Assets().LoadNowSlot(BlobRef);
+	ASSERT_TRUE(assets::detail::IsReady(blob));
+	const auto hold = reinterpret_cast<HoldRawFunction>(World->Module.FindSymbol(HoldRawName));
+	ASSERT_NE(hold, nullptr);
+	ASSERT_TRUE(hold(&blob));
+	World->Frame();
+	ASSERT_EQ(SStageWorld::Table().GetCount(blob, ESlotCount::Public), 1u);
+	const void* payload = assets::detail::GetPayload(blob);
+
+	test::CLogCapture capture;
+	World->Stage->UnloadGameModuleForExit(World->Module);
+	EXPECT_FALSE(World->Module.IsLoaded());
+	EXPECT_EQ(CountLines(capture, "leaked 1 public ref(s) of /Project/Raw/Blob.bin"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "AssetStageTest.cpp"), 1u) << "the first requester: " << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "exit: released 0 game payloads, 1 leaked"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(SStageWorld::Table().GetCount(blob, ESlotCount::Public), 0u) << "released at DLL_PROCESS_DETACH";
+	EXPECT_TRUE(assets::detail::IsReady(blob));
+	EXPECT_EQ(assets::detail::GetPayload(blob), payload);
+	World->Stage->ShutDown();
+}
+
+// After ShutDown every exported slot function is a no-op: a pointer the stage outlived does nothing when it goes.
+TEST_F(AssetStageTest, APointerReleasedAfterShutDownIsANoOp)
+{
+	Start();
+	TAssetPtr<STestRawTarget> blob = TAssetPtr<STestRawTarget>::FromSlot(World->Assets().LoadNowSlot(BlobRef));
+	ASSERT_TRUE(blob.IsValid());
+	ASSERT_NE(assets::detail::GetPayload(blob.GetSlot()), nullptr);
+	test::CLogCapture capture;
+	World->Exit();
+	EXPECT_EQ(CountLines(capture, "leaked 1 public ref(s) of /Project/Raw/Blob.bin"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(assets::detail::GetPayload(blob.GetSlot()), nullptr);
+	EXPECT_FALSE(assets::detail::IsReady(blob.GetSlot()));
+	blob.Reset();
+	EXPECT_FALSE(blob.IsValid());
+}
+
+// The Release path in a Development process: a cooked stage over a loose cook shuts down with Cached game data, which its
+// ShutDown unloads (Test.Named's destructor runs, the module still mapped), and prints the exit line itself.
+TEST_F(AssetStageTest, ACookedStageShutsDownWithCachedDataAndUnloadsEverySlot)
+{
+	Start();
+	const SCookResult cook = World->Cook();
+	ASSERT_TRUE(cook.bSucceeded) << DescribeProblems(cook.Problems).CStr();
+	World->Exit(false);
+	SStageWorld::SOptions cooked;
+	cooked.Mode = EAssetStageMode::Cooked;
+	Start(cooked);
+	ASSERT_EQ(World->Stage->GetCookedRegistry()->GetRecordCount(), SStageWorld::Table().GetHighWater());
+	for (const SAssetRefConst& ref : { HeroRef, RifleRef, AmmoRef, BlobRef })
+	{
+		const HAsset slot = World->Assets().LoadNowSlot(ref);
+		ASSERT_TRUE(assets::detail::IsReady(slot));
+		EXPECT_EQ(slot.Index, *World->Stage->GetCookedRegistry()->FindRecord(GetIdOf(ref))) << "a cooked slot is its record (§8.2)";
+	}
+	World->Frame();
+	EXPECT_EQ(World->Manager().GetStats().SlotsPerState[static_cast<uint32>(EAssetState::Cached)], 4u);
+	const auto counters = reinterpret_cast<GetPayloadCountersFunction>(World->Module.FindSymbol(GetPayloadCountersName));
+	ASSERT_NE(counters, nullptr);
+	const int destroyed = counters()->Destroyed.load();
+	test::CLogCapture capture;
+	World->Stage->ShutDown();
+	EXPECT_EQ(counters()->Destroyed.load(), destroyed + 1) << "Hero's payload, by its type's code";
+	EXPECT_EQ(CountLines(capture, "exit: released 3 game payloads, 0 leaked"), 1u) << DescribeLines(capture).CStr();
+	World->Stage.reset();
+}
+
+
+// ---------------- Child processes ----------------
+
+namespace
+{
+// The children run before GoogleTest and without the engine's memory pool: one of their own, as a host has.
+struct SChildPool
+{
+	SChildPool ()
+	{
+		Pool.MakeThisPrimaryInstance();
+	}
+	memory::CMemoryPool Pool { 256ull * 1024u * 1024u };
+};
+
+std::atomic<bool> GChildGateSeen = false;
+
+/**
+ * "Core-Test --frt-test-child=asset-stage-second-start <root>": V20's second start over the project the parent's stage
+ * exited from - the module, then a stage that loads the exit snapshot - printing what its initial scan analyzed and hashed.
+ */
+int RunSecondStart (std::span<const FString> Arguments)
+{
+	if (Arguments.empty())
+	{
+		return 2;
+	}
+	SChildPool memory;
+	SStageWorld world(Arguments[0].ToPath(), 2u);
+	SStageWorld::SOptions options;
+	options.bWriter = false;
+	options.bLoadSnapshots = true;
+	if (const FString error = world.Start(options); !error.IsEmpty())
+	{
+		std::printf("start failed: %s\n", error.CStr());
+		return 3;
+	}
+	const SInitialScanReport& report = world.Stage->GetCatalogRegistry()->GetInitialScanReport();
+	const SAssetRegistryCounters& counters = world.Stage->GetCatalogRegistry()->GetCounters();
+	std::printf("snapshots=%zu analyzed=%llu hashed=%llu total-analyzed=%llu records=%u\n",
+		world.Stage->GetCatalogRegistry()->GetSnapshotReports().size(), static_cast<unsigned long long>(report.Analyzed),
+		static_cast<unsigned long long>(report.Hashed), static_cast<unsigned long long>(counters.Analyzed), report.Records);
+	std::fflush(stdout);
+	world.Exit();
+	return 0;
+}
+
+const bool bSecondStartRegistered = test::RegisterChildMode("asset-stage-second-start", &RunSecondStart);
+
+/**
+ * "Core-Test --frt-test-child=asset-stage-blocked-decode <root>": V19's reload with a decode blocked inside the module. The
+ * table Ammo's decode constructs its TestGame.AmmoRow rows on a worker; the first construction waits at a gate (the
+ * module's code, FrtTestGame_ArmRowGate). With it entered, the module reloads: the barrier's drain waits for the decode,
+ * a watchdog releases the gate once the barrier's Gate phase ran (at the latest after 10 s), and the facts are printed:
+ * the gate was entered before the reload, the decode returned before the old image unmapped, the table type's heap
+ * blocks were all freed by the barrier's end (before the resume), and the re-issued decode ran the new image's row code.
+ */
+int RunBlockedDecode (std::span<const FString> Arguments)
+{
+	if (Arguments.empty())
+	{
+		return 2;
+	}
+	SChildPool memory;
+	SStageWorld world(Arguments[0].ToPath(), 2u);
+	if (const FString error = world.Start({}); !error.IsEmpty())
+	{
+		std::printf("start failed: %s\n", error.CStr());
+		return 3;
+	}
+	SModuleGate gate;
+	struct SReleaseOnExit
+	{
+		SModuleGate& Gate;
+		~SReleaseOnExit () { Gate.Release = true; }
+	} const releaseOnExit { gate };
+	const auto arm = reinterpret_cast<ArmRowGateFunction>(world.Module.FindSymbol(ArmRowGateName));
+	if (arm == nullptr)
+	{
+		return 4;
+	}
+	arm(&gate, platform::GetCurrentThreadId());
+	CLoadSet set("World");
+	set.Preload({ AmmoRef });
+	if (!world.FramesUntil([&] { return gate.Entered.load(); }, 10.0))
+	{
+		std::printf("the decode never entered the module\n");
+		return 5;
+	}
+	const bool bEnteredBeforeReload = gate.Entered.load();
+
+	// The watchdog, and what the barrier's phases see.
+	std::thread watchdog([&gate]
+	{
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		while (!GChildGateSeen.load() && std::chrono::steady_clock::now() < deadline)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		gate.Release = true;
+	});
+	int returnedBeforeUnmap = -1;
+	uint64 tableBlocksAtEnd = ~0ull;
+	CPhaseListener phases;
+	phases.OnPhase = [&] (platform::EModuleReleasePhase Phase, const platform::SModuleImage&)
+	{
+		if (Phase == platform::EModuleReleasePhase::Gate)
+		{
+			GChildGateSeen = true;
+		}
+		else if (Phase == platform::EModuleReleasePhase::ReleaseModule)
+		{
+			returnedBeforeUnmap = gate.Returned.load();
+		}
+		else if (Phase == platform::EModuleReleasePhase::AfterUnload)
+		{
+			tableBlocksAtEnd = CAssetHeap::Get().GetAssetTypeCounters(static_cast<uint16>(EAssetTypeIndex::DataTable)).Blocks;
+		}
+	};
+	const FString reload = world.Reload("base");
+	watchdog.join();
+	if (!reload.IsEmpty())
+	{
+		std::printf("reload failed: %s\n", reload.CStr());
+		return 6;
+	}
+	const auto rows = reinterpret_cast<GetRowConstructionsFunction>(world.Module.FindSymbol(GetRowConstructionsName));
+	const uint32 rowsAtLoad = rows != nullptr ? rows() : 0u;
+	const bool bComplete = set.WaitUntilComplete(10.0);
+	world.Frame();
+	const HAsset ammo = assets::detail::FindLoaded(GetIdOf(AmmoRef));
+	const auto* table = static_cast<const CDataTable*>(assets::detail::GetPayload(ammo));
+	std::printf("entered-before-reload=%d returned-before-unmap=%d table-blocks-after-barrier=%llu new-image-rows=%u complete=%d rows=%u\n",
+		bEnteredBeforeReload ? 1 : 0, returnedBeforeUnmap, static_cast<unsigned long long>(tableBlocksAtEnd),
+		rows != nullptr ? rows() - rowsAtLoad : 0u, bComplete ? 1 : 0, assets::detail::IsReady(ammo) && table != nullptr ? table->GetCount() : 0u);
+	std::fflush(stdout);
+	set.Clear();
+	world.Exit();
+	return 0;
+}
+
+const bool bBlockedDecodeRegistered = test::RegisterChildMode("asset-stage-blocked-decode", &RunBlockedDecode);
+
+/**
+ * "Core-Test --frt-test-child=asset-stage-renamed <root>": base -> renamed (TestGame.Weapon registered as TestGame.Blaster
+ * with FormerTypeNames("TestGame.Weapon")) with Rifle held: the slot is kept - the same handle, loaded again, its
+ * Damage readable through the renamed type.
+ */
+int RunRenamed (std::span<const FString> Arguments)
+{
+	if (Arguments.empty())
+	{
+		return 2;
+	}
+	SChildPool memory;
+	SStageWorld world(Arguments[0].ToPath(), 2u);
+	if (const FString error = world.Start({}); !error.IsEmpty())
+	{
+		std::printf("start failed: %s\n", error.CStr());
+		return 3;
+	}
+	CLoadSet set("World");
+	set.Preload({ RifleRef });
+	if (!set.WaitUntilComplete(10.0))
+	{
+		return 4;
+	}
+	world.Frame();
+	const HAsset before = assets::detail::FindLoaded(GetIdOf(RifleRef));
+	const uint32 version = assets::detail::GetContentVersion(before);
+	if (const FString reload = world.Reload("renamed"); !reload.IsEmpty())
+	{
+		std::printf("reload failed: %s\n", reload.CStr());
+		return 5;
+	}
+	const bool bIdle = world.WaitIdle(20.0);
+	const HAsset after = assets::detail::FindLoaded(GetIdOf(RifleRef));
+	const reflect::STypeInfo* type = reflect::CTypeRegistry::Get().Get(SStageWorld::Table().GetType(after));
+	std::printf("idle=%d same-slot=%d ready=%d reloaded=%d damage=%d type=%s\n", bIdle ? 1 : 0, after == before ? 1 : 0,
+		assets::detail::IsReady(after) ? 1 : 0, assets::detail::GetContentVersion(after) > version ? 1 : 0, DamageOf(after).value_or(-1),
+		type != nullptr ? FString(type->Name).CStr() : "?");
+	std::fflush(stdout);
+	set.Clear();
+	world.Exit();
+	return 0;
+}
+
+const bool bRenamedRegistered = test::RegisterChildMode("asset-stage-renamed", &RunRenamed);
+
+// Runs a child mode over the fixture's project; its standard output, or a failure naming its exit code and errors.
+::testing::AssertionResult RunChild (FStringView Mode, const std::filesystem::path& Root, FString& Output, std::chrono::seconds Timeout)
+{
+	const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + FString(Mode), FString::FromPath(Root) };
+	test::CTestProcess child;
+	FString error;
+	if (!child.Start(platform::GetExecutablePath(), arguments, false, {}, &error))
+	{
+		return ::testing::AssertionFailure() << error.CStr();
+	}
+	child.CloseInput();
+	const int32 code = child.Wait(Timeout);
+	Output = child.ReadOutput();
+	if (code == -1)
+	{
+		child.Kill();
+		return ::testing::AssertionFailure() << FString(Mode).CStr() << " did not end within " << Timeout.count() << " s (a deadlock)\n"
+			<< Output.CStr() << child.ReadErrors().CStr();
+	}
+	if (code != 0)
+	{
+		return ::testing::AssertionFailure() << FString(Mode).CStr() << " exited " << code << "\n" << Output.CStr() << child.ReadErrors().CStr();
+	}
+	return ::testing::AssertionSuccess();
+}
+}
+
+
+// ---------------- V20: exit is a module unload too (decision 6) ----------------
+
+// Hero (Test.Named) soft-cached at exit: the barrier destroys its payload with the module's code (the payload counter moves
+// by one between Gate and ReleaseTypes, while the image is mapped), the exit line counts it, the registry's Quiesce wrote
+// the exit snapshot with the game's type tables, and a second start (a child) analyzes 0 records and hashes 0 files.
+TEST_F(AssetStageTest, ExitDestroysSoftCachedGamePayloadsBeforeTheImageUnmapsAndTheNextStartAnalyzesNothing)
+{
+	Start();
+	(void)World->Assets().LoadNowSlot(HeroRef);
+	World->Frame();
+	ASSERT_EQ(assets::detail::GetState(assets::detail::FindLoaded(GetIdOf(HeroRef))), EAssetState::Cached);
+	const auto counters = reinterpret_cast<GetPayloadCountersFunction>(World->Module.FindSymbol(GetPayloadCountersName));
+	ASSERT_NE(counters, nullptr);
+	int destroyedAtGate = -1;
+	int destroyedAtReleaseTypes = -1;
+	CPhaseListener phases;
+	phases.OnPhase = [&] (platform::EModuleReleasePhase Phase, const platform::SModuleImage&)
+	{
+		if (Phase == platform::EModuleReleasePhase::Gate)
+		{
+			destroyedAtGate = counters()->Destroyed.load();
+		}
+		else if (Phase == platform::EModuleReleasePhase::ReleaseTypes)
+		{
+			destroyedAtReleaseTypes = counters()->Destroyed.load();
+		}
+	};
+	const std::filesystem::path snapshot = World->Stage->GetCatalogRegistry()->GetSnapshotPath();
+	test::CLogCapture capture;
+	World->Exit();
+	EXPECT_EQ(destroyedAtReleaseTypes - destroyedAtGate, 1) << "Hero's payload, by Test.Named's destructor, before the unmap";
+	EXPECT_EQ(CountLines(capture, "exit: released 1 game payloads, 0 leaked"), 1u) << DescribeLines(capture).CStr();
+	std::error_code ec;
+	EXPECT_TRUE(std::filesystem::is_regular_file(snapshot, ec)) << FString::FromPath(snapshot).CStr();
+
+	FString output;
+	ASSERT_TRUE(RunChild("asset-stage-second-start", Tree->Root, output, std::chrono::seconds(60)));
+	EXPECT_FALSE(output.Contains("snapshots=0 ")) << output.CStr();
+	EXPECT_TRUE(output.Contains(" analyzed=0 hashed=0 ")) << output.CStr();
+	EXPECT_TRUE(output.Contains(" total-analyzed=0 records=5")) << "every record from the snapshot: " << output.CStr();
+}
+
+
+// ---------------- V19: module reloads with the stage running (decisions 24-26) ----------------
+
+// A decode blocked inside the module during a reload (a child process with a timeout: a deadlock fails, it does not hang).
+TEST_F(AssetStageTest, ADecodeBlockedInTheModuleFinishesBeforeTheOldImageUnmapsAndTheReissuedDecodeRunsTheNewCode)
+{
+	World.reset();   // the child is the stage's process
+	FString output;
+	ASSERT_TRUE(RunChild("asset-stage-blocked-decode", Tree->Root, output, std::chrono::seconds(60)));
+	EXPECT_TRUE(output.Contains("entered-before-reload=1 ")) << output.CStr();
+	EXPECT_TRUE(output.Contains(" returned-before-unmap=1 ")) << output.CStr();
+	EXPECT_TRUE(output.Contains(" table-blocks-after-barrier=0 ")) << "the decode's output freed before the resume: " << output.CStr();
+	EXPECT_FALSE(output.Contains(" new-image-rows=0 ")) << "the re-issued decode built rows with the new image's code: " << output.CStr();
+	EXPECT_TRUE(output.Contains(" complete=1 rows=2")) << output.CStr();
+}
+
+// Reads the backend holds when the module reloads report before the barrier releases the image (DrainForBarrier), and
+// the loads they belonged to read again after the resume; the fake backend sees no write into a freed block.
+TEST_F(AssetStageTest, ReadsTheBackendHoldsReportBeforeTheBarrierEndsAndAreIssuedAgainAfterTheResume)
+{
+	SStageWorld::SOptions options;
+	options.bManualReads = true;
+	Start(options);
+	test::CFakeIoBackend& fake = *World->Fake;
+	const SAssetId64 ids[] = { GetIdOf(HeroRef), GetIdOf(AmmoRef) };
+	CStreamableHandle handle = World->Manager().Request(ids);
+	ASSERT_TRUE(World->FramesUntil([&] { return fake.GetPendingGroupCount() == 2u; })) << fake.GetPendingGroupCount();
+	int pendingAtReleaseImage = -1;
+	CPhaseListener phases;
+	phases.OnPhase = [&] (platform::EModuleReleasePhase Phase, const platform::SModuleImage&)
+	{
+		if (Phase == platform::EModuleReleasePhase::ReleaseImage)
+		{
+			pendingAtReleaseImage = static_cast<int>(fake.GetPendingGroupCount());
+		}
+	};
+	const uint64 issued = fake.GetIssuedGroupCount();
+	ASSERT_TRUE(World->Reload("base").IsEmpty());
+	EXPECT_EQ(pendingAtReleaseImage, 0) << "every held read reported before the image was released";
+	ASSERT_TRUE(World->FramesUntil([&]
+	{
+		(void)fake.CompleteAll();
+		return handle.IsComplete();
+	}));
+	EXPECT_EQ(fake.GetIssuedGroupCount(), issued + 2u) << "both loads read again after the resume";
+	EXPECT_FALSE(handle.HasFailures());
+	EXPECT_EQ(DisplayNameOf(handle.GetSlot(0u)), "Hero");
+	EXPECT_EQ(fake.ViolationCount(), 0u);
+	handle.Release();
+	World->Exit();
+}
+
+namespace
+{
+// Hero, Rifle and Ammo held by a world set; Pistol loaded once and released (Cached).
+struct SHeldWorld
+{
+	explicit SHeldWorld (SStageWorld& InWorld)
+		: World(InWorld)
+	{}
+
+	::testing::AssertionResult Load ()
+	{
+		Set.Preload({ HeroRef, RifleRef, AmmoRef });
+		if (!Set.WaitUntilComplete(30.0))
+		{
+			return ::testing::AssertionFailure() << "the set did not load";
+		}
+		(void)World.Assets().LoadNowSlot(PistolRef);
+		World.Frame();
+		Hero = assets::detail::FindLoaded(GetIdOf(HeroRef));
+		Rifle = assets::detail::FindLoaded(GetIdOf(RifleRef));
+		Ammo = assets::detail::FindLoaded(GetIdOf(AmmoRef));
+		Pistol = assets::detail::FindLoaded(GetIdOf(PistolRef));
+		if (!assets::detail::IsReady(Hero) || !assets::detail::IsReady(Rifle) || !assets::detail::IsReady(Ammo)
+			|| assets::detail::GetState(Pistol) != EAssetState::Cached)
+		{
+			return ::testing::AssertionFailure() << "not loaded as expected";
+		}
+		return ::testing::AssertionSuccess();
+	}
+
+	SStageWorld& World;
+	CLoadSet Set { "World" };
+	HAsset Hero, Rifle, Ammo, Pistol;
+};
+
+uint32 CountQuery (const CAssetRegistry& Registry, FStringView Query)
+{
+	std::vector<SRecordId> records;
+	return Registry.Live().RunText(Query, records).value_or(~0u);
+}
+}
+
+// base -> base: every game slot goes Unbound at the barrier and loads again in place from the DDC - no build, the same
+// slots, the same values; the first load's empty-image barrier is counted with the reload's (M5's N6).
+TEST_F(AssetStageTest, BaseToBaseReFinalizesFromTheDdcWithNoBuild)
+{
+	CPhaseListener phases;   // before the module's first load
+	Start();
+	EXPECT_EQ(phases.Barriers, 1u) << "the first load runs the empty-image barrier";
+	EXPECT_EQ(phases.EmptyBarriers, 1u);
+	SHeldWorld held(*World);
+	ASSERT_TRUE(held.Load());
+	const SAssetStageFigures before = World->Stage->GetFigures();
+	ASSERT_TRUE(World->Reload("base").IsEmpty());
+	ASSERT_TRUE(World->WaitIdle());
+	EXPECT_EQ(phases.Barriers, 2u);
+	EXPECT_EQ(phases.EmptyBarriers, 1u);
+	const SAssetStageFigures after = World->Stage->GetFigures();
+	EXPECT_EQ(after.Builds, before.Builds) << "re-finalized from the DDC";
+	EXPECT_EQ(assets::detail::FindLoaded(GetIdOf(HeroRef)), held.Hero) << "the same slots";
+	EXPECT_EQ(assets::detail::FindLoaded(GetIdOf(RifleRef)), held.Rifle);
+	EXPECT_TRUE(assets::detail::IsReady(held.Hero));
+	EXPECT_TRUE(assets::detail::IsReady(held.Rifle));
+	EXPECT_TRUE(assets::detail::IsReady(held.Ammo));
+	EXPECT_EQ(DisplayNameOf(held.Hero), "Hero");
+	EXPECT_EQ(DamageOf(held.Rifle), 10);
+}
+
+// base -> default: Weapon's Damage default goes 10 -> 11, so the held Rifle rebuilds and its payload says 11, and the
+// registry's Damage>=11 query finds both weapons.
+TEST_F(AssetStageTest, BaseToDefaultChangesThePayloadValueAndTheDamageQuery)
+{
+	Start();
+	SHeldWorld held(*World);
+	ASSERT_TRUE(held.Load());
+	EXPECT_EQ(CountQuery(*World->Stage->GetAssetRegistry(), "Damage>=11"), 0u);
+	ASSERT_TRUE(World->Reload("default").IsEmpty());
+	ASSERT_TRUE(World->WaitIdle());
+	EXPECT_EQ(assets::detail::FindLoaded(GetIdOf(RifleRef)), held.Rifle);
+	EXPECT_TRUE(assets::detail::IsReady(held.Rifle));
+	EXPECT_EQ(DamageOf(held.Rifle), 11);
+	EXPECT_EQ(CountQuery(*World->Stage->GetAssetRegistry(), "Damage>=11"), 2u);
+}
+
+// base -> renamed keeps the slot through FormerTypeNames (a child: once TestGame.Blaster was registered, registering
+// TestGame.Weapon again in the same process would give it a new TypeId).
+TEST_F(AssetStageTest, BaseToRenamedKeepsTheSlotThroughFormerTypeNames)
+{
+	World.reset();
+	FString output;
+	ASSERT_TRUE(RunChild("asset-stage-renamed", Tree->Root, output, std::chrono::seconds(60)));
+	EXPECT_TRUE(output.Contains("idle=1 same-slot=1 ready=1 ")) << output.CStr();
+	EXPECT_TRUE(output.Contains(" damage=10 type=TestGame.Blaster")) << output.CStr();
+}
+
+// base -> layout: the same schema with every offset moved: the weapons' build keys hold the LayoutHash, so they rebuild,
+// and the payload reads 10 at its new offset.
+TEST_F(AssetStageTest, BaseToLayoutRebuildsTheWeapons)
+{
+	Start();
+	SHeldWorld held(*World);
+	ASSERT_TRUE(held.Load());
+	const SAssetStageFigures before = World->Stage->GetFigures();
+	ASSERT_TRUE(World->Reload("layout").IsEmpty());
+	ASSERT_TRUE(World->WaitIdle());
+	const SAssetStageFigures after = World->Stage->GetFigures();
+	EXPECT_GE(after.Builds, before.Builds + 1u) << "the held weapon rebuilt";
+	EXPECT_TRUE(assets::detail::IsReady(held.Rifle));
+	EXPECT_EQ(DamageOf(held.Rifle), 10);
+	EXPECT_EQ(DisplayNameOf(held.Hero), "Hero");
+}
+
+// base -> gone (decision 24): the held Rifle stays Unbound - the sentinel as its payload - with one LOAD001; the unheld,
+// Cached Pistol is freed; Test.Named and the AmmoRow table load again.
+TEST_F(AssetStageTest, BaseToGoneLeavesHeldSlotsUnboundWithLoad001AndFreesUnheldOnes)
+{
+	Start();
+	SHeldWorld held(*World);
+	ASSERT_TRUE(held.Load());
+	test::CLogCapture capture;
+	ASSERT_TRUE(World->Reload("gone").IsEmpty());
+	ASSERT_TRUE(World->WaitIdle());
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		World->Frame();
+	}
+	EXPECT_EQ(assets::detail::GetState(held.Rifle), EAssetState::Unbound);
+	EXPECT_EQ(SStageWorld::Table().GetPayload(held.Rifle), CSlotTable::GetUnboundSentinel());
+	ASSERT_EQ(CountLines(capture, "LOAD001"), 1u) << DescribeLines(capture).CStr();
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		if (entry.Line.Contains("LOAD001"))
+		{
+			EXPECT_TRUE(entry.Line.Contains("Rifle")) << entry.Line.CStr();
+		}
+	}
+	EXPECT_FALSE(SStageWorld::Table().IsLive(held.Pistol)) << "nothing held it: freed";
+	EXPECT_TRUE(assets::detail::IsReady(held.Hero));
+	EXPECT_TRUE(assets::detail::IsReady(held.Ammo));
+}
+
+// Decision 25: an unsaved edit (a transient build of Hero's tree) survives a module reload - the dirty-documents hook
+// builds it again after the load - and nothing of it is written to the DDC.
+TEST_F(AssetStageTest, ADirtyDocumentsEditSurvivesTheReloadWithNoDdcWrite)
+{
+	Start();
+	SHeldWorld held(*World);
+	ASSERT_TRUE(held.Load());
+	reflect::CDataTree edited;
+	ASSERT_TRUE(reflect::ParseYaml("$type: Test.Named\nDisplayName: Edited\n", edited));
+	CBuildService& service = *World->Stage->GetBuildService();
+	const SDdcCounters ddcBefore = World->Ddc.GetCounters();
+	uint64 revision = 1u;
+	service.RunTransient(GetIdOf(HeroRef), edited, revision);
+	ASSERT_TRUE(World->FramesUntil([&] { return DisplayNameOf(held.Hero) == "Edited"; })) << DisplayNameOf(held.Hero).CStr();
+	uint32 hookRuns = 0u;
+	World->Stage->SetDirtyDocumentsHook([&]
+	{
+		++hookRuns;
+		service.RunTransient(GetIdOf(HeroRef), edited, ++revision);
+	});
+	ASSERT_TRUE(World->Reload("base").IsEmpty());
+	ASSERT_TRUE(World->WaitIdle());
+	EXPECT_EQ(hookRuns, 1u);
+	EXPECT_EQ(DisplayNameOf(held.Hero), "Edited") << "the edit survived the reload";
+	const SDdcCounters ddcAfter = World->Ddc.GetCounters();
+	EXPECT_EQ(ddcAfter.RecordWrites, ddcBefore.RecordWrites);
+	EXPECT_EQ(ddcAfter.ValueWrites, ddcBefore.ValueWrites);
+	World->Stage->SetDirtyDocumentsHook({});
+}
+#endif
