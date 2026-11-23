@@ -23,7 +23,9 @@
 //   step that failed only because its input failed is not recorded at all;
 // - Quiesce lets a running step finish and commits it to BuildState before it closes the logs; after it nothing is
 //   appended: a later ensure is refused, and a barrier and the destruction leave both logs byte-unchanged; the
-//   destruction waits for a step a worker still holds (its plan points at the service's journal);
+//   destruction waits for a step a worker still holds (its plan points at the service's journal); Quiesce closes the
+//   journal only once no worker holds a step, even one the scheduler stopped counting as running, so no B line is left
+//   without its E line;
 // - --determinism-check and -Ddc:Verify=100 report the nondeterministic builder's BUILD002 and pass the counting builder;
 // - a DDC read failure deletes the record and rebuilds once;
 // - `assets build` builds a project's Raw file into the DDC and BuildState, and `assets status --json` lists a failed
@@ -1165,6 +1167,43 @@ TEST_F(BuildServiceTest, DestroyingTheServiceWaitsForAStepStillOnAWorker)
 	EXPECT_EQ(GHeldLeft.load(std::memory_order_acquire), 1u) << "the builder left its hook before the service went";
 	EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
 	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "its B line got its E line";
+}
+
+TEST_F(BuildServiceTest, QuiesceClosesTheJournalOnlyOnceNoWorkerHoldsAStep)
+{
+	// X needs Y. When the exit begins, X waits for its input (not running), and Y's step is inside its builder (held 150 ms).
+	// Quiesce cancels X's request, and with it Y, the last step that needed it: the scheduler stops counting Y as running
+	// while Y's worker is still in the builder, so the wait for running steps ends at once - as it ends after 60 s for a
+	// builder that runs longer. The journal may close only once Y has returned, or Y's E line is lost and the next start
+	// refuses Y as crashed although nothing crashed.
+	WriteContent("Data/X.upstream", "placeholder");
+	WriteContent("Data/Y.upstream", "plain\n");
+	StartRegistry();
+	const SGuid y = GuidOf("/Project/Data/Y.upstream");
+	WriteContent("Data/X.upstream", FString::Format("upstream {}\n", y.ToString()).View());
+	Rescan("/Project/Data");
+	const SAssetId64 x = IdOf("/Project/Data/X.upstream");
+	const SAssetId64 yId = IdOf("/Project/Data/Y.upstream");
+	CBuildService& service = MakeService();
+	ResetHeld();
+	service.SetReadSourceHookForTest(&HoldInsideTheBuilder);
+	EXPECT_EQ(service.Ensure(x, EBuildPriority::Escalated), EEnsureResult::Building);
+	// Pumped by hand, not by PumpUntil, which would wait for Y's completion and go on to X's second run.
+	ASSERT_TRUE(test::WaitUntil([&] ()
+	{
+		Pool->PumpCompletions();
+		service.Tick(EPumpScope::Frame);
+		return GHeldEntered.load(std::memory_order_acquire) >= 2u;
+	}, std::chrono::seconds(10))) << "X's first run asked for Y, and Y's step entered its builder";
+	ASSERT_EQ(GHeldLeft.load(std::memory_order_acquire), 1u) << "the premise: Y is inside its builder";
+	service.Quiesce();
+	EXPECT_EQ(GHeldLeft.load(std::memory_order_acquire), GHeldEntered.load(std::memory_order_acquire))
+		<< "Quiesce returned only once no builder was left inside its hook";
+	service.SetReadSourceHookForTest(nullptr);
+	Services.clear();
+	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "every B line got its E line";
+	CBuildService& next = MakeService();
+	EXPECT_EQ(next.EnsureNow(yId), EEnsureResult::Ready) << "Y is not refused as crashed: " << Failure(next, yId).CStr();
 }
 
 // ---------------- Determinism ----------------

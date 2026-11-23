@@ -1311,6 +1311,31 @@ struct CBuildService::SImpl
 
 	[[nodiscard]] CAssetHeap& GetHeap () const { return Desc.Heap != nullptr ? *Desc.Heap : CAssetHeap::Get(); }
 
+	// Pumps the pool's completions until no step callable of the service is alive (no worker holds one), however long that
+	// takes, with a warning every 10 s: for after a cancel, when a cancelled builder returns at its next IsCancelled. While
+	// the scheduler is there (Quiesce), whatever it was handed meanwhile is cancelled and committed too, so no node of its
+	// keeps a callable alive.
+	void WaitForLiveSteps ()
+	{
+		auto nextWarning = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		while (LiveSteps->load(std::memory_order_acquire) != 0u)
+		{
+			Desc.Pool->PumpCompletions();
+			if (Scheduler)
+			{
+				Scheduler->CancelAll();
+				Scheduler->Tick();
+			}
+			(void)Desc.Pool->WaitForCompletions(0.05);
+			if (std::chrono::steady_clock::now() >= nextWarning)
+			{
+				log::Warning(log::Assets, "build service: still waiting for {} cancelled build step(s) to return from their builders",
+					LiveSteps->load(std::memory_order_acquire));
+				nextWarning += std::chrono::seconds(10);
+			}
+		}
+	}
+
 	// ---- Plans (main thread) ----
 
 	struct SPlanResult
@@ -2194,18 +2219,7 @@ CBuildService::~CBuildService ()
 		Impl->Scheduler.reset();
 		Impl->Pending.clear();
 		Impl->Runs.clear();
-		auto nextWarning = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-		while (Impl->LiveSteps->load(std::memory_order_acquire) != 0u)
-		{
-			Impl->Desc.Pool->PumpCompletions();
-			(void)Impl->Desc.Pool->WaitForCompletions(0.05);
-			if (std::chrono::steady_clock::now() >= nextWarning)
-			{
-				log::Warning(log::Assets, "build service: still waiting for {} cancelled build step(s) to return from their builders",
-					Impl->LiveSteps->load(std::memory_order_acquire));
-				nextWarning += std::chrono::seconds(10);
-			}
-		}
+		Impl->WaitForLiveSteps();
 	}
 }
 
@@ -2453,6 +2467,10 @@ void CBuildService::Quiesce ()
 	// Every step that finished is committed; what is still queued (a request made while quiescing) is cancelled.
 	Impl->Scheduler->CancelAll();
 	Impl->Scheduler->Tick();
+	// A step can still be on a worker: one the wait above gave up on, or an upstream the scheduler stopped counting as
+	// running when the cancels above dropped the last step that needed it. Its builder sees the cancel and returns, and its
+	// E line has to reach the journal before the journal closes: a B line left without one is a crash at the next start.
+	Impl->WaitForLiveSteps();
 	if (Impl->bLogsOpen)
 	{
 		FString error;
