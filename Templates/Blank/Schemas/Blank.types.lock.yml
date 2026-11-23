@@ -1,0 +1,38 @@
+FormatVersion: 3
+Module: Blank
+Types:
+  Blank.SceneData:
+    Kind: Struct
+    Role: DataAsset
+    Version: 1
+    Fields:
+      CameraTranslation: { Kind: Custom, Type: frt.Vector3f }
+      Shapes: { Kind: Array, Elements: [ RowRef ], Type: Array<RowRef<Blank.ShapeRow>> }
+  Blank.ShapeMaterial:
+    Kind: Enum
+    Role: Plain
+    Version: 1
+    Entries: [ Floor, Light, Shape ]
+  Blank.ShapeMesh:
+    Kind: Enum
+    Role: Plain
+    Version: 1
+    Entries: [ Cube, Grid, Sphere ]
+  Blank.ShapeRow:
+    Kind: Struct
+    Role: TableRow
+    Version: 1
+    Fields:
+      CellsDeep: { Kind: UInt32, Type: uint32 }
+      CellsWide: { Kind: UInt32, Type: uint32 }
+      Depth: { Kind: Float, Type: float }
+      Extent: { Kind: Custom, Type: frt.Vector3f }
+      Material: { Kind: Enum, Type: Blank.ShapeMaterial }
+      Mesh: { Kind: Enum, Type: Blank.ShapeMesh }
+      Radius: { Kind: Float, Type: float }
+      Slices: { Kind: UInt32, Type: uint32 }
+      Stacks: { Kind: UInt32, Type: uint32 }
+      Subdivisions: { Kind: UInt32, Type: uint32 }
+      Translation: { Kind: Custom, Type: frt.Vector3f }
+      Width: { Kind: Float, Type: float }
+      bRayTraced: { Kind: Bool, Type: bool }
