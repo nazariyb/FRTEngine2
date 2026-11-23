@@ -1365,7 +1365,11 @@ uint32 CStreamableManager::SImpl::FinalizePass (EPumpScope Scope, double BudgetM
 		// yet holds back every later one, so completion order never reaches GetChanges. No time budget.
 		const auto eligible = [&] (const SSlotLoad& Load)
 		{
-			return Scope == EPumpScope::Frame ? Load.IssueFrame + LatencyFrames <= CurrentFrame : Load.OrderKey <= WaitMaxKey;
+			if (Scope == EPumpScope::Frame)
+			{
+				return bFrameWait || Load.IssueFrame + LatencyFrames <= CurrentFrame;   // a Frame-scope wait: all of them
+			}
+			return Load.OrderKey <= WaitMaxKey;
 		};
 		std::vector<uint32> order;
 		for (const uint32 index : ActiveLoads)
@@ -2151,10 +2155,15 @@ uint32 CStreamableManager::SImpl::WaitRound (EPumpScope Scope)
 	return progressed;
 }
 
-bool CStreamableManager::SImpl::CanProgress () const
+bool CStreamableManager::SImpl::CanProgress (EPumpScope Scope) const
 {
 	// Decision 53: something queued, building, reading, decoding, open-pending or about to finalize, or a catalog,
-	// provider or pool that can still change what the wait waits for.
+	// provider or pool that can still change what the wait waits for - and, for a Frame-scope wait whose rounds are full
+	// Pumps, changes to publish, reloads to start and shadows to swap.
+	if (Scope == EPumpScope::Frame && (!Pending.empty() || !ReloadQueue.empty() || !PendingSwaps.empty()))
+	{
+		return true;
+	}
 	for (const uint32 index : ActiveLoads)
 	{
 		const HAsset slot = Table.GetHandle(index);
@@ -2216,6 +2225,19 @@ bool CStreamableManager::SImpl::PumpUntil (TFunctionRef<bool ()> Done, double Ti
 	// nested wait like any other.
 	[[maybe_unused]] const bool bWaitAllowedHere = NoWaitDepth == 0u;
 	frt_assert(bWaitAllowedHere);
+	if (Scope == EPumpScope::Frame)
+	{
+		// The outermost wait, whose rounds are full Pumps: a full Pump's work - the zero-ref drain, evictions, swaps,
+		// callbacks, publication - is legal only outside every Pump. Inside one (an OnComplete callback) it asserts, and
+		// waits as the nested, Wait-scope wait it has to be.
+		[[maybe_unused]] const bool bOutsideEveryPump = FullPumpDepth == 0u && !bFrameWait;
+		frt_assert(bOutsideEveryPump);
+		if (bOutsideEveryPump)
+		{
+			return PumpUntilInFrames(Done, TimeoutSeconds);
+		}
+		Scope = EPumpScope::Wait;
+	}
 	const double deadline = TimeoutSeconds >= 0.0 ? NowSeconds() + TimeoutSeconds : -1.0;
 	for (;;)
 	{
@@ -2233,43 +2255,99 @@ bool CStreamableManager::SImpl::PumpUntil (TFunctionRef<bool ()> Done, double Ti
 		{
 			continue;
 		}
-		if (!CanProgress())
+		if (!CanProgress(Scope))
 		{
-			FString dump;
-			CStreamableManager* const manager = GCurrentManager.load(std::memory_order_acquire);
-			if (manager != nullptr)
-			{
-				manager->DumpLoaded(dump);
-			}
-			log::Warning(log::Assets, "wait cannot progress: nothing is queued, building, reading or decoding that could end it\n{}", dump);
+			LogCannotProgress(Scope);
 			return false;
 		}
-		// One event for everything (decision 53): a worker task's end, a completion, NotifyExternal from the I/O sink; at
-		// the latest at the caller's, the registry's or the scheduler's deadline.
-		double wait = deadline >= 0.0 ? deadline - now : -1.0;
-		const auto nearest = [&] (double Deadline)
-		{
-			if (Deadline >= 0.0)
-			{
-				const double seconds = std::max(0.0, Deadline - now);
-				wait = wait < 0.0 ? seconds : std::min(wait, seconds);
-			}
-		};
-		nearest(Catalog.GetNextDeadline());
-		if (Provider != nullptr)
-		{
-			nearest(Provider->GetNextDeadline());
-		}
-		++WaitBlocks;
-		(void)Pool.WaitForCompletions(wait);
+		BlockForEvents(deadline, now);
 	}
+}
+
+bool CStreamableManager::SImpl::PumpUntilInFrames (TFunctionRef<bool ()> Done, double TimeoutSeconds)
+{
+	// See LoadPipeline.h; PumpUntil checked that no Pump runs.
+	const double deadline = TimeoutSeconds >= 0.0 ? NowSeconds() + TimeoutSeconds : -1.0;
+	std::vector<SStreamableChange> published;
+	bFrameWait = true;
+	FrameWaitDeadline = deadline;
+	bool bDone = false;
+	for (;;)
+	{
+		const uint32 progressed = PumpRound(SPumpParams { CurrentFrame, 0.0 });   // no finalize budget: a wait ignores it
+		published.insert(published.end(), Published.begin(), Published.end());
+		if (Done())
+		{
+			bDone = true;
+			break;
+		}
+		const double now = NowSeconds();
+		if (deadline >= 0.0 && now >= deadline)
+		{
+			break;
+		}
+		if (progressed != 0u)
+		{
+			continue;
+		}
+		if (!CanProgress(EPumpScope::Frame))
+		{
+			LogCannotProgress(EPumpScope::Frame);
+			break;
+		}
+		BlockForEvents(deadline, now);
+	}
+	bFrameWait = false;
+	FrameWaitDeadline = -1.0;
+	Published = std::move(published);   // what every round published, in order, until the next full Pump
+	return bDone;
+}
+
+void CStreamableManager::SImpl::BlockForEvents (double Deadline, double Now)
+{
+	// One event for everything (decision 53): a worker task's end, a completion, NotifyExternal from the I/O sink; at the
+	// latest at the caller's, the registry's or the scheduler's deadline.
+	double wait = Deadline >= 0.0 ? Deadline - Now : -1.0;
+	const auto nearest = [&] (double Next)
+	{
+		if (Next >= 0.0)
+		{
+			const double seconds = std::max(0.0, Next - Now);
+			wait = wait < 0.0 ? seconds : std::min(wait, seconds);
+		}
+	};
+	nearest(Catalog.GetNextDeadline());
+	if (Provider != nullptr)
+	{
+		nearest(Provider->GetNextDeadline());
+	}
+	++WaitBlocks;
+	(void)Pool.WaitForCompletions(wait);
+}
+
+void CStreamableManager::SImpl::LogCannotProgress (EPumpScope Scope) const
+{
+	FString dump;
+	if (CStreamableManager* const manager = GCurrentManager.load(std::memory_order_acquire))
+	{
+		manager->DumpLoaded(dump);
+	}
+	// What only a full Pump drains, so a Wait-scope wait over a predicate like IsIdle can never see it go (§8.11).
+	FString fullPumpWork;
+	if (Scope == EPumpScope::Wait && (!Pending.empty() || !ReloadQueue.empty() || !PendingSwaps.empty()))
+	{
+		fullPumpWork = FString::Format("; {} undelivered change(s), {} queued reload(s) and {} finalized reload(s) wait for a full Pump "
+			"(a Frame-scope PumpUntil runs full Pumps)", Pending.size(), ReloadQueue.size(), PendingSwaps.size());
+	}
+	log::Warning(log::Assets, "wait cannot progress: nothing is queued, building, reading or decoding that could end it{}\n{}", fullPumpWork, dump);
 }
 
 void CStreamableManager::SImpl::DeterministicWait ()
 {
 	// §8.10 step 4: every load issued up to Frame - LatencyFrames decoded (or failed) and every such request resolved,
-	// escalated first (decision 20). Finalizing waits for step 6, in issue order.
-	const auto due = [&] (uint64 IssueFrame) { return IssueFrame + LatencyFrames <= CurrentFrame; };
+	// escalated first (decision 20). Finalizing waits for step 6, in issue order. Inside a Frame-scope wait every load is
+	// due, and this wait ends at that wait's deadline.
+	const auto due = [&] (uint64 IssueFrame) { return bFrameWait || IssueFrame + LatencyFrames <= CurrentFrame; };
 	std::vector<std::pair<uint32, uint32>> requests;
 	for (uint32 index = 0u; index < RequestHighWater; ++index)
 	{
@@ -2317,7 +2395,8 @@ void CStreamableManager::SImpl::DeterministicWait ()
 	const SOrderKey savedMaxKey = WaitMaxKey;
 	WaitTargets.clear();
 	WaitMaxKey = SOrderKey { 0u, 0u };   // finalize nothing inside: step 6 does, in issue order
-	(void)PumpUntil(ready, -1.0, EPumpScope::Wait);
+	const double timeout = FrameWaitDeadline >= 0.0 ? std::max(0.0, FrameWaitDeadline - NowSeconds()) : -1.0;
+	(void)PumpUntil(ready, timeout, EPumpScope::Wait);
 	WaitTargets = std::move(savedTargets);
 	WaitMaxKey = savedMaxKey;
 	if (WaitBlocks != blocksBefore)
@@ -2327,6 +2406,11 @@ void CStreamableManager::SImpl::DeterministicWait ()
 }
 
 void CStreamableManager::SImpl::Pump (const SPumpParams& Params)
+{
+	(void)PumpRound(Params);
+}
+
+uint32 CStreamableManager::SImpl::PumpRound (const SPumpParams& Params)
 {
 	frt_assert(IsMainThread());
 	[[maybe_unused]] const bool bNotInsideAPump = FullPumpDepth == 0u && NoWaitDepth == 0u;
@@ -2339,13 +2423,13 @@ void CStreamableManager::SImpl::Pump (const SPumpParams& Params)
 	}
 
 	// 1. Zero refs: Ready goes Cached, a load nobody wants stops; a ref taken in between wins (the drain re-checks).
-	Table.DrainZeroQueue([this] (HAsset Slot) { OnZero(Slot); });
+	uint32 progressed = Table.DrainZeroQueue([this] (HAsset Slot) { OnZero(Slot); });
 	ReviveCachedWithRefs();
 
 	// 2. Registry commits and the provider's tick (whole deltas, decision 52), then the change feeds (the changes earlier
 	// waits kept first), the requests not resolved yet (the scan's new ids, admission) and the reloads the changes asked
 	// for (decision 37).
-	(void)Pool.PumpCompletions();
+	progressed += Pool.PumpCompletions();
 	++NoWaitDepth;
 	Catalog.Tick(EPumpScope::Frame);
 	if (Provider != nullptr)
@@ -2355,11 +2439,12 @@ void CStreamableManager::SImpl::Pump (const SPumpParams& Params)
 	--NoWaitDepth;
 	ApplyWaitChanges();
 	DrainChangedFeeds();
-	(void)ResolvePendingRequests();
+	progressed += ResolvePendingRequests();
+	progressed += static_cast<uint32>(ReloadQueue.size());
 	StartQueuedReloads();
 
 	// 3. New work: builds ensured again, reads issued (one batch per priority).
-	(void)AdvanceLoads();
+	progressed += AdvanceLoads();
 
 	// 4. Deterministic mode: wait for everything issued up to Frame - LatencyFrames.
 	if (bDeterministic)
@@ -2368,19 +2453,21 @@ void CStreamableManager::SImpl::Pump (const SPumpParams& Params)
 	}
 
 	// 5. I/O and decode completions (stale ones discarded).
-	(void)Pool.PumpCompletions();
-	(void)DrainIo();
-	(void)ProcessDecodeResults();
-	(void)AdvanceLoads();   // a miss sent back to Building, a cancelled read: on again at once
+	progressed += Pool.PumpCompletions();
+	progressed += DrainIo();
+	progressed += ProcessDecodeResults();
+	progressed += AdvanceLoads();   // a miss sent back to Building, a cancelled read: on again at once
 
 	// 6. Finalize in issue order while the budget allows, dependencies first.
-	(void)FinalizePass(EPumpScope::Frame, Params.FinalizeBudgetMs);
-	(void)UpdateRequests();
+	progressed += FinalizePass(EPumpScope::Frame, Params.FinalizeBudgetMs);
+	progressed += UpdateRequests();
 
 	// 7. Hot-reload swaps of CPU payloads (decision 37).
+	progressed += static_cast<uint32>(PendingSwaps.size());
 	ApplySwaps();
 
 	// 8. CPU pool ticks: the CpuData pool's high-water and budget evictions, then admission (§8.7).
+	const uint32 held = bFrameWait ? CountHeldRequests() : 0u;   // the requests admitted here are progress (a scan: waits only)
 	const SResidencyContext context { Params.Frame, bDeterministic, Desc.SoftCacheMinFrames };
 	for (IResidencyPool* pool : Pools)
 	{
@@ -2388,15 +2475,21 @@ void CStreamableManager::SImpl::Pump (const SPumpParams& Params)
 		pool->TickCpu(context);
 		--NoWaitDepth;
 	}
+	if (bFrameWait)
+	{
+		progressed += held - std::min(held, CountHeldRequests());
+	}
 
 	// 9. Callbacks, from a local list.
-	RunCallbacks();
-	(void)UpdateRequests();
+	progressed += RunCallbacks();
+	progressed += UpdateRequests();
 
 	// 10. Publish.
+	progressed += static_cast<uint32>(Pending.size());
 	Published = std::move(Pending);
 	Pending.clear();
 	--FullPumpDepth;
+	return progressed;
 }
 
 bool CStreamableManager::SImpl::IsIdle () const

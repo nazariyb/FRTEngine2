@@ -613,7 +613,7 @@ bool CStreamableManager::SImpl::WaitForRequests (std::span<const std::pair<uint3
 	return bDone;
 }
 
-void CStreamableManager::SImpl::RunCallbacks ()
+uint32 CStreamableManager::SImpl::RunCallbacks ()
 {
 	// Step 9 (§8.4): the ready callbacks move into a local list first, so a request made, released or completed by a
 	// callback (a nested wait included) takes effect for the next Pump's list, never this one's.
@@ -636,6 +636,7 @@ void CStreamableManager::SImpl::RunCallbacks ()
 	}
 	const bool bWasInCallbacks = bInCallbacks;
 	bInCallbacks = true;
+	uint32 ran = 0u;
 	for (SReady& entry : ready)
 	{
 		for (TUniqueFunction<void (CStreamableHandle&)>& callback : entry.Callbacks)
@@ -644,6 +645,7 @@ void CStreamableManager::SImpl::RunCallbacks ()
 			{
 				break;   // released or cancelled by an earlier callback: its pending callbacks are dropped
 			}
+			++ran;
 			// The request's handle, borrowed: what the callback does to it acts on the request; afterwards the borrowed
 			// handle lets go without releasing, unless the callback moved another request into it.
 			CStreamableHandle borrowed;
@@ -658,6 +660,7 @@ void CStreamableManager::SImpl::RunCallbacks ()
 		}
 	}
 	bInCallbacks = bWasInCallbacks;
+	return ran;
 }
 
 bool CStreamableManager::SImpl::EndPhase (uint32 Phase, double TimeoutSeconds)

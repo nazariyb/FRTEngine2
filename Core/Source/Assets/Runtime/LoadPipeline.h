@@ -356,7 +356,8 @@ struct CStreamableManager::SImpl
 	// Escalates the requests to High (decision 20), then one PumpUntil until each is complete.
 	bool WaitForRequests (std::span<const std::pair<uint32, uint32>> Requests, double TimeoutSeconds);
 	void GetRequestBytes (const SRequest& Request, uint64& OutDone, uint64& OutTotal) const;
-	void RunCallbacks ();
+	// Step 9; returns how many callbacks ran.
+	uint32 RunCallbacks ();
 	bool EndPhase (uint32 Phase, double TimeoutSeconds);
 
 	// ---- Slots and the pipeline (StreamableManager.cpp) ----
@@ -375,6 +376,8 @@ struct CStreamableManager::SImpl
 	std::unordered_map<FString, HAsset> UnknownPaths;
 	uint32 NoWaitDepth = 0u;                          // inside Finalize, Unload, a pool tick or a registry tick
 	uint32 FullPumpDepth = 0u;
+	bool bFrameWait = false;                          // inside PumpUntilInFrames: every load is due (deterministic mode)
+	double FrameWaitDeadline = -1.0;                  // its deadline, which the deterministic wait inside its rounds keeps
 	uint64 WaitBlocks = 0u;                           // PumpUntil rounds that slept on the pool's event
 	HAsset Finalizing;                                // the slot whose Finalize runs (ResolveId, FindSlot)
 
@@ -475,9 +478,27 @@ struct CStreamableManager::SImpl
 	void ApplyWaitChanges ();
 
 	uint32 WaitRound (EPumpScope Scope);
-	[[nodiscard]] bool CanProgress () const;
+	// Decision 53: whether another round could change a wait's predicate. A Frame-scope wait's rounds are full Pumps, so for
+	// it undelivered changes, queued reloads and finalized shadows count too; a Wait-scope round drains none of them.
+	[[nodiscard]] bool CanProgress (EPumpScope Scope) const;
 	bool PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds, EPumpScope Scope);
+	/**
+	 * PumpUntil with EPumpScope::Frame (§8.11 restricts only Wait): the outermost wait, outside every Pump (asserted). Each
+	 * round is a full Pump of the current frame - zero refs, reload starts and swaps, pool ticks, callbacks, publication -
+	 * with no finalize budget and, in deterministic mode, every load due (a wait waits; LatencyFrames spaces frames, and
+	 * publication stays in issue order), so what only a full Pump drains drains here too: decision 6's exit wait,
+	 * PumpUntil(IsIdle, 10 s, Frame) in CRenderer::AttachAssets(nullptr), after the exit barrier listed its Unbound changes.
+	 * GetChanges afterwards lists what all its rounds published, in order.
+	 */
+	bool PumpUntilInFrames (TFunctionRef<bool ()> Done, double TimeoutSeconds);
+	// One full Pump (§8.4's ten steps); returns how much moved, for PumpUntilInFrames.
+	uint32 PumpRound (const SPumpParams& Params);
 	void Pump (const SPumpParams& Params);
+	// PumpUntil's sleep on the one engine event (decision 53), at the latest until the nearest of Deadline (negative: none),
+	// the catalog's and the provider's deadlines.
+	void BlockForEvents (double Deadline, double Now);
+	// The one "[assets] wait cannot progress" line, with DumpLoaded (and, for a Wait-scope wait, what only a full Pump drains).
+	void LogCannotProgress (EPumpScope Scope) const;
 	void DeterministicWait ();
 	[[nodiscard]] bool IsIdle () const;
 	void AccountSyncLoad (const std::source_location& Where);

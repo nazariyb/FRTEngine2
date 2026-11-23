@@ -1087,6 +1087,101 @@ TEST(StreamableBarrierDeathTest, AGlobalSetHoldingARequestFromTheReleasedImageAs
 #endif
 
 
+// ---------------- Frame-scope waits (decision 6's exit wait, §8.11) ----------------
+
+// The exit barrier (decision 6: no module load follows) lists an Unbound change for the game slot, and only a full Pump
+// publishes it: a Wait-scope PumpUntil(IsIdle) cannot progress and says so, naming the undelivered change; a Frame-scope
+// one - the exit's PumpUntil(IsIdle, 10 s) in CRenderer::AttachAssets(nullptr) - runs full Pumps, so IsIdle holds after its
+// first round and GetChanges lists the Unbound change it published.
+TEST(StreamableFrameWait, AFrameScopeWaitPublishesTheExitBarriersChangesSoIsIdleHolds)
+{
+	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId blobType = test::CScopedTestTypes::Find<test::STestBlob>();
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "game" }, EChunkCodec::None, blobType);
+	CStreamableHandle held = RequestOne(world, a);
+	ASSERT_TRUE(held.WaitUntilComplete(10.0));
+	world.Pump();
+	ASSERT_TRUE(world.Get().IsIdle());
+	test::CLogCapture capture;
+
+	types.Release();
+	const auto idle = [&] { return world.Get().IsIdle(); };
+	EXPECT_FALSE(world.Get().PumpUntil(idle, 10.0, EPumpScope::Wait)) << "a Wait-scope wait publishes nothing";
+	EXPECT_EQ(CountLines(capture, "wait cannot progress"), 1u);
+	EXPECT_EQ(CountLines(capture, "1 undelivered change(s)"), 1u);
+	const auto start = std::chrono::steady_clock::now();
+	EXPECT_TRUE(world.Get().PumpUntil(idle, 10.0, EPumpScope::Frame));
+	EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), 1.0);
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Unbound), 1u);
+	EXPECT_EQ(CountLines(capture, "wait cannot progress"), 1u);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u) << "an exit resumes silently";
+}
+
+// A reload is full-Pump work (decision 37: started in step 2, swapped in step 7): a Frame-scope PumpUntil(IsIdle) after an
+// asset changed starts the shadow load, swaps the new payload in and returns once it published Reloaded - its GetChanges
+// lists what all its rounds published - all within one frame number.
+TEST(StreamableFrameWait, AFrameScopeWaitStartsAndSwapsAReloadUntilIsIdleHolds)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "v1" });
+	CStreamableHandle held = RequestOne(world, a);
+	ASSERT_TRUE(held.WaitUntilComplete(10.0));
+	const HAsset slot = held.GetSlot();
+	world.Pump();
+	world.SetChunks(a, { "v2" });
+	world.Republish(a);
+	world.Catalog.MarkChanged(a);
+	const uint32 version = assets::detail::GetContentVersion(slot);
+
+	EXPECT_TRUE(world.Get().PumpUntil([&] { return world.Get().IsIdle(); }, 10.0, EPumpScope::Frame));
+	EXPECT_EQ(world.TextOf(slot), "v2");
+	EXPECT_EQ(assets::detail::GetContentVersion(slot), version + 1u);
+	EXPECT_NE(FindChange(world.Get().GetChanges(), slot, EAssetChange::Reloaded), nullptr);
+	EXPECT_EQ(world.Types.Blob.Destroyed, 1u) << "the old payload unloaded at the swap";
+}
+
+// Deterministic mode with a latency window of 2 frames publishes a load no earlier than 2 frames after its issue frame -
+// but a Frame-scope wait is a wait (no frame passes in it): it waits for every load, publishes in issue order and returns,
+// rather than waiting for frames that never come.
+TEST(StreamableFrameWait, AFrameScopeWaitInDeterministicModeFinishesEveryLoadInIssueOrderWithinTheFrame)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 ids[] = { TestId(1u), TestId(2u), TestId(3u) };
+	for (uint32 i = 0u; i < 3u; ++i)
+	{
+		world.AddAsset(ids[i], test::STestAssetTypes::BlobIndex, { FString::Format("asset {}", i) });
+	}
+	world.Engine().SetDeterministic(true, 2u);
+	world.Pump();
+	std::vector<CStreamableHandle> requests;
+	for (const SAssetId64 id : ids)
+	{
+		requests.push_back(RequestOne(world, id, ELoadPriority::Background));
+	}
+	const auto start = std::chrono::steady_clock::now();
+	EXPECT_TRUE(world.Get().PumpUntil([&] { return world.Get().IsIdle(); }, 10.0, EPumpScope::Frame));
+	EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), 1.0);
+	std::vector<HAsset> published;
+	for (const SStreamableChange& change : world.Get().GetChanges())
+	{
+		if (change.Change == EAssetChange::Published)
+		{
+			published.push_back(change.Slot);
+		}
+	}
+	ASSERT_EQ(published.size(), 3u);
+	for (uint32 i = 0u; i < 3u; ++i)
+	{
+		EXPECT_TRUE(requests[i].IsComplete());
+		EXPECT_EQ(published[i], requests[i].GetSlot()) << "issue order";
+	}
+}
+
+
 // ---------------- Diagnostics (decision 29, §8.11) ----------------
 
 // ExplainResidency names the sets, requests and owners that hold a slot and since which frame; DumpLoaded lists each slot
