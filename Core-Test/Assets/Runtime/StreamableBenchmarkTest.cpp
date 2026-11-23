@@ -51,88 +51,9 @@ using bench::SBudget;
 
 namespace
 {
-constexpr const char* Prefix = "[streaming]";
-
-double Median (std::vector<double> Values)
-{
-	if (Values.empty())
-	{
-		return 0.0;
-	}
-	std::sort(Values.begin(), Values.end());
-	return Values[Values.size() / 2u];
-}
-
-FString Describe (const test::dataset::SLoadPassResult& Pass)
-{
-	return FString::Format("{} (not Ready {}, mismatches {})", Pass.Error, Pass.NotReady, Pass.Mismatches);
-}
-
-// The figures of the warm-DDC load, one budget each (MainThreadUsPerAsset not measured where no thread clock exists).
-struct SWarmLoadBudgets
-{
-	SBudget LoadMs;
-	SBudget MainThreadUsPerAsset;
-	SBudget RequestReleaseNsPerAsset;
-	SBudget PeakCpuMB;
-	SBudget ResidentCpuMB;
-};
-
-void MeasureWarmDdcLoad (uint32 Count, const SWarmLoadBudgets& Budgets)
-{
-	test::dataset::SDataAssetSet& set = test::dataset::GetDataAssetSet(Count);
-	ASSERT_EQ(set.DocumentFiles, 2u * Count) << "documents and metas written";
-	test::dataset::CDataAssetRuntime runtime(set);
-	ASSERT_TRUE(runtime.IsOk()) << runtime.GetError().CStr();
-	ASSERT_TRUE(runtime.BuildAll()) << runtime.GetError().CStr();
-
-	const test::dataset::SLoadPassResult warmUp = runtime.RunLoadPass();
-	ASSERT_TRUE(warmUp.bOk) << "warm-up: " << Describe(warmUp).CStr();
-	std::vector<double> load;
-	std::vector<double> mainThread;
-	std::vector<double> requestRelease;
-	std::vector<double> peak;
-	std::vector<double> resident;
-	std::vector<double> openTasks;
-	std::vector<double> filesOpened;
-	for (uint32 pass = 0u; pass < 5u; ++pass)
-	{
-		const test::dataset::SLoadPassResult result = runtime.RunLoadPass();
-		ASSERT_TRUE(result.bOk) << "pass " << pass << ": " << Describe(result).CStr();
-		load.push_back(result.LoadMs);
-		mainThread.push_back(result.MainThreadMs);
-		requestRelease.push_back(result.RequestReleaseNs);
-		peak.push_back(static_cast<double>(result.PeakCpuBytes));
-		resident.push_back(static_cast<double>(result.ResidentCpuBytes));
-		openTasks.push_back(result.OpenTaskMs);
-		filesOpened.push_back(static_cast<double>(result.FilesOpened));
-		std::printf("%s   pass %u: %.3f ms (the Request call %.3f ms), main thread %.3f ms, %u wait rounds, %llu files opened\n", Prefix, pass,
-			result.LoadMs, result.RequestMs, result.MainThreadMs, result.Samples, static_cast<unsigned long long>(result.FilesOpened));
-	}
-
-	constexpr double MB = 1024.0 * 1024.0;
-	const double count = static_cast<double>(Count);
-	CheckBudget(Prefix, "LoadMs", Median(load), Budgets.LoadMs, "ms", "(median of 5 passes, each a new manager, after a warm-up pass)");
-	const double mainThreadMs = Median(mainThread);
-	if (mainThreadMs >= 0.0)
-	{
-		CheckBudget(Prefix, "MainThreadUsPerAsset", mainThreadMs * 1000.0 / count, Budgets.MainThreadUsPerAsset, "us", "(the main thread's CPU time)");
-	}
-	else
-	{
-		std::printf("%s MainThreadUsPerAsset not measured: no thread clock on this platform\n", Prefix);
-	}
-	CheckBudget(Prefix, "RequestReleaseNsPerAsset", Median(requestRelease) / count, Budgets.RequestReleaseNsPerAsset, "ns",
-		"(a request of the resident set, complete at once, and its release)");
-	const double peakMB = Median(peak) / MB;
-	const double residentMB = Median(resident) / MB;
-	CheckBudget(Prefix, "PeakCpuMB", peakMB, Budgets.PeakCpuMB, "MB", "(CAssetHeap + TLSF above the pass's start, sampled at every wait round)");
-	CheckBudget(Prefix, "ResidentCpuMB", residentMB, Budgets.ResidentCpuMB, "MB", "(the CpuData pool's charge at all-Ready)");
-	CheckBudget(Prefix, "OpenTaskMs", Median(openTasks), SBudget {}, "ms", "(the dispatcher's open tasks, summed)");
-	std::printf("%s note: %.0f files opened per pass; peak / resident = %.3f (§8.7: <= 1.1, %s)\n", Prefix, Median(filesOpened),
-		residentMB > 0.0 ? peakMB / residentMB : 0.0, residentMB > 0.0 && peakMB <= 1.1 * residentMB ? "met" : "MISSED");
-	EXPECT_GT(residentMB, 0.0) << "every payload is charged to the CpuData pool";
-}
+constexpr const char* Prefix = test::dataset::BenchmarkPrefix;
+using test::dataset::Median;
+using test::dataset::SWarmLoadBudgets;
 }
 
 
@@ -151,7 +72,7 @@ TEST(StreamableBenchmarkTest, ThousandSmallDataAssetsLoadFromAWarmDdc)
 	budgets.RequestReleaseNsPerAsset = SBudget { -1.0, -1.0, -1.0, 1100.0 };
 	budgets.PeakCpuMB = SBudget { -1.0, -1.0, -1.0, 0.5 };
 	budgets.ResidentCpuMB = SBudget { -1.0, -1.0, -1.0, 0.25 };
-	MeasureWarmDdcLoad(FixtureSize(1000u), budgets);
+	test::dataset::MeasureWarmDdcLoad(FixtureSize(1000u), budgets);
 #endif
 }
 
@@ -163,7 +84,7 @@ TEST(StreamableBenchmarkTest, DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDd
 	FRT_TEST_MEMORY_POOL();
 	SWarmLoadBudgets budgets;
 	budgets.LoadMs = SBudget { 300.0 };   // §8.6
-	MeasureWarmDdcLoad(FixtureSize(10000u), budgets);
+	test::dataset::MeasureWarmDdcLoad(FixtureSize(10000u), budgets);
 #endif
 }
 

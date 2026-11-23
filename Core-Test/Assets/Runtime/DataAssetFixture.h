@@ -19,6 +19,9 @@
 //	  Request of every id, one PumpUntil until it completes (the OS cache warm after a first pass) - with the figures a
 //	  miss of §8.6 is attributed by, and every payload checked against its document (Mismatches), so a pass that loads
 //	  wrong values fails its test whatever it costs.
+//	- MeasureWarmDdcLoad: the whole method - set, runtime, BuildAll, a warm-up pass, then the median of 5 passes reported
+//	  through CheckBudget - over the backend the caller gives, so StreamableBenchmarkTest and D6c's DirectStorage twin
+//	  measure alike.
 //	- WriteDataAssetDocuments: the same documents and metas into any content directory (a scratch project for the
 //	  editor-start figure; its game module must register N6Test.SmallData for the documents to gather as data assets).
 //
@@ -40,6 +43,7 @@
 
 #include "TestCommon.h"
 #include "TestProcess.h"
+#include "Assets/BenchmarkBudget.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Reflect/ScopedTestTypes.h"
@@ -588,4 +592,98 @@ private:
 	FString Error;
 	double ScanSeconds = 0.0;
 };
+
+
+// ---------------- N6's method, shared with D6c's DirectStorage twin ----------------
+
+inline constexpr const char* BenchmarkPrefix = "[streaming]";
+
+[[nodiscard]] inline double Median (std::vector<double> Values)
+{
+	if (Values.empty())
+	{
+		return 0.0;
+	}
+	std::sort(Values.begin(), Values.end());
+	return Values[Values.size() / 2u];
+}
+
+[[nodiscard]] inline FString DescribePass (const SLoadPassResult& Pass)
+{
+	return FString::Format("{} (not Ready {}, mismatches {})", Pass.Error, Pass.NotReady, Pass.Mismatches);
+}
+
+// The figures of the warm-DDC load, one budget each (MainThreadUsPerAsset is not reported where no thread clock exists).
+struct SWarmLoadBudgets
+{
+	assets::bench::SBudget LoadMs;
+	assets::bench::SBudget MainThreadUsPerAsset;
+	assets::bench::SBudget RequestReleaseNsPerAsset;
+	assets::bench::SBudget PeakCpuMB;
+	assets::bench::SBudget ResidentCpuMB;
+};
+
+/**
+ * The warm-DDC load of Count assets over Desc's backend (inside a test, after FRT_TEST_MEMORY_POOL): the set, a runtime,
+ * BuildAll, one untimed warm-up pass, then 5 passes, every one checked; the medians reported through CheckBudget as
+ * LoadMs, MainThreadUsPerAsset, RequestReleaseNsPerAsset, PeakCpuMB, ResidentCpuMB and OpenTaskMs (unbudgeted), with the
+ * files opened and the peak's ratio to §8.7's 1.1 x resident as a note. A failure is a gtest failure of the caller.
+ */
+inline void MeasureWarmDdcLoad (uint32 Count, const SWarmLoadBudgets& Budgets, SDataAssetRuntimeDesc Desc = {})
+{
+	using assets::bench::CheckBudget;
+	const char* const prefix = BenchmarkPrefix;
+	SDataAssetSet& set = GetDataAssetSet(Count);
+	ASSERT_EQ(set.DocumentFiles, 2u * Count) << "documents and metas written";
+	CDataAssetRuntime runtime(set, std::move(Desc));
+	ASSERT_TRUE(runtime.IsOk()) << runtime.GetError().CStr();
+	ASSERT_TRUE(runtime.BuildAll()) << runtime.GetError().CStr();
+
+	const SLoadPassResult warmUp = runtime.RunLoadPass();
+	ASSERT_TRUE(warmUp.bOk) << "warm-up: " << DescribePass(warmUp).CStr();
+	std::vector<double> load;
+	std::vector<double> mainThread;
+	std::vector<double> requestRelease;
+	std::vector<double> peak;
+	std::vector<double> resident;
+	std::vector<double> openTasks;
+	std::vector<double> filesOpened;
+	for (uint32 pass = 0u; pass < 5u; ++pass)
+	{
+		const SLoadPassResult result = runtime.RunLoadPass();
+		ASSERT_TRUE(result.bOk) << "pass " << pass << ": " << DescribePass(result).CStr();
+		load.push_back(result.LoadMs);
+		mainThread.push_back(result.MainThreadMs);
+		requestRelease.push_back(result.RequestReleaseNs);
+		peak.push_back(static_cast<double>(result.PeakCpuBytes));
+		resident.push_back(static_cast<double>(result.ResidentCpuBytes));
+		openTasks.push_back(result.OpenTaskMs);
+		filesOpened.push_back(static_cast<double>(result.FilesOpened));
+		std::printf("%s   pass %u: %.3f ms (the Request call %.3f ms), main thread %.3f ms, %u wait rounds, %llu files opened\n", prefix, pass,
+			result.LoadMs, result.RequestMs, result.MainThreadMs, result.Samples, static_cast<unsigned long long>(result.FilesOpened));
+	}
+
+	constexpr double MB = 1024.0 * 1024.0;
+	const double count = static_cast<double>(Count);
+	CheckBudget(prefix, "LoadMs", Median(load), Budgets.LoadMs, "ms", "(median of 5 passes, each a new manager, after a warm-up pass)");
+	const double mainThreadMs = Median(mainThread);
+	if (mainThreadMs >= 0.0)
+	{
+		CheckBudget(prefix, "MainThreadUsPerAsset", mainThreadMs * 1000.0 / count, Budgets.MainThreadUsPerAsset, "us", "(the main thread's CPU time)");
+	}
+	else
+	{
+		std::printf("%s MainThreadUsPerAsset not measured: no thread clock on this platform\n", prefix);
+	}
+	CheckBudget(prefix, "RequestReleaseNsPerAsset", Median(requestRelease) / count, Budgets.RequestReleaseNsPerAsset, "ns",
+		"(a request of the resident set, complete at once, and its release)");
+	const double peakMB = Median(peak) / MB;
+	const double residentMB = Median(resident) / MB;
+	CheckBudget(prefix, "PeakCpuMB", peakMB, Budgets.PeakCpuMB, "MB", "(CAssetHeap + TLSF above the pass's start, sampled at every wait round)");
+	CheckBudget(prefix, "ResidentCpuMB", residentMB, Budgets.ResidentCpuMB, "MB", "(the CpuData pool's charge at all-Ready)");
+	CheckBudget(prefix, "OpenTaskMs", Median(openTasks), assets::bench::SBudget {}, "ms", "(the dispatcher's open tasks, summed)");
+	std::printf("%s note: %.0f files opened per pass; peak / resident = %.3f (§8.7: <= 1.1, %s)\n", prefix, Median(filesOpened),
+		residentMB > 0.0 ? peakMB / residentMB : 0.0, residentMB > 0.0 && peakMB <= 1.1 * residentMB ? "met" : "MISSED");
+	EXPECT_GT(residentMB, 0.0) << "every payload is charged to the CpuData pool";
+}
 }
