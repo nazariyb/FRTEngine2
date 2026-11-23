@@ -32,7 +32,8 @@
 //   ends and are issued again; base -> base re-finalizes with 0 builds; base -> default changes the payload and the
 //   Damage>=11 query; base -> renamed keeps the slot (a child process: renamed cannot share a process with base); base ->
 //   layout rebuilds; base -> gone leaves held slots Unbound with LOAD001 and frees the rest; a dirty document's edit
-//   survives with no DDC write; the empty-image barrier at the first module load is counted (M5's N6); a reload whose
+//   survives with no DDC write; base -> field never serves an edit's transient build made for the old schema (no LOAD001,
+//   no Failed change) to a held slot or to a load right after the hook; the empty-image barrier at the first module load is counted (M5's N6); a reload whose
 //   build fails to load logs no LOAD001 and runs no dirty-documents hook.
 // Core-TestGame exists in Debug and Development only, and the dev pipeline in dev builds: in Release only the cooked
 // stage's refusal, the idempotent shutdown and the font constants' GUIDs run.
@@ -2112,6 +2113,74 @@ TEST_F(AssetStageTest, AnOpenDocumentsEditsLoadAsTransientBuildsAnUndoRestoresTh
 	EXPECT_EQ(hookRuns, 1u);
 	EXPECT_GT(builds(), buildsBeforeReload) << "the edit built again over the new layout";
 	EXPECT_TRUE(assets::detail::IsReady(held.Rifle));
+	stage.SetDirtyDocumentsHook({});
+	documents.ShutDown();
+}
+
+// Decisions 24 and 25 across a schema change: after a module reload that changes the schema of edited documents' type
+// (base -> field: TestGame.Weapon gains Weight, so its SchemaHashCook moves), the build service never serves their unsaved
+// transient builds made for the old schema, which would not decode - neither to the held Rifle, resumed before the
+// dirty-documents hook runs, nor to the Pistol, which nothing held, loaded right after the hook as the editor's BuildWorld
+// loads its scene. Each loads its edit built again for the new schema: no LOAD001, no Failed change.
+TEST_F(AssetStageTest, AReloadThatChangesAnEditedDocumentsSchemaNeverServesItsOldTransientBuild)
+{
+	Start();
+	SHeldWorld held(*World);
+	ASSERT_TRUE(held.Load());
+	CAssetStage& stage = *World->Stage;
+	CBuildService& service = *stage.GetBuildService();
+	CStageDocumentHost host(*stage.GetAssetRegistry());
+	CDocumentSet documents(&host);
+	const SAssetId rifleId { RifleRef.Guid, 0u };
+	const SAssetId pistolId { PistolRef.Guid, 0u };
+	SDiagnostic problem;
+	ASSERT_NE(documents.Open(rifleId, RifleRef.Path, &problem), nullptr) << problem.Message.CStr();
+	ASSERT_NE(documents.Open(pistolId, PistolRef.Path, &problem), nullptr) << problem.Message.CStr();
+	for (const auto& [id, damage] : { std::pair<SAssetId, FStringView> { rifleId, "42" }, std::pair<SAssetId, FStringView> { pistolId, "43" } })
+	{
+		reflect::SReflectedEdit edit;
+		edit.Op = reflect::EReflectedEditOp::Set;
+		edit.FieldPath = "Damage";
+		ASSERT_TRUE(reflect::ParseYaml(damage, edit.Value));
+		documents.Enqueue(SAssetCommand { id, edit });
+	}
+	ASSERT_TRUE(World->FramesUntil([&] { (void)documents.ApplyPending(); return !documents.HasPending(); }));
+	stage.UpdateTransientBuilds(documents);
+	ASSERT_TRUE(World->FramesUntil([&] { return service.IsIdle() && World->Assets().IsIdle() && DamageOf(held.Rifle) == 42; }))
+		<< DamageOf(held.Rifle).value_or(-1);
+
+	uint32 hookRuns = 0u;
+	stage.SetDirtyDocumentsHook([&]
+	{
+		++hookRuns;
+		stage.UpdateTransientBuilds(documents, true);
+	});
+	test::CLogCapture capture;
+	ASSERT_TRUE(World->Reload("field").IsEmpty());
+	EXPECT_EQ(hookRuns, 1u);
+	CLoadSet scene("Scene");
+	scene.Preload({ PistolRef });
+	ASSERT_TRUE(scene.WaitUntilComplete(30.0));
+	const HAsset pistol = assets::detail::FindLoaded(GetIdOf(PistolRef));
+	EXPECT_TRUE(assets::detail::IsReady(pistol)) << DescribeLines(capture).CStr();
+	EXPECT_EQ(DamageOf(pistol), 43) << "the edit, built again for the new schema, as soon as the load completes";
+	FString failed;
+	ASSERT_TRUE(World->FramesUntil([&]
+	{
+		for (const SStreamableChange& change : World->Manager().GetChanges())
+		{
+			if (change.Change == EAssetChange::Failed)
+			{
+				failed.AppendFormat("{:016x} ", change.Id.Value);
+			}
+		}
+		return service.IsIdle() && World->Assets().IsIdle() && DamageOf(held.Rifle) == 42;
+	})) << DamageOf(held.Rifle).value_or(-1);
+	EXPECT_TRUE(failed.IsEmpty()) << "Failed changes: " << failed.CStr();
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "cooked for another schema"), 0u);
+	EXPECT_TRUE(assets::detail::IsReady(held.Rifle));
+	EXPECT_EQ(DamageOf(pistol), 43);
 	stage.SetDirtyDocumentsHook({});
 	documents.ShutDown();
 }
