@@ -718,6 +718,7 @@ TEST_F(AssetStageFontTest, TheUiFontSetReadsTheFourFontsThroughTheStageInALoadin
 	SStageWorld::SOptions options;
 	options.bWaitForScan = false;
 	Start(options);
+	ASSERT_FALSE(World->Manager().IsInitialScanComplete()) << "the scan was complete: nothing was tested";
 	ImFontAtlas* atlas = IM_NEW(ImFontAtlas)();
 	ui::CFontSet fonts;
 	ImFont* font = nullptr;
@@ -978,6 +979,7 @@ TEST_F(AssetStageFontTest, TheIdleLineIsLoggedOnceAfterTheWorldIsBuiltAndCountsE
 	SStageWorld::SOptions options;
 	options.bWaitForScan = false;
 	Start(options);
+	ASSERT_FALSE(World->Manager().IsInitialScanComplete()) << "the scan was complete: nothing was tested";
 	test::CLogCapture capture;
 	{
 		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("UI start-up");
