@@ -4,9 +4,9 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <system_error>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -143,13 +143,7 @@ public:
 		{
 			facts.Meta = &meta.Meta;
 		}
-		const FStringView folder = GetMountPathParent(Data.MountPath);
-		std::shared_ptr<const SScanScope>& scope = Scopes[FString(folder)];
-		if (!scope)
-		{
-			std::vector<SDiagnostic> diagnostics;
-			scope = Rules.OpenFolderScope(folder, diagnostics);
-		}
+		const std::shared_ptr<const SScanScope>& scope = GetScope(GetMountPathParent(Data.MountPath));
 		SCookRule rule;
 		if (scope)
 		{
@@ -172,7 +166,37 @@ public:
 		return Cache.emplace(Data.MountPath, std::move(rule)).first->second;
 	}
 
+	// A validator result's severity as `validate` gives it (Validation: lists, the deepest rule file first): those of its
+	// subject's folder (a row's is its table's), of the project's root for an empty subject, where `validate` shows it.
+	void ApplyValidation (SDiagnostic& Result)
+	{
+		const FStringView subject = Result.Subject.IsEmpty() ? UnheldResultRoot.View() : Result.Subject.View();
+		const FStringView parent = GetMountPathParent(subject);
+		if (const std::shared_ptr<const SScanScope>& scope = GetScope(parent.IsEmpty() ? subject : parent))
+		{
+			Rules.ApplyValidation(*scope, Result);
+		}
+	}
+
 private:
+	const std::shared_ptr<const SScanScope>& GetScope (FStringView Folder)
+	{
+		std::shared_ptr<const SScanScope>& scope = Scopes[FString(Folder)];
+		if (!scope)
+		{
+			std::vector<SDiagnostic> diagnostics;
+			scope = Rules.OpenFolderScope(Folder, diagnostics);
+		}
+		return scope;
+	}
+
+	[[nodiscard]] static FString GetUnheldResultRoot (const CMountTable& Mounts)
+	{
+		const std::span<const SMount> mounts = Mounts.GetMounts();
+		const auto project = std::find_if(mounts.begin(), mounts.end(), [] (const SMount& Mount) { return Mount.Kind == EMountKind::Project; });
+		return project != mounts.end() ? project->GetRootMountPath() : mounts.empty() ? FString("/Project") : mounts.front().GetRootMountPath();
+	}
+
 	bool ReadMeta (FStringView MountPath, SMetaParseResult& Out) const
 	{
 		const std::optional<uint32> row = View.FindFile(GetMetaPath(MountPath));
@@ -198,6 +222,7 @@ private:
 	const CMountTable& Mounts;
 	const CRegistryView& View;
 	CRulesEngine Rules;
+	FString UnheldResultRoot = GetUnheldResultRoot(Mounts);
 	std::unordered_map<FString, std::shared_ptr<const SScanScope>> Scopes;
 	std::unordered_map<FString, SCookRule> Cache;
 };
@@ -422,11 +447,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 
 	// 2. COOK002: one id for two records.
 	std::unordered_map<uint64, uint32> byId;
-	std::unordered_set<FString> cookedPaths;
 	for (uint32 i = 0u; i < assets.size(); ++i)
 	{
 		const SAssetData& data = assets[i].Data;
-		cookedPaths.insert(data.MountPath);
 		if (const auto [it, bAdded] = byId.emplace(data.Id64.Value, i); !bAdded)
 		{
 			problems.Add(MakeProblem(Cook002, data.MountPath, FString::Format("{} and {} have one SAssetId64 {:016x}", assets[it->second].Data.MountPath,
@@ -445,17 +468,16 @@ SCookResult RunCook (const SCookDesc& Desc)
 			}
 		});
 	}
+	// Whichever record carries it: a result about several records is reported on one of them, which may be one the cook
+	// leaves out while the others are cooked, and one about an id the registry does not hold on none (an empty Subject).
+	// Its folder's Validation: severity first, as `validate` and the registry (layers 1-2) apply theirs.
 	(void)RunDataValidators(view, [&] (const SDiagnostic& Diagnostic)
 	{
-		if (Diagnostic.Severity != ESeverity::Error)
+		SDiagnostic problem = Diagnostic;
+		rules.ApplyValidation(problem);
+		if (problem.Severity == ESeverity::Error)
 		{
-			return;
-		}
-		const uint32 hash = Diagnostic.Subject.View().Find('#');
-		const FStringView file = hash == FStringView::NotFound ? Diagnostic.Subject.View() : Diagnostic.Subject.View().Left(hash);
-		if (cookedPaths.contains(FString(file)))
-		{
-			problems.Add(Diagnostic);
+			problems.Add(std::move(problem));
 		}
 	});
 
