@@ -16,7 +16,8 @@
  * nothing loads a game DLL.
  *
  * Its GameInstance builds nothing. Its RegisterTypes reads FRT_TEST_GAME_VARIANT (base, default, insert, renamed, layout, rules,
- * field: the variants of the M5 brief's conventions) and registers the variant's types: TestGame.Weapon (a primary data
+ * field: the variants of the M5 brief's conventions; gone: M6's, without TestGame.Weapon) and registers the variant's
+ * types: TestGame.Weapon (a primary data
  * asset with a reference of each kind to every Core asset type that has a reflected type, frt.Transform and frt.Color
  * fields, the enum TestGame.Damage, the computed tag DPS and an upgrader from version 1), TestGame.AmmoRow (a row type)
  * and TestGame.Gadget (a data asset with no functions); Game/TestGame.cpp says what each variant changes. Every variant
@@ -117,6 +118,20 @@ using GetRegisterCallsFunction = uint32 (*) ();
 // from a release listener's phase before the unload (ReleaseModule, after CCoreModuleReleaseListener's).
 inline constexpr char GetPayloadCountersName[] = "FrtTestGame_GetPayloadCounters";
 using GetPayloadCountersFunction = SDestroyCounter* (*) ();
+
+// M6 piece K6 (Core-Test/Engine/AssetStageTest.cpp):
+// void (SModuleGate* Gate, uint64 OwnerThreadId): arms a one-shot gate for TestGame.AmmoRow's constructor, which every row a
+// table's decode builds on a worker runs: the first construction on a thread other than OwnerThreadId takes the gate, waits
+// for Release and counts Returned. Constructions on OwnerThreadId (default instances, Finalize) never wait.
+inline constexpr char ArmRowGateName[] = "FrtTestGame_ArmRowGate";
+using ArmRowGateFunction = void (*) (SModuleGate* Gate, uint64 OwnerThreadId);
+// uint32 (): how many TestGame.AmmoRow this load of the module constructed (its own counter: a new image starts at 0).
+inline constexpr char GetRowConstructionsName[] = "FrtTestGame_GetRowConstructions";
+using GetRowConstructionsFunction = uint32 (*) ();
+// bool (const assets::HAsset* Slot): a static of the module takes a TAssetPtr to the slot, a Core frt.Raw asset (false when
+// the slot is not one); its static destructor releases it when the module unloads (DLL_PROCESS_DETACH).
+inline constexpr char HoldRawName[] = "FrtTestGame_HoldRaw";
+using HoldRawFunction = bool (*) (const void* Slot);
 
 /**
  * Where the test modules are. CGameModule::Load(Name, Directory) loads <Directory>/<Name>-<Configuration>.dll: the test
