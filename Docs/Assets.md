@@ -1062,8 +1062,9 @@ Every game-module reload and every exit runs the module barrier (design §6.7) w
   `a == b` and no build for Blank's reload by automation.
 - **Asset reload** (decision 37): a committed registry change to a resident slot's source or key loads it again through
   a hidden shadow slot at High, pinning its new closure, and swaps it in at `Pump` step 7 (`Reloaded`, `ContentVersion`
-  + 1); a failed reload keeps the old payload with one `LOAD001`. An asset whose type changed cannot swap: `LOAD001`,
-  the old payload kept until released.
+  + 1); a failed reload keeps the old payload with one `LOAD001`, a reload whose build fails while its last good output
+  stays in service (decision 54) included: a first load takes that output, a reload lists no change. An asset whose
+  type changed cannot swap: `LOAD001`, the old payload kept until released.
 - **The exit order** (decision 6): `CAssetStage::UnloadGameModuleForExit` first - the build service quiesces, then the
   registry (the exit snapshot written while the game's types are bound), the leak report names what a game-module
   static still holds, and the module unloads through the barrier, so soft-cached game payloads never outlive their

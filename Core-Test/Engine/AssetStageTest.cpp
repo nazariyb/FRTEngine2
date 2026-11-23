@@ -15,7 +15,8 @@
 //   kind; the reload line reports the figures around a reload; an open document's edits load as transient builds, an
 //   undo back to the file publishes the file's tree, and the dirty-documents hook builds the edit again after a reload;
 // - asset reload of data (decision 37): a rewritten document reloads into the same slot with ContentVersion + 1, one
-//   Reloaded change; a malformed rewrite keeps the old payload and logs LOAD001 once;
+//   Reloaded change; a malformed rewrite keeps the old payload and logs LOAD001 once, whether it breaks the $type or keeps
+//   it and fails to build (the last good output decision 54 keeps in service is no reload);
 // - invariant 10: dev and cooked mode publish the same (id, change, ContentVersion) sequence and payload values;
 // - V20 (decision 6): the exit destroys soft-cached game payloads before the image unmaps, the exit snapshot keeps the
 //   game's type tables, and a second start (a child process) analyzes 0 records and hashes 0 files;
@@ -1085,7 +1086,8 @@ TEST_F(AssetStageTest, ResolveAnswersTheSameIdsInDevAndInCookedModeForEveryForm)
 // ---------------- Asset reload of data (decision 37) ----------------
 
 // A rewritten document reloads into the slot that holds it (the old handle sees the new value) with one Reloaded change
-// and ContentVersion + 1; a malformed rewrite keeps the old payload and logs LOAD001 once.
+// and ContentVersion + 1; a malformed rewrite keeps the old payload and logs LOAD001 once: one that keeps its $type but
+// fails to build, and one that breaks the $type; a first load after a failed build takes its last good output.
 TEST_F(AssetStageTest, RewritingALoadedDocumentReloadsItInTheSameSlotAndAMalformedRewriteKeepsTheOldPayload)
 {
 	SStageWorld::SOptions options;
@@ -1123,6 +1125,42 @@ TEST_F(AssetStageTest, RewritingALoadedDocumentReloadsItInTheSameSlotAndAMalform
 	EXPECT_EQ(assets::detail::GetContentVersion(hero), version + 1u);
 	EXPECT_EQ(DisplayNameOf(hero), "Hero Reloaded") << "the handle held since before the reload sees the new value";
 
+	// The $type stays and a field gets a value of the wrong shape: the record keeps its type, so the reload starts, and the
+	// build fails. The build service keeps the last good output in service (decision 54: Ensure answers Ready, GetFailure
+	// says why); for a reload that is a failed one (decision 37), not the old values decoded again as a Reloaded change.
+	{
+		test::CLogCapture capture;
+		ASSERT_TRUE(WriteText(file, "$type: Test.Named\nDisplayName: [ 1, 2 ]\n"));
+		ASSERT_TRUE(World->Stage->GetCatalogRegistry()->Flush(30.0));
+		std::vector<SStreamableChange> changes;
+		const auto collect = [&]
+		{
+			for (const SStreamableChange& change : World->Manager().GetChanges())
+			{
+				if (change.Id == GetIdOf(HeroRef))
+				{
+					changes.push_back(change);
+				}
+			}
+		};
+		EXPECT_TRUE(World->FramesUntil([&] { collect(); return CountLines(capture, "LOAD001") != 0u || !changes.empty(); }));
+		EXPECT_TRUE(World->FramesUntil([&] { collect(); return World->Assets().IsIdle(); }));
+		for (uint32 i = 0u; i < 10u; ++i)
+		{
+			World->Frame();
+			collect();
+		}
+		FString why;
+		EXPECT_TRUE(World->Stage->GetBuildService()->GetFailure(GetIdOf(HeroRef), why)) << "the scenario: the build failed behind its last good output";
+		EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << DescribeLines(capture).CStr();
+		EXPECT_EQ(CountLines(capture, "its reload failed"), 1u) << DescribeLines(capture).CStr();
+		EXPECT_TRUE(changes.empty()) << changes.size() << " change(s) listed, the first with ContentVersion "
+			<< (changes.empty() ? 0u : changes[0].ContentVersion) << " (" << version << " before the rewrite)";
+		EXPECT_TRUE(assets::detail::IsReady(hero));
+		EXPECT_EQ(DisplayNameOf(hero), "Hero Reloaded") << "the old payload stays";
+		EXPECT_EQ(assets::detail::GetContentVersion(hero), version + 1u);
+	}
+
 	test::CLogCapture capture;
 	ASSERT_TRUE(WriteText(file, "$type: [ Test.Named\nDisplayName: {\n"));
 	ASSERT_TRUE(World->Stage->GetCatalogRegistry()->Flush(30.0));
@@ -1135,6 +1173,27 @@ TEST_F(AssetStageTest, RewritingALoadedDocumentReloadsItInTheSameSlotAndAMalform
 	EXPECT_TRUE(assets::detail::IsReady(hero));
 	EXPECT_EQ(DisplayNameOf(hero), "Hero Reloaded") << "the old payload stays";
 	EXPECT_EQ(assets::detail::GetContentVersion(hero), version + 1u);
+
+	// A first load still takes the last good output decision 54 keeps in service: the body breaks again (Test.Named once
+	// more, so the held slot's reload starts and fails as above); released, the stale slot is freed, and a new load
+	// publishes the last good values with no LOAD001 of its own.
+	{
+		test::CLogCapture again;
+		ASSERT_TRUE(WriteText(file, "$type: Test.Named\nDisplayName: [ 1, 2 ]\n"));
+		ASSERT_TRUE(World->Stage->GetCatalogRegistry()->Flush(30.0));
+		EXPECT_TRUE(World->FramesUntil([&] { return CountLines(again, "its reload failed") != 0u; })) << DescribeLines(again).CStr();
+		held.Clear();
+		ASSERT_TRUE(World->FramesUntil([&] { return !SStageWorld::Table().IsLive(hero); })) << "released, the stale slot is freed";
+		FString why;
+		ASSERT_TRUE(World->Stage->GetBuildService()->GetFailure(GetIdOf(HeroRef), why)) << "the build still fails behind its last good output";
+		CLoadSet fresh("Fresh");
+		fresh.Preload({ HeroRef });
+		ASSERT_TRUE(fresh.WaitUntilComplete(30.0));
+		const HAsset loaded = assets::detail::FindLoaded(GetIdOf(HeroRef));
+		ASSERT_TRUE(assets::detail::IsReady(loaded));
+		EXPECT_EQ(DisplayNameOf(loaded), "Hero Reloaded") << "the last good output";
+		EXPECT_EQ(CountLines(again, "LOAD001"), 1u) << "only the reload's: " << DescribeLines(again).CStr();
+	}
 }
 
 
