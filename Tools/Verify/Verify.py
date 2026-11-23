@@ -268,17 +268,21 @@ REGISTRY_GATE_TESTS = (
 # TypeRemap is the 100k + 500k load under shifted TypeIds; DataViewTest's DISABLED_ case prints the Data Browser's
 # 500k-row result (no budget); DirectStorageIoBackendTest's DISABLED_TenThousand* is design 8.6's warm-DDC load of 10k
 # small data assets through DirectStorage, a dev host's path: Release's Core-Test has no dev tools and skips it, so its
-# figures come from Development runs (the design-target step, DESIGN_TARGET_TESTS). StreamableBenchmarkTest.* (M6) is the
-# streamable manager's: the warm-DDC loads of 1k and 10k small data assets through the blocking backend (skipped in
-# Release, as the DirectStorage twin is), the idle Pump at 10k Ready slots, and the layout of the 10k set as a project
-# (it skips without FRT_N6_PROJECT_DIR); CookedRegistryTest's DISABLED_ case is the 10k cooked-registry mount (5.10).
+# figures come from Development runs (the design-target step, DESIGN_TARGET_TESTS). The two StreamableBenchmarkTest
+# patterns (M6) are the streamable manager's benchmarks: the warm-DDC loads of 1k and 10k small data assets through the
+# blocking backend (skipped in Release, as the DirectStorage twin is) and the idle Pump at 10k Ready slots. They name
+# the benchmarks, not the suite: its DISABLED_LaysTheTenThousandSetOutAsAProjectForTheEditorStartFigure is a tool that
+# writes 20,000 files into $FRT_N6_PROJECT_DIR and edits that project's game module, measures nothing, and is compiled
+# into Release, so a nightly run from a shell that exports the variable would rewrite the project. CookedRegistryTest's
+# DISABLED_ case is the 10k cooked-registry mount (5.10).
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
     'RulesScan.*Budget*', 'DocumentGatherBenchmark.*', 'SnapshotTest.*TypeRemap*',
     'DataViewTest.DISABLED_ALargeResultAt100kAssetsAnd500kRows',
     'DirectStorageIoBackendTest.DISABLED_TenThousand*',
-    'StreamableBenchmarkTest.*', 'CookedRegistryTest.DISABLED_TenThousandRecordsMountWithinTheDesignTarget',
+    'StreamableBenchmarkTest.*SmallDataAssetsLoadFromAWarmDdc', 'StreamableBenchmarkTest.IdlePump*',
+    'CookedRegistryTest.DISABLED_TenThousandRecordsMountWithinTheDesignTarget',
 ))
 # --nightly's design-target step (M6 verification V13; design 8.6, 8.7 and 5.10): the warm-DDC load of 10k small data
 # assets through CBlockingIoBackend and through DirectStorage, in one process so the 10k set is built cold once, and the

@@ -1681,4 +1681,5 @@ folders only. Invalid patterns are reported, never guessed at.
   Release-Headless package of Blank (no Agility SDK, no DXC) that runs, and the 10k design targets in Development's
   Core-Test (the warm-DDC load of 10k small data assets through the blocking backend and through DirectStorage, and the
   10k cooked-registry mount): printed against §8.6's and §5.10's figures, failing only when a test fails, since the
-  figures that count are taken alone on CCD0. Its benchmark filter adds `StreamableBenchmarkTest.*` and the 10k mount.
+  figures that count are taken alone on CCD0. Its benchmark filter adds `StreamableBenchmarkTest`'s benchmarks (the
+  warm-DDC loads and the idle `Pump`, not the tool that lays the 10k set out as a project) and the 10k mount.
