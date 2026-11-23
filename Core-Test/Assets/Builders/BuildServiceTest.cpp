@@ -12,6 +12,8 @@
 //   is journaled (B and E), the unsaved edit's is not; the unsaved build serves until its own file changes, and
 //   DrainChanged lists only its publication and its drop, never a stored or VCS001 rebuild;
 // - a read-only service appends nothing to BuildState.log or BuildJournal.log;
+// - a text reference in a §4.4 name form (`DataTable:Table#Row`) resolves through the primary directory as a recorded
+//   Build:Path input, which a new service judges current on the main thread;
 // - a facet-None step keys alike for Win64-D3D12 and Win64-Headless (a DDC hit across targets), a facet-Rhi step does not;
 // - Test.Blob's key carries its module's CodeStamp: another stamp rebuilds it, the same stamp hits;
 // - a process killed inside a builder leaves the step Crashed in the next process, which builds it 0 times until Retry
@@ -45,6 +47,7 @@
 #include "TestProcess.h"
 #include "Assets/Builders/TestBuilders.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
+#include "Assets/Types/DataTypesTestTypes.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "TestGame/TestGame.h"
 
@@ -59,8 +62,10 @@
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/StreamableManager.h"
+#include "Assets/Types/CookedContainer.h"
 #include "BuildConfig.h"
 #include "EnginePaths.h"
+#include "Hash/Compression.h"
 #include "Engine/Engine.h"
 #include "Engine/GameModule.h"
 #include "Jobs/WorkerPool.h"
@@ -190,8 +195,8 @@ void WriteBytes (const std::filesystem::path& Path, std::span<const uint8> Bytes
 	ASSERT_TRUE(platform::WriteFileBytes(Path, Bytes)) << FString::FromPath(Path).CStr();
 }
 
-// A chunk's bytes as a loader would read them: through the chunk source's location, from its file or its block (stored
-// values only: the test data never compresses).
+// A chunk's bytes as a loader would read them: through the chunk source's location, from its file or its block, a zstd
+// value decompressed (most test data never compresses; a cooked data asset's header does).
 std::optional<std::vector<uint8>> ReadChunk (const CDdcChunkSource& Chunks, SAssetId64 Id, uint16 Index)
 {
 	SIoChunkLocation location;
@@ -205,7 +210,7 @@ std::optional<std::vector<uint8>> ReadChunk (const CDdcChunkSource& Chunks, SAss
 		return std::vector<uint8>(bytes.begin(), bytes.end());
 	}
 	FString path;
-	if (location.Codec != EChunkCodec::None || !Chunks.OpenFile(location.FileIndex, path))
+	if (!Chunks.OpenFile(location.FileIndex, path))
 	{
 		return std::nullopt;
 	}
@@ -214,8 +219,13 @@ std::optional<std::vector<uint8>> ReadChunk (const CDdcChunkSource& Chunks, SAss
 	{
 		return std::nullopt;
 	}
-	return std::vector<uint8>(file.begin() + static_cast<ptrdiff_t>(location.Offset),
+	std::vector<uint8> stored(file.begin() + static_cast<ptrdiff_t>(location.Offset),
 		file.begin() + static_cast<ptrdiff_t>(location.Offset + location.StoredSize));
+	if (location.Codec == EChunkCodec::Zstd)
+	{
+		return compression::DecompressZstd(stored, location.RawSize);
+	}
+	return location.Codec == EChunkCodec::None ? std::optional<std::vector<uint8>>(std::move(stored)) : std::nullopt;
 }
 
 // A chunk's location as the chunk source resolves it: its raw size and the BLAKE3 of its raw bytes, which a zstd-stored
@@ -560,6 +570,34 @@ TEST_F(BuildServiceTest, ANewServiceOverTheSameBuildStateBuildsNothingReadsNoRec
 	EXPECT_EQ(ddc.ManifestHits + ddc.ManifestMisses, 0u) << "no manifest read";
 	EXPECT_EQ(ddc.RecordHits + ddc.RecordMisses, 0u) << "no record read";
 	EXPECT_TRUE(second.IsIdle());
+}
+
+TEST_F(BuildServiceTest, ANameFormTextReferenceResolvesThroughThePrimaryDirectoryAndStaysCurrentOnTheMainThread)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::datatypes::STypes types;
+	ASSERT_TRUE(types.Scope.IsRegistered());
+	WriteContent("Data/Ammo.frt", "$type: frt.DataTable\n$rowType: H6Test.PodRow\nRows:\n  Heavy: { Damage: 40 }\n");
+	WriteContent("Data/Rifle.frt", "$type: H6Test.Weapon\n$version: 3\nAmmo: DataTable:Ammo#Heavy\n");
+	StartRegistry();
+	const SAssetId64 rifle = IdOf("/Project/Data/Rifle.frt");
+	{
+		// DataTable:Ammo#Heavy is the §4.4 name form (Alias:Name#Row): the primary directory, then the row.
+		CBuildService& first = MakeService();
+		ASSERT_EQ(first.EnsureNow(rifle), EEnsureResult::Ready) << Failure(first, rifle).CStr();
+		const std::optional<std::vector<uint8>> header = ReadChunk(LastChunks(), rifle, 0u);
+		ASSERT_TRUE(header.has_value());
+		SCookedDataView view;
+		ASSERT_TRUE(ReadCookedDataChunk(*header, view));
+		ASSERT_EQ(view.ImportCount, 1u);
+		EXPECT_EQ(view.GetImport(0u), (SCookedImport { GuidOf("/Project/Data/Ammo.frt"), 0u })) << "the row's table, as authored";
+		Services.clear();
+	}
+	// The recorded Path input is the name form; a new service judges it current on the main thread.
+	CBuildService& second = MakeService();
+	EXPECT_EQ(second.Ensure(rifle, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(second.GetCounters().StateHits, 1u);
+	EXPECT_EQ(second.GetCounters().Builds, 0u);
 }
 
 TEST_F(BuildServiceTest, ASourceEditRebuildsExactlyThatAsset)

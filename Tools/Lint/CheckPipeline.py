@@ -56,6 +56,8 @@ GATE_NAMES = [name for name, _, _ in LINE_GATES] + [UNORDERED_GATE[0], GLOBAL_GA
 # a read or a probe added later to an exempt file is flagged like any other.
 SHADER_COMPILER = 'Core/Source/Graphics/Render/RHI/ShaderCompiler.'
 SHADER_CACHE = 'Core/Source/Graphics/Render/RHI/ShaderCache.'
+CSV_IMPORTER = 'Core/Source/Assets/Pipeline/Importers/CsvTableImporter.cpp'
+YAML_PARSER = 'Core/Source/Reflect/DataTreeYaml.cpp'
 ALLOWED = [
     # The DXC bridge is the shader step's file access: its include handler plays the build context's
     # ReadFile, and every file it opens is recorded (SShaderBinary::Dependencies), which the shader cache
@@ -96,6 +98,19 @@ ALLOWED = [
      None),
     (SHADER_CACHE, 'platform-file', r'\bplatform::Stat\(\s*\*path\s*\)',
      'IsInputCurrent: whether a recorded "Absent" input is still absent, to match manifest sets', None),
+    # The DataTable builder cooks a CSV through DataTable.Csv's Translate (TranslateCsvTable), which shares its file with
+    # the importer's Analyze. Analyze's LocateSetting reads the file's .meta, on a settings error only, to put the problem
+    # at the meta's line: diagnostics placement for the registry, never reached from Translate, whose settings are the
+    # step's resolved ones and whose problems name the setting's field path.
+    (CSV_IMPORTER, 'std-filesystem', r'\bstd::filesystem::path\s+metaPath\s*=\s*In\.Path\b',
+     "Analyze's LocateSetting: the meta's path beside the analyzed file, for a settings problem's line; Translate never "
+     'calls it', None),
+    (CSV_IMPORTER, 'platform-file', r'\bplatform::ReadFileBytes\(\s*metaPath\s*\)',
+     "Analyze's LocateSetting: reads the meta to place a settings problem at its line; Translate never calls it", None),
+    # The parse counter that the tree cache's tests and the importers' timings read (GetYamlParseCount): one relaxed
+    # increment per parse, never read by a parse, so no output depends on it.
+    (YAML_PARSER, 'mutable-global', r'\bYamlParseCount\b',
+     'a diagnostic counter of parses (GetYamlParseCount); no parse reads it', None),
 ]
 
 EXTENSIONS = ('.h', '.hpp', '.cpp', '.inl', '.c', '.cc', '.cxx')

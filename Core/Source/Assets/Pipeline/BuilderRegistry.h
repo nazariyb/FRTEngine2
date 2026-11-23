@@ -58,7 +58,7 @@ class FRT_CORE_API CBuilderRegistry
 public:
 	static constexpr uint32 Capacity = 64u;
 
-	// The process's registry. The first call registers Core's builders that live in this piece (Raw) in dev builds.
+	// The process's registry. The first call registers Core's builders (Raw, DataAsset, DataTable) in dev builds.
 	[[nodiscard]] static CBuilderRegistry& Get ();
 
 	CBuilderRegistry ();

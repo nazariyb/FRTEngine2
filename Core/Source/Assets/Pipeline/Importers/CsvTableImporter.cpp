@@ -10,6 +10,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
@@ -604,6 +605,21 @@ public:
 		return true;
 	}
 
+	EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const override
+	{
+		if (Context.IsCancelled())
+		{
+			return EBuildResult::Cancelled;
+		}
+		reflect::CDataTree table;
+		if (!TranslateCsvTable(Context, Settings, table))
+		{
+			return EBuildResult::Failed;
+		}
+		table.Serialize(Out.Add("Intermediate"));
+		return EBuildResult::Ok;
+	}
+
 private:
 	// The codec's and the mapping's problems, which name neither the file nor its source: In's.
 	static void AppendDiagnostics (std::vector<SDiagnostic>&& Diagnostics, const SAnalyzeInput& In, SAnalyzeResult& Out)
@@ -661,6 +677,152 @@ private:
 };
 }
 
+
+namespace
+{
+// A Translate problem about the step's asset, at FieldPath.
+void ReportTranslate (IBuildContext& Context, ESeverity Severity, uint32 Code, FString Message, FStringView FieldPath = FStringView())
+{
+	SDiagnostic diagnostic;
+	diagnostic.Severity = Severity;
+	diagnostic.Code = Code;
+	diagnostic.Subject = FString(Context.GetAsset().MountPath);
+	diagnostic.FieldPath = FString(FieldPath);
+	diagnostic.Message = std::move(Message);
+	Context.Report(diagnostic);
+}
+
+/**
+ * The effective text of Settings' field Name for Translate, found as ImporterTable.h's FindSettingValue finds it (the field
+ * by its name under the portable fold, then its value; empty when there is none). Here because Translate's output depends
+ * on the lookup and this file is a source of the DataTable builder (Assets/BuilderVersions.inl), while ImporterTable.cpp,
+ * which holds the importer registry's globals, is not.
+ */
+FStringView FindTranslateSetting (const SResolvedSettings& Settings, FStringView Name) noexcept
+{
+	if (Settings.Table == nullptr)
+	{
+		return FStringView();
+	}
+	const SStringEqualIgnoreCase equal;
+	for (const SSettingValue& value : Settings.Values)
+	{
+		if (value.Field < Settings.Table->Fields.size() && equal(Name, Settings.Table->Fields[value.Field].Name))
+		{
+			return value.Text;
+		}
+	}
+	return FStringView();
+}
+
+// One character of a settings field for Translate (the type's default without settings); nullopt after a DATA008.
+std::optional<char> ReadTranslateChar (IBuildContext& Context, const SResolvedSettings& Settings, FStringView Field, char Default)
+{
+	if (Settings.Table == nullptr)
+	{
+		return Default;
+	}
+	const FStringView text = FindTranslateSetting(Settings, Field);
+	if (text.Len() == 1u)
+	{
+		return text[0];
+	}
+	ReportTranslate(Context, ESeverity::Error, Data008, FString::Format("the setting {} must be one character, not '{}'", Field, text),
+		FString::Format("Settings.{}", Field).View());
+	return std::nullopt;
+}
+}
+
+bool TranslateCsvTable (IBuildContext& Context, const SResolvedSettings& Settings, reflect::CDataTree& Out)
+{
+	Out = reflect::CDataTree();
+	const std::span<const uint8> bytes = Context.ReadSource();
+	if (bytes.size() > MaxCsvTableBytes)
+	{
+		ReportTranslate(Context, ESeverity::Error, Data008, FString::Format("the table is larger than {} bytes", MaxCsvTableBytes));
+		return false;
+	}
+	// The text as Analyze reads it: UTF-16 transcoded, anything else as stored (the codec warns about a byte order mark).
+	FString raw(FStringView(reinterpret_cast<const char*>(bytes.data()), static_cast<uint32>(bytes.size())));
+	const bool bUtf16 = bytes.size() >= 2u && ((bytes[0] == 0xFFu && bytes[1] == 0xFEu) || (bytes[0] == 0xFEu && bytes[1] == 0xFFu));
+	std::optional<FString> text = bUtf16 ? platform::DecodeTextFile(std::move(raw)) : std::optional<FString>(std::move(raw));
+	if (!text.has_value() || !text->IsValidUtf8())
+	{
+		ReportTranslate(Context, ESeverity::Error, Data008, FString("the file is not UTF-8 text (save the CSV as UTF-8): the table is not read"));
+		return false;
+	}
+	const std::optional<char> delimiter = ReadTranslateChar(Context, Settings, "Delimiter", ',');
+	const std::optional<char> decimal = ReadTranslateChar(Context, Settings, "DecimalSeparator", '.');
+	if (!delimiter.has_value() || !decimal.has_value())
+	{
+		return false;
+	}
+	reflect::SCsvReadOptions options;
+	options.Delimiter = *delimiter;
+	options.DecimalSeparator = *decimal;
+	options.KeyColumn = FindTranslateSetting(Settings, "KeyColumn");
+	reflect::SCsvReadResult csv;
+	const bool bRead = reflect::ReadCsv(text->View(), options, csv);
+	text.reset();
+	// Every codec problem, ROW001 included: a row the codec does not read (no key, or a key that repeats an earlier row's)
+	// is gone from the tree, so no later check could report it, and a case-only twin fails here as the builder would fail
+	// it. An error fails the step: a build never writes a table that lost or misread rows.
+	bool bErrors = false;
+	for (SDiagnostic& diagnostic : csv.Diagnostics)
+	{
+		bErrors = bErrors || diagnostic.Severity == ESeverity::Error;
+		diagnostic.Subject = FString(Context.GetAsset().MountPath);
+		Context.Report(diagnostic);
+	}
+	if (!bRead || bErrors)
+	{
+		if (!bErrors)
+		{
+			ReportTranslate(Context, ESeverity::Error, Data008, FString("the CSV cannot be read as a table"));
+		}
+		return false;
+	}
+
+	const FStringView rowTypeName = FindTranslateSetting(Settings, "RowType");
+	const TypeId rowTypeId = rowTypeName.IsEmpty() ? reflect::InvalidTypeId : Context.GetType(rowTypeName);
+	const STypeInfo* const rowType = rowTypeId != reflect::InvalidTypeId ? CTypeRegistry::Get().Get(rowTypeId) : nullptr;
+	if (rowType == nullptr || !rowType->bBound || rowType->Role != reflect::ETypeRole::TableRow || rowType->Kind != EKind::Struct)
+	{
+		ReportTranslate(Context, ESeverity::Error, Type001, rowTypeName.IsEmpty() ? FString("the table has no RowType setting (frt.CsvTableSettings)")
+			: FString::Format("the RowType setting '{}' names no bound row type (role TableRow)", rowTypeName), "Settings.RowType");
+		return false;
+	}
+	SCsvMapping mapping;
+	SDiagnostic error;
+	if (!MapCsvColumns(csv, rowTypeId, *decimal, mapping, &error))
+	{
+		ReportTranslate(Context, ESeverity::Error, 0u, FString::Format("the table could not be mapped to {}: {}", rowType->Name, error.Message));
+		return false;
+	}
+	for (SDiagnostic& diagnostic : mapping.Diagnostics)
+	{
+		diagnostic.Subject = FString(Context.GetAsset().MountPath);
+		Context.Report(diagnostic);
+	}
+
+	// The document shape of an equal `.frt` table: $type, $rowType (the type's current name), Rows.
+	reflect::CDataTreeBuilder builder;
+	const reflect::HDataNode rows = mapping.Tree.GetRoot().FindChild("Rows");
+	builder.BeginMap(1u, 1u);
+	builder.Key("$type", 1u, 1u);
+	builder.Scalar(reflect::core_types::DataTableName, reflect::EScalarStyle::Plain, 1u, 1u);
+	builder.Key("$rowType", 1u, 1u);
+	builder.Scalar(rowType->Name, reflect::EScalarStyle::Plain, 1u, 1u);
+	builder.Key("Rows", rows.GetLine(), rows.GetColumn());
+	(void)builder.Subtree(rows);
+	builder.End();
+	if (!builder.Finish(Out, &error))
+	{
+		ReportTranslate(Context, ESeverity::Error, 0u, FString::Format("the table document could not be built: {}", error.Message));
+		return false;
+	}
+	return true;
+}
 
 hash::SContentHash MakeCsvTreeKey (const hash::SContentHash& ContentHash, uint64 AnalyzeStamp, const hash::SContentHash& RowSchemaHash) noexcept
 {
