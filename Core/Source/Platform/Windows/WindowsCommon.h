@@ -51,6 +51,11 @@ private:
 	HANDLE Handle = nullptr;
 };
 
+// The longest path CreateDirectoryW takes without the extended-length prefix: MAX_PATH less room for
+// an 8.3 name inside the new directory. Unprefixed, a 248-259 unit directory path fails with
+// ERROR_FILENAME_EXCED_RANGE, so directories are created with ToWin32Path(Path, MaxDirectoryPathUnits).
+inline constexpr size_t MaxDirectoryPathUnits = MAX_PATH - 12u;
+
 // Path as the Win32 file calls take it at any length. The engine does not lift MAX_PATH (no
 // longPathAware manifest, and LongPathsEnabled is off on most machines), so a path of MAX_PATH
 // units or more gets the extended-length prefix - "\\?\C:\..." or "\\?\UNC\server\share\..." - which
@@ -61,10 +66,13 @@ private:
 // already-prefixed paths ("\\.\", "\\?\") pass unchanged. The same rule as UE's
 // FWindowsPlatformFile::NormalizeWindowsPath.
 //
+// PrefixFromUnits is the length from which the prefix is added: MAX_PATH for every call but
+// CreateDirectoryW, which takes MaxDirectoryPathUnits.
+//
 // One rule for this directory: every path handed to a Win32 call goes through ToWin32Path, so the
 // file layer reads, lists and stats every path it can write. Error messages name the caller's
 // spelling of the path, never this one.
-[[nodiscard]] inline std::filesystem::path ToWin32Path (const std::filesystem::path& Path)
+[[nodiscard]] inline std::filesystem::path ToWin32Path (const std::filesystem::path& Path, size_t PrefixFromUnits = MAX_PATH)
 {
 	const auto isDeviceOrExtended = [] (const std::filesystem::path::string_type& Text)
 	{
@@ -78,7 +86,7 @@ private:
 	std::error_code ec;
 	std::filesystem::path absolute = std::filesystem::absolute(Path, ec);
 	const std::filesystem::path::string_type& full = absolute.native();
-	if (ec || full.size() < MAX_PATH || isDeviceOrExtended(full))
+	if (ec || full.size() < PrefixFromUnits || isDeviceOrExtended(full))
 	{
 		return ec ? Path : absolute;
 	}

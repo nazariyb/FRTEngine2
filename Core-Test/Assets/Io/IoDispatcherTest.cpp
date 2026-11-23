@@ -7,7 +7,8 @@
 // groups that share files never hold every place while each waits for another, and a group that reads more files than
 // the LRU holds fails at Issue instead of waiting forever; an open task whose completion the pool destroys unrun
 // closes its file, and the open is made again for the group that waits; a memory location completes at once, without the
-// backend and without a copy; DrainForBarrier returns only after every issued group reported (in a child process, since
+// backend and without a copy; a chunk longer than the backend's largest read goes as consecutive reads of at most that
+// size within its group, a failed piece failing the group alone; DrainForBarrier returns only after every issued group reported (in a child process, since
 // a broken drain would hang); the backend's sink makes both its wakes before the owner can see its report, so an owner
 // may destroy the dispatcher as soon as it has (in a child process with pinned threads). No destination is ever written
 // after its group reported or after it was freed: the fake's ViolationCount() is 0 in every case. Seeds are fixed and
@@ -889,6 +890,69 @@ TEST_F(IoDispatcherTest, AGroupThatCannotBeReadFailsAloneAndAGivenDestinationIsT
 	fake.CompleteAll();
 	ASSERT_TRUE(Pump(dispatcher, [&] { return FindResult(SlotOf(4u), 2u) != nullptr; }));
 	EXPECT_EQ(Describe(*FindResult(SlotOf(4u), 2u)), World.Expected(later));
+	EXPECT_EQ(fake.ViolationCount(), 0u);
+}
+
+// A backend fails a read larger than its GetMaxReadBytes() - DirectStorage one its staging buffer ([Assets] IoStagingMB)
+// cannot hold - and under CDdcChunkSource the manager takes a failed group for a DDC miss that deletes and rebuilds the
+// record (decision 36), so a chunk longer than that must go as consecutive reads of at most that size into consecutive
+// ranges of its destination, all in its group: a fake that fails a longer read reads chunks of exactly the limit, one
+// byte over it, five times it plus a remainder (zstd) and a bulk value after another chunk in the same file, every byte
+// in place; a failed piece fails its group alone, and the error names the chunk and which of its reads failed.
+TEST_F(IoDispatcherTest, AChunkLongerThanTheBackendsLargestReadIsReadInPiecesWithinItsGroup)
+{
+	constexpr uint32 MaxRead = 4096u;
+	const SAssetId64 exact = AssetOf(81u), oneOver = AssetOf(82u), several = AssetOf(83u), mixed = AssetOf(84u), faulty = AssetOf(85u);
+	World.AddFileChunk(exact, "Values/80/00/exact.val", MaxRead);
+	World.AddFileChunk(oneOver, "Values/80/01/over.val", MaxRead + 1u);
+	World.AddFileChunk(several, "Values/80/02/several.val", 5u * MaxRead + 123u, EChunkCodec::Zstd);
+	World.AddFileChunk(mixed, "Records/T/80/mixed.rec", 100u);
+	World.AddFileChunk(mixed, "Values/80/02/several.val", 3u * MaxRead);   // after several's chunk: a nonzero base offset
+	World.AddFileChunk(faulty, "Values/80/03/faulty.val", 3u * MaxRead + 7u);
+	ASSERT_NO_FATAL_FAILURE(World.Publish());
+	const uint64 faultyPiece = World.GetChunks(faulty)[0].Offset + MaxRead;   // its second read
+
+	CFakeIoBackend::SDesc desc;
+	desc.Seed = 81u;
+	desc.Mode = CFakeIoBackend::EMode::ManualStep;
+	desc.MaxReadBytes = MaxRead;
+	CFakeIoBackend fake(desc);
+	ASSERT_EQ(fake.GetMaxReadBytes(), MaxRead);
+	World.Serve(fake);
+	uint32 reads = 0u;
+	uint32 largest = 0u;
+	fake.SetFaultHook([&] (const CFakeIoBackend::SReadInfo& Read)   // on this thread, in Issue
+	{
+		++reads;
+		largest = std::max(largest, Read.Size);
+		return CFakeIoBackend::SReadFault { 0.0, Read.Path.EndsWith("faulty.val") && Read.Offset == faultyPiece };
+	});
+	CIoDispatcher dispatcher(fake, Source, Pool, &Heap);
+	const CReportPendingOnExit reportPendingOnExit(fake);
+
+	CIoBatch batch = dispatcher.NewBatch(ELoadPriority::Normal);
+	const SAssetId64 assets[] = { exact, oneOver, several, mixed, faulty };
+	for (uint32 i = 0u; i < std::size(assets); ++i)
+	{
+		World.AddAsset(batch, assets[i], SlotOf(i + 1u), 1u);
+	}
+	ASSERT_EQ(batch.Issue(), std::size(assets));
+	ASSERT_TRUE(Settle(dispatcher, fake));
+	ASSERT_EQ(Results.size(), std::size(assets));
+
+	for (uint32 i = 0u; i + 1u < std::size(assets); ++i)
+	{
+		const SIoGroupResult* result = FindResult(SlotOf(i + 1u));
+		ASSERT_NE(result, nullptr) << "slot " << i + 1u;
+		EXPECT_EQ(Describe(*result), World.Expected(assets[i])) << "slot " << i + 1u;
+	}
+	const SIoGroupResult* faultyResult = FindResult(SlotOf(5u));
+	ASSERT_NE(faultyResult, nullptr);
+	EXPECT_TRUE(faultyResult->bFailed && !faultyResult->bCancelled);
+	EXPECT_TRUE(faultyResult->Error.StartsWith("reading chunk 0 of asset") && faultyResult->Error.Contains("faulty.val")
+		&& faultyResult->Error.Contains("read 2 of 4")) << faultyResult->Error.CStr();
+	EXPECT_EQ(reads, 1u + 2u + 6u + (1u + 3u) + 4u);
+	EXPECT_EQ(largest, MaxRead);
 	EXPECT_EQ(fake.ViolationCount(), 0u);
 }
 

@@ -835,8 +835,9 @@ materials and input still load by path, as before (M7-M10).
   factory. Both decompression paths are lossless, so captures do not depend on it, and M6 has no GDeflate data to
   affect. Telemetry is always off. Dev hosts (editor, dev Launcher) set `ForceFileBuffering` with `DisableBypassIO`, so
   the OS cache serves the DDC's small files.
-- **`[Assets] IoStagingMB`** (default 128, 1-4095) sizes DirectStorage's staging buffer; a read larger than it fails its
-  group.
+- **`[Assets] IoStagingMB`** (default 128, 1-4095) sizes DirectStorage's staging buffer. DirectStorage fails a read
+  larger than it, so the dispatcher splits every chunk into reads of at most 16 MiB (§8.6's `MaxRequestBytes`) or the
+  staging buffer, whichever is smaller: a DDC value or cooked chunk of any size loads under any setting.
 - **Queues and thread.** Four file queues (Background..Critical, mapped to Low..Realtime) of 8192 entries each, with
   CPU destinations and no D3D12 device: the renderer's device (`AttachAssets`) is only stored until M8. One thread, "FRT
   I/O", submits slices of whole groups below the auto-submit point; each group gets its own status entry, so a failure

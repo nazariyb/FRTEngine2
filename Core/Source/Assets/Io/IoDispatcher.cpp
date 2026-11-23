@@ -25,8 +25,9 @@
  * A group goes through: Add (its chunks recorded) -> Issue (resolved through the source; memory locations adopted; file
  * destinations allocated) -> waiting for places under the open-file cap -> admitted (the files it reads acquired in the
  * LRU, the missing ones' open tasks submitted) -> waiting for its files' open tasks -> ready -> issued to the backend in
- * one batch per I/O priority with the other ready groups -> reported by the sink -> finished, its result queued for
- * DrainCompletions. A group that does not resolve, cannot get a destination, reads more files than MaxOpenFiles or whose
+ * one batch per I/O priority with the other ready groups, a chunk longer than the backend's GetMaxReadBytes() as
+ * consecutive reads of at most that size (§8.6 "Set-up and limits") -> reported by the sink -> finished, its result
+ * queued for DrainCompletions. A group that does not resolve, cannot get a destination, reads more files than MaxOpenFiles or whose
  * file does not open finishes failed before any read; a cancelled group that was not issued yet finishes cancelled at
  * once; a group with nothing to read (memory locations, empty chunks) finishes at Issue.
  *
@@ -117,6 +118,7 @@ struct SChunkEntry
 	SAssetHeapBlock Destination;          // the stored bytes' block: the caller's, one allocated, or the memory location's
 	uint32 FileSlot = 0u;                 // its file's index in SGroup::Files (file chunks)
 	struct SFileHandle* Handle = nullptr; // the file it is read from, once admitted; null for memory locations and empty chunks
+	uint32 ReadCount = 0u;                // once issued: the backend reads it went as (more than one past GetMaxReadBytes)
 };
 
 struct SGroup
@@ -922,6 +924,10 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		{
 			return;
 		}
+		// The backend fails a longer read (DirectStorage: one its staging buffer cannot hold), and under CDdcChunkSource
+		// a failed group is a DDC miss that deletes and rebuilds the record (decision 36), so a chunk longer than this goes
+		// as consecutive reads of at most this size into consecutive ranges of its destination, all in its group.
+		const uint32 maxReadBytes = std::max(Backend->GetMaxReadBytes(), 1u);
 		std::vector<uint64> byPriority[platform::IoPriorityCount];
 		for (const uint64 id : std::exchange(ReadyGroups, {}))
 		{
@@ -953,14 +959,21 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 					{
 						continue;
 					}
-					platform::SIoRead& read = reads.emplace_back();
-					read.File = entry.Handle->File;
-					read.Offset = entry.Location.Offset;
-					read.Size = entry.Location.StoredSize;
-					read.RawSize = entry.Location.StoredSize;   // the backend reads stored bytes (decision 14)
-					read.Codec = platform::EIoCodec::None;
-					read.Memory = entry.Destination.GetData();
-					read.CancelTag = group.CancelTag;
+					uint8* const destination = static_cast<uint8*>(entry.Destination.GetData());
+					entry.ReadCount = 0u;
+					for (uint32 done = 0u; done < entry.Location.StoredSize; ++entry.ReadCount)
+					{
+						const uint32 size = std::min(entry.Location.StoredSize - done, maxReadBytes);
+						platform::SIoRead& read = reads.emplace_back();
+						read.File = entry.Handle->File;
+						read.Offset = entry.Location.Offset + done;
+						read.Size = size;
+						read.RawSize = size;   // the backend reads stored bytes (decision 14)
+						read.Codec = platform::EIoCodec::None;
+						read.Memory = destination + done;
+						read.CancelTag = group.CancelTag;
+						done += size;
+					}
 				}
 				groupEnds.push_back(static_cast<uint32>(reads.size()));
 				group.State = EGroupState::Issued;
@@ -1027,11 +1040,13 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 			{
 				continue;
 			}
-			if (read++ == FirstFailure)
+			if (FirstFailure - read < entry.ReadCount)   // unsigned: also false for a FirstFailure before this chunk's reads
 			{
-				return FString::Format("reading {} from '{}' ({} bytes at offset {}) failed", DescribeChunk(entry.Id), entry.Handle->Path,
-					entry.Location.StoredSize, entry.Location.Offset);
+				const FString piece = entry.ReadCount > 1u ? FString::Format(", its read {} of {}", FirstFailure - read + 1u, entry.ReadCount) : FString();
+				return FString::Format("reading {} from '{}' ({} bytes at offset {}{}) failed", DescribeChunk(entry.Id), entry.Handle->Path,
+					entry.Location.StoredSize, entry.Location.Offset, piece);
 			}
+			read += entry.ReadCount;
 		}
 		return "a read failed";
 	}

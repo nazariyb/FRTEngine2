@@ -77,7 +77,9 @@
  *
  * Refused (the group fails at once, logged, nothing read): a GPU destination (M8), a memory source (M8), GDeflate
  * (M12), a raw size that differs from the stored size, a missing destination, an unknown file handle, a read larger
- * than the staging buffer (DirectStorage would fail it), and a group with more reads than one slice holds.
+ * than the staging buffer (DirectStorage would fail it; GetMaxReadBytes reports the smaller of the staging buffer and
+ * MaxIoRequestBytes, and the dispatcher splits every chunk into reads no longer than that), and a group with more reads
+ * than one slice holds.
  */
 namespace frt::platform
 {
@@ -456,6 +458,8 @@ public:
 	bool Initialize (const SIoBackendDesc& Desc, const std::filesystem::path& RuntimeDirectory, FString* OutError);
 
 	[[nodiscard]] FStringView GetName () const noexcept override { return "DirectStorage"; }
+	// A read must fit the staging buffer (FindRefusal): the dispatcher splits a longer chunk below this.
+	[[nodiscard]] uint32 GetMaxReadBytes () const override { return std::min(MaxIoRequestBytes, StagingBytes); }
 	HIoFile OpenFile (FStringView Path, FString* OutError) override;
 	void CloseFile (HIoFile File) override;
 	void AttachGpuDevice (void* NativeDevice) override;
