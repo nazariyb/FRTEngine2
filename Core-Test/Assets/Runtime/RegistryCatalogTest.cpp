@@ -8,9 +8,13 @@
 //   resolved Hard edges' targets once each, a Row edge as its table, and never an EditorOnly or Build edge;
 // - paths (with "#label"), primary names and table rows resolve; debug names name data as people do and files by path;
 // - the scan state is the registry's, and complete for good once the registry is quiesced; Tick(Frame) pumps the registry
-//   and DrainChanged then lists each changed record once; an idle registry has no deadline.
+//   and DrainChanged then lists each changed record once; an idle registry has no deadline;
+// - decision 37: for an asset Find was asked about, DrainChanged lists only a change of what it loads from (its source,
+//   its importer's settings, its types, its edges), never a tag-only edit, a file row alone, a rule file alone or a
+//   compaction; after a window the ring cannot list, such an asset is listed only if it changed, any other record always.
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <vector>
 
 #include "Assets/Registry/AssetRegistryTestAccess.h"
@@ -20,6 +24,7 @@
 #include "Assets/AssetRegistry.h"
 #include "Assets/Catalog/RegistryCatalog.h"
 #include "Assets/Registry/RegistryDelta.h"
+#include "Assets/Registry/RegistryStore.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Jobs/WorkerPool.h"
 #include "Reflect/TypeRegistry.h"
@@ -162,7 +167,8 @@ TEST(RegistryCatalog, AnswersTheLoadersQuestionsCanonicallyFromTheLiveView)
 	changed.clear();
 	{
 		SRegistryDelta delta;
-		AddTexture(delta, "/Project/T/A.png", 128, 128);   // modified
+		AddTexture(delta, "/Project/T/A.png", 128, 128);   // modified: its source rewritten (a tag-only edit lists nothing for
+		delta.FileUpserts.back().Size = 200u;               // an asset Find was asked about)
 		delta.RecordUpserts.back().Aliases = { SAssetId { absorbed, 0u } };
 		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
 	}
@@ -177,6 +183,105 @@ TEST(RegistryCatalog, AnswersTheLoadersQuestionsCanonicallyFromTheLiveView)
 
 	registry.Quiesce();
 	EXPECT_TRUE(catalog.IsInitialScanComplete());
+	registry.ShutDown();
+}
+
+// Decision 37 and ICatalog::DrainChanged: for an asset the loader asked about (Find), only a change of what it loads from -
+// its source file's row, its importer's settings (the AnalyzeStamp), its types, its edges - is listed. A commit that
+// changes no record (a file row alone, a rule file alone: the registry's bRefreshAll over an empty window), a tag-only
+// edit and a table compaction list nothing; its source rewritten, and its record analyzed again with other settings, list
+// it once; an id the catalog did not know that then appears is listed. After a window the ring cannot list (an image
+// adopted) an asset the loader asked about that did not change is not listed, and one it never asked about is (a slot the
+// catalog cannot know of may hold it).
+TEST(RegistryCatalog, OnlyAChangeOfWhatAnAssetLoadsFromIsListedForAnAssetTheLoaderAskedAbout)
+{
+	test::rules::CRulesTree tree("Каталог зміни 变更");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	CRegistryCatalog catalog(registry);
+	{
+		SRegistryDelta delta;
+		AddTexture(delta, "/Project/T/A.png");
+		AddTexture(delta, "/Project/T/B.png");
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	const SAssetId64 a = Id64Of(MakeProvisionalGuid("/Project/T/A.png"));
+	const SAssetId64 b = Id64Of(MakeProvisionalGuid("/Project/T/B.png"));
+	const SAssetId64 late = Id64Of(MakeProvisionalGuid("/Project/T/Late.png"));
+	const auto drain = [&]
+	{
+		std::vector<SAssetId64> changed;
+		catalog.Tick(EPumpScope::Frame);
+		catalog.DrainChanged([&] (SAssetId64 Id) { changed.push_back(Id); });
+		return changed;
+	};
+	(void)drain();
+	ASSERT_TRUE(catalog.Find(a).has_value()) << "the loader asks about A (a slot of A is made now); never about B";
+	EXPECT_FALSE(catalog.Find(late).has_value()) << "nor yet about Late";
+
+	{
+		SRegistryDelta delta;
+		delta.FileUpserts.push_back(MakeFile("/Project/T/ReadMe.txt", 10u, EFileClass::Unclaimed));
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(drain(), std::vector<SAssetId64> {}) << "a file row alone: no record changed";
+
+	{
+		SRegistryDelta delta;
+		AddTexture(delta, "/Project/T/A.png", 128, 128);   // the same file row, other tags
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(drain(), std::vector<SAssetId64> {}) << "a tag-only edit";
+
+	SAssetRegistryTestAccess::GetStore(registry).CompactTables();
+	EXPECT_EQ(drain(), std::vector<SAssetId64> {}) << "a compaction renumbers rows and changes no record";
+
+	{
+		SRegistryDelta delta;
+		AddTexture(delta, "/Project/T/A.png", 128, 128);
+		delta.FileUpserts.back().Size = 200u;   // its source rewritten
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(drain(), std::vector<SAssetId64> { a }) << "its source changed";
+
+	{
+		SRegistryDelta delta;
+		delta.RuleFileUpserts.push_back(SRuleFileUpsert { "Project", "", 0x5eedu });   // the project's Config/Assets.yml
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(drain(), std::vector<SAssetId64> {}) << "a rule file alone: the records whose settings it changes are analyzed again";
+
+	{
+		SRegistryDelta delta;
+		AddTexture(delta, "/Project/T/A.png", 128, 128);
+		delta.FileUpserts.back().Size = 200u;
+		delta.RecordUpserts.back().AnalyzeStamp = 0x5eedu;   // analyzed again with other settings (a rule file's, its meta's)
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(drain(), std::vector<SAssetId64> { a }) << "its importer's settings changed";
+
+	{
+		SRegistryDelta delta;
+		AddTexture(delta, "/Project/T/Late.png");
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(drain(), std::vector<SAssetId64> { late }) << "an id the catalog did not know appeared";
+
+	CRegistryStore& store = SAssetRegistryTestAccess::GetStore(registry);
+	store.AdoptImage(store.Live().ExportImage({}), store.GetRevision() + 1u);
+	const std::vector<SAssetId64> afterImage = drain();
+	EXPECT_EQ(std::count(afterImage.begin(), afterImage.end(), a), 0) << "asked about, unchanged";
+	EXPECT_EQ(std::count(afterImage.begin(), afterImage.end(), late), 0) << "asked about, unchanged";
+	EXPECT_EQ(std::count(afterImage.begin(), afterImage.end(), b), 1) << "never asked about: listed, as it may have changed";
+
+	registry.Quiesce();
 	registry.ShutDown();
 }
 
