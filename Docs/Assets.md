@@ -837,7 +837,9 @@ materials and input still load by path, as before (M7-M10).
   the OS cache serves the DDC's small files.
 - **`[Assets] IoStagingMB`** (default 128, 1-4095) sizes DirectStorage's staging buffer. DirectStorage fails a read
   larger than it, so the dispatcher splits every chunk into reads of at most 16 MiB (§8.6's `MaxRequestBytes`) or the
-  staging buffer, whichever is smaller: a DDC value or cooked chunk of any size loads under any setting.
+  staging buffer, whichever is smaller: a DDC value or cooked chunk loads under any setting, short of a group of more
+  than about 4093 reads (one slice's entries; a value near the 4 GiB importer cap at `IoStagingMB=1`), which DirectStorage
+  refuses and decision 36's delete-and-rebuild path then handles.
 - **Queues and thread.** Four file queues (Background..Critical, mapped to Low..Realtime) of 8192 entries each, with
   CPU destinations and no D3D12 device: the renderer's device (`AttachAssets`) is only stored until M8. One thread, "FRT
   I/O", submits slices of whole groups below the auto-submit point; each group gets its own status entry, so a failure
@@ -881,7 +883,10 @@ materials and input still load by path, as before (M7-M10).
   through `SGameTypeRegistrar::Builders` and `Importers` (dev builds; null in Release), released with their module. A
   game importer's files are analyzed by its module's importer (`FindAssetImporter` falls back to the game rows), never
   recorded `ImporterUnavailable`; a game builder's key always carries its module's CodeStamp for the running
-  configuration (decision 55), so its outputs rebuild after every module rebuild and are never shared. Targets
+  configuration (decision 55), so its outputs rebuild after every module rebuild and are never shared: after a hot
+  reload under another CodeStamp the build service names those outputs to the streamable manager (`DrainChanged`),
+  which reloads a held one through a shadow and frees a soft-cached one; a reload of the same image rebuilds nothing.
+  Typed access to an unknown id or path gives an empty handle (or null), with only the failure's own `LOAD001`. Targets
   (`Assets/Targets.inl`: `Win64-D3D12`, `Win64-Headless`) give each facet only its part: a facet-`None` step keys alike
   for both targets.
 - **`BuildState` live** (`Local/Assets/BuildState.log`, format 2, `FRTBSLG2`): each step's entry holds its KeyBlob,
