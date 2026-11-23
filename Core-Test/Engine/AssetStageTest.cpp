@@ -17,7 +17,8 @@
 // - lifetimes (decision 50): a game-module static holding a Core asset is named by the exit's leak report and released
 //   at DLL_PROCESS_DETACH without touching freed memory; a pointer released after ShutDown is a no-op; a cooked stage
 //   shuts down with Cached data and unloads every slot (the Release path); a ShutDown with no exit before it destroys a
-//   worker-built table nobody finalized through its type although its drain moved the pool's epoch;
+//   worker-built table nobody finalized through its type although its drain moved the pool's epoch, and ends while the
+//   initial scan is in flight;
 // - V19 and decisions 24-26: reloads of Core-TestGame with the stage running - a table decode blocked inside the module
 //   finishes before the old image unmaps, its output is freed before the resume and the re-issued decode runs the new
 //   image's code (a child process: a deadlock fails instead of hanging); reads a backend holds report before the barrier
@@ -1301,6 +1302,36 @@ int RunShutDownMidDecode (std::span<const FString> Arguments)
 
 const bool bShutDownMidDecodeRegistered = test::RegisterChildMode("asset-stage-shutdown-mid-decode", &RunShutDownMidDecode);
 
+/**
+ * "Core-Test --frt-test-child=asset-stage-shutdown-mid-scan <root>": ShutDown right after StartUp, with no
+ * UnloadGameModuleForExit before it and the initial scan still in flight (nothing pumped its completion): the stage
+ * quiesces the registry before its drain buries that completion, so the registry's own ShutDown has nothing to wait for.
+ * A hang is the failure (the parent's timeout).
+ */
+int RunShutDownMidScan (std::span<const FString> Arguments)
+{
+	if (Arguments.empty())
+	{
+		return 2;
+	}
+	SChildPool memory;
+	SStageWorld world(Arguments[0].ToPath(), 2u);
+	SStageWorld::SOptions options;
+	options.bWaitForScan = false;
+	if (const FString error = world.Start(options); !error.IsEmpty())
+	{
+		std::printf("start failed: %s\n", error.CStr());
+		return 3;
+	}
+	const bool bScanning = !world.Stage->GetCatalogRegistry()->IsInitialScanComplete();
+	world.Exit(false);
+	std::printf("scanning-at-shutdown=%d shut-down=%d\n", bScanning ? 1 : 0, world.Stage == nullptr ? 1 : 0);
+	std::fflush(stdout);
+	return 0;
+}
+
+const bool bShutDownMidScanRegistered = test::RegisterChildMode("asset-stage-shutdown-mid-scan", &RunShutDownMidScan);
+
 // Runs a child mode over the fixture's project; its standard output, or a failure naming its exit code and errors.
 ::testing::AssertionResult RunChild (FStringView Mode, const std::filesystem::path& Root, FString& Output, std::chrono::seconds Timeout)
 {
@@ -1385,6 +1416,17 @@ TEST_F(AssetStageTest, AShutDownWithNoBarrierDestroysAWorkerBuiltTableThroughIts
 	EXPECT_TRUE(output.Contains("returned=1 running=0 ")) << output.CStr();
 	EXPECT_TRUE(output.Contains(" decoding=1 ")) << "the output was not waiting for its completion: nothing was tested: " << output.CStr();
 	EXPECT_TRUE(output.Contains(" table-blocks-after-shutdown=0")) << output.CStr();
+}
+
+// ShutDown with the initial scan in flight and no UnloadGameModuleForExit before it ends (a child process: the failure is
+// a hang).
+TEST_F(AssetStageTest, AShutDownDuringTheInitialScanWithNoExitBeforeItEnds)
+{
+	World.reset();
+	FString output;
+	ASSERT_TRUE(RunChild("asset-stage-shutdown-mid-scan", Tree->Root, output, std::chrono::seconds(30)));
+	EXPECT_TRUE(output.Contains("scanning-at-shutdown=1 ")) << "the scan was complete: nothing was tested: " << output.CStr();
+	EXPECT_TRUE(output.Contains(" shut-down=1")) << output.CStr();
 }
 
 

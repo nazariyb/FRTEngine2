@@ -139,13 +139,15 @@ struct SAssetStageFigures
  * exit snapshot while the game's types are still bound), the leak report of the refs still held then (the Module set
  * cleared first, as the barrier would), then the module unloads through the full barrier, whose ReleaseImage destroys
  * every game payload with the old code; `[assets] exit: released <n> game payloads, <m> leaked`. Nothing is destroyed and
- * Pump keeps running engine-only work. ShutDown last, after the renderer detached (decision 50), once: the sets cleared,
- * the leak report, the dispatcher's DrainForBarrier, the pool's CancelAllAndDrain, every remaining slot unloaded through
- * its type (in Release the only release of game payloads, which prints the exit line), the data types' pool and table
- * placeholders released, then the asset manager, the streamable manager, the build service, the dispatcher, the chunk
- * source, the backend, the slot table (every exported slot function a no-op from then on), the catalog and the registry
- * (CAssetRegistry::ShutDown, no second snapshot), the VCS providers and the owner locks. The build service goes before
- * the dispatcher and the chunk source it publishes into and closes files through (BuildService.h).
+ * Pump keeps running engine-only work. ShutDown last, after the renderer detached (decision 50), once: the build
+ * service and the registry quiesced when no UnloadGameModuleForExit did (the drain would bury their work in flight),
+ * the sets cleared, the leak report, the dispatcher's DrainForBarrier, the pool's CancelAllAndDrain, every remaining
+ * slot unloaded through its type (in Release the only release of game payloads, which prints the exit line), the data
+ * types' pool and table placeholders released, then the asset manager, the streamable manager, the build service, the
+ * dispatcher, the chunk source, the backend, the slot table (every exported slot function a no-op from then on), the
+ * catalog and the registry (CAssetRegistry::ShutDown, no second snapshot), the VCS providers and the owner locks. The
+ * build service goes before the dispatcher and the chunk source it publishes into and closes files through
+ * (BuildService.h).
  *
  * Main thread throughout.
  */

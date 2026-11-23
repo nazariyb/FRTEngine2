@@ -703,6 +703,20 @@ void CAssetStage::ShutDown ()
 	s.bShutDown = true;
 	s.bRunning = false;
 
+#if FRT_WITH_DEV_TOOLS
+	// Decision 6's quiesce when no UnloadGameModuleForExit ran it (both are idempotent): the pool's drain below destroys
+	// the completions of what the build service and the registry still have in flight, and a registry that still counts
+	// a scan in flight would wait for it for good in its ShutDown.
+	if (s.BuildService != nullptr)
+	{
+		s.BuildService->Quiesce();
+	}
+	if (s.Registry != nullptr)
+	{
+		s.Registry->Quiesce();
+	}
+#endif
+
 	if (s.Manager != nullptr)
 	{
 		CStreamableManager::CEngineAccess engine(*s.Manager);
