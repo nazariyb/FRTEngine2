@@ -584,6 +584,53 @@ TEST(StreamableAdmission, ABackgroundRequestHeldByAdmissionPinsNothingSoTheEvict
 	EXPECT_EQ(world.StateOf(newDep), EAssetState::Ready);
 }
 
+// Decision 20 throttles loads: over budget, a Normal request for an asset that is Ready already, or loading for a request
+// admitted before, starts nothing and adds nothing, so it is admitted at once - the Ready one completes in the call, like
+// any request of a resident asset, and its callback runs in the next Pump; one for an asset that would load, or for a
+// Cached one (reviving it would keep the eviction that admits requests from taking it), is held.
+TEST(StreamableAdmission, ARequestThatStartsNoLoadIsAdmittedOverBudgetAndOneThatWouldLoadIsHeld)
+{
+	CStreamableTestWorld world(SStreamableWorldDesc { .Mode = CFakeIoBackend::EMode::ManualStep });
+	const SAssetId64 ready = TestId(1u);
+	const SAssetId64 loading = TestId(2u);
+	const SAssetId64 cached = TestId(3u);
+	const SAssetId64 fresh = TestId(4u);
+	world.AddAsset(ready, test::STestAssetTypes::BlobIndex, { "ready" });
+	world.AddAsset(loading, test::STestAssetTypes::BlobIndex, { "loading" });
+	world.AddAsset(cached, test::STestAssetTypes::BlobIndex, { "cached" });
+	world.AddAsset(fresh, test::STestAssetTypes::BlobIndex, { "fresh" });
+	CStreamableHandle holdsReady = LoadManual(world, ready);
+	{
+		CStreamableHandle once = LoadManual(world, cached);
+	}
+	world.Pump();
+	ASSERT_EQ(world.StateOf(world.Table.Find(cached)), EAssetState::Cached);
+	CStreamableHandle holdsLoading = RequestOne(world, loading, ELoadPriority::High);
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	CCpuDataPool& pool = GetCpuDataPool(world.Get());
+	pool.SetBudgetBytes(pool.GetResidentBytes() - 1u);
+	ASSERT_TRUE(pool.IsOverBudget());
+
+	CStreamableHandle forReady = RequestOne(world, ready);
+	EXPECT_TRUE(forReady.IsComplete()) << "a resident asset's request completes at once";
+	EXPECT_FALSE(forReady.HasFailures());
+	CStreamableHandle forLoading = RequestOne(world, loading);
+	EXPECT_FALSE(forLoading.IsComplete());
+	CStreamableHandle forCached = RequestOne(world, cached);
+	CStreamableHandle forFresh = RequestOne(world, fresh);
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 2u) << "the Cached and the new asset's";
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaitsTotal, 2u);
+
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(WaitFor(world, [&] { return forLoading.IsComplete(); }));
+	EXPECT_EQ(world.TextOf(forLoading.GetSlot()), "loading");
+	EXPECT_FALSE(forCached.IsComplete()) << "a bare wait admits nothing over budget";
+	uint32 runs = 0u;
+	forReady.OnComplete([&] (CStreamableHandle&) { ++runs; });
+	world.Pump();
+	EXPECT_EQ(runs, 1u);
+}
+
 // V17's Queued row: two requests held by admission share the reserved slot of their asset, the first its instigator;
 // cancelling the first while Queued leaves the slot to the second, which is admitted once the Pump's eviction makes room
 // and completes with no Failed change - its callback once, the cancelled one's never.

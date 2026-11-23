@@ -345,6 +345,13 @@ struct CStreamableManager::SImpl
 	void ResolveEntries (SRequest& Request);
 	// Decision 20: true when Request may walk its closure now (admitted, or admitted here); false while it is held.
 	bool AdmitRequest (SRequest& Request);
+	// Every entry of Request already names a slot that is Ready or loading for a request admitted before, so admitting it
+	// starts no load and adds nothing to the CpuData pool (a Cached entry is not one: reviving it keeps it from the
+	// eviction that would admit the request, and may load a dependency it lost).
+	[[nodiscard]] bool StartsNoLoad (const SRequest& Request) const;
+	// An unresolved entry's canonical id through the catalog (its path, or its id's alias); invalid when the catalog does not
+	// hold it (yet).
+	[[nodiscard]] SAssetId64 ResolveEntryId (const SRequestEntry& Entry) const;
 	// A held request's entries: a reserved slot for each id that has none yet, held by the request (no pins, no load).
 	void ReserveEntries (SRequest& Request);
 	// The requests not resolved yet (not known yet, held by admission, queued by a barrier's gate), in issue order.

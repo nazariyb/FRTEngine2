@@ -252,6 +252,14 @@ bool CStreamableManager::SImpl::AdmitRequest (SRequest& Request)
 	const bool bOverBudget = CpuPool != nullptr && CpuPool->IsOverBudget();
 	if (bOverBudget && Request.Priority < ELoadPriority::High)
 	{
+		if (StartsNoLoad(Request))
+		{
+			// What it asks for is resident or loading already: holding it would add nothing to the budget and only keep it
+			// from completing (a resident asset's request completes at once, decision 20 throttles loads).
+			Request.bAdmitted = true;
+			Request.bAdmissionHeld = false;
+			return true;
+		}
 		if (!Request.bAdmissionHeld)
 		{
 			Request.bAdmissionHeld = true;
@@ -271,6 +279,38 @@ bool CStreamableManager::SImpl::AdmitRequest (SRequest& Request)
 	return true;
 }
 
+bool CStreamableManager::SImpl::StartsNoLoad (const SRequest& Request) const
+{
+	for (const SRequestEntry& entry : Request.Entries)
+	{
+		const SAssetId64 canonical = entry.bResolved ? entry.Id : ResolveEntryId(entry);
+		const HAsset slot = canonical.IsValid() ? Table.Find(canonical) : HAsset {};
+		const SSlotLoad* load = LoadOf(slot);
+		if (load == nullptr)
+		{
+			return false;
+		}
+		const EAssetState state = Table.GetState(slot);
+		const bool bLoading = load->bActive && !load->bReserved && state != EAssetState::Ready && state != EAssetState::Cached
+			&& state != EAssetState::Failed && state != EAssetState::Unbound;
+		if (state != EAssetState::Ready && !bLoading)
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+SAssetId64 CStreamableManager::SImpl::ResolveEntryId (const SRequestEntry& Entry) const
+{
+	if (Entry.Path.IsEmpty())
+	{
+		return Catalog.ResolveAlias(Entry.Id);
+	}
+	const std::optional<SAssetId64> byPath = Catalog.ResolvePath(Entry.Path);
+	return byPath.has_value() ? Catalog.ResolveAlias(*byPath) : SAssetId64 {};
+}
+
 void CStreamableManager::SImpl::ReserveEntries (SRequest& Request)
 {
 	// A held request takes no pin and walks nothing, so it never keeps the eviction that would admit it from running. An id
@@ -284,18 +324,7 @@ void CStreamableManager::SImpl::ReserveEntries (SRequest& Request)
 		{
 			continue;
 		}
-		SAssetId64 canonical;
-		if (!entry.Path.IsEmpty())
-		{
-			if (const std::optional<SAssetId64> byPath = Catalog.ResolvePath(entry.Path))
-			{
-				canonical = Catalog.ResolveAlias(*byPath);
-			}
-		}
-		else
-		{
-			canonical = Catalog.ResolveAlias(entry.Id);
-		}
+		const SAssetId64 canonical = ResolveEntryId(entry);
 		if (!canonical.IsValid())
 		{
 			continue;   // not known yet or unknown: decided at admission
