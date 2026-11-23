@@ -337,8 +337,12 @@ protected:
 #if !FRT_WITH_DEV_TOOLS
 		GTEST_SKIP() << "the cooker is a dev tool: Release hosts mount a cook, they never make one";
 #else
+		// The tree is named after the test's line, not its name: the cook's chunk files lie 83 characters below the tree
+		// (<project>/Local/Cooked/<Target>.tmp/Content/Chunks/<aa>/<id>.chunk), and a sentence name of over 100 characters
+		// put them past MAX_PATH, and their folders past CreateDirectoryW's 248, where TEMP is 15 characters longer than
+		// on the machine that wrote this.
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Кук даних 数据 {}", test->name()).View());
+		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Кук даних 数据 {}", test->line()).View());
 		Tree->WriteEngineRules("FormatVersion: 1\n");
 		Tree->WriteProjectRules(ProjectRules);
 		FString error;
