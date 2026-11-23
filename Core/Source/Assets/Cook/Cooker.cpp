@@ -451,6 +451,13 @@ SCookResult RunCook (const SCookDesc& Desc)
 		{
 			return;
 		}
+		// A result about an id the registry does not hold has no Subject, so no cook can rule it out: it fails the cook, as
+		// `validate --ci` fails on it (shown on the project's root).
+		if (Diagnostic.Subject.IsEmpty())
+		{
+			problems.Add(Diagnostic);
+			return;
+		}
 		const uint32 hash = Diagnostic.Subject.View().Find('#');
 		const FStringView file = hash == FStringView::NotFound ? Diagnostic.Subject.View() : Diagnostic.Subject.View().Left(hash);
 		if (cookedPaths.contains(FString(file)))
