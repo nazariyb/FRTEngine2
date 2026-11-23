@@ -304,6 +304,7 @@ void CStreamableManager::SImpl::ResumeAfterBarrier (bool bModuleLoaded)
 		if (load->bReserved)
 		{
 			// A held request's reserved slot: its placeholder back, its load still waits for admission.
+			RefreshCodeTypeClosure(slot, *load);
 			Table.SetPayload(slot, load->Type->GetPlaceholder(EPlaceholder::Loading, Table.GetType(slot), load->RowType));
 			Table.SetState(slot, EAssetState::Queued);
 			continue;
@@ -371,10 +372,11 @@ bool CStreamableManager::SImpl::UsesImage (HAsset Slot, const platform::SModuleI
 
 bool CStreamableManager::SImpl::AreTypesBound (HAsset Slot) const
 {
+	// Not the stored closure: a reload's layout may drop a nested type (base -> layout, decision 26) that stays a released
+	// stub, while the slot's own type is back under its TypeId and loads again (its closure refreshed then).
 	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
 	const auto bound = [&] (reflect::TypeId Type) { return Type == reflect::InvalidTypeId || registry.IsBound(Type); };
-	const std::span<const reflect::TypeId> closure = Table.GetCodeTypeClosure(Slot);
-	return std::all_of(closure.begin(), closure.end(), bound) && bound(Table.GetType(Slot)) && bound(Table.GetRowType(Slot));
+	return bound(Table.GetType(Slot)) && bound(Table.GetRowType(Slot));
 }
 
 bool CStreamableManager::SImpl::CanRebind (HAsset Slot, const SSlotLoad& Load) const

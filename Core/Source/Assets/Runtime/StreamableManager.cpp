@@ -326,11 +326,26 @@ HAsset CStreamableManager::SImpl::CreateSlot (SAssetId64 Id, const SCatalogEntry
 	const FString name = DebugNameOf(Id);
 	init.DebugName = name;
 #endif
-	// §6.3.1: the types whose code its payload or placeholder runs - its type's and its row type's closures - which the
-	// barrier's ReleaseImage tests against a released image (§6.7 step 5).
+	// §6.3.1: the types whose code its payload or placeholder runs, which the barrier's ReleaseImage tests against a
+	// released image (§6.7 step 5).
+	const std::vector<reflect::TypeId> closure = ComputeCodeTypeClosure(Entry.Type, Entry.RowType);
+	init.CodeTypeClosure = closure;
+	const HAsset slot = Table.CreateSlot(init);
+	if (!slot.IsValid())
+	{
+		log::Error(log::Assets, "the slot table refused a slot for {}: it is full ({} slots)", DebugNameOf(Id), Table.GetCapacity());
+		return {};
+	}
+	NewLoadRecord(slot, type, Entry.RowType);
+	return slot;
+}
+
+std::vector<reflect::TypeId> CStreamableManager::SImpl::ComputeCodeTypeClosure (reflect::TypeId Type, reflect::TypeId RowType)
+{
+	// Its type's and its row type's code-type closures, as the type registry has them now.
 	std::vector<reflect::TypeId> closure;
 	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
-	for (const reflect::TypeId reflected : { Entry.Type, Entry.RowType })
+	for (const reflect::TypeId reflected : { Type, RowType })
 	{
 		if (reflected == reflect::InvalidTypeId)
 		{
@@ -344,15 +359,13 @@ HAsset CStreamableManager::SImpl::CreateSlot (SAssetId64 Id, const SCatalogEntry
 	}
 	std::sort(closure.begin(), closure.end());
 	closure.erase(std::unique(closure.begin(), closure.end()), closure.end());
-	init.CodeTypeClosure = closure;
-	const HAsset slot = Table.CreateSlot(init);
-	if (!slot.IsValid())
-	{
-		log::Error(log::Assets, "the slot table refused a slot for {}: it is full ({} slots)", DebugNameOf(Id), Table.GetCapacity());
-		return {};
-	}
-	NewLoadRecord(slot, type, Entry.RowType);
-	return slot;
+	return closure;
+}
+
+void CStreamableManager::SImpl::RefreshCodeTypeClosure (HAsset Slot, const SSlotLoad& Load)
+{
+	const std::vector<reflect::TypeId> closure = ComputeCodeTypeClosure(Table.GetType(Slot), Load.RowType);
+	Table.SetCodeTypeClosure(Slot, closure);
 }
 
 HAsset CStreamableManager::SImpl::CreateUnknownSlot (SAssetId64 Id, FStringView Path, SRequest& Request, std::vector<HAsset>& Started)
@@ -517,6 +530,7 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 			if (node.bStart)
 			{
 				load->bRebind = Table.GetContentVersion(slot) != 0u;   // a slot that had published reloads (as at the resume)
+				RefreshCodeTypeClosure(slot, *load);                    // its types' closures as the module loaded now has them
 			}
 		}
 		else
@@ -2686,6 +2700,8 @@ CStreamableHandle CStreamableManager::CEngineAccess::RegisterTransient (const SD
 	init.Payload = type != nullptr ? type->GetPlaceholder(EPlaceholder::Loading, Type, reflect::InvalidTypeId) : nullptr;
 	init.DebugName = Identity.Generator;
 	init.bMapId = false;
+	const std::vector<reflect::TypeId> closure = SImpl::ComputeCodeTypeClosure(Type, reflect::InvalidTypeId);
+	init.CodeTypeClosure = closure;
 	const HAsset slot = impl.Table.CreateSlot(init);
 	if (!slot.IsValid())
 	{

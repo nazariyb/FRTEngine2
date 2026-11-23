@@ -49,6 +49,30 @@ using test::SStreamableWorldDesc;
 using test::TestId;
 
 
+// One data type in two builds of a module (decision 26's base -> layout): the first has a field of a nested struct, the
+// second, under the same name, has not.
+namespace streamabletest
+{
+struct SNested { int32 Value = 1; };
+struct SItemV1 { SNested Inner; };
+struct SItemV2 { int32 Count = 2; };
+}
+
+FRT_DECLARE_TYPE(streamabletest::SNested, "StreamableTest.Nested");
+FRT_DECLARE_TYPE(streamabletest::SItemV1, "StreamableTest.Item");
+FRT_DECLARE_TYPE(streamabletest::SItemV2, "StreamableTest.Item");
+
+FRT_REFLECT_STRUCT(streamabletest::SNested)
+	FRT_FIELD(Value)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(streamabletest::SItemV1)
+	FRT_FIELD(Inner)
+FRT_REFLECT_END()
+FRT_REFLECT_STRUCT(streamabletest::SItemV2)
+	FRT_FIELD(Count)
+FRT_REFLECT_END()
+
+
 namespace
 {
 uint32 CountLines (const test::CLogCapture& Capture, FStringView Needle)
@@ -839,6 +863,47 @@ TEST(StreamableBarrier, AReservedSlotLeftUnboundStaysUnboundWhenItsRequestIsAdmi
 	world.Pump();
 	EXPECT_NE(FindChange(world.Get().GetChanges(), slot, EAssetChange::Published), nullptr) << "it had never published";
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+}
+
+// Decision 24 after a reload whose layout drops a nested struct (decision 26's base -> layout): a held slot of a type whose
+// field was a struct of the image loads again once its type is back under the same TypeId, although the nested struct
+// stays a released stub - no "type gone" LOAD001 - and its code-type closure becomes the one the new module's type has,
+// by which the next barrier still finds it.
+TEST(StreamableBarrier, AHeldSlotWhoseTypeLostANestedStructInTheReloadLoadsAgain)
+{
+	test::CScopedTestTypes first { test::TypeDescOf<streamabletest::SItemV1>() };
+	ASSERT_TRUE(first.IsRegistered());
+	const reflect::TypeId itemType = test::CScopedTestTypes::Find<streamabletest::SItemV1>();
+	const reflect::TypeId nestedType = test::CScopedTestTypes::Find<streamabletest::SNested>();
+	ASSERT_NE(nestedType, reflect::InvalidTypeId);
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "item" }, EChunkCodec::None, itemType);
+	CStreamableHandle held = RequestOne(world, a);
+	ASSERT_TRUE(held.WaitUntilComplete(10.0));
+	const HAsset slot = held.GetSlot();
+	const std::span<const reflect::TypeId> closure = world.Table.GetCodeTypeClosure(slot);
+	ASSERT_NE(std::find(closure.begin(), closure.end(), nestedType), closure.end()) << "its field's struct is code it runs";
+	test::CLogCapture capture;
+
+	first.Release();
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Unbound);
+	test::CScopedTestTypes second { test::TypeDescOf<streamabletest::SItemV2>() };
+	ASSERT_TRUE(second.IsRegistered());
+	ASSERT_EQ(test::CScopedTestTypes::Find<streamabletest::SItemV2>(), itemType) << "the same name rebinds the same TypeId";
+	EXPECT_FALSE(reflect::CTypeRegistry::Get().IsBound(nestedType)) << "the nested struct stays a released stub";
+	world.Engine().OnModuleLoaded();
+	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(slot) == EAssetState::Ready; }));
+	EXPECT_EQ(world.TextOf(slot), "item");
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
+	const std::span<const reflect::TypeId> refreshed = world.Table.GetCodeTypeClosure(slot);
+	EXPECT_EQ(std::find(refreshed.begin(), refreshed.end(), nestedType), refreshed.end()) << "its closure as the new layout has it";
+	EXPECT_NE(std::find(refreshed.begin(), refreshed.end(), itemType), refreshed.end());
+	world.Pump();
+	EXPECT_NE(FindChange(world.Get().GetChanges(), slot, EAssetChange::Reloaded), nullptr);
+
+	second.Release();
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Unbound) << "the next barrier finds it by the type it has now";
 }
 
 #if FRT_BUILD_DEBUG

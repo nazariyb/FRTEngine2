@@ -408,6 +408,11 @@ struct CStreamableManager::SImpl
 	// and starts the loads that must run (appended to Started); returns the root's slot.
 	HAsset WalkClosure (SRequest& Request, uint32 EntryIndex, SAssetId64 Id, std::vector<HAsset>& Started);
 	HAsset CreateSlot (SAssetId64 Id, const SCatalogEntry& Entry);
+	// §6.3.1: the types whose code a payload or placeholder of (Type, RowType) runs - both types and their code-type
+	// closures as the type registry has them now - sorted, each once: what the barrier's ReleaseImage tests.
+	[[nodiscard]] static std::vector<reflect::TypeId> ComputeCodeTypeClosure (reflect::TypeId Type, reflect::TypeId RowType);
+	// A slot leaving Unbound: its closure as its types have it in the module loaded now (a reload may drop a nested type).
+	void RefreshCodeTypeClosure (HAsset Slot, const SSlotLoad& Load);
 	// The Failed slot of an id the catalog does not hold once its scan is complete (the one already made, or a new one
 	// whose failure is published in issue order), pinned for Request.
 	HAsset CreateUnknownSlot (SAssetId64 Id, FStringView Path, SRequest& Request, std::vector<HAsset>& Started);
@@ -507,6 +512,8 @@ struct CStreamableManager::SImpl
 	// Decision 24 (see the header comment); bModuleLoaded: a module was loaded (a type still gone is LOAD001 then).
 	void ResumeAfterBarrier (bool bModuleLoaded);
 	[[nodiscard]] bool UsesImage (HAsset Slot, const platform::SModuleImage& Image);
+	// Its type and row type are bound. Their code-type closures then are too (the registry finalizes a type with every
+	// type it names), so the slot's stored closure - the code it had - does not decide it.
 	[[nodiscard]] bool AreTypesBound (HAsset Slot) const;
 	// An Unbound slot loads again in place: its types bound again, its catalog entry unchanged, a loader.
 	[[nodiscard]] bool CanRebind (HAsset Slot, const SSlotLoad& Load) const;
