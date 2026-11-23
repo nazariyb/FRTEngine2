@@ -555,7 +555,8 @@ def design_target_figures(lines):
     ReportFigure schema): (timings, rows). Every figure goes into the timings, with its design target met or MISSED
     where it has one (spec); a test that reports both PeakCpuMB and ResidentCpuMB also gets design 8.7's ratio, met when
     the peak is at most PEAK_TO_RESIDENT_TARGET times a resident charge above 0 (the test's own note says the same).
-    Rows: the verdicts alone, for the step's detail."""
+    A figure whose "better" is "higher" meets its target at or above it. Rows: the verdicts alone, for the step's
+    detail, each led by its test's suite, since both loads report the same names (LoadMs and the rest)."""
     timings, rows, memory = [], [], {}
     for line in lines:
         try:
@@ -566,12 +567,15 @@ def design_target_figures(lines):
             continue
         value, spec = figure['value'], figure.get('spec')
         test, name, unit = figure.get('test', '?'), figure.get('name', '?'), figure.get('unit', '')
+        suite = test.split('.')[0]
         if name in ('PeakCpuMB', 'ResidentCpuMB'):
             memory.setdefault(test, {})[name] = value
-        target = '' if spec is None else f' (design target {spec:g}: {"met" if value <= spec else "MISSED"})'
-        timings.append((f'design target, {test} {name}', f'{value:.3f} {unit}{target}'))
-        if spec is not None:
-            rows.append(f'{name} {value:.1f} {unit} ({"met" if value <= spec else "MISSED"} {spec:g})')
+        if spec is None:
+            timings.append((f'design target, {test} {name}', f'{value:.3f} {unit}'))
+            continue
+        verdict = 'met' if (value >= spec if figure.get('better') == 'higher' else value <= spec) else 'MISSED'
+        timings.append((f'design target, {test} {name}', f'{value:.3f} {unit} (design target {spec:g}: {verdict})'))
+        rows.append(f'{suite} {name} {value:.1f} {unit} ({verdict} {spec:g})')
     for test, figures in memory.items():
         if len(figures) != 2:
             continue
@@ -580,7 +584,7 @@ def design_target_figures(lines):
         ratio = f'{peak / resident:.3f}' if resident > 0 else 'undefined (nothing resident)'
         timings.append((f'design target, {test} PeakCpuMB / ResidentCpuMB',
                         f'{ratio} (design target {PEAK_TO_RESIDENT_TARGET:g}: {verdict})'))
-        rows.append(f'peak / resident {ratio} ({verdict} {PEAK_TO_RESIDENT_TARGET:g})')
+        rows.append(f'{test.split(".")[0]} peak / resident {ratio} ({verdict} {PEAK_TO_RESIDENT_TARGET:g})')
     return timings, rows
 
 
