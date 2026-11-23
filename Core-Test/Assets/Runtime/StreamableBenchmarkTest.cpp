@@ -24,8 +24,9 @@
 //   (SmallDataType.h copied as Source/N6SmallData.h, its descriptor in Source/N6SmallData.cpp, registered in the game's
 //   RegisterTypes), so the documents gather as data assets once the project is generated again and built.
 //
-// Guards (Release, Development) are provisional, set from runs of the test alone while other worktrees built (see the
-// commit): the orchestrator re-derives them from whole-suite runs (M6 brief, "Tests").
+// Guards (Release, Development) follow the everyday guards' rule (0762326): at least 2x the largest reading of the test
+// alone (unpinned and on CCD1), 2x the median and 1.25x the largest reading inside whole Core-Test runs, from the
+// orchestrator's runs at M6's end (see the commit and _m6/M6-Report.md).
 #define FRT_DATA_ASSET_FIXTURE_DESCRIPTOR
 #include "Assets/Runtime/DataAssetFixture.h"
 
@@ -73,19 +74,17 @@ TEST(StreamableBenchmarkTest, ThousandSmallDataAssetsLoadFromAWarmDdc)
 	GTEST_SKIP() << "a warm DDC is the dev hosts' path: the registry and the build service are dev tools (Release reads a loose cook)";
 #else
 	FRT_TEST_MEMORY_POOL();
-	// Development guards only (Release has no warm-DDC path), provisional until the orchestrator's whole-suite runs: about
-	// 2.5x the slowest of three runs of this test alone while other worktrees built (LoadMs 31.4-40.6 ms, main thread
-	// 30.4-36.4 us per asset, Request and Release 242-432 ns per asset, peak 0.121 MB, resident 0.114 MB), but LoadMs
-	// 550 ms: its wall time stretches when the workers are starved - the main thread's time does not - and on that loaded
-	// machine the median reached 182 ms inside a whole Core-Test run and 251.8 ms in a filtered run while three
-	// configurations built, single passes 267 ms (the main thread 36.6-44.2 us per asset), so 550 ms is about 2x the
-	// slowest pass and 2.2x the slowest median seen, a gross regression only (MainThreadUsPerAsset watches the main
-	// thread's own cost); memory is the same on every machine.
+	// Development guards only (Release has no warm-DDC path), from the orchestrator's runs at M6's end (1bb1aa1, the
+	// machine otherwise idle): three whole Development Core-Test runs (LoadMs 23.4-24.2 ms, main thread 22.8-23.0 us per
+	// asset, Request and Release 239-249 ns per asset) and ten runs of this test alone, five unpinned and five on CCD1
+	// (LoadMs 18.7-26.9 ms, main thread 18.1-25.1 us, Request and Release 235-260 ns). Each guard is about 2x the largest
+	// alone reading, the largest of the rule's three terms; peak 0.121 MB and resident 0.114 MB are the same on every run
+	// and machine, so their guards are about 2x those.
 	SWarmLoadBudgets budgets;
-	budgets.LoadMs = SBudget { -1.0, -1.0, -1.0, 550.0 };
-	budgets.MainThreadUsPerAsset = SBudget { -1.0, -1.0, -1.0, 90.0 };
-	budgets.RequestReleaseNsPerAsset = SBudget { -1.0, -1.0, -1.0, 1100.0 };
-	budgets.PeakCpuMB = SBudget { -1.0, -1.0, -1.0, 0.5 };
+	budgets.LoadMs = SBudget { -1.0, -1.0, -1.0, 55.0 };
+	budgets.MainThreadUsPerAsset = SBudget { -1.0, -1.0, -1.0, 52.0 };
+	budgets.RequestReleaseNsPerAsset = SBudget { -1.0, -1.0, -1.0, 550.0 };
+	budgets.PeakCpuMB = SBudget { -1.0, -1.0, -1.0, 0.25 };
 	budgets.ResidentCpuMB = SBudget { -1.0, -1.0, -1.0, 0.25 };
 	test::dataset::MeasureWarmDdcLoad(FixtureSize(1000u), budgets);
 #endif
@@ -160,9 +159,9 @@ TEST(StreamableBenchmarkTest, IdlePumpAndAPumpWithAHundredChangesOverTenThousand
 		EXPECT_EQ(world.Get().GetChanges().size(), ChangesPerRound) << "round " << round;
 	}
 
-	// Provisional guards: 10x what three runs alone measured in Development (0.3 us; Release is no slower), well above the
-	// timer's 0.1 us.
-	CheckBudget(Prefix, "IdlePumpUsAt10k", Median(idle), SBudget { -1.0, -1.0, 3.0, 3.0 }, "us",
+	// Guards from the orchestrator's runs at M6's end: 0.3-0.4 us inside whole Core-Test runs and 0.3-0.5 us alone
+	// (unpinned and on CCD1) in both builds, so 1 us is 2x the largest alone reading, ten of the timer's 0.1 us steps.
+	CheckBudget(Prefix, "IdlePumpUsAt10k", Median(idle), SBudget { -1.0, -1.0, 1.0, 1.0 }, "us",
 		"(median of 1000 calls: Ready slots held, nothing queued, loading or cached)");
 	CheckBudget(Prefix, "PumpWithChangesUs", Median(withChanges), SBudget {}, "us", "(median of 11: 100 loads to publish)");
 }
