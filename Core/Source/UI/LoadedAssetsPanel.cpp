@@ -297,8 +297,14 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 	}
 	PayloadNote = FString::Format("no payload view for {}", assetType);
 #else
-	(void)Impl;
-	PayloadNote = "payloads are shown where editor data is compiled";
+	if (Impl.Table.IsLive(Selection))
+	{
+		PayloadNote = "payloads are shown where editor data is compiled";
+	}
+	else
+	{
+		ResetView();
+	}
 #endif
 }
 
