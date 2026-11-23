@@ -83,8 +83,9 @@ class CWorkerPool;
  * naming the step, counted, and for a check the step's result.
  *
  * Quiesce (decision 6): gates new steps (an Ensure that needs one answers Failed, RunTransient starts none), cancels queued
- * ones, lets running ones finish and commits them, then compacts and closes BuildState.log and BuildJournal.log; after it
- * nothing is appended, whatever finishes.
+ * ones, lets running ones finish and commits them (for up to 60 s, then it cancels them too), waits until no worker holds a
+ * step any more, so every journaled step has its E line, then compacts and closes BuildState.log and BuildJournal.log;
+ * after it nothing is appended.
  *
  * Threads: every member function on the pool's owner thread (the main thread), which is also where the scheduler commits.
  * The registry, the DDC, the chunk source, the dispatcher and the pool outlive the service. Not a module-release listener

@@ -11,7 +11,8 @@
 //   the DDC or BuildState; a newer revision replaces an older one and an older one is ignored; the CRLF source's build
 //   is journaled (B and E), the unsaved edit's is not; the unsaved build serves until its own file changes, and
 //   DrainChanged lists only its publication and its drop, never a stored or VCS001 rebuild;
-// - a read-only service appends nothing to BuildState.log or BuildJournal.log;
+// - a read-only service appends nothing to BuildState.log or BuildJournal.log; beside a live owner it takes the owner's
+//   running step (a B line since the owner started, no E yet) for running, not crashed, and an earlier crash for one;
 // - a text reference in a §4.4 name form (`DataTable:Table#Row`) resolves through the primary directory as a recorded
 //   Build:Path input, which a new service judges current on the main thread;
 // - a facet-None step keys alike for Win64-D3D12 and Win64-Headless (a DDC hit across targets), a facet-Rhi step does not;
@@ -23,7 +24,9 @@
 //   step that failed only because its input failed is not recorded at all;
 // - Quiesce lets a running step finish and commits it to BuildState before it closes the logs; after it nothing is
 //   appended: a later ensure is refused, and a barrier and the destruction leave both logs byte-unchanged; the
-//   destruction waits for a step a worker still holds (its plan points at the service's journal);
+//   destruction waits for a step a worker still holds (its plan points at the service's journal); Quiesce closes the
+//   journal only once no worker holds a step, even one the scheduler stopped counting as running, so no B line is left
+//   without its E line;
 // - --determinism-check and -Ddc:Verify=100 report the nondeterministic builder's BUILD002 and pass the counting builder;
 // - a DDC read failure deletes the record and rebuilds once;
 // - `assets build` builds a project's Raw file into the DDC and BuildState, and `assets status --json` lists a failed
@@ -56,6 +59,7 @@
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Io/IoTypes.h"
+#include "Assets/OwnerLock.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/BuilderRegistry.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
@@ -420,6 +424,20 @@ void ResetHeld ()
 bool WaitUntilHeld ()
 {
 	return test::WaitUntil([] { return GHeldEntered.load(std::memory_order_acquire) > 0u; }, std::chrono::seconds(10));
+}
+
+// A builder the test lets go of: the hook holds each build until GReleaseHeld (10 s at most, so a failed test never hangs).
+std::atomic<bool> GReleaseHeld { false };
+
+void HoldUntilReleased (const SBuildStepId& /*Step*/)
+{
+	GHeldEntered.fetch_add(1u, std::memory_order_acq_rel);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	while (!GReleaseHeld.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	GHeldLeft.fetch_add(1u, std::memory_order_acq_rel);
 }
 
 // "Core-Test --frt-test-child=build-service-crash <engine> <engine content> <engine config> <project> <ddc> <mount path>":
@@ -847,6 +865,69 @@ TEST_F(BuildServiceTest, AReadOnlyRunAppendsNothingToBuildStateOrTheJournal)
 	EXPECT_EQ(ReadBytes(GetBuildJournalPath(ProjectDir())), journal);
 }
 
+TEST_F(BuildServiceTest, AGuestBesideALiveOwnerTakesTheOwnersRunningStepForRunningAndAnEarlierCrashForACrash)
+{
+	// The owner appends B before each builder runs and E after it, and a guest or read-only run (a guest editor, `assets
+	// cook --ci`, `assets status`) reads that journal while the owner builds: a B without its E is a crash only once its
+	// writer is gone. Here this process owns the project (its Owner.lock) and its writer service is inside A's builder,
+	// and the journal also holds a B line of C from long before the owner started (an earlier owner died in C's builder).
+	WriteContent("Data/A.counting", "alpha");
+	WriteContent("Data/C.counting", "gamma");
+	StartRegistry();
+	const SAssetId64 a = IdOf("/Project/Data/A.counting");
+	const SAssetId64 c = IdOf("/Project/Data/C.counting");
+	std::optional<SBuildStepId> cStep;
+	{
+		CBuildService& first = MakeService();
+		ASSERT_EQ(first.EnsureNow(c), EEnsureResult::Ready);
+		cStep = first.FindStep(c);
+		Services.clear();
+	}
+	ASSERT_TRUE(cStep.has_value());
+	const std::filesystem::path journal = GetBuildJournalPath(ProjectDir());
+	ASSERT_TRUE(platform::WriteFileText(journal, FString::Format("B {} 2020-01-01T00:00:00Z\n", cStep->ToString())));
+	FString holder;
+	FString error;
+	std::optional<platform::CExclusiveFileLock> lock = TryTakeOwnerLock(ProjectDir(), &holder, &error);
+	ASSERT_TRUE(lock.has_value()) << error.CStr() << holder.CStr();
+
+	ResetHeld();
+	GReleaseHeld.store(false, std::memory_order_release);
+	struct SReleaseOnExit
+	{
+		~SReleaseOnExit () { GReleaseHeld.store(true, std::memory_order_release); }
+	} releaseOnExit;
+	CBuildService& owner = MakeService();
+	owner.SetReadSourceHookForTest(&HoldUntilReleased);
+	EXPECT_EQ(owner.Ensure(a, EBuildPriority::Background), EEnsureResult::Building);
+	ASSERT_TRUE(WaitUntilHeld());
+	ASSERT_EQ(CBuildJournal::ReadCrashedSteps(journal).size(), 2u) << "the premise: neither A's nor C's B line has its E";
+
+	SServiceOptions readOnly;
+	readOnly.bWriter = false;
+	CBuildService& guest = MakeService(readOnly);
+	const std::vector<SBuildStepProblem> problems = guest.GetProblems();
+	ASSERT_EQ(problems.size(), 1u) << "C's crash, and not A's running step";
+	EXPECT_EQ(problems[0].Step, *cStep);
+	EXPECT_EQ(problems[0].Status, EBuildStatus::Crashed);
+	const std::vector<SBuildStepProblem> status = ReadBuildStepProblems(ProjectDir());
+	ASSERT_EQ(status.size(), 1u) << "assets status lists the same";
+	EXPECT_EQ(status[0].Step, *cStep);
+	EXPECT_EQ(guest.EnsureNow(a), EEnsureResult::Ready) << "the guest builds A itself: " << Failure(guest, a).CStr();
+	EXPECT_EQ(guest.GetCounters().CrashedRefusals, 0u);
+	EXPECT_EQ(guest.EnsureNow(c), EEnsureResult::Failed) << "and still refuses C";
+	EXPECT_TRUE(Failure(guest, c).Contains("crashed")) << Failure(guest, c).CStr();
+
+	// The owner lets go of its lock, as the OS does when it dies: now its open B line is a crash for a reader too.
+	lock.reset();
+	EXPECT_EQ(ReadBuildStepProblems(ProjectDir()).size(), 2u);
+
+	GReleaseHeld.store(true, std::memory_order_release);
+	ASSERT_TRUE(owner.PumpUntil([&owner] { return owner.IsIdle(); }, 10.0));
+	owner.SetReadSourceHookForTest(nullptr);
+	EXPECT_EQ(ReadBuildStepProblems(ProjectDir()).size(), 1u) << "A's E line is in the journal";
+}
+
 // ---------------- Keys ----------------
 
 TEST_F(BuildServiceTest, AFacetNoneStepKeysAlikeForBothTargetsAndAFacetRhiStepDoesNot)
@@ -1165,6 +1246,43 @@ TEST_F(BuildServiceTest, DestroyingTheServiceWaitsForAStepStillOnAWorker)
 	EXPECT_EQ(GHeldLeft.load(std::memory_order_acquire), 1u) << "the builder left its hook before the service went";
 	EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
 	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "its B line got its E line";
+}
+
+TEST_F(BuildServiceTest, QuiesceClosesTheJournalOnlyOnceNoWorkerHoldsAStep)
+{
+	// X needs Y. When the exit begins, X waits for its input (not running), and Y's step is inside its builder (held 150 ms).
+	// Quiesce cancels X's request, and with it Y, the last step that needed it: the scheduler stops counting Y as running
+	// while Y's worker is still in the builder, so the wait for running steps ends at once - as it ends after 60 s for a
+	// builder that runs longer. The journal may close only once Y has returned, or Y's E line is lost and the next start
+	// refuses Y as crashed although nothing crashed.
+	WriteContent("Data/X.upstream", "placeholder");
+	WriteContent("Data/Y.upstream", "plain\n");
+	StartRegistry();
+	const SGuid y = GuidOf("/Project/Data/Y.upstream");
+	WriteContent("Data/X.upstream", FString::Format("upstream {}\n", y.ToString()).View());
+	Rescan("/Project/Data");
+	const SAssetId64 x = IdOf("/Project/Data/X.upstream");
+	const SAssetId64 yId = IdOf("/Project/Data/Y.upstream");
+	CBuildService& service = MakeService();
+	ResetHeld();
+	service.SetReadSourceHookForTest(&HoldInsideTheBuilder);
+	EXPECT_EQ(service.Ensure(x, EBuildPriority::Escalated), EEnsureResult::Building);
+	// Pumped by hand, not by PumpUntil, which would wait for Y's completion and go on to X's second run.
+	ASSERT_TRUE(test::WaitUntil([&] ()
+	{
+		Pool->PumpCompletions();
+		service.Tick(EPumpScope::Frame);
+		return GHeldEntered.load(std::memory_order_acquire) >= 2u;
+	}, std::chrono::seconds(10))) << "X's first run asked for Y, and Y's step entered its builder";
+	ASSERT_EQ(GHeldLeft.load(std::memory_order_acquire), 1u) << "the premise: Y is inside its builder";
+	service.Quiesce();
+	EXPECT_EQ(GHeldLeft.load(std::memory_order_acquire), GHeldEntered.load(std::memory_order_acquire))
+		<< "Quiesce returned only once no builder was left inside its hook";
+	service.SetReadSourceHookForTest(nullptr);
+	Services.clear();
+	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(ProjectDir())).empty()) << "every B line got its E line";
+	CBuildService& next = MakeService();
+	EXPECT_EQ(next.EnsureNow(yId), EEnsureResult::Ready) << "Y is not refused as crashed: " << Failure(next, yId).CStr();
 }
 
 // ---------------- Determinism ----------------

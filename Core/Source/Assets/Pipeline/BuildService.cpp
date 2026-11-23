@@ -22,6 +22,7 @@
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/MountPaths.h"
+#include "Assets/OwnerLock.h"
 #include "Assets/Pipeline/BuilderRegistry.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
@@ -32,6 +33,7 @@
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/FileSystem.h"
+#include "Platform/Module.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/DocumentIO.h"
@@ -1317,6 +1319,31 @@ struct CBuildService::SImpl
 
 	[[nodiscard]] CAssetHeap& GetHeap () const { return Desc.Heap != nullptr ? *Desc.Heap : CAssetHeap::Get(); }
 
+	// Pumps the pool's completions until no step callable of the service is alive (no worker holds one), however long that
+	// takes, with a warning every 10 s: for after a cancel, when a cancelled builder returns at its next IsCancelled. While
+	// the scheduler is there (Quiesce), whatever it was handed meanwhile is cancelled and committed too, so no node of its
+	// keeps a callable alive.
+	void WaitForLiveSteps ()
+	{
+		auto nextWarning = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		while (LiveSteps->load(std::memory_order_acquire) != 0u)
+		{
+			Desc.Pool->PumpCompletions();
+			if (Scheduler)
+			{
+				Scheduler->CancelAll();
+				Scheduler->Tick();
+			}
+			(void)Desc.Pool->WaitForCompletions(0.05);
+			if (std::chrono::steady_clock::now() >= nextWarning)
+			{
+				log::Warning(log::Assets, "build service: still waiting for {} cancelled build step(s) to return from their builders",
+					LiveSteps->load(std::memory_order_acquire));
+				nextWarning += std::chrono::seconds(10);
+			}
+		}
+	}
+
 	// ---- Plans (main thread) ----
 
 	struct SPlanResult
@@ -2246,18 +2273,7 @@ CBuildService::~CBuildService ()
 		Impl->Scheduler.reset();
 		Impl->Pending.clear();
 		Impl->Runs.clear();
-		auto nextWarning = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-		while (Impl->LiveSteps->load(std::memory_order_acquire) != 0u)
-		{
-			Impl->Desc.Pool->PumpCompletions();
-			(void)Impl->Desc.Pool->WaitForCompletions(0.05);
-			if (std::chrono::steady_clock::now() >= nextWarning)
-			{
-				log::Warning(log::Assets, "build service: still waiting for {} cancelled build step(s) to return from their builders",
-					Impl->LiveSteps->load(std::memory_order_acquire));
-				nextWarning += std::chrono::seconds(10);
-			}
-		}
+		Impl->WaitForLiveSteps();
 	}
 }
 
@@ -2506,6 +2522,10 @@ void CBuildService::Quiesce ()
 	// Every step that finished is committed; what is still queued (a request made while quiescing) is cancelled.
 	Impl->Scheduler->CancelAll();
 	Impl->Scheduler->Tick();
+	// A step can still be on a worker: one the wait above gave up on, or an upstream the scheduler stopped counting as
+	// running when the cancels above dropped the last step that needed it. Its builder sees the cancel and returns, and its
+	// E line has to reach the journal before the journal closes: a B line left without one is a crash at the next start.
+	Impl->WaitForLiveSteps();
 	if (Impl->bLogsOpen)
 	{
 		FString error;
@@ -2607,6 +2627,28 @@ void CBuildService::SetReadSourceHookForTest (void (*Hook) (const SBuildStepId& 
 }
 
 
+namespace
+{
+// The crash journal under Root as a process that does not own the mount reads it (decision 54). A B line without its E is a
+// crash once the process that wrote it is gone. While the mount's owner is alive (its Owner.lock names a running process),
+// a step it began since it started may be in its builder still, so only the steps from before its start count: an
+// earlier owner's crashes, which its Open kept. No lock, one that cannot be read, or one whose process is gone: every open
+// step is a crash.
+std::vector<SCrashedBuildStep> ReadCrashedStepsBesideTheOwner (const std::filesystem::path& Root)
+{
+	FString ownerStart;
+	if (const std::optional<std::vector<uint8>> lock = platform::ReadFileBytes(GetOwnerLockPath(Root), nullptr))
+	{
+		const FStringView text(reinterpret_cast<const char*>(lock->data()), static_cast<uint32>(lock->size()));
+		if (const std::optional<SLockOwner> owner = ParseOwnerLock(text); owner && platform::IsProcessAlive(owner->ProcessId))
+		{
+			ownerStart = owner->StartTime;
+		}
+	}
+	return CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(Root), ownerStart.View());
+}
+}
+
 std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc, FString* OutError)
 {
 	const auto fail = [OutError] (FStringView Why) -> std::unique_ptr<CBuildService>
@@ -2666,7 +2708,7 @@ std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc
 		else
 		{
 			(void)CBuildStateLog::ReadEntries(statePath, keep);
-			for (SCrashedBuildStep& crashed : CBuildJournal::ReadCrashedSteps(journalPath))
+			for (SCrashedBuildStep& crashed : ReadCrashedStepsBesideTheOwner(Desc.StateRoot))
 			{
 				impl->Crashed[crashed.Step.ToString()] = crashed.StaticKey;
 			}
@@ -2688,7 +2730,7 @@ std::vector<SBuildStepProblem> ReadBuildStepProblems (const std::filesystem::pat
 			problems[Entry.Step.ToString()] = SBuildStepProblem { Entry.Step, Entry.Status, Entry.Diagnostics };
 		}
 	});
-	for (SCrashedBuildStep& crashed : CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(Root)))
+	for (SCrashedBuildStep& crashed : ReadCrashedStepsBesideTheOwner(Root))
 	{
 		problems[crashed.Step.ToString()] = SBuildStepProblem { crashed.Step, EBuildStatus::Crashed,
 			{ FString("it crashed its process when it last ran; skipped until it is retried or its source changes") } };

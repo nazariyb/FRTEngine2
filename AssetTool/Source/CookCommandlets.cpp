@@ -109,18 +109,32 @@ std::optional<std::vector<assets::ETarget>> FindTargets (const CCommandletContex
 }
 
 // Every file below Root, as '/'-separated relative paths in byte order.
-std::vector<FString> ListFiles (const std::filesystem::path& Root)
+std::optional<std::vector<FString>> ListFiles (const std::filesystem::path& Root, FString& OutError)
 {
+	// Through the file layer, which lists paths of any length (a cook's chunk files pass MAX_PATH from a long project root),
+	// and nullopt when a directory cannot be listed: a comparison never passes over files it could not see.
 	std::vector<FString> files;
-	std::error_code ec;
-	for (std::filesystem::recursive_directory_iterator it(Root, ec), end; !ec && it != end; it.increment(ec))
+	std::vector<std::pair<std::filesystem::path, FString>> pending { { Root, FString() } };   // a directory, its relative path
+	while (!pending.empty())
 	{
-		if (it->is_regular_file(ec))
+		const std::filesystem::path directory = std::move(pending.back().first);
+		const FString relative = std::move(pending.back().second);
+		pending.pop_back();
+		const bool bListed = platform::EnumerateDirectory(directory, [&] (const platform::SDirectoryEntry& Entry)
 		{
-			if (const std::optional<FString> relative = platform::GetRelativePath(it->path(), Root))
+			FString path = relative.IsEmpty() ? FString(Entry.Name) : FString::Format("{}/{}", relative, Entry.Name);
+			if (!Entry.Stat.bDirectory)
 			{
-				files.push_back(FString(*relative).Replace("\\", "/"));
+				files.push_back(std::move(path));
 			}
+			else if (!Entry.bReparsePoint)
+			{
+				pending.emplace_back(directory / Entry.Name.ToPath(), std::move(path));
+			}
+		}, &OutError);
+		if (!bListed)
+		{
+			return std::nullopt;
 		}
 	}
 	std::sort(files.begin(), files.end(), [] (const FString& A, const FString& B) { return assets::binary::CompareBytes(A.View(), B.View()) < 0; });
@@ -263,12 +277,17 @@ int32 RunCook (CCommandletContext& Context)
 			continue;
 		}
 
-		// --verify: two cooks, each from an empty DDC of its own, compared byte for byte.
+		// --verify: two cooks, each from an empty DDC of its own, compared byte for byte. The last verify's directory goes
+		// first, through the file layer (its DDC files pass MAX_PATH from a project root of about 164 characters): one that
+		// stays would leave the DDCs not empty, and the comparison would prove nothing.
 		std::filesystem::path verifyDir = output;
 		verifyDir += ".verify";
-		std::error_code ec;
-		std::filesystem::remove_all(verifyDir, ec);
 		FString error;
+		if (!platform::RemoveTree(verifyDir, &error))
+		{
+			return Context.Fail(ExitInternalError, FString::Format("cook --verify: the last verify's directory cannot be removed, so its "
+				"DDCs would not start empty: {}", error));
+		}
 		const assets::SCookResult first = CookIntoEmptyDdc(Context, *run.Registry, target, verifyDir / "A", options, error);
 		const assets::SCookResult second = error.IsEmpty() ? CookIntoEmptyDdc(Context, *run.Registry, target, verifyDir / "B", options, error)
 			: assets::SCookResult {};
@@ -282,8 +301,14 @@ int32 RunCook (CCommandletContext& Context)
 			bFailed = true;
 			continue;
 		}
-		const std::vector<FString> filesA = ListFiles(verifyDir / "A" / "Out");
-		const std::vector<FString> filesB = ListFiles(verifyDir / "B" / "Out");
+		const std::optional<std::vector<FString>> listedA = ListFiles(verifyDir / "A" / "Out", error);
+		const std::optional<std::vector<FString>> listedB = listedA ? ListFiles(verifyDir / "B" / "Out", error) : std::nullopt;
+		if (!listedA || !listedB)
+		{
+			return Context.Fail(ExitInternalError, FString::Format("cook --verify: the cooks cannot be compared: {}", error));
+		}
+		const std::vector<FString>& filesA = *listedA;
+		const std::vector<FString>& filesB = *listedB;
 		std::vector<FString> differences;
 		for (const FString& file : filesA)
 		{
@@ -313,7 +338,10 @@ int32 RunCook (CCommandletContext& Context)
 		}
 		if (differences.empty())
 		{
-			std::filesystem::remove_all(verifyDir, ec);
+			if (!platform::RemoveTree(verifyDir, &error))
+			{
+				Context.PrintError(FString::Format("cook --verify: the verify's directory stays, and the next verify has to remove it: {}", error));
+			}
 			Context.Print(FString::Format("cook --verify for {}: two cooks from empty DDCs are byte-identical ({} files, cook id {}) in {:.2f} s", targetName,
 				filesA.size(), first.Report.CookId, seconds()));
 		}

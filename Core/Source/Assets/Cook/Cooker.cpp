@@ -28,6 +28,7 @@
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Validation/DataValidator.h"
+#include "Log/Log.h"
 #include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -305,6 +306,14 @@ std::filesystem::path WithSuffix (const std::filesystem::path& Path, FStringView
 	return out;
 }
 
+// Whether anything is at Path. The cook's directories are looked at, moved and deleted through the file layer alone, which
+// takes paths of any length: its chunk files pass MAX_PATH from a project root of about 190 characters, where
+// std::filesystem (no longPathAware manifest) can no longer delete them.
+[[nodiscard]] bool Exists (const std::filesystem::path& Path)
+{
+	return platform::Stat(Path).has_value();
+}
+
 // One cooked asset as the cook carries it.
 struct SCookAsset
 {
@@ -380,8 +389,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 	// <Target>.old. It goes back first, so <Target> holds the last good cook whatever this one does.
 	const std::filesystem::path old = WithSuffix(Desc.OutputDir, ".old");
 	{
-		std::error_code ec;
-		if (!std::filesystem::exists(Desc.OutputDir, ec) && std::filesystem::exists(old, ec))
+		if (!Exists(Desc.OutputDir) && Exists(old))
 		{
 			FString error;
 			if (!moveDirectory(old, Desc.OutputDir, &error))
@@ -654,15 +662,24 @@ SCookResult RunCook (const SCookDesc& Desc)
 	const std::filesystem::path temp = WithSuffix(Desc.OutputDir, ".tmp");
 	const std::filesystem::path contentDir = temp / "Content";
 	{
-		std::error_code ec;
-		std::filesystem::remove_all(temp, ec);
-		if (ec)
+		FString error;
+		if (!platform::RemoveTree(temp, &error))
 		{
 			problems.Add(MakeProblem(0u, FString::FromPath(temp), FString::Format("the previous cook's temporary directory cannot be removed: {}",
-				platform::GetSystemErrorMessage(static_cast<uint32>(ec.value())))));
+				error)));
 			return finish();
 		}
 	}
+	// A failed cook deletes its <Target>.tmp. One that stays is said, never passed over: the next cook stops at it above.
+	const auto removeTemp = [&temp] ()
+	{
+		FString error;
+		if (!platform::RemoveTree(temp, &error))
+		{
+			log::Warning(log::Assets, "the failed cook's temporary directory {} stays, and the next cook has to remove it: {}",
+				FString::FromPath(temp), error);
+		}
+	};
 	const std::filesystem::path ddcRoot = service.GetDdc().GetRoot();
 	for (SCookAsset& asset : assets)
 	{
@@ -917,8 +934,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 
 	if (problems.Any())
 	{
-		std::error_code ec;
-		std::filesystem::remove_all(temp, ec);
+		removeTemp();
 		return finish();
 	}
 
@@ -942,12 +958,17 @@ SCookResult RunCook (const SCookDesc& Desc)
 	{
 		std::error_code ec;
 		std::filesystem::create_directories(Desc.OutputDir.parent_path(), ec);
-		const bool bHadCook = std::filesystem::exists(Desc.OutputDir, ec);
-		if (bHadCook)
+		const bool bHadCook = Exists(Desc.OutputDir);
+		// <Target>.old here is a leftover beside the last good cook (step 0 put a lone one back). <Target> cannot be moved there
+		// while it stays, so one that will not go stops the cook before anything moves, and the last good cook stays in place.
+		FString oldError;
+		const bool bOldGone = !bHadCook || platform::RemoveTree(old, &oldError);
+		if (!bOldGone)
 		{
-			std::filesystem::remove_all(old, ec);   // a leftover beside the last good cook (step 0 put a lone one back)
+			problems.Add(MakeProblem(0u, FString::FromPath(old), FString::Format("the cook cannot be moved into place: an earlier cook's {} "
+				"cannot be removed: {}", FString::FromPath(old), oldError)));
 		}
-		bool bMoved = !bHadCook || moveDirectory(Desc.OutputDir, old, &error);
+		bool bMoved = bOldGone && (!bHadCook || moveDirectory(Desc.OutputDir, old, &error));
 		if (bMoved && !moveDirectory(temp, Desc.OutputDir, &error))
 		{
 			bMoved = false;
@@ -961,19 +982,19 @@ SCookResult RunCook (const SCookDesc& Desc)
 				}
 			}
 		}
-		if (!bMoved)
+		if (!bMoved && bOldGone)
 		{
 			problems.Add(MakeProblem(0u, FString::FromPath(Desc.OutputDir), FString::Format("the cook cannot be moved into place: {}", error)));
 		}
-		if (bMoved || !std::filesystem::exists(old, ec) || std::filesystem::exists(Desc.OutputDir, ec))
+		if (bOldGone && (bMoved || !Exists(old) || Exists(Desc.OutputDir)) && !platform::RemoveTree(old, &oldError))
 		{
-			std::filesystem::remove_all(old, ec);
+			log::Warning(log::Assets, "the previous cook {} stays, and the next cook has to remove it before it can move: {}", FString::FromPath(old),
+				oldError);
 		}
 	}
 	if (problems.Any())
 	{
-		std::error_code ec;
-		std::filesystem::remove_all(temp, ec);
+		removeTemp();
 	}
 	return finish();
 }

@@ -4,13 +4,14 @@
 // WriteFileBytes can write, every call reads, stats and lists what the layer writes past MAX_PATH,
 // a writer creates its parent directories at every length (CreateDirectoryW stops 12 units short of
 // MAX_PATH unprefixed), appends from several handles never tear each other, RemoveFile frees a name a reader still holds,
-// TouchFile moves only the write time, WriteFileNew never replaces a file, and ReadFileChunksStable
+// RemoveTree deletes a tree past MAX_PATH and a junction in it as a link, TouchFile moves only the write time, WriteFileNew never replaces a file, and ReadFileChunksStable
 // never calls a read stable when the file changed underneath it, and retries a file a writer still holds. Everything runs in directories
 // with non-ASCII names, which every path conversion on the way has to survive, and nothing is left
 // behind - not even in the Recycle Bin.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
+#include "Assets/Discovery/DiscoveryTestUtils.h"
 #include "Log/LogCapture.h"
 #include "Platform/RecycleBinTestUtils.h"
 
@@ -1054,6 +1055,52 @@ TEST_F(FileSystemTest, RemoveFileDeletesAFileEvenWhileAReaderHasItOpen)
 	SetFileAttributesW(wideFile.CStr(), FILE_ATTRIBUTE_NORMAL);
 	EXPECT_TRUE(std::filesystem::exists(file));
 	EXPECT_TRUE(platform::RemoveFile(file, &error)) << error.CStr();
+}
+
+// What the cook deletes its <Target>.tmp and <Target>.old with: a tree whose files the file layer wrote past MAX_PATH
+// (std::filesystem::remove_all fails there), a read-only file and an empty directory in it, and a junction to a directory
+// outside it, which goes as a link while its target stays. A file held open without FILE_SHARE_DELETE is refused: the
+// error names it, everything else goes, and so do the directories not above it. Nothing there is success.
+TEST_F(FileSystemTest, RemoveTreeDeletesATreePastMaxPathAndAJunctionInItAsALink)
+{
+	const std::filesystem::path tree = File("Дерево 树");
+	const std::filesystem::path deep = tree / std::filesystem::path(std::wstring(200u, L'д')) / std::filesystem::path(std::wstring(40u, L'ш'));
+	const std::filesystem::path deepFile = deep / FStringView("Далеко 远.bin").ToPath();
+	ASSERT_GE(deep.native().size(), static_cast<size_t>(MAX_PATH)) << "the premise: past MAX_PATH";
+	ASSERT_TRUE(platform::WriteFileBytes(deepFile, MakeBytes(300u, 51u)));
+	ASSERT_TRUE(platform::WriteFileBytes(deep / "Другий.bin", MakeBytes(10u, 52u)));
+	const std::filesystem::path readOnly = tree / FStringView("Лише читання.txt").ToPath();
+	ASSERT_TRUE(platform::WriteFileBytes(readOnly, AsBytes("read-only")));
+	ASSERT_TRUE(SetFileAttributesW(readOnly.c_str(), FILE_ATTRIBUTE_READONLY));
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::create_directories(tree / FStringView("Порожня").ToPath(), ec));
+	const std::filesystem::path target = File("Ціль 目标");
+	ASSERT_TRUE(platform::WriteFileBytes(target / "Лишається.bin", AsBytes("stays")));
+	const std::filesystem::path link = tree / FStringView("Посилання").ToPath();
+	ASSERT_TRUE(test::discovery::MakeJunction(link, target));
+	const std::filesystem::path held = tree / FStringView("Тримаю.bin").ToPath();
+	ASSERT_TRUE(platform::WriteFileBytes(held, AsBytes("held")));
+
+	FString error;
+	{
+		const HANDLE holder = CreateFileW(held.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+		EXPECT_FALSE(platform::RemoveTree(tree, &error));
+		CloseHandle(holder);
+	}
+	EXPECT_TRUE(error.Contains("Тримаю.bin")) << error.CStr();
+	EXPECT_TRUE(platform::Stat(held).has_value()) << "the held file stays";
+	EXPECT_FALSE(platform::Stat(deepFile).has_value()) << "what lies past MAX_PATH went";
+	EXPECT_FALSE(platform::Stat(deep.parent_path()).has_value()) << "and so did its directories, which hold nothing held";
+	EXPECT_FALSE(platform::Stat(readOnly).has_value()) << "a read-only file goes too";
+	EXPECT_FALSE(platform::Stat(link).has_value()) << "the junction went";
+	EXPECT_EQ(platform::ReadFileText(target / "Лишається.bin").value_or("<unreadable>"), "stays") << "but not what it pointed to";
+
+	EXPECT_TRUE(platform::RemoveTree(tree, &error)) << error.CStr();
+	EXPECT_FALSE(platform::Stat(tree).has_value());
+	EXPECT_TRUE(platform::RemoveTree(tree, &error)) << error.CStr() << ": nothing there is nothing to do";
+	EXPECT_TRUE(platform::RemoveTree(target / "Лишається.bin", &error)) << error.CStr() << ": a file alone";
+	EXPECT_FALSE(platform::Stat(target / "Лишається.bin").has_value());
 }
 
 // What the derived-data cache's collector relies on: a touched file's write time is now - also while
