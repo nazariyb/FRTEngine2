@@ -2,28 +2,16 @@
 
 #if !defined(FRT_HEADLESS)
 
-#include <optional>
-
 #include "imgui.h"
 
+#include "Assets/Manager/AssetManager.h"
 #include "Containers/String.h"
-#include "Platform/Platform.h"
 
 
 namespace frt::ui
 {
 namespace
 {
-constexpr FStringLiteral PrimaryFont = "Roboto-Medium.ttf";
-// In merge order. Each holds only code points no font before it has (Tools/Fonts/SubsetFonts.py),
-// so the order decides nothing but where ImGui looks first.
-constexpr FStringLiteral FallbackFonts[] =
-{
-	"NotoSansCJKsc-Medium-Subset.otf",
-	"NotoEmoji-Medium-Subset.ttf",
-	"NotoSansSymbols2-Regular-Subset.ttf",
-};
-
 uint32 ReadBigEndian (std::span<const uint8> Bytes, size_t Offset, uint32 Size)
 {
 	uint32 value = 0u;
@@ -110,14 +98,24 @@ ImFont* CFontSet::AddTo (ImFontAtlas& Atlas, std::vector<SFontFile> Files, float
 	return font;
 }
 
-ImFont* CFontSet::AddTo (ImFontAtlas& Atlas, const std::filesystem::path& FontDir, float SizePixels)
+ImFont* CFontSet::AddTo (ImFontAtlas& Atlas, assets::CAssetManager& Assets, std::span<const assets::SAssetRefConst> Fonts, float SizePixels)
 {
-	// Read through the UTF-16 path. A stripped content dir degrades to the built-in font.
+	// Each font's bytes copied out of its asset (ReadRaw releases the slot, which drops to the soft cache): the atlas reads
+	// this copy. A font that does not read stays empty: a missing primary is ImGui's built-in font, a missing fallback is
+	// left out.
 	std::vector<SFontFile> files;
-	for (const FStringLiteral name : { PrimaryFont, FallbackFonts[0], FallbackFonts[1], FallbackFonts[2] })
+	files.reserve(Fonts.size());
+	for (const assets::SAssetRefConst& font : Fonts)
 	{
-		std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(FontDir / name.ToPath());
-		files.push_back(SFontFile { FString(name), bytes ? std::move(*bytes) : std::vector<uint8>() });
+		const FStringView path = font.Path;
+		const uint32 slash = path.FindLast('/');
+		SFontFile file;
+		file.Name = FString(slash == FStringView::NotFound ? path : path.Mid(slash + 1u));
+		if (!Assets.ReadRaw(font, file.Bytes))
+		{
+			file.Bytes.clear();
+		}
+		files.push_back(std::move(file));
 	}
 	return AddTo(Atlas, std::move(files), SizePixels);
 }

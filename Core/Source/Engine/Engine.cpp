@@ -363,10 +363,11 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	HeadlessMaterials = std::make_unique<graphics::CMaterialLibrary>();
 #endif
 
-	// 8. UI.
+	// 8. UI, its fonts the engine's font assets read through the asset manager (ReadRaw, in a loading phase: design §14.6,
+	//    M6 decisions 39 and 52).
 #if !defined(FRT_HEADLESS)
 	Graphics->Ui = std::make_unique<CImGuiLayer>();
-	Graphics->Ui->StartUp(*Graphics->Window, *Graphics->Renderer, Desc.UiIniPath);
+	Graphics->Ui->StartUp(*Graphics->Window, *Graphics->Renderer, AssetStage->GetAssets(), Desc.UiIniPath);
 #endif
 
 	bStarted = true;

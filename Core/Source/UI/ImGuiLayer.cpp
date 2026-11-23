@@ -8,8 +8,10 @@
 #include "imgui.h"
 #include "backends/imgui_impl_win32.h"
 
-#include "EnginePaths.h"
 #include "Window.h"
+#include "Assets/BuiltinAssets.h"
+#include "Assets/Manager/AssetManager.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "Containers/String.h"
 #include "Graphics/Render/Renderer.h"
 #include "Input/InputSystem.h"
@@ -31,7 +33,7 @@ struct CImGuiLayer::SImpl
 	ImGuiStyle UnscaledStyle;     // reference style at scale 1.0, untinted
 };
 
-void CImGuiLayer::StartUp (CWindow& InWindow, graphics::CRenderer& InRenderer, const std::filesystem::path& InIniPath)
+void CImGuiLayer::StartUp (CWindow& InWindow, graphics::CRenderer& InRenderer, assets::CAssetManager& Assets, const std::filesystem::path& InIniPath)
 {
 	frt_assert(!bStarted);
 	Window = &InWindow;
@@ -54,8 +56,14 @@ void CImGuiLayer::StartUp (CWindow& InWindow, graphics::CRenderer& InRenderer, c
 
 	// UI font, CJK, emoji and symbols included (ui::CFontSet). The size given here becomes
 	// style.FontSizeBase; the scale factors set by ApplyStyle() are applied on top of it, and 1.92
-	// re-rasterises per size, so zoomed text stays sharp.
-	Fonts.AddTo(*io.Fonts, paths::GetEngineContentDir() / "Fonts", 16.0f);
+	// re-rasterises per size, so zoomed text stays sharp. The fonts are assets read through ReadRaw
+	// (design 14.6) in the UI's start-up loading phase (§8.11): each LoadNow waits for its own record
+	// while a cold registry's initial scan still runs (M6 decision 52), so the default font is never
+	// taken for timing.
+	{
+		assets::SLoadingPhaseScope phase = Assets.GetStreamableManager().BeginLoadingPhase("UI start-up");
+		Fonts.AddTo(*io.Fonts, Assets, assets::builtin::UiFonts, 16.0f);
+	}
 
 	Impl->UnscaledStyle = ImGui::GetStyle();
 

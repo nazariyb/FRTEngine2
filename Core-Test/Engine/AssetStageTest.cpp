@@ -95,6 +95,12 @@
 #include "Reflect/ReflectMacros.h"
 #include "Reflect/TypeRegistry.h"
 
+#if !defined(FRT_HEADLESS)
+#include "imgui.h"
+
+#include "UI/ImGuiFonts.h"
+#endif
+
 using namespace frt;
 using namespace frt::assets;
 
@@ -692,6 +698,78 @@ TEST_F(AssetStageFontTest, AStageWithNoProjectRegistryResolvesTheEngineFontsThro
 		World->Exit(false);
 	}
 }
+
+#if !defined(FRT_HEADLESS)
+// Design §14.6: the UI's font set reads the engine's fonts through ReadRaw, in a loading phase (no gameplay sync load), on a
+// cold start whose scan still runs: one font of four sources whose bytes are the files', and no font slot held afterwards.
+TEST_F(AssetStageFontTest, TheUiFontSetReadsTheFourFontsThroughTheStageInALoadingPhaseAndHoldsNoAssetReference)
+{
+	test::CLogCapture capture;
+	SStageWorld::SOptions options;
+	options.bWaitForScan = false;
+	Start(options);
+	ImFontAtlas* atlas = IM_NEW(ImFontAtlas)();
+	ui::CFontSet fonts;
+	ImFont* font = nullptr;
+	{
+		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("UI start-up");
+		font = fonts.AddTo(*atlas, World->Assets(), builtin::UiFonts, 16.0f);
+	}
+	ASSERT_NE(font, nullptr);
+	EXPECT_EQ(font->Sources.Size, 4);
+	size_t fileBytes = 0u;
+	for (const SAssetRefConst& ref : builtin::UiFonts)
+	{
+		std::error_code ec;
+		fileBytes += static_cast<size_t>(std::filesystem::file_size(EngineDirOf(Tree->Root) / "Content" / FStringView(ref.Path).Mid(8u).ToPath(), ec));
+	}
+	EXPECT_EQ(fonts.GetMemoryBytes(), fileBytes);
+	EXPECT_EQ(FStringView(font->Sources[0]->Name), FStringView("Roboto-Medium.ttf"));
+	const SStreamingStats stats = World->Manager().GetStats();
+	EXPECT_EQ(stats.SyncLoadsInGameplay, 0u) << "the loading phase's ReadRaws are no gameplay sync loads";
+	EXPECT_EQ(stats.LoadNowTotal, 4u);
+	EXPECT_EQ(CountLines(capture, "LOAD0"), 0u) << DescribeLines(capture).CStr();
+	World->Frame();
+	for (const SAssetRefConst& ref : builtin::UiFonts)
+	{
+		EXPECT_EQ(SStageWorld::Table().GetCount(assets::detail::FindLoaded(GetIdOf(ref)), ESlotCount::Public), 0u) << FStringView(ref.Path).ToStdString();
+	}
+	IM_DELETE(atlas);
+	fonts.Release();
+}
+
+// A font that does not read is missing: a missing fallback is left out, a missing primary is ImGui's built-in font (and
+// its fallbacks are not merged into that), each failure said once by the load.
+TEST_F(AssetStageFontTest, AFontThatDoesNotReadIsLeftOutAndWithoutThePrimaryTheUiHasImGuisBuiltInFont)
+{
+	Start();
+	constexpr SAssetRefConst missing = FRT_ASSET("0f1e2d3c4b5a49788796a5b4c3d2e1f0", "/Engine/Fonts/Missing.ttf");
+	test::CLogCapture capture;
+	{
+		ImFontAtlas* atlas = IM_NEW(ImFontAtlas)();
+		ui::CFontSet fonts;
+		const SAssetRefConst refs[] = { builtin::RobotoMediumFont, missing, builtin::NotoEmojiFont };
+		ImFont* font = fonts.AddTo(*atlas, World->Assets(), refs, 16.0f);
+		ASSERT_NE(font, nullptr);
+		EXPECT_EQ(font->Sources.Size, 2) << "Roboto and the emoji font; the missing one left out";
+		IM_DELETE(atlas);
+		fonts.Release();
+	}
+	{
+		ImFontAtlas* atlas = IM_NEW(ImFontAtlas)();
+		ui::CFontSet fonts;
+		const SAssetRefConst refs[] = { missing, builtin::NotoEmojiFont };
+		ImFont* font = fonts.AddTo(*atlas, World->Assets(), refs, 16.0f);
+		ASSERT_NE(font, nullptr);
+		EXPECT_EQ(font->Sources.Size, 1);
+		EXPECT_EQ(fonts.GetMemoryBytes(), 0u) << "ImGui's built-in font: nothing read is kept";
+		EXPECT_NE(FStringView(font->Sources[0]->Name), FStringView("Missing.ttf"));
+		IM_DELETE(atlas);
+		fonts.Release();
+	}
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << DescribeLines(capture).CStr();
+}
+#endif
 
 // An id the catalog does not hold once the scan is complete fails, LOAD001 logged once however often it is asked for:
 // the file was added after the scan and no watcher told the registry.
