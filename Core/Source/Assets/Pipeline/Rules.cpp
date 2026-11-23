@@ -428,11 +428,11 @@ FString Quoted (FStringView Text)
  * Targets blocks; a meta's Settings and Targets; `validate` through NormalizeMetaSettingValue), over the field's enum: an
  * entry's name byte for byte, then under the portable fold (as settings have always matched entry names), then a former
  * name (M6 decision 8) byte for byte (reflect::FindEnumEntry), then under the fold. Every spelling of an entry's name
- * stays that entry, so a former name that folds to another entry's name (registration compares byte for byte) never
- * changes what a settings text meant; two former names that fold together resolve to the first entry declared, as two
- * names that fold together always have. bFormer: a former name matched. The entry's Name (registry storage, which
- * EnumValues view too) is what the reader writes, so a former name hashes and resolves as the entry. A field without its
- * enum (hand-built; EnumType InvalidTypeId) matches EnumValues under the fold alone.
+ * stays that entry, so adding a former name never changes what a settings text meant (and registration refuses a former
+ * name that folds to another entry's name or former name, so no text names two entries through one); two names that fold
+ * together resolve to the first entry declared, as they always have. bFormer: a former name matched. The entry's Name
+ * (registry storage, which EnumValues view too) is what the reader writes, so a former name hashes and resolves as the
+ * entry. A field without its enum (hand-built; EnumType InvalidTypeId) matches EnumValues under the fold alone.
  */
 std::optional<FStringView> MatchEnumSetting (const SSettingsField& Field, FStringView Text, bool& bFormer)
 {

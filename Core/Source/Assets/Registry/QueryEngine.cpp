@@ -952,12 +952,18 @@ private:
 	}
 
 	// An enum literal by its entry's name (decision: `DamageType=Fire`, M5) or one of the entry's former names (M6 decision
-	// 8): byte for byte through reflect::FindEnumEntry (the names, then the former names), else under the portable fold
-	// (the names, then the former names); the entry's value as the tag's bits (sign-extended, as gathering stores it).
+	// 8), in the settings readers' order (MatchEnumSetting, Pipeline/Rules.cpp): an entry's name byte for byte
+	// (reflect::FindEnumEntry), then under the portable fold, then a former name byte for byte (FindEnumEntry), then under
+	// the fold. Every spelling of an entry's name stays that entry, as it was before any former name was added, and a text
+	// that is a former name in any case is no other entry's name or former name (registration refuses that); a text that
+	// folds to two entries' names and is neither byte for byte finds the first entry declared, as it always has. The
+	// literal compiles to the entry's value as the tag's bits (sign-extended, as gathering stores it).
 	bool ConvertEnumLiteral (const SQueryPredicate& Predicate, FStringView Key, FStringView Text, SCompiledValues& Out)
 	{
 		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(EnumType);
-		const reflect::SEnumEntryInfo* found = reflect::FindEnumEntry(*info, Text);
+		bool bFormer = false;
+		const reflect::SEnumEntryInfo* const exact = reflect::FindEnumEntry(*info, Text, &bFormer);
+		const reflect::SEnumEntryInfo* found = exact != nullptr && !bFormer ? exact : nullptr;
 		for (const reflect::SEnumEntryInfo& entry : info->EnumEntries)
 		{
 			if (found == nullptr && EqualPortable(entry.Name, Text))
@@ -965,6 +971,7 @@ private:
 				found = &entry;
 			}
 		}
+		found = found != nullptr ? found : exact;
 		for (const reflect::SEnumEntryInfo& entry : info->EnumEntries)
 		{
 			for (const FStringView former : entry.FormerNames)

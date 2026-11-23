@@ -1,8 +1,9 @@
 // Enum entry former names (design §6.6, M6 decision 8; piece F6): FRT_ENUM_FORMER_NAMES (Enum.h) carries an entry's old
-// names into its descriptor and the registry's copy (an alias entry of the same value carries none, a clash is refused);
-// every enum text reader takes a former name as the entry and sets the redirect bit - a tree read typed or cooked
-// (ReadTyped, WriteCookedFromTree), gathered tags (a `.frt` document and a CSV cell, LoadedThroughRedirect and
-// `is:redirected` in the registry), a query's enum comparison - while every writer writes the current name (WriteTree,
+// names into its descriptor and the registry's copy (an alias entry of the same value carries none; a clash, byte for byte
+// or under the portable fold, is refused - M6 Y6); every enum text reader takes a former name as the entry and sets the
+// redirect bit - a tree read typed or cooked (ReadTyped, WriteCookedFromTree), gathered tags (a `.frt` document and a CSV
+// cell, LoadedThroughRedirect and `is:redirected` in the registry), a query's enum comparison (an entry's name in any case
+// before any former name, as the settings readers match) - while every writer writes the current name (WriteTree,
 // ApplyFormerNames under `resave`); the schema lock's FormatVersion 3 stores each entry's former names, accepts an entry
 // renamed through one, refuses a former name another entry took (TYPE002), and a FormatVersion 2 lock still reads; the JSON
 // Schema's enum lists the former names after the names; adding a former name changes the gather hash and nothing else;
@@ -30,6 +31,7 @@
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Pipeline/RuleTypes.h"
+#include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
@@ -97,10 +99,27 @@ struct SGradeSettings
 	int32 Level = 1;
 };
 
-// Linear's former name "SRGB" folds to the entry Srgb's name: registration compares byte for byte, so it registers.
+// Linear's former name is "Gamma"; Srgb is spelled in any case. Linear could not also take "SRGB" (EColorSpaceClash).
 enum class EColorSpace : uint8 { Srgb, Linear };
+// The shape registration refuses (Y6): Linear's former name "SRGB" folds to the entry Srgb's name, so the caseless readers
+// (a query, settings text) would read "SRGB" as Srgb and the byte-exact ones (documents, CSV cells) as Linear.
+enum class EColorSpaceClash : uint8 { Srgb, Linear };
+// First's and Second's former names fold together under the portable fold (Cyrillic): refused.
+enum class EFoldedFormer : uint8 { First, Second };
+// First's and Second's former names are the same bytes: refused.
+enum class ESameFormer : uint8 { First, Second };
+// Only's former name is its own name: refused.
+enum class ESelfNamed : uint8 { Only };
+// Srgb's former name "SRGB" differs from its own name only in case (a rename of the case alone): it registers.
+enum class ERecased : uint8 { Srgb, Linear };
 
 struct SSwatchSettings
+{
+	EColorSpace ColorSpace = EColorSpace::Srgb;
+};
+
+// A data asset whose ColorSpace tag a query compares by entry name.
+struct SPaint
 {
 	EColorSpace ColorSpace = EColorSpace::Srgb;
 };
@@ -148,9 +167,41 @@ FRT_DECLARE_TYPE(enumformer::SGradeSettings, "EnumTest.GradeSettings");
 FRT_DECLARE_ENUM_REFLECTION(enumformer::EColorSpace,
 	FRT_ENUM_ENTRY(enumformer::EColorSpace, Srgb),
 	FRT_ENUM_ENTRY(enumformer::EColorSpace, Linear));
-FRT_ENUM_FORMER_NAMES(enumformer::EColorSpace, Linear, "SRGB", "Gamma");
+FRT_ENUM_FORMER_NAMES(enumformer::EColorSpace, Linear, "Gamma");
 FRT_DECLARE_TYPE(enumformer::EColorSpace, "EnumTest.ColorSpace");
+
+FRT_DECLARE_ENUM_REFLECTION(enumformer::EColorSpaceClash,
+	FRT_ENUM_ENTRY(enumformer::EColorSpaceClash, Srgb),
+	FRT_ENUM_ENTRY(enumformer::EColorSpaceClash, Linear));
+FRT_ENUM_FORMER_NAMES(enumformer::EColorSpaceClash, Linear, "Gamma", "SRGB");
+FRT_DECLARE_TYPE(enumformer::EColorSpaceClash, "EnumTest.ColorSpaceClash");
+
+FRT_DECLARE_ENUM_REFLECTION(enumformer::EFoldedFormer,
+	FRT_ENUM_ENTRY(enumformer::EFoldedFormer, First),
+	FRT_ENUM_ENTRY(enumformer::EFoldedFormer, Second));
+FRT_ENUM_FORMER_NAMES(enumformer::EFoldedFormer, First, "Ґрунт");
+FRT_ENUM_FORMER_NAMES(enumformer::EFoldedFormer, Second, "ґРУНТ");
+FRT_DECLARE_TYPE(enumformer::EFoldedFormer, "EnumTest.FoldedFormer");
+
+FRT_DECLARE_ENUM_REFLECTION(enumformer::ESameFormer,
+	FRT_ENUM_ENTRY(enumformer::ESameFormer, First),
+	FRT_ENUM_ENTRY(enumformer::ESameFormer, Second));
+FRT_ENUM_FORMER_NAMES(enumformer::ESameFormer, First, "Old");
+FRT_ENUM_FORMER_NAMES(enumformer::ESameFormer, Second, "Old");
+FRT_DECLARE_TYPE(enumformer::ESameFormer, "EnumTest.SameFormer");
+
+FRT_DECLARE_ENUM_REFLECTION(enumformer::ESelfNamed,
+	FRT_ENUM_ENTRY(enumformer::ESelfNamed, Only));
+FRT_ENUM_FORMER_NAMES(enumformer::ESelfNamed, Only, "Only");
+FRT_DECLARE_TYPE(enumformer::ESelfNamed, "EnumTest.SelfNamed");
+
+FRT_DECLARE_ENUM_REFLECTION(enumformer::ERecased,
+	FRT_ENUM_ENTRY(enumformer::ERecased, Srgb),
+	FRT_ENUM_ENTRY(enumformer::ERecased, Linear));
+FRT_ENUM_FORMER_NAMES(enumformer::ERecased, Srgb, "SRGB");
+FRT_DECLARE_TYPE(enumformer::ERecased, "EnumTest.Recased");
 FRT_DECLARE_TYPE(enumformer::SSwatchSettings, "EnumTest.SwatchSettings");
+FRT_DECLARE_TYPE(enumformer::SPaint, "EnumTest.Paint");
 
 FRT_REFLECT_STRUCT(enumformer::SItem, meta::DataAsset)
 	FRT_FIELD(Name)
@@ -183,6 +234,10 @@ FRT_REFLECT_STRUCT(enumformer::SGradeSettings, meta::ImporterSettings)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(enumformer::SSwatchSettings, meta::ImporterSettings)
+	FRT_FIELD(ColorSpace)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(enumformer::SPaint, meta::DataAsset)
 	FRT_FIELD(ColorSpace)
 FRT_REFLECT_END()
 
@@ -422,6 +477,48 @@ TEST(EnumFormerNamesTest, AFormerNameThatNamesAnotherEntryIsRefusedAtRegistratio
 	EXPECT_FALSE(registry->IsBound(registry->Find("EnumTest.ClashHolder").Type));
 }
 
+TEST(EnumFormerNamesTest, AFormerNameThatFoldsToAnotherEntrysNameOrFormerNameIsRefusedAtRegistrationNamingBothEntries)
+{
+	// The query and the settings readers match enum text under the portable fold, the documents' and CSV cells' readers
+	// byte for byte: a former name that is, in any case, another entry's name or former name would name one entry to some
+	// readers and another to the rest, so registration refuses it and names the type, both entries and the name (M6 Y6).
+	// So do an entry's own name as its former name and a former name two entries share byte for byte (F6). A former name
+	// that differs from its own entry's name only in case registers: every reader reads it as that entry.
+	const std::unique_ptr<CTypeRegistry> registry = MakeLocalRegistry();
+	const SFakeModule module;
+	const auto refusal = [&registry, &module] (const STypeDesc& Enum)
+	{
+		EXPECT_EQ(registry->Register(Enum, module.Context), InvalidTypeId) << FStringView(Enum.Name).ToStdString();
+		EXPECT_FALSE(registry->IsBound(registry->Find(Enum.Name).Type));
+		return FString(registry->GetLastErrorText());
+	};
+	const FString clash = refusal(*TTypeDescOf<enumformer::EColorSpaceClash>::Value);
+	EXPECT_TRUE(clash.Contains("type 'EnumTest.ColorSpaceClash'") && clash.Contains("enum entry 'Linear'")
+		&& clash.Contains("former name 'SRGB' is, ignoring case, the name of entry 'Srgb'")) << clash.CStr();
+	const FString folded = refusal(*TTypeDescOf<enumformer::EFoldedFormer>::Value);
+	EXPECT_TRUE(folded.Contains("type 'EnumTest.FoldedFormer'") && folded.Contains("enum entry 'First'")
+		&& folded.Contains("former name 'Ґрунт' is, ignoring case, the former name 'ґРУНТ' of entry 'Second'")) << folded.CStr();
+	const FString same = refusal(*TTypeDescOf<enumformer::ESameFormer>::Value);
+	EXPECT_TRUE(same.Contains("type 'EnumTest.SameFormer'") && same.Contains("enum entry 'First'")
+		&& same.Contains("former name 'Old' is the former name 'Old' of entry 'Second'")) << same.CStr();
+	const FString self = refusal(*TTypeDescOf<enumformer::ESelfNamed>::Value);
+	EXPECT_TRUE(self.Contains("type 'EnumTest.SelfNamed'") && self.Contains("enum entry 'Only'") && self.Contains("former name 'Only'")
+		&& self.Contains("own name")) << self.CStr();
+	const uint32 errors = registry->GetErrorCount();
+
+	// A rename of the case alone: "SRGB" reads as Srgb through the redirect, and no other entry takes it.
+	const TypeId recased = registry->Register(*TTypeDescOf<enumformer::ERecased>::Value, module.Context);
+	ASSERT_NE(recased, InvalidTypeId) << FString(registry->GetLastErrorText()).CStr();
+	EXPECT_EQ(registry->GetErrorCount(), errors);
+	const STypeInfo* const info = registry->Get(recased);
+	ASSERT_NE(info, nullptr);
+	bool bFormer = false;
+	EXPECT_EQ(FindEnumEntry(*info, "SRGB", &bFormer), &info->EnumEntries[0]);
+	EXPECT_TRUE(bFormer);
+	EXPECT_EQ(FindEnumEntry(*info, "Srgb", &bFormer), &info->EnumEntries[0]);
+	EXPECT_FALSE(bFormer);
+}
+
 TEST(EnumFormerNamesTest, AnImporterSettingsEnumReadsAFormerNameInAFolderRuleAndAMetaAsTheEntryAndWritesItsName)
 {
 	// Settings text is read through reflect::FindEnumEntry (piece X6; finalize no longer refuses such a settings type): the
@@ -635,12 +732,12 @@ TEST(EnumFormerNamesTest, InTheRegistryAFileWhoseSettingSaysAFormerNameIsRedirec
 	registry.ShutDown();
 }
 
-TEST(EnumFormerNamesTest, EverySpellingOfASettingsEnumEntrysNameStaysThatEntryWhenAnotherEntrysFormerNameFoldsToIt)
+TEST(EnumFormerNamesTest, EverySpellingOfASettingsEnumEntrysNameStaysThatEntryAndAFormerNameInAnyCaseIsItsEntryThroughARedirect)
 {
 	// Settings text has always matched an entry's name under the portable fold, and a former name is tried only after every
-	// name (MatchEnumSetting): Linear's former name "SRGB" registers beside the entry Srgb (registration compares byte for
-	// byte), yet "SRGB" in `validate`, a meta and a rule file stays Srgb, unredirected, as it was before Linear took the
-	// name, while Linear's other former name, in any case, is Linear through a redirect.
+	// name (MatchEnumSetting): "SRGB" in `validate`, a meta and a rule file is Srgb, unredirected, while Linear's former name,
+	// in any case, is Linear through a redirect. (Until Y6, Linear also took the former name "SRGB" here, which folds to
+	// Srgb's name, to pin that order; registration now refuses that shape: EColorSpaceClash.)
 	FRT_TEST_MEMORY_POOL();
 	const CTypeRegistry& registry = CTypeRegistry::Get();
 	const test::CScopedTestTypes types { test::TypeDescOf<enumformer::SSwatchSettings>() };
@@ -975,6 +1072,76 @@ TEST(EnumFormerNamesTest, InTheRegistryADocumentAndACsvCellThatSayAFormerNameAre
 	EXPECT_EQ(query("rows Grade=Epic"), Names({ gem.View() }));
 	EXPECT_EQ(query("rows Grade=Mythic"), Names({ gem.View() }));
 	EXPECT_EQ(query("rows Grade=Common"), Names({ FString(table + "#Coin").View() }));
+	registry.ShutDown();
+}
+
+TEST(EnumFormerNamesTest, AQueryByAnEntrysNameOrFormerNameInAnyCaseFindsThatEntrysRecordsAsTextAndAsABuiltPredicate)
+{
+	// The query's enum comparison matches in the settings readers' order (MatchEnumSetting): an entry's name byte for byte,
+	// then under the portable fold, then a former name byte for byte, then under the fold. `ColorSpace=SRGB`, as text and as
+	// a built predicate, finds the Srgb records; Linear's former name, in any case, finds the Linear records. (Y6 proved the
+	// order with Linear also taking the former name "SRGB", which folds to Srgb's name: with the old order, a former name
+	// byte for byte before the names under the fold, `=SRGB`, `!=SRGB`, `in (SRGB,Gamma)` and the built predicate failed.
+	// Registration now refuses that shape - EColorSpaceClash - so no registered enum can tell the two orders apart.)
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<enumformer::SPaint>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Фарби кольорів");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Paints/Небо.frt", "$type: EnumTest.Paint\nColorSpace: Srgb\n");
+	tree.WriteProjectContent("Paints/Плівка.frt", "$type: EnumTest.Paint\nColorSpace: Linear\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	assets::SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const assets::CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	assets::CAssetRegistry registry(desc);
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+
+	const assets::CRegistryView& view = registry.Live();
+	const auto pathsOf = [&view] (const std::vector<assets::SRecordId>& Records)
+	{
+		std::vector<FString> paths;
+		for (const assets::SRecordId record : Records)
+		{
+			assets::SAssetData data;
+			EXPECT_TRUE(view.GetRecord(record, data));
+			paths.push_back(std::move(data.MountPath));
+		}
+		std::sort(paths.begin(), paths.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
+		return paths;
+	};
+	const auto query = [&view, &pathsOf] (FStringView Text)
+	{
+		std::vector<assets::SRecordId> records;
+		SDiagnostic error;
+		EXPECT_TRUE(view.RunText(Text, records, &error).has_value()) << FString(Text).CStr() << ": " << error.Message.CStr();
+		return pathsOf(records);
+	};
+	const std::vector<FString> srgb = Names({ "/Project/Paints/Небо.frt" });
+	const std::vector<FString> linear = Names({ "/Project/Paints/Плівка.frt" });
+	const std::vector<FString> both = Names({ "/Project/Paints/Небо.frt", "/Project/Paints/Плівка.frt" });
+	const std::pair<FStringView, const std::vector<FString>*> cases[] = {
+		{ "ColorSpace=Srgb", &srgb }, { "ColorSpace=SRGB", &srgb }, { "colorspace=srgb", &srgb }, { "ColorSpace!=SRGB", &linear },
+		{ "ColorSpace=Linear", &linear }, { "ColorSpace=Gamma", &linear }, { "ColorSpace=gAMMA", &linear },
+		{ "ColorSpace in (SRGB,Gamma)", &both },
+	};
+	for (const auto& [text, expected] : cases)
+	{
+		EXPECT_EQ(query(text), *expected) << FString(text).CStr() << "\n" << assets::registry_test::Dump(view).CStr();
+	}
+
+	// The same literal in a built predicate compiles through the same comparison.
+	assets::SAssetQuery built;
+	built.Where("ColorSpace", assets::ECompare::Eq, assets::STagValue::FromLiteral("SRGB", false));
+	assets::SCompiledQuery compiled;
+	SDiagnostic error;
+	ASSERT_TRUE(view.Compile(built, compiled, &error)) << error.Message.CStr();
+	std::vector<assets::SRecordId> records;
+	EXPECT_EQ(view.Run(compiled, records), 1u);
+	EXPECT_EQ(pathsOf(records), srgb);
 	registry.ShutDown();
 }
 
