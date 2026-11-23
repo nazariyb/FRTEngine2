@@ -37,6 +37,7 @@
 #include <optional>
 #include <span>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "TestCommon.h"
@@ -168,11 +169,16 @@ TEST(StreamableBenchmarkTest, IdlePumpAndAPumpWithAHundredChangesOverTenThousand
 
 namespace
 {
-// The line a project made from the Blank or Demo template (FRT.bat new) declares its game's types with, and the
-// layout's in its place.
+// The line a project made from the Demo template (FRT.bat new) declares its game's types with, and the layout's in its
+// place.
 constexpr FStringView TemplateRegisterTypes = "static void RegisterTypes (frt::SGameTypeRegistrar& /*Registrar*/) {}";
 constexpr FStringView LaidOutRegisterTypes =
 	"static void RegisterTypes (frt::SGameTypeRegistrar& Registrar) { (void)FRT_REGISTER_TYPES(Registrar.Types, frt::test::dataset::SSmallData); }";
+// A game that registers types already (Blank: its scene and shape rows, BlankGame.h): its one FRT_REGISTER_TYPES call
+// gains the type as its first.
+constexpr FStringView RegisteringRegisterTypes = "static void RegisterTypes (frt::SGameTypeRegistrar& Registrar)";
+constexpr FStringView RegisterTypesCall = "FRT_REGISTER_TYPES(Registrar.Types, ";
+constexpr FStringView LaidOutRegisterTypesCall = "FRT_REGISTER_TYPES(Registrar.Types, frt::test::dataset::SSmallData, ";
 constexpr FStringView GameInstanceInclude = "#include \"GameInstance.h\"";
 constexpr FStringView SmallDataInclude = "#include \"N6SmallData.h\"";
 // What the game header includes after GameInstance.h, which declares SGameTypeRegistrar only: its definition and the type.
@@ -181,9 +187,9 @@ constexpr FStringView LaidOutIncludes = "#include \"Engine/GameTypes.h\"\n#inclu
 /**
  * Makes the game module of the project at Project (one FRT.bat new made from Blank or Demo) compile and register
  * N6Test.SmallData, so the laid-out documents gather as data assets: SmallDataType.h copied as Source/N6SmallData.h, its
- * descriptor defined in Source/N6SmallData.cpp, and the game header's empty RegisterTypes registering the type (the
- * struct's closure brings its enum). Again on a project laid out already, it changes nothing in the game header. Empty
- * on success, else what to do by hand.
+ * descriptor defined in Source/N6SmallData.cpp, and the game header's RegisterTypes registering the type (Demo's empty
+ * one replaced; Blank's one FRT_REGISTER_TYPES call given the type first; the struct's closure brings its enum). Again
+ * on a project laid out already, it changes nothing in the game header. Empty on success, else what to do by hand.
  */
 FString RegisterSmallDataInProject (const std::filesystem::path& Project)
 {
@@ -218,11 +224,26 @@ FString RegisterSmallDataInProject (const std::filesystem::path& Project)
 		{
 			return {};   // laid out before
 		}
-		if (!text->Contains(TemplateRegisterTypes) || !text->Contains(GameInstanceInclude))
+		if (!text->Contains(GameInstanceInclude))
 		{
 			continue;
 		}
-		const FString patched = text->Replace(TemplateRegisterTypes, LaidOutRegisterTypes)
+		FString registered;
+		const FStringView view = text->View();
+		if (text->Contains(TemplateRegisterTypes))
+		{
+			registered = text->Replace(TemplateRegisterTypes, LaidOutRegisterTypes);
+		}
+		else if (text->Contains(RegisteringRegisterTypes) && view.Find(RegisterTypesCall) != FStringView::NotFound
+			&& view.Find(RegisterTypesCall) == view.FindLast(RegisterTypesCall))
+		{
+			registered = text->Replace(RegisterTypesCall, LaidOutRegisterTypesCall);
+		}
+		else
+		{
+			continue;
+		}
+		const FString patched = std::move(registered)
 			.Replace(GameInstanceInclude, FString::Format("{}\n{}", GameInstanceInclude, LaidOutIncludes).View());
 		if (!platform::WriteFileText(entry.path(), patched.View()))
 		{
@@ -230,8 +251,9 @@ FString RegisterSmallDataInProject (const std::filesystem::path& Project)
 		}
 		return {};
 	}
-	return FString::Format("no header under {} includes GameInstance.h and declares the template's empty RegisterTypes: include "
-		"N6SmallData.h in the game's header and register frt::test::dataset::SSmallData in its RegisterTypes by hand", FString::FromPath(source));
+	return FString::Format("no header under {} includes GameInstance.h and declares the template's RegisterTypes (Demo's empty one, "
+		"or one with a single FRT_REGISTER_TYPES call): include N6SmallData.h in the game's header and register "
+		"frt::test::dataset::SSmallData in its RegisterTypes by hand", FString::FromPath(source));
 }
 }
 
