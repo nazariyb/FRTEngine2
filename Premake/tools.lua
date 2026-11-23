@@ -2268,7 +2268,14 @@ newaction
 		-- module that is not built, or older than its sources, would leave the cook without the game's
 		-- types as they are. The stamp says AssetTool was built here (FRT.bat assets builds it again
 		-- otherwise).
-		build(project, assetToolConfiguration, "AssetTool")
+		local bBuilt, buildError = pcall(build, project, assetToolConfiguration, "AssetTool")
+		if not bBuilt then
+			-- Unlike FRT.bat assets (buildAssetTool), never the build that is there: a stale AssetTool or game
+			-- module would cook the game's types as they were. The usual cause, an editor, a Launcher or another
+			-- AssetTool running the Development build and holding Core's DLL, shows above only as a linker error.
+			fail("package: " .. tostring(buildError) .. ": if the linker could not write a file, an editor, a Launcher " ..
+				"or another AssetTool running the Development build has it open; close it and package again")
+		end
 		writeBinary(assetToolStamp, os.date("!%Y-%m-%dT%H:%M:%SZ") .. "\n")
 		local target = cookTarget(configuration)
 		cookForPackage(project, target)
