@@ -35,8 +35,10 @@
  * sleeps (a wrapped group whose inner read is still in flight is waited for on a condition variable). The sink is always
  * called outside the fake's lock, one group per call.
  *
- * Failures: the fault hook can fail any read; a missing file, a read past the end of a file, a GPU destination and
- * EIoCodec::GDeflate fail their read. A failed read fails its group (SIoGroupStatus::FirstFailure names the first).
+ * Failures: the fault hook can fail any read; a missing file, a read past the end of a file, a read larger than
+ * GetMaxReadBytes() (as DirectStorage fails one its staging buffer cannot hold), a GPU destination and EIoCodec::GDeflate
+ * fail their read. A failed read fails its group (SIoGroupStatus::FirstFailure names the first). GetMaxReadBytes() is
+ * SDesc::MaxReadBytes when set, else the inner backend's when wrapped, else platform::MaxIoRequestBytes.
  *
  * Cancel semantics (as DirectStorage's): Cancel(Mask, Value) marks every pending read whose (CancelTag & Mask) == Value;
  * a cancelled read may still land - the seed decides, unless bCancelledReadsMayLand is false - but always before its
@@ -92,6 +94,7 @@ public:
 		double LateDelayMs = 0.0;
 		bool bCancelledReadsMayLand = true;
 		bool bReportCancelledAtOnce = false;
+		uint32 MaxReadBytes = 0u;   // GetMaxReadBytes(); 0: the inner backend's, or platform::MaxIoRequestBytes unwrapped
 	};
 
 	// One read as the fault hook sees it (Path: the path it was opened with; Batch from 1, Group within the batch).
@@ -263,6 +266,20 @@ public:
 	// ---- platform::IIoBackend ----
 
 	[[nodiscard]] FStringView GetName () const noexcept override { return "Fake"; }
+
+	[[nodiscard]] uint32 GetMaxReadBytes () const override
+	{
+		if (Desc.MaxReadBytes != 0u)
+		{
+			return Desc.MaxReadBytes;
+		}
+		platform::IIoBackend* inner = nullptr;
+		{
+			const std::lock_guard lock(Mutex);
+			inner = Inner;
+		}
+		return inner != nullptr ? inner->GetMaxReadBytes() : platform::MaxIoRequestBytes;
+	}
 
 	platform::HIoFile OpenFile (FStringView Path, FString* OutError = nullptr) override
 	{
@@ -679,8 +696,9 @@ private:
 		{
 			return false;
 		}
+		const uint32 maxReadBytes = Desc.MaxReadBytes != 0u ? Desc.MaxReadBytes : platform::MaxIoRequestBytes;   // unwrapped
 		if (Read.bInjectedFailure || !Read.Source || io.Memory == nullptr || io.NativeResource != nullptr
-			|| io.Codec != platform::EIoCodec::None || io.RawSize != io.Size || io.Offset > Read.Source->size()
+			|| io.Codec != platform::EIoCodec::None || io.RawSize != io.Size || io.Size > maxReadBytes || io.Offset > Read.Source->size()
 			|| Read.Source->size() - io.Offset < io.Size)
 		{
 			return false;

@@ -32,7 +32,11 @@
  *
  * Threads. OpenFile is synchronous and runs on workers (the dispatcher's open tasks), never on the main thread or the I/O
  * thread; Issue, Cancel and AttachGpuDevice run on the dispatcher's owner (the main thread); CloseFile on any thread once
- * no read of the file is in flight; GetStats and GetName on any thread. The sink is called on the backend's I/O thread
+ * no read of the file is in flight; GetStats, GetName and GetMaxReadBytes on any thread.
+ *
+ * Read sizes. A read is at most the backend's GetMaxReadBytes(): MaxIoRequestBytes, or less where the backend holds less
+ * (DirectStorage: its staging buffer). A longer read fails its group, so the dispatcher splits a longer chunk into
+ * consecutive reads of at most that size, all in the chunk's group. The sink is called on the backend's I/O thread
  * (CBlockingIoBackend: on the calling thread, before Issue returns) and only posts (IIoCompletionSink).
  */
 namespace frt::platform
@@ -47,6 +51,10 @@ enum class EIoPriority : uint8
 };
 
 inline constexpr uint32 IoPriorityCount = 4u;
+
+// The largest stored size of one read: the pak format's MaxRequestBytes (§8.6 "Set-up and limits", §11.4). A backend
+// may take less (IIoBackend::GetMaxReadBytes).
+inline constexpr uint32 MaxIoRequestBytes = 16u << 20u;
 
 // The backend's codec. zstd is not one: the decoder decompresses it (decision 14).
 enum class EIoCodec : uint8
@@ -73,7 +81,8 @@ struct HIoBatch
 	constexpr bool operator== (const HIoBatch&) const noexcept = default;
 };
 
-// One read: independently decodable, RawSize at most the staging size (§8.6 "Set-up and limits").
+// One read: Size at most the backend's GetMaxReadBytes() (§8.6 "Set-up and limits"); with a backend codec (M12),
+// independently decodable.
 struct SIoRead
 {
 	HIoFile File;                        // file source
@@ -152,6 +161,10 @@ public:
 
 	// "Blocking", "DirectStorage", "Fake": what the stage's start-up line names (`[assets] stage: backend=...`).
 	[[nodiscard]] virtual FStringView GetName () const noexcept = 0;
+
+	// The largest Size of one read this backend takes (see "Read sizes" above): MaxIoRequestBytes unless the backend
+	// holds less. Any thread.
+	[[nodiscard]] virtual uint32 GetMaxReadBytes () const { return MaxIoRequestBytes; }
 
 	// Synchronous; a worker's open task, never the main thread or the I/O thread. Path is absolute, UTF-8. Invalid on
 	// failure, with the reason in OutError when given.
