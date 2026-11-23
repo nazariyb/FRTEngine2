@@ -92,7 +92,10 @@ twice, bypassing the DDC, the outputs compared byte for byte: no BUILD002), Demo
 with -Ddc:Verify=100 (every DDC hit, shader or asset, built again and compared: no BUILD002) against their
 baselines, assets cook --verify of each template for both Win64 targets (two cooks from empty DDCs, byte-identical),
 and HEADLESS_TEMPLATE packaged in Release-Headless (no Agility SDK, no shader compiler) running as step 7's packages
-do, its fonts left unread. Then it builds Release
+do, its fonts left unread; and design 8.6's and 5.10's figures (M6 verification V13, DESIGN_TARGET_TESTS): the warm-DDC
+load of 10k small data assets through the blocking backend and through DirectStorage, and the 10k cooked-registry mount,
+in Development's Core-Test, printed against their design targets and failing only when a test fails or does not run
+(the figures that count are taken alone, pinned). Then it builds Release
 (the frozen templates' monolithic executables with it) and runs its
 Core-Test.exe over the asset system's benchmark suites (NIGHTLY_REGISTRY_FILTER, each of whose patterns must name a
 test), the DISABLED_ 100k/1M/100k + 500k ones and the D7 YAML gate included, compared with a reference build of main
@@ -262,6 +265,17 @@ NIGHTLY_REGISTRY_FILTER = ':'.join((
     'DataViewTest.DISABLED_ALargeResultAt100kAssetsAnd500kRows',
     'DirectStorageIoBackendTest.DISABLED_TenThousand*',
 ))
+# --nightly's design-target step (M6 verification V13; design 8.6, 8.7 and 5.10): the warm-DDC load of 10k small data
+# assets through CBlockingIoBackend and through DirectStorage, in one process so the 10k set is built cold once, and the
+# mount of a 10k-record cooked registry, in Development's Core-Test (Release's has no dev tools and skips both loads).
+# Their figures (LoadMs, PeakCpuMB against ResidentCpuMB, the mount's milliseconds) are printed against their design
+# targets and judged by nothing here: a loaded nightly is no place for them, so the step fails only when a test fails or
+# does not run, and the figures that count come from runs alone on CCD0.
+DESIGN_TARGET_TESTS = (
+    'StreamableBenchmarkTest.DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDdc',
+    'DirectStorageIoBackendTest.DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDdc',
+    'CookedRegistryTest.DISABLED_TenThousandRecordsMountWithinTheDesignTarget',
+)
 # The game module ABI's compile test (Premake/Projects/core-test.lua): the templates' game code of the previous ABI,
 # built by every engine build as FrozenTemplate-<Name>, a DLL in Debug and Development and the monolithic game in
 # Release, under Intermediate/FrozenTemplates/<Name>.
@@ -1088,6 +1102,57 @@ class Gate:
         if code != 0:
             raise StepFailed(summary if summary.startswith('not judged') else f'not judged: {summary}')
         return summary
+
+    def design_targets(self, log):
+        """--nightly (M6 verification V13): the tests of DESIGN_TARGET_TESTS in Development's Core-Test, one process, the
+        DISABLED_ ones run, with nothing judged by time (FRT_PERF_JUDGE=0) and every figure appended to a file
+        (FRT_PERF_FIGURES), whose rows go into the timings beside their design targets, met or MISSED. A test that is no
+        longer listed (renamed or removed), fails or is skipped (it measured nothing) fails the step; a missed design
+        target does not."""
+        exe = BINARIES / 'Core-Test-Development-Default.exe'
+        if not exe.exists():
+            raise StepFailed(f'no {exe.name}')
+        missing = [name for name in DESIGN_TARGET_TESTS if not self.list_tests(exe, name)]
+        if missing:
+            raise StepFailed(f'{exe.name} lists no ' + ', '.join(missing) + ' (renamed or removed? DESIGN_TARGET_TESTS)')
+        figures = self.run_dir / 'DesignTargets.jsonl'
+        figures.unlink(missing_ok=True)
+        env = dict(self.env_for(log), FRT_PERF_FIGURES=str(figures), FRT_PERF_JUDGE='0')
+        code, seconds = run([exe, '--gtest_also_run_disabled_tests', f'--gtest_filter={":".join(DESIGN_TARGET_TESTS)}'],
+                            log, cwd=ROOT, env=env, timeout=NIGHTLY_TIMEOUT)
+        self.timings.append(('design-target tests (Development, unpinned, under the nightly\'s load)', f'{seconds:.1f} s'))
+        text = Path(log).read_bytes().decode('utf-8', errors='replace')
+        rows = []
+        try:
+            lines = figures.read_text(encoding='utf-8').splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            try:
+                figure = json.loads(line)
+            except ValueError:
+                continue
+            value, spec = figure.get('value'), figure.get('spec')
+            if value is None:
+                continue
+            target = '' if spec is None else f' (design target {spec:g}: {"met" if value <= spec else "MISSED"})'
+            what = f'{figure.get("test", "?")} {figure.get("name", "?")}'
+            self.timings.append((f'design target, {what}', f'{value:.3f} {figure.get("unit", "")}{target}'))
+            if spec is not None:
+                rows.append(f'{figure.get("name")} {value:.1f} {figure.get("unit", "")}'
+                            f' ({"met" if value <= spec else "MISSED"} {spec:g})')
+        if code is None:
+            raise StepFailed(f'timed out after {NIGHTLY_TIMEOUT / 60:g} min and was killed (log: {log})')
+        if code != 0:
+            names = re.findall(r'^\[  FAILED  \] (\w+\.\w+)', text, re.MULTILINE)
+            raise StepFailed(f'exit code {code}' + (': ' + ', '.join(sorted(set(names))[:3]) if names else '') + f' (log: {log})')
+        skipped = sorted(set(re.findall(r'^\[  SKIPPED \] (\w+\.\w+)', text, re.MULTILINE)))
+        if skipped:
+            raise StepFailed('skipped, so measured nothing: ' + ', '.join(skipped) + f' (log: {log})')
+        ran = re.findall(r'\[       OK \] (\S+)', text)
+        if len(set(ran)) != len(DESIGN_TARGET_TESTS):
+            raise StepFailed(f'{len(set(ran))} of {len(DESIGN_TARGET_TESTS)} tests ran (log: {log})')
+        return (f'{len(ran)} test(s) passed, figures not judged here: ' + '; '.join(rows)) if rows else f'{len(ran)} test(s) passed, no figure reported'
 
     # The hosts' start-up line (CAssetRegistry::WaitBeforeBuildWorld).
     INITIAL_SCAN_LINE = re.compile(r'\[assets\] initial scan: (\d+) files, (\d+) records, ([\d.]+) ms; BuildWorld waited ([\d.]+) ms')
@@ -2142,6 +2207,8 @@ class Gate:
                 self.broken.add((HEADLESS_TEMPLATE, 'Release-Headless'))
             self.step(f'packaged smoke run, {HEADLESS_TEMPLATE} (Release-Headless)', self.packaged_smoke, HEADLESS_TEMPLATE,
                       'Release-Headless', needs=[(HEADLESS_TEMPLATE, 'Release-Headless')])
+            self.step('10k data assets and the 10k mount (Development, design targets)', self.design_targets,
+                      needs=[('engine', 'Development')])
             self.build_engine('Release')
             self.step('registry benchmarks relative to the reference (Release, pinned)', self.nightly_relative,
                       needs=[('engine', 'Release')])
