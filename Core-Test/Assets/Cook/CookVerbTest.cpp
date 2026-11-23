@@ -1,8 +1,9 @@
 // The cook verbs through AssetTool (AssetTool/Source/CookCommandlets.cpp and dump's cooked forms in RegistryCommandlets.cpp;
 // M6 decision 48; piece I6), over a scratch project with a non-ASCII path, a user data directory and a DDC of its own.
 // Invariants: `assets cook` cooks the project's Raw file (and the engine's fonts) into Local/Cooked/<Target>/ and reports it
-// in --json; `cook --verify` finds two cooks from empty DDCs byte-identical and leaves no verify directory behind; `why`
-// gives the asset's BuildState step and its instigator in the last cook; `size --json` reports the cook's assets; `dump
+// in --json; `cook --verify` removes an earlier verify's directory, its files past MAX_PATH included, finds two cooks from
+// empty DDCs byte-identical and leaves no verify directory behind; `why` gives the asset's BuildState step and its
+// instigator in the last cook; `size --json` reports the cook's assets; `dump
 // chunk` checks each chunk of a chunk file against the cooked registry beside it; `dump cooked-registry` mounts the file
 // and says this executable would mount it. Six AssetTool launches, each scanning /Engine, and the cooks build the engine's
 // four fonts into their empty DDCs: 0.8 s in Development, 2.3 s in Debug (the Debug AssetTool), which is over the ~2 s rule
@@ -51,8 +52,7 @@ public:
 	{
 		platform::SetEnvironmentPath("FRT_USER_DATA_DIR", PreviousUserData);
 		platform::SetEnvironmentPath("FRT_DDC_DIR", PreviousDdc);
-		std::error_code ec;
-		std::filesystem::remove_all(Dir, ec);
+		(void)platform::RemoveTree(Dir);
 	}
 
 	CScopedCookVerbEnvironment (const CScopedCookVerbEnvironment&) = delete;
@@ -120,10 +120,17 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 	ASSERT_TRUE(sources.has_value());
 	EXPECT_TRUE(sources->Contains("/Project/Bin/Шрифт.bin\n")) << sources->CStr();
 
+	// An earlier verify's leftover, past MAX_PATH as a DDC file is from a project root of about 164 characters: it goes
+	// before the cooks (their DDCs start empty) and the verify that matched leaves nothing either (I6b).
+	const std::filesystem::path verifyDir = FString::FromPath(cooked).Append(".verify").ToPath();
+	const std::filesystem::path leftover = verifyDir / "A" / "DDC" / std::filesystem::path(std::wstring(200u, L'д'))
+		/ FStringView("Залишок.val").ToPath();
+	ASSERT_GE(leftover.native().size(), 260u) << "the premise: past MAX_PATH";
+	ASSERT_TRUE(platform::WriteFileBytes(leftover, FStringView("stale").AsBytes()));
 	const test::SProcessResult verify = run({ "cook", "--verify", "--json" });
 	EXPECT_EQ(verify.ExitCode, 0) << verify.Output.CStr() << verify.Errors.CStr();
 	EXPECT_TRUE(verify.Output.Contains("\"kind\":\"verify\"") && verify.Output.Contains("\"differences\":0")) << verify.Output.CStr();
-	EXPECT_FALSE(std::filesystem::exists(FString::FromPath(cooked).Append(".verify").ToPath())) << "a verify that matched leaves nothing";
+	EXPECT_FALSE(platform::Stat(verifyDir).has_value()) << "a verify that matched leaves nothing";
 
 	const test::SProcessResult why = run({ "why", "/Project/Bin/Шрифт.bin", "--json" });
 	EXPECT_EQ(why.ExitCode, 0) << why.Output.CStr() << why.Errors.CStr();
