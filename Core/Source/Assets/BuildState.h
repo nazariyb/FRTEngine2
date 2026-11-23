@@ -286,7 +286,9 @@ private:
  * Appends reach the OS before the step runs, so they survive the process dying (not a power loss,
  * which the journal does not need to survive). Thread-safe: steps begin and end on worker threads.
  * Only the Owner.lock owner opens it; a read-only run reads the crashed steps with ReadCrashedSteps,
- * which writes nothing, and keeps its own pairs in memory (the build service).
+ * which writes nothing, and keeps its own pairs in memory (the build service). While the owner is alive,
+ * a B line it wrote since it started has no E yet because its builder is still running, not because it
+ * crashed: such a reader leaves those out (ReadCrashedSteps' BegunBefore).
  */
 // A step the journal saw begin and never end, with the StaticKey it began under (nullopt: a B line without one).
 struct SCrashedBuildStep
@@ -316,8 +318,10 @@ public:
 	[[nodiscard]] std::vector<SCrashedBuildStep> GetCrashedStepKeys () const;
 	[[nodiscard]] bool IsCrashed (const SBuildStepId& Step) const;
 	// The crashed steps of the journal at File, read without rewriting it or opening it for writing (a read-only run),
-	// in byte order of their text form; empty for a missing file.
-	[[nodiscard]] static std::vector<SCrashedBuildStep> ReadCrashedSteps (const std::filesystem::path& File);
+	// in byte order of their text form; empty for a missing file. With BegunBefore, a UTC time as the B lines write it
+	// ("2026-10-24T12:34:56Z"), only the steps whose B line is older: one that began at or after it may still be running in
+	// a writer that is alive (the build service passes its Owner.lock holder's start). A B line without a time is older.
+	[[nodiscard]] static std::vector<SCrashedBuildStep> ReadCrashedSteps (const std::filesystem::path& File, FStringView BegunBefore = {});
 
 	// StaticKey, when given, is written into the B line (see the class comment).
 	bool BeginStep (const SBuildStepId& Step, FString* OutError = nullptr, const hash::SContentHash* StaticKey = nullptr);

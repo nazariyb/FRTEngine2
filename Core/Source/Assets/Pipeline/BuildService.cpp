@@ -22,6 +22,7 @@
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/MountPaths.h"
+#include "Assets/OwnerLock.h"
 #include "Assets/Pipeline/BuilderRegistry.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
@@ -32,6 +33,7 @@
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Platform/FileSystem.h"
+#include "Platform/Module.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/DocumentIO.h"
@@ -2572,6 +2574,28 @@ void CBuildService::SetReadSourceHookForTest (void (*Hook) (const SBuildStepId& 
 }
 
 
+namespace
+{
+// The crash journal under Root as a process that does not own the mount reads it (decision 54). A B line without its E is a
+// crash once the process that wrote it is gone. While the mount's owner is alive (its Owner.lock names a running process),
+// a step it began since it started may be in its builder still, so only the steps from before its start count: an
+// earlier owner's crashes, which its Open kept. No lock, one that cannot be read, or one whose process is gone: every open
+// step is a crash.
+std::vector<SCrashedBuildStep> ReadCrashedStepsBesideTheOwner (const std::filesystem::path& Root)
+{
+	FString ownerStart;
+	if (const std::optional<std::vector<uint8>> lock = platform::ReadFileBytes(GetOwnerLockPath(Root), nullptr))
+	{
+		const FStringView text(reinterpret_cast<const char*>(lock->data()), static_cast<uint32>(lock->size()));
+		if (const std::optional<SLockOwner> owner = ParseOwnerLock(text); owner && platform::IsProcessAlive(owner->ProcessId))
+		{
+			ownerStart = owner->StartTime;
+		}
+	}
+	return CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(Root), ownerStart.View());
+}
+}
+
 std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc, FString* OutError)
 {
 	const auto fail = [OutError] (FStringView Why) -> std::unique_ptr<CBuildService>
@@ -2631,7 +2655,7 @@ std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc
 		else
 		{
 			(void)CBuildStateLog::ReadEntries(statePath, keep);
-			for (SCrashedBuildStep& crashed : CBuildJournal::ReadCrashedSteps(journalPath))
+			for (SCrashedBuildStep& crashed : ReadCrashedStepsBesideTheOwner(Desc.StateRoot))
 			{
 				impl->Crashed[crashed.Step.ToString()] = crashed.StaticKey;
 			}
@@ -2653,7 +2677,7 @@ std::vector<SBuildStepProblem> ReadBuildStepProblems (const std::filesystem::pat
 			problems[Entry.Step.ToString()] = SBuildStepProblem { Entry.Step, Entry.Status, Entry.Diagnostics };
 		}
 	});
-	for (SCrashedBuildStep& crashed : CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(Root)))
+	for (SCrashedBuildStep& crashed : ReadCrashedStepsBesideTheOwner(Root))
 	{
 		problems[crashed.Step.ToString()] = SBuildStepProblem { crashed.Step, EBuildStatus::Crashed,
 			{ FString("it crashed its process when it last ran; skipped until it is retried or its source changes") } };

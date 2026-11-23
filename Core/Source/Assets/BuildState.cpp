@@ -1003,13 +1003,31 @@ std::optional<hash::SContentHash> ParseBeginKey (FStringView Line)
 	const FStringView key = rest.ConsumeToken(' ');
 	return key.IsEmpty() ? std::nullopt : hash::SContentHash::Parse(key);
 }
+
+// The time of a B line as FormatUtcNow writes it ("2026-10-24T12:34:56Z"); empty for a line without one in that form.
+FStringView ParseBeginTime (FStringView Line)
+{
+	FStringView rest = Line;
+	(void)rest.ConsumeToken(' ');   // B
+	(void)rest.ConsumeToken(' ');   // the step
+	const FStringView time = rest.ConsumeToken(' ');
+	const bool bShaped = time.Len() == 20u && time[4] == '-' && time[7] == '-' && time[10] == 'T' && time[13] == ':' && time[16] == ':'
+		&& time[19] == 'Z';
+	return bShaped ? time : FStringView();
+}
 }
 
-std::vector<SCrashedBuildStep> CBuildJournal::ReadCrashedSteps (const std::filesystem::path& File)
+std::vector<SCrashedBuildStep> CBuildJournal::ReadCrashedSteps (const std::filesystem::path& File, FStringView BegunBefore)
 {
 	std::vector<SCrashedBuildStep> crashed;
 	for (const auto& [step, line] : ReadOpenSteps(File))
 	{
+		// Times of one fixed form compare as text, in time order.
+		const FStringView began = ParseBeginTime(line.View());
+		if (!BegunBefore.IsEmpty() && !began.IsEmpty() && began >= BegunBefore)
+		{
+			continue;
+		}
 		if (std::optional<SBuildStepId> id = SBuildStepId::Parse(step))
 		{
 			crashed.push_back(SCrashedBuildStep { std::move(*id), ParseBeginKey(line) });

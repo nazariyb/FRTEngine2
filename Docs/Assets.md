@@ -893,10 +893,13 @@ materials and input still load by path, as before (M7-M10).
 - **Crashed and failed builds** (decision 54). Every build step appends `B <step>` (with its StaticKey) before it runs and
   `E <step> <result>` after it, so a `B` with no `E` at start-up marks the step crashed: `Ensure` answers Failed with an
   error naming it until a Retry (`IBuildProvider::Retry`: the Loaded assets window's Retry, `assets build --retry`) or a
-  source change. A failed step writes nothing to the DDC and keeps the last good output and locations in service; its
-  diagnostics stay in its `BuildState` entry, recorded with the inputs the builder read (an absent upstream is an "Asset"
-  input that stays current only while the id is still absent), and `assets status` lists them in a "builds" section.
-  Scheduler-level, DDC-I/O and in-memory failures are not recorded, so `status` lists builder failures only.
+  source change. A guest or read-only run (and `assets status`) reading the journal while the owner is alive (its
+  `Owner.lock` names a running process) counts only the `B` lines from before the owner started: a later one without its
+  `E` is a step still running there. A failed step writes nothing to the DDC and keeps the last good output and
+  locations in service; its diagnostics stay in its `BuildState` entry, recorded with the inputs the builder read (an
+  absent upstream is an "Asset" input that stays current only while the id is still absent), and `assets status` lists
+  them in a "builds" section. Scheduler-level, DDC-I/O and in-memory failures are not recorded, so `status` lists
+  builder failures only.
 - **Transient builds** (`ECachePolicy::Transient`, in memory, never written to the DDC or `BuildState`): an open
   document's unsaved edits (decision 25, "The inspector (M6)"), a source flagged `VCS001` (CRLF in a hashed text file:
   it builds in memory and still loads) and a builder that always builds transient. A dependent of such an upstream

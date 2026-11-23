@@ -8,7 +8,8 @@
 // stamp, a version-1 log is started anew, and ReadEntries reads the owner's log without writing it. The
 // journal: a step that began and never ended - its process died - is reported crashed, stays so across
 // restarts, and is cleared by its end or Retry; its B line carries the StaticKey (decision 54), which a
-// read-only run reads without rewriting the journal.
+// read-only run reads without rewriting the journal, leaving out on request the steps a live owner began
+// since it started.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -817,6 +818,27 @@ TEST_F(BuildStateTest, ABeginLineCarriesItsStaticKeyAndReadCrashedStepsWritesNot
 	ASSERT_EQ(retried.size(), 1u);
 	EXPECT_EQ(retried[0].Step, MakeStep(2u));
 	EXPECT_FALSE(retried[0].StaticKey.has_value());
+}
+
+// A reader beside a live owner passes the owner's start: a step whose B line is at or after it may still be inside the
+// owner's builder and is left out, while an older one is crashed, and so is one whose line has no time to tell by.
+TEST_F(BuildStateTest, ReadCrashedStepsLeavesOutTheStepsBegunAtOrAfterAGivenTime)
+{
+	ASSERT_TRUE(platform::WriteFileText(JournalPath, FString::Format("B {} 2026-10-24T09:59:59Z\nB {} 2026-10-24T10:00:00Z\n"
+		"B {} 2026-10-24T10:00:01Z\nB {}\nB {} not-a-time\n", MakeStep(1u).ToString(), MakeStep(2u).ToString(), MakeStep(3u).ToString(),
+		MakeStep(4u).ToString(), MakeStep(5u).ToString())));
+	const auto read = [this] (FStringView BegunBefore)
+	{
+		std::vector<SBuildStepId> steps;
+		for (const SCrashedBuildStep& crashed : CBuildJournal::ReadCrashedSteps(JournalPath, BegunBefore))
+		{
+			steps.push_back(crashed.Step);
+		}
+		return steps;
+	};
+	EXPECT_EQ(read({}), (std::vector<SBuildStepId> { MakeStep(1u), MakeStep(2u), MakeStep(3u), MakeStep(4u), MakeStep(5u) }));
+	EXPECT_EQ(read("2026-10-24T10:00:00Z"), (std::vector<SBuildStepId> { MakeStep(1u), MakeStep(4u), MakeStep(5u) }));
+	EXPECT_EQ(read("2020-01-01T00:00:00Z"), (std::vector<SBuildStepId> { MakeStep(4u), MakeStep(5u) }));
 }
 
 // The real thing: a process that begins a step and dies without a chance to clean up.
