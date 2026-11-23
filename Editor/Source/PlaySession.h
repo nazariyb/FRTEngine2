@@ -97,9 +97,11 @@ public:
 	// threw (logged): the session should end.
 	bool Tick (float RealDeltaSeconds, const SGameInput& Input);
 
-private:
+	// What the game's BeginPlay, Tick and EndPlay receive: the session's world, and SessionAssets as WorldAssets. While
+	// playing only. Public so the smoke test can load through it as game code would (V22).
 	SGameContext MakeContext () const;
 
+private:
 	CEngine& Engine;
 	const CGameModule& Module;
 	std::unique_ptr<assets::CLoadSet> SessionAssets;
