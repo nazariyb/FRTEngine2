@@ -112,10 +112,12 @@ std::optional<SFileStat> StatHandle (HANDLE Handle, const std::filesystem::path&
 
 // Directory and every missing directory above it. CreateDirectoryW on extended-length paths, not
 // std::filesystem::create_directories, which passes the path to Win32 as it is and so stops at
-// MAX_PATH. Walks up only past missing parents, then creates downward.
+// MAX_PATH. Prefixed from CreateDirectoryW's own limit, 12 units below MAX_PATH: unprefixed, a
+// directory path of 248-259 units fails with ERROR_FILENAME_EXCED_RANGE, which no parent fixes.
+// Walks up only past missing parents, then creates downward.
 void CreateDirectories (const std::filesystem::path& Directory)
 {
-	const std::filesystem::path win32 = windows::ToWin32Path(Directory);
+	const std::filesystem::path win32 = windows::ToWin32Path(Directory, windows::MaxDirectoryPathUnits);
 	if (CreateDirectoryW(win32.c_str(), nullptr) || GetLastError() != ERROR_PATH_NOT_FOUND)
 	{
 		return;   // created, there already (ERROR_ALREADY_EXISTS), or a failure no parent fixes
