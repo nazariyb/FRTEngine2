@@ -65,12 +65,14 @@ TEST(StreamableBenchmarkTest, ThousandSmallDataAssetsLoadFromAWarmDdc)
 	FRT_TEST_MEMORY_POOL();
 	// Development guards only (Release has no warm-DDC path), provisional until the orchestrator's whole-suite runs: about
 	// 2.5x the slowest of three runs of this test alone while other worktrees built (LoadMs 31.4-40.6 ms, main thread
-	// 30.4-36.4 us per asset, Request and Release 242-432 ns per asset, peak 0.121 MB, resident 0.114 MB), LoadMs 200 ms
-	// because the wall time stretches when the workers are starved - the main thread's time does not - (inside whole
-	// Core-Test runs on that loaded machine: medians 66 and 182 ms, single passes up to 267 ms, the main thread 36.6-44.2 us
-	// per asset); memory is the same on every machine.
+	// 30.4-36.4 us per asset, Request and Release 242-432 ns per asset, peak 0.121 MB, resident 0.114 MB), but LoadMs
+	// 550 ms: its wall time stretches when the workers are starved - the main thread's time does not - and on that loaded
+	// machine the median reached 182 ms inside a whole Core-Test run and 251.8 ms in a filtered run while three
+	// configurations built, single passes 267 ms (the main thread 36.6-44.2 us per asset), so 550 ms is about 2x the
+	// slowest pass and 2.2x the slowest median seen, a gross regression only (MainThreadUsPerAsset watches the main
+	// thread's own cost); memory is the same on every machine.
 	SWarmLoadBudgets budgets;
-	budgets.LoadMs = SBudget { -1.0, -1.0, -1.0, 200.0 };
+	budgets.LoadMs = SBudget { -1.0, -1.0, -1.0, 550.0 };
 	budgets.MainThreadUsPerAsset = SBudget { -1.0, -1.0, -1.0, 90.0 };
 	budgets.RequestReleaseNsPerAsset = SBudget { -1.0, -1.0, -1.0, 1100.0 };
 	budgets.PeakCpuMB = SBudget { -1.0, -1.0, -1.0, 0.5 };
