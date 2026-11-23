@@ -1,14 +1,21 @@
 #include "Assets/Catalog/RegistryCatalog.h"
 
+#include <algorithm>
+#include <cstring>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "Asserts.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Registry/RegistryStore.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Functional/MulticastDelegate.h"
+#include "Hash/StableHash.h"
 #include "Platform/Timestamp.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -22,6 +29,49 @@ namespace
 {
 	return platform::TimestampToSeconds(platform::ReadTimestamp());
 }
+
+// Record flags that change while what the asset loads from does not: its problems, deferred or stale tags, the editor's
+// overlay.
+constexpr ERecordFlags VolatileFlags = ERecordFlags::HasProblems | ERecordFlags::StaleTags | ERecordFlags::TagsPending
+	| ERecordFlags::LoadedThroughRedirect | ERecordFlags::Unsaved;
+
+// InputsOf's value for an id the view has no record of.
+constexpr uint64 NoRecord = 0u;
+
+// A few words hashed as one.
+class CWords
+{
+public:
+	void Add (uint64 Word) noexcept
+	{
+		if (Count == std::size(Words))
+		{
+			Words[0] = Hash();
+			Count = 1u;
+		}
+		Words[Count++] = Word;
+	}
+	// Short fixed-size bytes (a GUID, a file identity) as words of their own, the last one zero-padded.
+	void AddBytes (std::span<const uint8> Bytes) noexcept
+	{
+		for (size_t offset = 0u; offset < Bytes.size(); offset += sizeof(uint64))
+		{
+			uint64 word = 0u;
+			std::memcpy(&word, Bytes.data() + offset, (std::min)(sizeof(uint64), Bytes.size() - offset));
+			Add(word);
+		}
+	}
+	void AddText (FStringView Text) noexcept { Add(hash::Xxh3_64(Text.AsBytes())); }
+
+	[[nodiscard]] uint64 Hash () const noexcept
+	{
+		return hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(Words), Count * sizeof(uint64)));
+	}
+
+private:
+	uint64 Words[16] = {};
+	uint32 Count = 0u;
+};
 }
 
 struct CRegistryCatalog::SImpl
@@ -33,13 +83,19 @@ struct CRegistryCatalog::SImpl
 	mutable std::unordered_map<uint64, uint64> Aliases;
 	mutable uint64 AliasRevision = ~0ull;
 
-	// DrainChanged's ids, each once, in the order the change sets named them.
+	// DrainChanged's candidates, each once, in the order the change sets named them.
 	std::vector<uint64> Changed;
 	std::unordered_set<uint64> ChangedSet;
-	bool bRefreshAll = false;
+	// The revision of the last change set: the start of the window the next one covers.
+	uint64 SeenRevision = 0u;
+	// A window the change ring could not list (an image adopted, the ring overflowed): every record may have changed.
+	bool bFullCheck = false;
+	// Decision 37's filter: what each id the loader asked about (Find) loads from (InputsOf), as of its last listing.
+	mutable std::unordered_map<uint64, uint64> Inputs;
 
 	explicit SImpl (CAssetRegistry& InRegistry)
 		: Registry(InRegistry)
+		, SeenRevision(InRegistry.GetRevision())
 	{}
 
 	[[nodiscard]] const CRegistryView& View () const noexcept { return Registry.Live(); }
@@ -71,7 +127,14 @@ struct CRegistryCatalog::SImpl
 
 	void OnChanged (const SAssetChangeSet& Set)
 	{
-		bRefreshAll = bRefreshAll || Set.bRefreshAll;
+		if (Set.bRefreshAll)
+		{
+			// The registry asks for a refresh both when its ring cannot list the window and when no record changed in it (file
+			// rows, problems, a compaction). The ring, asked for this catalog's own window, tells the two apart: a window it
+			// lists names every record that changed - none, for the second.
+			const bool bListed = Registry.ForEachChangeSince(SeenRevision, [this] (const SRecordChange& Change) { NoteRecord(Change.Id); });
+			bFullCheck = bFullCheck || !bListed;
+		}
 		for (const std::vector<SAssetChange>* list : { &Set.Added, &Set.Modified, &Set.Moved, &Set.Removed })
 		{
 			for (const SAssetChange& change : *list)
@@ -79,6 +142,110 @@ struct CRegistryCatalog::SImpl
 				NoteRecord(change.Id);
 			}
 		}
+		SeenRevision = Set.Revision;
+	}
+
+	/**
+	 * What the asset Id loads from, hashed (decision 37; NoRecord when the view has none): everything of its record and its
+	 * file the build service reads to plan and key its build (BuildService.cpp MakePlan) and the manager to make its slot
+	 * and walk its closure - its asset type, reflected type, the flags its producer set, a table's row type (Find's), a
+	 * sub-entry's label, its edges as they resolve now, and of its file's asset record the importer, its types and flags,
+	 * the AnalyzeStamp (the importer's version and the AnalyzeHash of its settings, from the rule files and the meta) and
+	 * the import status, and of the file's row the stat (a save gives another write time, size or identity) and the meta's
+	 * hash. Not its tags, problems, labels, paths or cook rule: a tag-only edit, a problem or a move changes no load. Code
+	 * changes (a type's schema, a builder) reach a slot through the module barrier (decision 24), not through this.
+	 * Owners, when given, caches the file part by asset row within one view.
+	 */
+	[[nodiscard]] uint64 InputsOf (SAssetId64 Id, std::unordered_map<uint32, uint64>* Owners) const
+	{
+		const CRegistryView& view = View();
+		const std::optional<SRecordId> record = view.Find(Id);
+		if (!record || !view.IsValid(*record))
+		{
+			return NoRecord;
+		}
+		const SRegistryTables& tables = GetTables(view);
+		const SRecordId owner = view.GetOwner(*record);
+		CWords words;
+		if (record->IsSubEntry())
+		{
+			const uint32 sub = record->Value & ~SubEntryBit;
+			words.Add(static_cast<uint64>(tables.SubEntries.Type[sub]));
+			words.Add(static_cast<uint64>(tables.SubEntries.Flags[sub] & ~VolatileFlags));
+			words.AddText(tables.Names.Get(tables.SubEntries.Key[sub]));   // a sub-entry's label enters its build key
+		}
+		else
+		{
+			const uint32 count = tables.Assets.NumSubs[record->Value];
+			words.Add(count != 0u ? static_cast<uint64>(tables.SubEntries.Type[tables.Assets.FirstSub[record->Value]]) : 0u);   // row type
+		}
+		// Its edges, as they resolve now, in any order (a compaction may reorder them): a resolution that changed changes its
+		// closure and its build's path inputs. What the source wrote changes with the source, which the file's stat covers.
+		uint64 edgeSum = 0u;
+		uint64 edgeCount = 0u;
+		view.ForEachDependency(*record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+		{
+			CWords edge;
+			edge.AddBytes(Edge.TargetId.Guid.Bytes);
+			edge.Add(Edge.TargetId.SubId);
+			edge.Add(Edge.TargetSub);
+			edge.Add(Edge.FromSub);
+			edge.Add(static_cast<uint64>(Edge.Flags) | (Edge.bRedirected ? 1ull << 32u : 0u) | (Edge.bAmbiguous ? 1ull << 33u : 0u)
+				| (Edge.bCompanion ? 1ull << 34u : 0u));
+			edgeSum += edge.Hash();
+			++edgeCount;
+		});
+		words.Add(edgeSum);
+		words.Add(edgeCount);
+		words.Add(FileInputsOf(owner, Owners));
+		return words.Hash() | 1u;   // never NoRecord
+	}
+
+	// InputsOf's part from the file's asset record and the file's row.
+	[[nodiscard]] uint64 FileInputsOf (SRecordId Owner, std::unordered_map<uint32, uint64>* Owners) const
+	{
+		if (Owners != nullptr)
+		{
+			if (const auto it = Owners->find(Owner.Value); it != Owners->end())
+			{
+				return it->second;
+			}
+		}
+		const CRegistryView& view = View();
+		const SRegistryTables& tables = GetTables(view);
+		const uint32 row = Owner.Value;
+		CWords words;
+		words.AddText(view.GetImporterName(Owner));
+		words.Add(static_cast<uint64>(tables.Assets.Type[row]));
+		words.Add(static_cast<uint64>(tables.Assets.AssetType[row]));
+		words.Add(static_cast<uint64>(tables.Assets.Flags[row] & ~VolatileFlags));
+		words.Add(tables.Assets.AnalyzeStamp[row]);
+		words.Add(static_cast<uint64>(tables.Assets.ImportStatus[row]));
+		SFileData file;
+		if (view.GetFile(tables.Assets.File[row], file))
+		{
+			words.Add(file.Size);
+			words.Add(static_cast<uint64>(file.MTime));
+			words.AddBytes(file.Identity.Bytes);
+			words.Add(file.MetaHash);
+		}
+		const uint64 hash = words.Hash();
+		if (Owners != nullptr)
+		{
+			Owners->emplace(row, hash);
+		}
+		return hash;
+	}
+
+	// Find's side of the filter: an id the loader asks about is followed from the record it finds now; DrainChanged keeps it
+	// current, so a later Find never moves it (a change committed but not drained yet would be lost).
+	void Follow (SAssetId64 Id) const
+	{
+		if (!Id.IsValid() || Inputs.contains(Id.Value))
+		{
+			return;
+		}
+		Inputs.emplace(Id.Value, InputsOf(Id, nullptr));
 	}
 
 	void RebuildAliases () const
@@ -149,6 +316,7 @@ SAssetId64 CRegistryCatalog::ResolveAlias (SAssetId64 Id) const
 
 std::optional<SCatalogEntry> CRegistryCatalog::Find (SAssetId64 Id) const
 {
+	Impl->Follow(Id);   // the manager makes a slot from what Find answers: its changes are compared from now on
 	const CRegistryView& view = Impl->View();
 	const std::optional<SRecordId> record = view.Find(Id);
 	SAssetData data;
@@ -278,22 +446,46 @@ double CRegistryCatalog::GetNextDeadline () const
 
 void CRegistryCatalog::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 {
-	if (Impl->bRefreshAll)
+	SImpl& impl = *Impl;
+	if (std::exchange(impl.bFullCheck, false))
 	{
-		// The ring could not list the changes: every record may have changed.
-		Impl->bRefreshAll = false;
-		const CRegistryView& view = Impl->View();
+		// The ring could not list the changes: every record may have changed, and a followed id may have gone.
+		const CRegistryView& view = impl.View();
 		view.ForEachRecord([&] (SRecordId Record)
 		{
-			Impl->Note(Impl->IdOf(Record).Value);
-			view.ForEachSubEntry(Record, [&] (SRecordId Sub) { Impl->Note(Impl->IdOf(Sub).Value); });
+			impl.Note(impl.IdOf(Record).Value);
+			view.ForEachSubEntry(Record, [&] (SRecordId Sub) { impl.Note(impl.IdOf(Sub).Value); });
 		});
+		std::vector<uint64> followed;
+		followed.reserve(impl.Inputs.size());
+		for (const auto& [id, inputs] : impl.Inputs)
+		{
+			followed.push_back(id);
+		}
+		std::sort(followed.begin(), followed.end());   // a stable order for the manager's reloads (deterministic mode)
+		for (const uint64 id : followed)
+		{
+			impl.Note(id);
+		}
 	}
 	std::vector<uint64> changed;
-	changed.swap(Impl->Changed);
-	Impl->ChangedSet.clear();
+	changed.swap(impl.Changed);
+	impl.ChangedSet.clear();
+	std::unordered_map<uint32, uint64> owners;
 	for (const uint64 id : changed)
 	{
+		// Decision 37: a followed id is listed only when what it loads from changed (a tag-only edit, a problem or a move is
+		// not a reload); an id the loader never asked about is listed as named (a slot this catalog cannot know of - one an
+		// unknown id made - may wait for it).
+		if (const auto it = impl.Inputs.find(id); it != impl.Inputs.end())
+		{
+			const uint64 inputs = impl.InputsOf(SAssetId64 { id }, &owners);
+			if (inputs == it->second)
+			{
+				continue;
+			}
+			it->second = inputs;
+		}
 		Visit(SAssetId64 { id });
 	}
 }

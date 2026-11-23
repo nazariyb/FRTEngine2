@@ -1203,6 +1203,77 @@ TEST_F(AssetStageTest, RewritingALoadedDocumentReloadsItInTheSameSlotAndAMalform
 	}
 }
 
+// Only a change of a resident asset's source or build key re-requests it (decision 37). A file no importer claims saved
+// under a mount (the registry commits its file row alone) leaves every held asset's ContentVersion as it was, with no
+// Reloaded change, and the soft-cached asset Cached; after a malformed rewrite of a held document (LOAD001 once, the old
+// payload kept), another such save logs no second LOAD001.
+TEST_F(AssetStageTest, AnUnrelatedFileSavedUnderAMountReloadsNothingFreesNoCachedAssetAndRepeatsNoLoad001)
+{
+	SStageWorld::SOptions options;
+	options.bWatcher = true;
+	Start(options);
+	CLoadSet held("Test");
+	held.Preload({ HeroRef, AmmoRef });
+	ASSERT_TRUE(held.WaitUntilComplete(30.0));
+	(void)World->Assets().LoadNowSlot(BlobRef);   // loaded once and released: Cached
+	World->Frame();
+	const HAsset hero = assets::detail::FindLoaded(GetIdOf(HeroRef));
+	const HAsset ammo = assets::detail::FindLoaded(GetIdOf(AmmoRef));
+	const HAsset blob = assets::detail::FindLoaded(GetIdOf(BlobRef));
+	ASSERT_TRUE(assets::detail::IsReady(hero));
+	ASSERT_TRUE(assets::detail::IsReady(ammo));
+	ASSERT_EQ(assets::detail::GetState(blob), EAssetState::Cached);
+	const uint32 heroVersion = assets::detail::GetContentVersion(hero);
+	const uint32 ammoVersion = assets::detail::GetContentVersion(ammo);
+
+	CAssetRegistry& registry = *World->Stage->GetCatalogRegistry();
+	std::vector<SStreamableChange> changes;
+	const auto describe = [&]
+	{
+		FString text;
+		for (const SStreamableChange& change : changes)
+		{
+			text.AppendFormat("\n  {:016x} change {} version {}", change.Id.Value, static_cast<int>(change.Change), change.ContentVersion);
+		}
+		return text;
+	};
+	// Saves Content/Data/ReadMe.txt and runs frames until the registry committed it and the stage is idle again.
+	const auto saveReadMe = [&] (FStringView Text)
+	{
+		const uint64 revision = registry.GetRevision();
+		return WriteText(ProjectDirOf(Tree->Root) / "Content" / "Data" / "ReadMe.txt", Text) && registry.Flush(30.0)
+			&& World->FramesUntil([&]
+			{
+				for (const SStreamableChange& change : World->Manager().GetChanges())
+				{
+					changes.push_back(change);
+				}
+				return registry.GetRevision() != revision && World->Assets().IsIdle();
+			});
+	};
+
+	ASSERT_TRUE(saveReadMe("read me"));
+	for (uint32 i = 0u; i < 3u; ++i)
+	{
+		World->Frame();
+		const std::span<const SStreamableChange> frame = World->Manager().GetChanges();
+		changes.insert(changes.end(), frame.begin(), frame.end());
+	}
+	ASSERT_TRUE(registry.Live().FindFileExact("/Project/Data/ReadMe.txt").has_value()) << "the save reached the registry";
+	EXPECT_TRUE(changes.empty()) << describe().CStr();
+	EXPECT_EQ(assets::detail::GetContentVersion(hero), heroVersion);
+	EXPECT_EQ(assets::detail::GetContentVersion(ammo), ammoVersion);
+	EXPECT_EQ(assets::detail::GetState(blob), EAssetState::Cached) << "nothing about it changed: it stays in the soft cache";
+
+	test::CLogCapture capture;
+	ASSERT_TRUE(WriteText(ProjectDirOf(Tree->Root) / "Content" / "Data" / "Hero.frt", "$type: [ Test.Named\nDisplayName: {\n"));
+	ASSERT_TRUE(registry.Flush(30.0));
+	ASSERT_TRUE(World->FramesUntil([&] { return CountLines(capture, "LOAD001") != 0u; }));
+	ASSERT_TRUE(saveReadMe("read me again"));
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(DisplayNameOf(hero), "Hero") << "the old payload stays";
+}
+
 
 // ---------------- Invariant 10: dev and cooked publish alike ----------------
 

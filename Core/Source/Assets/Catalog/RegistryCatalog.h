@@ -24,8 +24,16 @@
  *   never moves again (requests waiting on it then resolve, or fail as unknown, instead of waiting for good).
  * - Commits: Tick(Frame) is the registry's Pump, Tick(Wait) its PumpUnbounded (whole deltas, no budget), and
  *   GetNextDeadline the registry's next settle-window retry or a runnable main-thread slice.
- * - DrainChanged: every asset record (and its sub-entries) an OnAssetsChanged set added, modified, moved or removed
- *   since the last drain, each once; after a set the registry could not list (bRefreshAll) every record of the view.
+ * - DrainChanged (decision 37): every asset record (and its sub-entries) an OnAssetsChanged set added, modified, moved or
+ *   removed since the last drain, each once - but an id the loader asked about (Find) only when what it loads from
+ *   changed: its types, a sub-entry's label, its edges as they resolve, its file's importer, AnalyzeStamp (the importer's
+ *   settings) and import status, and the file's stat and meta hash. A tag-only edit, a problem, a move, a compaction and a
+ *   commit of file rows alone list nothing. The registry's bRefreshAll covers both a window its ring cannot list and one in
+ *   which no record changed; the catalog asks the ring for its own window to tell them apart, and after one it cannot
+ *   list compares every id it follows and names every record of the view it does not. Code changes reach a slot through
+ *   the module barrier (decision 24) instead. Settings enter through the AnalyzeStamp alone, which holds the
+ *   AnalyzeRelevant ones: every key setting of the kinds M6 loads through the manager is (DataTableBuilder.h); a kind
+ *   with key settings that are not must add them here before it loads through the manager.
  *
  * Main thread (the registry's owner thread). The registry outlives the catalog.
  */
