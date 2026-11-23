@@ -2076,7 +2076,8 @@ public:
 // Decision 25 through the editor's documents (CAssetStage::UpdateTransientBuilds): an edit of an open document builds its
 // working copy and the held payload shows it in its slot; asking again with nothing changed builds nothing; an undo back to
 // the file's bytes publishes the file's tree again, a redo the edit; after a module reload whose barrier released the
-// weapon's type, the dirty-documents hook (bAll) builds the edit again over the new layout; nothing reaches the DDC.
+// weapon's type, the dirty-documents hook (bAll) builds the edit again over the new layout, and then over new defaults,
+// while the held payload never shows the saved values in between; nothing reaches the DDC.
 TEST_F(AssetStageTest, AnOpenDocumentsEditsLoadAsTransientBuildsAnUndoRestoresTheFileAndTheEditSurvivesAReload)
 {
 	Start();
@@ -2139,13 +2140,30 @@ TEST_F(AssetStageTest, AnOpenDocumentsEditsLoadAsTransientBuildsAnUndoRestoresTh
 		++hookRuns;
 		stage.UpdateTransientBuilds(documents, true);
 	});
-	const uint64 buildsBeforeReload = builds();
-	ASSERT_TRUE(World->Reload("layout").IsEmpty());
-	ASSERT_TRUE(World->FramesUntil([&] { return World->Assets().IsIdle() && DamageOf(held.Rifle) == 42; }))
-		<< DamageOf(held.Rifle).value_or(-1);
-	EXPECT_EQ(hookRuns, 1u);
-	EXPECT_GT(builds(), buildsBeforeReload) << "the edit built again over the new layout";
-	EXPECT_TRUE(assets::detail::IsReady(held.Rifle));
+	// base -> layout moves only TestGame.Weapon's LayoutHash, which a data asset's payload does not name; layout -> default
+	// moves it back and changes the DefaultsHash, which no decoder checks. Each time the edit's build from before the reload
+	// still decodes, so the held Rifle shows 42 whenever it is Ready - never its saved Damage (decision 25) - and its saved
+	// file is not built over the edit.
+	for (const char* const variant : { "layout", "default" })
+	{
+		const uint64 buildsBeforeReload = builds();
+		std::optional<int32> saved;
+		ASSERT_TRUE(World->Reload(variant).IsEmpty());
+		ASSERT_TRUE(World->FramesUntil([&]
+		{
+			if (assets::detail::IsReady(held.Rifle) && DamageOf(held.Rifle) != 42)
+			{
+				saved = DamageOf(held.Rifle);
+			}
+			return World->Assets().IsIdle() && stage.GetBuildService()->IsIdle() && DamageOf(held.Rifle) == 42;
+		})) << variant << ": " << DamageOf(held.Rifle).value_or(-1);
+		EXPECT_FALSE(saved.has_value()) << variant << ": the held Rifle read " << saved.value_or(-1);
+		EXPECT_GT(builds(), buildsBeforeReload) << variant << ": the edit built again over the new types";
+		EXPECT_TRUE(assets::detail::IsReady(held.Rifle)) << variant;
+	}
+	EXPECT_EQ(hookRuns, 2u);
+	EXPECT_EQ(World->Ddc.GetCounters().RecordWrites, ddcBefore.RecordWrites) << "nothing was built over the edit";
+	EXPECT_EQ(World->Ddc.GetCounters().ValueWrites, ddcBefore.ValueWrites);
 	stage.SetDirtyDocumentsHook({});
 	documents.ShutDown();
 }
@@ -2154,7 +2172,8 @@ TEST_F(AssetStageTest, AnOpenDocumentsEditsLoadAsTransientBuildsAnUndoRestoresTh
 // (base -> field: TestGame.Weapon gains Weight, so its SchemaHashCook moves), the build service never serves their unsaved
 // transient builds made for the old schema, which would not decode - neither to the held Rifle, resumed before the
 // dirty-documents hook runs, nor to the Pistol, which nothing held, loaded right after the hook as the editor's BuildWorld
-// loads its scene. Each loads its edit built again for the new schema: no LOAD001, no Failed change.
+// loads its scene. Each loads its edit built again for the new schema: no LOAD001, no Failed change. (The held Rifle may
+// show its saved Damage until that build lands: its old one cannot decode, and the hook runs after the resume restarted it.)
 TEST_F(AssetStageTest, AReloadThatChangesAnEditedDocumentsSchemaNeverServesItsOldTransientBuild)
 {
 	Start();

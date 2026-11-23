@@ -148,6 +148,7 @@ struct SUnsavedPublication
 	FString FileMountPath;
 	SSourceFileStamp Stamp;
 	std::vector<std::pair<FString, reflect::SSchemaRecord>> Schema;
+	bool bRowType = false;   // Schema holds a table's row type (rows decoded in place are checked against its LayoutHash)
 };
 
 // What a step's key is made of besides its source, captured on the main thread (plain values: the plan travels to a worker).
@@ -270,14 +271,17 @@ std::optional<reflect::SSchemaRecord> FindSchema (FStringView TypeName)
 	return info->Schema;
 }
 
-// Whether each type still has the schema record a step keyed with, as far as its key hashes it (MakeKeyBlob): false once a
-// module reload changed one or left it unbound, so what the step built may no longer decode (decision 24 rebuilds it).
-bool IsSchemaCurrent (std::span<const std::pair<FString, reflect::SSchemaRecord>> Schema)
+// Whether an unsaved build's blocks still decode with the types of now, as far as the decoders check them: each type bound
+// with the cook SchemaHash it was built for (DataAssetType's CheckDataHeader, DataTableType's Decode), and a table's row
+// type with its LayoutHash too (POD rows decode in place). False once a module reload changed one of those or left the type
+// unbound (decision 24 rebuilds it). A data asset's payload names no layout and no decoder reads the DefaultsHash, so a
+// reload that changed only those leaves it in service (decision 25) until the dirty-documents hook's build of the edit lands.
+bool StillDecodes (const SUnsavedPublication& Unsaved)
 {
-	for (const auto& [name, schema] : Schema)
+	for (const auto& [name, schema] : Unsaved.Schema)
 	{
 		const std::optional<reflect::SSchemaRecord> now = FindSchema(name);
-		if (!now || now->SchemaHashCook != schema.SchemaHashCook || now->DefaultsHash != schema.DefaultsHash || now->LayoutHash != schema.LayoutHash)
+		if (!now || now->SchemaHashCook != schema.SchemaHashCook || (Unsaved.bRowType && now->LayoutHash != schema.LayoutHash))
 		{
 			return false;
 		}
@@ -1682,14 +1686,14 @@ struct CBuildService::SImpl
 		return SSourceFileStamp { Plan.FileSize, Plan.FileTime, Plan.FileIdentity };
 	}
 
-	// Id's publication is an unsaved document's transient build whose file still has Stamp and whose schema records are
-	// current: it stays in service, over whatever a stored step brings (decision 25: the runtime never reverts to the saved
-	// values behind the inspector's back). One built for a schema a module reload changed would not decode: the stored
-	// output replaces it until the dirty-documents hook's build of the edit lands.
+	// Id's publication is an unsaved document's transient build whose file still has Stamp and whose blocks still decode:
+	// it stays in service, over whatever a stored step brings (decision 25: the runtime never reverts to the saved values
+	// behind the inspector's back). One a module reload left undecodable (StillDecodes) is replaced by the stored output
+	// until the dirty-documents hook's build of the edit lands.
 	[[nodiscard]] bool KeepsUnsaved (SAssetId64 Id, const SSourceFileStamp& Stamp) const
 	{
 		const auto unsaved = Unsaved.find(Id);
-		return unsaved != Unsaved.end() && unsaved->second.Stamp == Stamp && IsSchemaCurrent(unsaved->second.Schema);
+		return unsaved != Unsaved.end() && unsaved->second.Stamp == Stamp && StillDecodes(unsaved->second);
 	}
 
 	// A transient build of Id is building or waiting to (RunTransient): it publishes the edit for the schema of now.
@@ -1942,7 +1946,8 @@ struct CBuildService::SImpl
 				// The file's stamp now, not at the request: a save the registry committed meanwhile is already in it. The schema
 				// is the plan's, which the builder ran with.
 				const SStepPlan& plan = runIt->second->Plan;
-				const SUnsavedPublication unsaved { plan.FileMountPath, ReadFileStamp(plan.FileMountPath), plan.KeyParts.Schema };
+				const SUnsavedPublication unsaved { plan.FileMountPath, ReadFileStamp(plan.FileMountPath), plan.KeyParts.Schema,
+					plan.Asset.RowType != reflect::InvalidTypeId };
 				CommitTransientBlocks(Id, out, &unsaved);
 				transient.PublishedRevision = Revision;
 			}
@@ -2023,7 +2028,7 @@ struct CBuildService::SImpl
 			{
 				if (ReadFileStamp(unsaved->second.FileMountPath) == unsaved->second.Stamp)
 				{
-					if (IsSchemaCurrent(unsaved->second.Schema))
+					if (StillDecodes(unsaved->second))
 					{
 						// An unsaved document's transient build serves until its file changes (decision 25), whatever else the
 						// registry committed: no stored output is published over it.
@@ -2033,12 +2038,12 @@ struct CBuildService::SImpl
 					}
 					if (HasTransientUnderway(Id))
 					{
-						// A module reload changed a schema it was built for, so its blocks would not decode (decision 24); the
-						// dirty-documents hook builds the edit again (decision 25): asked again until that build lands.
+						// A module reload changed what its blocks' decode checks (StillDecodes, decision 24); the dirty-documents
+						// hook builds the edit again (decision 25): asked again until that build lands.
 						return EEnsureResult::Building;
 					}
 				}
-				// Its file changed, or its schema did with no build of the edit under way: the stored output replaces it, and
+				// Its file changed, or it no longer decodes with no build of the edit under way: the stored output replaces it, and
 				// DrainChanged says so.
 				state.Status = EAssetStatus::Unknown;
 			}
