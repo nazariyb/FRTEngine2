@@ -15,16 +15,18 @@
 //
 // Through the streamable manager (piece D6c; V11, I25's random-order runs, V15's DirectStorage half): a fixed fixture of
 // small DDC values - 100 blobs, one whose decode fails, one a request cancels at once, and a three-level model-like
-// closure, 105 assets in about 130 files, as separate values and as values inside records, stored and zstd - loaded by
-// one script over eight frames in deterministic mode publishes the same GetChanges sequence, with the same XXH3-64 of
-// every published payload (its text, and a model's hard dependencies), through CBlockingIoBackend and through
-// DirectStorage directly under the dispatcher (the host's DDC policy: no idle DDC handle), 10 runs each in every
-// configuration, with 0 raw-hash rebuilds (the manager's read-failure counter and the provider's); then FixtureSize(100)
-// runs, seeds 1-100, with CFakeIoBackend wrapping the DirectStorage backend to delay and reorder its completions publish
-// it too. Every published payload is also checked against the fixture's own text, so two backends agreeing on wrong
-// bytes fail. And DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDdc: N6's warm-DDC load of 10k small data assets
-// (DataAssetFixture.h's method, the dev host's path) through DirectStorage, the backend §8.6's 300 ms design target names
-// - the twin of StreamableBenchmarkTest's CBlockingIoBackend run, for the nightly and the orchestrator's runs alone.
+// closure, 105 assets in 132 files, as separate values and as values inside records, stored and zstd - loaded by one
+// script over eight frames in deterministic mode publishes the same GetChanges sequence, with the same XXH3-64 of every
+// published payload (its text, and a model's hard dependencies), through CBlockingIoBackend and through DirectStorage
+// directly under the dispatcher (the host's DDC policy: no idle DDC handle), 10 runs each in every configuration, with 0
+// raw-hash rebuilds (the manager's read-failure counter and the provider's); then FixtureSize(100) runs, seeds 1-100,
+// with CFakeIoBackend wrapping the DirectStorage backend to delay and reorder its completions publish it too. Every
+// published payload is also checked against the fixture's own text, so two backends agreeing on wrong bytes fail. The
+// runs execute in child processes with a timeout: the manager's waits have no deadline, and a lost completion would
+// otherwise hang Core-Test. And DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDdc: N6's warm-DDC load of 10k small data
+// assets (DataAssetFixture.h's method, the dev host's path) through DirectStorage, the backend §8.6's 300 ms design
+// target names - the twin of StreamableBenchmarkTest's CBlockingIoBackend run, for the nightly and the orchestrator's
+// runs alone.
 //
 // No DirectStorage header, type or name appears here (the platform lint's dstorage gate covers Core-Test): the backend
 // is reached through IIoBackend, the host factory and the two seams declared below.
@@ -1579,12 +1581,13 @@ bool WriteFixtureFile (const std::filesystem::path& Root, const FString& File, s
 }
 
 /**
- * Writes the manager-level runs' DDC values below Root and describes them. Blob n's Header is "blob n " and (37n mod 900)
- * letters; every third has a bulk chunk too, every fourth from 1 is zstd. Every fifth blob, 101, 102 and the models keep
- * their values in one record file each (a 40-byte header, then each value at a 16-byte boundary, as a record inlines small
- * values); every other blob has one value file per chunk, so a group may read two files. About 130 files.
+ * The manager-level runs' DDC values below Root, written there when bWriteFiles (the parent writes them, its children
+ * only describe them). Blob n's Header is "blob n " and (37n mod 900) letters; every third has a bulk chunk too, every
+ * fourth from 1 is zstd. Every fifth blob, 101, 102 and the models keep their values in one record file each (a 40-byte
+ * header, then each value at a 16-byte boundary, as a record inlines small values); every other blob has one value file
+ * per chunk, so a group may read two files. 132 files.
  */
-SManagerFixture WriteManagerFixture (const std::filesystem::path& Root)
+SManagerFixture DescribeManagerFixture (const std::filesystem::path& Root, bool bWriteFiles)
 {
 	SManagerFixture fixture;
 	fixture.Root = Root;
@@ -1649,7 +1652,7 @@ SManagerFixture WriteManagerFixture (const std::filesystem::path& Root)
 			else
 			{
 				location.File = FString::Format("Values/{:02x}/{:016x}-{}.val", folder, id.Value, chunk);
-				fixture.Files += WriteFixtureFile(Root, location.File, stored) ? 1u : 0u;
+				fixture.Files += !bWriteFiles || WriteFixtureFile(Root, location.File, stored) ? 1u : 0u;
 			}
 			if (chunk != 0u)
 			{
@@ -1660,7 +1663,7 @@ SManagerFixture WriteManagerFixture (const std::filesystem::path& Root)
 		}
 		if (bRecord)
 		{
-			fixture.Files += WriteFixtureFile(Root, asset.Locations[0].File, record) ? 1u : 0u;
+			fixture.Files += !bWriteFiles || WriteFixtureFile(Root, asset.Locations[0].File, record) ? 1u : 0u;
 		}
 		asset.Digest = PayloadDigest(text.View(), asset.Type == STestAssetTypes::ModelIndex ? &asset.HardDependencies : nullptr, true);
 	}
@@ -1896,25 +1899,6 @@ SManagerRun RunManagerScript (const SManagerFixture& Fixture, IIoBackend& Backen
 	return run;
 }
 
-// What every run must show, whatever reads for it: the script's publications with the fixture's payloads, no rebuild
-// (decision 36: a raw-hash mismatch is a miss the provider rebuilds), nothing leaked, every file closed, and a read of
-// every chunk the script loads exactly once (102's may or may not be issued before its cancel).
-void ExpectSoundRun (const SManagerRun& Run, const SManagerFixture& Fixture, const FString& Label)
-{
-	EXPECT_TRUE(Run.Problem.IsEmpty()) << Label.CStr() << ": " << Run.Problem.CStr();
-	EXPECT_EQ(Run.Published, FixturePublished) << Label.CStr();
-	EXPECT_EQ(Run.Failed, 1u) << Label.CStr() << ": blob 101's decode fails, once";
-	EXPECT_EQ(Run.OtherChanges, 0u) << Label.CStr() << ": nothing else is published (102 was cancelled)";
-	EXPECT_EQ(Run.WrongPayloads, 0u) << Label.CStr() << ": first " << Run.FirstWrong.CStr();
-	EXPECT_EQ(Run.ReadFailures, 0u) << Label.CStr() << ": raw-hash mismatches or failed reads, each a rebuild";
-	EXPECT_EQ(Run.Rebuilds, 0u) << Label.CStr();
-	EXPECT_EQ(Run.Violations, 0u) << Label.CStr();
-	EXPECT_EQ(Run.LeakedSlots, 0u) << Label.CStr();
-	EXPECT_EQ(Run.BackendFilesOpenAfter, 0u) << Label.CStr();
-	EXPECT_GE(Run.BackendReads, Fixture.Reads) << Label.CStr();
-	EXPECT_LE(Run.BackendReads, Fixture.Reads + 1u) << Label.CStr();
-}
-
 // How many reports came after a group issued later than them had been reported: 0 when the groups completed in issue order.
 uint32 CountLateReports (std::span<const uint64> Orders)
 {
@@ -1926,62 +1910,232 @@ uint32 CountLateReports (std::span<const uint64> Orders)
 	}
 	return late;
 }
+
+// The fake's completion orders folded into 64 bits, which a child prints.
+uint64 HashOrders (std::span<const uint64> Orders)
+{
+	return hash::Xxh3_64(std::span<const uint8>(reinterpret_cast<const uint8*>(Orders.data()), Orders.size_bytes()));
+}
+
+constexpr FStringLiteral ManagerRunsChildMode = "dstorage-manager-runs";
+
+/**
+ * The manager-level runs' child: Runs runs of the script over the fixture at Root (only described: the parent wrote it)
+ * through one backend - "blocking" (CBlockingIoBackend), "directstorage" (a dev host's DirectStorage backend directly
+ * under the dispatcher) or "wrapped" (that backend under a CFakeIoBackend whose seed is the run's number from 1, every
+ * group's report held back by up to 0.5 ms and 5% of them by 2 ms more) - each run a new manager, dispatcher, chunk
+ * source, pool and session over the one backend, as a host has one. It prints the backend's name, one line of figures
+ * per run ("run=<i> key=value ..."), a run's problem and first wrong payload on lines of their own, the full sequence of
+ * its first run and of every run whose sequence differs from it ("sequence <i> | <entry>"), and the backend's open files
+ * at the end. A child process, because the manager's deterministic wait, the barrier's drain and the backend's destructor
+ * wait without a deadline: a backend that never reports a group fails its test at the parent's timeout instead of hanging
+ * Core-Test. Arguments: <root> <kind> <runs>; exit 0 once every run ran.
+ */
+int RunManagerRunsChild (std::span<const FString> Arguments)
+{
+	if (Arguments.size() != 3u)
+	{
+		return 2;
+	}
+	const SManagerFixture fixture = DescribeManagerFixture(Arguments[0].ToPath(), false);
+	const FStringView kind = Arguments[1].View();
+	const bool bWrapped = kind == FStringView("wrapped");
+	const uint32 runs = Arguments[2].View().ToUInt32().value_or(0u);
+	FString error;
+	const std::unique_ptr<IIoBackend> backend = kind == FStringView("blocking") ? platform::CreateBlockingIoBackend()
+		: platform::CreateHostIoBackend(DevHostDesc(), &error);
+	if (backend == nullptr || runs == 0u)
+	{
+		WriteOutput(FString::Format("error=no backend or no runs: {}\n", error));
+		return 1;
+	}
+	WriteOutput(FString::Format("backend={}\n", backend->GetName()));
+	std::vector<FString> first;
+	for (uint32 run = 0u; run < runs; ++run)
+	{
+		CFakeIoBackend::SDesc wrap;
+		wrap.Seed = run + 1u;
+		wrap.MaxDelayMs = 0.5;
+		wrap.LateFraction = 0.05;
+		wrap.LateDelayMs = 2.0;
+		const SManagerRun result = RunManagerScript(fixture, *backend, bWrapped ? &wrap : nullptr);
+		FString joined;
+		for (const FString& entry : result.Sequence)
+		{
+			joined += entry.View();
+			joined += '\n';
+		}
+		FString text = FString::Format("run={} seed={} sequence={:016x} changes={} published={} failed={} other={} wrong={} readfailures={} "
+			"rebuilds={} waits={} idlefiles={} reads={} filesafter={} violations={} leaked={} late={} orders={:016x}\n", run,
+			bWrapped ? wrap.Seed : 0u, hash::Xxh3_64(joined.View()), result.Sequence.size(), result.Published, result.Failed,
+			result.OtherChanges, result.WrongPayloads, result.ReadFailures, result.Rebuilds, result.DeterministicWaits, result.IdleFilesOpen,
+			result.BackendReads, result.BackendFilesOpenAfter, result.Violations, result.LeakedSlots, CountLateReports(result.Orders),
+			HashOrders(result.Orders));
+		if (!result.Problem.IsEmpty())
+		{
+			text.AppendFormat("problem {}: {}\n", run, result.Problem);
+		}
+		if (!result.FirstWrong.IsEmpty())
+		{
+			text.AppendFormat("wrong {}: {}\n", run, result.FirstWrong);
+		}
+		if (run == 0u)
+		{
+			first = result.Sequence;
+		}
+		if (run == 0u || result.Sequence != first)
+		{
+			for (const FString& entry : result.Sequence)
+			{
+				text.AppendFormat("sequence {} | {}\n", run, entry);
+			}
+		}
+		WriteOutput(text);
+	}
+	const platform::SIoBackendStats stats = backend->GetStats();
+	WriteOutput(FString::Format("backend-files-open={} backend-groups-in-flight={}\n", stats.FilesOpen, stats.GroupsInFlight));
+	return 0;
+}
+
+const bool bManagerRunsChildRegistered = test::RegisterChildMode(ManagerRunsChildMode, &RunManagerRunsChild);
+
+using FRunFigures = std::unordered_map<FString, uint64>;
+
+// One child's runs, as its output says.
+struct SChildRuns
+{
+	test::SProcessResult Process;
+	FString Backend;
+	std::vector<FRunFigures> Runs;    // each run's figures by key ("sequence" and "orders" read as hexadecimal)
+	std::vector<FString> Notes;       // problem, wrong-payload, error lines, and the sequences of runs that differ from run 0
+	std::vector<FString> Sequence;    // run 0's full sequence
+	uint64 BackendFilesOpen = ~0ull;
+};
+
+SChildRuns RunManagerRunsInChild (const std::filesystem::path& Root, FStringView Kind, uint32 Runs, std::chrono::seconds Timeout)
+{
+	SChildRuns result;
+	const FString arguments[] = { FString(test::ChildModeSwitch) + ManagerRunsChildMode, FString::FromPath(Root), FString(Kind),
+		FString::Format("{}", Runs) };
+	result.Process = test::RunProcess(platform::GetExecutablePath(), arguments, {}, Timeout);
+	for (const FStringView line : result.Process.Output.View().Lines())
+	{
+		const FStringView text = line.TrimEnd();
+		if (text.StartsWith("run="))
+		{
+			FRunFigures& run = result.Runs.emplace_back();
+			for (const FStringView field : text.Split(' '))
+			{
+				if (const SStringSplit pair = field.SplitFirst('='))
+				{
+					const bool bHex = pair.Left == FStringView("sequence") || pair.Left == FStringView("orders");
+					run[FString(pair.Left)] = pair.Right.ToUInt64(bHex ? 16u : 10u).value_or(~0ull);
+				}
+			}
+		}
+		else if (text.StartsWith("sequence 0 | "))
+		{
+			result.Sequence.push_back(FString(text.RightChop(13u)));
+		}
+		else if (text.StartsWith("backend="))
+		{
+			result.Backend = FString(text.RightChop(8u));
+		}
+		else if (text.StartsWith("backend-files-open="))
+		{
+			result.BackendFilesOpen = text.RightChop(19u).SplitFirst(' ').Left.ToUInt64().value_or(~0ull);
+		}
+		else if (!text.IsEmpty())
+		{
+			result.Notes.push_back(FString(text));
+		}
+	}
+	return result;
+}
+
+[[nodiscard]] uint64 FigureOf (const FRunFigures& Run, FStringView Key)
+{
+	const auto it = Run.find(FString(Key));
+	return it != Run.end() ? it->second : ~0ull;
+}
+
+// A child ran every run through the backend named Backend, said nothing amiss and left no file open.
+void ExpectChildRan (const SChildRuns& Child, uint32 Runs, FStringView Backend)
+{
+	const FStringView errors = Child.Process.Errors.View();
+	ASSERT_EQ(Child.Process.ExitCode, 0) << "-1 is the timeout: a group never reported?\n" << Child.Process.Output.CStr()
+		<< FString(errors.RightChop(errors.Len() > 4000u ? errors.Len() - 4000u : 0u)).CStr();
+	ASSERT_EQ(Child.Runs.size(), Runs) << Child.Process.Output.CStr();
+	EXPECT_EQ(Child.Backend, Backend);
+	EXPECT_TRUE(Child.Notes.empty()) << Child.Notes.size() << " note(s), the first: " << (Child.Notes.empty() ? "" : Child.Notes[0].CStr());
+	EXPECT_EQ(Child.BackendFilesOpen, 0u);
+}
+
+// What every run must show, whatever reads for it: the script's publications (blobs 1..100 and the three models, 101
+// failed, 102 never) with the fixture's payloads, no rebuild (decision 36: a raw-hash mismatch is a miss the provider
+// rebuilds), no liveness violation, nothing leaked, every file closed, and one read of every chunk the script loads
+// (102's may or may not be issued before its cancel).
+void ExpectSoundRun (const FRunFigures& Run, const SManagerFixture& Fixture, const FString& Label)
+{
+	const auto figure = [&] (FStringView Key) { return FigureOf(Run, Key); };
+	EXPECT_EQ(figure("changes"), FixturePublished + 1u) << Label.CStr();
+	EXPECT_EQ(figure("published"), FixturePublished) << Label.CStr();
+	EXPECT_EQ(figure("failed"), 1u) << Label.CStr() << ": blob 101's decode fails, once";
+	EXPECT_EQ(figure("other"), 0u) << Label.CStr() << ": nothing else is published (102 was cancelled)";
+	EXPECT_EQ(figure("wrong"), 0u) << Label.CStr() << ": payloads whose digest is not the fixture's";
+	EXPECT_EQ(figure("readfailures"), 0u) << Label.CStr() << ": raw-hash mismatches or failed reads, each a rebuild";
+	EXPECT_EQ(figure("rebuilds"), 0u) << Label.CStr();
+	EXPECT_EQ(figure("violations"), 0u) << Label.CStr();
+	EXPECT_EQ(figure("leaked"), 0u) << Label.CStr();
+	EXPECT_EQ(figure("filesafter"), 0u) << Label.CStr();
+	EXPECT_GE(figure("reads"), Fixture.Reads) << Label.CStr();
+	EXPECT_LE(figure("reads"), Fixture.Reads + 1u) << Label.CStr();
+}
 }
 
 
 TEST_F(DirectStorageIoBackendTest, TheManagerPublishesOneSequenceOfTheSamePayloadsThroughDirectStorageAndTheBlockingBackendTenRunsEach)
 {
 	// V11 (piece D6c): the script over the fixture, 10 runs with CBlockingIoBackend and 10 with DirectStorage directly
-	// under the dispatcher (a dev host's backend, as the editor reads the DDC), each run a new manager, dispatcher and
-	// chunk source over one backend per kind (one per process, as a host has), in every configuration: every run
-	// publishes the first blocking run's sequence - frames, changes, content versions and payload digests - and every
-	// payload is the fixture's, with no raw-hash rebuild (Debug and Development verify raw hashes; Release does not).
-	// DirectStorage shares its files for reading only, so under it the dispatcher keeps no idle DDC file, which the
-	// blocking backend's LRU does.
+	// under the dispatcher (a dev host's backend, as the editor reads the DDC), in two child processes (120 s each), in
+	// every configuration: every run publishes the first blocking run's sequence - frames, changes, content versions and
+	// payload digests - and every payload is the fixture's, with no raw-hash rebuild (Debug and Development verify raw
+	// hashes; Release does not, and the digests stand alone there). DirectStorage shares its files for reading only, so
+	// under it the dispatcher keeps no idle DDC file, which the blocking backend's LRU does.
 	constexpr uint32 Runs = 10u;
-	const SManagerFixture fixture = WriteManagerFixture(Dir / FStringView("Сховище DDC 缓存").ToPath());
+	const std::filesystem::path root = Dir / FStringView("Сховище DDC 缓存").ToPath();
+	const SManagerFixture fixture = DescribeManagerFixture(root, true);
 	ASSERT_EQ(fixture.Assets.size(), FixtureBlobs + 5u);
 	ASSERT_GT(fixture.Files, 100u);
 
-	std::vector<FString> reference;
-	uint32 blockingIdleFiles = 0u;
-	{
-		const std::unique_ptr<IIoBackend> blocking = platform::CreateBlockingIoBackend();
-		for (uint32 run = 0u; run < Runs; ++run)
-		{
-			const SManagerRun result = RunManagerScript(fixture, *blocking, nullptr);
-			ExpectSoundRun(result, fixture, FString::Format("blocking run {}", run));
-			if (run == 0u)
-			{
-				reference = result.Sequence;
-			}
-			ASSERT_EQ(result.Sequence, reference) << "blocking run " << run << ": another publish sequence than run 0's";
-			blockingIdleFiles = std::max(blockingIdleFiles, result.IdleFilesOpen);
-		}
-	}
-	ASSERT_EQ(reference.size(), FixturePublished + 1u);
+	const SChildRuns blocking = RunManagerRunsInChild(root, "blocking", Runs, std::chrono::seconds(120));
+	ASSERT_NO_FATAL_FAILURE(ExpectChildRan(blocking, Runs, "Blocking"));
+	const SChildRuns direct = RunManagerRunsInChild(root, "directstorage", Runs, std::chrono::seconds(120));
+	ASSERT_NO_FATAL_FAILURE(ExpectChildRan(direct, Runs, "DirectStorage"));
+	ASSERT_EQ(blocking.Sequence.size(), FixturePublished + 1u);
+	EXPECT_EQ(direct.Sequence, blocking.Sequence) << "DirectStorage's first run published another sequence than the blocking backend's";
 
-	std::unique_ptr<IIoBackend> backend = CreateBackend(DevHostDesc());
-	ASSERT_NE(backend, nullptr);
-	ASSERT_EQ(backend->GetName(), FStringView("DirectStorage"));
+	const uint64 reference = FigureOf(blocking.Runs[0], "sequence");
+	uint64 blockingIdleFiles = 0u;
 	uint64 waits = 0u;
 	for (uint32 run = 0u; run < Runs; ++run)
 	{
-		const SManagerRun result = RunManagerScript(fixture, *backend, nullptr);
-		ExpectSoundRun(result, fixture, FString::Format("DirectStorage run {}", run));
-		ASSERT_EQ(result.Sequence, reference) << "DirectStorage run " << run << ": another publish sequence than the blocking backend's";
-		EXPECT_EQ(result.IdleFilesOpen, 0u) << "DirectStorage run " << run << ": an idle DDC file stayed open";
-		waits += result.DeterministicWaits;
+		ExpectSoundRun(blocking.Runs[run], fixture, FString::Format("blocking run {}", run));
+		ExpectSoundRun(direct.Runs[run], fixture, FString::Format("DirectStorage run {}", run));
+		EXPECT_EQ(FigureOf(blocking.Runs[run], "sequence"), reference) << "blocking run " << run << ": another publish sequence than run 0's";
+		EXPECT_EQ(FigureOf(direct.Runs[run], "sequence"), reference) << "DirectStorage run " << run
+			<< ": another publish sequence than the blocking backend's";
+		EXPECT_EQ(FigureOf(direct.Runs[run], "idlefiles"), 0u) << "DirectStorage run " << run << ": an idle DDC file stayed open";
+		blockingIdleFiles = std::max(blockingIdleFiles, FigureOf(blocking.Runs[run], "idlefiles"));
+		waits += FigureOf(direct.Runs[run], "waits");
 	}
 	EXPECT_GT(blockingIdleFiles, 0u) << "the blocking backend's runs keep their DDC files in the dispatcher's LRU";
 	// How many Pumps had to block for DirectStorage's reads is printed, not judged: it depends on the build and the
 	// machine (a Debug main thread often finds them done), and the next test's delays make the wait block every run.
-	const platform::SIoBackendStats stats = backend->GetStats();
-	EXPECT_EQ(stats.GroupsInFlight, 0u);
-	std::printf("[          ] %u assets in %u files, %u reads a run, %zu changes; 10 + 10 runs: the blocking backend kept up to %u DDC files "
-		"idle, DirectStorage none; %llu DirectStorage Pumps blocked; DirectStorage opened %llu files, read %llu bytes\n",
-		static_cast<uint32>(fixture.Assets.size()), fixture.Files, fixture.Reads, reference.size(), blockingIdleFiles,
-		static_cast<unsigned long long>(waits), static_cast<unsigned long long>(stats.FilesOpened), static_cast<unsigned long long>(stats.BytesRead));
+	std::printf("[          ] %u assets in %u files, %u reads a run, %zu changes; 10 + 10 runs: the blocking backend kept up to %llu DDC "
+		"files idle, DirectStorage none; %llu DirectStorage Pumps blocked in the deterministic wait\n", static_cast<uint32>(fixture.Assets.size()),
+		fixture.Files, fixture.Reads, blocking.Sequence.size(), static_cast<unsigned long long>(blockingIdleFiles),
+		static_cast<unsigned long long>(waits));
 }
 
 TEST_F(DirectStorageIoBackendTest, DelayedAndReorderedDirectStorageCompletionsPublishTheBlockingBackendsSequenceForEverySeed)
@@ -1989,50 +2143,44 @@ TEST_F(DirectStorageIoBackendTest, DelayedAndReorderedDirectStorageCompletionsPu
 	// I25's random completion order, V15's DirectStorage half (piece D6c): FixtureSize(100) runs of the script (20 in
 	// Debug), seed s for run s from 1, each through a CFakeIoBackend wrapping the one DirectStorage backend - which reads,
 	// on its own thread - that holds every group's report back by up to 0.5 ms and 5% of them by 2 ms more (each a
-	// function of the seed, the batch and the group: Scheduled mode) and reports them in that order. Every run must
-	// publish the sequence of an unwrapped CBlockingIoBackend run with the fixture's payloads, with no raw-hash rebuild
-	// and no liveness violation; the seeds must have reordered the reports (a group reported after a later-issued one) in
-	// at least half the runs and given at least half as many distinct orders as runs; and some Pump's deterministic wait
-	// must have blocked, or the test proves nothing. About 1-3 s: a hundred runs of 105 assets.
-	const SManagerFixture fixture = WriteManagerFixture(Dir / FStringView("Сховище DDC 缓存").ToPath());
+	// function of the seed, the batch and the group: Scheduled mode) and reports them in that order; in a child process
+	// (300 s), the reference run of CBlockingIoBackend, unwrapped, in another (120 s). Every run must publish the
+	// reference's sequence with the fixture's payloads, with no raw-hash rebuild and no liveness violation; the seeds must
+	// have reordered the reports (a group reported after a later-issued one) in at least half the runs and given at least
+	// half as many distinct orders as runs; and some Pump's deterministic wait must have blocked, or the runs prove
+	// nothing. About 1.7 s in Development and Release (1.1 s in Debug, 20 runs): a hundred runs of 105 assets and two
+	// child processes.
+	const std::filesystem::path root = Dir / FStringView("Сховище DDC 缓存").ToPath();
+	const SManagerFixture fixture = DescribeManagerFixture(root, true);
 	ASSERT_GT(fixture.Files, 100u);
-	SManagerRun reference;
-	{
-		const std::unique_ptr<IIoBackend> blocking = platform::CreateBlockingIoBackend();
-		reference = RunManagerScript(fixture, *blocking, nullptr);
-	}
-	ExpectSoundRun(reference, fixture, FString("the blocking reference"));
+	const SChildRuns reference = RunManagerRunsInChild(root, "blocking", 1u, std::chrono::seconds(120));
+	ASSERT_NO_FATAL_FAILURE(ExpectChildRan(reference, 1u, "Blocking"));
+	ExpectSoundRun(reference.Runs[0], fixture, FString("the blocking reference"));
 	ASSERT_EQ(reference.Sequence.size(), FixturePublished + 1u);
 
-	std::unique_ptr<IIoBackend> backend = CreateBackend(DevHostDesc());
-	ASSERT_NE(backend, nullptr);
 	const uint32 runs = assets::bench::FixtureSize(100u);
-	std::set<std::vector<uint64>> orders;
+	const SChildRuns wrapped = RunManagerRunsInChild(root, "wrapped", runs, std::chrono::seconds(300));
+	ASSERT_NO_FATAL_FAILURE(ExpectChildRan(wrapped, runs, "DirectStorage"));
+	EXPECT_EQ(wrapped.Sequence, reference.Sequence) << "seed 1 published another sequence than the blocking backend's";
+	const uint64 sequence = FigureOf(reference.Runs[0], "sequence");
+	std::set<uint64> orders;
 	uint32 reordered = 0u;
 	uint64 lateReports = 0u;
 	uint64 waits = 0u;
-	for (uint64 seed = 1u; seed <= runs; ++seed)
+	for (const FRunFigures& run : wrapped.Runs)
 	{
-		SCOPED_TRACE(FString::Format("seed {} of 1..{}", seed, runs).CStr());
-		CFakeIoBackend::SDesc wrap;
-		wrap.Seed = seed;
-		wrap.MaxDelayMs = 0.5;
-		wrap.LateFraction = 0.05;
-		wrap.LateDelayMs = 2.0;
-		const SManagerRun run = RunManagerScript(fixture, *backend, &wrap);
-		ExpectSoundRun(run, fixture, FString::Format("seed {}", seed));
-		ASSERT_EQ(run.Sequence, reference.Sequence) << "seed " << seed << ": another publish sequence than the blocking backend's";
-		ASSERT_FALSE(run.Orders.empty()) << "seed " << seed;
-		orders.insert(run.Orders);
-		const uint32 late = CountLateReports(run.Orders);
+		const uint64 seed = FigureOf(run, "seed");
+		ExpectSoundRun(run, fixture, FString::Format("seed {} of 1..{}", seed, runs));
+		EXPECT_EQ(FigureOf(run, "sequence"), sequence) << "seed " << seed << ": another publish sequence than the blocking backend's";
+		orders.insert(FigureOf(run, "orders"));
+		const uint64 late = FigureOf(run, "late");
 		reordered += late != 0u ? 1u : 0u;
 		lateReports += late;
-		waits += run.DeterministicWaits;
+		waits += FigureOf(run, "waits");
 	}
 	EXPECT_GE(reordered, runs / 2u) << "the seeds must reorder the completions";
 	EXPECT_GE(orders.size(), runs / 2u) << "the seeds must change the completion order (" << orders.size() << " distinct of " << runs << ")";
 	EXPECT_GT(waits, 0u) << "the deterministic wait never blocked: the runs would prove nothing";
-	EXPECT_EQ(backend->GetStats().FilesOpen, 0u);
 	std::printf("[          ] %u seeds: %u reordered (%llu reports after a later-issued group's), %zu distinct completion orders, %llu Pumps "
 		"blocked in the deterministic wait\n", runs, reordered, static_cast<unsigned long long>(lateReports), orders.size(),
 		static_cast<unsigned long long>(waits));
