@@ -32,12 +32,13 @@
  *
  * Threads. OpenFile is synchronous and runs on workers (the dispatcher's open tasks), never on the main thread or the I/O
  * thread; Issue, Cancel and AttachGpuDevice run on the dispatcher's owner (the main thread); CloseFile on any thread once
- * no read of the file is in flight; GetStats, GetName and GetMaxReadBytes on any thread.
+ * no read of the file is in flight; GetStats, GetName and GetMaxReadBytes on any thread. The sink is called on the
+ * backend's I/O thread (CBlockingIoBackend: on the calling thread, before Issue returns) and only posts
+ * (IIoCompletionSink).
  *
  * Read sizes. A read is at most the backend's GetMaxReadBytes(): MaxIoRequestBytes, or less where the backend holds less
  * (DirectStorage: its staging buffer). A longer read fails its group, so the dispatcher splits a longer chunk into
- * consecutive reads of at most that size, all in the chunk's group. The sink is called on the backend's I/O thread
- * (CBlockingIoBackend: on the calling thread, before Issue returns) and only posts (IIoCompletionSink).
+ * consecutive reads of at most that size, all in the chunk's group.
  */
 namespace frt::platform
 {
