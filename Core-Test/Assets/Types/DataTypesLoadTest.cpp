@@ -137,6 +137,20 @@ struct SDataWorld
 	test::CStreamableTestWorld Base;
 };
 
+/**
+ * The empty tables DataTableType keeps by row type, process-wide (DataTableType.cpp): released when a test that loads tables
+ * starts, so no test before it changes what it counts, and when it ends, however it ends (an ASSERT's return included), so
+ * it leaves none to the tests after it. Made after STypes and before the world, whose slots are unloaded before the tables
+ * they served go.
+ */
+struct STablePlaceholderScope
+{
+	STablePlaceholderScope () { (void)ReleaseTablePlaceholders(false); }
+	~STablePlaceholderScope () { (void)ReleaseTablePlaceholders(false); }
+	STablePlaceholderScope (const STablePlaceholderScope&) = delete;
+	STablePlaceholderScope& operator= (const STablePlaceholderScope&) = delete;
+};
+
 // The canonical id of an asset whose documents name it by GUID Text (sub-id 0): what self-imports resolve to.
 SAssetId64 IdOfGuid (const char* Text)
 {
@@ -228,6 +242,7 @@ TEST(DataTypesLoadTest, PodRowsLoadInPlaceInTheBlockTheHeaderChunkWasReadIntoAnd
 	FRT_TEST_MEMORY_POOL();
 	STypes types;
 	ASSERT_TRUE(types.Scope.IsRegistered());
+	const STablePlaceholderScope placeholders;
 	const reflect::TypeId tableType = reflect::core_types::Get().DataTable;
 	const std::vector<uint8> pod = BuildTable(PodRows, PodGuid, types.PodRow);
 	const std::vector<uint8> podZstd = BuildTable(PodRows, PodZstdGuid, types.PodRow);
@@ -284,7 +299,7 @@ TEST(DataTypesLoadTest, PodRowsLoadInPlaceInTheBlockTheHeaderChunkWasReadIntoAnd
 		EXPECT_EQ(table->Find("L07")->Label, FStringView("Мітка 7"));
 		EXPECT_EQ(table->GetResidentBytes(), label.size() + sizeof(CDataTable) + 20u * sizeof(SLabelRow)) << "the chunk, the table and a row block";
 	}
-	EXPECT_EQ(ReleaseTablePlaceholders(false), 2u) << "PodRow's and LabelRow's empty tables served while they loaded";
+	EXPECT_EQ(GetTablePlaceholderCount(), 2u) << "PodRow's and LabelRow's empty tables served while they loaded";
 }
 
 
@@ -298,6 +313,7 @@ TEST(DataTypesLoadTest, RowsNoWorkerMayConstructFinalizeAcrossSeveralPumpsWithCo
 	FRT_TEST_MEMORY_POOL();
 	STypes types;
 	ASSERT_FALSE(reflect::CTypeRegistry::Get().Get(types.GearRow)->bWorkerConstructible);
+	const STablePlaceholderScope placeholders;
 	constexpr uint32 RowCount = 400u;
 	constexpr double FinalizeBudgetMs = 0.02;
 	FString text = FString::Format(
@@ -371,7 +387,7 @@ TEST(DataTypesLoadTest, RowsNoWorkerMayConstructFinalizeAcrossSeveralPumpsWithCo
 		}
 		EXPECT_EQ(table->Find("G123")->Name, FStringView("Деталь 123"));
 	}
-	EXPECT_EQ(ReleaseTablePlaceholders(false), 1u);
+	EXPECT_EQ(GetTablePlaceholderCount(), 1u) << "GearRow's empty table served while it finalized";
 }
 
 
