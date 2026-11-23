@@ -8,6 +8,12 @@
 //   mode and in cooked mode over a loose cook, and a stale path hint resolves by GUID and logs one line (decisions 4, 5);
 //   the [Assets] keys are read at StartUp (decision 38); IsIdle counts a registry quiesced mid-scan as done; LoadNow by
 //   text while the scan runs waits (a path for its record, a name for the scan) and an unknown name logs LOAD001 once;
+// - the UI's fonts (design §14.6): CFontSet reads the four fonts through ReadRaw in a loading phase (no gameplay sync
+//   load) and keeps no asset reference; a font that does not read is left out, a missing primary is ImGui's own font;
+// - the hosts' services (decisions 25, 27, 52): the wait before BuildWorld completes a cold scan and logs the line
+//   FRT.bat verify reads; the idle line comes once, after NoteWorldBuilt, counting each asset published since StartUp by
+//   kind; the reload line reports the figures around a reload; an open document's edits load as transient builds, an
+//   undo back to the file publishes the file's tree, and the dirty-documents hook builds the edit again after a reload;
 // - asset reload of data (decision 37): a rewritten document reloads into the same slot with ContentVersion + 1, one
 //   Reloaded change; a malformed rewrite keeps the old payload and logs LOAD001 once;
 // - invariant 10: dev and cooked mode publish the same (id, change, ContentVersion) sequence and payload values;
@@ -41,9 +47,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <regex>
 #include <span>
-#include <string>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -867,24 +871,58 @@ TEST_F(AssetStageFontTest, AnExitDuringTheInitialScanCountsTheQuiescedRegistryAs
 
 namespace
 {
-// The lines of Capture that match Pattern (std::regex_search over "[category] text\n").
-std::vector<std::smatch> MatchLines (const test::CLogCapture& Capture, const std::regex& Pattern, std::vector<std::string>& Storage)
+// A stable line of Capture: the line as written ("[category] text\n") and the numbers it holds, in order (runs of digits,
+// a dot between digits included).
+struct SNumberedLine
 {
-	Storage.clear();
+	FString Line;
+	std::vector<FString> Numbers;
+
+	[[nodiscard]] uint64 Number (size_t Index) const
+	{
+		return Index < Numbers.size() ? Numbers[Index].View().TryParse<uint64>().value_or(~0ull) : ~0ull;
+	}
+};
+
+// The lines of Capture that start with Prefix, with their numbers.
+std::vector<SNumberedLine> LinesStartingWith (const test::CLogCapture& Capture, FStringView Prefix)
+{
+	std::vector<SNumberedLine> lines;
 	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
 	{
-		Storage.push_back(entry.Line.View().ToStdString());
-	}
-	std::vector<std::smatch> matches;
-	for (const std::string& line : Storage)
-	{
-		std::smatch match;
-		if (std::regex_search(line, match, Pattern))
+		const FStringView line = entry.Line.View();
+		if (!line.StartsWith(Prefix))
 		{
-			matches.push_back(match);
+			continue;
 		}
+		SNumberedLine numbered;
+		numbered.Line = entry.Line;
+		uint32 start = FStringView::NotFound;
+		for (uint32 i = 0u; i <= line.Len(); ++i)
+		{
+			const bool bDigit = i < line.Len() && line[i] >= '0' && line[i] <= '9';
+			const bool bInnerDot = i + 1u < line.Len() && line[i] == '.' && start != FStringView::NotFound && line[i + 1u] >= '0' && line[i + 1u] <= '9';
+			if (bDigit || bInnerDot)
+			{
+				start = start == FStringView::NotFound ? i : start;
+			}
+			else if (start != FStringView::NotFound)
+			{
+				numbered.Numbers.emplace_back(line.Mid(start, i - start));
+				start = FStringView::NotFound;
+			}
+		}
+		lines.push_back(std::move(numbered));
 	}
-	return matches;
+	return lines;
+}
+
+// The summary line Verify.py's INITIAL_SCAN_LINE reads, rebuilt from its numbers: equal to the line when its shape is that.
+FString InitialScanLineOf (const SNumberedLine& Line)
+{
+	const std::vector<FString>& n = Line.Numbers;
+	return n.size() != 6u ? FString() : FString::Format("[assets] initial scan: {} files, {} records, {} ms; BuildWorld waited {} ms (analyzed {}, "
+		"hashed {})\n", n[0], n[1], n[2], n[3], n[4], n[5]);
 }
 }
 
@@ -898,27 +936,29 @@ TEST_F(AssetStageFontTest, TheWaitBeforeBuildWorldCompletesAColdScanAndLogsTheLi
 	options.bWaitForScan = false;
 	Start(options);
 	ASSERT_FALSE(World->Manager().IsInitialScanComplete()) << "the scan was complete: nothing was tested";
-	const std::regex summary(R"(^\[assets\] initial scan: (\d+) files, (\d+) records, ([\d.]+) ms; BuildWorld waited ([\d.]+) ms \(analyzed (\d+), hashed (\d+)\)\n?$)");
-	std::vector<std::string> storage;
 	{
 		test::CLogCapture capture;
 		const double waited = World->Stage->WaitBeforeBuildWorld();
 		EXPECT_TRUE(World->Manager().IsInitialScanComplete());
 		EXPECT_GT(waited, 0.0);
 		EXPECT_EQ(CountLines(capture, "waiting for the initial scan of 2 mount(s)"), 1u) << DescribeLines(capture).CStr();
-		const std::vector<std::smatch> lines = MatchLines(capture, summary, storage);
+		std::vector<SNumberedLine> lines = LinesStartingWith(capture, "[assets] initial scan: ");
+		std::erase_if(lines, [] (const SNumberedLine& Line) { return Line.Line.Contains("so far"); });   // the progress lines
 		ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();
+		EXPECT_EQ(lines[0].Line, InitialScanLineOf(lines[0]));
 		const SInitialScanReport& report = World->Stage->GetCatalogRegistry()->GetInitialScanReport();
-		EXPECT_EQ(std::stoul(lines[0][1].str()), report.Files);
-		EXPECT_EQ(std::stoul(lines[0][2].str()), report.Records);
+		EXPECT_EQ(lines[0].Number(0), report.Files);
+		EXPECT_EQ(lines[0].Number(1), report.Records);
 		EXPECT_EQ(report.Records, 9u) << "the four fonts and the five project files";
-		EXPECT_EQ(std::stoul(lines[0][5].str()), report.Analyzed);
+		EXPECT_EQ(lines[0].Number(4), report.Analyzed);
 	}
 	{
 		test::CLogCapture capture;
 		(void)World->Stage->WaitBeforeBuildWorld();
 		EXPECT_EQ(CountLines(capture, "waiting for"), 0u);
-		EXPECT_EQ(MatchLines(capture, summary, storage).size(), 1u) << DescribeLines(capture).CStr();
+		const std::vector<SNumberedLine> lines = LinesStartingWith(capture, "[assets] initial scan: ");
+		ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();
+		EXPECT_EQ(lines[0].Line, InitialScanLineOf(lines[0]));
 	}
 	World->Exit(false);
 	options.bProject = false;
@@ -964,18 +1004,19 @@ TEST_F(AssetStageFontTest, TheIdleLineIsLoggedOnceAfterTheWorldIsBuiltAndCountsE
 	{
 		World->Frame();
 	}
-	std::vector<std::string> storage;
-	const std::vector<std::smatch> lines = MatchLines(capture,
-		std::regex(R"(^\[assets\] idle at frame (\d+): loaded (\d+) \(data (\d+), raw (\d+)\), failed (\d+), sync loads (\d+)\n?$)"), storage);
+	const std::vector<SNumberedLine> lines = LinesStartingWith(capture, "[assets] idle at frame ");
 	ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();
-	EXPECT_EQ(std::stoull(lines[0][1].str()), frame);
-	EXPECT_EQ(lines[0][2].str(), "7") << "Hero, Ammo, Blob and the four fonts";
-	EXPECT_EQ(lines[0][3].str(), "2");
-	EXPECT_EQ(lines[0][4].str(), "5");
-	EXPECT_EQ(lines[0][5].str(), "0");
-	EXPECT_EQ(lines[0][6].str(), "1");
+	ASSERT_EQ(lines[0].Numbers.size(), 6u) << lines[0].Line.CStr();
+	const std::vector<FString>& n = lines[0].Numbers;
+	EXPECT_EQ(lines[0].Line, FString::Format("[assets] idle at frame {}: loaded {} (data {}, raw {}), failed {}, sync loads {}\n", n[0], n[1], n[2],
+		n[3], n[4], n[5]));
+	EXPECT_EQ(lines[0].Number(0), frame);
+	EXPECT_EQ(lines[0].Number(1), 7u) << "Hero, Ammo, Blob and the four fonts";
+	EXPECT_EQ(lines[0].Number(2), 2u);
+	EXPECT_EQ(lines[0].Number(3), 5u);
+	EXPECT_EQ(lines[0].Number(4), 0u);
+	EXPECT_EQ(lines[0].Number(5), 1u);
 }
-
 
 // ---------------- Resolution (decisions 4, 5) ----------------
 
