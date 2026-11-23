@@ -199,7 +199,11 @@ struct SDataSmoke
 	uint32 From = 0u;             // which of CameraLines the file holds; the edit sets the other
 	uint64 Revision = 0u;         // the document's revision before the step's request
 	uint32 GameReloads = 0u;
-	bool bPayloadEdited = false;  // AwaitReload: the reload's resume put the file's value back first (checked, then the edit)
+	// AwaitReload: the scene's slot and its ContentVersion before the reload. Its barrier releases the scene's payload (a
+	// game type's) and the resume publishes one again, so the version rises (or the slot is another): an edited payload the
+	// reload left untouched would show the edit without proving that it survived anything.
+	assets::HAsset SceneSlot;
+	uint32 SceneVersion = 0u;
 };
 
 SDataSmoke& GetDataSmoke ()
@@ -324,7 +328,8 @@ FString ReadFileText (const std::filesystem::path& File)
 /**
  * V19's smoke half on a scratch copy, one step per call (every frame while it runs; Check is the smoke test's): an unsaved
  * inspector edit of the scene's CameraTranslation shows in its payload (a transient build) while the file is unchanged;
- * it survives a module reload (TouchGameBuild: the dirty-documents hook builds it again); Undo restores the file's value
+ * it survives a module reload (TouchGameBuild: the barrier releases the payload, the resume publishes it again - the
+ * slot's ContentVersion rises - and the dirty-documents hook builds the edit again); Undo restores the file's value
  * in the payload and leaves the document clean; Redo and Save write the canonical file, which differs from what it was
  * in exactly that field's line. A step not done within DataEditTimeoutSeconds fails and ends the sequence.
  */
@@ -391,24 +396,33 @@ void UpdateDataEdits (CEditor& Editor, CEngine& Engine, TFunctionRef<void (bool,
 		Check(ReadFileText(data.File) == data.FileText, FString::Format("an unsaved edit of {}'s {} shows in its payload (y {}, a transient "
 			"build), and the file is unchanged", data.ScenePath, EditedField, payloadText));
 		data.GameReloads = Editor.GetGameReloads();
+		data.SceneSlot = assets::detail::FindLoaded(scene);
+		data.SceneVersion = assets::detail::GetContentVersion(data.SceneSlot);
 		TouchGameBuild();
 		next(EStep::AwaitReload);
 		return;
 	}
 	case EStep::AwaitReload:
 	{
-		// The reload (at the next frame), then the dirty-documents hook's transient build once the new module loaded.
-		if (Editor.GetGameReloads() == data.GameReloads || payloadY != CameraYs[to])
+		// The reload (at the next frame): its barrier released the scene's payload and the resume published one again (the
+		// slot's ContentVersion rose, or another slot has it), then the dirty-documents hook's transient build put the edit
+		// back once the new module loaded.
+		const assets::HAsset slot = assets::detail::FindLoaded(scene);
+		const uint32 version = assets::detail::GetContentVersion(slot);
+		const bool bRemade = slot.IsValid() && (slot != data.SceneSlot || version > data.SceneVersion);
+		if (Editor.GetGameReloads() == data.GameReloads || !bRemade || payloadY != CameraYs[to])
 		{
 			if (bLate)
 			{
-				late(FString::Format("the unsaved edit survives a module reload (reloads {} -> {}; the payload's y: {})", data.GameReloads,
-					Editor.GetGameReloads(), payloadText));
+				late(FString::Format("the unsaved edit survives a module reload (reloads {} -> {}; the scene's content version {} -> {}{}; "
+					"the payload's y: {})", data.GameReloads, Editor.GetGameReloads(), data.SceneVersion, version,
+					slot != data.SceneSlot ? FStringView(", another slot") : FStringView(), payloadText));
 			}
 			return;
 		}
-		Check(document != nullptr && document->IsDirty(), FString::Format("the unsaved edit survives a module reload: the payload's y is {} "
-			"again, the document still unsaved", payloadText));
+		Check(document != nullptr && document->IsDirty(), FString::Format("the unsaved edit survives a module reload: the scene's payload was "
+			"made again (content version {} -> {}{}) and its y is {} again, the document still unsaved", data.SceneVersion, version,
+			slot != data.SceneSlot ? FStringView(", another slot") : FStringView(), payloadText));
 		data.Revision = document != nullptr ? document->GetRevision() : 0u;
 		documents.RequestUndo(data.SceneId);
 		next(EStep::AwaitUndo);
