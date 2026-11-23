@@ -50,6 +50,10 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      table:SmokeTable (the third of SCRATCH_EDIT_CHECKS), and a
      metaless PNG added must get its meta from the editor's lifecycle through the copy's Git provider, both files
      left untracked; then, with the copy's .git deleted and nothing rebuilt, the same run once more through None;
+     then the same file edits on scratch copies of Templates/Blank (DATA_SMOKE_TEMPLATE, Gate.smoke_scratch_data;
+     M6 verification V19, V20), through Git and then through None, each on a fresh copy, which also edit Blank's
+     scene in the inspector (DATA_SCRATCH_CHECKS: the unsaved edit in its payload, across a module reload, Undo,
+     Redo and Save), play, stop and play again, and exit with its payloads released;
   6. automation captures of Templates/Demo through the launcher, in Debug and in Development: one raster,
      compared byte for byte with its baseline, and one path traced, compared by relative RMSE - path
      tracing still varies a little from run to run, as its radiance cache inserts with GPU atomics, so a
@@ -1391,66 +1395,79 @@ class Gate:
             raise StepFailed(f'no "[smoke] ok the lifecycle created ... through the {provider} provider" line (the copy is kept: {root})')
         return text, metas[-1].group(1)
 
-    def smoke_scratch(self, log, config):
-        """The smoke steps that edit files, on a scratch copy (design 13.5, step 3), never on the engine
-        checkout: FRT.bat new copies Templates/Demo into a short directory of its own in %TEMP% (a git
-        repository, as every new project is), FRT.bat build builds its game module in Config, the shaders
-        are copied beside it, and the editor's smoke test runs over the copy with -Editor:SmokeTestEdits=1
-        and -Render:ShaderRoot=<the copy of the shaders>. Besides its usual steps it rewrites one of the
-        copy's materials and appends a comment to one shader include, and checks through the file watcher
-        (which a scripted run keeps off until those steps turn it on) that the material reloads and that
-        exactly the programs including that file are rebuilt. The three commands share one user-data
-        directory, where FRT.bat new registers this engine for the copy to find it. The copy is deleted
-        when the step passes, and kept for a look when it fails."""
+    def scratch_copy(self, log, env, config, template):
+        """A new scratch copy of Template (design 13.5, step 3), never the engine checkout: FRT.bat new copies
+        Templates/<Template> into a short directory of its own in %TEMP% (the scratch root, emptied first; a git
+        repository, as every new project is), FRT.bat build builds its game module in Config, and the shaders are copied
+        beside it. Env: the user-data directory the commands share, where FRT.bat new registers this engine for the copy
+        to find it. Returns (the project's directory, its project file, the shaders' copy, the build's retries)."""
         root = self.scratch_root
         remove_tree(root)
         root.mkdir(parents=True, exist_ok=True)
-        env = self.env_for(log)
         project_dir = root / SCRATCH_NAME
         project = project_dir / f'{SCRATCH_NAME}.frtproject'
 
-        code, seconds = run([FRT, 'new', f'--name={SCRATCH_NAME}', f'--template={SCRATCH_TEMPLATE}', f'--location={root}'],
+        code, seconds = run([FRT, 'new', f'--name={SCRATCH_NAME}', f'--template={template}', f'--location={root}'],
                             log, cwd=ROOT, env=env, timeout=GENERATE_TIMEOUT)
-        self.timings.append((f'scratch copy of {SCRATCH_TEMPLATE} (FRT.bat new)', f'{seconds:.1f} s'))
+        self.timings.append((f'scratch copy of {template} (FRT.bat new)', f'{seconds:.1f} s'))
         if code != 0 or not project.exists():
             errors = tail(log, lines=3, pattern=r'error|failed|cannot|new:')
             raise StepFailed('FRT.bat new: ' + ('timed out' if code is None else
                                                 '; '.join(errors) if errors else f'exit code {code}'))
         # The template's Schemas/Migrations.yml comes along byte for byte (edit [65]): without it the copy would be
         # behind the engine (MIG001) the moment it is made.
-        migrations = ROOT / 'Templates' / SCRATCH_TEMPLATE / 'Schemas' / 'Migrations.yml'
+        migrations = ROOT / 'Templates' / template / 'Schemas' / 'Migrations.yml'
         copied = project_dir / 'Schemas' / 'Migrations.yml'
         if not migrations.exists() or not copied.exists() or copied.read_bytes() != migrations.read_bytes():
-            raise StepFailed(f'FRT.bat new did not carry {SCRATCH_TEMPLATE}\'s Schemas/Migrations.yml over unchanged '
+            raise StepFailed(f'FRT.bat new did not carry {template}\'s Schemas/Migrations.yml over unchanged '
                              f'(the copy is kept: {root})')
         retries = self.build(log, f'--project={project}', f'--config={config}', env=env)
 
         shaders = root / 'Shaders'
         shutil.copytree(ROOT / 'Core' / 'Content' / 'Shaders', shaders, ignore=shutil.ignore_patterns('Bin'))
-
-        # The copy is a git repository (FRT.bat new: git init, everything staged, nothing committed), so the editor, its
-        # writer here (Engine/Automation.h), creates the added PNG's meta through Git, which stages nothing: both files
-        # stay untracked (edit [4]).
-        # Both legs always run: verify needs git anyway, so a copy without a repository means FRT.bat new regressed.
-        output = self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{config}'
+        # Both providers always run: verify needs git anyway, so a copy without a repository means FRT.bat new regressed.
         if not (project_dir / '.git').exists():
             raise StepFailed(f'FRT.bat new made no git repository in the copy, so the Git provider cannot be proven '
                              f'(the copy is kept: {root})')
-        text, added = self.scratch_smoke_run(log, env, config, project, project_dir, shaders, output, 'Git', root)
-        checks = len(re.findall(r'^\[smoke\]\s+ok\s', text, re.MULTILINE))
-        skips = len(re.findall(r'^\[smoke\]\s+skip\s', text, re.MULTILINE))
-        detail = f'{checks} checks passed' + (f', {skips} skipped' if skips else '')
+        return project_dir, project, shaders, retries
+
+    def check_untracked(self, project_dir, added):
+        """The copy is a git repository (FRT.bat new: git init, everything staged, nothing committed), so the editor, its
+        writer there (Engine/Automation.h), creates the added PNG's meta through Git, which stages nothing: both files
+        stay untracked (edit [4]). Raises StepFailed otherwise."""
         status = output_of(['git', '-C', str(project_dir), 'status', '--porcelain', '--untracked-files=all', '--', 'Content'])
         lines = (status or b'').decode('utf-8', errors='replace').splitlines()
         for path in (f'Content/{added}', f'Content/{added}.meta'):
             if f'?? {path}' not in lines:
                 raise StepFailed(f'git status does not list {path} as untracked: {"; ".join(lines[:4]) or "nothing"} '
-                                 f'(the copy is kept: {root})')
-        # The same copy without its repository: None, with nothing generated or built again. remove_tree swallows what it
-        # cannot delete, and a .git left in part would make the run detect Git again.
+                                 f'(the copy is kept: {self.scratch_root})')
+
+    def drop_repository(self, project_dir):
+        """Deletes the copy's .git for a run through None. remove_tree swallows what it cannot delete, and a .git left in
+        part would make the run detect Git again: StepFailed then."""
         remove_tree(project_dir / '.git')
         if (project_dir / '.git').exists():
-            raise StepFailed(f'{project_dir / ".git"} could not be deleted for the None run (the copy is kept: {root})')
+            raise StepFailed(f'{project_dir / ".git"} could not be deleted for the None run (the copy is kept: {self.scratch_root})')
+
+    def smoke_scratch(self, log, config):
+        """The smoke steps that edit files, on a scratch copy of SCRATCH_TEMPLATE (scratch_copy), never on the engine
+        checkout: the editor's smoke test runs over the copy with -Editor:SmokeTestEdits=1 and
+        -Render:ShaderRoot=<the copy of the shaders>. Besides its usual steps it rewrites one of the copy's materials and
+        appends a comment to one shader include, and checks through the file watcher (which a scripted run keeps off
+        until those steps turn it on) that the material reloads and that exactly the programs including that file are
+        rebuilt; it lists a table whose row type is not registered and adds a metaless PNG, whose meta the lifecycle
+        creates through Git, both files left untracked. Then the same copy without its .git, nothing generated or built
+        again, through None. The copy is deleted when the step passes, and kept for a look when it fails."""
+        env = self.env_for(log)
+        project_dir, project, shaders, retries = self.scratch_copy(log, env, config, SCRATCH_TEMPLATE)
+        root = self.scratch_root
+        output = self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{config}'
+        text, added = self.scratch_smoke_run(log, env, config, project, project_dir, shaders, output, 'Git', root)
+        checks = len(re.findall(r'^\[smoke\]\s+ok\s', text, re.MULTILINE))
+        skips = len(re.findall(r'^\[smoke\]\s+skip\s', text, re.MULTILINE))
+        detail = f'{checks} checks passed' + (f', {skips} skipped' if skips else '')
+        self.check_untracked(project_dir, added)
+        self.drop_repository(project_dir)
         self.scratch_smoke_run(log, env, config, project, project_dir, shaders, self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{config}-None',
                                'None', root)
         remove_tree(root)
@@ -1458,6 +1475,36 @@ class Gate:
         return (detail + f', the material reloaded, the shader programs rebuilt and {added}\'s meta created through Git, '
                 f'then without .git through None' + (f'; build {retries}' if retries else '') + (f'; {stage}' if stage else '')
                 + f'; output in {output}')
+
+    def smoke_scratch_data(self, log, config):
+        """The smoke steps that edit DATA_SMOKE_TEMPLATE's data (M6 verification V19, V20, V22; decision 26), on scratch
+        copies of Blank made as smoke_scratch makes Demo's, through Git and then through None, each on a fresh copy (the
+        Git run saves the scene, and a copy is a project with its repository): besides every scratch run's file edits
+        (SCRATCH_EDIT_CHECKS, the PNG's meta through the provider), the inspector's unsaved edit of the scene shows in its
+        payload as a transient build, survives a module reload, is undone, then redone and saved canonically through the
+        copy's provider (DATA_SCRATCH_CHECKS); Play, Stop, Play leaves every slot as it was; and at exit only the edit
+        world's set holds the scene, whose payloads the exit barrier releases with none leaked (DATA_SMOKE_CHECKS). A copy
+        is deleted when its run passes, and kept for a look when it fails."""
+        env = self.env_for(log)
+        details = []
+        for provider in ('Git', 'None'):
+            project_dir, project, shaders, retries = self.scratch_copy(log, env, config, DATA_SMOKE_TEMPLATE)
+            if provider == 'None':
+                self.drop_repository(project_dir)
+            output = self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{DATA_SMOKE_TEMPLATE}-{config}-{provider}'
+            text, added = self.scratch_smoke_run(log, env, config, project, project_dir, shaders, output, provider, self.scratch_root,
+                                                 DATA_SMOKE_TEMPLATE)
+            if provider == 'Git':
+                self.check_untracked(project_dir, added)
+            checks = len(re.findall(r'^\[smoke\]\s+ok\s', text, re.MULTILINE))
+            skips = len(re.findall(r'^\[smoke\]\s+skip\s', text, re.MULTILINE))
+            details.append(f'{provider}: {checks} checks passed' + (f', {skips} skipped' if skips else '')
+                           + (f' (build {retries})' if retries else ''))
+            remove_tree(self.scratch_root)
+        stage = self.expected_backend()[1]
+        return ('; '.join(details) + '; each on a fresh copy: the unsaved edit across a module reload, Undo, Redo and Save, '
+                'Play-Stop-Play and the exit checked' + (f'; {stage}' if stage else '')
+                + f'; output in {self.run_dir / "Smoke"}')
 
     # ---- captures ----
 
@@ -2058,6 +2105,9 @@ class Gate:
                     self.step(f'smoke {name} in place ({config})', self.smoke, name, config,
                               needs=[('engine', config), (name, config)])
             self.step(f'smoke on a scratch copy ({SCRATCH_CONFIG})', self.smoke_scratch, SCRATCH_CONFIG,
+                      needs=[('engine', SCRATCH_CONFIG)])
+            # M6 verification V19 and V20: the smoke test's halves that edit Blank's data run only on a copy of Blank.
+            self.step(f'smoke on scratch copies of {DATA_SMOKE_TEMPLATE} ({SCRATCH_CONFIG})', self.smoke_scratch_data, SCRATCH_CONFIG,
                       needs=[('engine', SCRATCH_CONFIG)])
             for config in CAPTURE_CONFIGS:
                 self.captures(config)
