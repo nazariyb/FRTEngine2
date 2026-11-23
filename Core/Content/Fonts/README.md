@@ -32,8 +32,10 @@ smoke test with the three names of its non-ASCII entity check on screen (warm fi
 | Font files held in memory | 0.16 MB | 7.7 MB |
 | Font atlas at the end of the run | 512 x 128 | 512 x 128 |
 
-Packaged games get the whole directory (`FRT.bat package` copies it to `Engine/Content/Fonts`). If a
-fallback is missing the font goes without it; without Roboto, ImGui's built-in font (ASCII) is used.
+The UI reads the four fonts as `frt.Raw` assets through the asset manager (`Assets.ReadRaw`, M6): from the DDC
+in Debug and Development, from the cook's chunks in a package. Packaged games get this directory without the
+fonts (`FRT.bat package` copies `OFL.txt`, `Roboto-LICENSE.txt` and this file to `Engine/Content/Fonts`). If a
+fallback does not read the font goes without it; without Roboto, ImGui's built-in font (ASCII) is used.
 
 ## Regenerating the fallbacks
 

@@ -39,9 +39,10 @@
  * references have no name of their own and are named after their kind and element or target ("Array<Game.FireMode>",
  * "SoftAssetRef<frt.Texture>"). A registration is refused, with a message GetLastErrorText keeps, for a malformed descriptor,
  * a name outside the key grammar ([A-Za-z_][A-Za-z0-9_.-]* for types, [A-Za-z_][A-Za-z0-9_]* for fields, at most
- * MaxNameLength bytes), a duplicate field name, an enum entry's former name that is empty, its own name or another
- * entry's name or former name (M6 decision 8), a data asset field serialized as `base` (§6.4), a kind M5 does not
- * support, a Core type that declares functions (decision 17), or a full table.
+ * MaxNameLength bytes), a duplicate field name, an enum entry's former name that is empty, its own name, listed twice in
+ * the entry, or, in any case (the portable fold), another entry's name or former name (M6 decisions 8, Y6; a former name
+ * that differs from its own entry's name only in case is allowed), a data asset field serialized as `base` (§6.4), a kind
+ * M5 does not support, a Core type that declares functions (decision 17), or a full table.
  *
  * Finalize (FinalizeRegistrations) is incremental: it derives the side arrays of the types registered or rebound since
  * the last call (and of the types that embed them), never recomputing the others' - Core's side arrays are derived once.
