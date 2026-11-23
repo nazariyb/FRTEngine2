@@ -1090,8 +1090,15 @@ build (f326e97's Development AssetTool, M5 with the quiet-windows merge) on a fr
 with the M6 Development AssetTool's `scan` (asset-manager-m6 at a933447; its `--json` summary; five rounds, unpinned, other worktrees
 possibly building, so the times are indications only): the first start analyzed 90 of Demo's 129 records and hashed
 11, re-evaluated 35, in 11-12 ms (`loadMs` 3-4); the second start analyzed and hashed nothing, in 4-5 ms; BASE's own
-cold scan of the same copy analyzed 129 and hashed 46 in 172-190 ms. The 20k-file fixture and figures taken alone on
-a quiet machine are the orchestrator's (the merge report).
+cold scan of the same copy analyzed 129 and hashed 46 in 172-190 ms. The same method on the 20k-file fixture
+(AssetRegistryBenchmarkTest's `WriteSyntheticProject` of 20,000 files laid out as a project, as M5's was: 200 folders
+of 70 PNG headers, 10 legacy materials and 20 unclaimed text files each, no metas, so every scan exits 1 with 16,000
+`META001` errors; a new fixture per round, medians of five): the first start analyzed the 14,000 textures, the records
+with tags, hashed nothing and re-evaluated the 2,000 materials, in 339 ms (321-363; `loadMs` 75, wall 0.68 s); the
+second start analyzed and hashed nothing, in 84 ms (78-88; `loadMs` 79); BASE's own cold scan of the same fixture
+analyzed all 16,000 records (and `/Engine`'s 4: BASE's tree had no engine snapshot) and hashed 2,000, in 1560 ms (wall
+4.5 s). BASE's scan ran first on each new fixture, so the M6 starts found its files in the OS cache: the times are not
+a ratio of first start to cold scan. Figures taken alone on a quiet machine are the orchestrator's (the merge report).
 
 ## Version control (M4, `Assets/Vcs/`)
 
