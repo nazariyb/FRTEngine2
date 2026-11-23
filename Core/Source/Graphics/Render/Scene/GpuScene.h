@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "Functional/UniqueFunction.h"
 #include "Graphics/Render/GraphicsCoreTypes.h"
 #include "Graphics/Render/RenderContext.h"
 #include "Graphics/Render/Scene/TextureManager.h"
@@ -140,6 +141,13 @@ public:
 	// (besides the camera) changed since last frame: progressive accumulation must restart.
 	bool Update (CRenderContext& Context);
 
+	// The asset system's GPU residency tick (asset-manager M6 decision 40): Update calls it once, with its context, where
+	// texture uploads are recorded (before EnsureModel and EnsureMaterial issue new requests), while one is set; nothing is
+	// called while none is. CRenderer::AttachAssets sets it to the attached streamable manager's CEngineAccess::TickGpu,
+	// which ticks the manager's registered GPU pools (none before M8, so in M6 it records nothing), and clears it when it
+	// detaches. Shutdown clears it too.
+	void SetResidencyTick (TUniqueFunction<void (CRenderContext&)> Tick);
+
 	void FillFrameConstants (gpu::SFrameConstants& Frame) const;
 	// The TLAS the last Update built and returned home, or Tlas[0], never built, before the first Update: both TLAS
 	// objects exist from Initialize to Shutdown.
@@ -234,6 +242,8 @@ private:
 	rhi::CLiveNvrhiObjects* LiveObjects = nullptr;
 	rhi::CPipelineLibrary* Pipelines = nullptr;
 	CTextureManager Textures;
+	// SetResidencyTick's: empty while no streamable manager is attached to the renderer.
+	TUniqueFunction<void (CRenderContext&)> ResidencyTick;
 
 	// Frame description.
 	std::vector<SSceneInstance> FrameInstances;

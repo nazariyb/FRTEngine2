@@ -33,6 +33,7 @@ public:
 	FStringView GetAdapterName () const override { return AdapterName; }
 	SDisplayOptions GetDisplayOptions () const override;
 	CLiveNvrhiObjects& GetLiveObjects () override { return LiveObjects; }
+	void* GetNativeDeviceForIo () const override;
 
 	void Signal (uint64 Value) override;
 	void WaitForValue (uint64 Value) override;
