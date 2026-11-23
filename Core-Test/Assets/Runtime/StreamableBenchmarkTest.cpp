@@ -63,11 +63,14 @@ TEST(StreamableBenchmarkTest, ThousandSmallDataAssetsLoadFromAWarmDdc)
 	GTEST_SKIP() << "a warm DDC is the dev hosts' path: the registry and the build service are dev tools (Release reads a loose cook)";
 #else
 	FRT_TEST_MEMORY_POOL();
-	// Development guards only (Release has no warm-DDC path), provisional: about 2.5x the slowest of three runs of this test
-	// while other worktrees built (LoadMs 35.7-40.6 ms, main thread 32.9-36.4 us per asset, Request and Release 261-432 ns
-	// per asset, peak 0.121 MB, resident 0.114 MB); memory is the same on every machine.
+	// Development guards only (Release has no warm-DDC path), provisional until the orchestrator's whole-suite runs: about
+	// 2.5x the slowest of three runs of this test alone while other worktrees built (LoadMs 31.4-40.6 ms, main thread
+	// 30.4-36.4 us per asset, Request and Release 242-432 ns per asset, peak 0.121 MB, resident 0.114 MB), LoadMs 200 ms
+	// because the wall time stretches when the workers are starved - the main thread's time does not - (inside whole
+	// Core-Test runs on that loaded machine: medians 66 and 182 ms, single passes up to 267 ms, the main thread 36.6-44.2 us
+	// per asset); memory is the same on every machine.
 	SWarmLoadBudgets budgets;
-	budgets.LoadMs = SBudget { -1.0, -1.0, -1.0, 100.0 };
+	budgets.LoadMs = SBudget { -1.0, -1.0, -1.0, 200.0 };
 	budgets.MainThreadUsPerAsset = SBudget { -1.0, -1.0, -1.0, 90.0 };
 	budgets.RequestReleaseNsPerAsset = SBudget { -1.0, -1.0, -1.0, 1100.0 };
 	budgets.PeakCpuMB = SBudget { -1.0, -1.0, -1.0, 0.5 };
