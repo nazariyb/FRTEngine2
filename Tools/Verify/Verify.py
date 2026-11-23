@@ -238,7 +238,11 @@ SMOKE_TEXTURES = ('Demo',)
 # Core-Test's tests the gate relies on: they must exist and not be disabled (each Core-Test step runs them). Since M5
 # the registry benchmarks measure real rows (the generator's Bench.Row tables); the D7 YAML gate's 5k-row cases, the
 # lookups at their fullest (FindPrimary, FindRow), the deferred computed-tag step frame by frame, the committed Core
-# schema lock and the second start over documents join them.
+# schema lock and the second start over documents join them. M6 adds the streamable manager's state-machine tables
+# (V10), GEA Table 7.2 (V14), the publish sequence under random I/O order (V15), through DirectStorage (V11) and from an
+# empty and a warm DDC (V24's unit half), the asset stage's tests (exit, module reloads, dev and cooked parity), the
+# cook's reproducibility (two cooks from empty DDCs; V26's case-sensitive template copies) and the normal-suite runtime
+# benchmarks: the 1k warm-DDC load, the idle Pump at 10k slots and the 1k cooked-registry mount.
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -249,6 +253,13 @@ REGISTRY_GATE_TESTS = (
     'RegistryBenchmarkTest.TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest',
     'RegistryBenchmarkTest.TheDeferredDataEditsFrameByFrameAt10kAssetsAnd50kRows',
     'CoreSchemaLockTest.*', 'DocumentRestartTest.*',
+    'StreamableStateTable.*', 'LoadSet.GeaTable72TwoSetsInTheIncrementNewDecrementOldOrderReloadNothingTheyShare',
+    'DeterministicStreaming.*',
+    'DirectStorageIoBackendTest.TheManagerPublishesOneSequenceOfTheSamePayloadsThroughDirectStorageAndTheBlockingBackendTenRunsEach',
+    'StreamableBuildTest.AnEmptyAndAWarmDdcPublishTheSameSequenceInDeterministicMode',
+    'AssetStageTest.*', 'CookTest.TwoCooksEachFromItsOwnEmptyDdcAreByteIdentical', 'TemplateCookTest.*',
+    'StreamableBenchmarkTest.ThousandSmall*', 'StreamableBenchmarkTest.IdlePump*',
+    'CookedRegistryTest.ThousandRecordsMountWithinTheDesignTarget',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
 # one test of Release's Core-Test.exe (Gate.missing_nightly_patterns). RegistryBenchmarkTest.* includes
@@ -257,13 +268,17 @@ REGISTRY_GATE_TESTS = (
 # TypeRemap is the 100k + 500k load under shifted TypeIds; DataViewTest's DISABLED_ case prints the Data Browser's
 # 500k-row result (no budget); DirectStorageIoBackendTest's DISABLED_TenThousand* is design 8.6's warm-DDC load of 10k
 # small data assets through DirectStorage, a dev host's path: Release's Core-Test has no dev tools and skips it, so its
-# figures come from Development runs.
+# figures come from Development runs (the design-target step, DESIGN_TARGET_TESTS). StreamableBenchmarkTest.* (M6) is the
+# streamable manager's: the warm-DDC loads of 1k and 10k small data assets through the blocking backend (skipped in
+# Release, as the DirectStorage twin is), the idle Pump at 10k Ready slots, and the layout of the 10k set as a project
+# (it skips without FRT_N6_PROJECT_DIR); CookedRegistryTest's DISABLED_ case is the 10k cooked-registry mount (5.10).
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
     'RulesScan.*Budget*', 'DocumentGatherBenchmark.*', 'SnapshotTest.*TypeRemap*',
     'DataViewTest.DISABLED_ALargeResultAt100kAssetsAnd500kRows',
     'DirectStorageIoBackendTest.DISABLED_TenThousand*',
+    'StreamableBenchmarkTest.*', 'CookedRegistryTest.DISABLED_TenThousandRecordsMountWithinTheDesignTarget',
 ))
 # --nightly's design-target step (M6 verification V13; design 8.6, 8.7 and 5.10): the warm-DDC load of 10k small data
 # assets through CBlockingIoBackend and through DirectStorage, in one process so the 10k set is built cold once, and the
