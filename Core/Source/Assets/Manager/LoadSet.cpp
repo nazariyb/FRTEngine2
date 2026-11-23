@@ -1,6 +1,7 @@
 #include "Assets/Manager/LoadSet.h"
 
 #include <algorithm>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -12,12 +13,41 @@
 
 
 // CLoadSet (LoadSet.h; AssetManager-Design §10.5; M6 decisions 28, 50; piece G6): requests and public refs held under one
-// name, over the process's current streamable manager (the stage's).
+// name, over the process's current streamable manager (the stage's). Each live set has a tag, which the slot table lists
+// on every slot the set holds (CSlotTable::AddSet), so ExplainResidency and the leak report can name the sets that hold a
+// slot.
 namespace frt::assets
 {
+namespace
+{
+// The live sets (main thread, like the sets): what the manager's internal lookups reach a set's insides through.
+std::unordered_map<const CLoadSet*, const CLoadSet::SImpl*>& GetLiveSets ()
+{
+	static std::unordered_map<const CLoadSet*, const CLoadSet::SImpl*> sets;
+	return sets;
+}
+
+uint32 NextSetTag ()
+{
+	static uint32 next = 0u;
+	if (++next == 0u)
+	{
+		++next;
+	}
+	return next;
+}
+
+CSlotTable* GetStartedTable ()
+{
+	CSlotTable* table = CSlotTable::GetCurrent();
+	return table != nullptr && table->IsStarted() ? table : nullptr;
+}
+}
+
 struct CLoadSet::SImpl
 {
 	FString Name;
+	uint32 Tag = 0u;
 	std::vector<CStreamableHandle> Requests;
 	std::vector<HAsset> Slots;   // one public ref each
 
@@ -29,7 +59,7 @@ struct CLoadSet::SImpl
 			log::Error(log::Assets, "load set {}: a Preload with no streamable manager running is dropped", Name);
 			return;
 		}
-		CStreamableHandle handle = manager->MakeRequest(Entries, Priority, Where.file_name(), Where.line());
+		CStreamableHandle handle = manager->MakeRequest(Entries, Priority, Where.file_name(), Where.line(), Tag);
 		if (handle.IsValid())
 		{
 			Requests.push_back(std::move(handle));
@@ -38,23 +68,67 @@ struct CLoadSet::SImpl
 };
 
 
+FString detail::GetLoadSetName (uint32 Tag)
+{
+	for (const auto& [set, impl] : GetLiveSets())
+	{
+		if (impl->Tag == Tag)
+		{
+			return impl->Name;
+		}
+	}
+	return {};
+}
+
+void detail::ForEachLoadSetRequest (const CLoadSet& Set, TFunctionRef<void (const CStreamableHandle&)> Visit)
+{
+	const auto it = GetLiveSets().find(&Set);
+	if (it == GetLiveSets().end())
+	{
+		return;
+	}
+	for (const CStreamableHandle& handle : it->second->Requests)
+	{
+		Visit(handle);
+	}
+}
+
 CLoadSet::CLoadSet (FStringView Name)
 	: Impl(std::make_unique<SImpl>())
 {
 	Impl->Name = Name;
+	Impl->Tag = NextSetTag();
+	GetLiveSets()[this] = Impl.get();
 }
 
 CLoadSet::~CLoadSet ()
 {
 	Clear();
+	GetLiveSets().erase(this);
 }
 
 void CLoadSet::Add (CStreamableHandle&& Handle)
 {
-	if (Handle.IsValid())
+	if (!Handle.IsValid())
 	{
-		Impl->Requests.push_back(std::move(Handle));
+		return;
 	}
+	// The request's slots count as the set's: listed now for what it resolved, by the manager for what it resolves later.
+	if (CStreamableManager::SImpl* manager = CStreamableManager::SImpl::GetCurrent())
+	{
+		if (SRequest* request = manager->FindRequest(Handle))
+		{
+			request->SetTag = Impl->Tag;
+			for (const SRequestEntry& entry : request->Entries)
+			{
+				if (entry.bRefHeld && manager->Table.IsLive(entry.Slot))
+				{
+					(void)manager->Table.AddSet(entry.Slot, Impl->Tag);
+				}
+			}
+		}
+	}
+	Impl->Requests.push_back(std::move(Handle));
 }
 
 void CLoadSet::AddSlot (HAsset Slot)
@@ -69,6 +143,7 @@ void CLoadSet::AddSlot (HAsset Slot)
 		return;
 	}
 	detail::AddPublicRef(Slot);   // from one or more: the caller holds one
+	(void)table->AddSet(Slot, Impl->Tag);
 	Impl->Slots.push_back(Slot);
 }
 
@@ -174,7 +249,7 @@ uint64 CLoadSet::GetResidentBytes () const
 	{
 		if (table->IsLive(Slot) && seen.insert(Slot.Index).second)
 		{
-			bytes += table->GetResidentBytes(Slot, 0u);   // the CpuData pool's charge (G6b fills it)
+			bytes += table->GetResidentBytes(Slot, CpuDataPoolColumn);   // the CpuData pool's charge
 		}
 	};
 	for (const HAsset slot : Impl->Slots)
@@ -194,7 +269,34 @@ uint64 CLoadSet::GetResidentBytes () const
 void CLoadSet::Clear ()
 {
 	// Drops every ref and request; what drops to zero goes Cached in the next Pump (decision 28: Y.Preload, then X.Clear,
-	// reloads nothing the two share).
+	// reloads nothing the two share). The set's slots stop listing it first.
+	if (CSlotTable* table = GetStartedTable())
+	{
+		const auto unlist = [&] (HAsset Slot)
+		{
+			if (table->IsLive(Slot))
+			{
+				(void)table->RemoveSet(Slot, Impl->Tag);
+			}
+		};
+		for (const HAsset slot : Impl->Slots)
+		{
+			unlist(slot);
+		}
+		if (const CStreamableManager::SImpl* manager = CStreamableManager::SImpl::GetCurrent())
+		{
+			for (const CStreamableHandle& handle : Impl->Requests)
+			{
+				if (const SRequest* request = manager->FindRequest(handle))
+				{
+					for (const SRequestEntry& entry : request->Entries)
+					{
+						unlist(entry.Slot);
+					}
+				}
+			}
+		}
+	}
 	Impl->Requests.clear();
 	for (const HAsset slot : Impl->Slots)
 	{

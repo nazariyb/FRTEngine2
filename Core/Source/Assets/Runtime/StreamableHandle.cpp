@@ -8,10 +8,10 @@
 #include "Log/Log.h"
 
 
-// The request table behind CStreamableHandle (LoadPipeline.h, AssetManager-Design §8.4, §8.11; M6 decisions 19, 20, 52, 53;
-// piece G6): requests, their entries, pins and callbacks, loading phases and the waits over requests. A handle is
-// (index, generation) into the current manager's table; generations come from one process-wide counter, so a handle of
-// an earlier manager never names a request of a later one.
+// The request table behind CStreamableHandle (LoadPipeline.h, AssetManager-Design §8.4, §8.7, §8.11; M6 decisions 19, 20,
+// 52, 53; piece G6): requests, their entries, admission, pins and callbacks, loading phases and the waits over requests.
+// A handle is (index, generation) into the current manager's table; generations come from one process-wide counter, so a
+// handle of an earlier manager never names a request of a later one.
 namespace frt::assets
 {
 namespace
@@ -88,7 +88,7 @@ std::pair<uint32, uint32> CStreamableManager::SImpl::KeyOf (const CStreamableHan
 }
 
 CStreamableHandle CStreamableManager::SImpl::MakeRequest (std::span<const SRequestEntry> Entries, ELoadPriority Priority,
-	FStringView File, uint32 Line)
+	FStringView File, uint32 Line, uint32 SetTag)
 {
 	frt_assert(IsMainThread());
 	uint32 index = 0u;
@@ -127,6 +127,11 @@ CStreamableHandle CStreamableManager::SImpl::MakeRequest (std::span<const SReque
 	request.DebugName = MakeDebugName(File, Line);
 	request.RequesterFile = File;
 	request.RequesterLine = Line;
+	request.RequesterAddress = reinterpret_cast<uintptr_t>(File.GetData());
+	request.SetTag = SetTag;
+	request.bAdmitted = false;
+	request.bAdmissionHeld = false;
+	request.bOverrunLogged = false;
 	const uint32 generation = NextRequestGeneration();
 	request.Generation.store(generation, std::memory_order_release);
 	++OpenRequests;
@@ -146,6 +151,21 @@ CStreamableHandle CStreamableManager::SImpl::MakeRequest (std::span<const SReque
 
 void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 {
+	const auto countUnresolved = [&]
+	{
+		return static_cast<uint32>(std::count_if(Request.Entries.begin(), Request.Entries.end(), [] (const SRequestEntry& Entry) { return !Entry.bResolved; }));
+	};
+	if (bGated)
+	{
+		Request.Unresolved = countUnresolved();   // a module barrier's gate: queued until its resume (§6.7 step 1)
+		return;
+	}
+	if (!AdmitRequest(Request))
+	{
+		ReserveEntries(Request);
+		Request.Unresolved = countUnresolved();   // held by admission control (decision 20): no closure, no pin
+		return;
+	}
 	const bool bScanComplete = Catalog.IsInitialScanComplete();
 	std::vector<HAsset> started;
 	uint32 unresolved = 0u;
@@ -188,11 +208,28 @@ void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 			// Unknown once the scan is complete: one Failed slot per id, so asking again stays silent (§8.9).
 			slot = CreateUnknownSlot(entry.Id, entry.Path, Request, started);
 		}
+		if (entry.bRefHeld && entry.Slot != slot)
+		{
+			// The reserved slot held before admission is not the one the walk found (its id now resolves elsewhere).
+			if (Table.IsLive(entry.Slot))
+			{
+				Table.ReleaseRef(entry.Slot, ESlotCount::Public);
+			}
+			entry.bRefHeld = false;
+		}
 		entry.Slot = slot;
 		entry.bResolved = true;
 		if (Table.IsLive(slot))
 		{
-			Table.AddRef(slot, ESlotCount::Public);
+			if (!entry.bRefHeld)
+			{
+				Table.AddRef(slot, ESlotCount::Public);
+				entry.bRefHeld = true;
+			}
+			if (Request.SetTag != 0u)
+			{
+				(void)Table.AddSet(slot, Request.SetTag);
+			}
 			ReviveIfCached(slot);
 		}
 	}
@@ -203,10 +240,120 @@ void CStreamableManager::SImpl::ResolveEntries (SRequest& Request)
 	}
 }
 
+bool CStreamableManager::SImpl::AdmitRequest (SRequest& Request)
+{
+	// Decision 20 (§8.7): Background and Normal wait while the CpuData pool is over budget; High and Critical go at once,
+	// the overrun said once per request. An empty request needs nothing.
+	if (Request.bAdmitted || Request.Entries.empty())
+	{
+		Request.bAdmitted = true;
+		return true;
+	}
+	const bool bOverBudget = CpuPool != nullptr && CpuPool->IsOverBudget();
+	if (bOverBudget && Request.Priority < ELoadPriority::High)
+	{
+		if (!Request.bAdmissionHeld)
+		{
+			Request.bAdmissionHeld = true;
+			++Totals.AdmissionWaitsTotal;
+		}
+		return false;
+	}
+	if (bOverBudget && !Request.bOverrunLogged)
+	{
+		Request.bOverrunLogged = true;
+		log::Warning(log::Assets, "CpuData is over its budget ({} of {} bytes): a {} request from {} is admitted anyway", CpuPool->GetResidentBytes(),
+			CpuPool->GetBudgetBytes(), Request.Priority == ELoadPriority::Critical ? "Critical" : "High",
+			Request.DebugName.IsEmpty() ? FString::Format("{}:{}", Request.RequesterFile, Request.RequesterLine) : Request.DebugName);
+	}
+	Request.bAdmitted = true;
+	Request.bAdmissionHeld = false;
+	return true;
+}
+
+void CStreamableManager::SImpl::ReserveEntries (SRequest& Request)
+{
+	// A held request takes no pin and walks nothing, so it never keeps the eviction that would admit it from running. An id
+	// that has no slot yet gets a reserved one - Queued, its Loading placeholder, the request's public ref, no load - so a
+	// second request of the same asset, held or not, finds the same HAsset; an id that has a slot is left alone until
+	// admission (a ref on a Cached slot would revive it, and its owner's closure with it).
+	for (uint32 i = 0u; i < Request.Entries.size(); ++i)
+	{
+		SRequestEntry& entry = Request.Entries[i];
+		if (entry.bResolved || entry.bRefHeld)
+		{
+			continue;
+		}
+		SAssetId64 canonical;
+		if (!entry.Path.IsEmpty())
+		{
+			if (const std::optional<SAssetId64> byPath = Catalog.ResolvePath(entry.Path))
+			{
+				canonical = Catalog.ResolveAlias(*byPath);
+			}
+		}
+		else
+		{
+			canonical = Catalog.ResolveAlias(entry.Id);
+		}
+		if (!canonical.IsValid())
+		{
+			continue;   // not known yet or unknown: decided at admission
+		}
+		HAsset slot = Table.Find(canonical);
+		if (Table.IsLive(slot))
+		{
+			const SSlotLoad* load = LoadOf(slot);
+			if (load == nullptr || !load->bReserved)
+			{
+				continue;
+			}
+		}
+		else
+		{
+			const std::optional<SCatalogEntry> record = Catalog.Find(canonical);
+			if (!record.has_value())
+			{
+				continue;
+			}
+			slot = CreateSlot(canonical, *record);
+			if (!slot.IsValid())
+			{
+				continue;
+			}
+			Table.SetFirstRequester(slot, Request.RequesterFile, Request.RequesterLine);
+			SSlotLoad& load = Loads[slot.Index];
+			load.bReserved = true;
+			load.Priority = Request.Priority;
+			load.OrderKey = SOrderKey { Request.Sequence, static_cast<uint64>(i) << 32u };
+			load.IssueFrame = Request.IssueFrame;
+			Table.SetState(slot, EAssetState::Queued);
+		}
+		Table.AddRef(slot, ESlotCount::Public);
+		entry.Slot = slot;
+		entry.bRefHeld = true;
+		if (Request.SetTag != 0u)
+		{
+			(void)Table.AddSet(slot, Request.SetTag);
+		}
+	}
+}
+
 uint32 CStreamableManager::SImpl::ResolvePendingRequests ()
 {
-	uint32 resolved = 0u;
+	// In issue order, so that admission and the scan's new ids start loads in the order they were asked for (§8.10).
+	std::vector<std::pair<uint64, uint32>> pending;
 	for (uint32 index = 0u; index < RequestHighWater; ++index)
+	{
+		const SRequest* request = GetRequest(index);
+		if (request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u && request->Unresolved != 0u)
+		{
+			pending.emplace_back(request->Sequence, index);
+		}
+	}
+	std::sort(pending.begin(), pending.end());
+	uint32 resolved = 0u;
+	for (const auto& [sequence, index] : pending)
 	{
 		SRequest* request = GetRequest(index);
 		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u || request->Unresolved == 0u)
@@ -215,9 +362,20 @@ uint32 CStreamableManager::SImpl::ResolvePendingRequests ()
 		}
 		const uint32 before = request->Unresolved;
 		ResolveEntries(*request);
-		resolved += before - request->Unresolved;
+		resolved += before > request->Unresolved ? before - request->Unresolved : 0u;
 	}
 	return resolved;
+}
+
+uint32 CStreamableManager::SImpl::CountHeldRequests () const
+{
+	uint32 held = 0u;
+	for (uint32 index = 0u; index < RequestHighWater; ++index)
+	{
+		const SRequest* request = GetRequest(index);
+		held += request != nullptr && request->Generation.load(std::memory_order_relaxed) != 0u && request->bAdmissionHeld ? 1u : 0u;
+	}
+	return held;
 }
 
 void CStreamableManager::SImpl::DropPins (SRequest& Request)
@@ -260,6 +418,10 @@ uint32 CStreamableManager::SImpl::UpdateRequests ()
 			if (state == EAssetState::Failed)
 			{
 				bFailures = true;
+			}
+			else if (state == EAssetState::Unbound && !bResumePending)
+			{
+				bFailures = true;   // its type is gone after a module reload (decision 24): an answer, like Failed
 			}
 			else if (!IsSettled(state))
 			{
@@ -337,7 +499,7 @@ void CStreamableManager::SImpl::ReleaseRequest (SRequest& Request, uint32 Index,
 	}
 	for (const SRequestEntry& entry : Request.Entries)
 	{
-		if (entry.bResolved && Table.IsLive(entry.Slot))
+		if (entry.bRefHeld && Table.IsLive(entry.Slot))
 		{
 			Table.ReleaseRef(entry.Slot, ESlotCount::Public);
 			if (bCancel)
@@ -398,6 +560,10 @@ void CStreamableManager::SImpl::SetRequestPriority (SRequest& Request, ELoadPrio
 		{
 			RaiseSlotPriority(entry.Slot, Priority);
 		}
+	}
+	if (Request.bAdmissionHeld && Priority >= ELoadPriority::High)
+	{
+		ResolveEntries(Request);   // decision 20: an escalated request is admitted at once
 	}
 }
 

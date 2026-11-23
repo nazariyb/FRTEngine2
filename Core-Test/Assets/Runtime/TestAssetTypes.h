@@ -35,6 +35,8 @@
  *
  * Hooks: a decode gate (Decode waits, at most 10 s, while it is closed), a finalize hook (runs inside every Finalize: a
  * LoadNow there must assert), and text markers - chunk 0 starting "fail-decode" fails Decode, "fail-finalize" fails Finalize.
+ * No type names a residency pool (the manager charges their slots to its CpuData pool); the reload cost, the eviction
+ * order's tie-break, is the payload's text length.
  *
  * STestBlob is the reflected payload ("Test.RuntimeBlob", TestAssetTypes.cpp), for typed handles; a test registers it with
  * test::CScopedTestTypes and gives its catalog records that TypeId. Every payload derives from it.
@@ -195,6 +197,7 @@ public:
 		}
 		Out.Blocks.assign(In.Chunks.begin(), In.Chunks.end());
 		Out.Values[0] = In.Chunks.size();
+		Out.ResidentBytes = text.Len();   // what the CpuData pool charges besides the TLSF delta (the payload keeps the text)
 		if (Kind == EKind::Model)
 		{
 			const std::vector<assets::SGuid> upstreams = ParseHardDependencies(text);
@@ -299,7 +302,14 @@ public:
 		return Placeholder == assets::EPlaceholder::Loading ? &Loading : &Failed;
 	}
 
+	// None named: the manager charges the slot to its CpuData pool.
 	[[nodiscard]] assets::IResidencyPool* GetPool () const override { return nullptr; }
+
+	// The eviction tie-break (§8.7): the payload's text length, so tests can order equal candidates by it.
+	[[nodiscard]] uint64 GetReloadCost (const void* Payload) const override
+	{
+		return Payload != nullptr ? static_cast<const STestBlob*>(Payload)->Text.Len() : 0u;
+	}
 
 	// ---- Helpers ----
 

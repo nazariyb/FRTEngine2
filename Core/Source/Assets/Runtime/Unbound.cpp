@@ -1,0 +1,389 @@
+#include "Assets/Runtime/LoadPipeline.h"
+
+#include <algorithm>
+#include <vector>
+
+#include "Asserts.h"
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Manager/LoadSet.h"
+#include "BuildConfig.h"
+#include "Jobs/WorkerPool.h"
+#include "Log/Log.h"
+#include "Reflect/TypeRegistry.h"
+
+
+// The module-release barrier's runtime side (AssetManager-Design §6.7 as amended; M6 decisions 6, 23, 24; piece G6): the
+// streamable manager's listener and the Unbound state. The sentinel itself is the slot table's
+// (CSlotTable::GetUnboundSentinel, B6): SlotApi.cpp's GetPayload and IsBound recognise that one address, so nothing here
+// defines a second one.
+//
+// Phases (Platform/ModuleRelease.h runs them across every listener, in order):
+//   Gate          new requests queue, nothing is issued, no decode is submitted, nothing finalizes
+//   (drain)       the engine's: the worker pool's CancelAllAndDrain (a new epoch)
+//   Discard       the dispatcher drained (DrainForBarrier) and its results taken; decode results of the old epoch freed
+//                 with engine code only; reloads in flight dropped (their slots reload again after the resume); every
+//                 load with work in flight remembered: back to Queued under a new LoadEpoch
+//   Callbacks     pending OnComplete callbacks whose code lies in the image destroyed; the stage's ModuleAssets set
+//                 cleared; Debug: the Global set holds no request made from the image
+//   ReleaseImage  every slot whose code-type closure holds a type of the image: its payload unloaded with the old code,
+//                 Payload the Unbound sentinel (a loading or Failed slot's placeholder too), state Unbound, its counts,
+//                 handles and ContentVersion kept, Unbound listed
+//   Verify        Debug: no slot of the image's types is bound any more
+//   AfterUnload   the barrier is over; the gate holds until the resume
+// The resume (decision 24) runs when the module release listener hears a module load, at CEngineAccess::OnModuleLoaded, or
+// - after a barrier no load follows (an exit) - at the next full Pump or wait round.
+namespace frt::assets
+{
+void CStreamableReleaseListener::OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image)
+{
+	switch (Phase)
+	{
+		case platform::EModuleReleasePhase::Gate:
+			Impl.OnBarrierGate();
+			break;
+		case platform::EModuleReleasePhase::Discard:
+			Impl.OnBarrierDiscard();
+			break;
+		case platform::EModuleReleasePhase::Callbacks:
+			Impl.OnBarrierCallbacks(Image);
+			break;
+		case platform::EModuleReleasePhase::ReleaseImage:
+			Impl.OnBarrierReleaseImage(Image);
+			break;
+		case platform::EModuleReleasePhase::Verify:
+			Impl.OnBarrierVerify(Image);
+			break;
+		case platform::EModuleReleasePhase::AfterUnload:
+			Impl.OnBarrierEnd();
+			break;
+		default:
+			break;
+	}
+}
+
+void CStreamableReleaseListener::OnModuleLoaded (const platform::SModuleLoadInfo& Info)
+{
+	Impl.ResumeAfterBarrier(Info.Image.Begin != nullptr || Info.Image.End != nullptr);
+}
+
+
+// ---------------- The phases ----------------
+
+void CStreamableManager::SImpl::OnBarrierGate ()
+{
+	frt_assert(IsMainThread());
+	bGated = true;
+	bBarrierRunning = true;
+	bResumePending = true;
+	RememberedLoads = 0u;
+	BarrierTypes.clear();
+}
+
+void CStreamableManager::SImpl::OnBarrierDiscard ()
+{
+	// The engine's drain ran before this phase: no worker runs the image's code. Every read in flight reports now (its
+	// group comes back cancelled or done; either way its load reads again), and decode results made before the drain are
+	// freed - with engine code only once the pool's epoch moved (DiscardOutput, §6.7 step 3).
+	Dispatcher.DrainForBarrier();
+	(void)DrainIo();
+	DiscardDecodeDone();
+
+	// Reloads in flight go (a shadow's work may have run the image's code); their slots reload again after the resume.
+	for (uint32 index = 0u; index < Loads.size(); ++index)
+	{
+		const HAsset slot = Table.GetHandle(index);
+		const SSlotLoad* load = LoadOf(slot);
+		if (load == nullptr || !load->ShadowOf.IsValid())
+		{
+			continue;
+		}
+		if (SSlotLoad* owner = LoadOf(load->ShadowOf))
+		{
+			owner->bReloadAfterBarrier = true;
+		}
+		FreeShadow(slot);
+	}
+
+	// The loads remembered: whatever has work in flight or a decoded output goes back to Queued under a new LoadEpoch (a
+	// late result is stale), a partial payload unloaded with the old code - still mapped - and its output discarded. A
+	// Queued or Building load is remembered as it is; the resume issues them all again.
+	for (const uint32 index : std::vector<uint32>(ActiveLoads))
+	{
+		const HAsset slot = Table.GetHandle(index);
+		SSlotLoad* load = LoadOf(slot);
+		if (load == nullptr || load->bRevive || load->bPendingFailure)
+		{
+			continue;
+		}
+		switch (Table.GetState(slot))
+		{
+			case EAssetState::Reading:
+			case EAssetState::Decoding:
+			case EAssetState::WaitingDeps:
+			case EAssetState::Finalizing:
+			{
+				const ELoadPriority priority = load->Priority;
+				StopInFlight(slot, *load);
+				StartLoad(slot, priority);
+				++RememberedLoads;
+				break;
+			}
+			case EAssetState::Queued:
+			case EAssetState::Building:
+				++RememberedLoads;
+				break;
+			default:
+				break;
+		}
+	}
+}
+
+void CStreamableManager::SImpl::OnBarrierCallbacks (const platform::SModuleImage& Image)
+{
+	// §6.7 step 4: a callback whose invoker, manager or target lies in the image cannot even be destroyed once it is
+	// unloaded (TUniqueFunction).
+	for (uint32 index = 0u; index < RequestHighWater; ++index)
+	{
+		SRequest* request = GetRequest(index);
+		if (request == nullptr || request->Generation.load(std::memory_order_relaxed) == 0u)
+		{
+			continue;
+		}
+		std::erase_if(request->Callbacks, [&] (const TUniqueFunction<void (CStreamableHandle&)>& Callback) { return Callback.RefersToImage(Image); });
+	}
+	if (Desc.ModuleSet != nullptr)
+	{
+		Desc.ModuleSet->Clear();   // decision 50: the one ModuleAssets set dies with its module's payloads
+	}
+#if FRT_BUILD_DEBUG
+	if (Desc.GlobalSet != nullptr)
+	{
+		// The engine's Global set is not game-visible: nothing the image requested may be in it (§10.5).
+		detail::ForEachLoadSetRequest(*Desc.GlobalSet, [&] (const CStreamableHandle& Handle)
+		{
+			const SRequest* request = FindRequest(Handle);
+			[[maybe_unused]] const bool bFromImage = request != nullptr && Image.Contains(reinterpret_cast<const void*>(request->RequesterAddress));
+			frt_assert(!bFromImage);
+		});
+	}
+#endif
+}
+
+void CStreamableManager::SImpl::OnBarrierReleaseImage (const platform::SModuleImage& Image)
+{
+	// §6.7 step 5 (decision 23): every slot whose payload or placeholder is code of the image goes Unbound, payloads
+	// destroyed with the old code. Refs, handles and ContentVersion stay; its dependencies are no longer held by it.
+	std::vector<HAsset> slots;
+	Table.ForEachLive([&] (HAsset Slot)
+	{
+		if (const SSlotLoad* load = LoadOf(Slot); load != nullptr && !load->ShadowOf.IsValid())
+		{
+			slots.push_back(Slot);
+		}
+	});
+	uint32 unbound = 0u;
+	for (const HAsset slot : slots)
+	{
+		SSlotLoad* load = LoadOf(slot);
+		if (load == nullptr || Table.GetState(slot) == EAssetState::Unbound || !UsesImage(slot, Image))
+		{
+			continue;
+		}
+		if (load->bActive)
+		{
+			AbortLoad(slot, *load);   // a remembered load (restarted at the resume if held), or a revival: Cached again
+		}
+		const EAssetState state = Table.GetState(slot);
+		if ((state == EAssetState::Ready || state == EAssetState::Cached) && load->Type != nullptr)
+		{
+			SUnloadContext context { slot, Table.GetId64(slot), Table.GetAssetType(slot), Table.GetType(slot), true, false };
+			++NoWaitDepth;
+			load->Type->Unload(const_cast<void*>(Table.GetPayload(slot)), context);
+			--NoWaitDepth;
+		}
+		if (load->CachedPos != ~0u)
+		{
+			const uint32 last = CachedSlots.back();
+			CachedSlots[load->CachedPos] = last;
+			Loads[last].CachedPos = load->CachedPos;
+			CachedSlots.pop_back();
+			load->CachedPos = ~0u;
+		}
+		DropDepRefs(*load);
+		ChargeSlot(slot, *load, 0u);
+		load->bPendingFailure = false;
+		load->bUnboundReported = false;
+		Table.SetPayload(slot, CSlotTable::GetUnboundSentinel());
+		Table.SetState(slot, EAssetState::Unbound);
+		UnboundSlots.push_back(slot);
+		Pending.push_back(SStreamableChange { slot, Table.GetId64(slot), EAssetChange::Unbound, Table.GetContentVersion(slot) });
+		++unbound;
+	}
+	log::Info(log::Assets, "module barrier: {} slot(s) unbound, {} load(s) to issue again", unbound, RememberedLoads);
+}
+
+void CStreamableManager::SImpl::OnBarrierVerify (const platform::SModuleImage& /*Image*/) const
+{
+	// Debug: the types ReleaseImage found are released now (ReleaseModule ran), so it checks what it recorded: no slot of
+	// those types is bound, and no pending callback names the image's types' slots.
+	if (BarrierTypes.empty())
+	{
+		return;
+	}
+	Table.ForEachLive([&] (HAsset Slot)
+	{
+		const SSlotLoad* load = LoadOf(Slot);
+		if (load == nullptr)
+		{
+			return;
+		}
+		for (const reflect::TypeId type : Table.GetCodeTypeClosure(Slot))
+		{
+			if (std::find(BarrierTypes.begin(), BarrierTypes.end(), type) != BarrierTypes.end())
+			{
+				[[maybe_unused]] const bool bUnbound = Table.GetState(Slot) == EAssetState::Unbound && Table.GetPayload(Slot) == CSlotTable::GetUnboundSentinel();
+				frt_assert(bUnbound);
+				return;
+			}
+		}
+	});
+}
+
+void CStreamableManager::SImpl::OnBarrierEnd ()
+{
+	bBarrierRunning = false;   // the gate holds until the resume
+}
+
+
+// ---------------- The resume (decision 24) ----------------
+
+void CStreamableManager::SImpl::ResumeAfterBarrier (bool bModuleLoaded)
+{
+	frt_assert(IsMainThread());
+	if (bBarrierRunning)
+	{
+		return;
+	}
+	const bool bWasGated = std::exchange(bResumePending, false);
+	bGated = false;
+	if (!bWasGated && !bModuleLoaded)
+	{
+		return;
+	}
+
+	// Unbound slots: nothing holds it - freed; its types are bound again and its record unchanged - it loads again in place
+	// (a DDC hit when its schema record is unchanged, a rebuild when it changed: the build key holds the type's hashes),
+	// publishing Reloaded; otherwise it stays Unbound, with one LOAD001 once a module was loaded without its type.
+	std::vector<HAsset> unbound;
+	unbound.swap(UnboundSlots);
+	for (const HAsset slot : unbound)
+	{
+		SSlotLoad* load = LoadOf(slot);
+		if (load == nullptr || Table.GetState(slot) != EAssetState::Unbound)
+		{
+			continue;
+		}
+		const bool bHeld = Table.GetCount(slot, ESlotCount::Public) != 0u || Table.GetCount(slot, ESlotCount::Private) != 0u
+			|| Table.GetCount(slot, ESlotCount::InFlight) != 0u;
+		if (!bHeld)
+		{
+			FreeSlotNow(slot);
+			continue;
+		}
+		if (!CanRebind(slot, *load))
+		{
+			if (bModuleLoaded && !load->bUnboundReported)
+			{
+				load->bUnboundReported = true;
+				log::Error(log::Assets, "{} {}: its type is gone after the module load, so it stays Unbound", FormatDiagnosticCode(Load001),
+					InstigatorChain(slot));
+			}
+			UnboundSlots.push_back(slot);
+			continue;
+		}
+		if (load->bReserved)
+		{
+			// A held request's reserved slot: its placeholder back, its load still waits for admission.
+			Table.SetPayload(slot, load->Type->GetPlaceholder(EPlaceholder::Loading, Table.GetType(slot), load->RowType));
+			Table.SetState(slot, EAssetState::Queued);
+			continue;
+		}
+		load->bRebind = Table.GetContentVersion(slot) != 0u;   // a slot that had published reloads; one still loading publishes
+		RestartInPlace(slot, ELoadPriority::Normal);
+		if (Table.IsLive(slot) && Table.GetState(slot) == EAssetState::Unbound)
+		{
+			if (SSlotLoad* again = LoadOf(slot))
+			{
+				again->bRebind = false;
+			}
+			UnboundSlots.push_back(slot);
+		}
+	}
+
+	// The reloads the barrier dropped, and the loads and requests it held back.
+	for (uint32 index = 0u; index < Loads.size(); ++index)
+	{
+		const HAsset slot = Table.GetHandle(index);
+		SSlotLoad* load = LoadOf(slot);
+		if (load != nullptr && load->bReloadAfterBarrier)
+		{
+			load->bReloadAfterBarrier = false;
+			if (load->bChanged)
+			{
+				QueueReload(slot);
+			}
+		}
+	}
+	if (bWasGated)
+	{
+		(void)ResolvePendingRequests();
+		(void)AdvanceLoads();
+	}
+}
+
+
+// ---------------- Types of an image ----------------
+
+bool CStreamableManager::SImpl::UsesImage (HAsset Slot, const platform::SModuleImage& Image)
+{
+	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
+	const auto test = [&] (reflect::TypeId Type)
+	{
+		if (Type == reflect::InvalidTypeId || !registry.IsOfImage(Type, Image))
+		{
+			return false;
+		}
+		if (std::find(BarrierTypes.begin(), BarrierTypes.end(), Type) == BarrierTypes.end())
+		{
+			BarrierTypes.push_back(Type);
+		}
+		return true;
+	};
+	for (const reflect::TypeId type : Table.GetCodeTypeClosure(Slot))
+	{
+		if (test(type))
+		{
+			return true;
+		}
+	}
+	return test(Table.GetType(Slot)) || test(Table.GetRowType(Slot));
+}
+
+bool CStreamableManager::SImpl::AreTypesBound (HAsset Slot) const
+{
+	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
+	const auto bound = [&] (reflect::TypeId Type) { return Type == reflect::InvalidTypeId || registry.IsBound(Type); };
+	const std::span<const reflect::TypeId> closure = Table.GetCodeTypeClosure(Slot);
+	return std::all_of(closure.begin(), closure.end(), bound) && bound(Table.GetType(Slot)) && bound(Table.GetRowType(Slot));
+}
+
+bool CStreamableManager::SImpl::CanRebind (HAsset Slot, const SSlotLoad& Load) const
+{
+	if (Load.Type == nullptr || bGated || !AreTypesBound(Slot))
+	{
+		return false;
+	}
+	const std::optional<SCatalogEntry> entry = Catalog.Find(Table.GetId64(Slot));
+	return entry.has_value() && entry->AssetType == Table.GetAssetType(Slot) && entry->Type == Table.GetType(Slot) && entry->RowType == Load.RowType;
+}
+}

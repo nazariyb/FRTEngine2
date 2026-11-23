@@ -366,6 +366,10 @@ struct SStreamableWorldDesc
 	platform::IIoBackend* Inner = nullptr;   // the fake wraps it (CBlockingIoBackend): the chunks are written to real files
 	bool bSharedFile = false;                // every asset's chunks in one file (one open: a request's groups go out as one batch)
 	FStringView Name = "Streamable";         // part of the temp directory's name
+	uint64 CpuDataBudgetBytes = 512ull * 1024u * 1024u;   // SStreamableDesc's
+	uint32 SoftCacheMinFrames = 120u;
+	assets::CLoadSet* ModuleSet = nullptr;   // the stage's sets the barrier clears and checks (SStreamableDesc)
+	assets::CLoadSet* GlobalSet = nullptr;
 };
 
 class CStreamableTestWorld
@@ -396,6 +400,10 @@ public:
 		desc.AssetTypes = &Types.Registry;
 		desc.WorkerPool = &Pool;
 		desc.Heap = &Heap;
+		desc.CpuDataBudgetBytes = Desc.CpuDataBudgetBytes;
+		desc.SoftCacheMinFrames = Desc.SoftCacheMinFrames;
+		desc.ModuleSet = Desc.ModuleSet;
+		desc.GlobalSet = Desc.GlobalSet;
 		Manager = std::make_unique<assets::CStreamableManager>(desc);
 	}
 

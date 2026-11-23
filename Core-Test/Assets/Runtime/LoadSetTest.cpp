@@ -106,7 +106,7 @@ TEST(LoadSet, PreloadWaitProgressAddSlotConstantsAndClear)
 	const HAsset slotB = world.Table.Find(b);
 	EXPECT_EQ(world.TextOf(slotA), "a");
 	EXPECT_EQ(world.TextOf(slotB), "b");
-	EXPECT_EQ(set->GetResidentBytes(), 0u) << "the CpuData pool charges slots in G6b";
+	EXPECT_EQ(set->GetResidentBytes(), 2u) << "the CpuData pool's charges of its slots: a's and b's one byte each";
 
 	const HAsset slotC = world.Get().LoadNowSlot(c);
 	assets::detail::AddPublicRef(slotC);   // the caller's ref (what a TAssetPtr from LoadNow holds)
@@ -115,9 +115,13 @@ TEST(LoadSet, PreloadWaitProgressAddSlotConstantsAndClear)
 	world.Pump();
 	EXPECT_EQ(world.StateOf(slotC), EAssetState::Ready) << "held by the set";
 	EXPECT_EQ(world.CountOf(slotC, ESlotCount::Public), 1u);
+	EXPECT_EQ(set->GetResidentBytes(), 3u);
+	EXPECT_EQ(world.Table.GetSets(slotC).size(), 1u) << "the slot lists the set that holds it";
 
 	set->Clear();
 	EXPECT_TRUE(set->IsEmpty());
+	EXPECT_TRUE(world.Table.GetSets(slotC).empty()) << "and stops listing it once cleared";
+	EXPECT_TRUE(world.Table.GetSets(slotA).empty());
 	world.Pump();
 	EXPECT_EQ(world.StateOf(slotA), EAssetState::Cached);
 	EXPECT_EQ(world.StateOf(slotC), EAssetState::Cached);

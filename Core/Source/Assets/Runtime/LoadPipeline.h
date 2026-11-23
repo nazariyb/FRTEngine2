@@ -19,12 +19,14 @@
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/AssetType.h"
 #include "Assets/Runtime/BuildProvider.h"
+#include "Assets/Runtime/CpuDataPool.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Containers/String.h"
 #include "Functional/FunctionRef.h"
 #include "Functional/UniqueFunction.h"
 #include "Hash/StableHash.h"
+#include "Platform/ModuleRelease.h"
 
 
 /**
@@ -46,17 +48,35 @@
  * its owner. Interactive finalize goes by (priority, key); deterministic mode finalizes strictly by key among the loads
  * its frame or its wait may publish, so a capture never depends on completion order.
  *
- * The soft cache (§8.7): a Cached owner holds no refs, so a dependency of it may go meanwhile (its asset changed; G6b: an
+ * The soft cache (§8.7): a Cached owner holds no refs, so a dependency of it may go meanwhile (its asset changed, or an
  * eviction). Every revival is a closure walk over the owner's dependency ids, which makes such a dependency again; the
  * owner then waits in WaitingDeps with its published payload until the dependency settled (no Finalize, no new
  * ContentVersion), so a Ready owner's hard dependencies are always Ready or Failed.
  *
  * Counts (§8.7): a request holds one public ref per entry it resolved and one load pin per slot of its hard closure,
- * taken when the closure is walked (admission control, G6b, moves that to admission) and dropped when the request
- * completes or goes; an owner holds one private ref per direct hard dependency from the start of its load (so a ref taken
+ * taken when the closure is walked - at admission (decision 20) - and dropped when the request completes or goes; an owner holds one private ref per direct hard dependency from the start of its load (so a ref taken
  * on a loading owner keeps its dependencies loading after the request goes) while it loads and while it is Ready, drops
  * them when it fails and releases them while it is Cached. Zero-count slots are handled in the full Pump's step 1: Ready
  * goes Cached, a load nobody wants any more is aborted and its slot freed, Failed stays (silent until its asset changes).
+ *
+ * Admission (decision 20; CpuDataPool.h): a Background or Normal request made while the CpuData pool is over budget is
+ * held - its entries unresolved, no closure walked, no pin taken; an id with no slot yet gets a reserved one (Queued, its
+ * placeholder, the held request's public ref, no load), so two held requests of one asset share its HAsset. Held requests
+ * are admitted, in issue order, once the pool is no longer over budget (a Pump's step 2 or its CpuData tick after the
+ * evictions, a wait round) or when they are escalated to High (every wait escalates).
+ *
+ * Reload (decision 37, §9.1): a held Ready slot whose asset changed gets a shadow: a hidden slot (no id mapping) of the
+ * same id and types that loads the new data at High, pinning its closure through an internal walk, while the old payload
+ * serves; once the shadow finalized, the full Pump's step 7 swaps its payload into the same slot (ContentVersion + 1,
+ * Reloaded) and unloads the old one; a failed shadow keeps the old payload and logs once. A changed slot that is still
+ * loading, or Failed and held, loads again in place.
+ *
+ * The barrier (§6.7 as amended, decisions 23, 24; Unbound.cpp): Gate queues new requests and issues nothing; Discard
+ * drains the dispatcher, discards old-epoch results and remembers every load in flight (back to Queued, a new LoadEpoch),
+ * dropping reloads in flight; Callbacks destroys the image's pending callbacks and clears the stage's ModuleAssets set;
+ * ReleaseImage unloads every payload of an image type with the old code and points every such slot (its payload or its
+ * placeholder) at the Unbound sentinel; the resume after the module load re-loads the held Unbound slots whose types are
+ * bound again, frees the unheld ones, leaves the rest Unbound (LOAD001 once) and re-issues what was remembered.
  */
 namespace frt::assets
 {
@@ -137,8 +157,9 @@ struct SRequestEntry
 {
 	SAssetId64 Id;            // as requested; for a path entry, once resolved
 	FString Path;             // a path-only constant's mount path; empty for an id entry
-	HAsset Slot;              // invalid while unresolved
+	HAsset Slot;              // invalid while unresolved (a held request's reserved slot before admission)
 	bool bResolved = false;
+	bool bRefHeld = false;    // the request holds one public ref on Slot
 };
 
 // One request (CStreamableHandle names it by index and generation). Generation and Flags are read on any thread (a
@@ -163,6 +184,12 @@ struct SRequest
 	FString DebugName;                       // "MyGame.cpp:142" (empty in Release)
 	FString RequesterFile;                   // the requester's file, copied (never a pointer into its module)
 	uint32 RequesterLine = 0u;
+	uintptr_t RequesterAddress = 0u;         // where the requester's file name was (never read): the barrier's Debug check
+	                                         // that the Global set holds nothing requested from a released image
+	uint32 SetTag = 0u;                      // the load set that holds it (its slots' set membership), 0: none
+	bool bAdmitted = false;                  // admission control let it walk its closure (decision 20)
+	bool bAdmissionHeld = false;             // held back: the CpuData pool is over budget and it is Background or Normal
+	bool bOverrunLogged = false;             // admitted over budget at High or Critical, said once
 
 	[[nodiscard]] bool IsComplete () const noexcept { return (Flags.load(std::memory_order_acquire) & FlagComplete) != 0u; }
 };
@@ -209,6 +236,22 @@ struct SSlotLoad
 	bool bBytesKnown = false;
 
 	FString UnknownPath;                     // the Failed slot of a path-only constant the catalog did not hold
+
+	bool bReserved = false;                  // Queued for a request admission holds back: no load yet (a walk starts it)
+	bool bRestart = false;                   // the next walk that reaches it starts its load again (its asset changed)
+	bool bRebind = false;                    // an Unbound slot loading again after a module load: publishes Reloaded
+	bool bUnboundReported = false;           // its "type gone" LOAD001 was logged
+	int64 TlsfDelta = 0;                     // the TLSF bytes its Finalize calls allocated (the CpuData charge)
+	uint64 HeapBytes = 0u;                   // the CAssetHeap bytes its decode output keeps (SDecodeOutput::ResidentBytes)
+	uint64 PublishFrame = 0u;                // the frame its payload was published or swapped in
+
+	HAsset Shadow;                           // a Ready slot's reload in flight (decision 37)
+	HAsset ShadowOf;                         // a shadow's slot: the hidden load swaps its payload into that one
+	bool bSwapReady = false;                 // a shadow finalized: its Payload waits for the swap in step 7
+	uint64 ShadowBytes = 0u;                 // the swapped-in payload's charge
+	std::vector<HAsset> ShadowPins;          // a shadow's closure pins (InFlight), until its swap or failure
+	bool bReloadQueued = false;              // listed in SImpl::ReloadQueue
+	bool bReloadAfterBarrier = false;        // a reload the barrier dropped: queued again at the resume
 };
 
 // A decode task's completion, queued on the main thread for the manager's next pump round.
@@ -232,6 +275,20 @@ struct SDeferredChange
 	SAssetId64 Id;
 	HAsset Slot;
 	uint32 LoadEpoch = 0u;
+};
+
+// The manager's module-release listener (Unbound.cpp): §6.7's phases, forwarded to the manager.
+class CStreamableReleaseListener final : public platform::IModuleReleaseListener
+{
+public:
+	explicit CStreamableReleaseListener (CStreamableManager::SImpl& InImpl) noexcept
+		: Impl(InImpl)
+	{}
+	void OnModuleRelease (platform::EModuleReleasePhase Phase, const platform::SModuleImage& Image) override;
+	void OnModuleLoaded (const platform::SModuleLoadInfo& Info) override;
+
+private:
+	CStreamableManager::SImpl& Impl;
 };
 
 // A loading phase (§8.11).
@@ -280,10 +337,17 @@ struct CStreamableManager::SImpl
 	[[nodiscard]] SRequest* FindRequest (const CStreamableHandle& Handle) const noexcept;
 	// A handle's (index, generation).
 	[[nodiscard]] static std::pair<uint32, uint32> KeyOf (const CStreamableHandle& Handle) noexcept;
-	CStreamableHandle MakeRequest (std::span<const SRequestEntry> Entries, ELoadPriority Priority, FStringView File, uint32 Line);
+	CStreamableHandle MakeRequest (std::span<const SRequestEntry> Entries, ELoadPriority Priority, FStringView File, uint32 Line,
+		uint32 SetTag = 0u);
 	void ReleaseRequest (SRequest& Request, uint32 Index, bool bCancel);
 	void ResolveEntries (SRequest& Request);
+	// Decision 20: true when Request may walk its closure now (admitted, or admitted here); false while it is held.
+	bool AdmitRequest (SRequest& Request);
+	// A held request's entries: a reserved slot for each id that has none yet, held by the request (no pins, no load).
+	void ReserveEntries (SRequest& Request);
+	// The requests not resolved yet (not known yet, held by admission, queued by a barrier's gate), in issue order.
 	uint32 ResolvePendingRequests ();
+	[[nodiscard]] uint32 CountHeldRequests () const;
 	uint32 UpdateRequests ();
 	void DropPins (SRequest& Request);
 	void SetRequestPriority (SRequest& Request, ELoadPriority Priority);
@@ -318,6 +382,19 @@ struct CStreamableManager::SImpl
 	SOrderKey WaitMaxKey;
 
 	SStreamingStats Totals;   // the *Total counters, and the rest computed in GetStats
+
+	// ---- The CpuData pool, reloads, the barrier ----
+	std::unique_ptr<CCpuDataPool> CpuPool;
+	std::vector<HAsset> ReloadQueue;                  // changed slots, handled in the next full Pump's step 2
+	std::vector<HAsset> PendingSwaps;                 // finalized shadows, swapped in step 7
+	std::vector<HAsset> UnboundSlots;                 // Unbound slots the next resume decides
+	std::unique_ptr<CStreamableReleaseListener> ReleaseListener;
+	bool bListening = false;
+	bool bGated = false;                              // from a barrier's Gate to its resume: nothing new is issued
+	bool bBarrierRunning = false;                     // from Gate to AfterUnload
+	bool bResumePending = false;                      // a barrier ran and the resume has not
+	uint32 RememberedLoads = 0u;                      // the last barrier's loads to issue again
+	std::vector<reflect::TypeId> BarrierTypes;        // the released image's types the barrier found (Debug's Verify)
 
 	[[nodiscard]] bool IsMainThread () const noexcept;
 	[[nodiscard]] SSlotLoad* LoadOf (HAsset Slot) noexcept;
@@ -395,7 +472,47 @@ struct CStreamableManager::SImpl
 	[[nodiscard]] bool IsIdle () const;
 	void AccountSyncLoad (const std::source_location& Where);
 
+	// ---- The CpuData pool's side (CpuDataPool.cpp) ----
+	// The pool a load's type is charged to: the one its type names, else the CpuData pool.
+	[[nodiscard]] IResidencyPool* PoolOf (const SSlotLoad& Load) const noexcept;
+	void ChargeSlot (HAsset Slot, const SSlotLoad& Load, uint64 Bytes);
+	[[nodiscard]] static uint64 GetLoadBytes (const SSlotLoad& Load) noexcept;
+	// Cached, every count 0, charged to the CpuData pool.
+	[[nodiscard]] bool IsEvictable (HAsset Slot) const noexcept;
+	// Unloads and frees an evictable slot; returns the bytes its charge was.
+	uint64 EvictCached (HAsset Slot);
+	[[nodiscard]] static uint64 ReadTlsfBytes () noexcept;
+
+	// ---- Reload (StreamableManager.cpp) ----
+	void QueueReload (HAsset Slot);
+	void StartQueuedReloads ();
+	void StartShadow (HAsset Slot);
+	// A shadow's Publish and FailSlot.
+	void FinishShadow (HAsset Shadow, SSlotLoad& Load);
+	void FailShadow (HAsset Shadow, SSlotLoad& Load);
+	void FreeShadow (HAsset Shadow);
+	void ApplySwaps ();
+	// Loads Slot again in place through a walk of its own (its dependencies from the catalog again).
+	void RestartInPlace (HAsset Slot, ELoadPriority Priority);
+	// A load's reads and decode cancelled, its partial payload unloaded and its output discarded; it stays listed.
+	void StopInFlight (HAsset Slot, SSlotLoad& Load);
+
+	// ---- The barrier (Unbound.cpp) ----
+	void OnBarrierGate ();
+	void OnBarrierDiscard ();
+	void OnBarrierCallbacks (const platform::SModuleImage& Image);
+	void OnBarrierReleaseImage (const platform::SModuleImage& Image);
+	void OnBarrierVerify (const platform::SModuleImage& Image) const;
+	void OnBarrierEnd ();
+	// Decision 24 (see the header comment); bModuleLoaded: a module was loaded (a type still gone is LOAD001 then).
+	void ResumeAfterBarrier (bool bModuleLoaded);
+	[[nodiscard]] bool UsesImage (HAsset Slot, const platform::SModuleImage& Image);
+	[[nodiscard]] bool AreTypesBound (HAsset Slot) const;
+	// An Unbound slot loads again in place: its types bound again, its catalog entry unchanged, a loader.
+	[[nodiscard]] bool CanRebind (HAsset Slot, const SSlotLoad& Load) const;
+
 	[[nodiscard]] static SImpl* GetCurrent () noexcept;
+	[[nodiscard]] static SImpl& Of (CStreamableManager& Manager) noexcept { return *Manager.Impl; }
 };
 
 namespace detail
@@ -403,5 +520,11 @@ namespace detail
 // The process's current streamable manager (the last one constructed and not yet destroyed), or null: what
 // CStreamableHandle, SLoadingPhaseScope and CLoadSet reach through their out-of-line members.
 [[nodiscard]] CStreamableManager* GetCurrentStreamableManager () noexcept;
+
+// The name of the live load set whose tag is Tag (empty when none): ExplainResidency's and the leak report's lines. Main
+// thread (LoadSet.cpp).
+[[nodiscard]] FString GetLoadSetName (uint32 Tag);
+// Every request a load set holds (LoadSet.cpp): the barrier's check of the Global set.
+void ForEachLoadSetRequest (const CLoadSet& Set, TFunctionRef<void (const CStreamableHandle&)> Visit);
 }
 }

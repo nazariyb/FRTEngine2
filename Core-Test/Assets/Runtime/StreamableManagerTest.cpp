@@ -8,9 +8,9 @@
 //   any more is freed (never Failed); a real error is Failed with its Failed placeholder and one LOADxxx line, stays silent
 //   when asked again, and loads again after its asset changed or (a failed build) after Retry; a DDC read failure is a
 //   miss rebuilt once per load (decision 36), a second one fails, and over a cooked catalog a failed read is LOAD003.
-//   (Reloading and Unbound are G6b's: the reload swap and the barrier.)
+//   (Reloading and Unbound: StreamableResidencyTest.cpp, with the reload swap and the barrier.)
 // - V17: two requests of one asset share its HAsset; the first instigated the load; cancelling it in any state (Building,
-//   Reading, Decoding, WaitingDeps, Finalizing; Queued needs G6b's admission) leaves the asset loading for the other, which
+//   Reading, Decoding, WaitingDeps, Finalizing; Queued: StreamableResidencyTest.cpp) leaves the asset loading for the other, which
 //   completes with no Failed change, its callback once, the cancelled one's never; a loading owner a ref still holds
 //   keeps its hard dependency loading when the request that pinned both goes (the owner holds it, §8.7).
 // - V18: a freed slot's index comes back with a new generation; a stale I/O group, decode output and build result of the
@@ -458,8 +458,9 @@ TEST(StreamableStateTable, AHeldFailedSlotOfAnUnknownIdOrAChangedTypeStaysFailed
 }
 
 // At zero refs a slot nothing could revive, or whose payload is stale, is freed rather than Cached: a released transient
-// (no id lookup finds it) and a Ready asset whose asset changed while a handle held it - each payload unloaded, Unloaded
-// listed, the soft cache empty - and a request then loads the changed asset's new data.
+// (no id lookup finds it) and a Ready asset whose asset changed while a handle held it, released before its reload swapped
+// in (the reload's decode held at the type's gate, then dropped with the slot) - each payload unloaded, Unloaded listed,
+// the soft cache empty - and a request then loads the changed asset's new data.
 TEST(StreamableStateTable, AReleasedTransientAndAnAssetChangedWhileHeldAreFreedNotCached)
 {
 	CStreamableTestWorld world;
@@ -477,15 +478,19 @@ TEST(StreamableStateTable, AReleasedTransientAndAnAssetChangedWhileHeldAreFreedN
 	world.SetChunks(a, { "v2" });
 	world.Republish(a);
 	world.Catalog.MarkChanged(a);
+	world.Types.Blob.DecodeGate.Close();
 	world.Pump();
-	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready) << "held: it serves until its reload (G6b)";
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready) << "held: the old payload serves while its reload loads";
+	EXPECT_EQ(world.TextOf(slot), "v1");
 
 	transient.Release();
 	held.Release();
 	world.Pump();
+	world.Types.Blob.DecodeGate.Open();
 	EXPECT_FALSE(world.Table.IsLive(transientSlot));
 	EXPECT_FALSE(world.Table.IsLive(slot));
 	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Unloaded), 2u);
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Reloaded), 0u) << "the reload went with its slot";
 	EXPECT_EQ(world.Types.Blob.Destroyed, 2u);
 	EXPECT_EQ(world.Get().GetStats().SoftCacheCount, 0u);
 	CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
