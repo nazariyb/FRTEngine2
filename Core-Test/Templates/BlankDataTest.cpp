@@ -7,6 +7,8 @@
 //   a type or field changed without the lock fails here;
 // - registering them refuses nothing: every type and field of BlankData.h is one the registry accepts (C++ defaults
 //   with a text form and no reference, decision 7);
+// - a row's divisions are ones the engine's mesh generators take: meta::Range refuses others (DATA002, editor data) and
+//   accepts the C++ defaults, and CanGenerateShape, BuildWorld's check, refuses a row whose generator would get others;
 // - the data BuildWorld spawns from is today's world bit for bit (decision 42): Blank's committed Content/ (copied into a
 //   scratch project with non-ASCII paths), built by the real DataAsset and DataTable builders into a DDC of the test's own
 //   and loaded through a dev asset stage the way BuildWorld loads it (the scene preloaded into a world set by its
@@ -27,6 +29,7 @@
 #include "Assets/Discovery/DiscoveryTestUtils.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
 
+#include <algorithm>
 #include <bit>
 #include <filesystem>
 #include <memory>
@@ -45,6 +48,7 @@
 #include "Assets/Manager/LoadSet.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaTypes.h"
+#include "Assets/Pipeline/DataValidation.h"
 #include "Assets/Runtime/AssetPtr.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Targets.h"
@@ -349,6 +353,81 @@ TEST(BlankDataTest, BlanksTypesRegisterWithNothingRefusedAndTheCommittedLockHold
 		EXPECT_TRUE(*committed == written) << FString::FromPath(file).CStr() << " is not what schema-lock --update writes for Blank's "
 			"types now: FRT.bat assets -Project=Templates/Blank schema-lock --update records them";
 	}
+}
+
+
+// The divisions a row gives the engine's mesh generators are ones they take (BlankData.h's MinShapeDivisions and
+// MaxShapeDivisions; GenerateGrid divides by CellsWide - 1 and CellsDeep - 1, GenerateSphere asserts more than one slice
+// and stack): in a build with editor data, meta::Range refuses one outside them in each of CellsWide, CellsDeep, Slices and
+// Stacks (what gathering reports as DATA002 and the inspector clamps to) and accepts every C++ default; and
+// CanGenerateShape, which BuildWorld checks before it generates, refuses a row whose own generator would get one outside
+// them, accepts BASE's rows and a row of each kind that leaves every parameter out, and ignores the other generators'
+// fields.
+TEST(BlankDataTest, BlanksGridAndSphereDivisionsOutsideWhatTheGeneratorsTakeAreRefusedByRangeAndByBuildWorldsCheck)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types({ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, BlankModule);
+	ASSERT_TRUE(types.IsRegistered()) << FString(reflect::CTypeRegistry::Get().GetLastErrorText()).CStr();
+	const reflect::TypeId rowType = test::CScopedTestTypes::Find<SBlankShapeRow>();
+	const std::span<const reflect::SFieldDesc> fields = test::TypeDescOf<SBlankShapeRow>()->Fields;
+	const SBlankShapeRow defaults;
+	const struct
+	{
+		const char* Name;
+		uint32 Default;
+	} divisions[] = { { "CellsWide", defaults.CellsWide }, { "CellsDeep", defaults.CellsDeep }, { "Slices", defaults.Slices },
+		{ "Stacks", defaults.Stacks } };
+	for (const auto& field : divisions)
+	{
+		SCOPED_TRACE(field.Name);
+		const auto found = std::find_if(fields.begin(), fields.end(),
+			[&] (const reflect::SFieldDesc& Desc) { return FStringView(Desc.Name) == FStringView(field.Name); });
+		ASSERT_NE(found, fields.end());
+		const uint32 index = static_cast<uint32>(found - fields.begin());
+		const auto inRange = [&] (double Value)
+		{
+			FString message;
+			return validation::CheckRange(rowType, index, Value, message);
+		};
+		if constexpr (FRT_WITH_EDITOR_DATA)
+		{
+			EXPECT_FALSE(inRange(0.0));
+			EXPECT_FALSE(inRange(MinShapeDivisions - 1.0)) << "one fewer than the generator takes";
+			EXPECT_TRUE(inRange(MinShapeDivisions));
+			EXPECT_TRUE(inRange(MaxShapeDivisions));
+			EXPECT_FALSE(inRange(MaxShapeDivisions + 1.0));
+		}
+		EXPECT_TRUE(inRange(field.Default)) << "the C++ default, which every row that leaves the field out has";
+	}
+
+	for (const SBaseShape& shape : BaseShapes)
+	{
+		EXPECT_TRUE(CanGenerateShape(shape.Row)) << shape.Key.GetData() << ", as BASE generated it";
+	}
+	for (const EBlankShapeMesh mesh : { EBlankShapeMesh::Grid, EBlankShapeMesh::Cube, EBlankShapeMesh::Sphere })
+	{
+		EXPECT_TRUE(CanGenerateShape(SBlankShapeRow { .Mesh = mesh })) << "a row of kind " << static_cast<uint32>(mesh) << " with every default";
+	}
+	const auto grid = [] (uint32 Wide, uint32 Deep)
+	{
+		return SBlankShapeRow { .Mesh = EBlankShapeMesh::Grid, .CellsWide = Wide, .CellsDeep = Deep };
+	};
+	const auto sphere = [] (uint32 Slices, uint32 Stacks)
+	{
+		return SBlankShapeRow { .Mesh = EBlankShapeMesh::Sphere, .Slices = Slices, .Stacks = Stacks };
+	};
+	EXPECT_FALSE(CanGenerateShape(grid(0u, 16u))) << "a grid of no vertices across (its face count would wrap)";
+	EXPECT_FALSE(CanGenerateShape(grid(1u, 16u))) << "a grid of one vertex across (a division by zero)";
+	EXPECT_FALSE(CanGenerateShape(grid(16u, 1u))) << "a grid of one vertex deep";
+	EXPECT_FALSE(CanGenerateShape(grid(MaxShapeDivisions + 1u, 16u)));
+	EXPECT_TRUE(CanGenerateShape(grid(MinShapeDivisions, MaxShapeDivisions)));
+	EXPECT_FALSE(CanGenerateShape(sphere(1u, 16u))) << "one slice (GenerateSphere asserts)";
+	EXPECT_FALSE(CanGenerateShape(sphere(16u, 1u))) << "one stack";
+	EXPECT_FALSE(CanGenerateShape(sphere(16u, MaxShapeDivisions + 1u)));
+	EXPECT_TRUE(CanGenerateShape(sphere(MinShapeDivisions, MinShapeDivisions)));
+	EXPECT_TRUE(CanGenerateShape(SBlankShapeRow { .Mesh = EBlankShapeMesh::Cube, .CellsWide = 0u, .Slices = 0u }))
+		<< "a cube's generator reads neither the grid's nor the sphere's divisions";
+	EXPECT_FALSE(CanGenerateShape(SBlankShapeRow { .Mesh = static_cast<EBlankShapeMesh>(7u) })) << "a mesh kind this build does not know";
 }
 
 

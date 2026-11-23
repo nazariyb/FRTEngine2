@@ -16,8 +16,8 @@ mount /Project
     record guid=f76cdedce397466ea378aca646519fc1 type=frt.DataTable importer=Document status=Analyzed stamp=27115e3eb940494b cook=Auto chunk=0 flags=Primary primary=BlankShapes
     sub Cube type=Blank.ShapeRow flags=-
       tag bRayTraced = true
-      tag CellsDeep = 1
-      tag CellsWide = 1
+      tag CellsDeep = 2
+      tag CellsWide = 2
       tag Depth = 1
       tag Material = 1
       tag Mesh = 1
@@ -40,8 +40,8 @@ mount /Project
       tag Width = 12
     sub Light type=Blank.ShapeRow flags=-
       tag bRayTraced = true
-      tag CellsDeep = 1
-      tag CellsWide = 1
+      tag CellsDeep = 2
+      tag CellsWide = 2
       tag Depth = 1
       tag Material = 2
       tag Mesh = 2
@@ -52,8 +52,8 @@ mount /Project
       tag Width = 1
     sub Sphere type=Blank.ShapeRow flags=-
       tag bRayTraced = true
-      tag CellsDeep = 1
-      tag CellsWide = 1
+      tag CellsDeep = 2
+      tag CellsWide = 2
       tag Depth = 1
       tag Material = 1
       tag Mesh = 2

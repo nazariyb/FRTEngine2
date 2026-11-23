@@ -29,16 +29,24 @@ enum class EBlankShapeMaterial : uint8
 	Light,
 };
 
+// The divisions the engine's generators take (Graphics/MeshGeneration.cpp): a grid divides by CellsWide - 1 and
+// CellsDeep - 1, and a sphere asserts more than one slice and stack, so each needs at least 2; at most 1024 keeps every
+// vertex and index count far inside uint32. The fields' meta::Range (BlankData.cpp) holds a document to them where it is
+// validated (DATA002) and edited (the inspector clamps); BuildWorld skips a row outside them (CanGenerateShape), as a
+// build without editor data checks no range.
+inline constexpr uint32 MinShapeDivisions = 2u;
+inline constexpr uint32 MaxShapeDivisions = 1024u;
+
 // A shape of the world: a row of BlankShapes.frt, whose key names the entity. Each generator reads its own parameters and
-// none of the others'.
+// none of the others'. Every default is one its generator takes, so a row may leave any of them out.
 struct SBlankShapeRow
 {
 	EBlankShapeMesh Mesh = EBlankShapeMesh::Cube;
-	// Grid: its size along x and z, and its cells along each (mesh::GenerateGrid).
+	// Grid: its size along x and z, and its vertices along each (mesh::GenerateGrid: CellsWide - 1 cells across).
 	float Width = 1.f;
 	float Depth = 1.f;
-	uint32 CellsWide = 1u;
-	uint32 CellsDeep = 1u;
+	uint32 CellsWide = 2u;
+	uint32 CellsDeep = 2u;
 	// Cube: its extent and subdivisions (mesh::GenerateCube).
 	Vector3f Extent = Vector3f(1.f);
 	uint32 Subdivisions = 0u;
@@ -50,6 +58,23 @@ struct SBlankShapeRow
 	Vector3f Translation = Vector3f(0.f);
 	bool bRayTraced = true;
 };
+
+// Whether Row's own generator takes Row's divisions (MinShapeDivisions to MaxShapeDivisions); the other generators' fields
+// are not read. False for a mesh kind this build does not know.
+[[nodiscard]] constexpr bool CanGenerateShape (const SBlankShapeRow& Row) noexcept
+{
+	const auto takes = [] (uint32 Divisions) { return Divisions >= MinShapeDivisions && Divisions <= MaxShapeDivisions; };
+	switch (Row.Mesh)
+	{
+	case EBlankShapeMesh::Grid:
+		return takes(Row.CellsWide) && takes(Row.CellsDeep);
+	case EBlankShapeMesh::Cube:
+		return true;   // mesh::GenerateCube takes any extent, and reads no subdivisions yet
+	case EBlankShapeMesh::Sphere:
+		return takes(Row.Slices) && takes(Row.Stacks);
+	}
+	return false;
+}
 
 // The world BuildWorld builds (BlankScene.frt): where the camera stands, and the shapes to spawn, in that order. A shape is
 // a hard row reference: the table loads with the scene.

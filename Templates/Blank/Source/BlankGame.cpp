@@ -12,6 +12,7 @@
 #include "Graphics/MeshGeneration.h"
 #include "Graphics/Model.h"
 #include "Graphics/Render/MaterialLibrary.h"
+#include "Log/Log.h"
 
 
 using namespace frt;
@@ -85,7 +86,16 @@ void BlankGame::BuildWorld (const SGameContext& Context)
 		{
 			continue;   // a row the table no longer has
 		}
-		auto entity = world.SpawnEntity(GetShapeName(*table, *shape));
+		const FStringView name = GetShapeName(*table, *shape);
+		if (!CanGenerateShape(*shape))
+		{
+			// Validation refuses such a row (DATA002) where it has editor data; a cooked game or a hand-edited file can
+			// still hold one, and the generator would divide by zero or assert.
+			log::Error(log::Game, "BlankShapes row {}: its divisions are outside {}..{}, so it is not spawned", name, MinShapeDivisions,
+				MaxShapeDivisions);
+			continue;
+		}
+		auto entity = world.SpawnEntity(name);
 		entity->RenderModel->Model = memory::NewShared<SRenderModel>(SRenderModel::FromMesh(
 			GenerateMesh(*shape),
 			materials.LoadOrCreateMaterial(content / "Materials" / GetMaterialFile(shape->Material), {})));
