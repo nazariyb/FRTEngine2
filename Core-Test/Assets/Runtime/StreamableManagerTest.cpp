@@ -940,6 +940,47 @@ TEST(StreamableScan, AnUnknownPathIsOneFailedSlotLoggedOnceHoweverOftenItIsAsked
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
 }
 
+// An unknown id or path is a content error, not decision 51's wrong type: the typeless Failed slot made for it gives every
+// typed accessor - LoadNow<T>, CStreamableHandle::Get<T>, TAssetRef<T>::Get, a typed handle made from the path's slot -
+// an empty handle or null and takes no ref; the log holds only each failure's own LOAD001 line, no "a handle of type ..."
+// line, and Debug does not assert (an assert would end this process).
+TEST(StreamableScan, TypedAccessToAnUnknownIdOrPathIsEmptyWithItsOneLoad001LineAndNoAssert)
+{
+	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(types.IsRegistered());
+	constexpr SAssetRefConst missingPath = FRT_ASSET("/Project/Data/Gone.bin");
+	CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+	const SAssetId64 gone = TestId(7u);
+	test::CLogCapture capture;
+
+	const TAssetPtr<test::STestBlob> loaded = world.Get().LoadNow(TSoftAssetRef<test::STestBlob> { gone });
+	EXPECT_FALSE(loaded.IsValid()) << "a reference that does not resolve is empty";
+	const HAsset slot = world.Table.Find(gone);
+	ASSERT_TRUE(world.Table.IsLive(slot)) << "the unknown id's Failed slot stays (one per id, §8.9)";
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Failed);
+	CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&gone, 1u));
+	ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+	EXPECT_TRUE(handle.HasFailures());
+	const uint32 publicRefs = world.CountOf(slot, ESlotCount::Public);
+	EXPECT_FALSE(handle.Get<test::STestBlob>().IsValid());
+	EXPECT_EQ(TAssetRef<test::STestBlob> { gone }.Get(), nullptr) << "a hard reference to a deleted asset reads null";
+	EXPECT_EQ(world.CountOf(slot, ESlotCount::Public), publicRefs) << "no typed handle took a ref";
+
+	CLoadSet level("Level");
+	level.Preload({ missingPath });
+	ASSERT_TRUE(level.WaitUntilComplete(10.0));
+	HAsset pathSlot;
+	world.Table.ForEachLive([&] (HAsset Live) { pathSlot = Live != slot ? Live : pathSlot; });
+	ASSERT_TRUE(world.Table.IsLive(pathSlot)) << "the unknown path's Failed slot";
+	EXPECT_EQ(world.StateOf(pathSlot), EAssetState::Failed);
+	EXPECT_FALSE(TAssetPtr<test::STestBlob>::FromSlot(pathSlot).IsValid());
+	EXPECT_FALSE(assets::detail::IsSlotOfType(pathSlot, test::CScopedTestTypes::Find<test::STestBlob>()));
+
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u) << "one line per failure: the id's and the path's";
+	EXPECT_EQ(CountLines(capture, "a handle of"), 0u) << "no wrong-type line";
+	world.Pump();
+}
+
 // A wait drives the catalog's commits (Tick(Wait)): a LoadNow of an id the "registry" commits during the wait waits for
 // exactly that record, not for the whole scan. (LoadNow's High request and wait, the wait bounded: a regression fails the
 // test instead of spinning on the catalog's deadline for good.)

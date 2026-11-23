@@ -51,7 +51,10 @@ FStringView GetTypeName (reflect::TypeId Type) noexcept
 /**
  * Decision 51's check for a live Slot: its type is Type or derived from it and, for a table view, its row type is RowType
  * (exactly: rows are stored by their own type). On a mismatch, one LOAD001 line per slot occupant (Subject: the debug
- * name, else the id), and Debug asserts after it.
+ * name, else the id), and Debug asserts after it. A slot with no type at all - no asset type, no reflected type, no row
+ * type: the Failed slot the manager makes for an id or path the catalog does not hold (§8.9) - is no mismatch but a
+ * reference that does not resolve, a content error its own failure reports once (LOAD001, LOAD003 cooked): false, with no
+ * second line and no assert.
  */
 bool CheckSlotType (CSlotTable& Table, HAsset Slot, reflect::TypeId Type, reflect::TypeId RowType) noexcept
 {
@@ -60,6 +63,10 @@ bool CheckSlotType (CSlotTable& Table, HAsset Slot, reflect::TypeId Type, reflec
 	if (IsTypeOrDerived(slotType, Type) && (RowType == reflect::InvalidTypeId || slotRowType == RowType))
 	{
 		return true;
+	}
+	if (slotType == reflect::InvalidTypeId && slotRowType == reflect::InvalidTypeId && Table.GetAssetType(Slot) == EAssetTypeIndex::Invalid)
+	{
+		return false;
 	}
 	if (Table.MarkWrongTypeReported(Slot))
 	{
