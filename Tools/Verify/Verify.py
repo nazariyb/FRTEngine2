@@ -185,12 +185,15 @@ REGISTRY_GATE_TESTS = (
 # DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows (the deferred computed-tag step at 100k + 500k);
 # DocumentGatherBenchmark.* is the D7 YAML gate at 5k and 50k rows (and the 16-thread run, reported); SnapshotTest's
 # TypeRemap is the 100k + 500k load under shifted TypeIds; DataViewTest's DISABLED_ case prints the Data Browser's
-# 500k-row result (no budget).
+# 500k-row result (no budget); DirectStorageIoBackendTest's DISABLED_TenThousand* is design 8.6's warm-DDC load of 10k
+# small data assets through DirectStorage, a dev host's path: Release's Core-Test has no dev tools and skips it, so its
+# figures come from Development runs.
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
     'RulesScan.*Budget*', 'DocumentGatherBenchmark.*', 'SnapshotTest.*TypeRemap*',
     'DataViewTest.DISABLED_ALargeResultAt100kAssetsAnd500kRows',
+    'DirectStorageIoBackendTest.DISABLED_TenThousand*',
 ))
 # The game module ABI's compile test (Premake/Projects/core-test.lua): the templates' game code of the previous ABI,
 # built by every engine build as FrozenTemplate-<Name>, a DLL in Debug and Development and the monolithic game in
