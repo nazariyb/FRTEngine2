@@ -16,7 +16,8 @@
 //   undo back to the file publishes the file's tree, and the dirty-documents hook builds the edit again after a reload;
 // - asset reload of data (decision 37): a rewritten document reloads into the same slot with ContentVersion + 1, one
 //   Reloaded change; a malformed rewrite keeps the old payload and logs LOAD001 once, whether it breaks the $type or keeps
-//   it and fails to build (the last good output decision 54 keeps in service is no reload);
+//   it and fails to build (a field of the wrong shape, a body that does not parse: the last good output decision 54 keeps
+//   in service is no reload);
 // - invariant 10: dev and cooked mode publish the same (id, change, ContentVersion) sequence and payload values;
 // - V20 (decision 6): the exit destroys soft-cached game payloads before the image unmaps, the exit snapshot keeps the
 //   game's type tables, and a second start (a child process) analyzes 0 records and hashes 0 files;
@@ -33,7 +34,8 @@
 //   ends and are issued again; base -> base re-finalizes with 0 builds; base -> default changes the payload and the
 //   Damage>=11 query; base -> renamed keeps the slot (a child process: renamed cannot share a process with base); base ->
 //   layout rebuilds; base -> gone leaves held slots Unbound with LOAD001 and frees the rest; a dirty document's edit
-//   survives with no DDC write; the empty-image barrier at the first module load is counted (M5's N6); a reload whose
+//   survives with no DDC write; base -> field never serves an edit's transient build made for the old schema (no LOAD001,
+//   no Failed change) to a held slot or to a load right after the hook; the empty-image barrier at the first module load is counted (M5's N6); a reload whose
 //   build fails to load logs no LOAD001 and runs no dirty-documents hook.
 // Core-TestGame exists in Debug and Development only, and the dev pipeline in dev builds: in Release only the cooked
 // stage's refusal, the idempotent shutdown and the font constants' GUIDs run.
@@ -1087,7 +1089,8 @@ TEST_F(AssetStageTest, ResolveAnswersTheSameIdsInDevAndInCookedModeForEveryForm)
 
 // A rewritten document reloads into the slot that holds it (the old handle sees the new value) with one Reloaded change
 // and ContentVersion + 1; a malformed rewrite keeps the old payload and logs LOAD001 once: one that keeps its $type but
-// fails to build, and one that breaks the $type; a first load after a failed build takes its last good output.
+// fails to build (a field of the wrong shape, a body that does not parse), which lists no change and leaves ContentVersion
+// as it was, and one that breaks the $type; a first load after a failed build takes its last good output.
 TEST_F(AssetStageTest, RewritingALoadedDocumentReloadsItInTheSameSlotAndAMalformedRewriteKeepsTheOldPayload)
 {
 	SStageWorld::SOptions options;
@@ -1125,12 +1128,14 @@ TEST_F(AssetStageTest, RewritingALoadedDocumentReloadsItInTheSameSlotAndAMalform
 	EXPECT_EQ(assets::detail::GetContentVersion(hero), version + 1u);
 	EXPECT_EQ(DisplayNameOf(hero), "Hero Reloaded") << "the handle held since before the reload sees the new value";
 
-	// The $type stays and a field gets a value of the wrong shape: the record keeps its type, so the reload starts, and the
-	// build fails. The build service keeps the last good output in service (decision 54: Ensure answers Ready, GetFailure
-	// says why); for a reload that is a failed one (decision 37), not the old values decoded again as a Reloaded change.
+	// The $type stays and the body breaks - a field gets a value of the wrong shape, then the body does not parse: the record
+	// keeps its type, so the reload starts, and the build fails. The build service keeps the last good output in service
+	// (decision 54: Ensure answers Ready, GetFailure says why); for a reload that is a failed one (decision 37), not the old
+	// values decoded again and swapped in as a Reloaded change.
+	for (const char* const body : { "$type: Test.Named\nDisplayName: [ 1, 2 ]\n", "$type: Test.Named\nDisplayName: {\n" })
 	{
 		test::CLogCapture capture;
-		ASSERT_TRUE(WriteText(file, "$type: Test.Named\nDisplayName: [ 1, 2 ]\n"));
+		ASSERT_TRUE(WriteText(file, body));
 		ASSERT_TRUE(World->Stage->GetCatalogRegistry()->Flush(30.0));
 		std::vector<SStreamableChange> changes;
 		const auto collect = [&]
@@ -1151,16 +1156,18 @@ TEST_F(AssetStageTest, RewritingALoadedDocumentReloadsItInTheSameSlotAndAMalform
 			collect();
 		}
 		FString why;
-		EXPECT_TRUE(World->Stage->GetBuildService()->GetFailure(GetIdOf(HeroRef), why)) << "the scenario: the build failed behind its last good output";
-		EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << DescribeLines(capture).CStr();
-		EXPECT_EQ(CountLines(capture, "its reload failed"), 1u) << DescribeLines(capture).CStr();
-		EXPECT_TRUE(changes.empty()) << changes.size() << " change(s) listed, the first with ContentVersion "
+		EXPECT_TRUE(World->Stage->GetBuildService()->GetFailure(GetIdOf(HeroRef), why)) << body
+			<< "the scenario: the build failed behind its last good output";
+		EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << body << DescribeLines(capture).CStr();
+		EXPECT_EQ(CountLines(capture, "its reload failed and the old payload stays"), 1u) << body << DescribeLines(capture).CStr();
+		EXPECT_TRUE(changes.empty()) << body << changes.size() << " change(s) listed, the first with ContentVersion "
 			<< (changes.empty() ? 0u : changes[0].ContentVersion) << " (" << version << " before the rewrite)";
 		EXPECT_TRUE(assets::detail::IsReady(hero));
 		EXPECT_EQ(DisplayNameOf(hero), "Hero Reloaded") << "the old payload stays";
 		EXPECT_EQ(assets::detail::GetContentVersion(hero), version + 1u);
 	}
 
+	// A malformed $type: the record changes type, so the slot cannot take it.
 	test::CLogCapture capture;
 	ASSERT_TRUE(WriteText(file, "$type: [ Test.Named\nDisplayName: {\n"));
 	ASSERT_TRUE(World->Stage->GetCatalogRegistry()->Flush(30.0));
@@ -2101,7 +2108,8 @@ public:
 // Decision 25 through the editor's documents (CAssetStage::UpdateTransientBuilds): an edit of an open document builds its
 // working copy and the held payload shows it in its slot; asking again with nothing changed builds nothing; an undo back to
 // the file's bytes publishes the file's tree again, a redo the edit; after a module reload whose barrier released the
-// weapon's type, the dirty-documents hook (bAll) builds the edit again over the new layout; nothing reaches the DDC.
+// weapon's type, the dirty-documents hook (bAll) builds the edit again over the new layout, and then over new defaults,
+// while the held payload never shows the saved values in between; nothing reaches the DDC.
 TEST_F(AssetStageTest, AnOpenDocumentsEditsLoadAsTransientBuildsAnUndoRestoresTheFileAndTheEditSurvivesAReload)
 {
 	Start();
@@ -2164,13 +2172,99 @@ TEST_F(AssetStageTest, AnOpenDocumentsEditsLoadAsTransientBuildsAnUndoRestoresTh
 		++hookRuns;
 		stage.UpdateTransientBuilds(documents, true);
 	});
-	const uint64 buildsBeforeReload = builds();
-	ASSERT_TRUE(World->Reload("layout").IsEmpty());
-	ASSERT_TRUE(World->FramesUntil([&] { return World->Assets().IsIdle() && DamageOf(held.Rifle) == 42; }))
+	// base -> layout moves only TestGame.Weapon's LayoutHash, which a data asset's payload does not name; layout -> default
+	// moves it back and changes the DefaultsHash, which no decoder checks. Each time the edit's build from before the reload
+	// still decodes, so the held Rifle shows 42 whenever it is Ready - never its saved Damage (decision 25) - and its saved
+	// file is not built over the edit.
+	for (const char* const variant : { "layout", "default" })
+	{
+		const uint64 buildsBeforeReload = builds();
+		std::optional<int32> saved;
+		ASSERT_TRUE(World->Reload(variant).IsEmpty());
+		ASSERT_TRUE(World->FramesUntil([&]
+		{
+			if (assets::detail::IsReady(held.Rifle) && DamageOf(held.Rifle) != 42)
+			{
+				saved = DamageOf(held.Rifle);
+			}
+			return World->Assets().IsIdle() && stage.GetBuildService()->IsIdle() && DamageOf(held.Rifle) == 42;
+		})) << variant << ": " << DamageOf(held.Rifle).value_or(-1);
+		EXPECT_FALSE(saved.has_value()) << variant << ": the held Rifle read " << saved.value_or(-1);
+		EXPECT_GT(builds(), buildsBeforeReload) << variant << ": the edit built again over the new types";
+		EXPECT_TRUE(assets::detail::IsReady(held.Rifle)) << variant;
+	}
+	EXPECT_EQ(hookRuns, 2u);
+	EXPECT_EQ(World->Ddc.GetCounters().RecordWrites, ddcBefore.RecordWrites) << "nothing was built over the edit";
+	EXPECT_EQ(World->Ddc.GetCounters().ValueWrites, ddcBefore.ValueWrites);
+	stage.SetDirtyDocumentsHook({});
+	documents.ShutDown();
+}
+
+// Decisions 24 and 25 across a schema change: after a module reload that changes the schema of edited documents' type
+// (base -> field: TestGame.Weapon gains Weight, so its SchemaHashCook moves), the build service never serves their unsaved
+// transient builds made for the old schema, which would not decode - neither to the held Rifle, resumed before the
+// dirty-documents hook runs, nor to the Pistol, which nothing held, loaded right after the hook as the editor's BuildWorld
+// loads its scene. Each loads its edit built again for the new schema: no LOAD001, no Failed change. (The held Rifle may
+// show its saved Damage until that build lands: its old one cannot decode, and the hook runs after the resume restarted it.)
+TEST_F(AssetStageTest, AReloadThatChangesAnEditedDocumentsSchemaNeverServesItsOldTransientBuild)
+{
+	Start();
+	SHeldWorld held(*World);
+	ASSERT_TRUE(held.Load());
+	CAssetStage& stage = *World->Stage;
+	CBuildService& service = *stage.GetBuildService();
+	CStageDocumentHost host(*stage.GetAssetRegistry());
+	CDocumentSet documents(&host);
+	const SAssetId rifleId { RifleRef.Guid, 0u };
+	const SAssetId pistolId { PistolRef.Guid, 0u };
+	SDiagnostic problem;
+	ASSERT_NE(documents.Open(rifleId, RifleRef.Path, &problem), nullptr) << problem.Message.CStr();
+	ASSERT_NE(documents.Open(pistolId, PistolRef.Path, &problem), nullptr) << problem.Message.CStr();
+	for (const auto& [id, damage] : { std::pair<SAssetId, FStringView> { rifleId, "42" }, std::pair<SAssetId, FStringView> { pistolId, "43" } })
+	{
+		reflect::SReflectedEdit edit;
+		edit.Op = reflect::EReflectedEditOp::Set;
+		edit.FieldPath = "Damage";
+		ASSERT_TRUE(reflect::ParseYaml(damage, edit.Value));
+		documents.Enqueue(SAssetCommand { id, edit });
+	}
+	ASSERT_TRUE(World->FramesUntil([&] { (void)documents.ApplyPending(); return !documents.HasPending(); }));
+	stage.UpdateTransientBuilds(documents);
+	ASSERT_TRUE(World->FramesUntil([&] { return service.IsIdle() && World->Assets().IsIdle() && DamageOf(held.Rifle) == 42; }))
 		<< DamageOf(held.Rifle).value_or(-1);
+
+	uint32 hookRuns = 0u;
+	stage.SetDirtyDocumentsHook([&]
+	{
+		++hookRuns;
+		stage.UpdateTransientBuilds(documents, true);
+	});
+	test::CLogCapture capture;
+	ASSERT_TRUE(World->Reload("field").IsEmpty());
 	EXPECT_EQ(hookRuns, 1u);
-	EXPECT_GT(builds(), buildsBeforeReload) << "the edit built again over the new layout";
+	CLoadSet scene("Scene");
+	scene.Preload({ PistolRef });
+	ASSERT_TRUE(scene.WaitUntilComplete(30.0));
+	const HAsset pistol = assets::detail::FindLoaded(GetIdOf(PistolRef));
+	EXPECT_TRUE(assets::detail::IsReady(pistol)) << DescribeLines(capture).CStr();
+	EXPECT_EQ(DamageOf(pistol), 43) << "the edit, built again for the new schema, as soon as the load completes";
+	FString failed;
+	ASSERT_TRUE(World->FramesUntil([&]
+	{
+		for (const SStreamableChange& change : World->Manager().GetChanges())
+		{
+			if (change.Change == EAssetChange::Failed)
+			{
+				failed.AppendFormat("{:016x} ", change.Id.Value);
+			}
+		}
+		return service.IsIdle() && World->Assets().IsIdle() && DamageOf(held.Rifle) == 42;
+	})) << DamageOf(held.Rifle).value_or(-1);
+	EXPECT_TRUE(failed.IsEmpty()) << "Failed changes: " << failed.CStr();
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "cooked for another schema"), 0u);
 	EXPECT_TRUE(assets::detail::IsReady(held.Rifle));
+	EXPECT_EQ(DamageOf(pistol), 43);
 	stage.SetDirtyDocumentsHook({});
 	documents.ShutDown();
 }

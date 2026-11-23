@@ -1073,7 +1073,8 @@ uint32 CStreamableManager::SImpl::AdvanceLoads (std::span<const HAsset> Only)
 					FString why;
 					if (load->ShadowOf.IsValid() && Provider->GetFailure(id, why))
 					{
-						PendFailure(Slot, *load, Load001, FString::Format("its build failed: {}", why), EFailCause::Build);
+						PendFailure(Slot, *load, Load001, why.IsEmpty() ? FString("its build failed") : FString::Format("its build failed: {}", why),
+							EFailCause::Build);
 						++progressed;
 						return;
 					}
