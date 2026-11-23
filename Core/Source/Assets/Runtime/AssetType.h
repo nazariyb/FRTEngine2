@@ -132,7 +132,8 @@ struct SFinalizeContext
 	uint32 ErrorCode = 0u;
 	FString ErrorText;
 
-	// Invalid when the catalog does not know the import (the decoder then fails the asset with LOAD004).
+	// Invalid when the catalog does not know the import: the decoder keeps MakeAssetId64 of the authored id (a reference
+	// that resolves to nothing); LOAD004 is an import index outside the cooked import table.
 	[[nodiscard]] SAssetId64 ResolveId (const SAssetId& Authored) const
 	{
 		return ResolveIdFn != nullptr ? ResolveIdFn(Manager, Authored) : SAssetId64 {};

@@ -80,7 +80,8 @@ public:
 	[[nodiscard]] virtual std::optional<SAssetId64> ResolvePath (FStringView MountPath) const = 0;
 	// Alias:Name, the alias case-insensitive (§10.2; FormerNames from M10).
 	[[nodiscard]] virtual std::optional<SAssetId64> ResolvePrimary (FStringView Alias, FStringView Name) const = 0;
-	// The row RowKey of the table Table (its key, or a pinned alias): what `DataTable:Name#Row` resolves to.
+	// The row RowKey of the table Table (its key, or a pinned alias): what `DataTable:Name#Row` resolves to. Until M10
+	// a cooked catalog answers a key the table lacks with its derived id (a reference that resolves to nothing).
 	[[nodiscard]] virtual std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const = 0;
 
 	// "Blank.SceneData:BlankScene", a mount path, or what the catalog has (cooked Release without NAMES: the id in hex);
