@@ -18,8 +18,11 @@
 //   frame pays - CEngineAccess::Pump with 10k Ready slots and nothing to do, median of 1000 calls (IdlePumpUsAt10k,
 //   guarded) - and the same pump with 100 loads to publish (PumpWithChangesUs, median of 11, reported), over the fake
 //   catalog and backend (CStreamableTestWorld), so no file is touched.
-// - DISABLED_LaysTheTenThousandSetOutAsAProjectForTheEditorStartFigure: writes the 10k set's documents and metas into
-//   $FRT_N6_PROJECT_DIR/Content for the orchestrator's editor-start figure (§5.11; skipped without the variable).
+// - DISABLED_LaysTheTenThousandSetOutAsAProjectForTheEditorStartFigure: makes $FRT_N6_PROJECT_DIR - a project FRT.bat new
+//   made from Blank or Demo - the synthetic 10k project of the orchestrator's editor-start figure (§5.11; skipped without
+//   the variable): the 10k set's documents and metas under Content/N6Data, and N6Test.SmallData in its game module
+//   (SmallDataType.h copied as Source/N6SmallData.h, its descriptor in Source/N6SmallData.cpp, registered in the game's
+//   RegisterTypes), so the documents gather as data assets once the project is generated again and built.
 //
 // Guards (Release, Development) are provisional, set from runs of the test alone while other worktrees built (see the
 // commit): the orchestrator re-derives them from whole-suite runs (M6 brief, "Tests").
@@ -30,6 +33,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <system_error>
 #include <vector>
 
 #include "TestCommon.h"
@@ -40,6 +47,8 @@
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "BuildConfig.h"
+#include "EnginePaths.h"
+#include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 
 using namespace frt;
@@ -157,14 +166,89 @@ TEST(StreamableBenchmarkTest, IdlePumpAndAPumpWithAHundredChangesOverTenThousand
 	CheckBudget(Prefix, "PumpWithChangesUs", Median(withChanges), SBudget {}, "us", "(median of 11: 100 loads to publish)");
 }
 
+namespace
+{
+// The line a project made from the Blank or Demo template (FRT.bat new) declares its game's types with, and the
+// layout's in its place.
+constexpr FStringView TemplateRegisterTypes = "static void RegisterTypes (frt::SGameTypeRegistrar& /*Registrar*/) {}";
+constexpr FStringView LaidOutRegisterTypes =
+	"static void RegisterTypes (frt::SGameTypeRegistrar& Registrar) { (void)FRT_REGISTER_TYPES(Registrar.Types, frt::test::dataset::SSmallData); }";
+constexpr FStringView GameInstanceInclude = "#include \"GameInstance.h\"";
+constexpr FStringView SmallDataInclude = "#include \"N6SmallData.h\"";
+// What the game header includes after GameInstance.h, which declares SGameTypeRegistrar only: its definition and the type.
+constexpr FStringView LaidOutIncludes = "#include \"Engine/GameTypes.h\"\n#include \"N6SmallData.h\"";
+
+/**
+ * Makes the game module of the project at Project (one FRT.bat new made from Blank or Demo) compile and register
+ * N6Test.SmallData, so the laid-out documents gather as data assets: SmallDataType.h copied as Source/N6SmallData.h, its
+ * descriptor defined in Source/N6SmallData.cpp, and the game header's empty RegisterTypes registering the type (the
+ * struct's closure brings its enum). Again on a project laid out already, it changes nothing in the game header. Empty
+ * on success, else what to do by hand.
+ */
+FString RegisterSmallDataInProject (const std::filesystem::path& Project)
+{
+	const std::filesystem::path source = Project / "Source";
+	const std::filesystem::path type = paths::GetEngineDir() / "Core-Test" / "Assets" / "Runtime" / "SmallDataType.h";
+	FString error;
+	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(type, &error);
+	if (!bytes.has_value())
+	{
+		return FString::Format("cannot read {}: {}", FString::FromPath(type), error);
+	}
+	if (!platform::WriteFileBytes(source / "N6SmallData.h", std::span<const uint8>(*bytes))
+		|| !platform::WriteFileText(source / "N6SmallData.cpp",
+			"// N6Test.SmallData's descriptor (Core-Test's StreamableBenchmarkTest laid this project out).\n"
+			"#define FRT_DATA_ASSET_FIXTURE_DESCRIPTOR\n#include \"N6SmallData.h\"\n"))
+	{
+		return FString::Format("cannot write N6SmallData.h and N6SmallData.cpp under {}", FString::FromPath(source));
+	}
+	std::error_code ec;
+	for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(source, ec))
+	{
+		if (!entry.is_regular_file(ec) || entry.path().extension() != ".h" || entry.path().filename() == "N6SmallData.h")
+		{
+			continue;
+		}
+		const std::optional<FString> text = platform::ReadFileText(entry.path());
+		if (!text.has_value())
+		{
+			continue;
+		}
+		if (text->Contains(SmallDataInclude))
+		{
+			return {};   // laid out before
+		}
+		if (!text->Contains(TemplateRegisterTypes) || !text->Contains(GameInstanceInclude))
+		{
+			continue;
+		}
+		const FString patched = text->Replace(TemplateRegisterTypes, LaidOutRegisterTypes)
+			.Replace(GameInstanceInclude, FString::Format("{}\n{}", GameInstanceInclude, LaidOutIncludes).View());
+		if (!platform::WriteFileText(entry.path(), patched.View()))
+		{
+			return FString::Format("cannot write {}", FString::FromPath(entry.path()));
+		}
+		return {};
+	}
+	return FString::Format("no header under {} includes GameInstance.h and declares the template's empty RegisterTypes: include "
+		"N6SmallData.h in the game's header and register frt::test::dataset::SSmallData in its RegisterTypes by hand", FString::FromPath(source));
+}
+}
+
 TEST(StreamableBenchmarkTest, DISABLED_LaysTheTenThousandSetOutAsAProjectForTheEditorStartFigure)
 {
 	const std::filesystem::path project = platform::GetEnvironmentPath("FRT_N6_PROJECT_DIR");
 	if (project.empty())
 	{
-		GTEST_SKIP() << "FRT_N6_PROJECT_DIR names the project to lay the 10k set out in";
+		GTEST_SKIP() << "FRT_N6_PROJECT_DIR names the project to lay the 10k set out in (FRT.bat new --template=Blank makes one)";
 	}
+	ASSERT_TRUE(std::filesystem::is_directory(project / "Source")) << "not a project with a game module: " << FString::FromPath(project).CStr();
+	const FString registration = RegisterSmallDataInProject(project);
+	ASSERT_TRUE(registration.IsEmpty()) << registration.CStr();
 	const uint32 written = test::dataset::WriteDataAssetDocuments(project / "Content", 10000u);
 	EXPECT_EQ(written, 20000u);
-	std::printf("%s laid out 10000 N6Test.SmallData documents and their metas under %s\n", Prefix, FString::FromPath(project / "Content" / "N6Data").CStr());
+	std::printf("%s laid out 10000 N6Test.SmallData documents and their metas under %s, and N6Test.SmallData in the game module "
+		"(Source/N6SmallData.h and .cpp, registered in its RegisterTypes): generate and build the project (FRT.bat generate and build "
+		"--project=<its .frtproject>, the new .cpp needs the generate) before the editor-start figure\n", Prefix,
+		FString::FromPath(project / "Content" / "N6Data").CStr());
 }

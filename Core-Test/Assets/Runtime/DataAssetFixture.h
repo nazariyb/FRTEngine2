@@ -22,11 +22,12 @@
 //	- MeasureWarmDdcLoad: the whole method - set, runtime, BuildAll, a warm-up pass, then the median of 5 passes reported
 //	  through CheckBudget - over the backend the caller gives, so StreamableBenchmarkTest and D6c's DirectStorage twin
 //	  measure alike.
-//	- WriteDataAssetDocuments: the same documents and metas into any content directory (a scratch project for the
-//	  editor-start figure; its game module must register N6Test.SmallData for the documents to gather as data assets).
+//	- WriteDataAssetDocuments: the same documents and metas into any content directory (StreamableBenchmarkTest's layout
+//	  of a scratch project for the editor-start figure, whose game module it also makes register N6Test.SmallData).
 //
-// The type's descriptor is defined once, in the file that defines FRT_DATA_ASSET_FIXTURE_DESCRIPTOR before including
-// this header (StreamableBenchmarkTest.cpp); every other includer gets the declarations only.
+// The type is SmallDataType.h's (engine headers only, so the layout copies it into a project). Its descriptor is defined
+// once, in the file that defines FRT_DATA_ASSET_FIXTURE_DESCRIPTOR before including this header
+// (StreamableBenchmarkTest.cpp); every other includer gets the declarations only.
 
 #include <gtest/gtest.h>
 
@@ -46,6 +47,7 @@
 #include "Assets/BenchmarkBudget.h"
 #include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Runtime/FakeCatalog.h"
+#include "Assets/Runtime/SmallDataType.h"
 #include "Reflect/ScopedTestTypes.h"
 
 #include "Assets/AssetId.h"
@@ -78,50 +80,6 @@
 #if defined(_WIN32)
 #include <Windows.h>
 #include <intrin.h>
-#endif
-
-
-namespace frt::test::dataset
-{
-enum class ESmallKind : uint8
-{
-	Plain,
-	Rare,
-	Epic,
-	Mythic,
-};
-
-// A small data asset: what a game's tuning record looks like (scalars, an enum, a name, a soft link to another record).
-struct SSmallData
-{
-	int32 Count = 0;
-	float Weight = 1.0f;
-	double Ratio = 0.5;
-	bool bEnabled = false;
-	ESmallKind Kind = ESmallKind::Plain;
-	FString Name;
-	assets::TSoftAssetRef<SSmallData> Next;
-};
-}
-
-FRT_DECLARE_ENUM_REFLECTION(frt::test::dataset::ESmallKind,
-	FRT_ENUM_ENTRY(frt::test::dataset::ESmallKind, Plain),
-	FRT_ENUM_ENTRY(frt::test::dataset::ESmallKind, Rare),
-	FRT_ENUM_ENTRY(frt::test::dataset::ESmallKind, Epic),
-	FRT_ENUM_ENTRY(frt::test::dataset::ESmallKind, Mythic));
-FRT_DECLARE_TYPE(frt::test::dataset::ESmallKind, "N6Test.SmallKind");
-FRT_DECLARE_TYPE(frt::test::dataset::SSmallData, "N6Test.SmallData");
-
-#if defined(FRT_DATA_ASSET_FIXTURE_DESCRIPTOR)
-FRT_REFLECT_STRUCT(frt::test::dataset::SSmallData, meta::DataAsset)
-	FRT_FIELD(Count)
-	FRT_FIELD(Weight)
-	FRT_FIELD(Ratio)
-	FRT_FIELD(bEnabled)
-	FRT_FIELD(Kind)
-	FRT_FIELD(Name)
-	FRT_FIELD(Next)
-FRT_REFLECT_END()
 #endif
 
 
