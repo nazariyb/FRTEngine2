@@ -503,7 +503,8 @@ end
 --      (Win64-D3D12, or Win64-Headless for Release-Headless); any exit code but 0 ends the package
 --      before anything is written;
 --   3. the game built in Release;
---   4. the copies: the executable and the runtime files the build put beside it, the cook's
+--   4. the copies: the executable and the runtime files the build put beside it (a headless game
+--      without the Agility SDK and the shader compiler, which only a renderer uses), the cook's
 --      Content/ (Chunks/ and AssetRegistry.bin) into Content/, the raw Content/ and the engine's
 --      shader and font directories without the sources the cook converted (Metadata/
 --      CookedSources.txt: a list C++ wrote, so Lua decides nothing about what ships cooked; of the
@@ -513,9 +514,14 @@ end
 
 local packageFileExtension = ".frtpackage"
 
+-- A configuration without a renderer (Release-Headless).
+local function isHeadless(configuration)
+	return configuration:match("%-Headless$") ~= nil
+end
+
 -- The cook target of a Release configuration (Assets/Targets.inl): what the game it builds loads.
 local function cookTarget(configuration)
-	return configuration:match("%-Headless$") and "Win64-Headless" or "Win64-D3D12"
+	return isHeadless(configuration) and "Win64-Headless" or "Win64-D3D12"
 end
 
 -- DirectStorage's runtime, as the build puts it beside every executable (Premake/common.lua,
@@ -2295,15 +2301,20 @@ newaction
 		local cookedSources = readCookedSources(cookedSourcesFile, project)
 
 		-- The game: Release-Default's plain name, else <Module>-<Configuration>. What the build put beside
-		-- it (Premake/common.lua: copyRuntimeFiles).
+		-- it (Premake/common.lua: copyRuntimeFiles). The build copies the same runtime beside every
+		-- configuration's executable; a headless game has no renderer, so it ships neither the Agility
+		-- SDK (D3D12/) nor the shader compiler (dxcompiler.dll, dxil.dll), and keeps DirectStorage's,
+		-- which its I/O backend reads through.
 		local binaries = path.join(project.Dir, "Binaries/Win64")
 		local exe = configuration == "Release-Default" and project.Module or project.Module .. "-" .. configuration
 		local built = "the build did not write it"
 		planFile(plan, path.join(binaries, exe .. ".exe"), path.join(dir, project.Module .. ".exe"), built)
-		planFile(plan, path.join(binaries, "dxcompiler.dll"), path.join(dir, "dxcompiler.dll"), built)
-		planFile(plan, path.join(binaries, "dxil.dll"), path.join(dir, "dxil.dll"), built)
-		requireFiles({ path.join(binaries, "D3D12/D3D12Core.dll") }, built)
-		planFiles(plan, path.join(binaries, "D3D12"), path.join(dir, "D3D12"))
+		if not isHeadless(configuration) then
+			planFile(plan, path.join(binaries, "dxcompiler.dll"), path.join(dir, "dxcompiler.dll"), built)
+			planFile(plan, path.join(binaries, "dxil.dll"), path.join(dir, "dxil.dll"), built)
+			requireFiles({ path.join(binaries, "D3D12/D3D12Core.dll") }, built)
+			planFiles(plan, path.join(binaries, "D3D12"), path.join(dir, "D3D12"))
+		end
 		if hasDirectStorage() then
 			for _, name in ipairs(directStorageFiles) do
 				planFile(plan, path.join(binaries, name), path.join(dir, name), "this engine vendors DirectStorage " ..
