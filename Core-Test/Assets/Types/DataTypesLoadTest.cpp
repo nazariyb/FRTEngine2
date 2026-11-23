@@ -15,9 +15,10 @@
 //   instance (decision 23) and its owner still loads;
 // - Core-TestGame's .testblob records (frt.Raw, built by its game builder Test.Blob) load through CRawType with the
 //   source's bytes reversed, over the dev pipeline (the registry, C6's build service, the registry catalog, the
-//   blocking backend); a reload of the same module image keeps them Ready and unchanged and rebuilds none of them, and a
-//   fresh load after it finds every step current and builds nothing (the same CodeStamp, decision 55). It runs in a child
-//   process (60 s, then killed): a module barrier with a manager, a build service and a registry listening could deadlock.
+//   blocking backend); a reload of the same module image keeps the held ones Ready and unchanged and builds nothing (the
+//   barrier), and a fresh load after it finds every step current and builds nothing (the same CodeStamp, decision 55).
+//   It runs in a child process (60 s, then killed): a module barrier with a manager, a build service and a registry
+//   listening could deadlock.
 //   Debug and Development only (Release is monolithic: no game DLL, no build service).
 #include <gtest/gtest.h>
 
@@ -536,8 +537,13 @@ SAssetId64 IdOfPath (const CAssetRegistry& Registry, FStringView MountPath)
  * catalog, A6's dispatcher over CBlockingIoBackend and a manager over Core's asset types. Three phases, one line each:
  *   1. the three blobs requested at once, from a cold DDC: built by Test.Blob, loaded through CRawType;
  *   2. while their request holds them, the same module image is loaded again (CGameModule::Load: the barrier, the same
- *      DLL) and the manager resumes; frames until the registry and the manager are idle;
- *   3. the request released, the manager replaced (UnloadAll), the blobs requested again through the same service.
+ *      DLL) and the manager resumes; frames until the registry, the build service and the manager are idle (idle=1 says
+ *      all three were, not the 30 s timeout). It checks the barrier: the held blobs stay Ready with their ContentVersion
+ *      and nothing builds. It cannot check their keys: nothing ensures a held frt.Raw slot again after a barrier (the
+ *      resume touches Unbound slots only), so builds=0 holds whatever CodeStamp the reload gave;
+ *   3. the request released, the manager replaced (UnloadAll), the blobs requested again through the same service: each
+ *      is ensured anew, so builds=0 with three hits is decision 55's check (the same image, the same CodeStamp, the same
+ *      keys).
  * Then the module is unloaded (its hot-reload copy goes with it) and the child exits through _Exit: nothing else is torn
  * down.
  */
@@ -705,7 +711,8 @@ int RunTestBlobReload (std::span<const FString> Arguments)
 	}
 	const SBuildServiceCounters afterReload = service->GetCounters();
 	std::printf("reload: same-stamp=%d frames=%u idle=%d unbound=%u reloaded=%u failed=%u same-version=%u reversed=%u builds=%llu\n",
-		bSameStamp ? 1 : 0, frames, registry->IsIdle() && manager->IsIdle() ? 1 : 0, unbound, reloaded, failed, sameVersion, countReversed(first),
+		bSameStamp ? 1 : 0, frames, registry->IsIdle() && manager->IsIdle() && service->IsIdle() ? 1 : 0, unbound, reloaded, failed, sameVersion,
+		countReversed(first),
 		static_cast<unsigned long long>(afterReload.Builds - cold.Builds));
 	std::fflush(stdout);
 
@@ -765,9 +772,10 @@ TEST(DataTypesLoadTest, CoreTestGamesTestBlobsLoadThroughCRawTypeAndAReloadOfThe
 		<< "three frt.Raw records built by Test.Blob, loaded through CRawType: " << output.CStr();
 	EXPECT_TRUE(output.Contains("reload: same-stamp=1 ")) << "the same image, the same CodeStamp: " << output.CStr();
 	EXPECT_TRUE(output.Contains(" idle=1 unbound=0 reloaded=0 failed=0 same-version=3 reversed=3 builds=0\n"))
-		<< "frt.Raw is Core's type: the barrier leaves the held blobs Ready and unchanged, and nothing rebuilds: " << output.CStr();
+		<< "the barrier (frt.Raw is Core's type) leaves the held blobs Ready and unchanged and builds nothing, once the registry, the "
+		"build service and the manager are idle; nothing ensures them again, so this says nothing of their keys: " << output.CStr();
 	EXPECT_TRUE(output.Contains("fresh: complete=1 failures=0 reversed=3 builds=0 hits=3\n"))
-		<< "loaded anew, every step keys as before the reload (decision 55): no build: " << output.CStr();
+		<< "decision 55: ensured anew after the reload of the same image, every step keys as before it, so nothing builds: " << output.CStr();
 }
 #else
 TEST(DataTypesLoadTest, CoreTestGamesTestBlobsLoadThroughCRawTypeAndAReloadOfTheSameImageRebuildsNone)
