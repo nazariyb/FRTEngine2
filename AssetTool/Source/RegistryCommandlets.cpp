@@ -1363,10 +1363,88 @@ SChunkBytes DecodeChunk (std::span<const uint8> Stored, assets::EChunkCodec Code
 	return out;
 }
 
+/**
+ * A dumped payload's references as text (reflect::IReferenceText, for the tree the payload is shown as): every id the
+ * cooked reader gives a reference is one of the header's imports, so its GUID and sub-asset id are the import's. With the
+ * run's registry (dump asset) the target's file is the path hint and a row is named by its key; without one (dump chunk: a
+ * cooked registry keeps neither paths nor row keys) a row is named by its id ("#<id>", as the Loaded assets window names a
+ * row it cannot find), with the id beside it, so the text still says which row it is.
+ */
+class CDumpReferenceText final : public reflect::IReferenceText
+{
+public:
+	CDumpReferenceText (std::span<const assets::SAssetId> InImports, const assets::CRegistryView* InView) noexcept
+		: Imports(InImports)
+		, View(InView)
+	{}
+
+	bool AssetToText (assets::SAssetId64 Id, assets::SArchiveRef& Out) const override
+	{
+		const assets::SAssetId* const import = FindImport(Id);
+		if (import == nullptr)
+		{
+			return false;
+		}
+		Out = assets::SArchiveRef {};
+		Out.Id = *import;
+		Out.Path = FindPath(Id);
+		return true;
+	}
+
+	bool RowToText (const assets::SRowKey& Row, assets::SArchiveRef& Out) const override
+	{
+		const assets::SAssetId* const table = FindImport(Row.Table);
+		if (table == nullptr || Row.RowId == 0u)
+		{
+			return false;
+		}
+		FString key = FString::Format("#{:016x}", Row.RowId);
+		assets::SAssetData row;
+		const std::optional<assets::SRecordId> tableRecord = View != nullptr ? View->Find(Row.Table) : std::nullopt;
+		const std::optional<assets::SRecordId> rowRecord = tableRecord ? View->FindRow(*tableRecord, Row.RowId) : std::nullopt;
+		if (rowRecord && View->GetRecord(*rowRecord, row) && !row.Name.IsEmpty())
+		{
+			key = std::move(row.Name);
+		}
+		// The row's id as its pin: the writer adds it only where the key does not derive it (a renamed row, or no key known).
+		Out = assets::SArchiveRef::MakeRow(table->Guid, key, FindPath(Row.Table), Row.RowId);
+		return true;
+	}
+
+private:
+	[[nodiscard]] const assets::SAssetId* FindImport (assets::SAssetId64 Id) const noexcept
+	{
+		for (const assets::SAssetId& import : Imports)
+		{
+			if (import.Guid.IsValid() && assets::MakeAssetId64(import) == Id)
+			{
+				return &import;
+			}
+		}
+		return nullptr;
+	}
+
+	// The mount path of the target's file (a sub-entry's owner), when the run's registry has it.
+	[[nodiscard]] FString FindPath (assets::SAssetId64 Id) const
+	{
+		const std::optional<assets::SRecordId> record = View != nullptr ? View->Find(Id) : std::nullopt;
+		assets::SAssetData file;
+		if (!record || !View->GetRecord(View->GetOwner(*record), file) || !assets::IsWellFormedMountPath(file.MountPath))
+		{
+			return FString();
+		}
+		return std::move(file.MountPath);
+	}
+
+	std::span<const assets::SAssetId> Imports;
+	const assets::CRegistryView* View = nullptr;
+};
+
 // Prints a chunk and, for a Header chunk, its container; Type: the reflected type its record names (a data asset's payload
-// is then shown as a document, read back through the reflected cooked reader).
+// is then shown as a document, read back through the reflected cooked reader, its references written through
+// CDumpReferenceText over View: the run's registry, or null).
 void PrintChunk (const CCommandletContext& Context, uint32 Index, assets::EChunkCodec Codec, uint64 Offset, uint32 StoredSize, uint32 RawSize,
-	const hash::SContentHash& RawHash, const SChunkBytes& Bytes, reflect::TypeId Type)
+	const hash::SContentHash& RawHash, const SChunkBytes& Bytes, reflect::TypeId Type, const assets::CRegistryView* View)
 {
 	Context.Print(FString::Format("  chunk {}: {} at {}, {} stored, {} raw, hash {} {}", Index, Codec == assets::EChunkCodec::Zstd ? "zstd" : "stored",
 		Offset, StoredSize, RawSize, RawHash.ToString(), !Bytes.Raw ? "(cannot be decoded)" : Bytes.bHashMatches ? "(matches)" : "(MISMATCH)"));
@@ -1420,10 +1498,30 @@ void PrintChunk (const CCommandletContext& Context, uint32 Index, assets::EChunk
 	void* const object = ::operator new(typeInfo->Size > 0u ? typeInfo->Size : 1u, alignment);
 	typeInfo->Desc->Construct(object);
 	const std::span<const uint8> payload(Bytes.Raw->data() + header->PayloadOffset, header->PayloadSize);
+	const CDumpReferenceText references(header->Imports, View);
+	reflect::SWalkOptions options;
+	options.References = &references;
+	reflect::SWalkReport report;
 	reflect::CDataTree tree;
 	FString document;
-	if (reflect::ReadCooked(Type, payload, object, imports) > 0u && reflect::WriteDefaultValueTree(Type, object, tree)
-		&& reflect::EmitDocument(tree, Type, document))
+	SDiagnostic emitError;
+	if (reflect::ReadCooked(Type, payload, object, imports) == 0u)
+	{
+		Context.Print("    payload: the reflected cooked reader refuses it");
+	}
+	else if (!reflect::WriteDefaultValueTree(Type, object, tree, options, &report))
+	{
+		const auto error = std::find_if(report.Diagnostics.begin(), report.Diagnostics.end(),
+			[] (const SDiagnostic& Diagnostic) { return Diagnostic.Severity == ESeverity::Error; });
+		Context.Print(error == report.Diagnostics.end() ? FString("    payload: read, but it has no tree form")
+			: FString::Format("    payload: read, but it has no tree form: {}{}", error->FieldPath.IsEmpty() ? FString() : error->FieldPath + ": ",
+				error->Message));
+	}
+	else if (!reflect::EmitDocument(tree, Type, document, &emitError))
+	{
+		Context.Print(FString::Format("    payload: read, but it has no document form: {}", emitError.Message));
+	}
+	else
 	{
 		Context.Print("    payload as a document:");
 		for (const FStringView line : document.View().Lines())
@@ -1431,10 +1529,6 @@ void PrintChunk (const CCommandletContext& Context, uint32 Index, assets::EChunk
 			Context.Print(FString::Format("      {}", line));
 		}
 		Context.PrintJson(CJsonObject().AddString("kind", "payload").AddString("type", typeInfo->Name).AddString("document", document));
-	}
-	else
-	{
-		Context.Print("    payload: the reflected cooked reader refuses it");
 	}
 	if (typeInfo->Desc->Destruct != nullptr)
 	{
@@ -1504,7 +1598,7 @@ int32 DumpAsset (CCommandletContext& Context, FStringView Asset)
 		const bool bRead = reader.Open(service->GetDdc().GetRoot() / location.File.ToPath()) && reader.ReadExactAt(location.Offset, stored);
 		const SChunkBytes bytes = bRead ? DecodeChunk(stored, location.Codec, location.RawSize, location.RawHash) : SChunkBytes {};
 		bAllMatch = bAllMatch && bytes.bHashMatches;
-		PrintChunk(Context, i, location.Codec, location.Offset, location.StoredSize, location.RawSize, location.RawHash, bytes, data.Type);
+		PrintChunk(Context, i, location.Codec, location.Offset, location.StoredSize, location.RawSize, location.RawHash, bytes, data.Type, &view);
 	}
 	return bAllMatch ? ExitSuccess : ExitProblems;
 }
@@ -1536,7 +1630,7 @@ int32 DumpChunk (CCommandletContext& Context, FStringView Argument)
 			: FString::Format("  no cooked registry beside it{}; the file read as one Header chunk:", error.Message.IsEmpty() ? FString() : ": " + error.Message));
 		const hash::SContentHash rawHash = hash::HashContent(*bytes);
 		PrintChunk(Context, 0u, assets::EChunkCodec::None, 0u, static_cast<uint32>(bytes->size()), static_cast<uint32>(bytes->size()), rawHash,
-			SChunkBytes { *bytes, true }, reflect::InvalidTypeId);
+			SChunkBytes { *bytes, true }, reflect::InvalidTypeId, nullptr);
 		return ExitSuccess;
 	}
 	const assets::SCookedType* type = registry.GetType(*record);
@@ -1551,7 +1645,7 @@ int32 DumpChunk (CCommandletContext& Context, FStringView Argument)
 		const SChunkBytes decoded = bInside ? DecodeChunk(std::span<const uint8>(bytes->data() + chunk.Offset, chunk.StoredSize), chunk.Codec,
 			chunk.RawSize, chunk.RawHash) : SChunkBytes {};
 		bAllMatch = bAllMatch && decoded.bHashMatches;
-		PrintChunk(Context, chunk.Id.Index, chunk.Codec, chunk.Offset, chunk.StoredSize, chunk.RawSize, chunk.RawHash, decoded, runtimeType);
+		PrintChunk(Context, chunk.Id.Index, chunk.Codec, chunk.Offset, chunk.StoredSize, chunk.RawSize, chunk.RawHash, decoded, runtimeType, nullptr);
 	}
 	return bAllMatch ? ExitSuccess : ExitProblems;
 }
@@ -1608,7 +1702,8 @@ int32 DumpCookedRegistry (CCommandletContext& Context, FStringView Argument)
  * files), of every mount or of the ones named ("Project", "/Plugin.X"). --json prints CRegistryView::DumpJson's lines.
  * Equal content dumps identically, fresh or warm, on any machine.
  * dump asset <asset> [--target=<T>], dump chunk <file>, dump cooked-registry <file> (M6 decision 48; piece I6): an asset's
- * built chunks with its §11.3 container and a data asset's payload as a document (the reflected cooked reader), a loose
+ * built chunks with its §11.3 container and a data asset's payload as a document (the reflected cooked reader; references
+ * by GUID with the registry's path hint and row key, a chunk file's by its import table's GUID and row id), a loose
  * cook's chunk file checked against the cooked registry beside it, and a cooked registry's deterministic dump
  * (CCookedRegistry::DumpText) with whether this executable would mount it. Exit 1 when a chunk does not match its hash or
  * the file is no cooked registry.
