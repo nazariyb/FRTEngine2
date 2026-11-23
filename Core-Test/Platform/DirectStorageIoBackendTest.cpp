@@ -1470,6 +1470,82 @@ TEST_F(DirectStorageIoBackendTest, DdcFilesTheDispatcherReadsThroughDirectStorag
 	EXPECT_EQ(heap.GetTotal().Blocks, 0u);
 }
 
+TEST_F(DirectStorageIoBackendTest, AValueLongerThanTheStagingBufferIsReadThroughTheDispatcherInPiecesTheBufferHolds)
+{
+	// DirectStorage fails a read its staging buffer ([Assets] IoStagingMB) cannot hold, and under CDdcChunkSource the
+	// manager takes a failed group for a DDC miss that deletes and rebuilds the record, then fails the load (LOAD001;
+	// LOAD003 in a package). So the backend reports the smaller of its staging buffer and MaxIoRequestBytes as its largest
+	// read, and the dispatcher reads a longer value in pieces of that size: 3 MiB + 4097 bytes through a 1 MiB buffer
+	// (four reads), and 17 MiB + 1 byte through a 17 MiB one, capped at 16 MiB (two reads), every byte in place.
+	struct SCase
+	{
+		uint32 StagingMB;
+		uint32 Bytes;
+		uint32 MaxRead;
+		uint32 Reads;
+	};
+	const SCase cases[] = { { 1u, (3u << 20u) + 4097u, 1u << 20u, 4u }, { 17u, (17u << 20u) + 1u, platform::MaxIoRequestBytes, 2u } };
+	const std::filesystem::path root = Dir / FStringView("Сховище 存储").ToPath();
+	assets::CAssetHeap heap;
+	jobs::SWorkerPoolDesc poolDesc;
+	poolDesc.ThreadCount = 2u;
+	poolDesc.Name = "FRT DsTest";
+	jobs::CWorkerPool pool(poolDesc);
+	for (uint32 c = 0u; c < std::size(cases); ++c)
+	{
+		const SCase& test = cases[c];
+		SCOPED_TRACE(FString::Format("IoStagingMB={}, a value of {} bytes", test.StagingMB, test.Bytes).CStr());
+		const assets::SAssetId64 asset { 0xD6B0000000000010ull + c };
+		const FString file = FString::Format("Values/d6/{:02x}/великий 大.val", c);
+		const std::vector<uint8> bytes = FileBytes(200u + c, test.Bytes);
+		ASSERT_TRUE(platform::WriteFileBytes(root / file.ToPath(), bytes));
+		assets::CDdcChunkSource source(root);
+		assets::SDdcValueLocation location;
+		location.File = file;
+		location.StoredSize = test.Bytes;
+		location.RawSize = test.Bytes;
+		location.RawHash = hash::HashContent(bytes);
+		ASSERT_TRUE(source.Publish(asset, std::span<const assets::SDdcValueLocation>(&location, 1u)));
+
+		platform::SIoBackendDesc desc = DevHostDesc();
+		desc.StagingMB = test.StagingMB;
+		std::unique_ptr<IIoBackend> backend = CreateBackend(desc);
+		ASSERT_NE(backend, nullptr);
+		EXPECT_EQ(backend->GetMaxReadBytes(), test.MaxRead);
+		std::vector<assets::SIoGroupResult> results;
+		{
+			assets::CIoDispatcher dispatcher(*backend, source, pool, &heap);
+			assets::CIoBatch batch = dispatcher.NewBatch(assets::ELoadPriority::Normal);
+			batch.Add(assets::SIoChunkId::Make(asset, 0u, assets::EIoChunkKind::Bulk), {}, assets::HAsset { 1u, 1u }, 1u);
+			ASSERT_EQ(batch.Issue(), 1u);
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+			while (!dispatcher.IsIdle() || results.empty())
+			{
+				pool.PumpCompletions();
+				dispatcher.DrainCompletions([&] (assets::SIoGroupResult& Result) { results.push_back(std::move(Result)); });
+				if (std::chrono::steady_clock::now() > deadline)
+				{
+					ADD_FAILURE() << "the dispatcher did not finish";
+					break;
+				}
+				pool.WaitForCompletions(0.002);
+			}
+		}
+		ASSERT_EQ(results.size(), 1u);
+		ASSERT_FALSE(results[0].bFailed) << results[0].Error.CStr();
+		ASSERT_EQ(results[0].Chunks.size(), 1u);
+		const std::span<const uint8> read(static_cast<const uint8*>(results[0].Chunks[0].Block.GetData()), results[0].Chunks[0].StoredSize);
+		EXPECT_EQ(read.size(), bytes.size());
+		EXPECT_TRUE(std::equal(read.begin(), read.end(), bytes.begin(), bytes.end())) << "at byte " << FindWrongByte(read, 200u + c, 0u);
+		const platform::SIoBackendStats stats = backend->GetStats();
+		EXPECT_EQ(stats.ReadsIssued, test.Reads);
+		EXPECT_EQ(stats.GroupsFailed, 0u);
+		EXPECT_EQ(stats.BytesRead, test.Bytes);
+		results.clear();
+	}
+	EXPECT_EQ(heap.GetTotal().Blocks, 0u);
+}
+
 
 // ---------------- Through the streamable manager (piece D6c) ----------------
 
