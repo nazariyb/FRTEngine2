@@ -502,9 +502,9 @@ end
 --   3. the game built in Release;
 --   4. the copies: the executable and the runtime files the build put beside it, the cook's
 --      Content/ (Chunks/ and AssetRegistry.bin) into Content/, the raw Content/ and the engine's
---      shaders without the sources the cook converted (Metadata/CookedSources.txt: a list C++
---      wrote, so Lua decides nothing about what ships cooked), Config/, Engine.ini, the fonts'
---      license and the marker.
+--      shader and font directories without the sources the cook converted (Metadata/
+--      CookedSources.txt: a list C++ wrote, so Lua decides nothing about what ships cooked; of the
+--      fonts' directory only the license files are left), Config/, Engine.ini and the marker.
 -- Kinds the cook does not convert yet (textures, models, materials, input) still ship raw and load
 -- by path until their milestones (M7-M10); from M12 no raw content, HLSL or DXC ships (§11.7).
 
@@ -2312,12 +2312,15 @@ newaction
 		planFiles(plan, path.join(project.Dir, "Config"), path.join(dir, "Config"), nil, packageSkippedSuffixes)
 
 		-- The shader sources, which Release compiles at start-up until the cook ships DXIL (M12); not the
-		-- stale Bin/ an old build left there, which nothing reads. The fonts ship cooked; OFL.txt, the
-		-- license of the Noto fonts among them (Core/Content/Fonts/README.md), ships as a legal file
-		-- where it was.
+		-- stale Bin/ an old build left there, which nothing reads. The fonts ship cooked, and what is beside
+		-- them ships where it was, by the raw Content/'s rule: OFL.txt, the Noto fonts' license, and
+		-- README.md, the only file that names Roboto's (Apache License 2.0). A license file added there
+		-- later ships with no change here.
 		planFiles(plan, rootpath("Core/Content/Shaders"), path.join(dir, "Engine/Content/Shaders"), { "Bin/" },
 			packageSkippedSuffixes, cookedSourcesBelow(cookedSources, "Engine", "Shaders/"))
-		planFile(plan, rootpath("Core/Content/Fonts/OFL.txt"), path.join(dir, "Engine/Content/Fonts/OFL.txt"))
+		requireFiles({ rootpath("Core/Content/Fonts/OFL.txt") }, "the license of the Noto fonts, which every package ships")
+		planFiles(plan, rootpath("Core/Content/Fonts"), path.join(dir, "Engine/Content/Fonts"), nil, packageSkippedSuffixes,
+			cookedSourcesBelow(cookedSources, "Engine", "Fonts/"))
 		planFile(plan, rootpath("Core/Config/Engine.ini"), path.join(dir, "Engine/Config/Engine.ini"))
 
 		print("Packaging " .. project.Name .. " (" .. configuration .. ") in " .. winpath(dir) .. "...")
