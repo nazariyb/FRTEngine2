@@ -298,6 +298,10 @@ public:
 	// another module still uses (a container or reference both name, a struct both define: the first registrant owned
 	// it) is rebound at once with that module's copy of its descriptor, under the same TypeId, and finalized.
 	void ReleaseModule (const platform::SModuleImage& Image);
+	// Whether ReleaseModule(Image) would release Type: a bound, non-Core type that Image's module registered or whose
+	// descriptor lies inside Image. False for an empty image. For the barrier's listeners that must find the image's types
+	// before ReleaseModule runs (the streamable manager's ReleaseImage phase, §6.7 step 5), with the same rule.
+	[[nodiscard]] bool IsOfImage (TypeId Type, const platform::SModuleImage& Image) const noexcept;
 	// The barrier's Verify phase (Debug; any build that calls it): asserts that no entry - descriptor, every copied
 	// name, default instance, side array - keeps a pointer into Image. True when nothing was found.
 	bool VerifyReleased (const platform::SModuleImage& Image) const;
