@@ -23,6 +23,8 @@
 //   (decision 54), and the last good cook stays in place.
 // - a cook whose new output cannot be moved into place puts the last good one back from <Target>.old; when that fails
 //   too, the next cook moves the lone <Target>.old back first, whether it succeeds or not (a seam makes the moves fail).
+// - cooks into an output whose chunk files lie past MAX_PATH replace each other and leave no <Target>.tmp or <Target>.old;
+//   a leftover <Target>.old that cannot be removed fails the cook before anything moves (I6b).
 // - a located DDC value that no longer matches its raw hash is rebuilt once (ReportReadFailure) and cooked as before.
 #include <gtest/gtest.h>
 
@@ -64,6 +66,7 @@
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/BlockingIoBackend.h"
+#include "Platform/FileLock.h"
 #include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -253,6 +256,27 @@ bool MoveRefusingSources (const std::filesystem::path& From, const std::filesyst
 		}
 	}
 	return platform::MoveFileNoReplace(From, To, OutError);
+}
+
+// A directory below Root whose path is Units UTF-16 units long (unless Root alone is longer), padded with non-ASCII
+// components of at most 60 units, with Win64-D3D12 as its last component.
+std::filesystem::path MakeDeepOutput (const std::filesystem::path& Root, size_t Units)
+{
+	const std::filesystem::path name = "Win64-D3D12";
+	const std::wstring filler = FStringView("довгий-шлях-长路径-").ToPath().native();
+	std::filesystem::path parent = Root;
+	while (parent.native().size() + 2u + name.native().size() < Units)   // two separators: the padding's and the name's
+	{
+		const size_t room = std::min<size_t>(Units - parent.native().size() - 2u - name.native().size(), 60u);
+		std::wstring component;
+		while (component.size() < room)
+		{
+			component += filler;
+		}
+		component.resize(room);
+		parent /= component;
+	}
+	return parent / name;
 }
 
 FString DescribeProblems (std::span<const SDiagnostic> Problems)
@@ -828,6 +852,63 @@ TEST_F(CookTest, ACookThatCannotMoveIntoPlacePutsTheLastGoodOneBackAndTheNextCoo
 	EXPECT_TRUE(SameFiles(kept, output)) << "nothing changed, so the same bytes";
 	EXPECT_FALSE(std::filesystem::exists(old));
 	EXPECT_FALSE(std::filesystem::exists(temp));
+}
+
+TEST_F(CookTest, CooksIntoAnOutputWhoseChunkFilesPassMaxPathReplaceEachOtherAndLeaveNoTmpOrOld)
+{
+	// I6b: a project root of about 190 characters puts Local/Cooked/<Target>'s chunk files past MAX_PATH. The cook writes
+	// them through the long-path-aware file layer, so it has to look at, move and delete <Target>.tmp and <Target>.old
+	// through it too: with std::filesystem's deletes the second cook left a partial <Target>.old behind, and from the third
+	// on every cook failed. The output here is about 220 UTF-16 units long, so its chunk files lie past MAX_PATH while every
+	// directory the cook makes stays below 248 units, the most CreateDirectoryW takes without the extended-length prefix
+	// (the file layer adds it from MAX_PATH on).
+	constexpr size_t MaxPath = 260u;
+	WriteContent("Bin/Шум.bin", NoiseBytes(2500u, 61u));
+	WriteContent("Звук.cookcount", "counting");
+	StartRegistry();
+	CBuildService& service = MakeService({});
+	const std::filesystem::path output = MakeDeepOutput(Tree->Tree.Root, 220u);
+	if (output.native().size() > 225u)
+	{
+		GTEST_SKIP() << "the temporary directory's path is too long for this test: its output would be " << output.native().size()
+			<< " units, and a directory of the cook's between 248 and 259 units cannot be made";
+	}
+	const std::filesystem::path temp = FString::FromPath(output).Append(".tmp").ToPath();
+	const std::filesystem::path old = FString::FromPath(output).Append(".old").ToPath();
+	const std::filesystem::path chunk = output / "Content" / GetLooseChunkPath(IdOf("/Project/Bin/Шум.bin")).ToPath();
+	ASSERT_GE(chunk.native().size(), MaxPath) << "the premise: a chunk file past MAX_PATH";
+
+	// Three cooks in a row: each replaces the last and leaves neither directory behind.
+	for (uint32 cook = 1u; cook <= 3u; ++cook)
+	{
+		const SCookResult result = Cook(service, output);
+		ASSERT_TRUE(result.bSucceeded) << "cook " << cook << ":" << DescribeProblems(result.Problems).CStr();
+		EXPECT_TRUE(platform::Stat(chunk).has_value()) << "cook " << cook;
+		EXPECT_FALSE(platform::Stat(old).has_value()) << "cook " << cook << " left " << FString::FromPath(old).CStr();
+		EXPECT_FALSE(platform::Stat(temp).has_value()) << "cook " << cook << " left " << FString::FromPath(temp).CStr();
+	}
+
+	// An earlier cook's <Target>.old that cannot be removed (a file in it held open without FILE_SHARE_DELETE) fails the cook
+	// before anything moves: the last good cook stays in place, and the cook's own <Target>.tmp goes.
+	FString holder;
+	FString error;
+	std::optional<platform::CExclusiveFileLock> held = platform::TryLockFileExclusive(old / FStringView("Content/Тримаю.lock").ToPath(),
+		"the test holds it", &holder, &error);
+	ASSERT_TRUE(held.has_value()) << error.CStr();
+	const SCookResult blocked = Cook(service, output);
+	EXPECT_FALSE(blocked.bSucceeded);
+	ASSERT_EQ(blocked.Problems.size(), 1u) << DescribeProblems(blocked.Problems).CStr();
+	EXPECT_TRUE(blocked.Problems[0].Message.Contains("cannot be removed")) << blocked.Problems[0].Message.CStr();
+	EXPECT_TRUE(platform::Stat(chunk).has_value()) << "the last good cook stays in place";
+	EXPECT_FALSE(platform::Stat(temp).has_value());
+
+	// Let go, the leftover goes with the next cook.
+	held.reset();
+	const SCookResult next = Cook(service, output);
+	ASSERT_TRUE(next.bSucceeded) << DescribeProblems(next.Problems).CStr();
+	EXPECT_TRUE(platform::Stat(chunk).has_value());
+	EXPECT_FALSE(platform::Stat(old).has_value());
+	EXPECT_FALSE(platform::Stat(temp).has_value());
 }
 
 TEST_F(CookTest, AValueWhoseDdcBytesNoLongerMatchIsRebuiltOnceAndCookedAsBefore)

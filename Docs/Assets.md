@@ -950,7 +950,10 @@ materials and input still load by path, as before (M7-M10).
 
   Everything is written into `<Target>.tmp` and moved into place only when the whole cook succeeds. A failed cook moves
   nothing. If the move into place fails, the last good cook is put back; if even that fails, or the cook stopped between
-  the moves, the next cook moves `<Target>.old` back before doing anything else.
+  the moves, the next cook moves `<Target>.old` back before doing anything else. A leftover `<Target>.old` beside
+  the last good cook that cannot be deleted fails the cook before anything moves. The cook deletes its directories
+  through `platform::RemoveTree`, which takes paths of any length: a long project root puts the chunk files past
+  `MAX_PATH`.
 - **What it cooks** (decision 32): every included asset of those kinds minus `Cook: Never`, `EditorOnly`, without
   `--development-content` `DevelopmentOnly`, and target-excluded ones (the target's `Targets:` blocks and the meta
   applied). A reference to anything but a cooked, target-excluded or raw-copied asset (textures, models, meshes,
