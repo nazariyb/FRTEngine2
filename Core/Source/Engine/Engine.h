@@ -131,8 +131,9 @@ struct SViewToRender
  *             worker pool, the game module (loaded, its types registered) and the types finalized,
  *             derived-data cache, file watcher and mounts (dev builds), the asset stage (Engine/AssetStage.h:
  *             the registry or the cooked registry, the I/O backend, the build service, the streamable and
- *             asset managers), clock, window, renderer (attached to the asset stage), input actions, UI; a
- *             tool host stops once the types are finalized (SEngineDesc::bToolHost).
+ *             asset managers; a scripted run's in deterministic mode), clock, window, renderer (attached to
+ *             the asset stage), input actions, UI (its fonts read through the asset manager); a tool host
+ *             stops once the types are finalized (SEngineDesc::bToolHost).
  *   ShutDown: the asset stage's exit (UnloadGameModuleForExit: the build service and the registry
  *             quiesce, then the game module's release barrier, design §6.7), then, after the GPU is idle,
  *             the UI, the renderer (detached from the stage first) and the window, then the asset stage

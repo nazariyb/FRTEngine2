@@ -277,6 +277,12 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 			ShutDown();
 			return false;
 		}
+		// [Automation] DeterministicStreaming (Engine/Automation.h, §8.10): a scripted run's loads publish in issue order from
+		// here on, the UI's fonts and the first BuildWorld's included.
+		if (bScriptedRun && CAutomation::IsDeterministicStreaming(Config))
+		{
+			AssetStage->SetDeterministic(true, 0u);
+		}
 	}
 
 	// 5. Real-time clock.

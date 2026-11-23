@@ -10,9 +10,12 @@
 #include "EnginePaths.h"
 #include "GameInstance.h"
 #include "Assets/AssetRegistry.h"
+#include "Assets/Manager/AssetManager.h"
 #include "Assets/Manager/LoadSet.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "Window.h"
 #include "WorldScene.h"
+#include "Engine/AssetStage.h"
 #include "Engine/Engine.h"
 #include "Engine/GameModule.h"
 #include "Engine/LaunchConfig.h"
@@ -81,15 +84,20 @@ bool CEditor::StartUp ()
 	graphics::CRenderer& renderer = *Engine.GetRenderer();
 
 	// Game code never sees "unknown" (design §5.4): the first world is built once the registry's initial scan is
-	// complete. A module reload builds again without waiting, the scan long done.
-	if (assets::CAssetRegistry* registry = Engine.GetAssetRegistry())
-	{
-		registry->WaitBeforeBuildWorld();
-	}
-	if (!BuildEditWorld())
+	// complete - the asset manager's PumpUntil, with the registry's progress lines (M6 decision 52). A module reload builds
+	// again without waiting, the scan long done.
+	CAssetStage& stage = *Engine.GetAssetStage();
+	(void)stage.WaitBeforeBuildWorld();
+	const bool bBuilt = BuildEditWorld();
+	// The first BuildWorld ran: the stage says once what it loaded when it is first idle ("[assets] idle at frame").
+	stage.NoteWorldBuilt();
+	if (!bBuilt)
 	{
 		return false;
 	}
+	// Decision 25: after a module reload, every document with unsaved edits builds them again over the new types (the
+	// barrier released the types their builds were made of).
+	stage.SetDirtyDocumentsHook([this] { Engine.GetAssetStage()->UpdateTransientBuilds(Documents, true); });
 	ApplyRenderLaunchConfig(config, renderer);
 
 	// The Scene view starts where the game's camera is, then goes its own way.
@@ -128,6 +136,11 @@ void CEditor::ShutDown ()
 	if (!bStarted)
 	{
 		return;
+	}
+	// The hook reads the documents, which go below.
+	if (CAssetStage* stage = Engine.GetAssetStage())
+	{
+		stage->SetDirtyDocumentsHook({});
 	}
 	// Its validation job reads the registry's mounts, rules and providers: done before the registry goes, and first, since
 	// waiting for a running one pumps the pool's completions while everything they may touch still stands.
@@ -364,6 +377,9 @@ int32 CEditor::ResolveViewport (EViewportTarget Target) const
 
 void CEditor::ApplyCommands ()
 {
+	// Editor commands are a loading phase (design §8.11): what one loads (Play's BeginPlay) is batched, and waited for at the
+	// phase's end, which costs nothing when nothing was requested.
+	assets::SLoadingPhaseScope phase = Engine.GetAssets().GetStreamableManager().BeginLoadingPhase("EditorCommands");
 	// Swapped out first: a command may queue another, which then waits for the next frame.
 	std::vector<SEditorCommand> commands;
 	commands.swap(Commands);
@@ -372,8 +388,10 @@ void CEditor::ApplyCommands ()
 		ApplyCommand(command);
 	}
 	// The inspector's edits and its Save, Revert, Undo and Redo (SAssetCommand, M6 decision 44): at frame start too, so no
-	// tree changes while a panel draws from it.
+	// tree changes while a panel draws from it. Then what they changed loads (decision 25): a document's edits as a transient
+	// build of its working copy, swapped into the loaded asset in a later Pump.
 	(void)Documents.ApplyPending();
+	Engine.GetAssetStage()->UpdateTransientBuilds(Documents);
 }
 
 void CEditor::ApplyCommand (const SEditorCommand& Command)
@@ -524,9 +542,14 @@ bool CEditor::BuildEditWorld ()
 	}
 	const SGameContext context { *EditWorld, Engine.GetAssets(), *EditWorldAssets, Engine.GetModuleAssets(), Engine.GetMaterials(),
 		Engine.GetInputActions(), Engine.GetConfig() };
-	// The game's own time (FRT.bat verify reports it beside the registry's wait before it).
+	// The game's own time, its loads included (FRT.bat verify reports it beside the registry's wait before it). BuildWorld is a
+	// loading phase (design §8.11): what it requests loads as one batch, and the phase's end waits for it.
 	const uint64 start = platform::ReadTimestamp();
-	const bool bBuilt = CallGame("BuildWorld", [&] { builder->BuildWorld(context); });
+	bool bBuilt = false;
+	{
+		assets::SLoadingPhaseScope phase = Engine.GetAssets().GetStreamableManager().BeginLoadingPhase("BuildWorld");
+		bBuilt = CallGame("BuildWorld", [&] { builder->BuildWorld(context); });
+	}
 	log::Info("world", "BuildWorld: {:.1f} ms", platform::TimestampToMilliseconds(platform::ReadTimestamp() - start));
 	if (!bBuilt)
 	{
@@ -555,29 +578,38 @@ void CEditor::ReloadGame ()
 	const FString name = Module.GetName();
 	std::printf("[editor] new build of game module '%s', reloading\n", name.CStr());
 	const bool bWasPlaying = Play.IsPlaying();
+	CAssetStage& stage = *Engine.GetAssetStage();
+	const SAssetStageFigures figures = stage.GetFigures();
 	const uint64 start = platform::ReadTimestamp();
 
 	// Everything holding the module's code goes before it does (CGameModule): the session's
 	// game instance and world, then the edit world, whose component pools the game made. Their
 	// GPU data may still be in flight. Then the engine reloads it, through its release barrier
-	// (CEngine::ReloadGameModule).
+	// (CEngine::ReloadGameModule), whose resume runs the dirty documents' builds again (the hook
+	// StartUp set, M6 decision 25). The reload is a loading phase (design §8.11, §9.4): the new
+	// world's loads and the resume's are waited for at its end.
 	StopPlay();
 	Engine.GetRenderer()->FlushCommandQueue();
 	EditWorld.reset();
 	EditWorldAssets->Clear();
 
 	GameProblem.Clear();
-	if (!Engine.ReloadGameModule())
 	{
-		GameProblem = FString::Format("No game: module '{}' did not load (see the log)", name);
-	}
-	else if (!BuildEditWorld())
-	{
-		GameProblem = "The game could not build its world (see the log)";
+		assets::SLoadingPhaseScope phase = Engine.GetAssets().GetStreamableManager().BeginLoadingPhase("ModuleReload");
+		if (!Engine.ReloadGameModule())
+		{
+			GameProblem = FString::Format("No game: module '{}' did not load (see the log)", name);
+		}
+		else if (!BuildEditWorld())
+		{
+			GameProblem = "The game could not build its world (see the log)";
+		}
 	}
 
-	// Unload, load and the new world's BuildWorld (FRT.bat verify reports it).
+	// Unload, load and the new world's BuildWorld (FRT.bat verify reports it); then what the reload loaded, built and read
+	// (decision 27's line).
 	log::Info("module", "reload: {:.1f} ms", platform::TimestampToMilliseconds(platform::ReadTimestamp() - start));
+	stage.LogModuleReload(figures);
 	if (GameProblem.IsEmpty())
 	{
 		++GameReloads;
