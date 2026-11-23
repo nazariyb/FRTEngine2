@@ -374,11 +374,14 @@ end
 
 templatesDir = rootpath("Templates")
 
--- Files whose text names the template (classes, the module, config).
+-- Files whose text names the template (classes, the module, config), and the data that names
+-- the module's reflected types: a .frt document's $type and $rowType ("Blank.SceneData") and the
+-- module's schema lock (Schemas/<Module>.types.lock.yml), whose names follow the code's.
 local templatedExtensions =
 {
 	[".h"] = true, [".hpp"] = true, [".cpp"] = true, [".inl"] = true,
 	[".ini"] = true, [".md"] = true, [".txt"] = true,
+	[".frt"] = true, [".yml"] = true,
 }
 
 -- What is never copied: the template's own descriptor (the project gets its own), and what
