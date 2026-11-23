@@ -21,7 +21,9 @@
 //   there: Core-TestGame has no Required field), and that asset's failed build besides;
 // - every validator error fails the cook, whichever record carries it: a cooked record, a record the cook leaves out (a
 //   result about several records is reported on one of them: a name two cooked Test.Named documents share with a Never
-//   one is reported on the Never one) or none (an id the registry does not hold, an empty subject);
+//   one is reported on the Never one) or none (an id the registry does not hold, an empty subject); its severity is the
+//   one `validate` shows: a Validation: list of its folder's rule files applies, the deepest first (the project's root's
+//   for an empty subject);
 // - a pinned and a renamed row (a `$id` pin keeping the old key's id) of a cooked table resolve in the mounted cook by key
 //   and by "path#key" as dev's FindRow and FindByPath resolve them; the old key, which dev resolves to nothing, answers the
 //   renamed row in a cook (its derived id is the pin; no ROWTABLES until M10); a data asset whose hard row reference still
@@ -62,6 +64,7 @@
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaTypes.h"
+#include "Assets/Meta/Validation.h"
 #include "Assets/Pipeline/BuildService.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
@@ -929,6 +932,75 @@ TEST_F(CookDataTest, AValidatorErrorFailsTheCookOnACookedRecordOnARecordTheCookL
 	EXPECT_TRUE(nowhere.Problems[0].Subject.IsEmpty()) << nowhere.Problems[0].Subject.CStr();
 	EXPECT_EQ(nowhere.Problems[0].Message, FString::Format("{}: the test reports it (reported on asset 0123456789abcdef, which the registry does not hold)",
 		ReportingValidatorName));
+}
+
+TEST_F(CookDataTest, AValidatorResultFailsTheCookWithTheSeverityAFoldersValidationListGivesItInValidate)
+{
+	const CScopedReportingValidator validator;
+	ASSERT_TRUE(validator.bRegistered);
+	// The project's rule file makes DATA010 a warning (appended: the rules keep the lines the other tests name), and Data/'s
+	// own an error again: the deepest file that lists the code wins.
+	Tree->WriteProjectRules(FString::Format("{}Validation:\n  DATA010: Warning\n", ProjectRules).View());
+	Tree->WriteProjectContent("Data/Assets.yml", "FormatVersion: 1\nValidation:\n  DATA010: Error\n");
+	constexpr FStringLiteral sketchPath = "/Project/Чернетки/Ескіз.frt";
+	WriteDocument("Data/Меч.frt", SwordGuid, "$type: CookDataTest.Item\nDisplayName: Меч\n");
+	WriteDocument("Чернетки/Ескіз.frt", SketchGuid, "$type: CookDataTest.Item\nDisplayName: Ескіз\n");
+	StartRegistry();
+	MakeService();
+
+	// The run's one DATA010 as `validate` shows it: on what, with which severity.
+	const auto validate = [this] () -> std::optional<std::pair<FString, ESeverity>>
+	{
+		SValidateOptions options;
+		options.Mounts = &Registry->GetMounts();
+		options.Rules = &Registry->GetRules();
+		std::vector<SDiagnostic> problems;
+		RunValidation(Registry->Live(), options, problems);
+		std::optional<std::pair<FString, ESeverity>> shown;
+		for (const SDiagnostic& problem : problems)
+		{
+			if (problem.Code == Data010)
+			{
+				EXPECT_FALSE(shown.has_value()) << "a second DATA010: " << problem.Message.CStr();
+				shown.emplace(problem.Subject, problem.Severity);
+			}
+		}
+		return shown;
+	};
+	struct SCase
+	{
+		FStringView What;
+		SAssetId64 ReportOn;
+		FStringView ShownOn;
+		ESeverity Severity;
+	};
+	constexpr SAssetId64 unknown { 0x0123456789ABCDEFull };
+	const SCase cases[] =
+	{
+		{ "a record in Data/ (Data/Assets.yml: an error)", IdOf(SwordPath), SwordPath, ESeverity::Error },
+		{ "a record outside Data/ (Config/Assets.yml: a warning)", IdOf(sketchPath), sketchPath, ESeverity::Warning },
+		{ "an id the registry does not hold (the project's root, Config/Assets.yml: a warning)", unknown, "/Project", ESeverity::Warning },
+	};
+	for (const SCase& step : cases)
+	{
+		SCOPED_TRACE(FString(step.What).CStr());
+		GReportOn = { step.ReportOn };
+		const std::optional<std::pair<FString, ESeverity>> shown = validate();
+		ASSERT_TRUE(shown.has_value());
+		EXPECT_EQ(shown->first, step.ShownOn);
+		EXPECT_EQ(shown->second, step.Severity);
+		const SCookResult result = Cook(true);
+		if (step.Severity != ESeverity::Error)
+		{
+			EXPECT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+			continue;
+		}
+		EXPECT_FALSE(result.bSucceeded);
+		ASSERT_EQ(result.Problems.size(), 1u) << DescribeProblems(result.Problems).CStr();
+		EXPECT_EQ(result.Problems[0].Code, Data010);
+		EXPECT_EQ(result.Problems[0].Severity, ESeverity::Error);
+		EXPECT_EQ(result.Problems[0].Subject, step.ShownOn);
+	}
 }
 
 TEST_F(CookDataTest, ANameTwoCookedRecordsShareFailsTheCookThoughTheValidatorReportsItOnARecordTheCookLeavesOut)

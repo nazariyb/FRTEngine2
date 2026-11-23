@@ -51,7 +51,9 @@
  * them) and every error of RunDataValidators (layer 3, DATA010) whichever record carries it, each with its code and
  * subject. A validator reports a result about several records once, on one of them (DataValidator.h), which may be a
  * record the cook leaves out while the others are cooked, and a result about an id the registry does not hold on none
- * (an empty subject): the cook cannot tell which records a result concerns, so it rules none out.
+ * (an empty subject): the cook cannot tell which records a result concerns, so it rules none out. A result's severity is
+ * the one `validate` gives it: a `Validation:` list of the rule files of its subject's folder (the project's root for an
+ * empty subject) applies, as the registry applies them to layers 1-2.
  *
  * Builds go through Service (the run's CBuildService for the target, EBuildPriority::Cook); a value's stored bytes are
  * copied from the DDC as the service located them. A value that cannot be read or fails its raw hash is a DDC miss: the
