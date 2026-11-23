@@ -305,22 +305,27 @@ TEST(DataTypesLoadTest, PodRowsLoadInPlaceInTheBlockTheHeaderChunkWasReadIntoAnd
 
 // ---------------- Rows built in Finalize, across Pumps ----------------
 
-// FinalizeBudgetMs 0.02 against 400 rows no worker may construct (TArray, references): a Finalize call builds
-// TableMinRowsPerStep rows at least and returns Continue once the frame's deadline passed, so building the rows takes
-// several frames on any machine (in Release well over 0.02 ms; in Debug 16 rows a call).
+// A frame's finalize budget (FinalizeBudgetMs, 0.02 ms) against rows no worker may construct (TArray, references). The
+// interactive Finalize builds rows in steps of TableMinRowsPerStep and returns Continue at the first step end past the
+// frame's deadline, so the table spans frames only while building all of its rows but the last step takes longer than the
+// budget. For 2000 rows to fit in one frame a row would have to cost under 10 ns (52 ns for Debug's 400). Measured with
+// other builds running (the test prints the rows a frame): 0.13-0.27 us in Development and Release (75-165 rows a frame,
+// 11-26 frames end Finalizing) and over 1.25 us in Debug (16 rows a frame, the least; 24 frames) - a margin of over 10
+// times. The budget cannot go much lower instead: the pass checks the deadline before each slot too, so a budget below its
+// own overhead finalizes nothing in any frame.
 TEST(DataTypesLoadTest, RowsNoWorkerMayConstructFinalizeAcrossSeveralPumpsWithContinueWhileTheEmptyTableServes)
 {
 	FRT_TEST_MEMORY_POOL();
 	STypes types;
 	ASSERT_FALSE(reflect::CTypeRegistry::Get().Get(types.GearRow)->bWorkerConstructible);
 	const STablePlaceholderScope placeholders;
-	constexpr uint32 RowCount = 400u;
+	constexpr uint32 RowCount = FRT_BUILD_DEBUG ? 400u : 2000u;   // Debug's rows cost more: 400 give it the same margin
 	constexpr double FinalizeBudgetMs = 0.02;
 	FString text = FString::Format(
 		"$type: frt.DataTable\n$rowType: H6Test.GearRow\nDefaults: {{ Target: {{ $asset: {0} }}, Parts: [7] }}\nRows:\n", TargetGuid);
 	for (uint32 i = 0u; i < RowCount; ++i)
 	{
-		text.AppendFormat("  G{:03}: {{ Name: \"Деталь {}\", Count: {}, Parts: [{}, {}], Link: {{ $asset: {}, row: L{} }}, Notes: hidden }}\n", i, i,
+		text.AppendFormat("  G{:04}: {{ Name: \"Деталь {}\", Count: {}, Parts: [{}, {}], Link: {{ $asset: {}, row: L{} }}, Notes: hidden }}\n", i, i,
 			i, i, i + 1u, TableGuid, i);
 	}
 	const std::vector<uint8> header = BuildTable(text.View(), TableGuid, types.GearRow);
@@ -368,7 +373,8 @@ TEST(DataTypesLoadTest, RowsNoWorkerMayConstructFinalizeAcrossSeveralPumpsWithCo
 				break;
 			}
 		}
-		std::printf("[          ] %u frame(s) ended with the table Finalizing (Continue), %u reading or decoding\n", framesFinalizing, framesBuilding);
+		std::printf("[          ] %u frame(s) ended with the table Finalizing (Continue), about %u rows a frame; %u reading or decoding\n",
+			framesFinalizing, RowCount / (framesFinalizing + 1u), framesBuilding);
 		ASSERT_TRUE(table.IsReady()) << FString(world.Base.Table.GetErrorText(slot)).CStr();
 		EXPECT_EQ(published, 1u) << "published once, in the frame its last Continue ended";
 		EXPECT_GE(framesFinalizing, 1u) << "Finalize must have returned Continue at the end of a frame at least once";
@@ -385,7 +391,7 @@ TEST(DataTypesLoadTest, RowsNoWorkerMayConstructFinalizeAcrossSeveralPumpsWithCo
 			EXPECT_EQ(row.Link.RowId, RowIdOf(FString::Format("L{}", i).View()));
 			EXPECT_TRUE(row.Notes.IsEmpty()) << "EditorOnly";
 		}
-		EXPECT_EQ(table->Find("G123")->Name, FStringView("Деталь 123"));
+		EXPECT_EQ(table->Find("G0123")->Name, FStringView("Деталь 123"));
 	}
 	EXPECT_EQ(GetTablePlaceholderCount(), 1u) << "GearRow's empty table served while it finalized";
 }
