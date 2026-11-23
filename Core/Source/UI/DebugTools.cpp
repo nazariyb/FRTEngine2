@@ -107,6 +107,10 @@ void CDebugTools::Draw (const SContext& Context)
 	{
 		DrawDisplaySettingsPanel(Context);
 	}
+	if (bShowLoadedAssets)
+	{
+		LoadedAssets.Draw(ui::CLoadedAssetsPanel::GetCurrentManager(), &bShowLoadedAssets);
+	}
 }
 
 void CDebugTools::BeginProfilingOverride (const SContext& Context)
@@ -232,6 +236,29 @@ void CDebugTools::DrawStatsPanel (const SContext& Context)
 		const assets::SAssetRegistryCounters& counters = registry->GetCounters();
 		ImGui::Text("Assets: %s; repairs %llu applied, %llu refused%s", providers.CStr(), static_cast<unsigned long long>(counters.RepairsApplied),
 			static_cast<unsigned long long>(counters.RepairsRefused), registry->IsWriter() ? "" : " (read-only)");
+	}
+
+	// The streamable manager in one line, and the Loaded assets window's toggle (M6 decision 29).
+	if (assets::CStreamableManager* streamable = ui::CLoadedAssetsPanel::GetCurrentManager())
+	{
+		const assets::SStreamingStats stats = streamable->GetStats();
+		uint32 slots = 0u;
+		for (const uint32 count : stats.SlotsPerState)
+		{
+			slots += count;
+		}
+		ImGui::Text("Streaming: %u slot(s), %u ready, %u failed; CpuData %.1f of %.0f MiB", slots,
+			stats.SlotsPerState[static_cast<uint32>(assets::EAssetState::Ready)], stats.SlotsPerState[static_cast<uint32>(assets::EAssetState::Failed)],
+			static_cast<double>(stats.CpuDataResidentBytes) / (1024.0 * 1024.0), static_cast<double>(stats.CpuDataBudgetBytes) / (1024.0 * 1024.0));
+	}
+	else
+	{
+		ImGui::TextDisabled("Streaming: no asset stage");
+	}
+	ImGui::SameLine();
+	if (ImGui::SmallButton(bShowLoadedAssets ? "Hide loaded assets" : "Loaded assets"))
+	{
+		bShowLoadedAssets = !bShowLoadedAssets;
 	}
 
 	// FRT_CPU_SCOPE timings of the last frame, every thread, the costliest names first.

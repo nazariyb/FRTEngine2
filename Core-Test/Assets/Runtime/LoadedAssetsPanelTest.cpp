@@ -1,0 +1,595 @@
+// The Loaded assets window (UI/LoadedAssetsPanel.h; AssetManager-Design §8.11, M6 decision 29; piece N6), over a
+// streamable manager with loaded test assets (FakeCatalog.h's world). Invariants:
+// - the model's rows are the slot table's: per live slot its debug name (the catalog's), asset and reflected type, state,
+//   public and private refs and pins, the bytes its pools charge (the CpuData pool's charge), ContentVersion and first
+//   requester (this file and the line of the request), a Failed slot's error; its stats are the manager's GetStats;
+//   the load sets that hold slots are listed with their slots' resident bytes, which equal CLoadSet::GetResidentBytes;
+// - the filter (name, Failed only) and the sort (name, state, bytes; ascending and descending) choose and order the rows;
+//   the selection's explanation is the manager's ExplainResidency, and a slot that goes drops the selection;
+// - Retry is offered on a slot whose build failed, of a manager with a build provider, and only there (not on a slot
+//   whose decode failed, which a request would leave Failed); it calls IBuildProvider::Retry, loads the asset again
+//   inside a loading phase (no gameplay sync load) and leaves no request open; when its wait times out, the load of a
+//   slot nothing else holds stops and the slot goes, and a slot something else holds keeps loading;
+// - the sync loads counted outside a loading phase are listed by their "file:line", once each, sorted;
+// - "Dump loaded" is the manager's DumpLoaded;
+// - a manager that went is never read again (the model answers as if it had none until the next Refresh), and a selection
+//   made over one manager does not carry over to the next, whose table hands out the same handles;
+// - where editor data is compiled, the payload view of a data asset (H6Test.Simple, built by the real DataAsset builder
+//   and loaded by frt.DataAsset's type) lists its fields with their values, a loading slot's view is its type's
+//   placeholder and says so, a table's view is its selected row (clamped to its rows), and a test blob has none; in
+//   Release there is no payload view;
+// - the window draws in an ImGui context of the test's own, frame after frame (ImGui's own checks of its stacks at
+//   every frame's end), with a manager and without one, and holds no request afterwards.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <vector>
+
+#include "TestCommon.h"
+#include "Assets/Runtime/FakeCatalog.h"
+#include "Assets/Runtime/TestAssetTypes.h"
+#include "Assets/Types/DataTypesTestTypes.h"
+#include "Reflect/ScopedTestTypes.h"
+
+#include "Assets/Manager/LoadSet.h"
+#include "Assets/Pipeline/Builders/DataAssetBuilder.h"
+#include "Assets/Pipeline/Builders/DataTableBuilder.h"
+#include "Assets/Runtime/CpuDataPool.h"
+#include "Assets/Runtime/SlotApi.h"
+#include "Assets/Types/DataAssetType.h"
+#include "Assets/Types/DataTableType.h"
+#include "BuildConfig.h"
+#include "Reflect/TypeRegistry.h"
+#include "Reflect/TypeDesc.h"
+#include "UI/LoadedAssetsPanel.h"
+
+#if !defined(FRT_HEADLESS)
+#include "imgui.h"
+#endif
+
+using namespace frt;
+using namespace frt::assets;
+using test::CStreamableTestWorld;
+using test::TestGuid;
+using test::TestId;
+
+
+namespace
+{
+const ui::SLoadedAssetRow* FindRow (const std::vector<ui::SLoadedAssetRow>& Rows, HAsset Slot)
+{
+	const auto it = std::find_if(Rows.begin(), Rows.end(), [&] (const ui::SLoadedAssetRow& Row) { return Row.Slot == Slot; });
+	return it != Rows.end() ? &*it : nullptr;
+}
+
+std::vector<ui::SLoadedAssetRow> AllRows (const ui::CLoadedAssetsModel& Model)
+{
+	std::vector<ui::SLoadedAssetRow> rows;
+	for (uint32 i = 0u; i < Model.GetRowCount(); ++i)
+	{
+		rows.push_back(Model.DescribeRow(i));
+	}
+	return rows;
+}
+
+FString Fields (const std::vector<ui::SLoadedAssetField>& Fields)
+{
+	FString text;
+	for (const ui::SLoadedAssetField& field : Fields)
+	{
+		text.AppendFormat("{}={};", field.Path, field.Value);
+	}
+	return text;
+}
+
+#if !defined(FRT_HEADLESS)
+// An ImGui context of the test's own with its font atlas built (no renderer: draw data is made and dropped), current
+// while it lives.
+class CImGuiFrames
+{
+public:
+	CImGuiFrames ()
+		: Previous(ImGui::GetCurrentContext())
+		, Context(ImGui::CreateContext())
+	{
+		ImGui::SetCurrentContext(Context);
+		ImGuiIO& io = ImGui::GetIO();
+		io.DisplaySize = ImVec2(1280.0f, 900.0f);
+		io.DeltaTime = 1.0f / 60.0f;
+		io.IniFilename = nullptr;
+		unsigned char* pixels = nullptr;
+		int width = 0;
+		int height = 0;
+		io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+	}
+
+	~CImGuiFrames ()
+	{
+		ImGui::DestroyContext(Context);
+		ImGui::SetCurrentContext(Previous);
+	}
+
+	CImGuiFrames (const CImGuiFrames&) = delete;
+	CImGuiFrames& operator= (const CImGuiFrames&) = delete;
+
+	// One frame with the panel's window over Manager; the draw data's vertex count.
+	int DrawFrame (ui::CLoadedAssetsPanel& Panel, CStreamableManager* Manager, bool& bOpen)
+	{
+		ImGui::NewFrame();
+		ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+		ImGui::SetNextWindowSize(ImVec2(1200.0f, 880.0f));
+		Panel.Draw(Manager, &bOpen);
+		ImGui::Render();
+		return ImGui::GetDrawData() != nullptr ? ImGui::GetDrawData()->TotalVtxCount : -1;
+	}
+
+private:
+	ImGuiContext* Previous = nullptr;
+	ImGuiContext* Context = nullptr;
+};
+#endif
+}
+
+
+TEST(LoadedAssetsPanelTest, TheModelListsEverySlotWithItsTypesCountsBytesVersionRequesterAndSets)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId blobType = test::CScopedTestTypes::Find<test::STestBlob>();
+	CStreamableTestWorld world(test::SStreamableWorldDesc { .bProvider = true, .Name = "LoadedAssets" });
+	const SAssetId64 alpha = TestId(1u);
+	const SAssetId64 beta = TestId(2u);
+	const SAssetId64 broken = TestId(3u);
+	const SAssetId64 owner = TestId(4u);
+	world.AddAsset(alpha, test::STestAssetTypes::BlobIndex, { "alpha" }, EChunkCodec::None, blobType);
+	world.AddAsset(beta, test::STestAssetTypes::BlobIndex, { "beta, a longer text" }, EChunkCodec::None, blobType);
+	world.AddAsset(broken, test::STestAssetTypes::BlobIndex, { "gamma" }, EChunkCodec::None, blobType);
+	world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", TestGuid(1u).ToString()) });
+	world.Catalog.AddHardDependency(owner, alpha);
+	world.Provider.SetFailed(broken, "the test builder refuses it");
+
+	CLoadSet set("Panel set");
+	const uint32 requestLine = __LINE__ + 1u;
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&alpha, 1u)));
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&owner, 1u)));
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&broken, 1u)));
+	set.Preload(std::span<const SAssetId64>(&beta, 1u));
+	ASSERT_TRUE(world.Get().PumpUntil([&]
+	{
+		return std::all_of(world.Handles.begin(), world.Handles.end(), [] (const CStreamableHandle& Handle) { return Handle.IsComplete(); })
+			&& set.IsComplete();
+	}, 10.0));
+	world.Pump();
+
+	ui::CLoadedAssetsModel model;
+	EXPECT_FALSE(model.HasManager());
+	model.Refresh(world.Get());
+	ASSERT_TRUE(model.HasManager());
+	const HAsset alphaSlot = world.Table.Find(alpha);
+	const HAsset betaSlot = world.Table.Find(beta);
+	const HAsset brokenSlot = world.Table.Find(broken);
+	const HAsset ownerSlot = world.Table.Find(owner);
+	EXPECT_EQ(model.GetLiveCount(), 4u);
+	ASSERT_EQ(model.GetRowCount(), 4u);
+	const std::vector<ui::SLoadedAssetRow> rows = AllRows(model);
+	for (uint32 i = 1u; i < rows.size(); ++i)
+	{
+		EXPECT_LT(rows[i - 1u].Slot.Index, rows[i].Slot.Index) << "slot order by default";
+	}
+
+	// The stats are the manager's.
+	const SStreamingStats stats = world.Get().GetStats();
+	EXPECT_EQ(model.GetStats().SlotsPerState[static_cast<uint32>(EAssetState::Ready)], 3u);
+	EXPECT_EQ(model.GetStats().SlotsPerState[static_cast<uint32>(EAssetState::Failed)], 1u);
+	EXPECT_EQ(model.GetStats().Requests, stats.Requests);
+	EXPECT_EQ(model.GetStats().CpuDataResidentBytes, stats.CpuDataResidentBytes);
+	EXPECT_EQ(model.GetStats().PublishedTotal, stats.PublishedTotal);
+
+	// A row is the slot table's.
+	const ui::SLoadedAssetRow* a = FindRow(rows, alphaSlot);
+	ASSERT_NE(a, nullptr);
+	EXPECT_EQ(a->Id, alpha);
+	EXPECT_EQ(a->Name, FString::Format("/Project/Test/{:016x}", alpha.Value));
+	EXPECT_EQ(a->AssetType, "Test.Blob");
+	EXPECT_EQ(a->Type, "Test.RuntimeBlob");
+	EXPECT_EQ(a->State, EAssetState::Ready);
+	EXPECT_EQ(a->PublicRefs, 1u);
+	EXPECT_EQ(a->PrivateRefs, 1u) << "the model's hard reference";
+	EXPECT_EQ(a->Pins, 0u);
+	EXPECT_EQ(a->Bytes, GetCpuDataPool(world.Get()).GetCharge(alphaSlot));
+	EXPECT_GE(a->Bytes, 5u) << "at least its text";
+	EXPECT_EQ(a->ContentVersion, 1u);
+	EXPECT_TRUE(a->FirstRequester.EndsWith(FString::Format("LoadedAssetsPanelTest.cpp:{}", requestLine).View())) << a->FirstRequester.CStr();
+	EXPECT_TRUE(a->Error.IsEmpty());
+	EXPECT_FALSE(a->bReload);
+	const ui::SLoadedAssetRow* o = FindRow(rows, ownerSlot);
+	ASSERT_NE(o, nullptr);
+	EXPECT_EQ(o->AssetType, "Test.Model");
+	EXPECT_TRUE(o->Type.IsEmpty()) << "the catalog gave it no reflected type";
+	EXPECT_EQ(o->PrivateRefs, 0u);
+	const ui::SLoadedAssetRow* b = FindRow(rows, brokenSlot);
+	ASSERT_NE(b, nullptr);
+	EXPECT_EQ(b->State, EAssetState::Failed);
+	EXPECT_FALSE(b->Error.IsEmpty());
+	EXPECT_EQ(b->Bytes, 0u);
+
+	// The set that holds a slot, with its bytes.
+	ASSERT_EQ(model.GetSets().size(), 1u);
+	EXPECT_EQ(model.GetSets()[0].Name, "Panel set");
+	EXPECT_EQ(model.GetSets()[0].Slots, 1u);
+	EXPECT_EQ(model.GetSets()[0].ResidentBytes, set.GetResidentBytes());
+	EXPECT_GT(model.GetSets()[0].ResidentBytes, 0u);
+	EXPECT_TRUE(model.GetSyncLoadLocations().empty());
+
+	// Sync loads outside a loading phase: each counted, each location listed once, in order.
+	const uint32 repeatedLine = __LINE__ + 3u;
+	for (uint32 i = 0u; i < 2u; ++i)
+	{
+		(void)world.Get().LoadNowSlot(beta);   // one location, twice
+	}
+	const uint32 laterLine = __LINE__ + 1u;
+	(void)world.Get().LoadNowSlot(alpha);
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.GetStats().SyncLoadsInGameplay, 3u);
+	ASSERT_EQ(model.GetSyncLoadLocations().size(), 2u);
+	EXPECT_TRUE(model.GetSyncLoadLocations()[0].EndsWith(FString::Format("LoadedAssetsPanelTest.cpp:{}", repeatedLine).View()))
+		<< model.GetSyncLoadLocations()[0].CStr();
+	EXPECT_TRUE(model.GetSyncLoadLocations()[1].EndsWith(FString::Format("LoadedAssetsPanelTest.cpp:{}", laterLine).View()))
+		<< model.GetSyncLoadLocations()[1].CStr();
+	EXPECT_EQ(model.GetLiveCount(), 4u) << "loading what is loaded makes no slot";
+
+	// The filter and the sort.
+	model.SetFilter("", true);
+	model.Refresh(world.Get());
+	ASSERT_EQ(model.GetRowCount(), 1u);
+	EXPECT_EQ(model.GetRowSlot(0u), brokenSlot);
+	model.SetFilter(FString::Format("{:016X}", beta.Value).View(), false);
+	model.Refresh(world.Get());
+	ASSERT_EQ(model.GetRowCount(), 1u) << "the name filter ignores case";
+	EXPECT_EQ(model.GetRowSlot(0u), betaSlot);
+	model.SetFilter("", false);
+	model.SetSort(ui::ELoadedAssetsSort::Bytes, true);
+	model.Refresh(world.Get());
+	ASSERT_EQ(model.GetRowCount(), 4u);
+	for (uint32 i = 1u; i < model.GetRowCount(); ++i)
+	{
+		EXPECT_GE(model.DescribeRow(i - 1u).Bytes, model.DescribeRow(i).Bytes) << i;
+	}
+	EXPECT_EQ(model.GetRowSlot(0u), ownerSlot) << "the longest text (the model's 43 bytes) is charged most";
+	model.SetSort(ui::ELoadedAssetsSort::State, false);
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.GetRowSlot(3u), brokenSlot) << "Failed sorts after Ready";
+	model.SetSort(ui::ELoadedAssetsSort::Name, true);
+	model.Refresh(world.Get());
+	for (uint32 i = 1u; i < model.GetRowCount(); ++i)
+	{
+		EXPECT_GE(model.DescribeRow(i - 1u).Name.Compare(model.DescribeRow(i).Name.View()), 0) << i;
+	}
+
+	// The selection's residency is the manager's explanation.
+	model.Select(alphaSlot);
+	FString expected;
+	world.Get().ExplainResidency(alpha, expected);
+	EXPECT_EQ(model.ExplainSelection(), expected);
+	EXPECT_TRUE(model.ExplainSelection().Contains("public 1")) << model.ExplainSelection().CStr();
+
+	// "Dump loaded" is the manager's DumpLoaded.
+	FString dump;
+	world.Get().DumpLoaded(dump);
+	EXPECT_EQ(model.DumpLoaded(), dump);
+	EXPECT_TRUE(dump.Contains(a->Name.View()));
+}
+
+TEST(LoadedAssetsPanelTest, RetryIsOfferedOnAFailedSlotWithABuildProviderAndLeavesNoRequestOpen)
+{
+	FRT_TEST_MEMORY_POOL();
+	CStreamableTestWorld world(test::SStreamableWorldDesc { .bProvider = true, .Name = "LoadedAssetsRetry" });
+	const SAssetId64 broken = TestId(7u);
+	const SAssetId64 fine = TestId(8u);
+	const SAssetId64 undecodable = TestId(10u);
+	world.AddAsset(broken, test::STestAssetTypes::BlobIndex, { "repaired" });
+	world.AddAsset(fine, test::STestAssetTypes::BlobIndex, { "fine" });
+	world.AddAsset(undecodable, test::STestAssetTypes::BlobIndex, { "fail-decode: the decoder refuses it" });
+	world.Provider.SetFailed(broken, "the test builder refuses it");
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&broken, 1u)));
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&fine, 1u)));
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&undecodable, 1u)));
+	ASSERT_TRUE(world.Get().PumpUntil([&]
+	{
+		return std::all_of(world.Handles.begin(), world.Handles.end(), [] (const CStreamableHandle& Handle) { return Handle.IsComplete(); });
+	}, 10.0));
+	world.Pump();
+	const HAsset brokenSlot = world.Table.Find(broken);
+	const HAsset fineSlot = world.Table.Find(fine);
+	const HAsset undecodableSlot = world.Table.Find(undecodable);
+	ASSERT_EQ(world.StateOf(brokenSlot), EAssetState::Failed);
+	ASSERT_EQ(world.StateOf(undecodableSlot), EAssetState::Failed);
+	const uint32 openBefore = world.Get().GetStats().Requests;
+
+	ui::CLoadedAssetsModel model;
+	EXPECT_FALSE(model.CanRetry(brokenSlot)) << "no manager read yet";
+	model.Refresh(world.Get());
+	EXPECT_TRUE(model.CanRetry(brokenSlot));
+	EXPECT_FALSE(model.CanRetry(fineSlot)) << "only a Failed slot";
+	EXPECT_EQ(model.Retry(fineSlot), EAssetState::Ready) << "a slot that did not fail is left alone";
+	EXPECT_FALSE(model.CanRetry(undecodableSlot)) << "a decode failure loads again only after its asset changes";
+	EXPECT_EQ(model.Retry(undecodableSlot), EAssetState::Failed) << "and is left alone";
+	EXPECT_EQ(world.Provider.Retries, 0u);
+
+	EXPECT_EQ(model.Retry(brokenSlot), EAssetState::Ready);
+	EXPECT_EQ(world.Provider.Retries, 1u);
+	EXPECT_EQ(world.TextOf(brokenSlot), "repaired");
+	EXPECT_EQ(world.Get().GetStats().Requests, openBefore) << "the window holds no request";
+	EXPECT_EQ(world.Get().GetStats().SyncLoadsInGameplay, 0u) << "the wait ran inside a loading phase";
+	model.Refresh(world.Get());
+	EXPECT_FALSE(model.CanRetry(brokenSlot));
+}
+
+TEST(LoadedAssetsPanelTest, ARetryThatTimesOutStopsALoadNothingElseHoldsAndLeavesAHeldOneLoading)
+{
+	FRT_TEST_MEMORY_POOL();
+	CStreamableTestWorld world(test::SStreamableWorldDesc { .bProvider = true, .Name = "LoadedAssetsRetryTimeout" });
+	const SAssetId64 loose = TestId(41u);   // nothing holds it once its request went
+	const SAssetId64 held = TestId(42u);    // a handle of the test's keeps it
+	world.AddAsset(loose, test::STestAssetTypes::BlobIndex, { "loose" });
+	world.AddAsset(held, test::STestAssetTypes::BlobIndex, { "held" });
+	world.Provider.SetFailed(loose, "the test builder refuses it");
+	world.Provider.SetFailed(held, "the test builder refuses it");
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&loose, 1u)));
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&held, 1u)));
+	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete() && world.Handles[1].IsComplete(); }, 10.0));
+	world.Handles.erase(world.Handles.begin());   // the loose one's request goes: its Failed slot stays, held by nothing
+	world.Pump();
+	const HAsset looseSlot = world.Table.Find(loose);
+	const HAsset heldSlot = world.Table.Find(held);
+	ASSERT_EQ(world.StateOf(looseSlot), EAssetState::Failed);
+	ASSERT_EQ(world.StateOf(heldSlot), EAssetState::Failed);
+	// Both builds now take longer than the window waits.
+	world.Provider.SetBuilding(loose, test::CFakeBuildProvider::Held);
+	world.Provider.SetBuilding(held, test::CFakeBuildProvider::Held);
+	const uint32 openBefore = world.Get().GetStats().Requests;
+
+	ui::CLoadedAssetsModel model;
+	model.Refresh(world.Get());
+	ASSERT_TRUE(model.CanRetry(looseSlot));
+	ASSERT_TRUE(model.CanRetry(heldSlot));
+	constexpr double TimeoutSeconds = 0.05;
+	EXPECT_EQ(model.Retry(looseSlot, TimeoutSeconds), EAssetState::Registered) << "nothing else held it: its load stopped";
+	EXPECT_FALSE(world.Table.IsLive(looseSlot));
+	const EAssetState heldState = model.Retry(heldSlot, TimeoutSeconds);
+	EXPECT_EQ(heldState, EAssetState::Building) << ui::GetAssetStateName(heldState).CStr();
+	EXPECT_EQ(world.Get().GetStats().Requests, openBefore) << "the window holds no request";
+	EXPECT_EQ(world.Get().GetStats().SyncLoadsInGameplay, 0u) << "the waits ran inside loading phases";
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.GetLiveCount(), 1u);
+	EXPECT_FALSE(model.CanRetry(heldSlot)) << "it is loading, not Failed";
+
+	// The held one finishes once its build does.
+	world.Provider.Finish(held);
+	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.StateOf(heldSlot) == EAssetState::Ready; }, 10.0));
+	EXPECT_EQ(world.TextOf(heldSlot), "held");
+}
+
+TEST(LoadedAssetsPanelTest, WithoutABuildProviderNoSlotOffersRetry)
+{
+	FRT_TEST_MEMORY_POOL();
+	CStreamableTestWorld world(test::SStreamableWorldDesc { .Name = "LoadedAssetsCooked" });
+	const SAssetId64 bad = TestId(9u);
+	world.AddAsset(bad, test::STestAssetTypes::BlobIndex, { "fail-decode: the decoder refuses it" });
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&bad, 1u)));
+	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete(); }, 10.0));
+	const HAsset slot = world.Table.Find(bad);
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Failed);
+	ui::CLoadedAssetsModel model;
+	model.Refresh(world.Get());
+	EXPECT_FALSE(model.CanRetry(slot));
+	EXPECT_EQ(model.Retry(slot), EAssetState::Failed);
+}
+
+TEST(LoadedAssetsPanelTest, AManagerThatWentIsNotReadAgainAndASelectionDoesNotCarryOverToTheNextManager)
+{
+	FRT_TEST_MEMORY_POOL();
+	ui::CLoadedAssetsModel model;
+	HAsset firstSlot;
+	{
+		CStreamableTestWorld world(test::SStreamableWorldDesc { .bProvider = true, .Name = "LoadedAssetsFirst" });
+		const SAssetId64 broken = TestId(31u);
+		world.AddAsset(broken, test::STestAssetTypes::BlobIndex, { "first" });
+		world.Provider.SetFailed(broken, "the test builder refuses it");
+		world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&broken, 1u)));
+		ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete(); }, 10.0));
+		firstSlot = world.Table.Find(broken);
+		model.Select(firstSlot);
+		model.Refresh(world.Get());
+		ASSERT_TRUE(model.HasManager());
+		ASSERT_EQ(model.GetSelection(), firstSlot);
+		ASSERT_EQ(model.GetRowCount(), 1u);
+		ASSERT_TRUE(model.CanRetry(firstSlot));
+	}
+
+	// Its manager went with no Refresh since (the window closed or collapsed while the stage ended): nothing reads it.
+	EXPECT_FALSE(model.HasManager());
+	EXPECT_FALSE(model.DescribeSlot(firstSlot).Slot.IsValid());
+	EXPECT_FALSE(model.DescribeRow(0u).Slot.IsValid()) << "the last Refresh's rows name nothing now";
+	EXPECT_TRUE(model.ExplainSelection().IsEmpty());
+	EXPECT_FALSE(model.CanRetry(firstSlot));
+	EXPECT_EQ(model.Retry(firstSlot), EAssetState::Registered);
+	EXPECT_TRUE(model.DumpLoaded().IsEmpty());
+
+	// The next manager's table hands out handles of its own, the first one most likely equal to the first table's (and its
+	// manager may sit where the first one did): the old selection is not this manager's.
+	CStreamableTestWorld world(test::SStreamableWorldDesc { .bProvider = true, .Name = "LoadedAssetsSecond" });
+	const SAssetId64 other = TestId(32u);
+	world.AddAsset(other, test::STestAssetTypes::BlobIndex, { "second" });
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&other, 1u)));
+	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete(); }, 10.0));
+	const HAsset secondSlot = world.Table.Find(other);
+	std::printf("[loaded assets] first slot %u/%u, second slot %u/%u\n", firstSlot.Index, firstSlot.Generation, secondSlot.Index,
+		secondSlot.Generation);
+	model.Refresh(world.Get());
+	EXPECT_TRUE(model.HasManager());
+	EXPECT_FALSE(model.GetSelection().IsValid()) << "a selection never carries over to another manager";
+	ASSERT_EQ(model.GetRowCount(), 1u);
+	EXPECT_EQ(model.DescribeRow(0u).Id, other);
+	EXPECT_FALSE(model.CanRetry(secondSlot));
+}
+
+TEST(LoadedAssetsPanelTest, ThePayloadViewShowsADataAssetsFieldsATablesRowAndNamesAPlaceholder)
+{
+	FRT_TEST_MEMORY_POOL();
+	const test::datatypes::STypes types;
+	ASSERT_TRUE(types.Scope.IsRegistered());
+	CStreamableTestWorld world(test::SStreamableWorldDesc { .bProvider = true, .Name = "LoadedAssetsPayload" });
+	// Core's data types beside the test family, as in a stage's registry.
+	const EAssetTypeIndex dataAsset = world.Types.Registry.Register(GetDataAssetType().GetInfo());
+	const EAssetTypeIndex dataTable = world.Types.Registry.Register(GetDataTableType().GetInfo());
+	ASSERT_TRUE(world.Types.Registry.IsValid(dataAsset) && world.Types.Registry.IsValid(dataTable));
+
+	const auto build = [] (const IAssetBuilder& Builder, test::datatypes::CFakeBuildContext& Context)
+	{
+		const std::optional<std::vector<uint8>> header = test::datatypes::BuildHeader(Builder, Context);
+		EXPECT_TRUE(header.has_value()) << Context.Describe().CStr();
+		return header ? FString(FStringView(reinterpret_cast<const char*>(header->data()), static_cast<uint32>(header->size()))) : FString();
+	};
+	const SAssetId64 simple = TestId(21u);
+	test::datatypes::CFakeBuildContext simpleContext("$type: H6Test.Simple\nValue: 3\nText: Текст\n", "/Project/Panel/Simple.frt", TestGuid(21u),
+		types.Simple);
+	world.AddAsset(simple, dataAsset, { build(GetDataAssetBuilder(), simpleContext) }, EChunkCodec::None, types.Simple);
+	const SAssetId64 waiting = TestId(22u);
+	test::datatypes::CFakeBuildContext waitingContext("$type: H6Test.Simple\nValue: 5\n", "/Project/Panel/Waiting.frt", TestGuid(22u), types.Simple);
+	world.AddAsset(waiting, dataAsset, { build(GetDataAssetBuilder(), waitingContext) }, EChunkCodec::None, types.Simple);
+	world.Provider.SetBuilding(waiting, test::CFakeBuildProvider::Held);
+	const SAssetId64 table = TestId(23u);
+	const reflect::TypeId tableType = reflect::core_types::Get().DataTable;
+	test::datatypes::CFakeBuildContext tableContext("$type: frt.DataTable\n$rowType: H6Test.PodRow\nRows:\n  Heavy: { Damage: 40 }\n  Light: { Damage: 12 }\n",
+		"/Project/Panel/Ammo.frt", TestGuid(23u), tableType, types.PodRow);
+	world.AddAsset(table, dataTable, { build(GetDataTableBuilder(), tableContext) }, EChunkCodec::None, tableType);
+	world.Catalog.Add(table, dataTable, tableType, "/Project/Panel/Ammo.frt", types.PodRow);
+	const SAssetId64 blob = TestId(24u);
+	world.AddAsset(blob, test::STestAssetTypes::BlobIndex, { "a test blob" });
+
+	const SAssetId64 loaded[] = { simple, table, blob };
+	world.Handles.push_back(world.Get().Request(loaded));
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&waiting, 1u)));
+	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete(); }, 10.0));
+	ASSERT_FALSE(world.Handles[0].HasFailures());
+	world.Pump();
+	ASSERT_FALSE(world.Handles[1].IsComplete()) << "its build is held";
+
+	ui::CLoadedAssetsModel model;
+	std::vector<ui::SLoadedAssetField> fields;
+	model.Select(world.Table.Find(simple));
+	model.Refresh(world.Get());
+#if FRT_WITH_EDITOR_DATA
+	EXPECT_EQ(model.GetPayloadNote(), FStringView("H6Test.Simple"));
+	ASSERT_TRUE(model.DescribePayload(fields));
+	EXPECT_EQ(Fields(fields), "Value=3;Text=Текст;Scale=1;");
+
+	// A loading slot serves its type's default instance, and the view says it is a placeholder.
+	model.Select(world.Table.Find(waiting));
+	model.Refresh(world.Get());
+	EXPECT_TRUE(model.GetPayloadNote().StartsWith("placeholder (")) << FString(model.GetPayloadNote()).CStr();
+	ASSERT_TRUE(model.DescribePayload(fields));
+	EXPECT_EQ(Fields(fields), "Value=7;Text=;Scale=1;") << "H6Test.Simple's C++ default";
+
+	// A table's view is its selected row, clamped to its rows.
+	model.Select(world.Table.Find(table));
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.GetPayloadNote(), FStringView("row 1 of 2: Heavy (H6Test.PodRow)"));
+	ASSERT_TRUE(model.DescribePayload(fields));
+	EXPECT_TRUE(Fields(fields).Contains("Damage=40;")) << Fields(fields).CStr();
+	model.SelectRow(9u);
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.GetSelectedRow(), 1u);
+	EXPECT_EQ(model.GetPayloadNote(), FStringView("row 2 of 2: Light (H6Test.PodRow)"));
+	ASSERT_TRUE(model.DescribePayload(fields));
+	EXPECT_TRUE(Fields(fields).Contains("Damage=12;")) << Fields(fields).CStr();
+
+	// A payload the window has no view for.
+	model.Select(world.Table.Find(blob));
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.GetPayloadNote(), FStringView("no payload view for Test.Blob"));
+	EXPECT_FALSE(model.DescribePayload(fields));
+#else
+	EXPECT_EQ(model.GetPayloadAccess(), nullptr);
+	EXPECT_FALSE(model.DescribePayload(fields));
+	EXPECT_EQ(model.GetPayloadNote(), FStringView("payloads are shown where editor data is compiled"));
+#endif
+
+	// The selection goes with its slot: released, cached, evicted.
+	const HAsset blobSlot = world.Table.Find(blob);
+	model.Select(blobSlot);
+	world.Provider.Finish(waiting);
+	world.Handles.clear();
+	world.Pump();
+	ASSERT_EQ(world.StateOf(blobSlot), EAssetState::Cached);
+	(void)GetCpuDataPool(world.Get()).Trim(~0ull, ETrimReason::Shutdown);
+	ASSERT_FALSE(world.Table.IsLive(blobSlot));
+	model.Refresh(world.Get());
+	EXPECT_FALSE(model.GetSelection().IsValid());
+	EXPECT_TRUE(model.GetPayloadNote().IsEmpty());
+	EXPECT_EQ(model.GetPayloadAccess(), nullptr);
+}
+
+TEST(LoadedAssetsPanelTest, TheWindowDrawsWithAndWithoutAManagerAndHoldsNothingAfterwards)
+{
+#if defined(FRT_HEADLESS)
+	GTEST_SKIP() << "Headless builds have no ImGui";
+#else
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId blobType = test::CScopedTestTypes::Find<test::STestBlob>();
+	CImGuiFrames frames;
+	ui::CLoadedAssetsPanel panel;
+	bool bOpen = true;
+
+	// No manager: one line says so.
+	EXPECT_GT(frames.DrawFrame(panel, nullptr, bOpen), 0);
+	EXPECT_FALSE(panel.GetModel().HasManager());
+
+	uint32 openRequests = 0u;
+	{
+		CStreamableTestWorld world(test::SStreamableWorldDesc { .bProvider = true, .Name = "LoadedAssetsDraw" });
+		std::vector<SAssetId64> ids;
+		for (uint32 i = 0u; i < 300u; ++i)
+		{
+			ids.push_back(TestId(100u + i));
+			world.AddAsset(ids.back(), test::STestAssetTypes::BlobIndex, { FString::Format("blob {}", i) }, EChunkCodec::None, blobType);
+		}
+		world.Provider.SetFailed(ids[7], "the test builder refuses it");
+		CLoadSet set("World:Draw");
+		set.Preload(ids);
+		ASSERT_TRUE(world.Get().PumpUntil([&] { return set.IsComplete(); }, 10.0));
+		world.Pump();
+		openRequests = world.Get().GetStats().Requests;
+		EXPECT_EQ(ui::CLoadedAssetsPanel::GetCurrentManager(), &world.Get());
+
+		panel.GetModel().Select(world.Table.Find(ids[3]));
+		panel.GetModel().SetSort(ui::ELoadedAssetsSort::Bytes, true);
+		for (uint32 frame = 0u; frame < 3u; ++frame)
+		{
+			EXPECT_GT(frames.DrawFrame(panel, &world.Get(), bOpen), 0) << frame;
+			world.Pump();
+		}
+		EXPECT_TRUE(bOpen);
+		EXPECT_EQ(panel.GetModel().GetLiveCount(), 300u);
+		EXPECT_EQ(panel.GetModel().GetRowCount(), 300u);
+		panel.GetModel().Select(world.Table.Find(ids[7]));
+		EXPECT_GT(frames.DrawFrame(panel, &world.Get(), bOpen), 0);
+		EXPECT_EQ(world.Get().GetStats().Requests, openRequests) << "drawing holds no request";
+	}
+	// The world (its manager and slot table) is gone: the window draws its "no manager" line and touched nothing of it.
+	EXPECT_EQ(ui::CLoadedAssetsPanel::GetCurrentManager(), nullptr);
+	EXPECT_GT(frames.DrawFrame(panel, nullptr, bOpen), 0);
+	EXPECT_FALSE(panel.GetModel().HasManager());
+
+	// Closed: nothing is drawn.
+	bOpen = false;
+	frames.DrawFrame(panel, nullptr, bOpen);
+	EXPECT_FALSE(bOpen);
+	(void)openRequests;
+#endif
+}
