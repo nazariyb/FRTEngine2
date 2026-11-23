@@ -16,7 +16,8 @@
 //   makes that check fail (the test asserts its own check can fail);
 // - lifetimes (decision 50): a game-module static holding a Core asset is named by the exit's leak report and released
 //   at DLL_PROCESS_DETACH without touching freed memory; a pointer released after ShutDown is a no-op; a cooked stage
-//   shuts down with Cached data and unloads every slot (the Release path);
+//   shuts down with Cached data and unloads every slot (the Release path); a ShutDown with no exit before it destroys a
+//   worker-built table nobody finalized through its type although its drain moved the pool's epoch;
 // - V19 and decisions 24-26: reloads of Core-TestGame with the stage running - a table decode blocked inside the module
 //   finishes before the old image unmaps, its output is freed before the resume and the re-issued decode runs the new
 //   image's code (a child process: a deadlock fails instead of hanging); reads a backend holds report before the barrier
@@ -1241,6 +1242,65 @@ int RunRenamed (std::span<const FString> Arguments)
 
 const bool bRenamedRegistered = test::RegisterChildMode("asset-stage-renamed", &RunRenamed);
 
+/**
+ * "Core-Test --frt-test-child=asset-stage-shutdown-mid-decode <root>": decision 50's ShutDown with no barrier before it
+ * (Release's only exit, or a host whose module is still loaded) while Ammo, a table of the module's rows, has a
+ * worker-built output nobody finalized: its decode, held at the row gate, is released and finishes on its worker, its
+ * completion never pumped. ShutDown's drain moves the pool's epoch and buries that completion; prints whether the table
+ * type's heap blocks were all freed by then (its rows destroyed through the table's type, the module still mapped).
+ */
+int RunShutDownMidDecode (std::span<const FString> Arguments)
+{
+	if (Arguments.empty())
+	{
+		return 2;
+	}
+	SChildPool memory;
+	SStageWorld world(Arguments[0].ToPath(), 2u);
+	if (const FString error = world.Start({}); !error.IsEmpty())
+	{
+		std::printf("start failed: %s\n", error.CStr());
+		return 3;
+	}
+	SModuleGate gate;
+	struct SReleaseOnExit
+	{
+		SModuleGate& Gate;
+		~SReleaseOnExit () { Gate.Release = true; }
+	} const releaseOnExit { gate };
+	const auto arm = reinterpret_cast<ArmRowGateFunction>(world.Module.FindSymbol(ArmRowGateName));
+	if (arm == nullptr)
+	{
+		return 4;
+	}
+	arm(&gate, platform::GetCurrentThreadId());
+	CLoadSet set("World");
+	set.Preload({ AmmoRef });
+	if (!world.FramesUntil([&] { return gate.Entered.load(); }, 10.0))
+	{
+		std::printf("the decode never entered the module\n");
+		return 5;
+	}
+	// No frame from here on: the decode finishes, its completion waits.
+	gate.Release = true;
+	const double deadline = NowSeconds() + 10.0;
+	while ((gate.Returned.load() != 1 || world.Pool.GetStats().Running != 0u) && NowSeconds() < deadline)
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	const jobs::SWorkerPoolStats stats = world.Pool.GetStats();
+	const bool bDecoding = assets::detail::GetState(SStageWorld::Table().Find(GetIdOf(AmmoRef))) == EAssetState::Decoding;
+	set.Clear();
+	world.Exit(false);
+	const uint64 blocks = CAssetHeap::Get().GetAssetTypeCounters(static_cast<uint16>(EAssetTypeIndex::DataTable)).Blocks;
+	std::printf("returned=%d running=%u completions-waiting=%u decoding=%d table-blocks-after-shutdown=%llu\n", gate.Returned.load(),
+		stats.Running, stats.CompletionsWaiting, bDecoding ? 1 : 0, static_cast<unsigned long long>(blocks));
+	std::fflush(stdout);
+	return 0;
+}
+
+const bool bShutDownMidDecodeRegistered = test::RegisterChildMode("asset-stage-shutdown-mid-decode", &RunShutDownMidDecode);
+
 // Runs a child mode over the fixture's project; its standard output, or a failure naming its exit code and errors.
 ::testing::AssertionResult RunChild (FStringView Mode, const std::filesystem::path& Root, FString& Output, std::chrono::seconds Timeout)
 {
@@ -1309,6 +1369,22 @@ TEST_F(AssetStageTest, ExitDestroysSoftCachedGamePayloadsBeforeTheImageUnmapsAnd
 	EXPECT_FALSE(output.Contains("snapshots=0 ")) << output.CStr();
 	EXPECT_TRUE(output.Contains(" analyzed=0 hashed=0 ")) << output.CStr();
 	EXPECT_TRUE(output.Contains(" total-analyzed=0 records=5")) << "every record from the snapshot: " << output.CStr();
+}
+
+
+// ---------------- ShutDown with no exit before it (decision 50) ----------------
+
+// A table of the module's rows decoded on a worker and never finalized when ShutDown runs with no barrier first: the drain
+// moves the pool's epoch, and the output is still destroyed through the table's type - no DataTable block outlives the
+// stage (a child process: the asset heap's every-block-freed check at its exit would fail too).
+TEST_F(AssetStageTest, AShutDownWithNoBarrierDestroysAWorkerBuiltTableThroughItsType)
+{
+	World.reset();   // the child is the stage's process
+	FString output;
+	ASSERT_TRUE(RunChild("asset-stage-shutdown-mid-decode", Tree->Root, output, std::chrono::seconds(60)));
+	EXPECT_TRUE(output.Contains("returned=1 running=0 ")) << output.CStr();
+	EXPECT_TRUE(output.Contains(" decoding=1 ")) << "the output was not waiting for its completion: nothing was tested: " << output.CStr();
+	EXPECT_TRUE(output.Contains(" table-blocks-after-shutdown=0")) << output.CStr();
 }
 
 
