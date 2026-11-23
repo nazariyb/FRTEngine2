@@ -17,6 +17,8 @@
 #include "Reflect/TypeRegistry.h"
 #include "UI/ImGuiString.h"
 
+#include "InspectorPanel.h"
+
 
 namespace frt::editor
 {
@@ -474,7 +476,13 @@ void CDataBrowserPanel::DrawTable (CEngine& Engine)
 						{
 							ImGui::PushStyleColor(ImGuiCol_Text, bPending ? PendingColor : StaleColor);
 						}
-						ImGui::Selectable(text.CStr(), false, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap);
+						// The selection is the inspector's target (M6): a data asset or a table row opens there.
+						assets::SAssetData record;
+						const bool bInspected = live.GetRecord(view.GetRecord(row), record) && IsInspected(record.Id);
+						if (ImGui::Selectable(text.CStr(), bInspected, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap))
+						{
+							InspectRecord(live, view.GetRecord(row));
+						}
 						if (bPending || bStale)
 						{
 							ImGui::PopStyleColor();
@@ -485,6 +493,10 @@ void CDataBrowserPanel::DrawTable (CEngine& Engine)
 						}
 						if (ImGui::BeginPopupContextItem("##row"))
 						{
+							if (ImGui::MenuItem("Inspect", nullptr, false, MakeInspectorTarget(live, view.GetRecord(row)).has_value()))
+							{
+								InspectRecord(live, view.GetRecord(row));
+							}
 							if (ImGui::MenuItem("Referencers"))
 							{
 								SetQuery(assets::CDataView::MakeReferencersQuery(live, view.GetRecord(row)));

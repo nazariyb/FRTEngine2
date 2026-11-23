@@ -1,0 +1,636 @@
+#include "InspectorPanel.h"
+
+#include <algorithm>
+#include <utility>
+
+#include "imgui.h"
+
+#include "Assets/AssetRegistry.h"
+#include "Assets/Discovery/Mounts.h"
+#include "Assets/FileWatcherService.h"
+#include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/AssetWriter.h"
+#include "Assets/Meta/DocumentWriters.h"
+#include "Assets/Registry/DataView.h"
+#include "Assets/Registry/RegistryDelta.h"
+#include "Assets/Registry/RegistryView.h"
+#include "Engine/Engine.h"
+#include "Platform/Timestamp.h"
+#include "Reflect/TypeRegistry.h"
+#include "UI/ImGuiString.h"
+#include "Unicode/DisplayText.h"
+
+
+namespace frt::editor
+{
+namespace
+{
+const ImVec4 ErrorColor(1.0f, 0.45f, 0.35f, 1.0f);
+const ImVec4 ReadOnlyColor(1.0f, 0.8f, 0.2f, 1.0f);
+const ImVec4 DirtyColor(1.0f, 0.75f, 0.35f, 1.0f);
+
+// The selection's mailbox: whoever selects asks here, the inspector takes it at its next Draw (main thread).
+struct SInspectRequest
+{
+	bool bPending = false;
+	std::optional<SInspectorTarget> Target;   // resolved by the panel that asked
+	FString Path;                             // else a mount path the inspector resolves
+};
+SInspectRequest GRequest;
+assets::SAssetId GInspected;
+
+[[nodiscard]] const reflect::STypeInfo* TypeInfoOf (reflect::TypeId Type) noexcept
+{
+	return reflect::CTypeRegistry::Get().Get(Type);
+}
+}
+
+
+FString SInspectorTarget::GetRecordPath () const
+{
+	return RowKey.IsEmpty() ? MountPath : FString::Format("{}#{}", MountPath, RowKey);
+}
+
+std::optional<SInspectorTarget> MakeInspectorTarget (const assets::CRegistryView& View, assets::SRecordId Record)
+{
+	assets::SAssetData data;
+	if (!View.GetRecord(Record, data))
+	{
+		return std::nullopt;
+	}
+	const reflect::STypeInfo* info = TypeInfoOf(data.Type);
+	SInspectorTarget target;
+	target.Id = data.Id;
+	target.Type = data.Type;
+	if (Record.IsSubEntry())
+	{
+		assets::SAssetData owner;
+		if (info == nullptr || info->Role != reflect::ETypeRole::TableRow || !View.GetRecord(View.GetOwner(Record), owner))
+		{
+			return std::nullopt;
+		}
+		target.MountPath = owner.MountPath;
+		target.RowKey = data.Name;
+		target.bCsv = !assets::IsDocumentPath(owner.MountPath);
+		return target;
+	}
+	if (info == nullptr || info->Role != reflect::ETypeRole::DataAsset || !assets::IsDocumentPath(data.MountPath))
+	{
+		return std::nullopt;
+	}
+	target.MountPath = data.MountPath;
+	return target;
+}
+
+void InspectRecord (const assets::CRegistryView& View, assets::SRecordId Record)
+{
+	if (std::optional<SInspectorTarget> target = MakeInspectorTarget(View, Record))
+	{
+		GRequest = SInspectRequest { true, std::move(target), {} };
+	}
+}
+
+void InspectPath (FStringView MountPath)
+{
+	GRequest = SInspectRequest { true, std::nullopt, FString(MountPath) };
+}
+
+bool IsInspected (const assets::SAssetId& Id) noexcept
+{
+	return GInspected.IsValid() && GInspected == Id;
+}
+
+
+const assets::CMountTable* CEditorDocumentHost::GetMounts ()
+{
+	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	return registry != nullptr ? &registry->GetMounts() : nullptr;
+}
+
+assets::SDocumentWriteAccess CEditorDocumentHost::GetWriteAccess (FStringView MountPath)
+{
+	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	if (registry == nullptr)
+	{
+		return { nullptr, "there is no asset registry here" };
+	}
+	assets::CAssetRepairs* repairs = registry->GetRepairs();
+	if (!registry->IsWriter() || repairs == nullptr)
+	{
+		return { nullptr, Engine.GetConfig().Get("Assets", "ReadOnly", false)
+			? FString("this process is read-only (-Assets:ReadOnly=1, or a scripted run)")
+			: FString("a guest: another process owns the project and writes it") };
+	}
+	const assets::CMountTable& mounts = registry->GetMounts();
+	const std::optional<std::filesystem::path> path = mounts.FromMountPath(MountPath);
+	const assets::SMount* mount = path.has_value() ? mounts.FindContaining(*path) : nullptr;
+	assets::CAssetWriter* writer = mount != nullptr ? repairs->GetWriterOf(mount->Id) : nullptr;
+	if (writer == nullptr)
+	{
+		return { nullptr, FString::Format("this process does not write {} (its owner root's mounts only)", mount != nullptr
+			? FString::Format("/{}", mount->Name) : unicode::ToDisplayText(MountPath)) };
+	}
+	if (repairs->IsWorking())
+	{
+		return { nullptr, {}, true };
+	}
+	return { writer, {} };
+}
+
+jobs::CWorkerPool* CEditorDocumentHost::GetWorkerPool ()
+{
+	return &Engine.GetWorkerPool();
+}
+
+void CEditorDocumentHost::BeforeWrite (const assets::SAssetOp& Op)
+{
+	assets::CFileWatcherService* watcher = Engine.GetFileWatcher();
+	const assets::CMountTable* mounts = GetMounts();
+	if (watcher == nullptr || mounts == nullptr)
+	{
+		return;
+	}
+	assets::ForEachExpectedWrite(Op, [&] (FStringView MountPath, const hash::SContentHash& Hash, uint64 Size)
+	{
+		if (const std::optional<std::filesystem::path> path = mounts->FromMountPath(MountPath))
+		{
+			watcher->ExpectWrite(*path, Hash, Size, platform::MakeDeadline(10.0));
+		}
+	});
+}
+
+void CEditorDocumentHost::AfterWrite (const assets::SAssetOp& Op)
+{
+	if (assets::CAssetRegistry* registry = Engine.GetAssetRegistry())
+	{
+		for (const assets::SAssetOpStep& step : Op.Steps)
+		{
+			(void)registry->RequestAnalyze(step.Path);
+		}
+	}
+}
+
+
+bool CRegistryReferenceResolver::Resolve (FStringView Text, reflect::TypeId Target, bool bRow, assets::SArchiveRef& Out, FString& OutError) const
+{
+	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	if (registry == nullptr || !registry->IsInitialScanComplete())
+	{
+		OutError = "the asset registry is not ready";
+		return false;
+	}
+	const assets::CRegistryView& view = registry->Live();
+	std::optional<assets::SRecordId> record;
+	SDiagnostic error;
+	if (Text.StartsWith('/'))
+	{
+		record = view.FindByPath(Text, &error);
+	}
+	else if (Text.Contains(':'))
+	{
+		record = view.FindPrimaryText(Text);
+	}
+	else
+	{
+		OutError = "type a mount path (/Project/...), Alias:Name or DataTable:Name#Row";
+		return false;
+	}
+	if (!record.has_value())
+	{
+		OutError = error.Message.IsEmpty() ? FString::Format("nothing is at {}", Text) : error.Message;
+		return false;
+	}
+	assets::SAssetData data;
+	(void)view.GetRecord(*record, data);
+	const reflect::STypeInfo* target = TypeInfoOf(Target);
+	const reflect::STypeInfo* found = TypeInfoOf(data.Type);
+	const bool bIsRow = record->IsSubEntry() && found != nullptr && found->Role == reflect::ETypeRole::TableRow;
+	if (bRow != bIsRow)
+	{
+		OutError = bRow ? FString::Format("{} is no table row (DataTable:Name#Row names one)", Text)
+			: FString::Format("{} is a table row; this field takes an asset", Text);
+		return false;
+	}
+	// Non-reflected assets (a texture, a model) have no reflected type to check here: the registry's REF003 says it later.
+	if (target != nullptr && data.Type != reflect::InvalidTypeId && !view.IsOfType(*record, target->Name))
+	{
+		OutError = FString::Format("{} is a {}, not a {}", Text, found != nullptr ? found->Name : FStringView("?"), target->Name);
+		return false;
+	}
+	if (record->IsSubEntry())
+	{
+		assets::SAssetData owner;
+		(void)view.GetRecord(view.GetOwner(*record), owner);
+		if (bRow)
+		{
+			const uint64 pin = data.Id.SubId != assets::MakeRowId(data.Name) ? data.Id.SubId : 0u;
+			Out = assets::SArchiveRef::MakeRow(data.Id.Guid, data.Name, owner.MountPath, pin);
+		}
+		else
+		{
+			Out = assets::SArchiveRef::MakeSub(data.Id.Guid, data.Name, owner.MountPath);
+		}
+		return true;
+	}
+	Out = assets::SArchiveRef::MakeAsset(data.Id.Guid, data.MountPath);
+	return true;
+}
+
+FString CRegistryReferenceResolver::Describe (const assets::SArchiveRef& Ref) const
+{
+	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	if (registry == nullptr || !registry->IsInitialScanComplete())
+	{
+		return {};
+	}
+	const assets::CRegistryView& view = registry->Live();
+	const std::optional<assets::SRecordId> record = view.Find(Ref.Id);
+	assets::SAssetData data;
+	if (!record.has_value() || !view.GetRecord(*record, data))
+	{
+		return {};
+	}
+	return data.MountPath;
+}
+
+
+CInspectorPanel::CInspectorPanel (CEngine& InEngine) noexcept
+	: Engine(InEngine)
+	, References(InEngine)
+{}
+
+CInspectorPanel::~CInspectorPanel () = default;
+
+void CInspectorPanel::ShutDown ()
+{
+	CloseCsvView();
+}
+
+void CInspectorPanel::CloseCsvView ()
+{
+	if (CsvView != nullptr)
+	{
+		CsvView->CancelReads();   // queued reads dropped; running ones finish on their own state
+	}
+	CsvView.reset();
+}
+
+void CInspectorPanel::Open (const SInspectorTarget& NewTarget)
+{
+	if (!(NewTarget.Id == Target.Id && NewTarget.MountPath == Target.MountPath))
+	{
+		Target = NewTarget;
+		bTargetChanged = true;
+	}
+	bOpen = true;
+	bFocusNextDraw = true;
+}
+
+void CInspectorPanel::TakeRequests ()
+{
+	if (!GRequest.bPending)
+	{
+		return;
+	}
+	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	if (!GRequest.Target.has_value() && registry != nullptr && !registry->IsInitialScanComplete())
+	{
+		return;   // a path resolves once the registry has scanned: the request waits for it (a smoke step at start-up)
+	}
+	SInspectRequest request = std::move(GRequest);
+	GRequest = {};
+	if (request.Target.has_value())
+	{
+		Open(*request.Target);
+		return;
+	}
+	if (registry == nullptr)
+	{
+		return;
+	}
+	const assets::CRegistryView& view = registry->Live();
+	if (const std::optional<assets::SRecordId> record = view.FindByPath(request.Path))
+	{
+		if (std::optional<SInspectorTarget> target = MakeInspectorTarget(view, *record))
+		{
+			Open(*target);
+		}
+	}
+}
+
+void CInspectorPanel::Sync (assets::CDocumentSet& Documents)
+{
+	if (bTargetChanged)
+	{
+		Access.reset();
+		CloseCsvView();
+		OpenError.Clear();
+		Problems.clear();
+		ProblemsRevision = ~0ull;
+		bTargetChanged = false;
+	}
+	if (!Target.IsValid() || Target.bCsv)
+	{
+		return;
+	}
+	assets::CDataDocument* document = Documents.Find(Target.Id);
+	if (document == nullptr && OpenError.IsEmpty())
+	{
+		SDiagnostic problem;
+		document = Documents.Open(Target.Id, Target.MountPath, &problem);
+		if (document == nullptr)
+		{
+			OpenError = problem.Message.IsEmpty() ? FString("the document could not be opened") : problem.Message;
+		}
+	}
+	if (document == nullptr)
+	{
+		Access.reset();
+		return;
+	}
+	if (!Access.has_value() || Access->GetDocument() != document)
+	{
+		Access.reset();
+		if (document->IsTable() != !Target.RowKey.IsEmpty() || (document->IsTable() && document->FindRowKey(Target.Id.SubId).IsEmpty()))
+		{
+			OpenError = FString::Format("{} names nothing in its document", unicode::ToDisplayText(Target.GetRecordPath()));
+			return;
+		}
+		Access.emplace(Documents, Target.Id, document->GetObjectType());
+	}
+}
+
+void CInspectorPanel::ReconcileDocuments (assets::CDocumentSet& Documents)
+{
+	// Every open document, shown or not, at each registry revision and after any document changed (opened, edited, undone:
+	// revisions are new at each change and never repeat, so the newest one and the count say it), so that coming back to a
+	// document never shows the bytes its file had before a pull (CDocumentSet::ReconcileWithDisk). Not while requests wait:
+	// a queued Revert or Save is about to change what the documents last read.
+	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	if (registry == nullptr || !registry->IsInitialScanComplete() || Documents.HasPending() || Documents.GetCount() == 0u)
+	{
+		return;
+	}
+	uint64 newest = 0u;
+	for (const assets::CDataDocument* document : Documents.GetDocuments())
+	{
+		newest = std::max(newest, document->GetRevision());
+	}
+	if (registry->GetRevision() == ReconciledRevision && Documents.GetCount() == ReconciledCount && newest == ReconciledDocumentRevision)
+	{
+		return;
+	}
+	ReconciledRevision = registry->GetRevision();
+	ReconciledCount = Documents.GetCount();
+	ReconciledDocumentRevision = newest;
+	const assets::CRegistryView& view = registry->Live();
+	(void)Documents.ReconcileWithDisk([&view] (FStringView MountPath)
+	{
+		assets::SFileData file;
+		const std::optional<uint32> row = view.FindFile(MountPath);
+		return row.has_value() && view.GetFile(*row, file) ? file.ContentHash : hash::SContentHash {};
+	});
+}
+
+void CInspectorPanel::RefreshProblems ()
+{
+	const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	if (registry == nullptr || !registry->IsInitialScanComplete() || registry->GetRevision() == ProblemsRevision)
+	{
+		return;
+	}
+	ProblemsRevision = registry->GetRevision();
+	Problems.clear();
+	const assets::CRegistryView& view = registry->Live();
+	if (const std::optional<assets::SRecordId> record = view.FindByPath(Target.GetRecordPath()))
+	{
+		view.ForEachDiagnostic(*record, [this] (const SDiagnostic& Problem) { Problems.push_back(Problem); });
+	}
+	if (Access.has_value())
+	{
+		if (assets::CDataDocument* document = Access->GetDocument())
+		{
+			document->SetRecordProblems(Problems);
+		}
+	}
+}
+
+void CInspectorPanel::DrawHeader (assets::CDocumentSet& Documents, assets::CDataDocument& Document)
+{
+	const reflect::HDataNode root = Document.GetTree().GetRoot();
+	const FStringView type = root.FindChild("$type").GetText();
+	ImGui::TextDisabled("$type");
+	ImGui::SameLine();
+	ui::TextUnformatted(type);
+	if (Document.IsTable())
+	{
+		ImGui::SameLine();
+		ImGui::TextDisabled("$rowType");
+		ImGui::SameLine();
+		ui::TextUnformatted(root.FindChild("$rowType").GetText());
+	}
+	ui::TextUnformatted(unicode::ToDisplayText(Target.GetRecordPath()));
+	if (Document.IsDirty())
+	{
+		ImGui::SameLine();
+		ImGui::PushStyleColor(ImGuiCol_Text, DirtyColor);
+		ImGui::TextUnformatted("*");
+		ImGui::PopStyleColor();
+		if (ImGui::IsItemHovered())
+		{
+			ImGui::SetTooltip("Unsaved edits");
+		}
+	}
+	if (Document.IsReadOnly())
+	{
+		ImGui::PushStyleColor(ImGuiCol_Text, ReadOnlyColor);
+		ImGui::PushTextWrapPos(0.0f);
+		ImGui::TextUnformatted(FString::Format("Read-only: {}", Document.GetReadOnlyReason()).CStr());
+		ImGui::PopTextWrapPos();
+		ImGui::PopStyleColor();
+	}
+
+	const assets::SAssetId id = Document.GetId();
+	const bool bCanWrite = !Document.IsReadOnly();
+	ImGui::BeginDisabled(!bCanWrite || !Document.IsDirty());
+	if (ImGui::Button("Save"))
+	{
+		Documents.RequestSave(id);
+	}
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	// A read-only document can always be read again: what made it read-only may have gone since (a check-out the VCS
+	// refused: the lock released, the server back), and Revert asks again (the next edit checks out anew).
+	ImGui::BeginDisabled(!Document.IsDirty() && Document.GetUndoStack().empty() && !Document.IsReadOnly());
+	if (ImGui::Button("Revert"))
+	{
+		Documents.RequestRevert(id);
+	}
+	if (Document.IsReadOnly() && ImGui::IsItemHovered())
+	{
+		ImGui::SetTooltip("Read the file again, and ask again whether it can be written");
+	}
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	ImGui::BeginDisabled(!bCanWrite || !Document.CanUndo());
+	if (ImGui::Button("Undo"))
+	{
+		Documents.RequestUndo(id);
+	}
+	if (Document.CanUndo() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+	{
+		ImGui::SetTooltip("Undo %s", assets::DescribeAssetCommand(Document.GetUndoStack().back()).CStr());
+	}
+	ImGui::EndDisabled();
+	ImGui::SameLine();
+	ImGui::BeginDisabled(!bCanWrite || !Document.CanRedo());
+	if (ImGui::Button("Redo"))
+	{
+		Documents.RequestRedo(id);
+	}
+	ImGui::EndDisabled();
+	// The panel's shortcuts, while it (or a child of it) has focus; a text box being typed in keeps its own Ctrl+Z.
+	if (bCanWrite)
+	{
+		if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S) && Document.IsDirty())
+		{
+			Documents.RequestSave(id);
+		}
+		if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z) && Document.CanUndo())
+		{
+			Documents.RequestUndo(id);
+		}
+		if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y) && Document.CanRedo())
+		{
+			Documents.RequestRedo(id);
+		}
+	}
+	if (!Document.GetStatus().IsEmpty())
+	{
+		ImGui::PushStyleColor(ImGuiCol_Text, Document.IsStatusError() ? ErrorColor : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+		ImGui::PushTextWrapPos(0.0f);
+		ui::TextUnformatted(Document.GetStatus());
+		ImGui::PopTextWrapPos();
+		ImGui::PopStyleColor();
+	}
+}
+
+void CInspectorPanel::DrawCsvRow ()
+{
+	ui::TextUnformatted(unicode::ToDisplayText(Target.GetRecordPath()));
+	ImGui::PushStyleColor(ImGuiCol_Text, ReadOnlyColor);
+	ImGui::PushTextWrapPos(0.0f);
+	ImGui::TextUnformatted("A CSV table is read-only here: edit its .csv file (the inspector edits CSV rows with M11).");
+	ImGui::PopTextWrapPos();
+	ImGui::PopStyleColor();
+	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	if (registry == nullptr || !registry->IsInitialScanComplete())
+	{
+		return;
+	}
+	const assets::CRegistryView& view = registry->Live();
+	const std::optional<assets::SRecordId> record = view.FindByPath(Target.GetRecordPath());
+	if (!record.has_value())
+	{
+		ImGui::TextDisabled("The row is not in the registry (any more).");
+		return;
+	}
+	if (CsvView == nullptr)
+	{
+		// Slow reads on the pool, as the Data Browser's, whose epoch tells the view a module barrier rebound the row's type.
+		CsvView = std::make_unique<assets::CDataView>(Engine.GetDerivedDataCache(), &Engine.GetWorkerPool());
+	}
+	CsvView->SetQuery(assets::CDataView::MakeOpenQuery(view, *record));
+	for (const assets::SDataColumn& column : CsvView->GetOptionalColumns())
+	{
+		if (column.Kind == assets::EDataColumnKind::Slow && !CsvView->IsColumnShown(column.Key.View()))
+		{
+			CsvView->ShowColumn(column.Key.View(), true);
+		}
+	}
+	(void)CsvView->Update(view, &registry->GetMounts());
+	if (CsvView->GetFetchedCount() == 0u)
+	{
+		return;
+	}
+	if (ImGui::BeginTable("##csv", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg))
+	{
+		const std::vector<assets::SDataColumn>& columns = CsvView->GetColumns();
+		for (uint32 c = 0u; c < columns.size(); ++c)
+		{
+			if (columns[c].Kind == assets::EDataColumnKind::System)
+			{
+				continue;
+			}
+			ImGui::TableNextRow();
+			ImGui::TableSetColumnIndex(0);
+			ui::TextUnformatted(columns[c].Key);
+			ImGui::TableSetColumnIndex(1);
+			ui::TextUnformatted(CsvView->FormatCell(view, 0u, c));
+		}
+		ImGui::EndTable();
+	}
+}
+
+void CInspectorPanel::Draw (assets::CDocumentSet& Documents)
+{
+	TakeRequests();
+	GInspected = Target.Id;
+	ReconcileDocuments(Documents);
+	if (!bOpen)
+	{
+		bWasVisible = false;
+		return;
+	}
+	Sync(Documents);
+	if (bFocusNextDraw)
+	{
+		// A selection brings a hidden tab forward; one already on screen keeps the focus where it is.
+		if (!bWasVisible)
+		{
+			ImGui::SetNextWindowFocus();
+		}
+		bFocusNextDraw = false;
+	}
+	ImGui::SetNextWindowSize(ImVec2(440.0f, 560.0f), ImGuiCond_FirstUseEver);
+	const bool bVisible = ImGui::Begin(Name, &bOpen);
+	bWasVisible = bVisible;
+	if (bVisible)
+	{
+		if (!Target.IsValid())
+		{
+			ImGui::TextDisabled("Select a data asset, or a row of a table, in the Data Browser.");
+		}
+		else if (Target.bCsv)
+		{
+			DrawCsvRow();
+		}
+		else if (!OpenError.IsEmpty())
+		{
+			ui::TextUnformatted(unicode::ToDisplayText(Target.GetRecordPath()));
+			ImGui::PushStyleColor(ImGuiCol_Text, ErrorColor);
+			ImGui::PushTextWrapPos(0.0f);
+			ui::TextUnformatted(OpenError);
+			ImGui::PopTextWrapPos();
+			ImGui::PopStyleColor();
+		}
+		else if (assets::CDataDocument* document = Access.has_value() ? Access->GetDocument() : nullptr)
+		{
+			RefreshProblems();
+			DrawHeader(Documents, *document);
+			ImGui::Separator();
+			if (ImGui::BeginChild("##fields"))
+			{
+				const FString prefix = Target.RowKey.IsEmpty() ? FString() : FString::Format("Rows.{}.", Target.RowKey);
+				ui::SReflectedObjectOptions options;
+				options.References = &References;
+				options.Problems = Problems;
+				options.ProblemPathPrefix = prefix;
+				ui::DrawReflectedObject(*Access, options);
+			}
+			ImGui::EndChild();
+		}
+	}
+	ImGui::End();
+}
+}
