@@ -17,8 +17,9 @@
 --   build      builds the engine, or the project's game and the hosts (generating first if
 --              there is no solution yet)
 --   open       opens the solution in the program .sln files open with (Visual Studio)
---   package    builds the project's game in Release and writes it, with everything it runs
---              with, to a directory of its own that runs anywhere (Packaging, below)
+--   package    cooks the project's content (AssetTool), builds its game in Release and writes
+--              it, with everything it runs with, to a directory of its own that runs anywhere
+--              (Packaging, below)
 --   verify     the check before a merge: builds, Core-Test, lints, smoke runs and captures
 --              compared with recorded baselines (Tools/Verify/Verify.py says what and how)
 --   assets     the asset system's command line, AssetTool: FRT.bat assets <verb> [arguments]
@@ -291,16 +292,25 @@ local function buildConfiguration(action, default)
 end
 
 -- EngineTarget: with no project, one of the engine's projects and what it depends on, instead of
--- the whole engine.
+-- the whole engine; with a project, one of the engine's projects built beside the game (FRT.bat
+-- package's AssetTool), from the project's solution, where it is in the Engine folder.
 local function build(project, configuration, engineTarget, bToStderr)
 	local solution = solutionFile(project)
-	if not os.isfile(solution) then
+	-- A project's solution generated before the engine had that project is generated again.
+	local text = project and engineTarget and os.isfile(solution) and io.readfile(solution)
+	if not os.isfile(solution) or (text and not text:find('"' .. engineTarget .. '"', 1, true)) then
 		generate(project, bToStderr)
 	end
 	-- A project: its game, and what that depends on (the hosts, Core, the libraries). The engine:
 	-- everything.
 	local what = project and project.Name or (engineTarget or "the engine")
 	local target = project and (" -t:" .. project.Module) or (engineTarget and " -t:" .. engineTarget or "")
+	if project and engineTarget then
+		-- MSBuild names a project in a solution folder <Folder>\<Project>: a project's solution has the
+		-- engine's projects in its Engine folder (Premake/workspace.lua, engineGroup).
+		what = what .. " and " .. engineTarget
+		target = target .. ";Engine\\" .. engineTarget
+	end
 	say(bToStderr, "Building " .. what .. " (" .. configuration .. ")...")
 	local command = string.format('%s %s%s -p:Configuration=%s -p:Platform=Win64 -m -nologo -v:minimal',
 		quoted(msbuild()), quoted(solution), target, configuration)
@@ -481,8 +491,41 @@ end
 -- directory that needs neither the engine checkout nor the project's sources: copy it anywhere
 -- and run <Module>.exe. The layout, and how the game finds its files in it, is
 -- Core/Source/Project/Project.h's (FindRunningPackage): keep the two in step.
+--
+-- Lua orchestrates and C++ cooks (asset design §11.7): Release reads the kinds the cook converts
+-- (data assets, tables and raw files such as the fonts, from M6) only from cooked chunks, so a
+-- package is made in four steps:
+--   1. the game module and AssetTool built in Development (AssetTool loads the game's types);
+--   2. AssetTool -Project=<p> -Run=Cook -Target=<T> --loose, which writes <p>/Local/Cooked/<T>/
+--      (Win64-D3D12, or Win64-Headless for Release-Headless); any exit code but 0 ends the package
+--      before anything is written;
+--   3. the game built in Release;
+--   4. the copies: the executable and the runtime files the build put beside it, the cook's
+--      Content/ (Chunks/ and AssetRegistry.bin) into Content/, the raw Content/ and the engine's
+--      shaders without the sources the cook converted (Metadata/CookedSources.txt: a list C++
+--      wrote, so Lua decides nothing about what ships cooked), Config/, Engine.ini, the fonts'
+--      license and the marker.
+-- Kinds the cook does not convert yet (textures, models, materials, input) still ship raw and load
+-- by path until their milestones (M7-M10); from M12 no raw content, HLSL or DXC ships (§11.7).
 
 local packageFileExtension = ".frtpackage"
+
+-- The cook target of a Release configuration (Assets/Targets.inl): what the game it builds loads.
+local function cookTarget(configuration)
+	return configuration:match("%-Headless$") and "Win64-Headless" or "Win64-D3D12"
+end
+
+-- DirectStorage's runtime, as the build puts it beside every executable (Premake/common.lua,
+-- copyRuntimeFiles): the I/O backend loads <exe dir>/dstorage.dll, which loads dstoragecore.dll
+-- from the executable's directory, never from a subdirectory; the notices go wherever the DLLs go.
+local directStorageFiles = { "dstorage.dll", "dstoragecore.dll", "DirectStorage-NOTICES.txt" }
+
+-- Whether this engine vendors DirectStorage: then every package ships its runtime, and a build
+-- without it beside the game is no package. Keyed on the vendored tree, so the packager needs no
+-- change when it arrives or goes.
+local function hasDirectStorage()
+	return os.isdir(path.join(thirdPartyDir, "DirectStorage"))
+end
 
 -- Dir is Root, or inside it.
 local function isInside(dir, root)
@@ -495,8 +538,9 @@ local function packageMarkers(dir)
 end
 
 -- What the packager writes at the top of a package - its directories, the marker, every
--- executable and DLL - goes before a package is written again, so nothing of the old one is left
--- behind (an asset deleted since, say). Anything else someone put in the directory stays.
+-- executable and DLL, DirectStorage's notices - goes before a package is written again, so nothing
+-- of the old one is left behind (an asset deleted since, say). Anything else someone put in the
+-- directory stays.
 local function removeOldPackage(dir)
 	for _, name in ipairs({ "Content", "Config", "Engine", "D3D12" }) do
 		local sub = path.join(dir, name)
@@ -507,7 +551,7 @@ local function removeOldPackage(dir)
 			end
 		end
 	end
-	for _, pattern in ipairs({ "*.exe", "*.dll", "*" .. packageFileExtension }) do
+	for _, pattern in ipairs({ "*.exe", "*.dll", "*" .. packageFileExtension, "DirectStorage-NOTICES.txt" }) do
 		for _, file in ipairs(os.matchfiles(path.join(dir, pattern))) do
 			if not os.remove(file) then
 				fail("package: cannot remove " .. winpath(file) .. " - is the packaged game running?")
@@ -522,10 +566,11 @@ local function checkPackageDir(dir, project)
 	if os.isfile(dir) then
 		fail("package: " .. winpath(dir) .. " is a file")
 	end
+	-- Local/Cooked too: the cook replaces its <Target> directory whole, and a package inside it would go with it.
 	local sources =
 	{
 		path.join(project.Dir, "Content"), path.join(project.Dir, "Config"), path.join(project.Dir, "Source"),
-		rootpath("Core"),
+		path.join(project.Dir, "Local/Cooked"), rootpath("Core"),
 	}
 	for _, source in ipairs(sources) do
 		if isInside(dir, source) then
@@ -538,23 +583,57 @@ local function checkPackageDir(dir, project)
 	end
 end
 
-local function copyFile(source, destination)
-	os.mkdir(path.getdirectory(destination))
-	local ok, err = os.copyfile(source, destination)
-	if not ok then
-		fail("package: cannot copy " .. winpath(source) .. " to " .. winpath(destination) .. (err and ": " .. err or ""))
+-- The files a package needs that it does not copy, there before anything of the old package goes.
+local function requireFiles(files, why)
+	for _, file in ipairs(files) do
+		if not os.isfile(file) then
+			fail("package: " .. winpath(file) .. " is missing" .. (why and (": " .. why) or ""))
+		end
 	end
 end
 
--- What no package holds, whatever tree it is copied from: a source's .meta (design §3.2: the
--- runtime loads by path and never reads one; ids reach a package through the cook, M12), in
--- any case, as the asset system's built-in exclude matches it.
+-- A package's copies, all planned before anything of the old package goes: Copies in order, and
+-- by each destination in lower case (Windows' names) its source. A source that is missing, or a
+-- second file for one destination - the cook's Content/ and the raw Content/ go into one
+-- directory - fails the package while the old one is still whole.
+local function newCopyPlan()
+	return { Copies = {}, Sources = {} }
+end
+
+local function planFile(plan, source, destination, why)
+	requireFiles({ source }, why)
+	local key = canonicalPath(destination):lower()
+	if plan.Sources[key] then
+		fail("package: " .. winpath(plan.Sources[key]) .. " and " .. winpath(source) .. " would both be " ..
+			winpath(destination))
+	end
+	plan.Sources[key] = source
+	table.insert(plan.Copies, { Source = source, Destination = destination })
+end
+
+local function copyPlanned(plan)
+	for _, copy in ipairs(plan.Copies) do
+		os.mkdir(path.getdirectory(copy.Destination))
+		local ok, err = os.copyfile(copy.Source, copy.Destination)
+		if not ok then
+			fail("package: cannot copy " .. winpath(copy.Source) .. " to " .. winpath(copy.Destination) ..
+				(err and ": " .. err or ""))
+		end
+	end
+end
+
+-- What no package holds, whatever tree it is copied from: a source's .meta, in any case, as the
+-- asset system's built-in exclude matches it (design §3.2). No runtime reads one: the cook gives
+-- every asset it converts its id in Content/AssetRegistry.bin (M6), and the kinds not cooked yet
+-- load by path until their milestones.
 local packageSkippedSuffixes = { ".meta" }
 
 -- Every file under SourceDir, to the same place under DestinationDir, except those whose path
--- relative to SourceDir starts with one of the prefixes in Skipped ({ "Bin/" }), and those whose
--- name ends in one of the suffixes in SkippedSuffixes ({ ".meta" }, in any case), when given.
-local function copyFiles(sourceDir, destinationDir, skipped, skippedSuffixes)
+-- relative to SourceDir starts with one of the prefixes in Skipped ({ "Bin/" }), those whose
+-- name ends in one of the suffixes in SkippedSuffixes ({ ".meta" }, in any case), and those whose
+-- path relative to SourceDir, in lower case, is a key of SkippedFiles (the cooked sources), when
+-- given.
+local function planFiles(plan, sourceDir, destinationDir, skipped, skippedSuffixes, skippedFiles)
 	for _, file in ipairs(os.matchfiles(path.join(sourceDir, "**"))) do
 		local relative = path.getrelative(sourceDir, file)
 		local skip = false
@@ -569,10 +648,65 @@ local function copyFiles(sourceDir, destinationDir, skipped, skippedSuffixes)
 				skip = true
 			end
 		end
+		if skippedFiles and skippedFiles[lower] then
+			skip = true
+		end
 		if not skip then
-			copyFile(file, path.join(destinationDir, relative))
+			planFile(plan, file, path.join(destinationDir, relative))
 		end
 	end
+end
+
+-- The mount roots a cook's mount paths name (Assets/Discovery/Mounts.h): /Engine is the engine's
+-- Core/Content, /Project the project's Content, /Plugin.<Name> its Plugins/<Name>/Content.
+local function mountDir(mount, project)
+	if mount == "Engine" then
+		return rootpath("Core/Content")
+	elseif mount == "Project" then
+		return path.join(project.Dir, "Content")
+	end
+	local plugin = mount:match("^Plugin%.(.+)$")
+	return plugin and path.join(project.Dir, "Plugins/" .. plugin .. "/Content") or nil
+end
+
+-- The sources the cook converted (its Metadata/CookedSources.txt: one mount path per line, LF), as
+-- { [mount] = { [path below the mount, in lower case] = true } }. Each must be a file in its mount
+-- now: a line that names none means the cook and the packager disagree on where a mount is, and the
+-- raw copy could ship what Release cannot read.
+local function readCookedSources(file, project)
+	local text = readBinary(file) or fail("package: cannot read " .. winpath(file))
+	local sources = {}
+	local number = 0
+	for line in text:gmatch("([^\n]*)\n?") do
+		number = number + 1
+		if line ~= "" then
+			local mount, relative = line:match("^/([^/]+)/(.+)$")
+			local dir = mount and mountDir(mount, project)
+			if not dir then
+				fail("package: " .. winpath(file) .. ":" .. number .. " names no mount the packager knows: " .. line)
+			end
+			if not os.isfile(path.join(dir, relative)) then
+				fail("package: " .. winpath(file) .. ":" .. number .. ": the cook converted " .. line .. ", which is not " ..
+					winpath(path.join(dir, relative)))
+			end
+			sources[mount] = sources[mount] or {}
+			sources[mount][relative:lower()] = true
+		end
+	end
+	return sources
+end
+
+-- The cooked sources of Mount below Prefix ("Shaders/", or "" for the whole mount), relative to
+-- Prefix: what a raw copy of that directory leaves out.
+local function cookedSourcesBelow(sources, mount, prefix)
+	local below = {}
+	prefix = prefix:lower()
+	for relative in pairs(sources[mount] or {}) do
+		if relative:sub(1, #prefix) == prefix then
+			below[relative:sub(#prefix + 1)] = true
+		end
+	end
+	return below
 end
 
 -- The package's marker: the project's descriptor, as the game reads it from the package.
@@ -2086,10 +2220,31 @@ newaction
 	end
 }
 
+-- Step 2 of a package (Packaging, above): the project's cook for Target, by the Development
+-- AssetTool step 1 built, as AssetTool itself runs it. Its exit codes are AssetTool's
+-- (AssetTool/Source/Commandlet.h); any but 0 ends the package before anything of it is written.
+local cookExitMeanings =
+{
+	[1] = "the cook failed: AssetTool printed why above",
+	[2] = "AssetTool refused the command line",
+	[3] = "the DDC or the build service could not be set up, or AssetTool crashed",
+	[4] = "another process owns the project's assets: close the editor that has it open",
+}
+
+local function cookForPackage(project, target)
+	print("Cooking " .. project.Name .. " for " .. target .. "...")
+	local arguments = { "-Project=" .. winpath(project.File), "-Run=Cook", "-Target=" .. target, "--loose" }
+	local code = exitCodeOf(runCommand(quoted(assetToolExe) .. " " .. argumentsText(arguments)))
+	if code ~= 0 then
+		fail(string.format("package: the cook for %s failed with AssetTool's exit code %d (%s): nothing was packaged",
+			target, code, cookExitMeanings[code] or "unknown"))
+	end
+end
+
 newaction
 {
 	trigger     = "package",
-	description = "Build --project in Release and write the game, with everything it runs with, to a directory of its own (--output)",
+	description = "Cook --project's content, build its game in Release and write it, with everything it runs with, to a directory of its own (--output)",
 	execute     = function ()
 		local project, delegated = commandProject("package")
 		if delegated then
@@ -2109,32 +2264,67 @@ newaction
 			path.join(project.Dir, "Local/Packaged/" .. project.Name .. "-Win64" .. suffix))
 		checkPackageDir(dir, project)
 
+		-- 1-2. The cook, by the Development AssetTool with the game module's types, both built first: a
+		-- module that is not built, or older than its sources, would leave the cook without the game's
+		-- types as they are. The stamp says AssetTool was built here (FRT.bat assets builds it again
+		-- otherwise).
+		build(project, assetToolConfiguration, "AssetTool")
+		writeBinary(assetToolStamp, os.date("!%Y-%m-%dT%H:%M:%SZ") .. "\n")
+		local target = cookTarget(configuration)
+		cookForPackage(project, target)
+		local cooked = path.join(project.Dir, "Local/Cooked/" .. target)
+		local cookedSourcesFile = path.join(cooked, "Metadata/CookedSources.txt")
+		requireFiles({ path.join(cooked, "Content/AssetRegistry.bin"), cookedSourcesFile },
+			"AssetTool's cook for " .. target .. " ended with exit code 0 without writing it")
+
+		-- 3. The game.
 		build(project, configuration)
+
+		-- 4. The copies, planned first: nothing of the old package goes before every source is there.
+		local plan = newCopyPlan()
+		local cookedSources = readCookedSources(cookedSourcesFile, project)
+
+		-- The game: Release-Default's plain name, else <Module>-<Configuration>. What the build put beside
+		-- it (Premake/common.lua: copyRuntimeFiles).
+		local binaries = path.join(project.Dir, "Binaries/Win64")
+		local exe = configuration == "Release-Default" and project.Module or project.Module .. "-" .. configuration
+		local built = "the build did not write it"
+		planFile(plan, path.join(binaries, exe .. ".exe"), path.join(dir, project.Module .. ".exe"), built)
+		planFile(plan, path.join(binaries, "dxcompiler.dll"), path.join(dir, "dxcompiler.dll"), built)
+		planFile(plan, path.join(binaries, "dxil.dll"), path.join(dir, "dxil.dll"), built)
+		requireFiles({ path.join(binaries, "D3D12/D3D12Core.dll") }, built)
+		planFiles(plan, path.join(binaries, "D3D12"), path.join(dir, "D3D12"))
+		if hasDirectStorage() then
+			for _, name in ipairs(directStorageFiles) do
+				planFile(plan, path.join(binaries, name), path.join(dir, name), "this engine vendors DirectStorage " ..
+					"(ThirdParty/DirectStorage), whose runtime every package ships beside the game, and the build puts it " ..
+					"there (Premake/common.lua, copyRuntimeFiles): build the game again")
+			end
+		end
+
+		-- The cook: Content/Chunks/ and Content/AssetRegistry.bin, which Release mounts (Metadata/ stays).
+		planFiles(plan, path.join(cooked, "Content"), path.join(dir, "Content"))
+
+		-- No meta goes into a package (packageSkippedSuffixes), no source the cook converted (Release reads
+		-- only its cooked form), and nothing of the project's Local/: only these trees are copied.
+		planFiles(plan, path.join(project.Dir, "Content"), path.join(dir, "Content"), nil, packageSkippedSuffixes,
+			cookedSourcesBelow(cookedSources, "Project", ""))
+		planFiles(plan, path.join(project.Dir, "Config"), path.join(dir, "Config"), nil, packageSkippedSuffixes)
+
+		-- The shader sources, which Release compiles at start-up until the cook ships DXIL (M12); not the
+		-- stale Bin/ an old build left there, which nothing reads. The fonts ship cooked; OFL.txt, the
+		-- license of the Noto fonts among them (Core/Content/Fonts/README.md), ships as a legal file
+		-- where it was.
+		planFiles(plan, rootpath("Core/Content/Shaders"), path.join(dir, "Engine/Content/Shaders"), { "Bin/" },
+			packageSkippedSuffixes, cookedSourcesBelow(cookedSources, "Engine", "Shaders/"))
+		planFile(plan, rootpath("Core/Content/Fonts/OFL.txt"), path.join(dir, "Engine/Content/Fonts/OFL.txt"))
+		planFile(plan, rootpath("Core/Config/Engine.ini"), path.join(dir, "Engine/Config/Engine.ini"))
 
 		print("Packaging " .. project.Name .. " (" .. configuration .. ") in " .. winpath(dir) .. "...")
 		removeOldPackage(dir)
 		-- First, so an interrupted package is still one, and is replaced by the next.
 		writePackageMarker(dir, project, engine, configuration)
-
-		-- The game: Release-Default's plain name, else <Module>-<Configuration>.
-		local binaries = path.join(project.Dir, "Binaries/Win64")
-		local exe = configuration == "Release-Default" and project.Module or project.Module .. "-" .. configuration
-		copyFile(path.join(binaries, exe .. ".exe"), path.join(dir, project.Module .. ".exe"))
-		-- What the build put beside it (Premake/common.lua: copyRuntimeFiles).
-		copyFile(path.join(binaries, "dxcompiler.dll"), path.join(dir, "dxcompiler.dll"))
-		copyFile(path.join(binaries, "dxil.dll"), path.join(dir, "dxil.dll"))
-		copyFiles(path.join(binaries, "D3D12"), path.join(dir, "D3D12"))
-
-		-- No meta goes into a package (packageSkippedSuffixes), and nothing of the project's Local/: only
-		-- these trees are copied.
-		copyFiles(path.join(project.Dir, "Content"), path.join(dir, "Content"), nil, packageSkippedSuffixes)
-		copyFiles(path.join(project.Dir, "Config"), path.join(dir, "Config"), nil, packageSkippedSuffixes)
-
-		-- The shader sources, which Release compiles at start-up until the cook ships DXIL (M12); not the
-		-- stale Bin/ an old build left there, which nothing reads. The fonts are Raw assets with metas.
-		copyFiles(rootpath("Core/Content/Shaders"), path.join(dir, "Engine/Content/Shaders"), { "Bin/" }, packageSkippedSuffixes)
-		copyFiles(rootpath("Core/Content/Fonts"), path.join(dir, "Engine/Content/Fonts"), nil, packageSkippedSuffixes)
-		copyFile(rootpath("Core/Config/Engine.ini"), path.join(dir, "Engine/Config/Engine.ini"))
+		copyPlanned(plan)
 
 		print("")
 		print("Packaged " .. project.Name .. ": " .. winpath(path.join(dir, project.Module .. ".exe")))
