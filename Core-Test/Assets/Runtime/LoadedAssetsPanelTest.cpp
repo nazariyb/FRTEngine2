@@ -8,7 +8,9 @@
 //   the selection's explanation is the manager's ExplainResidency, and a slot that goes drops the selection;
 // - Retry is offered on a slot whose build failed, of a manager with a build provider, and only there (not on a slot
 //   whose decode failed, which a request would leave Failed); it calls IBuildProvider::Retry, loads the asset again
-//   inside a loading phase (no gameplay sync load) and leaves no request open;
+//   inside a loading phase (no gameplay sync load) and leaves no request open; when its wait times out, the load of a
+//   slot nothing else holds stops and the slot goes, and a slot something else holds keeps loading;
+// - the sync loads counted outside a loading phase are listed by their "file:line", once each, sorted;
 // - "Dump loaded" is the manager's DumpLoaded;
 // - a manager that went is never read again (the model answers as if it had none until the next Refresh), and a selection
 //   made over one manager does not carry over to the next, whose table hands out the same handles;
@@ -221,6 +223,23 @@ TEST(LoadedAssetsPanelTest, TheModelListsEverySlotWithItsTypesCountsBytesVersion
 	EXPECT_GT(model.GetSets()[0].ResidentBytes, 0u);
 	EXPECT_TRUE(model.GetSyncLoadLocations().empty());
 
+	// Sync loads outside a loading phase: each counted, each location listed once, in order.
+	const uint32 repeatedLine = __LINE__ + 3u;
+	for (uint32 i = 0u; i < 2u; ++i)
+	{
+		(void)world.Get().LoadNowSlot(beta);   // one location, twice
+	}
+	const uint32 laterLine = __LINE__ + 1u;
+	(void)world.Get().LoadNowSlot(alpha);
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.GetStats().SyncLoadsInGameplay, 3u);
+	ASSERT_EQ(model.GetSyncLoadLocations().size(), 2u);
+	EXPECT_TRUE(model.GetSyncLoadLocations()[0].EndsWith(FString::Format("LoadedAssetsPanelTest.cpp:{}", repeatedLine).View()))
+		<< model.GetSyncLoadLocations()[0].CStr();
+	EXPECT_TRUE(model.GetSyncLoadLocations()[1].EndsWith(FString::Format("LoadedAssetsPanelTest.cpp:{}", laterLine).View()))
+		<< model.GetSyncLoadLocations()[1].CStr();
+	EXPECT_EQ(model.GetLiveCount(), 4u) << "loading what is loaded makes no slot";
+
 	// The filter and the sort.
 	model.SetFilter("", true);
 	model.Refresh(world.Get());
@@ -306,6 +325,51 @@ TEST(LoadedAssetsPanelTest, RetryIsOfferedOnAFailedSlotWithABuildProviderAndLeav
 	EXPECT_EQ(world.Get().GetStats().SyncLoadsInGameplay, 0u) << "the wait ran inside a loading phase";
 	model.Refresh(world.Get());
 	EXPECT_FALSE(model.CanRetry(brokenSlot));
+}
+
+TEST(LoadedAssetsPanelTest, ARetryThatTimesOutStopsALoadNothingElseHoldsAndLeavesAHeldOneLoading)
+{
+	FRT_TEST_MEMORY_POOL();
+	CStreamableTestWorld world(test::SStreamableWorldDesc { .bProvider = true, .Name = "LoadedAssetsRetryTimeout" });
+	const SAssetId64 loose = TestId(41u);   // nothing holds it once its request went
+	const SAssetId64 held = TestId(42u);    // a handle of the test's keeps it
+	world.AddAsset(loose, test::STestAssetTypes::BlobIndex, { "loose" });
+	world.AddAsset(held, test::STestAssetTypes::BlobIndex, { "held" });
+	world.Provider.SetFailed(loose, "the test builder refuses it");
+	world.Provider.SetFailed(held, "the test builder refuses it");
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&loose, 1u)));
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&held, 1u)));
+	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete() && world.Handles[1].IsComplete(); }, 10.0));
+	world.Handles.erase(world.Handles.begin());   // the loose one's request goes: its Failed slot stays, held by nothing
+	world.Pump();
+	const HAsset looseSlot = world.Table.Find(loose);
+	const HAsset heldSlot = world.Table.Find(held);
+	ASSERT_EQ(world.StateOf(looseSlot), EAssetState::Failed);
+	ASSERT_EQ(world.StateOf(heldSlot), EAssetState::Failed);
+	// Both builds now take longer than the window waits.
+	world.Provider.SetBuilding(loose, test::CFakeBuildProvider::Held);
+	world.Provider.SetBuilding(held, test::CFakeBuildProvider::Held);
+	const uint32 openBefore = world.Get().GetStats().Requests;
+
+	ui::CLoadedAssetsModel model;
+	model.Refresh(world.Get());
+	ASSERT_TRUE(model.CanRetry(looseSlot));
+	ASSERT_TRUE(model.CanRetry(heldSlot));
+	constexpr double TimeoutSeconds = 0.05;
+	EXPECT_EQ(model.Retry(looseSlot, TimeoutSeconds), EAssetState::Registered) << "nothing else held it: its load stopped";
+	EXPECT_FALSE(world.Table.IsLive(looseSlot));
+	const EAssetState heldState = model.Retry(heldSlot, TimeoutSeconds);
+	EXPECT_EQ(heldState, EAssetState::Building) << ui::GetAssetStateName(heldState).CStr();
+	EXPECT_EQ(world.Get().GetStats().Requests, openBefore) << "the window holds no request";
+	EXPECT_EQ(world.Get().GetStats().SyncLoadsInGameplay, 0u) << "the waits ran inside loading phases";
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.GetLiveCount(), 1u);
+	EXPECT_FALSE(model.CanRetry(heldSlot)) << "it is loading, not Failed";
+
+	// The held one finishes once its build does.
+	world.Provider.Finish(held);
+	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.StateOf(heldSlot) == EAssetState::Ready; }, 10.0));
+	EXPECT_EQ(world.TextOf(heldSlot), "held");
 }
 
 TEST(LoadedAssetsPanelTest, WithoutABuildProviderNoSlotOffersRetry)

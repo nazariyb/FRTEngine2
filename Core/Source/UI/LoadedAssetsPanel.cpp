@@ -618,20 +618,40 @@ EAssetState CLoadedAssetsModel::Retry (HAsset Slot, double TimeoutSeconds)
 	const SAssetId64 id = impl->Table.GetId64(Slot);
 	const FString name = GetDebugName(*impl, id);
 	impl->Provider->Retry(id);
+	bool bDone = true;
 	{
 		// The request lives only for this call: the window holds nothing between frames (a host may end its stage while
-		// the window is open). A slot something else holds keeps loading if the wait times out.
+		// the window is open). Done, it is released; timed out, it is cancelled, so a load nothing else holds or pins stops
+		// now and its slot goes (as a release would make it go at the next Pump), and one something else holds keeps loading.
 		CStreamableManager& manager = *Impl->GetManager();
 		assets::SLoadingPhaseScope phase = manager.BeginLoadingPhase("Loaded assets: Retry");
 		assets::CStreamableHandle handle = manager.Request(std::span<const SAssetId64>(&id, 1u), assets::ELoadPriority::High);
-		if (!phase.End(TimeoutSeconds))
+		bDone = phase.End(TimeoutSeconds);
+		if (bDone)
 		{
-			log::Warning(log::Assets, "Loaded assets: Retry of {} did not complete within {} s", name, TimeoutSeconds);
+			handle.Release();
 		}
-		handle.Release();
+		else
+		{
+			handle.Cancel();
+		}
+	}
+	if (!impl->Table.IsLive(Slot))
+	{
+		log::Warning(log::Assets, "Loaded assets: Retry of {} did not complete within {} s and nothing else held it: its load stopped", name,
+			TimeoutSeconds);
+		return EAssetState::Registered;
 	}
 	const EAssetState state = impl->Table.GetState(Slot);
-	log::Info(log::Assets, "Loaded assets: Retry of {}: {}", name, GetAssetStateName(state));
+	if (bDone)
+	{
+		log::Info(log::Assets, "Loaded assets: Retry of {}: {}", name, GetAssetStateName(state));
+	}
+	else
+	{
+		log::Warning(log::Assets, "Loaded assets: Retry of {} did not complete within {} s: {}, it keeps loading", name, TimeoutSeconds,
+			GetAssetStateName(state));
+	}
 	return state;
 }
 
@@ -720,6 +740,25 @@ FString FormatSlotsPerState (const assets::SStreamingStats& Stats)
 		}
 	}
 	return text.IsEmpty() ? FString("none") : text;
+}
+
+// What the window says under its buttons after a Retry (CLoadedAssetsModel::Retry's answer).
+FString DescribeRetry (FStringView Name, EAssetState State)
+{
+	switch (State)
+	{
+		case EAssetState::Registered:
+			return FString::Format("Retry of {} timed out and nothing else held it: its load stopped", Name);
+		case EAssetState::Queued:
+		case EAssetState::Building:
+		case EAssetState::Reading:
+		case EAssetState::Decoding:
+		case EAssetState::WaitingDeps:
+		case EAssetState::Finalizing:
+			return FString::Format("Retry of {} timed out: {}, it keeps loading", Name, GetAssetStateName(State));
+		default:
+			return FString::Format("Retry of {}: {}", Name, GetAssetStateName(State));
+	}
 }
 
 // The file name of a "path:line" requester, for the list (the full text is in the tooltip and in ExplainResidency).
@@ -933,8 +972,7 @@ void CLoadedAssetsPanel::Draw (CStreamableManager* Manager, bool* bOpen)
 			ImGui::SameLine();
 			if (ImGui::Button("Retry"))
 			{
-				const EAssetState state = Model.Retry(selection);
-				LastAction = FString::Format("Retry of {}: {}", row.Name, GetAssetStateName(state));
+				LastAction = DescribeRetry(row.Name.View(), Model.Retry(selection));
 			}
 		}
 		if (ImGui::BeginChild("##selection", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None))

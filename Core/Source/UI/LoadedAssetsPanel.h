@@ -146,8 +146,10 @@ public:
 	/**
 	 * Decision 54's Retry: IBuildProvider::Retry(the slot's id), then one High request of it, waited for (at most
 	 * TimeoutSeconds) inside a loading phase - so the window holds nothing afterwards and the wait is no gameplay sync
-	 * load - and released: a slot nothing else holds drops to the soft cache. Returns the slot's state after it; the slot
-	 * keeps loading when the wait timed out and something else holds it.
+	 * load - and released: a slot nothing else holds drops to the soft cache. Returns the slot's state after it. When the
+	 * wait times out the request is cancelled instead: a slot something else holds keeps loading (a loading state is
+	 * returned), and the load of one nothing else holds stops and its slot goes (Registered is returned, as for a slot
+	 * that is gone). A slot CanRetry refuses is left alone (its state is returned).
 	 */
 	assets::EAssetState Retry (assets::HAsset Slot, double TimeoutSeconds = 10.0);
 	// CStreamableManager::DumpLoaded, logged at Info under the assets category and returned.
