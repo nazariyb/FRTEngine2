@@ -19,8 +19,9 @@
 //   first failure ends it, with it both are listed; once both are fixed the same records cook. Through AssetTool's cook
 //   verb with Core-TestGame as the project's module, `cook --keep-going` exits 1, moves nothing and lists both (DATA009
 //   there: Core-TestGame has no Required field), and that asset's failed build besides;
-// - the validator filter of the cook: an error about a cooked record fails it, one about a record the cook leaves out does
-//   not, and one about an id the registry does not hold (an empty subject: nothing can rule it out) fails it;
+// - every validator error fails the cook, whichever record carries it: a cooked record, a record the cook leaves out (a
+//   result about several records is reported on one of them: a name two cooked Test.Named documents share with a Never
+//   one is reported on the Never one) or none (an id the registry does not hold, an empty subject);
 // - a pinned and a renamed row (a `$id` pin keeping the old key's id) of a cooked table resolve in the mounted cook by key
 //   and by "path#key" as dev's FindRow and FindByPath resolve them; the old key, which dev resolves to nothing, answers the
 //   renamed row in a cook (its derived id is the pin; no ROWTABLES until M10); a data asset whose hard row reference still
@@ -887,7 +888,7 @@ TEST_F(CookDataTest, ADataAssetWithAData001ErrorAndTwoNamedDocumentsWithAData010
 #endif
 }
 
-TEST_F(CookDataTest, AValidatorErrorFailsTheCookOnACookedRecordAndOnAnIdTheRegistryDoesNotHoldButNotOnAnUncookedRecord)
+TEST_F(CookDataTest, AValidatorErrorFailsTheCookOnACookedRecordOnARecordTheCookLeavesOutAndOnAnIdTheRegistryDoesNotHold)
 {
 	const CScopedReportingValidator validator;
 	ASSERT_TRUE(validator.bRegistered);
@@ -896,21 +897,9 @@ TEST_F(CookDataTest, AValidatorErrorFailsTheCookOnACookedRecordAndOnAnIdTheRegis
 	StartRegistry();
 	MakeService();
 
-	// About a record the cook leaves out (Cook: Never): not the cook's problem.
-	GReportOn = { IdOf(NeverPath) };
-	const SCookResult uncooked = Cook(true);
-	EXPECT_TRUE(uncooked.bSucceeded) << DescribeProblems(uncooked.Problems).CStr();
-
-	// About an id the registry does not hold: an empty subject, which no cook can rule out.
-	constexpr SAssetId64 unknown { 0x0123456789ABCDEFull };
-	GReportOn = { IdOf(NeverPath), unknown };
-	const SCookResult nowhere = Cook(true);
-	EXPECT_FALSE(nowhere.bSucceeded);
-	ASSERT_EQ(nowhere.Problems.size(), 1u) << DescribeProblems(nowhere.Problems).CStr();
-	EXPECT_EQ(nowhere.Problems[0].Code, Data010);
-	EXPECT_TRUE(nowhere.Problems[0].Subject.IsEmpty()) << nowhere.Problems[0].Subject.CStr();
-	EXPECT_EQ(nowhere.Problems[0].Message, FString::Format("{}: the test reports it (reported on asset 0123456789abcdef, which the registry does not hold)",
-		ReportingValidatorName));
+	// Nothing reported: the cook succeeds, so what fails below is the validator's result.
+	const SCookResult clean = Cook(true);
+	ASSERT_TRUE(clean.bSucceeded) << DescribeProblems(clean.Problems).CStr();
 
 	// About a cooked record: its subject.
 	GReportOn = { IdOf(SwordPath) };
@@ -920,6 +909,70 @@ TEST_F(CookDataTest, AValidatorErrorFailsTheCookOnACookedRecordAndOnAnIdTheRegis
 	EXPECT_EQ(cooked.Problems[0].Code, Data010);
 	EXPECT_EQ(cooked.Problems[0].Subject, SwordPath);
 	EXPECT_EQ(cooked.Problems[0].Message, FString::Format("{}: the test reports it", ReportingValidatorName));
+
+	// About a record the cook leaves out (Cook: Never): a result about several records is reported on one of them, so the
+	// cook cannot tell that it concerns no cooked record.
+	GReportOn = { IdOf(NeverPath) };
+	const SCookResult uncooked = Cook(true);
+	EXPECT_FALSE(uncooked.bSucceeded);
+	ASSERT_EQ(uncooked.Problems.size(), 1u) << DescribeProblems(uncooked.Problems).CStr();
+	EXPECT_EQ(uncooked.Problems[0].Code, Data010);
+	EXPECT_EQ(uncooked.Problems[0].Subject, NeverPath);
+
+	// About an id the registry does not hold: an empty subject.
+	constexpr SAssetId64 unknown { 0x0123456789ABCDEFull };
+	GReportOn = { unknown };
+	const SCookResult nowhere = Cook(true);
+	EXPECT_FALSE(nowhere.bSucceeded);
+	ASSERT_EQ(nowhere.Problems.size(), 1u) << DescribeProblems(nowhere.Problems).CStr();
+	EXPECT_EQ(nowhere.Problems[0].Code, Data010);
+	EXPECT_TRUE(nowhere.Problems[0].Subject.IsEmpty()) << nowhere.Problems[0].Subject.CStr();
+	EXPECT_EQ(nowhere.Problems[0].Message, FString::Format("{}: the test reports it (reported on asset 0123456789abcdef, which the registry does not hold)",
+		ReportingValidatorName));
+}
+
+TEST_F(CookDataTest, ANameTwoCookedRecordsShareFailsTheCookThoughTheValidatorReportsItOnARecordTheCookLeavesOut)
+{
+#if FRT_MONOLITHIC
+	GTEST_SKIP() << "Release is monolithic: Core-TestGame (Test.Named and its validator) exists in Debug and Development only";
+#else
+	ASSERT_TRUE(LoadTestGame());
+	// Three Test.Named documents named Sword: Ніколи (Cook: Never) comes first in the query's order, so Core-TestGame's
+	// validator reports the name once, on it, naming all three, while Alpha and Gamma would ship it twice.
+	constexpr FStringLiteral alphaPath = "/Project/Named/Alpha.frt";
+	constexpr FStringLiteral gammaPath = "/Project/Named/Gamma.frt";
+	WriteDocument("Data/Ніколи.frt", NeverGuid, "$type: Test.Named\nDisplayName: Sword\n");
+	WriteDocument("Named/Alpha.frt", AlphaGuid, "$type: Test.Named\nDisplayName: Sword\n");
+	WriteDocument("Named/Gamma.frt", GammaGuid, "$type: Test.Named\nDisplayName: Sword\n");
+	StartRegistry();
+	MakeService();
+	WriteLastGood(Output());
+
+	const SCookResult shared = Cook(true);
+	EXPECT_FALSE(shared.bSucceeded);
+	EXPECT_TRUE(HoldsOnlyTheLastGoodCook(Output())) << "nothing moved out of <Target>.tmp";
+	ASSERT_EQ(shared.Problems.size(), 1u) << DescribeProblems(shared.Problems).CStr();
+	EXPECT_EQ(shared.Problems[0].Code, Data010);
+	EXPECT_EQ(shared.Problems[0].Subject, NeverPath) << "the first of the three in the query's order";
+	EXPECT_EQ(shared.Problems[0].Message, FString::Format("{}: DisplayName 'Sword' is shared by 3 {} records: {}, {}, {}",
+		test_game::UniqueDisplayNameValidatorName, test_game::NamedTypeName, NeverPath, alphaPath, gammaPath));
+
+	// Gamma renamed: Alpha shares its name with Ніколи alone, which ships nothing, and the result still fails the cook:
+	// its subject is all the cook knows of it (`validate --ci` fails on it as well).
+	WriteDocument("Named/Gamma.frt", GammaGuid, "$type: Test.Named\nDisplayName: Mace\n");
+	Rescan({ gammaPath });
+	const SCookResult once = Cook(true);
+	EXPECT_FALSE(once.bSucceeded);
+	ASSERT_EQ(once.Problems.size(), 1u) << DescribeProblems(once.Problems).CStr();
+	EXPECT_EQ(once.Problems[0].Subject, NeverPath);
+
+	// Ніколи renamed too: the two cooked records cook.
+	WriteDocument("Data/Ніколи.frt", NeverGuid, "$type: Test.Named\nDisplayName: Spear\n");
+	Rescan({ NeverPath });
+	const SCookResult fixed = Cook();
+	ASSERT_TRUE(fixed.bSucceeded) << DescribeProblems(fixed.Problems).CStr();
+	EXPECT_EQ(fixed.Report.Assets.size(), 2u);
+#endif
 }
 
 TEST_F(CookDataTest, APinnedAndARenamedRowResolveInTheCookByKeyAndByPathAsInDev)

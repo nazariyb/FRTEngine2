@@ -6,7 +6,6 @@
 #include <optional>
 #include <system_error>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
 #include "Assets/AssetDiagnosticCodes.h"
@@ -422,11 +421,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 
 	// 2. COOK002: one id for two records.
 	std::unordered_map<uint64, uint32> byId;
-	std::unordered_set<FString> cookedPaths;
 	for (uint32 i = 0u; i < assets.size(); ++i)
 	{
 		const SAssetData& data = assets[i].Data;
-		cookedPaths.insert(data.MountPath);
 		if (const auto [it, bAdded] = byId.emplace(data.Id64.Value, i); !bAdded)
 		{
 			problems.Add(MakeProblem(Cook002, data.MountPath, FString::Format("{} and {} have one SAssetId64 {:016x}", assets[it->second].Data.MountPath,
@@ -445,22 +442,11 @@ SCookResult RunCook (const SCookDesc& Desc)
 			}
 		});
 	}
+	// Whichever record carries it: a result about several records is reported on one of them, which may be one the cook
+	// leaves out while the others are cooked, and one about an id the registry does not hold on none (an empty Subject).
 	(void)RunDataValidators(view, [&] (const SDiagnostic& Diagnostic)
 	{
-		if (Diagnostic.Severity != ESeverity::Error)
-		{
-			return;
-		}
-		// A result about an id the registry does not hold has no Subject, so no cook can rule it out: it fails the cook, as
-		// `validate --ci` fails on it (shown on the project's root).
-		if (Diagnostic.Subject.IsEmpty())
-		{
-			problems.Add(Diagnostic);
-			return;
-		}
-		const uint32 hash = Diagnostic.Subject.View().Find('#');
-		const FStringView file = hash == FStringView::NotFound ? Diagnostic.Subject.View() : Diagnostic.Subject.View().Left(hash);
-		if (cookedPaths.contains(FString(file)))
+		if (Diagnostic.Severity == ESeverity::Error)
 		{
 			problems.Add(Diagnostic);
 		}
