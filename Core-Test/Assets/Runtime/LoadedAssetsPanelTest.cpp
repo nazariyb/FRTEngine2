@@ -6,8 +6,9 @@
 //   the load sets that hold slots are listed with their slots' resident bytes, which equal CLoadSet::GetResidentBytes;
 // - the filter (name, Failed only) and the sort (name, state, bytes; ascending and descending) choose and order the rows;
 //   the selection's explanation is the manager's ExplainResidency, and a slot that goes drops the selection;
-// - Retry is offered on a Failed slot of a manager with a build provider and only there; it calls IBuildProvider::Retry,
-//   loads the asset again inside a loading phase (no gameplay sync load) and leaves no request open;
+// - Retry is offered on a slot whose build failed, of a manager with a build provider, and only there (not on a slot
+//   whose decode failed, which a request would leave Failed); it calls IBuildProvider::Retry, loads the asset again
+//   inside a loading phase (no gameplay sync load) and leaves no request open;
 // - "Dump loaded" is the manager's DumpLoaded;
 // - a manager that went is never read again (the model answers as if it had none until the next Refresh), and a selection
 //   made over one manager does not carry over to the next, whose table hands out the same handles;
@@ -268,16 +269,24 @@ TEST(LoadedAssetsPanelTest, RetryIsOfferedOnAFailedSlotWithABuildProviderAndLeav
 	CStreamableTestWorld world(test::SStreamableWorldDesc { .bProvider = true, .Name = "LoadedAssetsRetry" });
 	const SAssetId64 broken = TestId(7u);
 	const SAssetId64 fine = TestId(8u);
+	const SAssetId64 undecodable = TestId(10u);
 	world.AddAsset(broken, test::STestAssetTypes::BlobIndex, { "repaired" });
 	world.AddAsset(fine, test::STestAssetTypes::BlobIndex, { "fine" });
+	world.AddAsset(undecodable, test::STestAssetTypes::BlobIndex, { "fail-decode: the decoder refuses it" });
 	world.Provider.SetFailed(broken, "the test builder refuses it");
 	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&broken, 1u)));
 	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&fine, 1u)));
-	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete() && world.Handles[1].IsComplete(); }, 10.0));
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&undecodable, 1u)));
+	ASSERT_TRUE(world.Get().PumpUntil([&]
+	{
+		return std::all_of(world.Handles.begin(), world.Handles.end(), [] (const CStreamableHandle& Handle) { return Handle.IsComplete(); });
+	}, 10.0));
 	world.Pump();
 	const HAsset brokenSlot = world.Table.Find(broken);
 	const HAsset fineSlot = world.Table.Find(fine);
+	const HAsset undecodableSlot = world.Table.Find(undecodable);
 	ASSERT_EQ(world.StateOf(brokenSlot), EAssetState::Failed);
+	ASSERT_EQ(world.StateOf(undecodableSlot), EAssetState::Failed);
 	const uint32 openBefore = world.Get().GetStats().Requests;
 
 	ui::CLoadedAssetsModel model;
@@ -286,6 +295,8 @@ TEST(LoadedAssetsPanelTest, RetryIsOfferedOnAFailedSlotWithABuildProviderAndLeav
 	EXPECT_TRUE(model.CanRetry(brokenSlot));
 	EXPECT_FALSE(model.CanRetry(fineSlot)) << "only a Failed slot";
 	EXPECT_EQ(model.Retry(fineSlot), EAssetState::Ready) << "a slot that did not fail is left alone";
+	EXPECT_FALSE(model.CanRetry(undecodableSlot)) << "a decode failure loads again only after its asset changes";
+	EXPECT_EQ(model.Retry(undecodableSlot), EAssetState::Failed) << "and is left alone";
 	EXPECT_EQ(world.Provider.Retries, 0u);
 
 	EXPECT_EQ(model.Retry(brokenSlot), EAssetState::Ready);

@@ -592,8 +592,16 @@ uint32 CLoadedAssetsModel::GetSelectedRow () const noexcept
 
 bool CLoadedAssetsModel::CanRetry (HAsset Slot) const
 {
+	// Decision 54's Retry is a failed build's. A request loads a Failed slot again only for that (or after its asset
+	// changed, which reloads it by itself: V10, CStreamableManager's NeedsRetry), so a slot whose read, decode or finalize
+	// failed, or whose id was unknown, would stay Failed.
 	const CStreamableManager::SImpl* impl = Impl->GetManagerImpl();
-	return impl != nullptr && impl->Provider != nullptr && impl->Table.IsLive(Slot) && impl->Table.GetState(Slot) == EAssetState::Failed;
+	if (impl == nullptr || impl->Provider == nullptr || !impl->Table.IsLive(Slot) || impl->Table.GetState(Slot) != EAssetState::Failed)
+	{
+		return false;
+	}
+	const assets::SSlotLoad* load = impl->LoadOf(Slot);
+	return load != nullptr && load->Failed == assets::EFailCause::Build;
 }
 
 EAssetState CLoadedAssetsModel::Retry (HAsset Slot, double TimeoutSeconds)

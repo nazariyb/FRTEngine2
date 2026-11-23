@@ -140,7 +140,8 @@ public:
 	[[nodiscard]] uint32 GetSelectedRow () const noexcept;
 
 	// ---- Actions ----
-	// Slot is Failed and the manager has a build provider (dev hosts).
+	// Slot is Failed because its build failed, and the manager has a build provider (dev hosts): what a Retry can load
+	// again. A read, decode or finalize failure loads again only after its asset changes, by itself.
 	[[nodiscard]] bool CanRetry (assets::HAsset Slot) const;
 	/**
 	 * Decision 54's Retry: IBuildProvider::Retry(the slot's id), then one High request of it, waited for (at most
