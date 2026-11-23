@@ -1292,8 +1292,10 @@ void CStreamableManager::SImpl::DiscardOutput (HAsset Slot, const IAssetType* Ty
 {
 	// An output of the old epoch is discarded inside the barrier (Discard, ReleaseImage): the image is still mapped and its
 	// types bound until ReleaseModule, so its type's Unload - the old code - still destroys what the worker built (a
-	// table's rows, and the blocks the payload holds, which freeing Blocks alone would leak).
-	if (Output.WorkerPayload != nullptr && Type != nullptr && (TypeEpoch == Pool.GetEpoch() || bBarrierRunning))
+	// table's rows, and the blocks the payload holds, which freeing Blocks alone would leak). Outside a barrier an output
+	// stamped since the last one ended has its types bound too, even when the epoch moved since: the stage's ShutDown
+	// drains the pool (a new epoch) before UnloadAll, with every type still registered (decision 50).
+	if (Output.WorkerPayload != nullptr && Type != nullptr && (bBarrierRunning || TypeEpoch >= FirstBoundEpoch))
 	{
 		SUnloadContext context { Slot, Id, AssetType, ReflectedType, false, false };
 		++NoWaitDepth;

@@ -21,8 +21,8 @@
 //   Gate          new requests queue, nothing is issued, no decode is submitted, nothing finalizes
 //   (drain)       the engine's: the worker pool's CancelAllAndDrain (a new epoch)
 //   Discard       the dispatcher drained (DrainForBarrier) and its results taken; decode results of the old epoch freed
-//                 with engine code only; reloads in flight dropped (their slots reload again after the resume); every
-//                 load with work in flight remembered: back to Queued under a new LoadEpoch
+//                 through their types, the image still mapped; reloads in flight dropped (their slots reload again
+//                 after the resume); every load with work in flight remembered: back to Queued under a new LoadEpoch
 //   Callbacks     pending OnComplete callbacks whose code lies in the image destroyed; the stage's ModuleAssets set
 //                 cleared; Debug: the Global set holds no request made from the image
 //   ReleaseImage  every slot whose code-type closure holds a type of the image: its payload unloaded with the old code,
@@ -83,7 +83,7 @@ void CStreamableManager::SImpl::OnBarrierDiscard ()
 {
 	// The engine's drain ran before this phase: no worker runs the image's code. Every read in flight reports now (its
 	// group comes back cancelled or done; either way its load reads again), and decode results made before the drain are
-	// freed - with engine code only once the pool's epoch moved (DiscardOutput, §6.7 step 3).
+	// freed - through their types' Unload, the old code, still mapped until ReleaseModule (DiscardOutput, §6.7 step 3).
 	Dispatcher.DrainForBarrier();
 	(void)DrainIo();
 	DiscardDecodeDone();
@@ -252,6 +252,9 @@ void CStreamableManager::SImpl::OnBarrierVerify (const platform::SModuleImage& /
 void CStreamableManager::SImpl::OnBarrierEnd ()
 {
 	bBarrierRunning = false;   // the gate holds until the resume
+	// The drain moved the epoch, and nothing was submitted since (the gate): an output stamped from now on is built after
+	// this release, by the code loaded then (DiscardOutput).
+	FirstBoundEpoch = Pool.GetEpoch();
 }
 
 
