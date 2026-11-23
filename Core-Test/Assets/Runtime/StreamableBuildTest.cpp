@@ -12,6 +12,8 @@
 //   in Debug and Development) or whose file is gone is a miss: the load rebuilds once, publishes the right payload with no
 //   LOAD001 and no Failed change, and the record is written again; a second load reads it with no rebuild.
 // - An empty and a warm DDC publish the same GetChanges sequence in deterministic mode (§8.10's proof at the manager).
+// - Decision 55: a hot reload that registers a game builder again under another CodeStamp rebuilds its resident outputs
+//   (a held one reloads through a shadow, an unheld Cached one is freed); under the same CodeStamp nothing builds or reloads.
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -21,6 +23,7 @@
 #include <memory>
 #include <optional>
 #include <system_error>
+#include <thread>
 
 #include "TestCommon.h"
 #include "TestProcess.h"
@@ -48,6 +51,7 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/IoBackend.h"
+#include "Platform/ModuleRelease.h"
 #include "Platform/Platform.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -559,5 +563,123 @@ TEST_F(StreamableBuildTest, AnEmptyAndAWarmDdcPublishTheSameSequenceInDeterminis
 	EXPECT_LE(test::GUpstreamTestBuilder.GetBuildCount(), upstream + 1u);
 	EXPECT_EQ(warm, empty);
 	EXPECT_EQ(empty.size(), 4u) << "A, H, the model and B published";
+}
+
+namespace
+{
+// Bytes standing in for a game module's image in the reload test: no type, builder or callback lies in them.
+constexpr uint8 GReloadedImageBytes[16] = {};
+
+struct SReloadOutcome
+{
+	uint32 Reloaded = 0u;   // Reloaded changes of the held asset
+	uint32 Failed = 0u;     // Failed changes of either asset
+	bool bIdle = false;     // the manager and the build service went idle (not the 10 s timeout)
+};
+
+/**
+ * A hot reload of the module that registered Test.Counting, as CGameModule::Load runs it: the barrier over the module's
+ * image (the builder released with it), the "new" module's builder registered under CodeStamp bytes Stamp, the load
+ * notified to every listener and the asset stage's resume (CEngineAccess::OnModuleLoaded). Then frames until the held
+ * asset reloaded (or, with bExpectReload false, at least 10 frames) and both the manager and the build service are idle.
+ */
+SReloadOutcome ReloadCountingModule (CBuildWorld& World, uint8 Stamp, SAssetId64 Held, SAssetId64 Released, bool bExpectReload)
+{
+	const platform::SModuleImage image { GReloadedImageBytes, GReloadedImageBytes + sizeof(GReloadedImageBytes) };
+	platform::SModuleReleaseSteps steps;
+	steps.DrainPool = [&] { World.Pool.CancelAllAndDrain(); };
+	steps.Unload = [] { (void)CBuilderRegistry::Get().Unregister(test::GCountingTestBuilder); };
+	platform::RunModuleRelease(image, steps);
+	World.Pool.BumpEpoch();
+	reflect::SRegisterContext context = MakeRegisterContext();
+	for (uint8& byte : context.CodeStamp.Bytes)
+	{
+		byte = Stamp;
+	}
+	SReloadOutcome outcome;
+	if (!CBuilderRegistry::Get().RegisterModule(test::GCountingTestBuilder, context))
+	{
+		ADD_FAILURE() << "Test.Counting did not register again";
+		return outcome;
+	}
+	platform::NotifyModuleLoaded(platform::SModuleLoadInfo { image, {} });
+	World.Engine().OnModuleLoaded();
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	for (uint32 frame = 1u; std::chrono::steady_clock::now() < deadline; ++frame)
+	{
+		World.Pump();
+		for (const SStreamableChange& change : World.Manager->GetChanges())
+		{
+			outcome.Reloaded += change.Id == Held && change.Change == EAssetChange::Reloaded ? 1u : 0u;
+			outcome.Failed += (change.Id == Held || change.Id == Released) && change.Change == EAssetChange::Failed ? 1u : 0u;
+		}
+		if ((bExpectReload ? outcome.Reloaded != 0u : frame >= 10u) && World.Manager->IsIdle() && World.Service->IsIdle())
+		{
+			outcome.bIdle = true;
+			break;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return outcome;
+}
+}
+
+// Decision 55 at the manager: a game builder's outputs never go stale across a hot reload of its module. Test.Counting's
+// outputs are frt.Raw, a Core type, so no barrier unbinds their slots and nothing else ensures them again: the build
+// service's DrainChanged names them once the builder is registered again under another CodeStamp. Reloaded with the same
+// CodeStamp (the same image), nothing is listed, built or reloaded; reloaded with another (a rebuilt DLL), the held Ready
+// payload reloads through a shadow - one rebuild, one Reloaded change, ContentVersion + 1, no Failed change - and the
+// unheld Cached one is freed, built again only when it is requested again.
+TEST_F(StreamableBuildTest, AModuleReloadUnderAnotherCodeStampRebuildsItsBuildersResidentOutputsAndTheSameStampNone)
+{
+	const SAssetId64 a = World->IdOf("/Project/Data/A.stcount");
+	const SAssetId64 b = World->IdOf("/Project/Data/B.stcount");
+	ASSERT_TRUE(a.IsValid() && b.IsValid());
+	CStreamableManager& manager = World->MakeManager(false);
+	CStreamableHandle held = manager.Request(std::span<const SAssetId64>(&a, 1u));
+	ASSERT_TRUE(held.WaitUntilComplete(10.0));
+	{
+		CStreamableHandle once = manager.Request(std::span<const SAssetId64>(&b, 1u));
+		ASSERT_TRUE(once.WaitUntilComplete(10.0));
+	}
+	World->Pump();
+	const HAsset slotA = held.GetSlot();
+	const HAsset slotB = World->Table.Find(b);
+	ASSERT_EQ(assets::detail::GetState(slotA), EAssetState::Ready);
+	ASSERT_EQ(assets::detail::GetState(slotB), EAssetState::Cached);
+	ASSERT_EQ(test::GCountingTestBuilder.GetBuildCount(), 2u) << "A and B, built once each";
+	const uint32 version = assets::detail::GetContentVersion(slotA);
+	test::CLogCapture capture;
+
+	const SReloadOutcome same = ReloadCountingModule(*World, 0x6Bu, a, b, false);
+	EXPECT_TRUE(same.bIdle);
+	EXPECT_EQ(same.Reloaded, 0u) << "the same CodeStamp: the same keys, nothing stale";
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 2u);
+	EXPECT_EQ(assets::detail::GetState(slotB), EAssetState::Cached) << "the soft cache keeps what is still current";
+	EXPECT_EQ(assets::detail::GetContentVersion(slotA), version);
+
+	const SReloadOutcome rebuilt = ReloadCountingModule(*World, 0x6Cu, a, b, true);
+	EXPECT_TRUE(rebuilt.bIdle) << "the held asset reloaded within 10 s";
+	EXPECT_EQ(rebuilt.Reloaded, 1u) << "the held payload swapped for the new builder's output";
+	EXPECT_EQ(rebuilt.Failed, 0u);
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 3u) << "A rebuilt once; B not until it is requested";
+	EXPECT_EQ(assets::detail::GetState(slotA), EAssetState::Ready);
+	EXPECT_EQ(assets::detail::GetContentVersion(slotA), version + 1u);
+	const auto* payload = static_cast<const test::STestBlob*>(assets::detail::GetPayload(slotA));
+	ASSERT_NE(payload, nullptr);
+	EXPECT_EQ(payload->Text, "counting:alpha");
+	EXPECT_FALSE(assets::detail::FindResident(b).IsValid()) << "the stale Cached payload was freed";
+
+	CStreamableHandle again = manager.Request(std::span<const SAssetId64>(&b, 1u));
+	ASSERT_TRUE(again.WaitUntilComplete(10.0));
+	EXPECT_FALSE(again.HasFailures());
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 4u) << "B built by the new builder at its next request";
+	const auto* payloadB = static_cast<const test::STestBlob*>(assets::detail::GetPayload(again.GetSlot()));
+	ASSERT_NE(payloadB, nullptr);
+	EXPECT_EQ(payloadB->Text, "counting:beta");
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		EXPECT_FALSE(entry.Line.Contains("LOAD00")) << entry.Line.CStr();
+	}
 }
 #endif
