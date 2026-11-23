@@ -61,7 +61,8 @@ FRT_CORE_API void ReleasePublicRef (HAsset Slot) noexcept;
  * Decision 51, decided once when a typed handle is made, on the main thread: whether Slot's type is Type or derived from
  * it (and, for a table view, whether the table's row type is RowType). True: one public ref is taken and Slot returned.
  * False: Debug asserts; Development and Release log one LOAD001 line per slot and return an invalid handle, taking
- * nothing. An invalid or stale Slot returns an invalid handle and logs nothing.
+ * nothing. An invalid or stale Slot returns an invalid handle and logs nothing, and so does a slot with no type at all
+ * (an unknown id's or path's Failed slot, §8.9: a reference that does not resolve, whose failure logged its own line).
  */
 FRT_CORE_API HAsset MakeTypedRef (HAsset Slot, reflect::TypeId Type, reflect::TypeId RowType = reflect::InvalidTypeId) noexcept;
 // The same check without a ref (TAssetRef::Get and other raw-pointer paths), with the same assert and LOAD001 line.
