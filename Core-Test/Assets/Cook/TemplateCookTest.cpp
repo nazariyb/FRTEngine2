@@ -1,0 +1,237 @@
+// A template cooks the same wherever it lies (V26; AssetManager-Design §11.1-§11.3, §16.2 M6; M6 piece L6): Blank and Demo,
+// each copied with the engine's content into a case-sensitive temp directory in the checkout's own layout
+// (test::registry::CCheckoutCopy with discovery::MakeCaseSensitive, a per-directory attribute, not a system setting;
+// skipped with a message where the volume cannot set it, as RegistryGoldenTest's case-sensitive Demo is), and the same
+// template in the checkout, scanned in place by a reader that writes nothing there, are cooked for Win64-D3D12 over one
+// temp DDC into the test's temp tree: every chunk file, Content/AssetRegistry.bin and Metadata/CookedSources.txt are
+// byte for byte the same, and the second cook builds nothing (no build key depends on where the template lies). Blank's
+// documents are of its module's types, registered from its own BlankData.h as its module registers them.
+// The cook drives the dev pipeline: in Release these tests skip, saying so. Each test copies the engine's content (7 MB,
+// the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice.
+#include <gtest/gtest.h>
+
+#include "TestCommon.h"
+#include "TestProcess.h"
+#include "Assets/Registry/TemplateTestUtils.h"
+#include "Reflect/ScopedTestTypes.h"
+
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <system_error>
+#include <vector>
+
+#include "Assets/AssetRegistry.h"
+#include "Assets/Cook/Cooker.h"
+#include "Assets/DerivedDataCache.h"
+#include "Assets/Discovery/Mounts.h"
+#include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Pipeline/BuildService.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Targets.h"
+#include "BuildConfig.h"
+#include "Containers/String.h"
+#include "Diagnostics/Diagnostics.h"
+#include "EnginePaths.h"
+#include "Jobs/WorkerPool.h"
+#include "Platform/FileSystem.h"
+#include "Platform/Platform.h"
+
+// Blank's types (their descriptors: Core-Test/Templates/BlankDataTest.cpp compiles the template's BlankData.cpp).
+#include "../../../Templates/Blank/Source/BlankData.h"
+
+using namespace frt;
+using namespace frt::assets;
+
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+constexpr ETarget CookTarget = ETarget::Win64_D3D12;
+
+FString DescribeProblems (const std::vector<SDiagnostic>& Problems)
+{
+	FString out;
+	for (const SDiagnostic& problem : Problems)
+	{
+		out += FString::Format("\n  {} {}: {}", FormatDiagnosticCode(problem.Code), problem.Subject, problem.Message);
+	}
+	return out;
+}
+
+/**
+ * One cook of the mounts' project, as AssetTool's cook verb makes it, by a process that writes nothing where the content
+ * lies: a reader registry (no snapshot, no lock), its initial scan complete, and a build service for CookTarget over Ddc
+ * whose BuildState lives in memory (no StateRoot). Output is a temp directory of the test's.
+ */
+SCookResult CookProject (std::shared_ptr<const CMountTable> Mounts, CDerivedDataCache& Ddc, const std::filesystem::path& Output,
+	FString& OutError)
+{
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT TemplateCookTest" });
+	SAssetRegistryDesc registryDesc;
+	registryDesc.Mounts = std::move(Mounts);
+	registryDesc.Pool = &pool;
+	registryDesc.bLoadSnapshots = false;
+	CAssetRegistry registry(std::move(registryDesc));
+	// Shut down on every way out: a registry still running when it is destroyed asserts.
+	struct SShutDownOnExit
+	{
+		CAssetRegistry& Registry;
+		~SShutDownOnExit () { Registry.ShutDown(); }
+	} shutDownOnExit { registry };
+	registry.Start();
+	if (!registry.WaitForInitialScan(120.0) || !test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); },
+		std::chrono::seconds(120)))
+	{
+		OutError = "the registry's initial scan did not end within 120 s";
+		return {};
+	}
+
+	CDdcChunkSource chunks(Ddc.GetRoot());
+	CAssetHeap heap;
+	SBuildServiceDesc serviceDesc;
+	serviceDesc.Ddc = &Ddc;
+	serviceDesc.Registry = &registry;
+	serviceDesc.Pool = &pool;
+	serviceDesc.ChunkSource = &chunks;
+	serviceDesc.Heap = &heap;
+	serviceDesc.Target = CookTarget;
+	const std::unique_ptr<CBuildService> service = CreateBuildService(serviceDesc, &OutError);
+	if (service == nullptr)
+	{
+		return {};
+	}
+	SCookDesc cook;
+	cook.Registry = &registry;
+	cook.Service = service.get();
+	cook.OutputDir = Output;
+	return RunCook(cook);
+}
+
+// Every file below Root as '/'-separated relative paths, sorted by bytes.
+std::vector<FString> ListFiles (const std::filesystem::path& Root)
+{
+	std::vector<FString> files;
+	std::error_code ec;
+	for (std::filesystem::recursive_directory_iterator it(Root, ec), end; !ec && it != end; it.increment(ec))
+	{
+		if (it->is_regular_file(ec))
+		{
+			files.push_back(FString(platform::GetRelativePath(it->path(), Root).value_or(FString())).Replace("\\", "/"));
+		}
+	}
+	std::sort(files.begin(), files.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
+	return files;
+}
+
+std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
+{
+	std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Path);
+	return bytes ? std::move(*bytes) : std::vector<uint8>();
+}
+
+// The two cooks' Content/ (every chunk file and AssetRegistry.bin) and Metadata/CookedSources.txt hold the same files with
+// the same bytes; the first difference named.
+::testing::AssertionResult SameCook (const std::filesystem::path& A, const std::filesystem::path& B)
+{
+	const std::vector<FString> content = ListFiles(A / "Content");
+	const std::vector<FString> other = ListFiles(B / "Content");
+	if (content != other)
+	{
+		return ::testing::AssertionFailure() << "the Content/ file lists differ: " << content.size() << " and " << other.size() << " files";
+	}
+	if (std::find(content.begin(), content.end(), FString("AssetRegistry.bin")) == content.end())
+	{
+		return ::testing::AssertionFailure() << "no AssetRegistry.bin in " << FString::FromPath(A / "Content").CStr();
+	}
+	std::vector<FString> files;
+	for (const FString& file : content)
+	{
+		files.push_back("Content/" + file);
+	}
+	files.push_back(FString("Metadata/") + FStringView(CookedSourcesFileName));
+	for (const FString& file : files)
+	{
+		const std::vector<uint8> a = ReadBytes(A / file.ToPath());
+		const std::vector<uint8> b = ReadBytes(B / file.ToPath());
+		if (a.empty() || a != b)
+		{
+			const auto mismatch = std::mismatch(a.begin(), a.end(), b.begin(), b.end());
+			return ::testing::AssertionFailure() << file.CStr() << " differs (" << a.size() << " and " << b.size() << " bytes, first at byte "
+				<< (mismatch.first - a.begin()) << ")";
+		}
+	}
+	return ::testing::AssertionSuccess() << files.size() << " files";
+}
+
+/**
+ * Template copied into a case-sensitive directory and the checkout's own, cooked over one DDC (the copy first: its cook
+ * builds) and compared. Skips where the volume cannot make a directory case-sensitive.
+ */
+void ExpectTheCopyCooksAsTheOriginal (FStringView Template)
+{
+	const test::registry::CCheckoutCopy copy(FString::Format("Cook {} Регістр 大小写", Template).View(), Template, true);
+	if (!copy.bIsCaseSensitive)
+	{
+		GTEST_SKIP() << "this volume cannot make a directory case-sensitive (NTFS, and on some Windows versions WSL, is needed)";
+	}
+	ASSERT_TRUE(copy.MountDiagnostics.empty()) << copy.MountDiagnostics.front().Message.CStr();
+	const SMount* project = copy.Mounts->Find("Project");
+	ASSERT_NE(project, nullptr);
+	ASSERT_TRUE(project->Volume.bCaseSensitive) << "the copy's mount reads as case-sensitive";
+
+	SMountRoots roots;
+	roots.EngineDir = paths::GetEngineDir();
+	roots.EngineContentDir = paths::GetEngineContentDir();
+	roots.EngineConfigDir = paths::GetEngineConfigPath().parent_path();
+	roots.ProjectDir = paths::GetEngineDir() / "Templates" / Template.ToPath();
+	std::vector<SDiagnostic> mountDiagnostics;
+	const auto original = std::make_shared<const CMountTable>(CMountTable::Resolve(roots, &mountDiagnostics));
+	ASSERT_TRUE(mountDiagnostics.empty()) << mountDiagnostics.front().Message.CStr();
+
+	CDerivedDataCache ddc;
+	ASSERT_TRUE(ddc.Open(copy.Tree.Root / FStringView("Кеш DDC 缓存").ToPath()));
+	const std::filesystem::path copyCook = GetCookedDir(copy.Tree.Root / "Кук копії", CookTarget);
+	const std::filesystem::path originalCook = GetCookedDir(copy.Tree.Root / "Кук оригіналу", CookTarget);
+
+	FString error;
+	const SCookResult first = CookProject(copy.Mounts, ddc, copyCook, error);
+	ASSERT_TRUE(error.IsEmpty()) << error.CStr();
+	ASSERT_TRUE(first.bSucceeded) << "the copy's cook:" << DescribeProblems(first.Problems).CStr();
+	const SCookResult second = CookProject(original, ddc, originalCook, error);
+	ASSERT_TRUE(error.IsEmpty()) << error.CStr();
+	ASSERT_TRUE(second.bSucceeded) << "the checkout's cook:" << DescribeProblems(second.Problems).CStr();
+	ddc.Close();
+
+	EXPECT_GT(first.Builds.Builds, 0u) << "the first cook over an empty DDC builds";
+	EXPECT_EQ(second.Builds.Builds, 0u) << "the second cook finds every output in the DDC: no build key depends on where the template lies";
+	EXPECT_EQ(first.CookId, second.CookId);
+	EXPECT_TRUE(SameCook(copyCook, originalCook));
+}
+}
+#endif
+
+
+TEST(TemplateCookTest, BlankCopiedIntoACaseSensitiveDirectoryCooksToTheSameLooseChunksAsTheCheckoutsBlank)
+{
+#if FRT_WITH_DEV_TOOLS
+	FRT_TEST_MEMORY_POOL();
+	// Its documents' types, under the module name its lock and its game module give them.
+	const test::CScopedTestTypes types({ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, "Blank");
+	ASSERT_TRUE(types.IsRegistered());
+	ExpectTheCopyCooksAsTheOriginal("Blank");
+#else
+	GTEST_SKIP() << "this build has no dev pipeline to cook with";
+#endif
+}
+
+TEST(TemplateCookTest, DemoCopiedIntoACaseSensitiveDirectoryCooksToTheSameLooseChunksAsTheCheckoutsDemo)
+{
+#if FRT_WITH_DEV_TOOLS
+	ExpectTheCopyCooksAsTheOriginal("Demo");
+#else
+	GTEST_SKIP() << "this build has no dev pipeline to cook with";
+#endif
+}
