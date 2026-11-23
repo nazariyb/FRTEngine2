@@ -1290,7 +1290,10 @@ uint32 CStreamableManager::SImpl::ProcessDecodeResults ()
 void CStreamableManager::SImpl::DiscardOutput (HAsset Slot, const IAssetType* Type, SDecodeOutput& Output, uint64 TypeEpoch, SAssetId64 Id,
 	EAssetTypeIndex AssetType, reflect::TypeId ReflectedType)
 {
-	if (Output.WorkerPayload != nullptr && Type != nullptr && TypeEpoch == Pool.GetEpoch())
+	// An output of the old epoch is discarded inside the barrier (Discard, ReleaseImage): the image is still mapped and its
+	// types bound until ReleaseModule, so its type's Unload - the old code - still destroys what the worker built (a
+	// table's rows, and the blocks the payload holds, which freeing Blocks alone would leak).
+	if (Output.WorkerPayload != nullptr && Type != nullptr && (TypeEpoch == Pool.GetEpoch() || bBarrierRunning))
 	{
 		SUnloadContext context { Slot, Id, AssetType, ReflectedType, false, false };
 		++NoWaitDepth;

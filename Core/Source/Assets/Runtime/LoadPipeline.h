@@ -463,8 +463,10 @@ struct CStreamableManager::SImpl
 	uint32 ProcessDecodeResults ();
 	/**
 	 * A decode output nobody will finalize: its blocks freed and its worker-built payload (SDecodeOutput::WorkerPayload,
-	 * bWorkerConstructible) destroyed first with its type's Unload, as H6's types expect - unless it is of an older epoch
-	 * than the pool's, which only engine code may free (§6.7 step 3: its blocks, no type code). DiscardLoadOutput does it
+	 * bWorkerConstructible) destroyed first with its type's Unload, as H6's types expect - also one of an older epoch than
+	 * the pool's while a barrier runs (§6.7 steps 3 and 5: the image is mapped and its types bound until ReleaseModule, so
+	 * the old code destroys it; its blocks alone would leak what the payload holds); outside a barrier an older epoch's
+	 * output loses only its blocks. DiscardLoadOutput does it
 	 * for a load's held output (one a Finalize adopted is the load's Payload, not discarded twice); DiscardDecodeDone for
 	 * the jobs queued and not yet handled.
 	 */
