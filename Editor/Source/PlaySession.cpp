@@ -58,9 +58,11 @@ void CPlaySession::End ()
 	}
 	const SGameContext context = MakeContext();
 	CallGame("EndPlay", [&] { Game->EndPlay(context); });
-	// The instance first: it may still refer to the world. The session's assets last, once nothing of it holds them.
+	// The instance first: it may still refer to the world. The session's assets last, once nothing of it holds them: what
+	// only the session held drops to the soft cache (V22).
 	Game.reset();
 	World.reset();
+	SessionAssets->Clear();
 	SessionAssets.reset();
 	std::printf("[play] stopped\n");
 }

@@ -8,7 +8,10 @@
 
 #include "EnginePaths.h"
 #include "WorldScene.h"
+#include "BuildConfig.h"
+#include "Assets/Manager/AssetManager.h"
 #include "Config/Config.h"
+#include "Engine/AssetStage.h"
 #include "Engine/Engine.h"
 #include "Engine/LaunchConfig.h"
 #include "Platform/FileSystem.h"
@@ -31,13 +34,19 @@ bool HasAutomationKeys (const config::CConfig& Config)
 		|| Config.Get("Automation", "ExitFrame", -1) >= 0
 		|| ParseVector3(Config.Get("Automation", "CameraMove", ""), vector)
 		|| ParseVector3(Config.Get("Automation", "CameraTurn", ""), vector)
-		|| Config.Get("Automation", "TimeOfDayFrame", -1) >= 0;
+		|| Config.Get("Automation", "TimeOfDayFrame", -1) >= 0
+		|| Config.Get("Automation", "ReloadGameModuleAtFrame", -1) >= 0;
 }
 }
 
 bool CAutomation::IsScriptedRun (const config::CConfig& Config)
 {
 	return HasAutomationKeys(Config) || Config.Get("Editor", "SmokeTest", false);
+}
+
+bool CAutomation::IsDeterministicStreaming (const config::CConfig& Config)
+{
+	return HasAutomationKeys(Config) && Config.Get("Automation", "DeterministicStreaming", true);
 }
 
 bool CAutomation::IsScratchEditRun (const config::CConfig& Config, const std::filesystem::path& ProjectDir, const std::filesystem::path& EngineDir)
@@ -94,17 +103,32 @@ void CAutomation::Configure (CEngine& Engine, const CWorldScene& World)
 	MotionEndFrame = Config.Get("Automation", "MotionEndFrame", -1);
 	TimeOfDayFrame = Config.Get("Automation", "TimeOfDayFrame", -1);
 	TimeOfDayValue = Config.Get("Automation", "TimeOfDayValue", World.Environment.TimeOfDay);
+	ReloadGameModuleAtFrame = Config.Get("Automation", "ReloadGameModuleAtFrame", -1);
+#if !FRT_WITH_GAME_HOT_RELOAD
+	if (ReloadGameModuleAtFrame >= 0)
+	{
+		std::fprintf(stderr, "[automation] ReloadGameModuleAtFrame needs a build with game hot reload; ignored\n");
+		ReloadGameModuleAtFrame = -1;
+	}
+#endif
 	bCaptureHdr = Config.Get("Automation", "CaptureHdr", true);
 	const FString capturePath = Config.Get("Automation", "CapturePath", "");
 	CapturePath = capturePath.IsEmpty() ? (paths::GetCaptureDir() / "automation") : capturePath.ToPath();
-	bActive = CaptureFrame >= 0 || ExitFrame >= 0 || bMotion || TimeOfDayFrame >= 0;
+	bActive = CaptureFrame >= 0 || ExitFrame >= 0 || bMotion || TimeOfDayFrame >= 0 || Config.Get("Automation", "ReloadGameModuleAtFrame", -1) >= 0;
 	// The engine applied the scripted-run rules at start-up from the same keys.
 	frt_assert(!bActive || HasAutomationKeys(Config));
 
+	// Textures (CTextureManager, until M8 moves them to the asset manager) and the asset manager (§8.10) stream
+	// deterministically; CEngine::StartUp switched the manager already, before the fonts and the first BuildWorld loaded.
+	const bool bDeterministic = bActive && Config.Get("Automation", "DeterministicStreaming", true);
+	if (CAssetStage* stage = Engine.GetAssetStage(); stage != nullptr && bDeterministic)
+	{
+		stage->SetDeterministic(true, 0u);
+	}
 #if !defined(FRT_HEADLESS)
 	if (graphics::CRenderer* renderer = Engine.GetRenderer())
 	{
-		renderer->GetScene().GetTextures().SetDeterministic(bActive && Config.Get("Automation", "DeterministicStreaming", true));
+		renderer->GetScene().GetTextures().SetDeterministic(bDeterministic);
 	}
 #endif
 }
@@ -133,8 +157,11 @@ void CAutomation::Update (CEngine& Engine, CWorldScene& World, graphics::CRender
 	graphics::CRenderer* renderer = Engine.GetRenderer();
 	if (View && renderer && CaptureFrame >= 0 && !bCaptureRequested && frame >= CaptureFrame)
 	{
-		// Textures still streaming would be missing from the image: the capture waits for them.
-		if (renderer->GetScene().IsStreamingIdle())
+		// Textures still streaming would be missing from the image, and an asset still loading could change it: the capture
+		// waits for both (M6 decision 41: the asset manager idle; IsStreamingIdle becomes Assets.IsIdle in M8).
+		const bool bTexturesIdle = renderer->GetScene().IsStreamingIdle();
+		const bool bAssetsIdle = Engine.GetAssets().IsIdle();
+		if (bTexturesIdle && bAssetsIdle)
 		{
 			View->RequestCapture(CapturePath, bCaptureHdr);
 			bCaptureRequested = true;
@@ -147,7 +174,9 @@ void CAutomation::Update (CEngine& Engine, CWorldScene& World, graphics::CRender
 		}
 		else if (frame >= CaptureFrame + CaptureTimeoutFrames)
 		{
-			std::fprintf(stderr, "[automation] error: textures still streaming at frame %llu, %lld frames past CaptureFrame; no capture written\n",
+			const char* what = !bTexturesIdle && !bAssetsIdle ? "textures still streaming and assets still loading"
+				: !bTexturesIdle ? "textures still streaming" : "assets still loading (the asset manager is not idle)";
+			std::fprintf(stderr, "[automation] error: %s at frame %llu, %lld frames past CaptureFrame; no capture written\n", what,
 				static_cast<unsigned long long>(frame), static_cast<long long>(CaptureTimeoutFrames));
 			std::fflush(stderr);
 			bCaptureRequested = true;

@@ -35,13 +35,19 @@ namespace frt
  *   CaptureFrame / CapturePath / CaptureHdr  PNG (+ linear PFM) of the view at a frame; the log
  *                                            line prints the camera pose for reference renders
  *   CaptureTimeoutFrames                     how long past CaptureFrame a capture may wait for
- *                                            texture streaming (default 600; then the run fails)
+ *                                            texture streaming and asset loads (default 600; then
+ *                                            the run fails)
  *   ExitFrame                                quit once that frame is reached and captures are written
  *   ProfileFrames                            average GPU scope times over the frames before exit
  *   CameraMove / CameraTurn / Motion*Frame   deterministic camera motion (ghosting tests)
  *   TimeOfDayFrame / TimeOfDayValue          a lighting change mid-run (lag tests)
- *   DeterministicStreaming                   default true; false streams textures as interactive
- *                                            runs do (captures are then not repeatable)
+ *   ReloadGameModuleAtFrame                  at that frame the Launcher reloads the game module along
+ *                                            the path a newer build takes (EndPlay, the game and the
+ *                                            world reset, ReloadGameModule, BuildWorld, BeginPlay;
+ *                                            M6 decision 27); no file is touched. Builds with game
+ *                                            hot reload only (FRT_WITH_GAME_HOT_RELOAD)
+ *   DeterministicStreaming                   default true; false streams textures and loads assets as
+ *                                            interactive runs do (captures are then not repeatable)
  *   Visible                                  the window of any scripted run, smoke tests included, on
  *                                            the screen to watch it; still never activated (below)
  * Update runs once per frame after the frame's camera was taken, so motion lands a frame later -
@@ -54,7 +60,10 @@ namespace frt
  * arriving one frame later changes a capture taken hundreds of frames after. Raster captures of
  * identical binaries are bit-identical; path-traced ones still vary very slightly, as the
  * radiance cache inserts with GPU atomics. A capture waits for streaming to finish: it is taken
- * on the first frame from CaptureFrame on with no texture still loading.
+ * on the first frame from CaptureFrame on with no texture still loading and the asset manager idle
+ * (CAssetManager::IsIdle, M6 decision 41), so an asynchronous load never races a capture. The asset
+ * manager streams deterministically too (CStreamableManager's deterministic mode, §8.10), from the
+ * asset stage's start, before the fonts and the first BuildWorld load (IsDeterministicStreaming).
  *
  * Scripted runs see only what they were started with (design §5.4, §13.5): CEngine::StartUp applies
  * ApplyScriptedRunRules to every run IsScriptedRun recognises - one with an [Automation] key that
@@ -101,13 +110,18 @@ public:
 	// command line), for the opened project and this engine (the paths overload; the other passes them explicitly).
 	static void ApplyScriptedRunRules (config::CConfig& Config);
 	static void ApplyScriptedRunRules (config::CConfig& Config, const std::filesystem::path& ProjectDir, const std::filesystem::path& EngineDir);
+	// The run streams deterministically: an [Automation] key that makes it scripted, and DeterministicStreaming (default
+	// true). CEngine::StartUp switches the asset stage's manager to deterministic mode with it, before anything loads.
+	[[nodiscard]] static bool IsDeterministicStreaming (const config::CConfig& Config);
 
 	// Reads the [Automation] keys; a scripted run also switches the renderer to deterministic
-	// texture streaming.
+	// texture streaming and the asset manager to deterministic mode (CAssetStage::SetDeterministic).
 	void Configure (CEngine& Engine, const CWorldScene& World);
 
 	// True when any [Automation] key is set: the run is scripted.
 	bool IsActive () const { return bActive; }
+	// [Automation] ReloadGameModuleAtFrame names Frame (M6 decision 27): the host reloads the game module now.
+	[[nodiscard]] bool IsReloadFrame (uint64 Frame) const { return ReloadGameModuleAtFrame >= 0 && static_cast<uint64>(ReloadGameModuleAtFrame) == Frame; }
 
 	// View may be null (headless): captures and GPU profiling are then skipped.
 	void Update (CEngine& Engine, CWorldScene& World, graphics::CRenderView* View, float RealDeltaSeconds);
@@ -128,6 +142,7 @@ private:
 	bool bMotion = false;
 	int64 TimeOfDayFrame = -1;
 	float TimeOfDayValue = 0.5f;
+	int64 ReloadGameModuleAtFrame = -1;
 	std::vector<std::pair<FString, std::pair<double, uint32>>> Profile;
 	double CpuFrameMs = 0.0;
 	uint32 CpuFrames = 0u;

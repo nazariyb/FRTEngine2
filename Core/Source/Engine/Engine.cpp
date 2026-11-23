@@ -12,18 +12,15 @@
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/FileWatcherService.h"
-#include "Assets/Manager/AssetManager.h"
-#include "Assets/Manager/LoadSet.h"
 #include "Assets/Meta/AssetRepairs.h"
-#include "Assets/Meta/Migrations.h"
 #include "Assets/MountPaths.h"
-#include "Assets/OwnerLock.h"
 #include "Assets/Pipeline/BuilderRegistry.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Types/DataTableType.h"
 #include "Assets/Validation/DataValidator.h"
-#include "Assets/Vcs/VcsProviderSet.h"
 #include "ECS/ComponentRegistry.h"
 #include "ECS/CoreComponents.h"
+#include "Engine/AssetStage.h"
 #include "Engine/Automation.h"
 #include "Engine/GameModule.h"
 #include "Graphics/GraphicsComponents.h"
@@ -31,10 +28,10 @@
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Memory/Memory.h"
-#include "Platform/FileLock.h"
 #include "Platform/Module.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
+#include "Platform/Thread.h"
 #include "Profiler/CpuProfiler.h"
 #include "Project/Project.h"
 #include "Reflect/TypeRegistry.h"
@@ -87,6 +84,10 @@ void CCoreModuleReleaseListener::OnModuleRelease (platform::EModuleReleasePhase 
 			// The types and component types the module registered refer to its image (their descriptors, names, functions):
 			// released-type stubs from here on.
 			reflect::CTypeRegistry::Get().ReleaseModule(Image);
+			// §6.7 step 6 (M6 decision 23): the engine-owned empty tables of the row types the module took with it, now
+			// released-type stubs. The streamable manager's ReleaseImage pointed every slot that showed one at the Unbound
+			// sentinel first.
+			(void)assets::ReleaseTablePlaceholders(true);
 #if FRT_WITH_DEV_TOOLS
 			// The game's builders, importers and cross-asset validators (ABI 9's registrar members, M6 decision 2): objects of
 			// its image, which only dev builds register.
@@ -187,12 +188,12 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		return true;
 	}
 
-	// 4b. The derived-data cache, for the renderer's shader cache and the asset registry's parsed documents (4d), in
-	//     dev builds with a renderer: Release builds nothing at run time (shaders still compile there until the
-	//     cook ships DXIL, M12), and headless builds have no shaders, so they neither resolve the
-	//     store nor create one. A store that cannot be opened costs speed, never correctness:
-	//     everything is built as without one.
-#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+	// 4b. The derived-data cache, for the renderer's shader cache, the asset registry's parsed documents and the asset
+	//     stage's build service (4d), in dev builds, Development-Headless included (M6 decision 35: it builds and loads
+	//     data like Development): Release builds nothing at run time (shaders still compile there until the cook ships
+	//     DXIL, M12), so it neither resolves the store nor creates one. A store that cannot be opened costs the shader
+	//     cache speed, never correctness; the stage then cannot build data, and says so.
+#if FRT_WITH_DEV_TOOLS
 	{
 		DerivedData = std::make_unique<assets::CDerivedDataCache>();
 		FString error;
@@ -240,173 +241,49 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		}
 	}
 	InputActions.SetFileWatcher(FileWatcher.get());
+#endif
 
-	// 4d. The asset registry, for a project (design §5.4): its snapshots load and its scans run on the workers
-	//     while the window and the renderer come up; hosts wait for the initial scan only before their first
-	//     BuildWorld. Only a host that asked to write (the editor) takes the project's writer lock, and only
-	//     outside read-only runs; without the lock the registry writes nothing. A second writer does not start
-	//     (§5.9) unless the project lets it be a read-only guest; in engine-owner mode the engine's lock is taken
-	//     best-effort too (assets::ClaimAssetOwnership says why). Every host's registry runs the meta lifecycle
-	//     (design §4.7, assets::SLifecycleDesc), live from its Pump: the writer's repairs (it creates, restores and
-	//     re-GUIDs metas through each mount's VCS provider), a reader's or a guest's reports alone (META001 and the
-	//     rest), with no provider and so no git spawned (edit [55]).
-	if (paths::HasProject() && Config.Get("Assets", "Registry", true))
+	// 4d. The asset stage (Engine/AssetStage.h; design §8.1 steps 6-7, M6 decisions 35, 39, 50, 52): in dev builds the
+	//     registry - the project's, which only a host that asked to write (the editor) owns, outside read-only runs and
+	//     with the MIG001 gate, or a private read-only one over /Engine where no project registry runs - and in Release
+	//     the cook's registry; then the I/O backend, the dispatcher, the build service (dev), the slot table and the
+	//     streamable and asset managers. The registry's scan overlaps the window and the renderer coming up; hosts wait
+	//     for it before their first BuildWorld. A second writer of the project does not start (§5.9).
 	{
-		assets::SAssetRegistryDesc registry;
-		registry.Mounts = MountTable;
-		registry.Pool = WorkerPool.get();
-		registry.Watcher = FileWatcher.get();
-		// Parsed documents cached in the DDC's Intermediate bucket (Assets/Pipeline/TreeCache.h, §5.5): a re-gather after a
-		// type change parses nothing. Null where 4b made no DDC (headless, Release): the registry then parses every time.
-		registry.Ddc = DerivedData.get();
-		registry.Owner = assets::EAssetRegistryOwner::Project;
-		const assets::SMount* project = MountTable->Find(assets::ProjectMountId);
-		const assets::SMount* engine = MountTable->Find(assets::EngineMountId);
-		assets::SAssetOwnershipRequest request;
-		request.Root = paths::GetProjectDir();
-		request.RulesFile = project != nullptr ? project->RulesFile : std::filesystem::path();
-		request.bReadOnly = !Desc.bAssetWriter || Config.Get("Assets", "ReadOnly", false);
-		AssetLifecycle = std::make_unique<assets::SLifecycleDesc>();
-		AssetLifecycle->Settings = assets::SAssetEditorSettings::FromConfig(Config);
-		AssetLifecycle->ProjectSalt = FString(paths::GetProject().GetAssetSalt());
-		AssetLifecycle->bLive = true;
-		AssetLifecycle->bRepairs = !request.bReadOnly;   // what this host asks for; the claim below settles it
-		registry.Lifecycle = AssetLifecycle.get();
-		if (engine != nullptr && assets::ClaimsEngineOwnership(assets::IsEngineOwnerMode(engine->OwnerRoot, request.Root,
-			Config.Get("Assets", "EngineWritable", false)), registry.Lifecycle))
+		SAssetStageDesc stage;
+		stage.Config = &Config;
+		stage.Pool = WorkerPool.get();
+		stage.MemoryPool = &MemoryPool;
+		stage.MainThreadId = platform::GetCurrentThreadId();
+		stage.Mounts = MountTable;
+		stage.Watcher = FileWatcher.get();
+		stage.Ddc = DerivedData.get();
+		if (paths::HasProject())
 		{
-			request.EngineRoot = engine->OwnerRoot;
+			stage.ProjectDir = paths::GetProjectDir();
+			stage.ProjectSalt = FString(paths::GetProject().GetAssetSalt());
 		}
-		// The MIG001 gate (design §14.8; assets::IsMigrationGateOn, on unless [Assets] MigrationGate=0): a project behind the engine's content
-		// migrations opens read-only, as with [Assets] ReadOnly=1 - no meta or registry file is written - until
-		// `FRT.bat assets migrate --all` brings it up to date. Content/ is not covered yet: the material library still
-		// writes a model's missing _mat<N>.frtmat.yml and upgrades an old material until its asset-manager façade
-		// (M7 or later). Every host logs it, and an asset writer's window title says it; the editor alone asks, in a
-		// dialog that offers the project manager's migration (GetMigrationNotice, EditorMain.cpp), and never in a
-		// scripted run. An engine behind keeps engine-owner mode from writing /Engine (`migrate --all --engine` is its
-		// migration). A project a newer engine migrated is read-only the same way, and offered no migration.
-		if (assets::IsMigrationGateOn(Config))
+		stage.bAssetWriter = Desc.bAssetWriter;
+		AssetStage = std::make_unique<CAssetStage>();
+		const bool bStageStarted = AssetStage->StartUp(stage);
+		MigrationNotice = AssetStage->GetMigrationNotice();
+		bMigrationNoticeOfNewerEngine = AssetStage->IsMigrationNoticeOfNewerEngine();
+		Desc.WindowTitle += AssetStage->GetWindowTitleSuffix();
+		if (!bStageStarted)
 		{
-			bool bNewerEngine = false;
-			if (const std::optional<SDiagnostic> gap = assets::FindMigrationGap(request.Root, "/Project", false, &bNewerEngine))
-			{
-				MigrationNotice = gap->Message;
-				bMigrationNoticeOfNewerEngine = bNewerEngine;
-				log::Error(log::Assets, "MIG001 {}: this {} opens it read-only", gap->Message, Desc.bAssetWriter ? "editor" : "host");
-				Config.SetOverride("Assets", "ReadOnly", "1");
-				request.bReadOnly = true;
-				if (Desc.bAssetWriter)
-				{
-					Desc.WindowTitle += bNewerEngine ? " (read-only: content of a newer engine, MIG001)"
-						: " (read-only: content behind the engine, MIG001)";
-				}
-			}
-			else if (!request.EngineRoot.empty())
-			{
-				if (const std::optional<SDiagnostic> engineGap = assets::FindMigrationGap(request.EngineRoot, "/Engine", true))
-				{
-					log::Warning(log::Assets, "MIG001 {}: /Engine stays read-only for this editor", engineGap->Message);
-					request.EngineRoot.clear();
-				}
-			}
-		}
-		// The lock, then the roll-forward of an operation a previous run left unfinished (assets::TakeOwnership), before
-		// anything is scanned. It goes through the mounts' providers: detected here, on this thread, only once this
-		// process holds a root's lock and its journal holds such an operation (a crash mid-command: git is spawned once
-		// per mount); a refused second writer or a guest spawns none. Otherwise a writer detects them on a worker once its
-		// registry runs, and nothing waits for git at start-up.
-		std::vector<std::pair<assets::MountId, assets::IVcsProvider*>> rollProviders;
-		if (!request.bReadOnly)
-		{
-			request.Mounts = MountTable.get();
-			request.DetectProviders = [this, &rollProviders] () -> std::span<const std::pair<assets::MountId, assets::IVcsProvider*>>
-			{
-				if (VcsProviders == nullptr)
-				{
-					VcsProviders = std::make_unique<assets::CVcsProviderSet>();
-					VcsProviders->DetectNow(*MountTable, {}, AssetLifecycle->Settings.VcsProvider);
-					rollProviders = VcsProviders->GetProviders();
-				}
-				return rollProviders;
-			};
-		}
-		assets::SAssetOwnership ownership = assets::ClaimAssetOwnership(request);
-		const std::vector<FString> unfinished = assets::DescribeUnfinishedOperations(request, ownership, ownership.IsWriter()
-			&& registry.Lifecycle != nullptr && registry.Lifecycle->bRepairs);
-		switch (ownership.Role)
-		{
-		case assets::EOwnerRole::Writer:
-			AssetOwnerLock = std::make_unique<platform::CExclusiveFileLock>(std::move(*ownership.Root.Lock));
-			registry.bWriter = true;
-			break;
-		case assets::EOwnerRole::Guest:
-			log::Info(log::Assets, "{} owns /Project: this editor runs as a read-only guest (Safety.GuestProcesses) and writes no registry "
-				"files or metas", ownership.Root.Owner);
-			Desc.WindowTitle += " (read-only guest)";
-			AssetLifecycle->Owner = ownership.Root.Owner;   // its META001 names the process that creates the meta (§5.9)
-			break;
-		case assets::EOwnerRole::Refused:
-			StartUpError = FString::Format("{} owns /Project.\n\nClose it, or set Safety.GuestProcesses: true in the project's "
-				"Config/Assets.yml to open it read-only beside it.", ownership.Root.Owner);
-			log::Error(log::Assets, "{} owns /Project: this editor does not start", ownership.Root.Owner);
+			StartUpError = AssetStage->GetStartUpError();
 			// Everything made so far goes as ShutDown takes it down: no window or renderer exists yet.
 			bStarted = true;
 			ShutDown();
 			return false;
-		case assets::EOwnerRole::Failed:
-			log::Warning(log::Assets, "cannot take the writer lock of /Project ({}): this editor writes no registry files", ownership.Root.Error);
-			break;
-		case assets::EOwnerRole::ReadOnly:
-			break;
 		}
-		for (const FString& line : unfinished)
+		// [Automation] DeterministicStreaming (Engine/Automation.h, §8.10): a scripted run's loads publish in issue order from
+		// here on, the UI's fonts and the first BuildWorld's included.
+		if (bScriptedRun && CAutomation::IsDeterministicStreaming(Config))
 		{
-			log::Warning(log::Assets, "{}", line);
-		}
-		if (ownership.OwnsEngine())
-		{
-			EngineOwnerLock = std::make_unique<platform::CExclusiveFileLock>(std::move(*ownership.Engine.Lock));
-			registry.bEngineMetasWritable = true;
-		}
-		else if (!request.EngineRoot.empty() && registry.bWriter)
-		{
-			log::Info(log::Assets, "{}: /Engine stays read-only for this editor", ownership.Engine.Owner.IsEmpty()
-				? FString::Format("cannot take the writer lock of /Engine ({})", ownership.Engine.Error)
-				: FString::Format("{} owns /Engine", ownership.Engine.Owner));
-		}
-		// The writer's providers, one per mount (/Engine's too, which engine-owner mode repairs): already detected for the
-		// roll-forward, or detected on a worker now and handed to the repairs as each arrives (CAssetRepairs::SetProvider;
-		// every run holds until the last one). A reader asks no VCS.
-		AssetLifecycle->bRepairs = registry.bWriter;
-		const bool bDetectProviders = registry.bWriter && VcsProviders == nullptr;
-		if (registry.bWriter && VcsProviders != nullptr)
-		{
-			AssetLifecycle->Providers = VcsProviders->GetProviders();
-		}
-		AssetLifecycle->bProvidersPending = bDetectProviders;
-		AssetRegistry = std::make_unique<assets::CAssetRegistry>(std::move(registry));
-		AssetRegistry->Start();
-		frt_assert(AssetRegistry->GetDerivedDataCache() == DerivedData.get());   // its tree cache is the engine's DDC
-		if (bDetectProviders)
-		{
-			VcsProviders = std::make_unique<assets::CVcsProviderSet>();
-			VcsProviders->DetectAsync(*WorkerPool, *MountTable, {}, AssetLifecycle->Settings.VcsProvider,
-				[this] (assets::MountId Mount, assets::IVcsProvider* Provider)
-				{
-					// The registry may have gone first (ShutDown); the providers outlive it either way.
-					if (AssetRegistry != nullptr && AssetRegistry->GetRepairs() != nullptr)
-					{
-						AssetRegistry->GetRepairs()->SetProvider(Mount, Provider);
-					}
-				});
+			AssetStage->SetDeterministic(true, 0u);
 		}
 	}
-#endif
-
-	// 4e. The asset stage's front door and the module's set (SGameContext::Assets, ::ModuleAssets), in every host that runs
-	//     a frame: stand-ins until the asset stage takes this place (M6 decisions 39, 50; piece K6).
-	Assets = std::make_unique<assets::CAssetManager>(assets::SAssetManagerDesc {});
-	ModuleAssets = std::make_unique<assets::CLoadSet>("Module");
 
 	// 5. Real-time clock.
 	Clock = std::make_unique<CTimer>();
@@ -475,6 +352,8 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	}
 #endif
 	Graphics->Renderer = std::make_unique<graphics::CRenderer>(Graphics->Window.get(), *WorkerPool, shaderCache, FileWatcher.get());
+	// The renderer's one attach point (M6 decision 10): the I/O backend gets the device, the scene's GPU tick the manager.
+	Graphics->Renderer->AttachAssets(AssetStage->GetStreamableManager());
 	Graphics->Renderer->Resize(display.FullscreenMode == EFullscreenMode::Fullscreen);
 	DisplayOptions = Graphics->Renderer->GetDisplayOptions();
 	// Clamp the config's monitor index before anything indexes per-monitor data with it.
@@ -490,10 +369,11 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	HeadlessMaterials = std::make_unique<graphics::CMaterialLibrary>();
 #endif
 
-	// 8. UI.
+	// 8. UI, its fonts the engine's font assets read through the asset manager (ReadRaw, in a loading phase: design §14.6,
+	//    M6 decisions 39 and 52).
 #if !defined(FRT_HEADLESS)
 	Graphics->Ui = std::make_unique<CImGuiLayer>();
-	Graphics->Ui->StartUp(*Graphics->Window, *Graphics->Renderer, Desc.UiIniPath);
+	Graphics->Ui->StartUp(*Graphics->Window, *Graphics->Renderer, AssetStage->GetAssets(), Desc.UiIniPath);
 #endif
 
 	bStarted = true;
@@ -524,22 +404,53 @@ bool CEngine::ReloadGameModule ()
 		GameModuleError = "no game module to reload";
 		return false;
 	}
-	return GameModule->Load(name);
+	const bool bLoaded = GameModule->Load(name);
+	// The stage's resume (decision 24) and the dirty documents' transient builds (decision 25) when it loaded; the stage
+	// does nothing after a Load that failed.
+	if (AssetStage)
+	{
+		AssetStage->OnModuleLoaded(*GameModule);
+	}
+	return bLoaded;
 }
 
-void CEngine::EndAssetRegistry ()
+assets::CAssetRegistry* CEngine::GetAssetRegistry ()
 {
-	if (AssetRegistry)
+	return AssetStage ? AssetStage->GetAssetRegistry() : nullptr;
+}
+
+void CEngine::UnloadGameModuleForExit ()
+{
+	// Decision 6: the build service and the registry quiesce (the exit snapshot keeps the game's type tables, their types
+	// still bound), then the game module unloads through its barrier, which destroys every game payload with the old code.
+	// No stage component goes; the stage keeps pumping engine-only work. The host has destroyed what holds the module's code.
+	if (GameModule)
 	{
-		AssetRegistry->ShutDown();
-		AssetRegistry.reset();
+		if (AssetStage)
+		{
+			AssetStage->UnloadGameModuleForExit(*GameModule);
+		}
+		else
+		{
+			GameModule->Unload();
+		}
 	}
-	// The registry kept pointers into both.
-	VcsProviders.reset();
-	AssetLifecycle.reset();
-	// The locks go once nothing writes any more.
-	EngineOwnerLock.reset();
-	AssetOwnerLock.reset();
+}
+
+void CEngine::ShutDownAssetStage ()
+{
+	if (!AssetStage)
+	{
+		return;
+	}
+#if !defined(FRT_HEADLESS)
+	// A renderer that still exists (the project-manager fallback) lets go of the stage's manager first.
+	if (Graphics && Graphics->Renderer)
+	{
+		Graphics->Renderer->AttachAssets(nullptr);
+	}
+#endif
+	AssetStage->ShutDown();
 }
 
 void CEngine::ShutDown ()
@@ -550,22 +461,12 @@ void CEngine::ShutDown ()
 	}
 	bStarted = false;
 
-	// The asset registry first, while the game's types are still bound - the order the spec states the other way round
-	// (§6.1, §6.7 "Exit is a module unload too", §8.1). Its ShutDown finishes the deferred computed tags, which run the
-	// module's code, and writes the exit snapshot, which keeps a type table only for a bound type: after the barrier the
-	// game's tables are Unbound, the snapshot would drop them, and the next start would analyze every record of a game
-	// type again. The registry holds no payload and no code of the module (it is a module-release listener whose work
-	// survives a drain), so ending it first costs the module's release nothing. It also goes before the file watcher it
-	// subscribes to and the worker pool.
-	EndAssetRegistry();
-	// Then the game module (design §6.1, §6.7: exit is a module unload too), through its barrier, while everything else
-	// a listener releases - the type and component registries, the worker pool it drains - still stands. The host has
-	// destroyed what holds its code.
-	if (GameModule)
-	{
-		GameModule->Unload();
-		GameModule.reset();
-	}
+	// Decision 6: the asset stage's exit first - the build service and the registry quiesce, then the game module unloads
+	// through its barrier (design §6.1, §6.7: exit is a module unload too) while everything else a listener releases - the
+	// type and component registries, the worker pool it drains, the stage's manager - still stands, so no game payload
+	// outlives its code and the next start analyzes nothing.
+	UnloadGameModuleForExit();
+	GameModule.reset();
 	CoreReleaseListener.reset();
 
 	// The exact reverse of StartUp, with the GPU idle first: the UI backend and the renderer
@@ -573,22 +474,34 @@ void CEngine::ShutDown ()
 #if !defined(FRT_HEADLESS)
 	if (Graphics)
 	{
-		// A host leaving through an exception may have left the frame mid-recording.
-		Graphics->Renderer->AbandonFrame();
-		Graphics->Renderer->FlushCommandQueue();
-		Graphics->Ui->ShutDown();
-		Graphics->Ui.reset();
-		Graphics->Renderer.reset();
+		if (Graphics->Renderer)
+		{
+			// A host leaving through an exception may have left the frame mid-recording.
+			Graphics->Renderer->AbandonFrame();
+			Graphics->Renderer->FlushCommandQueue();
+		}
+		if (Graphics->Ui)
+		{
+			Graphics->Ui->ShutDown();
+			Graphics->Ui.reset();
+		}
+		if (Graphics->Renderer)
+		{
+			// The manager's wait until idle (at most 10 s), then the device away from the I/O backend (decision 10).
+			Graphics->Renderer->AttachAssets(nullptr);
+			Graphics->Renderer.reset();
+		}
 		Graphics->Window.reset();
 		Graphics.reset();
 	}
 #endif
 	HeadlessMaterials.reset();
-	// The asset stage's stand-ins, after the renderer, where the stage's ShutDown will be (M6 decision 6).
-	ModuleAssets.reset();
-	Assets.reset();
-	// After the renderer, whose libraries subscribe to it; the input actions (a member, destroyed
-	// later) end theirs first. Ends every subscription left.
+	// The asset stage last of the asset system (decision 50): the leak report, the drains, every slot unloaded, its parts in
+	// reverse, the registry and the owner locks.
+	ShutDownAssetStage();
+	AssetStage.reset();
+	// After the renderer, whose libraries subscribe to it, and the stage, whose registry does; the input actions (a member,
+	// destroyed later) end theirs first. Ends every subscription left.
 	InputActions.SetFileWatcher(nullptr);
 	FileWatcher.reset();
 #if FRT_WITH_DEV_TOOLS
@@ -655,15 +568,13 @@ float CEngine::BeginFrame ()
 		FRT_CPU_SCOPE("Engine.WorkerCompletions");
 		WorkerPool->PumpCompletions();
 	}
-#if FRT_WITH_DEV_TOOLS
-	if (AssetRegistry)
 	{
-		// What those completions brought the registry (scan batches, Analyze results) is committed this frame,
-		// at most its frame budget of it (Assets/AssetRegistry.h).
-		FRT_CPU_SCOPE("Assets.Registry");
-		AssetRegistry->Pump();
+		// The asset stage's full Pump (M6 decision 40): what those completions brought is committed - the registry's scan
+		// batches and Analyze results (its frame budget), the build service's steps - and loads move on, finalize within
+		// [Assets] FinalizeBudgetMs and publish, before the host's simulation sees the frame.
+		FRT_CPU_SCOPE("Assets.Pump");
+		AssetStage->Pump(FrameIndex);
 	}
-#endif
 
 #if !defined(FRT_HEADLESS)
 	// Waits for this frame's GPU slot and retires what it used. Before the UI, so everything the
@@ -742,14 +653,14 @@ graphics::CMaterialLibrary& CEngine::GetMaterials ()
 
 assets::CAssetManager& CEngine::GetAssets ()
 {
-	frt_assert(Assets);
-	return *Assets;
+	frt_assert(AssetStage);
+	return AssetStage->GetAssets();
 }
 
 assets::CLoadSet& CEngine::GetModuleAssets ()
 {
-	frt_assert(ModuleAssets);
-	return *ModuleAssets;
+	frt_assert(AssetStage);
+	return AssetStage->GetModuleAssets();
 }
 
 bool CEngine::IsExclusiveFullscreen () const

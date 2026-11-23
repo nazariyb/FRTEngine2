@@ -16,8 +16,10 @@
 #include "Assets/BuildScheduler.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Runtime/AssetPtr.h"
 #include "Assets/Validation/DataValidator.h"
 #include "Engine/GameModule.h"
+#include "Platform/Thread.h"
 #include "Profiler/CpuProfiler.h"
 #include "Reflect/ReflectMacros.h"
 
@@ -38,7 +40,9 @@ using namespace frt::test_game;
  *	- layout   TestGame.Weapon's fields behind two FRT_TRANSIENT members (LayoutHash only: the same schema, defaults and tags);
  *	- field    TestGame.Weapon gains a searchable field, Weight (its TagSchemaHash changes, no other type's does);
  *	- rules    TestGame.Weapon's Damage gains meta::FormerNames("Dmg") and meta::Range(0, 11): the same tag keys, defaults
- *	           and schema record, only what gathering reads besides them (TagSchemaHash v6) changes.
+ *	           and schema record, only what gathering reads besides them (TagSchemaHash v6) changes;
+ *	- gone     TestGame.Weapon is not registered, nor TestGame.Gadget (whose soft reference names it): only TestGame.AmmoRow
+ *	           (M6 decision 24: a type gone after a reload, M6 piece K6).
  * Every variant registers Test.Named (ABI 9, M6 brief S0 item 9) last, after its own types, so no TypeId of the M5 types
  * moves in a fresh process: a data asset with one field, DisplayName, whose destructor counts into the module's payload
  * counter (FrtTestGame_GetPayloadCounters).
@@ -55,11 +59,21 @@ struct SInputActionMapTarget {};
 struct SInputActionTarget {};
 struct SDataTableTarget {};
 
+// Every construction of a row runs it (FrtTestGame_ArmRowGate, M6 piece K6's V19): a table's decode builds its rows on a
+// worker, so this is the module's code running inside a decode.
+void OnAmmoRowConstructed () noexcept;
+
 struct SAmmoRow
 {
 	int32 Damage = 10;
 	float Speed = 300.f;
 	FString Caliber;
+
+	SAmmoRow () noexcept { OnAmmoRowConstructed(); }
+	SAmmoRow (const SAmmoRow&) = default;
+	SAmmoRow (SAmmoRow&&) noexcept = default;
+	SAmmoRow& operator= (const SAmmoRow&) = default;
+	SAmmoRow& operator= (SAmmoRow&&) noexcept = default;
 };
 
 // The fields every Weapon variant shares, in the base order.
@@ -268,6 +282,10 @@ void RegisterVariantTypes (const reflect::STypeRegistrar& Registrar, FStringView
 	else if (Variant == "rules")
 	{
 		(void)FRT_REGISTER_TYPES(Registrar, SWeaponRules, SAmmoRow, SGadget);
+	}
+	else if (Variant == "gone")
+	{
+		(void)FRT_REGISTER_TYPES(Registrar, SAmmoRow);
 	}
 	else
 	{
@@ -549,4 +567,49 @@ extern "C" __declspec(dllexport) uint32 FrtTestGame_GetRegisterCalls ()
 extern "C" __declspec(dllexport) SDestroyCounter* FrtTestGame_GetPayloadCounters ()
 {
 	return &test_game::types::NamedDestroyed;
+}
+
+
+// ---- M6 piece K6: the asset stage's tests (Core-Test/Engine/AssetStageTest.cpp) ----
+
+namespace
+{
+std::atomic<uint32> RowConstructions = 0u;
+std::atomic<SModuleGate*> RowGate = nullptr;
+std::atomic<uint64> RowGateOwner = 0u;
+
+// A Core-type asset (frt.Raw) a static of the module holds: released when the module unloads, by its static destructors
+// (DLL_PROCESS_DETACH), so after the barrier's phases ran.
+assets::TAssetPtr<test_game::types::SRawTarget> HeldRaw;
+}
+
+void test_game::types::OnAmmoRowConstructed () noexcept
+{
+	RowConstructions.fetch_add(1u, std::memory_order_acq_rel);
+	if (platform::GetCurrentThreadId() == RowGateOwner.load(std::memory_order_acquire))
+	{
+		return;   // the arming thread (the main thread: default instances, Finalize) never waits
+	}
+	if (SModuleGate* gate = RowGate.exchange(nullptr, std::memory_order_acq_rel))
+	{
+		WaitAtGate(*gate);
+		gate->Returned.fetch_add(1, std::memory_order_acq_rel);
+	}
+}
+
+extern "C" __declspec(dllexport) void FrtTestGame_ArmRowGate (SModuleGate* Gate, uint64 OwnerThreadId)
+{
+	RowGateOwner.store(OwnerThreadId, std::memory_order_release);
+	RowGate.store(Gate, std::memory_order_release);
+}
+
+extern "C" __declspec(dllexport) uint32 FrtTestGame_GetRowConstructions ()
+{
+	return RowConstructions.load(std::memory_order_acquire);
+}
+
+extern "C" __declspec(dllexport) bool FrtTestGame_HoldRaw (const assets::HAsset* Slot)
+{
+	HeldRaw = assets::TAssetPtr<test_game::types::SRawTarget>::FromSlot(*Slot);
+	return HeldRaw.IsValid();
 }

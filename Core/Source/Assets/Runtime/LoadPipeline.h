@@ -413,6 +413,9 @@ struct CStreamableManager::SImpl
 	bool bListening = false;
 	bool bGated = false;                              // from a barrier's Gate to its resume: nothing new is issued
 	bool bBarrierRunning = false;                     // from Gate to AfterUnload
+	// The pool's epoch when the last barrier ended (0: none yet): a decode output stamped at or after it was built since the
+	// last module release, so its types are bound for as long as no barrier runs (DiscardOutput).
+	uint64 FirstBoundEpoch = 0u;
 	bool bResumePending = false;                      // a barrier ran and the resume has not
 	uint32 RememberedLoads = 0u;                      // the last barrier's loads to issue again
 	std::vector<reflect::TypeId> BarrierTypes;        // the released image's types the barrier found (Debug's Verify)
@@ -463,8 +466,11 @@ struct CStreamableManager::SImpl
 	uint32 ProcessDecodeResults ();
 	/**
 	 * A decode output nobody will finalize: its blocks freed and its worker-built payload (SDecodeOutput::WorkerPayload,
-	 * bWorkerConstructible) destroyed first with its type's Unload, as H6's types expect - unless it is of an older epoch
-	 * than the pool's, which only engine code may free (§6.7 step 3: its blocks, no type code). DiscardLoadOutput does it
+	 * bWorkerConstructible) destroyed first with its type's Unload, as H6's types expect, whenever that code is still
+	 * mapped: inside a barrier (§6.7 steps 3 and 5: the image is mapped and its types bound until ReleaseModule, so the old
+	 * code destroys it; its blocks alone would leak what the payload holds), and for an output stamped at or after
+	 * FirstBoundEpoch, whatever moved the pool's epoch since (CAssetStage::ShutDown's drain, decision 50, releases no
+	 * module). Only an output from before a barrier, met after it, loses just its blocks. DiscardLoadOutput does it
 	 * for a load's held output (one a Finalize adopted is the load's Payload, not discarded twice); DiscardDecodeDone for
 	 * the jobs queued and not yet handled.
 	 */

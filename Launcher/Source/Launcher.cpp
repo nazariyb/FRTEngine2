@@ -3,7 +3,13 @@
  * world and one view straight into the swap chain, and runs the frame. The debug tools are an
  * overlay (I toggles them). With FRT_HEADLESS: no window, renderer or UI, the same simulation.
  * With FRT_WITH_GAME_HOT_RELOAD a newer build of the game module replaces the running game: the
- * world is built again by the new code, and play begins again.
+ * world is built again by the new code, and play begins again ([Automation]
+ * ReloadGameModuleAtFrame takes that path at a frame of a scripted run).
+ *
+ * The asset stage (Engine/AssetStage.h) serves the game: the first BuildWorld waits for the asset
+ * registry's initial scan; each world has a load set of its own (SGameContext::WorldAssets) and
+ * the module the engine's (ModuleAssets); BuildWorld, BeginPlay and a module reload are loading
+ * phases (design §8.11).
  */
 #include "Engine/HostEntry.h"
 
@@ -18,8 +24,10 @@
 #include "Exception.h"
 #include "GameInstance.h"
 #include "WorldScene.h"
-#include "Assets/AssetRegistry.h"
+#include "Assets/Manager/AssetManager.h"
 #include "Assets/Manager/LoadSet.h"
+#include "Assets/Runtime/StreamableManager.h"
+#include "Engine/AssetStage.h"
 #include "Engine/Automation.h"
 #include "Engine/Engine.h"
 #include "Engine/GameModule.h"
@@ -53,22 +61,28 @@ int RunGameLoop (CEngine& Engine)
 	const input::CInputSystem& device = Engine.GetInput();
 	std::cout << "Working path: " << FString::FromPath(std::filesystem::current_path()) << std::endl;
 
+	CAssetStage& stage = *Engine.GetAssetStage();
+	assets::CStreamableManager& streaming = Engine.GetAssets().GetStreamableManager();
+
 	// Replaced together on a hot reload: the world's component pools are the game module's
-	// code as much as the game is. The world's load set (SGameContext::WorldAssets) is emptied
-	// once the world is gone, and outlives both.
-	assets::CLoadSet worldAssets("World");
+	// code as much as the game is. Each built world has its load set (SGameContext::WorldAssets,
+	// design §10.5), made with it and emptied and dropped once the world is gone: declared first,
+	// so it outlives both.
+	std::unique_ptr<assets::CLoadSet> worldAssets;
 	std::unique_ptr<CWorldScene> world;
 	std::unique_ptr<GameInstance> game;
 	const auto makeContext = [&]
 	{
-		return SGameContext { *world, Engine.GetAssets(), worldAssets, Engine.GetModuleAssets(), Engine.GetMaterials(),
+		return SGameContext { *world, Engine.GetAssets(), *worldAssets, Engine.GetModuleAssets(), Engine.GetMaterials(),
 			Engine.GetInputActions(), config };
 	};
 	CAutomation automation;
 
-	// A new world, built by a new game; an empty one if there is no game.
+	// A new world, built by a new game; an empty one if there is no game. BuildWorld is a loading phase (§8.11): what it
+	// requests loads as one batch, and the phase's end waits for it.
 	const auto buildGame = [&]
 	{
+		worldAssets = std::make_unique<assets::CLoadSet>("World");
 		world = std::make_unique<CWorldScene>();
 		world->Initialize();
 		game = Module.IsLoaded() ? Module.CreateGame() : nullptr;
@@ -76,9 +90,12 @@ int RunGameLoop (CEngine& Engine)
 		{
 			return false;
 		}
-		// The game's own time (FRT.bat verify reports it beside the registry's wait before the first one).
+		// The game's own time, its loads included (FRT.bat verify reports it beside the registry's wait before the first one).
 		const uint64 start = platform::ReadTimestamp();
-		game->BuildWorld(makeContext());
+		{
+			assets::SLoadingPhaseScope phase = streaming.BeginLoadingPhase("BuildWorld");
+			game->BuildWorld(makeContext());
+		}
 		log::Info("world", "BuildWorld: {:.1f} ms", platform::TimestampToMilliseconds(platform::ReadTimestamp() - start));
 		ApplySceneLaunchConfig(config, *world);
 		world->Clock.bPaused = config.Get("Scene", "PauseWorld", false);
@@ -91,18 +108,35 @@ int RunGameLoop (CEngine& Engine)
 			// Scripted runs are frame-indexed: every simulated frame advances the same game time.
 			world->Clock.FixedDeltaSeconds = 1.0f / 60.0f;
 		}
+		assets::SLoadingPhaseScope phase = streaming.BeginLoadingPhase("BeginPlay");
 		game->BeginPlay(makeContext());
 	};
-
-	// The first world waits for the registry's initial scan (design §5.4: game code never sees "unknown"); a hot
-	// reload's buildGame does not, the scan long done.
-	if (assets::CAssetRegistry* registry = Engine.GetAssetRegistry())
+	// The world goes with its game (EndPlay first): everything holding the game module's code, then what it loaded.
+	const auto dropGame = [&]
 	{
-		registry->WaitBeforeBuildWorld();
-	}
-	if (!buildGame())
+		if (game)
+		{
+			game->EndPlay(makeContext());
+		}
+		game.reset();
+#if !defined(FRT_HEADLESS)
+		// The world's GPU data may still be in flight.
+		Engine.GetRenderer()->FlushCommandQueue();
+#endif
+		world.reset();
+		worldAssets.reset();
+	};
+
+	// The first world waits for the registry's initial scan (design §5.4: game code never sees "unknown"; M6 decision 52:
+	// the manager's PumpUntil, with the registry's progress lines); a hot reload's buildGame does not, the scan long done.
+	(void)stage.WaitBeforeBuildWorld();
+	const bool bFirstBuilt = buildGame();
+	// The first BuildWorld ran: the stage says once what it loaded when it is first idle ("[assets] idle at frame").
+	stage.NoteWorldBuilt();
+	if (!bFirstBuilt)
 	{
 		std::cout << "The game module could not create its game" << std::endl;
+		dropGame();
 		return 1;
 	}
 	automation.Configure(Engine, *world);
@@ -131,45 +165,59 @@ int RunGameLoop (CEngine& Engine)
 
 #if FRT_WITH_GAME_HOT_RELOAD
 		// Between frames, everything holding the old build's code goes before the engine reloads
-		// the module (CGameModule, through its release barrier). A build that does not load leaves
-		// an empty world, and the next build is tried again.
+		// the module (CGameModule, through its release barrier; design §9.4). A build that does not
+		// load leaves an empty world, and the next build is tried again. [Automation]
+		// ReloadGameModuleAtFrame takes the same path at its frame (M6 decision 27).
+		bool bNewerBuild = false;
 		if (std::chrono::steady_clock::now() >= nextGamePoll)
 		{
 			nextGamePoll = std::chrono::steady_clock::now() + GamePollInterval;
-			if (Module.HasNewerBuild())
+			bNewerBuild = Module.HasNewerBuild();
+		}
+		const bool bScriptedReload = automation.IsReloadFrame(Engine.GetFrameIndex());
+		if (bNewerBuild || bScriptedReload)
+		{
+			const FString name = Module.GetName();
+			if (bScriptedReload)
 			{
-				const FString name = Module.GetName();
+				std::cout << "[launcher] reloading game module '" << name << "' at frame " << Engine.GetFrameIndex()
+					<< " ([Automation] ReloadGameModuleAtFrame)" << std::endl;
+			}
+			else
+			{
 				std::cout << "[launcher] new build of game module '" << name << "', reloading" << std::endl;
-				const uint64 reloadStart = platform::ReadTimestamp();
-				if (game)
-				{
-					game->EndPlay(makeContext());
-				}
-				game.reset();
-#if !defined(FRT_HEADLESS)
-				// The world's GPU data may still be in flight.
-				renderer.FlushCommandQueue();
-#endif
-				world.reset();
-				worldAssets.Clear();
+			}
+			const SAssetStageFigures figures = stage.GetFigures();
+			const uint64 reloadStart = platform::ReadTimestamp();
+			dropGame();
+			bool bBuilt = false;
+			double reloadMs = 0.0;
+			{
+				// The module reload is a loading phase (§8.11): the resume's loads and the new world's are waited for at its end.
+				assets::SLoadingPhaseScope phase = streaming.BeginLoadingPhase("ModuleReload");
 				Engine.ReloadGameModule();
-				const bool bBuilt = buildGame();
-				// Unload, load and the new world's BuildWorld, as the editor logs it.
-				log::Info("module", "reload: {:.1f} ms", platform::TimestampToMilliseconds(platform::ReadTimestamp() - reloadStart));
+				bBuilt = buildGame();
+				reloadMs = platform::TimestampToMilliseconds(platform::ReadTimestamp() - reloadStart);
 				if (bBuilt)
 				{
 					beginPlay();
-					std::cout << "[launcher] game module '" << name << "' reloaded" << std::endl;
 				}
-				else
-				{
-					std::cout << "[launcher] no game until another build of '" << name << "' loads" << std::endl;
-				}
-#if !defined(FRT_HEADLESS)
-				tools.SetCameraHome(world->Camera.Transform);
-				renderer.ResetAccumulation();
-#endif
 			}
+			// Unload, load and the new world's BuildWorld, as the editor logs it; then what the reload loaded, built and read.
+			log::Info("module", "reload: {:.1f} ms", reloadMs);
+			stage.LogModuleReload(figures);
+			if (bBuilt)
+			{
+				std::cout << "[launcher] game module '" << name << "' reloaded" << std::endl;
+			}
+			else
+			{
+				std::cout << "[launcher] no game until another build of '" << name << "' loads" << std::endl;
+			}
+#if !defined(FRT_HEADLESS)
+			tools.SetCameraHome(world->Camera.Transform);
+			renderer.ResetAccumulation();
+#endif
 		}
 #endif
 
@@ -260,12 +308,8 @@ int RunGameLoop (CEngine& Engine)
 #endif
 	}
 
-	if (game)
-	{
-		game->EndPlay(makeContext());
-	}
+	dropGame();
 #if !defined(FRT_HEADLESS)
-	renderer.FlushCommandQueue();
 	renderer.DestroyView(view);
 #endif
 	return Engine.GetExitCode();
@@ -295,6 +339,12 @@ int RunLauncher ()
 	CEngine engine;
 	if (!engine.StartUp(desc))
 	{
+		// Why, when StartUp knows (the asset stage's: no cooked registry - make a package with FRT.bat package - a refused
+		// one, no I/O backend); a failure already reported where it happened leaves it empty.
+		if (!engine.GetStartUpError().IsEmpty())
+		{
+			ReportStartupError(engine.GetStartUpError());
+		}
 		return 1;
 	}
 
