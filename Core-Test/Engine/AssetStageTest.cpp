@@ -15,7 +15,7 @@
 //   kind; the reload line reports the figures around a reload; an open document's edits load as transient builds, an
 //   undo back to the file publishes the file's tree, and the dirty-documents hook builds the edit again after a reload;
 // - asset reload of data (decision 37): a rewritten document reloads into the same slot with ContentVersion + 1, one
-//   Reloaded change; a malformed rewrite keeps the old payload and logs LOAD001 once;
+//   Reloaded change; a malformed rewrite (of the body or of $type) keeps the old payload and logs LOAD001 once;
 // - invariant 10: dev and cooked mode publish the same (id, change, ContentVersion) sequence and payload values;
 // - V20 (decision 6): the exit destroys soft-cached game payloads before the image unmaps, the exit snapshot keeps the
 //   game's type tables, and a second start (a child process) analyzes 0 records and hashes 0 files;
@@ -1086,7 +1086,8 @@ TEST_F(AssetStageTest, ResolveAnswersTheSameIdsInDevAndInCookedModeForEveryForm)
 // ---------------- Asset reload of data (decision 37) ----------------
 
 // A rewritten document reloads into the slot that holds it (the old handle sees the new value) with one Reloaded change
-// and ContentVersion + 1; a malformed rewrite keeps the old payload and logs LOAD001 once.
+// and ContentVersion + 1; a malformed rewrite - of its body under an intact $type, or of its $type - keeps the old payload
+// and logs LOAD001 once, and the body's lists no change and leaves ContentVersion as it was.
 TEST_F(AssetStageTest, RewritingALoadedDocumentReloadsItInTheSameSlotAndAMalformedRewriteKeepsTheOldPayload)
 {
 	SStageWorld::SOptions options;
@@ -1124,6 +1125,38 @@ TEST_F(AssetStageTest, RewritingALoadedDocumentReloadsItInTheSameSlotAndAMalform
 	EXPECT_EQ(assets::detail::GetContentVersion(hero), version + 1u);
 	EXPECT_EQ(DisplayNameOf(hero), "Hero Reloaded") << "the handle held since before the reload sees the new value";
 
+	// A malformed body under an intact $type: the record keeps its type, so the reload builds; the build fails and the build
+	// service keeps the last good output in service (decision 54), which the reload must not swap in again as new content.
+	{
+		test::CLogCapture capture;
+		ASSERT_TRUE(WriteText(file, "$type: Test.Named\nDisplayName: {\n"));
+		ASSERT_TRUE(World->Stage->GetCatalogRegistry()->Flush(30.0));
+		std::vector<SStreamableChange> changes;
+		const auto collect = [&]
+		{
+			for (const SStreamableChange& change : World->Manager().GetChanges())
+			{
+				if (change.Id == GetIdOf(HeroRef))
+				{
+					changes.push_back(change);
+				}
+			}
+		};
+		EXPECT_TRUE(World->FramesUntil([&] { collect(); return CountLines(capture, "LOAD001") != 0u || !changes.empty(); }));
+		for (uint32 i = 0u; i < 10u; ++i)
+		{
+			World->Frame();
+			collect();
+		}
+		EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << DescribeLines(capture).CStr();
+		EXPECT_EQ(CountLines(capture, "its reload failed and the old payload stays"), 1u) << DescribeLines(capture).CStr();
+		EXPECT_TRUE(changes.empty()) << changes.size() << " change(s) listed, the first " << static_cast<uint32>(changes.front().Change);
+		EXPECT_TRUE(assets::detail::IsReady(hero));
+		EXPECT_EQ(DisplayNameOf(hero), "Hero Reloaded") << "the old payload stays";
+		EXPECT_EQ(assets::detail::GetContentVersion(hero), version + 1u);
+	}
+
+	// A malformed $type: the record changes type, so the slot cannot take it.
 	test::CLogCapture capture;
 	ASSERT_TRUE(WriteText(file, "$type: [ Test.Named\nDisplayName: {\n"));
 	ASSERT_TRUE(World->Stage->GetCatalogRegistry()->Flush(30.0));
