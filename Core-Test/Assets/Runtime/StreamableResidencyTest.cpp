@@ -791,6 +791,56 @@ TEST(StreamableBarrier, AnEmptyImageBarrierAtAFirstModuleLoadUnbindsNothingAndIt
 	EXPECT_EQ(world.StateOf(world.Table.Find(c)), EAssetState::Cached);
 }
 
+// Decision 24 for a slot admission reserved (decision 20): the barrier unbinds the reserved slot of a held request, and
+// after a module load without its type it stays Unbound; when the pool has room again and the request is admitted, its walk
+// starts no load - no placeholder of a released type, no read, no decode - the slot keeps the sentinel and the request
+// completes with failures. Once the type is back, the next resume loads the slot (no longer reserved) in place.
+TEST(StreamableBarrier, AReservedSlotLeftUnboundStaysUnboundWhenItsRequestIsAdmittedAndLoadsOnceItsTypeIsBack)
+{
+	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId blobType = test::CScopedTestTypes::Find<test::STestBlob>();
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 filler = TestId(2u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "reserved" }, EChunkCodec::None, blobType);
+	world.AddAsset(filler, test::STestAssetTypes::BlobIndex, { Repeat(12u, 'f') });
+	CStreamableHandle fill = RequestOne(world, filler, ELoadPriority::High);
+	ASSERT_TRUE(fill.WaitUntilComplete(10.0));
+	CCpuDataPool& pool = GetCpuDataPool(world.Get());
+	pool.SetBudgetBytes(pool.GetResidentBytes() - 1u);
+	CStreamableHandle held = RequestOne(world, a, ELoadPriority::Normal);
+	const HAsset slot = held.GetSlot();
+	ASSERT_TRUE(slot.IsValid());
+	ASSERT_EQ(world.StateOf(slot), EAssetState::Queued) << "reserved by admission";
+	test::CLogCapture capture;
+
+	types.Release();
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Unbound);
+	world.Engine().OnModuleLoaded();   // the module loaded again, without the type
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Unbound);
+	EXPECT_EQ(CountLines(capture, "its type is gone"), 1u);
+	const uint64 issued = world.Fake.GetIssuedGroupCount();
+	pool.SetBudgetBytes(1024u * 1024u);
+	world.Pump();   // step 8: under budget, the held request is admitted
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 0u);
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Unbound) << "its type is gone: no load starts";
+	EXPECT_EQ(world.Table.GetPayload(slot), CSlotTable::GetUnboundSentinel());
+	EXPECT_TRUE(WaitFor(world, [&] { return held.IsComplete(); }));
+	EXPECT_TRUE(held.HasFailures());
+	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), issued) << "nothing read";
+	EXPECT_EQ(world.Types.Blob.Decodes, 1u) << "only the filler was ever decoded";
+
+	test::CScopedTestTypes again { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(again.IsRegistered());
+	world.Engine().OnModuleLoaded();
+	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(slot) == EAssetState::Ready; }));
+	EXPECT_EQ(world.TextOf(slot), "reserved");
+	world.Pump();
+	EXPECT_NE(FindChange(world.Get().GetChanges(), slot, EAssetChange::Published), nullptr) << "it had never published";
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+}
+
 #if FRT_BUILD_DEBUG
 namespace
 {

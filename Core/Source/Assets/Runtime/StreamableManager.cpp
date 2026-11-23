@@ -506,10 +506,24 @@ HAsset CStreamableManager::SImpl::WalkClosure (SRequest& Request, uint32 EntryIn
 		SNode node;
 		node.Slot = slot;
 		// A load starts for a new or Registered slot, a Failed one that may retry (V10), a reserved one (its held request
-		// was admitted, decision 20), one whose asset changed while it loaded (bRestart), and an Unbound one whose types
-		// are bound again (decision 24).
-		node.bStart = bNew || state == EAssetState::Registered || (state == EAssetState::Failed && NeedsRetry(slot, *load)) || load->bReserved
-			|| (load->bRestart && load->Type != nullptr) || (state == EAssetState::Unbound && CanRebind(slot, *load));
+		// was admitted, decision 20), one whose asset changed while it loaded (bRestart) - and an Unbound one only when its
+		// types are bound again and its record is unchanged (decision 24), whatever else it is: a reserved slot the barrier
+		// unbound and the resume left Unbound (its type gone) stays so when its request is admitted, and is no longer
+		// reserved, so the resume that finds its type back loads it.
+		if (state == EAssetState::Unbound)
+		{
+			node.bStart = CanRebind(slot, *load);
+			load->bReserved = false;
+			if (node.bStart)
+			{
+				load->bRebind = Table.GetContentVersion(slot) != 0u;   // a slot that had published reloads (as at the resume)
+			}
+		}
+		else
+		{
+			node.bStart = bNew || state == EAssetState::Registered || (state == EAssetState::Failed && NeedsRetry(slot, *load)) || load->bReserved
+				|| (load->bRestart && load->Type != nullptr);
+		}
 		if (node.bStart)
 		{
 			Catalog.ForEachHardDependency(Id, [&] (SAssetId64 Target, bool /*bRow*/) { node.Deps.push_back(Target); });
