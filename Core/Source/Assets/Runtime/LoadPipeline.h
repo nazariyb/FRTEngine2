@@ -60,23 +60,32 @@
  * goes Cached, a load nobody wants any more is aborted and its slot freed, Failed stays (silent until its asset changes).
  *
  * Admission (decision 20; CpuDataPool.h): a Background or Normal request made while the CpuData pool is over budget is
- * held - its entries unresolved, no closure walked, no pin taken; an id with no slot yet gets a reserved one (Queued, its
- * placeholder, the held request's public ref, no load), so two held requests of one asset share its HAsset. Held requests
- * are admitted, in issue order, once the pool is no longer over budget (a Pump's step 2 or its CpuData tick after the
- * evictions, a wait round) or when they are escalated to High (every wait escalates).
+ * held - its entries unresolved, no closure walked, no pin taken - unless it starts no load (every entry Ready, or loading
+ * for a request admitted before); an id with no slot yet gets a reserved one (Queued, its placeholder, the held request's
+ * public ref, no load), so two held requests of one asset share its HAsset. Held requests are admitted, in issue order,
+ * once the pool is no longer over budget (a Pump's step 2 or its CpuData tick after the evictions, a wait round) or when
+ * they are escalated to High (every wait escalates).
  *
  * Reload (decision 37, §9.1): a held Ready slot whose asset changed gets a shadow: a hidden slot (no id mapping) of the
  * same id and types that loads the new data at High, pinning its closure through an internal walk, while the old payload
  * serves; once the shadow finalized, the full Pump's step 7 swaps its payload into the same slot (ContentVersion + 1,
  * Reloaded) and unloads the old one; a failed shadow keeps the old payload and logs once. A changed slot that is still
- * loading, or Failed and held, loads again in place.
+ * loading, or Failed and held, loads again in place. A slot's type columns are fixed: a Queued load whose catalog record
+ * went or names another type fails before anything is built or read (EFailCause::Changed), so no asset is ever decoded by
+ * a type it no longer has, and the slot is freed once released and made again by the next request.
+ *
+ * Waits (decision 53, §8.11): a Wait-scope PumpUntil runs rounds that publish, swap and evict nothing; a Frame-scope one
+ * (outside every Pump only) runs full Pumps, so what only a full Pump drains - undelivered changes, queued reloads,
+ * finalized shadows - drains there, and PumpUntil(IsIdle, T, Frame) can hold (decision 6's exit wait).
  *
  * The barrier (§6.7 as amended, decisions 23, 24; Unbound.cpp): Gate queues new requests and issues nothing; Discard
  * drains the dispatcher, discards old-epoch results and remembers every load in flight (back to Queued, a new LoadEpoch),
  * dropping reloads in flight; Callbacks destroys the image's pending callbacks and clears the stage's ModuleAssets set;
  * ReleaseImage unloads every payload of an image type with the old code and points every such slot (its payload or its
  * placeholder) at the Unbound sentinel; the resume after the module load re-loads the held Unbound slots whose types are
- * bound again, frees the unheld ones, leaves the rest Unbound (LOAD001 once) and re-issues what was remembered.
+ * bound again (their closures taken from the module loaded now), frees the unheld ones, leaves the rest Unbound (LOAD001
+ * once, with the reason; none for a transient whose type is back) and re-issues what was remembered. No walk starts an
+ * Unbound slot unless its types are bound again and its record is unchanged.
  */
 namespace frt::assets
 {

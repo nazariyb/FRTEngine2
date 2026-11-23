@@ -5,19 +5,26 @@
 //   old payload serves (across waits too), and the full Pump's step 7 swaps the new payload into the same slot -
 //   ContentVersion + 1, one Reloaded change, the old payload unloaded - moving the owner's hard references to the closure
 //   its asset now has; a failed reload keeps the old payload and logs LOAD001 once; a changed asset still loading, or Failed
-//   and held, loads again in place.
+//   and held, loads again in place; an asset that went or became another type is never decoded into its old slot (whose
+//   type columns are fixed): the load fails once, and the next request after release makes the slot again.
 // - The CpuData pool (§8.7): slots are charged when they publish; Cached slots are evicted by (priority, last-used frame,
 //   reload cost); budget trims ignore SoftCacheMinFrames, opportunistic ones wait for it; the full Pump evicts over budget,
 //   a nested wait never does; the TLSF high-water mark is only noted inside the allocation and trims in the next Pump.
 // - Admission (decision 20): a Background or Normal request made over budget is held with no pin, so the eviction that
-//   admits it can run (even on its own dependency); two held requests share a reserved Queued slot, and cancelling the
-//   first leaves the load to the second (V17's Queued row); a phase's end escalates and so ends within 1 s.
+//   admits it can run (even on its own dependency), unless it starts no load (Ready or loading already); two held requests
+//   share a reserved Queued slot, and cancelling the first leaves the load to the second (V17's Queued row); a reserved
+//   slot whose asset changed type or went fails at admission, so its request completes; a phase's end escalates and so
+//   ends within 1 s.
 // - The barrier (§6.7 as amended, decisions 23, 24; V10's Unbound row): ReleaseImage unloads the image's payloads with
 //   their type's code and points their slots - placeholders included - at the Unbound sentinel; the resume frees what
-//   nothing holds, loads again in place what its type is back for (Reloaded), leaves the rest Unbound with one LOAD001;
-//   the image's callbacks are destroyed, the ModuleAssets set cleared, loads in flight issued again; an empty-image barrier
-//   at a first module load is one barrier too (M5's N6); Debug asserts on a typed read of an Unbound slot and on a Global
-//   set holding a request from the image.
+//   nothing holds, loads again in place what its type is back for (Reloaded) - judged by its own types, its closure then
+//   taken from the module loaded now - and leaves the rest Unbound with one LOAD001 saying why (none for a transient whose
+//   type is back); no walk starts an Unbound slot whose type is gone, a reserved one included; the image's callbacks are
+//   destroyed, the ModuleAssets set cleared, loads in flight issued again; an empty-image barrier at a first module load is
+//   one barrier too (M5's N6); Debug asserts on a typed read of an Unbound slot and on a Global set holding a request from
+//   the image.
+// - Frame-scope waits (decision 6's exit wait, §8.11): each round is a full Pump, so undelivered changes, queued reloads
+//   and swaps drain inside one and IsIdle can hold; deterministic mode finishes every load in issue order within it.
 // - The diagnostics: ExplainResidency names the sets, requests and owners that hold a slot and since which frame, DumpLoaded
 //   lists bytes and sets, the leak report names first requesters and sets.
 #include <gtest/gtest.h>
