@@ -2342,33 +2342,46 @@ TypeId CTypeRegistry::RegisterDescriptor (const STypeDesc& Desc, uint32 Module, 
 
 	if (Desc.Enum != nullptr && (Desc.Kind == EKind::Enum || Desc.Kind == EKind::Flags))
 	{
-		// An entry's former names (M6 decision 8) name it to every enum text reader, so none may be empty, its own name or
-		// another entry's name or former name: a text would mean two entries (an entry's own name would also always win).
+		// An entry's former names (M6 decision 8) name it to every enum text reader, so none may be empty, its own name
+		// (which would always win) or listed twice, and none may be another entry's name or former name, byte for byte or
+		// under the portable fold (ESearchCase::IgnoreCase, the query's and the settings readers' caseless match): a text
+		// would name two entries, or one to the byte-exact readers (documents, CSV cells, gathering) and another to the
+		// caseless ones. A former name that folds to its own entry's name (a rename of the case alone) names that entry
+		// to every reader.
 		const std::span<const SEnumEntry> descEntries = Desc.Enum->Entries;
 		uint32 formerNameCount = 0u;
 		for (size_t i = 0u; i < descEntries.size(); ++i)
 		{
-			formerNameCount += static_cast<uint32>(descEntries[i].FormerNames.size());
-			for (const FStringLiteral& former : descEntries[i].FormerNames)
+			const FStringView entryName(descEntries[i].Name);
+			const std::span<const FStringLiteral> formers = descEntries[i].FormerNames;
+			formerNameCount += static_cast<uint32>(formers.size());
+			for (size_t f = 0u; f < formers.size(); ++f)
 			{
-				bool bClash = former.IsEmpty();
-				for (size_t j = 0u; j < descEntries.size() && !bClash; ++j)
+				const FStringView former(formers[f]);
+				const auto same = [former] (const FStringLiteral& Other) { return FStringView(Other) == former; };
+				if (former.IsEmpty() || former == entryName || std::any_of(formers.begin(), formers.begin() + f, same))
 				{
-					bClash = FStringView(descEntries[j].Name) == FStringView(former);
-					for (size_t k = 0u; j != i && k < descEntries[j].FormerNames.size() && !bClash; ++k)
-					{
-						bClash = FStringView(descEntries[j].FormerNames[k]) == FStringView(former);
-					}
-				}
-				for (const FStringLiteral& other : descEntries[i].FormerNames)
-				{
-					bClash = bClash || (&other != &former && FStringView(other) == FStringView(former));
-				}
-				if (bClash)
-				{
-					s.Fail("type '{}': enum entry '{}': former name '{}' is empty, or names another entry or an entry's former name",
-						name, FStringView(descEntries[i].Name), FStringView(former));
+					s.Fail("type '{}': enum entry '{}': former name '{}' is empty, the entry's own name or listed twice", name,
+						entryName, former);
 					return refuse();
+				}
+				for (size_t j = 0u; j < descEntries.size(); ++j)
+				{
+					const FStringView otherName(descEntries[j].Name);
+					const bool bName = j != i && former.Equals<ESearchCase::IgnoreCase>(otherName);
+					FStringView taken = bName ? otherName : FStringView();
+					for (size_t k = 0u; j != i && taken.IsEmpty() && k < descEntries[j].FormerNames.size(); ++k)
+					{
+						const FStringView otherFormer(descEntries[j].FormerNames[k]);
+						taken = former.Equals<ESearchCase::IgnoreCase>(otherFormer) ? otherFormer : FStringView();
+					}
+					if (!taken.IsEmpty())
+					{
+						s.Fail("type '{}': enum entry '{}': former name '{}' is{} {} of entry '{}', so a text saying it would name "
+							"two entries", name, entryName, former, taken == former ? "" : ", ignoring case,",
+							bName ? FString("the name") : FString::Format("the former name '{}'", taken), otherName);
+						return refuse();
+					}
 				}
 			}
 		}
