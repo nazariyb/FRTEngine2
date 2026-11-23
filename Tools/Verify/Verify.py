@@ -295,6 +295,9 @@ DESIGN_TARGET_TESTS = (
     'DirectStorageIoBackendTest.DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDdc',
     'CookedRegistryTest.DISABLED_TenThousandRecordsMountWithinTheDesignTarget',
 )
+# Design 8.7's design target: the peak CPU memory during a load is at most this many times what stays resident (a
+# test's PeakCpuMB against its ResidentCpuMB; the figures carry no spec of their own, so the step pairs them).
+PEAK_TO_RESIDENT_TARGET = 1.1
 # The game module ABI's compile test (Premake/Projects/core-test.lua): the templates' game code of the previous ABI,
 # built by every engine build as FrozenTemplate-<Name>, a DLL in Debug and Development and the monolithic game in
 # Release, under Intermediate/FrozenTemplates/<Name>.
@@ -545,6 +548,40 @@ def compare_pfm(capture, baseline):
         raise ValueError('non-finite values in the capture or the baseline')
     relative = math.sqrt(error / reference) if reference > 0.0 else (0.0 if error == 0.0 else math.inf)
     return relative, largest, f'{w1}x{h1}'
+
+
+def design_target_figures(lines):
+    """The design-target step's report of FRT_PERF_FIGURES rows (Lines: one JSON object each, BenchmarkBudget.h's
+    ReportFigure schema): (timings, rows). Every figure goes into the timings, with its design target met or MISSED
+    where it has one (spec); a test that reports both PeakCpuMB and ResidentCpuMB also gets design 8.7's ratio, met when
+    the peak is at most PEAK_TO_RESIDENT_TARGET times a resident charge above 0 (the test's own note says the same).
+    Rows: the verdicts alone, for the step's detail."""
+    timings, rows, memory = [], [], {}
+    for line in lines:
+        try:
+            figure = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(figure, dict) or figure.get('value') is None:
+            continue
+        value, spec = figure['value'], figure.get('spec')
+        test, name, unit = figure.get('test', '?'), figure.get('name', '?'), figure.get('unit', '')
+        if name in ('PeakCpuMB', 'ResidentCpuMB'):
+            memory.setdefault(test, {})[name] = value
+        target = '' if spec is None else f' (design target {spec:g}: {"met" if value <= spec else "MISSED"})'
+        timings.append((f'design target, {test} {name}', f'{value:.3f} {unit}{target}'))
+        if spec is not None:
+            rows.append(f'{name} {value:.1f} {unit} ({"met" if value <= spec else "MISSED"} {spec:g})')
+    for test, figures in memory.items():
+        if len(figures) != 2:
+            continue
+        peak, resident = figures['PeakCpuMB'], figures['ResidentCpuMB']
+        verdict = 'met' if resident > 0 and peak <= PEAK_TO_RESIDENT_TARGET * resident else 'MISSED'
+        ratio = f'{peak / resident:.3f}' if resident > 0 else 'undefined (nothing resident)'
+        timings.append((f'design target, {test} PeakCpuMB / ResidentCpuMB',
+                        f'{ratio} (design target {PEAK_TO_RESIDENT_TARGET:g}: {verdict})'))
+        rows.append(f'peak / resident {ratio} ({verdict} {PEAK_TO_RESIDENT_TARGET:g})')
+    return timings, rows
 
 
 def same_bytes(a, b):
@@ -1125,7 +1162,8 @@ class Gate:
     def design_targets(self, log):
         """--nightly (M6 verification V13): the tests of DESIGN_TARGET_TESTS in Development's Core-Test, one process, the
         DISABLED_ ones run, with nothing judged by time (FRT_PERF_JUDGE=0) and every figure appended to a file
-        (FRT_PERF_FIGURES), whose rows go into the timings beside their design targets, met or MISSED. A test that is no
+        (FRT_PERF_FIGURES), whose rows go into the timings beside their design targets, met or MISSED, with design 8.7's
+        peak / resident ratio of each load (design_target_figures). A test that is no
         longer listed (renamed or removed), fails or is skipped (it measured nothing) fails the step; a missed design
         target does not."""
         exe = BINARIES / 'Core-Test-Development-Default.exe'
@@ -1141,25 +1179,12 @@ class Gate:
                             log, cwd=ROOT, env=env, timeout=NIGHTLY_TIMEOUT)
         self.timings.append(('design-target tests (Development, unpinned, under the nightly\'s load)', f'{seconds:.1f} s'))
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
-        rows = []
         try:
             lines = figures.read_text(encoding='utf-8').splitlines()
         except OSError:
             lines = []
-        for line in lines:
-            try:
-                figure = json.loads(line)
-            except ValueError:
-                continue
-            value, spec = figure.get('value'), figure.get('spec')
-            if value is None:
-                continue
-            target = '' if spec is None else f' (design target {spec:g}: {"met" if value <= spec else "MISSED"})'
-            what = f'{figure.get("test", "?")} {figure.get("name", "?")}'
-            self.timings.append((f'design target, {what}', f'{value:.3f} {figure.get("unit", "")}{target}'))
-            if spec is not None:
-                rows.append(f'{figure.get("name")} {value:.1f} {figure.get("unit", "")}'
-                            f' ({"met" if value <= spec else "MISSED"} {spec:g})')
+        figure_timings, rows = design_target_figures(lines)
+        self.timings.extend(figure_timings)
         if code is None:
             raise StepFailed(f'timed out after {NIGHTLY_TIMEOUT / 60:g} min and was killed (log: {log})')
         if code != 0:
