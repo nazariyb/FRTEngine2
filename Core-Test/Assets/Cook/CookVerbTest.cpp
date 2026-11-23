@@ -123,8 +123,12 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 	// An earlier verify's leftover, past MAX_PATH as a DDC file is from a project root of about 164 characters: it goes
 	// before the cooks (their DDCs start empty) and the verify that matched leaves nothing either (I6b).
 	const std::filesystem::path verifyDir = FString::FromPath(cooked).Append(".verify").ToPath();
-	const std::filesystem::path leftover = verifyDir / "A" / "DDC" / std::filesystem::path(std::wstring(200u, L'д'))
-		/ FStringView("Залишок.val").ToPath();
+	FString deep;
+	for (uint32 letter = 0u; letter < 200u; ++letter)
+	{
+		deep.Append("д");
+	}
+	const std::filesystem::path leftover = verifyDir / "A" / "DDC" / deep.ToPath() / FStringView("Залишок.val").ToPath();
 	ASSERT_GE(leftover.native().size(), 260u) << "the premise: past MAX_PATH";
 	ASSERT_TRUE(platform::WriteFileBytes(leftover, FStringView("stale").AsBytes()));
 	const test::SProcessResult verify = run({ "cook", "--verify", "--json" });

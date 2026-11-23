@@ -262,19 +262,19 @@ bool MoveRefusingSources (const std::filesystem::path& From, const std::filesyst
 // components of at most 60 units, with Win64-D3D12 as its last component.
 std::filesystem::path MakeDeepOutput (const std::filesystem::path& Root, size_t Units)
 {
+	// Each letter is one UTF-16 unit (none lies outside the BMP), so a component of N letters is N units long.
+	constexpr FStringLiteral letters[] = { "д", "о", "в", "г", "и", "й", "-", "长", "路", "径" };
 	const std::filesystem::path name = "Win64-D3D12";
-	const std::wstring filler = FStringView("довгий-шлях-长路径-").ToPath().native();
 	std::filesystem::path parent = Root;
 	while (parent.native().size() + 2u + name.native().size() < Units)   // two separators: the padding's and the name's
 	{
 		const size_t room = std::min<size_t>(Units - parent.native().size() - 2u - name.native().size(), 60u);
-		std::wstring component;
-		while (component.size() < room)
+		FString component;
+		for (size_t letter = 0u; letter < room; ++letter)
 		{
-			component += filler;
+			component.Append(letters[letter % std::size(letters)]);
 		}
-		component.resize(room);
-		parent /= component;
+		parent /= component.ToPath();
 	}
 	return parent / name;
 }
