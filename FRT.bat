@@ -6,8 +6,9 @@ rem   new        creates a project: FRT.bat new --name=MyGame [--template=Demo] 
 rem   generate   (re)generates the engine's solution, or a project's (--project=<.frtproject file>)
 rem   build      builds the engine, or a project (--config=Development|Debug|Release[-Headless])
 rem   open       opens the solution
-rem   package    builds a project in Release and writes the game, with everything it runs with, to a
-rem              directory that runs anywhere: FRT.bat package --project=<file> [--output=<dir>]
+rem   package    cooks a project's content (AssetTool), builds its game in Release and writes it, with
+rem              everything it runs with, to a directory that runs anywhere:
+rem              FRT.bat package --project=<file> [--config=Release-Headless] [--output=<dir>]
 rem   assets     the asset tool, for a project or the engine: FRT.bat assets <verb> [arguments]
 rem              (FRT.bat assets help lists the verbs)
 rem Premake/tools.lua has the details. A project has its own FRT.bat, which runs this one for it.

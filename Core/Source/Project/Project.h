@@ -86,11 +86,15 @@ FRT_CORE_API std::filesystem::path ResolveEngineDir (const SProjectDescriptor& P
  * A packaged game (FRT.bat package): a directory with everything a Release game runs with, which
  * needs neither the engine checkout nor the project's sources:
  *
- *     <Module>.exe, dxcompiler.dll, dxil.dll, D3D12/    the game and its runtime libraries
+ *     <Module>.exe, dxcompiler.dll, dxil.dll, D3D12/    the game and its runtime libraries (a Release-Headless
+ *                                                       package has no renderer: no dxcompiler.dll, dxil.dll, D3D12/)
+ *     dstorage.dll, dstoragecore.dll,                   DirectStorage's runtime and its notices,
+ *     DirectStorage-NOTICES.txt                         whenever the engine vendors it
  *     <Name>.frtpackage                                 the marker: the project's descriptor
- *     Content/, Config/                                 the project's
- *     Engine/Content/Shaders, Engine/Content/Fonts,     the engine's
- *     Engine/Config/Engine.ini
+ *     Content/AssetRegistry.bin, Content/Chunks/        the cook's output: every asset it converted
+ *     Content/, Config/                                 the project's, without the sources the cook converted
+ *     Engine/Content/Shaders, Engine/Config/Engine.ini  the engine's
+ *     Engine/Content/Fonts                              the fonts' license files and README (the fonts ship cooked)
  *
  * The marker holds the project's [Project] Name and Module, so it loads as an
  * SProjectDescriptor whose directory is the package's; its [Package] section says what built it
