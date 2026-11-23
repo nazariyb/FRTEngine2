@@ -2755,6 +2755,31 @@ void CTypeRegistry::ReleaseModule (const platform::SModuleImage& Image)
 	}
 }
 
+bool CTypeRegistry::IsOfImage (TypeId Type, const platform::SModuleImage& Image) const noexcept
+{
+	// ReleaseModule's rule, asked of one type.
+	const SStorage& s = *Storage;
+	if ((Image.Begin == nullptr && Image.End == nullptr) || Type >= s.TypeCount)
+	{
+		return false;
+	}
+	const STypeInfo& info = s.Types[Type];
+	if (!info.bBound || info.bCore)
+	{
+		return false;
+	}
+	const uint32 module = s.Entries[Type].Module;
+	if (module < s.Modules.Count)
+	{
+		const SModule& owner = s.Modules.Items[module];
+		if (owner.bInUse && !owner.bCore && owner.Image.Begin == Image.Begin && owner.Image.End == Image.End)
+		{
+			return true;
+		}
+	}
+	return Image.Contains(info.Desc);
+}
+
 bool CTypeRegistry::VerifyReleased (const platform::SModuleImage& Image) const
 {
 	const SStorage& s = *Storage;

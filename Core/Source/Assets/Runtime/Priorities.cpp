@@ -5,9 +5,8 @@
 #include "Jobs/WorkerPool.h"
 
 
-// Stage-0 stand-in (design M6 brief, S0 item 3; amended in stage 1 because A6's dispatcher converts a batch's priority
-// for its open tasks and backend batches, and an asserting stub stops every Debug run of it): decision 19's table exactly
-// as Priorities.h states it. Piece G6 replaces this file with the table and its one test.
+// Decision 19's one table (Priorities.h): a load's priority as the I/O backend's queue, the worker pool's queue and the
+// build scheduler's priority. Core-Test/Assets/Runtime/PrioritiesTest.cpp checks every row; no other code converts.
 namespace frt::assets
 {
 platform::EIoPriority ToIoPriority (ELoadPriority Priority) noexcept

@@ -4251,6 +4251,20 @@ void CAssetRegistry::Pump ()
 	Impl->Pump(false);
 }
 
+void CAssetRegistry::PumpUnbounded ()
+{
+	Impl->Pump(true);
+}
+
+double CAssetRegistry::GetSecondsToNextPump () const noexcept
+{
+	if (Impl->CanRunDeferred())
+	{
+		return 0.0;   // a main-thread slice waits for the next round, as the registry's own waits go on at once
+	}
+	return Impl->bQuiesced ? -1.0 : Impl->SecondsToNextRetry();
+}
+
 bool CAssetRegistry::WaitForInitialScan (double TimeoutSeconds)
 {
 	if (Impl->State == EScanState::NotStarted || Impl->State == EScanState::ShutDown || Impl->bQuiesced)
