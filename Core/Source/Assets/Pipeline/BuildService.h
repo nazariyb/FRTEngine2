@@ -67,8 +67,10 @@ class CWorkerPool;
  * build (RunTransient) stays in service until the registry sees its file change (a save, a revert on disk): Ensure answers
  * Ready without publishing the stored output over it, a stored step that was running when it published leaves it, and
  * the first stored (or in-memory) output after the file changed replaces it.
- * DrainChanged (BuildProvider.h) lists only what changed without a catalog change: an unsaved build published, and an
- * unsaved build dropped for the output of its changed file. A stored output replacing another (a source, settings or
+ * DrainChanged (BuildProvider.h) lists only what changed without a catalog change: an unsaved build published, an unsaved
+ * build dropped for the output of its changed file, and (decision 55) every Ready or failed asset whose step's module
+ * builder is registered again under another CodeStamp or version since - its module was rebuilt and reloaded - which the
+ * next Ensure plans anew. A stored output replacing another (a source, settings or
  * input change, which the manager hears from the catalog and loads itself) and the in-memory output of a VCS001 source or
  * Transient builder (the answer to the manager's own load) are not listed.
  * Every builder run is journaled (an in-memory build, a -Ddc:Verify rebuild and a determinism check's two builds too),
@@ -87,7 +89,8 @@ class CWorkerPool;
  * Threads: every member function on the pool's owner thread (the main thread), which is also where the scheduler commits.
  * The registry, the DDC, the chunk source, the dispatcher and the pool outlive the service. Not a module-release listener
  * of its own: its scheduler is one, which cancels every step at a barrier's Gate (a game builder's code included), and
- * a module's builders key by its CodeStamp, so a reload rebuilds them. The destructor cancels everything and waits, with
+ * a module's builders key by its CodeStamp, so a reload of a rebuilt module rebuilds their outputs (DrainChanged names them
+ * to the manager, which reloads the resident ones). The destructor cancels everything and waits, with
  * no deadline, until no worker holds a step of the service (a cancelled builder returns at its next IsCancelled).
  */
 namespace frt::assets

@@ -539,8 +539,9 @@ SAssetId64 IdOfPath (const CAssetRegistry& Registry, FStringView MountPath)
  *   2. while their request holds them, the same module image is loaded again (CGameModule::Load: the barrier, the same
  *      DLL) and the manager resumes; frames until the registry, the build service and the manager are idle (idle=1 says
  *      all three were, not the 30 s timeout). It checks the barrier: the held blobs stay Ready with their ContentVersion
- *      and nothing builds. It cannot check their keys: nothing ensures a held frt.Raw slot again after a barrier (the
- *      resume touches Unbound slots only), so builds=0 holds whatever CodeStamp the reload gave;
+ *      and nothing builds. A held frt.Raw slot is never Unbound; the build service's DrainChanged would name it for a
+ *      reload had Test.Blob come back under another CodeStamp (StreamableBuildTest's reload test shows that case), so
+ *      reloaded=0 builds=0 also says the same image kept the same stamp;
  *   3. the request released, the manager replaced (UnloadAll), the blobs requested again through the same service: each
  *      is ensured anew, so builds=0 with three hits is decision 55's check (the same image, the same CodeStamp, the same
  *      keys).
@@ -773,7 +774,7 @@ TEST(DataTypesLoadTest, CoreTestGamesTestBlobsLoadThroughCRawTypeAndAReloadOfThe
 	EXPECT_TRUE(output.Contains("reload: same-stamp=1 ")) << "the same image, the same CodeStamp: " << output.CStr();
 	EXPECT_TRUE(output.Contains(" idle=1 unbound=0 reloaded=0 failed=0 same-version=3 reversed=3 builds=0\n"))
 		<< "the barrier (frt.Raw is Core's type) leaves the held blobs Ready and unchanged and builds nothing, once the registry, the "
-		"build service and the manager are idle; nothing ensures them again, so this says nothing of their keys: " << output.CStr();
+		"build service and the manager are idle; the same CodeStamp makes nothing stale, so nothing reloads: " << output.CStr();
 	EXPECT_TRUE(output.Contains("fresh: complete=1 failures=0 reversed=3 builds=0 hits=3\n"))
 		<< "decision 55: ensured anew after the reload of the same image, every step keys as before it, so nothing builds: " << output.CStr();
 }

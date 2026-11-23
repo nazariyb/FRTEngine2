@@ -1262,6 +1262,11 @@ struct CBuildService::SImpl
 		SBuildStepId Step;
 		uint64 RegistryRevision = 0u;          // the registry's revision Ready or Failed was decided at
 		uint64 BuilderRevision = 0u;           // the builder registry's
+		// Decision 55: the module builder its latest plan keyed with (empty for a Core builder's), its version and its
+		// module's CodeStamp then; NoteModuleRebuilds compares them with the builder registered now.
+		FString ModuleBuilder;
+		SGuid ModuleVersion;
+		platform::SCodeStamp ModuleCodeStamp;
 		FString Failure;                       // why it failed (also beside a Ready last good output)
 		bool bRetry = false;                   // a Retry cleared it: the next plan builds a recorded failure again
 		bool bBypass = false;                  // decision 36: rebuild without trusting BuildState or the DDC
@@ -1303,6 +1308,7 @@ struct CBuildService::SImpl
 	std::map<SAssetId64, std::vector<SDdcValueLocation>> Published;   // stored outputs in the chunk source
 	std::map<SAssetId64, SUnsavedPublication> Unsaved;                // unsaved documents' transient builds in it
 	std::set<SAssetId64> Changed;
+	uint64 CheckedBuilderRevision = 0u;         // the builder registry's revision NoteModuleRebuilds last looked at
 	SBuildServiceCounters Counters;
 	std::atomic<void (*) (const SBuildStepId&)> ReadSourceHook { nullptr };
 	// Step callables alive (CStepToken): counted on the owner thread when Resolve makes one, uncounted wherever the
@@ -1724,6 +1730,50 @@ struct CBuildService::SImpl
 		State.BuilderRevision = CBuilderRegistry::Get().GetRevision();
 	}
 
+	// Decision 55: the module builder a plan keyed with, for NoteModuleRebuilds.
+	static void NoteBuilder (SAssetState& State, const SKeyParts& Parts)
+	{
+		const bool bModule = Parts.Origin == EBuilderOrigin::Module;
+		State.ModuleBuilder = bModule ? Parts.Builder : FString();
+		State.ModuleVersion = bModule ? Parts.ModuleVersion : SGuid {};
+		State.ModuleCodeStamp = bModule ? Parts.CodeStamp : platform::SCodeStamp {};
+	}
+
+	/**
+	 * Decision 55 ("rebuild after every module rebuild, never go stale"): once the builder registry moved, every Ready or
+	 * Failed asset whose latest plan keyed with a module builder that is registered now under another CodeStamp or version
+	 * - its module was rebuilt and loaded again - is planned anew at its next Ensure (Unknown) and listed in Changed, so the
+	 * manager reloads a held payload through a shadow and frees an unheld Cached one instead of serving the old builder's
+	 * output (nothing else ensures a resident slot again: a game builder's output is usually of a Core type, which no
+	 * barrier unbinds). A builder released and not registered again yet (between the barrier and the load) changes nothing
+	 * until it is; one registered again under the same stamp and version (a reload of the same image) lists nothing.
+	 */
+	void NoteModuleRebuilds ()
+	{
+		const CBuilderRegistry& builders = CBuilderRegistry::Get();
+		const uint64 revision = builders.GetRevision();
+		if (revision == CheckedBuilderRevision)
+		{
+			return;
+		}
+		CheckedBuilderRevision = revision;
+		for (auto& [id, state] : Assets)
+		{
+			if (state.ModuleBuilder.IsEmpty() || (state.Status != EAssetStatus::Ready && state.Status != EAssetStatus::Failed))
+			{
+				continue;
+			}
+			const std::optional<SRegisteredBuilder> builder = builders.Find(state.ModuleBuilder);
+			if (!builder || (builder->Origin == EBuilderOrigin::Module && builder->CodeStamp == state.ModuleCodeStamp
+				&& builder->Builder->GetInfo().Version == state.ModuleVersion))
+			{
+				continue;
+			}
+			state.Status = EAssetStatus::Unknown;
+			Changed.insert(id);
+		}
+	}
+
 	// The commit of a Store step's request (owner thread, inside the scheduler's Tick).
 	void CommitStore (SAssetId64 Id, const FString& Key, const SBuildOutcome& Outcome)
 	{
@@ -1746,6 +1796,7 @@ struct CBuildService::SImpl
 		state.bRetry = false;
 		state.StepText = run->Plan.StepText;
 		state.Step = run->Plan.Step;
+		NoteBuilder(state, run->Plan.KeyParts);
 		// An unsaved document's transient build published while this step ran, over a file this step read unchanged: it
 		// stays in service, and this step only records what it found.
 		const bool bKeepUnsaved = KeepsUnsaved(Id, GetPlanStamp(run->Plan));
@@ -2040,6 +2091,7 @@ struct CBuildService::SImpl
 		p.DeleteKey = state.DeleteKey;
 		state.StepText = p.StepText;
 		state.Step = p.Step;
+		NoteBuilder(state, p.KeyParts);
 
 		// VCS001 (CRLF in a hashed text file) builds in memory and still loads (decision 46).
 		bool bVcs001 = false;
@@ -2363,6 +2415,7 @@ bool CBuildService::IsIdle () const
 
 void CBuildService::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 {
+	Impl->NoteModuleRebuilds();
 	std::set<SAssetId64> changed;
 	changed.swap(Impl->Changed);
 	for (const SAssetId64 id : changed)
