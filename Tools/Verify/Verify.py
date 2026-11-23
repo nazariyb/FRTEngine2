@@ -92,10 +92,11 @@ twice, bypassing the DDC, the outputs compared byte for byte: no BUILD002), Demo
 with -Ddc:Verify=100 (every DDC hit, shader or asset, built again and compared: no BUILD002) against their
 baselines, assets cook --verify of each template for both Win64 targets (two cooks from empty DDCs, byte-identical),
 and HEADLESS_TEMPLATE packaged in Release-Headless (no Agility SDK, no shader compiler) running as step 7's packages
-do, its fonts left unread; and design 8.6's and 5.10's figures (M6 verification V13, DESIGN_TARGET_TESTS): the warm-DDC
-load of 10k small data assets through the blocking backend and through DirectStorage, and the 10k cooked-registry mount,
-in Development's Core-Test, printed against their design targets and failing only when a test fails or does not run
-(the figures that count are taken alone, pinned). Then it builds Release
+do, its fonts left unread; and design 8.6's, 8.7's and 5.10's figures (M6 verification V13, DESIGN_TARGET_TESTS): the
+warm-DDC load of 10k small data assets through the blocking backend and through DirectStorage (with each load's peak /
+resident ratio), and the 10k cooked-registry mount, in Development's Core-Test, printed against their design targets
+and failing only when a test fails, is skipped or is no longer listed (the figures that count are taken alone,
+pinned). Then it builds Release
 (the frozen templates' monolithic executables with it) and runs its
 Core-Test.exe over the asset system's benchmark suites (NIGHTLY_REGISTRY_FILTER, each of whose patterns must name a
 test), the DISABLED_ 100k/1M/100k + 500k ones and the D7 YAML gate included, compared with a reference build of main
@@ -288,8 +289,8 @@ NIGHTLY_REGISTRY_FILTER = ':'.join((
 # assets through CBlockingIoBackend and through DirectStorage, in one process so the 10k set is built cold once, and the
 # mount of a 10k-record cooked registry, in Development's Core-Test (Release's has no dev tools and skips both loads).
 # Their figures (LoadMs, PeakCpuMB against ResidentCpuMB, the mount's milliseconds) are printed against their design
-# targets and judged by nothing here: a loaded nightly is no place for them, so the step fails only when a test fails or
-# does not run, and the figures that count come from runs alone on CCD0.
+# targets and judged by nothing here: a loaded nightly is no place for them, so the step fails only when a test fails,
+# is skipped (it measured nothing) or is no longer listed, and the figures that count come from runs alone on CCD0.
 DESIGN_TARGET_TESTS = (
     'StreamableBenchmarkTest.DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDdc',
     'DirectStorageIoBackendTest.DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDdc',
