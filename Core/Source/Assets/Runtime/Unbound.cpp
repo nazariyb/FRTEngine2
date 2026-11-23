@@ -27,7 +27,8 @@
 //                 cleared; Debug: the Global set holds no request made from the image
 //   ReleaseImage  every slot whose code-type closure holds a type of the image: its payload unloaded with the old code,
 //                 Payload the Unbound sentinel (a loading or Failed slot's placeholder too), state Unbound, its counts,
-//                 handles and ContentVersion kept, Unbound listed
+//                 handles and ContentVersion kept, Unbound listed; a slot no load record describes (a cooked one that
+//                 never loaded, or was freed) only gets the sentinel as its Payload
 //   Verify        Debug: no slot of the image's types is bound any more
 //   AfterUnload   the barrier is over; the gate holds until the resume
 // The resume (decision 24) runs when the module release listener hears a module load, at CEngineAccess::OnModuleLoaded, or
@@ -219,6 +220,26 @@ void CStreamableManager::SImpl::OnBarrierReleaseImage (const platform::SModuleIm
 		Pending.push_back(SStreamableChange { slot, Table.GetId64(slot), EAssetChange::Unbound, Table.GetContentVersion(slot) });
 		++unbound;
 	}
+
+	// The slots no load record describes - a cooked mount's that never loaded, a cooked slot freed since (§8.2: its payload
+	// column is kept) - still show their type's Loading placeholder, which this release destroys (a default instance, an
+	// empty table of the image's rows): the sentinel instead, their state and counts unchanged (nothing holds them). A load
+	// that starts after the resume gives them the new image's placeholder (StartLoad).
+	std::vector<HAsset> unrecorded;
+	Table.ForEachLive([&] (HAsset Slot)
+	{
+		if (LoadOf(Slot) == nullptr && Table.GetPayload(Slot) != CSlotTable::GetUnboundSentinel())
+		{
+			unrecorded.push_back(Slot);
+		}
+	});
+	for (const HAsset slot : unrecorded)
+	{
+		if (UsesImage(slot, Image))
+		{
+			Table.SetPayload(slot, CSlotTable::GetUnboundSentinel());
+		}
+	}
 	log::Info(log::Assets, "module barrier: {} slot(s) unbound, {} load(s) to issue again", unbound, RememberedLoads);
 }
 
@@ -232,16 +253,15 @@ void CStreamableManager::SImpl::OnBarrierVerify (const platform::SModuleImage& /
 	}
 	Table.ForEachLive([&] (HAsset Slot)
 	{
-		const SSlotLoad* load = LoadOf(Slot);
-		if (load == nullptr)
-		{
-			return;
-		}
+		// A slot no load record describes (a cooked one that never loaded or was freed) only shows the sentinel; the rest
+		// are Unbound too.
+		const bool bRecorded = LoadOf(Slot) != nullptr;
 		for (const reflect::TypeId type : Table.GetCodeTypeClosure(Slot))
 		{
 			if (std::find(BarrierTypes.begin(), BarrierTypes.end(), type) != BarrierTypes.end())
 			{
-				[[maybe_unused]] const bool bUnbound = Table.GetState(Slot) == EAssetState::Unbound && Table.GetPayload(Slot) == CSlotTable::GetUnboundSentinel();
+				[[maybe_unused]] const bool bUnbound = (!bRecorded || Table.GetState(Slot) == EAssetState::Unbound)
+					&& Table.GetPayload(Slot) == CSlotTable::GetUnboundSentinel();
 				frt_assert(bUnbound);
 				return;
 			}
