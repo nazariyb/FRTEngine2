@@ -30,6 +30,7 @@
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Pipeline/RuleTypes.h"
+#include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Jobs/WorkerPool.h"
@@ -104,6 +105,12 @@ struct SSwatchSettings
 {
 	EColorSpace ColorSpace = EColorSpace::Srgb;
 };
+
+// A data asset whose ColorSpace tag a query compares by entry name.
+struct SPaint
+{
+	EColorSpace ColorSpace = EColorSpace::Srgb;
+};
 }
 
 FRT_DECLARE_ENUM_REFLECTION(enumformer::EGrade,
@@ -151,6 +158,7 @@ FRT_DECLARE_ENUM_REFLECTION(enumformer::EColorSpace,
 FRT_ENUM_FORMER_NAMES(enumformer::EColorSpace, Linear, "SRGB", "Gamma");
 FRT_DECLARE_TYPE(enumformer::EColorSpace, "EnumTest.ColorSpace");
 FRT_DECLARE_TYPE(enumformer::SSwatchSettings, "EnumTest.SwatchSettings");
+FRT_DECLARE_TYPE(enumformer::SPaint, "EnumTest.Paint");
 
 FRT_REFLECT_STRUCT(enumformer::SItem, meta::DataAsset)
 	FRT_FIELD(Name)
@@ -183,6 +191,10 @@ FRT_REFLECT_STRUCT(enumformer::SGradeSettings, meta::ImporterSettings)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(enumformer::SSwatchSettings, meta::ImporterSettings)
+	FRT_FIELD(ColorSpace)
+FRT_REFLECT_END()
+
+FRT_REFLECT_STRUCT(enumformer::SPaint, meta::DataAsset)
 	FRT_FIELD(ColorSpace)
 FRT_REFLECT_END()
 
@@ -975,6 +987,74 @@ TEST(EnumFormerNamesTest, InTheRegistryADocumentAndACsvCellThatSayAFormerNameAre
 	EXPECT_EQ(query("rows Grade=Epic"), Names({ gem.View() }));
 	EXPECT_EQ(query("rows Grade=Mythic"), Names({ gem.View() }));
 	EXPECT_EQ(query("rows Grade=Common"), Names({ FString(table + "#Coin").View() }));
+	registry.ShutDown();
+}
+
+TEST(EnumFormerNamesTest, AQueryByAnEntrysNameInAnyCaseFindsThatEntryBeforeAnotherEntrysFormerNameThatFoldsToIt)
+{
+	// The query's enum comparison matches in the settings readers' order (MatchEnumSetting): an entry's name byte for byte,
+	// then under the portable fold, then a former name byte for byte, then under the fold. Linear's former name "SRGB"
+	// folds to the entry Srgb's name, yet `ColorSpace=SRGB`, as text and as a built predicate, finds the Srgb records as it
+	// did before Linear took the name; Linear's other former name, in any case, finds the Linear records.
+	FRT_TEST_MEMORY_POOL();
+	const test::CScopedTestTypes types { test::TypeDescOf<enumformer::SPaint>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const test::rules::CRulesTree tree("Фарби кольорів");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	tree.WriteProjectContent("Paints/Небо.frt", "$type: EnumTest.Paint\nColorSpace: Srgb\n");
+	tree.WriteProjectContent("Paints/Плівка.frt", "$type: EnumTest.Paint\nColorSpace: Linear\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	assets::SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const assets::CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	assets::CAssetRegistry registry(desc);
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	ASSERT_TRUE(test::WaitUntil([&] { pool.PumpCompletions(); registry.Pump(); return registry.IsIdle(); }, std::chrono::seconds(60)));
+
+	const assets::CRegistryView& view = registry.Live();
+	const auto pathsOf = [&view] (const std::vector<assets::SRecordId>& Records)
+	{
+		std::vector<FString> paths;
+		for (const assets::SRecordId record : Records)
+		{
+			assets::SAssetData data;
+			EXPECT_TRUE(view.GetRecord(record, data));
+			paths.push_back(std::move(data.MountPath));
+		}
+		std::sort(paths.begin(), paths.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
+		return paths;
+	};
+	const auto query = [&view, &pathsOf] (FStringView Text)
+	{
+		std::vector<assets::SRecordId> records;
+		SDiagnostic error;
+		EXPECT_TRUE(view.RunText(Text, records, &error).has_value()) << FString(Text).CStr() << ": " << error.Message.CStr();
+		return pathsOf(records);
+	};
+	const std::vector<FString> srgb = Names({ "/Project/Paints/Небо.frt" });
+	const std::vector<FString> linear = Names({ "/Project/Paints/Плівка.frt" });
+	const std::vector<FString> both = Names({ "/Project/Paints/Небо.frt", "/Project/Paints/Плівка.frt" });
+	const std::pair<FStringView, const std::vector<FString>*> cases[] = {
+		{ "ColorSpace=Srgb", &srgb }, { "ColorSpace=SRGB", &srgb }, { "colorspace=srgb", &srgb }, { "ColorSpace!=SRGB", &linear },
+		{ "ColorSpace=Linear", &linear }, { "ColorSpace=Gamma", &linear }, { "ColorSpace=gAMMA", &linear },
+		{ "ColorSpace in (SRGB,Gamma)", &both },
+	};
+	for (const auto& [text, expected] : cases)
+	{
+		EXPECT_EQ(query(text), *expected) << FString(text).CStr() << "\n" << assets::registry_test::Dump(view).CStr();
+	}
+
+	// The same literal in a built predicate compiles through the same comparison.
+	assets::SAssetQuery built;
+	built.Where("ColorSpace", assets::ECompare::Eq, assets::STagValue::FromLiteral("SRGB", false));
+	assets::SCompiledQuery compiled;
+	SDiagnostic error;
+	ASSERT_TRUE(view.Compile(built, compiled, &error)) << error.Message.CStr();
+	std::vector<assets::SRecordId> records;
+	EXPECT_EQ(view.Run(compiled, records), 1u);
+	EXPECT_EQ(pathsOf(records), srgb);
 	registry.ShutDown();
 }
 
