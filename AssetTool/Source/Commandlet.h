@@ -240,6 +240,10 @@ int32 RunSchemas (CCommandletContext& Context);
 int32 RunSchemaLock (CCommandletContext& Context);
 // BuildCommandlets.cpp: assets build (design §13.2; M6 decision 48).
 int32 RunBuild (CCommandletContext& Context);
+// CookCommandlets.cpp: assets cook, why and size (design §11, §13.2; M6 decision 48).
+int32 RunCook (CCommandletContext& Context);
+int32 RunWhy (CCommandletContext& Context);
+int32 RunSize (CCommandletContext& Context);
 
 // A diagnostic as every verb prints it (CommandletContext.cpp): "  CODE  severity  subject field (file:line): message",
 // and {"kind":"problem","code","severity","subject","file","line","column","field","message"} with --json.
