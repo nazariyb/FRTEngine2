@@ -954,9 +954,10 @@ private:
 	// An enum literal by its entry's name (decision: `DamageType=Fire`, M5) or one of the entry's former names (M6 decision
 	// 8), in the settings readers' order (MatchEnumSetting, Pipeline/Rules.cpp): an entry's name byte for byte
 	// (reflect::FindEnumEntry), then under the portable fold, then a former name byte for byte (FindEnumEntry), then under
-	// the fold. Every spelling of an entry's name stays that entry, as it was before any former name was added (and
-	// registration refuses a former name that folds to another entry's name or former name, so no text names two
-	// entries); the entry's value as the tag's bits (sign-extended, as gathering stores it).
+	// the fold. Every spelling of an entry's name stays that entry, as it was before any former name was added, and a text
+	// that is a former name in any case is no other entry's name or former name (registration refuses that); a text that
+	// folds to two entries' names and is neither byte for byte finds the first entry declared, as it always has. The
+	// literal compiles to the entry's value as the tag's bits (sign-extended, as gathering stores it).
 	bool ConvertEnumLiteral (const SQueryPredicate& Predicate, FStringView Key, FStringView Text, SCompiledValues& Out)
 	{
 		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(EnumType);
