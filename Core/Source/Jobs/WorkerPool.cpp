@@ -499,6 +499,15 @@ bool CWorkerPool::PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds)
 	}
 }
 
+void CWorkerPool::NotifyExternal ()
+{
+	{
+		std::lock_guard lock(CompletionMutex);
+		++WakeCount;
+	}
+	CompletionEvent.notify_all();
+}
+
 void CWorkerPool::SetCommitOrder (ECommitOrder InOrder)
 {
 	frt_assert(IsOwnerThread());

@@ -2,14 +2,16 @@
 // and tell a copy apart, directory listings agree with Stat, WriteFileAtomic never leaves a torn
 // file - not even when the writing process is killed at a random moment - and works on every path
 // WriteFileBytes can write, every call reads, stats and lists what the layer writes past MAX_PATH,
-// appends from several handles never tear each other, RemoveFile frees a name a reader still holds,
-// TouchFile moves only the write time, WriteFileNew never replaces a file, and ReadFileChunksStable
+// a writer creates its parent directories at every length (CreateDirectoryW stops 12 units short of
+// MAX_PATH unprefixed), appends from several handles never tear each other, RemoveFile frees a name a reader still holds,
+// RemoveTree deletes a tree past MAX_PATH and a junction in it as a link, TouchFile moves only the write time, WriteFileNew never replaces a file, and ReadFileChunksStable
 // never calls a read stable when the file changed underneath it, and retries a file a writer still holds. Everything runs in directories
 // with non-ASCII names, which every path conversion on the way has to survive, and nothing is left
 // behind - not even in the Recycle Bin.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
+#include "Assets/Discovery/DiscoveryTestUtils.h"
 #include "Log/LogCapture.h"
 #include "Platform/RecycleBinTestUtils.h"
 
@@ -720,6 +722,37 @@ TEST_F(FileSystemTest, EveryFileCallTakesAPathPastMaxPath)
 		<< platform::GetSystemErrorMessage(GetLastError()).CStr();
 }
 
+// CreateDirectoryW's own limit is 12 units below MAX_PATH (room for an 8.3 name inside): unprefixed, a directory path of
+// 248-259 units fails with ERROR_FILENAME_EXCED_RANGE, which no parent fixes, so a writer that creates its parent
+// directories prefixes them from 248 units, not from MAX_PATH - a cooked chunk's or a DDC value's directory can land in
+// that window. Each write creates two missing directories, the inner one exactly 247, 248, 255 or 259 units long (both
+// edges of the window and its middle), and its file in it.
+TEST_F(FileSystemTest, AWriterCreatesItsParentDirectoriesAtEveryLengthBelowMaxPath)
+{
+	const std::wstring prefix = L"\\\\?\\";
+	for (const size_t units : { 247u, 248u, 255u, 259u })
+	{
+		SCOPED_TRACE(FString::Format("a directory of {} UTF-16 units", units).CStr());
+		const std::filesystem::path outer = std::filesystem::absolute(Dir / FString::Format("Тека {} 目录", units).ToPath());
+		ASSERT_LT(outer.native().size() + 2u, units);
+		const std::filesystem::path inner = outer / std::filesystem::path(std::wstring(units - outer.native().size() - 1u, L'ш'));
+		ASSERT_EQ(inner.native().size(), units);
+		const std::filesystem::path file = inner / FStringView("Файл 文件.bin").ToPath();
+
+		FString error;
+		EXPECT_TRUE(platform::WriteFileBytes(file, AsBytes("written"), true, &error)) << error.CStr();
+		const std::optional<platform::SFileStat> stat = platform::Stat(inner, &error);
+		ASSERT_TRUE(stat.has_value()) << error.CStr();
+		EXPECT_TRUE(stat->bDirectory);
+		EXPECT_EQ(platform::ReadFileText(file).value_or("<unreadable>"), "written");
+
+		// The file's path is past MAX_PATH from 248 units on: removed through "\\?\" paths by hand, since the engine
+		// deletes nothing outright.
+		EXPECT_TRUE(DeleteFileW((prefix + file.native()).c_str())) << platform::GetSystemErrorMessage(GetLastError()).CStr();
+		EXPECT_TRUE(RemoveDirectoryW((prefix + inner.native()).c_str())) << platform::GetSystemErrorMessage(GetLastError()).CStr();
+	}
+}
+
 TEST_F(FileSystemTest, WriteFileAtomicRefusesAReadOnlyFileAndKeepsIt)
 {
 	const std::filesystem::path file = File("Тільки читання.txt");
@@ -1022,6 +1055,52 @@ TEST_F(FileSystemTest, RemoveFileDeletesAFileEvenWhileAReaderHasItOpen)
 	SetFileAttributesW(wideFile.CStr(), FILE_ATTRIBUTE_NORMAL);
 	EXPECT_TRUE(std::filesystem::exists(file));
 	EXPECT_TRUE(platform::RemoveFile(file, &error)) << error.CStr();
+}
+
+// What the cook deletes its <Target>.tmp and <Target>.old with: a tree whose files the file layer wrote past MAX_PATH
+// (std::filesystem::remove_all fails there), a read-only file and an empty directory in it, and a junction to a directory
+// outside it, which goes as a link while its target stays. A file held open without FILE_SHARE_DELETE is refused: the
+// error names it, everything else goes, and so do the directories not above it. Nothing there is success.
+TEST_F(FileSystemTest, RemoveTreeDeletesATreePastMaxPathAndAJunctionInItAsALink)
+{
+	const std::filesystem::path tree = File("Дерево 树");
+	const std::filesystem::path deep = tree / std::filesystem::path(std::wstring(200u, L'д')) / std::filesystem::path(std::wstring(40u, L'ш'));
+	const std::filesystem::path deepFile = deep / FStringView("Далеко 远.bin").ToPath();
+	ASSERT_GE(deep.native().size(), static_cast<size_t>(MAX_PATH)) << "the premise: past MAX_PATH";
+	ASSERT_TRUE(platform::WriteFileBytes(deepFile, MakeBytes(300u, 51u)));
+	ASSERT_TRUE(platform::WriteFileBytes(deep / "Другий.bin", MakeBytes(10u, 52u)));
+	const std::filesystem::path readOnly = tree / FStringView("Лише читання.txt").ToPath();
+	ASSERT_TRUE(platform::WriteFileBytes(readOnly, AsBytes("read-only")));
+	ASSERT_TRUE(SetFileAttributesW(readOnly.c_str(), FILE_ATTRIBUTE_READONLY));
+	std::error_code ec;
+	ASSERT_TRUE(std::filesystem::create_directories(tree / FStringView("Порожня").ToPath(), ec));
+	const std::filesystem::path target = File("Ціль 目标");
+	ASSERT_TRUE(platform::WriteFileBytes(target / "Лишається.bin", AsBytes("stays")));
+	const std::filesystem::path link = tree / FStringView("Посилання").ToPath();
+	ASSERT_TRUE(test::discovery::MakeJunction(link, target));
+	const std::filesystem::path held = tree / FStringView("Тримаю.bin").ToPath();
+	ASSERT_TRUE(platform::WriteFileBytes(held, AsBytes("held")));
+
+	FString error;
+	{
+		const HANDLE holder = CreateFileW(held.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+		ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+		EXPECT_FALSE(platform::RemoveTree(tree, &error));
+		CloseHandle(holder);
+	}
+	EXPECT_TRUE(error.Contains("Тримаю.bin")) << error.CStr();
+	EXPECT_TRUE(platform::Stat(held).has_value()) << "the held file stays";
+	EXPECT_FALSE(platform::Stat(deepFile).has_value()) << "what lies past MAX_PATH went";
+	EXPECT_FALSE(platform::Stat(deep.parent_path()).has_value()) << "and so did its directories, which hold nothing held";
+	EXPECT_FALSE(platform::Stat(readOnly).has_value()) << "a read-only file goes too";
+	EXPECT_FALSE(platform::Stat(link).has_value()) << "the junction went";
+	EXPECT_EQ(platform::ReadFileText(target / "Лишається.bin").value_or("<unreadable>"), "stays") << "but not what it pointed to";
+
+	EXPECT_TRUE(platform::RemoveTree(tree, &error)) << error.CStr();
+	EXPECT_FALSE(platform::Stat(tree).has_value());
+	EXPECT_TRUE(platform::RemoveTree(tree, &error)) << error.CStr() << ": nothing there is nothing to do";
+	EXPECT_TRUE(platform::RemoveTree(target / "Лишається.bin", &error)) << error.CStr() << ": a file alone";
+	EXPECT_FALSE(platform::Stat(target / "Лишається.bin").has_value());
 }
 
 // What the derived-data cache's collector relies on: a touched file's write time is now - also while

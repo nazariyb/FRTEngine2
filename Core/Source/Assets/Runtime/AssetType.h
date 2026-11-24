@@ -1,0 +1,219 @@
+#pragma once
+
+#include <span>
+#include <vector>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Assets/AssetId.h"
+#include "Assets/AssetTypes.h"
+#include "Assets/Registry/RegistryTypes.h"
+#include "Assets/Runtime/AssetHandle.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "Containers/String.h"
+#include "Engine/GameTypes.h"
+#include "Reflect/TypeDesc.h"
+
+
+namespace frt::graphics
+{
+class CRenderContext;
+}
+
+namespace frt::reflect
+{
+struct SRegisterContext;
+}
+
+
+/**
+ * How an asset type loads (AssetManager-Design §8.5, §8.7, §8.9; M6 decisions 2, 14, 22, 23): IAssetType decodes on a
+ * worker, finalizes and unloads on the main thread and names its placeholders and its residency pool; IResidencyPool owns
+ * a memory class's budget and evictions. Core's types implement them (Assets/Types/: data assets, tables and raw files in
+ * M6; textures M8, meshes and models M9a), registered as SAssetTypeInfo::Runtime.
+ *
+ * Not module ABI in v9 (decision 2): IAssetType's GPU half changes in M8 and its mesh payloads in M9a, so a game's asset
+ * types open with v10, and the registrar's AssetTypes member refuses every registration until then.
+ *
+ * The pipeline around these calls (G6's CStreamableManager): the dispatcher reads a slot's chunks into CAssetHeap blocks;
+ * a worker task decompresses zstd chunks and, in Debug and Development, checks each chunk's raw hash (decision 14: the
+ * decoder is the one decompression site), then calls Decode with the raw bytes; the main thread calls Finalize once the
+ * hard dependencies are Ready or Failed, again after each Continue, and Unload when the slot goes.
+ *
+ * Threads (§8.8): Decode is pure - no TLSF, TArray, TRefShared, slot column, I/O, request or wait; std containers,
+ * FString and CAssetHeap only. Finalize, Unload, GetPlaceholder and the pool ticks run on the main thread and never wait
+ * (a LoadNow from inside one asserts).
+ */
+namespace frt::assets
+{
+class IResidencyPool;
+
+enum class EPlaceholder : uint8
+{
+	Loading,
+	Failed,
+};
+
+enum class EDecodeResult : uint8
+{
+	Ok,
+	Failed,   // SDecodeOutput::ErrorCode and ErrorText say why (LOAD001; LOAD004 for an import outside the table)
+};
+
+enum class EFinalizeResult : uint8
+{
+	Done,       // published: the payload is InOutPayload
+	Continue,   // more steps: called again in a later Pump, under the same budget (large tables)
+	Failed,     // SFinalizeContext::ErrorCode and ErrorText say why
+};
+
+// Why a pool trims (IResidencyPool::Trim).
+enum class ETrimReason : uint8
+{
+	Budget,          // a request would exceed the budget: pressure overrides SoftCacheMinFrames
+	HighWater,       // TLSF passed its high-water mark (90% of 2 GB): trims before an allocation can fail
+	Opportunistic,   // idle trimming: only entries unused for SoftCacheMinFrames
+	Shutdown,        // the stage's ShutDown: everything Cached
+};
+
+// Decode's input: a slot's chunks as raw bytes (decompressed and checked by the pipeline), Header first.
+struct SDecodeInput
+{
+	HAsset Slot;
+	SAssetId64 Id;
+	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
+	reflect::TypeId Type = reflect::InvalidTypeId;
+	reflect::TypeId RowType = reflect::InvalidTypeId;   // a table's (SCatalogEntry::RowType)
+	std::span<const SAssetHeapBlock> Chunks;            // raw bytes in chunk-index order; each block exactly its chunk
+	CAssetHeap* Heap = nullptr;                         // where Decode allocates; never null
+	SAssetHeapTag Tag;                                  // the tag Decode's blocks carry (its slot's asset type and set)
+};
+
+/**
+ * Decode's output, a message from a worker to the main thread: CAssetHeap blocks and plain numbers. Blocks are what
+ * Finalize builds from or adopts - the decoded bytes, a worker-built payload (bWorkerConstructible types build it here,
+ * bulk arrays as spans over a block), a table's row block. Values carries type-specific small numbers (a row count, an
+ * import-table offset). ResidentBytes: what the payload will hold in these blocks (the CpuData pool's charge besides the
+ * TLSF delta it measures around Finalize).
+ */
+struct SDecodeOutput
+{
+	std::vector<SAssetHeapBlock> Blocks;
+	void* WorkerPayload = nullptr;   // a payload Decode built inside Blocks[0] (bWorkerConstructible), else null
+	uint64 Values[4] = {};
+	uint64 ResidentBytes = 0u;
+	uint32 ErrorCode = 0u;
+	FString ErrorText;
+};
+
+/**
+ * What Finalize may use and report (main thread). Step counts the calls before this one for this load (Continue); with
+ * bDeterministic the type takes fixed steps and ignores time (§8.10), otherwise it returns Continue once the platform
+ * clock passes DeadlineSeconds (0: no deadline). ResolveId maps an import as authored (a GUID and sub-id from the cooked
+ * import table) to its canonical SAssetId64 through the catalog's alias index (decision 22); FindSlot gives the slot of a
+ * canonical id the load pinned (a hard dependency, Ready or Failed), or an invalid handle. ErrorCode and ErrorText report
+ * a Failed result.
+ */
+struct SFinalizeContext
+{
+	HAsset Slot;
+	SAssetId64 Id;
+	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
+	reflect::TypeId Type = reflect::InvalidTypeId;
+	reflect::TypeId RowType = reflect::InvalidTypeId;
+	uint32 Step = 0u;
+	bool bDeterministic = false;
+	double DeadlineSeconds = 0.0;
+
+	void* Manager = nullptr;
+	SAssetId64 (*ResolveIdFn) (void* Manager, const SAssetId& Authored) = nullptr;
+	HAsset (*FindSlotFn) (void* Manager, SAssetId64 Canonical) = nullptr;
+
+	uint32 ErrorCode = 0u;
+	FString ErrorText;
+
+	// Invalid when the catalog does not know the import: the decoder keeps MakeAssetId64 of the authored id (a reference
+	// that resolves to nothing); LOAD004 is an import index outside the cooked import table.
+	[[nodiscard]] SAssetId64 ResolveId (const SAssetId& Authored) const
+	{
+		return ResolveIdFn != nullptr ? ResolveIdFn(Manager, Authored) : SAssetId64 {};
+	}
+	[[nodiscard]] HAsset FindSlot (SAssetId64 Canonical) const
+	{
+		return FindSlotFn != nullptr ? FindSlotFn(Manager, Canonical) : HAsset {};
+	}
+};
+
+// Unload's context (main thread). bReleasingImage: the barrier's ReleaseImage step (§6.7) unloads a payload of a module
+// being released, with that module's code still mapped; bShutdown: CAssetStage::ShutDown unloads every remaining slot.
+struct SUnloadContext
+{
+	HAsset Slot;
+	SAssetId64 Id;
+	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
+	reflect::TypeId Type = reflect::InvalidTypeId;
+	bool bReleasingImage = false;
+	bool bShutdown = false;
+};
+
+// A pool tick's context (inside the CPU Pump, or the GPU tick inside the renderer's recording).
+struct SResidencyContext
+{
+	uint64 Frame = 0u;
+	bool bDeterministic = false;
+	uint32 SoftCacheMinFrames = 120u;
+};
+
+class IAssetType
+{
+public:
+	virtual ~IAssetType () = default;
+
+	// The type as registered (its SAssetTypeInfo::Runtime is this object).
+	[[nodiscard]] virtual const SAssetTypeInfo& GetInfo () const = 0;
+	// Worker, pure (see the comment above).
+	virtual EDecodeResult Decode (const SDecodeInput& In, SDecodeOutput& Out) const = 0;
+	// Main thread: builds the payload into InOutPayload (or adopts In's worker-built one), resolving imports through Ctx.
+	// Called again after Continue with the same In (moved back by the pipeline) and the InOutPayload it left.
+	virtual EFinalizeResult Finalize (SFinalizeContext& Ctx, SDecodeOutput&& In, void*& InOutPayload) const = 0;
+	// Main thread: destroys a payload Finalize made (with the type's code: a module's payloads unload before its image
+	// goes, §6.7). GPU objects go through CDevice::DeferRelease from M8.
+	virtual void Unload (void* Payload, SUnloadContext& Ctx) const = 0;
+	/**
+	 * Main thread: the payload a slot serves while loading or after a failure (§8.9, decision 23) for its reflected Type
+	 * (a data asset's type's default instance) and RowType (a table's empty table): never null for a bound type. Taken
+	 * when the slot is created, so Payload is valid before anyone can Get().
+	 */
+	[[nodiscard]] virtual const void* GetPlaceholder (EPlaceholder Kind, reflect::TypeId Type, reflect::TypeId RowType) const = 0;
+	[[nodiscard]] virtual IResidencyPool* GetPool () const = 0;
+	// The eviction tie-break (§8.7): what reloading the payload would cost, in bytes.
+	[[nodiscard]] virtual uint64 GetReloadCost (const void* Payload) const { (void)Payload; return 0u; }
+};
+
+class IResidencyPool
+{
+public:
+	virtual ~IResidencyPool () = default;
+
+	[[nodiscard]] virtual FStringLiteral GetName () const = 0;   // "CpuData", "GpuTextures", "GpuGeometry"
+	[[nodiscard]] virtual uint64 GetBudgetBytes () const = 0;
+	[[nodiscard]] virtual uint64 GetResidentBytes () const = 0;
+	// Inside the CPU Pump (step 8): evictions under pressure, admission.
+	virtual void TickCpu (const SResidencyContext& Context) = 0;
+	// Inside the renderer's recording (decision 40; the M6 call site is empty: no GPU pool registers before M8).
+	virtual void TickGpu (const SResidencyContext& Context, graphics::CRenderContext& Render) { (void)Context; (void)Render; }
+	// Evicts the lowest-value Cached entries until BytesToFree are freed or none is left; returns the bytes freed.
+	virtual uint64 Trim (uint64 BytesToFree, ETrimReason Reason) = 0;
+	// No queued, in-flight or unpublished work (GPU reads, BLAS builds).
+	[[nodiscard]] virtual bool IsIdle () const = 0;
+};
+
+/**
+ * The registrar member SGameTypeRegistrar::AssetTypes (SAssetTypeRegistrar, Engine/GameTypes.h) for the module Context
+ * names, in every configuration: in v9 its Register refuses every registration with one warning naming the module and M9a
+ * (game asset types open with ABI v10, decision 2) and never calls into the object, whose vtable is not v9 ABI. Context is
+ * kept by address until the module's registration returns. Defined with the registrar's assembly (Engine/GameModule.cpp).
+ */
+[[nodiscard]] FRT_CORE_API SAssetTypeRegistrar MakeAssetTypeRegistrar (const reflect::SRegisterContext& Context);
+SAssetTypeRegistrar MakeAssetTypeRegistrar (const reflect::SRegisterContext&& Context) = delete;
+}

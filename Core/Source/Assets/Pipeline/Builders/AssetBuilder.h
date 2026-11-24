@@ -1,0 +1,229 @@
+#pragma once
+
+#include <span>
+#include <utility>
+#include <vector>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Assets/AssetId.h"
+#include "Assets/Registry/RegistryTypes.h"
+#include "Assets/Targets.h"
+#include "Containers/String.h"
+#include "Diagnostics/Diagnostics.h"
+#include "Engine/GameTypes.h"
+#include "Hash/StableHash.h"
+#include "Reflect/TypeDesc.h"
+
+
+namespace frt::reflect
+{
+struct SRegisterContext;
+}
+
+
+/**
+ * Builders (AssetManager-Design §7.1-§7.3, §7.13; M6 decisions 2, 3, 15, 36, 55): a builder turns one (sub)asset's
+ * recorded inputs into named output values, the DDC values a loader reads as chunks. The build service (C6) runs a
+ * builder as a scheduler step on a worker, through an IBuildContext that records every input it reads, and stores the
+ * outputs in the DDC (or, ECachePolicy::Transient, only in memory).
+ *
+ * The contract (§7.3): a builder is a pure function of its resolved settings, recorded inputs and declared target facets;
+ * it reaches the world only through IBuildContext (no platform::Read*, std::filesystem, CConfig, paths::, CMemoryPool,
+ * TArray, TRefShared, unordered iteration or mutable globals - Tools/Lint/CheckPipeline.py over every file a
+ * BuilderVersions.inl row lists); it never creates a typed instance on a worker (decision 15: WriteCookedFromTree reads
+ * GetDefaultsTree); it polls IsCancelled and always terminates; a step never spawns tasks and never blocks on another
+ * step: GetUpstream answering NotReady makes it return NeedInputs, and the scheduler restarts it (at most 3 times).
+ *
+ * Module ABI v9 (decision 2). The vtable rule: IBuildContext, which Core implements and the game calls, grows only by
+ * appending virtuals, which old modules never call (RunTool, §7.12, is appended with the first external tool); IAssetBuilder
+ * and IAssetImporter (Pipeline/Importers/AssetImporter.h), which the game implements and Core calls, are frozen at v9, and
+ * a new virtual that Core calls needs an ABI bump. Never reorder the virtuals: declaration order is vtable order.
+ * SAssetBuilderInfo, SBuildOutputs, SBuildOutputValue, SBlobView, SBuildAssetInfo, SBuildRequest, STargetView, the enums
+ * here and the virtuals' signatures are v9 layouts, pinned by Core-Test/Engine/GameModuleAbiTest.cpp (an S0 amendment
+ * changes them with their pins). Game builders register through SGameTypeRegistrar::Builders (SBuilderRegistrar,
+ * Engine/GameTypes.h); their keys carry their module's CodeStamp for the running configuration (decision 55). A game
+ * builder that produces frt.Raw records writes them with WriteRawOutputs.
+ */
+namespace frt::assets
+{
+class CKeyWriter;
+struct SResolvedSettings;
+
+enum class EBuildResult : uint8
+{
+	Ok,
+	Failed,       // with a diagnostic Reported; writes nothing to the DDC and keeps the last good output (decision 54)
+	NeedInputs,   // GetUpstream answered NotReady: the scheduler builds the needs first and restarts the step
+	Cancelled,
+};
+
+enum class EInputResult : uint8
+{
+	Ok,
+	Missing,
+	NotReady,   // an upstream not built yet: return NeedInputs
+	Failed,
+};
+
+enum class ECachePolicy : uint8
+{
+	Store,       // written to the DDC and recorded in BuildState
+	Transient,   // built in memory, never written (unsaved documents, VCS001 sources, decisions 25 and 46)
+};
+
+// Where a loader sends an output value (M6 loads CPU values only).
+enum class EOutputDestination : uint8
+{
+	Cpu,
+	GpuBuffer,
+	GpuTexture,
+};
+
+// One builder (§7.2). Name and Bucket are stable: they name the DDC bucket and the BuilderVersions.inl row.
+struct SAssetBuilderInfo
+{
+	FStringLiteral Name;                          // "DataAsset", "DataTable", "Raw", "Test.Blob"
+	SGuid Version;                                // composite (§7.3): own GUID + sub-feature GUIDs + output-affecting 3rd-party versions
+	FStringLiteral Bucket;                        // DDC bucket
+	ETargetFacet Facet = ETargetFacet::None;      // the only part of the target in the key and visible to Build (§7.13)
+	bool bNeedsRhi = false;                       // nothing is built for a target without an RHI
+	bool bDeterministic = true;                   // false: local cache only, never shared, skipped by verification
+	bool bThreadSafe = true;
+	ECachePolicy Cache = ECachePolicy::Store;
+};
+
+// An upstream's output value by content: its raw bytes and their hash (the step's recorded input).
+struct SBlobView
+{
+	std::span<const uint8> Bytes;
+	hash::SContentHash Hash;
+};
+
+// The (sub)asset a step builds, as the build service resolved it.
+struct SBuildAssetInfo
+{
+	SAssetId Id;
+	SAssetId64 Id64;
+	FStringView MountPath;                                // as spelled on disk ("/Project/Data/Rifle.frt")
+	EAssetTypeIndex AssetType = EAssetTypeIndex::Invalid;
+	reflect::TypeId Type = reflect::InvalidTypeId;        // the record's reflected type
+	reflect::TypeId RowType = reflect::InvalidTypeId;     // a table's row type
+};
+
+/**
+ * One output value. Values are the chunks a loader reads, in this order: Values[0] is the Header chunk (index 0), then
+ * the others (SIoChunkId::Index is the position). Names are unique and non-empty ("Header", "Data", "Mip0", ...).
+ */
+struct SBuildOutputValue
+{
+	FString Name;
+	std::vector<uint8> Bytes;
+	EOutputDestination Destination = EOutputDestination::Cpu;
+	bool bOptional = false;   // a streamable value (high mips, M13)
+};
+
+// A step's outputs (§7.2): named values in chunk order, and AfterBuild registry tags as text (MeanColor, VertexCount;
+// none in M6).
+struct SBuildOutputs
+{
+	std::vector<SBuildOutputValue> Values;
+	std::vector<std::pair<FString, FString>> Tags;
+
+	// Appends a value and returns its bytes to fill.
+	std::vector<uint8>& Add (FStringView Name, EOutputDestination Destination = EOutputDestination::Cpu, bool bOptional = false)
+	{
+		SBuildOutputValue& value = Values.emplace_back();
+		value.Name = Name;
+		value.Destination = Destination;
+		value.bOptional = bOptional;
+		return value.Bytes;
+	}
+	void AddTag (FStringView Key, FStringView Value) { Tags.emplace_back(FString(Key), FString(Value)); }
+	[[nodiscard]] const SBuildOutputValue* Find (FStringView Name) const noexcept
+	{
+		for (const SBuildOutputValue& value : Values)
+		{
+			if (value.Name == Name)
+			{
+				return &value;
+			}
+		}
+		return nullptr;
+	}
+};
+
+/**
+ * A step's only door to the world (§7.2); every call is recorded as an input of the step's key. Called on the step's
+ * worker only. Append-only (see the comment above).
+ */
+class IBuildContext
+{
+public:
+	// Build:Source: the asset's source file, read once.
+	virtual std::span<const uint8> ReadSource () = 0;
+	// Build:File (a discovered input): another file by mount path. (§7.2's ReadFile: the platform lint reserves the
+	// Win32 name in asset code.)
+	virtual EInputResult ReadInputFile (FStringView MountPath, std::vector<uint8>& Out) = 0;
+	// Build:Upstream: another asset's output value by content (NotReady: return NeedInputs).
+	virtual EInputResult GetUpstream (const SAssetId& Id, FStringView Value, SBlobView& Out) = 0;
+	// Build:Config.
+	virtual EInputResult GetConfig (FStringView Section, FStringView Key, FString& Out) = 0;
+	// Build:Schema (with its DefaultsHash): a reflected type by name (FormerTypeNames followed); InvalidTypeId when
+	// unknown. Builders read the type's STypeInfo and GetDefaultsTree through it (decision 15).
+	virtual reflect::TypeId GetType (FStringView Name) = 0;
+	// Build:Path: a legacy path reference resolved through a registry view (until `resave --references`).
+	virtual SAssetId ResolvePath (FStringView MountPath, FStringView Label) = 0;
+	// An import of the output (an edge and an index into the cooked import table); the index.
+	virtual uint32 AddReference (const SAssetId& Id, EDepFlags Kind, FStringView FieldPath) = 0;
+	// A read for validation only: no edge, never a key input (§7.3).
+	virtual bool PeekForValidation (FStringView MountPath, std::vector<uint8>& Out) = 0;
+	// Scratch memory from CAssetHeap (EAssetHeapClass::Scratch), freed after the step.
+	virtual void* AllocScratch (size_t Bytes, size_t Align) = 0;
+	// The declared facets of the step's target only (§7.13).
+	virtual const STargetView& GetTarget () const = 0;
+	virtual void Report (const SDiagnostic& Diagnostic) = 0;
+	virtual bool IsCancelled () const = 0;
+	// The (sub)asset being built.
+	virtual const SBuildAssetInfo& GetAsset () const = 0;
+
+protected:
+	~IBuildContext () = default;
+};
+
+class IAssetBuilder
+{
+public:
+	virtual ~IAssetBuilder () = default;
+	[[nodiscard]] virtual const SAssetBuilderInfo& GetInfo () const = 0;
+	// Writes only the settings that can affect THIS output: baseline-omitted, conditionally irrelevant fields skipped.
+	virtual void WriteKeySettings (const SResolvedSettings& Settings, const STargetView& Target, CKeyWriter& Writer) const = 0;
+	virtual EBuildResult Build (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const = 0;
+};
+
+// What an importer's GetBuilds asks for: one builder per (sub)asset. Builder names SAssetBuilderInfo::Name; SubId 0 is the
+// main asset.
+struct SBuildRequest
+{
+	FStringView Builder;
+	uint64 SubId = 0u;
+};
+
+/**
+ * Raw's outputs (§7.11, §11.3: Header = the size, Data = the bytes unchanged) for Bytes, appended to Out: the one writer
+ * of frt.Raw's format, which the Raw builder uses and a game builder producing frt.Raw records calls (Core-TestGame's
+ * Test.Blob), so CRawType reads both alike. Defined by the Raw builder (Pipeline/Builders/RawBuilder.cpp, piece C6). Any
+ * thread; a pure function of Bytes.
+ */
+FRT_CORE_API void WriteRawOutputs (std::span<const uint8> Bytes, SBuildOutputs& Out);
+
+/**
+ * The registrar member SGameTypeRegistrar::Builders (SBuilderRegistrar, Engine/GameTypes.h) for the module Context names:
+ * its Register adds a game builder to the builder registry, owned by Context.Image and keyed with Context.CodeStamp
+ * (decision 55), and CBuilderRegistry::ReleaseModule forgets it at the barrier. CGameModule calls it in dev builds only
+ * (the member is null in Release). Context is kept by address until the module's registration returns. Defined in
+ * Pipeline/BuilderRegistry.cpp (piece C6).
+ */
+[[nodiscard]] FRT_CORE_API SBuilderRegistrar MakeBuilderRegistrar (const reflect::SRegisterContext& Context);
+SBuilderRegistrar MakeBuilderRegistrar (const reflect::SRegisterContext&& Context) = delete;
+}

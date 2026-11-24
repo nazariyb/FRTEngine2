@@ -38,10 +38,13 @@
 #include "EnginePaths.h"
 #include "Assets/AssetId.h"
 #include "Assets/BuildState.h"
+#include "Assets/Catalog/CookedRegistry.h"
+#include "Assets/Cook/Cooker.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/MountPaths.h"
 #include "Assets/OwnerLock.h"
 #include "Assets/Registry/RegistryDelta.h"
+#include "Assets/Targets.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Platform/FileLock.h"
@@ -317,7 +320,7 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	const test::SProcessResult json = Run({ "help", "--json" });
 	ASSERT_EQ(json.ExitCode, 0) << json.Errors.CStr();
 	const std::vector<FStringView> lines = SplitLines(json.Output);
-	ASSERT_EQ(lines.size(), 20u) << json.Output.CStr();
+	ASSERT_EQ(lines.size(), 24u) << json.Output.CStr();
 	EXPECT_TRUE(lines[0].StartsWith("{\"verb\":\"help\",\"usage\":\"help [verb]: ")) << json.Output.CStr();
 	EXPECT_TRUE(lines[0].EndsWith("\",\"writes\":false}")) << json.Output.CStr();
 	EXPECT_TRUE(lines[1].StartsWith("{\"verb\":\"newguid\",\"usage\":\"newguid [n]: ")) << json.Output.CStr();
@@ -1845,7 +1848,9 @@ TEST_F(AssetToolTypesTest, TypesListsTheGamesTypesAndTheSchemaLockCatchesAFieldT
 	EXPECT_EQ(weaponType->Role, reflect::ETypeRole::DataAsset);
 	for (const reflect::SSchemaLockType& type : lock.Types)
 	{
-		EXPECT_TRUE(type.Name.StartsWith("TestGame.")) << "only the module's own types: " << type.Name.CStr();
+		// TestGame.* and, since ABI 9, Test.Named (Core-Test/TestGame/TestGame.h).
+		EXPECT_TRUE(type.Name.StartsWith("TestGame.") || type.Name == test_game::NamedTypeName)
+			<< "only the module's own types: " << type.Name.CStr();
 	}
 
 	// A field the committed lock holds and the code no longer has, in a CRLF working copy of the lock.
@@ -1920,6 +1925,64 @@ TEST_F(AssetToolTypesTest, FixPinsALedgersRowAppendsTheLedgerAndAWholeRunChecksT
 	ASSERT_TRUE(table.has_value());
 	EXPECT_TRUE(table->Contains(FString::Format("$id: ${:016x}", pin))) << table->CStr();
 	EXPECT_FALSE(fixed.Output.Contains("REF002")) << "the pin resolved the ledger's id: " << fixed.Output.CStr();
+}
+
+// dump asset and dump chunk (M6 decision 48) show a data asset's payload as its document with its references in it: a
+// payload holding a non-null reference is no less readable than one without (the stage-5 review's formats finding 1:
+// the tree write failed on every reference, and the dump said the cooked reader refused a payload it had read).
+// TestGame.Weapon names a table three ways - a soft asset reference, a soft row reference and a hard one. dump asset
+// writes each by the table's GUID, with the table's mount path from the run's registry and the row by its key; dump
+// chunk, over a loose cook (no registry: a cooked registry keeps neither paths nor row keys), by the import table's GUID
+// and the row by its id. Three launches: dump asset builds the weapon, the cook builds it, the table and the engine's
+// fonts into the test's DDC, then dump chunk reads the weapon's chunk file (0.5-0.7 s in Development, 1.1 s in Debug).
+TEST_F(AssetToolTypesTest, DumpAssetAndDumpChunkWriteADataAssetsReferencesIntoItsDocument)
+{
+	const assets::SAssetId table { assets::SGuid::Parse("5d1e2f3a4b5c4d6e8f708192a3b4c5d6").value_or(assets::SGuid {}) };
+	const assets::SAssetId weapon { assets::SGuid::Parse("6e2f3a4b5c6d4e7f8091a2b3c4d5e6f7").value_or(assets::SGuid {}) };
+	ASSERT_TRUE(table.IsValid() && weapon.IsValid());
+	const std::filesystem::path data = ProjectDir / "Content" / "Data";
+	std::error_code ec;
+	std::filesystem::create_directories(data, ec);
+	ASSERT_TRUE(platform::WriteFileText(data / FStringView("Набої.frt").ToPath(), FString::Format("$type: frt.DataTable\n$rowType: {}\nRows:\n"
+		"  Rifle556: {{ Damage: 9 }}\n", test_game::AmmoRowTypeName)));
+	ASSERT_TRUE(platform::WriteFileText(data / FStringView("Набої.frt.meta").ToPath(), FString::Format("FormatVersion: 1\nGuid: {}\n",
+		table.Guid.ToString())));
+	ASSERT_TRUE(platform::WriteFileText(data / "Rifle.frt", FString::Format("$type: {}\n$version: 2\nTable: {{ $asset: {} }}\n"
+		"Ammo: {{ $asset: {}, row: Rifle556 }}\nSpareAmmo: {{ $asset: {}, row: Rifle556 }}\n", test_game::WeaponTypeName, table.Guid.ToString(),
+		table.Guid.ToString(), table.Guid.ToString())));
+	ASSERT_TRUE(platform::WriteFileText(data / "Rifle.frt.meta", FString::Format("FormatVersion: 1\nGuid: {}\n", weapon.Guid.ToString())));
+	const FString guid = table.Guid.ToString();
+
+	const test::SProcessResult dumpedRun = RunOnProject({ "dump", "asset", "/Project/Data/Rifle.frt" });
+	EXPECT_EQ(dumpedRun.ExitCode, 0) << dumpedRun.Output.CStr() << dumpedRun.Errors.CStr();
+	const FString dumped = dumpedRun.Output.Replace("\r\n", "\n");
+	// The document of the effective value, its first field first (the payload has no `$type`: the header names the type).
+	EXPECT_TRUE(dumped.Contains("\n    payload as a document:\n      Damage: 10\n")) << dumped.CStr();
+	EXPECT_TRUE(dumped.Contains(FString::Format("\n      Table: {{ $asset: {}, path: /Project/Data/Набої.frt }}\n", guid))) << dumped.CStr();
+	for (const FStringView field : { FStringView("Ammo"), FStringView("SpareAmmo") })
+	{
+		EXPECT_TRUE(dumped.Contains(FString::Format("\n      {}: {{ $asset: {}, row: Rifle556, path: /Project/Data/Набої.frt }}\n", field, guid)))
+			<< dumped.CStr();
+	}
+	EXPECT_FALSE(dumped.Contains("    payload: ")) << "the payload is read and written: " << dumped.CStr();
+
+	const test::SProcessResult cook = RunOnProject({ "cook" });
+	ASSERT_EQ(cook.ExitCode, 0) << cook.Output.CStr() << cook.Errors.CStr();
+	const std::filesystem::path chunk = assets::GetCookedDir(ProjectDir, assets::GetCurrentTarget()) / "Content"
+		/ assets::GetLooseChunkPath(assets::MakeAssetId64(weapon)).ToPath();
+	const test::SProcessResult chunkRun = RunOnProject({ "dump", "chunk", FString::FromPath(chunk) });
+	EXPECT_EQ(chunkRun.ExitCode, 0) << chunkRun.Output.CStr() << chunkRun.Errors.CStr();
+	const FString chunkDump = chunkRun.Output.Replace("\r\n", "\n");
+	EXPECT_TRUE(chunkDump.Contains("\n    payload as a document:\n      Damage: 10\n")) << chunkDump.CStr();
+	EXPECT_TRUE(chunkDump.Contains(FString::Format("\n      Table: {{ $asset: {} }}\n", guid))) << chunkDump.CStr();
+	// No key known: the row by its id, as its text ("#<id>") and as the id the writer adds where a key does not derive it.
+	const uint64 row = assets::MakeRowId("Rifle556");
+	for (const FStringView field : { FStringView("Ammo"), FStringView("SpareAmmo") })
+	{
+		EXPECT_TRUE(chunkDump.Contains(FString::Format("\n      {}: {{ $asset: {}, row: \"#{:016x}\", id: ${:016x} }}\n", field, guid, row, row)))
+			<< chunkDump.CStr();
+	}
+	EXPECT_FALSE(chunkDump.Contains("    payload: ")) << "the payload is read and written: " << chunkDump.CStr();
 }
 
 // schemas --engine --check compares the engine's committed schema with what Core's writer gives here, in a scratch engine

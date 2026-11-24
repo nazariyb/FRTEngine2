@@ -13,6 +13,7 @@
 namespace frt::reflect
 {
 struct STypeInfo;
+struct SRegisterContext;
 }
 
 
@@ -42,7 +43,10 @@ namespace frt::assets
  * (CTypeRegistry's copy: Name and EnumValues point into registry storage, which lives as long as the process). Kind says
  * how its text is read and written (Enum, Int64 for any integer but UInt64, Double for float and double, Bool, String);
  * Default is the C++ default as rule-file text (FormatSettingDefault: "Srgb", "0", "1", ""); EnumValues are an Enum
- * field's entry names in declaration order; bAnalyzeRelevant is the field's EFieldFlags::AnalyzeRelevant.
+ * field's entry names in declaration order; bAnalyzeRelevant is the field's EFieldFlags::AnalyzeRelevant. EnumType is an
+ * Enum field's reflected enum (InvalidTypeId for every other kind), through which the rules engine also reads its entries'
+ * former names (reflect::FindEnumEntry; M6 decision 8); it sits in the padding after bAnalyzeRelevant, so no offset of the
+ * v9 layout moved (an S0 amendment of piece X6).
  */
 struct SSettingsField
 {
@@ -51,6 +55,7 @@ struct SSettingsField
 	FString Default;
 	std::span<const FStringView> EnumValues;
 	bool bAnalyzeRelevant = false;
+	reflect::TypeId EnumType = reflect::InvalidTypeId;
 };
 
 /**
@@ -119,6 +124,12 @@ struct SImporterDesc
 // idempotent.
 FRT_CORE_API void RegisterImporterSettingsTypes ();
 
+// Tests (piece X6): GetSettings also answers, for an importer whose SettingsType names it, the schema of the registered
+// ImporterSettings struct TypeName (a test's own type, built as Core's are and fatal for one the rules engine cannot read),
+// named ImporterName (empty: TypeName) as Core's schemas are named by their first importer; an empty TypeName withdraws
+// it. Main thread, while nothing resolves settings; withdraw it before the type is released.
+FRT_CORE_API void SetSettingsTypeForTest (FStringView TypeName, FStringView ImporterName = FStringView());
+
 // A settings field's value at Address (a field of Type) as rule-file text, written as the rules engine normalises a
 // value: an enum's entry name, a whole number, a float's or a double's shortest round-trip spelling (FString::FromNumber of
 // the field's own type), true or false, the string itself. nullopt for a kind no setting can have: UInt64 (a rule's
@@ -152,4 +163,42 @@ struct SResolvedSettings { const SSettingsSchema* Table = nullptr; std::vector<S
  * changed Analyze-relevant setting.
  */
 [[nodiscard]] FRT_CORE_API uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash) noexcept;
+
+
+/**
+ * Game importers (M6 decision 2; piece C6): a module's IAssetImporters, registered through SGameTypeRegistrar::Importers
+ * (MakeImporterRegistrar, Pipeline/Importers/AssetImporter.h) and appended after Core's rows. FindImporter and
+ * FindImporterForFile see them - by name after every Core row, and by extension like a row appended to the table (a longer
+ * claim wins; Core's wins a tie) - and the core release listener forgets them at their module's barrier
+ * (ReleaseGameImporters). Fixed storage, read without a lock on any thread; registrations and releases run on the main
+ * thread while no worker analyzes (before a host's registry starts, or after a barrier drained the pool). A game
+ * importer's SImporterDesc is its own (GetInfo) and lives with its module: hold none across a barrier.
+ */
+class IAssetImporter;
+struct SAnalyzeResult;
+struct SBuildRequest;
+
+// §7.11's builder names, which Core's importers route their records to (GetImporterBuilds) and their builders register as.
+inline constexpr FStringLiteral DataAssetBuilderName = "DataAsset";
+inline constexpr FStringLiteral DataTableBuilderName = "DataTable";
+
+// A module's importer, owned by Context.Image. Refused (false, a Warning naming the module) for an empty name, a zero
+// AnalyzeVersion, an extension without a leading '.', a name another importer has, or a full table. Main thread.
+FRT_CORE_API bool RegisterGameImporter (const IAssetImporter& Importer, const reflect::SRegisterContext& Context);
+// Removes Importer (tests); false when it is not registered. Main thread.
+FRT_CORE_API bool UnregisterGameImporter (const IAssetImporter& Importer);
+// The game importer whose GetInfo() is Desc; null for Core's rows and unknown descs. Any thread.
+[[nodiscard]] FRT_CORE_API const IAssetImporter* FindGameImporter (const SImporterDesc& Desc) noexcept;
+[[nodiscard]] FRT_CORE_API uint32 GetGameImporterCount () noexcept;
+// The implementation behind Desc: a game importer's, else Core's (FindAssetImporter); null for an unavailable row.
+[[nodiscard]] FRT_CORE_API const IAssetImporter* FindImporterImplementation (const SImporterDesc& Desc) noexcept;
+
+/**
+ * The builds of a record (§7.2): Importer's GetBuilds over Analysis (the build service reconstructs it from the record:
+ * type, asset type, status, sub-entries). Core's importers that name no builds of their own yet get §7.11's routing here:
+ * Raw -> Raw; Document and DataTable.Csv -> DataTable for a table, DataAsset for a data asset (other documents, materials
+ * and input maps, build from their milestones). A game importer's builds are its GetBuilds alone. Appends to Out. Any
+ * thread.
+ */
+FRT_CORE_API void GetImporterBuilds (const SImporterDesc& Importer, const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out);
 }

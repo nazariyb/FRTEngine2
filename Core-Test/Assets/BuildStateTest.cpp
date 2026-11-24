@@ -4,8 +4,12 @@
 // compaction keeps exactly the latest records; a step whose diagnostics outgrow a record keeps the
 // first lines and stays findable, and a KeyBlob or inputs no record can hold are refused; the index
 // load and an append stay within the design's budgets (50 ms at 100k records, 20 us; twice that
-// unless FRT_PERF_STRICT=1). The journal: a step that began and never ended - its
-// process died - is reported crashed, stays so across restarts, and is cleared by its end or Retry.
+// unless FRT_PERF_STRICT=1). M6 (decision 36): entries carry their values' DDC locations and the source
+// stamp, a version-1 log is started anew, and ReadEntries reads the owner's log without writing it. The
+// journal: a step that began and never ended - its process died - is reported crashed, stays so across
+// restarts, and is cleared by its end or Retry; its B line carries the StaticKey (decision 54), which a
+// read-only run reads without rewriting the journal, leaving out on request the steps a live owner began
+// since it started.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -65,6 +69,22 @@ SBuildStateEntry MakeEntry (const SBuildStepId& Step, uint32 Settings, uint32 Ve
 	entry.Inputs = { SDdcInput{ "File", FString::Format("/Project/Include{}.h", Version), HashOf(FString::Format("v{}", Version)), 100u + Version } };
 	entry.Key = HashOf(FString::Format("key {} {}", Step.Asset, Version));
 	entry.Status = EBuildStatus::Ok;
+	// M6: the Key's values in chunk order (an inline Header in the record, an external zstd Data value) and the source's
+	// stamp (decision 36).
+	const FString keyText = entry.Key.ToString();
+	entry.Locations = {
+		SDdcValueLocation { FString::Format("Records/{}/{}/{}.rec", Step.Builder, keyText.View().Left(2u), keyText), 61u + Version, 76u, 76u,
+			EChunkCodec::None, HashOf(FString::Format("header {}", Version)) },
+		SDdcValueLocation { FString::Format("Values/ab/cd/{}.val", HashOf(FString::Format("data {}", Version)).ToString()), 36u, 70000u,
+			300000u + Version, EChunkCodec::Zstd, HashOf(FString::Format("data {}", Version)) },
+	};
+	entry.Source.Hash = HashOf(FString::Format("source {}", Version));
+	entry.Source.Size = 300000u + Version;
+	entry.Source.LastWriteTime = -1234567890123ll * static_cast<int64>(Version);   // a negative file time round-trips too
+	for (uint32 i = 0u; i < sizeof(entry.Source.Identity.Bytes); ++i)
+	{
+		entry.Source.Identity.Bytes[i] = static_cast<uint8>(Version * 31u + i);
+	}
 	return entry;
 }
 
@@ -76,6 +96,8 @@ void ExpectSameEntry (const SBuildStateEntry& Actual, const SBuildStateEntry& Ex
 	EXPECT_EQ(Actual.Key, Expected.Key);
 	EXPECT_EQ(Actual.Status, Expected.Status);
 	EXPECT_EQ(Actual.Diagnostics, Expected.Diagnostics);
+	EXPECT_EQ(Actual.Locations, Expected.Locations);
+	EXPECT_TRUE(Actual.Source == Expected.Source);
 	if (bWithKeyBlob)
 	{
 		EXPECT_EQ(Actual.KeyBlob, Expected.KeyBlob);
@@ -185,6 +207,8 @@ TEST_F(BuildStateTest, EntriesRoundTripAndTheLatestRecordWins)
 	SBuildStateEntry second = MakeEntry(MakeStep(2u, "DataTable"), 2u, 1u);
 	second.Status = EBuildStatus::Failed;
 	second.Inputs.clear();
+	second.Locations.clear();   // a failed step that never built has no last good output
+	second.Source = SBuildSourceStamp {};
 	ASSERT_TRUE(log.Append(first, &error)) << error.CStr();
 	ASSERT_TRUE(log.Append(second, &error)) << error.CStr();
 
@@ -268,9 +292,10 @@ TEST_F(BuildStateTest, ALogOfKnownStepsHasKnownBytes)
 	ASSERT_TRUE(log.Append(second, &error)) << error.CStr();
 	log.Close();
 
+	// Format version 2 (M6): each step record ends with its two locations and its source stamp (MakeEntry).
 	const std::vector<uint8> bytes = ReadBytes(LogPath);
-	EXPECT_EQ(bytes.size(), 438u);
-	EXPECT_EQ(hash::Xxh3_64(bytes), 0xE50519D1D940C059ull);
+	EXPECT_EQ(bytes.size(), 900u);
+	EXPECT_EQ(hash::Xxh3_64(bytes), 0x4AE32339FD4DE508ull);
 }
 
 // A crash in the middle of an append leaves a torn last record: the reader skips it (the step falls
@@ -418,6 +443,73 @@ TEST_F(BuildStateTest, AFileOfAnotherKindIsStartedAnew)
 	EXPECT_FALSE(log.Find(MakeStep(1u)).has_value());
 	ASSERT_TRUE(log.Append(MakeEntry(MakeStep(1u), 1u, 1u), &error)) << error.CStr();
 	EXPECT_TRUE(log.Find(MakeStep(1u)).has_value());
+}
+
+// M6 bumped the format to version 2 (locations and the source stamp, decision 36): a version-1 log - what a pre-M6
+// test or tool left - is rebuildable state of another revision, started anew without a warning, and none of its records
+// is ever read as a version-2 record.
+TEST_F(BuildStateTest, ALogOfTheFormerVersionIsStartedAnewAndNoneOfItsRecordsIsRead)
+{
+	FString error;
+	{
+		CBuildStateLog log;
+		ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
+		ASSERT_TRUE(log.Append(MakeEntry(MakeStep(1u), 1u, 1u), &error)) << error.CStr();
+	}
+	// The same records under the version-1 header.
+	std::vector<uint8> bytes = ReadBytes(LogPath);
+	ASSERT_GT(bytes.size(), 8u);
+	ASSERT_EQ(bytes[7], '2');
+	bytes[7] = '1';
+	ASSERT_TRUE(platform::WriteFileBytes(LogPath, bytes));
+
+	EXPECT_FALSE(CBuildStateLog::ReadKeys(LogPath, &error).has_value()) << "a reader takes no other version's records";
+	CBuildStateLog log;
+	ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
+	EXPECT_EQ(std::filesystem::file_size(LogPath), 8u);
+	EXPECT_FALSE(log.Find(MakeStep(1u)).has_value());
+	const std::vector<uint8> header = ReadBytes(LogPath);
+	EXPECT_EQ(FStringView(reinterpret_cast<const char*>(header.data()), header.size()), FStringView("FRTBSLG2"));
+}
+
+// ReadEntries, for a read-only or guest run (M6): every step's latest record with its locations and source stamp, in
+// step order, read while the owner holds the log and appends, and nothing written; a missing or foreign file is refused
+// and left as it is.
+TEST_F(BuildStateTest, ReadEntriesGivesTheLatestRecordsWithoutWritingTheLog)
+{
+	FString error;
+	CBuildStateLog owner;
+	ASSERT_TRUE(owner.Open(LogPath, &error)) << error.CStr();
+	const SBuildStateEntry first = MakeEntry(MakeStep(2u), 1u, 1u);
+	const SBuildStateEntry second = MakeEntry(MakeStep(1u), 2u, 2u);
+	const SBuildStateEntry newer = MakeEntry(MakeStep(2u), 3u, 3u);
+	ASSERT_TRUE(owner.Append(first, &error)) << error.CStr();
+	ASSERT_TRUE(owner.Append(second, &error)) << error.CStr();
+	ASSERT_TRUE(owner.Append(newer, &error)) << error.CStr();
+	const std::optional<platform::SFileStat> before = platform::Stat(LogPath);
+	ASSERT_TRUE(before.has_value());
+
+	std::vector<SBuildStateEntry> read;
+	ASSERT_TRUE(CBuildStateLog::ReadEntries(LogPath, [&read] (const SBuildStateEntry& Entry) { read.push_back(Entry); }, &error))
+		<< error.CStr();
+	ASSERT_EQ(read.size(), 2u);
+	ExpectSameEntry(read[0], second, false);   // step order: ...0001 before ...0002
+	ExpectSameEntry(read[1], newer, false);
+	const std::optional<platform::SFileStat> after = platform::Stat(LogPath);
+	ASSERT_TRUE(after.has_value());
+	EXPECT_EQ(after->Size, before->Size);
+	EXPECT_EQ(after->LastWriteTime, before->LastWriteTime);
+	owner.Close();
+
+	const std::filesystem::path missing = GetBuildStatePath(Dir / "Elsewhere");
+	EXPECT_FALSE(CBuildStateLog::ReadEntries(missing, [] (const SBuildStateEntry&) { ADD_FAILURE() << "visited"; }));
+	EXPECT_FALSE(platform::Stat(missing.parent_path()).has_value());
+	const std::filesystem::path foreign = Dir / "Foreign.log";
+	ASSERT_TRUE(platform::WriteFileText(foreign, "not a build state log at all"));
+	error.Clear();
+	EXPECT_FALSE(CBuildStateLog::ReadEntries(foreign, [] (const SBuildStateEntry&) { ADD_FAILURE() << "visited"; }, &error));
+	EXPECT_TRUE(error.Contains("not a build state log")) << error.CStr();
+	EXPECT_EQ(platform::ReadFileText(foreign), FString("not a build state log at all"));
 }
 
 // ReadKeys, for ddc gc reading the logs of other projects: the keys CollectKeys gives, read while the
@@ -683,6 +775,70 @@ TEST_F(BuildStateTest, ATornJournalLineIsIgnored)
 	CBuildJournal journal;
 	ASSERT_TRUE(journal.Open(JournalPath, &error)) << error.CStr();
 	EXPECT_EQ(journal.GetCrashedSteps(), std::vector<SBuildStepId>{ MakeStep(1u) });
+}
+
+// M6 (decision 54): a B line carries the StaticKey its step began under, so the build service refuses a crashed step
+// only while its key is unchanged; a B line without one (an older journal's) is crashed with no key. ReadCrashedSteps,
+// for a read-only run, finds the same steps and keys and writes nothing - Open would rewrite the file.
+TEST_F(BuildStateTest, ABeginLineCarriesItsStaticKeyAndReadCrashedStepsWritesNothing)
+{
+	const hash::SContentHash key = HashOf("the static key");
+	FString error;
+	{
+		CBuildJournal journal;
+		ASSERT_TRUE(journal.Open(JournalPath, &error)) << error.CStr();
+		ASSERT_TRUE(journal.BeginStep(MakeStep(1u), &error, &key)) << error.CStr();
+		ASSERT_TRUE(journal.BeginStep(MakeStep(2u), &error)) << error.CStr();
+		ASSERT_TRUE(journal.BeginStep(MakeStep(3u), &error, &key)) << error.CStr();
+		ASSERT_TRUE(journal.EndStep(MakeStep(3u), EBuildStatus::Ok, &error)) << error.CStr();
+	}
+	const FString text = platform::ReadFileText(JournalPath).value_or("");
+	EXPECT_TRUE(text.Contains(FString(" ") + key.ToString() + "\n")) << text.CStr();
+	const std::optional<platform::SFileStat> before = platform::Stat(JournalPath);
+	ASSERT_TRUE(before.has_value());
+
+	const std::vector<SCrashedBuildStep> read = CBuildJournal::ReadCrashedSteps(JournalPath);
+	ASSERT_EQ(read.size(), 2u);
+	EXPECT_EQ(read[0].Step, MakeStep(1u));
+	EXPECT_EQ(read[0].StaticKey, std::optional<hash::SContentHash>(key));
+	EXPECT_EQ(read[1].Step, MakeStep(2u));
+	EXPECT_FALSE(read[1].StaticKey.has_value());
+	EXPECT_EQ(platform::ReadFileText(JournalPath).value_or(""), text) << "a read-only read rewrites nothing";
+	EXPECT_EQ(platform::Stat(JournalPath)->LastWriteTime, before->LastWriteTime);
+	EXPECT_TRUE(CBuildJournal::ReadCrashedSteps(Dir / "Missing.log").empty());
+
+	CBuildJournal journal;
+	ASSERT_TRUE(journal.Open(JournalPath, &error)) << error.CStr();
+	const std::vector<SCrashedBuildStep> opened = journal.GetCrashedStepKeys();
+	ASSERT_EQ(opened.size(), 2u);
+	EXPECT_EQ(opened[0].StaticKey, std::optional<hash::SContentHash>(key));
+	EXPECT_FALSE(opened[1].StaticKey.has_value());
+	ASSERT_TRUE(journal.Retry(MakeStep(1u), &error)) << error.CStr();
+	const std::vector<SCrashedBuildStep> retried = journal.GetCrashedStepKeys();
+	ASSERT_EQ(retried.size(), 1u);
+	EXPECT_EQ(retried[0].Step, MakeStep(2u));
+	EXPECT_FALSE(retried[0].StaticKey.has_value());
+}
+
+// A reader beside a live owner passes the owner's start: a step whose B line is at or after it may still be inside the
+// owner's builder and is left out, while an older one is crashed, and so is one whose line has no time to tell by.
+TEST_F(BuildStateTest, ReadCrashedStepsLeavesOutTheStepsBegunAtOrAfterAGivenTime)
+{
+	ASSERT_TRUE(platform::WriteFileText(JournalPath, FString::Format("B {} 2026-10-24T09:59:59Z\nB {} 2026-10-24T10:00:00Z\n"
+		"B {} 2026-10-24T10:00:01Z\nB {}\nB {} not-a-time\n", MakeStep(1u).ToString(), MakeStep(2u).ToString(), MakeStep(3u).ToString(),
+		MakeStep(4u).ToString(), MakeStep(5u).ToString())));
+	const auto read = [this] (FStringView BegunBefore)
+	{
+		std::vector<SBuildStepId> steps;
+		for (const SCrashedBuildStep& crashed : CBuildJournal::ReadCrashedSteps(JournalPath, BegunBefore))
+		{
+			steps.push_back(crashed.Step);
+		}
+		return steps;
+	};
+	EXPECT_EQ(read({}), (std::vector<SBuildStepId> { MakeStep(1u), MakeStep(2u), MakeStep(3u), MakeStep(4u), MakeStep(5u) }));
+	EXPECT_EQ(read("2026-10-24T10:00:00Z"), (std::vector<SBuildStepId> { MakeStep(1u), MakeStep(4u), MakeStep(5u) }));
+	EXPECT_EQ(read("2020-01-01T00:00:00Z"), (std::vector<SBuildStepId> { MakeStep(4u), MakeStep(5u) }));
 }
 
 // The real thing: a process that begins a step and dies without a chance to clean up.

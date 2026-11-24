@@ -4,6 +4,7 @@
 
 #include "GameInstance.h"
 #include "WorldScene.h"
+#include "Assets/Manager/LoadSet.h"
 #include "Engine/Engine.h"
 #include "Engine/GameModule.h"
 
@@ -23,12 +24,14 @@ CPlaySession::~CPlaySession ()
 
 SGameContext CPlaySession::MakeContext () const
 {
-	return { *World, Engine.GetMaterials(), Engine.GetInputActions(), Engine.GetConfig() };
+	return { *World, Engine.GetAssets(), *SessionAssets, Engine.GetModuleAssets(), Engine.GetMaterials(), Engine.GetInputActions(),
+		Engine.GetConfig() };
 }
 
 bool CPlaySession::Begin (const CWorldScene& EditWorld, bool bStartPaused)
 {
 	frt_assert(!IsPlaying());
+	SessionAssets = std::make_unique<assets::CLoadSet>("Play");
 	const bool bCreated = CallGame("Begin", [&]
 	{
 		World = EditWorld.Clone();
@@ -40,6 +43,7 @@ bool CPlaySession::Begin (const CWorldScene& EditWorld, bool bStartPaused)
 	{
 		Game.reset();
 		World.reset();
+		SessionAssets.reset();
 		return false;
 	}
 	std::printf("[play] started%s\n", bStartPaused ? " (paused)" : "");
@@ -54,9 +58,12 @@ void CPlaySession::End ()
 	}
 	const SGameContext context = MakeContext();
 	CallGame("EndPlay", [&] { Game->EndPlay(context); });
-	// The instance first: it may still refer to the world.
+	// The instance first: it may still refer to the world. The session's assets last, once nothing of it holds them: what
+	// only the session held drops to the soft cache (V22).
 	Game.reset();
 	World.reset();
+	SessionAssets->Clear();
+	SessionAssets.reset();
 	std::printf("[play] stopped\n");
 }
 

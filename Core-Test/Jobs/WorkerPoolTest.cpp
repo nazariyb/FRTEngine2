@@ -1071,3 +1071,40 @@ TEST(WorkerPool, IsCancelledIsFalseOutsideWork)
 	ASSERT_TRUE(pool.PumpUntil([&] () { return pool.IsIdle(); }, TestTimeoutSeconds));
 	EXPECT_FALSE(bInCompletion);
 }
+
+// M6 decision 53: CStreamableManager::PumpUntil blocks on the pool's completion event for everything, and an I/O sink
+// signals it from its own thread through NotifyExternal. A waiting owner wakes within milliseconds of the call; a call
+// that comes between the owner's pump and its wait is not lost (the wait returns at once); and it runs and changes
+// nothing else: the pool stays idle and a wait without one still times out.
+TEST(WorkerPool, NotifyExternalWakesAWaitingOwner)
+{
+	using Clock = std::chrono::steady_clock;
+	CWorkerPool pool({ .ThreadCount = 1u });
+
+	pool.PumpCompletions();
+	pool.NotifyExternal();
+	const auto start = Clock::now();
+	EXPECT_TRUE(pool.WaitForCompletions(TestTimeoutSeconds));
+	EXPECT_LT(Clock::now() - start, std::chrono::seconds(1));
+
+	pool.PumpCompletions();
+	std::atomic<int64> notifiedAt = 0;
+	std::thread notifier([&pool, &notifiedAt] ()
+	{
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		notifiedAt.store(Clock::now().time_since_epoch().count());
+		pool.NotifyExternal();
+	});
+	const bool bWoken = pool.WaitForCompletions(TestTimeoutSeconds);
+	const int64 wokenAt = Clock::now().time_since_epoch().count();
+	notifier.join();
+	EXPECT_TRUE(bWoken);
+	const double latencyMs = std::chrono::duration<double, std::milli>(Clock::duration(wokenAt - notifiedAt.load())).count();
+	std::printf("[ info ] NotifyExternal woke the owner after %.3f ms\n", latencyMs);
+	EXPECT_LT(latencyMs, 100.0) << "a wake-up should take milliseconds; concurrent builds can delay it, never 100 ms";
+
+	EXPECT_TRUE(pool.IsIdle());
+	EXPECT_EQ(pool.GetStats().Submitted, 0u);
+	EXPECT_EQ(pool.PumpCompletions(), 0u);
+	EXPECT_FALSE(pool.WaitForCompletions(0.02));
+}

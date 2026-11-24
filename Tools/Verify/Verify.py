@@ -5,14 +5,17 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
 
   1. builds: the engine's solution and the templates' generated again (FRT.bat generate: Premake finds
      source files by glob, so a solution older than the sources would build without the new ones), then
-     the engine in Debug and Development (FRT.bat build), and the templates' game modules in both. The
+     the engine in Debug and Development (FRT.bat build), and the templates' game modules in both (--quick:
+     in Development only, which the golden dumps load: Blank's documents are of its own types). The
      engine's build includes FrozenTemplate-Blank and FrozenTemplate-Demo (FROZEN_TEMPLATES): the templates'
-     game code as it was at the previous game module ABI (Core-Test/FrozenTemplates/v7), built as games
+     game code as it was at the previous game module ABI (Core-Test/FrozenTemplates/v8), built as games
      against today's headers, so game code of the last ABI that stops compiling fails the build step, which
-     checks that both were built (their Release, monolithic executables, with --nightly);
+     checks that both were built (their Release, monolithic executables, with --nightly). Then, for step 6's
+     headless host, the engine and HEADLESS_TEMPLATE in Development-Headless;
   2. Core-Test in Debug and Development;
   3. the lints: Tools/Lint/CheckStrings.py, Tools/Lint/CheckPipeline.py (the builder contract, over the
      files the build listed in Local/Build/PipelineSources.txt), Tools/Lint/CheckPlatform.py when it exists,
+     and its self-test (Tools/Lint/CheckPlatformTest.py),
      line endings: every file .gitattributes makes LF is LF in the index and in the working tree, every
      -text file is checked out as committed (FRT.bat check-line-endings: the rules FRT.bat setup applies, in
      Premake/tools.lua only), and the builder source guard: no builder's sources changed without a new
@@ -35,7 +38,11 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      (its "[smoke] ok registry:" line; in Demo the panel lists textures) and that its Asset problems panel lists
      what validate does over every mount, with the lifecycle's providers ("[smoke] ok the Asset problems panel lists"),
      and that its Data Browser lists what the registry answers for type:frt.Texture with a Width column
-     (SMOKE_DATA_BROWSER_LINE; in Demo some textures); then its steps that edit files, on a
+     (SMOKE_DATA_BROWSER_LINE; in Demo some textures), and what each run shows of the asset runtime
+     (check_smoke_assets: the fonts and the template's data loaded, none failed, as many assets resident after each
+     module reload as before, none leaked at exit; over Blank, its data's checks, DATA_SMOKE_CHECKS: resident once the
+     edit world is built, Play, Stop, Play leaving every slot as it was, its payloads released at exit, the inspector
+     showing its scene read-only); then its steps that edit files, on a
      scratch copy of Templates/Demo made with
      FRT.bat new and a copy of the shaders (Gate.smoke_scratch): a material rewritten must reload and a
      shader include edited must rebuild exactly the programs that include it, through the file watcher, a
@@ -43,6 +50,10 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      table:SmokeTable (the third of SCRATCH_EDIT_CHECKS), and a
      metaless PNG added must get its meta from the editor's lifecycle through the copy's Git provider, both files
      left untracked; then, with the copy's .git deleted and nothing rebuilt, the same run once more through None;
+     then the same file edits on scratch copies of Templates/Blank (DATA_SMOKE_TEMPLATE, Gate.smoke_scratch_data;
+     M6 verification V19, V20), through Git and then through None, each on a fresh copy, which also edit Blank's
+     scene in the inspector (DATA_SCRATCH_CHECKS: the unsaved edit in its payload, across a module reload, Undo,
+     Redo and Save), play, stop and play again, and exit with its payloads released;
   6. automation captures of Templates/Demo through the launcher, in Debug and in Development: one raster,
      compared byte for byte with its baseline, and one path traced, compared by relative RMSE - path
      tracing still varies a little from run to run, as its radiance cache inserts with GPU atomics, so a
@@ -50,14 +61,42 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      run shares one derived-data cache, emptied at the start: the first editor start compiles the shaders,
      the second start of each configuration must compile none (its "[shader] cache:" line says so), and
      the captures, taken from the warm cache, must still match (step 5's scratch copy is not counted: debug
-     information names the shader root, a copy there, so it compiles its own);
-  7. the Release package baseline: FRT.bat package of both templates into a short scratch directory, and
-     the same two captures of each packaged game, against the Release baselines;
+     information names the shader root, a copy there, so it compiles its own). Then the captures from an
+     empty and a warm DDC (design 16.1 item 3, M6 verification V24), in each configuration: Demo's two
+     captures and Blank's raster capture again (EMPTY_DDC_CAPTURES), each first from a DDC of its own, new
+     and empty (the shaders compile, the fonts and Blank's data build), then from that DDC warm (nothing
+     compiles), every raster pair byte-identical, Demo's captures equal to its baselines as above and
+     Blank's (no baselines in Debug and Development) to each other, with no load failed and Blank's two data
+     documents loaded. Then the launcher's module reload with data (V21): RELOAD_TEMPLATE's game module
+     reloaded at a frame ([Automation] ReloadGameModuleAtFrame), as a newer build would be, with as many
+     assets resident after it as before and nothing built. And the headless host (V12): HEADLESS_TEMPLATE's
+     launcher in Development-Headless loads its data from the DDC with no D3D12 device;
+  7. the Release package baseline: FRT.bat package of both templates into a short scratch directory (each
+     package must hold the fonts' licenses, FONT_LICENSES; the cook's time per template goes into the
+     timings, M6 decision 47), the same two captures of each packaged game, against the Release baselines,
+     and the packaged smoke run (V23): each package runs with automation from its cooked registry and loose
+     chunks (source=loose), with no load failed, the engine's four fonts read (raw 4), Blank's two data
+     documents too, and at exit Blank's payloads released and none leaked;
   8. git status --porcelain is empty at the end: nothing it ran changed a tracked file.
+Every editor and game run of steps 5-7 also checks the asset stage's start-up line (CAssetStage, M6 piece K6): the
+hosts read through DirectStorage (piece D6b; before its backend, DIRECT_STORAGE_BACKEND, was in the tree, through
+the blocking backend that stood in for it, and the step's detail says "D6 not merged"), for the Win64 target of the
+build, from the DDC in place and from the loose cook in a package; and a host with a renderer handed it the GPU
+device ("[assets] gpu device: attached"), a headless one none.
 Steps that later milestones bring print "skipped (M<n>)". It ends with a summary table and the timings a
 commit message reports (the hosts' "[assets] initial scan:" lines among them: the scan and how long
 BuildWorld waited for it - a Debug or Development host must print it before its first BuildWorld - and their
-"[world] BuildWorld:" and "[module] reload:" times), and exits with 1 when any step failed. --nightly also builds Release
+"[world] BuildWorld:" and "[module] reload:" times), and exits with 1 when any step failed. --nightly also checks
+that builds and cooks repeat (design 13.5): assets build --determinism-check over each template (each step built
+twice, bypassing the DDC, the outputs compared byte for byte: no BUILD002), Demo's raster captures from the warm DDC
+with -Ddc:Verify=100 (every DDC hit, shader or asset, built again and compared: no BUILD002) against their
+baselines, assets cook --verify of each template for both Win64 targets (two cooks from empty DDCs, byte-identical),
+and HEADLESS_TEMPLATE packaged in Release-Headless (no Agility SDK, no shader compiler) running as step 7's packages
+do, its fonts left unread; and design 8.6's, 8.7's and 5.10's figures (M6 verification V13, DESIGN_TARGET_TESTS): the
+warm-DDC load of 10k small data assets through the blocking backend and through DirectStorage (with each load's peak /
+resident ratio), and the 10k cooked-registry mount, in Development's Core-Test, printed against their design targets
+and failing only when a test fails, is skipped or is no longer listed (the figures that count are taken alone,
+pinned). Then it builds Release
 (the frozen templates' monolithic executables with it) and runs its
 Core-Test.exe over the asset system's benchmark suites (NIGHTLY_REGISTRY_FILTER, each of whose patterns must name a
 test), the DISABLED_ 100k/1M/100k + 500k ones and the D7 YAML gate included, compared with a reference build of main
@@ -104,7 +143,8 @@ sets the window's size. Baseline.ini beside them says what took them, and a comp
 from another GPU or another recipe fails as such. What a run writes - logs, captures, the smoke tests'
 output, and a user-data directory (FRT_USER_DATA_DIR) of its own, new and empty, for every process it
 starts, so that no step sees what an earlier one left there, except the derived-data cache they share on
-purpose (FRT_DDC_DIR, Last/DDC) - goes to <engine>/Local/Verify/Last, emptied first; packages go to
+purpose (FRT_DDC_DIR, Last/DDC; the captures from an empty DDC each make one of their own under Last/EmptyDdc,
+deleted once its pair passed) - goes to <engine>/Local/Verify/Last, emptied first; packages go to
 %TEMP%/frtv-<hash of the engine path>, the scratch copy to %TEMP%/frts-<the same hash> (short paths: MSBuild
 fails on paths beyond MAX_PATH), deleted once its step passed.
 
@@ -154,7 +194,38 @@ CAPTURED_IN_PLACE = ('Demo',)
 SCRATCH_TEMPLATE = 'Demo'
 SCRATCH_NAME = 'Scratch'
 SCRATCH_CONFIG = 'Development'
+# The template whose data the editor's smoke test checks (Editor/Source/EditorSmokeTest.cpp, M6 piece L6: Blank's scene and
+# its shapes' table): in place, and with the inspector's edits on scratch copies of its own (verification V19, V20, V22).
+DATA_SMOKE_TEMPLATE = 'Blank'
 CAPTURE_CONFIGS = ('Debug', 'Development')
+# M6 verification V24 (design 16.1 item 3): (template, capture kinds) taken in place from an empty DDC and again from that
+# DDC warm, in each of CAPTURE_CONFIGS. Demo's are also compared with its baselines (CAPTURED_IN_PLACE); Blank, whose
+# world is built from its two data documents, has none in Debug and Development, and its pair is compared with itself.
+EMPTY_DDC_CAPTURES = (('Demo', ('Raster', 'PathTraced')), ('Blank', ('Raster',)))
+# The template whose data the launcher's module reload (V21) and the headless host (V12) load: Blank's Content/Data (M6
+# decision 42), a data asset and a table.
+RELOAD_TEMPLATE = 'Blank'
+HEADLESS_TEMPLATE = 'Blank'
+HEADLESS_CONFIG = 'Development-Headless'
+# The data assets and tables each template's world loads (M6 decision 42: Blank's scene and its shapes' table; Demo
+# builds its world in code), which its game runs must report loaded ("[assets] idle at frame ... (data <n>, ...").
+TEMPLATE_DATA = {'Demo': 0, 'Blank': 2}
+# The engine's UI fonts (Core/Source/Assets/BuiltinAssets.h), raw assets every host with a UI reads (M6 decision 52).
+ENGINE_FONTS = 4
+# The frames of a smoke run of a game: the packaged smoke run, the headless host, the module reload (at half of it).
+GAME_SMOKE_FRAMES = 120
+# What every package holds in Engine/Content/Fonts: the licenses of the fonts it ships cooked (Core/Content/Fonts/README.md).
+FONT_LICENSES = ('OFL.txt', 'Roboto-LICENSE.txt')
+# What only a renderer uses (the Agility SDK, the shader compiler): a Release-Headless package ships none of it.
+RENDERER_RUNTIME = ('D3D12', 'dxcompiler.dll', 'dxil.dll')
+# The cook targets of the Win64 platform (Core/Source/Assets/Targets.inl), which --nightly's assets cook --verify cooks.
+COOK_TARGETS = ('Win64-D3D12', 'Win64-Headless')
+# DirectStorage's runtime, beside every packaged game's executable whenever the engine vendors it (Premake/tools.lua).
+DIRECT_STORAGE_RUNTIME = ('dstorage.dll', 'dstoragecore.dll', 'DirectStorage-NOTICES.txt')
+DIRECT_STORAGE_VENDORED = ROOT / 'ThirdParty' / 'DirectStorage'
+# The I/O backend of every game and editor host (M6 decision 17, piece D6b): once this file is in the tree, every host's
+# asset stage must read through DirectStorage; before, a blocking backend stood in for it.
+DIRECT_STORAGE_BACKEND = ROOT / 'Core' / 'Source' / 'Platform' / 'Windows' / 'DirectStorageIoBackend.cpp'
 # The registry's golden dumps (design 5.3): (golden name, template or None for the engine, dump arguments). Each
 # dumps only its own mounts, so an engine content change touches only Registry-Engine.txt.
 GOLDEN_DIR = ROOT / 'Core-Test' / 'Assets' / 'Golden'
@@ -168,7 +239,11 @@ SMOKE_TEXTURES = ('Demo',)
 # Core-Test's tests the gate relies on: they must exist and not be disabled (each Core-Test step runs them). Since M5
 # the registry benchmarks measure real rows (the generator's Bench.Row tables); the D7 YAML gate's 5k-row cases, the
 # lookups at their fullest (FindPrimary, FindRow), the deferred computed-tag step frame by frame, the committed Core
-# schema lock and the second start over documents join them.
+# schema lock and the second start over documents join them. M6 adds the streamable manager's state-machine tables
+# (V10), GEA Table 7.2 (V14), the publish sequence under random I/O order (V15), through DirectStorage (V11) and from an
+# empty and a warm DDC (V24's unit half), the asset stage's tests (exit, module reloads, dev and cooked parity), the
+# cook's reproducibility (two cooks from empty DDCs; V26's case-sensitive template copies) and the normal-suite runtime
+# benchmarks: the 1k warm-DDC load, the idle Pump at 10k slots and the 1k cooked-registry mount.
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -179,19 +254,51 @@ REGISTRY_GATE_TESTS = (
     'RegistryBenchmarkTest.TheLookupsMeetTheirBudgetsWithTheIndicesAtTheirFullest',
     'RegistryBenchmarkTest.TheDeferredDataEditsFrameByFrameAt10kAssetsAnd50kRows',
     'CoreSchemaLockTest.*', 'DocumentRestartTest.*',
+    'StreamableStateTable.*', 'LoadSet.GeaTable72TwoSetsInTheIncrementNewDecrementOldOrderReloadNothingTheyShare',
+    'DeterministicStreaming.*',
+    'DirectStorageIoBackendTest.TheManagerPublishesOneSequenceOfTheSamePayloadsThroughDirectStorageAndTheBlockingBackendTenRunsEach',
+    'StreamableBuildTest.AnEmptyAndAWarmDdcPublishTheSameSequenceInDeterministicMode',
+    'AssetStageTest.*', 'CookTest.TwoCooksEachFromItsOwnEmptyDdcAreByteIdentical', 'TemplateCookTest.*',
+    'StreamableBenchmarkTest.ThousandSmall*', 'StreamableBenchmarkTest.IdlePump*',
+    'CookedRegistryTest.ThousandRecordsMountWithinTheDesignTarget',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
 # one test of Release's Core-Test.exe (Gate.missing_nightly_patterns). RegistryBenchmarkTest.* includes
 # DISABLED_TheDeferredDataEditsAt100kAssetsAnd500kRows (the deferred computed-tag step at 100k + 500k);
 # DocumentGatherBenchmark.* is the D7 YAML gate at 5k and 50k rows (and the 16-thread run, reported); SnapshotTest's
 # TypeRemap is the 100k + 500k load under shifted TypeIds; DataViewTest's DISABLED_ case prints the Data Browser's
-# 500k-row result (no budget).
+# 500k-row result (no budget); DirectStorageIoBackendTest's DISABLED_TenThousand* is design 8.6's warm-DDC load of 10k
+# small data assets through DirectStorage, a dev host's path: Release's Core-Test has no dev tools and skips it, so its
+# figures come from Development runs (the design-target step, DESIGN_TARGET_TESTS). The two StreamableBenchmarkTest
+# patterns (M6) are the streamable manager's benchmarks: the warm-DDC loads of 1k and 10k small data assets through the
+# blocking backend (skipped in Release, as the DirectStorage twin is) and the idle Pump at 10k Ready slots. They name
+# the benchmarks, not the suite: its DISABLED_LaysTheTenThousandSetOutAsAProjectForTheEditorStartFigure is a tool that
+# writes 20,000 files into $FRT_N6_PROJECT_DIR and edits that project's game module, measures nothing, and is compiled
+# into Release, so a nightly run from a shell that exports the variable would rewrite the project. CookedRegistryTest's
+# DISABLED_ case is the 10k cooked-registry mount (5.10).
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
     'RulesScan.*Budget*', 'DocumentGatherBenchmark.*', 'SnapshotTest.*TypeRemap*',
     'DataViewTest.DISABLED_ALargeResultAt100kAssetsAnd500kRows',
+    'DirectStorageIoBackendTest.DISABLED_TenThousand*',
+    'StreamableBenchmarkTest.*SmallDataAssetsLoadFromAWarmDdc', 'StreamableBenchmarkTest.IdlePump*',
+    'CookedRegistryTest.DISABLED_TenThousandRecordsMountWithinTheDesignTarget',
 ))
+# --nightly's design-target step (M6 verification V13; design 8.6, 8.7 and 5.10): the warm-DDC load of 10k small data
+# assets through CBlockingIoBackend and through DirectStorage, in one process so the 10k set is built cold once, and the
+# mount of a 10k-record cooked registry, in Development's Core-Test (Release's has no dev tools and skips both loads).
+# Their figures (LoadMs, PeakCpuMB against ResidentCpuMB, the mount's milliseconds) are printed against their design
+# targets and judged by nothing here: a loaded nightly is no place for them, so the step fails only when a test fails,
+# is skipped (it measured nothing) or is no longer listed, and the figures that count come from runs alone on CCD0.
+DESIGN_TARGET_TESTS = (
+    'StreamableBenchmarkTest.DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDdc',
+    'DirectStorageIoBackendTest.DISABLED_TenThousandSmallDataAssetsLoadFromAWarmDdc',
+    'CookedRegistryTest.DISABLED_TenThousandRecordsMountWithinTheDesignTarget',
+)
+# Design 8.7's design target: the peak CPU memory during a load is at most this many times what stays resident (a
+# test's PeakCpuMB against its ResidentCpuMB; the figures carry no spec of their own, so the step pairs them).
+PEAK_TO_RESIDENT_TARGET = 1.1
 # The game module ABI's compile test (Premake/Projects/core-test.lua): the templates' game code of the previous ABI,
 # built by every engine build as FrozenTemplate-<Name>, a DLL in Debug and Development and the monolithic game in
 # Release, under Intermediate/FrozenTemplates/<Name>.
@@ -442,6 +549,44 @@ def compare_pfm(capture, baseline):
         raise ValueError('non-finite values in the capture or the baseline')
     relative = math.sqrt(error / reference) if reference > 0.0 else (0.0 if error == 0.0 else math.inf)
     return relative, largest, f'{w1}x{h1}'
+
+
+def design_target_figures(lines):
+    """The design-target step's report of FRT_PERF_FIGURES rows (Lines: one JSON object each, BenchmarkBudget.h's
+    ReportFigure schema): (timings, rows). Every figure goes into the timings, with its design target met or MISSED
+    where it has one (spec); a test that reports both PeakCpuMB and ResidentCpuMB also gets design 8.7's ratio, met when
+    the peak is at most PEAK_TO_RESIDENT_TARGET times a resident charge above 0 (the test's own note says the same).
+    A figure whose "better" is "higher" meets its target at or above it. Rows: the verdicts alone, for the step's
+    detail, each led by its test's suite, since both loads report the same names (LoadMs and the rest)."""
+    timings, rows, memory = [], [], {}
+    for line in lines:
+        try:
+            figure = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(figure, dict) or figure.get('value') is None:
+            continue
+        value, spec = figure['value'], figure.get('spec')
+        test, name, unit = figure.get('test', '?'), figure.get('name', '?'), figure.get('unit', '')
+        suite = test.split('.')[0]
+        if name in ('PeakCpuMB', 'ResidentCpuMB'):
+            memory.setdefault(test, {})[name] = value
+        if spec is None:
+            timings.append((f'design target, {test} {name}', f'{value:.3f} {unit}'))
+            continue
+        verdict = 'met' if (value >= spec if figure.get('better') == 'higher' else value <= spec) else 'MISSED'
+        timings.append((f'design target, {test} {name}', f'{value:.3f} {unit} (design target {spec:g}: {verdict})'))
+        rows.append(f'{suite} {name} {value:.1f} {unit} ({verdict} {spec:g})')
+    for test, figures in memory.items():
+        if len(figures) != 2:
+            continue
+        peak, resident = figures['PeakCpuMB'], figures['ResidentCpuMB']
+        verdict = 'met' if resident > 0 and peak <= PEAK_TO_RESIDENT_TARGET * resident else 'MISSED'
+        ratio = f'{peak / resident:.3f}' if resident > 0 else 'undefined (nothing resident)'
+        timings.append((f'design target, {test} PeakCpuMB / ResidentCpuMB',
+                        f'{ratio} (design target {PEAK_TO_RESIDENT_TARGET:g}: {verdict})'))
+        rows.append(f'{test.split(".")[0]} peak / resident {ratio} ({verdict} {PEAK_TO_RESIDENT_TARGET:g})')
+    return timings, rows
 
 
 def same_bytes(a, b):
@@ -1019,6 +1164,45 @@ class Gate:
             raise StepFailed(summary if summary.startswith('not judged') else f'not judged: {summary}')
         return summary
 
+    def design_targets(self, log):
+        """--nightly (M6 verification V13): the tests of DESIGN_TARGET_TESTS in Development's Core-Test, one process, the
+        DISABLED_ ones run, with nothing judged by time (FRT_PERF_JUDGE=0) and every figure appended to a file
+        (FRT_PERF_FIGURES), whose rows go into the timings beside their design targets, met or MISSED, with design 8.7's
+        peak / resident ratio of each load (design_target_figures). A test that is no
+        longer listed (renamed or removed), fails or is skipped (it measured nothing) fails the step; a missed design
+        target does not."""
+        exe = BINARIES / 'Core-Test-Development-Default.exe'
+        if not exe.exists():
+            raise StepFailed(f'no {exe.name}')
+        missing = [name for name in DESIGN_TARGET_TESTS if not self.list_tests(exe, name)]
+        if missing:
+            raise StepFailed(f'{exe.name} lists no ' + ', '.join(missing) + ' (renamed or removed? DESIGN_TARGET_TESTS)')
+        figures = self.run_dir / 'DesignTargets.jsonl'
+        figures.unlink(missing_ok=True)
+        env = dict(self.env_for(log), FRT_PERF_FIGURES=str(figures), FRT_PERF_JUDGE='0')
+        code, seconds = run([exe, '--gtest_also_run_disabled_tests', f'--gtest_filter={":".join(DESIGN_TARGET_TESTS)}'],
+                            log, cwd=ROOT, env=env, timeout=NIGHTLY_TIMEOUT)
+        self.timings.append(('design-target tests (Development, unpinned, under the nightly\'s load)', f'{seconds:.1f} s'))
+        text = Path(log).read_bytes().decode('utf-8', errors='replace')
+        try:
+            lines = figures.read_text(encoding='utf-8').splitlines()
+        except OSError:
+            lines = []
+        figure_timings, rows = design_target_figures(lines)
+        self.timings.extend(figure_timings)
+        if code is None:
+            raise StepFailed(f'timed out after {NIGHTLY_TIMEOUT / 60:g} min and was killed (log: {log})')
+        if code != 0:
+            names = re.findall(r'^\[  FAILED  \] (\w+\.\w+)', text, re.MULTILINE)
+            raise StepFailed(f'exit code {code}' + (': ' + ', '.join(sorted(set(names))[:3]) if names else '') + f' (log: {log})')
+        skipped = sorted(set(re.findall(r'^\[  SKIPPED \] (\w+\.\w+)', text, re.MULTILINE)))
+        if skipped:
+            raise StepFailed('skipped, so measured nothing: ' + ', '.join(skipped) + f' (log: {log})')
+        ran = re.findall(r'\[       OK \] (\S+)', text)
+        if len(set(ran)) != len(DESIGN_TARGET_TESTS):
+            raise StepFailed(f'{len(set(ran))} of {len(DESIGN_TARGET_TESTS)} tests ran (log: {log})')
+        return (f'{len(ran)} test(s) passed, figures not judged here: ' + '; '.join(rows)) if rows else f'{len(ran)} test(s) passed, no figure reported'
+
     # The hosts' start-up line (CAssetRegistry::WaitBeforeBuildWorld).
     INITIAL_SCAN_LINE = re.compile(r'\[assets\] initial scan: (\d+) files, (\d+) records, ([\d.]+) ms; BuildWorld waited ([\d.]+) ms')
 
@@ -1046,6 +1230,79 @@ class Gate:
             if build and build.start() < match.start():
                 raise StepFailed(f'BuildWorld ran before the initial scan was complete (log: {log})')
         return match
+
+    # ---- the asset stage (M6) ----
+
+    # Every game and editor host's asset stage (CAssetStage, M6 piece K6): its start-up line, the renderer's hand-over of
+    # its device to the I/O backend (CRenderer::AttachAssets, M6 decision 10), the line it logs once when its loads are
+    # first idle after the first BuildWorld, the one at exit (after the game module's barrier; in Release at the stage's
+    # shutdown), and a load that failed (LOAD001-LOAD005, with its instigator chain).
+    ASSET_STAGE_LINE = re.compile(r'\[assets\] stage: backend=(\S+) target=(\S+) source=(\S+)')
+    GPU_DEVICE_LINE = re.compile(r'\[assets\] gpu device: attached')
+    ASSETS_IDLE_LINE = re.compile(r'\[assets\] idle at frame (\d+): loaded (\d+) \(data (\d+), raw (\d+)\), failed (\d+), sync loads (\d+)')
+    ASSETS_EXIT_LINE = re.compile(r'\[assets\] exit: released (\d+) game payloads, (\d+) leaked')
+    LOAD_PROBLEM = re.compile(r'\bLOAD00\d\b')
+    # A packaged game without its cook (K6's start-up error): FRT.bat package and the game disagree on the layout.
+    NO_COOKED_REGISTRY = re.compile(r'No cooked registry at .*')
+
+    @staticmethod
+    def cook_target(config):
+        """The cook target a build of Config loads (Assets/Targets.inl): Win64-Headless without a renderer."""
+        return 'Win64-Headless' if config.endswith('-Headless') else 'Win64-D3D12'
+
+    @staticmethod
+    def expected_backend():
+        """(the I/O backend every game and editor host must read through, what a step's detail adds): DirectStorage once
+        its backend is in the tree (DIRECT_STORAGE_BACKEND, M6 piece D6b), else the blocking backend that stood in for it
+        until then (M6 decision 17), which the detail names."""
+        if DIRECT_STORAGE_BACKEND.exists():
+            return 'DirectStorage', ''
+        return 'Blocking', 'backend=Blocking (D6 not merged)'
+
+    def check_asset_stage(self, text, log, target, source, renderer):
+        """The asset stage's start-up of one editor or game run, whose output is Text: "[assets] stage: backend=<the
+        expected backend> target=<Target> source=<Source>" (ddc in Debug and Development, loose from a package's cook),
+        and "[assets] gpu device: attached" exactly when the host has a renderer (Renderer; never headless). Returns what
+        the step's detail adds (expected_backend), or raises StepFailed."""
+        stage = self.ASSET_STAGE_LINE.search(text)
+        if not stage:
+            missing = self.NO_COOKED_REGISTRY.search(text)
+            raise StepFailed((missing.group(0).strip()[:160] if missing else 'no "[assets] stage:" line: the asset stage did not start')
+                             + f' (log: {log})')
+        backend, note = self.expected_backend()
+        if stage.groups() != (backend, target, source):
+            raise StepFailed(f'{stage.group(0)}, not backend={backend} target={target} source={source} (log: {log})')
+        attached = self.GPU_DEVICE_LINE.search(text)
+        if renderer and not attached:
+            raise StepFailed(f'no "[assets] gpu device: attached" line: the renderer gave the I/O backend no device (log: {log})')
+        if attached and not renderer:
+            raise StepFailed(f'"[assets] gpu device: attached" in a host without a renderer (log: {log})')
+        return note
+
+    def check_asset_loads(self, text, log, data=None, raw=None, released=None):
+        """What one editor or game run whose output is Text loaded (M6 verification V12, V21, V23, V24): no LOAD00x line;
+        the "[assets] idle at frame" line with failed 0, and with Data data assets and tables and Raw raw files when they
+        are given; the exit line with 0 leaked, and at least Released game payloads released when given. Returns the
+        idle line's counts as a detail text, or raises StepFailed."""
+        problem = next((line.strip() for line in text.splitlines() if self.LOAD_PROBLEM.search(line)), None)
+        if problem:
+            raise StepFailed(f'a load failed: {problem[:160]} (log: {log})')
+        idle = self.ASSETS_IDLE_LINE.search(text)
+        if not idle:
+            raise StepFailed(f'no "[assets] idle at frame" line: the loads were never idle after BuildWorld (log: {log})')
+        _, loaded, data_count, raw_count, failed, _ = (int(group) for group in idle.groups())
+        wrong = [f'{what} {count}, not {expected}' for what, count, expected in
+                 (('data', data_count, data), ('raw', raw_count, raw), ('failed', failed, 0)) if expected is not None and count != expected]
+        if wrong:
+            raise StepFailed(f'{idle.group(0)}: ' + ', '.join(wrong) + f' (log: {log})')
+        ended_line = self.ASSETS_EXIT_LINE.search(text)
+        if not ended_line:
+            raise StepFailed(f'no "[assets] exit: released" line: the asset stage did not report its exit (log: {log})')
+        payloads, leaked = int(ended_line.group(1)), int(ended_line.group(2))
+        if leaked or (released is not None and payloads < released):
+            raise StepFailed(f'{ended_line.group(0)}: ' + (f'{leaked} leaked' if leaked else f'fewer than {released} released')
+                             + f' (log: {log})')
+        return f'loaded {loaded} (data {data_count}, raw {raw_count}), failed 0, {payloads} released at exit, 0 leaked'
 
     # ---- the shader cache ----
 
@@ -1102,7 +1359,10 @@ class Gate:
             raise StepFailed(ended(code, log) + (': ' + '; '.join(f.strip() for f in failures[:3]) if failures else ''))
         shaders = self.check_shader_cache(config, f'smoke {name}', log)
         registry = self.check_smoke_registry(name, config, text, log)
-        return f'{checks} checks passed' + (f', {skips} skipped' if skips else '') + f'; {shaders}; {registry}; output in {output}'
+        stage = self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=True)
+        assets = self.check_smoke_assets(name, text, log, scratch=False)
+        return (f'{checks} checks passed' + (f', {skips} skipped' if skips else '') + f'; {shaders}; {registry}; {assets}; '
+                + (f'{stage}; ' if stage else '') + f'output in {output}')
 
     SMOKE_REGISTRY_LINE = re.compile(r'^\[smoke\]\s+ok\s+registry: (\d+) records, initial scan (\d+) ms', re.MULTILINE)
     SMOKE_PANEL_LINE = re.compile(r'^\[smoke\]\s+ok\s+the Assets panel shows (\d+) of (\d+) record\(s\) of type:Texture', re.MULTILINE)
@@ -1157,15 +1417,79 @@ class Gate:
     # The lifecycle's meta for the PNG the smoke test adds, through the provider named (edit [4]).
     SCRATCH_META_LINE = re.compile(r'^\[smoke\]\s+ok\s+the lifecycle created (\S+\.png)\.meta through the (\w+) provider', re.MULTILINE)
 
-    def scratch_smoke_run(self, log, env, config, project, project_dir, shaders, output, provider, root):
-        """One editor smoke run with file edits over the scratch copy (Env: the user-data directory FRT.bat new
-        registered the engine in); the meta it creates goes through Provider."""
+    # M6 piece L6 (verification V19, V20, V22): the smoke test's checks of DATA_SMOKE_TEMPLATE's data (Blank's scene, a
+    # data asset, and its shapes' table), which every editor smoke over that template must have passed, in place and on a
+    # scratch copy: the scene and table resident once the edit world is built, Play, Stop, Play leaving every slot's
+    # counts and state as they were, the session's set taking exactly one public ref, at exit only the edit world's set
+    # holding the scene, and the exit barrier releasing Blank's game payloads, its scene and table at least, none leaked.
+    DATA_SMOKE_CHECKS = (
+        ('its scene and table resident after BuildEditWorld',
+         re.compile(r"^\[smoke\]\s+ok\s+Blank's scene and table are resident after BuildEditWorld", re.MULTILINE)),
+        ("the session's set", re.compile(r"^\[smoke\]\s+ok\s+the session's set holds .+: its public refs rose by exactly 1", re.MULTILINE)),
+        ('the first Stop', re.compile(r"^\[smoke\]\s+ok\s+after the first Stop: every slot's counts and state are as before the "
+                                      r"first Play \(identical\)", re.MULTILINE)),
+        ('the second Play', re.compile(r"^\[smoke\]\s+ok\s+every slot's counts and state at the same point of the second Play are the "
+                                       r"first's \(identical\)", re.MULTILINE)),
+        ('the second Stop', re.compile(r"^\[smoke\]\s+ok\s+after the second Stop: every slot's counts and state are as before the "
+                                       r"first Play \(identical\)", re.MULTILINE)),
+        ('the exit', re.compile(r"^\[smoke\]\s+ok\s+at exit only the edit world's set holds ", re.MULTILINE)),
+        ("the exit barrier's release", re.compile(r'^\[assets\] exit: released ([2-9]|\d\d+) game payloads, 0 leaked', re.MULTILINE)),
+    )
+    # The inspector shows the scene with its fields: read-only in place (-Assets:ReadOnly=1), editable on a scratch copy,
+    # whose writer the smoke run is.
+    DATA_SMOKE_INSPECTOR = re.compile(r"^\[smoke\]\s+ok\s+the inspector shows \S+ (read-only|editable \(the scratch copy's writer\)) "
+                                      r"with its fields CameraTranslation, Shapes", re.MULTILINE)
+    # The scratch copy's only (V19, decision 26): an unsaved inspector edit of the scene shows in its payload as a transient
+    # build, survives a module reload, is undone, then redone and saved canonically.
+    DATA_SCRATCH_CHECKS = (
+        ('the unsaved edit', re.compile(r'^\[smoke\]\s+ok\s+an unsaved edit of .+ shows in its payload', re.MULTILINE)),
+        ('the unsaved edit across a module reload', re.compile(r'^\[smoke\]\s+ok\s+the unsaved edit survives a module reload', re.MULTILINE)),
+        ('Undo', re.compile(r'^\[smoke\]\s+ok\s+Undo restores ', re.MULTILINE)),
+        ('Redo and Save', re.compile(r'^\[smoke\]\s+ok\s+Redo and Save wrote .+ canonically', re.MULTILINE)),
+    )
+
+    def check_smoke_assets(self, name, text, log, scratch):
+        """What one editor smoke run over Name (its output Text; Scratch: on a scratch copy, the copy's writer) shows of the
+        asset runtime (M6 pieces K6 and L6): no LOAD00x line; the "[assets] idle at frame" line with the template's data
+        (TEMPLATE_DATA) and the engine's fonts (ENGINE_FONTS) loaded, none failed; every "[module] reload: resident <a> ->
+        <b>" line of the smoke test's module reloads with a == b and, in place, nothing built (a read-only run's reload
+        re-finalizes from the DDC; on a scratch copy an unsaved edit builds in memory); the exit line with none leaked and
+        the template's data released. Over DATA_SMOKE_TEMPLATE also L6's checks of its data: DATA_SMOKE_CHECKS, the
+        inspector read-only in place and editable on a scratch copy, and there DATA_SCRATCH_CHECKS. Returns a detail text,
+        or raises StepFailed."""
+        data = TEMPLATE_DATA.get(name)
+        loads = self.check_asset_loads(text, log, data=data, raw=ENGINE_FONTS, released=data or None)
+        reloads = list(self.MODULE_RELOAD_FIGURES_LINE.finditer(text))
+        if not reloads:
+            raise StepFailed(f'no "[module] reload: resident" line: the smoke test\'s module reloads reported no resident counts (log: {log})')
+        for reload in reloads:
+            before, after, builds, _ = (int(group) for group in reload.groups())
+            if before != after:
+                raise StepFailed(f'{reload.group(0)}: {after} resident after the reload, {before} before (log: {log})')
+            if builds and not scratch:
+                raise StepFailed(f'{reload.group(0)}: {builds} built by a reload in a read-only run (log: {log})')
+        detail = f'{loads}; {len(reloads)} module reload(s), each with as many assets resident after it as before'
+        if name != DATA_SMOKE_TEMPLATE:
+            return detail
+        missing = [what for what, pattern in self.DATA_SMOKE_CHECKS + (self.DATA_SCRATCH_CHECKS if scratch else ())
+                   if not pattern.search(text)]
+        inspector = self.DATA_SMOKE_INSPECTOR.search(text)
+        shown = 'editable' if scratch else 'read-only'
+        if not inspector or not inspector.group(1).startswith(shown):
+            missing.append(f'the inspector showing the scene {shown}')
+        if missing:
+            raise StepFailed(f'no check of {", ".join(missing)} passed ({name}\'s data; log: {log})')
+        return detail + f'; {name}\'s data checked' + (' (V19: an unsaved edit across a reload, Undo, Redo and Save)' if scratch else '')
+
+    def scratch_smoke_run(self, log, env, config, project, project_dir, shaders, output, provider, root, template=SCRATCH_TEMPLATE):
+        """One editor smoke run with file edits over a scratch copy of Template (Env: the user-data directory FRT.bat new
+        registered the engine in); the meta it creates goes through Provider. Returns (its output, the PNG it added)."""
         exe = BINARIES / f'Editor-{config}-Default.exe'
         since = Path(log).stat().st_size if Path(log).exists() else 0
         code, seconds = run([exe, f'-Project={project}', '-Editor:SmokeTest=1', f'-Editor:SmokeTestDir={output}',
                              '-Editor:SmokeTestEdits=1', f'-Render:ShaderRoot={shaders}', *self.window_arguments],
                             log, cwd=project_dir, env=env, timeout=SMOKE_TIMEOUT, startupinfo=engine_startup())
-        self.timings.append((f'editor smoke test with file edits, scratch copy ({config}, {provider})', f'{seconds:.1f} s'))
+        self.timings.append((f'editor smoke test with file edits, scratch copy of {template} ({config}, {provider})', f'{seconds:.1f} s'))
         text = Path(log).read_bytes()[since:].decode('utf-8', errors='replace')   # this run's lines alone
         if code != 0:
             failures = re.findall(r'^\[smoke\]\s+FAIL\s+(.*)$', text, re.MULTILINE)
@@ -1175,82 +1499,135 @@ class Gate:
         missing = [what for what, pattern in self.SCRATCH_EDIT_CHECKS if not pattern.search(text)]
         if missing:
             raise StepFailed(f'no check of {" or ".join(missing)} passed ({provider}; the copy is kept: {root})')
+        self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=True)
+        try:
+            self.check_smoke_assets(template, text, log, scratch=True)
+        except StepFailed as failure:
+            raise StepFailed(f'{failure} ({provider}; the copy is kept: {root})') from None
         metas = [m for m in self.SCRATCH_META_LINE.finditer(text) if m.group(2) == provider]
         if not metas:
             raise StepFailed(f'no "[smoke] ok the lifecycle created ... through the {provider} provider" line (the copy is kept: {root})')
         return text, metas[-1].group(1)
 
-    def smoke_scratch(self, log, config):
-        """The smoke steps that edit files, on a scratch copy (design 13.5, step 3), never on the engine
-        checkout: FRT.bat new copies Templates/Demo into a short directory of its own in %TEMP% (a git
-        repository, as every new project is), FRT.bat build builds its game module in Config, the shaders
-        are copied beside it, and the editor's smoke test runs over the copy with -Editor:SmokeTestEdits=1
-        and -Render:ShaderRoot=<the copy of the shaders>. Besides its usual steps it rewrites one of the
-        copy's materials and appends a comment to one shader include, and checks through the file watcher
-        (which a scripted run keeps off until those steps turn it on) that the material reloads and that
-        exactly the programs including that file are rebuilt. The three commands share one user-data
-        directory, where FRT.bat new registers this engine for the copy to find it. The copy is deleted
-        when the step passes, and kept for a look when it fails."""
+    def scratch_copy(self, log, env, config, template):
+        """A new scratch copy of Template (design 13.5, step 3), never the engine checkout: FRT.bat new copies
+        Templates/<Template> into a short directory of its own in %TEMP% (the scratch root, emptied first; a git
+        repository, as every new project is), FRT.bat build builds its game module in Config, and the shaders are copied
+        beside it. Env: the user-data directory the commands share, where FRT.bat new registers this engine for the copy
+        to find it. Returns (the project's directory, its project file, the shaders' copy, the build's retries)."""
         root = self.scratch_root
         remove_tree(root)
         root.mkdir(parents=True, exist_ok=True)
-        env = self.env_for(log)
         project_dir = root / SCRATCH_NAME
         project = project_dir / f'{SCRATCH_NAME}.frtproject'
 
-        code, seconds = run([FRT, 'new', f'--name={SCRATCH_NAME}', f'--template={SCRATCH_TEMPLATE}', f'--location={root}'],
+        code, seconds = run([FRT, 'new', f'--name={SCRATCH_NAME}', f'--template={template}', f'--location={root}'],
                             log, cwd=ROOT, env=env, timeout=GENERATE_TIMEOUT)
-        self.timings.append((f'scratch copy of {SCRATCH_TEMPLATE} (FRT.bat new)', f'{seconds:.1f} s'))
+        self.timings.append((f'scratch copy of {template} (FRT.bat new)', f'{seconds:.1f} s'))
         if code != 0 or not project.exists():
             errors = tail(log, lines=3, pattern=r'error|failed|cannot|new:')
             raise StepFailed('FRT.bat new: ' + ('timed out' if code is None else
                                                 '; '.join(errors) if errors else f'exit code {code}'))
         # The template's Schemas/Migrations.yml comes along byte for byte (edit [65]): without it the copy would be
         # behind the engine (MIG001) the moment it is made.
-        migrations = ROOT / 'Templates' / SCRATCH_TEMPLATE / 'Schemas' / 'Migrations.yml'
+        migrations = ROOT / 'Templates' / template / 'Schemas' / 'Migrations.yml'
         copied = project_dir / 'Schemas' / 'Migrations.yml'
         if not migrations.exists() or not copied.exists() or copied.read_bytes() != migrations.read_bytes():
-            raise StepFailed(f'FRT.bat new did not carry {SCRATCH_TEMPLATE}\'s Schemas/Migrations.yml over unchanged '
+            raise StepFailed(f'FRT.bat new did not carry {template}\'s Schemas/Migrations.yml over unchanged '
                              f'(the copy is kept: {root})')
         retries = self.build(log, f'--project={project}', f'--config={config}', env=env)
 
         shaders = root / 'Shaders'
         shutil.copytree(ROOT / 'Core' / 'Content' / 'Shaders', shaders, ignore=shutil.ignore_patterns('Bin'))
-
-        # The copy is a git repository (FRT.bat new: git init, everything staged, nothing committed), so the editor, its
-        # writer here (Engine/Automation.h), creates the added PNG's meta through Git, which stages nothing: both files
-        # stay untracked (edit [4]).
-        # Both legs always run: verify needs git anyway, so a copy without a repository means FRT.bat new regressed.
-        output = self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{config}'
+        # Both providers always run: verify needs git anyway, so a copy without a repository means FRT.bat new regressed.
         if not (project_dir / '.git').exists():
             raise StepFailed(f'FRT.bat new made no git repository in the copy, so the Git provider cannot be proven '
                              f'(the copy is kept: {root})')
-        text, added = self.scratch_smoke_run(log, env, config, project, project_dir, shaders, output, 'Git', root)
-        checks = len(re.findall(r'^\[smoke\]\s+ok\s', text, re.MULTILINE))
-        skips = len(re.findall(r'^\[smoke\]\s+skip\s', text, re.MULTILINE))
-        detail = f'{checks} checks passed' + (f', {skips} skipped' if skips else '')
+        return project_dir, project, shaders, retries
+
+    def check_untracked(self, project_dir, added):
+        """The copy is a git repository (FRT.bat new: git init, everything staged, nothing committed), so the editor, its
+        writer there (Engine/Automation.h), creates the added PNG's meta through Git, which stages nothing: both files
+        stay untracked (edit [4]). Raises StepFailed otherwise."""
         status = output_of(['git', '-C', str(project_dir), 'status', '--porcelain', '--untracked-files=all', '--', 'Content'])
         lines = (status or b'').decode('utf-8', errors='replace').splitlines()
         for path in (f'Content/{added}', f'Content/{added}.meta'):
             if f'?? {path}' not in lines:
                 raise StepFailed(f'git status does not list {path} as untracked: {"; ".join(lines[:4]) or "nothing"} '
-                                 f'(the copy is kept: {root})')
-        # The same copy without its repository: None, with nothing generated or built again. remove_tree swallows what it
-        # cannot delete, and a .git left in part would make the run detect Git again.
+                                 f'(the copy is kept: {self.scratch_root})')
+
+    def drop_repository(self, project_dir):
+        """Deletes the copy's .git for a run through None. remove_tree swallows what it cannot delete, and a .git left in
+        part would make the run detect Git again: StepFailed then."""
         remove_tree(project_dir / '.git')
         if (project_dir / '.git').exists():
-            raise StepFailed(f'{project_dir / ".git"} could not be deleted for the None run (the copy is kept: {root})')
+            raise StepFailed(f'{project_dir / ".git"} could not be deleted for the None run (the copy is kept: {self.scratch_root})')
+
+    def smoke_scratch(self, log, config):
+        """The smoke steps that edit files, on a scratch copy of SCRATCH_TEMPLATE (scratch_copy), never on the engine
+        checkout: the editor's smoke test runs over the copy with -Editor:SmokeTestEdits=1 and
+        -Render:ShaderRoot=<the copy of the shaders>. Besides its usual steps it rewrites one of the copy's materials and
+        appends a comment to one shader include, and checks through the file watcher (which a scripted run keeps off
+        until those steps turn it on) that the material reloads and that exactly the programs including that file are
+        rebuilt; it lists a table whose row type is not registered and adds a metaless PNG, whose meta the lifecycle
+        creates through Git, both files left untracked. Then the same copy without its .git, nothing generated or built
+        again, through None. The copy is deleted when the step passes, and kept for a look when it fails."""
+        env = self.env_for(log)
+        project_dir, project, shaders, retries = self.scratch_copy(log, env, config, SCRATCH_TEMPLATE)
+        root = self.scratch_root
+        output = self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{config}'
+        text, added = self.scratch_smoke_run(log, env, config, project, project_dir, shaders, output, 'Git', root)
+        checks = len(re.findall(r'^\[smoke\]\s+ok\s', text, re.MULTILINE))
+        skips = len(re.findall(r'^\[smoke\]\s+skip\s', text, re.MULTILINE))
+        detail = f'{checks} checks passed' + (f', {skips} skipped' if skips else '')
+        self.check_untracked(project_dir, added)
+        self.drop_repository(project_dir)
         self.scratch_smoke_run(log, env, config, project, project_dir, shaders, self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{config}-None',
                                'None', root)
         remove_tree(root)
+        stage = self.expected_backend()[1]
         return (detail + f', the material reloaded, the shader programs rebuilt and {added}\'s meta created through Git, '
-                f'then without .git through None' + (f'; build {retries}' if retries else '') + f'; output in {output}')
+                f'then without .git through None' + (f'; build {retries}' if retries else '') + (f'; {stage}' if stage else '')
+                + f'; output in {output}')
+
+    def smoke_scratch_data(self, log, config):
+        """The smoke steps that edit DATA_SMOKE_TEMPLATE's data (M6 verification V19, V20, V22; decision 26), on scratch
+        copies of Blank made as smoke_scratch makes Demo's, through Git and then through None, each on a fresh copy (the
+        Git run saves the scene, and a copy is a project with its repository): besides every scratch run's file edits
+        (SCRATCH_EDIT_CHECKS, the PNG's meta through the provider), the inspector's unsaved edit of the scene shows in its
+        payload as a transient build, survives a module reload, is undone, then redone and saved canonically through the
+        copy's provider (DATA_SCRATCH_CHECKS); Play, Stop, Play leaves every slot as it was; and at exit only the edit
+        world's set holds the scene, whose payloads the exit barrier releases with none leaked (DATA_SMOKE_CHECKS). A copy
+        is deleted when its run passes, and kept for a look when it fails."""
+        env = self.env_for(log)
+        details = []
+        for provider in ('Git', 'None'):
+            project_dir, project, shaders, retries = self.scratch_copy(log, env, config, DATA_SMOKE_TEMPLATE)
+            if provider == 'None':
+                self.drop_repository(project_dir)
+            output = self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{DATA_SMOKE_TEMPLATE}-{config}-{provider}'
+            text, added = self.scratch_smoke_run(log, env, config, project, project_dir, shaders, output, provider, self.scratch_root,
+                                                 DATA_SMOKE_TEMPLATE)
+            if provider == 'Git':
+                self.check_untracked(project_dir, added)
+            checks = len(re.findall(r'^\[smoke\]\s+ok\s', text, re.MULTILINE))
+            skips = len(re.findall(r'^\[smoke\]\s+skip\s', text, re.MULTILINE))
+            details.append(f'{provider}: {checks} checks passed' + (f', {skips} skipped' if skips else '')
+                           + (f' (build {retries})' if retries else ''))
+            remove_tree(self.scratch_root)
+        stage = self.expected_backend()[1]
+        return ('; '.join(details) + '; each on a fresh copy: the unsaved edit across a module reload, Undo, Redo and Save, '
+                'Play-Stop-Play and the exit checked' + (f'; {stage}' if stage else '')
+                + f'; output in {self.run_dir / "Smoke"}')
 
     # ---- captures ----
 
-    def take_capture(self, config, exe, arguments, cwd, base, kind_arguments, label):
-        """Runs one scripted capture of Config into Base(.png, .pfm) and reads its shader cache line
-        (check_shader_cache); returns the GPU's name."""
+    def take_capture(self, config, exe, arguments, cwd, base, kind_arguments, label, ddc=None, extra_arguments=(),
+                     shared_cache=True):
+        """Runs one scripted capture of Config into Base(.png, .pfm), checks its asset stage (check_asset_stage) and, as
+        a start over the run's shared DDC (Shared Cache), its shader cache line (check_shader_cache); returns (the GPU's
+        name, the log). Ddc: a DDC of the capture's own instead of the shared one (FRT_DDC_DIR); Extra Arguments follow
+        the recipe's."""
         base.parent.mkdir(parents=True, exist_ok=True)
         for extension in ('.png', '.pfm'):
             base.with_suffix(extension).unlink(missing_ok=True)
@@ -1262,9 +1639,12 @@ class Gate:
                 gpu.append(match.group(1).decode('utf-8', errors='replace').strip())
 
         log = self.logs / f'capture-{log_name(label)}.log'
-        code, seconds = run([exe, *arguments, *CAPTURE_ARGUMENTS, *kind_arguments, f'-Automation:CapturePath={base}',
-                             *self.window_arguments],
-                            log, cwd=cwd, env=self.env_for(log), timeout=CAPTURE_TIMEOUT, on_line=on_line,
+        env = self.env_for(log)
+        if ddc is not None:
+            env['FRT_DDC_DIR'] = str(ddc)
+        code, seconds = run([exe, *arguments, *CAPTURE_ARGUMENTS, *kind_arguments, *extra_arguments,
+                             f'-Automation:CapturePath={base}', *self.window_arguments],
+                            log, cwd=cwd, env=env, timeout=CAPTURE_TIMEOUT, on_line=on_line,
                             startupinfo=engine_startup())
         self.timings.append((f'capture {label}', f'{seconds:.1f} s'))
         if code != 0:
@@ -1273,9 +1653,12 @@ class Gate:
         for extension in ('.png', '.pfm'):
             if not base.with_suffix(extension).exists():
                 raise StepFailed(f'no {base.name}{extension} written (log: {log})')
-        self.check_shader_cache(config, f'capture {label}', log)
+        if shared_cache:
+            self.check_shader_cache(config, f'capture {label}', log)
         self.read_initial_scan(f'capture {label}', log, required=config != 'Release')
-        return gpu[0] if gpu else 'unknown GPU'
+        text = Path(log).read_bytes().decode('utf-8', errors='replace')
+        self.check_asset_stage(text, log, self.cook_target(config), 'loose' if config == 'Release' else 'ddc', renderer=True)
+        return (gpu[0] if gpu else 'unknown GPU'), log
 
     def capture_targets(self, config):
         """(template, exe, arguments, working directory) of each game captured in Config."""
@@ -1373,7 +1756,7 @@ class Gate:
             raise StepFailed(f'no {exe}')
         captures = self.run_dir / 'Captures' / config
         baseline = (self.staging(config) if self.record else self.baselines / config) / f'{name}-{kind}'
-        notes = []
+        notes = [stage for stage in (self.expected_backend()[1],) if stage]
         user_settings = Path(cwd) / 'Local' / 'UserSettings.ini'
         if config != 'Release' and user_settings.exists():
             notes.append(f'note: {user_settings} overrides the project\'s config')
@@ -1383,10 +1766,7 @@ class Gate:
         def take(index):
             base = captures / f'{name}-{kind}-{index}'
             label = f'{name} {kind} ({config})' + (f' #{index}' if self.record or index > 1 else '')
-            gpu = self.take_capture(config, exe, arguments, cwd, base, kind_arguments, label)
-            if self.gpu and gpu != self.gpu:
-                raise StepFailed(f'{gpu} rendered this, {self.gpu} the other captures')
-            self.gpu = gpu
+            self.note_gpu(self.take_capture(config, exe, arguments, cwd, base, kind_arguments, label)[0])
             return base
 
         if self.record:
@@ -1438,20 +1818,202 @@ class Gate:
         if self.record:
             self.store_baselines(config, complete)
 
+    def note_gpu(self, gpu):
+        """Every capture of a run comes from one GPU, the one its baselines are judged by."""
+        if self.gpu and gpu != self.gpu:
+            raise StepFailed(f'{gpu} rendered this, {self.gpu} the other captures')
+        self.gpu = gpu
+
+    def shader_counts(self, text, log):
+        """(hits, compiled) of the "[shader] cache:" line in Text, Log's output, or StepFailed."""
+        match = self.SHADER_CACHE_LINE.search(text)
+        if not match:
+            raise StepFailed(f'no "[shader] cache:" line: the shader cache did not report (log: {log})')
+        return int(match.group(1)), int(match.group(2))
+
+    def baseline_of(self, config, name, kind, kind_arguments):
+        """The baseline (path without extension) of Name's Kind capture in Config, which must exist, have been taken with
+        the recipe and on this run's GPU, as capture_step judges them; or StepFailed."""
+        baseline = self.baselines / config / f'{name}-{kind}'
+        if not baseline.with_suffix('.pfm').exists() or not baseline.with_suffix('.png').exists():
+            raise StepFailed(f'no baseline in {baseline.parent} (FRT.bat verify --record-baselines)')
+        manifest = self.manifest(config)
+        if manifest.get(f'Recipe.{kind}', ' '.join(CAPTURE_ARGUMENTS + kind_arguments)) != ' '.join(CAPTURE_ARGUMENTS + kind_arguments):
+            raise StepFailed('the baselines were taken with other arguments: record them again')
+        if self.gpu and manifest.get('Gpu') and manifest['Gpu'] != self.gpu:
+            raise StepFailed(f'the baselines are from {manifest["Gpu"]}, this is {self.gpu}: record them here')
+        return baseline
+
+    def empty_and_warm_ddc(self, log, config, name, kinds):
+        """M6 verification V24 (design 16.1 item 3) for Name in Config: each capture kind of Kinds taken in place through
+        the launcher twice, as the captures step takes it - from a DDC of its own, new and empty (its shaders compile,
+        and the engine's fonts and the template's data build), then from that DDC warm (no shader compiled) - and the
+        two must be one image: a raster pair byte for byte. A template with baselines
+        (CAPTURED_IN_PLACE) has both captures judged against them as the captures step judges its own; path tracing,
+        which varies a little from run to run, takes a pair beyond the tolerance again, from a new empty DDC, up to
+        PATH_TRACED_ATTEMPTS times. Every run loads with no failure and no leak, and loads the template's data
+        (TEMPLATE_DATA). The DDC goes once its pair passed, and stays for a look otherwise."""
+        del log   # each capture has its own log
+        exe = BINARIES / f'Launcher-{config}-Default.exe'
+        if not exe.exists():
+            raise StepFailed(f'no {exe}')
+        project_dir = ROOT / 'Templates' / name
+        arguments = [f'-Project={project_dir / (name + ".frtproject")}']
+        captures = self.run_dir / 'Captures' / f'{config}-EmptyDdc'
+        recipes = {kind: (kind_arguments, exact) for kind, kind_arguments, exact in CAPTURE_KINDS}
+        details = []
+        loads = ''
+        for kind in kinds:
+            kind_arguments, exact = recipes[kind]
+            ddc = self.run_dir / 'EmptyDdc' / f'{name}-{kind}-{config}'
+            tried = []
+            for attempt in range(1, (1 if exact else PATH_TRACED_ATTEMPTS) + 1):
+                remove_tree(ddc)
+                ddc.mkdir(parents=True)
+                pair = []
+                compiled = 0
+                for warmth in ('empty', 'warm'):
+                    base = captures / f'{name}-{kind}-{warmth}-{attempt}'
+                    label = f'{name} {kind} ({config}, {warmth} DDC)' + (f' #{attempt}' if attempt > 1 else '')
+                    gpu, capture_log = self.take_capture(config, exe, arguments, project_dir, base, kind_arguments, label,
+                                                         ddc=ddc, shared_cache=False)
+                    self.note_gpu(gpu)
+                    text = Path(capture_log).read_bytes().decode('utf-8', errors='replace')
+                    hits, compiled_now = self.shader_counts(text, capture_log)
+                    # A run hits programs it compiled itself (one program for several passes): the empty DDC shows as
+                    # programs compiled, the warm one as none.
+                    if warmth == 'empty' and not compiled_now:
+                        raise StepFailed(f'{kind}: no shader compiled from a new DDC ({hits} hits), as if it was not empty ({ddc}; '
+                                         f'log: {capture_log})')
+                    if warmth == 'warm' and (compiled_now or not hits):
+                        raise StepFailed(f'{kind}: {compiled_now} shader(s) compiled, {hits} hit(s) from the DDC the first run filled ({ddc}; '
+                                         f'log: {capture_log})')
+                    compiled = max(compiled, compiled_now)
+                    loads = self.check_asset_loads(text, capture_log, data=TEMPLATE_DATA.get(name))
+                    pair.append(base)
+                empty, warm = pair
+                same, between = self.agree(warm, empty, exact)
+                if exact and not same:
+                    raise StepFailed(f'{kind}: the capture from the warm DDC differs from the one from the empty DDC: {between}')
+                verdicts = []
+                if name in CAPTURED_IN_PLACE:
+                    baseline = self.baseline_of(config, name, kind, kind_arguments)
+                    for warmth, capture in zip(('empty', 'warm'), pair):
+                        ok, detail = self.agree(capture, baseline, exact)
+                        verdicts.append((ok, f'{warmth}: {detail}'))
+                if all(ok for ok, _ in verdicts):
+                    judged = 'the pair identical' if exact else f'the pair apart by {between.split(", ", 1)[1]}'
+                    if verdicts:
+                        judged += (', equal to the baseline' if exact else
+                                   '; against the baseline: ' + '; '.join(detail for _, detail in verdicts))
+                    details.append(f'{kind}: {compiled} shader(s) compiled from empty, 0 from warm; {judged}'
+                                   + (f' (attempt {attempt})' if attempt > 1 else ''))
+                    break
+                tried.append(' | '.join(detail for ok, detail in verdicts if not ok))
+            else:
+                raise StepFailed(f'{kind}: differs from the baseline: ' + '; '.join(tried) + f' (the DDC is kept: {ddc})')
+            remove_tree(ddc)
+        stage = self.expected_backend()[1]
+        return '; '.join(details + [loads] + ([stage] if stage else []))
+
+    # ---- the launcher's module reload and the headless host (M6) ----
+
+    # Decision 27's lines around a reload the automation asked for (Launcher.cpp, CAssetStage::LogModuleReload).
+    SCRIPTED_RELOAD_LINE = re.compile(r"\[launcher\] reloading game module '[^']*' at frame (\d+) "
+                                      r"\(\[Automation\] ReloadGameModuleAtFrame\)")
+    MODULE_RELOAD_FIGURES_LINE = re.compile(r'\[module\] reload: resident (\d+) -> (\d+), builds (\d+), reads (\d+)')
+    MODULE_RELOADED_LINE = re.compile(r"\[launcher\] game module '[^']*' reloaded")
+
+    def module_reload(self, log, name, config):
+        """M6 verification V21 (decision 27): Name's launcher in Config, in place, reloads its game module at a frame
+        ([Automation] ReloadGameModuleAtFrame: the path a newer build takes - EndPlay, the game and the world reset, the
+        module's barrier, the load, BuildWorld, BeginPlay - with no file touched) with its data loaded, and exits
+        normally. Its "[module] reload: resident <a> -> <b>, builds <n>, reads <m>" line must show as many assets resident
+        after the reload as before, the template's data among them (TEMPLATE_DATA), and nothing built: the barrier's
+        payloads come back without a build. Its loads fail nothing and leak nothing."""
+        exe = BINARIES / f'Launcher-{config}-Default.exe'
+        if not exe.exists():
+            raise StepFailed(f'no {exe}')
+        project_dir = ROOT / 'Templates' / name
+        frame = GAME_SMOKE_FRAMES // 2
+        code, seconds = run([exe, f'-Project={project_dir / (name + ".frtproject")}', f'-Automation:ReloadGameModuleAtFrame={frame}',
+                             f'-Automation:ExitFrame={GAME_SMOKE_FRAMES}', '-Display:FullscreenMode=Windowed', *self.window_arguments],
+                            log, cwd=project_dir, env=self.env_for(log), timeout=SMOKE_TIMEOUT, startupinfo=engine_startup())
+        self.timings.append((f'launcher with a module reload, {name} ({config})', f'{seconds:.1f} s'))
+        if code != 0:
+            raise StepFailed(ended(code, log) + ': ' + '; '.join(tail(log, lines=2, pattern=r'error|fail|\[launcher\]')) + f' (log: {log})')
+        text = Path(log).read_bytes().decode('utf-8', errors='replace')
+        stage = self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=True)
+        loads = self.check_asset_loads(text, log, data=TEMPLATE_DATA.get(name))
+        self.read_initial_scan(f'launcher with a module reload, {name} ({config})', log, required=True)
+        if not self.SCRIPTED_RELOAD_LINE.search(text):
+            raise StepFailed(f'no "[launcher] reloading game module ... at frame {frame}" line: the automation did not reload (log: {log})')
+        figures = self.MODULE_RELOAD_FIGURES_LINE.search(text)
+        if not figures:
+            raise StepFailed(f'no "[module] reload: resident" line (log: {log})')
+        before, after, builds, reads = (int(group) for group in figures.groups())
+        data = TEMPLATE_DATA.get(name, 0)
+        wrong = [what for what, bad in ((f'{after} resident after the reload, {before} before', before != after),
+                                        (f'{builds} built', builds != 0),
+                                        (f'fewer resident than its {data} data asset(s)', before < max(data, 1))) if bad]
+        if wrong:
+            raise StepFailed(f'{figures.group(0)}: ' + ', '.join(wrong) + f' (log: {log})')
+        if not self.MODULE_RELOADED_LINE.search(text):
+            raise StepFailed(f'no "[launcher] game module ... reloaded" line: the reloaded module made no game (log: {log})')
+        return (f'reloaded at frame {frame}: resident {before} -> {after}, builds 0, reads {reads}; {loads}'
+                + (f'; {stage}' if stage else ''))
+
+    def headless_data_load(self, log, name, config):
+        """M6 verification V12 (decision 35): Name's launcher in Config (a Development-Headless build, which opens the DDC
+        and runs the registry and the build service as Development does), in place, with no renderer: its asset stage
+        reads through the CPU-destination I/O backend (check_asset_stage, without a GPU device), loads the template's data
+        from the DDC (TEMPLATE_DATA), reads no font (no UI), and its loads fail nothing and leak nothing."""
+        exe = BINARIES / f'Launcher-{config}.exe'
+        if not exe.exists():
+            raise StepFailed(f'no {exe}')
+        project_dir = ROOT / 'Templates' / name
+        code, seconds = run([exe, f'-Project={project_dir / (name + ".frtproject")}', f'-Automation:ExitFrame={GAME_SMOKE_FRAMES}'],
+                            log, cwd=project_dir, env=self.env_for(log), timeout=SMOKE_TIMEOUT)
+        self.timings.append((f'headless launcher, {name} ({config})', f'{seconds:.1f} s'))
+        if code != 0:
+            raise StepFailed(ended(code, log) + ': ' + '; '.join(tail(log, lines=2, pattern=r'error|fail|\[launcher\]')) + f' (log: {log})')
+        text = Path(log).read_bytes().decode('utf-8', errors='replace')
+        stage = self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=False)
+        loads = self.check_asset_loads(text, log, data=TEMPLATE_DATA.get(name), raw=0)
+        self.read_initial_scan(f'headless launcher, {name} ({config})', log, required=True)
+        return f'{loads}; no GPU device' + (f'; {stage}' if stage else '')
+
     # ---- packages ----
 
-    def package(self, log, name):
+    def package_dir(self, name, config='Release-Default'):
+        """Where the package of Name in Config goes: <package root>/<Name>, or <Name>-Headless for Release-Headless."""
+        return self.package_root / (name if config == 'Release-Default' else f'{name}-{config.split("-", 1)[1]}')
+
+    # FRT.bat package's cook (AssetTool's cook verb), whose time goes into the timings (M6 decision 47).
+    COOK_LINE = re.compile(r'cooked (\d+) asset\(s\) for (\S+) into .+? in ([\d.]+) s: .*?; built (\d+), hit (\d+)')
+
+    def package(self, log, name, config='Release-Default'):
+        """FRT.bat package of Name in Config (Release-Default, or Release-Headless with --nightly) into package_dir: it
+        builds, cooks (whose time goes into the timings) and copies; the package holds an executable, no meta and nothing
+        of a Local/ directory, the licenses of the fonts (FONT_LICENSES), DirectStorage's runtime beside the game whenever
+        the engine vendors it (DIRECT_STORAGE_RUNTIME), and the renderer's runtime (RENDERER_RUNTIME: the Agility SDK and
+        the shader compiler) exactly when the game has a renderer."""
         project = ROOT / 'Templates' / name / f'{name}.frtproject'
-        output = self.package_root / name
-        code, seconds = run([FRT, 'package', f'--project={project}', f'--output={output}'], log, cwd=ROOT,
-                            env=self.env_for(log), timeout=PACKAGE_TIMEOUT)
-        self.timings.append((f'package {name} (Release, build included)', f'{seconds:.1f} s'))
+        output = self.package_dir(name, config)
+        headless = config.endswith('-Headless')
+        code, seconds = run([FRT, 'package', f'--project={project}', *([f'--config={config}'] if headless else []), f'--output={output}'],
+                            log, cwd=ROOT, env=self.env_for(log), timeout=PACKAGE_TIMEOUT)
+        self.timings.append((f'package {name} ({config if headless else "Release"}, build included)', f'{seconds:.1f} s'))
         if code is None:
             raise StepFailed(f'timed out after {PACKAGE_TIMEOUT / 60:g} min and was killed (a hung compiler, '
                              f'MSBuild node or Premake?)')
         if code != 0:
             errors = tail(log, lines=4, pattern=r'\berror\b|failed|cannot')
             raise StepFailed('; '.join(errors) if errors else f'exit code {code}')
+        cook = self.COOK_LINE.search(Path(log).read_bytes().decode('utf-8', errors='replace'))
+        self.timings.append((f'cook of {name} for {cook.group(2) if cook else self.cook_target(config)} (FRT.bat package)',
+                             f'{float(cook.group(3)):.2f} s, {cook.group(1)} asset(s), built {cook.group(4)}, hit {cook.group(5)}'
+                             if cook else 'not reported (no "cooked ... asset(s)" line in the log)'))
         if not list(output.glob('*.exe')):
             raise StepFailed(f'no executable in {output}')
         # Metas never ship (design §3.2; FRT.bat package skips them), nor anything of a Local/ directory.
@@ -1459,7 +2021,125 @@ class Gate:
                        if (p.is_file() and p.name.lower().endswith('.meta')) or (p.is_dir() and p.name == 'Local'))
         if stray:
             raise StepFailed(f'{len(stray)} meta(s) or Local/ in the package, e.g. {stray[0]}')
+        # The fonts ship cooked; their licenses ship beside where they were (Core/Content/Fonts/README.md).
+        fonts = output / 'Engine' / 'Content' / 'Fonts'
+        unlicensed = [license for license in FONT_LICENSES if not (fonts / license).is_file()]
+        if unlicensed:
+            raise StepFailed(f'no {" or ".join(unlicensed)} in {fonts}: a package ships the licenses of the fonts it ships')
+        present = [part for part in RENDERER_RUNTIME if (output / part).exists()]
+        if headless and present:
+            raise StepFailed(f'{", ".join(present)} in a {config} package: only a renderer uses them')
+        if not headless and len(present) != len(RENDERER_RUNTIME):
+            raise StepFailed(f'no {", ".join(part for part in RENDERER_RUNTIME if part not in present)} in the package: '
+                             f'its renderer needs them')
+        if DIRECT_STORAGE_VENDORED.is_dir():
+            missing = [part for part in DIRECT_STORAGE_RUNTIME if not (output / part).is_file()]
+            if missing:
+                raise StepFailed(f'no {", ".join(missing)} beside the game: its asset stage reads through DirectStorage')
         return str(output)
+
+    def packaged_smoke(self, log, name, config):
+        """The packaged smoke run (M6 verification V23; design 11.7, 16.1 item 4): Name's package of Config runs with
+        automation for GAME_SMOKE_FRAMES frames, in its own directory, and exits with 0. Its asset stage mounts the cook
+        (source=loose: "No cooked registry" there means FRT.bat package and the game disagree on the layout), reads
+        through the hosts' backend, a GPU device attached exactly when it renders (check_asset_stage); no load fails; it
+        reads the engine's fonts when it has a UI (raw ENGINE_FONTS; headless none) and the template's data
+        (TEMPLATE_DATA), and at exit releases those payloads with none leaked."""
+        package = self.package_dir(name, config)
+        exes = sorted(package.glob('*.exe'))
+        if not exes:
+            raise StepFailed(f'no executable in {package}')
+        headless = config.endswith('-Headless')
+        arguments = [f'-Automation:ExitFrame={GAME_SMOKE_FRAMES}']
+        if not headless:
+            arguments += ['-Display:FullscreenMode=Windowed', *self.window_arguments]
+        code, seconds = run([exes[0], *arguments], log, cwd=package, env=self.env_for(log), timeout=SMOKE_TIMEOUT,
+                            startupinfo=None if headless else engine_startup())
+        self.timings.append((f'packaged smoke run, {name} ({config if headless else "Release"})', f'{seconds:.1f} s'))
+        text = Path(log).read_bytes().decode('utf-8', errors='replace')
+        if code != 0:
+            missing = self.NO_COOKED_REGISTRY.search(text)
+            raise StepFailed(ended(code, log) + ': ' + (missing.group(0).strip()[:160] if missing else
+                                                        '; '.join(tail(log, lines=2, pattern=r'error|fail|LOAD00'))) + f' (log: {log})')
+        stage = self.check_asset_stage(text, log, self.cook_target(config), 'loose', renderer=not headless)
+        data = TEMPLATE_DATA.get(name)
+        loads = self.check_asset_loads(text, log, data=data, raw=0 if headless else ENGINE_FONTS, released=data or None)
+        return f'{loads}; source=loose' + ('; no GPU device' if headless else '') + (f'; {stage}' if stage else '')
+
+    # ---- --nightly: builds and cooks repeat (design 13.5; M6 decision 48) ----
+
+    def determinism_check(self, log):
+        """FRT.bat assets build --determinism-check over each template, in place and read-only (--ci): every build step
+        of the project's records (the engine's fonts among them) built twice, bypassing the DDC, and the outputs
+        compared byte for byte; a difference is BUILD002 and exits with 1. Each must have checked a step, failed none."""
+        found = []
+        for name in TEMPLATES:
+            lines = self.assets_json(log, [FRT, 'assets', f'-Project=Templates/{name}', 'build', '--determinism-check', '--json',
+                                           '--ci'], 0)
+            summary = next((o for o in lines if o.get('kind') == 'summary'), None)
+            if summary is None or summary.get('differed') or summary.get('failed') or not summary.get('checked'):
+                raise StepFailed(f'{name}: {json.dumps(summary or lines[:2])[:160]}')
+            found.append(f'{name} {summary["checked"]}')
+        return 'steps built twice, 0 differed: ' + ', '.join(found)
+
+    def cook_verify(self, log):
+        """FRT.bat assets cook --verify --target=Win64 over each template, in place and read-only (--ci): for each Win64
+        target (COOK_TARGETS), two cooks, each from an empty DDC of its own, whose outputs - every chunk file, the cooked
+        registry and the metadata - must be byte-identical (exit 1 and "difference" lines otherwise, both cooks kept in
+        Local/Cooked/<Target>.verify). Their times go into the timings: a cook from an empty DDC (M6 decision 47)."""
+        found = []
+        for name in TEMPLATES:
+            lines = self.assets_json(log, [FRT, 'assets', f'-Project=Templates/{name}', 'cook', '--verify', '--target=Win64', '--json',
+                                           '--ci'], 0)
+            verified = {o.get('target'): o for o in lines if o.get('kind') == 'verify'}
+            if sorted(verified) != sorted(COOK_TARGETS) or any(o.get('differences') or not o.get('files') for o in verified.values()):
+                raise StepFailed(f'{name}: {json.dumps(list(verified.values()) or lines[:2])[:200]}')
+            for target, o in verified.items():
+                self.timings.append((f'cook --verify of {name} for {target} (two cooks from empty DDCs)',
+                                     f'{o.get("milliseconds", 0) / 1000.0:.2f} s'))
+            found.append(f'{name} {"/".join(str(verified[target]["files"]) for target in COOK_TARGETS)}')
+        return f'byte-identical cooks for {" and ".join(COOK_TARGETS)} (files): ' + ', '.join(found)
+
+    # The shader cache's count of -Ddc:Verify's compiles (Renderer.cpp: "<n> verified, <m> differed (BUILD002)"), and any
+    # other BUILD002: a DDC value that differs from a fresh build, shader or asset (BuildService.cpp, ShaderCache.cpp).
+    SHADER_VERIFY_LINE = re.compile(r'(\d+) verified, (\d+) differed \(BUILD002\)')
+    BUILD002 = re.compile(r'\bBUILD002\b')
+
+    def ddc_verify_captures(self, log, config):
+        """The raster captures of CAPTURED_IN_PLACE in Config, in place, from the run's DDC - warm by now - with
+        -Ddc:Verify=100: every DDC hit, each shader program and each asset build step, is built again and compared with
+        the value the DDC holds (M6 decision 48). No BUILD002 may be logged, the shader cache's line must count the
+        programs it verified, and the capture must equal its baseline byte for byte."""
+        del log   # each capture has its own log
+        exe = BINARIES / f'Launcher-{config}-Default.exe'
+        if not exe.exists():
+            raise StepFailed(f'no {exe}')
+        details = []
+        for name in CAPTURED_IN_PLACE:
+            project_dir = ROOT / 'Templates' / name
+            for kind, kind_arguments, exact in CAPTURE_KINDS:
+                if not exact:
+                    continue
+                base = self.run_dir / 'Captures' / f'{config}-DdcVerify' / f'{name}-{kind}'
+                gpu, capture_log = self.take_capture(config, exe, [f'-Project={project_dir / (name + ".frtproject")}'], project_dir, base,
+                                                     kind_arguments, f'{name} {kind} ({config}, -Ddc:Verify=100)',
+                                                     extra_arguments=('-Ddc:Verify=100',), shared_cache=False)
+                self.note_gpu(gpu)
+                text = Path(capture_log).read_bytes().decode('utf-8', errors='replace')
+                differed = [line.strip() for line in text.splitlines()
+                            if self.BUILD002.search(line) and not self.SHADER_VERIFY_LINE.search(line)]
+                counts = self.SHADER_VERIFY_LINE.search(text)
+                if differed or (counts and int(counts.group(2))):
+                    raise StepFailed(f'{name} {kind}: a DDC value differs from a fresh build: '
+                                     + (differed[0][:160] if differed else counts.group(0)) + f' (log: {capture_log})')
+                if not counts or not int(counts.group(1)):
+                    raise StepFailed(f'{name} {kind}: no shader verified: -Ddc:Verify=100 did not apply, or the DDC was cold '
+                                     f'(log: {capture_log})')
+                ok, detail = self.agree(base, self.baseline_of(config, name, kind, kind_arguments), True)
+                if not ok:
+                    raise StepFailed(f'{name} {kind}: differs from the baseline: {detail}')
+                details.append(f'{name} {kind}: {counts.group(1)} shader program(s) verified, no BUILD002; {detail}')
+        return '; '.join(details)
 
     # ---- git ----
 
@@ -1493,15 +2173,18 @@ class Gate:
 
         configs = ('Development',) if self.mode == 'quick' else CAPTURE_CONFIGS
         self.generate_engine()
-        if self.mode != 'quick':
-            for name in TEMPLATES:
-                self.generate_template(name)
+        # The templates' game modules in every mode: the golden dumps load them (Blank's documents are of its types).
+        for name in TEMPLATES:
+            self.generate_template(name)
         for config in configs:
             self.build_engine(config)
+        for config in configs:
+            for name in TEMPLATES:
+                self.build_template(name, config)
         if self.mode != 'quick':
-            for config in configs:
-                for name in TEMPLATES:
-                    self.build_template(name, config)
+            # The headless host's data load (M6 verification V12).
+            self.build_engine(HEADLESS_CONFIG)
+            self.build_template(HEADLESS_TEMPLATE, HEADLESS_CONFIG)
         for config in configs:
             self.step(f'Core-Test ({config})', self.core_test, config, needs=[('engine', config)])
 
@@ -1510,6 +2193,7 @@ class Gate:
         self.step('lint pipeline', self.lint, 'Tools/Lint/CheckPipeline.py')
         if (ROOT / 'Tools' / 'Lint' / 'CheckPlatform.py').exists():
             self.step('lint platform', self.lint, 'Tools/Lint/CheckPlatform.py')
+            self.step('lint platform self-test', self.lint, 'Tools/Lint/CheckPlatformTest.py')
         else:
             self.skip('lint platform', 'skipped (no Tools/Lint/CheckPlatform.py)')
         self.step('relative perf driver tests', self.lint, 'Tools/Verify/RelativePerfTest.py')
@@ -1522,7 +2206,8 @@ class Gate:
         self.step('assets arguments', self.assets_arguments, needs=[('engine', 'Development')])
         self.step('assets registry verbs --json', self.assets_registry_verbs, needs=[('engine', 'Development')])
         # Before the steps that run the editor and games in place: their content as committed.
-        self.step('registry golden dumps', self.registry_goldens, needs=[('engine', 'Development')])
+        self.step('registry golden dumps', self.registry_goldens,
+                  needs=[('engine', 'Development'), *((name, 'Development') for name in TEMPLATES)])
         self.step('docs name every verb and code', self.docs_coverage, needs=[('engine', 'Development')])
         self.step('assets schemas and schema-lock', self.assets_schema_check, needs=[('engine', 'Development')])
 
@@ -1535,25 +2220,47 @@ class Gate:
                               needs=[('engine', config), (name, config)])
             self.step(f'smoke on a scratch copy ({SCRATCH_CONFIG})', self.smoke_scratch, SCRATCH_CONFIG,
                       needs=[('engine', SCRATCH_CONFIG)])
+            # M6 verification V19 and V20: the smoke test's halves that edit Blank's data run only on a copy of Blank.
+            self.step(f'smoke on scratch copies of {DATA_SMOKE_TEMPLATE} ({SCRATCH_CONFIG})', self.smoke_scratch_data, SCRATCH_CONFIG,
+                      needs=[('engine', SCRATCH_CONFIG)])
             for config in CAPTURE_CONFIGS:
                 self.captures(config)
             # Not a milestone's: a renderer fix first (CAPTURE_ARGUMENTS says which).
             self.skip('capture with auto exposure', 'skipped (needs FrameData.DeltaTime set)')
-            self.skip('captures from an empty and a warm DDC', 'skipped (M6)')
+            for config in CAPTURE_CONFIGS:
+                for name, kinds in EMPTY_DDC_CAPTURES:
+                    self.step(f'captures from an empty and a warm DDC, {name} ({config})', self.empty_and_warm_ddc, config, name, kinds,
+                              needs=[('engine', config), (name, config)])
             self.skip('captures with SyncLoadPolicy=Fail', 'skipped (M10)')
+            for config in SMOKE_CONFIGS:
+                self.step(f'launcher module reload with data, {RELOAD_TEMPLATE} ({config})', self.module_reload, RELOAD_TEMPLATE, config,
+                          needs=[('engine', config), (RELOAD_TEMPLATE, config)])
+            self.step(f'headless data load, {HEADLESS_TEMPLATE} ({HEADLESS_CONFIG})', self.headless_data_load, HEADLESS_TEMPLATE,
+                      HEADLESS_CONFIG, needs=[('engine', HEADLESS_CONFIG), (HEADLESS_TEMPLATE, HEADLESS_CONFIG)])
             for name in TEMPLATES:
                 if not self.step(f'package {name} (Release)', self.package, name, needs=[('generate', name)]):
                     self.broken.add((name, 'Release'))
             self.captures('Release')
-            self.skip('packaged smoke run', 'skipped (M6)')
+            for name in TEMPLATES:
+                self.step(f'packaged smoke run, {name} (Release)', self.packaged_smoke, name, 'Release-Default', needs=[(name, 'Release')])
             self.skip('assets docs --check', 'skipped (later: assets docs)')
         if self.mode == 'nightly':
-            self.skip('assets build --determinism-check', 'skipped (M1)')
-            self.skip('captures with -Ddc:Verify=100', 'skipped (M1)')
+            templates_built = [(name, 'Development') for name in TEMPLATES]
+            self.step('assets build --determinism-check', self.determinism_check, needs=[('engine', 'Development'), *templates_built])
+            for config in CAPTURE_CONFIGS:
+                self.step(f'captures with -Ddc:Verify=100 ({config})', self.ddc_verify_captures, config,
+                          needs=[('engine', config), *((name, config) for name in CAPTURED_IN_PLACE)])
+            self.step('assets cook --verify', self.cook_verify, needs=[('engine', 'Development'), *templates_built])
+            if not self.step(f'package {HEADLESS_TEMPLATE} (Release-Headless)', self.package, HEADLESS_TEMPLATE, 'Release-Headless',
+                             needs=[('generate', HEADLESS_TEMPLATE)]):
+                self.broken.add((HEADLESS_TEMPLATE, 'Release-Headless'))
+            self.step(f'packaged smoke run, {HEADLESS_TEMPLATE} (Release-Headless)', self.packaged_smoke, HEADLESS_TEMPLATE,
+                      'Release-Headless', needs=[(HEADLESS_TEMPLATE, 'Release-Headless')])
+            self.step('10k data assets and the 10k mount (Development, design targets)', self.design_targets,
+                      needs=[('engine', 'Development')])
             self.build_engine('Release')
             self.step('registry benchmarks relative to the reference (Release, pinned)', self.nightly_relative,
                       needs=[('engine', 'Release')])
-            self.skip('assets cook --verify', 'skipped (M6)')
             self.skip('cold-cache start after a reboot', 'skipped (manual)')
 
         self.step('git status', self.git_status, status_before)

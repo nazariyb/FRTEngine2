@@ -75,8 +75,8 @@
  * The module barrier. CancelAllAndDrain cancels everything, waits for the running work and destroys
  * every callable the pool holds, so a module's code can be unloaded once it returns.
  *
- * Threads and memory. Submit, Cancel, CreateCancelGroup, GetEpoch, GetStats, IsIdle and IsCancelled
- * may be called from any thread; PumpCompletions, WaitForCompletions, PumpUntil, BumpEpoch,
+ * Threads and memory. Submit, Cancel, CreateCancelGroup, GetEpoch, GetStats, IsIdle, IsCancelled and
+ * NotifyExternal may be called from any thread; PumpCompletions, WaitForCompletions, PumpUntil, BumpEpoch,
  * SetCommitOrder, CancelAllAndDrain and the destructor only from the owner thread. Work runs on
  * workers and so must never touch TLSF, TArray, TRefShared or the world (§8.8): std containers,
  * FString and the CRT heap. Completions run on the owner thread and may use anything, and so they
@@ -185,6 +185,16 @@ public:
 	// such a wait could never end.
 	bool PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds = -1.0);
 
+	/**
+	 * Any thread: something outside the pool happened that the owner may be waiting for (an I/O group
+	 * the dispatcher posted, AssetManager-Design M6 decision 53). Wakes a WaitForCompletions in
+	 * progress, or makes the owner's next one return at once, exactly as a finished task does; runs
+	 * and changes nothing else. CStreamableManager::PumpUntil waits on this one event for everything
+	 * - worker completions and I/O alike - and so never calls PumpUntil here, which returns early
+	 * while I/O the pool cannot see is in flight.
+	 */
+	void NotifyExternal ();
+
 	void SetCommitOrder (ECommitOrder Order);
 	[[nodiscard]] ECommitOrder GetCommitOrder () const noexcept { return Order; }
 
@@ -264,7 +274,7 @@ private:
 	std::vector<TaskPtr> Graveyard;             // discarded off the owner thread: destroyed by its next pump or drain
 	std::vector<uint64> RetiredAhead;           // retired sequences above NextToRetire: a heap, lowest on top
 	uint64 NextToRetire = 1u;                   // every sequence below it has retired
-	uint64 WakeCount = 0u;                      // bumped for every finish, drop and arrival
+	uint64 WakeCount = 0u;                      // bumped for every finish, drop, arrival and NotifyExternal
 	uint64 WakeCountAtPump = 0u;                // WakeCount when PumpCompletions last looked
 
 	// The totals of SWorkerPoolStats.

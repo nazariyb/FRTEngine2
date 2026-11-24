@@ -1,0 +1,526 @@
+// CFakeIoBackend's self-test (Core-Test/Assets/Runtime/FakeIoBackend.h, M6 brief S0 item 10): the test backend every
+// dispatcher and manager test relies on does what it promises - the completion order is a pure function of the seed
+// and differs between seeds; ManualStep completes nothing until asked; every group is reported exactly once and after
+// its reads landed; a cancel fails exactly the groups it reaches, and a cancelled read lands, if at all, before its
+// group's status; injected failures, missing files, short reads and GPU destinations fail their group alone; a wrapped
+// backend does the reads while the fake holds the reports; a destination freed before its group reported is a violation
+// that writes nothing - whether or not the read lands, and even when the heap has handed the address to a new block -
+// and a wrapped backend that reports a group twice, a group its batch lacks or a batch it never returned is one too.
+// Seeds are fixed and printed.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstring>
+#include <mutex>
+#include <set>
+#include <span>
+#include <vector>
+
+#include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/FakeIoBackend.h"
+
+using namespace frt;
+using namespace frt::test;
+using platform::HIoBatch;
+using platform::HIoFile;
+using platform::SIoGroupStatus;
+using platform::SIoRead;
+
+
+namespace
+{
+// Records every report, as the dispatcher's sink would post it.
+class CRecordingSink final : public platform::IIoCompletionSink
+{
+public:
+	struct SReport
+	{
+		uint64 Batch = 0u;
+		SIoGroupStatus Status;
+	};
+
+	void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Groups) override
+	{
+		const std::lock_guard lock(Mutex);
+		for (const SIoGroupStatus& status : Groups)
+		{
+			Reports.push_back(SReport { Batch.Value, status });
+		}
+	}
+
+	[[nodiscard]] std::vector<SReport> Get () const
+	{
+		const std::lock_guard lock(Mutex);
+		return Reports;
+	}
+
+private:
+	mutable std::mutex Mutex;
+	std::vector<SReport> Reports;
+};
+
+std::vector<uint8> Pattern (uint32 Size, uint8 Seed)
+{
+	std::vector<uint8> bytes(Size);
+	for (uint32 i = 0u; i < Size; ++i)
+	{
+		bytes[i] = static_cast<uint8>(Seed + i * 7u);
+	}
+	return bytes;
+}
+
+// GroupCount groups of one 64-byte read each from "/f", into Buffers (one per group).
+struct SBatch
+{
+	std::vector<std::vector<uint8>> Buffers;
+	std::vector<SIoRead> Reads;
+	std::vector<uint32> GroupEnds;
+};
+
+SBatch MakeBatch (HIoFile File, uint32 GroupCount)
+{
+	SBatch batch;
+	batch.Buffers.assign(GroupCount, std::vector<uint8>(64u, 0u));
+	for (uint32 g = 0u; g < GroupCount; ++g)
+	{
+		SIoRead read;
+		read.File = File;
+		read.Offset = 64u * g;
+		read.Size = 64u;
+		read.RawSize = 64u;
+		read.Memory = batch.Buffers[g].data();
+		read.CancelTag = (uint64 { 1u } << 32u) | (100u + g);
+		batch.Reads.push_back(read);
+		batch.GroupEnds.push_back(g + 1u);
+	}
+	return batch;
+}
+
+CFakeIoBackend::SDesc ManualDesc (uint64 Seed)
+{
+	CFakeIoBackend::SDesc desc;
+	desc.Seed = Seed;
+	desc.Mode = CFakeIoBackend::EMode::ManualStep;
+	return desc;
+}
+
+// The completion order of 16 single-read groups under Seed.
+std::vector<uint64> OrderUnderSeed (uint64 Seed)
+{
+	CFakeIoBackend backend(ManualDesc(Seed));
+	backend.DisableLivenessCheckForPlainMemory();
+	backend.AddFile("/f", Pattern(64u * 16u, 1u));
+	const HIoFile file = backend.OpenFile("/f");
+	SBatch batch = MakeBatch(file, 16u);
+	CRecordingSink sink;
+	backend.Issue(batch.Reads, batch.GroupEnds, platform::EIoPriority::Normal, sink);
+	backend.CompleteAll();
+	return backend.CompletionOrders();
+}
+}
+
+
+TEST(FakeIoBackend, TheCompletionOrderIsAPureFunctionOfTheSeed)
+{
+	std::set<std::vector<uint64>> distinct;
+	for (uint64 seed = 1u; seed <= 8u; ++seed)
+	{
+		const std::vector<uint64> order = OrderUnderSeed(seed);
+		ASSERT_EQ(order.size(), 16u) << "seed " << seed;
+		EXPECT_EQ(OrderUnderSeed(seed), order) << "seed " << seed;
+		std::vector<uint64> sorted = order;
+		std::sort(sorted.begin(), sorted.end());
+		for (uint64 i = 0u; i < sorted.size(); ++i)
+		{
+			EXPECT_EQ(sorted[i], i) << "seed " << seed << ": every group reported exactly once";
+		}
+		distinct.insert(order);
+	}
+	EXPECT_GE(distinct.size(), 7u) << "8 seeds should give (almost) 8 orders of 16 groups";
+}
+
+TEST(FakeIoBackend, ManualStepCompletesNothingUntilAskedAndReportsAfterTheWrites)
+{
+	CFakeIoBackend backend(ManualDesc(42u));
+	backend.DisableLivenessCheckForPlainMemory();
+	const std::vector<uint8> file = Pattern(64u * 4u, 9u);
+	backend.AddFile("/f", file);
+	FString error;
+	const HIoFile handle = backend.OpenFile("/f", &error);
+	ASSERT_TRUE(handle.IsValid()) << error.CStr();
+	SBatch batch = MakeBatch(handle, 4u);
+	CRecordingSink sink;
+	const HIoBatch issued = backend.Issue(batch.Reads, batch.GroupEnds, platform::EIoPriority::High, sink);
+	EXPECT_TRUE(issued.IsValid());
+
+	EXPECT_EQ(backend.GetPendingGroupCount(), 4u);
+	EXPECT_TRUE(sink.Get().empty());
+	EXPECT_EQ(batch.Buffers[2], std::vector<uint8>(64u, 0u)) << "nothing lands before its group completes";
+
+	ASSERT_TRUE(backend.CompleteGroup(2u));
+	ASSERT_EQ(sink.Get().size(), 1u);
+	EXPECT_EQ(sink.Get()[0].Status.Group, 2u);
+	EXPECT_FALSE(sink.Get()[0].Status.bFailed);
+	EXPECT_EQ(sink.Get()[0].Batch, issued.Value);
+	EXPECT_TRUE(std::equal(batch.Buffers[2].begin(), batch.Buffers[2].end(), file.begin() + 128));
+	EXPECT_FALSE(backend.CompleteGroup(2u)) << "a group is reported once";
+
+	EXPECT_EQ(backend.CompleteAll(), 3u);
+	EXPECT_FALSE(backend.CompleteNext());
+	EXPECT_EQ(sink.Get().size(), 4u);
+	for (uint32 g = 0u; g < 4u; ++g)
+	{
+		EXPECT_TRUE(std::equal(batch.Buffers[g].begin(), batch.Buffers[g].end(), file.begin() + 64 * g)) << "group " << g;
+	}
+	EXPECT_EQ(backend.ViolationCount(), 0u);
+	EXPECT_EQ(backend.GetStats().GroupsInFlight, 0u);
+	EXPECT_EQ(backend.GetStats().BytesRead, 256u);
+}
+
+TEST(FakeIoBackend, ScheduledModeReportsEveryGroupOnceInASeededOrder)
+{
+	const auto run = [] (uint64 Seed)
+	{
+		CFakeIoBackend::SDesc desc;
+		desc.Seed = Seed;
+		desc.MaxDelayMs = 3.0;
+		CFakeIoBackend backend(desc);
+		backend.DisableLivenessCheckForPlainMemory();
+		backend.AddFile("/f", Pattern(64u * 12u, 3u));
+		const HIoFile file = backend.OpenFile("/f");
+		SBatch batch = MakeBatch(file, 12u);
+		CRecordingSink sink;
+		backend.Issue(batch.Reads, batch.GroupEnds, platform::EIoPriority::Normal, sink);
+		EXPECT_TRUE(backend.WaitUntilAllReported(10.0));
+		EXPECT_EQ(sink.Get().size(), 12u);
+		for (const CRecordingSink::SReport& report : sink.Get())
+		{
+			EXPECT_FALSE(report.Status.bFailed);
+		}
+		EXPECT_EQ(backend.ViolationCount(), 0u);
+		return backend.CompletionOrders();
+	};
+	const std::vector<uint64> first = run(7u);
+	EXPECT_EQ(run(7u), first) << "one batch: the order is the seed's";
+	EXPECT_NE(run(8u), first) << "another seed, another order (12 groups)";
+}
+
+TEST(FakeIoBackend, ACancelFailsExactlyTheGroupsItReaches)
+{
+	for (const bool bAtOnce : { false, true })
+	{
+		CFakeIoBackend::SDesc desc = ManualDesc(5u);
+		desc.bReportCancelledAtOnce = bAtOnce;
+		CFakeIoBackend backend(desc);
+		backend.DisableLivenessCheckForPlainMemory();
+		backend.AddFile("/f", Pattern(64u * 4u, 4u));
+		const HIoFile file = backend.OpenFile("/f");
+		SBatch batch = MakeBatch(file, 4u);
+		CRecordingSink sink;
+		backend.Issue(batch.Reads, batch.GroupEnds, platform::EIoPriority::Normal, sink);
+
+		backend.Cancel(~0ull, batch.Reads[1].CancelTag);
+		EXPECT_EQ(sink.Get().size(), bAtOnce ? 1u : 0u) << "at once: " << bAtOnce;
+		backend.CompleteAll();
+		const std::vector<CRecordingSink::SReport> reports = sink.Get();
+		ASSERT_EQ(reports.size(), 4u);
+		for (const CRecordingSink::SReport& report : reports)
+		{
+			EXPECT_EQ(report.Status.bFailed, report.Status.Group == 1u) << "group " << report.Status.Group;
+			if (report.Status.bFailed)
+			{
+				EXPECT_EQ(report.Status.FirstFailure, 1u);
+			}
+		}
+		// Cancel(0, 0) reaches everything still pending: nothing is.
+		backend.Cancel(0u, 0u);
+		EXPECT_EQ(backend.GetPendingGroupCount(), 0u);
+	}
+
+	// Everything: Cancel(0, 0) fails every pending group.
+	CFakeIoBackend backend(ManualDesc(6u));
+	backend.DisableLivenessCheckForPlainMemory();
+	backend.AddFile("/f", Pattern(64u * 3u, 5u));
+	const HIoFile file = backend.OpenFile("/f");
+	SBatch batch = MakeBatch(file, 3u);
+	CRecordingSink sink;
+	backend.Issue(batch.Reads, batch.GroupEnds, platform::EIoPriority::Normal, sink);
+	backend.Cancel(0u, 0u);
+	backend.CompleteAll();
+	for (const CRecordingSink::SReport& report : sink.Get())
+	{
+		EXPECT_TRUE(report.Status.bFailed);
+	}
+	EXPECT_EQ(sink.Get().size(), 3u);
+}
+
+TEST(FakeIoBackend, InjectedFailuresMissingFilesShortReadsAndGpuDestinationsFailTheirGroupAlone)
+{
+	CFakeIoBackend backend(ManualDesc(11u));
+	backend.DisableLivenessCheckForPlainMemory();
+	backend.AddFile("/f", Pattern(64u * 4u, 6u));
+	FString error;
+	EXPECT_FALSE(backend.OpenFile("/missing", &error).IsValid());
+	EXPECT_FALSE(error.IsEmpty());
+	const HIoFile file = backend.OpenFile("/f");
+	backend.SetFaultHook([] (const CFakeIoBackend::SReadInfo& Read)
+	{
+		return CFakeIoBackend::SReadFault { 0.0, Read.Group == 0u && Read.Path == FStringView("/f") };
+	});
+
+	SBatch batch = MakeBatch(file, 4u);
+	batch.Reads[1].Offset = 64u * 4u - 10u;        // past the end of the file
+	int gpuResource = 0;
+	batch.Reads[2].Memory = nullptr;
+	batch.Reads[2].NativeResource = &gpuResource;   // a GPU destination: refused in M6
+	CRecordingSink sink;
+	backend.Issue(batch.Reads, batch.GroupEnds, platform::EIoPriority::Normal, sink);
+	backend.CompleteAll();
+	const std::vector<CRecordingSink::SReport> reports = sink.Get();
+	ASSERT_EQ(reports.size(), 4u);
+	for (const CRecordingSink::SReport& report : reports)
+	{
+		EXPECT_EQ(report.Status.bFailed, report.Status.Group != 3u) << "group " << report.Status.Group;
+	}
+	EXPECT_EQ(backend.GetStats().GroupsFailed, 3u);
+	EXPECT_EQ(backend.GetStats().OpenFailures, 1u);
+}
+
+TEST(FakeIoBackend, AWrappedBackendReadsWhileTheFakeHoldsTheReports)
+{
+	CFakeIoBackend inner;   // scheduled, no delay: reads and reports on its own thread
+	inner.DisableLivenessCheckForPlainMemory();
+	const std::vector<uint8> file = Pattern(64u * 6u, 8u);
+	inner.AddFile("/inner", file);
+
+	CFakeIoBackend outer(ManualDesc(13u));
+	outer.DisableLivenessCheckForPlainMemory();
+	outer.SetInner(&inner);
+	const HIoFile handle = outer.OpenFile("/inner");
+	ASSERT_TRUE(handle.IsValid()) << "the inner backend opens the file";
+	SBatch batch = MakeBatch(handle, 6u);
+	CRecordingSink sink;
+	outer.Issue(batch.Reads, batch.GroupEnds, platform::EIoPriority::Normal, sink);
+
+	ASSERT_TRUE(inner.WaitUntilAllReported(10.0));
+	for (uint32 g = 0u; g < 6u; ++g)
+	{
+		EXPECT_TRUE(std::equal(batch.Buffers[g].begin(), batch.Buffers[g].end(), file.begin() + 64 * g)) << "the inner read group " << g;
+	}
+	EXPECT_TRUE(sink.Get().empty()) << "the outer sink hears nothing until the fake releases a group";
+	EXPECT_EQ(outer.GetPendingGroupCount(), 6u);
+	EXPECT_EQ(outer.CompleteAll(), 6u);
+	EXPECT_EQ(sink.Get().size(), 6u);
+	for (const CRecordingSink::SReport& report : sink.Get())
+	{
+		EXPECT_FALSE(report.Status.bFailed);
+	}
+	EXPECT_EQ(outer.ViolationCount(), 0u);
+	outer.CloseFile(handle);
+	EXPECT_EQ(inner.GetStats().FilesOpen, 0u);
+}
+
+TEST(FakeIoBackend, AWriteIntoAFreedHeapBlockIsAViolationAndWritesNothing)
+{
+	CFakeIoBackend backend(ManualDesc(17u));   // live tracking on before the blocks are allocated
+	assets::CAssetHeap heap;
+	assets::SAssetHeapBlock live = heap.Allocate(64u, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
+	assets::SAssetHeapBlock freed = heap.Allocate(64u, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
+	ASSERT_TRUE(live.IsValid() && freed.IsValid());
+	backend.AddFile("/f", Pattern(128u, 2u));
+	const HIoFile file = backend.OpenFile("/f");
+	std::vector<SIoRead> reads(2u);
+	for (uint32 i = 0u; i < 2u; ++i)
+	{
+		reads[i].File = file;
+		reads[i].Offset = 64u * i;
+		reads[i].Size = 64u;
+		reads[i].RawSize = 64u;
+	}
+	reads[0].Memory = live.GetData();
+	reads[1].Memory = freed.GetData();
+	const std::vector<uint32> groupEnds { 1u, 2u };
+	CRecordingSink sink;
+	backend.Issue(reads, groupEnds, platform::EIoPriority::Normal, sink);
+	freed.Reset();   // the owner freed a destination before its group reported: a bug the fake must catch
+
+	backend.CompleteAll();
+	EXPECT_EQ(backend.ViolationCount(), 1u);
+	const std::vector<uint8> expected = Pattern(128u, 2u);
+	EXPECT_TRUE(std::equal(live.GetBytes().begin(), live.GetBytes().end(), expected.begin()));
+}
+
+TEST(FakeIoBackend, TheHeapGivesEveryLiveBlockItsOwnSerial)
+{
+	CFakeIoBackend backend(ManualDesc(19u));   // enables live tracking
+	assets::CAssetHeap heap;
+	assets::SAssetHeapBlock a = heap.Allocate(64u, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
+	assets::SAssetHeapBlock b = heap.Allocate(64u, 16u, assets::SAssetHeapTag { assets::EAssetHeapClass::Test });
+	ASSERT_TRUE(a.IsValid() && b.IsValid());
+	const uint64 serialA = assets::CAssetHeap::GetLiveSerial(a.GetData(), 64u);
+	const uint64 serialB = assets::CAssetHeap::GetLiveSerial(b.GetData(), 64u);
+	EXPECT_NE(serialA, 0u);
+	EXPECT_NE(serialB, 0u);
+	EXPECT_NE(serialA, serialB);
+	EXPECT_EQ(assets::CAssetHeap::GetLiveSerial(static_cast<uint8*>(a.GetData()) + 16, 48u), serialA) << "a range inside";
+	EXPECT_EQ(assets::CAssetHeap::GetLiveSerial(a.GetData(), 65u), 0u) << "past the block's end";
+	EXPECT_TRUE(assets::CAssetHeap::IsLiveRange(a.GetData(), 64u));
+	const void* address = a.GetData();
+	a.Reset();
+	EXPECT_EQ(assets::CAssetHeap::GetLiveSerial(address, 64u), 0u);
+	EXPECT_FALSE(assets::CAssetHeap::IsLiveRange(address, 64u));
+}
+
+// The bug the serial exists for: the owner frees a destination early and the heap hands its address to a new block before
+// the group reports. A liveness check by address alone would see a live block there and write into its new owner.
+TEST(FakeIoBackend, ADestinationFreedAndHandedOutAgainIsStillAViolationAndWritesNothing)
+{
+	CFakeIoBackend backend(ManualDesc(23u));
+	assets::CAssetHeap heap;
+	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Test };
+	assets::SAssetHeapBlock first = heap.Allocate(64u, 16u, tag);
+	ASSERT_TRUE(first.IsValid());
+	backend.AddFile("/f", Pattern(64u, 4u));
+	const HIoFile file = backend.OpenFile("/f");
+	SIoRead read;
+	read.File = file;
+	read.Size = 64u;
+	read.RawSize = 64u;
+	read.Memory = first.GetData();
+	const std::vector<uint32> groupEnds { 1u };
+	CRecordingSink sink;
+	backend.Issue(std::span<const SIoRead>(&read, 1u), groupEnds, platform::EIoPriority::Normal, sink);
+	void* const address = first.GetData();
+	first.Reset();
+
+	// Allocate blocks of the same size until the heap reuses the address (the CRT usually does at once).
+	std::vector<assets::SAssetHeapBlock> blocks;
+	assets::SAssetHeapBlock* reused = nullptr;
+	for (uint32 i = 0u; i < 4096u && reused == nullptr; ++i)
+	{
+		assets::SAssetHeapBlock& block = blocks.emplace_back(heap.Allocate(64u, 16u, tag));
+		ASSERT_TRUE(block.IsValid());
+		std::memset(block.GetData(), 0xAB, 64u);
+		if (block.GetData() == address)
+		{
+			reused = &block;
+		}
+	}
+	if (reused == nullptr)
+	{
+		GTEST_SKIP() << "the heap did not hand the freed address out again in 4096 allocations";
+	}
+	ASSERT_TRUE(assets::CAssetHeap::IsLiveRange(address, 64u)) << "by address alone, the destination looks live";
+
+	backend.CompleteAll();
+	EXPECT_EQ(backend.ViolationCount(), 1u);
+	EXPECT_EQ(std::vector<uint8>(reused->GetBytes().begin(), reused->GetBytes().end()), std::vector<uint8>(64u, 0xABu))
+		<< "the new owner's bytes are untouched";
+	ASSERT_EQ(sink.Get().size(), 1u);
+	EXPECT_TRUE(sink.Get()[0].Status.bFailed);
+}
+
+// A destination stays the issuer's until its group reported, cancelled or failing alike: freeing it earlier is the bug
+// even when nothing lands in it here, since DirectStorage may still write into a cancelled or failing read.
+TEST(FakeIoBackend, ADestinationFreedBeforeACancelledOrFailingReadReportsIsAViolation)
+{
+	CFakeIoBackend::SDesc desc = ManualDesc(29u);
+	desc.bCancelledReadsMayLand = false;
+	CFakeIoBackend backend(desc);
+	assets::CAssetHeap heap;
+	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Test };
+	backend.AddFile("/f", Pattern(64u * 3u, 5u));
+	const HIoFile file = backend.OpenFile("/f");
+	backend.SetFaultHook([] (const CFakeIoBackend::SReadInfo& Read) { return CFakeIoBackend::SReadFault { 0.0, Read.Group == 1u }; });
+	std::vector<assets::SAssetHeapBlock> blocks;
+	std::vector<SIoRead> reads(3u);
+	std::vector<uint32> groupEnds;
+	for (uint32 g = 0u; g < 3u; ++g)
+	{
+		blocks.push_back(heap.Allocate(64u, 16u, tag));
+		ASSERT_TRUE(blocks.back().IsValid());
+		reads[g].File = file;
+		reads[g].Offset = 64u * g;
+		reads[g].Size = 64u;
+		reads[g].RawSize = 64u;
+		reads[g].Memory = blocks.back().GetData();
+		reads[g].CancelTag = 100u + g;
+		groupEnds.push_back(g + 1u);
+	}
+	CRecordingSink sink;
+	backend.Issue(reads, groupEnds, platform::EIoPriority::Normal, sink);
+	backend.Cancel(~0ull, 100u);   // group 0: cancelled, and (bCancelledReadsMayLand false) it will not land
+	blocks[0].Reset();             // freed before the cancelled group reported
+	blocks[1].Reset();             // freed before the failing group reported
+	EXPECT_EQ(backend.ViolationCount(), 0u) << "nothing is counted before the reports";
+
+	backend.CompleteAll();
+	EXPECT_EQ(backend.ViolationCount(), 2u);
+	const std::vector<CRecordingSink::SReport> reports = sink.Get();
+	ASSERT_EQ(reports.size(), 3u);
+	for (const CRecordingSink::SReport& report : reports)
+	{
+		EXPECT_EQ(report.Status.bFailed, report.Status.Group != 2u) << "group " << report.Status.Group;
+	}
+}
+
+namespace
+{
+// An inner backend that breaks the "each group exactly once" contract on purpose: inside Issue it reports Script, one
+// status per call, for the batch it returns; the test may report more through LastSink afterwards.
+class CScriptedInnerBackend final : public platform::IIoBackend
+{
+public:
+	std::vector<SIoGroupStatus> Script;
+	platform::IIoCompletionSink* LastSink = nullptr;
+	uint64 LastBatch = 0u;
+
+	[[nodiscard]] FStringView GetName () const noexcept override { return "Scripted"; }
+	HIoFile OpenFile (FStringView /*Path*/, FString* /*OutError*/) override { return HIoFile { 1u }; }
+	void CloseFile (HIoFile /*File*/) override {}
+	void AttachGpuDevice (void* /*NativeDevice*/) override {}
+	HIoBatch Issue (std::span<const SIoRead> /*Reads*/, std::span<const uint32> /*GroupEnds*/, platform::EIoPriority /*Priority*/,
+		platform::IIoCompletionSink& Sink) override
+	{
+		LastSink = &Sink;
+		LastBatch = 40u + (++Batches);
+		for (const SIoGroupStatus& status : Script)
+		{
+			Sink.OnGroupsComplete(HIoBatch { LastBatch }, std::span<const SIoGroupStatus>(&status, 1u));
+		}
+		return HIoBatch { LastBatch };
+	}
+	void Cancel (uint64 /*TagMask*/, uint64 /*TagValue*/) override {}
+	bool GetGpuFence (HIoBatch /*Batch*/, platform::SNativeFence& /*Out*/) const override { return false; }
+	[[nodiscard]] platform::SIoBackendStats GetStats () const override { return {}; }
+
+private:
+	uint64 Batches = 0u;
+};
+}
+
+TEST(FakeIoBackend, AWrappedBackendThatReportsAGroupTwiceAnUnknownGroupOrAnUnknownBatchIsAViolation)
+{
+	CScriptedInnerBackend inner;
+	inner.Script = { SIoGroupStatus { 0u }, SIoGroupStatus { 1u }, SIoGroupStatus { 0u }, SIoGroupStatus { 7u } };
+	CFakeIoBackend outer(ManualDesc(31u));
+	outer.DisableLivenessCheckForPlainMemory();
+	outer.SetInner(&inner);
+	const HIoFile file = outer.OpenFile("/inner");
+	ASSERT_TRUE(file.IsValid());
+	SBatch batch = MakeBatch(file, 2u);
+	CRecordingSink sink;
+	outer.Issue(batch.Reads, batch.GroupEnds, platform::EIoPriority::Normal, sink);
+	EXPECT_EQ(outer.ViolationCount(), 2u) << "group 0 twice, and group 7 of a two-group batch";
+
+	EXPECT_EQ(outer.CompleteAll(), 2u);
+	EXPECT_EQ(sink.Get().size(), 2u) << "the outer sink still hears each group once";
+	// After the outer report: a late status for a group the caller owns again, and one for a batch never returned.
+	ASSERT_NE(inner.LastSink, nullptr);
+	const SIoGroupStatus late { 1u };
+	inner.LastSink->OnGroupsComplete(HIoBatch { inner.LastBatch }, std::span<const SIoGroupStatus>(&late, 1u));
+	EXPECT_EQ(outer.ViolationCount(), 3u);
+	inner.LastSink->OnGroupsComplete(HIoBatch { 999u }, std::span<const SIoGroupStatus>(&late, 1u));
+	EXPECT_EQ(outer.ViolationCount(), 4u) << "a batch the inner backend never returned";
+	EXPECT_EQ(sink.Get().size(), 2u);
+}

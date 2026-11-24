@@ -8,8 +8,13 @@
 #include "BuildConfig.h"
 #include "EnginePaths.h"
 #include "GameInstance.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Runtime/AssetType.h"
+#include "Assets/Validation/DataValidator.h"
 #include "Config/Config.h"
 #include "Jobs/WorkerPool.h"
+#include "Log/Log.h"
 #include "Platform/Module.h"
 #include "Platform/ModuleRelease.h"
 #include "Platform/Platform.h"
@@ -37,6 +42,29 @@ extern "C" void FrtRegisterGameTypesNotLinked (::frt::SGameTypeRegistrar* /*Regi
 #pragma comment(linker, "/ALTERNATENAME:FrtGameModuleName=FrtGameModuleNameNotLinked")
 #pragma comment(linker, "/ALTERNATENAME:FrtRegisterGameTypes=FrtRegisterGameTypesNotLinked")
 #endif
+
+
+namespace frt::assets
+{
+namespace
+{
+// Game asset types open with module ABI 10 (M9a): IAssetType's GPU half changes in M8 and its mesh payloads in M9a, so its
+// vtable and structs are not v9 ABI, and the object is never called - not even for its name.
+bool RefuseGameAssetType (void* Context, const IAssetType* /*Type*/)
+{
+	const reflect::SRegisterContext& context = *static_cast<const reflect::SRegisterContext*>(Context);
+	log::Warning(log::Assets, "{}: game asset type refused: game asset types open with module ABI 10 (M9a); in ABI 9 a "
+		"game registers importers and builders whose records are Core asset types",
+		context.ModuleName.IsEmpty() ? FStringView("the game module") : context.ModuleName);
+	return false;
+}
+}
+
+SAssetTypeRegistrar MakeAssetTypeRegistrar (const reflect::SRegisterContext& Context)
+{
+	return SAssetTypeRegistrar { const_cast<reflect::SRegisterContext*>(&Context), &RefuseGameAssetType };
+}
+}
 
 
 namespace frt
@@ -69,6 +97,29 @@ struct SCountingRegistrar
 		}
 		return bAccepted;
 	}
+};
+
+// One asset member of the registrar (Engine/GameTypes.h) the module's FrtRegisterGameTypes gets: Core's adapter's, counted
+// on the way into Count (CGameModule::GetAssetRegistrations). A refusal is counted, never fatal.
+template <typename TRegistrar, typename TObject>
+struct TCountingMember
+{
+	TRegistrar Inner;
+	CGameModule::SRegistrationCount* Count = nullptr;
+
+	static bool Register (void* Context, const TObject* Object)
+	{
+		TCountingMember& self = *static_cast<TCountingMember*>(Context);
+		++self.Count->Offered;
+		const bool bAccepted = self.Inner.Register != nullptr && self.Inner.Register(self.Inner.Context, Object);
+		if (!bAccepted)
+		{
+			++self.Count->Refused;
+		}
+		return bAccepted;
+	}
+
+	[[nodiscard]] TRegistrar Make () { return TRegistrar { this, &Register }; }
 };
 
 // The reflected types whose descriptors lie in Image (bound, registered by that module), with their schema records.
@@ -214,6 +265,7 @@ bool CGameModule::LoadFrom (FStringView InName, const std::filesystem::path* Dir
 	bMissing = false;
 	RegisteredTypes = 0u;
 	RefusedTypes = 0u;
+	AssetRegistrations = {};
 #if FRT_MONOLITHIC
 	(void)Directory;
 	(void)bBarrierInUnload;   // nothing is ever released: the game is the executable (its types register once, at start-up)
@@ -373,7 +425,25 @@ void CGameModule::RegisterTypes ()
 	CodeStamp = platform::GetModuleBuildStamp(Image);
 	const reflect::SRegisterContext context { Image, CodeStamp, Name.View() };
 	SCountingRegistrar counting { reflect::MakeTypeRegistrar(context) };
-	SGameTypeRegistrar registrar { reflect::STypeRegistrar { &counting, &SCountingRegistrar::Register } };
+	// The one assembly of the registrar (ABI 9, M6 decision 2): every member counted, AssetTypes refusing in every
+	// configuration, and the dev members - importers, builders and validators, which only dev builds run - left null in
+	// Release, where the module's Add returns false without reaching Core.
+	TCountingMember<assets::SAssetTypeRegistrar, assets::IAssetType> assetTypes { assets::MakeAssetTypeRegistrar(context),
+		&AssetRegistrations.AssetTypes };
+	SGameTypeRegistrar registrar;
+	registrar.Types = reflect::STypeRegistrar { &counting, &SCountingRegistrar::Register };
+	registrar.AssetTypes = assetTypes.Make();
+#if FRT_WITH_DEV_TOOLS
+	TCountingMember<assets::SImporterRegistrar, assets::IAssetImporter> importers { assets::MakeImporterRegistrar(context),
+		&AssetRegistrations.Importers };
+	TCountingMember<assets::SBuilderRegistrar, assets::IAssetBuilder> builders { assets::MakeBuilderRegistrar(context),
+		&AssetRegistrations.Builders };
+	TCountingMember<assets::SValidatorRegistrar, assets::IDataValidator> validators { assets::MakeValidatorRegistrar(context),
+		&AssetRegistrations.Validators };
+	registrar.Importers = importers.Make();
+	registrar.Builders = builders.Make();
+	registrar.Validators = validators.Make();
+#endif
 	RegisterFunction(&registrar);
 	RegisteredTypes = counting.Offered;
 	RefusedTypes = counting.Refused;

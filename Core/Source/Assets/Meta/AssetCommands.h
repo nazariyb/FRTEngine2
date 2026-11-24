@@ -8,9 +8,11 @@
 #include "Assets/Meta/AssetWriter.h"
 #include "Assets/Meta/MetaTypes.h"
 #include "Assets/Meta/OpJournal.h"
+#include "Assets/AssetId.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Reflect/ReflectedAccess.h"
 
 
 /**
@@ -93,4 +95,36 @@ struct SAssetDelete
 [[nodiscard]] FRT_CORE_API SAssetCommandResult CreateMeta (CAssetWriter& Writer, const SCreateMetaRequest& Request);
 [[nodiscard]] FRT_CORE_API SAssetCommandResult MoveAssets (CAssetWriter& Writer, std::span<const SAssetMove> Moves);
 [[nodiscard]] FRT_CORE_API SAssetCommandResult DeleteAssets (CAssetWriter& Writer, std::span<const SAssetDelete> Deletes);
+
+
+/**
+ * One edit of an open data document (design §12's head, §12.3; M6 decisions 25 and 44): what the inspector asks for, the
+ * editor's command queue holds until the frame starts (CDocumentSet::ApplyPending, Assets/Editing/DocumentSet.h) and the
+ * undo and redo stacks keep. Target is the asset whose value the edit changes: a data asset (SubId 0), or a row of a
+ * `.frt` table (its SubId: the `$id` pin, else MakeRowId(key)), whose document is the table's (Target with SubId 0).
+ * Edit is the one edit-op vocabulary (reflect::SReflectedEdit: Set, Reset, AddKey, RemoveKey, MoveItem), its FieldPath
+ * from the target's value (the data asset's root, the row), never "Rows.<key>...". CDataDocument::Apply takes one and
+ * returns its inverse as another (the edited subtree as it was, at MakeOverrides' granularity), so undo is a command
+ * like any other. M11's commands (rename a row, duplicate, a CSV edit) extend this record, never with a second op
+ * vocabulary. Dev builds only use it (FRT_WITH_DEV_TOOLS); it compiles everywhere, as M3-M5's commands do.
+ */
+struct SAssetCommand
+{
+	SAssetId Target;
+	reflect::SReflectedEdit Edit;
+
+	[[nodiscard]] bool operator== (const SAssetCommand&) const = default;
+};
+
+// "Set Stats.Health", "Add FireModes.Burst", "Move Ammo.2 to 0": a command as a person reads it (the undo menu, the log).
+[[nodiscard]] FRT_CORE_API FString DescribeAssetCommand (const SAssetCommand& Command);
+
+/**
+ * The value an edit gives a new value of Type that it names no value for (CDataDocument's AddKey with no value; the
+ * inspector giving an empty optional a value): a struct an empty map (every field its C++ default, by the reading rules;
+ * a keyed element's key is the entry's key, never repeated in it), a container an empty one, an optional or a reference
+ * null, a scalar its zero, an enum the entry of value 0 (else the first), a custom value type (a vector, a colour) what
+ * writing a default-constructed one gives. Main thread (it constructs a custom value).
+ */
+[[nodiscard]] FRT_CORE_API reflect::CDataTree MakeDefaultEditValue (reflect::TypeId Type);
 }

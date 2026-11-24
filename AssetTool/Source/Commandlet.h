@@ -5,7 +5,10 @@
 #include <span>
 #include <vector>
 
+#include <memory>
+
 #include "CoreTypes.h"
+#include "Assets/Targets.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 
@@ -15,6 +18,12 @@
 namespace frt
 {
 class CGameModule;
+}
+
+namespace frt::assets
+{
+class CAssetRegistry;
+class CBuildService;
 }
 
 namespace frt::config
@@ -58,6 +67,12 @@ inline constexpr int32 ExitOwned = 4;           // a run that writes, while anot
 class CCommandletContext
 {
 public:
+	CCommandletContext ();
+	// Releases the run's build service (ReleaseBuildService).
+	~CCommandletContext ();
+	CCommandletContext (const CCommandletContext&) = delete;
+	CCommandletContext& operator= (const CCommandletContext&) = delete;
+
 	// The positional arguments after the verb: "newguid 3" -> { "3" }. Options (-Name, --Name,
 	// -Name=Value, -Section:Key=Value) are not among them: FindOption and HasOption read those, and
 	// the host has refused every option that neither it nor the commandlet reads (FindUnknownOption).
@@ -106,6 +121,20 @@ public:
 	[[nodiscard]] jobs::CWorkerPool& GetWorkerPool () const { return *WorkerPool; }
 	void SetWorkerPool (jobs::CWorkerPool& Pool) { WorkerPool = &Pool; }
 
+	/**
+	 * The run's build service (M6 piece C6; Assets/Pipeline/BuildService.h), made through CreateBuildService - the one
+	 * bring-up every host shares, so AssetTool keys steps as the editor does (V25) - once per run over Registry (the
+	 * verb's SRegistryRun) and Target, on the worker pool, the machine's DDC (CDerivedDataCache::OpenDefault with the
+	 * run's config: FRT_DDC_DIR, [DerivedDataCache] Path) and a chunk source of its own; -Ddc:Verify=<percent> is the
+	 * config's [Ddc] Verify. Its BuildState is GetMountRoot()'s, appended only when the run holds the mount's writer lock
+	 * (not bReadOnly). Asked again with another registry or target, the old service goes first. Null, with the reason,
+	 * when the DDC cannot be opened. The build and cook verbs (BuildCommandlets.cpp, I6's CookCommandlets.cpp) share it;
+	 * a verb calls ReleaseBuildService before its registry goes (the service reads it until then).
+	 */
+	[[nodiscard]] assets::CBuildService* GetBuildService (const assets::CAssetRegistry& Registry, assets::ETarget Target, FString* OutError = nullptr);
+	// The service and what it was made with go now (idempotent). The destructor calls it too.
+	void ReleaseBuildService ();
+
 	// The value of the last -Name= / --Name= option before any "--", IgnoreCaseAscii; nullopt without one.
 	[[nodiscard]] std::optional<FString> FindOption (FStringView Name) const;
 	// -Name / --Name is on the command line, before any "--".
@@ -130,6 +159,8 @@ public:
 private:
 	const config::CConfig* Config = nullptr;
 	jobs::CWorkerPool* WorkerPool = nullptr;
+	struct SBuildRun;   // CommandletContext.cpp
+	std::unique_ptr<SBuildRun> BuildRun;
 };
 
 
@@ -207,6 +238,12 @@ int32 RunResave (CCommandletContext& Context);
 int32 RunTypes (CCommandletContext& Context);
 int32 RunSchemas (CCommandletContext& Context);
 int32 RunSchemaLock (CCommandletContext& Context);
+// BuildCommandlets.cpp: assets build (design §13.2; M6 decision 48).
+int32 RunBuild (CCommandletContext& Context);
+// CookCommandlets.cpp: assets cook, why and size (design §11, §13.2; M6 decision 48).
+int32 RunCook (CCommandletContext& Context);
+int32 RunWhy (CCommandletContext& Context);
+int32 RunSize (CCommandletContext& Context);
 
 // A diagnostic as every verb prints it (CommandletContext.cpp): "  CODE  severity  subject field (file:line): message",
 // and {"kind":"problem","code","severity","subject","file","line","column","field","message"} with --json.

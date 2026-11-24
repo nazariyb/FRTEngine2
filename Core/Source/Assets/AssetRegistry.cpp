@@ -1866,6 +1866,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 				log::Info(LogCategory, "{} not used: {}", FString::FromPath(report.Path.filename()), report.Message);
 			}
 		}
+		CountLoadReGathers(SnapshotReports);
 		if (State == EScanState::ShutDown)
 		{
 			return;
@@ -1971,7 +1972,35 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		const SStoreTypeRefresh refresh = Store->RefreshAllTypeTables();
 		Counters.TypeTablesDropped += refresh.Dropped.size();
 		Counters.PendingBound += refresh.Bound;
+		CountReGathers(refresh.Dropped);
 		PublishedRevision.store(Store->GetRevision(), std::memory_order_release);
+	}
+
+	// GetTypeReGatherCount's counts: the tables a refresh dropped, by their types' names now.
+	void CountReGathers (std::span<const reflect::TypeId> Dropped)
+	{
+		for (const reflect::TypeId type : Dropped)
+		{
+			++ReGathers[FString(GetTypeName(type))];
+		}
+	}
+
+	// ... and those a snapshot load dropped (decision 9), by the names their files stored: once per type however many of
+	// the files held a table of it (the Engine and the project snapshot), since the one initial scan gathers its records
+	// again. The counters count tables, per file.
+	void CountLoadReGathers (std::span<const SSnapshotFileReport> Reports)
+	{
+		FStringSet dropped;
+		for (const SSnapshotFileReport& report : Reports)
+		{
+			dropped.insert(report.DroppedTypeTables.begin(), report.DroppedTypeTables.end());
+			Counters.TypeTablesStampDropped += report.StampDroppedTypeTables.size();
+			Counters.TypeTableLayoutsRefused += report.bTypeTablesLayoutRefused ? 1u : 0u;
+		}
+		for (const FString& name : dropped)
+		{
+			++ReGathers[name];
+		}
 	}
 
 	// ---- the watcher ----
@@ -2213,6 +2242,10 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	// RULE002 is recomputed even when none of its own files changed (RequestCompanionFolderScans).
 	void RequestScan (uint32 MountIndex, FStringView Root, bool bReEvaluateAll, bool bUnclaimed = false, bool bInitialPass = false)
 	{
+		if (bQuiesced)
+		{
+			return;   // never scanned: no pass starts after Quiesce
+		}
 		std::deque<SScanRequest>& requests = MountQueues[MountIndex].Requests;
 		for (SScanRequest& request : requests)
 		{
@@ -2753,6 +2786,9 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		bool bInitial = pass.bInitial;
 		const bool bRuleFilesChanged = pass.bRuleFilesChanged;
 		const bool bReEvaluated = pass.bReEvaluateAll;
+		// The exit (Quiesce) cut it short: its files are not all committed, so it completes no initial scan - a registry
+		// quiesced during its initial scan keeps saying so (IsInitialScanComplete, the report, no bScanCompleted).
+		const bool bCutShortByExit = bStopping && pass.bLost;
 		if (pass.bLostInRelease && !bStopping)
 		{
 			// A module barrier dropped its work (§6.7): the subtree is scanned again, which analyzes what the dropped work
@@ -2782,7 +2818,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		{
 			WriteRulesCache();
 		}
-		if (bInitial && InitialPassesLeft > 0u && --InitialPassesLeft == 0u)
+		if (bInitial && !bCutShortByExit && InitialPassesLeft > 0u && --InitialPassesLeft == 0u)
 		{
 			CompleteInitialScan();
 		}
@@ -3010,6 +3046,13 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			LostInRelease.clear();
 			return;
 		}
+		if (bQuiesced)
+		{
+			// Nothing is gathered again after Quiesce: the tables only follow which types are bound (in memory).
+			LostInRelease.clear();
+			SyncTypeTablesBound();
+			return;
+		}
 		ResumeAfterBarrier();
 		// Steps parked because their type was a stub (WaitsForReleasedType) are asked again by every load, whether or not
 		// a barrier preceded it here and whether or not the load reports their types as changed (an unchanged schema
@@ -3035,6 +3078,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		SStoreTypeRefresh refresh = Store->RefreshTypeTables(changed);
 		Counters.TypeTablesDropped += refresh.Dropped.size();
 		Counters.PendingBound += refresh.Bound;
+		CountReGathers(refresh.Dropped);
 		AppendMoved(files, refresh.StaleFiles);
 		if (!changed.empty())
 		{
@@ -3206,7 +3250,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	// Whether a slice would make progress now (no barrier between Discard and AfterUnload, no snapshot load, started).
 	[[nodiscard]] bool CanRunDeferred () const noexcept
 	{
-		return HasDeferredWork() && !bCommitsPaused && !bLoading && State != EScanState::NotStarted && State != EScanState::ShutDown;
+		return HasDeferredWork() && !bCommitsPaused && !bLoading && State != EScanState::NotStarted && State != EScanState::ShutDown && !bQuiesced;
 	}
 
 	// Whether Item is its path's newest step: a newer result of the file supersedes it, with no search of the queue.
@@ -3695,6 +3739,10 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 
 	[[nodiscard]] bool IsIdle () const noexcept
 	{
+		if (bQuiesced)
+		{
+			return true;   // nothing is committed any more: what is left will never be
+		}
 		if (HasWorkInFlight() || !Queue.empty() || !Retries.empty() || !WatchEvents.empty() || bMountRulesChanged || !Passes.empty()
 			|| HasDeferredWork())
 		{
@@ -3705,6 +3753,11 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 
 	void Pump (bool bUnbounded)
 	{
+		if (bQuiesced)
+		{
+			Broadcast();   // what a barrier changed in memory (bound tables) still reaches the listeners
+			return;
+		}
 		const uint64 frameStart = platform::ReadTimestamp();   // the step's slice counts the whole call against the frame
 		ResumeAfterBarrier();   // a barrier no module load followed (an Unload alone)
 		if (State == EScanState::NotStarted || State == EScanState::ShutDown || bLoading)
@@ -3839,7 +3892,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	 */
 	void WriteRulesCache ()
 	{
-		if (!Desc.bWriter)
+		if (!Desc.bWriter || bQuiesced)
 		{
 			return;
 		}
@@ -3955,7 +4008,7 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 
 	bool WriteSnapshotNow ()
 	{
-		if (!Desc.bWriter || !ProjectId.IsValid() || State == EScanState::NotStarted || State == EScanState::ShutDown || bLoading)
+		if (!Desc.bWriter || !ProjectId.IsValid() || State == EScanState::NotStarted || State == EScanState::ShutDown || bLoading || bQuiesced)
 		{
 			return false;
 		}
@@ -3966,22 +4019,26 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 		return Counters.SnapshotsWritten > written;
 	}
 
-	// ---- shut-down ----
+	// ---- quiesce and shut-down ----
 
 	/**
-	 * The exit snapshot is written only when nothing was left undone. A pass cut short persists nothing that claims
-	 * work it did not do (a file analyzed later keeps its old row, the RULEFILES rows wait for the pass's last
-	 * delta), so what was committed is in the journal either way, and the next start's scan finds the rest.
+	 * The exit order's registry half (decision 6). The exit snapshot is written only when nothing was left undone. A pass
+	 * cut short persists nothing that claims work it did not do (a file analyzed later keeps its old row, the RULEFILES
+	 * rows wait for the pass's last delta) and completes no initial scan (FinishPass), so what was committed is in the
+	 * journal either way, and the next start's scan finds the rest. The deferred computed tags run before it, with the
+	 * module's types bound, so the snapshot holds every game type table with its tags and the start after it gathers
+	 * nothing. Afterwards bQuiesced gates every write.
 	 */
-	void ShutDown ()
+	void Quiesce ()
 	{
-		if (State == EScanState::NotStarted)
+		if (bQuiesced || State == EScanState::ShutDown)
 		{
-			State = EScanState::ShutDown;
 			return;
 		}
-		if (State == EScanState::ShutDown)
+		if (State == EScanState::NotStarted)
 		{
+			bQuiesced = true;
+			bStopping = true;
 			return;
 		}
 		if (Repairs != nullptr)
@@ -4026,6 +4083,17 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 			Journal->Close();
 			Journal.reset();
 		}
+		bQuiesced = true;
+	}
+
+	// After Quiesce (run here when nothing ran it): nothing is left to do, and nothing is written.
+	void ShutDown ()
+	{
+		if (State == EScanState::ShutDown)
+		{
+			return;
+		}
+		Quiesce();
 		State = EScanState::ShutDown;
 	}
 
@@ -4038,6 +4106,9 @@ struct CAssetRegistry::SImpl final : IAssetRepairsHost, platform::IModuleRelease
 	EScanState State = EScanState::NotStarted;
 	bool bLoading = false;
 	bool bStopping = false;
+	bool bQuiesced = false;   // Quiesce ran (decision 6): no file is written, no work starts, Pump commits nothing
+	// Per stable type name: how many times its table was dropped and its records gathered again (GetTypeReGatherCount).
+	TStringMap<uint32> ReGathers;
 
 	std::filesystem::path EngineDir;
 	std::filesystem::path OwnerRoot;
@@ -4160,6 +4231,16 @@ void CAssetRegistry::Start ()
 	Impl->Start();
 }
 
+void CAssetRegistry::Quiesce ()
+{
+	Impl->Quiesce();
+}
+
+bool CAssetRegistry::IsQuiesced () const noexcept
+{
+	return Impl->bQuiesced;
+}
+
 void CAssetRegistry::ShutDown ()
 {
 	Impl->ShutDown();
@@ -4170,11 +4251,25 @@ void CAssetRegistry::Pump ()
 	Impl->Pump(false);
 }
 
+void CAssetRegistry::PumpUnbounded ()
+{
+	Impl->Pump(true);
+}
+
+double CAssetRegistry::GetSecondsToNextPump () const noexcept
+{
+	if (Impl->CanRunDeferred())
+	{
+		return 0.0;   // a main-thread slice waits for the next round, as the registry's own waits go on at once
+	}
+	return Impl->bQuiesced ? -1.0 : Impl->SecondsToNextRetry();
+}
+
 bool CAssetRegistry::WaitForInitialScan (double TimeoutSeconds)
 {
-	if (Impl->State == EScanState::NotStarted || Impl->State == EScanState::ShutDown)
+	if (Impl->State == EScanState::NotStarted || Impl->State == EScanState::ShutDown || Impl->bQuiesced)
 	{
-		return Impl->Initial.bComplete;
+		return Impl->Initial.bComplete;   // after Quiesce the scan state never moves: nothing to wait for
 	}
 	return Impl->WaitUntil([this] { return Impl->State == EScanState::Ready; }, TimeoutSeconds);
 }
@@ -4183,7 +4278,7 @@ double CAssetRegistry::WaitBeforeBuildWorld ()
 {
 	SImpl& impl = *Impl;
 	const uint64 start = platform::ReadTimestamp();
-	if (impl.State != EScanState::Ready && impl.State != EScanState::NotStarted && impl.State != EScanState::ShutDown)
+	if (impl.State != EScanState::Ready && impl.State != EScanState::NotStarted && impl.State != EScanState::ShutDown && !impl.bQuiesced)
 	{
 		// The M3 form of §5.4's progress bar: a line now and then while the wait lasts.
 		uint64 nextLine = platform::MakeDeadline(1.0);
@@ -4232,6 +4327,10 @@ std::span<const SSnapshotFileReport> CAssetRegistry::GetSnapshotReports () const
 bool CAssetRegistry::ScanPathsSynchronous (std::span<const FString> MountPaths, double TimeoutSeconds)
 {
 	SImpl& impl = *Impl;
+	if (impl.bQuiesced)
+	{
+		return false;   // nothing is scanned after Quiesce
+	}
 	const uint64 deadline = TimeoutSeconds >= 0.0 ? platform::MakeDeadline(TimeoutSeconds) : ~0ull;
 	const auto remaining = [&] { return deadline == ~0ull ? -1.0 : std::max(0.0, platform::TimestampToSeconds(deadline - std::min(deadline, platform::ReadTimestamp()))); };
 	if (!WaitForInitialScan(remaining()))
@@ -4266,7 +4365,7 @@ bool CAssetRegistry::ScanPathsSynchronous (std::span<const FString> MountPaths, 
 bool CAssetRegistry::RequestAnalyze (FStringView MountPath)
 {
 	SImpl& impl = *Impl;
-	if (impl.State == EScanState::NotStarted || impl.State == EScanState::ShutDown)
+	if (impl.State == EScanState::NotStarted || impl.State == EScanState::ShutDown || impl.bQuiesced)
 	{
 		return false;
 	}
@@ -4285,6 +4384,10 @@ bool CAssetRegistry::RequestAnalyze (FStringView MountPath)
 bool CAssetRegistry::Flush (double TimeoutSeconds)
 {
 	SImpl& impl = *Impl;
+	if (impl.bQuiesced)
+	{
+		return false;   // no fence file is written, and the disk is not followed any more
+	}
 	const uint64 deadline = platform::MakeDeadline(TimeoutSeconds);
 	bool bFenced = true;
 	if (impl.Desc.bWriter && impl.Desc.Watcher != nullptr && impl.Desc.Watcher->IsEnabled() && !impl.Subscriptions.empty())
@@ -4369,6 +4472,12 @@ TMulticastDelegate<const SAssetChangeSet&>& CAssetRegistry::OnAssetsChanged () n
 CAssetRepairs* CAssetRegistry::GetRepairs () noexcept
 {
 	return Impl->Repairs.get();
+}
+
+uint32 CAssetRegistry::GetTypeReGatherCount (FStringView TypeName) const noexcept
+{
+	const auto found = Impl->ReGathers.find(TypeName);
+	return found != Impl->ReGathers.end() ? found->second : 0u;
 }
 
 const SAssetRegistryCounters& CAssetRegistry::GetCounters () const noexcept

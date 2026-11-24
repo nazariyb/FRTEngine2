@@ -22,7 +22,7 @@ int32 RunLock (CCommandletContext& Context);
 constexpr FStringLiteral DdcOptions[] = { "max-gb", "ddc" };
 constexpr FStringLiteral QueryOptions[] = { "rows", "columns", "limit" };
 constexpr FStringLiteral ReferencersOptions[] = { "transitive" };
-constexpr FStringLiteral DumpOptions[] = { "text", "mount" };
+constexpr FStringLiteral DumpOptions[] = { "text", "mount", "target" };
 constexpr FStringLiteral ValidateOptions[] = { "staged", "quick", "fix" };
 constexpr FStringLiteral MigrateOptions[] = { "all", "dry-run" };
 // Every mode §13.2 names, so the later one (--references, M7) is refused naming its milestone rather than as an unknown option.
@@ -30,6 +30,9 @@ constexpr FStringLiteral ResaveOptions[] = { "metas", "references", "redirected"
 constexpr FStringLiteral TypesOptions[] = { "markdown" };
 constexpr FStringLiteral SchemasOptions[] = { "check" };
 constexpr FStringLiteral SchemaLockOptions[] = { "update" };
+constexpr FStringLiteral BuildOptions[] = { "target", "determinism-check", "retry" };
+constexpr FStringLiteral CookOptions[] = { "target", "loose", "development-content", "keep-going", "verify" };
+constexpr FStringLiteral SizeOptions[] = { "target", "top" };
 
 /**
  * Every verb, in the order help lists them. A new verb is a function and a line here (§13.1: no
@@ -68,7 +71,9 @@ constexpr SCommandlet Commandlets[] =
 	{ "list-rules", &RunListRules, "list-rules: every rule file of the mounts with its entries (--json: the lines of Local/Assets/Rules.cache)",
 		false },
 	{ "dump", &RunDump, "dump registry [--text|--json] [--mount=<name>,...]: the registry's deterministic dump, of every mount or of the "
-		"ones named (the golden files)", false, DumpOptions },
+		"ones named (the golden files); dump asset <asset> [--target=<T>]: an asset's built chunks, its cooked header and, for a data asset, "
+		"its payload as a document; dump chunk <file>: a loose cook's chunk file, each chunk checked against the cooked registry beside it; "
+		"dump cooked-registry <file>: a cooked registry's deterministic dump", false, DumpOptions },
 	// The meta verbs (M4; MetaCommandlets.cpp), each with a lifecycle of its own over the run's mounts (/Project and its plugins,
 	// or /Engine with --engine). They take the writer lock unless read-only; only validate runs as a read-only guest. In a
 	// root behind the engine's migrations (MIG001, while the gate is on) migrate alone writes: every other run that writes,
@@ -104,6 +109,24 @@ constexpr SCommandlet Commandlets[] =
 	{ "schema-lock", &RunSchemaLock, "schema-lock [--update]: checks the module's schema lock (with --engine Schemas/Core.types.lock.yml, "
 		"for a project Schemas/<Module>.types.lock.yml) against the code and exits 1 on TYPE002; --update writes it from the code, "
 		"through the VCS", false, SchemaLockOptions },
+	// The build service (M6; BuildCommandlets.cpp). It appends the mount's BuildState.log, which only the writer lock's holder
+	// does: read-only and guest runs build into the shared DDC and keep their BuildState in memory.
+	{ "build", &RunBuild, "build [--target=<T>] [--determinism-check] [--retry] [query]: builds the outputs of the assets a query "
+		"matches (every record without one) into the derived-data cache, for this build's target or the one named (Win64-D3D12, "
+		"Win64-Headless), and prints built, hit and failed counts; --retry clears crashed and failed steps first; "
+		"--determinism-check builds each step twice without the DDC and compares the bytes (BUILD002), writing nothing", true,
+		BuildOptions, true },
+	// Cook v0 (M6; CookCommandlets.cpp). It builds through the same service as build, so it takes the writer lock to append
+	// BuildState; a read-only or guest run keeps it in memory. Its output, Local/Cooked/<Target>/, is the cook's own.
+	{ "cook", &RunCook, "cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify]: cooks the mounts' data assets, "
+		"tables and raw files for each target (a target, or a platform: Win64 is every target of it; default this build's own) into "
+		"Local/Cooked/<Target>/ (loose: Content/Chunks, Content/AssetRegistry.bin, Metadata/CookReport.json and CookedSources.txt), moved into "
+		"place only when the whole cook succeeds; --development-content cooks DevelopmentOnly assets, --keep-going lists every failure "
+		"(COOK001, COOK002, errors, builds) instead of the first, --verify cooks twice from empty DDCs and compares the bytes", true, CookOptions },
+	{ "why", &RunWhy, "why <asset>: the build steps BuildState records for an asset (status, key, inputs, diagnostics) and, per target, "
+		"its first instigator chain in the last cook, or why that cook left it out", false },
+	{ "size", &RunSize, "size [--target=<T>] [--top=N]: each cook's size from its CookReport.json: totals per asset type and per chunk, "
+		"then the N largest assets (default 20)", false, SizeOptions },
 };
 
 // What help says beyond the verbs: the options every verb takes (FindUnknownOption knows the same

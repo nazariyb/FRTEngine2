@@ -29,6 +29,7 @@
 #include "Assets/DerivedDataCache.h"
 #include "Config/Config.h"
 #include "Containers/String.h"
+#include "Hash/Compression.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -1312,6 +1313,175 @@ TEST_F(DerivedDataCacheTest, TheAccessLogNotesEachRecordOncePerInstanceAndDay)
 	ASSERT_TRUE(other.GetRecord("Test", key).has_value());
 	const FString after = platform::ReadFileText(logs[0]).value_or("");
 	EXPECT_EQ(after.Lines().Collect<std::vector<FStringView>>().size(), 2u) << after.CStr();
+}
+
+
+// ---------------- Value locations and record deletion (M6 decision 36) ----------------
+
+namespace
+{
+// The bytes a location names, decoded as its codec says: what the runtime's dispatcher and decoder will do.
+std::optional<std::vector<uint8>> ReadLocated (const std::filesystem::path& Root, const SDdcValueLocation& Location)
+{
+	const std::vector<uint8> file = ReadBytes(Root / Location.File.ToPath());
+	if (Location.Offset > file.size() || file.size() - Location.Offset < Location.StoredSize)
+	{
+		return std::nullopt;
+	}
+	const std::span<const uint8> stored(file.data() + Location.Offset, Location.StoredSize);
+	if (Location.Codec == EChunkCodec::Zstd)
+	{
+		return compression::DecompressZstd(stored, Location.RawSize);
+	}
+	return std::vector<uint8>(stored.begin(), stored.end());
+}
+
+// Half random, half zeros: compresses, but stays above the inline limit when large.
+std::vector<uint8> HalfZeroBytes (size_t Size, uint32 Seed)
+{
+	std::vector<uint8> bytes = RandomBytes(Size / 2u, Seed);
+	bytes.resize(Size, 0u);
+	return bytes;
+}
+}
+
+TEST_F(DerivedDataCacheTest, LocateValueNamesTheInlineBytesInsideTheRecordFile)
+{
+	FString error;
+	const std::vector<uint8> stored = RandomBytes(3000u, 1u);           // incompressible: inline, raw
+	const std::vector<uint8> compressed = RepetitiveBytes(40000u, 2u);  // compressible: inline, one zstd frame
+	const hash::SContentHash key = MakeStaticKey(1u);
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, MakeRecord({ MakeValue("Header", stored), MakeValue("Data", compressed) }), &error))
+		<< error.CStr();
+
+	for (const EDdcRead read : { EDdcRead::MetadataOnly, EDdcRead::Values })
+	{
+		const std::optional<SDdcRecord> record = Ddc.GetRecord("Test", key, read);
+		ASSERT_TRUE(record.has_value());
+		const SDdcRecordView view { "Test", key, &*record };
+
+		const std::optional<SDdcValueLocation> header = Ddc.LocateValue(view, "Header");
+		ASSERT_TRUE(header.has_value());
+		EXPECT_EQ((Root / header->File.ToPath()).lexically_normal(), Ddc.GetRecordPath("Test", key).lexically_normal());
+		EXPECT_EQ(header->File.Find('\\'), FStringView::NotFound);
+		EXPECT_EQ(header->Codec, EChunkCodec::None);
+		EXPECT_EQ(header->StoredSize, stored.size());
+		EXPECT_EQ(header->RawSize, stored.size());
+		EXPECT_EQ(header->RawHash, hash::HashContent(stored));
+		EXPECT_EQ(ReadLocated(Root, *header).value_or(std::vector<uint8>()), stored);
+
+		const std::optional<SDdcValueLocation> data = Ddc.LocateValue(view, "Data");
+		ASSERT_TRUE(data.has_value());
+		EXPECT_EQ(data->File, header->File);
+		EXPECT_EQ(data->Codec, EChunkCodec::Zstd);
+		EXPECT_LT(data->StoredSize, compressed.size());
+		EXPECT_EQ(data->RawSize, compressed.size());
+		EXPECT_GT(data->Offset, header->Offset);
+		EXPECT_EQ(ReadLocated(Root, *data).value_or(std::vector<uint8>()), compressed);
+
+		EXPECT_FALSE(Ddc.LocateValue(view, "Missing").has_value());
+	}
+	EXPECT_FALSE(Ddc.LocateValue(SDdcRecordView { "Test", key, nullptr }, "Header").has_value());
+}
+
+TEST_F(DerivedDataCacheTest, LocateValueNamesAnExternalValuesFilePastItsHeader)
+{
+	FString error;
+	const std::vector<uint8> stored = RandomBytes(300u * 1024u, 3u);        // a raw .val file (codec 0)
+	const std::vector<uint8> compressed = HalfZeroBytes(800u * 1024u, 4u);  // a zstd .val file (codec 1)
+	const hash::SContentHash key = MakeStaticKey(2u);
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, MakeRecord({ MakeValue("Raw", stored), MakeValue("Packed", compressed) }), &error))
+		<< error.CStr();
+	const std::optional<SDdcRecord> record = Ddc.GetRecord("Test", key, EDdcRead::MetadataOnly);
+	ASSERT_TRUE(record.has_value());
+	ASSERT_FALSE(record->Values[0].bInline);
+	ASSERT_FALSE(record->Values[1].bInline);
+	const SDdcRecordView view { "Test", key, &*record };
+
+	const std::optional<SDdcValueLocation> raw = Ddc.LocateValue(view, "Raw");
+	ASSERT_TRUE(raw.has_value());
+	EXPECT_EQ((Root / raw->File.ToPath()).lexically_normal(), Ddc.GetValuePath(hash::HashContent(stored)).lexically_normal());
+	EXPECT_EQ(raw->Offset, 36u);
+	EXPECT_EQ(raw->Codec, EChunkCodec::None);
+	EXPECT_EQ(raw->StoredSize, stored.size());
+	EXPECT_EQ(ReadLocated(Root, *raw).value_or(std::vector<uint8>()), stored);
+
+	const std::optional<SDdcValueLocation> packed = Ddc.LocateValue(view, "Packed");
+	ASSERT_TRUE(packed.has_value());
+	const std::filesystem::path packedPath = Ddc.GetValuePath(hash::HashContent(compressed));
+	EXPECT_EQ((Root / packed->File.ToPath()).lexically_normal(), packedPath.lexically_normal());
+	EXPECT_EQ(packed->Offset, 36u);
+	EXPECT_EQ(packed->Codec, EChunkCodec::Zstd);
+	EXPECT_EQ(packed->StoredSize + 36u, std::filesystem::file_size(packedPath));
+	EXPECT_EQ(packed->RawSize, compressed.size());
+	EXPECT_EQ(ReadLocated(Root, *packed).value_or(std::vector<uint8>()), compressed);
+
+	// Without its file, a zstd value's stored size is unknown: no location. A raw one's needs no file to be named.
+	std::error_code ec;
+	std::filesystem::remove(packedPath, ec);
+	EXPECT_FALSE(Ddc.LocateValue(view, "Packed").has_value());
+	EXPECT_TRUE(Ddc.LocateValue(view, "Raw").has_value());
+}
+
+TEST_F(DerivedDataCacheTest, DeleteRecordRemovesTheRecordAndTheValueFilesItNames)
+{
+	FString error;
+	const std::vector<uint8> smallValue = RandomBytes(500u, 5u);
+	const std::vector<uint8> largeValue = RandomBytes(200u * 1024u, 6u);
+	const SDdcRecord record = MakeRecord({ MakeValue("Header", smallValue), MakeValue("Data", largeValue) });
+	const hash::SContentHash key = MakeStaticKey(3u);
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
+	const std::filesystem::path recordPath = Ddc.GetRecordPath("Test", key);
+	const std::filesystem::path valuePath = Ddc.GetValuePath(hash::HashContent(largeValue));
+	ASSERT_TRUE(std::filesystem::exists(recordPath));
+	ASSERT_TRUE(std::filesystem::exists(valuePath));
+
+	EXPECT_TRUE(Ddc.DeleteRecord("Test", key));
+	EXPECT_FALSE(std::filesystem::exists(recordPath));
+	EXPECT_FALSE(std::filesystem::exists(valuePath));
+	EXPECT_FALSE(Ddc.GetRecord("Test", key).has_value());
+	// Nothing left to delete is still "gone".
+	EXPECT_TRUE(Ddc.DeleteRecord("Test", key));
+
+	// The next Put writes the value file anew instead of reusing one that failed its check.
+	Ddc.ResetCounters();
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
+	EXPECT_EQ(Ddc.GetCounters().ValueWrites, 1u);
+	EXPECT_EQ(Ddc.GetCounters().ValueWritesSkipped, 0u);
+	ExpectSameValues(Ddc.GetRecord("Test", key).value_or(SDdcRecord()), record);
+
+	// A record that cannot be parsed is deleted alone.
+	ASSERT_TRUE(platform::WriteFileAtomic(recordPath, std::vector<uint8>(64u, 0u)));
+	EXPECT_TRUE(Ddc.DeleteRecord("Test", key));
+	EXPECT_FALSE(std::filesystem::exists(recordPath));
+	EXPECT_TRUE(std::filesystem::exists(valuePath));
+	EXPECT_FALSE(Ddc.DeleteRecord("Bad/Bucket", key));
+}
+
+TEST_F(DerivedDataCacheTest, DeleteRecordKeepsTheRecordWhileAValueFileItNamesCannotBeDeleted)
+{
+	FString error;
+	const std::vector<uint8> largeValue = RandomBytes(200u * 1024u, 7u);
+	const SDdcRecord record = MakeRecord({ MakeValue("Data", largeValue) });
+	const hash::SContentHash key = MakeStaticKey(4u);
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
+	const std::filesystem::path recordPath = Ddc.GetRecordPath("Test", key);
+	const std::filesystem::path valuePath = Ddc.GetValuePath(hash::HashContent(largeValue));
+
+	// Held open without FILE_SHARE_DELETE, as another program may: the value file cannot go, so the record stays and
+	// the call says so - with the record gone, the next Put would skip the file (its size is right) and name it again.
+	const HANDLE holder = CreateFileW(valuePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	const bool bDeletedWhileHeld = Ddc.DeleteRecord("Test", key);
+	CloseHandle(holder);
+	EXPECT_FALSE(bDeletedWhileHeld);
+	EXPECT_TRUE(std::filesystem::exists(recordPath));
+	EXPECT_TRUE(std::filesystem::exists(valuePath));
+
+	// Once the holder lets go, a second call finds the file through the kept record and deletes both.
+	EXPECT_TRUE(Ddc.DeleteRecord("Test", key));
+	EXPECT_FALSE(std::filesystem::exists(recordPath));
+	EXPECT_FALSE(std::filesystem::exists(valuePath));
 }
 
 

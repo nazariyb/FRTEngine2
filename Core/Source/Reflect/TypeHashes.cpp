@@ -23,15 +23,16 @@
  *
  * The cook SchemaHash, LayoutHash and DefaultsHash are compared between the cooking editor and a Release runtime (§6.6,
  * LOAD005), so they hash nothing a build configuration decides: the key field is SFieldDesc data in every configuration,
- * and no walk reads SFieldMeta. GatherHash ("FRT reflect gather v2") is the exception by design: it covers what
+ * and no walk reads SFieldMeta. GatherHash ("FRT reflect gather v3") is the exception by design: it covers what
  * gathering reads, editor-data rules included (through STypeInfo::EditorRulesHash), and ends with a byte saying whether
  * the build has editor data; it is compared only within one build and through the registry's TagSchemaHash.
- *   gather  ("FRT reflect gather v2") u32 closure size, per member: u8 0 (no struct) or u8 1, u32 serialized field
+ *   gather  ("FRT reflect gather v3") u32 closure size, per member: u8 0 (no struct) or u8 1, u32 serialized field
  *           count, per field that is no FRT_TRANSIENT member: u32 gather flags, name, the shape of the field's type,
  *           bundle, key field, u32 former-name count, the names;
  *           then the member's EditorRulesHash (8 bytes, little endian); finally u8 editor data.
  *   shape   u8 kind (0xFF for an unknown type), then per kind: container its element's shape; enum and flags u32 entry
- *           count, per entry name, i64 value; reference its target's first former type name, else its name (empty
+ *           count, per entry name, i64 value, u32 former-name count, the names (v3: the names gathering accepts, M6
+ *           decision 8); reference its target's first former type name, else its name (empty
  *           when none), so a renamed target with its old name listed hashes the same; custom its name; any other kind
  *           nothing (a struct's fields are the closure's).
  */
@@ -241,11 +242,17 @@ void WriteGatherShape (CHashWriter& Writer, const CTypeRegistry& Registry, TypeI
 		break;
 	case EKind::Enum:
 	case EKind::Flags:
+		// The names gathering accepts for each entry (DATA004 otherwise): its name and its former names (v3, M6 decision 8).
 		Writer.U32(static_cast<uint32>(type->EnumEntries.size()));
 		for (const SEnumEntryInfo& entry : type->EnumEntries)
 		{
 			Writer.Str(entry.Name);
 			Writer.I64(entry.Value);
+			Writer.U32(static_cast<uint32>(entry.FormerNames.size()));
+			for (const FStringView former : entry.FormerNames)
+			{
+				Writer.Str(former);
+			}
 		}
 		break;
 	case EKind::AssetRef:
@@ -272,7 +279,7 @@ void WriteGatherShape (CHashWriter& Writer, const CTypeRegistry& Registry, TypeI
 
 hash::SContentHash ComputeGatherHash (const CTypeRegistry& Registry, TypeId Type)
 {
-	CHashWriter writer("FRT reflect gather v2");
+	CHashWriter writer("FRT reflect gather v3");
 	const STypeInfo* info = Registry.Get(Type);
 	if (info == nullptr)
 	{

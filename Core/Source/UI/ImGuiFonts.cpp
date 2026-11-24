@@ -2,28 +2,16 @@
 
 #if !defined(FRT_HEADLESS)
 
-#include <optional>
-
 #include "imgui.h"
 
+#include "Assets/Manager/AssetManager.h"
 #include "Containers/String.h"
-#include "Platform/Platform.h"
 
 
 namespace frt::ui
 {
 namespace
 {
-constexpr FStringLiteral PrimaryFont = "Roboto-Medium.ttf";
-// In merge order. Each holds only code points no font before it has (Tools/Fonts/SubsetFonts.py),
-// so the order decides nothing but where ImGui looks first.
-constexpr FStringLiteral FallbackFonts[] =
-{
-	"NotoSansCJKsc-Medium-Subset.otf",
-	"NotoEmoji-Medium-Subset.ttf",
-	"NotoSansSymbols2-Regular-Subset.ttf",
-};
-
 uint32 ReadBigEndian (std::span<const uint8> Bytes, size_t Offset, uint32 Size)
 {
 	uint32 value = 0u;
@@ -79,40 +67,60 @@ float GetLineHeightInEms (std::span<const uint8> FontFile)
 	return unitsPerEm > 0 && ascender > descender ? static_cast<float>(ascender - descender) / static_cast<float>(unitsPerEm) : 0.0f;
 }
 
-ImFont* CFontSet::AddTo (ImFontAtlas& Atlas, const std::filesystem::path& FontDir, float SizePixels)
+ImFont* CFontSet::AddTo (ImFontAtlas& Atlas, std::vector<SFontFile> Files, float SizePixels)
 {
-	// Read through the UTF-16 path. A stripped content dir degrades to the built-in font.
-	const std::filesystem::path primaryPath = FontDir / PrimaryFont.ToPath();
-	std::optional<std::vector<uint8>> primary = platform::ReadFileBytes(primaryPath);
-	if (!primary)
+	if (Files.empty() || Files.front().Bytes.empty())
 	{
 		return Atlas.AddFontDefault();
 	}
-	FontData.reserve(FontData.size() + 1u + std::size(FallbackFonts));
-	const float primaryEms = GetLineHeightInEms(*primary);
-	ImFont* font = AddFile(Atlas, primaryPath, std::move(*primary), SizePixels, false);
+	FontData.reserve(FontData.size() + Files.size());
+	const float primaryEms = GetLineHeightInEms(Files.front().Bytes);
+	ImFont* font = AddFile(Atlas, Files.front().Name, std::move(Files.front().Bytes), SizePixels, false);
 	if (font == nullptr)
 	{
 		return Atlas.AddFontDefault();
 	}
 
-	for (const FStringLiteral name : FallbackFonts)
+	for (size_t i = 1u; i < Files.size(); ++i)
 	{
-		const std::filesystem::path path = FontDir / name.ToPath();
-		if (std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(path))
+		SFontFile& file = Files[i];
+		if (file.Bytes.empty())
 		{
-			// ImGui scales a merged source by SizePixels over the primary's, on top of its own
-			// line-height scale: this size gives it the primary's em, as a browser's fallback
-			// fonts get the size of the font they stand in for.
-			const float ems = GetLineHeightInEms(*bytes);
-			const float size = ems > 0.0f && primaryEms > 0.0f ? SizePixels * ems / primaryEms : SizePixels;
-			AddFile(Atlas, path, std::move(*bytes), size, true);
+			continue;
 		}
+		// ImGui scales a merged source by SizePixels over the primary's, on top of its own
+		// line-height scale: this size gives it the primary's em, as a browser's fallback
+		// fonts get the size of the font they stand in for.
+		const float ems = GetLineHeightInEms(file.Bytes);
+		const float size = ems > 0.0f && primaryEms > 0.0f ? SizePixels * ems / primaryEms : SizePixels;
+		AddFile(Atlas, file.Name, std::move(file.Bytes), size, true);
 	}
 	return font;
 }
 
-ImFont* CFontSet::AddFile (ImFontAtlas& Atlas, const std::filesystem::path& Path, std::vector<uint8> Bytes, float SizePixels, bool bMerge)
+ImFont* CFontSet::AddTo (ImFontAtlas& Atlas, assets::CAssetManager& Assets, std::span<const assets::SAssetRefConst> Fonts, float SizePixels)
+{
+	// Each font's bytes copied out of its asset (ReadRaw releases the slot, which drops to the soft cache): the atlas reads
+	// this copy. A font that does not read stays empty: a missing primary is ImGui's built-in font, a missing fallback is
+	// left out.
+	std::vector<SFontFile> files;
+	files.reserve(Fonts.size());
+	for (const assets::SAssetRefConst& font : Fonts)
+	{
+		const FStringView path = font.Path;
+		const uint32 slash = path.FindLast('/');
+		SFontFile file;
+		file.Name = FString(slash == FStringView::NotFound ? path : path.Mid(slash + 1u));
+		if (!Assets.ReadRaw(font, file.Bytes))
+		{
+			file.Bytes.clear();
+		}
+		files.push_back(std::move(file));
+	}
+	return AddTo(Atlas, std::move(files), SizePixels);
+}
+
+ImFont* CFontSet::AddFile (ImFontAtlas& Atlas, const FString& Name, std::vector<uint8> Bytes, float SizePixels, bool bMerge)
 {
 	// Moving the vector keeps its buffer where it is: the atlas holds a pointer into it.
 	FontData.push_back(std::move(Bytes));
@@ -121,10 +129,9 @@ ImFont* CFontSet::AddFile (ImFontAtlas& Atlas, const std::filesystem::path& Path
 	config.MergeMode = bMerge;
 	config.FontDataOwnedByAtlas = false;
 	// What AddFontFromFileTTF would name it (debug windows show it).
-	FString::FromPath(Path.filename()).CopyTo(config.Name, static_cast<uint32>(sizeof(config.Name)));
+	Name.CopyTo(config.Name, static_cast<uint32>(sizeof(config.Name)));
 	return Atlas.AddFontFromMemoryTTF(data.data(), static_cast<int>(data.size()), SizePixels, &config);
 }
-
 void CFontSet::Release ()
 {
 	FontData = std::vector<std::vector<uint8>>();

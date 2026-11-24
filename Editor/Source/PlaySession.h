@@ -19,6 +19,11 @@ struct SGameContext;
 struct SGameInput;
 }
 
+namespace frt::assets
+{
+class CLoadSet;
+}
+
 
 namespace frt::editor
 {
@@ -60,6 +65,11 @@ bool CallGame (FStringLiteral What, TCall&& Call)
  * The session's game time is the copy's SWorldClock: pausing or stepping it stops or advances
  * the game alone, while the editor, its cameras and rendering run on. A game that throws ends
  * its session instead of taking the editor down.
+ *
+ * What the session loads it holds in its own load set, SessionAssets ("Play", design §10.5),
+ * which the game sees as SGameContext::WorldAssets from BeginPlay to EndPlay: created in Begin,
+ * emptied and dropped in End once the game and the world are gone, so nothing a session loaded
+ * stays resident through it.
  */
 class CPlaySession
 {
@@ -87,11 +97,14 @@ public:
 	// threw (logged): the session should end.
 	bool Tick (float RealDeltaSeconds, const SGameInput& Input);
 
-private:
+	// What the game's BeginPlay, Tick and EndPlay receive: the session's world, and SessionAssets as WorldAssets. While
+	// playing only. Public so the smoke test can load through it as game code would (V22).
 	SGameContext MakeContext () const;
 
+private:
 	CEngine& Engine;
 	const CGameModule& Module;
+	std::unique_ptr<assets::CLoadSet> SessionAssets;
 	std::unique_ptr<CWorldScene> World;
 	std::unique_ptr<GameInstance> Game;
 };

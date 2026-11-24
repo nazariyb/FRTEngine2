@@ -25,6 +25,20 @@ std::filesystem::path FontDir ()
 	return paths::GetEngineContentDir() / "Fonts";
 }
 
+// The engine's UI font files in merge order, read from Content/Fonts (CImGuiLayer::StartUp reads the same bytes through
+// the asset manager).
+std::vector<ui::SFontFile> ReadUiFontFiles ()
+{
+	std::vector<ui::SFontFile> files;
+	for (const char* name : { "Roboto-Medium.ttf", "NotoSansCJKsc-Medium-Subset.otf", "NotoEmoji-Medium-Subset.ttf", "NotoSansSymbols2-Regular-Subset.ttf" })
+	{
+		std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(FontDir() / name);
+		EXPECT_TRUE(bytes.has_value()) << name;
+		files.push_back(ui::SFontFile { FString(name), bytes ? std::move(*bytes) : std::vector<uint8>() });
+	}
+	return files;
+}
+
 // The UI font in an atlas of its own, as CImGuiLayer::StartUp adds it to ImGui's.
 class ImGuiFontsTest : public ::testing::Test
 {
@@ -32,7 +46,7 @@ protected:
 	void SetUp () override
 	{
 		Atlas = IM_NEW(ImFontAtlas)();
-		Font = Fonts.AddTo(*Atlas, FontDir(), Size);
+		Font = Fonts.AddTo(*Atlas, ReadUiFontFiles(), Size);
 		ASSERT_NE(Font, nullptr);
 	}
 

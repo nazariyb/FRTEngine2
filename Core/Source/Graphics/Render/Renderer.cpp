@@ -11,6 +11,7 @@
 
 #include "BuildConfig.h"
 #include "EnginePaths.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "Containers/String.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/Passes/Denoiser.h"
@@ -23,6 +24,7 @@
 #include "Graphics/Render/Scene/GpuScene.h"
 #include "Log/Log.h"
 #include "Platform/Platform.h"
+#include "Platform/Timestamp.h"
 #include "Profiler/Profiler.h"
 #include "UI/ImGuiRenderer.h"
 
@@ -67,6 +69,13 @@ constexpr uint64 kUploadTrimBytes = 256ull * 1024ull * 1024ull;
 // RecordPost returns it to. PixelShaderResource is what D3D12's PIXEL_SHADER_RESOURCE is in nvrhi's terms, its one
 // nvrhi value (brief 2.6), never ShaderResource, which would add NON_PIXEL_SHADER_RESOURCE.
 constexpr nvrhi::ResourceStates kViewOutputIdleState = nvrhi::ResourceStates::PixelShaderResource;
+
+// How long AttachAssets(nullptr) waits for the streamable manager to be idle before it detaches anyway (asset-manager
+// M6 decision 6: the exit's wait, which logs and goes on).
+constexpr double kAssetsDetachTimeoutSeconds = 10.0;
+// A wait that ends false within this of the timeout counts as the timeout: a timed wait may round its timeout down to
+// whole milliseconds or to the system timer's tick (15.6 ms) and return that much early.
+constexpr double kAssetsDetachTimeoutSlackSeconds = 0.016;
 
 // Reversed-Z infinite perspective (row-vector convention): NDC z = Near / viewZ.
 DirectX::XMMATRIX MakeReversedInfinitePerspective (float FovY, float Aspect, float Near)
@@ -229,6 +238,9 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 // The shutdown order of brief 6.1, steps 1 to 6; the backend is step 7.
 CRenderer::~CRenderer ()
 {
+	// Hosts detach before they reset the renderer (asset-manager M6 decision 6); this covers a path that did not, so no
+	// I/O backend keeps the device past the backend.
+	AttachAssets(nullptr);
 	FlushCommandQueue();
 	for (std::unique_ptr<CRenderView>& view : Views)
 	{
@@ -294,6 +306,64 @@ void CRenderer::Resize (bool bNewFullscreenState)
 }
 
 SDisplayOptions CRenderer::GetDisplayOptions () const { return Backend->GetDisplayOptions(); }
+
+void CRenderer::AttachAssets (assets::CStreamableManager* Manager)
+{
+	using CEngineAccess = assets::CStreamableManager::CEngineAccess;
+	if (Manager == Assets)
+	{
+		return;
+	}
+	if (assets::CStreamableManager* const attached = Assets)
+	{
+		// Nothing may still be reading into or ticking what the renderer is about to release. The outermost wait, outside
+		// any frame, so a full pump each round: a Wait-scope pump publishes nothing (design §8.11), and a slot it finalized
+		// would keep the manager from ever reporting idle.
+		const uint64 waitStart = platform::ReadTimestamp();
+		const bool bIdle = attached->PumpUntil([attached] { return attached->IsIdle(); }, kAssetsDetachTimeoutSeconds,
+			assets::EPumpScope::Frame);
+		if (!bIdle)
+		{
+			// PumpUntil ends false for two reasons (decision 53): the timeout, which is decision 6's line, or a predicate
+			// nothing can change any more, which it returns at once and has already logged as "wait cannot progress" with
+			// DumpLoaded. Only a wait that lasted the timeout may say it did.
+			const double waitedSeconds = platform::TimestampToSeconds(platform::ReadTimestamp() - waitStart);
+			if (waitedSeconds + kAssetsDetachTimeoutSlackSeconds >= kAssetsDetachTimeoutSeconds)
+			{
+				log::Warning(log::Assets, "exit: not idle after {} s", kAssetsDetachTimeoutSeconds);
+				FString loaded;
+				attached->DumpLoaded(loaded);
+				loaded.TrimEndInline();
+				if (!loaded.IsEmpty())
+				{
+					log::Warning(log::Assets, "{}", loaded);
+				}
+			}
+			else
+			{
+				log::Warning(log::Assets, "exit: not idle, the wait cannot progress ({:.3f} s)", waitedSeconds);
+			}
+		}
+		Scene->SetResidencyTick(nullptr);
+		CEngineAccess access { *attached };
+		access.AttachGpuDevice(nullptr);
+		Assets = nullptr;
+	}
+	if (Manager)
+	{
+		Assets = Manager;
+		void* const device = Backend->GetNativeDeviceForIo();
+		CEngineAccess access { *Manager };
+		access.AttachGpuDevice(device);
+		if (device)
+		{
+			log::Info(log::Assets, "gpu device: attached");
+		}
+		// Through the same pointer the device went through (decision 40). The lambda is the renderer's, so it may make the
+		// manager's engine access, which the scene may not.
+		Scene->SetResidencyTick([Manager] (CRenderContext& Context) { CEngineAccess { *Manager }.TickGpu(Context); });
+	}
+}
 
 CMaterialLibrary& CRenderer::GetMaterialLibrary () { return MaterialLibrary; }
 

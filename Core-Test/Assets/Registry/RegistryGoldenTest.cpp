@@ -8,6 +8,9 @@
 // Since M4 the registry runs its lifecycle as every host's does (reporting only), so a committed file without its meta
 // is a META001 error here; and the Demo copied into a case-sensitive directory dumps the same text (§16.2 M4): the
 // identities its committed metas give do not depend on how the file system compares names.
+// A template whose documents are of its game module's types (Blank's, Templates/Blank/Source/BlankData.h) has them
+// registered for its scan as the module registers them, so the scan gathers what `FRT.bat assets dump registry` does with
+// the template's module loaded.
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -16,6 +19,8 @@
 #include <vector>
 
 #include "TemplateTestUtils.h"
+#include "TestCommon.h"
+#include "Reflect/ScopedTestTypes.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRegistry.h"
@@ -26,6 +31,9 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
+
+// Blank's types (their descriptors: Core-Test/Templates/BlankDataTest.cpp compiles the template's BlankData.cpp).
+#include "../../../Templates/Blank/Source/BlankData.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -174,6 +182,10 @@ TEST(RegistryGoldenTest, TheDemoTemplatesDumpMatchesItsGoldenFile)
 
 TEST(RegistryGoldenTest, TheBlankTemplatesDumpMatchesItsGoldenFile)
 {
+	FRT_TEST_MEMORY_POOL();
+	// Its documents' types, under the module name its lock and its game module give them (M6 piece L6).
+	const test::CScopedTestTypes types({ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, "Blank");
+	ASSERT_TRUE(types.IsRegistered());
 	const CCheckoutCopy copy("Golden Blank", "Blank");
 	ASSERT_FALSE(HasFailure());
 	const FStringView mounts[] = { "Project" };

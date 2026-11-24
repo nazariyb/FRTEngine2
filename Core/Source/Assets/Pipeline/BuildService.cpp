@@ -1,0 +1,2788 @@
+#include "Assets/Pipeline/BuildService.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <iterator>
+#include <map>
+#include <mutex>
+#include <set>
+#include <utility>
+
+#include "Asserts.h"
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRegistry.h"
+#include "Assets/AssetTypes.h"
+#include "Assets/BuildSystem.h"
+#include "Assets/BuilderGuard.h"
+#include "Assets/ByteStream.h"
+#include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Io/IoTypes.h"
+#include "Assets/KeyWriter.h"
+#include "Assets/Meta/MetaFile.h"
+#include "Assets/Meta/MetaPaths.h"
+#include "Assets/MountPaths.h"
+#include "Assets/OwnerLock.h"
+#include "Assets/Pipeline/BuilderRegistry.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Pipeline/Rules.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/StreamableManager.h"
+#include "Jobs/WorkerPool.h"
+#include "Log/Log.h"
+#include "Platform/FileSystem.h"
+#include "Platform/Module.h"
+#include "Platform/Platform.h"
+#include "Platform/Timestamp.h"
+#include "Reflect/DocumentIO.h"
+#include "Reflect/TypeRegistry.h"
+
+
+namespace frt::assets
+{
+namespace
+{
+using binary::AppendHash;
+using binary::AppendText;
+using binary::AppendVarint;
+using binary::CByteReader;
+
+// ---------------- Names and keys ----------------
+
+FString ToHex64 (uint64 Value)
+{
+	return FString::Format("{:016x}", Value);
+}
+
+// The scheduler's step keys: "A:<id64>" builds and stores an asset's step (an upstream need names the same key), "D:<id64>"
+// is its determinism check, "T:<id64>:<revision>" a transient build.
+FString MakeStoreKey (SAssetId64 Id)
+{
+	return FString::Format("A:{}", ToHex64(Id.Value));
+}
+
+FString MakeCheckKey (SAssetId64 Id)
+{
+	return FString::Format("D:{}", ToHex64(Id.Value));
+}
+
+FString MakeTransientKey (SAssetId64 Id, uint64 Revision)
+{
+	return FString::Format("T:{}:{}", ToHex64(Id.Value), Revision);
+}
+
+std::optional<SAssetId64> ParseId64 (FStringView Hex)
+{
+	if (Hex.Len() != 16u)
+	{
+		return std::nullopt;
+	}
+	uint64 value = 0u;
+	for (const char c : Hex)
+	{
+		const uint64 digit = c >= '0' && c <= '9' ? static_cast<uint64>(c - '0') : c >= 'a' && c <= 'f' ? static_cast<uint64>(c - 'a' + 10) : 99u;
+		if (digit > 15u)
+		{
+			return std::nullopt;
+		}
+		value = value << 4u | digit;
+	}
+	return SAssetId64 { value };
+}
+
+// The id of a "A:<id64>" key; nullopt for any other key.
+std::optional<SAssetId64> ParseStoreKey (FStringView Key)
+{
+	FStringView rest = Key;
+	return rest.RemoveFromStart("A:") ? ParseId64(rest) : std::nullopt;
+}
+
+FString DescribeDiagnostic (const SDiagnostic& Diagnostic)
+{
+	FString line;
+	if (Diagnostic.Code != 0u)
+	{
+		line += FormatDiagnosticCode(Diagnostic.Code);
+		line += ' ';
+	}
+	line += FStringView(GetSeverityName(Diagnostic.Severity));
+	if (!Diagnostic.FieldPath.IsEmpty())
+	{
+		line.AppendFormat(" {}", Diagnostic.FieldPath);
+	}
+	line.AppendFormat(": {}", Diagnostic.Message);
+	return line;
+}
+
+hash::SContentHash ToHash (const platform::SCodeStamp& Stamp) noexcept
+{
+	hash::SContentHash hash;
+	static_assert(sizeof(hash.Bytes) == sizeof(Stamp.Bytes));
+	std::memcpy(hash.Bytes, Stamp.Bytes, sizeof(hash.Bytes));
+	return hash;
+}
+
+bool HasAllIdentity (const platform::SFileIdentity& A, const platform::SFileIdentity& B) noexcept
+{
+	return std::memcmp(A.Bytes, B.Bytes, sizeof(A.Bytes)) == 0;
+}
+
+// A source file's row in the registry, as far as a change of it goes (a save through WriteFileAtomic replaces the file:
+// another identity and write time). The content hash is left out: the registry may hash a file lazily, later.
+struct SSourceFileStamp
+{
+	uint64 Size = 0u;
+	int64 MTime = 0;
+	platform::SFileIdentity Identity;
+
+	[[nodiscard]] bool operator== (const SSourceFileStamp& Other) const noexcept
+	{
+		return Size == Other.Size && MTime == Other.MTime && HasAllIdentity(Identity, Other.Identity);
+	}
+};
+
+// An unsaved document's transient build in service (RunTransient), over its file as the registry had it then, and the
+// schema records its blocks were built for (its plan's SKeyParts::Schema).
+struct SUnsavedPublication
+{
+	FString FileMountPath;
+	SSourceFileStamp Stamp;
+	std::vector<std::pair<FString, reflect::SSchemaRecord>> Schema;
+	bool bRowType = false;   // Schema holds a table's row type (rows decoded in place are checked against its LayoutHash)
+};
+
+// What a step's key is made of besides its source, captured on the main thread (plain values: the plan travels to a worker).
+struct SKeyParts
+{
+	FString Builder;
+	EBuilderOrigin Origin = EBuilderOrigin::Core;
+	SGuid ModuleVersion;                // a module builder's own version
+	platform::SCodeStamp CodeStamp;     // a module builder's module (decision 55)
+	ETargetFacet Facet = ETargetFacet::None;
+	FString TargetRhi;
+	FString TargetName;
+	FString Label;
+	std::vector<std::pair<FString, reflect::SSchemaRecord>> Schema;   // documents: the record's type, a table's row type
+};
+
+/**
+ * The KeyBlob of a step (BuildService.h): the builder's header (Core: its BuilderVersions.inl row and the source guard; a
+ * module's: its own version and its module's CodeStamp as a local-only discriminator), the declared facet's part of the
+ * target, the builder's settings, the source, the label and the schema. OutVersion: what Core builders key with
+ * (bLocalOnly: never shared). nullopt, with the reason, when the writer refused a field.
+ */
+std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAssetBuilder& Builder, const SResolvedSettings& Settings,
+	const hash::SContentHash* SourceHash, uint64 SourceSize, SBuilderKeyVersion& OutVersion, FString* OutError)
+{
+	CKeyWriter key;
+	bool bDiscriminators = false;
+	if (Parts.Origin == EBuilderOrigin::Core)
+	{
+		OutVersion = WriteBuilderKeyHeader(key, Parts.Builder);
+		bDiscriminators = OutVersion.bLocalOnly;
+	}
+	else
+	{
+		OutVersion = SBuilderKeyVersion {};
+		OutVersion.Version = Parts.ModuleVersion;
+		OutVersion.bLocalOnly = true;   // never shareable until a template ships the prebuild source hash (decision 55)
+		key.WriteStr("Builder", Parts.Builder);
+		key.WriteGuid("Version", Parts.ModuleVersion);
+		key.WriteGuid("BuildSystem", BuildSystemVersion);
+		bDiscriminators = true;
+	}
+	if (bDiscriminators)
+	{
+		key.BeginRecord("Discriminators");
+		if (Parts.Origin == EBuilderOrigin::Core)
+		{
+			WriteLocalSourceDiscriminator(key, OutVersion);
+		}
+		else
+		{
+			key.WriteHash160("ModuleCodeStamp", ToHash(Parts.CodeStamp));
+		}
+		key.EndRecord();
+	}
+	if (Parts.Facet == ETargetFacet::Rhi)
+	{
+		key.BeginRecord("Target");
+		key.WriteStr("Rhi", Parts.TargetRhi);
+		key.EndRecord();
+	}
+	else if (Parts.Facet == ETargetFacet::Platform)
+	{
+		key.BeginRecord("Target");
+		key.WriteStr("Name", Parts.TargetName);
+		key.EndRecord();
+	}
+	STargetView view;
+	view.Rhi = Parts.TargetRhi;
+	view.Name = Parts.TargetName;
+	key.BeginRecord("Settings");
+	Builder.WriteKeySettings(Settings, view, key);
+	key.EndRecord();
+	if (SourceHash != nullptr)
+	{
+		key.BeginRecord("Source");
+		key.WriteHash160("Hash", *SourceHash);
+		key.WriteU64("Size", SourceSize);
+		key.EndRecord();
+	}
+	if (!Parts.Label.IsEmpty())
+	{
+		key.WriteStr("Label", Parts.Label);
+	}
+	if (!Parts.Schema.empty())
+	{
+		key.BeginRecord("Schema");
+		for (const auto& [name, schema] : Parts.Schema)
+		{
+			key.BeginRecord(name);
+			key.WriteHash160("SchemaHash", schema.SchemaHashCook);
+			key.WriteHash160("DefaultsHash", schema.DefaultsHash);
+			key.WriteHash160("LayoutHash", schema.LayoutHash);
+			key.EndRecord();
+		}
+		key.EndRecord();
+	}
+	return key.Finish(OutError);
+}
+
+// A discovered "Schema" input's hash: the type's cook schema and defaults, as a step's GetType recorded them.
+hash::SContentHash HashSchemaInput (const reflect::SSchemaRecord& Schema) noexcept
+{
+	hash::CContentHasher hasher;
+	hasher.Update(std::span<const uint8>(Schema.SchemaHashCook.Bytes));
+	hasher.Update(std::span<const uint8>(Schema.DefaultsHash.Bytes));
+	hasher.Update(std::span<const uint8>(Schema.LayoutHash.Bytes));
+	return hasher.Finalize();
+}
+
+std::optional<reflect::SSchemaRecord> FindSchema (FStringView TypeName)
+{
+	const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+	const reflect::STypeLookup lookup = types.Find(TypeName);
+	const reflect::STypeInfo* const info = lookup.Type != reflect::InvalidTypeId ? types.Get(lookup.Type) : nullptr;
+	if (info == nullptr || !info->bBound || !info->bFinalized)
+	{
+		return std::nullopt;
+	}
+	return info->Schema;
+}
+
+// Whether an unsaved build's blocks still decode with the types of now, as far as the decoders check them: each type bound
+// with the cook SchemaHash it was built for (DataAssetType's CheckDataHeader, DataTableType's Decode), and a table's row
+// type with its LayoutHash too (POD rows decode in place). False once a module reload changed one of those or left the type
+// unbound (decision 24 rebuilds it). A data asset's payload names no layout and no decoder reads the DefaultsHash, so a
+// reload that changed only those leaves it in service (decision 25) until the dirty-documents hook's build of the edit lands.
+bool StillDecodes (const SUnsavedPublication& Unsaved)
+{
+	for (const auto& [name, schema] : Unsaved.Schema)
+	{
+		const std::optional<reflect::SSchemaRecord> now = FindSchema(name);
+		if (!now || now->SchemaHashCook != schema.SchemaHashCook || (Unsaved.bRowType && now->LayoutHash != schema.LayoutHash))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+// A discovered input "Asset" <id64>, hash zero: GetUpstream found no record for that asset. Current while no record has it
+// (judged once the registry's initial scan is complete), so what it made fail builds again when the asset appears.
+constexpr FStringLiteral AbsentAssetInputKind = "Asset";
+
+// What a step's Output holds for a step that needs it (GetUpstream): the bucket and Key of its record, or, for a step
+// built in memory only (no record to read), why it was.
+struct SUpstreamSummary
+{
+	FString Bucket;
+	hash::SContentHash Key;
+	FString InMemory;   // empty: stored in the DDC under Bucket and Key
+};
+
+std::vector<uint8> EncodeUpstreamSummary (FStringView Bucket, const hash::SContentHash& Key, FStringView InMemory = FStringView())
+{
+	std::vector<uint8> bytes;
+	AppendText(bytes, Bucket);
+	AppendHash(bytes, Key);
+	AppendText(bytes, InMemory);
+	return bytes;
+}
+
+bool DecodeUpstreamSummary (std::span<const uint8> Bytes, SUpstreamSummary& Out)
+{
+	CByteReader reader(Bytes);
+	return reader.ReadText(Out.Bucket) && reader.ReadHash(Out.Key) && reader.ReadText(Out.InMemory) && reader.IsAtEnd();
+}
+
+
+// ---------------- Plans and outcomes ----------------
+
+enum class EStepKind : uint8
+{
+	Store,       // built into the DDC and BuildState
+	Transient,   // built in memory only
+	Check,       // a determinism check: built twice, compared, nothing written
+};
+
+// Everything a step needs, captured on the main thread: plain values and pointers to what outlives the service's steps.
+struct SStepPlan
+{
+	EStepKind Kind = EStepKind::Store;
+	FString SchedulerKey;
+	SBuildStepId Step;
+	FString StepText;
+	SAssetId64 Id;
+	SBuildAssetInfo Asset;               // MountPath views AssetMountPath
+	FString AssetMountPath;              // "/Project/Data/X.frt" or "file#label"
+	FString FileMountPath;               // the source file
+	std::filesystem::path SourcePath;    // absolute; empty for a transient tree
+	platform::SFileIdentity FileIdentity;
+	uint64 FileSize = 0u;
+	int64 FileTime = 0;
+	reflect::TypeId RecordType = reflect::InvalidTypeId;
+	const IAssetBuilder* Builder = nullptr;
+	SAssetBuilderInfo BuilderInfo;
+	SKeyParts KeyParts;
+	FString Bucket;
+	bool bImporterHasSettings = false;
+	const CRulesEngine* Rules = nullptr;
+	const CMountTable* Mounts = nullptr;
+	std::shared_ptr<const CRegistryView> View;
+	bool bScanComplete = true;           // the registry's initial scan had ended: an id View lacks is absent, not unknown yet
+	CDerivedDataCache* Ddc = nullptr;
+	CAssetHeap* Heap = nullptr;
+	CBuildJournal* Journal = nullptr;    // the owner's, else null
+	std::optional<SBuildStateEntry> Previous;
+	bool bRetry = false;                 // a Retry cleared the step: a recorded failure builds again
+	bool bBypass = false;                // decision 36's rebuild: neither BuildState nor the DDC is trusted
+	bool bDeleteRecord = false;          // ... and the record goes first
+	FString DeleteBucket;
+	hash::SContentHash DeleteKey;
+	bool bCrashed = false;
+	std::optional<hash::SContentHash> CrashedKey;
+	float VerifyPercent = 0.0f;
+	std::shared_ptr<const reflect::CDataTree> TransientTree;
+	uint64 Revision = 0u;
+	std::atomic<void (*) (const SBuildStepId&)>* ReadSourceHook = nullptr;
+};
+
+// A step's result, written by its run on a worker and read by the commit on the owner thread.
+struct SStepOutcome
+{
+	bool bSucceeded = false;
+	bool bCrashRefused = false;
+	bool bBuilt = false;
+	uint32 BuildCount = 0u;
+	bool bStateHit = false;
+	bool bDdcHit = false;
+	bool bVerified = false;
+	bool bVerifyMismatch = false;
+	bool bDeterminismMismatch = false;
+	bool bTransient = false;             // built in memory (also a Store step whose record could not be deleted)
+	bool bRestarted = false;             // the last run returned NeedInputs (a failure after it is the scheduler's)
+	// A failure BuildState may keep under the StaticKey (decision 54): the builder's, judged by its recorded inputs. Not a
+	// DDC write or read-back failure, nor an input lost outside the inputs (a record gone): the next Ensure tries again.
+	bool bRecordFailure = true;
+	uint32 JournalLines = 0u;            // BuildJournal.log lines this run wrote
+	SBuildStateEntry Entry;              // StaticKey, KeyBlob, Inputs, Key, Locations, Source, Status, Diagnostics
+	std::vector<SAssetHeapBlock> Blocks; // transient outputs, in chunk order
+};
+
+struct SStepRun
+{
+	SStepPlan Plan;
+	SStepOutcome Outcome;
+};
+
+
+// ---------------- The build context ----------------
+
+/**
+ * What a Build:Path input names, through View, the one resolution ResolvePath records and both currency checks repeat:
+ * a mount path (with an optional `#label`) by FindByPath, and the §4.4 name forms a reference text may take instead
+ * (`Alias:Name`, `DataTable:Table#Row`) by FindPrimaryText; the record's id, invalid when none answers.
+ */
+SAssetId ResolvePathText (const CRegistryView& View, FStringView Text)
+{
+	SAssetData data;
+	const std::optional<SRecordId> record = Text.StartsWith('/') ? View.FindByPath(Text) : View.FindPrimaryText(Text);
+	return record && View.GetRecord(*record, data) ? data.Id : SAssetId {};
+}
+
+/**
+ * IBuildContext over one run of a step, on its worker: every input recorded as an SDdcInput (the step's discovered
+ * inputs), upstream outputs read from the DDC through the summaries the scheduler hands the restarted step.
+ */
+class CBuildContext final : public IBuildContext
+{
+public:
+	CBuildContext (const SStepPlan& InPlan, const CBuildStepContext& InStep, std::span<const uint8> InSource)
+		: Plan(InPlan)
+		, StepContext(InStep)
+		, Source(InSource)
+	{
+		Target.Rhi = Plan.KeyParts.TargetRhi;
+		Target.Name = Plan.KeyParts.TargetName;
+	}
+
+	~CBuildContext () = default;
+
+	std::span<const uint8> ReadSource () override
+	{
+		if (Plan.ReadSourceHook != nullptr)
+		{
+			if (void (*hook) (const SBuildStepId&) = Plan.ReadSourceHook->load(std::memory_order_acquire))
+			{
+				hook(Plan.Step);
+			}
+		}
+		return Source;
+	}
+
+	EInputResult ReadInputFile (FStringView MountPath, std::vector<uint8>& Out) override
+	{
+		const std::optional<std::filesystem::path> path = Plan.Mounts != nullptr ? Plan.Mounts->FromMountPath(MountPath) : std::nullopt;
+		std::optional<std::vector<uint8>> bytes = path ? platform::ReadFileBytes(*path) : std::nullopt;
+		if (!bytes)
+		{
+			Inputs.push_back(SDdcInput { "File", FString(MountPath), hash::SContentHash {}, 0u });
+			return EInputResult::Missing;
+		}
+		Inputs.push_back(SDdcInput { "File", FString(MountPath), hash::HashContent(*bytes), bytes->size() });
+		Out = std::move(*bytes);
+		return EInputResult::Ok;
+	}
+
+	EInputResult GetUpstream (const SAssetId& Id, FStringView Value, SBlobView& Out) override
+	{
+		const SAssetId64 id64 = MakeAssetId64(Id);
+		const FString key = MakeStoreKey(id64);
+		const FString inputName = FString::Format("{}/{}", ToHex64(id64.Value), Value);
+		const std::vector<uint8>* summary = StepContext.FindInput(key);
+		if (summary == nullptr)
+		{
+			if (Plan.bScanComplete && Plan.View && !Plan.View->Find(id64))
+			{
+				// No record has it: Missing now, recorded as an input that stays current only while that holds, so a
+				// failure it causes ends when the asset appears.
+				Inputs.push_back(SDdcInput { AbsentAssetInputKind, ToHex64(id64.Value), hash::SContentHash {}, 0u });
+				return EInputResult::Missing;
+			}
+			if (std::find(Needed.begin(), Needed.end(), key) == Needed.end())
+			{
+				Needed.push_back(key);
+			}
+			return EInputResult::NotReady;
+		}
+		SUpstreamSummary upstream;
+		if (!DecodeUpstreamSummary(*summary, upstream))
+		{
+			bUnreliable = true;
+			return EInputResult::Failed;
+		}
+		if (!upstream.InMemory.IsEmpty())
+		{
+			// Built in memory only (decision 46): no record holds its outputs, and a stored build must not depend on bytes
+			// no DDC has. Failed, saying why; the input never reads as current, so the next build asks again once that is
+			// fixed.
+			FString name = ToHex64(id64.Value);
+			SAssetData data;
+			if (const std::optional<SRecordId> record = Plan.View ? Plan.View->Find(id64) : std::nullopt; record && Plan.View->GetRecord(*record, data))
+			{
+				name = data.MountPath;
+			}
+			SDiagnostic diagnostic;
+			diagnostic.Severity = ESeverity::Error;
+			diagnostic.Message = FString::Format("its upstream {} is built in memory only ({}), so no build can read its '{}' value; "
+				"fix that and this builds again", name, upstream.InMemory, Value);
+			Report(diagnostic);
+			Inputs.push_back(SDdcInput { "Upstream", inputName, hash::SContentHash {}, 0u });
+			return EInputResult::Failed;
+		}
+		std::optional<SDdcRecord> record = Plan.Ddc->GetRecord(upstream.Bucket, upstream.Key, EDdcRead::Values);
+		const SDdcValue* const value = record ? record->FindValue(Value) : nullptr;
+		if (value == nullptr)
+		{
+			if (!record)
+			{
+				bUnreliable = true;   // the record went (a GC): no fact about the inputs, so not worth recording
+				return EInputResult::Failed;
+			}
+			// The upstream writes no such value: an input no later run finds current, so the next build asks again.
+			Inputs.push_back(SDdcInput { "Upstream", inputName, hash::SContentHash {}, 0u });
+			return EInputResult::Missing;
+		}
+		UpstreamBytes.push_back(std::make_unique<std::vector<uint8>>(value->Bytes));
+		Out.Bytes = *UpstreamBytes.back();
+		Out.Hash = value->RawHash;
+		Inputs.push_back(SDdcInput { "Upstream", inputName, value->RawHash, value->RawSize });
+		return EInputResult::Ok;
+	}
+
+	EInputResult GetConfig (FStringView /*Section*/, FStringView /*Key*/, FString& /*Out*/) override
+	{
+		// No M6 builder reads config; a recorded Config input needs a config snapshot the service does not take yet.
+		return EInputResult::Missing;
+	}
+
+	reflect::TypeId GetType (FStringView Name) override
+	{
+		const reflect::STypeLookup lookup = reflect::CTypeRegistry::Get().Find(Name);
+		if (const std::optional<reflect::SSchemaRecord> schema = FindSchema(Name))
+		{
+			Inputs.push_back(SDdcInput { "Schema", FString(Name), HashSchemaInput(*schema), 0u });
+		}
+		else
+		{
+			Inputs.push_back(SDdcInput { "Schema", FString(Name), hash::SContentHash {}, 0u });
+		}
+		return lookup.Type;
+	}
+
+	SAssetId ResolvePath (FStringView MountPath, FStringView Label) override
+	{
+		const FString path = Label.IsEmpty() ? FString(MountPath) : FString::Format("{}#{}", MountPath, Label);
+		const SAssetId id = Plan.View ? ResolvePathText(*Plan.View, path.View()) : SAssetId {};
+		Inputs.push_back(SDdcInput { "Path", path, HashPathResolution(id), 0u });
+		return id;
+	}
+
+	uint32 AddReference (const SAssetId& Id, EDepFlags /*Kind*/, FStringView /*FieldPath*/) override
+	{
+		References.push_back(Id);
+		return static_cast<uint32>(References.size() - 1u);
+	}
+
+	bool PeekForValidation (FStringView MountPath, std::vector<uint8>& Out) override
+	{
+		const std::optional<std::filesystem::path> path = Plan.Mounts != nullptr ? Plan.Mounts->FromMountPath(MountPath) : std::nullopt;
+		std::optional<std::vector<uint8>> bytes = path ? platform::ReadFileBytes(*path) : std::nullopt;
+		if (!bytes)
+		{
+			return false;
+		}
+		Out = std::move(*bytes);
+		return true;
+	}
+
+	void* AllocScratch (size_t Bytes, size_t Align) override
+	{
+		if (Bytes == 0u || Plan.Heap == nullptr)
+		{
+			return nullptr;
+		}
+		uint32 align = 16u;
+		while (align < Align && align < CAssetHeap::MaxAlignment)
+		{
+			align <<= 1u;
+		}
+		SAssetHeapBlock block = Plan.Heap->Allocate(Bytes, align, SAssetHeapTag { EAssetHeapClass::Scratch });
+		void* const data = block.GetData();
+		if (data != nullptr)
+		{
+			Scratch.push_back(std::move(block));
+		}
+		return data;
+	}
+
+	const STargetView& GetTarget () const override { return Target; }
+
+	void Report (const SDiagnostic& Diagnostic) override
+	{
+		SDiagnostic diagnostic = Diagnostic;
+		if (diagnostic.Subject.IsEmpty())
+		{
+			diagnostic.Subject = Plan.AssetMountPath;
+		}
+		Diagnostics.push_back(std::move(diagnostic));
+	}
+
+	bool IsCancelled () const override { return CBuildStepContext::IsCancelled(); }
+
+	const SBuildAssetInfo& GetAsset () const override { return Plan.Asset; }
+
+	static hash::SContentHash HashPathResolution (const SAssetId& Id) noexcept
+	{
+		uint8 bytes[SGuid::Size + 8u] = {};
+		std::memcpy(bytes, Id.Guid.Bytes, SGuid::Size);
+		for (uint32 i = 0u; i < 8u; ++i)
+		{
+			bytes[SGuid::Size + i] = static_cast<uint8>(Id.SubId >> (8u * i));
+		}
+		return hash::HashContent(bytes);
+	}
+
+	const SStepPlan& Plan;
+	const CBuildStepContext& StepContext;
+	std::span<const uint8> Source;
+	STargetView Target;
+	std::vector<SDdcInput> Inputs;
+	std::vector<FString> Needed;
+	std::vector<SAssetId> References;
+	std::vector<SDiagnostic> Diagnostics;
+	std::vector<SAssetHeapBlock> Scratch;
+	std::vector<std::unique_ptr<std::vector<uint8>>> UpstreamBytes;
+	bool bUnreliable = false;   // an input could not be read for a reason outside the inputs (a DDC record gone)
+};
+
+
+// ---------------- A step on its worker ----------------
+
+// Whether a recorded discovered input still has its content, judged on a worker (I/O allowed).
+bool IsInputCurrentOnWorker (const SStepPlan& Plan, const CBuildStepContext& Step, const SDdcInput& Input)
+{
+	if (Input.Kind == "File")
+	{
+		const std::optional<std::filesystem::path> path = Plan.Mounts != nullptr ? Plan.Mounts->FromMountPath(Input.Name) : std::nullopt;
+		const std::optional<std::vector<uint8>> bytes = path ? platform::ReadFileBytes(*path) : std::nullopt;
+		if (!bytes)
+		{
+			return !Input.Hash.IsValid() && Input.Size == 0u;   // recorded missing, still missing
+		}
+		return bytes->size() == Input.Size && hash::HashContent(*bytes) == Input.Hash;
+	}
+	if (Input.Kind == "Schema")
+	{
+		const std::optional<reflect::SSchemaRecord> schema = FindSchema(Input.Name);
+		return schema ? HashSchemaInput(*schema) == Input.Hash : !Input.Hash.IsValid();
+	}
+	if (Input.Kind == "Path")
+	{
+		const SAssetId id = Plan.View ? ResolvePathText(*Plan.View, Input.Name.View()) : SAssetId {};
+		return CBuildContext::HashPathResolution(id) == Input.Hash;
+	}
+	if (Input.Kind == "Upstream")
+	{
+		// "<id64>/<value>": current when the restarted step was handed that upstream's output and it holds this content.
+		FStringView rest = Input.Name;
+		const FStringView idText = rest.ConsumeToken('/');
+		const std::optional<SAssetId64> id = ParseId64(idText);
+		const std::vector<uint8>* summary = id ? Step.FindInput(MakeStoreKey(*id)) : nullptr;
+		SUpstreamSummary upstream;
+		if (summary == nullptr || !DecodeUpstreamSummary(*summary, upstream) || !upstream.InMemory.IsEmpty())
+		{
+			return false;
+		}
+		const std::optional<SDdcRecord> record = Plan.Ddc->GetRecord(upstream.Bucket, upstream.Key, EDdcRead::MetadataOnly);
+		const SDdcValue* const value = record ? record->FindValue(rest) : nullptr;
+		return value != nullptr && value->RawHash == Input.Hash && value->RawSize == Input.Size;
+	}
+	if (Input.Kind == AbsentAssetInputKind)
+	{
+		const std::optional<SAssetId64> id = ParseId64(Input.Name);
+		return id && !Input.Hash.IsValid() && Plan.bScanComplete && Plan.View && !Plan.View->Find(*id);
+	}
+	return false;
+}
+
+// Whether Key selects a DDC hit for -Ddc:Verify (the shader cache's rule: the Key's first bytes pick the same share, and
+// the same steps, on every run).
+bool IsSelectedForVerify (const hash::SContentHash& Key, float Percent) noexcept
+{
+	if (Percent <= 0.0f)
+	{
+		return false;
+	}
+	if (Percent >= 100.0f)
+	{
+		return true;
+	}
+	const uint32 value = static_cast<uint32>(Key.Bytes[0]) | (static_cast<uint32>(Key.Bytes[1]) << 8u) | (static_cast<uint32>(Key.Bytes[2]) << 16u)
+		| (static_cast<uint32>(Key.Bytes[3]) << 24u);
+	return static_cast<float>(value % 10000u) < Percent * 100.0f;
+}
+
+/**
+ * VCS001 (decision 46): a hashed FRT text file - the extensions Assets/Meta/Validation.cpp checks for CRLF - whose bytes
+ * hold a CRLF would hash differently in another checkout, so it builds in memory and is never stored.
+ */
+constexpr FStringLiteral HashedTextExtensions[] = { ".yml", ".frt", ".csv", ".ini", ".frtinputmap", ".frtinputaction" };
+
+bool IsCrLfHashedText (FStringView MountPath, std::span<const uint8> Bytes) noexcept
+{
+	const bool bHashedText = std::any_of(std::begin(HashedTextExtensions), std::end(HashedTextExtensions),
+		[MountPath] (FStringLiteral Extension) { return MountPath.EndsWith<ESearchCase::IgnoreCaseAscii>(Extension); });
+	if (!bHashedText)
+	{
+		return false;
+	}
+	for (size_t i = 0u; i + 1u < Bytes.size(); ++i)
+	{
+		if (Bytes[i] == static_cast<uint8>('\r') && Bytes[i + 1u] == static_cast<uint8>('\n'))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+// Why Outputs cannot be stored (empty when they can): Header first, names unique and non-empty, sizes within a chunk.
+FString CheckOutputs (const SBuildOutputs& Outputs)
+{
+	if (Outputs.Values.empty() || Outputs.Values[0].Name != "Header")
+	{
+		return FString("its first output value is not \"Header\"");
+	}
+	for (size_t i = 0u; i < Outputs.Values.size(); ++i)
+	{
+		const SBuildOutputValue& value = Outputs.Values[i];
+		if (value.Name.IsEmpty())
+		{
+			return FString::Format("output value {} has no name", i);
+		}
+		if (value.Bytes.size() > ~0u)
+		{
+			return FString::Format("output value '{}' is {} bytes, more than a chunk holds", value.Name, value.Bytes.size());
+		}
+		for (size_t j = 0u; j < i; ++j)
+		{
+			if (Outputs.Values[j].Name == value.Name)
+			{
+				return FString::Format("output value '{}' is written twice", value.Name);
+			}
+		}
+	}
+	return FString();
+}
+
+class CStepRunner
+{
+public:
+	CStepRunner (SStepRun& InRun, CBuildStepContext& InStep)
+		: Plan(InRun.Plan)
+		, Out(InRun.Outcome)
+		, Step(InStep)
+	{}
+
+	SBuildStepResult Execute ()
+	{
+		Out = SStepOutcome {};
+		Out.Entry.Step = Plan.Step;
+		if (CBuildStepContext::IsCancelled())
+		{
+			return SBuildStepResult::Failure("cancelled");   // dropped before it read or journaled anything
+		}
+		if (Plan.Previous)
+		{
+			// The last good output stays unless this run replaces it.
+			Out.Entry.Key = Plan.Previous->Key;
+			Out.Entry.Locations = Plan.Previous->Locations;
+		}
+
+		// 1. The source: read whole, hashed, and stamped with the registry's stat when the file still has it.
+		std::vector<uint8> source;
+		const hash::SContentHash* sourceHash = nullptr;
+		if (Plan.TransientTree)
+		{
+			FString text;
+			SDiagnostic error;
+			if (!reflect::EmitDocument(*Plan.TransientTree, Plan.RecordType, text, &error))
+			{
+				return Fail(FString::Format("the unsaved document cannot be written for its build: {}", error.Message));
+			}
+			source.assign(reinterpret_cast<const uint8*>(text.GetData()), reinterpret_cast<const uint8*>(text.GetData()) + text.Len());
+		}
+		else if (!Plan.SourcePath.empty())
+		{
+			const std::optional<platform::SFileStat> before = platform::Stat(Plan.SourcePath);
+			FString error;
+			std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Plan.SourcePath, &error);
+			if (!bytes)
+			{
+				return Fail(FString::Format("its source {} cannot be read: {}", Plan.FileMountPath, error));
+			}
+			source = std::move(*bytes);
+			const std::optional<platform::SFileStat> after = platform::Stat(Plan.SourcePath);
+			Out.Entry.Source.Hash = hash::HashContent(source);
+			Out.Entry.Source.Size = source.size();
+			const bool bRegistryStat = before && after && before->Size == Plan.FileSize && before->LastWriteTime == Plan.FileTime
+				&& HasAllIdentity(before->Identity, Plan.FileIdentity) && after->Size == before->Size
+				&& after->LastWriteTime == before->LastWriteTime && source.size() == before->Size;
+			if (bRegistryStat)
+			{
+				Out.Entry.Source.LastWriteTime = Plan.FileTime;
+				Out.Entry.Source.Identity = Plan.FileIdentity;
+			}
+			sourceHash = &Out.Entry.Source.Hash;
+		}
+
+		// 2. Settings and the key.
+		SResolvedSettings settings;
+		if (Plan.bImporterHasSettings)
+		{
+			settings = ResolveSettings();
+		}
+		SBuilderKeyVersion version;
+		FString keyError;
+		const std::optional<std::vector<uint8>> keyBlob = MakeKeyBlob(Plan.KeyParts, *Plan.Builder, settings, sourceHash, source.size(), version,
+			&keyError);
+		if (!keyBlob)
+		{
+			return Fail(FString::Format("its key cannot be written: {}", keyError));
+		}
+		Out.Entry.KeyBlob = *keyBlob;
+		Out.Entry.StaticKey = MakeStaticKey(*keyBlob);
+
+		// 3. A step that crashed its process stays refused while its key is unchanged (decision 54).
+		if (Plan.bCrashed && (!Plan.CrashedKey || *Plan.CrashedKey == Out.Entry.StaticKey))
+		{
+			Out.bCrashRefused = true;
+			Out.Entry.Status = EBuildStatus::Crashed;
+			Out.Entry.Diagnostics.push_back(FString::Format("build step {} crashed its process when it last ran: retry it (the Loaded assets "
+				"window's Retry, assets build --retry) or change its source", Plan.StepText));
+			return SBuildStepResult::Failure(Out.Entry.Diagnostics.back());
+		}
+
+		if (Plan.Kind == EStepKind::Check)
+		{
+			return RunCheck(source, settings);
+		}
+		const bool bTransient = Plan.Kind == EStepKind::Transient || Plan.BuilderInfo.Cache == ECachePolicy::Transient
+			|| (!Plan.TransientTree && IsCrLfHashedText(Plan.FileMountPath, source));
+		if (bTransient)
+		{
+			const FString why = Plan.TransientTree ? FString("an unsaved edit")
+				: Plan.BuilderInfo.Cache == ECachePolicy::Transient ? FString::Format("the {} builder keeps its outputs in memory", Plan.BuilderInfo.Name)
+				: FString::Format("VCS001: its source {} has CRLF line endings", Plan.FileMountPath);
+			return RunTransient(source, settings, why);
+		}
+
+		// 4. BuildState: the recorded entry is still current.
+		if (!Plan.bBypass && Plan.Previous && Plan.Previous->StaticKey == Out.Entry.StaticKey && AreInputsCurrent(Plan.Previous->Inputs))
+		{
+			if (Plan.Previous->Status == EBuildStatus::Ok && !Plan.Previous->Locations.empty())
+			{
+				Out.Entry.Key = Plan.Previous->Key;
+				Out.Entry.Inputs = Plan.Previous->Inputs;
+				Out.Entry.Locations = Plan.Previous->Locations;
+				Out.Entry.Diagnostics = Plan.Previous->Diagnostics;
+				Out.Entry.Status = EBuildStatus::Ok;
+				Out.bStateHit = true;
+				// -Ddc:Verify judges what loads read, and a current entry's locations are DDC values like a Get's: a warm
+				// start (or a scripted run over the owner's BuildState) would otherwise verify nothing.
+				if (IsSelectedForVerify(Plan.Previous->Key, Plan.VerifyPercent))
+				{
+					Verify(Plan.Previous->Key, source, settings);
+				}
+				return Succeed();
+			}
+			if (Plan.Previous->Status == EBuildStatus::Failed && !Plan.bRetry)
+			{
+				Out.Entry.Status = EBuildStatus::Failed;
+				Out.Entry.Inputs = Plan.Previous->Inputs;
+				Out.Entry.Diagnostics = Plan.Previous->Diagnostics;
+				Out.bStateHit = true;   // the recorded failure still holds: nothing new to record
+				return SBuildStepResult::Failure(Out.Entry.Diagnostics.empty() ? FString("it failed") : Out.Entry.Diagnostics.front());
+			}
+		}
+
+		// 5. The DDC.
+		bool bForceTransient = false;
+		if (Plan.bDeleteRecord && !Plan.Ddc->DeleteRecord(Plan.DeleteBucket, Plan.DeleteKey))
+		{
+			// A value file is held: a Put would not replace it, so this rebuild stays in memory (BuildProvider.h).
+			bForceTransient = true;
+		}
+		if (bForceTransient)
+		{
+			return RunTransient(source, settings, "its DDC record is held and could not be replaced");
+		}
+		if (!Plan.bBypass)
+		{
+			SDdcManifestMatch match;
+			const auto isCurrent = [this] (const SDdcInput& Input) { return IsInputCurrentOnWorker(Plan, Step, Input); };
+			std::optional<SDdcRecord> record = Plan.Ddc->Get(Plan.Bucket, Out.Entry.StaticKey, isCurrent, EDdcRead::MetadataOnly, &match);
+			if (record)
+			{
+				std::vector<SDdcValueLocation> locations;
+				if (Locate(*record, match.Key, locations))
+				{
+					Out.Entry.Key = match.Key;
+					Out.Entry.Inputs = std::move(match.Inputs);
+					Out.Entry.Locations = std::move(locations);
+					Out.Entry.Status = EBuildStatus::Ok;
+					Out.bDdcHit = true;
+					if (IsSelectedForVerify(match.Key, Plan.VerifyPercent))
+					{
+						Verify(match.Key, source, settings);
+					}
+					return Succeed();
+				}
+			}
+		}
+
+		// 6. Build, store, locate.
+		SBuildOutputs outputs;
+		std::vector<SDdcInput> inputs;
+		std::vector<FString> needed;
+		std::vector<SDiagnostic> diagnostics;
+		const EBuildResult result = Build(source, settings, outputs, inputs, needed, diagnostics);
+		for (const SDiagnostic& diagnostic : diagnostics)
+		{
+			Out.Entry.Diagnostics.push_back(DescribeDiagnostic(diagnostic));
+		}
+		switch (result)
+		{
+			case EBuildResult::Ok:
+				break;
+			case EBuildResult::NeedInputs:
+				Out.bRestarted = true;
+				return SBuildStepResult::Need(std::move(needed));
+			case EBuildResult::Cancelled:
+				return SBuildStepResult::Failure("cancelled");
+			case EBuildResult::Failed:
+				// Recorded with what the builder read, so the failure ends when one of those inputs changes (a missing
+				// input file or upstream that appears), not only at a Retry or a change of the step's own key.
+				Out.Entry.Inputs = CDerivedDataCache::NormalizeInputs(inputs);
+				return Fail(FString::Format("the {} builder failed", Plan.BuilderInfo.Name));
+		}
+		if (const FString why = CheckOutputs(outputs); !why.IsEmpty())
+		{
+			Out.Entry.Inputs = CDerivedDataCache::NormalizeInputs(inputs);
+			return Fail(FString::Format("the {} builder's outputs cannot be stored: {}", Plan.BuilderInfo.Name, why));
+		}
+
+		SDdcRecord record;
+		record.Builder = Plan.BuilderInfo.Name;
+		record.Version = version.Version;
+		record.bDeterministic = Plan.BuilderInfo.bDeterministic && !version.bLocalOnly;
+		for (SBuildOutputValue& value : outputs.Values)
+		{
+			SDdcValue stored;
+			stored.Name = value.Name;
+			stored.Bytes = std::move(value.Bytes);
+			record.Values.push_back(std::move(stored));
+		}
+		FString putError;
+		const std::optional<hash::SContentHash> key = Plan.Ddc->Put(Plan.Bucket, Out.Entry.StaticKey, inputs, record, &putError);
+		if (!key)
+		{
+			Out.bRecordFailure = false;   // a full disk or a held file: the next Ensure tries again
+			return Fail(FString::Format("its outputs cannot be written to the DDC: {}", putError));
+		}
+		const std::optional<SDdcRecord> written = Plan.Ddc->GetRecord(Plan.Bucket, *key, EDdcRead::MetadataOnly);
+		std::vector<SDdcValueLocation> locations;
+		if (!written || !Locate(*written, *key, locations))
+		{
+			Out.bRecordFailure = false;   // a concurrent GC, say: the next Ensure tries again
+			return Fail("its record cannot be read back from the DDC to locate its values");
+		}
+		Out.Entry.Key = *key;
+		Out.Entry.Inputs = CDerivedDataCache::NormalizeInputs(inputs);
+		Out.Entry.Locations = std::move(locations);
+		Out.Entry.Status = EBuildStatus::Ok;
+		return Succeed();
+	}
+
+private:
+	SResolvedSettings ResolveSettings () const
+	{
+		if (Plan.Rules == nullptr)
+		{
+			return {};
+		}
+		std::vector<SDiagnostic> ignored;
+		const std::shared_ptr<const SScanScope> scope = Plan.Rules->OpenFolderScope(GetMountPathParent(Plan.FileMountPath), ignored);
+		if (!scope)
+		{
+			return {};
+		}
+		// The meta's Settings beat every rule (§3.5.2): read it as Analyze does.
+		SMetaParseResult meta;
+		SFileFacts facts;
+		facts.Type = Plan.RecordType;
+		if (Plan.Mounts != nullptr)
+		{
+			if (const std::optional<std::filesystem::path> metaPath = Plan.Mounts->FromMountPath(GetMetaPath(Plan.FileMountPath)))
+			{
+				if (const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(*metaPath))
+				{
+					ParseMeta(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size())), meta);
+					if (meta.State == EMetaParseState::Ok)
+					{
+						facts.Meta = &meta.Meta;
+					}
+				}
+			}
+		}
+		return Plan.Rules->ResolveFile(*scope, Plan.FileMountPath, facts, false).Settings;
+	}
+
+	bool AreInputsCurrent (std::span<const SDdcInput> Inputs) const
+	{
+		for (const SDdcInput& input : Inputs)
+		{
+			if (!IsInputCurrentOnWorker(Plan, Step, input))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool Locate (const SDdcRecord& Record, const hash::SContentHash& Key, std::vector<SDdcValueLocation>& OutLocations) const
+	{
+		const SDdcRecordView view { Plan.Bucket, Key, &Record };
+		for (const SDdcValue& value : Record.Values)
+		{
+			std::optional<SDdcValueLocation> location = Plan.Ddc->LocateValue(view, value.Name);
+			if (!location)
+			{
+				return false;
+			}
+			OutLocations.push_back(std::move(*location));
+		}
+		return !OutLocations.empty();
+	}
+
+	/**
+	 * One builder run. Every run is journaled (decision 54: B before, E after, owner only) - a stored build, an in-memory
+	 * one (VCS001, a Transient builder, a rebuild whose record stayed), a -Ddc:Verify rebuild and both builds of a
+	 * determinism check - so a builder that takes the process down is refused at the next start instead of crashing it
+	 * again. Only an unsaved document's build is not: its key is the edit's, which no later start builds again.
+	 */
+	EBuildResult Build (std::span<const uint8> Source, const SResolvedSettings& Settings, SBuildOutputs& Outputs, std::vector<SDdcInput>& OutInputs,
+		std::vector<FString>& OutNeeded, std::vector<SDiagnostic>& OutDiagnostics)
+	{
+		CBuildContext context(Plan, Step, Source);
+		if (CBuildStepContext::IsCancelled())
+		{
+			return EBuildResult::Cancelled;   // no B line for a build that never starts
+		}
+		const bool bJournal = Plan.Journal != nullptr && !Plan.TransientTree;
+		if (bJournal)
+		{
+			FString error;
+			if (Plan.Journal->BeginStep(Plan.Step, &error, &Out.Entry.StaticKey))
+			{
+				++Out.JournalLines;
+			}
+		}
+		++Out.BuildCount;
+		Out.bBuilt = true;
+		const EBuildResult result = Plan.Builder->Build(context, Settings, Outputs);
+		if (bJournal)
+		{
+			const EBuildStatus status = result == EBuildResult::Ok || result == EBuildResult::NeedInputs ? EBuildStatus::Ok : EBuildStatus::Failed;
+			FString error;
+			if (Plan.Journal->EndStep(Plan.Step, status, &error))
+			{
+				++Out.JournalLines;
+			}
+		}
+		if (context.bUnreliable)
+		{
+			Out.bRecordFailure = false;
+		}
+		OutInputs = std::move(context.Inputs);
+		OutNeeded = std::move(context.Needed);
+		OutDiagnostics = std::move(context.Diagnostics);
+		return result;
+	}
+
+	// -Ddc:Verify: builds a selected hit again and compares its values with the stored ones (BUILD002 on a difference).
+	void Verify (const hash::SContentHash& Key, std::span<const uint8> Source, const SResolvedSettings& Settings)
+	{
+		const std::optional<SDdcRecord> stored = Plan.Ddc->GetRecord(Plan.Bucket, Key, EDdcRead::Values);
+		if (!stored)
+		{
+			return;
+		}
+		SBuildOutputs outputs;
+		std::vector<SDdcInput> inputs;
+		std::vector<FString> needed;
+		std::vector<SDiagnostic> diagnostics;
+		if (Build(Source, Settings, outputs, inputs, needed, diagnostics) != EBuildResult::Ok)
+		{
+			return;   // NeedInputs or a failure: nothing to compare (verification judges determinism, not availability)
+		}
+		Out.bVerified = true;
+		bool bSame = outputs.Values.size() == stored->Values.size();
+		for (size_t i = 0u; bSame && i < outputs.Values.size(); ++i)
+		{
+			bSame = outputs.Values[i].Name == stored->Values[i].Name && outputs.Values[i].Bytes == stored->Values[i].Bytes;
+		}
+		if (!bSame)
+		{
+			Out.bVerifyMismatch = true;
+			Out.Entry.Diagnostics.push_back(FString::Format("BUILD002 error: build step {}: the DDC's values (key {}) differ from a fresh build "
+				"(-Ddc:Verify): the {} builder is not deterministic", Plan.StepText, Key.ToString(), Plan.BuilderInfo.Name));
+		}
+	}
+
+	SBuildStepResult RunCheck (std::span<const uint8> Source, const SResolvedSettings& Settings)
+	{
+		SBuildOutputs first;
+		SBuildOutputs second;
+		std::vector<SDdcInput> inputs;
+		std::vector<FString> needed;
+		std::vector<SDiagnostic> diagnostics;
+		const EBuildResult a = Build(Source, Settings, first, inputs, needed, diagnostics);
+		if (a == EBuildResult::NeedInputs)
+		{
+			Out.bRestarted = true;
+			return SBuildStepResult::Need(std::move(needed));
+		}
+		if (a != EBuildResult::Ok)
+		{
+			for (const SDiagnostic& diagnostic : diagnostics)
+			{
+				Out.Entry.Diagnostics.push_back(DescribeDiagnostic(diagnostic));
+			}
+			return Fail(FString::Format("the {} builder failed", Plan.BuilderInfo.Name));
+		}
+		const EBuildResult b = Build(Source, Settings, second, inputs, needed, diagnostics);
+		if (b != EBuildResult::Ok)
+		{
+			return Fail(FString::Format("the {} builder failed its second build", Plan.BuilderInfo.Name));
+		}
+		bool bSame = first.Values.size() == second.Values.size();
+		FString differing;
+		for (size_t i = 0u; bSame && i < first.Values.size(); ++i)
+		{
+			bSame = first.Values[i].Name == second.Values[i].Name && first.Values[i].Bytes == second.Values[i].Bytes;
+			if (!bSame)
+			{
+				differing = first.Values[i].Name;
+			}
+		}
+		if (!bSame)
+		{
+			Out.bDeterminismMismatch = true;
+			return Fail(FString::Format("BUILD002: two builds differ (value '{}'): the {} builder is not deterministic", differing,
+				Plan.BuilderInfo.Name));
+		}
+		Out.Entry.Status = EBuildStatus::Ok;
+		Out.bSucceeded = true;
+		return SBuildStepResult::Success();
+	}
+
+	// An in-memory build (decisions 25, 46). InMemory says why, for a step that needs this one as its upstream.
+	SBuildStepResult RunTransient (std::span<const uint8> Source, const SResolvedSettings& Settings, FStringView InMemory)
+	{
+		Out.bTransient = true;
+		SBuildOutputs outputs;
+		std::vector<SDdcInput> inputs;
+		std::vector<FString> needed;
+		std::vector<SDiagnostic> diagnostics;
+		const EBuildResult result = Build(Source, Settings, outputs, inputs, needed, diagnostics);
+		for (const SDiagnostic& diagnostic : diagnostics)
+		{
+			Out.Entry.Diagnostics.push_back(DescribeDiagnostic(diagnostic));
+		}
+		if (result == EBuildResult::NeedInputs)
+		{
+			Out.bRestarted = true;
+			return SBuildStepResult::Need(std::move(needed));
+		}
+		if (result == EBuildResult::Cancelled)
+		{
+			return SBuildStepResult::Failure("cancelled");
+		}
+		if (result != EBuildResult::Ok)
+		{
+			return Fail(FString::Format("the {} builder failed", Plan.BuilderInfo.Name));
+		}
+		if (const FString why = CheckOutputs(outputs); !why.IsEmpty())
+		{
+			return Fail(FString::Format("the {} builder's outputs cannot be published: {}", Plan.BuilderInfo.Name, why));
+		}
+		CAssetHeap& heap = Plan.Heap != nullptr ? *Plan.Heap : CAssetHeap::Get();
+		for (const SBuildOutputValue& value : outputs.Values)
+		{
+			if (value.Bytes.empty())
+			{
+				return Fail(FString::Format("its value '{}' is empty, which an in-memory build cannot publish", value.Name));
+			}
+			SAssetHeapBlock block = heap.Allocate(value.Bytes.size(), 16u, SAssetHeapTag { EAssetHeapClass::Payload,
+				static_cast<uint16>(Plan.Asset.AssetType) });
+			if (!block)
+			{
+				return Fail(FString::Format("{} bytes for its value '{}' cannot be had", value.Bytes.size(), value.Name));
+			}
+			std::memcpy(block.GetData(), value.Bytes.data(), value.Bytes.size());
+			Out.Blocks.push_back(std::move(block));
+		}
+		Out.Entry.Status = EBuildStatus::Ok;
+		Out.bSucceeded = true;
+		return SBuildStepResult::Success(EncodeUpstreamSummary(FStringView(), hash::SContentHash {}, InMemory));
+	}
+
+	SBuildStepResult Succeed ()
+	{
+		Out.bSucceeded = true;
+		return SBuildStepResult::Success(EncodeUpstreamSummary(Plan.Bucket, Out.Entry.Key));
+	}
+
+	SBuildStepResult Fail (FString Message)
+	{
+		Out.Entry.Status = EBuildStatus::Failed;
+		Out.Entry.Diagnostics.push_back(FString::Format("error: build step {}: {}", Plan.StepText, Message));
+		return SBuildStepResult::Failure(std::move(Message));
+	}
+
+	const SStepPlan& Plan;
+	SStepOutcome& Out;
+	CBuildStepContext& Step;
+};
+
+// One live step callable in the service's count (SImpl::LiveSteps): counted when made, uncounted when destroyed. Move-only,
+// as the scheduler's step callables are.
+class CStepToken
+{
+public:
+	explicit CStepToken (std::shared_ptr<std::atomic<uint32>> InLive) noexcept
+		: Live(std::move(InLive))
+	{
+		Live->fetch_add(1u, std::memory_order_acq_rel);
+	}
+
+	CStepToken (CStepToken&& Other) noexcept
+		: Live(std::move(Other.Live))
+	{}
+
+	CStepToken (const CStepToken&) = delete;
+	CStepToken& operator= (const CStepToken&) = delete;
+	CStepToken& operator= (CStepToken&&) = delete;
+
+	~CStepToken ()
+	{
+		if (Live)
+		{
+			Live->fetch_sub(1u, std::memory_order_acq_rel);
+		}
+	}
+
+private:
+	std::shared_ptr<std::atomic<uint32>> Live;
+};
+}
+
+
+// ---------------- The service ----------------
+
+struct CBuildService::SImpl
+{
+	// Where an asset's build stands, for Ensure.
+	enum class EAssetStatus : uint8
+	{
+		Unknown,     // not ensured yet, or its state was dropped (a source change, a retry, a cancelled step)
+		Building,    // a step is requested
+		Ready,       // published, as of ReadyRevision
+		Failed,      // no output to publish, as of ReadyRevision
+	};
+
+	struct SAssetState
+	{
+		EAssetStatus Status = EAssetStatus::Unknown;
+		uint64 Request = 0u;                   // the scheduler request while Building
+		FString StepText;
+		SBuildStepId Step;
+		uint64 RegistryRevision = 0u;          // the registry's revision Ready or Failed was decided at
+		uint64 BuilderRevision = 0u;           // the builder registry's
+		// Decision 55: the module builder its latest plan keyed with (empty for a Core builder's), its version and its
+		// module's CodeStamp then; NoteModuleRebuilds compares them with the builder registered now.
+		FString ModuleBuilder;
+		SGuid ModuleVersion;
+		platform::SCodeStamp ModuleCodeStamp;
+		FString Failure;                       // why it failed (also beside a Ready last good output)
+		bool bRetry = false;                   // a Retry cleared it: the next plan builds a recorded failure again
+		bool bBypass = false;                  // decision 36: rebuild without trusting BuildState or the DDC
+		bool bDeleteRecord = false;
+		FString DeleteBucket;
+		hash::SContentHash DeleteKey;
+	};
+
+	struct STransientState
+	{
+		uint64 InFlightRevision = 0u;           // 0: none in flight
+		uint64 InFlightRequest = 0u;
+		uint64 PublishedRevision = 0u;
+		std::shared_ptr<const reflect::CDataTree> PendingTree;
+		uint64 PendingRevision = 0u;
+	};
+
+	struct SCheckState
+	{
+		uint64 Request = 0u;
+		bool bDone = false;
+		bool bFailed = false;
+		FString Failure;
+	};
+
+	SBuildServiceDesc Desc;
+	std::unique_ptr<CBuildScheduler> Scheduler;
+	CBuildStateLog StateLog;
+	CBuildJournal Journal;
+	bool bLogsOpen = false;                     // the owner's logs are open for appending (until Quiesce closes them)
+	bool bQuiesced = false;                     // the gate: no step starts (Quiesce's first act); finished ones still commit
+	std::map<FString, SBuildStateEntry> Entries;   // by step text: the latest of each step, the log's and this run's
+	std::map<FString, std::optional<hash::SContentHash>> Crashed;   // by step text
+	std::map<SAssetId64, SAssetState> Assets;
+	std::map<SAssetId64, STransientState> Transients;
+	std::map<SAssetId64, SCheckState> Checks;
+	std::map<FString, std::shared_ptr<SStepRun>> Pending;   // plans made for a key, taken by the resolver
+	std::map<FString, std::shared_ptr<SStepRun>> Runs;      // every live step this service made, by key
+	std::map<SAssetId64, std::vector<SDdcValueLocation>> Published;   // stored outputs in the chunk source
+	std::map<SAssetId64, SUnsavedPublication> Unsaved;                // unsaved documents' transient builds in it
+	std::set<SAssetId64> Changed;
+	uint64 CheckedBuilderRevision = 0u;         // the builder registry's revision NoteModuleRebuilds last looked at
+	SBuildServiceCounters Counters;
+	std::atomic<void (*) (const SBuildStepId&)> ReadSourceHook { nullptr };
+	// Step callables alive (CStepToken): counted on the owner thread when Resolve makes one, uncounted wherever the
+	// scheduler or a worker destroys it, so a run a worker popped but has not started yet is counted too.
+	std::shared_ptr<std::atomic<uint32>> LiveSteps = std::make_shared<std::atomic<uint32>>(0u);
+
+	[[nodiscard]] CAssetHeap& GetHeap () const { return Desc.Heap != nullptr ? *Desc.Heap : CAssetHeap::Get(); }
+
+	// Pumps the pool's completions until no step callable of the service is alive (no worker holds one), however long that
+	// takes, with a warning every 10 s: for after a cancel, when a cancelled builder returns at its next IsCancelled. While
+	// the scheduler is there (Quiesce), whatever it was handed meanwhile is cancelled and committed too, so no node of its
+	// keeps a callable alive.
+	void WaitForLiveSteps ()
+	{
+		auto nextWarning = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+		while (LiveSteps->load(std::memory_order_acquire) != 0u)
+		{
+			Desc.Pool->PumpCompletions();
+			if (Scheduler)
+			{
+				Scheduler->CancelAll();
+				Scheduler->Tick();
+			}
+			(void)Desc.Pool->WaitForCompletions(0.05);
+			if (std::chrono::steady_clock::now() >= nextWarning)
+			{
+				log::Warning(log::Assets, "build service: still waiting for {} cancelled build step(s) to return from their builders",
+					LiveSteps->load(std::memory_order_acquire));
+				nextWarning += std::chrono::seconds(10);
+			}
+		}
+	}
+
+	// ---- Plans (main thread) ----
+
+	struct SPlanResult
+	{
+		std::shared_ptr<SStepRun> Run;
+		FString Failure;          // set when no plan can be made (Failed)
+		bool bNotYet = false;     // the registry does not know the id yet (its initial scan runs)
+		bool bNoBuild = false;    // with Failure: its importer is unavailable or names no build for it (never built)
+	};
+
+	SPlanResult MakePlan (SAssetId64 Id, EStepKind Kind)
+	{
+		SPlanResult result;
+		const CRegistryView& view = Desc.Registry->Live();
+		const std::optional<SRecordId> record = view.Find(Id);
+		SAssetData data;
+		if (!record || !view.GetRecord(*record, data))
+		{
+			if (!Desc.Registry->IsInitialScanComplete())
+			{
+				result.bNotYet = true;
+			}
+			else
+			{
+				result.Failure = FString::Format("asset {} is not in the registry", ToHex64(Id.Value));
+			}
+			return result;
+		}
+		// The asset record whose file and importer the (sub)asset belongs to.
+		const SRecordId owner = view.GetOwner(*record);
+		SAssetData ownerData;
+		if (!view.GetRecord(owner, ownerData))
+		{
+			result.Failure = FString::Format("{} has no asset record", data.MountPath);
+			return result;
+		}
+		const FStringView importerName = view.GetImporterName(owner);
+		const SImporterDesc* const importer = FindImporter(importerName);
+		if (importer == nullptr || FindImporterImplementation(*importer) == nullptr)
+		{
+			result.Failure = FString::Format("{}: its importer '{}' is not available in this build, so it is never built", data.MountPath,
+				importerName);
+			result.bNoBuild = true;
+			return result;
+		}
+
+		// The importer's builds, over its record as Analyze described it.
+		SAnalyzeResult analysis;
+		analysis.Type = ownerData.Type;
+		analysis.AssetType = ownerData.AssetType;
+		analysis.Status = EImportStatus::Analyzed;
+		analysis.Flags = ownerData.Flags;
+		reflect::TypeId rowType = reflect::InvalidTypeId;
+		view.ForEachSubEntry(owner, [&] (SRecordId Sub)
+		{
+			SAssetData sub;
+			if (view.GetRecord(Sub, sub))
+			{
+				SSubEntryDecl decl;
+				decl.Label = sub.Name;
+				decl.SubId = sub.Id.SubId;
+				decl.Type = sub.Type;
+				decl.Flags = sub.Flags;
+				if (rowType == reflect::InvalidTypeId)
+				{
+					rowType = sub.Type;
+				}
+				analysis.SubEntries.push_back(std::move(decl));
+			}
+		});
+		std::vector<SBuildRequest> builds;
+		GetImporterBuilds(*importer, analysis, builds);
+		const SBuildRequest* request = nullptr;
+		for (const SBuildRequest& build : builds)
+		{
+			if (build.SubId == data.Id.SubId)
+			{
+				request = &build;
+				break;
+			}
+		}
+		if (request == nullptr)
+		{
+			result.Failure = FString::Format("{}: its importer {} names no build for it", data.MountPath, importer->Name);
+			result.bNoBuild = true;
+			return result;
+		}
+		const std::optional<SRegisteredBuilder> builder = CBuilderRegistry::Get().Find(request->Builder);
+		if (!builder)
+		{
+			result.Failure = FString::Format("{}: no builder named '{}' is registered", data.MountPath, request->Builder);
+			return result;
+		}
+		const SAssetBuilderInfo& info = builder->Builder->GetInfo();
+		const STargetDesc& target = GetTargetDesc(Desc.Target);
+		if (info.bNeedsRhi && FStringView(target.Rhi) == "None")
+		{
+			result.Failure = FString::Format("{}: the {} builder needs an RHI, and target {} has none", data.MountPath, info.Name, target.Name);
+			return result;
+		}
+
+		auto run = std::make_shared<SStepRun>();
+		SStepPlan& plan = run->Plan;
+		plan.Kind = Kind;
+		plan.Id = Id;
+		plan.AssetMountPath = data.MountPath;
+		plan.FileMountPath = ownerData.MountPath;
+		plan.RecordType = ownerData.Type;
+		plan.Builder = builder->Builder;
+		plan.BuilderInfo = info;
+		plan.Bucket = info.Bucket;
+		plan.bImporterHasSettings = importer->GetSettings() != nullptr;
+		plan.Rules = &Desc.Registry->GetRules();
+		plan.Mounts = &Desc.Registry->GetMounts();
+		plan.View = Desc.Registry->Acquire();
+		plan.bScanComplete = Desc.Registry->IsInitialScanComplete();
+		plan.Ddc = Desc.Ddc;
+		plan.Heap = &GetHeap();
+		plan.Journal = bLogsOpen && !bQuiesced ? &Journal : nullptr;
+		plan.VerifyPercent = Desc.VerifyPercent;
+		plan.ReadSourceHook = &ReadSourceHook;
+
+		plan.Asset.Id = data.Id;
+		plan.Asset.Id64 = Id;
+		plan.Asset.AssetType = data.AssetType;
+		plan.Asset.Type = data.Type;
+		plan.Asset.RowType = ownerData.AssetType == EAssetTypeIndex::DataTable ? rowType : reflect::InvalidTypeId;
+
+		SKeyParts& parts = plan.KeyParts;
+		parts.Builder = info.Name;
+		parts.Origin = builder->Origin;
+		parts.ModuleVersion = info.Version;
+		parts.CodeStamp = builder->CodeStamp;
+		parts.Facet = info.Facet;
+		const STargetView targetView = MakeTargetView(Desc.Target, info.Facet);
+		parts.TargetRhi = targetView.Rhi;
+		parts.TargetName = targetView.Name;
+		if (data.Id.SubId != 0u)
+		{
+			parts.Label = data.Name;
+		}
+		if (ownerData.AssetType == EAssetTypeIndex::DataAsset || ownerData.AssetType == EAssetTypeIndex::DataTable)
+		{
+			const reflect::CTypeRegistry& types = reflect::CTypeRegistry::Get();
+			const reflect::TypeId schemaTypes[] = { ownerData.AssetType == EAssetTypeIndex::DataAsset ? ownerData.Type : reflect::InvalidTypeId,
+				plan.Asset.RowType };
+			for (const reflect::TypeId type : schemaTypes)
+			{
+				if (const reflect::STypeInfo* const typeInfo = type != reflect::InvalidTypeId ? types.Get(type) : nullptr)
+				{
+					parts.Schema.emplace_back(FString(typeInfo->Name), typeInfo->Schema);
+				}
+			}
+		}
+
+		// The step (§7.4 "BuildState storage"): one per (sub)asset, builder, label and facet value.
+		plan.Step.Asset = data.Id.Guid.ToString();
+		if (data.Id.SubId != 0u)
+		{
+			plan.Step.Asset.AppendFormat("#{}", ToHex64(data.Id.SubId));
+		}
+		plan.Step.Builder = info.Name;
+		plan.Step.Label = parts.Label;
+		plan.Step.Target = info.Facet == ETargetFacet::Rhi ? parts.TargetRhi : info.Facet == ETargetFacet::Platform ? parts.TargetName : FString();
+		plan.StepText = plan.Step.ToString();
+		plan.Asset.MountPath = plan.AssetMountPath;
+
+		// The source file, as the registry knows it.
+		if (const std::optional<uint32> fileRow = view.FindFileExact(ownerData.MountPath))
+		{
+			SFileData file;
+			if (view.GetFile(*fileRow, file))
+			{
+				plan.FileSize = file.Size;
+				plan.FileTime = file.MTime;
+				plan.FileIdentity = file.Identity;
+			}
+		}
+		if (const std::optional<std::filesystem::path> path = Desc.Registry->GetMounts().FromMountPath(ownerData.MountPath))
+		{
+			plan.SourcePath = *path;
+		}
+		else
+		{
+			result.Failure = FString::Format("{}: its file is in no mount", ownerData.MountPath);
+			return result;
+		}
+
+		if (const auto entry = Entries.find(plan.StepText); entry != Entries.end())
+		{
+			plan.Previous = entry->second;
+		}
+		if (const auto crashed = Crashed.find(plan.StepText); crashed != Crashed.end())
+		{
+			plan.bCrashed = true;
+			plan.CrashedKey = crashed->second;
+		}
+		result.Run = std::move(run);
+		return result;
+	}
+
+	// The registry's ContentHash of the plan's source, else the recorded entry's when the registry's stat is the one it was
+	// hashed at; nullopt when only a read can tell (the step then runs on a worker).
+	std::optional<hash::SContentHash> FindSourceHash (const SStepPlan& Plan) const
+	{
+		const CRegistryView& view = Desc.Registry->Live();
+		if (const std::optional<uint32> fileRow = view.FindFileExact(Plan.FileMountPath))
+		{
+			SFileData file;
+			if (view.GetFile(*fileRow, file) && file.ContentHash.IsValid())
+			{
+				return file.ContentHash;
+			}
+		}
+		if (Plan.Previous)
+		{
+			const SBuildSourceStamp& stamp = Plan.Previous->Source;
+			if (stamp.Hash.IsValid() && stamp.Size == Plan.FileSize && stamp.LastWriteTime == Plan.FileTime && Plan.FileIdentity.IsValid()
+				&& HasAllIdentity(stamp.Identity, Plan.FileIdentity))
+			{
+				return stamp.Hash;
+			}
+		}
+		return std::nullopt;
+	}
+
+	// Whether every recorded input can be judged current with no I/O, and is (Schema and Path inputs; a File input whose
+	// hash the registry holds). False also when one needs a read: the step runs on a worker then.
+	bool AreInputsCurrentOnMainThread (const SStepPlan& Plan, std::span<const SDdcInput> Inputs) const
+	{
+		const CRegistryView& view = Desc.Registry->Live();
+		for (const SDdcInput& input : Inputs)
+		{
+			if (input.Kind == "Schema")
+			{
+				const std::optional<reflect::SSchemaRecord> schema = FindSchema(input.Name);
+				if (!(schema ? HashSchemaInput(*schema) == input.Hash : !input.Hash.IsValid()))
+				{
+					return false;
+				}
+			}
+			else if (input.Kind == "Path")
+			{
+				if (CBuildContext::HashPathResolution(ResolvePathText(view, input.Name.View())) != input.Hash)
+				{
+					return false;
+				}
+			}
+			else if (input.Kind == "File")
+			{
+				const std::optional<uint32> fileRow = view.FindFileExact(input.Name);
+				SFileData file;
+				if (!fileRow || !view.GetFile(*fileRow, file) || !file.ContentHash.IsValid() || file.ContentHash != input.Hash
+					|| file.Size != input.Size)
+				{
+					return false;
+				}
+			}
+			else if (input.Kind == AbsentAssetInputKind)
+			{
+				const std::optional<SAssetId64> id = ParseId64(input.Name);
+				if (!id || input.Hash.IsValid() || !Desc.Registry->IsInitialScanComplete() || view.Find(*id))
+				{
+					return false;   // it appeared (or the scan cannot tell yet)
+				}
+			}
+			else
+			{
+				return false;   // an upstream's output: only its step can say
+			}
+		}
+		(void)Plan;
+		return true;
+	}
+
+	// ---- Requests ----
+
+	std::optional<SBuildStep> Resolve (FStringView Key)
+	{
+		std::shared_ptr<SStepRun> run;
+		if (const auto pending = Pending.find(FString(Key)); pending != Pending.end())
+		{
+			run = std::move(pending->second);
+			Pending.erase(pending);
+		}
+		else if (const std::optional<SAssetId64> id = ParseStoreKey(Key); id && !bQuiesced)
+		{
+			// An upstream a running step needs: its Store step, planned now (never after Quiesce: no step starts then).
+			SPlanResult plan = MakePlan(*id, EStepKind::Store);
+			if (!plan.Run)
+			{
+				return std::nullopt;
+			}
+			run = std::move(plan.Run);
+		}
+		else
+		{
+			return std::nullopt;
+		}
+		run->Plan.SchedulerKey = Key;
+		Runs[FString(Key)] = run;
+		SBuildStep step;
+		step.Key = Key;
+		// Counted from here until the callable dies: a run the scheduler cancelled may still be on a worker (popped, not
+		// started, or going on until it sees IsCancelled), and the service waits for every one before it goes (its plan
+		// points at the service's journal and hook and the registry's rules).
+		step.Run = [run, token = CStepToken(LiveSteps)] (CBuildStepContext& Context) -> SBuildStepResult
+		{
+			CStepRunner runner(*run, Context);
+			return runner.Execute();
+		};
+		return step;
+	}
+
+	uint64 RequestStep (const std::shared_ptr<SStepRun>& Run, EBuildPriority Priority, FBuildCompletion OnComplete)
+	{
+		const FString key = Run->Plan.SchedulerKey;
+		if (!Scheduler->FindStepState(key))
+		{
+			Pending[key] = Run;   // the resolver takes it
+		}
+		return Scheduler->Request(key.View(), Priority, std::move(OnComplete));
+	}
+
+	// ---- Publications and DrainChanged (BuildProvider.h) ----
+	//
+	// DrainChanged lists what changed without a catalog change: an unsaved document's transient build published, and that
+	// transient dropped for the stored (or a VCS001 in-memory) output once its file changed. A stored output replacing
+	// another is a source, settings or input change the manager hears from the catalog and loads itself; an in-memory
+	// output of a VCS001 source or a Transient builder answers the manager's own load. Neither is listed.
+
+	// The registry's row of a source file, as far as a change of it goes (a save through WriteFileAtomic replaces the file).
+	[[nodiscard]] SSourceFileStamp ReadFileStamp (FStringView FileMountPath) const
+	{
+		SSourceFileStamp stamp;
+		const CRegistryView& view = Desc.Registry->Live();
+		if (const std::optional<uint32> fileRow = view.FindFileExact(FileMountPath))
+		{
+			SFileData file;
+			if (view.GetFile(*fileRow, file))
+			{
+				stamp.Size = file.Size;
+				stamp.MTime = file.MTime;
+				stamp.Identity = file.Identity;
+			}
+		}
+		return stamp;
+	}
+
+	[[nodiscard]] static SSourceFileStamp GetPlanStamp (const SStepPlan& Plan) noexcept
+	{
+		return SSourceFileStamp { Plan.FileSize, Plan.FileTime, Plan.FileIdentity };
+	}
+
+	// Id's publication is an unsaved document's transient build whose file still has Stamp and whose blocks still decode:
+	// it stays in service, over whatever a stored step brings (decision 25: the runtime never reverts to the saved values
+	// behind the inspector's back). One a module reload left undecodable (StillDecodes) is replaced by the stored output
+	// until the dirty-documents hook's build of the edit lands.
+	[[nodiscard]] bool KeepsUnsaved (SAssetId64 Id, const SSourceFileStamp& Stamp) const
+	{
+		const auto unsaved = Unsaved.find(Id);
+		return unsaved != Unsaved.end() && unsaved->second.Stamp == Stamp && StillDecodes(unsaved->second);
+	}
+
+	// A transient build of Id is building or waiting to (RunTransient): it publishes the edit for the schema of now.
+	[[nodiscard]] bool HasTransientUnderway (SAssetId64 Id) const
+	{
+		const auto transient = Transients.find(Id);
+		return transient != Transients.end() && (transient->second.InFlightRevision != 0u || transient->second.PendingTree != nullptr);
+	}
+
+	void Publish (SAssetId64 Id, const std::vector<SDdcValueLocation>& Locations)
+	{
+		auto published = Published.find(Id);
+		const bool bReplacesUnsaved = Unsaved.contains(Id);
+		if (!bReplacesUnsaved && published != Published.end() && published->second == Locations)
+		{
+			return;
+		}
+		if (Desc.ChunkSource != nullptr)
+		{
+			if (!Desc.ChunkSource->Publish(Id, Locations))
+			{
+				log::Error(log::Assets, "build: the chunk source refused the locations of asset {}", ToHex64(Id.Value));
+				return;
+			}
+			++Counters.Publications;
+		}
+		if (bReplacesUnsaved)
+		{
+			Unsaved.erase(Id);
+			Changed.insert(Id);   // the unsaved transient dropped for the stored output
+		}
+		Published[Id] = Locations;
+	}
+
+	void AppendState (const SBuildStateEntry& Entry)
+	{
+		Entries[Entry.Step.ToString()] = Entry;
+		if (bLogsOpen)   // also while Quiesce lets the running steps finish: it closes the logs after them
+		{
+			FString error;
+			if (StateLog.Append(Entry, &error))
+			{
+				++Counters.StateAppends;
+			}
+			else
+			{
+				log::Warning(log::Assets, "build step {}: BuildState.log refused its record: {}", Entry.Step.ToString(), error);
+			}
+		}
+	}
+
+	void MarkDecided (SAssetState& State, EAssetStatus Status)
+	{
+		State.Status = Status;
+		State.Request = 0u;
+		State.RegistryRevision = Desc.Registry->GetRevision();
+		State.BuilderRevision = CBuilderRegistry::Get().GetRevision();
+	}
+
+	// Decision 55: the module builder a plan keyed with, for NoteModuleRebuilds.
+	static void NoteBuilder (SAssetState& State, const SKeyParts& Parts)
+	{
+		const bool bModule = Parts.Origin == EBuilderOrigin::Module;
+		State.ModuleBuilder = bModule ? Parts.Builder : FString();
+		State.ModuleVersion = bModule ? Parts.ModuleVersion : SGuid {};
+		State.ModuleCodeStamp = bModule ? Parts.CodeStamp : platform::SCodeStamp {};
+	}
+
+	/**
+	 * Decision 55 ("rebuild after every module rebuild, never go stale"): once the builder registry moved, every Ready or
+	 * Failed asset whose latest plan keyed with a module builder that is registered now under another CodeStamp or version
+	 * - its module was rebuilt and loaded again - is planned anew at its next Ensure (Unknown) and listed in Changed, so the
+	 * manager reloads a held payload through a shadow and frees an unheld Cached one instead of serving the old builder's
+	 * output (nothing else ensures a resident slot again: a game builder's output is usually of a Core type, which no
+	 * barrier unbinds). A builder released and not registered again yet (between the barrier and the load) changes nothing
+	 * until it is; one registered again under the same stamp and version (a reload of the same image) lists nothing.
+	 */
+	void NoteModuleRebuilds ()
+	{
+		const CBuilderRegistry& builders = CBuilderRegistry::Get();
+		const uint64 revision = builders.GetRevision();
+		if (revision == CheckedBuilderRevision)
+		{
+			return;
+		}
+		CheckedBuilderRevision = revision;
+		for (auto& [id, state] : Assets)
+		{
+			if (state.ModuleBuilder.IsEmpty() || (state.Status != EAssetStatus::Ready && state.Status != EAssetStatus::Failed))
+			{
+				continue;
+			}
+			const std::optional<SRegisteredBuilder> builder = builders.Find(state.ModuleBuilder);
+			if (!builder || (builder->Origin == EBuilderOrigin::Module && builder->CodeStamp == state.ModuleCodeStamp
+				&& builder->Builder->GetInfo().Version == state.ModuleVersion))
+			{
+				continue;
+			}
+			state.Status = EAssetStatus::Unknown;
+			Changed.insert(id);
+		}
+	}
+
+	// The commit of a Store step's request (owner thread, inside the scheduler's Tick).
+	void CommitStore (SAssetId64 Id, const FString& Key, const SBuildOutcome& Outcome)
+	{
+		const auto runIt = Runs.find(Key);
+		const std::shared_ptr<SStepRun> run = runIt != Runs.end() ? runIt->second : nullptr;
+		SAssetState& state = Assets[Id];
+		state.Request = 0u;
+		if (Outcome.Outcome == EBuildOutcome::Cancelled || run == nullptr)
+		{
+			state.Status = EAssetStatus::Unknown;   // the next Ensure asks again
+			return;
+		}
+		SStepOutcome& out = run->Outcome;
+		++Counters.Steps;
+		Counters.Builds += out.BuildCount;
+		Counters.Restarts += Outcome.Restarts;
+		Counters.JournalAppends += out.JournalLines;
+		state.bBypass = false;
+		state.bDeleteRecord = false;
+		state.bRetry = false;
+		state.StepText = run->Plan.StepText;
+		state.Step = run->Plan.Step;
+		NoteBuilder(state, run->Plan.KeyParts);
+		// An unsaved document's transient build published while this step ran, over a file this step read unchanged: it
+		// stays in service, and this step only records what it found.
+		const bool bKeepUnsaved = KeepsUnsaved(Id, GetPlanStamp(run->Plan));
+
+		if (Outcome.Outcome == EBuildOutcome::Succeeded && out.bSucceeded)
+		{
+			if (out.bTransient)
+			{
+				if (bKeepUnsaved)
+				{
+					++Counters.TransientBuilds;
+					out.Blocks.clear();
+				}
+				else
+				{
+					CommitTransientBlocks(Id, out, nullptr);
+				}
+				state.Failure.Clear();
+				MarkDecided(state, EAssetStatus::Ready);
+				return;
+			}
+			Counters.DdcHits += out.bDdcHit ? 1u : 0u;
+			Counters.WorkerStateHits += out.bStateHit ? 1u : 0u;
+			Counters.VerifyChecks += out.bVerified ? 1u : 0u;
+			if (out.bVerifyMismatch)
+			{
+				++Counters.VerifyMismatches;
+				log::Error(log::Assets, "{}", out.Entry.Diagnostics.back());
+			}
+			// A worker's BuildState hit records the source's new stamp (its content is unchanged), so the next start judges it
+			// on the main thread again.
+			if (!out.bStateHit || !run->Plan.Previous || !(out.Entry.Source == run->Plan.Previous->Source))
+			{
+				AppendState(out.Entry);
+			}
+			if (out.Entry.Status == EBuildStatus::Ok)
+			{
+				// It ran to its end: a crash recorded for it is over (the journal's E line said so too).
+				Crashed.erase(run->Plan.StepText);
+			}
+			if (!bKeepUnsaved)
+			{
+				Publish(Id, out.Entry.Locations);
+			}
+			state.Failure.Clear();
+			MarkDecided(state, EAssetStatus::Ready);
+			return;
+		}
+
+		// Failed: the step, the scheduler (a cycle, an input that failed) or a crash refusal.
+		++Counters.Failed;
+		FString why;
+		for (const FString& line : out.Entry.Diagnostics)
+		{
+			why.AppendFormat("{}{}", why.IsEmpty() ? "" : "\n", line);
+		}
+		for (const FString& line : Outcome.Diagnostics)
+		{
+			if (!why.Contains(line))
+			{
+				why.AppendFormat("{}{}", why.IsEmpty() ? "" : "\n", line);
+			}
+		}
+		if (why.IsEmpty())
+		{
+			why = FString::Format("build step {} failed", run->Plan.StepText);
+		}
+		state.Failure = why;
+		// What BuildState keeps: a builder's failure, under the key it failed with and with the inputs it read. Not a crash
+		// refusal (the journal holds it), not an in-memory step's (decision 46: never written to BuildState), not a failure
+		// the scheduler gave a step whose input failed or that is part of a cycle (the input's own step records its failure;
+		// with no inputs recorded here, it would refuse this step after that input is fixed), not a DDC write or read-back
+		// failure, and not a recorded failure found still current with the same source stamp (nothing new).
+		const bool bSchedulerFailure = out.bRestarted;
+		const bool bUnchangedRecord = out.bStateHit && run->Plan.Previous && out.Entry.Source == run->Plan.Previous->Source;
+		if (out.bCrashRefused)
+		{
+			++Counters.CrashedRefusals;
+		}
+		else if (out.Entry.StaticKey.IsValid() && out.bRecordFailure && !out.bTransient && !bSchedulerFailure && !bUnchangedRecord)
+		{
+			// Recorded under the key it failed with, beside the last good output (decision 54).
+			SBuildStateEntry entry = out.Entry;
+			entry.Status = EBuildStatus::Failed;
+			if (entry.Diagnostics.empty())
+			{
+				entry.Diagnostics.push_back(why);
+			}
+			for (const FString& line : Outcome.Diagnostics)
+			{
+				if (std::find(entry.Diagnostics.begin(), entry.Diagnostics.end(), line) == entry.Diagnostics.end())
+				{
+					entry.Diagnostics.push_back(line);
+				}
+			}
+			if (run->Plan.Previous)
+			{
+				entry.Key = run->Plan.Previous->Key;
+				entry.Locations = run->Plan.Previous->Locations;
+			}
+			else
+			{
+				entry.Key = hash::SContentHash {};
+				entry.Locations.clear();
+			}
+			AppendState(entry);
+		}
+		log::Error(log::Assets, "{}: {}", run->Plan.AssetMountPath, why);
+		// A failed step keeps its last good output in service; a crashed one does not (decision 54: Ensure answers Failed,
+		// naming the step, until a Retry or a source change), so nothing older is published for it.
+		const std::vector<SDdcValueLocation>* lastGood = !out.bCrashRefused && run->Plan.Previous && run->Plan.Previous->Status != EBuildStatus::Crashed
+			&& !run->Plan.Previous->Locations.empty() ? &run->Plan.Previous->Locations : nullptr;
+		if (bKeepUnsaved && !out.bCrashRefused)
+		{
+			MarkDecided(state, EAssetStatus::Ready);   // the unsaved transient still serves
+		}
+		else if (lastGood != nullptr)
+		{
+			Publish(Id, *lastGood);
+			MarkDecided(state, EAssetStatus::Ready);
+		}
+		else
+		{
+			MarkDecided(state, EAssetStatus::Failed);
+		}
+	}
+
+	/**
+	 * Publishes an in-memory output's blocks. Unsaved (an unsaved document's build, RunTransient) holds the registry's
+	 * stamp of its file: the publication is listed and stays in service over stored outputs until that file changes. Null
+	 * (a VCS001 source, a Transient builder, a rebuild whose record is held: the answer to a load) is listed only when it
+	 * drops an unsaved one.
+	 */
+	void CommitTransientBlocks (SAssetId64 Id, SStepOutcome& Out, const SUnsavedPublication* UnsavedPublication)
+	{
+		++Counters.TransientBuilds;
+		if (Desc.ChunkSource != nullptr && Desc.ChunkSource->PublishTransient(Id, Out.Blocks))
+		{
+			++Counters.Publications;
+		}
+		Published.erase(Id);
+		if (UnsavedPublication != nullptr)
+		{
+			Unsaved[Id] = *UnsavedPublication;
+			Changed.insert(Id);   // a transient build published
+		}
+		else if (Unsaved.erase(Id) > 0u)
+		{
+			Changed.insert(Id);   // an unsaved transient dropped for the in-memory output of the changed file
+		}
+		Out.Blocks.clear();
+	}
+
+	void CommitTransient (SAssetId64 Id, uint64 Revision, const FString& Key, const SBuildOutcome& Outcome)
+	{
+		STransientState& transient = Transients[Id];
+		if (transient.InFlightRevision == Revision)
+		{
+			transient.InFlightRevision = 0u;
+			transient.InFlightRequest = 0u;
+		}
+		const auto runIt = Runs.find(Key);
+		if (runIt != Runs.end())
+		{
+			SStepOutcome& out = runIt->second->Outcome;
+			Counters.Builds += out.BuildCount;
+			if (Outcome.Outcome == EBuildOutcome::Succeeded && out.bSucceeded && Revision > transient.PublishedRevision)
+			{
+				// The file's stamp now, not at the request: a save the registry committed meanwhile is already in it. The schema
+				// is the plan's, which the builder ran with.
+				const SStepPlan& plan = runIt->second->Plan;
+				const SUnsavedPublication unsaved { plan.FileMountPath, ReadFileStamp(plan.FileMountPath), plan.KeyParts.Schema,
+					plan.Asset.RowType != reflect::InvalidTypeId };
+				CommitTransientBlocks(Id, out, &unsaved);
+				transient.PublishedRevision = Revision;
+			}
+			else if (Outcome.Outcome == EBuildOutcome::Failed)
+			{
+				++Counters.Failed;
+				for (const FString& line : out.Entry.Diagnostics)
+				{
+					log::Warning(log::Assets, "transient build of {}: {}", runIt->second->Plan.AssetMountPath, line);
+				}
+			}
+		}
+		// The latest pending edit builds next.
+		if (transient.PendingTree && transient.InFlightRevision == 0u)
+		{
+			std::shared_ptr<const reflect::CDataTree> tree = std::move(transient.PendingTree);
+			const uint64 revision = transient.PendingRevision;
+			transient.PendingTree.reset();
+			StartTransient(Id, std::move(tree), revision);
+		}
+	}
+
+	void StartTransient (SAssetId64 Id, std::shared_ptr<const reflect::CDataTree> Tree, uint64 Revision)
+	{
+		if (bQuiesced)
+		{
+			// Decision 6's gate: no step starts after Quiesce, an unsaved edit's included (the barrier runs no builder).
+			log::Verbose(log::Assets, "transient build of asset {} (revision {}) skipped: the build service has quiesced", ToHex64(Id.Value),
+				Revision);
+			return;
+		}
+		SPlanResult plan = MakePlan(Id, EStepKind::Transient);
+		if (!plan.Run)
+		{
+			log::Warning(log::Assets, "transient build of asset {}: {}", ToHex64(Id.Value),
+				plan.bNotYet ? FStringView("the registry does not know it yet") : plan.Failure.View());
+			return;
+		}
+		plan.Run->Plan.TransientTree = std::move(Tree);
+		plan.Run->Plan.Revision = Revision;
+		plan.Run->Plan.SchedulerKey = MakeTransientKey(Id, Revision);
+		plan.Run->Plan.bCrashed = false;   // an unsaved edit is no retry of a crash: it builds
+		STransientState& transient = Transients[Id];
+		transient.InFlightRevision = Revision;
+		const FString key = plan.Run->Plan.SchedulerKey;
+		transient.InFlightRequest = RequestStep(plan.Run, EBuildPriority::Escalated, [this, Id, Revision, key] (const SBuildOutcome& Outcome)
+		{
+			CommitTransient(Id, Revision, key, Outcome);
+		});
+	}
+
+	void ForgetFinishedRuns ()
+	{
+		for (auto it = Runs.begin(); it != Runs.end();)
+		{
+			if (!Scheduler->FindStepState(it->first))
+			{
+				it = Runs.erase(it);
+			}
+			else
+			{
+				++it;
+			}
+		}
+	}
+
+	EEnsureResult Ensure (SAssetId64 Id, EBuildPriority Priority, EBuildCheck Check)
+	{
+		frt_assert(Desc.Pool->IsOwnerThread());
+		if (Check == EBuildCheck::Determinism)
+		{
+			return EnsureCheck(Id, Priority);
+		}
+		SAssetState& state = Assets[Id];
+		if (state.Status != EAssetStatus::Building)
+		{
+			if (const auto unsaved = Unsaved.find(Id); unsaved != Unsaved.end())
+			{
+				if (ReadFileStamp(unsaved->second.FileMountPath) == unsaved->second.Stamp)
+				{
+					if (StillDecodes(unsaved->second))
+					{
+						// An unsaved document's transient build serves until its file changes (decision 25), whatever else the
+						// registry committed: no stored output is published over it.
+						state.Failure.Clear();
+						MarkDecided(state, EAssetStatus::Ready);
+						return EEnsureResult::Ready;
+					}
+					if (HasTransientUnderway(Id))
+					{
+						// A module reload changed what its blocks' decode checks (StillDecodes, decision 24); the dirty-documents
+						// hook builds the edit again (decision 25): asked again until that build lands.
+						return EEnsureResult::Building;
+					}
+				}
+				// Its file changed, or it no longer decodes with no build of the edit under way: the stored output replaces it, and
+				// DrainChanged says so.
+				state.Status = EAssetStatus::Unknown;
+			}
+		}
+		switch (state.Status)
+		{
+			case EAssetStatus::Building:
+				Scheduler->Escalate(state.Request, Priority);
+				return EEnsureResult::Building;
+			case EAssetStatus::Ready:
+			case EAssetStatus::Failed:
+				if (state.RegistryRevision == Desc.Registry->GetRevision() && state.BuilderRevision == CBuilderRegistry::Get().GetRevision())
+				{
+					return state.Status == EAssetStatus::Ready ? EEnsureResult::Ready : EEnsureResult::Failed;
+				}
+				break;
+			case EAssetStatus::Unknown:
+				break;
+		}
+
+		SPlanResult plan = MakePlan(Id, EStepKind::Store);
+		if (plan.bNotYet)
+		{
+			return EEnsureResult::Building;   // asked again once the scan knows it (decision 52)
+		}
+		if (!plan.Run)
+		{
+			state.Failure = plan.Failure;
+			MarkDecided(state, EAssetStatus::Failed);
+			return EEnsureResult::Failed;
+		}
+		SStepPlan& p = plan.Run->Plan;
+		p.bRetry = state.bRetry;
+		p.bBypass = state.bBypass;
+		p.bDeleteRecord = state.bDeleteRecord;
+		p.DeleteBucket = state.DeleteBucket;
+		p.DeleteKey = state.DeleteKey;
+		state.StepText = p.StepText;
+		state.Step = p.Step;
+		NoteBuilder(state, p.KeyParts);
+
+		// VCS001 (CRLF in a hashed text file) builds in memory and still loads (decision 46).
+		bool bVcs001 = false;
+		Desc.Registry->Live().ForEachDiagnosticAt(p.FileMountPath, [&bVcs001] (EProblemSource, const SDiagnostic& Diagnostic)
+		{
+			bVcs001 = bVcs001 || Diagnostic.Code == Vcs001;
+		});
+		if (bVcs001)
+		{
+			p.Kind = EStepKind::Transient;
+		}
+
+		// 1. The fast path: a current BuildState entry, judged with no I/O. An entry -Ddc:Verify selects goes to a worker,
+		// which rebuilds and compares it (decision 48).
+		const bool bVerifyEntry = p.Previous && p.Previous->Status == EBuildStatus::Ok && IsSelectedForVerify(p.Previous->Key, Desc.VerifyPercent);
+		if (p.Kind == EStepKind::Store && !p.bBypass && !p.bImporterHasSettings && p.Previous && !bVerifyEntry)
+		{
+			if (const std::optional<hash::SContentHash> sourceHash = FindSourceHash(p))
+			{
+				SBuilderKeyVersion version;
+				const std::optional<std::vector<uint8>> keyBlob = MakeKeyBlob(p.KeyParts, *p.Builder, SResolvedSettings {}, &*sourceHash,
+					p.FileSize, version, nullptr);
+				if (keyBlob && MakeStaticKey(*keyBlob) == p.Previous->StaticKey && AreInputsCurrentOnMainThread(p, p.Previous->Inputs))
+				{
+					const bool bCrashedNow = p.bCrashed && (!p.CrashedKey || *p.CrashedKey == p.Previous->StaticKey);
+					if (!bCrashedNow && p.Previous->Status == EBuildStatus::Ok && !p.Previous->Locations.empty())
+					{
+						++Counters.StateHits;
+						Publish(Id, p.Previous->Locations);
+						state.Failure.Clear();
+						state.bRetry = false;
+						MarkDecided(state, EAssetStatus::Ready);
+						return EEnsureResult::Ready;
+					}
+					if (!bCrashedNow && p.Previous->Status == EBuildStatus::Failed && !p.bRetry)
+					{
+						FString why;
+						for (const FString& line : p.Previous->Diagnostics)
+						{
+							why.AppendFormat("{}{}", why.IsEmpty() ? "" : "\n", line);
+						}
+						state.Failure = why.IsEmpty() ? FString::Format("build step {} failed", p.StepText) : why;
+						if (!p.Previous->Locations.empty())
+						{
+							Publish(Id, p.Previous->Locations);
+							MarkDecided(state, EAssetStatus::Ready);
+							return EEnsureResult::Ready;
+						}
+						MarkDecided(state, EAssetStatus::Failed);
+						return EEnsureResult::Failed;
+					}
+				}
+			}
+		}
+		if (bQuiesced)
+		{
+			state.Failure = FString::Format("{}: the build service has quiesced: no new build step runs", p.AssetMountPath);
+			MarkDecided(state, EAssetStatus::Failed);
+			return EEnsureResult::Failed;
+		}
+
+		// 2. A step.
+		p.SchedulerKey = p.Kind == EStepKind::Transient ? MakeTransientKey(Id, 0u) : MakeStoreKey(Id);
+		state.Status = EAssetStatus::Building;
+		const FString key = p.SchedulerKey;
+		state.Request = RequestStep(plan.Run, Priority, [this, Id, key] (const SBuildOutcome& Outcome) { CommitStore(Id, key, Outcome); });
+		return EEnsureResult::Building;
+	}
+
+	EEnsureResult EnsureCheck (SAssetId64 Id, EBuildPriority Priority)
+	{
+		SCheckState& check = Checks[Id];
+		if (check.Request != 0u && !check.bDone)
+		{
+			return EEnsureResult::Building;
+		}
+		if (check.bDone)
+		{
+			return check.bFailed ? EEnsureResult::Failed : EEnsureResult::Ready;
+		}
+		if (bQuiesced)
+		{
+			check.bDone = true;
+			check.bFailed = true;
+			check.Failure = "the build service has quiesced";
+			return EEnsureResult::Failed;
+		}
+		SPlanResult plan = MakePlan(Id, EStepKind::Check);
+		if (plan.bNotYet)
+		{
+			return EEnsureResult::Building;
+		}
+		if (!plan.Run)
+		{
+			check.bDone = true;
+			check.bFailed = true;
+			check.Failure = plan.Failure;
+			return EEnsureResult::Failed;
+		}
+		plan.Run->Plan.SchedulerKey = MakeCheckKey(Id);
+		plan.Run->Plan.bCrashed = false;
+		const FString key = plan.Run->Plan.SchedulerKey;
+		check.Request = RequestStep(plan.Run, Priority, [this, Id, key] (const SBuildOutcome& Outcome)
+		{
+			SCheckState& done = Checks[Id];
+			done.bDone = true;
+			const auto runIt = Runs.find(key);
+			SStepOutcome* out = runIt != Runs.end() ? &runIt->second->Outcome : nullptr;
+			if (out != nullptr)
+			{
+				Counters.Builds += out->BuildCount;
+			}
+			++Counters.DeterminismChecks;
+			done.bFailed = Outcome.Outcome != EBuildOutcome::Succeeded;
+			if (out != nullptr && out->bDeterminismMismatch)
+			{
+				++Counters.DeterminismMismatches;
+			}
+			if (done.bFailed)
+			{
+				for (const FString& line : (out != nullptr ? out->Entry.Diagnostics : Outcome.Diagnostics))
+				{
+					done.Failure.AppendFormat("{}{}", done.Failure.IsEmpty() ? "" : "\n", line);
+				}
+				if (done.Failure.IsEmpty())
+				{
+					done.Failure = Outcome.Outcome == EBuildOutcome::Cancelled ? FString("cancelled") : FString("the check failed");
+				}
+				log::Error(log::Assets, "determinism check: {}", done.Failure);
+			}
+		});
+		return EEnsureResult::Building;
+	}
+};
+
+
+CBuildService::CBuildService (std::unique_ptr<SImpl> InImpl)
+	: Impl(std::move(InImpl))
+{
+}
+
+CBuildService::~CBuildService ()
+{
+	if (Impl)
+	{
+		frt_assert(Impl->Desc.Pool->IsOwnerThread());
+		// Every open request is cancelled and the scheduler goes, dropping its callbacks unrun and the callables of steps
+		// no worker holds. A run a worker holds - popped and about to start, or going on until its next IsCancelled - keeps
+		// its callable until the worker lets go of it, and the service waits for every one, however long it takes: its plan
+		// points at this service's journal and hook and at the registry's rules. Then the logs close with the members.
+		Impl->Scheduler->CancelAll();
+		Impl->Scheduler.reset();
+		Impl->Pending.clear();
+		Impl->Runs.clear();
+		Impl->WaitForLiveSteps();
+	}
+}
+
+EEnsureResult CBuildService::Ensure (SAssetId64 Id, ELoadPriority Priority)
+{
+	return Impl->Ensure(Id, ToBuildPriority(Priority), EBuildCheck::None);
+}
+
+EEnsureResult CBuildService::Ensure (SAssetId64 Id, EBuildPriority Priority, EBuildCheck Check)
+{
+	return Impl->Ensure(Id, Priority, Check);
+}
+
+void CBuildService::Escalate (SAssetId64 Id, ELoadPriority Priority)
+{
+	Escalate(Id, ToBuildPriority(Priority));
+}
+
+void CBuildService::Escalate (SAssetId64 Id, EBuildPriority Priority)
+{
+	const auto state = Impl->Assets.find(Id);
+	if (state != Impl->Assets.end() && state->second.Status == SImpl::EAssetStatus::Building)
+	{
+		Impl->Scheduler->Escalate(state->second.Request, Priority);
+	}
+	if (const auto transient = Impl->Transients.find(Id); transient != Impl->Transients.end() && transient->second.InFlightRequest != 0u)
+	{
+		Impl->Scheduler->Escalate(transient->second.InFlightRequest, Priority);
+	}
+}
+
+void CBuildService::Retry (SAssetId64 Id)
+{
+	SImpl::SAssetState& state = Impl->Assets[Id];
+	if (state.StepText.IsEmpty())
+	{
+		// Never ensured in this process: find its step to clear what the logs recorded.
+		SImpl::SPlanResult plan = Impl->MakePlan(Id, EStepKind::Store);
+		if (!plan.Run)
+		{
+			return;
+		}
+		state.StepText = plan.Run->Plan.StepText;
+		state.Step = plan.Run->Plan.Step;
+	}
+	if (Impl->Crashed.erase(state.StepText) > 0u && Impl->bLogsOpen)
+	{
+		FString error;
+		if (Impl->Journal.Retry(state.Step, &error))
+		{
+			++Impl->Counters.JournalAppends;
+		}
+	}
+	state.bRetry = true;
+	state.Failure.Clear();
+	if (state.Status != SImpl::EAssetStatus::Building)
+	{
+		state.Status = SImpl::EAssetStatus::Unknown;
+	}
+}
+
+void CBuildService::Tick (EPumpScope /*Scope*/)
+{
+	frt_assert(Impl->Desc.Pool->IsOwnerThread());
+	Impl->Scheduler->Tick();
+	Impl->ForgetFinishedRuns();
+}
+
+void CBuildService::RunTransient (SAssetId64 Id, const reflect::CDataTree& Tree, uint64 Revision)
+{
+	SImpl::STransientState& transient = Impl->Transients[Id];
+	if (Revision <= transient.PublishedRevision || Revision <= transient.InFlightRevision || Revision <= transient.PendingRevision)
+	{
+		return;   // not newer than what is published, building or waiting
+	}
+	auto tree = std::make_shared<const reflect::CDataTree>(Tree);
+	if (transient.InFlightRevision != 0u)
+	{
+		transient.PendingTree = std::move(tree);   // the latest only: one in flight, one pending
+		transient.PendingRevision = Revision;
+		return;
+	}
+	Impl->StartTransient(Id, std::move(tree), Revision);
+}
+
+EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)
+{
+	++Impl->Counters.Misses;
+	SImpl::SAssetState& state = Impl->Assets[Id];
+	if (state.Status == SImpl::EAssetStatus::Building)
+	{
+		return EEnsureResult::Building;
+	}
+	if (const auto unsaved = Impl->Unsaved.find(Id);
+		unsaved != Impl->Unsaved.end() && Impl->KeepsUnsaved(Id, Impl->ReadFileStamp(unsaved->second.FileMountPath)))
+	{
+		return EEnsureResult::Ready;   // the failed read was of an earlier stored output: an unsaved build in memory serves now
+	}
+	// The files of what was published close once their groups reported (the dispatcher's CloseFile), then the record goes
+	// in the rebuild's step (DeleteRecord on its worker).
+	if (const auto published = Impl->Published.find(Id); published != Impl->Published.end())
+	{
+		if (Impl->Desc.Dispatcher != nullptr && Impl->Desc.ChunkSource != nullptr)
+		{
+			for (const SDdcValueLocation& location : published->second)
+			{
+				if (const std::optional<uint32> file = Impl->Desc.ChunkSource->FindFileIndex(location.File))
+				{
+					Impl->Desc.Dispatcher->CloseFile(*file);
+				}
+			}
+		}
+		Impl->Published.erase(published);
+	}
+	state.bBypass = true;
+	if (const auto entry = Impl->Entries.find(state.StepText); entry != Impl->Entries.end() && entry->second.Key.IsValid())
+	{
+		state.bDeleteRecord = true;
+		state.DeleteBucket = entry->second.Step.Builder;
+		if (const std::optional<SRegisteredBuilder> builder = CBuilderRegistry::Get().Find(entry->second.Step.Builder))
+		{
+			state.DeleteBucket = builder->Builder->GetInfo().Bucket;
+		}
+		state.DeleteKey = entry->second.Key;
+	}
+	state.Status = SImpl::EAssetStatus::Unknown;
+	return Impl->Ensure(Id, EBuildPriority::Escalated, EBuildCheck::None);
+}
+
+bool CBuildService::GetFailure (SAssetId64 Id, FString& Out) const
+{
+	if (const auto check = Impl->Checks.find(Id); check != Impl->Checks.end() && check->second.bDone && check->second.bFailed)
+	{
+		Out += check->second.Failure;
+		return true;
+	}
+	const auto state = Impl->Assets.find(Id);
+	if (state == Impl->Assets.end() || state->second.Failure.IsEmpty())
+	{
+		return false;
+	}
+	Out += state->second.Failure;
+	return true;
+}
+
+double CBuildService::GetNextDeadline () const
+{
+	return -1.0;   // the scheduler keeps no timers: its steps finish through the pool's completions
+}
+
+bool CBuildService::IsIdle () const
+{
+	return Impl->Scheduler->IsIdle();
+}
+
+void CBuildService::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
+{
+	Impl->NoteModuleRebuilds();
+	std::set<SAssetId64> changed;
+	changed.swap(Impl->Changed);
+	for (const SAssetId64 id : changed)
+	{
+		Visit(id);
+	}
+}
+
+bool CBuildService::PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds)
+{
+	frt_assert(Impl->Desc.Pool->IsOwnerThread());
+	// The scheduler's own wait (it pumps the pool's completions and ticks); the service only forgets the runs each round
+	// committed, as Tick does.
+	return Impl->Scheduler->PumpUntil([this, &Done] ()
+	{
+		Impl->ForgetFinishedRuns();
+		return Done();
+	}, TimeoutSeconds);
+}
+
+EEnsureResult CBuildService::EnsureNow (SAssetId64 Id, EBuildPriority Priority, EBuildCheck Check, double TimeoutSeconds)
+{
+	EEnsureResult result = Ensure(Id, Priority, Check);
+	if (result != EEnsureResult::Building)
+	{
+		return result;
+	}
+	(void)PumpUntil([&] ()
+	{
+		result = Ensure(Id, Priority, Check);
+		return result != EEnsureResult::Building;
+	}, TimeoutSeconds);
+	return result;
+}
+
+void CBuildService::Quiesce ()
+{
+	frt_assert(Impl->Desc.Pool->IsOwnerThread());
+	if (Impl->bQuiesced)
+	{
+		return;
+	}
+	// Gate: no step starts from here. Queued and waiting steps are cancelled; running ones finish and commit.
+	Impl->bQuiesced = true;
+	std::vector<uint64> cancel;
+	for (const auto& [id, state] : Impl->Assets)
+	{
+		if (state.Status == SImpl::EAssetStatus::Building)
+		{
+			const auto run = Impl->Runs.find(MakeStoreKey(id));
+			const std::optional<EBuildStepState> stepState = run != Impl->Runs.end() ? Impl->Scheduler->FindStepState(run->first)
+				: std::optional<EBuildStepState>();
+			if (!stepState || *stepState != EBuildStepState::Running)
+			{
+				cancel.push_back(state.Request);
+			}
+		}
+	}
+	for (const auto& [id, transient] : Impl->Transients)
+	{
+		if (transient.InFlightRequest != 0u)
+		{
+			const std::optional<EBuildStepState> stepState = Impl->Scheduler->FindStepState(MakeTransientKey(id, transient.InFlightRevision));
+			if (!stepState || *stepState != EBuildStepState::Running)
+			{
+				cancel.push_back(transient.InFlightRequest);
+			}
+		}
+	}
+	for (const auto& [id, check] : Impl->Checks)
+	{
+		if (check.Request != 0u && !check.bDone)
+		{
+			cancel.push_back(check.Request);
+		}
+	}
+	for (const uint64 request : cancel)
+	{
+		(void)Impl->Scheduler->Cancel(request);
+	}
+	for (auto& [id, transient] : Impl->Transients)
+	{
+		transient.PendingTree.reset();
+	}
+	// The running steps finish (they may run a game builder's code) and commit; their logs' lines are the last.
+	(void)PumpUntil([this] () { return Impl->Scheduler->GetStats().Running == 0u; }, 60.0);
+	Impl->Scheduler->Tick();
+	// Every step that finished is committed; what is still queued (a request made while quiescing) is cancelled.
+	Impl->Scheduler->CancelAll();
+	Impl->Scheduler->Tick();
+	// A step can still be on a worker: one the wait above gave up on, or an upstream the scheduler stopped counting as
+	// running when the cancels above dropped the last step that needed it. Its builder sees the cancel and returns, and its
+	// E line has to reach the journal before the journal closes: a B line left without one is a crash at the next start.
+	Impl->WaitForLiveSteps();
+	if (Impl->bLogsOpen)
+	{
+		FString error;
+		if (!Impl->StateLog.Compact(&error))
+		{
+			log::Warning(log::Assets, "BuildState.log could not be compacted at exit: {}", error);
+		}
+		Impl->StateLog.Close();
+		Impl->Journal.Close();
+		Impl->bLogsOpen = false;
+	}
+}
+
+bool CBuildService::IsQuiesced () const noexcept
+{
+	return Impl->bQuiesced;
+}
+
+std::optional<std::vector<SDdcValueLocation>> CBuildService::GetLocations (SAssetId64 Id) const
+{
+	const auto published = Impl->Published.find(Id);
+	if (published == Impl->Published.end())
+	{
+		return std::nullopt;
+	}
+	return published->second;
+}
+
+bool CBuildService::HasBuild (SAssetId64 Id)
+{
+	const SImpl::SPlanResult plan = Impl->MakePlan(Id, EStepKind::Store);
+	return !plan.bNoBuild;
+}
+
+std::optional<SBuildStepId> CBuildService::FindStep (SAssetId64 Id) const
+{
+	const auto state = Impl->Assets.find(Id);
+	if (state == Impl->Assets.end() || state->second.StepText.IsEmpty())
+	{
+		return std::nullopt;
+	}
+	return state->second.Step;
+}
+
+std::vector<SBuildStepProblem> CBuildService::GetProblems () const
+{
+	std::map<FString, SBuildStepProblem> problems;
+	for (const auto& [text, entry] : Impl->Entries)
+	{
+		if (entry.Status != EBuildStatus::Ok)
+		{
+			problems[text] = SBuildStepProblem { entry.Step, entry.Status, entry.Diagnostics };
+		}
+	}
+	for (const auto& [text, key] : Impl->Crashed)
+	{
+		if (std::optional<SBuildStepId> step = SBuildStepId::Parse(text))
+		{
+			problems[text] = SBuildStepProblem { std::move(*step), EBuildStatus::Crashed,
+				{ FString("it crashed its process when it last ran; skipped until it is retried or its source changes") } };
+		}
+	}
+	std::vector<SBuildStepProblem> out;
+	for (auto& [text, problem] : problems)
+	{
+		out.push_back(std::move(problem));
+	}
+	return out;
+}
+
+SBuildServiceCounters CBuildService::GetCounters () const
+{
+	return Impl->Counters;
+}
+
+void CBuildService::ResetCounters ()
+{
+	Impl->Counters = SBuildServiceCounters {};
+}
+
+ETarget CBuildService::GetTarget () const noexcept
+{
+	return Impl->Desc.Target;
+}
+
+bool CBuildService::IsWriter () const noexcept
+{
+	return Impl->Desc.bWriter;
+}
+
+CDerivedDataCache& CBuildService::GetDdc () const noexcept
+{
+	return *Impl->Desc.Ddc;
+}
+
+void CBuildService::SetReadSourceHookForTest (void (*Hook) (const SBuildStepId& Step))
+{
+	Impl->ReadSourceHook.store(Hook, std::memory_order_release);
+}
+
+
+namespace
+{
+// The crash journal under Root as a process that does not own the mount reads it (decision 54). A B line without its E is a
+// crash once the process that wrote it is gone. While the mount's owner is alive (its Owner.lock names a running process),
+// a step it began since it started may be in its builder still, so only the steps from before its start count: an
+// earlier owner's crashes, which its Open kept. No lock, one that cannot be read, or one whose process is gone: every open
+// step is a crash.
+std::vector<SCrashedBuildStep> ReadCrashedStepsBesideTheOwner (const std::filesystem::path& Root)
+{
+	FString ownerStart;
+	if (const std::optional<std::vector<uint8>> lock = platform::ReadFileBytes(GetOwnerLockPath(Root), nullptr))
+	{
+		const FStringView text(reinterpret_cast<const char*>(lock->data()), static_cast<uint32>(lock->size()));
+		if (const std::optional<SLockOwner> owner = ParseOwnerLock(text); owner && platform::IsProcessAlive(owner->ProcessId))
+		{
+			ownerStart = owner->StartTime;
+		}
+	}
+	return CBuildJournal::ReadCrashedSteps(GetBuildJournalPath(Root), ownerStart.View());
+}
+}
+
+std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc, FString* OutError)
+{
+	const auto fail = [OutError] (FStringView Why) -> std::unique_ptr<CBuildService>
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = Why;
+		}
+		return nullptr;
+	};
+	if (Desc.Ddc == nullptr || !Desc.Ddc->IsOpen())
+	{
+		return fail("the build service needs an open derived-data cache");
+	}
+	if (Desc.Registry == nullptr)
+	{
+		return fail("the build service needs the asset registry");
+	}
+	if (Desc.Pool == nullptr || !Desc.Pool->IsOwnerThread())
+	{
+		return fail("the build service needs a worker pool, made on its owner thread");
+	}
+	if (static_cast<uint32>(Desc.Target) >= TargetCount)
+	{
+		return fail("the build service's target is unknown");
+	}
+
+	auto impl = std::make_unique<CBuildService::SImpl>();
+	impl->Desc = Desc;
+	CBuildService::SImpl* const self = impl.get();
+	SBuildSchedulerDesc schedulerDesc;
+	schedulerDesc.MaxInFlight = Desc.MaxInFlight;
+	schedulerDesc.CommitOrder = Desc.CommitOrder;
+	impl->Scheduler = std::make_unique<CBuildScheduler>(*Desc.Pool, [self] (FStringView Key) { return self->Resolve(Key); }, schedulerDesc);
+
+	// BuildState and the crash journal: the owner's are opened for appending, anyone else's read once (decision 36).
+	if (!Desc.StateRoot.empty())
+	{
+		const uint64 start = platform::ReadTimestamp();
+		const std::filesystem::path statePath = GetBuildStatePath(Desc.StateRoot);
+		const std::filesystem::path journalPath = GetBuildJournalPath(Desc.StateRoot);
+		const auto keep = [self] (const SBuildStateEntry& Entry) { self->Entries[Entry.Step.ToString()] = Entry; };
+		if (Desc.bWriter)
+		{
+			FString error;
+			if (!impl->StateLog.Open(statePath, &error) || !impl->Journal.Open(journalPath, &error))
+			{
+				return fail(FString::Format("the build state of {} cannot be opened: {}", FString::FromPath(Desc.StateRoot), error).View());
+			}
+			impl->bLogsOpen = true;
+			impl->StateLog.ForEachStep(keep);
+			for (SCrashedBuildStep& crashed : impl->Journal.GetCrashedStepKeys())
+			{
+				impl->Crashed[crashed.Step.ToString()] = crashed.StaticKey;
+			}
+		}
+		else
+		{
+			(void)CBuildStateLog::ReadEntries(statePath, keep);
+			for (SCrashedBuildStep& crashed : ReadCrashedStepsBesideTheOwner(Desc.StateRoot))
+			{
+				impl->Crashed[crashed.Step.ToString()] = crashed.StaticKey;
+			}
+		}
+		log::Verbose(log::Assets, "build service: {} steps and {} crashed steps of {} read in {:.1f} ms ({})", impl->Entries.size(),
+			impl->Crashed.size(), FString::FromPath(Desc.StateRoot), platform::TimestampToMilliseconds(platform::ReadTimestamp() - start),
+			Desc.bWriter ? "owner" : "read-only");
+	}
+	return std::unique_ptr<CBuildService>(new CBuildService(std::move(impl)));
+}
+
+std::vector<SBuildStepProblem> ReadBuildStepProblems (const std::filesystem::path& Root)
+{
+	std::map<FString, SBuildStepProblem> problems;
+	(void)CBuildStateLog::ReadEntries(GetBuildStatePath(Root), [&problems] (const SBuildStateEntry& Entry)
+	{
+		if (Entry.Status != EBuildStatus::Ok)
+		{
+			problems[Entry.Step.ToString()] = SBuildStepProblem { Entry.Step, Entry.Status, Entry.Diagnostics };
+		}
+	});
+	for (SCrashedBuildStep& crashed : ReadCrashedStepsBesideTheOwner(Root))
+	{
+		problems[crashed.Step.ToString()] = SBuildStepProblem { crashed.Step, EBuildStatus::Crashed,
+			{ FString("it crashed its process when it last ran; skipped until it is retried or its source changes") } };
+	}
+	std::vector<SBuildStepProblem> out;
+	for (auto& [text, problem] : problems)
+	{
+		out.push_back(std::move(problem));
+	}
+	return out;
+}
+}

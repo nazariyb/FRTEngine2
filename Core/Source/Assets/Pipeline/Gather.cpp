@@ -1000,7 +1000,8 @@ private:
 				Report(ESeverity::Error, Data004, Node, FString::Format("'{}' names no value of {}", text, Leaf.Name));
 				return;
 			}
-			CheckUnique(Field, text, Node, bFieldLevel);
+			// A former name is the entry: Unique compares the entry's name, as files written today say it.
+			CheckUnique(Field, entry->Name, Node, bFieldLevel);
 			STagValue value;
 			value.Type = ETagType::Enum;
 			value.Bits = static_cast<uint64>(entry->Value);
@@ -1090,16 +1091,17 @@ private:
 		AddTag(Field, std::move(value));
 	}
 
-	[[nodiscard]] static const reflect::SEnumEntryInfo* FindEnumEntry (const STypeInfo& Enum, FStringView Name) noexcept
+	// An entry by its name or a former name (reflect::FindEnumEntry, M6 decision 8): read through a former name, the record
+	// is LoadedThroughRedirect (is:redirected), as for a field's former name.
+	[[nodiscard]] const reflect::SEnumEntryInfo* FindEnumEntry (const STypeInfo& Enum, FStringView Name) noexcept
 	{
-		for (const reflect::SEnumEntryInfo& entry : Enum.EnumEntries)
+		bool bFormer = false;
+		const reflect::SEnumEntryInfo* entry = reflect::FindEnumEntry(Enum, Name, &bFormer);
+		if (entry != nullptr && bFormer)
 		{
-			if (entry.Name == Name)
-			{
-				return &entry;
-			}
+			Out.bThroughRedirect = true;
 		}
-		return nullptr;
+		return entry;
 	}
 
 	// bFieldLevel: Node is the field's own value (not an element), where Required applies.

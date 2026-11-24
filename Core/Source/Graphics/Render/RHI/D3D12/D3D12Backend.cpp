@@ -467,6 +467,9 @@ CD3D12Backend::CD3D12Backend (const SBackendDesc& Desc)
 {
 	CreateDevice();
 	CreateNvrhiDevice();
+	// The device the asset system's I/O backend gets (asset-manager M6 decision 10) is the one nvrhi reports, through the
+	// validation layer's wrapper as well: a DirectStorage queue and nvrhi's resources share one device.
+	frt_assert(GetNativeDeviceForIo() == GetDevice()->getNativeObject(nvrhi::ObjectTypes::D3D12_Device).pointer);
 	Caps = QueryCaps(Device.Get());
 	DXGI_ADAPTER_DESC1 desc = {};
 	Adapter->GetDesc1(&desc);
@@ -582,6 +585,14 @@ void CD3D12Backend::CreateDevice ()
 
 	THROW_IF_FAILED(Device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&Fence)));
 	FenceEvent = CreateEventEx(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
+}
+
+// The device CreateDevice made and CreateNvrhiDevice gave nvrhi::d3d12::createDevice, as ID3D12Device, the interface
+// DirectStorage's queue description takes: a static_cast of the void* back to ID3D12Device* is exact.
+void* CD3D12Backend::GetNativeDeviceForIo () const
+{
+	ID3D12Device* const device = Device.Get();
+	return device;
 }
 
 SDisplayOptions CD3D12Backend::GetDisplayOptions () const

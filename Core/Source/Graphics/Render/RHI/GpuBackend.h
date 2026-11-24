@@ -103,6 +103,13 @@ public:
 	// The nvrhi objects CDevice and the backend created (RHI/Device.h): right before it releases nvrhi's device,
 	// the backend logs "[rhi] error: ..." for every one still alive, in every configuration, and asserts.
 	virtual CLiveNvrhiObjects& GetLiveObjects () = 0;
+	// The native device the asset system's I/O backend may read into (asset-manager M6 decision 10): CRenderer::AttachAssets
+	// hands it to the streamable manager, which forwards it to its I/O backend (DirectStorage's, which only stores it in
+	// M6: GPU-destination queues come with the first GPU batch, M8). A void*, so the renderer passes it on without naming
+	// a native type; null from a backend whose device no I/O backend can use. The D3D12 backend returns the ID3D12Device
+	// it created and gave nvrhi, which is what nvrhi reports as its native device. Valid until the backend goes; the
+	// renderer detaches it first.
+	virtual void* GetNativeDeviceForIo () const = 0;
 
 	// One fence on the graphics queue. CRenderer chooses the values: +1 per frame, +1 per flush (R24).
 	virtual void Signal (uint64 Value) = 0;

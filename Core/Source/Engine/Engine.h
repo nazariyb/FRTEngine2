@@ -20,6 +20,7 @@
 
 namespace frt
 {
+class CAssetStage;
 class CGameModule;
 class CImGuiLayer;
 class CWindow;
@@ -27,12 +28,12 @@ class CWindow;
 
 namespace frt::assets
 {
+class CAssetManager;
 class CAssetRegistry;
 class CDerivedDataCache;
+class CLoadSet;
 class CFileWatcherService;
 class CMountTable;
-class CVcsProviderSet;
-struct SLifecycleDesc;
 }
 
 namespace frt::graphics
@@ -44,11 +45,6 @@ class CRenderer;
 namespace frt::jobs
 {
 class CWorkerPool;
-}
-
-namespace frt::platform
-{
-class CExclusiveFileLock;
 }
 
 
@@ -98,8 +94,10 @@ struct SEngineDesc
 /**
  * The module-release barrier's adapter for Core's process-wide registries (design §6.1, §6.7; Platform/ModuleRelease.h),
  * which know nothing of Engine/: in ReleaseModule the CPU profiler collects its pending scopes first
- * (CCpuProfiler::CollectPending: names still readable), then the type registry and the component registry release the
- * image's entries (CTypeRegistry::ReleaseModule, CComponentRegistry::ReleaseModule); in Verify (Debug) the type
+ * (CCpuProfiler::CollectPending: names still readable), then the type registry, in dev builds the registries of game
+ * builders, importers and validators (CBuilderRegistry::ReleaseModule, ReleaseGameImporters, ReleaseDataValidators: ABI 9's
+ * registrar members, M6 decision 2), and the component registry release the image's entries
+ * (CTypeRegistry::ReleaseModule, CComponentRegistry::ReleaseModule); in Verify (Debug) the type
  * registry asserts it keeps no pointer into the image; in AfterUnload the profiler collects what the unload itself
  * recorded (CCpuProfiler::ReleaseModule: scopes of DLL_PROCESS_DETACH, named without reading their names).
  *
@@ -131,11 +129,15 @@ struct SViewToRender
  * GEA "Subsystem Start-Up and Shut-Down") - never through static construction order:
  *   StartUp:  components, Core's reflected types, config (+ command line, user settings), memory,
  *             worker pool, the game module (loaded, its types registered) and the types finalized,
- *             derived-data cache, file watcher, mounts and asset registry (dev builds), clock, window,
- *             renderer, input actions, UI; a tool host stops once the types are finalized
- *             (SEngineDesc::bToolHost).
- *   ShutDown: the asset registry, then the game module (its release barrier, design §6.7), then
- *             the exact reverse, after the GPU is idle.
+ *             derived-data cache, file watcher and mounts (dev builds), the asset stage (Engine/AssetStage.h:
+ *             the registry or the cooked registry, the I/O backend, the build service, the streamable and
+ *             asset managers; a scripted run's in deterministic mode), clock, window, renderer (attached to
+ *             the asset stage), input actions, UI (its fonts read through the asset manager); a tool host
+ *             stops once the types are finalized (SEngineDesc::bToolHost).
+ *   ShutDown: the asset stage's exit (UnloadGameModuleForExit: the build service and the registry
+ *             quiesce, then the game module's release barrier, design §6.7), then, after the GPU is idle,
+ *             the UI, the renderer (detached from the stage first) and the window, then the asset stage
+ *             (ShutDownAssetStage), then the rest in reverse (M6 decisions 6, 39 and 50).
  * It owns the game module (design §6.1): hosts take it from GetGameModule and reload it through
  * ReloadGameModule, but games, worlds and the loop stay theirs.
  * Headless builds skip the window, renderer and UI, and resolve materials through a library
@@ -201,10 +203,11 @@ public:
 	// their completions. Headless too. Valid from StartUp to ShutDown.
 	jobs::CWorkerPool& GetWorkerPool () { return *WorkerPool; }
 	// The machine's derived-data cache (Assets/DerivedDataCache.h; FRT_DDC_DIR, else [DerivedDataCache]
-	// Path=, else the per-user data directory), which the renderer's shader cache reads and fills. Null
-	// in Release, which builds nothing at run time, in headless builds, which have no shaders, and when
-	// the store could not be opened (said once at start-up; everything is then built as if it were
-	// empty). Valid from StartUp to ShutDown.
+	// Path=, else the per-user data directory), which the renderer's shader cache and the asset stage's
+	// build service read and fill (Development-Headless too, M6 decision 35). Null in Release, which
+	// builds nothing at run time, in tool hosts, and when the store could not be opened (said once at
+	// start-up; shaders are then built as if it were empty, data cannot build). Valid from StartUp to
+	// ShutDown.
 	assets::CDerivedDataCache* GetDerivedDataCache () { return DerivedData.get(); }
 	// The one file watcher (Assets/FileWatcherService.h): what reloads materials, input actions, shaders
 	// and the editor's INI files subscribes to, instead of polling. BeginFrame pumps it, so callbacks run
@@ -216,21 +219,33 @@ public:
 	// drop their handles.
 	assets::CFileWatcherService* GetFileWatcher () { return FileWatcher.get(); }
 	// The asset registry (Assets/AssetRegistry.h): the project's mounts scanned, analyzed and kept current through the
-	// file watcher; its lifecycle writes metas for the writer. Started in StartUp (its scan overlaps the window and
-	// renderer coming up) and pumped in BeginFrame right after the worker completions; hosts wait for its initial scan
-	// before their first BuildWorld (CAssetRegistry::WaitBeforeBuildWorld). In Debug and Development with a project, headless too; null
-	// in Release, in tool hosts (AssetTool builds its own), without a project (the project manager) and with
-	// [Assets] Registry=0. Never reachable from game code. Valid from StartUp until ShutDown, which ends it before
-	// the file watcher and the worker pool.
-	assets::CAssetRegistry* GetAssetRegistry () { return AssetRegistry.get(); }
-	// Ends the asset registry now, as ShutDown would (its exit snapshot written), and lets the project's writer lock go:
-	// for a host that keeps running without the project, such as the editor falling back to the project manager, whose
-	// "Build and Open" starts another editor of the same project that must take the lock. GetAssetRegistry is null
-	// afterwards. Called before the game module's unload, as ShutDown does: the exit snapshot needs the game's types
-	// still bound (see ShutDown in Engine.cpp).
-	void EndAssetRegistry ();
+	// file watcher; its lifecycle writes metas for the writer. The asset stage owns it (Engine/AssetStage.h): started in
+	// StartUp (its scan overlaps the window and renderer coming up) and committed by the stage's Pump in BeginFrame. In Debug
+	// and Development with a project, headless too; null in Release, in tool hosts (AssetTool builds its own), without a
+	// project (the project manager, whose stage reads a private /Engine registry instead) and with [Assets] Registry=0.
+	// Never reachable from game code. Valid from StartUp until ShutDownAssetStage.
+	assets::CAssetRegistry* GetAssetRegistry ();
+	// The asset stage (Engine/AssetStage.h), null in a tool host and after ShutDown.
+	CAssetStage* GetAssetStage () { return AssetStage.get(); }
+	/**
+	 * Decision 6's two exit steps, for a host that keeps running without the project - the editor falling back to the
+	 * project manager, which uses no asset after its fonts are read and whose "Build and Open" starts another editor of
+	 * the same project that must take the owner lock: UnloadGameModuleForExit quiesces the build service and the registry
+	 * (the exit snapshot, while the game's types are bound) and unloads the game module through its barrier;
+	 * ShutDownAssetStage detaches the renderer from the stage and shuts the stage down (its owner locks go). Both are
+	 * idempotent, so ShutDown's own calls then do nothing; GetAssetRegistry is null afterwards, and GetAssets and
+	 * GetModuleAssets must not be called.
+	 */
+	void UnloadGameModuleForExit ();
+	void ShutDownAssetStage ();
 	// The renderer's library, or a standalone one when headless.
 	graphics::CMaterialLibrary& GetMaterials ();
+	// The asset manager (Assets/Manager/AssetManager.h), SGameContext::Assets: the front door over the asset stage's catalog
+	// and streamable manager. And the stage's one ModuleAssets set (Assets/Manager/LoadSet.h), SGameContext::ModuleAssets,
+	// which the module's release barrier clears. Valid from StartUp to ShutDownAssetStage in every host but a tool host,
+	// Release and Headless included.
+	assets::CAssetManager& GetAssets ();
+	assets::CLoadSet& GetModuleAssets ();
 
 	// The game module (SEngineDesc::GameModule): loaded or not, from StartUp to ShutDown; it never changes owner (design
 	// §6.1). Hosts create game instances from it (CGameModule::CreateGame) and poll it for a newer build.
@@ -240,8 +255,10 @@ public:
 	// loaded or none was asked for.
 	const FString& GetGameModuleError () const;
 	// Loads the game module again (CGameModule::Load of its name): the release barrier, then the new build, its types
-	// registered and finalized, and every module-release listener told which types changed. Precondition: the host has
-	// destroyed everything holding the module's code - game instances, the worlds they populated, play sessions. Returns
+	// registered and finalized, every module-release listener told which types changed, and the asset stage's resume
+	// (CAssetStage::OnModuleLoaded: Unbound slots load again, the dirty documents build again; nothing when the new build
+	// did not load, whose slots stay Unbound until one does). Precondition: the host has destroyed everything holding the
+	// module's code - game instances, the worlds they populated, play sessions. Returns
 	// whether the module loaded; false also when none was ever asked for. Every owner of work that may reach the
 	// module's code is a listener of the barrier itself (the asset registry, a build scheduler): nothing waits here first.
 	bool ReloadGameModule ();
@@ -282,28 +299,24 @@ private:
 	// stopped after the renderer.
 	std::unique_ptr<jobs::CWorkerPool> WorkerPool;
 	// The registries' release adapter and the game module (design §6.1): created after the worker pool, whose drain the
-	// module's barrier runs; the module is unloaded in ShutDown right after the asset registry ends, the adapter removed
-	// right after it.
+	// module's barrier runs; the module is unloaded first in ShutDown, by the asset stage's UnloadGameModuleForExit, the
+	// adapter removed right after it.
 	std::unique_ptr<CCoreModuleReleaseListener> CoreReleaseListener;
 	std::unique_ptr<CGameModule> GameModule;
 	// Opened after the worker pool, closed after it: work in flight may still read or fill it until
-	// the pool's drain. A member in every build, so the layout does not depend on FRT_WITH_DEV_TOOLS
-	// or FRT_HEADLESS.
+	// the pool's drain. Dev builds, Development-Headless included (its build service needs it, M6
+	// decision 35). A member in every build, so the layout does not depend on FRT_WITH_DEV_TOOLS or
+	// FRT_HEADLESS.
 	std::unique_ptr<assets::CDerivedDataCache> DerivedData;
 	// Dev builds only, created after the derived-data cache; destroyed in ShutDown after the renderer
-	// (whose libraries subscribe) and before the worker pool. A member in every build, like DerivedData.
+	// (whose libraries subscribe) and the asset stage, before the worker pool. A member in every build, like DerivedData.
 	std::unique_ptr<assets::CFileWatcherService> FileWatcher;
-	// Dev builds: the process's mounts (installed for paths::ToMountPath while the engine runs), the project's writer
-	// lock when this host holds it (SEngineDesc::bAssetWriter) and the engine's in engine-owner mode, and the registry,
-	// ended in ShutDown before the file watcher it subscribes to. Members in every build, like FileWatcher.
+	// Dev builds: the process's mounts (installed for paths::ToMountPath while the engine runs). A member in every build.
 	std::shared_ptr<const assets::CMountTable> MountTable;
-	std::unique_ptr<platform::CExclusiveFileLock> AssetOwnerLock;
-	std::unique_ptr<platform::CExclusiveFileLock> EngineOwnerLock;
-	// The registry's lifecycle (SAssetRegistryDesc::Lifecycle) and the writer's VCS providers, which it points into: both
-	// outlive it (EndAssetRegistry).
-	std::unique_ptr<assets::SLifecycleDesc> AssetLifecycle;
-	std::unique_ptr<assets::CVcsProviderSet> VcsProviders;
-	std::unique_ptr<assets::CAssetRegistry> AssetRegistry;
+	// The asset stage (M6 decisions 6, 39, 50): the registry and the writer's locks, the I/O backend, the build service and
+	// the managers. Started after the mounts and before the clock; its exit is the first step of ShutDown, its ShutDown
+	// comes after the renderer (ShutDownAssetStage).
+	std::unique_ptr<CAssetStage> AssetStage;
 	std::unique_ptr<CTimer> Clock;
 	// Window, renderer, UI. One opaque block defined in Engine.cpp: headless builds compile none
 	// of them, yet the class layout must not depend on FRT_HEADLESS.

@@ -12,6 +12,11 @@ namespace frt
 class CWindow;
 }
 
+namespace frt::assets
+{
+class CAssetManager;
+}
+
 namespace frt::graphics
 {
 class CRenderer;
@@ -44,8 +49,9 @@ public:
 	CImGuiLayer& operator= (const CImGuiLayer&) = delete;
 
 	// IniPath: where the layout is kept; empty = imgui.ini in the working directory. InRenderer draws the UI from
-	// here to ShutDown.
-	void StartUp (CWindow& Window, graphics::CRenderer& InRenderer, const std::filesystem::path& IniPath);
+	// here to ShutDown. The fonts come from Assets (ui::CFontSet: the engine's font assets through ReadRaw, in the UI's
+	// start-up loading phase, design 14.6, M6 decision 52), which keeps no reference to them.
+	void StartUp (CWindow& Window, graphics::CRenderer& InRenderer, assets::CAssetManager& Assets, const std::filesystem::path& IniPath);
 	void ShutDown ();
 
 	// No layout file from now on: none is written, and none is read if the first frame has not
@@ -77,7 +83,7 @@ private:
 	// Windows allows (an unpaired surrogate becomes U+FFFD).
 	std::filesystem::path IniPath;
 	bool bIniLoaded = false;                   // the first frame has read the layout (or there was none)
-	ui::CFontSet Fonts;                        // the atlas reads the font files from here until ShutDown
+	ui::CFontSet Fonts;                        // the atlas reads the fonts' bytes from here until ShutDown
 	float Zoom = 1.0f;
 	float ScaleApplied = 0.0f;
 	float Tint[3] = { 1.0f, 1.0f, 1.0f };

@@ -10,12 +10,14 @@
 #include "CoreTypes.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Discovery/Mounts.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/RuleTypes.h"
 #include "Assets/Registry/RegistryDelta.h"
 #include "Assets/Registry/RegistryTypes.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Engine/GameTypes.h"
 #include "Functional/FunctionRef.h"
 #include "Hash/StableHash.h"
 
@@ -44,9 +46,15 @@
  * the same pass through platform::ReadFileChunksStable and return the hash in SAnalyzeResult::ContentHash, so the
  * registry need not read the file a second time.
  */
+namespace frt::platform
+{
+struct SModuleImage;
+}
+
 namespace frt::reflect
 {
 class CDataTree;
+struct SRegisterContext;
 struct SValidateLookup;
 }
 
@@ -133,10 +141,18 @@ struct SAnalyzeResult
 };
 
 /**
- * One importer (§7.2's subset for M3: no GetBuilds, no Translate). GetInfo is its ImporterTable row. Analyze
- * fills Out (which the caller reset and gave the main type of the file) and returns false when the file cannot
- * be analyzed - unreadable, not the format the importer reads, changed while read - after adding a diagnostic
- * saying why. Use AnalyzeFile rather than calling it directly: it applies the conventions above.
+ * One importer (§7.2). GetInfo is its ImporterTable row. Analyze fills Out (which the caller reset and gave the main
+ * type of the file) and returns false when the file cannot be analyzed - unreadable, not the format the importer reads,
+ * changed while read - after adding a diagnostic saying why. Use AnalyzeFile rather than calling it directly: it applies
+ * the conventions above.
+ *
+ * M6 (decision 3): GetBuilds names the builder of each (sub)asset Analysis found (the build service asks it, C6); Translate
+ * is the importer's own step for formats a builder reads translated (DataTable.Csv returns the mapped tree, H6). Both
+ * have defaults - no builds; Translate Failed - so the Analyze-only importers (Texture, Model.Gltf, the legacy material and
+ * input ones) compile unchanged until their milestones. Module ABI v9 (decision 2): this vtable is frozen at v9, game
+ * importers register through SGameTypeRegistrar::Importers (SImporterRegistrar, Engine/GameTypes.h; MakeImporterRegistrar
+ * below), and a new virtual Core calls needs an ABI bump. The virtuals' signatures and order, SAnalyzeContext,
+ * SAnalyzeInput, SAnalyzeResult and the types they hold are v9 layouts, pinned by Core-Test/Engine/GameModuleAbiTest.cpp.
  */
 class IAssetImporter
 {
@@ -144,7 +160,33 @@ public:
 	virtual ~IAssetImporter () = default;
 	[[nodiscard]] virtual const SImporterDesc& GetInfo () const noexcept = 0;
 	virtual bool Analyze (const SAnalyzeInput& In, const SResolvedSettings& Settings, SAnalyzeResult& Out) const = 0;
+	// The builder per (sub)asset of Analysis (appended to Out). Safe on workers.
+	virtual void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const
+	{
+		(void)Analysis;
+		(void)Out;
+	}
+	// Only importers that declare a Translate step override it (a step like a builder's, through the same context).
+	virtual EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const
+	{
+		(void)Context;
+		(void)Settings;
+		(void)Out;
+		return EBuildResult::Failed;
+	}
 };
+
+/**
+ * The registrar member SGameTypeRegistrar::Importers (SImporterRegistrar, Engine/GameTypes.h) for the module Context
+ * names: its Register appends a game importer after Core's in the importer table (its extensions claimed like a row's),
+ * owned by Context.Image. CGameModule calls it in dev builds only (the member is null in Release). Context is kept by
+ * address until the module's registration returns. Defined in Pipeline/ImporterTable.cpp (piece C6).
+ */
+[[nodiscard]] FRT_CORE_API SImporterRegistrar MakeImporterRegistrar (const reflect::SRegisterContext& Context);
+SImporterRegistrar MakeImporterRegistrar (const reflect::SRegisterContext&& Context) = delete;
+// Forgets every game importer whose object lies in Image (the core release listener's ReleaseModule phase, beside
+// CBuilderRegistry::ReleaseModule). Defined in Pipeline/ImporterTable.cpp (piece C6).
+FRT_CORE_API void ReleaseGameImporters (const platform::SModuleImage& Image);
 
 // Every importer with an Analyze implementation, in ImporterTable's order (the available rows).
 [[nodiscard]] FRT_CORE_API std::span<const IAssetImporter* const> GetAssetImporters () noexcept;

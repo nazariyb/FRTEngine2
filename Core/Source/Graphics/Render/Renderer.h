@@ -37,6 +37,7 @@ class CWorkerPool;
 namespace frt::assets
 {
 class CFileWatcherService;
+class CStreamableManager;
 }
 
 namespace frt::graphics
@@ -85,6 +86,18 @@ public:
 
 	// The display settings' choices, from the backend (IGpuBackend::GetDisplayOptions).
 	SDisplayOptions GetDisplayOptions () const;
+
+	// The renderer's one attach point to the asset system (asset-manager M6 decisions 6, 10 and 40), main thread. Called
+	// once the renderer exists (start-up) and again before it is reset (exit).
+	// A manager: its I/O backend gets the backend's native device (IGpuBackend::GetNativeDeviceForIo, through
+	// CStreamableManager::CEngineAccess::AttachGpuDevice; "[assets] gpu device: attached" when it is not null), and the
+	// GPU scene's Update ticks the manager's GPU residency pools (CEngineAccess::TickGpu; none before M8).
+	// Null: first the manager's PumpUntil(IsIdle) for up to 10 s - a timeout logs "[assets] exit: not idle after 10 s"
+	// and what DumpLoaded lists, a wait that cannot progress (PumpUntil logs that itself) "[assets] exit: not idle, the
+	// wait cannot progress", and either goes on - then the scene's tick stops and the I/O backend gets a null device.
+	// Attaching another manager detaches the first; the attached one again, or null with none attached, does nothing.
+	// The manager outlives its attachment: the destructor detaches one still attached. Headless builds have no renderer.
+	void AttachAssets (assets::CStreamableManager* Manager);
 
 	void FlushCommandQueue ();
 	// Drops a frame whose recording an exception cut short: the open command list is closed
@@ -220,6 +233,8 @@ private:
 	profiler::CRayCounters RayCounters;
 
 	std::unique_ptr<CGpuScene> Scene;
+	// The streamable manager AttachAssets attached, whose GPU tick the scene calls; null while none is.
+	assets::CStreamableManager* Assets = nullptr;
 	// The path tracer's two ray-tracing programs (CPathTracer::RegisterPrograms; Ser is InvalidPipelineHandle without
 	// SER). A view traces once either has a shader table (IsRaytracingReady); PrepareScene builds them.
 	rhi::HPipeline PathTracerBase = rhi::InvalidPipelineHandle;

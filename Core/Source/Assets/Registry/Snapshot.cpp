@@ -41,6 +41,10 @@ constexpr uint32 SectionLayoutVersion = 4u;
 constexpr uint32 AssetsLayoutVersion = 6u;
 constexpr uint32 DepsLayoutVersion = 5u;
 constexpr uint32 AliasesLayoutVersion = 5u;
+// M6 (decision 9) bumps TYPETABLES alone to 5: each table carries its (configuration id, CodeStamp) pairs after its
+// TagSchemaHash, which mixes no CodeStamp any more. A file of an older layout loses its type tables (counted:
+// SSnapshotFileReport::bTypeTablesLayoutRefused), so the first M6 start gathers each record with tags once (decision 43).
+constexpr uint32 TypeTablesLayoutVersion = 5u;
 
 constexpr uint32 GetSectionLayout (ESnapshotSection Section) noexcept
 {
@@ -49,6 +53,7 @@ constexpr uint32 GetSectionLayout (ESnapshotSection Section) noexcept
 	case ESnapshotSection::Assets: return AssetsLayoutVersion;
 	case ESnapshotSection::Deps: return DepsLayoutVersion;
 	case ESnapshotSection::Aliases: return AliasesLayoutVersion;
+	case ESnapshotSection::TypeTables: return TypeTablesLayoutVersion;
 	default: return SectionLayoutVersion;
 	}
 }
@@ -130,7 +135,8 @@ size_t EstimateSectionBytes (const SRegistryImage& Image, ESnapshotSection Secti
 	case ESnapshotSection::SubEntry: return 16u + Image.SubEntries.size() * 26u;
 	case ESnapshotSection::Labels: return 16u + Image.Labels.size() * 5u;
 	case ESnapshotSection::Deps: return 32u + Image.Edges.size() * 48u + Image.Companions.size() * 5u;
-	case ESnapshotSection::TypeTables: return 64u + Image.Tags.size() * 15u + (Image.Records.size() + Image.SubEntries.size()) * 6u;
+	case ESnapshotSection::TypeTables:
+		return 64u + Image.Tags.size() * 15u + (Image.Records.size() + Image.SubEntries.size()) * 6u + Image.TypeNames.size() * 96u;
 	case ESnapshotSection::Tombstones: return 16u + Image.Tombstones.size() * 72u;
 	case ESnapshotSection::Metas:
 	{
@@ -416,10 +422,11 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 	{
 		/**
 		 * One table per known type with keys that some record or sub-entry of the image has (a table with no
-		 * rows too, so "no table" always means "lost"): its name, TagSchemaHash, then its payload framed with
-		 * its own size and checksum, so one damaged table is dropped alone. Payload: the keys by name, the rows
-		 * (record index << 1, or sub-entry index << 1 | 1, for rows with tags), then column by column the
-		 * number of values per row and the values.
+		 * rows too, so "no table" always means "lost"): its name, TagSchemaHash, its (configuration id, CodeStamp)
+		 * pairs (layout 5, decision 9: the image's, AppendTypeStamps), then its payload framed with its own size and
+		 * checksum, so one damaged table is dropped alone. Payload: the keys by name, the rows (record index << 1, or
+		 * sub-entry index << 1 | 1, for rows with tags), then column by column the number of values per row and the
+		 * values.
 		 */
 		struct SRow { uint32 Owner = 0u; SPoolRange Tags; };
 		std::vector<std::vector<SRow>> rowsByType(Image.TypeNames.size());
@@ -455,6 +462,7 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 		std::vector<std::pair<uint32, int32>> keyOfName;      // per type: image name -> key (a type has a few keys)
 		CFastByteWriter tableWriter(tables);
 		std::vector<SImageTagKey> keyList;
+		std::vector<uint8> stampBytes;
 		for (uint32 t = 0u; t < Image.TypeNames.size(); ++t)
 		{
 			// The keys and TagSchemaHash: a pending type's as the image carries them (SImageTypeSchema), else the type's own.
@@ -558,6 +566,9 @@ void EncodeSection (const SRegistryImage& Image, ESnapshotSection Section, CFast
 			}
 			tableWriter.Text(Image.TypeNames[t]);
 			tableWriter.LittleEndian(schemaHash, 8u);
+			stampBytes.clear();
+			AppendTypeStamps(stampBytes, t < Image.TypeSchemas.size() ? Image.TypeSchemas[t].Stamps : STypeStamps {});
+			tableWriter.Raw(stampBytes);
 			tableWriter.Varint(payload.size());
 			tableWriter.LittleEndian(hash::Xxh3_64(payload), 8u);
 			tableWriter.Raw(payload);
@@ -661,7 +672,8 @@ struct SRecordCounts
 // A type table decoded on its own (CSnapshotDecoder::DecodeTypeTable), before it goes into the image.
 struct STypeTableResult
 {
-	enum class EState : uint8 { Malformed, BadChecksum, OtherSchema, Decoded };
+	// OtherStamp (decision 9): the right keys, gathered under another CodeStamp than this configuration's now.
+	enum class EState : uint8 { Malformed, BadChecksum, OtherSchema, OtherStamp, Decoded };
 	EState State = EState::Malformed;
 	std::vector<FString> KeyNames;                        // as read, up to a failure
 	std::vector<SImageTagKey> Keys;                       // as read, up to a failure (a pending type's schema)
@@ -1525,6 +1537,9 @@ private:
 			}();
 			if (entry == 0u || binary::ReadLittleEndianAt(Bytes, entry + 4u, 4u) != GetSectionLayout(ESnapshotSection::TypeTables))
 			{
+				// Another layout (an older build's, decision 43): refused whole and counted; every record with keys is
+				// gathered again.
+				Report.bTypeTablesLayoutRefused = entry != 0u;
 				Drop(ESnapshotSection::TypeTables);
 				return taken;
 			}
@@ -1553,6 +1568,7 @@ private:
 			reflect::TypeId Type = reflect::InvalidTypeId;   // Invalid: this process lacks the type (its tags become pending)
 			std::vector<SImageTagKey> Keys;                   // the type's own keys (empty for a pending type)
 			uint64 SchemaHash = 0u;
+			STypeStamps Stamps;                               // the table's (configuration id, CodeStamp) pairs
 			uint64 Checksum = 0u;
 			std::span<const uint8> Payload;
 			STypeTableResult Result;
@@ -1569,8 +1585,8 @@ private:
 		{
 			STableJob job;
 			uint64 size = 0u;
-			if (!reader.ReadText(job.Name) || !ReadU64(reader, job.SchemaHash) || !reader.ReadVarint(size) || !ReadU64(reader, job.Checksum)
-				|| !reader.ReadSpan(size, job.Payload))
+			if (!reader.ReadText(job.Name) || !ReadU64(reader, job.SchemaHash) || !ReadTypeStamps(reader, job.Stamps) || !reader.ReadVarint(size)
+				|| !ReadU64(reader, job.Checksum) || !reader.ReadSpan(size, job.Payload))
 			{
 				Drop(ESnapshotSection::TypeTables);   // the framing is broken: the tables after this point are lost
 				break;
@@ -1609,6 +1625,11 @@ private:
 				{
 					job.Result.State = STypeTableResult::EState::OtherSchema;   // this build declares other keys: gather the type again
 				}
+				else if (job.Type != reflect::InvalidTypeId && !IsTypeStampCurrent(job.Stamps, job.Type))
+				{
+					// Gathered with another build of the type's functions for this configuration, or never here (decision 9).
+					job.Result.State = STypeTableResult::EState::OtherStamp;
+				}
 				else
 				{
 					// A type this process lacks keeps the table's own keys: its tags wait as pending for the type to register.
@@ -1632,9 +1653,23 @@ private:
 			{
 				image.Names.push_back(std::move(keyName));
 			}
+			// The table's pairs go with its type whether it was taken or dropped (decision 9): the store's new table keeps
+			// the other configurations' pairs (CRegistryStore::AdoptImage). A pending type's are set with its schema below.
+			if (job.Type != reflect::InvalidTypeId && !job.Stamps.IsEmpty())
+			{
+				if (image.TypeSchemas.size() <= job.TypeIndex)
+				{
+					image.TypeSchemas.resize(static_cast<size_t>(job.TypeIndex) + 1u);
+				}
+				image.TypeSchemas[job.TypeIndex].Stamps = job.Stamps;
+			}
 			if (result.State != STypeTableResult::EState::Decoded)
 			{
 				Report.DroppedTypeTables.push_back(job.Name);
+				if (result.State == STypeTableResult::EState::OtherStamp)
+				{
+					Report.StampDroppedTypeTables.push_back(job.Name);
+				}
 				continue;
 			}
 			const uint32 tagBase = static_cast<uint32>(image.Tags.size());
@@ -1653,6 +1688,7 @@ private:
 				SImageTypeSchema& schema = image.TypeSchemas[job.TypeIndex];
 				schema.bPending = true;
 				schema.TagSchemaHash = job.SchemaHash;
+				schema.Stamps = job.Stamps;
 				schema.Keys = std::move(result.Keys);
 			}
 			for (const auto& [owner, range] : result.Owners)

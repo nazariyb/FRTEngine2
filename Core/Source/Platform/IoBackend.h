@@ -1,0 +1,208 @@
+#pragma once
+
+#include <memory>
+#include <span>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Containers/String.h"
+
+
+/**
+ * The platform I/O backend (AssetManager-Design §8.6, §8.15; M6 decisions 13, 14, 16): reads byte ranges of files into
+ * CPU memory (and, from M8, into GPU resources) and knows nothing about assets. CIoDispatcher (Assets/Io/IoTypes.h) turns
+ * chunk ids into these reads through the process's one chunk source.
+ *
+ * Implementations: platform::CBlockingIoBackend (Platform/BlockingIoBackend.h, platform-neutral, synchronous: AssetTool,
+ * the cooker, Core-Test), CDirectStorageIoBackend (Platform/Windows/DirectStorageIoBackend.cpp, the game and editor
+ * hosts) and Core-Test's CFakeIoBackend. One backend per process. No Win32, D3D12 or DirectStorage type appears here.
+ *
+ * Batches and groups. Issue takes one batch of reads split into groups by GroupEnds: a group is one asset's reads, and
+ * each group gets its own status (DirectStorage: its own status-array entry), so a failure is reported per asset. Every
+ * group of a batch is reported to the sink exactly once, in one or several calls, in any order; the backend touches
+ * nothing of the batch after its last group was reported. The CPU destination of a read belongs to the caller's request
+ * until its group is reported, cancelled or not: a cancelled read may still land, but before its group's status.
+ *
+ * Cancel tags. SIoRead::CancelTag = (LoadEpoch << 32) | slot index is the only cancel key. Cancel(Mask, Value) reaches
+ * every read in flight whose (CancelTag & Mask) == Value, on every queue: Cancel(~0ull, Tag) one slot's reads, Cancel(0,
+ * 0) everything (the barrier's drain). A cancelled read's group fails; the others of its batch are unaffected.
+ *
+ * Codecs (decision 14). A backend reads stored bytes. EIoCodec is the backend's own codec: None, or GDeflate (refused
+ * until M12's paks). zstd chunks are decompressed by the decoder on a worker, never by a backend.
+ *
+ * Threads. OpenFile is synchronous and runs on workers (the dispatcher's open tasks), never on the main thread or the I/O
+ * thread; Issue, Cancel and AttachGpuDevice run on the dispatcher's owner (the main thread); CloseFile on any thread once
+ * no read of the file is in flight; GetStats, GetName and GetMaxReadBytes on any thread. The sink is called on the
+ * backend's I/O thread (CBlockingIoBackend: on the calling thread, before Issue returns) and only posts
+ * (IIoCompletionSink).
+ *
+ * Read sizes. A read is at most the backend's GetMaxReadBytes(): MaxIoRequestBytes, or less where the backend holds less
+ * (DirectStorage: its staging buffer). A longer read fails its group, so the dispatcher splits a longer chunk into
+ * consecutive reads of at most that size, all in the chunk's group.
+ */
+namespace frt::platform
+{
+// One DirectStorage queue per priority; ELoadPriority Background..Critical maps onto these (Assets/Runtime/Priorities.h).
+enum class EIoPriority : uint8
+{
+	Low,
+	Normal,
+	High,
+	Realtime,
+};
+
+inline constexpr uint32 IoPriorityCount = 4u;
+
+// The largest stored size of one read: the pak format's MaxRequestBytes (§8.6 "Set-up and limits", §11.4). A backend
+// may take less (IIoBackend::GetMaxReadBytes).
+inline constexpr uint32 MaxIoRequestBytes = 16u << 20u;
+
+// The backend's codec. zstd is not one: the decoder decompresses it (decision 14).
+enum class EIoCodec : uint8
+{
+	None,
+	GDeflate,   // M12: GPU bulk in paks; refused by every M6 backend (the group fails)
+};
+
+// An open file of a backend. Opaque; 0 is none.
+struct HIoFile
+{
+	uint64 Value = 0u;
+
+	[[nodiscard]] constexpr bool IsValid () const noexcept { return Value != 0u; }
+	constexpr bool operator== (const HIoFile&) const noexcept = default;
+};
+
+// One issued batch. Opaque, unique within the backend's lifetime; 0 is none.
+struct HIoBatch
+{
+	uint64 Value = 0u;
+
+	[[nodiscard]] constexpr bool IsValid () const noexcept { return Value != 0u; }
+	constexpr bool operator== (const HIoBatch&) const noexcept = default;
+};
+
+// One read: Size at most the backend's GetMaxReadBytes() (§8.6 "Set-up and limits"); with a backend codec (M12),
+// independently decodable.
+struct SIoRead
+{
+	HIoFile File;                        // file source
+	uint64 Offset = 0u;                  // in the file; 64-bit, no 2 GB cap
+	const void* SourceMemory = nullptr;  // memory source: reserved for M8's memory-source GPU queues, null in M6
+	uint32 Size = 0u;                    // stored bytes to read
+	uint32 RawSize = 0u;                 // bytes after the backend's codec; equals Size with EIoCodec::None
+	EIoCodec Codec = EIoCodec::None;
+	void* Memory = nullptr;              // CPU destination of RawSize bytes (a CAssetHeap block), or
+	void* NativeResource = nullptr;      // GPU destination created in COMMON (M8; refused in M6)
+	uint64 BufferOffset = 0u;            // GPU destination: offset in a buffer
+	uint16 FirstSubresource = 0u;        // GPU destination: texture subresources
+	uint16 SubresourceCount = 0u;
+	uint64 CancelTag = 0u;               // (LoadEpoch << 32) | slot index: the only cancel key
+};
+
+// The status of one group of a batch. Group indexes the batch's GroupEnds; FirstFailure is the index into the batch's
+// Reads of the group's first failed read (a missing file, a short read, a refused destination or codec, a cancel),
+// meaningful only when bFailed.
+struct SIoGroupStatus
+{
+	uint32 Group = 0u;
+	bool bFailed = false;
+	uint32 FirstFailure = 0u;
+};
+
+/**
+ * Where a backend reports finished groups. Called on the backend's I/O thread (CBlockingIoBackend: the calling thread,
+ * before Issue returns), one or more times per batch, each group exactly once. An implementation only posts - it copies
+ * the statuses into its owner's queue and wakes the owner (CWorkerPool::NotifyExternal, decision 53) - and never
+ * decodes, allocates payloads, issues I/O or waits.
+ */
+class IIoCompletionSink
+{
+public:
+	virtual void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Groups) = 0;
+
+protected:
+	~IIoCompletionSink () = default;
+};
+
+// The fence the direct queue waits on before using a GPU destination (M8). Opaque native objects.
+struct SNativeFence
+{
+	void* Fence = nullptr;   // ID3D12Fence* on D3D12
+	uint64 Value = 0u;
+};
+
+// What a backend did since it was created. Counts at the moment of the call where so marked.
+struct SIoBackendStats
+{
+	uint64 FilesOpened = 0u;
+	uint64 FilesOpen = 0u;       // now
+	uint64 OpenFailures = 0u;
+	uint64 BatchesIssued = 0u;
+	uint64 ReadsIssued = 0u;
+	uint64 BytesRead = 0u;       // stored bytes of reads that succeeded
+	uint64 GroupsFailed = 0u;
+	uint64 CancelCalls = 0u;
+	uint32 ReadsInFlight = 0u;   // now
+	uint32 GroupsInFlight = 0u;  // now
+};
+
+// How a host's backend is configured (CAssetStage reads the [Assets] keys, decision 38).
+struct SIoBackendDesc
+{
+	bool bDevHost = false;                   // editor and dev Launcher: DirectStorage's ForceFileBuffering + DisableBypassIO
+	bool bDisableGpuDecompression = false;   // [Assets] GpuDecompression=Off
+	uint32 StagingMB = 128u;                 // [Assets] IoStagingMB
+};
+
+class IIoBackend
+{
+public:
+	virtual ~IIoBackend () = default;
+
+	// "Blocking", "DirectStorage", "Fake": what the stage's start-up line names (`[assets] stage: backend=...`).
+	[[nodiscard]] virtual FStringView GetName () const noexcept = 0;
+
+	// The largest Size of one read this backend takes (see "Read sizes" above): MaxIoRequestBytes unless the backend
+	// holds less. Any thread.
+	[[nodiscard]] virtual uint32 GetMaxReadBytes () const { return MaxIoRequestBytes; }
+
+	// Synchronous; a worker's open task, never the main thread or the I/O thread. Path is absolute, UTF-8. Invalid on
+	// failure, with the reason in OutError when given.
+	virtual HIoFile OpenFile (FStringView Path, FString* OutError = nullptr) = 0;
+	// Only once no read of File is in flight (the dispatcher's LRU guarantees it). Any thread.
+	virtual void CloseFile (HIoFile File) = 0;
+
+	// The renderer's device (decision 10): ID3D12Device* on D3D12, null to detach. CPU destinations need none; M6 creates
+	// no GPU-destination queue (M8 does, on the first GPU batch).
+	virtual void AttachGpuDevice (void* NativeDevice) = 0;
+
+	/**
+	 * Issues Reads as one batch at Priority. GroupEnds holds each group's exclusive end index into Reads, strictly
+	 * ascending, the last equal to Reads.size(); a group is one asset's reads. Non-blocking for an asynchronous backend
+	 * (DirectStorage enqueues on its I/O thread); CBlockingIoBackend reads everything and reports every group to Sink
+	 * before it returns. Reads and GroupEnds are copied; Sink must outlive the batch's last report. The dispatcher's
+	 * owner thread.
+	 */
+	virtual HIoBatch Issue (std::span<const SIoRead> Reads, std::span<const uint32> GroupEnds, EIoPriority Priority,
+		IIoCompletionSink& Sink) = 0;
+
+	// Cancels every read in flight whose (CancelTag & TagMask) == TagValue, on every queue (see the comment above).
+	virtual void Cancel (uint64 TagMask, uint64 TagValue) = 0;
+
+	// What the direct queue Waits on before using Batch's GPU destinations: false until M8 (no GPU batches).
+	virtual bool GetGpuFence (HIoBatch Batch, SNativeFence& Out) const = 0;
+
+	[[nodiscard]] virtual SIoBackendStats GetStats () const = 0;
+};
+
+// The synchronous backend, platform::CBlockingIoBackend (decision 13): AssetTool, the cooker and Core-Test. A6 defines it
+// (Platform/BlockingIoBackend.cpp).
+[[nodiscard]] FRT_CORE_API std::unique_ptr<IIoBackend> CreateBlockingIoBackend ();
+
+// The game and editor hosts' backend: CDirectStorageIoBackend once D6b is in; a CBlockingIoBackend on the integration
+// branch until then (decision 17). A6 defines it (Platform/Windows/HostIoBackendWindows.cpp), D6b replaces its body.
+// Null when the host cannot read through it - a missing DirectStorage file or entry point (decision 18) - with the
+// message naming it in OutError when given, which the host shows as its start-up error before it stops.
+[[nodiscard]] FRT_CORE_API std::unique_ptr<IIoBackend> CreateHostIoBackend (const SIoBackendDesc& Desc, FString* OutError = nullptr);
+}

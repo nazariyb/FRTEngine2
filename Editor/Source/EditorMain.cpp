@@ -192,11 +192,13 @@ int RunEditor ()
 	}
 	if (bRunManager)
 	{
-		// The project manager runs no game and uses no registry; the project's writer lock must be free for the editor its
-		// "Build and Open" starts (it takes the lock at once, while this process is still running). The registry first, as
-		// CEngine::ShutDown ends it: its exit snapshot keeps the game's type tables only while their types are bound.
-		engine.EndAssetRegistry();
-		engine.GetGameModule().Unload();
+		// The project manager runs no game and uses no asset after its fonts are read; the project's writer lock must be free
+		// for the editor its "Build and Open" starts (it takes the lock at once, while this process is still running).
+		// Decision 6's exit at once: the build service and the registry quiesce (the exit snapshot keeps the game's type
+		// tables while their types are bound), the game module unloads through its barrier, then the asset stage shuts
+		// down and its locks go. CEngine::ShutDown's own calls then do nothing.
+		engine.UnloadGameModuleForExit();
+		engine.ShutDownAssetStage();
 		CProjectManager projects(engine, std::move(manager));
 		exitCode = projects.Run();
 	}

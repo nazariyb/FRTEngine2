@@ -1,0 +1,380 @@
+#pragma once
+
+#include <memory>
+#include <source_location>
+#include <span>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Assets/AssetId.h"
+#include "Assets/AssetRef.h"
+#include "Assets/Registry/RegistryTypes.h"
+#include "Assets/Runtime/AssetHandle.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/AssetPtr.h"
+#include "Assets/Runtime/Priorities.h"
+#include "Assets/Runtime/SlotApi.h"
+#include "Containers/String.h"
+#include "Functional/FunctionRef.h"
+#include "Functional/UniqueFunction.h"
+#include "Reflect/TypeDesc.h"
+
+
+namespace frt
+{
+class CAssetStage;   // Engine/AssetStage.h (K6)
+}
+
+namespace frt::graphics
+{
+class CRenderContext;
+class CRenderer;
+}
+
+namespace frt::jobs
+{
+class CWorkerPool;
+}
+
+namespace frt::test
+{
+class CStreamableTestAccess;   // Core-Test's fixture for engine-only operations
+}
+
+
+/**
+ * The streamable manager (AssetManager-Design §8.2-§8.5, §8.7-§8.11, §8.14, §9.1; M6 decisions 2, 19-25, 36, 37, 50-53;
+ * piece G6): the slot table's loader. Requests resolve ids through the catalog, pin their hard closure, build what the
+ * provider must build (dev), read through the dispatcher, decode on workers and finalize on the main thread,
+ * dependencies first; Pump publishes. The editor and a package run the same manager over different catalogs and chunk
+ * sources (Llopis's rule).
+ *
+ * Game-facing surface (decision 2): code holding SGameContext::Assets reaches this class by reference and may request,
+ * wait, read stats and query changes. Nothing here inline touches data: CStreamableManager and CStreamableHandle hold
+ * their state behind out-of-line members, and typed results come through TAssetPtr<T>::FromSlot (decision 51's check).
+ * Engine-only operations - Pump, TickGpu, RegisterPool, AttachGpuDevice, SetDeterministic and the barrier and shutdown
+ * hooks - live on CEngineAccess, whose constructor is private to CAssetStage, the renderer and Core-Test's fixture
+ * (invariant 14).
+ *
+ * Waits (decision 53). Every wait is PumpUntil: LoadNow, WaitUntilComplete, CLoadSet::WaitUntilComplete, a loading
+ * phase's end, the hosts' initial-scan wait, deterministic Pump step 4. PumpUntil first escalates the requests it waits
+ * for to High (decision 20), drives registry commits, the provider's Tick, the dispatcher's completions, decode
+ * completions and Finalize, then blocks on the worker pool's completion event (CWorkerPool::NotifyExternal wakes it when
+ * an I/O group arrives). A nested wait (EPumpScope::Wait) does no zero-ref drain, eviction, reload swap, callback, GPU
+ * work or publication, so raw pointers taken before it stay valid (§8.3). PumpUntil asserts on workers, on the I/O
+ * thread and inside Finalize, Unload, a pool tick or a registry callback; it is allowed inside an OnComplete callback.
+ *
+ * Threads: the main thread for everything here, except CStreamableHandle's reads of its own completion state.
+ */
+namespace frt::assets
+{
+class CAssetHeap;
+class CIoDispatcher;
+class CLoadSet;
+class CStreamableManager;
+class IBuildProvider;
+class ICatalog;
+class IResidencyPool;
+class CAssetTypeRegistry;
+
+// A full frame pump or a nested wait (§8.11).
+enum class EPumpScope : uint8
+{
+	Frame,
+	Wait,
+};
+
+// [Assets] SyncLoadPolicy (decision 38): a synchronous load outside a loading phase is counted and logged once (Count)
+// or is LOAD002 (Fail; M6 implements it, the capture gate is M10's, decision 49).
+enum class ESyncLoadPolicy : uint8
+{
+	Count,
+	Fail,
+};
+
+struct SPumpParams
+{
+	uint64 Frame = 0u;
+	double FinalizeBudgetMs = 2.0;   // [Assets] FinalizeBudgetMs; ignored in deterministic mode
+};
+
+// What the last full Pump published (GetChanges), in order. §9.1's OnAssetsReloaded is this list (decision 37).
+//
+// Module ABI v9: code holding SGameContext::Assets reads EAssetChange, SStreamableChange (GetChanges' span),
+// SStreamingStats (GetStats returns it by value) and SLoadingPhaseScope (BeginLoadingPhase returns it by value), and
+// passes EPumpScope to PumpUntil, so their layouts and values are pinned by Core-Test/Engine/GameModuleAbiTest.cpp: a new
+// enumerator or field is an S0 amendment until v9 is released, and a bump after.
+enum class EAssetChange : uint8
+{
+	Published,   // first Ready of a load
+	Reloaded,    // a reload's payload swapped into the same slot (ContentVersion + 1)
+	Failed,
+	Unloaded,
+	Unbound,     // its type's module was released (§6.7)
+};
+
+struct SStreamableChange
+{
+	HAsset Slot;
+	SAssetId64 Id;
+	EAssetChange Change = EAssetChange::Published;
+	uint32 ContentVersion = 0u;
+};
+
+// The manager's numbers (the Loaded assets window, decision 29; N6's benchmarks). Counts are at the moment of the call
+// unless named total.
+struct SStreamingStats
+{
+	uint32 SlotsPerState[AssetStateCapacity] = {};   // by EAssetState; the entries from AssetStateCount on stay 0
+	uint32 Requests = 0u;               // open requests (handles not released)
+	uint32 ReadsInFlight = 0u;          // I/O groups
+	uint64 BytesInFlight = 0u;
+	uint32 DecodesQueued = 0u;          // decode tasks queued or running
+	uint32 FinalizePending = 0u;
+	uint64 CpuDataResidentBytes = 0u;
+	uint64 CpuDataBudgetBytes = 0u;
+	uint32 SoftCacheCount = 0u;         // Cached slots
+	uint64 SoftCacheBytes = 0u;
+	uint32 AdmissionWaiting = 0u;       // requests held back by admission control
+	uint64 PublishedTotal = 0u;         // distinct loads published since construction
+	uint64 FailedTotal = 0u;
+	uint64 EvictionsTotal = 0u;
+	uint64 AdmissionWaitsTotal = 0u;
+	uint64 LoadNowTotal = 0u;           // serial LoadNow calls
+	uint64 SyncLoadsInGameplay = 0u;    // synchronous loads outside a loading phase
+	uint64 DeterministicWaitsTotal = 0u;// deterministic Pump step 4 actually blocked
+	uint64 ReadFailuresTotal = 0u;      // DDC misses sent back to Building (decision 36)
+};
+
+// A transient asset's derived identity (§8.14): the GUID is MakeDerivedGuid of (Generator, ParamsHash), a UUIDv8.
+struct SDerivedIdentity
+{
+	FStringView Generator;
+	uint64 ParamsHash = 0u;
+};
+
+/**
+ * A request's handle (§8.4): { uint32 Index; uint32 Generation; } into the manager's request table, 8 bytes, module ABI
+ * v9, every member out of line. Move-only; destruction releases. An empty request is a completed handle, never null.
+ * Release drops the request's pins and refs and its pending callbacks; Cancel does the same at once and cancels the I/O
+ * and builds nobody else pins (a cancel never fails a slot, §8.5). Callbacks run only inside the full Pump, step 9, in the
+ * frame the request completes, and accumulate.
+ */
+class FRT_CORE_API CStreamableHandle
+{
+public:
+	CStreamableHandle () noexcept = default;
+	CStreamableHandle (CStreamableHandle&& Other) noexcept;
+	CStreamableHandle& operator= (CStreamableHandle&& Other) noexcept;
+	~CStreamableHandle ();
+
+	CStreamableHandle (const CStreamableHandle&) = delete;
+	CStreamableHandle& operator= (const CStreamableHandle&) = delete;
+
+	// Names a live request (not default-constructed, moved from or released).
+	[[nodiscard]] bool IsValid () const noexcept;
+	// True at once when everything was resident; true for an empty request.
+	[[nodiscard]] bool IsComplete () const;
+	[[nodiscard]] bool HasFailures () const;
+	// Bytes-weighted, 0 to 1.
+	[[nodiscard]] float GetProgress () const;
+	// Affects only work not yet issued (decision 19).
+	void SetPriority (ELoadPriority Priority);
+	void Release ();
+	void Cancel ();
+	// Escalates, then PumpUntil(this complete) (§8.11): true when complete, false at the timeout (negative: none) or when
+	// nothing can complete it.
+	bool WaitUntilComplete (double TimeoutSeconds = -1.0);
+	// The ids requested, in request order.
+	[[nodiscard]] uint32 GetNum () const;
+	[[nodiscard]] SAssetId64 GetId (uint32 Index = 0u) const;
+	// Main thread: the slot of the Index-th id (invalid when out of range or released).
+	[[nodiscard]] HAsset GetSlot (uint32 Index = 0u) const;
+	// Main thread: a strong typed handle (decision 51's check).
+	template <typename T>
+	[[nodiscard]] TAssetPtr<T> Get (uint32 Index = 0u) const { return TAssetPtr<T>::FromSlot(GetSlot(Index)); }
+	// Runs once, inside the full Pump in the frame the request completes (at once in the next Pump when complete now).
+	void OnComplete (TUniqueFunction<void (CStreamableHandle&)> Callback);
+	// "MyGame.cpp:142": the requester's location (empty in Release).
+	[[nodiscard]] FStringView GetDebugName () const;
+	// One handle over every id of Handles, which keep their own requests.
+	[[nodiscard]] static CStreamableHandle Combine (std::span<CStreamableHandle> Handles);
+
+private:
+	friend class CStreamableManager;
+	uint32 Index = 0u;
+	uint32 Generation = 0u;
+};
+
+static_assert(sizeof(CStreamableHandle) == 8u);
+
+/**
+ * A loading phase (§8.11), RAII: requests issued inside it are batched, and its end waits (one PumpUntil, escalated) for
+ * every one of them. Synchronous loads inside a phase are not gameplay sync loads. Move-only.
+ */
+class FRT_CORE_API SLoadingPhaseScope
+{
+public:
+	SLoadingPhaseScope () noexcept = default;
+	SLoadingPhaseScope (SLoadingPhaseScope&& Other) noexcept;
+	SLoadingPhaseScope& operator= (SLoadingPhaseScope&& Other) noexcept;
+	// End().
+	~SLoadingPhaseScope ();
+
+	SLoadingPhaseScope (const SLoadingPhaseScope&) = delete;
+	SLoadingPhaseScope& operator= (const SLoadingPhaseScope&) = delete;
+
+	// Waits for the phase's requests and closes it; idempotent. False when the wait timed out or could not progress.
+	bool End (double TimeoutSeconds = -1.0);
+	// Out of line like every member (the out-of-line rule): game code holds scopes, so no field offset is compiled in.
+	[[nodiscard]] bool IsActive () const noexcept;
+
+private:
+	friend class CStreamableManager;
+	CStreamableManager* Manager = nullptr;
+	uint32 Phase = 0u;
+};
+
+/**
+ * What a manager is built over (decision 2: tests inject fakes). Catalog, Dispatcher and WorkerPool are required and
+ * outlive the manager. BuildProvider: dev hosts' build service, null in Release and in cooked mode. AssetTypes: where
+ * slot types find their IAssetType (SAssetTypeEntry::Runtime); null: CAssetTypeRegistry::Get(). WorkerPool runs the
+ * decode tasks and its completion event is the wait (decision 53). MainThreadId: platform::GetCurrentThreadId() of the
+ * owner; 0: the constructing thread. ModuleSet and GlobalSet: the stage's sets (the barrier clears ModuleSet; Debug
+ * asserts GlobalSet holds nothing requested from a released image).
+ */
+struct SStreamableDesc
+{
+	ICatalog* Catalog = nullptr;
+	CIoDispatcher* Dispatcher = nullptr;
+	IBuildProvider* BuildProvider = nullptr;
+	const CAssetTypeRegistry* AssetTypes = nullptr;
+	jobs::CWorkerPool* WorkerPool = nullptr;
+	CAssetHeap* Heap = nullptr;                          // null: CAssetHeap::Get()
+	uint64 MainThreadId = 0u;
+	CLoadSet* ModuleSet = nullptr;
+	CLoadSet* GlobalSet = nullptr;
+	uint64 CpuDataBudgetBytes = 512ull * 1024u * 1024u;  // [Assets] CpuDataBudgetMB
+	double FinalizeBudgetMs = 2.0;                       // [Assets] FinalizeBudgetMs
+	uint32 SoftCacheMinFrames = 120u;                    // [Assets] SoftCacheMinFrames
+	ESyncLoadPolicy SyncLoadPolicy = ESyncLoadPolicy::Count;
+};
+
+class FRT_CORE_API CStreamableManager final
+{
+public:
+	explicit CStreamableManager (const SStreamableDesc& Desc);
+	// After CEngineAccess::UnloadAll (CAssetStage::ShutDown): asserts no request is open and no work in flight.
+	~CStreamableManager ();
+
+	CStreamableManager (const CStreamableManager&) = delete;
+	CStreamableManager& operator= (const CStreamableManager&) = delete;
+
+	// Main thread. Resolves, pins the hard closure at admission (decision 20) and issues one I/O batch for the request's
+	// new reads. Null ids are skipped; an empty request is a completed handle.
+	CStreamableHandle Request (std::span<const SAssetId64> Ids, ELoadPriority Priority = ELoadPriority::Normal,
+		std::source_location Where = std::source_location::current());
+
+	template <typename T>
+	CStreamableHandle Request (const TSoftAssetRef<T>& Ref, ELoadPriority Priority = ELoadPriority::Normal,
+		std::source_location Where = std::source_location::current())
+	{
+		const SAssetId64 id = Ref.Id;
+		return Request(std::span<const SAssetId64>(&id, 1u), Priority, Where);
+	}
+
+	// Explicit, accounted synchronous load (§8.11): Request at High, then one PumpUntil. The payload when Ready, the
+	// Failed placeholder after a failure; empty for a null reference or another type.
+	template <typename T>
+	TAssetPtr<T> LoadNow (const TSoftAssetRef<T>& Ref, std::source_location Where = std::source_location::current())
+	{
+		return TAssetPtr<T>::FromSlot(LoadNowSlot(Ref.Id, Where));
+	}
+	// LoadNow's untyped half: the slot, kept loaded only until the next full Pump unless the caller takes a ref.
+	HAsset LoadNowSlot (SAssetId64 Id, std::source_location Where = std::source_location::current());
+
+	// Main thread, no I/O: a strong handle when resident or soft-cached.
+	template <typename T>
+	TAssetPtr<T> TryGet (const TSoftAssetRef<T>& Ref) const
+	{
+		return TAssetPtr<T>::FromSlot(detail::FindResident(Ref.Id));
+	}
+
+	// The one blocking primitive (see the comment above). True when Done() holds; false at the timeout (negative: none)
+	// or when nothing can change Done() ("[assets] wait cannot progress", logged once with DumpLoaded).
+	bool PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds = -1.0, EPumpScope Scope = EPumpScope::Wait);
+	// Nothing queued, building, reading, decoding, unpublished or reloading, and every registered pool idle.
+	[[nodiscard]] bool IsIdle () const;
+	// What the last full Pump published, in order; valid until the next full Pump.
+	[[nodiscard]] std::span<const SStreamableChange> GetChanges () const;
+	[[nodiscard]] SLoadingPhaseScope BeginLoadingPhase (FStringView Name, std::source_location Where = std::source_location::current());
+	[[nodiscard]] bool IsInLoadingPhase () const;
+	[[nodiscard]] bool IsDeterministic () const;
+	[[nodiscard]] SStreamingStats GetStats () const;
+	[[nodiscard]] const ICatalog& GetCatalog () const;
+	// The catalog's initial-scan state (decision 52): what the hosts' PumpUntil before BuildWorld waits for.
+	[[nodiscard]] bool IsInitialScanComplete () const;
+	// Which handles, sets and owners hold Id's slot, since which frame, appended to Out.
+	void ExplainResidency (SAssetId64 Id, FString& Out) const;
+	// Every slot with its state, counts, bytes and first requester, appended to Out.
+	void DumpLoaded (FString& Out) const;
+
+	/**
+	 * The engine's operations (decision 2). Only CAssetStage, the renderer and Core-Test's fixture construct one:
+	 *   CStreamableManager::CEngineAccess(Manager).Pump(Params);
+	 */
+	class FRT_CORE_API CEngineAccess
+	{
+	public:
+		// The full CPU Pump (§8.4's ten steps), once per frame from CEngine::BeginFrame after input.
+		void Pump (const SPumpParams& Params);
+		// [Automation] DeterministicStreaming (§8.10): issue-ordered publication LatencyFrames after the request frame.
+		void SetDeterministic (bool bEnabled, uint32 LatencyFrames = 0u);
+		void SetSyncLoadPolicy (ESyncLoadPolicy Policy);
+		// The GPU residency tick at Textures.Update's position in CGpuScene::Update (decision 40); ticks the registered
+		// GPU pools (none before M8).
+		void TickGpu (graphics::CRenderContext& Context);
+		void RegisterPool (IResidencyPool& Pool);
+		void UnregisterPool (IResidencyPool& Pool);
+		// The renderer's device for the I/O backend (decision 10): forwarded to the dispatcher's backend; null detaches.
+		void AttachGpuDevice (void* NativeDevice);
+
+		// §6.7's resume after a module load (decision 24): Unbound slots re-finalize, rebuild or stay Unbound with
+		// LOAD001; remembered loads are re-issued; then the dirty-documents hook runs.
+		void OnModuleLoaded ();
+		// K6: re-runs the transient build of every dirty document after a module load (decision 25).
+		void SetDirtyDocumentsHook (TUniqueFunction<void ()> Hook);
+
+		// §8.14 for engine use and tests in M6 (the public form is M10's): a slot of AssetType/Type whose chunks are
+		// already in memory (Chunks: raw bytes, Header first), decoded and finalized like a read one without I/O;
+		// identity derived from Identity, never cooked, never deduplicated. The handle holds it.
+		CStreamableHandle RegisterTransient (const SDerivedIdentity& Identity, EAssetTypeIndex AssetType, reflect::TypeId Type,
+			std::span<const SAssetHeapBlock> Chunks, ELoadPriority Priority = ELoadPriority::High);
+
+		// CAssetStage::ShutDown (decision 50): the leak report - one line per slot a public ref still holds, with its
+		// debug name and first requester - appended to Out; returns the number of leaked refs.
+		uint32 ReportLeaks (FString& Out) const;
+		// Unloads every remaining slot (Ready, Cached, Loading placeholders), dependents before their hard dependencies,
+		// through each type's Unload; returns how many.
+		uint32 UnloadAll ();
+
+	private:
+		friend class frt::CAssetStage;
+		friend class frt::graphics::CRenderer;
+		friend class frt::test::CStreamableTestAccess;
+
+		explicit CEngineAccess (CStreamableManager& InManager) noexcept
+			: Manager(InManager)
+		{}
+
+		CStreamableManager& Manager;
+	};
+
+	struct SImpl;
+
+private:
+	friend class CStreamableHandle;
+	friend class SLoadingPhaseScope;
+	std::unique_ptr<SImpl> Impl;
+};
+}

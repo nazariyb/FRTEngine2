@@ -6,6 +6,7 @@
 #include "imgui.h"
 
 #include "AssetsPanel.h"
+#include "InspectorPanel.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Meta/AssetRepairs.h"
@@ -111,7 +112,8 @@ void CAssetProblemsPanel::RefreshNow (CEngine& Engine)
 
 void CAssetProblemsPanel::GoTo (CAssetsPanel& Assets, const assets::SProblemEntry& Entry)
 {
-	// The inspector target arrives with M6.
+	// The inspector opens the subject when it is a data asset or a table row (M6), at its next draw.
+	InspectPath(Entry.Problem.Subject.IsEmpty() ? Entry.Asset.View() : Entry.Problem.Subject.View());
 	Assets.bOpen = true;
 	Assets.SetQuery(assets::MakeGoToQuery(Entry));
 	ImGui::SetWindowFocus(CAssetsPanel::Name);

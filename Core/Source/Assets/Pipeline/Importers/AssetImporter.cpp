@@ -363,7 +363,8 @@ void AppendRecordUpsertImpl (TResult&& Result, const SEffectiveFileSettings& Set
 		}
 	}
 	record.Flags = Result.Flags;
-	if (Result.bThroughRedirect)
+	// Read through a redirect: the document (Result), or its settings, one of which named an enum entry by a former name.
+	if (Result.bThroughRedirect || Settings.bSettingsThroughRedirect)
 	{
 		record.Flags |= ERecordFlags::LoadedThroughRedirect;
 	}
@@ -448,7 +449,9 @@ const IAssetImporter* FindAssetImporter (const SImporterDesc& Importer) noexcept
 			return importer;
 		}
 	}
-	return nullptr;
+	// A game importer's row (M6 decision 2, ImporterTable.h): its module's object implements it, so AnalyzeFile runs it
+	// rather than recording the file ImporterUnavailable.
+	return FindGameImporter(Importer);
 }
 
 const IAssetImporter* FindAssetImporter (FStringView Name) noexcept

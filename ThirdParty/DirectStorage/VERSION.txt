@@ -1,0 +1,24 @@
+Microsoft.Direct3D.DirectStorage (DirectStorage for Windows) 1.3.0 from nuget.org
+https://www.nuget.org/packages/Microsoft.Direct3D.DirectStorage/1.3.0, downloaded 2026-11-21.
+Package SHA-512 (base64, as nuget.org publishes it):
+WJqDGU6eBWVFI7nKEEAZgtI126qZHIU1gH1bn4Udh3KBQX15oCEPd7RsD2URT4BfShLwS3vbPeigD+IMeN73kQ==
+DSTORAGE_SDK_VERSION = 300; dstorage.dll and dstoragecore.dll are file version 1.3.2506.2501, product version 1.3.0,
+Authenticode-signed by Microsoft Corporation (Microsoft Code Signing PCA 2011).
+
+Vendored, x64 only, unmodified: include/dstorage.h and include/dstorageerr.h (native/include/), lib/x64/dstorage.lib,
+bin/x64/dstorage.dll and bin/x64/dstoragecore.dll (native/bin/x64/), and the package's LICENSE.txt, LICENSE-CODE.txt,
+NOTICES.txt and distributable_files.txt. The package's README says which license covers what: LICENSE.txt (Microsoft
+Software License Terms) covers the binaries under native/bin/, LICENSE-CODE.txt (MIT) the headers under native/include/.
+LICENSE.txt section 2 lets an application redistribute the files that distributable_files.txt lists (dstorage.dll and
+dstoragecore.dll); NOTICES.txt holds the notices of the third-party code inside those binaries (Boost, C++/WinRT), which
+section 3c forbids removing, so it goes wherever the DLLs go.
+
+Nothing links dstorage.lib and nothing is delay-loaded: no image imports dstorage.dll. Every prebuild step that copies
+D3D12/ (Premake/common.lua, copyRuntimeFiles) copies both DLLs beside the executable or Core, with NOTICES.txt as
+DirectStorage-NOTICES.txt, so a package that copies the DLLs ships the notices with them. The Windows DirectStorage I/O
+backend loads <exe dir>/dstorage.dll by full path and takes its entry points through GetProcAddress. dstorage.dll
+loads DStorageCore.dll from System32 first, else from the executable's directory joined with the executable's
+DStorageSDKPath export (an undocumented counterpart of D3D12SDKPath; FRT does not export it), never from its own
+directory, so the DLLs cannot live in a subdirectory (DirectStorageIoBackendTest proves the layout). dstorage.lib is
+vendored only because the asset manager's design lists it; the cooker's later DStorageCreateCompressionCodec goes
+through GetProcAddress as well.

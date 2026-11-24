@@ -1,10 +1,12 @@
 #include "Assets/Registry/RegistryStore.h"
 
 #include <algorithm>
+#include <atomic>
 #include <compare>
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -23,6 +25,81 @@
 
 namespace frt::assets
 {
+// ---------------- Per-configuration CodeStamps (decision 9; RegistryTables.h) ----------------
+
+namespace
+{
+// The test overrides (SetCodeStampOverridesForTest): a process without them reads only GStampOverridesSet.
+std::atomic<bool> GStampOverridesSet = false;
+std::mutex GStampOverridesMutex;
+SCodeStampTestOverrides GStampOverrides;
+}
+
+EStampConfiguration GetStampConfiguration () noexcept
+{
+	if (GStampOverridesSet.load(std::memory_order_acquire))
+	{
+		const std::lock_guard lock(GStampOverridesMutex);
+		if (GStampOverrides.Configuration != EStampConfiguration::None)
+		{
+			return GStampOverrides.Configuration;
+		}
+	}
+	return BuildStampConfiguration;
+}
+
+hash::SContentHash GetTypeCodeStamp (reflect::TypeId Type) noexcept
+{
+	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(Type);
+	if (info == nullptr || !IsRecordType(Type))
+	{
+		return hash::SContentHash {};
+	}
+	hash::SContentHash stamp = info->Schema.CodeStamp;
+	if (GStampOverridesSet.load(std::memory_order_acquire))
+	{
+		const std::lock_guard lock(GStampOverridesMutex);
+		if (GStampOverrides.ModuleStamp.IsValid() && stamp.IsValid())
+		{
+			stamp = GStampOverrides.ModuleStamp;
+		}
+		for (const auto& [name, typeStamp] : GStampOverrides.TypeStamps)
+		{
+			if (name.View() == info->Name)
+			{
+				stamp = typeStamp;
+			}
+		}
+	}
+	return stamp;
+}
+
+bool IsTypeStampCurrent (const STypeStamps& Recorded, reflect::TypeId Type) noexcept
+{
+	return Recorded.Get(GetStampConfiguration()) == GetTypeCodeStamp(Type);
+}
+
+STypeStamps StampForThisConfiguration (STypeStamps Recorded, reflect::TypeId Type) noexcept
+{
+	Recorded.Set(GetStampConfiguration(), GetTypeCodeStamp(Type));
+	return Recorded;
+}
+
+void SetCodeStampOverridesForTest (const SCodeStampTestOverrides& Overrides)
+{
+	const std::lock_guard lock(GStampOverridesMutex);
+	GStampOverrides = Overrides;
+	GStampOverridesSet.store(true, std::memory_order_release);
+}
+
+void ClearCodeStampOverridesForTest ()
+{
+	const std::lock_guard lock(GStampOverridesMutex);
+	GStampOverrides = SCodeStampTestOverrides {};
+	GStampOverridesSet.store(false, std::memory_order_release);
+}
+
+
 // One change-ring entry: SRecordChange without its FString (the path is a PATHS id, which never changes and
 // is never reused), so 64k entries take 2 MB; ForEachChangeSince spells the path out.
 struct CRegistryStore::SRingEntry
@@ -162,6 +239,11 @@ struct CRegistryStore::SWriterState
 	std::unordered_map<uint32, uint64> EdgeDeclHashes;
 	std::vector<uint8> EdgeHashScratch;
 	std::unordered_map<reflect::TypeId, uint32> TypeTableDrops;   // RefreshTypeTables' drops per type (GetTypeTableDrops)
+	// During AdoptImage only (decision 9): the image's (configuration id, CodeStamp) pairs per type this process has (a
+	// table the snapshot took or dropped alike), which the tables made for the image carry; and per pending type (name and
+	// TagSchemaHash) the pairs its table carried, which SetPending gives a pending type the store does not hold yet.
+	std::unordered_map<reflect::TypeId, STypeStamps> AdoptedStamps;
+	std::vector<std::pair<SPendingType, STypeStamps>> AdoptedPendingStamps;
 	// The name each type table's type had when the table was made or last refreshed (FindRenamedTypeTables): a module
 	// reload that renames a type keeps its TypeId (FormerTypeNames), and its records are then LoadedThroughRedirect.
 	std::unordered_map<reflect::TypeId, FString> TypeTableNames;
@@ -1301,13 +1383,23 @@ private:
 		return table;
 	}
 
-	// A table's keys taken from the type registry now (no rows): what a new table and a dropped one start from.
-	void InitTypeTable (CTypeTable& Table, reflect::TypeId Type)
+	/**
+	 * A table's keys taken from the type registry now (no rows): what a new table and a dropped one start from. Its stamps
+	 * (decision 9): Carried's (the dropped table's), then the adopted image's for the configurations those lack, with the
+	 * running configuration's pair set to the type's stamp now.
+	 */
+	void InitTypeTable (CTypeTable& Table, reflect::TypeId Type, const STypeStamps& Carried = STypeStamps {})
 	{
+		STypeStamps stamps = Carried;
+		if (const auto adopted = W.AdoptedStamps.find(Type); adopted != W.AdoptedStamps.end())
+		{
+			stamps.MergeAbsent(adopted->second);
+		}
 		Table = CTypeTable {};
 		Table.Type = Type;
 		W.TypeTableNames.insert_or_assign(Type, FString(GetTypeName(Type)));
 		Table.TagSchemaHash = ComputeTagSchemaHash(Type);
+		Table.Stamps = StampForThisConfiguration(stamps, Type);
 		Table.bBound = reflect::CTypeRegistry::Get().IsBound(Type);
 		for (const reflect::STagKeyInfo& key : GetTagKeys(Type))
 		{
@@ -2890,6 +2982,16 @@ private:
 		if (index == pending.Types.size())
 		{
 			pending.Types.push_back(Type);
+			// The pairs its snapshot table carried, when an image brings it (AdoptImage); none from a journal.
+			for (const auto& [adopted, stamps] : W.AdoptedPendingStamps)
+			{
+				if (adopted == Type && !stamps.IsEmpty())
+				{
+					pending.Stamps.resize(pending.Types.size());
+					pending.Stamps[index] = stamps;
+					break;
+				}
+			}
 		}
 		else if (pending.Types[index].Keys == nullptr && Type.Keys != nullptr)
 		{
@@ -6617,14 +6719,16 @@ public:
 		}
 	}
 
-	// The types among Types (every type with a table when bAll) whose table's TagSchemaHash is not its type's now.
+	// The types among Types (every type with a table when bAll) whose table's TagSchemaHash is not its type's now, or
+	// whose running configuration's recorded stamp is not the type's stamp now (decision 9).
 	[[nodiscard]] std::vector<reflect::TypeId> FindChangedTypeTables (std::span<const reflect::TypeId> Types, bool bAll) const
 	{
 		std::vector<reflect::TypeId> changed;
 		const auto check = [&] (reflect::TypeId Type)
 		{
 			const CTypeTable* table = FindTypeTable(T, Type);
-			if (table != nullptr && IsRecordType(Type) && table->TagSchemaHash != ComputeTagSchemaHash(Type))
+			if (table != nullptr && IsRecordType(Type)
+				&& (table->TagSchemaHash != ComputeTagSchemaHash(Type) || !IsTypeStampCurrent(table->Stamps, Type)))
 			{
 				changed.push_back(Type);
 			}
@@ -6649,7 +6753,8 @@ public:
 	/**
 	 * Drops each type's table and makes it again from the type's keys now: every live record and sub-entry of the type
 	 * takes a row in the new table with no tags and is flagged StaleTags (a sub-entry's record too), so the next pass of
-	 * its file analyzes it again. Appends the files of the records it flagged to OutFiles.
+	 * its file analyzes it again. The new table keeps the other configurations' stamps (decision 9). Appends the files of
+	 * the records it flagged to OutFiles.
 	 */
 	void DropTypeTables (std::span<const reflect::TypeId> Types, std::vector<FString>& OutFiles)
 	{
@@ -6663,7 +6768,8 @@ public:
 			CTypeTable& table = EnsureTypeTable(type);
 			const uint32 garbage = CountTableGarbage(table);
 			T.GarbagePoolItems += garbage;
-			InitTypeTable(table, type);
+			const STypeStamps carried = table.Stamps;
+			InitTypeTable(table, type, carried);
 			++W.TypeTableDrops[type];
 		}
 		// One pass over ASSETS and one over SUBENTRY for all the dropped types, rows in order (each table's rows too).
@@ -6714,6 +6820,12 @@ public:
 		FlagStale(owners, OutFiles);
 	}
 
+	// The pairs of the pending type at Index (none when the table holds none for it).
+	[[nodiscard]] static STypeStamps GetPendingStamps (const SPendingTypeTags& Pending, uint32 Index) noexcept
+	{
+		return Index < Pending.Stamps.size() ? Pending.Stamps[Index] : STypeStamps {};
+	}
+
 	// A bitmap of TypeIds (1 = in Types), sized to the largest.
 	[[nodiscard]] static std::vector<uint8> MakeTypeSet (std::span<const reflect::TypeId> Types)
 	{
@@ -6731,8 +6843,10 @@ public:
 
 	/**
 	 * The pending types' resolution, once each (index into SPendingTypeTags::Types): -1 while the name is unknown (or a
-	 * stub), -2 when it resolves with another TagSchemaHash, else the TypeId. A type whose table has no keys has nothing
-	 * to gather, so an entry of it binds whatever hash it carries (0 when its snapshot wrote no table for it).
+	 * stub), -2 when it resolves with another TagSchemaHash or, for the running configuration, another recorded stamp than
+	 * the type's now (decision 9; a pending type without pairs, a journal's, records none), else the TypeId. A type whose
+	 * table has no keys has nothing to gather, so an entry of it binds whatever hash and stamps it carries (0 when its
+	 * snapshot wrote no table for it).
 	 */
 	[[nodiscard]] std::vector<int32> ResolvePendingTypes (std::vector<uint8>* OutThroughRedirect = nullptr) const
 	{
@@ -6753,7 +6867,8 @@ public:
 			const reflect::TypeId type = found.Type;
 			if (IsBoundRecordType(type))
 			{
-				const bool bSame = ComputeTagSchemaHash(type) == pending.Types[i].TagSchemaHash || GetTagKeys(type).empty();
+				const bool bSame = GetTagKeys(type).empty()
+					|| (ComputeTagSchemaHash(type) == pending.Types[i].TagSchemaHash && IsTypeStampCurrent(GetPendingStamps(pending, i), type));
 				typeOf[i] = bSame ? static_cast<int32>(type) : -2;
 				if (OutThroughRedirect != nullptr)
 				{
@@ -6855,6 +6970,8 @@ public:
 				UpdatePrimary(owner, false);   // its reflected type may give it a primary alias
 			}
 			boundOwners.insert(owner);
+			// The type's table carries the other configurations' stamps the pending type's table had (decision 9).
+			EnsureTypeTable(type).Stamps.MergeAbsent(GetPendingStamps(*T.Pending, entry.Type));
 			if (throughRedirect[entry.Type] != 0u)
 			{
 				// Bound through a FormerTypeName (the type was renamed since its tags were gathered): the record is read
@@ -7350,6 +7467,17 @@ void CRegistryStore::AdoptImage (SRegistryImage&& Image, uint64 Revision, jobs::
 {
 	CheckOwnerThread();
 	const uint64 start = platform::ReadTimestamp();
+	// The image's stamps (decision 9), for the tables and pending types its adoption makes; gone when it returns.
+	CollectAdoptedStamps(Image);
+	struct SForgetAdoptedStamps
+	{
+		SWriterState& State;
+		~SForgetAdoptedStamps ()
+		{
+			State.AdoptedStamps.clear();
+			State.AdoptedPendingStamps.clear();
+		}
+	} forget { *Writer };
 	if (IsEmpty())
 	{
 		bool bAdopted = false;
@@ -7370,8 +7498,17 @@ void CRegistryStore::AdoptImage (SRegistryImage&& Image, uint64 Revision, jobs::
 			return;
 		}
 		ResetToEmpty();   // the image holds an item the bulk path does not take: the replay applies and reports it
+		CollectAdoptedStamps(Image);   // ResetToEmpty cleared the writer state
 	}
 	SRegistryTables& tables = LiveView.Tables;
+	// A store that held tables already: they keep their pairs and take the image's for the configurations they lack.
+	for (const auto& [type, stamps] : Writer->AdoptedStamps)
+	{
+		if (type < tables.Types.size() && tables.Types[type].Type == type)
+		{
+			tables.Types[type].Stamps.MergeAbsent(stamps);
+		}
+	}
 	SRegistryDelta delta = MakeImageDelta(std::move(Image));
 	tables.Revision = Revision;
 	const bool bReplayed = true;
@@ -7391,6 +7528,42 @@ void CRegistryStore::AdoptImage (SRegistryImage&& Image, uint64 Revision, jobs::
 	LastStats.bCompactedGraph = true;
 	Publish();
 	LastStats.Milliseconds = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
+}
+
+/**
+ * The image's (configuration id, CodeStamp) pairs (SImageTypeSchema::Stamps, decision 9), resolved as MakeImageDelta
+ * resolves its names (ResolveImageTypes): per type this process has, for the tables the adoption makes; per name it
+ * lacks (with the TagSchemaHash), for the pending types. Two images' tables of one type merge (the first pair per
+ * configuration wins; the running configuration's is set from the type when its table is made anyway).
+ */
+void CRegistryStore::CollectAdoptedStamps (const SRegistryImage& Image)
+{
+	SWriterState& state = *Writer;
+	state.AdoptedStamps.clear();
+	state.AdoptedPendingStamps.clear();
+	const size_t count = (std::min)(Image.TypeSchemas.size(), Image.TypeNames.size());
+	if (std::none_of(Image.TypeSchemas.begin(), Image.TypeSchemas.begin() + static_cast<ptrdiff_t>(count),
+		[] (const SImageTypeSchema& Schema) { return !Schema.Stamps.IsEmpty(); }))
+	{
+		return;   // no type with functions: nothing to resolve
+	}
+	const SImageTypes resolved = ResolveImageTypes(Image);
+	for (size_t t = 0u; t < count; ++t)
+	{
+		const SImageTypeSchema& schema = Image.TypeSchemas[t];
+		if (schema.Stamps.IsEmpty())
+		{
+			continue;
+		}
+		if (t < resolved.Reflected.size() && resolved.Reflected[t] >= 0)
+		{
+			state.AdoptedStamps[static_cast<reflect::TypeId>(resolved.Reflected[t])].MergeAbsent(schema.Stamps);
+		}
+		else if (schema.bPending)
+		{
+			state.AdoptedPendingStamps.emplace_back(SPendingType { Image.TypeNames[t], schema.TagSchemaHash, nullptr }, schema.Stamps);
+		}
+	}
 }
 
 // Nothing committed or adopted yet (only the type tables' key names in NAMES).
@@ -7528,6 +7701,7 @@ void CRegistryStore::CompactRecordTables ()
 		CTypeTable table;
 		table.Type = old.Type;
 		table.TagSchemaHash = old.TagSchemaHash;
+		table.Stamps = old.Stamps;
 		table.bBound = old.bBound;
 		table.Keys = old.Keys;
 		table.Columns.resize(old.Columns.size());

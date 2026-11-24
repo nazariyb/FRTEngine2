@@ -6,7 +6,7 @@ holds only what no font before it has.
 
 | File | Covers | Size | Source | License |
 |------|--------|------|--------|---------|
-| `Roboto-Medium.ttf` | Latin (Latin-1, Extended-A, Vietnamese), Greek (modern), Cyrillic (Ukrainian included) | 159 KB | Copied from `ThirdParty/Imgui/misc/fonts/` | Apache License 2.0 |
+| `Roboto-Medium.ttf` | Latin (Latin-1, Extended-A, Vietnamese), Greek (modern), Cyrillic (Ukrainian included) | 159 KB | Copied from `ThirdParty/Imgui/misc/fonts/` | Apache License 2.0 (`Roboto-LICENSE.txt`) |
 | `NotoSansCJKsc-Medium-Subset.otf` | All 20,992 CJK Unified Ideographs (U+4E00..9FFF), compatibility ideographs, hiragana, katakana, bopomofo, all 11,172 Hangul syllables and jamo, CJK punctuation and fullwidth forms, and the arrows, box drawing, shapes, math and enclosed symbols of the CJK character sets | 6.1 MB | Noto Sans CJK SC Medium 2.004 | OFL 1.1 (`OFL.txt`) |
 | `NotoEmoji-Medium-Subset.ttf` | Emoji, monochrome: 1,399 code points, at weight 500 | 737 KB | Noto Emoji 3.002 | OFL 1.1 (`OFL.txt`) |
 | `NotoSansSymbols2-Regular-Subset.ttf` | The symbols left: dingbats, geometric shapes, arrows, braille, chess, cards, technical symbols | 371 KB | Noto Sans Symbols 2 2.008 | OFL 1.1 (`OFL.txt`) |
@@ -32,8 +32,10 @@ smoke test with the three names of its non-ASCII entity check on screen (warm fi
 | Font files held in memory | 0.16 MB | 7.7 MB |
 | Font atlas at the end of the run | 512 x 128 | 512 x 128 |
 
-Packaged games get the whole directory (`FRT.bat package` copies it to `Engine/Content/Fonts`). If a
-fallback is missing the font goes without it; without Roboto, ImGui's built-in font (ASCII) is used.
+The UI reads the four fonts as `frt.Raw` assets through the asset manager (`Assets.ReadRaw`, M6): from the DDC
+in Debug and Development, from the cook's chunks in a package. Packaged games get this directory without the
+fonts (`FRT.bat package` copies `OFL.txt`, `Roboto-LICENSE.txt` and this file to `Engine/Content/Fonts`). If a
+fallback does not read the font goes without it; without Roboto, ImGui's built-in font (ASCII) is used.
 
 ## Regenerating the fallbacks
 

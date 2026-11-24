@@ -5,7 +5,7 @@ FormatVersion: 1
 Scan:                                               # built-in excludes (§3.5.2) apply before these, in every mount
   Exclude: [ "/Engine/Shaders/**" ]                 # engine code: shader DDC client, no metas (§14.5)
   Raw:     [ "/Engine/Fonts/*.{ttf,otf}" ]
-  Quiet:   [ "/Engine/Fonts/OFL.txt", "**/README.md" ]
+  Quiet:   [ "/Engine/Fonts/OFL.txt", "/Engine/Fonts/Roboto-LICENSE.txt", "**/README.md" ]
 Presets:
   Texture/Color:  { ColorSpace: Srgb,   Mips: Box, Compression: None }
   Texture/Normal: { ColorSpace: Normal, Mips: Box, Compression: None }

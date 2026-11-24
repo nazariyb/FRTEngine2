@@ -1,0 +1,1391 @@
+// The streamable manager (Assets/Runtime/StreamableManager.h; AssetManager-Design §8.2-§8.5, §8.7, §8.9, §8.11; M6
+// decisions 19-23, 36, 51-53; piece G6, first half) over the fake catalog, the fake build provider, the fake I/O backend
+// and the test asset types (FakeCatalog.h, TestAssetTypes.h). Invariants:
+// - V10, the state table: a load goes Building (dev) -> Reading -> Decoding -> WaitingDeps -> Finalizing -> Ready, a
+//   resident asset is complete at once, zero refs make Ready Cached (a transient, or an asset changed while held, is
+//   freed instead) and a request or a ref revives it (waiting in
+//   WaitingDeps while a dependency it lost while Cached loads again), a load nobody wants
+//   any more is freed (never Failed); a real error is Failed with its Failed placeholder and one LOADxxx line, stays silent
+//   when asked again, and loads again after its asset changed or (a failed build) after Retry; a DDC read failure is a
+//   miss rebuilt once per load (decision 36), a second one fails, and over a cooked catalog a failed read is LOAD003.
+//   (Reloading and Unbound: StreamableResidencyTest.cpp, with the reload swap and the barrier.)
+// - V17: two requests of one asset share its HAsset; the first instigated the load; cancelling it in any state (Building,
+//   Reading, Decoding, WaitingDeps, Finalizing; Queued: StreamableResidencyTest.cpp) leaves the asset loading for the other, which
+//   completes with no Failed change, its callback once, the cancelled one's never; a loading owner a ref still holds
+//   keeps its hard dependency loading when the request that pinned both goes (the owner holds it, §8.7).
+// - V18: a freed slot's index comes back with a new generation; a stale I/O group, decode output and build result of the
+//   earlier occupant are discarded; the occupant's payload is its own and the heap's counters return to zero; a discarded
+//   worker-built payload (a cancel while its output waits, a completion dropped unrun) is destroyed with its type's Unload.
+// - Decisions 52 and 53: an id unknown while the scan runs stays Queued without LOAD001 and loads once the scan commits it;
+//   unknown after the scan it fails with LOAD001 once, and so does an unknown path-only constant (one slot per path); a
+//   record a wait commits does not mark the slot that wait loads from it as changed; a
+//   backend completing on its own thread wakes a wait at once; a wait
+//   nothing can end returns false with one "wait cannot progress" line; a callback's nested LoadNow publishes in the same
+//   GetChanges and its own callback runs a frame later.
+// - Nested waits run no callback and publish nothing; a LoadNow inside Finalize asserts; a phase's end waits for its
+//   requests; a sync load outside a phase is counted and logged once (LOAD002 an error under SyncLoadPolicy=Fail);
+//   Combine, bytes-weighted progress and SetPriority on work not yet issued; Clone copies a payload and keeps its source;
+//   zstd chunks, worker-built payloads and RegisterTransient load like the rest, and a transient whose load starts again
+//   (a new pool epoch) decodes its own chunks again.
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <thread>
+#include <vector>
+
+#include "TestProcess.h"
+#include "Assets/Runtime/FakeCatalog.h"
+#include "Assets/Runtime/TestAssetTypes.h"
+#include "Log/LogCapture.h"
+#include "Reflect/ScopedTestTypes.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRefConst.h"
+#include "Assets/Manager/LoadSet.h"
+#include "Assets/Runtime/AssetPtr.h"
+#include "Assets/Runtime/SlotApi.h"
+#include "Assets/Runtime/StreamableManager.h"
+#include "BuildConfig.h"
+
+using namespace frt;
+using namespace frt::assets;
+using test::CFakeIoBackend;
+using test::CStreamableTestWorld;
+using test::SStreamableWorldDesc;
+using test::TestId;
+
+
+namespace
+{
+uint32 CountLines (const test::CLogCapture& Capture, FStringView Needle)
+{
+	uint32 count = 0u;
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		count += entry.Line.Contains(Needle) ? 1u : 0u;
+	}
+	return count;
+}
+
+FString Repeat (uint32 Count, char Ch)
+{
+	FString text;
+	for (uint32 i = 0u; i < Count; ++i)
+	{
+		text += Ch;
+	}
+	return text;
+}
+
+uint32 CountChanges (std::span<const SStreamableChange> Changes, EAssetChange Change)
+{
+	return static_cast<uint32>(std::count_if(Changes.begin(), Changes.end(), [&] (const SStreamableChange& Entry) { return Entry.Change == Change; }));
+}
+
+SStreamableWorldDesc ManualDev ()
+{
+	SStreamableWorldDesc desc;
+	desc.Mode = CFakeIoBackend::EMode::ManualStep;
+	desc.bProvider = true;
+	return desc;
+}
+
+// Pumps the manager's waits (no frame) until Done holds, at most 10 s.
+bool WaitFor (CStreamableTestWorld& World, TFunctionRef<bool ()> Done)
+{
+	return World.Get().PumpUntil(Done, 10.0);
+}
+
+// The read of Count groups reached the fake (ManualStep): the dispatcher's open tasks ran and it issued them.
+bool WaitForReads (CStreamableTestWorld& World, uint32 Count)
+{
+	return WaitFor(World, [&] { return World.Fake.GetPendingGroupCount() >= Count; });
+}
+}
+
+
+// ---------------- V10: the state table ----------------
+
+// A cold dev load, held at each step: Building (the provider), Reading (ManualStep), Decoding (the type's gate), then
+// Finalize publishes Ready with ContentVersion 1 and one Published change; the payload is the chunks' text.
+TEST(StreamableStateTable, AColdDevLoadGoesBuildingReadingDecodingReady)
+{
+	CStreamableTestWorld world(ManualDev());
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "alpha", "bulk" });
+	world.Provider.SetBuilding(a, test::CFakeBuildProvider::Held);
+	world.Types.Blob.DecodeGate.Close();
+
+	CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	const HAsset slot = handle.GetSlot();
+	ASSERT_TRUE(slot.IsValid());
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Building);
+	EXPECT_EQ(world.TextOf(slot), "Test.Blob:loading") << "the Loading placeholder serves from the slot's creation (decision 23)";
+	EXPECT_FALSE(handle.IsComplete());
+
+	world.Provider.Finish(a);
+	world.Pump();
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Reading);
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	ASSERT_TRUE(world.Fake.CompleteNext());
+	// The decode task is submitted when a wait round drains the group; a worker entering the gate wakes nothing, so the
+	// gate is waited for on its own condition.
+	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(slot) == EAssetState::Decoding; }));
+	ASSERT_TRUE(world.Types.Blob.DecodeGate.WaitForEntered(1u));
+	world.Types.Blob.DecodeGate.Open();
+	ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+	EXPECT_EQ(world.TextOf(slot), "alpha|bulk");
+	EXPECT_EQ(assets::detail::GetContentVersion(slot), 1u);
+	EXPECT_FALSE(handle.HasFailures());
+	world.Pump();
+	ASSERT_EQ(world.Get().GetChanges().size(), 1u);
+	EXPECT_EQ(world.Get().GetChanges()[0].Change, EAssetChange::Published);
+	EXPECT_EQ(world.Get().GetChanges()[0].Slot, slot);
+	EXPECT_EQ(world.Fake.ViolationCount(), 0u);
+}
+
+// Resident: a second request of a Ready asset is complete at once, takes no read and publishes nothing new. Zero refs:
+// Ready goes Cached in the next Pump (TryGet still finds it), a ref taken through TryGet makes it Ready again, and a request
+// revives it at once.
+TEST(StreamableStateTable, AResidentAssetIsCompleteAtOnceAndZeroRefsMakeItCachedUntilARefRevivesIt)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "alpha" });
+	const HAsset slot = world.Get().LoadNowSlot(a);
+	ASSERT_TRUE(slot.IsValid());
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+	const uint64 issued = world.Fake.GetIssuedGroupCount();
+
+	{
+		CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+		EXPECT_TRUE(again.IsComplete()) << "everything was resident";
+		EXPECT_EQ(again.GetSlot(), slot);
+	}
+	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), issued);
+	world.Pump();
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Cached) << "no counts left: the soft cache";
+	EXPECT_EQ(assets::detail::FindResident(a), slot);
+
+	// A ref outside a request (TryGet's path): Ready again at the next Pump; dropped: Cached again.
+	assets::detail::AddPublicRef(slot);
+	world.Pump();
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+	assets::detail::ReleasePublicRef(slot);
+	world.Pump();
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Cached);
+
+	CStreamableHandle revived = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	EXPECT_TRUE(revived.IsComplete());
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready) << "a request revives a Cached slot at once";
+	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), issued);
+	EXPECT_EQ(world.Types.Blob.Decodes, 1u);
+}
+
+// WaitingDeps and Finalizing: an owner decoded before its dependency waits for it; a Continue type stays Finalizing for its
+// steps, one per Pump; a dependency finalizes before its owner, and a Ready owner holds a private ref on it, released while
+// the owner is Cached.
+TEST(StreamableStateTable, AnOwnerWaitsForItsDependencyAndAContinueTypeStaysFinalizingForItsSteps)
+{
+	CStreamableTestWorld world(ManualDev());
+	const SAssetId64 owner = TestId(1u);
+	const SAssetId64 dep = TestId(2u);
+	const SAssetId64 big = TestId(3u);
+	world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", test::TestGuid(2u).ToString()) });
+	world.AddAsset(dep, test::STestAssetTypes::BlobIndex, { "dep" });
+	world.AddAsset(big, test::STestAssetTypes::ContinueIndex, { "table" });
+	world.Catalog.AddHardDependency(owner, dep);
+	world.Types.Blob.DecodeGate.Close();
+	world.Types.Continue.ContinueSteps = 2u;
+
+	CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+	const HAsset ownerSlot = handle.GetSlot();
+	const HAsset depSlot = world.Table.Find(dep);
+	ASSERT_TRUE(depSlot.IsValid()) << "the closure walk made the dependency's slot";
+	EXPECT_EQ(world.CountOf(depSlot, ESlotCount::InFlight), 1u) << "pinned by the request";
+	ASSERT_TRUE(WaitForReads(world, 2u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(ownerSlot) == EAssetState::WaitingDeps && world.StateOf(depSlot) == EAssetState::Decoding; }));
+	ASSERT_TRUE(world.Types.Blob.DecodeGate.WaitForEntered(1u));
+	world.Types.Blob.DecodeGate.Open();
+	ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.StateOf(depSlot), EAssetState::Ready);
+	const auto* model = static_cast<const test::STestModel*>(assets::detail::GetPayload(ownerSlot));
+	ASSERT_EQ(model->Deps.size(), 1u);
+	EXPECT_EQ(model->Deps[0], depSlot);
+	EXPECT_TRUE(model->bDepsSettled) << "dependencies first";
+	EXPECT_EQ(world.CountOf(depSlot, ESlotCount::Private), 1u) << "the owner's private ref";
+	EXPECT_EQ(world.CountOf(depSlot, ESlotCount::InFlight), 0u) << "the complete request dropped its pins";
+
+	handle.Release();
+	world.Pump();
+	EXPECT_EQ(world.StateOf(ownerSlot), EAssetState::Cached);
+	EXPECT_EQ(world.StateOf(depSlot), EAssetState::Cached) << "a Cached owner releases its private refs";
+	CStreamableHandle revived = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+	EXPECT_EQ(world.StateOf(depSlot), EAssetState::Ready);
+	EXPECT_EQ(world.CountOf(depSlot, ESlotCount::Private), 1u) << "revived with its private refs";
+
+	CStreamableHandle table = world.Get().Request(std::span<const SAssetId64>(&big, 1u));
+	const HAsset tableSlot = table.GetSlot();
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	// A wait round calls Finalize at most once per slot, and so does a Pump: stop right after the first call.
+	ASSERT_TRUE(WaitFor(world, [&] { return world.Types.Continue.Finalizes == 1u; }));
+	std::vector<EAssetState> states { world.StateOf(tableSlot) };
+	for (uint32 i = 0u; i < 3u && world.StateOf(tableSlot) != EAssetState::Ready; ++i)
+	{
+		world.Pump();
+		states.push_back(world.StateOf(tableSlot));
+	}
+	const std::vector<EAssetState> expected { EAssetState::Finalizing, EAssetState::Finalizing, EAssetState::Ready };
+	EXPECT_EQ(states, expected) << "Continue twice, one step per call, then Done";
+	EXPECT_EQ(world.Types.Continue.Finalizes, 3u);
+	EXPECT_EQ(world.TextOf(tableSlot), "table");
+}
+
+namespace
+{
+// A model owning one blob, both loaded, released and Cached; then the blob's asset changes, which frees the unheld Cached
+// blob. Returns the model's slot.
+HAsset CacheOwnerAndChangeItsDependency (CStreamableTestWorld& World, SAssetId64 Owner, SAssetId64 Dep)
+{
+	World.AddAsset(Owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", test::TestGuid(2u).ToString()) });
+	World.AddAsset(Dep, test::STestAssetTypes::BlobIndex, { "dep v1" });
+	World.Catalog.AddHardDependency(Owner, Dep);
+	{
+		CStreamableHandle first = World.Get().Request(std::span<const SAssetId64>(&Owner, 1u));
+		EXPECT_TRUE(WaitForReads(World, 2u));
+		World.Fake.CompleteAll();
+		EXPECT_TRUE(first.WaitUntilComplete(10.0));
+	}
+	World.Pump();
+	const HAsset ownerSlot = World.Table.Find(Owner);
+	const HAsset oldDep = World.Table.Find(Dep);
+	EXPECT_EQ(World.StateOf(ownerSlot), EAssetState::Cached);
+	EXPECT_EQ(World.StateOf(oldDep), EAssetState::Cached);
+	World.SetChunks(Dep, { "dep v2" });
+	World.Republish(Dep);
+	World.Catalog.MarkChanged(Dep);
+	World.Pump();
+	EXPECT_FALSE(World.Table.IsLive(oldDep)) << "the changed Cached dependency went";
+	EXPECT_EQ(World.StateOf(ownerSlot), EAssetState::Cached);
+	return ownerSlot;
+}
+}
+
+// §8.7: a request reviving a Cached owner whose hard dependency went meanwhile makes the dependency again; the owner waits
+// in WaitingDeps with its payload (not decoded or finalized again, ContentVersion unchanged) and is Ready - completing the
+// request - only once the dependency loaded its new data.
+TEST(StreamableStateTable, ARevivedOwnerWaitsForTheDependencyItLostWhileCached)
+{
+	CStreamableTestWorld world(ManualDev());
+	const SAssetId64 owner = TestId(1u);
+	const SAssetId64 dep = TestId(2u);
+	const HAsset ownerSlot = CacheOwnerAndChangeItsDependency(world, owner, dep);
+
+	CStreamableHandle revived = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+	EXPECT_FALSE(revived.IsComplete()) << "the owner waits for the dependency it lost";
+	EXPECT_EQ(world.StateOf(ownerSlot), EAssetState::WaitingDeps);
+	EXPECT_TRUE(world.TextOf(ownerSlot).StartsWith("model")) << "its payload stays";
+	const HAsset newDep = world.Table.Find(dep);
+	ASSERT_TRUE(newDep.IsValid()) << "made again by the revival's walk";
+	EXPECT_EQ(world.CountOf(newDep, ESlotCount::Private), 1u) << "the reviving owner holds it";
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(revived.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.StateOf(ownerSlot), EAssetState::Ready);
+	EXPECT_EQ(world.StateOf(newDep), EAssetState::Ready);
+	EXPECT_EQ(world.TextOf(newDep), "dep v2");
+	EXPECT_EQ(world.Types.Model.Decodes, 1u);
+	EXPECT_EQ(world.Types.Model.Finalizes, 1u);
+	EXPECT_EQ(assets::detail::GetContentVersion(ownerSlot), 1u);
+	world.Pump();
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Published), 1u) << "the dependency's; a revival publishes nothing";
+}
+
+// The same through a ref outside a request (TryGet's path): the next Pump revives the owner through a walk of its own,
+// which makes the lost dependency again; the owner is Ready once it loaded.
+TEST(StreamableStateTable, AnOwnerRevivedByARefWaitsForTheDependencyItLostWhileCached)
+{
+	CStreamableTestWorld world(ManualDev());
+	const SAssetId64 owner = TestId(1u);
+	const SAssetId64 dep = TestId(2u);
+	const HAsset ownerSlot = CacheOwnerAndChangeItsDependency(world, owner, dep);
+
+	assets::detail::AddPublicRef(ownerSlot);
+	world.Pump();
+	EXPECT_EQ(world.StateOf(ownerSlot), EAssetState::WaitingDeps);
+	const HAsset newDep = world.Table.Find(dep);
+	ASSERT_TRUE(newDep.IsValid());
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(ownerSlot) == EAssetState::Ready; }));
+	EXPECT_EQ(world.TextOf(newDep), "dep v2");
+	EXPECT_EQ(world.CountOf(newDep, ESlotCount::Private), 1u);
+	EXPECT_EQ(world.CountOf(newDep, ESlotCount::InFlight), 0u) << "the revival walk's pins went";
+	assets::detail::ReleasePublicRef(ownerSlot);
+}
+
+// Failed: a decode error publishes the Failed placeholder with one LOAD001 line naming the instigator chain; asking again
+// is silent; after its asset changed the held slot loads again at its next request and is Ready.
+TEST(StreamableStateTable, AFailedLoadIsSilentWhenAskedAgainAndLoadsAgainAfterItsAssetChanged)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 owner = TestId(1u);
+	const SAssetId64 bad = TestId(2u);
+	world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { "owner" });
+	world.AddAsset(bad, test::STestAssetTypes::BlobIndex, { "fail-decode please" });
+	world.Catalog.AddHardDependency(owner, bad);
+	test::CLogCapture capture;
+
+	CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+	ASSERT_TRUE(first.WaitUntilComplete(10.0));
+	EXPECT_FALSE(first.HasFailures()) << "the owner finalizes past its Failed dependency";
+	const HAsset badSlot = world.Table.Find(bad);
+	EXPECT_EQ(world.StateOf(badSlot), EAssetState::Failed);
+	EXPECT_EQ(world.TextOf(badSlot), "Test.Blob:failed");
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+	EXPECT_EQ(CountLines(capture, FString::Format("/Project/Test/{:016x} \xE2\x86\x92 /Project/Test/{:016x}", owner.Value, bad.Value)), 1u)
+		<< "the instigator chain, root first";
+	world.Pump();
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Failed), 1u);
+
+	CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&bad, 1u));
+	world.Pump();
+	EXPECT_TRUE(again.IsComplete());
+	EXPECT_TRUE(again.HasFailures());
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "silent until the asset changes";
+
+	world.SetChunks(bad, { "fixed" });
+	world.Republish(bad);
+	world.Catalog.MarkChanged(bad);
+	world.Pump();
+	CStreamableHandle retried = world.Get().Request(std::span<const SAssetId64>(&bad, 1u));
+	ASSERT_TRUE(retried.WaitUntilComplete(10.0));
+	EXPECT_FALSE(retried.HasFailures());
+	EXPECT_EQ(retried.GetSlot(), badSlot) << "held by the earlier handles: the same slot loads again";
+	EXPECT_EQ(world.TextOf(badSlot), "fixed");
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+}
+
+// A failed build: LOAD001 with the provider's reason, silent when asked again while the provider still fails it, and after
+// IBuildProvider::Retry the next request builds and loads it.
+TEST(StreamableStateTable, AFailedBuildLoadsAgainAfterRetry)
+{
+	CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "built" });
+	world.Provider.SetFailed(a, "the builder threw up");
+	test::CLogCapture capture;
+
+	const HAsset slot = world.Get().LoadNowSlot(a);
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Failed);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+	EXPECT_EQ(CountLines(capture, "the builder threw up"), 1u);
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&a, 1u)));
+	world.Pump();
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Failed);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+
+	world.Provider.Retry(a);
+	CStreamableHandle retried = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Building);
+	ASSERT_TRUE(retried.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+	EXPECT_EQ(world.TextOf(slot), "built");
+}
+
+// A held Failed slot loads again in place only as what it was made as: an id that was unknown (no runtime type) and an
+// asset whose catalog entry now names another type stay Failed - no read, no decode - while a handle holds them, even after
+// their asset changed; once nothing holds them, the next request makes each again from the catalog and it loads.
+TEST(StreamableStateTable, AHeldFailedSlotOfAnUnknownIdOrAChangedTypeStaysFailedUntilReleased)
+{
+	CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+	const SAssetId64 unknown = TestId(1u);
+	const SAssetId64 retyped = TestId(2u);
+	world.AddAsset(retyped, test::STestAssetTypes::BlobIndex, { "fail-decode as a blob" });
+	test::CLogCapture capture;
+
+	CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&unknown, 1u));
+	CStreamableHandle firstRetyped = world.Get().Request(std::span<const SAssetId64>(&retyped, 1u));
+	ASSERT_TRUE(first.WaitUntilComplete(10.0));
+	ASSERT_TRUE(firstRetyped.WaitUntilComplete(10.0));
+	const HAsset unknownSlot = first.GetSlot();
+	const HAsset retypedSlot = firstRetyped.GetSlot();
+	EXPECT_EQ(world.StateOf(unknownSlot), EAssetState::Failed);
+	EXPECT_EQ(world.StateOf(retypedSlot), EAssetState::Failed);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u);
+
+	// Both assets change while the first handles hold the Failed slots: the unknown id appears, the blob becomes a model.
+	world.AddAsset(unknown, test::STestAssetTypes::BlobIndex, { "arrived" });
+	world.SetChunks(retyped, { "now a model" });
+	world.Catalog.Add(retyped, test::STestAssetTypes::ModelIndex, reflect::InvalidTypeId, FString::Format("/Project/Test/{:016x}", retyped.Value));
+	world.Republish(retyped);
+	world.Catalog.MarkChanged(unknown);
+	world.Catalog.MarkChanged(retyped);
+	world.Pump();
+	const uint64 issued = world.Fake.GetIssuedGroupCount();
+	{
+		CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&unknown, 1u));
+		CStreamableHandle againRetyped = world.Get().Request(std::span<const SAssetId64>(&retyped, 1u));
+		ASSERT_TRUE(again.WaitUntilComplete(10.0));
+		ASSERT_TRUE(againRetyped.WaitUntilComplete(10.0));
+		EXPECT_EQ(again.GetSlot(), unknownSlot);
+		EXPECT_EQ(againRetyped.GetSlot(), retypedSlot);
+		EXPECT_TRUE(again.HasFailures());
+		EXPECT_TRUE(againRetyped.HasFailures());
+	}
+	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), issued) << "nothing read while held";
+	EXPECT_EQ(world.Types.Blob.Decodes, 1u) << "only the first, failed decode";
+	EXPECT_EQ(world.Types.Model.Decodes, 0u) << "never decoded by the old slot's type";
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u);
+
+	first.Release();
+	firstRetyped.Release();
+	world.Pump();
+	CStreamableHandle loaded = world.Get().Request(std::span<const SAssetId64>(&unknown, 1u));
+	CStreamableHandle loadedRetyped = world.Get().Request(std::span<const SAssetId64>(&retyped, 1u));
+	ASSERT_TRUE(loaded.WaitUntilComplete(10.0));
+	ASSERT_TRUE(loadedRetyped.WaitUntilComplete(10.0));
+	EXPECT_FALSE(loaded.HasFailures());
+	EXPECT_FALSE(loadedRetyped.HasFailures());
+	EXPECT_EQ(world.TextOf(loaded.GetSlot()), "arrived");
+	EXPECT_EQ(world.TextOf(loadedRetyped.GetSlot()), "now a model");
+	EXPECT_EQ(world.Table.GetAssetType(loadedRetyped.GetSlot()), test::STestAssetTypes::ModelIndex) << "made again with its new type";
+	EXPECT_EQ(world.Types.Model.Decodes, 1u);
+}
+
+// At zero refs a slot nothing could revive, or whose payload is stale, is freed rather than Cached: a released transient
+// (no id lookup finds it) and a Ready asset whose asset changed while a handle held it, released before its reload swapped
+// in (the reload's decode held at the type's gate, then dropped with the slot) - each payload unloaded, Unloaded listed,
+// the soft cache empty - and a request then loads the changed asset's new data.
+TEST(StreamableStateTable, AReleasedTransientAndAnAssetChangedWhileHeldAreFreedNotCached)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "v1" });
+	SAssetHeapBlock bytes = world.Heap.Allocate(9u, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
+	std::memcpy(bytes.GetData(), "transient", 9u);
+	CStreamableHandle transient = world.Engine().RegisterTransient(SDerivedIdentity { "Test.Generator", 9u }, test::STestAssetTypes::BlobIndex,
+		reflect::InvalidTypeId, std::span<const SAssetHeapBlock>(&bytes, 1u));
+	CStreamableHandle held = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	ASSERT_TRUE(transient.WaitUntilComplete(10.0));
+	ASSERT_TRUE(held.WaitUntilComplete(10.0));
+	const HAsset transientSlot = transient.GetSlot();
+	const HAsset slot = held.GetSlot();
+	world.SetChunks(a, { "v2" });
+	world.Republish(a);
+	world.Catalog.MarkChanged(a);
+	world.Types.Blob.DecodeGate.Close();
+	world.Pump();
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready) << "held: the old payload serves while its reload loads";
+	EXPECT_EQ(world.TextOf(slot), "v1");
+
+	transient.Release();
+	held.Release();
+	world.Pump();
+	world.Types.Blob.DecodeGate.Open();
+	EXPECT_FALSE(world.Table.IsLive(transientSlot));
+	EXPECT_FALSE(world.Table.IsLive(slot));
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Unloaded), 2u);
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Reloaded), 0u) << "the reload went with its slot";
+	EXPECT_EQ(world.Types.Blob.Destroyed, 2u);
+	EXPECT_EQ(world.Get().GetStats().SoftCacheCount, 0u);
+	CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	ASSERT_TRUE(again.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.TextOf(again.GetSlot()), "v2");
+}
+
+// Cancel and Release never fail a slot: a cancelled read stops at once and its slot is freed; a released load is freed at
+// the next Pump's zero-ref drain; neither publishes Failed.
+TEST(StreamableStateTable, CancelAndReleaseFreeALoadNobodyWantsWithoutFailingIt)
+{
+	CStreamableTestWorld world(ManualDev());
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 b = TestId(2u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "b" });
+
+	CStreamableHandle cancelled = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	const HAsset slotA = cancelled.GetSlot();
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	cancelled.Cancel();
+	EXPECT_FALSE(world.Table.IsLive(slotA)) << "freed at once";
+
+	CStreamableHandle released = world.Get().Request(std::span<const SAssetId64>(&b, 1u));
+	const HAsset slotB = released.GetSlot();
+	released.Release();
+	EXPECT_TRUE(world.Table.IsLive(slotB)) << "Release lets the next Pump decide";
+	world.Pump();
+	EXPECT_FALSE(world.Table.IsLive(slotB));
+	world.Fake.CompleteAll();
+	world.Pump();
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Failed), 0u);
+	EXPECT_EQ(world.Get().GetStats().FailedTotal, 0u);
+	EXPECT_TRUE(world.Get().IsIdle());
+}
+
+// Decision 36 over the fake provider: a failed group is a miss - the provider rebuilds (ReportReadFailure once) and the
+// load reads the new chunks, with no Failed change; a second miss in the same load is Failed with LOAD001. Over a cooked
+// catalog (no provider) a failed read is LOAD003.
+TEST(StreamableStateTable, AFailedDevReadIsAMissRebuiltOnceAndACookedOneIsLoad003)
+{
+	{
+		CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+		const SAssetId64 a = TestId(1u);
+		const SAssetId64 b = TestId(2u);
+		world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "first" });
+		world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "second" });
+		const FString fileA = world.FileOf(a);
+		const FString fileB = world.FileOf(b);
+		uint32 failsA = 1u;
+		// a's first read fails (the rebuild republishes the same file, which then reads); every read of b's file fails.
+		world.Fake.SetFaultHook([&] (const CFakeIoBackend::SReadInfo& Read)
+		{
+			CFakeIoBackend::SReadFault fault;
+			if (Read.Path == fileA && failsA > 0u)
+			{
+				--failsA;
+				fault.bFail = true;
+			}
+			fault.bFail = fault.bFail || Read.Path == fileB;
+			return fault;
+		});
+		test::CLogCapture capture;
+		const HAsset slotA = world.Get().LoadNowSlot(a);
+		EXPECT_EQ(world.StateOf(slotA), EAssetState::Ready);
+		EXPECT_EQ(world.TextOf(slotA), "first");
+		EXPECT_EQ(world.Provider.ReadFailures, 1u) << "rebuilt once";
+		EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
+		const HAsset slotB = world.Get().LoadNowSlot(b);
+		EXPECT_EQ(world.StateOf(slotB), EAssetState::Failed) << "the second miss of one load fails";
+		EXPECT_EQ(world.Provider.ReadFailures, 2u);
+		EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+		world.Pump();
+		EXPECT_EQ(world.Get().GetStats().ReadFailuresTotal, 3u);
+		EXPECT_EQ(world.Fake.ViolationCount(), 0u);
+	}
+	{
+		CStreamableTestWorld world;
+		const SAssetId64 a = TestId(1u);
+		world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "cooked" });
+		world.Fake.SetFaultHook([] (const CFakeIoBackend::SReadInfo&) { return CFakeIoBackend::SReadFault { 0.0, true }; });
+		test::CLogCapture capture;
+		const HAsset slot = world.Get().LoadNowSlot(a);
+		EXPECT_EQ(world.StateOf(slot), EAssetState::Failed);
+		EXPECT_EQ(CountLines(capture, "LOAD003"), 1u);
+		EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
+	}
+}
+
+
+// ---------------- V17: one load, two requests, one cancelled ----------------
+
+namespace
+{
+enum class ECancelAt : uint8
+{
+	Building,
+	Reading,
+	Decoding,
+	WaitingDeps,
+	Finalizing,
+};
+
+void RunCancelCase (ECancelAt At)
+{
+	CStreamableTestWorld world(ManualDev());
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 dep = TestId(2u);
+	const bool bDeps = At == ECancelAt::WaitingDeps;
+	world.AddAsset(a, At == ECancelAt::Finalizing ? test::STestAssetTypes::ContinueIndex : test::STestAssetTypes::ModelIndex, { "shared" });
+	if (bDeps)
+	{
+		world.AddAsset(dep, test::STestAssetTypes::BlobIndex, { "dep" });
+		world.Catalog.AddHardDependency(a, dep);
+		world.Types.Blob.DecodeGate.Close();
+	}
+	if (At == ECancelAt::Building)
+	{
+		world.Provider.SetBuilding(a, test::CFakeBuildProvider::Held);
+	}
+	if (At == ECancelAt::Decoding)
+	{
+		world.Types.Model.DecodeGate.Close();
+	}
+	world.Types.Continue.ContinueSteps = 2u;
+
+	uint32 firstRuns = 0u;
+	uint32 secondRuns = 0u;
+	CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	first.OnComplete([&] (CStreamableHandle&) { ++firstRuns; });
+	CStreamableHandle second = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	second.OnComplete([&] (CStreamableHandle&) { ++secondRuns; });
+	const HAsset slot = first.GetSlot();
+	ASSERT_TRUE(slot.IsValid());
+	EXPECT_EQ(second.GetSlot(), slot) << "one asset, one HAsset";
+	const SSlotRequester requester = world.Table.GetFirstRequester(slot);
+	EXPECT_TRUE(requester.File.EndsWith("StreamableManagerTest.cpp")) << "the first request instigated the load";
+
+	// Bring the load to the state, and prove it is there before the cancel.
+	switch (At)
+	{
+		case ECancelAt::Building:
+			ASSERT_EQ(world.StateOf(slot), EAssetState::Building);
+			break;
+		case ECancelAt::Reading:
+			ASSERT_TRUE(WaitForReads(world, 1u));
+			ASSERT_EQ(world.StateOf(slot), EAssetState::Reading);
+			break;
+		case ECancelAt::Decoding:
+			ASSERT_TRUE(WaitForReads(world, 1u));
+			world.Fake.CompleteAll();
+			ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(slot) == EAssetState::Decoding; }));
+			ASSERT_TRUE(world.Types.Model.DecodeGate.WaitForEntered(1u));
+			break;
+		case ECancelAt::WaitingDeps:
+			ASSERT_TRUE(WaitForReads(world, 2u));
+			world.Fake.CompleteAll();
+			ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(slot) == EAssetState::WaitingDeps; }));
+			break;
+		case ECancelAt::Finalizing:
+			ASSERT_TRUE(WaitForReads(world, 1u));
+			world.Fake.CompleteAll();
+			ASSERT_TRUE(WaitFor(world, [&] { return world.Types.Continue.Finalizes == 1u; }));
+			ASSERT_EQ(world.StateOf(slot), EAssetState::Finalizing);
+			break;
+	}
+	first.Cancel();
+	EXPECT_TRUE(world.Table.IsLive(slot)) << "the other request still pins it";
+
+	// Let it finish.
+	if (At == ECancelAt::Building)
+	{
+		world.Provider.Finish(a);
+	}
+	world.Types.Model.DecodeGate.Open();
+	world.Types.Blob.DecodeGate.Open();
+	std::vector<SStreamableChange> changes;
+	for (uint32 frame = 0u; frame < 50u && !(second.IsComplete() && secondRuns == 1u); ++frame)
+	{
+		world.Fake.CompleteAll();
+		(void)world.Get().PumpUntil([&] { return world.Fake.GetPendingGroupCount() > 0u || world.StateOf(slot) == EAssetState::Ready; }, 1.0);
+		world.Fake.CompleteAll();
+		world.Pump();
+		changes.insert(changes.end(), world.Get().GetChanges().begin(), world.Get().GetChanges().end());
+	}
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+	EXPECT_EQ(world.TextOf(slot), "shared");
+	EXPECT_EQ(CountChanges(changes, EAssetChange::Failed), 0u);
+	world.Pump();
+	EXPECT_EQ(secondRuns, 1u) << "the surviving callback runs once";
+	EXPECT_EQ(firstRuns, 0u) << "the cancelled one never runs";
+	EXPECT_EQ(world.Fake.ViolationCount(), 0u);
+}
+}
+
+TEST(StreamableCancel, CancellingTheInstigatingRequestWhileBuildingLeavesTheLoadToTheOther) { RunCancelCase(ECancelAt::Building); }
+TEST(StreamableCancel, CancellingTheInstigatingRequestWhileReadingLeavesTheLoadToTheOther) { RunCancelCase(ECancelAt::Reading); }
+TEST(StreamableCancel, CancellingTheInstigatingRequestWhileDecodingLeavesTheLoadToTheOther) { RunCancelCase(ECancelAt::Decoding); }
+TEST(StreamableCancel, CancellingTheInstigatingRequestWhileWaitingForDepsLeavesTheLoadToTheOther) { RunCancelCase(ECancelAt::WaitingDeps); }
+TEST(StreamableCancel, CancellingTheInstigatingRequestWhileFinalizingLeavesTheLoadToTheOther) { RunCancelCase(ECancelAt::Finalizing); }
+
+// A loading owner holds its hard dependencies itself (§8.7): a ref taken on it mid-load (CLoadSet::AddSlot) keeps its
+// dependency loading after the request that pinned both is released or cancelled, and the owner finalizes after it, with
+// it, failing nothing.
+TEST(StreamableCancel, AnOwnerHeldMidLoadKeepsItsDependencyWhenItsRequestGoes)
+{
+	for (const bool bCancel : { false, true })
+	{
+		SCOPED_TRACE(bCancel ? "Cancel" : "Release");
+		CStreamableTestWorld world(ManualDev());
+		const SAssetId64 owner = TestId(1u);
+		const SAssetId64 dep = TestId(2u);
+		world.AddAsset(owner, test::STestAssetTypes::ModelIndex, { FString::Format("model hard {}", test::TestGuid(2u).ToString()) });
+		world.AddAsset(dep, test::STestAssetTypes::BlobIndex, { "dep" });
+		world.Catalog.AddHardDependency(owner, dep);
+		world.Types.Blob.DecodeGate.Close();
+
+		CStreamableHandle request = world.Get().Request(std::span<const SAssetId64>(&owner, 1u));
+		const HAsset ownerSlot = request.GetSlot();
+		const HAsset depSlot = world.Table.Find(dep);
+		ASSERT_TRUE(WaitForReads(world, 2u));
+		world.Fake.CompleteAll();
+		ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(ownerSlot) == EAssetState::WaitingDeps && world.StateOf(depSlot) == EAssetState::Decoding; }));
+		ASSERT_TRUE(world.Types.Blob.DecodeGate.WaitForEntered(1u));
+		EXPECT_EQ(world.CountOf(depSlot, ESlotCount::Private), 1u) << "the loading owner's own ref";
+
+		CLoadSet keep("Keep");
+		keep.AddSlot(ownerSlot);
+		if (bCancel)
+		{
+			request.Cancel();
+		}
+		else
+		{
+			request.Release();
+		}
+		world.Pump();
+		EXPECT_TRUE(world.Table.IsLive(depSlot)) << "the dependency goes on loading";
+		world.Types.Blob.DecodeGate.Open();
+		ASSERT_TRUE(WaitFor(world, [&] { return world.StateOf(ownerSlot) == EAssetState::Ready; }));
+		EXPECT_EQ(world.StateOf(depSlot), EAssetState::Ready);
+		const auto* model = static_cast<const test::STestModel*>(assets::detail::GetPayload(ownerSlot));
+		ASSERT_EQ(model->Deps.size(), 1u);
+		EXPECT_EQ(model->Deps[0], depSlot);
+		EXPECT_TRUE(model->bDepsSettled) << "dependencies first, and still there";
+		EXPECT_EQ(world.CountOf(depSlot, ESlotCount::Private), 1u);
+		world.Pump();
+		EXPECT_EQ(world.Get().GetStats().FailedTotal, 0u);
+		keep.Clear();
+	}
+}
+
+
+// ---------------- V18: a reused slot and stale results ----------------
+
+// The slot of a cancelled load comes back (LIFO free list) with a new generation for another asset; the earlier
+// occupant's I/O group, decode output and build result, delivered after the reuse, are each discarded; the occupant's
+// payload is its own and, after the world shuts down, the heap's counters are back at zero.
+TEST(StreamableReuse, AStaleGroupDecodeAndBuildResultOfAFreedSlotsEarlierOccupantAreDiscarded)
+{
+	auto world = std::make_unique<CStreamableTestWorld>(ManualDev());
+	const SAssetId64 old1 = TestId(1u);
+	const SAssetId64 old2 = TestId(2u);
+	const SAssetId64 old3 = TestId(3u);
+	const SAssetId64 next = TestId(4u);
+	world->AddAsset(old1, test::STestAssetTypes::BlobIndex, { "old-io" });
+	world->AddAsset(old2, test::STestAssetTypes::ModelIndex, { "old-decode" });
+	world->AddAsset(old3, test::STestAssetTypes::BlobIndex, { "old-build" });
+	world->AddAsset(next, test::STestAssetTypes::WorkerIndex, { "occupant" });
+
+	// A stale I/O group: the read held, the load cancelled, the index reused, then the old group reported.
+	CStreamableHandle stale = world->Get().Request(std::span<const SAssetId64>(&old1, 1u));
+	const HAsset oldSlot = stale.GetSlot();
+	ASSERT_TRUE(WaitForReads(*world, 1u));
+	stale.Cancel();
+	CStreamableHandle occupant = world->Get().Request(std::span<const SAssetId64>(&next, 1u));
+	const HAsset slot = occupant.GetSlot();
+	EXPECT_EQ(slot.Index, oldSlot.Index);
+	EXPECT_NE(slot.Generation, oldSlot.Generation);
+	// The cancelled group reported at the cancel (as DirectStorage may report a cancelled read late); the dispatcher hands it
+	// back only now, after the reuse, tagged with the earlier occupant.
+	ASSERT_TRUE(WaitForReads(*world, 1u));
+	(void)world->Get().PumpUntil([] { return false; }, 0.05);
+	EXPECT_GE(world->Dispatcher.GetStats().StaleResults, 1u) << "the earlier occupant's group came back";
+	EXPECT_EQ(world->StateOf(slot), EAssetState::Reading) << "and changed nothing";
+
+	// A stale decode output: the old load's decode held at the gate, the load cancelled, its slot reused, then released.
+	world->Types.Model.DecodeGate.Close();
+	CStreamableHandle decoding = world->Get().Request(std::span<const SAssetId64>(&old2, 1u));
+	const HAsset decodeSlot = decoding.GetSlot();
+	ASSERT_TRUE(WaitForReads(*world, 2u));
+	world->Fake.CompleteAll();
+	ASSERT_TRUE(WaitFor(*world, [&] { return world->StateOf(decodeSlot) == EAssetState::Decoding; }));
+	ASSERT_TRUE(world->Types.Model.DecodeGate.WaitForEntered(1u));
+	decoding.Cancel();
+	world->Provider.SetBuilding(old3, test::CFakeBuildProvider::Held);
+	CStreamableHandle building = world->Get().Request(std::span<const SAssetId64>(&old3, 1u));
+	const HAsset buildSlot = building.GetSlot();
+	EXPECT_EQ(buildSlot.Index, decodeSlot.Index) << "the decoding slot's index, reused";
+	EXPECT_EQ(world->StateOf(buildSlot), EAssetState::Building);
+	world->Types.Model.DecodeGate.Open();
+	(void)world->Get().PumpUntil([&] { return world->Types.Model.Decodes == 1u; }, 5.0);
+	(void)world->Get().PumpUntil([] { return false; }, 0.05);
+	EXPECT_EQ(world->StateOf(buildSlot), EAssetState::Building) << "the stale decode output changed nothing";
+	EXPECT_EQ(world->Types.Model.Finalizes, 0u);
+
+	// A stale build result: the building load cancelled, then its build finishes.
+	building.Cancel();
+	world->Provider.Finish(old3);
+	ASSERT_TRUE(occupant.WaitUntilComplete(10.0));
+	world->Pump();
+	EXPECT_EQ(world->TextOf(slot), "occupant") << "the occupant's own bytes";
+	EXPECT_EQ(world->Table.Find(old3), HAsset {}) << "nothing loaded the cancelled asset";
+	EXPECT_EQ(world->Types.Blob.Finalizes, 0u);
+	EXPECT_EQ(world->Fake.ViolationCount(), 0u);
+
+	occupant.Release();
+	world->ShutDown();
+	for (const EAssetHeapClass heapClass : { EAssetHeapClass::Io, EAssetHeapClass::Decode, EAssetHeapClass::Payload })
+	{
+		EXPECT_EQ(world->Heap.GetClassCounters(heapClass).Bytes, 0u) << static_cast<int>(heapClass);
+	}
+	EXPECT_EQ(world->Heap.GetTotal().Blocks, 0u);
+	EXPECT_EQ(world->LeakedSlots, 0u);
+}
+
+
+// A worker-built payload nobody finalizes is destroyed with its type's Unload before its blocks go (the destructor counter
+// moves), both when its load is cancelled while the manager holds its decode output (WaitingDeps) and when its decode
+// finishes after the cancel (the completion dropped unrun hands the job back); afterwards the heap's counters are zero.
+TEST(StreamableReuse, ADiscardedWorkerBuiltPayloadIsDestroyedWithItsTypesCode)
+{
+	auto world = std::make_unique<CStreamableTestWorld>(ManualDev());
+	const SAssetId64 waiting = TestId(1u);
+	const SAssetId64 dep = TestId(2u);
+	const SAssetId64 late = TestId(3u);
+	world->AddAsset(waiting, test::STestAssetTypes::WorkerIndex, { "waits for its dependency" });
+	world->AddAsset(dep, test::STestAssetTypes::BlobIndex, { "dep" });
+	world->AddAsset(late, test::STestAssetTypes::WorkerIndex, { "decoded after its cancel" });
+	world->Catalog.AddHardDependency(waiting, dep);
+	world->Types.Blob.DecodeGate.Close();
+
+	CStreamableHandle first = world->Get().Request(std::span<const SAssetId64>(&waiting, 1u));
+	const HAsset slot = first.GetSlot();
+	ASSERT_TRUE(WaitForReads(*world, 2u));
+	world->Fake.CompleteAll();
+	ASSERT_TRUE(WaitFor(*world, [&] { return world->StateOf(slot) == EAssetState::WaitingDeps; }));
+	ASSERT_EQ(world->Types.Worker.Decodes, 1u);
+	first.Cancel();
+	EXPECT_EQ(world->Types.Worker.Destroyed, 1u) << "the held decode output's payload, destroyed at the cancel";
+	EXPECT_EQ(world->Types.Worker.Unloads, 1u);
+	world->Types.Blob.DecodeGate.Open();
+
+	world->Types.Worker.DecodeGate.Close();
+	CStreamableHandle second = world->Get().Request(std::span<const SAssetId64>(&late, 1u));
+	const HAsset lateSlot = second.GetSlot();
+	ASSERT_TRUE(WaitForReads(*world, 1u));
+	world->Fake.CompleteAll();
+	ASSERT_TRUE(WaitFor(*world, [&] { return world->StateOf(lateSlot) == EAssetState::Decoding; }));
+	ASSERT_TRUE(world->Types.Worker.DecodeGate.WaitForEntered(2u));
+	second.Cancel();
+	world->Types.Worker.DecodeGate.Open();
+	EXPECT_TRUE(WaitFor(*world, [&] { return world->Types.Worker.Destroyed == 2u; })) << "the dropped completion's payload";
+	EXPECT_EQ(world->Types.Worker.Decodes, 2u);
+	EXPECT_EQ(world->Types.Worker.Finalizes, 0u);
+	EXPECT_EQ(world->Fake.ViolationCount(), 0u);
+
+	world->ShutDown();
+	for (const EAssetHeapClass heapClass : { EAssetHeapClass::Io, EAssetHeapClass::Decode, EAssetHeapClass::Payload })
+	{
+		EXPECT_EQ(world->Heap.GetClassCounters(heapClass).Bytes, 0u) << static_cast<int>(heapClass);
+	}
+	EXPECT_EQ(world->Types.Worker.Destroyed, 2u) << "nothing destroyed twice";
+}
+
+
+// ---------------- Decisions 52 and 53 ----------------
+
+// An id the catalog adds only when its scan completes stays Queued (no slot, no LOAD001) and loads in the Pump after;
+// an id still unknown after the scan fails with LOAD001 once, and asking again is silent.
+TEST(StreamableScan, AnIdNotKnownYetWaitsForTheScanAndAnUnknownOneFailsOnceAfterIt)
+{
+	CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+	const SAssetId64 later = TestId(1u);
+	const SAssetId64 never = TestId(2u);
+	world.Catalog.SetInitialScanComplete(false);
+	test::CLogCapture capture;
+	CStreamableHandle pending = world.Get().Request(std::span<const SAssetId64>(&later, 1u));
+	CStreamableHandle unknown = world.Get().Request(std::span<const SAssetId64>(&never, 1u));
+	world.Pump();
+	world.Pump();
+	EXPECT_FALSE(pending.IsComplete());
+	EXPECT_FALSE(pending.GetSlot().IsValid()) << "no slot while not known yet";
+	EXPECT_FALSE(unknown.IsComplete());
+	EXPECT_FALSE(world.Get().IsIdle());
+	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+
+	world.AddAsset(later, test::STestAssetTypes::BlobIndex, { "committed by the scan" });
+	world.Catalog.SetInitialScanComplete(true);
+	world.Pump();
+	ASSERT_TRUE(pending.WaitUntilComplete(10.0));
+	EXPECT_FALSE(pending.HasFailures());
+	EXPECT_EQ(world.TextOf(pending.GetSlot()), "committed by the scan");
+	ASSERT_TRUE(unknown.WaitUntilComplete(10.0));
+	EXPECT_TRUE(unknown.HasFailures());
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+	CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&never, 1u));
+	world.Pump();
+	EXPECT_TRUE(again.HasFailures());
+	EXPECT_EQ(again.GetSlot(), unknown.GetSlot());
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+}
+
+// A path-only constant still unknown after the scan is one Failed slot, like an unknown id: asked again by any number of
+// load sets it is the same slot and LOAD001 is logged once; once the path exists, the next request loads it and the
+// path's Failed slot goes.
+TEST(StreamableScan, AnUnknownPathIsOneFailedSlotLoggedOnceHoweverOftenItIsAsked)
+{
+	constexpr SAssetRefConst missing = FRT_ASSET("/Project/Data/Missing.bin");
+	CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+	test::CLogCapture capture;
+	const auto failedSlots = [&]
+	{
+		uint32 count = 0u;
+		world.Table.ForEachLive([&] (HAsset Slot) { count += world.StateOf(Slot) == EAssetState::Failed ? 1u : 0u; });
+		return count;
+	};
+	for (uint32 i = 0u; i < 3u; ++i)
+	{
+		CLoadSet level("Level");
+		level.Preload({ missing });
+		ASSERT_TRUE(level.WaitUntilComplete(10.0));
+		world.Pump();
+	}
+	EXPECT_EQ(world.Table.GetLiveCount(), 1u) << "one slot for the path";
+	EXPECT_EQ(failedSlots(), 1u);
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "logged once";
+
+	const SAssetId64 id = TestId(1u);
+	world.AddAsset(id, test::STestAssetTypes::BlobIndex, { "found" });
+	world.Catalog.Add(id, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Data/Missing.bin");
+	CLoadSet found("Found");
+	found.Preload({ missing });
+	ASSERT_TRUE(found.WaitUntilComplete(10.0));
+	EXPECT_EQ(failedSlots(), 0u) << "the path's Failed slot went";
+	EXPECT_EQ(world.TextOf(world.Table.Find(id)), "found");
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+}
+
+// An unknown id or path is a content error, not decision 51's wrong type: the typeless Failed slot made for it gives every
+// typed accessor - LoadNow<T>, CStreamableHandle::Get<T>, TAssetRef<T>::Get, a typed handle made from the path's slot -
+// an empty handle or null and takes no ref; the log holds only each failure's own LOAD001 line, no "a handle of type ..."
+// line, and Debug does not assert (an assert would end this process).
+TEST(StreamableScan, TypedAccessToAnUnknownIdOrPathIsEmptyWithItsOneLoad001LineAndNoAssert)
+{
+	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(types.IsRegistered());
+	constexpr SAssetRefConst missingPath = FRT_ASSET("/Project/Data/Gone.bin");
+	CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+	const SAssetId64 gone = TestId(7u);
+	test::CLogCapture capture;
+
+	const TAssetPtr<test::STestBlob> loaded = world.Get().LoadNow(TSoftAssetRef<test::STestBlob> { gone });
+	EXPECT_FALSE(loaded.IsValid()) << "a reference that does not resolve is empty";
+	const HAsset slot = world.Table.Find(gone);
+	ASSERT_TRUE(world.Table.IsLive(slot)) << "the unknown id's Failed slot stays (one per id, §8.9)";
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Failed);
+	CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&gone, 1u));
+	ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+	EXPECT_TRUE(handle.HasFailures());
+	const uint32 publicRefs = world.CountOf(slot, ESlotCount::Public);
+	EXPECT_FALSE(handle.Get<test::STestBlob>().IsValid());
+	EXPECT_EQ(TAssetRef<test::STestBlob> { gone }.Get(), nullptr) << "a hard reference to a deleted asset reads null";
+	EXPECT_EQ(world.CountOf(slot, ESlotCount::Public), publicRefs) << "no typed handle took a ref";
+
+	CLoadSet level("Level");
+	level.Preload({ missingPath });
+	ASSERT_TRUE(level.WaitUntilComplete(10.0));
+	HAsset pathSlot;
+	world.Table.ForEachLive([&] (HAsset Live) { pathSlot = Live != slot ? Live : pathSlot; });
+	ASSERT_TRUE(world.Table.IsLive(pathSlot)) << "the unknown path's Failed slot";
+	EXPECT_EQ(world.StateOf(pathSlot), EAssetState::Failed);
+	EXPECT_FALSE(TAssetPtr<test::STestBlob>::FromSlot(pathSlot).IsValid());
+	EXPECT_FALSE(assets::detail::IsSlotOfType(pathSlot, test::CScopedTestTypes::Find<test::STestBlob>()));
+
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 2u) << "one line per failure: the id's and the path's";
+	EXPECT_EQ(CountLines(capture, "a handle of"), 0u) << "no wrong-type line";
+	world.Pump();
+}
+
+// A wait drives the catalog's commits (Tick(Wait)): a LoadNow of an id the "registry" commits during the wait waits for
+// exactly that record, not for the whole scan. (LoadNow's High request and wait, the wait bounded: a regression fails the
+// test instead of spinning on the catalog's deadline for good.)
+TEST(StreamableScan, ALoadNowDrivesTheCatalogsCommitsUntilItsOwnRecordArrives)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	world.Catalog.SetInitialScanComplete(false);
+	uint32 waitTicks = 0u;
+	world.Catalog.OnTick = [&] (EPumpScope Scope)
+	{
+		if (Scope == EPumpScope::Wait && ++waitTicks == 3u)
+		{
+			world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "font" });   // the delta with the record commits
+		}
+	};
+	world.Catalog.NextDeadline = 0.0;   // the registry has more to commit at once
+	CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&a, 1u), ELoadPriority::High);
+	ASSERT_TRUE(load.WaitUntilComplete(10.0));
+	const HAsset slot = load.GetSlot();
+	world.Catalog.NextDeadline = -1.0;
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Ready);
+	EXPECT_EQ(world.TextOf(slot), "font");
+	EXPECT_FALSE(world.Catalog.IsInitialScanComplete()) << "the scan is still running: only the record was waited for";
+	EXPECT_GE(waitTicks, 3u);
+}
+
+// Decision 52's commits inside a wait are drained in that wait: the record a wait commits for the request it waits for does
+// not mark the slot that wait then loads as changed - released, it stays Cached; held and Failed, asking again stays
+// silent - while a slot that predates such a commit still takes its change at the next Pump (Cached: freed, then loaded
+// anew).
+TEST(StreamableScan, ARecordCommittedInsideAWaitDoesNotMarkWhatThatWaitLoadedAsChanged)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 font = TestId(1u);
+	const SAssetId64 broken = TestId(2u);
+	const SAssetId64 earlier = TestId(3u);
+	const SAssetId64 extra = TestId(4u);
+	world.AddAsset(earlier, test::STestAssetTypes::BlobIndex, { "earlier v1" });
+	world.AddAsset(extra, test::STestAssetTypes::BlobIndex, { "extra" });
+	{
+		CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&earlier, 1u));
+		ASSERT_TRUE(first.WaitUntilComplete(10.0));
+	}
+	world.Pump();
+	const HAsset earlierSlot = world.Table.Find(earlier);
+	ASSERT_EQ(world.StateOf(earlierSlot), EAssetState::Cached);
+
+	// What the "registry" commits at the next Wait tick, each with the change note a commit makes.
+	world.Catalog.SetInitialScanComplete(false);
+	std::vector<std::function<void ()>> commits;
+	world.Catalog.OnTick = [&] (EPumpScope Scope)
+	{
+		if (Scope == EPumpScope::Wait && !commits.empty())
+		{
+			std::vector<std::function<void ()>> now;
+			now.swap(commits);
+			for (const std::function<void ()>& commit : now)
+			{
+				commit();
+			}
+		}
+	};
+	test::CLogCapture capture;
+	commits.push_back([&] { world.AddAsset(font, test::STestAssetTypes::BlobIndex, { "font" }); world.Catalog.MarkChanged(font); });
+	{
+		CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&font, 1u), ELoadPriority::High);
+		ASSERT_TRUE(load.WaitUntilComplete(10.0));
+	}
+	const HAsset fontSlot = world.Table.Find(font);
+	world.Pump();
+	EXPECT_TRUE(world.Table.IsLive(fontSlot));
+	EXPECT_EQ(world.StateOf(fontSlot), EAssetState::Cached) << "loaded from the committed record: not changed since";
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Unloaded), 0u);
+
+	commits.push_back([&] { world.AddAsset(broken, test::STestAssetTypes::BlobIndex, { "fail-decode" }); world.Catalog.MarkChanged(broken); });
+	CStreamableHandle held = world.Get().Request(std::span<const SAssetId64>(&broken, 1u), ELoadPriority::High);
+	ASSERT_TRUE(held.WaitUntilComplete(10.0));
+	EXPECT_TRUE(held.HasFailures());
+	world.Pump();
+	const uint32 decodes = world.Types.Blob.Decodes;
+	CStreamableHandle again = world.Get().Request(std::span<const SAssetId64>(&broken, 1u));
+	ASSERT_TRUE(again.WaitUntilComplete(10.0));
+	EXPECT_TRUE(again.HasFailures());
+	EXPECT_EQ(world.Types.Blob.Decodes, decodes) << "not retried: its asset did not change after it loaded";
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u);
+
+	commits.push_back([&]
+	{
+		world.SetChunks(earlier, { "earlier v2" });
+		world.Republish(earlier);
+		world.Catalog.MarkChanged(earlier);
+	});
+	{
+		CStreamableHandle other = world.Get().Request(std::span<const SAssetId64>(&extra, 1u), ELoadPriority::High);
+		ASSERT_TRUE(other.WaitUntilComplete(10.0));
+	}
+	EXPECT_TRUE(commits.empty()) << "committed inside that wait";
+	world.Pump();
+	EXPECT_FALSE(world.Table.IsLive(earlierSlot)) << "it predates the commit: changed, and freed as an unheld Cached slot";
+	CStreamableHandle reloaded = world.Get().Request(std::span<const SAssetId64>(&earlier, 1u));
+	ASSERT_TRUE(reloaded.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.TextOf(reloaded.GetSlot()), "earlier v2");
+}
+
+// Decision 53's wake: a group the backend reports on another thread, 50 ms after its read was issued, wakes the waiting
+// PumpUntil within 10 ms of the report (the best of three tries, so one descheduled moment on a loaded machine does not
+// fail it); the report itself is made by a helper thread through the ManualStep fake, so the Windows timer's granularity
+// cannot delay it. The wait is LoadNow's (a High request and its wait) with a 5 s timeout, so a broken wake fails the test
+// instead of hanging the run.
+TEST(StreamableWake, AGroupReportedOnAnotherThreadWakesTheWaitAtOnce)
+{
+	double best = 1e9;
+	for (uint32 attempt = 0u; attempt < 3u && best > 0.010; ++attempt)
+	{
+		CStreamableTestWorld world(SStreamableWorldDesc { .Mode = CFakeIoBackend::EMode::ManualStep });
+		const SAssetId64 a = TestId(1u + attempt);
+		world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "late" });
+		std::atomic<int64> reportedAt { 0 };
+		const auto start = std::chrono::steady_clock::now();
+		std::thread backend([&] ()
+		{
+			if (!test::WaitUntil([&] { return world.Fake.GetPendingGroupCount() == 1u; }, std::chrono::seconds(10)))
+			{
+				return;
+			}
+			std::this_thread::sleep_until(start + std::chrono::milliseconds(50));
+			reportedAt = std::chrono::steady_clock::now().time_since_epoch().count();
+			(void)world.Fake.CompleteNext();
+		});
+		CStreamableHandle load = world.Get().Request(std::span<const SAssetId64>(&a, 1u), ELoadPriority::High);
+		const bool bLoaded = load.WaitUntilComplete(5.0);
+		const auto end = std::chrono::steady_clock::now();
+		backend.join();
+		EXPECT_TRUE(bLoaded);
+		EXPECT_EQ(world.StateOf(load.GetSlot()), EAssetState::Ready);
+		ASSERT_NE(reportedAt.load(), 0);
+		EXPECT_GE(std::chrono::duration<double>(end - start).count(), 0.050) << "it waited for the report";
+		const double latency = std::chrono::duration<double>(end.time_since_epoch() - std::chrono::steady_clock::duration(reportedAt.load())).count();
+		best = std::min(best, latency);
+	}
+	EXPECT_LT(best, 0.010) << "the wait woke within 10 ms of the report (best of three: " << best << " s)";
+}
+
+// A wait nothing can end returns false at once - long before its timeout, which only bounds a regression - with one
+// "wait cannot progress" line and the dump.
+TEST(StreamableWake, AWaitOnABuildThatFailedReturnsFalseWithoutATimeout)
+{
+	CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = true });
+	const SAssetId64 a = TestId(1u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "never" });
+	world.Provider.SetFailed(a, "no");
+	test::CLogCapture capture;
+	CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	const HAsset slot = handle.GetSlot();
+	const auto start = std::chrono::steady_clock::now();
+	EXPECT_FALSE(world.Get().PumpUntil([&] { return assets::detail::IsReady(slot); }, 10.0));
+	EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), 2.0);
+	EXPECT_EQ(world.StateOf(slot), EAssetState::Failed);
+	EXPECT_EQ(CountLines(capture, "wait cannot progress"), 1u);
+	EXPECT_EQ(CountLines(capture, "Failed"), 1u) << "the dump lists the Failed slot";
+}
+
+// A callback that LoadNows a second asset: both appear in that Pump's GetChanges; the second's callback, made ready inside
+// the nested wait, runs once, in the next Pump.
+TEST(StreamableCallbacks, ACallbacksNestedLoadNowPublishesInTheSamePumpAndItsCallbackRunsAFrameLater)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 b = TestId(2u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "b" });
+	uint32 aRuns = 0u;
+	uint32 bRuns = 0u;
+	uint64 bFrame = 0u;
+	CStreamableHandle inner;
+	CStreamableHandle outer = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	outer.OnComplete([&] (CStreamableHandle& Handle)
+	{
+		++aRuns;
+		EXPECT_TRUE(Handle.IsComplete());
+		inner = world.Get().Request(std::span<const SAssetId64>(&b, 1u));
+		inner.OnComplete([&] (CStreamableHandle&) { ++bRuns; bFrame = world.Frame; });
+		EXPECT_TRUE(inner.WaitUntilComplete(10.0)) << "a nested wait inside a callback is allowed";
+	});
+	ASSERT_TRUE(world.Get().PumpUntil([&] { return assets::detail::IsReady(world.Table.Find(a)); }, 10.0));
+	EXPECT_EQ(aRuns, 0u) << "a wait runs no callback";
+	world.Pump();
+	EXPECT_EQ(aRuns, 1u);
+	EXPECT_EQ(bRuns, 0u) << "made ready inside step 9: not in its local list";
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Published), 2u) << "both in one GetChanges";
+	const uint64 frame = world.Frame;
+	world.Pump();
+	EXPECT_EQ(bRuns, 1u);
+	EXPECT_EQ(bFrame, frame + 1u);
+	world.Pump();
+	EXPECT_EQ(aRuns, 1u);
+	EXPECT_EQ(bRuns, 1u);
+}
+
+// A nested wait (LoadNow outside the Pump) runs no ready callback, publishes nothing (GetChanges keeps the last Pump's
+// list) and frees nothing a released handle left at zero; the next Pump does all three.
+TEST(StreamableCallbacks, ANestedWaitRunsNoCallbackPublishesNothingAndFreesNothing)
+{
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 b = TestId(2u);
+	const SAssetId64 c = TestId(3u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "b" });
+	world.AddAsset(c, test::STestAssetTypes::BlobIndex, { "c" });
+	uint32 runs = 0u;
+	CStreamableHandle first = world.Get().Request(std::span<const SAssetId64>(&a, 1u));
+	first.OnComplete([&] (CStreamableHandle&) { ++runs; });
+	ASSERT_TRUE(first.WaitUntilComplete(10.0));
+	world.Pump();
+	ASSERT_EQ(runs, 1u);
+	ASSERT_EQ(world.Get().GetChanges().size(), 1u);
+
+	CStreamableHandle second = world.Get().Request(std::span<const SAssetId64>(&b, 1u));
+	second.OnComplete([&] (CStreamableHandle&) { ++runs; });
+	ASSERT_TRUE(second.WaitUntilComplete(10.0));
+	first.Release();
+	const HAsset slotA = world.Table.Find(a);
+	const HAsset slotC = world.Get().LoadNowSlot(c);
+	EXPECT_TRUE(assets::detail::IsReady(slotC));
+	EXPECT_EQ(runs, 1u);
+	ASSERT_EQ(world.Get().GetChanges().size(), 1u) << "still the last Pump's list";
+	EXPECT_EQ(world.Get().GetChanges()[0].Id, a);
+	EXPECT_EQ(world.StateOf(slotA), EAssetState::Ready) << "no zero-ref drain inside a wait";
+	world.Pump();
+	EXPECT_EQ(runs, 2u);
+	EXPECT_EQ(world.Get().GetChanges().size(), 2u) << "b and c";
+	EXPECT_EQ(world.StateOf(slotA), EAssetState::Cached);
+}
+
+#if FRT_ASSERTIONS_ENABLED
+// §8.11: a LoadNow from inside Finalize would wait for work only the waiting thread can do - it asserts.
+TEST(StreamableCallbacksDeathTest, ALoadNowInsideFinalizeAsserts)
+{
+	EXPECT_DEATH(
+		{
+			CStreamableTestWorld world;
+			const SAssetId64 a = TestId(1u);
+			const SAssetId64 b = TestId(2u);
+			world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a" });
+			world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "b" });
+			world.Types.Blob.FinalizeHook = [&] (const SFinalizeContext&) { (void)world.Get().LoadNowSlot(b); };
+			(void)world.Get().LoadNowSlot(a);
+		},
+		"ASSERT FAILED");
+}
+#endif
+
+
+// ---------------- Phases, sync loads, handles ----------------
+
+// A phase's end waits for every request issued inside it (escalated) and nothing else; synchronous loads inside it are not
+// gameplay's. Outside a phase each sync load is counted and its location logged once: LOAD002 a warning, an error under
+// SyncLoadPolicy=Fail.
+TEST(StreamablePhases, APhasesEndWaitsForItsRequestsAndASyncLoadOutsideOneIsLoad002)
+{
+	CStreamableTestWorld world(SStreamableWorldDesc { .MaxDelayMs = 2.0 });
+	for (uint32 i = 1u; i <= 4u; ++i)
+	{
+		world.AddAsset(TestId(i), test::STestAssetTypes::BlobIndex, { FString::Format("asset {}", i) });
+	}
+	const SAssetId64 inside[] = { TestId(1u), TestId(2u) };
+	const SAssetId64 outside = TestId(3u);
+	CStreamableHandle before = world.Get().Request(std::span<const SAssetId64>(&outside, 1u), ELoadPriority::Background);
+	{
+		SLoadingPhaseScope phase = world.Get().BeginLoadingPhase("BuildWorld");
+		EXPECT_TRUE(world.Get().IsInLoadingPhase());
+		world.Handles.push_back(world.Get().Request(inside, ELoadPriority::Background));
+		(void)world.Get().LoadNowSlot(TestId(4u));
+		EXPECT_TRUE(phase.End(10.0));
+		EXPECT_FALSE(phase.IsActive());
+	}
+	EXPECT_TRUE(world.Handles.back().IsComplete());
+	EXPECT_FALSE(world.Get().IsInLoadingPhase());
+	EXPECT_EQ(world.Get().GetStats().SyncLoadsInGameplay, 0u);
+
+	test::CLogCapture capture;
+	world.Handles.clear();
+	for (uint32 i = 0u; i < 2u; ++i)
+	{
+		(void)world.Get().LoadNowSlot(TestId(1u));   // one location, twice
+	}
+	EXPECT_EQ(world.Get().GetStats().SyncLoadsInGameplay, 2u);
+	EXPECT_EQ(world.Get().GetStats().LoadNowTotal, 3u);
+	EXPECT_EQ(CountLines(capture, "LOAD002"), 1u) << "logged once per location";
+	EXPECT_EQ(capture.GetEntries().back().Level, log::ELevel::Warning);
+
+	world.Engine().SetSyncLoadPolicy(ESyncLoadPolicy::Fail);
+	(void)world.Get().LoadNowSlot(TestId(2u));
+	EXPECT_EQ(CountLines(capture, "LOAD002"), 2u);
+	EXPECT_EQ(capture.GetEntries().back().Level, log::ELevel::Error);
+	(void)before.WaitUntilComplete(10.0);
+}
+
+// Combine is one handle over the ids of several (each keeps its own request); progress is bytes-weighted; SetPriority
+// raises work not yet issued - a queued build is escalated in the provider - and leaves an issued read alone.
+TEST(StreamableHandles, CombineProgressAndSetPriorityOnQueuedWork)
+{
+	CStreamableTestWorld world(ManualDev());
+	const SAssetId64 smallAsset = TestId(1u);
+	const SAssetId64 largeAsset = TestId(2u);
+	world.AddAsset(smallAsset, test::STestAssetTypes::BlobIndex, { Repeat(100u, 's') });
+	world.AddAsset(largeAsset, test::STestAssetTypes::BlobIndex, { Repeat(300u, 'l') });
+	world.Provider.SetBuilding(largeAsset, test::CFakeBuildProvider::Held);
+
+	CStreamableHandle a = world.Get().Request(std::span<const SAssetId64>(&smallAsset, 1u), ELoadPriority::Background);
+	CStreamableHandle b = world.Get().Request(std::span<const SAssetId64>(&largeAsset, 1u), ELoadPriority::Background);
+	CStreamableHandle handles[] = { std::move(a), std::move(b) };
+	CStreamableHandle both = CStreamableHandle::Combine(handles);
+	ASSERT_EQ(both.GetNum(), 2u);
+	EXPECT_EQ(both.GetSlot(0u), handles[0].GetSlot());
+	EXPECT_EQ(both.GetSlot(1u), handles[1].GetSlot());
+
+	handles[1].SetPriority(ELoadPriority::Critical);
+	ASSERT_FALSE(world.Provider.Escalations.empty());
+	EXPECT_EQ(world.Provider.Escalations.back().first, largeAsset);
+	EXPECT_EQ(world.Provider.Escalations.back().second, ELoadPriority::Critical);
+
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(handles[0].WaitUntilComplete(10.0));
+	world.Provider.Finish(largeAsset);
+	world.Pump();   // the build is done: largeAsset reads (300 bytes) while smallAsset (100) is Ready
+	ASSERT_EQ(world.StateOf(handles[1].GetSlot()), EAssetState::Reading);
+	EXPECT_NEAR(both.GetProgress(), 0.25f, 0.002f) << "bytes-weighted: 100 of 400";
+	EXPECT_FALSE(both.IsComplete());
+	handles[0].Release();
+	ASSERT_TRUE(WaitForReads(world, 1u));
+	world.Fake.CompleteAll();
+	ASSERT_TRUE(both.WaitUntilComplete(10.0));
+	EXPECT_FLOAT_EQ(both.GetProgress(), 1.0f);
+	EXPECT_EQ(world.TextOf(both.GetSlot(0u)), Repeat(100u, 's')) << "the combined handle kept smallAsset loaded";
+}
+
+// Typed handles: CStreamableHandle::Get and LoadNow<T> check the slot's type once (decision 51); Clone copies the payload
+// and keeps a TAssetPtr to its source; a worker-built payload and a zstd chunk load like the rest; RegisterTransient
+// publishes from memory without I/O.
+TEST(StreamableHandles, TypedHandlesClonesWorkerPayloadsZstdChunksAndTransients)
+{
+	test::CScopedTestTypes types { test::TypeDescOf<test::STestBlob>() };
+	ASSERT_TRUE(types.IsRegistered());
+	const reflect::TypeId blobType = test::CScopedTestTypes::Find<test::STestBlob>();
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 packed = TestId(2u);
+	const SAssetId64 built = TestId(3u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "typed" }, EChunkCodec::None, blobType);
+	world.AddAsset(packed, test::STestAssetTypes::BlobIndex, { Repeat(4000u, 'z'), Repeat(3000u, 'q') }, EChunkCodec::Zstd, blobType);
+	world.AddAsset(built, test::STestAssetTypes::WorkerIndex, { "built on a worker" }, EChunkCodec::None, blobType);
+
+	const TAssetPtr<test::STestBlob> ptr = world.Get().LoadNow(TSoftAssetRef<test::STestBlob> { a });
+	ASSERT_TRUE(ptr.IsValid());
+	EXPECT_TRUE(ptr.IsReady());
+	EXPECT_EQ(ptr->Text, "typed");
+	TAssetClone<test::STestBlob> clone = ptr.Clone();
+	clone->Text = "edited";
+	EXPECT_EQ(ptr->Text, "typed") << "the payload is untouched";
+	EXPECT_EQ(clone.Source, ptr) << "the clone keeps its source";
+	EXPECT_EQ(world.CountOf(ptr.GetSlot(), ESlotCount::Public), 2u);
+
+	CStreamableHandle handle = world.Get().Request(std::span<const SAssetId64>(&packed, 1u));
+	ASSERT_TRUE(handle.WaitUntilComplete(10.0));
+	const TAssetPtr<test::STestBlob> fromHandle = handle.Get<test::STestBlob>();
+	EXPECT_EQ(fromHandle->Text, Repeat(4000u, 'z') + "|" + Repeat(3000u, 'q')) << "zstd decompressed by the decoder";
+
+	const TAssetPtr<test::STestBlob> worker = world.Get().LoadNow(TSoftAssetRef<test::STestBlob> { built });
+	EXPECT_EQ(worker->Text, "built on a worker");
+
+	SAssetHeapBlock bytes = world.Heap.Allocate(9u, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
+	std::memcpy(bytes.GetData(), "transient", 9u);
+	const uint64 issued = world.Fake.GetIssuedGroupCount();
+	CStreamableHandle transient = world.Engine().RegisterTransient(SDerivedIdentity { "Test.Generator", 42u }, test::STestAssetTypes::BlobIndex,
+		blobType, std::span<const SAssetHeapBlock>(&bytes, 1u));
+	ASSERT_TRUE(transient.WaitUntilComplete(10.0));
+	EXPECT_EQ(world.TextOf(transient.GetSlot()), "transient");
+	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), issued) << "no I/O";
+	EXPECT_FALSE(assets::detail::FindResident(transient.GetId()).IsValid()) << "never found by id: no deduplication";
+	world.Handles.push_back(std::move(transient));
+}
+
+// A transient's chunks exist only in memory: when its load starts again because the worker pool's epoch moved while it
+// decoded (what a module barrier does), it decodes them again - no Ensure, no read, no LOAD001 or LOAD003.
+TEST(StreamableHandles, ATransientStartedAgainByANewEpochDecodesItsChunksAgain)
+{
+	CStreamableTestWorld world;
+	SAssetHeapBlock bytes = world.Heap.Allocate(9u, 16u, SAssetHeapTag { EAssetHeapClass::Test, 0u, 0u });
+	std::memcpy(bytes.GetData(), "transient", 9u);
+	world.Types.Blob.DecodeGate.Close();
+	test::CLogCapture capture;
+	CStreamableHandle transient = world.Engine().RegisterTransient(SDerivedIdentity { "Test.Generator", 7u }, test::STestAssetTypes::BlobIndex,
+		reflect::InvalidTypeId, std::span<const SAssetHeapBlock>(&bytes, 1u));
+	ASSERT_TRUE(world.Types.Blob.DecodeGate.WaitForEntered(1u));
+	(void)world.Pool.BumpEpoch();
+	world.Types.Blob.DecodeGate.Open();
+	ASSERT_TRUE(transient.WaitUntilComplete(10.0));
+	EXPECT_FALSE(transient.HasFailures());
+	EXPECT_EQ(world.TextOf(transient.GetSlot()), "transient");
+	EXPECT_EQ(world.Types.Blob.Decodes, 2u) << "the first decode was of the old epoch: decoded again";
+	EXPECT_EQ(world.Fake.GetIssuedGroupCount(), 0u) << "no I/O";
+	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+	world.Handles.push_back(std::move(transient));
+}

@@ -1,0 +1,1095 @@
+#include "Engine/AssetStage.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <optional>
+#include <system_error>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "Asserts.h"
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRegistry.h"
+#include "Assets/AssetTypes.h"
+#include "Assets/Catalog/Catalog.h"
+#include "Assets/Catalog/CookedRegistry.h"
+#include "Assets/Catalog/RegistryCatalog.h"
+#include "Assets/DerivedDataCache.h"
+#include "Assets/Discovery/Mounts.h"
+#include "Assets/Editing/DataDocument.h"
+#include "Assets/Editing/DocumentSet.h"
+#include "Assets/FileWatcherService.h"
+#include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Io/IoTypes.h"
+#include "Assets/Io/LooseChunkSource.h"
+#include "Assets/Manager/AssetManager.h"
+#include "Assets/Manager/LoadSet.h"
+#include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/Migrations.h"
+#include "Assets/Meta/Safety.h"
+#include "Assets/Pipeline/BuildService.h"
+#include "Assets/Registry/RegistryView.h"
+#include "Assets/Runtime/CpuDataPool.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Runtime/StreamableManager.h"
+#include "Assets/Types/DataAssetType.h"
+#include "Assets/Types/DataTableType.h"
+#include "Assets/Vcs/VcsProviderSet.h"
+#include "Config/Config.h"
+#include "Engine/GameModule.h"
+#include "Hash/StableHash.h"
+#include "Jobs/WorkerPool.h"
+#include "Log/Log.h"
+#include "Platform/FileLock.h"
+#include "Platform/IoBackend.h"
+#include "Platform/Platform.h"
+#include "Platform/Thread.h"
+#include "Platform/Timestamp.h"
+#include "Reflect/TypeRegistry.h"
+
+
+namespace frt
+{
+using assets::CStreamableManager;
+
+struct CAssetStage::SImpl
+{
+	SAssetStageDesc Desc;
+	bool bStartUpRan = false;     // StartUp was called (whatever its result): ShutDown has something to undo
+	bool bRunning = false;        // StartUp succeeded and ShutDown has not run
+	bool bShutDown = false;
+	bool bExitUnloaded = false;   // UnloadGameModuleForExit ran
+	bool bExitLinePrinted = false;
+	FString StartUpError;
+	FString MigrationNotice;
+	bool bMigrationNoticeOfNewerEngine = false;
+	FString TitleSuffix;
+	double FinalizeBudgetMs = 2.0;
+
+	// ---- Dev ----
+	std::unique_ptr<platform::CExclusiveFileLock> AssetOwnerLock;
+	std::unique_ptr<platform::CExclusiveFileLock> EngineOwnerLock;
+	// The registry's lifecycle and the writer's VCS providers, which it points into: both outlive it.
+	std::unique_ptr<assets::SLifecycleDesc> Lifecycle;
+	std::unique_ptr<assets::CVcsProviderSet> VcsProviders;
+	std::unique_ptr<assets::CAssetRegistry> Registry;
+	bool bPrivateRegistry = false;   // the read-only /Engine registry of decision 52 (no project registry runs)
+	std::unique_ptr<assets::CRegistryCatalog> RegistryCatalog;
+	assets::CDdcChunkSource* DdcSource = nullptr;
+	std::unique_ptr<assets::CBuildService> BuildService;
+
+	// ---- Cooked ----
+	std::unique_ptr<assets::CCookedRegistry> Cooked;
+
+	// ---- Both ----
+	std::unique_ptr<assets::IChunkSource> ChunkSource;
+	std::unique_ptr<platform::IIoBackend> OwnBackend;
+	platform::IIoBackend* Backend = nullptr;
+	std::unique_ptr<assets::CIoDispatcher> Dispatcher;
+	bool bSlotTableStarted = false;
+	std::unique_ptr<assets::CLoadSet> GlobalSet;
+	std::unique_ptr<assets::CLoadSet> ModuleSet;
+	std::unique_ptr<CStreamableManager> Manager;
+	std::unique_ptr<assets::CAssetManager> Assets;
+	uint64 StartBuilds = 0u;
+	uint64 StartReads = 0u;
+	// The leak report's lines already logged (the exit barrier's, in dev): ShutDown's report repeats none of them.
+	std::unordered_set<FString> ReportedLeaks;
+
+	// The idle line (NoteWorldBuilt): the distinct ids published since StartUp, with their kinds, kept until it is logged.
+	bool bIdleLineArmed = false;
+	bool bIdleLineLogged = false;
+	std::unordered_map<uint64, assets::EAssetTypeIndex> Published;
+
+	// Decision 25's transient builds (UpdateTransientBuilds), by the document's main id.
+	struct STransientDocument
+	{
+		uint64 Revision = 0u;            // the document's revision last looked at
+		bool bBuilt = false;             // a transient build of it was asked for
+		hash::SContentHash FileHash;     // the registry's hash of its file at the last build
+	};
+	std::unordered_map<uint64, STransientDocument> TransientDocuments;
+	uint64 TransientRevision = 0u;       // the stage's own revisions, one per RunTransient: always newer
+	uint64 TransientRegistryRevision = ~0ull;
+
+	// Every Published change of the manager's last publication, once each, with its kind (the catalog's).
+	void NotePublished ()
+	{
+		for (const assets::SStreamableChange& change : Manager->GetChanges())
+		{
+			if (change.Change != assets::EAssetChange::Published || Published.contains(change.Id.Value))
+			{
+				continue;
+			}
+			const std::optional<assets::SCatalogEntry> entry = GetCatalog()->Find(change.Id);
+			Published.emplace(change.Id.Value, entry.has_value() ? entry->AssetType : assets::EAssetTypeIndex::Invalid);
+		}
+	}
+
+	[[nodiscard]] assets::ICatalog* GetCatalog () const noexcept
+	{
+		if (Cooked)
+		{
+			return Cooked.get();
+		}
+		return RegistryCatalog.get();
+	}
+};
+
+namespace
+{
+// IsIdle's dev half (§8.10, decision 52): the registry's initial scan is done - a quiesced registry counts as done, its
+// scan state never moves again (S1 hand-off) - nothing it was told is uncommitted, and the watcher has told everything.
+bool IsPipelineIdle (void* User)
+{
+	const CAssetStage::SImpl& stage = *static_cast<const CAssetStage::SImpl*>(User);
+	if (stage.Registry != nullptr && !stage.Registry->IsQuiesced())
+	{
+		if (!stage.Registry->IsInitialScanComplete() || !stage.Registry->IsIdle())
+		{
+			return false;
+		}
+		if (stage.Desc.Watcher != nullptr && !stage.Desc.Watcher->IsIdle())
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+// The [Assets] keys of decision 38, read once at StartUp.
+struct SAssetKeys
+{
+	uint64 CpuDataBudgetBytes = 512ull * 1024u * 1024u;
+	double FinalizeBudgetMs = 2.0;
+	uint32 SoftCacheMinFrames = 120u;
+	assets::ESyncLoadPolicy SyncLoadPolicy = assets::ESyncLoadPolicy::Count;
+	bool bDisableGpuDecompression = false;
+	uint32 IoStagingMB = 128u;
+};
+
+SAssetKeys ReadAssetKeys (const config::CConfig& Config)
+{
+	SAssetKeys keys;
+	keys.CpuDataBudgetBytes = static_cast<uint64>(Config.Get("Assets", "CpuDataBudgetMB", 512u)) * 1024u * 1024u;
+	keys.FinalizeBudgetMs = static_cast<double>(std::max(Config.Get("Assets", "FinalizeBudgetMs", 2.0f), 0.0f));
+	keys.SoftCacheMinFrames = Config.Get("Assets", "SoftCacheMinFrames", 120u);
+	keys.IoStagingMB = Config.Get("Assets", "IoStagingMB", 128u);
+	const FString policy = Config.Get("Assets", "SyncLoadPolicy", FStringView("Count"));
+	if (policy.View().Equals<ESearchCase::IgnoreCaseAscii>("Fail"))
+	{
+		keys.SyncLoadPolicy = assets::ESyncLoadPolicy::Fail;
+	}
+	else if (!policy.View().Equals<ESearchCase::IgnoreCaseAscii>("Count"))
+	{
+		log::Warning(log::Assets, "[Assets] SyncLoadPolicy={} is neither Count nor Fail: Count", policy);
+	}
+	const FString gpu = Config.Get("Assets", "GpuDecompression", FStringView("Auto"));
+	if (gpu.View().Equals<ESearchCase::IgnoreCaseAscii>("Off"))
+	{
+		keys.bDisableGpuDecompression = true;
+	}
+	else if (!gpu.View().Equals<ESearchCase::IgnoreCaseAscii>("Auto"))
+	{
+		log::Warning(log::Assets, "[Assets] GpuDecompression={} is neither Auto nor Off: Auto", gpu);
+	}
+	return keys;
+}
+
+// The leak report's lines ("[assets] leaked ..."), each logged once as a warning of its own; a line Reported holds already
+// (the same slot leaked by as many refs at the exit barrier) is not logged again.
+void LogLeakReport (FStringView Report, std::unordered_set<FString>& Reported)
+{
+	constexpr FStringView prefix = "[assets] ";
+	FStringView rest = Report;
+	while (!rest.IsEmpty())
+	{
+		const uint32 end = rest.Find("\n");
+		FStringView line = end == FStringView::NotFound ? rest : rest.Left(end);
+		rest = end == FStringView::NotFound ? FStringView() : rest.Mid(end + 1u);
+		if (line.StartsWith(prefix))
+		{
+			line = line.Mid(prefix.Len());
+		}
+		if (!line.IsEmpty() && Reported.insert(FString(line)).second)
+		{
+			log::Warning(log::Assets, "{}", line);
+		}
+	}
+}
+
+// A slot whose payload is the game's data: its type or its row type is not one of Core's.
+bool IsGameSlot (const assets::CSlotTable& Table, assets::HAsset Slot)
+{
+	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
+	for (const reflect::TypeId type : { Table.GetType(Slot), Table.GetRowType(Slot) })
+	{
+		if (type == reflect::InvalidTypeId)
+		{
+			continue;
+		}
+		const reflect::STypeInfo* info = registry.Get(type);
+		if (info != nullptr && !info->bCore)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+#if FRT_WITH_DEV_TOOLS
+/**
+ * The project's registry, as CEngine started it before M6 (design §5.4, §5.9, §4.7): only a host that asked to write takes
+ * the project's writer lock, and only outside read-only runs; a second writer does not start unless the project lets it
+ * be a read-only guest; engine-owner mode takes the engine's lock best-effort; the MIG001 gate opens a project behind
+ * the engine read-only; the writer's VCS providers are detected (once, for a roll-forward that is due, or on a worker).
+ */
+bool StartProjectRegistry (CAssetStage::SImpl& Stage)
+{
+	config::CConfig& config = *Stage.Desc.Config;
+	const assets::CMountTable& mounts = *Stage.Desc.Mounts;
+	assets::SAssetRegistryDesc registry;
+	registry.Mounts = Stage.Desc.Mounts;
+	registry.Pool = Stage.Desc.Pool;
+	registry.Watcher = Stage.Desc.Watcher;
+	// Parsed documents cached in the DDC's Intermediate bucket (Assets/Pipeline/TreeCache.h, §5.5): a re-gather after a type
+	// change parses nothing. Null: the registry parses every time.
+	registry.Ddc = Stage.Desc.Ddc;
+	registry.Owner = assets::EAssetRegistryOwner::Project;
+	registry.bLoadSnapshots = Stage.Desc.bLoadSnapshots;
+	const assets::SMount* project = mounts.Find(assets::ProjectMountId);
+	const assets::SMount* engine = mounts.Find(assets::EngineMountId);
+	assets::SAssetOwnershipRequest request;
+	request.Root = Stage.Desc.ProjectDir;
+	request.RulesFile = project != nullptr ? project->RulesFile : std::filesystem::path();
+	request.bReadOnly = !Stage.Desc.bAssetWriter || config.Get("Assets", "ReadOnly", false);
+	Stage.Lifecycle = std::make_unique<assets::SLifecycleDesc>();
+	Stage.Lifecycle->Settings = assets::SAssetEditorSettings::FromConfig(config);
+	Stage.Lifecycle->ProjectSalt = Stage.Desc.ProjectSalt;
+	Stage.Lifecycle->bLive = true;
+	Stage.Lifecycle->bRepairs = !request.bReadOnly;   // what this host asks for; the claim below settles it
+	registry.Lifecycle = Stage.Lifecycle.get();
+	if (engine != nullptr && assets::ClaimsEngineOwnership(assets::IsEngineOwnerMode(engine->OwnerRoot, request.Root,
+		config.Get("Assets", "EngineWritable", false)), registry.Lifecycle))
+	{
+		request.EngineRoot = engine->OwnerRoot;
+	}
+	// The MIG001 gate (design §14.8; assets::IsMigrationGateOn, on unless [Assets] MigrationGate=0): a project behind the
+	// engine's content migrations opens read-only, as with [Assets] ReadOnly=1, until `FRT.bat assets migrate --all` brings
+	// it up to date. Every host logs it, and an asset writer's window title says it; the editor alone asks, in a dialog
+	// that offers the project manager's migration (CEngine::GetMigrationNotice), and never in a scripted run. An engine
+	// behind keeps engine-owner mode from writing /Engine. A project a newer engine migrated is read-only the same way.
+	if (assets::IsMigrationGateOn(config))
+	{
+		bool bNewerEngine = false;
+		if (const std::optional<SDiagnostic> gap = assets::FindMigrationGap(request.Root, "/Project", false, &bNewerEngine))
+		{
+			Stage.MigrationNotice = gap->Message;
+			Stage.bMigrationNoticeOfNewerEngine = bNewerEngine;
+			log::Error(log::Assets, "MIG001 {}: this {} opens it read-only", gap->Message, Stage.Desc.bAssetWriter ? "editor" : "host");
+			config.SetOverride("Assets", "ReadOnly", "1");
+			request.bReadOnly = true;
+			if (Stage.Desc.bAssetWriter)
+			{
+				Stage.TitleSuffix += bNewerEngine ? " (read-only: content of a newer engine, MIG001)" : " (read-only: content behind the engine, MIG001)";
+			}
+		}
+		else if (!request.EngineRoot.empty())
+		{
+			if (const std::optional<SDiagnostic> engineGap = assets::FindMigrationGap(request.EngineRoot, "/Engine", true))
+			{
+				log::Warning(log::Assets, "MIG001 {}: /Engine stays read-only for this editor", engineGap->Message);
+				request.EngineRoot.clear();
+			}
+		}
+	}
+	// The lock, then the roll-forward of an operation a previous run left unfinished (assets::TakeOwnership), before
+	// anything is scanned. It goes through the mounts' providers: detected here, on this thread, only once this process
+	// holds a root's lock and its journal holds such an operation (a crash mid-command: git is spawned once per mount); a
+	// refused second writer or a guest spawns none. Otherwise a writer detects them on a worker once its registry runs.
+	std::vector<std::pair<assets::MountId, assets::IVcsProvider*>> rollProviders;
+	if (!request.bReadOnly)
+	{
+		request.Mounts = &mounts;
+		request.DetectProviders = [&Stage, &rollProviders, &mounts] () -> std::span<const std::pair<assets::MountId, assets::IVcsProvider*>>
+		{
+			if (Stage.VcsProviders == nullptr)
+			{
+				Stage.VcsProviders = std::make_unique<assets::CVcsProviderSet>();
+				Stage.VcsProviders->DetectNow(mounts, {}, Stage.Lifecycle->Settings.VcsProvider);
+				rollProviders = Stage.VcsProviders->GetProviders();
+			}
+			return rollProviders;
+		};
+	}
+	assets::SAssetOwnership ownership = assets::ClaimAssetOwnership(request);
+	const std::vector<FString> unfinished = assets::DescribeUnfinishedOperations(request, ownership, ownership.IsWriter()
+		&& registry.Lifecycle != nullptr && registry.Lifecycle->bRepairs);
+	switch (ownership.Role)
+	{
+	case assets::EOwnerRole::Writer:
+		Stage.AssetOwnerLock = std::make_unique<platform::CExclusiveFileLock>(std::move(*ownership.Root.Lock));
+		registry.bWriter = true;
+		break;
+	case assets::EOwnerRole::Guest:
+		log::Info(log::Assets, "{} owns /Project: this editor runs as a read-only guest (Safety.GuestProcesses) and writes no registry "
+			"files or metas", ownership.Root.Owner);
+		Stage.TitleSuffix += " (read-only guest)";
+		Stage.Lifecycle->Owner = ownership.Root.Owner;   // its META001 names the process that creates the meta (§5.9)
+		break;
+	case assets::EOwnerRole::Refused:
+		Stage.StartUpError = FString::Format("{} owns /Project.\n\nClose it, or set Safety.GuestProcesses: true in the project's "
+			"Config/Assets.yml to open it read-only beside it.", ownership.Root.Owner);
+		log::Error(log::Assets, "{} owns /Project: this editor does not start", ownership.Root.Owner);
+		return false;
+	case assets::EOwnerRole::Failed:
+		log::Warning(log::Assets, "cannot take the writer lock of /Project ({}): this editor writes no registry files", ownership.Root.Error);
+		break;
+	case assets::EOwnerRole::ReadOnly:
+		break;
+	}
+	for (const FString& line : unfinished)
+	{
+		log::Warning(log::Assets, "{}", line);
+	}
+	if (ownership.OwnsEngine())
+	{
+		Stage.EngineOwnerLock = std::make_unique<platform::CExclusiveFileLock>(std::move(*ownership.Engine.Lock));
+		registry.bEngineMetasWritable = true;
+	}
+	else if (!request.EngineRoot.empty() && registry.bWriter)
+	{
+		log::Info(log::Assets, "{}: /Engine stays read-only for this editor", ownership.Engine.Owner.IsEmpty()
+			? FString::Format("cannot take the writer lock of /Engine ({})", ownership.Engine.Error)
+			: FString::Format("{} owns /Engine", ownership.Engine.Owner));
+	}
+	// The writer's providers, one per mount (/Engine's too, which engine-owner mode repairs): already detected for the
+	// roll-forward, or detected on a worker now and handed to the repairs as each arrives (CAssetRepairs::SetProvider; every
+	// run holds until the last one). A reader asks no VCS.
+	Stage.Lifecycle->bRepairs = registry.bWriter;
+	const bool bDetectProviders = registry.bWriter && Stage.VcsProviders == nullptr;
+	if (registry.bWriter && Stage.VcsProviders != nullptr)
+	{
+		Stage.Lifecycle->Providers = Stage.VcsProviders->GetProviders();
+	}
+	Stage.Lifecycle->bProvidersPending = bDetectProviders;
+	Stage.Registry = std::make_unique<assets::CAssetRegistry>(std::move(registry));
+	Stage.Registry->Start();
+	frt_assert(Stage.Registry->GetDerivedDataCache() == Stage.Desc.Ddc);   // its tree cache is the engine's DDC
+	if (bDetectProviders)
+	{
+		Stage.VcsProviders = std::make_unique<assets::CVcsProviderSet>();
+		Stage.VcsProviders->DetectAsync(*Stage.Desc.Pool, mounts, {}, Stage.Lifecycle->Settings.VcsProvider,
+			[&Stage] (assets::MountId Mount, assets::IVcsProvider* Provider)
+			{
+				// The registry may have gone first (ShutDown); the providers outlive it either way.
+				if (Stage.Registry != nullptr && Stage.Registry->GetRepairs() != nullptr)
+				{
+					Stage.Registry->GetRepairs()->SetProvider(Mount, Provider);
+				}
+			});
+	}
+	return true;
+}
+
+/**
+ * Decision 52: a dev host without a project registry (the project manager, [Assets] Registry=0) runs a read-only
+ * Engine-owner registry over /Engine alone as the stage's private catalog - no lock, no lifecycle, no file written - so the
+ * engine's fonts resolve through ReadRaw there too.
+ */
+void StartEngineRegistry (CAssetStage::SImpl& Stage)
+{
+	const assets::CMountTable& given = *Stage.Desc.Mounts;
+	const assets::SMount* engine = given.Find(assets::EngineMountId);
+	std::shared_ptr<const assets::CMountTable> mounts = Stage.Desc.Mounts;
+	if (engine != nullptr && given.GetMounts().size() > 1u)
+	{
+		// The engine's mount alone: an Engine-owner registry scans every mount it is given.
+		assets::SMountRoots roots;
+		roots.EngineDir = engine->OwnerRoot;
+		roots.EngineContentDir = engine->ContentDir;
+		roots.EngineConfigDir = engine->RulesFile.parent_path();
+		std::vector<SDiagnostic> diagnostics;
+		mounts = std::make_shared<const assets::CMountTable>(assets::CMountTable::Resolve(roots, &diagnostics));
+	}
+	assets::SAssetRegistryDesc registry;
+	registry.Mounts = std::move(mounts);
+	registry.Pool = Stage.Desc.Pool;
+	registry.Watcher = Stage.Desc.Watcher;
+	registry.Ddc = Stage.Desc.Ddc;
+	registry.Owner = assets::EAssetRegistryOwner::Engine;
+	registry.bWriter = false;
+	registry.bLoadSnapshots = Stage.Desc.bLoadSnapshots;
+	Stage.Registry = std::make_unique<assets::CAssetRegistry>(std::move(registry));
+	Stage.Registry->Start();
+	Stage.bPrivateRegistry = true;
+}
+#endif
+
+// Release, and a cooked-mode stage of a Development Core-Test: the cook's registry mounted (§8.1 step 6), its chunks read
+// through a loose chunk source.
+bool MountCook (CAssetStage::SImpl& Stage)
+{
+	const std::filesystem::path content = !Stage.Desc.CookedContentDir.empty() ? Stage.Desc.CookedContentDir
+		: platform::GetExecutablePath().parent_path() / "Content";
+	Stage.Cooked = std::make_unique<assets::CCookedRegistry>();
+	SDiagnostic error;
+	if (!Stage.Cooked->Mount(content, Stage.Desc.Target, &error))
+	{
+		std::error_code ec;
+		const std::filesystem::path file = content / assets::CookedRegistryFileName.ToPath();
+		Stage.StartUpError = !std::filesystem::exists(file, ec)
+			? FString::Format("No cooked registry at {}: this build reads cooked data only. Make a package with FRT.bat package.",
+				FString::FromPath(file))
+			: FString::Format("{} {}: {}", FormatDiagnosticCode(error.Code), error.Subject, error.Message);
+		log::Error(log::Assets, "{}", Stage.StartUpError);
+		return false;
+	}
+	Stage.ChunkSource = std::make_unique<assets::CLooseChunkSource>(*Stage.Cooked, content);
+	return true;
+}
+
+// §8.2: in a cooked stage every record's slot is made at once, its index the record's, each with its Loading placeholder
+// (decision 23) and the code-type closure the barrier tests (§6.3.1); the manager starts a slot's load record when it first
+// loads it.
+bool MountCookedSlots (CAssetStage::SImpl& Stage)
+{
+	const assets::CCookedRegistry& cooked = *Stage.Cooked;
+	const assets::CAssetTypeRegistry& types = assets::CAssetTypeRegistry::Get();
+	const reflect::CTypeRegistry& registry = reflect::CTypeRegistry::Get();
+	const std::span<const uint64> ids = cooked.GetIds();
+	std::vector<reflect::TypeId> closure;
+	return assets::CSlotTable::Get().MountCooked(cooked.GetRecordCount(), [&] (uint32 Index, assets::SSlotInit& Out)
+	{
+		const assets::SCookedType* assetType = cooked.GetAssetType(Index);
+		const assets::SCookedType* type = cooked.GetType(Index);
+		const assets::SCookedType* rowType = cooked.GetRowType(Index);
+		Out.Id64 = assets::SAssetId64 { ids[Index] };
+		Out.Id = cooked.GetAssetId(Index);
+		Out.AssetType = assetType != nullptr ? assetType->AssetType : assets::EAssetTypeIndex::Invalid;
+		Out.Type = type != nullptr ? type->Type : reflect::InvalidTypeId;
+		Out.RowType = rowType != nullptr ? rowType->Type : reflect::InvalidTypeId;
+		const assets::IAssetType* runtime = Out.AssetType != assets::EAssetTypeIndex::Invalid && types.IsValid(Out.AssetType)
+			? types.Get(Out.AssetType).Runtime : nullptr;
+		Out.Payload = runtime != nullptr ? runtime->GetPlaceholder(assets::EPlaceholder::Loading, Out.Type, Out.RowType) : nullptr;
+		Out.DebugName = cooked.GetDebugNameOf(Index);
+		closure.clear();
+		for (const reflect::TypeId reflected : { Out.Type, Out.RowType })
+		{
+			if (reflected == reflect::InvalidTypeId)
+			{
+				continue;
+			}
+			closure.push_back(reflected);
+			if (const reflect::STypeInfo* info = registry.Get(reflected))
+			{
+				closure.insert(closure.end(), info->CodeTypeClosure.begin(), info->CodeTypeClosure.end());
+			}
+		}
+		std::sort(closure.begin(), closure.end());
+		closure.erase(std::unique(closure.begin(), closure.end()), closure.end());
+		Out.CodeTypeClosure = closure;
+	});
+}
+}
+
+
+CAssetStage::CAssetStage ()
+	: Impl(std::make_unique<SImpl>())
+{}
+
+CAssetStage::~CAssetStage ()
+{
+	ShutDown();
+}
+
+bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
+{
+	SImpl& s = *Impl;
+	frt_assert(!s.bStartUpRan);
+	frt_assert(Desc.Config != nullptr && Desc.Pool != nullptr);
+	s.bStartUpRan = true;
+	s.Desc = Desc;
+	config::CConfig& config = *s.Desc.Config;
+	const uint64 mainThread = s.Desc.MainThreadId != 0u ? s.Desc.MainThreadId : platform::GetCurrentThreadId();
+	const SAssetKeys keys = ReadAssetKeys(config);
+	s.FinalizeBudgetMs = keys.FinalizeBudgetMs;
+
+	// §8.1 step 6: the catalog - the registry in dev (Development-Headless included, decision 35), the cook's registry
+	// mounted in cooked mode.
+	if (s.Desc.Mode == EAssetStageMode::Dev)
+	{
+#if FRT_WITH_DEV_TOOLS
+		frt_assert(s.Desc.Mounts != nullptr);
+		if (!s.Desc.ProjectDir.empty() && config.Get("Assets", "Registry", true))
+		{
+			if (!StartProjectRegistry(s))
+			{
+				return false;
+			}
+		}
+		else
+		{
+			StartEngineRegistry(s);
+		}
+		s.RegistryCatalog = std::make_unique<assets::CRegistryCatalog>(*s.Registry);
+#else
+		s.StartUpError = "this build has no dev pipeline: it reads cooked data only";
+		log::Error(log::Assets, "{}", s.StartUpError);
+		return false;
+#endif
+	}
+	else if (!MountCook(s))
+	{
+		return false;
+	}
+
+	// §8.1 step 7: the asset runtime. The I/O backend: the host's (DirectStorage, CPU destinations only in M6) in game and
+	// editor hosts, the blocking one where no host runs (tests).
+	if (s.Desc.Backend != nullptr)
+	{
+		s.Backend = s.Desc.Backend;
+	}
+	else if (s.Desc.bHostBackend)
+	{
+		platform::SIoBackendDesc backend;
+		backend.bDevHost = FRT_WITH_DEV_TOOLS != 0;
+		backend.bDisableGpuDecompression = keys.bDisableGpuDecompression;
+		backend.StagingMB = keys.IoStagingMB;
+		FString error;
+		s.OwnBackend = platform::CreateHostIoBackend(backend, &error);
+		if (s.OwnBackend == nullptr)
+		{
+			s.StartUpError = error.IsEmpty() ? FString("the I/O backend could not be created") : std::move(error);
+			return false;
+		}
+		s.Backend = s.OwnBackend.get();
+	}
+	else
+	{
+		s.OwnBackend = platform::CreateBlockingIoBackend();
+		s.Backend = s.OwnBackend.get();
+	}
+
+	// The chunk source and the dispatcher over it; in dev the build service, which publishes into the source.
+#if FRT_WITH_DEV_TOOLS
+	if (s.Desc.Mode == EAssetStageMode::Dev)
+	{
+		if (s.Desc.Ddc == nullptr)
+		{
+			log::Warning(log::Assets, "no derived-data cache: data assets, tables and raw files cannot build, and every load of them fails");
+		}
+		auto source = std::make_unique<assets::CDdcChunkSource>(s.Desc.Ddc != nullptr ? s.Desc.Ddc->GetRoot() : std::filesystem::path());
+		s.DdcSource = source.get();
+		s.ChunkSource = std::move(source);
+	}
+#endif
+	s.Dispatcher = std::make_unique<assets::CIoDispatcher>(*s.Backend, *s.ChunkSource, *s.Desc.Pool);
+#if FRT_WITH_DEV_TOOLS
+	if (s.Desc.Mode == EAssetStageMode::Dev && s.Desc.Ddc != nullptr)
+	{
+		assets::SBuildServiceDesc service;
+		service.Ddc = s.Desc.Ddc;
+		service.Registry = s.Registry.get();
+		service.Pool = s.Desc.Pool;
+		service.ChunkSource = s.DdcSource;
+		service.Dispatcher = s.Dispatcher.get();
+		// The project's BuildState.log and BuildJournal.log, appended only by the holder of its Owner.lock; the private
+		// /Engine registry keeps its steps in memory (it writes nothing).
+		service.StateRoot = s.bPrivateRegistry ? std::filesystem::path() : s.Desc.ProjectDir;
+		service.bWriter = !s.bPrivateRegistry && s.Registry->IsWriter();
+		service.Target = s.Desc.Target;
+		service.VerifyPercent = config.Get("Ddc", "Verify", 0.0f);
+		FString error;
+		s.BuildService = assets::CreateBuildService(service, &error);
+		if (s.BuildService == nullptr)
+		{
+			log::Warning(log::Assets, "no build service ({}): data assets, tables and raw files cannot build", error);
+		}
+	}
+#endif
+
+	// The slot table (cooked: every record's slot now, §8.2), the stage's two sets, the managers.
+	assets::CSlotTable::Get().StartUp(mainThread);
+	s.bSlotTableStarted = true;
+	if (s.Cooked != nullptr && !MountCookedSlots(s))
+	{
+		s.StartUpError = FString::Format("the slot table cannot hold the {} records of the cook", s.Cooked->GetRecordCount());
+		log::Error(log::Assets, "{}", s.StartUpError);
+		return false;
+	}
+	s.GlobalSet = std::make_unique<assets::CLoadSet>("Global");
+	s.ModuleSet = std::make_unique<assets::CLoadSet>("Module");
+	assets::SStreamableDesc streamable;
+	streamable.Catalog = s.GetCatalog();
+	streamable.Dispatcher = s.Dispatcher.get();
+	streamable.BuildProvider = s.BuildService.get();
+	streamable.WorkerPool = s.Desc.Pool;
+	streamable.MainThreadId = mainThread;
+	streamable.ModuleSet = s.ModuleSet.get();
+	streamable.GlobalSet = s.GlobalSet.get();
+	streamable.CpuDataBudgetBytes = keys.CpuDataBudgetBytes;
+	streamable.FinalizeBudgetMs = keys.FinalizeBudgetMs;
+	streamable.SoftCacheMinFrames = keys.SoftCacheMinFrames;
+	streamable.SyncLoadPolicy = keys.SyncLoadPolicy;
+	s.Manager = std::make_unique<CStreamableManager>(streamable);
+	assets::SAssetManagerDesc front;
+	front.Catalog = s.GetCatalog();
+	front.Streamable = s.Manager.get();
+	front.PipelineUser = &s;
+	front.IsPipelineIdle = &IsPipelineIdle;
+	s.Assets = std::make_unique<assets::CAssetManager>(front);
+	// The data, table and raw types charge the manager's CpuData pool, which trims its soft cache when the engine's arena
+	// passes its high-water mark (§8.7).
+	assets::CCpuDataPool& pool = assets::GetCpuDataPool(*s.Manager);
+	assets::SetDataTypesPool(&pool);
+	if (s.Desc.MemoryPool != nullptr)
+	{
+		pool.WatchHighWater(s.Desc.MemoryPool, assets::CpuDataHighWaterBytes);
+	}
+#if FRT_WITH_DEV_TOOLS
+	s.StartBuilds = s.BuildService != nullptr ? s.BuildService->GetCounters().Builds : 0u;
+#endif
+	s.StartReads = s.Dispatcher->GetStats().GroupsIssued;
+
+	log::Info(log::Assets, "stage: backend={} target={} source={}", s.Backend->GetName(), assets::GetTargetDesc(s.Desc.Target).Name,
+		s.Desc.Mode == EAssetStageMode::Dev ? "ddc" : "loose");
+	s.bRunning = true;
+	return true;
+}
+
+void CAssetStage::Pump (uint64 Frame)
+{
+	SImpl& s = *Impl;
+	if (!s.bRunning)
+	{
+		return;
+	}
+	// What a frame wait outside the frame published (a Frame-scope PumpUntil leaves it in GetChanges until this Pump).
+	if (!s.bIdleLineLogged)
+	{
+		s.NotePublished();
+	}
+	// The registry's commits and the build service's tick are the full Pump's step 2 (the catalog's Tick): nothing else
+	// pumps the registry.
+	CStreamableManager::CEngineAccess(*s.Manager).Pump(assets::SPumpParams { Frame, s.FinalizeBudgetMs });
+	if (s.bIdleLineLogged)
+	{
+		return;
+	}
+	s.NotePublished();
+	if (s.bIdleLineArmed && s.Assets->IsIdle())
+	{
+		uint32 data = 0u;
+		uint32 raw = 0u;
+		for (const auto& [id, kind] : s.Published)
+		{
+			data += kind == assets::EAssetTypeIndex::DataAsset || kind == assets::EAssetTypeIndex::DataTable ? 1u : 0u;
+			raw += kind == assets::EAssetTypeIndex::Raw ? 1u : 0u;
+		}
+		const assets::SStreamingStats stats = s.Manager->GetStats();
+		log::Info(log::Assets, "idle at frame {}: loaded {} (data {}, raw {}), failed {}, sync loads {}", Frame, s.Published.size(), data, raw,
+			stats.FailedTotal, stats.SyncLoadsInGameplay);
+		s.bIdleLineLogged = true;
+		s.Published = {};
+	}
+}
+
+void CAssetStage::UnloadGameModuleForExit (CGameModule& Module)
+{
+	SImpl& s = *Impl;
+	if (s.bExitUnloaded)
+	{
+		return;
+	}
+	s.bExitUnloaded = true;
+	// Decision 6: the build service first (its running steps may run game builder code; it commits them and closes its
+	// logs), then the registry (the deferred computed tags, the commits, the exit snapshot while the game's types are bound),
+	// then the barrier. After both, neither writes a file.
+#if FRT_WITH_DEV_TOOLS
+	if (s.BuildService != nullptr)
+	{
+		s.BuildService->Quiesce();
+	}
+	if (s.Registry != nullptr)
+	{
+		s.Registry->Quiesce();
+	}
+#endif
+	if (!s.bRunning || !Module.IsLoaded())
+	{
+		Module.Unload();
+		return;
+	}
+#if FRT_MONOLITHIC
+	// Release runs no barrier (the game is the executable): ShutDown releases its payloads and prints the exit line.
+	Module.Unload();
+#else
+	assets::CSlotTable& table = *assets::CSlotTable::GetCurrent();
+	// The Module set dies with its module (the barrier's Callbacks phase clears it too): cleared first, so the leak report
+	// names only what something else still holds - a host's leak, or a static of the module, which its unload releases.
+	s.ModuleSet->Clear();
+	FString report;
+	const uint32 leaked = CStreamableManager::CEngineAccess(*s.Manager).ReportLeaks(report);
+	LogLeakReport(report.View(), s.ReportedLeaks);
+	// The payloads the barrier releases (its ReleaseImage destroys them with the old code): what is loaded now and Unbound
+	// after it.
+	std::vector<assets::HAsset> loaded;
+	table.ForEachLive([&] (assets::HAsset Slot)
+	{
+		const assets::EAssetState state = table.GetState(Slot);
+		if (state == assets::EAssetState::Ready || state == assets::EAssetState::Cached)
+		{
+			loaded.push_back(Slot);
+		}
+	});
+	Module.Unload();
+	const auto released = std::count_if(loaded.begin(), loaded.end(), [&] (assets::HAsset Slot)
+	{
+		return table.GetState(Slot) == assets::EAssetState::Unbound;
+	});
+	log::Info(log::Assets, "exit: released {} game payloads, {} leaked", released, leaked);
+	s.bExitLinePrinted = true;
+#endif
+}
+
+void CAssetStage::ShutDown ()
+{
+	SImpl& s = *Impl;
+	if (s.bShutDown || !s.bStartUpRan)
+	{
+		return;
+	}
+	s.bShutDown = true;
+	s.bRunning = false;
+
+#if FRT_WITH_DEV_TOOLS
+	// Decision 6's quiesce when no UnloadGameModuleForExit ran it (both are idempotent): the pool's drain below destroys
+	// the completions of what the build service and the registry still have in flight, and a registry that still counts
+	// a scan in flight would wait for it for good in its ShutDown.
+	if (s.BuildService != nullptr)
+	{
+		s.BuildService->Quiesce();
+	}
+	if (s.Registry != nullptr)
+	{
+		s.Registry->Quiesce();
+	}
+#endif
+
+	if (s.Manager != nullptr)
+	{
+		CStreamableManager::CEngineAccess engine(*s.Manager);
+		assets::CSlotTable& table = *assets::CSlotTable::GetCurrent();
+		// The stage's sets go first: what they hold is no leak.
+		s.ModuleSet->Clear();
+		s.GlobalSet->Clear();
+		FString report;
+		const uint32 leaked = engine.ReportLeaks(report);
+		LogLeakReport(report.View(), s.ReportedLeaks);
+		// No group, open task or decode may outlive the backend: the reads report, the pool drops what is queued and waits
+		// for what runs (its completions destroyed), then every slot unloads through its type - dependents before their hard
+		// dependencies, before any type registry or default instance goes; in Release the only release of game payloads.
+		s.Dispatcher->DrainForBarrier();
+		s.Desc.Pool->CancelAllAndDrain();
+		uint32 gamePayloads = 0u;
+		if (!s.bExitLinePrinted)
+		{
+			table.ForEachLive([&] (assets::HAsset Slot)
+			{
+				const assets::EAssetState state = table.GetState(Slot);
+				if ((state == assets::EAssetState::Ready || state == assets::EAssetState::Cached) && IsGameSlot(table, Slot))
+				{
+					++gamePayloads;
+				}
+			});
+		}
+		(void)engine.UnloadAll();
+		(void)s.Dispatcher->DrainCompletions([] (assets::SIoGroupResult&) {});
+		if (!s.bExitLinePrinted)
+		{
+			log::Info(log::Assets, "exit: released {} game payloads, {} leaked", gamePayloads, leaked);
+			s.bExitLinePrinted = true;
+		}
+		// The data types' pool is the manager's; their placeholders go once no slot can show them.
+		assets::SetDataTypesPool(nullptr);
+		s.Assets.reset();
+		s.Manager.reset();
+	}
+	if (s.bSlotTableStarted)
+	{
+		const uint32 held = assets::CSlotTable::Get().ShutDown();
+		if (held != 0u)
+		{
+			log::Warning(log::Assets, "{} slot(s) still held a reference at the asset stage's shutdown", held);
+		}
+		s.bSlotTableStarted = false;
+		(void)assets::ReleaseTablePlaceholders(false);
+	}
+	s.GlobalSet.reset();
+	s.ModuleSet.reset();
+	// The build service before the dispatcher and the chunk source it publishes into, the dispatcher before the backend.
+#if FRT_WITH_DEV_TOOLS
+	s.BuildService.reset();
+#endif
+	s.Dispatcher.reset();
+	s.DdcSource = nullptr;
+	s.ChunkSource.reset();
+	s.OwnBackend.reset();
+	s.Backend = nullptr;
+	s.Cooked.reset();
+#if FRT_WITH_DEV_TOOLS
+	s.RegistryCatalog.reset();
+	if (s.Registry != nullptr)
+	{
+		// After a Quiesce it writes nothing: no second snapshot.
+		s.Registry->ShutDown();
+		s.Registry.reset();
+	}
+	// The registry kept pointers into both.
+	s.VcsProviders.reset();
+	s.Lifecycle.reset();
+	// The locks go once nothing writes any more.
+	s.EngineOwnerLock.reset();
+	s.AssetOwnerLock.reset();
+#endif
+}
+
+bool CAssetStage::IsStarted () const noexcept
+{
+	return Impl->bRunning;
+}
+
+bool CAssetStage::IsShutDown () const noexcept
+{
+	return Impl->bShutDown;
+}
+
+const FString& CAssetStage::GetStartUpError () const noexcept
+{
+	return Impl->StartUpError;
+}
+
+const FString& CAssetStage::GetMigrationNotice () const noexcept
+{
+	return Impl->MigrationNotice;
+}
+
+bool CAssetStage::IsMigrationNoticeOfNewerEngine () const noexcept
+{
+	return Impl->bMigrationNoticeOfNewerEngine;
+}
+
+const FString& CAssetStage::GetWindowTitleSuffix () const noexcept
+{
+	return Impl->TitleSuffix;
+}
+
+assets::CAssetRegistry* CAssetStage::GetAssetRegistry () const noexcept
+{
+	return Impl->bPrivateRegistry ? nullptr : Impl->Registry.get();
+}
+
+assets::CAssetRegistry* CAssetStage::GetCatalogRegistry () const noexcept
+{
+	return Impl->Registry.get();
+}
+
+assets::CCookedRegistry* CAssetStage::GetCookedRegistry () const noexcept
+{
+	return Impl->Cooked.get();
+}
+
+assets::CBuildService* CAssetStage::GetBuildService () const noexcept
+{
+	return Impl->BuildService.get();
+}
+
+assets::CIoDispatcher* CAssetStage::GetDispatcher () const noexcept
+{
+	return Impl->Dispatcher.get();
+}
+
+assets::CStreamableManager* CAssetStage::GetStreamableManager () const noexcept
+{
+	return Impl->Manager.get();
+}
+
+assets::CAssetManager& CAssetStage::GetAssets () const
+{
+	frt_assert(Impl->Assets != nullptr);
+	return *Impl->Assets;
+}
+
+assets::CLoadSet& CAssetStage::GetModuleAssets () const
+{
+	frt_assert(Impl->ModuleSet != nullptr);
+	return *Impl->ModuleSet;
+}
+
+EAssetStageMode CAssetStage::GetMode () const noexcept
+{
+	return Impl->Desc.Mode;
+}
+
+void CAssetStage::OnModuleLoaded (const CGameModule& Module)
+{
+	// A Load that failed told the release listener already (CGameModule::Fail), with no image: that resume left the
+	// released types' slots Unbound and silent. A second, "loaded" resume would blame each one's type with a LOAD001.
+	if (Impl->bRunning && Module.IsLoaded())
+	{
+		CStreamableManager::CEngineAccess(*Impl->Manager).OnModuleLoaded();
+	}
+}
+
+void CAssetStage::SetDeterministic (bool bEnabled, uint32 LatencyFrames)
+{
+	if (Impl->bRunning)
+	{
+		CStreamableManager::CEngineAccess(*Impl->Manager).SetDeterministic(bEnabled, LatencyFrames);
+	}
+}
+
+void CAssetStage::SetDirtyDocumentsHook (TUniqueFunction<void ()> Hook)
+{
+	if (Impl->bRunning)
+	{
+		CStreamableManager::CEngineAccess(*Impl->Manager).SetDirtyDocumentsHook(std::move(Hook));
+	}
+}
+
+SAssetStageFigures CAssetStage::GetFigures () const
+{
+	const SImpl& s = *Impl;
+	SAssetStageFigures figures;
+	if (!s.bRunning)
+	{
+		return figures;
+	}
+	const assets::CSlotTable& table = *assets::CSlotTable::GetCurrent();
+	table.ForEachLive([&] (assets::HAsset Slot)
+	{
+		const assets::EAssetState state = table.GetState(Slot);
+		figures.Resident += state == assets::EAssetState::Ready || state == assets::EAssetState::Cached ? 1u : 0u;
+	});
+#if FRT_WITH_DEV_TOOLS
+	figures.Builds = s.BuildService != nullptr ? s.BuildService->GetCounters().Builds - s.StartBuilds : 0u;
+#endif
+	figures.Reads = s.Dispatcher->GetStats().GroupsIssued - s.StartReads;
+	return figures;
+}
+
+double CAssetStage::WaitBeforeBuildWorld ()
+{
+	SImpl& s = *Impl;
+	assets::CAssetRegistry* registry = GetAssetRegistry();
+	if (!s.bRunning || registry == nullptr)
+	{
+		return 0.0;
+	}
+	const uint64 start = platform::ReadTimestamp();
+	CStreamableManager& manager = *s.Manager;
+	// A quiesced registry's scan state never moves again: nothing to wait for (its scan will not complete).
+	const auto done = [&] { return manager.IsInitialScanComplete() || registry->IsQuiesced(); };
+	if (!done())
+	{
+		// The M3 form of §5.4's progress bar: a line now and then while the wait lasts. Each PumpUntil ends at the next
+		// line's time at the latest; one that ends sooner without the scan cannot progress (it said so).
+		log::Info(log::Assets, "waiting for the initial scan of {} mount(s)", registry->GetMounts().GetMounts().size());
+		constexpr double LineSeconds = 1.0;
+		for (;;)
+		{
+			const uint64 roundStart = platform::ReadTimestamp();
+			if (manager.PumpUntil(done, LineSeconds) || done())
+			{
+				break;
+			}
+			if (platform::TimestampToSeconds(platform::ReadTimestamp() - roundStart) < LineSeconds * 0.5)
+			{
+				log::Warning(log::Assets, "the initial scan cannot complete: BuildWorld runs without it");
+				break;
+			}
+			const assets::SAssetRegistryCounters& counters = registry->GetCounters();
+			log::Info(log::Assets, "initial scan: {} files listed, {} analyzed so far", counters.Scanned, counters.Analyzed);
+		}
+	}
+	const double waited = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
+	const assets::SInitialScanReport& report = registry->GetInitialScanReport();
+	log::Info(log::Assets, "initial scan: {} files, {} records, {:.1f} ms; BuildWorld waited {:.1f} ms (analyzed {}, hashed {})", report.Files,
+		report.Records, report.TotalMs, waited, report.Analyzed, report.Hashed);
+	return waited;
+}
+
+void CAssetStage::NoteWorldBuilt ()
+{
+	Impl->bIdleLineArmed = true;
+}
+
+void CAssetStage::LogModuleReload (const SAssetStageFigures& Before) const
+{
+	const SAssetStageFigures after = GetFigures();
+	log::Info("module", "reload: resident {} -> {}, builds {}, reads {}", Before.Resident, after.Resident,
+		after.Builds - std::min(after.Builds, Before.Builds), after.Reads - std::min(after.Reads, Before.Reads));
+}
+
+void CAssetStage::UpdateTransientBuilds (const assets::CDocumentSet& Documents, bool bAll)
+{
+#if FRT_WITH_DEV_TOOLS
+	SImpl& s = *Impl;
+	if (!s.bRunning || s.BuildService == nullptr)
+	{
+		return;
+	}
+	// A dirty document's file changed since it built (a pull, another tool): the service dropped its unsaved build for the
+	// file's, so it builds again - looked at only when the registry committed something since the last call.
+	const assets::CAssetRegistry* registry = s.Registry.get();
+	const uint64 registryRevision = registry != nullptr ? registry->GetRevision() : 0u;
+	const bool bRegistryMoved = registryRevision != s.TransientRegistryRevision;
+	s.TransientRegistryRevision = registryRevision;
+	const auto fileHashOf = [&] (FStringView MountPath)
+	{
+		hash::SContentHash contentHash;
+		if (registry != nullptr)
+		{
+			const assets::CRegistryView& view = registry->Live();
+			assets::SFileData file;
+			if (const std::optional<uint32> row = view.FindFile(MountPath); row.has_value() && view.GetFile(*row, file))
+			{
+				contentHash = file.ContentHash;
+			}
+		}
+		return contentHash;
+	};
+	std::unordered_set<uint64> open;
+	for (const assets::CDataDocument* document : Documents.GetDocuments())
+	{
+		const assets::SAssetId64 id = assets::MakeAssetId64(assets::SAssetId { document->GetId().Guid, 0u });
+		open.insert(id.Value);
+		SImpl::STransientDocument& state = s.TransientDocuments[id.Value];
+		const bool bMoved = document->GetRevision() != state.Revision;
+		state.Revision = document->GetRevision();
+		bool bBuild = bAll ? document->IsDirty() || state.bBuilt : bMoved && (document->IsDirty() || state.bBuilt);
+		hash::SContentHash fileHash;
+		if (bBuild || (document->IsDirty() && state.bBuilt && bRegistryMoved))
+		{
+			fileHash = fileHashOf(document->GetMountPath());
+			bBuild = bBuild || fileHash != state.FileHash;
+		}
+		if (!bBuild)
+		{
+			continue;
+		}
+		state.bBuilt = true;
+		state.FileHash = fileHash;
+		s.BuildService->RunTransient(id, document->GetTree(), ++s.TransientRevision);
+	}
+	// Closed documents are forgotten: the editor closes only clean ones, whose last build (if any) was their file's tree.
+	std::erase_if(s.TransientDocuments, [&] (const auto& Entry) { return !open.contains(Entry.first); });
+#else
+	(void)Documents;
+	(void)bAll;
+#endif
+}
+}

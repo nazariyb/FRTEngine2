@@ -10,7 +10,11 @@
 
 #include "Asserts.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Pipeline/Builders/RawBuilder.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Platform/ModuleImage.h"
 #include "Hash/StableHash.h"
+#include "Log/Log.h"
 #include "Reflect/ReflectMacros.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -211,6 +215,26 @@ int32 FindClaimedExtension (std::span<const FStringLiteral> Extensions, FStringV
 }
 
 
+// ---- Game importers (M6 decision 2) ----
+
+/**
+ * The game's importers, appended after Core's rows: fixed storage, published by an atomic count so the lookups above read
+ * it on any thread without a lock. Registrations (a module's load) and releases (its barrier) run on the main thread when
+ * no worker analyzes - before a host starts its registry, or after the barrier drained the pool - so a release, which
+ * compacts the array, never races a reader.
+ */
+struct SGameImporterEntry
+{
+	std::atomic<const IAssetImporter*> Importer { nullptr };
+	platform::SModuleImage Image;   // main thread only
+	FString ModuleName;             // main thread only
+};
+
+constexpr uint32 GameImporterCapacity = 32u;
+SGameImporterEntry GameImporters[GameImporterCapacity];
+std::atomic<uint32> GameImporterCount { 0u };
+
+
 // ---- Settings schemas (GetSettings) ----
 
 // Every settings type's schema, derived from the type registry once, by RegisterImporterSettingsTypes on the main thread,
@@ -221,9 +245,30 @@ struct SSettingsStore
 	std::vector<SSettingsSchema> Schemas;
 	std::vector<std::vector<SSettingsField>> Fields;
 	std::vector<std::vector<FStringView>> EnumValues;
+	FString ImporterName;   // SetSettingsTypeForTest's store: what its schema's Name views
 };
 
 std::atomic<const SSettingsStore*> PublishedSettings { nullptr };
+// SetSettingsTypeForTest's store: one test settings type's schema, replaced and freed on the main thread while nothing
+// reads settings.
+std::atomic<const SSettingsStore*> TestSettings { nullptr };
+
+const SSettingsSchema* FindSchema (const std::atomic<const SSettingsStore*>& Published, FStringView TypeName) noexcept
+{
+	const SSettingsStore* store = Published.load(std::memory_order_acquire);
+	if (store == nullptr)
+	{
+		return nullptr;
+	}
+	for (const SSettingsSchema& schema : store->Schemas)
+	{
+		if (schema.TypeName == TypeName)
+		{
+			return &schema;
+		}
+	}
+	return nullptr;
+}
 
 // A settings type the rules engine cannot read is a bug in Core's declarations, fatal in every build: without it every
 // importer of the type would silently have no settings, and the rules semantics hash would change with it.
@@ -278,7 +323,8 @@ ETagType GetSettingKind (reflect::EKind Kind) noexcept
 
 /**
  * One settings field of the default instance Object: its kind, its default as rule-file text (FormatSettingDefault) and
- * an Enum's entry names. False for a kind no setting can have.
+ * an Enum's entry names and enum type (whose entries' former names the rules engine reads too). False for a kind no
+ * setting can have.
  */
 bool DescribeSettingsField (const reflect::CTypeRegistry& Registry, const reflect::SFieldInfo& Field, const uint8* Object, SSettingsField& Out,
 	std::vector<FStringView>& OutEnumValues)
@@ -299,6 +345,7 @@ bool DescribeSettingsField (const reflect::CTypeRegistry& Registry, const reflec
 	Out.bAnalyzeRelevant = reflect::HasAnyFlags(Field.Flags, reflect::EFieldFlags::AnalyzeRelevant);
 	if (type->Kind == reflect::EKind::Enum)
 	{
+		Out.EnumType = type->Id;
 		for (const reflect::SEnumEntryInfo& entry : type->EnumEntries)
 		{
 			OutEnumValues.push_back(entry.Name);
@@ -420,19 +467,22 @@ const SSettingsSchema* SImporterDesc::GetSettings () const noexcept
 	{
 		return nullptr;
 	}
-	const SSettingsStore* store = PublishedSettings.load(std::memory_order_acquire);
-	if (store == nullptr)
+	const SSettingsSchema* const schema = FindSchema(PublishedSettings, type);
+	return schema != nullptr ? schema : FindSchema(TestSettings, type);
+}
+
+void SetSettingsTypeForTest (FStringView TypeName, FStringView ImporterName)
+{
+	delete TestSettings.exchange(nullptr, std::memory_order_acq_rel);
+	if (TypeName.IsEmpty())
 	{
-		return nullptr;
+		return;
 	}
-	for (const SSettingsSchema& schema : store->Schemas)
-	{
-		if (schema.TypeName == type)
-		{
-			return &schema;
-		}
-	}
-	return nullptr;
+	SSettingsStore* const store = new SSettingsStore();
+	store->ImporterName = FString(ImporterName.IsEmpty() ? TypeName : ImporterName);
+	BuildSchema(TypeName, store->ImporterName.View(), *store);
+	store->Schemas.back().Fields = std::span<const SSettingsField>(store->Fields.back().data(), store->Fields.back().size());
+	TestSettings.store(store, std::memory_order_release);
 }
 
 void RegisterImporterSettingsTypes ()
@@ -488,6 +538,16 @@ const SImporterDesc* FindImporter (FStringView Name) noexcept
 			return &importer;
 		}
 	}
+	// Then the game's (M6), appended after Core's.
+	const uint32 count = GameImporterCount.load(std::memory_order_acquire);
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		const IAssetImporter* const importer = GameImporters[i].Importer.load(std::memory_order_acquire);
+		if (importer != nullptr && equal(Name, importer->GetInfo().Name))
+		{
+			return &importer->GetInfo();
+		}
+	}
 	return nullptr;
 }
 
@@ -495,17 +555,30 @@ const SImporterDesc* FindImporterForFile (FStringView FileName) noexcept
 {
 	const SImporterDesc* best = nullptr;
 	uint32 bestLength = 0u;
+	const auto consider = [&] (const SImporterDesc& Importer)
+	{
+		if (!Importer.bAvailable)
+		{
+			return;
+		}
+		const int32 extension = FindClaimedExtension(Importer.Extensions, FileName);
+		if (extension >= 0 && Importer.Extensions[static_cast<uint32>(extension)].Len() > bestLength)
+		{
+			best = &Importer;
+			bestLength = Importer.Extensions[static_cast<uint32>(extension)].Len();
+		}
+	};
 	for (const SImporterDesc& importer : Importers)
 	{
-		if (!importer.bAvailable)
+		consider(importer);
+	}
+	// The game's claims count like rows appended after Core's: a longer claim wins, Core's wins a tie.
+	const uint32 count = GameImporterCount.load(std::memory_order_acquire);
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		if (const IAssetImporter* const importer = GameImporters[i].Importer.load(std::memory_order_acquire))
 		{
-			continue;
-		}
-		const int32 extension = FindClaimedExtension(importer.Extensions, FileName);
-		if (extension >= 0 && importer.Extensions[static_cast<uint32>(extension)].Len() > bestLength)
-		{
-			best = &importer;
-			bestLength = importer.Extensions[static_cast<uint32>(extension)].Len();
+			consider(importer->GetInfo());
 		}
 	}
 	return best;
@@ -574,5 +647,206 @@ uint64 MakeAnalyzeStamp (const SGuid& AnalyzeVersion, uint64 AnalyzeHash) noexce
 		bytes[SGuid::Size + i] = static_cast<uint8>(AnalyzeHash >> (8u * i));
 	}
 	return hash::Xxh3_64(bytes);
+}
+}
+
+
+// ---- Game importers (M6 decision 2): SGameTypeRegistrar::Importers ----
+
+namespace frt::assets
+{
+namespace
+{
+bool RegisterGameImporterThunk (void* Context, const IAssetImporter* Importer)
+{
+	const reflect::SRegisterContext& context = *static_cast<const reflect::SRegisterContext*>(Context);
+	if (Importer == nullptr)
+	{
+		log::Warning(log::Assets, "{}: a null game importer was offered and refused", context.ModuleName);
+		return false;
+	}
+	return RegisterGameImporter(*Importer, context);
+}
+
+// Removes entry Index, keeping the order of the others (main thread, no reader: see SGameImporterEntry).
+void RemoveGameImporter (uint32 Index)
+{
+	const uint32 count = GameImporterCount.load(std::memory_order_relaxed);
+	for (uint32 i = Index; i + 1u < count; ++i)
+	{
+		GameImporters[i].Importer.store(GameImporters[i + 1u].Importer.load(std::memory_order_relaxed), std::memory_order_relaxed);
+		GameImporters[i].Image = GameImporters[i + 1u].Image;
+		GameImporters[i].ModuleName = std::move(GameImporters[i + 1u].ModuleName);
+	}
+	GameImporters[count - 1u].Importer.store(nullptr, std::memory_order_relaxed);
+	GameImporters[count - 1u].Image = platform::SModuleImage {};
+	GameImporters[count - 1u].ModuleName = FString();
+	GameImporterCount.store(count - 1u, std::memory_order_release);
+}
+
+int32 FindGameImporterIndex (const IAssetImporter& Importer) noexcept
+{
+	const uint32 count = GameImporterCount.load(std::memory_order_acquire);
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		if (GameImporters[i].Importer.load(std::memory_order_acquire) == &Importer)
+		{
+			return static_cast<int32>(i);
+		}
+	}
+	return -1;
+}
+}
+
+bool RegisterGameImporter (const IAssetImporter& Importer, const reflect::SRegisterContext& Context)
+{
+	const SImporterDesc& desc = Importer.GetInfo();
+	const auto refuse = [&] (FStringView Why)
+	{
+		log::Warning(log::Assets, "{}: game importer '{}' refused: {}", Context.ModuleName, desc.Name, Why);
+		return false;
+	};
+	if (FStringView(desc.Name).IsEmpty())
+	{
+		return refuse("it has no name");
+	}
+	if (!desc.AnalyzeVersion.IsValid())
+	{
+		return refuse("its AnalyzeVersion is all zero");
+	}
+	for (const FStringLiteral extension : desc.Extensions)
+	{
+		if (extension.Len() < 2u || extension[0] != '.')
+		{
+			return refuse(FString::Format("its extension '{}' does not start with '.'", extension).View());
+		}
+	}
+	if (FindGameImporterIndex(Importer) >= 0)
+	{
+		return true;
+	}
+	if (const SImporterDesc* const existing = FindImporter(desc.Name))
+	{
+		// The same module loaded again without its release reaching the table (a host without the core release listener):
+		// its old object went with its image.
+		bool bReplaced = false;
+		const uint32 count = GameImporterCount.load(std::memory_order_relaxed);
+		for (uint32 i = 0u; i < count; ++i)
+		{
+			const IAssetImporter* const other = GameImporters[i].Importer.load(std::memory_order_relaxed);
+			if (other != nullptr && &other->GetInfo() == existing && GameImporters[i].ModuleName == Context.ModuleName)
+			{
+				RemoveGameImporter(i);
+				bReplaced = true;
+				break;
+			}
+		}
+		if (!bReplaced)
+		{
+			return refuse("the name is taken");
+		}
+	}
+	const uint32 count = GameImporterCount.load(std::memory_order_relaxed);
+	if (count == GameImporterCapacity)
+	{
+		return refuse(FString::Format("the importer table takes {} game importers at most", GameImporterCapacity).View());
+	}
+	GameImporters[count].Image = Context.Image;
+	GameImporters[count].ModuleName = Context.ModuleName;
+	GameImporters[count].Importer.store(&Importer, std::memory_order_relaxed);
+	GameImporterCount.store(count + 1u, std::memory_order_release);
+	return true;
+}
+
+bool UnregisterGameImporter (const IAssetImporter& Importer)
+{
+	const int32 index = FindGameImporterIndex(Importer);
+	if (index < 0)
+	{
+		return false;
+	}
+	RemoveGameImporter(static_cast<uint32>(index));
+	return true;
+}
+
+const IAssetImporter* FindGameImporter (const SImporterDesc& Desc) noexcept
+{
+	const uint32 count = GameImporterCount.load(std::memory_order_acquire);
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		const IAssetImporter* const importer = GameImporters[i].Importer.load(std::memory_order_acquire);
+		if (importer != nullptr && &importer->GetInfo() == &Desc)
+		{
+			return importer;
+		}
+	}
+	return nullptr;
+}
+
+uint32 GetGameImporterCount () noexcept
+{
+	return GameImporterCount.load(std::memory_order_acquire);
+}
+
+const IAssetImporter* FindImporterImplementation (const SImporterDesc& Desc) noexcept
+{
+	if (const IAssetImporter* const game = FindGameImporter(Desc))
+	{
+		return game;
+	}
+	return FindAssetImporter(Desc);
+}
+
+void GetImporterBuilds (const SImporterDesc& Importer, const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out)
+{
+	const size_t before = Out.size();
+	const IAssetImporter* const game = FindGameImporter(Importer);
+	if (const IAssetImporter* const implementation = game != nullptr ? game : FindAssetImporter(Importer))
+	{
+		implementation->GetBuilds(Analysis, Out);
+	}
+	if (Out.size() != before || game != nullptr)
+	{
+		return;   // the importer named its builds (a game importer that names none has none)
+	}
+	// Core's importers that name no builds of their own yet (decision 3's defaults): the builders §7.11 routes them to.
+	const FStringView name = Importer.Name;
+	if (name == "Raw")
+	{
+		Out.push_back(SBuildRequest { RawBuilderName, 0u });
+	}
+	else if (name == "Document" || name == "DataTable.Csv")
+	{
+		if (Analysis.AssetType == EAssetTypeIndex::DataTable)
+		{
+			Out.push_back(SBuildRequest { DataTableBuilderName, 0u });
+		}
+		else if (Analysis.AssetType == EAssetTypeIndex::DataAsset)
+		{
+			Out.push_back(SBuildRequest { DataAssetBuilderName, 0u });
+		}
+	}
+}
+
+SImporterRegistrar MakeImporterRegistrar (const reflect::SRegisterContext& Context)
+{
+	return SImporterRegistrar { const_cast<reflect::SRegisterContext*>(&Context), &RegisterGameImporterThunk };
+}
+
+void ReleaseGameImporters (const platform::SModuleImage& Image)
+{
+	if (Image.Begin == Image.End)
+	{
+		return;   // a barrier that unloads no code (GameModule.h)
+	}
+	for (uint32 i = GameImporterCount.load(std::memory_order_relaxed); i-- > 0u;)
+	{
+		const SGameImporterEntry& entry = GameImporters[i];
+		const bool bSameImage = entry.Image.Begin == Image.Begin && entry.Image.End == Image.End;
+		if (bSameImage || Image.Contains(entry.Importer.load(std::memory_order_relaxed)))
+		{
+			RemoveGameImporter(i);
+		}
+	}
 }
 }

@@ -21,6 +21,10 @@ struct SEffectiveFileSettings
 	const SImporterDesc* Importer = nullptr;   // null: no importer (Unclaimed or Excluded)
 	EFileClass Class = EFileClass::Unclaimed;
 	bool bQuiet = false;                       // listed in Scan.Quiet: an Unclaimed file raises no RULE002
+	// An effective setting's text named an enum entry by a former name (M6 decision 8): the record is LoadedThroughRedirect
+	// (AppendRecordUpsert), and Settings.AnalyzeHash holds a marker, so a change between a former and a current name
+	// analyzes the file again and the flag follows it.
+	bool bSettingsThroughRedirect = false;
 	ECookRule CookRule = ECookRule::Auto;
 	uint16 Chunk = 0;
 	std::vector<FString> RuleLabels;

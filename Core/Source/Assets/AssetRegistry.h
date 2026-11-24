@@ -88,7 +88,7 @@ class CDataTree;
  * the lifecycle repair /Engine's metas and nothing else): engine files changed since the last `FRT.bat assets scan
  * --engine` are analyzed in memory at every start (logged once).
  * Snapshots are written from an acquired view on a worker after a batch of SnapshotBatchRecords records, after
- * SnapshotIdleSeconds without a commit, and at ShutDown (clean exit).
+ * SnapshotIdleSeconds without a commit, and at Quiesce (clean exit; ShutDown quiesces when nothing did before it).
  *
  * The meta lifecycle (M4, §4.7). With SAssetRegistryDesc::Lifecycle the registry owns a CAssetRepairs (GetRepairs):
  * its Start rolls an unfinished operation of the owner root's OpJournal forward before the first scan; every finished
@@ -110,8 +110,10 @@ class CDataTree;
  * epoch the barrier ended (decision 25: every queued delta carries the epoch its work was submitted in) and remembers
  * their passes, ReleaseTypes marks the image's type tables Unbound, and OnModuleLoaded re-issues what was dropped (a
  * scan of each pass cut short), re-gathers the types whose schema record changed (CRegistryStore::RefreshTypeTables:
- * only those whose TagSchemaHash moved), leaves the records of a type that is gone StaleTags for a schema-free
- * re-analysis, and binds the pending records of types the module registered.
+ * only those whose TagSchemaHash moved, or whose CodeStamp for the running configuration did, decision 9), leaves the
+ * records of a type that is gone StaleTags for a schema-free re-analysis, and binds the pending records of types the
+ * module registered. After Quiesce (exit, decision 6) the barrier only follows the type registry in memory (which tables
+ * are bound) and writes nothing.
  *
  * Nothing here allocates from the engine's memory pool: std containers and FString.
  */
@@ -198,7 +200,12 @@ struct SAssetRegistryCounters
 	uint64 Compactions = 0u;
 	uint64 RepairsApplied = 0u; // lifecycle repairs written (an action each: a meta created, restored, moved, re-GUIDed)
 	uint64 RepairsRefused = 0u; // lifecycle repairs the VCS or the writer refused (VCS002): kept as proposals
-	uint64 TypeTablesDropped = 0u;  // type tables a module load dropped (another TagSchemaHash): their types re-gathered
+	uint64 TypeTablesDropped = 0u;  // type tables a module load dropped (another TagSchemaHash or stamp): their types re-gathered
+	// M6 (decision 9): type tables the snapshot load dropped because the running configuration's recorded CodeStamp was not
+	// the type's now (SSnapshotFileReport::StampDroppedTypeTables); and snapshot files whose TYPETABLES had another
+	// layout (an older build's, decision 43), refused whole.
+	uint64 TypeTablesStampDropped = 0u;
+	uint64 TypeTableLayoutsRefused = 0u;
 	uint64 PendingBound = 0u;   // records of types this process lacked, bound when a module registered them (no Analyze)
 	uint64 DiscardedDeltas = 0u;    // queued results a module barrier dropped (made under an older pool epoch)
 	uint64 DeferredGathers = 0u;    // M5: records whose computed tags and validators the main-thread step published (TagsPending)
@@ -284,27 +291,51 @@ public:
 	 */
 	void Start ();
 	/**
-	 * Ends the work (§5.9 clean exit): unsubscribes from the watcher, cancels queued Analyze work, waits for the scans
-	 * and the snapshot load that cannot be cancelled, commits what arrived, writes the exit snapshot (a writer) and
-	 * closes the journal. Owner thread; before the worker pool's drain, which would drop the snapshot write unrun.
+	 * The registry's half of the exit order (M6 decision 6: CAssetStage::UnloadGameModuleForExit, after the build service's
+	 * Quiesce, before the game module's barrier): unsubscribes from the watcher and gates new work (scans, Analyze, meta
+	 * repairs, fences, Rules.cache), finishes the main-thread steps of the deferred computed tags (module code), cancels
+	 * queued Analyze work, waits for the scans and the snapshot load that cannot be cancelled, commits what arrived,
+	 * writes the exit snapshot (a writer, when nothing was left undone) while the game's types are still bound, and closes
+	 * the journal. From then on the registry writes no file until it is destroyed - the module barrier and ShutDown after
+	 * it write nothing - while its views, queries and the catalog over it keep answering (IsIdle is true, Pump commits
+	 * nothing). The scan state stays as Quiesce left it: an initial scan it cut short stays incomplete for good
+	 * (IsInitialScanComplete false, no bScanCompleted), and WaitForInitialScan and WaitBeforeBuildWorld return at once, so
+	 * what waits for the scan must take IsQuiesced as "it will never complete". Owner thread; before the worker pool's
+	 * drain, which would drop the snapshot write unrun. A second call does nothing.
+	 */
+	void Quiesce ();
+	[[nodiscard]] bool IsQuiesced () const noexcept;
+	/**
+	 * Ends the work (§5.9 clean exit): Quiesce when it has not run (the exit snapshot included), then the registry is shut
+	 * down; after a Quiesce it writes nothing (no second snapshot). Owner thread; before the worker pool's drain.
 	 */
 	void ShutDown ();
 
 	// Commits what the workers produced, at most FrameBudgetMs of it, then fires OnAssetsChanged. Once per frame
 	// (CEngine::BeginFrame, right after the worker completions).
 	void Pump ();
+	/**
+	 * One round of someone else's wait (M6 decisions 52 and 53: CStreamableManager::PumpUntil, through
+	 * CRegistryCatalog::Tick(EPumpScope::Wait)): Pump without the frame budget - every queued delta committed whole and
+	 * one main-thread slice of the deferred computed tags - as the registry's own waits pump. The caller pumps the
+	 * worker pool's completions itself. GetSecondsToNextPump tells it when to call again although no worker task ends: 0
+	 * while a main-thread slice could run now, the time to the next settle-window retry, negative when neither.
+	 */
+	void PumpUnbounded ();
+	[[nodiscard]] double GetSecondsToNextPump () const noexcept;
 
 	/**
 	 * Waits until the initial scan is complete - the registry's own pump loop (pool completions, commits without a
 	 * limit, retry deadlines), never a bare CWorkerPool::PumpUntil, which neither commits nor waits for a retry timer.
-	 * False when TimeoutSeconds (negative: none) ran out first.
+	 * False when TimeoutSeconds (negative: none) ran out first. Before Start, after Quiesce and after ShutDown it returns
+	 * at once whether the scan completed.
 	 */
 	bool WaitForInitialScan (double TimeoutSeconds = -1.0);
 	/**
 	 * What the hosts call before their first BuildWorld (§5.4 policies: game code never sees "unknown"): waits for the
-	 * initial scan when it is not complete, with a progress line while it waits, then logs
-	 * `[assets] initial scan: <files> files, <records> records, <ms> ms; BuildWorld waited <ms> ms (analyzed <a>,
-	 * hashed <h>)`. Returns the time it waited, in milliseconds.
+	 * initial scan when it is not complete (and can still complete: not after Quiesce), with a progress line while it
+	 * waits, then logs `[assets] initial scan: <files> files, <records> records, <ms> ms; BuildWorld waited <ms> ms
+	 * (analyzed <a>, hashed <h>)`. Returns the time it waited, in milliseconds.
 	 */
 	double WaitBeforeBuildWorld ();
 	[[nodiscard]] bool IsInitialScanComplete () const noexcept;
@@ -354,6 +385,13 @@ public:
 	[[nodiscard]] TMulticastDelegate<const SAssetChangeSet&>& OnAssetsChanged () noexcept;
 
 	[[nodiscard]] const SAssetRegistryCounters& GetCounters () const noexcept;
+	/**
+	 * How many times this registry dropped the table of the type of that stable name, so that its records were gathered
+	 * again (M6 decision 9): the snapshot load's drops (another TagSchemaHash, another stamp for the running configuration,
+	 * a damaged table), once however many of the loaded files held a table of it, and the module loads'
+	 * (RefreshTypeTables). TYPETABLES refused whole for their layout count for no type (TypeTableLayoutsRefused).
+	 */
+	[[nodiscard]] uint32 GetTypeReGatherCount (FStringView TypeName) const noexcept;
 	// The meta lifecycle's runtime (SAssetRegistryDesc::Lifecycle), null without one. Owner thread.
 	[[nodiscard]] CAssetRepairs* GetRepairs () noexcept;
 	[[nodiscard]] const CMountTable& GetMounts () const noexcept;

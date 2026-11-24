@@ -8,6 +8,7 @@
 #include "Containers/String.h"
 #include "Graphics/Camera.h"
 #include "Graphics/Render/Scene/WorldExtraction.h"
+#include "Assets/Editing/DocumentSet.h"
 #include "UI/DebugTools.h"
 
 #include "AssetProblemsPanel.h"
@@ -17,6 +18,7 @@
 #include "EditorCommands.h"
 #include "EditorInput.h"
 #include "EditorLayout.h"
+#include "InspectorPanel.h"
 #include "PlaySession.h"
 #include "ViewportCamera.h"
 #include "ViewportPanel.h"
@@ -27,6 +29,11 @@ namespace frt
 class CEngine;
 class CGameModule;
 class CWorldScene;
+}
+
+namespace frt::assets
+{
+class CLoadSet;
 }
 
 namespace frt::editor
@@ -58,7 +65,13 @@ class CEditorSmokeTest;
  * and there is no world serialization yet to carry it over. The world is code-authored
  * content, so the new code's world is the one to see; tweaks made in the tools since are lost.
  * If the new build does not load, the editor runs on with an empty world, no play mode and the
- * problem in the toolbar, until a build that does.
+ * problem in the toolbar, until a build that does. The inspector's unsaved edits survive it: the
+ * asset stage builds every dirty document again after the load (M6 decision 25).
+ *
+ * The asset stage (Engine/AssetStage.h) serves it as it serves the launcher: the first BuildWorld
+ * waits for the registry's initial scan; BuildWorld, the frame's commands and a module reload are
+ * loading phases (design §8.11); the inspector's edits load as transient builds of the documents'
+ * working copies, never written to the DDC (CAssetStage::UpdateTransientBuilds).
  *
  * The editor's own input is plain key bindings (CEditorInput, Editor/Config/EditorInput.ini):
  * chords that run commands, and keys that move the Scene camera, which navigates the way
@@ -107,10 +120,16 @@ public:
 	CAssetProblemsPanel& GetProblemsPanel () { return ProblemsPanel; }
 	// The Data Browser: the registry as a read-only spreadsheet (M5, §12.2).
 	CDataBrowserPanel& GetDataBrowser () { return DataBrowser; }
+	// The inspector: the selected data asset or table row, edited through its open document (M6, §12.3).
+	CInspectorPanel& GetInspector () { return Inspector; }
+	// The open data documents and their command queue, applied at the start of each frame; their edits load as transient
+	// builds (M6 decision 25, CAssetStage::UpdateTransientBuilds).
+	assets::CDocumentSet& GetDocuments () { return Documents; }
 	// Newer builds of the game module loaded so far.
 	uint32 GetGameReloads () const { return GameReloads; }
 	// Whether the asset registry's initial scan was complete when the first BuildWorld ran (design §5.4: game code
-	// never sees "unknown"); true without a registry. What the smoke test checks of StartUp's wait.
+	// never sees "unknown"); true without a registry. What the smoke test checks of StartUp's wait
+	// (CAssetStage::WaitBeforeBuildWorld).
 	bool WasInitialScanCompleteAtFirstBuildWorld () const { return bScanCompleteAtFirstBuildWorld; }
 	// Looks for a newer build of the game module at the start of the next frame.
 	void PollGameModuleNow () { NextGamePoll = 0.0; }
@@ -144,6 +163,8 @@ private:
 	FString GameProblem;                               // why there is no game or world; shown until a build fixes it
 
 	std::unique_ptr<CWorldScene> EditWorld;
+	// The edit world's load set (SGameContext::WorldAssets of BuildEditWorld): emptied whenever the edit world goes.
+	std::unique_ptr<assets::CLoadSet> EditWorldAssets;
 	graphics::CCamera SceneCamera;                     // the Scene view's camera: the editor's, not the world's
 	CViewportCameraController SceneCameraController;
 
@@ -174,6 +195,10 @@ private:
 	CAssetsPanel AssetsPanel;
 	CAssetProblemsPanel ProblemsPanel;
 	CDataBrowserPanel DataBrowser;
+	// The inspector's documents (declared before the inspector, whose accessor reads them, so it goes first).
+	CEditorDocumentHost DocumentHost;
+	assets::CDocumentSet Documents;
+	CInspectorPanel Inspector;
 	graphics::SRenderExtractOptions Extract;
 	CCursorCapture Capture;
 

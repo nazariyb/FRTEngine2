@@ -7,7 +7,7 @@
 // main-thread step (TagsPending). A Required reference is DATA001 in every spelling of the empty reference; a value its
 // field cannot hold is DATA009; the typed gather and the schema-free scan register the same rows; every level of an
 // inheritance chain is validated on both paths. The C++ defaults are the bottom layer of every tag (an optional the document
-// engages takes its payload type's default; a default's reference keeps its key's default tag), and the TagSchemaHash
+// engages takes its payload type's default; a default's reference is null, M6 decision 7: no tag), and the TagSchemaHash
 // moves with an element type's default. A nested `$version` is no unknown key and no tag, and the writer keeps it ([G7]).
 #include <gtest/gtest.h>
 
@@ -40,8 +40,9 @@ struct SHolder
 	assets::TSoftAssetRef<graphics::STexture> Mesh;
 };
 
-// A struct whose C++ default holds a reference (a tag key with a default) beside a multi-value array, so its default is
-// walked: a typed reference has no text form in a default tree (null there), which must not empty the key.
+// A struct whose C++ default holds a multi-value array beside a reference, so its default is walked; the reference is
+// null there, as in every C++ default (M6 decision 7: the M5 holder whose constructor set it is
+// Core-Test/Reflect/ReferenceDefaultsTest.cpp's refusal case now).
 struct SVisual
 {
 	assets::TSoftAssetRef<graphics::STexture> Mesh;
@@ -51,8 +52,6 @@ struct SVisual
 struct SVisualHolder
 {
 	SVisual Visual;
-
-	SVisualHolder () { Visual.Mesh.Id.Value = 0x1234u; }
 };
 
 // One element type in two builds whose defaults differ in one field, and the record holding an array of it.
@@ -982,9 +981,9 @@ TEST(GatherTest, TheCppDefaultsAreTheBottomLayerOfEveryTagAsForTheEffectiveValue
 	EXPECT_TRUE(FindTags(spareNull.Tags, "Spare.Marks").empty());
 }
 
-// A default walked for its multi-value tags (Visual.Lods) holds a typed reference as null (no text form in a default tree):
-// that null is no empty value, so the reference's key keeps STagKeyInfo's default (the id the C++ default holds).
-TEST(GatherTest, AReferenceInAWalkedCppDefaultKeepsItsKeysDefaultTag)
+// A default walked for its multi-value tags (Visual.Lods) holds its typed reference as the null it is (no C++ default
+// holds a reference, M6 decision 7): the reference's key has no default tag, and the default gives no edge.
+TEST(GatherTest, AWalkedCppDefaultGivesItsMultiValueTagsAndItsNullReferenceNoTagAndNoEdge)
 {
 	FRT_TEST_MEMORY_POOL();   // SVisual's default constructor fills a TArray
 	const test::CScopedTestTypes types { test::TypeDescOf<gathertest::SVisualHolder>() };
@@ -992,17 +991,13 @@ TEST(GatherTest, AReferenceInAWalkedCppDefaultKeepsItsKeysDefaultTag)
 	const reflect::TypeId holder = test::CScopedTestTypes::Find<gathertest::SVisualHolder>();
 	const std::optional<uint32> key = FindTagKey(holder, "Visual.Mesh");
 	ASSERT_TRUE(key.has_value());
-	const reflect::STagKeyInfo& mesh = GetTagKeys(holder)[*key];
-	ASSERT_TRUE(mesh.bHasDefault);
-	ASSERT_EQ(mesh.DefaultBits, 0x1234u);
+	EXPECT_FALSE(GetTagKeys(holder)[*key].bHasDefault);
 	for (const FStringView text : { FStringView("$type: GatherTest.VisualHolder\n"), FStringView("$type: GatherTest.VisualHolder\nVisual: { Lods: [ 3 ] }\n") })
 	{
 		const SAnalyzeResult result = Gather(holder, reflect::InvalidTypeId, text);
 		EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
-		const STagDecl* tag = FindTag(result.Tags, "Visual.Mesh");
-		ASSERT_NE(tag, nullptr) << FString(text).CStr();
-		EXPECT_EQ(tag->Value.Bits, mesh.DefaultBits) << FString(text).CStr();
-		EXPECT_TRUE(result.Edges.empty()) << "a default's reference has no text form: no edge";
+		EXPECT_EQ(FindTag(result.Tags, "Visual.Mesh"), nullptr) << FString(text).CStr();
+		EXPECT_TRUE(result.Edges.empty()) << "a null reference: no edge";
 	}
 	const SAnalyzeResult lods = Gather(holder, reflect::InvalidTypeId, "$type: GatherTest.VisualHolder\n");
 	EXPECT_EQ(FindTags(lods.Tags, "Visual.Lods").size(), 2u) << "the walked default's multi-value tags";

@@ -31,6 +31,7 @@ void DemoGame::BuildWorld (const SGameContext& Context)
 {
 	CWorldScene& World = Context.World;
 	CMaterialLibrary& materialLibrary = Context.Materials;
+	// Data loads through Context.Assets (FRT_ASSET constants), and the world keeps what it uses in Context.WorldAssets.
 
 	World.Camera.Transform.SetTranslation(4.9f, 2.2f, -1.5f);
 	World.Camera.Transform.SetRotation(-0.038f, -1.356f, .0f);

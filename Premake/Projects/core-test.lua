@@ -141,11 +141,12 @@ testGameProject("Core-TestGameStale", "Stale")
 -- the IDE never opens the frozen project (gameProject passes no -Project= for an OutputDir build).
 --
 -- Rule: the frozen copy is edited only by edits a migration note (README.md, the bump's commit)
--- lists, each marked "// MIGRATION v<N>:" in the source. Version 8 (asset manager M5) lists none:
--- GameInstance::RegisterTypes is optional. A milestone that bumps the version replaces the copy
--- with its predecessor's templates.
+-- lists, each marked "// MIGRATION v<N>:" in the source. Version 8 (asset manager M5) listed none
+-- (GameInstance::RegisterTypes is optional), and version 9 (M6) lists none: SGameContext gained
+-- Assets, WorldAssets and ModuleAssets, which code naming fields never notices. A milestone that
+-- bumps the version replaces the copy with its predecessor's templates.
 for _, name in ipairs({ "Blank", "Demo" }) do
-	local dir = rootpath("Core-Test/FrozenTemplates/v7/" .. name)
+	local dir = rootpath("Core-Test/FrozenTemplates/v8/" .. name)
 	gameProject({
 		File = path.join(dir, name .. ".frtproject"),
 		Dir = dir,

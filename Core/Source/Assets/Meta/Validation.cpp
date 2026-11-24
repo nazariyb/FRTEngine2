@@ -15,6 +15,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Validation/DataValidator.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Containers/StringMap.h"
 #include "Platform/FileSystem.h"
@@ -151,6 +152,7 @@ public:
 		const std::vector<const SMount*> roots = GetRoots();
 		CheckMigrations(roots);
 		CheckIdLedgers(roots);
+		CheckDataValidators();
 		ApplyValidation();
 
 		// The registry's first: a V-only rule's finding of what the lifecycle already reported (VCS001 of a meta, VCS003 of a
@@ -160,7 +162,9 @@ public:
 		for (SDiagnostic& problem : found)
 		{
 			FString key = FString::Format("{:08x}\x1F{}\x1F{}", problem.Code, problem.Subject, problem.FieldPath);
-			if (problem.Code == 0u)
+			// No code, or DATA010: what tells two problems apart is their message (two validators, or one reporting two things
+			// about one field, report on one subject).
+			if (problem.Code == 0u || problem.Code == Data010)
 			{
 				key += '\x1F';
 				key += problem.Message;
@@ -262,6 +266,18 @@ private:
 		return FString("/Project");
 	}
 
+	// File per the diagnostics convention for a file's or folder's mount path; empty for a mount root or no mount.
+	[[nodiscard]] FString GetSourceFileOf (FStringView MountPath) const
+	{
+		FStringView mountName;
+		FStringView relative;
+		if (const SMount* mount = MountOf(MountPath); mount != nullptr && SplitMountPath(MountPath, mountName, relative) && !relative.IsEmpty())
+		{
+			return mount->GetSourceFile(relative);
+		}
+		return FString();
+	}
+
 	// A V-only problem about Subject (a file's or folder's mount path), File per the diagnostics convention.
 	SDiagnostic& Add (ESeverity Severity, uint32 Code, FStringView Subject, FString Message, FStringView FieldPath = {})
 	{
@@ -271,12 +287,7 @@ private:
 		problem.Subject = FString(Subject);
 		problem.FieldPath = FString(FieldPath);
 		problem.Message = std::move(Message);
-		FStringView mountName;
-		FStringView relative;
-		if (const SMount* mount = MountOf(Subject); mount != nullptr && SplitMountPath(Subject, mountName, relative) && !relative.IsEmpty())
-		{
-			problem.File = mount->GetSourceFile(relative);
-		}
+		problem.File = GetSourceFileOf(Subject);
 		return problem;
 	}
 
@@ -657,6 +668,89 @@ private:
 				problem.Column = gap->Column;
 			}
 		}
+	}
+
+	// ---- DATA010: the cross-asset validators (§6.8 layer 3, M6 decision 30) ----
+
+	/**
+	 * A cross-asset result is about a set of records and is reported once, on one of them (Core-TestGame's validator: the
+	 * first of the records sharing a name). A whole run takes it when its subject's mount is in scope. A run limited to paths
+	 * (--staged, paths named) takes it when one of the paths lies in a mount of the subject's repository root, MIG001's rule:
+	 * the commit that brings the second of two records sharing a name sees the problem its validator reported on the first.
+	 */
+	[[nodiscard]] bool IsCrossAssetInScope (FStringView Subject) const
+	{
+		const SMount* mount = MountOf(Subject);
+		if (mount == nullptr || !IsInMountScope(Subject))
+		{
+			return false;
+		}
+		if (!Options.Paths.has_value())
+		{
+			return true;
+		}
+		return std::any_of(Options.Paths->begin(), Options.Paths->end(), [&] (const FString& Path)
+		{
+			const SMount* other = MountOf(Path);
+			return other != nullptr && other->OwnerRoot == mount->OwnerRoot && IsInMountScope(Path);
+		});
+	}
+
+	/**
+	 * Where a result about an id the view does not hold is shown, having no record: the root of the scope's /Project
+	 * (the Asset problems panel's scope is every mount, /Engine first, and a game's validator is no engine matter), else
+	 * the scope's root.
+	 */
+	[[nodiscard]] FString GetUnheldResultRoot () const
+	{
+		for (const SMount& mount : Mounts.GetMounts())
+		{
+			if (mount.Kind == EMountKind::Project && mount.Id < InScopeMount.size() && InScopeMount[mount.Id] != 0u)
+			{
+				return mount.GetRootMountPath();
+			}
+		}
+		return GetScopeRoot();
+	}
+
+	/**
+	 * The file a record's mount path lies in: a row's ("<file>#<label>") is its table's, the part before a '#' that is a
+	 * file of the view (a label, like a file name, may hold a '#' of its own); any other path is its own.
+	 */
+	[[nodiscard]] FStringView GetRecordFile (FStringView MountPath) const
+	{
+		if (View.FindFile(MountPath).has_value())
+		{
+			return MountPath;
+		}
+		for (uint32 hash = MountPath.FindLast('#'); hash != FStringView::NotFound && hash > 0u; hash = MountPath.FindLast('#', hash))
+		{
+			if (View.FindFile(MountPath.Left(hash)).has_value())
+			{
+				return MountPath.Left(hash);
+			}
+		}
+		return MountPath;
+	}
+
+	void CheckDataValidators ()
+	{
+		if (Options.Paths.has_value() && Options.Paths->empty())
+		{
+			return;   // a limited run that names nothing (a commit of code alone): no root asks
+		}
+		const FString unheldRoot = GetUnheldResultRoot();
+		(void)RunDataValidators(View, [&] (const SDiagnostic& Result)
+		{
+			// A report about an id the view does not hold names it in its message: shown on a root, not lost.
+			const FString subject = Result.Subject.IsEmpty() ? unheldRoot : Result.Subject;
+			if (IsCrossAssetInScope(subject))
+			{
+				SDiagnostic& problem = Add(Result.Severity, Result.Code, subject, Result.Message, Result.FieldPath);
+				// A row is no file: File names its table's, while the Subject keeps the row.
+				problem.File = GetSourceFileOf(GetRecordFile(subject));
+			}
+		});
 	}
 
 	// ---- The rule files' Validation: severities, per folder ----

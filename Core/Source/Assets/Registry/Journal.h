@@ -28,7 +28,9 @@
  * incomplete commit and drops the rest (the torn tail). Deltas build on each other, so nothing after a bad
  * frame is replayed. Types are stored by their stable names (a per-commit table), never by TypeId, so a
  * build with another type table replays them right; a name this build does not know becomes frt.Unknown with
- * Schemaless | StaleTags, the snapshot's rule.
+ * Schemaless | StaleTags, the snapshot's rule. Each name carries the TagSchemaHash and the writing configuration's
+ * CodeStamp its tags were gathered under (decision 9): another hash, or no current stamp for the replaying
+ * configuration, drops the tags and the record is gathered again.
  *
  * A journal belongs to one snapshot file and keeps only that file's mounts: a commit's delta is split by
  * mount (FilterDeltaByMount) and the parts for other mounts are not written; a commit with no part here
@@ -81,9 +83,10 @@ inline constexpr uint8 JournalMagic[8] = { 'F', 'R', 'T', 'A', 'J', 'R', 'N', '1
 // 2: types by stable name; 3: a file's meta columns optional, authored labels; 4: METAS, TOMBSTONES, aliases, former paths;
 // 5 (M5): a record's reflected and asset type names, each type name with its TagSchemaHash, edges' expected types and
 // name targets; 6 (M5): the main-thread step's computed tags (SComputedTagsSet) as an item of their own, a delta's
-// ValidatedAtRevision. An older journal
-// is dropped, never migrated.
-inline constexpr uint32 JournalFormatVersion = 6u;
+// ValidatedAtRevision; 7 (M6 decision 9): each type name, and each computed-tags item's type names, with the (configuration
+// id, CodeStamp) pairs their tags were gathered under beside a TagSchemaHash that mixes no CodeStamp any more (the
+// snapshot's TYPETABLES carry the same pairs). An older journal is dropped, never migrated.
+inline constexpr uint32 JournalFormatVersion = 7u;
 inline constexpr uint32 JournalHeaderBytes = 40u;
 
 // The delta encoding (the journal's commit payload): every member of SRegistryDelta, Sequence and ValidatedAtRevision
