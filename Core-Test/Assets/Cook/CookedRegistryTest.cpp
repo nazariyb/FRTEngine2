@@ -434,10 +434,13 @@ TEST(CookedRegistryTest, TheMountRefusesABadChecksumAWrongTargetACookIdMismatchA
 	}
 	// A missing file is LOAD005 too.
 	{
+		const std::filesystem::path dir = MakeTempDir("відсутній");
 		CCookedRegistry registry;
 		SDiagnostic error;
-		EXPECT_FALSE(registry.Mount(MakeTempDir("відсутній") / "Content", GetCurrentTarget(), &error));
+		EXPECT_FALSE(registry.Mount(dir / "Content", GetCurrentTarget(), &error));
 		EXPECT_EQ(error.Code, Load005);
+		std::error_code ec;
+		std::filesystem::remove_all(dir, ec);
 	}
 }
 
