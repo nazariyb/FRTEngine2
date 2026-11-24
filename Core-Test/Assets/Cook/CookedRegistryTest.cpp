@@ -569,8 +569,8 @@ TEST(CookedRegistryTest, AMountInAChildProcessRemapsTypesByNameAndRefusesAChange
 namespace
 {
 // The cooked-registry mount at start-up (§8.1 step 6): N synthetic records written straight through the writer, then
-// Mount (the file read whole, every check, the TYPES remap) timed, median of five.
-void RunMountBenchmark (uint32 Nominal, const char* Name, double SpecMs)
+// Mount (the file read whole, every check, the TYPES remap) timed, median of five. GuardMs < 0: a design target only.
+void RunMountBenchmark (uint32 Nominal, const char* Name, double SpecMs, double GuardMs = -1.0)
 {
 	const uint32 count = bench::FixtureSize(Nominal);
 	const std::filesystem::path dir = MakeTempDir(FString::Format("кріплення {}", count));
@@ -589,8 +589,8 @@ void RunMountBenchmark (uint32 Nominal, const char* Name, double SpecMs)
 		ASSERT_EQ(registry.GetRecordCount(), count);
 	}
 	std::sort(times.begin(), times.end());
-	// Design target only until the orchestrator measures the guards (M6 conventions): not guarded yet.
-	bench::CheckBudget("[i6]", Name, times[times.size() / 2u], bench::SBudget { .Spec = SpecMs }, "ms",
+	bench::CheckBudget("[i6]", Name, times[times.size() / 2u],
+		bench::SBudget { .Spec = SpecMs, .Release = GuardMs, .Development = GuardMs }, "ms",
 		FString::Format("({} records, {} bytes)", count, bytes.size()).CStr());
 	std::error_code ec;
 	std::filesystem::remove_all(dir, ec);
@@ -599,7 +599,11 @@ void RunMountBenchmark (uint32 Nominal, const char* Name, double SpecMs)
 
 TEST(CookedRegistryTest, ThousandRecordsMountWithinTheDesignTarget)
 {
-	RunMountBenchmark(1000u, "CookedRegistryMountMs1k", 0.5);
+	// The guard, by the everyday guards' rule (0762326), from the orchestrator's runs at M6's end (4a8955c, the machine
+	// otherwise idle): whole Core-Test runs 0.10-0.15 ms (Development) and 0.11 ms (Release); alone, unpinned and on
+	// CCD1, 0.20-0.28 ms (Development) and 0.20-0.30 ms (Release) - a process of its own starts colder - so 0.6 ms is 2x
+	// the largest alone reading. §5.11's 0.5 ms stays the design target, printed met or MISSED.
+	RunMountBenchmark(1000u, "CookedRegistryMountMs1k", 0.5, 0.6);
 }
 
 TEST(CookedRegistryTest, DISABLED_TenThousandRecordsMountWithinTheDesignTarget)
