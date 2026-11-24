@@ -300,8 +300,11 @@ protected:
 #if !FRT_WITH_DEV_TOOLS
 		GTEST_SKIP() << "the cooker is a dev tool: Release hosts mount a cook, they never make one";
 #else
+		// The tree is named after the test's line, not its name, as CookDataTest's is (6908c2c): with a TEMP of 101
+		// characters, a name of over 80 put the copies the tests make of their outputs (std::filesystem::copy, no
+		// long-path prefix) past MAX_PATH, and five tests failed on the copy, not on the cook.
 		const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
-		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Кукінг 烹饪 {}", test->name()).View());
+		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Кукінг 烹饪 {}", test->line()).View());
 		Tree->WriteEngineRules("FormatVersion: 1\n");
 		Tree->WriteProjectRules(FString::Format("FormatVersion: 1\nScan:\n  Raw: [ \"/Project/Bin/*.bin\" ]\n{}", ExtraRules()).View());
 		DdcDir = Tree->Tree.Root / FStringView("Кеш DDC 缓存").ToPath();
