@@ -739,10 +739,16 @@ TEST_F(AssetToolTest, DdcStatsCountsTheStoreItIsPointedAt)
 
 // ddc gc trims the content to the budget, least recently used first, keeping every record the project's
 // BuildState names (and its value); with --ci it is a dry run that reports the same and deletes nothing.
+// Hermetic towards the checkout (M7 decision 39): gc also keeps the keys of the engine's own BuildState log,
+// which an engine-mode build (assets build --engine, cook --engine) writes in this checkout's Local/Assets,
+// and which names none of the scratch keys, so the pinned counts expected are the project's plus that log's.
 TEST_F(AssetToolTest, DdcGcTrimsToTheBudgetKeepsTheBuildStateAndIsADryRunWithCi)
 {
 	const std::vector<hash::SContentHash> keys = FillDdc(DdcDir, 3u);
 	ASSERT_FALSE(HasFailure());
+	const std::optional<std::vector<hash::SContentHash>> engineKeys =
+		assets::CBuildStateLog::ReadKeys(assets::GetBuildStatePath(paths::GetEngineDir()));
+	const uint64 engineKeyCount = engineKeys ? engineKeys->size() : 0u;
 	{
 		// The project's BuildState names the oldest record, which LRU order would evict first.
 		assets::CBuildStateLog log;
@@ -765,7 +771,7 @@ TEST_F(AssetToolTest, DdcGcTrimsToTheBudgetKeepsTheBuildStateAndIsADryRunWithCi)
 	EXPECT_TRUE(dry.Output.Contains("\"dryRun\":true")) << dry.Output.CStr();
 	EXPECT_EQ(JsonUInt(dry.Output, "recordsEvicted"), 2u) << dry.Output.CStr();
 	EXPECT_EQ(JsonUInt(dry.Output, "valuesEvicted"), 2u) << dry.Output.CStr();
-	EXPECT_EQ(JsonUInt(dry.Output, "pinnedKeys"), 1u) << dry.Output.CStr();
+	EXPECT_EQ(JsonUInt(dry.Output, "pinnedKeys"), 1u + engineKeyCount) << dry.Output.CStr();
 	EXPECT_EQ(JsonUInt(dry.Output, "contentBytesBefore"), before) << dry.Output.CStr();
 	EXPECT_TRUE(dry.Output.Contains("\"withinBudget\":false")) << dry.Output.CStr();
 	EXPECT_TRUE(dry.Errors.Contains("stays over the budget")) << dry.Errors.CStr();
@@ -789,11 +795,9 @@ TEST_F(AssetToolTest, DdcGcTrimsToTheBudgetKeepsTheBuildStateAndIsADryRunWithCi)
 
 	// Without the project (and with no recent projects) its BuildState is not known here: everything goes.
 	// The engine's own log, if this checkout has one, names none of the scratch keys.
-	const std::optional<std::vector<hash::SContentHash>> engineKeys =
-		assets::CBuildStateLog::ReadKeys(assets::GetBuildStatePath(paths::GetEngineDir()));
 	const test::SProcessResult all = Run({ "ddc", "gc", "--max-gb=0", "--json" });
 	EXPECT_EQ(all.ExitCode, 0) << all.Errors.CStr() << all.Output.CStr();
-	EXPECT_EQ(JsonUInt(all.Output, "pinnedKeys"), engineKeys ? engineKeys->size() : 0u) << all.Output.CStr();
+	EXPECT_EQ(JsonUInt(all.Output, "pinnedKeys"), engineKeyCount) << all.Output.CStr();
 	EXPECT_EQ(JsonUInt(all.Output, "buildStateLogs"), engineKeys ? 1u : 0u) << all.Output.CStr();
 	EXPECT_EQ(ddc.GetStats().GetContentBytes(), 0u);
 }

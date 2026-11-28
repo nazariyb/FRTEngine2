@@ -32,7 +32,8 @@ namespace frt::editor
  *  - pivots: a reference cell opens its target, and a row's context menu opens its referencers (`ref:...`);
  *  - saved views (query, optional columns, filters, sort) in <project>/Local/Editor/DataViews.yml, written only by an
  *    explicit Save, never in a scripted run.
- * No inline edit, no CSV (M6, M11).
+ * No inline edit: the selection is the inspector's target (InspectorPanel.h, M6), where a data asset or a `.frt` table's
+ * row is edited (a CSV table's rows read-only). No CSV export until M11.
  *
  * It polls like the Assets panel (§5.9): the view runs again when its query, filters or sort change, and when the
  * registry's revision or the worker pool's epoch moved while the panel is visible. It is closed until opened from the

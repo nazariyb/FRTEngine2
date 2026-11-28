@@ -20,7 +20,8 @@
  *	RULE002  an unclaimed file not listed in Scan.Quiet (warning)
  *	REF006   a reference resolved through an alias, a former path or a path whose case differs from the file's (info)
  *	REF007   a legacy path reference in data (info)
- * The meta lifecycle's, `validate`'s and the migration gate's (M4; MIG002 has no reporter until M7 and M9a):
+ * The meta lifecycle's, `validate`'s and the migration gate's (M4; MIG002's reporter: `.frtmat.yml` strays from M7,
+ * Meta/Validation.cpp; `_mat<N>` from M9a):
  *	META001  an included file without a meta after the creation delay
  *	META002  an orphan meta: its source is gone
  *	META003  a duplicate GUID

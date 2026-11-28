@@ -25,8 +25,9 @@ enum class EAlphaMode : uint8
 	Blend,     // stochastic transparency in the path tracer, alpha blending in raster preview
 };
 
-// The raster state a material asks for. Material files spell the values as words
-// (Serializers/MaterialSerialize.cpp); no pipeline reads them yet.
+// The raster state a material once asked for, kept for the module ABI 9 layout of SMaterial (M7
+// decision 1): material documents never spell these values, the legacy conversion drops them and
+// no renderer reads them. Removed with the bump to 10 (M9a).
 enum class ECullMode : uint8
 {
 	None = 0,

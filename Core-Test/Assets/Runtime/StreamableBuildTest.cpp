@@ -14,6 +14,8 @@
 // - An empty and a warm DDC publish the same GetChanges sequence in deterministic mode (§8.10's proof at the manager).
 // - Decision 55: a hot reload that registers a game builder again under another CodeStamp rebuilds its resident outputs
 //   (a held one reloads through a shadow, an unheld Cached one is freed); under the same CodeStamp nothing builds or reloads.
+// Every wait is bounded (M7 decisions 39, 40): PumpUntil and WaitUntilComplete with a deadline, test::LoadNowWithin
+// (BoundedWaits.h), or V16's child process, killed after 10 s.
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -30,6 +32,7 @@
 #include "Assets/Builders/TestBuilders.h"
 #include "Assets/Registry/AssetRegistryTestAccess.h"
 #include "Assets/Rules/RulesTestUtils.h"
+#include "Assets/Runtime/BoundedWaits.h"
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Assets/Runtime/TestAssetTypes.h"
 #include "Log/LogCapture.h"
@@ -484,9 +487,9 @@ void RunMissCase (CBuildWorld& World, EDamage Damage)
 
 	CStreamableManager& manager = World.MakeManager(false);
 	test::CLogCapture capture;
-	const HAsset slot = manager.LoadNowSlot(a);
+	const HAsset slot = test::LoadNowWithin(manager, a, 10.0);
 	World.Pump();
-	EXPECT_TRUE(assets::detail::IsReady(slot)) << "Ready (Cached after the Pump: LoadNow's handle is gone)";
+	EXPECT_TRUE(assets::detail::IsReady(slot)) << "Ready (Cached after the Pump: the load's request is gone)";
 	const auto* payload = static_cast<const test::STestBlob*>(assets::detail::GetPayload(slot));
 	ASSERT_NE(payload, nullptr);
 	EXPECT_EQ(payload->Text, "counting:alpha");
@@ -505,7 +508,7 @@ void RunMissCase (CBuildWorld& World, EDamage Damage)
 	// A second load (a new manager over the same service) reads the new record and builds nothing.
 	World.DropManager();
 	CStreamableManager& second = World.MakeManager(false);
-	const HAsset again = second.LoadNowSlot(a);
+	const HAsset again = test::LoadNowWithin(second, a, 10.0);
 	EXPECT_TRUE(assets::detail::IsReady(again));
 	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u) << "no rebuild";
 	EXPECT_EQ(World.Service->GetCounters().Misses, 1u);

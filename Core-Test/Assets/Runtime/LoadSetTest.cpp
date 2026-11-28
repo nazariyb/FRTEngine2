@@ -5,10 +5,12 @@
 // - A set's Preload is one Request, WaitUntilComplete one wait over every request of the set; progress and IsComplete
 //   follow its requests; AddSlot holds one more public ref; FRT_ASSET constants preload by GUID or, path-only, through the
 //   catalog's path index; Clear drops everything and a destroyed set clears itself.
+// Every wait is bounded (M7 decisions 39, 40): WaitUntilComplete with a deadline or test::LoadNowWithin (BoundedWaits.h).
 #include <gtest/gtest.h>
 
 #include <map>
 
+#include "Assets/Runtime/BoundedWaits.h"
 #include "Assets/Runtime/FakeCatalog.h"
 
 #include "Assets/AssetRefConst.h"
@@ -108,8 +110,9 @@ TEST(LoadSet, PreloadWaitProgressAddSlotConstantsAndClear)
 	EXPECT_EQ(world.TextOf(slotB), "b");
 	EXPECT_EQ(set->GetResidentBytes(), 2u) << "the CpuData pool's charges of its slots: a's and b's one byte each";
 
-	const HAsset slotC = world.Get().LoadNowSlot(c);
-	assets::detail::AddPublicRef(slotC);   // the caller's ref (what a TAssetPtr from LoadNow holds)
+	const HAsset slotC = test::LoadNowWithin(world.Get(), c, 10.0);
+	ASSERT_TRUE(slotC.IsValid());
+	assets::detail::AddPublicRef(slotC);   // the caller's ref (what a TAssetPtr from a load holds)
 	set->AddSlot(slotC);
 	assets::detail::ReleasePublicRef(slotC);
 	world.Pump();
