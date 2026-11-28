@@ -92,6 +92,16 @@ class CConfig;
 // - ICatalog's const queries with SCatalogEntry (Assets/Catalog/Catalog.h), which game code
 //   reaches through CAssetManager::GetCatalog and CStreamableManager::GetCatalog: ICatalog, which
 //   Core implements and the game calls, grows only by appending virtuals, like IBuildContext.
+// Within 9, from asset manager M7 (design §14.1, §14.7; M7 decision 1), SGameContext::Materials is a
+// façade over frt.Material assets until 11: graphics::CMaterialLibrary
+// (Graphics/Render/MaterialLibrary.h) reaches game code by reference only, every member of it is
+// out of line and its state is behind one pointer, so neither its size nor its members are module
+// ABI; engine-only members live on CMaterialLibrary::CEngineAccess, which game code cannot
+// construct. What is ABI: LoadOrCreateMaterial's signature (its pointer-to-member type is pinned),
+// the TRefShared<SMaterial> it returns and SMaterial's layout (Graphics/Render/Material.h; size and
+// every member's offset pinned, the deprecated raster members included until the bump to 10 in M9a
+// removes them). The members M7 deletes (GetSerializers, SetFileWatcher, ReloadModifiedMaterials)
+// were engine plumbing no template, frozen template or test game called, so the version stays 9.
 // Core-Test/Engine/GameModuleAbiTest.cpp pins every size and offset of them, so a layout change
 // fails to compile until this number goes up with it.
 //

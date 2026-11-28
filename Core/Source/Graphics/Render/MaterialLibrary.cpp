@@ -1,8 +1,13 @@
 #include "MaterialLibrary.h"
 
+#include <span>
+
 #include "Material.h"
+#include "MaterialLibraryAttach.h"
 
 #include "Assets/FileWatcherService.h"
+#include "Containers/StringMap.h"
+#include "Functional/MulticastDelegate.h"
 #include "Graphics/Render/Serializers/MaterialSerialize.h"
 #include "Graphics/Render/Serializers/MaterialSerializers.h"
 #include "Memory/Memory.h"
@@ -10,7 +15,148 @@
 
 namespace frt::graphics
 {
+// The library's state, behind one pointer so that CMaterialLibrary's layout is never module ABI (M7 decision 1). Until R7a
+// it is the legacy library's, unchanged; the attach is stored and ignored until G7 and R7a give it meaning.
+struct CMaterialLibrary::SImpl
+{
+	struct SMaterialRecord
+	{
+		memory::TRefShared<SMaterial> Material;
+		// The watcher reported its file changed (with another write time): ReloadModifiedMaterials reads it.
+		bool bChanged = false;
+	};
+
+	SImpl ();
+	// Ends its watcher subscriptions.
+	~SImpl ();
+	// Pinned: its watcher subscriptions call back into it.
+	SImpl (const SImpl&) = delete;
+	SImpl& operator= (const SImpl&) = delete;
+
+	memory::TRefShared<SMaterial> LoadMaterialFromFile (
+		const std::filesystem::path& MaterialPath,
+		const SMaterial& DefaultMaterial,
+		bool bCreateIfMissing);
+
+	bool ReadMaterial (const std::filesystem::path& Path, SMaterial& Out) const;
+	bool WriteMaterial (const std::filesystem::path& Path, const SMaterial& In) const;
+	void UpdateDerivedState (SMaterial& Material) const;
+
+	void SetFileWatcher (assets::CFileWatcherService* Watcher);
+	// Subscribes MaterialPath's directory, unless it is already.
+	void Watch (const std::filesystem::path& MaterialPath);
+	void Unwatch ();
+	void OnFilesChanged (std::span<const assets::SFileChange> Changes);
+
+	static FString MakeKey (const std::filesystem::path& MaterialPath);
+
+	assets::CSerializerRegistry<SMaterial> Serializers;
+	TPathMap<SMaterialRecord> Materials;   // by MakeKey: the same file however it is spelled
+	assets::CFileWatcherService* FileWatcher = nullptr;
+	TPathMap<SDelegateHandle> WatchedDirectories;   // by MakeKey of the directory
+	bool bAnyChanged = false;
+	// Decision 48's attach as CEngineAccess::Attach last stored it ({} when detached).
+	SMaterialLibraryAttach Attached;
+};
+
+
 CMaterialLibrary::CMaterialLibrary ()
+	: Impl(std::make_unique<SImpl>())
+{}
+
+CMaterialLibrary::~CMaterialLibrary () = default;
+
+memory::TRefShared<SMaterial> CMaterialLibrary::LoadOrCreateMaterial (
+	const std::filesystem::path& MaterialPath,
+	const SMaterial& DefaultMaterial)
+{
+	SImpl& s = *Impl;
+	const FString key = SImpl::MakeKey(MaterialPath);
+	auto it = s.Materials.find(key);
+	if (it != s.Materials.end())
+	{
+		return it->second.Material;
+	}
+
+	SImpl::SMaterialRecord record;
+	record.Material = s.LoadMaterialFromFile(MaterialPath, DefaultMaterial, true);
+	s.Materials.emplace(key, record);
+	s.Watch(MaterialPath);
+	return record.Material;
+}
+
+void CMaterialLibrary::ForEachMaterial (TFunctionRef<void (const memory::TRefShared<SMaterial>&)> Visit) const
+{
+	for (const auto& entry : Impl->Materials)
+	{
+		if (entry.second.Material)
+		{
+			Visit(entry.second.Material);
+		}
+	}
+}
+
+assets::CSerializerRegistry<SMaterial>& CMaterialLibrary::GetSerializers ()
+{
+	return Impl->Serializers;
+}
+
+const assets::CSerializerRegistry<SMaterial>& CMaterialLibrary::GetSerializers () const
+{
+	return Impl->Serializers;
+}
+
+void CMaterialLibrary::SetFileWatcher (assets::CFileWatcherService* Watcher)
+{
+	Impl->SetFileWatcher(Watcher);
+}
+
+bool CMaterialLibrary::ReloadModifiedMaterials ()
+{
+	SImpl& s = *Impl;
+	if (!s.bAnyChanged)
+	{
+		return false;
+	}
+	s.bAnyChanged = false;
+
+	bool anyReloaded = false;
+	for (auto& entry : s.Materials)
+	{
+		SImpl::SMaterialRecord& record = entry.second;
+		if (!record.bChanged)
+		{
+			continue;
+		}
+		record.bChanged = false;
+
+		// The write time is taken before the content: a write that lands while the file is read
+		// leaves a newer time behind, and its own report reads it again.
+		SMaterial& material = *record.Material;
+		std::error_code ec;
+		const std::filesystem::file_time_type newWriteTime = std::filesystem::last_write_time(material.SourcePath, ec);
+		if (ec)
+		{
+			continue;
+		}
+		if (s.ReadMaterial(material.SourcePath, material))
+		{
+			material.LastWriteTime = newWriteTime;
+			s.UpdateDerivedState(material);
+			anyReloaded = true;
+		}
+	}
+
+	return anyReloaded;
+}
+
+void CMaterialLibrary::CEngineAccess::Attach (const SMaterialLibraryAttach& In)
+{
+	Library.Impl->Attached = In;
+}
+
+
+CMaterialLibrary::SImpl::SImpl ()
 {
 	// Default per-project setup. Override by calling GetSerializers() after construction.
 	// Order matters for read dispatch: YAML (v2) is tried first, legacy text (v1) is the fallback.
@@ -19,30 +165,12 @@ CMaterialLibrary::CMaterialLibrary ()
 	Serializers.SetDefaultWriteFormat(assets::EAssetFormat::Yaml);
 }
 
-CMaterialLibrary::~CMaterialLibrary ()
+CMaterialLibrary::SImpl::~SImpl ()
 {
 	Unwatch();
 }
 
-memory::TRefShared<SMaterial> CMaterialLibrary::LoadOrCreateMaterial (
-	const std::filesystem::path& MaterialPath,
-	const SMaterial& DefaultMaterial)
-{
-	const FString key = MakeKey(MaterialPath);
-	auto it = Materials.find(key);
-	if (it != Materials.end())
-	{
-		return it->second.Material;
-	}
-
-	SMaterialRecord record;
-	record.Material = LoadMaterialFromFile(MaterialPath, DefaultMaterial, true);
-	Materials.emplace(key, record);
-	Watch(MaterialPath);
-	return record.Material;
-}
-
-void CMaterialLibrary::SetFileWatcher (assets::CFileWatcherService* Watcher)
+void CMaterialLibrary::SImpl::SetFileWatcher (assets::CFileWatcherService* Watcher)
 {
 	if (Watcher == FileWatcher)
 	{
@@ -59,7 +187,7 @@ void CMaterialLibrary::SetFileWatcher (assets::CFileWatcherService* Watcher)
 	}
 }
 
-void CMaterialLibrary::Watch (const std::filesystem::path& MaterialPath)
+void CMaterialLibrary::SImpl::Watch (const std::filesystem::path& MaterialPath)
 {
 	if (!FileWatcher)
 	{
@@ -78,7 +206,7 @@ void CMaterialLibrary::Watch (const std::filesystem::path& MaterialPath)
 	WatchedDirectories.try_emplace(key, handle);
 }
 
-void CMaterialLibrary::Unwatch ()
+void CMaterialLibrary::SImpl::Unwatch ()
 {
 	if (FileWatcher)
 	{
@@ -91,7 +219,7 @@ void CMaterialLibrary::Unwatch ()
 	FileWatcher = nullptr;
 }
 
-void CMaterialLibrary::OnFilesChanged (std::span<const assets::SFileChange> Changes)
+void CMaterialLibrary::SImpl::OnFilesChanged (std::span<const assets::SFileChange> Changes)
 {
 	// Level-triggered: a change only says where to look. A material is read again when its file's
 	// write time differs from the one it was read with, so the library's own writes (create, upgrade)
@@ -123,56 +251,7 @@ void CMaterialLibrary::OnFilesChanged (std::span<const assets::SFileChange> Chan
 	}
 }
 
-bool CMaterialLibrary::ReloadModifiedMaterials ()
-{
-	if (!bAnyChanged)
-	{
-		return false;
-	}
-	bAnyChanged = false;
-
-	bool anyReloaded = false;
-	for (auto& entry : Materials)
-	{
-		SMaterialRecord& record = entry.second;
-		if (!record.bChanged)
-		{
-			continue;
-		}
-		record.bChanged = false;
-
-		// The write time is taken before the content: a write that lands while the file is read
-		// leaves a newer time behind, and its own report reads it again.
-		SMaterial& material = *record.Material;
-		std::error_code ec;
-		const std::filesystem::file_time_type newWriteTime = std::filesystem::last_write_time(material.SourcePath, ec);
-		if (ec)
-		{
-			continue;
-		}
-		if (ReadMaterial(material.SourcePath, material))
-		{
-			material.LastWriteTime = newWriteTime;
-			UpdateDerivedState(material);
-			anyReloaded = true;
-		}
-	}
-
-	return anyReloaded;
-}
-
-void CMaterialLibrary::ForEachMaterial (TFunctionRef<void (const memory::TRefShared<SMaterial>&)> Visit) const
-{
-	for (const auto& entry : Materials)
-	{
-		if (entry.second.Material)
-		{
-			Visit(entry.second.Material);
-		}
-	}
-}
-
-memory::TRefShared<SMaterial> CMaterialLibrary::LoadMaterialFromFile (
+memory::TRefShared<SMaterial> CMaterialLibrary::SImpl::LoadMaterialFromFile (
 	const std::filesystem::path& MaterialPath,
 	const SMaterial& DefaultMaterial,
 	bool bCreateIfMissing)
@@ -212,7 +291,7 @@ memory::TRefShared<SMaterial> CMaterialLibrary::LoadMaterialFromFile (
 	return memory::NewShared<SMaterial>(std::move(material));
 }
 
-bool CMaterialLibrary::ReadMaterial (const std::filesystem::path& Path, SMaterial& Out) const
+bool CMaterialLibrary::SImpl::ReadMaterial (const std::filesystem::path& Path, SMaterial& Out) const
 {
 	const assets::ISerializer<SMaterial>* reader = Serializers.PickReader(Path);
 	if (!reader)
@@ -222,7 +301,7 @@ bool CMaterialLibrary::ReadMaterial (const std::filesystem::path& Path, SMateria
 	return reader->Read(Path, Out);
 }
 
-bool CMaterialLibrary::WriteMaterial (const std::filesystem::path& Path, const SMaterial& In) const
+bool CMaterialLibrary::SImpl::WriteMaterial (const std::filesystem::path& Path, const SMaterial& In) const
 {
 	const assets::ISerializer<SMaterial>* writer = Serializers.PickWriter();
 	if (!writer)
@@ -232,7 +311,7 @@ bool CMaterialLibrary::WriteMaterial (const std::filesystem::path& Path, const S
 	return writer->Write(Path, In);
 }
 
-void CMaterialLibrary::UpdateDerivedState (SMaterial& Material) const
+void CMaterialLibrary::SImpl::UpdateDerivedState (SMaterial& Material) const
 {
 	const bool bWantsBaseColorTexture = !Material.BaseColorTexturePath.IsEmpty();
 	Material.Flags << (EMaterialFlags::UseBaseColorTexture + bWantsBaseColorTexture);
@@ -241,7 +320,7 @@ void CMaterialLibrary::UpdateDerivedState (SMaterial& Material) const
 	++Material.Version;
 }
 
-FString CMaterialLibrary::MakeKey (const std::filesystem::path& MaterialPath)
+FString CMaterialLibrary::SImpl::MakeKey (const std::filesystem::path& MaterialPath)
 {
 	// A TPathMap key: case-insensitive as NTFS is, so "Brick.frtmat.yml" and "brick.frtmat.yml"
 	// share one material.
