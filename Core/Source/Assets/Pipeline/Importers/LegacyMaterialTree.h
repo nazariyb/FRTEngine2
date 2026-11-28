@@ -1,0 +1,65 @@
+#pragma once
+
+#include <optional>
+#include <vector>
+
+#include "Core.h"
+#include "CoreTypes.h"
+#include "Assets/AssetId.h"
+#include "Containers/String.h"
+#include "Diagnostics/Diagnostics.h"
+#include "Functional/FunctionRef.h"
+#include "Reflect/DataTree.h"
+
+
+/**
+ * The one legacy material reader (AssetManager-Design §14.1, §14.8; M7 decisions 15, 16; piece L7): a `.frtmat.yml`'s
+ * tree - v1 key:value (importers::ReadKeyValueTree), v2 and v3 YAML, or the v4 body under a legacy header (decision 16) -
+ * converted to the v4 frt.Material tree. Its callers: Material.Legacy's Analyze (no resolver), the Material builder until
+ * C7d (IBuildContext::ResolvePath as the resolver) and both migrations (the registry's path index). Pure and worker-safe
+ * (Tools/Lint/CheckPipeline.py: no TArray, TRefShared, std::filesystem, paths:: or config); its source lists among the
+ * Material builder's until C7d.
+ *
+ * The conversion: `$type: frt.Material` and `$version: 4` first; `version:` and `name:` removed (the name returned);
+ * `shaders`, `depth`, `cull` and `blend` (v1 `alpha_blend`) dropped, with bBlendEnabled when the dropped value was true;
+ * colour maps become `[r, g, b, a]` sequences, a missing component taking the field's C++ default component (albedo
+ * White, emissive Black: alpha 1 in both), each completed field listed; alpha-mode words lower-cased; a texture `""`
+ * becomes a present null; a non-empty texture path, resolved against the material's directory by mount-path arithmetic,
+ * becomes `{ $asset, path }` through the resolver - a present null plus a legacy reference when the resolver finds
+ * nothing, and with no resolver a legacy reference only (left out of the tree). Keys keep their source text, so floats
+ * parse once, through from_chars, when the tree is read. Refused (Error set, Tree empty): an unknown version, a malformed
+ * colour, a texture value that is not a string.
+ */
+namespace frt::assets
+{
+// A texture path the conversion did not turn into a reference: the field and the texture's mount path.
+struct SLegacyTextureRef
+{
+	FString FieldPath;   // "albedo.texture"
+	FString MountPath;   // resolved against the material's directory ("/Project/Textures/Rock.png")
+};
+
+struct SLegacyMaterialRead
+{
+	reflect::CDataTree Tree;                    // the v4 tree; empty when refused
+	FString Name;                               // the legacy `name:`, for the migration's report (empty: none)
+	int32 Version = 0;                          // the legacy version read (1-4)
+	std::vector<SLegacyTextureRef> LegacyRefs;  // for the importer's Build|Path edges and REF007, the migration's refusals
+	std::vector<FString> CompletedColours;      // field paths of the colours a missing component was completed in
+	bool bBlendEnabled = false;                 // a dropped `blend.enable` (v1 `alpha_blend`) was true
+	bool bHasComments = false;                  // the source has a comment (HasLegacyMaterialComments of its bytes)
+	std::optional<SDiagnostic> Error;           // refused: why (Subject the material's mount path, FieldPath when a field)
+};
+
+// Analyze's form: no resolver, every non-empty texture path returned as a legacy reference and left out of the tree.
+[[nodiscard]] FRT_CORE_API SLegacyMaterialRead ConvertLegacyMaterialTree (const reflect::CDataTree& Legacy,
+	FStringView MaterialMountPath);
+
+// The builder's and the migrations' form: Resolver maps a texture's mount path to its GUID (nullopt: nothing there).
+[[nodiscard]] FRT_CORE_API SLegacyMaterialRead ConvertLegacyMaterialTree (const reflect::CDataTree& Legacy,
+	FStringView MaterialMountPath, TFunctionRef<std::optional<SGuid> (FStringView MountPath)> Resolver);
+
+// The raw bytes' comment scan the conversion cannot do over a tree: a `#` outside a quoted scalar that starts a comment.
+// Callers set SLegacyMaterialRead::bHasComments from it (the migrations refuse a file with comments).
+[[nodiscard]] FRT_CORE_API bool HasLegacyMaterialComments (FStringView Text) noexcept;
+}

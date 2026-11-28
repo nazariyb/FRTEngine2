@@ -9,7 +9,8 @@
   "properties": {
     "$type": {
       "enum": [
-        "frt.DataTable"
+        "frt.DataTable",
+        "frt.Material"
       ]
     },
     "$version": {
@@ -40,6 +41,21 @@
       },
       "then": {
         "$ref": "#/$defs/frt.DataTable"
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "$type": {
+            "const": "frt.Material"
+          }
+        },
+        "required": [
+          "$type"
+        ]
+      },
+      "then": {
+        "$ref": "#/$defs/frt.Material"
       }
     }
   ],
@@ -103,6 +119,23 @@
       },
       "additionalProperties": true
     },
+    "frt.AlphaMode": {
+      "type": "string",
+      "enum": [
+        "opaque",
+        "mask",
+        "blend"
+      ]
+    },
+    "frt.Color": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 4,
+      "description": "A color: [r, g, b] or [r, g, b, a]."
+    },
     "frt.DataTable": {
       "type": "object",
       "description": "A data table (§3.6): rows of one reflected row type, keyed by row key, storing overrides of Defaults and the row type's C++ defaults.",
@@ -131,6 +164,120 @@
           "propertyNames": {
             "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,62}$"
           }
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.Material": {
+      "type": "object",
+      "properties": {
+        "albedo": {
+          "$ref": "#/$defs/frt.MaterialAlbedo"
+        },
+        "metallic": {
+          "type": "number"
+        },
+        "roughness": {
+          "type": "number"
+        },
+        "emissive": {
+          "$ref": "#/$defs/frt.MaterialEmissive"
+        },
+        "metallicRoughnessTexture": {
+          "$ref": "#/$defs/$assetRef"
+        },
+        "normal": {
+          "$ref": "#/$defs/frt.MaterialNormal"
+        },
+        "occlusion": {
+          "$ref": "#/$defs/frt.MaterialOcclusion"
+        },
+        "alpha": {
+          "$ref": "#/$defs/frt.MaterialAlpha"
+        },
+        "doubleSided": {
+          "type": "boolean"
+        },
+        "specular": {
+          "$ref": "#/$defs/frt.MaterialSpecular"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.MaterialAlbedo": {
+      "type": "object",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/frt.Color"
+        },
+        "texture": {
+          "$ref": "#/$defs/$assetRef"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.MaterialAlpha": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/frt.AlphaMode"
+        },
+        "cutoff": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.MaterialEmissive": {
+      "type": "object",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/frt.Color"
+        },
+        "intensity": {
+          "type": "number"
+        },
+        "texture": {
+          "$ref": "#/$defs/$assetRef"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.MaterialNormal": {
+      "type": "object",
+      "properties": {
+        "texture": {
+          "$ref": "#/$defs/$assetRef"
+        },
+        "scale": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.MaterialOcclusion": {
+      "type": "object",
+      "properties": {
+        "texture": {
+          "$ref": "#/$defs/$assetRef"
+        },
+        "strength": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": true
+    },
+    "frt.MaterialSpecular": {
+      "type": "object",
+      "properties": {
+        "factor": {
+          "type": "number"
+        },
+        "ior": {
+          "type": "number"
+        },
+        "transmission": {
+          "type": "number"
         }
       },
       "additionalProperties": true

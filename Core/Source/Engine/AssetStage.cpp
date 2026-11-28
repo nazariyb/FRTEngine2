@@ -728,9 +728,12 @@ void CAssetStage::UnloadGameModuleForExit (CGameModule& Module)
 	Module.Unload();
 #else
 	assets::CSlotTable& table = *assets::CSlotTable::GetCurrent();
-	// The Module set dies with its module (the barrier's Callbacks phase clears it too): cleared first, so the leak report
-	// names only what something else still holds - a host's leak, or a static of the module, which its unload releases.
+	// The stage's sets go first, as in ShutDown: what they hold is no leak, so the leak report names only what something
+	// else still holds - a host's leak, or a static of the module, which its unload releases. The Module set dies with its
+	// module (the barrier's Callbacks phase clears it too); the Global set holds what the engine keeps for its life - from
+	// M7 the material façade's materials (decision 6), whose live objects the material bridge keeps valid.
 	s.ModuleSet->Clear();
+	s.GlobalSet->Clear();
 	FString report;
 	const uint32 leaked = CStreamableManager::CEngineAccess(*s.Manager).ReportLeaks(report);
 	LogLeakReport(report.View(), s.ReportedLeaks);
@@ -927,6 +930,12 @@ assets::CLoadSet& CAssetStage::GetModuleAssets () const
 {
 	frt_assert(Impl->ModuleSet != nullptr);
 	return *Impl->ModuleSet;
+}
+
+assets::CLoadSet& CAssetStage::GetGlobalAssets () const
+{
+	frt_assert(Impl->GlobalSet != nullptr);
+	return *Impl->GlobalSet;
 }
 
 EAssetStageMode CAssetStage::GetMode () const noexcept

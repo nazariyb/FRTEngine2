@@ -63,6 +63,7 @@ mount /Project
     tag Width = 512
   file /Project/Models/Cube/cube_mat0.frtmat.yml Asset size=191 meta=Paired
     record guid=58da2f02450d4cb8b97f75fc3a094821 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 823aa5600ba86ba0
     edge /Project/Models/Cube/Cube_BaseColor.png sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
   file /Project/Models/Cube/Cube_MetallicRoughness.png Asset size=319 meta=Paired
     record guid=bdea1accf9c44191bd8a86d8977c20a1 type=frt.Texture importer=Texture status=Analyzed stamp=3b1fe50fdc88252d cook=Auto chunk=0 flags=-
@@ -87,6 +88,7 @@ mount /Project
   file /Project/Models/Duck/Duck0.bin Companion size=102040
   file /Project/Models/Duck/Duck_mat0.frtmat.yml Asset size=128 meta=Paired
     record guid=a5737728d59f41aa91114cc08654f84b type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 8815896d7db74bdb
     edge /Project/Models/Duck/DuckCM.png sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
   file /Project/Models/Duck/Duck_mat1.frtmat.yml Asset size=152 meta=Paired
     record guid=835eb0dbdb1045eb90a47e76cbc6a92f type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=-
@@ -192,6 +194,7 @@ mount /Project
     companion /Project/Models/Skull/scene.bin
   file /Project/Models/Skull/scene_mat0.frtmat.yml Asset size=221 meta=Paired
     record guid=7049c31edd834d6a9c76f2d6e00372c9 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = cbf34c73117b2358
     edge /Project/Models/Skull/textures/defaultMat_baseColor.jpeg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
   file /Project/Models/Skull/scene_mat1.frtmat.yml Asset size=82 meta=Paired
     record guid=c81bcbbe276348d4bab36212bbb00b0b type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=-
@@ -792,89 +795,141 @@ mount /Project
     companion /Project/Models/Sponza/Sponza.bin
   file /Project/Models/Sponza/Sponza_mat0.frtmat.yml Asset size=599 meta=Paired
     record guid=c5c49faccece454e861b2e9f7f3804a7 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 5f81b841b563cded
+    tag metallicRoughnessTexture = 797e6bcd31e3a366
+    tag normal.texture = c5de873d1a118583
     edge /Project/Models/Sponza/11872827283454512094.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
     edge /Project/Models/Sponza/5061699253647017043.png sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/8773302468495022225.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
   file /Project/Models/Sponza/Sponza_mat1.frtmat.yml Asset size=598 meta=Paired
     record guid=d4e868b39a6a41da97b55926f67468b8 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = ac47fe03f596f52d
+    tag metallicRoughnessTexture = 03ee2c20431f9720
+    tag normal.texture = 73287b48d43c24a0
     edge /Project/Models/Sponza/12501374198249454378.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/715093869573992647.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
     edge /Project/Models/Sponza/8006627369776289000.png sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
   file /Project/Models/Sponza/Sponza_mat10.frtmat.yml Asset size=603 meta=Paired
     record guid=d1e2edc56c064675ba80fe4925d8d47a type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 708b3df9851f5720
+    tag metallicRoughnessTexture = 48acf1c621e11a22
+    tag normal.texture = 312d98be57b4fd33
     edge /Project/Models/Sponza/11490520546946913238.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/3455394979645218238.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
     edge /Project/Models/Sponza/3628158980083700836.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
   file /Project/Models/Sponza/Sponza_mat11.frtmat.yml Asset size=602 meta=Paired
     record guid=972e141931c0417d9b72bc9c5a651cd4 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = d36014947ae43cc8
+    tag metallicRoughnessTexture = 6ea7d4b8b8024bca
+    tag normal.texture = dbb315901a93a9d8
     edge /Project/Models/Sponza/6151467286084645207.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/7645212358685992005.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/8783994986360286082.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
   file /Project/Models/Sponza/Sponza_mat12.frtmat.yml Asset size=546 meta=Paired
     record guid=813e4e2b23784593b9a59519d9ec5502 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 47b3e889fe545776
     edge /Project/Models/Sponza/white.png sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
   file /Project/Models/Sponza/Sponza_mat13.frtmat.yml Asset size=602 meta=Paired
     record guid=5e99b80efaf84f508ffe9ccf0289fd3c type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 0b5513f0be790619
+    tag metallicRoughnessTexture = a29ac5163b7e02f9
+    tag normal.texture = a45dcea26553b60e
     edge /Project/Models/Sponza/2299742237651021498.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/3371964815757888145.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
     edge /Project/Models/Sponza/4975155472559461469.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
   file /Project/Models/Sponza/Sponza_mat14.frtmat.yml Asset size=602 meta=Paired
     record guid=6c11b3b161d4465b8aabd1ce0605f5b3 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 9ba5b3edae7ab52a
+    tag metallicRoughnessTexture = ac8541996a40ef68
+    tag normal.texture = e570881590474d11
     edge /Project/Models/Sponza/4675343432951571524.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/7056944414013900257.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/7815564343179553343.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
   file /Project/Models/Sponza/Sponza_mat15.frtmat.yml Asset size=602 meta=Paired
     record guid=7b653174beb846ec81253049f1a206a4 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 0884aa0f73c38842
+    tag metallicRoughnessTexture = ac8541996a40ef68
+    tag normal.texture = c64ed01ec2c3f0c4
     edge /Project/Models/Sponza/2374361008830720677.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/2775690330959970771.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/7815564343179553343.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
   file /Project/Models/Sponza/Sponza_mat16.frtmat.yml Asset size=601 meta=Paired
     record guid=69936fee5b0d4214b86ff69898e602f4 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 925908b3b19ff282
+    tag metallicRoughnessTexture = ac8541996a40ef68
+    tag normal.texture = f95493fcb6682374
     edge /Project/Models/Sponza/2185409758123873465.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/332936164838540657.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/7815564343179553343.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
   file /Project/Models/Sponza/Sponza_mat17.frtmat.yml Asset size=602 meta=Paired
     record guid=31e0078183e2472e91a2fe47ee935e9b type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 7717de8dffa5c021
+    tag metallicRoughnessTexture = b6ae5a5f74ed0bd3
+    tag normal.texture = 721667342755f287
     edge /Project/Models/Sponza/17876391417123941155.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/466164707995436622.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
     edge /Project/Models/Sponza/6593109234861095314.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
   file /Project/Models/Sponza/Sponza_mat18.frtmat.yml Asset size=602 meta=Paired
     record guid=0446ab9daffa4eb8a229e603c6ca8d2a type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 29d66009068792db
+    tag metallicRoughnessTexture = b6ae5a5f74ed0bd3
+    tag normal.texture = 8dcfe06991e8bdf0
     edge /Project/Models/Sponza/11474523244911310074.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/4601176305987539675.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/466164707995436622.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
   file /Project/Models/Sponza/Sponza_mat19.frtmat.yml Asset size=601 meta=Paired
     record guid=e1b3c6014508434ea54b292c01de33e9 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 6716377d1d6ada89
+    tag metallicRoughnessTexture = b6ae5a5f74ed0bd3
+    tag normal.texture = 500f1b361cf3ac08
     edge /Project/Models/Sponza/466164707995436622.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
     edge /Project/Models/Sponza/4910669866631290573.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/9288698199695299068.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
   file /Project/Models/Sponza/Sponza_mat2.frtmat.yml Asset size=601 meta=Paired
     record guid=f5a1b757d6b047deb0b6696adeb8e6f3 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 18cf2a567e2532f7
+    tag metallicRoughnessTexture = 4059d9f9b0ddcc17
+    tag normal.texture = b7d3588be872bfb3
     edge /Project/Models/Sponza/4477655471536070370.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/7268504077753552595.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/8503262930880235456.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
   file /Project/Models/Sponza/Sponza_mat20.frtmat.yml Asset size=601 meta=Paired
     record guid=1ac316a0df8144e58f58093dbe8773d7 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 789aee2cf175ec0d
+    tag metallicRoughnessTexture = a239372a00a5d029
+    tag normal.texture = 844ef111898f6dea
     edge /Project/Models/Sponza/1219024358953944284.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
     edge /Project/Models/Sponza/14170708867020035030.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/16275776544635328252.png sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
   file /Project/Models/Sponza/Sponza_mat21.frtmat.yml Asset size=601 meta=Paired
     record guid=c2bc1aad67ca4fa9a47ae0635cf160bc type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = eb0ce080d2a9fbe0
+    tag metallicRoughnessTexture = 18cc5299ad9af557
+    tag normal.texture = 5bf1fde33a52cf91
     edge /Project/Models/Sponza/2411100444841994089.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
     edge /Project/Models/Sponza/3827035219084910048.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/755318871556304029.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
   file /Project/Models/Sponza/Sponza_mat22.frtmat.yml Asset size=604 meta=Paired
     record guid=a9b169d970484361a22a839263980f13 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 863368955e8e5125
+    tag metallicRoughnessTexture = a90ad397375dd813
+    tag normal.texture = 4bcb78a2c93e1d80
     edge /Project/Models/Sponza/10381718147657362067.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/17556969131407844942.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
     edge /Project/Models/Sponza/8481240838833932244.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
   file /Project/Models/Sponza/Sponza_mat23.frtmat.yml Asset size=602 meta=Paired
     record guid=b620add87bc04d4980920177fc477f8b type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 2f53e54de7b6cd5e
+    tag metallicRoughnessTexture = 95e64a432e3d9d76
+    tag normal.texture = 9d6bda0bfa3d7b73
     edge /Project/Models/Sponza/13196865903111448057.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
     edge /Project/Models/Sponza/6772804448157695701.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/759203620573749278.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
   file /Project/Models/Sponza/Sponza_mat24.frtmat.yml Asset size=603 meta=Paired
     record guid=bdb346ce1e0e42d894ae37a1faca3849 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 9b571f32e2e006a2
+    tag metallicRoughnessTexture = 2940875907ec8bf7
+    tag normal.texture = d193465ea55090ba
     edge /Project/Models/Sponza/14118779221266351425.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/2969916736137545357.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/8747919177698443163.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
@@ -882,36 +937,57 @@ mount /Project
     record guid=1999a56cc5354aedb44d6beab874d221 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=-
   file /Project/Models/Sponza/Sponza_mat3.frtmat.yml Asset size=603 meta=Paired
     record guid=276e19ddc6dc4e10bed94a8909b243b6 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 777200fed94c36ac
+    tag metallicRoughnessTexture = a200b5430c906627
+    tag normal.texture = 48718007ac9db7b7
     edge /Project/Models/Sponza/13982482287905699490.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/16885566240357350108.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
     edge /Project/Models/Sponza/8750083169368950601.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
   file /Project/Models/Sponza/Sponza_mat4.frtmat.yml Asset size=603 meta=Paired
     record guid=e0dbc41a908c4a4f83bb004f66ed63e5 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 31aeacc0e1b94ba1
+    tag metallicRoughnessTexture = 3c2ab90cb780587f
+    tag normal.texture = 7363e041b94eef1f
     edge /Project/Models/Sponza/11968150294050148237.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
     edge /Project/Models/Sponza/16299174074766089871.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/5792855332885324923.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
   file /Project/Models/Sponza/Sponza_mat5.frtmat.yml Asset size=602 meta=Paired
     record guid=f09b2480ae1c48129a572d564c085e3b type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 1f6e72887c684c81
+    tag metallicRoughnessTexture = b163bbe9ba67b0ce
+    tag normal.texture = 71e6bc72fcc349af
     edge /Project/Models/Sponza/14650633544276105767.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/2051777328469649772.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/4871783166746854860.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
   file /Project/Models/Sponza/Sponza_mat6.frtmat.yml Asset size=603 meta=Paired
     record guid=0174a075301c40e59e0251559ceca35f type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = ee263c8fd5fbf367
+    tag metallicRoughnessTexture = 78ccc3534448f520
+    tag normal.texture = 1c515a2339399b27
     edge /Project/Models/Sponza/10388182081421875623.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/15295713303328085182.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/9916269861720640319.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
   file /Project/Models/Sponza/Sponza_mat7.frtmat.yml Asset size=602 meta=Paired
     record guid=702d7e433d8a44c2919710ca2ab77747 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 7a759aebb2b6c227
+    tag metallicRoughnessTexture = 8c654e8695e0dc39
+    tag normal.texture = b7c2f441b1af2e7d
     edge /Project/Models/Sponza/15722799267630235092.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/6047387724914829168.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/8051790464816141987.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
   file /Project/Models/Sponza/Sponza_mat8.frtmat.yml Asset size=603 meta=Paired
     record guid=d63fc279277e4b8d8af8d9908259e8d4 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = be908bf508a7b629
+    tag metallicRoughnessTexture = 4af89160ed17580d
+    tag normal.texture = a35ec523b237afea
     edge /Project/Models/Sponza/13824894030729245199.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved
     edge /Project/Models/Sponza/14267839433702832875.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/5823059166183034438.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
   file /Project/Models/Sponza/Sponza_mat9.frtmat.yml Asset size=601 meta=Paired
     record guid=ab0ee79af9514b58bf577ddc36390e89 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=HasProblems|LegacyReferences
+    tag albedo.texture = 72d1e25456c11094
+    tag metallicRoughnessTexture = 393516251d586bdf
+    tag normal.texture = 94cb746aea8dc19d
     edge /Project/Models/Sponza/6667038893015345571.jpg sub=0000000000000000 flags=Build|Path field=normal.texture Resolved
     edge /Project/Models/Sponza/7441062115984513793.jpg sub=0000000000000000 flags=Build|Path field=albedo.texture Resolved
     edge /Project/Models/Sponza/8114461559286000061.jpg sub=0000000000000000 flags=Build|Path field=metallicRoughnessTexture Resolved

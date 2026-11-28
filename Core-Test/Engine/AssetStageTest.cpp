@@ -24,7 +24,9 @@
 // - V22's unit half: Play-like sessions leave every slot's counts and state as they found them, and a leaked pointer
 //   makes that check fail (the test asserts its own check can fail);
 // - lifetimes (decision 50): a game-module static holding a Core asset is named by the exit's leak report and released
-//   at DLL_PROCESS_DETACH without touching freed memory; a pointer released after ShutDown is a no-op; a cooked stage
+//   at DLL_PROCESS_DETACH without touching freed memory; the exit barrier clears the engine's Global set before its leak
+//   report (M7 decision 6), so a slot the set alone holds is no leak and one a host's pointer holds too is reported once;
+//   a pointer released after ShutDown is a no-op; a cooked stage
 //   shuts down with Cached data and unloads every slot (the Release path); a ShutDown with no exit before it destroys a
 //   worker-built table nobody finalized through its type although its drain moved the pool's epoch, and ends while the
 //   initial scan is in flight; a barrier under a cooked stage points the never-loaded slots of the image at the sentinel;
@@ -1414,6 +1416,53 @@ TEST_F(AssetStageTest, AGameStaticHoldingACoreAssetIsNamedByTheExitLeakReportAnd
 	EXPECT_EQ(SStageWorld::Table().GetCount(blob, ESlotCount::Public), 0u) << "released at DLL_PROCESS_DETACH";
 	EXPECT_TRUE(assets::detail::IsReady(blob));
 	EXPECT_EQ(assets::detail::GetPayload(blob), payload);
+	World->Stage->ShutDown();
+}
+
+// M7 decision 6: the exit barrier clears the engine-owned Global set beside the Module set before its leak report, as
+// ShutDown does, so what the engine holds for its life (the material façade's materials from M7) is no leak: a slot the
+// Global set alone holds reports 0 leaked, and the set is empty afterwards. (Before decision 6 the barrier reported it.)
+TEST_F(AssetStageTest, TheExitBarrierClearsTheGlobalSetSoASlotOnlyItHoldsIsNoLeak)
+{
+	Start();
+	HAsset slot;
+	{
+		const TAssetPtr<STestRawTarget> blob = TAssetPtr<STestRawTarget>::FromSlot(World->Assets().LoadNowSlot(BlobRef));
+		ASSERT_TRUE(blob.IsValid());
+		slot = blob.GetSlot();
+		World->Stage->GetGlobalAssets().Add(blob);
+	}
+	World->Frame();
+	ASSERT_EQ(SStageWorld::Table().GetCount(slot, ESlotCount::Public), 1u) << "the Global set's ref alone";
+	ASSERT_FALSE(World->Stage->GetGlobalAssets().IsEmpty());
+
+	test::CLogCapture capture;
+	World->Stage->UnloadGameModuleForExit(World->Module);
+	EXPECT_EQ(CountLines(capture, "exit: released 0 game payloads, 0 leaked"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "public ref(s) of /Project/Raw/Blob.bin"), 0u) << DescribeLines(capture).CStr();
+	EXPECT_TRUE(World->Stage->GetGlobalAssets().IsEmpty());
+	EXPECT_EQ(SStageWorld::Table().GetCount(slot, ESlotCount::Public), 0u);
+	World->Stage->ShutDown();
+}
+
+// The same slot held by the Global set and by a host's TAssetPtr: the barrier clears the set and reports the host's ref,
+// once, naming the asset.
+TEST_F(AssetStageTest, ASlotTheGlobalSetAndAHostsPointerBothHoldIsReportedOnceAtTheExitBarrier)
+{
+	Start();
+	TAssetPtr<STestRawTarget> blob = TAssetPtr<STestRawTarget>::FromSlot(World->Assets().LoadNowSlot(BlobRef));
+	ASSERT_TRUE(blob.IsValid());
+	World->Stage->GetGlobalAssets().Add(blob);
+	World->Frame();
+	ASSERT_EQ(SStageWorld::Table().GetCount(blob.GetSlot(), ESlotCount::Public), 2u);
+
+	test::CLogCapture capture;
+	World->Stage->UnloadGameModuleForExit(World->Module);
+	EXPECT_EQ(CountLines(capture, "leaked 1 public ref(s) of /Project/Raw/Blob.bin"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "exit: released 0 game payloads, 1 leaked"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_TRUE(World->Stage->GetGlobalAssets().IsEmpty());
+	EXPECT_EQ(SStageWorld::Table().GetCount(blob.GetSlot(), ESlotCount::Public), 1u) << "the host's ref";
+	blob.Reset();
 	World->Stage->ShutDown();
 }
 

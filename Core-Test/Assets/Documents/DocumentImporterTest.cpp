@@ -245,9 +245,12 @@ TEST(DocumentImporterTest, TypesThatAreNoDocumentTypeAreType001AndGetTheSchemaFr
 	EXPECT_TRUE(WithCode(row, Type001)[0]->Message.View().Contains("row type"));
 	EXPECT_FALSE(HasAnyFlags(row.Flags, ERecordFlags::StaleTags)) << "a wrong role stays wrong";
 
+	// frt.Material is a document type from M7 (decision 22: its asset type names it as DocumentType), so it routes there
+	// with no TYPE001; the importer's material cases are L7's.
 	const SAnalyzeResult material = AnalyzeDocument(tree, "A/Material.frt");
-	ASSERT_EQ(WithCode(material, Type001).size(), 1u);
-	EXPECT_TRUE(WithCode(material, Type001)[0]->Message.View().Contains("M7")) << WithCode(material, Type001)[0]->Message.CStr();
+	EXPECT_TRUE(WithCode(material, Type001).empty()) << DescribeDiagnostics(material).CStr();
+	EXPECT_EQ(material.AssetType, EAssetTypeIndex::Material);
+	EXPECT_EQ(material.Type, reflect::core_types::Get().Material);
 
 	const SAnalyzeResult table = AnalyzeDocument(tree, "A/Table.frt");
 	ASSERT_EQ(WithCode(table, Type001).size(), 1u) << DescribeDiagnostics(table).CStr();

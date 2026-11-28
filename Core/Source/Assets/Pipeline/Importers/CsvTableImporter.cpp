@@ -605,6 +605,16 @@ public:
 		return true;
 	}
 
+	// The builder of its table (M7 decision 21: Core's importers name their own builds): DataTable, which reads the CSV
+	// through Translate below - for a record of asset type frt.DataTable, as GetImporterBuilds' Core routing named it.
+	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	{
+		if (Analysis.AssetType == EAssetTypeIndex::DataTable)
+		{
+			Out.push_back(SBuildRequest { DataTableBuilderName, 0u });
+		}
+	}
+
 	EBuildResult Translate (IBuildContext& Context, const SResolvedSettings& Settings, SBuildOutputs& Out) const override
 	{
 		if (Context.IsCancelled())

@@ -301,6 +301,19 @@ FRT_CORE_API uint32 ReadCooked (TypeId Type, std::span<const uint8> Bytes, void*
 	std::span<const assets::SAssetId64> Imports, cooked::EVariant Variant = cooked::EVariant::Cook,
 	const SWalkOptions& Options = {});
 
+/**
+ * WriteCookedFromTree's inverse, cooked -> tree (M7 decision 13; Reflect/CookedTreeReader.cpp, piece B7): the value of type
+ * Type at the front of Bytes as a full tree into Out (replaced) - every serialized field the stream holds, in descriptor
+ * order, as WriteTree would write it without a baseline - with each reference a `{ $asset, sub? }` map of its entry in
+ * Imports (the cooked import table as authored, SCookedImport's GUID and sub-id; a zero GUID is the asset itself; no path
+ * hint, which is not cooked) and a null reference null. It reads only STypeInfo and the per-kind decoders and creates no
+ * typed instance, so it runs on any thread for any type (the Material builder reads a `base:` output with it; `dump asset`
+ * and the gameplay design's EntityChunk prefabs reuse it). The bytes read; 0 when they are malformed (short, an import
+ * index outside Imports, a value its kind refuses), Out then empty.
+ */
+FRT_CORE_API uint32 ReadCookedTree (TypeId Type, std::span<const uint8> Bytes, std::span<const assets::SAssetId> Imports,
+	CDataTree& Out, cooked::EVariant Variant = cooked::EVariant::Cook, const SWalkOptions& Options = {});
+
 
 // ---- Built-in kind conversions (Reflect/KindConversion.cpp; §6.6, TypeDesc.h's table) ----
 

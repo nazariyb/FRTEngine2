@@ -329,8 +329,9 @@ TEST(SharedTypesTest, AssetTypesHaveTheirM3TagKeys)
 	EXPECT_EQ(keys(core.InputAction), (FKeys { { "ValueType", ETagType::Name, ETagFlags::None } }));
 	EXPECT_TRUE(keys(core.Unknown).empty());
 	EXPECT_TRUE(keys(core.Raw).empty());
-	EXPECT_TRUE(keys(core.Material).empty());
 	EXPECT_TRUE(keys(core.DataTable).empty());
+	// frt.Material is no import-facts type since M7 (decision 2): a data asset whose fields are its keys
+	// (Core-Test/Graphics/MaterialDataTest.cpp checks them), so a texture's key such as Width is none of them (below).
 
 	EXPECT_EQ(FindTagKey(core.Texture, "height"), 1u);
 	EXPECT_EQ(FindTagKey(core.Model, "TriangleCount"), 4u);

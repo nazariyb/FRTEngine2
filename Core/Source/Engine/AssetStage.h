@@ -139,7 +139,8 @@ struct SAssetStageFigures
  *
  * Exit (decision 6). UnloadGameModuleForExit first: the build service and the registry quiesce (the registry writes its
  * exit snapshot while the game's types are still bound), the leak report of the refs still held then (the Module set
- * cleared first, as the barrier would), then the module unloads through the full barrier, whose ReleaseImage destroys
+ * cleared first, as the barrier would, and the Global set, as ShutDown does: M7 decision 6), then the module unloads
+ * through the full barrier, whose ReleaseImage destroys
  * every game payload with the old code; `[assets] exit: released <n> game payloads, <m> leaked`. Nothing is destroyed and
  * Pump keeps running engine-only work. ShutDown last, after the renderer detached (decision 50), once: the build
  * service and the registry quiesced when no UnloadGameModuleForExit did (the drain would bury their work in flight),
@@ -197,6 +198,10 @@ public:
 	// SGameContext::Assets and ::ModuleAssets (asserted: between a successful StartUp and ShutDown).
 	[[nodiscard]] assets::CAssetManager& GetAssets () const;
 	[[nodiscard]] assets::CLoadSet& GetModuleAssets () const;
+	// The engine-owned Global set (§10.5; not game-visible): what the engine holds for its life - from M7 the material
+	// façade's materials (M7 decisions 6, 48). ShutDown and the exit barrier clear it before their leak reports. Asserted:
+	// between a successful StartUp and ShutDown.
+	[[nodiscard]] assets::CLoadSet& GetGlobalAssets () const;
 	[[nodiscard]] EAssetStageMode GetMode () const noexcept;
 
 	// ---- Engine operations (CStreamableManager::CEngineAccess, which only the stage, the renderer and tests reach) ----

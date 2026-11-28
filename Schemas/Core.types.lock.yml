@@ -1,6 +1,11 @@
 FormatVersion: 3
 Module: Core
 Types:
+  frt.AlphaMode:
+    Kind: Enum
+    Role: Plain
+    Version: 1
+    Entries: [ blend, mask, opaque ]
   frt.Color:
     Kind: Custom
     Role: Plain
@@ -54,8 +59,63 @@ Types:
       Actions: { Kind: Array, Elements: [ String ], Type: Array<string> }
   frt.Material:
     Kind: Struct
+    Role: DataAsset
+    Version: 4
+    Fields:
+      albedo: { Kind: Struct, Type: frt.MaterialAlbedo }
+      alpha: { Kind: Struct, Type: frt.MaterialAlpha }
+      doubleSided: { Kind: Bool, Type: bool }
+      emissive: { Kind: Struct, Type: frt.MaterialEmissive }
+      metallic: { Kind: Float, Type: float }
+      metallicRoughnessTexture: { Kind: SoftAssetRef, Type: SoftAssetRef<frt.Texture> }
+      normal: { Kind: Struct, Type: frt.MaterialNormal }
+      occlusion: { Kind: Struct, Type: frt.MaterialOcclusion }
+      roughness: { Kind: Float, Type: float }
+      specular: { Kind: Struct, Type: frt.MaterialSpecular }
+  frt.MaterialAlbedo:
+    Kind: Struct
     Role: Plain
     Version: 1
+    Fields:
+      color: { Kind: Custom, Type: frt.Color }
+      texture: { Kind: SoftAssetRef, Type: SoftAssetRef<frt.Texture> }
+  frt.MaterialAlpha:
+    Kind: Struct
+    Role: Plain
+    Version: 1
+    Fields:
+      cutoff: { Kind: Float, Type: float }
+      mode: { Kind: Enum, Type: frt.AlphaMode }
+  frt.MaterialEmissive:
+    Kind: Struct
+    Role: Plain
+    Version: 1
+    Fields:
+      color: { Kind: Custom, Type: frt.Color }
+      intensity: { Kind: Float, Type: float }
+      texture: { Kind: SoftAssetRef, Type: SoftAssetRef<frt.Texture> }
+  frt.MaterialNormal:
+    Kind: Struct
+    Role: Plain
+    Version: 1
+    Fields:
+      scale: { Kind: Float, Type: float }
+      texture: { Kind: SoftAssetRef, Type: SoftAssetRef<frt.Texture> }
+  frt.MaterialOcclusion:
+    Kind: Struct
+    Role: Plain
+    Version: 1
+    Fields:
+      strength: { Kind: Float, Type: float }
+      texture: { Kind: SoftAssetRef, Type: SoftAssetRef<frt.Texture> }
+  frt.MaterialSpecular:
+    Kind: Struct
+    Role: Plain
+    Version: 1
+    Fields:
+      factor: { Kind: Float, Type: float }
+      ior: { Kind: Float, Type: float }
+      transmission: { Kind: Float, Type: float }
   frt.Mesh:
     Kind: Struct
     Role: Plain

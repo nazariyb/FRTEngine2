@@ -618,23 +618,26 @@ TEST(JsonSchemaWriterTest, TheSchemaReadsBackAsJsonAndBranchesOnTheDocumentAndRo
 
 	EXPECT_EQ(root.Find("$schema").GetText(), "http://json-schema.org/draft-07/schema#");
 	EXPECT_EQ(root.Find("required.0").GetText(), "$type");
-	// Document types (data assets and frt.DataTable) and their former names, sorted; no row or nested type.
+	// Document types (data assets, frt.DataTable and, from M7, frt.Material) and their former names, sorted; no row or
+	// nested type.
 	const HDataNode names = root.Find("properties.$type.enum");
-	ASSERT_EQ(names.GetCount(), 4u);
+	ASSERT_EQ(names.GetCount(), 5u);
 	EXPECT_EQ(names.GetValue(0).GetText(), "SchemaTest.Fx");
 	EXPECT_EQ(names.GetValue(1).GetText(), "SchemaTest.Gun");
 	EXPECT_EQ(names.GetValue(2).GetText(), "SchemaTest.Weapon");
 	EXPECT_EQ(names.GetValue(3).GetText(), "frt.DataTable");
+	EXPECT_EQ(names.GetValue(4).GetText(), "frt.Material");
 	for (const FStringView key : { FStringView("$version"), FStringView("$note"), FStringView("$rowIdMode") })
 	{
 		EXPECT_TRUE(root.FindChild("properties").FindChild(key).IsValid()) << FString(key).CStr();
 	}
 	// One branch per name, a former name pointing at its type's entry.
 	const HDataNode branches = root.FindChild("allOf");
-	ASSERT_EQ(branches.GetCount(), 4u);
+	ASSERT_EQ(branches.GetCount(), 5u);
 	EXPECT_EQ(branches.GetValue(1).Find("if.properties.$type.const").GetText(), "SchemaTest.Gun");
 	EXPECT_EQ(branches.GetValue(1).Find("then.$ref").GetText(), "#/$defs/SchemaTest.Weapon");
 	EXPECT_EQ(branches.GetValue(3).Find("then.$ref").GetText(), "#/$defs/frt.DataTable");
+	EXPECT_EQ(branches.GetValue(4).Find("then.$ref").GetText(), "#/$defs/frt.Material");
 	EXPECT_EQ(root.FindChild("additionalProperties").GetText(), "true");
 
 	// $defs: every reachable struct, enum and custom type, the row's Instanceable struct's twin, $assetRef and $rowRef,
@@ -647,7 +650,8 @@ TEST(JsonSchemaWriterTest, TheSchemaReadsBackAsJsonAndBranchesOnTheDocumentAndRo
 	}
 	EXPECT_EQ(defNames, Paths({ "$assetRef", "$rowRef", "SchemaTest.AmmoRow", "SchemaTest.FireMode", "SchemaTest.Fx",
 		"SchemaTest.Grade", "SchemaTest.Hit", "SchemaTest.ItemBase", "SchemaTest.Recoil", "SchemaTest.Recoil@row",
-		"SchemaTest.Weapon", "frt.Color", "frt.DataTable" }));
+		"SchemaTest.Weapon", "frt.AlphaMode", "frt.Color", "frt.DataTable", "frt.Material", "frt.MaterialAlbedo",
+		"frt.MaterialAlpha", "frt.MaterialEmissive", "frt.MaterialNormal", "frt.MaterialOcclusion", "frt.MaterialSpecular" }));
 
 	// The table entry discriminates on $rowType (the row type and its former name) and keys rows by the row key grammar.
 	const HDataNode table = defs.FindChild("frt.DataTable");

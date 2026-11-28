@@ -134,6 +134,9 @@ inline constexpr uint32 HeaderFlagDebugNames = 1u;
 inline constexpr uint16 TypeFlagLayoutChecked = 1u;
 inline constexpr uint16 RecordFlagOverride = 1u;
 inline constexpr uint16 RecordFlagPrimary = 2u;
+// M7 decision 11 (written and read from format 2, piece I7): a raw record - an asset of a raw-copied kind a cooked asset
+// imports, with no chunk (FirstChunk ~0), its mount path always in NAMES and its own PATHS entry.
+inline constexpr uint16 RecordFlagRaw = 4u;
 inline constexpr uint8 HardDepFlagRow = 1u;
 inline constexpr uint16 NoTypeIndex = 0xFFFFu;
 inline constexpr uint32 NoString = ~0u;
@@ -231,6 +234,12 @@ public:
 	[[nodiscard]] std::optional<SAssetId64> ResolveRow (SAssetId64 Table, FStringView RowKey) const override;
 	// The record's debug name (NAMES), or "<16 hex digits>" without one.
 	void GetDebugName (SAssetId64 Id, FString& Out) const override;
+	/**
+	 * The mount path of Id's raw record (RecordFlagRaw: an asset the package copies raw, M7 decision 11), from NAMES; nullopt
+	 * when Id has no record or its record is not raw. The view points into the mounted file. Piece I7 defines it, with
+	 * format 2; ICatalog is unchanged (game ABI). Any thread.
+	 */
+	[[nodiscard]] std::optional<FStringView> FindRawMountPath (SAssetId64 Id) const;
 	[[nodiscard]] bool IsInitialScanComplete () const override { return true; }
 
 	// ---- What the file holds (tools, CLooseChunkSource, tests) ----
