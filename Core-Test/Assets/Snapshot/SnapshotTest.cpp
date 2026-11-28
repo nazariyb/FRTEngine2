@@ -565,14 +565,24 @@ TEST_F(SnapshotRoundTripTest, TypeTablesOfAnOlderLayoutAreRefusedWholeAndCounted
 	EXPECT_FALSE(report.bRuleFilesDropped) << "rule outputs survive: no re-evaluation";
 	EXPECT_EQ(loaded.Live().GetRecordCount(), Original.Live().GetRecordCount());
 	EXPECT_EQ(loaded.Live().GetFileCount(), Original.Live().GetFileCount());
-	// Every record that had a tag is analyzed again with none; the count is the decoder's.
+	// Every record that had a tag is analyzed again with none of the tables' tags; the count is the decoder's. The tags the
+	// store derives from text-form reference edges (a legacy material's texture fields, frt.Material's AssetRef keys from
+	// M7) come back from the edges at once, with the values they had.
 	uint32 tagged = 0u;
 	Original.Live().ForEachRecord([&] (SRecordId Record)
 	{
 		SAssetData data;
 		ASSERT_TRUE(Original.Live().GetRecord(Record, data));
 		bool bTags = false;
-		Original.Live().ForEachTag(Record, [&] (FStringView, const STagValue&) { bTags = true; });
+		FString referenceTags;
+		Original.Live().ForEachTag(Record, [&] (FStringView Key, const STagValue& Value)
+		{
+			bTags = true;
+			if (Value.Type == ETagType::AssetRef)
+			{
+				referenceTags.AppendFormat("{}={:016x};", Key, Value.Bits);
+			}
+		});
 		if (!bTags)
 		{
 			return;
@@ -581,8 +591,20 @@ TEST_F(SnapshotRoundTripTest, TypeTablesOfAnOlderLayoutAreRefusedWholeAndCounted
 		const SAssetData after = GetData(loaded.Live(), data.MountPath);
 		EXPECT_TRUE(HasAnyFlags(after.Flags, ERecordFlags::StaleTags)) << data.MountPath.CStr();
 		bool bAfterTags = false;
-		loaded.Live().ForEachTag(FindRecord(loaded.Live(), data.MountPath), [&] (FStringView, const STagValue&) { bAfterTags = true; });
+		FString afterReferenceTags;
+		loaded.Live().ForEachTag(FindRecord(loaded.Live(), data.MountPath), [&] (FStringView Key, const STagValue& Value)
+		{
+			if (Value.Type == ETagType::AssetRef)
+			{
+				afterReferenceTags.AppendFormat("{}={:016x};", Key, Value.Bits);
+			}
+			else
+			{
+				bAfterTags = true;
+			}
+		});
 		EXPECT_FALSE(bAfterTags) << data.MountPath.CStr();
+		EXPECT_EQ(afterReferenceTags, referenceTags) << data.MountPath.CStr();
 	});
 	EXPECT_GT(tagged, 2u);
 	EXPECT_GE(report.StaleRecords, tagged);

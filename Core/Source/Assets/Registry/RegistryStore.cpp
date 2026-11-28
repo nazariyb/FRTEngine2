@@ -1678,8 +1678,12 @@ private:
 
 	/**
 	 * The reference tags the text-form edges of the live record Row give (see FindReferenceTagKey): Visit(Type, Key,
-	 * TypeRow, Bits) per edge with a key, Bits nullopt for an edge that does not resolve (the tag absent). FindKey(Type,
-	 * FieldPathName, bRowSource) names the key. Reads only.
+	 * TypeRow, Bits) once per key that edges name, Bits nullopt when the tag is absent. FindKey(Type, FieldPathName,
+	 * bRowSource) names the key. A key one edge names takes what that edge resolves to (nullopt: unresolved). A key several
+	 * edges name (a single-valued field written twice: no importer of the engine does it, a test's delta may) holds a value
+	 * only when every one of them resolves to the same id, else none, so the answer never depends on the order the edges
+	 * are stored in: a commit's replay and an image's bulk adoption, which store them in different orders, agree (M7: the
+	 * keys frt.Material's texture fields gave legacy materials' Build|Path edges made the order visible). Reads only.
 	 */
 	template <typename TFindKey, typename TVisit>
 	void ForEachReferenceTag (uint32 Row, TFindKey&& FindKey, TVisit&& Visit) const
@@ -1689,6 +1693,40 @@ private:
 		{
 			return;
 		}
+		struct SKeyTag
+		{
+			reflect::TypeId Type = reflect::InvalidTypeId;
+			uint32 Key = 0u;
+			uint32 TypeRow = 0u;
+			std::optional<uint64> Bits;
+		};
+		// A record's keyed edges are few: their keys on the stack, any beyond eight in a vector.
+		constexpr uint32 InlineKeys = 8u;
+		SKeyTag inlineKeys[InlineKeys];
+		uint32 inlineCount = 0u;
+		std::vector<SKeyTag> moreKeys;
+		const auto merge = [&] (reflect::TypeId Type, uint32 Key, uint32 TypeRow, std::optional<uint64> Bits)
+		{
+			const auto same = [&] (const SKeyTag& Tag) { return Tag.Type == Type && Tag.Key == Key && Tag.TypeRow == TypeRow; };
+			SKeyTag* found = std::find_if(inlineKeys, inlineKeys + inlineCount, same);
+			if (found == inlineKeys + inlineCount)
+			{
+				const auto more = std::find_if(moreKeys.begin(), moreKeys.end(), same);
+				found = more != moreKeys.end() ? &*more : nullptr;
+			}
+			if (found != nullptr)
+			{
+				found->Bits = found->Bits == Bits ? Bits : std::nullopt;
+			}
+			else if (inlineCount < InlineKeys)
+			{
+				inlineKeys[inlineCount++] = SKeyTag { Type, Key, TypeRow, Bits };
+			}
+			else
+			{
+				moreKeys.push_back(SKeyTag { Type, Key, TypeRow, Bits });
+			}
+		};
 		ForEachLiveEdge(T, Row, [&] (uint32 EdgeRef)
 		{
 			const SEdgeRow& edge = GetEdgeRow(T, EdgeRef);
@@ -1723,8 +1761,16 @@ private:
 			{
 				bits = MakeAssetId64(SAssetId { assets.Guid[target.Resolved], GetResolvedSub(T, target) }).Value;
 			}
-			Visit(type, static_cast<uint32>(key), typeRow, bits);
+			merge(type, static_cast<uint32>(key), typeRow, bits);
 		});
+		for (uint32 i = 0u; i < inlineCount; ++i)
+		{
+			Visit(inlineKeys[i].Type, inlineKeys[i].Key, inlineKeys[i].TypeRow, inlineKeys[i].Bits);
+		}
+		for (const SKeyTag& tag : moreKeys)
+		{
+			Visit(tag.Type, tag.Key, tag.TypeRow, tag.Bits);
+		}
 	}
 
 	// Whether the tag column of Type's Key holds Bits at TypeRow (nullopt: absent).
