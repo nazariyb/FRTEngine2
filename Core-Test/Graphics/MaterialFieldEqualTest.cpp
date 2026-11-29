@@ -7,7 +7,8 @@
 // decoded by the material asset type and applied through a fresh bridge per block over the block's default, texture
 // fields as the mount paths of the files they name. A failure names the material, the use and the field.
 // One registry per template (a guest stage: no snapshot, nothing written in the template) and one temp DDC per suite, with
-// a non-ASCII name; the stage installs its bridge and each block a scoped one on top, and none is left installed. Over 2 s
+// a non-ASCII name; a value the temp DDC does not hold where the service published it (the template's own BuildState.log,
+// which FRT.bat package's cook writes, names records of another DDC) is decision 36's miss, rebuilt as a load's is; the stage installs its bridge and each block a scoped one on top, and none is left installed. Over 2 s
 // by design: it scans each template in place (Demo's 56 MB of images hashed) and builds every material from an empty DDC.
 // The golden's reader, the recordings' reader and the builder are dev tools: Release skips it.
 #include <gtest/gtest.h>
@@ -86,11 +87,38 @@ std::optional<std::vector<uint8>> ReadValue (const assets::CDerivedDataCache& Dd
 	return raw;
 }
 
+// Id's published values, each read whole into a heap block (Chunks); false with Error.
+bool ReadValues (assets::CBuildService& Builds, assets::SAssetId64 Id, std::vector<assets::SAssetHeapBlock>& Chunks, FString& Error)
+{
+	Chunks.clear();
+	const std::optional<std::vector<assets::SDdcValueLocation>> locations = Builds.GetLocations(Id);
+	if (!locations || locations->empty())
+	{
+		Error = "its build published no value";
+		return false;
+	}
+	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
+	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Test, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u };
+	for (const assets::SDdcValueLocation& location : *locations)
+	{
+		const std::optional<std::vector<uint8>> raw = ReadValue(Builds.GetDdc(), location, Error);
+		if (!raw)
+		{
+			return false;
+		}
+		assets::SAssetHeapBlock block = heap.Allocate(raw->size(), 16u, tag);
+		std::memcpy(block.GetData(), raw->data(), raw->size());
+		Chunks.push_back(std::move(block));
+	}
+	return true;
+}
+
 /**
  * The new runtime path for one material and one default, into Out (decision 36's fields as the bridge leaves them): the
- * build service builds it (EnsureNow), its published values are read, the material asset type decodes and finalizes them
- * as a slot's load does - Finalize applying through the installed bridge, here a fresh scoped one over Default, with the
- * stage's registry turning decided texture ids into files. False with Error naming the step that failed.
+ * build service builds it (EnsureNow), its published values are read - a value the DDC does not hold is decision 36's
+ * miss: ReportReadFailure, built again, read once more, as a load does - and the material asset type decodes and
+ * finalizes them as a slot's load does - Finalize applying through the installed bridge, here a fresh scoped one over
+ * Default, with the stage's registry turning decided texture ids into files. False with Error naming the step that failed.
  */
 bool BuildDecodeAndApply (CMaterialStage& World, const SCommittedMaterial& Material, const SMaterial& Default, SMaterial& Out, FString& Error)
 {
@@ -101,25 +129,23 @@ bool BuildDecodeAndApply (CMaterialStage& World, const SCommittedMaterial& Mater
 		Error = "its build failed";
 		return false;
 	}
-	const std::optional<std::vector<assets::SDdcValueLocation>> locations = builds.GetLocations(id);
-	if (!locations || locations->empty())
-	{
-		Error = "its build published no value";
-		return false;
-	}
 	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
 	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Test, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u };
 	std::vector<assets::SAssetHeapBlock> chunks;
-	for (const assets::SDdcValueLocation& location : *locations)
+	if (!ReadValues(builds, id, chunks, Error))
 	{
-		const std::optional<std::vector<uint8>> raw = ReadValue(builds.GetDdc(), location, Error);
-		if (!raw)
+		const FString miss = Error;
+		if (builds.ReportReadFailure(id) == assets::EEnsureResult::Failed
+			|| builds.EnsureNow(id, assets::EBuildPriority::Escalated, assets::EBuildCheck::None, 60.0) != assets::EEnsureResult::Ready)
 		{
+			Error = FString::Format("{}, and its build again after that miss failed", miss);
 			return false;
 		}
-		assets::SAssetHeapBlock block = heap.Allocate(raw->size(), 16u, tag);
-		std::memcpy(block.GetData(), raw->data(), raw->size());
-		chunks.push_back(std::move(block));
+		if (!ReadValues(builds, id, chunks, Error))
+		{
+			Error = FString::Format("{}, and again after it was built again: {}", miss, Error);
+			return false;
+		}
 	}
 
 	const assets::CScopedMaterialBridge bridge;

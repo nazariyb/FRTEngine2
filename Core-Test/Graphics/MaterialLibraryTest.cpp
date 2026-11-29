@@ -12,7 +12,7 @@
 //   documents.material (a MIG002 stray, in a writable project) keeps its bytes and its write time after its load, which
 //   goes through Material.Legacy (until C7d);
 // - -Assets:Loader=0 (decision 25) gives the same values as the streamable manager for every material of Blank, read in
-//   place, and loads a `base:` chain.
+//   place, loads a `base:` chain, and rebuilds a value its DDC does not hold (decision 36's miss) instead of failing.
 // Scratch projects live under non-ASCII paths with their own DDCs; Blank is read in place, read-only. Every wait is
 // bounded; each stage installs its own bridge and leaves none. The detached case runs in every configuration; the rest
 // needs the dev pipeline (the registry and the build service), so Release skips it.
@@ -45,6 +45,7 @@
 #if FRT_WITH_DEV_TOOLS
 #include "Assets/AssetRegistry.h"
 #include "Assets/Meta/Migrations.h"
+#include "Assets/Pipeline/BuildService.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Graphics/Render/MaterialApply.h"
@@ -446,6 +447,34 @@ TEST(MaterialLibraryTest, TheBypassGivesTheLoadersValuesForEveryBlankMaterial)
 		}
 	}
 	EXPECT_EQ(loaded.size(), materials.size());
+}
+
+// Decision 36 under the bypass: a value the DDC does not hold where the build service published it - here a later stage
+// over the same project, whose BuildState says the material is built, with the DDC's records deleted meanwhile, as when a
+// BuildState names another DDC's records - is a miss the service rebuilds (ReportReadFailure), not a LOAD001: the material
+// still gets its asset's values.
+TEST(MaterialLibraryTest, TheBypassRebuildsAValueItsDdcDoesNotHoldInsteadOfFailingTheLoad)
+{
+	FRT_TEST_MEMORY_POOL();
+	CMaterialStage world("Фасад 外观 промах");
+	ASSERT_TRUE(WriteAsset(world.Content("Brick.frt"), MaterialDocument("roughness: 0.3\n").View(), GuidBrick));
+	CMaterialStage::SOptions options;
+	options.bBypassLoader = true;
+	ASSERT_TRUE(world.Start(options).IsEmpty());
+	ASSERT_EQ(world.Library.LoadOrCreateMaterial(world.Content("Brick.frt"), SMaterial {})->Roughness, 0.3f) << "built into the DDC";
+	world.Stop();
+	// Every record and value of the DDC gone; the project's BuildState still says the material is built.
+	std::error_code ec;
+	for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(world.Ddc.GetRoot(), ec))
+	{
+		std::filesystem::remove_all(entry.path(), ec);
+	}
+	ASSERT_TRUE(world.Start(options).IsEmpty());
+	test::CLogCapture capture;
+	const memory::TRefShared<SMaterial> again = world.Library.LoadOrCreateMaterial(world.Content("Brick.frt"), SMaterial {});
+	EXPECT_EQ(again->Roughness, 0.3f) << "the asset's value, built again";
+	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
+	EXPECT_GE(world.Stage->GetBuildService()->GetCounters().Misses, 1u) << "the miss was reported to the build service";
 }
 
 TEST(MaterialLibraryTest, ABaseChainLoadsUnderTheBypass)

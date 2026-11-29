@@ -188,9 +188,13 @@ struct CMaterialLibrary::SImpl
 #if FRT_WITH_DEV_TOOLS
 	// Decision 25's bypass (-Assets:Loader=0, dev hosts until M8): the build service's EnsureNow, the published value read
 	// through the façade's own blocking backend, the material type's Decode and Finalize (the bridge's apply) on the main
-	// thread, with no slot and no request. False, the live object keeping the caller's default, when any step fails (logged
-	// once with LOAD001).
+	// thread, with no slot and no request. A value the DDC does not hold as published (a BuildState entry whose record
+	// another DDC has, a value file gone or damaged) is decision 36's miss, as for the loader: the service rebuilds it
+	// (ReportReadFailure) and the read is tried once more. False, the live object keeping the caller's default, when any
+	// step fails (logged once with LOAD001).
 	bool LoadThroughBypass (assets::SAssetId64 Id, FStringView Display);
+	// The bypass's read of Id's published values into heap blocks (Chunks), checked like the dispatcher's; false with Why.
+	bool ReadBypassValues (assets::SAssetId64 Id, std::vector<assets::SAssetHeapBlock>& Chunks, FString& Why);
 	void FinishRecording ();
 #endif
 
@@ -416,73 +420,25 @@ bool CMaterialLibrary::SImpl::LoadThroughBypass (assets::SAssetId64 Id, FStringV
 	{
 		return fail("its build failed");
 	}
-	const std::optional<std::vector<assets::SDdcValueLocation>> locations = builds.GetLocations(Id);
-	if (!locations || locations->empty())
-	{
-		return fail("its build published no value");
-	}
-	if (!BypassBackend)
-	{
-		BypassBackend = platform::CreateBlockingIoBackend();
-	}
-
-	// Each value's stored bytes, read whole through the blocking backend, decompressed and checked like the dispatcher's.
-	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
-	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Decode, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u };
 	std::vector<assets::SAssetHeapBlock> chunks;
-	for (const assets::SDdcValueLocation& location : *locations)
+	FString why;
+	if (!ReadBypassValues(Id, chunks, why))
 	{
-		const std::filesystem::path file = builds.GetDdc().GetRoot() / location.File.ToPath();
-		FString openError;
-		const platform::HIoFile handle = BypassBackend->OpenFile(FString::FromPath(file).View(), &openError);
-		if (!handle.IsValid())
+		// Decision 36's miss, once: the service deletes the record and builds again, and the read is tried once more.
+		FString again;
+		if (builds.ReportReadFailure(Id) == assets::EEnsureResult::Failed || builds.EnsureNow(Id) != assets::EEnsureResult::Ready)
 		{
-			return fail(FString::Format("its value {} does not open: {}", location.File, openError).View());
+			return fail(FString::Format("{}, and its build again after that miss failed", why).View());
 		}
-		std::vector<uint8> stored(location.StoredSize);
-		platform::SIoRead read;
-		read.File = handle;
-		read.Offset = location.Offset;
-		read.Size = location.StoredSize;
-		read.RawSize = location.StoredSize;
-		read.Memory = stored.data();
-		const uint32 groupEnd = 1u;
-		CBypassSink sink;
-		(void)BypassBackend->Issue(std::span<const platform::SIoRead>(&read, 1u), std::span<const uint32>(&groupEnd, 1u),
-			platform::EIoPriority::High, sink);
-		BypassBackend->CloseFile(handle);
-		if (sink.Reported != 1u || sink.bFailed)
+		if (!ReadBypassValues(Id, chunks, again))
 		{
-			return fail(FString::Format("its value {} does not read", location.File).View());
+			return fail(FString::Format("{}, and again after it was built again: {}", why, again).View());
 		}
-		std::vector<uint8> raw;
-		if (location.Codec == assets::EChunkCodec::Zstd)
-		{
-			std::optional<std::vector<uint8>> decompressed = compression::DecompressZstd(stored, location.RawSize);
-			if (!decompressed)
-			{
-				return fail(FString::Format("its value {} does not decompress", location.File).View());
-			}
-			raw = std::move(*decompressed);
-		}
-		else
-		{
-			raw = std::move(stored);
-		}
-		if (raw.size() != location.RawSize || hash::HashContent(raw) != location.RawHash)
-		{
-			return fail(FString::Format("its value {} fails its raw-hash check", location.File).View());
-		}
-		assets::SAssetHeapBlock block = heap.Allocate(raw.size(), 16u, tag);
-		if (!block.IsValid())
-		{
-			return fail("no memory for its value");
-		}
-		std::memcpy(block.GetData(), raw.data(), raw.size());
-		chunks.push_back(std::move(block));
 	}
 
 	// The material type's own Decode and Finalize, as a slot's load runs them, with no slot: the bridge applies the value.
+	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
+	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Decode, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u };
 	const assets::IAssetType& type = assets::GetMaterialAssetType();
 	assets::SDecodeInput in;
 	in.Id = Id;
@@ -510,6 +466,83 @@ bool CMaterialLibrary::SImpl::LoadThroughBypass (assets::SAssetId64 Id, FStringV
 	if (type.Finalize(context, std::move(out), payload) != assets::EFinalizeResult::Done)
 	{
 		return fail(FString::Format("it does not finalize: {}", context.ErrorText).View());
+	}
+	return true;
+}
+
+bool CMaterialLibrary::SImpl::ReadBypassValues (assets::SAssetId64 Id, std::vector<assets::SAssetHeapBlock>& Chunks, FString& Why)
+{
+	assets::CBuildService& builds = *Attached.Builds;
+	Chunks.clear();
+	const std::optional<std::vector<assets::SDdcValueLocation>> locations = builds.GetLocations(Id);
+	if (!locations || locations->empty())
+	{
+		Why = "its build published no value";
+		return false;
+	}
+	if (!BypassBackend)
+	{
+		BypassBackend = platform::CreateBlockingIoBackend();
+	}
+
+	// Each value's stored bytes, read whole through the blocking backend, decompressed and checked like the dispatcher's.
+	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
+	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Decode, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u };
+	for (const assets::SDdcValueLocation& location : *locations)
+	{
+		const std::filesystem::path file = builds.GetDdc().GetRoot() / location.File.ToPath();
+		FString openError;
+		const platform::HIoFile handle = BypassBackend->OpenFile(FString::FromPath(file).View(), &openError);
+		if (!handle.IsValid())
+		{
+			Why = FString::Format("its value {} does not open: {}", location.File, openError);
+			return false;
+		}
+		std::vector<uint8> stored(location.StoredSize);
+		platform::SIoRead read;
+		read.File = handle;
+		read.Offset = location.Offset;
+		read.Size = location.StoredSize;
+		read.RawSize = location.StoredSize;
+		read.Memory = stored.data();
+		const uint32 groupEnd = 1u;
+		CBypassSink sink;
+		(void)BypassBackend->Issue(std::span<const platform::SIoRead>(&read, 1u), std::span<const uint32>(&groupEnd, 1u),
+			platform::EIoPriority::High, sink);
+		BypassBackend->CloseFile(handle);
+		if (sink.Reported != 1u || sink.bFailed)
+		{
+			Why = FString::Format("its value {} does not read", location.File);
+			return false;
+		}
+		std::vector<uint8> raw;
+		if (location.Codec == assets::EChunkCodec::Zstd)
+		{
+			std::optional<std::vector<uint8>> decompressed = compression::DecompressZstd(stored, location.RawSize);
+			if (!decompressed)
+			{
+				Why = FString::Format("its value {} does not decompress", location.File);
+				return false;
+			}
+			raw = std::move(*decompressed);
+		}
+		else
+		{
+			raw = std::move(stored);
+		}
+		if (raw.size() != location.RawSize || hash::HashContent(raw) != location.RawHash)
+		{
+			Why = FString::Format("its value {} fails its raw-hash check", location.File);
+			return false;
+		}
+		assets::SAssetHeapBlock block = heap.Allocate(raw.size(), 16u, tag);
+		if (!block.IsValid())
+		{
+			Why = "no memory for its value";
+			return false;
+		}
+		std::memcpy(block.GetData(), raw.data(), raw.size());
+		Chunks.push_back(std::move(block));
 	}
 	return true;
 }
