@@ -1,0 +1,917 @@
+# FRT material fields v1
+# Written by MaterialFieldGoldenTest (FRT_UPDATE_GOLDENS=1) through Core-Test/Graphics/MaterialGoldens.h: decision 36's
+# fields of every committed material as the legacy runtime read it (ReadLegacyMaterialFile) over each recorded default
+# (Core-Test/Assets/Golden/MaterialUses-*.txt), or over SMaterial{} for a material no use records; floats as their bits,
+# texture fields as the mount paths of the files the runtime opens. A frozen record once the materials are migrated.
+
+material 0174a075301c40e59e0251559ceca35f
+use model:/Project/Models/Sponza/Sponza.gltf#6
+default e3ed85f0f826ad1f
+file /Project/Models/Sponza/Sponza_mat6.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/15295713303328085182.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/9916269861720640319.jpg"
+NormalTexturePath "/Project/Models/Sponza/10388182081421875623.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material 0446ab9daffa4eb8a229e603c6ca8d2a
+use model:/Project/Models/Sponza/Sponza.gltf#18
+default 15094e4dfaa5f102
+file /Project/Models/Sponza/Sponza_mat18.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/11474523244911310074.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/466164707995436622.jpg"
+NormalTexturePath "/Project/Models/Sponza/4601176305987539675.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material 0830f233234c412ea36211829c6e3fb1
+use standalone
+default a386840526b34507
+file /Project/Materials/Light.frtmat.yml
+DiffuseAlbedo 3f800000 3f800000 3f800000 3f800000 # 1 1 1 1
+BaseColorTexturePath ""
+Metallic 00000000 # 0
+Roughness 3f800000 # 1
+Emissive 3f800000 3f59999a 3f19999a 3f800000 # 1 0.85 0.6 1
+EmissiveIntensity 42200000 # 40
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath ""
+NormalTexturePath ""
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000000
+
+material 186096d5de0a4d97bd218ed55f297ac3
+use standalone
+default a386840526b34507
+file /Project/Models/Floor/floor_mat0.frtmat.yml
+DiffuseAlbedo 3f4ccccd 3f19999a 3ecccccd 3f800000 # 0.8 0.6 0.4 1
+BaseColorTexturePath ""
+Metallic 00000000 # 0
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath ""
+NormalTexturePath ""
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000000
+
+material 1999a56cc5354aedb44d6beab874d221
+use model:/Project/Models/Sponza/Sponza.gltf#25
+default c644c6496923530d
+file /Project/Models/Sponza/Sponza_mat25.frtmat.yml
+DiffuseAlbedo 3f800000 3f800000 3f800000 3f800000 # 1 1 1 1
+BaseColorTexturePath ""
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath ""
+NormalTexturePath ""
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000000
+
+material 1ac316a0df8144e58f58093dbe8773d7
+use model:/Project/Models/Sponza/Sponza.gltf#20
+default 1ed65a15681d8414
+file /Project/Models/Sponza/Sponza_mat20.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/16275776544635328252.png"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/1219024358953944284.jpg"
+NormalTexturePath "/Project/Models/Sponza/14170708867020035030.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode mask
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided true
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material 276e19ddc6dc4e10bed94a8909b243b6
+use model:/Project/Models/Sponza/Sponza.gltf#3
+default 7445d9126a6a41a6
+file /Project/Models/Sponza/Sponza_mat3.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/8750083169368950601.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/16885566240357350108.jpg"
+NormalTexturePath "/Project/Models/Sponza/13982482287905699490.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material 31e0078183e2472e91a2fe47ee935e9b
+use model:/Project/Models/Sponza/Sponza.gltf#17
+default 87f4f469e9fe3acb
+file /Project/Models/Sponza/Sponza_mat17.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/17876391417123941155.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/466164707995436622.jpg"
+NormalTexturePath "/Project/Models/Sponza/6593109234861095314.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material 38b60dc10f7b44c4a521f8867f856994
+use standalone
+default a386840526b34507
+file /Project/Materials/Shape.frtmat.yml
+DiffuseAlbedo 3f4ccccd 3ee66666 3e800000 3f800000 # 0.8 0.45 0.25 1
+BaseColorTexturePath ""
+Metallic 00000000 # 0
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath ""
+NormalTexturePath ""
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000000
+
+material 55f7bd0fe90549b99f3a850eed11b1b9
+use standalone
+default a386840526b34507
+file /Project/Materials/Floor.frtmat.yml
+DiffuseAlbedo 3f0ccccd 3f0ccccd 3f0ccccd 3f800000 # 0.55 0.55 0.55 1
+BaseColorTexturePath ""
+Metallic 00000000 # 0
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath ""
+NormalTexturePath ""
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000000
+
+material 58da2f02450d4cb8b97f75fc3a094821
+use standalone
+default a386840526b34507
+file /Project/Models/Cube/cube_mat0.frtmat.yml
+DiffuseAlbedo 3f4ccccd 3f4ccccd 3f4ccccd 3f800000 # 0.8 0.8 0.8 1
+BaseColorTexturePath "/Project/Models/Cube/Cube_BaseColor.png"
+Metallic 00000000 # 0
+Roughness 3dcccccd # 0.1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath ""
+NormalTexturePath ""
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material 59a213952b164ae4b126ea31db683ab1
+use standalone
+default a386840526b34507
+file /Project/Light/light_mat0.frtmat.yml
+DiffuseAlbedo 3f800000 3f800000 3f800000 3f800000 # 1 1 1 1
+BaseColorTexturePath ""
+Metallic 00000000 # 0
+Roughness 3f800000 # 1
+Emissive 3f400000 3e99999a 3dcccccd 3f800000 # 0.75 0.3 0.1 1
+EmissiveIntensity 42480000 # 50
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath ""
+NormalTexturePath ""
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000000
+
+material 5e99b80efaf84f508ffe9ccf0289fd3c
+use model:/Project/Models/Sponza/Sponza.gltf#13
+default 88a6bfddb3050eb4
+file /Project/Models/Sponza/Sponza_mat13.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/4975155472559461469.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/3371964815757888145.jpg"
+NormalTexturePath "/Project/Models/Sponza/2299742237651021498.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material 69936fee5b0d4214b86ff69898e602f4
+use model:/Project/Models/Sponza/Sponza.gltf#16
+default e0e2654043613bf4
+file /Project/Models/Sponza/Sponza_mat16.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/2185409758123873465.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/7815564343179553343.jpg"
+NormalTexturePath "/Project/Models/Sponza/332936164838540657.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material 6c11b3b161d4465b8aabd1ce0605f5b3
+use model:/Project/Models/Sponza/Sponza.gltf#14
+default 9bd7e607aae4c58c
+file /Project/Models/Sponza/Sponza_mat14.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/4675343432951571524.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/7815564343179553343.jpg"
+NormalTexturePath "/Project/Models/Sponza/7056944414013900257.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material 702d7e433d8a44c2919710ca2ab77747
+use model:/Project/Models/Sponza/Sponza.gltf#7
+default f61bcae63703d618
+file /Project/Models/Sponza/Sponza_mat7.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/6047387724914829168.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/8051790464816141987.jpg"
+NormalTexturePath "/Project/Models/Sponza/15722799267630235092.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material 7049c31edd834d6a9c76f2d6e00372c9
+use model:/Project/Models/Skull/scene.gltf#0
+default 87ecbec03fd09942
+file /Project/Models/Skull/scene_mat0.frtmat.yml
+DiffuseAlbedo 3f800000 3f57ced9 3f800000 3f800000 # 1 0.843 1 1
+BaseColorTexturePath "/Project/Models/Skull/textures/defaultMat_baseColor.jpeg"
+Metallic 3f800000 # 1
+Roughness 00000000 # 0
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath ""
+NormalTexturePath "/Project/Models/Skull/textures/defaultMat_normal.jpeg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material 7b653174beb846ec81253049f1a206a4
+use model:/Project/Models/Sponza/Sponza.gltf#15
+default 2b6d7caf55900133
+file /Project/Models/Sponza/Sponza_mat15.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/2775690330959970771.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/7815564343179553343.jpg"
+NormalTexturePath "/Project/Models/Sponza/2374361008830720677.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material 813e4e2b23784593b9a59519d9ec5502
+use model:/Project/Models/Sponza/Sponza.gltf#12
+default fd7fc74c180a48d6
+file /Project/Models/Sponza/Sponza_mat12.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/white.png"
+Metallic 00000000 # 0
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath ""
+NormalTexturePath ""
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material 835eb0dbdb1045eb90a47e76cbc6a92f
+use model:/Project/Models/Duck/Duck.gltf#1
+default 1e11f76353b3873b
+file /Project/Models/Duck/Duck_mat1.frtmat.yml
+DiffuseAlbedo 3f800000 00000000 00000000 3f800000 # 1 0 0 1
+BaseColorTexturePath "/Project/Models/Duck/DuckCM.png"
+Metallic 3f800000 # 1
+Roughness 00000000 # 0
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath ""
+NormalTexturePath ""
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material 972e141931c0417d9b72bc9c5a651cd4
+use model:/Project/Models/Sponza/Sponza.gltf#11
+default bfaf6c7040a1ddd0
+file /Project/Models/Sponza/Sponza_mat11.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/6151467286084645207.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/8783994986360286082.jpg"
+NormalTexturePath "/Project/Models/Sponza/7645212358685992005.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material a5737728d59f41aa91114cc08654f84b
+use model:/Project/Models/Duck/Duck.gltf#0
+default c2bbf962caeec943
+file /Project/Models/Duck/Duck_mat0.frtmat.yml
+DiffuseAlbedo 3f800000 3f800000 3f800000 3f800000 # 1 1 1 1
+BaseColorTexturePath "/Project/Models/Duck/DuckCM.png"
+Metallic 00000000 # 0
+Roughness 3f666666 # 0.9
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath ""
+NormalTexturePath ""
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material a843e4d9a7e349d9867a62ed740aafeb
+use standalone
+default a386840526b34507
+file /Project/Models/Pillar/pillar_mat0.frtmat.yml
+DiffuseAlbedo 3dcccccd 3e99999a 3e99999a 3f800000 # 0.1 0.3 0.3 1
+BaseColorTexturePath ""
+Metallic 3f800000 # 1
+Roughness 3ca3d70a # 0.02
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath ""
+NormalTexturePath ""
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000000
+
+material a9b169d970484361a22a839263980f13
+use model:/Project/Models/Sponza/Sponza.gltf#22
+default 4ad4f8f261f949a5
+file /Project/Models/Sponza/Sponza_mat22.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/8481240838833932244.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/17556969131407844942.jpg"
+NormalTexturePath "/Project/Models/Sponza/10381718147657362067.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material ab0ee79af9514b58bf577ddc36390e89
+use model:/Project/Models/Sponza/Sponza.gltf#9
+default 97a66980db86211b
+file /Project/Models/Sponza/Sponza_mat9.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/7441062115984513793.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/8114461559286000061.jpg"
+NormalTexturePath "/Project/Models/Sponza/6667038893015345571.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material b620add87bc04d4980920177fc477f8b
+use model:/Project/Models/Sponza/Sponza.gltf#23
+default 7838217c3db3ced2
+file /Project/Models/Sponza/Sponza_mat23.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/6772804448157695701.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/13196865903111448057.jpg"
+NormalTexturePath "/Project/Models/Sponza/759203620573749278.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material bdb346ce1e0e42d894ae37a1faca3849
+use model:/Project/Models/Sponza/Sponza.gltf#24
+default f4a8b609cf583465
+file /Project/Models/Sponza/Sponza_mat24.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/2969916736137545357.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/8747919177698443163.jpg"
+NormalTexturePath "/Project/Models/Sponza/14118779221266351425.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material c2bc1aad67ca4fa9a47ae0635cf160bc
+use model:/Project/Models/Sponza/Sponza.gltf#21
+default 7f31fbcd662d7c70
+file /Project/Models/Sponza/Sponza_mat21.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/755318871556304029.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/2411100444841994089.jpg"
+NormalTexturePath "/Project/Models/Sponza/3827035219084910048.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material c4e53629e3bd4d508ded5b88f25957ee
+use none
+default a386840526b34507
+file /Project/Light/light_mat2.frtmat.yml
+DiffuseAlbedo 3f800000 3f800000 3f800000 3f800000 # 1 1 1 1
+BaseColorTexturePath ""
+Metallic 00000000 # 0
+Roughness 3f800000 # 1
+Emissive 3f800000 3f800000 3f800000 3f800000 # 1 1 1 1
+EmissiveIntensity 41a00000 # 20
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath ""
+NormalTexturePath ""
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000000
+
+material c5c49faccece454e861b2e9f7f3804a7
+use model:/Project/Models/Sponza/Sponza.gltf#0
+default 3278c76e06c3cbde
+file /Project/Models/Sponza/Sponza_mat0.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/5061699253647017043.png"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/11872827283454512094.jpg"
+NormalTexturePath "/Project/Models/Sponza/8773302468495022225.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode mask
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided true
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material c81bcbbe276348d4bab36212bbb00b0b
+use model:/Project/Models/Skull/scene.gltf#1
+default 89484444090bf4dd
+file /Project/Models/Skull/scene_mat1.frtmat.yml
+DiffuseAlbedo 3f800000 3f800000 3f800000 3f800000 # 1 1 1 1
+BaseColorTexturePath "/Project/Models/Skull/textures/defaultMat_baseColor.jpeg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath ""
+NormalTexturePath ""
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material d1e2edc56c064675ba80fe4925d8d47a
+use model:/Project/Models/Sponza/Sponza.gltf#10
+default fe7d829538c87162
+file /Project/Models/Sponza/Sponza_mat10.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/11490520546946913238.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/3455394979645218238.jpg"
+NormalTexturePath "/Project/Models/Sponza/3628158980083700836.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material d4e868b39a6a41da97b55926f67468b8
+use model:/Project/Models/Sponza/Sponza.gltf#1
+default 7d158592b9cbbfe2
+file /Project/Models/Sponza/Sponza_mat1.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/8006627369776289000.png"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/715093869573992647.jpg"
+NormalTexturePath "/Project/Models/Sponza/12501374198249454378.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode mask
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided true
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material d63fc279277e4b8d8af8d9908259e8d4
+use model:/Project/Models/Sponza/Sponza.gltf#8
+default 5ace81ebada38fff
+file /Project/Models/Sponza/Sponza_mat8.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/5823059166183034438.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/13824894030729245199.jpg"
+NormalTexturePath "/Project/Models/Sponza/14267839433702832875.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material e0dbc41a908c4a4f83bb004f66ed63e5
+use model:/Project/Models/Sponza/Sponza.gltf#4
+default 2114509213a5e64f
+file /Project/Models/Sponza/Sponza_mat4.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/5792855332885324923.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/11968150294050148237.jpg"
+NormalTexturePath "/Project/Models/Sponza/16299174074766089871.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material e1b3c6014508434ea54b292c01de33e9
+use model:/Project/Models/Sponza/Sponza.gltf#19
+default 5151f36680dc7071
+file /Project/Models/Sponza/Sponza_mat19.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/9288698199695299068.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/466164707995436622.jpg"
+NormalTexturePath "/Project/Models/Sponza/4910669866631290573.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material f09b2480ae1c48129a572d564c085e3b
+use model:/Project/Models/Sponza/Sponza.gltf#5
+default c7e984d9b86e1afb
+file /Project/Models/Sponza/Sponza_mat5.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/14650633544276105767.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/4871783166746854860.jpg"
+NormalTexturePath "/Project/Models/Sponza/2051777328469649772.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
+
+material f5a1b757d6b047deb0b6696adeb8e6f3
+use model:/Project/Models/Sponza/Sponza.gltf#2
+default 00d5f3ee3801a50f
+file /Project/Models/Sponza/Sponza_mat2.frtmat.yml
+DiffuseAlbedo 3f16872b 3f16872b 3f16872b 3f800000 # 0.588 0.588 0.588 1
+BaseColorTexturePath "/Project/Models/Sponza/7268504077753552595.jpg"
+Metallic 3f800000 # 1
+Roughness 3f800000 # 1
+Emissive 00000000 00000000 00000000 3f800000 # 0 0 0 1
+EmissiveIntensity 00000000 # 0
+EmissiveTexturePath ""
+MetallicRoughnessTexturePath "/Project/Models/Sponza/8503262930880235456.jpg"
+NormalTexturePath "/Project/Models/Sponza/4477655471536070370.jpg"
+NormalScale 3f800000 # 1
+OcclusionTexturePath ""
+OcclusionStrength 3f800000 # 1
+AlphaMode opaque
+AlphaCutoff 3f000000 # 0.5
+bDoubleSided false
+SpecularFactor 3f800000 # 1
+Ior 3fc00000 # 1.5
+Transmission 00000000 # 0
+Flags 00000001
