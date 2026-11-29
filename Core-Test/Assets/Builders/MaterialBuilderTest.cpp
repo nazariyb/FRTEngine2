@@ -14,7 +14,11 @@
 //   names nothing (its id and path hint said), one whose output is no frt.Material or not this build's, and a model's
 //   `material:` sub-asset (not even asked for); DATA009 for a `base:` that is no asset reference; TYPE001 for a record or
 //   document of another type;
-// - the builder is facet None (one output for every target) and buckets its values under "Material".
+// - the builder is facet None (one output for every target), buckets its values under "Material", carries its
+//   BuilderVersions.inl row's GUID and is a Core builder of the registry in dev builds; its key golden: the KeyBlob part the
+//   builder decides (its name, its row's version, the build system's, no settings, alike for Win64-D3D12 and
+//   Win64-Headless) byte for byte, and the inputs a build records (the frt.Material Schema input, the base's Header, no
+//   file or path for a `.frt` document).
 // The builder is dev-only (Release registers none): every case skips in Release. Its CBuildService cases (base chains,
 // restarts, a base edit's rebuild) and its legacy input wait for piece L7's routing and conversion.
 #include <gtest/gtest.h>
@@ -29,6 +33,10 @@
 #include "Assets/Types/DataTypesTestTypes.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/BuilderGuard.h"
+#include "Assets/BuildSystem.h"
+#include "Assets/KeyWriter.h"
+#include "Assets/Pipeline/BuilderRegistry.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Builders/DataAssetBuilder.h"
 #include "Assets/Pipeline/Builders/MaterialBuilder.h"
@@ -64,6 +72,15 @@ constexpr const char* TextureGuids[] = {
 	"93c4d5e6f7084dcc0b1a29384756620c", "a4d5e6f708194edd1c2b3a495867731d",
 };
 constexpr FStringLiteral MaterialPath = "/Project/Materials/Rock.frt";
+// The KeyBlob part the Material builder decides (TheKeyGolden...), as hex in KeyWriter's encoding (fields sorted by name):
+// 4 fields; BuildSystem = the build system's GUID; Builder = "Material"; Settings = an empty record; Version = the Material
+// row's GUID 2404c31fccfa4440be0e4f443b0d7e08.
+constexpr FStringLiteral MaterialKeyGolden =
+	"04"
+	"020b4275696c6453797374656d" "ce6d5c7337ad4744bc819ba8f40ed235"
+	"01074275696c646572" "084d6174657269616c"
+	"030853657474696e6773" "00"
+	"020756657273696f6e" "2404c31fccfa4440be0e4f443b0d7e08";
 constexpr FStringLiteral BasePath = "/Project/Materials/Base.frt";
 
 reflect::TypeId MaterialType ()
@@ -616,4 +633,64 @@ TEST(MaterialBuilderTest, TheBuilderIsFacetNoneAndBucketsItsValuesUnderMaterial)
 	EXPECT_EQ(info.Cache, ECachePolicy::Store);
 	EXPECT_TRUE(info.bDeterministic);
 	EXPECT_FALSE(info.bNeedsRhi);
+}
+
+TEST(MaterialBuilderTest, TheBuilderCarriesItsRowsVersionAndIsACoreBuilder)
+{
+	const SAssetBuilderInfo& info = GetMaterialBuilder().GetInfo();
+	const SBuilderInfo* const row = FindBuilder(MaterialBuilderName);
+	ASSERT_NE(row, nullptr) << "Assets/BuilderVersions.inl has a Material row";
+	EXPECT_EQ(info.Version, row->Version);
+	EXPECT_TRUE(info.Version.IsValid());
+	for (const SBuilderInfo& other : GetBuilders())
+	{
+		EXPECT_TRUE(FStringView(other.Name) == FStringView(row->Name) || other.Version != row->Version) << "a fresh GUID: " << other.Name.CStr();
+	}
+#if FRT_WITH_DEV_TOOLS
+	const std::optional<SRegisteredBuilder> registered = CBuilderRegistry::Get().Find(MaterialBuilderName);
+	ASSERT_TRUE(registered.has_value());
+	EXPECT_EQ(registered->Builder, &GetMaterialBuilder());
+	EXPECT_EQ(registered->Origin, EBuilderOrigin::Core);
+#endif
+}
+
+TEST(MaterialBuilderTest, TheKeyGoldenIsTheRowsVersionNoSettingsForEveryTargetAndTheInputsABuildRecords)
+{
+	FRT_SKIP_WITHOUT_DEV_TOOLS();
+	// What the build service's KeyBlob takes from the builder (BuildService.cpp MakeKeyBlob: the Core builder's header, then
+	// its settings), for both targets of facet None: a material has no settings.
+	const IAssetBuilder& builder = GetMaterialBuilder();
+	const auto blobFor = [&] (const STargetView& Target)
+	{
+		CKeyWriter key;
+		key.WriteStr("Builder", builder.GetInfo().Name);
+		key.WriteGuid("Version", builder.GetInfo().Version);
+		key.WriteGuid("BuildSystem", BuildSystemVersion);
+		key.BeginRecord("Settings");
+		builder.WriteKeySettings(SResolvedSettings {}, Target, key);
+		key.EndRecord();
+		return key.Finish().value_or(std::vector<uint8> {});
+	};
+	const std::vector<uint8> d3d12 = blobFor(STargetView { "D3D12", "Win64-D3D12" });
+	const std::vector<uint8> headless = blobFor(STargetView { "None", "Win64-Headless" });
+	EXPECT_EQ(d3d12, headless) << "facet None: one key for every target";
+	FString hex;
+	for (const uint8 byte : d3d12)
+	{
+		hex.AppendFormat("{:02x}", byte);
+	}
+	// The golden: changes with the row's GUID (C7d gives it another), the build system's version or the key encoding.
+	EXPECT_EQ(hex, FStringView(MaterialKeyGolden)) << hex.CStr();
+
+	// The inputs a build records besides its source: the type's schema and the base's output, nothing else for a document.
+	const std::vector<uint8> base = BuildBase("roughness: 0.5\n");
+	CFakeBuildContext context = MakeContext(Document(BaseLine(BaseGuid).View()));
+	ServeBase(context, BaseGuid, base);
+	ASSERT_TRUE(BuildHeader(builder, context).has_value()) << context.Describe().CStr();
+	EXPECT_EQ(context.SourceReads, 1u);
+	EXPECT_EQ(context.TypesAsked, std::vector<FString> { FString("frt.Material") });
+	ASSERT_EQ(context.UpstreamsAsked.size(), 1u);
+	EXPECT_EQ(context.UpstreamsAsked[0].first, (SAssetId { MakeGuid(BaseGuid), 0u }));
+	EXPECT_TRUE(context.FilesAsked.empty());
+	EXPECT_TRUE(context.PathsAsked.empty()) << "a .frt material's references are GUIDs: no Build:Path input";
 }

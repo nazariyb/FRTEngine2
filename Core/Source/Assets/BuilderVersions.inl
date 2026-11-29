@@ -83,3 +83,31 @@ FRT_BUILDER("DataTable", "6066f56bcb3c406fb530f37117b4ee22", "a9ae87c09adfa04a",
 	"Core/Source/Reflect/Upgrade.cpp;"
 	"Core/Source/Assets/AssetId.cpp;"
 	"Core/Source/Platform/TextDecoding.cpp")
+
+// frt.Material documents (M7 piece B7): the present mask and SMaterialData's cooked stream, inline in its §11.3 Header, a
+// `base:` read back and layered under the document. The sources are the builder, the material's reflected data (its
+// descriptors and the mask), the cooked-to-tree reader a base is read with, the legacy conversion and its v1 line reader
+// (until C7d deletes the legacy input), the DataAsset builder's shared helpers, and the DataAsset row's sources (the
+// document's way to the stream). frt.Material's own schema and defaults (EAlphaMode's names in Material.h among them) enter
+// each step's key as its recorded Schema input.
+FRT_BUILDER("Material", "2404c31fccfa4440be0e4f443b0d7e08", "34d56c367d989d8e",
+	"Core/Source/Assets/Pipeline/Builders/MaterialBuilder.*;"
+	"Core/Source/Graphics/Render/MaterialData.*;"
+	"Core/Source/Reflect/CookedTreeReader.cpp;"
+	"Core/Source/Assets/Pipeline/Importers/LegacyMaterialTree.*;"
+	"Core/Source/Assets/Pipeline/Importers/LegacyTextReader.*;"
+	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"
+	"Core/Source/Assets/Types/CookedContainer.*;"
+	"Core/Source/Reflect/TreeWalkers.cpp;"
+	"Core/Source/Reflect/CookedWriter.*;"
+	"Core/Source/Reflect/CustomOps.h;"
+	"Core/Source/Reflect/KindConversion.cpp;"
+	"Core/Source/Reflect/DataTree.cpp;"
+	"Core/Source/Reflect/DataTreeEdit.cpp;"
+	"Core/Source/Reflect/DataTreeYaml.cpp;"
+	"Core/Source/Reflect/DataTreeArchive.cpp;"
+	"Core/Source/Reflect/DataNodeRef.cpp;"
+	"Core/Source/Reflect/DefaultsTree.cpp;"
+	"Core/Source/Reflect/Upgrade.cpp;"
+	"Core/Source/Assets/AssetId.cpp;"
+	"Core/Source/Platform/TextDecoding.cpp")
