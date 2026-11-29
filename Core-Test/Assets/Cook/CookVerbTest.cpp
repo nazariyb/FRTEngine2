@@ -166,7 +166,7 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 
 	const test::SProcessResult dumpRegistry = run({ "dump", "cooked-registry", FString::FromPath(cooked / "Content" / CookedRegistryFileName.ToPath()) });
 	EXPECT_EQ(dumpRegistry.ExitCode, 0) << dumpRegistry.Output.CStr() << dumpRegistry.Errors.CStr();
-	EXPECT_TRUE(dumpRegistry.Output.Contains(FString::Format("cooked registry: format 1, target {}", targetName))) << dumpRegistry.Output.CStr();
+	EXPECT_TRUE(dumpRegistry.Output.Contains(FString::Format("cooked registry: format 2, target {}", targetName))) << dumpRegistry.Output.CStr();
 	EXPECT_TRUE(dumpRegistry.Output.Contains("this executable mounts it")) << dumpRegistry.Output.CStr();
 #endif
 }

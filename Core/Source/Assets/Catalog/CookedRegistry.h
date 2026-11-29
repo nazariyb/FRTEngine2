@@ -29,10 +29,11 @@
  * (Assets/Cook/CookedRegistryWriter.h); a Release host mounts it at start-up (§8.1 step 6) and reads it through ICatalog;
  * CLooseChunkSource (Assets/Io/LooseChunkSource.h) resolves chunks through its CHUNKS section. Compiled into Release.
  *
- * File format, version 1. Little endian. A fixed header, a section table, then the sections, each at a 16-byte aligned
- * offset with zero padding between them. Every integer is written byte by byte, so the bytes are the same on any host.
+ * File format, version 2 (M7 decision 11: version 1 had no raw records). Little endian. A fixed header, a section table,
+ * then the sections, each at a 16-byte aligned offset with zero padding between them. Every integer is written byte by
+ * byte, so the bytes are the same on any host.
  *
- *   offset  0  "FRTCREG1"                         8  u32 FormatVersion (1)       12 u32 SectionCount (15)
+ *   offset  0  "FRTCREG1"                         8  u32 FormatVersion (2)       12 u32 SectionCount (15)
  *          16  the target's name, 32 bytes, zero padded ("Win64-D3D12")
  *          48  CookId: the BLAKE3-160 of the CHUNKS section's bytes (20 bytes)
  *          68  u32 Flags (bit 0: debug names in NAMES)   72 u32 RecordCount   76 u32 TypeCount   80 u32 ChunkCount
@@ -44,8 +45,12 @@
  *   Ids        Count N: u64 SAssetId64[N], strictly ascending. A record's index is its slot index (lock-free reads).
  *   Records    Count N, columns each padded to 16 bytes: Guid 16 B[N]; SubId u64[N]; FirstChunk u32[N] (its first CHUNKS
  *              entry, ~0 with no chunk); DebugName u32[N] (a NAMES offset, ~0 none); AssetType u16[N] (a TYPES index);
- *              Type u16[N], RowType u16[N] (TYPES indices, 0xFFFF none); Flags u16[N] (1 Override, 2 Primary);
- *              Chunk u16[N]; ChunkCount u16[N].
+ *              Type u16[N], RowType u16[N] (TYPES indices, 0xFFFF none); Flags u16[N] (1 Override, 2 Primary, 4 Raw);
+ *              Chunk u16[N]; ChunkCount u16[N]. A raw record (Flags 4) is an asset of a kind the packager still copies
+ *              raw (Texture, Model, Mesh, InputActionMap, InputAction until their milestones) that a cooked asset's
+ *              Header imports: no chunk (FirstChunk ~0, ChunkCount 0), its asset and reflected types, its mount path
+ *              in NAMES whatever Flags bit 0 says ("file#label" for a sub-asset), and its own PATHS entry - the only
+ *              path a package keeps of a file it ships raw (FindRawMountPath).
  *   Removes    Count 0 in M6: u64 tombstones of lower paks' ids (a Base cook removes nothing).
  *   HardDeps   Count M: u32 Offsets[N + 1] (padded to 16), u64 Targets[M] (canonical ids, padded), u8 Flags[M] (1: a row
  *              of the target table). The preload closure's edges (§8.5 step 1), in a stable order, each target once.
@@ -56,7 +61,8 @@
  *   Paths      Count P: { u64 Hash; u64 Id } ascending, Hash = HashCookedText(mount path): the paths that resolve to each
  *              record as dev's FindByPath resolves them - its own (unless a case-only twin makes it ambiguous) and the
  *              FormerPaths dev gives it (no live file at that path, and the first in file order of the records listing
- *              it). A "path#label" resolves through its file's path and ResolveRow (a row key; M6 cooks no sub-asset).
+ *              it); a raw record's own mount path. A "path#label" resolves through its own entry (a raw record's of a
+ *              sub-asset) or through its file's path and ResolveRow (a row key; the cook converts no sub-asset).
  *   Primary    Count Q: { u64 AliasHash; u64 NameHash; u64 Id; u32 Alias; u32 Name } ascending by (AliasHash,
  *              NameHash), Alias and Name STRINGS offsets: `Alias:Name` resolves as in dev (decision 4).
  *   Bundles    Count 0 until M10.
@@ -66,16 +72,19 @@
  *              (Kind, name bytes), then u32 FormerNames[] (STRINGS offsets) that FormerFirst/FormerCount index.
  *   TypeTables Count 0 until M10.
  *   RowTables  Count 0 until M10.
- *   Names      Count = names: a pool of { u32 Length; Length UTF-8 bytes }; the records' debug names (Flags bit 0).
+ *   Names      Count = names: a pool of { u32 Length; Length UTF-8 bytes }; the records' debug names (Flags bit 0), and
+ *              every raw record's mount path (always).
  *   Strings    Count = strings: the same pool form; type names, former names, primary aliases and names.
  *   Chunks     Count C: 56-byte entries { u32 AssetIdLow; u32 AssetIdHigh; u16 Index; u8 Kind (EIoChunkKind); u8 Codec
  *              (EChunkCodec); u32 StoredSize; u64 Offset (in its asset's chunk file); u32 RawSize; u32 0; RawHash 20 B
  *              (BLAKE3-160 of the raw bytes); u32 0 }, ascending by (asset id, index); an asset's chunks are contiguous
  *              with indices 0, 1, ... in order (decision 33).
  *
- * Mount checks (any failure refuses the whole file with LOAD005, Subject = the file): the size, magic, version and section
- * count; HeaderHash; every section's bounds, alignment and XXH3; Target against the executable's; CookId against CHUNKS;
- * the sections' internal consistency (counts, order, offsets, indices); then the TYPES remap (§5.10 "Type remap at
+ * Mount checks (any failure refuses the whole file with LOAD005, Subject = the file): the size, magic, version (a file of
+ * an older format, written by an older cook, names `FRT.bat package`: a package is always remade with its executable) and
+ * section count; HeaderHash; every section's bounds, alignment and XXH3; Target against the executable's; CookId against
+ * CHUNKS; the sections' internal consistency (counts, order, offsets, indices; a raw record has no chunk and has its mount
+ * path in NAMES); then the TYPES remap (§5.10 "Type remap at
  * mount"): each entry's name - or one of its former names - is looked up in this process (an asset type in
  * CAssetTypeRegistry by FindExact, a reflected type in CTypeRegistry by Find, which follows the runtime's own
  * FormerTypeNames), and TypeVersion, the cook SchemaHash and DefaultsHash must equal the runtime's (LayoutHash too where
@@ -117,7 +126,7 @@ enum class ECookedTypeKind : uint8
 namespace cooked_registry
 {
 inline constexpr char Magic[8] = { 'F', 'R', 'T', 'C', 'R', 'E', 'G', '1' };
-inline constexpr uint32 FormatVersion = 1u;
+inline constexpr uint32 FormatVersion = 2u;
 inline constexpr uint32 SectionCount = static_cast<uint32>(ECookedSection::Count);
 inline constexpr uint32 HeaderFixedBytes = 96u;
 inline constexpr uint32 HeaderHashOffset = 88u;
@@ -134,8 +143,8 @@ inline constexpr uint32 HeaderFlagDebugNames = 1u;
 inline constexpr uint16 TypeFlagLayoutChecked = 1u;
 inline constexpr uint16 RecordFlagOverride = 1u;
 inline constexpr uint16 RecordFlagPrimary = 2u;
-// M7 decision 11 (written and read from format 2, piece I7): a raw record - an asset of a raw-copied kind a cooked asset
-// imports, with no chunk (FirstChunk ~0), its mount path always in NAMES and its own PATHS entry.
+// M7 decision 11 (from format 2): a raw record - an asset of a raw-copied kind a cooked asset imports, with no chunk
+// (FirstChunk ~0), its mount path always in NAMES and its own PATHS entry.
 inline constexpr uint16 RecordFlagRaw = 4u;
 inline constexpr uint8 HardDepFlagRow = 1u;
 inline constexpr uint16 NoTypeIndex = 0xFFFFu;
@@ -235,9 +244,10 @@ public:
 	// The record's debug name (NAMES), or "<16 hex digits>" without one.
 	void GetDebugName (SAssetId64 Id, FString& Out) const override;
 	/**
-	 * The mount path of Id's raw record (RecordFlagRaw: an asset the package copies raw, M7 decision 11), from NAMES; nullopt
-	 * when Id has no record or its record is not raw. The view points into the mounted file. Piece I7 defines it, with
-	 * format 2; ICatalog is unchanged (game ABI). Any thread.
+	 * The mount path of Id's raw record (RecordFlagRaw: an asset the package copies raw, M7 decision 11), from NAMES - a
+	 * sub-asset's is "file#label" - or nullopt when Id is no record's id (an alias is not followed: ResolveAlias first) or
+	 * its record is not raw. The view points into the mounted file. Not on ICatalog, which is unchanged (game ABI): the
+	 * cooked raw-file resolver (Assets/Catalog/RawFilePaths.h) reads it. Any thread.
 	 */
 	[[nodiscard]] std::optional<FStringView> FindRawMountPath (SAssetId64 Id) const;
 	[[nodiscard]] bool IsInitialScanComplete () const override { return true; }
@@ -290,8 +300,8 @@ public:
 
 	/**
 	 * The deterministic text dump of `assets dump cooked-registry` (decision 48): the header, every section's count and
-	 * hash, the types, then each record with its chunks and hard dependencies, aliases, paths and primary names, every
-	 * list in file order. Equal files give equal dumps.
+	 * hash, the types, then each record with its chunks and hard dependencies (a raw record with its mount path), aliases,
+	 * paths and primary names, every list in file order. Equal files give equal dumps.
 	 */
 	void DumpText (FString& Out) const;
 
