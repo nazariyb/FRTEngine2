@@ -47,6 +47,7 @@ class CDocumentSet;
 class CFileWatcherService;
 class CIoDispatcher;
 class CLoadSet;
+class CMaterialBridge;
 class CMountTable;
 class CStreamableManager;
 class ICatalog;
@@ -129,7 +130,9 @@ struct SAssetStageFigures
  *   then the I/O backend, the dispatcher over CDdcChunkSource (dev) or CLooseChunkSource (cooked), the build service (dev,
  *   CreateBuildService), the slot table (and, cooked, every record's slot at its record index, §8.2), the streamable
  *   manager over CRegistryCatalog or the cooked registry with the stage's Global and Module sets, CAssetManager over both,
- *   the CpuData pool handed to the data types (SetDataTypesPool) and watching the memory pool's high-water mark, and the
+ *   the CpuData pool handed to the data types (SetDataTypesPool) and watching the memory pool's high-water mark, the
+ *   material bridge (Assets/Types/MaterialType.h; M7 decision 4), installed with SetMaterialBridge - with, in dev, the
+ *   registry's raw-file resolver (decision 10) - after remembering the bridge installed before it, and the
  *   [Assets] keys: CpuDataBudgetMB (512), FinalizeBudgetMs (2), SoftCacheMinFrames (120), SyncLoadPolicy (Count | Fail),
  *   GpuDecompression (Auto | Off), IoStagingMB (128). It logs `[assets] stage: backend=<name> target=<T> source=ddc|loose`.
  *
@@ -145,8 +148,9 @@ struct SAssetStageFigures
  * Pump keeps running engine-only work. ShutDown last, after the renderer detached (decision 50), once: the build
  * service and the registry quiesced when no UnloadGameModuleForExit did (the drain would bury their work in flight),
  * the sets cleared, the leak report, the dispatcher's DrainForBarrier, the pool's CancelAllAndDrain, every remaining
- * slot unloaded through its type (in Release the only release of game payloads, which prints the exit line), the data
- * types' pool and table placeholders released, then the asset manager, the streamable manager, the build service, the
+ * slot unloaded through its type (in Release the only release of game payloads, which prints the exit line), the material
+ * bridge put back to the one installed before StartUp (null outside tests) and destroyed (its live materials stay valid
+ * for whoever still holds them), the data types' pool and table placeholders released, then the asset manager, the streamable manager, the build service, the
  * dispatcher, the chunk source, the backend, the slot table (every exported slot function a no-op from then on), the
  * catalog and the registry (CAssetRegistry::ShutDown, no second snapshot), the VCS providers and the owner locks. The
  * build service goes before the dispatcher and the chunk source it publishes into and closes files through
@@ -202,6 +206,9 @@ public:
 	// façade's materials (M7 decisions 6, 48). ShutDown and the exit barrier clear it before their leak reports. Asserted:
 	// between a successful StartUp and ShutDown.
 	[[nodiscard]] assets::CLoadSet& GetGlobalAssets () const;
+	// The stage's material bridge (M7 decision 4), installed from StartUp to ShutDown: what CEngine attaches the material
+	// façade with (decision 48). Null before StartUp made it and after ShutDown.
+	[[nodiscard]] assets::CMaterialBridge* GetMaterialBridge () const noexcept;
 	[[nodiscard]] EAssetStageMode GetMode () const noexcept;
 
 	// ---- Engine operations (CStreamableManager::CEngineAccess, which only the stage, the renderer and tests reach) ----

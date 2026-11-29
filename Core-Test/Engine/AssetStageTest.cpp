@@ -26,6 +26,9 @@
 // - lifetimes (decision 50): a game-module static holding a Core asset is named by the exit's leak report and released
 //   at DLL_PROCESS_DETACH without touching freed memory; the exit barrier clears the engine's Global set before its leak
 //   report (M7 decision 6), so a slot the set alone holds is no leak and one a host's pointer holds too is reported once;
+//   a stage shut down under a material library still attached to it (M7 decision 48) leaves the library detached - a later
+//   call hands out a transient of its default, its bridge no longer installed - and destroying the library afterwards
+//   touches no stage state, while every material it handed out stays valid;
 //   a pointer released after ShutDown is a no-op; a cooked stage
 //   shuts down with Cached data and unloads every slot (the Release path); a ShutDown with no exit before it destroys a
 //   worker-built table nobody finalized through its type although its drain moved the pool's epoch, and ends while the
@@ -100,6 +103,11 @@
 #include "Engine/Engine.h"
 #include "Engine/GameModule.h"
 #include "EnginePaths.h"
+#include "Graphics/MaterialTestAccess.h"
+#include "Graphics/Render/Material.h"
+#include "Graphics/Render/MaterialLibrary.h"
+#include "Graphics/Render/MaterialLibraryAttach.h"
+#include "Assets/Types/MaterialType.h"
 #include "Jobs/WorkerPool.h"
 #include "Memory/MemoryPool.h"
 #include "Platform/FileSystem.h"
@@ -1468,6 +1476,48 @@ TEST_F(AssetStageTest, ASlotTheGlobalSetAndAHostsPointerBothHoldIsReportedOnceAt
 	EXPECT_EQ(SStageWorld::Table().GetCount(blob.GetSlot(), ESlotCount::Public), 1u) << "the host's ref";
 	blob.Reset();
 	World->Stage->ShutDown();
+}
+
+// M7 decision 48: CEngine detaches the material library before the stage shuts down, but a stage that goes first leaves no
+// pointer behind either. The library notices its stage's bridge is no longer installed: it is detached from then on (a new
+// path gets a transient of its default; a path it handed out still gives that material), and destroying it touches no stage
+// state (Debug asserts any use of the dead manager, set or bridge). What it handed out stays valid: the bridge dropped only
+// its own references.
+TEST_F(AssetStageTest, AStageShutDownUnderAnAttachedMaterialLibraryLeavesItDetachedAndItsDestructionTouchesNoStage)
+{
+	FRT_TEST_MEMORY_POOL();
+	ASSERT_TRUE(WriteProjectFile(Tree->Root, "Materials/Brick.frt", "$type: frt.Material\n$version: 4\nroughness: 0.25\n",
+		"0d1c2b3a4f5e46d7a8b9c0d1e2f3a4b5"));
+	Start();
+	const std::shared_ptr<const CMountTable> previousMounts = paths::GetMountTable();
+	paths::SetMountTable(World->Mounts);
+	const std::filesystem::path brickPath = ProjectDirOf(Tree->Root) / "Content" / "Materials" / "Brick.frt";
+	auto library = std::make_unique<graphics::CMaterialLibrary>();
+	graphics::SMaterialLibraryAttach attach;
+	attach.Assets = &World->Assets();
+	attach.GlobalSet = &World->Stage->GetGlobalAssets();
+	attach.Bridge = World->Stage->GetMaterialBridge();
+	test::CMaterialTestAccess::Engine(*library).Attach(attach);
+	memory::TRefShared<graphics::SMaterial> brick;
+	{
+		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
+		brick = library->LoadOrCreateMaterial(brickPath, graphics::SMaterial {});
+		ASSERT_TRUE(phase.End(30.0));
+	}
+	ASSERT_TRUE(brick);
+	EXPECT_EQ(brick->Roughness, 0.25f) << "attached: loaded as an asset";
+
+	World->Exit();
+	EXPECT_EQ(GetInstalledMaterialBridge(), nullptr) << "the stage put back the bridge it found (none)";
+	graphics::SMaterial fallback;
+	fallback.Roughness = 0.4f;
+	const memory::TRefShared<graphics::SMaterial> later = library->LoadOrCreateMaterial(ProjectDirOf(Tree->Root) / "Content" / "Other.frt", fallback);
+	EXPECT_EQ(later->Roughness, 0.4f) << "detached: a transient of the caller's default";
+	const memory::TRefShared<graphics::SMaterial> again = library->LoadOrCreateMaterial(brickPath, fallback);
+	EXPECT_EQ(again.GetRawIgnoringLifetime(), brick.GetRawIgnoringLifetime()) << "a path it handed out gives that material";
+	library.reset();
+	EXPECT_EQ(brick->Roughness, 0.25f) << "what it handed out stays valid";
+	paths::SetMountTable(previousMounts);
 }
 
 // After ShutDown every exported slot function is a no-op: a pointer the stage outlived does nothing when it goes.

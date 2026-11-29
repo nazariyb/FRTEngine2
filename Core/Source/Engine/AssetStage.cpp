@@ -14,6 +14,7 @@
 #include "Assets/AssetRegistry.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Catalog/Catalog.h"
+#include "Assets/Catalog/RawFilePaths.h"
 #include "Assets/Catalog/CookedRegistry.h"
 #include "Assets/Catalog/RegistryCatalog.h"
 #include "Assets/DerivedDataCache.h"
@@ -36,6 +37,7 @@
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Types/DataAssetType.h"
 #include "Assets/Types/DataTableType.h"
+#include "Assets/Types/MaterialType.h"
 #include "Assets/Vcs/VcsProviderSet.h"
 #include "Config/Config.h"
 #include "Engine/GameModule.h"
@@ -93,6 +95,11 @@ struct CAssetStage::SImpl
 	std::unique_ptr<assets::CLoadSet> ModuleSet;
 	std::unique_ptr<CStreamableManager> Manager;
 	std::unique_ptr<assets::CAssetManager> Assets;
+	// M7 decision 4: the stage's material bridge, installed from StartUp to ShutDown, and the bridge it found installed
+	// (a test's scoped one, else null), which ShutDown puts back; in dev the registry's raw-file resolver it uses.
+	std::unique_ptr<assets::CMaterialBridge> MaterialBridge;
+	assets::CMaterialBridge* PreviousMaterialBridge = nullptr;
+	std::unique_ptr<assets::IRawFilePaths> RawFilePaths;
 	uint64 StartBuilds = 0u;
 	uint64 StartReads = 0u;
 	// The leak report's lines already logged (the exit barrier's, in dev): ShutDown's report repeats none of them.
@@ -649,6 +656,19 @@ bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
 	{
 		pool.WatchHighWater(s.Desc.MemoryPool, assets::CpuDataHighWaterBytes);
 	}
+	// The material bridge (M7 decision 4): one live SMaterial per material GUID for the stage's life, installed for the
+	// material asset type and the façade; in dev it turns decided texture ids into files through the registry (decision
+	// 10; Release's cooked resolver is installed by piece R7b).
+	s.MaterialBridge = std::make_unique<assets::CMaterialBridge>();
+	s.PreviousMaterialBridge = assets::GetInstalledMaterialBridge();
+	assets::SetMaterialBridge(s.MaterialBridge.get());
+#if FRT_WITH_DEV_TOOLS
+	if (s.Registry != nullptr && s.Desc.Mounts != nullptr)
+	{
+		s.RawFilePaths = assets::CreateRegistryRawFilePaths(*s.Registry, *s.Desc.Mounts);
+		s.MaterialBridge->SetRawFilePaths(s.RawFilePaths.get());
+	}
+#endif
 #if FRT_WITH_DEV_TOOLS
 	s.StartBuilds = s.BuildService != nullptr ? s.BuildService->GetCounters().Builds : 0u;
 #endif
@@ -811,6 +831,15 @@ void CAssetStage::ShutDown ()
 		}
 		(void)engine.UnloadAll();
 		(void)s.Dispatcher->DrainCompletions([] (assets::SIoGroupResult&) {});
+		// Every slot unloaded: the material bridge goes (M7 decision 4), the bridge found at StartUp installed again. Only
+		// its references go: a live material a model or the façade still holds stays valid.
+		if (s.MaterialBridge != nullptr)
+		{
+			frt_assert(assets::GetInstalledMaterialBridge() == s.MaterialBridge.get());
+			assets::SetMaterialBridge(s.PreviousMaterialBridge);
+			s.MaterialBridge.reset();
+			s.RawFilePaths.reset();
+		}
 		if (!s.bExitLinePrinted)
 		{
 			log::Info(log::Assets, "exit: released {} game payloads, {} leaked", gamePayloads, leaked);
@@ -930,6 +959,11 @@ assets::CLoadSet& CAssetStage::GetModuleAssets () const
 {
 	frt_assert(Impl->ModuleSet != nullptr);
 	return *Impl->ModuleSet;
+}
+
+assets::CMaterialBridge* CAssetStage::GetMaterialBridge () const noexcept
+{
+	return Impl->MaterialBridge.get();
 }
 
 assets::CLoadSet& CAssetStage::GetGlobalAssets () const

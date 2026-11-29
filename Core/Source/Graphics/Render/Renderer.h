@@ -74,8 +74,9 @@ public:
 	CRenderer () = delete;
 	// WorkerPool: the engine's, which texture streaming decodes on; it outlives the renderer.
 	// ShaderCache: where programs come from (the engine's DDC in dev builds, else every one compiled);
-	// its store outlives the renderer too. FileWatcher: what materials and shader programs hot
-	// reload through (the engine's, in dev builds), outliving the renderer; null reloads nothing.
+	// its store outlives the renderer too. FileWatcher: what shader programs hot reload through (the
+	// engine's, in dev builds), outliving the renderer; null reloads nothing. Materials reload through
+	// the asset pipeline (asset-manager M7 decision 23), not through the renderer.
 	CRenderer (CWindow* Window, jobs::CWorkerPool& WorkerPool, const rhi::SShaderCacheSettings& ShaderCache = {},
 		assets::CFileWatcherService* FileWatcher = nullptr);
 	~CRenderer ();

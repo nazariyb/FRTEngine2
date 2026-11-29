@@ -22,6 +22,7 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Manager/LoadSet.h"
+#include "Assets/Meta/AssetCommands.h"
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
@@ -39,6 +40,7 @@
 #include "Engine/GameModule.h"
 #include "Entity.h"
 #include "Functional/FunctionRef.h"
+#include "Hash/StableHash.h"
 #include "WorldScene.h"
 #include "Graphics/Camera.h"
 #include "Graphics/Render/MaterialLibrary.h"
@@ -326,6 +328,81 @@ FString ReadFileText (const std::filesystem::path& File)
 }
 
 /**
+ * The smoke's material edit (M7 piece R7a), format-agnostic: the material file's top-level `roughness:` line - a line that
+ * starts with it, at column 0 - replaced by `roughness: <Roughness>` (LF), or that line appended when there is none, every
+ * other byte kept; a legacy `.frtmat.yml` (v2, v3, the v4 body under its header) and a `.frt` document both spell the root
+ * key so, so the edit works before and after the migrations. Written through the scratch copy's asset writer (a journalled
+ * WriteFile whose precondition is the bytes read), as the editor saves. Empty when it was written; else why not.
+ */
+FString WriteMaterialRoughness (CEngine& Engine, const std::filesystem::path& File, float Roughness)
+{
+	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	assets::CAssetRepairs* repairs = registry != nullptr ? registry->GetRepairs() : nullptr;
+	if (repairs == nullptr || !registry->IsWriter())
+	{
+		return "this run is not the project's asset writer";
+	}
+	const assets::CMountTable& mounts = registry->GetMounts();
+	const assets::SMount* mount = mounts.FindContaining(File);
+	const std::optional<FString> mountPath = paths::ToMountPath(File);
+	assets::CAssetWriter* writer = mount != nullptr ? repairs->GetWriterOf(mount->Id) : nullptr;
+	if (writer == nullptr || !mountPath.has_value())
+	{
+		return "no asset writer writes it";
+	}
+	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(File);
+	if (!bytes.has_value())
+	{
+		return "it cannot be read";
+	}
+	const FStringView text(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()));
+	const FString line = FString::Format("roughness: {}\n", Roughness);
+	FString edited;
+	bool bReplaced = false;
+	uint32 start = 0u;
+	while (start < text.Len())
+	{
+		const uint32 newline = text.Find('\n', start);
+		const uint32 end = newline != FStringView::NotFound ? newline + 1u : text.Len();
+		const FStringView current = text.Mid(start, end - start);
+		if (!bReplaced && current.StartsWith("roughness:"))
+		{
+			edited += line;
+			bReplaced = true;
+		}
+		else
+		{
+			edited += current;
+		}
+		start = end;
+	}
+	if (!bReplaced)
+	{
+		if (!edited.IsEmpty() && !edited.EndsWith('\n'))
+		{
+			edited += "\n";
+		}
+		edited += line;
+	}
+	assets::SAssetOp op;
+	op.Id = assets::SGuid::NewRandom();
+	op.Verb = "smoke-edit-material";
+	assets::SAssetOpStep& step = op.Steps.emplace_back();
+	step.Kind = assets::EAssetOpStep::WriteFile;
+	step.Path = *mountPath;
+	step.Bytes.assign(edited.View().AsBytes().begin(), edited.View().AsBytes().end());
+	step.Prior = assets::EAssetOpPrior::Holds;
+	step.PriorHash = hash::HashContent(*bytes);
+	const assets::SAssetCommandResult result = assets::RunAssetOp(*writer, std::move(op));
+	if (!result.IsOk() || result.Report.bStale)
+	{
+		return result.Report.bStale ? FString("it changed on disk since it was read") : !result.Problems.empty() ? result.Problems.front().Message
+			: FString("the write failed");
+	}
+	return FString();
+}
+
+/**
  * V19's smoke half on a scratch copy, one step per call (every frame while it runs; Check is the smoke test's): an unsaved
  * inspector edit of the scene's CameraTranslation shows in its payload (a transient build) while the file is unchanged;
  * it survives a module reload (TouchGameBuild: the barrier releases the payload, the resume publishes it again - the
@@ -581,15 +658,16 @@ void CEditorSmokeTest::EditMaterial (CEngine& Engine)
 	{
 		return;
 	}
-	// Rewritten as the editor would save it: the whole document, one value changed.
-	graphics::SMaterial edited = *EditedMaterial;
-	edited.Roughness = EditedMaterial->Roughness < 0.5f ? 0.75f : 0.25f;
+	// The file's roughness line rewritten through the scratch copy's asset writer (WriteMaterialRoughness): the reload
+	// then runs through the asset pipeline (the registry's delta, a shadow load, Finalize into the same live object).
+	const std::filesystem::path file = EditedMaterial->SourcePath;
+	const float roughness = EditedMaterial->Roughness < 0.5f ? 0.75f : 0.25f;
 	MaterialVersion = EditedMaterial->Version;
-	EditedRoughness = edited.Roughness;
-	const assets::ISerializer<graphics::SMaterial>* writer = Engine.GetMaterials().GetSerializers().PickWriter();
-	Check(writer != nullptr && writer->Write(edited.SourcePath, edited),
-		FString::Format("{} rewritten with roughness {}", FString::FromPath(edited.SourcePath.filename()), edited.Roughness));
-	FlushWatcher(Engine, edited.SourcePath.parent_path(), "the material's change");
+	EditedRoughness = roughness;
+	const FString why = WriteMaterialRoughness(Engine, file, roughness);
+	Check(why.IsEmpty(), FString::Format("{} rewritten with roughness {}{}{}", FString::FromPath(file.filename()), roughness,
+		why.IsEmpty() ? "" : ": ", why));
+	FlushWatcher(Engine, file.parent_path(), "the material's change");
 }
 
 void CEditorSmokeTest::CheckMaterialReloaded ()
