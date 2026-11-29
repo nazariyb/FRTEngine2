@@ -266,6 +266,12 @@ FString CCookedRegistry::SImpl::Parse (const SCookedMountOptions& Options)
 		return "is not a cooked registry (no FRTCREG1 magic)";
 	}
 	const uint32 version = LoadU32(header + 8);
+	if (version < FormatVersion)
+	{
+		// An older cook's (format 1 has no raw records, M7 decision 11): a package is always remade with its executable.
+		return FString::Format("has format version {}, an older cook's; this executable reads version {}: package the game again "
+			"(FRT.bat package), which cooks it anew", version, FormatVersion);
+	}
 	if (version != FormatVersion)
 	{
 		return FString::Format("has format version {}; this executable reads version {}", version, FormatVersion);
@@ -517,6 +523,12 @@ FString CCookedRegistry::SImpl::ParseSections ()
 			{
 				return malformed(ECookedSection::Records, FString::Format("the debug name of record {} is not in NAMES", Hex64(Ids[i])));
 			}
+			// A raw record (decision 11): a file the package ships raw, named by its mount path, with nothing to load.
+			if ((RecordFlags[i] & RecordFlagRaw) != 0u
+				&& (ChunkCount[i] != 0u || FirstChunk[i] != NoChunk || DebugName[i] == NoString || ReadPoolString(NamesPool, DebugName[i])->IsEmpty()))
+			{
+				return malformed(ECookedSection::Records, FString::Format("raw record {} has a chunk or no mount path in NAMES", Hex64(Ids[i])));
+			}
 		}
 	}
 
@@ -578,7 +590,7 @@ FString CCookedRegistry::SImpl::ParseSections ()
 		}
 	}
 
-	// REMOVES, CLOSURE, BUNDLES, TYPETABLES, ROWTABLES: written empty in format 1 (M10 and M12 fill them).
+	// REMOVES, CLOSURE, BUNDLES, TYPETABLES, ROWTABLES: written empty (M10 and M12 fill them).
 	for (const ECookedSection empty : { ECookedSection::Removes, ECookedSection::Closure, ECookedSection::Bundles, ECookedSection::TypeTables,
 		ECookedSection::RowTables })
 	{
@@ -849,7 +861,7 @@ std::optional<SAssetId64> CCookedRegistry::ResolvePath (FStringView MountPath) c
 	}
 	// A sub-entry path, split as dev's FindByPath splits it: before each '#' from the last to the first (one at offset 0
 	// names no file), the first file part PATHS holds deciding. Its label is a row key of that table (ResolveRow); a label
-	// holding ':' names an imported sub-asset, which M6 does not cook.
+	// holding ':' names an imported sub-asset, which the cook does not convert (a raw record's own path answered above).
 	for (uint32 split = MountPath.Len(); split > 1u; --split)
 	{
 		if (MountPath[split - 1u] != '#')
@@ -892,6 +904,17 @@ std::optional<SAssetId64> CCookedRegistry::ResolveRow (SAssetId64 Table, FString
 	const SAssetId row { Impl->Guids[*record], MakeSubId(FString::Format("row:{}", RowKey)) };
 	const uint64 id = MakeAssetId64(row).Value;
 	return SAssetId64 { Impl->FindAlias(id).value_or(id) };
+}
+
+std::optional<FStringView> CCookedRegistry::FindRawMountPath (SAssetId64 Id) const
+{
+	const std::optional<uint32> record = Impl->FindRecord(Id.Value);
+	if (!record || (Impl->RecordFlags[*record] & RecordFlagRaw) == 0u)
+	{
+		return std::nullopt;
+	}
+	// The mount checked that a raw record's NAMES entry is there and not empty.
+	return ReadPoolString(Impl->NamesPool, Impl->DebugName[*record]);
 }
 
 void CCookedRegistry::GetDebugName (SAssetId64 Id, FString& Out) const
@@ -1069,8 +1092,14 @@ void CCookedRegistry::DumpText (FString& Out) const
 		Out += "cooked registry: not mounted\n";
 		return;
 	}
-	Out.AppendFormat("cooked registry: format {}, target {}, cook id {}, {} bytes, {} records, {} types, {} chunks{}\n", FormatVersion,
-		Impl->TargetName, Impl->CookId.ToString(), Impl->Bytes.size(), Impl->Ids.size(), Impl->Types.size(), Impl->Chunks.size(),
+	const auto isRaw = [this] (uint32 Record) { return (Impl->RecordFlags[Record] & RecordFlagRaw) != 0u; };
+	uint32 rawRecords = 0u;
+	for (uint32 r = 0u; r < Impl->Ids.size(); ++r)
+	{
+		rawRecords += isRaw(r) ? 1u : 0u;
+	}
+	Out.AppendFormat("cooked registry: format {}, target {}, cook id {}, {} bytes, {} records ({} raw), {} types, {} chunks{}\n", FormatVersion,
+		Impl->TargetName, Impl->CookId.ToString(), Impl->Bytes.size(), Impl->Ids.size(), rawRecords, Impl->Types.size(), Impl->Chunks.size(),
 		HasDebugNames() ? ", debug names" : "");
 	Out += "sections:\n";
 	for (const SSectionInfo& section : Impl->Sections)
@@ -1112,7 +1141,11 @@ void CCookedRegistry::DumpText (FString& Out) const
 		}
 		Out.AppendFormat(" chunk {} flags {}", Impl->ChunkIds[r], Impl->RecordFlags[r]);
 		const FStringView name = GetDebugNameOf(r);
-		if (!name.IsEmpty())
+		if (isRaw(r))
+		{
+			Out.AppendFormat(" raw {}", name);   // shipped raw: its mount path, and no chunk
+		}
+		else if (!name.IsEmpty())
 		{
 			Out.AppendFormat(" name {}", name);
 		}

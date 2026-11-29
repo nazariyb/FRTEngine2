@@ -2,8 +2,9 @@
 // AssetManager-Design §14.1; M7 decisions 5, 9, 15, 36; piece G7). Invariants:
 // - ReadLegacyMaterialFile is the legacy library's read, name and derive: the whole default copied, the file's keys over
 //   it (a v2 or v3 file by the YAML reader, a v1 file by the key:value reader), the name from the stem while none, the
-//   derived state; a file no reader takes is the named, derived default and false; it writes nothing; the library hands
-//   out exactly what it gives, and its create and upgrade writes still write what they always wrote;
+//   derived state; a file no reader takes is the named, derived default and false; it writes nothing, not even a v1 file's
+//   upgrade (from M7's R7a the material library no longer reads files: the façade loads through the asset pipeline, and
+//   MaterialLibraryTest checks that it writes nothing either);
 // - the field golden's reader and writer agree: a file reads back and writes again byte for byte, and a malformed one is
 //   refused naming its line; the rule "one default hash per material" sees a material with two;
 // - MaterialFieldGoldenTest: every committed material of both templates and every recorded use of the MaterialUses
@@ -32,16 +33,10 @@
 #include "Assets/Meta/LegacyMaterialReader.h"
 #include "Containers/String.h"
 #include "Graphics/Render/Material.h"
-#include "Graphics/Render/MaterialLibrary.h"
 #include "Graphics/Render/MaterialUseRecorder.h"
-#include "Graphics/Render/Serializers/MaterialSerializers.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
-
-#if FRT_WITH_DEV_TOOLS
-#include "Graphics/Render/MaterialApply.h"
-#endif
 
 using namespace frt;
 using namespace frt::graphics;
@@ -192,59 +187,25 @@ TEST(LegacyMaterialFile, AVersionOneFileIsReadByTheKeyValueReaderAndAFileNoReade
 	EXPECT_FALSE(std::filesystem::exists(dir.Dir / "Missing.frtmat.yml", ec)) << "nothing created";
 }
 
-TEST(LegacyMaterialFile, TheReadWritesNothingAndTheLibraryHandsOutWhatItGivesWithItsOldWritesAroundIt)
+TEST(LegacyMaterialFile, TheReadWritesNothingNotEvenAVersionOneFilesUpgrade)
 {
 	FRT_TEST_MEMORY_POOL();
 	const CLegacyMaterialDir dir;
 	const std::filesystem::path legacy = dir.Write(FStringView("Цегла.frtmat.yml"), LegacyV1);
 	const std::filesystem::path duck = dir.Write("Duck_mat0.frtmat.yml", DuckMat0);
 	const SMaterial imported = MakeImportedDefault();
+	std::error_code ec;
+	const std::filesystem::file_time_type legacyTime = std::filesystem::last_write_time(legacy, ec);
 
-	// The read alone writes nothing, not even the v1 file's upgrade.
 	SMaterial read;
 	FString error;
 	ASSERT_TRUE(assets::ReadLegacyMaterialFile(legacy, imported, read, error)) << error.CStr();
-	EXPECT_EQ(ReadBytes(legacy), std::vector<uint8>(LegacyV1.AsBytes().begin(), LegacyV1.AsBytes().end()));
-
-	// What the library's upgrade and create always wrote: the caller's default with the file's keys over it, before the name
-	// and the derived state (the YAML writer of today, over a copy of the v1 read; the default itself for a missing file).
-	SMaterial upgradeExpected = imported;
-	ASSERT_TRUE(CMaterialLegacyTextSerializer().Read(legacy, upgradeExpected));
-	const std::filesystem::path upgradeReference = dir.Dir / "upgrade-reference.yml";
-	ASSERT_TRUE(CMaterialYamlSerializer().Write(upgradeReference, upgradeExpected));
-	const std::filesystem::path createReference = dir.Dir / "create-reference.yml";
-	ASSERT_TRUE(CMaterialYamlSerializer().Write(createReference, imported));
-
-	SMaterial duckRead;
-	ASSERT_TRUE(assets::ReadLegacyMaterialFile(duck, imported, duckRead, error)) << error.CStr();
-	CMaterialLibrary library;
-	const std::filesystem::path created = dir.Dir / FStringView("Нове_mat0.frtmat.yml").ToPath();
-	const memory::TRefShared<SMaterial> fromLibrary[] = {
-		library.LoadOrCreateMaterial(legacy, imported),
-		library.LoadOrCreateMaterial(duck, imported),
-		library.LoadOrCreateMaterial(created, imported),
-	};
-	const SMaterial* const expected[] = { &read, &duckRead, nullptr };
-	for (uint32 i = 0u; i < 2u; ++i)
-	{
-		const SMaterial& got = *fromLibrary[i];
-		const SMaterial& want = *expected[i];
-#if FRT_WITH_DEV_TOOLS
-		const std::optional<FString> diff = DiffMaterialFields(got, want);
-		EXPECT_FALSE(diff.has_value()) << (diff ? diff->CStr() : "");
-#endif
-		EXPECT_EQ(got.Roughness, want.Roughness);
-		EXPECT_EQ(got.BaseColorTexturePath, want.BaseColorTexturePath);
-		EXPECT_EQ(got.Name, want.Name);
-		EXPECT_EQ(got.Version, want.Version);
-		EXPECT_EQ(got.Flags.Flags, want.Flags.Flags);
-		EXPECT_EQ(got.bAlphaBlend, want.bAlphaBlend);
-		EXPECT_EQ(got.SourcePath, want.SourcePath);
-	}
-	EXPECT_EQ(ReadBytes(legacy), ReadBytes(upgradeReference)) << "the v1 file upgraded as it always was";
-	EXPECT_EQ(ReadBytes(created), ReadBytes(createReference)) << "the missing file created as it always was";
-	EXPECT_EQ(ReadBytes(duck), std::vector<uint8>(DuckMat0.AsBytes().begin(), DuckMat0.AsBytes().end())) << "a v2 file is not written";
-	EXPECT_EQ(fromLibrary[2]->Name, FString::FromPath(created.stem()));
+	ASSERT_TRUE(assets::ReadLegacyMaterialFile(duck, imported, read, error)) << error.CStr();
+	EXPECT_FALSE(assets::ReadLegacyMaterialFile(dir.Dir / FStringView("Нове_mat0.frtmat.yml").ToPath(), imported, read, error));
+	EXPECT_EQ(ReadBytes(legacy), std::vector<uint8>(LegacyV1.AsBytes().begin(), LegacyV1.AsBytes().end())) << "a v1 file is not upgraded";
+	EXPECT_EQ(std::filesystem::last_write_time(legacy, ec), legacyTime);
+	EXPECT_EQ(ReadBytes(duck), std::vector<uint8>(DuckMat0.AsBytes().begin(), DuckMat0.AsBytes().end()));
+	EXPECT_FALSE(std::filesystem::exists(dir.Dir / FStringView("Нове_mat0.frtmat.yml").ToPath(), ec)) << "a missing file is not created";
 }
 
 

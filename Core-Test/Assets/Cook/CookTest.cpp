@@ -20,12 +20,16 @@
 //   files listing one former path the first in path order wins, and a cooked file's former path that is a live
 //   non-cooked file's path resolves to nothing - none of it COOK002.
 // - a build that fails now fails the cook even though the build service keeps its last good output in service
-//   (decision 54), and the last good cook stays in place.
+//   (decision 54) - BUILD001 from M7 - and the last good cook stays in place.
 // - a cook whose new output cannot be moved into place puts the last good one back from <Target>.old; when that fails
 //   too, the next cook moves the lone <Target>.old back first, whether it succeeds or not (a seam makes the moves fail).
 // - cooks into an output whose chunk files lie past MAX_PATH replace each other and leave no <Target>.tmp or <Target>.old;
 //   a leftover <Target>.old that cannot be removed fails the cook before anything moves (I6b).
 // - a located DDC value that no longer matches its raw hash is rebuilt once (ReportReadFailure) and cooked as before.
+//   When that rebuild fails (its source held open without share-read), the cook fails with BUILD001 and the step's
+//   failure text, as any failed build step (stage-1 orchestrator decision 3), and the last good cook stays in place.
+// - a cooked asset's Header is read for its imports (raw records, M7 decision 11) by the container's own reader: a Header
+//   of another container version fails the cook with that reader's reason, and nothing moves into place.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -62,6 +66,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Types/CookedContainer.h"
 #include "BuildConfig.h"
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
@@ -70,6 +75,8 @@
 #include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
+
+#include <Windows.h>
 
 using namespace frt;
 using namespace frt::assets;
@@ -102,14 +109,46 @@ private:
 	FStringLiteral BuilderName;
 };
 
+/**
+ * The one test builder of this file, beside TestBuilders.h's family, which writes no cooked container: its Header is §11.3's
+ * container as WriteCookedDataChunk writes it (one import, an empty payload) with ContainerVersion 2, which this build
+ * does not read - so the cook's reader of a Header's imports is shown to be the container's own (ReadCookedDataChunk).
+ */
+class CForeignContainerTestBuilder final : public test::CTestBuilderBase
+{
+public:
+	CForeignContainerTestBuilder () noexcept
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo("Test.CookForeignContainer", "3e9a7c5b1d2f4a68b0c4d6e8f1a3b5c7"))
+	{}
+
+	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	{
+		CountBuild();
+		if (Context.IsCancelled())
+		{
+			return EBuildResult::Cancelled;
+		}
+		const SCookedImport imports[] = { SCookedImport { SGuid::Parse("4fab8d6c2e3a4b79a1d5e7f9b2c4d6e8").value_or(SGuid {}), 0u } };
+		std::vector<uint8>& header = Out.Add("Header");
+		WriteCookedDataChunk(SCookedDataHeader {}, imports, {}, header);
+		header[4] = 2u;   // u16 ContainerVersion, little endian
+		return EBuildResult::Ok;
+	}
+};
+const CForeignContainerTestBuilder GForeignContainerTestBuilder;
+
 constexpr FStringLiteral CountingExtensions[] = { ".cookcount" };
 constexpr FStringLiteral RhiExtensions[] = { ".cookrhi" };
 constexpr FStringLiteral UpstreamExtensions[] = { ".cookup" };
+constexpr FStringLiteral ForeignExtensions[] = { ".cookfrtc" };
 const CCookTestImporter GCookCountingImporter("Test.CookCountingImporter", CountingExtensions, "Test.Counting", "5b1e9c7a2d4f4e60a8c3b5d7e9f1a2c4");
 const CCookTestImporter GCookRhiImporter("Test.CookRhiImporter", RhiExtensions, "Test.Rhi", "6c2f0d8b3e5a4f71b9d4c6e8f0a2b3d5");
 const CCookTestImporter GCookUpstreamImporter("Test.CookUpstreamImporter", UpstreamExtensions, "Test.Upstream", "7d3a1e9c4f6b4a82ac5e7d9f1b3c4e6a");
-const CCookTestImporter* const CookImporters[] = { &GCookCountingImporter, &GCookRhiImporter, &GCookUpstreamImporter };
-const test::CTestBuilderBase* const CookBuilders[] = { &test::GCountingTestBuilder, &test::GRhiTestBuilder, &test::GUpstreamTestBuilder };
+const CCookTestImporter GCookForeignImporter("Test.CookForeignImporter", ForeignExtensions, "Test.CookForeignContainer",
+	"8e4b2f0d5a7c4b93bd6f8e0a2c4d5f7b");
+const CCookTestImporter* const CookImporters[] = { &GCookCountingImporter, &GCookRhiImporter, &GCookUpstreamImporter, &GCookForeignImporter };
+const test::CTestBuilderBase* const CookBuilders[] = { &test::GCountingTestBuilder, &test::GRhiTestBuilder, &test::GUpstreamTestBuilder,
+	&GForeignContainerTestBuilder };
 
 bool RegisterCookPipeline ()
 {
@@ -793,6 +832,7 @@ TEST_F(CookTest, ABuildThatFailsNowFailsTheCookThoughTheServiceKeepsItsLastGoodO
 	EXPECT_FALSE(stale.bSucceeded);
 	ASSERT_EQ(stale.Problems.size(), 1u) << DescribeProblems(stale.Problems).CStr();
 	EXPECT_EQ(stale.Problems[0].Subject, "/Project/Збірка.cookup");
+	EXPECT_EQ(stale.Problems[0].Code, DiagnosticCode("BUILD001")) << "a failed build step (M7, stage-1 orchestrator decision 3)";
 	EXPECT_TRUE(stale.Problems[0].Message.Contains("its build failed")) << stale.Problems[0].Message.CStr();
 	EXPECT_TRUE(SameFiles(kept, output)) << "the last good cook stays in place";
 	EXPECT_FALSE(std::filesystem::exists(FString::FromPath(output).Append(".tmp").ToPath()));
@@ -949,4 +989,64 @@ TEST_F(CookTest, AValueWhoseDdcBytesNoLongerMatchIsRebuiltOnceAndCookedAsBefore)
 	EXPECT_EQ(retried.Builds.Misses, 1u) << "one ReportReadFailure";
 	EXPECT_EQ(retried.Builds.Builds, 1u) << "the Raw builder ran again for it";
 	EXPECT_TRUE(SameFiles(kept, output)) << "the rebuilt value is cooked byte for byte as before";
+}
+
+TEST_F(CookTest, AValueWhoseDdcBytesNoLongerMatchAndWhoseRebuildFailsFailsTheCookWithBuild001AndTheFailureText)
+{
+	WriteContent("Bin/Шум.bin", NoiseBytes(3000u, 52u));
+	StartRegistry();
+	CBuildService& service = MakeService({});
+	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+	const SCookResult good = Cook(service, output);
+	ASSERT_TRUE(good.bSucceeded) << DescribeProblems(good.Problems).CStr();
+	const std::filesystem::path kept = Tree->Tree.Root / "Збережений";
+	std::error_code ec;
+	std::filesystem::copy(output, kept, std::filesystem::copy_options::recursive, ec);
+	ASSERT_FALSE(ec);
+
+	// One byte of the Data value flipped where the DDC stores it, as in the case above; then the source held open without
+	// share-read, so the rebuild the miss starts cannot read it (the service's state still answers the first Ensure).
+	const std::optional<std::vector<SDdcValueLocation>> locations = service.GetLocations(IdOf("/Project/Bin/Шум.bin"));
+	ASSERT_TRUE(locations.has_value());
+	ASSERT_EQ(locations->size(), 2u);
+	const SDdcValueLocation& data = (*locations)[1];
+	ASSERT_EQ(data.Codec, EChunkCodec::None);
+	const std::filesystem::path file = Ddc.GetRoot() / data.File.ToPath();
+	std::vector<uint8> bytes = ReadBytes(file);
+	ASSERT_LE(data.Offset + data.StoredSize, bytes.size());
+	bytes[static_cast<size_t>(data.Offset + data.StoredSize / 2u)] ^= 0xFFu;
+	FString error;
+	ASSERT_TRUE(platform::WriteFileBytes(file, bytes, false, &error)) << error.CStr();
+	const std::filesystem::path source = Tree->Tree.ProjectContent() / FStringView("Bin/Шум.bin").ToPath();
+	const HANDLE holder = CreateFileW(source.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	const SCookResult failed = Cook(service, output);
+	CloseHandle(holder);
+
+	EXPECT_FALSE(failed.bSucceeded);
+	EXPECT_EQ(failed.Retried, 1u);
+	ASSERT_EQ(failed.Problems.size(), 1u) << DescribeProblems(failed.Problems).CStr();
+	const SDiagnostic& problem = failed.Problems[0];
+	EXPECT_EQ(problem.Code, DiagnosticCode("BUILD001")) << DescribeProblems(failed.Problems).CStr();
+	EXPECT_EQ(problem.Subject, "/Project/Bin/Шум.bin");
+	EXPECT_TRUE(problem.Message.View().StartsWith("its build failed: ")) << problem.Message.CStr();
+	EXPECT_TRUE(problem.Message.Contains("its source /Project/Bin/Шум.bin cannot be read")) << "the step's failure text: " << problem.Message.CStr();
+	EXPECT_TRUE(problem.Message.Contains("it was built again because its DDC value could not be copied")) << problem.Message.CStr();
+	EXPECT_TRUE(SameFiles(kept, output)) << "the last good cook stays in place";
+}
+
+TEST_F(CookTest, AHeaderOfAContainerVersionThisBuildDoesNotReadFailsTheCookWithTheContainerReadersReason)
+{
+	WriteContent("Чужий.cookfrtc", "a container of version 2");
+	StartRegistry();
+	CBuildService& service = MakeService({});
+	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+	const SCookResult result = Cook(service, output);
+	EXPECT_FALSE(result.bSucceeded);
+	ASSERT_EQ(result.Problems.size(), 1u) << DescribeProblems(result.Problems).CStr();
+	EXPECT_EQ(result.Problems[0].Subject, "/Project/Чужий.cookfrtc");
+	EXPECT_TRUE(result.Problems[0].Message.Contains("its Header's imports cannot be read: its Header is no cooked container this build reads: "
+		"cooked container version 2, this build reads 1")) << result.Problems[0].Message.CStr();
+	EXPECT_EQ(GForeignContainerTestBuilder.GetBuildCount(), 1u);
+	EXPECT_FALSE(std::filesystem::exists(output)) << "a failed cook moves nothing into place";
 }

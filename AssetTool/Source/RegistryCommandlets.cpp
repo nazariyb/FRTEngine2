@@ -52,6 +52,7 @@
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Graphics/Render/MaterialData.h"
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
 #include "Platform/BlockingFileReader.h"
@@ -1440,11 +1441,71 @@ private:
 	const assets::CRegistryView* View = nullptr;
 };
 
+/**
+ * A cooked material's payload (M7 decision 12; Graphics/Render/MaterialData.h's layout): its present mask - the leaves the
+ * asset decides, by their document key paths - then SMaterialData's stream as a document, read back through
+ * reflect::ReadCookedTree (the one cooked -> tree reader). A zero-GUID import is the material itself: Self's GUID stands
+ * in for it, so the document's references read back as data (no path hints: the cooked stream keeps none).
+ */
+void PrintMaterialPayload (const CCommandletContext& Context, const reflect::STypeInfo& TypeInfo, reflect::TypeId Type, std::span<const uint8> Payload,
+	std::span<const assets::SAssetId> Imports, const assets::SAssetId& Self)
+{
+	if (Payload.size() < 8u)
+	{
+		Context.Print(FString::Format("    payload: {} bytes, shorter than a material's present mask", Payload.size()));
+		return;
+	}
+	const uint64 mask = LoadU64(Payload, 0u);
+	FString decided;
+	std::vector<FString> names;
+	for (uint32 leaf = 0u; leaf < graphics::MaterialLeafCount; ++leaf)
+	{
+		if ((mask & (uint64 { 1u } << leaf)) != 0u)
+		{
+			names.emplace_back(graphics::MaterialLeafPaths[leaf]);
+			decided.AppendFormat("{}{}", decided.IsEmpty() ? "" : ", ", graphics::MaterialLeafPaths[leaf]);
+		}
+	}
+	const uint64 unknown = mask & ~graphics::MaterialAllLeavesMask;
+	Context.Print(FString::Format("    present mask {:016x}: {}{}", mask, decided.IsEmpty() ? FString("no leaf decided") : decided,
+		unknown != 0u ? FString::Format(" (and bits {:016x} no leaf has)", unknown) : FString()));
+	std::vector<assets::SAssetId> imports(Imports.begin(), Imports.end());
+	for (assets::SAssetId& import : imports)
+	{
+		if (!import.Guid.IsValid())
+		{
+			import.Guid = Self.Guid;
+		}
+	}
+	reflect::CDataTree tree;
+	FString document;
+	SDiagnostic emitError;
+	if (reflect::ReadCookedTree(Type, Payload.subspan(8u), imports, tree) == 0u)
+	{
+		Context.Print("    payload: the cooked tree reader refuses the stream after the mask");
+	}
+	else if (!reflect::EmitDocument(tree, Type, document, &emitError))
+	{
+		Context.Print(FString::Format("    payload: read, but it has no document form: {}", emitError.Message));
+	}
+	else
+	{
+		Context.Print("    payload as a document:");
+		for (const FStringView line : document.View().Lines())
+		{
+			Context.Print(FString::Format("      {}", line));
+		}
+	}
+	Context.PrintJson(CJsonObject().AddString("kind", "payload").AddString("type", TypeInfo.Name).AddString("presentMask", FString::Format("{:016x}", mask))
+		.AddStringArray("decided", names).AddString("document", document));
+}
+
 // Prints a chunk and, for a Header chunk, its container; Type: the reflected type its record names (a data asset's payload
 // is then shown as a document, read back through the reflected cooked reader, its references written through
-// CDumpReferenceText over View: the run's registry, or null).
+// CDumpReferenceText over View: the run's registry, or null; a material's as its mask and document, PrintMaterialPayload,
+// Self standing in for its zero-GUID imports).
 void PrintChunk (const CCommandletContext& Context, uint32 Index, assets::EChunkCodec Codec, uint64 Offset, uint32 StoredSize, uint32 RawSize,
-	const hash::SContentHash& RawHash, const SChunkBytes& Bytes, reflect::TypeId Type, const assets::CRegistryView* View)
+	const hash::SContentHash& RawHash, const SChunkBytes& Bytes, reflect::TypeId Type, const assets::CRegistryView* View, const assets::SAssetId& Self)
 {
 	Context.Print(FString::Format("  chunk {}: {} at {}, {} stored, {} raw, hash {} {}", Index, Codec == assets::EChunkCodec::Zstd ? "zstd" : "stored",
 		Offset, StoredSize, RawSize, RawHash.ToString(), !Bytes.Raw ? "(cannot be decoded)" : Bytes.bHashMatches ? "(matches)" : "(MISMATCH)"));
@@ -1487,6 +1548,12 @@ void PrintChunk (const CCommandletContext& Context, uint32 Index, assets::EChunk
 	if (!bTypeMatches || typeInfo->Kind != reflect::EKind::Struct || typeInfo->Desc == nullptr || typeInfo->Desc->Construct == nullptr
 		|| static_cast<uint64>(header->PayloadOffset) + header->PayloadSize > Bytes.Raw->size())
 	{
+		return;
+	}
+	if (Type == assets::GetReflectedTypeOf(assets::EAssetTypeIndex::Material))
+	{
+		PrintMaterialPayload(Context, *typeInfo, Type, std::span<const uint8>(Bytes.Raw->data() + header->PayloadOffset, header->PayloadSize),
+			header->Imports, Self);
 		return;
 	}
 	std::vector<assets::SAssetId64> imports;
@@ -1598,7 +1665,7 @@ int32 DumpAsset (CCommandletContext& Context, FStringView Asset)
 		const bool bRead = reader.Open(service->GetDdc().GetRoot() / location.File.ToPath()) && reader.ReadExactAt(location.Offset, stored);
 		const SChunkBytes bytes = bRead ? DecodeChunk(stored, location.Codec, location.RawSize, location.RawHash) : SChunkBytes {};
 		bAllMatch = bAllMatch && bytes.bHashMatches;
-		PrintChunk(Context, i, location.Codec, location.Offset, location.StoredSize, location.RawSize, location.RawHash, bytes, data.Type, &view);
+		PrintChunk(Context, i, location.Codec, location.Offset, location.StoredSize, location.RawSize, location.RawHash, bytes, data.Type, &view, data.Id);
 	}
 	return bAllMatch ? ExitSuccess : ExitProblems;
 }
@@ -1630,7 +1697,7 @@ int32 DumpChunk (CCommandletContext& Context, FStringView Argument)
 			: FString::Format("  no cooked registry beside it{}; the file read as one Header chunk:", error.Message.IsEmpty() ? FString() : ": " + error.Message));
 		const hash::SContentHash rawHash = hash::HashContent(*bytes);
 		PrintChunk(Context, 0u, assets::EChunkCodec::None, 0u, static_cast<uint32>(bytes->size()), static_cast<uint32>(bytes->size()), rawHash,
-			SChunkBytes { *bytes, true }, reflect::InvalidTypeId, nullptr);
+			SChunkBytes { *bytes, true }, reflect::InvalidTypeId, nullptr, assets::SAssetId {});
 		return ExitSuccess;
 	}
 	const assets::SCookedType* type = registry.GetType(*record);
@@ -1645,7 +1712,8 @@ int32 DumpChunk (CCommandletContext& Context, FStringView Argument)
 		const SChunkBytes decoded = bInside ? DecodeChunk(std::span<const uint8>(bytes->data() + chunk.Offset, chunk.StoredSize), chunk.Codec,
 			chunk.RawSize, chunk.RawHash) : SChunkBytes {};
 		bAllMatch = bAllMatch && decoded.bHashMatches;
-		PrintChunk(Context, chunk.Id.Index, chunk.Codec, chunk.Offset, chunk.StoredSize, chunk.RawSize, chunk.RawHash, decoded, runtimeType, nullptr);
+		PrintChunk(Context, chunk.Id.Index, chunk.Codec, chunk.Offset, chunk.StoredSize, chunk.RawSize, chunk.RawHash, decoded, runtimeType, nullptr,
+			registry.GetAssetId(*record));
 	}
 	return bAllMatch ? ExitSuccess : ExitProblems;
 }
@@ -1682,10 +1750,12 @@ int32 DumpCookedRegistry (CCommandletContext& Context, FStringView Argument)
 		{
 			const assets::SCookedType* assetType = registry.GetAssetType(r);
 			const assets::SCookedType* type = registry.GetType(r);
+			// A raw record (M7 decision 11): "raw" true, its mount path as "name", no chunk.
 			Context.PrintJson(CJsonObject().AddString("kind", "record").AddString("id", FString::Format("{:016x}", registry.GetIds()[r]))
 				.AddString("guid", registry.GetAssetId(r).Guid.ToString()).AddString("assetType", assetType != nullptr ? assetType->Name : FStringView())
 				.AddString("type", type != nullptr ? type->Name : FStringView()).AddString("name", registry.GetDebugNameOf(r))
-				.AddUInt("chunks", registry.GetChunkRange(r).second));
+				.AddUInt("chunks", registry.GetChunkRange(r).second)
+				.AddBool("raw", (registry.GetRecordFlags(r) & assets::cooked_registry::RecordFlagRaw) != 0u));
 		}
 		return ExitSuccess;
 	}
@@ -1703,10 +1773,11 @@ int32 DumpCookedRegistry (CCommandletContext& Context, FStringView Argument)
  * Equal content dumps identically, fresh or warm, on any machine.
  * dump asset <asset> [--target=<T>], dump chunk <file>, dump cooked-registry <file> (M6 decision 48; piece I6): an asset's
  * built chunks with its §11.3 container and a data asset's payload as a document (the reflected cooked reader; references
- * by GUID with the registry's path hint and row key, a chunk file's by its import table's GUID and row id), a loose
- * cook's chunk file checked against the cooked registry beside it, and a cooked registry's deterministic dump
- * (CCookedRegistry::DumpText) with whether this executable would mount it. Exit 1 when a chunk does not match its hash or
- * the file is no cooked registry.
+ * by GUID with the registry's path hint and row key, a chunk file's by its import table's GUID and row id) - a material's
+ * as its present mask, by the leaves' key paths, and its stream as a document through ReadCookedTree (M7, piece I7) - a
+ * loose cook's chunk file checked against the cooked registry beside it, and a cooked registry's deterministic dump
+ * (CCookedRegistry::DumpText: raw records marked with their mount paths) with whether this executable would mount it.
+ * Exit 1 when a chunk does not match its hash or the file is no cooked registry.
  */
 int32 RunDump (CCommandletContext& Context)
 {

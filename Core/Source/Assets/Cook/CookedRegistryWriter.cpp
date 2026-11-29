@@ -167,6 +167,10 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 		{
 			return fail(FString::Format("record {} has {} chunks, more than 65535", record.Id.Guid.ToString(), record.Chunks.size()));
 		}
+		if ((record.Flags & RecordFlagRaw) != 0u && (!record.Chunks.empty() || record.DebugName.IsEmpty()))
+		{
+			return fail(FString::Format("raw record {} has a chunk or no mount path", record.Id.Guid.ToString()));
+		}
 		order[i] = i;
 		ids[i] = MakeAssetId64(record.Id).Value;
 	}
@@ -294,7 +298,9 @@ bool WriteCookedRegistry (const SCookedRegistryDesc& Desc, std::vector<uint8>& O
 		guidColumn.insert(guidColumn.end(), record.Id.Guid.Bytes, record.Id.Guid.Bytes + SGuid::Size);
 		PutU64(subIdColumn, record.Id.SubId);
 		PutU32(firstChunkColumn, record.Chunks.empty() ? NoChunk : chunkCount);
-		PutU32(debugNameColumn, Desc.bDebugNames && !record.DebugName.IsEmpty() ? names.Add(record.DebugName) : NoString);
+		// A raw record's mount path always goes in (decision 11): it is how a package turns its id into the file it ships.
+		const bool bName = (Desc.bDebugNames || (record.Flags & RecordFlagRaw) != 0u) && !record.DebugName.IsEmpty();
+		PutU32(debugNameColumn, bName ? names.Add(record.DebugName) : NoString);
 		PutU16(assetTypeColumn, typeIndex(ECookedTypeKind::AssetType, record.AssetType));
 		PutU16(typeColumn, typeIndex(ECookedTypeKind::Reflected, record.Type));
 		PutU16(rowTypeColumn, typeIndex(ECookedTypeKind::Reflected, record.RowType));

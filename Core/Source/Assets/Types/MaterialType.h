@@ -125,6 +125,10 @@ private:
 // refuses). Main thread.
 FRT_CORE_API void SetMaterialBridge (CMaterialBridge* Bridge) noexcept;
 [[nodiscard]] FRT_CORE_API CMaterialBridge* GetInstalledMaterialBridge () noexcept;
+// How many times SetMaterialBridge has run in this process (CScopedMaterialBridge's included). Whoever notes it beside
+// the installed bridge can tell later that the bridge was uninstalled meanwhile, even when another bridge has been
+// allocated at the same address since (the material façade's attach, decision 48). Main thread.
+[[nodiscard]] FRT_CORE_API uint64 GetMaterialBridgeInstallCount () noexcept;
 
 /**
  * A bridge of its own, installed for the scope's life (tests and tools without a stage, decision 40): the constructor

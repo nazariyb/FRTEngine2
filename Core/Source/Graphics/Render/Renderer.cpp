@@ -202,10 +202,10 @@ CRenderer::CRenderer (CWindow* InWindow, jobs::CWorkerPool& WorkerPool,
 
 	ShaderCompiler.Init(paths::GetShaderRootDir());
 	ShaderCache.Init(ShaderCompiler, ShaderCacheSettings);
-	// Hot reload of programs and materials, through the engine's file watcher (dev builds; Release
-	// has none and reloads nothing). Its compute pipelines join the backend's guard, as every nvrhi object does.
+	// Hot reload of programs, through the engine's file watcher (dev builds; Release has none and reloads
+	// nothing); materials reload through the asset pipeline (asset-manager M7 decision 23). Its compute
+	// pipelines join the backend's guard, as every nvrhi object does.
 	Pipelines.Init(Rhi, Backend->GetLiveObjects(), ShaderCache, FileWatcher);
-	MaterialLibrary.SetFileWatcher(FileWatcher);
 #if !FRT_WITH_DEV_TOOLS
 	Pipelines.SetHotReloadEnabled(false);
 #endif
@@ -770,14 +770,9 @@ void CRenderer::ApplyProfile (CRenderView& View)
 void CRenderer::PrepareScene ()
 {
 	frt_assert(bCommandListRecording);
-	// What the file watcher reported changed (dev builds), read and built again before the scene
-	// and the views use it.
-#if FRT_WITH_DEV_TOOLS
-	if (MaterialLibrary.ReloadModifiedMaterials())
-	{
-		ResetAccumulation();
-	}
-#endif
+	// The programs the file watcher reported changed (dev builds), built again before the scene and
+	// the views use them. A material's reload is the asset pipeline's (asset-manager M7 decision 23):
+	// its Finalize writes the live object, which the GPU scene sees by its Version (below).
 	if (Pipelines.RebuildChangedPrograms())
 	{
 		ResetAccumulation();
@@ -802,6 +797,12 @@ void CRenderer::PrepareScene ()
 		if (Scene->Update(context))
 		{
 			++SceneEpoch;
+		}
+		// A material the scene already drew was reloaded (its Version moved, M7 decision 23): every view's histories restart,
+		// as for a rebuilt program, before any view renders this frame.
+		if (Scene->HasMaterialVersionChanged())
+		{
+			ResetAccumulation();
 		}
 	}
 

@@ -218,6 +218,30 @@ CMountTable CMountTable::Resolve (const std::filesystem::path& EngineContentDir,
 	return Resolve(roots, Out);
 }
 
+CMountTable CMountTable::ForPackage (const std::filesystem::path& EngineContent, const std::filesystem::path& ProjectContent)
+{
+	// A package's layout (M7 decision 7): each content directory's parent is its owner root (the package's Engine/, and the
+	// package itself), so a diagnostic names "Content/..." of either. No rule file is read (RulesFile stays empty: a package
+	// holds what its cook wrote, and nothing scans it), no plugin is looked for, and no disk is touched: the volume facts keep
+	// their defaults (case-insensitive, as a package on NTFS is), and nothing is reported.
+	const auto make = [] (FStringLiteral Name, EMountKind Kind, MountId Id, const std::filesystem::path& Content)
+	{
+		SMount mount;
+		mount.Name = FString(Name);
+		mount.Id = Id;
+		mount.Kind = Kind;
+		mount.ContentDir = platform::NormalizePath(Content);
+		mount.OwnerRoot = mount.ContentDir.parent_path();
+		std::optional<FString> prefix = platform::GetRelativePath(mount.ContentDir, mount.OwnerRoot);
+		mount.ContentPrefix = prefix.has_value() ? std::move(*prefix) : FString::FromPath(mount.ContentDir.filename(), EPathStyle::Generic);
+		return mount;
+	};
+	CMountTable table;
+	table.Mounts.push_back(make(EngineMountName, EMountKind::Engine, EngineMountId, EngineContent));
+	table.Mounts.push_back(make(ProjectMountName, EMountKind::Project, ProjectMountId, ProjectContent));
+	return table;
+}
+
 const SMount* CMountTable::Find (FStringView Name) const noexcept
 {
 	const SMount* folded = nullptr;

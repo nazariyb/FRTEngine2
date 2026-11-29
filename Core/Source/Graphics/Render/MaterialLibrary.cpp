@@ -1,36 +1,78 @@
 #include "MaterialLibrary.h"
 
-#include <span>
+#include <optional>
+#include <unordered_set>
+#include <utility>
 
 #include "Material.h"
+#include "MaterialApply.h"
+#include "MaterialData.h"
 #include "MaterialLibraryAttach.h"
 #include "MaterialUseRecorder.h"
 
-#include "Assets/FileWatcherService.h"
-#include "Assets/Meta/LegacyMaterialReader.h"
+#include "EnginePaths.h"
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Catalog/Catalog.h"
+#include "Assets/Manager/AssetManager.h"
+#include "Assets/Manager/LoadSet.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Runtime/StreamableManager.h"
+#include "Assets/Types/MaterialType.h"
 #include "Containers/StringMap.h"
-#include "Functional/MulticastDelegate.h"
-#include "Graphics/Render/Serializers/MaterialSerialize.h"
-#include "Graphics/Render/Serializers/MaterialSerializers.h"
+#include "Diagnostics/Diagnostics.h"
+#include "Log/Log.h"
 #include "Memory/Memory.h"
 
 #if FRT_WITH_DEV_TOOLS
-#include <optional>
+#include <cstring>
+#include <span>
+#include <vector>
 
-#include "EnginePaths.h"
 #include "Assets/AssetRegistry.h"
 #include "Assets/Catalog/RegistryCatalog.h"
-#include "Assets/Manager/AssetManager.h"
+#include "Assets/DerivedDataCache.h"
+#include "Assets/Pipeline/BuildService.h"
 #include "Assets/Registry/RegistryView.h"
-#include "Log/Log.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/AssetType.h"
+#include "Hash/Compression.h"
+#include "Hash/StableHash.h"
+#include "Platform/IoBackend.h"
+#include "Reflect/TypeRegistry.h"
 #endif
 
 
 namespace frt::graphics
 {
-#if FRT_WITH_DEV_TOOLS
 namespace
 {
+// A TPathMap key: case-insensitive as NTFS is, so "Brick.frtmat.yml" and "brick.frtmat.yml" share one entry.
+FString MakeKey (const std::filesystem::path& MaterialPath)
+{
+	return FString::FromPath(MaterialPath.lexically_normal(), EPathStyle::Generic);
+}
+
+// How a requested path is named in a log line: its mount path, else its absolute generic path.
+FString DisplayPath (const std::filesystem::path& MaterialPath)
+{
+	if (std::optional<FString> mountPath = paths::ToMountPath(MaterialPath))
+	{
+		return std::move(*mountPath);
+	}
+	return FString::FromPath(MaterialPath, EPathStyle::Generic);
+}
+
+// Decision 8's transient: the caller's default with its derived state and its name (the stem while it has none), never an
+// asset - what a detached façade hands out, and an attached one for a path that resolves to nothing.
+memory::TRefShared<SMaterial> MakeTransient (const std::filesystem::path& MaterialPath, const SMaterial& Default)
+{
+	SMaterial live;
+	live.SourcePath = MaterialPath;
+	ApplyMaterialData(SMaterialData {}, 0u, Default, [] (assets::SAssetId64) { return FString(); }, {}, live);
+	return memory::NewShared<SMaterial>(std::move(live));
+}
+
+#if FRT_WITH_DEV_TOOLS
 // The GUID a requested material path names, for the material-use recording (M7 decision 9): the path as a mount path,
 // resolved through the attached asset manager (CAssetManager::Resolve: FormerPaths followed), then the dev registry's
 // record of that id. Invalid when the path is outside every mount or resolves to nothing, and with a catalog that keeps
@@ -53,60 +95,121 @@ assets::SGuid ResolveRecordedGuid (const assets::CAssetManager* Assets, const st
 	assets::SAssetData data;
 	return record && view.GetRecord(*record, data) ? data.Id.Guid : assets::SGuid {};
 }
-}
-#endif
 
-// The library's state, behind one pointer so that CMaterialLibrary's layout is never module ABI (M7 decision 1). Until R7a
-// it is the legacy library's: it reads each material through the one legacy read (Assets/Meta/LegacyMaterialReader.h) and
-// keeps its create and upgrade writes around it; the attach gives it the material-use recording (G7, decisions 9 and 48),
-// and R7a gives the attach the rest of its meaning.
+// The material's current file in dev (decision 10): its record's mount path through the installed mount table, so a
+// spelling resolved through FormerPaths names the file it is now; empty with a catalog that is not the registry's.
+std::filesystem::path FindCurrentFile (const assets::CAssetManager& Assets, assets::SAssetId64 Id)
+{
+	const auto* catalog = dynamic_cast<const assets::CRegistryCatalog*>(&Assets.GetCatalog());
+	if (catalog == nullptr)
+	{
+		return {};
+	}
+	const assets::CRegistryView& view = catalog->GetRegistry().Live();
+	const std::optional<assets::SRecordId> record = view.Find(Id);
+	assets::SAssetData data;
+	if (!record || !view.GetRecord(*record, data))
+	{
+		return {};
+	}
+	return paths::FromMountPath(data.MountPath.View()).value_or(std::filesystem::path());
+}
+
+// The blocking backend's completion: CBlockingIoBackend reports before Issue returns.
+class CBypassSink final : public platform::IIoCompletionSink
+{
+public:
+	void OnGroupsComplete (platform::HIoBatch /*Batch*/, std::span<const platform::SIoGroupStatus> Groups) override
+	{
+		for (const platform::SIoGroupStatus& group : Groups)
+		{
+			bFailed = bFailed || group.bFailed;
+			++Reported;
+		}
+	}
+
+	uint32 Reported = 0u;
+	bool bFailed = false;
+};
+#endif
+}
+
+
+// The façade's state (M7 decisions 1, 5-9, 25, 48), behind one pointer so that CMaterialLibrary's layout is never module
+// ABI. Attached (Attach with the asset manager, the Global set and the bridge, that bridge installed then and never
+// uninstalled since), a path resolves to a material GUID whose one live object the bridge keeps; detached, a path gets
+// decision 8's transient. The path cache maps each requested spelling to what it handed out; it holds no handle (the
+// Global set holds the requests), so destroying the library touches no stage. The material-use recording (decision 9)
+// runs whenever an attach named a file.
 struct CMaterialLibrary::SImpl
 {
-	struct SMaterialRecord
+	struct SEntry
 	{
+		assets::SAssetId64 Id;                   // invalid: a transient
 		memory::TRefShared<SMaterial> Material;
-		// The watcher reported its file changed (with another write time): ReloadModifiedMaterials reads it.
-		bool bChanged = false;
 	};
 
-	SImpl ();
-	// Writes the material-use recording when one runs (decision 9), and ends its watcher subscriptions.
+	SImpl () = default;
+	// Writes the material-use recording when one runs (decision 9).
 	~SImpl ();
-	// Pinned: its watcher subscriptions call back into it.
 	SImpl (const SImpl&) = delete;
 	SImpl& operator= (const SImpl&) = delete;
 
-	memory::TRefShared<SMaterial> LoadMaterialFromFile (
-		const std::filesystem::path& MaterialPath,
-		const SMaterial& DefaultMaterial,
-		bool bCreateIfMissing);
+	// The stage the attach named still runs: its bridge is the installed one and SetMaterialBridge has not run since the
+	// attach (the stage puts back the previous bridge at ShutDown), or the attach named no bridge (a recording-only attach,
+	// which trusts its asset manager). The count, not the address alone, decides: a later stage's bridge allocated at the
+	// freed address is not the attached one, so the dead stage's manager and set are never used. Once over, an attach
+	// stays over until the next Attach (a bridge installed over the stage and removed again ends it too). Compares only;
+	// dereferences nothing.
+	[[nodiscard]] bool IsStageLive () const noexcept
+	{
+		return Attached.Bridge == nullptr
+			|| (assets::GetInstalledMaterialBridge() == Attached.Bridge && assets::GetMaterialBridgeInstallCount() == AttachedInstallCount);
+	}
+	// The asset manager to resolve through, or null: none attached, or its stage has shut down.
+	[[nodiscard]] assets::CAssetManager* GetAssets () const noexcept
+	{
+		return IsStageLive() ? Attached.Assets : nullptr;
+	}
+	// Materials load as assets (decision 48): the manager, the Global set and the bridge attached, the stage still running.
+	[[nodiscard]] bool IsAttached () const noexcept
+	{
+		return Attached.Assets != nullptr && Attached.GlobalSet != nullptr && Attached.Bridge != nullptr && IsStageLive();
+	}
 
-	bool ReadMaterial (const std::filesystem::path& Path, SMaterial& Out) const;
-	bool WriteMaterial (const std::filesystem::path& Path, const SMaterial& In) const;
-	void UpdateDerivedState (SMaterial& Material) const;
+	memory::TRefShared<SMaterial> LoadAttached (const std::filesystem::path& MaterialPath, const SMaterial& Default);
+	// Logs a missing material once per path (decision 8): LOAD001 for a standalone caller, an Info line for a model's.
+	void ReportMissing (const FString& Key, const std::filesystem::path& MaterialPath, FStringView Why);
+	// Decision 7: a spelling that resolves through FormerPaths (or another spelling of the file) is a REF006 notice, once
+	// per spelling, at Verbose.
+	void NoteFormerSpelling (const FString& Key, FStringView Spelling, assets::SAssetId64 Id);
+	// Forgets everything the attach made: the path cache, the requests noted, the lines logged.
+	void DropAttachState ();
+#if FRT_WITH_DEV_TOOLS
+	// Decision 25's bypass (-Assets:Loader=0, dev hosts until M8): the build service's EnsureNow, the published value read
+	// through the façade's own blocking backend, the material type's Decode and Finalize (the bridge's apply) on the main
+	// thread, with no slot and no request. A value the DDC does not hold as published (a BuildState entry whose record
+	// another DDC has, a value file gone or damaged) is decision 36's miss, as for the loader: the service rebuilds it
+	// (ReportReadFailure) and the read is tried once more. False, the live object keeping the caller's default, when any
+	// step fails (logged once with LOAD001).
+	bool LoadThroughBypass (assets::SAssetId64 Id, FStringView Display);
+	// The bypass's read of Id's published values into heap blocks (Chunks), checked like the dispatcher's; false with Why.
+	bool ReadBypassValues (assets::SAssetId64 Id, std::vector<assets::SAssetHeapBlock>& Chunks, FString& Why);
+	void FinishRecording ();
+#endif
 
-	void SetFileWatcher (assets::CFileWatcherService* Watcher);
-	// Subscribes MaterialPath's directory, unless it is already.
-	void Watch (const std::filesystem::path& MaterialPath);
-	void Unwatch ();
-	void OnFilesChanged (std::span<const assets::SFileChange> Changes);
-
-	static FString MakeKey (const std::filesystem::path& MaterialPath);
-
-	assets::CSerializerRegistry<SMaterial> Serializers;
-	TPathMap<SMaterialRecord> Materials;   // by MakeKey: the same file however it is spelled
-	assets::CFileWatcherService* FileWatcher = nullptr;
-	TPathMap<SDelegateHandle> WatchedDirectories;   // by MakeKey of the directory
-	bool bAnyChanged = false;
-	// Decision 48's attach as CEngineAccess::Attach last stored it ({} when detached).
 	SMaterialLibraryAttach Attached;
+	uint64 AttachedInstallCount = 0u;             // GetMaterialBridgeInstallCount at the Attach (IsStageLive)
+	TPathMap<SEntry> Paths;                       // by MakeKey: what each spelling was handed
+	std::unordered_set<uint64> Requested;         // ids the Global set holds a request for (this attach)
+	TPathMap<bool> Reported;                      // missing paths and former spellings already logged (this attach)
 #if FRT_WITH_DEV_TOOLS
 	// Decision 9: the recording an attach with a RecordFile started, and its file; written at the detach that ends it, or
 	// when the library is destroyed.
-	void FinishRecording ();
-
 	std::unique_ptr<CMaterialUseRecorder> Recorder;
 	std::filesystem::path RecordFile;
+	// The bypass's own backend (the stage of a game or editor host reads through DirectStorage), made at its first use.
+	std::unique_ptr<platform::IIoBackend> BypassBackend;
 #endif
 };
 
@@ -122,92 +225,44 @@ memory::TRefShared<SMaterial> CMaterialLibrary::LoadOrCreateMaterial (
 	const SMaterial& DefaultMaterial)
 {
 	SImpl& s = *Impl;
+	// Main thread only (§8.8): the slot table's bound one while a stage runs.
+	frt_assert(assets::CSlotTable::GetCurrent() == nullptr || !assets::CSlotTable::GetCurrent()->IsStarted()
+		|| assets::CSlotTable::GetCurrent()->IsMainThread());
 #if FRT_WITH_DEV_TOOLS
-	// Every call is a use, the cache's hits included (decision 9): the caller is the innermost scope SRenderModel opened
-	// around it (Model.cpp), else standalone.
+	// Every call is a use, the cache's hits included, recorded before anything resolves (decision 9): the caller is the
+	// innermost scope SRenderModel opened around it (Model.cpp), else standalone.
 	if (s.Recorder)
 	{
-		s.Recorder->Record(ResolveRecordedGuid(s.Attached.Assets, MaterialPath), MaterialPath, SMaterialCallerScope::GetCurrent(),
+		s.Recorder->Record(ResolveRecordedGuid(s.GetAssets(), MaterialPath), MaterialPath, SMaterialCallerScope::GetCurrent(),
 			DefaultMaterial);
 	}
 #endif
-	const FString key = SImpl::MakeKey(MaterialPath);
-	auto it = s.Materials.find(key);
-	if (it != s.Materials.end())
+	const FString key = MakeKey(MaterialPath);
+	if (const auto it = s.Paths.find(key); it != s.Paths.end())
 	{
 		return it->second.Material;
 	}
-
-	SImpl::SMaterialRecord record;
-	record.Material = s.LoadMaterialFromFile(MaterialPath, DefaultMaterial, true);
-	s.Materials.emplace(key, record);
-	s.Watch(MaterialPath);
-	return record.Material;
+	if (!s.IsAttached())
+	{
+		// Detached (decision 48): the transient, cached by path; no file read or written, nothing reported.
+		memory::TRefShared<SMaterial> transient = MakeTransient(MaterialPath, DefaultMaterial);
+		s.Paths.emplace(key, SImpl::SEntry { assets::SAssetId64 {}, transient });
+		return transient;
+	}
+	return s.LoadAttached(MaterialPath, DefaultMaterial);
 }
 
 void CMaterialLibrary::ForEachMaterial (TFunctionRef<void (const memory::TRefShared<SMaterial>&)> Visit) const
 {
-	for (const auto& entry : Impl->Materials)
+	// Each material once, however many spellings asked for it.
+	std::unordered_set<const SMaterial*> visited;
+	for (const auto& [key, entry] : Impl->Paths)
 	{
-		if (entry.second.Material)
+		if (entry.Material && visited.insert(entry.Material.GetRawIgnoringLifetime()).second)
 		{
-			Visit(entry.second.Material);
+			Visit(entry.Material);
 		}
 	}
-}
-
-assets::CSerializerRegistry<SMaterial>& CMaterialLibrary::GetSerializers ()
-{
-	return Impl->Serializers;
-}
-
-const assets::CSerializerRegistry<SMaterial>& CMaterialLibrary::GetSerializers () const
-{
-	return Impl->Serializers;
-}
-
-void CMaterialLibrary::SetFileWatcher (assets::CFileWatcherService* Watcher)
-{
-	Impl->SetFileWatcher(Watcher);
-}
-
-bool CMaterialLibrary::ReloadModifiedMaterials ()
-{
-	SImpl& s = *Impl;
-	if (!s.bAnyChanged)
-	{
-		return false;
-	}
-	s.bAnyChanged = false;
-
-	bool anyReloaded = false;
-	for (auto& entry : s.Materials)
-	{
-		SImpl::SMaterialRecord& record = entry.second;
-		if (!record.bChanged)
-		{
-			continue;
-		}
-		record.bChanged = false;
-
-		// The write time is taken before the content: a write that lands while the file is read
-		// leaves a newer time behind, and its own report reads it again.
-		SMaterial& material = *record.Material;
-		std::error_code ec;
-		const std::filesystem::file_time_type newWriteTime = std::filesystem::last_write_time(material.SourcePath, ec);
-		if (ec)
-		{
-			continue;
-		}
-		if (s.ReadMaterial(material.SourcePath, material))
-		{
-			material.LastWriteTime = newWriteTime;
-			s.UpdateDerivedState(material);
-			anyReloaded = true;
-		}
-	}
-
-	return anyReloaded;
 }
 
 void CMaterialLibrary::CEngineAccess::Attach (const SMaterialLibraryAttach& In)
@@ -225,19 +280,23 @@ void CMaterialLibrary::CEngineAccess::Attach (const SMaterialLibraryAttach& In)
 		s.Recorder = std::make_unique<CMaterialUseRecorder>();
 		s.RecordFile = In.RecordFile;
 	}
+	if (!In.bBypassLoader)
+	{
+		s.BypassBackend.reset();
+	}
 #endif
+	// Whatever the attach changes, the façade starts over: the path cache and its notes go (every material handed out
+	// stays valid: the bridge or the caller holds it), and nothing is written to the stage.
+	s.DropAttachState();
 	s.Attached = In;
+	s.AttachedInstallCount = assets::GetMaterialBridgeInstallCount();
+#if !FRT_WITH_DEV_TOOLS
+	// Decision 25: the bypass is the dev hosts' (CEngine never asks for it in Release).
+	s.Attached.bBypassLoader = false;
+	s.Attached.Builds = nullptr;
+#endif
 }
 
-
-CMaterialLibrary::SImpl::SImpl ()
-{
-	// Default per-project setup. Override by calling GetSerializers() after construction.
-	// Order matters for read dispatch: YAML (v2) is tried first, legacy text (v1) is the fallback.
-	Serializers.Register(std::make_unique<CMaterialYamlSerializer>());
-	Serializers.Register(std::make_unique<CMaterialLegacyTextSerializer>());
-	Serializers.SetDefaultWriteFormat(assets::EAssetFormat::Yaml);
-}
 
 CMaterialLibrary::SImpl::~SImpl ()
 {
@@ -247,10 +306,247 @@ CMaterialLibrary::SImpl::~SImpl ()
 		FinishRecording();
 	}
 #endif
-	Unwatch();
+}
+
+void CMaterialLibrary::SImpl::DropAttachState ()
+{
+	Paths.clear();
+	Requested.clear();
+	Reported.clear();
+}
+
+memory::TRefShared<SMaterial> CMaterialLibrary::SImpl::LoadAttached (const std::filesystem::path& MaterialPath, const SMaterial& Default)
+{
+	const FString key = MakeKey(MaterialPath);
+	assets::CAssetManager& assets = *Attached.Assets;
+	assets::CStreamableManager& manager = assets.GetStreamableManager();
+
+	// Decision 7: the absolute path as a mount path, resolved through the catalog (FormerPaths followed). Before the
+	// registry's initial scan is complete a path it has not reached yet is "not known yet": the façade waits for the scan
+	// (the hosts wait for it before their first BuildWorld anyway) rather than call it missing.
+	const std::optional<FString> mountPath = paths::ToMountPath(MaterialPath);
+	const auto resolve = [&] () -> std::optional<assets::SAssetId64>
+	{
+		return mountPath ? assets.Resolve(mountPath->View()) : std::nullopt;
+	};
+	std::optional<assets::SAssetId64> id = resolve();
+	if (!id && mountPath && !manager.IsInitialScanComplete())
+	{
+		(void)manager.PumpUntil([&] { return manager.IsInitialScanComplete(); }, 60.0);
+		id = resolve();
+	}
+	const std::optional<assets::SCatalogEntry> entry = id ? assets.GetCatalog().Find(*id) : std::nullopt;
+	if (!id || !entry || entry->AssetType != assets::EAssetTypeIndex::Material)
+	{
+		ReportMissing(key, MaterialPath, !id || !entry ? FStringView("material not found") : FStringView("not a material"));
+		memory::TRefShared<SMaterial> transient = MakeTransient(MaterialPath, Default);
+		Paths.emplace(key, SEntry { assets::SAssetId64 {}, transient });
+		return transient;
+	}
+	NoteFormerSpelling(key, mountPath->View(), *id);
+
+	// Decision 10: the material's current file in dev, the requested path in Release (only its directory is ever read).
+	std::filesystem::path sourcePath = MaterialPath;
+#if FRT_WITH_DEV_TOOLS
+	if (std::filesystem::path current = FindCurrentFile(assets, *id); !current.empty())
+	{
+		sourcePath = std::move(current);
+	}
+#endif
+
+	// Decision 5: one live object per GUID, created now with the caller's default (the first default wins), the id in the
+	// stage's Global set (decision 6) and requested; inside a loading phase it returns at once and the phase's end
+	// completes it, outside one it waits for that load, counted as a synchronous load (LOAD002 under SyncLoadPolicy=Fail).
+	memory::TRefShared<SMaterial> live = Attached.Bridge->RegisterDefault(*id, Default, sourcePath);
+	if (Requested.insert(id->Value).second)
+	{
+#if FRT_WITH_DEV_TOOLS
+		if (Attached.bBypassLoader && Attached.Builds != nullptr)
+		{
+			(void)LoadThroughBypass(*id, mountPath->View());
+			Paths.emplace(key, SEntry { *id, live });
+			return live;
+		}
+#endif
+		Attached.GlobalSet->Preload(std::span<const assets::SAssetId64>(&*id, 1u));
+		if (!manager.IsInLoadingPhase())
+		{
+			(void)manager.LoadNowSlot(*id);
+		}
+	}
+	Paths.emplace(key, SEntry { *id, live });
+	return live;
+}
+
+void CMaterialLibrary::SImpl::ReportMissing (const FString& Key, const std::filesystem::path& MaterialPath, FStringView Why)
+{
+	if (!Reported.try_emplace(Key, true).second)
+	{
+		return;
+	}
+	const FString display = DisplayPath(MaterialPath);
+	if (SMaterialCallerScope::GetCurrent() != nullptr)
+	{
+		// A model's material without a file of its own renders the model's imported values until M9a: no failure.
+		log::Info(log::Assets, "material {}: {}; the model's imported values render", display, Why);
+		return;
+	}
+	log::Error(log::Assets, "{} {}: {}; the caller's default renders", FormatDiagnosticCode(assets::Load001), display, Why);
+}
+
+void CMaterialLibrary::SImpl::NoteFormerSpelling (const FString& Key, FStringView Spelling, assets::SAssetId64 Id)
+{
+	FString current;
+	Attached.Assets->GetCatalog().GetDebugName(Id, current);
+	// Only a mount path is compared (a cooked catalog without names answers with the id in hex).
+	if (!current.StartsWith('/') || current.View() == Spelling || Reported.contains(Key))
+	{
+		return;
+	}
+	Reported.try_emplace(Key, true);
+	log::Verbose(log::Assets, "{} '{}' resolves to '{}' (a former or other spelling)", FormatDiagnosticCode(assets::Ref006), Spelling, current);
 }
 
 #if FRT_WITH_DEV_TOOLS
+bool CMaterialLibrary::SImpl::LoadThroughBypass (assets::SAssetId64 Id, FStringView Display)
+{
+	assets::CBuildService& builds = *Attached.Builds;
+	const auto fail = [&] (FStringView Why)
+	{
+		log::Error(log::Assets, "{} {}: {} (-Assets:Loader=0); the caller's default renders", FormatDiagnosticCode(assets::Load001), Display, Why);
+		return false;
+	};
+	if (builds.EnsureNow(Id) != assets::EEnsureResult::Ready)
+	{
+		return fail("its build failed");
+	}
+	std::vector<assets::SAssetHeapBlock> chunks;
+	FString why;
+	if (!ReadBypassValues(Id, chunks, why))
+	{
+		// Decision 36's miss, once: the service deletes the record and builds again, and the read is tried once more.
+		FString again;
+		if (builds.ReportReadFailure(Id) == assets::EEnsureResult::Failed || builds.EnsureNow(Id) != assets::EEnsureResult::Ready)
+		{
+			return fail(FString::Format("{}, and its build again after that miss failed", why).View());
+		}
+		if (!ReadBypassValues(Id, chunks, again))
+		{
+			return fail(FString::Format("{}, and again after it was built again: {}", why, again).View());
+		}
+	}
+
+	// The material type's own Decode and Finalize, as a slot's load runs them, with no slot: the bridge applies the value.
+	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
+	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Decode, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u };
+	const assets::IAssetType& type = assets::GetMaterialAssetType();
+	assets::SDecodeInput in;
+	in.Id = Id;
+	in.AssetType = assets::EAssetTypeIndex::Material;
+	in.Type = reflect::core_types::Get().Material;
+	in.Chunks = chunks;
+	in.Heap = &heap;
+	in.Tag = tag;
+	assets::SDecodeOutput out;
+	if (type.Decode(in, out) != assets::EDecodeResult::Ok)
+	{
+		return fail(FString::Format("it does not decode: {}", out.ErrorText).View());
+	}
+	assets::SFinalizeContext context;
+	context.Id = Id;
+	context.AssetType = in.AssetType;
+	context.Type = in.Type;
+	context.bDeterministic = true;
+	context.Manager = const_cast<assets::ICatalog*>(&Attached.Assets->GetCatalog());
+	context.ResolveIdFn = [] (void* Catalog, const assets::SAssetId& Authored) -> assets::SAssetId64
+	{
+		return Authored.Guid.IsValid() ? static_cast<const assets::ICatalog*>(Catalog)->ResolveAlias(assets::MakeAssetId64(Authored)) : assets::SAssetId64 {};
+	};
+	void* payload = nullptr;
+	if (type.Finalize(context, std::move(out), payload) != assets::EFinalizeResult::Done)
+	{
+		return fail(FString::Format("it does not finalize: {}", context.ErrorText).View());
+	}
+	return true;
+}
+
+bool CMaterialLibrary::SImpl::ReadBypassValues (assets::SAssetId64 Id, std::vector<assets::SAssetHeapBlock>& Chunks, FString& Why)
+{
+	assets::CBuildService& builds = *Attached.Builds;
+	Chunks.clear();
+	const std::optional<std::vector<assets::SDdcValueLocation>> locations = builds.GetLocations(Id);
+	if (!locations || locations->empty())
+	{
+		Why = "its build published no value";
+		return false;
+	}
+	if (!BypassBackend)
+	{
+		BypassBackend = platform::CreateBlockingIoBackend();
+	}
+
+	// Each value's stored bytes, read whole through the blocking backend, decompressed and checked like the dispatcher's.
+	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
+	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Decode, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u };
+	for (const assets::SDdcValueLocation& location : *locations)
+	{
+		const std::filesystem::path file = builds.GetDdc().GetRoot() / location.File.ToPath();
+		FString openError;
+		const platform::HIoFile handle = BypassBackend->OpenFile(FString::FromPath(file).View(), &openError);
+		if (!handle.IsValid())
+		{
+			Why = FString::Format("its value {} does not open: {}", location.File, openError);
+			return false;
+		}
+		std::vector<uint8> stored(location.StoredSize);
+		platform::SIoRead read;
+		read.File = handle;
+		read.Offset = location.Offset;
+		read.Size = location.StoredSize;
+		read.RawSize = location.StoredSize;
+		read.Memory = stored.data();
+		const uint32 groupEnd = 1u;
+		CBypassSink sink;
+		(void)BypassBackend->Issue(std::span<const platform::SIoRead>(&read, 1u), std::span<const uint32>(&groupEnd, 1u),
+			platform::EIoPriority::High, sink);
+		BypassBackend->CloseFile(handle);
+		if (sink.Reported != 1u || sink.bFailed)
+		{
+			Why = FString::Format("its value {} does not read", location.File);
+			return false;
+		}
+		std::vector<uint8> raw;
+		if (location.Codec == assets::EChunkCodec::Zstd)
+		{
+			std::optional<std::vector<uint8>> decompressed = compression::DecompressZstd(stored, location.RawSize);
+			if (!decompressed)
+			{
+				Why = FString::Format("its value {} does not decompress", location.File);
+				return false;
+			}
+			raw = std::move(*decompressed);
+		}
+		else
+		{
+			raw = std::move(stored);
+		}
+		if (raw.size() != location.RawSize || hash::HashContent(raw) != location.RawHash)
+		{
+			Why = FString::Format("its value {} fails its raw-hash check", location.File);
+			return false;
+		}
+		assets::SAssetHeapBlock block = heap.Allocate(raw.size(), 16u, tag);
+		if (!block.IsValid())
+		{
+			Why = "no memory for its value";
+			return false;
+		}
+		std::memcpy(block.GetData(), raw.data(), raw.size());
+		Chunks.push_back(std::move(block));
+	}
+	return true;
+}
+
 void CMaterialLibrary::SImpl::FinishRecording ()
 {
 	FString error;
@@ -266,159 +562,6 @@ void CMaterialLibrary::SImpl::FinishRecording ()
 	RecordFile.clear();
 }
 #endif
-
-void CMaterialLibrary::SImpl::SetFileWatcher (assets::CFileWatcherService* Watcher)
-{
-	if (Watcher == FileWatcher)
-	{
-		return;
-	}
-	Unwatch();
-	FileWatcher = Watcher;
-	for (const auto& entry : Materials)
-	{
-		if (entry.second.Material && !entry.second.Material->SourcePath.empty())
-		{
-			Watch(entry.second.Material->SourcePath);
-		}
-	}
-}
-
-void CMaterialLibrary::SImpl::Watch (const std::filesystem::path& MaterialPath)
-{
-	if (!FileWatcher)
-	{
-		return;
-	}
-	const std::filesystem::path directory = MaterialPath.parent_path();
-	const FString key = MakeKey(directory);
-	if (WatchedDirectories.contains(key))
-	{
-		return;
-	}
-	// No extension filter: a material may be read from a file of any name (the serializers choose by
-	// content), and OnFilesChanged matches each change against the files loaded anyway.
-	const SDelegateHandle handle = FileWatcher->Subscribe(directory, {},
-		[this] (std::span<const assets::SFileChange> Changes) { OnFilesChanged(Changes); });
-	WatchedDirectories.try_emplace(key, handle);
-}
-
-void CMaterialLibrary::SImpl::Unwatch ()
-{
-	if (FileWatcher)
-	{
-		for (const auto& entry : WatchedDirectories)
-		{
-			FileWatcher->Unsubscribe(entry.second);
-		}
-	}
-	WatchedDirectories.clear();
-	FileWatcher = nullptr;
-}
-
-void CMaterialLibrary::SImpl::OnFilesChanged (std::span<const assets::SFileChange> Changes)
-{
-	// Level-triggered: a change only says where to look. A material is read again when its file's
-	// write time differs from the one it was read with, so the library's own writes (create, upgrade)
-	// and repeated reports of one edit read nothing twice.
-	const assets::CAffectedFiles affected(Changes);
-	if (affected.IsEmpty())
-	{
-		return;
-	}
-	for (auto& entry : Materials)
-	{
-		SMaterialRecord& record = entry.second;
-		if (record.bChanged || !record.Material || record.Material->SourcePath.empty())
-		{
-			continue;
-		}
-		const std::filesystem::path& path = record.Material->SourcePath;
-		if (!affected.Contains(path))
-		{
-			continue;
-		}
-		std::error_code ec;
-		const std::filesystem::file_time_type writeTime = std::filesystem::last_write_time(path, ec);
-		if (!ec && writeTime != record.Material->LastWriteTime)
-		{
-			record.bChanged = true;
-			bAnyChanged = true;
-		}
-	}
-}
-
-memory::TRefShared<SMaterial> CMaterialLibrary::SImpl::LoadMaterialFromFile (
-	const std::filesystem::path& MaterialPath,
-	const SMaterial& DefaultMaterial,
-	bool bCreateIfMissing)
-{
-	// The read, the name and the derived state: the one legacy read, which the field golden is written from (G7).
-	SMaterial material;
-	FString error;
-	(void)assets::ReadLegacyMaterialFile(MaterialPath, DefaultMaterial, material, error);
-
-	// The legacy writes around it, until R7a deletes them, writing what they always wrote: the caller's default with the
-	// file's keys over it, before the name and the derived state.
-	std::error_code ec;
-	const bool exists = std::filesystem::exists(MaterialPath, ec);
-	if (!ec && exists)
-	{
-		// A file in a format other than the default write format (legacy v1) is upgraded by saving it again in that one.
-		const assets::ISerializer<SMaterial>* reader = Serializers.PickReader(MaterialPath);
-		if (reader && reader->GetFormat() != Serializers.GetDefaultWriteFormat())
-		{
-			SMaterial read = DefaultMaterial;
-			read.SourcePath = MaterialPath;
-			(void)reader->Read(MaterialPath, read);
-			WriteMaterial(MaterialPath, read);
-		}
-	}
-	else if (bCreateIfMissing)
-	{
-		WriteMaterial(MaterialPath, DefaultMaterial);
-	}
-
-	// After the writes: the library's own writes leave this time behind, so the watcher never reads them back.
-	material.LastWriteTime = std::filesystem::last_write_time(MaterialPath, ec);
-	return memory::NewShared<SMaterial>(std::move(material));
-}
-
-bool CMaterialLibrary::SImpl::ReadMaterial (const std::filesystem::path& Path, SMaterial& Out) const
-{
-	const assets::ISerializer<SMaterial>* reader = Serializers.PickReader(Path);
-	if (!reader)
-	{
-		return false;
-	}
-	return reader->Read(Path, Out);
-}
-
-bool CMaterialLibrary::SImpl::WriteMaterial (const std::filesystem::path& Path, const SMaterial& In) const
-{
-	const assets::ISerializer<SMaterial>* writer = Serializers.PickWriter();
-	if (!writer)
-	{
-		return false;
-	}
-	return writer->Write(Path, In);
-}
-
-void CMaterialLibrary::SImpl::UpdateDerivedState (SMaterial& Material) const
-{
-	const bool bWantsBaseColorTexture = !Material.BaseColorTexturePath.IsEmpty();
-	Material.Flags << (EMaterialFlags::UseBaseColorTexture + bWantsBaseColorTexture);
-	// Raster preview blends what the path tracer treats stochastically.
-	Material.bAlphaBlend = Material.bAlphaBlend || Material.AlphaMode == EAlphaMode::Blend;
-	++Material.Version;
-}
-
-FString CMaterialLibrary::SImpl::MakeKey (const std::filesystem::path& MaterialPath)
-{
-	// A TPathMap key: case-insensitive as NTFS is, so "Brick.frtmat.yml" and "brick.frtmat.yml"
-	// share one material.
-	return FString::FromPath(MaterialPath.lexically_normal(), EPathStyle::Generic);
-}
 }
 
 

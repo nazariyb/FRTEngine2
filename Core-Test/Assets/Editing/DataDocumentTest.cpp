@@ -18,7 +18,12 @@
 // - a clean open document whose file changed on disk is read again and a dirty one says so, once per registry hash, and
 //   a registry that has not seen a save yet changes nothing;
 // - revisions never repeat: a document closed and opened again has a newer one, and its accessor reads the new document;
-// - an empty optional of every kind (custom value types too) takes the value the inspector gives it (MakeDefaultEditValue).
+// - an empty optional of every kind (custom value types too) takes the value the inspector gives it (MakeDefaultEditValue);
+// - materials (M7 decision 26): a Material.Legacy `.frtmat.yml` opens read-only, saying "legacy material: run `FRT.bat
+//   assets migrate documents` to edit it", with its values read as Material.Legacy converts them, even in a process that
+//   writes, and neither an edit nor a Save writes anything (the file's bytes, the VCS, the writer); its bytes are decoded
+//   as Material.Legacy and the Material builder decode them, so one saved with a UTF-8 byte order mark or as UTF-16 opens
+//   the same; a `.frt` material document edits and saves its canonical bytes like any data asset, its meta untouched.
 // Types are registered per test (CScopedTestTypes, every configuration); each test writes at most four files under a
 // non-ASCII scratch tree, with the recording VCS provider.
 #include <gtest/gtest.h>
@@ -1063,4 +1068,123 @@ TEST(DataDocumentTest, WithAPoolTheFirstCheckOutRunsOnAWorkerWhileItsEditWaitsIn
 	EXPECT_TRUE(table->IsStatusError());
 	EXPECT_FALSE(table->IsDirty());
 	set.ShutDown();
+}
+
+// ---------------- Materials (M7 decision 26) ----------------
+
+namespace
+{
+constexpr FStringLiteral LegacyMaterialGuid = "38b60dc10f7b44c4a521f8867f856994";
+constexpr FStringLiteral LegacyMaterialPath = "/Project/Матеріали/Форма.frtmat.yml";
+// Templates/Blank/Content/Materials/Shape.frtmat.yml as committed at the M7 stage-2 base (a v2 material): its bytes, not
+// the template's file, so the case outlives the content migrations.
+constexpr FStringLiteral LegacyMaterialText = "version: 2\nname: Shape\n\nalbedo:\n  color: { r: 0.8, g: 0.45, b: 0.25, a: 1 }\n";
+
+constexpr FStringLiteral MaterialGuid = "5e1a7a3b9c0f42d68e1a2b3c4d5e6f75";
+constexpr FStringLiteral MaterialPath = "/Project/Матеріали/Камінь.frt";
+constexpr FStringLiteral MaterialText = "$type: frt.Material\n$version: 4\nalbedo:\n  color: [0.5, 0.5, 0.5, 1]\nroughness: 0.5\n";
+}
+
+TEST(DataDocumentTest, ALegacyMaterialOpensReadOnlyWithItsReasonAndNeitherAnEditNorASaveWritesAnything)
+{
+	FRT_TEST_MEMORY_POOL();
+	SFixture fixture("Документ - старий матеріал");
+	fixture.Tree.Write(LegacyMaterialPath, LegacyMaterialText);
+	fixture.Tree.Write(FString::Format("{}.meta", LegacyMaterialPath), test::meta::MakeMetaText(Guid(LegacyMaterialGuid)));
+	SDiagnostic problem;
+	std::unique_ptr<CDataDocument> document = CDataDocument::Open(&fixture.Host, SAssetId { Guid(LegacyMaterialGuid), 0u },
+		LegacyMaterialPath, &problem);
+	ASSERT_NE(document, nullptr) << problem.Message.CStr();
+	EXPECT_EQ(document->GetType(), reflect::core_types::Get().Material);
+	EXPECT_TRUE(document->IsReadOnly()) << "the host would write it: the legacy file alone makes it read-only";
+	EXPECT_EQ(document->GetReadOnlyReason(), FString("legacy material: run `FRT.bat assets migrate documents` to edit it"));
+	EXPECT_FALSE(document->IsDirty());
+	// Its values as Material.Legacy converts them: the colour map as an [r, g, b, a] sequence.
+	const reflect::HDataNode color = document->GetOwnNode(document->GetId()).Find("albedo.color");
+	ASSERT_TRUE(color.IsSequence());
+	EXPECT_EQ(color.GetCount(), 4u);
+	EXPECT_EQ(color.GetValue(1u).GetText(), FStringView("0.45"));
+
+	FString error;
+	EXPECT_FALSE(document->Execute(SAssetCommand { document->GetId(), Edit(reflect::EReflectedEditOp::Set, "roughness", "0.25") }, &error));
+	EXPECT_FALSE(document->IsDirty());
+	EXPECT_FALSE(document->Save(&error));
+	EXPECT_NE(error.View().Find("migrate documents"), FStringView::NotFound) << error.CStr();
+	EXPECT_EQ(fixture.Tree.Read(LegacyMaterialPath), FString(LegacyMaterialText)) << "a .frt-shaped text never lands in a .frtmat.yml";
+	EXPECT_TRUE(fixture.Tree.Vcs.GetCalls().empty()) << "nothing asked the VCS";
+	EXPECT_EQ(fixture.Host.Writes, 0u);
+	ASSERT_TRUE(document->Revert(&error)) << error.CStr();
+	EXPECT_TRUE(document->IsReadOnly()) << "read again, still the legacy file";
+	EXPECT_EQ(fixture.Tree.Read(LegacyMaterialPath), FString(LegacyMaterialText));
+}
+
+// The same legacy material as a Windows editor may store it - a UTF-8 byte order mark first, or UTF-16LE after its mark -
+// which Material.Legacy imports and the Material builder builds (both decode it with platform::DecodeTextFile): it opens
+// read-only with its reason and the values its text gives, not "version 0 has no reader", and its stored bytes stay.
+TEST(DataDocumentTest, ALegacyMaterialStoredWithAByteOrderMarkOrAsUtf16OpensReadOnlyWithTheValuesOfItsText)
+{
+	FRT_TEST_MEMORY_POOL();
+	SFixture fixture("Документ - старий матеріал з міткою");
+	fixture.Tree.Write(FString::Format("{}.meta", LegacyMaterialPath), test::meta::MakeMetaText(Guid(LegacyMaterialGuid)));
+	FString withMark("\xEF\xBB\xBF");
+	withMark += LegacyMaterialText;
+	FString utf16("\xFF\xFE");
+	for (const char c : FStringView(LegacyMaterialText))   // ASCII: each UTF-16LE unit is the byte, then a zero byte
+	{
+		utf16 += FStringView(&c, 1u);
+		utf16 += FStringView("\0", 1u);
+	}
+	for (const FString& stored : { withMark, utf16 })
+	{
+		fixture.Tree.Write(LegacyMaterialPath, stored);
+		SDiagnostic problem;
+		std::unique_ptr<CDataDocument> document = CDataDocument::Open(&fixture.Host, SAssetId { Guid(LegacyMaterialGuid), 0u },
+			LegacyMaterialPath, &problem);
+		ASSERT_NE(document, nullptr) << problem.Message.CStr();
+		EXPECT_EQ(document->GetType(), reflect::core_types::Get().Material);
+		EXPECT_TRUE(document->IsReadOnly());
+		EXPECT_EQ(document->GetReadOnlyReason(), FString("legacy material: run `FRT.bat assets migrate documents` to edit it"));
+		const reflect::HDataNode color = document->GetOwnNode(document->GetId()).Find("albedo.color");
+		ASSERT_TRUE(color.IsSequence());
+		EXPECT_EQ(color.GetValue(1u).GetText(), FStringView("0.45"));
+		FString error;
+		EXPECT_FALSE(document->Save(&error));
+		EXPECT_EQ(fixture.Tree.Read(LegacyMaterialPath), stored) << "its stored bytes, mark and encoding included";
+	}
+	EXPECT_EQ(fixture.Host.Writes, 0u);
+}
+
+TEST(DataDocumentTest, AMaterialDocumentEditsAndSavesItsCanonicalBytesAndNeverItsMeta)
+{
+	FRT_TEST_MEMORY_POOL();
+	SFixture fixture("Документ - матеріал");
+	fixture.Tree.Write(MaterialPath, MaterialText);
+	const FString metaPath = FString::Format("{}.meta", MaterialPath);
+	fixture.Tree.Write(metaPath, test::meta::MakeMetaText(Guid(MaterialGuid)));
+	const FString meta = fixture.Tree.Read(metaPath);
+	SDiagnostic problem;
+	std::unique_ptr<CDataDocument> document = CDataDocument::Open(&fixture.Host, SAssetId { Guid(MaterialGuid), 0u }, MaterialPath, &problem);
+	ASSERT_NE(document, nullptr) << problem.Message.CStr();
+	EXPECT_EQ(document->GetType(), reflect::core_types::Get().Material);
+	EXPECT_FALSE(document->IsReadOnly()) << document->GetReadOnlyReason().CStr();
+	FString error;
+	ASSERT_TRUE(document->Execute(SAssetCommand { document->GetId(), Edit(reflect::EReflectedEditOp::Set, "roughness", "0.25") }, &error))
+		<< error.CStr();
+	ASSERT_TRUE(document->Execute(SAssetCommand { document->GetId(), Edit(reflect::EReflectedEditOp::Set, "metallic", "1") }, &error))
+		<< error.CStr();
+	EXPECT_TRUE(document->IsDirty());
+	EXPECT_EQ(EffectiveText(*document, document->GetId(), "roughness"), FString("0.25"));
+	ASSERT_TRUE(document->Save(&error)) << error.CStr();
+	const FString saved = fixture.Tree.Read(MaterialPath);
+	EXPECT_EQ(saved, Emitted(*document));
+	EXPECT_NE(saved.View().Find("roughness: 0.25"), FStringView::NotFound) << saved.CStr();
+	EXPECT_NE(saved.View().Find("metallic: 1"), FStringView::NotFound) << saved.CStr();
+	EXPECT_TRUE(saved.StartsWith("$type: frt.Material\n$version: 4\n")) << saved.CStr();
+	EXPECT_EQ(fixture.Tree.Read(metaPath), meta) << "the meta is never written";
+	EXPECT_FALSE(document->IsDirty());
+	EXPECT_EQ(fixture.Host.Writes, 1u);
+	reflect::CDataTree reread = Yaml(saved);
+	FString again;
+	ASSERT_TRUE(reflect::EmitDocument(reread, document->GetType(), again));
+	EXPECT_EQ(again, saved) << "canonical";
 }
