@@ -14,11 +14,14 @@
  * Core's reflected types (design §6.2, M5 decision 9), registered once by CEngine::StartUp (and Core-Test's main) before
  * any module registers, in this order: the builtin scalars, the custom value types, frt.DataTable, the import-facts
  * types, then the asset types (assets::RegisterCoreAssetTypes), then the importers' settings types
- * (assets::RegisterImporterSettingsTypes: frt.TextureSettings, frt.GltfSettings, frt.CsvTableSettings and their enums), then
- * M7's frt.Material groups and frt.AlphaMode, last, so that no earlier TypeId moves. A struct registers the closure of its
- * field types with it (CTypeRegistry::RegisterCore), so frt.Material's groups and frt.AlphaMode take their TypeIds right
- * after frt.Material's own; the list at the end names them once more (a type registered already keeps its TypeId).
- * TypeIds are per process: records, snapshots, cooked registries and the schema lock name types by name.
+ * (assets::RegisterImporterSettingsTypes: frt.TextureSettings, frt.GltfSettings, frt.CsvTableSettings and their enums). M7's
+ * frt.Material groups and frt.AlphaMode cannot come last, though M7 decision 2 asked for that so that no TypeId would move:
+ * a struct registers the closure of its field types with it (CTypeRegistry::RegisterCore), so they take the TypeIds right
+ * after frt.Material's own, and every Core type registered after frt.Material - frt.InputActionMap, frt.InputAction, the
+ * importers' settings types - has a larger TypeId than in M6. The list at the end names them once more and changes nothing
+ * (a type registered already keeps its TypeId). No TypeId is persisted, so the shift is invisible outside one process:
+ * records, snapshots, journals, cooked registries and the schema lock name types, and a snapshot's types are remapped by
+ * name.
  *
  * The import-facts types describe what an importer's Analyze records for its assets: their Searchable fields are M4's
  * static tag keys exactly (name, ETagType, flags, column order; Name tags through meta::TagAsName), so a record's type
@@ -158,8 +161,9 @@ void RegisterCoreTypes ()
 	assets::RegisterCoreAssetTypes(assets::CAssetTypeRegistry::Get());
 	// The importers' settings types, after every Core type before them (M5 decision 8): ImporterTable.cpp declares them.
 	assets::RegisterImporterSettingsTypes();
-	// M7's types, appended (decision 2): frt.Material's groups and its alpha mode. frt.Material's registration above
-	// registered them already (a struct's field types register with it); naming them here keeps the list complete.
+	// M7's types (decision 2): frt.Material's groups and its alpha mode. frt.Material's registration above registered them
+	// already, right after it (a struct's field types register with it: see the header comment); naming them here keeps
+	// the list complete and gives no TypeId.
 	const STypeDesc* const materialTypes[] = {
 		&TTypeTraits<graphics::SMaterialAlbedo>::Desc,
 		&TTypeTraits<graphics::SMaterialEmissive>::Desc,
