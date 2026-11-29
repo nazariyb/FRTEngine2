@@ -28,7 +28,8 @@
  *   A null (yaml-cpp's: an empty value, `~`, `null`, `Null`, `NULL`) decides nothing: CYamlReadArchive skips a null key,
  *   scalar or group, so the field kept the caller's value, and the key is left out (IsLegacyNull).
  * - **v4 under a legacy header** (`version: 4`, `name:`, then the canonical v4 body): the body as it is - colour sequences,
- *   `$asset` maps, nulls - with the same rules for anything legacy left in it (a colour map, a texture string).
+ *   `$asset` maps, nulls - with the same rules for anything legacy left in it (a colour map, a texture string). Its own
+ *   `$type: frt.Material` and `$version: 4`, when it carries them, are the ones written; another is refused.
  * - **v1**: a flat tree of `key = value` lines (importers::ReadKeyValueTree, values not comment-stripped), a closed set of
  *   keys mapped to the v4 fields: `color` (albedo.color) and `emissive` (emissive.color) through SColor::FillFromString
  *   (`#hex` or `RGBA(r, g, b, a)`; anything else is malformed), `metallic`, `roughness`, `emissive_intensity` through the
@@ -198,6 +199,11 @@ private:
 			{
 				continue;   // decides nothing
 			}
+			if (Read.Version == LastLegacyVersion && (child.Key == "$type" || child.Key == "$version"))
+			{
+				BodyHeaderKey(child);
+				continue;
+			}
 			if (child.Key == RootTextureKey)
 			{
 				Texture(child, child.Key);
@@ -210,6 +216,28 @@ private:
 			}
 			B.Key(child.Key, child.KeyLine, child.KeyColumn);
 			B.Subtree(child.Value);
+		}
+	}
+
+	// The v4 body's own `$type` or `$version` (a legacy header followed by EmitDocument's output starts so): the one the
+	// conversion writes is taken; another type or version is no material body under this header.
+	void BodyHeaderKey (const reflect::SDataChild& Entry)
+	{
+		const HDataNode value = Entry.Value;
+		const FStringView text = value.IsScalar() && !value.IsNull() ? value.GetText() : FStringView("(no text)");
+		if (Entry.Key == "$type")
+		{
+			if (!value.IsScalar() || value.IsNull() || text != MaterialTypeName)
+			{
+				Fail(FString::Format("the body's $type is '{}': a legacy material header holds a {} body", text, FStringView(MaterialTypeName)),
+					value, Entry.Key);
+			}
+			return;
+		}
+		if (!value.IsScalar() || value.IsNull() || text.ToInt32() != std::optional<int32>(LastLegacyVersion))
+		{
+			Fail(FString::Format("the body's $version is '{}': the legacy header says {}", text, FStringView(MaterialVersionText)),
+				value, Entry.Key);
 		}
 	}
 
@@ -548,7 +576,8 @@ private:
 			SDiagnostic error;
 			if (!B.Finish(Read.Tree, &error))
 			{
-				// Only a source the builder refuses gets here (a legacy `$type` or `$version` key beside the ones it writes).
+				// Only a source the builder refuses gets here (a v2 or v3 body's `$type` or `$version` key beside the ones it
+				// writes; the v4 body's are BodyHeaderKey's).
 				Fail(FString::Format("the material cannot be converted: {}", error.Message), HDataNode(), {});
 				Read.Error->Line = error.Line;
 				Read.Error->Column = error.Column;

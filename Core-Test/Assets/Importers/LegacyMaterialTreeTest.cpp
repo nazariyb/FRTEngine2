@@ -8,7 +8,8 @@
 // resolved against the material's folder and turned into `{ $asset, path }` by the resolver - a present null plus a legacy
 // reference when it finds nothing, a legacy reference left out of the tree without a resolver, and a machine path never
 // given to it. Scalars keep their source text (floats parse once, by the reflected reader). An unknown version, a
-// malformed colour and a texture that is no string are refused with the field at fault. The comment scan finds a `#`
+// malformed colour, a texture that is no string, and a v4 body's own `$type` or `$version` naming another type or version
+// (frt.Material and 4 are taken) are refused with the field at fault. The comment scan finds a `#`
 // comment and nothing in a quoted scalar or a v1 path. The six representative materials are BASE's committed bytes, as
 // literals, so the test survives the content migrations.
 #include <gtest/gtest.h>
@@ -541,6 +542,29 @@ TEST(LegacyMaterialTreeTest, AV4BodyUnderALegacyHeaderIsReadAsItIs)
 	EXPECT_EQ(resolver.Calls, 0u) << "a reference map is already converted";
 	EXPECT_TRUE(read.LegacyRefs.empty());
 	EXPECT_TRUE(read.CompletedColours.empty());
+
+	// The body may be EmitDocument's whole output, its own `$type` and `$version` first: they are the ones written.
+	constexpr FStringLiteral Body =
+		"albedo:\n"
+		"  texture: { $asset: 66d6cc786ffc48999852aeab007e9eee, path: /Project/Models/Duck/DuckCM.png }\n"
+		"roughness: 0.9\n";
+	FString emitted("version: 4\nname: blinn3-fx\n$type: frt.Material\n$version: 4\n");
+	emitted += FStringView(Body);
+	const SLegacyMaterialRead whole = ConvertResolved(ParseLegacy(emitted), DuckPath, resolver);
+	FString expected("$type: frt.Material\n$version: 4\n");
+	expected += FStringView(Body);
+	EXPECT_EQ(Emit(whole), expected);
+	EXPECT_EQ(whole.Tree.GetRoot().GetCount(), 4u) << "one $type and one $version";
+	// Another type or version is no material body under this header.
+	const auto refused = [&] (FStringView HeaderKeys) {
+		FString text("version: 4\n");
+		text += HeaderKeys;
+		text += FStringView(Body);
+		return ConvertResolved(ParseLegacy(text), DuckPath, resolver);
+	};
+	ExpectRefused(refused("$type: frt.DataTable\n"), "$type", "'frt.DataTable'");
+	ExpectRefused(refused("$type: frt.Material\n$version: 5\n"), "$version", "'5'");
+	ExpectRefused(refused("$version:\n"), "$version", "the legacy header says 4");
 }
 
 TEST(LegacyMaterialTreeTest, AV1KeyValueTreeConvertsWithTheRuntimesColourAndNumberReads)
