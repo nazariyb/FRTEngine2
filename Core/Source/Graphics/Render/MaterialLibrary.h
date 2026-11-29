@@ -108,9 +108,11 @@ public:
 	class FRT_CORE_API CEngineAccess
 	{
 	public:
-		// Decision 48: attaches the library to the asset stage In names, or detaches it (Attach({})); detaching writes
-		// the material-use recording, drops the path cache and the handles, writes nothing to the stage and leaves every
-		// handed-out TRefShared valid. Until G7 and R7a give it meaning it is only stored.
+		// Decision 48: attaches the library to the asset stage In names, or detaches it (Attach({})). With the asset
+		// manager, the stage's Global set and its installed bridge, materials load as assets; with a RecordFile the
+		// material-use recording runs (decision 9); bBypassLoader and Builds are the dev bypass (decision 25). Every
+		// attach starts the façade over: it drops the path cache, writes nothing to the stage and leaves every handed-out
+		// TRefShared valid; the detach, or an attach naming another file, writes the recording.
 		void Attach (const SMaterialLibraryAttach& In);
 
 	private:
