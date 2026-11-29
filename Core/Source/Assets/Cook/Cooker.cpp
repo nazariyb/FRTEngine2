@@ -282,10 +282,11 @@ private:
 
 // Why the cook leaves out a main asset of a kind it converts for want of a build, or nullopt:
 // - its importer names no build for it, so it is never built and there is nothing to cook (bTarget false). That is a
-//   `.frtmat.yml` once C7d has Material.Legacy name none: in a root whose ledger records documents.material such a stray
-//   is MIG002, a warning, which fails no cook (M7 decisions 20 and 35), so it is excluded here rather than failed as a
-//   build; a cooked asset that references it is COOK001 with this reason. CBuildService::HasBuild's rule, over the same
-//   record as its plan describes it;
+//   `.frtmat.yml` (Material.Legacy names none since M7's piece C7d): in a root whose ledger records documents.material
+//   such a stray is MIG002, a warning, which fails no cook (M7 decisions 20 and 35), so it is excluded here rather than
+//   failed as a build; a cooked asset that references it is COOK001 with this reason. It is the part of
+//   CBuildService::HasBuild false that an importer this build has decides, over the same record as its plan describes
+//   it;
 // - §11.1 v1's target exclusion: the builder its importer names needs an RHI and the target has none (bTarget true).
 // An importer this build does not have decides nothing here: the build service fails that asset (BUILD001).
 struct SBuildExclusion

@@ -19,14 +19,14 @@
  * writes the v4 tree with a CDataTreeBuilder, every value at its source position, so a diagnostic about the v4 tree (the
  * gatherer's DATA009, a field's TYPE003) still points into the `.frtmat.yml`.
  *
- * The formats, as the runtime reads them (Graphics/Render/Serializers/MaterialSerialize.cpp for v2 and v3, the v1 line
- * reader of MaterialSerializers.cpp, decision 16's state for v4):
+ * The formats, as the legacy runtime read them (its serializers, deleted in M7: Graphics/Render/Serializers/
+ * MaterialSerialize.cpp for v2 and v3, the v1 line reader of MaterialSerializers.cpp; decision 16's state for v4):
  * - **v2, v3**: YAML, the v4 field names already (the writer's names are frt.Material's, decision 2). Colour maps
  *   `{ r, g, b, a }` become sequences (a missing component is the field's C++ default component, listed); a sequence or
  *   any other colour value is malformed, as the runtime reads none. Texture strings are paths relative to the material.
  *   Keys the runtime never read (unknown ones) are kept: the gatherer reports them (TYPE003) and a writer keeps them.
- *   A null (yaml-cpp's: an empty value, `~`, `null`, `Null`, `NULL`) decides nothing: CYamlReadArchive skips a null key,
- *   scalar or group, so the field kept the caller's value, and the key is left out (IsLegacyNull).
+ *   A null (yaml-cpp's: an empty value, `~`, `null`, `Null`, `NULL`) decides nothing: CYamlReadArchive skipped a null
+ *   key, scalar or group, so the field kept the caller's value, and the key is left out (IsLegacyNull).
  * - **v4 under a legacy header** (`version: 4`, `name:`, then the canonical v4 body): the body as it is - colour sequences,
  *   `$asset` maps, nulls - with the same rules for anything legacy left in it (a colour map, a texture string). Its own
  *   `$type: frt.Material` and `$version: 4`, when it carries them, are the ones written; another is refused.
@@ -37,8 +37,8 @@
  *   its shortest round-trip text so the reflected reader gets the runtime's bits, and `base_color_texture` (albedo.texture)
  *   as written. Every other key is dropped: the shader names and raster state (decision 15) and the keys the runtime
  *   ignores.
- * Pure: reads the tree and calls the resolver; any thread (Tools/Lint/CheckPipeline.py: it is among the Material builder's
- * sources until C7d).
+ * Pure: reads the tree and calls the resolver; any thread (Analyze runs it on workers). Tools/Lint/CheckPipeline.py
+ * checked it while it was among the Material builder's sources, until piece C7d deleted the builder's legacy input.
  */
 namespace frt::assets
 {
@@ -110,7 +110,8 @@ constexpr FStringLiteral RootTextureKey = "metallicRoughnessTexture";
 	return path;
 }
 
-// yaml-cpp's spellings of true (YAML 1.1, what the runtime's CYamlReadArchive read `blend.enable` with), ASCII case ignored.
+// yaml-cpp's spellings of true (YAML 1.1, what the legacy runtime's CYamlReadArchive read `blend.enable` with), ASCII
+// case ignored.
 [[nodiscard]] bool SpellsTrue (HDataNode Node) noexcept
 {
 	if (!Node.IsScalar() || Node.IsNull())
@@ -370,9 +371,10 @@ private:
 	}
 
 	// v2 and v3 only: a null as yaml-cpp reads one (ParseYaml's Null node, and the `Null` and `NULL` it keeps as text), which
-	// the runtime's CYamlReadArchive skipped - a null scalar, group or colour component leaves its field at the caller's
-	// value - so it decides nothing and its key is left out of the v4 tree, where a null decides its leaves (§6.5). `""` is
-	// a string (an empty texture, decision 15's present null). The v4 body's null is §6.5's and stays as written.
+	// the legacy runtime's CYamlReadArchive skipped - a null scalar, group or colour component left its field at the
+	// caller's value - so it decides nothing and its key is left out of the v4 tree, where a null decides its leaves
+	// (§6.5). `""` is a string (an empty texture, decision 15's present null). The v4 body's null is §6.5's and stays as
+	// written.
 	[[nodiscard]] bool IsLegacyNull (HDataNode Value) const noexcept
 	{
 		if (Read.Version != 2 && Read.Version != 3)
