@@ -25,6 +25,8 @@
  *   `{ r, g, b, a }` become sequences (a missing component is the field's C++ default component, listed); a sequence or
  *   any other colour value is malformed, as the runtime reads none. Texture strings are paths relative to the material.
  *   Keys the runtime never read (unknown ones) are kept: the gatherer reports them (TYPE003) and a writer keeps them.
+ *   A null (yaml-cpp's: an empty value, `~`, `null`, `Null`, `NULL`) decides nothing: CYamlReadArchive skips a null key,
+ *   scalar or group, so the field kept the caller's value, and the key is left out (IsLegacyNull).
  * - **v4 under a legacy header** (`version: 4`, `name:`, then the canonical v4 body): the body as it is - colour sequences,
  *   `$asset` maps, nulls - with the same rules for anything legacy left in it (a colour map, a texture string).
  * - **v1**: a flat tree of `key = value` lines (importers::ReadKeyValueTree, values not comment-stripped), a closed set of
@@ -192,12 +194,16 @@ private:
 				Read.bBlendEnabled = Read.bBlendEnabled || SpellsTrue(child.Value.FindChild("enable"));
 				continue;
 			}
+			if (IsLegacyNull(child.Value))
+			{
+				continue;   // decides nothing
+			}
 			if (child.Key == RootTextureKey)
 			{
 				Texture(child, child.Key);
 				continue;
 			}
-			if (child.Value.IsMap() && (FindColourGroup(child.Key) != nullptr || Contains(TextureGroups, child.Key) || child.Key == "alpha"))
+			if (child.Value.IsMap())
 			{
 				Group(child);
 				continue;
@@ -207,24 +213,28 @@ private:
 		}
 	}
 
-	// A group map (albedo, emissive, normal, occlusion, alpha): its colour, texture and alpha mode converted, the rest as is.
+	// A root map - a group (albedo, emissive, normal, occlusion, alpha, specular) or an unknown key's: its colour, texture and
+	// alpha mode converted, a v2 or v3 null left out (IsLegacyNull), the rest as is.
 	void Group (const reflect::SDataChild& Entry)
 	{
 		const HDataNode map = Entry.Value;
 		const SColourGroup* colour = FindColourGroup(Entry.Key);
 		const bool bTextures = Contains(TextureGroups, Entry.Key);
-		// A group whose every entry is a texture left out of the tree (Analyze's form) is left out with them: the tree says
-		// only what it decides. An empty map stays, as written.
+		// A group whose every entry writes nothing - a texture left out of the tree (Analyze's form), a v2 or v3 null - is
+		// left out with them: the tree says only what it decides. An empty map stays, as written.
 		bool bEmits = map.GetCount() == 0u;
 		for (uint32 i = 0u; i < map.GetCount() && !bEmits; ++i)
 		{
-			bEmits = !(bTextures && map.GetKey(i) == "texture" && IsLeftOut(map.GetValue(i)));
+			bEmits = !IsLegacyNull(map.GetValue(i)) && !(bTextures && map.GetKey(i) == "texture" && IsLeftOut(map.GetValue(i)));
 		}
 		if (!bEmits)
 		{
 			for (uint32 i = 0u; i < map.GetCount(); ++i)
 			{
-				Texture(map.GetChild(i), JoinField(Entry.Key, "texture"));   // records the legacy reference
+				if (!IsLegacyNull(map.GetValue(i)))
+				{
+					Texture(map.GetChild(i), JoinField(Entry.Key, "texture"));   // records the legacy reference
+				}
 			}
 			return;
 		}
@@ -233,6 +243,10 @@ private:
 		for (uint32 i = 0u; i < map.GetCount() && !bFailed; ++i)
 		{
 			const reflect::SDataChild child = map.GetChild(i);
+			if (IsLegacyNull(child.Value))
+			{
+				continue;   // decides nothing
+			}
 			if (colour != nullptr && child.Key == "color")
 			{
 				Colour(child, *colour);
@@ -292,6 +306,10 @@ private:
 				Fail(FString::Format("{} is no colour: '{}' is none of r, g, b and a", field, component.Key), component.Value, field.View());
 				return;
 			}
+			if (IsLegacyNull(component.Value))
+			{
+				continue;   // the runtime's read left the component alone: a missing one, completed and listed
+			}
 			if (!component.Value.IsScalar() || component.Value.IsNull() || !component.Value.AsDouble().has_value())
 			{
 				Fail(FString::Format("{} is no colour: its {} is no number", field, component.Key), component.Value, field.View());
@@ -323,6 +341,20 @@ private:
 		}
 	}
 
+	// v2 and v3 only: a null as yaml-cpp reads one (ParseYaml's Null node, and the `Null` and `NULL` it keeps as text), which
+	// the runtime's CYamlReadArchive skipped - a null scalar, group or colour component leaves its field at the caller's
+	// value - so it decides nothing and its key is left out of the v4 tree, where a null decides its leaves (§6.5). `""` is
+	// a string (an empty texture, decision 15's present null). The v4 body's null is §6.5's and stays as written.
+	[[nodiscard]] bool IsLegacyNull (HDataNode Value) const noexcept
+	{
+		if (Read.Version != 2 && Read.Version != 3)
+		{
+			return false;
+		}
+		return Value.IsNull() || (Value.IsScalar() && Value.GetScalarStyle() == EScalarStyle::Plain
+			&& (Value.GetText() == "Null" || Value.GetText() == "NULL"));
+	}
+
 	// ---- Textures ----
 
 	// Analyze's form leaves a non-empty texture path out of the tree (it becomes the importer's Build | Path edge).
@@ -331,8 +363,8 @@ private:
 		return Resolver == nullptr && Value.IsScalar() && !Value.IsNull() && !Value.GetText().IsEmpty();
 	}
 
-	// A texture value at Entry (FieldPath its v4 field): `""` or null a present null; a path through the resolver; the v4
-	// body's reference map as written.
+	// A texture value at Entry (FieldPath its v4 field): `""` or the v4 body's null a present null (a v2 or v3 null never gets
+	// here: its key is left out); a path through the resolver; the v4 body's reference map as written.
 	void Texture (const reflect::SDataChild& Entry, FStringView FieldPath)
 	{
 		const HDataNode value = Entry.Value;

@@ -3,7 +3,8 @@
 // legacy header - becomes the v4 frt.Material tree the canonical writer turns into exactly the `.frt` the migrations will
 // commit: `$type` and `$version: 4` first, `version`, `name` (returned), `shaders`, `depth`, `cull` and `blend` gone
 // (bBlendEnabled when `blend.enable` or v1's `alpha_blend` was true), colour maps as `[r, g, b, a]` with a missing
-// component the field's C++ default component (listed), alpha-mode words lower-cased, `""` a present null, a texture path
+// component the field's C++ default component (listed), alpha-mode words lower-cased, `""` a present null (a v2 or v3
+// null left out: the runtime's reader skipped it and kept the caller's value), a texture path
 // resolved against the material's folder and turned into `{ $asset, path }` by the resolver - a present null plus a legacy
 // reference when it finds nothing, a legacy reference left out of the tree without a resolver, and a machine path never
 // given to it. Scalars keep their source text (floats parse once, by the reflected reader). An unknown version, a
@@ -362,11 +363,89 @@ TEST(LegacyMaterialTreeTest, AnEmptyTexturePathIsAPresentNullThatDecidesItsLeaf)
 	EXPECT_EQ(mask, graphics::MaterialAllLeavesMask) << "Sponza_mat12 writes every leaf";
 	EXPECT_NE(mask & graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::MetallicRoughnessTexture), 0u);
 
-	// A YAML null (`texture:`) is the same present null; without a resolver too.
-	const SLegacyMaterialRead empty = ConvertLegacyMaterialTree(ParseLegacy("version: 2\nnormal:\n  texture:\n"), "/Project/N.frtmat.yml");
+	// The v4 body's null (`texture:`, decision 16's empty texture) is the same present null; without a resolver too. A v2 or
+	// v3 null is not: AV2OrV3NullDecidesNothingAndIsLeftOutAsTheRuntimesReaderSkippedIt.
+	const SLegacyMaterialRead empty = ConvertLegacyMaterialTree(ParseLegacy("version: 4\nnormal:\n  texture:\n"), "/Project/N.frtmat.yml");
 	EXPECT_TRUE(empty.Tree.Find("normal.texture").IsNull());
 	EXPECT_TRUE(empty.Tree.Find("normal.texture").IsValid());
 	EXPECT_TRUE(empty.LegacyRefs.empty());
+}
+
+// v2 and v3 were read by CYamlReadArchive, which skips a null (yaml-cpp's: an empty value, `~`, `null`, `Null`, `NULL`): a
+// null texture, scalar, group or colour component left its field at the caller's value (SRenderModel's glTF texture, say).
+// A present null would override that value (decision 12's mask), so the key is left out; `""` stays the present null and
+// the v4 body's null stays as written.
+TEST(LegacyMaterialTreeTest, AV2OrV3NullDecidesNothingAndIsLeftOutAsTheRuntimesReaderSkippedIt)
+{
+	constexpr FStringLiteral NullsPath = "/Project/Нулі/Nulls.frtmat.yml";
+	constexpr FStringLiteral NullsBytes =
+		"version: 3\n"
+		"albedo:\n"
+		"  texture:\n"
+		"roughness: ~\n"
+		"metallic: Null\n"
+		"emissive:\n"
+		"metallicRoughnessTexture: null\n"
+		"normal:\n"
+		"  texture: ~\n"
+		"  scale: NULL\n"
+		"occlusion:\n"
+		"  texture: \"\"\n"
+		"  strength: ~\n"
+		"alpha:\n"
+		"  mode: ~\n"
+		"  cutoff: 0.3\n"
+		"specular:\n"
+		"  factor: ~\n"
+		"  ior: 1.4\n"
+		"doubleSided:\n";
+	constexpr FStringLiteral Expected =
+		"$type: frt.Material\n"
+		"$version: 4\n"
+		"occlusion:\n"
+		"  texture: null\n"
+		"alpha:\n"
+		"  cutoff: 0.3\n"
+		"specular:\n"
+		"  ior: 1.4\n";
+	const SResolver resolver;
+	const SLegacyMaterialRead read = ConvertResolved(ParseLegacy(NullsBytes), NullsPath, resolver);
+	EXPECT_EQ(Emit(read), Expected);
+	EXPECT_EQ(resolver.Calls, 0u) << "a null is no path";
+	EXPECT_TRUE(read.LegacyRefs.empty());
+	EXPECT_TRUE(read.CompletedColours.empty());
+	EXPECT_EQ(graphics::ComputeMaterialPresentMask(read.Tree.GetRoot()),
+		graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::OcclusionTexture) | graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::AlphaCutoff)
+		| graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::SpecularIor)) << "only `\"\"` and the numbers decide their leaves";
+	// Analyze's form is the same tree: no texture path to leave out.
+	const SLegacyMaterialRead analyze = ConvertLegacyMaterialTree(ParseLegacy(NullsBytes), NullsPath);
+	EXPECT_EQ(Emit(analyze), Expected);
+	EXPECT_TRUE(analyze.LegacyRefs.empty());
+
+	// A null colour decides nothing either (the runtime ignored it; it is no malformed colour), and a null component is a
+	// missing one: the field's C++ default component, listed.
+	const SLegacyMaterialRead colour = ConvertResolved(ParseLegacy(
+		"version: 2\n"
+		"albedo:\n"
+		"  color: ~\n"
+		"emissive:\n"
+		"  color: { r: 1, g: ~, b: 0.5 }\n"), NullsPath, resolver);
+	EXPECT_EQ(Emit(colour),
+		"$type: frt.Material\n"
+		"$version: 4\n"
+		"emissive:\n"
+		"  color: [ 1, 0, 0.5, 1 ]\n");
+	EXPECT_EQ(colour.CompletedColours, (std::vector<FString> { FString("emissive.color") }));
+
+	// The v4 body's null is a present null (§6.5): a scalar decides its leaf, a group all of its leaves.
+	const SLegacyMaterialRead body = ConvertResolved(ParseLegacy("version: 4\nroughness: ~\nemissive:\n"), NullsPath, resolver);
+	ASSERT_FALSE(body.Error.has_value());
+	EXPECT_TRUE(body.Tree.Find("roughness").IsValid());
+	EXPECT_TRUE(body.Tree.Find("roughness").IsNull());
+	EXPECT_TRUE(body.Tree.Find("emissive").IsNull());
+	const uint64 mask = graphics::ComputeMaterialPresentMask(body.Tree.GetRoot());
+	EXPECT_NE(mask & graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Roughness), 0u);
+	EXPECT_NE(mask & graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::EmissiveTexture), 0u);
 }
 
 TEST(LegacyMaterialTreeTest, TheResolversGuidBecomesAnAssetMapAndAPathItCannotFindAPresentNullAndALegacyReference)
