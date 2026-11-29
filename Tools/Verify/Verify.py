@@ -252,6 +252,10 @@ GOLDENS = (
 MATERIAL_USES_CONFIG = 'Development'
 # A recording's first line (format v1); each later line is one use, its first field the material's GUID (- for none).
 MATERIAL_USES_HEADER = b'# FRT material uses v1'
+# The command a failing material-uses step names: this script's own switch, run from the engine's root under the machine's
+# GPU lock (it starts the engine). FRT.bat verify passes only the switches Premake/tools.lua declares, and until tools.lua
+# declares --update-material-uses (its owner, not this script, adds it) FRT.bat refuses it; then this names FRT.bat.
+UPDATE_MATERIAL_USES_COMMAND = 'python -I Tools/Verify/Verify.py --update-material-uses (under the GPU lock)'
 # Templates whose in-place smoke test must see textures in the editor's Assets panel (type:Texture).
 SMOKE_TEXTURES = ('Demo',)
 # Core-Test's tests the gate relies on: they must exist and not be disabled (each Core-Test step runs them). Since M5
@@ -2047,7 +2051,7 @@ class Gate:
         for name in TEMPLATES:
             golden_path = GOLDEN_DIR / f'MaterialUses-{name}.txt'
             if not golden_path.exists():
-                raise StepFailed(f'no {golden_path.relative_to(ROOT)}: FRT.bat verify --update-material-uses writes it')
+                raise StepFailed(f'no {golden_path.relative_to(ROOT)}: {UPDATE_MATERIAL_USES_COMMAND} writes it')
             golden = golden_path.read_bytes()
             runs = [record for record in self.material_use_records if record[0] == name]
             if not runs:
@@ -2065,7 +2069,7 @@ class Gate:
                     first = self.material_uses_diff(log, golden_path, golden, recorded, recording.name)
                     raise StepFailed(f'{name}: the run "{label}" recorded other material uses than {golden_path.name} (first: '
                                      f'{first[:100]!r}; the diff is in the log); uses changed on purpose: '
-                                     f'FRT.bat verify --update-material-uses')
+                                     f'{UPDATE_MATERIAL_USES_COMMAND}')
             details.append(f'{name}: {len(runs)} run{"" if len(runs) == 1 else "s"}, each {counts[0]} uses of {counts[1]} '
                            f'materials, equal to {golden_path.name}')
         return '; '.join(details)
