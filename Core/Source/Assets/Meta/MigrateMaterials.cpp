@@ -16,11 +16,13 @@
  *    compares over SMaterial{} and every default the `--material-uses` recordings record for its GUID, through
  *    ApplyMaterialData (the bridge's apply, decision 4) and DiffMaterialFields (decision 36's fields; texture fields as the
  *    mount paths of the files they open);
- * 3. any difference aborts the root with nothing written (SMigrateResult::Error); every refused file goes in Refused with
- *    a problem saying why, and the others are written as one journalled op of the root's writer (RunAssetOp: material-refs
- *    WriteFiles; documents the Moves of PlanMoveAssets, which append the old path to each meta's FormerPaths, then the
- *    `.frt` WriteFiles and the hint refreshes), so a refusal by the VCS (VCS002) writes nothing and leaves every planned
- *    file in Refused;
+ * 3. any difference aborts the root with nothing written (SMigrateResult::Error); a read that fails leaves nothing to compare
+ *    and refuses that file alone (frt.Material's typed read refuses a value the conversion keeps as written, such as a
+ *    quoted number or a boolean word other than true or false, which LegacyMaterialReader reads its own way); every refused
+ *    file goes in Refused with a problem saying why, and the others are written as one journalled op of the root's writer
+ *    (RunAssetOp: material-refs WriteFiles; documents the Moves of PlanMoveAssets, which append the old path to each meta's
+ *    FormerPaths, then the `.frt` WriteFiles and the hint refreshes), so a refusal by the VCS (VCS002) writes nothing and
+ *    leaves every planned file in Refused;
  * 4. what was written is scanned again, so the next step and the ledger's record see it.
  * A dry run (no writer) does steps 1-2 and prints the plan; nothing is written. The record in Schemas/Migrations.yml is the
  * dispatcher's (MetaVerbs.h, RunMigrations): a step is complete when nothing is refused and nothing went wrong, and a root
@@ -187,6 +189,24 @@ struct SLegacyMaterial
 	FString NewText;                   // what is written
 	FString NewPath;                   // documents: X.frt
 };
+
+/**
+ * How the two reads of one material compared over its defaults (CMaterialMigration::Compare). A difference aborts the root;
+ * a read that fails leaves nothing to compare, so only that file is refused (its field and why), and the others go on.
+ */
+struct SComparison
+{
+	uint32 Compared = 0u;                 // the defaults both reads agreed over
+	std::optional<FString> Difference;    // what differs, naming the default
+	std::optional<SDiagnostic> Failed;    // the read that failed: its field, line and message
+	bool bOldReadFailed = false;          // ... and it was the old one
+};
+
+// A failed read as a person reads it: "<field>: <why>", or the message alone.
+[[nodiscard]] FString DescribeReadFailure (const SDiagnostic& Failure)
+{
+	return Failure.FieldPath.IsEmpty() ? Failure.Message : FString::Format("{}: {}", Failure.FieldPath, Failure.Message);
+}
 
 /**
  * What both steps share over one root: the registry's live view, the recorded defaults by GUID, the raw-file resolver and
@@ -385,10 +405,10 @@ public:
 	/**
 	 * The read the Material builder and the bridge make of a v4 tree, over Default, as the façade would hand it out:
 	 * ReadEffective onto SMaterialData, its present mask, ApplyMaterialData with each decided texture the file its record
-	 * names, then every texture field as a mount path (CompareTextures). False with Error when the tree does not read as
-	 * frt.Material.
+	 * names, then every texture field as a mount path (CompareTextures). False with Error (the walk's first error: its
+	 * field, line and message) when the tree does not read as frt.Material.
 	 */
-	bool ReadDocument (HDataNode Root, const SLegacyMaterial& Material, const SMaterial& Default, SMaterial& Live, FString& Error) const
+	bool ReadDocument (HDataNode Root, const SLegacyMaterial& Material, const SMaterial& Default, SMaterial& Live, SDiagnostic& Error) const
 	{
 		SMaterialData data;
 		reflect::SWalkOptions options;
@@ -399,8 +419,15 @@ public:
 		{
 			const auto first = std::find_if(report.Diagnostics.begin(), report.Diagnostics.end(),
 				[] (const SDiagnostic& Diagnostic) { return Diagnostic.Severity == ESeverity::Error; });
-			Error = first != report.Diagnostics.end() ? FString::Format("{}: {}", first->FieldPath, first->Message)
-				: FString::Format("it does not read as {}", reflect::TTypeTraits<SMaterialData>::Name);
+			if (first != report.Diagnostics.end())
+			{
+				Error = *first;
+			}
+			else
+			{
+				Error = SDiagnostic();
+				Error.Message = FString::Format("it does not read as {}", reflect::TTypeTraits<SMaterialData>::Name);
+			}
 			return false;
 		}
 		Live = SMaterial();
@@ -465,33 +492,58 @@ public:
 	}
 
 	/**
-	 * Both reads of Material over each of its defaults, compared with DiffMaterialFields. nullopt when they agree over every
-	 * one (OutCount: how many); else what differs, naming the default. A read that fails is a difference too.
+	 * Both reads of Material over each of its defaults, compared with DiffMaterialFields: Compared counts the defaults they
+	 * agree over, Difference names the first that differs (and what), and Failed holds a read that fails, which leaves
+	 * nothing to compare (neither read depends on the default for that, so the first default tells).
 	 */
 	template <typename FOld, typename FNew>
-	[[nodiscard]] std::optional<FString> Compare (const SLegacyMaterial& Material, FOld&& ReadOld, FNew&& ReadNew, uint32& OutCount) const
+	[[nodiscard]] SComparison Compare (const SLegacyMaterial& Material, FOld&& ReadOld, FNew&& ReadNew) const
 	{
-		OutCount = 0u;
+		SComparison out;
 		for (const auto& [defaultMaterial, label] : GetDefaults(Material.Guid))
 		{
 			SMaterial before;
 			SMaterial after;
-			FString error;
+			SDiagnostic error;
 			if (!ReadOld(defaultMaterial, before, error))
 			{
-				return FString::Format("over {}, the old read failed: {}", label, error);
+				out.Failed = std::move(error);
+				out.bOldReadFailed = true;
+				return out;
 			}
 			if (!ReadNew(defaultMaterial, after, error))
 			{
-				return FString::Format("over {}, the new read failed: {}", label, error);
+				out.Failed = std::move(error);
+				return out;
 			}
 			if (const std::optional<FString> difference = graphics::DiffMaterialFields(before, after); difference.has_value())
 			{
-				return FString::Format("over {}: {}", label, *difference);
+				out.Difference = FString::Format("over {}: {}", label, *difference);
+				return out;
 			}
-			++OutCount;
+			++out.Compared;
 		}
-		return std::nullopt;
+		return out;
+	}
+
+	/**
+	 * Refuses Material because one of its reads fails (Failure): the two reads cannot be compared, so the file is left as it
+	 * is for a person, with the field and line at fault, while the root's other files go on. Old: the reference read failed
+	 * (LegacyMaterialReader's, or documents' Material.Legacy read of the body); else frt.Material's typed read refused a
+	 * value the conversion keeps as written (a quoted number, a boolean word other than true or false).
+	 */
+	void RefuseUnread (const SLegacyMaterial& Material, const SDiagnostic& Failure, bool bOld)
+	{
+		SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, Material.MountPath, bOld
+			? FString::Format("{}: the legacy read fails ({}), so the two reads cannot be compared: settle it by hand, then run migrate {} again",
+				ToDisplayText(Material.MountPath), DescribeReadFailure(Failure), Step)
+			: FString::Format("{}: {}: {} does not read the value as written, so the two reads cannot be compared: write it as the "
+				"document form takes it by hand, then run migrate {} again", ToDisplayText(Material.MountPath), DescribeReadFailure(Failure),
+				reflect::TTypeTraits<SMaterialData>::Name, Step));
+		problem.FieldPath = Failure.FieldPath;
+		problem.Line = Failure.Line;
+		problem.Column = Failure.Column;
+		RefuseWith(Material.MountPath, std::move(problem));
 	}
 
 	// The comparison's scope, printed once per step that has a material to compare.
@@ -759,27 +811,33 @@ SMigrateResult MigrateMaterialRefs (const SMigrateContext& Context)
 			bScopePrinted = true;
 		}
 
-		// The comparison, over every default: any difference aborts the root before anything is written.
+		// The comparison, over every default: any difference aborts the root before anything is written; a read that fails
+		// refuses this file alone.
 		const HDataNode root = material.Read.Tree.GetRoot();
-		uint32 compared = 0u;
-		const std::optional<FString> difference = migration.Compare(material,
-			[&] (const SMaterial& Default, SMaterial& Before, FString& Error)
+		const SComparison comparison = migration.Compare(material,
+			[&] (const SMaterial& Default, SMaterial& Before, SDiagnostic& Error)
 			{
-				if (!ReadLegacyMaterialText(material.Text, material.File, Default, Before, Error))
+				if (!ReadLegacyMaterialText(material.Text, material.File, Default, Before, Error.Message))
 				{
 					return false;
 				}
 				migration.CompareTextures(Before);
 				return true;
 			},
-			[&] (const SMaterial& Default, SMaterial& After, FString& Error)
+			[&] (const SMaterial& Default, SMaterial& After, SDiagnostic& Error)
 			{
 				return migration.ReadDocument(root, material, Default, After, Error);
-			}, compared);
-		if (difference.has_value())
+			});
+		if (comparison.Failed.has_value())
 		{
-			return migration.Abort(material, *difference);
+			migration.RefuseUnread(material, *comparison.Failed, comparison.bOldReadFailed);
+			continue;
 		}
+		if (comparison.Difference.has_value())
+		{
+			return migration.Abort(material, *comparison.Difference);
+		}
+		const uint32 compared = comparison.Compared;
 
 		FString error;
 		if (!MakeHeaderedText(material.Read, material.NewText, error))
@@ -877,8 +935,19 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 		{
 			continue;
 		}
-		// The `.frt` as its own hints leave it: one the journal cannot hold in a step is refused here, before any other
-		// material's hints name its new path (the refresh below can change only hint text).
+		// The Material.Legacy read of the body, which the compare below starts from: a value frt.Material does not read
+		// refuses this file here, before any other material's hints name its new path (that read takes no default to fail).
+		{
+			SMaterial live;
+			SDiagnostic failure;
+			if (!migration.ReadDocument(material.Read.Tree.GetRoot(), material, SMaterial(), live, failure))
+			{
+				migration.RefuseUnread(material, failure, false);
+				continue;
+			}
+		}
+		// The `.frt` as its own hints leave it: one the journal cannot hold in a step is refused here too (the refresh below
+		// can change only hint text).
 		FString text;
 		FString error;
 		if (!EmitMaterial(material.Read.Tree, text, error))
@@ -929,15 +998,20 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 		}
 		const HDataNode legacyRoot = material->Read.Tree.GetRoot();
 		const HDataNode documentRoot = document.GetRoot();
-		uint32 compared = 0u;
-		const std::optional<FString> difference = migration.Compare(*material,
-			[&] (const SMaterial& Default, SMaterial& Before, FString& Error) { return migration.ReadDocument(legacyRoot, *material, Default, Before, Error); },
-			[&] (const SMaterial& Default, SMaterial& After, FString& Error) { return migration.ReadDocument(documentRoot, *material, Default, After, Error); },
-			compared);
-		if (difference.has_value())
+		const SComparison comparison = migration.Compare(*material,
+			[&] (const SMaterial& Default, SMaterial& Before, SDiagnostic& Error) { return migration.ReadDocument(legacyRoot, *material, Default, Before, Error); },
+			[&] (const SMaterial& Default, SMaterial& After, SDiagnostic& Error) { return migration.ReadDocument(documentRoot, *material, Default, After, Error); });
+		if (comparison.Failed.has_value())
 		{
-			return migration.Abort(*material, *difference);
+			// The planning loop read the body already, so this is the emitted `.frt` read back: the conversion's own fault.
+			return migration.Abort(*material, FString::Format("(the {} read failed: {})", comparison.bOldReadFailed ? "Material.Legacy" : "Document",
+				DescribeReadFailure(*comparison.Failed)));
 		}
+		if (comparison.Difference.has_value())
+		{
+			return migration.Abort(*material, *comparison.Difference);
+		}
+		const uint32 compared = comparison.Compared;
 		migration.Print(FString::Format("  {}  {} -> {} (compared equal over {} default(s))", Context.bDryRun ? "would rename" : "rename",
 			ToDisplayText(material->MountPath), ToDisplayText(material->NewPath), compared));
 		const FStringView stem = GetLegacyStem(material->MountPath);

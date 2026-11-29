@@ -28,7 +28,8 @@ struct SMaterial;
  * boolean takes yaml-cpp's words (`y`, `yes`, `true`, `on` and their negatives, all lower case, all upper case or
  * capitalised); a value that cannot be read leaves its field as it was. One deliberate difference: a number yaml-cpp would
  * also take in another spelling (a quoted `"0.5"`, `1.`) is no number to the strict reader, so its field keeps the default;
- * the conversion's typed read refuses the same text, so a migration refuses such a file rather than reading it two ways.
+ * the conversion keeps the same text, which frt.Material's typed read refuses, so a migration refuses such a file alone
+ * (as it does one whose boolean is a yaml-cpp word other than true or false) rather than reading it two ways.
  *
  * Compiled into every configuration until R7 merges (the legacy library reads materials in Release until then); D7's
  * finish makes it dev only. Main thread: SMaterial holds FStrings.

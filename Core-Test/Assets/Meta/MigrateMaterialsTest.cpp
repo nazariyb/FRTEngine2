@@ -473,6 +473,51 @@ TEST(MigrateMaterials, RefusedFilesAreLeftAsTheyAreWhileTheOthersAreConvertedAnd
 	EXPECT_EQ(result.Refused.size(), 2u) << "the comments and the missing texture still need a person";
 }
 
+// A value the conversion keeps as written and frt.Material's typed read refuses - a quoted number (which the legacy reader
+// leaves at the default) or a boolean word other than true or false (which it reads) - leaves nothing to compare: under
+// either step that file alone is refused, naming the field and its line, and the others are migrated; nothing aborts.
+TEST(MigrateMaterials, AValueTheTypedReadRefusesRefusesThatFileAloneUnderEitherStep)
+{
+	CMaterialProject project("Нечитане значення");
+	project.WriteAsset("Materials/Камінь.frtmat.yml", StoneBytes, StoneGuid);
+	constexpr FStringLiteral quoted = "version: 3\nname: Quoted\nroughness: \"0.5\"\n";
+	constexpr FStringLiteral yes = "version: 2\nmetallic: 0.25\ndoubleSided: yes\n";
+	constexpr FStringLiteral yesV4 = "version: 4\n$type: frt.Material\n$version: 4\ndoubleSided: Yes\n";
+	project.WriteAsset("Materials/Quoted.frtmat.yml", quoted, OtherGuid);
+	project.WriteAsset("Materials/Shiny.frtmat.yml", yes, MossyGuid);
+	CMigrateRig rig(project, true);
+	ASSERT_TRUE(rig.bOpened);
+	const SMigrateResult refs = rig.Refs();
+	EXPECT_FALSE(refs.bComplete);
+	EXPECT_TRUE(refs.Error.IsEmpty()) << Describe(refs).CStr();
+	EXPECT_EQ(refs.Changed, 1u) << Describe(refs).CStr();
+	EXPECT_EQ(refs.Refused, (std::vector<FString> { "/Project/Materials/Quoted.frtmat.yml", "/Project/Materials/Shiny.frtmat.yml" }))
+		<< Describe(refs).CStr();
+	const SDiagnostic* number = FindProblem(refs, "/Project/Materials/Quoted.frtmat.yml", "roughness");
+	ASSERT_NE(number, nullptr) << Describe(refs).CStr();
+	EXPECT_EQ(number->Line, 3u);
+	EXPECT_TRUE(number->Message.Contains("does not read the value as written")) << number->Message.CStr();
+	const SDiagnostic* word = FindProblem(refs, "/Project/Materials/Shiny.frtmat.yml", "doubleSided");
+	ASSERT_NE(word, nullptr) << Describe(refs).CStr();
+	EXPECT_EQ(word->Line, 3u);
+	EXPECT_EQ(project.Read("Materials/Quoted.frtmat.yml"), quoted);
+	EXPECT_EQ(project.Read("Materials/Shiny.frtmat.yml"), yes);
+	EXPECT_EQ(project.Read("Materials/Камінь.frtmat.yml"), StoneV4);
+
+	// documents: a v4 body holding such a word is refused alone, before the other material's rename is planned.
+	project.Write("Materials/Shiny.frtmat.yml", yesV4);
+	(void)rig.Registry->ScanPathsSynchronous(std::vector<FString> { FString("/Project/Materials/Shiny.frtmat.yml") });
+	const SMigrateResult documents = rig.Documents();
+	EXPECT_FALSE(documents.bComplete);
+	EXPECT_TRUE(documents.Error.IsEmpty()) << Describe(documents).CStr();
+	EXPECT_EQ(documents.Changed, 1u) << Describe(documents).CStr();
+	EXPECT_EQ(documents.Refused, (std::vector<FString> { "/Project/Materials/Quoted.frtmat.yml", "/Project/Materials/Shiny.frtmat.yml" }))
+		<< Describe(documents).CStr();
+	ASSERT_NE(FindProblem(documents, "/Project/Materials/Shiny.frtmat.yml", "doubleSided"), nullptr) << Describe(documents).CStr();
+	EXPECT_EQ(project.Read("Materials/Shiny.frtmat.yml"), yesV4);
+	EXPECT_EQ(project.Read("Materials/Камінь.frt"), StoneFrt);
+}
+
 // A recorded default the file is silent on changes the compare: the runtime keeps the default's alpha where the partial
 // colour has none, the conversion completes it with 1, and that difference aborts the root before anything is written
 // (no file's bytes or time change, the convertible one's neither).
