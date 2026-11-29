@@ -11,7 +11,8 @@
 //   every material GUID has at most one distinct default hash among its recorded uses (the façade's GUID cache applies
 //   only the first: decision 5), and every block whose material is still a v1-v3 `.frtmat.yml` is byte-equal to what
 //   today's runtime path reads now (ReadLegacyMaterialFile over MakeRecordedDefault of the use, or SMaterial{} for a
-//   material no use records); with FRT_UPDATE_GOLDENS=1 it writes the golden from that path instead.
+//   material no use records), and while every block is so derived the golden holds no other block (none of a use the
+//   recordings lost); with FRT_UPDATE_GOLDENS=1 it writes the golden from that path instead.
 // Legacy reading uses committed bytes in a temp directory with a non-ASCII name, except the golden, which is re-derived
 // from the templates in place (read-only) while their materials are legacy and is a frozen record once they are migrated.
 // The golden and its reader need the recorder's reader, a dev tool: in Release only the legacy read's cases run.
@@ -477,10 +478,22 @@ TEST(MaterialFieldGoldenTest, EveryCommittedMaterialAndRecordedUseHasTheBlockTod
 				<< " otherwise now (FRT_UPDATE_GOLDENS=1 while every material is legacy)";
 		}
 	}
+	// While every block is read now, the golden is exactly the blocks today's uses and unused materials ask for: one no
+	// entry keys any more (a use the recordings lost since, or the unused block of a material that gained a use) is stale,
+	// and FRT_UPDATE_GOLDENS=1 drops it. Once a material is migrated the golden is a frozen record that update mode no
+	// longer writes, and a block of a use since gone stays the record of what the legacy path read for it.
+	const bool bRewritable = derived == expected.size();
 	for (const SMaterialFieldBlock& block : golden)
 	{
 		EXPECT_TRUE(std::any_of(allMaterials.begin(), allMaterials.end(), [&] (const SCommittedMaterial& M) { return M.Guid == block.Guid; }))
 			<< "the golden's block for " << block.Guid.ToString().CStr() << " (" << block.File.CStr() << ") names no committed material";
+		if (bRewritable)
+		{
+			EXPECT_TRUE(std::any_of(expected.begin(), expected.end(), [&] (const SExpected& E) { return E.Block.HasKeyOf(block); }))
+				<< "the golden's block for " << block.Guid.ToString().CStr() << " (" << block.File.CStr() << ") use " << block.Use.CStr()
+				<< FString::Format(" default {:016x}", block.DefaultHash).CStr() << " is no recorded use's and no unused material's any "
+				"more (FRT_UPDATE_GOLDENS=1 drops it)";
+		}
 	}
 	std::printf("[ golden   ] %s; %u blocks, %u read now by the legacy runtime, %u from the frozen record\n", counts.CStr(),
 		static_cast<uint32>(expected.size()), derived, static_cast<uint32>(expected.size()) - derived);
