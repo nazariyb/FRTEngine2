@@ -452,6 +452,8 @@ TEST_F(MigrationsTest, AStepThisEngineCannotRunYetIsRefusedNamingItsMilestone)
 	EXPECT_TRUE(colours.UsageError.StartsWith("migrate texture-colorspaces: arrives with M8; this engine has metas")) << colours.UsageError.CStr();
 	EXPECT_TRUE(PlanMigrations("model-materials", root).UsageError.StartsWith("migrate model-materials: arrives with M9a;"));
 	EXPECT_EQ(PlanMigrations("ніщо", root).UsageError, "migrate: no step 'ніщо' (metas, material-refs, documents, texture-colorspaces, model-materials)");
+	// The functions only where the migrations are built: a build without dev tools keeps the material migrations' entries,
+	// which the hosts' gate reads, with none (Migrations.cpp), and has no AssetTool to run them.
 	for (const SMigrationStep& step : GetMigrationSteps())
 	{
 		EXPECT_FALSE(FStringView(step.Milestone).IsEmpty()) << FString(step.Name).CStr();
@@ -459,10 +461,14 @@ TEST_F(MigrationsTest, AStepThisEngineCannotRunYetIsRefusedNamingItsMilestone)
 		for (const SMigrationPart& part : step.Parts)
 		{
 			EXPECT_FALSE(FStringView(part.Milestone).IsEmpty()) << FString(part.Recorded).CStr();
+#if FRT_WITH_DEV_TOOLS
 			EXPECT_TRUE(!part.bAvailable || part.Run != nullptr) << "an available part of the engine's has its function: " << FString(part.Recorded).CStr();
+#endif
 		}
+#if FRT_WITH_DEV_TOOLS
 		EXPECT_TRUE(!step.bAvailable || !step.Parts.empty() || step.Run != nullptr) << "an available step of the engine's has its function: "
 			<< FString(step.Name).CStr();
+#endif
 	}
 
 	static constexpr SMigrationPart laterParts[] = { { "y", "docs.y", "M10", false, &RunDocs } };

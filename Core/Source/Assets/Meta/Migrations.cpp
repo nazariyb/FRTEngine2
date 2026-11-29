@@ -21,6 +21,22 @@ namespace frt::assets
 {
 namespace
 {
+using FMigrateRun = SMigrateResult (*) (const SMigrateContext& Context);
+
+/**
+ * The material migrations are dev only (MigrateMaterials.h; M7's conventions: FRT_WITH_DEV_TOOLS), while this table is
+ * compiled into every build for the hosts' gate (FindMigrationGap reads names and availability alone). A build without dev
+ * tools keeps their entries with no function, so it links without them; it has no AssetTool to run them, and a plan
+ * there would call the missing function an engine bug (PlanMigrations' InternalError).
+ */
+#if FRT_WITH_DEV_TOOLS
+constexpr FMigrateRun MaterialRefsRun = &MigrateMaterialRefs;
+constexpr FMigrateRun DocumentsMaterialRun = &MigrateDocumentsMaterial;
+#else
+constexpr FMigrateRun MaterialRefsRun = nullptr;
+constexpr FMigrateRun DocumentsMaterialRun = nullptr;
+#endif
+
 /**
  * `documents` migrates per kind (M7 decision 19), each part with its function and recorded under its own name. A part
  * counts only while its step is available too, so the material part is on here and the step's one bAvailable line (C7b's
@@ -28,7 +44,7 @@ namespace
  */
 constexpr SMigrationPart DocumentsParts[] =
 {
-	{ "material", "documents.material", "M7", true, &MigrateDocumentsMaterial },
+	{ "material", "documents.material", "M7", true, DocumentsMaterialRun },
 	{ "input", "documents.input", "M10", false },
 };
 
@@ -41,7 +57,7 @@ constexpr SMigrationPart DocumentsParts[] =
 constexpr SMigrationStep Steps[] =
 {
 	{ "metas", "M4", true, {}, &RunMigrateMetasStep },
-	{ "material-refs", "M7", false, {}, &MigrateMaterialRefs },
+	{ "material-refs", "M7", false, {}, MaterialRefsRun },
 	{ "documents", "M7", false, DocumentsParts },
 	{ "texture-colorspaces", "M8", false },
 	{ "model-materials", "M9a", false },
@@ -105,7 +121,7 @@ void Merge (SMigrateResult& Into, SMigrateResult&& Part)
  * One function of the table, a step's or a part's (What names it for an error): its run over Context, then, unless a dry
  * run, the record of Recorded once the run is complete; a record that cannot be written leaves it incomplete.
  */
-SMigrateResult RunAndRecord (FStringView What, SMigrateResult (*Run) (const SMigrateContext&), FStringView Recorded, const SMigrateContext& Context)
+SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringView Recorded, const SMigrateContext& Context)
 {
 	SMigrateResult result;
 	if (Run == nullptr)
