@@ -290,8 +290,8 @@ Launcher/         — runtime host: runs a project's game standalone
 AssetTool/        — the asset system's command line (FRT.bat assets)
 Templates/        — what new projects start from: Blank, and Demo (the sample game: Sponza and other models);
                     each is a project in place too. Common/ is what every project gets
-Schemas/          — the JSON Schemas for IDE auto-completion and checks (frt.schema.json for .frt documents, generated;
-                    frtmat.schema.json for materials), Core's schema lock (Core.types.lock.yml) and the engine's Migrations.yml
+Schemas/          — the JSON Schema for IDE auto-completion and checks (frt.schema.json for .frt documents, materials
+                    included; generated), Core's schema lock (Core.types.lock.yml) and the engine's Migrations.yml
 Docs/             — short structured docs of systems in progress (Assets.md)
 Tools/Analysis/   — Python package + Jupyter notebook for profiling-session analysis
 Tools/Lint/       — CheckStrings.py (text and path rules), CheckPlatform.py (no OS calls or <windows.h> outside Platform/, no GPU API in the asset system, native D3D12 only in the renderer's backend, DirectStorage only in Platform/Windows/DirectStorageIoBackend.cpp) and its self-test CheckPlatformTest.py, CheckPipeline.py (builders stay pure)
