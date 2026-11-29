@@ -824,7 +824,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 		std::vector<FString> Paths;
 	};
 	std::map<uint64, SRawRecord> raw;   // by SAssetId64: id order, so the step is deterministic
-	std::unordered_map<uint64, bool> collided;   // raw-kind ids that are a cooked asset's id too (COOK002, said once)
+	// Raw-kind SAssetId64s that a cooked asset or another raw-kind record has too (COOK002, said once per id).
+	std::unordered_map<uint64, bool> collided;
 	for (const SCookAsset& asset : assets)
 	{
 		if (!asset.Chunks.bWritten || asset.Chunks.Chunks.empty())
@@ -842,8 +843,19 @@ SCookResult RunCook (const SCookDesc& Desc)
 		{
 			SAssetData data;
 			const std::optional<SRecordId> record = import.Guid.IsValid() ? view.Find(import) : std::nullopt;   // a zero GUID: itself
-			if (!record || !view.GetRecord(*record, data) || GetCookKind(data.AssetType) != ECookKind::Raw || raw.contains(data.Id64.Value))
+			if (!record || !view.GetRecord(*record, data) || GetCookKind(data.AssetType) != ECookKind::Raw)
 			{
+				continue;
+			}
+			if (const auto it = raw.find(data.Id64.Value); it != raw.end())
+			{
+				// The same asset imported again adds nothing; another one with its SAssetId64 would be dropped here and
+				// resolved in a package to the first one's file.
+				if (it->second.Data.Id != data.Id && collided.emplace(data.Id64.Value, true).second)
+				{
+					problems.Add(MakeProblem(Cook002, data.MountPath, FString::Format("{} and {} have one SAssetId64 {:016x}",
+						it->second.Data.MountPath, data.MountPath, data.Id64.Value)));
+				}
 				continue;
 			}
 			if (const auto it = byId.find(data.Id64.Value); it != byId.end())
