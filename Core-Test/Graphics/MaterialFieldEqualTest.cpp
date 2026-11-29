@@ -3,9 +3,10 @@
 // recorded uses pass (Core-Test/Assets/Golden/MaterialUses-*.txt, MakeRecordedDefault), or SMaterial{} for one no use
 // records, as today's legacy runtime read them - equals, bit for bit in decision 36's fields (DiffMaterialFields), what the
 // new runtime path gives: the committed file, found by GUID through a read-only registry over its template in place, built
-// by the real CBuildService into a temp DDC (through Material.Legacy or Document, by its record's importer), its value
-// decoded by the material asset type and applied through a fresh bridge per block over the block's default, texture
-// fields as the mount paths of the files they name. A failure names the material, the use and the field.
+// by the real CBuildService into a temp DDC (through Document: every committed material is a `.frt` since the content
+// migrations, and Material.Legacy names no build since piece C7d), its value decoded by the material asset type and
+// applied through a fresh bridge per block over the block's default, texture fields as the mount paths of the files they
+// name. A failure names the material, the use and the field.
 // One registry per template (a guest stage: no snapshot, nothing written in the template) and one temp DDC per suite, with
 // a non-ASCII name; a value the temp DDC does not hold where the service published it (the template's own BuildState.log,
 // which FRT.bat package's cook writes, names records of another DDC) is decision 36's miss, rebuilt as a load's is; the stage installs its bridge and each block a scoped one on top, and none is left installed. Over 2 s

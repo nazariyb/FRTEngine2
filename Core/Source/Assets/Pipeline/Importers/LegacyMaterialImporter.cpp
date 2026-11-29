@@ -5,8 +5,6 @@
 #include <vector>
 
 #include "Assets/AssetDiagnosticCodes.h"
-#include "Assets/Pipeline/Builders/AssetBuilder.h"
-#include "Assets/Pipeline/Builders/MaterialBuilder.h"
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/Importers/LegacyMaterialTree.h"
 #include "Assets/Pipeline/Importers/LegacyTextReader.h"
@@ -59,17 +57,20 @@ void AddLegacyReference (const SAnalyzeInput& In, const SLegacyTextureRef& Refer
 }
 
 /**
- * Material.Legacy (§14.1; M7 decision 15): the legacy `.frtmat.yml` material, read as the runtime dispatches it - by its
- * version (text::GetTextAssetVersionFromText: the first key decides) - and analyzed as the frt.Material document it
- * becomes. Versions 2 and 3, and decision 16's v4 body under a legacy header, are YAML (ParseYaml); version 1 is
- * `key = value` lines (not YAML), read as CMaterialLegacyTextSerializer reads them into a CDataTree
- * (ReadKeyValueTree). ConvertLegacyMaterialTree (no resolver) turns the tree into the v4 tree and returns the legacy
- * texture paths; the type's upgraders (none) and GatherFromTree then run over it as over a `.frt` document - tags, Soft
- * edges for the `$asset` maps of a v4 body, TYPE003 for keys no field has - beside today's Build | Path edges and REF007
- * notices for the legacy paths. The record's asset type and reflected type are frt.Material. A YAML file that yaml-cpp
- * reads but FRT's subset refuses (a duplicate key, an alias) keeps its record with a warning: the runtime still loads it.
- * A file the conversion refuses (a malformed colour, a texture that is no string) keeps its record with the error.
- * Its builds: the Material builder (decision 21), until C7d reduces this importer to Analyze.
+ * Material.Legacy (§14.1; M7 decisions 15, 20): the legacy `.frtmat.yml` material, read as the legacy runtime dispatched
+ * it - by its version (text::GetTextAssetVersionFromText: the first key decides) - and analyzed as the frt.Material
+ * document it becomes. Versions 2 and 3, and decision 16's v4 body under a legacy header, are YAML (ParseYaml); version 1
+ * is `key = value` lines (not YAML), read into a CDataTree as the deleted v1 serializer read them (ReadKeyValueTree).
+ * ConvertLegacyMaterialTree (no resolver) turns the tree into the v4 tree and returns the legacy texture paths; the type's
+ * upgraders (none) and GatherFromTree then run over it as over a `.frt` document - tags, Soft edges for the `$asset` maps
+ * of a v4 body, TYPE003 for keys no field has - beside the legacy paths' Build | Path edges and REF007 notices. The
+ * record's asset type and reflected type are frt.Material. A YAML file that yaml-cpp reads but FRT's subset refuses (a
+ * duplicate key, an alias) keeps its record with a warning. A file the conversion refuses (a malformed colour, a texture
+ * that is no string) keeps its record with the error.
+ * Analyze only since piece C7d: it names no build (IAssetImporter's default, as Texture's until M8), so nothing loads a
+ * `.frtmat.yml`. A project behind is MIG001 and its legacy materials render the caller's default with one LOAD001 each
+ * until `FRT.bat assets migrate --all`; a stray in a migrated root is MIG002 (Meta/Validation.cpp). Its records, tags and
+ * REF007 notices are what MIG002 and both migrations read.
  */
 class CLegacyMaterialImporter final : public IAssetImporter
 {
@@ -167,15 +168,6 @@ public:
 			Out.DeferredTree = std::make_shared<const reflect::CDataTree>(std::move(tree));
 		}
 		return true;
-	}
-
-	// The Material builder builds it (M7 decision 21) - until C7d, which reduces Material.Legacy to Analyze.
-	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
-	{
-		if (Analysis.AssetType == EAssetTypeIndex::Material)
-		{
-			Out.push_back(SBuildRequest { MaterialBuilderName, 0u });
-		}
 	}
 };
 }

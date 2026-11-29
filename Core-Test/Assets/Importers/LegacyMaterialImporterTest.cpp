@@ -6,8 +6,8 @@
 // legacy texture path is, as before M7, a Build | Path edge relative to the material's folder (on the v4 field's path)
 // with one REF007 notice at its value and the LegacyReferences flag - a machine path a warning with no edge. A file the
 // conversion refuses (a malformed colour, a texture that is no text) and a file outside FRT's YAML subset keep their
-// record with the problem; the file is hashed in its one read; its build is the Material builder's (until C7d). The Demo
-// case reads BASE's committed bytes from literals, so it survives the content migrations.
+// record with the problem; the file is hashed in its one read; it names no build (decision 15, piece C7d: nothing loads a
+// `.frtmat.yml`). The Demo case reads BASE's committed bytes from literals, so it survives the content migrations.
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -368,17 +368,22 @@ TEST(LegacyMaterialImporterTest, DemoMaterialsReferenceTheirTextures)
 	EXPECT_EQ(DoubleTag(light, "emissive.intensity"), 50.0);
 }
 
-// M7 decision 21: Material.Legacy names its own build, the Material builder's - until C7d reduces it to Analyze.
-TEST(LegacyMaterialImporterTest, TheMaterialBuilderBuildsItsRecords)
+// M7 decision 15 (piece C7d): Material.Legacy is Analyze only - it names no build for its frt.Material records, itself or
+// through GetImporterBuilds, so the build service never builds a `.frtmat.yml` (HasBuild false, as a texture's until M8).
+TEST(LegacyMaterialImporterTest, ItNamesNoBuildForItsRecords)
 {
 	const SImporterDesc* const importer = FindImporter("Material.Legacy");
 	ASSERT_NE(importer, nullptr);
+	const IAssetImporter* const implementation = FindAssetImporter(*importer);
+	ASSERT_NE(implementation, nullptr);
 	SAnalyzeResult analysis;
 	analysis.AssetType = EAssetTypeIndex::Material;
 	analysis.Type = reflect::core_types::Get().Material;
+	analysis.Status = EImportStatus::Analyzed;
+	std::vector<SBuildRequest> own;
+	implementation->GetBuilds(analysis, own);
+	EXPECT_TRUE(own.empty());
 	std::vector<SBuildRequest> builds;
 	GetImporterBuilds(*importer, analysis, builds);
-	ASSERT_EQ(builds.size(), 1u);
-	EXPECT_EQ(builds[0].Builder, FStringView("Material"));
-	EXPECT_EQ(builds[0].SubId, 0u);
+	EXPECT_TRUE(builds.empty());
 }

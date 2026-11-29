@@ -14,8 +14,8 @@ struct SDiagnostic;
 /**
  * YAML text -> CDataTree (design §5.5, §15 I15). Built on yaml-cpp's event parser (YAML::Parser with an event
  * handler of our own that feeds CDataTreeBuilder), never YAML::Load / YAML::Node: those drop scalar styles, merge
- * duplicate keys silently and resolve aliases, and CYamlReadArchive sits on the TLSF stack. yaml-cpp stays inside
- * DataTreeYaml.cpp: no Core header includes it.
+ * duplicate keys silently and resolve aliases (the legacy CYamlReadArchive, deleted in M7, was built on them).
+ * yaml-cpp stays inside DataTreeYaml.cpp: no Core header includes it.
  *
  * FRT's YAML is a strict subset, and anything outside it is an error with a position, never a silent guess:
  * - one document (an empty text, or one of comments only, gives an empty tree; a second document is an error);
@@ -35,12 +35,12 @@ struct SDiagnostic;
  * the UTF-8 text. A leading UTF-8 byte order mark is skipped and not counted.
  *
  * Safe on worker threads (std containers and FString only). Callers read the file with platform::ReadFileText
- * (Detect), as CYamlReadArchive does, so UTF-16 files and BOMs arrive as UTF-8.
+ * (Detect), or decode its bytes with platform::DecodeTextFile, so UTF-16 files and BOMs arrive as UTF-8.
  */
 namespace frt::reflect
 {
-// Why ParseYaml failed, for a caller that treats the two differently (E3 warns about a file the runtime's YAML::Load
-// still reads, and keeps its record).
+// Why ParseYaml failed, for a caller that treats the two differently (Material.Legacy's Analyze, E3, keeps a file
+// outside the subset with a warning and refuses one that is not YAML with an error).
 enum class EYamlFailure : uint8
 {
 	None,     // parsed

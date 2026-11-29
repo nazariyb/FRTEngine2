@@ -15,10 +15,10 @@
 /**
  * The one legacy material reader (AssetManager-Design §14.1, §14.8; M7 decisions 15, 16; piece L7): a `.frtmat.yml`'s
  * tree - v1 key:value (importers::ReadKeyValueTree), v2 and v3 YAML, or the v4 body under a legacy header (decision 16) -
- * converted to the v4 frt.Material tree. Its callers: Material.Legacy's Analyze (no resolver), the Material builder until
- * C7d (IBuildContext::ResolvePath as the resolver) and both migrations (the registry's path index). Pure and worker-safe
- * (Tools/Lint/CheckPipeline.py: no TArray, TRefShared, std::filesystem, paths:: or config); its source lists among the
- * Material builder's until C7d.
+ * converted to the v4 frt.Material tree. Its callers: Material.Legacy's Analyze (no resolver) and both migrations (the
+ * registry's path index); the Material builder called it too (IBuildContext::ResolvePath as the resolver) until piece
+ * C7d deleted the builder's legacy input. Pure and worker-safe: no TArray, TRefShared, std::filesystem, paths:: or
+ * config, as Tools/Lint/CheckPipeline.py checked while its source was among the Material builder's.
  *
  * The conversion: `$type: frt.Material` and `$version: 4` first; `version:` and `name:` removed (the name returned);
  * `shaders`, `depth`, `cull` and `blend` (v1 `alpha_blend`) dropped, with bBlendEnabled when the dropped value was true;

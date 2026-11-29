@@ -372,8 +372,9 @@ TEST(LegacyMaterialTreeTest, AnEmptyTexturePathIsAPresentNullThatDecidesItsLeaf)
 	EXPECT_TRUE(empty.LegacyRefs.empty());
 }
 
-// v2 and v3 were read by CYamlReadArchive, which skips a null (yaml-cpp's: an empty value, `~`, `null`, `Null`, `NULL`): a
-// null texture, scalar, group or colour component left its field at the caller's value (SRenderModel's glTF texture, say).
+// v2 and v3 were read by the legacy runtime's CYamlReadArchive (deleted in M7), which skipped a null (yaml-cpp's: an
+// empty value, `~`, `null`, `Null`, `NULL`): a null texture, scalar, group or colour component left its field at the
+// caller's value (SRenderModel's glTF texture, say).
 // A present null would override that value (decision 12's mask), so the key is left out; `""` stays the present null and
 // the v4 body's null stays as written.
 TEST(LegacyMaterialTreeTest, AV2OrV3NullDecidesNothingAndIsLeftOutAsTheRuntimesReaderSkippedIt)

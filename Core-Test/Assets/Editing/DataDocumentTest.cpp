@@ -22,8 +22,8 @@
 // - materials (M7 decision 26): a Material.Legacy `.frtmat.yml` opens read-only, saying "legacy material: run `FRT.bat
 //   assets migrate documents` to edit it", with its values read as Material.Legacy converts them, even in a process that
 //   writes, and neither an edit nor a Save writes anything (the file's bytes, the VCS, the writer); its bytes are decoded
-//   as Material.Legacy and the Material builder decode them, so one saved with a UTF-8 byte order mark or as UTF-16 opens
-//   the same; a `.frt` material document edits and saves its canonical bytes like any data asset, its meta untouched.
+//   as Material.Legacy decodes them, so one saved with a UTF-8 byte order mark or as UTF-16 opens the same; a `.frt`
+//   material document edits and saves its canonical bytes like any data asset, its meta untouched.
 // Types are registered per test (CScopedTestTypes, every configuration); each test writes at most four files under a
 // non-ASCII scratch tree, with the recording VCS provider.
 #include <gtest/gtest.h>
@@ -1119,8 +1119,8 @@ TEST(DataDocumentTest, ALegacyMaterialOpensReadOnlyWithItsReasonAndNeitherAnEdit
 }
 
 // The same legacy material as a Windows editor may store it - a UTF-8 byte order mark first, or UTF-16LE after its mark -
-// which Material.Legacy imports and the Material builder builds (both decode it with platform::DecodeTextFile): it opens
-// read-only with its reason and the values its text gives, not "version 0 has no reader", and its stored bytes stay.
+// which Material.Legacy imports (it decodes it with platform::DecodeTextFile): it opens read-only with its reason and
+// the values its text gives, not "version 0 has no reader", and its stored bytes stay.
 TEST(DataDocumentTest, ALegacyMaterialStoredWithAByteOrderMarkOrAsUtf16OpensReadOnlyWithTheValuesOfItsText)
 {
 	FRT_TEST_MEMORY_POOL();

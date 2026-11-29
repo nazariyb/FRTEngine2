@@ -20,12 +20,10 @@
 //   builder decides (its name, its row's version, the build system's, no settings, alike for Win64-D3D12 and
 //   Win64-Headless) byte for byte, and the inputs a build records (the frt.Material Schema input, the base's Header, no
 //   file or path for a `.frt` document);
-// - the legacy input (until C7d; decisions 13, 15, 16): a Material.Legacy `.frtmat.yml` - v1 key:value lines, v3 YAML
-//   (BASE's bytes of Sponza_mat3) and a v4 body under the legacy header - builds the same bytes as its migrated `.frt` twin,
-//   asking ResolvePath once for each legacy texture path; one that resolves to nothing is a present null and is still
-//   asked for; a version no reader takes fails naming it.
-// Through the real build service over a scratch project (after piece L7: Material.Legacy and Document route to the builder,
-// gathering declares `base:`), with a DDC of its own and the builder's runs counted per step:
+// - no legacy input (M7 decision 15, piece C7d): a Material.Legacy `.frtmat.yml`'s bytes (BASE's Sponza_mat3) handed to
+//   the builder are no frt.Material document, so the build fails asking ResolvePath for none of its texture paths.
+// Through the real build service over a scratch project (after piece L7: Document routes a frt.Material document to the
+// builder, gathering declares `base:`), with a DDC of its own and the builder's runs counted per step:
 // - a cold C -> B -> A restarts each dependent exactly once and builds A once; C's mask is the union of the chain's; a warm
 //   start over the same BuildState and DDC builds no output again, though each dependent still restarts once (an Upstream
 //   input is current only once the restarted step holds its upstream's summary: BuildService.cpp);
@@ -35,8 +33,9 @@
 //   BUILD001 naming its id and hint, recorded with the absent asset as an input, and builds once that asset is added; a base
 //   naming a texture fails as the scheduler finds no build step for it (textures build from M8); a base naming a glTF
 //   model's `material:` sub-asset is BUILD001 with the M9a message, asking for nothing;
-// - a legacy material builds the same Header as its `.frt` twin and records one Build:Path input per legacy texture path;
-//   a legacy path naming no file is a present null whose Path input rebuilds the material once the file appears;
+// - a Material.Legacy `.frtmat.yml` record is a frt.Material asset that is never built (decision 15, piece C7d): its
+//   importer names no build, so HasBuild is false, Ensure fails naming the importer and the builder never runs, nothing is
+//   recorded for it, and its migrated `.frt` twin builds;
 // - the key: the recorded frt.Material Schema input carries the type's cook schema, DefaultsHash and layout, the KeyBlob
 //   the row's GUID and the Upstream input the base's output hash, so each changes the DDC Key; an unrelated file does not;
 //   one key for Win64-D3D12 and Win64-Headless.
@@ -107,8 +106,6 @@ namespace
 #define FRT_SKIP_WITHOUT_DEV_TOOLS() (void)0
 #endif
 
-constexpr uint32 Build001 = DiagnosticCode("BUILD001");
-
 constexpr const char* MaterialGuid = "3f2e1d0c9b8a4766a5b4c3d2e1f00a1b";
 constexpr const char* BaseGuid = "4a3b2c1d0e9f4877b6c5d4e3f2011b2c";
 constexpr const char* RootGuid = "5b4c3d2e1f0a4988c7d6e5f40312c3d4";
@@ -119,13 +116,13 @@ constexpr const char* TextureGuids[] = {
 constexpr FStringLiteral MaterialPath = "/Project/Materials/Rock.frt";
 // The KeyBlob part the Material builder decides (TheKeyGolden...), as hex in KeyWriter's encoding (fields sorted by name):
 // 4 fields; BuildSystem = the build system's GUID; Builder = "Material"; Settings = an empty record; Version = the Material
-// row's GUID 8583cbf45caa439e91e29c592577d1d3.
+// row's GUID b6d8ba8079e94c8791fc2bad9ef31ed7.
 constexpr FStringLiteral MaterialKeyGolden =
 	"04"
 	"020b4275696c6453797374656d" "ce6d5c7337ad4744bc819ba8f40ed235"
 	"01074275696c646572" "084d6174657269616c"
 	"030853657474696e6773" "00"
-	"020756657273696f6e" "8583cbf45caa439e91e29c592577d1d3";
+	"020756657273696f6e" "b6d8ba8079e94c8791fc2bad9ef31ed7";
 constexpr FStringLiteral BasePath = "/Project/Materials/Base.frt";
 
 reflect::TypeId MaterialType ()
@@ -761,12 +758,12 @@ TEST(MaterialBuilderTest, TheKeyGoldenIsTheRowsVersionNoSettingsForEveryTargetAn
 }
 
 
-// ---------------- The legacy input (until C7d), driven directly ----------------
+// ---------------- A legacy material, driven directly: no legacy input ----------------
 
 namespace
 {
-// BASE's (0b338aa) bytes of two committed legacy materials, at their mount paths: Sponza_mat3 (v3, three textures, the
-// empty ones present nulls, every leaf written) and Duck_mat0 (v2, one texture).
+// BASE's (0b338aa) bytes of a committed legacy material at its mount path: Sponza_mat3 (v3, three textures, the empty
+// ones present nulls, every leaf written).
 constexpr FStringLiteral SponzaMat3Path = "/Project/Models/Sponza/Sponza_mat3.frtmat.yml";
 constexpr const char* SponzaMat3Guid = "276e19ddc6dc4e10bed94a8909b243b6";
 constexpr FStringLiteral SponzaMat3Bytes =
@@ -849,142 +846,28 @@ constexpr FStringLiteral SponzaMat3Twin =
 	"  factor: 1\n"
 	"  ior: 1.5\n"
 	"  transmission: 0\n";
-
-constexpr FStringLiteral DuckMat0Path = "/Project/Models/Duck/Duck_mat0.frtmat.yml";
-constexpr const char* DuckMat0Guid = "1c5e9a3b7d2f4e60a8b4c6d8e0f21a3b";
-constexpr FStringLiteral DuckMat0Bytes =
-	"version: 2\n"
-	"name: blinn3-fx\n"
-	"\n"
-	"shaders:\n"
-	"  vertex: VertexShader\n"
-	"  pixel: PixelShader\n"
-	"\n"
-	"albedo:\n"
-	"  texture: DuckCM.png\n"
-	"\n"
-	"roughness: 0.9\n";
-constexpr FStringLiteral DuckTextureMountPath = "/Project/Models/Duck/DuckCM.png";
-constexpr const char* DuckTextureGuid = "66d6cc786ffc48999852aeab007e9eee";
-
-std::vector<FString> Sorted (std::vector<FString> Values)
-{
-	std::sort(Values.begin(), Values.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
-	return Values;
-}
 }
 
 
-// A legacy material and its migrated `.frt` twin build the same Header, byte for byte (same values, mask and imports), in
-// every legacy form the builder reads until C7d: v1 key:value lines (importers::ReadKeyValueTree; no file was committed
-// at v1, so its text is written here), v3 YAML (BASE's Sponza_mat3) and the v4 body under the legacy header that
-// `migrate material-refs` leaves (decision 16). Each legacy texture path is asked of ResolvePath once - the build service's
-// Build:Path input - and a `.frt`, whose references are GUIDs, asks none.
-TEST(MaterialBuilderTest, ALegacyInputBuildsTheBytesOfItsFrtTwinInEveryLegacyFormAndAsksForEachTexturePathOnce)
+// M7 decision 15 (piece C7d): the builder has no legacy input. A `.frtmat.yml`'s bytes handed to it (the build service never
+// does: Material.Legacy names no build) are no frt.Material document - no `$type` - so the build fails with TYPE001 and
+// asks ResolvePath for none of the legacy texture paths, which the deleted legacy input resolved (a Build:Path input each).
+TEST(MaterialBuilderTest, ALegacyMaterialsBytesAreNoDocumentToTheBuilderWhichAsksForNoTexturePath)
 {
 	FRT_SKIP_WITHOUT_DEV_TOOLS();
-	struct SCase
-	{
-		FStringView Name;
-		FStringView LegacyPath;
-		FString Legacy;
-		FString Twin;
-		std::vector<std::pair<FString, const char*>> Textures;   // the paths ResolvePath knows, and their GUIDs
-	};
-	std::vector<SCase> cases;
-	{
-		SCase& v3 = cases.emplace_back();
-		v3.Name = "v3 Sponza_mat3";
-		v3.LegacyPath = SponzaMat3Path;
-		v3.Legacy = FString(SponzaMat3Bytes);
-		v3.Twin = FString(SponzaMat3Twin);
-		for (const SLegacyTexture& texture : SponzaTextures)
-		{
-			v3.Textures.emplace_back(FString(texture.MountPath), texture.Guid);
-		}
-	}
-	{
-		SCase& v1 = cases.emplace_back();
-		v1.Name = "v1 key:value lines";
-		v1.LegacyPath = "/Project/Старі/stone.frtmat.yml";
-		v1.Legacy = FString("version = 1\nname = stone\nvertex_shader = VertexShader\ncolor = RGBA(1, 0.5, 0, 1)\nmetallic = 0.25\n"
-			"base_color_texture = Textures/stone.png\ncull = front\n");
-		v1.Twin = Document(FString::Format("albedo:\n  color: [ 1, 0.5, 0, 1 ]\n  texture: {{ $asset: {} }}\nmetallic: 0.25\n", TextureGuids[0]).View());
-		v1.Textures.emplace_back(FString("/Project/Старі/Textures/stone.png"), TextureGuids[0]);
-	}
-	{
-		SCase& header = cases.emplace_back();
-		header.Name = "v4 body under the legacy header";
-		header.LegacyPath = "/Project/Materials/Rock.frtmat.yml";
-		const FString body = FString::Format("albedo:\n  texture: {{ $asset: {}, path: /Project/T/Rock.png }}\nroughness: 0.5\n", TextureGuids[1]);
-		header.Legacy = FString::Format("version: 4\nname: Rock\n{}", body);
-		header.Twin = Document(body.View());
-	}
-
-	for (const SCase& test : cases)
-	{
-		SCOPED_TRACE(FString(test.Name).CStr());
-		CFakeBuildContext legacy(test.Legacy.View(), test.LegacyPath, MakeGuid(MaterialGuid), MaterialType());
-		for (const auto& [path, guid] : test.Textures)
-		{
-			legacy.Paths.emplace_back(path, SAssetId { MakeGuid(guid), 0u });
-		}
-		const std::optional<std::vector<uint8>> legacyHeader = BuildHeader(GetMaterialBuilder(), legacy);
-		ASSERT_TRUE(legacyHeader.has_value()) << legacy.Describe().CStr();
-		EXPECT_TRUE(legacy.Diagnostics.empty()) << legacy.Describe().CStr();
-
-		CFakeBuildContext twin = MakeContext(test.Twin, "/Project/Materials/Twin.frt", BaseGuid);
-		const std::optional<std::vector<uint8>> twinHeader = BuildHeader(GetMaterialBuilder(), twin);
-		ASSERT_TRUE(twinHeader.has_value()) << twin.Describe().CStr();
-
-		EXPECT_EQ(*legacyHeader, *twinHeader) << "the same values, mask and imports";
-		EXPECT_EQ(legacy.References, twin.References);
-		std::vector<FString> expectedAsked;
-		for (const auto& [path, guid] : test.Textures)
-		{
-			expectedAsked.push_back(path);
-		}
-		EXPECT_EQ(Sorted(legacy.PathsAsked), Sorted(expectedAsked)) << "one Build:Path input per legacy texture path";
-		EXPECT_TRUE(twin.PathsAsked.empty());
-		EXPECT_EQ(legacy.TypesAsked, std::vector<FString> { FString("frt.Material") });
-	}
-	// Sponza_mat3 writes every leaf, its empty textures as present nulls (decision 12).
-	CFakeBuildContext sponza(SponzaMat3Bytes, SponzaMat3Path, MakeGuid(SponzaMat3Guid), MaterialType());
+	CFakeBuildContext context(SponzaMat3Bytes, SponzaMat3Path, MakeGuid(SponzaMat3Guid), MaterialType());
 	for (const SLegacyTexture& texture : SponzaTextures)
 	{
-		sponza.Paths.emplace_back(FString(texture.MountPath), SAssetId { MakeGuid(texture.Guid), 0u });
+		context.Paths.emplace_back(FString(texture.MountPath), SAssetId { MakeGuid(texture.Guid), 0u });
 	}
-	const std::optional<std::vector<uint8>> header = BuildHeader(GetMaterialBuilder(), sponza);
-	ASSERT_TRUE(header.has_value()) << sponza.Describe().CStr();
-	const SReadBack read = ReadBack(*header, MakeGuid(SponzaMat3Guid));
-	EXPECT_EQ(read.Mask, graphics::MaterialAllLeavesMask);
-	EXPECT_EQ(read.View.ImportCount, 3u);
-}
-
-// A legacy texture path that resolves to nothing (decisions 13, 15): a present null - its bit set, the factors alone, as
-// today's missing file renders - and its path still asked of ResolvePath, so the build service records a Build:Path input
-// that changes when the file appears. A legacy version no reader takes fails naming it.
-TEST(MaterialBuilderTest, ALegacyTexturePathThatResolvesToNothingIsAPresentNullAndIsStillAskedFor)
-{
-	FRT_SKIP_WITHOUT_DEV_TOOLS();
-	CFakeBuildContext context(DuckMat0Bytes, DuckMat0Path, MakeGuid(DuckMat0Guid), MaterialType());
-	const std::optional<std::vector<uint8>> header = BuildHeader(GetMaterialBuilder(), context);
-	ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
-	EXPECT_TRUE(context.Diagnostics.empty()) << context.Describe().CStr();
-	EXPECT_EQ(context.PathsAsked, std::vector<FString> { FString(DuckTextureMountPath) });
-	const SReadBack read = ReadBack(*header, MakeGuid(DuckMat0Guid));
-	EXPECT_EQ(read.Mask, graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::AlbedoTexture) | graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Roughness));
-	EXPECT_TRUE(read.Tree.Find("albedo.texture").IsNull());
-	EXPECT_EQ(read.View.ImportCount, 0u);
-	EXPECT_TRUE(context.References.empty());
-
-	CFakeBuildContext unknown("version: 7\nroughness: 0.5\n", "/Project/Старі/Future.frtmat.yml", MakeGuid(MaterialGuid), MaterialType());
 	EBuildResult result = EBuildResult::Ok;
-	EXPECT_FALSE(BuildHeader(GetMaterialBuilder(), unknown, {}, &result).has_value());
+	EXPECT_FALSE(BuildHeader(GetMaterialBuilder(), context, {}, &result).has_value());
 	EXPECT_EQ(result, EBuildResult::Failed);
-	ASSERT_EQ(unknown.Diagnostics.size(), 1u) << unknown.Describe().CStr();
-	EXPECT_TRUE(unknown.Diagnostics[0].Message.Contains("version 7 has no reader")) << unknown.Describe().CStr();
-	EXPECT_EQ(unknown.Diagnostics[0].Subject, FStringView("/Project/Старі/Future.frtmat.yml"));
+	ASSERT_EQ(context.Diagnostics.size(), 1u) << context.Describe().CStr();
+	EXPECT_EQ(context.Diagnostics[0].Code, Type001) << context.Describe().CStr();
+	EXPECT_EQ(context.Diagnostics[0].Severity, ESeverity::Error);
+	EXPECT_TRUE(context.PathsAsked.empty()) << "no legacy texture path resolved";
+	EXPECT_TRUE(context.References.empty());
 }
 
 
@@ -1523,10 +1406,11 @@ TEST_F(MaterialBuildServiceTest, ABaseNamingAModelsMaterialSubAssetFailsWithBuil
 	EXPECT_EQ(service.GetCounters().Restarts, 0u);
 }
 
-// The legacy input through the service (until C7d): Material.Legacy routes Sponza_mat3 (BASE's bytes) to the Material
-// builder, which builds the same Header as its migrated `.frt` twin and records one Build:Path input per legacy texture
-// path (the twin records none), each judged current on the main thread by a new service.
-TEST_F(MaterialBuildServiceTest, ALegacyMaterialBuildsTheBytesOfItsFrtTwinAndRecordsOneBuildPathInputPerTexture)
+// M7 decision 15 (piece C7d): a Material.Legacy `.frtmat.yml` (BASE's Sponza_mat3, its textures present) is still
+// analyzed into a frt.Material record, but it is never built: its importer names no build, so HasBuild is false and
+// Ensure fails at once naming the importer, with no step planned, no builder run and nothing in BuildState, while its
+// migrated `.frt` twin builds.
+TEST_F(MaterialBuildServiceTest, ALegacyMaterialRecordIsNeverBuiltAsItsImporterNamesNoBuildWhileItsFrtTwinBuilds)
 {
 	WriteAsset("Models/Sponza/Sponza_mat3.frtmat.yml", SponzaMat3Guid, TextBytes(SponzaMat3Bytes));
 	WriteAsset("Models/Sponza/Sponza_mat3 twin.frt", MaterialGuid, TextBytes(SponzaMat3Twin));
@@ -1539,78 +1423,20 @@ TEST_F(MaterialBuildServiceTest, ALegacyMaterialBuildsTheBytesOfItsFrtTwinAndRec
 	ExpectRecord(SponzaMat3TwinPath, MaterialGuid);
 	const SAssetId64 legacy = IdOfGuid(SponzaMat3Guid);
 	const SAssetId64 twin = IdOfGuid(MaterialGuid);
-	{
-		CBuildService& service = MakeService();
-		ASSERT_EQ(Build(service, legacy), EEnsureResult::Ready) << Failure(service, legacy).CStr();
-		ASSERT_EQ(Build(service, twin), EEnsureResult::Ready) << Failure(service, twin).CStr();
-		EXPECT_EQ(service.FindStep(legacy)->Builder, FStringView(MaterialBuilderName));
-		const std::vector<uint8> legacyHeader = HeaderOf(legacy);
-		EXPECT_FALSE(legacyHeader.empty());
-		EXPECT_EQ(legacyHeader, HeaderOf(twin)) << "the same values, mask and imports";
-		Services.clear();
-	}
-	const std::optional<SBuildStateEntry> legacyEntry = EntryOf(SponzaMat3Guid);
-	const std::optional<SBuildStateEntry> twinEntry = EntryOf(MaterialGuid);
-	ASSERT_TRUE(legacyEntry && twinEntry);
-	std::vector<FString> paths;
-	for (const SDdcInput& input : InputsOfKind(*legacyEntry, "Path"))
-	{
-		paths.push_back(input.Name);
-		EXPECT_TRUE(input.Hash.IsValid()) << input.Name.CStr();
-	}
-	std::vector<FString> expected;
-	for (const SLegacyTexture& texture : SponzaTextures)
-	{
-		expected.emplace_back(texture.MountPath);
-	}
-	EXPECT_EQ(Sorted(paths), Sorted(expected)) << "one Build:Path input per legacy texture path";
-	EXPECT_TRUE(InputsOfKind(*twinEntry, "Path").empty());
-	EXPECT_EQ(InputsOfKind(*legacyEntry, "Schema"), InputsOfKind(*twinEntry, "Schema"));
-
-	ResetRuns();
-	CBuildService& again = MakeService();
-	EXPECT_EQ(again.Ensure(legacy, EBuildPriority::Visible), EEnsureResult::Ready) << "its Path inputs judged current on the main thread";
-	EXPECT_EQ(again.GetCounters().StateHits, 1u);
-	EXPECT_EQ(RunsOf(SponzaMat3Guid), 0u);
-}
-
-// A legacy texture path that names no file (decisions 13, 15): the material builds with a present null there and keeps
-// its Build:Path input, which stays current while nothing is at that path; creating the file (with its meta) changes the
-// input, so the next Ensure rebuilds the material without a Retry, now importing the texture.
-TEST_F(MaterialBuildServiceTest, ALegacyTexturePathThatNamesNoFileIsAPresentNullAndRebuildsWhenTheFileAppears)
-{
-	WriteAsset("Models/Duck/Duck_mat0.frtmat.yml", DuckMat0Guid, TextBytes(DuckMat0Bytes));
-	StartRegistry();
-	const SAssetId64 duck = IdOfGuid(DuckMat0Guid);
 	CBuildService& service = MakeService();
-	ASSERT_EQ(Build(service, duck), EEnsureResult::Ready) << Failure(service, duck).CStr();
-	const std::vector<uint8> before = HeaderOf(duck);   // each read-back's view points into its header
-	const SReadBack read = ReadBack(before, MakeGuid(DuckMat0Guid));
-	EXPECT_NE(read.Mask & graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::AlbedoTexture), 0u) << "a present null";
-	EXPECT_TRUE(read.Tree.Find("albedo.texture").IsNull());
-	EXPECT_EQ(read.View.ImportCount, 0u);
-	const std::optional<SBuildStateEntry> entry = EntryOf(DuckMat0Guid);
-	ASSERT_TRUE(entry.has_value());
-	const std::vector<SDdcInput> path = InputsOfKind(*entry, "Path");
-	ASSERT_EQ(path.size(), 1u);
-	EXPECT_EQ(path[0].Name, FStringView(DuckTextureMountPath));
-
-	ResetRuns();
-	service.ResetCounters();
-	WriteContent("Models/Duck/Other.bin", TextBytes("x"));
-	Rescan("/Project/Models/Duck/Other.bin");
-	EXPECT_EQ(service.Ensure(duck, EBuildPriority::Visible), EEnsureResult::Ready);
-	EXPECT_EQ(RunsOf(DuckMat0Guid), 0u) << "nothing at the path yet: its input is current";
-
-	WriteAsset("Models/Duck/DuckCM.png", DuckTextureGuid, MakePng());
-	Rescan("/Project/Models/Duck");
-	ASSERT_EQ(Build(service, duck), EEnsureResult::Ready) << Failure(service, duck).CStr();
-	EXPECT_EQ(RunsOf(DuckMat0Guid), 1u) << "the file appeared: the Path input changed";
-	const std::vector<uint8> after = HeaderOf(duck);
-	const SReadBack rebuilt = ReadBack(after, MakeGuid(DuckMat0Guid));
-	ASSERT_EQ(rebuilt.View.ImportCount, 1u);
-	EXPECT_EQ(rebuilt.View.GetImport(0u), (SCookedImport { MakeGuid(DuckTextureGuid), 0u }));
-	EXPECT_EQ(rebuilt.Mask, read.Mask) << "the same keys decided; the texture now imported";
+	EXPECT_FALSE(service.HasBuild(legacy)) << "Material.Legacy names no build";
+	EXPECT_TRUE(service.HasBuild(twin));
+	EXPECT_EQ(Build(service, legacy), EEnsureResult::Failed);
+	const FString why = Failure(service, legacy);
+	EXPECT_TRUE(why.Contains(FString::Format("{}: its importer Material.Legacy names no build for it", FStringView(SponzaMat3Path)).View())) << why.CStr();
+	EXPECT_FALSE(service.FindStep(legacy).has_value()) << "no step was planned";
+	ASSERT_EQ(Build(service, twin), EEnsureResult::Ready) << Failure(service, twin).CStr();
+	EXPECT_EQ(service.FindStep(twin)->Builder, FStringView(MaterialBuilderName));
+	EXPECT_EQ(RunsOf(SponzaMat3Guid), 0u) << "the builder never ran for it";
+	EXPECT_EQ(RunsOf(MaterialGuid), 1u);
+	Services.clear();
+	EXPECT_FALSE(EntryOf(SponzaMat3Guid).has_value()) << "nothing recorded for it";
+	EXPECT_TRUE(EntryOf(MaterialGuid).has_value());
 }
 
 // The key (decisions 13, 49; §7.3): the frt.Material Schema input a build records hashes the type's cook schema,

@@ -1,5 +1,5 @@
 // GetTextAssetVersionFromText is the cheap probe that picks a text asset's reader (the legacy material reader's, the
-// legacy importer's, the Material builder's and the data document's dispatch): a version line the reader itself accepts
+// legacy importer's, the two migrations' and the data document's dispatch): a version line the reader itself accepts
 // must pass the probe too, or no reader takes the file and it is not read at all. Its callers read a file once and decode
 // it as platform::ReadFileText's Detect decodes it (platform::DecodeTextFile over the stored bytes), so a version still
 // reads through a byte order mark and UTF-16. Since D7 no probe opens a file itself: every case here is a file's bytes,
