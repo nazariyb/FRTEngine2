@@ -133,6 +133,13 @@ struct SMigrationStep
 [[nodiscard]] FRT_CORE_API std::span<const SMigrationStep> GetMigrationSteps () noexcept;
 // The step named Name (ASCII case ignored), or nullptr.
 [[nodiscard]] FRT_CORE_API const SMigrationStep* FindMigrationStep (FStringView Name) noexcept;
+/**
+ * Core-Test only (M7 piece M7a: a fake step table for the dispatch and ledger tests): from this call GetMigrationSteps,
+ * FindMigrationStep and GetMissingMigrations answer from Table instead of the engine's table, until a call with an empty
+ * span puts the engine's back. Table must outlive its use. Main thread, while nothing else reads the table; never called
+ * by engine code, and a child process (AssetTool) always has the engine's table.
+ */
+FRT_CORE_API void SetMigrationStepsForTest (std::span<const SMigrationStep> Table) noexcept;
 
 // <Root>/Schemas/Migrations.yml.
 [[nodiscard]] FRT_CORE_API std::filesystem::path GetMigrationsPath (const std::filesystem::path& Root);

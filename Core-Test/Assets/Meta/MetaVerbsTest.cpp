@@ -6,7 +6,8 @@
 // and never a relink; `new-meta` creates the derived meta and refuses a file that has one or takes none, writing nothing
 // then; `migrate metas` is reproducible (two trees, the same bytes), skips existing metas, records itself in
 // Schemas/Migrations.yml only once no file is left without one, and its dry run writes nothing; the Migrations.yml format
-// is canonical, sorted and keeps steps it does not know; the hosts' gate (FindMigrationGap) says what `validate`'s MIG001
+// is canonical, sorted and keeps steps it does not know; a step table a test sets is what the table's lookups answer until
+// the engine's is put back; the hosts' gate (FindMigrationGap) says what `validate`'s MIG001
 // says, and is on unless [Assets] MigrationGate turns it off; a newer engine's Migrations.yml is MIG001 that offers no
 // migration, and `migrate` refuses it before writing a meta; `resave --metas` rewrites only the metas that
 // are not canonical.
@@ -406,6 +407,37 @@ TEST(MetaVerbs, MigrationsYmlIsCanonicalSortedMergeableAndKeepsStepsItDoesNotKno
 	EXPECT_EQ(broken.File, "Schemas/Migrations.yml");
 	EXPECT_EQ(FindMigrationStep("METAS"), &GetMigrationSteps()[0]);
 	EXPECT_FALSE(FindMigrationStep("material-refs")->bAvailable);
+}
+
+// The fake step table M7's migrate tests run over (SetMigrationStepsForTest): while it is set, GetMigrationSteps,
+// FindMigrationStep and GetMissingMigrations answer from it alone; an empty table puts the engine's back.
+TEST(MetaVerbs, AStepTableATestSetsIsWhatTheLookupsAnswerUntilTheEnginesIsPutBack)
+{
+	static constexpr SMigrationStep fake[] = { { "first", "M7", true }, { "second", "M8", false }, { "third", "M7", true } };
+	SMigrationsFile file;
+	file.bExists = true;
+	file.Applied = { "third" };
+	SetMigrationStepsForTest(fake);
+	const std::span<const SMigrationStep> steps = GetMigrationSteps();
+	const SMigrationStep* second = FindMigrationStep("SECOND");
+	const SMigrationStep* metas = FindMigrationStep("metas");
+	const std::vector<FStringLiteral> missing = GetMissingMigrations(file);
+	SetMigrationStepsForTest({});   // before any check, so a failed one leaves the engine's table
+
+	EXPECT_EQ(steps.data(), fake);
+	EXPECT_EQ(steps.size(), 3u);
+	EXPECT_EQ(second, &fake[1]);
+	EXPECT_EQ(metas, nullptr) << "the engine's steps are not in the fake table";
+	ASSERT_EQ(missing.size(), 1u) << "an unavailable step is never missing, a recorded one is not";
+	EXPECT_EQ(FStringView(missing[0]), "first");
+
+	EXPECT_NE(GetMigrationSteps().data(), fake);
+	ASSERT_NE(FindMigrationStep("metas"), nullptr);
+	EXPECT_EQ(FindMigrationStep("metas"), &GetMigrationSteps()[0]);
+	EXPECT_EQ(FindMigrationStep("first"), nullptr);
+	const std::vector<FStringLiteral> engineMissing = GetMissingMigrations(file);
+	ASSERT_FALSE(engineMissing.empty());
+	EXPECT_EQ(FStringView(engineMissing[0]), "metas");
 }
 
 // The hosts' gate (CEngine, AssetTool, the project manager): a root behind is one MIG001 naming its steps and the

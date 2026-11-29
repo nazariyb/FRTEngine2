@@ -29,6 +29,14 @@ constexpr SMigrationStep Steps[] =
 	{ "model-materials", "M9a", false },
 };
 
+// SetMigrationStepsForTest's table; empty: Steps.
+std::span<const SMigrationStep> TestSteps;
+
+std::span<const SMigrationStep> GetCurrentSteps () noexcept
+{
+	return TestSteps.empty() ? std::span<const SMigrationStep>(Steps) : TestSteps;
+}
+
 constexpr FStringLiteral TopLevelKeys[] = { "FormatVersion", "Applied" };
 constexpr reflect::SEmitRule TopLevelRule = { .Path = "", .KeyOrder = TopLevelKeys, .bKeyOrderOnly = true };
 
@@ -51,12 +59,12 @@ bool Refuse (SDiagnostic* OutError, FString Message, uint32 Line = 0u, uint32 Co
 
 std::span<const SMigrationStep> GetMigrationSteps () noexcept
 {
-	return Steps;
+	return GetCurrentSteps();
 }
 
 const SMigrationStep* FindMigrationStep (FStringView Name) noexcept
 {
-	for (const SMigrationStep& step : Steps)
+	for (const SMigrationStep& step : GetCurrentSteps())
 	{
 		if (Name.Equals<ESearchCase::IgnoreCaseAscii>(step.Name))
 		{
@@ -64,6 +72,11 @@ const SMigrationStep* FindMigrationStep (FStringView Name) noexcept
 		}
 	}
 	return nullptr;
+}
+
+void SetMigrationStepsForTest (std::span<const SMigrationStep> Table) noexcept
+{
+	TestSteps = Table;
 }
 
 std::filesystem::path GetMigrationsPath (const std::filesystem::path& Root)
@@ -166,7 +179,7 @@ bool EmitMigrations (std::span<const FString> Applied, FString& Out, SDiagnostic
 std::vector<FStringLiteral> GetMissingMigrations (const SMigrationsFile& File)
 {
 	std::vector<FStringLiteral> missing;
-	for (const SMigrationStep& step : Steps)
+	for (const SMigrationStep& step : GetCurrentSteps())
 	{
 		const bool bApplied = std::any_of(File.Applied.begin(), File.Applied.end(),
 			[&] (const FString& Name) { return Name.View().Equals<ESearchCase::IgnoreCaseAscii>(step.Name); });
