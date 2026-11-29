@@ -12,13 +12,13 @@
  * Bucket "Material". Registered by CBuilderRegistry::RegisterCore (Pipeline/BuilderRegistry.cpp) beside DataAsset and
  * DataTable, with its own Assets/BuilderVersions.inl row.
  *
- * Inputs (decision 13): a `.frt` material document's tree (the type has no upgraders); until C7d also a Material.Legacy
- * record's legacy tree, converted by ConvertLegacyMaterialTree (Pipeline/Importers/LegacyMaterialTree.h) with
- * IBuildContext::ResolvePath as its resolver, one Build:Path input per legacy texture path; from M9a an imported material
- * intermediate. `base:` (a Build|Declared edge without Path, decision 14) through IBuildContext::GetUpstream: the base's
- * output read back with reflect::ReadCookedTree, pruned to the keys its mask decides and layered as [defaults, base, own
- * document]; output mask = base mask | own present bits (ComputeMaterialPresentMask). Pure: a builder source
- * (Tools/Lint/CheckPipeline.py).
+ * Inputs (decision 13): a `.frt` material document's tree (the type has no upgraders); from M9a an imported material
+ * intermediate. A Material.Legacy `.frtmat.yml` is no input: that importer names no build (decision 15; the builder
+ * converted one through ConvertLegacyMaterialTree, with a Build:Path input per legacy texture path, until piece C7d
+ * deleted that input). `base:` (a Build|Declared edge without Path, decision 14) through IBuildContext::GetUpstream:
+ * the base's output read back with reflect::ReadCookedTree, pruned to the keys its mask decides and layered as
+ * [defaults, base, own document]; output mask = base mask | own present bits (ComputeMaterialPresentMask). Pure: a
+ * builder source (Tools/Lint/CheckPipeline.py).
  */
 namespace frt::assets
 {

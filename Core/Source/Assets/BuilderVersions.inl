@@ -92,7 +92,7 @@ FRT_BUILDER("DataTable", "6066f56bcb3c406fb530f37117b4ee22", "a9ae87c09adfa04a",
 // in Material.h among them) enter each step's key as its recorded Schema input. Two sources of the legacy conversion are not
 // listed, as the pipeline lint refuses their files' other functions: TextAssetIO.* (its version probe and comment strip; a
 // path overload reads files) and Importers/AssetImporter.cpp (ResolveRelativeReference; Analyze's file reads).
-FRT_BUILDER("Material", "8583cbf45caa439e91e29c592577d1d3", "22a1103ed12c21fc",
+FRT_BUILDER("Material", "4d319b08a3434a8e8195b894517b9171", "9ab714ea363acba3",
 	"Core/Source/Assets/Pipeline/Builders/MaterialBuilder.*;"
 	"Core/Source/Graphics/Render/MaterialData.*;"
 	"Core/Source/Reflect/CookedTreeReader.cpp;"
