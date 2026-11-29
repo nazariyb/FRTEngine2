@@ -1431,9 +1431,11 @@ TEST_F(AssetToolRegistryTest, StatusListRulesAndDumpReportWhatTheRegistryHolds)
 
 // The meta verbs end to end through the executable, on the scratch project (their logic is MetaVerbsTest's, in-process):
 // validate --ci reports what has no meta and the missing Schemas/Migrations.yml and writes nothing; new-meta creates one
-// meta by its path on disk; migrate --all creates the others, skips that one and records itself; validate as the owner is
-// then clean of errors; fix restores a lost meta byte for byte from the verified copy the last writer's snapshot holds;
-// resave --metas rewrites a hand-edited meta; status names the provider and the metas pending; explain shows the meta.
+// meta by its path on disk; migrate --all creates the others, skips that one, converts the legacy material's texture path
+// to a reference by GUID (material-refs, M7) and records both steps, while its preview runs metas alone (material-refs
+// waits for what metas would write); validate as the owner is then clean of errors; fix restores a lost meta byte for
+// byte from the verified copy the last writer's snapshot holds; resave --metas rewrites a hand-edited meta; status names
+// the provider and the metas pending; explain shows the meta.
 TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasThroughTheTool)
 {
 	RemoveMetasAndMigrations();
@@ -1467,6 +1469,13 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 		const test::SProcessResult preview = RunOnProject({ "migrate", "--all", "--dry-run", "--json" });
 		EXPECT_EQ(preview.ExitCode, 0) << preview.Output.CStr() << preview.Errors.CStr();
 		EXPECT_EQ(count(preview.Output, "meta"), 3u) << preview.Output.CStr();
+		EXPECT_EQ(count(preview.Output, "material"), 0u) << preview.Output.CStr();
+		uint32 waiting = 0u;
+		for (const reflect::CDataTree& line : ParseJsonLines(preview.Output))
+		{
+			waiting += JsonText(line, "kind") == "summary" && JsonText(line, "step") == "material-refs" && JsonText(line, "waitsFor") == "metas" ? 1u : 0u;
+		}
+		EXPECT_EQ(waiting, 1u) << "material-refs runs over the metas metas would write: " << preview.Output.CStr();
 		EXPECT_FALSE(std::filesystem::exists(stone));
 		EXPECT_FALSE(std::filesystem::exists(migrations));
 		const std::filesystem::path lock = assets::GetOwnerLockPath(ProjectDir).filename();
@@ -1490,7 +1499,13 @@ TEST_F(AssetToolRegistryTest, TheMetaVerbsCreateValidateRestoreAndExplainMetasTh
 	ASSERT_EQ(migrated.ExitCode, 0) << migrated.Output.CStr() << migrated.Errors.CStr();
 	EXPECT_EQ(count(migrated.Output, "meta"), 2u) << "the other texture and the material: " << migrated.Output.CStr();
 	EXPECT_EQ(read(stone), stoneMeta) << "a meta that exists is skipped";
-	EXPECT_EQ(read(migrations), "FormatVersion: 1\nApplied:\n  - metas\n");
+	EXPECT_EQ(read(migrations), "FormatVersion: 1\nApplied:\n  - material-refs\n  - metas\n");
+	// material-refs (M7 decisions 16 and 17), over the metas the step before created: the material's texture path is now
+	// the texture's GUID with the path as its hint, under the legacy header that migrate documents drops.
+	EXPECT_EQ(count(migrated.Output, "material"), 1u) << migrated.Output.CStr();
+	const FString stoneGuid = FString(stoneMeta.View().Mid(FStringView("FormatVersion: 1\nGuid: ").Len(), 32u));
+	EXPECT_EQ(read(ProjectDir / FStringView("Content/Materials/Камінь.frtmat.yml").ToPath()), "version: 4\nname: Камінь\n$type: frt.Material\n"
+		"$version: 4\nalbedo:\n  texture: { $asset: " + stoneGuid + ", path: /Project/Textures/Камінь.png }\n");
 	EXPECT_FALSE(std::filesystem::exists(ProjectDir / FStringView("Content/Notes/нотатки.txt.meta").ToPath())) << "an unclaimed file takes none";
 
 	const test::SProcessResult owner = RunOnProject({ "validate", "--json" });
