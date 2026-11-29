@@ -16,7 +16,8 @@
 //   recordings lost); with FRT_UPDATE_GOLDENS=1 it writes the golden from that path instead.
 // Legacy reading uses committed bytes in a temp directory with a non-ASCII name, except the golden, which is re-derived
 // from the templates in place (read-only) while their materials are legacy and is a frozen record once they are migrated.
-// The golden and its reader need the recorder's reader, a dev tool: in Release only the legacy read's cases run.
+// The golden and its reader need the recorder's reader, and the legacy read is one too since D7: dev tools, so in Release
+// one case of each suite says so and skips.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -42,6 +43,7 @@ using namespace frt;
 using namespace frt::graphics;
 
 
+#if FRT_WITH_DEV_TOOLS
 namespace
 {
 // A directory of this process's own, with a non-ASCII name.
@@ -209,7 +211,6 @@ TEST(LegacyMaterialFile, TheReadWritesNothingNotEvenAVersionOneFilesUpgrade)
 }
 
 
-#if FRT_WITH_DEV_TOOLS
 namespace
 {
 using namespace frt::test::material_goldens;
@@ -460,6 +461,12 @@ TEST(MaterialFieldGoldenTest, EveryCommittedMaterialAndRecordedUseHasTheBlockTod
 		static_cast<uint32>(expected.size()), derived, static_cast<uint32>(expected.size()) - derived);
 }
 #else
+TEST(LegacyMaterialFile, IsADevTool)
+{
+	GTEST_SKIP() << "the legacy material read is a dev tool since D7 (only the migrations and the field golden read a legacy "
+		"file)";
+}
+
 TEST(MaterialFieldGoldenTest, IsADevTool)
 {
 	GTEST_SKIP() << "the field golden reads the material-use recordings, whose reader is a dev tool (decision 9)";

@@ -1,12 +1,12 @@
 // The archive interfaces (design §15 I18), for the remaining hand-written engine serializers.
 //
-// What must hold, on every backend (the tree archives over CDataTree, the same tree through the canonical emitter's bytes
-// and ParseYaml, and the legacy yaml-cpp archives through yaml-cpp's own text): every kind a serializer writes reads back
-// as the same value - bool, int32, uint32, int64, uint64, float and double to the bit (inf, nan, -0, the extremes), text
-// whatever it spells, arrays, maps whose keys are data, blobs, raw subtrees and §4.4 references. A value that is present
-// but cannot be read as asked is reported with the field path of where the archive was ("FireModes.Burst.RoundsPerMinute")
-// and its line and column, and leaves the field as it was; an absent one is not reported. A misuse of the writer fails the
-// result instead of writing something else.
+// What must hold, on every backend (the tree archives over CDataTree, and the same tree through the canonical emitter's
+// bytes and ParseYaml; the legacy yaml-cpp archives went with the material serializers in M7): every kind a serializer
+// writes reads back as the same value - bool, int32, uint32, int64, uint64, float and double to the bit (inf, nan, -0, the
+// extremes), text whatever it spells, arrays, maps whose keys are data, blobs, raw subtrees and §4.4 references. A value
+// that is present but cannot be read as asked is reported with the field path of where the archive was
+// ("FireModes.Burst.RoundsPerMinute") and its line and column, and leaves the field as it was; an absent one is not
+// reported. A misuse of the writer fails the result instead of writing something else.
 //
 // IWriteArchive's overload set. Write(bool) is virtual, so it cannot be a template constrained to bool
 // (how the engine keeps a bool parameter out of a text overload set): pointer -> bool is a standard
@@ -25,7 +25,6 @@
 #include <vector>
 
 #include "Assets/Archive.h"
-#include "Assets/Yaml/YamlArchive.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
 #include "Reflect/CanonicalEmitter.h"
@@ -155,31 +154,6 @@ struct SCanonicalTextBackend
 	}
 };
 
-// The legacy yaml-cpp archives, through yaml-cpp's emitted text.
-struct SYamlBackend
-{
-	static constexpr const char* Name = "Yaml";
-
-	template <typename TWrite, typename TRead>
-	static void RoundTrip (TWrite&& Write, TRead&& Read)
-	{
-		FRT_TEST_MEMORY_POOL();   // the yaml archives keep their cursor in a TArray
-		FString text;
-		{
-			assets::yaml::CYamlWriteArchive writer;
-			Write(writer);
-			ASSERT_TRUE(writer.GetError().IsEmpty()) << writer.GetError().CStr();
-			EXPECT_TRUE(writer.GetDiagnostics().empty()) << DescribeDiagnostics(writer.GetDiagnostics()).CStr();
-			ASSERT_TRUE(writer.SaveToText(text));
-		}
-
-		assets::yaml::CYamlReadArchive reader;
-		ASSERT_TRUE(reader.LoadFromText(text)) << text.CStr();
-		Read(reader);
-		EXPECT_TRUE(reader.GetDiagnostics().empty()) << DescribeDiagnostics(reader.GetDiagnostics()).CStr() << text.CStr();
-	}
-};
-
 struct SBackendNames
 {
 	template <typename T>
@@ -194,7 +168,7 @@ class ArchiveKinds : public ::testing::Test
 {
 };
 
-using FBackends = ::testing::Types<STreeBackend, SCanonicalTextBackend, SYamlBackend>;
+using FBackends = ::testing::Types<STreeBackend, SCanonicalTextBackend>;
 TYPED_TEST_SUITE(ArchiveKinds, FBackends, SBackendNames);
 
 template <typename T>
@@ -673,7 +647,7 @@ TYPED_TEST(ArchiveKinds, BlobsRoundTrip)
 
 TYPED_TEST(ArchiveKinds, RawSubtreesComeBackSayingTheSame)
 {
-	// Plain scalars only: what the yaml-cpp writer keeps (it decides quoting by the text; RawSubtreeQuotes... has the rest).
+	// Plain scalars (TheTreeArchiveKeepsARawSubtreesQuotesAndPositions has quoted ones).
 	const reflect::CDataTree section = Parse("Mode: fast\nLimits: [1, 2.5, ~, { Deep: [a, b] }]\nTags:\n  - one\n  - two\nEmpty: {}\n");
 	TypeParam::RoundTrip(
 		[&] (assets::IWriteArchive& Ar)
@@ -893,41 +867,6 @@ TEST(Archive, AValueThatCannotBeReadIsReportedWithItsFieldPathAndPosition)
 	EXPECT_EQ(diagnostics[2].Line, 6u);
 	EXPECT_EQ(diagnostics[2].Column, 5u);
 	EXPECT_TRUE(ar.HasErrors());
-}
-
-TEST(Archive, TheYamlArchiveReportsFieldPathsAndPositionsToo)
-{
-	FRT_TEST_MEMORY_POOL();
-	assets::yaml::CYamlReadArchive ar;
-	ASSERT_TRUE(ar.LoadFromText(
-		"FireModes:\n"
-		"  Burst:\n"
-		"    RoundsPerMinute: fast\n"
-		"Hash: \"not base64!\"\n"
-		"Icon: { $asset: 2d8f1e4a6b3c4d5e8f9a0b1c2d3e4f50, sub: Body }\n"));
-
-	uint32 count = 0u;
-	ASSERT_TRUE(ar.BeginMap("FireModes", count));
-	ASSERT_TRUE(ar.BeginItem(0u));
-	int32 rate = 42;
-	EXPECT_FALSE(ar.Read("RoundsPerMinute", rate));
-	EXPECT_EQ(rate, 42);
-	ar.EndItem();
-	ar.EndMap();
-	std::vector<uint8> hash;
-	EXPECT_FALSE(ar.ReadBlob("Hash", hash));
-	assets::SArchiveRef icon;
-	EXPECT_FALSE(ar.ReadAssetRef("Icon", icon));
-
-	const std::span<const SDiagnostic> diagnostics = ar.GetDiagnostics();
-	ASSERT_EQ(diagnostics.size(), 3u) << DescribeDiagnostics(diagnostics).CStr();
-	EXPECT_EQ(diagnostics[0].FieldPath, "FireModes.Burst.RoundsPerMinute");
-	EXPECT_EQ(diagnostics[0].Line, 3u);
-	EXPECT_EQ(diagnostics[0].Column, 22u);
-	EXPECT_EQ(diagnostics[1].FieldPath, "Hash");
-	EXPECT_EQ(diagnostics[1].Line, 4u);
-	EXPECT_EQ(diagnostics[2].FieldPath, "Icon.sub");
-	EXPECT_EQ(diagnostics[2].Line, 5u);
 }
 
 TEST(Archive, MalformedValuesAreReportedAndLeaveTheFieldAsItWas)
@@ -1190,83 +1129,6 @@ TEST(Archive, AMisusedTreeWriterReportsWhereAndGivesNoTree)
 	finished.Write("Late", int32 { 1 });
 	EXPECT_TRUE(finished.HasErrors());
 	EXPECT_FALSE(finished.Finish(tree));
-}
-
-TEST(Archive, AMisusedYamlWriterRefusesToSave)
-{
-	FRT_TEST_MEMORY_POOL();
-	{
-		assets::yaml::CYamlWriteArchive ar;
-		ar.BeginArray("Items", 1u);
-		ar.Write("Name", int32 { 1 });
-		ar.EndArray();
-		EXPECT_FALSE(ar.GetError().IsEmpty());
-		ASSERT_FALSE(ar.GetDiagnostics().empty());
-		EXPECT_EQ(ar.GetDiagnostics().front().FieldPath, "Items.0");
-	}
-	{
-		assets::yaml::CYamlWriteArchive ar;
-		ar.BeginMap("Modes", 2u);
-		ar.Key("Burst");
-		ar.Write("", int32 { 1 });
-		ar.Key("Burst");
-		ar.EndMap();
-		EXPECT_TRUE(ar.GetError().Contains("in the map already")) << ar.GetError().CStr();
-		EXPECT_EQ(ar.GetDiagnostics().front().FieldPath, "Modes.Burst");
-	}
-	{
-		// A named key written twice is refused too, as the tree archive does, instead of overwriting the first.
-		assets::yaml::CYamlWriteArchive ar;
-		ar.BeginGroup("Stats");
-		ar.Write("Damage", int32 { 1 });
-		ar.Write("Damage", int32 { 2 });
-		ar.EndGroup();
-		EXPECT_TRUE(ar.GetError().Contains("in the map already")) << ar.GetError().CStr();
-		ASSERT_FALSE(ar.GetDiagnostics().empty());
-		EXPECT_EQ(ar.GetDiagnostics().front().FieldPath, "Stats.Damage");
-		FString text;
-		EXPECT_FALSE(ar.SaveToText(text));
-	}
-	{
-		// yaml-cpp decides quoting by the text: a quoted '1' would come back a number, so it is refused; a quoted word
-		// that needs no quotes is stored.
-		const reflect::CDataTree quoted = Parse("Number: '1'\n");
-		const reflect::CDataTree word = Parse("Word: 'abc'\n");
-		assets::yaml::CYamlWriteArchive ar;
-		ar.WriteSubtree("Word", word.GetRoot());
-		EXPECT_TRUE(ar.GetError().IsEmpty()) << ar.GetError().CStr();
-		ar.WriteSubtree("Section", quoted.GetRoot());
-		EXPECT_TRUE(ar.GetError().Contains("read back as a number")) << ar.GetError().CStr();
-		EXPECT_EQ(ar.GetDiagnostics().back().FieldPath, "Section");
-		EXPECT_FALSE(ar.SaveToFile(std::filesystem::temp_directory_path() / "FRT Archive Тест never written.yml"));
-	}
-}
-
-TEST(Archive, TheYamlArchiveStoresQuotedNullSpellingsAsText)
-{
-	// yaml-cpp quotes every null spelling itself, so quoted ones are stored and come back as text, not refused.
-	FRT_TEST_MEMORY_POOL();
-	const reflect::CDataTree section = Parse("Empty: \"\"\nWord: \"null\"\nTilde: '~'\nPlainNull: ~\n");
-	FString text;
-	{
-		assets::yaml::CYamlWriteArchive writer;
-		writer.WriteSubtree("Section", section.GetRoot());
-		EXPECT_TRUE(writer.GetError().IsEmpty()) << writer.GetError().CStr();
-		ASSERT_TRUE(writer.SaveToText(text));
-	}
-	assets::yaml::CYamlReadArchive reader;
-	ASSERT_TRUE(reader.LoadFromText(text)) << text.CStr();
-	reflect::CDataTree read;
-	ASSERT_TRUE(reader.ReadSubtree("Section", read)) << text.CStr();
-	EXPECT_TRUE(reflect::IsSameContent(read, section)) << text.CStr();
-	ASSERT_TRUE(reader.BeginGroup("Section"));
-	FString value("kept");
-	EXPECT_TRUE(reader.Read("Empty", value));
-	EXPECT_EQ(value, "");
-	EXPECT_TRUE(reader.Read("Word", value));
-	EXPECT_EQ(value, "null");
-	EXPECT_FALSE(reader.Has("PlainNull"));
-	reader.EndGroup();
 }
 
 TEST(Archive, AFieldPathTakenEarlierStaysWhatItWas)

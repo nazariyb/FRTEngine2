@@ -540,7 +540,9 @@ bool IsLegacyRuntimeMaterial (const std::filesystem::path& File)
 	{
 		return false;
 	}
-	const int32 version = assets::text::GetTextAssetVersion(File);
+	// Decoded as the legacy reader decodes it (platform::ReadFileText's Detect), the version probed as it probes it.
+	const std::optional<FString> text = platform::ReadFileText(File);
+	const int32 version = text.has_value() ? assets::text::GetTextAssetVersionFromText(*text) : 0;
 	return version >= 1 && version <= 3;
 }
 

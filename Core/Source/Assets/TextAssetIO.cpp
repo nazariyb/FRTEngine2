@@ -1,9 +1,6 @@
 #include "Assets/TextAssetIO.h"
 
-#include <optional>
-
 #include "Containers/String.h"
-#include "Platform/Platform.h"
 
 
 namespace frt::assets::text
@@ -46,17 +43,6 @@ bool TryParseKeyValue (FStringView Line, FStringView* OutKey, FStringView* OutVa
 FStringView StripTrailingComment (FStringView Value)
 {
 	return Value.Left(Value.FindAny({ " #", "\t#" })).TrimEnd().TrimQuotes(Quotes);
-}
-
-int32 GetTextAssetVersion (const std::filesystem::path& Path)
-{
-	// Detect: a UTF-8 BOM would otherwise be part of the first key.
-	const std::optional<FString> text = platform::ReadFileText(Path);
-	if (!text)
-	{
-		return 0;
-	}
-	return GetTextAssetVersionFromText(*text);
 }
 
 int32 GetTextAssetVersionFromText (FStringView Text)
