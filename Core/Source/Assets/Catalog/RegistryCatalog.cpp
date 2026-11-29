@@ -276,21 +276,25 @@ struct CRegistryCatalog::SImpl
 		words.Add(edgeSum);
 		words.Add(edgeCount);
 		words.Add(FileInputsOf(owner, Owners));
-		// The upstreams' inputs, summed (any order), each computed below this asset on the path.
-		uint64 upstreamSum = 0u;
-		Path.push_back(Id.Value);
-		for (const SAssetId64 upstream : upstreams)
+		// The upstreams' inputs, summed (any order), each computed below this asset on the path. Most records have none: they
+		// touch no path (and allocate nothing for it).
+		if (!upstreams.empty())
 		{
-			if (upstream.IsValid() && Path.size() < MaxUpstreamDepth && std::find(Path.begin(), Path.end(), upstream.Value) == Path.end())
+			uint64 upstreamSum = 0u;
+			Path.push_back(Id.Value);
+			for (const SAssetId64 upstream : upstreams)
 			{
-				CWords fold;
-				fold.Add(upstream.Value);
-				fold.Add(InputsOf(upstream, Owners, Path));
-				upstreamSum += fold.Hash();
+				if (upstream.IsValid() && Path.size() < MaxUpstreamDepth && std::find(Path.begin(), Path.end(), upstream.Value) == Path.end())
+				{
+					CWords fold;
+					fold.Add(upstream.Value);
+					fold.Add(InputsOf(upstream, Owners, Path));
+					upstreamSum += fold.Hash();
+				}
 			}
+			Path.pop_back();
+			words.Add(upstreamSum);
 		}
-		Path.pop_back();
-		words.Add(upstreamSum);
 		return words.Hash() | 1u;   // never NoRecord
 	}
 
