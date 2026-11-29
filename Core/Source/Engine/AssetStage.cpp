@@ -14,8 +14,8 @@
 #include "Assets/AssetRegistry.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Catalog/Catalog.h"
-#include "Assets/Catalog/RawFilePaths.h"
 #include "Assets/Catalog/CookedRegistry.h"
+#include "Assets/Catalog/RawFilePaths.h"
 #include "Assets/Catalog/RegistryCatalog.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Discovery/Mounts.h"
@@ -668,8 +668,6 @@ bool CAssetStage::StartUp (const SAssetStageDesc& Desc)
 		s.RawFilePaths = assets::CreateRegistryRawFilePaths(*s.Registry, *s.Desc.Mounts);
 		s.MaterialBridge->SetRawFilePaths(s.RawFilePaths.get());
 	}
-#endif
-#if FRT_WITH_DEV_TOOLS
 	s.StartBuilds = s.BuildService != nullptr ? s.BuildService->GetCounters().Builds : 0u;
 #endif
 	s.StartReads = s.Dispatcher->GetStats().GroupsIssued;
