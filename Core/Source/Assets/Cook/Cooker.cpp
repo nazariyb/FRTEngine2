@@ -1,7 +1,6 @@
 #include "Assets/Cook/Cooker.h"
 
 #include <algorithm>
-#include <cstring>
 #include <map>
 #include <memory>
 #include <optional>
@@ -23,6 +22,7 @@
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Pipeline/BuilderRegistry.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/Builders/RawBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Pipeline/Rules.h"
@@ -85,9 +85,11 @@ constexpr uint32 Build001 = DiagnosticCode("BUILD001");
 
 /**
  * The imports of a cooked asset's Header chunk - §11.3's SCookedImport table, what the asset references as authored (a
- * zero GUID: the asset itself) - read back from its chunk file as the package ships it (M7 decision 11). A Header that is
- * no cooked container (no 'FRTC' magic: a test builder's) imports nothing; one whose table does not fit its chunk, or a
- * chunk that cannot be read, is false with the reason.
+ * zero GUID: the asset itself) - read back from its chunk file as the package ships it (M7 decision 11), through the
+ * container's own readers (Types/CookedContainer.h, the one definition of its bytes): a Header that is no cooked container
+ * (no 'FRTC' magic: a test builder's) imports nothing, nor does frt.Raw's (ReadRawHeader: its one bulk entry, ImportCount
+ * 0); any other is read by ReadCookedDataChunk, so one of another container version or byte order, or whose table does
+ * not fit its chunk, is false with that reader's reason, as is a chunk that cannot be read.
  */
 bool ReadHeaderImports (const std::filesystem::path& ChunkFile, const SCookedChunkDesc& Header, std::vector<SAssetId>& Out, FString& OutError)
 {
@@ -110,22 +112,21 @@ bool ReadHeaderImports (const std::filesystem::path& ChunkFile, const SCookedChu
 		}
 	}
 	const std::span<const uint8> bytes = inflated ? std::span<const uint8>(*inflated) : std::span<const uint8>(stored);
-	if (bytes.size() < CookedDataHeaderBytes || bytes[0] != 'F' || bytes[1] != 'R' || bytes[2] != 'T' || bytes[3] != 'C')
+	if (bytes.size() < 4u || bytes[0] != 'F' || bytes[1] != 'R' || bytes[2] != 'T' || bytes[3] != 'C' || ReadRawHeader(bytes).has_value())
 	{
 		return true;
 	}
-	const uint64 count = ReadCookedLe(bytes, 12u, 4u);
-	if (CookedDataHeaderBytes + count * CookedImportBytes > bytes.size())
+	SCookedDataView view;
+	FString why;
+	if (!ReadCookedDataChunk(bytes, view, &why))
 	{
-		OutError = FString::Format("its Header's import table of {} entries does not fit its {} bytes", count, bytes.size());
+		OutError = FString::Format("its Header is no cooked container this build reads: {}", why);
 		return false;
 	}
-	for (uint64 i = 0u; i < count; ++i)
+	for (uint32 i = 0u; i < view.ImportCount; ++i)
 	{
-		const uint64 at = CookedDataHeaderBytes + i * CookedImportBytes;
-		SAssetId& import = Out.emplace_back();
-		std::memcpy(import.Guid.Bytes, bytes.data() + at, SGuid::Size);
-		import.SubId = ReadCookedLe(bytes, at + SGuid::Size, 8u);
+		const SCookedImport import = view.GetImport(i);
+		Out.push_back(SAssetId { import.Guid, import.SubId });
 	}
 	return true;
 }

@@ -26,6 +26,8 @@
 // - cooks into an output whose chunk files lie past MAX_PATH replace each other and leave no <Target>.tmp or <Target>.old;
 //   a leftover <Target>.old that cannot be removed fails the cook before anything moves (I6b).
 // - a located DDC value that no longer matches its raw hash is rebuilt once (ReportReadFailure) and cooked as before.
+// - a cooked asset's Header is read for its imports (raw records, M7 decision 11) by the container's own reader: a Header
+//   of another container version fails the cook with that reader's reason, and nothing moves into place.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -62,6 +64,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Types/CookedContainer.h"
 #include "BuildConfig.h"
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
@@ -102,14 +105,46 @@ private:
 	FStringLiteral BuilderName;
 };
 
+/**
+ * The one test builder of this file, beside TestBuilders.h's family, which writes no cooked container: its Header is §11.3's
+ * container as WriteCookedDataChunk writes it (one import, an empty payload) with ContainerVersion 2, which this build
+ * does not read - so the cook's reader of a Header's imports is shown to be the container's own (ReadCookedDataChunk).
+ */
+class CForeignContainerTestBuilder final : public test::CTestBuilderBase
+{
+public:
+	CForeignContainerTestBuilder () noexcept
+		: CTestBuilderBase(test::detail::MakeTestBuilderInfo("Test.CookForeignContainer", "3e9a7c5b1d2f4a68b0c4d6e8f1a3b5c7"))
+	{}
+
+	EBuildResult Build (IBuildContext& Context, const SResolvedSettings& /*Settings*/, SBuildOutputs& Out) const override
+	{
+		CountBuild();
+		if (Context.IsCancelled())
+		{
+			return EBuildResult::Cancelled;
+		}
+		const SCookedImport imports[] = { SCookedImport { SGuid::Parse("4fab8d6c2e3a4b79a1d5e7f9b2c4d6e8").value_or(SGuid {}), 0u } };
+		std::vector<uint8>& header = Out.Add("Header");
+		WriteCookedDataChunk(SCookedDataHeader {}, imports, {}, header);
+		header[4] = 2u;   // u16 ContainerVersion, little endian
+		return EBuildResult::Ok;
+	}
+};
+const CForeignContainerTestBuilder GForeignContainerTestBuilder;
+
 constexpr FStringLiteral CountingExtensions[] = { ".cookcount" };
 constexpr FStringLiteral RhiExtensions[] = { ".cookrhi" };
 constexpr FStringLiteral UpstreamExtensions[] = { ".cookup" };
+constexpr FStringLiteral ForeignExtensions[] = { ".cookfrtc" };
 const CCookTestImporter GCookCountingImporter("Test.CookCountingImporter", CountingExtensions, "Test.Counting", "5b1e9c7a2d4f4e60a8c3b5d7e9f1a2c4");
 const CCookTestImporter GCookRhiImporter("Test.CookRhiImporter", RhiExtensions, "Test.Rhi", "6c2f0d8b3e5a4f71b9d4c6e8f0a2b3d5");
 const CCookTestImporter GCookUpstreamImporter("Test.CookUpstreamImporter", UpstreamExtensions, "Test.Upstream", "7d3a1e9c4f6b4a82ac5e7d9f1b3c4e6a");
-const CCookTestImporter* const CookImporters[] = { &GCookCountingImporter, &GCookRhiImporter, &GCookUpstreamImporter };
-const test::CTestBuilderBase* const CookBuilders[] = { &test::GCountingTestBuilder, &test::GRhiTestBuilder, &test::GUpstreamTestBuilder };
+const CCookTestImporter GCookForeignImporter("Test.CookForeignImporter", ForeignExtensions, "Test.CookForeignContainer",
+	"8e4b2f0d5a7c4b93bd6f8e0a2c4d5f7b");
+const CCookTestImporter* const CookImporters[] = { &GCookCountingImporter, &GCookRhiImporter, &GCookUpstreamImporter, &GCookForeignImporter };
+const test::CTestBuilderBase* const CookBuilders[] = { &test::GCountingTestBuilder, &test::GRhiTestBuilder, &test::GUpstreamTestBuilder,
+	&GForeignContainerTestBuilder };
 
 bool RegisterCookPipeline ()
 {
@@ -950,4 +985,20 @@ TEST_F(CookTest, AValueWhoseDdcBytesNoLongerMatchIsRebuiltOnceAndCookedAsBefore)
 	EXPECT_EQ(retried.Builds.Misses, 1u) << "one ReportReadFailure";
 	EXPECT_EQ(retried.Builds.Builds, 1u) << "the Raw builder ran again for it";
 	EXPECT_TRUE(SameFiles(kept, output)) << "the rebuilt value is cooked byte for byte as before";
+}
+
+TEST_F(CookTest, AHeaderOfAContainerVersionThisBuildDoesNotReadFailsTheCookWithTheContainerReadersReason)
+{
+	WriteContent("Чужий.cookfrtc", "a container of version 2");
+	StartRegistry();
+	CBuildService& service = MakeService({});
+	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+	const SCookResult result = Cook(service, output);
+	EXPECT_FALSE(result.bSucceeded);
+	ASSERT_EQ(result.Problems.size(), 1u) << DescribeProblems(result.Problems).CStr();
+	EXPECT_EQ(result.Problems[0].Subject, "/Project/Чужий.cookfrtc");
+	EXPECT_TRUE(result.Problems[0].Message.Contains("its Header's imports cannot be read: its Header is no cooked container this build reads: "
+		"cooked container version 2, this build reads 1")) << result.Problems[0].Message.CStr();
+	EXPECT_EQ(GForeignContainerTestBuilder.GetBuildCount(), 1u);
+	EXPECT_FALSE(std::filesystem::exists(output)) << "a failed cook moves nothing into place";
 }
