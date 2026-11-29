@@ -1,6 +1,7 @@
-version: 2
+version: 4
 name: light_mat0
-
+$type: frt.Material
+$version: 4
 emissive:
-  color: { r: 0.75, g: 0.3, b: 0.1 }
+  color: [ 0.75, 0.3, 0.1, 1 ]
   intensity: 50

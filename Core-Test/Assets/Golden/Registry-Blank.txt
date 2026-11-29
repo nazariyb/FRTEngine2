@@ -62,7 +62,7 @@ mount /Project
       tag Stacks = 32
       tag Subdivisions = 0
       tag Width = 1
-  file /Project/Materials/Floor.frtmat.yml Asset size=77 meta=Paired
+  file /Project/Materials/Floor.frtmat.yml Asset size=96 meta=Paired
     record guid=55f7bd0fe90549b99f3a850eed11b1b9 type=frt.Material importer=Material.Legacy status=Analyzed stamp=fae11ebdc2b38679 cook=Auto chunk=0 flags=-
     tag alpha.cutoff = 0.5
     tag alpha.mode = 0
@@ -75,7 +75,7 @@ mount /Project
     tag specular.factor = 1
     tag specular.ior = 1.5
     tag specular.transmission = 0
-  file /Project/Materials/Light.frtmat.yml Asset size=87 meta=Paired
+  file /Project/Materials/Light.frtmat.yml Asset size=110 meta=Paired
     record guid=0830f233234c412ea36211829c6e3fb1 type=frt.Material importer=Material.Legacy status=Analyzed stamp=fae11ebdc2b38679 cook=Auto chunk=0 flags=-
     tag alpha.cutoff = 0.5
     tag alpha.mode = 0
@@ -88,7 +88,7 @@ mount /Project
     tag specular.factor = 1
     tag specular.ior = 1.5
     tag specular.transmission = 0
-  file /Project/Materials/Shape.frtmat.yml Asset size=76 meta=Paired
+  file /Project/Materials/Shape.frtmat.yml Asset size=95 meta=Paired
     record guid=38b60dc10f7b44c4a521f8867f856994 type=frt.Material importer=Material.Legacy status=Analyzed stamp=fae11ebdc2b38679 cook=Auto chunk=0 flags=-
     tag alpha.cutoff = 0.5
     tag alpha.mode = 0

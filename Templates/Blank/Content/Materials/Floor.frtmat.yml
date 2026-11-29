@@ -1,5 +1,6 @@
-version: 2
+version: 4
 name: Floor
-
+$type: frt.Material
+$version: 4
 albedo:
-  color: { r: 0.55, g: 0.55, b: 0.55, a: 1 }
+  color: [ 0.55, 0.55, 0.55, 1 ]

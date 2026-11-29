@@ -1,23 +1,22 @@
-version: 3
+version: 4
 name: Sponza_mat11
-shaders:
-  vertex: VertexShader
-  pixel: PixelShader
+$type: frt.Material
+$version: 4
 albedo:
-  color: {r: 0.588, g: 0.588, b: 0.588, a: 1}
-  texture: 6151467286084645207.jpg
+  color: [ 0.588, 0.588, 0.588, 1 ]
+  texture: { $asset: 8fe726ddbe2c45e59a97a67f5e908477, path: /Project/Models/Sponza/6151467286084645207.jpg }
 metallic: 1
 roughness: 1
 emissive:
-  color: {r: 0, g: 0, b: 0, a: 1}
+  color: [ 0, 0, 0, 1 ]
   intensity: 0
-  texture: ""
-metallicRoughnessTexture: 8783994986360286082.jpg
+  texture: null
+metallicRoughnessTexture: { $asset: 96b3a326423544008da6d8da7390758d, path: /Project/Models/Sponza/8783994986360286082.jpg }
 normal:
-  texture: 7645212358685992005.jpg
+  texture: { $asset: 80a7f78e2dc4459b90b927bda8f99875, path: /Project/Models/Sponza/7645212358685992005.jpg }
   scale: 1
 occlusion:
-  texture: ""
+  texture: null
   strength: 1
 alpha:
   mode: opaque
@@ -27,10 +26,3 @@ specular:
   factor: 1
   ior: 1.5
   transmission: 0
-depth:
-  enable: true
-  write: true
-  func: less
-cull: none
-blend:
-  enable: false

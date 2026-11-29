@@ -1,5 +1,6 @@
-version: 2
+version: 4
 name: Shape
-
+$type: frt.Material
+$version: 4
 albedo:
-  color: { r: 0.8, g: 0.45, b: 0.25, a: 1 }
+  color: [ 0.8, 0.45, 0.25, 1 ]

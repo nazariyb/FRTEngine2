@@ -1,6 +1,4 @@
-version: 2
+version: 4
 name: scene_mat1
-
-shaders:
-  vertex: VertexShader
-  pixel: PixelShader
+$type: frt.Material
+$version: 4
