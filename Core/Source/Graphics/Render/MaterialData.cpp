@@ -71,8 +71,10 @@ uint64 ComputeMaterialPresentMask (reflect::HDataNode Document) noexcept
 		}
 		else
 		{
+			// A group key whose value is null or a `~` tombstone is present like any key (§6.5), so it decides all of its
+			// leaves: they take the C++ defaults, with or without a `base:` (orchestrator decision after S0).
 			const reflect::HDataNode group = Document.FindChild(path.Left(dot));
-			bPresent = group.IsMap() && group.FindKeyIndex(path.RightChop(dot + 1u)).has_value();
+			bPresent = group.IsNull() || (group.IsMap() && group.FindKeyIndex(path.RightChop(dot + 1u)).has_value());
 		}
 		mask |= bPresent ? (uint64 { 1u } << leaf) : 0u;
 	}

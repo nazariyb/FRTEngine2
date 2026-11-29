@@ -196,8 +196,10 @@ inline constexpr uint16 MaterialTypeVersion = 1u;
  * The present mask of a material document's tree (decision 12): bit i (EMaterialLeaf) is set when leaf i's key is present
  * in Document, the root map of a `.frt` material - "albedo.color" is the `color` key of a map at `albedo`; "metallic" the
  * root's `metallic` key - whatever its value, a null or a `~` tombstone included (Sponza's `metallicRoughnessTexture: ""`
- * becomes a present null that must override an imported texture). A group that is absent, null or not a map decides
- * none of its leaves (it holds no leaf key). `$`-keys, `base` and unknown keys decide nothing. Without `base:` this is
+ * becomes a present null that must override an imported texture). A group whose value is null or a `~` tombstone is a
+ * present key too (§6.5), so it decides all of its leaves, which take the C++ defaults with or without a `base:`
+ * (`albedo: ~` resets the whole group); a group that is absent, an empty map or another non-map value decides none of
+ * its leaves (it holds no leaf key). `$`-keys, `base` and unknown keys decide nothing. Without `base:` this is
  * the asset's whole mask, today's partial-file overlay. Pure: reads only the tree; any thread.
  */
 [[nodiscard]] FRT_CORE_API uint64 ComputeMaterialPresentMask (reflect::HDataNode Document) noexcept;

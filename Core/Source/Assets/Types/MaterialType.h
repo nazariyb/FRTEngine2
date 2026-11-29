@@ -32,7 +32,7 @@
  * registration and kept until the bridge is destroyed, so no material address is ever reused within a stage, however it
  * was loaded and whether or not its slot unloaded meanwhile (the GPU scene keys MaterialEntries by `const SMaterial*`).
  * The asset stage owns it (created at start-up, destroyed in ShutDown after every slot unloaded) and installs it with
- * SetMaterialBridge; a test installs its own (CScopedMaterialBridge), and Core-Test's main fails a test that leaves one
+ * SetMaterialBridge, putting back at ShutDown whatever it found installed; a test installs its own (CScopedMaterialBridge), and Core-Test's main fails a test that leaves one
  * installed. Destroying the bridge drops only its references: a live object a model still holds stays valid. Main thread
  * only (§8.8, §17 R2): every member, and the installed pointer.
  */
@@ -118,8 +118,11 @@ private:
 	std::unique_ptr<SImpl> Impl;
 };
 
-// The bridge the material asset type and the façade use (decision 4): the asset stage installs its own at start-up and
-// null at ShutDown; a test installs its own through CScopedMaterialBridge. Null: none (Finalize refuses). Main thread.
+// The bridge the material asset type and the façade use (decision 4): the asset stage installs its own at start-up and,
+// at ShutDown, puts back the bridge it found installed at start-up (null outside tests), as CScopedMaterialBridge does,
+// so a test that holds a scoped bridge and also starts and stops a stage ends with its own bridge installed again
+// (orchestrator decision after S0). A test installs its own through CScopedMaterialBridge. Null: none (Finalize
+// refuses). Main thread.
 FRT_CORE_API void SetMaterialBridge (CMaterialBridge* Bridge) noexcept;
 [[nodiscard]] FRT_CORE_API CMaterialBridge* GetInstalledMaterialBridge () noexcept;
 

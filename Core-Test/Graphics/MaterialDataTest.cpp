@@ -9,8 +9,9 @@
 // - leaf i of EMaterialLeaf, MaterialLeafPaths[i] and the member the descriptors put at that path are one leaf;
 // - the generic readers read a material document through those names (colours as [r, g, b, a], alpha words, $asset
 //   references), and MergeLayers merges two layers' groups leaf by leaf;
-// - ComputeMaterialPresentMask sets exactly the bits of the leaf keys present, null and `~` values included, and nothing
-//   for `$`-keys, `base`, unknown keys, a group that is null or not a map, or a document that is not a map;
+// - ComputeMaterialPresentMask sets exactly the bits of the leaf keys present, null and `~` values included, all of a
+//   group's bits when the group itself is null or `~`, and nothing for `$`-keys, `base`, unknown keys, a group that is
+//   absent, empty or another non-map value, or a document that is not a map;
 // - frt.Material's asset type (decision 22) is a document type built by the Material builder, with the material type as its
 //   loader, so `$type: frt.Material` routes to it.
 #include <gtest/gtest.h>
@@ -345,9 +346,17 @@ TEST(MaterialDataTest, ANullOrATombstoneLeafValueSetsItsBit)
 			| GetMaterialLeafBit(EMaterialLeaf::Roughness) | GetMaterialLeafBit(EMaterialLeaf::NormalScale));
 }
 
-TEST(MaterialDataTest, AGroupThatIsNullEmptyOrNotAMapAndADocumentThatIsNotAMapDecideNothing)
+TEST(MaterialDataTest, AGroupThatIsNullOrATombstoneDecidesAllItsLeaves)
 {
-	EXPECT_EQ(MaskOf("albedo: ~\nnormal: 3\nemissive: []\nocclusion: {}\nalpha: [ mode ]\n"), 0u);
+	EXPECT_EQ(MaskOf("albedo: ~\n"), GetMaterialLeafBit(EMaterialLeaf::AlbedoColor) | GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture));
+	EXPECT_EQ(MaskOf("specular: null\nnormal:\n"), GetMaterialLeafBit(EMaterialLeaf::SpecularFactor)
+		| GetMaterialLeafBit(EMaterialLeaf::SpecularIor) | GetMaterialLeafBit(EMaterialLeaf::SpecularTransmission)
+		| GetMaterialLeafBit(EMaterialLeaf::NormalTexture) | GetMaterialLeafBit(EMaterialLeaf::NormalScale));
+}
+
+TEST(MaterialDataTest, AGroupThatIsEmptyOrAnotherNonMapValueAndADocumentThatIsNotAMapDecideNothing)
+{
+	EXPECT_EQ(MaskOf("normal: 3\nemissive: []\nocclusion: {}\nalpha: [ mode ]\n"), 0u);
 	EXPECT_EQ(MaskOf("- albedo\n- metallic\n"), 0u);
 	EXPECT_EQ(ComputeMaterialPresentMask(reflect::HDataNode()), 0u);
 }
