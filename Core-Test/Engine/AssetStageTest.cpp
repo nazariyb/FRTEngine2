@@ -620,6 +620,30 @@ std::vector<SSlotSnapshot> SnapshotSlots ()
 	std::sort(slots.begin(), slots.end());
 	return slots;
 }
+
+// Table installed as the process-wide mount table (paths::ToMountPath) for the scope's life, and the one found before put
+// back on every way out, an ASSERT's early return included, so a failing test never leaves later tests resolving paths
+// against its deleted scratch tree.
+class CScopedMountTable
+{
+public:
+	explicit CScopedMountTable (std::shared_ptr<const CMountTable> Table)
+		: Previous(paths::GetMountTable())
+	{
+		paths::SetMountTable(std::move(Table));
+	}
+
+	~CScopedMountTable ()
+	{
+		paths::SetMountTable(std::move(Previous));
+	}
+
+	CScopedMountTable (const CScopedMountTable&) = delete;
+	CScopedMountTable& operator= (const CScopedMountTable&) = delete;
+
+private:
+	std::shared_ptr<const CMountTable> Previous;
+};
 }
 
 
@@ -1489,8 +1513,7 @@ TEST_F(AssetStageTest, AStageShutDownUnderAnAttachedMaterialLibraryLeavesItDetac
 	ASSERT_TRUE(WriteProjectFile(Tree->Root, "Materials/Brick.frt", "$type: frt.Material\n$version: 4\nroughness: 0.25\n",
 		"0d1c2b3a4f5e46d7a8b9c0d1e2f3a4b5"));
 	Start();
-	const std::shared_ptr<const CMountTable> previousMounts = paths::GetMountTable();
-	paths::SetMountTable(World->Mounts);
+	const CScopedMountTable mounts(World->Mounts);
 	const std::filesystem::path brickPath = ProjectDirOf(Tree->Root) / "Content" / "Materials" / "Brick.frt";
 	auto library = std::make_unique<graphics::CMaterialLibrary>();
 	graphics::SMaterialLibraryAttach attach;
@@ -1517,7 +1540,6 @@ TEST_F(AssetStageTest, AStageShutDownUnderAnAttachedMaterialLibraryLeavesItDetac
 	EXPECT_EQ(again.GetRawIgnoringLifetime(), brick.GetRawIgnoringLifetime()) << "a path it handed out gives that material";
 	library.reset();
 	EXPECT_EQ(brick->Roughness, 0.25f) << "what it handed out stays valid";
-	paths::SetMountTable(previousMounts);
 }
 
 // After ShutDown every exported slot function is a no-op: a pointer the stage outlived does nothing when it goes.
