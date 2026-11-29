@@ -18,6 +18,12 @@
 //   and loaded by frt.DataAsset's type) lists its fields with their values, a loading slot's view is its type's
 //   placeholder and says so, a table's view is its selected row (clamped to its rows), and a test blob has none; in
 //   Release there is no payload view;
+// - a material slot's view (M7 decision 27; a material built by the real Material builder and loaded by frt.Material's type
+//   into a scoped bridge) is the bridge's entry: the decoded SMaterialData's fields (the texture named as the catalog names
+//   it), the present mask as the decided leaves' key paths, the live object's Version and address, and where the other
+//   fields come from; a default registered after the first Finalize re-applies, and the view follows the new Version
+//   though the slot's payload and ContentVersion stay; a material still building says that handles get the placeholder
+//   and shows the facade's live object without fields (nothing decoded yet), and gets its fields once it loads;
 // - the window draws in an ImGui context of the test's own, frame after frame (ImGui's own checks of its stacks at
 //   every frame's end), with a manager and without one, and holds no request afterwards.
 #include <gtest/gtest.h>
@@ -37,9 +43,12 @@
 #include "Assets/Pipeline/Builders/DataTableBuilder.h"
 #include "Assets/Runtime/CpuDataPool.h"
 #include "Assets/Runtime/SlotApi.h"
+#include "Assets/Pipeline/Builders/MaterialBuilder.h"
 #include "Assets/Types/DataAssetType.h"
 #include "Assets/Types/DataTableType.h"
+#include "Assets/Types/MaterialType.h"
 #include "BuildConfig.h"
+#include "Graphics/Render/Material.h"
 #include "Reflect/TypeRegistry.h"
 #include "Reflect/TypeDesc.h"
 #include "UI/LoadedAssetsPanel.h"
@@ -531,6 +540,123 @@ TEST(LoadedAssetsPanelTest, ThePayloadViewShowsADataAssetsFieldsATablesRowAndNam
 	EXPECT_FALSE(model.GetSelection().IsValid());
 	EXPECT_TRUE(model.GetPayloadNote().IsEmpty());
 	EXPECT_EQ(model.GetPayloadAccess(), nullptr);
+}
+
+TEST(LoadedAssetsPanelTest, AMaterialSlotShowsItsBridgeEntryWithItsDecidedFieldNamesAndTheLiveVersion)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the Material builder is dev-only (Release builds no material) and Release has no payload view";
+#else
+	FRT_TEST_MEMORY_POOL();
+	// Declared before the world: the world's shutdown unloads the material slots through the bridge this installs.
+	const CScopedMaterialBridge bridge;
+	CStreamableTestWorld world(test::SStreamableWorldDesc { .bProvider = true, .Name = "LoadedAssetsMaterial" });
+	const EAssetTypeIndex materialType = world.Types.Registry.Register(GetMaterialAssetType().GetInfo());
+	ASSERT_TRUE(world.Types.Registry.IsValid(materialType));
+	const reflect::TypeId dataType = reflect::core_types::Get().Material;
+
+	const auto build = [&] (FStringView Body, FStringView Path, uint32 N)
+	{
+		test::datatypes::CFakeBuildContext context(FString::Format("$type: frt.Material\n$version: 4\n{}", Body).View(), Path, TestGuid(N), dataType);
+		const std::optional<std::vector<uint8>> header = test::datatypes::BuildHeader(GetMaterialBuilder(), context);
+		EXPECT_TRUE(header.has_value()) << context.Describe().CStr();
+		return header ? FString(FStringView(reinterpret_cast<const char*>(header->data()), static_cast<uint32>(header->size()))) : FString();
+	};
+	const SAssetId64 texture = TestId(51u);
+	world.Catalog.Add(texture, test::STestAssetTypes::BlobIndex, reflect::InvalidTypeId, "/Project/Panel/Камінь.png");
+	const SAssetId64 rock = TestId(52u);
+	world.AddAsset(rock, materialType, { build(FString::Format("albedo: {{ texture: {{ $asset: {}, path: /Project/Panel/Камінь.png }} }}\n"
+		"roughness: 0.25\nalpha: {{ mode: mask }}\n", TestGuid(51u).ToString()).View(), "/Project/Panel/Rock.frt", 52u) }, EChunkCodec::None, dataType);
+	world.Catalog.Add(rock, materialType, dataType, "/Project/Panel/Rock.frt");
+	const SAssetId64 waiting = TestId(53u);
+	world.AddAsset(waiting, materialType, { build("metallic: 1\n", "/Project/Panel/Waiting.frt", 53u) }, EChunkCodec::None, dataType);
+	world.Catalog.Add(waiting, materialType, dataType, "/Project/Panel/Waiting.frt");
+	world.Provider.SetBuilding(waiting, test::CFakeBuildProvider::Held);
+
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&rock, 1u)));
+	world.Handles.push_back(world.Get().Request(std::span<const SAssetId64>(&waiting, 1u)));
+	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[0].IsComplete(); }, 10.0));
+	ASSERT_FALSE(world.Handles[0].HasFailures());
+	world.Pump();
+	ASSERT_FALSE(world.Handles[1].IsComplete()) << "its build is held";
+	const HAsset rockSlot = world.Table.Find(rock);
+	const HAsset waitingSlot = world.Table.Find(waiting);
+	ASSERT_EQ(world.StateOf(rockSlot), EAssetState::Ready);
+
+	// The view is the bridge's entry for the slot: the live object (the slot's payload), the decided leaves, the data.
+	const memory::TRefShared<graphics::SMaterial> live = bridge->FindLive(rock);
+	ASSERT_TRUE(live);
+	ASSERT_EQ(world.Table.GetPayload(rockSlot), static_cast<const void*>(live.GetRawIgnoringLifetime())) << "the slot's payload is the live object";
+	const uintptr_t address = reinterpret_cast<uintptr_t>(live.GetRawIgnoringLifetime());
+	const uint32 firstVersion = live->Version;
+	ui::CLoadedAssetsModel model;
+	std::vector<ui::SLoadedAssetField> fields;
+	model.Select(rockSlot);
+	model.Refresh(world.Get());
+	EXPECT_EQ(model.DescribeSlot(rockSlot).AssetType, "frt.Material");
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("frt.Material: live version {} at 0x{:x}; decides albedo.texture, roughness, alpha.mode; "
+		"the other fields are SMaterial's (no caller registered a default)", firstVersion, address));
+	ASSERT_TRUE(model.DescribePayload(fields));
+	const FString text = Fields(fields);
+	std::printf("[loaded assets] material fields: %s\n", text.CStr());
+	EXPECT_TRUE(text.Contains("roughness=0.25;")) << text.CStr();
+	EXPECT_TRUE(text.Contains("metallic=0;")) << text.CStr();
+	EXPECT_TRUE(text.Contains("alpha={ mode: mask, cutoff: 0.5 };")) << text.CStr();
+	EXPECT_TRUE(text.Contains("/Project/Panel/Камінь.png")) << "the texture as the catalog names it: " << text.CStr();
+	EXPECT_EQ(live->Roughness, 0.25f);
+
+	// A default registered after the first Finalize re-applies at once (decision 4): the live Version rises while the slot's
+	// payload and ContentVersion stay, and the view follows it.
+	graphics::SMaterial standalone;
+	standalone.Metallic = 0.5f;
+	const uint32 contentVersion = world.Table.GetContentVersion(rockSlot);
+	(void)bridge->RegisterDefault(rock, standalone, "Rock.frt");
+	ASSERT_EQ(live->Version, firstVersion + 1u);
+	ASSERT_EQ(live->Metallic, 0.5f) << "an undecided field takes the default";
+	ASSERT_EQ(world.Table.GetContentVersion(rockSlot), contentVersion);
+	model.Refresh(world.Get());
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("frt.Material: live version {} at 0x{:x}; decides albedo.texture, roughness, alpha.mode; "
+		"the other fields are the first caller's default", firstVersion + 1u, address));
+	ASSERT_TRUE(model.DescribePayload(fields));
+	EXPECT_TRUE(Fields(fields).Contains("metallic=0;")) << "the fields are the decoded data, not the live object: " << Fields(fields).CStr();
+
+	// A material still building: handles get the placeholder, and the facade's live object holds its default, nothing decoded.
+	(void)bridge->RegisterDefault(waiting, standalone, "Waiting.frt");
+	const memory::TRefShared<graphics::SMaterial> waitingLive = bridge->FindLive(waiting);
+	ASSERT_TRUE(waitingLive);
+	const uintptr_t waitingAddress = reinterpret_cast<uintptr_t>(waitingLive.GetRawIgnoringLifetime());
+	model.Select(waitingSlot);
+	model.Refresh(world.Get());
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("handles get the placeholder ({}); frt.Material: live version {} at 0x{:x}; nothing decoded "
+		"yet, every field is the first caller's default", ui::GetAssetStateName(world.StateOf(waitingSlot)), waitingLive->Version, waitingAddress));
+	EXPECT_FALSE(model.DescribePayload(fields));
+	EXPECT_EQ(model.GetPayloadAccess(), nullptr);
+
+	// Once it loads, its fields show.
+	world.Provider.Finish(waiting);
+	ASSERT_TRUE(world.Get().PumpUntil([&] { return world.Handles[1].IsComplete(); }, 10.0));
+	ASSERT_EQ(world.StateOf(waitingSlot), EAssetState::Ready);
+	model.Refresh(world.Get());
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("frt.Material: live version {} at 0x{:x}; decides metallic; the other fields are the first "
+		"caller's default", waitingLive->Version, waitingAddress));
+	ASSERT_TRUE(model.DescribePayload(fields));
+	EXPECT_TRUE(Fields(fields).Contains("metallic=1;")) << Fields(fields).CStr();
+	EXPECT_EQ(waitingLive->Metallic, 1.0f);
+
+#if !defined(FRT_HEADLESS)
+	// The window draws a material's view (its fields read-only through DrawReflectedObject), frame after frame.
+	CImGuiFrames frames;
+	ui::CLoadedAssetsPanel panel;
+	bool bOpen = true;
+	panel.GetModel().Select(rockSlot);
+	for (uint32 frame = 0u; frame < 2u; ++frame)
+	{
+		EXPECT_GT(frames.DrawFrame(panel, &world.Get(), bOpen), 0) << frame;
+	}
+	EXPECT_TRUE(panel.GetModel().GetPayloadNote().StartsWith("frt.Material: live version ")) << FString(panel.GetModel().GetPayloadNote()).CStr();
+	EXPECT_NE(panel.GetModel().GetPayloadAccess(), nullptr);
+#endif
+#endif
 }
 
 TEST(LoadedAssetsPanelTest, TheWindowDrawsWithAndWithoutAManagerAndHoldsNothingAfterwards)
