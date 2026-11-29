@@ -31,8 +31,10 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      (design 6.6, 6.8): assets schemas --check --engine (Schemas/frt.schema.json is what the code writes) and
      assets schema-lock --engine without --update (Schemas/Core.types.lock.yml holds, no TYPE002, and lists every
      Core type); in full mode also validate --ci of the engine (--engine) and of each template, in place, with
-     the template's game module built and loaded: clean (no error, no warning; REF007's infos stay until M7),
-     and no "game module not loaded" info, which would mean its documents and schema lock went unchecked;
+     the template's game module built and loaded: clean (no error, no warning), no MIG002 or REF007 at all (M7's
+     migrations leave no legacy material and no legacy path reference), and no "game module not loaded" info, which
+     would mean its documents and schema lock went unchecked; and each template's frt.Material records (assets query
+     type:frt.Material) are its COOK_MATERIALS, every one a .frt document;
   5. the editor's smoke test (-Editor:SmokeTest=1) over Templates/Demo and Templates/Blank, in place, in
      Debug and Development, which also checks the asset registry's initial scan and the editor's Assets panel
      (its "[smoke] ok registry:" line; in Demo the panel lists textures) and that its Asset problems panel lists
@@ -43,7 +45,9 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      many assets resident after each module reload as before, none leaked at exit, and the GPU scene's material entries
      equal to the bridge's after the world's build and each module reload, MATERIAL_ENTRIES of them; over Blank, its
      data's checks, DATA_SMOKE_CHECKS: resident once the edit world is built, Play, Stop, Play leaving every slot as it
-     was, its payloads released at exit, the inspector showing its scene read-only); then its steps that edit files, on a
+     was, its payloads released at exit, the inspector showing its scene read-only, and its Floor material read-only
+     with every field of frt.Material, MATERIAL_FIELDS, its colour the live material's: M7 decision 26); every in-place
+     run's "[assets] builds:" line appends no BuildState record (M7 decision 31); then its steps that edit files, on a
      scratch copy of Templates/Demo made with
      FRT.bat new and a copy of the shaders (Gate.smoke_scratch): a material rewritten must reload (polled until its
      Version rose: "reloaded: version <a> -> <b>, ..., after <n> frames", then its material entries checked again) and a
@@ -51,7 +55,10 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      table whose $rowType is not registered (Content/SmokeTable.frt) must be listed by the Data Browser's rows
      table:SmokeTable (the third of SCRATCH_EDIT_CHECKS), and a
      metaless PNG added must get its meta from the editor's lifecycle through the copy's Git provider, both files
-     left untracked; then, with the copy's .git deleted and nothing rebuilt, the same run once more through None;
+     left untracked; the inspector edits another material's roughness (M7 decision 26): the unsaved edit shows in the
+     live material through a transient build, Undo restores it, Redo and Save write the file canonically, and the
+     Git run's git diff of it shows that one key's line (check_material_save_diff); then, with the copy's .git deleted
+     and nothing rebuilt, the same run once more through None;
      then the same file edits on scratch copies of Templates/Blank (DATA_SMOKE_TEMPLATE, Gate.smoke_scratch_data;
      M6 verification V19, V20), through Git and then through None, each on a fresh copy, which also edit Blank's
      scene in the inspector (DATA_SCRATCH_CHECKS: the unsaved edit in its payload, across a module reload, Undo,
@@ -69,7 +76,9 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      and empty (the shaders compile, the fonts and Blank's data build), then from that DDC warm (nothing
      compiles), every raster pair byte-identical, Demo's captures equal to its baselines as above and
      Blank's (no baselines in Debug and Development) to each other, with no load failed and Blank's two data
-     documents loaded. Every one of these in-place capture runs in Development records its material uses
+     documents loaded, the empty DDC's "[assets] builds:" line running at least the template's materials and data and
+     the warm one's none (M7 decision 31). Every in-place capture run is read-only: its builds line appends no
+     BuildState record. Every one of these in-place capture runs in Development records its material uses
      (-Assets:RecordMaterialUses=<file>, M7 decision 9) into a file of its own under Last/MaterialUses, and each
      recording must equal Core-Test/Assets/Golden/MaterialUses-<template>.txt byte for byte and hold at least one use
      (the step counts the uses and the materials of each); only --update-material-uses writes those goldens. Then the
@@ -83,7 +92,8 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      and the packaged smoke run (V23): each package runs with automation from its cooked registry and loose
      chunks (source=loose), with no load failed, the engine's four fonts read (raw 4), Blank's two data
      documents too, each template's cooked materials (TEMPLATE_MATERIALS), no synchronous load, and at exit Blank's
-     payloads released and none leaked;
+     payloads released and none leaked; each package's cook converted M7's BASE count plus its materials (BASE_COOKED,
+     COOK_MATERIALS) and the package holds no material source (no .frtmat.yml, no .frt of type frt.Material);
   8. git status --porcelain is empty at the end: nothing it ran changed a tracked file.
 Every editor and game run of steps 5-7 also checks the asset stage's start-up line (CAssetStage, M6 piece K6): the
 hosts read through DirectStorage (piece D6b; before its backend, DIRECT_STORAGE_BACKEND, was in the tree, through
@@ -96,11 +106,13 @@ BuildWorld waited for it - a Debug or Development host must print it before its 
 "[world] BuildWorld:" and "[module] reload:" times), and exits with 1 when any step failed. --nightly also checks
 that builds and cooks repeat (design 13.5): assets build --determinism-check over each template (each step built
 twice, bypassing the DDC, the outputs compared byte for byte: no BUILD002), Demo's raster captures from the warm DDC
-with -Ddc:Verify=100 (every DDC hit, shader or asset, built again and compared: no BUILD002) against their
-baselines, assets cook --verify of each template for both Win64 targets (two cooks from empty DDCs, byte-identical),
-and HEADLESS_TEMPLATE packaged in Release-Headless (no Agility SDK, no shader compiler) running as step 7's packages
-do, its fonts left unread; and design 8.6's, 8.7's and 5.10's figures (M6 verification V13, DESIGN_TARGET_TESTS): the
-warm-DDC load of 10k small data assets through the blocking backend and through DirectStorage (with each load's peak /
+with -Ddc:Verify=100 (every DDC hit, shader or asset, built again and compared: no BUILD002; the build service's "[assets]
+ddc verify:" line checked at least the template's materials) against their baselines, and with -Assets:Loader=0 (the
+material bypass until M8, M7 decision 25: byte for byte the default run's capture, the bypass's line logged), assets
+cook --verify of each template for both Win64 targets (two cooks from empty DDCs, byte-identical), and HEADLESS_TEMPLATE
+packaged in Release-Headless (no Agility SDK, no shader compiler, no Engine/Content/Shaders) running as step 7's
+packages do, its fonts left unread; and design 8.6's, 8.7's and 5.10's figures (M6 verification V13,
+DESIGN_TARGET_TESTS): the warm-DDC load of 10k small data assets through the blocking backend and through DirectStorage (with each load's peak /
 resident ratio), and the 10k cooked-registry mount, in Development's Core-Test, printed against their design targets
 and failing only when a test fails, is skipped or is no longer listed (the figures that count are taken alone,
 pinned). Then it builds Release
@@ -232,6 +244,20 @@ TEMPLATE_MATERIALS = {'Demo': 34, 'Blank': 3}
 # CheckMaterialEntries, M7 decision 24: "[smoke] ok material entries: <n> checked after ..."): every live bridge material
 # the scene has drawn, after the world's build, each module reload and (on a scratch copy) the material reload.
 MATERIAL_ENTRIES = {'Demo': 34, 'Blank': 3}
+# M7 (decisions 11, 35; piece V7): the materials each template's cook converts - every frt.Material record of its Content/,
+# all `.frt` documents once its content is migrated (Demo has one more than its world loads) - which validate's step counts
+# and the package step requires on top of BASE_COOKED.
+COOK_MATERIALS = {'Demo': 35, 'Blank': 3}
+# What FRT.bat package's cook converted at M7's BASE (main at 0b338aa, before materials were cooked): the "cooked <n>
+# asset(s) for <target>" line, per template and cook target, from a BASE run (0b338aa's AssetTool cooking 0b338aa's
+# templates, 2026-11-29). A package's cook must convert exactly this plus COOK_MATERIALS: its materials, no source left
+# beside them (decision 37: a count seen, not only the absence of a failure).
+BASE_COOKED = {('Demo', 'Win64-D3D12'): 4, ('Blank', 'Win64-D3D12'): 6, ('Demo', 'Win64-Headless'): 4, ('Blank', 'Win64-Headless'): 6}
+# frt.Material's top-level fields (decision 2: albedo, metallic, roughness, emissive, metallicRoughnessTexture, normal,
+# occlusion, alpha, doubleSided, specular): what the smoke test's inspector draws of Blank's Floor material.
+MATERIAL_FIELDS = 10
+# The configuration of --nightly's captures with -Assets:Loader=0 (decision 25, the dev hosts' bypass until M8).
+BYPASS_CONFIG = 'Development'
 # The engine's UI fonts (Core/Source/Assets/BuiltinAssets.h), raw assets every host with a UI reads (M6 decision 52).
 ENGINE_FONTS = 4
 # The frames of a smoke run of a game: the packaged smoke run, the headless host, the module reload (at half of it).
@@ -263,8 +289,8 @@ GOLDENS = (
 MATERIAL_USES_CONFIG = 'Development'
 # A recording's first line (format v1); each later line is one use, its first field the material's GUID (- for none).
 MATERIAL_USES_HEADER = b'# FRT material uses v1'
-# The command a failing material-uses step names: this script's own switch through FRT.bat (Premake/tools.lua declares it),
-# run from the engine's root under the machine's GPU lock (it starts the engine).
+# The command a failing material-uses step names: FRT.bat verify's --update-material-uses (this script's switch), run from
+# the engine's root; it starts the engine, so it runs under the machine's GPU lock.
 UPDATE_MATERIAL_USES_COMMAND = 'FRT.bat verify --update-material-uses (under the GPU lock)'
 # Templates whose in-place smoke test must see textures in the editor's Assets panel (type:Texture).
 SMOKE_TEXTURES = ('Demo',)
@@ -969,14 +995,19 @@ class Gate:
     # validate's info when a project's game module is not built or did not load (M5): its documents and its schema lock
     # (TYPE002) were not checked.
     MISSING_MODULE_INFO = re.compile(r'^game module not loaded \(')
+    # What a root whose materials are not migrated reports (M7 decisions 17, 20): none may be left after M7's migrations.
+    LEGACY_MATERIAL_CODES = ('MIG002', 'REF007')
 
     def assets_validate(self, log):
         """FRT.bat assets validate --ci over the engine (--engine) and each template, in place and read-only (design
         13.5, edit [11]): each exits with 0, which with --ci means clean - every included file has its committed meta,
         each repository's Schemas/Migrations.yml is current, nothing is a META, VCS, MIG, PATH, RULE, TYPE, DATA, ROW
-        or REF error or warning; infos pass (REF007, legacy path references, until M7). The templates' game modules
-        are built (the step needs them), so each must have loaded: validate's TYPE001 info "game module not loaded"
-        would mean the template's documents and schema lock went unchecked."""
+        or REF error or warning; infos pass. The templates' game modules are built (the step needs them), so each must
+        have loaded: validate's TYPE001 info "game module not loaded" would mean the template's documents and schema lock
+        went unchecked. M7 (piece V7): no root reports MIG002 (a `.frtmat.yml` left in a migrated root, decision 20) or
+        REF007 (a legacy path reference, which migrate material-refs ends) at any severity, and, as positive evidence,
+        each template's frt.Material records - FRT.bat assets query type:frt.Material over it, in place and read-only -
+        are its COOK_MATERIALS, every one a `.frt` document; the detail counts them."""
         found = []
         for name, arguments in (('engine', ['--engine']), *((template, [f'-Project=Templates/{template}']) for template in TEMPLATES)):
             lines = self.assets_json(log, [FRT, 'assets', *arguments, 'validate', '--ci', '--json'], 0)
@@ -987,8 +1018,25 @@ class Gate:
                              and self.MISSING_MODULE_INFO.match(o.get('message', ''))), None)
             if unloaded is not None and name != 'engine':
                 raise StepFailed(f'validate --ci of {name}: its built game module did not load: {unloaded["message"][:160]}')
-            found.append(f'{name} {summary.get("infos", 0)} info')
-        return 'clean: ' + ', '.join(found)
+            legacy = [o for o in lines if o.get('kind') == 'problem' and o.get('code') in self.LEGACY_MATERIAL_CODES]
+            if legacy:
+                raise StepFailed(f'validate --ci of {name}: {len(legacy)} legacy material problem(s), first: {legacy[0].get("code")} '
+                                 f'{legacy[0].get("subject", "")} {legacy[0].get("message", "")[:120]} (FRT.bat assets migrate --all)')
+            materials = ''
+            if name in COOK_MATERIALS:
+                listed = self.assets_json(log, [FRT, 'assets', *arguments, 'query', 'type:frt.Material', '--columns=$Path', '--json', '--ci'], 0)
+                paths = [o['path'] for o in listed if 'path' in o]
+                matched = listed[-1].get('matched') if listed else None
+                if matched != COOK_MATERIALS[name] or len(paths) != matched:
+                    raise StepFailed(f'{name}: {matched} frt.Material record(s) listed ({len(paths)} path(s)), not {COOK_MATERIALS[name]} '
+                                     f'(COOK_MATERIALS)')
+                stray = [path for path in paths if not path.endswith('.frt')]
+                if stray:
+                    raise StepFailed(f'{name}: {len(stray)} frt.Material record(s) not a `.frt` document, first {stray[0]} (FRT.bat assets '
+                                     f'migrate --all)')
+                materials = f', {matched} materials (.frt)'
+            found.append(f'{name} {summary.get("infos", 0)} info{materials}')
+        return 'clean, no MIG002 or REF007: ' + ', '.join(found)
 
     def assets_schema_check(self, log):
         """The engine's committed schema artifacts against the code (design 6.6, 6.8; Docs/Assets.md, "Types and
@@ -1344,6 +1392,12 @@ class Gate:
     ASSETS_IDLE_LINE = re.compile(r'\[assets\] idle at frame (\d+): loaded (\d+) \(data (\d+), raw (\d+), material (\d+)\), failed (\d+), '
                                   r'sync loads (\d+)')
     ASSETS_EXIT_LINE = re.compile(r'\[assets\] exit: released (\d+) game payloads, (\d+) leaked')
+    # M7 decision 31's exit lines of every dev host's stage (CAssetStage::ShutDown, once its build service quiesced): what
+    # its builds came to, and with -Ddc:Verify above 0 what that rebuilt and found different.
+    ASSETS_BUILDS_LINE = re.compile(r'\[assets\] builds: (\d+) run, (\d+) ddc hits, (\d+) state hits, (\d+) state appends')
+    ASSETS_DDC_VERIFY_LINE = re.compile(r'\[assets\] ddc verify: (\d+) checked, (\d+) differed \(BUILD002\)')
+    # A dev host's line when -Assets:Loader=0 makes the material facade bypass the streamable manager (decision 25).
+    MATERIAL_BYPASS_LINE = re.compile(r'\[assets\] materials: the streamable manager is bypassed \(\[Assets\] Loader=0\)')
     LOAD_PROBLEM = re.compile(r'\bLOAD00\d\b')
     # A packaged game without its cook (K6's start-up error): FRT.bat package and the game disagree on the layout.
     NO_COOKED_REGISTRY = re.compile(r'No cooked registry at .*')
@@ -1411,6 +1465,24 @@ class Gate:
         return (f'loaded {loaded} (data {data_count}, raw {raw_count}, material {material_count}), failed 0, sync loads 0, {payloads} '
                 f'released at exit, 0 leaked')
 
+    def build_counts(self, text, log):
+        """(run, ddc hits, state hits, state appends) of the "[assets] builds:" line a dev host's run printed at exit (M7
+        decision 31), its output Text; StepFailed without one."""
+        match = self.ASSETS_BUILDS_LINE.search(text)
+        if not match:
+            raise StepFailed(f'no "[assets] builds:" line: the dev host\'s build service did not report at exit (log: {log})')
+        return tuple(int(group) for group in match.groups())
+
+    def check_read_only_builds(self, text, log):
+        """M7 decision 31 (V24, design 16.1 item 2): a dev host's run in place and read-only - a scripted run, or the editor
+        with -Assets:ReadOnly=1 - reports its builds at exit with 0 state appends (positive evidence that it wrote no
+        BuildState record, which it keeps in memory). Returns its counts (build_counts), or raises StepFailed."""
+        counts = self.build_counts(text, log)
+        if counts[3]:
+            raise StepFailed(f'{self.ASSETS_BUILDS_LINE.search(text).group(0)}: a read-only run appended {counts[3]} BuildState record(s) '
+                             f'(log: {log})')
+        return counts
+
     # ---- the shader cache ----
 
     SHADER_CACHE_LINE = re.compile(r'^\[shader\] cache: (\d+) hits, (\d+) compiled \((\d+) ms\)', re.MULTILINE)
@@ -1468,8 +1540,9 @@ class Gate:
         registry = self.check_smoke_registry(name, config, text, log)
         stage = self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=True)
         assets = self.check_smoke_assets(name, text, log, scratch=False)
+        builds = self.check_read_only_builds(text, log)
         return (f'{checks} checks passed' + (f', {skips} skipped' if skips else '') + f'; {shaders}; {registry}; {assets}; '
-                + (f'{stage}; ' if stage else '') + f'output in {output}')
+                f'builds {builds[0]} run, 0 state appends; ' + (f'{stage}; ' if stage else '') + f'output in {output}')
 
     SMOKE_REGISTRY_LINE = re.compile(r'^\[smoke\]\s+ok\s+registry: (\d+) records, initial scan (\d+) ms', re.MULTILINE)
     SMOKE_PANEL_LINE = re.compile(r'^\[smoke\]\s+ok\s+the Assets panel shows (\d+) of (\d+) record\(s\) of type:Texture', re.MULTILINE)
@@ -1523,7 +1596,19 @@ class Gate:
         # M5 (12.2): a table whose $rowType is not registered (TYPE001, rows schema-free), listed by rows table:SmokeTable.
         ('the Data Browser table', re.compile(r'^\[smoke\]\s+ok\s+the Data Browser lists 2 row\(s\) of rows table:SmokeTable, ',
                                               re.MULTILINE)),
+        # M7 decision 26 (piece V7): the inspector edits the roughness of the copy's loaded material with the second path;
+        # each line is a value the live material showed, polled every frame: the unsaved edit through a transient build (the
+        # file unchanged), Undo (the document clean), then Redo and Save, the file canonical and changed in that key's line
+        # alone (SMOKE_MATERIAL_SAVE_LINE, which the Git run's git diff checks too).
+        ("the inspector's material edit", re.compile(r"^\[smoke\]\s+ok\s+material inspector: an unsaved edit of .+?'s roughness \S+ -> \S+ "
+                                                     r"shows in the live material through a transient build \(version (\d+) -> (\d+)\) "
+                                                     r"after (\d+) frames, and the file is unchanged\s*$", re.MULTILINE)),
+        ("its Undo", re.compile(r"^\[smoke\]\s+ok\s+material inspector: Undo restores .+?'s roughness \S+ in the live material "
+                                r"\(version (\d+) -> (\d+)\) after (\d+) frames and leaves the document clean\s*$", re.MULTILINE)),
+        ("its Redo and Save", re.compile(r"^\[smoke\]\s+ok\s+material inspector: Redo and Save wrote /Project/\S+ canonically: ", re.MULTILINE)),
     )
+    SMOKE_MATERIAL_SAVE_LINE = re.compile(r"^\[smoke\]\s+ok\s+material inspector: Redo and Save wrote (/Project/\S+) canonically: it differs "
+                                          r"from what it was only in the line '(roughness: [^']+)'", re.MULTILINE)
     # The lifecycle's meta for the PNG the smoke test adds, through the provider named (edit [4]).
     SCRATCH_META_LINE = re.compile(r'^\[smoke\]\s+ok\s+the lifecycle created (\S+\.png)\.meta through the (\w+) provider', re.MULTILINE)
 
@@ -1553,12 +1638,16 @@ class Gate:
     # the smoke test's two module reloads (its steps at frames 915 and 950) and, on a scratch copy, the material reload. One
     # line names several events when a check was still pending as the next came ("<what> and <what>").
     SMOKE_MATERIAL_ENTRIES_AFTER = ('the world was built', 'a module reload in edit mode', 'a module reload during play')
-    SMOKE_MATERIAL_ENTRIES_AFTER_SCRATCH = ('the material reload',)
+    SMOKE_MATERIAL_ENTRIES_AFTER_SCRATCH = ('the material reload', "the inspector's material edit")
 
     # The inspector shows the scene with its fields: read-only in place (-Assets:ReadOnly=1), editable on a scratch copy,
     # whose writer the smoke run is.
     DATA_SMOKE_INSPECTOR = re.compile(r"^\[smoke\]\s+ok\s+the inspector shows \S+ (read-only|editable \(the scratch copy's writer\)) "
                                       r"with its fields CameraTranslation, Shapes", re.MULTILINE)
+    # M7 decision 26 (piece V7): the inspector shows Blank's Floor material, a `.frt` document, with every field of
+    # frt.Material (MATERIAL_FIELDS), its albedo colour the live material's: read-only in place, editable on a scratch copy.
+    DATA_SMOKE_MATERIAL_INSPECTOR = re.compile(r"^\[smoke\]\s+ok\s+inspector: Floor\.frt \(frt\.Material\) "
+                                               r"(read-only|editable \(the scratch copy's writer\)), (\d+) fields ", re.MULTILINE)
     # The scratch copy's only (V19, decision 26): an unsaved inspector edit of the scene shows in its payload as a transient
     # build, survives a module reload, is undone, then redone and saved canonically.
     DATA_SCRATCH_CHECKS = (
@@ -1576,10 +1665,11 @@ class Gate:
         and, in place, nothing built (a read-only run's reload re-finalizes from the DDC; on a scratch copy an unsaved edit
         builds in memory); the exit line with none leaked and the template's data released; the GPU scene's material
         entries checked against the bridge after the world's build, each of the smoke test's two module reloads and, on a
-        scratch copy, the material reload (SMOKE_MATERIAL_ENTRIES_AFTER), every check with the template's MATERIAL_ENTRIES.
-        Over DATA_SMOKE_TEMPLATE also L6's
+        scratch copy, the material reload and the inspector's material edit (SMOKE_MATERIAL_ENTRIES_AFTER), every check with
+        the template's MATERIAL_ENTRIES. Over DATA_SMOKE_TEMPLATE also L6's
         checks of its data: DATA_SMOKE_CHECKS, the inspector read-only in place and editable on a scratch copy, and there
-        DATA_SCRATCH_CHECKS. Returns a detail text, or raises StepFailed."""
+        DATA_SCRATCH_CHECKS; and V7's inspector over Blank's Floor material (DATA_SMOKE_MATERIAL_INSPECTOR: Floor.frt with
+        MATERIAL_FIELDS fields, read-only in place, editable on a scratch copy). Returns a detail text, or raises StepFailed."""
         data = TEMPLATE_DATA.get(name)
         loads = self.check_asset_loads(text, log, data=data, raw=ENGINE_FONTS, released=data or None, materials=TEMPLATE_MATERIALS.get(name))
         entries = [(int(match.group(1)), match.group(2)) for match in self.SMOKE_MATERIAL_ENTRIES_LINE.finditer(text)]
@@ -1611,9 +1701,14 @@ class Gate:
         shown = 'editable' if scratch else 'read-only'
         if not inspector or not inspector.group(1).startswith(shown):
             missing.append(f'the inspector showing the scene {shown}')
+        material = self.DATA_SMOKE_MATERIAL_INSPECTOR.search(text)
+        if not material or not material.group(1).startswith(shown) or int(material.group(2)) != MATERIAL_FIELDS:
+            missing.append(f'the inspector showing Floor.frt {shown} with frt.Material\'s {MATERIAL_FIELDS} fields'
+                           + (f' (it drew {material.group(2)})' if material else ''))
         if missing:
             raise StepFailed(f'no check of {", ".join(missing)} passed ({name}\'s data; log: {log})')
-        return detail + f'; {name}\'s data checked' + (' (V19: an unsaved edit across a reload, Undo, Redo and Save)' if scratch else '')
+        return (detail + f'; {name}\'s data checked' + (' (V19: an unsaved edit across a reload, Undo, Redo and Save)' if scratch else '')
+                + f'; the inspector showed Floor.frt {shown}, {MATERIAL_FIELDS} fields')
 
     def scratch_smoke_run(self, log, env, config, project, project_dir, shaders, output, provider, root, template=SCRATCH_TEMPLATE):
         """One editor smoke run with file edits over a scratch copy of Template (Env: the user-data directory FRT.bat new
@@ -1690,6 +1785,27 @@ class Gate:
                 raise StepFailed(f'git status does not list {path} as untracked: {"; ".join(lines[:4]) or "nothing"} '
                                  f'(the copy is kept: {self.scratch_root})')
 
+    def check_material_save_diff(self, project_dir, text):
+        """M7 decision 26 (piece V7): what the smoke run's inspector saved (SMOKE_MATERIAL_SAVE_LINE in its output, Text), as
+        the copy's repository sees it (FRT.bat new staged everything): git diff of that material shows exactly that key's
+        line added or changed - one + line, the one the smoke test names, and at most one - line, both of that key - and
+        nothing else. Returns a detail text; raises StepFailed otherwise."""
+        saved = self.SMOKE_MATERIAL_SAVE_LINE.search(text)
+        if not saved:
+            raise StepFailed(f'no "[smoke] ok material inspector: Redo and Save wrote" line (the copy is kept: {self.scratch_root})')
+        mount_path, line = saved.group(1), saved.group(2)
+        relative = 'Content/' + mount_path[len('/Project/'):]
+        diff = output_of(['git', '-C', str(project_dir), 'diff', '-U0', '--no-color', '--no-ext-diff', '--', relative])
+        changed = [entry for entry in (diff or b'').decode('utf-8', errors='replace').splitlines()
+                   if entry[:1] in '+-' and not entry.startswith(('+++', '---'))]
+        added = [entry[1:] for entry in changed if entry.startswith('+')]
+        removed = [entry[1:] for entry in changed if entry.startswith('-')]
+        key = line.split(':', 1)[0] + ':'
+        if added != [line] or len(removed) > 1 or any(not entry.startswith(key) for entry in removed):
+            raise StepFailed(f'git diff of {relative} in the copy is not that one {key[:-1]} line: ' + ('; '.join(changed[:4]) or 'no change')
+                             + f' (the copy is kept: {self.scratch_root})')
+        return f'git diff of {relative}: only \'{line}\''
+
     def drop_repository(self, project_dir):
         """Deletes the copy's .git for a run through None. remove_tree swallows what it cannot delete, and a .git left in
         part would make the run detect Git again: StepFailed then."""
@@ -1715,14 +1831,15 @@ class Gate:
         skips = len(re.findall(r'^\[smoke\]\s+skip\s', text, re.MULTILINE))
         detail = f'{checks} checks passed' + (f', {skips} skipped' if skips else '')
         self.check_untracked(project_dir, added)
+        saved = self.check_material_save_diff(project_dir, text)
         self.drop_repository(project_dir)
         self.scratch_smoke_run(log, env, config, project, project_dir, shaders, self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{config}-None',
                                'None', root)
         remove_tree(root)
         stage = self.expected_backend()[1]
-        return (detail + f', the material reloaded, the shader programs rebuilt and {added}\'s meta created through Git, '
-                f'then without .git through None' + (f'; build {retries}' if retries else '') + (f'; {stage}' if stage else '')
-                + f'; output in {output}')
+        return (detail + f', the material reloaded, the inspector\'s material edit saved ({saved}), the shader programs rebuilt and '
+                f'{added}\'s meta created through Git, then without .git through None' + (f'; build {retries}' if retries else '')
+                + (f'; {stage}' if stage else '') + f'; output in {output}')
 
     def smoke_scratch_data(self, log, config):
         """The smoke steps that edit DATA_SMOKE_TEMPLATE's data (M6 verification V19, V20, V22; decision 26), on scratch
@@ -1742,12 +1859,14 @@ class Gate:
             output = self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{DATA_SMOKE_TEMPLATE}-{config}-{provider}'
             text, added = self.scratch_smoke_run(log, env, config, project, project_dir, shaders, output, provider, self.scratch_root,
                                                  DATA_SMOKE_TEMPLATE)
+            saved = ''
             if provider == 'Git':
                 self.check_untracked(project_dir, added)
+                saved = f'; {self.check_material_save_diff(project_dir, text)}'
             checks = len(re.findall(r'^\[smoke\]\s+ok\s', text, re.MULTILINE))
             skips = len(re.findall(r'^\[smoke\]\s+skip\s', text, re.MULTILINE))
             details.append(f'{provider}: {checks} checks passed' + (f', {skips} skipped' if skips else '')
-                           + (f' (build {retries})' if retries else ''))
+                           + (f' (build {retries})' if retries else '') + saved)
             remove_tree(self.scratch_root)
         stage = self.expected_backend()[1]
         return ('; '.join(details) + '; each on a fresh copy: the unsaved edit across a module reload, Undo, Redo and Save, '
@@ -1802,6 +1921,9 @@ class Gate:
         self.read_initial_scan(f'capture {label}', log, required=config != 'Release')
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
         self.check_asset_stage(text, log, self.cook_target(config), 'loose' if config == 'Release' else 'ddc', renderer=True)
+        if config != 'Release':
+            # A scripted run in place is read-only (M7 decision 31): it appends no BuildState record. Release builds nothing.
+            self.check_read_only_builds(text, log)
         return (gpu[0] if gpu else 'unknown GPU'), log
 
     def capture_targets(self, config):
@@ -1997,7 +2119,9 @@ class Gate:
         (CAPTURED_IN_PLACE) has both captures judged against them as the captures step judges its own; path tracing,
         which varies a little from run to run, takes a pair beyond the tolerance again, from a new empty DDC, up to
         PATH_TRACED_ATTEMPTS times. Every run loads with no failure and no leak, and loads the template's data
-        (TEMPLATE_DATA). The DDC goes once its pair passed, and stays for a look otherwise."""
+        (TEMPLATE_DATA) and materials (TEMPLATE_MATERIALS); its "[assets] builds:" line (M7 decision 31) runs at least those
+        materials and data from the empty DDC and nothing from the warm one, and neither run appends a BuildState record.
+        The DDC goes once its pair passed, and stays for a look otherwise."""
         del log   # each capture has its own log
         exe = BINARIES / f'Launcher-{config}-Default.exe'
         if not exe.exists():
@@ -2016,6 +2140,7 @@ class Gate:
                 remove_tree(ddc)
                 ddc.mkdir(parents=True)
                 pair = []
+                builds = []
                 compiled = 0
                 for warmth in ('empty', 'warm'):
                     base = captures / f'{name}-{kind}-{warmth}-{attempt}'
@@ -2035,6 +2160,16 @@ class Gate:
                                          f'log: {capture_log})')
                     compiled = max(compiled, compiled_now)
                     loads = self.check_asset_loads(text, capture_log, data=TEMPLATE_DATA.get(name), materials=TEMPLATE_MATERIALS.get(name))
+                    # M7 decision 31: the empty DDC builds at least the template's materials and data, the warm one nothing
+                    # (shader counts alone would pass a run that rebuilt every material); take_capture checked 0 appends.
+                    ran = self.build_counts(text, capture_log)[0]
+                    least = TEMPLATE_MATERIALS.get(name, 0) + TEMPLATE_DATA.get(name, 0)
+                    if warmth == 'empty' and ran < least:
+                        raise StepFailed(f'{kind}: {ran} build(s) run from a new DDC, fewer than the template\'s {least} materials and data '
+                                         f'({ddc}; log: {capture_log})')
+                    if warmth == 'warm' and ran:
+                        raise StepFailed(f'{kind}: {ran} build(s) run from the DDC the first run filled ({ddc}; log: {capture_log})')
+                    builds.append(ran)
                     pair.append(base)
                 empty, warm = pair
                 same, between = self.agree(warm, empty, exact)
@@ -2051,8 +2186,8 @@ class Gate:
                     if verdicts:
                         judged += (', equal to the baseline' if exact else
                                    '; against the baseline: ' + '; '.join(detail for _, detail in verdicts))
-                    details.append(f'{kind}: {compiled} shader(s) compiled from empty, 0 from warm; {judged}'
-                                   + (f' (attempt {attempt})' if attempt > 1 else ''))
+                    details.append(f'{kind}: {compiled} shader(s) compiled from empty, 0 from warm; {builds[0]} build(s) run from empty, '
+                                   f'0 from warm; {judged}' + (f' (attempt {attempt})' if attempt > 1 else ''))
                     break
                 tried.append(' | '.join(detail for ok, detail in verdicts if not ok))
             else:
@@ -2160,8 +2295,9 @@ class Gate:
             raise StepFailed(f'{figures.group(0)}: ' + ', '.join(wrong) + f' (log: {log})')
         if not self.MODULE_RELOADED_LINE.search(text):
             raise StepFailed(f'no "[launcher] game module ... reloaded" line: the reloaded module made no game (log: {log})')
-        return (f'reloaded at frame {frame}: resident {before} -> {after}, builds 0, reads {reads}; {loads}'
-                + (f'; {stage}' if stage else ''))
+        run_builds = self.check_read_only_builds(text, log)[0]
+        return (f'reloaded at frame {frame}: resident {before} -> {after}, builds 0, reads {reads}; {loads}; the run: builds {run_builds} '
+                f'run, 0 state appends' + (f'; {stage}' if stage else ''))
 
     def headless_data_load(self, log, name, config):
         """M6 verification V12 (decision 35): Name's launcher in Config (a Development-Headless build, which opens the DDC
@@ -2181,7 +2317,8 @@ class Gate:
         stage = self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=False)
         loads = self.check_asset_loads(text, log, data=TEMPLATE_DATA.get(name), raw=0, materials=TEMPLATE_MATERIALS.get(name))
         self.read_initial_scan(f'headless launcher, {name} ({config})', log, required=True)
-        return f'{loads}; no GPU device' + (f'; {stage}' if stage else '')
+        builds = self.check_read_only_builds(text, log)[0]
+        return f'{loads}; builds {builds} run, 0 state appends; no GPU device' + (f'; {stage}' if stage else '')
 
     # ---- packages ----
 
@@ -2197,7 +2334,9 @@ class Gate:
         builds, cooks (whose time goes into the timings) and copies; the package holds an executable, no meta and nothing
         of a Local/ directory, the licenses of the fonts (FONT_LICENSES), DirectStorage's runtime beside the game whenever
         the engine vendors it (DIRECT_STORAGE_RUNTIME), and the renderer's runtime (RENDERER_RUNTIME: the Agility SDK and
-        the shader compiler) exactly when the game has a renderer."""
+        the shader compiler) exactly when the game has a renderer. M7 (piece V7): its materials ship cooked - the cook
+        converted BASE_COOKED plus the template's COOK_MATERIALS, and no material source is in it (check_package_materials)
+        - and a Release-Headless package has no Engine/Content/Shaders (check_headless_engine_content, decision 32)."""
         project = ROOT / 'Templates' / name / f'{name}.frtproject'
         output = self.package_dir(name, config)
         headless = config.endswith('-Headless')
@@ -2236,7 +2375,47 @@ class Gate:
             missing = [part for part in DIRECT_STORAGE_RUNTIME if not (output / part).is_file()]
             if missing:
                 raise StepFailed(f'no {", ".join(missing)} beside the game: its asset stage reads through DirectStorage')
-        return str(output)
+        materials = self.check_package_materials(output, name, cook)
+        content = self.check_headless_engine_content(output) if headless else ''
+        return '; '.join(filter(None, (str(output), materials, content)))
+
+    # A material document's type line (M7: `$type: frt.Material`), and the legacy material files no package may hold.
+    MATERIAL_TYPE_LINE = re.compile(rb'^\$type:[ \t]*frt\.Material[ \t]*\r?$', re.MULTILINE)
+
+    def check_package_materials(self, output, name, cook):
+        """M7 (decisions 11, 35; piece V7): a package's materials ship cooked. Its cook (Cook, the COOK_LINE match of FRT.bat
+        package's log) converted exactly BASE_COOKED (M7's BASE, before materials were cooked) plus the template's
+        COOK_MATERIALS for its target, and no material source is in the package: no `*.frtmat.yml` and no `*.frt` whose
+        `$type` is frt.Material anywhere in it (the packager drops what CookedSources.txt lists). Returns a detail text
+        (the count and the `.frt` files looked at), or raises StepFailed."""
+        if not cook:
+            raise StepFailed('no "cooked ... asset(s)" line in the log: the cook\'s count cannot be checked')
+        cooked, target = int(cook.group(1)), cook.group(2)
+        base = BASE_COOKED.get((name, target))
+        materials = COOK_MATERIALS.get(name)
+        if base is None or materials is None:
+            raise StepFailed(f'no BASE_COOKED or COOK_MATERIALS figure for {name} and {target}')
+        if cooked != base + materials:
+            raise StepFailed(f'the cook converted {cooked} asset(s) for {target}, not {base + materials}: BASE\'s {base} and {name}\'s '
+                             f'{materials} materials (BASE_COOKED, COOK_MATERIALS)')
+        legacy = sorted(str(p.relative_to(output)) for p in output.rglob('*.frtmat.yml'))
+        documents = [p for p in output.rglob('*.frt') if p.is_file()]
+        sources = sorted(str(p.relative_to(output)) for p in documents if self.MATERIAL_TYPE_LINE.search(p.read_bytes()))
+        if legacy or sources:
+            stray = legacy + sources
+            raise StepFailed(f'{len(stray)} material source(s) in the package, e.g. {stray[0]}: materials ship cooked (CookedSources.txt)')
+        return (f'cooked {cooked} asset(s) for {target}: BASE\'s {base} and {materials} materials; no material source among its '
+                f'{len(documents)} .frt file(s)')
+
+    def check_headless_engine_content(self, output):
+        """M7 decision 32: a Release-Headless package ships no Engine/Content/Shaders (no renderer compiles them). Returns the
+        directories Engine/Content holds, which the detail prints; raises StepFailed when Shaders is among them."""
+        content = output / 'Engine' / 'Content'
+        found = sorted(p.name for p in content.iterdir() if p.is_dir()) if content.is_dir() else []
+        if 'Shaders' in found:
+            raise StepFailed(f'Engine/Content/Shaders in a headless package (Engine/Content holds {", ".join(found)}): only a renderer '
+                             f'compiles shaders')
+        return f'Engine/Content holds {", ".join(found) or "no directory"} (no Shaders)'
 
     def packaged_smoke(self, log, name, config):
         """The packaged smoke run (M6 verification V23; design 11.7, 16.1 item 4): Name's package of Config runs with
@@ -2310,7 +2489,9 @@ class Gate:
         """The raster captures of CAPTURED_IN_PLACE in Config, in place, from the run's DDC - warm by now - with
         -Ddc:Verify=100: every DDC hit, each shader program and each asset build step, is built again and compared with
         the value the DDC holds (M6 decision 48). No BUILD002 may be logged, the shader cache's line must count the
-        programs it verified, and the capture must equal its baseline byte for byte."""
+        programs it verified, the build service's exit line ("[assets] ddc verify: <n> checked, <m> differed", M7 decision
+        31) at least the template's materials (TEMPLATE_MATERIALS) with none differing, and the capture must equal its
+        baseline byte for byte."""
         del log   # each capture has its own log
         exe = BINARIES / f'Launcher-{config}-Default.exe'
         if not exe.exists():
@@ -2327,19 +2508,65 @@ class Gate:
                                                      extra_arguments=('-Ddc:Verify=100',), shared_cache=False)
                 self.note_gpu(gpu)
                 text = Path(capture_log).read_bytes().decode('utf-8', errors='replace')
-                differed = [line.strip() for line in text.splitlines()
-                            if self.BUILD002.search(line) and not self.SHADER_VERIFY_LINE.search(line)]
+                # The shader cache's count line and the build service's (M7 decision 31) name BUILD002 with their counts.
+                differed = [line.strip() for line in text.splitlines() if self.BUILD002.search(line)
+                            and not self.SHADER_VERIFY_LINE.search(line) and not self.ASSETS_DDC_VERIFY_LINE.search(line)]
                 counts = self.SHADER_VERIFY_LINE.search(text)
-                if differed or (counts and int(counts.group(2))):
-                    raise StepFailed(f'{name} {kind}: a DDC value differs from a fresh build: '
-                                     + (differed[0][:160] if differed else counts.group(0)) + f' (log: {capture_log})')
+                assets = self.ASSETS_DDC_VERIFY_LINE.search(text)
+                differed += [match.group(0) for match in (counts, assets) if match and int(match.group(2))]
+                if differed:
+                    raise StepFailed(f'{name} {kind}: a DDC value differs from a fresh build: {differed[0][:160]} (log: {capture_log})')
                 if not counts or not int(counts.group(1)):
                     raise StepFailed(f'{name} {kind}: no shader verified: -Ddc:Verify=100 did not apply, or the DDC was cold '
                                      f'(log: {capture_log})')
+                # M7 decision 31: the asset build steps' line too, at least the template's materials checked (each a DDC hit).
+                least = TEMPLATE_MATERIALS.get(name, 0)
+                if not assets or int(assets.group(1)) < least:
+                    raise StepFailed(f'{name} {kind}: ' + (f'{assets.group(0)}: fewer than its {least} materials checked' if assets else
+                                     'no "[assets] ddc verify:" line: the build service did not report what -Ddc:Verify=100 rebuilt')
+                                     + f' (log: {capture_log})')
                 ok, detail = self.agree(base, self.baseline_of(config, name, kind, kind_arguments), True)
                 if not ok:
                     raise StepFailed(f'{name} {kind}: differs from the baseline: {detail}')
-                details.append(f'{name} {kind}: {counts.group(1)} shader program(s) verified, no BUILD002; {detail}')
+                details.append(f'{name} {kind}: {counts.group(1)} shader program(s) and {assets.group(1)} asset build(s) verified, no BUILD002; '
+                               f'{detail}')
+        return '; '.join(details)
+
+    def bypass_captures(self, log, config):
+        """M7 decision 25 (the dev hosts' bypass until M8): the raster captures of CAPTURED_IN_PLACE in Config, in place,
+        from the run's DDC, with -Assets:Loader=0 - every material through the build service's EnsureNow and its DDC value,
+        the streamable manager bypassed - byte for byte the default run's capture of this run (the captures step's first,
+        under Captures/<Config>), with the bypass's line logged ("[assets] materials: the streamable manager is bypassed"),
+        no load failed or synchronous, no material published by the manager (material 0: the bypass publishes none), the
+        template's data loaded, and no BuildState record appended. It proves the streamable manager and the format agree."""
+        del log   # each capture has its own log
+        exe = BINARIES / f'Launcher-{config}-Default.exe'
+        if not exe.exists():
+            raise StepFailed(f'no {exe}')
+        details = []
+        for name in CAPTURED_IN_PLACE:
+            project_dir = ROOT / 'Templates' / name
+            for kind, kind_arguments, exact in CAPTURE_KINDS:
+                if not exact:
+                    continue
+                default = self.run_dir / 'Captures' / config / f'{name}-{kind}-1'
+                if not default.with_suffix('.pfm').exists() or not default.with_suffix('.png').exists():
+                    raise StepFailed(f'{name} {kind}: no capture of the default run ({default}) to compare with: the captures step '
+                                     f'did not take it')
+                base = self.run_dir / 'Captures' / f'{config}-Bypass' / f'{name}-{kind}'
+                gpu, capture_log = self.take_capture(config, exe, [f'-Project={project_dir / (name + ".frtproject")}'], project_dir, base,
+                                                     kind_arguments, f'{name} {kind} ({config}, -Assets:Loader=0)',
+                                                     extra_arguments=('-Assets:Loader=0',), shared_cache=False)
+                self.note_gpu(gpu)
+                text = Path(capture_log).read_bytes().decode('utf-8', errors='replace')
+                if not self.MATERIAL_BYPASS_LINE.search(text):
+                    raise StepFailed(f'{name} {kind}: no "[assets] materials: the streamable manager is bypassed" line: -Assets:Loader=0 did '
+                                     f'not apply (log: {capture_log})')
+                loads = self.check_asset_loads(text, capture_log, data=TEMPLATE_DATA.get(name), materials=0)
+                ok, detail = self.agree(base, default, True)
+                if not ok:
+                    raise StepFailed(f'{name} {kind}: differs from the default run\'s capture: {detail} (log: {capture_log})')
+                details.append(f'{name} {kind}: equal to the default run\'s ({detail}); the bypass logged; {loads}')
         return '; '.join(details)
 
     # ---- git ----
@@ -2454,6 +2681,9 @@ class Gate:
             for config in CAPTURE_CONFIGS:
                 self.step(f'captures with -Ddc:Verify=100 ({config})', self.ddc_verify_captures, config,
                           needs=[('engine', config), *((name, config) for name in CAPTURED_IN_PLACE)])
+            # M7 decision 25: the material bypass draws what the streamable manager does (until M8 deletes it).
+            self.step(f'captures with -Assets:Loader=0 ({BYPASS_CONFIG})', self.bypass_captures, BYPASS_CONFIG,
+                      needs=[('engine', BYPASS_CONFIG), *((name, BYPASS_CONFIG) for name in CAPTURED_IN_PLACE)])
             self.step('assets cook --verify', self.cook_verify, needs=[('engine', 'Development'), *templates_built])
             if not self.step(f'package {HEADLESS_TEMPLATE} (Release-Headless)', self.package, HEADLESS_TEMPLATE, 'Release-Headless',
                              needs=[('generate', HEADLESS_TEMPLATE)]):
