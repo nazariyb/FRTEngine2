@@ -25,6 +25,7 @@
 #include "Engine/GameModule.h"
 #include "Graphics/GraphicsComponents.h"
 #include "Graphics/Render/MaterialLibrary.h"
+#include "Graphics/Render/MaterialLibraryAttach.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
 #include "Memory/Memory.h"
@@ -369,6 +370,39 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	HeadlessMaterials = std::make_unique<graphics::CMaterialLibrary>();
 #endif
 
+	// 7b. The material library's attach (M7 decision 48), once it and the stage exist: until R7 with the asset manager and
+	//     the material-use recording alone (decision 9: [Assets] RecordMaterialUses=<file>, dev builds; the file is written
+	//     when ShutDownAssetStage detaches the library, or when it goes first).
+	{
+		graphics::SMaterialLibraryAttach attach;
+		attach.Assets = &AssetStage->GetAssets();
+		const FString recordFile = Config.Get("Assets", "RecordMaterialUses", "");
+#if FRT_WITH_DEV_TOOLS
+		if (!recordFile.IsEmpty())
+		{
+			const std::optional<std::filesystem::path> file = recordFile.TryToPath();
+			std::error_code ec;
+			attach.RecordFile = file ? std::filesystem::absolute(*file, ec) : std::filesystem::path();
+			if (attach.RecordFile.empty())
+			{
+				log::Warning(log::Assets, "[Assets] RecordMaterialUses \"{}\" is no path: no material use is recorded",
+					FString::FromUtf8Lossy(recordFile));
+			}
+			else
+			{
+				log::Info(log::Assets, "material uses: recording into {} ([Assets] RecordMaterialUses)",
+					FString::FromPath(attach.RecordFile, EPathStyle::Generic));
+			}
+		}
+#else
+		if (!recordFile.IsEmpty())
+		{
+			log::Info(log::Assets, "[Assets] RecordMaterialUses is ignored: Release builds record no material uses");
+		}
+#endif
+		graphics::CMaterialLibrary::CEngineAccess(GetMaterials()).Attach(attach);
+	}
+
 	// 8. UI, its fonts the engine's font assets read through the asset manager (ReadRaw, in a loading phase: design §14.6,
 	//    M6 decisions 39 and 52).
 #if !defined(FRT_HEADLESS)
@@ -444,10 +478,18 @@ void CEngine::ShutDownAssetStage ()
 		return;
 	}
 #if !defined(FRT_HEADLESS)
-	// A renderer that still exists (the project-manager fallback) lets go of the stage's manager first.
+	// A renderer that still exists (the project-manager fallback) lets go of the stage's manager first, and so does its
+	// material library (M7 decision 48: the detach writes the material-use recording; ShutDown has destroyed both by the
+	// time it gets here, the library writing its recording as it went).
 	if (Graphics && Graphics->Renderer)
 	{
 		Graphics->Renderer->AttachAssets(nullptr);
+		graphics::CMaterialLibrary::CEngineAccess(Graphics->Renderer->GetMaterialLibrary()).Attach({});
+	}
+#else
+	if (HeadlessMaterials)
+	{
+		graphics::CMaterialLibrary::CEngineAccess(*HeadlessMaterials).Attach({});
 	}
 #endif
 	AssetStage->ShutDown();

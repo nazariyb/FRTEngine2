@@ -10,6 +10,8 @@
 #include "Assets/AssetId.h"
 #include "BuildConfig.h"
 #include "Assets/Meta/MetaTypes.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/Builders/RawBuilder.h"
 #include "Assets/Pipeline/Importers/CsvTableImporter.h"
 #include "Assets/Pipeline/Importers/DocumentImporter.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
@@ -27,7 +29,8 @@ namespace
 {
 /**
  * Raw (fonts, the Raw lists of the rule files): the file is its own payload, so Analyze has nothing to read and
- * records no tags (§7.11). Its record exists so the cook can find the file and references can resolve to it.
+ * records no tags (§7.11). Its record exists so the cook can find the file and references can resolve to it. Its build
+ * is the Raw builder's (M7 decision 21: Core's importers name their own builds).
  */
 class CRawImporter final : public IAssetImporter
 {
@@ -41,6 +44,11 @@ public:
 	bool Analyze (const SAnalyzeInput& /*In*/, const SResolvedSettings& /*Settings*/, SAnalyzeResult& /*Out*/) const override
 	{
 		return true;
+	}
+
+	void GetBuilds (const SAnalyzeResult& /*Analysis*/, std::vector<SBuildRequest>& Out) const override
+	{
+		Out.push_back(SBuildRequest { RawBuilderName, 0u });
 	}
 };
 }

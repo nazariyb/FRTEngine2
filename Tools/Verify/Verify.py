@@ -67,7 +67,11 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      and empty (the shaders compile, the fonts and Blank's data build), then from that DDC warm (nothing
      compiles), every raster pair byte-identical, Demo's captures equal to its baselines as above and
      Blank's (no baselines in Debug and Development) to each other, with no load failed and Blank's two data
-     documents loaded. Then the launcher's module reload with data (V21): RELOAD_TEMPLATE's game module
+     documents loaded. Every one of these in-place capture runs in Development records its material uses
+     (-Assets:RecordMaterialUses=<file>, M7 decision 9) into a file of its own under Last/MaterialUses, and each
+     recording must equal Core-Test/Assets/Golden/MaterialUses-<template>.txt byte for byte and hold at least one use
+     (the step counts the uses and the materials of each); only --update-material-uses writes those goldens. Then the
+     launcher's module reload with data (V21): RELOAD_TEMPLATE's game module
      reloaded at a frame ([Automation] ReloadGameModuleAtFrame), as a newer build would be, with as many
      assets resident after it as before and nothing built. And the headless host (V12): HEADLESS_TEMPLATE's
      launcher in Development-Headless loads its data from the DDC with no D3D12 device;
@@ -117,6 +121,7 @@ belong in the merge message.
     python -I Tools/Verify/Verify.py [--quick | --nightly] [--record-baselines] [--baselines=<dir>]
                                      [--pt-tolerance=<rmse>] [--visible]
     python -I Tools/Verify/Verify.py --update-goldens
+    python -I Tools/Verify/Verify.py --update-material-uses
     python -I Tools/Verify/Verify.py --nightly [--perf-ref=<commit>] [--perf-cpus=<set>]
                                      [--perf-accept=<pattern>[,<pattern>...]]
 
@@ -132,6 +137,12 @@ belong in the merge message.
                       the smoke tests and the captures; they still never take the focus. Nothing else changes
   --update-goldens    write the registry's golden dumps again (Core-Test/Assets/Golden) from FRT.bat assets
                       dump registry, show what changed, and run nothing else: for a commit that changes content
+  --update-material-uses
+                      record each template's material uses again (M7 decision 9): generate and build Development,
+                      take each template's in-place raster capture with -Assets:RecordMaterialUses, write
+                      Core-Test/Assets/Golden/MaterialUses-<template>.txt from it, show what changed, and run nothing
+                      else. It starts the engine: run it under the machine's GPU lock. Never part of --update-goldens:
+                      the recordings are behaviour observed before it is migrated (M7's G7 and C7c record them)
   --perf-ref=<commit> the nightly's benchmark reference instead of the merge-base with main (RelativePerf.py)
   --perf-cpus=<set>   its CPU set: auto (default: the cores of the largest L3), all, 0xFFFF or 0-15
   --perf-accept=<p>   figures the branch is knowingly slower in, let through as "accepted": fnmatch patterns
@@ -234,6 +245,17 @@ GOLDENS = (
     ('Demo', 'Demo', ('--mount=Project',)),
     ('Blank', 'Blank', ('--mount=Project',)),
 )
+# M7 decision 9: the material-use recordings (Core/Source/Graphics/Render/MaterialUseRecorder.h). Every in-place capture run
+# of a template in this configuration records its material uses (-Assets:RecordMaterialUses=<file>), and each recording
+# must equal GOLDEN_DIR/MaterialUses-<template>.txt byte for byte, which only --update-material-uses writes (never
+# --update-goldens: the recordings are behaviour observed before it is migrated, and only G7 and C7c record them).
+MATERIAL_USES_CONFIG = 'Development'
+# A recording's first line (format v1); each later line is one use, its first field the material's GUID (- for none).
+MATERIAL_USES_HEADER = b'# FRT material uses v1'
+# The command a failing material-uses step names: this script's own switch, run from the engine's root under the machine's
+# GPU lock (it starts the engine). FRT.bat verify passes only the switches Premake/tools.lua declares, and until tools.lua
+# declares --update-material-uses (its owner, not this script, adds it) FRT.bat refuses it; then this names FRT.bat.
+UPDATE_MATERIAL_USES_COMMAND = 'python -I Tools/Verify/Verify.py --update-material-uses (under the GPU lock)'
 # Templates whose in-place smoke test must see textures in the editor's Assets panel (type:Texture).
 SMOKE_TEXTURES = ('Demo',)
 # Core-Test's tests the gate relies on: they must exist and not be disabled (each Core-Test step runs them). Since M5
@@ -617,6 +639,8 @@ class Gate:
         self.step_number = 0
         # (what, files, records, scan ms, BuildWorld wait ms) of every host start that logged its initial scan.
         self.initial_scans = []
+        # (template, label, recording, log) of every capture run that recorded its material uses (MATERIAL_USES_CONFIG).
+        self.material_use_records = []
 
         env = dict(os.environ)
         # Never the user's own; every process gets a directory of its own below this one (env_for).
@@ -1074,6 +1098,74 @@ class Gate:
             print(f'[verify] {golden_path.relative_to(ROOT)}: written ({len(dumped.splitlines())} lines)')
             for line in diff[:80]:
                 print('  ' + line)
+            if len(diff) > 80:
+                print(f'  ... {len(diff) - 80} more diff lines (git diff shows them)')
+        return 1 if failed else 0
+
+    def update_material_uses(self):
+        """--update-material-uses (M7 decision 9): each template's material-use golden, GOLDEN_DIR/MaterialUses-<name>.txt,
+        written again from what its in-place MATERIAL_USES_CONFIG raster capture records (the recipe the gate's runs
+        record with), what changed shown, nothing else run (so no git status step counts the rewritten files). The engine
+        and the templates are generated and built in that configuration first, so the recording is this tree's code's; the
+        runs start the engine, so the command runs under the machine's GPU lock, as the full gate does. A template whose
+        content has uncommitted changes is recorded with a warning, one whose content holds files git ignores is not."""
+        shutil.rmtree(self.run_dir, ignore_errors=True)
+        self.logs.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / 'UserData').mkdir(parents=True, exist_ok=True)
+        GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
+        config = MATERIAL_USES_CONFIG
+        self.generate_engine()
+        for name in TEMPLATES:
+            self.generate_template(name)
+        self.build_engine(config)
+        for name in TEMPLATES:
+            self.build_template(name, config)
+        kind, kind_arguments = next((kind, arguments) for kind, arguments, exact in CAPTURE_KINDS if exact)
+        failed = False
+        for name in TEMPLATES:
+            golden_path = GOLDEN_DIR / f'MaterialUses-{name}.txt'
+            broken = [what for what in (('generate', 'engine'), ('generate', name), ('engine', config), (name, config)) if what in self.broken]
+            if broken:
+                print(f'[verify] {golden_path.relative_to(ROOT)}: not written: needs ' + ', '.join(' '.join(what) for what in broken))
+                failed = True
+                continue
+            changed = self.golden_source_status(name)
+            ignored = [line for line in (changed or b'').decode('utf-8', errors='replace').splitlines() if line.startswith('!! ')]
+            if ignored:
+                # No other checkout has them: a recording made with them would fail the gate everywhere else.
+                print(f'[verify] {golden_path.relative_to(ROOT)}: not written: the content holds files git ignores ({"; ".join(ignored[:3])})')
+                failed = True
+                continue
+            if changed and changed.strip():
+                print(f'[verify] {name}: its content has uncommitted changes; the recording will hold their uses')
+            project_dir = ROOT / 'Templates' / name
+            label = f'{name} {kind} ({config}, material uses)'
+            try:
+                self.take_capture(config, BINARIES / f'Launcher-{config}-Default.exe', [f'-Project={project_dir / (name + ".frtproject")}'],
+                                  project_dir, self.run_dir / 'Captures' / 'MaterialUses' / f'{name}-{kind}', kind_arguments, label,
+                                  shared_cache=False, template=name)
+            except StepFailed as failure:
+                print(f'[verify] {golden_path.relative_to(ROOT)}: not written: the capture failed: {failure}')
+                failed = True
+                continue
+            recording = self.material_use_records[-1][2]
+            recorded = recording.read_bytes() if recording.exists() else b''
+            counts = self.material_use_counts(recorded)
+            if not counts or not counts[0]:
+                print(f'[verify] {golden_path.relative_to(ROOT)}: not written: the run recorded no material use ({recording})')
+                failed = True
+                continue
+            old = golden_path.read_bytes() if golden_path.exists() else b''
+            if old == recorded:
+                print(f'[verify] {golden_path.relative_to(ROOT)}: unchanged ({counts[0]} uses of {counts[1]} materials)')
+                continue
+            golden_path.write_bytes(recorded)
+            diff = list(difflib.unified_diff(old.decode('utf-8', errors='replace').splitlines(),
+                                             recorded.decode('utf-8', errors='replace').splitlines(),
+                                             f'a/{golden_path.name}', f'b/{golden_path.name}', lineterm='', n=0))
+            print(f'[verify] {golden_path.relative_to(ROOT)}: written ({counts[0]} uses of {counts[1]} materials)')
+            for line in diff[:80]:
+                print('  ' + line[:200])
             if len(diff) > 80:
                 print(f'  ... {len(diff) - 80} more diff lines (git diff shows them)')
         return 1 if failed else 0
@@ -1623,14 +1715,22 @@ class Gate:
     # ---- captures ----
 
     def take_capture(self, config, exe, arguments, cwd, base, kind_arguments, label, ddc=None, extra_arguments=(),
-                     shared_cache=True):
+                     shared_cache=True, template=None):
         """Runs one scripted capture of Config into Base(.png, .pfm), checks its asset stage (check_asset_stage) and, as
         a start over the run's shared DDC (Shared Cache), its shader cache line (check_shader_cache); returns (the GPU's
         name, the log). Ddc: a DDC of the capture's own instead of the shared one (FRT_DDC_DIR); Extra Arguments follow
-        the recipe's."""
+        the recipe's. Template: the template a run in place captures, whose material uses the run records in
+        MATERIAL_USES_CONFIG (M7 decision 9) into a file of its own under <run dir>/MaterialUses, which the material-uses
+        step compares with the golden (material_use_records)."""
         base.parent.mkdir(parents=True, exist_ok=True)
         for extension in ('.png', '.pfm'):
             base.with_suffix(extension).unlink(missing_ok=True)
+        recording = None
+        if template is not None and config == MATERIAL_USES_CONFIG:
+            recording = self.run_dir / 'MaterialUses' / f'MaterialUses-{template}-{log_name(label)}.txt'
+            recording.parent.mkdir(parents=True, exist_ok=True)
+            recording.unlink(missing_ok=True)
+            extra_arguments = (*extra_arguments, f'-Assets:RecordMaterialUses={recording}')
         gpu = []
 
         def on_line(line, _):
@@ -1650,6 +1750,8 @@ class Gate:
         if code != 0:
             raise StepFailed(ended(code, log) + ': ' +
                              '; '.join(tail(log, lines=2, pattern=r'error|fail|\[automation\]')) + f' (log: {log})')
+        if recording is not None:
+            self.material_use_records.append((template, label, recording, log))
         for extension in ('.png', '.pfm'):
             if not base.with_suffix(extension).exists():
                 raise StepFailed(f'no {base.name}{extension} written (log: {log})')
@@ -1766,7 +1868,8 @@ class Gate:
         def take(index):
             base = captures / f'{name}-{kind}-{index}'
             label = f'{name} {kind} ({config})' + (f' #{index}' if self.record or index > 1 else '')
-            self.note_gpu(self.take_capture(config, exe, arguments, cwd, base, kind_arguments, label)[0])
+            self.note_gpu(self.take_capture(config, exe, arguments, cwd, base, kind_arguments, label,
+                                            template=name if config != 'Release' else None)[0])
             return base
 
         if self.record:
@@ -1876,7 +1979,7 @@ class Gate:
                     base = captures / f'{name}-{kind}-{warmth}-{attempt}'
                     label = f'{name} {kind} ({config}, {warmth} DDC)' + (f' #{attempt}' if attempt > 1 else '')
                     gpu, capture_log = self.take_capture(config, exe, arguments, project_dir, base, kind_arguments, label,
-                                                         ddc=ddc, shared_cache=False)
+                                                         ddc=ddc, shared_cache=False, template=name)
                     self.note_gpu(gpu)
                     text = Path(capture_log).read_bytes().decode('utf-8', errors='replace')
                     hits, compiled_now = self.shader_counts(text, capture_log)
@@ -1915,6 +2018,61 @@ class Gate:
             remove_tree(ddc)
         stage = self.expected_backend()[1]
         return '; '.join(details + [loads] + ([stage] if stage else []))
+
+    # ---- the material-use recordings (M7) ----
+
+    @staticmethod
+    def material_use_counts(recorded):
+        """(uses, materials) of a material-use recording's bytes: its lines after format v1's header, and their distinct
+        GUIDs (a - names none); None when the header is not format v1's."""
+        lines = recorded.split(b'\n')
+        if not lines or lines[0] != MATERIAL_USES_HEADER:
+            return None
+        uses = [line for line in lines[1:] if line]
+        return len(uses), len({line.split(b' ', 1)[0] for line in uses} - {b'-'})
+
+    @staticmethod
+    def material_uses_diff(log, golden_path, golden, recorded, name):
+        """The unified diff of a recording against its golden, appended to Log; returns its first changed line."""
+        diff = list(difflib.unified_diff(golden.decode('utf-8', errors='replace').splitlines(),
+                                         recorded.decode('utf-8', errors='replace').splitlines(),
+                                         f'golden/{golden_path.name}', f'recorded/{name}', lineterm='', n=0))
+        with open(log, 'a', encoding='utf-8') as f:
+            f.write('\n'.join(diff[:400]) + '\n')
+        return next((line for line in diff[2:] if line[:1] in '-+'), '')
+
+    def material_uses(self, log):
+        """M7 decision 9: every in-place capture run of a template in MATERIAL_USES_CONFIG recorded its material uses
+        (take_capture), and each recording is GOLDEN_DIR/MaterialUses-<template>.txt byte for byte. Positive evidence:
+        each template has at least one recording, each holds at least one use, and the detail counts the uses and the
+        materials (Demo 34 and 34, Blank 3 and 3 when M7 began). A difference goes into the log as a unified diff; a change
+        made on purpose is recorded again with --update-material-uses."""
+        details = []
+        for name in TEMPLATES:
+            golden_path = GOLDEN_DIR / f'MaterialUses-{name}.txt'
+            if not golden_path.exists():
+                raise StepFailed(f'no {golden_path.relative_to(ROOT)}: {UPDATE_MATERIAL_USES_COMMAND} writes it')
+            golden = golden_path.read_bytes()
+            runs = [record for record in self.material_use_records if record[0] == name]
+            if not runs:
+                raise StepFailed(f'{name}: no {MATERIAL_USES_CONFIG} capture run in place recorded its material uses')
+            counts = None
+            for _, label, recording, run_log in runs:
+                if not recording.exists():
+                    raise StepFailed(f'{name}: the run "{label}" wrote no {recording.name}: the material library did not record '
+                                     f'(log: {run_log})')
+                recorded = recording.read_bytes()
+                counts = self.material_use_counts(recorded)
+                if not counts or not counts[0]:
+                    raise StepFailed(f'{name}: the run "{label}" recorded no material use ({recording})')
+                if recorded != golden:
+                    first = self.material_uses_diff(log, golden_path, golden, recorded, recording.name)
+                    raise StepFailed(f'{name}: the run "{label}" recorded other material uses than {golden_path.name} (first: '
+                                     f'{first[:100]!r}; the diff is in the log); uses changed on purpose: '
+                                     f'{UPDATE_MATERIAL_USES_COMMAND}')
+            details.append(f'{name}: {len(runs)} run{"" if len(runs) == 1 else "s"}, each {counts[0]} uses of {counts[1]} '
+                           f'materials, equal to {golden_path.name}')
+        return '; '.join(details)
 
     # ---- the launcher's module reload and the headless host (M6) ----
 
@@ -2231,6 +2389,9 @@ class Gate:
                 for name, kinds in EMPTY_DDC_CAPTURES:
                     self.step(f'captures from an empty and a warm DDC, {name} ({config})', self.empty_and_warm_ddc, config, name, kinds,
                               needs=[('engine', config), (name, config)])
+            # M7 decision 9: what those runs recorded in MATERIAL_USES_CONFIG, against the material-use goldens.
+            self.step(f'material uses ({MATERIAL_USES_CONFIG})', self.material_uses,
+                      needs=[('engine', MATERIAL_USES_CONFIG), *((name, MATERIAL_USES_CONFIG) for name in TEMPLATES)])
             self.skip('captures with SyncLoadPolicy=Fail', 'skipped (M10)')
             for config in SMOKE_CONFIGS:
                 self.step(f'launcher module reload with data, {RELOAD_TEMPLATE} ({config})', self.module_reload, RELOAD_TEMPLATE, config,
@@ -2297,6 +2458,9 @@ def parse_options(argv=None):
     group.add_argument('--nightly', action='store_true', help='everything, and the long checks')
     group.add_argument('--update-goldens', action='store_true',
                        help='write the registry\'s golden dumps again from FRT.bat assets, show the diff, run nothing else')
+    group.add_argument('--update-material-uses', action='store_true',
+                       help='record the templates\' material uses again into their goldens (builds Development and runs '
+                            'each template: under the GPU lock), show the diff, run nothing else')
     parser.add_argument('--perf-ref', metavar='COMMIT', help='--nightly: the benchmark reference (default: the merge-base with main)')
     parser.add_argument('--perf-cpus', metavar='SET', help='--nightly: the benchmarks\' CPU set (auto, all, 0xFFFF, 0-15)')
     parser.add_argument('--perf-accept', metavar='PATTERNS', action='append',
@@ -2316,6 +2480,8 @@ def main():
     options = parse_options()
     if options.update_goldens:
         return Gate(options).update_goldens()
+    if options.update_material_uses:
+        return Gate(options).update_material_uses()
     return Gate(options).run()
 
 

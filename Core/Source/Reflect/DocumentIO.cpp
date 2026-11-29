@@ -16,6 +16,9 @@ namespace
 {
 constexpr FStringLiteral DefaultsKey = "Defaults";
 constexpr FStringLiteral RowsKey = "Rows";
+// The reserved document key of inheritance (§6.4; M7 decision 14: a material's `base:`): written after the `$`-keys and
+// before the fields in every document, whatever its type, so inheritance for more types changes no writer.
+constexpr FStringLiteral BaseKey = "base";
 constexpr FStringLiteral VersionKeys[] = { "$version", "$rowVersion" };
 
 [[nodiscard]] CTypeRegistry& GetRegistry (const SWalkOptions& Options) noexcept
@@ -43,8 +46,9 @@ constexpr FStringLiteral VersionKeys[] = { "$version", "$rowVersion" };
  * - every map put in order on the copy itself (SetEntryOrder), after its children: a struct's fields in descriptor order
  *   (a base's first, by exact name), then every other key in its original order (unknown keys, and a former name the
  *   current name stands beside); keyed arrays, string maps, a table's rows and mappings keyed by `$`-ids (typed or not)
- *   by key bytes; a table's root as `Defaults`, `Rows`, then the rest. The emitter keeps a map's order, after its
- *   `$`-keys (its own rule), so the copy's order is the output's.
+ *   by key bytes; a table's root as `Defaults`, `Rows`, then the rest; and at every document's root, whatever its type,
+ *   the reserved `base` key (§6.4) before everything else. The emitter keeps a map's order, after its `$`-keys (its own
+ *   rule), so the copy's order is the output's: `$type`, `$version`, `base`, then the fields.
  * - the flow positions collected as rule paths with '*' for every key of a keyed array, a string map or the rows and for
  *   every sequence item, so one rule covers a field in every row and element ("Rows.*.Tint"): the patterns that occur,
  *   never one per node or per type path.
@@ -66,6 +70,7 @@ public:
 		if (!bTable)
 		{
 			Struct(Type, Root, editRoot, {}, FString(), false, false, 0u);
+			BaseFirst(editRoot);
 			return;
 		}
 		TypeId rowType = InvalidTypeId;
@@ -96,10 +101,10 @@ public:
 				Untyped(value, node, 1u);
 			}
 		}
-		// `Defaults`, `Rows`, then the rest in its order.
+		// `base`, `Defaults`, `Rows`, then the rest in its order.
 		std::vector<uint32> order;
 		order.reserve(Root.GetCount());
-		for (const FStringLiteral key : { DefaultsKey, RowsKey })
+		for (const FStringLiteral key : { BaseKey, DefaultsKey, RowsKey })
 		{
 			if (const std::optional<uint32> index = Root.FindKeyIndex(key))
 			{
@@ -108,7 +113,7 @@ public:
 		}
 		for (uint32 i = 0u; i < Root.GetCount(); ++i)
 		{
-			if (Root.GetKey(i) != DefaultsKey && Root.GetKey(i) != RowsKey)
+			if (Root.GetKey(i) != BaseKey && Root.GetKey(i) != DefaultsKey && Root.GetKey(i) != RowsKey)
 			{
 				order.push_back(i);
 			}
@@ -120,6 +125,27 @@ public:
 	std::vector<FString> FlowPatterns;
 
 private:
+	// The root's `base` key first (the emitter puts the `$`-keys before it), the rest in the order the walk gave them.
+	void BaseFirst (uint32 Root)
+	{
+		const std::optional<uint32> base = Edit.FindKeyIndex(Root, BaseKey);
+		if (!base.has_value() || *base == 0u)
+		{
+			return;
+		}
+		std::vector<uint32> order;
+		order.reserve(Edit.GetCount(Root));
+		order.push_back(*base);
+		for (uint32 i = 0u; i < Edit.GetCount(Root); ++i)
+		{
+			if (i != *base)
+			{
+				order.push_back(i);
+			}
+		}
+		(void)Edit.SetEntryOrder(Root, order);
+	}
+
 	void AddFlow (const FString& Pattern)
 	{
 		if (Seen.insert(Pattern).second)

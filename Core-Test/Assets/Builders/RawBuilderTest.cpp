@@ -3,7 +3,8 @@
 // Cpu bulk entry at index 1 of the file's size and the size as payload - and Data is the file's bytes unchanged, for
 // any size including zero; ReadRawHeader reads exactly that header back and refuses any changed byte of it; the builder
 // is facet None, reaches its source only through IBuildContext, keys nothing but the source (no settings), carries its
-// BuilderVersions.inl row's version and is a Core builder of the registry in dev builds.
+// BuilderVersions.inl row's version and is a Core builder of the registry in dev builds; the Raw importer names it as its
+// build itself (M7 decision 21).
 #include <gtest/gtest.h>
 
 #include <vector>
@@ -192,4 +193,11 @@ TEST(RawBuilderTest, RawIsACoreBuilderAndTheRawImporterRoutesToIt)
 	ASSERT_EQ(builds.size(), 1u);
 	EXPECT_EQ(builds[0].Builder, FStringView("Raw"));
 	EXPECT_EQ(builds[0].SubId, 0u);
+	// The Raw importer names it itself (M7 decision 21): GetImporterBuilds routes no Core row any more.
+	const IAssetImporter* const importer = FindAssetImporter(*raw);
+	ASSERT_NE(importer, nullptr);
+	std::vector<SBuildRequest> own;
+	importer->GetBuilds(SAnalyzeResult {}, own);
+	ASSERT_EQ(own.size(), 1u);
+	EXPECT_EQ(own[0].Builder, FStringView("Raw"));
 }

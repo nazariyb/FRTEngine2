@@ -8,9 +8,11 @@
 #include "Core.h"
 #include "CoreTypes.h"
 #include "Assets/Meta/AssetRepairs.h"
+#include "Assets/Meta/Migrations.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Containers/String.h"
 #include "Diagnostics/Diagnostics.h"
+#include "Functional/FunctionRef.h"
 
 
 /**
@@ -23,16 +25,82 @@
  *
  *   fix / validate --fix   RunNow with SafeFixKinds (Validation.h): no function of its own here
  *   new-meta <file...>     NewMetas: a meta now for each file a person names, an existing meta being an error
+ *   migrate <step>|--all   PlanMigrations / RunMigrations (beside the step table, Migrations.cpp): the steps of the table
+ *                          (Migrations.h), each a function; `metas` is MigrateMetas through RunMigrateMetasStep
  *   migrate metas          MigrateMetas: a meta for every included file of the mounts that has none, then the record
  *   resave --metas         PlanResaveMetas / ResaveMetas: every non-canonical meta rewritten canonically
  *
- * `scan` writes no meta (edit [66]): it opens no lifecycle.
+ * `scan` writes no meta (edit [66]): it opens no lifecycle. `resave --references` does not exist (M7 decision 17): legacy
+ * material references are converted by `migrate material-refs` alone.
  */
 namespace frt::assets
 {
 class CAssetRegistry;
 class CAssetWriter;
 class CRegistryView;
+
+/**
+ * migrate <step>|--all (design §13.2, §14.8; M7 decisions 17-19): which steps of the table (GetMigrationSteps, so a table a
+ * test sets too) a run takes, before anything is opened. A step is runnable while it is available and, when it migrates per
+ * kind, at least one of its parts is: a part counts only while its step is available too, so a step's one bAvailable line
+ * turns all its available parts on. A step records its names (GetMigrationRecordedNames): its Name, or the Recorded name of
+ * each available part.
+ * - Named (Step not empty, ASCII case ignored): that step, whatever Root records already (`migrate metas` makes the metas
+ *   that new files lack; `migrate documents` migrates a stray its part's MIG002 names). No such step, or one this engine
+ *   cannot run yet, is UsageError, the latter naming the milestone that brings it and the steps this engine has.
+ * - --all (Step empty): every runnable step Root's Schemas/Migrations.yml does not record in full (pending), in the table's
+ *   order (metas, material-refs, documents, ...); one it records in full is in Recorded and is not run.
+ * Error: Root's Schemas/Migrations.yml cannot be read (malformed, or a newer engine's): no step runs, a dry run's neither,
+ * since none could record itself there. InternalError: a runnable step, or an available part of one, has no function (an
+ * engine bug).
+ */
+struct SMigratePlan
+{
+	std::vector<const SMigrationStep*> Steps;      // to run, in the table's order
+	std::vector<const SMigrationStep*> Recorded;   // --all: runnable steps Root records in full already
+	FString UsageError;
+	FString Error;
+	FString InternalError;
+};
+
+[[nodiscard]] FRT_CORE_API SMigratePlan PlanMigrations (FStringView Step, const std::filesystem::path& Root);
+
+// The names Step records in Schemas/Migrations.yml (its Name, or each available part's Recorded name), as
+// GetMissingMigrations asks for them; empty for a step that is not available.
+[[nodiscard]] FRT_CORE_API std::vector<FStringLiteral> GetMigrationRecordedNames (const SMigrationStep& Step);
+
+/**
+ * Runs Steps in order over Context (one repository root): each step's Run, then, unless Context.bDryRun, its name's
+ * record in Context.Root's Schemas/Migrations.yml once it is complete, through RecordMigration and Context.Provider; a
+ * step's own record (MigrateMetas records itself) finds it listed. Complete (Migrations.h, SMigrateResult): bComplete,
+ * no file in Refused and no Error, whatever Problems hold (the metas step reports the lifecycle's problems over its
+ * whole mounts), so a step lists every file it did not migrate in Refused; each result OnStep sees has bComplete set to
+ * that judgement. A step that migrates per kind runs each available part's Run in the table's order instead, and
+ * records each part that is complete under its Recorded name on its own, so a part left for a person keeps no other
+ * part's record back; its result merges its parts' and is complete while every part is. A step that is not complete is
+ * not recorded and the next one still runs (each is its own commit, and a later step refuses what it needs from an
+ * earlier one). Each result's bWasRecorded and bRecorded are the file's (every name of the step,
+ * GetMigrationRecordedNames) before and after the step; OnStep sees the result before the next step runs (AssetTool
+ * prints it), with WaitsFor null.
+ *
+ * A dry run previews a step only over the tree as it is: once a step would write files (Changed above 0), the steps
+ * after it are not run, since each would preview what that step has not written and refuse what only its run brings
+ * about (material-refs a texture whose meta metas only plans; documents a material material-refs only plans to bring to
+ * v4). OnStep then sees each of them with WaitsFor that step and a Result that holds only bWasRecorded and bRecorded,
+ * and it counts neither as complete nor as incomplete. True: every step that ran is complete.
+ */
+[[nodiscard]] FRT_CORE_API bool RunMigrations (std::span<const SMigrationStep* const> Steps, const SMigrateContext& Context,
+	TFunctionRef<void (const SMigrationStep& Step, const SMigrateResult& Result, const SMigrationStep* WaitsFor)> OnStep);
+
+/**
+ * migrate --material-uses=<file>[,<file>...] (M7 decision 17): the material-use recordings (Graphics/Render/
+ * MaterialUseRecorder.h, format v1) the material steps compare over, for SMigrateContext::MaterialUseFiles. Each name is
+ * a path relative to Base (AssetTool's working directory) unless absolute, and must be a file that exists; a name given
+ * twice is taken once. False with Error (AssetTool's usage error) for an empty list or name, or a file that is not there.
+ * Nothing is read here: the material steps read the recordings (ReadMaterialUses).
+ */
+[[nodiscard]] FRT_CORE_API bool ParseMaterialUseFiles (FStringView Value, const std::filesystem::path& Base,
+	std::vector<std::filesystem::path>& Out, FString& Error);
 
 /**
  * new-meta: every path must name a file of a class that gets a meta (an asset or a raw file) with no meta in any spelling,
@@ -71,6 +139,15 @@ struct SMigrateMetasResult
 
 [[nodiscard]] FRT_CORE_API SMigrateMetasResult MigrateMetas (CAssetRegistry& Registry, std::span<const MountId> Mounts,
 	const std::filesystem::path& Root, IVcsProvider* Provider, bool bDryRun);
+
+/**
+ * The `metas` step's table entry (SMigrationStep::Run, M7 decision 19): MigrateMetas over Context's registry, own mounts,
+ * root and provider, each meta created (or, dry, to create) printed through Context.Output as a line ("  created  <meta>
+ * {<guid>}", "  would create ...") and {"kind":"meta"} (path, meta, guid: "random" for a dry run's random GUID, dryRun).
+ * Changed: those metas; Refused: the files still without a meta (Remaining); Problems: the lifecycle's, but a dry run's
+ * META001s for what it lists; bComplete: none remaining and no Error. Error without a registry.
+ */
+[[nodiscard]] FRT_CORE_API SMigrateResult RunMigrateMetasStep (const SMigrateContext& Context);
 
 /**
  * resave --metas: each meta of Mounts that parses and is not canonical, as EmitMeta writes it (unknown keys kept), in ops

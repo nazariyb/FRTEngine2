@@ -354,6 +354,15 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	ASSERT_EQ(one.ExitCode, 0) << one.Errors.CStr();
 	EXPECT_EQ(SplitLines(one.Output).size(), 1u) << one.Output.CStr();
 	EXPECT_TRUE(one.Output.Contains("newguid [n]:")) << one.Output.CStr();
+
+	// M7 (decisions 17-19): migrate's row names its options, --material-uses among them, and resave's has no --references.
+	const test::SProcessResult migrate = Run({ "help", "migrate" });
+	ASSERT_EQ(migrate.ExitCode, 0) << migrate.Errors.CStr();
+	EXPECT_TRUE(migrate.Output.Contains("migrate <step>|--all [--dry-run]: ")) << migrate.Output.CStr();
+	EXPECT_TRUE(migrate.Output.Contains("--material-uses=<file>[,<file>...] names the material-use recordings")) << migrate.Output.CStr();
+	const test::SProcessResult resave = Run({ "help", "resave" });
+	ASSERT_EQ(resave.ExitCode, 0) << resave.Errors.CStr();
+	EXPECT_FALSE(resave.Output.Contains("--references")) << resave.Output.CStr();
 }
 
 TEST_F(AssetToolTest, NewGuidPrintsFreshGuidsAsMetaTextAndCppInitializers)
@@ -426,6 +435,9 @@ TEST_F(AssetToolTest, UsageErrorsExitWithTwo)
 		// Options nobody reads: a typo, a negative number, a host option in the wrong form.
 		{ "newguid", "--jsno" }, { "--cii", ProjectArgument(), "lock" }, { "newguid", "-3" }, { "newguid", "--json=1" },
 		{ "-Run", "newguid" }, { "newguid", "-Assets:ReadOnly" }, { "help", "-" },
+		// resave --references is gone (M7 decision 17); migrate's options are its own.
+		{ ProjectArgument(), "resave", "--references" }, { ProjectArgument(), "migrate", "--all", "--material-uses" },
+		{ ProjectArgument(), "migrate", "--all", "--references" },
 	};
 	for (const std::vector<FString>& arguments : badArguments)
 	{
@@ -1201,7 +1213,8 @@ TEST_F(AssetToolRegistryTest, QueryPrintsTheMatchingRecordsAndPositionsItsErrors
 // M5's document verbs on a project whose game module is not built (piece N5b): query --rows lists a table's rows, which a
 // table of an unregistered row type keeps schema-free; validate --ci passes with one TYPE001 info for the documents it
 // could not check, never an error; resave --redirected rewrites nothing it cannot write canonically, and its other
-// modes refuse what they cannot do (an unknown type, --references until M7).
+// modes refuse what they cannot do (an unknown type); resave --references is an unknown option (M7 decision 17), and
+// migrate takes --material-uses, refusing an empty list or a missing file as a usage error.
 TEST_F(AssetToolRegistryTest, TheDocumentVerbsRunWithoutTheGameModule)
 {
 	WriteText(ProjectDir / "Content" / "Data" / "Loot.frt", "$type: frt.DataTable\n$rowType: Game.LootRow\nRows:\n  Coins: { Gold: 3 }\n"
@@ -1222,9 +1235,15 @@ TEST_F(AssetToolRegistryTest, TheDocumentVerbsRunWithoutTheGameModule)
 	std::sort(names.begin(), names.end());
 	EXPECT_EQ(names, (std::vector<FString> { "Coins", "Gems" })) << rows.Output.CStr();
 
-	// The fixture's unclaimed note is a RULE002 warning, which --ci counts: gone, the project is clean but for infos.
+	// The fixture's unclaimed note is a RULE002 warning, which --ci counts, and so is its legacy material once the ledger
+	// WriteCurrentMigrations wrote records documents.material (MIG002, from C7b's availability commit): both gone, the
+	// project is clean but for infos, whichever M7 steps this engine has made available.
 	std::error_code ec;
 	std::filesystem::remove(ProjectDir / "Content" / "Notes" / FStringView("нотатки.txt").ToPath(), ec);
+	for (const FStringView legacy : { FStringView("Materials/Камінь.frtmat.yml"), FStringView("Materials/Камінь.frtmat.yml.meta") })
+	{
+		ASSERT_TRUE(std::filesystem::remove(ProjectDir / "Content" / legacy.ToPath(), ec)) << FString(legacy).CStr();
+	}
 	const test::SProcessResult validated = RunOnProject({ "validate", "--ci", "--json" });
 	EXPECT_EQ(validated.ExitCode, 0) << validated.Output.CStr() << validated.Errors.CStr();
 	uint32 infos = 0u;
@@ -1251,9 +1270,24 @@ TEST_F(AssetToolRegistryTest, TheDocumentVerbsRunWithoutTheGameModule)
 	const test::SProcessResult unknown = RunOnProject({ "resave", "--type=Game.LootRow" });
 	EXPECT_EQ(unknown.ExitCode, 2) << unknown.Output.CStr();
 	EXPECT_TRUE(unknown.Errors.Contains("resave --type: no reflected type 'Game.LootRow'")) << unknown.Errors.CStr();
-	const test::SProcessResult later = RunOnProject({ "resave", "--references" });
-	EXPECT_EQ(later.ExitCode, 2);
-	EXPECT_TRUE(later.Errors.Contains("arrives with M7")) << later.Errors.CStr();
+	// No --references (M7 decision 17): migrate material-refs converts legacy references, so it is an unknown option.
+	const test::SProcessResult references = RunOnProject({ "resave", "--references" });
+	EXPECT_EQ(references.ExitCode, 2);
+	EXPECT_TRUE(references.Errors.Contains("resave: no option '--references'")) << references.Errors.CStr();
+
+	// migrate --material-uses (M7 decision 17): the host takes the option, a file that is there passes to the steps, and an
+	// empty list or a missing file is a usage error before anything is opened.
+	const std::filesystem::path uses = Dir / FStringView("Використання.txt").ToPath();
+	WriteText(uses, "# FRT material uses v1\n");
+	const test::SProcessResult dry = RunOnProject({ "migrate", "metas", "--dry-run", "--material-uses=" + FString::FromPath(uses), "--json" });
+	EXPECT_EQ(dry.ExitCode, 0) << dry.Output.CStr() << dry.Errors.CStr();
+	EXPECT_TRUE(dry.Output.Contains("\"kind\":\"summary\",\"step\":\"metas\",\"root\":\"/Project\"")) << dry.Output.CStr();
+	for (const FString& value : { FString("--material-uses="), FString("--material-uses=") + FString::FromPath(Dir / FStringView("Немає.txt").ToPath()) })
+	{
+		const test::SProcessResult refused = RunOnProject({ "migrate", "metas", "--dry-run", value });
+		EXPECT_EQ(refused.ExitCode, 2) << value.CStr() << ": " << refused.Output.CStr() << refused.Errors.CStr();
+		EXPECT_TRUE(refused.Errors.Contains("migrate --material-uses: ")) << refused.Errors.CStr();
+	}
 }
 
 // refs and referencers list edges with their flags and field paths; an asset that names no record, or several, is a

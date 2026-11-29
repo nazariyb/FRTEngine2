@@ -7,7 +7,8 @@
 // then; `migrate metas` is reproducible (two trees, the same bytes), skips existing metas, records itself in
 // Schemas/Migrations.yml only once no file is left without one, and its dry run writes nothing; the Migrations.yml format
 // is canonical, sorted and keeps steps it does not know; a step table a test sets is what the table's lookups answer until
-// the engine's is put back; the hosts' gate (FindMigrationGap) says what `validate`'s MIG001
+// the engine's is put back; a fixture that means "up to date" writes what the step table asks (MigrationsTestUtils.h, M7
+// decision 19), so it stays so when a step becomes available; the hosts' gate (FindMigrationGap) says what `validate`'s MIG001
 // says, and is on unless [Assets] MigrationGate turns it off; a newer engine's Migrations.yml is MIG001 that offers no
 // migration, and `migrate` refuses it before writing a meta; `resave --metas` rewrites only the metas that
 // are not canonical.
@@ -31,6 +32,7 @@
 #include "../Rules/RulesTestUtils.h"
 #include "Assets/Vcs/RecordingVcsProvider.h"
 #include "AssetWriterTestUtils.h"
+#include "MigrationsTestUtils.h"
 #include "TestCommon.h"
 #include "TestProcess.h"
 
@@ -233,7 +235,14 @@ SGuid DerivedGuid (FStringView MountPath, uint32 PngSize = 4u)
 	return MakeCreateMetaGuid(Salt, MountPath, hash::HashContent(MakePng(PngSize)));
 }
 
+// What `migrate metas` records on its own; an up-to-date root records what the step table asks (UpToDate).
 constexpr FStringLiteral MigrationsWithMetas = "FormatVersion: 1\nApplied:\n  - metas\n";
+
+// Schemas/Migrations.yml of a root that is not behind, whichever steps the table makes available (M7 decision 19).
+FString UpToDate ()
+{
+	return test::meta::GetCurrentMigrationsText();
+}
 }
 
 
@@ -304,7 +313,7 @@ TEST(MetaVerbs, ValidateLimitedToStagedPathsQuickAndWithValidationSeveritiesKeep
 	tree.WriteProjectContent("B/Stone.frtmat.yml.meta", MetaText("7a1e7a3b9c0f42d68e1a2b3c4d5e6f72"));
 	tree.WritePng("C/Bad.png", 6u);
 	tree.WriteMeta("C/Bad.png", MetaText("8a1e7a3b9c0f42d68e1a2b3c4d5e6f73", "Labels: [ unclosed\n"));
-	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(tree.Tree.ProjectDir()), FStringView(MigrationsWithMetas)));
+	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(tree.Tree.ProjectDir()), UpToDate().View()));
 	CVerbRig rig(tree, true);
 	ASSERT_TRUE(rig.bOpened);
 
@@ -312,7 +321,7 @@ TEST(MetaVerbs, ValidateLimitedToStagedPathsQuickAndWithValidationSeveritiesKeep
 	const SDiagnostic* info = Find(all, Meta005, P("A/Rock.png.meta"));
 	ASSERT_NE(info, nullptr) << Describe(all).CStr();
 	EXPECT_EQ(info->Severity, ESeverity::Info) << "the rule file's Validation: applies to a V-only rule";
-	EXPECT_EQ(Find(all, Mig001, "/Project"), nullptr) << "Migrations.yml lists metas: " << Describe(all).CStr();
+	EXPECT_EQ(Find(all, Mig001, "/Project"), nullptr) << "Migrations.yml lists every step: " << Describe(all).CStr();
 	EXPECT_FALSE(IsValidationClean(CountValidation(all), false)) << "the CRLF source is an error: " << Describe(all).CStr();
 
 	// Staged: only the meta staged and its source; the root's MIG001 would come whatever was staged.
@@ -344,7 +353,7 @@ TEST(MetaVerbs, ValidateLimitedToStagedPathsQuickAndWithValidationSeveritiesKeep
 TEST(MetaVerbs, Vcs003IsAPairTheVcsTracksDifferentlyAskedInOneStatusCall)
 {
 	CVerbTree tree("Відстежено");
-	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(tree.Tree.ProjectDir()), FStringView(MigrationsWithMetas)));
+	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(tree.Tree.ProjectDir()), UpToDate().View()));
 	tree.WritePng("Tracked.png");
 	tree.WriteMeta("Tracked.png", MetaText(GuidA));
 	tree.WritePng("Local.png", 5u);
@@ -390,15 +399,17 @@ TEST(MetaVerbs, MigrationsYmlIsCanonicalSortedMergeableAndKeepsStepsItDoesNotKno
 	ASSERT_TRUE(ReadMigrations(root, file));
 	EXPECT_FALSE(file.bExists);
 	const std::vector<FStringLiteral> missing = GetMissingMigrations(file);
-	ASSERT_EQ(missing.size(), 1u);
-	EXPECT_EQ(FStringView(missing[0]), "metas");
+	ASSERT_FALSE(missing.empty());
+	EXPECT_EQ(FStringView(missing[0]), "metas") << "the first step, whichever later ones this engine has";
 
 	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(root), FStringView("FormatVersion: 1\nApplied: [ texture-colorspaces ]\n")));
 	FString error;
 	ASSERT_TRUE(RecordMigration(root, "metas", nullptr, &error)) << error.CStr();
 	EXPECT_EQ(tree.Migrations(), "FormatVersion: 1\nApplied:\n  - metas\n  - texture-colorspaces\n") << "a newer engine's step is kept";
 	ASSERT_TRUE(ReadMigrations(root, file));
-	EXPECT_TRUE(GetMissingMigrations(file).empty());
+	const std::vector<FStringLiteral> afterMetas = GetMissingMigrations(file);
+	EXPECT_EQ(afterMetas.size(), missing.size() - 1u);
+	EXPECT_TRUE(std::none_of(afterMetas.begin(), afterMetas.end(), [] (FStringLiteral Name) { return FStringView(Name) == "metas"; }));
 
 	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(root), FStringView("FormatVersion: 9\n")));
 	SDiagnostic broken;
@@ -406,7 +417,7 @@ TEST(MetaVerbs, MigrationsYmlIsCanonicalSortedMergeableAndKeepsStepsItDoesNotKno
 	EXPECT_EQ(broken.Code, Mig001);
 	EXPECT_EQ(broken.File, "Schemas/Migrations.yml");
 	EXPECT_EQ(FindMigrationStep("METAS"), &GetMigrationSteps()[0]);
-	EXPECT_FALSE(FindMigrationStep("material-refs")->bAvailable);
+	EXPECT_EQ(FindMigrationStep("Material-Refs"), &GetMigrationSteps()[1]);
 }
 
 // The fake step table M7's migrate tests run over (SetMigrationStepsForTest): while it is set, GetMigrationSteps,
@@ -453,8 +464,15 @@ TEST(MetaVerbs, TheMigrationGateFindsARootBehindAndIsOnUnlessTheSwitchSaysOff)
 	EXPECT_EQ(missing->Severity, ESeverity::Error);
 	EXPECT_EQ(missing->Subject, "/Project");
 	EXPECT_EQ(missing->File, "Schemas/Migrations.yml");
-	EXPECT_EQ(missing->Message, "/Project is behind this engine: Schemas/Migrations.yml does not exist, so it does not list metas "
-		"(run FRT.bat assets migrate --all)");
+	FString steps;
+	for (const FString& name : test::meta::GetCurrentMigrationNames())
+	{
+		steps += steps.IsEmpty() ? "" : ", ";
+		steps += name;
+	}
+	EXPECT_TRUE(steps.StartsWith("metas")) << steps.CStr();
+	EXPECT_EQ(missing->Message, FString::Format("/Project is behind this engine: Schemas/Migrations.yml does not exist, so it does not list {} "
+		"(run FRT.bat assets migrate --all)", steps));
 	const std::optional<SDiagnostic> engine = FindMigrationGap(root, "/Engine", true);
 	ASSERT_TRUE(engine.has_value());
 	EXPECT_TRUE(engine->Message.EndsWith("(run FRT.bat assets migrate --all --engine)")) << engine->Message.CStr();
@@ -486,7 +504,7 @@ TEST(MetaVerbs, TheMigrationGateFindsARootBehindAndIsOnUnlessTheSwitchSaysOff)
 	ASSERT_TRUE(FindMigrationGap(root, "/Project", false, &bNewerEngine).has_value());
 	EXPECT_FALSE(bNewerEngine) << "behind: a migration helps";
 
-	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(root), FStringView(MigrationsWithMetas)));
+	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(root), UpToDate().View()));
 	EXPECT_FALSE(FindMigrationGap(root, "/Project", false).has_value());
 
 	config::CConfig config;
