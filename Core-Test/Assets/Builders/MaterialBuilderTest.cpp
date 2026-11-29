@@ -107,8 +107,6 @@ namespace
 #define FRT_SKIP_WITHOUT_DEV_TOOLS() (void)0
 #endif
 
-constexpr uint32 Build001 = DiagnosticCode("BUILD001");
-
 constexpr const char* MaterialGuid = "3f2e1d0c9b8a4766a5b4c3d2e1f00a1b";
 constexpr const char* BaseGuid = "4a3b2c1d0e9f4877b6c5d4e3f2011b2c";
 constexpr const char* RootGuid = "5b4c3d2e1f0a4988c7d6e5f40312c3d4";
@@ -575,9 +573,9 @@ TEST(MaterialBuilderTest, ABaseNamingNothingFailsWithBuild001NamingItsIdAndPathH
 	EBuildResult result = EBuildResult::Ok;
 	EXPECT_FALSE(BuildHeader(GetMaterialBuilder(), context, {}, &result).has_value());
 	EXPECT_EQ(result, EBuildResult::Failed);
-	EXPECT_TRUE(HasMessage(context, Build001, "base: names nothing")) << context.Describe().CStr();
-	EXPECT_TRUE(HasMessage(context, Build001, FStringView(BaseGuid)));
-	EXPECT_TRUE(HasMessage(context, Build001, "/Project/Materials/Gone.frt"));
+	EXPECT_TRUE(HasMessage(context, DiagnosticCode("BUILD001"), "base: names nothing")) << context.Describe().CStr();
+	EXPECT_TRUE(HasMessage(context, DiagnosticCode("BUILD001"), FStringView(BaseGuid)));
+	EXPECT_TRUE(HasMessage(context, DiagnosticCode("BUILD001"), "/Project/Materials/Gone.frt"));
 	ASSERT_FALSE(context.Diagnostics.empty());
 	EXPECT_EQ(context.Diagnostics[0].FieldPath, FStringView("base"));
 	EXPECT_EQ(context.Diagnostics[0].Subject, FStringView(MaterialPath));
@@ -595,9 +593,9 @@ TEST(MaterialBuilderTest, ABaseWhoseOutputCannotBeHandedOverFailsWithOneBuild001
 	EXPECT_FALSE(BuildHeader(GetMaterialBuilder(), context, {}, &result).has_value());
 	EXPECT_EQ(result, EBuildResult::Failed);
 	ASSERT_EQ(context.Diagnostics.size(), 1u) << context.Describe().CStr();
-	EXPECT_TRUE(HasMessage(context, Build001, FStringView(BaseGuid))) << context.Describe().CStr();
-	EXPECT_TRUE(HasMessage(context, Build001, BasePath));
-	EXPECT_TRUE(HasMessage(context, Build001, "built in memory only (the build service's error names it) or gone from the DDC"));
+	EXPECT_TRUE(HasMessage(context, DiagnosticCode("BUILD001"), FStringView(BaseGuid))) << context.Describe().CStr();
+	EXPECT_TRUE(HasMessage(context, DiagnosticCode("BUILD001"), BasePath));
+	EXPECT_TRUE(HasMessage(context, DiagnosticCode("BUILD001"), "built in memory only (the build service's error names it) or gone from the DDC"));
 	EXPECT_EQ(context.Diagnostics[0].FieldPath, FStringView("base"));
 	EXPECT_EQ(context.UpstreamsAsked.size(), 1u);
 	EXPECT_TRUE(context.References.empty());
@@ -628,7 +626,7 @@ TEST(MaterialBuilderTest, ABaseWhoseOutputIsNoMaterialOrNotThisBuildsFailsWithBu
 		EBuildResult result = EBuildResult::Ok;
 		EXPECT_FALSE(BuildHeader(GetMaterialBuilder(), context, {}, &result).has_value());
 		EXPECT_EQ(result, EBuildResult::Failed);
-		EXPECT_TRUE(HasMessage(context, Build001, message)) << context.Describe().CStr();
+		EXPECT_TRUE(HasMessage(context, DiagnosticCode("BUILD001"), message)) << context.Describe().CStr();
 	}
 }
 
@@ -646,7 +644,7 @@ TEST(MaterialBuilderTest, ABaseNamingAModelsMaterialSubAssetFailsWithTheM9aMessa
 		EBuildResult result = EBuildResult::Ok;
 		EXPECT_FALSE(BuildHeader(GetMaterialBuilder(), context, {}, &result).has_value());
 		EXPECT_EQ(result, EBuildResult::Failed);
-		EXPECT_TRUE(HasMessage(context, Build001, message)) << context.Describe().CStr();
+		EXPECT_TRUE(HasMessage(context, DiagnosticCode("BUILD001"), message)) << context.Describe().CStr();
 		EXPECT_TRUE(context.UpstreamsAsked.empty()) << "nothing builds it until M9a";
 	}
 }

@@ -77,12 +77,6 @@ enum class ECookKind : uint8
 	}
 }
 
-// BUILD001, "failed or crashed build step" (design §13.4): every failed build step of a cooked asset, those the scheduler
-// fails without running a builder (a cycle, a dependency with no build step) included, with the step's failure text
-// (S1 orchestrator decision 3). Spelled here, as in Pipeline/Builders/MaterialBuilder.cpp, until
-// Assets/AssetDiagnosticCodes.h holds it beside Docs/Assets.md's BUILD001 row.
-constexpr uint32 Build001 = DiagnosticCode("BUILD001");
-
 /**
  * The imports of a cooked asset's Header chunk - §11.3's SCookedImport table, what the asset references as authored (a
  * zero GUID: the asset itself) - read back from its chunk file as the package ships it (M7 decision 11), through the
@@ -716,14 +710,14 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				why = asset.Build == EEnsureResult::Building ? FString("it did not finish") : FString("it failed");
 			}
-			problems.Add(MakeProblem(Build001, asset.Data.MountPath, FString::Format("its build failed: {}", why)));
+			problems.Add(MakeProblem(DiagnosticCode("BUILD001"), asset.Data.MountPath, FString::Format("its build failed: {}", why)));
 		}
 		else if (service.GetFailure(asset.Data.Id64, why))
 		{
 			// Decision 54: a step that fails now keeps its last good output in service (Ensure answers Ready), which no longer
 			// matches the source. An editor may load it; a package must not ship it.
 			asset.Build = EEnsureResult::Failed;
-			problems.Add(MakeProblem(Build001, asset.Data.MountPath, FString::Format("its build failed: {} (the last good output it keeps in "
+			problems.Add(MakeProblem(DiagnosticCode("BUILD001"), asset.Data.MountPath, FString::Format("its build failed: {} (the last good output it keeps in "
 				"service is not cooked)", why)));
 		}
 	}
@@ -810,7 +804,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 		{
 			// The rebuild is a build step like step 6's, and a failed one is BUILD001 with its failure text wherever it fails
 			// (stage-1 orchestrator decision 3); only a copy that fails on its own below is uncoded.
-			problems.Add(MakeProblem(Build001, asset.Data.MountPath, FString::Format("its build failed: {} (it was built again because its "
+			problems.Add(MakeProblem(DiagnosticCode("BUILD001"), asset.Data.MountPath, FString::Format("its build failed: {} (it was built again because its "
 				"DDC value could not be copied: {})", *rebuildFailure, asset.Chunks.Error)));
 		}
 		else if (!asset.Chunks.bWritten)

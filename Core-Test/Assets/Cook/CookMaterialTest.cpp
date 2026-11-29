@@ -63,8 +63,6 @@ using namespace frt::assets;
 
 namespace
 {
-constexpr uint32 Build001 = DiagnosticCode("BUILD001");
-
 constexpr const char* RockTextureGuid = "0a1b2c3d4e5f4a6b8c7d9e0f1a2b3c4d";
 constexpr const char* MossTextureGuid = "1b2c3d4e5f6a4b7c9d8e0f1a2b3c4d5e";
 constexpr const char* UnusedTextureGuid = "2c3d4e5f6a7b4c8d8e9f1a2b3c4d5e6f";
@@ -551,7 +549,7 @@ TEST_F(CookMaterialTest, AMaterialWhoseBuildFailsFailsTheCookWithBuild001AndKeep
 	const SCookResult first = Cook(service, output);
 	EXPECT_FALSE(first.bSucceeded);
 	ASSERT_EQ(first.Problems.size(), 1u) << "without --keep-going the first failure ends the cook" << DescribeProblems(first.Problems).CStr();
-	EXPECT_EQ(first.Problems[0].Code, Build001) << DescribeProblems(first.Problems).CStr();
+	EXPECT_EQ(first.Problems[0].Code, DiagnosticCode("BUILD001")) << DescribeProblems(first.Problems).CStr();
 	EXPECT_FALSE(std::filesystem::exists(output)) << "a failed cook moves nothing into place";
 
 	SCookOptions options;
@@ -563,7 +561,7 @@ TEST_F(CookMaterialTest, AMaterialWhoseBuildFailsFailsTheCookWithBuild001AndKeep
 	{
 		const auto it = std::find_if(all.Problems.begin(), all.Problems.end(), [&] (const SDiagnostic& Problem)
 		{
-			return Problem.Code == Build001 && Problem.Subject == Subject;
+			return Problem.Code == DiagnosticCode("BUILD001") && Problem.Subject == Subject;
 		});
 		return it != all.Problems.end() ? &*it : nullptr;
 	};
@@ -597,7 +595,7 @@ TEST_F(CookMaterialTest, AMaterialWhoseBuildFailsFailsTheCookWithBuild001AndKeep
 	EXPECT_TRUE(onTexture->Message.Contains(FString::Format("needs '{}', and there is no build step for it", key(RockTextureGuid)).View()))
 		<< onTexture->Message.CStr();
 	EXPECT_EQ(build001("/Project/Матеріали/Добрий.frt"), nullptr) << described.CStr();
-	EXPECT_EQ(std::count_if(all.Problems.begin(), all.Problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Build001; }), 4)
+	EXPECT_EQ(std::count_if(all.Problems.begin(), all.Problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == DiagnosticCode("BUILD001"); }), 4)
 		<< described.CStr();
 
 	// Fixed - the cycle broken, the bases removed - the same materials cook.
