@@ -1,5 +1,5 @@
 // The legacy material read over the tree archive (Assets/Meta/LegacyMaterialReader.h; AssetManager-Design §14.1; M7
-// decisions 15, 36, 45; piece D7, which moves MaterialSerializeTest's reading cases here before the serializers go).
+// decisions 15, 36, 45; piece D7, which moved the reading cases of the legacy serializers' test here and deleted both).
 // Invariants: the version probe and the reader agree on what a file holds (a v2 or v3 file by the YAML reader, a v1 file by
 // the key:value reader, decoded as a text file, a UTF-16 one included; any other version, and YAML FRT's parser refuses, is
 // the named, derived default and false); the format's words - alpha modes and the raster state - read in any ASCII case,
@@ -8,11 +8,13 @@
 // spelling yaml-cpp has (an empty value, `~`, `null`, `Null`, `NULL`) leaves its field, group or colour component at the
 // default, a quoted "Null" is text, and booleans take yaml-cpp's words in a flexible case; a number only yaml-cpp took
 // (a quoted one) keeps the default, the one deliberate difference; the text form reads what the file form reads without
-// opening the file. Every case writes committed-style bytes into a temp directory with a non-ASCII name.
+// opening the file. Every case writes committed-style bytes into a temp directory with a non-ASCII name. The reader is a
+// dev tool since D7 (the migrations' reference read): in Release one case says so and skips.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
 
+#if FRT_WITH_DEV_TOOLS
 #include <filesystem>
 #include <optional>
 #include <system_error>
@@ -373,3 +375,10 @@ TEST_F(LegacyMaterialReader, AVersionNoReaderTakesAndYamlFrtsParserRefusesAreThe
 		EXPECT_EQ(read.Version, 5u) << "the derived state still follows";
 	}
 }
+#else
+TEST(LegacyMaterialReader, IsADevTool)
+{
+	GTEST_SKIP() << "the legacy material read is a dev tool since D7 (only the migrations and the field golden read a legacy "
+		"file)";
+}
+#endif

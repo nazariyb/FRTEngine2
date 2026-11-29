@@ -1,18 +1,18 @@
-// GetTextAssetVersion is the cheap probe that picks a text asset's reader (the material serializers'
-// CanRead): a version line the reader itself accepts must pass the probe too, or no reader takes the
-// file and it is not read at all.
+// GetTextAssetVersionFromText is the cheap probe that picks a text asset's reader (the legacy material reader's, the
+// legacy importer's, the Material builder's and the data document's dispatch): a version line the reader itself accepts
+// must pass the probe too, or no reader takes the file and it is not read at all. Its callers read a file once and decode
+// it as platform::ReadFileText's Detect decodes it (platform::DecodeTextFile over the stored bytes), so a version still
+// reads through a byte order mark and UTF-16. Since D7 no probe opens a file itself: every case here is a file's bytes,
+// decoded the callers' way in memory.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
 
-#include <filesystem>
-#include <system_error>
+#include <optional>
 
 #include "Assets/TextAssetIO.h"
 #include "Containers/String.h"
 #include "Platform/Platform.h"
-
-#include <Windows.h>
 
 using namespace frt;
 
@@ -31,55 +31,34 @@ FString MakeUtf16LeFile (FStringView Ascii)
 	return bytes;
 }
 
-// In a directory with a non-ASCII name, of this process's own (PlatformTest.cpp has the reasons).
-class TextAssetFileTest : public ::testing::Test
+// A file's stored bytes, decoded as the probe's callers decode them, probed.
+int32 VersionOf (FStringView Bytes)
 {
-protected:
-	void SetUp () override
-	{
-		Dir = std::filesystem::temp_directory_path() / FString::Format("FRT Assets Тест {}", GetCurrentProcessId()).ToPath();
-		std::error_code ec;
-		std::filesystem::remove_all(Dir, ec);
-		ASSERT_TRUE(std::filesystem::create_directories(Dir, ec)) << FString::FromUtf8Lossy(ec.message()).CStr();
-	}
-
-	void TearDown () override
-	{
-		std::error_code ec;
-		std::filesystem::remove_all(Dir, ec);
-	}
-
-	// Bytes as a file of its own, probed.
-	int32 VersionOf (FStringView Bytes)
-	{
-		const std::filesystem::path path = Dir / FString::Format("Asset{}.frtmat.yml", FileCount++).ToPath();
-		EXPECT_TRUE(platform::WriteFileText(path, Bytes));
-		return assets::text::GetTextAssetVersion(path);
-	}
-
-	std::filesystem::path Dir;
-	uint32 FileCount = 0u;
-};
+	const std::optional<FString> text = platform::DecodeTextFile(FString(Bytes));
+	EXPECT_TRUE(text.has_value()) << FString::Escape(Bytes).CStr();
+	return text ? assets::text::GetTextAssetVersionFromText(*text) : -1;
+}
 }
 
 
-TEST_F(TextAssetFileTest, VersionIsTheFirstKeysValue)
+TEST(TextAssetVersion, VersionIsTheFirstKeysValue)
 {
 	EXPECT_EQ(VersionOf("version: 3\nname: Brick\n"), 3);
 	EXPECT_EQ(VersionOf("# a comment line first\n\nversion: 2\n"), 2);
 	EXPECT_EQ(VersionOf("version = 1\r\nname = Brick\r\n"), 1);
 	EXPECT_EQ(VersionOf("name: Brick\nversion: 3\n"), 0) << "a file that does not open with its version has none";
 	EXPECT_EQ(VersionOf(""), 0);
-	EXPECT_EQ(assets::text::GetTextAssetVersion(Dir / "Missing.frtmat.yml"), 0);
 }
 
-TEST_F(TextAssetFileTest, VersionReadsThroughAByteOrderMark)
+TEST(TextAssetVersion, VersionReadsThroughAByteOrderMarkOnceDecoded)
 {
 	EXPECT_EQ(VersionOf("\xEF\xBB\xBF" "version: 3\n"), 3);
 	EXPECT_EQ(VersionOf(MakeUtf16LeFile("version: 1\nname: Brick\n")), 1);
+	EXPECT_EQ(assets::text::GetTextAssetVersionFromText("\xEF\xBB\xBF" "version: 3\n"), 0)
+		<< "text not decoded the callers' way keeps the BOM in its first key";
 }
 
-TEST_F(TextAssetFileTest, VersionIgnoresATrailingYamlComment)
+TEST(TextAssetVersion, VersionIgnoresATrailingYamlComment)
 {
 	// yaml-cpp reads each of these as 3: a comment is a '#' after whitespace.
 	EXPECT_EQ(VersionOf("version: 3  # bumped for v3\n"), 3);
@@ -87,7 +66,7 @@ TEST_F(TextAssetFileTest, VersionIgnoresATrailingYamlComment)
 	EXPECT_EQ(VersionOf("version: \"3\" # quoted\n"), 3);
 }
 
-TEST_F(TextAssetFileTest, MalformedVersionIsNone)
+TEST(TextAssetVersion, MalformedVersionIsNone)
 {
 	// Strict, unlike the strtol it replaced: a number's prefix is not taken for the number.
 	EXPECT_EQ(VersionOf("version: 3x\n"), 0);

@@ -1,5 +1,15 @@
 #include "Assets/Meta/LegacyMaterialReader.h"
 
+
+/**
+ * The legacy material read (LegacyMaterialReader.h; dev only since D7). The YAML formats (v2, v3) are read by the material
+ * visitor the legacy serializers had (deleted in D7, with yaml-cpp's archives), here over CTreeReadArchive and ParseYaml's
+ * tree instead of yaml-cpp; the v1 key:value lines by the line reader the legacy text serializer had. The words of the
+ * raster state are the format's, read as the serializers read them (nothing reads the fields since M7, but SMaterial keeps
+ * them for ABI 9 and the reader hands out what the library always did).
+ */
+#if FRT_WITH_DEV_TOOLS
+
 #include <optional>
 
 #include "Enum.h"
@@ -14,13 +24,6 @@
 #include "Unicode/Ascii.h"
 
 
-/**
- * The legacy material read (LegacyMaterialReader.h). The YAML formats (v2, v3) are read by the material visitor the legacy
- * serializers had (Graphics/Render/Serializers/MaterialSerialize.cpp until D7 deletes it), here over CTreeReadArchive and
- * ParseYaml's tree instead of yaml-cpp; the v1 key:value lines by the line reader CMaterialLegacyTextSerializer had. The
- * words of the raster state are the format's, read as the serializers read them (nothing reads the fields since M7, but
- * SMaterial keeps them for ABI 9 and the reader hands out what the library always did).
- */
 namespace frt::assets
 {
 namespace
@@ -409,3 +412,5 @@ bool ReadLegacyMaterialFile (const std::filesystem::path& File, const graphics::
 	return ReadLegacyMaterialText(text.has_value() ? text->View() : FStringView(), File, Default, Out, Error);
 }
 }
+
+#endif
