@@ -39,6 +39,7 @@
 #include "Graphics/Render/MaterialUseRecorder.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
+#include "Platform/Process.h"
 
 #if FRT_WITH_DEV_TOOLS
 #include "Assets/AssetRegistry.h"

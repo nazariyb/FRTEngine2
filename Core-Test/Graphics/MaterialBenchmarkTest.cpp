@@ -23,6 +23,8 @@
 #include "Assets/BenchmarkBudget.h"
 #include "Graphics/MaterialStageWorld.h"
 
+#include "Graphics/Render/Material.h"
+
 #if FRT_WITH_DEV_TOOLS
 #include "Assets/Catalog/Catalog.h"
 #include "Assets/DerivedDataCache.h"
