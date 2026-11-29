@@ -11,9 +11,11 @@
  *    its meta;
  * 2. per file, its bytes from one unchanged version (the write's precondition), its refusals - comments, a texture path
  *    that resolves to nothing, a partial colour without recordings (material-refs), a body below v4 or a `.frt` already
- *    at the new path (documents) - and the two reads it compares over SMaterial{} and every default the `--material-uses`
- *    recordings record for its GUID, through ApplyMaterialData (the bridge's apply, decision 4) and DiffMaterialFields
- *    (decision 36's fields; texture fields as the mount paths of the files they open);
+ *    at the new path (documents), a rewrite past the op journal's step limit (FitsOpJournalFrame: the writer would refuse
+ *    the root's whole op; a referrer's hint refresh that large is left out with a warning instead) - and the two reads it
+ *    compares over SMaterial{} and every default the `--material-uses` recordings record for its GUID, through
+ *    ApplyMaterialData (the bridge's apply, decision 4) and DiffMaterialFields (decision 36's fields; texture fields as the
+ *    mount paths of the files they open);
  * 3. any difference aborts the root with nothing written (SMigrateResult::Error); every refused file goes in Refused with
  *    a problem saying why, and the others are written as one journalled op of the root's writer (RunAssetOp: material-refs
  *    WriteFiles; documents the Moves of PlanMoveAssets, which append the old path to each meta's FormerPaths, then the
@@ -49,7 +51,9 @@
 #include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/LegacyMaterialReader.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/OpJournal.h"
 #include "Assets/Pipeline/Importers/LegacyMaterialTree.h"
+#include "Assets/RecordFrames.h"
 #include "Assets/Pipeline/Importers/LegacyTextReader.h"
 #include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
@@ -158,6 +162,14 @@ constexpr int32 HeaderVersion = 4;
 	step.Prior = EAssetOpPrior::Holds;
 	step.PriorHash = Prior;
 	return step;
+}
+
+// Why Step cannot be one step of the root's op (FitsOpJournalFrame): the writer refuses a whole op that holds it, so such a
+// write is never planned (DocumentWriters.h), in DocumentWriters' words.
+[[nodiscard]] FString DescribeTooLarge (FStringView MountPath, const SAssetOpStep& Step)
+{
+	return FString::Format("{} would be {} MiB written, past the {} MiB the operation journal holds in one step", ToDisplayText(MountPath),
+		(Step.Bytes.size() + (1u << 20u) - 1u) >> 20u, record_frames::MaxPayloadBytes >> 20u);
 }
 
 // One legacy material of the root, as planned.
@@ -775,9 +787,9 @@ SMigrateResult MigrateMaterialRefs (const SMigrateContext& Context)
 			migration.Refuse(material.MountPath, FString::Format("{} cannot be written canonically: {}", ToDisplayText(material.MountPath), error));
 			continue;
 		}
-		if (!FitsOpJournalFrame(MakeWrite(material.MountPath, material.NewText, material.Hash)))
+		if (const SAssetOpStep step = MakeWrite(material.MountPath, material.NewText, material.Hash); !FitsOpJournalFrame(step))
 		{
-			migration.Refuse(material.MountPath, FString::Format("{} would be too large for one journalled step", ToDisplayText(material.MountPath)));
+			migration.Refuse(material.MountPath, DescribeTooLarge(material.MountPath, step) + ": settle it by hand");
 			continue;
 		}
 		planned.push_back(&material);
@@ -865,6 +877,20 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 		{
 			continue;
 		}
+		// The `.frt` as its own hints leave it: one the journal cannot hold in a step is refused here, before any other
+		// material's hints name its new path (the refresh below can change only hint text).
+		FString text;
+		FString error;
+		if (!EmitMaterial(material.Read.Tree, text, error))
+		{
+			migration.Refuse(material.MountPath, FString::Format("{} cannot be written canonically: {}", ToDisplayText(material.MountPath), error));
+			continue;
+		}
+		if (const SAssetOpStep step = MakeWrite(material.NewPath, text, material.Hash); !FitsOpJournalFrame(step))
+		{
+			migration.Refuse(material.MountPath, DescribeTooLarge(material.NewPath, step) + ": settle it by hand");
+			continue;
+		}
 		planned.push_back(&material);
 	}
 
@@ -888,6 +914,11 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 		if (!edit.Finish(tree, &editError) || !EmitMaterial(tree, material->NewText, error))
 		{
 			return migration.Abort(*material, FString::Format("(its .frt cannot be written: {}{})", editError.Message, error));
+		}
+		if (const SAssetOpStep step = MakeWrite(material->NewPath, material->NewText, material->Hash); !FitsOpJournalFrame(step))
+		{
+			return migration.Abort(*material, FString::Format("(its .frt cannot be written once its hints name the renamed materials: {})",
+				DescribeTooLarge(material->NewPath, step)));
 		}
 		// The Material.Legacy read of the old bytes, the Document read of the new ones.
 		CDataTree document;
@@ -925,8 +956,7 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 	struct SHintRewrite
 	{
 		FString MountPath;
-		FString Text;
-		hash::SContentHash Prior;
+		SAssetOpStep Step;
 	};
 	std::vector<SHintRewrite> hints;
 	{
@@ -980,7 +1010,15 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 					"{} cannot be rewritten ({}): its hints to the renamed materials keep their old paths", ToDisplayText(referrer), error.Message)));
 				continue;
 			}
-			hints.push_back({ referrer, std::move(text), document.Hash });
+			SAssetOpStep step = MakeWrite(referrer, text, document.Hash);
+			if (!FitsOpJournalFrame(step))
+			{
+				// In the op it would make the writer refuse every material's Move too, on every run (DocumentWriters.h).
+				migration.Out.Problems.push_back(MakeProblem(*Context.Mounts, ESeverity::Warning, 0u, referrer, DescribeTooLarge(referrer, step)
+					+ ": its hints to the renamed materials keep their old paths (the GUIDs still resolve)"));
+				continue;
+			}
+			hints.push_back({ referrer, std::move(step) });
 			migration.Print(FString::Format("  {}  {} (references to renamed materials name their new paths)", Context.bDryRun ? "would refresh" : "refresh",
 				ToDisplayText(referrer)));
 			migration.PrintJson(json::CJsonObject().AddString("kind", "hints").AddString("step", "documents.material").AddString("path", referrer)
@@ -1027,9 +1065,9 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 		{
 			op.Steps.push_back(MakeWrite(material->NewPath, material->NewText, material->Hash));
 		}
-		for (const SHintRewrite& hint : hints)
+		for (SHintRewrite& hint : hints)
 		{
-			op.Steps.push_back(MakeWrite(hint.MountPath, hint.Text, hint.Prior));
+			op.Steps.push_back(std::move(hint.Step));
 			touched.push_back(hint.MountPath);
 		}
 		if (!migration.RunOp(std::move(op), paths, touched))

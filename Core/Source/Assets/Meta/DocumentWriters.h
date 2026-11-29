@@ -49,7 +49,8 @@
  *
  * A rewrite whose journal frame would pass the op journal's limit (FitsOpJournalFrame, 16 MiB a step) is never planned: the
  * writer would refuse its whole op, so resave reports it alone, the dedupe leaves that document as it is (its meta still
- * takes the new GUID) and the pin refuses with that reason.
+ * takes the new GUID), the pin refuses with that reason, both material migrations refuse that material, and `migrate
+ * documents` leaves such a referrer's hints as they are (a warning; the GUIDs still resolve).
  *
  * Threads. The planners (PlanDocumentGuidRemap, PlanRowPin(s), PlanResaveDocuments, ReadDocumentForWrite) read files and
  * the type registry only: run them on a worker or in a tool, with a view acquired for them when they take one, between

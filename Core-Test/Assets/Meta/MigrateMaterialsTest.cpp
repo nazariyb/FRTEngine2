@@ -12,7 +12,8 @@
 //   before anything is written;
 // - documents renames each v4-header file and its meta in one Move call (the GUID kept, the old path appended to
 //   FormerPaths), writes the canonical `.frt` where the Move put it, lists a `name:` that is not the stem, refreshes the
-//   path hint of a `.frt` document's reference to a renamed material, refuses a file below v4 and one whose `.frt` exists
+//   path hint of a `.frt` document's reference to a renamed material (a referrer whose rewrite would pass the op journal's
+//   step limit keeps its hint, with a warning, and blocks no rename), refuses a file below v4 and one whose `.frt` exists
 //   (naming both paths), and after it the old spelling resolves to the new file through FormerPaths; a Move the VCS
 //   refuses is VCS002 and writes nothing; through git's provider git finds each rename, and under None (no VCS) both steps
 //   write the same files;
@@ -608,6 +609,40 @@ TEST(MigrateMaterials, DocumentsRenamesFileAndMetaInOneMoveKeepsTheGuidWritesThe
 	EXPECT_TRUE(second.bComplete) << Describe(second).CStr();
 	EXPECT_EQ(second.Changed, 0u);
 	EXPECT_EQ(SnapshotFiles(project.Root()), before);
+}
+
+// A referrer whose hint refresh would pass the op journal's 16 MiB step is left out of the op with a warning (its hint keeps
+// the old path, and the GUID still resolves): in the op it would make the writer refuse every material's Move, on every run.
+// The material is renamed and the part is complete. Longer than ~2 s for a reason: the step limit is 16 MiB, so 17 MB of
+// YAML are parsed twice (the registry's Analyze and the hint pass), ~3 s in Development; Debug, where that takes far longer,
+// skips it (the check is configuration-independent), and Release has no migrations.
+TEST(MigrateMaterials, AReferrerTooLargeForOneJournalStepKeepsItsHintWhileTheMaterialIsRenamed)
+{
+#if FRT_BUILD_DEBUG
+	GTEST_SKIP() << "17 MB of YAML parsed twice takes over a minute in Debug: Development runs this test";
+#else
+	CMaterialProject project("Завеликий документ");
+	project.WriteAsset("Materials/Камінь.frtmat.yml", StoneV4, StoneGuid);
+	// An unknown key holds the bulk: kept verbatim by the rewrite, so the refreshed document stays past the limit.
+	const FString big = FString::Format("$type: frt.Material\n$version: 4\nbase: {{ $asset: {}, path: /Project/Materials/Камінь.frtmat.yml }}\n"
+		"Bulk: {}\n", StoneGuid, FString::Repeat("xxxxxxxxxxxxxxxx", 1024u * 1024u + 4096u));
+	project.WriteAsset("Materials/Big.frt", big, ChildGuid);
+	CMigrateRig rig(project, true);
+	ASSERT_TRUE(rig.bOpened);
+	const SMigrateResult result = rig.Documents();
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_TRUE(result.Refused.empty()) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 1u) << "the material alone";
+	EXPECT_EQ(project.Read("Materials/Камінь.frt"), StoneFrt);
+	EXPECT_FALSE(project.Exists("Materials/Камінь.frtmat.yml"));
+	const SDiagnostic* tooLarge = FindProblem(result, "/Project/Materials/Big.frt");
+	ASSERT_NE(tooLarge, nullptr) << Describe(result).CStr();
+	EXPECT_EQ(tooLarge->Severity, ESeverity::Warning);
+	EXPECT_TRUE(tooLarge->Message.Contains("past the 16 MiB the operation journal holds in one step")) << tooLarge->Message.CStr();
+	EXPECT_TRUE(tooLarge->Message.Contains("keep their old paths")) << tooLarge->Message.CStr();
+	EXPECT_FALSE(rig.Output.Has("Big.frt")) << rig.Output.Joined().CStr();
+	EXPECT_TRUE(project.Read("Materials/Big.frt") == big) << "the referrer is left as it was";
+#endif
 }
 
 // documents refuses a file still below v4, and one whose `.frt` exists already (naming both paths), and moves the rest.
