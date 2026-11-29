@@ -1,6 +1,7 @@
 #include "Assets/Cook/Cooker.h"
 
 #include <algorithm>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <optional>
@@ -27,8 +28,11 @@
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Types/CookedContainer.h"
 #include "Assets/Validation/DataValidator.h"
+#include "Hash/Compression.h"
 #include "Log/Log.h"
+#include "Platform/BlockingFileReader.h"
 #include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -45,7 +49,7 @@ std::filesystem::path GetCookedDir (const std::filesystem::path& Root, ETarget T
 
 namespace
 {
-// What the cook makes of a kind (decision 32): converted, copied raw by the packager, or neither.
+// What the cook makes of a kind (M6 decision 32, M7 decision 35): converted, copied raw by the packager, or neither.
 enum class ECookKind : uint8
 {
 	Cooked,
@@ -60,17 +64,70 @@ enum class ECookKind : uint8
 		case EAssetTypeIndex::Raw:
 		case EAssetTypeIndex::DataAsset:
 		case EAssetTypeIndex::DataTable:
+		case EAssetTypeIndex::Material:   // M7
 			return ECookKind::Cooked;
-		case EAssetTypeIndex::Texture:
-		case EAssetTypeIndex::Model:
-		case EAssetTypeIndex::Mesh:
-		case EAssetTypeIndex::Material:
+		case EAssetTypeIndex::Texture:    // M8
+		case EAssetTypeIndex::Model:      // M9a
+		case EAssetTypeIndex::Mesh:       // M9a
 		case EAssetTypeIndex::InputActionMap:
 		case EAssetTypeIndex::InputAction:
 			return ECookKind::Raw;
 		default:
 			return ECookKind::None;
 	}
+}
+
+// BUILD001, "failed or crashed build step" (design §13.4): every failed build step of a cooked asset, those the scheduler
+// fails without running a builder (a cycle, a dependency with no build step) included, with the step's failure text
+// (S1 orchestrator decision 3). Spelled here, as in Pipeline/Builders/MaterialBuilder.cpp, until
+// Assets/AssetDiagnosticCodes.h holds it beside Docs/Assets.md's BUILD001 row.
+constexpr uint32 Build001 = DiagnosticCode("BUILD001");
+
+/**
+ * The imports of a cooked asset's Header chunk - §11.3's SCookedImport table, what the asset references as authored (a
+ * zero GUID: the asset itself) - read back from its chunk file as the package ships it (M7 decision 11). A Header that is
+ * no cooked container (no 'FRTC' magic: a test builder's) imports nothing; one whose table does not fit its chunk, or a
+ * chunk that cannot be read, is false with the reason.
+ */
+bool ReadHeaderImports (const std::filesystem::path& ChunkFile, const SCookedChunkDesc& Header, std::vector<SAssetId>& Out, FString& OutError)
+{
+	Out.clear();
+	std::vector<uint8> stored(Header.StoredSize);
+	platform::CBlockingFileReader reader;
+	if (!reader.Open(ChunkFile, &OutError) || (Header.StoredSize > 0u && !reader.ReadExactAt(Header.Offset, stored, &OutError)))
+	{
+		return false;
+	}
+	reader.Close();
+	std::optional<std::vector<uint8>> inflated;
+	if (Header.Codec == EChunkCodec::Zstd)
+	{
+		inflated = compression::DecompressZstd(stored, Header.RawSize);
+		if (!inflated)
+		{
+			OutError = FString::Format("its Header's {} stored bytes are no zstd frame of {} bytes", Header.StoredSize, Header.RawSize);
+			return false;
+		}
+	}
+	const std::span<const uint8> bytes = inflated ? std::span<const uint8>(*inflated) : std::span<const uint8>(stored);
+	if (bytes.size() < CookedDataHeaderBytes || bytes[0] != 'F' || bytes[1] != 'R' || bytes[2] != 'T' || bytes[3] != 'C')
+	{
+		return true;
+	}
+	const uint64 count = ReadCookedLe(bytes, 12u, 4u);
+	if (CookedDataHeaderBytes + count * CookedImportBytes > bytes.size())
+	{
+		OutError = FString::Format("its Header's import table of {} entries does not fit its {} bytes", count, bytes.size());
+		return false;
+	}
+	for (uint64 i = 0u; i < count; ++i)
+	{
+		const uint64 at = CookedDataHeaderBytes + i * CookedImportBytes;
+		SAssetId& import = Out.emplace_back();
+		std::memcpy(import.Guid.Bytes, bytes.data() + at, SGuid::Size);
+		import.SubId = ReadCookedLe(bytes, at + SGuid::Size, 8u);
+	}
+	return true;
 }
 
 [[nodiscard]] FStringView GetAssetTypeName (EAssetTypeIndex AssetType) noexcept
@@ -385,7 +442,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 		return options.MoveForTest != nullptr ? options.MoveForTest(From, To, OutError) : platform::MoveFileNoReplace(From, To, OutError);
 	};
 
-	// 0. A cook that ended between its two moves (step 10: a crash, a restore that failed) left the last good cook only in
+	// 0. A cook that ended between its two moves (step 11: a crash, a restore that failed) left the last good cook only in
 	// <Target>.old. It goes back first, so <Target> holds the last good cook whatever this one does.
 	const std::filesystem::path old = WithSuffix(Desc.OutputDir, ".old");
 	{
@@ -401,7 +458,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 		}
 	}
 
-	// 1. The cook set: every included record of a kind M6 cooks, less the excluded ones (decision 32).
+	// 1. The cook set: every included record of a kind the cook converts, less the excluded ones (decision 32).
 	std::vector<SRecordId> records;
 	view.ForEachRecord([&records] (SRecordId Record) { records.push_back(Record); });
 	std::vector<SCookAsset> assets;
@@ -543,7 +600,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			}
 			if (Edge.To.IsSubEntry() && !bRow)
 			{
-				cook001(to.MountPath, "a sub-asset of a cooked kind, which M6 does not cook");
+				cook001(to.MountPath, "a sub-asset of a cooked kind, which the cook does not convert yet");
 				return;
 			}
 			if (byId.contains(ownerData.Id64.Value))
@@ -579,8 +636,10 @@ SCookResult RunCook (const SCookDesc& Desc)
 	// paths with one hash are two different texts: a real collision, COOK002.
 	uint64 (*const hashPath) (FStringView) = options.PathHashForTest != nullptr ? options.PathHashForTest : &cooked_registry::HashCookedText;
 	std::vector<std::vector<FString>> paths(assets.size());
+	// Each PATHS key -> (the index of the record it goes to, the path): a cooked asset's index into assets, a raw record's
+	// assets.size() + its index (step 8 adds those).
+	std::unordered_map<uint64, std::pair<uint32, FString>> byHash;
 	{
-		std::unordered_map<uint64, std::pair<uint32, FString>> byHash;
 		for (uint32 i = 0u; i < assets.size(); ++i)
 		{
 			const SCookAsset& asset = assets[i];
@@ -633,6 +692,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 		}
 		return bDone;
 	});
+	// Each failed step is BUILD001 with the step's failure text: a builder's (its own diagnostics, codes included) or the
+	// scheduler's, which ran no builder ("cycle: A:<id> -> ...", "needs 'A:<id>', and there is no build step for it").
 	for (SCookAsset& asset : assets)
 	{
 		FString why;
@@ -642,15 +703,15 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				why = asset.Build == EEnsureResult::Building ? FString("it did not finish") : FString("it failed");
 			}
-			problems.Add(MakeProblem(0u, asset.Data.MountPath, FString::Format("its build failed: {}", why)));
+			problems.Add(MakeProblem(Build001, asset.Data.MountPath, FString::Format("its build failed: {}", why)));
 		}
 		else if (service.GetFailure(asset.Data.Id64, why))
 		{
 			// Decision 54: a step that fails now keeps its last good output in service (Ensure answers Ready), which no longer
 			// matches the source. An editor may load it; a package must not ship it.
 			asset.Build = EEnsureResult::Failed;
-			problems.Add(MakeProblem(0u, asset.Data.MountPath, FString::Format("its build failed: {} (the last good output it keeps in service "
-				"is not cooked)", why)));
+			problems.Add(MakeProblem(Build001, asset.Data.MountPath, FString::Format("its build failed: {} (the last good output it keeps in "
+				"service is not cooked)", why)));
 		}
 	}
 	if (problems.ShouldStop())
@@ -738,7 +799,84 @@ SCookResult RunCook (const SCookDesc& Desc)
 		}
 	}
 
-	// 8. The cooked registry.
+	// 8. Raw records (M7 decision 11): every asset of a kind the packager copies raw that a cooked asset's Header imports - its
+	// SCookedImport table, so a material built from a legacy file is covered as one built from a document is: one rule, no
+	// type check - each once, by its canonical id (an import names a consolidated GUID through the registry's alias index).
+	// It goes into the cooked registry with no chunk, its mount path in NAMES and its own PATHS entry (unless another live
+	// record's path equals it under the fold, as for a cooked record), so a package turns the id a material holds back into
+	// the file it ships (Assets/Catalog/RawFilePaths.h). An import that names nothing, or a cooked asset, adds none: the
+	// closure and the builder judge those.
+	struct SRawRecord
+	{
+		SAssetData Data;
+		std::vector<FString> Paths;
+	};
+	std::map<uint64, SRawRecord> raw;   // by SAssetId64: id order, so the step is deterministic
+	std::unordered_map<uint64, bool> collided;   // raw-kind ids that are a cooked asset's id too (COOK002, said once)
+	for (const SCookAsset& asset : assets)
+	{
+		if (!asset.Chunks.bWritten || asset.Chunks.Chunks.empty())
+		{
+			continue;
+		}
+		std::vector<SAssetId> imports;
+		FString error;
+		if (!ReadHeaderImports(contentDir / GetLooseChunkPath(asset.Data.Id64).ToPath(), asset.Chunks.Chunks[0], imports, error))
+		{
+			problems.Add(MakeProblem(0u, asset.Data.MountPath, FString::Format("its Header's imports cannot be read: {}", error)));
+			continue;
+		}
+		for (const SAssetId& import : imports)
+		{
+			SAssetData data;
+			const std::optional<SRecordId> record = import.Guid.IsValid() ? view.Find(import) : std::nullopt;   // a zero GUID: itself
+			if (!record || !view.GetRecord(*record, data) || GetCookKind(data.AssetType) != ECookKind::Raw || raw.contains(data.Id64.Value))
+			{
+				continue;
+			}
+			if (const auto it = byId.find(data.Id64.Value); it != byId.end())
+			{
+				if (collided.emplace(data.Id64.Value, true).second)
+				{
+					problems.Add(MakeProblem(Cook002, data.MountPath, FString::Format("{} and {} have one SAssetId64 {:016x}",
+						assets[it->second].Data.MountPath, data.MountPath, data.Id64.Value)));
+				}
+				continue;
+			}
+			// A sub-asset's path ("file#label") is ambiguous when its file's is.
+			SAssetData file;
+			const FStringView filePath = data.Record.IsSubEntry() && view.GetRecord(view.GetOwner(*record), file) ? file.MountPath.View()
+				: data.MountPath.View();
+			uint32 row = InvalidRow;
+			SRawRecord& entry = raw.emplace(data.Id64.Value, SRawRecord { data, {} }).first->second;
+			if (FindRecordRowsPortable(tables, filePath, row) <= 1u)
+			{
+				entry.Paths.push_back(data.MountPath);
+			}
+		}
+	}
+	{
+		std::vector<FStringView> rawNames;   // by index - assets.size(), as byHash numbers raw records
+		for (const auto& [id, entry] : raw)
+		{
+			const uint32 index = static_cast<uint32>(assets.size() + rawNames.size());
+			rawNames.push_back(entry.Data.MountPath.View());
+			for (const FString& path : entry.Paths)
+			{
+				const uint64 key = hashPath(path.View());
+				if (const auto [it, bAdded] = byHash.emplace(key, std::pair(index, path)); !bAdded && it->second.first != index)
+				{
+					const uint32 owner = it->second.first;
+					const FStringView other = owner < assets.size() ? assets[owner].Data.MountPath.View() : rawNames[owner - assets.size()];
+					problems.Add(MakeProblem(Cook002, entry.Data.MountPath, FString::Format("the paths {} ({}) and {} ({}) have one hash {:016x}",
+						it->second.second, other, path, entry.Data.MountPath, key)));
+				}
+			}
+		}
+	}
+	result.RawRecords = static_cast<uint32>(raw.size());
+
+	// 9. The cooked registry.
 	SCookedRegistryDesc registry;
 	registry.Target = target;
 	registry.bDebugNames = options.bDebugNames;
@@ -806,9 +944,45 @@ SCookResult RunCook (const SCookDesc& Desc)
 				record.DebugName = data.MountPath;
 			}
 		}
+		// The raw records: no chunk, no dependency, no primary name; their mount path always in NAMES (decision 11).
+		for (const auto& [id, entry] : raw)
+		{
+			const SAssetData& data = entry.Data;
+			SCookedRecordDesc& record = registry.Records.emplace_back();
+			record.Id = data.Id;
+			record.AssetType = FString(GetAssetTypeName(data.AssetType));
+			describe(DescribeCookedAssetType(data.AssetType));
+			if (std::optional<SCookedTypeDesc> type = DescribeCookedReflectedType(data.Type))
+			{
+				record.Type = type->Name;
+				describe(std::move(type));
+			}
+			record.Flags = cooked_registry::RecordFlagRaw;
+			record.DebugName = data.MountPath;
+			record.Paths = entry.Paths;
+		}
+		// The record an alias's canonical id names: a cooked asset (by its main asset: a table's row aliases) or a raw record.
+		const auto ownerOf = [&] (uint64 CanonicalAsset, uint64 Canonical) -> FStringView
+		{
+			if (const auto it = byId.find(CanonicalAsset); it != byId.end())
+			{
+				return assets[it->second].Data.MountPath.View();
+			}
+			const auto it = raw.find(Canonical);
+			return it != raw.end() ? it->second.Data.MountPath.View() : FStringView();
+		};
+		const auto recordAt = [&] (uint64 Id) -> FStringView
+		{
+			if (const auto it = byId.find(Id); it != byId.end())
+			{
+				return assets[it->second].Data.MountPath.View();
+			}
+			const auto it = raw.find(Id);
+			return it != raw.end() ? it->second.Data.MountPath.View() : FStringView();
+		};
 		// Aliases: the registry's live redirects (consolidated GUIDs, renamed sub-assets and rows, pinned rows) and, where a
-		// mount's Safety.IdLedger is on, its ledger's entries, each kept when the asset it names is cooked; then the tables'
-		// row-key aliases.
+		// mount's Safety.IdLedger is on, its ledger's entries, each kept when the asset it names is cooked or is a raw record
+		// (a material may import a texture by its former GUID); then the tables' row-key aliases.
 		std::vector<MountId> mounts;
 		std::vector<std::filesystem::path> ledgerRoots;
 		for (const SMount& mount : Desc.Registry->GetMounts().GetMounts())
@@ -837,26 +1011,22 @@ SCookResult RunCook (const SCookDesc& Desc)
 				continue;   // a former primary name is M10's (PRIMARY's FormerNames)
 			}
 			const uint64 canonicalAsset = MakeAssetId64(SAssetId { entry.Canonical.Guid, 0u }).Value;
-			if (!byId.contains(canonicalAsset))
-			{
-				continue;
-			}
 			const uint64 alias = MakeAssetId64(entry.Retired).Value;
 			const uint64 canonical = MakeAssetId64(entry.Canonical).Value;
-			if (alias == canonical)
+			const FStringView owner = ownerOf(canonicalAsset, canonical);
+			if (owner.IsEmpty() || alias == canonical)
 			{
 				continue;
 			}
-			if (byId.contains(alias))
+			if (const FStringView taken = recordAt(alias); !taken.IsEmpty())
 			{
-				problems.Add(MakeProblem(Cook002, assets[byId.at(canonicalAsset)].Data.MountPath, FString::Format("the alias {} is the id of {}",
-					FormatLedgerId(entry.Retired), assets[byId.at(alias)].Data.MountPath)));
+				problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} is the id of {}", FormatLedgerId(entry.Retired), taken)));
 				continue;
 			}
 			if (const auto [it, bAdded] = aliases.emplace(alias, canonical); !bAdded && it->second != canonical)
 			{
-				problems.Add(MakeProblem(Cook002, assets[byId.at(canonicalAsset)].Data.MountPath, FString::Format("the alias {} resolves to {:016x} "
-					"and {:016x}", FormatLedgerId(entry.Retired), it->second, canonical)));
+				problems.Add(MakeProblem(Cook002, owner, FString::Format("the alias {} resolves to {:016x} and {:016x}", FormatLedgerId(entry.Retired),
+					it->second, canonical)));
 			}
 		}
 		// Each table's row-key aliases, so ResolveRow finds a pinned or renamed row by its key as dev's FindTableRow does
@@ -880,7 +1050,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			AppendRowKeyAliases(asset.Data.Id.Guid, rows, rowAliases);
 			for (const auto& [alias, canonical] : rowAliases)
 			{
-				if (!byId.contains(alias.Value))
+				if (recordAt(alias.Value).IsEmpty())
 				{
 					aliases.emplace(alias.Value, canonical.Value);
 				}
@@ -902,7 +1072,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 		result.RegistryBytes = registryBytes.size();
 	}
 
-	// 9. The report and the converted sources.
+	// 10. The report and the converted sources.
 	result.Report.CookId = result.CookId.IsValid() ? result.CookId.ToString() : FString();
 	for (const SCookAsset& asset : assets)
 	{
@@ -938,7 +1108,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 		return finish();
 	}
 
-	// 10. Written, then moved into place: the last good cook stays until this one is whole.
+	// 11. Written, then moved into place: the last good cook stays until this one is whole.
 	FString sources;
 	for (const FString& source : result.CookedSources)
 	{

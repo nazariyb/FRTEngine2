@@ -20,7 +20,7 @@
 //   files listing one former path the first in path order wins, and a cooked file's former path that is a live
 //   non-cooked file's path resolves to nothing - none of it COOK002.
 // - a build that fails now fails the cook even though the build service keeps its last good output in service
-//   (decision 54), and the last good cook stays in place.
+//   (decision 54) - BUILD001 from M7 - and the last good cook stays in place.
 // - a cook whose new output cannot be moved into place puts the last good one back from <Target>.old; when that fails
 //   too, the next cook moves the lone <Target>.old back first, whether it succeeds or not (a seam makes the moves fail).
 // - cooks into an output whose chunk files lie past MAX_PATH replace each other and leave no <Target>.tmp or <Target>.old;
@@ -793,6 +793,7 @@ TEST_F(CookTest, ABuildThatFailsNowFailsTheCookThoughTheServiceKeepsItsLastGoodO
 	EXPECT_FALSE(stale.bSucceeded);
 	ASSERT_EQ(stale.Problems.size(), 1u) << DescribeProblems(stale.Problems).CStr();
 	EXPECT_EQ(stale.Problems[0].Subject, "/Project/Збірка.cookup");
+	EXPECT_EQ(stale.Problems[0].Code, DiagnosticCode("BUILD001")) << "a failed build step (M7, stage-1 orchestrator decision 3)";
 	EXPECT_TRUE(stale.Problems[0].Message.Contains("its build failed")) << stale.Problems[0].Message.CStr();
 	EXPECT_TRUE(SameFiles(kept, output)) << "the last good cook stays in place";
 	EXPECT_FALSE(std::filesystem::exists(FString::FromPath(output).Append(".tmp").ToPath()));

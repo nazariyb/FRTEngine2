@@ -5,7 +5,9 @@
 // template in the checkout, scanned in place by a reader that writes nothing there, are cooked for Win64-D3D12 over one
 // temp DDC into the test's temp tree: every chunk file, Content/AssetRegistry.bin and Metadata/CookedSources.txt are
 // byte for byte the same, and the second cook builds nothing (no build key depends on where the template lies). Blank's
-// documents are of its module's types, registered from its own BlankData.h as its module registers them.
+// documents are of its module's types, registered from its own BlankData.h as its module registers them. From M7 (piece
+// I7) the materials are among the cooked assets of both cooks - each listed in CookedSources.txt - and every texture a
+// material imports has a raw record (Demo's; Blank's materials import none) whose mount path names the template's file.
 // The cook drives the dev pipeline: in Release these tests skip, saying so. Each test copies the engine's content (7 MB,
 // the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice.
 #include <gtest/gtest.h>
@@ -24,6 +26,7 @@
 #include <vector>
 
 #include "Assets/AssetRegistry.h"
+#include "Assets/Catalog/CookedRegistry.h"
 #include "Assets/Cook/Cooker.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Discovery/Mounts.h"
@@ -168,9 +171,10 @@ std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
 
 /**
  * Template copied into a case-sensitive directory and the checkout's own, cooked over one DDC (the copy first: its cook
- * builds) and compared. Skips where the volume cannot make a directory case-sensitive.
+ * builds) and compared, materials included; bTextured: its materials import textures, which get raw records. Skips where
+ * the volume cannot make a directory case-sensitive.
  */
-void ExpectTheCopyCooksAsTheOriginal (FStringView Template)
+void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 {
 	const test::registry::CCheckoutCopy copy(FString::Format("Cook {} Регістр 大小写", Template).View(), Template, true);
 	if (!copy.bIsCaseSensitive)
@@ -209,6 +213,56 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template)
 	EXPECT_EQ(second.Builds.Builds, 0u) << "the second cook finds every output in the DDC: no build key depends on where the template lies";
 	EXPECT_EQ(first.CookId, second.CookId);
 	EXPECT_TRUE(SameCook(copyCook, originalCook));
+
+	// M7: the materials are cooked, in both cooks alike, and CookedSources.txt lists each (the packager drops their sources).
+	const auto materials = [] (const SCookResult& Result)
+	{
+		std::vector<FString> paths;
+		for (const SCookReportAsset& asset : Result.Report.Assets)
+		{
+			if (asset.AssetType == "frt.Material")
+			{
+				paths.push_back(asset.Path);
+			}
+		}
+		return paths;
+	};
+	const std::vector<FString> cookedMaterials = materials(first);
+	EXPECT_FALSE(cookedMaterials.empty()) << FString(Template).CStr() << "'s materials are cooked";
+	EXPECT_EQ(cookedMaterials, materials(second));
+	for (const FString& material : cookedMaterials)
+	{
+		EXPECT_NE(std::find(first.CookedSources.begin(), first.CookedSources.end(), material), first.CookedSources.end()) << material.CStr();
+	}
+	// Each imported texture has a raw record, whose mount path names the template's file.
+	EXPECT_EQ(first.RawRecords, second.RawRecords);
+	if (bTextured)
+	{
+		EXPECT_GT(first.RawRecords, 0u) << FString(Template).CStr() << "'s materials import textures";
+	}
+	else
+	{
+		EXPECT_EQ(first.RawRecords, 0u) << FString(Template).CStr() << "'s materials import no texture";
+	}
+	CCookedRegistry registry;
+	SDiagnostic mountError;
+	ASSERT_TRUE(registry.Mount(originalCook / "Content", CookTarget, &mountError)) << mountError.Message.CStr();
+	uint32 raw = 0u;
+	for (uint32 record = 0u; record < registry.GetRecordCount(); ++record)
+	{
+		const SAssetId64 id { registry.GetIds()[record] };
+		const std::optional<FStringView> path = registry.FindRawMountPath(id);
+		if (!path)
+		{
+			continue;
+		}
+		++raw;
+		EXPECT_EQ(registry.ResolvePath(*path), id) << FString(*path).CStr();
+		const FStringView file = path->Contains('#') ? path->Left(path->FindLast("#")) : *path;
+		const std::optional<std::filesystem::path> onDisk = original->FromMountPath(file);
+		EXPECT_TRUE(onDisk && std::filesystem::is_regular_file(*onDisk)) << FString(*path).CStr() << " names no file of the template";
+	}
+	EXPECT_EQ(raw, first.RawRecords);
 }
 }
 #endif
@@ -221,7 +275,7 @@ TEST(TemplateCookTest, BlankCopiedIntoACaseSensitiveDirectoryCooksToTheSameLoose
 	// Its documents' types, under the module name its lock and its game module give them.
 	const test::CScopedTestTypes types({ test::TypeDescOf<SBlankSceneData>(), test::TypeDescOf<SBlankShapeRow>() }, "Blank");
 	ASSERT_TRUE(types.IsRegistered());
-	ExpectTheCopyCooksAsTheOriginal("Blank");
+	ExpectTheCopyCooksAsTheOriginal("Blank", false);
 #else
 	GTEST_SKIP() << "this build has no dev pipeline to cook with";
 #endif
@@ -230,7 +284,7 @@ TEST(TemplateCookTest, BlankCopiedIntoACaseSensitiveDirectoryCooksToTheSameLoose
 TEST(TemplateCookTest, DemoCopiedIntoACaseSensitiveDirectoryCooksToTheSameLooseChunksAsTheCheckoutsDemo)
 {
 #if FRT_WITH_DEV_TOOLS
-	ExpectTheCopyCooksAsTheOriginal("Demo");
+	ExpectTheCopyCooksAsTheOriginal("Demo", true);
 #else
 	GTEST_SKIP() << "this build has no dev pipeline to cook with";
 #endif
