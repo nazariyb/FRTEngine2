@@ -315,11 +315,7 @@ SDocumentRoute RouteDocument (FStringView TypeName, FStringView RowTypeName)
 	else
 	{
 		const reflect::SCoreTypeIds& core = reflect::core_types::Get();
-		if (type->Id == core.Material)
-		{
-			route.Problem = FString("frt.Material documents arrive in M7 (materials stay .frtmat.yml until then)");
-		}
-		else if (type->Id == core.InputAction || type->Id == core.InputActionMap)
+		if (type->Id == core.InputAction || type->Id == core.InputActionMap)
 		{
 			route.Problem = FString::Format("{} documents arrive in M10 (input stays .frtinputmap/.frtinputaction until then)", type->Name);
 		}

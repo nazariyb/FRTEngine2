@@ -4,7 +4,8 @@
 // then unknown keys in their order; rows, keyed arrays, string maps and mappings keyed by `$`-ids (at any depth, typed or
 // not) are sorted; `$`-keys lead every map at any depth; meta::Flow structs and custom values are flow; `$version` is
 // dropped at the root when 1, and a nested `$version` is kept as written and skipped by the readers ([G7]); frt.DataTable
-// is recognised by its TypeId and its rows by `$rowType`.
+// is recognised by its TypeId and its rows by `$rowType`. A root `base:` comes after the `$`-keys and before the fields of
+// every document type (M7 decision 14).
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -367,4 +368,55 @@ TEST(DocumentIOTest, ATableIsRecognisedByItsTypeIdAndItsRowsByTheRowType)
 	EXPECT_FALSE(EmitDocument(Parse("[1, 2]\n"), types.Loadout, bytes, &error));
 	EXPECT_TRUE(bytes.IsEmpty());
 	EXPECT_FALSE(error.Message.IsEmpty());
+}
+
+// M7 decision 14: `base` is a reserved document key, so the writer puts a root `base:` after the `$`-keys and before the
+// fields in every document, whatever its type (a material's, a data asset's, a table's): inheritance for more types will
+// change only gathering and the schema. Its reference map is flow and keeps its bytes; a `base` below the root is an
+// unknown key like any.
+TEST(DocumentIOTest, ARootBaseKeyIsWrittenAfterTheDollarKeysAndBeforeTheFieldsOfEveryDocumentType)
+{
+	FRT_TEST_MEMORY_POOL();
+	SWalkTypes types;
+	ASSERT_TRUE(types.Types.IsRegistered());
+	EXPECT_EQ(Emit(
+		"roughness: 0.50\n"
+		"$version: 4\n"
+		"albedo:\n"
+		"  color: [1, 1, 1]\n"
+		"base:\n"
+		"  path: /Project/Матеріали/Base.frt\n"
+		"  $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9\n"
+		"$type: frt.Material\n", core_types::Get().Material),
+		"$type: frt.Material\n"
+		"$version: 4\n"
+		"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9, path: /Project/Матеріали/Base.frt }\n"
+		"albedo:\n"
+		"  color: [ 1, 1, 1, 1 ]\n"
+		"roughness: 0.5\n");
+	EXPECT_EQ(Emit(
+		"Damage: 2.50\n"
+		"Zeta: 1\n"
+		"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\n"
+		"$type: WalkTest.Loadout\n", types.Loadout),
+		"$type: WalkTest.Loadout\n"
+		"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\n"
+		"Damage: 2.5\n"
+		"Zeta: 1\n");
+	EXPECT_EQ(Emit(
+		"Rows:\n"
+		"  Rifle: { Damage: 24, base: 1 }\n"
+		"Defaults: { Damage: 20 }\n"
+		"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\n"
+		"$rowType: WalkTest.Row\n"
+		"$type: frt.DataTable\n", core_types::Get().DataTable),
+		"$type: frt.DataTable\n"
+		"$rowType: WalkTest.Row\n"
+		"base: { $asset: 0a1b2c3d4e5f40718293a4b5c6d7e8f9 }\n"
+		"Defaults:\n"
+		"  Damage: 20\n"
+		"Rows:\n"
+		"  Rifle:\n"
+		"    Damage: 24\n"
+		"    base: 1\n");
 }

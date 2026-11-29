@@ -3,7 +3,7 @@ mount /Project
   folder /Project/Data
   folder /Project/Materials
   file /Project/Data/BlankScene.frt Asset size=309 meta=Paired
-    record guid=7c425d2180ca46f7a016c462d46a7e47 type=Blank.SceneData assetType=frt.DataAsset importer=Document status=Analyzed stamp=27115e3eb940494b cook=Auto chunk=0 flags=-
+    record guid=7c425d2180ca46f7a016c462d46a7e47 type=Blank.SceneData assetType=frt.DataAsset importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag Shapes = dcb11481019199a9
     tag Shapes = 84264bab9a371039
     tag Shapes = 3a11614bba397dc2
@@ -13,7 +13,7 @@ mount /Project
     edge {f76cdedce397466ea378aca646519fc1} sub=9445ecffd5fe5eda flags=Hard|Row|Declared field=Shapes.2 Resolved
     edge {f76cdedce397466ea378aca646519fc1} sub=9e5734eebaf62b99 flags=Hard|Row|Declared field=Shapes.3 Resolved
   file /Project/Data/BlankShapes.frt Asset size=531 meta=Paired
-    record guid=f76cdedce397466ea378aca646519fc1 type=frt.DataTable importer=Document status=Analyzed stamp=27115e3eb940494b cook=Auto chunk=0 flags=Primary primary=BlankShapes
+    record guid=f76cdedce397466ea378aca646519fc1 type=frt.DataTable importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=Primary primary=BlankShapes
     sub Cube type=Blank.ShapeRow flags=-
       tag bRayTraced = true
       tag CellsDeep = 2
