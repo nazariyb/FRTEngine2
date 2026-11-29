@@ -619,7 +619,9 @@ Rows:
   ```
 
   A material may name one base, `base: { $asset: <GUID>, path: <hint> }`: one `Build|Declared` edge to the base (field
-  `base`, no `Path`, no tag, and no cook follows it, so a material used only as a base is not cooked); null names none;
+  `base`, no `Path`, no tag; no cook closure follows it, as the base's values are built into each dependent's cooked
+  payload and no cooked material needs its base at run time, though cook v0 still cooks every included material, a
+  base among them); null names none;
   anything that is not a reference map to an asset is `DATA009`, and on any other type the key is `TYPE003` (data-asset
   inheritance stays design §16.4's). The keys a material writes, its own or its `base:` chain's, are its **present
   mask**, which its cooked form carries: a key whose value is null or `~` counts (Sponza's `metallicRoughnessTexture:
