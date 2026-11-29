@@ -450,6 +450,7 @@ TEST(MaterialUseRecorder, AMalformedRecordingIsRefusedNamingTheLineAtFault)
 		FString Text;
 		uint32 Line;
 		const char* Why;
+		const char* Says = nullptr;   // a part of the error, where the line could be refused for another reason too
 	};
 	const SCase cases[] = {
 		{ FString(), 1u, "empty" },
@@ -471,6 +472,13 @@ TEST(MaterialUseRecorder, AMalformedRecordingIsRefusedNamingTheLineAtFault)
 		{ header + line("-", "standalone") + "\n", 2u, "fewer fields" },
 		{ header + "9fc0d4010bbf28b4594072e72b8655ab \"/Project/A.frtmat.yml\" standalone 0 x\n", 2u, "quotes a path needs none of" },
 		{ header + "9fc0d4010bbf28b4594072e72b8655ab \"/Project/A \\q.frtmat.yml\" standalone 0 x\n", 2u, "an unknown escape" },
+		// The writer quotes a path holding a control character, so a plain one is not its text (it would write back quoted).
+		{ FString::Format("{}- /Project/A\t.frtmat.yml standalone {:016x} {}\n", header, EmptyDefaultHash, EmptyDefaultText), 2u,
+			"a plain material path holding a TAB", "control character \\x09" },
+		{ header + line("-", FString::Format("model:/Project/M\x7f.gltf#0 {:016x} {}", EmptyDefaultHash, EmptyDefaultText)) + "\n", 2u,
+			"a plain model path holding DEL", "control character \\x7f" },
+		{ header + line("-", FString::Format("model:/Project/M\x1b.gltf#3 {:016x} {}", EmptyDefaultHash, EmptyDefaultText)) + "\n", 2u,
+			"a plain model path holding ESC", "control character \\x1b" },
 		{ header + later + "\n" + good + "\n", 3u, "unsorted" },
 		{ header + good + "\n" + good + "\n", 3u, "repeated" },
 	};
@@ -487,6 +495,10 @@ TEST(MaterialUseRecorder, AMalformedRecordingIsRefusedNamingTheLineAtFault)
 		else
 		{
 			EXPECT_FALSE(error.IsEmpty()) << c.Why;
+		}
+		if (c.Says != nullptr)
+		{
+			EXPECT_TRUE(error.Contains(FStringView(c.Says))) << c.Why << ": " << error.CStr();
 		}
 	}
 

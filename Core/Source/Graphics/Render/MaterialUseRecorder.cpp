@@ -353,18 +353,26 @@ void AppendUseLine (FString& Out, const SMaterialUse& Use)
 	return true;
 }
 
-// A path field at the start of Rest: plain up to the next space (or Stop), or double-quoted. Rest is advanced past it.
-bool ReadPath (FStringView& Rest, char Stop, FString& Out, FString& Error)
+// A path field at the start of Rest: plain up to the next space (or the end of Rest), or double-quoted. Rest is advanced
+// past it. Either spelling is the one AppendPath writes (a plain path holds nothing NeedsPathQuotes quotes, a quoted one
+// needs its quotes), so what the reader takes writes back as the text it read.
+bool ReadPath (FStringView& Rest, FString& Out, FString& Error)
 {
 	Out.Clear();
 	if (!Rest.StartsWith('"'))
 	{
 		uint32 length = 0u;
-		while (length < Rest.Len() && Rest[length] != ' ' && Rest[length] != Stop)
+		while (length < Rest.Len() && Rest[length] != ' ')
 		{
+			const unsigned char byte = static_cast<unsigned char>(Rest[length]);
 			if (Rest[length] == '"' || Rest[length] == '\\')
 			{
 				return Refuse(Error, FString("a plain path holds a quote or a backslash"));
+			}
+			if (byte < 0x20u || byte == 0x7Fu)
+			{
+				return Refuse(Error, FString::Format("a plain path holds the control character \\x{:02x}, which only a quoted one "
+					"spells", static_cast<uint32>(byte)));
 			}
 			++length;
 		}
@@ -458,7 +466,7 @@ bool ParseUseLine (FStringView Line, SMaterialUse& Out, FString& Error)
 	}
 
 	// The requested path.
-	if (!ReadPath(rest, ' ', Out.MaterialPath, Error) || !ExpectSpace(rest, "the material path", Error))
+	if (!ReadPath(rest, Out.MaterialPath, Error) || !ExpectSpace(rest, "the material path", Error))
 	{
 		return false;
 	}
@@ -473,7 +481,7 @@ bool ParseUseLine (FStringView Line, SMaterialUse& Out, FString& Error)
 		rest.RightChopInline(ModelCallerPrefix.Len());
 		if (rest.StartsWith('"'))
 		{
-			if (!ReadPath(rest, ' ', Out.ModelPath, Error))
+			if (!ReadPath(rest, Out.ModelPath, Error))
 			{
 				return false;
 			}
@@ -488,10 +496,11 @@ bool ParseUseLine (FStringView Line, SMaterialUse& Out, FString& Error)
 			{
 				return Refuse(Error, FString("a model caller has no model path or no '#'"));
 			}
+			// The token holds no space, so a plain read takes all of it.
 			FStringView model = text.Left(separator);
-			if (!ReadPath(model, '\0', Out.ModelPath, Error) || !model.IsEmpty())
+			if (!ReadPath(model, Out.ModelPath, Error))
 			{
-				return Error.IsEmpty() ? Refuse(Error, FString("a model path holds a space")) : false;
+				return false;
 			}
 			rest.RightChopInline(separator);
 		}
