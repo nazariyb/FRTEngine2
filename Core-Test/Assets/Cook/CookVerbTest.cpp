@@ -10,6 +10,11 @@
 // for that reason alone. The target is this configuration's own (an AssetTool of the same suffix cooks for it by default:
 // Win64-D3D12, or Win64-Headless under a *-Headless Core-Test), and the environment the runs need is put back and the
 // scratch directory removed however the test ends.
+// Materials (M7, piece I7): over a project with a frt.Material document referencing a texture, `dump asset` prints the
+// material's present mask by the decided leaves' key paths and its payload as a document (ReadCookedTree, the texture by
+// its GUID), `cook --json` counts the material and the texture's raw record, `dump cooked-registry` marks the raw record
+// with its mount path (text and --json), and `dump chunk` of the material's chunk file prints the same mask and document.
+// Four AssetTool launches over a three-file project, building one material: 0.5-0.7 s in Development, 1.4 s in Debug.
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -33,6 +38,19 @@
 
 using namespace frt;
 using namespace frt::assets;
+
+
+namespace
+{
+// The path of this configuration's AssetTool beside this Core-Test (Core-Test<suffix>.exe -> AssetTool<suffix>.exe).
+std::filesystem::path AssetToolBesideCoreTest ()
+{
+	const FString stem = FString::FromPath(platform::GetExecutablePath().stem());
+	constexpr FStringLiteral prefix = "Core-Test";
+	const FString suffix(stem.View().RightChop(stem.StartsWith(prefix) ? prefix.Len() : stem.Len()));
+	return platform::GetExecutablePath().parent_path() / ("AssetTool" + suffix + ".exe").ToPath();
+}
+}
 
 
 namespace
@@ -168,5 +186,92 @@ TEST(CookVerbTest, AssetsCookVerifyWhySizeAndTheCookedDumpsRunOverAProject)
 	EXPECT_EQ(dumpRegistry.ExitCode, 0) << dumpRegistry.Output.CStr() << dumpRegistry.Errors.CStr();
 	EXPECT_TRUE(dumpRegistry.Output.Contains(FString::Format("cooked registry: format 2, target {}", targetName))) << dumpRegistry.Output.CStr();
 	EXPECT_TRUE(dumpRegistry.Output.Contains("this executable mounts it")) << dumpRegistry.Output.CStr();
+#endif
+}
+
+
+TEST(CookVerbTest, DumpShowsAMaterialsMaskAndDocumentAndTheCookedRegistrysRawRecordWithItsMountPath)
+{
+#if FRT_BUILD_RELEASE
+	GTEST_SKIP() << "Release builds no AssetTool";
+#else
+	const std::filesystem::path exe = AssetToolBesideCoreTest();
+	ASSERT_TRUE(std::filesystem::exists(exe)) << FString::FromPath(exe).CStr();
+	const std::filesystem::path dir = std::filesystem::temp_directory_path()
+		/ FString::Format("FRT Матеріал AssetTool 材质 {}", platform::GetCurrentProcessId()).ToPath();
+	std::error_code ec;
+	std::filesystem::remove_all(dir, ec);
+	const CScopedCookVerbEnvironment environment(dir);
+	const std::filesystem::path project = dir / FStringView("Гра 游戏").ToPath();
+	const std::filesystem::path projectFile = project / "CookMaterial.frtproject";
+	ASSERT_TRUE(platform::WriteFileText(projectFile, FString::Format("[Project]\nName=CookMaterial\nEngine={}\n", FString::FromPath(paths::GetEngineDir()))));
+	test::meta::WriteCurrentMigrations(project);
+	ASSERT_TRUE(platform::WriteFileText(project / "Config" / "Assets.yml", "FormatVersion: 1\n"));
+	constexpr const char* textureGuid = "7c1d2e3f4a5b4c6d8e7f9a0b1c2d3e4f";
+	constexpr const char* materialGuid = "8d2e3f4a5b6c4d7e9f8a0b1c2d3e4f5a";
+	constexpr FStringLiteral texturePath = "/Project/Текстури/Камінь.png";
+	constexpr FStringLiteral materialPath = "/Project/Матеріали/Камінь.frt";
+	const auto write = [&] (FStringView MountPath, const char* Guid, std::span<const uint8> Bytes)
+	{
+		const std::filesystem::path file = project / "Content" / MountPath.RightChop(9u).ToPath();
+		std::filesystem::path meta = file;
+		meta += ".meta";
+		return platform::WriteFileBytes(file, Bytes) && platform::WriteFileText(meta, FString::Format("FormatVersion: 1\nGuid: {}\n", Guid));
+	};
+	// A PNG header as the Texture importer's Analyze reads it (8-bit RGBA, 2x2).
+	const std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0,
+		0, 0, 0, 0, 0, 0, 0, 0, 'I', 'D', 'A', 'T', 0, 0, 0, 0, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0, 0, 0, 0 };
+	ASSERT_TRUE(write(texturePath, textureGuid, png));
+	const FString material = FString::Format("$type: frt.Material\n$version: 4\nalbedo: {{ texture: {{ $asset: {}, path: {} }} }}\nroughness: 0.5\n",
+		textureGuid, texturePath);
+	ASSERT_TRUE(write(materialPath, materialGuid, material.View().AsBytes()));
+	ASSERT_TRUE(environment.Set(dir / "UserData", dir / FStringView("Кеш DDC").ToPath()));
+	const ETarget target = GetCurrentTarget();
+	const FString projectOption = "-Project=" + FString::FromPath(projectFile);
+	const auto run = [&] (std::vector<FString> Arguments)
+	{
+		Arguments.push_back(projectOption);
+		test::SProcessResult result = test::RunProcess(exe, Arguments, project, std::chrono::seconds(120));
+		result.Output = result.Output.Replace("\r\n", "\n");
+		return result;
+	};
+	const SAssetId64 textureId = MakeAssetId64(SAssetId { SGuid::Parse(textureGuid).value_or(SGuid {}), 0u });
+	const SAssetId64 materialId = MakeAssetId64(SAssetId { SGuid::Parse(materialGuid).value_or(SGuid {}), 0u });
+
+	// dump asset: the mask by the decided leaves' key paths (albedo.texture, roughness: bits 1 and 3), then the document.
+	const test::SProcessResult dumped = run({ "dump", "asset", FString(materialPath) });
+	EXPECT_EQ(dumped.ExitCode, 0) << dumped.Output.CStr() << dumped.Errors.CStr();
+	EXPECT_TRUE(dumped.Output.Contains("\n    present mask 000000000000000a: albedo.texture, roughness\n")) << dumped.Output.CStr();
+	EXPECT_TRUE(dumped.Output.Contains("\n    payload as a document:\n")) << dumped.Output.CStr();
+	EXPECT_TRUE(dumped.Output.Contains(FString::Format("$asset: {}", textureGuid).View())) << "the texture by its GUID: " << dumped.Output.CStr();
+	EXPECT_TRUE(dumped.Output.Contains("\n      roughness: 0.5\n")) << dumped.Output.CStr();
+	EXPECT_FALSE(dumped.Output.Contains("    payload: ")) << "the payload is read and written: " << dumped.Output.CStr();
+
+	// cook: the material cooked, the texture's raw record counted.
+	const test::SProcessResult cook = run({ "cook", "--json" });
+	ASSERT_EQ(cook.ExitCode, 0) << cook.Output.CStr() << cook.Errors.CStr();
+	EXPECT_TRUE(cook.Output.Contains("\"raw\":1,\"rawRecords\":1,")) << cook.Output.CStr();
+	const std::filesystem::path content = GetCookedDir(project, target) / "Content";
+
+	// dump cooked-registry: the raw record with its mount path, as text and as --json.
+	const FString registryFile = FString::FromPath(content / CookedRegistryFileName.ToPath());
+	const test::SProcessResult dumpText = run({ "dump", "cooked-registry", registryFile });
+	EXPECT_EQ(dumpText.ExitCode, 0) << dumpText.Output.CStr() << dumpText.Errors.CStr();
+	EXPECT_TRUE(dumpText.Output.Contains(" (1 raw), ")) << dumpText.Output.CStr();
+	EXPECT_TRUE(dumpText.Output.Contains(FString::Format("{:016x} {{{}}} frt.Texture frt.Texture chunk 0 flags 4 raw {}\n", textureId.Value,
+		SGuid::Parse(textureGuid).value_or(SGuid {}).ToString(), texturePath).View())) << dumpText.Output.CStr();
+	EXPECT_TRUE(dumpText.Output.Contains(FString::Format("{:016x} {{{}}} frt.Material frt.Material chunk 0 flags 0 name {}\n", materialId.Value,
+		SGuid::Parse(materialGuid).value_or(SGuid {}).ToString(), materialPath).View())) << dumpText.Output.CStr();
+	const test::SProcessResult dumpJson = run({ "dump", "cooked-registry", registryFile, "--json" });
+	EXPECT_EQ(dumpJson.ExitCode, 0) << dumpJson.Output.CStr() << dumpJson.Errors.CStr();
+	EXPECT_TRUE(dumpJson.Output.Contains(FString::Format("\"name\":\"{}\",\"chunks\":0,\"raw\":true}}", texturePath).View())) << dumpJson.Output.CStr();
+	EXPECT_TRUE(dumpJson.Output.Contains(FString::Format("\"name\":\"{}\",\"chunks\":1,\"raw\":false}}", materialPath).View())) << dumpJson.Output.CStr();
+
+	// dump chunk of the material's chunk file: the same mask and document, read against the cooked registry beside it.
+	const test::SProcessResult chunk = run({ "dump", "chunk", FString::FromPath(content / GetLooseChunkPath(materialId).ToPath()) });
+	EXPECT_EQ(chunk.ExitCode, 0) << chunk.Output.CStr() << chunk.Errors.CStr();
+	EXPECT_TRUE(chunk.Output.Contains("\n    present mask 000000000000000a: albedo.texture, roughness\n")) << chunk.Output.CStr();
+	EXPECT_TRUE(chunk.Output.Contains(FString::Format("$asset: {}", textureGuid).View())) << chunk.Output.CStr();
+	EXPECT_TRUE(chunk.Output.Contains("\n      roughness: 0.5\n")) << chunk.Output.CStr();
 #endif
 }

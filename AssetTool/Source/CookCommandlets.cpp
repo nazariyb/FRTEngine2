@@ -1,5 +1,6 @@
 /**
- * The cook verbs (design §11.1-§11.5, §13.2; M6 decisions 32-34, 47, 48; piece I6): cook, why and size.
+ * The cook verbs (design §11.1-§11.5, §13.2; M6 decisions 32-34, 47, 48, M7 decisions 11, 35; pieces I6, I7): cook, why and
+ * size.
  *
  * `assets cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify]` cooks the run's mounts for each
  * target named - a target (Win64-D3D12, Win64-Headless) or a platform (Win64: every target of it); default: this build's
@@ -9,8 +10,9 @@
  * is M12's. --verify instead cooks twice into <root>/Local/Cooked/<Target>.verify/, each cook with an empty DDC of its own
  * and no BuildState, and compares the two outputs byte for byte (AssetRegistry.bin, every chunk file and the metadata):
  * the nightly's determinism check (§11.4 "Cooks are reproducible"); its directory goes when they match and stays to look
- * at when they do not. Prints each failure (COOK001, COOK002, a cooked asset's errors, failed builds), then the counts
- * and the time.
+ * at when they do not. From M7 the cook converts materials too, and writes a raw record for each file of a raw-copied kind
+ * (textures, models, input) that a cooked asset imports. Prints each failure (COOK001, COOK002, a cooked asset's errors,
+ * failed build steps as BUILD001), then the counts (raw references, raw records) and the time.
  *
  * `assets why <asset>` prints what the last builds and cooks know of one asset (a mount path, #label for a sub-asset, or a
  * unique name): each BuildState step of it (status, builder, target facet, key, inputs, diagnostics), then for every
@@ -153,11 +155,11 @@ void PrintCookResult (CCommandletContext& Context, const assets::SCookResult& Re
 	if (Result.bSucceeded)
 	{
 		Context.Print(FString::Format("cooked {} asset(s) for {} into {} in {:.2f} s: {} chunk-file bytes, registry {} bytes, cook id {}; built {}, hit {} "
-			"(DDC {}, BuildState {}){}; {} raw reference(s), {} excluded; loose (the .frtpak container lands in M12){}", Result.Report.Assets.size(),
-			Target, ToDisplayText(FString::FromPath(Output)), Seconds, Result.ChunkFileBytes, Result.RegistryBytes, Result.Report.CookId, builds.Builds,
-			hits, builds.DdcHits, builds.StateHits + builds.WorkerStateHits, Result.Retried > 0u ? FString::Format(", {} copy(ies) rebuilt after a DDC miss",
-			Result.Retried) : FString(), Result.Report.Raw.size(), Result.Report.Excluded.size(),
-			bWriter ? FStringView() : FStringView("; BuildState kept in memory (read-only run)")));
+			"(DDC {}, BuildState {}){}; {} raw reference(s), {} raw record(s), {} excluded; loose (the .frtpak container lands in M12){}",
+			Result.Report.Assets.size(), Target, ToDisplayText(FString::FromPath(Output)), Seconds, Result.ChunkFileBytes, Result.RegistryBytes,
+			Result.Report.CookId, builds.Builds, hits, builds.DdcHits, builds.StateHits + builds.WorkerStateHits, Result.Retried > 0u
+			? FString::Format(", {} copy(ies) rebuilt after a DDC miss", Result.Retried) : FString(), Result.Report.Raw.size(), Result.RawRecords,
+			Result.Report.Excluded.size(), bWriter ? FStringView() : FStringView("; BuildState kept in memory (read-only run)")));
 	}
 	else
 	{
@@ -168,7 +170,8 @@ void PrintCookResult (CCommandletContext& Context, const assets::SCookResult& Re
 		.AddString("output", FString::FromPath(Output)).AddUInt("assets", Result.Report.Assets.size()).AddUInt("problems", Result.Problems.size())
 		.AddUInt("chunkFileBytes", Result.ChunkFileBytes).AddUInt("registryBytes", Result.RegistryBytes).AddString("cookId", Result.Report.CookId)
 		.AddUInt("built", builds.Builds).AddUInt("hit", hits).AddUInt("ddcHits", builds.DdcHits).AddUInt("stateHits", builds.StateHits + builds.WorkerStateHits)
-		.AddUInt("retried", Result.Retried).AddUInt("raw", Result.Report.Raw.size()).AddUInt("excluded", Result.Report.Excluded.size())
+		.AddUInt("retried", Result.Retried).AddUInt("raw", Result.Report.Raw.size()).AddUInt("rawRecords", Result.RawRecords)
+		.AddUInt("excluded", Result.Report.Excluded.size())
 		.AddUInt("milliseconds", static_cast<uint64>(Seconds * 1000.0)));
 }
 

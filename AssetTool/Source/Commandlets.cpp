@@ -120,13 +120,14 @@ constexpr SCommandlet Commandlets[] =
 		"Win64-Headless), and prints built, hit and failed counts; --retry clears crashed and failed steps first; "
 		"--determinism-check builds each step twice without the DDC and compares the bytes (BUILD002), writing nothing", true,
 		BuildOptions, true },
-	// Cook v0 (M6; CookCommandlets.cpp). It builds through the same service as build, so it takes the writer lock to append
-	// BuildState; a read-only or guest run keeps it in memory. Its output, Local/Cooked/<Target>/, is the cook's own.
+	// Cook v0 (M6, materials from M7; CookCommandlets.cpp). It builds through the same service as build, so it takes the writer
+	// lock to append BuildState; a read-only or guest run keeps it in memory. Its output, Local/Cooked/<Target>/, is the cook's own.
 	{ "cook", &RunCook, "cook [--target=<T>] [--loose] [--development-content] [--keep-going] [--verify]: cooks the mounts' data assets, "
-		"tables and raw files for each target (a target, or a platform: Win64 is every target of it; default this build's own) into "
+		"tables, materials and raw files for each target (a target, or a platform: Win64 is every target of it; default this build's own) into "
 		"Local/Cooked/<Target>/ (loose: Content/Chunks, Content/AssetRegistry.bin, Metadata/CookReport.json and CookedSources.txt), moved into "
-		"place only when the whole cook succeeds; --development-content cooks DevelopmentOnly assets, --keep-going lists every failure "
-		"(COOK001, COOK002, errors, builds) instead of the first, --verify cooks twice from empty DDCs and compares the bytes", true, CookOptions },
+		"place only when the whole cook succeeds; textures, models and input still ship raw, each one a cooked asset imports with a raw record "
+		"in AssetRegistry.bin; --development-content cooks DevelopmentOnly assets, --keep-going lists every failure (COOK001, COOK002, errors, "
+		"failed build steps as BUILD001) instead of the first, --verify cooks twice from empty DDCs and compares the bytes", true, CookOptions },
 	{ "why", &RunWhy, "why <asset>: the build steps BuildState records for an asset (status, key, inputs, diagnostics) and, per target, "
 		"its first instigator chain in the last cook, or why that cook left it out", false },
 	{ "size", &RunSize, "size [--target=<T>] [--top=N]: each cook's size from its CookReport.json: totals per asset type and per chunk, "
