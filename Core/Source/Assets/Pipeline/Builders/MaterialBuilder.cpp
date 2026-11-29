@@ -46,8 +46,9 @@
  *    TypeVersion MaterialTypeVersion, TypeId = XXH3_64("frt.Material"), the cook SchemaHash's first 8 bytes, LayoutHash 0.
  * Problems are Reported with their field path (`base`, a field's); a `base:` that cannot be used is BUILD001 (decision 13):
  * one that names nothing (the build service records the absent asset, so the material builds again once it appears), a
- * base whose output is no frt.Material, and a model's `material:` sub-asset (no producer until M9a). A cycle is the
- * scheduler's.
+ * base whose output is no frt.Material, a model's `material:` sub-asset (no producer until M9a), and a base whose output
+ * the build service cannot hand over (built in memory only, which the service reports itself, or gone from the DDC: the
+ * BUILD001 then says it is the consequence). A cycle is the scheduler's.
  */
 namespace frt::assets
 {
@@ -376,8 +377,13 @@ private:
 			return EBuildResult::Failed;
 		case EInputResult::Failed:
 		default:
-			data_build::Report(Context, ESeverity::Error, Build001, FString::Format("base: the output of {} (path hint {}) cannot be read",
-				DescribeId(Ref.Id), Ref.Path.IsEmpty() ? FStringView("none") : Ref.Path.View()), BaseKey);
+			// The build service could not hand the output over: a base built in memory only (it reported that itself, with
+			// the base's path), or a summary or DDC record gone (it reports nothing). This BUILD001 is the consequence, so a
+			// failure always carries its code and field path, and it points at the service's error rather than reading as a
+			// second problem.
+			data_build::Report(Context, ESeverity::Error, Build001, FString::Format("base: the output of {} (path hint {}) is not readable "
+				"by this build: built in memory only (the build service's error names it) or gone from the DDC", DescribeId(Ref.Id),
+				Ref.Path.IsEmpty() ? FStringView("none") : Ref.Path.View()), BaseKey);
 			return EBuildResult::Failed;
 		}
 		const auto fail = [&] (FString Message)

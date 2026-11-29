@@ -90,7 +90,7 @@ FRT_BUILDER("DataTable", "6066f56bcb3c406fb530f37117b4ee22", "a9ae87c09adfa04a",
 // (until C7d deletes the legacy input), the DataAsset builder's shared helpers, and the DataAsset row's sources (the
 // document's way to the stream). frt.Material's own schema and defaults (EAlphaMode's names in Material.h among them) enter
 // each step's key as its recorded Schema input.
-FRT_BUILDER("Material", "2404c31fccfa4440be0e4f443b0d7e08", "34d56c367d989d8e",
+FRT_BUILDER("Material", "12ab7aa4934743f5a2d6008fb9fd1867", "38e4ad943191f4cf",
 	"Core/Source/Assets/Pipeline/Builders/MaterialBuilder.*;"
 	"Core/Source/Graphics/Render/MaterialData.*;"
 	"Core/Source/Reflect/CookedTreeReader.cpp;"

@@ -11,16 +11,18 @@
 //   its mask decides, and the output mask is the union; a null group in the document drops the base's values for that
 //   group (C++ defaults, decided through a chain too); the base's surviving texture imports merge into the output's table,
 //   its self-import naming the base; a base not built yet gives NeedInputs once and nothing else; BUILD001 for a base that
-//   names nothing (its id and path hint said), one whose output is no frt.Material or not this build's, and a model's
-//   `material:` sub-asset (not even asked for); DATA009 for a `base:` that is no asset reference; TYPE001 for a record or
+//   names nothing (its id and path hint said), one whose output is no frt.Material or not this build's, a model's
+//   `material:` sub-asset (not even asked for), and one whose output the build service cannot hand over (one error, worded
+//   as the consequence of the service's); DATA009 for a `base:` that is no asset reference; TYPE001 for a record or
 //   document of another type;
 // - the builder is facet None (one output for every target), buckets its values under "Material", carries its
 //   BuilderVersions.inl row's GUID and is a Core builder of the registry in dev builds; its key golden: the KeyBlob part the
 //   builder decides (its name, its row's version, the build system's, no settings, alike for Win64-D3D12 and
 //   Win64-Headless) byte for byte, and the inputs a build records (the frt.Material Schema input, the base's Header, no
 //   file or path for a `.frt` document).
-// The builder is dev-only (Release registers none): every case skips in Release. Its CBuildService cases (base chains,
-// restarts, a base edit's rebuild) and its legacy input wait for piece L7's routing and conversion.
+// The builder is dev-only (Release registers none): every case that builds skips in Release; the two that read its info
+// and its row run everywhere, as DataAssetBuilderTest's does. Its CBuildService cases (base chains, restarts, a base
+// edit's rebuild) and its legacy input wait for piece L7's routing and conversion.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -74,13 +76,13 @@ constexpr const char* TextureGuids[] = {
 constexpr FStringLiteral MaterialPath = "/Project/Materials/Rock.frt";
 // The KeyBlob part the Material builder decides (TheKeyGolden...), as hex in KeyWriter's encoding (fields sorted by name):
 // 4 fields; BuildSystem = the build system's GUID; Builder = "Material"; Settings = an empty record; Version = the Material
-// row's GUID 2404c31fccfa4440be0e4f443b0d7e08.
+// row's GUID 12ab7aa4934743f5a2d6008fb9fd1867.
 constexpr FStringLiteral MaterialKeyGolden =
 	"04"
 	"020b4275696c6453797374656d" "ce6d5c7337ad4744bc819ba8f40ed235"
 	"01074275696c646572" "084d6174657269616c"
 	"030853657474696e6773" "00"
-	"020756657273696f6e" "2404c31fccfa4440be0e4f443b0d7e08";
+	"020756657273696f6e" "12ab7aa4934743f5a2d6008fb9fd1867";
 constexpr FStringLiteral BasePath = "/Project/Materials/Base.frt";
 
 reflect::TypeId MaterialType ()
@@ -536,6 +538,26 @@ TEST(MaterialBuilderTest, ABaseNamingNothingFailsWithBuild001NamingItsIdAndPathH
 	ASSERT_FALSE(context.Diagnostics.empty());
 	EXPECT_EQ(context.Diagnostics[0].FieldPath, FStringView("base"));
 	EXPECT_EQ(context.Diagnostics[0].Subject, FStringView(MaterialPath));
+}
+
+// GetUpstream's Failed: the build service could not hand the base's output over (it reported a base built in memory only
+// itself, or found the base's DDC record gone and reported nothing). The builder adds one BUILD001 at `base`, naming the
+// base and worded as that failure's consequence, and writes nothing.
+TEST(MaterialBuilderTest, ABaseWhoseOutputCannotBeHandedOverFailsWithOneBuild001NamingTheBaseAndWhy)
+{
+	FRT_SKIP_WITHOUT_DEV_TOOLS();
+	CFakeBuildContext context = MakeContext(Document((BaseLine(BaseGuid) + "roughness: 0.75\n").View()));
+	ServeBase(context, BaseGuid, {}, EInputResult::Failed);
+	EBuildResult result = EBuildResult::Ok;
+	EXPECT_FALSE(BuildHeader(GetMaterialBuilder(), context, {}, &result).has_value());
+	EXPECT_EQ(result, EBuildResult::Failed);
+	ASSERT_EQ(context.Diagnostics.size(), 1u) << context.Describe().CStr();
+	EXPECT_TRUE(HasMessage(context, Build001, FStringView(BaseGuid))) << context.Describe().CStr();
+	EXPECT_TRUE(HasMessage(context, Build001, BasePath));
+	EXPECT_TRUE(HasMessage(context, Build001, "built in memory only (the build service's error names it) or gone from the DDC"));
+	EXPECT_EQ(context.Diagnostics[0].FieldPath, FStringView("base"));
+	EXPECT_EQ(context.UpstreamsAsked.size(), 1u);
+	EXPECT_TRUE(context.References.empty());
 }
 
 TEST(MaterialBuilderTest, ABaseWhoseOutputIsNoMaterialOrNotThisBuildsFailsWithBuild001)
