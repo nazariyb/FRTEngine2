@@ -6,6 +6,7 @@
 #include "MaterialLibraryAttach.h"
 
 #include "Assets/FileWatcherService.h"
+#include "Assets/Meta/LegacyMaterialReader.h"
 #include "Containers/StringMap.h"
 #include "Functional/MulticastDelegate.h"
 #include "Graphics/Render/Serializers/MaterialSerialize.h"
@@ -16,7 +17,8 @@
 namespace frt::graphics
 {
 // The library's state, behind one pointer so that CMaterialLibrary's layout is never module ABI (M7 decision 1). Until R7a
-// it is the legacy library's, unchanged; the attach is stored and ignored until G7 and R7a give it meaning.
+// it is the legacy library's: it reads each material through the one legacy read (Assets/Meta/LegacyMaterialReader.h) and
+// keeps its create and upgrade writes around it; the attach is stored and ignored until G7 and R7a give it meaning.
 struct CMaterialLibrary::SImpl
 {
 	struct SMaterialRecord
@@ -256,38 +258,34 @@ memory::TRefShared<SMaterial> CMaterialLibrary::SImpl::LoadMaterialFromFile (
 	const SMaterial& DefaultMaterial,
 	bool bCreateIfMissing)
 {
-	SMaterial material = DefaultMaterial;
-	material.SourcePath = MaterialPath;
+	// The read, the name and the derived state: the one legacy read, which the field golden is written from (G7).
+	SMaterial material;
+	FString error;
+	(void)assets::ReadLegacyMaterialFile(MaterialPath, DefaultMaterial, material, error);
 
+	// The legacy writes around it, until R7a deletes them, writing what they always wrote: the caller's default with the
+	// file's keys over it, before the name and the derived state.
 	std::error_code ec;
 	const bool exists = std::filesystem::exists(MaterialPath, ec);
 	if (!ec && exists)
 	{
+		// A file in a format other than the default write format (legacy v1) is upgraded by saving it again in that one.
 		const assets::ISerializer<SMaterial>* reader = Serializers.PickReader(MaterialPath);
-		if (reader)
+		if (reader && reader->GetFormat() != Serializers.GetDefaultWriteFormat())
 		{
-			(void)reader->Read(MaterialPath, material);
-
-			// If the file was loaded via a non-default format (e.g. legacy v1),
-			// upgrade by re-saving in the default write format.
-			if (reader->GetFormat() != Serializers.GetDefaultWriteFormat())
-			{
-				WriteMaterial(MaterialPath, material);
-			}
+			SMaterial read = DefaultMaterial;
+			read.SourcePath = MaterialPath;
+			(void)reader->Read(MaterialPath, read);
+			WriteMaterial(MaterialPath, read);
 		}
 	}
 	else if (bCreateIfMissing)
 	{
-		WriteMaterial(MaterialPath, material);
+		WriteMaterial(MaterialPath, DefaultMaterial);
 	}
 
-	if (material.Name.IsEmpty())
-	{
-		material.Name = FString::FromPath(MaterialPath.stem());
-	}
-
+	// After the writes: the library's own writes leave this time behind, so the watcher never reads them back.
 	material.LastWriteTime = std::filesystem::last_write_time(MaterialPath, ec);
-	UpdateDerivedState(material);
 	return memory::NewShared<SMaterial>(std::move(material));
 }
 
