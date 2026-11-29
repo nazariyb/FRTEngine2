@@ -5,6 +5,8 @@
 #include <optional>
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/Meta/MetaVerbs.h"
+#include "Assets/Meta/MigrateMaterials.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Config/Config.h"
 #include "Platform/FileSystem.h"
@@ -19,14 +21,44 @@ namespace frt::assets
 {
 namespace
 {
-// §14.8's order. `documents` runs whichever of its parts the engine knows (materials from M7, input from M10).
+SMigrateResult RunDocumentsStep (const SMigrateContext& Context);
+
+/**
+ * `documents` migrates per kind (M7 decision 19), each part recorded under its own name. A part counts only while its step
+ * is available too, so the material part is on here and the step's one bAvailable line (C7b's commit) turns it on for
+ * every root; M10 turns `input` on by its own line and gives it a function in DocumentsPartRuns.
+ */
+constexpr SMigrationPart DocumentsParts[] =
+{
+	{ "material", "documents.material", "M7", true },
+	{ "input", "documents.input", "M10", false },
+};
+
+/**
+ * §14.8's order, which `migrate --all` runs (Migrations.h). The M7 steps stay unavailable until C7: each content migration
+ * runs from a build with its line changed but not committed, the content commit lands first, then the one-line commit
+ * that makes the step available (decision 19). texture-colorspaces (M8) and model-materials (M9a) are named so that
+ * `migrate <step>` says which milestone brings them: theirs flip bAvailable and supply Run.
+ */
 constexpr SMigrationStep Steps[] =
 {
-	{ "metas", "M4", true },
-	{ "material-refs", "M7", false },
-	{ "documents", "M7", false },
+	{ "metas", "M4", true, {}, &RunMigrateMetasStep },
+	{ "material-refs", "M7", false, {}, &MigrateMaterialRefs },
+	{ "documents", "M7", false, DocumentsParts, &RunDocumentsStep },
 	{ "texture-colorspaces", "M8", false },
 	{ "model-materials", "M9a", false },
+};
+
+// The documents step's part functions, by Recorded name.
+struct SPartRun
+{
+	FStringLiteral Recorded;
+	SMigrateResult (*Run) (const SMigrateContext& Context) = nullptr;
+};
+
+constexpr SPartRun DocumentsPartRuns[] =
+{
+	{ "documents.material", &MigrateDocumentsMaterial },
 };
 
 // SetMigrationStepsForTest's table; empty: Steps.
@@ -35,6 +67,74 @@ std::span<const SMigrationStep> TestSteps;
 std::span<const SMigrationStep> GetCurrentSteps () noexcept
 {
 	return TestSteps.empty() ? std::span<const SMigrationStep>(Steps) : TestSteps;
+}
+
+[[nodiscard]] bool IsRecorded (const SMigrationsFile& File, FStringView Name) noexcept
+{
+	return std::any_of(File.Applied.begin(), File.Applied.end(), [&] (const FString& Applied) { return Applied.View().Equals<ESearchCase::IgnoreCaseAscii>(Name); });
+}
+
+// Available, and when it migrates per kind, with an available part (Migrations.h: a part counts only while its step is).
+[[nodiscard]] bool IsRunnable (const SMigrationStep& Step) noexcept
+{
+	return Step.bAvailable && (Step.Parts.empty() || std::any_of(Step.Parts.begin(), Step.Parts.end(), [] (const SMigrationPart& Part) { return Part.bAvailable; }));
+}
+
+// "metas, material-refs" (the runnable steps), for a refusal.
+[[nodiscard]] FString DescribeSteps (bool bRunnableOnly)
+{
+	FString names;
+	for (const SMigrationStep& step : GetCurrentSteps())
+	{
+		if (!bRunnableOnly || IsRunnable(step))
+		{
+			names += names.IsEmpty() ? "" : ", ";
+			names += step.Name;
+		}
+	}
+	return names.IsEmpty() ? FString("none") : names;
+}
+
+void Merge (SMigrateResult& Into, SMigrateResult&& Part)
+{
+	Into.bComplete = Into.bComplete && Part.bComplete && Part.Error.IsEmpty();
+	Into.Changed += Part.Changed;
+	Into.Refused.insert(Into.Refused.end(), std::make_move_iterator(Part.Refused.begin()), std::make_move_iterator(Part.Refused.end()));
+	Into.Problems.insert(Into.Problems.end(), std::make_move_iterator(Part.Problems.begin()), std::make_move_iterator(Part.Problems.end()));
+	if (!Part.Error.IsEmpty())
+	{
+		Into.Error += Into.Error.IsEmpty() ? "" : "; ";
+		Into.Error += Part.Error;
+	}
+}
+
+/**
+ * `migrate documents`: each available part, in the table's order, whatever the root records already (a stray its MIG002
+ * names is migrated by running the step again, decision 20; a part's second run changes nothing else). The dispatcher
+ * records each available part once the step is complete (RunMigrations).
+ */
+SMigrateResult RunDocumentsStep (const SMigrateContext& Context)
+{
+	SMigrateResult out;
+	out.bComplete = true;
+	for (const SMigrationPart& part : DocumentsParts)
+	{
+		if (!part.bAvailable)
+		{
+			continue;
+		}
+		const SPartRun* run = std::find_if(std::begin(DocumentsPartRuns), std::end(DocumentsPartRuns),
+			[&] (const SPartRun& Run) { return FStringView(Run.Recorded) == part.Recorded; });
+		if (run == std::end(DocumentsPartRuns) || run->Run == nullptr)
+		{
+			out.bComplete = false;
+			out.Error += out.Error.IsEmpty() ? "" : "; ";
+			out.Error += FString::Format("the part {} is available but has no function", part.Recorded);
+			continue;
+		}
+		Merge(out, run->Run(Context));
+	}
+	return out;
 }
 
 constexpr FStringLiteral TopLevelKeys[] = { "FormatVersion", "Applied" };
@@ -178,17 +278,182 @@ bool EmitMigrations (std::span<const FString> Applied, FString& Out, SDiagnostic
 
 std::vector<FStringLiteral> GetMissingMigrations (const SMigrationsFile& File)
 {
+	// Recorded names against the available steps' names, a part-split step's being its available parts' (M7 decision 19):
+	// a recorded name this engine has no available step for (a newer engine's, or one it marks unavailable) is no gap.
 	std::vector<FStringLiteral> missing;
 	for (const SMigrationStep& step : GetCurrentSteps())
 	{
-		const bool bApplied = std::any_of(File.Applied.begin(), File.Applied.end(),
-			[&] (const FString& Name) { return Name.View().Equals<ESearchCase::IgnoreCaseAscii>(step.Name); });
-		if (step.bAvailable && !bApplied)
+		for (const FStringLiteral name : GetMigrationRecordedNames(step))
 		{
-			missing.push_back(step.Name);
+			if (!IsRecorded(File, name))
+			{
+				missing.push_back(name);
+			}
 		}
 	}
 	return missing;
+}
+
+std::vector<FStringLiteral> GetMigrationRecordedNames (const SMigrationStep& Step)
+{
+	std::vector<FStringLiteral> names;
+	if (!Step.bAvailable)
+	{
+		return names;
+	}
+	if (Step.Parts.empty())
+	{
+		names.push_back(Step.Name);
+		return names;
+	}
+	for (const SMigrationPart& part : Step.Parts)
+	{
+		if (part.bAvailable)
+		{
+			names.push_back(part.Recorded);
+		}
+	}
+	return names;
+}
+
+SMigratePlan PlanMigrations (FStringView Step, const std::filesystem::path& Root)
+{
+	SMigratePlan plan;
+	if (!Step.IsEmpty())
+	{
+		const SMigrationStep* step = FindMigrationStep(Step);
+		if (step == nullptr)
+		{
+			plan.UsageError = FString::Format("migrate: no step '{}' ({})", Step, DescribeSteps(false));
+			return plan;
+		}
+		if (!IsRunnable(*step))
+		{
+			plan.UsageError = FString::Format("migrate {}: arrives with {}; this engine has {}", step->Name, step->Milestone, DescribeSteps(true));
+			return plan;
+		}
+		plan.Steps.push_back(step);
+	}
+	SMigrationsFile file;
+	SDiagnostic unreadable;
+	if (!ReadMigrations(Root, file, &unreadable))
+	{
+		// No step could record itself there (RecordMigration reads the file first): a newer engine's root would get this
+		// engine's content, and a malformed file would leave the content migrated but unrecorded.
+		plan.Steps.clear();
+		plan.Error = std::move(unreadable.Message);
+		return plan;
+	}
+	if (Step.IsEmpty())
+	{
+		for (const SMigrationStep& step : GetCurrentSteps())
+		{
+			if (!IsRunnable(step))
+			{
+				continue;
+			}
+			const std::vector<FStringLiteral> names = GetMigrationRecordedNames(step);
+			const bool bRecorded = std::all_of(names.begin(), names.end(), [&] (FStringLiteral Name) { return IsRecorded(file, Name); });
+			(bRecorded ? plan.Recorded : plan.Steps).push_back(&step);
+		}
+	}
+	for (const SMigrationStep* step : plan.Steps)
+	{
+		if (step->Run == nullptr)
+		{
+			plan.InternalError = FString::Format("migrate {}: the step is available but has no function (an engine bug)", step->Name);
+			plan.Steps.clear();
+			break;
+		}
+	}
+	return plan;
+}
+
+bool RunMigrations (std::span<const SMigrationStep* const> Planned, const SMigrateContext& Context,
+	TFunctionRef<void (const SMigrationStep& Step, const SMigrateResult& Result)> OnStep)
+{
+	bool bAllComplete = true;
+	for (const SMigrationStep* step : Planned)
+	{
+		const std::vector<FStringLiteral> names = GetMigrationRecordedNames(*step);
+		// Context.Root's file lists every name of the step (an unreadable file lists none).
+		const auto listsAll = [&]
+		{
+			SMigrationsFile file;
+			return ReadMigrations(Context.Root, file) && !names.empty()
+				&& std::all_of(names.begin(), names.end(), [&] (FStringLiteral Name) { return IsRecorded(file, Name); });
+		};
+		const bool bWasRecorded = listsAll();
+		SMigrateResult result;
+		if (step->Run == nullptr)
+		{
+			result.Error = FString::Format("the step {} has no function", step->Name);
+		}
+		else
+		{
+			result = step->Run(Context);
+		}
+		if (!Context.bDryRun && result.bComplete && result.Error.IsEmpty())
+		{
+			for (const FStringLiteral name : names)
+			{
+				FString error;
+				if (!RecordMigration(Context.Root, name, Context.Provider, &error))
+				{
+					result.bComplete = false;
+					result.Error = FString::Format("{} was not recorded: {}", name, error);
+					break;
+				}
+			}
+		}
+		result.bWasRecorded = bWasRecorded;
+		result.bRecorded = listsAll();
+		bAllComplete = bAllComplete && result.bComplete && result.Error.IsEmpty();
+		OnStep(*step, result);
+	}
+	return bAllComplete;
+}
+
+bool ParseMaterialUseFiles (FStringView Value, const std::filesystem::path& Base, std::vector<std::filesystem::path>& Out, FString& Error)
+{
+	Out.clear();
+	if (Value.IsEmpty())
+	{
+		Error = "names no file (--material-uses=<file>[,<file>...], each a material-use recording)";
+		return false;
+	}
+	FStringView rest = Value;
+	while (true)
+	{
+		const SStringSplit split = rest.SplitFirst(',');
+		const FStringView name = split ? split.Left : rest;
+		if (name.IsEmpty())
+		{
+			Error = FString::Format("'{}' holds an empty file name", Value);
+			return false;
+		}
+		std::filesystem::path path = name.ToPath();
+		if (path.is_relative())
+		{
+			path = Base / path;
+		}
+		path = path.lexically_normal();
+		const std::optional<platform::SFileStat> stat = platform::Stat(path);
+		if (!stat.has_value() || stat->bDirectory)
+		{
+			Error = FString::Format("{} is no file", unicode::ToDisplayText(FString::FromPath(path)));
+			return false;
+		}
+		if (std::find(Out.begin(), Out.end(), path) == Out.end())
+		{
+			Out.push_back(std::move(path));
+		}
+		if (!split)
+		{
+			return true;
+		}
+		rest = split.Right;
+	}
 }
 
 bool RecordMigration (const std::filesystem::path& Root, FStringView Step, IVcsProvider* Provider, FString* OutError)

@@ -26,6 +26,7 @@
 
 #include "../Rules/RulesTestUtils.h"
 #include "Assets/Vcs/RecordingVcsProvider.h"
+#include "MigrationsTestUtils.h"
 #include "Reflect/ScopedTestTypes.h"
 #include "TestCommon.h"
 
@@ -139,7 +140,7 @@ public:
 	{
 		WriteEngineRules("FormatVersion: 1\n");
 		WriteProjectRules(Rules);
-		test::rules::WriteFile(Tree.ProjectDir() / "Schemas" / "Migrations.yml", "FormatVersion: 1\nApplied:\n  - metas\n");
+		test::rules::WriteFile(Tree.ProjectDir() / "Schemas" / "Migrations.yml", test::meta::GetCurrentMigrationsText());
 	}
 
 	[[nodiscard]] std::filesystem::path Abs (FStringView Relative) const { return Tree.ProjectContent() / Relative.ToPath(); }
