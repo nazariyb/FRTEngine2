@@ -18,7 +18,7 @@
 //   DATA010) fail the cook, nothing moved out of <Target>.tmp (the last good cook stays as it was); without --keep-going the
 //   first failure ends it, with it both are listed; once both are fixed the same records cook. Through AssetTool's cook
 //   verb with Core-TestGame as the project's module, `cook --keep-going` exits 1, moves nothing and lists both (DATA009
-//   there: Core-TestGame has no Required field), and that asset's failed build besides;
+//   there: Core-TestGame has no Required field), and that asset's failed build besides (BUILD001 from M7);
 // - every validator error fails the cook, whichever record carries it: a cooked record, a record the cook leaves out (a
 //   result about several records is reported on one of them: a name two cooked Test.Named documents share with a Never
 //   one is reported on the Never one) or none (an id the registry does not hold, an empty subject); its severity is the
@@ -1268,8 +1268,8 @@ TEST(CookDataVerbTest, ACookWithADataErrorAndAValidatorErrorExitsOneMovesNothing
 	const std::vector<FString> allCodes = codes(allOutput);
 	EXPECT_NE(std::find(allCodes.begin(), allCodes.end(), gadget), allCodes.end()) << all.Output.CStr();
 	EXPECT_NE(std::find(allCodes.begin(), allCodes.end(), alpha), allCodes.end()) << "Core-TestGame's validator ran in the cook: " << all.Output.CStr();
-	EXPECT_NE(std::find(allCodes.begin(), allCodes.end(), FString(" /Project/Data/Ґаджет.frt")), allCodes.end()) << "its failed build, which has no code: "
-		<< all.Output.CStr();
+	EXPECT_NE(std::find(allCodes.begin(), allCodes.end(), FString("BUILD001 /Project/Data/Ґаджет.frt")), allCodes.end())
+		<< "its failed build, BUILD001 (M7, stage-1 orchestrator decision 3): " << all.Output.CStr();
 	EXPECT_TRUE(all.Output.Contains("its build failed")) << all.Output.CStr();
 	EXPECT_TRUE(HoldsOnlyTheLastGoodCook(cooked)) << "nothing moved out of <Target>.tmp";
 #endif

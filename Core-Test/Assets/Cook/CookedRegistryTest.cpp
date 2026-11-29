@@ -14,6 +14,11 @@
 // - a child process whose TypeIds differ from the cooking process's remaps TYPES by name and refuses a changed
 //   SchemaHash with LOAD005 naming the type (the unit half of V29, over a synthetic TYPES section);
 // - the writer refuses two records with one id, two paths with one hash (COOK002) and a hard dependency on no record;
+// - raw records (format 2, M7 decision 11; piece I7): a record flagged RecordFlagRaw has no chunk, its asset and reflected
+//   types, its mount path in NAMES even in a cook without debug names (a sub-asset's "file#label") and its own PATHS entry;
+//   FindRawMountPath answers it for the raw record's id alone - not for a cooked record, an alias or an unknown id; the
+//   writer refuses a raw record with a chunk or without its mount path, and so does the mount (LOAD005); the dump marks it;
+// - a registry of format 1 (an older cook's) is refused with LOAD005 naming FRT.bat package;
 // - N synthetic records mount within the design target (5 ms at 10k; FixtureSize(1000) in the normal suite, the 10k
 //   fixture DISABLED_ for the nightly).
 #include <gtest/gtest.h>
@@ -169,6 +174,71 @@ void FixHeaderHash (std::vector<uint8>& File)
 	std::memset(File.data() + cooked_registry::HeaderHashOffset, 0, 8u);
 	const uint64 hash = hash::Xxh3_64(std::span<const uint8>(File.data(), cooked_registry::HeaderBytes));
 	std::memcpy(File.data() + cooked_registry::HeaderHashOffset, &hash, 8u);
+}
+
+// Rewrites a section's checksum in the table, then the header's, after a test edited the section's bytes.
+void FixSectionHash (std::vector<uint8>& File, ECookedSection Section)
+{
+	uint8* entry = File.data() + cooked_registry::HeaderFixedBytes + static_cast<uint32>(Section) * cooked_registry::SectionEntryBytes;
+	const std::span<const uint8> bytes = SectionOf(File, Section);
+	const uint64 hash = hash::Xxh3_64(bytes);
+	std::memcpy(entry + 24, &hash, 8u);
+	FixHeaderHash(File);
+}
+
+// Where record Index's u16 Flags lie in RECORDS (the columns Guid 16, SubId 8, FirstChunk 4, DebugName 4, AssetType 2, Type 2,
+// RowType 2, then Flags 2, each column starting at a multiple of 16 from the section's start).
+size_t RecordFlagsOffset (std::span<const uint8> File, uint32 Count, uint32 Index)
+{
+	const auto align = [] (size_t Value) { return (Value + 15u) / 16u * 16u; };
+	size_t offset = 0u;
+	for (const size_t size : { 16u, 8u, 4u, 4u, 2u, 2u, 2u })
+	{
+		offset = align(offset) + size * Count;
+	}
+	const std::span<const uint8> records = SectionOf(File, ECookedSection::Records);
+	return static_cast<size_t>(records.data() - File.data()) + align(offset) + 2u * Index;
+}
+
+// The raw records of the raw-record tests: a project texture, an engine texture and a model's mesh, beside Count frt.Raw
+// records (MakeSyntheticRegistry), in a cook without debug names.
+constexpr FStringLiteral RawTexturePath = "/Project/Текстури/Камінь Rock.png";
+constexpr FStringLiteral RawEngineTexturePath = "/Engine/Textures/Шум.png";
+constexpr FStringLiteral RawModelPath = "/Project/Моделі/Герой.gltf";
+
+SAssetId RawTextureId () { return SAssetId { MakeTestGuid(1u, 0x7E47u), 0u }; }
+SAssetId RawEngineTextureId () { return SAssetId { MakeTestGuid(2u, 0x7E47u), 0u }; }
+SAssetId RawMeshId () { return SAssetId { MakeTestGuid(3u, 0x7E47u), MakeSubId("mesh:Body") }; }
+
+SCookedRegistryDesc MakeRawRegistry (uint32 Count)
+{
+	SCookedRegistryDesc desc = MakeSyntheticRegistry(Count);
+	desc.bDebugNames = false;
+	for (const EAssetTypeIndex type : { EAssetTypeIndex::Texture, EAssetTypeIndex::Mesh })
+	{
+		desc.Types.push_back(*DescribeCookedAssetType(type));
+		if (const std::optional<SCookedTypeDesc> reflected = DescribeCookedReflectedType(GetReflectedTypeOf(type)))
+		{
+			desc.Types.push_back(*reflected);
+		}
+	}
+	const auto add = [&] (SAssetId Id, EAssetTypeIndex Type, FString MountPath)
+	{
+		SCookedRecordDesc& record = desc.Records.emplace_back();
+		record.Id = Id;
+		record.AssetType = FString(CAssetTypeRegistry::Get().Get(Type).Name);
+		const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(GetReflectedTypeOf(Type));
+		record.Type = info != nullptr ? FString(info->Name) : FString();
+		record.Flags = cooked_registry::RecordFlagRaw;
+		record.DebugName = MountPath;
+		record.Paths = { std::move(MountPath) };
+	};
+	add(RawTextureId(), EAssetTypeIndex::Texture, FString(RawTexturePath));
+	add(RawEngineTextureId(), EAssetTypeIndex::Texture, FString(RawEngineTexturePath));
+	add(RawMeshId(), EAssetTypeIndex::Mesh, FString::Format("{}#mesh:Body", RawModelPath));
+	// An alias of the project texture (a consolidated GUID), as the cooker keeps a raw record's live aliases.
+	desc.Aliases.emplace_back(MakeAssetId64(SAssetId { MakeTestGuid(4u, 0x7E47u), 0u }), MakeAssetId64(RawTextureId()));
+	return desc;
 }
 
 // A refusal: LOAD005, a message containing Expected, and nothing mounted.
@@ -479,6 +549,124 @@ TEST(CookedRegistryTest, TheWriterRefusesTwoRecordsWithOneIdCollidingPathsAndADe
 		EXPECT_FALSE(WriteCookedRegistry(desc, bytes, nullptr, &error));
 		EXPECT_TRUE(error.Contains("is the id of a record")) << error.CStr();
 	}
+}
+
+TEST(CookedRegistryTest, ARawRecordHasNoChunkItsMountPathInNamesWithoutDebugNamesAndItsOwnPath)
+{
+	constexpr uint32 Count = 5u;
+	const SCookedRegistryDesc desc = MakeRawRegistry(Count);
+	const std::vector<uint8> bytes = Write(desc);
+	ASSERT_FALSE(bytes.empty());
+	EXPECT_EQ(Write(desc), bytes) << "deterministic";
+	CCookedRegistry registry;
+	SCookedMountOptions options;
+	options.Target = GetCurrentTarget();
+	SDiagnostic error;
+	ASSERT_TRUE(registry.MountBytes(bytes, options, "test.bin", &error)) << error.Message.CStr();
+	EXPECT_FALSE(registry.HasDebugNames());
+	ASSERT_EQ(registry.GetRecordCount(), Count + 3u);
+
+	const SAssetId64 texture = MakeAssetId64(RawTextureId());
+	const SAssetId64 engineTexture = MakeAssetId64(RawEngineTextureId());
+	const SAssetId64 mesh = MakeAssetId64(RawMeshId());
+	EXPECT_EQ(registry.FindRawMountPath(texture), std::optional<FStringView>(RawTexturePath));
+	EXPECT_EQ(registry.FindRawMountPath(engineTexture), std::optional<FStringView>(RawEngineTexturePath));
+	const FString meshPath = FString::Format("{}#mesh:Body", RawModelPath);
+	EXPECT_EQ(registry.FindRawMountPath(mesh), std::optional<FStringView>(meshPath.View())) << "a sub-asset's mount path: file#label";
+	for (const SAssetId64 id : { texture, engineTexture, mesh })
+	{
+		const std::optional<uint32> record = registry.FindRecord(id);
+		ASSERT_TRUE(record.has_value());
+		EXPECT_EQ(registry.GetRecordFlags(*record), cooked_registry::RecordFlagRaw);
+		EXPECT_EQ(registry.GetChunkRange(*record).second, 0u) << "no chunk: the packager ships the file raw";
+		const std::optional<SCatalogEntry> entry = registry.Find(id);
+		ASSERT_TRUE(entry.has_value());
+		EXPECT_EQ(entry->AssetType, id == mesh ? EAssetTypeIndex::Mesh : EAssetTypeIndex::Texture) << "its asset type, remapped";
+		EXPECT_EQ(entry->Type, GetReflectedTypeOf(entry->AssetType)) << "and its reflected type";
+	}
+	// Its own PATHS entry, under the fold, a sub-asset's whole "file#label" included.
+	EXPECT_EQ(registry.ResolvePath(RawTexturePath), texture);
+	EXPECT_EQ(registry.ResolvePath(FString(RawTexturePath).FoldCase().View()), texture);
+	EXPECT_EQ(registry.ResolvePath(RawEngineTexturePath), engineTexture);
+	EXPECT_EQ(registry.ResolvePath(meshPath.View()), mesh);
+	EXPECT_FALSE(registry.ResolvePath(RawModelPath).has_value()) << "the model itself is no record of this cook";
+	// Only a raw record's own id: not a cooked record (no debug names here, so it has no NAMES entry at all), not an alias of
+	// the raw record (ResolveAlias first), not an unknown or invalid id.
+	EXPECT_FALSE(registry.FindRawMountPath(IdOf(2u)).has_value());
+	EXPECT_TRUE(registry.GetDebugNameOf(*registry.FindRecord(IdOf(2u))).IsEmpty());
+	const SAssetId64 alias = MakeAssetId64(SAssetId { MakeTestGuid(4u, 0x7E47u), 0u });
+	EXPECT_FALSE(registry.FindRawMountPath(alias).has_value());
+	EXPECT_EQ(registry.ResolveAlias(alias), texture);
+	EXPECT_FALSE(registry.FindRawMountPath(SAssetId64 { 12345u }).has_value());
+	EXPECT_FALSE(registry.FindRawMountPath(SAssetId64 {}).has_value());
+	FString name;
+	registry.GetDebugName(texture, name);
+	EXPECT_EQ(name, RawTexturePath);
+
+	FString dump;
+	registry.DumpText(dump);
+	EXPECT_TRUE(dump.Contains(FString::Format("cooked registry: format 2, target {}", GetTargetDesc(GetCurrentTarget()).Name).View())) << dump.CStr();
+	EXPECT_TRUE(dump.Contains(FString::Format("{} records (3 raw)", Count + 3u).View())) << dump.CStr();
+	EXPECT_TRUE(dump.Contains(FString::Format("flags 4 raw {}\n", RawTexturePath).View())) << dump.CStr();
+	EXPECT_TRUE(dump.Contains(FString::Format("flags 4 raw {}\n", meshPath).View())) << dump.CStr();
+}
+
+TEST(CookedRegistryTest, TheWriterAndTheMountRefuseARawRecordWithAChunkOrWithoutItsMountPath)
+{
+	std::vector<uint8> bytes;
+	FString error;
+	{
+		SCookedRegistryDesc desc = MakeRawRegistry(2u);
+		desc.Records.back().Chunks.push_back(SCookedChunkDesc { EIoChunkKind::Header, EChunkCodec::None, 0u, 4u, 4u,
+			hash::HashContent(FString("head").View().AsBytes()) });
+		EXPECT_FALSE(WriteCookedRegistry(desc, bytes, nullptr, &error));
+		EXPECT_TRUE(error.Contains("has a chunk or no mount path")) << error.CStr();
+	}
+	{
+		SCookedRegistryDesc desc = MakeRawRegistry(2u);
+		desc.Records.back().DebugName.Clear();
+		EXPECT_FALSE(WriteCookedRegistry(desc, bytes, nullptr, &error));
+		EXPECT_TRUE(error.Contains("has a chunk or no mount path")) << error.CStr();
+	}
+	// The mount's own check: a cooked record (it has chunks, and no NAMES entry without debug names) flagged raw in the bytes,
+	// the section's and the header's checksums written anew so that only this check can refuse it.
+	const SCookedRegistryDesc desc = MakeRawRegistry(2u);
+	const std::vector<uint8> good = Write(desc);
+	ASSERT_FALSE(good.empty());
+	CCookedRegistry probe;
+	SCookedMountOptions names;
+	names.bRemapTypes = false;
+	ASSERT_TRUE(probe.MountBytes(good, names, "test.bin"));
+	const uint32 cooked = *probe.FindRecord(IdOf(1u));
+	ASSERT_EQ(probe.GetRecordFlags(cooked), 0u);
+	std::vector<uint8> flagged = good;
+	const size_t flags = RecordFlagsOffset(flagged, probe.GetRecordCount(), cooked);
+	flagged[flags] = static_cast<uint8>(cooked_registry::RecordFlagRaw);
+	FixSectionHash(flagged, ECookedSection::Records);
+	EXPECT_TRUE(Refuses(flagged, FString::Format("raw record {:016x} has a chunk or no mount path in NAMES", IdOf(1u).Value)));
+	// The same bytes with the flag back: the patch touched nothing else.
+	flagged[flags] = 0u;
+	FixSectionHash(flagged, ECookedSection::Records);
+	EXPECT_EQ(flagged, good);
+}
+
+TEST(CookedRegistryTest, ARegistryOfFormatOneIsRefusedWithLoad005NamingFrtBatPackage)
+{
+	std::vector<uint8> bytes = Write(MakeSyntheticRegistry(4u));
+	ASSERT_FALSE(bytes.empty());
+	uint32 version = 0u;
+	std::memcpy(&version, bytes.data() + 8, 4u);
+	ASSERT_EQ(version, 2u) << "the writer writes format 2";
+	const uint32 older = 1u;
+	std::memcpy(bytes.data() + 8, &older, 4u);
+	FixHeaderHash(bytes);
+	EXPECT_TRUE(Refuses(bytes, "has format version 1, an older cook's; this executable reads version 2"));
+	EXPECT_TRUE(Refuses(bytes, "(FRT.bat package)"));
+	// A newer format is refused too, without the advice: this executable is the older one.
+	const uint32 newer = 3u;
+	std::memcpy(bytes.data() + 8, &newer, 4u);
+	FixHeaderHash(bytes);
+	EXPECT_TRUE(Refuses(bytes, "has format version 3; this executable reads version 2"));
 }
 
 
