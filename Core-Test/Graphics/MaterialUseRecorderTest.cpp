@@ -12,7 +12,7 @@
 //   back as written; a malformed recording is refused naming the line at fault;
 // - the legacy library records every call of an attached library with a RecordFile, cache hits included, and writes the
 //   file only when it detaches (or is destroyed), and nothing once detached; the GUID is the one the requested path
-//   resolves to through the attached asset manager, a former spelling's too, `-` for none.
+//   resolves to through the attached asset manager, a former spelling's and a file name holding '#' too, `-` for none.
 // The recorder and its reader are dev tools: in Release only the caller scope's case runs.
 #include <gtest/gtest.h>
 
@@ -605,6 +605,11 @@ TEST(MaterialUseRecorder, ARecordedUseNamesTheGuidItsPathResolvesToAFormerSpelli
 		record.Guid = BrickGuid;
 		record.FormerPaths = { FString("/Project/Old/Brick.frtmat.yml") };
 		delta.RecordUpserts.push_back(std::move(record));
+		// A '#' in a file name is the file's: the catalog tries the whole path before reading a "#label" off it.
+		delta.FileUpserts.push_back(MakeFile("/Project/Матеріали/Hero#1.frtmat.yml"));
+		SRecordUpsert hero = MakeRecord("/Project/Матеріали/Hero#1.frtmat.yml", reflect::core_types::Get().Material, "Material.Legacy");
+		hero.Guid = HeroGuid;
+		delta.RecordUpserts.push_back(std::move(hero));
 		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
 	}
 	CRegistryCatalog catalog(registry);
@@ -623,16 +628,20 @@ TEST(MaterialUseRecorder, ARecordedUseNamesTheGuidItsPathResolvesToAFormerSpelli
 		(void)library.LoadOrCreateMaterial(content / FStringView("Матеріали/Цегла.frtmat.yml").ToPath(), {});
 		(void)library.LoadOrCreateMaterial(content / "Old" / "Brick.frtmat.yml", {});
 		(void)library.LoadOrCreateMaterial(content / "Nowhere.frtmat.yml", {});
+		(void)library.LoadOrCreateMaterial(content / FStringView("Матеріали/Hero#1.frtmat.yml").ToPath(), {});
 		test::CMaterialTestAccess::Engine(library).Attach({});
 	}
+	// Sorted by the lines' bytes: "-" first, then the GUIDs' hex.
 	const std::vector<SMaterialUse> uses = ReadUses(ReadText(file).View());
-	ASSERT_EQ(uses.size(), 3u);
+	ASSERT_EQ(uses.size(), 4u);
 	EXPECT_EQ(uses[0].MaterialPath, "/Project/Nowhere.frtmat.yml");
 	EXPECT_FALSE(uses[0].Guid.IsValid()) << "resolves to nothing: -";
-	EXPECT_EQ(uses[1].MaterialPath, "/Project/Old/Brick.frtmat.yml");
-	EXPECT_EQ(uses[1].Guid, BrickGuid) << "a former path resolves to the record";
-	EXPECT_EQ(uses[2].MaterialPath, "/Project/Матеріали/Цегла.frtmat.yml");
-	EXPECT_EQ(uses[2].Guid, BrickGuid);
+	EXPECT_EQ(uses[1].MaterialPath, "/Project/Матеріали/Hero#1.frtmat.yml");
+	EXPECT_EQ(uses[1].Guid, HeroGuid) << "a '#' in the file name is no sub-asset label";
+	EXPECT_EQ(uses[2].MaterialPath, "/Project/Old/Brick.frtmat.yml");
+	EXPECT_EQ(uses[2].Guid, BrickGuid) << "a former path resolves to the record";
+	EXPECT_EQ(uses[3].MaterialPath, "/Project/Матеріали/Цегла.frtmat.yml");
+	EXPECT_EQ(uses[3].Guid, BrickGuid);
 	registry.Quiesce();
 	registry.ShutDown();
 }
