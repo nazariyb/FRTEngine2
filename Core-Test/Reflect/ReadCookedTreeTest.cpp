@@ -10,7 +10,7 @@
 // - a malformed stream reads nothing (0, an empty tree): any truncation, an import index outside the table, a bool or an
 //   enum value its kind refuses, a type the registry does not have;
 // - references: a sub-asset by its native id, a row by its table's GUID with its RowId as an `id` pin (a renamed row's pin
-//   included), a null reference null, and an import with a zero GUID (the asset itself) written as given.
+//   included), a null reference null, and an import with a zero GUID (the asset itself) written as given, a row's too.
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -421,6 +421,9 @@ TEST(ReadCookedTreeTest, ReferencesAreAssetMapsOfTheImportTableWithoutAPathHint)
 	// An import with a zero GUID names the asset that holds the stream (§11.3): written as given, for its reader to replace.
 	std::vector<SAssetId> self = cooked.Imports;
 	self[0] = SAssetId {};
+	self[2] = SAssetId {};
 	ASSERT_EQ(reflect::ReadCookedTree(types.GearRow, cooked.Bytes, self, tree), cooked.Bytes.size());
 	EXPECT_EQ(tree.GetRoot().Find("Target.$asset").GetText(), FStringView("00000000000000000000000000000000"));
+	EXPECT_EQ(tree.GetRoot().Find("Link.$asset").GetText(), FStringView("00000000000000000000000000000000"));
+	EXPECT_EQ(tree.GetRoot().Find("Link.id").GetText(), FString::Format("${:016x}", test::datatypes::RowIdOf("Heavy"))) << "a row of the asset itself";
 }

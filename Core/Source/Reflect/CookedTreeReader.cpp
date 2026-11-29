@@ -168,7 +168,7 @@ public:
 			{
 				return false;
 			}
-			return WriteImport(Imports[static_cast<size_t>(index)], Builder);
+			return WriteImport(Imports[static_cast<size_t>(index)], false, Builder);
 		}
 		case EKind::RowRef: case EKind::SoftRowRef:
 		{
@@ -186,14 +186,7 @@ public:
 			{
 				return false;
 			}
-			assets::SArchiveRef ref;
-			ref.Id = assets::SAssetId { Imports[static_cast<size_t>(index)].Guid, rowId };
-			ref.Row = FString::Format("${:016x}", rowId);   // the key is not cooked: the pin names the row
-			if (!ref.Id.Guid.IsValid())
-			{
-				return false;   // a row of the asset itself: no table holds the stream of a row reference's owner
-			}
-			return WriteAssetRefNode(Builder, ref);
+			return WriteImport(assets::SAssetId { Imports[static_cast<size_t>(index)].Guid, rowId }, true, Builder);
 		}
 		case EKind::Custom:
 			return ReadCustom(*info, Builder);
@@ -314,20 +307,35 @@ private:
 		return bOk;
 	}
 
-	// An asset reference to Import: the §4.4 map without a path hint (WriteAssetRefNode), a zero GUID written as given.
-	static bool WriteImport (const assets::SAssetId& Import, CDataTreeBuilder& Builder)
+	/**
+	 * A reference: the §4.4 map without a path hint (WriteAssetRefNode). Target: an asset reference's import (its SubId a
+	 * sub-asset's native id), or, bRow, a row reference's table GUID with the RowId as SubId - written with the RowId as the
+	 * `id` pin and as the row's key text (the key is not cooked; the pin alone gives the id back). An import with a zero
+	 * GUID (the asset that holds the stream) is written as given, in the same shape, for a reader that knows that asset.
+	 */
+	static bool WriteImport (const assets::SAssetId& Target, bool bRow, CDataTreeBuilder& Builder)
 	{
-		if (Import.Guid.IsValid())
+		const FString id = FString::Format("${:016x}", Target.SubId);
+		if (Target.Guid.IsValid())
 		{
 			assets::SArchiveRef ref;
-			ref.Id = Import;
+			ref.Id = Target;
+			if (bRow)
+			{
+				ref.Row = id;
+			}
 			return WriteAssetRefNode(Builder, ref);
 		}
 		bool bOk = Builder.BeginMap(0u, 0u, ECollectionStyle::Flow);
-		bOk = bOk && Builder.Key("$asset", 0u, 0u) && Builder.Scalar(Import.Guid.ToString(), EScalarStyle::Plain, 0u, 0u);
-		if (Import.SubId != 0u)
+		bOk = bOk && Builder.Key("$asset", 0u, 0u) && Builder.Scalar(Target.Guid.ToString(), EScalarStyle::Plain, 0u, 0u);
+		if (bRow)
 		{
-			bOk = bOk && Builder.Key("sub", 0u, 0u) && Builder.Scalar(FString::Format("${:016x}", Import.SubId).View(), EScalarStyle::Plain, 0u, 0u);
+			bOk = bOk && Builder.Key("row", 0u, 0u) && Builder.Scalar(id.View(), EScalarStyle::DoubleQuoted, 0u, 0u)
+				&& Builder.Key("id", 0u, 0u) && Builder.Scalar(id.View(), EScalarStyle::Plain, 0u, 0u);
+		}
+		else if (Target.SubId != 0u)
+		{
+			bOk = bOk && Builder.Key("sub", 0u, 0u) && Builder.Scalar(id.View(), EScalarStyle::Plain, 0u, 0u);
 		}
 		return bOk && Builder.End();
 	}
