@@ -195,7 +195,8 @@ TEST(BuilderRegistryTest, ACoreBuilderWithoutARowAMalformedBuilderAndATakenNameA
 
 // M7 decision 21: every Core importer names its own builds - its implementation's GetBuilds, what GetImporterBuilds hands
 // on, with no routing of Core rows left there - and an importer that names none has none: Core's Texture, Model.Gltf and
-// Input.Legacy until their milestones, a document no asset type took, and a game importer, as before.
+// Input.Legacy until their milestones, Material.Legacy since M7's piece C7d (decision 15: Analyze only), a document no
+// asset type took, and a game importer, as before.
 namespace
 {
 class CNoBuildsImporter final : public IAssetImporter
@@ -234,7 +235,7 @@ TEST(BuilderRegistryTest, EachCoreImporterNamesItsOwnBuildsAndOneThatNamesNoneHa
 		{ "Document", EAssetTypeIndex::Material, "Material" },
 		{ "Document", EAssetTypeIndex::Unknown, "" },
 		{ "DataTable.Csv", EAssetTypeIndex::DataTable, "DataTable" },
-		{ "Material.Legacy", EAssetTypeIndex::Material, "Material" },
+		{ "Material.Legacy", EAssetTypeIndex::Material, "" },
 		{ "Texture", EAssetTypeIndex::Texture, "" },
 		{ "Model.Gltf", EAssetTypeIndex::Model, "" },
 		{ "Input.Legacy", EAssetTypeIndex::InputActionMap, "" },
