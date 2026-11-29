@@ -10,7 +10,7 @@
 
 #include "Asserts.h"
 #include "Assets/AssetTypes.h"
-#include "Assets/Pipeline/Builders/RawBuilder.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Platform/ModuleImage.h"
 #include "Hash/StableHash.h"
@@ -799,32 +799,10 @@ const IAssetImporter* FindImporterImplementation (const SImporterDesc& Desc) noe
 
 void GetImporterBuilds (const SImporterDesc& Importer, const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out)
 {
-	const size_t before = Out.size();
-	const IAssetImporter* const game = FindGameImporter(Importer);
-	if (const IAssetImporter* const implementation = game != nullptr ? game : FindAssetImporter(Importer))
+	// Every importer names its own builds, Core's as game ones (M7 decision 21); one that names none has none.
+	if (const IAssetImporter* const implementation = FindImporterImplementation(Importer))
 	{
 		implementation->GetBuilds(Analysis, Out);
-	}
-	if (Out.size() != before || game != nullptr)
-	{
-		return;   // the importer named its builds (a game importer that names none has none)
-	}
-	// Core's importers that name no builds of their own yet (decision 3's defaults): the builders §7.11 routes them to.
-	const FStringView name = Importer.Name;
-	if (name == "Raw")
-	{
-		Out.push_back(SBuildRequest { RawBuilderName, 0u });
-	}
-	else if (name == "Document" || name == "DataTable.Csv")
-	{
-		if (Analysis.AssetType == EAssetTypeIndex::DataTable)
-		{
-			Out.push_back(SBuildRequest { DataTableBuilderName, 0u });
-		}
-		else if (Analysis.AssetType == EAssetTypeIndex::DataAsset)
-		{
-			Out.push_back(SBuildRequest { DataAssetBuilderName, 0u });
-		}
 	}
 }
 

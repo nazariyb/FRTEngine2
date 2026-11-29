@@ -5,7 +5,8 @@
 // registrar members) register with no refusal - the builder keyed by the module's CodeStamp, the importer claiming its
 // extension and found by name - and both are gone after the module's release barrier (RunModuleRelease with the DLL's
 // image, through the core release listener), while a barrier with an empty image releases nothing; the targets table
-// answers by name and gives each facet only its part of the target.
+// answers by name and gives each facet only its part of the target. Every Core importer names its own builds (M7 decision
+// 21), and one that names none has none.
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -16,6 +17,7 @@
 #include "Assets/Builders/TestBuilders.h"
 #include "TestGame/TestGame.h"
 
+#include "Assets/AssetTypes.h"
 #include "Assets/BuilderGuard.h"
 #include "Assets/Pipeline/BuilderRegistry.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
@@ -189,6 +191,92 @@ TEST(BuilderRegistryTest, ACoreBuilderWithoutARowAMalformedBuilderAndATakenNameA
 	EXPECT_FALSE(registry.Unregister(test::GCountingTestBuilder));
 	EXPECT_FALSE(registry.Find("Test.Counting").has_value());
 	EXPECT_TRUE(registry.Find("Test.Rhi").has_value());
+}
+
+// M7 decision 21: every Core importer names its own builds - its implementation's GetBuilds, what GetImporterBuilds hands
+// on, with no routing of Core rows left there - and an importer that names none has none: Core's Texture, Model.Gltf and
+// Input.Legacy until their milestones, a document no asset type took, and a game importer, as before.
+namespace
+{
+class CNoBuildsImporter final : public IAssetImporter
+{
+public:
+	CNoBuildsImporter ()
+	{
+		Desc.Name = "Test.NoBuildsImporter";
+		Desc.Extensions = Extensions;
+		Desc.AnalyzeVersion = SGuid::Parse("5b1c9d4e7f604a2b8c3d4e5f60718294").value_or(SGuid {});
+		Desc.MainType = EAssetTypeIndex::Raw;
+		Desc.bAvailable = true;
+	}
+
+	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override { return true; }
+
+private:
+	static constexpr FStringLiteral Extensions[] = { ".nobuilds" };
+	SImporterDesc Desc {};
+};
+}
+
+TEST(BuilderRegistryTest, EachCoreImporterNamesItsOwnBuildsAndOneThatNamesNoneHasNone)
+{
+	struct SCase
+	{
+		FStringLiteral Importer;
+		EAssetTypeIndex AssetType;
+		FStringLiteral Builder;   // empty: no build
+	};
+	constexpr SCase Cases[] = {
+		{ "Raw", EAssetTypeIndex::Raw, "Raw" },
+		{ "Document", EAssetTypeIndex::DataAsset, "DataAsset" },
+		{ "Document", EAssetTypeIndex::DataTable, "DataTable" },
+		{ "Document", EAssetTypeIndex::Material, "Material" },
+		{ "Document", EAssetTypeIndex::Unknown, "" },
+		{ "DataTable.Csv", EAssetTypeIndex::DataTable, "DataTable" },
+		{ "Material.Legacy", EAssetTypeIndex::Material, "Material" },
+		{ "Texture", EAssetTypeIndex::Texture, "" },
+		{ "Model.Gltf", EAssetTypeIndex::Model, "" },
+		{ "Input.Legacy", EAssetTypeIndex::InputActionMap, "" },
+	};
+	for (const SCase& c : Cases)
+	{
+		SCOPED_TRACE(FString::Format("{} for {}", FStringView(c.Importer), CAssetTypeRegistry::Get().Get(c.AssetType).Name).CStr());
+		const SImporterDesc* const desc = FindImporter(c.Importer);
+		ASSERT_NE(desc, nullptr);
+		const IAssetImporter* const implementation = FindAssetImporter(*desc);
+		ASSERT_NE(implementation, nullptr);
+		SAnalyzeResult analysis;
+		analysis.AssetType = c.AssetType;
+		std::vector<SBuildRequest> own;
+		implementation->GetBuilds(analysis, own);
+		std::vector<SBuildRequest> builds;
+		GetImporterBuilds(*desc, analysis, builds);
+		if (FStringView(c.Builder).IsEmpty())
+		{
+			EXPECT_TRUE(own.empty());
+			EXPECT_TRUE(builds.empty());
+			continue;
+		}
+		ASSERT_EQ(own.size(), 1u) << "the importer names it itself";
+		EXPECT_EQ(own[0].Builder, FStringView(c.Builder));
+		EXPECT_EQ(own[0].SubId, 0u);
+		ASSERT_EQ(builds.size(), 1u);
+		EXPECT_EQ(builds[0].Builder, own[0].Builder);
+	}
+
+	const CNoBuildsImporter importer;
+	reflect::SRegisterContext context;
+	context.ModuleName = "Core-Test";
+	for (uint8& byte : context.CodeStamp.Bytes)
+	{
+		byte = 0x6Bu;
+	}
+	ASSERT_TRUE(RegisterGameImporter(importer, context));
+	std::vector<SBuildRequest> builds;
+	GetImporterBuilds(importer.GetInfo(), SAnalyzeResult {}, builds);
+	EXPECT_TRUE(builds.empty()) << "a game importer that names none has none";
+	EXPECT_TRUE(UnregisterGameImporter(importer));
 }
 
 TEST(BuilderRegistryTest, TheTargetsAnswerByNameAndGiveEachFacetOnlyItsPart)

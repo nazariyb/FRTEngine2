@@ -178,7 +178,7 @@ class IAssetImporter;
 struct SAnalyzeResult;
 struct SBuildRequest;
 
-// §7.11's builder names, which Core's importers route their records to (GetImporterBuilds) and their builders register as.
+// §7.11's builder names, which Core's importers name in GetBuilds and their builders register as.
 inline constexpr FStringLiteral DataAssetBuilderName = "DataAsset";
 inline constexpr FStringLiteral DataTableBuilderName = "DataTable";
 
@@ -195,10 +195,10 @@ FRT_CORE_API bool UnregisterGameImporter (const IAssetImporter& Importer);
 
 /**
  * The builds of a record (§7.2): Importer's GetBuilds over Analysis (the build service reconstructs it from the record:
- * type, asset type, status, sub-entries). Core's importers that name no builds of their own yet get §7.11's routing here:
- * Raw -> Raw; Document and DataTable.Csv -> DataTable for a table, DataAsset for a data asset (other documents, materials
- * and input maps, build from their milestones). A game importer's builds are its GetBuilds alone. Appends to Out. Any
- * thread.
+ * type, asset type, status, sub-entries). Every importer names its own, Core's and a game module's alike (M7 decision 21),
+ * and one that names none has none: Raw -> Raw; Document -> the routed asset type's DocumentBuilder (DataAsset, DataTable,
+ * Material); DataTable.Csv -> DataTable; Material.Legacy -> Material (until M7's C7d reduces it to Analyze); Texture,
+ * Model.Gltf and Input.Legacy none until their milestones (M8, M9a, M10). Appends to Out. Any thread.
  */
 FRT_CORE_API void GetImporterBuilds (const SImporterDesc& Importer, const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out);
 }

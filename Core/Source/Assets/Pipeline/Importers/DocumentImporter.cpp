@@ -2,9 +2,11 @@
 
 #include <memory>
 #include <utility>
+#include <vector>
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Gather.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
@@ -217,6 +219,23 @@ public:
 			Out.DeferredTree = std::make_shared<const reflect::CDataTree>(std::move(tree));
 		}
 		return true;
+	}
+
+	// The routed asset type's DocumentBuilder (M7 decision 21): DataAsset for a data asset (its asset type names no document
+	// type: data assets route by role), else the builder of the asset type that names the document's type - an empty one is
+	// DataAsset too. A document no asset type took (TYPE001's) has none.
+	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	{
+		if (Analysis.AssetType == EAssetTypeIndex::DataAsset)
+		{
+			Out.push_back(SBuildRequest { DataAssetBuilderName, 0u });
+			return;
+		}
+		const SAssetTypeEntry& entry = CAssetTypeRegistry::Get().Get(Analysis.AssetType);   // frt.Unknown's for Invalid
+		if (!entry.DocumentType.IsEmpty())
+		{
+			Out.push_back(SBuildRequest { entry.DocumentBuilder.IsEmpty() ? FStringView(DataAssetBuilderName) : entry.DocumentBuilder, 0u });
+		}
 	}
 
 private:
