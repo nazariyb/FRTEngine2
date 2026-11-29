@@ -90,8 +90,11 @@ struct SMigrateContext
 
 /**
  * What a step's run gives back: whether it is complete (recorded, or for a dry run nothing left that would keep it from
- * being recorded), what it wrote (or, dry, would write), and its problems. AssetTool's exit code follows: 0 complete, 1
- * problems or refused files, 2 a usage error, 3 an internal error.
+ * being recorded), what it wrote (or, dry, would write), and its problems. The dispatcher (MetaVerbs.h's RunMigrations)
+ * records a step, or a part, only when it is complete: bComplete, no file in Refused and no Error. That alone decides the
+ * record and AssetTool's exit code (0 every step complete, 1 one is not, 2 a usage error, 3 an internal error); Problems
+ * are reported and decide neither (the metas step reports the lifecycle's problems over its whole mounts), so a step puts
+ * every file it did not migrate in Refused, one whose write or Move the writer or the VCS refused (VCS002) included.
  */
 struct SMigrateResult
 {
@@ -99,8 +102,8 @@ struct SMigrateResult
 	bool bRecorded = false;              // the step (or each available part) is in Migrations.yml now
 	bool bWasRecorded = false;           // it was before this run
 	uint32 Changed = 0u;                 // files written (a dry run: to write)
-	std::vector<FString> Refused;        // files left as they are, each needing a person (mount paths)
-	std::vector<SDiagnostic> Problems;   // why, and what the writer or the VCS refused (VCS002)
+	std::vector<FString> Refused;        // files left as they are, each needing a person (mount paths): not complete
+	std::vector<SDiagnostic> Problems;   // why, and what the writer or the VCS refused (VCS002); never the record's judge
 	FString Error;                       // nothing done: Migrations.yml unreadable, a comparison difference aborted the root
 };
 
