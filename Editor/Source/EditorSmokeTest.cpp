@@ -50,8 +50,11 @@
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
+#include "Reflect/CanonicalEmitter.h"
 #include "Reflect/DataTreeYaml.h"
+#include "Reflect/DocumentIO.h"
 #include "Reflect/ReflectedAccess.h"
+#include "Reflect/TypeRegistry.h"
 #include "UI/DebugTools.h"
 #include "UI/LoadedAssetsPanel.h"
 
@@ -180,6 +183,14 @@ constexpr FStringLiteral CameraLines[] = { "CameraTranslation: [ 0, 1.5, -6 ]", 
 
 // How long a scratch-copy edit step waits for its check-out, its transient build, a module reload or a save.
 constexpr double DataEditTimeoutSeconds = 30.0;
+
+// ---- the inspector over materials (asset-manager M7 decision 26, piece V7) ----
+
+// Blank's Floor material by the GUID of its committed meta (Templates/Blank/Content/Materials), which M7's migrations keep
+// (Floor.frtmat.yml became Floor.frt, its old spelling in the meta's FormerPaths) and a project made from Blank keeps too.
+constexpr assets::SAssetRefConst BlankFloorMaterial = FRT_ASSET("55f7bd0fe90549b99f3a850eed11b1b9", "/Project/Materials/Floor.frt");
+// The material field the scratch copy's inspector edits (the root key `roughness:` of a material document).
+constexpr FStringLiteral InspectedField = "roughness";
 
 /**
  * What the data steps keep between frames. File-scope, as the header's members are not L6's to change: one smoke test runs
@@ -327,6 +338,80 @@ FString ReadFileText (const std::filesystem::path& File)
 {
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytesUncached(File);
 	return bytes.has_value() ? FString(FStringView(reinterpret_cast<const char*>(bytes->data()), static_cast<uint32>(bytes->size()))) : FString();
+}
+
+// A [r, g, b, a] value as a colour; nullopt for anything else.
+std::optional<SColor> ReadColor (reflect::HDataNode Value)
+{
+	if (!Value.IsSequence() || Value.GetCount() != 4u)
+	{
+		return std::nullopt;
+	}
+	float channels[4] = {};
+	for (uint32 i = 0u; i < 4u; ++i)
+	{
+		const std::optional<double> channel = Value.GetValue(i).AsDouble();
+		if (!channel.has_value())
+		{
+			return std::nullopt;
+		}
+		channels[i] = static_cast<float>(*channel);
+	}
+	return SColor(channels[0], channels[1], channels[2], channels[3]);
+}
+
+// The last segment of a mount path ("Floor.frt").
+FStringView MountPathName (FStringView MountPath) noexcept
+{
+	const uint32 slash = MountPath.FindLastOf("/");
+	return slash != FStringView::NotFound ? MountPath.RightChop(slash + 1u) : MountPath;
+}
+
+/**
+ * Why Saved is not Original saved canonically with one root key changed, or empty when it is: Saved is what EmitDocument
+ * writes for its own tree as a Type document (canonical: emitting it again changes no byte), and apart from its lines that
+ * start with `<Key>:` it is Original line for line, with exactly one such line, Line, where Original had at most one -
+ * what git diff shows of the scratch copy (everything is staged by FRT.bat new): that one key.
+ */
+FString CompareSavedDocument (FStringView Original, FStringView Saved, reflect::TypeId Type, FStringView Key, FStringView Line)
+{
+	reflect::CDataTree tree;
+	SDiagnostic error;
+	if (!reflect::ParseYaml(Saved, tree, &error))
+	{
+		return FString::Format("it does not parse: {}", error.Message);
+	}
+	FString emitted;
+	if (!reflect::EmitDocument(tree, Type, emitted, &error))
+	{
+		return FString::Format("the canonical emitter refuses it: {}", error.Message);
+	}
+	if (emitted.View() != Saved)
+	{
+		return FString("it is not canonical: emitting it again changes it");
+	}
+	const FString prefix = FString::Format("{}:", Key);
+	std::vector<FStringView> before;
+	std::vector<FStringView> after;
+	std::vector<FStringView> keyBefore;
+	std::vector<FStringView> keyAfter;
+	for (const FStringView line : Original.Lines())
+	{
+		(line.StartsWith(prefix.View()) ? keyBefore : before).push_back(line);
+	}
+	for (const FStringView line : Saved.Lines())
+	{
+		(line.StartsWith(prefix.View()) ? keyAfter : after).push_back(line);
+	}
+	if (before != after)
+	{
+		return FString::Format("it differs from what it was in a line that is not {}'s", Key);
+	}
+	if (keyAfter.size() != 1u || keyAfter[0] != Line || keyBefore.size() > 1u)
+	{
+		return FString::Format("its {} line(s) are {}, before {}", Key, keyAfter.size(), keyBefore.size());
+	}
+	return FString();
 }
 
 /**
@@ -741,6 +826,273 @@ void CEditorSmokeTest::UpdateMaterialEntriesCheck (CEngine& Engine)
 	Check(check->Mismatched == 0u, FString::Format("material entries: {} checked after {}{}{}", check->Checked, EntriesCheckAfter,
 		check->Mismatched != 0u ? FString::Format(", {} differ; first: ", check->Mismatched) : FString(), check->FirstMismatch));
 	EntriesCheckAfter.Clear();
+}
+
+void CEditorSmokeTest::OpenFloorMaterial (CEditor& Editor, CEngine& Engine)
+{
+	assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+	if (registry == nullptr)
+	{
+		return;   // the registry step logged the skip
+	}
+	const assets::CRegistryView& view = registry->Live();
+	const std::optional<assets::SRecordId> record = view.Find(assets::GetIdOf(BlankFloorMaterial));
+	assets::SAssetData data;
+	if (!record.has_value() || !view.GetRecord(*record, data))
+	{
+		Log("  skip  inspector over a material: this project has no Blank Floor material (no record of Floor's GUID)");
+		return;
+	}
+	FloorMaterial = data.Id;
+	FloorMaterialPath = data.MountPath;
+	// A frt.Material record, a data asset the inspector opens (a `.frt` document; a Material.Legacy record read-only).
+	const std::optional<SInspectorTarget> target = MakeInspectorTarget(view, *record);
+	Check(target.has_value() && target->Type == reflect::core_types::Get().Material, FString::Format("the inspector can show {} as frt.Material",
+		FloorMaterialPath));
+	if (target.has_value())
+	{
+		Editor.GetInspector().Open(*target);
+	}
+}
+
+void CEditorSmokeTest::CheckFloorMaterial (CEditor& Editor, CEngine& Engine)
+{
+	if (!FloorMaterial.IsValid())
+	{
+		return;
+	}
+	CInspectorPanel& inspector = Editor.GetInspector();
+	assets::CDocumentAccess* access = inspector.GetAccess();
+	const assets::CDataDocument* document = access != nullptr ? access->GetDocument() : nullptr;
+	// What DrawReflectedObject draws: every field of frt.Material through the document accessor (a key the document leaves
+	// out reads as its C++ default), as many as the type has.
+	uint32 fields = 0u;
+	if (access != nullptr)
+	{
+		(void)access->ForEachField("", [&] (const reflect::SReflectedField&) { ++fields; });
+	}
+	const reflect::STypeInfo* info = reflect::CTypeRegistry::Get().Get(inspector.GetTarget().Type);
+	const uint32 typeFields = info != nullptr ? static_cast<uint32>(info->Fields.size()) : 0u;
+	// Its albedo colour as the inspector reads it, against the live material the façade hands out (the bridge's object for
+	// that GUID, which the GPU scene draws).
+	const std::optional<SColor> color = access != nullptr ? ReadColor(access->Read("albedo.color")) : std::nullopt;
+	const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge();
+	const memory::TRefShared<graphics::SMaterial> live = bridge != nullptr ? bridge->FindLive(assets::GetIdOf(BlankFloorMaterial))
+		: memory::TRefShared<graphics::SMaterial> {};
+	const bool bSameColor = color.has_value() && live && color->R == live->DiffuseAlbedo.R && color->G == live->DiffuseAlbedo.G
+		&& color->B == live->DiffuseAlbedo.B && color->A == live->DiffuseAlbedo.A;
+	const bool bWriter = Engine.GetAssetRegistry()->IsWriter();
+	Check(inspector.bOpen && document != nullptr && inspector.GetTarget().Id == FloorMaterial && access->IsReadOnly() == !bWriter
+		&& info != nullptr && fields == typeFields && fields > 0u && bSameColor,
+		FString::Format("inspector: {} ({}) {}, {} fields (albedo.color {}, as the live material holds it{})", MountPathName(FloorMaterialPath),
+			info != nullptr ? info->Name : FStringView("no type"), bWriter ? "editable (the scratch copy's writer)" : "read-only", fields,
+			color.has_value() ? FString::Format("[ {}, {}, {}, {} ]", color->R, color->G, color->B, color->A) : FString("none"),
+			fields == typeFields ? FString() : FString::Format("; the type has {}", typeFields)));
+	if (document != nullptr && document->IsReadOnly())
+	{
+		Log(FString::Format("  read-only because {}", document->GetReadOnlyReason()));
+	}
+	Capture(Engine, "23_inspector_material");
+}
+
+void CEditorSmokeTest::BeginMaterialInspectorEdit ()
+{
+	if (!bCanEditFiles || EditedMaterial == nullptr)
+	{
+		return;   // the file edits' step said why
+	}
+	// Stepped every frame from now on: it waits for the scene's inspector edits to end (the inspector shows one target).
+	InspectorEditStep = EInspectorEditStep::AwaitTurn;
+}
+
+void CEditorSmokeTest::UpdateMaterialInspectorEdit (CEditor& Editor, CEngine& Engine)
+{
+	using EStep = EInspectorEditStep;
+	if (InspectorEditStep == EStep::Idle || InspectorEditStep == EStep::Done)
+	{
+		return;
+	}
+	const auto next = [&] (EStep Step)
+	{
+		InspectorEditStep = Step;
+		InspectorEditDeadline = platform::MakeDeadline(DataEditTimeoutSeconds);
+		InspectorEditFrame = Engine.GetFrameIndex();
+	};
+	const auto fail = [&] (FStringView What)
+	{
+		Check(false, What);
+		InspectorEditStep = EStep::Done;
+	};
+
+	if (InspectorEditStep == EStep::AwaitTurn)
+	{
+		const SDataSmoke& scene = GetDataSmoke();
+		if (scene.Step != SDataSmoke::EStep::Idle && scene.Step != SDataSmoke::EStep::Done)
+		{
+			return;
+		}
+		// The project's loaded material with the second path (the reload step rewrites the first): a material document the
+		// library handed out, so its live object is the façade's, which the inspector's transient build must reach.
+		const std::filesystem::path content = paths::GetProjectContentDir();
+		InspectedMaterial = nullptr;
+		Engine.GetMaterials().ForEachMaterial([&] (const memory::TRefShared<graphics::SMaterial>& Material)
+		{
+			std::error_code ec;
+			const graphics::SMaterial* material = Material.GetRawIgnoringLifetime();
+			if (material != EditedMaterial && !material->SourcePath.empty() && IsInside(material->SourcePath, content)
+				&& std::filesystem::is_regular_file(material->SourcePath, ec)
+				&& (InspectedMaterial == nullptr || material->SourcePath < InspectedMaterial->SourcePath))
+			{
+				InspectedMaterial = material;
+			}
+		});
+		assets::SAssetId64 id;
+		if (const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge(); bridge != nullptr && InspectedMaterial != nullptr)
+		{
+			bridge->ForEachLive([&] (assets::SAssetId64 Id, const assets::SMaterialBridgeEntry& Entry)
+			{
+				if (Entry.Shared.GetRawIgnoringLifetime() == InspectedMaterial)
+				{
+					id = Id;
+				}
+			});
+		}
+		const assets::CAssetRegistry* registry = Engine.GetAssetRegistry();
+		const std::optional<assets::SRecordId> record = registry != nullptr && id.IsValid() ? registry->Live().Find(id) : std::nullopt;
+		assets::SAssetData data;
+		const std::optional<SInspectorTarget> target = record.has_value() && registry->Live().GetRecord(*record, data)
+			? MakeInspectorTarget(registry->Live(), *record) : std::nullopt;
+		if (!target.has_value())
+		{
+			fail(FString::Format("material inspector: the project has a second loaded material the inspector can show ({})", InspectedMaterial == nullptr
+				? FString("none loaded") : FString::FromPath(InspectedMaterial->SourcePath.filename())));
+			return;
+		}
+		InspectedMaterialAsset = data.Id;
+		InspectedMaterialPath = data.MountPath;
+		InspectedMaterialFile = InspectedMaterial->SourcePath;
+		InspectedMaterialText = ReadFileText(InspectedMaterialFile);
+		Editor.GetInspector().Open(*target);
+		next(EStep::AwaitDocument);
+		return;
+	}
+
+	const bool bLate = platform::ReadTimestamp() >= InspectorEditDeadline;
+	CInspectorPanel& inspector = Editor.GetInspector();
+	assets::CDocumentAccess* access = inspector.GetAccess();
+	assets::CDataDocument* document = access != nullptr && inspector.GetTarget().Id == InspectedMaterialAsset ? access->GetDocument() : nullptr;
+	assets::CDocumentSet& documents = Editor.GetDocuments();
+	const FStringView name = MountPathName(InspectedMaterialPath);
+	const float live = InspectedMaterial->Roughness;
+	const uint32 version = InspectedMaterial->Version;
+	const uint64 frames = Engine.GetFrameIndex() - InspectorEditFrame;
+	switch (InspectorEditStep)
+	{
+	case EStep::AwaitDocument:
+	{
+		if (document == nullptr || document->IsReadOnly())
+		{
+			if (bLate)
+			{
+				fail(FString::Format("material inspector: the inspector opened {} for writing ({})", InspectedMaterialPath, document != nullptr
+					? document->GetReadOnlyReason() : !inspector.GetOpenError().IsEmpty() ? inspector.GetOpenError() : FString("no document")));
+			}
+			return;
+		}
+		// The live value now, and the other of two values, so a copy edited by an earlier run toggles back.
+		InspectedRoughness[0] = live;
+		InspectedRoughness[1] = live < 0.5f ? 0.75f : 0.25f;
+		reflect::SReflectedEdit edit;
+		edit.Op = reflect::EReflectedEditOp::Set;
+		edit.FieldPath = FString(InspectedField);
+		const bool bParsed = reflect::ParseYaml(FString::Format("{}", InspectedRoughness[1]).View(), edit.Value);
+		InspectedRevision = document->GetRevision();
+		InspectedVersion = version;
+		const bool bAsked = bParsed && access->RequestEdit(edit);
+		Check(bAsked, FString::Format("material inspector: the inspector asks to set {}'s {} to {}", InspectedMaterialPath, InspectedField,
+			InspectedRoughness[1]));
+		if (!bAsked)
+		{
+			InspectorEditStep = EStep::Done;
+			return;
+		}
+		next(EStep::AwaitEdit);
+		return;
+	}
+	case EStep::AwaitEdit:
+	{
+		// The first edit checks the file out on a worker, then the Material builder's transient build reloads the material:
+		// Finalize writes the edited value into the same live object, Version + 1 (decisions 23, 26).
+		const bool bApplied = document != nullptr && document->GetRevision() != InspectedRevision && document->IsDirty() && !documents.HasPending();
+		if (!bApplied || version <= InspectedVersion || live != InspectedRoughness[1])
+		{
+			if (bLate)
+			{
+				fail(FString::Format("material inspector: an unsaved edit of {}'s roughness shows in the live material (applied: {}; its roughness {}, "
+					"version {}, {} before) within {} s", InspectedMaterialPath, bApplied, live, version, InspectedVersion, DataEditTimeoutSeconds));
+			}
+			return;
+		}
+		Check(ReadFileText(InspectedMaterialFile) == InspectedMaterialText, FString::Format("material inspector: an unsaved edit of {}'s roughness "
+			"{} -> {} shows in the live material through a transient build (version {} -> {}) after {} frames, and the file is unchanged", name,
+			InspectedRoughness[0], InspectedRoughness[1], InspectedVersion, version, frames));
+		ArmMaterialEntriesCheck(Engine, "the inspector's material edit");
+		InspectedRevision = document->GetRevision();
+		InspectedVersion = version;
+		documents.RequestUndo(InspectedMaterialAsset);
+		next(EStep::AwaitUndo);
+		return;
+	}
+	case EStep::AwaitUndo:
+	{
+		// The clean document builds again (its file's tree): the live material takes the value it had before the edit.
+		const bool bUndone = document != nullptr && document->GetRevision() != InspectedRevision && !document->IsDirty() && !documents.HasPending();
+		if (!bUndone || version <= InspectedVersion || live != InspectedRoughness[0])
+		{
+			if (bLate)
+			{
+				fail(FString::Format("material inspector: Undo restores {}'s roughness {} in the live material (undone: {}; its roughness {}, version "
+					"{}, {} before) within {} s", InspectedMaterialPath, InspectedRoughness[0], bUndone, live, version, InspectedVersion,
+					DataEditTimeoutSeconds));
+			}
+			return;
+		}
+		Check(ReadFileText(InspectedMaterialFile) == InspectedMaterialText, FString::Format("material inspector: Undo restores {}'s roughness {} in "
+			"the live material (version {} -> {}) after {} frames and leaves the document clean", name, InspectedRoughness[0], InspectedVersion,
+			version, frames));
+		InspectedVersion = version;
+		documents.RequestRedo(InspectedMaterialAsset);
+		documents.RequestSave(InspectedMaterialAsset);
+		next(EStep::AwaitSave);
+		return;
+	}
+	case EStep::AwaitSave:
+	{
+		const FString text = ReadFileText(InspectedMaterialFile);
+		if (document == nullptr || documents.HasPending() || document->IsDirty() || text == InspectedMaterialText || live != InspectedRoughness[1])
+		{
+			if (bLate)
+			{
+				fail(FString::Format("material inspector: Redo and Save write {} ({}; its live roughness {}) within {} s", InspectedMaterialPath,
+					document != nullptr ? document->GetStatus().View() : FStringView("no document"), live, DataEditTimeoutSeconds));
+			}
+			return;
+		}
+		FString line = FString::Format("{}: ", InspectedField);
+		reflect::AppendCanonicalNumber(line, InspectedRoughness[1]);
+		const FString why = CompareSavedDocument(InspectedMaterialText.View(), text.View(), reflect::core_types::Get().Material, InspectedField,
+			line.View());
+		Check(why.IsEmpty(), FString::Format("material inspector: Redo and Save wrote {} canonically: it differs from what it was only in the line "
+			"'{}' (the live roughness {}, version {} after {} frames){}{}", InspectedMaterialPath, line, live, version, frames,
+			why.IsEmpty() ? "" : ": ", why));
+		InspectorEditStep = EStep::Done;
+		return;
+	}
+	case EStep::Idle:
+	case EStep::AwaitTurn:
+	case EStep::Done:
+		return;
+	}
 }
 
 void CEditorSmokeTest::EditShaderInclude (CEngine& Engine)
@@ -1236,6 +1588,17 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 				E.GetInspector().bOpen = false;
 			}
 		} },
+		// The inspector over a material (M7 decision 26): Blank's Floor, read-only in place (the scratch copy's writer may
+		// edit it); a project without it skips these.
+		{ 22u, "inspector: Blank's Floor material", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G) { T.OpenFloorMaterial(E, G); } },
+		{ 25u, "inspector shows Blank's Floor material", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G) { T.CheckFloorMaterial(E, G); } },
+		{ 26u, "inspector closed again", [] (CEditorSmokeTest& T, CEditor& E, CEngine&)
+		{
+			if (T.FloorMaterial.IsValid())
+			{
+				E.GetInspector().bOpen = false;
+			}
+		} },
 		{ 30u, "docked", [] (CEditorSmokeTest& T, CEditor& E, CEngine& G)
 		{
 			T.Check(E.GetViewport(EViewportTarget::Scene).GetFrame().bVisible, "the Scene view is visible");
@@ -1662,6 +2025,10 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			data.Step = SDataSmoke::EStep::AwaitDocument;
 			data.Deadline = platform::MakeDeadline(DataEditTimeoutSeconds);
 		} },
+		// The inspector edits a material (M7 decision 26), stepped every frame by UpdateMaterialInspectorEdit once the scene's
+		// edits are done: an unsaved edit of its roughness shows in the live material, Undo restores it, Redo and Save write
+		// the canonical file.
+		{ 1110u, "inspector edits a material", [] (CEditorSmokeTest& T, CEditor&, CEngine&) { T.BeginMaterialInspectorEdit(); } },
 	};
 
 	// Hitches: the longest frame between two steps goes into the log with the next step.
@@ -1678,6 +2045,7 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	{
 		UpdateDataEdits(Editor, Engine, [this] (bool bPassed, FStringView What) { Check(bPassed, What); }, [&] { TouchGameBuild(Editor); });
 	}
+	UpdateMaterialInspectorEdit(Editor, Engine);
 	while (NextStep < std::size(steps) && frame >= steps[NextStep].Frame)
 	{
 		const SStep& step = steps[NextStep++];
@@ -1689,7 +2057,7 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	// Done: quit once the captures are on disk and nothing is awaited.
 	const bool bAwaiting = MetaStep == EMetaStep::AwaitProvider || MetaStep == EMetaStep::AwaitMeta
 		|| (data.Step != SDataSmoke::EStep::Idle && data.Step != SDataSmoke::EStep::Done) || bAwaitingMaterialReload
-		|| !EntriesCheckAfter.IsEmpty();
+		|| (InspectorEditStep != EInspectorEditStep::Idle && InspectorEditStep != EInspectorEditStep::Done) || !EntriesCheckAfter.IsEmpty();
 	if (NextStep == std::size(steps) && !bFinished && !bAwaiting && !Engine.GetRenderer()->HasPendingCaptures())
 	{
 		bFinished = true;

@@ -15,7 +15,9 @@
 #include "Assets/Runtime/LoadPipeline.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Types/DataTable.h"
+#include "Assets/Types/MaterialType.h"
 #include "Assets/Types/RawType.h"
+#include "Graphics/Render/MaterialData.h"
 #include "Log/Log.h"
 #include "Reflect/ReflectedAccess.h"
 #include "Reflect/TreeWalkers.h"
@@ -29,6 +31,13 @@
 // the way the manager's own DumpLoaded does, on the main thread, and keeps nothing of them past the call but slot handles,
 // which a later Refresh checks against the table before it uses them, and the manager's link, through which every call
 // reaches the manager only while it runs.
+//
+// A material slot (frt.Material, M7 decision 27; piece V7) has no data payload to draw: its payload is the live
+// graphics::SMaterial the bridge keeps (Assets/Types/MaterialType.h). The view shows the installed bridge's entry for it
+// instead - a copy of the decoded SMaterialData drawn through CTypedInstanceAccess, the present mask as the decided leaves'
+// key paths (MaterialLeafPaths), the live object's Version and address - and is rebuilt when the live Version or the
+// installed bridge changes, not only the slot's ContentVersion (a default registered after the first Finalize re-applies
+// without a new payload, decision 4). The copy keeps nothing of the bridge past the call.
 namespace frt::ui
 {
 using assets::CSlotTable;
@@ -62,6 +71,7 @@ namespace
 {
 constexpr FStringView DataAssetTypeName = "frt.DataAsset";
 constexpr FStringView DataTableTypeName = "frt.DataTable";
+constexpr FStringView MaterialTypeName = "frt.Material";
 constexpr FStringView RawTypeName = "frt.Raw";
 
 [[nodiscard]] bool IsResidentState (EAssetState State) noexcept
@@ -92,6 +102,38 @@ constexpr FStringView RawTypeName = "frt.Raw";
 	const assets::EAssetTypeIndex assetType = Impl.Table.GetAssetType(Slot);
 	return Impl.Types.IsValid(assetType) ? Impl.Types.Get(assetType).Name : FStringView("?");
 }
+
+#if FRT_WITH_EDITOR_DATA
+// The installed material bridge's entry for Id when it holds a live object for it, else null (M7 decisions 3, 4). Main
+// thread; valid until the bridge adds an entry.
+[[nodiscard]] const assets::SMaterialBridgeEntry* FindLiveMaterialEntry (SAssetId64 Id)
+{
+	const assets::CMaterialBridge* const bridge = assets::GetInstalledMaterialBridge();
+	const assets::SMaterialBridgeEntry* const entry = bridge != nullptr ? bridge->GetEntry(Id) : nullptr;
+	return entry != nullptr && entry->Shared ? entry : nullptr;
+}
+
+// The live Version of Id's material (0 when the installed bridge has no live object for it): every recompute bumps it.
+[[nodiscard]] uint32 GetLiveMaterialVersion (SAssetId64 Id)
+{
+	const assets::SMaterialBridgeEntry* const entry = FindLiveMaterialEntry(Id);
+	return entry != nullptr ? entry->Shared.GetRawIgnoringLifetime()->Version : 0u;
+}
+
+// The key paths of the leaves a present mask decides, in leaf order ("albedo.texture, roughness"); "no field" for none.
+[[nodiscard]] FString DescribeDecidedLeaves (uint64 Mask)
+{
+	FString text;
+	for (uint32 leaf = 0u; leaf < graphics::MaterialLeafCount; ++leaf)
+	{
+		if ((Mask & graphics::GetMaterialLeafBit(static_cast<graphics::EMaterialLeaf>(leaf))) != 0u)
+		{
+			text.AppendFormat("{}{}", text.IsEmpty() ? "" : ", ", graphics::MaterialLeafPaths[leaf]);
+		}
+	}
+	return text.IsEmpty() ? FString("no field") : text;
+}
+#endif
 
 /**
  * Payload references as the window shows them (reflect::IReferenceText for CTypedInstanceAccess): the target's debug name
@@ -195,6 +237,8 @@ struct CLoadedAssetsModel::SImpl
 	CPayloadReferenceText References;
 #if FRT_WITH_EDITOR_DATA
 	std::optional<reflect::CTypedInstanceAccess> Access;
+	// A material slot's view: the bridge entry's decoded data, copied (Access reads it while the view lasts).
+	graphics::SMaterialData MaterialData;
 #endif
 	FString PayloadNote;
 	HAsset ViewSlot;
@@ -202,6 +246,9 @@ struct CLoadedAssetsModel::SImpl
 	uint32 ViewVersion = 0u;
 	uint32 ViewRow = ~0u;
 	EAssetState ViewState = EAssetState::Registered;
+	// A material slot's view also follows the live object's Version and the installed bridge (0 for any other slot).
+	uint32 ViewMaterialVersion = 0u;
+	uint64 ViewBridgeInstalls = 0u;
 	bool bViewBuilt = false;
 
 	// The last Refresh's manager while it runs, else null.
@@ -225,10 +272,15 @@ struct CLoadedAssetsModel::SImpl
 		ViewVersion = 0u;
 		ViewRow = ~0u;
 		ViewState = EAssetState::Registered;
+		ViewMaterialVersion = 0u;
+		ViewBridgeInstalls = 0u;
 		bViewBuilt = false;
 	}
 
 	void UpdatePayloadView (const CStreamableManager::SImpl& Impl);
+#if FRT_WITH_EDITOR_DATA
+	void UpdateMaterialView (const CStreamableManager::SImpl& Impl, EAssetState State, const reflect::SWalkOptions& Options);
+#endif
 };
 
 void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SImpl& Impl)
@@ -243,7 +295,11 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 	const void* payload = table.GetPayload(Selection);
 	const EAssetState state = table.GetState(Selection);
 	const uint32 version = table.GetContentVersion(Selection);
-	if (bViewBuilt && ViewSlot == Selection && ViewPayload == payload && ViewVersion == version && ViewState == state && ViewRow == SelectedRow)
+	const bool bMaterial = GetAssetTypeName(Impl, Selection) == MaterialTypeName;
+	const uint32 materialVersion = bMaterial ? GetLiveMaterialVersion(table.GetId64(Selection)) : 0u;
+	const uint64 bridgeInstalls = bMaterial ? assets::GetMaterialBridgeInstallCount() : 0u;
+	if (bViewBuilt && ViewSlot == Selection && ViewPayload == payload && ViewVersion == version && ViewState == state && ViewRow == SelectedRow
+		&& ViewMaterialVersion == materialVersion && ViewBridgeInstalls == bridgeInstalls)
 	{
 		return;
 	}
@@ -254,6 +310,8 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 	ViewVersion = version;
 	ViewState = state;
 	ViewRow = SelectedRow;
+	ViewMaterialVersion = materialVersion;
+	ViewBridgeInstalls = bridgeInstalls;
 
 	if (payload == nullptr || payload == CSlotTable::GetUnboundSentinel() || state == EAssetState::Unbound || state == EAssetState::Unloading)
 	{
@@ -262,6 +320,11 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 	}
 	References.Bind(&Impl);
 	const reflect::SWalkOptions options { .References = &References };
+	if (bMaterial)
+	{
+		UpdateMaterialView(Impl, state, options);
+		return;
+	}
 	// A slot that is not resident serves its type's placeholder (§8.9, decision 23): shown, and named as one.
 	const FString prefix = IsResidentState(state) ? FString() : FString::Format("placeholder ({}): ", GetAssetStateName(state));
 	const FStringView assetType = GetAssetTypeName(Impl, Selection);
@@ -317,6 +380,51 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 	}
 #endif
 }
+
+#if FRT_WITH_EDITOR_DATA
+/**
+ * A material slot's view (M7 decision 27): the installed bridge's entry for it. The note names the live object's Version and
+ * address, the leaves the asset decides (its present mask) and where the other fields come from (the first caller's
+ * default, or SMaterial's when no caller registered one); the fields are a copy of the decoded SMaterialData. A slot that is
+ * not resident still shows its entry, since the live object the façade hands out keeps the caller's default (first load)
+ * or its last good values (a failed reload), while handles get the placeholder (decision 24): the note says so. An entry
+ * the façade registered that no Finalize has filled yet (no texture ids, MaterialType.h) has no fields to show.
+ */
+void CLoadedAssetsModel::SImpl::UpdateMaterialView (const CStreamableManager::SImpl& Impl, EAssetState State, const reflect::SWalkOptions& Options)
+{
+	const FString handles = IsResidentState(State) ? FString() : FString::Format("handles get the placeholder ({}); ", GetAssetStateName(State));
+	if (assets::GetInstalledMaterialBridge() == nullptr)
+	{
+		PayloadNote = FString::Format("{}{}: no material bridge is installed", handles, MaterialTypeName);
+		return;
+	}
+	const assets::SMaterialBridgeEntry* const entry = FindLiveMaterialEntry(Impl.Table.GetId64(Selection));
+	if (entry == nullptr)
+	{
+		PayloadNote = FString::Format("{}{}: the material bridge holds no live object for it", handles, MaterialTypeName);
+		return;
+	}
+	const graphics::SMaterial& live = *entry->Shared.GetRawIgnoringLifetime();
+	const FString head = FString::Format("{}{}: live version {} at 0x{:x}", handles, MaterialTypeName, live.Version,
+		reinterpret_cast<uintptr_t>(&live));
+	const FStringView rest = entry->bHasDefault ? FStringView("the first caller's default") : FStringView("SMaterial's (no caller registered a default)");
+	if (entry->TextureIds.empty())
+	{
+		PayloadNote = FString::Format("{}; nothing decoded yet, every field is {}", head, rest);
+		return;
+	}
+	const reflect::TypeId type = reflect::core_types::Get().Material;
+	const reflect::STypeInfo* const info = reflect::CTypeRegistry::Get().Get(type);
+	if (info == nullptr || info->Kind != reflect::EKind::Struct || info->Size != sizeof(graphics::SMaterialData))
+	{
+		PayloadNote = FString::Format("{}; this process has no {} type to show its data", head, MaterialTypeName);
+		return;
+	}
+	MaterialData = entry->Data;
+	Access.emplace(type, &MaterialData, Options);
+	PayloadNote = FString::Format("{}; decides {}; the other fields are {}", head, DescribeDecidedLeaves(entry->PresentMask), rest);
+}
+#endif
 
 
 CLoadedAssetsModel::CLoadedAssetsModel ()
