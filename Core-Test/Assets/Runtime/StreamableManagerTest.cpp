@@ -22,21 +22,27 @@
 //   backend completing on its own thread wakes a wait at once; a wait
 //   nothing can end returns false with one "wait cannot progress" line; a callback's nested LoadNow publishes in the same
 //   GetChanges and its own callback runs a frame later.
-// - Nested waits run no callback and publish nothing; a LoadNow inside Finalize asserts; a phase's end waits for its
+// - Nested waits run no callback and publish nothing; a LoadNow inside Finalize asserts (in a child process: were the assert
+//   gone, the parent's 10 s wait and kill would fail the test instead of hanging the suite); a phase's end waits for its
 //   requests; a sync load outside a phase is counted and logged once (LOAD002 an error under SyncLoadPolicy=Fail);
 //   Combine, bytes-weighted progress and SetPriority on work not yet issued; Clone copies a payload and keeps its source;
 //   zstd chunks, worker-built payloads and RegisterTransient load like the rest, and a transient whose load starts again
 //   (a new pool epoch) decodes its own chunks again.
 // Every wait is bounded (M7 decisions 39, 40): a load and its wait is test::LoadNowWithin (BoundedWaits.h) with the
-// tests' 10 s; LoadNow itself is called only where it is the subject (its assert inside Finalize, its sync-load counts),
-// on an asset already resident or failed, so it never waits.
+// tests' 10 s; LoadNow itself is called only where it is the subject: its sync-load counts, on an asset already resident
+// or failed, so it never waits, and its assert inside Finalize, on an asset not loaded, in a child process the parent
+// waits for 10 s and kills.
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <span>
 #include <thread>
 #include <vector>
 
+#include "TestCommon.h"
 #include "TestProcess.h"
 #include "Assets/Runtime/BoundedWaits.h"
 #include "Assets/Runtime/FakeCatalog.h"
@@ -51,6 +57,8 @@
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "BuildConfig.h"
+#include "Platform/Platform.h"
+#include "Platform/Process.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -1224,20 +1232,64 @@ TEST(StreamableCallbacks, ANestedWaitRunsNoCallbackPublishesNothingAndFreesNothi
 }
 
 #if FRT_ASSERTIONS_ENABLED
-// §8.11: a LoadNow from inside Finalize would wait for work only the waiting thread can do - it asserts.
-TEST(StreamableCallbacksDeathTest, ALoadNowInsideFinalizeAsserts)
+namespace
 {
-	EXPECT_DEATH(
+// The failed assert's exit code (platform::ExitOnCrash) in the child below.
+constexpr int32 LoadNowInFinalizeAssertExit = 71;
+
+// "Core-Test --frt-test-child=streamable-loadnow-in-finalize": a's Finalize calls LoadNow for b, which is not loaded, so
+// the LoadNow would wait inside Finalize. Its assert ends the process with LoadNowInFinalizeAssertExit; 0 means the LoadNow
+// returned, 1 that a's load ended without it asserting.
+int RunLoadNowInFinalize (std::span<const FString>)
+{
+	platform::ExitOnCrash(LoadNowInFinalizeAssertExit);
+	CStreamableTestWorld world;
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 b = TestId(2u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "b" });
+	bool bReturned = false;
+	world.Types.Blob.FinalizeHook = [&] (const SFinalizeContext&)
+	{
+		if (!bReturned)
 		{
-			CStreamableTestWorld world;
-			const SAssetId64 a = TestId(1u);
-			const SAssetId64 b = TestId(2u);
-			world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "a" });
-			world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "b" });
-			world.Types.Blob.FinalizeHook = [&] (const SFinalizeContext&) { (void)world.Get().LoadNowSlot(b); };
-			(void)test::LoadNowWithin(world.Get(), a, 10.0);   // a's Finalize runs the LoadNow under test
-		},
-		"ASSERT FAILED");
+			bReturned = true;   // b's own Finalize, should the LoadNow load it, calls no LoadNow again
+			(void)world.Get().LoadNowSlot(b);
+			std::fputs("the LoadNow inside Finalize returned\n", stderr);
+			std::fflush(stderr);
+			std::_Exit(0);
+		}
+	};
+	CStreamableHandle request = world.Get().Request(std::span<const SAssetId64>(&a, 1u), ELoadPriority::High);
+	(void)request.WaitUntilComplete(10.0);   // a's Finalize runs the LoadNow under test
+	std::fputs("a's load ended and its Finalize called no LoadNow\n", stderr);
+	std::fflush(stderr);
+	std::_Exit(1);
+}
+
+const bool bLoadNowInFinalizeRegistered = test::RegisterChildMode("streamable-loadnow-in-finalize", &RunLoadNowInFinalize);
+}
+
+// §8.11: a LoadNow from inside Finalize would wait for work only the waiting thread can do - it asserts. In a child process
+// rather than a GoogleTest death test, whose parent waits with no deadline: were the assert gone, the LoadNow could wait
+// inside Finalize for good, and the parent's 10 s wait and kill fail the test instead.
+TEST(StreamableCallbacks, ALoadNowInsideFinalizeAssertsInAChildTheParentWaitsForWithADeadline)
+{
+	const FString arguments[] = { FString(test::ChildModeSwitch) + "streamable-loadnow-in-finalize" };
+	test::CTestProcess child;
+	FString error;
+	ASSERT_TRUE(child.Start(platform::GetExecutablePath(), arguments, false, {}, &error)) << error.CStr();
+	child.CloseInput();
+	const int32 code = child.Wait(std::chrono::seconds(10));
+	if (code == -1)
+	{
+		child.Kill();
+		FAIL() << "the child did not end within 10 s: the LoadNow inside Finalize waited instead of asserting\n"
+			<< child.ReadOutput().CStr() << child.ReadErrors().CStr();
+	}
+	const FString errors = child.ReadErrors();
+	EXPECT_EQ(code, LoadNowInFinalizeAssertExit) << child.ReadOutput().CStr() << errors.CStr();
+	EXPECT_TRUE(errors.Contains("ASSERT FAILED")) << errors.CStr();
 }
 #endif
 
