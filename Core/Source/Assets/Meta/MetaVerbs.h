@@ -51,7 +51,8 @@ class CRegistryView;
  * - --all (Step empty): every runnable step Root's Schemas/Migrations.yml does not record in full (pending), in the table's
  *   order (metas, material-refs, documents, ...); one it records in full is in Recorded and is not run.
  * Error: Root's Schemas/Migrations.yml cannot be read (malformed, or a newer engine's): no step runs, a dry run's neither,
- * since none could record itself there. InternalError: a runnable step has no function (an engine bug).
+ * since none could record itself there. InternalError: a runnable step, or an available part of one, has no function (an
+ * engine bug).
  */
 struct SMigratePlan
 {
@@ -69,12 +70,15 @@ struct SMigratePlan
 [[nodiscard]] FRT_CORE_API std::vector<FStringLiteral> GetMigrationRecordedNames (const SMigrationStep& Step);
 
 /**
- * Runs Steps in order over Context (one repository root): each step's Run, then, unless Context.bDryRun, the record of each
- * of its names (GetMigrationRecordedNames) that Context.Root's Schemas/Migrations.yml lacks, once the step is complete
- * (bComplete, no Error), through RecordMigration and Context.Provider; a step's own record (MigrateMetas records itself)
- * finds it listed. A step that is not complete is not recorded and the next one still runs (each is its own commit, and a
- * later step refuses what it needs from an earlier one). Each result's bWasRecorded and bRecorded are the file's before
- * and after the step; OnStep sees the result before the next step runs (AssetTool prints it). True: every step complete.
+ * Runs Steps in order over Context (one repository root): each step's Run, then, unless Context.bDryRun, its name's record
+ * in Context.Root's Schemas/Migrations.yml once it is complete (bComplete, no Error), through RecordMigration and
+ * Context.Provider; a step's own record (MigrateMetas records itself) finds it listed. A step that migrates per kind runs
+ * each available part's Run in the table's order instead, and records each part that is complete under its Recorded name
+ * on its own, so a part left for a person keeps no other part's record back; its result merges its parts' and is complete
+ * while every part is. A step that is not complete is not recorded and the next one still runs (each is its own commit,
+ * and a later step refuses what it needs from an earlier one). Each result's bWasRecorded and bRecorded are the file's
+ * (every name of the step, GetMigrationRecordedNames) before and after the step; OnStep sees the result before the next
+ * step runs (AssetTool prints it). True: every step complete.
  */
 [[nodiscard]] FRT_CORE_API bool RunMigrations (std::span<const SMigrationStep* const> Steps, const SMigrateContext& Context,
 	TFunctionRef<void (const SMigrationStep& Step, const SMigrateResult& Result)> OnStep);

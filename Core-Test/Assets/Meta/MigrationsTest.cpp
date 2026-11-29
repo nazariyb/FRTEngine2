@@ -4,15 +4,15 @@
 // root records in full is named and not run, an unavailable one never runs), a named step runs whatever the root records;
 // a step is recorded only once it is complete and never by a dry run, and a step left incomplete does not stop the next;
 // a dry run writes nothing (every file's bytes and modification time stay); a step this engine cannot run is refused
-// naming its milestone (texture-colorspaces names M8), an unknown one naming the steps, and a runnable step without a
-// function is an internal error; a part-split step is recorded once under each available part's Recorded name, never
-// under its own; a root lacking an available step or part is MIG001 in the hosts' gate and in `validate`, while a
-// recorded step this engine marks unavailable is kept and is not behind; the engine's documents entry records
-// documents.material (not documents.input), so a root with no material records both M7 steps; with the M7 steps made
-// available WriteCurrentMigrations gives a root that is not behind, under that table and under today's ("content first,
-// then availability"); the metas step's entry reports what MigrateMetas creates and leaves; --material-uses resolves
-// against the working directory, refuses an empty name or a missing file, and reaches the steps' context. Each tree holds
-// at most four files.
+// naming its milestone (texture-colorspaces names M8), an unknown one naming the steps, and a runnable step, or an
+// available part of one, without a function is an internal error; a part-split step is recorded once under each available
+// part's Recorded name, never under its own, each part that completes on its own; a root lacking an available step or
+// part is MIG001 in the hosts' gate and in `validate`, while a recorded step this engine marks unavailable is kept and is
+// not behind; the engine's documents entry records documents.material (not documents.input), so a root with no material
+// records both M7 steps; with the M7 steps made available WriteCurrentMigrations gives a root that is not behind, under
+// that table and under today's ("content first, then availability"); the metas step's entry reports what MigrateMetas
+// creates and leaves; --material-uses resolves against the working directory, refuses an empty name or a missing file,
+// and reaches the steps' context. Each tree holds at most four files.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -82,10 +82,10 @@ SMigrateResult RunLast (const SMigrateContext& Context) { return RecordRun("last
 SMigrateResult RunRefusing (const SMigrateContext& Context) { return RecordRun("refusing", Context, false); }
 SMigrateResult RunNoMaterial (const SMigrateContext& Context) { return RecordRun("no material", Context); }
 
-// One part available, one a later milestone's.
+// One part available, with its function, one a later milestone's.
 constexpr SMigrationPart DocsParts[] =
 {
-	{ "x", "docs.x", "M7", true },
+	{ "x", "docs.x", "M7", true, &RunDocs },
 	{ "y", "docs.y", "M10", false },
 };
 
@@ -308,7 +308,7 @@ TEST_F(MigrationsTest, AllRunsEveryPendingStepInTheTablesOrderAndNamesTheOnesRec
 	{
 		{ "first", "M4", true, {}, &RunFirst },
 		{ "later", "M8", false },
-		{ "docs", "M7", true, DocsParts, &RunDocs },
+		{ "docs", "M7", true, DocsParts },
 		{ "done", "M7", true, {}, &RunDone },
 		{ "last", "M7", true, {}, &RunLast },
 	};
@@ -386,7 +386,7 @@ TEST_F(MigrationsTest, ADryRunWritesNothingAndEveryFileKeepsItsBytesAndItsTime)
 {
 	const SMigrationStep metas = GetMigrationSteps()[0];
 	ASSERT_EQ(FStringView(metas.Name), "metas");
-	static constexpr SMigrationStep docs = { "docs", "M7", true, DocsParts, &RunDocs };
+	static constexpr SMigrationStep docs = { "docs", "M7", true, DocsParts };
 	const SMigrationStep table[] = { metas, docs };
 	CRulesTree tree("Пробний прогін");
 	const std::filesystem::path root = tree.Tree.ProjectDir();
@@ -455,13 +455,20 @@ TEST_F(MigrationsTest, AStepThisEngineCannotRunYetIsRefusedNamingItsMilestone)
 	for (const SMigrationStep& step : GetMigrationSteps())
 	{
 		EXPECT_FALSE(FStringView(step.Milestone).IsEmpty()) << FString(step.Name).CStr();
-		EXPECT_TRUE(!step.bAvailable || step.Run != nullptr) << "an available step of the engine's has its function: " << FString(step.Name).CStr();
+		EXPECT_TRUE(step.Parts.empty() || step.Run == nullptr) << "a step that migrates per kind runs its parts' functions: " << FString(step.Name).CStr();
+		for (const SMigrationPart& part : step.Parts)
+		{
+			EXPECT_FALSE(FStringView(part.Milestone).IsEmpty()) << FString(part.Recorded).CStr();
+			EXPECT_TRUE(!part.bAvailable || part.Run != nullptr) << "an available part of the engine's has its function: " << FString(part.Recorded).CStr();
+		}
+		EXPECT_TRUE(!step.bAvailable || !step.Parts.empty() || step.Run != nullptr) << "an available step of the engine's has its function: "
+			<< FString(step.Name).CStr();
 	}
 
-	static constexpr SMigrationPart laterParts[] = { { "y", "docs.y", "M10", false } };
+	static constexpr SMigrationPart laterParts[] = { { "y", "docs.y", "M10", false, &RunDocs } };
 	static constexpr SMigrationStep table[] =
 	{
-		{ "docs", "M7", true, laterParts, &RunDocs },
+		{ "docs", "M7", true, laterParts },
 		{ "bare", "M7", true },
 	};
 	SetMigrationStepsForTest(table);
@@ -469,6 +476,18 @@ TEST_F(MigrationsTest, AStepThisEngineCannotRunYetIsRefusedNamingItsMilestone)
 	const SMigratePlan bare = PlanMigrations({}, root);
 	EXPECT_TRUE(bare.Steps.empty());
 	EXPECT_EQ(bare.InternalError, "migrate bare: the step is available but has no function (an engine bug)");
+
+	// A part made available without its function (M10 flipping `input` and forgetting it) is caught before anything runs,
+	// named or by --all, though the part beside it has one.
+	static constexpr SMigrationPart bareParts[] = { { "x", "docs.x", "M7", true, &RunDocs }, { "y", "docs.y", "M10", true } };
+	static constexpr SMigrationStep partTable[] = { { "first", "M4", true, {}, &RunFirst }, { "docs", "M7", true, bareParts } };
+	SetMigrationStepsForTest(partTable);
+	for (const FStringView step : { FStringView("docs"), FStringView() })
+	{
+		const SMigratePlan plan = PlanMigrations(step, root);
+		EXPECT_TRUE(plan.Steps.empty()) << FString(step).CStr();
+		EXPECT_EQ(plan.InternalError, "migrate docs: the part docs.y is available but has no function (an engine bug)") << FString(step).CStr();
+	}
 	EXPECT_TRUE(FakeRuns.empty());
 }
 
@@ -476,7 +495,7 @@ TEST_F(MigrationsTest, AStepThisEngineCannotRunYetIsRefusedNamingItsMilestone)
 // own name or an unavailable part's; then nothing of it is missing, and its second run knew it was recorded.
 TEST_F(MigrationsTest, APartIsRecordedOnceUnderItsOwnNameAndNeverUnderItsSteps)
 {
-	static constexpr SMigrationStep table[] = { { "docs", "M7", true, DocsParts, &RunDocs } };
+	static constexpr SMigrationStep table[] = { { "docs", "M7", true, DocsParts } };
 	CRulesTree tree("Частини");
 	const std::filesystem::path root = tree.Tree.ProjectDir();
 	SetMigrationStepsForTest(table);
@@ -495,8 +514,44 @@ TEST_F(MigrationsTest, APartIsRecordedOnceUnderItsOwnNameAndNeverUnderItsSteps)
 	ASSERT_TRUE(ReadMigrations(root, file));
 	EXPECT_TRUE(GetMissingMigrations(file).empty());
 
-	constexpr SMigrationStep unavailable = { "docs", "M7", false, DocsParts, &RunDocs };
+	constexpr SMigrationStep unavailable = { "docs", "M7", false, DocsParts };
 	EXPECT_TRUE(GetMigrationRecordedNames(unavailable).empty()) << "a step this engine does not have records nothing";
+}
+
+// A step that migrates per kind records each part that is complete on its own (decision 19): the part left for a person
+// is not recorded, the other is, the step's result merges both and is not complete, and the root is behind only for the
+// part left; once that part completes, --all runs the step again and records it beside the other.
+TEST_F(MigrationsTest, EachPartIsRecordedOnItsOwnSoAPartLeftForAPersonKeepsNoOtherBack)
+{
+	static constexpr SMigrationPart parts[] = { { "x", "docs.x", "M7", true, &RunDocs }, { "y", "docs.y", "M10", true, &RunRefusing } };
+	static constexpr SMigrationStep table[] = { { "docs", "M7", true, parts } };
+	CRulesTree tree("Окремі частини");
+	const std::filesystem::path root = tree.Tree.ProjectDir();
+	SetMigrationStepsForTest(table);
+	std::vector<SMigrateResult> results;
+	EXPECT_FALSE(PlanAndRun({}, FakeContext(root), &results));
+	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "docs", "refusing" })) << "each available part, in the table's order";
+	ASSERT_EQ(results.size(), 1u);
+	EXPECT_FALSE(results[0].bComplete);
+	EXPECT_FALSE(results[0].bRecorded) << "not every part of the step is listed";
+	EXPECT_EQ(results[0].Refused.size(), 1u);
+	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "docs.x" }));
+	const std::optional<SDiagnostic> gap = FindMigrationGap(root, "/Project", false);
+	ASSERT_TRUE(gap.has_value());
+	EXPECT_EQ(gap->Message, "/Project is behind this engine: Schemas/Migrations.yml does not list docs.y (run FRT.bat assets migrate --all)");
+
+	static constexpr SMigrationPart settled[] = { { "x", "docs.x", "M7", true, &RunDocs }, { "y", "docs.y", "M10", true, &RunLast } };
+	static constexpr SMigrationStep settledTable[] = { { "docs", "M7", true, settled } };
+	SetMigrationStepsForTest(settledTable);
+	FakeRuns.clear();
+	results.clear();
+	EXPECT_TRUE(PlanAndRun({}, FakeContext(root), &results));
+	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "docs", "last" }));
+	ASSERT_EQ(results.size(), 1u);
+	EXPECT_TRUE(results[0].bComplete);
+	EXPECT_TRUE(results[0].bRecorded);
+	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "docs.x", "docs.y" }));
+	EXPECT_FALSE(FindMigrationGap(root, "/Project", false).has_value());
 }
 
 // A root that records a part-split step under its own name but lacks the available part's Recorded name is behind: the
@@ -507,7 +562,7 @@ TEST_F(MigrationsTest, ARootLackingAnAvailablePartIsMig001InTheGateAndInValidate
 	static constexpr SMigrationStep table[] =
 	{
 		{ "first", "M4", true, {}, &RunFirst },
-		{ "docs", "M7", true, DocsParts, &RunDocs },
+		{ "docs", "M7", true, DocsParts },
 	};
 	CRulesTree tree("Позаду");
 	const std::filesystem::path root = tree.Tree.ProjectDir();
@@ -562,12 +617,25 @@ TEST_F(MigrationsTest, ARecordedStepThisEngineMarksUnavailableIsKeptAndIsNotBehi
 TEST_F(MigrationsTest, TheEngineRootRecordsBothM7StepsWithNoMaterialToMigrate)
 {
 	std::vector<SMigrationStep> table = MakeM7Available();
+	std::vector<SMigrationPart> parts;
 	for (SMigrationStep& step : table)
 	{
-		if (FStringView(step.Milestone) == "M7")
+		if (FStringView(step.Milestone) != "M7")
+		{
+			continue;
+		}
+		if (step.Parts.empty())
 		{
 			step.Run = &RunNoMaterial;
+			continue;
 		}
+		ASSERT_TRUE(parts.empty()) << "one M7 step migrates per kind";
+		parts.assign(step.Parts.begin(), step.Parts.end());
+		for (SMigrationPart& part : parts)
+		{
+			part.Run = part.bAvailable ? &RunNoMaterial : nullptr;
+		}
+		step.Parts = parts;
 	}
 	CRulesTree tree("Рушій без матеріалів");
 	const std::filesystem::path engine = tree.Tree.EngineDir();
@@ -630,7 +698,7 @@ TEST_F(MigrationsTest, MaterialUsesResolveAgainstTheWorkingDirectoryAndReachTheS
 		EXPECT_FALSE(why.IsEmpty()) << FString(bad).CStr();
 	}
 
-	static constexpr SMigrationStep table[] = { { "first", "M4", true, {}, &RunFirst }, { "docs", "M7", true, DocsParts, &RunDocs } };
+	static constexpr SMigrationStep table[] = { { "first", "M4", true, {}, &RunFirst }, { "docs", "M7", true, DocsParts } };
 	SetMigrationStepsForTest(table);
 	SMigrateContext context = FakeContext(dir, true);
 	context.MaterialUseFiles = files;

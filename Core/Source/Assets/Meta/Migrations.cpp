@@ -21,16 +21,14 @@ namespace frt::assets
 {
 namespace
 {
-SMigrateResult RunDocumentsStep (const SMigrateContext& Context);
-
 /**
- * `documents` migrates per kind (M7 decision 19), each part recorded under its own name. A part counts only while its step
- * is available too, so the material part is on here and the step's one bAvailable line (C7b's commit) turns it on for
- * every root; M10 turns `input` on by its own line and gives it a function in DocumentsPartRuns.
+ * `documents` migrates per kind (M7 decision 19), each part with its function and recorded under its own name. A part
+ * counts only while its step is available too, so the material part is on here and the step's one bAvailable line (C7b's
+ * commit) turns it on for every root; M10 turns `input` on by its own line and gives it its function.
  */
 constexpr SMigrationPart DocumentsParts[] =
 {
-	{ "material", "documents.material", "M7", true },
+	{ "material", "documents.material", "M7", true, &MigrateDocumentsMaterial },
 	{ "input", "documents.input", "M10", false },
 };
 
@@ -44,21 +42,9 @@ constexpr SMigrationStep Steps[] =
 {
 	{ "metas", "M4", true, {}, &RunMigrateMetasStep },
 	{ "material-refs", "M7", false, {}, &MigrateMaterialRefs },
-	{ "documents", "M7", false, DocumentsParts, &RunDocumentsStep },
+	{ "documents", "M7", false, DocumentsParts },
 	{ "texture-colorspaces", "M8", false },
 	{ "model-materials", "M9a", false },
-};
-
-// The documents step's part functions, by Recorded name.
-struct SPartRun
-{
-	FStringLiteral Recorded;
-	SMigrateResult (*Run) (const SMigrateContext& Context) = nullptr;
-};
-
-constexpr SPartRun DocumentsPartRuns[] =
-{
-	{ "documents.material", &MigrateDocumentsMaterial },
 };
 
 // SetMigrationStepsForTest's table; empty: Steps.
@@ -95,9 +81,16 @@ std::span<const SMigrationStep> GetCurrentSteps () noexcept
 	return names.IsEmpty() ? FString("none") : names;
 }
 
+// A step's (or a part's) run that may be recorded: complete by its own word, with no error.
+[[nodiscard]] bool IsComplete (const SMigrateResult& Result) noexcept
+{
+	return Result.bComplete && Result.Error.IsEmpty();
+}
+
+// A part's result into its step's: the step is complete while every part is.
 void Merge (SMigrateResult& Into, SMigrateResult&& Part)
 {
-	Into.bComplete = Into.bComplete && Part.bComplete && Part.Error.IsEmpty();
+	Into.bComplete = Into.bComplete && IsComplete(Part);
 	Into.Changed += Part.Changed;
 	Into.Refused.insert(Into.Refused.end(), std::make_move_iterator(Part.Refused.begin()), std::make_move_iterator(Part.Refused.end()));
 	Into.Problems.insert(Into.Problems.end(), std::make_move_iterator(Part.Problems.begin()), std::make_move_iterator(Part.Problems.end()));
@@ -109,32 +102,75 @@ void Merge (SMigrateResult& Into, SMigrateResult&& Part)
 }
 
 /**
- * `migrate documents`: each available part, in the table's order, whatever the root records already (a stray its MIG002
- * names is migrated by running the step again, decision 20; a part's second run changes nothing else). The dispatcher
- * records each available part once the step is complete (RunMigrations).
+ * One function of the table, a step's or a part's (What names it for an error): its run over Context, then, unless a dry
+ * run, the record of Recorded once the run is complete; a record that cannot be written leaves it incomplete.
  */
-SMigrateResult RunDocumentsStep (const SMigrateContext& Context)
+SMigrateResult RunAndRecord (FStringView What, SMigrateResult (*Run) (const SMigrateContext&), FStringView Recorded, const SMigrateContext& Context)
 {
-	SMigrateResult out;
-	out.bComplete = true;
-	for (const SMigrationPart& part : DocumentsParts)
+	SMigrateResult result;
+	if (Run == nullptr)
 	{
-		if (!part.bAvailable)
-		{
-			continue;
-		}
-		const SPartRun* run = std::find_if(std::begin(DocumentsPartRuns), std::end(DocumentsPartRuns),
-			[&] (const SPartRun& Run) { return FStringView(Run.Recorded) == part.Recorded; });
-		if (run == std::end(DocumentsPartRuns) || run->Run == nullptr)
-		{
-			out.bComplete = false;
-			out.Error += out.Error.IsEmpty() ? "" : "; ";
-			out.Error += FString::Format("the part {} is available but has no function", part.Recorded);
-			continue;
-		}
-		Merge(out, run->Run(Context));
+		result.Error = FString::Format("{} has no function", What);
+		return result;
 	}
-	return out;
+	result = Run(Context);
+	if (!Context.bDryRun && IsComplete(result))
+	{
+		FString error;
+		if (!RecordMigration(Context.Root, Recorded, Context.Provider, &error))
+		{
+			result.bComplete = false;
+			result.Error = FString::Format("{} was not recorded: {}", Recorded, error);
+		}
+	}
+	return result;
+}
+
+/**
+ * Step's run: its function, or, for a step that migrates per kind, each available part's in the table's order, each
+ * recorded on its own once complete (M7 decision 19), whatever the root records already (a stray a part's MIG002 names is
+ * migrated by running the step again, decision 20; a part's second run changes nothing else). The result is complete
+ * while every part is.
+ */
+SMigrateResult RunStep (const SMigrationStep& Step, const SMigrateContext& Context)
+{
+	if (!IsRunnable(Step))
+	{
+		SMigrateResult result;
+		result.Error = FString::Format("the step {} is not available in this engine", Step.Name);
+		return result;
+	}
+	if (Step.Parts.empty())
+	{
+		return RunAndRecord(FString::Format("the step {}", Step.Name), Step.Run, Step.Name, Context);
+	}
+	SMigrateResult result;
+	result.bComplete = true;
+	for (const SMigrationPart& part : Step.Parts)
+	{
+		if (part.bAvailable)
+		{
+			Merge(result, RunAndRecord(FString::Format("the part {}", part.Recorded), part.Run, part.Recorded, Context));
+		}
+	}
+	return result;
+}
+
+// Why a runnable step cannot run (an engine bug): it, or an available part of it, has no function. Empty: it can.
+[[nodiscard]] FString DescribeMissingFunction (const SMigrationStep& Step)
+{
+	if (Step.Parts.empty())
+	{
+		return Step.Run == nullptr ? FString::Format("migrate {}: the step is available but has no function (an engine bug)", Step.Name) : FString();
+	}
+	for (const SMigrationPart& part : Step.Parts)
+	{
+		if (part.bAvailable && part.Run == nullptr)
+		{
+			return FString::Format("migrate {}: the part {} is available but has no function (an engine bug)", Step.Name, part.Recorded);
+		}
+	}
+	return FString();
 }
 
 constexpr FStringLiteral TopLevelKeys[] = { "FormatVersion", "Applied" };
@@ -359,9 +395,9 @@ SMigratePlan PlanMigrations (FStringView Step, const std::filesystem::path& Root
 	}
 	for (const SMigrationStep* step : plan.Steps)
 	{
-		if (step->Run == nullptr)
+		if (FString missing = DescribeMissingFunction(*step); !missing.IsEmpty())
 		{
-			plan.InternalError = FString::Format("migrate {}: the step is available but has no function (an engine bug)", step->Name);
+			plan.InternalError = std::move(missing);
 			plan.Steps.clear();
 			break;
 		}
@@ -384,31 +420,10 @@ bool RunMigrations (std::span<const SMigrationStep* const> Planned, const SMigra
 				&& std::all_of(names.begin(), names.end(), [&] (FStringLiteral Name) { return IsRecorded(file, Name); });
 		};
 		const bool bWasRecorded = listsAll();
-		SMigrateResult result;
-		if (step->Run == nullptr)
-		{
-			result.Error = FString::Format("the step {} has no function", step->Name);
-		}
-		else
-		{
-			result = step->Run(Context);
-		}
-		if (!Context.bDryRun && result.bComplete && result.Error.IsEmpty())
-		{
-			for (const FStringLiteral name : names)
-			{
-				FString error;
-				if (!RecordMigration(Context.Root, name, Context.Provider, &error))
-				{
-					result.bComplete = false;
-					result.Error = FString::Format("{} was not recorded: {}", name, error);
-					break;
-				}
-			}
-		}
+		SMigrateResult result = RunStep(*step, Context);
 		result.bWasRecorded = bWasRecorded;
 		result.bRecorded = listsAll();
-		bAllComplete = bAllComplete && result.bComplete && result.Error.IsEmpty();
+		bAllComplete = bAllComplete && IsComplete(result);
 		OnStep(*step, result);
 	}
 	return bAllComplete;
