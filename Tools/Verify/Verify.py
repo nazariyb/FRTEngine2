@@ -301,7 +301,17 @@ SMOKE_TEXTURES = ('Demo',)
 # (V10), GEA Table 7.2 (V14), the publish sequence under random I/O order (V15), through DirectStorage (V11) and from an
 # empty and a warm DDC (V24's unit half), the asset stage's tests (exit, module reloads, dev and cooked parity), the
 # cook's reproducibility (two cooks from empty DDCs; V26's case-sensitive template copies) and the normal-suite runtime
-# benchmarks: the 1k warm-DDC load, the idle Pump at 10k slots and the 1k cooked-registry mount.
+# benchmarks: the 1k warm-DDC load, the idle Pump at 10k slots and the 1k cooked-registry mount. M7 adds its materials'
+# tests: the field-equal check over every committed material and recorded use (V1, MaterialFieldEqualTest) with the
+# field golden, the material-use recorder and their shared readers, and the legacy read the golden came from; no
+# material address reused (V3, MaterialAbaTest); the bridge, the facade (missing materials, spellings, phases, the
+# bypass) and the reloads through the pipeline (WatchedReloadTest; the asset stage's material cases are AssetStageTest's
+# already); the Material builder, base: through the build service and the cooked-to-tree reader; the legacy conversion
+# and reader the migrations compare with, the two migrations and the step table; materials in the cook; the package
+# mount table, the inspector's material documents (a legacy one read-only, a BOM and UTF-16 one included), the
+# Loaded assets window's material view, the text-asset version probe left after the serializers went, and the
+# normal-suite material benchmark (dev builds; decision 41). The brief's MigrateMaterialsTest is the suite
+# MigrateMaterials, and D7 renamed TextAssetFileTest to TextAssetVersion and TextAssetValue.
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -319,6 +329,12 @@ REGISTRY_GATE_TESTS = (
     'AssetStageTest.*', 'CookTest.TwoCooksEachFromItsOwnEmptyDdcAreByteIdentical', 'TemplateCookTest.*',
     'StreamableBenchmarkTest.ThousandSmall*', 'StreamableBenchmarkTest.IdlePump*',
     'CookedRegistryTest.ThousandRecordsMountWithinTheDesignTarget',
+    'MaterialFieldEqualTest.*', 'MaterialFieldGoldenTest.*', 'MaterialUseRecorder.*', 'MaterialGoldens.*',
+    'LegacyMaterialFile.*', 'MaterialAbaTest.*', 'MaterialBridgeTest.*', 'MaterialLibraryTest.*', 'WatchedReloadTest.*',
+    'MaterialBuilderTest.*', 'MaterialBuildServiceTest.*', 'ReadCookedTreeTest.*', 'LegacyMaterialTreeTest.*',
+    'LegacyMaterialReader.*', 'MigrateMaterials.*', 'MigrationsTest.*', 'CookMaterialTest.*', 'MountsTest.*',
+    'DataDocumentTest.*', 'LoadedAssetsPanelTest.*', 'TextAssetVersion.*', 'TextAssetValue.*',
+    'MaterialBenchmarkTest.*',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
 # one test of Release's Core-Test.exe (Gate.missing_nightly_patterns). RegistryBenchmarkTest.* includes
@@ -333,7 +349,9 @@ REGISTRY_GATE_TESTS = (
 # the benchmarks, not the suite: its DISABLED_LaysTheTenThousandSetOutAsAProjectForTheEditorStartFigure is a tool that
 # writes 20,000 files into $FRT_N6_PROJECT_DIR and edits that project's game module, measures nothing, and is compiled
 # into Release, so a nightly run from a shell that exports the variable would rewrite the project. CookedRegistryTest's
-# DISABLED_ case is the 10k cooked-registry mount (5.10).
+# DISABLED_ case is the 10k cooked-registry mount (5.10). M7 adds nothing: AnalyzeBenchmarkTest.* already measures its
+# legacy material and material document (K4, K7, K8), and MaterialBenchmarkTest is a dev host's path that Release skips
+# (decision 41; Development's Core-Test step judges it by its guards).
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
