@@ -729,7 +729,9 @@ TEST(RegistryBenchmarkTest, DISABLED_TheStoreAt100kAssetsAnd500kRows)
 	// the metas' FILES rows 10.3, their path refs 1.1, METAS 6.0 (columns 4.1, compressed blocks 1.9), their path and
 	// GUID indices 6.0, the writer's lists 1.3. At M4 it was 51 MB (197.3 MB; §5.11 revised to 210 MB): a meta's row
 	// now shares its source's path bytes and takes no name, and METAS keeps its copies compressed. §5.11: 180 MB since.
-	budgets.ResidentMemory = SBudget { 180.0, -1.0, 175.0, 175.0 };
+	// M7 made frt.Material a reflected DataAsset whose 16 searchable keys are columns of its type table: type tables
+	// 25.3 -> 30.8 MB, 172.5 MB before and 178.0 after, so the guard is 179 MB (175 before).
+	budgets.ResidentMemory = SBudget { 180.0, -1.0, 179.0, 179.0 };
 	budgets.bMetas = true;
 	MeasureStoreAtScale(100000u, 500000u, budgets);
 }
