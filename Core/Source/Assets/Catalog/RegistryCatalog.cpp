@@ -38,6 +38,23 @@ constexpr ERecordFlags VolatileFlags = ERecordFlags::HasProblems | ERecordFlags:
 // InputsOf's value for an id the view has no record of.
 constexpr uint64 NoRecord = 0u;
 
+/**
+ * An upstream edge (M7 decision 13): a declared Build edge without Path - what a build step reads through
+ * IBuildContext::GetUpstream, a material's `base:` (later a model material's imported base, an EntityChunk's prefab). A
+ * Build|Path edge (a legacy texture path, a glTF's buffer) is a read of a file by its path, which the record's own file and
+ * edges cover; a Build edge without Declared is a recorded read, no declaration.
+ */
+constexpr EDepFlags UpstreamRequire = EDepFlags::Build | EDepFlags::Declared;
+constexpr EDepFlags UpstreamExclude = EDepFlags::Path;
+
+[[nodiscard]] constexpr bool IsUpstreamEdge (EDepFlags Flags) noexcept
+{
+	return HasAllFlags(Flags, UpstreamRequire) && !HasAnyFlags(Flags, UpstreamExclude);
+}
+
+// How deep InputsOf follows upstreams (a chain of bases): what lies deeper is not folded in (no content comes near it).
+constexpr size_t MaxUpstreamDepth = 64u;
+
 // A few words hashed as one.
 class CWords
 {
@@ -114,10 +131,12 @@ struct CRegistryCatalog::SImpl
 		}
 	}
 
-	// A changed asset record and its sub-entries (a removed record's sub-entries are gone with it: its own id only).
-	void NoteRecord (const SAssetId& Id)
+	// A changed asset record and its sub-entries (a removed record's sub-entries are gone with it: its own id only), and the
+	// record into Roots, whose upstream dependents are noted next (NoteUpstreamDependents).
+	void NoteRecord (const SAssetId& Id, std::vector<SAssetId>& Roots)
 	{
 		Note(MakeAssetId64(Id).Value);
+		Roots.push_back(Id);
 		const CRegistryView& view = View();
 		if (const std::optional<SRecordId> record = view.Find(Id); record && !record->IsSubEntry())
 		{
@@ -125,22 +144,65 @@ struct CRegistryCatalog::SImpl
 		}
 	}
 
+	/**
+	 * The reverse notes (M7 decision 13): every record that reaches a changed record of Roots through upstream edges,
+	 * transitively (a visited set, so a cycle ends), so a base's edit lists its loaded dependents and decision 37's filter
+	 * compares their InputsOf, which fold their upstreams' in. A record of the view finds its dependents through the resolved
+	 * edges into it (an asset record: any sub-entry's too). A record the view lost (removed, or its id changed in place) has
+	 * none any more; its referrers are in the set themselves - the store marks every record whose edges resolved to it
+	 * modified (CRegistryStore's MarkReferrersDirty: their references' REF003 and DATA005 are judged again) - and their
+	 * dependents are reached from them.
+	 */
+	void NoteUpstreamDependents (std::span<const SAssetId> Roots)
+	{
+		const CRegistryView& view = View();
+		std::unordered_set<uint64> visited;
+		std::vector<SRecordId> frontier;
+		for (const SAssetId& root : Roots)
+		{
+			if (const std::optional<SRecordId> record = view.Find(root); record && visited.insert(IdOf(*record).Value).second)
+			{
+				frontier.push_back(*record);
+			}
+		}
+		const auto reach = [&] (SRecordId Dependent)
+		{
+			const uint64 id = IdOf(Dependent).Value;
+			if (id != 0u && visited.insert(id).second)
+			{
+				Note(id);
+				frontier.push_back(Dependent);
+			}
+		};
+		while (!frontier.empty())
+		{
+			const SRecordId record = frontier.back();
+			frontier.pop_back();
+			view.ForEachReferencer(record, UpstreamRequire, UpstreamExclude, [&] (const SDependencyView& Edge) { reach(Edge.From); });
+		}
+	}
+
 	void OnChanged (const SAssetChangeSet& Set)
 	{
+		std::vector<SAssetId> roots;
 		if (Set.bRefreshAll)
 		{
 			// The registry asks for a refresh both when its ring cannot list the window and when no record changed in it (file
 			// rows, problems, a compaction). The ring, asked for this catalog's own window, tells the two apart: a window it
 			// lists names every record that changed - none, for the second.
-			const bool bListed = Registry.ForEachChangeSince(SeenRevision, [this] (const SRecordChange& Change) { NoteRecord(Change.Id); });
+			const bool bListed = Registry.ForEachChangeSince(SeenRevision, [&] (const SRecordChange& Change) { NoteRecord(Change.Id, roots); });
 			bFullCheck = bFullCheck || !bListed;
 		}
 		for (const std::vector<SAssetChange>* list : { &Set.Added, &Set.Modified, &Set.Moved, &Set.Removed })
 		{
 			for (const SAssetChange& change : *list)
 			{
-				NoteRecord(change.Id);
+				NoteRecord(change.Id, roots);
 			}
+		}
+		if (!roots.empty())
+		{
+			NoteUpstreamDependents(roots);
 		}
 		SeenRevision = Set.Revision;
 	}
@@ -155,8 +217,19 @@ struct CRegistryCatalog::SImpl
 	 * hash. Not its tags, problems, labels, paths or cook rule: a tag-only edit, a problem or a move changes no load. Code
 	 * changes (a type's schema, a builder) reach a slot through the module barrier (decision 24), not through this.
 	 * Owners, when given, caches the file part by asset row within one view.
+	 *
+	 * Its upstreams' too (M7 decision 13): the InputsOf of each resolved upstream edge's target (a material's base, and its
+	 * base's in turn) is folded in, since its build reads their outputs, so a base's edit changes its dependents' InputsOf
+	 * and the manager reloads them as it reloads a saved file. A target already on the path from the asset is skipped (a
+	 * cycle ends), and only the path counts: the value does not depend on the order the edges are visited in.
 	 */
 	[[nodiscard]] uint64 InputsOf (SAssetId64 Id, std::unordered_map<uint32, uint64>* Owners) const
+	{
+		std::vector<uint64> path;
+		return InputsOf(Id, Owners, path);
+	}
+
+	[[nodiscard]] uint64 InputsOf (SAssetId64 Id, std::unordered_map<uint32, uint64>* Owners, std::vector<uint64>& Path) const
 	{
 		const CRegistryView& view = View();
 		const std::optional<SRecordId> record = view.Find(Id);
@@ -183,6 +256,7 @@ struct CRegistryCatalog::SImpl
 		// closure and its build's path inputs. What the source wrote changes with the source, which the file's stat covers.
 		uint64 edgeSum = 0u;
 		uint64 edgeCount = 0u;
+		std::vector<SAssetId64> upstreams;
 		view.ForEachDependency(*record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
 		{
 			CWords edge;
@@ -194,10 +268,29 @@ struct CRegistryCatalog::SImpl
 				| (Edge.bCompanion ? 1ull << 34u : 0u));
 			edgeSum += edge.Hash();
 			++edgeCount;
+			if (IsUpstreamEdge(Edge.Flags) && Edge.To.IsValid())
+			{
+				upstreams.push_back(IdOf(Edge.To));
+			}
 		});
 		words.Add(edgeSum);
 		words.Add(edgeCount);
 		words.Add(FileInputsOf(owner, Owners));
+		// The upstreams' inputs, summed (any order), each computed below this asset on the path.
+		uint64 upstreamSum = 0u;
+		Path.push_back(Id.Value);
+		for (const SAssetId64 upstream : upstreams)
+		{
+			if (upstream.IsValid() && Path.size() < MaxUpstreamDepth && std::find(Path.begin(), Path.end(), upstream.Value) == Path.end())
+			{
+				CWords fold;
+				fold.Add(upstream.Value);
+				fold.Add(InputsOf(upstream, Owners, Path));
+				upstreamSum += fold.Hash();
+			}
+		}
+		Path.pop_back();
+		words.Add(upstreamSum);
 		return words.Hash() | 1u;   // never NoRecord
 	}
 

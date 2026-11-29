@@ -11,10 +11,16 @@
 //   and DrainChanged then lists each changed record once; an idle registry has no deadline;
 // - decision 37: for an asset Find was asked about, DrainChanged lists only a change of what it loads from (its source,
 //   its importer's settings, its types, its edges), never a tag-only edit, a file row alone, a rule file alone or a
-//   compaction; after a window the ring cannot list, such an asset is listed only if it changed, any other record always.
+//   compaction; after a window the ring cannot list, such an asset is listed only if it changed, any other record always;
+// - M7 decision 13's reverse notes (piece B7): a changed record notes every record that reaches it through declared Build
+//   edges without Path (a material's `base:`), transitively - C -> B -> A: a change of A notes A, B and C, also when A is
+//   removed and added again - and nothing else: an unrelated record is not noted, a Build|Path edge (a legacy texture path)
+//   propagates nothing, a cycle ends; and InputsOf folds in its upstreams' InputsOf, so a loaded dependent is listed when
+//   its base's inputs change and not for its base's label-only edit.
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <optional>
 #include <vector>
 
 #include "Assets/Registry/AssetRegistryTestAccess.h"
@@ -47,6 +53,67 @@ SEdgeDecl MakeEdge (const SAssetId& Target, EDepFlags Flags)
 	edge.Target = Target;
 	edge.Flags = Flags | EDepFlags::Declared;
 	return edge;
+}
+
+// A material document's file and record (Size: its file's, for a rewrite), with a `base:` edge as gathering declares one
+// (Build | Declared, FieldPath `base`, by GUID) when Base names one, and labels (a record edit that changes no load).
+void UpsertMaterial (SRegistryDelta& Delta, FStringView Path, const std::optional<SGuid>& Base, uint64 Size = 100u,
+	std::vector<FString> Labels = {})
+{
+	Delta.FileUpserts.push_back(MakeFile(Path, Size));
+	SRecordUpsert record = MakeRecord(Path, reflect::core_types::Get().Material, "Document");
+	record.AuthoredLabels = std::move(Labels);
+	if (Base)
+	{
+		SEdgeDecl edge = MakeEdge(SAssetId { *Base, 0u }, EDepFlags::Build);
+		edge.FieldPath = FString("base");
+		record.Edges.push_back(std::move(edge));
+	}
+	Delta.RecordUpserts.push_back(std::move(record));
+}
+
+// The base chains of the reverse-notes tests: C -> B -> A, an unrelated D, a legacy material E whose texture T is a
+// Build|Path edge, and a cycle F -> G -> F.
+struct SBaseChains
+{
+	SGuid A = MakeProvisionalGuid("/Project/M/A.frt");
+	SGuid B = MakeProvisionalGuid("/Project/M/B.frt");
+	SGuid C = MakeProvisionalGuid("/Project/M/C.frt");
+	SGuid D = MakeProvisionalGuid("/Project/M/D.frt");
+	SGuid E = MakeProvisionalGuid("/Project/M/E.frtmat.yml");
+	SGuid T = MakeProvisionalGuid("/Project/T/Rock.png");
+	SGuid F = MakeProvisionalGuid("/Project/M/F.frt");
+	SGuid G = MakeProvisionalGuid("/Project/M/G.frt");
+
+	void Commit (CAssetRegistry& Registry) const
+	{
+		SRegistryDelta delta;
+		UpsertMaterial(delta, "/Project/M/A.frt", std::nullopt);
+		UpsertMaterial(delta, "/Project/M/B.frt", A);
+		UpsertMaterial(delta, "/Project/M/C.frt", B);
+		UpsertMaterial(delta, "/Project/M/D.frt", std::nullopt);
+		AddTexture(delta, "/Project/T/Rock.png");
+		AddMaterial(delta, "/Project/M/E.frtmat.yml", { "/Project/T/Rock.png" });
+		UpsertMaterial(delta, "/Project/M/F.frt", G);
+		UpsertMaterial(delta, "/Project/M/G.frt", F);
+		SAssetRegistryTestAccess::Commit(Registry, std::move(delta));
+	}
+};
+
+std::vector<SAssetId64> Ids (std::initializer_list<SGuid> Guids)
+{
+	std::vector<SAssetId64> ids;
+	for (const SGuid& guid : Guids)
+	{
+		ids.push_back(Id64Of(guid));
+	}
+	return ids;
+}
+
+std::vector<SAssetId64> Sorted (std::vector<SAssetId64> Ids)
+{
+	std::sort(Ids.begin(), Ids.end(), [] (SAssetId64 X, SAssetId64 Y) { return X.Value < Y.Value; });
+	return Ids;
 }
 }
 
@@ -307,5 +374,153 @@ TEST(RegistryCatalog, AQuiescedRegistrysScanCountsAsCompleteForTheLoader)
 	registry.Quiesce();
 	EXPECT_TRUE(registry.IsQuiesced());
 	EXPECT_TRUE(catalog.IsInitialScanComplete()) << "complete or cut short: either way it will not move again";
+	registry.ShutDown();
+}
+
+// M7 decision 13: a record that changes notes every record reaching it through upstream edges (declared Build edges
+// without Path: a material's `base:`), transitively, so DrainChanged names them; none of them is a record the loader asked
+// about here, so each is listed as noted. An unrelated record and a Build|Path referrer are not noted, a cycle ends, and
+// a removed base's dependents are listed (their edges unresolved now), as are they when the base is added again.
+TEST(RegistryCatalog, ABasesChangeNotesItsDependentsTransitivelyAndNothingElse)
+{
+	test::rules::CRulesTree tree("Каталог основи 基");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	CRegistryCatalog catalog(registry);
+	const SBaseChains chains;
+	chains.Commit(registry);
+	const auto drain = [&]
+	{
+		std::vector<SAssetId64> changed;
+		catalog.Tick(EPumpScope::Frame);
+		catalog.DrainChanged([&] (SAssetId64 Id) { changed.push_back(Id); });
+		return changed;
+	};
+	(void)drain();
+
+	{
+		SRegistryDelta delta;
+		UpsertMaterial(delta, "/Project/M/A.frt", std::nullopt, 200u);   // A's source rewritten
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(drain(), Ids({ chains.A, chains.B, chains.C })) << "A, then what reaches it: B, then C through B";
+
+	{
+		SRegistryDelta delta;
+		UpsertMaterial(delta, "/Project/M/B.frt", chains.A, 200u);
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(drain(), Ids({ chains.B, chains.C })) << "a base's dependents, never its own base";
+
+	{
+		SRegistryDelta delta;
+		UpsertMaterial(delta, "/Project/M/D.frt", std::nullopt, 200u);
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(drain(), Ids({ chains.D })) << "an unrelated record notes nothing else";
+
+	{
+		SRegistryDelta delta;
+		AddTexture(delta, "/Project/T/Rock.png");
+		delta.FileUpserts.back().Size = 200u;
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(drain(), Ids({ chains.T })) << "a Build|Path edge (the legacy material's texture) propagates nothing";
+
+	{
+		SRegistryDelta delta;
+		UpsertMaterial(delta, "/Project/M/F.frt", chains.G, 200u);
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(Sorted(drain()), Sorted(Ids({ chains.F, chains.G }))) << "a cycle ends";
+
+	{
+		SRegistryDelta delta;
+		delta.FileRemoves.push_back(FString("/Project/M/A.frt"));
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	// The store reports B modified (its edge lost what it resolved to) beside A's removal; C is reached from B.
+	EXPECT_EQ(Sorted(drain()), Sorted(Ids({ chains.A, chains.B, chains.C }))) << "a removed base: its dependents still listed";
+
+	{
+		SRegistryDelta delta;
+		UpsertMaterial(delta, "/Project/M/A.frt", std::nullopt);
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(Sorted(drain()), Sorted(Ids({ chains.A, chains.B, chains.C }))) << "the base added again: B's edge resolves to it";
+
+	registry.Quiesce();
+	registry.ShutDown();
+}
+
+// M7 decision 13 and decision 37 of M6: InputsOf folds in its upstreams' InputsOf, so for records the loader asked about
+// (a loaded C -> B -> A), a rewrite of A lists A, B and C - their inputs changed through the fold - while a label-only
+// edit of A (a record change no build reads) is noted down the chain and lists nothing. A Build|Path edge folds nothing:
+// a loaded legacy material E is not listed when its texture changes; a loaded cycle's change lists both of it.
+TEST(RegistryCatalog, ALoadedDependentIsListedWhenItsBasesInputsChangeAndNotForALabelOnlyEdit)
+{
+	test::rules::CRulesTree tree("Каталог входи 入");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	CRegistryCatalog catalog(registry);
+	const SBaseChains chains;
+	chains.Commit(registry);
+	const auto drain = [&]
+	{
+		std::vector<SAssetId64> changed;
+		catalog.Tick(EPumpScope::Frame);
+		catalog.DrainChanged([&] (SAssetId64 Id) { changed.push_back(Id); });
+		return changed;
+	};
+	(void)drain();
+	for (const SGuid& loaded : { chains.A, chains.B, chains.C, chains.E, chains.T, chains.F, chains.G })
+	{
+		ASSERT_TRUE(catalog.Find(Id64Of(loaded)).has_value());
+	}
+
+	{
+		SRegistryDelta delta;
+		UpsertMaterial(delta, "/Project/M/A.frt", std::nullopt, 100u, { FString("Rocks") });   // a label: no build reads it
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(drain(), std::vector<SAssetId64> {}) << "B and C are noted, but what they load from did not change";
+
+	{
+		SRegistryDelta delta;
+		UpsertMaterial(delta, "/Project/M/A.frt", std::nullopt, 300u, { FString("Rocks") });
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(drain(), Ids({ chains.A, chains.B, chains.C })) << "InputsOf(B) and InputsOf(C) fold A's in: both changed";
+
+	{
+		SRegistryDelta delta;
+		AddTexture(delta, "/Project/T/Rock.png");
+		delta.FileUpserts.back().Size = 300u;
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(drain(), Ids({ chains.T })) << "E's texture is a Build|Path edge: E's inputs fold nothing of it";
+
+	{
+		SRegistryDelta delta;
+		UpsertMaterial(delta, "/Project/M/G.frt", chains.F, 300u);
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	EXPECT_EQ(Sorted(drain()), Sorted(Ids({ chains.F, chains.G }))) << "a loaded cycle: each folds the other, and the walk ends";
+
+	registry.Quiesce();
 	registry.ShutDown();
 }
