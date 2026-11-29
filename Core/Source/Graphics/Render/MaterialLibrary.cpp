@@ -15,6 +15,7 @@
 #include "Assets/Catalog/Catalog.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Manager/LoadSet.h"
+#include "Assets/Runtime/SlotTable.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Types/MaterialType.h"
 #include "Containers/StringMap.h"
@@ -214,6 +215,9 @@ memory::TRefShared<SMaterial> CMaterialLibrary::LoadOrCreateMaterial (
 	const SMaterial& DefaultMaterial)
 {
 	SImpl& s = *Impl;
+	// Main thread only (§8.8): the slot table's bound one while a stage runs.
+	frt_assert(assets::CSlotTable::GetCurrent() == nullptr || !assets::CSlotTable::GetCurrent()->IsStarted()
+		|| assets::CSlotTable::GetCurrent()->IsMainThread());
 #if FRT_WITH_DEV_TOOLS
 	// Every call is a use, the cache's hits included, recorded before anything resolves (decision 9): the caller is the
 	// innermost scope SRenderModel opened around it (Model.cpp), else standalone.

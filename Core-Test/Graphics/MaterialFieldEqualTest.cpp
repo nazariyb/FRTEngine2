@@ -227,7 +227,7 @@ protected:
 				});
 				if (use == uses.end())
 				{
-					ADD_FAILURE() << name.CStr() << ": no recorded use of " << GetMaterialUsesPath(Template).filename().string() << " passes that default";
+					ADD_FAILURE() << name.CStr() << ": no recorded use of " << FString::FromPath(GetMaterialUsesPath(Template).filename()).CStr() << " passes that default";
 					continue;
 				}
 				defaultMaterial = MakeRecordedDefault(*use);

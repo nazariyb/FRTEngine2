@@ -8,6 +8,7 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Catalog/RawFilePaths.h"
 #include "Assets/Runtime/AssetType.h"
+#include "Assets/Runtime/SlotTable.h"
 #include "Assets/Types/CookedContainer.h"
 #include "Assets/Types/DataAssetType.h"
 #include "Graphics/Render/MaterialApply.h"
@@ -56,6 +57,14 @@ struct CMaterialBridge::SImpl
 namespace
 {
 CMaterialBridge* InstalledBridge = nullptr;
+
+// §8.8, §17 R2: the bridge, its live objects and the installed pointer are the main thread's - the slot table's bound one
+// while a stage runs (any thread when none runs: tools and the bridge's unit tests).
+bool IsMaterialThread () noexcept
+{
+	const CSlotTable* const table = CSlotTable::GetCurrent();
+	return table == nullptr || !table->IsStarted() || table->IsMainThread();
+}
 
 // Decode's output for one material: the decoded data in a CAssetHeap block of its own (Blocks[1]; Blocks[0] keeps the
 // Header chunk for Finalize's import table), worker-constructible (MaterialData.h), with the mask and the import table as
@@ -330,6 +339,7 @@ CMaterialBridge::~CMaterialBridge () = default;
 memory::TRefShared<graphics::SMaterial> CMaterialBridge::RegisterDefault (SAssetId64 Id, const graphics::SMaterial& Default,
 	const std::filesystem::path& SourcePath)
 {
+	frt_assert(IsMaterialThread());
 	SMaterialBridgeEntry& entry = Impl->Entries[Id.Value];
 	if (!entry.Shared)
 	{
@@ -360,6 +370,7 @@ memory::TRefShared<graphics::SMaterial> CMaterialBridge::RegisterDefault (SAsset
 memory::TRefShared<graphics::SMaterial> CMaterialBridge::ApplyAsset (SAssetId64 Id, const graphics::SMaterialData& Data, uint64 PresentMask,
 	std::span<const SAssetId64> TextureIds)
 {
+	frt_assert(IsMaterialThread());
 	frt_assert(TextureIds.empty() || TextureIds.size() == graphics::MaterialTextureCount);
 	SMaterialBridgeEntry& entry = Impl->Entries[Id.Value];
 	if (!entry.Shared)
@@ -429,6 +440,7 @@ void CMaterialBridge::SetUnloadDropsLiveForTest (bool bDrop) noexcept
 
 void SetMaterialBridge (CMaterialBridge* Bridge) noexcept
 {
+	frt_assert(IsMaterialThread());
 	InstalledBridge = Bridge;
 }
 
