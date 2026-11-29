@@ -30,6 +30,9 @@ constexpr FStringLiteral DraftUri = "http://json-schema.org/draft-07/schema#";
 constexpr FStringLiteral AssetRefDef = "$assetRef";
 constexpr FStringLiteral RowRefDef = "$rowRef";
 constexpr FStringLiteral RowOverlaySuffix = "@row";
+// The document type whose documents may name a base (§6.4, §14.1; M7 decision 14), and the reserved key that names it.
+constexpr FStringLiteral MaterialTypeName = "frt.Material";
+constexpr FStringLiteral BaseKey = "base";
 // §3.6's row key grammar, §4.3's native id, §4.2's GUID (any case, as SGuid::Parse reads it).
 constexpr FStringLiteral RowKeyPattern = "^[A-Za-z_][A-Za-z0-9_.-]{0,62}$";
 constexpr FStringLiteral NativeIdPattern = "^\\$[0-9a-f]{16}$";
@@ -198,6 +201,7 @@ private:
 	void Collect ()
 	{
 		DataTable = Registry.Find(core_types::DataTableName).Type;
+		MaterialType = Registry.Find(MaterialTypeName).Type;
 		Reached.assign(Registry.GetCount(), false);
 		for (uint32 i = 0u; i < Registry.GetCount(); ++i)
 		{
@@ -639,6 +643,17 @@ private:
 			names.emplace("$id");
 			names.emplace("$note");
 		}
+		if (!bOverlay && Info.Id == MaterialType)
+		{
+			// The frt.Material branch's `base:` (M7 decision 14): a reserved document key, no field (registration refuses a
+			// field serialized `base`), so it is declared here, beside the fields, as the reference map it is.
+			SValueExtras extras;
+			extras.Description = "The material this one inherits from (§6.4, §14.1): what this document leaves out comes from it. "
+				"A reserved document key, never a field.";
+			Key(BaseKey);
+			WriteRef(AssetRefDef, extras);
+			names.emplace(BaseKey);
+		}
 		std::vector<std::pair<const STypeInfo*, size_t>> fields;
 		CollectFields(Info, 0u, fields);
 		for (const auto& [owner, index] : fields)
@@ -1006,6 +1021,7 @@ private:
 	const SJsonSchemaOptions& Options;
 	CDataTreeBuilder B;
 	TypeId DataTable = InvalidTypeId;
+	TypeId MaterialType = InvalidTypeId;
 	std::vector<SName> DocumentNames;
 	std::vector<SName> RowNames;
 	std::vector<bool> Reached;

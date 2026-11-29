@@ -171,6 +171,14 @@
     "frt.Material": {
       "type": "object",
       "properties": {
+        "base": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/$assetRef"
+            }
+          ],
+          "description": "The material this one inherits from (§6.4, §14.1): what this document leaves out comes from it. A reserved document key, never a field."
+        },
         "albedo": {
           "$ref": "#/$defs/frt.MaterialAlbedo"
         },

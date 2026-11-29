@@ -57,6 +57,10 @@
  * field reachable from the type, carrying the tag key and reference its leaf is, so the per-row walk does no lookups by
  * path. Unknown keys (TYPE003) are found by a second, cheap pass over each raw layer (the table's `Defaults:` once), so
  * positions are the file's.
+ *
+ * `base` is a reserved document key, never a field (§6.4): a frt.Material document's root `base:` is one Build | Declared
+ * edge (GatherMaterialBase; M7 decision 14), recognised by the type's TypeId as frt.DataTable is; on every other type it
+ * is still an unknown key.
  */
 namespace frt::assets
 {
@@ -77,6 +81,8 @@ constexpr uint32 MaxPlanDepth = 16u;         // nested struct levels the plan fo
 constexpr uint32 MaxLayers = 4u;             // the layers a gather takes (two) and the C++ default (one), with room
 constexpr uint32 MaxInputLayers = MaxLayers - 1u;
 constexpr FStringLiteral NativeIdKey = "$id";
+// The reserved document key of a material's base (§6.4; M7 decision 14).
+constexpr FStringLiteral MaterialBaseKey = "base";
 
 using reflect::IsReferenceKind;
 
@@ -375,8 +381,9 @@ public:
 		EmitTags(Tags);
 	}
 
-	// Unknown keys (TYPE003) of a raw map of type StructType at Path, at every depth the descriptors reach.
-	void CheckKeys (TypeId StructType, HDataNode Map, uint32 Depth = 0u)
+	// Unknown keys (TYPE003) of a raw map of type StructType at Path, at every depth the descriptors reach. ReservedKey is
+	// a key of this map (not below it) that is no unknown key: a material's root `base`.
+	void CheckKeys (TypeId StructType, HDataNode Map, uint32 Depth = 0u, FStringView ReservedKey = {})
 	{
 		if (!Map.IsMap() || Depth > reflect::MaxWalkDepth)
 		{
@@ -384,7 +391,7 @@ public:
 		}
 		for (const reflect::SDataChild& child : Map.GetChildren())
 		{
-			if (child.Key.StartsWith('$'))
+			if (child.Key.StartsWith('$') || (!ReservedKey.IsEmpty() && child.Key == ReservedKey))
 			{
 				continue;
 			}
@@ -1321,10 +1328,75 @@ void ReportType001 (const SAnalyzeInput& In, SAnalyzeResult& Out, FString Messag
 	Out.Diagnostics.push_back(std::move(diagnostic));
 }
 
+/**
+ * A material's root `base:` (design §6.4, §14.1; M7 decisions 13 and 14): the reserved document key naming the material
+ * this one inherits from, as a reference map (`{ $asset, path? }`), gathered into one edge Build | Declared to it - field
+ * path `base`, no Path flag (it names an id; a hint only helps people), never Hard or Soft, so the cook does not follow it
+ * and a material used only as a base is not cooked. It is no field (registration refuses one serialized `base`) and no tag;
+ * the Material builder reads its target through IBuildContext::GetUpstream. A null `base:` or `{ $asset: null }` names no
+ * base; anything else that is no reference map to an asset is DATA009. Only a frt.Material document has one: on every
+ * other type a root `base:` is an unknown key (TYPE003) until data-asset inheritance (§16.4).
+ */
+void GatherMaterialBase (CGatherer& Gatherer, HDataNode Root, SAnalyzeResult& Out)
+{
+	const std::optional<uint32> index = Root.FindKeyIndex(MaterialBaseKey);
+	if (!index.has_value())
+	{
+		return;
+	}
+	const HDataNode node = Root.GetValue(*index);
+	if (node.IsNull())
+	{
+		return;
+	}
+	// The gatherer's Path is the record's (empty) around this: the walk after it builds its field paths on it.
+	const auto report = [&] (uint32 Line, uint32 Column, FString Message)
+	{
+		Gatherer.Path = FString(MaterialBaseKey);
+		Gatherer.Report(ESeverity::Error, Data009, Line, Column, std::move(Message));
+		Gatherer.Path = FString();
+	};
+	if (!node.IsMap())
+	{
+		report(node.GetLine(), node.GetColumn(), FString("base: names the material this one inherits from, as a reference map ({ $asset: ... })"));
+		return;
+	}
+	SArchiveRef ref;
+	SDiagnostic error;
+	if (!reflect::ReadAssetRefNode(node, ref, &error))
+	{
+		report(error.Line != 0u ? error.Line : node.GetLine(), error.Line != 0u ? error.Column : node.GetColumn(),
+			FString::Format("base: the reference is malformed: {}", error.Message));
+		return;
+	}
+	if (ref.IsNull())
+	{
+		return;
+	}
+	if (ref.IsRow())
+	{
+		report(node.GetLine(), node.GetColumn(), FString("base: names a table row; a base is a material"));
+		return;
+	}
+	SEdgeDecl& edge = Out.Edges.emplace_back();
+	edge.Target = ref.Id;
+	if (!ref.Path.IsEmpty() && IsWellFormedMountPath(ref.Path.View()))
+	{
+		edge.TargetPath = std::move(ref.Path);
+	}
+	edge.Flags = EDepFlags::Build | EDepFlags::Declared;
+	edge.FieldPath = FString(MaterialBaseKey);
+}
+
 void GatherDataAsset (const CTypeRegistry& Types, TypeId Type, HDataNode Root, const SAnalyzeInput& In, SAnalyzeResult& Out)
 {
 	CGatherer gatherer(Types, Type, In, Out);
-	gatherer.CheckKeys(Type, Root);
+	const bool bMaterial = Type == reflect::core_types::Get().Material;
+	gatherer.CheckKeys(Type, Root, 0u, bMaterial ? FStringView(MaterialBaseKey) : FStringView());
+	if (bMaterial)
+	{
+		GatherMaterialBase(gatherer, Root, Out);
+	}
 	const HDataNode layers[] = { Root };
 	gatherer.GatherRecord(layers, 0u, Out.Tags);
 	if (validation::NeedsTypedInstance(Type))

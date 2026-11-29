@@ -1,8 +1,13 @@
-// The Material.Legacy importer's Analyze (E3, design §4.4 "Legacy path references", §14.1): `.frtmat.yml` files are
-// dispatched by their version as the runtime dispatches them - v2/v3 through ParseYaml, v1 through a port of the
-// runtime's line reader - and every texture path becomes a Build | Path edge relative to the material's folder with
-// one REF007 notice and the LegacyReferences flag; a file outside FRT's YAML subset keeps its record with a warning,
-// and the file is hashed in its one read.
+// The Material.Legacy importer's Analyze (E3, design §4.4 "Legacy path references", §14.1; M7 decisions 15, 16, 21, piece
+// L7): `.frtmat.yml` files are dispatched by their version as the runtime dispatches them - v2, v3 and decision 16's v4
+// body under a legacy header through ParseYaml, v1 through a port of the runtime's line reader - converted by
+// ConvertLegacyMaterialTree and gathered as the frt.Material document they become: the record is a frt.Material whose
+// fields are tags (keys no field has are TYPE003), a v4 body's `$asset` maps are Soft edges with no REF007, and every
+// legacy texture path is, as before M7, a Build | Path edge relative to the material's folder (on the v4 field's path)
+// with one REF007 notice at its value and the LegacyReferences flag - a machine path a warning with no edge. A file the
+// conversion refuses (a malformed colour, a texture that is no text) and a file outside FRT's YAML subset keep their
+// record with the problem; the file is hashed in its one read; its build is the Material builder's (until C7d). The Demo
+// case reads BASE's committed bytes from literals, so it survives the content migrations.
 #include <gtest/gtest.h>
 
 #include <chrono>
@@ -11,7 +16,9 @@
 
 #include "ImporterTestUtils.h"
 
+#include "Assets/AssetId.h"
 #include "Assets/FileHash.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
 #include "BuildConfig.h"
 #include "Reflect/TypeRegistry.h"
@@ -33,6 +40,16 @@ void ExpectLegacyEdge (const SAnalyzeResult& Result, FStringView Target, FString
 	EXPECT_EQ(edge->FieldPath, FieldPath);
 	EXPECT_EQ(edge->FromSub, 0u);
 	EXPECT_FALSE(edge->Target.IsValid());
+}
+
+std::optional<double> DoubleTag (const SAnalyzeResult& Result, FStringView Key)
+{
+	const STagDecl* tag = FindTag(Result.Tags, Key);
+	if (tag == nullptr || tag->Value.Type != ETagType::Double)
+	{
+		return std::nullopt;
+	}
+	return tag->Value.AsDouble();
 }
 }
 
@@ -57,7 +74,7 @@ TEST(LegacyMaterialImporterTest, YamlMaterialRecordsEveryTextureKey)
 	const SAnalyzeResult result = tree.Analyze("Матеріали/Brick.frtmat.yml");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 	EXPECT_EQ(result.Type, reflect::core_types::Get().Material);
-	EXPECT_TRUE(result.Tags.empty());
+	EXPECT_EQ(DoubleTag(result, "roughness"), 0.5) << "the fields are tags, as a frt.Material document's";
 	EXPECT_TRUE((result.Flags & ERecordFlags::LegacyReferences) != ERecordFlags::None);
 
 	ASSERT_EQ(result.Edges.size(), 4u);
@@ -81,6 +98,65 @@ TEST(LegacyMaterialImporterTest, YamlMaterialRecordsEveryTextureKey)
 	EXPECT_EQ(result.ContentHash, HashFileStable(tree.File("Матеріали/Brick.frtmat.yml")));
 }
 
+TEST(LegacyMaterialImporterTest, TheRecordIsAFrtMaterialWhoseFieldsAreTagsAndAKeyNoFieldHasIsType003)
+{
+	const CImporterTree tree("Поля");
+	tree.Write("Mat/Glass.frtmat.yml",
+		"version: 3\n"
+		"name: Glass\n"
+		"roughness: 0.25\n"
+		"doubleSided: true\n"
+		"alpha:\n"
+		"  mode: Blend\n"
+		"glint: 3\n");
+	const SAnalyzeResult result = tree.Analyze("Mat/Glass.frtmat.yml");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(result.Type, reflect::core_types::Get().Material);
+	EXPECT_EQ(result.AssetType, EAssetTypeIndex::Material);
+	EXPECT_EQ(DoubleTag(result, "roughness"), 0.25);
+	EXPECT_EQ(DoubleTag(result, "metallic"), 0.0) << "a field the file leaves out has its default tag";
+	const STagDecl* doubleSided = FindTag(result.Tags, "doubleSided");
+	ASSERT_NE(doubleSided, nullptr);
+	EXPECT_TRUE(doubleSided->Value.AsBool());
+	const STagDecl* mode = FindTag(result.Tags, "alpha.mode");
+	ASSERT_NE(mode, nullptr);
+	EXPECT_EQ(mode->Value.AsInt64(), 2) << "the word lower-cased: blend";
+	EXPECT_TRUE(result.Edges.empty());
+	EXPECT_TRUE((result.Flags & ERecordFlags::LegacyReferences) == ERecordFlags::None);
+	ASSERT_EQ(CountDiagnostics(result, ESeverity::Warning, Type003), 1u) << DescribeDiagnostics(result).CStr();
+	EXPECT_EQ(FindDiagnostic(result, "glint")->Line, 7u);
+	EXPECT_EQ(result.Diagnostics.size(), 1u) << DescribeDiagnostics(result).CStr();
+}
+
+TEST(LegacyMaterialImporterTest, AV4BodyUnderALegacyHeaderGivesSoftEdgesAndNoRef007)
+{
+	// Decision 16: what `migrate material-refs` leaves - the legacy header, then the canonical v4 body.
+	const CImporterTree tree("V4 тіло");
+	tree.Write("Models/Duck/Duck_mat0.frtmat.yml",
+		"version: 4\n"
+		"name: blinn3-fx\n"
+		"albedo:\n"
+		"  texture: { $asset: 66d6cc786ffc48999852aeab007e9eee, path: /Project/Models/Duck/DuckCM.png }\n"
+		"roughness: 0.9\n");
+	const SAnalyzeResult result = tree.Analyze("Models/Duck/Duck_mat0.frtmat.yml");
+	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
+	EXPECT_TRUE(result.Diagnostics.empty()) << DescribeDiagnostics(result).CStr();
+	EXPECT_TRUE((result.Flags & ERecordFlags::LegacyReferences) == ERecordFlags::None) << "no legacy path is left";
+	ASSERT_EQ(result.Edges.size(), 1u);
+	const SEdgeDecl& edge = result.Edges[0];
+	const SGuid duckCm = *SGuid::Parse("66d6cc786ffc48999852aeab007e9eee");
+	EXPECT_EQ(edge.Target.Guid, duckCm);
+	EXPECT_EQ(edge.TargetPath, "/Project/Models/Duck/DuckCM.png");
+	EXPECT_EQ(edge.FieldPath, "albedo.texture");
+	EXPECT_FALSE(HasAnyFlags(edge.Flags, EDepFlags::Hard)) << "a soft reference";
+	EXPECT_TRUE(HasAnyFlags(edge.Flags, EDepFlags::Declared));
+	EXPECT_FALSE(HasAnyFlags(edge.Flags, EDepFlags::Build | EDepFlags::Path | EDepFlags::Hard));
+	const STagDecl* texture = FindTag(result.Tags, "albedo.texture");
+	ASSERT_NE(texture, nullptr);
+	EXPECT_EQ(texture->Value.Bits, MakeAssetId64(SAssetId { duckCm, 0u }).Value);
+	EXPECT_EQ(DoubleTag(result, "roughness"), static_cast<double>(0.9f));
+}
+
 TEST(LegacyMaterialImporterTest, LineFormatIsReadAsTheRuntimeReadsIt)
 {
 	const CImporterTree tree("LineFormat");
@@ -88,17 +164,45 @@ TEST(LegacyMaterialImporterTest, LineFormatIsReadAsTheRuntimeReadsIt)
 		"version = 1  # legacy\n"
 		"name = stone\n"
 		"base_color_texture = first.png\n"
-		"color = 1 1 1\n"
+		"color = RGBA(1, 1, 1, 1)\n"
 		"base_color_texture: \"Тексту́ри/stone #1.png\"\n");
 	const SAnalyzeResult result = tree.Analyze("Old/stone.frtmat.yml");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
-	// The runtime overwrites a repeated key: the last value wins; quotes are removed, " #" kept in a path.
+	// The runtime overwrites a repeated key: the last value wins; quotes are removed, " #" kept in a path. The edge is on the
+	// v4 field the key becomes.
 	ASSERT_EQ(result.Edges.size(), 1u);
-	ExpectLegacyEdge(result, "/Project/Old/Тексту́ри/stone #1.png", "base_color_texture");
-	ASSERT_EQ(result.Diagnostics.size(), 1u);
+	ExpectLegacyEdge(result, "/Project/Old/Тексту́ри/stone #1.png", "albedo.texture");
+	ASSERT_EQ(result.Diagnostics.size(), 1u) << DescribeDiagnostics(result).CStr();
 	EXPECT_EQ(result.Diagnostics[0].Code, Ref007);
 	EXPECT_EQ(result.Diagnostics[0].Line, 5u);
 	EXPECT_EQ(result.Diagnostics[0].Column, 22u);
+}
+
+TEST(LegacyMaterialImporterTest, AColourOrATextureTheConversionRefusesIsAnErrorAndTheRecordStays)
+{
+	const CImporterTree tree("Refused");
+	// `1 1 1` is none of v1's colour forms (the runtime ignored it; the conversion will not guess).
+	tree.Write("v1.frtmat.yml", "version = 1\nname = v1\nbase_color_texture = a.png\ncolor = 1 1 1\n");
+	// A texture that is no text names no texture: the runtime read none.
+	tree.Write("map.frtmat.yml", "version: 2\nemissive:\n  texture: { path: x }\n");
+	const struct { FStringView File; FStringView Field; uint32 Line; } cases[] = {
+		{ "v1.frtmat.yml", "albedo.color", 4u },
+		{ "map.frtmat.yml", "emissive.texture", 3u },
+	};
+	for (const auto& refused : cases)
+	{
+		SCOPED_TRACE(refused.File.ToStdString());
+		const SAnalyzeResult result = tree.Analyze(refused.File);
+		EXPECT_EQ(result.Status, EImportStatus::AnalyzeFailed);
+		EXPECT_EQ(result.Type, reflect::core_types::Get().Material) << "the record keeps its type";
+		EXPECT_TRUE(result.ContentHash.has_value());
+		ASSERT_EQ(result.Diagnostics.size(), 1u) << DescribeDiagnostics(result).CStr();
+		EXPECT_EQ(result.Diagnostics[0].Severity, ESeverity::Error);
+		EXPECT_EQ(result.Diagnostics[0].FieldPath, refused.Field);
+		EXPECT_EQ(result.Diagnostics[0].Line, refused.Line);
+		EXPECT_EQ(result.Diagnostics[0].Subject, CImporterTree::MountPath(refused.File));
+		EXPECT_TRUE(result.Edges.empty());
+	}
 }
 
 // The line reader keeps the last line of a repeated key, in that line's place, and stays linear in the number of
@@ -119,7 +223,7 @@ TEST(LegacyMaterialImporterTest, LineFormatWithManyKeysStaysLinear)
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 	ASSERT_EQ(result.Edges.size(), 1u);
-	ExpectLegacyEdge(result, "/Project/b.png", "base_color_texture");
+	ExpectLegacyEdge(result, "/Project/b.png", "albedo.texture");
 	EXPECT_EQ(result.Diagnostics[0].Line, Keys + 3u);
 	std::printf("[ PERF     ] v1 material of %u keys: %.1f ms\n", Keys + 2u, seconds * 1000.0);
 #if !FRT_BUILD_DEBUG
@@ -159,23 +263,20 @@ TEST(LegacyMaterialImporterTest, ReferencesTheRuntimeReadsAsMachinePathsAreWarni
 		"albedo:\n"
 		"  texture: C:/Textures/a.png\n"
 		"normal:\n"
-		"  texture: ../../outside.png\n"
-		"emissive:\n"
-		"  texture: { path: x }\n");
+		"  texture: ../../outside.png\n");
 	const SAnalyzeResult result = tree.Analyze("m.frtmat.yml");
 	ASSERT_EQ(result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(result).CStr();
 	EXPECT_TRUE(result.Edges.empty());
 	// No edge and no REF007, but legacy path references all the same: `is:legacy-ref` finds the material.
 	EXPECT_TRUE((result.Flags & ERecordFlags::LegacyReferences) != ERecordFlags::None);
-	EXPECT_EQ(CountDiagnostics(result, ESeverity::Warning, 0u), 3u) << DescribeDiagnostics(result).CStr();
+	ASSERT_EQ(CountDiagnostics(result, ESeverity::Warning, 0u), 2u) << DescribeDiagnostics(result).CStr();
 	EXPECT_EQ(CountDiagnostics(result, ESeverity::Info), 0u);
-
-	// A value that is not text names no texture at all: a warning and no flag.
-	tree.Write("map.frtmat.yml", "version: 2\nemissive:\n  texture: { path: x }\n");
-	const SAnalyzeResult map = tree.Analyze("map.frtmat.yml");
-	ASSERT_EQ(map.Status, EImportStatus::Analyzed) << DescribeDiagnostics(map).CStr();
-	EXPECT_TRUE((map.Flags & ERecordFlags::LegacyReferences) == ERecordFlags::None);
-	EXPECT_EQ(CountDiagnostics(map, ESeverity::Warning, 0u), 1u) << DescribeDiagnostics(map).CStr();
+	const SDiagnostic* drive = FindDiagnostic(result, "C:/Textures/a.png");
+	ASSERT_NE(drive, nullptr);
+	EXPECT_EQ(drive->FieldPath, "albedo.texture");
+	EXPECT_EQ(drive->Line, 3u);
+	EXPECT_EQ(drive->Column, 12u);
+	EXPECT_NE(FindDiagnostic(result, "../../outside.png"), nullptr);
 }
 
 TEST(LegacyMaterialImporterTest, YamlOutsideTheSubsetKeepsTheRecordWithAWarning)
@@ -224,17 +325,60 @@ TEST(LegacyMaterialImporterTest, Utf16MaterialIsDecodedAsTheRuntimeDecodesIt)
 
 TEST(LegacyMaterialImporterTest, DemoMaterialsReferenceTheirTextures)
 {
-	const CMountTable mounts = ResolveDemoMounts();
-	const SAnalyzeResult duck = AnalyzeAt(mounts, "/Project/Models/Duck/Duck_mat0.frtmat.yml");
+	// BASE's (0b338aa) bytes of two of Demo's materials, in Demo's layout beside the texture one of them names: the same
+	// edges and REF007 as Demo's own files gave before the content migrations.
+	const CImporterTree tree("Демо");
+	tree.Write("Models/Duck/Duck_mat0.frtmat.yml",
+		"version: 2\n"
+		"name: blinn3-fx\n"
+		"\n"
+		"shaders:\n"
+		"  vertex: VertexShader\n"
+		"  pixel: PixelShader\n"
+		"\n"
+		"albedo:\n"
+		"  texture: DuckCM.png\n"
+		"\n"
+		"roughness: 0.9\n");
+	tree.Write("Light/light_mat0.frtmat.yml",
+		"version: 2\n"
+		"name: light_mat0\n"
+		"\n"
+		"emissive:\n"
+		"  color: { r: 0.75, g: 0.3, b: 0.1 }\n"
+		"  intensity: 50\n");
+	const uint8 png[] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n' };
+	tree.WriteBinary("Models/Duck/DuckCM.png", png);
+
+	const SAnalyzeResult duck = tree.Analyze("Models/Duck/Duck_mat0.frtmat.yml");
 	ASSERT_EQ(duck.Status, EImportStatus::Analyzed) << DescribeDiagnostics(duck).CStr();
 	ASSERT_EQ(duck.Edges.size(), 1u);
 	ExpectLegacyEdge(duck, "/Project/Models/Duck/DuckCM.png", "albedo.texture");
 	EXPECT_EQ(CountDiagnostics(duck, ESeverity::Info, Ref007), 1u);
+	EXPECT_EQ(duck.Diagnostics.size(), 1u) << DescribeDiagnostics(duck).CStr();
+	EXPECT_EQ(duck.Diagnostics[0].Line, 9u);
+	EXPECT_EQ(duck.Diagnostics[0].Column, 12u);
 
 	// No texture, no reference, no notice.
-	const SAnalyzeResult light = AnalyzeAt(mounts, "/Project/Light/light_mat0.frtmat.yml");
+	const SAnalyzeResult light = tree.Analyze("Light/light_mat0.frtmat.yml");
 	ASSERT_EQ(light.Status, EImportStatus::Analyzed) << DescribeDiagnostics(light).CStr();
 	EXPECT_TRUE(light.Edges.empty());
-	EXPECT_TRUE(light.Diagnostics.empty());
+	EXPECT_TRUE(light.Diagnostics.empty()) << DescribeDiagnostics(light).CStr();
 	EXPECT_TRUE((light.Flags & ERecordFlags::LegacyReferences) == ERecordFlags::None);
+	EXPECT_EQ(DoubleTag(light, "emissive.intensity"), 50.0);
+}
+
+// M7 decision 21: Material.Legacy names its own build, the Material builder's - until C7d reduces it to Analyze.
+TEST(LegacyMaterialImporterTest, TheMaterialBuilderBuildsItsRecords)
+{
+	const SImporterDesc* const importer = FindImporter("Material.Legacy");
+	ASSERT_NE(importer, nullptr);
+	SAnalyzeResult analysis;
+	analysis.AssetType = EAssetTypeIndex::Material;
+	analysis.Type = reflect::core_types::Get().Material;
+	std::vector<SBuildRequest> builds;
+	GetImporterBuilds(*importer, analysis, builds);
+	ASSERT_EQ(builds.size(), 1u);
+	EXPECT_EQ(builds[0].Builder, FStringView("Material"));
+	EXPECT_EQ(builds[0].SubId, 0u);
 }

@@ -3,7 +3,7 @@ mount /Project
   folder /Project/Data
   folder /Project/Materials
   file /Project/Data/BlankScene.frt Asset size=309 meta=Paired
-    record guid=7c425d2180ca46f7a016c462d46a7e47 type=Blank.SceneData assetType=frt.DataAsset importer=Document status=Analyzed stamp=27115e3eb940494b cook=Auto chunk=0 flags=-
+    record guid=7c425d2180ca46f7a016c462d46a7e47 type=Blank.SceneData assetType=frt.DataAsset importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=-
     tag Shapes = dcb11481019199a9
     tag Shapes = 84264bab9a371039
     tag Shapes = 3a11614bba397dc2
@@ -13,7 +13,7 @@ mount /Project
     edge {f76cdedce397466ea378aca646519fc1} sub=9445ecffd5fe5eda flags=Hard|Row|Declared field=Shapes.2 Resolved
     edge {f76cdedce397466ea378aca646519fc1} sub=9e5734eebaf62b99 flags=Hard|Row|Declared field=Shapes.3 Resolved
   file /Project/Data/BlankShapes.frt Asset size=531 meta=Paired
-    record guid=f76cdedce397466ea378aca646519fc1 type=frt.DataTable importer=Document status=Analyzed stamp=27115e3eb940494b cook=Auto chunk=0 flags=Primary primary=BlankShapes
+    record guid=f76cdedce397466ea378aca646519fc1 type=frt.DataTable importer=Document status=Analyzed stamp=d826e6e9f2ef9b40 cook=Auto chunk=0 flags=Primary primary=BlankShapes
     sub Cube type=Blank.ShapeRow flags=-
       tag bRayTraced = true
       tag CellsDeep = 2
@@ -63,8 +63,41 @@ mount /Project
       tag Subdivisions = 0
       tag Width = 1
   file /Project/Materials/Floor.frtmat.yml Asset size=77 meta=Paired
-    record guid=55f7bd0fe90549b99f3a850eed11b1b9 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=-
+    record guid=55f7bd0fe90549b99f3a850eed11b1b9 type=frt.Material importer=Material.Legacy status=Analyzed stamp=fae11ebdc2b38679 cook=Auto chunk=0 flags=-
+    tag alpha.cutoff = 0.5
+    tag alpha.mode = 0
+    tag doubleSided = false
+    tag emissive.intensity = 0
+    tag metallic = 0
+    tag normal.scale = 1
+    tag occlusion.strength = 1
+    tag roughness = 1
+    tag specular.factor = 1
+    tag specular.ior = 1.5
+    tag specular.transmission = 0
   file /Project/Materials/Light.frtmat.yml Asset size=87 meta=Paired
-    record guid=0830f233234c412ea36211829c6e3fb1 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=-
+    record guid=0830f233234c412ea36211829c6e3fb1 type=frt.Material importer=Material.Legacy status=Analyzed stamp=fae11ebdc2b38679 cook=Auto chunk=0 flags=-
+    tag alpha.cutoff = 0.5
+    tag alpha.mode = 0
+    tag doubleSided = false
+    tag emissive.intensity = 40
+    tag metallic = 0
+    tag normal.scale = 1
+    tag occlusion.strength = 1
+    tag roughness = 1
+    tag specular.factor = 1
+    tag specular.ior = 1.5
+    tag specular.transmission = 0
   file /Project/Materials/Shape.frtmat.yml Asset size=76 meta=Paired
-    record guid=38b60dc10f7b44c4a521f8867f856994 type=frt.Material importer=Material.Legacy status=Analyzed stamp=3f0b31abdd8ab56f cook=Auto chunk=0 flags=-
+    record guid=38b60dc10f7b44c4a521f8867f856994 type=frt.Material importer=Material.Legacy status=Analyzed stamp=fae11ebdc2b38679 cook=Auto chunk=0 flags=-
+    tag alpha.cutoff = 0.5
+    tag alpha.mode = 0
+    tag doubleSided = false
+    tag emissive.intensity = 0
+    tag metallic = 0
+    tag normal.scale = 1
+    tag occlusion.strength = 1
+    tag roughness = 1
+    tag specular.factor = 1
+    tag specular.ior = 1.5
+    tag specular.transmission = 0
