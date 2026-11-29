@@ -26,17 +26,24 @@
  * White, emissive Black: alpha 1 in both), each completed field listed; alpha-mode words lower-cased; a texture `""`
  * becomes a present null; a non-empty texture path, resolved against the material's directory by mount-path arithmetic,
  * becomes `{ $asset, path }` through the resolver - a present null plus a legacy reference when the resolver finds
- * nothing, and with no resolver a legacy reference only (left out of the tree). Keys keep their source text, so floats
+ * nothing, and with no resolver a legacy reference only (left out of the tree); a path that names no file under a mount
+ * (a drive, a rooted path, a '..' above the mount root) is never given to the resolver and is that legacy reference with
+ * an empty MountPath. Only the references not converted are returned. Keys keep their source text, so floats
  * parse once, through from_chars, when the tree is read. Refused (Error set, Tree empty): an unknown version, a malformed
  * colour, a texture value that is not a string.
  */
 namespace frt::assets
 {
-// A texture path the conversion did not turn into a reference: the field and the texture's mount path.
+// A texture path the conversion did not turn into a reference: the field, the texture's mount path, and the path as the
+// file wrote it at its position there (the importer's REF007 and warnings point at the value, as before M7).
 struct SLegacyTextureRef
 {
 	FString FieldPath;   // "albedo.texture"
-	FString MountPath;   // resolved against the material's directory ("/Project/Textures/Rock.png")
+	FString MountPath;   // resolved against the material's directory ("/Project/Textures/Rock.png"); empty when the
+	                     // path names no file under a mount (a drive, a rooted path, a '..' above the mount root)
+	FString Text;        // the path as written ("Textures\Rock.png")
+	uint32 Line = 0u;    // the value's position in the legacy tree (0: unknown)
+	uint32 Column = 0u;
 };
 
 struct SLegacyMaterialRead
