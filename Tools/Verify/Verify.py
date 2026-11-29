@@ -1545,10 +1545,15 @@ class Gate:
         ('the exit', re.compile(r"^\[smoke\]\s+ok\s+at exit only the edit world's set holds ", re.MULTILINE)),
         ("the exit barrier's release", re.compile(r'^\[assets\] exit: released ([2-9]|\d\d+) game payloads, 0 leaked', re.MULTILINE)),
     )
-    # The GPU scene's material entries against the material bridge (CGpuScene::CheckMaterialEntries, M7 decision 24), on the
-    # first frame after a rendered Update that followed the world's build, each module reload and the material reload: each
+    # The GPU scene's material entries against the material bridge (CGpuScene::CheckMaterialEntries, M7 decision 24), at the
+    # end of the first rendered Update that followed the world's build, each module reload and the material reload: each
     # line's count must be the template's MATERIAL_ENTRIES (positive evidence: the check compared that many entries).
     SMOKE_MATERIAL_ENTRIES_LINE = re.compile(r'^\[smoke\]\s+ok\s+material entries: (\d+) checked after (.+?)\s*$', re.MULTILINE)
+    # What the checks must follow (decisions 24 and 37: each event's check seen, not the world's alone): the world's build,
+    # the smoke test's two module reloads (its steps at frames 915 and 950) and, on a scratch copy, the material reload. One
+    # line names several events when a check was still pending as the next came ("<what> and <what>").
+    SMOKE_MATERIAL_ENTRIES_AFTER = ('the world was built', 'a module reload in edit mode', 'a module reload during play')
+    SMOKE_MATERIAL_ENTRIES_AFTER_SCRATCH = ('the material reload',)
 
     # The inspector shows the scene with its fields: read-only in place (-Assets:ReadOnly=1), editable on a scratch copy,
     # whose writer the smoke run is.
@@ -1570,19 +1575,20 @@ class Gate:
         synchronous load; every "[module] reload: resident <a> -> <b>" line of the smoke test's module reloads with a == b
         and, in place, nothing built (a read-only run's reload re-finalizes from the DDC; on a scratch copy an unsaved edit
         builds in memory); the exit line with none leaked and the template's data released; the GPU scene's material
-        entries checked against the bridge after the world's build (and each later event: the module reloads, on a scratch
-        copy the material reload), every check with the template's MATERIAL_ENTRIES. Over DATA_SMOKE_TEMPLATE also L6's
+        entries checked against the bridge after the world's build, each of the smoke test's two module reloads and, on a
+        scratch copy, the material reload (SMOKE_MATERIAL_ENTRIES_AFTER), every check with the template's MATERIAL_ENTRIES.
+        Over DATA_SMOKE_TEMPLATE also L6's
         checks of its data: DATA_SMOKE_CHECKS, the inspector read-only in place and editable on a scratch copy, and there
         DATA_SCRATCH_CHECKS. Returns a detail text, or raises StepFailed."""
         data = TEMPLATE_DATA.get(name)
         loads = self.check_asset_loads(text, log, data=data, raw=ENGINE_FONTS, released=data or None, materials=TEMPLATE_MATERIALS.get(name))
         entries = [(int(match.group(1)), match.group(2)) for match in self.SMOKE_MATERIAL_ENTRIES_LINE.finditer(text)]
         expected_entries = MATERIAL_ENTRIES.get(name)
-        if not any(after.startswith('the world was built') for _, after in entries):
-            raise StepFailed(f'no "[smoke] ok material entries: <n> checked after the world was built" line: the GPU scene\'s material '
-                             f'entries were not checked against the material bridge (log: {log})')
-        if scratch and not any('the material reload' in after for _, after in entries):
-            raise StepFailed(f'no "[smoke] ok material entries: <n> checked after the material reload" line (log: {log})')
+        events = self.SMOKE_MATERIAL_ENTRIES_AFTER + (self.SMOKE_MATERIAL_ENTRIES_AFTER_SCRATCH if scratch else ())
+        unchecked = [event for event in events if not any(event in after for _, after in entries)]
+        if unchecked:
+            raise StepFailed('no "[smoke] ok material entries: <n> checked after ..." line after ' + ', '.join(unchecked)
+                             + f': the GPU scene\'s material entries were not checked against the material bridge then (log: {log})')
         wrong_entries = [f'{count} after {after}' for count, after in entries if expected_entries is not None and count != expected_entries]
         if wrong_entries:
             raise StepFailed(f'material entries checked: {", ".join(wrong_entries)}, not {expected_entries} (MATERIAL_ENTRIES; log: {log})')
