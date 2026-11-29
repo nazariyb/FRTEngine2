@@ -255,7 +255,7 @@ MATERIAL_USES_HEADER = b'# FRT material uses v1'
 # The command a failing material-uses step names: this script's own switch, run from the engine's root under the machine's
 # GPU lock (it starts the engine). FRT.bat verify passes only the switches Premake/tools.lua declares, and until tools.lua
 # declares --update-material-uses (its owner, not this script, adds it) FRT.bat refuses it; then this names FRT.bat.
-UPDATE_MATERIAL_USES_COMMAND = 'python -I Tools/Verify/Verify.py --update-material-uses (under the GPU lock)'
+UPDATE_MATERIAL_USES_COMMAND = 'FRT.bat verify --update-material-uses (under the GPU lock)'
 # Templates whose in-place smoke test must see textures in the editor's Assets panel (type:Texture).
 SMOKE_TEXTURES = ('Demo',)
 # Core-Test's tests the gate relies on: they must exist and not be disabled (each Core-Test step runs them). Since M5
