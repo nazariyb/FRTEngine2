@@ -70,20 +70,27 @@ struct SMigratePlan
 [[nodiscard]] FRT_CORE_API std::vector<FStringLiteral> GetMigrationRecordedNames (const SMigrationStep& Step);
 
 /**
- * Runs Steps in order over Context (one repository root): each step's Run, then, unless Context.bDryRun, its name's record
- * in Context.Root's Schemas/Migrations.yml once it is complete, through RecordMigration and Context.Provider; a step's own
- * record (MigrateMetas records itself) finds it listed. Complete (Migrations.h, SMigrateResult): bComplete, no file in
- * Refused and no Error, whatever Problems hold (the metas step reports the lifecycle's problems over its whole mounts), so
- * a step lists every file it did not migrate in Refused; each result OnStep sees has bComplete set to that judgement. A step that migrates per kind runs
- * each available part's Run in the table's order instead, and records each part that is complete under its Recorded name
- * on its own, so a part left for a person keeps no other part's record back; its result merges its parts' and is complete
- * while every part is. A step that is not complete is not recorded and the next one still runs (each is its own commit,
- * and a later step refuses what it needs from an earlier one). Each result's bWasRecorded and bRecorded are the file's
- * (every name of the step, GetMigrationRecordedNames) before and after the step; OnStep sees the result before the next
- * step runs (AssetTool prints it). True: every step complete.
+ * Runs Steps in order over Context (one repository root): each step's Run, then, unless Context.bDryRun, its name's
+ * record in Context.Root's Schemas/Migrations.yml once it is complete, through RecordMigration and Context.Provider; a
+ * step's own record (MigrateMetas records itself) finds it listed. Complete (Migrations.h, SMigrateResult): bComplete,
+ * no file in Refused and no Error, whatever Problems hold (the metas step reports the lifecycle's problems over its
+ * whole mounts), so a step lists every file it did not migrate in Refused; each result OnStep sees has bComplete set to
+ * that judgement. A step that migrates per kind runs each available part's Run in the table's order instead, and
+ * records each part that is complete under its Recorded name on its own, so a part left for a person keeps no other
+ * part's record back; its result merges its parts' and is complete while every part is. A step that is not complete is
+ * not recorded and the next one still runs (each is its own commit, and a later step refuses what it needs from an
+ * earlier one). Each result's bWasRecorded and bRecorded are the file's (every name of the step,
+ * GetMigrationRecordedNames) before and after the step; OnStep sees the result before the next step runs (AssetTool
+ * prints it), with WaitsFor null.
+ *
+ * A dry run previews a step only over the tree as it is: once a step would write files (Changed above 0), the steps
+ * after it are not run, since each would preview what that step has not written and refuse what only its run brings
+ * about (material-refs a texture whose meta metas only plans; documents a material material-refs only plans to bring to
+ * v4). OnStep then sees each of them with WaitsFor that step and a Result that holds only bWasRecorded and bRecorded,
+ * and it counts neither as complete nor as incomplete. True: every step that ran is complete.
  */
 [[nodiscard]] FRT_CORE_API bool RunMigrations (std::span<const SMigrationStep* const> Steps, const SMigrateContext& Context,
-	TFunctionRef<void (const SMigrationStep& Step, const SMigrateResult& Result)> OnStep);
+	TFunctionRef<void (const SMigrationStep& Step, const SMigrateResult& Result, const SMigrationStep* WaitsFor)> OnStep);
 
 /**
  * migrate --material-uses=<file>[,<file>...] (M7 decision 17): the material-use recordings (Graphics/Render/

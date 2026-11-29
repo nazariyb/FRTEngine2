@@ -95,8 +95,8 @@ constexpr SCommandlet Commandlets[] =
 		"the steps metas, material-refs, documents, texture-colorspaces and model-materials, each recorded in Schemas/Migrations.yml once "
 		"complete (documents by its parts: documents.material); a step this engine cannot run yet names the milestone that brings it; "
 		"metas: a meta for every included file without one, with reproducible GUIDs; --all runs every pending step in order; "
-		"--material-uses=<file>[,<file>...] names the material-use recordings the material steps compare over; --dry-run writes nothing "
-		"and takes no lock",
+		"--material-uses=<file>[,<file>...] names the material-use recordings the material steps compare over; --dry-run writes nothing, "
+		"takes no lock and previews no step after one that would write",
 		true, MigrateOptions, false, false, "dry-run", {}, true },
 	{ "resave", &RunResave, "resave --metas: rewrites every meta that is not canonical (META005); resave --type=<T>|--redirected "
 		"[--drop-unknown=Type.Field]: rewrites the .frt documents of a reflected type, or those is:redirected lists, through their upgraders "

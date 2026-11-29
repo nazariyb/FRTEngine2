@@ -514,10 +514,22 @@ private:
 	const CCommandletContext& Context;
 };
 
-// One step's end, after its own lines: the files it left for a person, its problems, its error, then its summary.
+/**
+ * One step's end, after its own lines: the files it left for a person, its problems, its error, then its summary. A step a
+ * dry run did not preview (WaitsFor: the earlier step that would write first, RunMigrations) is its summary alone.
+ */
 void PrintMigrateStep (const CCommandletContext& Context, FStringView Root, const assets::SMigrationStep& Step, const assets::SMigrateResult& Result,
-	bool bDryRun)
+	const assets::SMigrationStep* WaitsFor, bool bDryRun)
 {
+	if (WaitsFor != nullptr)
+	{
+		Context.Print(FString::Format("migrate {} ({}): not previewed: it runs over what migrate {} writes (run that, then preview this step)",
+			Step.Name, Root, WaitsFor->Name));
+		Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("step", Step.Name).AddString("root", Root).AddUInt("changed", 0u)
+			.AddUInt("refused", 0u).AddBool("complete", false).AddBool("recorded", Result.bRecorded).AddBool("skipped", true)
+			.AddString("waitsFor", WaitsFor->Name).AddBool("dryRun", bDryRun));
+		return;
+	}
 	for (const FString& refused : Result.Refused)
 	{
 		Context.Print(FString::Format("  refused  {} (left as it is: it needs a person)", ToDisplayText(refused)));
@@ -539,7 +551,7 @@ void PrintMigrateStep (const CCommandletContext& Context, FStringView Root, cons
 	Context.Print(FString::Format("migrate {} ({}): {} file(s) {}, {}", Step.Name, Root, Result.Changed, bDryRun ? "to write" : "written", record));
 	Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("step", Step.Name).AddString("root", Root).AddUInt("changed", Result.Changed)
 		.AddUInt("refused", Result.Refused.size()).AddBool("complete", Result.bComplete).AddBool("recorded", Result.bRecorded)
-		.AddBool("skipped", false).AddBool("dryRun", bDryRun));
+		.AddBool("skipped", false).AddString("waitsFor", "").AddBool("dryRun", bDryRun));
 }
 }
 
@@ -547,8 +559,9 @@ void PrintMigrateStep (const CCommandletContext& Context, FStringView Root, cons
  * migrate <step>|--all [--dry-run] [--material-uses=<file>[,<file>...]]: the content migrations §14.8 lists, through the
  * step table (Migrations.h; M7 decisions 17-19), each recording itself (or each available part) in the root's
  * Schemas/Migrations.yml once complete. A named step runs whatever the root records; --all runs every pending one in order
- * and names the ones recorded already; a step this engine cannot run yet names its milestone. --material-uses gives the
- * material steps the recordings they compare over. Core plans and runs (PlanMigrations, RunMigrations); this prints.
+ * and names the ones recorded already; a step this engine cannot run yet names its milestone. --dry-run previews no step
+ * after one that would write (each waits for it). --material-uses gives the material steps the recordings they compare
+ * over. Core plans and runs (PlanMigrations, RunMigrations); this prints.
  */
 int32 RunMigrate (CCommandletContext& Context)
 {
@@ -602,7 +615,8 @@ int32 RunMigrate (CCommandletContext& Context)
 		Context.Print(FString::Format("migrate {} ({}): {} lists it already: not run (migrate {} runs it again)", step->Name, root,
 			assets::MigrationsFile, step->Name));
 		Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("step", step->Name).AddString("root", root).AddUInt("changed", 0u)
-			.AddUInt("refused", 0u).AddBool("complete", true).AddBool("recorded", true).AddBool("skipped", true).AddBool("dryRun", bDryRun));
+			.AddUInt("refused", 0u).AddBool("complete", true).AddBool("recorded", true).AddBool("skipped", true).AddString("waitsFor", "")
+			.AddBool("dryRun", bDryRun));
 	}
 	if (plan.Steps.empty())
 	{
@@ -631,9 +645,10 @@ int32 RunMigrate (CCommandletContext& Context)
 	migrate.bDryRun = bDryRun;
 	migrate.MaterialUseFiles = materialUses;
 	migrate.Output = &output;
-	const bool bComplete = assets::RunMigrations(plan.Steps, migrate, [&] (const assets::SMigrationStep& Step, const assets::SMigrateResult& Result)
+	const bool bComplete = assets::RunMigrations(plan.Steps, migrate, [&] (const assets::SMigrationStep& Step, const assets::SMigrateResult& Result,
+		const assets::SMigrationStep* WaitsFor)
 	{
-		PrintMigrateStep(Context, root, Step, Result, bDryRun);
+		PrintMigrateStep(Context, root, Step, Result, WaitsFor, bDryRun);
 	});
 	return bComplete ? ExitSuccess : ExitProblems;
 }

@@ -4,16 +4,16 @@
 // the root records in full is named and not run, an unavailable one never runs), a named step runs whatever the root
 // records; a step is recorded only once it is complete (no file left for a person, whatever its problems) and never by
 // a dry run, and a step left incomplete does not stop the next; a dry run writes nothing (every file's bytes and
-// modification time stay); a step this engine cannot run is refused naming its milestone (texture-colorspaces names
-// M8), an unknown one naming the steps, and a runnable step, or an available part of one, without a function is an
-// internal error; a part-split step is recorded once under each available part's Recorded name, never under its own,
-// each part that completes on its own; a root lacking an available step or part is MIG001 in the hosts' gate and in
-// `validate`, while a recorded step this engine marks unavailable is kept and is not behind; the engine's documents
-// entry records documents.material (not documents.input), so a root with no material records both M7 steps; with the M7
-// steps made available WriteCurrentMigrations gives a root that is not behind, under that table and under today's
-// ("content first, then availability"); the metas step's entry reports what MigrateMetas creates and leaves;
-// --material-uses resolves against the working directory, refuses an empty name or a missing file, and reaches the
-// steps' context. Each tree holds at most four files.
+// modification time stay) and previews no step after one that would write; a step this engine cannot run is refused
+// naming its milestone (texture-colorspaces names M8), an unknown one naming the steps, and a runnable step, or an
+// available part of one, without a function is an internal error; a part-split step is recorded once under each
+// available part's Recorded name, never under its own, each part that completes on its own; a root lacking an available
+// step or part is MIG001 in the hosts' gate and in `validate`, while a recorded step this engine marks unavailable is
+// kept and is not behind; the engine's documents entry records documents.material (not documents.input), so a root with
+// no material records both M7 steps; with the M7 steps made available WriteCurrentMigrations gives a root that is not
+// behind, under that table and under today's ("content first, then availability"); the metas step's entry reports what
+// MigrateMetas creates and leaves; --material-uses resolves against the working directory, refuses an empty name or a
+// missing file, and reaches the steps' context. Each tree holds at most four files.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -82,6 +82,14 @@ SMigrateResult RunDone (const SMigrateContext& Context) { return RecordRun("done
 SMigrateResult RunLast (const SMigrateContext& Context) { return RecordRun("last", Context); }
 SMigrateResult RunRefusing (const SMigrateContext& Context) { return RecordRun("refusing", Context, false); }
 SMigrateResult RunNoMaterial (const SMigrateContext& Context) { return RecordRun("no material", Context); }
+
+// Writes two files (a dry run: would), and is complete.
+SMigrateResult RunPlans (const SMigrateContext& Context)
+{
+	SMigrateResult result = RecordRun("plans", Context);
+	result.Changed = 2u;
+	return result;
+}
 
 SMigrateResult WithProblem (SMigrateResult Result, uint32 Code, FStringView Subject)
 {
@@ -307,17 +315,23 @@ protected:
 		FakeRuns.clear();
 	}
 
-	// Plans Step over Root and runs the plan, collecting what each step gave back in order.
-	bool PlanAndRun (FStringView Step, const SMigrateContext& Context, std::vector<SMigrateResult>* OutResults = nullptr)
+	// Plans Step over Root and runs the plan, collecting what each step gave back in order and, for a step a dry run did not
+	// preview, the step it waits for ("" for one that ran).
+	bool PlanAndRun (FStringView Step, const SMigrateContext& Context, std::vector<SMigrateResult>* OutResults = nullptr,
+		std::vector<FString>* OutWaitsFor = nullptr)
 	{
 		const SMigratePlan plan = PlanMigrations(Step, Context.Root);
 		EXPECT_TRUE(plan.UsageError.IsEmpty() && plan.Error.IsEmpty() && plan.InternalError.IsEmpty())
 			<< plan.UsageError.CStr() << plan.Error.CStr() << plan.InternalError.CStr();
-		return RunMigrations(plan.Steps, Context, [&] (const SMigrationStep&, const SMigrateResult& Result)
+		return RunMigrations(plan.Steps, Context, [&] (const SMigrationStep&, const SMigrateResult& Result, const SMigrationStep* WaitsFor)
 		{
 			if (OutResults != nullptr)
 			{
 				OutResults->push_back(Result);
+			}
+			if (OutWaitsFor != nullptr)
+			{
+				OutWaitsFor->push_back(WaitsFor != nullptr ? FString(WaitsFor->Name) : FString());
 			}
 		});
 	}
@@ -347,8 +361,9 @@ TEST_F(MigrationsTest, AllRunsEveryPendingStepInTheTablesOrderAndNamesTheOnesRec
 	EXPECT_EQ(NamesOf(plan.Recorded), (std::vector<FString> { "done" }));
 	std::vector<FString> told;
 	std::vector<SMigrateResult> results;
-	EXPECT_TRUE(RunMigrations(plan.Steps, FakeContext(root), [&] (const SMigrationStep& Step, const SMigrateResult& Result)
+	EXPECT_TRUE(RunMigrations(plan.Steps, FakeContext(root), [&] (const SMigrationStep& Step, const SMigrateResult& Result, const SMigrationStep* WaitsFor)
 	{
+		EXPECT_EQ(WaitsFor, nullptr) << "no step waits in a run that writes";
 		told.emplace_back(Step.Name);
 		EXPECT_EQ(told.size(), FakeRuns.size()) << "each step's result is told before the next step runs";
 		results.push_back(Result);
@@ -437,8 +452,9 @@ TEST_F(MigrationsTest, AFileLeftForAPersonKeepsAStepUnrecordedAndProblemsAloneDo
 }
 
 // A dry run of --all over the real metas step and a fake documents step on a real registry (a reader, as AssetTool opens
-// for --dry-run): it says what it would create and records nothing, every file below the tree keeps its bytes and its
-// modification time, and the steps see the dry run; the run that follows creates what the dry run said and records both.
+// for --dry-run): metas says what it would create and records nothing, the documents step waits for it (it would preview a
+// tree without the meta metas only plans), and every file below the tree keeps its bytes and its modification time; the run that
+// follows creates what the dry run said and records both.
 TEST_F(MigrationsTest, ADryRunWritesNothingAndEveryFileKeepsItsBytesAndItsTime)
 {
 	const SMigrationStep metas = GetMigrationSteps()[0];
@@ -464,12 +480,14 @@ TEST_F(MigrationsTest, ADryRunWritesNothingAndEveryFileKeepsItsBytesAndItsTime)
 		ASSERT_TRUE(rig.bOpened);
 		CCollectedOutput output;
 		std::vector<SMigrateResult> results;
-		EXPECT_TRUE(PlanAndRun({}, rig.Context(root, output, true), &results));
+		std::vector<FString> waitsFor;
+		EXPECT_TRUE(PlanAndRun({}, rig.Context(root, output, true), &results, &waitsFor));
 		ASSERT_EQ(results.size(), 2u);
 		EXPECT_EQ(results[0].Changed, 1u) << "the metas step: one meta to create";
 		EXPECT_TRUE(results[0].bComplete);
 		EXPECT_FALSE(results[0].bRecorded);
 		EXPECT_FALSE(results[1].bRecorded);
+		EXPECT_EQ(waitsFor, (std::vector<FString> { "", "metas" }));
 		ASSERT_EQ(output.Lines.size(), 1u);
 		EXPECT_TRUE(output.Lines[0].StartsWith("  would create  /Project/Textures/Камінь.png.meta  {")) << output.Lines[0].CStr();
 		ASSERT_EQ(output.Json.size(), 1u);
@@ -477,8 +495,7 @@ TEST_F(MigrationsTest, ADryRunWritesNothingAndEveryFileKeepsItsBytesAndItsTime)
 		EXPECT_TRUE(output.Json[0].EndsWith("\"dryRun\":true}")) << output.Json[0].CStr();
 		const FStringView line = output.Lines[0].View();
 		planned = FString(line.Mid(line.Find("{") + 1u, SGuid::TextLength));
-		ASSERT_EQ(FakeRuns.size(), 1u);
-		EXPECT_TRUE(FakeRuns[0].bDryRun);
+		EXPECT_TRUE(FakeRuns.empty()) << "the documents step waits for metas";
 	}
 	EXPECT_TRUE(SnapshotFiles(treeRoot) == before) << "a dry run writes nothing, not even a modification time";
 
@@ -495,6 +512,56 @@ TEST_F(MigrationsTest, ADryRunWritesNothingAndEveryFileKeepsItsBytesAndItsTime)
 	EXPECT_EQ(output.Lines[0], FString::Format("  created  /Project/Textures/Камінь.png.meta  {{{}}}", planned)) << "what the dry run said";
 	EXPECT_TRUE(ReadText(std::filesystem::path(stone) += ".meta").Contains(planned));
 	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "docs.x", "metas" }));
+	ASSERT_EQ(FakeRuns.size(), 1u);
+	EXPECT_FALSE(FakeRuns[0].bDryRun);
+}
+
+// A dry run previews a step only over the tree as it is (the upgrade preview of design 14.8, `migrate --all --dry-run`):
+// once a step would write, the steps after it are not run and wait for it, counting neither way (a later step would
+// refuse what only the earlier step's run brings about, as documents refuses a material below v4 that material-refs only
+// plans to convert); a step that would write nothing, though it leaves a file for a person, lets the next one preview,
+// which then sees the tree a run would; a run that writes runs every step.
+TEST_F(MigrationsTest, ADryRunPreviewsNoStepAfterOneThatWouldWrite)
+{
+	static constexpr SMigrationStep table[] =
+	{
+		{ "plans", "M4", true, {}, &RunPlans },
+		{ "refusing", "M7", true, {}, &RunRefusing },
+		{ "last", "M7", true, {}, &RunLast },
+	};
+	CRulesTree tree("Попередній перегляд");
+	const std::filesystem::path root = tree.Tree.ProjectDir();
+	SetMigrationStepsForTest(table);
+	std::vector<SMigrateResult> results;
+	std::vector<FString> waitsFor;
+	EXPECT_TRUE(PlanAndRun({}, FakeContext(root, true), &results, &waitsFor)) << "a step not previewed is no refusal";
+	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "plans" }));
+	EXPECT_EQ(waitsFor, (std::vector<FString> { "", "plans", "plans" }));
+	ASSERT_EQ(results.size(), 3u);
+	EXPECT_EQ(results[0].Changed, 2u);
+	for (size_t i = 1u; i < results.size(); ++i)
+	{
+		EXPECT_EQ(results[i].Changed, 0u) << i;
+		EXPECT_TRUE(results[i].Refused.empty()) << i;
+		EXPECT_FALSE(results[i].bRecorded) << i;
+	}
+	EXPECT_FALSE(std::filesystem::exists(GetMigrationsPath(root)));
+
+	static constexpr SMigrationStep refusingFirst[] = { { "refusing", "M7", true, {}, &RunRefusing }, { "last", "M7", true, {}, &RunLast } };
+	SetMigrationStepsForTest(refusingFirst);
+	FakeRuns.clear();
+	waitsFor.clear();
+	EXPECT_FALSE(PlanAndRun({}, FakeContext(root, true), nullptr, &waitsFor));
+	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "refusing", "last" })) << "the first would write nothing";
+	EXPECT_EQ(waitsFor, (std::vector<FString> { "", "" }));
+
+	SetMigrationStepsForTest(table);
+	FakeRuns.clear();
+	waitsFor.clear();
+	EXPECT_FALSE(PlanAndRun({}, FakeContext(root), nullptr, &waitsFor));
+	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "plans", "refusing", "last" }));
+	EXPECT_EQ(waitsFor, (std::vector<FString> { "", "", "" }));
+	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "last", "plans" }));
 }
 
 // The engine's table: a step it cannot run yet names the milestone that brings it and the steps it has; an unknown step
@@ -770,5 +837,6 @@ TEST_F(MigrationsTest, MaterialUsesResolveAgainstTheWorkingDirectoryAndReachTheS
 	for (const SFakeRun& run : FakeRuns)
 	{
 		EXPECT_EQ(run.MaterialUses, files) << run.Step.CStr();
+		EXPECT_TRUE(run.bDryRun) << run.Step.CStr();
 	}
 }

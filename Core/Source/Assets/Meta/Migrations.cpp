@@ -425,9 +425,12 @@ SMigratePlan PlanMigrations (FStringView Step, const std::filesystem::path& Root
 }
 
 bool RunMigrations (std::span<const SMigrationStep* const> Planned, const SMigrateContext& Context,
-	TFunctionRef<void (const SMigrationStep& Step, const SMigrateResult& Result)> OnStep)
+	TFunctionRef<void (const SMigrationStep& Step, const SMigrateResult& Result, const SMigrationStep* WaitsFor)> OnStep)
 {
 	bool bAllComplete = true;
+	// A dry run: the first step that would write. Each later step would preview a tree that step has not written (a dry run
+	// writes nothing), so it is not run: it would refuse what only the earlier step's run brings about.
+	const SMigrationStep* writer = nullptr;
 	for (const SMigrationStep* step : Planned)
 	{
 		const std::vector<FStringLiteral> names = GetMigrationRecordedNames(*step);
@@ -439,12 +442,24 @@ bool RunMigrations (std::span<const SMigrationStep* const> Planned, const SMigra
 				&& std::all_of(names.begin(), names.end(), [&] (FStringLiteral Name) { return IsRecorded(file, Name); });
 		};
 		const bool bWasRecorded = listsAll();
+		if (writer != nullptr)
+		{
+			SMigrateResult waiting;
+			waiting.bWasRecorded = bWasRecorded;
+			waiting.bRecorded = bWasRecorded;
+			OnStep(*step, waiting, writer);
+			continue;
+		}
 		SMigrateResult result = RunStep(*step, Context);
 		result.bComplete = IsComplete(result);
 		result.bWasRecorded = bWasRecorded;
 		result.bRecorded = listsAll();
 		bAllComplete = bAllComplete && result.bComplete;
-		OnStep(*step, result);
+		if (Context.bDryRun && result.Changed > 0u)
+		{
+			writer = step;
+		}
+		OnStep(*step, result, nullptr);
 	}
 	return bAllComplete;
 }
