@@ -21,8 +21,9 @@
 // - an empty optional of every kind (custom value types too) takes the value the inspector gives it (MakeDefaultEditValue);
 // - materials (M7 decision 26): a Material.Legacy `.frtmat.yml` opens read-only, saying "legacy material: run `FRT.bat
 //   assets migrate documents` to edit it", with its values read as Material.Legacy converts them, even in a process that
-//   writes, and neither an edit nor a Save writes anything (the file's bytes, the VCS, the writer); a `.frt` material
-//   document edits and saves its canonical bytes like any data asset, its meta untouched.
+//   writes, and neither an edit nor a Save writes anything (the file's bytes, the VCS, the writer); its bytes are decoded
+//   as Material.Legacy and the Material builder decode them, so one saved with a UTF-8 byte order mark or as UTF-16 opens
+//   the same; a `.frt` material document edits and saves its canonical bytes like any data asset, its meta untouched.
 // Types are registered per test (CScopedTestTypes, every configuration); each test writes at most four files under a
 // non-ASCII scratch tree, with the recording VCS provider.
 #include <gtest/gtest.h>
@@ -1115,6 +1116,42 @@ TEST(DataDocumentTest, ALegacyMaterialOpensReadOnlyWithItsReasonAndNeitherAnEdit
 	ASSERT_TRUE(document->Revert(&error)) << error.CStr();
 	EXPECT_TRUE(document->IsReadOnly()) << "read again, still the legacy file";
 	EXPECT_EQ(fixture.Tree.Read(LegacyMaterialPath), FString(LegacyMaterialText));
+}
+
+// The same legacy material as a Windows editor may store it - a UTF-8 byte order mark first, or UTF-16LE after its mark -
+// which Material.Legacy imports and the Material builder builds (both decode it with platform::DecodeTextFile): it opens
+// read-only with its reason and the values its text gives, not "version 0 has no reader", and its stored bytes stay.
+TEST(DataDocumentTest, ALegacyMaterialStoredWithAByteOrderMarkOrAsUtf16OpensReadOnlyWithTheValuesOfItsText)
+{
+	FRT_TEST_MEMORY_POOL();
+	SFixture fixture("Документ - старий матеріал з міткою");
+	fixture.Tree.Write(FString::Format("{}.meta", LegacyMaterialPath), test::meta::MakeMetaText(Guid(LegacyMaterialGuid)));
+	FString withMark("\xEF\xBB\xBF");
+	withMark += LegacyMaterialText;
+	FString utf16("\xFF\xFE");
+	for (const char c : FStringView(LegacyMaterialText))   // ASCII: each UTF-16LE unit is the byte, then a zero byte
+	{
+		utf16 += FStringView(&c, 1u);
+		utf16 += FStringView("\0", 1u);
+	}
+	for (const FString& stored : { withMark, utf16 })
+	{
+		fixture.Tree.Write(LegacyMaterialPath, stored);
+		SDiagnostic problem;
+		std::unique_ptr<CDataDocument> document = CDataDocument::Open(&fixture.Host, SAssetId { Guid(LegacyMaterialGuid), 0u },
+			LegacyMaterialPath, &problem);
+		ASSERT_NE(document, nullptr) << problem.Message.CStr();
+		EXPECT_EQ(document->GetType(), reflect::core_types::Get().Material);
+		EXPECT_TRUE(document->IsReadOnly());
+		EXPECT_EQ(document->GetReadOnlyReason(), FString("legacy material: run `FRT.bat assets migrate documents` to edit it"));
+		const reflect::HDataNode color = document->GetOwnNode(document->GetId()).Find("albedo.color");
+		ASSERT_TRUE(color.IsSequence());
+		EXPECT_EQ(color.GetValue(1u).GetText(), FStringView("0.45"));
+		FString error;
+		EXPECT_FALSE(document->Save(&error));
+		EXPECT_EQ(fixture.Tree.Read(LegacyMaterialPath), stored) << "its stored bytes, mark and encoding included";
+	}
+	EXPECT_EQ(fixture.Host.Writes, 0u);
 }
 
 TEST(DataDocumentTest, AMaterialDocumentEditsAndSavesItsCanonicalBytesAndNeverItsMeta)
