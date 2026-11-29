@@ -1,18 +1,19 @@
 // The migrate framework (Assets/Meta/Migrations.h, MetaVerbs.h; design §13.2, §14.8; M7 decisions 17-20, piece M7a), in
 // process over step tables a test sets (SetMigrationStepsForTest) and, for the metas step, a real registry as AssetTool
-// opens one. Invariants: `migrate --all` runs every pending runnable step in the table's order and only those (a step the
-// root records in full is named and not run, an unavailable one never runs), a named step runs whatever the root records;
-// a step is recorded only once it is complete and never by a dry run, and a step left incomplete does not stop the next;
-// a dry run writes nothing (every file's bytes and modification time stay); a step this engine cannot run is refused
-// naming its milestone (texture-colorspaces names M8), an unknown one naming the steps, and a runnable step, or an
-// available part of one, without a function is an internal error; a part-split step is recorded once under each available
-// part's Recorded name, never under its own, each part that completes on its own; a root lacking an available step or
-// part is MIG001 in the hosts' gate and in `validate`, while a recorded step this engine marks unavailable is kept and is
-// not behind; the engine's documents entry records documents.material (not documents.input), so a root with no material
-// records both M7 steps; with the M7 steps made available WriteCurrentMigrations gives a root that is not behind, under
-// that table and under today's ("content first, then availability"); the metas step's entry reports what MigrateMetas
-// creates and leaves; --material-uses resolves against the working directory, refuses an empty name or a missing file,
-// and reaches the steps' context. Each tree holds at most four files.
+// opens one. Invariants: `migrate --all` runs every pending runnable step in the table's order and only those (a step
+// the root records in full is named and not run, an unavailable one never runs), a named step runs whatever the root
+// records; a step is recorded only once it is complete (no file left for a person, whatever its problems) and never by
+// a dry run, and a step left incomplete does not stop the next; a dry run writes nothing (every file's bytes and
+// modification time stay); a step this engine cannot run is refused naming its milestone (texture-colorspaces names
+// M8), an unknown one naming the steps, and a runnable step, or an available part of one, without a function is an
+// internal error; a part-split step is recorded once under each available part's Recorded name, never under its own,
+// each part that completes on its own; a root lacking an available step or part is MIG001 in the hosts' gate and in
+// `validate`, while a recorded step this engine marks unavailable is kept and is not behind; the engine's documents
+// entry records documents.material (not documents.input), so a root with no material records both M7 steps; with the M7
+// steps made available WriteCurrentMigrations gives a root that is not behind, under that table and under today's
+// ("content first, then availability"); the metas step's entry reports what MigrateMetas creates and leaves;
+// --material-uses resolves against the working directory, refuses an empty name or a missing file, and reaches the
+// steps' context. Each tree holds at most four files.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -81,6 +82,30 @@ SMigrateResult RunDone (const SMigrateContext& Context) { return RecordRun("done
 SMigrateResult RunLast (const SMigrateContext& Context) { return RecordRun("last", Context); }
 SMigrateResult RunRefusing (const SMigrateContext& Context) { return RecordRun("refusing", Context, false); }
 SMigrateResult RunNoMaterial (const SMigrateContext& Context) { return RecordRun("no material", Context); }
+
+SMigrateResult WithProblem (SMigrateResult Result, uint32 Code, FStringView Subject)
+{
+	SDiagnostic& problem = Result.Problems.emplace_back();
+	problem.Severity = ESeverity::Error;
+	problem.Code = Code;
+	problem.Subject = FString(Subject);
+	problem.Message = "what the step reports";
+	return Result;
+}
+
+// Says it is complete, and leaves a file whose Move the VCS refused (VCS002) for a person.
+SMigrateResult RunCompleteButRefused (const SMigrateContext& Context)
+{
+	SMigrateResult result = WithProblem(RecordRun("complete but refused", Context), Vcs002, "/Project/Камінь.frtmat.yml");
+	result.Refused.push_back(FString("/Project/Камінь.frtmat.yml"));
+	return result;
+}
+
+// Complete, with an error about a file it did not migrate (as the metas step reports a broken meta elsewhere).
+SMigrateResult RunCompleteWithAnError (const SMigrateContext& Context)
+{
+	return WithProblem(RecordRun("complete with an error", Context), Meta002, "/Project/Elsewhere.png.meta");
+}
 
 // One part available, with its function, one a later milestone's.
 constexpr SMigrationPart DocsParts[] =
@@ -377,6 +402,38 @@ TEST_F(MigrationsTest, AStepLeftIncompleteIsNotRecordedAndTheNextStepStillRuns)
 	}());
 	ASSERT_EQ(missing.size(), 1u);
 	EXPECT_EQ(FStringView(missing[0]), "refusing") << "the root stays behind until a person settles it";
+}
+
+// What decides a step's record and the run's completion (Migrations.h, SMigrateResult): a file in Refused keeps a step, or
+// a part, unrecorded and the run incomplete though the step says it is complete (and its bComplete is reported false); an
+// error among its Problems alone, about a file it did not migrate, neither (M4's metas step records itself so).
+TEST_F(MigrationsTest, AFileLeftForAPersonKeepsAStepUnrecordedAndProblemsAloneDoNot)
+{
+	static constexpr SMigrationPart parts[] = { { "x", "docs.x", "M7", true, &RunCompleteButRefused } };
+	static constexpr SMigrationStep table[] =
+	{
+		{ "refused", "M7", true, {}, &RunCompleteButRefused },
+		{ "docs", "M7", true, parts },
+		{ "problems", "M7", true, {}, &RunCompleteWithAnError },
+	};
+	CRulesTree tree("Що вирішує запис");
+	const std::filesystem::path root = tree.Tree.ProjectDir();
+	SetMigrationStepsForTest(table);
+	std::vector<SMigrateResult> results;
+	EXPECT_FALSE(PlanAndRun({}, FakeContext(root), &results));
+	ASSERT_EQ(results.size(), 3u);
+	for (size_t i = 0u; i < 2u; ++i)
+	{
+		EXPECT_FALSE(results[i].bComplete) << i;
+		EXPECT_FALSE(results[i].bRecorded) << i;
+		EXPECT_EQ(results[i].Refused.size(), 1u) << i;
+		ASSERT_EQ(results[i].Problems.size(), 1u) << i;
+		EXPECT_EQ(results[i].Problems[0].Code, Vcs002) << i;
+	}
+	EXPECT_TRUE(results[2].bComplete);
+	EXPECT_TRUE(results[2].bRecorded);
+	EXPECT_EQ(results[2].Problems.size(), 1u) << "reported, not judged";
+	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "problems" }));
 }
 
 // A dry run of --all over the real metas step and a fake documents step on a real registry (a reader, as AssetTool opens

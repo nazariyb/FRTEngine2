@@ -97,10 +97,13 @@ std::span<const SMigrationStep> GetCurrentSteps () noexcept
 	return names.IsEmpty() ? FString("none") : names;
 }
 
-// A step's (or a part's) run that may be recorded: complete by its own word, with no error.
+/**
+ * A step's (or a part's) run that may be recorded (Migrations.h, SMigrateResult): complete by its own word, with no file
+ * left for a person and no error. A file in Refused keeps it unrecorded whatever bComplete says; Problems never decide.
+ */
 [[nodiscard]] bool IsComplete (const SMigrateResult& Result) noexcept
 {
-	return Result.bComplete && Result.Error.IsEmpty();
+	return Result.bComplete && Result.Refused.empty() && Result.Error.IsEmpty();
 }
 
 // A part's result into its step's: the step is complete while every part is.
@@ -437,9 +440,10 @@ bool RunMigrations (std::span<const SMigrationStep* const> Planned, const SMigra
 		};
 		const bool bWasRecorded = listsAll();
 		SMigrateResult result = RunStep(*step, Context);
+		result.bComplete = IsComplete(result);
 		result.bWasRecorded = bWasRecorded;
 		result.bRecorded = listsAll();
-		bAllComplete = bAllComplete && IsComplete(result);
+		bAllComplete = bAllComplete && result.bComplete;
 		OnStep(*step, result);
 	}
 	return bAllComplete;

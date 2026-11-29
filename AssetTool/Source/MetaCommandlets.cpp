@@ -538,7 +538,7 @@ void PrintMigrateStep (const CCommandletContext& Context, FStringView Root, cons
 		: FString::Format("not recorded: {} file(s) left as they are", Result.Refused.size());
 	Context.Print(FString::Format("migrate {} ({}): {} file(s) {}, {}", Step.Name, Root, Result.Changed, bDryRun ? "to write" : "written", record));
 	Context.PrintJson(CJsonObject().AddString("kind", "summary").AddString("step", Step.Name).AddString("root", Root).AddUInt("changed", Result.Changed)
-		.AddUInt("refused", Result.Refused.size()).AddBool("complete", Result.bComplete && Result.Error.IsEmpty()).AddBool("recorded", Result.bRecorded)
+		.AddUInt("refused", Result.Refused.size()).AddBool("complete", Result.bComplete).AddBool("recorded", Result.bRecorded)
 		.AddBool("skipped", false).AddBool("dryRun", bDryRun));
 }
 }

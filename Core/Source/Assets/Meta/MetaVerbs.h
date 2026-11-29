@@ -71,8 +71,10 @@ struct SMigratePlan
 
 /**
  * Runs Steps in order over Context (one repository root): each step's Run, then, unless Context.bDryRun, its name's record
- * in Context.Root's Schemas/Migrations.yml once it is complete (bComplete, no Error), through RecordMigration and
- * Context.Provider; a step's own record (MigrateMetas records itself) finds it listed. A step that migrates per kind runs
+ * in Context.Root's Schemas/Migrations.yml once it is complete, through RecordMigration and Context.Provider; a step's own
+ * record (MigrateMetas records itself) finds it listed. Complete (Migrations.h, SMigrateResult): bComplete, no file in
+ * Refused and no Error, whatever Problems hold (the metas step reports the lifecycle's problems over its whole mounts), so
+ * a step lists every file it did not migrate in Refused; each result OnStep sees has bComplete set to that judgement. A step that migrates per kind runs
  * each available part's Run in the table's order instead, and records each part that is complete under its Recorded name
  * on its own, so a part left for a person keeps no other part's record back; its result merges its parts' and is complete
  * while every part is. A step that is not complete is not recorded and the next one still runs (each is its own commit,
