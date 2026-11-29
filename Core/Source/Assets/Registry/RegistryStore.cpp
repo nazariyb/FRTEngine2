@@ -1683,7 +1683,9 @@ private:
 	 * edges name (a single-valued field written twice: no importer of the engine does it, a test's delta may) holds a value
 	 * only when every one of them resolves to the same id, else none, so the answer never depends on the order the edges
 	 * are stored in: a commit's replay and an image's bulk adoption, which store them in different orders, agree (M7: the
-	 * keys frt.Material's texture fields gave legacy materials' Build|Path edges made the order visible). Reads only.
+	 * keys frt.Material's texture fields gave legacy materials' Build|Path edges made the order visible). Keys are visited
+	 * in (Type, Key, TypeRow) order: they are gathered, sorted and folded, so a table whose rows each name a key costs
+	 * O(n log n), never a search per edge. Reads only.
 	 */
 	template <typename TFindKey, typename TVisit>
 	void ForEachReferenceTag (uint32 Row, TFindKey&& FindKey, TVisit&& Visit) const
@@ -1700,32 +1702,24 @@ private:
 			uint32 TypeRow = 0u;
 			std::optional<uint64> Bits;
 		};
-		// A record's keyed edges are few: their keys on the stack, any beyond eight in a vector.
+		// A record's keyed edges, one entry per edge: on the stack for an ordinary record, all of them in a vector once there
+		// are more than eight (a table's rows, one key each). Sorted and folded per key below.
 		constexpr uint32 InlineKeys = 8u;
 		SKeyTag inlineKeys[InlineKeys];
 		uint32 inlineCount = 0u;
 		std::vector<SKeyTag> moreKeys;
 		const auto merge = [&] (reflect::TypeId Type, uint32 Key, uint32 TypeRow, std::optional<uint64> Bits)
 		{
-			const auto same = [&] (const SKeyTag& Tag) { return Tag.Type == Type && Tag.Key == Key && Tag.TypeRow == TypeRow; };
-			SKeyTag* found = std::find_if(inlineKeys, inlineKeys + inlineCount, same);
-			if (found == inlineKeys + inlineCount)
-			{
-				const auto more = std::find_if(moreKeys.begin(), moreKeys.end(), same);
-				found = more != moreKeys.end() ? &*more : nullptr;
-			}
-			if (found != nullptr)
-			{
-				found->Bits = found->Bits == Bits ? Bits : std::nullopt;
-			}
-			else if (inlineCount < InlineKeys)
+			if (moreKeys.empty() && inlineCount < InlineKeys)
 			{
 				inlineKeys[inlineCount++] = SKeyTag { Type, Key, TypeRow, Bits };
+				return;
 			}
-			else
+			if (moreKeys.empty())
 			{
-				moreKeys.push_back(SKeyTag { Type, Key, TypeRow, Bits });
+				moreKeys.assign(inlineKeys, inlineKeys + inlineCount);
 			}
+			moreKeys.push_back(SKeyTag { Type, Key, TypeRow, Bits });
 		};
 		ForEachLiveEdge(T, Row, [&] (uint32 EdgeRef)
 		{
@@ -1763,13 +1757,27 @@ private:
 			}
 			merge(type, static_cast<uint32>(key), typeRow, bits);
 		});
-		for (uint32 i = 0u; i < inlineCount; ++i)
+		SKeyTag* const begin = moreKeys.empty() ? inlineKeys : moreKeys.data();
+		SKeyTag* const end = moreKeys.empty() ? inlineKeys + inlineCount : moreKeys.data() + moreKeys.size();
+		const auto sameKey = [] (const SKeyTag& A, const SKeyTag& B) { return A.Type == B.Type && A.Key == B.Key && A.TypeRow == B.TypeRow; };
+		std::sort(begin, end, [] (const SKeyTag& A, const SKeyTag& B)
 		{
-			Visit(inlineKeys[i].Type, inlineKeys[i].Key, inlineKeys[i].TypeRow, inlineKeys[i].Bits);
-		}
-		for (const SKeyTag& tag : moreKeys)
+			return A.Type != B.Type ? A.Type < B.Type : A.Key != B.Key ? A.Key < B.Key : A.TypeRow < B.TypeRow;
+		});
+		for (const SKeyTag* run = begin; run != end;)
 		{
-			Visit(tag.Type, tag.Key, tag.TypeRow, tag.Bits);
+			// One key's edges: a value only when all of them hold the same one (an unresolved edge holds none).
+			std::optional<uint64> bits = run->Bits;
+			const SKeyTag* next = run + 1;
+			for (; next != end && sameKey(*next, *run); ++next)
+			{
+				if (next->Bits != bits)
+				{
+					bits = std::nullopt;
+				}
+			}
+			Visit(run->Type, run->Key, run->TypeRow, bits);
+			run = next;
 		}
 	}
 
