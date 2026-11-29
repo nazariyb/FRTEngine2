@@ -88,6 +88,7 @@ inline constexpr FStringLiteral MaterialUsesHeader = "# FRT material uses v1";
 
 // The caller's default as format v1 records it: the canonical flow map of its 18 authored fields (decision 36), one line,
 // no LF. Every other member of Default (the name, the shader names, the raster fields, the runtime state) is left out.
+// Empty when a texture string is not valid UTF-8, which no line can hold (Record then logs the use as not recorded).
 [[nodiscard]] FRT_CORE_API FString FormatMaterialDefault (const SMaterial& Default);
 
 // Uses as format v1 text: the header, then one line per use in the order given, each ending in LF. The recorder passes

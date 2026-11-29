@@ -311,6 +311,13 @@ TEST(MaterialUseRecorder, TheDefaultIsTheCanonicalFlowMapOfTheAuthoredFieldsAndI
 	ASSERT_EQ(recorder.GetUseCount(), 1u);
 	EXPECT_EQ(recorder.GetUses()[0].Default, ImportedDefaultText);
 	EXPECT_EQ(recorder.GetUses()[0].DefaultHash, hash::Xxh3_64(ImportedDefaultText));
+
+	// A texture string that is not UTF-8 has no text a line could hold: that use is left out (and logged), not written broken.
+	SMaterial broken;
+	broken.BaseColorTexturePath = "\xFF\xFE.png";
+	EXPECT_TRUE(FormatMaterialDefault(broken).IsEmpty());
+	recorder.Record(BrickGuid, FStringView("C:/Зламаний.frtmat.yml").ToPath(), nullptr, broken);
+	EXPECT_EQ(recorder.GetUseCount(), 1u);
 }
 
 TEST(MaterialUseRecorder, NestedScopesRecordTheInnermostModel)

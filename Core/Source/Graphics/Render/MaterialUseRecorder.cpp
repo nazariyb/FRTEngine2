@@ -12,6 +12,7 @@
 #include "Enum.h"
 #include "Graphics/Render/Material.h"
 #include "Hash/StableHash.h"
+#include "Log/Log.h"
 #include "Platform/FileSystem.h"
 #include "Reflect/CanonicalEmitter.h"
 #include "Reflect/DataTree.h"
@@ -573,10 +574,11 @@ FString FormatMaterialDefault (const SMaterial& Default)
 	policy.Rules = DefaultFlowRules;
 	FString text;
 	SDiagnostic error;
-	const bool bEmitted = reflect::EmitCanonical(MakeDefaultTree(Default), policy, text, &error);
-	// Every field is a number, a word or valid text: refused only for invalid UTF-8 in a texture string.
-	frt_assert(bEmitted);
-	(void)bEmitted;
+	// Every field is a number, a word or text: refused only for a texture string that is not valid UTF-8 (empty text).
+	if (!reflect::EmitCanonical(MakeDefaultTree(Default), policy, text, &error))
+	{
+		return FString();
+	}
 	(void)text.RemoveFromEnd("\n");
 	return text;
 }
@@ -618,6 +620,13 @@ void CMaterialUseRecorder::Record (const assets::SGuid& Guid, const std::filesys
 		use.AssimpIndex = Caller->GetAssimpIndex();
 	}
 	use.Default = FormatMaterialDefault(Default);
+	if (use.Default.IsEmpty())
+	{
+		// No line the reader would take: say so, record the rest.
+		log::Error(log::Assets, "material uses: the use of {} is not recorded: a texture string of its default is not valid UTF-8",
+			use.MaterialPath);
+		return;
+	}
 	use.DefaultHash = hash::Xxh3_64(use.Default.View());
 	FString line;
 	AppendUseLine(line, use);
