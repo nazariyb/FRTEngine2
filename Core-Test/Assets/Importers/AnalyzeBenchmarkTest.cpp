@@ -4,7 +4,10 @@
 // nothing of the registry is reused - every file is read and parsed again. Each kind is the best of three passes
 // (the machine is shared), judged as ../BenchmarkBudget.h says: the 4.8 ms per file that §5.11's cold scan leaves
 // under FRT_PERF_STRICT=1, twice that as the regression guard of a whole Core-Test run (Sponza measured 3.7-8.3 ms in
-// single passes there, 1.9 ms alone).
+// single passes there, 1.9 ms alone). The material kinds read committed bytes from literals (BASE's, 0b338aa), not Demo's
+// files, so their figures stay comparable with main's across the content migrations (M7, piece L7); kinds are only
+// appended, so no index moves: K7 a v3 legacy material, K8 the same material's `.frt` document (§5.11's "Analyze of a
+// typical file" target reads K4, K7 and K8).
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -30,19 +33,80 @@ namespace
 struct SKind
 {
 	FStringLiteral Name;
-	FStringLiteral Source;      // below Templates/Demo/Content
+	FStringLiteral Source;      // below Templates/Demo/Content; empty: the file is Literal
 	FStringLiteral Extension;
 	uint32 Copies;
+	FStringLiteral Literal = {};
 };
+
+// BASE's bytes of Models/Duck/Duck_mat0.frtmat.yml (v2) and Models/Sponza/Sponza_mat12.frtmat.yml (v3), and Duck_mat0 as the
+// canonical `.frt` the content migrations make of it.
+constexpr FStringLiteral DuckMat0V2 =
+	"version: 2\n"
+	"name: blinn3-fx\n"
+	"\n"
+	"shaders:\n"
+	"  vertex: VertexShader\n"
+	"  pixel: PixelShader\n"
+	"\n"
+	"albedo:\n"
+	"  texture: DuckCM.png\n"
+	"\n"
+	"roughness: 0.9\n";
+constexpr FStringLiteral SponzaMat12V3 =
+	"version: 3\n"
+	"name: Sponza_mat12\n"
+	"shaders:\n"
+	"  vertex: VertexShader\n"
+	"  pixel: PixelShader\n"
+	"albedo:\n"
+	"  color: {r: 0.588, g: 0.588, b: 0.588, a: 1}\n"
+	"  texture: white.png\n"
+	"metallic: 0\n"
+	"roughness: 1\n"
+	"emissive:\n"
+	"  color: {r: 0, g: 0, b: 0, a: 1}\n"
+	"  intensity: 0\n"
+	"  texture: \"\"\n"
+	"metallicRoughnessTexture: \"\"\n"
+	"normal:\n"
+	"  texture: \"\"\n"
+	"  scale: 1\n"
+	"occlusion:\n"
+	"  texture: \"\"\n"
+	"  strength: 1\n"
+	"alpha:\n"
+	"  mode: opaque\n"
+	"  cutoff: 0.5\n"
+	"doubleSided: false\n"
+	"specular:\n"
+	"  factor: 1\n"
+	"  ior: 1.5\n"
+	"  transmission: 0\n"
+	"depth:\n"
+	"  enable: true\n"
+	"  write: true\n"
+	"  func: less\n"
+	"cull: none\n"
+	"blend:\n"
+	"  enable: false\n";
+constexpr FStringLiteral DuckMat0Document =
+	"$type: frt.Material\n"
+	"$version: 4\n"
+	"albedo:\n"
+	"  texture: { $asset: 66d6cc786ffc48999852aeab007e9eee, path: /Project/Models/Duck/DuckCM.png }\n"
+	"roughness: 0.9\n";
 
 constexpr SKind Kinds[] = {
 	{ "Texture .png (512x512 RGBA)", "Models/Cube/Cube_BaseColor.png", ".png", 200u },
 	{ "Texture .jpg (1024x1024)", "Models/Sponza/8773302468495022225.jpg", ".jpg", 200u },
 	{ "Model.Gltf (Duck)", "Models/Duck/Duck.gltf", ".gltf", 100u },
 	{ "Model.Gltf (Sponza, 95 objects)", "Models/Sponza/Sponza.gltf", ".gltf", 20u },
-	{ "Material.Legacy v2", "Models/Duck/Duck_mat0.frtmat.yml", ".frtmat.yml", 200u },
+	{ "Material.Legacy v2", {}, ".frtmat.yml", 200u, DuckMat0V2 },
 	{ "Input.Legacy map", "Input/IAM_Editor.frtinputmap", ".frtinputmap", 200u },
 	{ "Input.Legacy action", "Input/IA_MoveForward.frtinputaction", ".frtinputaction", 200u },
+	{ "Material.Legacy v3", {}, ".frtmat.yml", 200u, SponzaMat12V3 },
+	{ "Document frt.Material", {}, ".frt", 200u, DuckMat0Document },
 };
 
 // §5.11's cold scan per file of one thread (see above); the guard is twice it in either optimized build.
@@ -65,8 +129,15 @@ TEST(AnalyzeBenchmarkTest, ColdAnalyzeCostPerFileKind)
 			std::filesystem::create_directories(folder, ec);
 			for (uint32 i = 0u; i < Kinds[k].Copies; ++i)
 			{
-				std::filesystem::copy_file(demo / Kinds[k].Source.ToPath(), folder / FString::Format("f{}{}", i, Kinds[k].Extension).ToPath(),
-					std::filesystem::copy_options::overwrite_existing, ec);
+				const std::filesystem::path file = folder / FString::Format("f{}{}", i, Kinds[k].Extension).ToPath();
+				if (Kinds[k].Source.IsEmpty())
+				{
+					WriteText(file, Kinds[k].Literal);
+				}
+				else
+				{
+					std::filesystem::copy_file(demo / Kinds[k].Source.ToPath(), file, std::filesystem::copy_options::overwrite_existing, ec);
+				}
 			}
 		}
 		return tree.Resolve();
