@@ -145,8 +145,9 @@ std::map<std::filesystem::path, SFileState> SnapshotFiles (const std::filesystem
 	std::error_code ec;
 	for (const std::filesystem::directory_entry& entry : std::filesystem::recursive_directory_iterator(Root, ec))
 	{
-		// The writer's own journal and the registry's state are not content.
-		if (entry.is_regular_file(ec) && entry.path().native().find(L"\\Local\\") == std::wstring::npos)
+		// The writer's own journal and the registry's state (the root's Local/) are not content.
+		const std::filesystem::path relative = entry.path().lexically_relative(Root);
+		if (entry.is_regular_file(ec) && !relative.empty() && *relative.begin() != FStringView("Local").ToPath())
 		{
 			SFileState& state = files[entry.path()];
 			state.Bytes = platform::ReadFileBytesUncached(entry.path()).value_or(std::vector<uint8> {});
