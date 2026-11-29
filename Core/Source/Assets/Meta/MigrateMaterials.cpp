@@ -23,7 +23,9 @@
  *    (RunAssetOp: material-refs WriteFiles; documents the Moves of PlanMoveAssets, which append the old path to each meta's
  *    FormerPaths, then the `.frt` WriteFiles and the hint refreshes), so a refusal by the VCS (VCS002) writes nothing and
  *    leaves every planned file in Refused;
- * 4. what was written is scanned again, so the next step and the ledger's record see it.
+ * 4. what was written is scanned again, so the next step and the ledger's record see it, and only then is each file's line
+ *    and JSON object printed ("converted", "renamed", "refreshed", and what was completed, dropped or named): an aborted
+ *    root or a refused op prints none, so no output claims a write that did not happen.
  * A dry run (no writer) does steps 1-2 and prints the plan; nothing is written. The record in Schemas/Migrations.yml is the
  * dispatcher's (MetaVerbs.h, RunMigrations): a step is complete when nothing is refused and nothing went wrong, and a root
  * with no legacy material is complete with nothing changed.
@@ -578,6 +580,38 @@ public:
 		}
 	}
 
+	/**
+	 * A line (Report) or JSON object (ReportJson) about one planned file, kept until what it says is true: PrintReports
+	 * prints them, in order, once a dry run has planned the root or once the root's op is written. A root aborted, or whose
+	 * op the writer or the VCS refused, prints none of them: its Error, Refused and problems say what happened instead, so
+	 * neither a person nor a `--json` reader counts a conversion or a rename that was not written.
+	 */
+	void Report (FString Line)
+	{
+		Reports.push_back({ std::move(Line), std::nullopt });
+	}
+
+	void ReportJson (json::CJsonObject Object)
+	{
+		Reports.push_back({ FString(), std::move(Object) });
+	}
+
+	void PrintReports ()
+	{
+		for (const SReport& report : Reports)
+		{
+			if (report.Json.has_value())
+			{
+				PrintJson(*report.Json);
+			}
+			else
+			{
+				Print(report.Line);
+			}
+		}
+		Reports.clear();
+	}
+
 	void Refuse (FStringView MountPath)
 	{
 		if (std::find(Out.Refused.begin(), Out.Refused.end(), MountPath) == Out.Refused.end())
@@ -641,12 +675,19 @@ public:
 		return std::move(Out);
 	}
 
+	struct SReport
+	{
+		FString Line;
+		std::optional<json::CJsonObject> Json;
+	};
+
 	const SMigrateContext& Context;
 	FStringLiteral Step;
 	SMigrateResult Out;
 	std::map<SGuid, std::vector<graphics::SMaterialUse>> Uses;
 	uint32 UseCount = 0u;
 	std::unique_ptr<IRawFilePaths> RawFiles;
+	std::vector<SReport> Reports;   // Report's and ReportJson's, until PrintReports
 };
 
 /**
@@ -851,18 +892,19 @@ SMigrateResult MigrateMaterialRefs (const SMigrateContext& Context)
 			continue;
 		}
 		planned.push_back(&material);
-		migration.Print(FString::Format("  {}  {} (v{} -> v{}, {} name, compared equal over {} default(s))", Context.bDryRun ? "would convert" : "convert",
+		// Printed once the root's op is written (or the dry run's plan is complete): Report.
+		migration.Report(FString::Format("  {}  {} (v{} -> v{}, {} name, compared equal over {} default(s))", Context.bDryRun ? "would convert" : "converted",
 			ToDisplayText(material.MountPath), material.Version, HeaderVersion, material.Read.Name.IsEmpty() ? "no" : "its", compared));
 		for (const FString& field : material.Read.CompletedColours)
 		{
-			migration.Print(FString::Format("  completed  {}: {} (a missing component takes the field's default, as every recorded use does)",
+			migration.Report(FString::Format("  completed  {}: {} (a missing component takes the field's default, as every recorded use does)",
 				ToDisplayText(material.MountPath), field));
 		}
 		if (material.Read.bBlendEnabled)
 		{
-			migration.Print(FString::Format("  dropped    {}: blend.enable was true (nothing reads it: blending follows alpha.mode)", ToDisplayText(material.MountPath)));
+			migration.Report(FString::Format("  dropped    {}: blend.enable was true (nothing reads it: blending follows alpha.mode)", ToDisplayText(material.MountPath)));
 		}
-		migration.PrintJson(json::CJsonObject().AddString("kind", "material").AddString("step", MaterialRefsStep).AddString("path", material.MountPath)
+		migration.ReportJson(json::CJsonObject().AddString("kind", "material").AddString("step", MaterialRefsStep).AddString("path", material.MountPath)
 			.AddString("guid", material.Guid.ToString()).AddInt("from", material.Version).AddUInt("compared", compared)
 			.AddStringArray("completedColours", material.Read.CompletedColours).AddBool("blendEnabled", material.Read.bBlendEnabled)
 			.AddBool("dryRun", Context.bDryRun));
@@ -884,6 +926,7 @@ SMigrateResult MigrateMaterialRefs (const SMigrateContext& Context)
 			return migration.Finish();
 		}
 	}
+	migration.PrintReports();
 	migration.Out.Changed = static_cast<uint32>(planned.size());
 	return migration.Finish();
 }
@@ -1012,15 +1055,16 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 			return migration.Abort(*material, *comparison.Difference);
 		}
 		const uint32 compared = comparison.Compared;
-		migration.Print(FString::Format("  {}  {} -> {} (compared equal over {} default(s))", Context.bDryRun ? "would rename" : "rename",
+		// Printed once the root's op is written (or the dry run's plan is complete): Report.
+		migration.Report(FString::Format("  {}  {} -> {} (compared equal over {} default(s))", Context.bDryRun ? "would rename" : "renamed",
 			ToDisplayText(material->MountPath), ToDisplayText(material->NewPath), compared));
 		const FStringView stem = GetLegacyStem(material->MountPath);
 		if (!material->Read.Name.IsEmpty() && material->Read.Name.View() != stem)
 		{
-			migration.Print(FString::Format("  name       {}: its name: '{}' is not its stem '{}' (dropped: nothing reads it, and the .frt is named by its "
+			migration.Report(FString::Format("  name       {}: its name: '{}' is not its stem '{}' (dropped: nothing reads it, and the .frt is named by its "
 				"stem)", ToDisplayText(material->MountPath), material->Read.Name, stem));
 		}
-		migration.PrintJson(json::CJsonObject().AddString("kind", "material").AddString("step", "documents.material").AddString("path", material->MountPath)
+		migration.ReportJson(json::CJsonObject().AddString("kind", "material").AddString("step", "documents.material").AddString("path", material->MountPath)
 			.AddString("to", material->NewPath).AddString("guid", material->Guid.ToString()).AddUInt("compared", compared)
 			.AddString("name", material->Read.Name).AddBool("nameIsStem", material->Read.Name.IsEmpty() || material->Read.Name.View() == stem)
 			.AddBool("dryRun", Context.bDryRun));
@@ -1093,9 +1137,9 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 				continue;
 			}
 			hints.push_back({ referrer, std::move(step) });
-			migration.Print(FString::Format("  {}  {} (references to renamed materials name their new paths)", Context.bDryRun ? "would refresh" : "refresh",
+			migration.Report(FString::Format("  {}  {} (references to renamed materials name their new paths)", Context.bDryRun ? "would refresh" : "refreshed",
 				ToDisplayText(referrer)));
-			migration.PrintJson(json::CJsonObject().AddString("kind", "hints").AddString("step", "documents.material").AddString("path", referrer)
+			migration.ReportJson(json::CJsonObject().AddString("kind", "hints").AddString("step", "documents.material").AddString("path", referrer)
 				.AddBool("dryRun", Context.bDryRun));
 		}
 	}
@@ -1149,6 +1193,7 @@ SMigrateResult MigrateDocumentsMaterial (const SMigrateContext& Context)
 			return migration.Finish();
 		}
 	}
+	migration.PrintReports();
 	migration.Out.Changed = static_cast<uint32>(planned.size() + (planned.empty() ? 0u : hints.size()));
 	return migration.Finish();
 }

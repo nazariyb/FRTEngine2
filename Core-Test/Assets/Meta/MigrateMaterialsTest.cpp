@@ -17,6 +17,8 @@
 //   (naming both paths), and after it the old spelling resolves to the new file through FormerPaths; a Move the VCS
 //   refuses is VCS002 and writes nothing; through git's provider git finds each rename, and under None (no VCS) both steps
 //   write the same files;
+// - each file's line and JSON object are printed once the root's op is written, so an aborted root or a refused op reports
+//   no conversion or rename;
 // - a dry run of either step writes nothing (every file's bytes and modification time stay) and prints the plan; a second
 //   `migrate --all` changes no byte or modification time, the ledger's included, and reports 0 files; a root with no
 //   legacy material is complete with nothing changed.
@@ -384,6 +386,9 @@ TEST(MigrateMaterials, MaterialRefsWritesTheHeaderOverTheCanonicalBodyAndASecond
 		EXPECT_EQ(project.ReadMeta("Materials/Камінь.frtmat.yml")->Guid.ToString(), StoneGuid) << "the meta is untouched";
 		EXPECT_TRUE(rig.Output.Has("comparing over SMaterial{} alone")) << rig.Output.Joined().CStr();
 		EXPECT_TRUE(rig.Output.Has("Mossy.frtmat.yml: blend.enable was true")) << rig.Output.Joined().CStr();
+		EXPECT_TRUE(rig.Output.Has("converted  /Project/Materials/Камінь.frtmat.yml (v2 -> v4")) << rig.Output.Joined().CStr();
+		ASSERT_EQ(rig.Output.Json.size(), 2u) << "one record per file written";
+		EXPECT_TRUE(rig.Output.Json[0].Contains("\"kind\":\"material\"") && rig.Output.Json[0].Contains("\"dryRun\":false")) << rig.Output.Json[0].CStr();
 		const std::vector<CRecordingVcsProvider::SCall> writes = rig.Vcs.GetWriteCalls();
 		ASSERT_EQ(writes.size(), 1u) << "one op";
 		EXPECT_EQ(writes[0].Name, "CheckOut");
@@ -555,11 +560,13 @@ TEST(MigrateMaterials, ARecordedDefaultTheFileIsSilentOnChangesTheCompareAndADif
 }
 
 // A texture path that is now another file's former path resolves to that file's GUID, but the runtime opened the path it
-// was given (a missing file): the texture fields differ, as files, and the root is aborted with nothing written.
+// was given (a missing file): the texture fields differ, as files, and the root is aborted with nothing written. The file
+// planned before it (Amber) is neither written nor reported: no line or JSON object claims its conversion.
 TEST(MigrateMaterials, ATexturePathThatIsAnotherFilesFormerPathDiffersFromTheRuntimesReadAndAbortsTheRoot)
 {
 	CMaterialProject project("Колишній шлях");
 	project.WriteAsset("Textures/Lichen.png", MakePng(6u), "1b0c2d3e4f5a46b7889900aabbccdd09", "FormerPaths: [ /Project/Old/Lichen.png ]\n");
+	project.WriteAsset("Materials/Amber.frtmat.yml", "version: 2\nroughness: 0.5\n", StoneGuid);
 	project.WriteAsset("Materials/Moved.frtmat.yml", "version: 2\nalbedo:\n  texture: ../Old/Lichen.png\n", OtherGuid);
 	const std::map<std::filesystem::path, SFileState> before = SnapshotFiles(project.Root());
 
@@ -570,6 +577,9 @@ TEST(MigrateMaterials, ATexturePathThatIsAnotherFilesFormerPathDiffersFromTheRun
 	EXPECT_TRUE(result.Error.Contains("BaseColorTexturePath")) << Describe(result).CStr();
 	EXPECT_TRUE(result.Error.Contains("/Project/Old/Lichen.png")) << result.Error.CStr();
 	EXPECT_EQ(SnapshotFiles(project.Root()), before);
+	EXPECT_TRUE(rig.Output.Has("comparing over SMaterial{} alone")) << rig.Output.Joined().CStr();
+	EXPECT_FALSE(rig.Output.Has("Amber.frtmat.yml")) << rig.Output.Joined().CStr();
+	EXPECT_EQ(rig.Output.Json.size(), 0u);
 }
 
 // --dry-run writes nothing for either step (every file's bytes and modification time) and prints what it would do.
@@ -626,7 +636,8 @@ TEST(MigrateMaterials, DocumentsRenamesFileAndMetaInOneMoveKeepsTheGuidWritesThe
 		EXPECT_EQ(project.Read("Materials/Child.frt"), child.Replace("/Project/Materials/Камінь.frtmat.yml", "/Project/Materials/Камінь.frt"));
 		EXPECT_TRUE(rig.Output.Has("Duck_mat0.frtmat.yml: its name: 'blinn3-fx' is not its stem 'Duck_mat0'")) << rig.Output.Joined().CStr();
 		EXPECT_FALSE(rig.Output.Has("Камінь.frtmat.yml: its name:")) << "its name is its stem";
-		EXPECT_TRUE(rig.Output.Has("refresh  /Project/Materials/Child.frt")) << rig.Output.Joined().CStr();
+		EXPECT_TRUE(rig.Output.Has("refreshed  /Project/Materials/Child.frt")) << rig.Output.Joined().CStr();
+		EXPECT_TRUE(rig.Output.Has("renamed  /Project/Materials/Камінь.frtmat.yml -> /Project/Materials/Камінь.frt")) << rig.Output.Joined().CStr();
 
 		uint32 moves = 0u;
 		for (const CRecordingVcsProvider::SCall& call : rig.Vcs.GetWriteCalls())
@@ -716,8 +727,8 @@ TEST(MigrateMaterials, DocumentsRefusesAFileBelowV4AndOneWhoseFrtExistsNamingBot
 	EXPECT_EQ(project.Read("Materials/Камінь.frt"), StoneFrt);
 }
 
-// A Move the VCS refuses is VCS002, and nothing is written: every planned file stays where and as it was, and the part is
-// not complete.
+// A Move the VCS refuses is VCS002, and nothing is written: every planned file stays where and as it was, the part is not
+// complete, and no line or JSON object reports a rename.
 TEST(MigrateMaterials, AMoveTheVcsRefusesIsVcs002AndWritesNothing)
 {
 	CMaterialProject project("Відмова VCS");
@@ -733,6 +744,8 @@ TEST(MigrateMaterials, AMoveTheVcsRefusesIsVcs002AndWritesNothing)
 	EXPECT_TRUE(std::any_of(result.Problems.begin(), result.Problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Vcs002; }))
 		<< Describe(result).CStr();
 	EXPECT_EQ(SnapshotFiles(project.Root()), before);
+	EXPECT_FALSE(rig.Output.Has(".frtmat.yml -> ")) << rig.Output.Joined().CStr();
+	EXPECT_EQ(rig.Output.Json.size(), 0u);
 }
 
 // Through git's provider: once staged, git finds the material and its meta renamed (no file deleted), the `.frt` written
