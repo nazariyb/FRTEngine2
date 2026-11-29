@@ -19,8 +19,9 @@
  * no `name:`), read by the Document importer and built by the Material builder; the legacy `.frtmat.yml` versions 1-3 are
  * the legacy reader's business (Pipeline/Importers/LegacyMaterialTree.h), never an upgrader's.
  *
- * Layout, serialized names and order are today's writer's (Serializers/MaterialSerialize.cpp) minus what decision 15 drops
- * (`shaders`, `depth`, `cull`, `blend`), and every C++ default equals SMaterial's member for member, bit for bit:
+ * Layout, serialized names and order are the legacy writer's (Serializers/MaterialSerialize.cpp, deleted in M7 with the
+ * other legacy serializers) minus what decision 15 drops (`shaders`, `depth`, `cull`, `blend`), and every C++ default
+ * equals SMaterial's member for member, bit for bit:
  *
  *     albedo { color: White, texture }          metallic: 0          roughness: 1
  *     emissive { color: Black, intensity: 0, texture }               metallicRoughnessTexture

@@ -76,12 +76,12 @@ constexpr FStringLiteral LegacyMaterialReadOnlyReason = "legacy material: run `F
 
 /**
  * The legacy material at MountPath as Material.Legacy analyzes it (M7 decisions 15, 26): its bytes read stably, decoded as
- * the importer and the Material builder decode them (platform::DecodeTextFile: a UTF-8 byte order mark dropped, UTF-16
- * transcoded; text that is then no UTF-8 refused, as the builder refuses it), the format its first key names (versions 2
- * to 4 YAML, version 1 `key = value` lines), then ConvertLegacyMaterialTree with no resolver - the v4 frt.Material tree,
- * each legacy texture path left out (the record's REF007 names it under its field). Out.Bytes and Out.Hash are the stored
- * bytes', which the registry's file hash and CDocumentSet::ReconcileWithDisk compare with. False, with OutProblem, when
- * the file cannot be read or is no text, no reader takes it, or the conversion refuses it.
+ * the importer decodes them (platform::DecodeTextFile: a UTF-8 byte order mark dropped, UTF-16 transcoded; text that is
+ * then no UTF-8 refused), the format its first key names (versions 2 to 4 YAML, version 1 `key = value` lines), then
+ * ConvertLegacyMaterialTree with no resolver - the v4 frt.Material tree, each legacy texture path left out (the
+ * record's REF007 names it under its field). Out.Bytes and Out.Hash are the stored bytes', which the registry's file
+ * hash and CDocumentSet::ReconcileWithDisk compare with. False, with OutProblem, when the file cannot be read or is no
+ * text, no reader takes it, or the conversion refuses it.
  */
 bool ReadLegacyMaterial (const CMountTable& Mounts, FStringView MountPath, SDocumentRead& Out, SDiagnostic* OutProblem)
 {

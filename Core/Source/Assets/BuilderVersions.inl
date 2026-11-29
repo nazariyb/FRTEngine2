@@ -84,20 +84,18 @@ FRT_BUILDER("DataTable", "6066f56bcb3c406fb530f37117b4ee22", "a9ae87c09adfa04a",
 	"Core/Source/Assets/AssetId.cpp;"
 	"Core/Source/Platform/TextDecoding.cpp")
 
-// frt.Material documents (M7 piece B7): the present mask and SMaterialData's cooked stream, inline in its §11.3 Header, a
-// `base:` read back and layered under the document. The sources are the builder, the material's reflected data (its
-// descriptors and the mask), the cooked-to-tree reader a base is read with, the legacy conversion with its v1 line reader,
-// colour parse and number writer (until C7d deletes the legacy input), the DataAsset builder's shared helpers, and the
-// DataAsset row's sources (the document's way to the stream). frt.Material's own schema and defaults (EAlphaMode's names
-// in Material.h among them) enter each step's key as its recorded Schema input. Two sources of the legacy conversion are not
-// listed, as the pipeline lint refuses their files' other functions: TextAssetIO.* (its version probe and comment strip; a
-// path overload reads files) and Importers/AssetImporter.cpp (ResolveRelativeReference; Analyze's file reads).
-FRT_BUILDER("Material", "8583cbf45caa439e91e29c592577d1d3", "22a1103ed12c21fc",
+// frt.Material documents (M7 pieces B7 and C7d): the present mask and SMaterialData's cooked stream, inline in its
+// §11.3 Header, a `base:` read back and layered under the document. The sources are the builder, the material's
+// reflected data (its descriptors and the mask), the cooked-to-tree reader a base is read with, the colour type (the
+// colour fields' layout and C++ defaults) and the canonical number writer (the number text of the tree walkers and the
+// reference writer), the DataAsset builder's shared helpers, and the DataAsset row's sources (the document's way to the
+// stream). frt.Material's own schema and defaults (EAlphaMode's names in Material.h among them) enter each step's key
+// as its recorded Schema input. The legacy conversion and its v1 line reader left the list with the builder's legacy
+// input (piece C7d, M7 decision 15): Material.Legacy names no build, so no `.frtmat.yml` is ever built.
+FRT_BUILDER("Material", "b6d8ba8079e94c8791fc2bad9ef31ed7", "2117c4facf2198db",
 	"Core/Source/Assets/Pipeline/Builders/MaterialBuilder.*;"
 	"Core/Source/Graphics/Render/MaterialData.*;"
 	"Core/Source/Reflect/CookedTreeReader.cpp;"
-	"Core/Source/Assets/Pipeline/Importers/LegacyMaterialTree.*;"
-	"Core/Source/Assets/Pipeline/Importers/LegacyTextReader.*;"
 	"Core/Source/Graphics/SColor.*;"
 	"Core/Source/Reflect/CanonicalEmitter.*;"
 	"Core/Source/Assets/Pipeline/Builders/DataAssetBuilder.*;"

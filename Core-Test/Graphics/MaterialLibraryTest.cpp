@@ -8,9 +8,9 @@
 //   default (shared by repeated calls), a model's caller one Info line and no code; the project's files are unchanged;
 // - a detached library hands out cached transients of the caller's default and reads, writes and reports nothing; an attach
 //   ends when its stage's bridge is uninstalled, even if that address is installed again later, until the next Attach;
-// - nothing at run time rewrites a material: a version-1 key:value .frtmat.yml left in a project that recorded
-//   documents.material (a MIG002 stray, in a writable project) keeps its bytes and its write time after its load, which
-//   goes through Material.Legacy (until C7d);
+// - nothing at run time reads or rewrites a legacy material (decisions 15, 20; piece C7d): a version-1 key:value
+//   .frtmat.yml left in a project that recorded documents.material (a MIG002 stray, in a writable project) has no build,
+//   so its load gives the caller's default with one LOAD001, and the file keeps its bytes and its write time;
 // - -Assets:Loader=0 (decision 25) gives the same values as the streamable manager for every material of Blank, read in
 //   place, loads a `base:` chain, and rebuilds a value its DDC does not hold (decision 36's miss) instead of failing.
 // Scratch projects live under non-ASCII paths with their own DDCs; Blank is read in place, read-only. Every wait is
@@ -335,7 +335,7 @@ TEST(MaterialLibraryTest, AnAttachEndsWhenItsBridgeIsUninstalledEvenIfThatAddres
 	EXPECT_NE(attachedMoss.GetRawIgnoringLifetime(), moss.GetRawIgnoringLifetime()) << "the transient never was the live object";
 }
 
-TEST(MaterialLibraryTest, AVersionOneStrayInAMigratedWritableProjectKeepsItsBytesAndTimeAndLoadsThroughMaterialLegacy)
+TEST(MaterialLibraryTest, AVersionOneStrayInAMigratedWritableProjectKeepsItsBytesAndTimeAndGivesTheDefaultWithLoad001Once)
 {
 	FRT_TEST_MEMORY_POOL();
 	CMaterialStage world("Фасад 外观 залишок");
@@ -359,12 +359,19 @@ TEST(MaterialLibraryTest, AVersionOneStrayInAMigratedWritableProjectKeepsItsByte
 	ASSERT_NE(world.Stage->GetAssetRegistry(), nullptr);
 	ASSERT_TRUE(world.Stage->GetAssetRegistry()->IsWriter()) << "a writable project: today's library would have rewritten the file";
 
+	test::CLogCapture capture;
 	assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BuildWorld");
 	const memory::TRefShared<SMaterial> stone = world.Library.LoadOrCreateMaterial(file, MakeDefault(0.9f));
-	ASSERT_TRUE(phase.End(30.0));
-	EXPECT_EQ(stone->Roughness, 0.25f) << "built through Material.Legacy (until C7d)";
-	EXPECT_EQ(stone->Metallic, 1.0f);
+	ASSERT_TRUE(phase.End(30.0)) << "a failed load completes the phase";
+	ASSERT_TRUE(stone);
+	EXPECT_EQ(stone->Roughness, 0.9f) << "no build (Material.Legacy names none): the caller's default, not the file's 0.25";
+	EXPECT_EQ(stone->Metallic, 0.5f);
+	EXPECT_EQ(world.Library.LoadOrCreateMaterial(file, MakeDefault(0.9f)).GetRawIgnoringLifetime(), stone.GetRawIgnoringLifetime())
+		<< "one object for the path";
 	ASSERT_TRUE(world.WaitIdle());
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "LOAD001 once, for both calls";
+	EXPECT_EQ(CountLines(capture, "LOAD001 /Project/Матеріали/Камінь.frtmat.yml: its build failed: /Project/Матеріали/Камінь.frtmat.yml: "
+		"its importer Material.Legacy names no build for it"), 1u) << "its subject the path, its reason the importer's";
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(file);
 	ASSERT_TRUE(bytes.has_value());
 	EXPECT_EQ(*bytes, std::vector<uint8>(stray.AsBytes().begin(), stray.AsBytes().end())) << "no upgrade-on-load write";

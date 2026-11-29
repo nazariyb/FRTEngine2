@@ -9,14 +9,9 @@
 #include "Assets/BuilderGuard.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Builders/DataAssetBuilder.h"
-#include "Assets/Pipeline/Importers/LegacyMaterialTree.h"
-#include "Assets/Pipeline/Importers/LegacyTextReader.h"
-#include "Assets/TextAssetIO.h"
 #include "Assets/Types/CookedContainer.h"
 #include "Graphics/Render/MaterialData.h"
-#include "Platform/Platform.h"
 #include "Reflect/DataTreeArchive.h"
-#include "Reflect/DataTreeYaml.h"
 #include "Reflect/TreeWalkers.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -25,15 +20,16 @@
  * The Material builder (MaterialBuilder.h; M7 decisions 12, 13, 49; piece B7). A builder source (Assets/BuilderVersions.inl,
  * the Material row): a pure function of what it reads through IBuildContext, so Tools/Lint/CheckPipeline.py passes over it.
  * It shares the DataAsset builder's reading and cooking (data_build: ReadDocumentTree, ResolveTextReferences, CImportTable,
- * WriteHeaderChunk), so a material document cooks as a data asset document does; what it adds is the present mask, the
- * legacy input until C7d and `base:`.
+ * WriteHeaderChunk), so a material document cooks as a data asset document does; what it adds is the present mask and
+ * `base:`.
  *
  * Build, on a worker, never creating a typed instance (M6 decision 15):
  * 1. the type through GetType("frt.Material") - a recorded Schema input, so the DDC key follows the type's cook SchemaHash
  *    and DefaultsHash (the build service keys data assets' schemas in their StaticKey; a material's enters as this input);
- * 2. the document: a `.frt` parsed (ReadDocumentTree), or, until C7d, a Material.Legacy `.frtmat.yml` read as Analyze reads
- *    it (its version, then YAML or v1 key:value lines) and converted by ConvertLegacyMaterialTree with ResolvePath as the
- *    resolver: one recorded Build:Path input per legacy texture path, a path that resolves to nothing a present null;
+ * 2. the document: a `.frt` parsed (ReadDocumentTree), whose `$type` must be frt.Material (TYPE001). A Material.Legacy
+ *    `.frtmat.yml` is never built: that importer names no build since piece C7d (decision 15), which deleted the legacy
+ *    input this builder had until then (ConvertLegacyMaterialTree with ResolvePath as the resolver, a Build:Path input per
+ *    legacy texture path);
  * 3. `base:` (a reserved root key, decision 14: `{ $asset, sub?, path? }`): GetUpstream(base, "Header") - NotReady returns
  *    NeedInputs, and the scheduler restarts the step once the base built; the base's Header must be a frt.Material of this
  *    build's TypeVersion and cook schema; its payload's mask and stream read back with reflect::ReadCookedTree (the base's
@@ -56,12 +52,7 @@ namespace
 {
 using reflect::HDataNode;
 
-// BUILD001, "failed or crashed build step" (design §13.4): reported by the builder with its cause. Spelled here until
-// Assets/AssetDiagnosticCodes.h holds it beside Docs/Assets.md's BUILD001 row (its docs coverage check reads both).
-constexpr uint32 Build001 = DiagnosticCode("BUILD001");
-
 constexpr FStringLiteral BaseKey = "base";
-constexpr FStringLiteral LegacyMaterialExtension = ".frtmat.yml";
 
 // A reference's id as people read it: the GUID, and `#` with the sub-id when there is one.
 FString DescribeId (const SAssetId& Id)
@@ -182,8 +173,7 @@ public:
 
 		// 2. The document.
 		reflect::CDataTree document;
-		const bool bLegacy = asset.MountPath.EndsWith<ESearchCase::IgnoreCaseAscii>(LegacyMaterialExtension);
-		if (bLegacy ? !ReadLegacyTree(Context, document) : !data_build::ReadDocumentTree(Context, type, document))
+		if (!data_build::ReadDocumentTree(Context, type, document))
 		{
 			return EBuildResult::Failed;
 		}
@@ -260,76 +250,6 @@ public:
 	}
 
 private:
-	/**
-	 * A Material.Legacy `.frtmat.yml` (until C7d) as the importer's Analyze reads it - decoded as a text file, its first
-	 * key's `version` deciding the reader (2, 3 and the v4 body under a legacy header: YAML; 1: key:value lines) - then
-	 * ConvertLegacyMaterialTree with ResolvePath as the resolver, so each legacy texture path is a recorded Build:Path input
-	 * and one that resolves to nothing a present null (creating the file changes the input and rebuilds the material).
-	 */
-	static bool ReadLegacyTree (IBuildContext& Context, reflect::CDataTree& Out)
-	{
-		const std::span<const uint8> bytes = Context.ReadSource();
-		if (bytes.size() > 0xFFFFFFFFull)
-		{
-			data_build::Report(Context, ESeverity::Error, 0u, FString("the material is larger than 4 GiB"));
-			return false;
-		}
-		const std::optional<FString> text = platform::DecodeTextFile(FString(FStringView(reinterpret_cast<const char*>(bytes.data()),
-			static_cast<uint32>(bytes.size()))));
-		if (!text.has_value() || !text->IsValidUtf8())
-		{
-			data_build::Report(Context, ESeverity::Error, 0u, FString("the material is not UTF-8 text"));
-			return false;
-		}
-		const int32 version = text::GetTextAssetVersionFromText(*text);
-		reflect::CDataTree legacy;
-		if (version >= 2 && version <= 4)
-		{
-			SDiagnostic error;
-			if (!reflect::ParseYaml(text->View(), legacy, &error))
-			{
-				SDiagnostic diagnostic = error;
-				diagnostic.Severity = ESeverity::Error;
-				diagnostic.Subject = FString(Context.GetAsset().MountPath);
-				diagnostic.Message = FString::Format("the legacy material is not YAML FRT reads: {}", error.Message);
-				Context.Report(diagnostic);
-				return false;
-			}
-		}
-		else if (version == 1)
-		{
-			legacy = importers::ReadKeyValueTree(text->View());
-		}
-		else
-		{
-			data_build::Report(Context, ESeverity::Error, 0u, version == 0
-				? FString("the legacy material does not start with a `version:` key, so no reader takes it")
-				: FString::Format("the legacy material's version {} has no reader (1 to 4 have one)", version));
-			return false;
-		}
-		const auto resolve = [&Context] (FStringView MountPath) -> std::optional<SGuid>
-		{
-			const SAssetId id = Context.ResolvePath(MountPath, FStringView());
-			return id.IsValid() ? std::optional<SGuid>(id.Guid) : std::nullopt;
-		};
-		SLegacyMaterialRead read = ConvertLegacyMaterialTree(legacy, Context.GetAsset().MountPath, resolve);
-		if (read.Error.has_value())
-		{
-			SDiagnostic diagnostic = std::move(*read.Error);
-			diagnostic.Severity = ESeverity::Error;
-			diagnostic.Subject = FString(Context.GetAsset().MountPath);
-			Context.Report(diagnostic);
-			return false;
-		}
-		if (read.Tree.IsEmpty() || !read.Tree.GetRoot().IsMap())
-		{
-			data_build::Report(Context, ESeverity::Error, 0u, FString("the legacy material converts to no material tree"));
-			return false;
-		}
-		Out = std::move(read.Tree);
-		return true;
-	}
-
 	/**
 	 * The root `base:` as a reference (decision 14): `{ $asset, sub?, path? }` or null (no base). A malformed map, a text
 	 * form or a row reference is DATA009; a sub-asset is BUILD001 - in M7 the only frt.Material sub-assets are a model's

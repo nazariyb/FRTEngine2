@@ -63,8 +63,6 @@ using namespace frt::assets;
 
 namespace
 {
-constexpr uint32 Build001 = DiagnosticCode("BUILD001");
-
 constexpr const char* RockTextureGuid = "0a1b2c3d4e5f4a6b8c7d9e0f1a2b3c4d";
 constexpr const char* MossTextureGuid = "1b2c3d4e5f6a4b7c9d8e0f1a2b3c4d5e";
 constexpr const char* UnusedTextureGuid = "2c3d4e5f6a7b4c8d8e9f1a2b3c4d5e6f";
