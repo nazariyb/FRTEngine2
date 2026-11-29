@@ -2,7 +2,7 @@
 // small trees through a real registry: a new file gets its derived meta once its delay is over and not before, through
 // the provider (asset and meta in one call), and a second round changes nothing; a slow checkout (busy, then the meta a
 // little later) never mints a meta; a folder copy re-GUIDs the copies as one op with their references remapped to each
-// other; an Explorer move pairs the orphan meta by FileId; a delete then restore of a pair, and a lost meta restored byte
+// other, a material document's `base:` included (M7); an Explorer move pairs the orphan meta by FileId; a delete then restore of a pair, and a lost meta restored byte
 // for byte from METAS, keep the identity; each default-on switch off reduces exactly its repair to a problem with a fix-it
 // (and the fix-it, applied, repairs it), WaitForVcs off ignores a busy provider; a meta beside an excluded copy is no
 // duplicate; nothing is written while the watcher holds a burst, and a live fix-it is applied while the provider is busy;
@@ -550,6 +550,38 @@ TEST(AssetRepairs, AFolderCopyReGuidsTheCopiesInOneOpAndTheCopyReferencesOnlyThe
 	EXPECT_EQ(rig.Registry->GetCounters().RepairsApplied, 2u);
 	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
 	EXPECT_FALSE(rig.View().FindTombstone(MakeGuid(GuidA)).has_value()) << "a live GUID gets no tombstone";
+}
+
+// A material's `base:` is a reference like any other (M7 decision 14), so a folder copy's dedupe remaps it with the copies'
+// map: the copied child's base names the copied base, the original child keeps the original, and only that GUID changes
+// (the hint stays as read: fix-hints is M11's).
+TEST(AssetRepairs, AFolderCopysDedupeRemapsAMaterialsBaseToTheCopiedBase)
+{
+	CRepairTree tree("Копія основи");
+	tree.WriteProjectContent("Mats/Base.frt", "$type: frt.Material\n$version: 4\nroughness: 0.5\n");
+	tree.WriteMeta("Mats/Base.frt", MetaText(GuidA));
+	const FString child = FString::Format("$type: frt.Material\n$version: 4\nbase: {{ $asset: {}, path: /Project/Mats/Base.frt }}\nmetallic: 1\n",
+		GuidA);
+	tree.WriteProjectContent("Mats/Child.frt", child);
+	tree.WriteMeta("Mats/Child.frt", MetaText(GuidB));
+	CRig rig(tree);
+	rig.Open();
+	rig.Settle();
+	std::error_code ec;
+	std::filesystem::copy(tree.Abs("Mats"), tree.Abs("Mats2"), std::filesystem::copy_options::recursive, ec);
+	ASSERT_FALSE(ec) << ec.message();
+	rig.Scan("/Project/Mats2");
+	rig.Settle();
+	rig.Settle(1600u);
+
+	const SGuid base = MakeDedupeGuid(Salt, MakeGuid(GuidA), P("Mats2/Base.frt"));
+	const SGuid copiedChild = MakeDedupeGuid(Salt, MakeGuid(GuidB), P("Mats2/Child.frt"));
+	EXPECT_EQ(tree.MetaGuid("Mats/Base.frt"), MakeGuid(GuidA));
+	EXPECT_EQ(tree.MetaGuid("Mats2/Base.frt"), base);
+	EXPECT_EQ(tree.MetaGuid("Mats2/Child.frt"), copiedChild);
+	EXPECT_EQ(tree.Read("Mats2/Child.frt"), child.Replace(GuidA, base.ToString())) << "the copy's base names the copied base";
+	EXPECT_EQ(tree.Read("Mats/Child.frt"), child) << "the original keeps its base";
+	EXPECT_TRUE(rig.Problems().empty()) << rig.DescribeProblems().CStr();
 }
 
 // The redirects belong to the GUID the winner keeps: a copy that sorts first ("Pack - Copy" before "Pack") must not take

@@ -310,7 +310,8 @@ private:
 
 // Applies Map (old GUID -> new GUID) to the `$asset` of every reference under a meta's SubAssets. True when anything
 // changed. A loser's Aliases are dropped, not mapped (PlanRepairOp). A loser that is a `.frt` document gets the same map
-// through RemapDocumentGuids (DocumentWriters.h, M5); `base:` remapping arrives with M7 (edit [73]).
+// through RemapDocumentGuids (DocumentWriters.h, M5), which rewrites every `$asset` at any depth, a material's `base:`
+// included (M7 decision 14).
 FRT_CORE_API bool ApplyGuidRemap (SAssetMeta& Meta, std::span<const std::pair<SGuid, SGuid>> Map);
 
 /**
