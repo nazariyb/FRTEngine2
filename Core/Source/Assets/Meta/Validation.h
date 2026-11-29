@@ -35,13 +35,19 @@
  *	           `.frtinputmap` or `.frtinputaction` source (metas are the lifecycle's). Not with bQuick, except for Paths;
  *	  VCS003   a pair the VCS tracks differently, one StatusOf per provider over every pair in scope ("commit it"), its
  *	           File the half the VCS does not track (what the problems panel's add command names);
- *	  MIG001   a repository root of the scope whose Schemas/Migrations.yml lacks a step this engine requires (with Paths, a
- *	           root that one of them lies in, or whose Schemas/Migrations.yml is staged: StagedMigrationRoots).
+ *	  MIG001   a repository root of the scope whose Schemas/Migrations.yml lacks a step this engine requires, or an available
+ *	           part of one (GetMissingMigrations: documents.material from M7) (with Paths, a root that one of them lies in,
+ *	           or whose Schemas/Migrations.yml is staged: StagedMigrationRoots).
+ *	  MIG002   a `.frtmat.yml` asset in a repository root whose Schemas/Migrations.yml records documents.material (M7
+ *	           decision 20): a legacy material left after `migrate documents` (one merged from an old branch, say), a
+ *	           warning whose fix-it is its message's "run FRT.bat assets migrate documents" (with --engine on /Engine);
+ *	           per file in scope. An unreadable Schemas/Migrations.yml records nothing (its MIG001 says why).
  *	  META010  a repository root of the scope with mounts whose Safety.IdLedger is on, whose Schemas/Ids.lock.yml lacks
  *	           a live redirect of those mounts (FindIdLedgerGap; `fix` appends), or cannot be read (limited like MIG001);
  *	  a table's meta whose SubAssets.Renamed names a row without its `row:` prefix ("Gold": "GoldPile"): the row would
  *	  keep the id of the label, not of the row (`"row:Gold": "row:GoldPile"`), a warning with no code.
- *	MIG002 has no data in M4: the legacy patterns it names go with steps that arrive in M7 and M9a.
+ *	MIG002's other legacy patterns (`<stem>_mat<N>` beside a model without SubAssets.Remap, a texture used by materials
+ *	with no colour-space decision) go with the steps of M9a and M8.
  *	DATA010  what the cross-asset validators report (RunDataValidators, Assets/Validation/DataValidator.h; §6.8 layer 3,
  *	           M6 decision 30), each result with the severity its validator gave and a message that starts with the
  *	           validator's name. A result is about a set of records, reported on one: a whole run takes it when that

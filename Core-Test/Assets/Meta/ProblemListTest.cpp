@@ -10,6 +10,8 @@
 // list; the lifecycle says whether a queued fix ran or was refused (GetFixResult), so a retried refusal shows as refused
 // and a fix still queued never times out. A meta swap's old source gets no VCS restore, and each fix-it's label says what
 // its action gives the file. The repairs' change counter moves when providers settle, which the revision does not show.
+// A `.frtmat.yml` left in a root whose Schemas/Migrations.yml records documents.material is MIG002, its message the
+// `migrate documents` fix-it (M7 decision 20).
 // Each test holds at most four files and drives the lifecycle with its own clock (Settle), never with sleeps.
 #include <gtest/gtest.h>
 
@@ -696,4 +698,48 @@ TEST(ProblemList, ProvidersSettlingMoveTheRepairsChangesThoughNotTheRevisionAndT
 	{
 		EXPECT_EQ(entries[i].Problem, validate[i]);
 	}
+}
+
+// MIG002's first reporter (M7 decision 20; Validation.h): in a root whose Schemas/Migrations.yml records documents.material,
+// a .frtmat.yml left behind is a warning on that file, File its path, whose message is the fix-it - `migrate documents`,
+// with --engine on /Engine; a root that has not recorded the part reports none, and a .frt material is never one.
+TEST(ProblemList, ALegacyMaterialLeftAfterItsMigrationIsMig002WithTheMigrateCommandAsItsFixIt)
+{
+	CProblemTree tree("Залишок");
+	tree.WriteProjectContent("Materials/Камінь.frtmat.yml", "version: 3\nname: Stone\nroughness: 0.5\n");
+	tree.WriteMeta("Materials/Камінь.frtmat.yml", MetaText(GuidA));
+	tree.WriteProjectContent("Materials/Мох.frt", "$type: frt.Material\n$version: 4\nroughness: 0.25\n");
+	tree.WriteMeta("Materials/Мох.frt", MetaText(GuidB));
+	tree.WriteEngineContent("Materials/Old.frtmat.yml", "version: 3\nname: Old\n");
+	tree.WriteEngineContent("Materials/Old.frtmat.yml.meta", MetaText(GuidC));
+	const std::filesystem::path projectLedger = tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml";
+	const std::filesystem::path engineLedger = tree.Tree.EngineDir() / "Schemas" / "Migrations.yml";
+	test::rules::WriteFile(projectLedger, "FormatVersion: 1\nApplied:\n  - metas\n");
+	test::rules::WriteFile(engineLedger, "FormatVersion: 1\nApplied:\n  - metas\n");
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const std::vector<SProblemEntry> before = rig.List();
+	EXPECT_EQ(std::count_if(before.begin(), before.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; }), 0)
+		<< "no root records documents.material yet: " << Describe(before).CStr();
+
+	test::rules::WriteFile(projectLedger, "FormatVersion: 1\nApplied:\n  - documents.material\n  - metas\n");
+	const std::vector<SProblemEntry> project = rig.List();
+	const SProblemEntry* stray = Find(project, Mig002, P("Materials/Камінь.frtmat.yml"));
+	ASSERT_NE(stray, nullptr) << Describe(project).CStr();
+	EXPECT_EQ(stray->Problem.Severity, ESeverity::Warning);
+	EXPECT_EQ(stray->Problem.Subject, P("Materials/Камінь.frtmat.yml"));
+	EXPECT_EQ(stray->Problem.File, "Content/Materials/Камінь.frtmat.yml");
+	EXPECT_EQ(stray->Problem.Message, "'/Project/Materials/Камінь.frtmat.yml' is a legacy material document, and Schemas/Migrations.yml records "
+		"documents.material: run FRT.bat assets migrate documents to make it a .frt (it refuses one with a .frt beside it)");
+	EXPECT_EQ(Find(project, Mig002, P("Materials/Мох.frt")), nullptr) << Describe(project).CStr();
+	EXPECT_EQ(Find(project, Mig002, "/Engine/Materials/Old.frtmat.yml"), nullptr) << "the engine's root has not migrated: " << Describe(project).CStr();
+
+	test::rules::WriteFile(engineLedger, "FormatVersion: 1\nApplied:\n  - documents.material\n  - metas\n");
+	const std::vector<SProblemEntry> engine = rig.List();
+	const SProblemEntry* engineStray = Find(engine, Mig002, "/Engine/Materials/Old.frtmat.yml");
+	ASSERT_NE(engineStray, nullptr) << Describe(engine).CStr();
+	EXPECT_TRUE(engineStray->Problem.Message.Contains("run FRT.bat assets migrate documents --engine to make it a .frt")) << engineStray->Problem.Message.CStr();
+	EXPECT_EQ(std::count_if(engine.begin(), engine.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; }), 2);
 }

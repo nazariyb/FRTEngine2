@@ -12,8 +12,10 @@
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Meta/Migrations.h"
+#include "Assets/Registry/RegistryRecords.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Platform/FileSystem.h"
+#include "Text/JsonWriter.h"
 
 
 namespace frt::assets
@@ -283,6 +285,64 @@ SMigrateMetasResult MigrateMetas (CAssetRegistry& Registry, std::span<const Moun
 	{
 		out.bRecorded = RecordMigration(Root, MetasStep, Provider, &out.Error);
 	}
+	return out;
+}
+
+SMigrateResult RunMigrateMetasStep (const SMigrateContext& Context)
+{
+	SMigrateResult out;
+	if (Context.Registry == nullptr)
+	{
+		out.Error = "migrate metas runs over a registry, and this run has none";
+		return out;
+	}
+	const SMigrateMetasResult result = MigrateMetas(*Context.Registry, Context.OwnMounts, Context.Root, Context.Provider, Context.bDryRun);
+	const CRegistryView& view = Context.Registry->Live();
+	for (const SLifecycleAction& action : result.Report.Planned)
+	{
+		if (action.Kind != ELifecycleAction::CreateMeta)
+		{
+			continue;
+		}
+		// The GUID a written meta gave its record (none: it was not written after all, and is among the problems), or the
+		// one a dry run would derive ("random" with Safety.DerivedAutoGuids off).
+		FString guid;
+		if (Context.bDryRun)
+		{
+			guid = action.Guid.IsValid() ? action.Guid.ToString() : FString("random");
+		}
+		else if (const std::optional<SStoredFile> stored = FindStoredFile(view, action.Path); stored.has_value() && stored->MetaState == EMetaState::Paired)
+		{
+			guid = stored->Guid.ToString();
+		}
+		if (guid.IsEmpty())
+		{
+			continue;
+		}
+		++out.Changed;
+		if (Context.Output != nullptr)
+		{
+			const FString meta = GetMetaPath(action.Path);
+			Context.Output->Print(FString::Format("  {}  {}  {{{}}}", Context.bDryRun ? "would create" : "created", ToDisplayText(meta), guid));
+			Context.Output->PrintJson(json::CJsonObject().AddString("kind", "meta").AddString("path", action.Path).AddString("meta", meta)
+				.AddString("guid", guid).AddBool("dryRun", Context.bDryRun));
+		}
+	}
+	for (const SDiagnostic& problem : result.Report.Problems)
+	{
+		// A dry run's META001 is what it would create, listed above.
+		const bool bPlanned = problem.Code == Meta001 && std::any_of(result.Report.Planned.begin(), result.Report.Planned.end(),
+			[&] (const SLifecycleAction& Action) { return Action.Path == problem.Subject; });
+		if (!bPlanned)
+		{
+			out.Problems.push_back(problem);
+		}
+	}
+	out.Refused = result.Remaining;
+	out.Error = result.Error;
+	out.bRecorded = result.bRecorded;
+	out.bWasRecorded = result.bWasRecorded;
+	out.bComplete = result.Remaining.empty() && result.Error.IsEmpty();
 	return out;
 }
 
