@@ -61,6 +61,7 @@
 #include "TestProcess.h"
 #include "Assets/Discovery/DiscoveryTestUtils.h"
 #include "Assets/Meta/MigrationsTestUtils.h"
+#include "Assets/Runtime/BoundedWaits.h"
 #include "Assets/Runtime/FakeIoBackend.h"
 #include "Assets/Vcs/GitTestUtils.h"
 #include "Log/LogCapture.h"
@@ -1427,7 +1428,9 @@ TEST_F(AssetStageTest, TheExitBarrierClearsTheGlobalSetSoASlotOnlyItHoldsIsNoLea
 	Start();
 	HAsset slot;
 	{
-		const TAssetPtr<STestRawTarget> blob = TAssetPtr<STestRawTarget>::FromSlot(World->Assets().LoadNowSlot(BlobRef));
+		// A bounded wait (M7 decision 40): a regression fails here instead of hanging the suite.
+		const TAssetPtr<STestRawTarget> blob = TAssetPtr<STestRawTarget>::FromSlot(
+			test::LoadNowWithin(World->Assets().GetStreamableManager(), GetIdOf(BlobRef), 10.0));
 		ASSERT_TRUE(blob.IsValid());
 		slot = blob.GetSlot();
 		World->Stage->GetGlobalAssets().Add(blob);
@@ -1450,7 +1453,8 @@ TEST_F(AssetStageTest, TheExitBarrierClearsTheGlobalSetSoASlotOnlyItHoldsIsNoLea
 TEST_F(AssetStageTest, ASlotTheGlobalSetAndAHostsPointerBothHoldIsReportedOnceAtTheExitBarrier)
 {
 	Start();
-	TAssetPtr<STestRawTarget> blob = TAssetPtr<STestRawTarget>::FromSlot(World->Assets().LoadNowSlot(BlobRef));
+	TAssetPtr<STestRawTarget> blob = TAssetPtr<STestRawTarget>::FromSlot(
+		test::LoadNowWithin(World->Assets().GetStreamableManager(), GetIdOf(BlobRef), 10.0));   // bounded (M7 decision 40)
 	ASSERT_TRUE(blob.IsValid());
 	World->Stage->GetGlobalAssets().Add(blob);
 	World->Frame();
