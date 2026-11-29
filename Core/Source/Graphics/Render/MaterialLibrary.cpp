@@ -136,10 +136,11 @@ public:
 
 
 // The façade's state (M7 decisions 1, 5-9, 25, 48), behind one pointer so that CMaterialLibrary's layout is never module
-// ABI. Attached (Attach with the asset manager, the Global set and the bridge, that bridge still installed), a path
-// resolves to a material GUID whose one live object the bridge keeps; detached, a path gets decision 8's transient. The
-// path cache maps each requested spelling to what it handed out; it holds no handle (the Global set holds the requests),
-// so destroying the library touches no stage. The material-use recording (decision 9) runs whenever an attach named a file.
+// ABI. Attached (Attach with the asset manager, the Global set and the bridge, that bridge installed then and never
+// uninstalled since), a path resolves to a material GUID whose one live object the bridge keeps; detached, a path gets
+// decision 8's transient. The path cache maps each requested spelling to what it handed out; it holds no handle (the
+// Global set holds the requests), so destroying the library touches no stage. The material-use recording (decision 9)
+// runs whenever an attach named a file.
 struct CMaterialLibrary::SImpl
 {
 	struct SEntry
@@ -154,22 +155,26 @@ struct CMaterialLibrary::SImpl
 	SImpl (const SImpl&) = delete;
 	SImpl& operator= (const SImpl&) = delete;
 
-	// The stage the attach named still runs: its bridge is still the installed one (the stage puts back the previous one
-	// at ShutDown), or the attach named no bridge (a recording-only attach, which trusts its asset manager).
+	// The stage the attach named still runs: its bridge is the installed one and SetMaterialBridge has not run since the
+	// attach (the stage puts back the previous bridge at ShutDown), or the attach named no bridge (a recording-only attach,
+	// which trusts its asset manager). The count, not the address alone, decides: a later stage's bridge allocated at the
+	// freed address is not the attached one, so the dead stage's manager and set are never used. Once over, an attach
+	// stays over until the next Attach (a bridge installed over the stage and removed again ends it too). Compares only;
+	// dereferences nothing.
 	[[nodiscard]] bool IsStageLive () const noexcept
 	{
-		return Attached.Bridge == nullptr || assets::GetInstalledMaterialBridge() == Attached.Bridge;
+		return Attached.Bridge == nullptr
+			|| (assets::GetInstalledMaterialBridge() == Attached.Bridge && assets::GetMaterialBridgeInstallCount() == AttachedInstallCount);
 	}
 	// The asset manager to resolve through, or null: none attached, or its stage has shut down.
 	[[nodiscard]] assets::CAssetManager* GetAssets () const noexcept
 	{
 		return IsStageLive() ? Attached.Assets : nullptr;
 	}
-	// Materials load as assets (decision 48): the manager, the Global set and the bridge attached, the bridge installed.
+	// Materials load as assets (decision 48): the manager, the Global set and the bridge attached, the stage still running.
 	[[nodiscard]] bool IsAttached () const noexcept
 	{
-		return Attached.Assets != nullptr && Attached.GlobalSet != nullptr && Attached.Bridge != nullptr
-			&& assets::GetInstalledMaterialBridge() == Attached.Bridge;
+		return Attached.Assets != nullptr && Attached.GlobalSet != nullptr && Attached.Bridge != nullptr && IsStageLive();
 	}
 
 	memory::TRefShared<SMaterial> LoadAttached (const std::filesystem::path& MaterialPath, const SMaterial& Default);
@@ -190,6 +195,7 @@ struct CMaterialLibrary::SImpl
 #endif
 
 	SMaterialLibraryAttach Attached;
+	uint64 AttachedInstallCount = 0u;             // GetMaterialBridgeInstallCount at the Attach (IsStageLive)
 	TPathMap<SEntry> Paths;                       // by MakeKey: what each spelling was handed
 	std::unordered_set<uint64> Requested;         // ids the Global set holds a request for (this attach)
 	TPathMap<bool> Reported;                      // missing paths and former spellings already logged (this attach)
@@ -279,6 +285,7 @@ void CMaterialLibrary::CEngineAccess::Attach (const SMaterialLibraryAttach& In)
 	// stays valid: the bridge or the caller holds it), and nothing is written to the stage.
 	s.DropAttachState();
 	s.Attached = In;
+	s.AttachedInstallCount = assets::GetMaterialBridgeInstallCount();
 #if !FRT_WITH_DEV_TOOLS
 	// Decision 25: the bypass is the dev hosts' (CEngine never asks for it in Release).
 	s.Attached.bBypassLoader = false;

@@ -6,7 +6,8 @@
 //   a spelling that is not the file's current one is a REF006 notice, once, at Verbose;
 // - a path that resolves to nothing never writes: a standalone caller gets LOAD001 once and a transient built from its
 //   default (shared by repeated calls), a model's caller one Info line and no code; the project's files are unchanged;
-// - a detached library hands out cached transients of the caller's default and reads, writes and reports nothing;
+// - a detached library hands out cached transients of the caller's default and reads, writes and reports nothing; an attach
+//   ends when its stage's bridge is uninstalled, even if that address is installed again later, until the next Attach;
 // - nothing at run time rewrites a material: a version-1 key:value .frtmat.yml left in a project that recorded
 //   documents.material (a MIG002 stray, in a writable project) keeps its bytes and its write time after its load, which
 //   goes through Material.Legacy (until C7d);
@@ -283,6 +284,54 @@ TEST(MaterialLibraryTest, AMissingModelMaterialLogsOneInfoLineAndNoCode)
 		EXPECT_FALSE(entry.Line.Contains("LOAD00")) << "no code: not a failure until M9a";
 	}
 	EXPECT_FALSE(std::filesystem::exists(path));
+}
+
+// Decision 48: an attach ends when its stage's bridge is uninstalled, whatever is installed later. A stage shut down
+// without a detach puts its bridge back, and a later stage's bridge may be allocated at the freed address; a bridge that
+// goes in over the attached one and comes out again leaves that same address installed, so this test makes the case
+// without freeing anything. The façade is then detached: a new path gets a transient of its default and registers nothing
+// with the bridge, and a path it handed out still gives that material. The next Attach loads assets again.
+TEST(MaterialLibraryTest, AnAttachEndsWhenItsBridgeIsUninstalledEvenIfThatAddressIsInstalledAgain)
+{
+	FRT_TEST_MEMORY_POOL();
+	CMaterialStage world("Фасад 外观 та сама адреса");
+	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Цегла.frt")), MaterialDocument("roughness: 0.25\n").View(), GuidBrick));
+	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Мох.frt")), MaterialDocument("roughness: 0.6\n").View(), GuidMoss));
+	ASSERT_TRUE(world.Start().IsEmpty());
+	const std::filesystem::path brickPath = world.Content(FStringView("Цегла.frt"));
+	const std::filesystem::path mossPath = world.Content(FStringView("Мох.frt"));
+	memory::TRefShared<SMaterial> brick;
+	{
+		assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BuildWorld");
+		brick = world.Library.LoadOrCreateMaterial(brickPath, MakeDefault(0.9f));
+		ASSERT_TRUE(phase.End(30.0));
+	}
+	ASSERT_TRUE(brick);
+	ASSERT_EQ(brick->Roughness, 0.25f) << "attached: loaded as an asset";
+
+	assets::CMaterialBridge* const stageBridge = assets::GetInstalledMaterialBridge();
+	{
+		const assets::CScopedMaterialBridge over;
+	}
+	ASSERT_EQ(assets::GetInstalledMaterialBridge(), stageBridge) << "the attached address is installed again";
+
+	test::CLogCapture capture;
+	const memory::TRefShared<SMaterial> moss = world.Library.LoadOrCreateMaterial(mossPath, MakeDefault(0.4f));
+	ASSERT_TRUE(moss);
+	EXPECT_EQ(moss->Roughness, 0.4f) << "detached: a transient of the caller's default, not the document's 0.6";
+	EXPECT_FALSE(world.Bridge().FindLive(IdOf(GuidMoss))) << "nothing registered with the bridge";
+	EXPECT_EQ(world.Library.LoadOrCreateMaterial(brickPath, MakeDefault(0.1f)).GetRawIgnoringLifetime(), brick.GetRawIgnoringLifetime())
+		<< "a path it handed out gives that material";
+	EXPECT_EQ(CountLines(capture, "/Project/Мох.frt"), 0u) << "a detached library reports nothing";
+
+	world.MaterialTestAccess().Attach(world.MakeAttach());
+	assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BuildWorld");
+	const memory::TRefShared<SMaterial> attachedMoss = world.Library.LoadOrCreateMaterial(mossPath, MakeDefault(0.4f));
+	ASSERT_TRUE(phase.End(30.0));
+	ASSERT_TRUE(attachedMoss);
+	EXPECT_EQ(attachedMoss->Roughness, 0.6f) << "a new attach loads assets again";
+	EXPECT_EQ(world.Bridge().FindLive(IdOf(GuidMoss)).GetRawIgnoringLifetime(), attachedMoss.GetRawIgnoringLifetime());
+	EXPECT_NE(attachedMoss.GetRawIgnoringLifetime(), moss.GetRawIgnoringLifetime()) << "the transient never was the live object";
 }
 
 TEST(MaterialLibraryTest, AVersionOneStrayInAMigratedWritableProjectKeepsItsBytesAndTimeAndLoadsThroughMaterialLegacy)

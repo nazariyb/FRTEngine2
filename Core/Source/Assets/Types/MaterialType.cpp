@@ -57,6 +57,8 @@ struct CMaterialBridge::SImpl
 namespace
 {
 CMaterialBridge* InstalledBridge = nullptr;
+// Every SetMaterialBridge so far (GetMaterialBridgeInstallCount).
+uint64 BridgeInstallCount = 0u;
 
 // §8.8, §17 R2: the bridge, its live objects and the installed pointer are the main thread's - the slot table's bound one
 // while a stage runs (any thread when none runs: tools and the bridge's unit tests).
@@ -442,10 +444,16 @@ void SetMaterialBridge (CMaterialBridge* Bridge) noexcept
 {
 	frt_assert(IsMaterialThread());
 	InstalledBridge = Bridge;
+	++BridgeInstallCount;
 }
 
 CMaterialBridge* GetInstalledMaterialBridge () noexcept
 {
 	return InstalledBridge;
+}
+
+uint64 GetMaterialBridgeInstallCount () noexcept
+{
+	return BridgeInstallCount;
 }
 }
