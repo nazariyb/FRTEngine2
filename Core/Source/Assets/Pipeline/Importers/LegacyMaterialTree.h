@@ -30,9 +30,11 @@
  * (a drive, a rooted path, a '..' above the mount root) is never given to the resolver and is that legacy reference with
  * an empty MountPath. Only the references not converted are returned. In v2 and v3 a null (an empty value, `~`,
  * `null`, `Null`, `NULL`) decides nothing, as the runtime's reader skipped it and kept the caller's value: its key is
- * left out (a null colour component is a missing one); the v4 body's null is a present null (§6.5) and stays. Keys keep
- * their source text, so floats parse once, through from_chars, when the tree is read. Refused (Error set, Tree empty): an
- * unknown version, a malformed colour, a texture value that is not a string.
+ * left out (a null colour component is a missing one); the v4 body's null is a present null (§6.5) and stays. The v4
+ * body may carry the document's own `$type: frt.Material` and `$version: 4` (EmitDocument's first lines): they are the
+ * ones the conversion writes. Keys keep their source text, so floats parse once, through from_chars, when the tree is
+ * read. Refused (Error set, Tree empty): an unknown version, a malformed colour, a texture value that is not a string, a
+ * v4 body's `$type` or `$version` that names another type or version.
  */
 namespace frt::assets
 {
