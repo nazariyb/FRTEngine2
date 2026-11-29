@@ -9,9 +9,9 @@
 
 
 /**
- * The dev catalog (AssetManager-Design §5.1, §5.4, §8.5 step 1; M6 decisions 4, 22, 37, 52, 53; piece G6): ICatalog over
- * the asset registry's live view, so the streamable manager of a dev host resolves, walks closures and follows edits
- * through the same interface a package's cooked registry answers.
+ * The dev catalog (AssetManager-Design §5.1, §5.4, §8.5 step 1, §9.2; M6 decisions 4, 22, 37, 52, 53; piece G6; M7
+ * decision 13, piece B7): ICatalog over the asset registry's live view, so the streamable manager of a dev host
+ * resolves, walks closures and follows edits through the same interface a package's cooked registry answers.
  *
  * - Ids: canonical through the view's id64 index; otherwise through the alias index - an alias's id64 (a consolidated
  *   GUID, a renamed sub-asset's former label, a row pin) and every sub-entry of a consolidated asset addressed by its
@@ -34,6 +34,13 @@
  *   the module barrier (decision 24) instead. Settings enter through the AnalyzeStamp alone, which holds the
  *   AnalyzeRelevant ones: every key setting of the kinds M6 loads through the manager is (DataTableBuilder.h); a kind
  *   with key settings that are not must add them here before it loads through the manager.
+ * - Upstream edges (M7 decision 13): a declared Build edge without Path (a material's `base:`; later a model
+ *   material's imported base, an EntityChunk's prefab), what a build step reads through IBuildContext::GetUpstream.
+ *   The reverse notes: DrainChanged also lists every record that reaches a changed record through such edges,
+ *   transitively (a visited set, so a cycle ends), so an edit of a base names its loaded dependents. InputsOf folds in
+ *   the InputsOf of the records a record's upstream edges reach, so decision 37's filter passes for such a dependent
+ *   and the manager reloads it like a saved file. A record with no upstream edge allocates nothing for this and keeps
+ *   its M6 InputsOf.
  *
  * Main thread (the registry's owner thread). The registry outlives the catalog.
  */
