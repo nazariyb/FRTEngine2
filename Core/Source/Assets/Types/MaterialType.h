@@ -104,6 +104,14 @@ public:
 	void SetRawFilePaths (const IRawFilePaths* Paths);
 	[[nodiscard]] bool IsEmpty () const;
 
+	/**
+	 * Core-Test only (MaterialAbaTest, the brief's V3): with bDrop, the material asset type's Unload of a slot also drops
+	 * that material's entry from this bridge - its reference to the live object included - as a bridge that let a freed
+	 * slot's address be taken again would, so the ABA test can show that it detects reuse. Off by default (Unload drops
+	 * nothing the bridge owns, decision 4); never called by engine code. Main thread.
+	 */
+	void SetUnloadDropsLiveForTest (bool bDrop) noexcept;
+
 	struct SImpl;
 
 private:

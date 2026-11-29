@@ -112,6 +112,11 @@ bool CMaterialBridge::IsEmpty () const
 	return true;
 }
 
+void CMaterialBridge::SetUnloadDropsLiveForTest (bool /*bDrop*/) noexcept
+{
+	// not implemented until R7: the stub's Unload drops nothing, and its bridge holds nothing to drop
+}
+
 
 void SetMaterialBridge (CMaterialBridge* Bridge) noexcept
 {
