@@ -19,33 +19,76 @@
 //   BuilderVersions.inl row's GUID and is a Core builder of the registry in dev builds; its key golden: the KeyBlob part the
 //   builder decides (its name, its row's version, the build system's, no settings, alike for Win64-D3D12 and
 //   Win64-Headless) byte for byte, and the inputs a build records (the frt.Material Schema input, the base's Header, no
-//   file or path for a `.frt` document).
+//   file or path for a `.frt` document);
+// - the legacy input (until C7d; decisions 13, 15, 16): a Material.Legacy `.frtmat.yml` - v1 key:value lines, v3 YAML
+//   (BASE's bytes of Sponza_mat3) and a v4 body under the legacy header - builds the same bytes as its migrated `.frt` twin,
+//   asking ResolvePath once for each legacy texture path; one that resolves to nothing is a present null and is still
+//   asked for; a version no reader takes fails naming it.
+// Through the real build service over a scratch project (after piece L7: Material.Legacy and Document route to the builder,
+// gathering declares `base:`), with a DDC of its own and the builder's runs counted per step:
+// - a cold C -> B -> A restarts each dependent exactly once and builds A once; C's mask is the union of the chain's; a warm
+//   start over the same BuildState and DDC builds no output again, though each dependent still restarts once (an Upstream
+//   input is current only once the restarted step holds its upstream's summary: BuildService.cpp);
+// - an edit of A rebuilds B and C, and the catalog lists A, B and C to a loader that asked for them, never an unrelated
+//   material, which stays a BuildState hit;
+// - a cycle of bases fails with the scheduler's cycle error naming the chain, and nothing waits; a base naming nothing is
+//   BUILD001 naming its id and hint, recorded with the absent asset as an input, and builds once that asset is added; a base
+//   naming a texture fails as the scheduler finds no build step for it (textures build from M8); a base naming a glTF
+//   model's `material:` sub-asset is BUILD001 with the M9a message, asking for nothing;
+// - a legacy material builds the same Header as its `.frt` twin and records one Build:Path input per legacy texture path;
+//   a legacy path naming no file is a present null whose Path input rebuilds the material once the file appears;
+// - the key: the recorded frt.Material Schema input carries the type's cook schema, DefaultsHash and layout, the KeyBlob
+//   the row's GUID and the Upstream input the base's output hash, so each changes the DDC Key; an unrelated file does not;
+//   one key for Win64-D3D12 and Win64-Headless.
 // The builder is dev-only (Release registers none): every case that builds skips in Release; the two that read its info
-// and its row run everywhere, as DataAssetBuilderTest's does. Its CBuildService cases (base chains, restarts, a base
-// edit's rebuild) and its legacy input wait for piece L7's routing and conversion.
+// and its row run everywhere, as DataAssetBuilderTest's does.
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <span>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 #include "TestCommon.h"
+#include "TestProcess.h"
+#include "Assets/Rules/RulesTestUtils.h"
 #include "Assets/Types/DataTypesTestTypes.h"
 
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRegistry.h"
 #include "Assets/BuilderGuard.h"
+#include "Assets/BuildState.h"
 #include "Assets/BuildSystem.h"
+#include "Assets/Catalog/RegistryCatalog.h"
+#include "Assets/DerivedDataCache.h"
+#include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Io/IoTypes.h"
 #include "Assets/KeyWriter.h"
+#include "Assets/Pipeline/BuildService.h"
 #include "Assets/Pipeline/BuilderRegistry.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Builders/DataAssetBuilder.h"
 #include "Assets/Pipeline/Builders/MaterialBuilder.h"
+#include "Assets/Registry/RegistryView.h"
+#include "Assets/Runtime/AssetHeap.h"
+#include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Types/CookedContainer.h"
 #include "BuildConfig.h"
 #include "Graphics/Render/MaterialData.h"
+#include "Hash/Compression.h"
 #include "Hash/StableHash.h"
+#include "Jobs/WorkerPool.h"
+#include "Platform/FileSystem.h"
 #include "Reflect/CanonicalEmitter.h"
 #include "Reflect/DataTreeArchive.h"
 #include "Reflect/TreeWalkers.h"
@@ -715,4 +758,976 @@ TEST(MaterialBuilderTest, TheKeyGoldenIsTheRowsVersionNoSettingsForEveryTargetAn
 	EXPECT_EQ(context.UpstreamsAsked[0].first, (SAssetId { MakeGuid(BaseGuid), 0u }));
 	EXPECT_TRUE(context.FilesAsked.empty());
 	EXPECT_TRUE(context.PathsAsked.empty()) << "a .frt material's references are GUIDs: no Build:Path input";
+}
+
+
+// ---------------- The legacy input (until C7d), driven directly ----------------
+
+namespace
+{
+// BASE's (0b338aa) bytes of two committed legacy materials, at their mount paths: Sponza_mat3 (v3, three textures, the
+// empty ones present nulls, every leaf written) and Duck_mat0 (v2, one texture).
+constexpr FStringLiteral SponzaMat3Path = "/Project/Models/Sponza/Sponza_mat3.frtmat.yml";
+constexpr const char* SponzaMat3Guid = "276e19ddc6dc4e10bed94a8909b243b6";
+constexpr FStringLiteral SponzaMat3Bytes =
+	"version: 3\n"
+	"name: Sponza_mat3\n"
+	"shaders:\n"
+	"  vertex: VertexShader\n"
+	"  pixel: PixelShader\n"
+	"albedo:\n"
+	"  color: {r: 0.588, g: 0.588, b: 0.588, a: 1}\n"
+	"  texture: 8750083169368950601.jpg\n"
+	"metallic: 1\n"
+	"roughness: 1\n"
+	"emissive:\n"
+	"  color: {r: 0, g: 0, b: 0, a: 1}\n"
+	"  intensity: 0\n"
+	"  texture: \"\"\n"
+	"metallicRoughnessTexture: 16885566240357350108.jpg\n"
+	"normal:\n"
+	"  texture: 13982482287905699490.jpg\n"
+	"  scale: 1\n"
+	"occlusion:\n"
+	"  texture: \"\"\n"
+	"  strength: 1\n"
+	"alpha:\n"
+	"  mode: opaque\n"
+	"  cutoff: 0.5\n"
+	"doubleSided: false\n"
+	"specular:\n"
+	"  factor: 1\n"
+	"  ior: 1.5\n"
+	"  transmission: 0\n"
+	"depth:\n"
+	"  enable: true\n"
+	"  write: true\n"
+	"  func: less\n"
+	"cull: none\n"
+	"blend:\n"
+	"  enable: false\n";
+
+// The textures Sponza_mat3 names, with their committed GUIDs (their metas at BASE).
+struct SLegacyTexture
+{
+	FStringLiteral Relative;   // below the project's content directory
+	FStringLiteral MountPath;
+	const char* Guid;
+};
+constexpr SLegacyTexture SponzaTextures[] = {
+	{ "Models/Sponza/8750083169368950601.jpg", "/Project/Models/Sponza/8750083169368950601.jpg", "fdd77f721b614f5db7440f2e03de9ef6" },
+	{ "Models/Sponza/16885566240357350108.jpg", "/Project/Models/Sponza/16885566240357350108.jpg", "3700d2cae60d48deb910806ae28b320f" },
+	{ "Models/Sponza/13982482287905699490.jpg", "/Project/Models/Sponza/13982482287905699490.jpg", "fae272afa5f548188abfb85d9e446475" },
+};
+
+// Sponza_mat3's migrated twin: the canonical `.frt` `migrate documents` writes for it (its v4 tree, emitted).
+constexpr FStringLiteral SponzaMat3TwinPath = "/Project/Models/Sponza/Sponza_mat3 twin.frt";
+constexpr FStringLiteral SponzaMat3Twin =
+	"$type: frt.Material\n"
+	"$version: 4\n"
+	"albedo:\n"
+	"  color: [ 0.588, 0.588, 0.588, 1 ]\n"
+	"  texture: { $asset: fdd77f721b614f5db7440f2e03de9ef6, path: /Project/Models/Sponza/8750083169368950601.jpg }\n"
+	"metallic: 1\n"
+	"roughness: 1\n"
+	"emissive:\n"
+	"  color: [ 0, 0, 0, 1 ]\n"
+	"  intensity: 0\n"
+	"  texture: null\n"
+	"metallicRoughnessTexture: { $asset: 3700d2cae60d48deb910806ae28b320f, path: /Project/Models/Sponza/16885566240357350108.jpg }\n"
+	"normal:\n"
+	"  texture: { $asset: fae272afa5f548188abfb85d9e446475, path: /Project/Models/Sponza/13982482287905699490.jpg }\n"
+	"  scale: 1\n"
+	"occlusion:\n"
+	"  texture: null\n"
+	"  strength: 1\n"
+	"alpha:\n"
+	"  mode: opaque\n"
+	"  cutoff: 0.5\n"
+	"doubleSided: false\n"
+	"specular:\n"
+	"  factor: 1\n"
+	"  ior: 1.5\n"
+	"  transmission: 0\n";
+
+constexpr FStringLiteral DuckMat0Path = "/Project/Models/Duck/Duck_mat0.frtmat.yml";
+constexpr const char* DuckMat0Guid = "1c5e9a3b7d2f4e60a8b4c6d8e0f21a3b";
+constexpr FStringLiteral DuckMat0Bytes =
+	"version: 2\n"
+	"name: blinn3-fx\n"
+	"\n"
+	"shaders:\n"
+	"  vertex: VertexShader\n"
+	"  pixel: PixelShader\n"
+	"\n"
+	"albedo:\n"
+	"  texture: DuckCM.png\n"
+	"\n"
+	"roughness: 0.9\n";
+constexpr FStringLiteral DuckTextureMountPath = "/Project/Models/Duck/DuckCM.png";
+constexpr const char* DuckTextureGuid = "66d6cc786ffc48999852aeab007e9eee";
+
+std::vector<FString> Sorted (std::vector<FString> Values)
+{
+	std::sort(Values.begin(), Values.end(), [] (const FString& A, const FString& B) { return A.View() < B.View(); });
+	return Values;
+}
+}
+
+
+// A legacy material and its migrated `.frt` twin build the same Header, byte for byte (same values, mask and imports), in
+// every legacy form the builder reads until C7d: v1 key:value lines (importers::ReadKeyValueTree; no file was committed
+// at v1, so its text is written here), v3 YAML (BASE's Sponza_mat3) and the v4 body under the legacy header that
+// `migrate material-refs` leaves (decision 16). Each legacy texture path is asked of ResolvePath once - the build service's
+// Build:Path input - and a `.frt`, whose references are GUIDs, asks none.
+TEST(MaterialBuilderTest, ALegacyInputBuildsTheBytesOfItsFrtTwinInEveryLegacyFormAndAsksForEachTexturePathOnce)
+{
+	FRT_SKIP_WITHOUT_DEV_TOOLS();
+	struct SCase
+	{
+		FStringView Name;
+		FStringView LegacyPath;
+		FString Legacy;
+		FString Twin;
+		std::vector<std::pair<FString, const char*>> Textures;   // the paths ResolvePath knows, and their GUIDs
+	};
+	std::vector<SCase> cases;
+	{
+		SCase& v3 = cases.emplace_back();
+		v3.Name = "v3 Sponza_mat3";
+		v3.LegacyPath = SponzaMat3Path;
+		v3.Legacy = FString(SponzaMat3Bytes);
+		v3.Twin = FString(SponzaMat3Twin);
+		for (const SLegacyTexture& texture : SponzaTextures)
+		{
+			v3.Textures.emplace_back(FString(texture.MountPath), texture.Guid);
+		}
+	}
+	{
+		SCase& v1 = cases.emplace_back();
+		v1.Name = "v1 key:value lines";
+		v1.LegacyPath = "/Project/Старі/stone.frtmat.yml";
+		v1.Legacy = FString("version = 1\nname = stone\nvertex_shader = VertexShader\ncolor = RGBA(1, 0.5, 0, 1)\nmetallic = 0.25\n"
+			"base_color_texture = Textures/stone.png\ncull = front\n");
+		v1.Twin = Document(FString::Format("albedo:\n  color: [ 1, 0.5, 0, 1 ]\n  texture: {{ $asset: {} }}\nmetallic: 0.25\n", TextureGuids[0]).View());
+		v1.Textures.emplace_back(FString("/Project/Старі/Textures/stone.png"), TextureGuids[0]);
+	}
+	{
+		SCase& header = cases.emplace_back();
+		header.Name = "v4 body under the legacy header";
+		header.LegacyPath = "/Project/Materials/Rock.frtmat.yml";
+		const FString body = FString::Format("albedo:\n  texture: {{ $asset: {}, path: /Project/T/Rock.png }}\nroughness: 0.5\n", TextureGuids[1]);
+		header.Legacy = FString::Format("version: 4\nname: Rock\n{}", body);
+		header.Twin = Document(body.View());
+	}
+
+	for (const SCase& test : cases)
+	{
+		SCOPED_TRACE(FString(test.Name).CStr());
+		CFakeBuildContext legacy(test.Legacy.View(), test.LegacyPath, MakeGuid(MaterialGuid), MaterialType());
+		for (const auto& [path, guid] : test.Textures)
+		{
+			legacy.Paths.emplace_back(path, SAssetId { MakeGuid(guid), 0u });
+		}
+		const std::optional<std::vector<uint8>> legacyHeader = BuildHeader(GetMaterialBuilder(), legacy);
+		ASSERT_TRUE(legacyHeader.has_value()) << legacy.Describe().CStr();
+		EXPECT_TRUE(legacy.Diagnostics.empty()) << legacy.Describe().CStr();
+
+		CFakeBuildContext twin = MakeContext(test.Twin, "/Project/Materials/Twin.frt", BaseGuid);
+		const std::optional<std::vector<uint8>> twinHeader = BuildHeader(GetMaterialBuilder(), twin);
+		ASSERT_TRUE(twinHeader.has_value()) << twin.Describe().CStr();
+
+		EXPECT_EQ(*legacyHeader, *twinHeader) << "the same values, mask and imports";
+		EXPECT_EQ(legacy.References, twin.References);
+		std::vector<FString> expectedAsked;
+		for (const auto& [path, guid] : test.Textures)
+		{
+			expectedAsked.push_back(path);
+		}
+		EXPECT_EQ(Sorted(legacy.PathsAsked), Sorted(expectedAsked)) << "one Build:Path input per legacy texture path";
+		EXPECT_TRUE(twin.PathsAsked.empty());
+		EXPECT_EQ(legacy.TypesAsked, std::vector<FString> { FString("frt.Material") });
+	}
+	// Sponza_mat3 writes every leaf, its empty textures as present nulls (decision 12).
+	CFakeBuildContext sponza(SponzaMat3Bytes, SponzaMat3Path, MakeGuid(SponzaMat3Guid), MaterialType());
+	for (const SLegacyTexture& texture : SponzaTextures)
+	{
+		sponza.Paths.emplace_back(FString(texture.MountPath), SAssetId { MakeGuid(texture.Guid), 0u });
+	}
+	const std::optional<std::vector<uint8>> header = BuildHeader(GetMaterialBuilder(), sponza);
+	ASSERT_TRUE(header.has_value()) << sponza.Describe().CStr();
+	const SReadBack read = ReadBack(*header, MakeGuid(SponzaMat3Guid));
+	EXPECT_EQ(read.Mask, graphics::MaterialAllLeavesMask);
+	EXPECT_EQ(read.View.ImportCount, 3u);
+}
+
+// A legacy texture path that resolves to nothing (decisions 13, 15): a present null - its bit set, the factors alone, as
+// today's missing file renders - and its path still asked of ResolvePath, so the build service records a Build:Path input
+// that changes when the file appears. A legacy version no reader takes fails naming it.
+TEST(MaterialBuilderTest, ALegacyTexturePathThatResolvesToNothingIsAPresentNullAndIsStillAskedFor)
+{
+	FRT_SKIP_WITHOUT_DEV_TOOLS();
+	CFakeBuildContext context(DuckMat0Bytes, DuckMat0Path, MakeGuid(DuckMat0Guid), MaterialType());
+	const std::optional<std::vector<uint8>> header = BuildHeader(GetMaterialBuilder(), context);
+	ASSERT_TRUE(header.has_value()) << context.Describe().CStr();
+	EXPECT_TRUE(context.Diagnostics.empty()) << context.Describe().CStr();
+	EXPECT_EQ(context.PathsAsked, std::vector<FString> { FString(DuckTextureMountPath) });
+	const SReadBack read = ReadBack(*header, MakeGuid(DuckMat0Guid));
+	EXPECT_EQ(read.Mask, graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::AlbedoTexture) | graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Roughness));
+	EXPECT_TRUE(read.Tree.Find("albedo.texture").IsNull());
+	EXPECT_EQ(read.View.ImportCount, 0u);
+	EXPECT_TRUE(context.References.empty());
+
+	CFakeBuildContext unknown("version: 7\nroughness: 0.5\n", "/Project/Старі/Future.frtmat.yml", MakeGuid(MaterialGuid), MaterialType());
+	EBuildResult result = EBuildResult::Ok;
+	EXPECT_FALSE(BuildHeader(GetMaterialBuilder(), unknown, {}, &result).has_value());
+	EXPECT_EQ(result, EBuildResult::Failed);
+	ASSERT_EQ(unknown.Diagnostics.size(), 1u) << unknown.Describe().CStr();
+	EXPECT_TRUE(unknown.Diagnostics[0].Message.Contains("version 7 has no reader")) << unknown.Describe().CStr();
+	EXPECT_EQ(unknown.Diagnostics[0].Subject, FStringView("/Project/Старі/Future.frtmat.yml"));
+}
+
+
+// ---------------- Through the build service, over a scratch project ----------------
+
+namespace
+{
+// Builder runs per step (its asset's GUID), counted inside IBuildContext::ReadSource through the service's test hook: the
+// Material builder reads its source first, so a run that returns NeedInputs counts too. A dependent's first run in a step
+// always returns NeedInputs (no step starts holding its upstream's summary), so one run is no output built.
+std::mutex GRunsMutex;
+std::vector<std::pair<FString, uint32>> GRuns;   // a step's asset (its GUID's text) and its runs; a handful of steps
+
+void CountBuilderRun (const SBuildStepId& Step)
+{
+	const std::lock_guard<std::mutex> lock(GRunsMutex);
+	for (auto& [asset, runs] : GRuns)
+	{
+		if (asset == Step.Asset)
+		{
+			++runs;
+			return;
+		}
+	}
+	GRuns.emplace_back(Step.Asset, 1u);
+}
+
+void ResetRuns ()
+{
+	const std::lock_guard<std::mutex> lock(GRunsMutex);
+	GRuns.clear();
+}
+
+uint32 RunsOf (const char* Guid)
+{
+	const FString asset = MakeGuid(Guid).ToString();
+	const std::lock_guard<std::mutex> lock(GRunsMutex);
+	for (const auto& [step, runs] : GRuns)
+	{
+		if (step == asset)
+		{
+			return runs;
+		}
+	}
+	return 0u;
+}
+
+constexpr const char* UnrelatedGuid = "6c5d4e3f2a1b4c99d8e7f6a5b4c3d2e1";
+constexpr const char* LateGuid = "7d6e5f4a3b2c4daae9f8a7b6c5d4e3f2";
+constexpr const char* PictureGuid = "8e7f6a5b4c3d4ebbfa09b8c7d6e5f403";
+constexpr const char* ModelGuid = "9f8a7b6c5d4e4fcc0b1ac9d8e7f6a514";
+
+// The chain's documents: C -> B -> A, each deciding leaves of its own, and an unrelated material U.
+constexpr FStringLiteral ChainA = "Матеріали/A.frt";
+constexpr FStringLiteral ChainB = "Матеріали/B.frt";
+constexpr FStringLiteral ChainC = "Матеріали/C.frt";
+constexpr FStringLiteral ChainU = "Матеріали/U.frt";
+constexpr FStringLiteral ChainAPath = "/Project/Матеріали/A.frt";
+constexpr FStringLiteral ChainBPath = "/Project/Матеріали/B.frt";
+constexpr FStringLiteral ChainCPath = "/Project/Матеріали/C.frt";
+constexpr FStringLiteral ChainAOwn = "albedo: { color: [1, 0, 0, 1] }\nroughness: 0.25\n";
+constexpr uint64 ChainAMask = 0x9u;    // albedo.color, roughness
+constexpr uint64 ChainBMask = 0xDu;    // ... and metallic
+constexpr uint64 ChainCMask = 0x2Du;   // ... and emissive.intensity
+constexpr FStringLiteral ChainCEffective = "albedo: { color: [1, 0, 0, 1] }\nmetallic: 1\nroughness: 0.25\nemissive: { intensity: 2 }\n";
+
+SAssetId64 IdOfGuid (const char* Guid)
+{
+	return MakeAssetId64(SAssetId { MakeGuid(Guid), 0u });
+}
+
+std::vector<uint8> TextBytes (FStringView Text)
+{
+	return std::vector<uint8>(reinterpret_cast<const uint8*>(Text.GetData()), reinterpret_cast<const uint8*>(Text.GetData()) + Text.Len());
+}
+
+// A PNG's and a JPEG's header as stb_image's info reads them (the Texture importer's Analyze): a 1x1 image each.
+std::vector<uint8> MakePng ()
+{
+	std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+	const auto u32 = [&] (uint32 Value) { png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) }); };
+	u32(13u);
+	png.insert(png.end(), { 'I', 'H', 'D', 'R' });
+	u32(1u);
+	u32(1u);
+	png.insert(png.end(), { 8u, 6u, 0u, 0u, 0u });
+	u32(0u);
+	for (const char* type : { "IDAT", "IEND" })
+	{
+		u32(0u);
+		png.insert(png.end(), type, type + 4);
+		u32(0u);
+	}
+	return png;
+}
+
+std::vector<uint8> MakeJpeg ()
+{
+	// SOI, then SOF0: 8-bit, 1x1, three components sampled 1x1 with quantisation tables 0; EOI.
+	return { 0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x01, 0x00, 0x01, 0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00,
+		0xFF, 0xD9 };
+}
+
+// A chunk's raw bytes as a loader reads them: through the chunk source's location, from its file (a zstd value inflated).
+std::optional<std::vector<uint8>> ReadHeaderChunk (const CDdcChunkSource& Chunks, SAssetId64 Id)
+{
+	SIoChunkLocation location;
+	if (!Chunks.Resolve(SIoChunkId::Make(Id, 0u, EIoChunkKind::Header), location))
+	{
+		return std::nullopt;
+	}
+	if (location.IsMemory())
+	{
+		const std::span<const uint8> bytes = location.Memory.GetBytes();
+		return std::vector<uint8>(bytes.begin(), bytes.end());
+	}
+	FString path;
+	if (!Chunks.OpenFile(location.FileIndex, path))
+	{
+		return std::nullopt;
+	}
+	const std::optional<std::vector<uint8>> file = platform::ReadFileBytes(path.ToPath());
+	if (!file || location.Offset + location.StoredSize > file->size())
+	{
+		return std::nullopt;
+	}
+	std::vector<uint8> stored(file->begin() + static_cast<ptrdiff_t>(location.Offset),
+		file->begin() + static_cast<ptrdiff_t>(location.Offset + location.StoredSize));
+	if (location.Codec == EChunkCodec::Zstd)
+	{
+		return compression::DecompressZstd(stored, location.RawSize);
+	}
+	return location.Codec == EChunkCodec::None ? std::optional<std::vector<uint8>>(std::move(stored)) : std::nullopt;
+}
+
+class MaterialBuildServiceTest : public ::testing::Test
+{
+protected:
+	void SetUp () override
+	{
+#if !FRT_WITH_DEV_TOOLS
+		GTEST_SKIP() << "the Material builder and the build service are dev tools: Release builds no asset";
+#else
+		// A short tag of the test's name: the scratch tree's paths stay well inside MAX_PATH.
+		const FStringView name = ::testing::UnitTest::GetInstance()->current_test_info()->name();
+		Tree = std::make_unique<test::rules::CRulesTree>(FString::Format("Матеріал 材质 {}", name.Left(24u)).View());
+		Tree->WriteEngineRules("FormatVersion: 1\n");
+		Tree->WriteProjectRules("FormatVersion: 1\n");
+		FString error;
+		ASSERT_TRUE(Ddc.Open(Tree->Tree.Root / FStringView("Кеш DDC 缓存").ToPath(), &error)) << error.CStr();
+		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 4u });
+		ResetRuns();
+#endif
+	}
+
+	void TearDown () override
+	{
+		Catalog.reset();
+		Services.clear();
+		Chunks.clear();
+		if (Registry)
+		{
+			Registry->ShutDown();
+			Registry.reset();
+		}
+		Pool.reset();
+		Ddc.Close();
+		Tree.reset();
+	}
+
+	[[nodiscard]] std::filesystem::path ProjectDir () const { return Tree->Tree.ProjectDir(); }
+
+	void WriteContent (FStringView Relative, std::span<const uint8> Bytes) const
+	{
+		const std::filesystem::path path = Tree->Tree.ProjectContent() / Relative.ToPath();
+		std::error_code ec;
+		std::filesystem::create_directories(path.parent_path(), ec);
+		ASSERT_TRUE(platform::WriteFileBytes(path, Bytes)) << FString::FromPath(path).CStr();
+	}
+
+	void WriteMeta (FStringView Relative, const char* Guid) const
+	{
+		WriteContent(FString::Format("{}.meta", Relative).View(), TextBytes(FString::Format("FormatVersion: 1\nGuid: {}\n", Guid).View()));
+	}
+
+	// A file and its meta (so its GUID is known up front).
+	void WriteAsset (FStringView Relative, const char* Guid, std::span<const uint8> Bytes) const
+	{
+		WriteContent(Relative, Bytes);
+		WriteMeta(Relative, Guid);
+	}
+
+	void WriteMaterial (FStringView Relative, const char* Guid, FStringView Body) const
+	{
+		WriteAsset(Relative, Guid, TextBytes(Document(Body).View()));
+	}
+
+	// C -> B -> A and U, at ChainA..ChainU.
+	void WriteChain () const
+	{
+		WriteMaterial(ChainA, RootGuid, ChainAOwn);
+		WriteMaterial(ChainB, BaseGuid, (BaseLine(RootGuid, ChainAPath) + "metallic: 1\n").View());
+		WriteMaterial(ChainC, MaterialGuid, (BaseLine(BaseGuid, ChainBPath) + "emissive: { intensity: 2 }\n").View());
+		WriteMaterial(ChainU, UnrelatedGuid, "roughness: 0.75\n");
+	}
+
+	CAssetRegistry& StartRegistry ()
+	{
+		SAssetRegistryDesc desc;
+		desc.Mounts = std::make_shared<const CMountTable>(Tree->Resolve());
+		desc.Pool = Pool.get();
+		Registry = std::make_unique<CAssetRegistry>(std::move(desc));
+		Registry->Start();
+		EXPECT_TRUE(Registry->WaitForInitialScan(60.0));
+		EXPECT_TRUE(test::WaitUntil([this] { Pool->PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(60)));
+		return *Registry;
+	}
+
+	void Rescan (FStringView MountPath)
+	{
+		const std::vector<FString> paths { FString(MountPath) };
+		ASSERT_TRUE(Registry->ScanPathsSynchronous(paths, 60.0));
+	}
+
+	// The record at MountPath is the asset its meta names, of type frt.Material when bMaterial.
+	void ExpectRecord (FStringView MountPath, const char* Guid, bool bMaterial = true) const
+	{
+		const CRegistryView& view = Registry->Live();
+		SAssetData data;
+		const std::optional<SRecordId> record = view.FindByPath(MountPath);
+		ASSERT_TRUE(record && view.GetRecord(*record, data)) << FString(MountPath).CStr() << " has no record";
+		EXPECT_EQ(data.Id.Guid, MakeGuid(Guid)) << FString(MountPath).CStr();
+		if (bMaterial)
+		{
+			EXPECT_EQ(data.AssetType, EAssetTypeIndex::Material) << FString(MountPath).CStr();
+		}
+	}
+
+	struct SServiceOptions
+	{
+		bool bState = true;   // false: no StateRoot, every entry in memory
+		ETarget Target = ETarget::Win64_D3D12;
+	};
+
+	CBuildService& MakeService (const SServiceOptions& Options)
+	{
+		Chunks.push_back(std::make_unique<CDdcChunkSource>(Ddc.GetRoot()));
+		SBuildServiceDesc desc;
+		desc.Ddc = &Ddc;
+		desc.Registry = Registry.get();
+		desc.Pool = Pool.get();
+		desc.ChunkSource = Chunks.back().get();
+		desc.Heap = &Heap;
+		desc.StateRoot = Options.bState ? ProjectDir() : std::filesystem::path();
+		desc.bWriter = true;
+		desc.Target = Options.Target;
+		FString error;
+		std::unique_ptr<CBuildService> service = CreateBuildService(desc, &error);
+		EXPECT_NE(service, nullptr) << error.CStr();
+		service->SetReadSourceHookForTest(&CountBuilderRun);
+		Services.push_back(std::move(service));
+		return *Services.back();
+	}
+
+	CBuildService& MakeService () { return MakeService(SServiceOptions {}); }
+	[[nodiscard]] CDdcChunkSource& LastChunks () const { return *Chunks.back(); }
+
+	// EnsureNow with a deadline: a step that waits for good fails the test instead of hanging it.
+	static EEnsureResult Build (CBuildService& Service, SAssetId64 Id)
+	{
+		return Service.EnsureNow(Id, EBuildPriority::Escalated, EBuildCheck::None, 30.0);
+	}
+
+	static FString Failure (CBuildService& Service, SAssetId64 Id)
+	{
+		FString why;
+		(void)Service.GetFailure(Id, why);
+		return why;
+	}
+
+	[[nodiscard]] std::vector<uint8> HeaderOf (SAssetId64 Id) const
+	{
+		std::optional<std::vector<uint8>> header = ReadHeaderChunk(LastChunks(), Id);
+		EXPECT_TRUE(header.has_value()) << "no Header chunk published for " << Id.Value;
+		return header.value_or(std::vector<uint8> {});
+	}
+
+	// The project's BuildState entry of the asset's Material step (its latest record).
+	[[nodiscard]] std::optional<SBuildStateEntry> EntryOf (const char* Guid) const
+	{
+		std::optional<SBuildStateEntry> found;
+		const FString asset = MakeGuid(Guid).ToString();
+		(void)CBuildStateLog::ReadEntries(GetBuildStatePath(ProjectDir()), [&] (const SBuildStateEntry& Entry)
+		{
+			if (Entry.Step.Asset == asset && Entry.Step.Builder == FStringView(MaterialBuilderName))
+			{
+				found = Entry;
+			}
+		});
+		return found;
+	}
+
+	static std::vector<SDdcInput> InputsOfKind (const SBuildStateEntry& Entry, FStringView Kind)
+	{
+		std::vector<SDdcInput> out;
+		for (const SDdcInput& input : Entry.Inputs)
+		{
+			if (input.Kind == Kind)
+			{
+				out.push_back(input);
+			}
+		}
+		return out;
+	}
+
+	std::unique_ptr<test::rules::CRulesTree> Tree;
+	CDerivedDataCache Ddc;
+	CAssetHeap Heap;
+	std::unique_ptr<jobs::CWorkerPool> Pool;
+	std::unique_ptr<CAssetRegistry> Registry;
+	std::unique_ptr<CRegistryCatalog> Catalog;
+	std::vector<std::unique_ptr<CDdcChunkSource>> Chunks;
+	std::vector<std::unique_ptr<CBuildService>> Services;
+};
+}
+
+
+// M7 decision 13: a cold C -> B -> A built for C alone restarts each dependent exactly once - its first run returns
+// NeedInputs, the scheduler builds its base, the run after builds it - and builds the root once; C's output layers B and A
+// under its own keys and its mask is the union. A warm start (a new service over the same BuildState and DDC) builds no
+// output again - A's step is a DDC hit and B's and C's restarted runs find their outputs current - but B and C still restart
+// once each: an Upstream input is never current on the main thread, and on a worker only once the restarted step holds its
+// upstream's summary (BuildService.cpp IsInputCurrentOnWorker), so the brief's "warm with 0" needs a change of the service.
+TEST_F(MaterialBuildServiceTest, AColdBaseChainRestartsEachDependentOnceAndAWarmOneBuildsNoOutputAgain)
+{
+	WriteChain();
+	StartRegistry();
+	ExpectRecord(ChainCPath, MaterialGuid);
+	const SAssetId64 c = IdOfGuid(MaterialGuid);
+
+	CBuildService& cold = MakeService();
+	ASSERT_EQ(Build(cold, c), EEnsureResult::Ready) << Failure(cold, c).CStr();
+	EXPECT_EQ(RunsOf(MaterialGuid), 2u) << "C: NeedInputs once, then built";
+	EXPECT_EQ(RunsOf(BaseGuid), 2u) << "B: NeedInputs once, then built";
+	EXPECT_EQ(RunsOf(RootGuid), 1u) << "A: no base, built once";
+	EXPECT_EQ(RunsOf(UnrelatedGuid), 0u);
+	const SBuildServiceCounters coldCounters = cold.GetCounters();
+	EXPECT_EQ(coldCounters.Restarts, 1u) << "the service counts the requested step's restarts: C's; B's restart is its upstream step's";
+	EXPECT_EQ(coldCounters.Failed, 0u);
+
+	const std::vector<uint8> header = HeaderOf(c);   // the read-back's view points into it
+	const SReadBack read = ReadBack(header, MakeGuid(MaterialGuid));
+	EXPECT_EQ(read.Mask, ChainCMask) << "C's own key, B's and A's: the union down the chain";
+	EXPECT_TRUE(reflect::IsSameContent(read.Tree, EffectiveTree(ChainCEffective))) << TreeText(read.Tree).CStr();
+	const std::optional<std::vector<SDdcValueLocation>> coldLocations = cold.GetLocations(c);
+	ASSERT_TRUE(coldLocations.has_value());
+	Services.clear();
+
+	ResetRuns();
+	CBuildService& warm = MakeService();
+	ASSERT_EQ(Build(warm, c), EEnsureResult::Ready) << Failure(warm, c).CStr();
+	EXPECT_EQ(warm.GetLocations(c), coldLocations) << "the same output, served";
+	EXPECT_EQ(RunsOf(RootGuid), 0u) << "A's step: a DDC hit";
+	EXPECT_EQ(RunsOf(BaseGuid), 1u) << "B: one run, which returned NeedInputs; its restart found its output current";
+	EXPECT_EQ(RunsOf(MaterialGuid), 1u) << "C: likewise";
+	const SBuildServiceCounters warmCounters = warm.GetCounters();
+	EXPECT_EQ(warmCounters.Restarts, 1u) << "C's restart; B restarted once too, as A's dependent";
+	EXPECT_EQ(warmCounters.WorkerStateHits + warmCounters.DdcHits, 1u) << "C's restarted run: its BuildState entry, current";
+	EXPECT_EQ(warmCounters.StateHits, 0u) << "an Upstream input is never judged current on the main thread";
+}
+
+// M7 decision 13's propagation, end to end: L7's gathered `base:` edges, the build service and the catalog. An edit of A
+// rebuilds B and C (their Upstream inputs changed) with A's new value in both, while the unrelated U stays a BuildState
+// hit; and the catalog lists A, B and C to a loader that asked for all four - B's and C's inputs changed through the fold of
+// their bases' - but never U. (B's builder also runs once more as C's upstream step, to NeedInputs: as on a warm start.)
+TEST_F(MaterialBuildServiceTest, ABaseEditRebuildsItsDependentsAndTheCatalogListsThemButNotAnUnrelatedMaterial)
+{
+	WriteChain();
+	StartRegistry();
+	Catalog = std::make_unique<CRegistryCatalog>(*Registry);
+	const SAssetId64 ids[] = { IdOfGuid(RootGuid), IdOfGuid(BaseGuid), IdOfGuid(MaterialGuid), IdOfGuid(UnrelatedGuid) };
+	const SAssetId64 a = ids[0];
+	const SAssetId64 b = ids[1];
+	const SAssetId64 c = ids[2];
+	const SAssetId64 u = ids[3];
+	CBuildService& service = MakeService();
+	for (const SAssetId64 id : ids)
+	{
+		ASSERT_EQ(Build(service, id), EEnsureResult::Ready) << Failure(service, id).CStr();
+		ASSERT_TRUE(Catalog->Find(id).has_value()) << "the loader asks for it";
+	}
+	const auto drain = [&]
+	{
+		std::set<uint64> changed;
+		Catalog->Tick(EPumpScope::Frame);
+		Catalog->DrainChanged([&] (SAssetId64 Id) { changed.insert(Id.Value); });
+		return changed;
+	};
+	(void)drain();
+	const std::vector<uint8> uBefore = HeaderOf(u);
+	const std::optional<SBuildStateEntry> bBefore = EntryOf(BaseGuid);
+	const std::optional<SBuildStateEntry> cBefore = EntryOf(MaterialGuid);
+	ASSERT_TRUE(bBefore && cBefore);
+
+	WriteMaterial(ChainA, RootGuid, "albedo: { color: [1, 0, 0, 1] }\nroughness: 0.5\n");
+	Rescan(ChainAPath);
+	EXPECT_EQ(drain(), (std::set<uint64> { a.Value, b.Value, c.Value })) << "A, and what reaches it through `base:`; never U";
+
+	ResetRuns();
+	service.ResetCounters();
+	for (const SAssetId64 id : ids)
+	{
+		ASSERT_EQ(Build(service, id), EEnsureResult::Ready) << Failure(service, id).CStr();
+	}
+	EXPECT_EQ(RunsOf(RootGuid), 1u) << "A: its source changed";
+	EXPECT_EQ(RunsOf(BaseGuid), 3u) << "B: NeedInputs, then rebuilt over A's new output; then NeedInputs again as C's upstream step";
+	EXPECT_EQ(RunsOf(MaterialGuid), 2u) << "C: NeedInputs, then rebuilt over B's";
+	EXPECT_EQ(RunsOf(UnrelatedGuid), 0u) << "U: nothing it reads changed";
+	EXPECT_EQ(service.GetCounters().StateHits, 1u) << "U, judged on the main thread";
+	EXPECT_EQ(HeaderOf(u), uBefore);
+	EXPECT_NE(EntryOf(BaseGuid)->Key, bBefore->Key);
+	EXPECT_NE(EntryOf(MaterialGuid)->Key, cBefore->Key);
+	const std::vector<uint8> cHeader = HeaderOf(c);
+	const SReadBack read = ReadBack(cHeader, MakeGuid(MaterialGuid));
+	EXPECT_EQ(read.Mask, ChainCMask);
+	EXPECT_EQ(read.Tree.Find("roughness").AsDouble(), std::optional<double>(0.5)) << "A's new roughness, through B";
+	EXPECT_EQ(ReadBack(HeaderOf(b), MakeGuid(BaseGuid)).Tree.Find("roughness").AsDouble(), std::optional<double>(0.5));
+}
+
+// Decision 13: a cycle needs no check of its own - the scheduler refuses it with its cycle error, which names the chain of
+// step keys, and nothing waits. A material that is its own base, and two that are each other's. The error carries no
+// diagnostic code (BuildScheduler.cpp's Fail takes a plain line): the brief's "BUILD001 naming the chain" needs the
+// scheduler or the service to code it.
+TEST_F(MaterialBuildServiceTest, ACycleOfBasesFailsWithTheSchedulersErrorNamingTheChainAndNothingWaits)
+{
+	WriteMaterial("Цикл/Self.frt", MaterialGuid, (BaseLine(MaterialGuid, "/Project/Цикл/Self.frt") + "roughness: 0.5\n").View());
+	WriteMaterial("Цикл/X.frt", BaseGuid, BaseLine(RootGuid, "/Project/Цикл/Y.frt").View());
+	WriteMaterial("Цикл/Y.frt", RootGuid, BaseLine(BaseGuid, "/Project/Цикл/X.frt").View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 self = IdOfGuid(MaterialGuid);
+	const SAssetId64 x = IdOfGuid(BaseGuid);
+	const SAssetId64 y = IdOfGuid(RootGuid);
+	const auto key = [] (SAssetId64 Id) { return FString::Format("A:{:016x}", Id.Value); };
+
+	EXPECT_EQ(Build(service, self), EEnsureResult::Failed);
+	EXPECT_TRUE(Failure(service, self).Contains(FString::Format("cycle: {} -> {}", key(self), key(self)).View())) << Failure(service, self).CStr();
+
+	EXPECT_EQ(service.Ensure(x, EBuildPriority::Escalated), EEnsureResult::Building);
+	EXPECT_EQ(service.Ensure(y, EBuildPriority::Escalated), EEnsureResult::Building);
+	(void)service.PumpUntil([&] { return service.IsIdle(); }, 30.0);
+	EXPECT_EQ(service.Ensure(x, EBuildPriority::Escalated), EEnsureResult::Failed);
+	EXPECT_EQ(service.Ensure(y, EBuildPriority::Escalated), EEnsureResult::Failed);
+	const FString both = Failure(service, x) + "\n" + Failure(service, y);
+	EXPECT_TRUE(both.Contains("cycle: ")) << both.CStr();
+	EXPECT_TRUE(both.Contains(key(x).View()) && both.Contains(key(y).View())) << both.CStr();
+	EXPECT_FALSE(both.Contains("BUILD001")) << "the scheduler's line has no code";
+	EXPECT_TRUE(service.IsIdle());
+	EXPECT_FALSE(EntryOf(MaterialGuid).has_value()) << "a scheduler's failure is not recorded: the next Ensure plans anew";
+}
+
+// Decision 13: a base that names nothing is BUILD001 naming its id and path hint, at the `base` field. The failure is
+// recorded with the absent asset as an "Asset" input, so an unchanged project answers it on the main thread without a
+// build, and the material builds without a Retry once a record has that GUID.
+TEST_F(MaterialBuildServiceTest, ABaseNamingNothingFailsWithBuild001AndBuildsOnceTheTargetIsAdded)
+{
+	WriteMaterial("Матеріали/C.frt", MaterialGuid, (BaseLine(LateGuid, "/Project/Матеріали/Late.frt") + "metallic: 1\n").View());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const SAssetId64 c = IdOfGuid(MaterialGuid);
+	EXPECT_EQ(Build(service, c), EEnsureResult::Failed);
+	const FString why = Failure(service, c);
+	EXPECT_TRUE(why.Contains(FString::Format("BUILD001 error base: base: names nothing ({}, path hint /Project/Матеріали/Late.frt)",
+		MakeGuid(LateGuid).ToString()).View())) << why.CStr();
+	const std::optional<SBuildStateEntry> failed = EntryOf(MaterialGuid);
+	ASSERT_TRUE(failed.has_value());
+	EXPECT_EQ(failed->Status, EBuildStatus::Failed);
+	const std::vector<SDdcInput> absent = InputsOfKind(*failed, "Asset");
+	ASSERT_EQ(absent.size(), 1u);
+	EXPECT_EQ(absent[0].Name, FString::Format("{:016x}", IdOfGuid(LateGuid).Value));
+	EXPECT_FALSE(absent[0].Hash.IsValid());
+
+	ResetRuns();
+	WriteContent("Матеріали/Unrelated.bin", TextBytes("x"));
+	Rescan("/Project/Матеріали/Unrelated.bin");
+	EXPECT_EQ(service.Ensure(c, EBuildPriority::Visible), EEnsureResult::Failed) << "the recorded failure holds";
+	EXPECT_EQ(RunsOf(MaterialGuid), 0u);
+
+	WriteMaterial("Матеріали/Late.frt", LateGuid, "roughness: 0.25\n");
+	Rescan("/Project/Матеріали");
+	ASSERT_EQ(Build(service, c), EEnsureResult::Ready) << Failure(service, c).CStr();
+	EXPECT_EQ(RunsOf(MaterialGuid), 2u) << "NeedInputs once (the base not built yet), then built";
+	EXPECT_EQ(RunsOf(LateGuid), 1u);
+	EXPECT_EQ(ReadBack(HeaderOf(c), MakeGuid(MaterialGuid)).Mask, graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Metallic)
+		| graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::Roughness));
+	EXPECT_TRUE(service.GetProblems().empty());
+}
+
+// A base naming a texture: textures have no build step until M8 (their importer names none), so the scheduler fails the
+// material's step - "needs 'A:<id>', and there is no build step for it" - after the builder's one NeedInputs run, and the
+// builder's own BUILD001 "names a <type>, not a material" is never reached (it is, for a base that builds: the data-asset
+// case above). The line carries no diagnostic code: the brief's BUILD001 here needs the scheduler or the service to code it.
+TEST_F(MaterialBuildServiceTest, ABaseNamingATextureFailsAsTheTextureHasNoBuildStepUntilM8)
+{
+	WriteAsset("Текстури/Rock.png", PictureGuid, MakePng());
+	WriteMaterial("Матеріали/C.frt", MaterialGuid, BaseLine(PictureGuid, "/Project/Текстури/Rock.png").View());
+	StartRegistry();
+	ExpectRecord("/Project/Текстури/Rock.png", PictureGuid, false);
+	CBuildService& service = MakeService();
+	EXPECT_FALSE(service.HasBuild(IdOfGuid(PictureGuid))) << "a texture builds from M8";
+	const SAssetId64 c = IdOfGuid(MaterialGuid);
+	EXPECT_EQ(Build(service, c), EEnsureResult::Failed);
+	const FString why = Failure(service, c);
+	EXPECT_TRUE(why.Contains(FString::Format("needs 'A:{:016x}', and there is no build step for it", IdOfGuid(PictureGuid).Value).View()))
+		<< why.CStr();
+	EXPECT_EQ(RunsOf(MaterialGuid), 1u) << "its one run returned NeedInputs";
+	EXPECT_EQ(RunsOf(PictureGuid), 0u);
+}
+
+// A base naming a glTF model's `material:` sub-asset (the Model.Gltf importer records one per glTF material): BUILD001
+// "material sub-assets of models are built from M9a", in the builder's one run, which asks for no upstream.
+TEST_F(MaterialBuildServiceTest, ABaseNamingAModelsMaterialSubAssetFailsWithBuild001AndTheM9aMessage)
+{
+	WriteAsset("Моделі/Body.gltf", ModelGuid, TextBytes(R"({"asset":{"version":"2.0"},"materials":[{"name":"Body"}]})"));
+	WriteMaterial("Матеріали/C.frt", MaterialGuid, FString::Format("base: {{ $asset: {}, sub: material:Body }}\n", ModelGuid).View());
+	StartRegistry();
+	const SAssetId64 sub = MakeAssetId64(SAssetId { MakeGuid(ModelGuid), MakeSubId("material:Body") });
+	EXPECT_TRUE(Registry->Live().Find(sub).has_value()) << "the model's material sub-entry is recorded";
+	CBuildService& service = MakeService();
+	const SAssetId64 c = IdOfGuid(MaterialGuid);
+	EXPECT_EQ(Build(service, c), EEnsureResult::Failed);
+	const FString why = Failure(service, c);
+	EXPECT_TRUE(why.Contains("BUILD001 error base: base: names the sub-asset")) << why.CStr();
+	EXPECT_TRUE(why.Contains("material sub-assets of models are built from M9a")) << why.CStr();
+	EXPECT_EQ(RunsOf(MaterialGuid), 1u) << "no restart: nothing was asked for";
+	EXPECT_EQ(service.GetCounters().Restarts, 0u);
+}
+
+// The legacy input through the service (until C7d): Material.Legacy routes Sponza_mat3 (BASE's bytes) to the Material
+// builder, which builds the same Header as its migrated `.frt` twin and records one Build:Path input per legacy texture
+// path (the twin records none), each judged current on the main thread by a new service.
+TEST_F(MaterialBuildServiceTest, ALegacyMaterialBuildsTheBytesOfItsFrtTwinAndRecordsOneBuildPathInputPerTexture)
+{
+	WriteAsset("Models/Sponza/Sponza_mat3.frtmat.yml", SponzaMat3Guid, TextBytes(SponzaMat3Bytes));
+	WriteAsset("Models/Sponza/Sponza_mat3 twin.frt", MaterialGuid, TextBytes(SponzaMat3Twin));
+	for (const SLegacyTexture& texture : SponzaTextures)
+	{
+		WriteAsset(texture.Relative, texture.Guid, MakeJpeg());
+	}
+	StartRegistry();
+	ExpectRecord(SponzaMat3Path, SponzaMat3Guid);
+	ExpectRecord(SponzaMat3TwinPath, MaterialGuid);
+	const SAssetId64 legacy = IdOfGuid(SponzaMat3Guid);
+	const SAssetId64 twin = IdOfGuid(MaterialGuid);
+	{
+		CBuildService& service = MakeService();
+		ASSERT_EQ(Build(service, legacy), EEnsureResult::Ready) << Failure(service, legacy).CStr();
+		ASSERT_EQ(Build(service, twin), EEnsureResult::Ready) << Failure(service, twin).CStr();
+		EXPECT_EQ(service.FindStep(legacy)->Builder, FStringView(MaterialBuilderName));
+		const std::vector<uint8> legacyHeader = HeaderOf(legacy);
+		EXPECT_FALSE(legacyHeader.empty());
+		EXPECT_EQ(legacyHeader, HeaderOf(twin)) << "the same values, mask and imports";
+		Services.clear();
+	}
+	const std::optional<SBuildStateEntry> legacyEntry = EntryOf(SponzaMat3Guid);
+	const std::optional<SBuildStateEntry> twinEntry = EntryOf(MaterialGuid);
+	ASSERT_TRUE(legacyEntry && twinEntry);
+	std::vector<FString> paths;
+	for (const SDdcInput& input : InputsOfKind(*legacyEntry, "Path"))
+	{
+		paths.push_back(input.Name);
+		EXPECT_TRUE(input.Hash.IsValid()) << input.Name.CStr();
+	}
+	std::vector<FString> expected;
+	for (const SLegacyTexture& texture : SponzaTextures)
+	{
+		expected.emplace_back(texture.MountPath);
+	}
+	EXPECT_EQ(Sorted(paths), Sorted(expected)) << "one Build:Path input per legacy texture path";
+	EXPECT_TRUE(InputsOfKind(*twinEntry, "Path").empty());
+	EXPECT_EQ(InputsOfKind(*legacyEntry, "Schema"), InputsOfKind(*twinEntry, "Schema"));
+
+	ResetRuns();
+	CBuildService& again = MakeService();
+	EXPECT_EQ(again.Ensure(legacy, EBuildPriority::Visible), EEnsureResult::Ready) << "its Path inputs judged current on the main thread";
+	EXPECT_EQ(again.GetCounters().StateHits, 1u);
+	EXPECT_EQ(RunsOf(SponzaMat3Guid), 0u);
+}
+
+// A legacy texture path that names no file (decisions 13, 15): the material builds with a present null there and keeps
+// its Build:Path input, which stays current while nothing is at that path; creating the file (with its meta) changes the
+// input, so the next Ensure rebuilds the material without a Retry, now importing the texture.
+TEST_F(MaterialBuildServiceTest, ALegacyTexturePathThatNamesNoFileIsAPresentNullAndRebuildsWhenTheFileAppears)
+{
+	WriteAsset("Models/Duck/Duck_mat0.frtmat.yml", DuckMat0Guid, TextBytes(DuckMat0Bytes));
+	StartRegistry();
+	const SAssetId64 duck = IdOfGuid(DuckMat0Guid);
+	CBuildService& service = MakeService();
+	ASSERT_EQ(Build(service, duck), EEnsureResult::Ready) << Failure(service, duck).CStr();
+	const std::vector<uint8> before = HeaderOf(duck);   // each read-back's view points into its header
+	const SReadBack read = ReadBack(before, MakeGuid(DuckMat0Guid));
+	EXPECT_NE(read.Mask & graphics::GetMaterialLeafBit(graphics::EMaterialLeaf::AlbedoTexture), 0u) << "a present null";
+	EXPECT_TRUE(read.Tree.Find("albedo.texture").IsNull());
+	EXPECT_EQ(read.View.ImportCount, 0u);
+	const std::optional<SBuildStateEntry> entry = EntryOf(DuckMat0Guid);
+	ASSERT_TRUE(entry.has_value());
+	const std::vector<SDdcInput> path = InputsOfKind(*entry, "Path");
+	ASSERT_EQ(path.size(), 1u);
+	EXPECT_EQ(path[0].Name, FStringView(DuckTextureMountPath));
+
+	ResetRuns();
+	service.ResetCounters();
+	WriteContent("Models/Duck/Other.bin", TextBytes("x"));
+	Rescan("/Project/Models/Duck/Other.bin");
+	EXPECT_EQ(service.Ensure(duck, EBuildPriority::Visible), EEnsureResult::Ready);
+	EXPECT_EQ(RunsOf(DuckMat0Guid), 0u) << "nothing at the path yet: its input is current";
+
+	WriteAsset("Models/Duck/DuckCM.png", DuckTextureGuid, MakePng());
+	Rescan("/Project/Models/Duck");
+	ASSERT_EQ(Build(service, duck), EEnsureResult::Ready) << Failure(service, duck).CStr();
+	EXPECT_EQ(RunsOf(DuckMat0Guid), 1u) << "the file appeared: the Path input changed";
+	const std::vector<uint8> after = HeaderOf(duck);
+	const SReadBack rebuilt = ReadBack(after, MakeGuid(DuckMat0Guid));
+	ASSERT_EQ(rebuilt.View.ImportCount, 1u);
+	EXPECT_EQ(rebuilt.View.GetImport(0u), (SCookedImport { MakeGuid(DuckTextureGuid), 0u }));
+	EXPECT_EQ(rebuilt.Mask, read.Mask) << "the same keys decided; the texture now imported";
+}
+
+// The key (decisions 13, 49; §7.3): the frt.Material Schema input a build records hashes the type's cook schema,
+// DefaultsHash and layout, the KeyBlob holds the Material row's GUID, and the Upstream input holds the base's output hash;
+// the DDC Key is ComputeKey(StaticKey, inputs), so a changed DefaultsHash, row GUID or base output changes it. A file the
+// build does not read leaves it as it was.
+TEST_F(MaterialBuildServiceTest, TheKeyFollowsTheSchemaInputTheRowsGuidAndTheBasesOutputAndNotAnUnrelatedFile)
+{
+	WriteChain();
+	StartRegistry();
+	const SAssetId64 b = IdOfGuid(BaseGuid);
+	const SAssetId64 c = IdOfGuid(MaterialGuid);
+	std::vector<uint8> bHeader;
+	{
+		CBuildService& service = MakeService();
+		ASSERT_EQ(Build(service, b), EEnsureResult::Ready) << Failure(service, b).CStr();
+		ASSERT_EQ(Build(service, c), EEnsureResult::Ready) << Failure(service, c).CStr();
+		bHeader = HeaderOf(b);
+		Services.clear();
+	}
+	const std::optional<SBuildStateEntry> entry = EntryOf(MaterialGuid);
+	ASSERT_TRUE(entry.has_value());
+	EXPECT_EQ(entry->Key, CDerivedDataCache::ComputeKey(entry->StaticKey, entry->Inputs));
+	EXPECT_TRUE(InputsOfKind(*entry, "File").empty());
+	EXPECT_TRUE(InputsOfKind(*entry, "Path").empty());
+
+	// The Schema input: frt.Material's cook schema, defaults and layout (BuildService.cpp HashSchemaInput).
+	const std::vector<SDdcInput> schema = InputsOfKind(*entry, "Schema");
+	ASSERT_EQ(schema.size(), 1u);
+	EXPECT_EQ(schema[0].Name, FStringView("frt.Material"));
+	const auto hashSchema = [] (reflect::SSchemaRecord Record)
+	{
+		hash::CContentHasher hasher;
+		hasher.Update(std::span<const uint8>(Record.SchemaHashCook.Bytes));
+		hasher.Update(std::span<const uint8>(Record.DefaultsHash.Bytes));
+		hasher.Update(std::span<const uint8>(Record.LayoutHash.Bytes));
+		return hasher.Finalize();
+	};
+	reflect::SSchemaRecord record = reflect::CTypeRegistry::Get().Get(MaterialType())->Schema;
+	EXPECT_EQ(schema[0].Hash, hashSchema(record));
+	record.DefaultsHash.Bytes[0] ^= 0x01u;
+	std::vector<SDdcInput> otherDefaults = entry->Inputs;
+	for (SDdcInput& input : otherDefaults)
+	{
+		input.Hash = input.Kind == "Schema" ? hashSchema(record) : input.Hash;
+	}
+	EXPECT_NE(CDerivedDataCache::ComputeKey(entry->StaticKey, otherDefaults), entry->Key) << "another DefaultsHash, another Key";
+
+	// The Upstream input: B's Header, by its content hash.
+	const std::vector<SDdcInput> upstream = InputsOfKind(*entry, "Upstream");
+	ASSERT_EQ(upstream.size(), 1u);
+	EXPECT_EQ(upstream[0].Name, FString::Format("{:016x}/Header", b.Value));
+	EXPECT_EQ(upstream[0].Hash, hash::HashContent(bHeader));
+	EXPECT_EQ(upstream[0].Size, bHeader.size());
+	std::vector<SDdcInput> otherBase = entry->Inputs;
+	for (SDdcInput& input : otherBase)
+	{
+		input.Hash = input.Kind == "Upstream" ? hash::HashContent(TextBytes("another base output")) : input.Hash;
+	}
+	EXPECT_NE(CDerivedDataCache::ComputeKey(entry->StaticKey, otherBase), entry->Key) << "another base output, another Key";
+
+	// The KeyBlob: the Material row's GUID as its Version field (KeyWriter's encoding, as MaterialKeyGolden spells it).
+	{
+		CBuildStateLog log;
+		ASSERT_TRUE(log.Open(GetBuildStatePath(ProjectDir())));
+		const std::optional<std::vector<uint8>> blob = log.FindKeyBlob(entry->StaticKey);
+		ASSERT_TRUE(blob.has_value());
+		EXPECT_EQ(MakeStaticKey(*blob), entry->StaticKey);
+		const SBuilderInfo* const row = FindBuilder(MaterialBuilderName);
+		ASSERT_NE(row, nullptr);
+		std::vector<uint8> field = TextBytes("\x02\x07Version");
+		field.insert(field.end(), std::begin(row->Version.Bytes), std::end(row->Version.Bytes));
+		const auto at = std::search(blob->begin(), blob->end(), field.begin(), field.end());
+		ASSERT_NE(at, blob->end()) << "the KeyBlob holds Version = the Material row's GUID";
+		std::vector<uint8> otherGuid = *blob;
+		otherGuid[static_cast<size_t>(at - blob->begin()) + field.size() - 1u] ^= 0x01u;
+		EXPECT_NE(MakeStaticKey(otherGuid), entry->StaticKey) << "another row GUID, another StaticKey and so another Key";
+		log.Close();
+	}
+
+	// A file the build does not read: C's Key stays.
+	WriteContent("Матеріали/Unrelated.bin", TextBytes("unrelated"));
+	Rescan("/Project/Матеріали/Unrelated.bin");
+	ResetRuns();
+	CBuildService& again = MakeService();
+	ASSERT_EQ(Build(again, c), EEnsureResult::Ready) << Failure(again, c).CStr();
+	EXPECT_EQ(EntryOf(MaterialGuid)->Key, entry->Key);
+	EXPECT_EQ(RunsOf(MaterialGuid), 1u) << "its one run returned NeedInputs; its restart found the entry current";
+}
+
+// Facet None (decision 13): one key for Win64-D3D12 and Win64-Headless, so a Headless service is served the D3D12 build
+// from the DDC - a material without a base at once, and a chain's head with no output built again.
+TEST_F(MaterialBuildServiceTest, AMaterialKeysAlikeForWin64D3D12AndWin64HeadlessAndSoDoesItsChain)
+{
+	WriteChain();
+	StartRegistry();
+	const SAssetId64 c = IdOfGuid(MaterialGuid);
+	const SAssetId64 u = IdOfGuid(UnrelatedGuid);
+	SServiceOptions d3d12;
+	d3d12.bState = false;
+	CBuildService& client = MakeService(d3d12);
+	ASSERT_EQ(Build(client, u), EEnsureResult::Ready) << Failure(client, u).CStr();
+	ASSERT_EQ(Build(client, c), EEnsureResult::Ready) << Failure(client, c).CStr();
+	EXPECT_EQ(client.FindStep(u)->Target, FString()) << "facet None: no target part in the step";
+
+	SServiceOptions headless = d3d12;
+	headless.Target = ETarget::Win64_Headless;
+	ResetRuns();
+	CBuildService& server = MakeService(headless);
+	ASSERT_EQ(Build(server, u), EEnsureResult::Ready) << Failure(server, u).CStr();
+	EXPECT_EQ(server.GetCounters().DdcHits, 1u) << "Win64-D3D12's output serves Win64-Headless";
+	EXPECT_EQ(server.GetCounters().Builds, 0u);
+	EXPECT_EQ(server.GetLocations(u), client.GetLocations(u));
+	ASSERT_EQ(Build(server, c), EEnsureResult::Ready) << Failure(server, c).CStr();
+	EXPECT_EQ(server.GetLocations(c), client.GetLocations(c));
+	EXPECT_EQ(RunsOf(MaterialGuid), 1u) << "NeedInputs once; then a DDC hit";
+	EXPECT_EQ(RunsOf(BaseGuid), 1u);
+	EXPECT_EQ(RunsOf(RootGuid), 0u);
+	EXPECT_EQ(RunsOf(UnrelatedGuid), 0u);
 }
