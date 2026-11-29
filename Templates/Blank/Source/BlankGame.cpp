@@ -43,13 +43,13 @@ const char* GetMaterialFile (EBlankShapeMaterial Material)
 	switch (Material)
 	{
 	case EBlankShapeMaterial::Floor:
-		return "Floor.frtmat.yml";
+		return "Floor.frt";
 	case EBlankShapeMaterial::Shape:
-		return "Shape.frtmat.yml";
+		return "Shape.frt";
 	case EBlankShapeMaterial::Light:
-		return "Light.frtmat.yml";
+		return "Light.frt";
 	}
-	return "Shape.frtmat.yml";
+	return "Shape.frt";
 }
 
 // A shape's name: its row's key in the table (rows are contiguous, in key order).
