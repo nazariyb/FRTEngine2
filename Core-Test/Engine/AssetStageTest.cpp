@@ -675,10 +675,22 @@ protected:
 	void TearDown () override
 	{
 		World.reset();
+		// After the stage: its material bridge frees the live materials it still holds into this pool (UseMemoryPool).
+		MemoryPool.reset();
 		Tree.reset();
 	}
 
 	[[nodiscard]] virtual bool WantsFonts () const { return false; }
+
+	// FRT_TEST_MEMORY_POOL's arena, claimed as the primary instance, for a case whose stage allocates from it (the material
+	// bridge's live materials are memory::NewShared's), owned by the fixture so that it outlives TearDown's World.reset():
+	// the stage shuts down with its pool standing on every way out of the test body, an ASSERT's early return included -
+	// a test-body pool would be gone by then, and the bridge would free into a dead arena instead of the test failing.
+	void UseMemoryPool ()
+	{
+		MemoryPool.emplace(64ull * 1024ull * 1024ull);
+		MemoryPool->MakeThisPrimaryInstance();
+	}
 
 	void Start (const SStageWorld::SOptions& Options = {})
 	{
@@ -687,6 +699,7 @@ protected:
 	}
 
 	std::unique_ptr<test::discovery::CDiscoveryTree> Tree;
+	std::optional<memory::CMemoryPool> MemoryPool;   // declared before World: it outlives the stage
 	std::unique_ptr<SStageWorld> World;
 };
 
@@ -1521,7 +1534,7 @@ TEST_F(AssetStageTest, ASlotTheGlobalSetAndAHostsPointerBothHoldIsReportedOnceAt
 // its own references.
 TEST_F(AssetStageTest, AStageShutDownUnderAnAttachedMaterialLibraryLeavesItDetachedAndItsDestructionTouchesNoStage)
 {
-	FRT_TEST_MEMORY_POOL();
+	UseMemoryPool();
 	ASSERT_TRUE(WriteProjectFile(Tree->Root, "Materials/Brick.frt", "$type: frt.Material\n$version: 4\nroughness: 0.25\n",
 		"0d1c2b3a4f5e46d7a8b9c0d1e2f3a4b5"));
 	Start();
@@ -2461,7 +2474,7 @@ void AttachMaterials (graphics::CMaterialLibrary& Library, const SStageWorld& Wo
 // objects still valid (the bridge keeps them); ShutDown then puts back the bridge it found - none.
 TEST_F(AssetStageTest, TheExitBarrierReportsNoLeakForTheMaterialFacadesMaterialsAndShutDownLeavesNoBridgeInstalled)
 {
-	FRT_TEST_MEMORY_POOL();
+	UseMemoryPool();
 	ASSERT_TRUE(WriteMaterials(Tree->Root));
 	Start();
 	const CScopedMountTable mounts(World->Mounts);
@@ -2499,7 +2512,7 @@ TEST_F(AssetStageTest, TheExitBarrierReportsNoLeakForTheMaterialFacadesMaterials
 // clears the Global set and reports the host's ref - exactly one leak, naming the material.
 TEST_F(AssetStageTest, AMaterialAHostsPointerStillHoldsIsTheOneLeakTheExitBarrierReports)
 {
-	FRT_TEST_MEMORY_POOL();
+	UseMemoryPool();
 	ASSERT_TRUE(WriteMaterials(Tree->Root));
 	Start();
 	const CScopedMountTable mounts(World->Mounts);
@@ -2534,7 +2547,7 @@ TEST_F(AssetStageTest, AMaterialAHostsPointerStillHoldsIsTheOneLeakTheExitBarrie
 // the idle line counts them beside the data: `loaded 3 (data 1, raw 0, material 2), failed 0, sync loads 0`.
 TEST_F(AssetStageTest, AStageWithNoRendererLoadsMaterialsThroughAFacadeOfItsOwnAndItsIdleLineCountsThem)
 {
-	FRT_TEST_MEMORY_POOL();
+	UseMemoryPool();
 	ASSERT_TRUE(WriteMaterials(Tree->Root));
 	Start();
 	const CScopedMountTable mounts(World->Mounts);
@@ -2574,7 +2587,7 @@ TEST_F(AssetStageTest, AStageWithNoRendererLoadsMaterialsThroughAFacadeOfItsOwnA
 // the package table - into SMaterial's texture string; the material's SourcePath is the requested path.
 TEST_F(AssetStageTest, ACookedStageResolvesAMaterialsTextureThroughItsRawRecordToThePackageLayoutsFile)
 {
-	FRT_TEST_MEMORY_POOL();
+	UseMemoryPool();
 	const FString texturePath = "/Project/Textures/Камінь 石.png";
 	ASSERT_TRUE(WriteProjectFile(Tree->Root, "Textures/Камінь 石.png",
 		FStringView(reinterpret_cast<const char*>(StageTinyPng), static_cast<uint32>(sizeof(StageTinyPng))), FRT_STAGE_STONE_TEXTURE_GUID));
@@ -2628,7 +2641,7 @@ TEST_F(AssetStageTest, ACookedStageResolvesAMaterialsTextureThroughItsRawRecordT
 // the new value - while the file is unchanged; an undo back to the file's bytes publishes the file's tree again.
 TEST_F(AssetStageTest, AnUnsavedEditOfAMaterialDocumentReloadsTheLiveMaterialThroughATransientBuildAndAnUndoRestoresIt)
 {
-	FRT_TEST_MEMORY_POOL();
+	UseMemoryPool();
 	ASSERT_TRUE(WriteMaterials(Tree->Root));
 	Start();
 	const CScopedMountTable mounts(World->Mounts);
@@ -2681,7 +2694,6 @@ TEST_F(AssetStageTest, AnUnsavedEditOfAMaterialDocumentReloadsTheLiveMaterialThr
 	EXPECT_GT(brick->Version, editedVersion);
 	documents.ShutDown();
 	test::CMaterialTestAccess::Engine(library).Attach({});
-	// The stage goes while the test's memory pool, which the bridge's live materials come from, still stands.
 	World->Exit();
 }
 
