@@ -26,6 +26,8 @@
 // - cooks into an output whose chunk files lie past MAX_PATH replace each other and leave no <Target>.tmp or <Target>.old;
 //   a leftover <Target>.old that cannot be removed fails the cook before anything moves (I6b).
 // - a located DDC value that no longer matches its raw hash is rebuilt once (ReportReadFailure) and cooked as before.
+//   When that rebuild fails (its source held open without share-read), the cook fails with BUILD001 and the step's
+//   failure text, as any failed build step (stage-1 orchestrator decision 3), and the last good cook stays in place.
 // - a cooked asset's Header is read for its imports (raw records, M7 decision 11) by the container's own reader: a Header
 //   of another container version fails the cook with that reader's reason, and nothing moves into place.
 #include <gtest/gtest.h>
@@ -73,6 +75,8 @@
 #include "Platform/FileMove.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
+
+#include <Windows.h>
 
 using namespace frt;
 using namespace frt::assets;
@@ -985,6 +989,50 @@ TEST_F(CookTest, AValueWhoseDdcBytesNoLongerMatchIsRebuiltOnceAndCookedAsBefore)
 	EXPECT_EQ(retried.Builds.Misses, 1u) << "one ReportReadFailure";
 	EXPECT_EQ(retried.Builds.Builds, 1u) << "the Raw builder ran again for it";
 	EXPECT_TRUE(SameFiles(kept, output)) << "the rebuilt value is cooked byte for byte as before";
+}
+
+TEST_F(CookTest, AValueWhoseDdcBytesNoLongerMatchAndWhoseRebuildFailsFailsTheCookWithBuild001AndTheFailureText)
+{
+	WriteContent("Bin/Шум.bin", NoiseBytes(3000u, 52u));
+	StartRegistry();
+	CBuildService& service = MakeService({});
+	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+	const SCookResult good = Cook(service, output);
+	ASSERT_TRUE(good.bSucceeded) << DescribeProblems(good.Problems).CStr();
+	const std::filesystem::path kept = Tree->Tree.Root / "Збережений";
+	std::error_code ec;
+	std::filesystem::copy(output, kept, std::filesystem::copy_options::recursive, ec);
+	ASSERT_FALSE(ec);
+
+	// One byte of the Data value flipped where the DDC stores it, as in the case above; then the source held open without
+	// share-read, so the rebuild the miss starts cannot read it (the service's state still answers the first Ensure).
+	const std::optional<std::vector<SDdcValueLocation>> locations = service.GetLocations(IdOf("/Project/Bin/Шум.bin"));
+	ASSERT_TRUE(locations.has_value());
+	ASSERT_EQ(locations->size(), 2u);
+	const SDdcValueLocation& data = (*locations)[1];
+	ASSERT_EQ(data.Codec, EChunkCodec::None);
+	const std::filesystem::path file = Ddc.GetRoot() / data.File.ToPath();
+	std::vector<uint8> bytes = ReadBytes(file);
+	ASSERT_LE(data.Offset + data.StoredSize, bytes.size());
+	bytes[static_cast<size_t>(data.Offset + data.StoredSize / 2u)] ^= 0xFFu;
+	FString error;
+	ASSERT_TRUE(platform::WriteFileBytes(file, bytes, false, &error)) << error.CStr();
+	const std::filesystem::path source = Tree->Tree.ProjectContent() / FStringView("Bin/Шум.bin").ToPath();
+	const HANDLE holder = CreateFileW(source.c_str(), GENERIC_READ, 0u, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	const SCookResult failed = Cook(service, output);
+	CloseHandle(holder);
+
+	EXPECT_FALSE(failed.bSucceeded);
+	EXPECT_EQ(failed.Retried, 1u);
+	ASSERT_EQ(failed.Problems.size(), 1u) << DescribeProblems(failed.Problems).CStr();
+	const SDiagnostic& problem = failed.Problems[0];
+	EXPECT_EQ(problem.Code, DiagnosticCode("BUILD001")) << DescribeProblems(failed.Problems).CStr();
+	EXPECT_EQ(problem.Subject, "/Project/Bin/Шум.bin");
+	EXPECT_TRUE(problem.Message.View().StartsWith("its build failed: ")) << problem.Message.CStr();
+	EXPECT_TRUE(problem.Message.Contains("its source /Project/Bin/Шум.bin cannot be read")) << "the step's failure text: " << problem.Message.CStr();
+	EXPECT_TRUE(problem.Message.Contains("it was built again because its DDC value could not be copied")) << problem.Message.CStr();
+	EXPECT_TRUE(SameFiles(kept, output)) << "the last good cook stays in place";
 }
 
 TEST_F(CookTest, AHeaderOfAContainerVersionThisBuildDoesNotReadFailsTheCookWithTheContainerReadersReason)

@@ -72,7 +72,8 @@
  * service rebuilds it (ReportReadFailure) and the copy is tried once more. A build that ran in memory only (a VCS001
  * source, a Transient builder) has nothing in the DDC to cook and fails the cook. A failed build step is BUILD001 (§13.4,
  * an error) with the step's failure text: a builder's (a material whose `base:` names nothing) and one the scheduler fails
- * without running a builder (a cycle of material bases, a `base:` naming a texture, which has no build step until M8).
+ * without running a builder (a cycle of material bases, a `base:` naming a texture, which has no build step until M8), and
+ * so is a rebuild after a DDC miss that fails.
  * So is a build that fails now while the service keeps its last good output in service (decision 54: Ensure answers
  * Ready, GetFailure says why): that output no longer matches its source, and a package never ships it. A material's
  * REF007 (info) and MIG002 (warning) fail nothing: only error-severity problems do.
@@ -116,9 +117,9 @@ struct SCookDesc
 struct SCookResult
 {
 	bool bSucceeded = false;
-	// What failed the cook: COOK001, COOK002, the cooked records' errors, DATA010 errors, failed builds (BUILD001), failed
-	// copies and unreadable imports (code 0), an output that could not be written. Every one with bKeepGoing, the first
-	// otherwise.
+	// What failed the cook: COOK001, COOK002, the cooked records' errors, DATA010 errors, failed builds and rebuilds
+	// (BUILD001), failed copies and unreadable imports (code 0), an output that could not be written. Every one with
+	// bKeepGoing, the first otherwise.
 	std::vector<SDiagnostic> Problems;
 	SCookReport Report;                  // also on a failure: what was planned (sizes once copied)
 	std::vector<FString> CookedSources;  // sorted by bytes

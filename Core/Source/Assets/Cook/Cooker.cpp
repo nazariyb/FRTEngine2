@@ -762,6 +762,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			continue;
 		}
 		const std::filesystem::path chunkFile = contentDir / GetLooseChunkPath(asset.Data.Id64).ToPath();
+		std::optional<FString> rebuildFailure;   // why the rebuild after a DDC miss failed
 		for (uint32 attempt = 0u; attempt < 2u; ++attempt)
 		{
 			const std::optional<std::vector<SDdcValueLocation>> locations = service.GetLocations(asset.Data.Id64);
@@ -795,20 +796,30 @@ SCookResult RunCook (const SCookDesc& Desc)
 			// A DDC miss (decision 36): the service deletes the record and rebuilds; the copy is tried once more.
 			++result.Retried;
 			(void)service.ReportReadFailure(asset.Data.Id64);
+			const EEnsureResult rebuilt = service.EnsureNow(asset.Data.Id64, EBuildPriority::Cook);
 			FString why;
-			if (service.EnsureNow(asset.Data.Id64, EBuildPriority::Cook) != EEnsureResult::Ready || service.GetFailure(asset.Data.Id64, why))
+			const bool bFailedNow = service.GetFailure(asset.Data.Id64, why);   // also when Ready: decision 54's kept output
+			if (rebuilt != EEnsureResult::Ready || bFailedNow)
 			{
-				asset.Chunks.Error.AppendFormat("; its rebuild failed{}{}", why.IsEmpty() ? "" : ": ", why);
+				rebuildFailure = why.IsEmpty() ? FString("it failed") : std::move(why);
+				asset.Build = EEnsureResult::Failed;
 				break;
 			}
 		}
-		if (!asset.Chunks.bWritten)
+		if (rebuildFailure)
+		{
+			// The rebuild is a build step like step 6's, and a failed one is BUILD001 with its failure text wherever it fails
+			// (stage-1 orchestrator decision 3); only a copy that fails on its own below is uncoded.
+			problems.Add(MakeProblem(Build001, asset.Data.MountPath, FString::Format("its build failed: {} (it was built again because its "
+				"DDC value could not be copied: {})", *rebuildFailure, asset.Chunks.Error)));
+		}
+		else if (!asset.Chunks.bWritten)
 		{
 			problems.Add(MakeProblem(0u, asset.Data.MountPath, FString::Format("its chunks cannot be copied: {}", asset.Chunks.Error)));
-			if (problems.ShouldStop())
-			{
-				break;
-			}
+		}
+		if (!asset.Chunks.bWritten && problems.ShouldStop())
+		{
+			break;
 		}
 	}
 
