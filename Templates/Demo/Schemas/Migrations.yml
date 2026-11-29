@@ -1,4 +1,5 @@
 FormatVersion: 1
 Applied:
+  - documents.material
   - material-refs
   - metas

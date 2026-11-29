@@ -318,7 +318,7 @@ TEST(AssetImporterTest, AnalyzedDemoFilesCommitWithResolvedEdges)
 	constexpr FStringLiteral Model = "/Project/Models/Duck/Duck.gltf";
 	constexpr FStringLiteral Buffer = "/Project/Models/Duck/Duck0.bin";
 	constexpr FStringLiteral Texture = "/Project/Models/Duck/DuckCM.png";
-	constexpr FStringLiteral Material = "/Project/Models/Duck/Duck_mat0.frtmat.yml";
+	constexpr FStringLiteral Material = "/Project/Models/Duck/Duck_mat0.frt";
 	constexpr FStringLiteral InputMap = "/Project/Input/IAM_Editor.frtinputmap";
 	constexpr FStringLiteral Action = "/Project/Input/IA_MoveUp.frtinputaction";
 
