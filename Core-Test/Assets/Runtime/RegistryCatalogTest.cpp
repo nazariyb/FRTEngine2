@@ -16,11 +16,14 @@
 //   edges without Path (a material's `base:`), transitively - C -> B -> A: a change of A notes A, B and C, also when A is
 //   removed and added again - and nothing else: an unrelated record is not noted, a Build|Path edge (a legacy texture path)
 //   propagates nothing, a cycle ends; and InputsOf folds in its upstreams' InputsOf, so a loaded dependent is listed when
-//   its base's inputs change and not for its base's label-only edit.
+//   its base's inputs change and not for its base's label-only edit - with no depth cap (a head 70 bases above a rewritten
+//   base is listed) and each upstream folded once however many paths reach it (a lattice of shared upstreams 24 levels
+//   deep, 2^24 paths, is asked about and drained in well under a second).
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "Assets/Registry/AssetRegistryTestAccess.h"
@@ -33,6 +36,7 @@
 #include "Assets/Registry/RegistryStore.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Jobs/WorkerPool.h"
+#include "Platform/Timestamp.h"
 #include "Reflect/TypeRegistry.h"
 
 using namespace frt;
@@ -67,6 +71,21 @@ void UpsertMaterial (SRegistryDelta& Delta, FStringView Path, const std::optiona
 	{
 		SEdgeDecl edge = MakeEdge(SAssetId { *Base, 0u }, EDepFlags::Build);
 		edge.FieldPath = FString("base");
+		record.Edges.push_back(std::move(edge));
+	}
+	Delta.RecordUpserts.push_back(std::move(record));
+}
+
+// A record with several upstreams (Build | Declared edges without Path, by GUID): no material has two bases, but the fold
+// is generic (decision 13: M9a's imported bases and EntityChunk prefabs reuse it), and the catalog reads no field path.
+void UpsertWithUpstreams (SRegistryDelta& Delta, FStringView Path, std::span<const SGuid> Upstreams, uint64 Size = 100u)
+{
+	Delta.FileUpserts.push_back(MakeFile(Path, Size));
+	SRecordUpsert record = MakeRecord(Path, reflect::core_types::Get().Material, "Document");
+	for (const SGuid& upstream : Upstreams)
+	{
+		SEdgeDecl edge = MakeEdge(SAssetId { upstream, 0u }, EDepFlags::Build);
+		edge.FieldPath = FString::Format("upstreams[{}]", record.Edges.size());
 		record.Edges.push_back(std::move(edge));
 	}
 	Delta.RecordUpserts.push_back(std::move(record));
@@ -520,6 +539,144 @@ TEST(RegistryCatalog, ALoadedDependentIsListedWhenItsBasesInputsChangeAndNotForA
 		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
 	}
 	EXPECT_EQ(Sorted(drain()), Sorted(Ids({ chains.F, chains.G }))) << "a loaded cycle: each folds the other, and the walk ends";
+
+	registry.Quiesce();
+	registry.ShutDown();
+}
+
+// M7 decision 13 has no depth cap: a loaded head 70 bases above a base (M0 -> M1 -> ... -> M70) folds that base's inputs
+// in, so a rewrite of M70 lists M0 beside its 69 noted dependents and itself, and a label-only edit of M70 (no build reads
+// it) lists all but the loaded head.
+TEST(RegistryCatalog, AHeadSeventyBasesAboveARewrittenBaseIsListedAndNotForItsLabelOnlyEdit)
+{
+	test::rules::CRulesTree tree("Каталог ланцюг 链");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	CRegistryCatalog catalog(registry);
+	constexpr uint32 Depth = 70u;
+	std::vector<FString> paths;
+	std::vector<SGuid> guids;
+	for (uint32 i = 0u; i <= Depth; ++i)
+	{
+		paths.push_back(FString::Format("/Project/M/Chain{:02}.frt", i));
+		guids.push_back(MakeProvisionalGuid(paths.back().View()));
+	}
+	{
+		SRegistryDelta delta;
+		for (uint32 i = 0u; i <= Depth; ++i)
+		{
+			UpsertMaterial(delta, paths[i].View(), i < Depth ? std::optional<SGuid>(guids[i + 1u]) : std::nullopt);
+		}
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	const auto drain = [&]
+	{
+		std::vector<SAssetId64> changed;
+		catalog.Tick(EPumpScope::Frame);
+		catalog.DrainChanged([&] (SAssetId64 Id) { changed.push_back(Id); });
+		return changed;
+	};
+	(void)drain();
+	const SAssetId64 head = Id64Of(guids[0]);
+	ASSERT_TRUE(catalog.Find(head).has_value());
+
+	{
+		SRegistryDelta delta;
+		UpsertMaterial(delta, paths[Depth].View(), std::nullopt, 200u);
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	std::vector<SAssetId64> changed = drain();
+	EXPECT_EQ(changed.size(), Depth + 1u);
+	EXPECT_NE(std::find(changed.begin(), changed.end(), head), changed.end()) << "M0's InputsOf folds M70's, 70 bases down";
+
+	{
+		SRegistryDelta delta;
+		UpsertMaterial(delta, paths[Depth].View(), std::nullopt, 200u, { FString("Deep") });
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	changed = drain();
+	EXPECT_EQ(changed.size(), Depth) << "every noted record but the loaded head, whose inputs did not change";
+	EXPECT_EQ(std::find(changed.begin(), changed.end(), head), changed.end());
+
+	registry.Quiesce();
+	registry.ShutDown();
+}
+
+// M7 decision 13's fold reads each upstream once, however many paths reach it: a lattice 24 levels deep whose records each
+// name both records of the level below (49 records; 2^24 paths from the top to the bottom record) folds the bottom in
+// once, so its rewrite lists the loaded top beside the 48 noted records. Asking for the top and draining its change take
+// well under a second: a walk per path visits about 2^25 records each time (9.2 s in Development for the walk this fold
+// replaced: Find 5.4 s, the drain 3.8 s; 13 ms for the whole test now). The bound is a complexity check with orders of
+// magnitude of room, not a timing guard.
+TEST(RegistryCatalog, ALatticeOfSharedUpstreamsFoldsEachOnceAndItsBottomsRewriteListsItsTop)
+{
+	test::rules::CRulesTree tree("Каталог ґратка 格");
+	tree.WriteEngineRules("FormatVersion: 1\n");
+	tree.WriteProjectRules("FormatVersion: 1\n");
+	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 2u });
+	SAssetRegistryDesc desc;
+	desc.Mounts = std::make_shared<const CMountTable>(tree.Resolve());
+	desc.Pool = &pool;
+	CAssetRegistry registry(std::move(desc));
+	registry.Start();
+	ASSERT_TRUE(registry.WaitForInitialScan(60.0));
+	CRegistryCatalog catalog(registry);
+	constexpr uint32 Levels = 24u;
+	const FString bottomPath("/Project/L/Bottom.frt");
+	const SGuid bottom = MakeProvisionalGuid(bottomPath.View());
+	std::vector<FString> paths;
+	std::vector<SGuid> guids;   // level i's two records at 2i and 2i + 1
+	for (uint32 i = 0u; i < Levels; ++i)
+	{
+		for (const char side : { 'a', 'b' })
+		{
+			paths.push_back(FString::Format("/Project/L/{:02}{}.frt", i, side));
+			guids.push_back(MakeProvisionalGuid(paths.back().View()));
+		}
+	}
+	{
+		SRegistryDelta delta;
+		UpsertWithUpstreams(delta, bottomPath.View(), {});
+		for (uint32 i = 0u; i < 2u * Levels; ++i)
+		{
+			const uint32 level = i / 2u;
+			const std::vector<SGuid> below = level + 1u < Levels ? std::vector<SGuid> { guids[2u * level + 2u], guids[2u * level + 3u] }
+				: std::vector<SGuid> { bottom };
+			UpsertWithUpstreams(delta, paths[i].View(), below);
+		}
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	const auto drain = [&]
+	{
+		std::vector<SAssetId64> changed;
+		catalog.Tick(EPumpScope::Frame);
+		catalog.DrainChanged([&] (SAssetId64 Id) { changed.push_back(Id); });
+		return changed;
+	};
+	(void)drain();
+	const SAssetId64 top = Id64Of(guids[0]);
+	const uint64 findStart = platform::ReadTimestamp();
+	ASSERT_TRUE(catalog.Find(top).has_value());
+	const double findSeconds = platform::TimestampToSeconds(platform::ReadTimestamp() - findStart);
+
+	{
+		SRegistryDelta delta;
+		UpsertWithUpstreams(delta, bottomPath.View(), {}, 200u);
+		SAssetRegistryTestAccess::Commit(registry, std::move(delta));
+	}
+	const uint64 drainStart = platform::ReadTimestamp();
+	const std::vector<SAssetId64> changed = drain();
+	const double drainSeconds = platform::TimestampToSeconds(platform::ReadTimestamp() - drainStart);
+	EXPECT_EQ(changed.size(), 2u * Levels + 1u) << "the bottom and every record above it, each once";
+	EXPECT_NE(std::find(changed.begin(), changed.end(), top), changed.end()) << "the top folds the bottom in";
+	EXPECT_LT(findSeconds + drainSeconds, 1.0) << "Find " << findSeconds << " s, drain " << drainSeconds << " s";
 
 	registry.Quiesce();
 	registry.ShutDown();

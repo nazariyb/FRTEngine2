@@ -52,9 +52,6 @@ constexpr EDepFlags UpstreamExclude = EDepFlags::Path;
 	return HasAllFlags(Flags, UpstreamRequire) && !HasAnyFlags(Flags, UpstreamExclude);
 }
 
-// How deep InputsOf follows upstreams (a chain of bases): what lies deeper is not folded in (no content comes near it).
-constexpr size_t MaxUpstreamDepth = 64u;
-
 // A few words hashed as one.
 class CWords
 {
@@ -218,18 +215,15 @@ struct CRegistryCatalog::SImpl
 	 * changes (a type's schema, a builder) reach a slot through the module barrier (decision 24), not through this.
 	 * Owners, when given, caches the file part by asset row within one view.
 	 *
-	 * Its upstreams' too (M7 decision 13): the InputsOf of each resolved upstream edge's target (a material's base, and its
-	 * base's in turn) is folded in, since its build reads their outputs, so a base's edit changes its dependents' InputsOf
-	 * and the manager reloads them as it reloads a saved file. A target already on the path from the asset is skipped (a
-	 * cycle ends), and only the path counts: the value does not depend on the order the edges are visited in.
+	 * Its upstreams' too (M7 decision 13): its build reads their outputs (a material's base, and its base's in turn), so
+	 * the own part (OwnInputsOf) of every record its resolved upstream edges reach, transitively, is folded in - a base's
+	 * edit changes its dependents' InputsOf, and the manager reloads them as it reloads a saved file. Each record reached
+	 * counts once, by its id, and the parts are summed: a visited set ends a cycle, reads a base that several upstreams
+	 * share once (no walk per path, so a lattice of shared upstreams costs its records, not its paths), and leaves no depth
+	 * cap behind which a deep base's edit would go unseen; and the value does not depend on the order the edges are
+	 * visited in. A record without upstream edges has its own part alone (and allocates nothing for the walk).
 	 */
 	[[nodiscard]] uint64 InputsOf (SAssetId64 Id, std::unordered_map<uint32, uint64>* Owners) const
-	{
-		std::vector<uint64> path;
-		return InputsOf(Id, Owners, path);
-	}
-
-	[[nodiscard]] uint64 InputsOf (SAssetId64 Id, std::unordered_map<uint32, uint64>* Owners, std::vector<uint64>& Path) const
 	{
 		const CRegistryView& view = View();
 		const std::optional<SRecordId> record = view.Find(Id);
@@ -237,27 +231,58 @@ struct CRegistryCatalog::SImpl
 		{
 			return NoRecord;
 		}
-		const SRegistryTables& tables = GetTables(view);
-		const SRecordId owner = view.GetOwner(*record);
-		CWords words;
-		if (record->IsSubEntry())
+		std::vector<SRecordId> frontier;
+		const uint64 own = OwnInputsOf(*record, Owners, frontier);
+		if (frontier.empty())
 		{
-			const uint32 sub = record->Value & ~SubEntryBit;
+			return own;
+		}
+		std::unordered_set<uint32> visited { record->Value };
+		uint64 upstreamSum = 0u;
+		while (!frontier.empty())
+		{
+			const SRecordId upstream = frontier.back();
+			frontier.pop_back();
+			if (!visited.insert(upstream.Value).second || !view.IsValid(upstream))
+			{
+				continue;
+			}
+			CWords fold;
+			fold.Add(IdOf(upstream).Value);
+			fold.Add(OwnInputsOf(upstream, Owners, frontier));
+			upstreamSum += fold.Hash();
+		}
+		CWords words;
+		words.Add(own);
+		words.Add(upstreamSum);
+		return words.Hash() | 1u;   // never NoRecord
+	}
+
+	// InputsOf's own part of one valid record, its upstreams left out (the whole InputsOf of a record without any); the
+	// records its resolved upstream edges reach are added to Upstreams.
+	[[nodiscard]] uint64 OwnInputsOf (SRecordId Record, std::unordered_map<uint32, uint64>* Owners, std::vector<SRecordId>& Upstreams) const
+	{
+		const CRegistryView& view = View();
+		const SRegistryTables& tables = GetTables(view);
+		const SRecordId owner = view.GetOwner(Record);
+		CWords words;
+		if (Record.IsSubEntry())
+		{
+			const uint32 sub = Record.Value & ~SubEntryBit;
 			words.Add(static_cast<uint64>(tables.SubEntries.Type[sub]));
 			words.Add(static_cast<uint64>(tables.SubEntries.Flags[sub] & ~VolatileFlags));
 			words.AddText(tables.Names.Get(tables.SubEntries.Key[sub]));   // a sub-entry's label enters its build key
 		}
 		else
 		{
-			const uint32 count = tables.Assets.NumSubs[record->Value];
-			words.Add(count != 0u ? static_cast<uint64>(tables.SubEntries.Type[tables.Assets.FirstSub[record->Value]]) : 0u);   // row type
+			const uint32 count = tables.Assets.NumSubs[Record.Value];
+			words.Add(count != 0u ? static_cast<uint64>(tables.SubEntries.Type[tables.Assets.FirstSub[Record.Value]]) : 0u);   // row type
 		}
 		// Its edges, as they resolve now, in any order (a compaction may reorder them): a resolution that changed changes its
 		// closure and its build's path inputs. What the source wrote changes with the source, which the file's stat covers.
 		uint64 edgeSum = 0u;
 		uint64 edgeCount = 0u;
-		std::vector<SAssetId64> upstreams;
-		view.ForEachDependency(*record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+		view.ForEachDependency(Record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
 		{
 			CWords edge;
 			edge.AddBytes(Edge.TargetId.Guid.Bytes);
@@ -270,31 +295,12 @@ struct CRegistryCatalog::SImpl
 			++edgeCount;
 			if (IsUpstreamEdge(Edge.Flags) && Edge.To.IsValid())
 			{
-				upstreams.push_back(IdOf(Edge.To));
+				Upstreams.push_back(Edge.To);
 			}
 		});
 		words.Add(edgeSum);
 		words.Add(edgeCount);
 		words.Add(FileInputsOf(owner, Owners));
-		// The upstreams' inputs, summed (any order), each computed below this asset on the path. Most records have none: they
-		// touch no path (and allocate nothing for it).
-		if (!upstreams.empty())
-		{
-			uint64 upstreamSum = 0u;
-			Path.push_back(Id.Value);
-			for (const SAssetId64 upstream : upstreams)
-			{
-				if (upstream.IsValid() && Path.size() < MaxUpstreamDepth && std::find(Path.begin(), Path.end(), upstream.Value) == Path.end())
-				{
-					CWords fold;
-					fold.Add(upstream.Value);
-					fold.Add(InputsOf(upstream, Owners, Path));
-					upstreamSum += fold.Hash();
-				}
-			}
-			Path.pop_back();
-			words.Add(upstreamSum);
-		}
 		return words.Hash() | 1u;   // never NoRecord
 	}
 
