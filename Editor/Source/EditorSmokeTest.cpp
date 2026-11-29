@@ -720,9 +720,11 @@ void CEditorSmokeTest::UpdateMaterialReload (CEngine& Engine)
 
 void CEditorSmokeTest::ArmMaterialEntriesCheck (CEngine& Engine, FStringView After)
 {
-	// One still pending waits for the newer event's Update too.
+	// The check runs at the end of this frame's Update (or the next rendered one), where the GPU scene has just written the
+	// entries and no Pump has run since: a Finalize in the next frame's Pump cannot make it see a material no Update has
+	// seen. One still pending waits for the newer event's Update too.
 	EntriesCheckAfter = EntriesCheckAfter.IsEmpty() ? FString(After) : FString::Format("{} and {}", EntriesCheckAfter, After);
-	EntriesCheckUpdates = Engine.GetRenderer()->GetScene().GetUpdateCount();
+	Engine.GetRenderer()->GetScene().RequestMaterialEntriesCheck();
 }
 
 void CEditorSmokeTest::UpdateMaterialEntriesCheck (CEngine& Engine)
@@ -731,14 +733,13 @@ void CEditorSmokeTest::UpdateMaterialEntriesCheck (CEngine& Engine)
 	{
 		return;
 	}
-	const graphics::CGpuScene& scene = Engine.GetRenderer()->GetScene();
-	if (scene.GetUpdateCount() <= EntriesCheckUpdates)
+	const std::optional<graphics::CGpuScene::SMaterialEntriesCheck>& check = Engine.GetRenderer()->GetScene().GetRequestedMaterialEntriesCheck();
+	if (!check.has_value())
 	{
 		return;   // no rendered Update since the event: the GPU scene has not seen it yet
 	}
-	const graphics::CGpuScene::SMaterialEntriesCheck check = scene.CheckMaterialEntries();
-	Check(check.Mismatched == 0u, FString::Format("material entries: {} checked after {}{}{}", check.Checked, EntriesCheckAfter,
-		check.Mismatched != 0u ? FString::Format(", {} differ; first: ", check.Mismatched) : FString(), check.FirstMismatch));
+	Check(check->Mismatched == 0u, FString::Format("material entries: {} checked after {}{}{}", check->Checked, EntriesCheckAfter,
+		check->Mismatched != 0u ? FString::Format(", {} differ; first: ", check->Mismatched) : FString(), check->FirstMismatch));
 	EntriesCheckAfter.Clear();
 }
 
@@ -1087,7 +1088,7 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	{
 		StartFrame = Engine.GetFrameIndex();
 		// The edit world was built before the first frame (CEditor::StartUp): the GPU scene's material entries are checked
-		// once a rendered Update has seen it.
+		// at the end of the first rendered Update, which has seen it.
 		ArmMaterialEntriesCheck(Engine, "the world was built");
 	}
 	const uint64 frame = Engine.GetFrameIndex() - StartFrame;

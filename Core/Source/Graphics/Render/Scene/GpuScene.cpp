@@ -1188,6 +1188,15 @@ bool CGpuScene::Update (CRenderContext& Context)
 	Stats.TexturesPending = Textures.GetPendingCount();
 	Stats.TextureBytes = Textures.GetResidentBytes();
 
+#if FRT_WITH_DEV_TOOLS
+	// A requested check of the material entries (asset-manager M7 decision 24), now that this Update wrote them and before
+	// the next frame's Pump may write a material again (RequestMaterialEntriesCheck).
+	if (bMaterialEntriesCheckRequested)
+	{
+		bMaterialEntriesCheckRequested = false;
+		RequestedMaterialEntriesCheck = CheckMaterialEntries();
+	}
+#endif
 	return bChanged;
 }
 

@@ -69,10 +69,11 @@ class CEditor;
  * read-only process, draws its rows, filters by code, and its "Go to" lists an entry's asset in the
  * Assets panel.
  *
- * And the GPU scene's material table against the material bridge (asset-manager M7 decision 24): on the first frame after
- * a rendered Update that followed the world's build, each module reload and the material reload, every live bridge
- * material with a GPU entry has its entry's Version and table row (CGpuScene::CheckMaterialEntries): "[smoke] ok material
- * entries: <n> checked after <what>", n a count FRT.bat verify records per template.
+ * And the GPU scene's material table against the material bridge (asset-manager M7 decision 24): at the end of the first
+ * rendered Update that followed the world's build, each module reload and the material reload, before any Pump can write
+ * a material again (CGpuScene::RequestMaterialEntriesCheck), every live bridge material with a GPU entry has its entry's
+ * Version and table row (CGpuScene::CheckMaterialEntries), reported the frame after: "[smoke] ok material entries: <n>
+ * checked after <what>", n a count FRT.bat verify records per template.
  */
 class CEditorSmokeTest
 {
@@ -115,8 +116,8 @@ private:
 	void EditMaterial (CEngine& Engine);
 	// Each frame after EditMaterial until its Version rose (then the value and the address) or the deadline passed.
 	void UpdateMaterialReload (CEngine& Engine);
-	// The GPU scene's material entries checked (CGpuScene::CheckMaterialEntries) on the first frame after the next rendered
-	// Update: armed after the world's build, a module reload, the material reload.
+	// The GPU scene's material entries checked (CGpuScene::CheckMaterialEntries) at the end of the next rendered Update and
+	// reported the frame after: armed after the world's build, a module reload, the material reload.
 	void ArmMaterialEntriesCheck (CEngine& Engine, FStringView After);
 	void UpdateMaterialEntriesCheck (CEngine& Engine);
 	void EditShaderInclude (CEngine& Engine);
@@ -162,7 +163,6 @@ private:
 	uint64 MaterialDeadline = 0u;              // platform::ReadTimestamp ticks
 	// ---- the material entries' check (CGpuScene::CheckMaterialEntries) ----
 	FString EntriesCheckAfter;                 // what it follows ("the world was built"); empty: none armed
-	uint64 EntriesCheckUpdates = 0u;           // the GPU scene's Updates when it was armed
 	std::filesystem::path EditedInclude;
 	uint32 IncludePrograms = 0u;               // programs that read EditedInclude
 	uint64 HotReloads = 0u;                    // the pipeline library's count before the edit
