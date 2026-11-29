@@ -1188,8 +1188,10 @@ package), and loaded through the streamable manager into one live `graphics::SMa
   fails after a DDC value could not be copied. A record whose importer this build has and which names no build for it (a
   leftover `.frtmat.yml`) is excluded, the report saying why, and ships raw, where nothing loads it; a record whose
   importer this build lacks is not excluded and fails with `BUILD001`. A `MIG002` warning or a `REF007` info fails no
-  cook, and the cook does not refuse a project behind (`MIG001`) in M7: its `.frtmat.yml` records are excluded as
-  above.
+  cook, and the cooker adds no `MIG001` check of its own in M7: AssetTool's gate still refuses a writing cook of a
+  project behind, as it refuses every writing verb ("The meta verbs"), so `FRT.bat assets cook` and `FRT.bat package`
+  stop there while the gate is on; a cook that runs anyway (`--ci`, `-Assets:ReadOnly=1`, or the gate off) excludes
+  the root's `.frtmat.yml` records as above.
 - **`AssetRegistry.bin`** (design §5.10; format 2 since M7): a header with its XXH3 and a 15-entry section table, each section
   16-byte aligned with its own XXH3: `IDS`, `RECORDS`, `REMOVES`, `HARDDEPS`, `CLOSURE`, `ALIASES`, `PATHS`, `PRIMARY`,
   `BUNDLES`, `TYPES`, `TYPETABLES`, `ROWTABLES`, `NAMES`, `STRINGS`, `CHUNKS`. `CookId` is the BLAKE3-160 of `CHUNKS`.
