@@ -6,7 +6,8 @@
 
 /**
  * The two material migrations (AssetManager-Design §14.1, §14.8; M7 decisions 15-18, 36; piece D7), each a step of the
- * migrate table (Migrations.h, SMigrationStep::Run) run per repository root, dev only:
+ * migrate table (Migrations.h: material-refs' SMigrationStep::Run, documents.material's SMigrationPart::Run) run per
+ * repository root, dev only:
  * - `migrate material-refs` (decision 17): every `.frtmat.yml` not yet at v4 rewritten as decision 16's state between the
  *   two migrations (the legacy header `version: 4` and `name:`, then the canonical v4 body with `$asset` references),
  *   after LegacyMaterialReader's read and ConvertLegacyMaterialTree's (the registry's path index as resolver) agree, field

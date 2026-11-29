@@ -26,8 +26,9 @@
  * text. A step this engine does not know (the file of a newer engine) is kept as it is when the file is written again.
  *
  * Here: the step table, the file's reading and writing, which required steps a root lacks, and the gate's switch.
- * `migrate` runs the steps through the table (SMigrationStep::Run over an SMigrateContext; M7 decision 19: MetaVerbs.h's
- * MigrateMetas, Meta/MigrateMaterials.h's MigrateMaterialRefs and MigrateDocumentsMaterial); `validate` reports a root
+ * `migrate` runs the steps through the table (SMigrationStep::Run, or each part's SMigrationPart::Run, over an
+ * SMigrateContext; M7 decision 19: MetaVerbs.h's MigrateMetas, Meta/MigrateMaterials.h's MigrateMaterialRefs and, as the
+ * part documents.material, MigrateDocumentsMaterial); `validate` reports a root
  * that lacks one as MIG001 (Validation.h). The gate itself is the hosts' (FindMigrationGap, IsMigrationGateOn): CEngine opens a project behind
  * read-only and logs MIG001, the editor alone asks in a dialog (never in a scripted run), the project manager offers
  * the migration, and AssetTool refuses a writing run of every verb but `migrate` with exit code 1.
@@ -52,19 +53,6 @@ class IVcsProvider;
 // "Schemas/Migrations.yml", relative to a repository root, as diagnostics name it (File).
 inline constexpr FStringLiteral MigrationsFile = "Schemas/Migrations.yml";
 inline constexpr uint32 MigrationsFormatVersion = 1u;
-
-/**
- * A part of a step that migrates per kind (M7 decision 19: `documents` has `material` from M7 and `input` from M10): the
- * ledger records each available part by its Recorded name ("documents.material"), and GetMissingMigrations asks for each
- * available part's, so a root lacking one is MIG001.
- */
-struct SMigrationPart
-{
-	FStringLiteral Name;        // "material"
-	FStringLiteral Recorded;    // "documents.material": the name Schemas/Migrations.yml lists
-	FStringLiteral Milestone;   // "M7"
-	bool bAvailable = false;
-};
 
 /**
  * Where a step writes what it reports (AssetTool's commandlet context, a test's collector): the same three streams as
@@ -117,9 +105,27 @@ struct SMigrateResult
 };
 
 /**
+ * A part of a step that migrates per kind (M7 decision 19: `documents` has `material` from M7 and `input` from M10): the
+ * ledger records each available part by its Recorded name ("documents.material"), and GetMissingMigrations asks for each
+ * available part's, so a root lacking one is MIG001. Run: the part's function (null while it is unavailable, and for a
+ * dev-only migration in a build without FRT_WITH_DEV_TOOLS); the dispatcher runs each available part of a step in order
+ * and records each one that is complete on its own, so one kind left for a person keeps no other kind's record back.
+ */
+struct SMigrationPart
+{
+	FStringLiteral Name;        // "material"
+	FStringLiteral Recorded;    // "documents.material": the name Schemas/Migrations.yml lists
+	FStringLiteral Milestone;   // "M7"
+	bool bAvailable = false;
+	SMigrateResult (*Run) (const SMigrateContext& Context) = nullptr;
+};
+
+/**
  * Every step §14.8 names, in the order `migrate --all` runs them. bAvailable: this engine can run it (and so requires it of
  * every root); the others are named so that `migrate <step>` can say which milestone brings it. Parts: a step that
- * migrates per kind (empty: the step is recorded under its Name). Run: the step's function (null while it is unavailable).
+ * migrates per kind (empty: the step is recorded under its Name). Run: the step's function (null while it is unavailable,
+ * for a step with Parts, whose parts carry theirs, and for a dev-only migration in a build without FRT_WITH_DEV_TOOLS,
+ * where the hosts' gate reads the table and no AssetTool runs it).
  */
 struct SMigrationStep
 {
