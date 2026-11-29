@@ -2379,8 +2379,16 @@ class Gate:
         content = self.check_headless_engine_content(output) if headless else ''
         return '; '.join(filter(None, (str(output), materials, content)))
 
-    # A material document's type line (M7: `$type: frt.Material`), and the legacy material files no package may hold.
-    MATERIAL_TYPE_LINE = re.compile(rb'^\$type:[ \t]*frt\.Material[ \t]*\r?$', re.MULTILINE)
+    # A material document's type line (M7: `$type: frt.Material`), in every spelling the full parse reads as one, not only
+    # the canonical one ScanDocumentHeader trusts: the key or the name quoted (single or double), a trailing comment, any
+    # line of the root. A UTF-8 byte order mark before the first line is stripped first (is_material_document), as
+    # ParseYaml strips it.
+    MATERIAL_TYPE_LINE = re.compile(rb'^(["\']?)\$type\1:[ \t]+(["\']?)frt\.Material\2(?:[ \t]+#[^\r\n]*)?[ \t]*\r?$', re.MULTILINE)
+
+    @classmethod
+    def is_material_document(cls, data):
+        """True when a document's bytes declare `$type: frt.Material` (MATERIAL_TYPE_LINE, after a leading UTF-8 BOM)."""
+        return cls.MATERIAL_TYPE_LINE.search(data[3:] if data.startswith(b'\xef\xbb\xbf') else data) is not None
 
     def check_package_materials(self, output, name, cook):
         """M7 (decisions 11, 35; piece V7): a package's materials ship cooked. Its cook (Cook, the COOK_LINE match of FRT.bat
@@ -2400,7 +2408,7 @@ class Gate:
                              f'{materials} materials (BASE_COOKED, COOK_MATERIALS)')
         legacy = sorted(str(p.relative_to(output)) for p in output.rglob('*.frtmat.yml'))
         documents = [p for p in output.rglob('*.frt') if p.is_file()]
-        sources = sorted(str(p.relative_to(output)) for p in documents if self.MATERIAL_TYPE_LINE.search(p.read_bytes()))
+        sources = sorted(str(p.relative_to(output)) for p in documents if self.is_material_document(p.read_bytes()))
         if legacy or sources:
             stray = legacy + sources
             raise StepFailed(f'{len(stray)} material source(s) in the package, e.g. {stray[0]}: materials ship cooked (CookedSources.txt)')
