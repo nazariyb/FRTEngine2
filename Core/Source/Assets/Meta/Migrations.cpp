@@ -58,7 +58,7 @@ constexpr SMigrationStep Steps[] =
 {
 	{ "metas", "M4", true, {}, &RunMigrateMetasStep },
 	{ "material-refs", "M7", true, {}, MaterialRefsRun },
-	{ "documents", "M7", false, DocumentsParts },
+	{ "documents", "M7", true, DocumentsParts },
 	{ "texture-colorspaces", "M8", false },
 	{ "model-materials", "M9a", false },
 };
