@@ -772,7 +772,7 @@ void CRenderer::PrepareScene ()
 	frt_assert(bCommandListRecording);
 	// The programs the file watcher reported changed (dev builds), built again before the scene and
 	// the views use them. A material's reload is the asset pipeline's (asset-manager M7 decision 23):
-	// its Finalize writes the live object, which the GPU scene sees by its Version.
+	// its Finalize writes the live object, which the GPU scene sees by its Version (below).
 	if (Pipelines.RebuildChangedPrograms())
 	{
 		ResetAccumulation();
@@ -797,6 +797,12 @@ void CRenderer::PrepareScene ()
 		if (Scene->Update(context))
 		{
 			++SceneEpoch;
+		}
+		// A material the scene already drew was reloaded (its Version moved, M7 decision 23): every view's histories restart,
+		// as for a rebuilt program, before any view renders this frame.
+		if (Scene->HasMaterialVersionChanged())
+		{
+			ResetAccumulation();
 		}
 	}
 

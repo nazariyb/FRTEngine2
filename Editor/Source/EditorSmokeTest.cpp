@@ -32,6 +32,7 @@
 #include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/StreamableManager.h"
+#include "Assets/Types/MaterialType.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Config/Config.h"
 #include "Containers/String.h"
@@ -45,6 +46,7 @@
 #include "Graphics/Camera.h"
 #include "Graphics/Render/MaterialLibrary.h"
 #include "Graphics/Render/Renderer.h"
+#include "Graphics/Render/Scene/GpuScene.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
 #include "Platform/Timestamp.h"
@@ -648,6 +650,20 @@ void CEditorSmokeTest::BeginFileEdits (CEngine& Engine)
 		}
 	});
 	Check(EditedMaterial != nullptr, "the project has a material loaded from its Content/");
+	// It loaded as an frt.Material asset (M7): the material bridge holds its live object, and must hold that very address
+	// after the reload (decision 4).
+	if (const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge(); bridge != nullptr && EditedMaterial != nullptr)
+	{
+		bridge->ForEachLive([&] (assets::SAssetId64 Id, const assets::SMaterialBridgeEntry& Entry)
+		{
+			if (Entry.Shared.GetRawIgnoringLifetime() == EditedMaterial)
+			{
+				EditedMaterialId = Id;
+			}
+		});
+	}
+	Check(EditedMaterialId.IsValid(), FString::Format("the material bridge holds {} (an frt.Material asset)", EditedMaterial != nullptr
+		? FString::FromPath(EditedMaterial->SourcePath.filename()) : FString("no material")));
 	// The copies alone: the engine checkout's files (its Editor/Config, say) stay unwatched.
 	WatchFiles(Engine, true, { paths::GetProjectDir(), paths::GetShaderRootDir() });
 }
@@ -659,7 +675,8 @@ void CEditorSmokeTest::EditMaterial (CEngine& Engine)
 		return;
 	}
 	// The file's roughness line rewritten through the scratch copy's asset writer (WriteMaterialRoughness): the reload
-	// then runs through the asset pipeline (the registry's delta, a shadow load, Finalize into the same live object).
+	// then runs through the asset pipeline (the registry's delta, a shadow load, Finalize into the same live object), in
+	// some later frame: UpdateMaterialReload polls for it (M7 decision 23).
 	const std::filesystem::path file = EditedMaterial->SourcePath;
 	const float roughness = EditedMaterial->Roughness < 0.5f ? 0.75f : 0.25f;
 	MaterialVersion = EditedMaterial->Version;
@@ -668,17 +685,61 @@ void CEditorSmokeTest::EditMaterial (CEngine& Engine)
 	Check(why.IsEmpty(), FString::Format("{} rewritten with roughness {}{}{}", FString::FromPath(file.filename()), roughness,
 		why.IsEmpty() ? "" : ": ", why));
 	FlushWatcher(Engine, file.parent_path(), "the material's change");
+	bAwaitingMaterialReload = why.IsEmpty();
+	MaterialEditFrame = Engine.GetFrameIndex();
+	MaterialDeadline = platform::MakeDeadline(DataEditTimeoutSeconds);
 }
 
-void CEditorSmokeTest::CheckMaterialReloaded ()
+void CEditorSmokeTest::UpdateMaterialReload (CEngine& Engine)
 {
-	if (!bCanEditFiles || EditedMaterial == nullptr)
+	if (!bAwaitingMaterialReload)
 	{
 		return;
 	}
-	Check(EditedMaterial->Version > MaterialVersion && EditedMaterial->Roughness == EditedRoughness,
-		FString::Format("{} reloaded: version {} -> {}, roughness {}", FString::FromPath(EditedMaterial->SourcePath.filename()),
-			MaterialVersion, EditedMaterial->Version, EditedMaterial->Roughness));
+	const FString file = FString::FromPath(EditedMaterial->SourcePath.filename());
+	const uint64 frames = Engine.GetFrameIndex() - MaterialEditFrame;
+	if (EditedMaterial->Version <= MaterialVersion)
+	{
+		if (platform::ReadTimestamp() >= MaterialDeadline)
+		{
+			Check(false, FString::Format("{} reloaded within {} s: its version is still {} (it was {} before the edit) after {} frames", file,
+				DataEditTimeoutSeconds, EditedMaterial->Version, MaterialVersion, frames));
+			bAwaitingMaterialReload = false;
+		}
+		return;
+	}
+	// Its Version rose: Finalize wrote the new values into the same live object, which the bridge still holds.
+	bAwaitingMaterialReload = false;
+	const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge();
+	const bool bSameAddress = bridge != nullptr && bridge->FindLive(EditedMaterialId).GetRawIgnoringLifetime() == EditedMaterial;
+	Check(EditedMaterial->Roughness == EditedRoughness && bSameAddress, FString::Format("{} reloaded: version {} -> {}, roughness {}, after {} "
+		"frames{}", file, MaterialVersion, EditedMaterial->Version, EditedMaterial->Roughness, frames, bSameAddress ? ""
+		: " (the material bridge holds another object for it)"));
+	ArmMaterialEntriesCheck(Engine, "the material reload");
+}
+
+void CEditorSmokeTest::ArmMaterialEntriesCheck (CEngine& Engine, FStringView After)
+{
+	// One still pending waits for the newer event's Update too.
+	EntriesCheckAfter = EntriesCheckAfter.IsEmpty() ? FString(After) : FString::Format("{} and {}", EntriesCheckAfter, After);
+	EntriesCheckUpdates = Engine.GetRenderer()->GetScene().GetUpdateCount();
+}
+
+void CEditorSmokeTest::UpdateMaterialEntriesCheck (CEngine& Engine)
+{
+	if (EntriesCheckAfter.IsEmpty())
+	{
+		return;
+	}
+	const graphics::CGpuScene& scene = Engine.GetRenderer()->GetScene();
+	if (scene.GetUpdateCount() <= EntriesCheckUpdates)
+	{
+		return;   // no rendered Update since the event: the GPU scene has not seen it yet
+	}
+	const graphics::CGpuScene::SMaterialEntriesCheck check = scene.CheckMaterialEntries();
+	Check(check.Mismatched == 0u, FString::Format("material entries: {} checked after {}{}{}", check.Checked, EntriesCheckAfter,
+		check.Mismatched != 0u ? FString::Format(", {} differ; first: ", check.Mismatched) : FString(), check.FirstMismatch));
+	EntriesCheckAfter.Clear();
 }
 
 void CEditorSmokeTest::EditShaderInclude (CEngine& Engine)
@@ -1025,6 +1086,9 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	if (StartFrame == 0u)
 	{
 		StartFrame = Engine.GetFrameIndex();
+		// The edit world was built before the first frame (CEditor::StartUp): the GPU scene's material entries are checked
+		// once a rendered Update has seen it.
+		ArmMaterialEntriesCheck(Engine, "the world was built");
 	}
 	const uint64 frame = Engine.GetFrameIndex() - StartFrame;
 
@@ -1454,6 +1518,7 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			}
 			T.Check(E.GetGameReloads() == T.GameReloads + 1u && E.GetGameModule().IsLoaded(), "a newer build of the game module is loaded");
 			T.Check(E.GetEditWorld().GetEntities().Count() == T.EditEntities, "... and has built the edit world again");
+			T.ArmMaterialEntriesCheck(G, "a module reload in edit mode");
 			T.Capture(G, "15_reloaded");
 			E.Execute(EEditorCommand::Play);
 		} },
@@ -1477,6 +1542,7 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 			T.Check(E.GetGameReloads() == T.GameReloads + 1u, "a newer build is loaded during play");
 			T.Check(!E.GetPlaySession().IsPlaying() && &E.GetActiveWorld() == &E.GetEditWorld(), "... which stops play");
 			T.Check(E.GetEditWorld().GetEntities().Count() == T.EditEntities, "... and builds the edit world again");
+			T.ArmMaterialEntriesCheck(G, "a module reload during play");
 			T.Capture(G, "16_reloaded_from_play");
 			E.Execute(EEditorCommand::Play);
 		} },
@@ -1510,8 +1576,8 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 		{ 1041u, "names done", [] (CEditorSmokeTest&, CEditor& E, CEngine&) { E.GetTools().SelectEntity(-1); } },
 		// ---- [Editor] SmokeTestEdits: a scratch copy's files edited, and reloaded through the watcher ----
 		{ 1050u, "file edits", [] (CEditorSmokeTest& T, CEditor&, CEngine& G) { T.BeginFileEdits(G); } },
+		// The material's reload is polled each frame from here (UpdateMaterialReload), at most DataEditTimeoutSeconds.
 		{ 1051u, "edit a material", [] (CEditorSmokeTest& T, CEditor&, CEngine& G) { T.EditMaterial(G); } },
-		{ 1060u, "material reloaded", [] (CEditorSmokeTest& T, CEditor&, CEngine&) { T.CheckMaterialReloaded(); } },
 		{ 1061u, "edit a shader include", [] (CEditorSmokeTest& T, CEditor&, CEngine& G) { T.EditShaderInclude(G); } },
 		{ 1070u, "programs rebuilt", [] (CEditorSmokeTest& T, CEditor&, CEngine& G) { T.CheckProgramsRebuilt(G); } },
 		// The lifecycle, live (§4.7): a file added with no meta gets one from this writer, through /Project's provider.
@@ -1603,6 +1669,8 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 	{
 		UpdateMetaCreation(Engine);
 	}
+	UpdateMaterialReload(Engine);
+	UpdateMaterialEntriesCheck(Engine);
 	SDataSmoke& data = GetDataSmoke();
 	const bool bDataEdits = data.Step != SDataSmoke::EStep::Idle && data.Step != SDataSmoke::EStep::Done;
 	if (bDataEdits)
@@ -1619,7 +1687,8 @@ void CEditorSmokeTest::Update (CEditor& Editor, CEngine& Engine)
 
 	// Done: quit once the captures are on disk and nothing is awaited.
 	const bool bAwaiting = MetaStep == EMetaStep::AwaitProvider || MetaStep == EMetaStep::AwaitMeta
-		|| (data.Step != SDataSmoke::EStep::Idle && data.Step != SDataSmoke::EStep::Done);
+		|| (data.Step != SDataSmoke::EStep::Idle && data.Step != SDataSmoke::EStep::Done) || bAwaitingMaterialReload
+		|| !EntriesCheckAfter.IsEmpty();
 	if (NextStep == std::size(steps) && !bFinished && !bAwaiting && !Engine.GetRenderer()->HasPendingCaptures())
 	{
 		bFinished = true;

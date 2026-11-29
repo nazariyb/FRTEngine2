@@ -29,6 +29,13 @@
 //   a stage shut down under a material library still attached to it (M7 decision 48) leaves the library detached - a later
 //   call hands out a transient of its default, its bridge no longer installed - and destroying the library afterwards
 //   touches no stage state, while every material it handed out stays valid;
+// - materials (M7 piece R7b): the exit barrier reports no leak for the material façade's materials (the Global set's) and
+//   exactly one for a material a host's TAssetPtr still holds, and after ShutDown no material bridge is installed; a stage
+//   with no renderer loads materials through a façade of its own (CEngine's HeadlessMaterials, decision 22) and its idle
+//   line counts them (`material <m>`, `sync loads 0`); a cooked-mode stage over a loose cook, given the package's mount
+//   table (CMountTable::ForPackage, decision 7), resolves a material's decided texture through its raw record to the
+//   package layout's file (decisions 10, 11); an unsaved edit of an open material document reloads the live material
+//   through a transient build (the same object, Version + 1, decisions 23 and 26) and an undo restores the file's value;
 //   a pointer released after ShutDown is a no-op; a cooked stage
 //   shuts down with Cached data and unloads every slot (the Release path); a ShutDown with no exit before it destroys a
 //   worker-built table nobody finalized through its type although its drain moved the pool's epoch, and ends while the
@@ -348,6 +355,9 @@ struct SStageWorld
 		bool bManualReads = false;
 		FStringView Variant = "base";
 		bool bLoadGame = true;
+		// Cooked mode: the stage's mount table (a package's, CMountTable::ForPackage: what the cooked raw-file resolver maps
+		// through, M7 decision 7) instead of the scratch tree's.
+		std::shared_ptr<const CMountTable> CookedMounts;
 	};
 
 	explicit SStageWorld (const std::filesystem::path& InRoot, uint32 Threads = 4u)
@@ -422,7 +432,7 @@ struct SStageWorld
 		desc.Pool = &Pool;
 		desc.Backend = Options.bManualReads ? Fake.get() : nullptr;
 		desc.bHostBackend = false;
-		desc.Mounts = Mounts;
+		desc.Mounts = Options.Mode == EAssetStageMode::Cooked && Options.CookedMounts != nullptr ? Options.CookedMounts : Mounts;
 		desc.Watcher = Options.bWatcher ? Watcher.get() : nullptr;
 		desc.Ddc = &Ddc;
 		desc.ProjectDir = Options.bProject ? ProjectDirOf(Root) : std::filesystem::path();
@@ -1009,9 +1019,10 @@ TEST_F(AssetStageFontTest, TheWaitBeforeBuildWorldCompletesAColdScanAndLogsTheLi
 }
 
 // The idle line: once the host's first BuildWorld ran (NoteWorldBuilt), the first Pump in which the front door is idle logs
-// `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>), failed <m>, sync loads <k>`, once: n counts every asset
-// published since StartUp once - the fonts read during the cold scan, which went to the soft cache since, too - d the data
-// assets and tables, r the raw files; k the loads outside a loading phase. Never before NoteWorldBuilt, never twice.
+// `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>, material <a>), failed <m>, sync loads <k>`, once: n counts
+// every asset published since StartUp once - the fonts read during the cold scan, which went to the soft cache since, too -
+// d the data assets and tables, r the raw files, a the materials (none here; the material cases count theirs); k the loads
+// outside a loading phase. Never before NoteWorldBuilt, never twice.
 TEST_F(AssetStageFontTest, TheIdleLineIsLoggedOnceAfterTheWorldIsBuiltAndCountsEveryAssetPublishedSinceStartUpByKind)
 {
 	SStageWorld::SOptions options;
@@ -1046,16 +1057,17 @@ TEST_F(AssetStageFontTest, TheIdleLineIsLoggedOnceAfterTheWorldIsBuiltAndCountsE
 	}
 	const std::vector<SNumberedLine> lines = LinesStartingWith(capture, "[assets] idle at frame ");
 	ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();
-	ASSERT_EQ(lines[0].Numbers.size(), 6u) << lines[0].Line.CStr();
+	ASSERT_EQ(lines[0].Numbers.size(), 7u) << lines[0].Line.CStr();
 	const std::vector<FString>& n = lines[0].Numbers;
-	EXPECT_EQ(lines[0].Line, FString::Format("[assets] idle at frame {}: loaded {} (data {}, raw {}), failed {}, sync loads {}\n", n[0], n[1], n[2],
-		n[3], n[4], n[5]));
+	EXPECT_EQ(lines[0].Line, FString::Format("[assets] idle at frame {}: loaded {} (data {}, raw {}, material {}), failed {}, sync loads {}\n", n[0],
+		n[1], n[2], n[3], n[4], n[5], n[6]));
 	EXPECT_EQ(lines[0].Number(0), frame);
 	EXPECT_EQ(lines[0].Number(1), 7u) << "Hero, Ammo, Blob and the four fonts";
 	EXPECT_EQ(lines[0].Number(2), 2u);
 	EXPECT_EQ(lines[0].Number(3), 5u);
-	EXPECT_EQ(lines[0].Number(4), 0u);
-	EXPECT_EQ(lines[0].Number(5), 1u);
+	EXPECT_EQ(lines[0].Number(4), 0u) << "no material";
+	EXPECT_EQ(lines[0].Number(5), 0u);
+	EXPECT_EQ(lines[0].Number(6), 1u);
 }
 
 // ---------------- Resolution (decisions 4, 5) ----------------
@@ -2394,6 +2406,283 @@ TEST_F(AssetStageTest, AnOpenDocumentsEditsLoadAsTransientBuildsAnUndoRestoresTh
 	EXPECT_EQ(World->Ddc.GetCounters().ValueWrites, ddcBefore.ValueWrites);
 	stage.SetDirtyDocumentsHook({});
 	documents.ShutDown();
+}
+
+// ---------------- Materials (M7 piece R7b) ----------------
+
+namespace
+{
+#define FRT_STAGE_BRICK_GUID "c28f6b7d9e0a4b1c8d2e3f405162738a"
+#define FRT_STAGE_MOSS_GUID "d39a7c8e0f1b4c2d9e3f40516273849b"
+#define FRT_STAGE_STONE_GUID "e4ab8d9f102c4d3eaf405162738495ac"
+#define FRT_STAGE_STONE_TEXTURE_GUID "f5bc9ea0213d4e4fb0516273849506bd"
+
+// A 1x1 RGBA PNG: the texture a material decides (never decoded here: textures load by path until M8).
+constexpr uint8 StageTinyPng[] = {
+	0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
+	0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+	0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+	0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+};
+
+SAssetId64 MaterialIdOf (FStringView Guid)
+{
+	return MakeAssetId64(SAssetId { SGuid::Parse(Guid).value_or(SGuid {}), 0u });
+}
+
+std::filesystem::path MaterialFileOf (const std::filesystem::path& Root, FStringView Name)
+{
+	return ProjectDirOf(Root) / "Content" / "Materials" / FString::Format("{}.frt", Name).ToPath();
+}
+
+// Brick (roughness 0.25) and Moss (metallic 1), two material documents with their metas.
+bool WriteMaterials (const std::filesystem::path& Root)
+{
+	return WriteProjectFile(Root, "Materials/Brick.frt", "$type: frt.Material\n$version: 4\nroughness: 0.25\n", FRT_STAGE_BRICK_GUID)
+		&& WriteProjectFile(Root, "Materials/Moss.frt", "$type: frt.Material\n$version: 4\nmetallic: 1\n", FRT_STAGE_MOSS_GUID);
+}
+
+// The material façade as CEngine attaches it (M7 decision 48): the stage's asset manager, Global set and bridge.
+void AttachMaterials (graphics::CMaterialLibrary& Library, const SStageWorld& World)
+{
+	graphics::SMaterialLibraryAttach attach;
+	attach.Assets = &World.Assets();
+	attach.GlobalSet = &World.Stage->GetGlobalAssets();
+	attach.Bridge = World.Stage->GetMaterialBridge();
+#if FRT_WITH_DEV_TOOLS
+	attach.Builds = World.Stage->GetBuildService();
+#endif
+	test::CMaterialTestAccess::Engine(Library).Attach(attach);
+}
+}
+
+// M7 decisions 5 and 6: the material façade's materials live in the stage's Global set, which the exit barrier clears
+// before its leak report, so a host whose world loaded materials exits with "0 leaked" (verify's evidence), the live
+// objects still valid (the bridge keeps them); ShutDown then puts back the bridge it found - none.
+TEST_F(AssetStageTest, TheExitBarrierReportsNoLeakForTheMaterialFacadesMaterialsAndShutDownLeavesNoBridgeInstalled)
+{
+	FRT_TEST_MEMORY_POOL();
+	ASSERT_TRUE(WriteMaterials(Tree->Root));
+	Start();
+	const CScopedMountTable mounts(World->Mounts);
+	graphics::CMaterialLibrary library;
+	AttachMaterials(library, *World);
+	memory::TRefShared<graphics::SMaterial> brick;
+	memory::TRefShared<graphics::SMaterial> moss;
+	{
+		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
+		brick = library.LoadOrCreateMaterial(MaterialFileOf(Tree->Root, "Brick"), graphics::SMaterial {});
+		moss = library.LoadOrCreateMaterial(MaterialFileOf(Tree->Root, "Moss"), graphics::SMaterial {});
+		ASSERT_TRUE(phase.End(30.0));
+	}
+	ASSERT_TRUE(brick && moss);
+	EXPECT_EQ(brick->Roughness, 0.25f);
+	EXPECT_EQ(moss->Metallic, 1.0f);
+	World->Frame();
+	const HAsset brickSlot = assets::detail::FindLoaded(MaterialIdOf(FRT_STAGE_BRICK_GUID));
+	ASSERT_TRUE(assets::detail::IsReady(brickSlot));
+	EXPECT_EQ(SStageWorld::Table().GetCount(brickSlot, ESlotCount::Public), 1u) << "the Global set's ref alone";
+
+	test::CLogCapture capture;
+	World->Stage->UnloadGameModuleForExit(World->Module);
+	EXPECT_EQ(CountLines(capture, "exit: released 0 game payloads, 0 leaked"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "public ref(s) of /Project/Materials/"), 0u) << DescribeLines(capture).CStr();
+	EXPECT_TRUE(World->Stage->GetGlobalAssets().IsEmpty());
+	EXPECT_EQ(brick->Roughness, 0.25f) << "the live object outlives its slot's last ref";
+	test::CMaterialTestAccess::Engine(library).Attach({});   // as CEngine::ShutDownAssetStage detaches it
+	World->Stage->ShutDown();
+	EXPECT_EQ(GetInstalledMaterialBridge(), nullptr) << "the stage put back the bridge it found (none)";
+	EXPECT_EQ(moss->Metallic, 1.0f) << "what the façade handed out stays valid after the bridge went";
+}
+
+// The same world with a host's TAssetPtr<graphics::SMaterial> to Moss (the façade's live object, one address): the barrier
+// clears the Global set and reports the host's ref - exactly one leak, naming the material.
+TEST_F(AssetStageTest, AMaterialAHostsPointerStillHoldsIsTheOneLeakTheExitBarrierReports)
+{
+	FRT_TEST_MEMORY_POOL();
+	ASSERT_TRUE(WriteMaterials(Tree->Root));
+	Start();
+	const CScopedMountTable mounts(World->Mounts);
+	graphics::CMaterialLibrary library;
+	AttachMaterials(library, *World);
+	memory::TRefShared<graphics::SMaterial> moss;
+	{
+		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
+		(void)library.LoadOrCreateMaterial(MaterialFileOf(Tree->Root, "Brick"), graphics::SMaterial {});
+		moss = library.LoadOrCreateMaterial(MaterialFileOf(Tree->Root, "Moss"), graphics::SMaterial {});
+		ASSERT_TRUE(phase.End(30.0));
+	}
+	TAssetPtr<graphics::SMaterial> held = TAssetPtr<graphics::SMaterial>::FromSlot(
+		test::LoadNowWithin(World->Manager(), MaterialIdOf(FRT_STAGE_MOSS_GUID), 10.0));   // bounded (M7 decision 40)
+	ASSERT_TRUE(held.IsValid());
+	EXPECT_EQ(held.Get(), moss.GetRawIgnoringLifetime()) << "the handle and the façade share one live object";
+	World->Frame();
+
+	test::CLogCapture capture;
+	World->Stage->UnloadGameModuleForExit(World->Module);
+	EXPECT_EQ(CountLines(capture, "leaked 1 public ref(s) of /Project/Materials/Moss.frt"), 1u) << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "Brick.frt"), 0u) << "the Global set's material is no leak: " << DescribeLines(capture).CStr();
+	EXPECT_EQ(CountLines(capture, "exit: released 0 game payloads, 1 leaked"), 1u) << DescribeLines(capture).CStr();
+	held.Reset();
+	test::CMaterialTestAccess::Engine(library).Attach({});
+	World->Stage->ShutDown();
+	EXPECT_EQ(GetInstalledMaterialBridge(), nullptr);
+}
+
+// M7 decision 22: a host with no renderer (Development-Headless) loads materials through a façade of its own, CEngine's
+// HeadlessMaterials, attached as the renderer's would be; inside BuildWorld's phase they load as frt.Material assets, and
+// the idle line counts them beside the data: `loaded 3 (data 1, raw 0, material 2), failed 0, sync loads 0`.
+TEST_F(AssetStageTest, AStageWithNoRendererLoadsMaterialsThroughAFacadeOfItsOwnAndItsIdleLineCountsThem)
+{
+	FRT_TEST_MEMORY_POOL();
+	ASSERT_TRUE(WriteMaterials(Tree->Root));
+	Start();
+	const CScopedMountTable mounts(World->Mounts);
+	graphics::CMaterialLibrary headless;   // CEngine's HeadlessMaterials: no renderer owns it
+	AttachMaterials(headless, *World);
+	test::CLogCapture capture;
+	(void)World->Stage->WaitBeforeBuildWorld();
+	CLoadSet set("World");
+	memory::TRefShared<graphics::SMaterial> brick;
+	memory::TRefShared<graphics::SMaterial> moss;
+	{
+		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
+		set.Preload({ HeroRef });
+		brick = headless.LoadOrCreateMaterial(MaterialFileOf(Tree->Root, "Brick"), graphics::SMaterial {});
+		moss = headless.LoadOrCreateMaterial(MaterialFileOf(Tree->Root, "Moss"), graphics::SMaterial {});
+		ASSERT_TRUE(phase.End(30.0));
+	}
+	World->Stage->NoteWorldBuilt();
+	ASSERT_TRUE(World->FramesUntil([&] { return CountLines(capture, "idle at frame") != 0u; })) << DescribeLines(capture).CStr();
+	const std::vector<SNumberedLine> lines = LinesStartingWith(capture, "[assets] idle at frame ");
+	ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();
+	ASSERT_EQ(lines[0].Numbers.size(), 7u) << lines[0].Line.CStr();
+	EXPECT_EQ(lines[0].Line, FString::Format("[assets] idle at frame {}: loaded 3 (data 1, raw 0, material 2), failed 0, sync loads 0\n",
+		lines[0].Numbers[0])) << lines[0].Line.CStr();
+	EXPECT_EQ(brick->Roughness, 0.25f);
+	EXPECT_EQ(moss->Metallic, 1.0f);
+	EXPECT_EQ(World->Stage->GetMaterialBridge()->FindLive(MaterialIdOf(FRT_STAGE_BRICK_GUID)).GetRawIgnoringLifetime(),
+		brick.GetRawIgnoringLifetime()) << "the stage's bridge holds the façade's material";
+	test::CMaterialTestAccess::Engine(headless).Attach({});
+	World->Exit();
+}
+
+// The Release path of decisions 7, 10 and 11 in a Development process: the scratch project's material decides a texture;
+// the cook gives the texture a raw record; a cooked-mode stage over the loose cook, given the package's mount table
+// (CMountTable::ForPackage: /Project at <package>/Content), loads the material through the façade by the path a packaged
+// game passes, and the bridge writes the file the package ships for that texture - the raw record's mount path through
+// the package table - into SMaterial's texture string; the material's SourcePath is the requested path.
+TEST_F(AssetStageTest, ACookedStageResolvesAMaterialsTextureThroughItsRawRecordToThePackageLayoutsFile)
+{
+	FRT_TEST_MEMORY_POOL();
+	const FString texturePath = "/Project/Textures/Камінь 石.png";
+	ASSERT_TRUE(WriteProjectFile(Tree->Root, "Textures/Камінь 石.png",
+		FStringView(reinterpret_cast<const char*>(StageTinyPng), static_cast<uint32>(sizeof(StageTinyPng))), FRT_STAGE_STONE_TEXTURE_GUID));
+	ASSERT_TRUE(WriteProjectFile(Tree->Root, "Materials/Stone.frt", FString::Format("$type: frt.Material\n$version: 4\nalbedo:\n  texture: "
+		"{{ $asset: {}, path: \"{}\" }}\nroughness: 0.25\n", FStringView(FRT_STAGE_STONE_TEXTURE_GUID), texturePath).View(), FRT_STAGE_STONE_GUID));
+	Start();
+	const SCookResult cook = World->Cook();
+	ASSERT_TRUE(cook.bSucceeded) << DescribeProblems(cook.Problems).CStr();
+	EXPECT_GE(cook.RawRecords, 1u) << "the texture the material imports";
+	World->Exit(false);
+
+	const std::filesystem::path package = GetCookedDir(ProjectDirOf(Tree->Root), GetCurrentTarget());
+	const auto packageMounts = std::make_shared<const CMountTable>(CMountTable::ForPackage(package / "Engine" / "Content", package / "Content"));
+	SStageWorld::SOptions cooked;
+	cooked.Mode = EAssetStageMode::Cooked;
+	cooked.CookedMounts = packageMounts;
+	Start(cooked);
+	const CScopedMountTable mounts(packageMounts);   // as Release's CEngine installs it
+	const SAssetId64 texture = MaterialIdOf(FRT_STAGE_STONE_TEXTURE_GUID);
+	const std::optional<FStringView> rawPath = World->Stage->GetCookedRegistry()->FindRawMountPath(texture);
+	ASSERT_TRUE(rawPath.has_value()) << "the texture has a raw record";
+	EXPECT_EQ(FString(*rawPath), texturePath);
+	graphics::CMaterialLibrary library;
+	AttachMaterials(library, *World);
+	const std::filesystem::path stonePath = package / "Content" / "Materials" / "Stone.frt";
+	memory::TRefShared<graphics::SMaterial> stone;
+	{
+		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
+		stone = library.LoadOrCreateMaterial(stonePath, graphics::SMaterial {});
+		ASSERT_TRUE(phase.End(30.0));
+	}
+	ASSERT_TRUE(stone);
+	EXPECT_EQ(stone->Roughness, 0.25f) << "loaded from its cooked chunk";
+	const std::optional<std::filesystem::path> shipped = packageMounts->FromMountPath(texturePath);
+	ASSERT_TRUE(shipped.has_value());
+	EXPECT_TRUE(platform::NormalizePath(*shipped) == platform::NormalizePath(package / "Content" / FStringView("Textures/Камінь 石.png").ToPath()))
+		<< FString::FromPath(*shipped).CStr();
+	EXPECT_EQ(stone->BaseColorTexturePath, FString::FromPath(*shipped)) << "the package layout's file of the decided texture";
+	EXPECT_TRUE(stone->SourcePath == stonePath) << "the requested path in Release (decision 10): " << FString::FromPath(stone->SourcePath).CStr();
+	const SMaterialBridgeEntry* entry = World->Stage->GetMaterialBridge()->GetEntry(MaterialIdOf(FRT_STAGE_STONE_GUID));
+	ASSERT_NE(entry, nullptr);
+	ASSERT_FALSE(entry->TextureIds.empty());
+	EXPECT_EQ(entry->TextureIds[0], texture) << "the canonical id M8 claims it by";
+	test::CMaterialTestAccess::Engine(library).Attach({});
+	World->Exit(false);
+	EXPECT_EQ(GetInstalledMaterialBridge(), nullptr);
+}
+
+// Decisions 23 and 26 through the editor's documents: an unsaved edit of an open material document builds its working copy
+// transiently (CAssetStage::UpdateTransientBuilds) and reloads the façade's live material - the same object, Version + 1,
+// the new value - while the file is unchanged; an undo back to the file's bytes publishes the file's tree again.
+TEST_F(AssetStageTest, AnUnsavedEditOfAMaterialDocumentReloadsTheLiveMaterialThroughATransientBuildAndAnUndoRestoresIt)
+{
+	FRT_TEST_MEMORY_POOL();
+	ASSERT_TRUE(WriteMaterials(Tree->Root));
+	Start();
+	const CScopedMountTable mounts(World->Mounts);
+	graphics::CMaterialLibrary library;
+	AttachMaterials(library, *World);
+	memory::TRefShared<graphics::SMaterial> brick;
+	{
+		SLoadingPhaseScope phase = World->Manager().BeginLoadingPhase("BuildWorld");
+		brick = library.LoadOrCreateMaterial(MaterialFileOf(Tree->Root, "Brick"), graphics::SMaterial {});
+		ASSERT_TRUE(phase.End(30.0));
+	}
+	ASSERT_TRUE(brick);
+	ASSERT_EQ(brick->Roughness, 0.25f);
+	const uint32 loadedVersion = brick->Version;
+	const std::optional<std::vector<uint8>> fileBefore = platform::ReadFileBytesUncached(MaterialFileOf(Tree->Root, "Brick"));
+	ASSERT_TRUE(fileBefore.has_value());
+
+	CAssetStage& stage = *World->Stage;
+	CStageDocumentHost host(*stage.GetAssetRegistry());
+	CDocumentSet documents(&host);
+	const SAssetId brickId { SGuid::Parse(FRT_STAGE_BRICK_GUID).value_or(SGuid {}), 0u };
+	SDiagnostic problem;
+	CDataDocument* document = documents.Open(brickId, "/Project/Materials/Brick.frt", &problem);
+	ASSERT_NE(document, nullptr) << problem.Message.CStr();
+	ASSERT_FALSE(document->IsReadOnly()) << document->GetReadOnlyReason().CStr();
+	const auto apply = [&]
+	{
+		const bool bApplied = World->FramesUntil([&] { (void)documents.ApplyPending(); return !documents.HasPending(); });
+		stage.UpdateTransientBuilds(documents);
+		return bApplied;
+	};
+	reflect::SReflectedEdit edit;
+	edit.Op = reflect::EReflectedEditOp::Set;
+	edit.FieldPath = "roughness";
+	ASSERT_TRUE(reflect::ParseYaml("0.75", edit.Value));
+	documents.Enqueue(SAssetCommand { brickId, edit });
+	ASSERT_TRUE(apply());
+	ASSERT_TRUE(document->IsDirty());
+	ASSERT_TRUE(World->FramesUntil([&] { return brick->Roughness == 0.75f; })) << brick->Roughness;
+	EXPECT_GT(brick->Version, loadedVersion) << "a reload bumps the live object's Version";
+	EXPECT_EQ(stage.GetMaterialBridge()->FindLive(MaterialIdOf(FRT_STAGE_BRICK_GUID)).GetRawIgnoringLifetime(), brick.GetRawIgnoringLifetime())
+		<< "into the same live object";
+	EXPECT_TRUE(platform::ReadFileBytesUncached(MaterialFileOf(Tree->Root, "Brick")) == fileBefore) << "an unsaved edit writes no file";
+
+	const uint32 editedVersion = brick->Version;
+	documents.RequestUndo(brickId);
+	ASSERT_TRUE(apply());
+	EXPECT_FALSE(document->IsDirty());
+	ASSERT_TRUE(World->FramesUntil([&] { return brick->Roughness == 0.25f; })) << "the file's tree again: " << brick->Roughness;
+	EXPECT_GT(brick->Version, editedVersion);
+	documents.ShutDown();
+	test::CMaterialTestAccess::Engine(library).Attach({});
+	// The stage goes while the test's memory pool, which the bridge's live materials come from, still stands.
+	World->Exit();
 }
 
 // Decisions 24 and 25 across a schema change: after a module reload that changes the schema of edited documents' type

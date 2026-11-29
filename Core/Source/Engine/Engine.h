@@ -129,7 +129,8 @@ struct SViewToRender
  * GEA "Subsystem Start-Up and Shut-Down") - never through static construction order:
  *   StartUp:  components, Core's reflected types, config (+ command line, user settings), memory,
  *             worker pool, the game module (loaded, its types registered) and the types finalized,
- *             derived-data cache, file watcher and mounts (dev builds), the asset stage (Engine/AssetStage.h:
+ *             derived-data cache and file watcher (dev builds), the mounts (resolved in dev builds, the package's in
+ *             Release: M7 decision 7), the asset stage (Engine/AssetStage.h:
  *             the registry or the cooked registry, the I/O backend, the build service, the streamable and
  *             asset managers; a scripted run's in deterministic mode), clock, window, renderer (attached to
  *             the asset stage), input actions, UI (its fonts read through the asset manager); a tool host
@@ -311,7 +312,8 @@ private:
 	// Dev builds only, created after the derived-data cache; destroyed in ShutDown after the renderer
 	// (whose libraries subscribe) and the asset stage, before the worker pool. A member in every build, like DerivedData.
 	std::unique_ptr<assets::CFileWatcherService> FileWatcher;
-	// Dev builds: the process's mounts (installed for paths::ToMountPath while the engine runs). A member in every build.
+	// The process's mounts, installed for paths::ToMountPath while the engine runs: in dev builds the table resolved from the
+	// layout, in Release the package's (CMountTable::ForPackage, M7 decision 7). ShutDown uninstalls it in every build.
 	std::shared_ptr<const assets::CMountTable> MountTable;
 	// The asset stage (M6 decisions 6, 39, 50): the registry and the writer's locks, the I/O backend, the build service and
 	// the managers. Started after the mounts and before the clock; its exit is the first step of ShutDown, its ShutDown

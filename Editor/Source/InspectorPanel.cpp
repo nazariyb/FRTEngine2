@@ -43,6 +43,13 @@ assets::SAssetId GInspected;
 {
 	return reflect::CTypeRegistry::Get().Get(Type);
 }
+
+// A Material.Legacy record (asset-manager M7 decision 26): its record type is frt.Material, a data asset, so it is listed
+// and opens - read-only, CDataDocument says why - though its file is a `.frtmat.yml`, not a `.frt` document.
+[[nodiscard]] bool IsLegacyMaterialRecord (const assets::SAssetData& Data) noexcept
+{
+	return Data.Type == reflect::core_types::Get().Material && Data.MountPath.View().EndsWith<ESearchCase::IgnoreCaseAscii>(".frtmat.yml");
+}
 }
 
 
@@ -74,7 +81,7 @@ std::optional<SInspectorTarget> MakeInspectorTarget (const assets::CRegistryView
 		target.bCsv = !assets::IsDocumentPath(owner.MountPath);
 		return target;
 	}
-	if (info == nullptr || info->Role != reflect::ETypeRole::DataAsset || !assets::IsDocumentPath(data.MountPath))
+	if (info == nullptr || info->Role != reflect::ETypeRole::DataAsset || !(assets::IsDocumentPath(data.MountPath) || IsLegacyMaterialRecord(data)))
 	{
 		return std::nullopt;
 	}

@@ -11,6 +11,10 @@
 #include "Profiler/Profiler.h"
 #include "Shared/SkyBakeData.h"
 
+#if FRT_WITH_DEV_TOOLS
+#include "Assets/Types/MaterialType.h"
+#endif
+
 
 namespace frt::graphics
 {
@@ -691,29 +695,81 @@ void CGpuScene::UpdateCompaction (CRenderContext& Context)
 	}
 }
 
+void CGpuScene::WriteMaterialFactors (const SMaterial& Material, gpu::SMaterialData& Out)
+{
+	Out.BaseColorFactor = { Material.DiffuseAlbedo.R, Material.DiffuseAlbedo.G, Material.DiffuseAlbedo.B, Material.DiffuseAlbedo.A };
+	const float e = Material.IsEmissive() ? Material.EmissiveIntensity : 0.0f;
+	Out.EmissiveFactor = { Material.Emissive.R * e, Material.Emissive.G * e, Material.Emissive.B * e };
+	Out.AlphaCutoff = Material.AlphaCutoff;
+	Out.Metallic = Material.Metallic;
+	Out.Roughness = Material.Roughness;
+	Out.NormalScale = Material.NormalScale;
+	Out.SpecularFactor = Material.SpecularFactor;
+	Out.Flags = 0u;
+	if (Material.AlphaMode == EAlphaMode::Mask) { Out.Flags |= gpu::MaterialFlag_AlphaMask; }
+	if (Material.AlphaMode == EAlphaMode::Blend) { Out.Flags |= gpu::MaterialFlag_AlphaBlend; }
+	if (Material.bDoubleSided) { Out.Flags |= gpu::MaterialFlag_DoubleSided; }
+	Out.Ior = Material.Ior;
+	Out.Transmission = Material.Transmission;
+	Out.Pad0 = 0.0f;
+}
+
 void CGpuScene::WriteMaterialData (const SMaterial& Material, SMaterialEntry& Entry)
 {
 	gpu::SMaterialData& data = MaterialTable[Entry.Index];
-	data.BaseColorFactor = { Material.DiffuseAlbedo.R, Material.DiffuseAlbedo.G, Material.DiffuseAlbedo.B, Material.DiffuseAlbedo.A };
-	const float e = Material.IsEmissive() ? Material.EmissiveIntensity : 0.0f;
-	data.EmissiveFactor = { Material.Emissive.R * e, Material.Emissive.G * e, Material.Emissive.B * e };
-	data.AlphaCutoff = Material.AlphaCutoff;
-	data.Metallic = Material.Metallic;
-	data.Roughness = Material.Roughness;
-	data.NormalScale = Material.NormalScale;
-	data.SpecularFactor = Material.SpecularFactor;
+	WriteMaterialFactors(Material, data);
 	data.BaseColorTexture = Textures.GetSrv(Entry.BaseColor);
 	data.NormalTexture = Textures.GetSrv(Entry.Normal);
 	data.MetallicRoughnessTexture = Textures.GetSrv(Entry.MetallicRoughness);
 	data.EmissiveTexture = Textures.GetSrv(Entry.Emissive);
-	data.Flags = 0u;
-	if (Material.AlphaMode == EAlphaMode::Mask) { data.Flags |= gpu::MaterialFlag_AlphaMask; }
-	if (Material.AlphaMode == EAlphaMode::Blend) { data.Flags |= gpu::MaterialFlag_AlphaBlend; }
-	if (Material.bDoubleSided) { data.Flags |= gpu::MaterialFlag_DoubleSided; }
-	data.Ior = Material.Ior;
-	data.Transmission = Material.Transmission;
-	data.Pad0 = 0.0f;
 }
+
+#if FRT_WITH_DEV_TOOLS
+CGpuScene::SMaterialEntriesCheck CGpuScene::CheckMaterialEntries () const
+{
+	SMaterialEntriesCheck check;
+	const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge();
+	if (bridge == nullptr)
+	{
+		return check;
+	}
+	bridge->ForEachLive([&] (assets::SAssetId64 Id, const assets::SMaterialBridgeEntry& Bridged)
+	{
+		const SMaterial* material = Bridged.Shared.GetRawIgnoringLifetime();
+		const auto it = material != nullptr ? MaterialEntries.find(material) : MaterialEntries.end();
+		if (it == MaterialEntries.end())
+		{
+			return;
+		}
+		++check.Checked;
+		const SMaterialEntry& entry = it->second;
+		FString mismatch;
+		if (entry.Index >= MaterialTable.size())
+		{
+			mismatch = FString::Format("its entry's table index {} is past the table's {} rows", entry.Index, MaterialTable.size());
+		}
+		else if (entry.Version != material->Version)
+		{
+			mismatch = FString::Format("its entry's version is {}, the material's {}", entry.Version, material->Version);
+		}
+		else
+		{
+			const gpu::SMaterialData& row = MaterialTable[entry.Index];
+			gpu::SMaterialData expected = row;
+			WriteMaterialFactors(*material, expected);
+			if (std::memcmp(&expected, &row, sizeof(row)) != 0)
+			{
+				mismatch = FString::Format("its table row {} differs from its values at version {}", entry.Index, material->Version);
+			}
+		}
+		if (!mismatch.IsEmpty() && check.Mismatched++ == 0u)
+		{
+			check.FirstMismatch = FString::Format("material {:016x} ({}): {}", Id.Value, material->Name, mismatch);
+		}
+	});
+	return check;
+}
+#endif
 
 uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
 {
@@ -722,7 +778,8 @@ uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
 		return 0u; // table slot 0 is the default material
 	}
 	auto it = MaterialEntries.find(Material);
-	if (it == MaterialEntries.end())
+	const bool bNew = it == MaterialEntries.end();
+	if (bNew)
 	{
 		SMaterialEntry entry;
 		entry.Index = static_cast<uint32>(MaterialTable.size());
@@ -732,6 +789,8 @@ uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
 	SMaterialEntry& entry = it->second;
 	if (entry.Version != Material->Version || !entry.bTexturesResolved)
 	{
+		// An existing entry whose material's Version moved: a reload wrote the live object (asset-manager M7 decision 23).
+		bMaterialVersionChanged = bMaterialVersionChanged || (!bNew && entry.Version != Material->Version);
 		entry.BaseColor = Textures.Request(Material->ResolveTexturePath(Material->BaseColorTexturePath), ETextureColorSpace::Srgb);
 		entry.Normal = Textures.Request(Material->ResolveTexturePath(Material->NormalTexturePath), ETextureColorSpace::Normal);
 		entry.MetallicRoughness = Textures.Request(Material->ResolveTexturePath(Material->MetallicRoughnessTexturePath), ETextureColorSpace::Linear);
@@ -752,6 +811,7 @@ bool CGpuScene::Update (CRenderContext& Context)
 {
 	++FrameNumber;
 	bool bChanged = false;
+	bMaterialVersionChanged = false;
 	nvrhi::ICommandList* cmd = Context.CommandList;
 
 	if (MaterialTable.empty())

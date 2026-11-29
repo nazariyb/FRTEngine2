@@ -39,12 +39,14 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      what validate does over every mount, with the lifecycle's providers ("[smoke] ok the Asset problems panel lists"),
      and that its Data Browser lists what the registry answers for type:frt.Texture with a Width column
      (SMOKE_DATA_BROWSER_LINE; in Demo some textures), and what each run shows of the asset runtime
-     (check_smoke_assets: the fonts and the template's data loaded, none failed, as many assets resident after each
-     module reload as before, none leaked at exit; over Blank, its data's checks, DATA_SMOKE_CHECKS: resident once the
-     edit world is built, Play, Stop, Play leaving every slot as it was, its payloads released at exit, the inspector
-     showing its scene read-only); then its steps that edit files, on a
+     (check_smoke_assets: the fonts, the template's data and its materials loaded, none failed, no synchronous load, as
+     many assets resident after each module reload as before, none leaked at exit, and the GPU scene's material entries
+     equal to the bridge's after the world's build and each module reload, MATERIAL_ENTRIES of them; over Blank, its
+     data's checks, DATA_SMOKE_CHECKS: resident once the edit world is built, Play, Stop, Play leaving every slot as it
+     was, its payloads released at exit, the inspector showing its scene read-only); then its steps that edit files, on a
      scratch copy of Templates/Demo made with
-     FRT.bat new and a copy of the shaders (Gate.smoke_scratch): a material rewritten must reload and a
+     FRT.bat new and a copy of the shaders (Gate.smoke_scratch): a material rewritten must reload (polled until its
+     Version rose: "reloaded: version <a> -> <b>, ..., after <n> frames", then its material entries checked again) and a
      shader include edited must rebuild exactly the programs that include it, through the file watcher, a
      table whose $rowType is not registered (Content/SmokeTable.frt) must be listed by the Data Browser's rows
      table:SmokeTable (the third of SCRATCH_EDIT_CHECKS), and a
@@ -80,7 +82,8 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      timings, M6 decision 47), the same two captures of each packaged game, against the Release baselines,
      and the packaged smoke run (V23): each package runs with automation from its cooked registry and loose
      chunks (source=loose), with no load failed, the engine's four fonts read (raw 4), Blank's two data
-     documents too, and at exit Blank's payloads released and none leaked;
+     documents too, each template's cooked materials (TEMPLATE_MATERIALS), no synchronous load, and at exit Blank's
+     payloads released and none leaked;
   8. git status --porcelain is empty at the end: nothing it ran changed a tracked file.
 Every editor and game run of steps 5-7 also checks the asset stage's start-up line (CAssetStage, M6 piece K6): the
 hosts read through DirectStorage (piece D6b; before its backend, DIRECT_STORAGE_BACKEND, was in the tree, through
@@ -221,6 +224,14 @@ HEADLESS_CONFIG = 'Development-Headless'
 # The data assets and tables each template's world loads (M6 decision 42: Blank's scene and its shapes' table; Demo
 # builds its world in code), which its game runs must report loaded ("[assets] idle at frame ... (data <n>, ...").
 TEMPLATE_DATA = {'Demo': 0, 'Blank': 2}
+# The materials each template's world loads through the material facade (M7: frt.Material assets, every one inside a
+# loading phase), which its game runs must report loaded ("[assets] idle at frame ... material <n>), ..., sync loads 0").
+# A run with -Assets:Loader=0 (the dev hosts' bypass until M8, decision 25) publishes none: it is checked with 0.
+TEMPLATE_MATERIALS = {'Demo': 34, 'Blank': 3}
+# The GPU scene's material entries the editor's smoke test checks against the material bridge (CGpuScene::
+# CheckMaterialEntries, M7 decision 24: "[smoke] ok material entries: <n> checked after ..."): every live bridge material
+# the scene has drawn, after the world's build, each module reload and (on a scratch copy) the material reload.
+MATERIAL_ENTRIES = {'Demo': 34, 'Blank': 3}
 # The engine's UI fonts (Core/Source/Assets/BuiltinAssets.h), raw assets every host with a UI reads (M6 decision 52).
 ENGINE_FONTS = 4
 # The frames of a smoke run of a game: the packaged smoke run, the headless host, the module reload (at half of it).
@@ -252,9 +263,8 @@ GOLDENS = (
 MATERIAL_USES_CONFIG = 'Development'
 # A recording's first line (format v1); each later line is one use, its first field the material's GUID (- for none).
 MATERIAL_USES_HEADER = b'# FRT material uses v1'
-# The command a failing material-uses step names: this script's own switch, run from the engine's root under the machine's
-# GPU lock (it starts the engine). FRT.bat verify passes only the switches Premake/tools.lua declares, and until tools.lua
-# declares --update-material-uses (its owner, not this script, adds it) FRT.bat refuses it; then this names FRT.bat.
+# The command a failing material-uses step names: this script's own switch through FRT.bat (Premake/tools.lua declares it),
+# run from the engine's root under the machine's GPU lock (it starts the engine).
 UPDATE_MATERIAL_USES_COMMAND = 'FRT.bat verify --update-material-uses (under the GPU lock)'
 # Templates whose in-place smoke test must see textures in the editor's Assets panel (type:Texture).
 SMOKE_TEXTURES = ('Demo',)
@@ -1331,7 +1341,8 @@ class Gate:
     # shutdown), and a load that failed (LOAD001-LOAD005, with its instigator chain).
     ASSET_STAGE_LINE = re.compile(r'\[assets\] stage: backend=(\S+) target=(\S+) source=(\S+)')
     GPU_DEVICE_LINE = re.compile(r'\[assets\] gpu device: attached')
-    ASSETS_IDLE_LINE = re.compile(r'\[assets\] idle at frame (\d+): loaded (\d+) \(data (\d+), raw (\d+)\), failed (\d+), sync loads (\d+)')
+    ASSETS_IDLE_LINE = re.compile(r'\[assets\] idle at frame (\d+): loaded (\d+) \(data (\d+), raw (\d+), material (\d+)\), failed (\d+), '
+                                  r'sync loads (\d+)')
     ASSETS_EXIT_LINE = re.compile(r'\[assets\] exit: released (\d+) game payloads, (\d+) leaked')
     LOAD_PROBLEM = re.compile(r'\bLOAD00\d\b')
     # A packaged game without its cook (K6's start-up error): FRT.bat package and the game disagree on the layout.
@@ -1371,20 +1382,23 @@ class Gate:
             raise StepFailed(f'"[assets] gpu device: attached" in a host without a renderer (log: {log})')
         return note
 
-    def check_asset_loads(self, text, log, data=None, raw=None, released=None):
-        """What one editor or game run whose output is Text loaded (M6 verification V12, V21, V23, V24): no LOAD00x line;
-        the "[assets] idle at frame" line with failed 0, and with Data data assets and tables and Raw raw files when they
-        are given; the exit line with 0 leaked, and at least Released game payloads released when given. Returns the
-        idle line's counts as a detail text, or raises StepFailed."""
+    def check_asset_loads(self, text, log, data=None, raw=None, released=None, materials=None):
+        """What one editor or game run of a template whose output is Text loaded (M6 verification V12, V21, V23, V24): no
+        LOAD00x line; the "[assets] idle at frame" line with failed 0 and sync loads 0 (M7 decision 5: every load of a
+        template run, its materials included, ran inside a loading phase), and with Data data assets and tables, Raw raw
+        files and Materials materials (TEMPLATE_MATERIALS) when they are given; the exit line with 0 leaked, and at least
+        Released game payloads released when given. Returns the idle line's counts as a detail text, or raises
+        StepFailed."""
         problem = next((line.strip() for line in text.splitlines() if self.LOAD_PROBLEM.search(line)), None)
         if problem:
             raise StepFailed(f'a load failed: {problem[:160]} (log: {log})')
         idle = self.ASSETS_IDLE_LINE.search(text)
         if not idle:
             raise StepFailed(f'no "[assets] idle at frame" line: the loads were never idle after BuildWorld (log: {log})')
-        _, loaded, data_count, raw_count, failed, _ = (int(group) for group in idle.groups())
+        _, loaded, data_count, raw_count, material_count, failed, sync = (int(group) for group in idle.groups())
         wrong = [f'{what} {count}, not {expected}' for what, count, expected in
-                 (('data', data_count, data), ('raw', raw_count, raw), ('failed', failed, 0)) if expected is not None and count != expected]
+                 (('data', data_count, data), ('raw', raw_count, raw), ('material', material_count, materials), ('failed', failed, 0),
+                  ('sync loads', sync, 0)) if expected is not None and count != expected]
         if wrong:
             raise StepFailed(f'{idle.group(0)}: ' + ', '.join(wrong) + f' (log: {log})')
         ended_line = self.ASSETS_EXIT_LINE.search(text)
@@ -1394,7 +1408,8 @@ class Gate:
         if leaked or (released is not None and payloads < released):
             raise StepFailed(f'{ended_line.group(0)}: ' + (f'{leaked} leaked' if leaked else f'fewer than {released} released')
                              + f' (log: {log})')
-        return f'loaded {loaded} (data {data_count}, raw {raw_count}), failed 0, {payloads} released at exit, 0 leaked'
+        return (f'loaded {loaded} (data {data_count}, raw {raw_count}, material {material_count}), failed 0, sync loads 0, {payloads} '
+                f'released at exit, 0 leaked')
 
     # ---- the shader cache ----
 
@@ -1498,9 +1513,12 @@ class Gate:
         return (f'registry: {registry.group(1)} records, {panel.group(2)} textures, {problems.group(1)} problems, '
                 f'initial scan {registry.group(2)} ms')
 
-    # Lines of the smoke test's file edits that must have passed: without them the step tested nothing.
+    # Lines of the smoke test's file edits that must have passed: without them the step tested nothing. The material's reload
+    # runs through the asset pipeline (M7 decision 23): polled each frame until its Version rose, then its value checked at
+    # the same address, the frames it took named.
     SCRATCH_EDIT_CHECKS = (
-        ('the material reload', re.compile(r'^\[smoke\]\s+ok\s+.* reloaded: version', re.MULTILINE)),
+        ('the material reload', re.compile(r'^\[smoke\]\s+ok\s+\S.* reloaded: version (\d+) -> (\d+), roughness \S+, after (\d+) frames\s*$',
+                                           re.MULTILINE)),
         ('the shader rebuild', re.compile(r'^\[smoke\]\s+ok\s+exactly the \d+ program\(s\) that read ', re.MULTILINE)),
         # M5 (12.2): a table whose $rowType is not registered (TYPE001, rows schema-free), listed by rows table:SmokeTable.
         ('the Data Browser table', re.compile(r'^\[smoke\]\s+ok\s+the Data Browser lists 2 row\(s\) of rows table:SmokeTable, ',
@@ -1527,6 +1545,11 @@ class Gate:
         ('the exit', re.compile(r"^\[smoke\]\s+ok\s+at exit only the edit world's set holds ", re.MULTILINE)),
         ("the exit barrier's release", re.compile(r'^\[assets\] exit: released ([2-9]|\d\d+) game payloads, 0 leaked', re.MULTILINE)),
     )
+    # The GPU scene's material entries against the material bridge (CGpuScene::CheckMaterialEntries, M7 decision 24), on the
+    # first frame after a rendered Update that followed the world's build, each module reload and the material reload: each
+    # line's count must be the template's MATERIAL_ENTRIES (positive evidence: the check compared that many entries).
+    SMOKE_MATERIAL_ENTRIES_LINE = re.compile(r'^\[smoke\]\s+ok\s+material entries: (\d+) checked after (.+?)\s*$', re.MULTILINE)
+
     # The inspector shows the scene with its fields: read-only in place (-Assets:ReadOnly=1), editable on a scratch copy,
     # whose writer the smoke run is.
     DATA_SMOKE_INSPECTOR = re.compile(r"^\[smoke\]\s+ok\s+the inspector shows \S+ (read-only|editable \(the scratch copy's writer\)) "
@@ -1542,15 +1565,27 @@ class Gate:
 
     def check_smoke_assets(self, name, text, log, scratch):
         """What one editor smoke run over Name (its output Text; Scratch: on a scratch copy, the copy's writer) shows of the
-        asset runtime (M6 pieces K6 and L6): no LOAD00x line; the "[assets] idle at frame" line with the template's data
-        (TEMPLATE_DATA) and the engine's fonts (ENGINE_FONTS) loaded, none failed; every "[module] reload: resident <a> ->
-        <b>" line of the smoke test's module reloads with a == b and, in place, nothing built (a read-only run's reload
-        re-finalizes from the DDC; on a scratch copy an unsaved edit builds in memory); the exit line with none leaked and
-        the template's data released. Over DATA_SMOKE_TEMPLATE also L6's checks of its data: DATA_SMOKE_CHECKS, the
-        inspector read-only in place and editable on a scratch copy, and there DATA_SCRATCH_CHECKS. Returns a detail text,
-        or raises StepFailed."""
+        asset runtime (M6 pieces K6 and L6, M7): no LOAD00x line; the "[assets] idle at frame" line with the template's data
+        (TEMPLATE_DATA), materials (TEMPLATE_MATERIALS) and the engine's fonts (ENGINE_FONTS) loaded, none failed, no
+        synchronous load; every "[module] reload: resident <a> -> <b>" line of the smoke test's module reloads with a == b
+        and, in place, nothing built (a read-only run's reload re-finalizes from the DDC; on a scratch copy an unsaved edit
+        builds in memory); the exit line with none leaked and the template's data released; the GPU scene's material
+        entries checked against the bridge after the world's build (and each later event: the module reloads, on a scratch
+        copy the material reload), every check with the template's MATERIAL_ENTRIES. Over DATA_SMOKE_TEMPLATE also L6's
+        checks of its data: DATA_SMOKE_CHECKS, the inspector read-only in place and editable on a scratch copy, and there
+        DATA_SCRATCH_CHECKS. Returns a detail text, or raises StepFailed."""
         data = TEMPLATE_DATA.get(name)
-        loads = self.check_asset_loads(text, log, data=data, raw=ENGINE_FONTS, released=data or None)
+        loads = self.check_asset_loads(text, log, data=data, raw=ENGINE_FONTS, released=data or None, materials=TEMPLATE_MATERIALS.get(name))
+        entries = [(int(match.group(1)), match.group(2)) for match in self.SMOKE_MATERIAL_ENTRIES_LINE.finditer(text)]
+        expected_entries = MATERIAL_ENTRIES.get(name)
+        if not any(after.startswith('the world was built') for _, after in entries):
+            raise StepFailed(f'no "[smoke] ok material entries: <n> checked after the world was built" line: the GPU scene\'s material '
+                             f'entries were not checked against the material bridge (log: {log})')
+        if scratch and not any('the material reload' in after for _, after in entries):
+            raise StepFailed(f'no "[smoke] ok material entries: <n> checked after the material reload" line (log: {log})')
+        wrong_entries = [f'{count} after {after}' for count, after in entries if expected_entries is not None and count != expected_entries]
+        if wrong_entries:
+            raise StepFailed(f'material entries checked: {", ".join(wrong_entries)}, not {expected_entries} (MATERIAL_ENTRIES; log: {log})')
         reloads = list(self.MODULE_RELOAD_FIGURES_LINE.finditer(text))
         if not reloads:
             raise StepFailed(f'no "[module] reload: resident" line: the smoke test\'s module reloads reported no resident counts (log: {log})')
@@ -1560,7 +1595,8 @@ class Gate:
                 raise StepFailed(f'{reload.group(0)}: {after} resident after the reload, {before} before (log: {log})')
             if builds and not scratch:
                 raise StepFailed(f'{reload.group(0)}: {builds} built by a reload in a read-only run (log: {log})')
-        detail = f'{loads}; {len(reloads)} module reload(s), each with as many assets resident after it as before'
+        detail = (f'{loads}; {len(reloads)} module reload(s), each with as many assets resident after it as before; '
+                  f'{len(entries)} material entries check(s), {entries[0][0]} each')
         if name != DATA_SMOKE_TEMPLATE:
             return detail
         missing = [what for what, pattern in self.DATA_SMOKE_CHECKS + (self.DATA_SCRATCH_CHECKS if scratch else ())
@@ -1992,7 +2028,7 @@ class Gate:
                         raise StepFailed(f'{kind}: {compiled_now} shader(s) compiled, {hits} hit(s) from the DDC the first run filled ({ddc}; '
                                          f'log: {capture_log})')
                     compiled = max(compiled, compiled_now)
-                    loads = self.check_asset_loads(text, capture_log, data=TEMPLATE_DATA.get(name))
+                    loads = self.check_asset_loads(text, capture_log, data=TEMPLATE_DATA.get(name), materials=TEMPLATE_MATERIALS.get(name))
                     pair.append(base)
                 empty, warm = pair
                 same, between = self.agree(warm, empty, exact)
@@ -2102,7 +2138,7 @@ class Gate:
             raise StepFailed(ended(code, log) + ': ' + '; '.join(tail(log, lines=2, pattern=r'error|fail|\[launcher\]')) + f' (log: {log})')
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
         stage = self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=True)
-        loads = self.check_asset_loads(text, log, data=TEMPLATE_DATA.get(name))
+        loads = self.check_asset_loads(text, log, data=TEMPLATE_DATA.get(name), materials=TEMPLATE_MATERIALS.get(name))
         self.read_initial_scan(f'launcher with a module reload, {name} ({config})', log, required=True)
         if not self.SCRIPTED_RELOAD_LINE.search(text):
             raise StepFailed(f'no "[launcher] reloading game module ... at frame {frame}" line: the automation did not reload (log: {log})')
@@ -2137,7 +2173,7 @@ class Gate:
             raise StepFailed(ended(code, log) + ': ' + '; '.join(tail(log, lines=2, pattern=r'error|fail|\[launcher\]')) + f' (log: {log})')
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
         stage = self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=False)
-        loads = self.check_asset_loads(text, log, data=TEMPLATE_DATA.get(name), raw=0)
+        loads = self.check_asset_loads(text, log, data=TEMPLATE_DATA.get(name), raw=0, materials=TEMPLATE_MATERIALS.get(name))
         self.read_initial_scan(f'headless launcher, {name} ({config})', log, required=True)
         return f'{loads}; no GPU device' + (f'; {stage}' if stage else '')
 
@@ -2221,7 +2257,8 @@ class Gate:
                                                         '; '.join(tail(log, lines=2, pattern=r'error|fail|LOAD00'))) + f' (log: {log})')
         stage = self.check_asset_stage(text, log, self.cook_target(config), 'loose', renderer=not headless)
         data = TEMPLATE_DATA.get(name)
-        loads = self.check_asset_loads(text, log, data=data, raw=0 if headless else ENGINE_FONTS, released=data or None)
+        loads = self.check_asset_loads(text, log, data=data, raw=0 if headless else ENGINE_FONTS, released=data or None,
+                                       materials=TEMPLATE_MATERIALS.get(name))
         return f'{loads}; source=loose' + ('; no GPU device' if headless else '') + (f'; {stage}' if stage else '')
 
     # ---- --nightly: builds and cooks repeat (design 13.5; M6 decision 48) ----

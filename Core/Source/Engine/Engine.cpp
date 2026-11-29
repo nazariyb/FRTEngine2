@@ -242,6 +242,15 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 		}
 	}
 	InputActions.SetFileWatcher(FileWatcher.get());
+#else
+	// 4c (Release). The package's mounts (M7 decision 7, design §8.1 step 6): /Engine at the package's Engine/Content and
+	// /Project at its Content, no rule file read and no plugin looked for (CMountTable::ForPackage), installed for
+	// paths::ToMountPath and FromMountPath as in dev, so the material façade resolves a game's absolute path, and the cooked
+	// raw-file resolver a texture's raw record, through one mapping in every host. A Release host is a package's game: it
+	// always has a project.
+	MountTable = std::make_shared<const assets::CMountTable>(assets::CMountTable::ForPackage(paths::GetEngineContentDir(),
+		paths::GetProjectContentDir()));
+	paths::SetMountTable(MountTable);
 #endif
 
 	// 4d. The asset stage (Engine/AssetStage.h; design §8.1 steps 6-7, M6 decisions 35, 39, 50, 52): in dev builds the
@@ -571,12 +580,14 @@ void CEngine::ShutDown ()
 	FileWatcher.reset();
 #if FRT_WITH_DEV_TOOLS
 	paths::SetShaderRootOverride({});
+#endif
+	// The mounts in every configuration (dev's resolved table, Release's package table: M7 decision 7), after the stage and
+	// the renderer, the last to convert a path.
 	if (MountTable)
 	{
 		paths::SetMountTable(nullptr);
 		MountTable.reset();
 	}
-#endif
 	Clock.reset();
 	// After the renderer, whose decodes it may still be running: drains (drops what is queued, waits
 	// for what runs, destroys every completion left) and joins the threads.

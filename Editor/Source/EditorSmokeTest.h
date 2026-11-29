@@ -7,6 +7,7 @@
 #include "CoreTypes.h"
 #include "Containers/String.h"
 #include "Containers/StringView.h"
+#include "Assets/AssetId.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Math/Math.h"
 
@@ -48,8 +49,10 @@ class CEditor;
  * write, so that what they check does not depend on timing: the input overrides, and with
  * [Editor] SmokeTestEdits=1 the steps that edit the project's files, for a scratch copy only (FRT.bat
  * verify makes one with FRT.bat new, and a copy of the shaders it names with [Render] ShaderRoot):
- * one of the project's materials is rewritten and must reload (its Version goes up, its new value
- * shows), one shader include gets a comment and exactly the programs that include it must be
+ * one of the project's materials is rewritten and must reload through the asset pipeline - polled each
+ * frame until its Version rose, at most DataEditTimeoutSeconds, then its new value shows at the same
+ * address ("[smoke] ok <file> reloaded: version <a> -> <b>, roughness <r>, after <n> frames") -, one
+ * shader include gets a comment and exactly the programs that include it must be
  * rebuilt, and a metaless PNG is added to Content/ and the lifecycle must create its meta through the
  * copy's VCS provider ("[smoke] ok the lifecycle created SmokeTest<Provider>.png.meta through the
  * <Provider> provider ..."; such a run is the copy's writer, Engine/Automation.h). They refuse, and
@@ -65,6 +68,11 @@ class CEditor;
  * offers the `assets fix --engine` command for a META001 on /Engine and no fix-it it could apply in a
  * read-only process, draws its rows, filters by code, and its "Go to" lists an entry's asset in the
  * Assets panel.
+ *
+ * And the GPU scene's material table against the material bridge (asset-manager M7 decision 24): on the first frame after
+ * a rendered Update that followed the world's build, each module reload and the material reload, every live bridge
+ * material with a GPU entry has its entry's Version and table row (CGpuScene::CheckMaterialEntries): "[smoke] ok material
+ * entries: <n> checked after <what>", n a count FRT.bat verify records per template.
  */
 class CEditorSmokeTest
 {
@@ -105,7 +113,12 @@ private:
 	// [Editor] SmokeTestEdits: checks that the files to edit are a scratch copy's, picks them, watches.
 	void BeginFileEdits (CEngine& Engine);
 	void EditMaterial (CEngine& Engine);
-	void CheckMaterialReloaded ();
+	// Each frame after EditMaterial until its Version rose (then the value and the address) or the deadline passed.
+	void UpdateMaterialReload (CEngine& Engine);
+	// The GPU scene's material entries checked (CGpuScene::CheckMaterialEntries) on the first frame after the next rendered
+	// Update: armed after the world's build, a module reload, the material reload.
+	void ArmMaterialEntriesCheck (CEngine& Engine, FStringView After);
+	void UpdateMaterialEntriesCheck (CEngine& Engine);
 	void EditShaderInclude (CEngine& Engine);
 	void CheckProgramsRebuilt (CEngine& Engine);
 	// A metaless PNG added once /Project's provider is known, then its meta awaited (each frame until done).
@@ -141,8 +154,15 @@ private:
 	bool bEditFiles = false;                   // asked for
 	bool bCanEditFiles = false;                // and the files are a scratch copy's
 	const graphics::SMaterial* EditedMaterial = nullptr;   // the material library keeps it alive
+	assets::SAssetId64 EditedMaterialId;       // its id in the material bridge, which must keep that address
 	uint32 MaterialVersion = 0u;
 	float EditedRoughness = 0.0f;
+	bool bAwaitingMaterialReload = false;      // EditMaterial wrote it; UpdateMaterialReload polls
+	uint64 MaterialEditFrame = 0u;             // the engine frame it was written in
+	uint64 MaterialDeadline = 0u;              // platform::ReadTimestamp ticks
+	// ---- the material entries' check (CGpuScene::CheckMaterialEntries) ----
+	FString EntriesCheckAfter;                 // what it follows ("the world was built"); empty: none armed
+	uint64 EntriesCheckUpdates = 0u;           // the GPU scene's Updates when it was armed
 	std::filesystem::path EditedInclude;
 	uint32 IncludePrograms = 0u;               // programs that read EditedInclude
 	uint64 HotReloads = 0u;                    // the pipeline library's count before the edit

@@ -141,7 +141,8 @@ public:
 	// final pass and a shader resource for the UI, between frames in PixelShaderResource, D3D12's
 	// PIXEL_SHADER_RESOURCE, where the UI samples it; no clear value; named "ViewOutput".
 	static nvrhi::TextureDesc MakeViewOutputDesc (uint32 Width, uint32 Height);
-	// Every view starts its histories and accumulation over (scene edits, hot reload, Play/Stop).
+	// Every view starts its histories and accumulation over (scene edits, hot reload, Play/Stop; PrepareScene calls it when
+	// a rebuilt program or a reloaded material changed what the scene draws, asset-manager M7 decision 23).
 	void ResetAccumulation () { ++HistoryEpoch; }
 
 	// The device supports the path tracer (DXR 1.1 inline ray queries).
