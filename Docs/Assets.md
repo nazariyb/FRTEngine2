@@ -993,8 +993,10 @@ and input still load by path (M8-M10).
   `.frtmat.yml` is built: `Material.Legacy` names no build since M7 (decision 15), and the builder's legacy input went
   with it. **`base:`** is the first `Build:Upstream` user, built generically: the builder calls
   `IBuildContext::GetUpstream(base)`, so a base not built yet gives `NeedInputs` once and the step restarts after the
-  base has built (a cold chain C → B → A builds C with `Restarts` = 2; a warm one still restarts each dependent once, a
-  known limit of M7 that builds nothing again). It reads the base's payload back into a tree with
+  base has built (a cold chain C → B → A built for C runs C's and B's builders twice each, `NeedInputs` then built,
+  and A's once, while the service's `Restarts` counts the requested step's restart alone, C's, so 1; a warm one still
+  restarts each dependent once, a known limit of M7 that builds nothing again). It reads the base's payload back into a
+  tree with
   `reflect::ReadCookedTree` (`Reflect/CookedTreeReader.cpp`, the inverse of `WriteCookedFromTree`: worker-safe, no typed
   instance; references come back as `{ $asset, sub? }` without path hints, a row reference as its table with its RowId
   pinned as `id`; `dump asset` uses it too), keeps the leaves the base's mask decides and layers the document over them
