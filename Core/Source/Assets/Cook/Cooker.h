@@ -32,8 +32,11 @@
  * The cook set (decision 32, §11.1 v1 AllIncluded): every asset record of a kind the cook converts (frt.DataAsset,
  * frt.DataTable and frt.Raw from M6, frt.Material from M7) in the registry's mounts, minus those whose effective cook rule
  * for the target (the rule files and the meta, the target's Targets: blocks applied) is Never or EditorOnly, or
- * DevelopmentOnly without bDevelopmentContent, minus EditorOnly and type-excluded records, minus the target-excluded ones
- * (an importer whose builder needs an RHI, for a target without one), each a root whose first instigator is
+ * DevelopmentOnly without bDevelopmentContent, minus EditorOnly and type-excluded records, minus those whose importer
+ * names no build for them (CBuildService::HasBuild false: nothing is ever built for them, so nothing is cooked - a
+ * `.frtmat.yml` once Material.Legacy names none, which a migrated root reports as MIG002, a warning that fails no cook,
+ * M7 decisions 20 and 35; the report's excluded list says why), minus the target-excluded ones (an importer whose builder
+ * needs an RHI, for a target without one), each a root whose first instigator is
  * "AllIncluded" ("Always (<rule>)" for a Cook: Always one). The closure (§11.2): every Hard, Soft and Row edge of a cooked
  * asset that is neither EditorOnly nor Build (references under meta::NoCook and EditorOnly fields gather EditorOnly; a
  * material's `base:` is Build) must reach an asset that is cooked, target-excluded or of a kind the packager still copies

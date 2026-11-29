@@ -15,6 +15,8 @@
 //   bases - "cycle: <keys>" on one, "its input '<key>' failed" on the other - and a `base:` naming a texture, which has no
 //   build step until M8); --keep-going lists every one, without it the
 //   first ends the cook, and either way nothing moves into place; once the bases are fixed the same materials cook;
+// - an frt.Material record whose importer names no build for it (a `.frtmat.yml` once C7d has Material.Legacy name none:
+//   MIG002, a warning) fails no cook: it is excluded, the report saying why, and nothing of it is cooked (decisions 20, 35);
 // - two cooks with materials, each from an empty DDC of its own and with no BuildState, are byte-identical (`cook --verify`
 //   at unit level), and a warm cook over one of those DDCs builds nothing and writes the same bytes.
 // Each case scans a project of a few files and cooks it once or twice: 0.2-0.5 s each in Development.
@@ -43,6 +45,8 @@
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Types/CookedContainer.h"
 #include "BuildConfig.h"
@@ -51,6 +55,7 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -71,12 +76,51 @@ constexpr const char* NothingGuid = "7b8c9d0e1f2a4b3c9d4e6f7a8b9c0d1e";
 constexpr const char* AbsentGuid = "8c9d0e1f2a3b4c4d8e5f7a8b9c0d1e2f";
 constexpr const char* OnTextureGuid = "9d0e1f2a3b4c4d5e9f6a8b9c0d1e2f3a";
 constexpr const char* GoodGuid = "0e1f2a3b4c5d4e6f8a7b9c0d1e2f3a4b";
+constexpr const char* StrayGuid = "1f2a3b4c5d6e4f7a9b8c0d1e2f3a4b5c";
 
 constexpr FStringLiteral RockTexturePath = "/Project/Текстури/Камінь.png";
 constexpr FStringLiteral MossTexturePath = "/Project/Текстури/Мох 苔藓.png";
 constexpr FStringLiteral UnusedTexturePath = "/Project/Текстури/Зайва.png";
 constexpr FStringLiteral RockMaterialPath = "/Project/Матеріали/Камінь.frt";
 constexpr FStringLiteral MossMaterialPath = "/Project/Матеріали/Мох.frt";
+constexpr FStringLiteral StrayPath = "/Project/Матеріали/Залишок.cooknobuild";
+
+// A game importer that records an frt.Material and names no build for it (IAssetImporter::GetBuilds' default): a
+// `.frtmat.yml` once C7d has Material.Legacy name none, which a root whose ledger records documents.material reports as
+// MIG002 (M7 decisions 20 and 35). Registered for the test that uses it, and gone with it.
+class CScopedNoBuildMaterialImporter final : public IAssetImporter
+{
+public:
+	CScopedNoBuildMaterialImporter ()
+	{
+		Desc.Name = "Test.CookNoBuildMaterial";
+		Desc.Extensions = Extensions;
+		Desc.AnalyzeVersion = SGuid::Parse("8e4b2f0a6c1d4e93b7a5c9d1e3f5a7b9").value_or(SGuid {});
+		Desc.MainType = EAssetTypeIndex::Material;
+		Desc.bAvailable = true;
+		reflect::SRegisterContext context;
+		context.ModuleName = "Core-Test.CookMaterial";
+		for (uint8& byte : context.CodeStamp.Bytes)
+		{
+			byte = 0xC7u;
+		}
+		bRegistered = RegisterGameImporter(*this, context);
+	}
+
+	~CScopedNoBuildMaterialImporter () override { (void)UnregisterGameImporter(*this); }
+
+	CScopedNoBuildMaterialImporter (const CScopedNoBuildMaterialImporter&) = delete;
+	CScopedNoBuildMaterialImporter& operator= (const CScopedNoBuildMaterialImporter&) = delete;
+
+	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+	bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override { return true; }
+
+	bool bRegistered = false;
+
+private:
+	static constexpr FStringLiteral Extensions[] = { ".cooknobuild" };
+	SImporterDesc Desc {};
+};
 
 SGuid MakeGuid (const char* Text)
 {
@@ -569,6 +613,56 @@ TEST_F(CookMaterialTest, AMaterialWhoseBuildFailsFailsTheCookWithBuild001AndKeep
 		return Asset.AssetType == "frt.Material";
 	}), 5);
 	EXPECT_EQ(fixed.RawRecords, 1u) << "Добрий imports the texture; a `base:` is a Build edge, never an import of the texture";
+}
+
+// Decisions 20 and 35: a record of a cooked kind that nothing builds - its importer names no build for it, as
+// Material.Legacy does for a `.frtmat.yml` from C7d, a MIG002 warning in a migrated root - fails no cook: it is left out with
+// the reason in the report, never a BUILD001, and the cook writes nothing of it.
+TEST_F(CookMaterialTest, AMaterialRecordWhoseImporterNamesNoBuildIsExcludedWithTheReasonAndFailsNoCook)
+{
+	const CScopedNoBuildMaterialImporter importer;
+	ASSERT_TRUE(importer.bRegistered);
+	WriteTexturedProject();
+	WriteAsset(StrayPath, StrayGuid, FStringView("albedo: [1, 0, 0]\n").AsBytes());
+	StartRegistry();
+	CBuildService& service = MakeService();
+
+	// The premise: an frt.Material record the build service has no build for.
+	const CRegistryView& view = Registry->Live();
+	const std::optional<SRecordId> stray = view.Find(IdOfGuid(StrayGuid));
+	ASSERT_TRUE(stray.has_value());
+	SAssetData data;
+	ASSERT_TRUE(view.GetRecord(*stray, data));
+	EXPECT_EQ(data.AssetType, EAssetTypeIndex::Material);
+	EXPECT_EQ(view.GetImporterName(*stray), "Test.CookNoBuildMaterial");
+	EXPECT_FALSE(service.HasBuild(IdOfGuid(StrayGuid)));
+
+	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+	const SCookResult result = Cook(service, output);
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	EXPECT_EQ(result.Builds.Failed, 0u);
+	const auto excluded = std::find_if(result.Report.Excluded.begin(), result.Report.Excluded.end(), [] (const SCookReportExcluded& Entry)
+	{
+		return Entry.Path == StrayPath;
+	});
+	ASSERT_NE(excluded, result.Report.Excluded.end());
+	EXPECT_EQ(excluded->AssetType, "frt.Material");
+	EXPECT_EQ(excluded->Reason, "its importer Test.CookNoBuildMaterial names no build for it, so it is never built");
+
+	// Nothing of it is cooked; the two materials are, as without it.
+	EXPECT_TRUE(std::none_of(result.Report.Assets.begin(), result.Report.Assets.end(), [] (const SCookReportAsset& Asset)
+	{
+		return Asset.Path == StrayPath;
+	}));
+	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(RockMaterialPath), FString(MossMaterialPath) }));
+	CCookedRegistry registry;
+	SDiagnostic error;
+	ASSERT_TRUE(registry.Mount(output / "Content", ETarget::Win64_D3D12, &error)) << error.Message.CStr();
+	EXPECT_FALSE(registry.FindRecord(IdOfGuid(StrayGuid)).has_value());
+	EXPECT_FALSE(registry.ResolvePath(StrayPath).has_value());
+	EXPECT_TRUE(registry.FindRecord(IdOfGuid(RockMaterialGuid)).has_value());
+	EXPECT_TRUE(registry.FindRecord(IdOfGuid(MossMaterialGuid)).has_value());
+	EXPECT_FALSE(std::filesystem::exists(output / "Content" / GetLooseChunkPath(IdOfGuid(StrayGuid)).ToPath()));
 }
 
 TEST_F(CookMaterialTest, TwoCooksWithMaterialsEachFromItsOwnEmptyDdcAreByteIdenticalAndAWarmCookBuildsNothing)

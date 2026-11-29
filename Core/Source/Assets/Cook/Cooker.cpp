@@ -285,14 +285,22 @@ private:
 	std::unordered_map<FString, SCookRule> Cache;
 };
 
-// Why the target excludes a main asset (§11.1 v1: the builder its importer names needs an RHI and the target has none),
-// or nullopt.
-std::optional<FString> FindTargetExclusion (const CRegistryView& View, SRecordId Record, const SAssetData& Data, ETarget Target)
+// Why the cook leaves out a main asset of a kind it converts for want of a build, or nullopt:
+// - its importer names no build for it, so it is never built and there is nothing to cook (bTarget false). That is a
+//   `.frtmat.yml` once C7d has Material.Legacy name none: in a root whose ledger records documents.material such a stray
+//   is MIG002, a warning, which fails no cook (M7 decisions 20 and 35), so it is excluded here rather than failed as a
+//   build; a cooked asset that references it is COOK001 with this reason. CBuildService::HasBuild's rule, over the same
+//   record as its plan describes it;
+// - §11.1 v1's target exclusion: the builder its importer names needs an RHI and the target has none (bTarget true).
+// An importer this build does not have decides nothing here: the build service fails that asset (BUILD001).
+struct SBuildExclusion
 {
-	if (FStringView(GetTargetDesc(Target).Rhi) != "None")
-	{
-		return std::nullopt;
-	}
+	FString Reason;
+	bool bTarget = false;
+};
+
+std::optional<SBuildExclusion> FindBuildExclusion (const CRegistryView& View, SRecordId Record, const SAssetData& Data, ETarget Target)
+{
 	const SImporterDesc* const importer = FindImporter(View.GetImporterName(Record));
 	if (importer == nullptr || FindImporterImplementation(*importer) == nullptr)
 	{
@@ -318,17 +326,21 @@ std::optional<FString> FindTargetExclusion (const CRegistryView& View, SRecordId
 	});
 	std::vector<SBuildRequest> builds;
 	GetImporterBuilds(*importer, analysis, builds);
-	for (const SBuildRequest& build : builds)
+	// The main asset's build: the first request for SubId 0, as the build service's plan takes it.
+	const auto request = std::find_if(builds.begin(), builds.end(), [] (const SBuildRequest& Build) { return Build.SubId == 0u; });
+	if (request == builds.end())
 	{
-		if (build.SubId != 0u)
-		{
-			continue;
-		}
-		const std::optional<SRegisteredBuilder> builder = CBuilderRegistry::Get().Find(build.Builder);
-		if (builder && builder->Builder != nullptr && builder->Builder->GetInfo().bNeedsRhi)
-		{
-			return FString::Format("the {} builder needs an RHI, and target {} has none", builder->Builder->GetInfo().Name, GetTargetDesc(Target).Name);
-		}
+		return SBuildExclusion { FString::Format("its importer {} names no build for it, so it is never built", importer->Name), false };
+	}
+	if (FStringView(GetTargetDesc(Target).Rhi) != "None")
+	{
+		return std::nullopt;
+	}
+	const std::optional<SRegisteredBuilder> builder = CBuilderRegistry::Get().Find(request->Builder);
+	if (builder && builder->Builder != nullptr && builder->Builder->GetInfo().bNeedsRhi)
+	{
+		return SBuildExclusion { FString::Format("the {} builder needs an RHI, and target {} has none", builder->Builder->GetInfo().Name,
+			GetTargetDesc(Target).Name), true };
 	}
 	return std::nullopt;
 }
@@ -493,9 +505,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 				rule.Rule == ECookRule::DevelopmentOnly ? "; --development-content cooks it" : ""), false);
 			continue;
 		}
-		if (std::optional<FString> why = FindTargetExclusion(view, record, data, target))
+		if (std::optional<SBuildExclusion> why = FindBuildExclusion(view, record, data, target))
 		{
-			exclude(std::move(*why), true);
+			exclude(std::move(why->Reason), why->bTarget);
 			continue;
 		}
 		SCookAsset& asset = assets.emplace_back();
