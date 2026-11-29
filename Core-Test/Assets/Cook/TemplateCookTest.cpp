@@ -7,7 +7,8 @@
 // byte for byte the same, and the second cook builds nothing (no build key depends on where the template lies). Blank's
 // documents are of its module's types, registered from its own BlankData.h as its module registers them. From M7 (piece
 // I7) the materials are among the cooked assets of both cooks - each listed in CookedSources.txt - and every texture a
-// material imports has a raw record (Demo's; Blank's materials import none) whose mount path names the template's file.
+// material imports has a raw record (Demo's; Blank's materials import none) that Release's resolver
+// (CreateCookedRawFilePaths) maps through the template's mounts to a file of the template.
 // The cook drives the dev pipeline: in Release these tests skip, saying so. Each test copies the engine's content (7 MB,
 // the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice.
 #include <gtest/gtest.h>
@@ -27,6 +28,7 @@
 
 #include "Assets/AssetRegistry.h"
 #include "Assets/Catalog/CookedRegistry.h"
+#include "Assets/Catalog/RawFilePaths.h"
 #include "Assets/Cook/Cooker.h"
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Discovery/Mounts.h"
@@ -234,7 +236,7 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	{
 		EXPECT_NE(std::find(first.CookedSources.begin(), first.CookedSources.end(), material), first.CookedSources.end()) << material.CStr();
 	}
-	// Each imported texture has a raw record, whose mount path names the template's file.
+	// Each imported texture has a raw record, which Release's resolver maps to a file of the template.
 	EXPECT_EQ(first.RawRecords, second.RawRecords);
 	if (bTextured)
 	{
@@ -247,6 +249,7 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	CCookedRegistry registry;
 	SDiagnostic mountError;
 	ASSERT_TRUE(registry.Mount(originalCook / "Content", CookTarget, &mountError)) << mountError.Message.CStr();
+	const std::unique_ptr<IRawFilePaths> files = CreateCookedRawFilePaths(registry, *original);
 	uint32 raw = 0u;
 	for (uint32 record = 0u; record < registry.GetRecordCount(); ++record)
 	{
@@ -258,9 +261,8 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 		}
 		++raw;
 		EXPECT_EQ(registry.ResolvePath(*path), id) << FString(*path).CStr();
-		const FStringView file = path->Contains('#') ? path->Left(path->FindLast("#")) : *path;
-		const std::optional<std::filesystem::path> onDisk = original->FromMountPath(file);
-		EXPECT_TRUE(onDisk && std::filesystem::is_regular_file(*onDisk)) << FString(*path).CStr() << " names no file of the template";
+		const std::filesystem::path onDisk = files->Resolve(id);
+		EXPECT_TRUE(!onDisk.empty() && std::filesystem::is_regular_file(onDisk)) << FString(*path).CStr() << " names no file of the template";
 	}
 	EXPECT_EQ(raw, first.RawRecords);
 }

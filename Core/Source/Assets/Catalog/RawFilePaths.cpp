@@ -6,6 +6,7 @@
 #include "Assets/Catalog/CookedRegistry.h"
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Platform/FileSystem.h"
 
 
 // The raw-file resolvers (RawFilePaths.h): the dev one over the registry (S0) and Release's over the cooked registry's raw
@@ -78,15 +79,47 @@ public:
 		{
 			return {};
 		}
-		// A sub-asset's raw record is named "file#label" (a label holds no '#'): its file is its owner's, since raw-copied
-		// kinds copy files, never parts of them.
-		FStringView file = *mountPath;
-		if (const std::optional<uint32> record = Cooked.FindRecord(canonical); record && Cooked.GetAssetId(*record).SubId != 0u)
+		const std::optional<uint32> record = Cooked.FindRecord(canonical);
+		const uint64 subId = record ? Cooked.GetAssetId(*record).SubId : 0u;
+		if (subId == 0u)
 		{
-			const uint32 label = file.FindLast("#");
-			file = label != FStringView::NotFound ? file.Left(label) : file;
+			return Mounts.FromMountPath(*mountPath).value_or(std::filesystem::path());
 		}
-		return Mounts.FromMountPath(file).value_or(std::filesystem::path());
+		// A sub-asset's raw record is named "<file>#<label>", and its file is its owner's: raw-copied kinds copy files, never
+		// parts of them. Both parts may hold '#' - a glTF image without a name is "image:#0", the second "image:Sky" is
+		// "image:Sky#2" (GltfImporter's labels), and a file name may hold one - so the split is the one whose label is the
+		// record's: an imported sub-asset's SubId is MakeSubId of its label.
+		const FStringView path = *mountPath;
+		const auto forEachSplit = [&path] (auto&& Visit) -> std::filesystem::path
+		{
+			// Before each '#', from the last to the first (one at offset 0 names no file), as dev's FindByPath tries them.
+			for (uint32 i = path.Len(); i > 1u; --i)
+			{
+				if (path[i - 1u] == '#')
+				{
+					if (std::filesystem::path file = Visit(path.Left(i - 1u), path.RightChop(i)); !file.empty())
+					{
+						return file;
+					}
+				}
+			}
+			return {};
+		};
+		if (std::filesystem::path file = forEachSplit([&] (FStringView File, FStringView Label)
+		{
+			return MakeSubId(Label) == subId ? Mounts.FromMountPath(File).value_or(std::filesystem::path()) : std::filesystem::path();
+		}); !file.empty())
+		{
+			return file;
+		}
+		// A sub-asset renamed through its meta's SubAssets.Renamed keeps its old label's id, so no split's label gives it: then
+		// the split is the one dev's FindByPath takes, the longest file part that is a file - in a package, one it ships.
+		return forEachSplit([&] (FStringView File, FStringView) -> std::filesystem::path
+		{
+			std::optional<std::filesystem::path> file = Mounts.FromMountPath(File);
+			const std::optional<platform::SFileStat> stat = file ? platform::Stat(*file) : std::nullopt;
+			return stat && !stat->bDirectory ? std::move(*file) : std::filesystem::path();
+		});
 	}
 
 private:

@@ -9,7 +9,10 @@
 // written into a package-shaped temp directory and mounted from it, with the package's mount table (/Project ->
 // <package>/Content, /Engine -> <package>/Engine/Content, as CMountTable::ForPackage lays it out):
 // - a raw record's id maps to <package>/Content/... or <package>/Engine/Content/... through its mount path, a sub-asset's
-//   to its file's; an alias of a raw record's id (a former GUID a material still holds) maps as the record's own;
+//   to its file's, also where its label or its file name holds '#' (glTF's "image:#0", "image:Sky#2"): the split whose
+//   label is the record's SubId; a sub-asset renamed through SubAssets.Renamed (its old label's id) maps to the longest
+//   file part the package ships, or to nothing when it ships none; an alias of a raw record's id (a former GUID a material
+//   still holds) maps as the record's own;
 // - a cooked record's id, an unknown id and the invalid id map to an empty path.
 // The registry resolver is dev only (its case skips in Release); the cooked one runs in every configuration.
 #include <gtest/gtest.h>
@@ -220,4 +223,74 @@ TEST(RawFilePaths, TheCookedResolverMapsARawRecordToItsFileInThePackageThroughTh
 	EXPECT_TRUE(paths->Resolve(MakeAssetId64(font)).empty()) << "a cooked record ships no file of its own";
 	EXPECT_TRUE(paths->Resolve(MakeAssetId64(SAssetId { CookedGuidOf("6f7a8b9c0d1e4f2a9b4c5d6e7f8a9b0c"), 0u })).empty());
 	EXPECT_TRUE(paths->Resolve(SAssetId64 {}).empty());
+}
+
+// GltfImporter's labels hold '#' ("image:#0" for an image without a name, "image:Sky#2" for the second "image:Sky"), and so
+// may a file name: the cooked resolver cuts a sub-asset's "<file>#<label>" where the label is the record's (its SubId is
+// MakeSubId of the label), as dev's resolver maps the record to its owner's file; a renamed sub-asset (SubAssets.Renamed
+// keeps the old label's id) takes the longest file part the package ships, and none when the package ships none of them.
+TEST(RawFilePaths, TheCookedResolverCutsASubAssetsNameWhereItsLabelGivesItsSubIdThoughLabelAndFileNameHoldHashes)
+{
+	const SGuid hero = CookedGuidOf("7a8b9c0d1e2f4a3b8c5d6e7f8a9b0c1d");
+	const SGuid scene = CookedGuidOf("8b9c0d1e2f3a4b4c9d6e7f8a9b0c1d2e");
+	const SGuid gone = CookedGuidOf("9c0d1e2f3a4b4c5d8e7f8a9b0c1d2e3f");
+	const SAssetId unnamed { hero, MakeSubId("image:#0") };
+	const SAssetId second { scene, MakeSubId("image:Sky#2") };
+	const SAssetId renamed { hero, MakeSubId("image:Старе") };
+	const SAssetId renamedGone { gone, MakeSubId("image:Old") };
+	constexpr FStringLiteral heroPath = "/Project/Models/Герой.gltf";
+	constexpr FStringLiteral scenePath = "/Project/Models/Сцена #2.gltf";
+
+	SCookedRegistryDesc desc;
+	desc.Target = GetCurrentTarget();
+	desc.bDebugNames = false;
+	desc.Types.push_back(*DescribeCookedAssetType(EAssetTypeIndex::Texture));
+	if (const std::optional<SCookedTypeDesc> reflected = DescribeCookedReflectedType(GetReflectedTypeOf(EAssetTypeIndex::Texture)))
+	{
+		desc.Types.push_back(*reflected);
+	}
+	const reflect::STypeInfo* const textureType = reflect::CTypeRegistry::Get().Get(GetReflectedTypeOf(EAssetTypeIndex::Texture));
+	const auto add = [&] (SAssetId Id, FString MountPath)
+	{
+		SCookedRecordDesc& record = desc.Records.emplace_back();
+		record.Id = Id;
+		record.AssetType = FString(CAssetTypeRegistry::Get().Get(EAssetTypeIndex::Texture).Name);
+		record.Type = textureType != nullptr ? FString(textureType->Name) : FString();
+		record.Flags = cooked_registry::RecordFlagRaw;
+		record.DebugName = MountPath;
+		record.Paths = { std::move(MountPath) };
+	};
+	add(unnamed, FString::Format("{}#image:#0", heroPath));
+	add(second, FString::Format("{}#image:Sky#2", scenePath));
+	add(renamed, FString::Format("{}#image:Нове#3", heroPath));
+	add(renamedGone, FString("/Project/Models/Немає.gltf#image:New#2"));
+	std::vector<uint8> bytes;
+	FString error;
+	ASSERT_TRUE(WriteCookedRegistry(desc, bytes, nullptr, &error)) << error.CStr();
+
+	const CScopedPackage package;
+	ASSERT_TRUE(platform::WriteFileBytes(package.Dir / "Content" / CookedRegistryFileName.ToPath(), bytes));
+	// The model the package ships raw, which the renamed sub-asset's file part must find.
+	ASSERT_TRUE(platform::WriteFileBytes(package.Dir / "Content" / FStringView("Models/Герой.gltf").ToPath(), FStringView("{}").AsBytes()));
+	CCookedRegistry registry;
+	SDiagnostic mountError;
+	ASSERT_TRUE(registry.Mount(package.Dir / "Content", GetCurrentTarget(), &mountError)) << mountError.Message.CStr();
+	SMountRoots roots;
+	roots.EngineDir = package.Dir / "Engine";
+	roots.EngineContentDir = package.Dir / "Engine" / "Content";
+	roots.EngineConfigDir = package.Dir / "Engine" / "Config";
+	roots.ProjectDir = package.Dir;
+	std::vector<SDiagnostic> diagnostics;
+	const CMountTable mounts = CMountTable::Resolve(roots, &diagnostics);
+	ASSERT_TRUE(diagnostics.empty()) << diagnostics.front().Message.CStr();
+
+	const std::unique_ptr<IRawFilePaths> paths = CreateCookedRawFilePaths(registry, mounts);
+	ASSERT_NE(paths, nullptr);
+	const auto normal = [] (const std::filesystem::path& Path) { return FString::FromPath(Path.lexically_normal()); };
+	const FString heroFile = normal(package.Dir / "Content" / FStringView("Models/Герой.gltf").ToPath());
+	EXPECT_EQ(normal(paths->Resolve(MakeAssetId64(unnamed))), heroFile) << "\"image:#0\" is the label, not \"0\"";
+	EXPECT_EQ(normal(paths->Resolve(MakeAssetId64(second))), normal(package.Dir / "Content" / FStringView("Models/Сцена #2.gltf").ToPath()))
+		<< "the label \"image:Sky#2\" of a file whose name holds '#'";
+	EXPECT_EQ(normal(paths->Resolve(MakeAssetId64(renamed))), heroFile) << "renamed: the longest file part the package ships";
+	EXPECT_TRUE(paths->Resolve(MakeAssetId64(renamedGone)).empty()) << "renamed, and no file part ships: nothing, never a guess";
 }
