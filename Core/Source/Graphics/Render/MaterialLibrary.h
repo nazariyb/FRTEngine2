@@ -5,8 +5,6 @@
 
 #include "Core.h"
 #include "Memory/Ref.h"
-// GetSerializers' registry; goes with it (R7a).
-#include "Assets/Serializer.h"
 #include "Containers/String.h"
 #include "Functional/FunctionRef.h"
 // Complete type: game code receives TRefShared<SMaterial> by value and reads the material.
@@ -16,11 +14,6 @@
 namespace frt
 {
 class CEngine;
-}
-
-namespace frt::assets
-{
-class CFileWatcherService;
 }
 
 namespace frt::test
@@ -50,15 +43,6 @@ struct SMaterialLibraryAttach;   // Graphics/Render/MaterialLibraryAttach.h
  * caller's default (decision 8). Detached (never attached, or after Attach({})), it hands out decision 8's transient: the
  * caller's default with its derived state, cached by path; it reads no file, writes none and reports nothing.
  *
- * Until R7a it is still the legacy library, attached or not: each .frtmat.yml is read once, however its path is spelled,
- * and shared; a missing file is created with the caller's default and a legacy (v1) file is upgraded on load. Hot reload
- * (dev builds): with a file watcher (SetFileWatcher; the renderer passes the engine's) it subscribes to the directory of
- * every material it loads; the watcher's callback only notes which loaded materials it touched and whose file's write
- * time now differs from the one they were read with (the library's own writes leave that time behind, so they never read
- * back), and ReloadModifiedMaterials, which the renderer calls once per frame before the GPU scene reads materials, reads
- * exactly those again. A material whose file was removed keeps what it has; a Rescan compares every loaded material below
- * it the same way. R7a deletes all of that with GetSerializers, SetFileWatcher and ReloadModifiedMaterials.
- *
  * Main thread only.
  */
 class FRT_CORE_API CMaterialLibrary
@@ -86,20 +70,6 @@ public:
 	// scratch copy).
 	void ForEachMaterial (TFunctionRef<void (const memory::TRefShared<SMaterial>&)> Visit) const;
 
-	// The legacy reader's serializer registry. Deleted by R7a with its callers.
-	assets::CSerializerRegistry<SMaterial>& GetSerializers ();
-	const assets::CSerializerRegistry<SMaterial>& GetSerializers () const;
-
-	// The file watcher materials reload through (Assets/FileWatcherService.h), or null for none: the directories of the
-	// materials loaded so far are subscribed at once, those of later ones as they load; null (or another watcher) ends the
-	// subscriptions. The watcher must outlive them. Without one nothing reloads (Release, headless builds). Deleted by R7a
-	// with its callers.
-	void SetFileWatcher (assets::CFileWatcherService* Watcher);
-
-	// Reads again every loaded material whose file the watcher reported changed: true when one was. Its Version goes up,
-	// so the GPU scene uploads it again. Once per frame, before the scene reads materials. Deleted by R7a with its callers.
-	bool ReloadModifiedMaterials ();
-
 	/**
 	 * The engine's operations (decision 1), as CStreamableManager::CEngineAccess: only CEngine and Core-Test's fixture
 	 * construct one, so no engine-only member is public on this game-facing class.
@@ -108,9 +78,11 @@ public:
 	class FRT_CORE_API CEngineAccess
 	{
 	public:
-		// Decision 48: attaches the library to the asset stage In names, or detaches it (Attach({})); detaching writes
-		// the material-use recording, drops the path cache and the handles, writes nothing to the stage and leaves every
-		// handed-out TRefShared valid. Until G7 and R7a give it meaning it is only stored.
+		// Decision 48: attaches the library to the asset stage In names, or detaches it (Attach({})). With the asset
+		// manager, the stage's Global set and its installed bridge, materials load as assets; with a RecordFile the
+		// material-use recording runs (decision 9); bBypassLoader and Builds are the dev bypass (decision 25). Every
+		// attach starts the façade over: it drops the path cache, writes nothing to the stage and leaves every handed-out
+		// TRefShared valid; the detach, or an attach naming another file, writes the recording.
 		void Attach (const SMaterialLibraryAttach& In);
 
 	private:

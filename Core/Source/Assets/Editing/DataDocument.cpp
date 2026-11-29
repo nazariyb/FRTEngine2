@@ -10,8 +10,14 @@
 #include "Assets/Meta/DocumentWriters.h"
 #include "Assets/Meta/OpJournal.h"
 #include "Assets/Pipeline/Importers/ImporterUtils.h"
+#include "Assets/Pipeline/Importers/LegacyMaterialTree.h"
+#include "Assets/Pipeline/Importers/LegacyTextReader.h"
 #include "Assets/Registry/RegistryDelta.h"
+#include "Assets/TextAssetIO.h"
 #include "Assets/Vcs/VcsProvider.h"
+#include "Platform/FileSystem.h"
+#include "Platform/Platform.h"
+#include "Reflect/DataTreeYaml.h"
 #include "Reflect/DocumentIO.h"
 #include "Reflect/ReflectedAccess.h"
 #include "Reflect/TreeWalkers.h"
@@ -55,6 +61,85 @@ std::atomic<uint64> GLastRevision { 0u };
 [[nodiscard]] const reflect::CTypeRegistry& Types () noexcept
 {
 	return reflect::CTypeRegistry::Get();
+}
+
+// A legacy material (AssetManager-Design §12.3's note; M7 decision 26): Material.Legacy's records are frt.Material, so the
+// inspector lists and opens them, but read-only - a `.frt`-shaped text must never land in a `.frtmat.yml` - until the
+// project's documents are migrated.
+constexpr FStringLiteral LegacyMaterialSuffix = ".frtmat.yml";
+constexpr FStringLiteral LegacyMaterialReadOnlyReason = "legacy material: run `FRT.bat assets migrate documents` to edit it";
+
+[[nodiscard]] bool IsLegacyMaterialPath (FStringView MountPath) noexcept
+{
+	return MountPath.EndsWith<ESearchCase::IgnoreCaseAscii>(LegacyMaterialSuffix);
+}
+
+/**
+ * The legacy material at MountPath as Material.Legacy analyzes it (M7 decisions 15, 26): its bytes read stably, decoded as
+ * the importer and the Material builder decode them (platform::DecodeTextFile: a UTF-8 byte order mark dropped, UTF-16
+ * transcoded; text that is then no UTF-8 refused, as the builder refuses it), the format its first key names (versions 2
+ * to 4 YAML, version 1 `key = value` lines), then ConvertLegacyMaterialTree with no resolver - the v4 frt.Material tree,
+ * each legacy texture path left out (the record's REF007 names it under its field). Out.Bytes and Out.Hash are the stored
+ * bytes', which the registry's file hash and CDocumentSet::ReconcileWithDisk compare with. False, with OutProblem, when
+ * the file cannot be read or is no text, no reader takes it, or the conversion refuses it.
+ */
+bool ReadLegacyMaterial (const CMountTable& Mounts, FStringView MountPath, SDocumentRead& Out, SDiagnostic* OutProblem)
+{
+	const auto fail = [&] (uint32 Code, FString Message)
+	{
+		if (OutProblem != nullptr)
+		{
+			*OutProblem = SDiagnostic { ESeverity::Error, Code, FString(MountPath), {}, 0u, 0u, {}, std::move(Message) };
+		}
+		return false;
+	};
+	const std::optional<std::filesystem::path> path = Mounts.FromMountPath(MountPath);
+	FString bytes;
+	const platform::EStableRead stable = path.has_value() ? platform::ReadFileChunksStable(*path, [&bytes] (std::span<const uint8> Chunk)
+	{
+		bytes += FStringView(reinterpret_cast<const char*>(Chunk.data()), static_cast<uint32>(Chunk.size()));
+	}) : platform::EStableRead::Failed;
+	if (stable != platform::EStableRead::Stable)
+	{
+		return fail(0u, FString::Format("cannot read {} (gone, or changing while read)", unicode::ToDisplayText(MountPath)));
+	}
+	const std::optional<FString> decoded = platform::DecodeTextFile(bytes);
+	if (!decoded.has_value() || !decoded->IsValidUtf8())
+	{
+		return fail(0u, FString::Format("{}: the legacy material is not UTF-8 text", unicode::ToDisplayText(MountPath)));
+	}
+	const int32 version = text::GetTextAssetVersionFromText(*decoded);
+	CDataTree legacy;
+	if (version >= 2 && version <= 4)
+	{
+		SDiagnostic error;
+		if (!reflect::ParseYaml(*decoded, legacy, &error))
+		{
+			return fail(0u, FString::Format("{}: the legacy material does not parse: {}", unicode::ToDisplayText(MountPath), error.Message));
+		}
+	}
+	else if (version == 1)
+	{
+		legacy = importers::ReadKeyValueTree(decoded->View());
+	}
+	else
+	{
+		return fail(0u, FString::Format("{}: the legacy material's version {} has no reader (versions 1 to 4 have one)",
+			unicode::ToDisplayText(MountPath), version));
+	}
+	SLegacyMaterialRead read = ConvertLegacyMaterialTree(legacy, MountPath);
+	if (read.Error.has_value())
+	{
+		return fail(read.Error->Code, FString::Format("{}: {}", unicode::ToDisplayText(MountPath), read.Error->Message));
+	}
+	Out.Hash = hash::HashContent(bytes.View().AsBytes());
+	// Routed as a `.frt` frt.Material document would be (Out is a fresh read: no problem set).
+	Out.Route.Type = reflect::core_types::Get().Material;
+	Out.Route.AssetType = EAssetTypeIndex::Material;
+	Out.Type = Out.Route.Type;
+	Out.Bytes = std::move(bytes);
+	Out.Tree = std::move(read.Tree);
+	return true;
 }
 
 [[nodiscard]] std::vector<FStringView> SplitPath (FStringView Path)
@@ -487,7 +572,8 @@ bool CDataDocument::Load (SDiagnostic* OutProblem)
 	}
 	SDocumentRead read;
 	SDiagnostic problem;
-	if (!ReadDocumentForWrite(*mounts, MountPath, read, &problem))
+	const bool bLegacyMaterial = IsLegacyMaterialPath(MountPath);
+	if (bLegacyMaterial ? !ReadLegacyMaterial(*mounts, MountPath, read, &problem) : !ReadDocumentForWrite(*mounts, MountPath, read, &problem))
 	{
 		if (OutProblem != nullptr)
 		{
@@ -507,7 +593,11 @@ bool CDataDocument::Load (SDiagnostic* OutProblem)
 	upgradeOptions.Subject = MountPath;
 	reflect::SUpgradeResult upgraded = reflect::RunUpgraders(type, edit, upgradeOptions);
 	FString readOnly;
-	if (upgraded.bNewerVersion)
+	if (bLegacyMaterial)
+	{
+		readOnly = LegacyMaterialReadOnlyReason;
+	}
+	else if (upgraded.bNewerVersion)
 	{
 		readOnly = "a newer build wrote it (TYPE005): this build reads it but never writes it";
 	}

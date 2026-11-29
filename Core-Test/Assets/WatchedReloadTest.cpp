@@ -1,15 +1,21 @@
-// The libraries that reload files in dev builds - materials and input action maps - do it through the
-// file watcher service (Assets/FileWatcherService.h) instead of polling every file's time: a file they
-// loaded is read again once the watcher reports it and its write time differs from the one it was read
-// with, exactly that file, and nothing else (not its .meta beside it either); a removed file keeps what
-// was loaded; a Rescan (an overflow) reads only the files whose time changed; and dropping the watcher
-// ends every subscription.
-// Also the rule they share, IsFileAffected. Everything runs in directories with non-ASCII names, on
-// the real Windows watcher.
+// What reloads files in dev builds. Input action maps reload through the file watcher service
+// (Assets/FileWatcherService.h) instead of polling every file's time: a map is read again inside the pump
+// that reports its file, and dropping the watcher ends every subscription. The rule the watcher's users
+// share, IsFileAffected and CAffectedFiles: a file is affected by a change of its path or of a directory
+// above it, not by a removal, nor by its .meta beside it.
+// Materials reload through the asset pipeline (AssetManager-Design §9.1, §9.2; M7 decisions 4, 13, 23; piece
+// R7a), the watcher feeding the registry, never the material library: a material document rewritten in a
+// project and the watcher flushed re-applies once into the same live object (the same address, Version + 1,
+// the new value); a malformed rewrite keeps the values and logs LOAD001 once; a key deleted from the file
+// falls back to the caller's default; rewriting a base reloads a loaded material whose `base:` names it,
+// once, with the new inherited value, and an unrelated loaded material does not reload.
+// Everything runs in directories with non-ASCII names, on the real Windows watcher; the material cases need
+// the dev pipeline (the registry and the build service), so Release skips them.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -17,8 +23,11 @@
 #include <system_error>
 #include <thread>
 
+#include "Assets/AssetRegistry.h"
 #include "Assets/FileWatcherService.h"
 #include "Containers/String.h"
+#include "Graphics/MaterialStageWorld.h"
+#include "Log/LogCapture.h"
 #include "Graphics/Render/MaterialLibrary.h"
 #include "Input/InputActionLibrary.h"
 #include "Platform/FileSystem.h"
@@ -31,11 +40,6 @@ using namespace std::chrono_literals;
 
 namespace
 {
-FString MaterialText (float Roughness)
-{
-	return FString::Format("version: 2\nname: Цегла\n\nalbedo:\n  color: {{ r: 0.8, g: 0.8, b: 0.8, a: 1 }}\n\nroughness: {}\n", Roughness);
-}
-
 constexpr FStringLiteral MapText =
 	"version: 1\n"
 	"action: IA_Стрибок\n"
@@ -150,57 +154,6 @@ TEST(FileChangeRule, AFileIsAffectedByAChangeOfItsPathOrOfADirectoryAboveItButNo
 	EXPECT_FALSE(assets::IsFileAffected(removed, file));
 }
 
-TEST_F(WatchedReloadTest, AMaterialIsReadAgainWhenTheWatcherReportsItsFileChanged)
-{
-	FRT_TEST_MEMORY_POOL();
-	const std::filesystem::path path = Dir / FStringView("Цегла.frtmat.yml").ToPath();
-	const std::filesystem::path other = Dir / FStringView("Камінь.frtmat.yml").ToPath();
-	ASSERT_TRUE(platform::WriteFileText(path, MaterialText(0.1f)));
-	ASSERT_TRUE(platform::WriteFileText(other, MaterialText(0.2f)));
-
-	assets::CFileWatcherService service;
-	graphics::CMaterialLibrary library;
-	library.SetFileWatcher(&service);
-	memory::TRefShared<graphics::SMaterial> material = library.LoadOrCreateMaterial(path, {});
-	ASSERT_TRUE(material);
-	EXPECT_FLOAT_EQ(material->Roughness, 0.1f);
-	EXPECT_EQ(service.GetStats().Subscriptions, 1u) << "one subscription for the material's directory";
-	const uint32 version = material->Version;
-	EXPECT_FALSE(library.ReloadModifiedMaterials()) << "nothing reported, nothing read";
-
-	// A file it never loaded is not read, nor is the loaded material's meta written beside it (M4: nothing at run time
-	// reads a meta, design §3.2). The material is made to look stale for this step (its read time no longer its
-	// file's), so a report that marked it for either write would read it again: only the reports decide here, not the
-	// write time.
-	const std::filesystem::file_time_type readTime = material->LastWriteTime;
-	material->LastWriteTime = readTime - std::chrono::seconds(60);
-	Rewrite(other, MaterialText(0.9f));
-	ASSERT_TRUE(platform::WriteFileText(Dir / FStringView("Цегла.frtmat.yml.meta").ToPath(),
-		"FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n"));
-	ASSERT_TRUE(service.Flush(Dir));
-	EXPECT_FALSE(library.ReloadModifiedMaterials()) << "neither the other material's report nor its meta's marks it";
-	EXPECT_EQ(material->Version, version);
-	material->LastWriteTime = readTime;
-
-	Rewrite(path, MaterialText(0.6f));
-	ASSERT_TRUE(service.Flush(Dir));
-	EXPECT_TRUE(library.ReloadModifiedMaterials());
-	EXPECT_FLOAT_EQ(material->Roughness, 0.6f);
-	EXPECT_GT(material->Version, version) << "the GPU scene uploads it again";
-	EXPECT_FALSE(library.ReloadModifiedMaterials()) << "read once";
-
-	// Removed: what was loaded stays.
-	const uint32 loaded = material->Version;
-	ASSERT_TRUE(platform::RemoveFile(path));
-	ASSERT_TRUE(service.Flush(Dir));
-	EXPECT_FALSE(library.ReloadModifiedMaterials());
-	EXPECT_EQ(material->Version, loaded);
-	EXPECT_FLOAT_EQ(material->Roughness, 0.6f);
-
-	library.SetFileWatcher(nullptr);
-	EXPECT_EQ(service.GetStats().Subscriptions, 0u) << "no watcher, no subscriptions";
-}
-
 TEST(FileChangeRule, AnIndexOfChangesAnswersAsTheRuleDoes)
 {
 	const std::filesystem::path root = std::filesystem::temp_directory_path() / FStringView("Корінь").ToPath();
@@ -240,55 +193,6 @@ TEST(FileChangeRule, AnIndexOfChangesAnswersAsTheRuleDoes)
 	EXPECT_TRUE(assets::CAffectedFiles(std::span(changes).subspan(2u, 1u)).IsEmpty());
 }
 
-TEST_F(WatchedReloadTest, AMaterialReadFromAFileOfAnyNameIsReadAgain)
-{
-	// The serializers choose a reader by content, not by name; the watcher must not choose by name either.
-	FRT_TEST_MEMORY_POOL();
-	const std::filesystem::path path = Dir / FStringView("Цегла.матеріал").ToPath();
-	ASSERT_TRUE(platform::WriteFileText(path, MaterialText(0.1f)));
-
-	assets::CFileWatcherService service;
-	graphics::CMaterialLibrary library;
-	library.SetFileWatcher(&service);
-	const memory::TRefShared<graphics::SMaterial> material = library.LoadOrCreateMaterial(path, {});
-	ASSERT_TRUE(material);
-	EXPECT_FLOAT_EQ(material->Roughness, 0.1f);
-
-	Rewrite(path, MaterialText(0.7f));
-	ASSERT_TRUE(service.Flush(Dir));
-	EXPECT_TRUE(library.ReloadModifiedMaterials());
-	EXPECT_FLOAT_EQ(material->Roughness, 0.7f);
-	library.SetFileWatcher(nullptr);
-}
-
-TEST_F(WatchedReloadTest, ARescanReadsOnlyTheMaterialsWhoseFilesChanged)
-{
-	FRT_TEST_MEMORY_POOL();
-	const std::filesystem::path changed = Dir / FStringView("Змінений.frtmat.yml").ToPath();
-	const std::filesystem::path unchanged = Dir / FStringView("Незмінний.frtmat.yml").ToPath();
-	ASSERT_TRUE(platform::WriteFileText(changed, MaterialText(0.1f)));
-	ASSERT_TRUE(platform::WriteFileText(unchanged, MaterialText(0.2f)));
-
-	// A buffer too small for any record: every change overflows, and the root is told as a Rescan.
-	assets::SFileWatcherSettings settings;
-	settings.Watcher.BufferBytes = 64u;
-	assets::CFileWatcherService service(settings);
-	graphics::CMaterialLibrary library;
-	library.SetFileWatcher(&service);
-	const memory::TRefShared<graphics::SMaterial> a = library.LoadOrCreateMaterial(changed, {});
-	const memory::TRefShared<graphics::SMaterial> b = library.LoadOrCreateMaterial(unchanged, {});
-	const uint32 versionA = a->Version;
-	const uint32 versionB = b->Version;
-
-	Rewrite(changed, MaterialText(0.7f));
-	ASSERT_TRUE(PumpUntil(service, [&library] { return library.ReloadModifiedMaterials(); }))
-		<< "the Rescan reads the changed one (stats: " << service.GetStats().Rescans << " rescans)";
-	EXPECT_GE(service.GetStats().Rescans, 1u);
-	EXPECT_FLOAT_EQ(a->Roughness, 0.7f);
-	EXPECT_GT(a->Version, versionA);
-	EXPECT_EQ(b->Version, versionB) << "compared, unchanged, not read";
-}
-
 TEST_F(WatchedReloadTest, AnActionMapIsReadAgainInsideThePumpThatReportsItsFile)
 {
 	FRT_TEST_MEMORY_POOL();
@@ -315,3 +219,178 @@ TEST_F(WatchedReloadTest, AnActionMapIsReadAgainInsideThePumpThatReportsItsFile)
 	EXPECT_FALSE(service.Flush(Dir)) << "nothing watches the directory any more";
 	EXPECT_NE(map->ActionMap.FindAction("IA_Присід"), nullptr) << "and nothing is read";
 }
+
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+using test::material_stage::CMaterialStage;
+using test::material_stage::IdOf;
+using test::material_stage::MaterialDocument;
+using test::material_stage::WriteAsset;
+
+constexpr FStringLiteral GuidBrick = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f101";
+constexpr FStringLiteral GuidStone = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f102";
+constexpr FStringLiteral GuidBase = "d3e5f7a9b1c3d5e7f9a1b3c5d7e9f103";
+
+// What the reload tests load their materials over: values every document overrides, and one no document decides.
+graphics::SMaterial MakeDefault ()
+{
+	graphics::SMaterial material;
+	material.Roughness = 0.9f;
+	material.Metallic = 0.3f;
+	return material;
+}
+
+// Text written to Path, its write time moved a few seconds on (whatever the file system clock's granularity), then the
+// watcher flushed for its directory and the registry for its commit: the change is in the registry's next delta.
+::testing::AssertionResult RewriteAndFlush (CMaterialStage& World, const std::filesystem::path& Path, FStringView Text)
+{
+	std::error_code ec;
+	const std::filesystem::file_time_type before = std::filesystem::last_write_time(Path, ec);
+	if (!platform::WriteFileBytes(Path, Text.AsBytes()))
+	{
+		return ::testing::AssertionFailure() << FString::FromPath(Path).CStr() << " was not written";
+	}
+	std::filesystem::last_write_time(Path, before + std::chrono::seconds(5), ec);
+	if (!World.Watcher->Flush(Path.parent_path()) || !World.Stage->GetCatalogRegistry()->Flush(30.0))
+	{
+		return ::testing::AssertionFailure() << "the watcher or the registry did not settle";
+	}
+	return ::testing::AssertionSuccess();
+}
+
+uint32 CountLines (const test::CLogCapture& Capture, FStringView Text)
+{
+	return static_cast<uint32>(std::count_if(Capture.GetEntries().begin(), Capture.GetEntries().end(),
+		[&] (const test::CLogCapture::SEntry& Entry) { return Entry.Line.Contains(Text); }));
+}
+
+// The stage with the watcher, Brick and Stone loaded through the façade in a loading phase, as BuildWorld loads them.
+struct SReloadWorld
+{
+	explicit SReloadWorld (FStringView Name)
+		: World(Name)
+	{
+	}
+
+	::testing::AssertionResult Start (FStringView BrickBody, FStringView StoneBody)
+	{
+		BrickFile = World.Content(FStringView("Матеріали/Цегла.frt"));
+		StoneFile = World.Content(FStringView("Матеріали/Камінь.frt"));
+		if (!WriteAsset(BrickFile, MaterialDocument(BrickBody).View(), GuidBrick) || !WriteAsset(StoneFile, MaterialDocument(StoneBody).View(), GuidStone))
+		{
+			return ::testing::AssertionFailure() << "the materials were not written";
+		}
+		CMaterialStage::SOptions options;
+		options.bWatcher = true;
+		if (const FString error = World.Start(options); !error.IsEmpty())
+		{
+			return ::testing::AssertionFailure() << error.CStr();
+		}
+		assets::SLoadingPhaseScope phase = World.Manager().BeginLoadingPhase("BuildWorld");
+		Brick = World.Library.LoadOrCreateMaterial(BrickFile, MakeDefault());
+		Stone = World.Library.LoadOrCreateMaterial(StoneFile, MakeDefault());
+		if (!phase.End(30.0) || !World.WaitIdle())
+		{
+			return ::testing::AssertionFailure() << "the materials did not load";
+		}
+		return ::testing::AssertionSuccess();
+	}
+
+	// Frames until Material's Version passes Version (true), or Seconds pass (false); then frames until idle and a few more,
+	// so a second re-apply would show.
+	bool WaitForReapply (const memory::TRefShared<graphics::SMaterial>& Material, uint32 Version, double Seconds = 20.0)
+	{
+		const bool bReapplied = World.FramesUntil([&] { return Material->Version > Version; }, Seconds);
+		(void)World.WaitIdle();
+		for (uint32 i = 0u; i < 10u; ++i)
+		{
+			World.Frame();
+		}
+		return bReapplied;
+	}
+
+	CMaterialStage World;
+	std::filesystem::path BrickFile;
+	std::filesystem::path StoneFile;
+	memory::TRefShared<graphics::SMaterial> Brick;
+	memory::TRefShared<graphics::SMaterial> Stone;
+};
+}
+
+
+TEST_F(WatchedReloadTest, ARewrittenMaterialDocumentReAppliesOnceIntoTheSameLiveObject)
+{
+	FRT_TEST_MEMORY_POOL();
+	SReloadWorld world("Перезавантаження 重载 документ");
+	ASSERT_TRUE(world.Start("roughness: 0.1\n", "roughness: 0.2\n"));
+	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.1f);
+	const graphics::SMaterial* const address = world.Brick.GetRawIgnoringLifetime();
+	const uint32 version = world.Brick->Version;
+	const uint32 stoneVersion = world.Stone->Version;
+
+	ASSERT_TRUE(RewriteAndFlush(world.World, world.BrickFile, MaterialDocument("roughness: 0.6\n").View()));
+	ASSERT_TRUE(world.WaitForReapply(world.Brick, version)) << "the pipeline reloaded it";
+	EXPECT_EQ(world.Brick.GetRawIgnoringLifetime(), address) << "the same live object";
+	EXPECT_EQ(world.World.Bridge().FindLive(IdOf(GuidBrick)).GetRawIgnoringLifetime(), address);
+	EXPECT_EQ(world.Brick->Version, version + 1u) << "one re-apply";
+	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.6f) << "the new value";
+	EXPECT_FLOAT_EQ(world.Brick->Metallic, 0.3f) << "the caller's default where the document is silent";
+	EXPECT_EQ(world.Stone->Version, stoneVersion) << "another material does not reload";
+}
+
+TEST_F(WatchedReloadTest, AMalformedRewriteKeepsTheValuesAndLogsLoad001Once)
+{
+	FRT_TEST_MEMORY_POOL();
+	SReloadWorld world("Перезавантаження 重载 зламаний");
+	ASSERT_TRUE(world.Start("roughness: 0.1\n", "roughness: 0.2\n"));
+	const uint32 version = world.Brick->Version;
+
+	test::CLogCapture capture;
+	ASSERT_TRUE(RewriteAndFlush(world.World, world.BrickFile, MaterialDocument("roughness: [ 1, 2 ]\n").View()));
+	EXPECT_TRUE(world.World.FramesUntil([&] { return CountLines(capture, "LOAD001") != 0u; })) << "the failed reload is logged";
+	EXPECT_FALSE(world.WaitForReapply(world.Brick, version, 1.0)) << "nothing re-applied";
+	EXPECT_EQ(CountLines(capture, "LOAD001"), 1u) << "once";
+	EXPECT_EQ(world.Brick->Version, version);
+	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.1f) << "the last good values stay";
+}
+
+TEST_F(WatchedReloadTest, AKeyDeletedFromTheFileFallsBackToTheCallersDefault)
+{
+	FRT_TEST_MEMORY_POOL();
+	SReloadWorld world("Перезавантаження 重载 ключ");
+	ASSERT_TRUE(world.Start("roughness: 0.1\nmetallic: 0.8\n", "roughness: 0.2\n"));
+	EXPECT_FLOAT_EQ(world.Brick->Metallic, 0.8f);
+	const uint32 version = world.Brick->Version;
+
+	ASSERT_TRUE(RewriteAndFlush(world.World, world.BrickFile, MaterialDocument("roughness: 0.1\n").View()));
+	ASSERT_TRUE(world.WaitForReapply(world.Brick, version));
+	EXPECT_EQ(world.Brick->Version, version + 1u);
+	EXPECT_FLOAT_EQ(world.Brick->Metallic, 0.3f) << "the deleted key: the caller's default, not its last file value";
+	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.1f);
+}
+
+TEST_F(WatchedReloadTest, RewritingABaseReloadsALoadedDependentOnceAndNotAnUnrelatedMaterial)
+{
+	FRT_TEST_MEMORY_POOL();
+	SReloadWorld world("Перезавантаження 重载 база");
+	const std::filesystem::path baseFile = world.World.Content(FStringView("Матеріали/Основа.frt"));
+	ASSERT_TRUE(WriteAsset(baseFile, MaterialDocument("roughness: 0.4\nmetallic: 0.6\n").View(), GuidBase));
+	const FString dependent = FString::Format("base: {{ $asset: {} }}\nspecular: {{ ior: 1.33 }}\n", FStringView(GuidBase));
+	ASSERT_TRUE(world.Start(dependent.View(), "roughness: 0.2\n"));
+	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.4f) << "inherited from its base";
+	EXPECT_FLOAT_EQ(world.Brick->Ior, 1.33f);
+	const graphics::SMaterial* const address = world.Brick.GetRawIgnoringLifetime();
+	const uint32 version = world.Brick->Version;
+	const uint32 stoneVersion = world.Stone->Version;
+
+	ASSERT_TRUE(RewriteAndFlush(world.World, baseFile, MaterialDocument("roughness: 0.7\nmetallic: 0.6\n").View()));
+	ASSERT_TRUE(world.WaitForReapply(world.Brick, version)) << "the base's change reached its loaded dependent";
+	EXPECT_EQ(world.Brick.GetRawIgnoringLifetime(), address);
+	EXPECT_EQ(world.Brick->Version, version + 1u) << "once";
+	EXPECT_FLOAT_EQ(world.Brick->Roughness, 0.7f) << "the new inherited value";
+	EXPECT_FLOAT_EQ(world.Brick->Ior, 1.33f);
+	EXPECT_EQ(world.Stone->Version, stoneVersion) << "an unrelated loaded material does not reload";
+}
+#endif

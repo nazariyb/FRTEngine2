@@ -2,9 +2,12 @@
 
 #include <DirectXMath.h>
 
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
+#include "BuildConfig.h"
+#include "Containers/String.h"
 #include "Functional/UniqueFunction.h"
 #include "Graphics/Render/GraphicsCoreTypes.h"
 #include "Graphics/Render/RenderContext.h"
@@ -140,6 +143,39 @@ public:
 	// Records uploads, AS builds and bakes. Returns true if anything that changes the image
 	// (besides the camera) changed since last frame: progressive accumulation must restart.
 	bool Update (CRenderContext& Context);
+	// Whether the last Update found an existing material entry whose material's Version had moved (asset-manager M7
+	// decision 23): a reload wrote the live object - a file save, a `base:` edit, an inspector edit - so every view's
+	// histories restart (CRenderer::PrepareScene's ResetAccumulation). An entry the Update created does not count.
+	[[nodiscard]] bool HasMaterialVersionChanged () const { return bMaterialVersionChanged; }
+	// The Updates run so far (one per rendered frame).
+	[[nodiscard]] uint64 GetUpdateCount () const { return FrameNumber; }
+#if FRT_WITH_DEV_TOOLS
+	/**
+	 * The GPU side of the material bridge's regression check (asset-manager M7 decision 24; dev builds), reading only: for
+	 * every live material the installed bridge holds that has an entry here (keys the bridge does not hold, FromMesh's
+	 * transient materials among them, are skipped: decision 46), the entry's Version equals the material's and its table
+	 * row equals what WriteMaterialData writes for the material's current values, texture indices aside. Exact only at the
+	 * end of an Update, which RequestMaterialEntriesCheck asks for: entries exist only after one, and from the next frame's
+	 * Pump on a reload's Finalize may write a material no Update has seen yet. Checked counts the entries compared,
+	 * Mismatched those that differ, FirstMismatch names the first.
+	 */
+	struct SMaterialEntriesCheck
+	{
+		uint32 Checked = 0u;
+		uint32 Mismatched = 0u;
+		FString FirstMismatch;
+	};
+	[[nodiscard]] SMaterialEntriesCheck CheckMaterialEntries () const;
+	// Asks the next Update to run CheckMaterialEntries as its last step, right after it wrote the frame's material entries
+	// and before anything can write a material again; GetRequestedMaterialEntriesCheck holds that result from then on, and
+	// nothing while the request waits for an Update (a new request drops the last result).
+	void RequestMaterialEntriesCheck ()
+	{
+		bMaterialEntriesCheckRequested = true;
+		RequestedMaterialEntriesCheck.reset();
+	}
+	[[nodiscard]] const std::optional<SMaterialEntriesCheck>& GetRequestedMaterialEntriesCheck () const { return RequestedMaterialEntriesCheck; }
+#endif
 
 	// The asset system's GPU residency tick (asset-manager M6 decision 40): Update calls it once, with its context, where
 	// texture uploads are recorded (before EnsureModel and EnsureMaterial issue new requests), while one is set; nothing is
@@ -231,6 +267,8 @@ private:
 	void UpdateCompaction (CRenderContext& Context);
 	uint32 EnsureMaterial (const SMaterial* Material, bool& bOutChanged);
 	void WriteMaterialData (const SMaterial& Material, SMaterialEntry& Entry);
+	// WriteMaterialData's values but the four texture indices, which Out keeps (CheckMaterialEntries compares with them).
+	static void WriteMaterialFactors (const SMaterial& Material, gpu::SMaterialData& Out);
 	void UploadTable (CRenderContext& Context, rhi::SGpuBuffer& Buffer, const void* Data, uint64 Size, uint32 Stride, FStringView Name);
 	void BuildTlas (CRenderContext& Context);
 	void BakeSky (CRenderContext& Context);
@@ -301,6 +339,11 @@ private:
 	uint64 LightHash = 0u;
 	uint64 InstanceHash = 0u;
 	bool bMaterialTableDirty = true;
+	bool bMaterialVersionChanged = false;   // HasMaterialVersionChanged, set by the Update in progress
+#if FRT_WITH_DEV_TOOLS
+	bool bMaterialEntriesCheckRequested = false;                        // RequestMaterialEntriesCheck, for the next Update
+	std::optional<SMaterialEntriesCheck> RequestedMaterialEntriesCheck;   // what that Update's check found
+#endif
 	bool bGeometryTableDirty = true;
 	float SceneRadius = 10.0f;
 	DirectX::XMFLOAT3 SceneCenter = {};

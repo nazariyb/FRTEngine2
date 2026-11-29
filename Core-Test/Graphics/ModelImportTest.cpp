@@ -1,13 +1,18 @@
 // Model import through Assimp: the model and its side files are opened by their UTF-16 names
-// (CAssimpWideIOSystem), and the material files the import creates store texture paths with '/'.
+// (CAssimpWideIOSystem), and the materials it imports keep texture paths with '/', relative to the model.
+// Since M7 (decision 8, piece R7a) nothing at run time writes a material file: through a detached material
+// library (no stage) the imported values, names and texture strings reach the returned materials, and the
+// model's directory - its listing and every file's bytes - is unchanged by the load.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
 
 #include <array>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <system_error>
+#include <vector>
 
 #include "Containers/String.h"
 #include "Graphics/Model.h"
@@ -113,6 +118,22 @@ protected:
 	std::filesystem::path Dir;
 };
 
+// Every file below Root with its bytes, by its path relative to Root: a directory "unchanged" compares equal.
+std::map<FString, std::vector<uint8>> SnapshotFiles (const std::filesystem::path& Root)
+{
+	std::map<FString, std::vector<uint8>> files;
+	std::error_code ec;
+	for (std::filesystem::recursive_directory_iterator it(Root, ec), end; !ec && it != end; it.increment(ec))
+	{
+		if (it->is_regular_file(ec))
+		{
+			std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(it->path());
+			files.emplace(FString::FromPath(it->path().lexically_relative(Root), EPathStyle::Generic), bytes ? std::move(*bytes) : std::vector<uint8>());
+		}
+	}
+	return files;
+}
+
 // A file held open the way a program that is still writing it holds it (an exporter, a sync client):
 // for writing, with readers let in.
 class CWriterHandle
@@ -141,12 +162,13 @@ private:
 }
 
 
-TEST_F(ModelImportTest, NonAsciiModelLoadsAndItsMaterialsStoreGenericTexturePaths)
+TEST_F(ModelImportTest, NonAsciiModelLoadsWithItsImportedMaterialsAndWritesNoMaterialFile)
 {
 	FRT_TEST_MEMORY_POOL();
 	const std::filesystem::path modelPath = Dir / u8"Трикутник.gltf";
 	ASSERT_TRUE(platform::WriteFileText(modelPath, TriangleGltf));
 	ASSERT_TRUE(WriteTriangleBuffer(Dir / "triangle.bin"));
+	const std::map<FString, std::vector<uint8>> before = SnapshotFiles(Dir);
 
 	CMaterialLibrary library;
 	const SRenderModel model = SRenderModel::LoadFromFile(modelPath, Dir / "textures" / "override.png", library);
@@ -160,14 +182,16 @@ TEST_F(ModelImportTest, NonAsciiModelLoadsAndItsMaterialsStoreGenericTexturePath
 	// The override is made relative to the model's directory, which std::filesystem spells with '\'.
 	EXPECT_EQ(model.Materials[1]->BaseColorTexturePath, "textures/override.png");
 
-	// The material files are named after the model, and hold what the import found.
-	EXPECT_TRUE(std::filesystem::exists(Dir / u8"Трикутник_mat0.frtmat.yml"));
-	const std::optional<FString> text = platform::ReadFileText(Dir / u8"Трикутник_mat1.frtmat.yml");
-	ASSERT_TRUE(text.has_value());
-	EXPECT_TRUE(text->Contains("texture: textures/override.png")) << *text;
+	// The materials carry the imported values, and no file is written for them (decision 8: until M9a a model without its
+	// _mat<N> files renders its imported values).
+	EXPECT_TRUE(model.Materials[0]->Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
+	EXPECT_EQ(model.Materials[0]->SourcePath, Dir / u8"Трикутник_mat0.frtmat.yml");
+	EXPECT_FALSE(std::filesystem::exists(Dir / u8"Трикутник_mat0.frtmat.yml"));
+	EXPECT_FALSE(std::filesystem::exists(Dir / u8"Трикутник_mat1.frtmat.yml"));
+	EXPECT_EQ(SnapshotFiles(Dir), before) << "the load writes nothing: the listing and the bytes are unchanged";
 }
 
-TEST_F(ModelImportTest, PercentEncodedTextureUrisNameTheFilesTheyEncode)
+TEST_F(ModelImportTest, PercentEncodedTextureUrisNameTheFilesTheyEncodeAndNoMaterialFileIsWritten)
 {
 	FRT_TEST_MEMORY_POOL();
 	const std::filesystem::path modelPath = Dir / "Wall.gltf";
@@ -179,6 +203,7 @@ TEST_F(ModelImportTest, PercentEncodedTextureUrisNameTheFilesTheyEncode)
 	{
 		ASSERT_TRUE(platform::WriteFileText(Dir / "textures" / name, {}));
 	}
+	const std::map<FString, std::vector<uint8>> before = SnapshotFiles(Dir);
 
 	CMaterialLibrary library;
 	const SRenderModel model = SRenderModel::LoadFromFile(modelPath, {}, library);
@@ -191,9 +216,8 @@ TEST_F(ModelImportTest, PercentEncodedTextureUrisNameTheFilesTheyEncode)
 	EXPECT_EQ(model.Materials[1]->NormalTexturePath, "textures/Raw%41.png");
 	EXPECT_EQ(model.Materials[0]->NormalTexturePath, "textures/Missing%20File.png");
 
-	const std::optional<FString> text = platform::ReadFileText(Dir / "Wall_mat1.frtmat.yml");
-	ASSERT_TRUE(text.has_value());
-	EXPECT_TRUE(text->Contains("texture: textures/Текстура.png")) << *text;
+	EXPECT_FALSE(std::filesystem::exists(Dir / "Wall_mat1.frtmat.yml"));
+	EXPECT_EQ(SnapshotFiles(Dir), before) << "the load writes nothing: the listing and the bytes are unchanged";
 }
 
 TEST_F(ModelImportTest, PercentEncodedBufferUriOpens)

@@ -531,7 +531,7 @@ TEST(MaterialUseRecorder, AnAttachedLibraryRecordsEveryCallAndWritesTheFileOnlyW
 	const memory::TRefShared<SMaterial> first = library.LoadOrCreateMaterial(brick, {});
 	const memory::TRefShared<SMaterial> again = library.LoadOrCreateMaterial(brick, {});
 	EXPECT_EQ(&*first, &*again) << "a cache hit, and recorded all the same";
-	EXPECT_EQ(first->Roughness, 0.25f);
+	EXPECT_EQ(first->Roughness, SMaterial {}.Roughness) << "attached for the recording alone, with no stage: the caller's default";
 	{
 		const SMaterialCallerScope caller(content / FStringView("Моделі/Hero.gltf").ToPath(), 0u);
 		(void)library.LoadOrCreateMaterial(hero, MakeImportedDefault());

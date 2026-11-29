@@ -1,0 +1,358 @@
+// The material bridge and the material asset type (Assets/Types/MaterialType.h; AssetManager-Design §14.1, §8.9; M7
+// decisions 3, 4, 10, 24; piece R7a). Invariants:
+// - one live SMaterial per material GUID: the façade's registration and the asset type's Finalize share it, so a façade
+//   load and a TAssetPtr<graphics::SMaterial> load of one material give the same object at the same address, whichever
+//   comes first;
+// - the first registered caller default wins; a default registered after the first Finalize (a handle loaded it first)
+//   re-applies at once (Version + 1, the same address);
+// - every apply recomputes from scratch over the entry's default: a leaf the asset no longer decides falls back to the
+//   default, Version is the live object's own + 1 (never a default's), SourcePath and LastWriteTime are the live object's;
+// - decided textures become absolute files through the installed IRawFilePaths (empty when nothing resolves the id, or
+//   for a null reference, which overrides the default's texture); undecided ones keep the default's string;
+// - a handle to a material whose build fails holds the Failed placeholder, whose GPU table row equals the GPU scene's slot
+//   0, with one LOAD001 line naming the referrer chain, while the façade's live object keeps the caller's default.
+// Each test installs its own bridge (a scoped one, or the stage's); none is left installed. The bridge's unit cases run in
+// every configuration (it is compiled into Release); the stage's need the dev pipeline.
+#include <gtest/gtest.h>
+
+#include "TestCommon.h"
+
+#include <filesystem>
+#include <memory>
+#include <unordered_map>
+
+#include "Assets/Runtime/BoundedWaits.h"
+#include "Graphics/MaterialStageWorld.h"
+#include "Log/LogCapture.h"
+
+#include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetRef.h"
+#include "Assets/Catalog/RawFilePaths.h"
+#include "Assets/Runtime/AssetPtr.h"
+#include "Assets/Runtime/AssetType.h"
+#include "Assets/Types/MaterialType.h"
+#include "Graphics/Render/Material.h"
+#include "Graphics/Render/MaterialData.h"
+#include "Reflect/TypeRegistry.h"
+
+using namespace frt;
+using namespace frt::graphics;
+
+
+namespace
+{
+constexpr FStringLiteral GuidA = "a07c8f7e4a5b4c1d9e2f3a4b5c6d7e01";
+constexpr FStringLiteral GuidB = "a07c8f7e4a5b4c1d9e2f3a4b5c6d7e02";
+constexpr FStringLiteral GuidTexture = "a07c8f7e4a5b4c1d9e2f3a4b5c6d7e03";
+constexpr FStringLiteral GuidNowhere = "a07c8f7e4a5b4c1d9e2f3a4b5c6d7eff";
+
+assets::SAssetId64 Id (uint64 Value)
+{
+	return assets::SAssetId64 { Value };
+}
+
+// A resolver of a few ids, as the stage's registry resolver answers them.
+class CFakeRawFilePaths final : public assets::IRawFilePaths
+{
+public:
+	std::filesystem::path Resolve (assets::SAssetId64 InId) const override
+	{
+		const auto it = Files.find(InId.Value);
+		return it != Files.end() ? it->second : std::filesystem::path();
+	}
+
+	std::unordered_map<uint64, std::filesystem::path> Files;
+};
+
+// The GPU table row's values a material gives (CGpuScene::WriteMaterialData, texture indices aside), and the GPU scene's
+// slot 0 (CGpuScene::Update: the neutral grey dielectric), as the brief's check of the Failed placeholder compares them.
+struct SMaterialRow
+{
+	float BaseColor[4] = {};
+	float Emissive[3] = {};
+	float AlphaCutoff = 0.0f;
+	float Metallic = 0.0f;
+	float Roughness = 0.0f;
+	float NormalScale = 0.0f;
+	float SpecularFactor = 0.0f;
+	uint32 Flags = 0u;
+	float Ior = 0.0f;
+	float Transmission = 0.0f;
+
+	bool operator== (const SMaterialRow&) const = default;
+};
+
+SMaterialRow RowOf (const SMaterial& Material)
+{
+	SMaterialRow row;
+	row.BaseColor[0] = Material.DiffuseAlbedo.R;
+	row.BaseColor[1] = Material.DiffuseAlbedo.G;
+	row.BaseColor[2] = Material.DiffuseAlbedo.B;
+	row.BaseColor[3] = Material.DiffuseAlbedo.A;
+	const float e = Material.IsEmissive() ? Material.EmissiveIntensity : 0.0f;
+	row.Emissive[0] = Material.Emissive.R * e;
+	row.Emissive[1] = Material.Emissive.G * e;
+	row.Emissive[2] = Material.Emissive.B * e;
+	row.AlphaCutoff = Material.AlphaCutoff;
+	row.Metallic = Material.Metallic;
+	row.Roughness = Material.Roughness;
+	row.NormalScale = Material.NormalScale;
+	row.SpecularFactor = Material.SpecularFactor;
+	row.Flags = (Material.AlphaMode == EAlphaMode::Mask ? 1u : 0u) | (Material.AlphaMode == EAlphaMode::Blend ? 2u : 0u)
+		| (Material.bDoubleSided ? 4u : 0u);
+	row.Ior = Material.Ior;
+	row.Transmission = Material.Transmission;
+	return row;
+}
+
+SMaterialRow SlotZeroRow ()
+{
+	SMaterialRow row;
+	row.BaseColor[0] = row.BaseColor[1] = row.BaseColor[2] = 0.8f;
+	row.BaseColor[3] = 1.0f;
+	row.Roughness = 0.6f;
+	row.NormalScale = 1.0f;
+	row.SpecularFactor = 1.0f;
+	row.AlphaCutoff = 0.5f;
+	row.Ior = 1.5f;
+	return row;
+}
+
+SMaterial MakeDefault (float Roughness, float Metallic)
+{
+	SMaterial material;
+	material.Roughness = Roughness;
+	material.Metallic = Metallic;
+	material.NormalTexturePath = "n.png";
+	material.BaseColorTexturePath = "default-albedo.png";
+	material.Version = 7u;
+	return material;
+}
+}
+
+
+TEST(MaterialBridgeTest, OneLiveObjectPerIdAndTheFirstRegisteredDefaultWins)
+{
+	FRT_TEST_MEMORY_POOL();
+	const assets::CScopedMaterialBridge bridge;
+	const std::filesystem::path file = std::filesystem::path("C:/Проєкт/Content") / FStringView("Цегла.frt").ToPath();
+	const memory::TRefShared<SMaterial> first = bridge->RegisterDefault(Id(1u), MakeDefault(0.9f, 0.1f), file);
+	const memory::TRefShared<SMaterial> again = bridge->RegisterDefault(Id(1u), MakeDefault(0.2f, 0.8f), {});
+	const memory::TRefShared<SMaterial> other = bridge->RegisterDefault(Id(2u), MakeDefault(0.2f, 0.8f), {});
+	ASSERT_TRUE(first && again && other);
+	EXPECT_EQ(first.GetRawIgnoringLifetime(), again.GetRawIgnoringLifetime()) << "one live object per id";
+	EXPECT_NE(first.GetRawIgnoringLifetime(), other.GetRawIgnoringLifetime());
+	EXPECT_EQ(first->Roughness, 0.9f) << "the first default wins";
+	EXPECT_EQ(first->Metallic, 0.1f);
+	EXPECT_EQ(first->SourcePath, file) << "kept from the first registration";
+	EXPECT_EQ(first->Name, "Цегла") << "no name in the default: the file's stem";
+	EXPECT_TRUE(first->Flags.HasFlag(EMaterialFlags::UseBaseColorTexture)) << "the derived state of the default";
+	EXPECT_EQ(first->Version, 2u) << "the live object's own Version + 1, never the default's 7";
+	EXPECT_EQ(bridge->FindLive(Id(1u)).GetRawIgnoringLifetime(), first.GetRawIgnoringLifetime());
+	const assets::SMaterialBridgeEntry* entry = bridge->GetEntry(Id(1u));
+	ASSERT_NE(entry, nullptr);
+	EXPECT_TRUE(entry->bHasDefault);
+	EXPECT_EQ(entry->Default.Roughness, 0.9f);
+	EXPECT_TRUE(entry->TextureIds.empty()) << "no Finalize yet";
+	EXPECT_FALSE(bridge->FindLive(Id(3u)));
+	EXPECT_EQ(bridge->GetEntry(Id(3u)), nullptr);
+	uint32 visited = 0u;
+	bridge->ForEachLive([&] (assets::SAssetId64, const assets::SMaterialBridgeEntry&) { ++visited; });
+	EXPECT_EQ(visited, 2u);
+	EXPECT_FALSE(bridge->IsEmpty());
+}
+
+TEST(MaterialBridgeTest, ALateDefaultReAppliesOverTheAssetsValuesAtOnceAtTheSameAddress)
+{
+	FRT_TEST_MEMORY_POOL();
+	const assets::CScopedMaterialBridge bridge;
+	SMaterialData data;
+	data.Roughness = 0.25f;
+	const uint64 mask = GetMaterialLeafBit(EMaterialLeaf::Roughness);
+	// A handle loaded it first: no default, so SMaterial{} under the asset's values.
+	const memory::TRefShared<SMaterial> live = bridge->ApplyAsset(Id(1u), data, mask, {});
+	ASSERT_TRUE(live);
+	const SMaterial* const address = live.GetRawIgnoringLifetime();
+	EXPECT_EQ(live->Roughness, 0.25f);
+	EXPECT_EQ(live->Metallic, 0.0f);
+	const uint32 version = live->Version;
+
+	const memory::TRefShared<SMaterial> registered = bridge->RegisterDefault(Id(1u), MakeDefault(0.9f, 0.5f), "C:/Material.frt");
+	EXPECT_EQ(registered.GetRawIgnoringLifetime(), address) << "the same live object";
+	EXPECT_EQ(live->Roughness, 0.25f) << "the asset decides it";
+	EXPECT_EQ(live->Metallic, 0.5f) << "the late default fills what the asset does not decide";
+	EXPECT_EQ(live->NormalTexturePath, "n.png");
+	EXPECT_EQ(live->Version, version + 1u) << "re-applied at once";
+	EXPECT_EQ(live->SourcePath, std::filesystem::path("C:/Material.frt"));
+
+	(void)bridge->RegisterDefault(Id(1u), MakeDefault(0.1f, 0.9f), "C:/Other.frt");
+	EXPECT_EQ(live->Metallic, 0.5f) << "a second default is ignored";
+	EXPECT_EQ(live->Version, version + 1u);
+}
+
+TEST(MaterialBridgeTest, EachApplyRecomputesFromScratchWithTheLiveObjectsOwnVersion)
+{
+	FRT_TEST_MEMORY_POOL();
+	const assets::CScopedMaterialBridge bridge;
+	const memory::TRefShared<SMaterial> live = bridge->RegisterDefault(Id(1u), MakeDefault(0.9f, 0.1f), "C:/Material.frt");
+	const SMaterial* const address = live.GetRawIgnoringLifetime();
+	const uint32 version = live->Version;
+
+	SMaterialData data;
+	data.Roughness = 0.25f;
+	data.Specular.Ior = 1.33f;
+	(void)bridge->ApplyAsset(Id(1u), data, GetMaterialLeafBit(EMaterialLeaf::Roughness) | GetMaterialLeafBit(EMaterialLeaf::SpecularIor), {});
+	EXPECT_EQ(live->Roughness, 0.25f);
+	EXPECT_EQ(live->Ior, 1.33f);
+	EXPECT_EQ(live->Version, version + 1u);
+
+	// The roughness key deleted from the file: the reload decides only the IOR, and the roughness falls back to the default.
+	(void)bridge->ApplyAsset(Id(1u), data, GetMaterialLeafBit(EMaterialLeaf::SpecularIor), {});
+	EXPECT_EQ(live.GetRawIgnoringLifetime(), address);
+	EXPECT_EQ(live->Roughness, 0.9f) << "a deleted key falls back to the caller's default";
+	EXPECT_EQ(live->Ior, 1.33f);
+	EXPECT_EQ(live->Version, version + 2u) << "n + 1, then n + 2, from the live object's own";
+	EXPECT_EQ(live->SourcePath, std::filesystem::path("C:/Material.frt")) << "the live object's own";
+	const assets::SMaterialBridgeEntry* entry = bridge->GetEntry(Id(1u));
+	ASSERT_NE(entry, nullptr);
+	EXPECT_EQ(entry->PresentMask, GetMaterialLeafBit(EMaterialLeaf::SpecularIor));
+	EXPECT_EQ(entry->Data.Specular.Ior, 1.33f) << "a copy of the decoded data";
+	EXPECT_EQ(entry->TextureIds.size(), MaterialTextureCount);
+}
+
+TEST(MaterialBridgeTest, DecidedTexturesBecomeFilesThroughTheInstalledResolverAndUndecidedOnesKeepTheDefaultsString)
+{
+	FRT_TEST_MEMORY_POOL();
+	const assets::CScopedMaterialBridge bridge;
+	CFakeRawFilePaths files;
+	const std::filesystem::path brick = std::filesystem::path("C:/Проєкт/Content/Textures") / FStringView("Цегла.png").ToPath();
+	files.Files.emplace(11u, brick);
+	bridge->SetRawFilePaths(&files);
+	(void)bridge->RegisterDefault(Id(1u), MakeDefault(0.9f, 0.1f), "C:/Проєкт/Content/Material.frt");
+
+	SMaterialData data;
+	data.Albedo.Texture.Id = Id(11u);
+	data.Emissive.Texture.Id = Id(12u);   // resolves to nothing: empty, the factors alone render
+	const uint64 mask = GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture) | GetMaterialLeafBit(EMaterialLeaf::EmissiveTexture)
+		| GetMaterialLeafBit(EMaterialLeaf::MetallicRoughnessTexture);
+	const memory::TRefShared<SMaterial> live = bridge->ApplyAsset(Id(1u), data, mask, {});
+	EXPECT_EQ(live->BaseColorTexturePath, FString::FromPath(brick)) << "the absolute file of a decided texture";
+	EXPECT_EQ(live->EmissiveTexturePath, "") << "an id nothing resolves";
+	EXPECT_EQ(live->MetallicRoughnessTexturePath, "") << "a decided null";
+	EXPECT_EQ(live->NormalTexturePath, "n.png") << "an undecided texture keeps the default's string";
+	EXPECT_TRUE(live->Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
+	const std::vector<assets::SAssetId64> expected = { Id(11u), Id(12u), {}, {}, {} };
+	EXPECT_EQ(bridge->GetEntry(Id(1u))->TextureIds, expected) << "the canonical ids, in MaterialTextureLeaves' order";
+
+	// A decided null over the default's albedo texture overrides it (decision 12).
+	SMaterialData none;
+	(void)bridge->ApplyAsset(Id(1u), none, GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture), {});
+	EXPECT_EQ(live->BaseColorTexturePath, "");
+	EXPECT_FALSE(live->Flags.HasFlag(EMaterialFlags::UseBaseColorTexture));
+	bridge->SetRawFilePaths(nullptr);
+}
+
+TEST(MaterialBridgeTest, ThePlaceholderOfAMaterialSlotHasTheGpuScenesSlotZeroRow)
+{
+	FRT_TEST_MEMORY_POOL();
+	const assets::IAssetType& type = assets::GetMaterialAssetType();
+	const auto* loading = static_cast<const SMaterial*>(type.GetPlaceholder(assets::EPlaceholder::Loading, reflect::core_types::Get().Material,
+		reflect::InvalidTypeId));
+	const auto* failed = static_cast<const SMaterial*>(type.GetPlaceholder(assets::EPlaceholder::Failed, reflect::core_types::Get().Material,
+		reflect::InvalidTypeId));
+	ASSERT_NE(loading, nullptr);
+	EXPECT_EQ(loading, failed) << "one engine-owned placeholder serves Loading and Failed";
+	EXPECT_EQ(RowOf(*failed), SlotZeroRow());
+	EXPECT_TRUE(failed->BaseColorTexturePath.IsEmpty() && failed->NormalTexturePath.IsEmpty() && failed->MetallicRoughnessTexturePath.IsEmpty()
+		&& failed->EmissiveTexturePath.IsEmpty()) << "no texture, as slot 0 has none";
+	EXPECT_NE(RowOf(SMaterial {}), SlotZeroRow()) << "the check can fail: SMaterial{}'s row is not slot 0's";
+}
+
+
+#if FRT_WITH_DEV_TOOLS
+namespace
+{
+using test::material_stage::CMaterialStage;
+using test::material_stage::IdOf;
+using test::material_stage::MaterialDocument;
+using test::material_stage::WriteAsset;
+}
+
+
+TEST(MaterialBridgeTest, AFacadeLoadAndAHandleLoadShareOneLiveObjectWhicheverComesFirst)
+{
+	FRT_TEST_MEMORY_POOL();
+	CMaterialStage world("Міст 桥 спільний");
+	ASSERT_TRUE(WriteAsset(world.Content("Матеріали/Цегла.frt"), MaterialDocument("roughness: 0.25\n").View(), GuidA));
+	ASSERT_TRUE(WriteAsset(world.Content("Матеріали/Мох.frt"), MaterialDocument("metallic: 0.75\n").View(), GuidB));
+	ASSERT_TRUE(world.Start().IsEmpty());
+	assets::CStreamableManager& manager = world.Manager();
+
+	// The façade first (in a loading phase, as BuildWorld), then a handle.
+	memory::TRefShared<SMaterial> brick;
+	{
+		assets::SLoadingPhaseScope phase = manager.BeginLoadingPhase("BuildWorld");
+		brick = world.Library.LoadOrCreateMaterial(world.Content("Матеріали/Цегла.frt"), MakeDefault(0.9f, 0.1f));
+		ASSERT_TRUE(phase.End(30.0));
+	}
+	EXPECT_EQ(brick->Roughness, 0.25f);
+	const assets::TAssetPtr<SMaterial> brickHandle = test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidA) }, 10.0);
+	ASSERT_TRUE(brickHandle.IsReady());
+	EXPECT_EQ(brickHandle.Get(), brick.GetRawIgnoringLifetime()) << "the slot's payload is the façade's live object";
+	EXPECT_EQ(world.Bridge().FindLive(IdOf(GuidA)).GetRawIgnoringLifetime(), brick.GetRawIgnoringLifetime());
+
+	// A handle first (no default), then the façade: the same object, the late default applied at once.
+	const assets::TAssetPtr<SMaterial> mossHandle = test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidB) }, 10.0);
+	ASSERT_TRUE(mossHandle.IsReady());
+	const SMaterial* const mossAddress = mossHandle.Get();
+	EXPECT_EQ(mossAddress->Metallic, 0.75f);
+	EXPECT_EQ(mossAddress->Roughness, 1.0f) << "SMaterial{}'s roughness: no default yet";
+	const uint32 version = mossAddress->Version;
+	const memory::TRefShared<SMaterial> moss = world.Library.LoadOrCreateMaterial(world.Content("Матеріали/Мох.frt"), MakeDefault(0.9f, 0.1f));
+	EXPECT_EQ(moss.GetRawIgnoringLifetime(), mossAddress);
+	EXPECT_EQ(moss->Roughness, 0.9f) << "the late default re-applied";
+	EXPECT_EQ(moss->Metallic, 0.75f) << "under the asset's own value";
+	EXPECT_EQ(moss->Version, version + 1u);
+	EXPECT_EQ(mossHandle.Get(), mossAddress);
+}
+
+TEST(MaterialBridgeTest, AHandleToAMaterialWhoseBuildFailsHoldsTheFailedPlaceholderWhileTheFacadesObjectKeepsTheDefault)
+{
+	FRT_TEST_MEMORY_POOL();
+	CMaterialStage world("Міст 桥 збій");
+	// Analyzed (its record exists), but its build fails: its base names nothing.
+	const FString body = FString::Format("base: {{ $asset: {} }}\nroughness: 0.25\n", FStringView(GuidNowhere));
+	ASSERT_TRUE(WriteAsset(world.Content("Зламаний.frt"), MaterialDocument(body.View()).View(), GuidA));
+	ASSERT_TRUE(world.Start().IsEmpty());
+	assets::CStreamableManager& manager = world.Manager();
+
+	test::CLogCapture capture;
+	memory::TRefShared<SMaterial> live;
+	{
+		assets::SLoadingPhaseScope phase = manager.BeginLoadingPhase("BuildWorld");
+		live = world.Library.LoadOrCreateMaterial(world.Content("Зламаний.frt"), MakeDefault(0.9f, 0.1f));
+		(void)phase.End(30.0);
+	}
+	EXPECT_EQ(live->Roughness, 0.9f) << "the façade never hands out a placeholder: its object keeps the caller's default";
+	EXPECT_EQ(live->Metallic, 0.1f);
+
+	const assets::TAssetPtr<SMaterial> handle = test::LoadNowWithin(manager, assets::TSoftAssetRef<SMaterial> { IdOf(GuidA) }, 10.0);
+	ASSERT_TRUE(handle.IsValid());
+	EXPECT_TRUE(handle.HasFailed());
+	const void* const placeholder = assets::GetMaterialAssetType().GetPlaceholder(assets::EPlaceholder::Failed, reflect::core_types::Get().Material,
+		reflect::InvalidTypeId);
+	EXPECT_EQ(static_cast<const void*>(handle.Get()), placeholder) << "the handle holds the Failed placeholder";
+	EXPECT_NE(static_cast<const void*>(handle.Get()), static_cast<const void*>(live.GetRawIgnoringLifetime()));
+	EXPECT_EQ(RowOf(*handle), SlotZeroRow());
+	uint32 failures = 0u;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		if (entry.Line.Contains("LOAD001") && entry.Line.Contains("/Project/Зламаний.frt"))
+		{
+			++failures;
+		}
+	}
+	EXPECT_EQ(failures, 1u) << "one LOAD001 line naming the material's referrer chain";
+	EXPECT_EQ(live->Roughness, 0.9f) << "the façade's object still keeps its values";
+}
+#endif
