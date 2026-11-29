@@ -1235,9 +1235,15 @@ TEST_F(AssetToolRegistryTest, TheDocumentVerbsRunWithoutTheGameModule)
 	std::sort(names.begin(), names.end());
 	EXPECT_EQ(names, (std::vector<FString> { "Coins", "Gems" })) << rows.Output.CStr();
 
-	// The fixture's unclaimed note is a RULE002 warning, which --ci counts: gone, the project is clean but for infos.
+	// The fixture's unclaimed note is a RULE002 warning, which --ci counts, and so is its legacy material once the ledger
+	// WriteCurrentMigrations wrote records documents.material (MIG002, from C7b's availability commit): both gone, the
+	// project is clean but for infos, whichever M7 steps this engine has made available.
 	std::error_code ec;
 	std::filesystem::remove(ProjectDir / "Content" / "Notes" / FStringView("нотатки.txt").ToPath(), ec);
+	for (const FStringView legacy : { FStringView("Materials/Камінь.frtmat.yml"), FStringView("Materials/Камінь.frtmat.yml.meta") })
+	{
+		ASSERT_TRUE(std::filesystem::remove(ProjectDir / "Content" / legacy.ToPath(), ec)) << FString(legacy).CStr();
+	}
 	const test::SProcessResult validated = RunOnProject({ "validate", "--ci", "--json" });
 	EXPECT_EQ(validated.ExitCode, 0) << validated.Output.CStr() << validated.Errors.CStr();
 	uint32 infos = 0u;
