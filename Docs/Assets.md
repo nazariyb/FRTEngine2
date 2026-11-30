@@ -1378,15 +1378,24 @@ a ratio of first start to cold scan. Figures taken alone on a quiet machine are 
 M7 changes what Analyze makes of materials and documents, and no snapshot layout (M7 decision 30): the `Document` and
 `Material.Legacy` importers have new versions (decision 21: they name their own builds, and `Material.Legacy` converts
 the file to the `frt.Material` document it becomes), and `frt.Material` became a `DataAsset` type whose type table holds
-its fields (decision 2). So the first start of an M7 build over a snapshot of an earlier build analyzes every material
-record and every `.frt` document record once and gathers frt.Material's type table; nothing else is analyzed, and from
-the second start on nothing is analyzed or hashed. On the build side the DataTable builder's new version (decision 49)
+its fields (decision 2). So the first start of an M7 build over a snapshot an earlier build wrote for the same files
+analyzes once every material record, every `.frt` document record and every record with a `material:` sub-entry (the
+glTF models: frt.Material's tag schema changed, so the records that use the type are analyzed again), and gathers
+frt.Material's type table; nothing else is analyzed and nothing is re-evaluated, and from the second start on nothing is
+analyzed or hashed. A snapshot used with files whose size or modification time differ from the ones it recorded
+(another checkout, a copy) analyzes every such file, as any start does. On the build side the DataTable builder's new version (decision 49)
 rebuilds each table once, and each material builds once on its first load, the `Material` builder being new. A project
 made before M7 is behind (`MIG001`: its `Schemas/Migrations.yml` lacks `material-refs` and `documents.material`): it
 opens read-only until `FRT.bat assets migrate --all`, and its legacy materials render the caller's defaults until then;
 the migration renames its materials to `.frt`, whose records are then analyzed once more.
 
-**Placeholder (N7): the first-start figures on Demo (decision 30) are measured by the orchestrator alone and go here.**
+Measured on Demo (`FRT.bat assets -Project=Templates/Demo scan --json`, Development, 9950X3D), with the snapshot a BASE
+(pre-M7) scan wrote and the unchanged files keeping the stats it recorded, as a checkout from that build to M7 leaves
+them: the first M7 scan analyzed 41 of 129 records (Demo's 35 materials, renamed to `.frt` by the migration, and its 6
+glTF models), hashed 41 and re-evaluated none, in 19 ms; the second analyzed and hashed 0, in 5 ms. A BASE scan with no
+state analyzes all 129, in 28 ms. Over the same snapshot in another checkout (every modification time differing) the
+first M7 scan analyzed 125 records (every project record; `/Engine`'s had its own snapshot) and hashed 46, in 25 ms:
+textures are analyzed without being hashed.
 
 ## Version control (M4, `Assets/Vcs/`)
 
