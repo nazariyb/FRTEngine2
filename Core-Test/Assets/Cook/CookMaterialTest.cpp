@@ -11,9 +11,9 @@
 // - a child process that mounts the cook (no cooking state of its own) answers FindRawMountPath and ResolvePath for the
 //   raw records as the cooking process wrote them, and answers no raw path for a cooked material;
 // - a material whose build fails fails the cook with BUILD001 and the step's failure text, whether the Material builder
-//   failed (a `base:` that names nothing) or the scheduler failed the step without running it (a cycle of two material
-//   bases - "cycle: <keys>" on one, "its input '<key>' failed" on the other - and a `base:` naming a texture, which has no
-//   build step until M8); --keep-going lists every one, without it the
+//   failed (a `base:` that names nothing, and since M8 a `base:` naming a texture, whose built header it refuses: M8
+//   decision 47) or the scheduler failed the step without running it (a cycle of two material bases - "cycle: <keys>" on
+//   one, "its input '<key>' failed" on the other); --keep-going lists every one, without it the
 //   first ends the cook, and either way nothing moves into place; once the bases are fixed the same materials cook;
 // - an frt.Material record whose importer names no build for it (a `.frtmat.yml` once C7d has Material.Legacy name none:
 //   MIG002, a warning) fails no cook: it is excluded, the report saying why, and nothing of it is cooked (decisions 20, 35);
@@ -530,11 +530,63 @@ TEST_F(CookMaterialTest, AMaterialIsCookedItsTexturesAreRawWithRawRecordsAndCook
 }
 
 // Stage-1 orchestrator decision 3: BUILD001 is "failed or crashed build step" (§13.4), so the cook reports every failed step
-// of a cooked asset as BUILD001 with the step's failure text - the Material builder's own (a base naming nothing, its
-// diagnostic quoted) and the scheduler's, which runs no builder (a cycle of two bases, a base naming a texture).
+// of a cooked asset as BUILD001 with the step's failure text - the Material builder's own (a base naming nothing, and a
+// base naming a texture, its diagnostic quoted) and the scheduler's, which runs no builder (a cycle of two bases). A base
+// naming a texture builds the texture since M8 (piece K8b), and the Material builder refuses its header, a cooked texture
+// with bulk chunks (M8 decision 47), where M7's scheduler found no build step: so the texture here decodes (a 4x4 PNG,
+// stored deflate), or its own step would fail first.
 TEST_F(CookMaterialTest, AMaterialWhoseBuildFailsFailsTheCookWithBuild001AndKeepGoingListsEveryOneACycleOfTwoBasesIncluded)
 {
-	WriteAsset(RockTexturePath, RockTextureGuid, MakePng());
+	// A 4x4 RGBA PNG stb_image decodes: one IDAT of stored deflate blocks, CRCs and the Adler-32 written.
+	const auto makeDecodablePng = [] ()
+	{
+		constexpr uint32 Side = 4u;
+		std::vector<uint8> raw;
+		for (uint32 y = 0u; y < Side; ++y)
+		{
+			raw.push_back(0u);   // filter: none
+			for (uint32 x = 0u; x < Side; ++x)
+			{
+				raw.insert(raw.end(), { uint8(40u * x), uint8(60u * y), 200u, 255u });
+			}
+		}
+		uint32 a = 1u;
+		uint32 b = 0u;
+		for (const uint8 byte : raw)
+		{
+			a = (a + byte) % 65521u;
+			b = (b + a) % 65521u;
+		}
+		std::vector<uint8> zlib = { 0x78, 0x01, 0x01, uint8(raw.size()), uint8(raw.size() >> 8u), uint8(~raw.size()), uint8(~raw.size() >> 8u) };
+		zlib.insert(zlib.end(), raw.begin(), raw.end());
+		const uint32 adler = (b << 16u) | a;
+		zlib.insert(zlib.end(), { uint8(adler >> 24u), uint8(adler >> 16u), uint8(adler >> 8u), uint8(adler) });
+		std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+		const auto u32 = [&] (uint32 Value) { png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) }); };
+		const auto chunk = [&] (const char* Type, std::span<const uint8> Data)
+		{
+			u32(static_cast<uint32>(Data.size()));
+			const size_t typeAt = png.size();
+			png.insert(png.end(), Type, Type + 4);
+			png.insert(png.end(), Data.begin(), Data.end());
+			uint32 crc = 0xFFFFFFFFu;
+			for (size_t i = typeAt; i < png.size(); ++i)
+			{
+				crc ^= png[i];
+				for (uint32 bit = 0u; bit < 8u; ++bit)
+				{
+					crc = (crc >> 1u) ^ (0xEDB88320u & (0u - (crc & 1u)));
+				}
+			}
+			u32(~crc);
+		};
+		const uint8 header[] = { 0, 0, 0, Side, 0, 0, 0, Side, 8u, 6u, 0u, 0u, 0u };
+		chunk("IHDR", header);
+		chunk("IDAT", zlib);
+		chunk("IEND", {});
+		return png;
+	};
+	WriteAsset(RockTexturePath, RockTextureGuid, makeDecodablePng());
 	const auto baseLine = [] (const char* Guid, FStringView Path) { return FString::Format("base: {{ $asset: {}, path: {} }}\n", Guid, Path); };
 	WriteMaterial("/Project/Цикл/X.frt", CycleXGuid, (baseLine(CycleYGuid, "/Project/Цикл/Y.frt") + "roughness: 0.25\n").View());
 	WriteMaterial("/Project/Цикл/Y.frt", CycleYGuid, (baseLine(CycleXGuid, "/Project/Цикл/X.frt") + "metallic: 1\n").View());
@@ -592,8 +644,10 @@ TEST_F(CookMaterialTest, AMaterialWhoseBuildFailsFailsTheCookWithBuild001AndKeep
 	EXPECT_TRUE(nothing->Message.Contains("base: names nothing")) << "the builder's BUILD001, quoted: " << nothing->Message.CStr();
 	const SDiagnostic* onTexture = build001("/Project/Матеріали/На текстурі.frt");
 	ASSERT_NE(onTexture, nullptr) << described.CStr();
-	EXPECT_TRUE(onTexture->Message.Contains(FString::Format("needs '{}', and there is no build step for it", key(RockTextureGuid)).View()))
-		<< onTexture->Message.CStr();
+	EXPECT_TRUE(onTexture->Message.Contains(FString::Format("base: the output of {} is no cooked Header: a reflected payload has bulk chunks",
+		MakeGuid(RockTextureGuid).ToString()).View())) << "the Material builder's BUILD001, quoted: " << onTexture->Message.CStr();
+	EXPECT_FALSE(onTexture->Message.Contains("no build step")) << onTexture->Message.CStr();
+	EXPECT_EQ(build001(RockTexturePath), nullptr) << "the texture itself builds" << described.CStr();
 	EXPECT_EQ(build001("/Project/Матеріали/Добрий.frt"), nullptr) << described.CStr();
 	EXPECT_EQ(std::count_if(all.Problems.begin(), all.Problems.end(), [] (const SDiagnostic& Problem) { return Problem.Code == Build001; }), 4)
 		<< described.CStr();

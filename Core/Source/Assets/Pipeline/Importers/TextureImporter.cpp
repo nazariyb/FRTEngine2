@@ -5,11 +5,14 @@
 #include <span>
 #include <vector>
 
-// The implementation is compiled once, in Graphics/Model.cpp: this file sees only the declarations.
+// The implementation is compiled once, in the texture kernel (Pipeline/Builders/TextureKernel.cpp, M8 decision 20): this
+// file sees only the declarations.
 #include <stb_image.h>
 
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/Builders/TextureBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Types/TextureTypes.h"
 #include "Platform/BlockingFileReader.h"
@@ -149,7 +152,8 @@ bool ReadVariants (const SAnalyzeInput& In, const SResolvedSettings& Settings, S
  * HasAlpha (2 or 4 channels). Reads a header prefix through Platform/ (a JPEG or PNG further, up to 16 MiB, when
  * its header lies past it) and hands stb bytes only, never a file name; decodes and hashes nothing. Since M8 it also
  * declares one sub-asset `variant:<Space>` per name of Settings.Variants (decision 26), after checking them first, before
- * any read. The mean colour is the cooked header's, published at residency; its registry tag (MeanColor) arrives with its
+ * any read, and names the Texture builder (Pipeline/Builders/TextureBuilder.h) for the image and each variant (decision
+ * 22). The mean colour is the cooked header's, published at residency; its registry tag (MeanColor) arrives with its
  * first reader, M11 (M8 decision 14).
  */
 class CTextureImporter final : public IAssetImporter
@@ -249,6 +253,20 @@ public:
 			sub.Type = reflect::core_types::Get().Texture;
 		}
 		return true;
+	}
+
+	// The Texture builder for the image (SubId 0) and for each `variant:<Space>` sub-asset Analyze declared (M8 decisions
+	// 22, 26): every one a step of its own, built in its own space. A sub-entry of another label names no build.
+	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	{
+		Out.push_back(SBuildRequest { TextureBuilderName, 0u });
+		for (const SSubEntryDecl& sub : Analysis.SubEntries)
+		{
+			if (ParseTextureVariantLabel(sub.Label).has_value())
+			{
+				Out.push_back(SBuildRequest { TextureBuilderName, sub.SubId });
+			}
+		}
 	}
 };
 }

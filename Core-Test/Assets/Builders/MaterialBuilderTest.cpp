@@ -31,8 +31,9 @@
 //   material, which stays a BuildState hit;
 // - a cycle of bases fails with the scheduler's cycle error naming the chain, and nothing waits; a base naming nothing is
 //   BUILD001 naming its id and hint, recorded with the absent asset as an input, and builds once that asset is added; a base
-//   naming a texture fails as the scheduler finds no build step for it (textures build from M8); a base naming a glTF
-//   model's `material:` sub-asset is BUILD001 with the M9a message, asking for nothing;
+//   naming a texture builds the texture (M8 piece K8b) and is BUILD001 as the builder refuses its output, a cooked texture
+//   header with bulk chunks, as no material's (M8 decision 47); a base naming a glTF model's `material:` sub-asset is
+//   BUILD001 with the M9a message, asking for nothing;
 // - a Material.Legacy `.frtmat.yml` record is a frt.Material asset that is never built (decision 15, piece C7d): its
 //   importer names no build, so HasBuild is false, Ensure fails naming the importer and the builder never runs, nothing is
 //   recorded for it, and its migrated `.frt` twin builds;
@@ -1366,25 +1367,79 @@ TEST_F(MaterialBuildServiceTest, ABaseNamingNothingFailsWithBuild001AndBuildsOnc
 	EXPECT_TRUE(service.GetProblems().empty());
 }
 
-// A base naming a texture: textures have no build step until M8 (their importer names none), so the scheduler fails the
-// material's step - "needs 'A:<id>', and there is no build step for it" - after the builder's one NeedInputs run, and the
-// builder's own BUILD001 "names a <type>, not a material" is never reached (it is, for a base that builds: the data-asset
-// case above). The line carries no diagnostic code: the brief's BUILD001 here needs the scheduler or the service to code it.
-TEST_F(MaterialBuildServiceTest, ABaseNamingATextureFailsAsTheTextureHasNoBuildStepUntilM8)
+// M8 decision 47 (piece K8b): a base naming a texture. The texture has a build step since K8b (its importer names the
+// Texture builder), so the material's first run returns NeedInputs, the scheduler builds the texture, and the run after
+// reads the texture's Header through ReadCookedDataChunk (the data and material decoders' reader), which refuses a header
+// with bulk chunks: BUILD001 "base: the output of <id> is no cooked Header: a reflected payload has bulk chunks" at the
+// `base` field, not the scheduler's "no build step" of M7. The texture itself is built and Ready. The image decodes (a
+// 4x4 PNG, stored deflate): an undecodable one would fail the texture's step instead, and the material on it.
+TEST_F(MaterialBuildServiceTest, ABaseNamingATextureBuildsTheTextureAndTheBuilderRefusesItsHeaderWithBuild001)
 {
-	WriteAsset("Текстури/Rock.png", PictureGuid, MakePng());
+	// A 4x4 RGBA PNG stb_image decodes: one IDAT of stored deflate blocks, CRCs and the Adler-32 written.
+	const auto makeDecodablePng = [] ()
+	{
+		constexpr uint32 Side = 4u;
+		std::vector<uint8> raw;
+		for (uint32 y = 0u; y < Side; ++y)
+		{
+			raw.push_back(0u);   // filter: none
+			for (uint32 x = 0u; x < Side; ++x)
+			{
+				raw.insert(raw.end(), { uint8(40u * x), uint8(60u * y), 200u, 255u });
+			}
+		}
+		uint32 a = 1u;
+		uint32 b = 0u;
+		for (const uint8 byte : raw)
+		{
+			a = (a + byte) % 65521u;
+			b = (b + a) % 65521u;
+		}
+		std::vector<uint8> zlib = { 0x78, 0x01, 0x01, uint8(raw.size()), uint8(raw.size() >> 8u), uint8(~raw.size()), uint8(~raw.size() >> 8u) };
+		zlib.insert(zlib.end(), raw.begin(), raw.end());
+		const uint32 adler = (b << 16u) | a;
+		zlib.insert(zlib.end(), { uint8(adler >> 24u), uint8(adler >> 16u), uint8(adler >> 8u), uint8(adler) });
+		std::vector<uint8> png = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+		const auto u32 = [&] (uint32 Value) { png.insert(png.end(), { uint8(Value >> 24u), uint8(Value >> 16u), uint8(Value >> 8u), uint8(Value) }); };
+		const auto chunk = [&] (const char* Type, std::span<const uint8> Data)
+		{
+			u32(static_cast<uint32>(Data.size()));
+			const size_t typeAt = png.size();
+			png.insert(png.end(), Type, Type + 4);
+			png.insert(png.end(), Data.begin(), Data.end());
+			uint32 crc = 0xFFFFFFFFu;
+			for (size_t i = typeAt; i < png.size(); ++i)
+			{
+				crc ^= png[i];
+				for (uint32 bit = 0u; bit < 8u; ++bit)
+				{
+					crc = (crc >> 1u) ^ (0xEDB88320u & (0u - (crc & 1u)));
+				}
+			}
+			u32(~crc);
+		};
+		const uint8 header[] = { 0, 0, 0, Side, 0, 0, 0, Side, 8u, 6u, 0u, 0u, 0u };
+		chunk("IHDR", header);
+		chunk("IDAT", zlib);
+		chunk("IEND", {});
+		return png;
+	};
+	WriteAsset("Текстури/Rock.png", PictureGuid, makeDecodablePng());
 	WriteMaterial("Матеріали/C.frt", MaterialGuid, BaseLine(PictureGuid, "/Project/Текстури/Rock.png").View());
 	StartRegistry();
 	ExpectRecord("/Project/Текстури/Rock.png", PictureGuid, false);
 	CBuildService& service = MakeService();
-	EXPECT_FALSE(service.HasBuild(IdOfGuid(PictureGuid))) << "a texture builds from M8";
+	EXPECT_TRUE(service.HasBuild(IdOfGuid(PictureGuid))) << "a texture builds since M8";
 	const SAssetId64 c = IdOfGuid(MaterialGuid);
 	EXPECT_EQ(Build(service, c), EEnsureResult::Failed);
 	const FString why = Failure(service, c);
-	EXPECT_TRUE(why.Contains(FString::Format("needs 'A:{:016x}', and there is no build step for it", IdOfGuid(PictureGuid).Value).View()))
-		<< why.CStr();
-	EXPECT_EQ(RunsOf(MaterialGuid), 1u) << "its one run returned NeedInputs";
-	EXPECT_EQ(RunsOf(PictureGuid), 0u);
+	EXPECT_TRUE(why.Contains(FString::Format("BUILD001 error base: base: the output of {} is no cooked Header: a reflected payload has bulk "
+		"chunks", MakeGuid(PictureGuid).ToString()).View())) << why.CStr();
+	EXPECT_FALSE(why.Contains("no build step")) << why.CStr();
+	EXPECT_EQ(RunsOf(MaterialGuid), 2u) << "NeedInputs once (the texture not built yet), then the run that refused its header";
+	EXPECT_EQ(RunsOf(PictureGuid), 1u) << "the texture built once";
+	EXPECT_EQ(Build(service, IdOfGuid(PictureGuid)), EEnsureResult::Ready) << Failure(service, IdOfGuid(PictureGuid)).CStr();
+	EXPECT_EQ(RunsOf(PictureGuid), 1u) << "and is current";
 }
 
 // A base naming a glTF model's `material:` sub-asset (the Model.Gltf importer records one per glTF material): BUILD001

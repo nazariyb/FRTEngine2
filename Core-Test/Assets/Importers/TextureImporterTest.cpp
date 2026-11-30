@@ -5,7 +5,9 @@
 // record keeps the texture type. Since M8: Settings.Variants declares one frt.Texture sub-asset `variant:<Space>` per
 // listed colour space, in enum order, from a meta or a rule (decision 26), and a bad name fails Analyze with one error at
 // Settings.Variants in the file that sets it; every texture setting is Analyze-relevant, so a rule or meta edit of
-// ColorSpace (or of Variants) changes the AnalyzeStamp, and the importer's VersionGuid is M8's (decision 25).
+// ColorSpace (or of Variants) changes the AnalyzeStamp, and the importer's VersionGuid is M8's (decision 25). Its builds
+// (M8 piece K8b, decision 22): the Texture builder for the image (SubId 0) and for each `variant:<Space>` sub-asset, through
+// the importer and GetImporterBuilds alike, and no build for a sub-entry of another label.
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -16,6 +18,9 @@
 #include "Assets/Rules/RulesTestUtils.h"
 
 #include "Assets/Meta/MetaFile.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/Builders/TextureBuilder.h"
+#include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryDelta.h"
 #include "Platform/Platform.h"
@@ -354,6 +359,38 @@ TEST(TextureImporterTest, AVariantsSettingDeclaresOneTextureSubAssetPerOtherSpac
 	expectVariants(rule.Result, { "variant:Srgb" });
 	const SResolvedTexture none = ResolveAndAnalyze("Без варіантів", "FormatVersion: 1\n", "");
 	expectVariants(none.Result, {});
+}
+
+// Decision 22 (piece K8b): the importer names the Texture builder for the image and for each variant sub-asset its Analyze
+// declared, in the analysis' order, through GetImporterBuilds as by itself; a sub-entry whose label is no variant (none
+// is declared, but a record's could be renamed or stale) names no build.
+TEST(TextureImporterTest, ItNamesTheTextureBuilderForTheImageAndEachVariant)
+{
+	const SImporterDesc* const desc = FindImporter("Texture");
+	ASSERT_NE(desc, nullptr);
+	const SResolvedTexture variants = ResolveAndAnalyze("Збірки варіантів", "FormatVersion: 1\n", "Settings:\n  Variants: \"Normal Linear\"\n");
+	ASSERT_EQ(variants.Result.Status, EImportStatus::Analyzed) << DescribeDiagnostics(variants.Result).CStr();
+	SAnalyzeResult analysis = variants.Result;
+	SSubEntryDecl& other = analysis.SubEntries.emplace_back();
+	other.Label = "image:Other";
+	other.SubId = MakeSubId(other.Label);
+	other.Type = reflect::core_types::Get().Texture;
+	std::vector<SBuildRequest> builds;
+	GetImporterBuilds(*desc, analysis, builds);
+	ASSERT_EQ(builds.size(), 3u);
+	EXPECT_EQ(builds[0].Builder, FStringView(TextureBuilderName));
+	EXPECT_EQ(builds[0].SubId, 0u);
+	EXPECT_EQ(builds[1].Builder, FStringView(TextureBuilderName));
+	EXPECT_EQ(builds[1].SubId, MakeSubId("variant:Linear"));
+	EXPECT_EQ(builds[2].Builder, FStringView(TextureBuilderName));
+	EXPECT_EQ(builds[2].SubId, MakeSubId("variant:Normal"));
+
+	const SResolvedTexture plain = ResolveAndAnalyze("Збірка без варіантів", "FormatVersion: 1\n", "");
+	std::vector<SBuildRequest> own;
+	FindAssetImporter(*desc)->GetBuilds(plain.Result, own);
+	ASSERT_EQ(own.size(), 1u) << "the image alone";
+	EXPECT_EQ(own[0].Builder, FStringView(TextureBuilderName));
+	EXPECT_EQ(own[0].SubId, 0u);
 }
 
 // Decision 26: an unknown, repeated or main-space name fails Analyze with one error at Settings.Variants, in the file that
