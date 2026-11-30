@@ -18,7 +18,9 @@
 //   once, its charge drops at once, its resource is released in the next tick.
 // - V5: after publication a texture's bulk blocks are freed (their live serials gone) and the staging figure returns to 0;
 //   a cancel at the barrier re-queues the texture with its blocks and resource kept and publishes it once (the status's
-//   bCancelled tells it from a failed write); a write in flight at Remove is released only after its batch reports; the
+//   bCancelled tells it from a failed write), and textures issued again after it break no claim order and count their
+//   tight bytes once in the uploaded figure (decision 31), which counts only written textures (a failed write none); a
+//   write in flight at Remove is released only after its batch reports; the
 //   detach drain leaves no queued write, no batch in flight and no resource, and a texture finalized during the detach's
 //   PumpUntil leaves the pool idle; after a drain that timed out and ReleaseAll, the late report of the write still in
 //   flight releases its texture and never publishes it, even with the pool attached again; decision 33 (a): under a small budget the manager evicts Cached textures first, in
@@ -946,6 +948,38 @@ TEST(GpuTexturePoolTest, ACancelAtTheBarrierRequeuesTheTextureWithItsBlocksAndRe
 	world.Installed.emplace(world.Pool);
 }
 
+TEST(GpuTexturePoolTest, TexturesIssuedAgainAfterABarrierCancelCountTheirBytesOnceAndBreakNoClaimOrder)
+{
+	// Two textures in one batch, in claim order, both cancelled at the barrier and issued again in that order: no claim-order
+	// break (the second issue is no reorder of first claims), and the uploaded figure counts each texture's tight bytes once.
+	CTextureWorld world(Manual());
+	const SSyntheticTexture first = MakeSyntheticTexture(96u, 64u, 0u, ETextureColorSpace::Srgb, 53u);
+	const SSyntheticTexture second = MakeSyntheticTexture(64u, 40u, 0u, ETextureColorSpace::Linear, 54u);
+	std::vector<CStreamableHandle> handles;
+	handles.push_back(world.Claim(world.Add(1u, first)));
+	handles.push_back(world.Claim(world.Add(2u, second)));
+	ASSERT_TRUE(world.LoadsComplete(handles, true));
+	world.Tick();
+	ASSERT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 2u) << "both issued in one tick";
+	EXPECT_EQ(world.Pool.GetStats().UploadedBytes, 0u) << "nothing written yet";
+	world.World.Dispatcher.CancelAll();   // the barrier's cancel; ManualStep reports the cancelled groups at once
+	world.Tick();                         // both back in the queue at their places, then issued again in one batch
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 2u) << "their resources kept";
+	EXPECT_EQ(world.Pool.GetStats().UploadedBytes, 0u) << "a cancelled write wrote nothing";
+	ASSERT_EQ(world.World.Fake.CompleteAll(), 1u);
+	world.Tick();
+	EXPECT_NE(world.SrvOf(handles[0]), InvalidSrv);
+	EXPECT_NE(world.SrvOf(handles[1]), InvalidSrv);
+	EXPECT_EQ(PublishedSrvs(world.Device), (std::vector<uint32> { world.SrvOf(handles[0]), world.SrvOf(handles[1]) }));
+	const STexturePoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.Failed, 0u);
+	EXPECT_EQ(stats.Published, 2u);
+	EXPECT_EQ(stats.IssueOrderBreaks, 0u);
+	EXPECT_EQ(stats.ClaimOrderBreaks, 0u) << "issuing the cancelled textures again reorders no first claim";
+	EXPECT_EQ(stats.UploadedBytes, first.Plan.TightBytes + second.Plan.TightBytes) << "each texture's tight bytes once";
+	world.World.Handles = std::move(handles);
+}
+
 TEST(GpuTexturePoolTest, AWriteInFlightAtRemoveIsReleasedOnlyAfterItsBatchReports)
 {
 	// A budget of 102 KiB ((129 - 128) MB x 0.1), below the texture's footprint: once nothing holds it, the manager's step 8
@@ -1479,6 +1513,7 @@ TEST(GpuTexturePoolTest, AFailedWriteFailsItsTextureOnceAndOnlyThenDoesADevBuild
 	const STexturePoolStats stats = world.Pool.GetStats();
 	EXPECT_EQ(stats.Failed, 1u);
 	EXPECT_EQ(stats.Published, 1u) << "the other texture publishes";
+	EXPECT_EQ(stats.UploadedBytes, good.Plan.TightBytes) << "a failed write wrote no tight bytes";
 	EXPECT_NE(world.SrvOf(handles[1]), InvalidSrv);
 	EXPECT_EQ(world.Pool.GetAverageColor(handles[0].GetSlot()).x, 1.0f) << "white for a failed texture";
 	const uint32 failedSrv = world.SrvOf(handles[0]);

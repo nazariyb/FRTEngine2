@@ -35,12 +35,13 @@
  * jobs in SIssueOrder, decision 7), and the batches in flight in the pool's own issue order, each its own completion sink.
  *
  * The GPU tick (TickGpu, at Textures.Update's place in CGpuScene::Update):
- *  1. the reports since the last tick (DrainReports, also TickCpu's): a written group frees its bulk blocks (decision 3), a
- *     failed or refused one fails its texture (its blocks freed, its resource released, one LOAD001 or LOAD003 line naming
- *     the texture and its first requester, and the IoStagingMB remedy when the write was larger than the backend takes; in
- *     dev builds the first failure has the tick make the generated checker, decision 18, and the residency epoch moves
- *     whenever an owner's failed texture starts answering the checker, so material rows pick it up), and one the
- *     barrier's CancelAll cancelled goes back into the queue at its place with its blocks and its resource kept (decision 7);
+ *  1. the reports since the last tick (DrainReports, also TickCpu's): a written group frees its bulk blocks (decision 3)
+ *     and counts its tight bytes as uploaded (decision 31), a failed or refused one fails its texture (its blocks freed,
+ *     its resource released, one LOAD001 or LOAD003 line naming the texture and its first requester, and the IoStagingMB
+ *     remedy when the write was larger than the backend takes; in dev builds the first failure has the tick make the
+ *     generated checker, decision 18, and the residency epoch moves whenever an owner's failed texture starts answering
+ *     the checker, so material rows pick it up), and one the barrier's CancelAll cancelled goes back into the queue at its
+ *     place with its blocks and its resource kept (decision 7; issuing it again is no new issue for the claim-order count);
  *  2. publication, in issue order: every batch whose every group was reported, front first, stopping at the first that is
  *     not (decision 9's interactive rule). Each written texture: ITextureDeviceOps::Publish (the external wait on the
  *     batch's fence, CIoDispatcher::GetGpuFence, and the transition to ShaderResource), then its SRV and mean colour are
@@ -238,6 +239,7 @@ struct SJob
 	STextureGpu Gpu;
 	EJobState State = EJobState::Queued;
 	bool bDropped = false;                       // its owner let it go while its write was in flight
+	bool bIssued = false;                        // issued once: issuing it again after a barrier cancel is no new issue
 };
 
 // The state a batch's sink shares with the pool (and outlives it, when a pool is destroyed with a batch in flight).
@@ -516,6 +518,12 @@ struct CGpuTexturePool::SImpl
 					continue;
 				}
 				const platform::SIoGroupStatus& status = statuses[group];
+				if (!status.bFailed)
+				{
+					// Its tight bytes are on the GPU (STexturePoolStats::UploadedBytes, decision 31's "uploaded"): counted when its
+					// write reports written, so a write the barrier cancelled and issued again counts once, a failed one never.
+					Stats.UploadedBytes += job->Desc.TightBytes;
+				}
 				if (job->bDropped)
 				{
 					batch.Jobs[group] = nullptr;
@@ -739,6 +747,11 @@ struct CGpuTexturePool::SImpl
 		{
 			job->State = EJobState::Writing;
 			job->IssueSequence = batch.Sequence;
+			if (job->bIssued)
+			{
+				continue;   // a barrier cancel put it back: its first issue was counted (decision 31's claim-order breaks)
+			}
+			job->bIssued = true;
 			if (bAnyIssued && job->Order < MaxIssuedOrder)
 			{
 				++Stats.ClaimOrderBreaks;
@@ -749,7 +762,6 @@ struct CGpuTexturePool::SImpl
 			}
 			bAnyIssued = true;
 		}
-		Stats.UploadedBytes += uploaded;
 		Batches.push_back(std::move(owned));
 		// A synchronous backend reports inside the call: the batch is in Batches already, and its sink takes the reports.
 		batch.Handle = Dispatcher->IssueGpuWrites(writes, groupEnds, assets::ELoadPriority::Normal, batch);
