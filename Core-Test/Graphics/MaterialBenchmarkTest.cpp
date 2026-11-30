@@ -4,10 +4,12 @@
 // 100 LoadOrCreateMaterial calls, the phase's end - by a new stage per pass over the warm BuildState and DDC. One warm-up
 // pass (the first builds every material, cold), then the median of 5 passes. Figures: LoadMs (the phase, calls included),
 // MainThreadUsPerMaterial (the calls alone, per material) and FinalizeUsPerMaterial (the material asset type's Finalize,
-// each value decoded first, timed over all 100 into one bridge). Every pass checks every material's values against its
-// document (a pass that loads wrong values fails whatever it costs). Guards in Development only (decision 41: a warm DDC
-// is the dev hosts' path; the guards are the orchestrator's, decision 44, derived on the stage-2 tip below); Release
-// skips it, Debug runs a fifth of the set and judges nothing (FixtureSize). Not in the nightly registry filter.
+// each value decoded first, timed over all 100 into one bridge: the median of 5 such rounds, each over freshly decoded
+// blocks into a fresh bridge, the passes before them their warm-up). Every pass and round checks every material's values
+// against its document (a pass that loads wrong values fails whatever it costs). Guards in Development only (decision
+// 41: a warm DDC is the dev hosts' path; the guards are the orchestrator's, decision 44, derived on the stage-2 tip
+// below); Release skips it, Debug runs a fifth of the set and judges nothing (FixtureSize). Not in the nightly registry
+// filter.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -117,39 +119,59 @@ SPass RunPass (CMaterialStage& World, uint32 Count)
 	return pass;
 }
 
-// The values of every material decoded, then the material asset type's Finalize timed over all of them into one bridge:
-// microseconds per material.
-double MeasureFinalize (CMaterialStage& World, uint32 Count)
+// A material's built chunks as the DDC stores them, decompressed: what each Finalize round decodes afresh.
+struct SBuiltMaterial
 {
-	EXPECT_TRUE(World.Start(CMaterialStage::SOptions { .bAttach = false }).IsEmpty());
+	assets::SAssetId64 Id;
+	std::vector<std::vector<uint8>> Chunks;
+};
+
+// Every material ensured built and its chunks read from the DDC once, so the rounds repeat only decoding and Finalize.
+std::vector<SBuiltMaterial> ReadBuiltMaterials (CMaterialStage& World, uint32 Count)
+{
 	assets::CBuildService& builds = *World.Stage->GetBuildService();
-	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
-	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Test, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u };
-	const assets::IAssetType& type = assets::GetMaterialAssetType();
-	std::vector<assets::SDecodeOutput> decoded(Count);
-	std::vector<assets::SAssetId64> ids(Count);
+	std::vector<SBuiltMaterial> materials(Count);
 	for (uint32 i = 0u; i < Count; ++i)
 	{
-		ids[i] = IdOf(MaterialGuid(i).View());
-		EXPECT_EQ(builds.EnsureNow(ids[i], assets::EBuildPriority::Escalated, assets::EBuildCheck::None, 60.0), assets::EEnsureResult::Ready);
-		const std::optional<std::vector<assets::SDdcValueLocation>> locations = builds.GetLocations(ids[i]);
-		std::vector<assets::SAssetHeapBlock> chunks;
+		SBuiltMaterial& material = materials[i];
+		material.Id = IdOf(MaterialGuid(i).View());
+		EXPECT_EQ(builds.EnsureNow(material.Id, assets::EBuildPriority::Escalated, assets::EBuildCheck::None, 60.0), assets::EEnsureResult::Ready);
+		const std::optional<std::vector<assets::SDdcValueLocation>> locations = builds.GetLocations(material.Id);
 		for (const assets::SDdcValueLocation& location : locations.value_or(std::vector<assets::SDdcValueLocation> {}))
 		{
 			const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(builds.GetDdc().GetRoot() / location.File.ToPath());
-			std::vector<uint8> raw;
+			std::vector<uint8>& raw = material.Chunks.emplace_back();
 			if (bytes && bytes->size() >= location.Offset + location.StoredSize)
 			{
 				const std::span<const uint8> stored(bytes->data() + location.Offset, location.StoredSize);
 				raw = location.Codec == assets::EChunkCodec::Zstd ? compression::DecompressZstd(stored, location.RawSize).value_or(std::vector<uint8> {})
 					: std::vector<uint8>(stored.begin(), stored.end());
 			}
+		}
+	}
+	return materials;
+}
+
+// One round: every material decoded from fresh heap blocks, then the material asset type's Finalize timed over all of
+// them into a fresh bridge, and every live value checked: microseconds per material.
+double FinalizeRound (CMaterialStage& World, const std::vector<SBuiltMaterial>& Materials)
+{
+	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
+	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Test, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u };
+	const assets::IAssetType& type = assets::GetMaterialAssetType();
+	const uint32 count = static_cast<uint32>(Materials.size());
+	std::vector<assets::SDecodeOutput> decoded(count);
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		std::vector<assets::SAssetHeapBlock> chunks;
+		for (const std::vector<uint8>& raw : Materials[i].Chunks)
+		{
 			assets::SAssetHeapBlock block = heap.Allocate(std::max<size_t>(raw.size(), 1u), 16u, tag);
 			std::memcpy(block.GetData(), raw.data(), raw.size());
 			chunks.push_back(std::move(block));
 		}
 		assets::SDecodeInput in;
-		in.Id = ids[i];
+		in.Id = Materials[i].Id;
 		in.AssetType = assets::EAssetTypeIndex::Material;
 		in.Type = reflect::core_types::Get().Material;
 		in.Chunks = chunks;
@@ -157,34 +179,50 @@ double MeasureFinalize (CMaterialStage& World, uint32 Count)
 		in.Tag = tag;
 		EXPECT_EQ(type.Decode(in, decoded[i]), assets::EDecodeResult::Ok) << decoded[i].ErrorText.CStr();
 	}
-	double us = 0.0;
+	const assets::CScopedMaterialBridge bridge;
+	const auto start = std::chrono::steady_clock::now();
+	for (uint32 i = 0u; i < count; ++i)
 	{
-		const assets::CScopedMaterialBridge bridge;
-		const auto start = std::chrono::steady_clock::now();
-		for (uint32 i = 0u; i < Count; ++i)
+		assets::SFinalizeContext context;
+		context.Id = Materials[i].Id;
+		context.AssetType = assets::EAssetTypeIndex::Material;
+		context.Type = reflect::core_types::Get().Material;
+		context.Manager = const_cast<assets::ICatalog*>(&World.Assets().GetCatalog());
+		context.ResolveIdFn = [] (void* Catalog, const assets::SAssetId& Authored) -> assets::SAssetId64
 		{
-			assets::SFinalizeContext context;
-			context.Id = ids[i];
-			context.AssetType = assets::EAssetTypeIndex::Material;
-			context.Type = reflect::core_types::Get().Material;
-			context.Manager = const_cast<assets::ICatalog*>(&World.Assets().GetCatalog());
-			context.ResolveIdFn = [] (void* Catalog, const assets::SAssetId& Authored) -> assets::SAssetId64
-			{
-				return Authored.Guid.IsValid() ? static_cast<const assets::ICatalog*>(Catalog)->ResolveAlias(assets::MakeAssetId64(Authored)) : assets::SAssetId64 {};
-			};
-			void* payload = nullptr;
-			EXPECT_EQ(type.Finalize(context, std::move(decoded[i]), payload), assets::EFinalizeResult::Done);
-		}
-		us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / Count;
-		for (uint32 i = 0u; i < Count; ++i)
-		{
-			const memory::TRefShared<SMaterial> live = bridge->FindLive(ids[i]);
-			EXPECT_TRUE(live && live->Roughness == RoughnessOf(i)) << MaterialName(i).CStr();
-		}
+			return Authored.Guid.IsValid() ? static_cast<const assets::ICatalog*>(Catalog)->ResolveAlias(assets::MakeAssetId64(Authored)) : assets::SAssetId64 {};
+		};
+		void* payload = nullptr;
+		EXPECT_EQ(type.Finalize(context, std::move(decoded[i]), payload), assets::EFinalizeResult::Done);
 	}
-	// The scoped bridge is gone before the stage, whose ShutDown puts back the bridge it found.
-	World.Stop();
+	const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / count;
+	for (uint32 i = 0u; i < count; ++i)
+	{
+		const memory::TRefShared<SMaterial> live = bridge->FindLive(Materials[i].Id);
+		EXPECT_TRUE(live && live->Roughness == RoughnessOf(i)) << MaterialName(i).CStr();
+	}
 	return us;
+}
+
+// FinalizeUsPerMaterial as decision 41 takes every figure: the median of 5 rounds, so one stall in a ~0.1 ms window (a
+// preemption beside other builds) moves no judged value. One stage serves the rounds; each round's scoped bridge is gone
+// before the stage, whose ShutDown puts back the bridge it found.
+std::vector<double> MeasureFinalize (CMaterialStage& World, uint32 Count)
+{
+	std::vector<double> rounds;
+	const FString error = World.Start(CMaterialStage::SOptions { .bAttach = false });
+	EXPECT_TRUE(error.IsEmpty()) << error.CStr();
+	if (!error.IsEmpty())
+	{
+		return rounds;
+	}
+	const std::vector<SBuiltMaterial> materials = ReadBuiltMaterials(World, Count);
+	for (uint32 i = 0u; i < 5u; ++i)
+	{
+		rounds.push_back(FinalizeRound(World, materials));
+	}
+	World.Stop();
+	return rounds;
 }
 }
 
@@ -215,25 +253,33 @@ TEST(MaterialBenchmarkTest, HundredMaterialsLoadThroughTheFacadeFromAWarmDdc)
 		loadMs.push_back(pass.LoadMs);
 		mainUs.push_back(pass.MainThreadUs / count);
 	}
-	const double finalizeUs = MeasureFinalize(world, count);
+	const std::vector<double> finalizeUs = MeasureFinalize(world, count);
+	ASSERT_EQ(finalizeUs.size(), 5u) << "the Finalize rounds' stage did not start";
 
 	// Guards (Development only), decision 44 on the stage-2 tip 42c0313 (9950X3D): at least the largest of twice the
 	// largest reading alone, twice the median whole-suite reading and 1.25x the largest whole-suite reading. Alone (four
 	// runs, CCD0, high priority): LoadMs 4.00-4.45 ms, MainThreadUsPerMaterial 29.0-32.4 us, FinalizeUsPerMaterial
 	// 0.51-0.90 us. Inside the whole Development Core-Test (verify's two runs): 3.96 and 4.33 ms, 27.2 and 30.2 us, 0.64
 	// and 0.69 us. So 8.9 ms, 64.8 us and 1.8 us, rounded up to 10 ms, 80 us and 3 us (the last two for the timer's 0.1 us
-	// steps and pieces' runs beside builds). No design target: §5.11 has no material row.
+	// steps and pieces' runs beside builds). No design target: §5.11 has no material row. The Finalize readings above are
+	// of one round each, before it became the median of 5 (M7 review, finding F8); the orchestrator re-derives all three
+	// guards at the merge with decision 44's counts.
 	const bool bJudge = assets::bench::IsPerfJudged();
 	assets::bench::CheckBudget(Prefix, "LoadMs", Median(loadMs), assets::bench::SBudget { .Development = 10.0 }, "ms",
 		"one loading phase of the façade's calls, a new stage over the warm DDC", bJudge);
 	assets::bench::CheckBudget(Prefix, "MainThreadUsPerMaterial", Median(mainUs), assets::bench::SBudget { .Development = 80.0 }, "us",
 		"LoadOrCreateMaterial on the main thread, per material", bJudge);
-	assets::bench::CheckBudget(Prefix, "FinalizeUsPerMaterial", finalizeUs, assets::bench::SBudget { .Development = 3.0 }, "us",
+	assets::bench::CheckBudget(Prefix, "FinalizeUsPerMaterial", Median(finalizeUs), assets::bench::SBudget { .Development = 3.0 }, "us",
 		"the material type's Finalize, per material", bJudge);
 	std::printf("%s %u materials, warm-up %.1f ms; passes (ms):", Prefix, count, warmUp.LoadMs);
 	for (const double ms : loadMs)
 	{
 		std::printf(" %.2f", ms);
+	}
+	std::printf("; Finalize rounds (us per material):");
+	for (const double us : finalizeUs)
+	{
+		std::printf(" %.3f", us);
 	}
 	std::printf("\n");
 }
