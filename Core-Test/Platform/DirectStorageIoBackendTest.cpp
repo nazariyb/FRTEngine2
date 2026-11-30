@@ -3084,6 +3084,51 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGpuWriteFailsItsGroupAloneAndItsSou
 	EXPECT_EQ(CountDirectStorageErrors(capture), 0u);
 }
 
+// A GPU batch of more groups than a queue's status ring holds (DSTORAGE_MAX_QUEUE_CAPACITY, 8192): the pool issues one
+// group per texture in a tick, and a ring the batch filled with its own first groups could never take its last group and
+// signal, so the batch never reported. 8448 one-row bands of one 64x8448 texture, one group each: every group reported,
+// in one call once the fence was reached, and every row read back as written.
+TEST_F(DirectStorageIoBackendTest, AGpuBatchOfMoreGroupsThanTheStatusRingHoldsReportsWholeOnceEveryGroupLanded)
+{
+	void* const device = IoTestDevice();
+	ASSERT_NE(device, nullptr);
+	test::CLogCapture capture;
+	std::unique_ptr<IIoBackend> backend = CreateBackend();
+	ASSERT_NE(backend, nullptr);
+	backend->AttachGpuDevice(device);
+	constexpr uint32 Rows = 8192u + 256u;
+	CTestTexture texture(device, 70u, 64u, Rows, 1u);
+	ASSERT_NE(texture.GetNative(), nullptr) << texture.Error.CStr();
+	std::deque<std::vector<uint8>> sources;
+	std::vector<SIoRead> writes;
+	std::vector<uint32> groupEnds;
+	for (uint32 row = 0u; row < Rows; ++row)
+	{
+		writes.push_back(MakeBandWrite(texture, 0u, row, row + 1u, sources.emplace_back()));
+		groupEnds.push_back(row + 1u);
+	}
+	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
+	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
+	ASSERT_TRUE(sink.WaitFor(Rows, std::chrono::seconds(30))) << sink.GetCount() << " of " << Rows << " groups reported";
+	const std::vector<CGpuSink::SReport> reports = sink.Of(batch);
+	ASSERT_EQ(reports.size(), Rows);
+	uint32 failed = 0u;
+	for (const CGpuSink::SReport& report : reports)
+	{
+		failed += report.Status.bFailed ? 1u : 0u;
+		EXPECT_EQ(report.Call, reports[0].Call) << "group " << report.Status.Group << " reported apart from its batch";
+	}
+	EXPECT_EQ(failed, 0u);
+	EXPECT_EQ(sink.GetViolations(), 0u);
+	platform::SNativeFence fence;
+	ASSERT_TRUE(backend->GetGpuFence(batch, fence));
+	EXPECT_TRUE(ReadsBackAsWritten(texture, fence, 0u, 1u));
+	backend->AttachGpuDevice(nullptr);
+	backend.reset();
+	EXPECT_EQ(CountDirectStorageErrors(capture), 0u);
+}
+
 // The readback helper's own failure path (decision 40: every wait bounded, and a failure fails its test alone): a readback
 // whose queue waits for a fence never reached fails after its timeout and retires the device's readback queue, so the
 // next readback fails at once instead of resetting the list still pending or freeing the buffer it writes; once the fence

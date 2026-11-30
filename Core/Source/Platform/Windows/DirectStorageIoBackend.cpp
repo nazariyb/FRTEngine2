@@ -61,15 +61,17 @@
  * DSTORAGE_MAX_QUEUE_CAPACITY with a status ring of that size, its own ID3D12Fence and its own completion event. Each
  * write is one request: MULTIPLE_SUBRESOURCES_RANGE (SubresourceCount subresources from FirstSubresource) or, for a band,
  * TEXTURE_REGION (the rows [RegionTop, RegionBottom) of FirstSubresource, its whole width); UncompressedSize is its Size.
- * A GPU batch is enqueued as its groups' requests, one status entry per group, then EnqueueSignal(fence, ++value) and an
- * EnqueueSetEvent of the queue's completion event, a Submit, and fence->SetEventOnCompletion(value, that event):
- * DirectStorage orders neither the fence write nor a set event after the other (dstorage.h), and a status entry follows
- * the set-event's order, not the fence's (D8's probe: a status may complete after the fence and the other way round), so
- * the event fires for both and the I/O thread reports the batch - every group of it, in group order, in one sink call -
- * only once the fence's completed value has reached the batch's value (asserted again as it reports, decision 9) and every
- * status entry of it is complete; each group's status gives its HRESULT. A removed device (the completed value is
- * UINT64_MAX) fails the batch's groups; nothing is ever retried. GetGpuFence answers the batch's queue fence and value from
- * the moment its signal is enqueued, for the most recent KeptGpuFences reported GPU batches, until the GPU queues go.
+ * A GPU batch is enqueued as its groups' requests, one status entry per group, then EnqueueSignal(fence, ++value), with an
+ * EnqueueSetEvent of the queue's completion event closing the slice, a Submit, and fence->SetEventOnCompletion(value, that
+ * event): DirectStorage orders neither the fence write nor a set event after the other (dstorage.h), and a status entry
+ * follows the set-event's order, not the fence's (D8's probe: a status may complete after the fence and the other way
+ * round), so the event fires for both. The I/O thread reads each GPU group's status entry as soon as it completes, in
+ * enqueue order as for a file queue, keeps its HRESULT and frees its ring slot - so a batch of more groups than the ring
+ * holds still gets its last groups on the queue - and reports the batch - every group of it, in group order, in one sink
+ * call - only once the fence's completed value has reached the batch's value (asserted again as it reports, decision 9)
+ * and every status entry of it was read; each group's kept status gives its HRESULT. A removed device (the completed value
+ * is UINT64_MAX) fails the batch's groups; nothing is ever retried. GetGpuFence answers the batch's queue fence and value
+ * from the moment its signal is enqueued, for the most recent KeptGpuFences reported GPU batches, until the GPU queues go.
  *
  * Every GPU write is checked at Issue against its resource (GetDesc, the device's GetCopyableFootprints): a 2D texture of
  * the attached device, the subresource range inside it, a band inside its subresource, Size the range's footprint total (a
@@ -90,16 +92,17 @@
  * write against its resource); OpenFile runs on the workers' open tasks through the factory. One I/O thread ("FRT I/O")
  * alone creates and destroys the GPU queues, enqueues, submits, cancels on the file queues and reports:
  * - It takes a queue's waiting groups in issue order into a slice - whole groups only, each group's reads followed by
- *   its own EnqueueStatus, then (a file queue) one EnqueueSetEvent or (a GPU queue) the signal and set-event of each batch
- *   whose last group it holds - of at most half the queue's capacity less one entry (the queue's own
- *   RequestCountUntilAutoSubmit, queried before each slice, never lets it auto-submit), that fits the queue's empty slots
- *   and the status ring, and Submits it. One slice per queue per round, so each query sees the queue as it is.
+ *   its own EnqueueStatus and (a GPU queue) a batch's last group by the batch's signal, then one EnqueueSetEvent - of at
+ *   most half the queue's capacity less one entry (the queue's own RequestCountUntilAutoSubmit, queried before each slice,
+ *   never lets it auto-submit), that fits the queue's empty slots and the status ring, and Submits it. One slice per queue
+ *   per round, so each query sees the queue as it is.
  * - It waits on at most 17 handles: the work-available event (Issue, Cancel, AttachGpuDevice, shutdown) and, for each of
  *   the four file queues and of the GPU queues that exist (at most four), its completion event and its error event. On
- *   every wake it logs each signalled error event's RetrieveErrorRecord, then polls each file queue's enqueued groups in
- *   enqueue order (a status entry completes only once every request before it has: in order) and each GPU queue's batches
- *   in signal order, and reports each finished group's status to its batch's sink, which only posts and calls
- *   CWorkerPool::NotifyExternal (decision 53). A ring slot is reused only after its entry was read.
+ *   every wake it logs each signalled error event's RetrieveErrorRecord, then reads each queue's completed status entries
+ *   in enqueue order (a status entry completes only once every request before it has: in order) - a file queue's group is
+ *   finished then, a GPU queue's keeps its status for its batch - and polls each GPU queue's batches in signal order, and
+ *   reports each finished group's status to its batch's sink, which only posts and calls CWorkerPool::NotifyExternal
+ *   (decision 53). A ring slot is reused only after its entry was read.
  *
  * Groups and cancel (decision 16). Each group (one asset's reads) ends with its own status entry, so a failure fails
  * only its asset. DirectStorage does not count a cancelled request as a failure in its status entry (dstorage.h; its
@@ -423,13 +426,15 @@ struct SGroup
 	uint32 StatusIndex = 0u;        // its entry in the queue's status ring, while Enqueued
 	uint32 FailedRead = 0u;         // the first read that refused or failed it at Issue
 	uint32 CancelledRead = 0u;      // its first read that a Cancel matched, when bCancelled
+	HRESULT Status = S_OK;          // a GPU group's status entry, once read (bStatusRead)
 	EGroupState State = EGroupState::Waiting;
 	bool bRefused = false;          // a read of it will never be accepted (bRefused in its status)
 	bool bInvalid = false;          // failed at Issue without the refusal flag (an unknown file, a GPU write's check)
 	bool bCancelled = false;
 	bool bAbandoned = false;        // a GPU group still unreported GpuDrainTimeout after its device's detach or the shutdown
 	bool bSkipped = false;          // a GPU group taken while cancelled: on the queue with no request and no status entry
-	bool bClosesBatch = false;      // a GPU group: its batch's signal and set-event follow it on the queue
+	bool bClosesBatch = false;      // a GPU group: its batch's signal follows it on the queue
+	bool bStatusRead = false;       // a GPU group: its status entry was read into Status and its ring slot freed
 
 	[[nodiscard]] bool FailedAtIssue () const noexcept { return bRefused || bInvalid; }
 };
@@ -464,12 +469,13 @@ struct SQueue
 {
 	IDStorageQueue1* Queue = nullptr;
 	IDStorageStatusArray* Statuses = nullptr;
-	HANDLE Completion = nullptr;    // auto-reset; set after each file slice (EnqueueSetEvent), or for each GPU batch
+	HANDLE Completion = nullptr;    // auto-reset; set after each slice (EnqueueSetEvent) and, a GPU queue's, at each batch's fence
 	HANDLE Error = nullptr;         // the queue's own (GetErrorEvent)
 	ID3D12Fence* Fence = nullptr;   // a GPU queue's
 	// Under CDirectStorageIoBackend::Mutex:
 	std::deque<SGroup*> Waiting;    // in issue order
-	std::deque<SGroup*> Enqueued;   // a file queue's, in enqueue order: their statuses complete in this order
+	std::deque<SGroup*> Enqueued;   // the groups with a status entry not read yet, in enqueue order: their statuses complete
+	                                // in this order
 	std::deque<SBatch*> InFlight;   // a GPU queue's batches whose signal is enqueued, in signal order
 	uint32 NextStatus = 0u;         // the status ring
 	uint32 StatusesInUse = 0u;
@@ -972,7 +978,8 @@ HIoBatch CDirectStorageIoBackend::Issue (std::span<const SIoRead> Reads, std::sp
 		}
 	}
 	const uint32 maxGpuBytes = GetMaxReadBytes();
-	// A group's reads, its status entry and - a GPU group closing its batch - the batch's signal and set-event, in one slice.
+	// A group's reads, its status entry, - a GPU group closing its batch - the batch's signal, and the slice's set-event, in
+	// one slice.
 	const uint32 groupOverhead = batch->bGpu ? 3u : 2u;
 
 	uint32 requests = 0u;
@@ -1544,6 +1551,7 @@ void CDirectStorageIoBackend::FailGpuBatchLocked (SBatch& Batch)
 	// Every group of it not reported yet goes to Ready, in group order, so the batch still reports whole.
 	SQueue& queue = Queues[Batch.Queue];
 	std::erase_if(queue.Waiting, [&] (const SGroup* Group) { return Group->Batch == &Batch; });
+	std::erase_if(queue.Enqueued, [&] (const SGroup* Group) { return Group->Batch == &Batch; });
 	std::erase(queue.InFlight, &Batch);
 	for (SGroup& group : Batch.Groups)
 	{
@@ -1551,7 +1559,7 @@ void CDirectStorageIoBackend::FailGpuBatchLocked (SBatch& Batch)
 		{
 			continue;
 		}
-		if (group.State == EGroupState::Enqueued && !group.bSkipped && queue.StatusesInUse != 0u)
+		if (group.State == EGroupState::Enqueued && !group.bSkipped && !group.bStatusRead && queue.StatusesInUse != 0u)
 		{
 			--queue.StatusesInUse;   // its queue is about to close: the entry is never read
 		}
@@ -1580,7 +1588,7 @@ bool CDirectStorageIoBackend::FormSlices (std::vector<SGroup*>& OutSlices, std::
 			queue.Queue->Query(&info);
 			const uint32 autoSubmit = info.RequestCountUntilAutoSubmit;
 			const uint32 limit = std::min<uint32>({ MaxSliceEntries, autoSubmit > 0u ? autoSubmit - 1u : 0u, info.EmptySlotCount });
-			uint32 entries = bGpu ? 0u : 1u;   // a file slice's set-event
+			uint32 entries = 1u;   // the slice's set-event
 			uint32 taken = 0u;
 			while (!queue.Waiting.empty())
 			{
@@ -1598,8 +1606,8 @@ bool CDirectStorageIoBackend::FormSlices (std::vector<SGroup*>& OutSlices, std::
 				}
 				const bool bSkip = bGpu && group->bCancelled;
 				const bool bCloses = bGpu && batch.Taken + 1u == batch.ToTake;
-				// Its reads and its status entry; a GPU batch's last group, the batch's signal and set-event too.
-				const uint32 needed = (bSkip ? 0u : group->Requests + 1u) + (bCloses ? 2u : 0u);
+				// Its reads and its status entry; a GPU batch's last group, the batch's signal too.
+				const uint32 needed = (bSkip ? 0u : group->Requests + 1u) + (bCloses ? 1u : 0u);
 				if (entries + needed > limit || (!bSkip && queue.StatusesInUse == QueueCapacity))
 				{
 					break;
@@ -1609,15 +1617,12 @@ bool CDirectStorageIoBackend::FormSlices (std::vector<SGroup*>& OutSlices, std::
 					group->StatusIndex = queue.NextStatus;
 					queue.NextStatus = (queue.NextStatus + 1u) % QueueCapacity;
 					++queue.StatusesInUse;
+					queue.Enqueued.push_back(group);
 				}
 				group->bSkipped = bSkip;
 				group->bClosesBatch = bCloses;
 				group->State = EGroupState::Enqueued;
-				if (!bGpu)
-				{
-					queue.Enqueued.push_back(group);
-				}
-				else
+				if (bGpu)
 				{
 					++batch.Taken;
 					if (bCloses)
@@ -1648,7 +1653,8 @@ void CDirectStorageIoBackend::EnqueueSlice (uint32 QueueIndex, std::span<SGroup*
 {
 	SQueue& queue = Queues[QueueIndex];
 	const bool bGpu = QueueIndex >= FirstGpuQueue;
-	std::array<uint64, MaxSliceEntries / 2u + 1u> signals {};
+	// A signal takes a slice entry, and so does the slice's set-event: fewer signals than entries.
+	std::array<uint64, MaxSliceEntries> signals {};
 	uint32 signalCount = 0u;
 	for (const SGroup* group : Groups)
 	{
@@ -1703,20 +1709,19 @@ void CDirectStorageIoBackend::EnqueueSlice (uint32 QueueIndex, std::span<SGroup*
 		}
 		if (group->bClosesBatch)
 		{
-			// Decision 9: the batch's fence value, and the set-event the statuses before it complete for.
+			// Decision 9: the batch's fence value (the slice's set-event below follows it).
 			queue.Queue->EnqueueSignal(queue.Fence, batch.FenceValue);
-			queue.Queue->EnqueueSetEvent(queue.Completion);
+			frt_assert(signalCount < signals.size());
 			signals[signalCount++] = batch.FenceValue;
 		}
 	}
-	if (!bGpu)
-	{
-		queue.Queue->EnqueueSetEvent(queue.Completion);
-	}
+	// The statuses before it complete for this event, the file groups' and the GPU groups' alike, so the I/O thread reads
+	// them - and frees their ring slots - as each slice completes.
+	queue.Queue->EnqueueSetEvent(queue.Completion);
 	queue.Queue->Submit();   // after each slice; the slice never reached the auto-submit point
 	for (uint32 index = 0u; index < signalCount; ++index)
 	{
-		// After the Submit (decision 9): the event fires once the fence reached the value, whichever of it and the batch's
+		// After the Submit (decision 9): the event fires once the fence reached the value, whichever of it and the slice's
 		// set-event comes last.
 		if (const HRESULT result = queue.Fence->SetEventOnCompletion(signals[index], queue.Completion); FAILED(result))
 		{
@@ -1803,8 +1808,19 @@ void CDirectStorageIoBackend::CollectReports (std::vector<SReport>& OutReports)
 		{
 			continue;
 		}
-		// In signal order (decision 9): a batch is reported once the fence reached its value and every status of it is
-		// complete. A removed device's fence reads UINT64_MAX: its batches fail once their statuses complete.
+		// Each completed status entry first, in enqueue order, its slot freed: a batch of more groups than the ring holds
+		// gets its later groups - and its signal - on the queue only once its first groups' entries were read.
+		while (!queue.Enqueued.empty() && queue.Statuses->IsComplete(queue.Enqueued.front()->StatusIndex))
+		{
+			SGroup* group = queue.Enqueued.front();
+			queue.Enqueued.pop_front();
+			group->Status = queue.Statuses->GetHResult(group->StatusIndex);
+			group->bStatusRead = true;
+			--queue.StatusesInUse;
+		}
+		// Then the batches in signal order (decision 9): a batch is reported once the fence reached its value and every
+		// status entry of it was read. A removed device's fence reads UINT64_MAX: its batches fail once their statuses
+		// complete.
 		while (!queue.InFlight.empty())
 		{
 			SBatch& batch = *queue.InFlight.front();
@@ -1814,9 +1830,9 @@ void CDirectStorageIoBackend::CollectReports (std::vector<SReport>& OutReports)
 			{
 				break;
 			}
-			const bool bStatuses = std::all_of(batch.Groups.begin(), batch.Groups.end(), [&] (const SGroup& Group)
+			const bool bStatuses = std::all_of(batch.Groups.begin(), batch.Groups.end(), [] (const SGroup& Group)
 			{
-				return Group.State != EGroupState::Enqueued || Group.bSkipped || queue.Statuses->IsComplete(Group.StatusIndex);
+				return Group.State != EGroupState::Enqueued || Group.bSkipped || Group.bStatusRead;
 			});
 			if (!bStatuses)
 			{
@@ -1828,8 +1844,7 @@ void CDirectStorageIoBackend::CollectReports (std::vector<SReport>& OutReports)
 				HRESULT result = S_OK;
 				if (group.State == EGroupState::Enqueued && !group.bSkipped)
 				{
-					result = queue.Statuses->GetHResult(group.StatusIndex);
-					--queue.StatusesInUse;
+					result = group.Status;
 				}
 				if (bRemoved && SUCCEEDED(result))
 				{
