@@ -38,8 +38,9 @@
  *  1. the reports since the last tick (DrainReports, also TickCpu's): a written group frees its bulk blocks (decision 3), a
  *     failed or refused one fails its texture (its blocks freed, its resource released, one LOAD001 or LOAD003 line naming
  *     the texture and its first requester, and the IoStagingMB remedy when the write was larger than the backend takes; in
- *     dev builds the first failure has the tick make the generated checker, decision 18), and one the barrier's CancelAll
- *     cancelled goes back into the queue at its place with its blocks and its resource kept (decision 7);
+ *     dev builds the first failure has the tick make the generated checker, decision 18, and the residency epoch moves
+ *     whenever an owner's failed texture starts answering the checker, so material rows pick it up), and one the
+ *     barrier's CancelAll cancelled goes back into the queue at its place with its blocks and its resource kept (decision 7);
  *  2. publication, in issue order: every batch whose every group was reported, front first, stopping at the first that is
  *     not (decision 9's interactive rule). Each written texture: ITextureDeviceOps::Publish (the external wait on the
  *     batch's fence, CIoDispatcher::GetGpuFence, and the transition to ShaderResource), then its SRV and mean colour are
@@ -481,6 +482,13 @@ struct CGpuTexturePool::SImpl
 		// The owner's texture: no GPU memory of its own any more. It stays the owner's (Failed) until a pending replacement
 		// publishes, so a reload's texture never becomes the owner's before its swap (decision 19).
 		Uncharge(*entry, *Job);
+#if FRT_WITH_DEV_TOOLS
+		if (entry->Current == Job && HasGpu(Checker))
+		{
+			// Its SRV changes now, from none to the checker's (decision 18): the rows that name it follow the epoch (13).
+			++Epoch;
+		}
+#endif
 	}
 
 	// Takes in every batch whose every group was reported since the last call (in any order: a later batch's blocks are
@@ -778,9 +786,15 @@ struct CGpuTexturePool::SImpl
 		create.ColorSpace = assets::ETextureColorSpace::Srgb;
 		create.DebugName = "FRT failed texture";
 		Checker = Ops->Create(create);
-		if (NvrhiOps != nullptr && HasGpu(Checker))
+		if (HasGpu(Checker))
 		{
-			NvrhiOps->UploadChecker(Checker, Render);
+			if (NvrhiOps != nullptr)
+			{
+				NvrhiOps->UploadChecker(Checker, Render);
+			}
+			// Every failed texture answers the checker from now on instead of no SRV: the rows that name one follow the epoch
+			// (decision 13), so the checker reaches a material even when a failure is the last change.
+			++Epoch;
 		}
 #else
 		(void)Render;

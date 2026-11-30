@@ -31,7 +31,9 @@
 //   backend takes names [Assets] IoStagingMB); dev builds then make the generated checker, whose SRV the failed texture
 //   answers; none is made when nothing fails, and none in Release.
 // - Decisions 10, 13, 14: the residency epoch moves on publication, replacement and removal of a published texture, not
-//   on a claim released to Cached; the mean colour is white until published, and a null HAsset answers no SRV and white.
+//   on a claim released to Cached, and in dev builds when a failed texture starts answering the checker (decision 18:
+//   its SRV changes, so the rows that name it must follow); the mean colour is white until published, and a null HAsset
+//   answers no SRV and white.
 #include <gtest/gtest.h>
 
 #if !defined(FRT_HEADLESS)
@@ -1415,6 +1417,56 @@ TEST(GpuTexturePoolTest, AFailedWriteFailsItsTextureOnceAndOnlyThenDoesADevBuild
 	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 2u);
 #endif
 	EXPECT_EQ(world.Pool.GetResidentBytes(), good.Plan.FootprintBytes) << "a failed texture holds no GPU memory";
+	world.World.Handles = std::move(handles);
+}
+
+TEST(GpuTexturePoolTest, InDevBuildsTheEpochMovesWhenAFailedTextureStartsAnsweringTheChecker)
+{
+	// Two textures whose first GPU write fails, one a tick (each over UploadBudgetMB=1), then one that loads.
+	STextureWorldDesc desc = Manual();
+	desc.Gpu.UploadBudgetMB = 1u;
+	CTextureWorld world(desc);
+	const SSyntheticTexture badA = MakeSyntheticTexture(512u, 512u, 1u, ETextureColorSpace::Srgb, 85u);
+	const SSyntheticTexture badB = MakeSyntheticTexture(512u, 512u, 1u, ETextureColorSpace::Srgb, 86u);
+	const SSyntheticTexture good = MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Srgb, 87u);
+	const uint32 failing = static_cast<uint32>(badA.Chunks[1].size());
+	ASSERT_EQ(badB.Chunks[1].size(), failing);
+	ASSERT_NE(good.Chunks[1].size(), failing);
+	world.World.Fake.SetFaultHook([failing] (const CFakeIoBackend::SReadInfo& Read)
+	{
+		CFakeIoBackend::SReadFault fault;
+		fault.bFail = Read.Path.IsEmpty() && Read.Size == failing;
+		return fault;
+	});
+	std::vector<CStreamableHandle> handles;
+	handles.push_back(world.Claim(world.Add(1u, badA)));
+	handles.push_back(world.Claim(world.Add(2u, badB)));
+	handles.push_back(world.Claim(world.Add(3u, good)));
+	ASSERT_TRUE(world.LoadsComplete(handles, true));
+	constexpr uint64 dev = FRT_WITH_DEV_TOOLS ? 1u : 0u;
+
+	world.Tick();   // A issued
+	ASSERT_EQ(world.Pool.GetResidencyEpoch(), 0u);
+	(void)world.World.Fake.CompleteAll();
+	world.Tick();   // A fails (the checker does not exist yet), B issued; the tick then makes the checker in dev builds
+	EXPECT_EQ(world.Pool.GetStats().Failed, 1u);
+	EXPECT_EQ(world.Pool.GetResidencyEpoch(), dev) << "A answers the checker from now on: its rows must follow";
+	(void)world.World.Fake.CompleteAll();
+	world.Tick();   // B fails, the checker there already; the good one issued
+	EXPECT_EQ(world.Pool.GetStats().Failed, 2u);
+	EXPECT_EQ(world.Pool.GetResidencyEpoch(), 2u * dev) << "B answers the checker at once";
+	(void)world.World.Fake.CompleteAll();
+	world.Tick();   // the good one publishes
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 1u);
+	EXPECT_EQ(world.Pool.GetResidencyEpoch(), 1u + 2u * dev);
+	EXPECT_EQ(world.SrvOf(handles[0]), world.SrvOf(handles[1]));
+#if FRT_WITH_DEV_TOOLS
+	const CFakeTextureDevice::STexture* const checker = world.Device.FindBySrv(world.SrvOf(handles[0]));
+	ASSERT_NE(checker, nullptr);
+	EXPECT_EQ(checker->Name, FString(CheckerName));
+#else
+	EXPECT_EQ(world.SrvOf(handles[0]), InvalidSrv) << "no checker in Release, so no answer changes and the epoch stays";
+#endif
 	world.World.Handles = std::move(handles);
 }
 
