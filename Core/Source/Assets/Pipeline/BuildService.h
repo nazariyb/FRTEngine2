@@ -50,7 +50,9 @@ class CWorkerPool;
  *      and manifest, and locates what it wrote. The main thread commits in Tick: the BuildState entry with its locations
  *      (owner only; read-only runs keep it in memory), the publication, the diagnostics.
  * A GetUpstream that answers NotReady makes the builder return NeedInputs; the scheduler builds the upstream's step (key
- * "A:<id64>") and restarts, MaxBuildStepRestarts times at most, then reports a cycle.
+ * "A:<id64>") and restarts, MaxBuildStepRestarts times at most, then reports a cycle. An upstream whose stored output a
+ * step cannot read (its record gone or damaged behind a current BuildState entry, M8 decision 2) gets decision 36's
+ * rebuild, as a failed read does, and the request whose step failed on it runs once more.
  *
  * Failures (decision 54). A failed step writes nothing to the DDC; its BuildState entry records the StaticKey it failed
  * under, the inputs its builder read (an upstream no record has as an "Asset" input that holds while it is absent) and
@@ -139,7 +141,7 @@ struct SBuildServiceCounters
 	uint64 WorkerStateHits = 0u;        // ... found current by a step (the source had to be hashed first)
 	uint64 DdcHits = 0u;
 	uint64 Restarts = 0u;               // steps that returned NeedInputs
-	uint64 Misses = 0u;                 // ReportReadFailure calls (decision 36)
+	uint64 Misses = 0u;                 // ReportReadFailure calls and upstream repairs (decision 36; M8 decision 2)
 	uint64 TransientBuilds = 0u;
 	uint64 Failed = 0u;                 // steps that failed (a crashed step's refusal included)
 	uint64 CrashedRefusals = 0u;
