@@ -11,11 +11,11 @@
 //   claim (Request) per texture and frames - the full Pump, then the GPU tick - until every texture is published, the main
 //   thread sleeping on the worker pool's completion event (as PumpUntil waits) after a frame that moved nothing.
 //   Figures: FinalizeUsPerTexture (the time inside frt.Texture's Finalize, which hands the texture to the pool; the mesh
-//   rule "Finalize <= 0.2 ms whatever the size" reported as its target), IssueUsPerTexture (the GPU ticks' time per
-//   texture - issue, the dispatcher's and the backend's Issue, publication - less the fake device's own calls, which
-//   allocate and zero each texture's memory: what the pool costs, not the fake), DeviceUsPerTexture (those calls,
-//   reported) and LoadMs (the pass, reported). Each pass checks that every texture published and that a mip's bytes on
-//   the fake GPU are its own.
+//   rule "Finalize <= 0.2 ms whatever the size" reported as its target), IssueUsPerTexture (the GPU ticks' main-thread
+//   CPU time per texture - issue, the dispatcher's and the backend's Issue, publication - less the fake device's own
+//   calls, which allocate and zero each texture's memory: what the pool costs, not the fake), DeviceUsPerTexture (those
+//   calls' CPU time, reported) and LoadMs (the pass, reported). Each pass checks that every texture published and that a
+//   mip's bytes on the fake GPU are its own.
 // - IdlePumpWithTwoHundredResidentTextures: 200 small textures published, then the median of 1000 idle frames - the full
 //   Pump, which ticks the pool's CPU side, and the GPU tick (IdlePumpUs): what every frame now pays for the pool, which
 //   StreamableBenchmarkTest.IdlePump* never sees (it builds no renderer).
@@ -28,13 +28,22 @@
 //   source, the dispatcher over the blocking backend the fake wraps, a manager whose frt.Texture is the timed loader, and
 //   a new fake-device pool; then the pass is the cooked case's claims and frames.
 //   Figures: LoadMs, MainThreadUsPerTexture (the main thread's CPU time inside LoadMs, per texture: the requests with the
-//   Ensure fast path, the Pumps and the GPU ticks, less the test doubles' calls on it - the blocking backend reads before
-//   its Issue returns, the fake's GPU writes and the fake device's calls - which DoublesUsPerTexture reports),
-//   FinalizeUsPerTexture and IssueUsPerTexture as above. Every warm pass checks the warm start (decision 31): each texture
-//   a main-thread state hit (StateHits = the count, WorkerStateHits, Steps and Builds 0) with no image decoded; every pass
-//   checks that every texture published and that the last one's mips on the fake GPU are the kernel's mips of its image.
+//   Ensure fast path, the Pumps and the GPU ticks, less the CPU time of the test doubles' calls on it - the I/O backend's
+//   Issue, inside which the blocking backend reads and the fake queues each GPU batch, whose writes land on the fake's own
+//   completion thread, and the fake device's calls - which DoublesUsPerTexture reports), FinalizeUsPerTexture and
+//   IssueUsPerTexture as above. Every warm pass checks the warm start (decision 31): each texture a main-thread state hit
+//   (StateHits = the count, WorkerStateHits, Steps and Builds 0) with no image decoded; every pass checks that every
+//   texture published and that the last one's mips on the fake GPU are the kernel's mips of its image.
 //   It writes 64 images, 64 metas and the DDC's values and records (326 files in all), over the ~200-file rule because
 //   decision 41 fixes the set at 64; about 0.6 s in Development.
+//
+// Clocks: LoadMs, FinalizeUsPerTexture and IdlePumpUs are wall time. The other main-thread figures, and what is subtracted
+// from them, are the main thread's CPU time (QueryThreadCycleTime, test::dataset::GetThreadCpuSeconds), so that neither a
+// wait inside a call - on the fake I/O backend's lock while its completion thread lands a GPU batch, inside the blocking
+// reads - nor a preemption while other builds run is subtracted from, or counted in, CPU time the main thread used: a
+// difference never mixes clocks, and none can go below 0. Each timed call reads that clock twice (a system call, a few
+// hundred ns), which the figures carry. Without a thread clock MainThreadUsPerTexture is not measured and the rest fall
+// back to wall time.
 //
 // Guards: none yet. Decision 42's guards are set by the orchestrator from its runs on the merged tip (three whole
 // Development and Release Core-Test runs, ten runs alone; the warm-DDC case from Development runs only), in a named
@@ -109,6 +118,14 @@ constexpr double WaitSeconds = 20.0;
 	return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// The calling thread's CPU time in seconds where the platform has a thread clock (Windows), else the wall clock (see the
+// header's "Clocks").
+[[nodiscard]] double ThreadSeconds ()
+{
+	const double cpu = test::dataset::GetThreadCpuSeconds();
+	return cpu >= 0.0 ? cpu : NowSeconds();
+}
+
 [[nodiscard]] double Median (std::vector<double> Values)
 {
 	std::sort(Values.begin(), Values.end());
@@ -152,37 +169,40 @@ private:
 	SAssetTypeInfo Info;
 };
 
-// The fake device, timed: what its calls take inside the GPU ticks (Create allocates and zeroes the texture's memory).
+// The fake device, timed: the CPU time its calls take inside the GPU ticks (Create allocates and zeroes the texture's
+// memory). Main thread.
 class CTimedDevice final : public graphics::ITextureDeviceOps
 {
 public:
 	graphics::STextureGpu Create (const graphics::STextureCreateDesc& Desc) override
 	{
-		const double start = NowSeconds();
+		const double start = ThreadSeconds();
 		const graphics::STextureGpu gpu = Device.Create(Desc);
-		Seconds += NowSeconds() - start;
+		Seconds += ThreadSeconds() - start;
 		return gpu;
 	}
 	void Publish (graphics::STextureGpu Texture, const platform::SNativeFence& Fence, graphics::CRenderContext& Render) override
 	{
-		const double start = NowSeconds();
+		const double start = ThreadSeconds();
 		Device.Publish(Texture, Fence, Render);
-		Seconds += NowSeconds() - start;
+		Seconds += ThreadSeconds() - start;
 	}
 	void Release (graphics::STextureGpu Texture) override
 	{
-		const double start = NowSeconds();
+		const double start = ThreadSeconds();
 		Device.Release(Texture);
-		Seconds += NowSeconds() - start;
+		Seconds += ThreadSeconds() - start;
 	}
 
 	test::CFakeTextureDevice Device;
-	double Seconds = 0.0;
+	double Seconds = 0.0;   // CPU time
 };
 
 // The I/O backend the dispatcher sees, timed: it forwards every call to the fake (which wraps the blocking backend) and
-// sums what Issue takes on the main thread - the blocking backend's reads, done before Issue returns, and the fake's GPU
-// writes: the test doubles' I/O, which a host's DirectStorage backend does on its own threads.
+// sums the main thread's CPU time inside Issue (the dispatcher issues on its owner thread only) - the blocking backend's
+// reads, done before Issue returns, and the fake's own bookkeeping, a GPU batch's queueing included: the test doubles'
+// I/O, which a host's DirectStorage backend does on its own threads. A GPU batch's writes land on the fake's completion
+// thread, under the lock this thread's Issue then waits for, and that wait is no CPU time of this thread.
 class CTimedIoBackend final : public platform::IIoBackend
 {
 public:
@@ -199,9 +219,9 @@ public:
 	platform::HIoBatch Issue (std::span<const platform::SIoRead> Reads, std::span<const uint32> GroupEnds, platform::EIoPriority Priority,
 		platform::IIoCompletionSink& Sink) override
 	{
-		const double start = NowSeconds();
+		const double start = ThreadSeconds();
 		const platform::HIoBatch batch = Inner.Issue(Reads, GroupEnds, Priority, Sink);
-		IssueSeconds += NowSeconds() - start;
+		IssueSeconds += ThreadSeconds() - start;
 		return batch;
 	}
 	void Cancel (uint64 TagMask, uint64 TagValue) override { Inner.Cancel(TagMask, TagValue); }
@@ -209,7 +229,7 @@ public:
 	platform::SIoBackendStats GetStats () const override { return Inner.GetStats(); }
 
 	platform::IIoBackend& Inner;
-	double IssueSeconds = 0.0;   // main thread
+	double IssueSeconds = 0.0;   // the main thread's CPU time
 };
 
 /**
@@ -470,14 +490,14 @@ public:
 
 	[[nodiscard]] CStreamableManager::CEngineAccess Engine () { return test::CStreamableTestAccess::Engine(*Manager); }
 
-	// One frame: the full Pump, then the GPU tick (timed into TickSeconds).
+	// One frame: the full Pump, then the GPU tick (its CPU time into TickSeconds).
 	void Frame ()
 	{
 		++FrameNumber;
 		Engine().Pump(SPumpParams { FrameNumber, 1000.0 });
-		const double start = NowSeconds();
+		const double start = ThreadSeconds();
 		Engine().TickGpu(Render);
-		TickSeconds += NowSeconds() - start;
+		TickSeconds += ThreadSeconds() - start;
 		Waits.clear();
 	}
 
@@ -535,7 +555,7 @@ public:
 	std::vector<platform::SNativeFence> Waits;
 	std::vector<CStreamableHandle> Handles;
 	uint64 FrameNumber = 0u;
-	double TickSeconds = 0.0;
+	double TickSeconds = 0.0;   // the GPU ticks' CPU time
 	int DeviceToken = 0;
 
 private:
@@ -614,9 +634,9 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourCookedTexturesLoadThroughThePool)
 	CheckBudget(Prefix, "FinalizeUsPerTexture", Median(finalizeUs), SBudget { 200.0 }, "us",
 		"(median of 5 passes: frt.Texture's Finalize, the pool's Admit included; target: the mesh rule's 0.2 ms)");
 	CheckBudget(Prefix, "IssueUsPerTexture", Median(issueUs), SBudget {}, "us",
-		"(median of 5 passes: the GPU ticks per texture, less the fake device's calls)");
+		"(median of 5 passes: the GPU ticks' CPU time per texture, less the fake device's calls)");
 	CheckBudget(Prefix, "DeviceUsPerTexture", Median(deviceUs), SBudget {}, "us",
-		"(median of 5 passes: the fake device's calls inside those ticks, not the pool's cost)", false);
+		"(median of 5 passes: the fake device's calls' CPU time inside those ticks, not the pool's cost)", false);
 	CheckBudget(Prefix, "LoadMs", Median(loadMs), SBudget {}, "ms", "(median of 5 passes: 64 claims to 64 published, 256x256 each)");
 }
 
@@ -660,6 +680,8 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourTexturesLoadThroughThePoolFromAWarm
 	CWarmTextureProject project(count, 256u);
 	ASSERT_TRUE(project.bWritten);
 	ASSERT_TRUE(project.Ddc.IsOpen());
+	// Whether the main thread's CPU time can be read here: MainThreadUsPerTexture is measured only then.
+	const bool bThreadClock = test::dataset::GetThreadCpuSeconds() >= 0.0;
 	std::vector<double> loadMs;
 	std::vector<double> mainThreadUs;
 	std::vector<double> doublesUs;
@@ -674,11 +696,11 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourTexturesLoadThroughThePoolFromAWarm
 		CTextureRun run(project);
 		ASSERT_NE(run.Service, nullptr);
 		const uint64 decodedBefore = GetImagesDecodedCount();
-		const double cpuStart = test::dataset::GetThreadCpuSeconds();
+		const double cpuStart = ThreadSeconds();
 		const double start = NowSeconds();
 		ASSERT_TRUE(run.LoadAll(project.Ids));
 		const double seconds = NowSeconds() - start;
-		const double cpuSeconds = test::dataset::GetThreadCpuSeconds() - cpuStart;
+		const double cpuSeconds = ThreadSeconds() - cpuStart;
 		ASSERT_EQ(run.Timed.Finalizes, count);
 		const STexturePoolStats stats = run.TexturePool.GetStats();
 		EXPECT_EQ(stats.Failed, 0u);
@@ -715,23 +737,25 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourTexturesLoadThroughThePoolFromAWarm
 			warmUpMs = seconds * 1e3;
 			continue;
 		}
-		// The test doubles' calls on the main thread: the blocking backend's reads and the fake's GPU writes inside Issue, and
-		// the fake device's calls (they allocate and zero each texture's memory).
+		// The CPU time of the test doubles' calls on the main thread: the I/O backend's Issue (the blocking backend's reads,
+		// the fake's queueing of reads and GPU batches) and the fake device's calls (they allocate and zero each texture's
+		// memory). Each lies inside the pass on this thread and none nests in another, so the difference is never below 0.
 		const double doublesSeconds = run.Io.IssueSeconds + run.Device.Seconds;
 		loadMs.push_back(seconds * 1e3);
-		mainThreadUs.push_back(cpuStart >= 0.0 && cpuSeconds >= 0.0 ? (cpuSeconds - doublesSeconds) * 1e6 / count : -1.0);
+		mainThreadUs.push_back((cpuSeconds - doublesSeconds) * 1e6 / count);
 		doublesUs.push_back(doublesSeconds * 1e6 / count);
 		finalizeUs.push_back(run.Timed.FinalizeSeconds * 1e6 / count);
 		issueUs.push_back((run.TickSeconds - run.Device.Seconds) * 1e6 / count);
 	}
 	CheckBudget(Prefix, "LoadMs", Median(loadMs), SBudget {}, "ms",
 		"(median of 5 passes, each a new stage over the warm BuildState and DDC: the claims to every texture published, 256x256 each)");
-	if (Median(mainThreadUs) >= 0.0)
+	if (bThreadClock)
 	{
 		CheckBudget(Prefix, "MainThreadUsPerTexture", Median(mainThreadUs), SBudget {}, "us",
-			"(median of 5 passes: the main thread's CPU time, less the test doubles' calls on it)");
+			"(median of 5 passes: the main thread's CPU time, less the test doubles' calls' CPU time on it)");
 		CheckBudget(Prefix, "DoublesUsPerTexture", Median(doublesUs), SBudget {}, "us",
-			"(median of 5 passes: those calls - the blocking reads, the fake's GPU writes and the fake device - not the engine's cost)", false);
+			"(median of 5 passes: those calls' CPU time - the I/O backend's Issue with the blocking reads, and the fake device - not "
+			"the engine's cost)", false);
 	}
 	else
 	{
@@ -740,7 +764,7 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourTexturesLoadThroughThePoolFromAWarm
 	CheckBudget(Prefix, "FinalizeUsPerTexture", Median(finalizeUs), SBudget { 200.0 }, "us",
 		"(median of 5 passes: frt.Texture's Finalize, the pool's Admit included; target: the mesh rule's 0.2 ms)");
 	CheckBudget(Prefix, "IssueUsPerTexture", Median(issueUs), SBudget {}, "us",
-		"(median of 5 passes: the GPU ticks per texture, less the fake device's calls)");
+		"(median of 5 passes: the GPU ticks' CPU time per texture, less the fake device's calls)");
 	std::printf("%s %u textures: cold pass (every texture built) %.1f ms, warm-up %.1f ms; passes (ms):", Prefix, count, coldMs, warmUpMs);
 	for (const double ms : loadMs)
 	{
