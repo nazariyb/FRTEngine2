@@ -261,7 +261,6 @@ struct SBatch final : public platform::IIoCompletionSink
 	uint32 ReportedCount = 0u;
 	// The main thread's.
 	bool bProcessed = false;
-	bool bTimedOut = false;
 
 	void OnGroupsComplete (platform::HIoBatch /*Batch*/, std::span<const platform::SIoGroupStatus> Groups) override
 	{
@@ -757,8 +756,8 @@ struct CGpuTexturePool::SImpl
 		return &batch;
 	}
 
-	// Decision 9: waits until Batch is reported, at most 30 s; past that, one line naming the bound, and the batch is never
-	// waited for again.
+	// Decision 9: waits until Batch, the one this tick issued, is reported, at most 30 s; past that, one line naming the
+	// bound, and the batch is never waited for again (a later tick waits for its own batch alone).
 	void WaitForReport (SBatch& Batch)
 	{
 		const double bound = GetDeterministicBatchTimeoutSeconds();
@@ -768,7 +767,6 @@ struct CGpuTexturePool::SImpl
 		lock.unlock();
 		if (!bReported)
 		{
-			Batch.bTimedOut = true;
 			// What a scripted run's exit code 1 reads (STexturePoolStats::ReportTimeouts, R8b's).
 			++Stats.ReportTimeouts;
 			log::Error(log::Assets, "error: GPU texture writes not reported after {} s: batch {} of {} texture(s), from now on published when "

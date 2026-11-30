@@ -11,7 +11,7 @@
 // - Deterministic mode publishes a texture claimed in frame N in frame N+1's tick; interactive mode publishes only after
 //   the report, with the batch's fence (reached) among the frame's external waits. A deterministic batch not reported
 //   within decision 9's bound (shortened through a dev seam) is logged once with that bound, counted once in
-//   ReportTimeouts, never waited for again and published when it reports.
+//   ReportTimeouts, never waited for again (the next tick waits for its own batch alone) and published when it reports.
 // - Every chunk kind - a mip's own chunk, a banded mip's rows, the Tail's subresource range - lands in its subresources as
 //   the texture holds them.
 // - V3: a claim released to Cached stays resident and moves no epoch; CEngineAccess::TrimPool evicts it: its SRV goes at
@@ -605,39 +605,74 @@ TEST(GpuTexturePoolTest, InDeterministicModeABatchNotReportedInTimeIsLoggedAndCo
 #if !FRT_WITH_DEV_TOOLS
 	GTEST_SKIP() << "the deterministic wait's bound is shortened through a dev seam (decision 9's 30 s otherwise)";
 #else
-	// Decision 9's bound, shortened to 50 ms for this test (the backend never reports in time: ManualStep reports only when
-	// told).
+	// Decision 9's bound, shortened to 50 ms for the first tick (the backend never reports in time: ManualStep reports only
+	// when told).
 	struct SShortTimeout
 	{
 		double Before = graphics::SetDeterministicBatchTimeoutForTest(0.05);
 		~SShortTimeout () { (void)graphics::SetDeterministicBatchTimeoutForTest(Before); }
 	} timeout;
-	CTextureWorld world(Manual());
+	// Two textures of 600 KiB under a 1 MiB upload budget: each tick issues one, so the second tick has a batch of its own.
+	STextureWorldDesc desc = Manual();
+	desc.Gpu.UploadBudgetMB = 1u;
+	CTextureWorld world(desc);
+	const SSyntheticTexture texture = MakeSyntheticTexture(400u, 384u, 1u, ETextureColorSpace::Srgb, 13u);
+	ASSERT_GT(2u * texture.Plan.TightBytes, 1024u * 1024u);
 	std::vector<CStreamableHandle> handles;
-	handles.push_back(world.Claim(world.Add(1u, MakeSyntheticTexture(300u, 200u, 0u, ETextureColorSpace::Srgb, 13u))));
+	handles.push_back(world.Claim(world.Add(1u, texture)));
+	handles.push_back(world.Claim(world.Add(2u, texture)));
 	ASSERT_TRUE(world.LoadsComplete(handles, true));
-	const HAsset slot = handles[0].GetSlot();
+	const HAsset first = handles[0].GetSlot();
+	const HAsset second = handles[1].GetSlot();
 	world.World.Engine().SetDeterministic(true);
 	test::CLogCapture capture;
 	constexpr FStringView TimeoutLine = "GPU texture writes not reported after";
 
-	world.Tick();   // issued; the wait gives up: one line naming the bound it waited, one timeout, nothing published
+	world.Tick();   // the first issued; the wait gives up: one line naming the bound it waited, one timeout, nothing published
 	EXPECT_EQ(CountLines(capture, TimeoutLine), 1u);
 	EXPECT_EQ(CountLines(capture, "GPU texture writes not reported after 0.05 s: batch"), 1u) << "the line names the bound";
 	EXPECT_EQ(world.Pool.GetStats().ReportTimeouts, 1u) << "what a scripted run's exit code 1 reads (decision 9)";
-	EXPECT_EQ(world.Pool.GetSrv(slot), InvalidSrv);
-	EXPECT_TRUE(world.Pool.GetSlotState(slot).bWritten);
-	world.Tick();   // never waited for again, not counted again
-	EXPECT_EQ(world.Pool.GetSrv(slot), InvalidSrv);
+	EXPECT_EQ(world.Pool.GetSrv(first), InvalidSrv);
+	EXPECT_TRUE(world.Pool.GetSlotState(first).bWritten);
+	EXPECT_TRUE(world.Pool.GetSlotState(second).bQueued);
+
+	// The second tick issues the second texture and waits for that batch alone, now under a long bound, while a helper
+	// reports it: the first batch is never waited for again. Were it waited for, the tick would take the whole bound (the
+	// first batch never reports meanwhile) and count it again.
+	constexpr double LongBound = 5.0;
+	(void)graphics::SetDeterministicBatchTimeoutForTest(LongBound);
+	const uint64 secondGroup = world.World.Fake.GetIssuedGroupCount();
+	std::jthread reporter([&world, secondGroup]
+	{
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(WaitSeconds);
+		while (world.World.Fake.GetIssuedGroupCount() <= secondGroup && std::chrono::steady_clock::now() < deadline)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		(void)world.World.Fake.CompleteGroup(secondGroup);
+	});
+	const auto tickStart = std::chrono::steady_clock::now();
+	world.Tick();
+	const double tickSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - tickStart).count();
+	reporter.join();
+	EXPECT_LT(tickSeconds, LongBound / 2.0) << "the tick waited for the first batch again";
+	EXPECT_EQ(world.Pool.GetStats().ReportTimeouts, 1u) << "the first batch is not counted again";
+	EXPECT_EQ(CountLines(capture, TimeoutLine), 1u);
+	EXPECT_EQ(world.Pool.GetSrv(first), InvalidSrv) << "the first batch has not reported";
+	EXPECT_EQ(world.Pool.GetSrv(second), InvalidSrv) << "reported, but published in issue order, behind the first";
+	EXPECT_TRUE(world.Pool.GetSlotState(second).bWritten);
 
 	ASSERT_EQ(world.World.Fake.CompleteAll(), 1u);
-	world.Tick();   // reported late: published as in interactive mode
-	EXPECT_NE(world.Pool.GetSrv(slot), InvalidSrv);
+	world.Tick();   // the first reported late: both published as in interactive mode, in issue order
+	EXPECT_NE(world.Pool.GetSrv(first), InvalidSrv);
+	EXPECT_NE(world.Pool.GetSrv(second), InvalidSrv);
+	EXPECT_EQ(PublishedSrvs(world.Device), (std::vector<uint32> { world.Pool.GetSrv(first), world.Pool.GetSrv(second) }));
 	EXPECT_EQ(world.Device.PublishedBeforeFence, 0u);
 	EXPECT_TRUE(world.Pool.IsIdle());
 	const STexturePoolStats stats = world.Pool.GetStats();
 	EXPECT_EQ(stats.ReportTimeouts, 1u);
 	EXPECT_EQ(stats.Failed, 0u);
+	EXPECT_EQ(stats.IssueOrderBreaks, 0u);
 	EXPECT_EQ(CountLines(capture, TimeoutLine), 1u);
 
 	// A new attach starts the count anew (STexturePoolStats counts since the pool was attached).
