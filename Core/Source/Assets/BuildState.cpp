@@ -35,6 +35,9 @@ using record_frames::SFrame;
 // AnalyzeStamp, decision 25).
 constexpr uint8 LogHeader[8] = { 'F', 'R', 'T', 'B', 'S', 'L', 'G', '3' };
 constexpr size_t LogVersionIndex = 7u;
+constexpr uint8 CurrentVersion = LogHeader[LogVersionIndex];
+// The former version this revision still reads (BuildState.h): an M6 or M7 host's log.
+constexpr uint8 Version2 = '2';
 
 constexpr uint8 KindStep = 1u;
 constexpr uint8 KindKeyBlob = 2u;
@@ -163,7 +166,8 @@ std::optional<std::span<const uint8>> ReadStepKey (std::span<const uint8> Payloa
 	return Payload.first(reader.GetPosition());
 }
 
-std::optional<SBuildStateEntry> DecodeStepPayload (std::span<const uint8> Payload)
+// A step payload of a log of format Version (CurrentVersion or Version2); nullopt if malformed.
+std::optional<SBuildStateEntry> DecodeStepPayload (std::span<const uint8> Payload, uint8 Version)
 {
 	CByteReader reader(Payload);
 	SBuildStateEntry entry;
@@ -228,6 +232,11 @@ std::optional<SBuildStateEntry> DecodeStepPayload (std::span<const uint8> Payloa
 	}
 	entry.Source.LastWriteTime = static_cast<int64>(lastWriteTime);
 	std::memcpy(entry.Source.Identity.Bytes, identity.data(), sizeof(entry.Source.Identity.Bytes));
+	if (Version == Version2)
+	{
+		// Version 2 ends at the source stamp, exactly as its own readers took it; its AnalyzeStamp is unknown (0).
+		return reader.IsAtEnd() ? std::optional<SBuildStateEntry>(std::move(entry)) : std::nullopt;
+	}
 	if (!reader.ReadLittleEndian(entry.AnalyzeStamp, 8u))
 	{
 		return std::nullopt;
@@ -267,6 +276,18 @@ bool IsOtherVersion (std::span<const uint8> Bytes) noexcept
 {
 	return Bytes.size() >= sizeof(LogHeader) && std::memcmp(Bytes.data(), LogHeader, LogVersionIndex) == 0
 		&& Bytes[LogVersionIndex] != LogHeader[LogVersionIndex];
+}
+
+// The format version of a log this revision reads (CurrentVersion or Version2, the header's last character); nullopt for
+// any other bytes.
+std::optional<uint8> ReadLogVersion (std::span<const uint8> Bytes) noexcept
+{
+	if (Bytes.size() < sizeof(LogHeader) || std::memcmp(Bytes.data(), LogHeader, LogVersionIndex) != 0)
+	{
+		return std::nullopt;
+	}
+	const uint8 version = Bytes[LogVersionIndex];
+	return version == CurrentVersion || version == Version2 ? std::optional<uint8>(version) : std::nullopt;
 }
 
 
@@ -437,28 +458,53 @@ bool CBuildStateLog::Open (const std::filesystem::path& File, FString* OutError)
 	Stats = SBuildStateLogStats();
 	Path = File;
 
-	// A missing, empty or foreign file starts anew with the header: the log is rebuildable.
+	// A missing, empty or foreign file starts anew with the header: the log is rebuildable. A version-2 log (an M6 or M7
+	// host's) is rewritten in this version with its records kept (BuildState.h).
 	std::vector<uint8> header(sizeof(LogHeader));
 	platform::CBlockingFileReader probe;
 	const bool bValid = probe.Open(File) && probe.GetSize() >= sizeof(LogHeader) && probe.ReadExactAt(0u, header) && IsHeaderValid(header);
 	probe.Close();
 	if (!bValid)
 	{
-		if (IsOtherVersion(header))
+		std::optional<std::vector<uint8>> kept;
+		if (IsOtherVersion(header) && header[LogVersionIndex] == Version2)
 		{
-			// Rebuildable state of another engine revision (version 1 before M6, 2 before M8): nothing to warn about.
-			log::Info(log::Assets, "'{}' is a build state log of format version {}: starting it anew in version {}", FString::FromPath(File),
-				FStringView(reinterpret_cast<const char*>(&header[LogVersionIndex]), 1u),
-				FStringView(reinterpret_cast<const char*>(&LogHeader[LogVersionIndex]), 1u));
+			if (const std::optional<std::vector<uint8>> old = platform::ReadFileBytes(File); old && ReadLogVersion(*old) == Version2)
+			{
+				CBuildStateLog index;
+				index.IndexBytes(*old);
+				uint32 steps = 0u;
+				kept = index.CompactBytes(*old, Version2, &steps);
+				log::Info(log::Assets, "'{}' is a build state log of format version 2: rewriting its {} steps in version {}, their AnalyzeStamp "
+					"unknown", FString::FromPath(File), steps, FStringView(reinterpret_cast<const char*>(&LogHeader[LogVersionIndex]), 1u));
+			}
 		}
-		else if (std::optional<platform::SFileStat> stat = platform::Stat(File); stat && stat->Size > 0u)
+		if (kept)
 		{
-			log::Warning(log::Assets, "'{}' is not a build state log of this format: starting it anew", FString::FromPath(File));
+			if (!platform::WriteFileAtomic(File, *kept, true, OutError))
+			{
+				Path.clear();
+				return false;
+			}
 		}
-		if (!platform::WriteFileAtomic(File, LogHeader, true, OutError))
+		else
 		{
-			Path.clear();
-			return false;
+			if (IsOtherVersion(header))
+			{
+				// Rebuildable state of another engine revision (version 1 before M6): nothing to warn about.
+				log::Info(log::Assets, "'{}' is a build state log of format version {}: starting it anew in version {}", FString::FromPath(File),
+					FStringView(reinterpret_cast<const char*>(&header[LogVersionIndex]), 1u),
+					FStringView(reinterpret_cast<const char*>(&LogHeader[LogVersionIndex]), 1u));
+			}
+			else if (std::optional<platform::SFileStat> stat = platform::Stat(File); stat && stat->Size > 0u)
+			{
+				log::Warning(log::Assets, "'{}' is not a build state log of this format: starting it anew", FString::FromPath(File));
+			}
+			if (!platform::WriteFileAtomic(File, LogHeader, true, OutError))
+			{
+				Path.clear();
+				return false;
+			}
 		}
 	}
 	if (!OpenHandlesLocked(OutError))
@@ -547,7 +593,7 @@ void CBuildStateLog::IndexBytes (std::span<const uint8> Bytes)
 
 	// Records run to some 150 bytes: room for all of them up front, so the map never rehashes.
 	Steps.reserve(Bytes.size() / 128u);
-	size_t offset = IsHeaderValid(Bytes) ? sizeof(LogHeader) : 0u;
+	size_t offset = ReadLogVersion(Bytes) ? sizeof(LogHeader) : 0u;
 	while (offset < Bytes.size())
 	{
 		const std::optional<SFrame> frame = ReadFrame(Bytes, offset);
@@ -676,7 +722,7 @@ std::optional<SBuildStateEntry> CBuildStateLog::FindLocked (const SBuildStepId& 
 		return std::nullopt;
 	}
 	const std::optional<std::vector<uint8>> payload = ReadRecordLocked(found->second, KindStep);
-	std::optional<SBuildStateEntry> entry = payload ? DecodeStepPayload(*payload) : std::nullopt;
+	std::optional<SBuildStateEntry> entry = payload ? DecodeStepPayload(*payload, CurrentVersion) : std::nullopt;
 	if (!entry)
 	{
 		// Changed underneath since the index was built (it never should): a miss from now on.
@@ -733,7 +779,7 @@ std::vector<std::pair<SBuildStateEntry, CBuildStateLog::SLocation>> CBuildStateL
 	for (const auto& [stepHash, location] : Steps)
 	{
 		const std::optional<std::vector<uint8>> payload = ReadRecordLocked(location, KindStep);
-		if (std::optional<SBuildStateEntry> entry = payload ? DecodeStepPayload(*payload) : std::nullopt)
+		if (std::optional<SBuildStateEntry> entry = payload ? DecodeStepPayload(*payload, CurrentVersion) : std::nullopt)
 		{
 			steps.emplace_back(std::move(*entry), location);
 		}
@@ -777,7 +823,9 @@ std::optional<std::vector<hash::SContentHash>> CBuildStateLog::ReadKeys (const s
 	{
 		return std::nullopt;
 	}
-	if (!IsHeaderValid(*bytes))
+	// This version's log or a version-2 one (an M6 or M7 host's, BuildState.h): its values stay pinned.
+	const std::optional<uint8> version = ReadLogVersion(*bytes);
+	if (!version)
 	{
 		if (OutError != nullptr)
 		{
@@ -796,7 +844,7 @@ std::optional<std::vector<hash::SContentHash>> CBuildStateLog::ReadKeys (const s
 		const std::optional<SFrame> frame = ReadFrame(*bytes, location.Offset);
 		if (frame && frame->Kind == KindStep)
 		{
-			if (const std::optional<SBuildStateEntry> entry = DecodeStepPayload(frame->Payload))
+			if (const std::optional<SBuildStateEntry> entry = DecodeStepPayload(frame->Payload, *version))
 			{
 				keys.push_back(entry->Key);
 			}
@@ -815,7 +863,9 @@ bool CBuildStateLog::ReadEntries (const std::filesystem::path& File, TFunctionRe
 	{
 		return false;
 	}
-	if (!IsHeaderValid(*bytes))
+	// This version's log or a version-2 one (BuildState.h), whose entries have no AnalyzeStamp.
+	const std::optional<uint8> version = ReadLogVersion(*bytes);
+	if (!version)
 	{
 		if (OutError != nullptr)
 		{
@@ -832,7 +882,7 @@ bool CBuildStateLog::ReadEntries (const std::filesystem::path& File, TFunctionRe
 		const std::optional<SFrame> frame = ReadFrame(*bytes, location.Offset);
 		if (frame && frame->Kind == KindStep)
 		{
-			if (std::optional<SBuildStateEntry> entry = DecodeStepPayload(frame->Payload))
+			if (std::optional<SBuildStateEntry> entry = DecodeStepPayload(frame->Payload, *version))
 			{
 				if (Read == EBuildStateRead::WithKeyBlob)
 				{
@@ -856,6 +906,66 @@ bool CBuildStateLog::ReadEntries (const std::filesystem::path& File, TFunctionRe
 	return true;
 }
 
+std::vector<uint8> CBuildStateLog::CompactBytes (std::span<const uint8> Old, uint8 Version, uint32* OutSteps) const
+{
+	// Steps in byte order of their fields (decoded from the copy in memory: one read, not one per
+	// step); each KeyBlob just before the first step that names it.
+	std::vector<std::pair<SBuildStateEntry, SLocation>> steps;
+	steps.reserve(Steps.size());
+	for (const auto& [stepHash, location] : Steps)
+	{
+		const std::optional<SFrame> frame = location.Offset + location.Size <= Old.size() ? ReadFrame(Old, location.Offset) : std::nullopt;
+		if (frame && frame->Kind == KindStep)
+		{
+			if (std::optional<SBuildStateEntry> entry = DecodeStepPayload(frame->Payload, Version))
+			{
+				steps.emplace_back(std::move(*entry), location);
+			}
+		}
+	}
+	std::sort(steps.begin(), steps.end(), [] (const auto& A, const auto& B) { return IsStepBefore(A.first.Step, B.first.Step); });
+
+	std::vector<uint8> bytes(LogHeader, LogHeader + sizeof(LogHeader));
+	std::unordered_set<hash::SContentHash, hash::SContentHashHasher> written;
+	uint32 stepCount = 0u;
+	for (const auto& [entry, location] : steps)
+	{
+		// This version's record whole, with whatever a later revision appended to it (BuildState.h); a version-2 record in
+		// this version's encoding, its AnalyzeStamp 0.
+		std::vector<uint8> payload;
+		if (Version != CurrentVersion)
+		{
+			payload = EncodeStepPayload(entry, entry.StaticKey, entry.Diagnostics);
+			if (payload.size() > MaxPayloadBytes)
+			{
+				continue;   // 8 bytes more than a record holds: the step is judged again, as a step without a record
+			}
+		}
+		if (const auto blob = KeyBlobs.find(entry.StaticKey); blob != KeyBlobs.end() && written.insert(entry.StaticKey).second)
+		{
+			const SLocation& blobLocation = blob->second;
+			if (blobLocation.Offset + blobLocation.Size <= Old.size() && ReadFrame(Old, blobLocation.Offset))
+			{
+				AppendRaw(bytes, Old.subspan(static_cast<size_t>(blobLocation.Offset), blobLocation.Size));
+			}
+		}
+		if (Version == CurrentVersion)
+		{
+			AppendRaw(bytes, Old.subspan(static_cast<size_t>(location.Offset), location.Size));
+		}
+		else
+		{
+			AppendFrame(bytes, KindStep, payload);
+		}
+		++stepCount;
+	}
+	if (OutSteps != nullptr)
+	{
+		*OutSteps = stepCount;
+	}
+	return bytes;
+}
+
 bool CBuildStateLog::Compact (FString* OutError)
 {
 	FRT_CPU_SCOPE("Assets.BuildState.Compact");
@@ -869,38 +979,7 @@ bool CBuildStateLog::Compact (FString* OutError)
 	{
 		return false;
 	}
-
-	// Steps in byte order of their fields (decoded from the copy in memory: one read, not one per
-	// step); each KeyBlob just before the first step that names it.
-	std::vector<std::pair<SBuildStateEntry, SLocation>> steps;
-	steps.reserve(Steps.size());
-	for (const auto& [stepHash, location] : Steps)
-	{
-		const std::optional<SFrame> frame = location.Offset + location.Size <= old->size() ? ReadFrame(*old, location.Offset) : std::nullopt;
-		if (frame && frame->Kind == KindStep)
-		{
-			if (std::optional<SBuildStateEntry> entry = DecodeStepPayload(frame->Payload))
-			{
-				steps.emplace_back(std::move(*entry), location);
-			}
-		}
-	}
-	std::sort(steps.begin(), steps.end(), [] (const auto& A, const auto& B) { return IsStepBefore(A.first.Step, B.first.Step); });
-
-	std::vector<uint8> bytes(LogHeader, LogHeader + sizeof(LogHeader));
-	std::unordered_set<hash::SContentHash, hash::SContentHashHasher> written;
-	for (const auto& [entry, location] : steps)
-	{
-		if (const auto blob = KeyBlobs.find(entry.StaticKey); blob != KeyBlobs.end() && written.insert(entry.StaticKey).second)
-		{
-			const SLocation& blobLocation = blob->second;
-			if (blobLocation.Offset + blobLocation.Size <= old->size() && ReadFrame(*old, blobLocation.Offset))
-			{
-				AppendRaw(bytes, std::span<const uint8>(*old).subspan(static_cast<size_t>(blobLocation.Offset), blobLocation.Size));
-			}
-		}
-		AppendRaw(bytes, std::span<const uint8>(*old).subspan(static_cast<size_t>(location.Offset), location.Size));
-	}
+	const std::vector<uint8> bytes = CompactBytes(*old, CurrentVersion);
 
 	Writer.Close();
 	Reader.Close();

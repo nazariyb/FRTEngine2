@@ -8,8 +8,9 @@
 //   every entry carries the record's AnalyzeStamp it was built for;
 // - a rule edit of ColorSpace and then a meta edit each give the record another stamp and make the step a worker rebuild
 //   with the new value, which records the new stamp, so the next start hits on the main thread again;
-// - an entry without a stamp (from before M8, or in a log of format version 2, which is started anew) goes to a worker
-//   once - a state or DDC hit, no build - appends the stamp, and then hits on the main thread;
+// - an entry without a stamp (from before M8: one with stamp 0, or one in a log of format version 2, which a read-only
+//   run reads and its owner rewrites in version 3) goes to a worker once - a state hit, no build - appends the stamp,
+//   and then hits on the main thread;
 // - an entry records the stamp of the settings it was keyed with, not the record's when the registry has not analyzed the
 //   meta yet: after such a build and a revert of the meta, the step goes to a worker and serves the reverted settings'
 //   output, never the edit's from the main thread;
@@ -40,6 +41,7 @@
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/RecordFrames.h"
 #include "Assets/Registry/RegistryTables.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "BuildConfig.h"
@@ -248,6 +250,32 @@ std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
 bool Contains (std::span<const uint8> Bytes, FStringView Text)
 {
 	return FStringView(reinterpret_cast<const char*>(Bytes.data()), static_cast<uint32>(Bytes.size())).Contains(Text);
+}
+
+// A version-3 BuildState.log as a version-2 host (M6, M7) writes it: each step record without its AnalyzeStamp (its last
+// 8 bytes here), framed again, under the version-2 header (Assets/BuildState.h). Empty, with a failure, if a record does
+// not read.
+std::vector<uint8> ToVersion2 (std::span<const uint8> Bytes)
+{
+	if (Bytes.size() < 8u)
+	{
+		ADD_FAILURE() << "no header";
+		return {};
+	}
+	std::vector<uint8> version2(Bytes.begin(), Bytes.begin() + 8);
+	version2[7] = '2';
+	for (size_t offset = 8u; offset < Bytes.size();)
+	{
+		const std::optional<record_frames::SFrame> frame = record_frames::ReadFrame(Bytes, offset);
+		if (!frame || frame->Payload.size() < 8u)
+		{
+			ADD_FAILURE() << "no record at " << offset;
+			return {};
+		}
+		record_frames::AppendFrame(version2, frame->Kind, frame->Kind == 1u ? frame->Payload.first(frame->Payload.size() - 8u) : frame->Payload);
+		offset += frame->Size;
+	}
+	return version2;
 }
 
 constexpr FStringLiteral RockGuid = "a1b2c3d4e5f647a8b9c0d1e2f3a4b5c6";
@@ -607,7 +635,7 @@ TEST_F(BuildServiceSettingsTest, AnEntryWithoutAStampGoesToAWorkerOnceAndThenHit
 			ASSERT_TRUE(log.Append(entry, &error)) << error.CStr();
 		}
 	}
-	// And a log of format version 2 (M6, M7), which a version-3 host starts anew: every entry gone, Moss's too.
+	// And then a log of format version 2 (M6, M7), whose entries have no stamp (below).
 	const auto expectOnceThenHit = [&] (FStringView Case, uint64 ExpectedStateHits)
 	{
 		SCOPED_TRACE(FString(Case).CStr());
@@ -634,12 +662,26 @@ TEST_F(BuildServiceSettingsTest, AnEntryWithoutAStampGoesToAWorkerOnceAndThenHit
 	};
 	expectOnceThenHit("stamp 0", 2u);
 
-	std::vector<uint8> bytes = ReadBytes(logPath);
-	ASSERT_GT(bytes.size(), 8u);
-	ASSERT_EQ(bytes[7], '3');
-	bytes[7] = '2';
-	ASSERT_TRUE(platform::WriteFileBytes(logPath, bytes));
-	expectOnceThenHit("format version 2", 0u);
+	// The log as an M7 host wrote it. A read-only run reads its entries (stamp 0): each texture is a worker's state hit,
+	// nothing built, nothing written. Its owner then rewrites it in version 3 with the entries kept.
+	const std::vector<uint8> version2 = ToVersion2(ReadBytes(logPath));
+	ASSERT_FALSE(version2.empty());
+	ASSERT_TRUE(platform::WriteFileBytes(logPath, version2));
+	{
+		SCOPED_TRACE("format version 2, read-only");
+		CBuildService& readOnly = MakeService(false);
+		EXPECT_EQ(readOnly.Ensure(rock, EBuildPriority::Visible), EEnsureResult::Building) << "no stamp: a worker judges it";
+		ASSERT_EQ(readOnly.EnsureNow(rock), EEnsureResult::Ready) << Failure(readOnly, rock).CStr();
+		ASSERT_EQ(readOnly.EnsureNow(moss), EEnsureResult::Ready) << Failure(readOnly, moss).CStr();
+		const SBuildServiceCounters counters = readOnly.GetCounters();
+		EXPECT_EQ(counters.StateHits, 0u);
+		EXPECT_EQ(counters.WorkerStateHits, 2u) << "the version-2 entries were read";
+		EXPECT_EQ(counters.DdcHits, 0u);
+		EXPECT_EQ(counters.Builds, 0u);
+		EndServices();
+		EXPECT_EQ(ReadBytes(logPath), version2) << "a read-only run writes no BuildState";
+	}
+	expectOnceThenHit("format version 2, owner", 2u);
 }
 
 TEST_F(BuildServiceSettingsTest, AnEntryRecordsTheStampOfTheSettingsItWasKeyedWithNotTheRecordsOfBefore)
