@@ -4,12 +4,11 @@
 // 100 LoadOrCreateMaterial calls, the phase's end - by a new stage per pass over the warm BuildState and DDC. One warm-up
 // pass (the first builds every material, cold), then the median of 5 passes. Figures: LoadMs (the phase, calls included),
 // MainThreadUsPerMaterial (the calls alone, per material) and FinalizeUsPerMaterial (the material asset type's Finalize,
-// each value decoded first, timed over all 100 into one bridge: the median of 5 such rounds, each over freshly decoded
-// blocks into a fresh bridge, the passes before them their warm-up). Every pass and round checks every material's values
-// against its document (a pass that loads wrong values fails whatever it costs). Guards in Development only (decision
-// 41: a warm DDC is the dev hosts' path; the guards are the orchestrator's, decision 44, derived on the stage-2 tip
-// below); Release skips it, Debug runs a fifth of the set and judges nothing (FixtureSize). Not in the nightly registry
-// filter.
+// each value decoded first, timed over all 100 into one bridge: one warm-up round, then the median of 5 such rounds, each
+// over freshly decoded blocks into a fresh bridge). Every pass and round checks every material's values against its
+// document (a pass that loads wrong values fails whatever it costs). Guards in Development only (decision 41: a warm DDC
+// is the dev hosts' path; the guards are the orchestrator's, decision 44, derived on the stage-2 tip below); Release
+// skips it, Debug runs a fifth of the set and judges nothing (FixtureSize). Not in the nightly registry filter.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -204,12 +203,20 @@ double FinalizeRound (CMaterialStage& World, const std::vector<SBuiltMaterial>& 
 	return us;
 }
 
-// FinalizeUsPerMaterial as decision 41 takes every figure: the median of 5 rounds, so one stall in a ~0.1 ms window (a
-// preemption beside other builds) moves no judged value. One stage serves the rounds; each round's scoped bridge is gone
-// before the stage, whose ShutDown puts back the bridge it found.
-std::vector<double> MeasureFinalize (CMaterialStage& World, uint32 Count)
+struct SFinalizeRounds
 {
-	std::vector<double> rounds;
+	double WarmUpUs = 0.0;
+	std::vector<double> Us;
+};
+
+// FinalizeUsPerMaterial as decision 41 takes every figure: one warm-up round, then the median of 5 rounds, so one stall
+// in a ~0.1 ms window (a preemption beside other builds) moves no judged value. The passes before do not warm this path
+// (they finalize through the façade into the stage's bridge): without its own warm-up the first round read 0.47-0.55 us
+// against 0.31-0.43 us for the other four. One stage serves the rounds; each round's scoped bridge is gone before the
+// stage, whose ShutDown puts back the bridge it found.
+SFinalizeRounds MeasureFinalize (CMaterialStage& World, uint32 Count)
+{
+	SFinalizeRounds rounds;
 	const FString error = World.Start(CMaterialStage::SOptions { .bAttach = false });
 	EXPECT_TRUE(error.IsEmpty()) << error.CStr();
 	if (!error.IsEmpty())
@@ -217,9 +224,10 @@ std::vector<double> MeasureFinalize (CMaterialStage& World, uint32 Count)
 		return rounds;
 	}
 	const std::vector<SBuiltMaterial> materials = ReadBuiltMaterials(World, Count);
+	rounds.WarmUpUs = FinalizeRound(World, materials);
 	for (uint32 i = 0u; i < 5u; ++i)
 	{
-		rounds.push_back(FinalizeRound(World, materials));
+		rounds.Us.push_back(FinalizeRound(World, materials));
 	}
 	World.Stop();
 	return rounds;
@@ -253,8 +261,8 @@ TEST(MaterialBenchmarkTest, HundredMaterialsLoadThroughTheFacadeFromAWarmDdc)
 		loadMs.push_back(pass.LoadMs);
 		mainUs.push_back(pass.MainThreadUs / count);
 	}
-	const std::vector<double> finalizeUs = MeasureFinalize(world, count);
-	ASSERT_EQ(finalizeUs.size(), 5u) << "the Finalize rounds' stage did not start";
+	const SFinalizeRounds finalize = MeasureFinalize(world, count);
+	ASSERT_EQ(finalize.Us.size(), 5u) << "the Finalize rounds' stage did not start";
 
 	// Guards (Development only), decision 44 on the stage-2 tip 42c0313 (9950X3D): at least the largest of twice the
 	// largest reading alone, twice the median whole-suite reading and 1.25x the largest whole-suite reading. Alone (four
@@ -269,15 +277,15 @@ TEST(MaterialBenchmarkTest, HundredMaterialsLoadThroughTheFacadeFromAWarmDdc)
 		"one loading phase of the façade's calls, a new stage over the warm DDC", bJudge);
 	assets::bench::CheckBudget(Prefix, "MainThreadUsPerMaterial", Median(mainUs), assets::bench::SBudget { .Development = 80.0 }, "us",
 		"LoadOrCreateMaterial on the main thread, per material", bJudge);
-	assets::bench::CheckBudget(Prefix, "FinalizeUsPerMaterial", Median(finalizeUs), assets::bench::SBudget { .Development = 3.0 }, "us",
+	assets::bench::CheckBudget(Prefix, "FinalizeUsPerMaterial", Median(finalize.Us), assets::bench::SBudget { .Development = 3.0 }, "us",
 		"the material type's Finalize, per material", bJudge);
 	std::printf("%s %u materials, warm-up %.1f ms; passes (ms):", Prefix, count, warmUp.LoadMs);
 	for (const double ms : loadMs)
 	{
 		std::printf(" %.2f", ms);
 	}
-	std::printf("; Finalize rounds (us per material):");
-	for (const double us : finalizeUs)
+	std::printf("; Finalize (us per material) warm-up %.3f, rounds:", finalize.WarmUpUs);
+	for (const double us : finalize.Us)
 	{
 		std::printf(" %.3f", us);
 	}
