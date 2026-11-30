@@ -15,6 +15,9 @@
 // - a Win64-Headless cook after a Win64-D3D12 one into the same DDC cooks no texture and no variant - each is
 //   target-excluded (§11.1, the builder needs an RHI), decodes no image, and the material's imports of them pass COOK001;
 //   CookedSources.txt lists the image anyway, so no Win64-Headless package ships it (decision 34);
+// - CookedSources.txt lists a file for its main asset alone: a file whose main asset the packager copies raw (an
+//   frt.Model, through a test importer) is listed neither for its cooked texture sub-asset (Win64-D3D12) nor for that
+//   sub-asset target-excluded (Win64-Headless);
 // - two cooks with textures and a variant, each from an empty DDC of its own and with no BuildState, are byte-identical
 //   (`cook --verify` at unit level);
 // - a texture whose build fails (an image that does not decode) fails the cook with BUILD001 and the builder's text, and
@@ -48,7 +51,10 @@
 #include "Assets/DerivedDataCache.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/Builders/TextureBuilder.h"
 #include "Assets/Pipeline/Builders/TextureKernel.h"
+#include "Assets/Pipeline/ImporterTable.h"
+#include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Types/CookedContainer.h"
 #include "Assets/Types/CookedLayout.h"
@@ -58,6 +64,7 @@
 #include "Jobs/WorkerPool.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
+#include "Reflect/TypeRegistry.h"
 
 using namespace frt;
 using namespace frt::assets;
@@ -229,6 +236,64 @@ std::vector<std::vector<uint8>> ReadCookedChunks (const CCookedRegistry& Registr
 	}
 	return chunks;
 }
+
+
+/**
+ * A game importer for `.cookrawtex` files (a TGA image inside): the file's main asset is an frt.Model (a kind the
+ * packager copies raw until M9a), with one frt.Texture sub-asset, `variant:Linear`, that the Texture builder builds. Any
+ * game module may register such an importer. Registered for the test that uses it, and gone with it.
+ */
+class CScopedRawFileWithTextureImporter final : public IAssetImporter
+{
+public:
+	CScopedRawFileWithTextureImporter ()
+	{
+		Desc.Name = "Test.CookRawFileWithTexture";
+		Desc.Extensions = Extensions;
+		Desc.AnalyzeVersion = SGuid::Parse("9f0a1b2c3d4e4f5a8b6c7d8e9f0a1b2c").value_or(SGuid {});
+		Desc.MainType = EAssetTypeIndex::Model;
+		Desc.bAvailable = true;
+		reflect::SRegisterContext context;
+		context.ModuleName = "Core-Test.CookTexture";
+		for (uint8& byte : context.CodeStamp.Bytes)
+		{
+			byte = 0xC8u;
+		}
+		bRegistered = RegisterGameImporter(*this, context);
+	}
+
+	~CScopedRawFileWithTextureImporter () override { (void)UnregisterGameImporter(*this); }
+
+	CScopedRawFileWithTextureImporter (const CScopedRawFileWithTextureImporter&) = delete;
+	CScopedRawFileWithTextureImporter& operator= (const CScopedRawFileWithTextureImporter&) = delete;
+
+	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
+
+	bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult& Out) const override
+	{
+		SSubEntryDecl& sub = Out.SubEntries.emplace_back();
+		sub.Label = FString(Label);
+		sub.SubId = MakeLabelSubId(Label);
+		sub.Type = reflect::core_types::Get().Texture;
+		return true;
+	}
+
+	// The Texture builder for the sub-asset alone: the main asset is copied raw.
+	void GetBuilds (const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out) const override
+	{
+		for (const SSubEntryDecl& sub : Analysis.SubEntries)
+		{
+			Out.push_back(SBuildRequest { TextureBuilderName, sub.SubId });
+		}
+	}
+
+	static constexpr FStringLiteral Label = "variant:Linear";
+	bool bRegistered = false;
+
+private:
+	static constexpr FStringLiteral Extensions[] = { ".cookrawtex" };
+	SImporterDesc Desc {};
+};
 
 
 // ---------------- The fixture ----------------
@@ -672,6 +737,60 @@ TEST_F(CookTextureTest, AReferenceToASubAssetOfACookedKindThatNothingBuildsIsCoo
 	EXPECT_EQ(FindAsset(result, FString::Format("{}#image:Sand", ModelPath).View()), nullptr) << "no member of the cook set";
 	EXPECT_NE(FindAsset(result, "/Project/Моделі/Пісок.tga"), nullptr) << "the image file itself is cooked";
 	EXPECT_FALSE(std::filesystem::exists(output));
+}
+
+// The packager drops every file CookedSources.txt names, so the cook lists a file for its main asset alone - cooked, or
+// target-excluded - never for a sub-asset's sake. A file whose main asset is copied raw (an frt.Model here, through a game
+// importer) stays out of the list whether its built frt.Texture sub-asset is cooked (Win64-D3D12) or target-excluded
+// (Win64-Headless, the builder needs an RHI), while a texture's image is listed in both (decision 34: a Win64-Headless
+// package ships no image).
+TEST_F(CookTextureTest, AFileWhoseMainAssetIsCopiedRawIsInCookedSourcesNeitherForItsCookedNorForItsTargetExcludedSubAsset)
+{
+	const CScopedRawFileWithTextureImporter importer;
+	ASSERT_TRUE(importer.bRegistered);
+	constexpr FStringLiteral rawPath = "/Project/Моделі/Скеля.cookrawtex";
+	const std::vector<uint8> texels = MakeNoise(4u, 4u, 9u);
+	WriteAsset(rawPath, ModelGuid, MakeTga(4u, 4u, texels));
+	WriteAsset(TilePath, TileGuid, MakeTga(4u, 4u, MakeNoise(4u, 4u, 8u)));
+	StartRegistry();
+	const CRegistryView& view = Registry->Live();
+	const std::optional<SRecordId> file = view.FindByPath(rawPath);
+	const std::optional<SRecordId> sub = view.Find(SAssetId { MakeGuid(ModelGuid), MakeLabelSubId(CScopedRawFileWithTextureImporter::Label) });
+	SAssetData fileData;
+	SAssetData subData;
+	ASSERT_TRUE(file && view.GetRecord(*file, fileData) && sub && view.GetRecord(*sub, subData)) << "the premise: the file and its sub-entry";
+	ASSERT_EQ(fileData.AssetType, EAssetTypeIndex::Model);
+	ASSERT_EQ(subData.AssetType, EAssetTypeIndex::Texture);
+	const FString subPath = FString::Format("{}#{}", rawPath, CScopedRawFileWithTextureImporter::Label);
+
+	// Win64-D3D12: the sub-asset is cooked (its own chunk file and record), the file is not listed.
+	{
+		CBuildService& service = MakeService({ .Target = ETarget::Win64_D3D12 });
+		const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+		const SCookResult result = Cook(service, output);
+		ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+		EXPECT_NE(FindAsset(result, subPath.View()), nullptr) << "the premise: the sub-asset is cooked";
+		EXPECT_EQ(FindAsset(result, rawPath), nullptr) << "the main asset is no member of the cook set";
+		EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(TilePath) })) << "the tile's image, not the file the packager copies raw";
+		CCookedRegistry registry;
+		SDiagnostic error;
+		ASSERT_TRUE(registry.Mount(output / "Content", ETarget::Win64_D3D12, &error)) << error.Message.CStr();
+		(void)ExpectCookedTexture(registry, output / "Content", IdOfGuid(ModelGuid, CScopedRawFileWithTextureImporter::Label), 4u, 4u,
+			ETextureColorSpace::Linear, texels);
+		Services.clear();   // its BuildState is committed and closed before the next service reads it
+	}
+
+	// Win64-Headless: the sub-asset is target-excluded, the file still not listed.
+	CBuildService& service = MakeService({ .Target = ETarget::Win64_Headless });
+	const SCookResult result = Cook(service, GetCookedDir(ProjectDir(), ETarget::Win64_Headless));
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+	const auto excluded = std::find_if(result.Report.Excluded.begin(), result.Report.Excluded.end(), [&] (const SCookReportExcluded& Entry)
+	{
+		return Entry.Path == subPath;
+	});
+	ASSERT_NE(excluded, result.Report.Excluded.end()) << "the premise: the sub-asset is target-excluded";
+	EXPECT_EQ(excluded->Reason, "the Texture builder needs an RHI, and target Win64-Headless has none");
+	EXPECT_EQ(result.CookedSources, (std::vector<FString> { FString(TilePath) })) << "the tile's image, not the file the packager copies raw";
 }
 
 // A material's Header imports the textures it inherits through `base:` as well as its own (the Material builder merges the

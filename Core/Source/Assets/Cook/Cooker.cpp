@@ -494,8 +494,9 @@ SCookResult RunCook (const SCookDesc& Desc)
 	view.ForEachRecord([&records] (SRecordId Record) { records.push_back(Record); });
 	std::vector<SCookAsset> assets;
 	std::unordered_map<uint64, FString> excluded;   // id -> why it is not cooked (target-excluded ones start "target:")
-	// The files of the target-excluded assets: the target needs none of them in any form, so CookedSources.txt lists them
-	// with the converted ones and the packager copies none of them raw (a Win64-Headless package ships no image, decision 34).
+	// The files whose main asset is target-excluded: the target needs none of them in any form, so CookedSources.txt lists
+	// them with the converted ones and the packager copies none of them raw (a Win64-Headless package ships no image,
+	// decision 34). A target-excluded sub-asset alone lists no file: its file's main asset decides (step 10).
 	std::vector<FString> targetExcludedFiles;
 	for (const SRecordId record : records)
 	{
@@ -536,7 +537,7 @@ SCookResult RunCook (const SCookDesc& Desc)
 			{
 				result.Report.Excluded.push_back(SCookReportExcluded { data.MountPath, FString(GetAssetTypeName(data.AssetType)), Reason });
 				excluded.emplace(data.Id64.Value, bTarget ? "target:" + Reason : std::move(Reason));
-				if (bTarget)
+				if (bTarget && !data.Record.IsSubEntry())
 				{
 					targetExcludedFiles.push_back(file.MountPath);
 				}
@@ -1280,11 +1281,16 @@ SCookResult RunCook (const SCookDesc& Desc)
 		entry.Instigator = asset.Instigator;
 		entry.RuleSource = asset.Rule.Source;
 		result.ChunkFileBytes += entry.FileBytes;
-		const SRecordId owner = data.Record.IsSubEntry() ? view.GetOwner(data.Record) : data.Record;
-		SAssetData file;
-		result.CookedSources.push_back(view.GetRecord(owner, file) ? file.MountPath : data.MountPath);
+		// The packager drops every file CookedSources.txt names, so a file is listed for its main asset alone: a cooked main
+		// asset's file, never one whose main asset is copied raw (or left out, and shipped raw as before) for the sake of a
+		// sub-asset cooked from it. A cooked sub-asset's file is listed through its main asset (cooked, or target-excluded).
+		if (!data.Record.IsSubEntry())
+		{
+			result.CookedSources.push_back(data.MountPath);
+		}
 	}
-	// The target-excluded files too (step 1): the target needs them in no form, so the packager copies none of them raw.
+	// The files whose main asset is target-excluded (step 1): the target needs them in no form, so the packager copies none
+	// of them raw.
 	result.CookedSources.insert(result.CookedSources.end(), targetExcludedFiles.begin(), targetExcludedFiles.end());
 	SortCookReport(result.Report);
 	std::sort(result.CookedSources.begin(), result.CookedSources.end(), [] (const FString& A, const FString& B) { return LessBytes(A.View(), B.View()); });

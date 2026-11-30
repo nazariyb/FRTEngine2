@@ -21,9 +21,10 @@
  *   Content/Chunks/<aa>/<AssetId64>.chunk   one file per cooked asset, a cooked sub-asset's its own (Assets/Cook/ChunkWriter.h)
  *   Content/AssetRegistry.bin               the cooked registry (Assets/Catalog/CookedRegistry.h)
  *   Metadata/CookReport.json                the report (Assets/Cook/CookReport.h)
- *   Metadata/CookedSources.txt              the mount paths of every source the cook converted and of every file the
+ *   Metadata/CookedSources.txt              the mount paths of every file whose main asset the cook converted or the
  *                                           target excludes (below), one per line, sorted by bytes: what the packager
- *                                           (O6a) does not copy raw
+ *                                           (O6a) does not copy raw. A sub-asset lists no file of its own: a file
+ *                                           whose main asset is copied raw ships, whatever is cooked from it
  *
  * Everything is written into `<Target>.tmp` and moved into place at the end, so a failed cook leaves the last good one:
  * `<Target>` goes to `<Target>.old`, `<Target>.tmp` to `<Target>`, and `<Target>.old` is deleted; when the second move
@@ -43,8 +44,9 @@
  * file ships raw, read by nothing. A record whose importer this build does not have (an unknown name, or a row without an
  * implementation) is not excluded, and its build fails the cook with BUILD001. Minus the target-excluded ones (§11.1: an
  * importer whose builder needs an RHI, for a target without one - every texture and variant for Win64-Headless, M8
- * decision 29), whose files CookedSources.txt lists, since the target needs them in no form (a Win64-Headless package
- * ships no image, M8 decision 34). Those two exclusions are CBuildService::HasBuild false over the same record. Each
+ * decision 29), whose files CookedSources.txt lists when the main asset is one of them, since the target needs them in no
+ * form (a Win64-Headless package ships no image, M8 decision 34). Those two exclusions are CBuildService::HasBuild false
+ * over the same record. Each
  * member is a root whose first instigator is "AllIncluded" ("Always (<rule>)" for a Cook: Always one). The closure
  * (§11.2): every Hard, Soft and Row edge of a cooked asset that is neither EditorOnly nor Build (references under
  * meta::NoCook and EditorOnly fields gather EditorOnly; a material's `base:` is Build) must reach an asset that is cooked,
@@ -141,7 +143,7 @@ struct SCookResult
 	// bKeepGoing, the first otherwise.
 	std::vector<SDiagnostic> Problems;
 	SCookReport Report;                  // also on a failure: what was planned (sizes once copied)
-	std::vector<FString> CookedSources;  // the converted and the target-excluded files, sorted by bytes
+	std::vector<FString> CookedSources;  // the files whose main asset is converted or target-excluded, sorted by bytes
 	hash::SContentHash CookId;
 	uint64 RegistryBytes = 0u;
 	uint64 ChunkFileBytes = 0u;          // every chunk file together
