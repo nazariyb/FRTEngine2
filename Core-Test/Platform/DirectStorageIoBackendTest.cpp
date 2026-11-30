@@ -2680,6 +2680,37 @@ private:
 	uint32 Violations = 0u;
 };
 
+/**
+ * Declared after everything a test's GPU batches read, write or report to - their sources, their textures and their sink
+ * - so that on every way out of the test, a failed ASSERT or a timed-out wait included, the backend goes first: its
+ * destructor reports every batch (a GPU batch after GpuDrainTimeout at most) to a sink still alive, and DirectStorage
+ * never reads a freed source or writes a released texture. A backend the test reset already is left alone; Dismiss keeps
+ * it for a later scope.
+ */
+class CBackendFirst
+{
+public:
+	explicit CBackendFirst (std::unique_ptr<IIoBackend>& InBackend) noexcept
+		: Backend(&InBackend)
+	{}
+
+	~CBackendFirst ()
+	{
+		if (Backend != nullptr)
+		{
+			Backend->reset();
+		}
+	}
+
+	CBackendFirst (const CBackendFirst&) = delete;
+	CBackendFirst& operator= (const CBackendFirst&) = delete;
+
+	void Dismiss () noexcept { Backend = nullptr; }
+
+private:
+	std::unique_ptr<IIoBackend>* Backend;
+};
+
 // DirectStorage's error-record lines (RetrieveErrorRecords) in a capture: none is expected where every write is valid.
 uint32 CountDirectStorageErrors (const test::CLogCapture& Capture)
 {
@@ -2740,6 +2771,7 @@ uint32 RunGpuBatches (void* Device, uint32 Batches, uint32 MaxSide, uint32 Large
 		std::deque<std::vector<uint8>> Sources;
 	};
 	std::deque<SIssued> unpublished;
+	CBackendFirst backendFirst(backend);
 	std::vector<uint64> issueOrder;
 	std::vector<uint64> publishOrder;
 	uint32 nextTexture = 0u;
@@ -2850,6 +2882,7 @@ void RunBadBand (void* Device)
 	writes.push_back(MakeRangeWrite(last, 0u, last.Mips, sources.emplace_back()));
 	const uint32 groupEnds[] = { 1u, 2u, 3u };
 	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
 	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
 	ASSERT_TRUE(sink.WaitFor(3u));
 	const std::vector<CGpuSink::SReport> reports = sink.Of(batch);
@@ -2931,6 +2964,7 @@ TEST_F(DirectStorageIoBackendTest, AMemorySourceWriteOfAMipChainLandsInItsTextur
 	}
 
 	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
 	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
 	ASSERT_TRUE(sink.WaitFor(2u));
 	const std::vector<CGpuSink::SReport> reports = sink.Of(batch);
@@ -2998,6 +3032,7 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGpuWriteFailsItsGroupAloneAndItsSou
 	CTestTexture first(device, 23u, 4u, 4u, 1u);
 	ASSERT_NE(first.GetNative(), nullptr);
 	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
 	// The queue first: the I/O thread makes it at its first GPU batch, which takes longer than the wait below.
 	const SIoRead firstWrite = MakeRangeWrite(first, 0u, 1u, sources.emplace_back());
 	const uint32 firstEnd[] = { 1u };
@@ -3076,7 +3111,10 @@ TEST_F(DirectStorageIoBackendTest, TheDetachWaitsForGpuBatchesAndAReattachMakesT
 		writes.push_back(MakeRangeWrite(texture, mip, 1u, sources.emplace_back()));
 	}
 	const uint32 groupEnds[] = { 1u, static_cast<uint32>(writes.size()) };
+	CTestTexture again(device, 31u, 64u, 64u);   // written after the re-attach below
+	ASSERT_NE(again.GetNative(), nullptr);
 	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
 	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
 	backend->AttachGpuDevice(nullptr);
 	EXPECT_EQ(sink.GetCount(), 2u) << "the detach returned before its GPU batch reported";
@@ -3096,7 +3134,6 @@ TEST_F(DirectStorageIoBackendTest, TheDetachWaitsForGpuBatchesAndAReattachMakesT
 
 	// A device again: new queues, and the write lands.
 	backend->AttachGpuDevice(device);
-	CTestTexture again(device, 31u, 64u, 64u);
 	std::vector<SIoRead> againWrites = { MakeRangeWrite(again, 0u, again.Mips, sources.emplace_back()) };
 	const uint32 againEnd[] = { 1u };
 	const HIoBatch landed = backend->Issue(againWrites, againEnd, platform::EIoPriority::High, sink);
@@ -3201,6 +3238,13 @@ TEST_F(DirectStorageIoBackendTest, TheFakeAndDirectStorageReportTheSameGroupsWit
 				groupEnds.push_back(static_cast<uint32>(writes.size()));
 			}
 			CGpuSink sink(target, bFake);
+			// A failed wait below returns with DirectStorage's batch in flight: then the backend goes before this side's
+			// sink, sources and textures. A side that ends normally keeps it for the next case.
+			CBackendFirst backendFirst(backend);
+			if (bFake)
+			{
+				backendFirst.Dismiss();
+			}
 			const HIoBatch batch = target.Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
 			for (uint32 g = 0u; g < batchCase.Groups.size(); ++g)
 			{
@@ -3241,6 +3285,7 @@ TEST_F(DirectStorageIoBackendTest, TheFakeAndDirectStorageReportTheSameGroupsWit
 				texels[side].push_back(std::move(bytes));
 			}
 			target.AttachGpuDevice(nullptr);
+			backendFirst.Dismiss();
 		}
 		EXPECT_EQ(statuses[0], statuses[1]) << "the fake and DirectStorage report the batch differently";
 		ASSERT_EQ(texels[0].size(), texels[1].size());
