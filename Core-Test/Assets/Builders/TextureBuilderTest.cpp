@@ -27,7 +27,9 @@
 // - a variant builds the same mip 0 bytes as its image, stored once (one content-addressed value file both records name),
 //   and its own mips;
 // - the key changes with ColorSpace, Mips, MaxSize, the label, the builder's GUID and the source, and not with Variants or
-//   an unrelated file; two checkouts' copies of one image key alike and the second is a DDC hit;
+//   an unrelated file; a variant step's space is keyed by its Label while its Settings record holds the file's ColorSpace
+//   (WriteKeySettings sees the file's settings alone); two checkouts' copies of one image key alike and the second is a
+//   DDC hit;
 // - Win64-Headless builds nothing (bNeedsRhi): the step fails naming the target, the builder never runs, the DDC is not
 //   written;
 // - a warm texture step is a main-thread state hit (decision 25's fast path admits the real builder): over an owner's
@@ -1428,6 +1430,39 @@ TEST_F(TextureBuildServiceTest, TheKeyFollowsColorSpaceMipsMaxSizeTheLabelTheGui
 	const std::optional<SBuildStateEntry> edited = BuildAndRecord(id);
 	ASSERT_TRUE(edited.has_value());
 	EXPECT_NE(edited->StaticKey, base->StaticKey);
+}
+
+// A variant step's key as built (decision 22): IAssetBuilder::WriteKeySettings sees the file's settings alone (its signature
+// is v9 ABI), so every step's Settings record holds the file's resolved ColorSpace, a variant's too, and a variant's own
+// space is keyed by its Label, which the build service writes for every sub-asset step. So the main ColorSpace over-keys a
+// variant: a change of it rebuilds the variant into the same bytes, and never serves one space's value for another.
+TEST_F(TextureBuildServiceTest, AVariantStepIsKeyedByItsLabelAndCarriesTheFilesColorSpaceInSettings)
+{
+	const std::vector<uint8> png = NoisePng(64u, 64u, 15u);
+	WriteImage(*Tree, ImageRelative, ImageGuid, png, "ColorSpace: Linear\nVariants: Normal");
+	StartRegistry();
+	const SAssetId64 variant = IdOf(ImageGuid, "variant:Normal");
+	const std::optional<SBuildStateEntry> linear = BuildAndRecord(variant);
+	ASSERT_TRUE(linear.has_value());
+	std::vector<FString> fields = DescribeFields(DecodeKeyBlob(linear->KeyBlob));
+	EXPECT_NE(std::find(fields.begin(), fields.end(), FString("Label Str=variant:Normal")), fields.end()) << "the variant's space";
+	EXPECT_NE(std::find(fields.begin(), fields.end(), FString("Settings.ColorSpace Enum=Linear")), fields.end())
+		<< "the file's ColorSpace, not the variant's";
+
+	// The file's ColorSpace back at its baseline (Srgb): the variant's key changes (no ColorSpace field now), its bytes do not.
+	WriteMeta(*Tree, ImageRelative, ImageGuid, "Variants: Normal");
+	Rescan(ImageFolder);
+	const std::optional<SBuildStateEntry> srgb = BuildAndRecord(variant);
+	ASSERT_TRUE(srgb.has_value());
+	EXPECT_NE(srgb->StaticKey, linear->StaticKey);
+	fields = DescribeFields(DecodeKeyBlob(srgb->KeyBlob));
+	EXPECT_TRUE(std::none_of(fields.begin(), fields.end(), [] (const FString& Field) { return Field.View().StartsWith("Settings.ColorSpace"); }));
+	EXPECT_NE(std::find(fields.begin(), fields.end(), FString("Label Str=variant:Normal")), fields.end());
+	ASSERT_EQ(srgb->Locations.size(), linear->Locations.size());
+	for (size_t i = 0u; i < srgb->Locations.size(); ++i)
+	{
+		EXPECT_EQ(srgb->Locations[i].RawHash, linear->Locations[i].RawHash) << "value " << i << ": a Normal variant's bytes either way";
+	}
 }
 
 // A key holds no path: two checkouts of one project (two worktrees) with the same image under the same GUID key alike,
