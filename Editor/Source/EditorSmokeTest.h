@@ -71,9 +71,10 @@ class CEditor;
  *
  * And the GPU scene's material table against the material bridge (asset-manager M7 decision 24): at the end of the first
  * rendered Update that followed the world's build, each module reload and the material reload, before any Pump can write
- * a material again (CGpuScene::RequestMaterialEntriesCheck), every live bridge material with a GPU entry has its entry's
- * Version and table row (CGpuScene::CheckMaterialEntries), reported the frame after: "[smoke] ok material entries: <n>
- * checked after <what>", n a count FRT.bat verify records per template.
+ * a material again (CGpuScene::RequestMaterialEntriesCheck), every live bridge material whose GPU entry that Update
+ * drew has its entry's Version and table row (CGpuScene::CheckMaterialEntries; an entry that Update did not draw is
+ * counted apart as undrawn, not compared), reported the frame after: "[smoke] ok material entries: <n> checked after
+ * <what>", n the entries compared, a count FRT.bat verify records per template.
  *
  * And the inspector over materials (asset-manager M7 decision 26; piece V7): in a project with Blank's Floor material (by
  * its meta's GUID) the inspector opens it - read-only in place, editable on a scratch copy - and draws every field of
