@@ -76,6 +76,7 @@ class IBuildProvider;
 class ICatalog;
 class IResidencyPool;
 class CAssetTypeRegistry;
+enum class ETrimReason : uint8;   // Assets/Runtime/AssetType.h
 
 // A full frame pump or a nested wait (§8.11).
 enum class EPumpScope : uint8
@@ -354,6 +355,12 @@ public:
 		void TickGpu (graphics::CRenderContext& Context);
 		void RegisterPool (IResidencyPool& Pool);
 		void UnregisterPool (IResidencyPool& Pool);
+#if FRT_WITH_DEV_TOOLS
+		// Dev seam for tests and the smoke (M8 decision 49): the manager's eviction walk over Pool's Cached slots, in §8.7's
+		// order, until Bytes are freed (~0ull with Budget: every Cached slot of the pool); returns the bytes freed. Each is a
+		// real slot unload. Main thread, outside Finalize, Unload and the pool ticks.
+		uint64 TrimPool (IResidencyPool& Pool, uint64 Bytes, ETrimReason Reason);
+#endif
 		// The renderer's device for the I/O backend (decision 10): forwarded to the dispatcher's backend; null detaches.
 		void AttachGpuDevice (void* NativeDevice);
 		// The manager's I/O dispatcher, the one door to the I/O backend: the GpuTextures pool issues its GPU writes through

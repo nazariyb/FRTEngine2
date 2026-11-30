@@ -31,16 +31,18 @@ class CMemoryPool;
  * Cached slots in the order (load priority, last-used frame, reload cost, id) - the least wanted, the longest unused, the
  * cheapest to load again first (Boer GPG1 1.7; McAnlis GPG7) - so the order is a function of frames and data only, the
  * same in every deterministic run. Opportunistic trims evict only slots unused for SoftCacheMinFrames; budget pressure and
- * the high-water mark override it.
+ * the high-water mark override it. The walk is the manager's, one for every pool (M8 decision 49:
+ * CStreamableManager::SImpl::EvictCachedOf); Trim runs it over this pool's slots.
  *
- * TickCpu (the full Pump's step 8): first the high-water trim, when the watched TLSF pool passed its mark since the last
- * tick (its callback only notes it, so nothing is evicted inside an allocation and raw payload pointers stay valid until
- * the full Pump, §8.3); then, over budget, a Budget trim of the excess; then the requests admission control held back are
- * admitted if the pool is no longer over budget.
+ * TickCpu (the full Pump's step 8): the high-water trim, when the watched TLSF pool passed its mark since the last tick (its
+ * callback only notes it, so nothing is evicted inside an allocation and raw payload pointers stay valid until the full
+ * Pump, §8.3). Then the manager, as for every pool, evicts this pool's Cached slots while it is over budget, and admits the
+ * requests admission control held back once no pool is over budget (decision 49).
  *
- * Admission (decision 20): a Background or Normal request waits while the pool is over budget (its resident bytes above the
- * budget), taking no pins, so it never blocks the eviction that would admit it; High and Critical are admitted at once,
- * the overrun logged once per request; every wait escalates what it waits for to High.
+ * Admission (decision 20; M8 decision 49): a Background or Normal request waits while the pool of any of its entries is
+ * over budget (its resident bytes above the budget) - this one, for the slots it charges - taking no pins, so it never
+ * blocks the eviction that would admit it; High and Critical are admitted at once, the overrun logged once per request;
+ * every wait escalates what it waits for to High.
  *
  * Main thread, like the manager.
  */
@@ -84,6 +86,8 @@ public:
 	// The charges of the soft cache's slots.
 	[[nodiscard]] uint64 GetSoftCacheBytes () const;
 	[[nodiscard]] uint64 GetEvictionsTotal () const noexcept { return Evictions; }
+	// The manager's eviction walk counts the slots it evicted from this pool (GetEvictionsTotal). Main thread.
+	void CountEvictions (uint64 Count) noexcept { Evictions += Count; }
 
 	/**
 	 * Watches Pool's allocated bytes: when an allocation takes them to ThresholdBytes or more (CpuDataHighWaterBytes in the
@@ -96,8 +100,6 @@ public:
 
 private:
 	static void OnHighWater (memory::CMemoryPool& Pool, uint64 AllocatedBytes, void* Context);
-	// Evicts in eviction order while More(bytes freed so far) holds.
-	uint64 TrimWhile (TFunctionRef<bool (uint64 Freed)> More, ETrimReason Reason);
 
 	CStreamableManager::SImpl& Manager;
 	uint64 BudgetBytes = 0u;
