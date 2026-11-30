@@ -88,27 +88,6 @@ void CTextureManager::Decode (const std::filesystem::path& Path, assets::ETextur
 	Out.bFinished = true;
 }
 
-#if FRT_WITH_DEV_TOOLS
-bool CTextureManager::DecodeForTest (const std::filesystem::path& Path, assets::ETextureColorSpace ColorSpace, assets::STextureMips& Out)
-{
-	Out = assets::STextureMips {};
-	SDecoded decoded;
-	Decode(Path, ColorSpace, decoded);
-	if (!decoded.bValid)
-	{
-		return false;
-	}
-	Out.Width = decoded.Width;
-	Out.Height = decoded.Height;
-	Out.Mips = std::move(decoded.Mips);
-	Out.MeanColor[0] = decoded.Average.x;
-	Out.MeanColor[1] = decoded.Average.y;
-	Out.MeanColor[2] = decoded.Average.z;
-	Out.MeanColor[3] = decoded.Average.w;
-	return true;
-}
-#endif
-
 bool CTextureManager::SubmitDecode (SEntry& Entry)
 {
 	// The work holds the slot through a guard that marks it done when the work callable dies: on the

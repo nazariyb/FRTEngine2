@@ -7,10 +7,13 @@
 // BuildTextureMips with no cut) reproduces every line, in every configuration, Release included (packaged Release decodes
 // through the kernel until R8b's switch, and MSVC 14.38 has miscompiled Release code before). The brief's subset of 8 for
 // Debug and Release is not needed: the whole set takes about 2 s in Debug, the images spread over the hardware threads.
-// The golden is a frozen record of the old path: FRT_UPDATE_GOLDENS=1 writes it again from CTextureManager::DecodeForTest
-// (dev builds with the renderer; since the kernel, the runtime decodes through it too). The smoke's texture readback is
-// compared with the same file (decision 46), so the bytes the GPU holds are proven against it too. The images are read in
-// place, read-only.
+// The golden is a frozen record of the old path, written once, at 810fe8d, by this test's update mode from
+// CTextureManager::Decode as it was then. Since 0abb0d9 that decode is the kernel itself, so nothing in the tree can write
+// the record again without checking the kernel against its own output: FRT_UPDATE_GOLDENS=1 (which the other goldens'
+// tests read too) fails here and writes nothing, and the lines are still compared. An image the golden lacks has no decode
+// from before the kernel; its failure prints the kernel's line, for a commit that adds it to the record knowingly. The
+// smoke's texture readback is compared with the same file (decision 46), so the bytes the GPU holds are proven against it
+// too. The images are read in place, read-only.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -31,15 +34,11 @@
 #include "Assets/Pipeline/Builders/TextureKernel.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Types/TextureTypes.h"
-#include "BuildConfig.h"
 #include "Containers/String.h"
 #include "EnginePaths.h"
 #include "Hash/StableHash.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
-#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
-#include "Graphics/Render/Scene/TextureManager.h"
-#endif
 
 using namespace frt;
 using namespace frt::assets;
@@ -48,14 +47,6 @@ using namespace frt::assets;
 namespace
 {
 constexpr FStringLiteral GoldenHeader = "# FRT texture kernel golden v1";
-constexpr FStringLiteral GoldenComment =
-	"# Written by TextureKernelGoldenTest (FRT_UPDATE_GOLDENS=1) from the runtime's texture decode as it was before the\n"
-	"# texture kernel existed (CTextureManager::Decode; M8 piece K8a, decision 20): one line per committed image of the Demo\n"
-	"# template, in mount path order, and per colour space (Srgb, Linear, Normal):\n"
-	"#   <mount path> <space> <width>x<height> mips <count> bytes <BLAKE3-160 of the mips' tight RGBA8 bytes, mip 0 first,\n"
-	"#   concatenated> mean <the mean colour's four floats as 8 hex digits of their bits>\n"
-	"# The kernel reproduces every line (TextureKernelGoldenTest); the smoke's texture readback is compared with it (decision\n"
-	"# 46). A frozen record: a change to it is a change of every texture's bytes, explained in its commit.\n";
 // The tokens after a line's mount path: space, size, "mips", count, "bytes", hash, "mean", four bit patterns.
 constexpr uint32 TokensAfterMountPath = 11u;
 constexpr ETextureColorSpace Spaces[] = { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal };
@@ -274,66 +265,28 @@ std::array<FString, TextureColorSpaceCount> DecodeWithKernel (const SImage& Imag
 	}
 	return lines;
 }
-
-// The runtime's decode of one image in each space, as golden lines; an empty line where it does not load: the writer of
-// the golden. Dev builds with the renderer only (the seam is CTextureManager's).
-#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
-std::array<FString, TextureColorSpaceCount> DecodeWithTodaysPath (const SImage& Image)
-{
-	std::array<FString, TextureColorSpaceCount> lines;
-	for (const ETextureColorSpace space : Spaces)
-	{
-		STextureMips mips;
-		if (graphics::CTextureManager::DecodeForTest(Image.File, space, mips))
-		{
-			lines[static_cast<uint8>(space)] = FormatLine(Image.MountPath.View(), space, mips);
-		}
-	}
-	return lines;
-}
-#endif
 }
 
 
 TEST(TextureKernelGoldenTest, EveryCommittedDemoImageDecodesToItsGoldenLineInEachColourSpace)
 {
 	FRT_TEST_MEMORY_POOL();
-	const bool bUpdate = platform::GetEnvironmentValue("FRT_UPDATE_GOLDENS") == std::optional<FString>(FString("1"));
 	const auto start = std::chrono::steady_clock::now();
+
+	// Update mode has nothing to write with: the record's writer was the decode before the kernel, and today's runtime
+	// decode is the kernel this test checks. The lines are compared all the same.
+	const bool bUpdate = platform::GetEnvironmentValue("FRT_UPDATE_GOLDENS") == std::optional<FString>(FString("1"));
+	EXPECT_FALSE(bUpdate) << "TextureKernel-Demo.txt is a frozen record of the runtime's texture decode before the texture kernel "
+		"existed, written once at 810fe8d; that decode is the kernel now, so FRT_UPDATE_GOLDENS=1 would record the kernel "
+		"against itself: nothing is written, and the file is checked as it is";
 
 	const assets::CMountTable mounts = ResolveDemoMounts();
 	const std::vector<SImage> images = FindDemoImages(mounts);
 	ASSERT_FALSE(images.empty()) << "no image in " << FString::FromPath(paths::GetEngineDir() / "Templates" / "Demo").CStr();
 
-	if (bUpdate)
-	{
-#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
-		std::vector<std::array<FString, TextureColorSpaceCount>> lines(images.size());
-		RunInParallel(images.size(), [&] (size_t Index) { lines[Index] = DecodeWithTodaysPath(images[Index]); });
-		FString text(GoldenHeader);
-		text.AppendChar('\n');
-		text.Append(GoldenComment);
-		text.AppendChar('\n');
-		for (size_t i = 0u; i < images.size(); ++i)
-		{
-			for (const FString& line : lines[i])
-			{
-				ASSERT_FALSE(line.IsEmpty()) << images[i].MountPath.CStr() << " does not load";
-				text.Append(line.View());
-				text.AppendChar('\n');
-			}
-		}
-		FString error;
-		ASSERT_TRUE(platform::WriteFileAtomic(GetGoldenPath(), text.View(), true, &error)) << error.CStr();
-		std::printf("[ golden   ] wrote %s: %u images x %u spaces\n", FString::FromPath(GetGoldenPath()).CStr(),
-			static_cast<uint32>(images.size()), TextureColorSpaceCount);
-#else
-		FAIL() << "FRT_UPDATE_GOLDENS=1 writes the golden from CTextureManager::DecodeForTest: a dev build with the renderer";
-#endif
-	}
-
 	const std::optional<FString> goldenText = ReadGoldenText(GetGoldenPath());
-	ASSERT_TRUE(goldenText.has_value()) << "no golden at " << FString::FromPath(GetGoldenPath()).CStr() << " (FRT_UPDATE_GOLDENS=1 writes it)";
+	ASSERT_TRUE(goldenText.has_value()) << "no golden at " << FString::FromPath(GetGoldenPath()).CStr()
+		<< " (a frozen record, committed at 810fe8d)";
 	std::vector<SGoldenLine> golden;
 	FString error;
 	ASSERT_TRUE(ReadGolden(goldenText->View(), golden, error)) << error.CStr();
@@ -352,7 +305,8 @@ TEST(TextureKernelGoldenTest, EveryCommittedDemoImageDecodesToItsGoldenLineInEac
 	{
 		committedImages.push_back(image.MountPath);
 	}
-	EXPECT_EQ(goldenImages, committedImages) << "the golden's images are not Demo's committed images (FRT_UPDATE_GOLDENS=1 writes it)";
+	EXPECT_EQ(goldenImages, committedImages) << "the golden's images are not Demo's committed images: a removed image's lines go, and "
+		"a new image's lines are the kernel's (printed below), each in a commit that says so";
 	EXPECT_EQ(golden.size(), goldenImages.size() * TextureColorSpaceCount) << "every image has one line per colour space";
 
 	// Every image's lines, made now by the kernel, equal the golden's (every configuration checks every image: about 2 s in
@@ -370,7 +324,8 @@ TEST(TextureKernelGoldenTest, EveryCommittedDemoImageDecodesToItsGoldenLineInEac
 			});
 			if (it == golden.end())
 			{
-				ADD_FAILURE() << "no golden line for " << images[i].MountPath.CStr() << " " << GetTextureColorSpaceName(space);
+				ADD_FAILURE() << "no golden line for " << images[i].MountPath.CStr() << " " << GetTextureColorSpaceName(space)
+					<< "; it has no decode from before the kernel, and the kernel gives: " << lines[i][static_cast<uint8>(space)].CStr();
 				continue;
 			}
 			EXPECT_EQ(lines[i][static_cast<uint8>(space)], it->Text) << "the kernel's decode of " << images[i].MountPath.CStr() << " in "

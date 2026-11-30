@@ -1,11 +1,12 @@
 # FRT texture kernel golden v1
-# Written by TextureKernelGoldenTest (FRT_UPDATE_GOLDENS=1) from the runtime's texture decode as it was before the
+# Written once, at 810fe8d, by TextureKernelGoldenTest from the runtime's texture decode as it was before the
 # texture kernel existed (CTextureManager::Decode; M8 piece K8a, decision 20): one line per committed image of the Demo
 # template, in mount path order, and per colour space (Srgb, Linear, Normal):
 #   <mount path> <space> <width>x<height> mips <count> bytes <BLAKE3-160 of the mips' tight RGBA8 bytes, mip 0 first,
 #   concatenated> mean <the mean colour's four floats as 8 hex digits of their bits>
 # The kernel reproduces every line (TextureKernelGoldenTest); the smoke's texture readback is compared with it (decision
-# 46). A frozen record: a change to it is a change of every texture's bytes, explained in its commit.
+# 46). A frozen record that nothing writes again (that decode is the kernel now): a change to it is a change of every
+# texture's bytes, explained in its commit.
 
 /Project/Models/Cube/Cube_BaseColor.png Srgb 512x512 mips 10 bytes fdfe18a3880640ba01f81caf012aca1438b03f65 mean 3f13dc51 3efb6717 3ec33d2d 3f800000
 /Project/Models/Cube/Cube_BaseColor.png Linear 512x512 mips 10 bytes e5f9d18f5b81eef52163d5f6507023a8816bf1ab mean 3f46c6c7 3f39b9ba 3f24a4a5 3f800000
