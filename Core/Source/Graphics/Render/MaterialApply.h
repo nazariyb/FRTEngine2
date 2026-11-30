@@ -31,7 +31,8 @@ namespace frt::graphics
  *    (MaterialTextureLeaves' order) when TextureIds holds MaterialTextureCount ids - the canonical ids Finalize resolved
  *    from the cooked import table - and the id Data's reference holds when TextureIds is empty (asserted: one or the
  *    other). A texture leaf the asset does not decide keeps the default's string, which ResolveTexturePath resolves
- *    against SourcePath as today (decision 10);
+ *    against SourcePath as today (decision 10; the material library's façade first makes the default's relative
+ *    strings absolute against the requested path's folder, so for the materials it loads SourcePath decides none);
  * 4. the derived state: Flags' UseBaseColorTexture set exactly when BaseColorTexturePath is not empty, and bAlphaBlend =
  *    Default.bAlphaBlend || AlphaMode == Blend (today's formula; nothing reads it, decision 36);
  * 5. SourcePath and LastWriteTime are given back, and Version becomes Live's previous Version + 1, never a default's.
