@@ -631,7 +631,8 @@ SCookResult RunCook (const SCookDesc& Desc)
 
 	// 4. The closure (§11.2): every edge the cook follows must reach a cooked, target-excluded or raw-copied asset. An edge to a
 	// sub-asset of a cooked kind needs that sub-asset itself cooked (or target-excluded): one nothing builds is COOK001 (M8
-	// decision 29: a glTF's image: until M9a); a row edge needs its table.
+	// decision 29: a glTF's image: until M9a); a row edge needs its table. A Header's imports that no edge of its asset
+	// reaches (a material's through its base:) are step 8's.
 	for (SCookAsset& asset : assets)
 	{
 		const FString& from = asset.Data.MountPath;
@@ -905,14 +906,22 @@ SCookResult RunCook (const SCookDesc& Desc)
 		}
 	}
 
-	// 8. Raw records (M7 decision 11): every asset of a kind the packager copies raw that a cooked asset's Header imports - its
-	// SCookedImport table, read through the container's one reader (ReadCookedContainer, M8 decisions 23 and 29), so a
-	// material built from a legacy file is covered as one built from a document is and a texture's Header (bulk and mip
-	// tables, no import) reads too: one rule, no type check - each once, by its canonical id (an import names a consolidated
-	// GUID through the registry's alias index). It goes into the cooked registry with no chunk, its mount path in NAMES and
-	// its own PATHS entry (unless another live record's path equals it under the fold, as for a cooked record), so a package
-	// turns the id a data asset holds back into the file it ships (Assets/Catalog/RawFilePaths.h). An import that names
-	// nothing, or one of a cooked kind (a texture since M8), adds none: the closure and the builder judge those.
+	// 8. A cooked asset's Header imports - its SCookedImport table, read through the container's one reader
+	// (ReadCookedContainer, M8 decisions 23 and 29), so a material built from a legacy file is covered as one built from a
+	// document is and a texture's Header (bulk and mip tables, no import) reads too: one rule, no type check - each by its
+	// canonical id (an import names a consolidated GUID through the registry's alias index):
+	// - raw records (M7 decision 11): every asset of a kind the packager copies raw that one imports, once. It goes into the
+	//   cooked registry with no chunk, its mount path in NAMES and its own PATHS entry (unless another live record's path
+	//   equals it under the fold, as for a cooked record), so a package turns the id a data asset holds back into the file it
+	//   ships (Assets/Catalog/RawFilePaths.h);
+	// - an import of a cooked kind (a texture since M8) that no edge of the importer reaches - a material's import of a
+	//   texture it inherits through `base:`, over a Build edge to the base alone (MaterialBuilder.cpp: the base's surviving
+	//   imports merge into the output's) - is judged as the closure judges an edge (a row: its table): cooked or
+	//   target-excluded, else COOK001 on the importer, since a package would hold an import of an id its cooked registry
+	//   lacks (M7 shipped such a texture raw, through its raw record). One inside the importer's own file passes, as an
+	//   edge there does. One an edge of the importer reaches is the closure's, which judges it or leaves it out on purpose
+	//   (an EditorOnly edge: a meta::NoCook field's reference is imported, and never required cooked).
+	// An import that names nothing adds none: the builder judges those.
 	struct SRawRecord
 	{
 		SAssetData Data;
@@ -934,11 +943,64 @@ SCookResult RunCook (const SCookDesc& Desc)
 			problems.Add(MakeProblem(0u, asset.Data.MountPath, FString::Format("its Header's imports cannot be read: {}", error)));
 			continue;
 		}
+		const SRecordId fromFile = asset.Record.IsSubEntry() ? view.GetOwner(asset.Record) : asset.Record;
+		std::vector<uint64> judged;   // the cooked-kind imports judged here, each once
+		// What any edge of the asset reaches, EditorOnly and Build ones too (a row edge: its table), by SAssetId64, sorted;
+		// gathered at the first import that needs it.
+		std::optional<std::vector<uint64>> reached;
+		const auto hasEdgeTo = [&] (uint64 Id)
+		{
+			if (!reached)
+			{
+				reached.emplace();
+				view.ForEachDependency(asset.Record, EDepFlags {}, EDepFlags {}, [&] (const SDependencyView& Edge)
+				{
+					SAssetData to;
+					if (!Edge.To.IsValid() || !view.GetRecord(Edge.To, to))
+					{
+						return;
+					}
+					SAssetData table;
+					const bool bRowEdge = HasAnyFlags(Edge.Flags, EDepFlags::Row) && Edge.To.IsSubEntry() && view.GetRecord(view.GetOwner(Edge.To), table);
+					reached->push_back(bRowEdge ? table.Id64.Value : to.Id64.Value);
+				});
+				std::sort(reached->begin(), reached->end());
+			}
+			return std::binary_search(reached->begin(), reached->end(), Id);
+		};
 		for (const SAssetId& import : imports)
 		{
 			SAssetData data;
 			const std::optional<SRecordId> record = import.Guid.IsValid() ? view.Find(import) : std::nullopt;   // a zero GUID: itself
-			if (!record || !view.GetRecord(*record, data) || GetCookKind(data.AssetType) != ECookKind::Raw)
+			if (!record || !view.GetRecord(*record, data))
+			{
+				continue;
+			}
+			const SRecordId owner = record->IsSubEntry() ? view.GetOwner(*record) : *record;
+			SAssetData ownerData;
+			const bool bRow = record->IsSubEntry() && view.GetRecord(owner, ownerData) && ownerData.AssetType == EAssetTypeIndex::DataTable;
+			const SAssetData& dependency = bRow ? ownerData : data;
+			if (GetCookKind(dependency.AssetType) == ECookKind::Cooked)
+			{
+				const uint64 id = dependency.Id64.Value;
+				if (owner == fromFile || byId.contains(id) || std::find(judged.begin(), judged.end(), id) != judged.end() || hasEdgeTo(id))
+				{
+					continue;
+				}
+				judged.push_back(id);
+				const auto it = excluded.find(id);
+				if (it != excluded.end() && it->second.View().StartsWith("target:"))
+				{
+					continue;   // target-excluded: satisfied (§11.1)
+				}
+				problems.Add(MakeProblem(Cook001, asset.Data.MountPath, FString::Format("{} → {} → {}: {} (its Header imports it through no reference "
+					"of its own, as a material imports what its base: gives it)", asset.Instigator, asset.Data.MountPath, data.MountPath,
+					it != excluded.end() ? it->second.View()
+					: data.Record.IsSubEntry() && !bRow ? FStringView("a sub-asset of a cooked kind that nothing builds, so the cook has nothing of it")
+					: FStringView("is not cooked"))));
+				continue;
+			}
+			if (GetCookKind(data.AssetType) != ECookKind::Raw)
 			{
 				continue;
 			}

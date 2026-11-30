@@ -19,7 +19,10 @@
 //   (`cook --verify` at unit level);
 // - a texture whose build fails (an image that does not decode) fails the cook with BUILD001 and the builder's text, and
 //   nothing moves into place;
-// - a reference to a sub-asset of a cooked kind that nothing builds (a glTF's `image:` until M9a) is COOK001.
+// - a reference to a sub-asset of a cooked kind that nothing builds (a glTF's `image:` until M9a) is COOK001;
+// - a material's Header import of a texture it inherits through `base:` (no registry edge of its own, so the closure never
+//   sees it) is judged as an edge is: COOK001 on the material when the texture is not cooked (its base and the texture under
+//   `Cook: Never`), passed when the texture is cooked or target-excluded (Win64-Headless); the base is no import.
 // Each case scans a project of a few small files and cooks it once or twice.
 #include <gtest/gtest.h>
 
@@ -67,10 +70,18 @@ constexpr const char* TileGuid = "2b3c4d5e6f7a4b8c9d0e1f2a3b4c5d6e";
 constexpr const char* MaterialGuid = "3c4d5e6f7a8b4c9d8e1f2a3b4c5d6e7f";
 constexpr const char* ModelGuid = "4d5e6f7a8b9c4d0e9f2a3b4c5d6e7f8a";
 
+constexpr const char* BaseGuid = "5e6f7a8b9c0d4e1f8a3b4c5d6e7f8a9b";
+constexpr const char* DerivedGuid = "6f7a8b9c0d1e4f2a9b4c5d6e7f8a9b0c";
+
 constexpr FStringLiteral NoisePath = "/Project/Текстури/Шум 噪声.tga";
 constexpr FStringLiteral TilePath = "/Project/Текстури/Плитка.tga";
 constexpr FStringLiteral MaterialPath = "/Project/Матеріали/Камінь.frt";
 constexpr FStringLiteral ModelPath = "/Project/Моделі/Скеля.gltf";
+// A base material under `Cook: Never` (NeverRules), an image beside it, and a material derived from it.
+constexpr FStringLiteral BasePath = "/Project/Ніколи/База.frt";
+constexpr FStringLiteral NeverTexturePath = "/Project/Ніколи/Альбедо.tga";
+constexpr FStringLiteral DerivedPath = "/Project/Матеріали/Похідний.frt";
+constexpr FStringLiteral NeverRules = "FormatVersion: 1\nRules:\n  - { Match: \"/Project/Ніколи/**\", Cook: Never }\n";
 
 // The noise image's size: mip 0 (300x200, footprint 255,920 bytes) and mip 1 (150x100, 76,632) have chunks of their own,
 // mips 2-8 (75x50 down to 1x1) are the Tail (decision 23's 64 KiB rule).
@@ -294,6 +305,18 @@ protected:
 				"metallicRoughnessTexture: {{ $asset: {}{}, path: {} }}\nnormal: {{ texture: {{ $asset: {}, path: {} }} }}\n", NoiseGuid, NoisePath,
 				NoiseGuid, variant, NoisePath, TileGuid, TilePath).View().AsBytes());
 		}
+	}
+
+	// Under NeverRules: the 4x4 tile image at TexturePath, the base material (Cook: Never) whose albedo is that image, and the
+	// material derived from it, which sets no texture of its own: its Header imports the image through `base:` alone.
+	void WriteBaseAndDerived (FStringView TexturePath) const
+	{
+		Tree->WriteProjectRules(NeverRules);
+		WriteAsset(TexturePath, TileGuid, MakeTga(4u, 4u, MakeNoise(4u, 4u, 8u)));
+		WriteAsset(BasePath, BaseGuid, FString::Format("$type: frt.Material\n$version: 4\nalbedo: {{ texture: {{ $asset: {}, path: {} }} }}\n", TileGuid,
+			TexturePath).View().AsBytes());
+		WriteAsset(DerivedPath, DerivedGuid, FString::Format("$type: frt.Material\n$version: 4\nbase: {{ $asset: {}, path: {} }}\nroughness: 0.5\n",
+			BaseGuid, BasePath).View().AsBytes());
 	}
 
 	CAssetRegistry& StartRegistry ()
@@ -649,4 +672,68 @@ TEST_F(CookTextureTest, AReferenceToASubAssetOfACookedKindThatNothingBuildsIsCoo
 	EXPECT_EQ(FindAsset(result, FString::Format("{}#image:Sand", ModelPath).View()), nullptr) << "no member of the cook set";
 	EXPECT_NE(FindAsset(result, "/Project/Моделі/Пісок.tga"), nullptr) << "the image file itself is cooked";
 	EXPECT_FALSE(std::filesystem::exists(output));
+}
+
+// A material's Header imports the textures it inherits through `base:` as well as its own (the Material builder merges the
+// base's surviving imports into its output's), but it has no registry edge to them - only the Build edge to its base, which
+// the closure does not follow - so the closure never sees them. A base under `Cook: Never` with its texture beside it
+// builds anyway (as the derived material's upstream): the derived material's import of that texture is COOK001 on the
+// derived material, naming the texture and why it is not cooked, where a package would hold an import of an id its cooked
+// registry lacks and render the material without its albedo (M7 shipped such a texture raw, through a raw record).
+TEST_F(CookTextureTest, AMaterialsTextureImportThroughItsBaseIsCook001WhenTheTextureIsNotCooked)
+{
+	WriteBaseAndDerived(NeverTexturePath);
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+	SCookOptions options;
+	options.bKeepGoing = true;
+	const SCookResult result = Cook(service, output, options);
+	EXPECT_FALSE(result.bSucceeded);
+	ASSERT_EQ(result.Problems.size(), 1u) << DescribeProblems(result.Problems).CStr();
+	EXPECT_EQ(result.Problems[0].Code, Cook001);
+	EXPECT_EQ(result.Problems[0].Subject, DerivedPath);
+	EXPECT_TRUE(result.Problems[0].Message.Contains(FString::Format("{} → {}: Cook: Never (", DerivedPath, NeverTexturePath).View()))
+		<< result.Problems[0].Message.CStr();
+	EXPECT_TRUE(result.Problems[0].Message.Contains("base:")) << "it says where the import comes from: " << result.Problems[0].Message.CStr();
+	EXPECT_NE(FindAsset(result, DerivedPath), nullptr) << "the derived material itself is cooked";
+	EXPECT_EQ(FindAsset(result, NeverTexturePath), nullptr);
+	EXPECT_FALSE(std::filesystem::exists(output)) << "a failed cook moves nothing into place";
+}
+
+// The same import of a texture that is cooked passes, and so does it for Win64-Headless, where the texture is
+// target-excluded; the base itself, under `Cook: Never`, is no import of the derived material (its values are merged in).
+TEST_F(CookTextureTest, AMaterialsTextureImportThroughItsBasePassesWhenTheTextureIsCookedOrTargetExcluded)
+{
+	WriteBaseAndDerived(TilePath);
+	StartRegistry();
+	{
+		CBuildService& service = MakeService({ .Target = ETarget::Win64_D3D12 });
+		const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+		const SCookResult result = Cook(service, output);
+		ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+		EXPECT_NE(FindAsset(result, TilePath), nullptr);
+		EXPECT_EQ(FindAsset(result, BasePath), nullptr) << "the base is not cooked";
+		CCookedRegistry registry;
+		SDiagnostic error;
+		ASSERT_TRUE(registry.Mount(output / "Content", ETarget::Win64_D3D12, &error)) << error.Message.CStr();
+		const std::vector<std::vector<uint8>> derived = ReadCookedChunks(registry, output / "Content", IdOfGuid(DerivedGuid));
+		ASSERT_EQ(derived.size(), 1u);
+		SCookedContainerView container;
+		FString readError;
+		ASSERT_TRUE(ReadCookedContainer(derived[0], container, readError)) << readError.CStr();
+		std::vector<SAssetId64> imports;
+		for (uint32 i = 0u; i < container.ImportCount; ++i)
+		{
+			imports.push_back(MakeAssetId64(SAssetId { container.GetImport(i).Guid, container.GetImport(i).SubId }));
+		}
+		EXPECT_EQ(imports, std::vector<SAssetId64> { IdOfGuid(TileGuid) }) << "the premise: the derived material imports its base's texture alone";
+		EXPECT_TRUE(registry.FindRecord(IdOfGuid(TileGuid)).has_value());
+		Services.clear();   // its BuildState is committed and closed before the next service reads it
+	}
+	CBuildService& service = MakeService({ .Target = ETarget::Win64_Headless });
+	const SCookResult headless = Cook(service, GetCookedDir(ProjectDir(), ETarget::Win64_Headless));
+	ASSERT_TRUE(headless.bSucceeded) << "the texture is target-excluded:" << DescribeProblems(headless.Problems).CStr();
+	EXPECT_NE(FindAsset(headless, DerivedPath), nullptr);
+	EXPECT_EQ(FindAsset(headless, TilePath), nullptr);
 }

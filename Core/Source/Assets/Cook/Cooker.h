@@ -52,9 +52,14 @@
  * until theirs: listed `raw` in the report) - an edge to a sub-asset of a cooked kind needs that sub-asset itself cooked
  * or target-excluded, and a row edge its table; anything else - an edge that resolves to nothing, a
  * Never/EditorOnly/DevelopmentOnly asset, a kind with no cooked form, a sub-asset nothing builds - is COOK001 with the
- * instigator chain. COOK002: two records of the cook (raw ones included) with one SAssetId64, an alias that is another
- * record's id or names two, two different paths or primary names with one hash and different records, two type names
- * with one hash.
+ * instigator chain. A cooked asset's Header may import what no edge of its own reaches: a material imports the textures
+ * its `base:` gives it (the Material builder merges the base's surviving imports into its output's), over a Build edge to
+ * the base alone. Each such import of a cooked kind is judged as an edge is - cooked or target-excluded, else COOK001 on
+ * the importer naming it and why it is not cooked - since a package would otherwise hold an import of an id its cooked
+ * registry lacks. An import that some edge of the asset reaches stays the closure's (an EditorOnly one, a meta::NoCook
+ * field's reference, is imported and on purpose never required cooked).
+ * COOK002: two records of the cook (raw ones included) with one SAssetId64, an alias that is another record's id or names
+ * two, two different paths or primary names with one hash and different records, two type names with one hash.
  *
  * Raw records (M7 decision 11): every asset of a raw-copied kind that a cooked asset's Header imports (§11.3's
  * SCookedImport table, read back from its chunk file through ReadCookedContainer, the container's one reader, whatever
@@ -64,7 +69,7 @@
  * NAMES and its own PATHS entry (by the PATHS rule below for its file's path): how a package turns an id a cooked asset
  * holds (a data asset's reference to an input map) back into the file it ships. They are not cooked: the packager copies
  * their files as before, and CookedSources.txt never lists them. Aliases follow them as they follow cooked assets. A
- * texture has none since M8: it is cooked.
+ * texture has none since M8: it is cooked, and an import of one is judged as above.
  *
  * PATHS (decision 4: a path resolves in a package as dev's FindByPath resolves it): each cooked record's mount path, unless
  * another live record's path equals it under the portable fold (PATH001 in dev: neither resolves), and each of its
