@@ -2,18 +2,143 @@
 
 #if FRT_WITH_DEV_TOOLS
 
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
 
-// GPU test support's I/O half (RHI/GpuTestSupport.h; M8 decisions 24, 40). S0b's stubs of D8's file: no I/O test device,
-// no texture, no readback ("arrives with D8", after its WARP probe).
+#include "Graphics/Render/RHI/D3D12/D3D12Backend.h"
+
+
+/**
+ * GPU test support's I/O half (RHI/GpuTestSupport.h; AssetManager-Design §15 I25; M8 decisions 24 and 40; piece D8): the
+ * device the DirectStorage GPU-destination tests attach to their backend, COMMON textures on it and the readback of a mip.
+ *
+ * D8's probe (2026-11-30, DirectStorage 1.3.0, its scratch program, not in the tree): IDStorageFactory::CreateQueue with
+ * SourceType DSTORAGE_REQUEST_SOURCE_MEMORY and Device = the WARP device answered S_OK (hr=0x00000000), and a
+ * MULTIPLE_SUBRESOURCES_RANGE write of mip 0 and a TEXTURE_REGION band of mip 1 of a 256x256 RGBA8 texture in COMMON landed
+ * (both statuses S_OK, the fence reached, the readback equal byte for byte). So the I/O test device is WARP
+ * (GetWarpDevice's, kept for the process), and the GPU-destination tests run in the normal suite without the GPU lock.
+ *
+ * Not in the header, declared by DirectStorageIoBackendTest alone (as it declares the backend's factory): the hardware
+ * adapter's device, for the brief's *GpuTest* cases that run on the hardware adapter whatever the probe found (D8's
+ * section: 200 batches and the bad request, FRT_GPU_TESTS=1, under the GPU lock), a texture and readback on a given device,
+ * and a native fence's completed value. Never the D3D12 debug layer.
+ */
 namespace frt::graphics::rhi::gputest
 {
-void* GetIoTestDevice (FString* OutError)
+namespace
+{
+// The process's hardware device for the *GpuTest* cases, made at the first call and kept until the process ends.
+struct SHardwareDevice
+{
+	ID3D12Device* Device = nullptr;
+	FString Error;
+};
+
+const SHardwareDevice& GetHardware ()
+{
+	static const SHardwareDevice hardware = []
+	{
+		SHardwareDevice made;
+		ComPtr<IDXGIFactory6> factory;
+		HRESULT hr = CreateDXGIFactory2(0u, IID_PPV_ARGS(&factory));
+		if (FAILED(hr))
+		{
+			made.Error = FString::Format("CreateDXGIFactory2 failed (0x{:08x})", static_cast<uint32>(hr));
+			return made;
+		}
+		for (uint32 index = 0u;; ++index)
+		{
+			ComPtr<IDXGIAdapter1> adapter;
+			if (FAILED(factory->EnumAdapterByGpuPreference(index, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&adapter))))
+			{
+				made.Error = "no hardware adapter makes a D3D12 device";
+				return made;
+			}
+			DXGI_ADAPTER_DESC1 desc = {};
+			adapter->GetDesc1(&desc);
+			if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u)
+			{
+				continue;
+			}
+			if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&made.Device))))
+			{
+				return made;
+			}
+			made.Device = nullptr;
+		}
+	}();
+	return hardware;
+}
+
+// One device's readback queue: a direct queue, its allocator, list and fence, one readback at a time. Kept for the process,
+// as the devices are.
+struct SCopyContext
+{
+	std::mutex Mutex;
+	ComPtr<ID3D12CommandQueue> Queue;
+	ComPtr<ID3D12CommandAllocator> Allocator;
+	ComPtr<ID3D12GraphicsCommandList> List;
+	ComPtr<ID3D12Fence> Fence;
+	uint64 Value = 0u;
+	HANDLE Event = nullptr;
+};
+
+SCopyContext* GetCopyContext (ID3D12Device* Device, FString& OutError)
+{
+	static std::mutex mutex;
+	static std::unordered_map<ID3D12Device*, std::unique_ptr<SCopyContext>> contexts;
+	const std::lock_guard lock(mutex);
+	if (const auto it = contexts.find(Device); it != contexts.end())
+	{
+		return it->second.get();
+	}
+	auto context = std::make_unique<SCopyContext>();
+	D3D12_COMMAND_QUEUE_DESC desc = {};
+	desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+	HRESULT hr = Device->CreateCommandQueue(&desc, IID_PPV_ARGS(&context->Queue));
+	if (SUCCEEDED(hr))
+	{
+		hr = Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&context->Allocator));
+	}
+	if (SUCCEEDED(hr))
+	{
+		hr = Device->CreateCommandList(0u, D3D12_COMMAND_LIST_TYPE_DIRECT, context->Allocator.Get(), nullptr, IID_PPV_ARGS(&context->List));
+	}
+	if (SUCCEEDED(hr))
+	{
+		hr = context->List->Close();
+	}
+	if (SUCCEEDED(hr))
+	{
+		hr = Device->CreateFence(0u, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&context->Fence));
+	}
+	context->Event = SUCCEEDED(hr) ? CreateEventW(nullptr, FALSE, FALSE, nullptr) : nullptr;
+	if (FAILED(hr) || context->Event == nullptr)
+	{
+		OutError = FString::Format("the readback queue could not be made (0x{:08x})", static_cast<uint32>(hr));
+		return nullptr;
+	}
+	SCopyContext* made = context.get();
+	contexts.emplace(Device, std::move(context));
+	return made;
+}
+
+void SetError (FString* OutError, FString Text)
 {
 	if (OutError != nullptr)
 	{
-		*OutError = FString("the I/O test device arrives with D8");
+		*OutError = std::move(Text);
 	}
-	return nullptr;
+}
+}
+
+
+void* GetIoTestDevice (FString* OutError)
+{
+	return GetWarpDevice(OutError);   // D8's probe: DirectStorage 1.3.0 takes WARP for its memory-source GPU queues
 }
 
 bool IsIoTestDeviceHardware ()
@@ -21,34 +146,197 @@ bool IsIoTestDeviceHardware ()
 	return false;
 }
 
-struct CIoTestTexture::SImpl
+// The hardware adapter's device (an ID3D12Device*), for the *GpuTest* cases; null with the reason when there is none.
+FRT_CORE_API void* GetHardwareIoTestDevice (FString* OutError)
 {
-};
-
-CIoTestTexture::CIoTestTexture (uint32 /*Width*/, uint32 /*Height*/, uint32 /*MipCount*/)
-{
+	const SHardwareDevice& hardware = GetHardware();
+	if (hardware.Device == nullptr)
+	{
+		SetError(OutError, hardware.Error);
+	}
+	return hardware.Device;
 }
 
-CIoTestTexture::~CIoTestTexture () = default;
+// A Width x Height RGBA8 (typeless) texture of MipCount mips on NativeDevice in COMMON, as CIoTestTexture makes it: an
+// ID3D12Resource* the caller releases with ReleaseIoTestTexture; null with the reason.
+FRT_CORE_API void* CreateIoTestTextureOn (void* NativeDevice, uint32 Width, uint32 Height, uint32 MipCount, FString* OutError)
+{
+	if (NativeDevice == nullptr || Width == 0u || Height == 0u || MipCount == 0u || MipCount > assets::MaxTextureMips)
+	{
+		SetError(OutError, FString::Format("no texture of {}x{} with {} mips on {}", Width, Height, MipCount, NativeDevice != nullptr ? "the device" : "no device"));
+		return nullptr;
+	}
+	D3D12_RESOURCE_DESC desc = {};
+	desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+	desc.Width = Width;
+	desc.Height = Height;
+	desc.DepthOrArraySize = 1u;
+	desc.MipLevels = static_cast<UINT16>(MipCount);
+	desc.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+	desc.SampleDesc.Count = 1u;
+	desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+	D3D12_HEAP_PROPERTIES heap = {};
+	heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+	ID3D12Resource* resource = nullptr;
+	// A committed resource starts zero-filled, so a write that did not land reads back as zeros.
+	const HRESULT hr = static_cast<ID3D12Device*>(NativeDevice)->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+		D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
+	if (FAILED(hr))
+	{
+		SetError(OutError, FString::Format("CreateCommittedResource of a {}x{} texture failed (0x{:08x})", Width, Height, static_cast<uint32>(hr)));
+		return nullptr;
+	}
+	return resource;
+}
+
+FRT_CORE_API void ReleaseIoTestTexture (void* Texture)
+{
+	if (Texture != nullptr)
+	{
+		static_cast<ID3D12Resource*>(Texture)->Release();
+	}
+}
+
+/**
+ * Mip of Texture (CreateIoTestTextureOn's) read back as tight rows through its device's readback queue, after that queue
+ * waited for Fence (none: nothing to wait for), at most 10 s. The texture is in COMMON and goes back to it: the copy
+ * promotes it to COPY_SOURCE, and it decays when the list completes.
+ */
+FRT_CORE_API bool ReadBackIoTestTextureMip (void* Texture, uint32 Mip, const platform::SNativeFence& Fence, std::vector<uint8>& Out, FString* OutError)
+{
+	Out.clear();
+	auto* const resource = static_cast<ID3D12Resource*>(Texture);
+	if (resource == nullptr)
+	{
+		SetError(OutError, FString("no texture"));
+		return false;
+	}
+	const D3D12_RESOURCE_DESC desc = resource->GetDesc();
+	if (Mip >= desc.MipLevels)
+	{
+		SetError(OutError, FString::Format("no mip {} in a texture of {}", Mip, desc.MipLevels));
+		return false;
+	}
+	ComPtr<ID3D12Device> device;
+	if (FAILED(resource->GetDevice(IID_PPV_ARGS(&device))))
+	{
+		SetError(OutError, FString("the texture has no device"));
+		return false;
+	}
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout = {};
+	UINT rows = 0u;
+	UINT64 rowBytes = 0u;
+	UINT64 total = 0u;
+	device->GetCopyableFootprints(&desc, Mip, 1u, 0u, &layout, &rows, &rowBytes, &total);
+
+	D3D12_HEAP_PROPERTIES heap = {};
+	heap.Type = D3D12_HEAP_TYPE_READBACK;
+	D3D12_RESOURCE_DESC bufferDesc = {};
+	bufferDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	bufferDesc.Width = total;
+	bufferDesc.Height = 1u;
+	bufferDesc.DepthOrArraySize = 1u;
+	bufferDesc.MipLevels = 1u;
+	bufferDesc.SampleDesc.Count = 1u;
+	bufferDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	ComPtr<ID3D12Resource> readback;
+	HRESULT hr = device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bufferDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+		IID_PPV_ARGS(&readback));
+	if (FAILED(hr))
+	{
+		SetError(OutError, FString::Format("the readback buffer of {} bytes could not be made (0x{:08x})", total, static_cast<uint32>(hr)));
+		return false;
+	}
+
+	FString error;
+	SCopyContext* context = GetCopyContext(device.Get(), error);
+	if (context == nullptr)
+	{
+		SetError(OutError, std::move(error));
+		return false;
+	}
+	const std::lock_guard lock(context->Mutex);
+	if (Fence.Fence != nullptr)
+	{
+		context->Queue->Wait(static_cast<ID3D12Fence*>(Fence.Fence), Fence.Value);
+	}
+	context->Allocator->Reset();
+	context->List->Reset(context->Allocator.Get(), nullptr);
+	D3D12_TEXTURE_COPY_LOCATION source = {};
+	source.pResource = resource;
+	source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+	source.SubresourceIndex = Mip;
+	D3D12_TEXTURE_COPY_LOCATION destination = {};
+	destination.pResource = readback.Get();
+	destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+	destination.PlacedFootprint = layout;
+	context->List->CopyTextureRegion(&destination, 0u, 0u, 0u, &source, nullptr);
+	context->List->Close();
+	ID3D12CommandList* lists[] = { context->List.Get() };
+	context->Queue->ExecuteCommandLists(1u, lists);
+	const uint64 value = ++context->Value;
+	context->Queue->Signal(context->Fence.Get(), value);
+	context->Fence->SetEventOnCompletion(value, context->Event);
+	if (WaitForSingleObject(context->Event, 10000u) != WAIT_OBJECT_0 || context->Fence->GetCompletedValue() < value)
+	{
+		SetError(OutError, FString::Format("the readback of mip {} did not complete in 10 s (device removed: 0x{:08x})", Mip,
+			static_cast<uint32>(device->GetDeviceRemovedReason())));
+		return false;
+	}
+
+	uint8* mapped = nullptr;
+	if (FAILED(readback->Map(0u, nullptr, reinterpret_cast<void**>(&mapped))))
+	{
+		SetError(OutError, FString("the readback buffer could not be mapped"));
+		return false;
+	}
+	Out.resize(static_cast<size_t>(rowBytes) * rows);
+	for (UINT row = 0u; row < rows; ++row)
+	{
+		std::memcpy(Out.data() + static_cast<size_t>(row) * rowBytes, mapped + layout.Offset + static_cast<size_t>(row) * layout.Footprint.RowPitch,
+			static_cast<size_t>(rowBytes));
+	}
+	const D3D12_RANGE nothingWritten = { 0u, 0u };
+	readback->Unmap(0u, &nothingWritten);
+	return true;
+}
+
+// The value a native fence (an ID3D12Fence*, as platform::SNativeFence holds it) has reached; 0 for none.
+FRT_CORE_API uint64 GetNativeFenceCompletedValue (const platform::SNativeFence& Fence)
+{
+	return Fence.Fence != nullptr ? static_cast<ID3D12Fence*>(Fence.Fence)->GetCompletedValue() : 0u;
+}
+
+
+struct CIoTestTexture::SImpl
+{
+	void* Resource = nullptr;   // an ID3D12Resource* on GetIoTestDevice()
+};
+
+CIoTestTexture::CIoTestTexture (uint32 Width, uint32 Height, uint32 MipCount)
+	: Impl(std::make_unique<SImpl>())
+{
+	Impl->Resource = CreateIoTestTextureOn(GetIoTestDevice(), Width, Height, MipCount, nullptr);
+}
+
+CIoTestTexture::~CIoTestTexture ()
+{
+	ReleaseIoTestTexture(Impl->Resource);
+}
 
 bool CIoTestTexture::IsValid () const noexcept
 {
-	return false;
+	return Impl->Resource != nullptr;
 }
 
 void* CIoTestTexture::GetNative () const noexcept
 {
-	return nullptr;
+	return Impl->Resource;
 }
 
-bool CIoTestTexture::ReadBackMip (uint32 /*Mip*/, const platform::SNativeFence& /*Fence*/, std::vector<uint8>& Out, FString* OutError)
+bool CIoTestTexture::ReadBackMip (uint32 Mip, const platform::SNativeFence& Fence, std::vector<uint8>& Out, FString* OutError)
 {
-	Out.clear();
-	if (OutError != nullptr)
-	{
-		*OutError = FString("the I/O test texture's readback arrives with D8");
-	}
-	return false;
+	return ReadBackIoTestTextureMip(Impl->Resource, Mip, Fence, Out, OutError);
 }
 }
 
