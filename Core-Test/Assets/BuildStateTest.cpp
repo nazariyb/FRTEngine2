@@ -627,8 +627,8 @@ TEST_F(BuildStateTest, AVersionTwoLogIsReadWithoutStampsAndItsOwnerRewritesItInV
 // M8 (decision 25): every entry carries the AnalyzeStamp it was built for - all 64 bits, and 0 (unknown) as 0 - through
 // an append, the index load of a reopen, Compact and ReadEntries, which on request gives each entry its KeyBlob from the
 // same read (the build service's fast path for a settings-bearing step keys with it). From version 3 a step record may
-// grow at its end: one that a later revision lengthened is read with every field this revision knows, while one cut
-// short of its stamp is no record of this version (a miss).
+// grow at its end: one that a later revision lengthened is read with every field this revision knows and kept whole by
+// Compact, while one cut short of its stamp is no record of this version (a miss).
 TEST_F(BuildStateTest, TheAnalyzeStampRoundTripsAndAStepRecordMayGrowAtItsEnd)
 {
 	FString error;
@@ -709,12 +709,15 @@ TEST_F(BuildStateTest, TheAnalyzeStampRoundTripsAndAStepRecordMayGrowAtItsEnd)
 	const uint8 later[] = { 0x05u, 'l', 'a', 't', 'e', 'r' };
 	longer.insert(longer.end(), std::begin(later), std::end(later));
 	rewrite(longer);
+	const std::vector<uint8> lengthened = ReadBytes(LogPath);   // a compacted log, the last record lengthened
 	{
 		CBuildStateLog log;
 		ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
 		ExpectSameEntry(log.Find(MakeStep(3u), EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()), mixed, true);
 		EXPECT_EQ(log.GetStats().BadRanges, 0u);
+		ASSERT_TRUE(log.Compact(&error)) << error.CStr();
 	}
+	EXPECT_EQ(ReadBytes(LogPath), lengthened) << "Compact copies each latest record whole: the later revision's field stays";
 
 	const std::vector<uint8> shorter(payload.begin(), payload.end() - 1);
 	rewrite(shorter);

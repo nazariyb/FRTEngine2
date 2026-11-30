@@ -175,7 +175,10 @@ struct SBuildStateLogStats
  * the steps whose fast path needs the stamp (an importer whose settings are all Analyze-relevant) to a worker once. A log
  * of another version is started anew, like any foreign file (no host appended to BuildState.log before M6). From version
  * 3 a step record may grow at its end: a reader takes the fields it knows and skips the rest, so a field appended after
- * AnalyzeStamp needs no version of its own.
+ * AnalyzeStamp needs no version of its own - provided it is optional. A host that does not know the field writes the
+ * step's record without it whenever it records that step again (a worker's state hit that refreshes a stamp, a rebuild,
+ * a failure), so the revision that adds it reads a record without it as the field's default, never as damage. Compact
+ * keeps the field: it copies each latest record whole.
  *
  * (integers little-endian, varint unsigned LEB128, Str = varint length + UTF-8, Hash = 20 bytes).
  * KeyBlobs are stored once per distinct blob - most steps share builder, version and settings blocks
