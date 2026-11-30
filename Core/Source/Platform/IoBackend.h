@@ -26,7 +26,8 @@
  * Cancel tags. SIoRead::CancelTag = (LoadEpoch << 32) | slot index is the only cancel key. Cancel(Mask, Value) reaches
  * every read in flight whose (CancelTag & Mask) == Value, on every queue: Cancel(~0ull, Tag) one slot's reads, Cancel(0,
  * 0) everything (the barrier's drain). A cancelled read's group fails, unless already decided (a backend decides a group
- * just before reporting it, so a Cancel in that window leaves it as decided); the others of its batch are unaffected.
+ * just before reporting it, so a Cancel in that window leaves it as decided), with SIoGroupStatus::bCancelled when
+ * nothing else failed it; the others of its batch are unaffected.
  *
  * Codecs (decision 14). A backend reads stored bytes. EIoCodec is the backend's own codec: None, or GDeflate (refused
  * until M12's paks). zstd chunks are decompressed by the decoder on a worker, never by a backend.
@@ -127,12 +128,17 @@ struct SIoRead
 // Reads of the group's first failed read (a missing file, a short read, a refused destination or codec, a cancel),
 // meaningful only when bFailed. bRefused (with bFailed): the backend will never accept that read - a destination or codec
 // it does not take, a GPU write too large to stage (M8 decision 17) - so retrying it is pointless and the load fails.
+// bCancelled (with bFailed, never with bRefused): a Cancel reached the group and nothing else failed it, so the same
+// reads issued again may succeed - the GpuTextures pool re-queues a texture whose write the barrier's CancelAll
+// cancelled, its blocks kept, where a failed or refused write fails the texture (M8 decisions 3 and 7).
 struct SIoGroupStatus
 {
 	uint32 Group = 0u;
 	bool bFailed = false;
 	uint32 FirstFailure = 0u;
-	bool bRefused = false;   // last, so the positional initializers { Group, bFailed, FirstFailure } keep their meaning
+	bool bRefused = false;     // after FirstFailure, so the positional initializers { Group, bFailed, FirstFailure } keep
+	                           // their meaning
+	bool bCancelled = false;   // last, so { Group, bFailed, FirstFailure, bRefused } keep theirs
 };
 
 /**

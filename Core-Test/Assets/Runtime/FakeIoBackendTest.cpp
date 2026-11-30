@@ -1,17 +1,18 @@
 // CFakeIoBackend's self-test (Core-Test/Assets/Runtime/FakeIoBackend.h, M6 brief S0 item 10): the test backend every
 // dispatcher and manager test relies on does what it promises - the completion order is a pure function of the seed
 // and differs between seeds; ManualStep completes nothing until asked; every group is reported exactly once and after
-// its reads landed; a cancel fails exactly the groups it reaches, and a cancelled read lands, if at all, before its
-// group's status; injected failures, missing files, short reads and GPU destinations fail their group alone; a wrapped
-// backend does the reads while the fake holds the reports; a destination freed before its group reported is a violation
-// that writes nothing - whether or not the read lands, and even when the heap has handed the address to a new block -
-// and a wrapped backend that reports a group twice, a group its batch lacks or a batch it never returned is one too.
+// its reads landed; a cancel fails exactly the groups it reaches, with bCancelled unless something else failed the group
+// too, and a cancelled read lands, if at all, before its group's status; injected failures, missing files, short reads
+// and GPU destinations fail their group alone; a wrapped backend does the reads while the fake holds the reports; a
+// destination freed before its group reported is a violation that writes nothing - whether or not the read lands, and
+// even when the heap has handed the address to a new block - and a wrapped backend that reports a group twice, a group
+// its batch lacks or a batch it never returned is one too.
 // GPU writes (M8, piece S0b): a memory-source write of a texture's chunks lands in its subresources in footprint layout,
 // a band in its rows alone; a GPU batch completes whole - its groups in group order, after its fence - in an order that
 // is a pure function of the seed; a write the backend never accepts fails its group alone with bRefused (no device, a
 // buffer destination, a file source, too large, a codec), a write of the wrong size fails unrefused; a source freed before
-// its report is a violation, and a cancel fails its group; wrapped, a batch that mixes a GPU write with reads into memory
-// is the inner backend's whole, its statuses decide the GPU write's group, and the fake lands nothing.
+// its report is a violation, and a cancel fails its group with bCancelled; wrapped, a batch that mixes a GPU write with
+// reads into memory is the inner backend's whole, its statuses decide the GPU write's group, and the fake lands nothing.
 // Seeds are fixed and printed.
 #include <gtest/gtest.h>
 
@@ -235,6 +236,8 @@ TEST(FakeIoBackend, ACancelFailsExactlyTheGroupsItReaches)
 		for (const CRecordingSink::SReport& report : reports)
 		{
 			EXPECT_EQ(report.Status.bFailed, report.Status.Group == 1u) << "group " << report.Status.Group;
+			EXPECT_EQ(report.Status.bCancelled, report.Status.Group == 1u) << "a cancel alone failed it: group " << report.Status.Group;
+			EXPECT_FALSE(report.Status.bRefused);
 			if (report.Status.bFailed)
 			{
 				EXPECT_EQ(report.Status.FirstFailure, 1u);
@@ -258,8 +261,28 @@ TEST(FakeIoBackend, ACancelFailsExactlyTheGroupsItReaches)
 	for (const CRecordingSink::SReport& report : sink.Get())
 	{
 		EXPECT_TRUE(report.Status.bFailed);
+		EXPECT_TRUE(report.Status.bCancelled) << "group " << report.Status.Group;
 	}
 	EXPECT_EQ(sink.Get().size(), 3u);
+
+	// A cancel that reaches a group something else failed too - here a short read, its first - is no bCancelled: the same
+	// reads issued again would fail again.
+	CFakeIoBackend mixed(ManualDesc(7u));
+	mixed.DisableLivenessCheckForPlainMemory();
+	mixed.AddFile("/f", Pattern(64u * 2u, 6u));
+	const HIoFile mixedFile = mixed.OpenFile("/f");
+	SBatch both = MakeBatch(mixedFile, 2u);
+	both.Reads[0].Offset = 64u * 2u - 10u;   // past the end of the file
+	both.GroupEnds = { 2u };                 // one group of both reads
+	CRecordingSink mixedSink;
+	mixed.Issue(both.Reads, both.GroupEnds, platform::EIoPriority::Normal, mixedSink);
+	mixed.Cancel(~0ull, both.Reads[1].CancelTag);
+	mixed.CompleteAll();
+	const std::vector<CRecordingSink::SReport> mixedReports = mixedSink.Get();
+	ASSERT_EQ(mixedReports.size(), 1u);
+	EXPECT_TRUE(mixedReports[0].Status.bFailed);
+	EXPECT_FALSE(mixedReports[0].Status.bCancelled) << "the short read failed it too";
+	EXPECT_EQ(mixedReports[0].Status.FirstFailure, 0u);
 }
 
 TEST(FakeIoBackend, InjectedFailuresMissingFilesShortReadsAndGpuDestinationsFailTheirGroupAlone)
@@ -880,8 +903,10 @@ TEST(FakeIoBackend, AGpuWritesSourceFreedBeforeItsReportIsAViolationAndACancelFa
 	ASSERT_EQ(reports.size(), 3u);
 	EXPECT_FALSE(reports[0].Status.bFailed);
 	EXPECT_TRUE(reports[1].Status.bFailed) << "nothing written from a freed source";
+	EXPECT_FALSE(reports[1].Status.bCancelled) << "no cancel reached it";
 	EXPECT_TRUE(reports[2].Status.bFailed) << "cancelled";
 	EXPECT_FALSE(reports[2].Status.bRefused);
+	EXPECT_TRUE(reports[2].Status.bCancelled) << "a cancel alone failed it: the same write issued again may land";
 	EXPECT_TRUE(kept.Subresources[0] == pattern);
 	EXPECT_EQ(freedTexture.WritesLanded, 0u);
 }
