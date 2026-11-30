@@ -478,14 +478,9 @@ struct CGpuTexturePool::SImpl
 			DestroyJob(Job);
 			return;
 		}
-		Uncharge(*entry, *Job);   // no GPU memory of its own any more
-		if (entry->Current == Job && entry->Replacement != nullptr)
-		{
-			// A newer texture is on its way: it becomes the owner's texture.
-			entry->Current = entry->Replacement;
-			entry->Replacement = nullptr;
-			DestroyJob(Job);
-		}
+		// The owner's texture: no GPU memory of its own any more. It stays the owner's (Failed) until a pending replacement
+		// publishes, so a reload's texture never becomes the owner's before its swap (decision 19).
+		Uncharge(*entry, *Job);
 	}
 
 	// Takes in every batch whose every group was reported since the last call (in any order: a later batch's blocks are
@@ -568,7 +563,10 @@ struct CGpuTexturePool::SImpl
 			entry->Replacement = nullptr;
 			if (old != nullptr)
 			{
-				Uncharge(*entry, *old);
+				if (old->State != EJobState::Failed)
+				{
+					Uncharge(*entry, *old);   // a failed texture gave its charge back when it failed
+				}
 				if (old->State == EJobState::Published)
 				{
 					DestroyJob(old);
@@ -580,11 +578,9 @@ struct CGpuTexturePool::SImpl
 			}
 			++Stats.Replaced;
 		}
-		else
-		{
-			PublishedIds.insert(entry->Id);
-			Stats.Published = static_cast<uint32>(PublishedIds.size());
-		}
+		// The owner's first publication may be its replacement's (its own texture was still on its way, or failed).
+		PublishedIds.insert(entry->Id);
+		Stats.Published = static_cast<uint32>(PublishedIds.size());
 	}
 
 	// Publishes every batch whose groups were all reported, front first, and stops at the first that is not.
@@ -1032,21 +1028,16 @@ void CGpuTexturePool::Admit (assets::HAsset Owner, assets::SIssueOrder Order, co
 	impl.ClaimedIds.insert(entry.Id);
 	impl.Stats.Claimed = static_cast<uint32>(impl.ClaimedIds.size());
 
-	SJob* const current = entry.Current;
-	if (current == nullptr)
+	if (entry.Current == nullptr)
 	{
-		entry.Current = job;
-	}
-	else if (current->State == EJobState::Queued || current->State == EJobState::Failed)
-	{
-		// Not on the GPU yet (or never will be): the newer texture takes its place, at its own place in issue order.
-		impl.Uncharge(entry, *current);
-		impl.DropJob(current);
 		entry.Current = job;
 	}
 	else
 	{
-		// Decision 19: written or published - a replacement, which keeps the current texture visible until it publishes.
+		// Decision 19: a replacement, whatever the state of the owner's texture (published, on its way, or failed). That
+		// texture stays the owner's until the replacement publishes, so a reload's shadow never swapped in (CancelReplacement)
+		// leaves the owner the texture its payload describes. Only a shadow admits for an owner that has a texture: the
+		// owner's own load admits once, after any Remove. A replacement still pending is superseded: the newer one wins.
 		if (entry.Replacement != nullptr)
 		{
 			impl.Uncharge(entry, *entry.Replacement);

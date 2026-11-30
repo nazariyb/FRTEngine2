@@ -24,7 +24,8 @@
 //   decodes, finalizes and publishes it again, nothing failing.
 // - Decision 19's three replacement cases: the old SRV stays until the new texture publishes; a shadow freed unswapped
 //   leaves the published texture untouched; a replacement superseded while its write is in flight leaves the old texture
-//   published and no resource leaked.
+//   published and no resource leaked. A shadow's texture never becomes the owner's before its swap: one freed unswapped
+//   while the owner's own texture still waits in the queue, or after the owner's write failed, leaves the owner its own.
 // - Decision 18: a failed or refused write fails its texture once (one LOAD001 line; a refusal of a write larger than the
 //   backend takes names [Assets] IoStagingMB); dev builds then make the generated checker, whose SRV the failed texture
 //   answers; none is made when nothing fails, and none in Release.
@@ -774,6 +775,7 @@ public:
 		{
 			Blocks.push_back(SBlock { block.GetData(), block.GetSize(), CAssetHeap::GetLiveSerial(block.GetData(), block.GetSize()) });
 		}
+		++Admits;
 		Pool.Admit(Owner, Order, Desc, Mips, std::move(Bulk));
 	}
 	void Remove (HAsset Owner) override { Pool.Remove(Owner); }
@@ -793,6 +795,7 @@ public:
 
 	CGpuTexturePool& Pool;
 	std::vector<SBlock> Blocks;
+	uint32 Admits = 0u;   // every Admit, a reload's shadow's included (each finalized texture's)
 };
 }
 
@@ -997,6 +1000,19 @@ STextureWorldDesc ManualDevWorld ()
 	desc.World.bProvider = true;
 	return desc;
 }
+
+// Completes the groups the fake was given in [First, End), or (bAllBut) every other one: a GPU batch the test holds in
+// flight while a shadow's reads complete.
+void CompleteGroups (CFakeIoBackend& Fake, uint64 First, uint64 End, bool bAllBut = false)
+{
+	for (uint64 group = 0u; group < Fake.GetIssuedGroupCount(); ++group)
+	{
+		if ((group >= First && group < End) != bAllBut)
+		{
+			(void)Fake.CompleteGroup(group);
+		}
+	}
+}
 }
 
 TEST(GpuTexturePoolTest, AReloadKeepsTheOldTexturePublishedUntilTheNewOnePublishesThenReleasesIt)
@@ -1148,6 +1164,140 @@ TEST(GpuTexturePoolTest, AReplacementSupersededWhileItsWriteIsInFlightLeavesTheO
 	EXPECT_EQ(world.Pool.GetResidentBytes(), third.Plan.FootprintBytes);
 	EXPECT_TRUE(world.Pool.IsIdle());
 	world.World.Handles = std::move(handles);
+}
+
+TEST(GpuTexturePoolTest, AShadowFreedUnswappedBeforeItsOwnersTextureWasIssuedLeavesTheOwnerItsOwnTexture)
+{
+	CTextureWorld world(ManualDevWorld());
+	CBlockWatch watch(world.Pool);
+	world.Installed.reset();
+	world.Installed.emplace(watch);
+	const SAssetId64 id = world.Add(1u, MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Srgb, 94u));
+	std::vector<CStreamableHandle> handles;
+	handles.push_back(world.Claim(id));
+	ASSERT_TRUE(world.LoadsComplete(handles, true));
+	const HAsset slot = handles[0].GetSlot();
+	ASSERT_TRUE(world.Pool.GetSlotState(slot).bQueued) << "admitted, not yet issued (no GPU tick)";
+	const uint64 charge = world.Pool.GetResidentBytes();
+
+	// v2's shadow finalizes and is admitted while v1 waits in the queue (a start-up backlog) ...
+	ChangeTexture(world, id, MakeSyntheticTexture(128u, 64u, 0u, ETextureColorSpace::Srgb, 95u));
+	world.World.Pump();
+	ASSERT_TRUE(world.World.Get().PumpUntil([&]
+	{
+		(void)world.World.Fake.CompleteAll();
+		return watch.Admits == 2u;
+	}, WaitSeconds));
+	// ... and a newer change frees it unswapped (v3's reads stay pending).
+	const SSyntheticTexture third = MakeSyntheticTexture(32u, 32u, 0u, ETextureColorSpace::Srgb, 96u);
+	ChangeTexture(world, id, third);
+	world.World.Pump();
+	EXPECT_EQ(world.Pool.GetResidentBytes(), charge) << "v2's charge went with it";
+	const size_t before = world.Device.Ops.size();
+	world.Tick();   // the queue's head is issued
+	ASSERT_EQ(CreatesSince(world.Device, before), 1u);
+	EXPECT_EQ(world.Device.Textures.back().Gpu->Width, 64u) << "the owner's own texture (v1), which its payload describes, never the freed shadow's (v2)";
+
+	// v3 then loads, swaps in and replaces it.
+	ASSERT_TRUE(world.FramesUntil([&]
+	{
+		(void)world.World.Fake.CompleteAll();
+		return watch.Admits == 3u && world.Pool.IsIdle() && world.World.Get().IsIdle();
+	}));
+	const CFakeTextureDevice::STexture* const shown = world.Device.FindBySrv(world.Pool.GetSrv(slot));
+	ASSERT_NE(shown, nullptr);
+	EXPECT_EQ(shown->Gpu->Width, 32u);
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 2u) << "v1 and v3, never v2";
+	EXPECT_EQ(world.Device.GetLiveCount(), 1u);
+	EXPECT_EQ(world.Device.CountWritesAfterRelease(), 0u);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), third.Plan.FootprintBytes);
+	EXPECT_EQ(world.Device.Violations, 0u);
+	world.World.Handles = std::move(handles);
+	world.Installed.reset();
+	world.Installed.emplace(world.Pool);
+}
+
+TEST(GpuTexturePoolTest, AnOwnersFailedWriteKeepsItsReplacementPendingSoAShadowFreedUnswappedNeverShows)
+{
+	CTextureWorld world(ManualDevWorld());
+	CBlockWatch watch(world.Pool);
+	world.Installed.reset();
+	world.Installed.emplace(watch);
+	const SSyntheticTexture first = MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Srgb, 97u);
+	const SSyntheticTexture second = MakeSyntheticTexture(128u, 64u, 0u, ETextureColorSpace::Srgb, 98u);
+	const SSyntheticTexture third = MakeSyntheticTexture(32u, 32u, 0u, ETextureColorSpace::Srgb, 99u);
+	// v1's first GPU write fails; no write of v2 or v3 has its size.
+	const uint32 failing = static_cast<uint32>(first.Chunks[1].size());
+	ASSERT_NE(second.Chunks[1].size(), failing);
+	ASSERT_NE(third.Chunks[1].size(), failing);
+	world.World.Fake.SetFaultHook([failing] (const CFakeIoBackend::SReadInfo& Read)
+	{
+		CFakeIoBackend::SReadFault fault;
+		fault.bFail = Read.Path.IsEmpty() && Read.Size == failing;
+		return fault;
+	});
+	const SAssetId64 id = world.Add(1u, first);
+	std::vector<CStreamableHandle> handles;
+	handles.push_back(world.Claim(id));
+	ASSERT_TRUE(world.LoadsComplete(handles, true));
+	const HAsset slot = handles[0].GetSlot();
+	const uint64 firstWrite = world.World.Fake.GetIssuedGroupCount();
+	world.Tick();   // v1's write in flight
+	const uint64 endFirstWrite = world.World.Fake.GetIssuedGroupCount();
+	ASSERT_EQ(endFirstWrite, firstWrite + 1u);
+
+	// v2's shadow is admitted as v1's replacement (v1 being written); it is not swapped in (no full Pump runs).
+	ChangeTexture(world, id, second);
+	world.World.Pump();
+	ASSERT_TRUE(world.World.Get().PumpUntil([&]
+	{
+		CompleteGroups(world.World.Fake, firstWrite, endFirstWrite, true);
+		return watch.Admits == 2u;
+	}, WaitSeconds));
+	// v1's write fails; the GPU tick takes the report and issues v2's write.
+	CompleteGroups(world.World.Fake, firstWrite, endFirstWrite);
+	const uint64 secondWrite = world.World.Fake.GetIssuedGroupCount();
+	world.Tick();
+	const uint64 endSecondWrite = world.World.Fake.GetIssuedGroupCount();
+	ASSERT_EQ(world.Pool.GetStats().Failed, 1u);
+	ASSERT_EQ(endSecondWrite, secondWrite + 1u) << "v2's write issued";
+
+	// A newer change frees v2's shadow unswapped (v3's reads stay pending); then v2's write reports.
+	ChangeTexture(world, id, third);
+	world.World.Pump();
+	CompleteGroups(world.World.Fake, secondWrite, endSecondWrite);
+	world.Tick();
+	const uint32 srv = world.Pool.GetSrv(slot);
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 0u) << "v2 never publishes: the owner's texture is still v1, which failed";
+#if FRT_WITH_DEV_TOOLS
+	const CFakeTextureDevice::STexture* const checker = world.Device.FindBySrv(srv);
+	ASSERT_NE(checker, nullptr);
+	EXPECT_EQ(checker->Name, FString(CheckerName)) << "the failed owner answers the checker";
+#else
+	EXPECT_EQ(srv, InvalidSrv);
+#endif
+
+	// v3 then loads, swaps in and replaces the failed texture.
+	ASSERT_TRUE(world.FramesUntil([&]
+	{
+		(void)world.World.Fake.CompleteAll();
+		return watch.Admits == 3u && world.Pool.IsIdle() && world.World.Get().IsIdle();
+	}));
+	const CFakeTextureDevice::STexture* const shown = world.Device.FindBySrv(world.Pool.GetSrv(slot));
+	ASSERT_NE(shown, nullptr);
+	EXPECT_EQ(shown->Gpu->Width, 32u);
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 1u) << "v3 alone";
+	EXPECT_EQ(world.Device.GetLiveCount(), FRT_WITH_DEV_TOOLS ? 2u : 1u) << "v3 (and the checker in dev builds)";
+	EXPECT_EQ(world.Device.CountWritesAfterRelease(), 0u);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), third.Plan.FootprintBytes);
+	const STexturePoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.Failed, 1u);
+	EXPECT_EQ(stats.Replaced, 1u);
+	EXPECT_EQ(stats.Published, 1u) << "the owner, published through its replacement";
+	EXPECT_EQ(world.Device.Violations, 0u);
+	world.World.Handles = std::move(handles);
+	world.Installed.reset();
+	world.Installed.emplace(world.Pool);
 }
 
 
