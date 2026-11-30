@@ -8,6 +8,7 @@
 #include <memory>
 #include <vector>
 
+#include "Assets/Types/TextureTypes.h"
 #include "Containers/StringMap.h"
 #include "Graphics/Render/RHI/Device.h"
 
@@ -19,13 +20,6 @@ class CWorkerPool;
 
 namespace frt::graphics
 {
-enum class ETextureColorSpace : uint8
-{
-	Srgb,       // colour data (base colour, emissive): sRGB view, mips filtered in linear space
-	Linear,     // data (metallic-roughness, occlusion)
-	Normal,     // tangent-space normal map: mips renormalised
-};
-
 /**
  * Material texture streaming.
  *
@@ -62,7 +56,7 @@ public:
 	// every texture.
 	void Shutdown ();
 
-	HTexture Request (const std::filesystem::path& Path, ETextureColorSpace ColorSpace);
+	HTexture Request (const std::filesystem::path& Path, assets::ETextureColorSpace ColorSpace);
 	uint32 GetSrv (HTexture Handle) const;
 	// Mean linear colour of the texture (top mip), available once resident. White otherwise.
 	DirectX::XMFLOAT4 GetAverageColor (HTexture Handle) const;
@@ -100,7 +94,7 @@ private:
 	struct SEntry
 	{
 		std::filesystem::path Path;
-		ETextureColorSpace ColorSpace = ETextureColorSpace::Srgb;
+		assets::ETextureColorSpace ColorSpace = assets::ETextureColorSpace::Srgb;
 		// The decode in flight; null once taken into Ready.
 		std::shared_ptr<SDecoded> Pending;
 		// The finished decode, from the slot, until it is uploaded.
@@ -112,7 +106,7 @@ private:
 	};
 
 	// On a worker: std containers and the CRT heap only.
-	static void Decode (const std::filesystem::path& Path, ETextureColorSpace ColorSpace, SDecoded& Out);
+	static void Decode (const std::filesystem::path& Path, assets::ETextureColorSpace ColorSpace, SDecoded& Out);
 	// Submits Entry's decode with a fresh slot in Entry.Pending. False when the pool dropped it at
 	// once (it is draining): the slot is done, without an answer.
 	bool SubmitDecode (SEntry& Entry);
@@ -122,13 +116,13 @@ private:
 	// Deterministic mode: pumps the pool until Entry's decode is back.
 	void WaitForDecode (SEntry& Entry);
 
-	static_assert(static_cast<size_t>(ETextureColorSpace::Normal) == 2u, "Lookup holds one map per colour space");
+	static_assert(static_cast<size_t>(assets::ETextureColorSpace::Normal) == 2u, "Lookup holds one map per colour space");
 
 	rhi::CDevice* Device = nullptr;
 	jobs::CWorkerPool* WorkerPool = nullptr;
 	uint64 DecodeGroup = 0u;
 	std::vector<std::unique_ptr<SEntry>> Entries;
-	std::array<TPathMap<HTexture>, 3> Lookup;   // per ETextureColorSpace: resolved path -> Entries index
+	std::array<TPathMap<HTexture>, 3> Lookup;   // per assets::ETextureColorSpace: resolved path -> Entries index
 	uint64 ResidentBytes = 0u;
 	bool bDeterministic = false;
 };

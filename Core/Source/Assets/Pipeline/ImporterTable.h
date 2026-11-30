@@ -33,8 +33,9 @@ struct SRegisterContext;
  * are typed by importer"). The rules engine, the meta's Settings and `explain` read a type through GetSettings: its
  * fields in declaration order with their C++ defaults as rule-file text, read from the type registry (there is no second
  * table of settings). A field marked EFieldFlags::AnalyzeRelevant (meta::AnalyzeRelevant) enters the AnalyzeHash, so an
- * edit of it re-analyzes the file: the four fields of frt.CsvTableSettings are; no Texture or Model.Gltf field is
- * (their Analyze outputs are facts of the source).
+ * edit of it re-analyzes the file: the four fields of frt.CsvTableSettings are, and since M8 every field of
+ * frt.TextureSettings (decision 25: its Analyze declares the `Variants` sub-assets, and a settings edit must reach the
+ * catalog's InputsOf so a loaded texture reloads); no Model.Gltf field is (its Analyze outputs are facts of the source).
  */
 namespace frt::assets
 {

@@ -568,7 +568,7 @@ TEST(SharedTypesTest, SettingsTypesHaveTheirM3FieldsAndDefaults)
 	const SSettingsSchema* texture = FindImporter("Texture")->GetSettings();
 	ASSERT_NE(texture, nullptr);
 	EXPECT_EQ(texture->Name, "Texture");
-	ASSERT_EQ(texture->Fields.size(), 4u);
+	ASSERT_EQ(texture->Fields.size(), 5u);
 	EXPECT_EQ(texture->Fields[0].Name, "ColorSpace");
 	EXPECT_EQ(texture->Fields[0].Default, "Srgb");
 	EXPECT_EQ(texture->Fields[0].EnumValues.size(), 3u);
@@ -577,6 +577,9 @@ TEST(SharedTypesTest, SettingsTypesHaveTheirM3FieldsAndDefaults)
 	EXPECT_EQ(texture->Fields[3].Name, "MaxSize");
 	EXPECT_EQ(texture->Fields[3].Kind, ETagType::Int64);
 	EXPECT_EQ(texture->Fields[3].Default, "0");
+	EXPECT_EQ(texture->Fields[4].Name, "Variants") << "M8 decision 26, appended";
+	EXPECT_EQ(texture->Fields[4].Kind, ETagType::String);
+	EXPECT_EQ(texture->Fields[4].Default, "");
 	EXPECT_EQ(FindSettingsField(*texture, "colorspace"), 0);
 	EXPECT_EQ(FindSettingsField(*texture, "MaxSize"), 3);
 	EXPECT_EQ(FindSettingsField(*texture, "Hierarchy"), -1);
@@ -593,12 +596,15 @@ TEST(SharedTypesTest, SettingsTypesHaveTheirM3FieldsAndDefaults)
 	EXPECT_EQ(gltf->Fields[2].Kind, ETagType::Double);
 	EXPECT_EQ(gltf->Fields[2].Default, "1");
 
-	// No Texture or Model.Gltf field changes Analyze, and an Enum field's default is one of its values.
+	// No Model.Gltf field changes Analyze, every Texture field does since M8 (decision 25), and an Enum field's default is
+	// one of its values.
+	EXPECT_TRUE(texture->bAllAnalyzeRelevant);
+	EXPECT_FALSE(gltf->bAllAnalyzeRelevant);
 	for (const SSettingsSchema* table : { texture, gltf })
 	{
 		for (const SSettingsField& field : table->Fields)
 		{
-			EXPECT_FALSE(field.bAnalyzeRelevant) << field.Name;
+			EXPECT_EQ(field.bAnalyzeRelevant, table == texture) << field.Name;
 			if (field.Kind == ETagType::Enum)
 			{
 				bool bDefaultListed = false;
@@ -644,7 +650,8 @@ TEST(SharedTypesTest, AnalyzeStampIsXxh3OfTheVersionAndTheLittleEndianHash)
 	EXPECT_EQ(MakeAnalyzeStamp(SGuid(), 0u), 0x743DF94EE4C78A2Aull);
 
 	EXPECT_NE(MakeAnalyzeStamp(*version, 1u), MakeAnalyzeStamp(*version, 0u));
-	EXPECT_EQ(FindImporter("Texture")->AnalyzeVersion, *version);
+	// That GUID was the Texture importer's from M3 to M7; M8's Analyze declares variants (decision 25): a new one.
+	EXPECT_EQ(FindImporter("Texture")->AnalyzeVersion, SGuid::Parse("99f8af0eb39542119d481c8a22ad29f5").value_or(SGuid {}));
 }
 
 

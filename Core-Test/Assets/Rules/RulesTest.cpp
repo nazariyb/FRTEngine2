@@ -606,7 +606,8 @@ TEST(RulesEngine, FieldsTakeTheFirstMatchingRuleDeepestFileFirstWithProvenance)
 	{
 		EXPECT_EQ(cheap.Settings.Values[i].Text, bark.Settings.Values[i].Text);
 	}
-	EXPECT_EQ(cheap.Settings.AnalyzeHash, 0u) << "no M3 setting is Analyze-relevant";
+	EXPECT_EQ(cheap.Settings.AnalyzeHash, bark.Settings.AnalyzeHash) << "the same Analyze-relevant values without provenance";
+	EXPECT_NE(cheap.Settings.AnalyzeHash, 0u) << "every texture setting is Analyze-relevant since M8 (decision 25)";
 }
 
 TEST(RulesEngine, FinalStopsOuterFilesAndSettingsBeatPresetsInsideOneRule)
@@ -1306,19 +1307,28 @@ TEST(RulesEngine, TheRulesBasisOfAProjectSnapshotFollowsTheEngineFile)
 
 TEST(RulesEngine, ASelectorRulesPresetWithoutAnalyzeRelevantFieldsBindsCleanly)
 {
-	// No M3 setting is Analyze-relevant, so the RULE001 for one reached through a Type or Label rule's preset cannot
-	// fire on the shipped tables; this pins the clean case (the bind-time check adds nothing).
+	// No Model.Gltf setting is Analyze-relevant, so a Type or Label rule's preset of one binds cleanly (the bind-time check
+	// adds nothing). Every texture setting is since M8 (decision 25): the same through a texture preset is the RULE001
+	// that names the preset, and the setting is not applied.
 	SEngineFixture fixture("SelectorPreset");
-	fixture.Tree.WriteProjectRules("FormatVersion: 1\nPresets:\n  Texture/Proto: { MaxSize: 256 }\n");
+	fixture.Tree.WriteProjectRules("FormatVersion: 1\nPresets:\n  Model.Gltf/Proto: { ScaleFactor: 2 }\n  Texture/Proto: { MaxSize: 256 }\n");
 	CRulesEngine& engine = fixture.Start();
 	const auto project = fixture.Open("/Project");
 	std::vector<SDiagnostic> diagnostics;
-	const auto art = fixture.Enter(project, "/Project/Art", FStringView("FormatVersion: 1\nRules:\n  - { Type: frt.Texture, Preset: Texture/Proto }\n"),
-		&diagnostics);
+	const auto models = fixture.Enter(project, "/Project/Models",
+		FStringView("FormatVersion: 1\nRules:\n  - { Type: frt.Model, Preset: Model.Gltf/Proto }\n"), &diagnostics);
 	EXPECT_TRUE(diagnostics.empty()) << DescribeDiagnostics(diagnostics).CStr();
 	SFileFacts facts;
+	facts.Type = reflect::core_types::Get().Model;
+	EXPECT_EQ(FindSetting(engine.ResolveFile(*models, "/Project/Models/A.gltf", facts), "ScaleFactor"), "2");
+
+	diagnostics.clear();
+	const auto art = fixture.Enter(project, "/Project/Art", FStringView("FormatVersion: 1\nRules:\n  - { Type: frt.Texture, Preset: Texture/Proto }\n"),
+		&diagnostics);
+	ASSERT_EQ(CountCode(diagnostics, Rule001), 1u) << DescribeDiagnostics(diagnostics).CStr();
+	EXPECT_TRUE(diagnostics[0].Message.Contains("'MaxSize' through the preset 'Texture/Proto'")) << diagnostics[0].Message.CStr();
 	facts.Type = reflect::core_types::Get().Texture;
-	EXPECT_EQ(FindSetting(engine.ResolveFile(*art, "/Project/Art/A.png", facts), "MaxSize"), "256");
+	EXPECT_EQ(FindSetting(engine.ResolveFile(*art, "/Project/Art/A.png", facts), "MaxSize"), "0") << "refused: the default stands";
 }
 
 TEST(RulesEngine, LoadsOfTheMountFilesAreSerialised)
@@ -1502,7 +1512,7 @@ TEST(RulesEngine, AMetaAppliesLastAndNamesItselfInTheProvenance)
 	EXPECT_EQ(FindProvenance(withMeta, "ColorSpace")->Line, 2u);
 	EXPECT_TRUE(FindProvenance(withMeta, "Mips")->File.IsEmpty()) << "the importer's default stands";
 	EXPECT_NE(FindProvenance(withMeta, "Labels.Hero"), nullptr);
-	EXPECT_EQ(withMeta.Settings.AnalyzeHash, plain.Settings.AnalyzeHash) << "no Texture setting is Analyze-relevant";
+	EXPECT_NE(withMeta.Settings.AnalyzeHash, plain.Settings.AnalyzeHash) << "every Texture setting is Analyze-relevant since M8 (decision 25)";
 
 	// A Label rule matches the meta's labels (under the fold), never a rule's.
 	SAssetMeta labelled;

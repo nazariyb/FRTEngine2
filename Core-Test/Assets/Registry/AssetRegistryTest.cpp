@@ -435,12 +435,19 @@ TEST(AssetRegistry, AFolderRuleEditReAnalyzesOnlyChangedStampsAndReEvaluatesOnly
 	SOpen writer;
 	writer.bWriter = true;
 
-	// A settings edit (ColorSpace is not Analyze-relevant in M3): the folder's two textures re-evaluated, none analyzed.
+	// A labels edit (no setting): the folder's two textures re-evaluated, none analyzed.
+	frt::test::rules::WriteFile(tree.FolderRules(), "FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Labels: [ Листя ] }\n");
+	const SRun labels = RunOnce(pool, tree.Project(), writer);
+	EXPECT_EQ(labels.Counters.Analyzed, 0u);
+	EXPECT_EQ(labels.Counters.Hashed, 0u);
+	EXPECT_EQ(labels.Counters.ReEvaluated, 2u) << "only the records in the folder's interval";
+
+	// A settings edit: since M8 every texture setting is Analyze-relevant (decision 25), so the folder's two textures are
+	// analyzed again (in M3 a ColorSpace edit only re-evaluated them).
 	frt::test::rules::WriteFile(tree.FolderRules(), "FormatVersion: 1\nRules:\n  - { Match: \"*.png\", For: Texture, Settings: { ColorSpace: Linear } }\n");
 	const SRun colorSpace = RunOnce(pool, tree.Project(), writer);
-	EXPECT_EQ(colorSpace.Counters.Analyzed, 0u);
+	EXPECT_EQ(colorSpace.Counters.Analyzed, 2u) << "exactly the folder's two textures";
 	EXPECT_EQ(colorSpace.Counters.Hashed, 0u);
-	EXPECT_EQ(colorSpace.Counters.ReEvaluated, 2u) << "only the records in the folder's interval";
 
 	// An importer switch changes the AnalyzeStamp: exactly those two PNGs analyzed again, now frt.Raw.
 	frt::test::rules::WriteFile(tree.FolderRules(), "FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Importer: Raw }\n");
@@ -808,8 +815,8 @@ TEST(AssetRegistry, AWatcherSequenceEndsInTheDumpOfAFreshScan)
 	}
 	settle("burst");
 	const uint64 analyzed = registry->GetCounters().Analyzed;
-	frt::test::rules::WriteFile(tree.FolderRules(),                             // a folder rule that changes no stamp
-		"FormatVersion: 1\nRules:\n  - { Match: \"*.png\", For: Texture, Settings: { ColorSpace: Linear } }\n");
+	frt::test::rules::WriteFile(tree.FolderRules(),                             // a folder rule that changes no stamp (a label;
+		"FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Labels: [ Листя ] }\n");   // since M8 a texture setting would)
 	settle("folder settings");
 	EXPECT_EQ(registry->GetCounters().Analyzed, analyzed);
 	frt::test::rules::WriteFile(tree.FolderRules(), "FormatVersion: 1\nRules:\n  - { Match: \"*.png\", Importer: Raw }\n");   // one that does

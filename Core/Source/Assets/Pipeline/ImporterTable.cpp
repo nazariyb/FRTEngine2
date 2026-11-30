@@ -12,6 +12,7 @@
 #include "Assets/AssetTypes.h"
 #include "Assets/Pipeline/Builders/AssetBuilder.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
+#include "Assets/Types/TextureTypes.h"
 #include "Platform/ModuleImage.h"
 #include "Hash/StableHash.h"
 #include "Log/Log.h"
@@ -22,13 +23,19 @@
 /**
  * The importers' settings types (§7.5; M5 decision 8): plain reflected structs of role ImporterSettings, registered as
  * Core types after every other one (RegisterImporterSettingsTypes). Field order, names, defaults and enum entry names are
- * M3's settings tables exactly, so every AnalyzeHash, AnalyzeStamp, RulesHash and the settings part of the rules
- * semantics hash stay what they were; frt.CsvTableSettings is new with DataTable.Csv (M5 decision 7), and its four
- * fields are Analyze-relevant: they decide how the CSV is read and which row type gathers it.
+ * M3's settings tables, so every Model.Gltf AnalyzeHash and AnalyzeStamp stayed what it was; frt.CsvTableSettings is new
+ * with DataTable.Csv (M5 decision 7), and its four fields are Analyze-relevant: they decide how the CSV is read and which
+ * row type gathers it.
+ *
+ * frt.TextureSettings since M8 (decisions 21, 25, 26): ColorSpace is the one colour-space enum (assets::ETextureColorSpace,
+ * Assets/Types/TextureTypes.h, still reflected as frt.TextureColorSpace with its entry names), every field is
+ * Analyze-relevant - so a rule or meta edit of any of them changes the record's AnalyzeStamp, re-analyzes the file (a
+ * header prefix read) and reaches the catalog's InputsOf, and the build service may take a texture step's main-thread
+ * fast path (SSettingsSchema::bAllAnalyzeRelevant) - and Variants is appended: the space-separated colour spaces the
+ * file is also built in, each a `variant:<Space>` sub-asset (ParseTextureVariants).
  */
 namespace frt::assets::importer_settings
 {
-enum class ETextureColorSpace : uint8 { Srgb, Linear, Normal };
 enum class ETextureMips : uint8 { Box, None };
 enum class ETextureCompression : uint8 { None };
 enum class EGltfHierarchy : uint8 { Flatten, Preserve };
@@ -40,6 +47,7 @@ struct STextureSettings
 	ETextureMips Mips = ETextureMips::Box;
 	ETextureCompression Compression = ETextureCompression::None;
 	int64 MaxSize = 0;                     // 0: the source's size
+	FString Variants;                      // space-separated colour spaces besides ColorSpace (M8 decision 26); empty: none
 };
 
 struct SGltfSettings
@@ -60,10 +68,10 @@ struct SCsvTableSettings
 };
 }
 
-FRT_DECLARE_ENUM_REFLECTION(frt::assets::importer_settings::ETextureColorSpace,
-	FRT_ENUM_ENTRY(frt::assets::importer_settings::ETextureColorSpace, Srgb),
-	FRT_ENUM_ENTRY(frt::assets::importer_settings::ETextureColorSpace, Linear),
-	FRT_ENUM_ENTRY(frt::assets::importer_settings::ETextureColorSpace, Normal));
+FRT_DECLARE_ENUM_REFLECTION(frt::assets::ETextureColorSpace,
+	FRT_ENUM_ENTRY(frt::assets::ETextureColorSpace, Srgb),
+	FRT_ENUM_ENTRY(frt::assets::ETextureColorSpace, Linear),
+	FRT_ENUM_ENTRY(frt::assets::ETextureColorSpace, Normal));
 FRT_DECLARE_ENUM_REFLECTION(frt::assets::importer_settings::ETextureMips,
 	FRT_ENUM_ENTRY(frt::assets::importer_settings::ETextureMips, Box),
 	FRT_ENUM_ENTRY(frt::assets::importer_settings::ETextureMips, None));
@@ -76,7 +84,7 @@ FRT_DECLARE_ENUM_REFLECTION(frt::assets::importer_settings::EGltfTangents,
 	FRT_ENUM_ENTRY(frt::assets::importer_settings::EGltfTangents, Generate),
 	FRT_ENUM_ENTRY(frt::assets::importer_settings::EGltfTangents, Import));
 
-FRT_DECLARE_TYPE(frt::assets::importer_settings::ETextureColorSpace, "frt.TextureColorSpace");
+FRT_DECLARE_TYPE(frt::assets::ETextureColorSpace, "frt.TextureColorSpace");
 FRT_DECLARE_TYPE(frt::assets::importer_settings::ETextureMips, "frt.TextureMips");
 FRT_DECLARE_TYPE(frt::assets::importer_settings::ETextureCompression, "frt.TextureCompression");
 FRT_DECLARE_TYPE(frt::assets::importer_settings::EGltfHierarchy, "frt.GltfHierarchy");
@@ -86,10 +94,11 @@ FRT_DECLARE_TYPE(frt::assets::importer_settings::SGltfSettings, "frt.GltfSetting
 FRT_DECLARE_TYPE(frt::assets::importer_settings::SCsvTableSettings, "frt.CsvTableSettings");
 
 FRT_REFLECT_STRUCT(frt::assets::importer_settings::STextureSettings, meta::ImporterSettings)
-	FRT_FIELD(ColorSpace)
-	FRT_FIELD(Mips)
-	FRT_FIELD(Compression)
-	FRT_FIELD(MaxSize)
+	FRT_FIELD(ColorSpace, meta::AnalyzeRelevant)
+	FRT_FIELD(Mips, meta::AnalyzeRelevant)
+	FRT_FIELD(Compression, meta::AnalyzeRelevant)
+	FRT_FIELD(MaxSize, meta::AnalyzeRelevant)
+	FRT_FIELD(Variants, meta::AnalyzeRelevant)
 FRT_REFLECT_END()
 
 FRT_REFLECT_STRUCT(frt::assets::importer_settings::SGltfSettings, meta::ImporterSettings)
@@ -174,7 +183,7 @@ static_assert(FStringView(CsvTableSettings) == FStringView(reflect::TTypeTraits<
 // asset type (EAssetTypeIndex, fixed for Core's types); the record's reflected type is that asset type's own
 // (GetReflectedTypeOf, which resolves to core_types for every Core asset type but frt.DataAsset).
 constexpr SImporterDesc Importers[] = {
-	{ "Texture", TextureExtensions, VersionGuid("8615e3393e8f45ea9aa1ba548b0997ef"), EAssetTypeIndex::Texture, TextureSettings, true },
+	{ "Texture", TextureExtensions, VersionGuid("99f8af0eb39542119d481c8a22ad29f5"), EAssetTypeIndex::Texture, TextureSettings, true },
 	{ "Model.Gltf", GltfExtensions, VersionGuid("2e2fa2692148404ebbc0546488623604"), EAssetTypeIndex::Model, GltfSettings, true },
 	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cab1f5e01864459ebad2bf6a511b0a38"), EAssetTypeIndex::Material, {}, true },
 	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("35d327fabae74e13bb20019f0b971488"), EAssetTypeIndex::InputActionMap, {}, true },
