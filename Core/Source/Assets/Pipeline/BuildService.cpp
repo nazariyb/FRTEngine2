@@ -2153,6 +2153,8 @@ struct CBuildService::SImpl
 				{
 					log::Warning(log::Assets, "transient build of {}: {}", runIt->second->Plan.AssetMountPath, line);
 				}
+				// An upstream it found unreadable is rebuilt for the next edit's build (M8 decision 2); this one is not run again.
+				ApplyUpstreamRepairs();
 			}
 		}
 		// The latest pending edit builds next.
