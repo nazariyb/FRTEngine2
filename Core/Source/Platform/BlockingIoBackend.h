@@ -28,9 +28,10 @@ namespace frt::platform
  * Issue reads every request of the batch, in order, ranged into its CPU destination with buffered positional reads
  * (64-bit offsets, no 2 GB cap; a read is at most 4 GiB - 1 bytes, as SIoRead::Size says), and calls the sink once with
  * every group's status before it returns - on the calling thread, which is all that differs from the asynchronous
- * backend (decision 16). It decompresses nothing (decision 14): a GPU destination (M8), a memory source (M8),
- * EIoCodec::GDeflate (M12) or a RawSize that differs from Size fails its group with a logged message, as does a read of
- * a handle it does not hold, a missing destination or a short read; the rest of a failed group is not read, and its
+ * backend (decision 16). It decompresses nothing (decision 14) and refuses what it will never read: a GPU destination
+ * (M8), a memory source (M8), EIoCodec::GDeflate (M12), a RawSize that differs from Size or a missing destination fails
+ * its group with SIoGroupStatus::bRefused (M8 decision 17) and a logged message; a read of a handle it does not hold or
+ * a short read fails its group with the message alone, unrefused. The rest of a failed group is not read, and its
  * destinations are left as they were. A group is reported exactly once, and nothing of the batch is touched after the
  * sink returns. Different threads may Issue at once on different files (the tests do); a file is read by one Issue at a
  * time, as the dispatcher's owner thread guarantees.

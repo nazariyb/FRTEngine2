@@ -224,7 +224,10 @@ public:
 
 	// What the direct queue Waits on before using Batch's GPU destinations (M8 decisions 6, 9): the batch's fence and
 	// value, already reached once the batch is reported (see "The GPU-batch contract") and still given after that report,
-	// when the GpuTextures pool publishes. False for a batch that wrote no GPU destination.
+	// when the GpuTextures pool publishes, a few frames later at most. Not forever: the DirectStorage backend keeps the
+	// fences of its latest 4096 reported GPU batches (KeptGpuFences) and drops all of them when its GPU queues go (a
+	// detach, or a move to another device). False for a batch that wrote no GPU destination, or whose fence is no longer
+	// kept.
 	virtual bool GetGpuFence (HIoBatch Batch, SNativeFence& Out) const = 0;
 
 	[[nodiscard]] virtual SIoBackendStats GetStats () const = 0;
