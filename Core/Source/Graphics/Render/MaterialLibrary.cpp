@@ -72,6 +72,42 @@ memory::TRefShared<SMaterial> MakeTransient (const std::filesystem::path& Materi
 	return memory::NewShared<SMaterial>(std::move(live));
 }
 
+// Decision 10, as fixed after the M7 review (F5): Default with every relative texture string made absolute against the
+// folder of the path the caller asked for, which is what a caller's relative strings mean (SRenderModel::LoadFromFile's
+// defaults are relative to the model's folder, beside the <stem>_mat<N> path it asks for). A field the asset does not
+// decide then names one file whatever SourcePath is - the material's current file in dev, which after a move through
+// FormerPaths is in another folder, or the requested path in Release - and ResolveTexturePath gives that absolute string
+// back lexically normal: where the requested and current folders are one, byte for byte what it gave the relative string.
+SMaterial AnchorTexturePaths (const SMaterial& Default, const std::filesystem::path& MaterialPath)
+{
+	SMaterial anchored = Default;
+	std::filesystem::path requested = MaterialPath;
+	if (requested.is_relative())
+	{
+		std::error_code ec;
+		std::filesystem::path absolute = std::filesystem::absolute(requested, ec);
+		if (!ec)
+		{
+			requested = std::move(absolute);
+		}
+	}
+	const std::filesystem::path folder = requested.parent_path();
+	for (FString* field : { &anchored.BaseColorTexturePath, &anchored.MetallicRoughnessTexturePath, &anchored.NormalTexturePath,
+		&anchored.OcclusionTexturePath, &anchored.EmissiveTexturePath })
+	{
+		if (field->IsEmpty())
+		{
+			continue;
+		}
+		const std::filesystem::path path = field->View().ToPath();
+		if (path.is_relative() && !folder.empty())
+		{
+			*field = FString::FromPath((folder / path).lexically_normal());
+		}
+	}
+	return anchored;
+}
+
 #if FRT_WITH_DEV_TOOLS
 // The GUID a requested material path names, for the material-use recording (M7 decision 9): the path as a mount path,
 // resolved through the attached asset manager (CAssetManager::Resolve: FormerPaths followed), then the dev registry's
@@ -345,7 +381,10 @@ memory::TRefShared<SMaterial> CMaterialLibrary::SImpl::LoadAttached (const std::
 	}
 	NoteFormerSpelling(key, mountPath->View(), *id);
 
-	// Decision 10: the material's current file in dev, the requested path in Release (only its directory is ever read).
+	// Decision 10: the material's current file in dev, the requested path in Release, for tools (the smoke's edit). No
+	// texture resolves against it: the default's relative texture strings are made absolute against the requested path's
+	// folder first (AnchorTexturePaths), so dev and Release open the same files after a move. The material-use recording
+	// took the default as the caller passed it (LoadOrCreateMaterial).
 	std::filesystem::path sourcePath = MaterialPath;
 #if FRT_WITH_DEV_TOOLS
 	if (std::filesystem::path current = FindCurrentFile(assets, *id); !current.empty())
@@ -357,7 +396,7 @@ memory::TRefShared<SMaterial> CMaterialLibrary::SImpl::LoadAttached (const std::
 	// Decision 5: one live object per GUID, created now with the caller's default (the first default wins), the id in the
 	// stage's Global set (decision 6) and requested; inside a loading phase it returns at once and the phase's end
 	// completes it, outside one it waits for that load, counted as a synchronous load (LOAD002 under SyncLoadPolicy=Fail).
-	memory::TRefShared<SMaterial> live = Attached.Bridge->RegisterDefault(*id, Default, sourcePath);
+	memory::TRefShared<SMaterial> live = Attached.Bridge->RegisterDefault(*id, AnchorTexturePaths(Default, MaterialPath), sourcePath);
 	if (Requested.insert(id->Value).second)
 	{
 #if FRT_WITH_DEV_TOOLS

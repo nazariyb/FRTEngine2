@@ -10,7 +10,11 @@
 // - decided textures become absolute files through the installed IRawFilePaths (empty when nothing resolves the id, or
 //   for a null reference, which overrides the default's texture); undecided ones keep the default's string;
 // - a handle to a material whose build fails holds the Failed placeholder, whose GPU table row equals the GPU scene's slot
-//   0, with one LOAD001 line naming the referrer chain, while the façade's live object keeps the caller's default.
+//   0, with one LOAD001 line naming the referrer chain, while the façade's live object keeps the caller's default;
+// - the GPU scene's regression check (CGpuScene::CheckMaterialEntries, decision 24; dev builds) compares the entries of
+//   the bridge's live materials that the checked Update drew and counts the others as undrawn: a material no longer drawn
+//   that reloads leaves it clean, and a drawn material with a wrong table row fails it (not in Headless, which has no GPU
+//   scene).
 // Each test installs its own bridge (a scoped one, or the stage's); none is left installed. The bridge's unit cases run in
 // every configuration (it is compiled into Release); the stage's need the dev pipeline.
 #include <gtest/gtest.h>
@@ -18,6 +22,7 @@
 #include "TestCommon.h"
 
 #include <filesystem>
+#include <initializer_list>
 #include <memory>
 #include <unordered_map>
 
@@ -34,6 +39,10 @@
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/MaterialData.h"
 #include "Reflect/TypeRegistry.h"
+
+#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+#include "Graphics/Render/Scene/GpuScene.h"
+#endif
 
 using namespace frt;
 using namespace frt::graphics;
@@ -267,6 +276,103 @@ TEST(MaterialBridgeTest, ThePlaceholderOfAMaterialSlotHasTheGpuScenesSlotZeroRow
 		&& failed->EmissiveTexturePath.IsEmpty()) << "no texture, as slot 0 has none";
 	EXPECT_NE(RowOf(SMaterial {}), SlotZeroRow()) << "the check can fail: SMaterial{}'s row is not slot 0's";
 }
+
+
+// The GPU scene is not compiled into Headless Core (Premake/Projects/core.lua).
+#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+namespace frt::test
+{
+// The fixture CGpuScene befriends (Graphics/Render/Scene/GpuScene.h): an Update's work on the material entries without a
+// device, in Update's order - the next update number, slot 0 while the table is empty, EnsureMaterial for each drawn
+// material in the table's two passes (the second only when the first dirtied the table), the table's upload clearing the
+// dirty flag - then the check a requested Update runs as its last step. Drawn materials have no texture, so no texture
+// request reaches the scene's (uninitialized) texture manager.
+class CGpuSceneTestAccess
+{
+public:
+	static graphics::CGpuScene::SMaterialEntriesCheck Update (graphics::CGpuScene& Scene, std::initializer_list<const SMaterial*> Drawn)
+	{
+		++Scene.FrameNumber;
+		Scene.bMaterialVersionChanged = false;
+		if (Scene.MaterialTable.empty())
+		{
+			Scene.MaterialTable.push_back({});
+		}
+		bool bChanged = false;
+		for (uint32 pass = 0u; pass < 2u; ++pass)
+		{
+			for (const SMaterial* material : Drawn)
+			{
+				(void)Scene.EnsureMaterial(material, bChanged);
+			}
+			if (!Scene.bMaterialTableDirty)
+			{
+				break;
+			}
+		}
+		Scene.bMaterialTableDirty = false;
+		return Scene.CheckMaterialEntries();
+	}
+
+	// Material's row of the table, for a test to spoil as a regression would.
+	static gpu::SMaterialData& TableRow (graphics::CGpuScene& Scene, const SMaterial& Material)
+	{
+		return Scene.MaterialTable[Scene.MaterialEntries.at(&Material).Index];
+	}
+};
+}
+
+
+// Decision 24's check after the M7 review (F6): the GPU scene never erases a material entry and brings one up to date only
+// in an Update that draws its material, so the check compares only the entries the checked Update drew, and counts the
+// others as undrawn. A material drawn once, then no longer drawn, then reloaded (Version + 1) leaves the check clean; a
+// drawn material whose table row is wrong still fails it; drawn again, the reloaded material's entry catches up and is
+// compared.
+TEST(MaterialBridgeTest, TheGpuScenesEntriesCheckLeavesAnUndrawnReloadedMaterialOutAndStillFailsADrawnWrongRow)
+{
+	FRT_TEST_MEMORY_POOL();
+	using test::CGpuSceneTestAccess;
+	const assets::CScopedMaterialBridge bridge;
+	SMaterial factorsOnly;
+	factorsOnly.Roughness = 0.9f;
+	factorsOnly.Metallic = 0.1f;
+	const memory::TRefShared<SMaterial> drawn = bridge->RegisterDefault(Id(1u), factorsOnly, "C:/Drawn.frt");
+	const memory::TRefShared<SMaterial> dropped = bridge->RegisterDefault(Id(2u), factorsOnly, "C:/Dropped.frt");
+	graphics::CGpuScene scene;
+
+	graphics::CGpuScene::SMaterialEntriesCheck check = CGpuSceneTestAccess::Update(scene, { drawn.GetRawIgnoringLifetime(), dropped.GetRawIgnoringLifetime() });
+	EXPECT_EQ(check.Checked, 2u);
+	EXPECT_EQ(check.Undrawn, 0u);
+	EXPECT_EQ(check.Mismatched, 0u) << check.FirstMismatch.CStr();
+
+	// Its last instance goes away, then it reloads: nothing draws its entry, which keeps the Version it was drawn with.
+	(void)CGpuSceneTestAccess::Update(scene, { drawn.GetRawIgnoringLifetime() });
+	SMaterialData data;
+	data.Roughness = 0.25f;
+	const uint32 version = dropped->Version;
+	(void)bridge->ApplyAsset(Id(2u), data, GetMaterialLeafBit(EMaterialLeaf::Roughness), {});
+	ASSERT_EQ(dropped->Version, version + 1u);
+	check = CGpuSceneTestAccess::Update(scene, { drawn.GetRawIgnoringLifetime() });
+	EXPECT_EQ(check.Mismatched, 0u) << "an undrawn material's stale entry is no failure: " << check.FirstMismatch.CStr();
+	EXPECT_EQ(check.Checked, 1u) << "only the drawn material compared";
+	EXPECT_EQ(check.Undrawn, 1u) << "the undrawn one counted apart";
+
+	// A drawn material's row spoiled, as a missed table write would leave it: the check still fails it.
+	CGpuSceneTestAccess::TableRow(scene, *drawn).Roughness = 0.5f;
+	check = CGpuSceneTestAccess::Update(scene, { drawn.GetRawIgnoringLifetime() });
+	EXPECT_EQ(check.Mismatched, 1u);
+	EXPECT_EQ(check.Checked, 1u);
+	EXPECT_TRUE(check.FirstMismatch.Contains("table row")) << check.FirstMismatch.CStr();
+
+	// Drawn again, the reloaded material's entry catches up (its Version moved, so the table is written again) and is
+	// compared with the other.
+	check = CGpuSceneTestAccess::Update(scene, { drawn.GetRawIgnoringLifetime(), dropped.GetRawIgnoringLifetime() });
+	EXPECT_EQ(check.Checked, 2u);
+	EXPECT_EQ(check.Undrawn, 0u);
+	EXPECT_EQ(check.Mismatched, 0u) << check.FirstMismatch.CStr();
+	EXPECT_EQ(CGpuSceneTestAccess::TableRow(scene, *dropped).Roughness, 0.25f);
+}
+#endif
 
 
 #if FRT_WITH_DEV_TOOLS

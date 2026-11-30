@@ -15,6 +15,11 @@
 #include "Shared/SceneData.h"
 
 
+namespace frt::test
+{
+class CGpuSceneTestAccess;   // Core-Test's fixture: an Update's material entries without a device (MaterialBridgeTest)
+}
+
 namespace frt::graphics
 {
 struct SRenderModel;
@@ -153,15 +158,20 @@ public:
 	/**
 	 * The GPU side of the material bridge's regression check (asset-manager M7 decision 24; dev builds), reading only: for
 	 * every live material the installed bridge holds that has an entry here (keys the bridge does not hold, FromMesh's
-	 * transient materials among them, are skipped: decision 46), the entry's Version equals the material's and its table
-	 * row equals what WriteMaterialData writes for the material's current values, texture indices aside. Exact only at the
-	 * end of an Update, which RequestMaterialEntriesCheck asks for: entries exist only after one, and from the next frame's
-	 * Pump on a reload's Finalize may write a material no Update has seen yet. Checked counts the entries compared,
-	 * Mismatched those that differ, FirstMismatch names the first.
+	 * transient materials among them, are skipped: decision 46) and that the last Update drew - its EnsureMaterial ran in
+	 * that Update - the entry's Version equals the material's and its table row equals what WriteMaterialData writes for
+	 * the material's current values, texture indices aside. An entry the last Update did not draw is not compared: entries
+	 * are never erased and only a drawn material's entry is brought up to date, so a material no instance draws any more
+	 * keeps the Version it was last drawn with after it reloads, and no geometry reads its row. Exact only at the end of
+	 * an Update, which RequestMaterialEntriesCheck asks for: entries exist only after one, and from the next frame's Pump
+	 * on a reload's Finalize may write a material no Update has seen yet. Checked counts the entries compared, Undrawn the
+	 * live bridge materials' entries left out as not drawn, Mismatched the compared ones that differ, FirstMismatch names
+	 * the first.
 	 */
 	struct SMaterialEntriesCheck
 	{
 		uint32 Checked = 0u;
+		uint32 Undrawn = 0u;
 		uint32 Mismatched = 0u;
 		FString FirstMismatch;
 	};
@@ -216,6 +226,9 @@ public:
 	bool bPortalWeightedLightSelection = true;
 
 private:
+	// Core-Test: drives EnsureMaterial and the check as an Update does, without a device.
+	friend class frt::test::CGpuSceneTestAccess;
+
 	struct SModelEntry
 	{
 		uint64 ModelIdentity = 0u;               // SRenderModel::Identity: the address may be reused
@@ -251,6 +264,9 @@ private:
 	{
 		uint32 Index = 0u;
 		uint32 Version = 0u;
+		// The Update (FrameNumber) whose EnsureMaterial last saw the entry's material, the last that drew it: only an entry
+		// of the Update a check ends is compared (CheckMaterialEntries).
+		uint64 EnsuredUpdate = 0u;
 		CTextureManager::HTexture BaseColor = CTextureManager::InvalidHandle;
 		CTextureManager::HTexture Normal = CTextureManager::InvalidHandle;
 		CTextureManager::HTexture MetallicRoughness = CTextureManager::InvalidHandle;

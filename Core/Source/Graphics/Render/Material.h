@@ -51,9 +51,11 @@ enum class ECompareFunc : uint8
  * glTF 2.0 metallic-roughness material (plus the engine's raster state).
  *
  * Pure asset data: the GPU side (texture uploads, the material table entry) is owned by the
- * renderer's GPU scene, which watches Version to know when to re-upload. Texture paths are
- * stored as authored (relative to the material file); Resolve*TexturePath gives the absolute
- * path the loader should open.
+ * renderer's GPU scene, which watches Version to know when to re-upload. A texture path is
+ * absolute or relative to SourcePath's folder; Resolve*TexturePath gives the absolute path the
+ * loader should open. A material the material library loads from an asset holds absolute ones
+ * (the files of the textures its asset decides, and the caller default's relative strings made
+ * absolute against the requested path's folder); a transient one keeps the default's strings.
  */
 struct FRT_CORE_API SMaterial
 {

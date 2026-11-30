@@ -4,6 +4,10 @@
 //   the material; outside one it waits for that load, counted as a synchronous load (LOAD002 under SyncLoadPolicy=Fail);
 // - every spelling of one material - its path, a former path (FormerPaths), another case - is one GUID and one object, and
 //   a spelling that is not the file's current one is a REF006 notice, once, at Verbose;
+// - a texture the asset does not decide names the file the caller's relative string means beside the path it asked for
+//   (decision 10), wherever the material's document now lives: a model's material document moved to another folder
+//   resolves the model's default texture as an unmoved one does, which is what Release resolves (SourcePath stays the
+//   current file); unmoved, the resolved path is byte for byte the one SourcePath's folder gave;
 // - a path that resolves to nothing never writes: a standalone caller gets LOAD001 once and a transient built from its
 //   default (shared by repeated calls), a model's caller one Info line and no code; the project's files are unchanged;
 // - a detached library hands out cached transients of the caller's default and reads, writes and reports nothing; an attach
@@ -238,6 +242,60 @@ TEST(MaterialLibraryTest, EverySpellingOfOneMaterialIsOneObjectAndAFormerOneIsAR
 		}
 	}
 	EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
+}
+
+// Decision 10 after the M7 review (F5): SRenderModel::LoadFromFile's defaults hold texture paths relative to the model's
+// folder, and it asks for <model folder>/<stem>_mat<N>.frtmat.yml. One material document stays beside the model, the other
+// was moved to another folder (its FormerPaths keep the model's spelling, as decision 7 follows it); neither decides the
+// normal texture. Both must resolve the default's normal texture to the model folder's file - what a package resolves
+// against the requested path - not to a file beside the moved document, while SourcePath stays the material's current file.
+TEST(MaterialLibraryTest, AModelDefaultsUndecidedTextureNamesTheSameFileAfterItsMaterialDocumentMoves)
+{
+	FRT_TEST_MEMORY_POOL();
+	CMaterialStage world("Фасад 外观 переміщений");
+	const std::filesystem::path model = world.Content(FStringView("Моделі/Качка/Качка.gltf"));
+	const std::filesystem::path normal = world.Content(FStringView("Моделі/Качка/Качка нормаль.png"));
+	ASSERT_TRUE(WriteAsset(normal, test::material_stage::TinyPng, GuidTexture));
+	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Моделі/Качка/Качка_mat0.frt")), MaterialDocument("roughness: 0.25\n").View(), GuidBrick,
+		{ FString("/Project/Моделі/Качка/Качка_mat0.frtmat.yml") }));
+	ASSERT_TRUE(WriteAsset(world.Content(FStringView("Матеріали/Качка_mat1.frt")), MaterialDocument("roughness: 0.75\n").View(), GuidMoss,
+		{ FString("/Project/Моделі/Качка/Качка_mat1.frtmat.yml") }));
+	ASSERT_TRUE(world.Start().IsEmpty());
+
+	// The model's defaults: the normal map relative to the model's folder, as ImportMaterial writes it.
+	SMaterial modelDefault;
+	modelDefault.NormalTexturePath = FStringView("Качка нормаль.png");
+	const std::filesystem::path unmovedRequest = world.Content(FStringView("Моделі/Качка/Качка_mat0.frtmat.yml"));
+	const std::filesystem::path movedRequest = world.Content(FStringView("Моделі/Качка/Качка_mat1.frtmat.yml"));
+	memory::TRefShared<SMaterial> unmoved;
+	memory::TRefShared<SMaterial> moved;
+	{
+		assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BuildWorld");
+		{
+			const SMaterialCallerScope caller(model, 0u);
+			unmoved = world.Library.LoadOrCreateMaterial(unmovedRequest, modelDefault);
+		}
+		{
+			const SMaterialCallerScope caller(model, 1u);
+			moved = world.Library.LoadOrCreateMaterial(movedRequest, modelDefault);
+		}
+		ASSERT_TRUE(phase.End(30.0));
+	}
+	ASSERT_TRUE(unmoved && moved);
+	ASSERT_EQ(unmoved->Roughness, 0.25f) << "loaded from its document";
+	ASSERT_EQ(moved->Roughness, 0.75f) << "the moved document, found through its FormerPaths";
+	EXPECT_EQ(moved->SourcePath.filename(), std::filesystem::path(FStringView("Качка_mat1.frt").ToPath())) << "SourcePath: the current file";
+	EXPECT_EQ(moved->SourcePath.parent_path().filename(), std::filesystem::path(FStringView("Матеріали").ToPath()));
+
+	const std::filesystem::path movedFile = moved->ResolveTexturePath(moved->NormalTexturePath);
+	const std::filesystem::path unmovedFile = unmoved->ResolveTexturePath(unmoved->NormalTexturePath);
+	const std::filesystem::path requested = (movedRequest.parent_path() / FStringView("Качка нормаль.png").ToPath()).lexically_normal();
+	EXPECT_EQ(movedFile.native(), requested.native()) << "the moved document's undecided texture is the model folder's file, as a package resolves it";
+	EXPECT_EQ(unmovedFile.native(), requested.native());
+	EXPECT_TRUE(std::filesystem::exists(movedFile)) << FString::FromPath(movedFile, EPathStyle::Generic).CStr();
+	// Unmoved, byte for byte what SourcePath's folder gave the caller's relative string.
+	const std::filesystem::path beside = (unmoved->SourcePath.parent_path() / FStringView("Качка нормаль.png").ToPath()).lexically_normal();
+	EXPECT_EQ(unmovedFile.native(), beside.native());
 }
 
 TEST(MaterialLibraryTest, AMissingStandaloneMaterialLogsLoad001OnceAndWritesNothing)

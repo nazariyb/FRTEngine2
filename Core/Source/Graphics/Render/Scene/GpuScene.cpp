@@ -741,8 +741,14 @@ CGpuScene::SMaterialEntriesCheck CGpuScene::CheckMaterialEntries () const
 		{
 			return;
 		}
-		++check.Checked;
 		const SMaterialEntry& entry = it->second;
+		if (entry.EnsuredUpdate != FrameNumber)
+		{
+			// Not drawn by the last Update: nothing brought its entry up to date, and no geometry reads its row.
+			++check.Undrawn;
+			return;
+		}
+		++check.Checked;
 		FString mismatch;
 		if (entry.Index >= MaterialTable.size())
 		{
@@ -787,6 +793,7 @@ uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
 		it = MaterialEntries.emplace(Material, entry).first;
 	}
 	SMaterialEntry& entry = it->second;
+	entry.EnsuredUpdate = FrameNumber;
 	if (entry.Version != Material->Version || !entry.bTexturesResolved)
 	{
 		// An existing entry whose material's Version moved: a reload wrote the live object (asset-manager M7 decision 23).
