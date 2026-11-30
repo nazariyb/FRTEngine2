@@ -207,9 +207,10 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 #endif
 
 	// 4c. The file watcher, in dev builds, headless too: the systems that reload files subscribe to it
-	//     (Assets/FileWatcherService.h) - the input actions here, the renderer's materials and shader
-	//     programs below, the editor's input files. It watches nothing until they do - no thread, no
-	//     handle - and nothing at all with [Assets] Watch=0 (scripted runs).
+	//     (Assets/FileWatcherService.h) - the input actions here, the renderer's shader programs below,
+	//     the asset registry (whose deltas reload assets, materials included, through the pipeline), the
+	//     editor's input files. It watches nothing until they do - no thread, no handle - and nothing at
+	//     all with [Assets] Watch=0 (scripted runs).
 #if FRT_WITH_DEV_TOOLS
 	FileWatcher = std::make_unique<assets::CFileWatcherService>(assets::SFileWatcherSettings::FromConfig(Config));
 	// Its disk checks (stat, writer probe, self-write hash) run on the workers, off the frame; the pool
@@ -340,8 +341,8 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 	// 7. Renderer, and the display modes the adapter offers. Its programs come from the shader cache:
 	//    -Ddc:Verify=<percent> compiles that share of the hits again and compares the bytes (BUILD002
 	//    on a difference). Dev builds read the shaders from [Render] ShaderRoot when it is set, a copy
-	//    a scripted run may edit (EnginePaths.h). Materials and programs hot reload through the file
-	//    watcher.
+	//    a scripted run may edit (EnginePaths.h). Programs hot reload through the file watcher;
+	//    materials through the asset pipeline (the registry's deltas, then the asset stage's reload).
 	graphics::rhi::SShaderCacheSettings shaderCache;
 	shaderCache.Cache = DerivedData.get();
 	shaderCache.VerifyPercent = Config.Get("Ddc", "Verify", 0.0f);
@@ -628,8 +629,9 @@ float CEngine::BeginFrame ()
 	Input.Update(deltaSeconds);
 #if FRT_WITH_DEV_TOOLS
 	// Files that changed on disk and have settled: their subscribers reload them now - input actions
-	// and maps right here, before this frame's input is evaluated; materials and shader programs are
-	// marked and read again before the scene is drawn - before the host's simulation and extraction
+	// and maps right here, before this frame's input is evaluated; shader programs are marked and read
+	// again before the scene is drawn, and the asset registry receives the changes from which assets,
+	// materials included, reload through the pipeline - before the host's simulation and extraction
 	// see the frame.
 	if (FileWatcher)
 	{
