@@ -1100,16 +1100,20 @@ package), and loaded through the streamable manager into one live `graphics::SMa
 - **Placeholders and the GPU check** (decision 24). A handle to a material that is loading or failed gets one
   engine-owned `SMaterial` whose GPU table values equal the GPU scene's slot 0; the façade never hands one out (its live
   object keeps the caller's default, or its last good values). Dev builds have `CGpuScene::CheckMaterialEntries()`
-  (read-only): for each live bridge material with a GPU entry, the entry's `Version` must equal the material's and its
-  table row what `WriteMaterialData` writes of the current values (texture indices aside). The editor smoke test runs it
-  on the first frame after a rendered update that followed the world's build, each module reload and the material
-  reload, and prints `[smoke] ok material entries: <n> checked after <what>`, whose count verify requires to be every
-  bridge material (Demo 34, Blank 3).
+  (read-only): for each live bridge material whose GPU entry that update drew, the entry's `Version` must equal the
+  material's and its table row what `WriteMaterialData` writes of the current values (texture indices aside); an entry
+  of a material no longer drawn keeps its last `Version` and is counted apart as undrawn, not compared. The editor smoke
+  test runs it on the first frame after a rendered update that followed the world's build, each module reload and the
+  material reload, and prints `[smoke] ok material entries: <n> checked after <what>`, whose count, the entries
+  compared, verify requires to be every drawn bridge material (Demo 34, Blank 3 today: each template draws all of its
+  bridge materials).
 - **Texture paths until M8** (decision 10). `SMaterial`'s texture strings still feed `CTextureManager` by path: for each
   texture the asset decides, Finalize writes the referenced texture's absolute file path (empty for a null reference or
   an id nothing resolves, which renders the factors alone, as a missing file did); a field it does not decide keeps the
-  default's string, resolved against `SourcePath` (the material's current file in dev, the requested path in a
-  package). Ids become paths through `assets::IRawFilePaths` (`Assets/Catalog/RawFilePaths.h`), which the stage installs
+  default's string, which the façade first makes absolute against the folder of the path the caller asked for (a
+  model's defaults are relative to the model's folder), so dev and a package open the same file even after the
+  material's document moved through its FormerPaths; `SourcePath` (the material's current file in dev, the requested
+  path in a package) no longer decides a texture. Ids become paths through `assets::IRawFilePaths` (`Assets/Catalog/RawFilePaths.h`), which the stage installs
   into the bridge: in dev the registry's record and the mount table, in a package the cooked registry's raw records and
   the package's mount table ("Cooking and packages (M6)"). It exists for the raw-copied kinds alone, until M8 claims
   textures by handle.
