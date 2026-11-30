@@ -17,10 +17,12 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/TextAssetIO.h"
 #include "Assets/Validation/DataValidator.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Containers/StringMap.h"
 #include "Platform/FileSystem.h"
+#include "Platform/Platform.h"
 #include "Reflect/DataTree.h"
 
 
@@ -34,6 +36,9 @@ constexpr FStringLiteral HashedTextExtensions[] = { ".yml", ".frt", ".csv", ".in
 // MIG002 (M7 decision 20): a root whose Schemas/Migrations.yml records this part has no legacy material left.
 constexpr FStringLiteral DocumentsMaterialStep = "documents.material";
 constexpr FStringLiteral LegacyMaterialExtension = ".frtmat.yml";
+// The legacy header's `version:` over a canonical body, which `migrate material-refs` leaves and `migrate documents` takes
+// (decision 16); `documents` refuses every other version.
+constexpr int32 LegacyMaterialHeaderVersion = 4;
 
 [[nodiscard]] bool IsHashedText (FStringView MountPath) noexcept
 {
@@ -652,7 +657,10 @@ private:
 		return bMigrated;
 	}
 
-	// A .frtmat.yml asset (Material.Legacy's) in such a root: `migrate documents` moves it to .frt, which the message says.
+	// A .frtmat.yml asset (Material.Legacy's) in such a root. The message names the steps that make it a .frt: `migrate
+	// documents` alone for one at the legacy header's version 4 (what `migrate material-refs` leaves), and `migrate
+	// material-refs` first for any other version, which documents refuses. A file whose bytes cannot be read now, or whose
+	// version has no legacy reader (outside 1-3), gets the two steps too: material-refs refuses it and names why.
 	void CheckLegacyMaterial (const SFileData& File)
 	{
 		const FStringView leaf = GetMountPathLeaf(File.MountPath);
@@ -665,9 +673,18 @@ private:
 		{
 			return;
 		}
-		Add(ESeverity::Warning, Mig002, File.MountPath, FString::Format("'{}' is a legacy material document, and {} records {}: run "
-			"FRT.bat assets migrate documents{} to make it a .frt (it refuses one with a .frt beside it)", ToDisplayText(File.MountPath),
-			MigrationsFile, DocumentsMaterialStep, mount->Kind == EMountKind::Engine ? " --engine" : ""));
+		// Decoded as Material.Legacy decodes it (a byte order mark would otherwise be part of the first key).
+		const std::optional<std::filesystem::path> path = Mounts.FromMountPath(File.MountPath);
+		std::optional<FString> decoded = path.has_value() ? ReadStable(*path) : std::nullopt;
+		decoded = decoded.has_value() ? platform::DecodeTextFile(std::move(*decoded)) : std::nullopt;
+		const bool bHeader = decoded.has_value() && text::GetTextAssetVersionFromText(*decoded) == LegacyMaterialHeaderVersion;
+		const FStringView engine = mount->Kind == EMountKind::Engine ? FStringView(" --engine") : FStringView();
+		Add(ESeverity::Warning, Mig002, File.MountPath, bHeader
+			? FString::Format("'{}' is a legacy material document, and {} records {}: run FRT.bat assets migrate documents{} to make it "
+				"a .frt (it refuses one with a .frt beside it)", ToDisplayText(File.MountPath), MigrationsFile, DocumentsMaterialStep, engine)
+			: FString::Format("'{}' is a legacy material document, and {} records {}: run FRT.bat assets migrate material-refs{}, then "
+				"FRT.bat assets migrate documents{}, to make it a .frt (documents refuses one with a .frt beside it)",
+				ToDisplayText(File.MountPath), MigrationsFile, DocumentsMaterialStep, engine, engine));
 	}
 
 	// ---- META010: each root's id ledger, where Safety.IdLedger is on (decision 16) ----

@@ -138,8 +138,9 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
   v4 body's `$asset` maps are Soft edges, and each remaining legacy texture path is a `Build|Path` edge with a `REF007`
   notice (a machine path: a warning, no edge). In versions 2 and 3 a null value decides nothing and is left out, as the
   legacy runtime's reader skipped it; a v4 body under a legacy header may carry its own `$type: frt.Material` and
-  `$version: 4`. A file the conversion refuses (a malformed colour, a texture that is not text, an unknown version)
-  keeps its record with the error. Since M7 the importer names no build, so nothing builds or loads a `.frtmat.yml`:
+  `$version: 4`. A file the conversion refuses (a malformed colour, a texture that is not text, an unknown version), and
+  one outside FRT's YAML subset (a duplicate key, an alias: both migrations refuse it too), keep their records with an
+  error. Since M7 the importer names no build, so nothing builds or loads a `.frtmat.yml`:
   its records list what the material migrations convert and what `MIG002` reports ("Materials (M7)"). The engine and
   the templates have none since M7's content migrations.
 - **Builds** (M7 decision 21). Every importer names its own builds (`IAssetImporter::GetBuilds`), game and Core
@@ -232,7 +233,7 @@ and `Registry`, whose severities are fixed.
 | `VCS003` | an asset and its meta tracked differently ("generated locally: commit it") | warning | Lifecycle (a meta this process created), `validate` (every pair, one `StatusOf` per provider) |
 | `VCS004` | a Git LFS pointer file where a source is expected; never imported or hashed into a GUID | error | Lifecycle |
 | `MIG001` | a repository behind the engine: its `Schemas/Migrations.yml` is missing, malformed or lacks a step this engine requires (since M7 also `material-refs` and `documents.material`); or ahead of it, the file a newer engine's `FormatVersion` (open it with that engine) | error | `validate`; the hosts' gate (`scan`, `status`, a refused AssetTool run, `CEngine`) |
-| `MIG002` | a leftover legacy pattern: from M7 a `.frtmat.yml` asset in a repository root whose `Schemas/Migrations.yml` records `documents.material` (one merged from an old branch, say); from M9a `<stem>_mat<N>` beside a model without `SubAssets.Remap`; from M8 a texture with no colour-space decision | warning; the message is the fix-it: run `FRT.bat assets migrate documents` (`--engine` on `/Engine`) | `validate`, the Asset problems panel |
+| `MIG002` | a leftover legacy pattern: from M7 a `.frtmat.yml` asset in a repository root whose `Schemas/Migrations.yml` records `documents.material` (one merged from an old branch, say); from M9a `<stem>_mat<N>` beside a model without `SubAssets.Remap`; from M8 a texture with no colour-space decision | warning; the message is the fix-it: run `FRT.bat assets migrate material-refs`, then `FRT.bat assets migrate documents` (`documents` alone for a file at the legacy header's `version: 4`, the only one it takes; `--engine` on `/Engine`) | `validate`, the Asset problems panel |
 | `TYPE001` | a missing or unknown `$type`, a registered type of a role other than `DataAsset` that no asset type names as its document type (`frt.InputActionMap` and `frt.InputAction`, whose documents arrive in M10; `frt.Material` is a document type since M7), or a `$rowType` that is missing, unknown or not of role `TableRow`; the data is preserved | error | Analyze (`Document`, `DataTable.Csv` at `Settings.RowType`); `validate`'s one info per project whose game module is not loaded ("N document(s) not checked") |
 | `TYPE002` | the schema lock does not match the code: a serialized name gone without a FormerName or upgrader, a kind changed outside the built-in conversions without a version bump, a former name reused, or an enum entry's former name reused (another entry's name or former name) | error | `schema-lock`, `validate` (the project's lock), Core-Test (Core's, `CoreSchemaLockTest`) |
 | `TYPE003` | unknown fields in a data file, preserved and written back | warning | Analyze (once per CSV column, at its header cell) |
@@ -1258,7 +1259,8 @@ row (a data asset or a `.frt` table row) or the Asset problems panel's Go to ope
 - **Materials** (M7 decision 26). A material document opens like any data asset: an edit runs the `Material` builder
   transiently and reloads the live material through the pipeline ("Materials (M7)"), and Save writes its canonical
   bytes and never its meta. A `Material.Legacy` record (a `.frtmat.yml`, whose record type is `frt.Material` too) opens
-  read-only, read as that importer reads it, with "legacy material: run `FRT.bat assets migrate documents` to edit it";
+  read-only, read as that importer reads it, with "legacy material: run `FRT.bat assets migrate material-refs`, then
+  `FRT.bat assets migrate documents`, to edit it" (named steps: `--all` runs neither in a root that records both);
   an edit and Save are refused and nothing is written, so a `.frt`-shaped text never lands in a `.frtmat.yml`. The smoke
   test opens Blank's `Floor.frt` (by its GUID) and checks that the inspector draws every field of `frt.Material` (10),
   read-only in place, with the live material's albedo colour (`[smoke] ok inspector: Floor.frt (frt.Material) read-only,
@@ -1605,9 +1607,10 @@ meta.
   behind. A step is recorded once it is complete (nothing refused, no error; its problems alone decide nothing), never by
   a dry run, and a step left incomplete does not stop the next one. A dry run previews no step after one that would
   write files, since each would run over what that step writes. `--all` runs the pending steps in order and names the
-  ones the root records already; a named step runs whatever the root records (`migrate documents` also migrates a stray
-  that `MIG002` names). `--material-uses=<file>[,<file>...]` names the material-use recordings ("Materials (M7)") that
-  the material steps compare over. `resave --references` is gone: `migrate material-refs` converts legacy material
+  ones the root records already; a named step runs whatever the root records (`migrate material-refs`, then `migrate
+  documents`, also migrate a stray that `MIG002` names; `documents` alone takes one whose legacy header says
+  `version: 4`). `--material-uses=<file>[,<file>...]` names the material-use recordings ("Materials (M7)") that the
+  material steps compare over. `resave --references` is gone: `migrate material-refs` converts legacy material
   references. The material steps are dev builds' (`Assets/Meta/MigrateMaterials.h`); Release has no AssetTool.
 - **`migrate material-refs`** (M7 decision 17). Every `.frtmat.yml` below v4 is read twice, by `LegacyMaterialReader`
   (the legacy runtime's read, over FRT's YAML parser since M7, yaml-cpp's null spellings and boolean words kept) and by

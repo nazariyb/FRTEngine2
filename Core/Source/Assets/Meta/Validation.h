@@ -40,8 +40,10 @@
  *	           or whose Schemas/Migrations.yml is staged: StagedMigrationRoots).
  *	  MIG002   a `.frtmat.yml` asset in a repository root whose Schemas/Migrations.yml records documents.material (M7
  *	           decision 20): a legacy material left after `migrate documents` (one merged from an old branch, say), a
- *	           warning whose fix-it is its message's "run FRT.bat assets migrate documents" (with --engine on /Engine);
- *	           per file in scope. An unreadable Schemas/Migrations.yml records nothing (its MIG001 says why).
+ *	           warning whose fix-it is its message's "run FRT.bat assets migrate material-refs, then FRT.bat assets
+ *	           migrate documents" ("run FRT.bat assets migrate documents" alone for a file at the legacy header's
+ *	           version 4, the only one documents takes; with --engine on /Engine); per file in scope. An unreadable
+ *	           Schemas/Migrations.yml records nothing (its MIG001 says why).
  *	  META010  a repository root of the scope with mounts whose Safety.IdLedger is on, whose Schemas/Ids.lock.yml lacks
  *	           a live redirect of those mounts (FindIdLedgerGap; `fix` appends), or cannot be read (limited like MIG001);
  *	  a table's meta whose SubAssets.Renamed names a row without its `row:` prefix ("Gold": "GoldPile"): the row would

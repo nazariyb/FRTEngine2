@@ -623,17 +623,83 @@ bool HasKeyValueComments (FStringView Text) noexcept
 	return false;
 }
 
-// YAML's rule: a '#' at a line's start or after a space or tab, outside a quoted scalar. A quote opens a scalar only where a
-// value or a flow item starts (after `: `, `- `, `[`, `{`, `,`, `?`, or at the line's first character), so the quote in
-// `name: it's` is the text's.
+[[nodiscard]] bool IsBlankOrEnd (FStringView Text, uint32 Index) noexcept
+{
+	return Index >= Text.Len() || Text[Index] == ' ' || Text[Index] == '\t' || Text[Index] == '\r' || Text[Index] == '\n';
+}
+
+/**
+ * YAML's rule: a '#' at a line's start or after a space or tab, outside a quoted scalar. A quote opens a scalar only where
+ * YAML lets one start, so a quote anywhere else is text (`name: it's`, `name: Wall, 'old`, `name: a - 'b`):
+ * - where a value starts: a line's first character, after a mapping's `: ` (or a `:` that ends the line), and after a block
+ *   sequence's `- ` or a complex key's `? ` that come first on their line (or after another such indicator: `- - a`);
+ * - inside a flow collection (`[...]`, `{...}`, which may span lines), also after `[`, `{`, `,` and a flow key's `? `.
+ *   Outside one, `,`, `[`, `{`, `]` and `}` within a plain scalar are its text: a flow collection opens only where a value
+ *   starts, and a line break inside one starts nothing;
+ * - never on a line that continues the plain scalar a line ended with, or is the body of its block scalar (`|`, `>`): one
+ *   more indented than that value's parent, taken as the key's column for a key's value, the last `- ` / `? `'s for a
+ *   sequence entry, and for a value alone on its line the key's or last indicator's column on the line of nodes before
+ *   it that ended at a value start (`key:`, a lone `-`; blank lines between them), or with no such parent one less than
+ *   the value's own indentation. Only a comment counts on such a text line. In valid YAML no other line follows a value
+ *   that indented, so a text line can only find a comment that is not one (a ` #` in a block scalar's body: the file is
+ *   refused), never miss one.
+ */
 bool HasYamlComments (FStringView Text) noexcept
 {
 	enum class EState : uint8 { Plain, Single, Double };
 	EState state = EState::Plain;
-	bool bValueStart = true;   // the next non-blank character starts a scalar
+	uint32 flowDepth = 0u;          // the flow collections open here
+	bool bValueStart = true;        // the next non-blank character starts a scalar
+	bool bIndicator = true;         // this line holds only its indentation and `- ` / `? ` indicators so far
+	bool bEntry = false;            // this line has such an indicator
+	bool bKeyed = false;            // this line has a mapping's `: ` outside flow collections
+	bool bTextLines = false;        // the lines more indented than textIndent are text
+	uint32 textIndent = 0u;
+	uint32 lineStart = 0u;
+	uint32 lineIndent = 0u;         // this line's leading spaces
+	uint32 nodeColumn = 0u;         // where this line's node starts, past its indicators (a keyed line: its key)
+	uint32 indicatorColumn = 0u;    // this line's last `- ` / `? ` indicator
+	constexpr uint32 NoParent = ~0u;
+	uint32 pendingParent = NoParent; // the key's or indicator's column a line of nodes ended at a value start with
 	char previous = '\n';
 	for (uint32 i = 0u; i < Text.Len(); ++i)
 	{
+		// A line that starts outside quotes and flow collections: a text line, or a line of nodes.
+		if (state == EState::Plain && flowDepth == 0u && (i == 0u || Text[i - 1u] == '\n'))
+		{
+			lineStart = i;
+			uint32 indent = 0u;
+			while (i + indent < Text.Len() && Text[i + indent] == ' ')
+			{
+				++indent;
+			}
+			uint32 first = i + indent;
+			while (first < Text.Len() && (Text[first] == ' ' || Text[first] == '\t' || Text[first] == '\r'))
+			{
+				++first;
+			}
+			const bool bBlankLine = first >= Text.Len() || Text[first] == '\n';
+			if (bTextLines && (bBlankLine || indent > textIndent))
+			{
+				for (; i < Text.Len() && Text[i] != '\n'; ++i)
+				{
+					if (Text[i] == '#' && (i == lineStart || Text[i - 1u] == ' ' || Text[i - 1u] == '\t'))
+					{
+						return true;
+					}
+				}
+				previous = '\n';
+				continue;   // the loop steps past the line break
+			}
+			bTextLines = false;
+			lineIndent = indent;
+			nodeColumn = indent;
+			bValueStart = true;
+			bIndicator = true;
+			bEntry = false;
+			bKeyed = false;
+		}
+
 		const char ch = Text[i];
 		switch (state)
 		{
@@ -661,15 +727,37 @@ bool HasYamlComments (FStringView Text) noexcept
 			}
 			break;
 		case EState::Plain:
-			if (ch == '\n' || ch == '\r')
+		{
+			const bool bWasIndicator = bIndicator;
+			if (ch == '\n')
 			{
-				bValueStart = true;
+				// A line that ended with a value (not with `:` or an indicator, whose node follows) makes the lines more
+				// indented than that value's parent text. A line that ends at a value start with a key or an indicator is
+				// the parent of a value alone on the next line of nodes (a blank line keeps it); a value alone with no such
+				// parent less indented takes one less than its own indentation, and at column 0 (a directive, `---`) none.
+				// Inside a flow collection a line break is a blank.
+				if (flowDepth == 0u && !bValueStart)
+				{
+					if (bKeyed || bEntry || lineIndent > 0u)
+					{
+						bTextLines = true;
+						textIndent = bKeyed ? nodeColumn
+							: bEntry ? indicatorColumn
+							: pendingParent != NoParent && pendingParent < lineIndent ? pendingParent
+							: lineIndent - 1u;
+					}
+					pendingParent = NoParent;
+				}
+				else if (flowDepth == 0u && (bKeyed || bEntry))
+				{
+					pendingParent = bKeyed ? nodeColumn : indicatorColumn;
+				}
 			}
 			else if (ch == '#' && (previous == ' ' || previous == '\t' || previous == '\n' || previous == '\r'))
 			{
 				return true;
 			}
-			else if (ch == ' ' || ch == '\t')
+			else if (ch == ' ' || ch == '\t' || ch == '\r')
 			{
 				// blanks keep bValueStart as it is
 			}
@@ -677,20 +765,49 @@ bool HasYamlComments (FStringView Text) noexcept
 			{
 				state = ch == '\'' ? EState::Single : EState::Double;
 				bValueStart = false;
+				bIndicator = false;
 			}
-			else if (ch == '[' || ch == '{' || ch == ',' || ch == '?')
+			else if ((ch == '[' || ch == '{') && (bValueStart || flowDepth > 0u))
+			{
+				++flowDepth;
+				bValueStart = true;
+				bIndicator = false;
+			}
+			else if ((ch == ']' || ch == '}') && flowDepth > 0u)
+			{
+				--flowDepth;
+				bValueStart = false;
+			}
+			else if (ch == ',' && flowDepth > 0u)
 			{
 				bValueStart = true;
 			}
-			else if ((ch == ':' || ch == '-') && i + 1u < Text.Len() && (Text[i + 1u] == ' ' || Text[i + 1u] == '\t'))
+			else if ((ch == '-' || ch == '?') && IsBlankOrEnd(Text, i + 1u) && (flowDepth == 0u ? bIndicator : ch == '?' && bValueStart))
+			{
+				bValueStart = true;   // bIndicator stays: `- - a`, `- ? a`
+				if (flowDepth == 0u)
+				{
+					bEntry = true;
+					indicatorColumn = i - lineStart;
+				}
+			}
+			else if (ch == ':' && IsBlankOrEnd(Text, i + 1u))
 			{
 				bValueStart = true;
+				bIndicator = false;
+				bKeyed = bKeyed || flowDepth == 0u;
 			}
 			else
 			{
 				bValueStart = false;
+				bIndicator = false;
+			}
+			if (bWasIndicator && !bIndicator)
+			{
+				nodeColumn = i - lineStart;
 			}
 			break;
+		}
 		}
 		previous = state == EState::Plain ? ch : 'x';
 	}

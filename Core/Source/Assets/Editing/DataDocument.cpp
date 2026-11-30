@@ -65,9 +65,12 @@ std::atomic<uint64> GLastRevision { 0u };
 
 // A legacy material (AssetManager-Design §12.3's note; M7 decision 26): Material.Legacy's records are frt.Material, so the
 // inspector lists and opens them, but read-only - a `.frt`-shaped text must never land in a `.frtmat.yml` - until the
-// project's documents are migrated.
+// project's documents are migrated. The reason names both material steps by name: `documents` refuses a file below the
+// legacy header's version 4 until `material-refs` converts it (every legacy material of a project behind is one), and
+// `--all` runs neither in a root that records both (a stray MIG002 names); material-refs skips a file at version 4.
 constexpr FStringLiteral LegacyMaterialSuffix = ".frtmat.yml";
-constexpr FStringLiteral LegacyMaterialReadOnlyReason = "legacy material: run `FRT.bat assets migrate documents` to edit it";
+constexpr FStringLiteral LegacyMaterialReadOnlyReason =
+	"legacy material: run `FRT.bat assets migrate material-refs`, then `FRT.bat assets migrate documents`, to edit it";
 
 [[nodiscard]] bool IsLegacyMaterialPath (FStringView MountPath) noexcept
 {

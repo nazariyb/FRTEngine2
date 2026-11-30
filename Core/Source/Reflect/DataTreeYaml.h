@@ -39,8 +39,8 @@ struct SDiagnostic;
  */
 namespace frt::reflect
 {
-// Why ParseYaml failed, for a caller that treats the two differently (Material.Legacy's Analyze, E3, keeps a file
-// outside the subset with a warning and refuses one that is not YAML with an error).
+// Why ParseYaml failed, for a caller that words the two differently (Material.Legacy's Analyze, E3: a file outside the
+// subset is YAML a person rewrites inside it, one that is not YAML is yaml-cpp's error; both are errors since M7).
 enum class EYamlFailure : uint8
 {
 	None,     // parsed

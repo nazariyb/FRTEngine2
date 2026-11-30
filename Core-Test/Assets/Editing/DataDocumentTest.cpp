@@ -19,11 +19,12 @@
 //   a registry that has not seen a save yet changes nothing;
 // - revisions never repeat: a document closed and opened again has a newer one, and its accessor reads the new document;
 // - an empty optional of every kind (custom value types too) takes the value the inspector gives it (MakeDefaultEditValue);
-// - materials (M7 decision 26): a Material.Legacy `.frtmat.yml` opens read-only, saying "legacy material: run `FRT.bat
-//   assets migrate documents` to edit it", with its values read as Material.Legacy converts them, even in a process that
-//   writes, and neither an edit nor a Save writes anything (the file's bytes, the VCS, the writer); its bytes are decoded
-//   as Material.Legacy decodes them, so one saved with a UTF-8 byte order mark or as UTF-16 opens the same; a `.frt`
-//   material document edits and saves its canonical bytes like any data asset, its meta untouched.
+// - materials (M7 decision 26): a Material.Legacy `.frtmat.yml` opens read-only, naming the two steps that make it a `.frt`
+//   ("legacy material: run `FRT.bat assets migrate material-refs`, then `FRT.bat assets migrate documents`, to edit it":
+//   documents alone refuses one below version 4), with its values read as Material.Legacy converts them, even in a
+//   process that writes, and neither an edit nor a Save writes anything (the file's bytes, the VCS, the writer); its
+//   bytes are decoded as Material.Legacy decodes them, so one saved with a UTF-8 byte order mark or as UTF-16 opens the
+//   same; a `.frt` material document edits and saves its canonical bytes like any data asset, its meta untouched.
 // Types are registered per test (CScopedTestTypes, every configuration); each test writes at most four files under a
 // non-ASCII scratch tree, with the recording VCS provider.
 #include <gtest/gtest.h>
@@ -1079,6 +1080,8 @@ constexpr FStringLiteral LegacyMaterialPath = "/Project/Матеріали/Фо�
 // Templates/Blank/Content/Materials/Shape.frtmat.yml as committed at the M7 stage-2 base (a v2 material): its bytes, not
 // the template's file, so the case outlives the content migrations.
 constexpr FStringLiteral LegacyMaterialText = "version: 2\nname: Shape\n\nalbedo:\n  color: { r: 0.8, g: 0.45, b: 0.25, a: 1 }\n";
+constexpr FStringLiteral LegacyMaterialReason =
+	"legacy material: run `FRT.bat assets migrate material-refs`, then `FRT.bat assets migrate documents`, to edit it";
 
 constexpr FStringLiteral MaterialGuid = "5e1a7a3b9c0f42d68e1a2b3c4d5e6f75";
 constexpr FStringLiteral MaterialPath = "/Project/Матеріали/Камінь.frt";
@@ -1097,7 +1100,7 @@ TEST(DataDocumentTest, ALegacyMaterialOpensReadOnlyWithItsReasonAndNeitherAnEdit
 	ASSERT_NE(document, nullptr) << problem.Message.CStr();
 	EXPECT_EQ(document->GetType(), reflect::core_types::Get().Material);
 	EXPECT_TRUE(document->IsReadOnly()) << "the host would write it: the legacy file alone makes it read-only";
-	EXPECT_EQ(document->GetReadOnlyReason(), FString("legacy material: run `FRT.bat assets migrate documents` to edit it"));
+	EXPECT_EQ(document->GetReadOnlyReason(), FString(LegacyMaterialReason));
 	EXPECT_FALSE(document->IsDirty());
 	// Its values as Material.Legacy converts them: the colour map as an [r, g, b, a] sequence.
 	const reflect::HDataNode color = document->GetOwnNode(document->GetId()).Find("albedo.color");
@@ -1109,7 +1112,7 @@ TEST(DataDocumentTest, ALegacyMaterialOpensReadOnlyWithItsReasonAndNeitherAnEdit
 	EXPECT_FALSE(document->Execute(SAssetCommand { document->GetId(), Edit(reflect::EReflectedEditOp::Set, "roughness", "0.25") }, &error));
 	EXPECT_FALSE(document->IsDirty());
 	EXPECT_FALSE(document->Save(&error));
-	EXPECT_NE(error.View().Find("migrate documents"), FStringView::NotFound) << error.CStr();
+	EXPECT_NE(error.View().Find("migrate material-refs`, then"), FStringView::NotFound) << error.CStr();
 	EXPECT_EQ(fixture.Tree.Read(LegacyMaterialPath), FString(LegacyMaterialText)) << "a .frt-shaped text never lands in a .frtmat.yml";
 	EXPECT_TRUE(fixture.Tree.Vcs.GetCalls().empty()) << "nothing asked the VCS";
 	EXPECT_EQ(fixture.Host.Writes, 0u);
@@ -1143,7 +1146,7 @@ TEST(DataDocumentTest, ALegacyMaterialStoredWithAByteOrderMarkOrAsUtf16OpensRead
 		ASSERT_NE(document, nullptr) << problem.Message.CStr();
 		EXPECT_EQ(document->GetType(), reflect::core_types::Get().Material);
 		EXPECT_TRUE(document->IsReadOnly());
-		EXPECT_EQ(document->GetReadOnlyReason(), FString("legacy material: run `FRT.bat assets migrate documents` to edit it"));
+		EXPECT_EQ(document->GetReadOnlyReason(), FString(LegacyMaterialReason));
 		const reflect::HDataNode color = document->GetOwnNode(document->GetId()).Find("albedo.color");
 		ASSERT_TRUE(color.IsSequence());
 		EXPECT_EQ(color.GetValue(1u).GetText(), FStringView("0.45"));

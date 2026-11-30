@@ -10,7 +10,8 @@
 // given to it. Scalars keep their source text (floats parse once, by the reflected reader). An unknown version, a
 // malformed colour, a texture that is no string, and a v4 body's own `$type` or `$version` naming another type or version
 // (frt.Material and 4 are taken) are refused with the field at fault. The comment scan finds a `#`
-// comment and nothing in a quoted scalar or a v1 path. The six representative materials are BASE's committed bytes, as
+// comment and nothing in a quoted scalar or a v1 path, and a quote opens a scalar only where YAML lets one start (so a
+// quote that is a plain scalar's text never hides a later comment). The six representative materials are BASE's committed bytes, as
 // literals, so the test survives the content migrations.
 #include <gtest/gtest.h>
 
@@ -670,6 +671,42 @@ TEST(LegacyMaterialTreeTest, TheCommentScanFindsACommentAndNothingInAQuotedScala
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 2\nalbedo:\n  texture: \"stone #1.png\"\n"));
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 2\nalbedo:\n  texture: 'it''s #1.png'\n"));
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 2\nalbedo:\n  color: { r: 1, g: 1, b: 1 }\nname: a#b\n"));
+	// Inside a flow collection, over lines too, `,` and `: ` start a value; a block sequence's `- ` starts one, nested too.
+	EXPECT_FALSE(HasLegacyMaterialComments("version: 4\nalbedo:\n  color: [0.5, '0.5 #1', 0.5, 1]\n"));
+	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\nalbedo:\n  texture: { path: 'x #1.png',\n    other: \"y #2\" }\nroughness: 1\n"));
+	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\ntextures:\n  - 'a #1.png'\n  - - \"b #2.png\"\n"));
+	// A line no more indented than the parent of the value a line ended with is nodes again: a key's sibling, a sequence
+	// entry's sibling key, a key's sibling after a value alone on its line (one nested too), and every line after a
+	// document marker.
+	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\nalbedo:\n  texture: a.png\n  name: 'x #1'\n"));
+	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\ntextures:\n  - path: a.png\n    name: 'x #1'\n"));
+	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\nname:\n    'Wall'\nother: 'x #1'\n"));
+	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\nalbedo:\n  texture:\n      a.png\n  name: 'x #1'\n"));
+	EXPECT_FALSE(HasLegacyMaterialComments("---\nversion: 3\nname: 'Wall #2'\n"));
+	// Anywhere else a quote is a plain scalar's text and opens nothing, so the comments after it count: in block context `,`,
+	// `[` and a `- ` within a line, a line that continues a plain scalar (any line more indented than the value's key or
+	// `- `, also when the value sits alone on its line further in, a blank line before it), a block scalar's body, and a
+	// plain scalar that continues over lines inside a flow collection. Each is YAML FRT reads (a migration would rewrite it
+	// and drop the comment), the quote in its value.
+	const auto expectComment = [] (FStringView Text, FStringView Path, FStringView Value)
+	{
+		SCOPED_TRACE(Text.ToStdString());
+		const CDataTree tree = ParseLegacy(Text);
+		EXPECT_EQ(tree.Find(Path).GetText(), Value);
+		EXPECT_TRUE(HasLegacyMaterialComments(Text));
+	};
+	expectComment("version: 3\nname: Wall, 'old\nroughness: 0.5 # tuned\n", "name", "Wall, 'old");
+	expectComment("version: 3\r\nname: Wall, 'old\r\nroughness: 0.5 # tuned\r\n", "name", "Wall, 'old");
+	expectComment("name: a - 'b\nroughness: 1 # x\n", "name", "a - 'b");
+	expectComment("version: 3\nname: Wall [old, 'x\nroughness: 1 # y\n", "name", "Wall [old, 'x");
+	expectComment("version: 3\nname: Wall\n  'old\nroughness: 0.5 # tuned\n", "name", "Wall 'old");
+	expectComment("version: 3\nnames:\n  - Wall\n    'old\nroughness: 0.5 # tuned\n", "names.0", "Wall 'old");
+	expectComment("version: 3\nname:\n  Wall\n  'old\nroughness: 0.5 # tuned\n", "name", "Wall 'old");
+	expectComment("version: 3\nname:\n    Wall\n  'old\nroughness: 0.5 # tuned\n", "name", "Wall 'old");
+	expectComment("version: 3\nnames:\n  -\n      Wall\n    'old\nroughness: 1 # x\n", "names.0", "Wall 'old");
+	expectComment("version: 3\nname:\n\n    Wall\n  'old\nroughness: 0.5 # tuned\n", "name", "Wall 'old");
+	expectComment("version: 3\nname: |\n  'quoted line\n\nroughness: 0.5 # tuned\n", "name", "'quoted line\n");
+	expectComment("version: 3\nalbedo: { texture: a\n  'b.png }\nroughness: 1 # y\n", "albedo.texture", "a 'b.png");
 	// v1: a comment line, or a comment after a value that is no free text; a path or name keeps its " #".
 	EXPECT_TRUE(HasLegacyMaterialComments("version = 1  # legacy\n"));
 	EXPECT_TRUE(HasLegacyMaterialComments("version = 1\n// note\n"));
