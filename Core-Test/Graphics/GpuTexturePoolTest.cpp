@@ -9,14 +9,16 @@
 //   never skips ahead; UploadBudgetMB=1 issues one texture a tick; a texture that cannot be created fails and is not
 //   charged; tight bytes are charged, not the footprint.
 // - Deterministic mode publishes a texture claimed in frame N in frame N+1's tick; interactive mode publishes only after
-//   the report, with the batch's fence (reached) among the frame's external waits.
+//   the report, with the batch's fence (reached) among the frame's external waits. A deterministic batch not reported
+//   within decision 9's bound (shortened through a dev seam) is logged once, counted once in ReportTimeouts, never waited
+//   for again and published when it reports.
 // - Every chunk kind - a mip's own chunk, a banded mip's rows, the Tail's subresource range - lands in its subresources as
 //   the texture holds them.
 // - V3: a claim released to Cached stays resident and moves no epoch; CEngineAccess::TrimPool evicts it: its SRV goes at
 //   once, its charge drops at once, its resource is released in the next tick.
 // - V5: after publication a texture's bulk blocks are freed (their live serials gone) and the staging figure returns to 0;
-//   a cancel at the barrier re-queues the texture with its blocks and resource kept and publishes it once (needs the S0
-//   amendment's SIoGroupStatus::bCancelled); a write in flight at Remove is released only after its batch reports; the
+//   a cancel at the barrier re-queues the texture with its blocks and resource kept and publishes it once (the status's
+//   bCancelled tells it from a failed write); a write in flight at Remove is released only after its batch reports; the
 //   detach drain leaves no queued write, no batch in flight and no resource, and a texture finalized during the detach's
 //   PumpUntil leaves the pool idle; after a drain that timed out and ReleaseAll, the late report of the write still in
 //   flight releases its texture and never publishes it, even with the pool attached again; decision 33 (a): under a small budget the manager evicts Cached textures first, in
@@ -26,9 +28,9 @@
 //   leaves the published texture untouched; a replacement superseded while its write is in flight leaves the old texture
 //   published and no resource leaked. A shadow's texture never becomes the owner's before its swap: one freed unswapped
 //   while the owner's own texture still waits in the queue, or after the owner's write failed, leaves the owner its own;
-//   after a barrier cancel re-queued the owner's texture, a newer reload still wins over an older one (needs bCancelled).
+//   after a barrier cancel re-queued the owner's texture, a newer reload still wins over an older one.
 // - Decision 18: a failed or refused write fails its texture once (one LOAD001 line; a refusal of a write larger than the
-//   backend takes names [Assets] IoStagingMB); dev builds then make the generated checker, whose SRV the failed texture
+//   backend takes names the write's size and [Assets] IoStagingMB); dev builds then make the generated checker, whose SRV the failed texture
 //   answers; none is made when nothing fails, and none in Release.
 // - Decisions 10, 13, 14: the residency epoch moves on publication, replacement and removal of a published texture, not
 //   on a claim released to Cached, and in dev builds when a failed texture starts answering the checker (decision 18:
@@ -71,6 +73,15 @@ using frt::test::CFakeTextureDevice;
 using frt::test::MakeSyntheticTexture;
 using frt::test::SSyntheticTexture;
 using frt::test::TestId;
+
+#if FRT_WITH_DEV_TOOLS
+namespace frt::graphics
+{
+// GpuTexturePool.cpp's dev test seam (not in the S0 header): the deterministic tick's wait for a batch's report gives up
+// after Seconds instead of decision 9's 30 s; returns the bound it replaced.
+FRT_CORE_API double SetDeterministicBatchTimeoutForTest (double Seconds);
+}
+#endif
 
 
 namespace
@@ -274,10 +285,6 @@ std::vector<uint32> PublishedSrvs (const CFakeTextureDevice& Device)
 	}
 	return srvs;
 }
-
-// Whether the I/O status type tells a cancelled group from a failed one (D8's S0 amendment).
-template <typename TStatus>
-constexpr bool HasCancelledFlag = requires (const TStatus& Status) { Status.bCancelled; };
 
 uint32 CountLines (const test::CLogCapture& Capture, FStringView Needle)
 {
@@ -593,6 +600,51 @@ TEST(GpuTexturePoolTest, InInteractiveModeATexturePublishesOnlyAfterItsBatchRepo
 	world.World.Handles = std::move(handles);
 }
 
+TEST(GpuTexturePoolTest, InDeterministicModeABatchNotReportedInTimeIsLoggedAndCountedOnceAndPublishesWhenItReports)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the deterministic wait's bound is shortened through a dev seam (decision 9's 30 s otherwise)";
+#else
+	// Decision 9's bound, shortened to 50 ms for this test (the backend never reports in time: ManualStep reports only when
+	// told).
+	struct SShortTimeout
+	{
+		double Before = graphics::SetDeterministicBatchTimeoutForTest(0.05);
+		~SShortTimeout () { (void)graphics::SetDeterministicBatchTimeoutForTest(Before); }
+	} timeout;
+	CTextureWorld world(Manual());
+	std::vector<CStreamableHandle> handles;
+	handles.push_back(world.Claim(world.Add(1u, MakeSyntheticTexture(300u, 200u, 0u, ETextureColorSpace::Srgb, 13u))));
+	ASSERT_TRUE(world.LoadsComplete(handles, true));
+	const HAsset slot = handles[0].GetSlot();
+	world.World.Engine().SetDeterministic(true);
+	test::CLogCapture capture;
+
+	world.Tick();   // issued; the wait gives up: one line, one timeout, nothing published
+	EXPECT_EQ(CountLines(capture, "GPU texture writes not reported after 30 s"), 1u);
+	EXPECT_EQ(world.Pool.GetStats().ReportTimeouts, 1u) << "what a scripted run's exit code 1 reads (decision 9)";
+	EXPECT_EQ(world.Pool.GetSrv(slot), InvalidSrv);
+	EXPECT_TRUE(world.Pool.GetSlotState(slot).bWritten);
+	world.Tick();   // never waited for again, not counted again
+	EXPECT_EQ(world.Pool.GetSrv(slot), InvalidSrv);
+
+	ASSERT_EQ(world.World.Fake.CompleteAll(), 1u);
+	world.Tick();   // reported late: published as in interactive mode
+	EXPECT_NE(world.Pool.GetSrv(slot), InvalidSrv);
+	EXPECT_EQ(world.Device.PublishedBeforeFence, 0u);
+	EXPECT_TRUE(world.Pool.IsIdle());
+	const STexturePoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.ReportTimeouts, 1u);
+	EXPECT_EQ(stats.Failed, 0u);
+	EXPECT_EQ(CountLines(capture, "GPU texture writes not reported after 30 s"), 1u);
+
+	// A new attach starts the count anew (STexturePoolStats counts since the pool was attached).
+	world.Pool.Attach(world.World.Engine().GetIoDispatcher(), SGpuResidencyDesc {});
+	EXPECT_EQ(world.Pool.GetStats().ReportTimeouts, 0u);
+	world.World.Handles = std::move(handles);
+#endif
+}
+
 TEST(GpuTexturePoolTest, EveryChunkKindLandsInItsSubresourcesAsTheTextureHoldsThem)
 {
 	// 2048x2050: mip 0 passes 16 MiB, so it is two bands (2048 rows and 2); mips 1 to 4 have chunks of their own; the rest
@@ -832,36 +884,29 @@ TEST(GpuTexturePoolTest, AfterPublicationATexturesBulkBlocksAreFreedAndTheStagin
 
 TEST(GpuTexturePoolTest, ACancelAtTheBarrierRequeuesTheTextureWithItsBlocksAndResourceAndPublishesItOnce)
 {
-	if constexpr (!HasCancelledFlag<platform::SIoGroupStatus>)
-	{
-		GTEST_SKIP() << "a cancelled group is told from a failed one by SIoGroupStatus::bCancelled, D8's S0 amendment, not merged yet";
-	}
-	else
-	{
-		CTextureWorld world(Manual());
-		CBlockWatch watch(world.Pool);
-		world.Installed.reset();
-		world.Installed.emplace(watch);
-		std::vector<CStreamableHandle> handles;
-		handles.push_back(world.Claim(world.Add(1u, MakeSyntheticTexture(300u, 200u, 0u, ETextureColorSpace::Srgb, 52u))));
-		ASSERT_TRUE(world.LoadsComplete(handles, true));
-		world.Tick();
-		ASSERT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 1u);
-		world.World.Dispatcher.CancelAll();   // the barrier's cancel; ManualStep reports the cancelled groups at once
-		world.Tick();                         // the report: back in the queue, then issued again into the same resource
-		EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 1u) << "its resource kept";
-		EXPECT_EQ(watch.CountLive(), 3u) << "its blocks kept";
-		EXPECT_EQ(world.Pool.GetStats().Failed, 0u);
-		EXPECT_FALSE(world.Pool.GetSlotState(handles[0].GetSlot()).bPublished);
-		(void)world.World.Fake.CompleteAll();
-		world.Tick();
-		EXPECT_NE(world.SrvOf(handles[0]), InvalidSrv);
-		EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 1u) << "published once";
-		EXPECT_EQ(watch.CountLive(), 0u);
-		world.World.Handles = std::move(handles);
-		world.Installed.reset();
-		world.Installed.emplace(world.Pool);
-	}
+	CTextureWorld world(Manual());
+	CBlockWatch watch(world.Pool);
+	world.Installed.reset();
+	world.Installed.emplace(watch);
+	std::vector<CStreamableHandle> handles;
+	handles.push_back(world.Claim(world.Add(1u, MakeSyntheticTexture(300u, 200u, 0u, ETextureColorSpace::Srgb, 52u))));
+	ASSERT_TRUE(world.LoadsComplete(handles, true));
+	world.Tick();
+	ASSERT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 1u);
+	world.World.Dispatcher.CancelAll();   // the barrier's cancel; ManualStep reports the cancelled groups at once
+	world.Tick();                         // the report: back in the queue, then issued again into the same resource
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 1u) << "its resource kept";
+	EXPECT_EQ(watch.CountLive(), 3u) << "its blocks kept";
+	EXPECT_EQ(world.Pool.GetStats().Failed, 0u);
+	EXPECT_FALSE(world.Pool.GetSlotState(handles[0].GetSlot()).bPublished);
+	(void)world.World.Fake.CompleteAll();
+	world.Tick();
+	EXPECT_NE(world.SrvOf(handles[0]), InvalidSrv);
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 1u) << "published once";
+	EXPECT_EQ(watch.CountLive(), 0u);
+	world.World.Handles = std::move(handles);
+	world.Installed.reset();
+	world.Installed.emplace(world.Pool);
 }
 
 TEST(GpuTexturePoolTest, AWriteInFlightAtRemoveIsReleasedOnlyAfterItsBatchReports)
@@ -1305,68 +1350,61 @@ TEST(GpuTexturePoolTest, AnOwnersFailedWriteKeepsItsReplacementPendingSoAShadowF
 
 TEST(GpuTexturePoolTest, AfterABarrierCancelRequeuesTheOwnersTextureANewerReloadStillWinsOverAnOlderOne)
 {
-	if constexpr (!HasCancelledFlag<platform::SIoGroupStatus>)
+	CTextureWorld world(ManualDevWorld());
+	CBlockWatch watch(world.Pool);
+	world.Installed.reset();
+	world.Installed.emplace(watch);
+	const SAssetId64 id = world.Add(1u, MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Srgb, 91u));
+	std::vector<CStreamableHandle> handles;
+	handles.push_back(world.Claim(id));
+	ASSERT_TRUE(world.LoadsComplete(handles, true));
+	const HAsset slot = handles[0].GetSlot();
+	const uint64 firstWrite = world.World.Fake.GetIssuedGroupCount();
+	world.Tick();   // v1's write in flight
+	const uint64 endFirstWrite = world.World.Fake.GetIssuedGroupCount();
+	ASSERT_EQ(endFirstWrite, firstWrite + 1u);
+
+	// v2's reload: admitted as v1's replacement (v1 being written), then swapped in.
+	ChangeTexture(world, id, MakeSyntheticTexture(128u, 64u, 0u, ETextureColorSpace::Srgb, 92u));
+	world.World.Pump();
+	ASSERT_TRUE(world.World.Get().PumpUntil([&]
 	{
-		GTEST_SKIP() << "a cancelled group is told from a failed one by SIoGroupStatus::bCancelled, D8's S0 amendment, not merged yet";
-	}
-	else
+		CompleteGroups(world.World.Fake, firstWrite, endFirstWrite, true);
+		return watch.Admits == 2u;
+	}, WaitSeconds));
+	world.World.Pump();   // step 7: the swap
+
+	// The barrier's cancel: v1's write is cancelled and the pump's TickCpu puts v1 back into the queue.
+	world.World.Dispatcher.CancelAll();
+	world.World.Pump();
+	ASSERT_EQ(world.Pool.GetStats().Failed, 0u);
+	ASSERT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 0u);
+
+	// v3's reload arrives while v1 waits in the queue and v2 is still pending: the newer one supersedes v2.
+	const SSyntheticTexture third = MakeSyntheticTexture(32u, 32u, 0u, ETextureColorSpace::Srgb, 93u);
+	ChangeTexture(world, id, third);
+	world.World.Pump();
+	ASSERT_TRUE(world.World.Get().PumpUntil([&]
 	{
-		CTextureWorld world(ManualDevWorld());
-		CBlockWatch watch(world.Pool);
-		world.Installed.reset();
-		world.Installed.emplace(watch);
-		const SAssetId64 id = world.Add(1u, MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Srgb, 91u));
-		std::vector<CStreamableHandle> handles;
-		handles.push_back(world.Claim(id));
-		ASSERT_TRUE(world.LoadsComplete(handles, true));
-		const HAsset slot = handles[0].GetSlot();
-		const uint64 firstWrite = world.World.Fake.GetIssuedGroupCount();
-		world.Tick();   // v1's write in flight
-		const uint64 endFirstWrite = world.World.Fake.GetIssuedGroupCount();
-		ASSERT_EQ(endFirstWrite, firstWrite + 1u);
-
-		// v2's reload: admitted as v1's replacement (v1 being written), then swapped in.
-		ChangeTexture(world, id, MakeSyntheticTexture(128u, 64u, 0u, ETextureColorSpace::Srgb, 92u));
-		world.World.Pump();
-		ASSERT_TRUE(world.World.Get().PumpUntil([&]
-		{
-			CompleteGroups(world.World.Fake, firstWrite, endFirstWrite, true);
-			return watch.Admits == 2u;
-		}, WaitSeconds));
-		world.World.Pump();   // step 7: the swap
-
-		// The barrier's cancel: v1's write is cancelled and the pump's TickCpu puts v1 back into the queue.
-		world.World.Dispatcher.CancelAll();
-		world.World.Pump();
-		ASSERT_EQ(world.Pool.GetStats().Failed, 0u);
-		ASSERT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 0u);
-
-		// v3's reload arrives while v1 waits in the queue and v2 is still pending: the newer one supersedes v2.
-		const SSyntheticTexture third = MakeSyntheticTexture(32u, 32u, 0u, ETextureColorSpace::Srgb, 93u);
-		ChangeTexture(world, id, third);
-		world.World.Pump();
-		ASSERT_TRUE(world.World.Get().PumpUntil([&]
-		{
-			(void)world.World.Fake.CompleteAll();
-			return watch.Admits == 3u;
-		}, WaitSeconds));
-		ASSERT_TRUE(world.FramesUntil([&]
-		{
-			(void)world.World.Fake.CompleteAll();
-			return world.Pool.IsIdle() && world.World.Get().IsIdle();
-		}));
-		const CFakeTextureDevice::STexture* const shown = world.Device.FindBySrv(world.Pool.GetSrv(slot));
-		ASSERT_NE(shown, nullptr);
-		EXPECT_EQ(shown->Gpu->Width, 32u) << "the newest reload's texture, never the one it superseded (v2)";
-		EXPECT_EQ(world.Device.GetLiveCount(), 1u);
-		EXPECT_EQ(world.Device.CountWritesAfterRelease(), 0u);
-		EXPECT_EQ(world.Pool.GetResidentBytes(), third.Plan.FootprintBytes);
-		EXPECT_EQ(world.Pool.GetStats().Failed, 0u);
-		EXPECT_EQ(world.Device.Violations, 0u);
-		world.World.Handles = std::move(handles);
-		world.Installed.reset();
-		world.Installed.emplace(world.Pool);
-	}
+		(void)world.World.Fake.CompleteAll();
+		return watch.Admits == 3u;
+	}, WaitSeconds));
+	ASSERT_TRUE(world.FramesUntil([&]
+	{
+		(void)world.World.Fake.CompleteAll();
+		return world.Pool.IsIdle() && world.World.Get().IsIdle();
+	}));
+	const CFakeTextureDevice::STexture* const shown = world.Device.FindBySrv(world.Pool.GetSrv(slot));
+	ASSERT_NE(shown, nullptr);
+	EXPECT_EQ(shown->Gpu->Width, 32u) << "the newest reload's texture, never the one it superseded (v2)";
+	EXPECT_EQ(world.Device.GetLiveCount(), 1u);
+	EXPECT_EQ(world.Device.CountWritesAfterRelease(), 0u);
+	EXPECT_EQ(world.Pool.GetResidentBytes(), third.Plan.FootprintBytes);
+	EXPECT_EQ(world.Pool.GetStats().Failed, 0u);
+	EXPECT_EQ(world.Device.Violations, 0u);
+	world.World.Handles = std::move(handles);
+	world.Installed.reset();
+	world.Installed.emplace(world.Pool);
 }
 
 
@@ -1489,6 +1527,7 @@ TEST(GpuTexturePoolTest, ARefusedWriteFailsItsTextureAndATooLargeOneNamesIoStagi
 	EXPECT_EQ(world.Pool.GetStats().Failed, 1u);
 	EXPECT_EQ(CountLines(capture, "the I/O backend refused its GPU write"), 1u);
 	EXPECT_EQ(CountLines(capture, "[Assets] IoStagingMB must be at least 16"), 1u);
+	EXPECT_EQ(CountLines(capture, "a 255920-byte write, more than the 65536 bytes"), 1u) << "the line names the write's size";
 	EXPECT_NE(world.SrvOf(handles[1]), InvalidSrv) << "a write that fits goes";
 	world.World.Handles = std::move(handles);
 	world.Detach();

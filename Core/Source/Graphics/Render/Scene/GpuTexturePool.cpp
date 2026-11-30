@@ -62,9 +62,8 @@
  * the next Attach the pool refuses Admit (decision 16). ReleaseAll after a drain that timed out drops the textures a batch
  * still writes, so their late report only releases them.
  *
- * Until the S0 amendment that adds platform::SIoGroupStatus::bCancelled (D8's request) is merged, no status says a group
- * was cancelled: a write the barrier cancelled then fails its texture like any failed write. WasCancelled reads the field
- * once it exists, with no change here.
+ * A group the barrier's CancelAll failed says so through platform::SIoGroupStatus::bCancelled (the S0 amendment); any other
+ * failure fails the texture. GetStats' ReportTimeouts counts the deterministic batches past decision 9's bound, since Attach.
  */
 namespace frt::graphics
 {
@@ -73,6 +72,19 @@ namespace
 constexpr uint64 MiB = 1024ull * 1024ull;
 // Decision 9: how long the deterministic tick waits for one batch's report.
 constexpr double DeterministicBatchTimeoutSeconds = 30.0;
+#if FRT_WITH_DEV_TOOLS
+// The wait's bound in dev builds: decision 9's 30 s unless a test shortened it (SetDeterministicBatchTimeoutForTest). Main thread.
+double GDeterministicBatchTimeoutSeconds = DeterministicBatchTimeoutSeconds;
+#endif
+
+[[nodiscard]] double GetDeterministicBatchTimeoutSeconds () noexcept
+{
+#if FRT_WITH_DEV_TOOLS
+	return GDeterministicBatchTimeoutSeconds;
+#else
+	return DeterministicBatchTimeoutSeconds;
+#endif
+}
 // Decision 18: the generated placeholder of a Failed texture, 8x8, magenta and black squares of 2 texels.
 constexpr uint32 CheckerSize = 8u;
 constexpr uint32 CheckerSquare = 2u;
@@ -80,19 +92,11 @@ constexpr uint32 CheckerSquare = 2u;
 // texture's write and only the barrier's CancelAll (mask 0) does.
 constexpr uint64 PoolCancelTag = ~0ull;
 
-// The status says a Cancel alone failed the group (SIoGroupStatus::bCancelled, once the S0 amendment adds it).
-template <typename TStatus>
-[[nodiscard]] bool WasCancelled (const TStatus& Status) noexcept
+// The status says a Cancel alone failed the group (SIoGroupStatus::bCancelled). A backend with one status per group may say
+// so for a cancelled group whose other read also failed (IoBackend.h): the re-queue then costs one more attempt.
+[[nodiscard]] bool WasCancelled (const platform::SIoGroupStatus& Status) noexcept
 {
-	if constexpr (requires (const TStatus& Reported) { Reported.bCancelled; })
-	{
-		return Status.bFailed && Status.bCancelled && !Status.bRefused;
-	}
-	else
-	{
-		(void)Status;
-		return false;
-	}
+	return Status.bFailed && Status.bCancelled && !Status.bRefused;
 }
 
 [[nodiscard]] constexpr uint64 KeyOf (assets::HAsset Owner) noexcept
@@ -321,9 +325,6 @@ struct CGpuTexturePool::SImpl
 
 	STextureGpu Checker;
 	bool bNeedChecker = false;
-	// Deterministic batches past decision 9's 30 s (the line is logged for each). A scripted run must end with exit code 1
-	// after one; no S0 header shows this count yet (R8b's request: STexturePoolStats).
-	uint32 TimedOutBatches = 0u;
 
 	assets::STexturePoolStats Stats;
 	std::unordered_set<uint64> ClaimedIds;
@@ -760,13 +761,14 @@ struct CGpuTexturePool::SImpl
 	void WaitForReport (SBatch& Batch)
 	{
 		std::unique_lock lock(Shared->Mutex);
-		const bool bReported = Shared->Reported.wait_for(lock, std::chrono::duration<double>(DeterministicBatchTimeoutSeconds),
+		const bool bReported = Shared->Reported.wait_for(lock, std::chrono::duration<double>(GetDeterministicBatchTimeoutSeconds()),
 			[&Batch] { return Batch.ReportedCount == Batch.Statuses.size(); });
 		lock.unlock();
 		if (!bReported)
 		{
 			Batch.bTimedOut = true;
-			++TimedOutBatches;
+			// What a scripted run's exit code 1 reads (STexturePoolStats::ReportTimeouts, R8b's).
+			++Stats.ReportTimeouts;
 			log::Error(log::Assets, "error: GPU texture writes not reported after 30 s: batch {} of {} texture(s), from now on published when "
 				"it reports", Batch.Sequence, Batch.Jobs.size());
 		}
@@ -1276,6 +1278,13 @@ void CGpuTexturePool::ReleaseAll ()
 void CGpuTexturePool::SetBudgetBytesForTest (uint64 Bytes)
 {
 	Impl->BudgetOverride = Bytes;
+}
+
+// Dev test seam, declared by its test (GpuTexturePool.h is an S0 header): the deterministic tick's wait for one batch's
+// report gives up after Seconds instead of decision 9's 30 s, for every pool, until set back. Returns the bound it replaced.
+FRT_CORE_API double SetDeterministicBatchTimeoutForTest (double Seconds)
+{
+	return std::exchange(GDeterministicBatchTimeoutSeconds, Seconds);
 }
 
 // R8b's (decision 46): the published texture read back through an nvrhi staging texture.
