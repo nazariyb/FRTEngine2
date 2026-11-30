@@ -80,9 +80,9 @@ public:
 	public:
 		// Decision 48: attaches the library to the asset stage In names, or detaches it (Attach({})). With the asset
 		// manager, the stage's Global set and its installed bridge, materials load as assets; with a RecordFile the
-		// material-use recording runs (decision 9); bBypassLoader and Builds are the dev bypass (decision 25). Every
-		// attach starts the façade over: it drops the path cache, writes nothing to the stage and leaves every handed-out
-		// TRefShared valid; the detach, or an attach naming another file, writes the recording.
+		// material-use recording runs (decision 9). Every attach starts the façade over: it drops the path cache, writes
+		// nothing to the stage and leaves every handed-out TRefShared valid; the detach, or an attach naming another file,
+		// writes the recording.
 		void Attach (const SMaterialLibraryAttach& In);
 
 	private:

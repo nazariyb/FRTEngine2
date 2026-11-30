@@ -1,7 +1,9 @@
 // The asset system's file layer (Platform/FileSystem.h): identities follow a file through a rename
 // and tell a copy apart, directory listings agree with Stat, WriteFileAtomic never leaves a torn
 // file - not even when the writing process is killed at a random moment - and works on every path
-// WriteFileBytes can write, every call reads, stats and lists what the layer writes past MAX_PATH,
+// WriteFileBytes can write; the derived-data cache's fast write (WriteFileAtomicVia with
+// EWriteDurability::Fast, no flush) is the same atomic replace - a killed writer leaves one complete
+// version, readers see the old bytes or the new ones, no temporary file stays; every call reads, stats and lists what the layer writes past MAX_PATH,
 // a writer creates its parent directories at every length (CreateDirectoryW stops 12 units short of
 // MAX_PATH unprefixed), appends from several handles never tear each other, RemoveFile frees a name a reader still holds,
 // RemoveTree deletes a tree past MAX_PATH and a junction in it as a link, TouchFile moves only the write time, WriteFileNew never replaces a file, and ReadFileChunksStable
@@ -254,10 +256,20 @@ std::optional<uint32> ParseAtomicVersion (std::span<const uint8> Bytes)
 	return version;
 }
 
-// "Core-Test --frt-test-child=atomic-writer <file>": rewrites the file with WriteFileAtomic, one
-// version after the other, until it is killed. Starts after the version the file holds, so versions
-// keep rising from child to child. Gives up after a minute, so it never outlives a parent that died
-// without killing it (the parent's job object normally sees to that).
+// The derived-data cache's write (M8 decision 2): WriteFileAtomicVia without any flush, through a
+// temporary file in a directory of its own, named "<pid>-<n>.tmp" there.
+bool WriteFast (const std::filesystem::path& Target, const std::filesystem::path& TempDir, std::span<const uint8> Bytes, uint32 Number,
+	FString* OutError = nullptr)
+{
+	const std::filesystem::path temp = TempDir / FString::Format("{}-{}.tmp", GetCurrentProcessId(), Number).ToPath();
+	return platform::WriteFileAtomicVia(Target, temp, Bytes, true, OutError, platform::EWriteDurability::Fast);
+}
+
+// "Core-Test --frt-test-child=atomic-writer <file> [fast <temporary directory>]": rewrites the file
+// with WriteFileAtomic (or, with "fast", WriteFast through that directory), one version after the
+// other, until it is killed. Starts after the version the file holds, so versions keep rising from
+// child to child. Gives up after a minute, so it never outlives a parent that died without killing
+// it (the parent's job object normally sees to that).
 int RunAtomicWriter (std::span<const FString> Arguments)
 {
 	if (Arguments.empty())
@@ -265,6 +277,8 @@ int RunAtomicWriter (std::span<const FString> Arguments)
 		return 2;
 	}
 	const std::filesystem::path target = Arguments[0].ToPath();
+	const bool bFast = Arguments.size() >= 3u && Arguments[1] == "fast";
+	const std::filesystem::path tempDir = bFast ? Arguments[2].ToPath() : std::filesystem::path();
 
 	uint32 version = 0u;
 	if (const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(target))
@@ -276,7 +290,14 @@ int RunAtomicWriter (std::span<const FString> Arguments)
 	while (std::chrono::steady_clock::now() < deadline)
 	{
 		++version;
-		platform::WriteFileAtomic(target, MakeAtomicVersion(version), false);
+		if (bFast)
+		{
+			WriteFast(target, tempDir, MakeAtomicVersion(version), version);
+		}
+		else
+		{
+			platform::WriteFileAtomic(target, MakeAtomicVersion(version), false);
+		}
 	}
 	return 0;
 }
@@ -814,17 +835,19 @@ TEST_F(FileSystemTest, ReplaceFileAtomicGivesUpOnAFileThatStaysHeld)
 	EXPECT_EQ(platform::ReadFileText(temp).value_or("<unreadable>"), "new");
 }
 
-// The test I3 asks for: a writer killed at random moments, as a crash or a power cut would stop it,
-// never leaves the file torn. Each round starts Core-Test again as an atomic-writer child (in a job
-// that kills it if this process dies), waits until it is writing, lets it run a random few
-// milliseconds more and kills it with TerminateProcess - no cleanup runs, whatever it was doing.
-// The file must then hold one complete version, newer than before; temporary files of the killed
-// writes may be left behind (they show the kills landed mid-write), nothing else.
-TEST_F(FileSystemTest, WriteFileAtomicSurvivesAKilledWriter)
+namespace
 {
-	const std::filesystem::path target = File("Атомарний запис 原子.bin");
-	ASSERT_TRUE(platform::WriteFileAtomic(target, MakeAtomicVersion(0u)));
-
+// The test I3 asks for: a writer killed at random moments, as a crash would stop it, never leaves the
+// file torn. Each round starts Core-Test again as an atomic-writer child (in a job that kills it if
+// this process dies), waits until it is writing, lets it run a random few milliseconds more and kills
+// it with TerminateProcess - no cleanup runs, whatever it was doing. The file must then hold one
+// complete version, newer than before; temporary files of the killed writes may be left behind in
+// TempDir (they show the kills landed mid-write), nothing else. TempDir is the target's own directory
+// for WriteFileAtomic, the given directory for a fast write (ChildArguments "fast <TempDir>").
+void ExpectKilledWritersLeaveOneCompleteVersion (const std::filesystem::path& Target, const std::filesystem::path& TempDir,
+	FStringView ChildArguments)
+{
+	const std::filesystem::path& target = Target;
 	const CKillOnCloseJob job;
 	ASSERT_NE(job.Get(), nullptr);
 
@@ -838,12 +861,16 @@ TEST_F(FileSystemTest, WriteFileAtomicSurvivesAKilledWriter)
 	// a write in progress within a few rounds, but not always within a fixed count.
 	constexpr uint32 MinRounds = 16u;
 	constexpr uint32 MaxRounds = 64u;
-	const auto countTemporaryFiles = [this, &target] ()
+	const FString targetName = FString::FromPath(target.filename());
+	const bool bOwnTempDir = TempDir != target.parent_path();
+	// WriteFileAtomic's ".<name>.<pid>-<n>.tmp" beside the target, or anything ending ".tmp" in a directory of its own.
+	const auto isTemporary = [&] (const FString& Name) { return Name != targetName && (bOwnTempDir ? Name.EndsWith(".tmp") : IsTemporaryName(Name)); };
+	const auto countTemporaryFiles = [&] ()
 	{
 		uint32 count = 0u;
-		for (const FString& name : ListNames(Dir))
+		for (const FString& name : ListNames(TempDir))
 		{
-			count += name != FString::FromPath(target.filename()) && IsTemporaryName(name) ? 1u : 0u;
+			count += isTemporary(name) ? 1u : 0u;
 		}
 		return count;
 	};
@@ -853,8 +880,8 @@ TEST_F(FileSystemTest, WriteFileAtomicSurvivesAKilledWriter)
 		const std::optional<platform::SFileIdentity> identityBefore = platform::GetFileIdentity(target);
 		ASSERT_TRUE(identityBefore.has_value());
 
-		FWideString commandLine(FString::Format("\"{}\" {}atomic-writer \"{}\"", FString::FromPath(platform::GetExecutablePath()),
-			test::ChildModeSwitch, FString::FromPath(target)).View());
+		FWideString commandLine(FString::Format("\"{}\" {}atomic-writer \"{}\"{}{}", FString::FromPath(platform::GetExecutablePath()),
+			test::ChildModeSwitch, FString::FromPath(target), ChildArguments.IsEmpty() ? "" : " ", ChildArguments).View());
 		STARTUPINFOW startup = {};
 		startup.cb = sizeof(startup);
 		PROCESS_INFORMATION process = {};
@@ -892,20 +919,149 @@ TEST_F(FileSystemTest, WriteFileAtomicSurvivesAKilledWriter)
 	}
 
 	uint32 temporaryFiles = 0u;
-	for (const FString& name : ListNames(Dir))
+	for (const FString& name : ListNames(TempDir))
 	{
-		if (name == FString::FromPath(target.filename()))
+		if (name == targetName)
 		{
 			continue;
 		}
-		EXPECT_TRUE(IsTemporaryName(name)) << name.CStr();
+		EXPECT_TRUE(isTemporary(name)) << name.CStr();
 		++temporaryFiles;
+	}
+	if (bOwnTempDir)
+	{
+		// The target's directory holds the target only: every unfinished write stayed in its own directory.
+		EXPECT_EQ(ListNames(target.parent_path()), std::vector<FString>{ targetName });
 	}
 	// At least one kill landed between creating a temporary file and renaming it: the test killed
 	// writes in progress, not only a writer between writes.
 	EXPECT_GT(temporaryFiles, 0u);
-	RecordProperty("LastVersion", static_cast<int>(version));
-	RecordProperty("TemporaryFilesLeft", static_cast<int>(temporaryFiles));
+	::testing::Test::RecordProperty("LastVersion", static_cast<int>(version));
+	::testing::Test::RecordProperty("TemporaryFilesLeft", static_cast<int>(temporaryFiles));
+}
+}
+
+TEST_F(FileSystemTest, WriteFileAtomicSurvivesAKilledWriter)
+{
+	const std::filesystem::path target = File("Атомарний запис 原子.bin");
+	ASSERT_TRUE(platform::WriteFileAtomic(target, MakeAtomicVersion(0u)));
+	ExpectKilledWritersLeaveOneCompleteVersion(target, Dir, {});
+}
+
+// The same for the derived-data cache's fast write (M8 decision 2): it drops only the flushes, so a killed
+// writer - a crash of the process, not of the OS - still leaves one complete version, and its unfinished
+// writes only in the temporary directory.
+TEST_F(FileSystemTest, AFastWriteSurvivesAKilledWriter)
+{
+	const std::filesystem::path target = File("Швидкий запис 快速") / FStringView("Значення.val").ToPath();
+	const std::filesystem::path tempDir = File("Тимчасові 临时");
+	FString error;
+	ASSERT_TRUE(WriteFast(target, tempDir, MakeAtomicVersion(0u), 0u, &error)) << error.CStr();
+	ExpectKilledWritersLeaveOneCompleteVersion(target, tempDir, FString::Format("fast \"{}\"", FString::FromPath(tempDir)).View());
+}
+
+// A fast write is the same atomic replace without the flushes: it creates and replaces the file with
+// each version whole (larger, smaller, empty), leaves no temporary file anywhere, refuses a temporary
+// name that is taken, and keeps the target's directory free of temporary names.
+TEST_F(FileSystemTest, AFastWriteReplacesAtomicallyAndLeavesNoTemporaryFile)
+{
+	const std::filesystem::path target = File("Кеш 缓存") / FStringView("Значення 😀.val").ToPath();
+	const std::filesystem::path tempDir = File("Тимчасові 临时");
+	FString error;
+	uint32 number = 0u;
+	for (const std::vector<uint8>& bytes : { MakeBytes(5000u, 41u), MakeBytes(300000u, 42u), MakeBytes(100u, 43u), std::vector<uint8>() })
+	{
+		ASSERT_TRUE(WriteFast(target, tempDir, bytes, ++number, &error)) << error.CStr();   // the first creates both directories
+		EXPECT_EQ(ReadBytes(target), bytes) << bytes.size();
+		EXPECT_TRUE(ListNames(tempDir).empty()) << "renamed into place";
+		EXPECT_EQ(ListNames(target.parent_path()), std::vector<FString>{ FString("Значення 😀.val") });
+	}
+
+	const std::filesystem::path taken = tempDir / FStringView("зайнятий.tmp").ToPath();
+	ASSERT_TRUE(platform::WriteFileBytes(taken, AsBytes("someone else's")));
+	EXPECT_FALSE(platform::WriteFileAtomicVia(target, taken, MakeBytes(10u, 44u), true, &error, platform::EWriteDurability::Fast));
+	EXPECT_TRUE(error.Contains("зайнятий.tmp")) << error.CStr();
+	EXPECT_TRUE(ReadBytes(target).empty()) << "the last version stays";
+	EXPECT_EQ(platform::ReadFileText(taken).value_or("<unreadable>"), "someone else's");
+
+	// A read-only target is refused before anything is written, as for a durable write.
+	const std::filesystem::path readOnly = File("Кеш 缓存") / FStringView("Тільки читання.val").ToPath();
+	ASSERT_TRUE(WriteFast(readOnly, tempDir, AsBytes("old"), ++number, &error)) << error.CStr();
+	const FWideString wideReadOnly(FString::FromPath(readOnly));
+	ASSERT_TRUE(SetFileAttributesW(wideReadOnly.CStr(), FILE_ATTRIBUTE_READONLY));
+	EXPECT_FALSE(WriteFast(readOnly, tempDir, AsBytes("new"), ++number, &error));
+	SetFileAttributesW(wideReadOnly.CStr(), FILE_ATTRIBUTE_NORMAL);
+	EXPECT_EQ(platform::ReadFileText(readOnly).value_or("<unreadable>"), "old");
+	EXPECT_TRUE(ListNames(tempDir) == std::vector<FString>{ FString("зайнятий.tmp") }) << "no temporary file of a refused write";
+}
+
+// Readers of a file that fast writes keep replacing see one whole version or the next, never a mix or
+// a cut-off one: the rename is what makes a write visible, flushed or not. Two readers on threads of
+// their own read the file again and again while a writer replaces it with versions of 256 KiB to 1 MiB.
+TEST_F(FileSystemTest, AReaderSeesTheOldOrTheNewBytesOfAFastWrite)
+{
+	const std::filesystem::path target = File("Читання 读取") / FStringView("Значення.val").ToPath();
+	const std::filesystem::path tempDir = File("Тимчасові 临时");
+	FString error;
+	ASSERT_TRUE(WriteFast(target, tempDir, MakeAtomicVersion(1u), 1u, &error)) << error.CStr();
+
+	std::atomic<bool> bStop = false;
+	struct SReaderResult
+	{
+		uint32 Reads = 0u;
+		uint32 Unreadable = 0u;   // the open met the rename (a sharing violation): no bytes, so nothing seen
+		uint32 Mixed = 0u;
+		uint32 Backwards = 0u;
+	};
+	SReaderResult results[2];
+	std::vector<std::thread> readers;
+	for (SReaderResult& result : results)
+	{
+		readers.emplace_back([&target, &bStop, &result] ()
+		{
+			uint32 last = 0u;
+			while (!bStop.load())
+			{
+				const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(target);
+				if (!bytes)
+				{
+					++result.Unreadable;
+					continue;
+				}
+				++result.Reads;
+				const std::optional<uint32> version = ParseAtomicVersion(*bytes);
+				if (!version)
+				{
+					++result.Mixed;
+					continue;
+				}
+				result.Backwards += *version < last ? 1u : 0u;
+				last = *version;
+			}
+		});
+	}
+	uint32 written = 0u;
+	for (uint32 version = 2u; version <= 60u; ++version)
+	{
+		written += WriteFast(target, tempDir, MakeAtomicVersion(version), version, &error) ? 1u : 0u;
+	}
+	bStop = true;
+	for (std::thread& reader : readers)
+	{
+		reader.join();
+	}
+
+	EXPECT_EQ(written, 59u) << error.CStr();
+	EXPECT_EQ(ParseAtomicVersion(ReadBytes(target)), std::optional<uint32>(60u));
+	for (const SReaderResult& result : results)
+	{
+		EXPECT_GT(result.Reads, 0u);
+		EXPECT_EQ(result.Mixed, 0u) << "of " << result.Reads << " reads";
+		EXPECT_EQ(result.Backwards, 0u) << "a reader saw an older version after a newer one";
+	}
+	EXPECT_TRUE(ListNames(tempDir).empty());
+	RecordProperty("Reads", static_cast<int>(results[0].Reads + results[1].Reads));
+	RecordProperty("Unreadable", static_cast<int>(results[0].Unreadable + results[1].Unreadable));
 }
 
 

@@ -107,8 +107,9 @@ class RendererAndDirectStorageGates(unittest.TestCase):
                      'Core-Test/Platform/DirectStorageIoBackendTest.cpp'):
             with self.subTest(path=path):
                 self.assertIn('dstorage', gates_hit(path, text))
-        # The same exact entry in RENDERER_ALLOWED lets it name D3D12 (M8 hands it the renderer's device); its
-        # neighbours and a longer name starting with its own may not.
+        # The same exact entry in RENDERER_ALLOWED lets it name D3D12 (it holds the renderer's device, and M8 decision 6
+        # keeps the D3D12 calls of its GPU-destination writes there); its neighbours and a longer name starting with its own
+        # may not.
         d3d12 = '#include <d3d12.h>\nID3D12Device* Device = nullptr;\n'
         self.assertEqual(gates_hit(DSTORAGE_BACKEND, d3d12), [])
         for path in ('Core/Source/Platform/Windows/HostIoBackendWindows.cpp',

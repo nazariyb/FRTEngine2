@@ -838,8 +838,8 @@ and input still load by path (M8-M10).
 - **The `[Assets]` keys** (read once at stage start; decision 38): `CpuDataBudgetMB` (512), `FinalizeBudgetMs` (2;
   ignored in deterministic mode), `SoftCacheMinFrames` (120), `SyncLoadPolicy` (`Count`, or `Fail`), `GpuDecompression`
   (`Auto`, or `Off`), `IoStagingMB` (128); with `Registry`, `ReadOnly` and `Watch` from earlier milestones, and since M7,
-  in dev hosts only (Release ignores each with one line), `Loader` (`0`: the material bypass until M8) and
-  `RecordMaterialUses=<file>` (the material-use recording; both in "Materials (M7)").
+  in dev hosts only (Release ignores it with one line), `RecordMaterialUses=<file>` (the material-use recording, in
+  "Materials (M7)"). M7's `Loader` key (the material bypass) is gone since M8.
 - **Fonts** (design §14.6): the UI's four fonts are `frt.Raw` assets, `CImGuiLayer::StartUp(Window, Renderer,
   CAssetManager&, IniPath)` reads them with `ReadRaw` in its "UI start-up" loading phase (`CFontSet::AddTo` takes their
   bytes), and on a cold start they wait for their own records. Without a DDC in dev or a cook in Release no font
@@ -858,7 +858,7 @@ and input still load by path (M8-M10).
   source=<ddc|loose>` at start-up; `[assets] gpu device: attached` where a renderer runs; the registry's `[assets] initial
   scan: ...` before the first `BuildWorld` (dev); `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>, material
   <m>), failed <x>, sync loads <k>` once, when the loads are first idle after the first `BuildWorld` (since M7 `m` counts
-  the façade's materials loaded through the manager: Demo 34, Blank 3; a dev run with `-Assets:Loader=0` publishes none);
+  the façade's materials loaded through the manager: Demo 34, Blank 3);
   `[module] reload: resident <a> -> <b>, builds <n>, reads <m>` after every module reload; `[assets] exit: released <n>
   game payloads, <m> leaked` once per run; a leak as `[assets] leaked <k> public ref(s) of <name> (first requested at
   <file>:<line>...)`, a warning; and since M7, from every dev stage with a build service at its `ShutDown`, `[assets]
@@ -1138,12 +1138,6 @@ package), and loaded through the streamable manager into one live `graphics::SMa
   test wrote it from the `.frtmat.yml` files and keeps it as a frozen record since the migrations, and
   `MaterialFieldEqualTest` (verification V1) requires every material, built and loaded through the builder, the decode
   and the bridge, to give those fields bit for bit for each recorded use.
-- **`-Assets:Loader=0`** (decision 25; dev hosts, until M8 deletes it). The façade loads each material through the build
-  service's `EnsureNow` (its upstreams and `base:` included), reads the DDC value through a blocking backend of its own
-  (a value the DDC does not hold is rebuilt) and applies it through the same decode and bridge, with no slot, no
-  streamable-manager request and no reload. It logs `[assets] materials: the streamable manager is bypassed ([Assets]
-  Loader=0): ...` and publishes no material, so the idle line says `material 0`. Release ignores it with one line. The
-  nightly's raster capture with it equals the default run's byte for byte.
 - **Legacy materials.** After M7 nothing loads a `.frtmat.yml` ("Mounts, records and ids"): a project made before M7 is
   `MIG001` and opens read-only until `FRT.bat assets migrate --all` ("The meta verbs"), and until then its legacy
   materials render the caller's defaults, with one `LOAD001` each; a `.frtmat.yml` left in a migrated root is `MIG002`.
@@ -1154,8 +1148,8 @@ package), and loaded through the streamable manager into one live `graphics::SMa
   engine plumbing goes through `CEngineAccess`, and `GameModuleAbiTest` pins `SMaterial`'s offsets and
   `LoadOrCreateMaterial`'s type. It stays a façade until ABI 11 (M10). The deleted members (`GetSerializers`,
   `SetFileWatcher`, `ReloadModifiedMaterials`) were engine plumbing no game called.
-- **Tests and the benchmark.** `MaterialBridgeTest`, `MaterialLibraryTest` (spellings, phases, missing materials, the
-  bypass), `MaterialAbaTest` (verification V3: no live object's address reused, with a control run in which the bridge
+- **Tests and the benchmark.** `MaterialBridgeTest`, `MaterialLibraryTest` (spellings, phases, missing materials),
+  `MaterialAbaTest` (verification V3: no live object's address reused, with a control run in which the bridge
   drops its objects and the check fails), `MaterialFieldEqualTest`, `MaterialFieldGoldenTest`, `WatchedReloadTest`'s and
   `AssetStageTest`'s material cases; `MaterialBenchmarkTest.HundredMaterialsLoadThroughTheFacadeFromAWarmDdc` (normal
   suite, dev builds) loads 100 materials with two textures each through the façade from a warm DDC in one loading phase,
@@ -2053,8 +2047,7 @@ folders only. Invalid patterns are reported, never guessed at.
   what a test takes alone, judge every Development Core-Test step (Debug prints only). `--nightly` also builds the
   frozen templates' Release executables, and since M6 adds `assets build --determinism-check` and `assets cook --verify
   --target=Win64` over both templates (materials included since M7), Demo's raster captures with `-Ddc:Verify=100` (no
-  `BUILD002`; since M7 the `[assets] ddc verify:` line must have checked at least Demo's 34 materials, 0 differed), Demo's
-  raster capture with `-Assets:Loader=0` (M7, until M8: byte for byte the default run's, the bypass's line logged), a
+  `BUILD002`; since M7 the `[assets] ddc verify:` line must have checked at least Demo's 34 materials, 0 differed), a
   Release-Headless package of Blank (no Agility SDK, no DXC, no `Engine/Content/Shaders`) that runs, and the 10k design targets in Development's
   Core-Test (the warm-DDC load of 10k small data assets through the blocking backend and through DirectStorage, and the
   10k cooked-registry mount): printed against §8.6's and §5.10's figures and each load's peak / resident ratio against

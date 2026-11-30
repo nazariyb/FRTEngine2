@@ -2462,9 +2462,6 @@ void AttachMaterials (graphics::CMaterialLibrary& Library, const SStageWorld& Wo
 	attach.Assets = &World.Assets();
 	attach.GlobalSet = &World.Stage->GetGlobalAssets();
 	attach.Bridge = World.Stage->GetMaterialBridge();
-#if FRT_WITH_DEV_TOOLS
-	attach.Builds = World.Stage->GetBuildService();
-#endif
 	test::CMaterialTestAccess::Engine(Library).Attach(attach);
 }
 }

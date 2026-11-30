@@ -24,21 +24,9 @@
 #include "Memory/Memory.h"
 
 #if FRT_WITH_DEV_TOOLS
-#include <cstring>
-#include <span>
-#include <vector>
-
 #include "Assets/AssetRegistry.h"
 #include "Assets/Catalog/RegistryCatalog.h"
-#include "Assets/DerivedDataCache.h"
-#include "Assets/Pipeline/BuildService.h"
 #include "Assets/Registry/RegistryView.h"
-#include "Assets/Runtime/AssetHeap.h"
-#include "Assets/Runtime/AssetType.h"
-#include "Hash/Compression.h"
-#include "Hash/StableHash.h"
-#include "Platform/IoBackend.h"
-#include "Reflect/TypeRegistry.h"
 #endif
 
 
@@ -150,28 +138,11 @@ std::filesystem::path FindCurrentFile (const assets::CAssetManager& Assets, asse
 	}
 	return paths::FromMountPath(data.MountPath.View()).value_or(std::filesystem::path());
 }
-
-// The blocking backend's completion: CBlockingIoBackend reports before Issue returns.
-class CBypassSink final : public platform::IIoCompletionSink
-{
-public:
-	void OnGroupsComplete (platform::HIoBatch /*Batch*/, std::span<const platform::SIoGroupStatus> Groups) override
-	{
-		for (const platform::SIoGroupStatus& group : Groups)
-		{
-			bFailed = bFailed || group.bFailed;
-			++Reported;
-		}
-	}
-
-	uint32 Reported = 0u;
-	bool bFailed = false;
-};
 #endif
 }
 
 
-// The façade's state (M7 decisions 1, 5-9, 25, 48), behind one pointer so that CMaterialLibrary's layout is never module
+// The façade's state (M7 decisions 1, 5-9, 48), behind one pointer so that CMaterialLibrary's layout is never module
 // ABI. Attached (Attach with the asset manager, the Global set and the bridge, that bridge installed then and never
 // uninstalled since), a path resolves to a material GUID whose one live object the bridge keeps; detached, a path gets
 // decision 8's transient. The path cache maps each requested spelling to what it handed out; it holds no handle (the
@@ -222,15 +193,6 @@ struct CMaterialLibrary::SImpl
 	// Forgets everything the attach made: the path cache, the requests noted, the lines logged.
 	void DropAttachState ();
 #if FRT_WITH_DEV_TOOLS
-	// Decision 25's bypass (-Assets:Loader=0, dev hosts until M8): the build service's EnsureNow, the published value read
-	// through the façade's own blocking backend, the material type's Decode and Finalize (the bridge's apply) on the main
-	// thread, with no slot and no request. A value the DDC does not hold as published (a BuildState entry whose record
-	// another DDC has, a value file gone or damaged) is decision 36's miss, as for the loader: the service rebuilds it
-	// (ReportReadFailure) and the read is tried once more. False, the live object keeping the caller's default, when any
-	// step fails (logged once with LOAD001).
-	bool LoadThroughBypass (assets::SAssetId64 Id, FStringView Display);
-	// The bypass's read of Id's published values into heap blocks (Chunks), checked like the dispatcher's; false with Why.
-	bool ReadBypassValues (assets::SAssetId64 Id, std::vector<assets::SAssetHeapBlock>& Chunks, FString& Why);
 	void FinishRecording ();
 #endif
 
@@ -244,8 +206,6 @@ struct CMaterialLibrary::SImpl
 	// when the library is destroyed.
 	std::unique_ptr<CMaterialUseRecorder> Recorder;
 	std::filesystem::path RecordFile;
-	// The bypass's own backend (the stage of a game or editor host reads through DirectStorage), made at its first use.
-	std::unique_ptr<platform::IIoBackend> BypassBackend;
 #endif
 };
 
@@ -316,21 +276,12 @@ void CMaterialLibrary::CEngineAccess::Attach (const SMaterialLibraryAttach& In)
 		s.Recorder = std::make_unique<CMaterialUseRecorder>();
 		s.RecordFile = In.RecordFile;
 	}
-	if (!In.bBypassLoader)
-	{
-		s.BypassBackend.reset();
-	}
 #endif
 	// Whatever the attach changes, the façade starts over: the path cache and its notes go (every material handed out
 	// stays valid: the bridge or the caller holds it), and nothing is written to the stage.
 	s.DropAttachState();
 	s.Attached = In;
 	s.AttachedInstallCount = assets::GetMaterialBridgeInstallCount();
-#if !FRT_WITH_DEV_TOOLS
-	// Decision 25: the bypass is the dev hosts' (CEngine never asks for it in Release).
-	s.Attached.bBypassLoader = false;
-	s.Attached.Builds = nullptr;
-#endif
 }
 
 
@@ -399,14 +350,6 @@ memory::TRefShared<SMaterial> CMaterialLibrary::SImpl::LoadAttached (const std::
 	memory::TRefShared<SMaterial> live = Attached.Bridge->RegisterDefault(*id, AnchorTexturePaths(Default, MaterialPath), sourcePath);
 	if (Requested.insert(id->Value).second)
 	{
-#if FRT_WITH_DEV_TOOLS
-		if (Attached.bBypassLoader && Attached.Builds != nullptr)
-		{
-			(void)LoadThroughBypass(*id, mountPath->View());
-			Paths.emplace(key, SEntry { *id, live });
-			return live;
-		}
-#endif
 		Attached.GlobalSet->Preload(std::span<const assets::SAssetId64>(&*id, 1u));
 		if (!manager.IsInLoadingPhase())
 		{
@@ -447,145 +390,6 @@ void CMaterialLibrary::SImpl::NoteFormerSpelling (const FString& Key, FStringVie
 }
 
 #if FRT_WITH_DEV_TOOLS
-bool CMaterialLibrary::SImpl::LoadThroughBypass (assets::SAssetId64 Id, FStringView Display)
-{
-	assets::CBuildService& builds = *Attached.Builds;
-	const auto fail = [&] (FStringView Why)
-	{
-		log::Error(log::Assets, "{} {}: {} (-Assets:Loader=0); the caller's default renders", FormatDiagnosticCode(assets::Load001), Display, Why);
-		return false;
-	};
-	if (builds.EnsureNow(Id) != assets::EEnsureResult::Ready)
-	{
-		return fail("its build failed");
-	}
-	std::vector<assets::SAssetHeapBlock> chunks;
-	FString why;
-	if (!ReadBypassValues(Id, chunks, why))
-	{
-		// Decision 36's miss, once: the service deletes the record and builds again, and the read is tried once more.
-		FString again;
-		if (builds.ReportReadFailure(Id) == assets::EEnsureResult::Failed || builds.EnsureNow(Id) != assets::EEnsureResult::Ready)
-		{
-			return fail(FString::Format("{}, and its build again after that miss failed", why).View());
-		}
-		if (!ReadBypassValues(Id, chunks, again))
-		{
-			return fail(FString::Format("{}, and again after it was built again: {}", why, again).View());
-		}
-	}
-
-	// The material type's own Decode and Finalize, as a slot's load runs them, with no slot: the bridge applies the value.
-	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
-	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Decode, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u };
-	const assets::IAssetType& type = assets::GetMaterialAssetType();
-	assets::SDecodeInput in;
-	in.Id = Id;
-	in.AssetType = assets::EAssetTypeIndex::Material;
-	in.Type = reflect::core_types::Get().Material;
-	in.Chunks = chunks;
-	in.Heap = &heap;
-	in.Tag = tag;
-	assets::SDecodeOutput out;
-	if (type.Decode(in, out) != assets::EDecodeResult::Ok)
-	{
-		return fail(FString::Format("it does not decode: {}", out.ErrorText).View());
-	}
-	assets::SFinalizeContext context;
-	context.Id = Id;
-	context.AssetType = in.AssetType;
-	context.Type = in.Type;
-	context.bDeterministic = true;
-	context.Manager = const_cast<assets::ICatalog*>(&Attached.Assets->GetCatalog());
-	context.ResolveIdFn = [] (void* Catalog, const assets::SAssetId& Authored) -> assets::SAssetId64
-	{
-		return Authored.Guid.IsValid() ? static_cast<const assets::ICatalog*>(Catalog)->ResolveAlias(assets::MakeAssetId64(Authored)) : assets::SAssetId64 {};
-	};
-	void* payload = nullptr;
-	if (type.Finalize(context, std::move(out), payload) != assets::EFinalizeResult::Done)
-	{
-		return fail(FString::Format("it does not finalize: {}", context.ErrorText).View());
-	}
-	return true;
-}
-
-bool CMaterialLibrary::SImpl::ReadBypassValues (assets::SAssetId64 Id, std::vector<assets::SAssetHeapBlock>& Chunks, FString& Why)
-{
-	assets::CBuildService& builds = *Attached.Builds;
-	Chunks.clear();
-	const std::optional<std::vector<assets::SDdcValueLocation>> locations = builds.GetLocations(Id);
-	if (!locations || locations->empty())
-	{
-		Why = "its build published no value";
-		return false;
-	}
-	if (!BypassBackend)
-	{
-		BypassBackend = platform::CreateBlockingIoBackend();
-	}
-
-	// Each value's stored bytes, read whole through the blocking backend, decompressed and checked like the dispatcher's.
-	assets::CAssetHeap& heap = assets::CAssetHeap::Get();
-	const assets::SAssetHeapTag tag { assets::EAssetHeapClass::Decode, static_cast<uint16>(assets::EAssetTypeIndex::Material), 0u };
-	for (const assets::SDdcValueLocation& location : *locations)
-	{
-		const std::filesystem::path file = builds.GetDdc().GetRoot() / location.File.ToPath();
-		FString openError;
-		const platform::HIoFile handle = BypassBackend->OpenFile(FString::FromPath(file).View(), &openError);
-		if (!handle.IsValid())
-		{
-			Why = FString::Format("its value {} does not open: {}", location.File, openError);
-			return false;
-		}
-		std::vector<uint8> stored(location.StoredSize);
-		platform::SIoRead read;
-		read.File = handle;
-		read.Offset = location.Offset;
-		read.Size = location.StoredSize;
-		read.RawSize = location.StoredSize;
-		read.Memory = stored.data();
-		const uint32 groupEnd = 1u;
-		CBypassSink sink;
-		(void)BypassBackend->Issue(std::span<const platform::SIoRead>(&read, 1u), std::span<const uint32>(&groupEnd, 1u),
-			platform::EIoPriority::High, sink);
-		BypassBackend->CloseFile(handle);
-		if (sink.Reported != 1u || sink.bFailed)
-		{
-			Why = FString::Format("its value {} does not read", location.File);
-			return false;
-		}
-		std::vector<uint8> raw;
-		if (location.Codec == assets::EChunkCodec::Zstd)
-		{
-			std::optional<std::vector<uint8>> decompressed = compression::DecompressZstd(stored, location.RawSize);
-			if (!decompressed)
-			{
-				Why = FString::Format("its value {} does not decompress", location.File);
-				return false;
-			}
-			raw = std::move(*decompressed);
-		}
-		else
-		{
-			raw = std::move(stored);
-		}
-		if (raw.size() != location.RawSize || hash::HashContent(raw) != location.RawHash)
-		{
-			Why = FString::Format("its value {} fails its raw-hash check", location.File);
-			return false;
-		}
-		assets::SAssetHeapBlock block = heap.Allocate(raw.size(), 16u, tag);
-		if (!block.IsValid())
-		{
-			Why = "no memory for its value";
-			return false;
-		}
-		std::memcpy(block.GetData(), raw.data(), raw.size());
-		Chunks.push_back(std::move(block));
-	}
-	return true;
-}
-
 void CMaterialLibrary::SImpl::FinishRecording ()
 {
 	FString error;
