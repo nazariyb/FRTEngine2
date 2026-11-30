@@ -20,7 +20,9 @@
 // - a value built in Debug and one built in Development are byte-identical: every output of a fixed image in each space
 //   hashes to one committed BLAKE3-160 in both configurations' suites (the DDC is shared between them).
 // Through the real build service over a scratch project (non-ASCII paths), a DDC of its own and the builder's runs
-// counted per step:
+// counted per step, in the suite TextureBuildServiceTest (gtest keeps a fixture's cases in a suite of their own, as M7's
+// MaterialBuildServiceTest beside MaterialBuilderTest; so a gate list names both suites, and the brief's
+// TextureBuilderTest.AWarmTextureStepIsAMainThreadStateHitWithNoSourceRead is TextureBuildServiceTest's):
 // - cached equals direct (§17 R3): every value the service stores, read back from the DDC, is byte for byte the builder's
 //   direct output, for the image and its variant:Linear and variant:Normal sub-assets, and the mips laid out in them are
 //   the kernel's in each space;
