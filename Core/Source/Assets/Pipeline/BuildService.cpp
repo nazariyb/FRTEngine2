@@ -508,12 +508,12 @@ struct SStepPlan
 	FString Bucket;
 	bool bImporterHasSettings = false;
 	// M8 decision 25: every setting of the importer is Analyze-relevant (SSettingsSchema::bAllAnalyzeRelevant), so the
-	// record's AnalyzeStamp - its value when planned - says whether its resolved settings changed. ImporterName and
-	// AnalyzeVersion are the record's importer's, which the worker's stamp of the settings it resolves is made with.
+	// record's AnalyzeStamp - its value when planned - says whether its resolved settings changed. ImporterName is the
+	// record's importer's: the worker stamps the settings it resolves (with that importer's AnalyzeVersion) only when the
+	// rules still give the file that importer.
 	bool bAllAnalyzeRelevant = false;
 	uint64 AnalyzeStamp = 0u;
 	FString ImporterName;
-	SGuid AnalyzeVersion;
 	// The entry was built for the record's stamp but its KeyBlob is gone (FindRecordedSettings): a worker's state hit
 	// records the entry again with the blob it keyed, so the next start takes the fast path.
 	bool bRecordKeyBlob = false;
@@ -1686,7 +1686,6 @@ struct CBuildService::SImpl
 		plan.bAllAnalyzeRelevant = settingsSchema != nullptr && settingsSchema->bAllAnalyzeRelevant;
 		plan.AnalyzeStamp = GetTables(view).Assets.AnalyzeStamp[owner.Value];
 		plan.ImporterName = FString(importer->Name);
-		plan.AnalyzeVersion = importer->AnalyzeVersion;
 		plan.Rules = &Desc.Registry->GetRules();
 		plan.Mounts = &Desc.Registry->GetMounts();
 		plan.View = Desc.Registry->Acquire();
