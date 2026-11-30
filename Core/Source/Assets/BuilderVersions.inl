@@ -113,3 +113,15 @@ FRT_BUILDER("Material", "b6d8ba8079e94c8791fc2bad9ef31ed7", "2117c4facf2198db",
 	"Core/Source/Reflect/Upgrade.cpp;"
 	"Core/Source/Assets/AssetId.cpp;"
 	"Core/Source/Platform/TextDecoding.cpp")
+
+// frt.Texture images (M8 pieces K8a and K8b, decisions 20, 22, 23, 26): the cooked texture header, then its mips in the D3D12
+// copy layout, one chunk a mip, a band of one or the tail. The sources are the builder, the texture kernel (the decoder's
+// TU and the mip filter, the sRGB tables), the texture formats (the chunk plan, the footprints, the header's codec and the
+// variant labels, which decide a variant's space), the cooked container's writer and the decoder itself (stb_image, the
+// output-affecting third-party code, §7.3 "Versions are composite").
+FRT_BUILDER("Texture", "6d440adb3d594e458df62c1c81420c2f", "6546db166844e102",
+	"Core/Source/Assets/Pipeline/Builders/TextureBuilder.*;"
+	"Core/Source/Assets/Pipeline/Builders/TextureKernel.*;"
+	"Core/Source/Assets/Types/TextureTypes.*;"
+	"Core/Source/Assets/Types/CookedLayout.*;"
+	"ThirdParty/Stb/stb_image.h")

@@ -377,7 +377,7 @@ TEST(LegacyMaterialImporterTest, DemoMaterialsReferenceTheirTextures)
 }
 
 // M7 decision 15 (piece C7d): Material.Legacy is Analyze only - it names no build for its frt.Material records, itself or
-// through GetImporterBuilds, so the build service never builds a `.frtmat.yml` (HasBuild false, as a texture's until M8).
+// through GetImporterBuilds, so the build service never builds a `.frtmat.yml` (HasBuild false; a texture's was too until M8).
 TEST(LegacyMaterialImporterTest, ItNamesNoBuildForItsRecords)
 {
 	const SImporterDesc* const importer = FindImporter("Material.Legacy");

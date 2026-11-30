@@ -12,6 +12,7 @@
 #include "Assets/Pipeline/Builders/DataTableBuilder.h"
 #include "Assets/Pipeline/Builders/MaterialBuilder.h"
 #include "Assets/Pipeline/Builders/RawBuilder.h"
+#include "Assets/Pipeline/Builders/TextureBuilder.h"
 #include "Log/Log.h"
 #include "Reflect/TypeRegistry.h"
 
@@ -109,11 +110,13 @@ CBuilderRegistry& CBuilderRegistry::Get ()
 		const bool bDataAsset = registry.RegisterCore(GetDataAssetBuilder());
 		const bool bDataTable = registry.RegisterCore(GetDataTableBuilder());
 		const bool bMaterial = registry.RegisterCore(GetMaterialBuilder());   // M7 piece B7
-		frt_assert(bRaw && bDataAsset && bDataTable && bMaterial);
+		const bool bTexture = registry.RegisterCore(GetTextureBuilder());     // M8 piece K8b
+		frt_assert(bRaw && bDataAsset && bDataTable && bMaterial && bTexture);
 		(void)bRaw;
 		(void)bDataAsset;
 		(void)bDataTable;
 		(void)bMaterial;
+		(void)bTexture;
 #endif
 		return true;
 	} ();
