@@ -88,7 +88,7 @@
  *
  * Threads. Issue, Cancel and AttachGpuDevice run on the dispatcher's owner and only record (Issue also checks each GPU
  * write against its resource); OpenFile runs on the workers' open tasks through the factory. One I/O thread ("FRT I/O")
- * alone creates and destroys the GPU queues, enqueues, submits, cancels on the queues and reports:
+ * alone creates and destroys the GPU queues, enqueues, submits, cancels on the file queues and reports:
  * - It takes a queue's waiting groups in issue order into a slice - whole groups only, each group's reads followed by
  *   its own EnqueueStatus, then (a file queue) one EnqueueSetEvent or (a GPU queue) the signal and set-event of each batch
  *   whose last group it holds - of at most half the queue's capacity less one entry (the queue's own
@@ -103,13 +103,20 @@
  *
  * Groups and cancel (decision 16). Each group (one asset's reads) ends with its own status entry, so a failure fails
  * only its asset. DirectStorage does not count a cancelled request as a failure in its status entry (dstorage.h; its
- * error record may still name an aborted read, ERROR_OPERATION_ABORTED), and a cancelled read may still land: so
- * Cancel(Mask, Value) marks every group not yet reported that has a matching CancelTag, and the mark fails it whatever
- * its status says. A marked group that is still waiting is never enqueued (a file queue's is reported at once; a GPU
- * batch's goes onto the queue empty, so its batch still reports as a whole); a marked group on a queue is reported only
- * once its status entry completes, so its destinations - a GPU write's source - stay the caller's until DirectStorage can
- * no longer touch them. The I/O thread passes each Cancel to CancelRequestsWithTag on every queue before it enqueues any
- * group issued after that Cancel, so a cancel never reaches a later request with the same tag.
+ * error record still names an aborted file read, ERROR_OPERATION_ABORTED, although dstorage.h says it does not), and a
+ * cancelled read may still land: so Cancel(Mask, Value) marks every group not yet reported that has a matching
+ * CancelTag, and the mark fails it whatever its status says. A marked group that is still waiting is never enqueued (a
+ * file queue's is reported at once; a GPU batch's goes onto the queue empty, so its batch still reports as a whole); a
+ * marked group on a queue is reported only once its status entry completes, so its destinations - a GPU write's source -
+ * stay the caller's until DirectStorage can no longer touch them. The I/O thread passes each Cancel to
+ * CancelRequestsWithTag on every file queue before it enqueues any group issued after that Cancel, so a cancel never
+ * reaches a later request with the same tag. It never passes one to a GPU queue: a GPU write on the queue runs to its
+ * end and its mark alone fails its group. An aborted request counts as a failed one in DirectStorage's error record - on
+ * the file queues, and on a GPU queue too (D8's fix pass: a cancel that met a queued 16 MiB write logged "1 request(s)
+ * failed", 0x800703E3 ERROR_OPERATION_ABORTED) - and a failed GPU request is what made DirectStorage fail every later GPU
+ * write of the device in D8's probe (see "GPU writes"; the aborted one did not, on WARP, but nothing promises that), so a
+ * barrier's Cancel(0, 0) during streaming must not risk every later texture upload of the process. A GPU write is at most
+ * 16 MiB from memory: letting it finish costs the barrier little.
  *
  * Refused (SIoGroupStatus::bRefused: the group fails at once, logged, nothing read; M8 decision 17): a GPU write in a
  * batch that also reads into CPU memory, a memory source with a CPU destination, GDeflate (M12), a raw size that differs
@@ -1187,14 +1194,15 @@ void CDirectStorageIoBackend::Run ()
 			bMoreToSlice = FormSlices(slices, sliceEnds);
 		}
 
-		// Cancels first: none of them may reach a request enqueued below (see the file comment).
+		// Cancels first: none of them may reach a request enqueued below. File queues only: a GPU write runs to its end, its
+		// mark fails its group (see "Groups and cancel" in the file comment).
 		for (const auto& [mask, value] : cancels)
 		{
-			for (SQueue& queue : Queues)
+			for (uint32 index = 0u; index < FirstGpuQueue; ++index)
 			{
-				if (queue.Queue != nullptr)
+				if (Queues[index].Queue != nullptr)
 				{
-					queue.Queue->CancelRequestsWithTag(mask, value);
+					Queues[index].Queue->CancelRequestsWithTag(mask, value);
 				}
 			}
 		}

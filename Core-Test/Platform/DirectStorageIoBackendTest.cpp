@@ -2971,8 +2971,10 @@ TEST_F(DirectStorageIoBackendTest, AHundredGpuBatchesOfRandomSizesPublishInIssue
 }
 
 // A cancelled write (decision 16's cancel tags) fails its group alone and its source stays the caller's until its batch
-// reported: overwritten with 0xEE as soon as the report is in, the texture holds the source's texels or zeros (a cancelled
-// request may land or not), never 0xEE. The other groups land. 16 MiB writes, so a copy is under way when the cancel comes.
+// reported: overwritten with 0xEE as soon as the report is in, the texture holds the source's texels or zeros, never 0xEE.
+// The cancel reaches the group's mark, never DirectStorage's GPU queue (see "Groups and cancel" in the backend), so the write
+// lands whole when it was on the queue and not at all when it was still waiting: never in part. The other groups land.
+// 16 MiB writes, issued once a first batch has made the Normal GPU queue, so the writes are on it when the cancel comes.
 TEST_F(DirectStorageIoBackendTest, ACancelledGpuWriteFailsItsGroupAloneAndItsSourceStaysTheCallersUntilItsBatchReported)
 {
 	void* const device = IoTestDevice();
@@ -2993,11 +2995,18 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGpuWriteFailsItsGroupAloneAndItsSou
 		groupEnds.push_back(static_cast<uint32>(writes.size()));
 	}
 	ASSERT_EQ(writes[1].Size, 16u << 20u);
+	CTestTexture first(device, 23u, 4u, 4u, 1u);
+	ASSERT_NE(first.GetNative(), nullptr);
 	CGpuSink sink(*backend);
+	// The queue first: the I/O thread makes it at its first GPU batch, which takes longer than the wait below.
+	const SIoRead firstWrite = MakeRangeWrite(first, 0u, 1u, sources.emplace_back());
+	const uint32 firstEnd[] = { 1u };
+	(void)backend->Issue(std::span<const SIoRead>(&firstWrite, 1u), firstEnd, platform::EIoPriority::Normal, sink);
+	ASSERT_TRUE(sink.WaitFor(1u));
 	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
-	std::this_thread::sleep_for(std::chrono::milliseconds(2));   // the writes are on the queue: the cancel meets DirectStorage's requests
+	std::this_thread::sleep_for(std::chrono::milliseconds(2));   // the writes are on the queue, the 16 MiB copies under way
 	backend->Cancel(~0ull, 101u);
-	ASSERT_TRUE(sink.WaitFor(3u));
+	ASSERT_TRUE(sink.WaitFor(4u));
 	std::fill(sources[1].begin(), sources[1].end(), uint8 { 0xEEu });   // the caller's again: the backend reads it no more
 	const std::vector<CGpuSink::SReport> reports = sink.Of(batch);
 	ASSERT_EQ(reports.size(), 3u);
@@ -3032,6 +3041,7 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGpuWriteFailsItsGroupAloneAndItsSou
 		other += cancelled[i] != expected[i] && cancelled[i] != 0u ? 1u : 0u;
 	}
 	EXPECT_EQ(other, 0u) << "a byte the caller wrote after the report reached the texture";
+	EXPECT_TRUE(landed == cancelled.size() || zeros == cancelled.size()) << landed << " bytes landed: a GPU write ran in part";
 	std::printf("[          ] the cancelled 16 MiB write: %zu bytes landed, %zu still zero\n", landed, zeros);
 	backend->AttachGpuDevice(nullptr);
 	backend.reset();
