@@ -50,7 +50,10 @@
  *	           none) whose reference names a texture built in another space than the slot's - the main asset's effective
  *	           ColorSpace (rules plus meta, ResolveTextureSpaces; so only with SValidateOptions::Rules), or the variant's
  *	           space for `sub: "variant:<Space>"` - a warning on the document, FieldPath the field, whose fix-it is its
- *	           message's "run FRT.bat assets migrate texture-colorspaces" (with --engine on /Engine). It reads the
+ *	           message's "run FRT.bat assets migrate texture-colorspaces" (with --engine on /Engine); for a texture of
+ *	           another repository root, whose space that root's step decides from its own uses alone, the message names
+ *	           that root and says to list the slot's space in the texture's Settings.Variants and claim it with
+ *	           `sub: "variant:<Space>"`, or to use a texture of this root. It reads the
  *	           document, so not with bQuick but for Paths. A default-string use is no document's: the GPU scene logs the
  *	           same code once per texture and slot space at run time when a claim's texture is published in another space.
  *	  META010  a repository root of the scope with mounts whose Safety.IdLedger is on, whose Schemas/Ids.lock.yml lacks

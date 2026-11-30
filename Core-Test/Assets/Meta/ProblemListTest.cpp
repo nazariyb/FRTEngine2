@@ -16,7 +16,8 @@
 // From M8 (decision 28), in a root whose Schemas/Migrations.yml records texture-colorspaces, a material document's texture
 // field naming a texture built in another space than its slot's is MIG002 on the document and that field, its message the
 // fix-it (`migrate texture-colorspaces`); a field whose texture or variant is built in its slot's space is none, and a root
-// that does not record the step reports none (MIG001 covers it).
+// that does not record the step reports none (MIG001 covers it). A texture of another repository root, which this root's
+// step never migrates, gets a message naming that root and the variant to list and claim instead of the step.
 // Each test holds at most four files and drives the lifecycle with its own clock (Settle), never with sleeps.
 #include <gtest/gtest.h>
 
@@ -802,4 +803,46 @@ TEST(ProblemList, ATextureUsedInAnotherSpaceThanItsSlotsIsMig002OnceTheRootRecor
 	EXPECT_EQ(wall->Problem.Message, "'/Project/Materials/Стіна.frt': albedo.texture, a Srgb slot, uses '/Project/Textures/Нормаль.png', which is built as "
 		"Normal, and Schemas/Migrations.yml records texture-colorspaces: run FRT.bat assets migrate texture-colorspaces to give it the space its uses need");
 	EXPECT_EQ(Find(migrated, Mig002, P("Materials/Рельєф.frt")), nullptr) << "the variant in albedo and the main asset in normal: " << Describe(migrated).CStr();
+}
+
+// The colour-space pattern across repository roots (Validation.h): an engine texture (no settings: Srgb) in a project
+// document's normal slot is MIG002 once the project records texture-colorspaces, and since the project's step never migrates
+// another root's texture its message names the engine's root and the variant to list and claim, not that step; the same
+// texture in an albedo slot is none, and the field that claims the Normal variant is none.
+TEST(ProblemList, ATextureOfAnotherRootUsedInAnotherSpaceIsMig002NamingThatRootAndTheVariantToClaim)
+{
+	CProblemTree tree("Чужий простір");
+	tree.WriteEnginePng("Textures/Шум.png");
+	tree.WriteEngineContent("Textures/Шум.png.meta", MetaText(GuidD));
+	const auto material = [] (FStringView Body) { return FString::Format("$type: frt.Material\n$version: 4\n{}", Body); };
+	const FString engineNoise = FString::Format("{{ $asset: {}, path: /Engine/Textures/Шум.png }}", GuidD);
+	tree.WriteProjectContent("Materials/Рельєф.frt", material(FString::Format("normal:\n  texture: {}\n", engineNoise)));
+	tree.WriteMeta("Materials/Рельєф.frt", MetaText(GuidB));
+	tree.WriteProjectContent("Materials/Фарба.frt", material(FString::Format("albedo:\n  texture: {}\n", engineNoise)));
+	tree.WriteMeta("Materials/Фарба.frt", MetaText(GuidC));
+	test::rules::WriteFile(tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml",
+		"FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n  - texture-colorspaces\n");
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const auto count = [] (std::span<const SProblemEntry> Entries)
+	{
+		return std::count_if(Entries.begin(), Entries.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; });
+	};
+	const std::vector<SProblemEntry> entries = rig.List();
+	EXPECT_EQ(count(entries), 1) << Describe(entries).CStr();
+	const SProblemEntry* relief = Find(entries, Mig002, P("Materials/Рельєф.frt"));
+	ASSERT_NE(relief, nullptr) << Describe(entries).CStr();
+	EXPECT_EQ(relief->Problem.Severity, ESeverity::Warning);
+	EXPECT_EQ(relief->Problem.FieldPath, "normal.texture");
+	EXPECT_EQ(relief->Problem.Message, "'/Project/Materials/Рельєф.frt': normal.texture, a Normal slot, uses '/Engine/Textures/Шум.png', which is built as "
+		"Srgb, and that texture is of another repository root (/Engine), whose migrate texture-colorspaces counts that root's uses alone: list Normal in "
+		"its meta's Settings.Variants and claim it here with sub: \"variant:Normal\", or use a texture of this root");
+	EXPECT_FALSE(relief->Problem.Message.Contains("run FRT.bat assets migrate")) << "this root's step cannot settle it";
+
+	tree.WriteProjectContent("Materials/Рельєф.frt", material(FString::Format("normal:\n  texture: {{ $asset: {}, sub: \"variant:Normal\", path: "
+		"/Engine/Textures/Шум.png }}\n", GuidD)));
+	const std::vector<SProblemEntry> claimed = rig.List();
+	EXPECT_EQ(count(claimed), 0) << "the field claims the Normal variant: " << Describe(claimed).CStr();
 }

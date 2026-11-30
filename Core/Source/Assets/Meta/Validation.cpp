@@ -741,9 +741,10 @@ private:
 	 * A material document in a root whose ledger records texture-colorspaces: each texture field (a slot of the GPU scene's,
 	 * MaterialTextureSlots) whose reference names a texture built in another space than the slot's - the main asset's
 	 * effective ColorSpace, or the variant's space for `sub: "variant:<Space>"` - is MIG002 on the document, FieldPath the
-	 * field, the fix-it the step that settles it. A null field, a reference that does not read (the importer's DATA009), one
-	 * to no texture or to another sub-asset than a variant decide nothing here. Reads the document: not with bQuick, except
-	 * for the paths asked for (VCS001's rule for text sources).
+	 * field, the fix-it the step that settles it; for a texture of another repository root, which this root's step does not
+	 * migrate, the variant to list in its meta and claim, or a texture of this root. A null field, a reference that does not
+	 * read (the importer's DATA009), one to no texture or to another sub-asset than a variant decide nothing here. Reads the
+	 * document: not with bQuick, except for the paths asked for (VCS001's rule for text sources).
 	 */
 	void CheckTextureSpaces (const SFileData& File)
 	{
@@ -786,11 +787,19 @@ private:
 			{
 				continue;
 			}
-			SDiagnostic& problem = Add(ESeverity::Warning, Mig002, File.MountPath, FString::Format("'{}': {}, a {} slot, uses '{}'{}, which is built as {}, "
-				"and {} records {}: run FRT.bat assets migrate {}{} to give it the space its uses need", ToDisplayText(File.MountPath), slot.Path,
+			const FString used = FString::Format("'{}': {}, a {} slot, uses '{}'{}, which is built as {}", ToDisplayText(File.MountPath), slot.Path,
 				GetTextureColorSpaceName(slot.Space), ToDisplayText(texture.MountPath), reference.Id.SubId == 0u ? FString()
-				: FString::Format(" ({})", TextureVariantLabel(*built)), GetTextureColorSpaceName(*built), MigrationsFile, TextureColorSpacesStep,
-				TextureColorSpacesStep, engine), slot.Path);
+				: FString::Format(" ({})", TextureVariantLabel(*built)), GetTextureColorSpaceName(*built));
+			// A texture of another repository root takes its space from that root's own uses (each root migrates with its own
+			// documents and recordings), so this root's step cannot settle it: the fix-it is a person's.
+			const SMount* textureMount = MountOf(texture.MountPath);
+			const bool bForeign = textureMount != nullptr && textureMount->OwnerRoot != mount->OwnerRoot;
+			SDiagnostic& problem = Add(ESeverity::Warning, Mig002, File.MountPath, bForeign
+				? FString::Format("{}, and that texture is of another repository root ({}), whose migrate {} counts that root's uses alone: list {} in "
+					"its meta's Settings.Variants and claim it here with sub: \"{}\", or use a texture of this root", used, textureMount->GetRootMountPath(),
+					TextureColorSpacesStep, GetTextureColorSpaceName(slot.Space), TextureVariantLabel(slot.Space))
+				: FString::Format("{}, and {} records {}: run FRT.bat assets migrate {}{} to give it the space its uses need", used, MigrationsFile,
+					TextureColorSpacesStep, TextureColorSpacesStep, engine), slot.Path);
 			problem.Line = field.GetLine();
 			problem.Column = field.GetColumn();
 		}
