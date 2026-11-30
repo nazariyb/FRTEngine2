@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -19,6 +20,7 @@
 #include <dstorage.h>
 
 #include "Asserts.h"
+#include "BuildConfig.h"
 #include "Log/Log.h"
 #include "Platform/Platform.h"
 #include "Platform/Thread.h"
@@ -26,8 +28,8 @@
 
 /**
  * CDirectStorageIoBackend: the game and editor hosts' I/O backend on Windows (AssetManager-Design §8.6, §8.15; M6
- * decisions 10, 11, 14, 16-18). The one DirectStorage- and D3D12-aware file of the platform I/O layer
- * (Tools/Lint/CheckPlatform.py allows it alone): it has no header, the class lives in an anonymous namespace, and
+ * decisions 10, 11, 14, 16-18; M8 decisions 3, 6, 9, 17). The one DirectStorage- and D3D12-aware file of the platform I/O
+ * layer (Tools/Lint/CheckPlatform.py allows it alone): it has no header, the class lives in an anonymous namespace, and
  * HostIoBackendWindows.cpp declares its factory, so no SDK type leaves this file.
  *
  * The runtime (decision 18). The host's runtime directory is the executable's (HostIoBackendWindows.cpp):
@@ -47,39 +49,77 @@
  *
  * Set-up. DStorageSetConfiguration1 before the factory (MakeConfiguration: telemetry off; DisableGpuDecompression for
  * [Assets] GpuDecompression=Off; ForceFileBuffering with the DisableBypassIO it requires for a dev host, whose warm OS
- * cache wins), SetStagingBufferSize([Assets] IoStagingMB) before the first queue, then one file-source queue per
- * EIoPriority with CPU destinations and a null device (the header: a null device is legal when every destination is
- * memory), each at DSTORAGE_MAX_QUEUE_CAPACITY with its own status array of that size used as a ring. No GPU queue is
- * created in M6: AttachGpuDevice only stores the renderer's device (decision 10), GPU queues come with the first GPU
- * batch (M8). No custom decompression queue is used either: the backend reads stored bytes and the decoder decompresses
- * (decision 14), so GDeflate and GPU destinations fail their group.
+ * cache wins), in dev builds SetDebugFlags(DSTORAGE_DEBUG_SHOW_ERRORS) (M8 decision 40), SetStagingBufferSize([Assets]
+ * IoStagingMB) before the first queue, then one file-source queue per EIoPriority with CPU destinations and a null device
+ * (the header: a null device is legal when every destination is memory), each at DSTORAGE_MAX_QUEUE_CAPACITY with its own
+ * status array of that size used as a ring. No custom decompression queue is used: the backend reads stored bytes and the
+ * decoder decompresses (decision 14), so GDeflate is refused.
  *
- * Threads. Issue and Cancel run on the dispatcher's owner and only record; OpenFile runs on the workers' open tasks
- * through the factory. One I/O thread ("FRT I/O") alone enqueues, submits, cancels on the queues and reports:
+ * GPU writes (M8 decisions 3, 6, 9). A batch whose every read has a NativeResource is a GPU batch: memory-source writes
+ * into textures the caller created in COMMON on the device AttachGpuDevice gave (IoBackend.h, "GPU destinations"). They
+ * go on memory-source queues on that device, created by the I/O thread at the first GPU batch of each priority, each at
+ * DSTORAGE_MAX_QUEUE_CAPACITY with a status ring of that size, its own ID3D12Fence and its own completion event. Each
+ * write is one request: MULTIPLE_SUBRESOURCES_RANGE (SubresourceCount subresources from FirstSubresource) or, for a band,
+ * TEXTURE_REGION (the rows [RegionTop, RegionBottom) of FirstSubresource, its whole width); UncompressedSize is its Size.
+ * A GPU batch is enqueued as its groups' requests, one status entry per group, then EnqueueSignal(fence, ++value) and an
+ * EnqueueSetEvent of the queue's completion event, a Submit, and fence->SetEventOnCompletion(value, that event):
+ * DirectStorage orders neither the fence write nor a set event after the other (dstorage.h), and a status entry follows
+ * the set-event's order, not the fence's (D8's probe: a status may complete after the fence and the other way round), so
+ * the event fires for both and the I/O thread reports the batch - every group of it, in group order, in one sink call -
+ * only once the fence's completed value has reached the batch's value (asserted again as it reports, decision 9) and every
+ * status entry of it is complete; each group's status gives its HRESULT. A removed device (the completed value is
+ * UINT64_MAX) fails the batch's groups; nothing is ever retried. GetGpuFence answers the batch's queue fence and value from
+ * the moment its signal is enqueued, for the most recent KeptGpuFences reported GPU batches, until the GPU queues go.
+ *
+ * Every GPU write is checked at Issue against its resource (GetDesc, the device's GetCopyableFootprints): a 2D texture of
+ * the attached device, the subresource range inside it, a band inside its subresource, Size the range's footprint total (a
+ * band's: its rows at the subresource's pitch, the last unpadded). One that fails a check fails its group without
+ * reaching DirectStorage, because DirectStorage 1.3.0 never isolates a bad GPU-destination request: D8's probe (a
+ * TEXTURE_REGION box past its subresource, on WARP and on an RTX 4080) saw every later GPU write of the process's factory on
+ * that device fail with E_INVALIDARG and land nothing - on a new queue too, and on WARP the writes submitted with it as
+ * well - until every queue and the factory were released. A DirectStorage error on a GPU queue (unexpected after the
+ * checks) is logged with that warning.
+ *
+ * The GPU queues live on one device at a time. AttachGpuDevice only records the device; the I/O thread destroys the GPU
+ * queues once the device they are on is no longer the attached one and none of its GPU batches is unreported, and makes
+ * them again on the next device at its first GPU batch. AttachGpuDevice(nullptr) waits until that happened (decision 16),
+ * and the I/O thread gives a detached device's GPU batches - and the destructor every GPU batch - at most GpuDrainTimeout
+ * (10 s) to report: then it logs, closes the GPU queues (they complete nothing afterwards), fails the groups left and goes on.
+ *
+ * Threads. Issue, Cancel and AttachGpuDevice run on the dispatcher's owner and only record (Issue also checks each GPU
+ * write against its resource); OpenFile runs on the workers' open tasks through the factory. One I/O thread ("FRT I/O")
+ * alone creates and destroys the GPU queues, enqueues, submits, cancels on the queues and reports:
  * - It takes a queue's waiting groups in issue order into a slice - whole groups only, each group's reads followed by
- *   its own EnqueueStatus, then one EnqueueSetEvent - of at most half the queue's capacity less one entry (the queue's
- *   own RequestCountUntilAutoSubmit, queried before each slice, never lets it auto-submit), that fits the queue's empty
- *   slots and the status ring, and Submits it. One slice per queue per round, so each query sees the queue as it is.
- * - It waits on at most 9 handles: one auto-reset event per queue (set after each slice), the four queues' error events
- *   and the work-available event (Issue, Cancel, shutdown). On every wake it logs each signalled error event's
- *   RetrieveErrorRecord, then polls each queue's enqueued groups in enqueue order (a status entry completes only once
- *   every request before it has: in order) and reports each finished group's status to its batch's sink, which only
- *   posts and calls CWorkerPool::NotifyExternal (decision 53). A ring slot is reused only after its entry was read.
+ *   its own EnqueueStatus, then (a file queue) one EnqueueSetEvent or (a GPU queue) the signal and set-event of each batch
+ *   whose last group it holds - of at most half the queue's capacity less one entry (the queue's own
+ *   RequestCountUntilAutoSubmit, queried before each slice, never lets it auto-submit), that fits the queue's empty slots
+ *   and the status ring, and Submits it. One slice per queue per round, so each query sees the queue as it is.
+ * - It waits on at most 17 handles: the work-available event (Issue, Cancel, AttachGpuDevice, shutdown) and, for each of
+ *   the four file queues and of the GPU queues that exist (at most four), its completion event and its error event. On
+ *   every wake it logs each signalled error event's RetrieveErrorRecord, then polls each file queue's enqueued groups in
+ *   enqueue order (a status entry completes only once every request before it has: in order) and each GPU queue's batches
+ *   in signal order, and reports each finished group's status to its batch's sink, which only posts and calls
+ *   CWorkerPool::NotifyExternal (decision 53). A ring slot is reused only after its entry was read.
  *
  * Groups and cancel (decision 16). Each group (one asset's reads) ends with its own status entry, so a failure fails
  * only its asset. DirectStorage does not count a cancelled request as a failure in its status entry (dstorage.h; its
  * error record may still name an aborted read, ERROR_OPERATION_ABORTED), and a cancelled read may still land: so
  * Cancel(Mask, Value) marks every group not yet reported that has a matching CancelTag, and the mark fails it whatever
- * its status says. A marked group that is still waiting is never enqueued (reported at once); a marked group on a queue
- * is reported only once its status entry completes, so its destinations stay the caller's until DirectStorage can no
- * longer write them. The I/O thread passes each Cancel to CancelRequestsWithTag on every queue before it enqueues any
+ * its status says. A marked group that is still waiting is never enqueued (a file queue's is reported at once; a GPU
+ * batch's goes onto the queue empty, so its batch still reports as a whole); a marked group on a queue is reported only
+ * once its status entry completes, so its destinations - a GPU write's source - stay the caller's until DirectStorage can
+ * no longer touch them. The I/O thread passes each Cancel to CancelRequestsWithTag on every queue before it enqueues any
  * group issued after that Cancel, so a cancel never reaches a later request with the same tag.
  *
- * Refused (the group fails at once, logged, nothing read): a GPU destination (M8), a memory source (M8), GDeflate
- * (M12), a raw size that differs from the stored size, a missing destination, an unknown file handle, a read larger
- * than the staging buffer (DirectStorage would fail it; GetMaxReadBytes reports the smaller of the staging buffer and
- * MaxIoRequestBytes, and the dispatcher splits every chunk into reads no longer than that), and a group with more reads
- * than one slice holds.
+ * Refused (SIoGroupStatus::bRefused: the group fails at once, logged, nothing read; M8 decision 17): a GPU write in a
+ * batch that also reads into CPU memory, a memory source with a CPU destination, GDeflate (M12), a raw size that differs
+ * from the stored size, a missing destination, a read larger than the staging buffer (DirectStorage would fail it;
+ * GetMaxReadBytes reports the smaller of the staging buffer and MaxIoRequestBytes, and the dispatcher splits every chunk
+ * into reads no longer than that), a group with more reads than one slice holds, and - for a GPU write - no device
+ * attached, a file source, no source memory, a buffer destination (until M9a), a backend codec, or more bytes than
+ * GetMaxReadBytes() (a GPU write is never split). Failed at Issue without the flag: an unknown file handle, and a GPU write
+ * that fails its check against its resource (see above). A refused or failed group of a GPU batch is reported with its
+ * batch.
  */
 namespace frt::platform
 {
@@ -89,13 +129,24 @@ constexpr FStringLiteral LogCategory = "platform";
 
 constexpr uint16 QueueCapacity = DSTORAGE_MAX_QUEUE_CAPACITY;
 // A slice stays below half the capacity, the queue's auto-submit point (counting its reads, its groups' status entries
-// and its set-event entry); the queue's own RequestCountUntilAutoSubmit can only lower it.
+// and its set-event and signal entries); the queue's own RequestCountUntilAutoSubmit can only lower it.
 constexpr uint32 MaxSliceEntries = QueueCapacity / 2u - 1u;
 constexpr uint32 MaxStagingMB = 4095u;   // SetStagingBufferSize takes a UINT32 of bytes
 
-constexpr std::array<const char*, IoPriorityCount> QueueNames = { "FRT I/O Low", "FRT I/O Normal", "FRT I/O High", "FRT I/O Realtime" };
-constexpr std::array<const char*, IoPriorityCount> StatusNames = { "FRT I/O Low statuses", "FRT I/O Normal statuses",
-	"FRT I/O High statuses", "FRT I/O Realtime statuses" };
+// The queues: the file-source queues with CPU destinations at [0, IoPriorityCount), the memory-source GPU queues at
+// [FirstGpuQueue, QueueCount), one per EIoPriority each.
+constexpr uint32 FirstGpuQueue = IoPriorityCount;
+constexpr uint32 QueueCount = 2u * IoPriorityCount;
+// How long a detached device's GPU batches (or, at shutdown, every GPU batch) may take to report (decision 16).
+constexpr std::chrono::seconds GpuDrainTimeout { 10 };
+// How many reported GPU batches GetGpuFence still answers for (the pool publishes a batch within a few frames).
+constexpr size_t KeptGpuFences = 4096u;
+
+constexpr std::array<const char*, QueueCount> QueueNames = { "FRT I/O Low", "FRT I/O Normal", "FRT I/O High", "FRT I/O Realtime",
+	"FRT GPU writes Low", "FRT GPU writes Normal", "FRT GPU writes High", "FRT GPU writes Realtime" };
+constexpr std::array<const char*, QueueCount> StatusNames = { "FRT I/O Low statuses", "FRT I/O Normal statuses",
+	"FRT I/O High statuses", "FRT I/O Realtime statuses", "FRT GPU writes Low statuses", "FRT GPU writes Normal statuses",
+	"FRT GPU writes High statuses", "FRT GPU writes Realtime statuses" };
 constexpr std::array<DSTORAGE_PRIORITY, IoPriorityCount> QueuePriorities = { DSTORAGE_PRIORITY_LOW, DSTORAGE_PRIORITY_NORMAL,
 	DSTORAGE_PRIORITY_HIGH, DSTORAGE_PRIORITY_REALTIME };
 static_assert(static_cast<uint32>(EIoPriority::Realtime) + 1u == IoPriorityCount);
@@ -105,7 +156,6 @@ using FGetFactory = decltype(&DStorageGetFactory);
 
 // The configuration's fields as DescribeConfiguration names them: a field added by a newer SDK must be named there.
 static_assert(sizeof(DSTORAGE_CONFIGURATION1) == 8u * 4u);
-
 
 // ---- names for logs and messages ----
 
@@ -329,7 +379,8 @@ void ReleaseCom (T*& Object) noexcept
 
 // ---- the backend ----
 
-// One read as the I/O thread enqueues it: the caller's SIoRead with its file resolved at Issue.
+// One read as the I/O thread enqueues it: the caller's SIoRead with its file (a CPU read) or its destination (a GPU write)
+// resolved at Issue.
 struct SRead
 {
 	IDStorageFile* File = nullptr;
@@ -337,14 +388,21 @@ struct SRead
 	void* Memory = nullptr;
 	uint32 Size = 0u;
 	uint64 CancelTag = 0u;
+	// A GPU write (M8): its memory source and its texture destination.
+	const void* Source = nullptr;
+	ID3D12Resource* Resource = nullptr;
+	uint32 FirstSubresource = 0u;
+	uint32 SubresourceCount = 0u;
+	bool bRegion = false;           // TEXTURE_REGION: Region of FirstSubresource; else MULTIPLE_SUBRESOURCES_RANGE
+	D3D12_BOX Region {};
 };
 
 struct SBatch;
 
 enum class EGroupState : uint8
 {
-	Waiting,    // on its queue's Waiting list, or on Ready: nothing of it enqueued
-	Enqueued,   // its reads and status entry are on the queue
+	Waiting,    // on its queue's Waiting list, or on Ready, or held by its GPU batch: nothing of it enqueued
+	Enqueued,   // its reads and status entry are on the queue (a GPU group taken while cancelled: neither)
 	Reported,   // given to the sink (its batch may live on for other groups)
 };
 
@@ -354,30 +412,42 @@ struct SGroup
 	uint32 Index = 0u;              // in the batch's GroupEnds
 	uint32 Begin = 0u;              // the batch's reads [Begin, End)
 	uint32 End = 0u;
-	uint32 Requests = 0u;           // reads with bytes: one DirectStorage request each
+	uint32 Requests = 0u;           // reads with bytes: one DirectStorage request each (0 when it failed at Issue)
 	uint32 StatusIndex = 0u;        // its entry in the queue's status ring, while Enqueued
-	uint32 RefusedRead = 0u;        // the read that refused it, when bRefused
+	uint32 FailedRead = 0u;         // the first read that refused or failed it at Issue
 	uint32 CancelledRead = 0u;      // its first read that a Cancel matched, when bCancelled
 	EGroupState State = EGroupState::Waiting;
-	bool bRefused = false;
+	bool bRefused = false;          // a read of it will never be accepted (bRefused in its status)
+	bool bInvalid = false;          // failed at Issue without the refusal flag (an unknown file, a GPU write's check)
 	bool bCancelled = false;
+	bool bAbandoned = false;        // a GPU group still unreported GpuDrainTimeout after its device's detach or the shutdown
+	bool bSkipped = false;          // a GPU group taken while cancelled: on the queue with no request and no status entry
+	bool bClosesBatch = false;      // a GPU group: its batch's signal and set-event follow it on the queue
+
+	[[nodiscard]] bool FailedAtIssue () const noexcept { return bRefused || bInvalid; }
 };
 
 struct SBatch
 {
 	uint64 Id = 0u;
 	IIoCompletionSink* Sink = nullptr;
-	uint32 Queue = 0u;
+	uint32 Queue = 0u;              // the index in Queues of the queue its groups go on
 	std::vector<SRead> Reads;
 	std::vector<SGroup> Groups;     // never resized after Issue: the queues hold pointers into it
 	uint32 Unreported = 0u;
+	// A GPU batch: every read writes a GPU resource on Device (the attached one at Issue).
+	bool bGpu = false;
+	void* Device = nullptr;
+	uint32 ToTake = 0u;             // its groups that go on the queue (not failed at Issue)
+	uint32 Taken = 0u;
+	uint64 FenceValue = 0u;         // set when its last group was taken: its queue fence's value once it is complete
 };
 
 // The first failed request of a queue's latest error record, to name a failed group's read.
 struct SFailureRecord
 {
 	bool bValid = false;
-	const void* Memory = nullptr;
+	const void* Memory = nullptr;   // a file read's destination, a GPU write's source
 	uint64 Offset = 0u;
 	uint32 Size = 0u;
 	uint64 CancelTag = 0u;
@@ -387,15 +457,19 @@ struct SQueue
 {
 	IDStorageQueue1* Queue = nullptr;
 	IDStorageStatusArray* Statuses = nullptr;
-	HANDLE Completion = nullptr;    // auto-reset; set after each slice (EnqueueSetEvent)
+	HANDLE Completion = nullptr;    // auto-reset; set after each file slice (EnqueueSetEvent), or for each GPU batch
 	HANDLE Error = nullptr;         // the queue's own (GetErrorEvent)
+	ID3D12Fence* Fence = nullptr;   // a GPU queue's
 	// Under CDirectStorageIoBackend::Mutex:
 	std::deque<SGroup*> Waiting;    // in issue order
-	std::deque<SGroup*> Enqueued;   // in enqueue order: their statuses complete in this order
+	std::deque<SGroup*> Enqueued;   // a file queue's, in enqueue order: their statuses complete in this order
+	std::deque<SBatch*> InFlight;   // a GPU queue's batches whose signal is enqueued, in signal order
 	uint32 NextStatus = 0u;         // the status ring
 	uint32 StatusesInUse = 0u;
+	uint64 LastFenceValue = 0u;     // a GPU queue's: the value of the latest signal enqueued
 	// The I/O thread's alone:
 	SFailureRecord LastFailure;
+	bool bCreateFailed = false;     // a GPU queue DirectStorage refused on the current GPU device: its writes are refused
 };
 
 // One group finished, as the I/O thread reports it.
@@ -407,24 +481,32 @@ struct SReport
 	HRESULT Result = S_OK;          // the status entry's, for the log
 };
 
-// Why one read cannot be issued at all; empty when it can.
-FString FindRefusal (const SIoRead& Read, const SRead& Resolved, uint32 StagingBytes)
+// Why one read cannot be issued at all, and whether that is a refusal (decision 17); empty when it can.
+struct SCheck
+{
+	FString Why;
+	bool bRefused = true;
+};
+
+// A read of a batch that is no GPU batch.
+SCheck CheckRead (const SIoRead& Read, const SRead& Resolved, uint32 StagingBytes)
 {
 	if (Read.NativeResource != nullptr)
 	{
-		return "a GPU destination (M6 reads into CPU memory only; GPU destinations come with M8)";
+		return { "a GPU write in a batch that also reads into CPU memory (GPU writes go in batches of their own: "
+			"CIoDispatcher::IssueGpuWrites)" };
 	}
 	if (Read.SourceMemory != nullptr)
 	{
-		return "a memory source (reserved for M8's memory-source GPU queues)";
+		return { "a memory source with a CPU destination (the memory-source queues write GPU resources)" };
 	}
 	if (Read.Codec != EIoCodec::None)
 	{
-		return "the GDeflate codec (refused until M12's paks; the decoder decompresses zstd)";
+		return { "the GDeflate codec (refused until M12's paks; the decoder decompresses zstd)" };
 	}
 	if (Read.RawSize != Read.Size)
 	{
-		return "a raw size that differs from the stored size without a codec";
+		return { "a raw size that differs from the stored size without a codec" };
 	}
 	if (Read.Size == 0u)
 	{
@@ -432,16 +514,145 @@ FString FindRefusal (const SIoRead& Read, const SRead& Resolved, uint32 StagingB
 	}
 	if (Read.Memory == nullptr)
 	{
-		return "a read with no destination";
+		return { "a read with no destination" };
 	}
 	if (Resolved.File == nullptr)
 	{
-		return FString::Format("no open file with handle {}", Read.File.Value);
+		return { FString::Format("no open file with handle {}", Read.File.Value), false };
 	}
 	if (Read.Size > StagingBytes)
 	{
-		return FString::Format("{} bytes, more than the {} MiB staging buffer ([Assets] IoStagingMB) holds", Read.Size, StagingBytes >> 20u);
+		return { FString::Format("{} bytes, more than the {} MiB staging buffer ([Assets] IoStagingMB) holds", Read.Size, StagingBytes >> 20u) };
 	}
+	return {};
+}
+
+// Whether A and B are the same COM object (their IUnknown).
+bool IsSameObject (IUnknown* A, IUnknown* B) noexcept
+{
+	if (A == nullptr || B == nullptr)
+	{
+		return false;
+	}
+	IUnknown* a = nullptr;
+	IUnknown* b = nullptr;
+	const bool bSame = SUCCEEDED(A->QueryInterface(IID_PPV_ARGS(&a))) && SUCCEEDED(B->QueryInterface(IID_PPV_ARGS(&b))) && a == b;
+	if (a != nullptr)
+	{
+		a->Release();
+	}
+	if (b != nullptr)
+	{
+		b->Release();
+	}
+	return bSame;
+}
+
+/**
+ * A GPU write of a GPU batch (see "GPU writes" in the file comment): refused when no device was attached at Issue, for a
+ * file source, no source, a buffer destination, a codec or more than MaxBytes; then checked against its resource, which
+ * fills Out's destination. Only a write that passes reaches the resource's methods past GetDesc and GetDevice.
+ */
+SCheck CheckGpuWrite (const SIoRead& Read, void* Device, uint32 MaxBytes, SRead& Out)
+{
+	if (Device == nullptr)
+	{
+		return { "a GPU destination with no device attached (AttachGpuDevice)" };
+	}
+	if (Read.File.IsValid())
+	{
+		return { "a GPU destination with a file source (file-source GPU queues come with M12's paks)" };
+	}
+	if (Read.SourceMemory == nullptr)
+	{
+		return { "a GPU destination with no source memory" };
+	}
+	if (Read.SubresourceCount == 0u)
+	{
+		return { "a buffer destination (until M9a)" };
+	}
+	if (Read.Codec != EIoCodec::None)
+	{
+		return { "the GDeflate codec (refused until M12's paks)" };
+	}
+	if (Read.Size > MaxBytes)
+	{
+		return { FString::Format("a GPU write of {} bytes, more than one request takes ({} bytes: the smaller of 16 MiB and "
+			"[Assets] IoStagingMB); a GPU write is never split", Read.Size, MaxBytes) };
+	}
+
+	auto* const resource = static_cast<ID3D12Resource*>(Read.NativeResource);
+	auto* const device = static_cast<ID3D12Device*>(Device);
+	const D3D12_RESOURCE_DESC desc = resource->GetDesc();
+	if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D)
+	{
+		return { "a destination that is no 2D texture", false };
+	}
+	ID3D12Device* owner = nullptr;
+	(void)resource->GetDevice(IID_PPV_ARGS(&owner));
+	const bool bOwnDevice = IsSameObject(owner, device);
+	if (owner != nullptr)
+	{
+		owner->Release();
+	}
+	if (!bOwnDevice)
+	{
+		return { "a texture of another device than the attached one", false };
+	}
+	const uint32 subresources = static_cast<uint32>(desc.MipLevels) * desc.DepthOrArraySize;
+	if (Read.FirstSubresource >= subresources || Read.SubresourceCount > subresources - Read.FirstSubresource)
+	{
+		return { FString::Format("subresources [{}, {}) of a texture of {}", Read.FirstSubresource,
+			Read.FirstSubresource + Read.SubresourceCount, subresources), false };
+	}
+	if (Read.RegionBottom > Read.RegionTop)
+	{
+		if (Read.SubresourceCount != 1u)
+		{
+			return { FString::Format("a band across {} subresources", Read.SubresourceCount), false };
+		}
+		D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout {};
+		UINT rows = 0u;
+		UINT64 rowBytes = 0u;
+		device->GetCopyableFootprints(&desc, Read.FirstSubresource, 1u, 0u, &layout, &rows, &rowBytes, nullptr);
+		const uint32 mip = Read.FirstSubresource % desc.MipLevels;
+		const uint32 height = std::max(desc.Height >> mip, 1u);
+		if (rows != height)
+		{
+			return { "a band of a block-compressed texture", false };
+		}
+		if (Read.RegionBottom > rows)
+		{
+			return { FString::Format("rows [{}, {}) of subresource {}, which has {}", Read.RegionTop, Read.RegionBottom, Read.FirstSubresource,
+				rows), false };
+		}
+		const uint64 bytes = static_cast<uint64>(Read.RegionBottom - Read.RegionTop - 1u) * layout.Footprint.RowPitch + rowBytes;
+		if (Read.Size != bytes)
+		{
+			return { FString::Format("{} bytes for rows [{}, {}) of subresource {}, whose footprint is {} bytes", Read.Size, Read.RegionTop,
+				Read.RegionBottom, Read.FirstSubresource, bytes), false };
+		}
+		Out.bRegion = true;
+		Out.Region = D3D12_BOX { 0u, Read.RegionTop, 0u, static_cast<UINT>(std::max<UINT64>(desc.Width >> mip, 1u)), Read.RegionBottom, 1u };
+	}
+	else
+	{
+		if (Read.RegionTop != 0u || Read.RegionBottom != 0u)
+		{
+			return { FString::Format("an empty band [{}, {})", Read.RegionTop, Read.RegionBottom), false };
+		}
+		UINT64 total = 0u;
+		device->GetCopyableFootprints(&desc, Read.FirstSubresource, Read.SubresourceCount, 0u, nullptr, nullptr, nullptr, &total);
+		if (Read.Size != total)
+		{
+			return { FString::Format("{} bytes for subresources [{}, {}), whose footprint is {} bytes", Read.Size, Read.FirstSubresource,
+				Read.FirstSubresource + Read.SubresourceCount, total), false };
+		}
+	}
+	Out.Source = Read.SourceMemory;
+	Out.Resource = resource;
+	Out.FirstSubresource = Read.FirstSubresource;
+	Out.SubresourceCount = Read.SubresourceCount;
 	return {};
 }
 
@@ -458,7 +669,8 @@ public:
 	bool Initialize (const SIoBackendDesc& Desc, const std::filesystem::path& RuntimeDirectory, FString* OutError);
 
 	[[nodiscard]] FStringView GetName () const noexcept override { return "DirectStorage"; }
-	// A read must fit the staging buffer (FindRefusal): the dispatcher splits a longer chunk below this.
+	// A read must fit the staging buffer (CheckRead), and so must a GPU write (CheckGpuWrite): the dispatcher splits a longer
+	// chunk below this and refuses a longer GPU write.
 	[[nodiscard]] uint32 GetMaxReadBytes () const override { return std::min(MaxIoRequestBytes, StagingBytes); }
 	HIoFile OpenFile (FStringView Path, FString* OutError) override;
 	void CloseFile (HIoFile File) override;
@@ -466,39 +678,56 @@ public:
 	HIoBatch Issue (std::span<const SIoRead> Reads, std::span<const uint32> GroupEnds, EIoPriority Priority,
 		IIoCompletionSink& Sink) override;
 	void Cancel (uint64 TagMask, uint64 TagValue) override;
-	bool GetGpuFence (HIoBatch /*Batch*/, SNativeFence& /*Out*/) const override { return false; }   // no GPU batches until M8
+	bool GetGpuFence (HIoBatch Batch, SNativeFence& Out) const override;
 	[[nodiscard]] SIoBackendStats GetStats () const override;
 
 private:
 	void Run ();
 	void RetrieveErrorRecords ();
-	bool FormSlices (std::vector<SGroup*>& OutSlices, std::array<uint32, IoPriorityCount>& OutSliceEnds);
+	void ManageGpuQueues ();
+	bool CreateGpuQueue (uint32 Index, void* Device);
+	void DestroyGpuQueues ();
+	void FailGpuBatchLocked (SBatch& Batch);
+	bool FormSlices (std::vector<SGroup*>& OutSlices, std::array<uint32, QueueCount>& OutSliceEnds);
 	void EnqueueSlice (uint32 QueueIndex, std::span<SGroup* const> Groups);
 	void CollectReports (std::vector<SReport>& OutReports);
 	void DeliverReports (std::vector<SReport>& Reports);
+	[[nodiscard]] SReport MakeReport (SGroup& Group, HRESULT Result, const SQueue* Queue) const;
 	[[nodiscard]] uint32 NameFailedRead (const SGroup& Group, const SQueue& Queue) const;
+	[[nodiscard]] bool HasUnreportedGpuBatchOnLocked (void* Device) const;
 
 	IDStorageFactory* Factory = nullptr;
-	std::array<SQueue, IoPriorityCount> Queues;
-	HANDLE WorkEvent = nullptr;     // auto-reset: Issue, Cancel, shutdown
+	std::array<SQueue, QueueCount> Queues;
+	HANDLE WorkEvent = nullptr;     // auto-reset: Issue, Cancel, AttachGpuDevice, shutdown
 	uint32 StagingBytes = 0u;
 	std::filesystem::path DllPath;
-	std::atomic<void*> GpuDevice { nullptr };   // stored for M8's GPU queues (decision 10)
-	std::array<bool, IoPriorityCount> SignalledErrors {};   // the I/O thread's: the queue's error event woke its wait
+	std::array<bool, QueueCount> SignalledErrors {};   // the I/O thread's: the queue's error event woke its wait
+	bool bGpuErrorLogged = false;   // the I/O thread's: the probe's warning, once per backend
 
 	// The open files by handle value, from OpenFile to CloseFile.
 	mutable std::mutex FilesMutex;
 	std::unordered_map<uint64, IDStorageFile*> Files;
 	uint64 NextFile = 1u;
 
-	// Batches, groups' states and marks, the queues' lists and ring, the cancels for the I/O thread.
+	// Batches, groups' states and marks, the queues' lists and ring, the cancels and the devices for the I/O thread.
 	std::mutex Mutex;
+	std::condition_variable GpuChanged;   // a GPU batch reported or the GPU queues went (AttachGpuDevice(nullptr) waits)
 	std::unordered_map<uint64, std::unique_ptr<SBatch>> Batches;
-	std::vector<SGroup*> Ready;     // to report without I/O: refused, without bytes, or marked before they were enqueued
+	std::vector<SGroup*> Ready;     // to report without I/O: failed at Issue, without bytes, marked before they were enqueued
 	std::vector<std::pair<uint64, uint64>> PendingCancels;
 	uint64 NextBatch = 1u;
 	bool bStopping = false;
 	bool bStopSeen = false;         // the I/O thread's
+	void* AttachedDevice = nullptr;                       // the renderer's (decision 10), what a GPU batch is issued for
+	std::chrono::steady_clock::time_point DetachedAt;     // when AttachedDevice last changed, or the shutdown began
+	void* GpuQueueDevice = nullptr; // the device the GPU queues are (or will be) on; null when there are none
+	bool bGpuQueuesLive = false;    // some GPU queue exists
+	uint32 GpuBatchesUnreported = 0u;
+
+	// GetGpuFence's answers: each GPU batch's queue fence and value, from its signal until the GPU queues go.
+	mutable std::mutex FenceMutex;
+	std::unordered_map<uint64, SNativeFence> GpuFences;
+	std::deque<uint64> ReportedGpuBatches;   // in report order; the oldest are dropped past KeptGpuFences
 
 	std::thread Thread;
 
@@ -528,6 +757,10 @@ bool CDirectStorageIoBackend::Initialize (const SIoBackendDesc& Desc, const std:
 	{
 		return false;
 	}
+#if FRT_WITH_DEV_TOOLS
+	// Dev builds (M8 decision 40): DirectStorage writes its own error messages to the debugger's output too.
+	Factory->SetDebugFlags(DSTORAGE_DEBUG_SHOW_ERRORS);
+#endif
 
 	// Before the first queue (§8.6 "Set-up and limits").
 	if (const HRESULT result = Factory->SetStagingBufferSize(StagingBytes); FAILED(result))
@@ -542,7 +775,7 @@ bool CDirectStorageIoBackend::Initialize (const SIoBackendDesc& Desc, const std:
 		SetError(OutError, FString::Format("DirectStorage I/O: CreateEventW failed: {}", GetSystemErrorMessage(GetLastError())));
 		return false;
 	}
-	for (uint32 index = 0u; index < IoPriorityCount; ++index)
+	for (uint32 index = 0u; index < FirstGpuQueue; ++index)
 	{
 		SQueue& queue = Queues[index];
 		DSTORAGE_QUEUE_DESC desc {};
@@ -575,8 +808,9 @@ bool CDirectStorageIoBackend::Initialize (const SIoBackendDesc& Desc, const std:
 	// The core dstorage.dll mapped for itself: the one beside the executable, unless Windows ships one in System32, which
 	// dstorage.dll tries first - so a host log shows which core it runs.
 	log::Verbose(LogCategory, "DirectStorage I/O: '{}' with its core '{}', {}, staging {} MiB, {} file queues of {} entries with CPU "
-		"destinations", FString::FromPath(DllPath), FString::FromPath(GetLoadedModulePath("dstoragecore.dll")),
-		DescribeConfiguration(MakeConfiguration(Desc)), Desc.StagingMB, IoPriorityCount, QueueCapacity);
+		"destinations; memory-source GPU queues at the first GPU batch of each priority", FString::FromPath(DllPath),
+		FString::FromPath(GetLoadedModulePath("dstoragecore.dll")), DescribeConfiguration(MakeConfiguration(Desc)), Desc.StagingMB,
+		IoPriorityCount, QueueCapacity);
 	return true;
 }
 
@@ -591,9 +825,12 @@ CDirectStorageIoBackend::~CDirectStorageIoBackend ()
 		SetEvent(WorkEvent);
 		Thread.join();
 	}
-	// Every status entry completed (the I/O thread waited for them), so DirectStorage writes nothing any more.
-	for (SQueue& queue : Queues)
+	// Every status entry completed (the I/O thread waited for them; a GPU queue it gave up on is closed), so DirectStorage
+	// writes nothing any more.
+	DestroyGpuQueues();
+	for (uint32 index = 0u; index < FirstGpuQueue; ++index)
 	{
+		SQueue& queue = Queues[index];
 		if (queue.Queue != nullptr)
 		{
 			queue.Queue->Close();
@@ -674,8 +911,28 @@ void CDirectStorageIoBackend::CloseFile (HIoFile File)
 
 void CDirectStorageIoBackend::AttachGpuDevice (void* NativeDevice)
 {
-	// Stored only: M6 creates no GPU-destination queue; the first GPU batch (M8) creates them on this device.
-	GpuDevice.store(NativeDevice, std::memory_order_release);
+	{
+		const std::lock_guard lock(Mutex);
+		if (AttachedDevice == NativeDevice)
+		{
+			return;
+		}
+		AttachedDevice = NativeDevice;
+		DetachedAt = std::chrono::steady_clock::now();
+	}
+	SetEvent(WorkEvent);
+	if (NativeDevice != nullptr)
+	{
+		return;   // the next GPU batch makes the queues on it, once the earlier device's have reported and gone
+	}
+	// Detach (M8 decision 16): every GPU batch reported and the GPU queues gone - the I/O thread gives them GpuDrainTimeout,
+	// then fails what is left. A little more here, so a stuck I/O thread cannot hold the renderer's shutdown for ever.
+	std::unique_lock lock(Mutex);
+	if (!GpuChanged.wait_for(lock, GpuDrainTimeout + std::chrono::seconds(2), [this] { return GpuBatchesUnreported == 0u && !bGpuQueuesLive; }))
+	{
+		log::Error(LogCategory, "DirectStorage I/O: the device's detach goes on with {} GPU batch(es) unreported and the GPU queues "
+			"still there after {} s", GpuBatchesUnreported, GpuDrainTimeout.count() + 2);
+	}
 }
 
 HIoBatch CDirectStorageIoBackend::Issue (std::span<const SIoRead> Reads, std::span<const uint32> GroupEnds, EIoPriority Priority,
@@ -683,9 +940,18 @@ HIoBatch CDirectStorageIoBackend::Issue (std::span<const SIoRead> Reads, std::sp
 {
 	auto batch = std::make_unique<SBatch>();
 	batch->Sink = &Sink;
-	batch->Queue = std::min(static_cast<uint32>(Priority), IoPriorityCount - 1u);
+	const uint32 priority = std::min(static_cast<uint32>(Priority), IoPriorityCount - 1u);
 	batch->Reads.resize(Reads.size());
 	batch->Groups.resize(GroupEnds.size());
+	// A GPU batch: every read writes a GPU resource (a batch that mixes them with CPU reads refuses its GPU writes).
+	batch->bGpu = !Reads.empty() && std::all_of(Reads.begin(), Reads.end(), [] (const SIoRead& Read) { return Read.NativeResource != nullptr; });
+	batch->Queue = batch->bGpu ? FirstGpuQueue + priority : priority;
+	if (batch->bGpu)
+	{
+		const std::lock_guard lock(Mutex);
+		batch->Device = AttachedDevice;
+	}
+	else
 	{
 		const std::lock_guard lock(FilesMutex);
 		for (size_t index = 0u; index < Reads.size(); ++index)
@@ -696,10 +962,11 @@ HIoBatch CDirectStorageIoBackend::Issue (std::span<const SIoRead> Reads, std::sp
 			resolved.File = file != Files.end() ? file->second : nullptr;
 			resolved.Offset = read.Offset;
 			resolved.Memory = read.Memory;
-			resolved.Size = read.Size;
-			resolved.CancelTag = read.CancelTag;
 		}
 	}
+	const uint32 maxGpuBytes = GetMaxReadBytes();
+	// A group's reads, its status entry and - a GPU group closing its batch - the batch's signal and set-event, in one slice.
+	const uint32 groupOverhead = batch->bGpu ? 3u : 2u;
 
 	uint32 requests = 0u;
 	uint32 begin = 0u;
@@ -713,25 +980,44 @@ HIoBatch CDirectStorageIoBackend::Issue (std::span<const SIoRead> Reads, std::sp
 		group.Index = index;
 		group.Begin = begin;
 		group.End = end;
+		// Every read is checked, so the group's flag says whether any read is refused (as the fake's does); the first that
+		// fails names the group's failure and its log line.
 		for (uint32 read = begin; read < end; ++read)
 		{
-			if (const FString refusal = FindRefusal(Reads[read], batch->Reads[read], StagingBytes); !refusal.IsEmpty())
+			SRead& resolved = batch->Reads[read];
+			resolved.Size = Reads[read].Size;
+			resolved.CancelTag = Reads[read].CancelTag;
+			const SCheck check = batch->bGpu ? CheckGpuWrite(Reads[read], batch->Device, maxGpuBytes, resolved) : CheckRead(Reads[read], resolved, StagingBytes);
+			if (check.Why.IsEmpty())
 			{
-				group.bRefused = true;
-				group.RefusedRead = read;
-				log::Warning(LogCategory, "DirectStorage I/O: read {} of group {} refused: {}", read, index, refusal);
-				break;
+				group.Requests += resolved.Size != 0u ? 1u : 0u;
+				continue;
 			}
-			group.Requests += batch->Reads[read].Size != 0u ? 1u : 0u;
+			if (!group.FailedAtIssue())
+			{
+				group.FailedRead = read;
+				log::Warning(LogCategory, "DirectStorage I/O: read {} of group {} {}: {}", read, index, check.bRefused ? "refused" : "fails",
+					check.Why);
+			}
+			group.bRefused |= check.bRefused;
+			group.bInvalid |= !check.bRefused;
 		}
-		if (!group.bRefused && group.Requests + 2u > MaxSliceEntries)
+		if (!group.FailedAtIssue() && group.Requests + groupOverhead > MaxSliceEntries)
 		{
 			group.bRefused = true;
-			group.RefusedRead = begin;
+			group.FailedRead = begin;
 			log::Warning(LogCategory, "DirectStorage I/O: group {} has {} reads, more than one submission slice of {} entries holds",
 				index, group.Requests, MaxSliceEntries);
 		}
-		requests += group.bRefused ? 0u : group.Requests;
+		if (group.FailedAtIssue())
+		{
+			group.Requests = 0u;
+		}
+		else if (batch->bGpu)
+		{
+			++batch->ToTake;
+		}
+		requests += group.Requests;
 		begin = end;
 	}
 	frt_assert(begin == Reads.size());   // the last group ends at the last read
@@ -745,15 +1031,30 @@ HIoBatch CDirectStorageIoBackend::Issue (std::span<const SIoRead> Reads, std::sp
 		handle.Value = NextBatch++;
 		batch->Id = handle.Value;
 		batch->Unreported = groupCount;
-		for (SGroup& group : batch->Groups)
+		if (batch->bGpu && batch->ToTake != 0u)
 		{
-			if (group.bRefused || group.Requests == 0u)
+			// Its groups that go on the queue wait there; the ones that failed at Issue are reported with the batch.
+			++GpuBatchesUnreported;
+			for (SGroup& group : batch->Groups)
 			{
-				Ready.push_back(&group);
+				if (!group.FailedAtIssue())
+				{
+					Queues[batch->Queue].Waiting.push_back(&group);
+				}
 			}
-			else
+		}
+		else
+		{
+			for (SGroup& group : batch->Groups)
 			{
-				Queues[batch->Queue].Waiting.push_back(&group);
+				if (group.FailedAtIssue() || group.Requests == 0u)
+				{
+					Ready.push_back(&group);
+				}
+				else
+				{
+					Queues[batch->Queue].Waiting.push_back(&group);
+				}
 			}
 		}
 		GroupsInFlight.fetch_add(groupCount, std::memory_order_relaxed);
@@ -808,6 +1109,19 @@ void CDirectStorageIoBackend::Cancel (uint64 TagMask, uint64 TagValue)
 	}
 }
 
+bool CDirectStorageIoBackend::GetGpuFence (HIoBatch Batch, SNativeFence& Out) const
+{
+	const std::lock_guard lock(FenceMutex);
+	const auto it = GpuFences.find(Batch.Value);
+	if (it == GpuFences.end())
+	{
+		Out = SNativeFence {};
+		return false;
+	}
+	Out = it->second;
+	return true;
+}
+
 SIoBackendStats CDirectStorageIoBackend::GetStats () const
 {
 	SIoBackendStats stats;
@@ -834,24 +1148,18 @@ void CDirectStorageIoBackend::Run ()
 {
 	ConfigureThread("FRT I/O", EThreadPriority::AboveNormal);
 
-	// At most 9 handles (decision 18 / D6b): the work event, one completion event per queue, the queues' error events.
-	std::array<HANDLE, 1u + 2u * IoPriorityCount> handles {};
-	handles[0] = WorkEvent;
-	for (uint32 index = 0u; index < IoPriorityCount; ++index)
-	{
-		handles[1u + index] = Queues[index].Completion;
-		handles[1u + IoPriorityCount + index] = Queues[index].Error;
-	}
-
 	std::vector<std::pair<uint64, uint64>> cancels;
 	std::vector<SGroup*> slices;
-	std::array<uint32, IoPriorityCount> sliceEnds {};
+	std::array<uint32, QueueCount> sliceEnds {};
 	std::vector<SReport> reports;
-	auto stopStarted = std::chrono::steady_clock::now();
-	auto nextStopWarning = stopStarted;
+	// At most 17 handles: the work event, then each existing queue's completion and error events.
+	std::vector<HANDLE> handles;
+	std::vector<uint32> handleQueues;   // per handle past the work event: the queue index, + QueueCount for an error event
+	auto nextStopWarning = std::chrono::steady_clock::now();
 	for (;;)
 	{
 		RetrieveErrorRecords();
+		ManageGpuQueues();
 
 		bool bMoreToSlice = false;
 		{
@@ -860,8 +1168,8 @@ void CDirectStorageIoBackend::Run ()
 			{
 				// Shutdown: whatever is left fails as cancelled once DirectStorage is done with it.
 				bStopSeen = true;
-				stopStarted = std::chrono::steady_clock::now();
-				nextStopWarning = stopStarted + std::chrono::seconds(10);
+				DetachedAt = std::chrono::steady_clock::now();
+				nextStopWarning = DetachedAt + std::chrono::seconds(10);
 				for (auto& [id, batch] : Batches)
 				{
 					for (SGroup& group : batch->Groups)
@@ -884,12 +1192,15 @@ void CDirectStorageIoBackend::Run ()
 		{
 			for (SQueue& queue : Queues)
 			{
-				queue.Queue->CancelRequestsWithTag(mask, value);
+				if (queue.Queue != nullptr)
+				{
+					queue.Queue->CancelRequestsWithTag(mask, value);
+				}
 			}
 		}
 		cancels.clear();
 		uint32 sliceBegin = 0u;
-		for (uint32 index = 0u; index < IoPriorityCount; ++index)
+		for (uint32 index = 0u; index < QueueCount; ++index)
 		{
 			if (sliceEnds[index] > sliceBegin)
 			{
@@ -907,33 +1218,48 @@ void CDirectStorageIoBackend::Run ()
 		}
 
 		bool bInFlight = false;
+		bool bStopped = false;
 		{
 			const std::lock_guard lock(Mutex);
-			if (bStopSeen && Batches.empty())
-			{
-				break;
-			}
+			bStopped = bStopSeen && Batches.empty();
 			bInFlight = !Batches.empty();
+		}
+		if (bStopped)
+		{
+			break;
 		}
 		if (bStopSeen && std::chrono::steady_clock::now() >= nextStopWarning)
 		{
+			const std::lock_guard lock(Mutex);
 			log::Warning(LogCategory, "DirectStorage I/O: still waiting at shutdown for {} group(s) after {} s",
 				GroupsInFlight.load(std::memory_order_relaxed),
-				std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - stopStarted).count());
+				std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - DetachedAt).count());
 			nextStopWarning += std::chrono::seconds(10);
 		}
 		if (bMoreToSlice)
 		{
 			continue;   // another slice fits now: query the queue again
 		}
-		// The events cover every enqueued group (each slice ends with its set-event); the timeout only bounds a wait while
-		// something is in flight, and paces the shutdown warning.
+		handles.assign(1u, WorkEvent);
+		handleQueues.clear();
+		for (uint32 index = 0u; index < QueueCount; ++index)
+		{
+			if (Queues[index].Queue != nullptr)
+			{
+				handles.push_back(Queues[index].Completion);
+				handleQueues.push_back(index);
+				handles.push_back(Queues[index].Error);
+				handleQueues.push_back(QueueCount + index);
+			}
+		}
+		// The events cover every enqueued group (each file slice and each GPU batch sets its queue's completion event); the
+		// timeout only bounds a wait while something is in flight, and paces the shutdown warning and the GPU drain.
 		const DWORD woke = WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), FALSE, bInFlight ? 1000u : INFINITE);
 		// A wait on several handles resets only the auto-reset event it returns for: the completion events need no
 		// memory (every enqueued status is polled), an error event's signal does.
-		if (woke >= WAIT_OBJECT_0 + 1u + IoPriorityCount && woke < WAIT_OBJECT_0 + 1u + 2u * IoPriorityCount)
+		if (woke > WAIT_OBJECT_0 && woke < WAIT_OBJECT_0 + handles.size() && handleQueues[woke - WAIT_OBJECT_0 - 1u] >= QueueCount)
 		{
-			SignalledErrors[woke - WAIT_OBJECT_0 - 1u - IoPriorityCount] = true;
+			SignalledErrors[handleQueues[woke - WAIT_OBJECT_0 - 1u] - QueueCount] = true;
 		}
 		else if (woke == WAIT_FAILED)
 		{
@@ -946,9 +1272,14 @@ void CDirectStorageIoBackend::Run ()
 
 void CDirectStorageIoBackend::RetrieveErrorRecords ()
 {
-	for (uint32 index = 0u; index < IoPriorityCount; ++index)
+	for (uint32 index = 0u; index < QueueCount; ++index)
 	{
 		SQueue& queue = Queues[index];
+		if (queue.Queue == nullptr)
+		{
+			SignalledErrors[index] = false;
+			continue;
+		}
 		// The event is auto-reset: the wait that woke on it took its signal (SignalledErrors), any other is still set.
 		const bool bSignalled = std::exchange(SignalledErrors[index], false) || WaitForSingleObject(queue.Error, 0u) == WAIT_OBJECT_0;
 		if (!bSignalled)
@@ -963,7 +1294,15 @@ void CDirectStorageIoBackend::RetrieveErrorRecords ()
 			continue;
 		}
 		const DSTORAGE_ERROR_FIRST_FAILURE& first = record.FirstFailure;
-		if (first.CommandType == DSTORAGE_COMMAND_TYPE_REQUEST)
+		if (first.CommandType == DSTORAGE_COMMAND_TYPE_REQUEST && first.Request.Request.Options.SourceType == DSTORAGE_REQUEST_SOURCE_MEMORY)
+		{
+			const DSTORAGE_REQUEST& request = first.Request.Request;
+			queue.LastFailure = SFailureRecord { true, request.Source.Memory.Source, 0u, request.Source.Memory.Size, request.CancellationTag };
+			log::Warning(LogCategory, "DirectStorage I/O: queue '{}': {} request(s) failed; the first: {} writing {} bytes from memory into "
+				"a GPU resource (destination type {})", QueueNames[index], record.FailureCount, DescribeResult(first.HResult),
+				request.Source.Memory.Size, static_cast<uint32>(request.Options.DestinationType));
+		}
+		else if (first.CommandType == DSTORAGE_COMMAND_TYPE_REQUEST)
 		{
 			const DSTORAGE_REQUEST& request = first.Request.Request;
 			queue.LastFailure = SFailureRecord { true, request.Destination.Memory.Buffer, request.Source.File.Offset,
@@ -978,48 +1317,306 @@ void CDirectStorageIoBackend::RetrieveErrorRecords ()
 			log::Warning(LogCategory, "DirectStorage I/O: queue '{}': {} command(s) failed; the first, of type {}: {}", QueueNames[index],
 				record.FailureCount, static_cast<int32>(first.CommandType), DescribeResult(first.HResult));
 		}
+		if (index >= FirstGpuQueue && !std::exchange(bGpuErrorLogged, true))
+		{
+			log::Warning(LogCategory, "DirectStorage I/O: after a failed GPU write DirectStorage 1.3.0 fails every later GPU write on this "
+				"device, on every queue, until all its queues and its factory are released (the backend's checks at Issue exist to keep "
+				"such a write from reaching it)");
+		}
 	}
 }
 
-bool CDirectStorageIoBackend::FormSlices (std::vector<SGroup*>& OutSlices, std::array<uint32, IoPriorityCount>& OutSliceEnds)
+bool CDirectStorageIoBackend::HasUnreportedGpuBatchOnLocked (void* Device) const
 {
-	bool bMore = false;
-	for (uint32 index = 0u; index < IoPriorityCount; ++index)
+	for (const auto& [id, batch] : Batches)
+	{
+		if (batch->bGpu && batch->ToTake != 0u && batch->Device == Device)
+		{
+			return true;   // a GPU batch with groups on the queues stays in Batches until its groups are reported
+		}
+	}
+	return false;
+}
+
+void CDirectStorageIoBackend::ManageGpuQueues ()
+{
+	// What to do, decided under the lock; the DirectStorage calls outside it (this thread alone makes and destroys queues).
+	void* current = nullptr;
+	bool bRetire = false;
+	bool bAbandon = false;
+	std::array<bool, IoPriorityCount> create {};
+	{
+		const std::lock_guard lock(Mutex);
+		current = GpuQueueDevice;
+		if (current != nullptr && (AttachedDevice != current || bStopSeen))
+		{
+			// Detached (or shutting down): the queues go once the device's GPU batches reported, or after GpuDrainTimeout.
+			if (!HasUnreportedGpuBatchOnLocked(current))
+			{
+				bRetire = true;
+			}
+			else
+			{
+				bAbandon = std::chrono::steady_clock::now() - DetachedAt >= GpuDrainTimeout;
+			}
+		}
+		if (!bRetire && !bAbandon)
+		{
+			for (uint32 priority = 0u; priority < IoPriorityCount; ++priority)
+			{
+				const SQueue& queue = Queues[FirstGpuQueue + priority];
+				if (queue.Waiting.empty() || queue.Queue != nullptr)
+				{
+					continue;
+				}
+				void* const device = queue.Waiting.front()->Batch->Device;
+				if (current == nullptr)
+				{
+					current = device;   // the first GPU queue picks the device
+					GpuQueueDevice = device;
+				}
+				create[priority] = device == current;
+			}
+		}
+	}
+
+	if (bAbandon)
+	{
+		uint32 failed = 0u;
+		{
+			const std::lock_guard lock(Mutex);
+			std::vector<SBatch*> left;
+			for (auto& [id, batch] : Batches)
+			{
+				if (batch->bGpu && batch->ToTake != 0u && batch->Device == current)
+				{
+					left.push_back(batch.get());
+				}
+			}
+			std::sort(left.begin(), left.end(), [] (const SBatch* A, const SBatch* B) { return A->Id < B->Id; });
+			for (SBatch* batch : left)
+			{
+				FailGpuBatchLocked(*batch);
+				++failed;
+			}
+		}
+		log::Error(LogCategory, "DirectStorage I/O: {} GPU batch(es) not reported {} s after their device was detached or the backend began "
+			"to shut down: their groups fail, and the GPU queues close", failed, GpuDrainTimeout.count());
+		bRetire = true;
+	}
+	if (bRetire)
+	{
+		DestroyGpuQueues();
+		const std::lock_guard lock(Mutex);
+		GpuQueueDevice = nullptr;
+		bGpuQueuesLive = false;
+		GpuChanged.notify_all();
+		return;
+	}
+	for (uint32 priority = 0u; priority < IoPriorityCount; ++priority)
+	{
+		if (!create[priority])
+		{
+			continue;
+		}
+		if (Queues[FirstGpuQueue + priority].bCreateFailed || !CreateGpuQueue(FirstGpuQueue + priority, current))
+		{
+			// Its waiting batches fail, refused; later ones too, until the device changes.
+			const std::lock_guard lock(Mutex);
+			std::vector<SBatch*> batches;
+			for (SGroup* group : Queues[FirstGpuQueue + priority].Waiting)
+			{
+				if (std::find(batches.begin(), batches.end(), group->Batch) == batches.end())
+				{
+					batches.push_back(group->Batch);
+				}
+			}
+			for (SBatch* batch : batches)
+			{
+				for (SGroup& group : batch->Groups)
+				{
+					group.bRefused = true;
+					group.FailedRead = group.Begin;
+				}
+				FailGpuBatchLocked(*batch);
+			}
+			continue;
+		}
+		const std::lock_guard lock(Mutex);
+		bGpuQueuesLive = true;
+	}
+}
+
+bool CDirectStorageIoBackend::CreateGpuQueue (uint32 Index, void* Device)
+{
+	SQueue& queue = Queues[Index];
+	DSTORAGE_QUEUE_DESC desc {};
+	desc.SourceType = DSTORAGE_REQUEST_SOURCE_MEMORY;
+	desc.Capacity = QueueCapacity;
+	desc.Priority = QueuePriorities[Index - FirstGpuQueue];
+	desc.Name = QueueNames[Index];
+	desc.Device = static_cast<ID3D12Device*>(Device);
+	HRESULT result = Factory->CreateQueue(&desc, IID_PPV_ARGS(&queue.Queue));
+	if (SUCCEEDED(result))
+	{
+		result = Factory->CreateStatusArray(QueueCapacity, StatusNames[Index], IID_PPV_ARGS(&queue.Statuses));
+	}
+	if (SUCCEEDED(result))
+	{
+		result = static_cast<ID3D12Device*>(Device)->CreateFence(0u, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&queue.Fence));
+	}
+	if (SUCCEEDED(result))
+	{
+		queue.Completion = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+		queue.Error = queue.Queue->GetErrorEvent();
+		result = queue.Completion != nullptr && queue.Error != nullptr ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+	}
+	if (FAILED(result))
+	{
+		if (queue.Queue != nullptr)
+		{
+			queue.Queue->Close();
+		}
+		ReleaseCom(queue.Statuses);
+		ReleaseCom(queue.Queue);
+		ReleaseCom(queue.Fence);
+		if (queue.Completion != nullptr)
+		{
+			CloseHandle(queue.Completion);
+			queue.Completion = nullptr;
+		}
+		queue.Error = nullptr;
+		queue.bCreateFailed = true;
+		log::Error(LogCategory, "DirectStorage I/O: the memory-source queue '{}' could not be made on the renderer's device: {}; its GPU "
+			"writes are refused", QueueNames[Index], DescribeResult(result));
+		return false;
+	}
+	queue.LastFenceValue = 0u;
+	queue.NextStatus = 0u;
+	queue.StatusesInUse = 0u;
+	queue.LastFailure = {};
+	log::Verbose(LogCategory, "DirectStorage I/O: memory-source queue '{}' of {} entries made on the renderer's device", QueueNames[Index],
+		QueueCapacity);
+	return true;
+}
+
+void CDirectStorageIoBackend::DestroyGpuQueues ()
+{
+	{
+		// GetGpuFence answers nothing for a fence about to go.
+		const std::lock_guard lock(FenceMutex);
+		GpuFences.clear();
+		ReportedGpuBatches.clear();
+	}
+	for (uint32 index = FirstGpuQueue; index < QueueCount; ++index)
 	{
 		SQueue& queue = Queues[index];
-		// A group marked before it was enqueued never reaches the queue.
-		while (!queue.Waiting.empty() && queue.Waiting.front()->bCancelled)
+		queue.bCreateFailed = false;
+		if (queue.Queue == nullptr)
+		{
+			continue;
+		}
+		// Closed first: it completes nothing afterwards (dstorage.h), which a queue given up on needs.
+		queue.Queue->Close();
+		ReleaseCom(queue.Statuses);
+		ReleaseCom(queue.Queue);
+		ReleaseCom(queue.Fence);
+		CloseHandle(queue.Completion);
+		queue.Completion = nullptr;
+		queue.Error = nullptr;
+		SignalledErrors[index] = false;
+	}
+}
+
+void CDirectStorageIoBackend::FailGpuBatchLocked (SBatch& Batch)
+{
+	// Every group of it not reported yet goes to Ready, in group order, so the batch still reports whole.
+	SQueue& queue = Queues[Batch.Queue];
+	std::erase_if(queue.Waiting, [&] (const SGroup* Group) { return Group->Batch == &Batch; });
+	std::erase(queue.InFlight, &Batch);
+	for (SGroup& group : Batch.Groups)
+	{
+		if (group.State == EGroupState::Reported)
+		{
+			continue;
+		}
+		if (group.State == EGroupState::Enqueued && !group.bSkipped && queue.StatusesInUse != 0u)
+		{
+			--queue.StatusesInUse;   // its queue is about to close: the entry is never read
+		}
+		group.bAbandoned = !group.FailedAtIssue();
+		group.State = EGroupState::Waiting;
+		Ready.push_back(&group);
+	}
+}
+
+bool CDirectStorageIoBackend::FormSlices (std::vector<SGroup*>& OutSlices, std::array<uint32, QueueCount>& OutSliceEnds)
+{
+	bool bMore = false;
+	for (uint32 index = 0u; index < QueueCount; ++index)
+	{
+		SQueue& queue = Queues[index];
+		const bool bGpu = index >= FirstGpuQueue;
+		// A file group marked before it was enqueued never reaches the queue. (A GPU one goes on empty: its batch reports whole.)
+		while (!bGpu && !queue.Waiting.empty() && queue.Waiting.front()->bCancelled)
 		{
 			Ready.push_back(queue.Waiting.front());
 			queue.Waiting.pop_front();
 		}
-		if (!queue.Waiting.empty())
+		if (!queue.Waiting.empty() && queue.Queue != nullptr)
 		{
 			DSTORAGE_QUEUE_INFO info {};
 			queue.Queue->Query(&info);
 			const uint32 autoSubmit = info.RequestCountUntilAutoSubmit;
 			const uint32 limit = std::min<uint32>({ MaxSliceEntries, autoSubmit > 0u ? autoSubmit - 1u : 0u, info.EmptySlotCount });
-			uint32 entries = 1u;   // the slice's set-event
+			uint32 entries = bGpu ? 0u : 1u;   // a file slice's set-event
 			uint32 taken = 0u;
 			while (!queue.Waiting.empty())
 			{
 				SGroup* group = queue.Waiting.front();
-				if (group->bCancelled)
+				if (!bGpu && group->bCancelled)
 				{
 					Ready.push_back(group);
 					queue.Waiting.pop_front();
 					continue;
 				}
-				const uint32 needed = group->Requests + 1u;   // its reads and its status entry
-				if (entries + needed > limit || queue.StatusesInUse == QueueCapacity)
+				SBatch& batch = *group->Batch;
+				if (bGpu && batch.Device != GpuQueueDevice)
+				{
+					break;   // the GPU queues move to its device once the earlier device's batches reported
+				}
+				const bool bSkip = bGpu && group->bCancelled;
+				const bool bCloses = bGpu && batch.Taken + 1u == batch.ToTake;
+				// Its reads and its status entry; a GPU batch's last group, the batch's signal and set-event too.
+				const uint32 needed = (bSkip ? 0u : group->Requests + 1u) + (bCloses ? 2u : 0u);
+				if (entries + needed > limit || (!bSkip && queue.StatusesInUse == QueueCapacity))
 				{
 					break;
 				}
-				group->StatusIndex = queue.NextStatus;
-				queue.NextStatus = (queue.NextStatus + 1u) % QueueCapacity;
-				++queue.StatusesInUse;
+				if (!bSkip)
+				{
+					group->StatusIndex = queue.NextStatus;
+					queue.NextStatus = (queue.NextStatus + 1u) % QueueCapacity;
+					++queue.StatusesInUse;
+				}
+				group->bSkipped = bSkip;
+				group->bClosesBatch = bCloses;
 				group->State = EGroupState::Enqueued;
-				queue.Enqueued.push_back(group);
+				if (!bGpu)
+				{
+					queue.Enqueued.push_back(group);
+				}
+				else
+				{
+					++batch.Taken;
+					if (bCloses)
+					{
+						batch.FenceValue = ++queue.LastFenceValue;
+						queue.InFlight.push_back(&batch);
+						const std::lock_guard lock(FenceMutex);
+						GpuFences.insert_or_assign(batch.Id, SNativeFence { queue.Fence, batch.FenceValue });
+					}
+				}
 				OutSlices.push_back(group);
 				entries += needed;
 				++taken;
@@ -1028,7 +1625,8 @@ bool CDirectStorageIoBackend::FormSlices (std::vector<SGroup*>& OutSlices, std::
 			// More fits only once this slice is submitted and the queue queried again (the next group's reads, status and
 			// set-event in the slots this slice leaves); otherwise a completion frees room.
 			bMore |= taken != 0u && !queue.Waiting.empty() && queue.StatusesInUse < QueueCapacity
-				&& entries + queue.Waiting.front()->Requests + 2u <= info.EmptySlotCount;
+				&& entries + queue.Waiting.front()->Requests + (bGpu ? 3u : 2u) <= info.EmptySlotCount
+				&& (!bGpu || queue.Waiting.front()->Batch->Device == GpuQueueDevice);
 		}
 		OutSliceEnds[index] = static_cast<uint32>(OutSlices.size());
 	}
@@ -1038,33 +1636,83 @@ bool CDirectStorageIoBackend::FormSlices (std::vector<SGroup*>& OutSlices, std::
 void CDirectStorageIoBackend::EnqueueSlice (uint32 QueueIndex, std::span<SGroup* const> Groups)
 {
 	SQueue& queue = Queues[QueueIndex];
+	const bool bGpu = QueueIndex >= FirstGpuQueue;
+	std::array<uint64, MaxSliceEntries / 2u + 1u> signals {};
+	uint32 signalCount = 0u;
 	for (const SGroup* group : Groups)
 	{
 		const SBatch& batch = *group->Batch;
-		for (uint32 index = group->Begin; index < group->End; ++index)
+		if (!group->bSkipped)
 		{
-			const SRead& read = batch.Reads[index];
-			if (read.Size == 0u)
+			for (uint32 index = group->Begin; index < group->End; ++index)
 			{
-				continue;
+				const SRead& read = batch.Reads[index];
+				if (read.Size == 0u)
+				{
+					continue;
+				}
+				DSTORAGE_REQUEST request {};
+				request.Options.CompressionFormat = DSTORAGE_COMPRESSION_FORMAT_NONE;
+				if (bGpu)
+				{
+					// A memory-source write into a texture in COMMON (M8 decisions 3, 6).
+					request.Options.SourceType = DSTORAGE_REQUEST_SOURCE_MEMORY;
+					request.Source.Memory.Source = read.Source;
+					request.Source.Memory.Size = read.Size;
+					if (read.bRegion)
+					{
+						request.Options.DestinationType = DSTORAGE_REQUEST_DESTINATION_TEXTURE_REGION;
+						request.Destination.Texture.Resource = read.Resource;
+						request.Destination.Texture.SubresourceIndex = read.FirstSubresource;
+						request.Destination.Texture.Region = read.Region;
+					}
+					else
+					{
+						request.Options.DestinationType = DSTORAGE_REQUEST_DESTINATION_MULTIPLE_SUBRESOURCES_RANGE;
+						request.Destination.MultipleSubresourcesRange.Resource = read.Resource;
+						request.Destination.MultipleSubresourcesRange.FirstSubresource = read.FirstSubresource;
+						request.Destination.MultipleSubresourcesRange.NumSubresources = read.SubresourceCount;
+					}
+				}
+				else
+				{
+					request.Options.SourceType = DSTORAGE_REQUEST_SOURCE_FILE;
+					request.Options.DestinationType = DSTORAGE_REQUEST_DESTINATION_MEMORY;
+					request.Source.File.Source = read.File;
+					request.Source.File.Offset = read.Offset;
+					request.Source.File.Size = read.Size;
+					request.Destination.Memory.Buffer = read.Memory;
+					request.Destination.Memory.Size = read.Size;
+				}
+				request.UncompressedSize = read.Size;
+				request.CancellationTag = read.CancelTag;
+				queue.Queue->EnqueueRequest(&request);
 			}
-			DSTORAGE_REQUEST request {};
-			request.Options.CompressionFormat = DSTORAGE_COMPRESSION_FORMAT_NONE;
-			request.Options.SourceType = DSTORAGE_REQUEST_SOURCE_FILE;
-			request.Options.DestinationType = DSTORAGE_REQUEST_DESTINATION_MEMORY;
-			request.Source.File.Source = read.File;
-			request.Source.File.Offset = read.Offset;
-			request.Source.File.Size = read.Size;
-			request.Destination.Memory.Buffer = read.Memory;
-			request.Destination.Memory.Size = read.Size;
-			request.UncompressedSize = read.Size;
-			request.CancellationTag = read.CancelTag;
-			queue.Queue->EnqueueRequest(&request);
+			queue.Queue->EnqueueStatus(queue.Statuses, group->StatusIndex);
 		}
-		queue.Queue->EnqueueStatus(queue.Statuses, group->StatusIndex);
+		if (group->bClosesBatch)
+		{
+			// Decision 9: the batch's fence value, and the set-event the statuses before it complete for.
+			queue.Queue->EnqueueSignal(queue.Fence, batch.FenceValue);
+			queue.Queue->EnqueueSetEvent(queue.Completion);
+			signals[signalCount++] = batch.FenceValue;
+		}
 	}
-	queue.Queue->EnqueueSetEvent(queue.Completion);
+	if (!bGpu)
+	{
+		queue.Queue->EnqueueSetEvent(queue.Completion);
+	}
 	queue.Queue->Submit();   // after each slice; the slice never reached the auto-submit point
+	for (uint32 index = 0u; index < signalCount; ++index)
+	{
+		// After the Submit (decision 9): the event fires once the fence reached the value, whichever of it and the batch's
+		// set-event comes last.
+		if (const HRESULT result = queue.Fence->SetEventOnCompletion(signals[index], queue.Completion); FAILED(result))
+		{
+			log::Error(LogCategory, "DirectStorage I/O: queue '{}': SetEventOnCompletion({}) failed: {}", QueueNames[QueueIndex], signals[index],
+				DescribeResult(result));
+		}
+	}
 }
 
 uint32 CDirectStorageIoBackend::NameFailedRead (const SGroup& Group, const SQueue& Queue) const
@@ -1080,7 +1728,9 @@ uint32 CDirectStorageIoBackend::NameFailedRead (const SGroup& Group, const SQueu
 		}
 		first = std::min(first, index);
 		// The queue's latest error record names a request: this group's when the buffer and range match.
-		if (Queue.LastFailure.bValid && Queue.LastFailure.Memory == read.Memory && Queue.LastFailure.Offset == read.Offset
+		const void* const memory = read.Resource != nullptr ? read.Source : read.Memory;
+		const uint64 offset = read.Resource != nullptr ? 0u : read.Offset;
+		if (Queue.LastFailure.bValid && Queue.LastFailure.Memory == memory && Queue.LastFailure.Offset == offset
 			&& Queue.LastFailure.Size == read.Size && Queue.LastFailure.CancelTag == read.CancelTag)
 		{
 			return index;
@@ -1089,52 +1739,111 @@ uint32 CDirectStorageIoBackend::NameFailedRead (const SGroup& Group, const SQueu
 	return first < Group.End ? first : Group.Begin;
 }
 
+SReport CDirectStorageIoBackend::MakeReport (SGroup& Group, HRESULT Result, const SQueue* Queue) const
+{
+	SReport report;
+	report.Group = &Group;
+	report.Result = Result;
+	if (Group.FailedAtIssue())
+	{
+		report.bFailed = true;
+		report.FirstFailure = Group.FailedRead;
+	}
+	else if (Group.bCancelled)
+	{
+		// DirectStorage counts a cancelled request as no failure: the mark fails the group.
+		report.bFailed = true;
+		report.FirstFailure = Group.CancelledRead;
+	}
+	else if (Group.bAbandoned)
+	{
+		report.bFailed = true;
+		report.FirstFailure = Group.Begin;
+	}
+	else if (FAILED(Result))
+	{
+		report.bFailed = true;
+		report.FirstFailure = Queue != nullptr ? NameFailedRead(Group, *Queue) : Group.Begin;
+	}
+	Group.State = EGroupState::Reported;
+	return report;
+}
+
 void CDirectStorageIoBackend::CollectReports (std::vector<SReport>& OutReports)
 {
 	const std::lock_guard lock(Mutex);
-	for (SQueue& queue : Queues)
+	for (uint32 index = 0u; index < FirstGpuQueue; ++index)
 	{
+		SQueue& queue = Queues[index];
 		// In enqueue order: a status entry completes only after every request enqueued before it.
 		while (!queue.Enqueued.empty() && queue.Statuses->IsComplete(queue.Enqueued.front()->StatusIndex))
 		{
 			SGroup* group = queue.Enqueued.front();
 			queue.Enqueued.pop_front();
-			SReport& report = OutReports.emplace_back();
-			report.Group = group;
-			report.Result = queue.Statuses->GetHResult(group->StatusIndex);
+			const HRESULT result = queue.Statuses->GetHResult(group->StatusIndex);
 			--queue.StatusesInUse;   // its entry was read: the slot may be enqueued again
-			if (group->bCancelled)
+			OutReports.push_back(MakeReport(*group, result, &queue));
+		}
+	}
+	for (uint32 index = FirstGpuQueue; index < QueueCount; ++index)
+	{
+		SQueue& queue = Queues[index];
+		if (queue.Queue == nullptr)
+		{
+			continue;
+		}
+		// In signal order (decision 9): a batch is reported once the fence reached its value and every status of it is
+		// complete. A removed device's fence reads UINT64_MAX: its batches fail once their statuses complete.
+		while (!queue.InFlight.empty())
+		{
+			SBatch& batch = *queue.InFlight.front();
+			const uint64 completed = queue.Fence->GetCompletedValue();
+			const bool bRemoved = completed == UINT64_MAX;
+			if (completed < batch.FenceValue)
 			{
-				// DirectStorage counts a cancelled request as no failure: the mark fails the group.
-				report.bFailed = true;
-				report.FirstFailure = group->CancelledRead;
+				break;
 			}
-			else if (FAILED(report.Result))
+			const bool bStatuses = std::all_of(batch.Groups.begin(), batch.Groups.end(), [&] (const SGroup& Group)
 			{
-				report.bFailed = true;
-				report.FirstFailure = NameFailedRead(*group, queue);
+				return Group.State != EGroupState::Enqueued || Group.bSkipped || queue.Statuses->IsComplete(Group.StatusIndex);
+			});
+			if (!bStatuses)
+			{
+				break;
 			}
-			group->State = EGroupState::Reported;
+			frt_assert(queue.Fence->GetCompletedValue() >= batch.FenceValue);   // decision 9: reported only once its fence is reached
+			for (SGroup& group : batch.Groups)
+			{
+				HRESULT result = S_OK;
+				if (group.State == EGroupState::Enqueued && !group.bSkipped)
+				{
+					result = queue.Statuses->GetHResult(group.StatusIndex);
+					--queue.StatusesInUse;
+				}
+				if (bRemoved && SUCCEEDED(result))
+				{
+					result = DXGI_ERROR_DEVICE_REMOVED;
+				}
+				OutReports.push_back(MakeReport(group, result, &queue));
+			}
+			queue.InFlight.pop_front();
 		}
 	}
 	for (SGroup* group : Ready)
 	{
-		SReport& report = OutReports.emplace_back();
-		report.Group = group;
-		report.bFailed = group->bRefused || group->bCancelled;
-		report.FirstFailure = group->bRefused ? group->RefusedRead : group->CancelledRead;
-		group->State = EGroupState::Reported;
+		OutReports.push_back(MakeReport(*group, S_OK, nullptr));
 	}
 	Ready.clear();
 }
 
 void CDirectStorageIoBackend::DeliverReports (std::vector<SReport>& Reports)
 {
-	// One sink call per batch per round, its groups in the order they finished.
+	// One sink call per batch per round, its groups in the order they finished (a GPU batch's: its group order).
 	std::stable_sort(Reports.begin(), Reports.end(), [] (const SReport& A, const SReport& B) { return A.Group->Batch->Id < B.Group->Batch->Id; });
 
 	std::vector<SIoGroupStatus> statuses;
 	std::vector<std::pair<uint64, uint32>> delivered;   // (batch id, groups reported now)
+	std::vector<uint64> gpuReported;
 	for (size_t begin = 0u; begin < Reports.size();)
 	{
 		SBatch& batch = *Reports[begin].Group->Batch;
@@ -1147,12 +1856,12 @@ void CDirectStorageIoBackend::DeliverReports (std::vector<SReport>& Reports)
 		{
 			const SReport& report = Reports[end];
 			const SGroup& group = *report.Group;
-			statuses.push_back(SIoGroupStatus { group.Index, report.bFailed, report.bFailed ? report.FirstFailure : 0u });
-			reads += group.bRefused ? 0u : group.Requests;
+			statuses.push_back(SIoGroupStatus { group.Index, report.bFailed, report.bFailed ? report.FirstFailure : 0u, report.bFailed && group.bRefused });
+			reads += group.Requests;
 			if (report.bFailed)
 			{
 				++failed;
-				if (!group.bCancelled && !group.bRefused)
+				if (!group.bCancelled && !group.FailedAtIssue() && !group.bAbandoned)
 				{
 					log::Warning(LogCategory, "DirectStorage I/O: group {} of batch {} failed at read {}: {}", group.Index, batch.Id,
 						report.FirstFailure, DescribeResult(report.Result));
@@ -1167,6 +1876,10 @@ void CDirectStorageIoBackend::DeliverReports (std::vector<SReport>& Reports)
 			}
 		}
 		delivered.emplace_back(batch.Id, static_cast<uint32>(end - begin));
+		if (batch.bGpu && batch.ToTake != 0u && batch.Unreported == end - begin)
+		{
+			gpuReported.push_back(batch.Id);
+		}
 		IIoCompletionSink* sink = batch.Sink;
 		// Statistics before the sink: once it has the batch's last group, its owner may look at them and go.
 		BytesRead.fetch_add(bytes, std::memory_order_relaxed);
@@ -1178,6 +1891,20 @@ void CDirectStorageIoBackend::DeliverReports (std::vector<SReport>& Reports)
 		begin = end;
 	}
 
+	if (!gpuReported.empty())
+	{
+		// GetGpuFence keeps answering for the latest reported GPU batches.
+		const std::lock_guard lock(FenceMutex);
+		for (const uint64 id : gpuReported)
+		{
+			ReportedGpuBatches.push_back(id);
+		}
+		while (ReportedGpuBatches.size() > KeptGpuFences)
+		{
+			GpuFences.erase(ReportedGpuBatches.front());
+			ReportedGpuBatches.pop_front();
+		}
+	}
 	const std::lock_guard lock(Mutex);
 	for (const auto& [id, count] : delivered)
 	{
@@ -1185,8 +1912,17 @@ void CDirectStorageIoBackend::DeliverReports (std::vector<SReport>& Reports)
 		frt_assert(it != Batches.end() && it->second->Unreported >= count);
 		if (it != Batches.end() && (it->second->Unreported -= count) == 0u)
 		{
+			if (it->second->bGpu && it->second->ToTake != 0u)
+			{
+				frt_assert(GpuBatchesUnreported > 0u);
+				--GpuBatchesUnreported;
+			}
 			Batches.erase(it);
 		}
+	}
+	if (!gpuReported.empty())
+	{
+		GpuChanged.notify_all();
 	}
 }
 }
