@@ -196,7 +196,8 @@ public:
 		World.Handles.clear();
 		bDrained = Pool.DrainForDetach(WaitSeconds);
 		// As the renderer's detach: full pumps (a Wait-scope one publishes nothing and could never see the manager idle).
-		(void)World.Get().PumpUntil([&] { return World.Get().IsIdle(); }, WaitSeconds, EPumpScope::Frame);
+		bPumpedIdle = World.Get().PumpUntil([&] { return World.Get().IsIdle(); }, WaitSeconds, EPumpScope::Frame);
+		bPoolIdleAtUnregister = Pool.IsIdle();
 		World.Engine().UnregisterPool(Pool);
 		Installed.reset();
 		Pool.ReleaseAll();
@@ -217,6 +218,8 @@ public:
 	int DeviceToken = 0;
 	bool bDetached = false;
 	bool bDrained = false;
+	bool bPumpedIdle = false;             // the detach's pump ended with the manager idle
+	bool bPoolIdleAtUnregister = false;   // ... and the pool idle before ReleaseAll could clear anything
 };
 
 STextureWorldDesc Scheduled (uint64 Seed = 1u, double MaxDelayMs = 0.0, double LateFraction = 0.0, double LateDelayMs = 0.0)
@@ -918,7 +921,9 @@ TEST(GpuTexturePoolTest, TheDetachDrainLeavesNothingQueuedInFlightOrAliveAndATex
 	world.Detach();
 	EXPECT_TRUE(world.bDrained) << "the batch in flight reported within the drain";
 	EXPECT_TRUE(handles.back().IsComplete() || handles.back().HasFailures()) << "it finalized during the detach's pump";
-	EXPECT_TRUE(world.Pool.IsIdle()) << "refused while detaching: nothing queued";
+	EXPECT_TRUE(world.bPumpedIdle) << "the detach's pump ended idle, within its bound";
+	EXPECT_TRUE(world.bPoolIdleAtUnregister) << "refused while detaching: nothing queued when the pool unregistered";
+	EXPECT_TRUE(world.Pool.IsIdle());
 	EXPECT_EQ(world.Device.GetLiveCount(), 0u) << "no resource left";
 	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 0u) << "nothing publishes during a detach";
 	EXPECT_EQ(world.Device.CountWritesAfterRelease(), 0u);
