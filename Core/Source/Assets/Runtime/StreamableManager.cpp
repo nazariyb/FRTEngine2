@@ -2492,7 +2492,9 @@ uint32 CStreamableManager::SImpl::PumpRound (const SPumpParams& Params)
 	ApplySwaps();
 
 	// 8. CPU pool ticks (§8.7; M8 decision 49): each registered pool's TickCpu (the CpuData pool's high-water trim), then the
-	// manager evicts that pool's Cached slots while it is over budget; then admission, once no pool is over budget.
+	// manager evicts that pool's Cached slots while it is over budget; then admission, whenever CpuData is under its budget,
+	// as before M8: AdmitRequest asks each held request's own pools, so another pool still over budget holds only the
+	// requests of its assets, and CpuData's are admitted in this Pump, not the next.
 	const uint32 held = bFrameWait ? CountHeldRequests() : 0u;   // the requests admitted here are progress (a scan: waits only)
 	const SResidencyContext context { Params.Frame, bDeterministic, Desc.SoftCacheMinFrames };
 	++NoWaitDepth;
@@ -2501,7 +2503,7 @@ uint32 CStreamableManager::SImpl::PumpRound (const SPumpParams& Params)
 		pool->TickCpu(context);
 		EvictOverBudget(*pool);
 	}
-	if (!IsAnyPoolOverBudget())
+	if (!IsOverBudget(*CpuPool))
 	{
 		(void)ResolvePendingRequests();   // the requests admission held (decision 20)
 	}

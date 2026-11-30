@@ -31,7 +31,8 @@
 // - M8 decision 49: the manager evicts every registered pool's Cached slots in step 8 while that pool is over budget, in
 //   §8.7's order, each a real slot unload (a re-request decodes and finalizes again), leaving other pools' slots alone; it
 //   holds a Normal request while the pool its asset loads into is over budget and admits it after the eviction, and a
-//   High one goes at once with its overrun logged naming the pool (a second pool of the tests' own, StreamablePools).
+//   High one goes at once with its overrun logged naming the pool (a second pool of the tests' own, StreamablePools); a
+//   request CpuData held is admitted in the step 8 that freed CpuData while another pool stays over budget.
 // - M8 decision 19: Finalize's and Unload's contexts carry the owner - a reload's shadow finalizes for the live slot it
 //   swaps into, a superseded shadow unloads for it unswapped - and the swap unloads the old payload bSwapped
 //   (StreamableReloadContexts).
@@ -1665,6 +1666,50 @@ TEST(StreamablePools, ANormalRequestIsHeldWhileItsAssetsPoolIsOverBudgetAndAdmit
 	world.Handles.push_back(std::move(hc));
 	world.Handles.push_back(std::move(hd));
 	world.Handles.push_back(std::move(hm));
+	world.Engine().UnregisterPool(pool);
+}
+
+// Decision 49 with CpuData's behaviour kept exactly: a request CpuData's budget holds is admitted in the very step 8 whose
+// eviction brought CpuData back under its budget, as before M8, even while another pool stays over budget - that pool holds
+// only the requests of its own assets (AdmitRequest asks each request's pools).
+TEST(StreamablePools, ACpuDataRequestIsAdmittedInTheStepEightThatFreedCpuDataWhileAnotherPoolStaysOverBudget)
+{
+	CFakeResidencyPool pool;
+	CStreamableTestWorld world;
+	pool.Attach(world.Types.Blob);
+	world.Engine().RegisterPool(pool);
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 b = TestId(2u);
+	const SAssetId64 m1 = TestId(5u);
+	const SAssetId64 m2 = TestId(6u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "aaaa" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "bbbb" });
+	world.AddAsset(m1, test::STestAssetTypes::ModelIndex, { "model one" });
+	world.AddAsset(m2, test::STestAssetTypes::ModelIndex, { "model two" });
+	pool.Budget = 15u;
+	CStreamableHandle ha = LoadAt(world, a, ELoadPriority::Normal);
+	CStreamableHandle hb = LoadAt(world, b, ELoadPriority::Normal);
+	ASSERT_EQ(pool.Resident, 20u) << "the second pool over its budget, every slot of it held";
+	CStreamableHandle h1 = LoadAt(world, m1, ELoadPriority::Normal);
+	ASSERT_FALSE(h1.HasFailures());
+	CCpuDataPool& cpu = GetCpuDataPool(world.Get());
+	const uint64 cpuBudget = cpu.GetBudgetBytes();
+	cpu.SetBudgetBytes(0u);   // CpuData over its budget too, its one slot held
+	world.Pump();
+
+	CStreamableHandle h2 = RequestAt(world, m2, ELoadPriority::Normal);
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 1u) << "held: CpuData is over its budget";
+	h1.Release();
+	world.Pump();   // step 1: m1 goes Cached; step 8: evicted, CpuData under its budget again, then m2 admitted
+	EXPECT_FALSE(assets::detail::FindResident(m1).IsValid()) << "m1 evicted";
+	EXPECT_EQ(pool.Resident, 20u) << "the other pool still over its budget";
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 0u) << "admitted in the Pump that freed CpuData, not the next";
+	cpu.SetBudgetBytes(cpuBudget);
+	ASSERT_TRUE(WaitFor(world, [&] { return h2.IsComplete(); }));
+	EXPECT_FALSE(h2.HasFailures());
+	world.Handles.push_back(std::move(ha));
+	world.Handles.push_back(std::move(hb));
+	world.Handles.push_back(std::move(h2));
 	world.Engine().UnregisterPool(pool);
 }
 
