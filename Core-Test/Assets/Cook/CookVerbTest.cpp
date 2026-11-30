@@ -17,8 +17,9 @@
 // `cook --json` counts no raw reference and no raw record (M7 counted the texture's), `dump cooked-registry` lists the
 // texture as a cooked record with its chunks (text and --json), `dump chunk` of the material's chunk file prints the same
 // mask and document and of the texture's the same header and mips; `cook --verify` checks every chunk of its first cook
-// against its DDC value's raw hash (M8 decision 2), and `size --ddc` counts the values the project's BuildState points at
-// per asset type (decision 30). For Win64-Headless (a *-Headless Core-Test) the texture has no build and is excluded.
+// against its DDC value's raw hash (M8 decision 2), the textures' Header and Tail among them (the asset and chunk counts
+// exact), and `size --ddc` counts the values the project's BuildState points at per asset type (decision 30). For
+// Win64-Headless (a *-Headless Core-Test) the texture has no build and is excluded.
 // Ten AssetTool launches over a three-asset project, the verify's two cooks building the engine's fonts into empty DDCs:
 // 1.2 s in Development, 3.3 s in Debug (the Debug AssetTool), over the ~2 s rule in Debug for that reason alone (M7's
 // four launches took 1.4 s there).
@@ -329,8 +330,11 @@ TEST(CookVerbTest, DumpShowsAMaterialsMaskAndDocumentATexturesHeaderAndMipsAndTh
 	const test::SProcessResult verify = run({ "cook", "--verify", "--json" });
 	EXPECT_EQ(verify.ExitCode, 0) << verify.Output.CStr() << verify.Errors.CStr();
 	EXPECT_TRUE(verify.Output.Contains("\"kind\":\"verify\"") && verify.Output.Contains("\"differences\":0")) << verify.Output.CStr();
-	EXPECT_TRUE(verify.Output.Contains("\"chunksChecked\":")) << verify.Output.CStr();
-	EXPECT_FALSE(verify.Output.Contains("\"chunksChecked\":0,")) << verify.Output.CStr();
+	// Every cooked asset and every chunk of it, counted exactly (a check that skipped the textures, or read only Headers,
+	// would count fewer): with a renderer the material (1 chunk), the two textures (Header and Tail each: 4) and the four
+	// fonts (Header and Data each: 8), 7 assets and 13 chunks; for Win64-Headless the material and the fonts, 5 and 9.
+	const FStringView checked = bRhi ? FStringView("\"assetsChecked\":7,\"chunksChecked\":13,") : FStringView("\"assetsChecked\":5,\"chunksChecked\":9,");
+	EXPECT_TRUE(verify.Output.Contains(checked)) << verify.Output.CStr();
 
 	// size --ddc (M8 decision 30): the values the project's BuildState points at, by asset type, each once by its raw hash -
 	// the material's Header, with a renderer the two textures' Header and Tail (the copy's are the same bytes: two values for
