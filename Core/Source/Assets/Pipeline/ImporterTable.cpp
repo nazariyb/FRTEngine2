@@ -176,7 +176,7 @@ static_assert(FStringView(CsvTableSettings) == FStringView(reflect::TTypeTraits<
 constexpr SImporterDesc Importers[] = {
 	{ "Texture", TextureExtensions, VersionGuid("8615e3393e8f45ea9aa1ba548b0997ef"), EAssetTypeIndex::Texture, TextureSettings, true },
 	{ "Model.Gltf", GltfExtensions, VersionGuid("2e2fa2692148404ebbc0546488623604"), EAssetTypeIndex::Model, GltfSettings, true },
-	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("fa8f70cdc47c47db94718ef341a35329"), EAssetTypeIndex::Material, {}, true },
+	{ "Material.Legacy", MaterialLegacyExtensions, VersionGuid("cab1f5e01864459ebad2bf6a511b0a38"), EAssetTypeIndex::Material, {}, true },
 	{ "Input.Legacy", InputLegacyExtensions, VersionGuid("35d327fabae74e13bb20019f0b971488"), EAssetTypeIndex::InputActionMap, {}, true },
 	{ "Raw", {}, VersionGuid("6c57da72c3fa4affbf0b88647adac4ca"), EAssetTypeIndex::Raw, {}, true },
 	{ "Document", DocumentExtensions, VersionGuid("3966b195a6fd41618a43ff09d91c5e73"), EAssetTypeIndex::Unknown, {}, true },

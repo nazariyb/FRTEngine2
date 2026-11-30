@@ -6,7 +6,7 @@
 // legacy texture path is, as before M7, a Build | Path edge relative to the material's folder (on the v4 field's path)
 // with one REF007 notice at its value and the LegacyReferences flag - a machine path a warning with no edge. A file the
 // conversion refuses (a malformed colour, a texture that is no text) and a file outside FRT's YAML subset keep their
-// record with the problem; the file is hashed in its one read; it names no build (decision 15, piece C7d: nothing loads a
+// record with an error (code 0); the file is hashed in its one read; it names no build (decision 15, piece C7d: nothing loads a
 // `.frtmat.yml`). The Demo case reads BASE's committed bytes from literals, so it survives the content migrations.
 #include <gtest/gtest.h>
 
@@ -279,10 +279,13 @@ TEST(LegacyMaterialImporterTest, ReferencesTheRuntimeReadsAsMachinePathsAreWarni
 	EXPECT_NE(FindDiagnostic(result, "../../outside.png"), nullptr);
 }
 
-TEST(LegacyMaterialImporterTest, YamlOutsideTheSubsetKeepsTheRecordWithAWarning)
+// A file outside FRT's YAML subset fails as one that is no YAML does: with an error (code 0), since nothing reads a
+// `.frtmat.yml` after C7d (AnalyzeFile allows a warning only while the runtime still reads the file), and its message
+// says so and names the rewrite - not "the runtime still reads it".
+TEST(LegacyMaterialImporterTest, YamlOutsideTheSubsetKeepsTheRecordWithAnErrorSayingNothingReadsIt)
 {
 	const CImporterTree tree("Subset");
-	// yaml-cpp's YAML::Load (the runtime) takes a duplicate key; ParseYaml refuses it.
+	// The legacy runtime's yaml-cpp took a duplicate key; ParseYaml refuses it, and so do both migrations.
 	tree.Write("dup.frtmat.yml", "version: 3\nname: a\nname: b\nalbedo:\n  texture: a.png\n");
 	tree.Write("syntax.frtmat.yml", "version: 3\nalbedo: [unclosed\n");
 	tree.Write("future.frtmat.yml", "version: 9\nalbedo:\n  texture: a.png\n");
@@ -292,8 +295,13 @@ TEST(LegacyMaterialImporterTest, YamlOutsideTheSubsetKeepsTheRecordWithAWarning)
 	EXPECT_EQ(dup.Status, EImportStatus::AnalyzeFailed);
 	EXPECT_EQ(dup.Type, reflect::core_types::Get().Material);
 	ASSERT_EQ(dup.Diagnostics.size(), 1u) << DescribeDiagnostics(dup).CStr();
-	EXPECT_EQ(dup.Diagnostics[0].Severity, ESeverity::Warning);
+	EXPECT_EQ(dup.Diagnostics[0].Severity, ESeverity::Error);
+	EXPECT_EQ(dup.Diagnostics[0].Code, 0u);
 	EXPECT_EQ(dup.Diagnostics[0].Line, 3u);
+	EXPECT_TRUE(dup.Diagnostics[0].Message.Contains("outside FRT's YAML subset")) << dup.Diagnostics[0].Message.CStr();
+	EXPECT_TRUE(dup.Diagnostics[0].Message.Contains("nothing reads a .frtmat.yml")) << dup.Diagnostics[0].Message.CStr();
+	EXPECT_TRUE(dup.Diagnostics[0].Message.Contains("rewritten inside the subset")) << dup.Diagnostics[0].Message.CStr();
+	EXPECT_FALSE(dup.Diagnostics[0].Message.Contains("still reads")) << dup.Diagnostics[0].Message.CStr();
 	EXPECT_TRUE(dup.ContentHash.has_value());
 
 	for (const FStringView file : { FStringView("syntax.frtmat.yml"), FStringView("future.frtmat.yml"), FStringView("unversioned.frtmat.yml") })

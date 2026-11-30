@@ -64,9 +64,9 @@ void AddLegacyReference (const SAnalyzeInput& In, const SLegacyTextureRef& Refer
  * ConvertLegacyMaterialTree (no resolver) turns the tree into the v4 tree and returns the legacy texture paths; the type's
  * upgraders (none) and GatherFromTree then run over it as over a `.frt` document - tags, Soft edges for the `$asset` maps
  * of a v4 body, TYPE003 for keys no field has - beside the legacy paths' Build | Path edges and REF007 notices. The
- * record's asset type and reflected type are frt.Material. A YAML file that yaml-cpp reads but FRT's subset refuses (a
- * duplicate key, an alias) keeps its record with a warning. A file the conversion refuses (a malformed colour, a texture
- * that is no string) keeps its record with the error.
+ * record's asset type and reflected type are frt.Material. A file outside FRT's YAML subset (a duplicate key, an alias),
+ * one that is no YAML, and one the conversion refuses (a malformed colour, a texture that is no string) keep their record
+ * with an error (code 0): nothing reads a `.frtmat.yml` any more, so no failure is a mere warning (AnalyzeFile's rule).
  * Analyze only since piece C7d: it names no build (IAssetImporter's default, as Texture's until M8), so nothing loads a
  * `.frtmat.yml`. A project behind is MIG001 and its legacy materials render the caller's default with one LOAD001 each
  * until `FRT.bat assets migrate --all`; a stray in a migrated root is MIG002 (Meta/Validation.cpp). Its records, tags and
@@ -102,9 +102,10 @@ public:
 			reflect::EYamlFailure failure = reflect::EYamlFailure::None;
 			if (!reflect::ParseYaml(*text, legacy, &error, &failure))
 			{
-				const bool bSubset = failure == reflect::EYamlFailure::Subset;
-				SDiagnostic diagnostic = MakeFileDiagnostic(In, bSubset ? ESeverity::Warning : ESeverity::Error, bSubset
-					? FString::Format("the material is outside FRT's YAML subset ({}); the runtime still reads it, but its references are not recorded", error.Message)
+				// An error either way (AnalyzeFile's rule): nothing reads the file, and both migrations refuse what ParseYaml does.
+				SDiagnostic diagnostic = MakeFileDiagnostic(In, ESeverity::Error, failure == reflect::EYamlFailure::Subset
+					? FString::Format("the material is outside FRT's YAML subset ({}): nothing reads a .frtmat.yml since M7, and the "
+						"material migrations (`FRT.bat assets migrate`) refuse it until it is rewritten inside the subset", error.Message)
 					: FString::Format("the material is not valid YAML: {}", error.Message));
 				diagnostic.Line = error.Line;
 				diagnostic.Column = error.Column;
