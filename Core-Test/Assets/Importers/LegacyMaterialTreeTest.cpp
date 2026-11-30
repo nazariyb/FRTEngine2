@@ -675,6 +675,11 @@ TEST(LegacyMaterialTreeTest, TheCommentScanFindsACommentAndNothingInAQuotedScala
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 4\nalbedo:\n  color: [0.5, '0.5 #1', 0.5, 1]\n"));
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\nalbedo:\n  texture: { path: 'x #1.png',\n    other: \"y #2\" }\nroughness: 1\n"));
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\ntextures:\n  - 'a #1.png'\n  - - \"b #2.png\"\n"));
+	// A line no more indented than the parent of the value a line ended with is nodes again: a key's sibling, a sequence
+	// entry's sibling key, and every line after a document marker.
+	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\nalbedo:\n  texture: a.png\n  name: 'x #1'\n"));
+	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\ntextures:\n  - path: a.png\n    name: 'x #1'\n"));
+	EXPECT_FALSE(HasLegacyMaterialComments("---\nversion: 3\nname: 'Wall #2'\n"));
 	// Anywhere else a quote is a plain scalar's text and opens nothing, so the comments after it count: in block context `,`,
 	// `[` and a `- ` within a line, a line that continues a plain scalar, a block scalar's body, and a plain scalar that
 	// continues over lines inside a flow collection. Each is YAML FRT reads (a migration would rewrite it and drop the
@@ -691,6 +696,8 @@ TEST(LegacyMaterialTreeTest, TheCommentScanFindsACommentAndNothingInAQuotedScala
 	expectComment("name: a - 'b\nroughness: 1 # x\n", "name", "a - 'b");
 	expectComment("version: 3\nname: Wall [old, 'x\nroughness: 1 # y\n", "name", "Wall [old, 'x");
 	expectComment("version: 3\nname: Wall\n  'old\nroughness: 0.5 # tuned\n", "name", "Wall 'old");
+	expectComment("version: 3\nnames:\n  - Wall\n    'old\nroughness: 0.5 # tuned\n", "names.0", "Wall 'old");
+	expectComment("version: 3\nname:\n  Wall\n  'old\nroughness: 0.5 # tuned\n", "name", "Wall 'old");
 	expectComment("version: 3\nname: |\n  'quoted line\n\nroughness: 0.5 # tuned\n", "name", "'quoted line\n");
 	expectComment("version: 3\nalbedo: { texture: a\n  'b.png }\nroughness: 1 # y\n", "albedo.texture", "a 'b.png");
 	// v1: a comment line, or a comment after a value that is no free text; a path or name keeps its " #".

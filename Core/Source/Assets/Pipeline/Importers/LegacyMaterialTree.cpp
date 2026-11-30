@@ -636,23 +636,28 @@ bool HasKeyValueComments (FStringView Text) noexcept
  * - inside a flow collection (`[...]`, `{...}`, which may span lines), also after `[`, `{`, `,` and a flow key's `? `.
  *   Outside one, `,`, `[`, `{`, `]` and `}` within a plain scalar are its text: a flow collection opens only where a value
  *   starts, and a line break inside one starts nothing;
- * - never on a line more indented than the last line that ended with a value: such a line continues that line's plain
- *   scalar, or is the body of its block scalar (`|`, `>`), so only a comment counts there. The threshold errs towards text,
- *   which can only find a comment that is not one (a ` #` in a block scalar's body: the file is refused), never miss one.
+ * - never on a line that continues the plain scalar a line ended with, or is the body of its block scalar (`|`, `>`): one
+ *   more indented than that value's parent, taken as the key's column for a key's value, the last `- ` / `? `'s for a
+ *   sequence entry, and one less than the value's own indentation for a value alone on its line (its parent's may be
+ *   less: a line between the two is still read as nodes). Only a comment counts on such a text line. In valid YAML no
+ *   other line follows a value that indented, so a text line can only find a comment that is not one (a ` #` in a block
+ *   scalar's body: the file is refused), never miss one.
  */
 bool HasYamlComments (FStringView Text) noexcept
 {
 	enum class EState : uint8 { Plain, Single, Double };
 	EState state = EState::Plain;
-	uint32 flowDepth = 0u;       // the flow collections open here
-	bool bValueStart = true;     // the next non-blank character starts a scalar
-	bool bIndicator = true;      // this line holds only its indentation and `- ` / `? ` indicators so far
-	bool bBlockScalar = false;   // this line's value is a block scalar's header
-	bool bTextLines = false;     // the lines more indented than textIndent are text
+	uint32 flowDepth = 0u;          // the flow collections open here
+	bool bValueStart = true;        // the next non-blank character starts a scalar
+	bool bIndicator = true;         // this line holds only its indentation and `- ` / `? ` indicators so far
+	bool bEntry = false;            // this line has such an indicator
+	bool bKeyed = false;            // this line has a mapping's `: ` outside flow collections
+	bool bTextLines = false;        // the lines more indented than textIndent are text
 	uint32 textIndent = 0u;
 	uint32 lineStart = 0u;
-	uint32 lineIndent = 0u;      // this line's leading spaces
-	uint32 nodeColumn = 0u;      // where this line's node starts, past its indicators
+	uint32 lineIndent = 0u;         // this line's leading spaces
+	uint32 nodeColumn = 0u;         // where this line's node starts, past its indicators (a keyed line: its key)
+	uint32 indicatorColumn = 0u;    // this line's last `- ` / `? ` indicator
 	char previous = '\n';
 	for (uint32 i = 0u; i < Text.Len(); ++i)
 	{
@@ -688,7 +693,8 @@ bool HasYamlComments (FStringView Text) noexcept
 			nodeColumn = indent;
 			bValueStart = true;
 			bIndicator = true;
-			bBlockScalar = false;
+			bEntry = false;
+			bKeyed = false;
 		}
 
 		const char ch = Text[i];
@@ -722,12 +728,13 @@ bool HasYamlComments (FStringView Text) noexcept
 			const bool bWasIndicator = bIndicator;
 			if (ch == '\n')
 			{
-				// A line that ended with a value (not with `:` or an indicator, whose node follows) makes the more indented lines
-				// after it text. Inside a flow collection a line break is a blank.
-				if (flowDepth == 0u && !bValueStart)
+				// A line that ended with a value (not with `:` or an indicator, whose node follows) makes the lines more
+				// indented than that value's parent text. A value alone at column 0 (a directive, `---`) has no parent line.
+				// Inside a flow collection a line break is a blank.
+				if (flowDepth == 0u && !bValueStart && (bKeyed || bEntry || lineIndent > 0u))
 				{
 					bTextLines = true;
-					textIndent = bBlockScalar ? lineIndent : nodeColumn;
+					textIndent = bKeyed ? nodeColumn : bEntry ? indicatorColumn : lineIndent - 1u;
 				}
 			}
 			else if (ch == '#' && (previous == ' ' || previous == '\t' || previous == '\n' || previous == '\r'))
@@ -762,17 +769,17 @@ bool HasYamlComments (FStringView Text) noexcept
 			else if ((ch == '-' || ch == '?') && IsBlankOrEnd(Text, i + 1u) && (flowDepth == 0u ? bIndicator : ch == '?' && bValueStart))
 			{
 				bValueStart = true;   // bIndicator stays: `- - a`, `- ? a`
+				if (flowDepth == 0u)
+				{
+					bEntry = true;
+					indicatorColumn = i - lineStart;
+				}
 			}
 			else if (ch == ':' && IsBlankOrEnd(Text, i + 1u))
 			{
 				bValueStart = true;
 				bIndicator = false;
-			}
-			else if ((ch == '|' || ch == '>') && bValueStart && flowDepth == 0u)
-			{
-				bBlockScalar = true;
-				bValueStart = false;
-				bIndicator = false;
+				bKeyed = bKeyed || flowDepth == 0u;
 			}
 			else
 			{
