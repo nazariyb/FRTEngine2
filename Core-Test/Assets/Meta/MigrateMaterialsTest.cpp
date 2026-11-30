@@ -14,9 +14,9 @@
 //   FormerPaths), writes the canonical `.frt` where the Move put it, lists a `name:` that is not the stem, refreshes the
 //   path hint of a `.frt` document's reference to a renamed material (a referrer whose rewrite would pass the op journal's
 //   step limit keeps its hint, with a warning, and blocks no rename), refuses a file below v4, one with a comment (left as
-//   it is) and one whose `.frt` exists (naming both paths), and after it the old spelling resolves to the new file through FormerPaths; a Move the VCS
-//   refuses is VCS002 and writes nothing; through git's provider git finds each rename, and under None (no VCS) both steps
-//   write the same files;
+//   it is) and one whose `.frt` exists (naming both paths), and after it the old spelling resolves to the new file
+//   through FormerPaths; a Move the VCS refuses is VCS002 and writes nothing; through git's provider git finds each
+//   rename, and under None (no VCS) both steps write the same files;
 // - each file's line and JSON object are printed once the root's op is written, so an aborted root or a refused op reports
 //   no conversion or rename;
 // - a dry run of either step writes nothing (every file's bytes and modification time stay) and prints the plan; a second
