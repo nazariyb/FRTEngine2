@@ -363,6 +363,12 @@ TEST_F(AssetToolTest, HelpListsEveryVerb)
 	const test::SProcessResult resave = Run({ "help", "resave" });
 	ASSERT_EQ(resave.ExitCode, 0) << resave.Errors.CStr();
 	EXPECT_FALSE(resave.Output.Contains("--references")) << resave.Output.CStr();
+
+	// M8 (decision 30): size's row names --ddc, the DDC half of the size model.
+	const test::SProcessResult size = Run({ "help", "size" });
+	ASSERT_EQ(size.ExitCode, 0) << size.Errors.CStr();
+	EXPECT_TRUE(size.Output.Contains("size [--target=<T>] [--top=N]: ")) << size.Output.CStr();
+	EXPECT_TRUE(size.Output.Contains("size --ddc: per asset type, the DDC values the mount's BuildState points at")) << size.Output.CStr();
 }
 
 TEST_F(AssetToolTest, NewGuidPrintsFreshGuidsAsMetaTextAndCppInitializers)
@@ -438,6 +444,8 @@ TEST_F(AssetToolTest, UsageErrorsExitWithTwo)
 		// resave --references is gone (M7 decision 17); migrate's options are its own.
 		{ ProjectArgument(), "resave", "--references" }, { ProjectArgument(), "migrate", "--all", "--material-uses" },
 		{ ProjectArgument(), "migrate", "--all", "--references" },
+		// size --ddc (M8) takes no --target or --top: the DDC half is the BuildState's, whatever target built it.
+		{ ProjectArgument(), "size", "--ddc", "--top=2" }, { ProjectArgument(), "size", "--ddc", "--target=Win64-D3D12" },
 	};
 	for (const std::vector<FString>& arguments : badArguments)
 	{
