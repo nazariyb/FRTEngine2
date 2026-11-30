@@ -5,7 +5,8 @@
 //   a Linear use write `SettingsVersion: 1` and the override; an Srgb use, the rules' space, writes nothing), and
 //   occlusion, which has no slot, decides nothing;
 // - a texture used in two or more spaces gets Settings.Variants (the other spaces, enum order), its main space the
-//   effective one if used, else the most used, ties Srgb, Linear, Normal; each document field that used a non-main space
+//   effective one if used (even when another space is used more), else the most used, ties Srgb, Linear, Normal (Srgb
+//   before Linear, Linear before Normal); each document field that used a non-main space
 //   is rewritten to claim `sub: "variant:<Space>"` (and nothing else of the document changes), and the registry then holds
 //   that variant;
 // - a recorded default string is a use (a model material whose document decides only albedo, its recorded default naming
@@ -529,6 +530,54 @@ TEST(MigrateTextures, ATextureUsedInTwoSpacesGetsVariantsAndItsNonMainFieldsClai
 	EXPECT_EQ(second.Changed, 0u) << Describe(second).CStr();
 	EXPECT_TRUE(again.Vcs.GetWriteCalls().empty());
 	EXPECT_EQ(SnapshotFiles(project.Root()), migrated) << "a second run writes nothing";
+}
+
+// The main space where the counts alone would choose another: a texture whose effective space (Srgb, the rules') is used
+// once and Linear twice keeps Srgb as its main space (effective if used), and one whose effective space (Normal, its meta's)
+// is unused and whose uses tie Srgb once and Linear once takes Srgb (the most used, ties Srgb first). Each gets
+// `Variants: Linear`, and each field that used it as Linear now claims that variant.
+TEST(MigrateTextures, TheMainSpaceIsTheEffectiveOneWhileUsedAndSrgbWinsATieOfTheMostUsed)
+{
+	CTextureProject project("Головний простір");
+	project.WriteTexture("Textures/Ефективна.png", SharedGuid, 4u);
+	project.WriteAsset("Textures/Нормальна.png", MakePng(5u), TieGuid, "SettingsVersion: 1\nSettings:\n  ColorSpace: Normal\n");
+	const FString both = Material(FString::Format("albedo:\n  texture: {}\nmetallicRoughnessTexture: {}\n", Ref(SharedGuid, "Textures/Ефективна.png"),
+		Ref(TieGuid, "Textures/Нормальна.png")));
+	const FString swapped = Material(FString::Format("albedo:\n  texture: {}\nmetallicRoughnessTexture: {}\n", Ref(TieGuid, "Textures/Нормальна.png"),
+		Ref(SharedGuid, "Textures/Ефективна.png")));
+	const FString rough = Material(FString::Format("metallicRoughnessTexture: {}\n", Ref(SharedGuid, "Textures/Ефективна.png")));
+	project.WriteAsset("Materials/Обидві.frt", both, MaterialGuids[0]);
+	project.WriteAsset("Materials/Навпаки.frt", swapped, MaterialGuids[1]);
+	project.WriteAsset("Materials/Шорстка.frt", rough, MaterialGuids[2]);
+
+	CMigrateRig rig(project, true);
+	ASSERT_TRUE(rig.bOpened);
+	const SMigrateResult result = rig.Run();
+	EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+	EXPECT_EQ(result.Changed, 5u) << "two metas and three documents: " << Describe(result).CStr();
+	EXPECT_EQ(project.ReadMeta("Textures/Ефективна.png"), MetaWith(SharedGuid, "  Variants: Linear\n")) << "Srgb used once beats Linear twice";
+	EXPECT_EQ(project.ReadMeta("Textures/Нормальна.png"), MetaWith(TieGuid, "  ColorSpace: Srgb\n  Variants: Linear\n")) << "Srgb before Linear";
+	EXPECT_TRUE(rig.Output.Has("Ефективна.png.meta (ColorSpace Srgb -> Srgb, Variants: Linear; used as Srgb by 1 field(s) and 0 default(s); Linear by "
+		"2 field(s) and 0 default(s))")) << rig.Output.Joined().CStr();
+	EXPECT_TRUE(rig.Output.Has("Нормальна.png.meta (ColorSpace Normal -> Srgb, Variants: Linear; used as Srgb by 1 field(s) and 0 default(s); Linear by "
+		"1 field(s) and 0 default(s))")) << rig.Output.Joined().CStr();
+
+	// Every metallic-roughness field now claims its texture's Linear variant; the albedo fields keep the main asset.
+	const auto variant = [] (FStringView Guid, FStringView Relative)
+	{
+		return FString::Format("{{ $asset: {}, sub: \"variant:Linear\", path: /Project/{} }}", Guid, Relative);
+	};
+	EXPECT_EQ(project.Read("Materials/Обидві.frt"), both.Replace(Ref(TieGuid, "Textures/Нормальна.png"), variant(TieGuid, "Textures/Нормальна.png")));
+	EXPECT_EQ(project.Read("Materials/Навпаки.frt"), swapped.Replace(Ref(SharedGuid, "Textures/Ефективна.png"), variant(SharedGuid, "Textures/Ефективна.png")));
+	EXPECT_EQ(project.Read("Materials/Шорстка.frt"), rough.Replace(Ref(SharedGuid, "Textures/Ефективна.png"), variant(SharedGuid, "Textures/Ефективна.png")));
+	for (const FStringView guid : { FStringView(SharedGuid), FStringView(TieGuid) })
+	{
+		EXPECT_TRUE(rig.HasSubAsset(guid, "variant:Linear")) << guid.ToStdString();
+	}
+	const std::optional<STextureSpaces> tie = rig.Spaces("/Project/Textures/Нормальна.png");
+	ASSERT_TRUE(tie.has_value());
+	EXPECT_EQ(tie->Main, ETextureColorSpace::Srgb);
+	EXPECT_EQ(tie->Variants, (std::vector<ETextureColorSpace> { ETextureColorSpace::Linear }));
 }
 
 // Skull: a model whose material document decides albedo (and metallic-roughness as null) and leaves normal to its caller's
