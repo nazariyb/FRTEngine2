@@ -1159,6 +1159,14 @@ void CStreamableManager::SImpl::OnGroup (SIoGroupResult& Result)
 			Table.SetState(Result.Slot, EAssetState::Queued);
 			return;
 		}
+		if (Result.bRefused)
+		{
+			// M8 decision 17: the backend will never accept this read, so a rebuild would only be refused again - the load
+			// fails at once, LOAD001 in dev and LOAD003 over a cooked catalog, and no DDC miss is counted.
+			PendFailure(Result.Slot, *load, Provider != nullptr ? Load001 : Load003, FString::Format("its read was refused: {}", Result.Error),
+				EFailCause::Load);
+			return;
+		}
 		OnReadFailure(Result.Slot, *load, Result.Error);
 		return;
 	}

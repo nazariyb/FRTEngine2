@@ -53,6 +53,19 @@
  * pool destroys the completion unrun (the barrier's CancelAllAndDrain, an epoch bump, a cancel), after which the
  * dispatcher queues the open again if a group still waits for it. A dispatcher that goes first abandons its tasks under
  * their mutexes, so a late work opens nothing and a late completion touches neither the dispatcher nor the backend.
+ *
+ * Refusals (M8 decision 17). A group whose status says bRefused - the backend will never accept one of its reads - finishes
+ * failed with SIoGroupResult::bRefused and an error naming the refusal, so the load fails at once instead of rebuilding.
+ *
+ * GPU writes (M8 decisions 3, 9, 17; IssueGpuWrites). The GpuTextures pool's memory-source writes go to the backend as one
+ * batch per call, with no chunk resolution, no file and no split: a write longer than the backend's GetMaxReadBytes() is
+ * logged here, naming [Assets] IoStagingMB and its size, and the backend refuses it (bRefused). The caller's sink is
+ * wrapped (SGpuBatch): the wrapper forwards each status to it on the I/O thread first, then counts the groups out of
+ * GpuGroupsInFlight under PostMutex and wakes the owner, as the CPU sink does - so once the owner sees a GPU batch's last
+ * group counted out, the caller's sink has every status of it, and IsIdle, GetStats, DrainForBarrier (CancelAll, then a wait
+ * for every GPU group too), CancelSlot, CancelAll (the backend's cancel tags) and the destructor reach GPU batches. A
+ * wrapper lives until its last group was counted out and the owner's next DrainCompletions, IssueGpuWrites or drain prunes
+ * it. GetGpuFence answers the backend's fence for the latest KeptGpuBatches GPU batches this dispatcher issued.
  */
 namespace frt::assets
 {
@@ -65,6 +78,9 @@ constexpr uint32 DestinationAlignment = 64u;
 
 // How long DrainForBarrier waits between its log lines while a backend has not reported.
 constexpr std::chrono::seconds BarrierLogInterval { 5 };
+
+// How many of its latest GPU batches GetGpuFence answers for (the backend keeps its fences for at least as many).
+constexpr size_t KeptGpuBatches = 4096u;
 
 [[nodiscard]] constexpr uint64 MakeCancelTag (HAsset Slot, uint32 LoadEpoch) noexcept
 {
@@ -270,6 +286,51 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 	std::vector<SPostedStatus> Posted;
 	uint64 GroupsReported = 0u;
 
+	// ---- GPU writes (IssueGpuWrites) ----
+
+	// One GPU batch's sink as the backend sees it: the caller's sink first, then the count (see the file comment).
+	struct SGpuBatch final : public platform::IIoCompletionSink
+	{
+		SImpl* Owner = nullptr;
+		platform::IIoCompletionSink* Sink = nullptr;
+		uint32 Unreported = 0u;   // under Owner->PostMutex
+
+		void OnGroupsComplete (platform::HIoBatch Batch, std::span<const platform::SIoGroupStatus> Statuses) override
+		{
+			Sink->OnGroupsComplete(Batch, Statuses);
+			Owner->OnGpuGroupsReported(*this, static_cast<uint32>(Statuses.size()));
+			// Nothing of this object or the dispatcher is touched past the count: the owner may free both once it saw it.
+		}
+	};
+
+	std::vector<std::unique_ptr<SGpuBatch>> GpuBatches;   // from IssueGpuWrites until pruned after its last group (under PostMutex)
+	std::deque<uint64> GpuBatchIds;                       // owner thread: the latest KeptGpuBatches, ascending
+	uint32 GpuGroupsInFlight = 0u;                        // under PostMutex
+
+	// Any thread (the backend's I/O thread): Batch's groups are out. Under PostMutex with both wakes, as OnGroupsComplete.
+	void OnGpuGroupsReported (SGpuBatch& Batch, uint32 Count)
+	{
+		const std::lock_guard lock(PostMutex);
+		frt_assert(Batch.Unreported >= Count && GpuGroupsInFlight >= Count);   // each group of a batch exactly once
+		Batch.Unreported -= std::min(Batch.Unreported, Count);
+		GpuGroupsInFlight -= std::min(GpuGroupsInFlight, Count);
+		PostedEvent.notify_all();
+		Pool->NotifyExternal();
+	}
+
+	// Frees the wrappers whose every group was reported. Owner thread.
+	void PruneGpuBatches ()
+	{
+		const std::lock_guard lock(PostMutex);
+		std::erase_if(GpuBatches, [] (const std::unique_ptr<SGpuBatch>& Batch) { return Batch->Unreported == 0u; });
+	}
+
+	[[nodiscard]] bool HasGpuGroupsInFlight () const
+	{
+		const std::lock_guard lock(PostMutex);
+		return GpuGroupsInFlight != 0u;
+	}
+
 	[[nodiscard]] bool IsOwnerThread () const noexcept { return Pool->IsOwnerThread(); }
 
 	// ---- IIoCompletionSink: post, wake the owner, nothing else (decisions 16, 53) ----
@@ -438,8 +499,9 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		return !Entry.Location.IsMemory() && Entry.Location.StoredSize != 0u;
 	}
 
-	// The group's result goes to Finished; its files are released and the group is gone. Any state.
-	void FinishGroup (SGroup& Group, bool bFailed, bool bCancelled, FString Error)
+	// The group's result goes to Finished; its files are released and the group is gone. Any state. bRefused: the backend
+	// will never accept a read of it (M8 decision 17).
+	void FinishGroup (SGroup& Group, bool bFailed, bool bCancelled, FString Error, bool bRefused = false)
 	{
 		for (SFileHandle* handle : Group.Handles)
 		{
@@ -454,8 +516,9 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		SIoGroupResult& result = Finished.emplace_back();
 		result.Slot = Group.Slot;
 		result.LoadEpoch = Group.LoadEpoch;
-		result.bFailed = bFailed || bCancelled;
+		result.bFailed = bFailed || bCancelled || bRefused;
 		result.bCancelled = bCancelled;
+		result.bRefused = bRefused;
 		result.Error = std::move(Error);
 		result.Chunks.reserve(Group.Chunks.size());
 		for (SChunkEntry& entry : Group.Chunks)
@@ -1015,15 +1078,21 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 				continue;
 			}
 			FString error;
+			const bool bRefused = report.Status.bFailed && report.Status.bRefused;
 			if (group->bCancelled)
 			{
 				error = "cancelled";
+			}
+			else if (bRefused)
+			{
+				error = FString::Format("the {} I/O backend refused it, a read it never takes: {}", Backend->GetName(),
+					DescribeFailedRead(*group, report.Status.FirstFailure));
 			}
 			else if (report.Status.bFailed)
 			{
 				error = DescribeFailedRead(*group, report.Status.FirstFailure);
 			}
-			FinishGroup(*group, report.Status.bFailed, group->bCancelled, std::move(error));
+			FinishGroup(*group, report.Status.bFailed, group->bCancelled, std::move(error), bRefused);
 			if (--batch->second.Remaining == 0u)
 			{
 				IssuedBatches.erase(batch);
@@ -1075,15 +1144,17 @@ struct CIoDispatcher::SImpl final : public platform::IIoCompletionSink
 		}
 	}
 
+	// Every group issued to the backend reported: the CPU groups' statuses posted and the GPU batches' groups counted out.
 	void WaitForEveryReport ()
 	{
 		std::unique_lock lock(PostMutex);
-		while (GroupsReported < GroupsIssuedToBackend)
+		const auto done = [this] () { return GroupsReported >= GroupsIssuedToBackend && GpuGroupsInFlight == 0u; };
+		while (!done())
 		{
-			if (!PostedEvent.wait_for(lock, BarrierLogInterval, [this] () { return GroupsReported >= GroupsIssuedToBackend; }))
+			if (!PostedEvent.wait_for(lock, BarrierLogInterval, done))
 			{
-				log::Warning(LogCategory, "io: the barrier's drain still waits for {} group(s) the {} backend has not reported",
-					GroupsIssuedToBackend - GroupsReported, Backend->GetName());
+				log::Warning(LogCategory, "io: the barrier's drain still waits for {} group(s) and {} GPU write group(s) the {} backend has not "
+					"reported", GroupsIssuedToBackend - std::min(GroupsReported, GroupsIssuedToBackend), GpuGroupsInFlight, Backend->GetName());
 			}
 		}
 	}
@@ -1282,11 +1353,13 @@ CIoDispatcher::CIoDispatcher (platform::IIoBackend& Backend, IChunkSource& Sourc
 CIoDispatcher::~CIoDispatcher ()
 {
 	frt_assert(Impl->IsOwnerThread());
-	// A group stays until its report was processed, so none left means nothing in flight.
-	if (!Impl->Groups.empty())
+	// A group stays until its report was processed, so none left - and no GPU group counted in - means nothing in flight.
+	if (!Impl->Groups.empty() || Impl->HasGpuGroupsInFlight())
 	{
 		DrainForBarrier();
 	}
+	Impl->PruneGpuBatches();
+	frt_assert(Impl->GpuBatches.empty());
 	Impl->Finished.clear();
 	Impl->AbandonOpenTasks();
 }
@@ -1347,6 +1420,7 @@ void CIoDispatcher::CancelAll ()
 uint32 CIoDispatcher::DrainCompletions (TFunctionRef<void (SIoGroupResult&)> OnGroup)
 {
 	frt_assert(Impl->IsOwnerThread());
+	Impl->PruneGpuBatches();
 	Impl->ServiceOpens();
 	Impl->FlushReady();
 	Impl->ProcessPosted();
@@ -1370,6 +1444,7 @@ void CIoDispatcher::DrainForBarrier ()
 	Impl->Pool->Cancel(Impl->OpenCancelGroup);
 	Impl->WaitForEveryReport();
 	Impl->ProcessPosted();
+	Impl->PruneGpuBatches();
 }
 
 void CIoDispatcher::CloseFile (uint32 FileIndex)
@@ -1397,14 +1472,18 @@ bool CIoDispatcher::IsIdle () const
 		return false;
 	}
 	const std::lock_guard lock(Impl->PostMutex);
-	return Impl->Posted.empty();
+	return Impl->Posted.empty() && Impl->GpuGroupsInFlight == 0u;
 }
 
 SIoDispatcherStats CIoDispatcher::GetStats () const
 {
 	frt_assert(Impl->IsOwnerThread());
 	SIoDispatcherStats stats = Impl->Stats;
-	stats.GroupsInFlight = static_cast<uint32>(Impl->Groups.size());
+	{
+		// GPU write groups are in flight too (IssueGpuWrites), from their issue until the backend reported them.
+		const std::lock_guard lock(Impl->PostMutex);
+		stats.GroupsInFlight = static_cast<uint32>(Impl->Groups.size()) + Impl->GpuGroupsInFlight;
+	}
 	stats.BytesInFlight = Impl->BytesInFlight;
 	uint32 open = 0u;
 	for (const auto& [id, handle] : Impl->Handles)
@@ -1425,31 +1504,66 @@ IChunkSource& CIoDispatcher::GetSource () const noexcept
 	return *Impl->Source;
 }
 
-// GPU writes (IoTypes.h; M8 decisions 3, 9, 17): S0b's stubs of D8's part. Every group is refused at once, on the calling
-// thread, and no batch exists ("arrives with D8").
+// GPU writes (IoTypes.h; M8 decisions 3, 9, 17; see the file comment).
 platform::HIoBatch CIoDispatcher::IssueGpuWrites (std::span<const platform::SIoRead> Writes, std::span<const uint32> GroupEnds,
-	ELoadPriority /*Priority*/, platform::IIoCompletionSink& Sink)
+	ELoadPriority Priority, platform::IIoCompletionSink& Sink)
 {
 	frt_assert(Impl->IsOwnerThread());
-	std::vector<platform::SIoGroupStatus> statuses;
-	statuses.reserve(GroupEnds.size());
-	uint32 begin = 0u;
-	for (uint32 group = 0u; group < GroupEnds.size(); ++group)
+	Impl->PruneGpuBatches();
+	if (GroupEnds.empty())
 	{
-		statuses.push_back(platform::SIoGroupStatus { group, true, begin < Writes.size() ? begin : 0u, true });
-		begin = GroupEnds[group];
+		return {};
 	}
-	if (!statuses.empty())
+	// Never split and never asserted: the backend refuses a write it cannot take in one request (bRefused), and the load
+	// fails at once (decision 17). This line says why, which the status cannot.
+	const uint32 maxBytes = Impl->Backend->GetMaxReadBytes();
+	uint32 group = 0u;
+	for (uint32 index = 0u; index < Writes.size(); ++index)
 	{
-		log::Warning(log::Assets, "{} GPU write group(s) refused: GPU writes through the dispatcher arrive with D8", statuses.size());
-		Sink.OnGroupsComplete(platform::HIoBatch {}, statuses);
+		while (group + 1u < GroupEnds.size() && GroupEnds[group] <= index)
+		{
+			++group;
+		}
+		if (Writes[index].Size > maxBytes)
+		{
+			log::Warning(LogCategory, "io: GPU write {} of group {} is {} bytes, more than the {} backend takes in one request ({} bytes; "
+				"DirectStorage's is the smaller of 16 MiB and [Assets] IoStagingMB): refused, never split", index, group, Writes[index].Size,
+				Impl->Backend->GetName(), maxBytes);
+		}
 	}
-	return platform::HIoBatch {};
+	auto owned = std::make_unique<SImpl::SGpuBatch>();
+	SImpl::SGpuBatch& batch = *owned;
+	batch.Owner = Impl.get();
+	batch.Sink = &Sink;
+	batch.Unreported = static_cast<uint32>(GroupEnds.size());
+	{
+		// Counted in before the backend has it: a synchronous backend reports inside Issue.
+		const std::lock_guard lock(Impl->PostMutex);
+		Impl->GpuGroupsInFlight += batch.Unreported;
+		Impl->GpuBatches.push_back(std::move(owned));
+	}
+	const platform::HIoBatch handle = Impl->Backend->Issue(Writes, GroupEnds, ToIoPriority(Priority), batch);
+	if (handle.IsValid())
+	{
+		frt_assert(Impl->GpuBatchIds.empty() || Impl->GpuBatchIds.back() < handle.Value);   // a backend's batch ids only grow
+		Impl->GpuBatchIds.push_back(handle.Value);
+		if (Impl->GpuBatchIds.size() > KeptGpuBatches)
+		{
+			Impl->GpuBatchIds.pop_front();
+		}
+	}
+	return handle;
 }
 
-bool CIoDispatcher::GetGpuFence (platform::HIoBatch /*Batch*/, platform::SNativeFence& Out) const
+bool CIoDispatcher::GetGpuFence (platform::HIoBatch Batch, platform::SNativeFence& Out) const
 {
+	frt_assert(Impl->IsOwnerThread());
 	Out = platform::SNativeFence {};
-	return false;
+	const std::deque<uint64>& ids = Impl->GpuBatchIds;
+	if (!Batch.IsValid() || !std::binary_search(ids.begin(), ids.end(), Batch.Value))
+	{
+		return false;   // no GPU batch of this dispatcher's (or one too old)
+	}
+	return Impl->Backend->GetGpuFence(Batch, Out);
 }
 }
