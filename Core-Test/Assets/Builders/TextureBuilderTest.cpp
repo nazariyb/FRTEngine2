@@ -29,6 +29,10 @@
 //   an unrelated file; two checkouts' copies of one image key alike and the second is a DDC hit;
 // - Win64-Headless builds nothing (bNeedsRhi): the step fails naming the target, the builder never runs, the DDC is not
 //   written;
+// - a warm texture step is a main-thread state hit (decision 25's fast path admits the real builder): over an owner's
+//   BuildState, a new owner and a read-only run each publish an image with settings off their baselines and its variant
+//   from Ensure itself, StateHits +1 a step and WorkerStateHits +0, with no source read (the hook counts 0), no image
+//   decoded, no DDC read and nothing appended;
 // - `assets build --determinism-check` (EBuildCheck::Determinism) and -Ddc:Verify=100 over four images (PNG, TGA, BMP and
 //   a committed JPEG) report no BUILD002.
 // The builder is dev-only (Release registers none): every case that builds skips in Release; the info case runs
@@ -1141,6 +1145,7 @@ protected:
 	struct SServiceOptions
 	{
 		bool bState = true;   // false: no StateRoot, every entry in memory
+		bool bWriter = true;  // false: a read-only run over the owner's BuildState, which it never appends
 		ETarget Target = ETarget::Win64_D3D12;
 		float VerifyPercent = 0.0f;
 		size_t Registry = 0u;
@@ -1157,7 +1162,7 @@ protected:
 		desc.ChunkSource = Chunks.back().get();
 		desc.Heap = &Heap;
 		desc.StateRoot = Options.bState ? StateRootOf(Options.Registry) : std::filesystem::path();
-		desc.bWriter = true;
+		desc.bWriter = Options.bWriter;
 		desc.Target = Options.Target;
 		desc.VerifyPercent = Options.VerifyPercent;
 		FString error;
@@ -1488,4 +1493,79 @@ TEST_F(TextureBuildServiceTest, TheDeterminismCheckAndDdcVerifyOverFourImagesRep
 	EXPECT_EQ(counters.DdcHits, 4u);
 	EXPECT_EQ(counters.VerifyChecks, 4u);
 	EXPECT_EQ(counters.VerifyMismatches, 0u) << "no BUILD002";
+}
+
+// Decision 25's fast path admits the real Texture builder: a warm texture step is the build service's main-thread state
+// hit. An image whose meta sets ColorSpace and MaxSize off their baselines (so its KeyBlob carries a Settings record the
+// fast path must key with) and its variant:Normal are built cold by an owner; then a new owner, and a read-only run over
+// the same BuildState, each publish both from Ensure itself, one step at a time - StateHits +1, WorkerStateHits +0, no
+// step on a worker - at the cold build's locations, with the source read hook at 0, no image decoded, no DDC read and
+// nothing appended to the BuildState.
+TEST_F(TextureBuildServiceTest, AWarmTextureStepIsAMainThreadStateHitWithNoSourceRead)
+{
+	const SImporterDesc* const importer = FindImporter("Texture");
+	ASSERT_NE(importer, nullptr);
+	ASSERT_NE(importer->GetSettings(), nullptr);
+	ASSERT_TRUE(importer->GetSettings()->bAllAnalyzeRelevant) << "every frt.TextureSettings field is Analyze-relevant";
+	WriteImage(*Tree, ImageRelative, ImageGuid, NoisePng(96u, 64u, 18u), "ColorSpace: Linear\nMaxSize: 32\nVariants: Normal");
+	StartRegistry();
+	const SAssetId64 ids[] = { IdOf(ImageGuid), IdOf(ImageGuid, "variant:Normal") };
+
+	std::vector<std::vector<SDdcValueLocation>> built;
+	{
+		CBuildService& cold = MakeService();
+		for (const SAssetId64 id : ids)
+		{
+			ASSERT_EQ(Build(cold, id), EEnsureResult::Ready) << Failure(cold, id).CStr();
+			built.push_back(cold.GetLocations(id).value_or(std::vector<SDdcValueLocation> {}));
+			ASSERT_FALSE(built.back().empty());
+		}
+		EXPECT_EQ(cold.GetCounters().Builds, 2u);
+		EXPECT_EQ(TotalRuns(), 2u);
+		const std::optional<SBuildStepId> steps[] = { cold.FindStep(ids[0]), cold.FindStep(ids[1]) };
+		for (const std::optional<SBuildStepId>& step : steps)
+		{
+			ASSERT_TRUE(step.has_value());
+			const std::optional<SBuildStateEntry> entry = EntryOf(*step);   // closes the cold service
+			ASSERT_TRUE(entry.has_value());
+			EXPECT_NE(entry->AnalyzeStamp, 0u) << "the entry carries the stamp it was built for";
+			const std::vector<FString> fields = DescribeFields(DecodeKeyBlob(entry->KeyBlob));
+			EXPECT_NE(std::find(fields.begin(), fields.end(), FString("Settings.ColorSpace Enum=Linear")), fields.end());
+			EXPECT_NE(std::find(fields.begin(), fields.end(), FString("Settings.MaxSize I64")), fields.end());
+		}
+	}
+
+	const std::filesystem::path statePath = GetBuildStatePath(StateRootOf(0u));
+	for (const bool bWriter : { true, false })
+	{
+		SCOPED_TRACE(bWriter ? "owner" : "read-only");
+		const std::optional<std::vector<uint8>> logBefore = platform::ReadFileBytes(statePath);
+		ASSERT_TRUE(logBefore.has_value());
+		ResetRuns();
+		Ddc.ResetCounters();
+		const uint64 decodedBefore = GetImagesDecodedCount();
+		SServiceOptions options;
+		options.bWriter = bWriter;
+		CBuildService& warm = MakeService(options);
+		for (size_t i = 0u; i < std::size(ids); ++i)
+		{
+			SCOPED_TRACE(i == 0u ? "the image" : "its variant:Normal");
+			EXPECT_EQ(warm.Ensure(ids[i], EBuildPriority::Visible), EEnsureResult::Ready) << "from Ensure itself: " << Failure(warm, ids[i]).CStr();
+			EXPECT_EQ(warm.GetLocations(ids[i]), std::optional<std::vector<SDdcValueLocation>>(built[i]));
+			const SBuildServiceCounters counters = warm.GetCounters();
+			EXPECT_EQ(counters.StateHits, i + 1u) << "+1: the main thread's fast path";
+			EXPECT_EQ(counters.WorkerStateHits, 0u);
+			EXPECT_EQ(counters.Steps, 0u) << "no step on a worker, so no source read and hashed";
+			EXPECT_EQ(counters.Builds, 0u);
+			EXPECT_EQ(TotalRuns(), 0u) << "the source read hook counts no read";
+		}
+		EXPECT_EQ(GetImagesDecodedCount(), decodedBefore) << "no image decoded";
+		const SDdcCounters ddc = Ddc.GetCounters();
+		EXPECT_EQ(ddc.ManifestHits + ddc.ManifestMisses + ddc.RecordHits + ddc.RecordMisses, 0u) << "no DDC read";
+		EXPECT_EQ(warm.GetCounters().StateAppends, 0u);
+		EXPECT_TRUE(warm.IsIdle());
+		Services.clear();
+		Chunks.clear();
+		EXPECT_EQ(platform::ReadFileBytes(statePath), logBefore) << "nothing appended";
+	}
 }
