@@ -264,20 +264,19 @@ TEST(MaterialBenchmarkTest, HundredMaterialsLoadThroughTheFacadeFromAWarmDdc)
 	const SFinalizeRounds finalize = MeasureFinalize(world, count);
 	ASSERT_EQ(finalize.Us.size(), 5u) << "the Finalize rounds' stage did not start";
 
-	// Guards (Development only), decision 44 on the stage-2 tip 42c0313 (9950X3D): at least the largest of twice the
-	// largest reading alone, twice the median whole-suite reading and 1.25x the largest whole-suite reading. Alone (four
-	// runs, CCD0, high priority): LoadMs 4.00-4.45 ms, MainThreadUsPerMaterial 29.0-32.4 us, FinalizeUsPerMaterial
-	// 0.51-0.90 us. Inside the whole Development Core-Test (verify's two runs): 3.96 and 4.33 ms, 27.2 and 30.2 us, 0.64
-	// and 0.69 us. So 8.9 ms, 64.8 us and 1.8 us, rounded up to 10 ms, 80 us and 3 us (the last two for the timer's 0.1 us
-	// steps and pieces' runs beside builds). No design target: §5.11 has no material row. The Finalize readings above are
-	// of one round each, before it became the median of 5 (M7 review, finding F8); the orchestrator re-derives all three
-	// guards at the merge with decision 44's counts.
+	// Guards (Development only), decision 44, re-derived at the M7 merge on 96bb1ce (9950X3D), with Finalize as the median
+	// of 5 rounds (M7 review, finding F8): at least the largest of twice the largest reading alone, twice the median
+	// whole-suite reading and 1.25x the largest whole-suite reading. Alone (ten runs, CCD0, high priority): LoadMs
+	// 3.87-4.65 ms, MainThreadUsPerMaterial 28.0-35.5 us, FinalizeUsPerMaterial 0.327-0.495 us. Inside the whole
+	// Development Core-Test (the merge's two full verifies and its nightly): 4.54, 5.21 and 4.55 ms; 32.6, 28.0 and 28.3
+	// us; 0.465, 0.467 and 0.471 us. So 9.3 ms, 71.0 us and 0.99 us, rounded up to 10 ms, 80 us and 1.5 us (the last for
+	// the timer's 0.1 us steps and pieces' runs beside builds). No design target: §5.11 has no material row.
 	const bool bJudge = assets::bench::IsPerfJudged();
 	assets::bench::CheckBudget(Prefix, "LoadMs", Median(loadMs), assets::bench::SBudget { .Development = 10.0 }, "ms",
 		"one loading phase of the façade's calls, a new stage over the warm DDC", bJudge);
 	assets::bench::CheckBudget(Prefix, "MainThreadUsPerMaterial", Median(mainUs), assets::bench::SBudget { .Development = 80.0 }, "us",
 		"LoadOrCreateMaterial on the main thread, per material", bJudge);
-	assets::bench::CheckBudget(Prefix, "FinalizeUsPerMaterial", Median(finalize.Us), assets::bench::SBudget { .Development = 3.0 }, "us",
+	assets::bench::CheckBudget(Prefix, "FinalizeUsPerMaterial", Median(finalize.Us), assets::bench::SBudget { .Development = 1.5 }, "us",
 		"the material type's Finalize, per material", bJudge);
 	std::printf("%s %u materials, warm-up %.1f ms; passes (ms):", Prefix, count, warmUp.LoadMs);
 	for (const double ms : loadMs)
