@@ -22,9 +22,15 @@ The crt-transcendental gate is design §7.7's rule 2 (M8 decision 20): no CRT tr
 log, log2, log10, sin, cos, tan, their f forms, std::, ::std:: or :: spelled, or through a parenthesized name - is
 called on an output path, because its last bit is the CRT's and the CPU's choice (FMA3 or not), which no key
 records: an output computed through one can differ between two machines with equal keys. A builder that needs
-one commits a table instead (the Texture kernel's sRGB tables). ThirdParty/Stb/stb_image.h is exempted by name
-ahead of the Texture row that lists it: its two pow calls are the HDR conversions, compiled out of the kernel's TU
-by STBI_NO_HDR and STBI_NO_LINEAR.
+one commits a table instead (the Texture kernel's sRGB tables).
+
+ThirdParty/Stb/stb_image.h is exempted use by use ahead of the Texture row that lists it (M8 decision 20): its two
+pow calls are the HDR conversions, compiled out of the kernel's TU by STBI_NO_HDR and STBI_NO_LINEAR; its two
+fopen calls are stb's stdio API on compilers other than MSVC, and no builder opens a file through stb (the kernel
+decodes from memory); its twelve mutable globals are stb's configuration, which only stbi_set_* and the HDR
+setters write and no FRT code calls, a table stb does not declare const, and the failure message a failed decode
+writes and reads back on its own thread. The kernel's images-decoded counter (ImagesDecoded, behind
+GetImagesDecodedCount) is exempt as the YAML parse counter is: a diagnostic no decode reads.
 
 What the gates cannot see: a mutable global reached through a function of a file outside the list, a hash
 table iterated through a reference or a function's result, a file opened by a library the builder calls, a
@@ -83,6 +89,7 @@ SHADER_CACHE = 'Core/Source/Graphics/Render/RHI/ShaderCache.'
 CSV_IMPORTER = 'Core/Source/Assets/Pipeline/Importers/CsvTableImporter.cpp'
 YAML_PARSER = 'Core/Source/Reflect/DataTreeYaml.cpp'
 STB_IMAGE = 'ThirdParty/Stb/stb_image.h'
+TEXTURE_KERNEL = 'Core/Source/Assets/Pipeline/Builders/TextureKernel.cpp'
 ALLOWED = [
     # The DXC bridge is the shader step's file access: its include handler plays the build context's
     # ReadFile, and every file it opens is recorded (SShaderBinary::Dependencies), which the shader cache
@@ -146,6 +153,52 @@ ALLOWED = [
     (STB_IMAGE, 'crt-transcendental', r'\bpow\(data\[i\*comp\+k\]\*stbi__h2l_scale_i, stbi__h2l_gamma_i\)',
      "stbi__hdr_to_ldr, the HDR-to-LDR conversion: compiled out by STBI_NO_HDR in the Texture kernel's TU, and no FRT "
      'code loads an HDR image', None),
+    # stb_image's file access and global state (M8 decision 20), exempted use by use ahead of the Texture row too. The file
+    # API is stbi__fopen's branch for compilers other than MSVC (MSVC compiles _wfopen_s and fopen_s, which the gate does
+    # not name), and no builder reaches it: the Texture kernel decodes from memory (stbi_load_from_memory).
+    (STB_IMAGE, 'raw-file', r'\b_wfopen\(wFilename, wMode\)',
+     "stbi__fopen's non-MSVC branch (stb's stdio API): no builder opens a file through stb, the Texture kernel decodes "
+     'from memory', None),
+    (STB_IMAGE, 'raw-file', r'\bfopen\(filename, mode\)',
+     "stbi__fopen's non-MSVC branch (stb's stdio API): no builder opens a file through stb, the Texture kernel decodes "
+     'from memory', None),
+    # Its configuration: written only by the stbi_set_* functions (and their _thread forms) and the HDR setters, which no
+    # FRT code calls, so every decode reads the defaults.
+    (STB_IMAGE, 'mutable-global', r'\bstbi__stdio_callbacks\b',
+     "the stdio API's callback table, never written; no builder calls stb's stdio API", None),
+    (STB_IMAGE, 'mutable-global', r'\bstbi__vertically_flip_on_load_global\b',
+     'set only by stbi_set_flip_vertically_on_load, which no FRT code calls', None),
+    (STB_IMAGE, 'mutable-global', r'\bstbi__vertically_flip_on_load_local\b',
+     'set only by stbi_set_flip_vertically_on_load_thread, which no FRT code calls', None),
+    (STB_IMAGE, 'mutable-global', r'\bstbi__l2h_gamma\b',
+     'the LDR-to-HDR parameters: set only by stbi_ldr_to_hdr_gamma and _scale, which no FRT code calls; compiled out by '
+     "STBI_NO_LINEAR in the Texture kernel's TU", None),
+    (STB_IMAGE, 'mutable-global', r'\bstbi__h2l_gamma_i\b',
+     'the HDR-to-LDR parameters: set only by stbi_hdr_to_ldr_gamma and _scale, which no FRT code calls; compiled out by '
+     "STBI_NO_HDR in the Texture kernel's TU", None),
+    (STB_IMAGE, 'mutable-global', r'\bstbi__unpremultiply_on_load_global\b',
+     'set only by stbi_set_unpremultiply_on_load, which no FRT code calls', None),
+    (STB_IMAGE, 'mutable-global', r'\bstbi__de_iphone_flag_global\b',
+     'set only by stbi_convert_iphone_png_to_rgb, which no FRT code calls', None),
+    (STB_IMAGE, 'mutable-global', r'\bstbi__unpremultiply_on_load_local\b',
+     'set only by stbi_set_unpremultiply_on_load_thread, which no FRT code calls', None),
+    (STB_IMAGE, 'mutable-global', r'\bstbi__de_iphone_flag_local\b',
+     'set only by stbi_convert_iphone_png_to_rgb_thread, which no FRT code calls', None),
+    # A constant table the PNG decoder never writes, and the failure message a failed decode writes and reads back on its
+    # own thread (stbi_failure_reason): diagnostics, never an output.
+    (STB_IMAGE, 'mutable-global', r'\bfirst_row_filter\b',
+     'the PNG filter table for the first row: constant, though stb does not declare it const', None),
+    (STB_IMAGE, 'mutable-global', r'\bstbi__g_failure_reason\b',
+     "the thread's last failure message (stbi_failure_reason), written by a failed decode and read back on its thread: "
+     'a diagnostic, never an output', None),
+    (STB_IMAGE, 'mutable-global', r'\binvalid_chunk\b',
+     "the PNG decoder's message for an unknown critical chunk, which becomes the failure reason: a diagnostic, never an "
+     'output', None),
+    # The Texture kernel's counter of images decoded (GetImagesDecodedCount, M8 decision 20; host lines and tests read it):
+    # one relaxed increment per decode, never read by a decode, as YamlParseCount. Named here ahead of piece K8, which
+    # defines it under this name.
+    (TEXTURE_KERNEL, 'mutable-global', r'\bImagesDecoded\b',
+     'a diagnostic counter of decodes (GetImagesDecodedCount); no decode reads it', None),
 ]
 
 EXTENSIONS = ('.h', '.hpp', '.cpp', '.inl', '.c', '.cc', '.cxx')
