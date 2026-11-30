@@ -2432,6 +2432,7 @@ FRT_CORE_API bool ReadBackIoTestTextureMip (void* Texture, uint32 Mip, const pla
 	FString* OutError);
 FRT_CORE_API uint64 GetNativeFenceCompletedValue (const platform::SNativeFence& Fence);
 FRT_CORE_API void SetIoTestReadBackTimeout (uint32 Milliseconds);
+FRT_CORE_API bool RemoveIoTestDevice (void* NativeDevice);
 }
 
 namespace
@@ -2927,6 +2928,75 @@ void RunBadBand (void* Device)
 	EXPECT_EQ(named, 1u) << "the bad band is logged once, naming its rows";
 	EXPECT_EQ(CountDirectStorageErrors(capture), 0u) << "DirectStorage never saw a bad request";
 }
+
+constexpr FStringLiteral RemovedDeviceChildMode = "dstorage-removed-device";
+
+/**
+ * The removed-device child (a process of its own: removing the WARP device removes it for the whole process): four 16 MiB
+ * writes on the WARP device's Normal queue, which a first small batch made, the device removed right after their Issue.
+ * Prints one line - whether the batch reported within 30 s, after how long, its groups, how many failed, how many reports
+ * saw the fence at UINT64_MAX, and in how many sink calls - then lets the backend go.
+ */
+int RunRemovedDeviceChild (std::span<const FString> /*Arguments*/)
+{
+	FString error;
+	void* const device = gputest::GetIoTestDevice(&error);
+	std::unique_ptr<IIoBackend> backend = device != nullptr ? platform::CreateHostIoBackend(DevHostDesc(), &error) : nullptr;
+	if (backend == nullptr)
+	{
+		WriteOutput(FString::Format("error=no WARP device or backend: {}\n", error));
+		return 1;
+	}
+	backend->AttachGpuDevice(device);
+	std::vector<std::unique_ptr<CTestTexture>> textures;
+	std::deque<std::vector<uint8>> sources;
+	std::vector<SIoRead> writes;
+	std::vector<uint32> groupEnds;
+	for (uint32 t = 0u; t < 4u; ++t)
+	{
+		CTestTexture& texture = *textures.emplace_back(std::make_unique<CTestTexture>(device, 80u + t, 2048u, 2048u, 1u));
+		writes.push_back(MakeRangeWrite(texture, 0u, 1u, sources.emplace_back()));
+		groupEnds.push_back(static_cast<uint32>(writes.size()));
+	}
+	CTestTexture first(device, 84u, 4u, 4u, 1u);
+	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
+	const SIoRead firstWrite = MakeRangeWrite(first, 0u, 1u, sources.emplace_back());
+	const uint32 firstEnd[] = { 1u };
+	(void)backend->Issue(std::span<const SIoRead>(&firstWrite, 1u), firstEnd, platform::EIoPriority::Normal, sink);
+	if (!sink.WaitFor(1u))
+	{
+		WriteOutput(FString("error=the first batch never reported\n"));
+		return 1;
+	}
+	const auto start = std::chrono::steady_clock::now();
+	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
+	if (!gputest::RemoveIoTestDevice(device))
+	{
+		WriteOutput(FString("error=the device has no ID3D12Device5\n"));
+		return 1;
+	}
+	const bool bReported = sink.WaitFor(1u + groupEnds.size(), std::chrono::seconds(30));
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+	uint32 failed = 0u;
+	uint32 removedFence = 0u;
+	std::vector<uint32> calls;
+	const std::vector<CGpuSink::SReport> reports = sink.Of(batch);
+	for (const CGpuSink::SReport& report : reports)
+	{
+		failed += report.Status.bFailed ? 1u : 0u;
+		removedFence += report.bFence && report.Completed == UINT64_MAX ? 1u : 0u;
+		if (std::find(calls.begin(), calls.end(), report.Call) == calls.end())
+		{
+			calls.push_back(report.Call);
+		}
+	}
+	WriteOutput(FString::Format("removed reported={} ms={} groups={} failed={} removedfence={} calls={}\n", bReported ? 1 : 0, ms,
+		reports.size(), failed, removedFence, calls.size()));
+	return 0;
+}
+
+const bool bRemovedDeviceChildRegistered = test::RegisterChildMode(RemovedDeviceChildMode, &RunRemovedDeviceChild);
 }
 
 
@@ -3127,6 +3197,45 @@ TEST_F(DirectStorageIoBackendTest, AGpuBatchOfMoreGroupsThanTheStatusRingHoldsRe
 	backend->AttachGpuDevice(nullptr);
 	backend.reset();
 	EXPECT_EQ(CountDirectStorageErrors(capture), 0u);
+}
+
+// Decision 9's removed device: a GPU batch in flight when its device is removed reports - every group failed, in one
+// call - within the backend's bound, so neither the pool's deterministic wait nor a barrier's drain waits on it for ever.
+// On WARP DirectStorage completes the statuses with DXGI_ERROR_DEVICE_REMOVED at once (about 5 ms, the fence reading
+// UINT64_MAX, printed as removedfence); a device whose statuses never complete is given up GpuDrainTimeout (10 s) after
+// the removal was first seen, inside the 12 s this case allows. In a child process (RunRemovedDeviceChild), about 1.2 s
+// with the WARP device's creation.
+TEST_F(DirectStorageIoBackendTest, AGpuBatchInFlightWhenItsDeviceIsRemovedReportsEveryGroupFailedInOneCall)
+{
+	const FString arguments[] = { FString(test::ChildModeSwitch) + RemovedDeviceChildMode };
+	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
+	ASSERT_EQ(child.ExitCode, 0) << "-1 is the timeout\n" << child.Output.CStr() << child.Errors.CStr();
+	FString line;
+	for (const FStringView text : child.Output.View().Lines())
+	{
+		if (text.TrimEnd().StartsWith("removed "))
+		{
+			line = FString(text.TrimEnd());
+		}
+	}
+	ASSERT_FALSE(line.IsEmpty()) << child.Output.CStr();
+	std::printf("[          ] %s\n", line.CStr());
+	const auto figure = [&] (FStringView Key)
+	{
+		for (const FStringView field : line.View().Split(' '))
+		{
+			if (const SStringSplit pair = field.SplitFirst('='); pair && pair.Left == Key)
+			{
+				return pair.Right.ToUInt64().value_or(~0ull);
+			}
+		}
+		return ~0ull;
+	};
+	EXPECT_EQ(figure("reported"), 1u) << "the batch never reported";
+	EXPECT_LT(figure("ms"), 12000u) << "longer than the backend's bound";
+	EXPECT_EQ(figure("groups"), 4u);
+	EXPECT_EQ(figure("failed"), 4u) << "a group of a removed device's batch did not fail";
+	EXPECT_EQ(figure("calls"), 1u) << "a GPU batch reports whole";
 }
 
 // The readback helper's own failure path (decision 40: every wait bounded, and a failure fails its test alone): a readback

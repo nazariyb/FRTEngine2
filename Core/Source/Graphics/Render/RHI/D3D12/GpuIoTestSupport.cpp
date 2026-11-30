@@ -26,7 +26,8 @@
  * Not in the header, declared by DirectStorageIoBackendTest alone (as it declares the backend's factory): the hardware
  * adapter's device, for the brief's *GpuTest* cases that run on the hardware adapter whatever the probe found (D8's
  * section: 200 batches and the bad request, FRT_GPU_TESTS=1, under the GPU lock), a texture and readback on a given device,
- * a native fence's completed value and the readback's timeout. Never the D3D12 debug layer.
+ * a native fence's completed value, the readback's timeout and a device's removal (for a child process). Never the D3D12
+ * debug layer.
  */
 namespace frt::graphics::rhi::gputest
 {
@@ -165,6 +166,19 @@ bool WaitForValue (SCopyContext& Context, uint64 Value, uint32 Milliseconds)
 	}
 	return true;
 }
+}
+
+// ID3D12Device5::RemoveDevice on NativeDevice (an ID3D12Device*): the device is removed for the whole process, so only a
+// child process's test calls it (DirectStorageIoBackendTest's removed-device case). False when it has no ID3D12Device5.
+FRT_CORE_API bool RemoveIoTestDevice (void* NativeDevice)
+{
+	ComPtr<ID3D12Device5> device;
+	if (NativeDevice == nullptr || FAILED(static_cast<ID3D12Device*>(NativeDevice)->QueryInterface(IID_PPV_ARGS(&device))))
+	{
+		return false;
+	}
+	device->RemoveDevice();
+	return true;
 }
 
 // How long ReadBackIoTestTextureMip waits for its list, 10000 ms unless a test sets less (the retiring readback's own

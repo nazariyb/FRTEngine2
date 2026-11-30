@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -70,7 +71,9 @@
  * holds still gets its last groups on the queue - and reports the batch - every group of it, in group order, in one sink
  * call - only once the fence's completed value has reached the batch's value (asserted again as it reports, decision 9)
  * and every status entry of it was read; each group's kept status gives its HRESULT. A removed device (the completed value
- * is UINT64_MAX) fails the batch's groups; nothing is ever retried. GetGpuFence answers the batch's queue fence and value
+ * is UINT64_MAX) fails the batch's groups, once their statuses complete or, since DirectStorage may never complete a
+ * removed device's statuses, GpuDrainTimeout after the removal was first seen, when the I/O thread gives its batches up
+ * as it does a detached device's (below); nothing is ever retried. GetGpuFence answers the batch's queue fence and value
  * from the moment its signal is enqueued, for the most recent KeptGpuFences reported GPU batches, until the GPU queues go.
  *
  * Every GPU write is checked at Issue against its resource (GetDesc, the device's GetCopyableFootprints): a 2D texture of
@@ -85,8 +88,10 @@
  * The GPU queues live on one device at a time. AttachGpuDevice only records the device; the I/O thread destroys the GPU
  * queues once the device they are on is no longer the attached one and none of its GPU batches is unreported, and makes
  * them again on the next device at its first GPU batch. AttachGpuDevice(nullptr) waits until that happened (decision 16),
- * and the I/O thread gives a detached device's GPU batches - and the destructor every GPU batch - at most GpuDrainTimeout
- * (10 s) to report: then it logs, closes the GPU queues (they complete nothing afterwards), fails the groups left and goes on.
+ * and the I/O thread gives a detached device's GPU batches - a removed device's too, from the first UINT64_MAX it reads,
+ * and the destructor every GPU batch - at most GpuDrainTimeout (10 s) to report: then it logs, closes the GPU queues (they
+ * complete nothing afterwards), fails the groups left and goes on. So every GPU batch reports within that bound plus the
+ * thread's 1 s poll, and the dispatcher's barrier drain, which waits for every report, is bounded too.
  *
  * Threads. Issue, Cancel and AttachGpuDevice run on the dispatcher's owner and only record (Issue also checks each GPU
  * write against its resource); OpenFile runs on the workers' open tasks through the factory. One I/O thread ("FRT I/O")
@@ -734,6 +739,7 @@ private:
 	void* AttachedDevice = nullptr;                       // the renderer's (decision 10), what a GPU batch is issued for
 	std::chrono::steady_clock::time_point DetachedAt;     // when AttachedDevice last changed, or the shutdown began
 	void* GpuQueueDevice = nullptr; // the device the GPU queues are (or will be) on; null when there are none
+	std::optional<std::chrono::steady_clock::time_point> GpuRemovedAt;   // when that device was first seen removed
 	bool bGpuQueuesLive = false;    // some GPU queue exists
 	uint32 GpuBatchesUnreported = 0u;
 
@@ -1359,10 +1365,12 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 	void* current = nullptr;
 	bool bRetire = false;
 	bool bAbandon = false;
+	bool bRemoved = false;
 	std::array<bool, IoPriorityCount> create {};
 	{
 		const std::lock_guard lock(Mutex);
 		current = GpuQueueDevice;
+		const auto now = std::chrono::steady_clock::now();
 		if (current != nullptr && (AttachedDevice != current || bStopSeen))
 		{
 			// Detached (or shutting down): the queues go once the device's GPU batches reported, or after GpuDrainTimeout.
@@ -1372,8 +1380,29 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 			}
 			else
 			{
-				bAbandon = std::chrono::steady_clock::now() - DetachedAt >= GpuDrainTimeout;
+				bAbandon = now - DetachedAt >= GpuDrainTimeout;
 			}
+		}
+		else if (current != nullptr && HasUnreportedGpuBatchOnLocked(current))
+		{
+			// A removed device (decision 9): its fences read UINT64_MAX, and its batches fail once their statuses complete -
+			// which DirectStorage may never do for a removed device's requests, so they get GpuDrainTimeout from the first
+			// such reading, as a detached device's do, and then the queues close.
+			if (!GpuRemovedAt.has_value())
+			{
+				for (uint32 index = FirstGpuQueue; index < QueueCount; ++index)
+				{
+					if (Queues[index].Fence != nullptr && Queues[index].Fence->GetCompletedValue() == UINT64_MAX)
+					{
+						GpuRemovedAt = now;
+						log::Error(LogCategory, "DirectStorage I/O: the renderer's device was removed (a GPU queue's fence reads UINT64_MAX): "
+							"its GPU batches fail as their statuses complete, or after {} s", GpuDrainTimeout.count());
+						break;
+					}
+				}
+			}
+			bRemoved = GpuRemovedAt.has_value();
+			bAbandon = bRemoved && now - *GpuRemovedAt >= GpuDrainTimeout;
 		}
 		if (!bRetire && !bAbandon)
 		{
@@ -1415,8 +1444,8 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 				++failed;
 			}
 		}
-		log::Error(LogCategory, "DirectStorage I/O: {} GPU batch(es) not reported {} s after their device was detached or the backend began "
-			"to shut down: their groups fail, and the GPU queues close", failed, GpuDrainTimeout.count());
+		log::Error(LogCategory, "DirectStorage I/O: {} GPU batch(es) not reported {} s after their device {}: their groups fail, and the GPU "
+			"queues close", failed, GpuDrainTimeout.count(), bRemoved ? "was removed" : "was detached or the backend began to shut down");
 		bRetire = true;
 	}
 	if (bRetire)
@@ -1425,6 +1454,7 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 		{
 			const std::lock_guard lock(Mutex);
 			GpuQueueDevice = nullptr;
+			GpuRemovedAt.reset();
 			bGpuQueuesLive = false;
 			GpuChanged.notify_all();
 		}
@@ -1820,7 +1850,7 @@ void CDirectStorageIoBackend::CollectReports (std::vector<SReport>& OutReports)
 		}
 		// Then the batches in signal order (decision 9): a batch is reported once the fence reached its value and every
 		// status entry of it was read. A removed device's fence reads UINT64_MAX: its batches fail once their statuses
-		// complete.
+		// complete (or ManageGpuQueues gives them up after GpuDrainTimeout).
 		while (!queue.InFlight.empty())
 		{
 			SBatch& batch = *queue.InFlight.front();
