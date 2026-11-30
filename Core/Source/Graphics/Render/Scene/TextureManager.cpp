@@ -6,6 +6,7 @@
 
 #include <stb_image.h>
 
+#include "Assets/Pipeline/Builders/TextureKernel.h"
 #include "Containers/String.h"
 #include "Jobs/WorkerPool.h"
 
@@ -215,6 +216,27 @@ void CTextureManager::Decode (const std::filesystem::path& Path, assets::ETextur
 	Out.bValid = true;
 	Out.bFinished = true;
 }
+
+#if FRT_WITH_DEV_TOOLS
+bool CTextureManager::DecodeForTest (const std::filesystem::path& Path, assets::ETextureColorSpace ColorSpace, assets::STextureMips& Out)
+{
+	Out = assets::STextureMips {};
+	SDecoded decoded;
+	Decode(Path, ColorSpace, decoded);
+	if (!decoded.bValid)
+	{
+		return false;
+	}
+	Out.Width = decoded.Width;
+	Out.Height = decoded.Height;
+	Out.Mips = std::move(decoded.Mips);
+	Out.MeanColor[0] = decoded.Average.x;
+	Out.MeanColor[1] = decoded.Average.y;
+	Out.MeanColor[2] = decoded.Average.z;
+	Out.MeanColor[3] = decoded.Average.w;
+	return true;
+}
+#endif
 
 bool CTextureManager::SubmitDecode (SEntry& Entry)
 {

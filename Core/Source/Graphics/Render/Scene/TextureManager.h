@@ -18,6 +18,11 @@ namespace frt::jobs
 class CWorkerPool;
 }
 
+namespace frt::assets
+{
+struct STextureMips;
+}
+
 namespace frt::graphics
 {
 /**
@@ -71,6 +76,14 @@ public:
 	uint32 GetPendingCount () const;
 	uint32 GetResidentCount () const;
 	uint64 GetResidentBytes () const { return ResidentBytes; }
+
+#if FRT_WITH_DEV_TOOLS
+	// Test seam (M8 piece K8, decision 20): Decode's answer for the image at Path in ColorSpace, on the calling thread -
+	// Out gets its size, its mips (tight RGBA8, mip 0 first) and its mean colour. False, Out empty, when it does not load.
+	// TextureKernelGoldenTest writes Core-Test/Assets/Golden/TextureKernel-Demo.txt from it. Dev builds only.
+	[[nodiscard]] static bool DecodeForTest (const std::filesystem::path& Path, assets::ETextureColorSpace ColorSpace,
+		assets::STextureMips& Out);
+#endif
 
 private:
 	// One decode's slot, the future of the std::future it replaces: the decode writes the fields on
