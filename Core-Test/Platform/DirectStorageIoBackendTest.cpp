@@ -767,6 +767,7 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGroupFailsAloneAndNoDestinationChan
 	const auto wasReportedFirst = [&] (uint32 Group) { return std::find(firstCall.begin(), firstCall.end(), Group) != firstCall.end(); };
 	std::vector<uint8> seen(Groups, 0u);
 	uint32 othersFailed = 0u;        // groups no cancel matched: each must succeed with its bytes
+	uint32 othersCancelled = 0u;     // and none says bCancelled
 	uint32 othersWrong = 0u;
 	uint32 firstBadOther = Groups;
 	uint32 cancelledFailed = 0u;
@@ -781,6 +782,7 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGroupFailsAloneAndNoDestinationChan
 		if (!isCancelledAtOnce(group) && !isCancelledWhileHeld(group))
 		{
 			othersFailed += report.Status.bFailed ? 1u : 0u;
+			othersCancelled += report.Status.bCancelled ? 1u : 0u;
 			othersWrong += sink.BytesRight[group] ? 0u : 1u;
 			if (report.Status.bFailed || !sink.BytesRight[group])
 			{
@@ -804,14 +806,18 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGroupFailsAloneAndNoDestinationChan
 			++cancelledFailed;
 			cancelledLanded += sink.BytesRight[group];
 			EXPECT_EQ(report.Status.FirstFailure, firstReads[group]) << "group " << group;   // its first read: every read carries the tag
+			EXPECT_TRUE(report.Status.bCancelled) << "group " << group << ": a cancel alone failed it";
+			EXPECT_FALSE(report.Status.bRefused) << "group " << group;
 		}
 		else
 		{
 			EXPECT_TRUE(sink.BytesRight[group]) << "group " << group;
+			EXPECT_FALSE(report.Status.bCancelled) << "group " << group << " did not fail";
 		}
 	}
 	EXPECT_EQ(std::count(seen.begin(), seen.end(), uint8(1u)), Groups);
 	EXPECT_EQ(othersFailed, 0u) << "first: group " << firstBadOther;
+	EXPECT_EQ(othersCancelled, 0u);
 	EXPECT_EQ(othersWrong, 0u) << "first: group " << firstBadOther;
 	// The last twelve at least: none of them was enqueued before the first report.
 	EXPECT_GE(decidedExactly, 12u);
@@ -2913,7 +2919,7 @@ void RunBadBand (void* Device)
 	const std::vector<CGpuSink::SReport> nextReports = sink.Of(next);
 	ASSERT_EQ(nextReports.size(), 2u);
 	EXPECT_FALSE(nextReports[0].Status.bFailed);
-	EXPECT_TRUE(nextReports[1].Status.bFailed && !nextReports[1].Status.bRefused);
+	EXPECT_TRUE(nextReports[1].Status.bFailed && !nextReports[1].Status.bRefused && !nextReports[1].Status.bCancelled);
 	ASSERT_TRUE(backend->GetGpuFence(next, fence));
 	EXPECT_TRUE(ReadsBackAsWritten(middle, fence, 0u, middle.Mips));
 	EXPECT_EQ(sink.GetViolations(), 0u);
@@ -3121,6 +3127,7 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGpuWriteFailsItsGroupAloneAndItsSou
 	EXPECT_FALSE(reports[0].Status.bFailed);
 	EXPECT_TRUE(reports[1].Status.bFailed);
 	EXPECT_FALSE(reports[1].Status.bRefused);
+	EXPECT_TRUE(reports[1].Status.bCancelled) << "a cancel alone failed it: the same write issued again may land";
 	EXPECT_EQ(reports[1].Status.FirstFailure, 1u);
 	EXPECT_FALSE(reports[2].Status.bFailed);
 	// The cancelled group too was reported with its batch, in the one call that came once the fence was reached: never
@@ -3395,6 +3402,7 @@ TEST_F(DirectStorageIoBackendTest, TheFakeAndDirectStorageReportTheSameGroupsWit
 		uint32 Group;
 		bool bFailed;
 		bool bRefused;
+		bool bCancelled;
 		uint32 FirstFailure;
 		bool operator== (const SStatus&) const = default;
 	};
@@ -3464,7 +3472,7 @@ TEST_F(DirectStorageIoBackendTest, TheFakeAndDirectStorageReportTheSameGroupsWit
 			ASSERT_TRUE(sink.WaitFor(groupEnds.size()));
 			for (const CGpuSink::SReport& report : sink.Of(batch))
 			{
-				statuses[side].push_back(SStatus { report.Status.Group, report.Status.bFailed, report.Status.bRefused,
+				statuses[side].push_back(SStatus { report.Status.Group, report.Status.bFailed, report.Status.bRefused, report.Status.bCancelled,
 					report.Status.bFailed ? report.Status.FirstFailure : 0u });
 			}
 			platform::SNativeFence fence;

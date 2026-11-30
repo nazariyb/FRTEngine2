@@ -496,6 +496,7 @@ struct SReport
 	SGroup* Group = nullptr;
 	bool bFailed = false;
 	uint32 FirstFailure = 0u;
+	bool bCancelled = false;        // failed by a Cancel alone (SIoGroupStatus::bCancelled)
 	HRESULT Result = S_OK;          // the status entry's, for the log
 };
 
@@ -1798,8 +1799,11 @@ SReport CDirectStorageIoBackend::MakeReport (SGroup& Group, HRESULT Result, cons
 	}
 	else if (Group.bCancelled)
 	{
-		// DirectStorage counts a cancelled request as no failure: the mark fails the group.
+		// DirectStorage counts a cancelled request as no failure: the mark fails the group. A cancel alone - not a group given
+		// up, nor a GPU group whose status failed (a GPU write runs to its end, so its status is its own) - is bCancelled:
+		// the same reads issued again may succeed (the GpuTextures pool re-queues its writes).
 		report.bFailed = true;
+		report.bCancelled = !Group.bAbandoned && (!Group.Batch->bGpu || SUCCEEDED(Result));
 		report.FirstFailure = Group.CancelledRead;
 	}
 	else if (Group.bAbandoned)
@@ -1913,7 +1917,8 @@ void CDirectStorageIoBackend::DeliverReports (std::vector<SReport>& Reports)
 		{
 			const SReport& report = Reports[end];
 			const SGroup& group = *report.Group;
-			statuses.push_back(SIoGroupStatus { group.Index, report.bFailed, report.bFailed ? report.FirstFailure : 0u, report.bFailed && group.bRefused });
+			statuses.push_back(SIoGroupStatus { group.Index, report.bFailed, report.bFailed ? report.FirstFailure : 0u, report.bFailed && group.bRefused,
+				report.bCancelled });
 			reads += group.Requests;
 			if (report.bFailed)
 			{
