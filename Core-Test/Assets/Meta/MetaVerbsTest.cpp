@@ -402,10 +402,12 @@ TEST(MetaVerbs, MigrationsYmlIsCanonicalSortedMergeableAndKeepsStepsItDoesNotKno
 	ASSERT_FALSE(missing.empty());
 	EXPECT_EQ(FStringView(missing[0]), "metas") << "the first step, whichever later ones this engine has";
 
-	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(root), FStringView("FormatVersion: 1\nApplied: [ texture-colorspaces ]\n")));
+	// model-materials (M9a): a step this engine names but cannot run yet (texture-colorspaces was the example until C8 made
+	// it available).
+	ASSERT_TRUE(platform::WriteFileAtomic(GetMigrationsPath(root), FStringView("FormatVersion: 1\nApplied: [ model-materials ]\n")));
 	FString error;
 	ASSERT_TRUE(RecordMigration(root, "metas", nullptr, &error)) << error.CStr();
-	EXPECT_EQ(tree.Migrations(), "FormatVersion: 1\nApplied:\n  - metas\n  - texture-colorspaces\n") << "a newer engine's step is kept";
+	EXPECT_EQ(tree.Migrations(), "FormatVersion: 1\nApplied:\n  - metas\n  - model-materials\n") << "a newer engine's step is kept";
 	ASSERT_TRUE(ReadMigrations(root, file));
 	const std::vector<FStringLiteral> afterMetas = GetMissingMigrations(file);
 	EXPECT_EQ(afterMetas.size(), missing.size() - 1u);
