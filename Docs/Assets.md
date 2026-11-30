@@ -139,7 +139,7 @@ Development `CEngine` installs (nullopt in tool hosts, which resolve their own t
   notice (a machine path: a warning, no edge). In versions 2 and 3 a null value decides nothing and is left out, as the
   legacy runtime's reader skipped it; a v4 body under a legacy header may carry its own `$type: frt.Material` and
   `$version: 4`. A file the conversion refuses (a malformed colour, a texture that is not text, an unknown version), and
-  one outside FRT's YAML subset (a duplicate key, an alias: both migrations refuse it too), keeps its record with the
+  one outside FRT's YAML subset (a duplicate key, an alias: both migrations refuse it too), keep their records with an
   error. Since M7 the importer names no build, so nothing builds or loads a `.frtmat.yml`:
   its records list what the material migrations convert and what `MIG002` reports ("Materials (M7)"). The engine and
   the templates have none since M7's content migrations.
