@@ -148,8 +148,8 @@ SMigrateResult RunAndRecord (FStringView What, FMigrateRun Run, FStringView Reco
 /**
  * Step's run: its function, or, for a step that migrates per kind, each available part's in the table's order, each
  * recorded on its own once complete (M7 decision 19), whatever the root records already (a stray a part's MIG002 names is
- * migrated by running the step again, decision 20; a part's second run changes nothing else). The result is complete
- * while every part is.
+ * migrated by running the step again - after `material-refs` for a legacy material below version 4, which documents
+ * refuses -, decision 20; a part's second run changes nothing else). The result is complete while every part is.
  */
 SMigrateResult RunStep (const SMigrationStep& Step, const SMigrateContext& Context)
 {

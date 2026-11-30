@@ -46,7 +46,8 @@ class CRegistryView;
  * turns all its available parts on. A step records its names (GetMigrationRecordedNames): its Name, or the Recorded name of
  * each available part.
  * - Named (Step not empty, ASCII case ignored): that step, whatever Root records already (`migrate metas` makes the metas
- *   that new files lack; `migrate documents` migrates a stray its part's MIG002 names). No such step, or one this engine
+ *   that new files lack; `migrate material-refs`, then `migrate documents`, migrate a stray its part's MIG002 names - the
+ *   latter alone one at the legacy header's version 4, the only one it takes). No such step, or one this engine
  *   cannot run yet, is UsageError, the latter naming the milestone that brings it and the steps this engine has.
  * - --all (Step empty): every runnable step Root's Schemas/Migrations.yml does not record in full (pending), in the table's
  *   order (metas, material-refs, documents, ...); one it records in full is in Recorded and is not run.

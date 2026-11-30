@@ -10,8 +10,9 @@
 // list; the lifecycle says whether a queued fix ran or was refused (GetFixResult), so a retried refusal shows as refused
 // and a fix still queued never times out. A meta swap's old source gets no VCS restore, and each fix-it's label says what
 // its action gives the file. The repairs' change counter moves when providers settle, which the revision does not show.
-// A `.frtmat.yml` left in a root whose Schemas/Migrations.yml records documents.material is MIG002, its message the
-// `migrate documents` fix-it (M7 decision 20).
+// A `.frtmat.yml` left in a root whose Schemas/Migrations.yml records documents.material is MIG002, its message the fix-it
+// naming the steps that take it (M7 decision 20): `migrate material-refs`, then `migrate documents`, or `documents` alone
+// for one at the legacy header's version 4.
 // Each test holds at most four files and drives the lifecycle with its own clock (Settle), never with sleeps.
 #include <gtest/gtest.h>
 
@@ -50,6 +51,7 @@ constexpr FStringLiteral Salt = "Проблеми";
 constexpr FStringLiteral GuidA = "5d1e7a3b9c0f42d68e1a2b3c4d5e6f70";
 constexpr FStringLiteral GuidB = "3f2a9c4e7b1d4e0f9a8b6c5d4e3f2a1b";
 constexpr FStringLiteral GuidC = "9a8b7c6d5e4f40312a1b0c9d8e7f6a5b";
+constexpr FStringLiteral GuidD = "6c2b8d4f1a3e47c59b0d2e4f6a8c0e1d";
 
 SGuid MakeGuid (FStringView Text)
 {
@@ -701,13 +703,17 @@ TEST(ProblemList, ProvidersSettlingMoveTheRepairsChangesThoughNotTheRevisionAndT
 }
 
 // MIG002's first reporter (M7 decision 20; Validation.h): in a root whose Schemas/Migrations.yml records documents.material,
-// a .frtmat.yml left behind is a warning on that file, File its path, whose message is the fix-it - `migrate documents`,
-// with --engine on /Engine; a root that has not recorded the part reports none, and a .frt material is never one.
-TEST(ProblemList, ALegacyMaterialLeftAfterItsMigrationIsMig002WithTheMigrateCommandAsItsFixIt)
+// a .frtmat.yml left behind is a warning on that file, File its path, whose message is the fix-it that works for its
+// version - `migrate material-refs`, then `migrate documents`, below version 4 (which documents refuses), and `migrate
+// documents` alone at the legacy header's version 4 - with --engine on /Engine; a root that has not recorded the part
+// reports none, and a .frt material is never one.
+TEST(ProblemList, ALegacyMaterialLeftAfterItsMigrationIsMig002NamingTheMigrateStepsThatTakeIt)
 {
 	CProblemTree tree("Залишок");
 	tree.WriteProjectContent("Materials/Камінь.frtmat.yml", "version: 3\nname: Stone\nroughness: 0.5\n");
 	tree.WriteMeta("Materials/Камінь.frtmat.yml", MetaText(GuidA));
+	tree.WriteProjectContent("Materials/Глина.frtmat.yml", "version: 4\nname: Clay\n$type: frt.Material\n$version: 4\nroughness: 0.75\n");
+	tree.WriteMeta("Materials/Глина.frtmat.yml", MetaText(GuidD));
 	tree.WriteProjectContent("Materials/Мох.frt", "$type: frt.Material\n$version: 4\nroughness: 0.25\n");
 	tree.WriteMeta("Materials/Мох.frt", MetaText(GuidB));
 	tree.WriteEngineContent("Materials/Old.frtmat.yml", "version: 3\nname: Old\n");
@@ -732,7 +738,12 @@ TEST(ProblemList, ALegacyMaterialLeftAfterItsMigrationIsMig002WithTheMigrateComm
 	EXPECT_EQ(stray->Problem.Subject, P("Materials/Камінь.frtmat.yml"));
 	EXPECT_EQ(stray->Problem.File, "Content/Materials/Камінь.frtmat.yml");
 	EXPECT_EQ(stray->Problem.Message, "'/Project/Materials/Камінь.frtmat.yml' is a legacy material document, and Schemas/Migrations.yml records "
-		"documents.material: run FRT.bat assets migrate documents to make it a .frt (it refuses one with a .frt beside it)");
+		"documents.material: run FRT.bat assets migrate material-refs, then FRT.bat assets migrate documents, to make it a .frt (documents "
+		"refuses one with a .frt beside it)");
+	const SProblemEntry* converted = Find(project, Mig002, P("Materials/Глина.frtmat.yml"));
+	ASSERT_NE(converted, nullptr) << Describe(project).CStr();
+	EXPECT_EQ(converted->Problem.Message, "'/Project/Materials/Глина.frtmat.yml' is a legacy material document, and Schemas/Migrations.yml "
+		"records documents.material: run FRT.bat assets migrate documents to make it a .frt (it refuses one with a .frt beside it)");
 	EXPECT_EQ(Find(project, Mig002, P("Materials/Мох.frt")), nullptr) << Describe(project).CStr();
 	EXPECT_EQ(Find(project, Mig002, "/Engine/Materials/Old.frtmat.yml"), nullptr) << "the engine's root has not migrated: " << Describe(project).CStr();
 
@@ -740,6 +751,7 @@ TEST(ProblemList, ALegacyMaterialLeftAfterItsMigrationIsMig002WithTheMigrateComm
 	const std::vector<SProblemEntry> engine = rig.List();
 	const SProblemEntry* engineStray = Find(engine, Mig002, "/Engine/Materials/Old.frtmat.yml");
 	ASSERT_NE(engineStray, nullptr) << Describe(engine).CStr();
-	EXPECT_TRUE(engineStray->Problem.Message.Contains("run FRT.bat assets migrate documents --engine to make it a .frt")) << engineStray->Problem.Message.CStr();
-	EXPECT_EQ(std::count_if(engine.begin(), engine.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; }), 2);
+	EXPECT_TRUE(engineStray->Problem.Message.Contains("run FRT.bat assets migrate material-refs --engine, then FRT.bat assets migrate documents "
+		"--engine, to make it a .frt")) << engineStray->Problem.Message.CStr();
+	EXPECT_EQ(std::count_if(engine.begin(), engine.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; }), 3);
 }
