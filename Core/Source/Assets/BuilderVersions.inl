@@ -119,7 +119,7 @@ FRT_BUILDER("Material", "b6d8ba8079e94c8791fc2bad9ef31ed7", "2117c4facf2198db",
 // TU and the mip filter, the sRGB tables), the texture formats (the chunk plan, the footprints, the header's codec and the
 // variant labels, which decide a variant's space), the cooked container's writer and the decoder itself (stb_image, the
 // output-affecting third-party code, §7.3 "Versions are composite").
-FRT_BUILDER("Texture", "6d440adb3d594e458df62c1c81420c2f", "6546db166844e102",
+FRT_BUILDER("Texture", "012d1e6b09804181bb184f8e6b414db1", "61dc80188a98e2e6",
 	"Core/Source/Assets/Pipeline/Builders/TextureBuilder.*;"
 	"Core/Source/Assets/Pipeline/Builders/TextureKernel.*;"
 	"Core/Source/Assets/Types/TextureTypes.*;"

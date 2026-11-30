@@ -147,6 +147,19 @@ public:
 		{
 			return EBuildResult::Cancelled;
 		}
+		// An image MaxSize leaves at its own size (no limit, or one it already fits) is its own mip 0, so one past the texture
+		// limit is refused here, by the plan of that mip alone, before the kernel spends a mip chain on it (a 20000x20000
+		// source: about 2 GB of mips and seconds of filtering). An image MaxSize cuts is checked by the plan below, after the cut.
+		const uint32 maxSize = settings.Mips.MaxSize;
+		if (maxSize == 0u || (image.Width <= maxSize && image.Height <= maxSize))
+		{
+			STexturePlan mip0;
+			if (!PlanTextureChunks(image.Width, image.Height, 1u, mip0, &error))
+			{
+				Fail(Context, FString::Format("the image cannot be a texture: {}", error), FStringView());
+				return EBuildResult::Failed;
+			}
+		}
 
 		// The kernel's mips in the step's space, cut by MaxSize and Mips, and the full chain's mean colour.
 		STextureMips mips;
@@ -178,8 +191,9 @@ public:
 			return EBuildResult::Failed;
 		}
 		Out.Add("Header") = std::move(header);
-		for (const STextureChunk& chunk : plan.Chunks)
+		for (size_t index = 0u; index < plan.Chunks.size(); ++index)
 		{
+			const STextureChunk& chunk = plan.Chunks[index];
 			// Polled between mips: a chunk holds one mip, a band of one, or the tail.
 			if (Context.IsCancelled())
 			{
@@ -193,6 +207,13 @@ public:
 			}
 			// Added after it is filled: Add may move the values.
 			Out.Add(GetTextureChunkName(chunk).View(), EOutputDestination::GpuTexture) = std::move(bytes);
+			// The chunks run in mip order (each mip's chunk or bands, then the tail), so a tight mip no later chunk reads is
+			// freed now: the kernel's mips and their laid-out copies are never both held whole (16384x16384: 1.33 GiB each).
+			const uint32 nextMip = index + 1u < plan.Chunks.size() ? plan.Chunks[index + 1u].Mip : plan.MipCount;
+			for (uint32 mip = chunk.Mip; mip < nextMip; ++mip)
+			{
+				std::vector<uint8>().swap(mips.Mips[mip]);
+			}
 		}
 		return EBuildResult::Ok;
 	}

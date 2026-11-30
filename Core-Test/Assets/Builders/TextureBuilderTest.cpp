@@ -11,8 +11,9 @@
 //   image is a Header and a Tail only; MaxSize 512 on a 1024x1024 image starts at the chain's 512x512 mip and keeps the
 //   full chain's mean; Mips None keeps mip 0 alone and the full chain's mean;
 // - a setting the schema should not let through, an undecodable image, an image past 16384 texels on a side and a
-//   sub-asset that is no variant each fail with one BUILD001 (FieldPath the setting where one is at fault); IsCancelled is
-//   polled between chunks, and a cancel at any poll returns Cancelled;
+//   sub-asset that is no variant each fail with one BUILD001 (FieldPath the setting where one is at fault); an image past
+//   the limit that MaxSize leaves at its own size is refused before the kernel makes its mips, and one MaxSize cuts to fit
+//   builds; IsCancelled is polled between chunks, and a cancel at any poll returns Cancelled;
 // - the key schema is frozen (§7.4, a golden): ColorSpace Enum (baseline Srgb), Compression Enum (None), MaxSize I64 (0),
 //   Mips Enum (Box), each left out at its baseline; Variants never; and the KeyBlob part the builder decides is a golden
 //   carrying the row's GUID;
@@ -93,7 +94,7 @@ namespace
 #endif
 
 // The Texture row's GUID (Assets/BuilderVersions.inl): a change of what the builder makes comes with a new one.
-constexpr FStringLiteral TextureRowGuid = "6d440adb3d594e458df62c1c81420c2f";
+constexpr FStringLiteral TextureRowGuid = "012d1e6b09804181bb184f8e6b414db1";
 
 constexpr ETextureColorSpace Spaces[] = { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal };
 
@@ -847,6 +848,35 @@ TEST(TextureBuilderTest, BadSettingsAnUndecodableImageATooLargeImageAndAStrangeS
 		EXPECT_EQ(diagnostic.FieldPath, c.FieldPath);
 		EXPECT_TRUE(diagnostic.Message.Contains(c.Message)) << diagnostic.Message.CStr();
 	}
+}
+
+// An image past 16384 texels on a side that MaxSize leaves at its own size (no limit, or one the image already fits) is
+// refused right after its decode, before the kernel makes its mips: its last poll is the decode's, so a 20000x20000 source
+// costs no mip chain (GBs) and no filtering for a refusal. One that MaxSize cuts below the limit builds from the cut mip.
+TEST(TextureBuilderTest, ATooLargeImageFailsBeforeItsMipsUnlessMaxSizeCutsItToFit)
+{
+	FRT_SKIP_WITHOUT_DEV_TOOLS();
+	const std::vector<uint8> tga = MakeTga(16385u, 1u, MakeNoise(16385u, 1u, 7u));
+	for (const FStringView maxSize : { FStringView("0"), FStringView("16385"), FStringView("20000") })
+	{
+		SCOPED_TRACE(maxSize.ToStdString());
+		CTextureContext context(tga);
+		SBuildOutputs out;
+		EXPECT_EQ(GetTextureBuilder().Build(context, MakeSettings({ { "MaxSize", maxSize } }), out), EBuildResult::Failed);
+		ASSERT_EQ(context.Diagnostics.size(), 1u) << Describe(context.Diagnostics).CStr();
+		EXPECT_EQ(context.Diagnostics[0].Code, Build001);
+		EXPECT_TRUE(context.Diagnostics[0].Message.Contains("a 16385x1 texture is larger than 16384 on a side")) << context.Diagnostics[0].Message.CStr();
+		EXPECT_EQ(context.Polls, 2u) << "polled before the read and after the decode, then refused: not after the mips";
+		EXPECT_TRUE(out.Values.empty());
+	}
+	const SDirect cut = BuildDirect(tga, MakeSettings({ { "MaxSize", "16384" } }));
+	ASSERT_EQ(cut.Result, EBuildResult::Ok) << Describe(cut.Diagnostics).CStr();
+	SCookedTexture header;
+	FString error;
+	ASSERT_TRUE(ReadCookedTextureHeader(cut.Out.Values[0].Bytes, header, error)) << error.CStr();
+	EXPECT_EQ(header.Width, 8192u) << "16385 -> 8192: the chain's first mip that fits";
+	EXPECT_EQ(header.Height, 1u);
+	EXPECT_EQ(header.GetMipCount(), 14u);
 }
 
 // The builder polls IsCancelled before it reads, after the decode, after the mips and before each chunk: a cancel seen at
