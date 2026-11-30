@@ -204,7 +204,8 @@ FRT_CORE_API bool UnregisterGameImporter (const IAssetImporter& Importer);
  * type, asset type, status, sub-entries). Every importer names its own, Core's and a game module's alike (M7 decision 21),
  * and one that names none has none: Raw -> Raw; Document -> the routed asset type's DocumentBuilder (DataAsset, DataTable,
  * Material); DataTable.Csv -> DataTable; Material.Legacy none since M7's piece C7d (Analyze only, M7 decision 15);
- * Texture, Model.Gltf and Input.Legacy none until their milestones (M8, M9a, M10). Appends to Out. Any thread.
+ * Texture -> Texture, for the asset and each variant:<Space> sub-asset (M8 decisions 22, 26; piece K8); Model.Gltf and
+ * Input.Legacy none until their milestones (M9a, M10). Appends to Out. Any thread.
  */
 FRT_CORE_API void GetImporterBuilds (const SImporterDesc& Importer, const SAnalyzeResult& Analysis, std::vector<SBuildRequest>& Out);
 }

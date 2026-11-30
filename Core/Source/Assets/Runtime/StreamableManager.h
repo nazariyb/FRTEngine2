@@ -350,8 +350,8 @@ public:
 		// [Automation] DeterministicStreaming (§8.10): issue-ordered publication LatencyFrames after the request frame.
 		void SetDeterministic (bool bEnabled, uint32 LatencyFrames = 0u);
 		void SetSyncLoadPolicy (ESyncLoadPolicy Policy);
-		// The GPU residency tick at Textures.Update's position in CGpuScene::Update (decision 40); ticks the registered
-		// GPU pools (none before M8).
+		// The GPU residency tick at Textures.Update's position in CGpuScene::Update (decision 40): every registered pool's
+		// TickGpu (the GpuTextures pool's, M8 decision 5; CpuData's is empty).
 		void TickGpu (graphics::CRenderContext& Context);
 		void RegisterPool (IResidencyPool& Pool);
 		void UnregisterPool (IResidencyPool& Pool);

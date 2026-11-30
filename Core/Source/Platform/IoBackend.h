@@ -81,7 +81,7 @@ inline constexpr uint32 MaxIoRequestBytes = 16u << 20u;
 enum class EIoCodec : uint8
 {
 	None,
-	GDeflate,   // M12: GPU bulk in paks; refused by every M6 backend (the group fails)
+	GDeflate,   // M12: GPU bulk in paks; until then every backend refuses it (bRefused: the load fails, M8 decision 17)
 };
 
 // An open file of a backend. Opaque; 0 is none.
@@ -108,12 +108,13 @@ struct SIoRead
 {
 	HIoFile File;                        // file source
 	uint64 Offset = 0u;                  // in the file; 64-bit, no 2 GB cap
-	const void* SourceMemory = nullptr;  // memory source: reserved for M8's memory-source GPU queues, null in M6
+	const void* SourceMemory = nullptr;  // memory source of a GPU write (M8 decision 3), alive until its group is reported;
+	                                     // null for a file read
 	uint32 Size = 0u;                    // stored bytes to read
 	uint32 RawSize = 0u;                 // bytes after the backend's codec; equals Size with EIoCodec::None
 	EIoCodec Codec = EIoCodec::None;
 	void* Memory = nullptr;              // CPU destination of RawSize bytes (a CAssetHeap block), or
-	void* NativeResource = nullptr;      // GPU destination created in COMMON (M8; refused in M6)
+	void* NativeResource = nullptr;      // GPU destination, a resource created in COMMON (see "GPU destinations")
 	uint64 BufferOffset = 0u;            // GPU destination: offset in a buffer
 	uint16 FirstSubresource = 0u;        // GPU destination: texture subresources
 	uint16 SubresourceCount = 0u;
@@ -197,8 +198,9 @@ public:
 	// Only once no read of File is in flight (the dispatcher's LRU guarantees it). Any thread.
 	virtual void CloseFile (HIoFile File) = 0;
 
-	// The renderer's device (decision 10): ID3D12Device* on D3D12, null to detach. CPU destinations need none; M6 creates
-	// no GPU-destination queue (M8 does, on the first GPU batch).
+	// The renderer's device (decision 10): ID3D12Device* on D3D12, null to detach. CPU destinations need none; the
+	// memory-source GPU-destination queues are created on it at the first GPU batch (M8 decisions 3, 9), and a detach
+	// destroys them only after their last batch was reported (M8 decision 16).
 	virtual void AttachGpuDevice (void* NativeDevice) = 0;
 
 	/**
@@ -214,7 +216,9 @@ public:
 	// Cancels every read in flight whose (CancelTag & TagMask) == TagValue, on every queue (see the comment above).
 	virtual void Cancel (uint64 TagMask, uint64 TagValue) = 0;
 
-	// What the direct queue Waits on before using Batch's GPU destinations: false until M8 (no GPU batches).
+	// What the direct queue Waits on before using Batch's GPU destinations (M8 decisions 6, 9): the batch's fence and
+	// value, already reached once the batch is reported (see "The GPU-batch contract") and still given after that report,
+	// when the GpuTextures pool publishes. False for a batch that wrote no GPU destination.
 	virtual bool GetGpuFence (HIoBatch Batch, SNativeFence& Out) const = 0;
 
 	[[nodiscard]] virtual SIoBackendStats GetStats () const = 0;

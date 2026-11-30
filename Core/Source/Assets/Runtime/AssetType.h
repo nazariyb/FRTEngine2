@@ -206,7 +206,9 @@ public:
 	// Called again after Continue with the same In (moved back by the pipeline) and the InOutPayload it left.
 	virtual EFinalizeResult Finalize (SFinalizeContext& Ctx, SDecodeOutput&& In, void*& InOutPayload) const = 0;
 	// Main thread: destroys a payload Finalize made (with the type's code: a module's payloads unload before its image
-	// goes, §6.7). GPU objects go through CDevice::DeferRelease from M8.
+	// goes, §6.7). A type with GPU objects never touches a device here: it tells its pool (the texture type:
+	// ITexturePool::Remove, M8 decisions 4, 19), whose charge drops at once and whose GPU tick releases the resource
+	// through CDevice::DeferRelease.
 	virtual void Unload (void* Payload, SUnloadContext& Ctx) const = 0;
 	/**
 	 * Main thread: the payload a slot serves while loading or after a failure (§8.9, decision 23) for its reflected Type
@@ -232,7 +234,8 @@ public:
 	// holds Background and Normal requests while the pool of any of their entries is over budget. A pool's charge drops
 	// synchronously in its type's Unload, so an eviction frees its bytes at once.
 	virtual void TickCpu (const SResidencyContext& Context) = 0;
-	// Inside the renderer's recording (decision 40; the M6 call site is empty: no GPU pool registers before M8).
+	// Inside the renderer's recording (decision 40), for every registered pool: a GPU pool's issue, writes and
+	// publication (the GpuTextures pool, which the renderer registers, M8 decision 5); CpuData has none.
 	virtual void TickGpu (const SResidencyContext& Context, graphics::CRenderContext& Render) { (void)Context; (void)Render; }
 	// Evicts the lowest-value Cached entries until BytesToFree are freed or none is left; returns the bytes freed (the
 	// manager's eviction walk, CStreamableManager's, for a pool that reaches it).
