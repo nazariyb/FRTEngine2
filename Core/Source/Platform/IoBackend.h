@@ -130,7 +130,11 @@ struct SIoRead
 // it does not take, a GPU write too large to stage (M8 decision 17) - so retrying it is pointless and the load fails.
 // bCancelled (with bFailed, never with bRefused): a Cancel reached the group and nothing else failed it, so the same
 // reads issued again may succeed - the GpuTextures pool re-queues a texture whose write the barrier's CancelAll
-// cancelled, its blocks kept, where a failed or refused write fails the texture (M8 decisions 3 and 7).
+// cancelled, its blocks kept, where a failed or refused write fails the texture (M8 decisions 3 and 7). Its limit: a
+// backend that has one status for a whole group, as DirectStorage has for a group of file reads, may say bCancelled for a
+// cancelled group whose other read also failed, when that status reads as the cancel's (an undocumented choice of which
+// read's result the status keeps). A consumer that re-queues on bCancelled then fails that load on the retry: the cost is
+// one extra attempt.
 struct SIoGroupStatus
 {
 	uint32 Group = 0u;
