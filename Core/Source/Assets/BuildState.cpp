@@ -31,8 +31,9 @@ using record_frames::MaxPayloadBytes;
 using record_frames::ReadFrame;
 using record_frames::SFrame;
 
-// The last character is the format version (BuildState.h): 2 since M6 (locations and the source stamp).
-constexpr uint8 LogHeader[8] = { 'F', 'R', 'T', 'B', 'S', 'L', 'G', '2' };
+// The last character is the format version (BuildState.h): 2 since M6 (locations and the source stamp), 3 since M8 (the
+// AnalyzeStamp, decision 25).
+constexpr uint8 LogHeader[8] = { 'F', 'R', 'T', 'B', 'S', 'L', 'G', '3' };
 constexpr size_t LogVersionIndex = 7u;
 
 constexpr uint8 KindStep = 1u;
@@ -109,6 +110,7 @@ std::vector<uint8> EncodeStepPayload (const SBuildStateEntry& Entry, const hash:
 	AppendVarint(payload, Entry.Source.Size);
 	AppendLittleEndian(payload, static_cast<uint64>(Entry.Source.LastWriteTime), 8u);
 	AppendRaw(payload, Entry.Source.Identity.Bytes);
+	AppendLittleEndian(payload, Entry.AnalyzeStamp, 8u);
 	return payload;
 }
 
@@ -226,10 +228,11 @@ std::optional<SBuildStateEntry> DecodeStepPayload (std::span<const uint8> Payloa
 	}
 	entry.Source.LastWriteTime = static_cast<int64>(lastWriteTime);
 	std::memcpy(entry.Source.Identity.Bytes, identity.data(), sizeof(entry.Source.Identity.Bytes));
-	if (!reader.IsAtEnd())
+	if (!reader.ReadLittleEndian(entry.AnalyzeStamp, 8u))
 	{
 		return std::nullopt;
 	}
+	// Whatever follows is a later revision's field (BuildState.h): skipped, the record's checksum covered it.
 	return entry;
 }
 
@@ -443,7 +446,7 @@ bool CBuildStateLog::Open (const std::filesystem::path& File, FString* OutError)
 	{
 		if (IsOtherVersion(header))
 		{
-			// Rebuildable state of another engine revision (version 1 before M6): nothing to warn about.
+			// Rebuildable state of another engine revision (version 1 before M6, 2 before M8): nothing to warn about.
 			log::Info(log::Assets, "'{}' is a build state log of format version {}: starting it anew in version {}", FString::FromPath(File),
 				FStringView(reinterpret_cast<const char*>(&header[LogVersionIndex]), 1u),
 				FStringView(reinterpret_cast<const char*>(&LogHeader[LogVersionIndex]), 1u));
@@ -804,7 +807,8 @@ std::optional<std::vector<hash::SContentHash>> CBuildStateLog::ReadKeys (const s
 	return keys;
 }
 
-bool CBuildStateLog::ReadEntries (const std::filesystem::path& File, TFunctionRef<void (const SBuildStateEntry&)> Visit, FString* OutError)
+bool CBuildStateLog::ReadEntries (const std::filesystem::path& File, TFunctionRef<void (const SBuildStateEntry&)> Visit, FString* OutError,
+	EBuildStateRead Read)
 {
 	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(File, OutError);
 	if (!bytes)
@@ -830,6 +834,16 @@ bool CBuildStateLog::ReadEntries (const std::filesystem::path& File, TFunctionRe
 		{
 			if (std::optional<SBuildStateEntry> entry = DecodeStepPayload(frame->Payload))
 			{
+				if (Read == EBuildStateRead::WithKeyBlob)
+				{
+					// The blob from the bytes in memory, as FindLocked reads it from the file.
+					const auto blob = index.KeyBlobs.find(entry->StaticKey);
+					const std::optional<SFrame> blobFrame = blob != index.KeyBlobs.end() ? ReadFrame(*bytes, blob->second.Offset) : std::nullopt;
+					if (blobFrame && blobFrame->Kind == KindKeyBlob)
+					{
+						entry->KeyBlob = DecodeKeyBlobPayload(blobFrame->Payload).value_or(std::vector<uint8>());
+					}
+				}
 				entries.push_back(std::move(*entry));
 			}
 		}
