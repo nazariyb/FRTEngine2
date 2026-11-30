@@ -1383,11 +1383,12 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 				bAbandon = now - DetachedAt >= GpuDrainTimeout;
 			}
 		}
-		else if (current != nullptr && HasUnreportedGpuBatchOnLocked(current))
+		else if (current != nullptr && GpuBatchesUnreported != 0u)
 		{
 			// A removed device (decision 9): its fences read UINT64_MAX, and its batches fail once their statuses complete -
 			// which DirectStorage may never do for a removed device's requests, so they get GpuDrainTimeout from the first
-			// such reading, as a detached device's do, and then the queues close.
+			// such reading, as a detached device's do, and then the queues close. (The queues are on the attached device
+			// here, which every unreported GPU batch is for: an earlier device's reported before they moved.)
 			if (!GpuRemovedAt.has_value())
 			{
 				for (uint32 index = FirstGpuQueue; index < QueueCount; ++index)

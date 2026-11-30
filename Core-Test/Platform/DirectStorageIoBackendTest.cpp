@@ -2973,7 +2973,7 @@ int RunRemovedDeviceChild (std::span<const FString> /*Arguments*/)
 	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
 	if (!gputest::RemoveIoTestDevice(device))
 	{
-		WriteOutput(FString("error=the device has no ID3D12Device5\n"));
+		WriteOutput(FString("error=RemoveIoTestDevice could not remove the device\n"));
 		return 1;
 	}
 	const bool bReported = sink.WaitFor(1u + groupEnds.size(), std::chrono::seconds(30));
