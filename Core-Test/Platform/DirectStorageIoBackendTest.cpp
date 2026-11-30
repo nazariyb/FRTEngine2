@@ -2431,6 +2431,7 @@ FRT_CORE_API void ReleaseIoTestTexture (void* Texture);
 FRT_CORE_API bool ReadBackIoTestTextureMip (void* Texture, uint32 Mip, const platform::SNativeFence& Fence, std::vector<uint8>& Out,
 	FString* OutError);
 FRT_CORE_API uint64 GetNativeFenceCompletedValue (const platform::SNativeFence& Fence);
+FRT_CORE_API void SetIoTestReadBackTimeout (uint32 Milliseconds);
 }
 
 namespace
@@ -3081,6 +3082,53 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGpuWriteFailsItsGroupAloneAndItsSou
 	backend->AttachGpuDevice(nullptr);
 	backend.reset();
 	EXPECT_EQ(CountDirectStorageErrors(capture), 0u);
+}
+
+// The readback helper's own failure path (decision 40: every wait bounded, and a failure fails its test alone): a readback
+// whose queue waits for a fence never reached fails after its timeout and retires the device's readback queue, so the
+// next readback fails at once instead of resetting the list still pending or freeing the buffer it writes; once the fence
+// is reached and that list completed, the queue serves again. The timeout is cut to 200 ms for the test.
+TEST_F(DirectStorageIoBackendTest, AReadBackPastItsTimeoutRetiresTheDevicesReadBackQueueUntilItsListCompletes)
+{
+	void* const device = IoTestDevice();
+	ASSERT_NE(device, nullptr);
+	CTestTexture texture(device, 60u, 16u, 16u, 1u);
+	ASSERT_NE(texture.GetNative(), nullptr);
+	gputest::CTestFence fence(device, 0u);
+	ASSERT_TRUE(fence.IsValid());
+	// On every way out: the fence reached, so the stuck list completes and the queue serves the later tests, and the
+	// timeout back at 10 s.
+	struct SRestore
+	{
+		gputest::CTestFence& Fence;
+		~SRestore ()
+		{
+			Fence.Signal(1u);
+			gputest::SetIoTestReadBackTimeout(10000u);
+		}
+	} restore { fence };
+	gputest::SetIoTestReadBackTimeout(200u);
+
+	std::vector<uint8> bytes;
+	FString error;
+	EXPECT_FALSE(texture.ReadBack(0u, fence.At(1u), bytes, &error));
+	EXPECT_TRUE(error.Contains("did not complete in 200 ms")) << error.CStr();
+	error.Clear();
+	EXPECT_FALSE(texture.ReadBack(0u, platform::SNativeFence {}, bytes, &error)) << "a readback reset the list still pending";
+	EXPECT_TRUE(error.Contains("retired")) << error.CStr();
+
+	fence.Signal(1u);
+	bool bServed = false;
+	for (const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10); !bServed && std::chrono::steady_clock::now() < deadline;)
+	{
+		bServed = texture.ReadBack(0u, platform::SNativeFence {}, bytes, &error);
+		if (!bServed)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+	}
+	EXPECT_TRUE(bServed) << "the queue still retired after its list completed: " << error.CStr();
+	EXPECT_EQ(bytes, std::vector<uint8>(16u * 16u * 4u, uint8 { 0u })) << "a texture never written reads back as zeros";
 }
 
 // The bad request on the I/O test device (RunBadBand): a band past its subresource fails its group alone, its neighbours

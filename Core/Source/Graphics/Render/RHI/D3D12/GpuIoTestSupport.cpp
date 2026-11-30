@@ -2,6 +2,8 @@
 
 #if FRT_WITH_DEV_TOOLS
 
+#include <atomic>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -24,7 +26,7 @@
  * Not in the header, declared by DirectStorageIoBackendTest alone (as it declares the backend's factory): the hardware
  * adapter's device, for the brief's *GpuTest* cases that run on the hardware adapter whatever the probe found (D8's
  * section: 200 batches and the bad request, FRT_GPU_TESTS=1, under the GPU lock), a texture and readback on a given device,
- * and a native fence's completed value. Never the D3D12 debug layer.
+ * a native fence's completed value and the readback's timeout. Never the D3D12 debug layer.
  */
 namespace frt::graphics::rhi::gputest
 {
@@ -74,7 +76,10 @@ const SHardwareDevice& GetHardware ()
 }
 
 // One device's readback queue: a direct queue, its allocator, list and fence, one readback at a time. Kept for the process,
-// as the devices are.
+// as the devices are. A readback that does not complete in time retires it: its list may still be pending (its queue may
+// wait for a fence never reached), so the allocator is not reset and the buffer it writes and the texture it reads are
+// kept alive here, and every later readback on the device fails at once, naming the first - until that list completes
+// (the stuck fence was reached after all), when the queue serves again.
 struct SCopyContext
 {
 	std::mutex Mutex;
@@ -84,7 +89,12 @@ struct SCopyContext
 	ComPtr<ID3D12Fence> Fence;
 	uint64 Value = 0u;
 	HANDLE Event = nullptr;
+	FString Retired;                               // why it is retired; empty while it serves
+	std::vector<ComPtr<ID3D12Resource>> Pending;   // what the retiring readback's list uses, until its Value completes
 };
+
+// How long a readback waits for its list (SetIoTestReadBackTimeout).
+std::atomic<uint32> ReadBackTimeoutMs { 10000u };
 
 SCopyContext* GetCopyContext (ID3D12Device* Device, FString& OutError)
 {
@@ -133,6 +143,35 @@ void SetError (FString* OutError, FString Text)
 		*OutError = std::move(Text);
 	}
 }
+
+// Whether Context's fence reached Value within Milliseconds. The event may hold a late signal of a readback that timed
+// out before, so the fence decides, not the wake.
+bool WaitForValue (SCopyContext& Context, uint64 Value, uint32 Milliseconds)
+{
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(Milliseconds);
+	if (FAILED(Context.Fence->SetEventOnCompletion(Value, Context.Event)))
+	{
+		return Context.Fence->GetCompletedValue() >= Value;
+	}
+	while (Context.Fence->GetCompletedValue() < Value)
+	{
+		const auto now = std::chrono::steady_clock::now();
+		if (now >= deadline)
+		{
+			return false;
+		}
+		const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - now).count();
+		(void)WaitForSingleObject(Context.Event, static_cast<DWORD>(left));
+	}
+	return true;
+}
+}
+
+// How long ReadBackIoTestTextureMip waits for its list, 10000 ms unless a test sets less (the retiring readback's own
+// test, which must not spend 10 s). Declared by DirectStorageIoBackendTest alone.
+FRT_CORE_API void SetIoTestReadBackTimeout (uint32 Milliseconds)
+{
+	ReadBackTimeoutMs.store(Milliseconds, std::memory_order_relaxed);
 }
 
 
@@ -200,7 +239,9 @@ FRT_CORE_API void ReleaseIoTestTexture (void* Texture)
 /**
  * Mip of Texture (CreateIoTestTextureOn's) read back as tight rows through its device's readback queue, after that queue
  * waited for Fence (none: nothing to wait for), at most 10 s. The texture is in COMMON and goes back to it: the copy
- * promotes it to COPY_SOURCE, and it decays when the list completes.
+ * promotes it to COPY_SOURCE, and it decays when the list completes. A readback past its 10 s retires the device's
+ * readback queue (SCopyContext): it and every later readback on the device fail until its list completes, so one stuck
+ * fence fails the tests that read back instead of resetting an allocator in use or freeing a buffer the GPU still writes.
  */
 FRT_CORE_API bool ReadBackIoTestTextureMip (void* Texture, uint32 Mip, const platform::SNativeFence& Fence, std::vector<uint8>& Out, FString* OutError)
 {
@@ -256,12 +297,26 @@ FRT_CORE_API bool ReadBackIoTestTextureMip (void* Texture, uint32 Mip, const pla
 		return false;
 	}
 	const std::lock_guard lock(context->Mutex);
+	if (!context->Retired.IsEmpty())
+	{
+		if (context->Fence->GetCompletedValue() < context->Value)
+		{
+			SetError(OutError, FString::Format("the device's readback queue is retired: {}", context->Retired));
+			return false;
+		}
+		// The retiring readback's list completed after all (its fence was reached late): the queue serves again.
+		context->Retired.Clear();
+		context->Pending.clear();
+	}
+	if (FAILED(hr = context->Allocator->Reset()) || FAILED(hr = context->List->Reset(context->Allocator.Get(), nullptr)))
+	{
+		SetError(OutError, FString::Format("the readback list could not be reset (0x{:08x})", static_cast<uint32>(hr)));
+		return false;
+	}
 	if (Fence.Fence != nullptr)
 	{
 		context->Queue->Wait(static_cast<ID3D12Fence*>(Fence.Fence), Fence.Value);
 	}
-	context->Allocator->Reset();
-	context->List->Reset(context->Allocator.Get(), nullptr);
 	D3D12_TEXTURE_COPY_LOCATION source = {};
 	source.pResource = resource;
 	source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -271,16 +326,26 @@ FRT_CORE_API bool ReadBackIoTestTextureMip (void* Texture, uint32 Mip, const pla
 	destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
 	destination.PlacedFootprint = layout;
 	context->List->CopyTextureRegion(&destination, 0u, 0u, 0u, &source, nullptr);
-	context->List->Close();
+	if (FAILED(hr = context->List->Close()))
+	{
+		SetError(OutError, FString::Format("the readback list could not be closed (0x{:08x})", static_cast<uint32>(hr)));
+		return false;
+	}
 	ID3D12CommandList* lists[] = { context->List.Get() };
 	context->Queue->ExecuteCommandLists(1u, lists);
 	const uint64 value = ++context->Value;
 	context->Queue->Signal(context->Fence.Get(), value);
-	context->Fence->SetEventOnCompletion(value, context->Event);
-	if (WaitForSingleObject(context->Event, 10000u) != WAIT_OBJECT_0 || context->Fence->GetCompletedValue() < value)
+	const uint32 timeoutMs = ReadBackTimeoutMs.load(std::memory_order_relaxed);
+	if (!WaitForValue(*context, value, timeoutMs))
 	{
-		SetError(OutError, FString::Format("the readback of mip {} did not complete in 10 s (device removed: 0x{:08x})", Mip,
-			static_cast<uint32>(device->GetDeviceRemovedReason())));
+		// The list may still run (its queue may wait for Fence for ever): what it uses stays alive, and the queue serves no
+		// readback until it completed (see SCopyContext).
+		context->Retired = FString::Format("a readback of mip {} did not complete in {} ms (the fence it waited for: value {}, reached {}; "
+			"device removed: 0x{:08x})", Mip, timeoutMs, Fence.Value, Fence.Fence != nullptr ? static_cast<ID3D12Fence*>(Fence.Fence)->GetCompletedValue() : 0u,
+			static_cast<uint32>(device->GetDeviceRemovedReason()));
+		context->Pending.push_back(readback);
+		context->Pending.emplace_back(resource);
+		SetError(OutError, FString(context->Retired));
 		return false;
 	}
 
