@@ -2,12 +2,14 @@
 // textures through the GpuTextures pool costs, over the package path every build has - a loose cook the test writes with
 // the cooker's own writers (the Header through WriteCookedTextureHeader, each chunk file through WriteLooseChunkFile, the
 // registry through WriteCookedRegistry), read through CLooseChunkSource by the blocking backend, which the fake I/O backend
-// wraps so that the pool's GPU writes land in CFakeTextureDevice's textures. So both cases run in Release too, and join
-// the nightly's registry filter as new figures at M8 (N8), judged by RelativePerf from M9a.
+// wraps so that the pool's GPU writes land in CFakeTextureDevice's textures. So the first two cases run in Release too,
+// and join the nightly's registry filter as new figures at M8 (N8), judged by RelativePerf from M9a; the third loads from
+// a warm DDC through the dev hosts' path.
 //
 // - SixtyFourCookedTexturesLoadThroughThePool: 64 synthetic 256x256 textures (three chunks each), one untimed warm-up pass
 //   (the files in the OS cache), then the median of 5 passes, each a new manager and a new fake-device pool; a pass is one
-//   claim (Request) per texture and frames - the full Pump, then the GPU tick - until every texture is published.
+//   claim (Request) per texture and frames - the full Pump, then the GPU tick - until every texture is published, the main
+//   thread sleeping on the worker pool's completion event (as PumpUntil waits) after a frame that moved nothing.
 //   Figures: FinalizeUsPerTexture (the time inside frt.Texture's Finalize, which hands the texture to the pool; the mesh
 //   rule "Finalize <= 0.2 ms whatever the size" reported as its target), IssueUsPerTexture (the GPU ticks' time per
 //   texture - issue, the dispatcher's and the backend's Issue, publication - less the fake device's own calls, which
@@ -17,19 +19,35 @@
 // - IdlePumpWithTwoHundredResidentTextures: 200 small textures published, then the median of 1000 idle frames - the full
 //   Pump, which ticks the pool's CPU side, and the GPU tick (IdlePumpUs): what every frame now pays for the pool, which
 //   StreamableBenchmarkTest.IdlePump* never sees (it builds no renderer).
+// - SixtyFourTexturesLoadThroughThePoolFromAWarmDdc (dev only: a warm DDC is the dev hosts' path; Release skips it, Debug
+//   runs a fifth of the set and judges nothing, FixtureSize; never in the nightly): 64 synthetic 256x256 images (32-bit
+//   TGAs of seeded noise, which the Texture importer claims), each with its meta, under a non-ASCII scratch project with a
+//   DDC of its own, built once through the real Texture builder (K8b) - the first pass, cold, which builds every texture
+//   on the build service's workers - then one untimed warm-up pass and the median of 5 passes. Each pass is a new stage of
+//   the dev hosts' path: the registry scanned, the build service over the project's BuildState and the DDC, the DDC chunk
+//   source, the dispatcher over the blocking backend the fake wraps, a manager whose frt.Texture is the timed loader, and
+//   a new fake-device pool; then the pass is the cooked case's claims and frames.
+//   Figures: LoadMs, MainThreadUsPerTexture (the main thread's CPU time inside LoadMs, per texture: the requests with the
+//   Ensure fast path, the Pumps and the GPU ticks, less the test doubles' calls on it - the blocking backend reads before
+//   its Issue returns, the fake's GPU writes and the fake device's calls - which DoublesUsPerTexture reports),
+//   FinalizeUsPerTexture and IssueUsPerTexture as above. Every warm pass checks the warm start (decision 31): each texture
+//   a main-thread state hit (StateHits = the count, WorkerStateHits, Steps and Builds 0) with no image decoded; every pass
+//   checks that every texture published and that the last one's mips on the fake GPU are the kernel's mips of its image.
+//   It writes 64 images, 64 metas and the DDC's values and records (326 files in all), over the ~200-file rule because
+//   decision 41 fixes the set at 64; about 0.6 s in Development.
 //
 // Guards: none yet. Decision 42's guards are set by the orchestrator from its runs on the merged tip (three whole
-// Development and Release Core-Test runs, ten runs alone), in a named commit; until then each figure is reported, and
-// FinalizeUsPerTexture shows the target.
-// (The warm-DDC case, SixtyFourTexturesLoadThroughThePoolFromAWarmDdc, builds through the real Texture builder and arrives
-// once K8 is merged.)
+// Development and Release Core-Test runs, ten runs alone; the warm-DDC case from Development runs only), in a named
+// commit; until then each figure is reported, and FinalizeUsPerTexture shows the target.
 #include <gtest/gtest.h>
 
 #if !defined(FRT_HEADLESS)
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -39,12 +57,22 @@
 #include <vector>
 
 #include "TestCommon.h"
+#include "TestProcess.h"
 #include "Assets/BenchmarkBudget.h"
+#include "Assets/Rules/RulesTestUtils.h"
+#include "Assets/Runtime/DataAssetFixture.h"
 #include "Assets/Runtime/FakeCatalog.h"
 #include "Assets/Runtime/FakeIoBackend.h"
 #include "Graphics/FakeTextureDevice.h"
 
+#include "Assets/AssetRegistry.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Catalog/RegistryCatalog.h"
+#include "Assets/DerivedDataCache.h"
+#include "Assets/Io/DdcChunkSource.h"
+#include "Assets/Pipeline/BuildService.h"
+#include "Assets/Pipeline/Builders/TextureKernel.h"
+#include "BuildConfig.h"
 #include "Assets/Catalog/CookedRegistry.h"
 #include "Assets/Cook/ChunkWriter.h"
 #include "Assets/Cook/CookedRegistryWriter.h"
@@ -67,6 +95,7 @@
 using namespace frt;
 using namespace frt::assets;
 using bench::CheckBudget;
+using bench::FixtureSize;
 using bench::SBudget;
 
 
@@ -149,6 +178,38 @@ public:
 
 	test::CFakeTextureDevice Device;
 	double Seconds = 0.0;
+};
+
+// The I/O backend the dispatcher sees, timed: it forwards every call to the fake (which wraps the blocking backend) and
+// sums what Issue takes on the main thread - the blocking backend's reads, done before Issue returns, and the fake's GPU
+// writes: the test doubles' I/O, which a host's DirectStorage backend does on its own threads.
+class CTimedIoBackend final : public platform::IIoBackend
+{
+public:
+	explicit CTimedIoBackend (platform::IIoBackend& InInner)
+		: Inner(InInner)
+	{
+	}
+
+	FStringView GetName () const noexcept override { return Inner.GetName(); }
+	uint32 GetMaxReadBytes () const override { return Inner.GetMaxReadBytes(); }
+	platform::HIoFile OpenFile (FStringView Path, FString* OutError = nullptr) override { return Inner.OpenFile(Path, OutError); }
+	void CloseFile (platform::HIoFile File) override { Inner.CloseFile(File); }
+	void AttachGpuDevice (void* NativeDevice) override { Inner.AttachGpuDevice(NativeDevice); }
+	platform::HIoBatch Issue (std::span<const platform::SIoRead> Reads, std::span<const uint32> GroupEnds, platform::EIoPriority Priority,
+		platform::IIoCompletionSink& Sink) override
+	{
+		const double start = NowSeconds();
+		const platform::HIoBatch batch = Inner.Issue(Reads, GroupEnds, Priority, Sink);
+		IssueSeconds += NowSeconds() - start;
+		return batch;
+	}
+	void Cancel (uint64 TagMask, uint64 TagValue) override { Inner.Cancel(TagMask, TagValue); }
+	bool GetGpuFence (platform::HIoBatch Batch, platform::SNativeFence& Out) const override { return Inner.GetGpuFence(Batch, Out); }
+	platform::SIoBackendStats GetStats () const override { return Inner.GetStats(); }
+
+	platform::IIoBackend& Inner;
+	double IssueSeconds = 0.0;   // main thread
 };
 
 /**
@@ -249,46 +310,134 @@ private:
 	static inline std::atomic<uint32> NextRoot { 0u };
 };
 
+#if FRT_WITH_DEV_TOOLS
 /**
- * One run of the package's texture path over a cook: a slot table, the blocking backend wrapped by the fake (whose GPU
- * writes land in the fake device), the loose source, the dispatcher, a manager over the registry whose frt.Texture is the
- * timed loader, and the pool registered, attached and installed - the renderer's set-up (decision 5), torn down as its
- * detach does (decision 16).
+ * The warm-DDC case's project: Count images of Size x Size (32-bit TGAs of seeded noise) with their metas under a non-ASCII
+ * scratch project, rule files at both roots, and a DDC of its own (never the machine's), opened for the project's life.
+ * The last image's kernel mips (decoded here once, before any pass counts the images decoded) are what its texture on the
+ * fake GPU must hold.
+ */
+class CWarmTextureProject
+{
+public:
+	CWarmTextureProject (uint32 InCount, uint32 Size)
+		: Tree(FString::Format("Текстури 纹理 DDC {}", NextTree.fetch_add(1u)).View())
+		, Count(InCount)
+	{
+		Tree.WriteEngineRules("FormatVersion: 1\n");
+		Tree.WriteProjectRules("FormatVersion: 1\n");
+		std::error_code ec;
+		std::filesystem::create_directories(Tree.Tree.ProjectContent() / FStringView("Текстури").ToPath(), ec);
+		std::vector<uint8> last;
+		for (uint32 i = 0u; i < Count; ++i)
+		{
+			SGuid guid;
+			guid.Bytes[0] = 0x7Eu;
+			guid.Bytes[1] = 0x5Du;
+			std::memcpy(guid.Bytes + 4u, &i, sizeof(i));
+			guid.Bytes[15] = 0x02u;
+			Ids.push_back(MakeAssetId64(SAssetId { guid, 0u }));
+			const std::filesystem::path image = Tree.Tree.ProjectContent() / FString::Format("Текстури/Т{:02}.tga", i).ToPath();
+			const std::vector<uint8> tga = MakeNoiseTga(Size, i + 1u);
+			const FString meta = FString::Format("FormatVersion: 1\nGuid: {}\n", guid.ToString());
+			bWritten = platform::WriteFileBytes(image, tga) && platform::WriteFileBytes(std::filesystem::path(image) += ".meta", meta.View().AsBytes())
+				&& bWritten;
+			if (i + 1u == Count)
+			{
+				last = tga;
+			}
+		}
+		STextureImage image;
+		FString error;
+		EXPECT_TRUE(DecodeTextureImage(last, image, error)) << error.CStr();
+		EXPECT_TRUE(BuildTextureMips(image, ETextureColorSpace::Srgb, STextureMipOptions {}, LastMips));
+		EXPECT_TRUE(Ddc.Open(Tree.Tree.Root / FStringView("Кеш DDC 缓存").ToPath(), &error)) << error.CStr();
+	}
+
+	~CWarmTextureProject () { Ddc.Close(); }
+
+	CWarmTextureProject (const CWarmTextureProject&) = delete;
+	CWarmTextureProject& operator= (const CWarmTextureProject&) = delete;
+
+	[[nodiscard]] assets::CMountTable Resolve () const { return Tree.Resolve(); }
+	[[nodiscard]] std::filesystem::path GetProjectDir () const { return Tree.Tree.ProjectDir(); }
+
+	test::rules::CRulesTree Tree;   // removed with the project
+	uint32 Count = 0u;
+	std::vector<SAssetId64> Ids;    // image I's id at index I
+	STextureMips LastMips;
+	CDerivedDataCache Ddc;
+	bool bWritten = true;
+
+private:
+	// An uncompressed 32-bit TGA of Size x Size RGBA8 noise (an LCG: the same bytes on every machine; rows top to bottom).
+	static std::vector<uint8> MakeNoiseTga (uint32 Size, uint32 Seed)
+	{
+		std::vector<uint8> tga = { 0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, static_cast<uint8>(Size), static_cast<uint8>(Size >> 8u),
+			static_cast<uint8>(Size), static_cast<uint8>(Size >> 8u), 32u, 0x28u };
+		tga.reserve(tga.size() + static_cast<size_t>(Size) * Size * 4u);
+		uint32 state = Seed * 2654435761u + 1u;
+		for (size_t i = 0u; i < static_cast<size_t>(Size) * Size * 4u; ++i)
+		{
+			state = state * 1664525u + 1013904223u;
+			tga.push_back(static_cast<uint8>(state >> 24u));
+		}
+		return tga;
+	}
+
+	static inline std::atomic<uint32> NextTree { 0u };
+};
+#endif
+
+/**
+ * One run of a host's texture path: a slot table, the blocking backend wrapped by the fake (whose GPU writes land in the
+ * fake device), a chunk source, the dispatcher, a manager whose frt.Texture is the timed loader, and the pool registered,
+ * attached and installed - the renderer's set-up (decision 5), torn down as its detach does (decision 16). Over a cook:
+ * the package's path (the loose source, the cooked registry). Over a warm project (dev): a new stage of the dev hosts'
+ * path - the registry scanned, the DDC chunk source, the build service over the project's BuildState and DDC, and the
+ * manager over both.
  */
 class CTextureRun
 {
 public:
 	explicit CTextureRun (CCookedTextures& Cook)
 		: Pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT TextureBench" })
-		, Source(Cook.Registry, Cook.GetContent())
-		, Dispatcher(Fake, Source, Pool, &Heap)
+		, Source(std::make_unique<CLooseChunkSource>(Cook.Registry, Cook.GetContent()))
+		, Dispatcher(Io, *Source, Pool, &Heap)
 	{
-		Blocking = platform::CreateBlockingIoBackend();
-		Fake.SetInner(Blocking.get());
-		Table.StartUp();
-		// The process registry's order up to frt.Texture (the mounted registry's indices), the timed loader in its place.
-		const CAssetTypeRegistry& core = CAssetTypeRegistry::Get();
-		for (uint32 index = 0u; index < static_cast<uint32>(EAssetTypeIndex::Texture); ++index)
-		{
-			SAssetTypeInfo info;
-			info.Name = core.Get(static_cast<EAssetTypeIndex>(index)).Name;
-			(void)Types.Register(info);
-		}
-		(void)Types.Register(Timed.GetInfo());
-		SStreamableDesc desc;
-		desc.Catalog = &Cook.Registry;
-		desc.Dispatcher = &Dispatcher;
-		desc.AssetTypes = &Types;
-		desc.WorkerPool = &Pool;
-		desc.Heap = &Heap;
-		Manager = std::make_unique<CStreamableManager>(desc);
-		TexturePool.Initialize(Device);
-		Engine().RegisterPool(TexturePool);
-		Engine().AttachGpuDevice(&DeviceToken);
-		TexturePool.Attach(Engine().GetIoDispatcher(), SGpuResidencyDesc {});
-		Installed.emplace(TexturePool);
-		Render.ExternalWaits = &Waits;
+		Start(Cook.Registry, nullptr);
 	}
+
+#if FRT_WITH_DEV_TOOLS
+	explicit CTextureRun (CWarmTextureProject& Project)
+		: Pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT TextureBench" })
+		, Source(std::make_unique<CDdcChunkSource>(Project.Ddc.GetRoot()))
+		, Dispatcher(Io, *Source, Pool, &Heap)
+	{
+		SAssetRegistryDesc registryDesc;
+		registryDesc.Mounts = std::make_shared<const CMountTable>(Project.Resolve());
+		registryDesc.Pool = &Pool;
+		Registry = std::make_unique<CAssetRegistry>(std::move(registryDesc));
+		Registry->Start();
+		const bool bScanned = Registry->WaitForInitialScan(WaitSeconds)
+			&& test::WaitUntil([this] { Pool.PumpCompletions(); Registry->Pump(); return Registry->IsIdle(); }, std::chrono::seconds(20));
+		EXPECT_TRUE(bScanned) << "the registry's scan of the project did not end";
+		Catalog = std::make_unique<CRegistryCatalog>(*Registry);
+		SBuildServiceDesc serviceDesc;
+		serviceDesc.Ddc = &Project.Ddc;
+		serviceDesc.Registry = Registry.get();
+		serviceDesc.Pool = &Pool;
+		serviceDesc.ChunkSource = static_cast<CDdcChunkSource*>(Source.get());
+		serviceDesc.Dispatcher = &Dispatcher;
+		serviceDesc.Heap = &Heap;
+		serviceDesc.StateRoot = Project.GetProjectDir();
+		serviceDesc.bWriter = true;   // one stage at a time: the cold pass appends the BuildState every later one reads
+		FString error;
+		Service = CreateBuildService(serviceDesc, &error);
+		EXPECT_NE(Service, nullptr) << error.CStr();
+		Start(*Catalog, Service.get());
+	}
+#endif
 
 	~CTextureRun ()
 	{
@@ -304,7 +453,14 @@ public:
 		(void)Dispatcher.DrainCompletions([] (SIoGroupResult&) {});
 		Pool.CancelAllAndDrain();
 		Manager.reset();
+		// The dev stage's parts in the stage's order (M6 decision 50): the service, the catalog, then the registry.
+		Service.reset();
+		Catalog.reset();
 		(void)Dispatcher.DrainCompletions([] (SIoGroupResult&) {});
+		if (Registry != nullptr)
+		{
+			Registry->ShutDown();
+		}
 		(void)Table.ShutDown();
 		EXPECT_EQ(Fake.ViolationCount(), 0u);
 	}
@@ -325,7 +481,10 @@ public:
 		Waits.clear();
 	}
 
-	// Claims every id and runs frames until each is published; false after WaitSeconds.
+	// Claims every id and runs frames until each is published; false after WaitSeconds. After a frame that moved nothing
+	// (no Finalize, nothing issued, published or claimed), the main thread sleeps on the worker pool's completion event -
+	// which a finished decode, a CPU read's group and a GPU batch's report each wake (decision 53) - for at most 2 ms, as
+	// CStreamableManager::PumpUntil waits, instead of spinning frames: so the main thread's CPU time is the frames' work.
 	bool LoadAll (std::span<const SAssetId64> Ids)
 	{
 		for (const SAssetId64 id : Ids)
@@ -333,13 +492,23 @@ public:
 			Handles.push_back(Manager->Request(std::span<const SAssetId64>(&id, 1u), ELoadPriority::Normal));
 		}
 		const double deadline = NowSeconds() + WaitSeconds;
+		const auto progress = [&] ()
+		{
+			const STexturePoolStats stats = TexturePool.GetStats();
+			return std::array<uint64, 4> { Timed.Finalizes, stats.Claimed + stats.Published, stats.StagingBytes, stats.PendingCount };
+		};
 		while (!(TexturePool.IsIdle() && Manager->IsIdle() && TexturePool.GetStats().Published == Ids.size()))
 		{
 			if (NowSeconds() > deadline)
 			{
 				return false;
 			}
+			const std::array<uint64, 4> before = progress();
 			Frame();
+			if (progress() == before)
+			{
+				(void)Pool.WaitForCompletions(0.002);
+			}
 		}
 		return true;
 	}
@@ -347,11 +516,15 @@ public:
 	// Declared first, destroyed last: the blocks go back into it; the fake before any destination (liveness).
 	CAssetHeap Heap;
 	test::CFakeIoBackend Fake;
+	CTimedIoBackend Io { Fake };   // what the dispatcher issues through
 	std::unique_ptr<platform::IIoBackend> Blocking;
 	CSlotTable Table { 64u * 1024u };
 	jobs::CWorkerPool Pool;
-	CLooseChunkSource Source;
+	std::unique_ptr<CAssetRegistry> Registry;   // the dev stage's (null over a cook)
+	std::unique_ptr<IChunkSource> Source;
 	CIoDispatcher Dispatcher;
+	std::unique_ptr<CRegistryCatalog> Catalog;  // the dev stage's
+	std::unique_ptr<CBuildService> Service;     // the dev stage's
 	CTimedTextureType Timed;
 	CAssetTypeRegistry Types;
 	std::unique_ptr<CStreamableManager> Manager;
@@ -364,6 +537,38 @@ public:
 	uint64 FrameNumber = 0u;
 	double TickSeconds = 0.0;
 	int DeviceToken = 0;
+
+private:
+	// The manager over the catalog Assets (and Builds, the dev stage's build service), then the pool, as the renderer attaches it.
+	void Start (ICatalog& Assets, IBuildProvider* Builds)
+	{
+		Blocking = platform::CreateBlockingIoBackend();
+		Fake.SetInner(Blocking.get());
+		Table.StartUp();
+		// The process registry's order up to frt.Texture (the mounted registry's indices), the timed loader in its place.
+		const CAssetTypeRegistry& core = CAssetTypeRegistry::Get();
+		for (uint32 index = 0u; index < static_cast<uint32>(EAssetTypeIndex::Texture); ++index)
+		{
+			SAssetTypeInfo info;
+			info.Name = core.Get(static_cast<EAssetTypeIndex>(index)).Name;
+			(void)Types.Register(info);
+		}
+		(void)Types.Register(Timed.GetInfo());
+		SStreamableDesc desc;
+		desc.Catalog = &Assets;
+		desc.Dispatcher = &Dispatcher;
+		desc.BuildProvider = Builds;
+		desc.AssetTypes = &Types;
+		desc.WorkerPool = &Pool;
+		desc.Heap = &Heap;
+		Manager = std::make_unique<CStreamableManager>(desc);
+		TexturePool.Initialize(Device);
+		Engine().RegisterPool(TexturePool);
+		Engine().AttachGpuDevice(&DeviceToken);
+		TexturePool.Attach(Engine().GetIoDispatcher(), SGpuResidencyDesc {});
+		Installed.emplace(TexturePool);
+		Render.ExternalWaits = &Waits;
+	}
 };
 }
 
@@ -442,6 +647,107 @@ TEST(TextureStreamingBenchmarkTest, IdlePumpWithTwoHundredResidentTextures)
 	EXPECT_TRUE(run.TexturePool.IsIdle());
 	CheckBudget(Prefix, "IdlePumpUs", Median(idle), SBudget {}, "us",
 		"(median of 1000 frames: the full Pump and the GPU tick, 200 textures published, nothing to do)");
+}
+
+TEST(TextureStreamingBenchmarkTest, SixtyFourTexturesLoadThroughThePoolFromAWarmDdc)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "a warm DDC is the dev hosts' path: the registry, the build service and the Texture builder are dev tools";
+#else
+	FRT_TEST_MEMORY_POOL();
+	const uint32 count = FixtureSize(64u);
+	constexpr uint32 Passes = 5u;
+	CWarmTextureProject project(count, 256u);
+	ASSERT_TRUE(project.bWritten);
+	ASSERT_TRUE(project.Ddc.IsOpen());
+	std::vector<double> loadMs;
+	std::vector<double> mainThreadUs;
+	std::vector<double> doublesUs;
+	std::vector<double> finalizeUs;
+	std::vector<double> issueUs;
+	double coldMs = 0.0;
+	double warmUpMs = 0.0;
+	// Pass 0 builds every texture (cold); pass 1 is the warm-up (the DDC's files into the OS cache); passes 2-6 are timed.
+	for (uint32 pass = 0u; pass < Passes + 2u; ++pass)
+	{
+		SCOPED_TRACE(FString::Format("pass {}", pass).CStr());
+		CTextureRun run(project);
+		ASSERT_NE(run.Service, nullptr);
+		const uint64 decodedBefore = GetImagesDecodedCount();
+		const double cpuStart = test::dataset::GetThreadCpuSeconds();
+		const double start = NowSeconds();
+		ASSERT_TRUE(run.LoadAll(project.Ids));
+		const double seconds = NowSeconds() - start;
+		const double cpuSeconds = test::dataset::GetThreadCpuSeconds() - cpuStart;
+		ASSERT_EQ(run.Timed.Finalizes, count);
+		const STexturePoolStats stats = run.TexturePool.GetStats();
+		EXPECT_EQ(stats.Failed, 0u);
+		EXPECT_EQ(stats.IssueOrderBreaks, 0u);
+		const SBuildServiceCounters counters = run.Service->GetCounters();
+		if (pass == 0u)
+		{
+			EXPECT_EQ(counters.Builds, count) << "the cold pass builds every texture through the Texture builder";
+			EXPECT_EQ(GetImagesDecodedCount() - decodedBefore, count);
+		}
+		else
+		{
+			EXPECT_EQ(counters.StateHits, count) << "a warm texture step is a main-thread state hit (decision 25)";
+			EXPECT_EQ(counters.WorkerStateHits, 0u);
+			EXPECT_EQ(counters.Steps, 0u);
+			EXPECT_EQ(counters.Builds, 0u);
+			EXPECT_EQ(GetImagesDecodedCount(), decodedBefore) << "a warm start decodes no image (decision 31)";
+		}
+		// The last texture's bytes on the fake GPU: every mip the kernel's mip of its image.
+		const test::CFakeTextureDevice::STexture* const gpu = run.Device.Device.FindBySrv(run.TexturePool.GetSrv(run.Handles.back().GetSlot()));
+		ASSERT_NE(gpu, nullptr);
+		ASSERT_EQ(project.LastMips.Mips.size(), 9u);
+		for (uint32 mip = 0u; mip < project.LastMips.Mips.size(); ++mip)
+		{
+			EXPECT_TRUE(gpu->Gpu->ReadTight(mip) == project.LastMips.Mips[mip]) << "mip " << mip;
+		}
+		if (pass == 0u)
+		{
+			coldMs = seconds * 1e3;
+			continue;
+		}
+		if (pass == 1u)
+		{
+			warmUpMs = seconds * 1e3;
+			continue;
+		}
+		// The test doubles' calls on the main thread: the blocking backend's reads and the fake's GPU writes inside Issue, and
+		// the fake device's calls (they allocate and zero each texture's memory).
+		const double doublesSeconds = run.Io.IssueSeconds + run.Device.Seconds;
+		loadMs.push_back(seconds * 1e3);
+		mainThreadUs.push_back(cpuStart >= 0.0 && cpuSeconds >= 0.0 ? (cpuSeconds - doublesSeconds) * 1e6 / count : -1.0);
+		doublesUs.push_back(doublesSeconds * 1e6 / count);
+		finalizeUs.push_back(run.Timed.FinalizeSeconds * 1e6 / count);
+		issueUs.push_back((run.TickSeconds - run.Device.Seconds) * 1e6 / count);
+	}
+	CheckBudget(Prefix, "LoadMs", Median(loadMs), SBudget {}, "ms",
+		"(median of 5 passes, each a new stage over the warm BuildState and DDC: the claims to every texture published, 256x256 each)");
+	if (Median(mainThreadUs) >= 0.0)
+	{
+		CheckBudget(Prefix, "MainThreadUsPerTexture", Median(mainThreadUs), SBudget {}, "us",
+			"(median of 5 passes: the main thread's CPU time, less the test doubles' calls on it)");
+		CheckBudget(Prefix, "DoublesUsPerTexture", Median(doublesUs), SBudget {}, "us",
+			"(median of 5 passes: those calls - the blocking reads, the fake's GPU writes and the fake device - not the engine's cost)", false);
+	}
+	else
+	{
+		std::printf("%s MainThreadUsPerTexture not measured: no thread clock on this platform\n", Prefix);
+	}
+	CheckBudget(Prefix, "FinalizeUsPerTexture", Median(finalizeUs), SBudget { 200.0 }, "us",
+		"(median of 5 passes: frt.Texture's Finalize, the pool's Admit included; target: the mesh rule's 0.2 ms)");
+	CheckBudget(Prefix, "IssueUsPerTexture", Median(issueUs), SBudget {}, "us",
+		"(median of 5 passes: the GPU ticks per texture, less the fake device's calls)");
+	std::printf("%s %u textures: cold pass (every texture built) %.1f ms, warm-up %.1f ms; passes (ms):", Prefix, count, coldMs, warmUpMs);
+	for (const double ms : loadMs)
+	{
+		std::printf(" %.2f", ms);
+	}
+	std::printf("\n");
+#endif
 }
 
 #endif
