@@ -17,7 +17,9 @@
 #include "Assets/Types/DataTable.h"
 #include "Assets/Types/MaterialType.h"
 #include "Assets/Types/RawType.h"
+#include "Assets/Types/TextureType.h"
 #include "Graphics/Render/MaterialData.h"
+#include "Graphics/Render/TextureAsset.h"
 #include "Log/Log.h"
 #include "Reflect/ReflectedAccess.h"
 #include "Reflect/TreeWalkers.h"
@@ -38,6 +40,17 @@
 // key paths (MaterialLeafPaths), the live object's Version and address - and is rebuilt when the live Version or the
 // installed bridge changes, not only the slot's ContentVersion (a default registered after the first Finalize re-applies
 // without a new payload, decision 4). The copy keeps nothing of the bridge past the call.
+//
+// A texture slot (frt.Texture, M8; piece V8) shows its payload - graphics::STexture: size, mips, colour space, format, mean
+// colour, tight and footprint bytes - and, in the note's second line, the installed GpuTextures pool's state for it through
+// assets::ITexturePool::GetSlotState (queued, written, published, the SRV, the bytes the pool charges it), the only way code
+// outside the renderer reaches the pool. A reload's shadow asks for its owner's entry (LoadPipeline.h's OwnerOf: the pool
+// admits a shadow's texture as its owner's replacement, decision 19), and shows the payload its load finalized, which waits
+// there for the swap while its slot serves the placeholder. The bytes are the pool's charge for the slot
+// (Admit to Remove, a pending replacement's included; CGpuTexturePool::GetResidentBytes sums them), not the published-only
+// STexturePoolStats::ResidentBytes; the window's stats show both. The view is rebuilt when the pool's state for the slot or
+// the installed pool changes, not only the slot's payload or state: a texture is Ready (CPU-finalized) long before it
+// publishes.
 namespace frt::ui
 {
 using assets::CSlotTable;
@@ -132,6 +145,77 @@ constexpr FStringView RawTypeName = "frt.Raw";
 		}
 	}
 	return text.IsEmpty() ? FString("no field") : text;
+}
+
+[[nodiscard]] bool IsTextureSlot (const CStreamableManager::SImpl& Impl, HAsset Slot) noexcept
+{
+	return GetAssetTypeName(Impl, Slot) == FStringView(assets::TextureTypeName);
+}
+
+// A resident texture slot's payload, else null (a placeholder, another type, a slot that went). A reload's shadow serves the
+// placeholder from its slot and keeps its finalized payload in its load until the swap (LoadPipeline.h: bSwapReady): that one.
+// Main thread.
+[[nodiscard]] const graphics::STexture* FindTexturePayload (const CStreamableManager::SImpl& Impl, HAsset Slot) noexcept
+{
+	if (!Impl.Table.IsLive(Slot) || !IsResidentState(Impl.Table.GetState(Slot)) || !IsTextureSlot(Impl, Slot))
+	{
+		return nullptr;
+	}
+	if (const assets::SSlotLoad* const load = Impl.LoadOf(Slot); load != nullptr && load->ShadowOf.IsValid())
+	{
+		return load->bSwapReady ? static_cast<const graphics::STexture*>(load->Payload) : nullptr;
+	}
+	const void* const payload = Impl.Table.GetPayload(Slot);
+	return payload != nullptr && payload != CSlotTable::GetUnboundSentinel() ? static_cast<const graphics::STexture*>(payload) : nullptr;
+}
+
+[[nodiscard]] FStringView GetTextureFormatName (assets::ETextureFormat Format) noexcept
+{
+	switch (Format)
+	{
+		case assets::ETextureFormat::Rgba8Unorm: return "Rgba8Unorm";
+	}
+	return "?";
+}
+
+[[nodiscard]] bool IsSameTextureState (const assets::STexturePoolSlotState& A, const assets::STexturePoolSlotState& B) noexcept
+{
+	return A.bQueued == B.bQueued && A.bWritten == B.bWritten && A.bPublished == B.bPublished && A.Srv == B.Srv && A.Bytes == B.Bytes;
+}
+
+// "256x128, 9 mip(s), Srgb, Rgba8Unorm, mean colour (0.004, 0.250, 0.500, 1.000); 174752 tight bytes, 196608 footprint bytes".
+[[nodiscard]] FString DescribeTexturePayload (const graphics::STexture& Texture)
+{
+	return FString::Format("{}x{}, {} mip(s), {}, {}, mean colour ({:.3f}, {:.3f}, {:.3f}, {:.3f}); {} tight bytes, {} footprint bytes", Texture.Width,
+		Texture.Height, Texture.MipCount, assets::GetTextureColorSpaceName(Texture.ColorSpace), GetTextureFormatName(Texture.Format), Texture.MeanColor[0],
+		Texture.MeanColor[1], Texture.MeanColor[2], Texture.MeanColor[3], Texture.TightBytes, Texture.FootprintBytes);
+}
+
+// The pool's line: "GpuTextures: queued, written; no SRV; 196608 bytes charged", or why there is none.
+[[nodiscard]] FString DescribeTexturePoolState (const assets::ITexturePool* Pool, const assets::STexturePoolSlotState& State)
+{
+	if (Pool == nullptr)
+	{
+		return "GpuTextures: no GPU pool is installed in this host";
+	}
+	if (IsSameTextureState(State, assets::STexturePoolSlotState {}))
+	{
+		return "GpuTextures: no entry for it";
+	}
+	FString states;
+	const auto add = [&states] (bool bSet, FStringView Name)
+	{
+		if (bSet)
+		{
+			states.AppendFormat("{}{}", states.IsEmpty() ? "" : ", ", Name);
+		}
+	};
+	add(State.bQueued, "queued");
+	add(State.bWritten, "written");
+	add(State.bPublished, "published");
+	const FString srv = State.Srv != assets::STexturePoolSlotState {}.Srv ? FString::Format("SRV {}", State.Srv) : FString("no SRV");
+	return FString::Format("GpuTextures: {}; {}; {} bytes charged", states.IsEmpty() ? FString("not queued, written or published") : states, srv,
+		State.Bytes);
 }
 #endif
 
@@ -249,6 +333,10 @@ struct CLoadedAssetsModel::SImpl
 	// A material slot's view also follows the live object's Version and the installed bridge (0 for any other slot).
 	uint32 ViewMaterialVersion = 0u;
 	uint64 ViewBridgeInstalls = 0u;
+	// A texture slot's view also follows the installed pool and its state for the slot's owner (null and empty for any other).
+	const assets::ITexturePool* ViewTexturePool = nullptr;
+	assets::STexturePoolSlotState ViewTextureState;
+	const graphics::STexture* ViewTexturePayload = nullptr;   // a shadow's comes from its load, not its slot (FindTexturePayload)
 	bool bViewBuilt = false;
 
 	// The last Refresh's manager while it runs, else null.
@@ -274,12 +362,16 @@ struct CLoadedAssetsModel::SImpl
 		ViewState = EAssetState::Registered;
 		ViewMaterialVersion = 0u;
 		ViewBridgeInstalls = 0u;
+		ViewTexturePool = nullptr;
+		ViewTextureState = assets::STexturePoolSlotState {};
+		ViewTexturePayload = nullptr;
 		bViewBuilt = false;
 	}
 
 	void UpdatePayloadView (const CStreamableManager::SImpl& Impl);
 #if FRT_WITH_EDITOR_DATA
 	void UpdateMaterialView (const CStreamableManager::SImpl& Impl, EAssetState State, const reflect::SWalkOptions& Options);
+	void UpdateTextureView (const CStreamableManager::SImpl& Impl, EAssetState State);
 #endif
 };
 
@@ -298,8 +390,14 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 	const bool bMaterial = GetAssetTypeName(Impl, Selection) == MaterialTypeName;
 	const uint32 materialVersion = bMaterial ? GetLiveMaterialVersion(table.GetId64(Selection)) : 0u;
 	const uint64 bridgeInstalls = bMaterial ? assets::GetMaterialBridgeInstallCount() : 0u;
+	const bool bTexture = IsTextureSlot(Impl, Selection);
+	const assets::ITexturePool* const texturePool = bTexture ? assets::GetInstalledTexturePool() : nullptr;
+	const assets::STexturePoolSlotState textureState = texturePool != nullptr ? texturePool->GetSlotState(Impl.OwnerOf(Selection))
+		: assets::STexturePoolSlotState {};
+	const graphics::STexture* const texturePayload = bTexture ? FindTexturePayload(Impl, Selection) : nullptr;
 	if (bViewBuilt && ViewSlot == Selection && ViewPayload == payload && ViewVersion == version && ViewState == state && ViewRow == SelectedRow
-		&& ViewMaterialVersion == materialVersion && ViewBridgeInstalls == bridgeInstalls)
+		&& ViewMaterialVersion == materialVersion && ViewBridgeInstalls == bridgeInstalls && ViewTexturePool == texturePool
+		&& IsSameTextureState(ViewTextureState, textureState) && ViewTexturePayload == texturePayload)
 	{
 		return;
 	}
@@ -312,6 +410,9 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 	ViewRow = SelectedRow;
 	ViewMaterialVersion = materialVersion;
 	ViewBridgeInstalls = bridgeInstalls;
+	ViewTexturePool = texturePool;
+	ViewTextureState = textureState;
+	ViewTexturePayload = texturePayload;
 
 	if (payload == nullptr || payload == CSlotTable::GetUnboundSentinel() || state == EAssetState::Unbound || state == EAssetState::Unloading)
 	{
@@ -323,6 +424,11 @@ void CLoadedAssetsModel::SImpl::UpdatePayloadView (const CStreamableManager::SIm
 	if (bMaterial)
 	{
 		UpdateMaterialView(Impl, state, options);
+		return;
+	}
+	if (bTexture)
+	{
+		UpdateTextureView(Impl, state);
 		return;
 	}
 	// A slot that is not resident serves its type's placeholder (§8.9, decision 23): shown, and named as one.
@@ -423,6 +529,25 @@ void CLoadedAssetsModel::SImpl::UpdateMaterialView (const CStreamableManager::SI
 	MaterialData = entry->Data;
 	Access.emplace(type, &MaterialData, Options);
 	PayloadNote = FString::Format("{}; decides {}; the other fields are {}", head, DescribeDecidedLeaves(entry->PresentMask), rest);
+}
+
+/**
+ * A texture slot's view (M8; piece V8): two lines, its payload (a placeholder while it is not resident: graphics::STexture{},
+ * whose GPU presence is the pool's) and the installed pool's state for it, both read now; no fields (STexture is no reflected
+ * struct). A reload's shadow shows the payload its load finalized (its slot serves the placeholder until the swap) and says
+ * whose entry the pool holds it in: its owner's, whose replacement the shadow's texture is (decision 19). The payload and the
+ * pool's state were read by UpdatePayloadView, which rebuilds the view when either changes.
+ */
+void CLoadedAssetsModel::SImpl::UpdateTextureView (const CStreamableManager::SImpl& Impl, EAssetState State)
+{
+	const graphics::STexture* const texture = ViewTexturePayload;
+	const HAsset owner = Impl.OwnerOf(Selection);
+	const FString payload = texture != nullptr ? FString::Format("{}: {}", assets::TextureTypeName, DescribeTexturePayload(*texture))
+		: owner != Selection ? FString::Format("{}: the reload's data is not finalized yet", assets::TextureTypeName)
+		: FString::Format("placeholder ({}): {}'s empty payload", GetAssetStateName(State), assets::TextureTypeName);
+	const FString reload = owner != Selection ? FString::Format(" (a reload of slot {}: the pool holds its texture as that slot's replacement)", owner.Index)
+		: FString();
+	PayloadNote = FString::Format("{}{}\n{}", payload, reload, DescribeTexturePoolState(ViewTexturePool, ViewTextureState));
 }
 #endif
 
@@ -899,6 +1024,26 @@ void DrawStats (const CLoadedAssetsModel& Model)
 	}
 }
 
+// The installed GpuTextures pool's figures (M8, piece V8; decision 31's textures line): what is published now and its bytes
+// (STexturePoolStats::ResidentBytes, published only), what waits, the staging bytes, the pool's charge against its budget
+// (IResidencyPool::GetResidentBytes: Admit to Remove, pending replacements included), and the counts since it was attached.
+void DrawTexturePool ()
+{
+	const assets::ITexturePool* const pool = assets::GetInstalledTexturePool();
+	if (pool == nullptr)
+	{
+		ImGui::TextDisabled("GpuTextures: no GPU pool is installed.");
+		return;
+	}
+	const assets::STexturePoolStats stats = pool->GetStats();
+	ui::TextUnformatted(FString::Format("GpuTextures: {} published ({:.2f} MiB), {} pending, staging {:.2f} MiB (peak {:.2f}); charged {:.2f} of {:.2f} MiB",
+		stats.ResidentCount, ToMiB(stats.ResidentBytes), stats.PendingCount, ToMiB(stats.StagingBytes), ToMiB(stats.PeakStagingBytes),
+		ToMiB(pool->GetResidentBytes()), ToMiB(pool->GetBudgetBytes())));
+	ui::TextUnformatted(FString::Format("Textures since attach: claimed {}, published {}, replaced {}, failed {}; uploaded {:.2f} MiB; order breaks: "
+		"issue {}, claim {}; report timeouts {}", stats.Claimed, stats.Published, stats.Replaced, stats.Failed, ToMiB(stats.UploadedBytes),
+		stats.IssueOrderBreaks, stats.ClaimOrderBreaks, stats.ReportTimeouts));
+}
+
 void DrawSets (const CLoadedAssetsModel& Model)
 {
 	const std::span<const SLoadedAssetSet> sets = Model.GetSets();
@@ -953,6 +1098,7 @@ void CLoadedAssetsPanel::Draw (CStreamableManager* Manager, bool* bOpen)
 	if (ImGui::CollapsingHeader("Stats", ImGuiTreeNodeFlags_DefaultOpen))
 	{
 		DrawStats(Model);
+		DrawTexturePool();
 	}
 	if (ImGui::CollapsingHeader("Load sets"))
 	{
@@ -1094,6 +1240,14 @@ void CLoadedAssetsPanel::Draw (CStreamableManager* Manager, bool* bOpen)
 			if (ImGui::TreeNodeEx("Payload", ImGuiTreeNodeFlags_DefaultOpen))
 			{
 				ui::TextUnformatted(Model.GetPayloadNote());
+				// A resident texture's mean colour (its cooked header's, which the pool publishes with its SRV), as a swatch.
+				if (const graphics::STexture* texture = Model.HasManager() ? FindTexturePayload(CStreamableManager::SImpl::Of(*Manager), selection) : nullptr)
+				{
+					const float* const mean = texture->MeanColor;
+					ImGui::ColorButton("mean colour", ImVec4(mean[0], mean[1], mean[2], mean[3]), ImGuiColorEditFlags_AlphaPreviewHalf, ImVec2(48.0f, 16.0f));
+					ImGui::SameLine();
+					ImGui::TextDisabled("mean colour");
+				}
 				if (row.AssetType.View() == FStringView("frt.DataTable") && Model.GetPayloadAccess() != nullptr)
 				{
 					int shown = static_cast<int>(Model.GetSelectedRow()) + 1;
