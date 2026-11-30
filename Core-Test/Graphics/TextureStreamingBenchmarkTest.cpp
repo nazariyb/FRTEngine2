@@ -9,9 +9,11 @@
 //   (the files in the OS cache), then the median of 5 passes, each a new manager and a new fake-device pool; a pass is one
 //   claim (Request) per texture and frames - the full Pump, then the GPU tick - until every texture is published.
 //   Figures: FinalizeUsPerTexture (the time inside frt.Texture's Finalize, which hands the texture to the pool; the mesh
-//   rule "Finalize <= 0.2 ms whatever the size" reported as its target), IssueUsPerTexture (the GPU ticks' time: issue,
-//   writes and publication, per texture) and LoadMs (the pass, reported). Each pass checks that every texture published
-//   and that a mip's bytes on the fake GPU are its own.
+//   rule "Finalize <= 0.2 ms whatever the size" reported as its target), IssueUsPerTexture (the GPU ticks' time per
+//   texture - issue, the dispatcher's and the backend's Issue, publication - less the fake device's own calls, which
+//   allocate and zero each texture's memory: what the pool costs, not the fake), DeviceUsPerTexture (those calls,
+//   reported) and LoadMs (the pass, reported). Each pass checks that every texture published and that a mip's bytes on
+//   the fake GPU are its own.
 // - IdlePumpWithTwoHundredResidentTextures: 200 small textures published, then the median of 1000 idle frames - the full
 //   Pump, which ticks the pool's CPU side, and the GPU tick (IdlePumpUs): what every frame now pays for the pool, which
 //   StreamableBenchmarkTest.IdlePump* never sees (it builds no renderer).
@@ -119,6 +121,34 @@ public:
 private:
 	const IAssetType& Inner;
 	SAssetTypeInfo Info;
+};
+
+// The fake device, timed: what its calls take inside the GPU ticks (Create allocates and zeroes the texture's memory).
+class CTimedDevice final : public graphics::ITextureDeviceOps
+{
+public:
+	graphics::STextureGpu Create (const graphics::STextureCreateDesc& Desc) override
+	{
+		const double start = NowSeconds();
+		const graphics::STextureGpu gpu = Device.Create(Desc);
+		Seconds += NowSeconds() - start;
+		return gpu;
+	}
+	void Publish (graphics::STextureGpu Texture, const platform::SNativeFence& Fence, graphics::CRenderContext& Render) override
+	{
+		const double start = NowSeconds();
+		Device.Publish(Texture, Fence, Render);
+		Seconds += NowSeconds() - start;
+	}
+	void Release (graphics::STextureGpu Texture) override
+	{
+		const double start = NowSeconds();
+		Device.Release(Texture);
+		Seconds += NowSeconds() - start;
+	}
+
+	test::CFakeTextureDevice Device;
+	double Seconds = 0.0;
 };
 
 /**
@@ -325,7 +355,7 @@ public:
 	CTimedTextureType Timed;
 	CAssetTypeRegistry Types;
 	std::unique_ptr<CStreamableManager> Manager;
-	test::CFakeTextureDevice Device;
+	CTimedDevice Device;
 	graphics::CGpuTexturePool TexturePool;
 	std::optional<CScopedTexturePool> Installed;
 	graphics::CRenderContext Render;
@@ -348,6 +378,7 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourCookedTexturesLoadThroughThePool)
 	std::vector<double> loadMs;
 	std::vector<double> finalizeUs;
 	std::vector<double> issueUs;
+	std::vector<double> deviceUs;
 	for (uint32 pass = 0u; pass <= Passes; ++pass)
 	{
 		CTextureRun run(cook);
@@ -360,7 +391,7 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourCookedTexturesLoadThroughThePool)
 		EXPECT_EQ(stats.IssueOrderBreaks, 0u);
 		// One texture's bytes on the fake GPU, every mip its own.
 		const uint32 last = Count - 1u;
-		const test::CFakeTextureDevice::STexture* const gpu = run.Device.FindBySrv(run.TexturePool.GetSrv(run.Handles[last].GetSlot()));
+		const test::CFakeTextureDevice::STexture* const gpu = run.Device.Device.FindBySrv(run.TexturePool.GetSrv(run.Handles[last].GetSlot()));
 		ASSERT_NE(gpu, nullptr);
 		for (uint32 mip = 0u; mip < cook.Textures[last].Plan.MipCount; ++mip)
 		{
@@ -372,11 +403,15 @@ TEST(TextureStreamingBenchmarkTest, SixtyFourCookedTexturesLoadThroughThePool)
 		}
 		loadMs.push_back(seconds * 1e3);
 		finalizeUs.push_back(run.Timed.FinalizeSeconds * 1e6 / Count);
-		issueUs.push_back(run.TickSeconds * 1e6 / Count);
+		issueUs.push_back((run.TickSeconds - run.Device.Seconds) * 1e6 / Count);
+		deviceUs.push_back(run.Device.Seconds * 1e6 / Count);
 	}
 	CheckBudget(Prefix, "FinalizeUsPerTexture", Median(finalizeUs), SBudget { 200.0 }, "us",
 		"(median of 5 passes: frt.Texture's Finalize, the pool's Admit included; target: the mesh rule's 0.2 ms)");
-	CheckBudget(Prefix, "IssueUsPerTexture", Median(issueUs), SBudget {}, "us", "(median of 5 passes: the GPU ticks per texture)");
+	CheckBudget(Prefix, "IssueUsPerTexture", Median(issueUs), SBudget {}, "us",
+		"(median of 5 passes: the GPU ticks per texture, less the fake device's calls)");
+	CheckBudget(Prefix, "DeviceUsPerTexture", Median(deviceUs), SBudget {}, "us",
+		"(median of 5 passes: the fake device's calls inside those ticks, not the pool's cost)", false);
 	CheckBudget(Prefix, "LoadMs", Median(loadMs), SBudget {}, "ms", "(median of 5 passes: 64 claims to 64 published, 256x256 each)");
 }
 
