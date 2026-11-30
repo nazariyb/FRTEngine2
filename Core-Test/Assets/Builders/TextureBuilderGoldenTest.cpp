@@ -15,8 +15,8 @@
 // written into the checkout.
 // Development builds all 79 images (237 steps); Debug a subset of 8 covering PNG and JPEG (.jpg and .jpeg), every size
 // class of Demo (4x4, 512, 1024, 2048) and the 4x4 image; Release skips (the builder is dev-only). Over the ~2 s rule by
-// design: this is §16.2's "bit-exact" on real content (Development about 10 s, Debug about 15 s on the 9950X3D; the figure
-// is printed).
+// design: this is §16.2's "bit-exact" on real content (on the 9950X3D, 16 workers: Development 3.5 s for the 237 steps,
+// Debug 1.7 s for the subset's 24; the figure is printed).
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
