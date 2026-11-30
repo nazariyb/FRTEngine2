@@ -170,6 +170,7 @@ Types:
       Compression: { Kind: Enum, Type: frt.TextureCompression }
       MaxSize: { Kind: Int64, Type: int64 }
       Mips: { Kind: Enum, Type: frt.TextureMips }
+      Variants: { Kind: String, Type: string }
   frt.Transform:
     Kind: Custom
     Role: Plain

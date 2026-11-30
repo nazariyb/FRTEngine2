@@ -22,12 +22,37 @@
 namespace frt::assets
 {
 // The bridge's state: one entry per material GUID (by its SAssetId64), node-based so that an entry's address (GetEntry)
-// survives later insertions; the installed raw-file resolver; the ABA test's seam.
+// survives later insertions; each live object's id (FindByLive's reverse map, M8 decision 10: kept wherever an entry gets
+// its live object or loses it); the installed raw-file resolver; the ABA test's seam.
 struct CMaterialBridge::SImpl
 {
 	std::unordered_map<uint64, SMaterialBridgeEntry> Entries;
+	std::unordered_map<const graphics::SMaterial*, uint64> IdsByLive;
 	const IRawFilePaths* RawFilePaths = nullptr;
 	bool bUnloadDropsLive = false;
+
+	// Entry (Id's) gets its live object: a new one, never an address another entry holds.
+	void SetLive (uint64 Id, SMaterialBridgeEntry& Entry, memory::TRefShared<graphics::SMaterial> Live)
+	{
+		Entry.Shared = std::move(Live);
+		[[maybe_unused]] const bool bInserted = IdsByLive.emplace(Entry.Shared.GetRawIgnoringLifetime(), Id).second;
+		frt_assert(bInserted);
+	}
+
+	// Id's entry goes, with its live object's reverse mapping (the ABA test's seam).
+	void DropEntry (uint64 Id)
+	{
+		const auto it = Entries.find(Id);
+		if (it == Entries.end())
+		{
+			return;
+		}
+		if (it->second.Shared)
+		{
+			IdsByLive.erase(it->second.Shared.GetRawIgnoringLifetime());
+		}
+		Entries.erase(it);
+	}
 
 	// A nested class has its enclosing class's access: the material asset type reaches a bridge's state through this.
 	[[nodiscard]] static SImpl& Of (CMaterialBridge& Bridge) noexcept { return *Bridge.Impl; }
@@ -304,7 +329,7 @@ public:
 			CMaterialBridge::SImpl& state = CMaterialBridge::SImpl::Of(*bridge);
 			if (state.bUnloadDropsLive)
 			{
-				state.Entries.erase(Context.Id.Value);
+				state.DropEntry(Context.Id.Value);
 			}
 		}
 	}
@@ -348,7 +373,7 @@ memory::TRefShared<graphics::SMaterial> CMaterialBridge::RegisterDefault (SAsset
 		// The live object, filled with the default (its derived state, its name) until the first Finalize decides more.
 		graphics::SMaterial live;
 		live.SourcePath = SourcePath;
-		entry.Shared = memory::NewShared<graphics::SMaterial>(std::move(live));
+		Impl->SetLive(Id.Value, entry, memory::NewShared<graphics::SMaterial>(std::move(live)));
 		entry.Default = Default;
 		entry.bHasDefault = true;
 		Impl->Recompute(entry);
@@ -377,7 +402,7 @@ memory::TRefShared<graphics::SMaterial> CMaterialBridge::ApplyAsset (SAssetId64 
 	SMaterialBridgeEntry& entry = Impl->Entries[Id.Value];
 	if (!entry.Shared)
 	{
-		entry.Shared = memory::NewShared<graphics::SMaterial>();
+		Impl->SetLive(Id.Value, entry, memory::NewShared<graphics::SMaterial>());
 	}
 	entry.Data = Data;
 	entry.PresentMask = PresentMask;
@@ -404,6 +429,16 @@ const SMaterialBridgeEntry* CMaterialBridge::GetEntry (SAssetId64 Id) const
 {
 	const auto it = Impl->Entries.find(Id.Value);
 	return it != Impl->Entries.end() ? &it->second : nullptr;
+}
+
+const SMaterialBridgeEntry* CMaterialBridge::FindByLive (const graphics::SMaterial* Live) const
+{
+	if (Live == nullptr)
+	{
+		return nullptr;
+	}
+	const auto it = Impl->IdsByLive.find(Live);
+	return it != Impl->IdsByLive.end() ? GetEntry(SAssetId64 { it->second }) : nullptr;
 }
 
 void CMaterialBridge::ForEachLive (TFunctionRef<void (SAssetId64 Id, const SMaterialBridgeEntry& Entry)> Visit) const

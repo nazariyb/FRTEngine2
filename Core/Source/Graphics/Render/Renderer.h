@@ -206,6 +206,10 @@ private:
 	nvrhi::CommandListHandle FrameList;
 	// The frame list's b0 shadows (brief 2.7): zeroed after every open(), shared by the frame's contexts.
 	SRootConstantShadows RootConstants;
+	// The frame's external waits (asset-manager M8 decision 6), shared by the frame's contexts (CRenderContext::
+	// ExternalWaits): drained through IGpuBackend::QueueWaitExternal right before EndFrame executes the frame list, then
+	// cleared; AbandonFrame clears it. Empty until the GpuTextures pool publishes (R8b).
+	std::vector<platform::SNativeFence> ExternalWaits;
 	// Recorded frames since texture streaming was last busy, up to the upload trim's 60 (Q13): BeginRecording
 	// replaces the frame list then, if its upload pool has grown beyond 256 MiB.
 	uint32 StreamingIdleFrames = 0u;

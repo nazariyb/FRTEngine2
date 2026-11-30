@@ -319,6 +319,42 @@ bool DecodeUpstreamSummary (std::span<const uint8> Bytes, SUpstreamSummary& Out)
 	return reader.ReadText(Out.Bucket) && reader.ReadHash(Out.Key) && reader.ReadText(Out.InMemory) && reader.IsAtEnd();
 }
 
+// A stored upstream output a step could not read: the record its summary names is gone or does not parse, or one of its
+// value files fails its raw hash (the DDC deleted what was damaged).
+struct SDamagedUpstream
+{
+	SAssetId64 Id;
+	FString Bucket;
+	hash::SContentHash Key;
+};
+
+/**
+ * The stored upstream outputs steps found unreadable (M8 decision 2). DDC files are written without a flush, so after a
+ * power loss an upstream's BuildState entry can stay current while its record or a value came back zero-filled or torn;
+ * the upstream's state hit hands its summary on without reading either, so only the step that reads them finds out.
+ * Steps add on their workers; the build service takes them on the owner thread and gives each upstream decision 36's
+ * rebuild (CBuildService::SImpl::ApplyUpstreamRepairs).
+ */
+class CDamagedUpstreams
+{
+public:
+	void Add (SDamagedUpstream Upstream)
+	{
+		const std::lock_guard lock(Mutex);
+		Items.push_back(std::move(Upstream));
+	}
+
+	[[nodiscard]] std::vector<SDamagedUpstream> Take ()
+	{
+		const std::lock_guard lock(Mutex);
+		return std::exchange(Items, std::vector<SDamagedUpstream>());
+	}
+
+private:
+	std::mutex Mutex;
+	std::vector<SDamagedUpstream> Items;
+};
+
 
 // ---------------- Plans and outcomes ----------------
 
@@ -357,6 +393,7 @@ struct SStepPlan
 	CDerivedDataCache* Ddc = nullptr;
 	CAssetHeap* Heap = nullptr;
 	CBuildJournal* Journal = nullptr;    // the owner's, else null
+	CDamagedUpstreams* DamagedUpstreams = nullptr;   // the service's: where GetUpstream reports an unreadable upstream output
 	std::optional<SBuildStateEntry> Previous;
 	bool bRetry = false;                 // a Retry cleared the step: a recorded failure builds again
 	bool bBypass = false;                // decision 36's rebuild: neither BuildState nor the DDC is trusted
@@ -510,7 +547,14 @@ public:
 		{
 			if (!record)
 			{
-				bUnreliable = true;   // the record went (a GC): no fact about the inputs, so not worth recording
+				// The record went (a GC), or a power loss left it or a value unreadable behind the upstream's current
+				// BuildState entry (M8 decision 2): no fact about the inputs, so not worth recording. The commit gives the
+				// upstream decision 36's rebuild and runs this step's request again (ApplyUpstreamRepairs).
+				bUnreliable = true;
+				if (Plan.DamagedUpstreams != nullptr)
+				{
+					Plan.DamagedUpstreams->Add(SDamagedUpstream { id64, upstream.Bucket, upstream.Key });
+				}
 				return EInputResult::Failed;
 			}
 			// The upstream writes no such value: an input no later run finds current, so the next build asks again.
@@ -1299,7 +1343,16 @@ struct CBuildService::SImpl
 		bool bDeleteRecord = false;
 		FString DeleteBucket;
 		hash::SContentHash DeleteKey;
+		// The request while Building: its priority, and UpstreamRepairs when it was made. A request that fails after an
+		// upstream repair runs its step again, at most MaxUpstreamRepairRetries times in a row (M8 decision 2).
+		EBuildPriority RequestPriority = EBuildPriority::Visible;
+		uint64 RepairsAtRequest = 0u;
+		uint32 RepairRetries = 0u;
 	};
+
+	// How often in a row a request runs its step again because an upstream it needed was repaired meanwhile: one per
+	// level of a base chain whose records a power loss damaged at once.
+	static constexpr uint32 MaxUpstreamRepairRetries = 3u;
 
 	struct STransientState
 	{
@@ -1334,6 +1387,8 @@ struct CBuildService::SImpl
 	std::map<SAssetId64, std::vector<SDdcValueLocation>> Published;   // stored outputs in the chunk source
 	std::map<SAssetId64, SUnsavedPublication> Unsaved;                // unsaved documents' transient builds in it
 	std::set<SAssetId64> Changed;
+	CDamagedUpstreams DamagedUpstreams;         // reported by steps (GetUpstream), taken by ApplyUpstreamRepairs
+	uint64 UpstreamRepairs = 0u;                // upstream repairs given so far (owner thread)
 	uint64 CheckedBuilderRevision = 0u;         // the builder registry's revision NoteModuleRebuilds last looked at
 	SBuildServiceCounters Counters;
 	std::atomic<void (*) (const SBuildStepId&)> ReadSourceHook { nullptr };
@@ -1487,6 +1542,7 @@ struct CBuildService::SImpl
 		plan.Ddc = Desc.Ddc;
 		plan.Heap = &GetHeap();
 		plan.Journal = bLogsOpen && !bQuiesced ? &Journal : nullptr;
+		plan.DamagedUpstreams = &DamagedUpstreams;
 		plan.VerifyPercent = Desc.VerifyPercent;
 		plan.ReadSourceHook = &ReadSourceHook;
 
@@ -1661,6 +1717,18 @@ struct CBuildService::SImpl
 			{
 				return std::nullopt;
 			}
+			// An upstream whose stored output a step found unreadable takes its repair here (ApplyUpstreamRepairs): its own
+			// Ensure would, but a step that only needs it is resolved without one, and nothing commits it.
+			if (const auto state = Assets.find(*id); state != Assets.end() && state->second.bBypass)
+			{
+				SStepPlan& p = plan.Run->Plan;
+				p.bBypass = true;
+				p.bDeleteRecord = state->second.bDeleteRecord;
+				p.DeleteBucket = state->second.DeleteBucket;
+				p.DeleteKey = state->second.DeleteKey;
+				state->second.bBypass = false;
+				state->second.bDeleteRecord = false;
+			}
 			run = std::move(plan.Run);
 		}
 		else
@@ -1833,6 +1901,37 @@ struct CBuildService::SImpl
 		}
 	}
 
+	/**
+	 * Gives every stored upstream output a step found unreadable (CDamagedUpstreams) decision 36's rebuild, as
+	 * ReportReadFailure does for an asset whose own read failed (M8 decision 2): its next step - its own Ensure's, or the one
+	 * Resolve plans for a step that needs it - trusts neither BuildState nor the DDC, deletes the record its summary named
+	 * and overwrites every value file it writes. An upstream whose own step runs now is left to that step. Owner thread.
+	 */
+	void ApplyUpstreamRepairs ()
+	{
+		for (SDamagedUpstream& damaged : DamagedUpstreams.Take())
+		{
+			SAssetState& state = Assets[damaged.Id];
+			if (state.Status == EAssetStatus::Building || (state.bBypass && state.DeleteKey == damaged.Key))
+			{
+				continue;
+			}
+			++Counters.Misses;
+			++UpstreamRepairs;
+			state.bBypass = true;
+			state.bDeleteRecord = true;
+			state.DeleteBucket = std::move(damaged.Bucket);
+			state.DeleteKey = damaged.Key;
+			FString name = ToHex64(damaged.Id.Value);
+			SAssetData data;
+			if (const std::optional<SRecordId> record = Desc.Registry->Live().Find(damaged.Id); record && Desc.Registry->Live().GetRecord(*record, data))
+			{
+				name = data.MountPath;
+			}
+			log::Info(log::Assets, "build: the stored output of {} is not readable from the DDC: it builds again for the steps that need it", name);
+		}
+	}
+
 	// The commit of a Store step's request (owner thread, inside the scheduler's Tick).
 	void CommitStore (SAssetId64 Id, const FString& Key, const SBuildOutcome& Outcome)
 	{
@@ -1840,6 +1939,7 @@ struct CBuildService::SImpl
 		const std::shared_ptr<SStepRun> run = runIt != Runs.end() ? runIt->second : nullptr;
 		SAssetState& state = Assets[Id];
 		state.Request = 0u;
+		const uint32 repairRetries = std::exchange(state.RepairRetries, 0u);
 		if (Outcome.Outcome == EBuildOutcome::Cancelled || run == nullptr)
 		{
 			state.Status = EAssetStatus::Unknown;   // the next Ensure asks again
@@ -1905,7 +2005,21 @@ struct CBuildService::SImpl
 			return;
 		}
 
-		// Failed: the step, the scheduler (a cycle, an input that failed) or a crash refusal.
+		// Failed: the step, the scheduler (a cycle, an input that failed) or a crash refusal. A stored upstream output that a
+		// step found unreadable gets decision 36's rebuild first, and a request that failed while one did runs its step once
+		// more, with what it reported unlogged: the upstream is rebuilt and overwritten for it (M8 decision 2), instead of
+		// failing every consumer until it loads itself.
+		ApplyUpstreamRepairs();
+		if (state.RepairsAtRequest != UpstreamRepairs && repairRetries < MaxUpstreamRepairRetries && !out.bCrashRefused && !bKeepUnsaved)
+		{
+			state.Status = EAssetStatus::Unknown;
+			const EEnsureResult again = Ensure(Id, state.RequestPriority, EBuildCheck::None);
+			if (again == EEnsureResult::Building)
+			{
+				state.RepairRetries = repairRetries + 1u;
+			}
+			return;
+		}
 		++Counters.Failed;
 		FString why;
 		for (const FString& line : out.Entry.Diagnostics)
@@ -2039,6 +2153,8 @@ struct CBuildService::SImpl
 				{
 					log::Warning(log::Assets, "transient build of {}: {}", runIt->second->Plan.AssetMountPath, line);
 				}
+				// An upstream it found unreadable is rebuilt for the next edit's build (M8 decision 2); this one is not run again.
+				ApplyUpstreamRepairs();
 			}
 		}
 		// The latest pending edit builds next.
@@ -2229,6 +2345,8 @@ struct CBuildService::SImpl
 		// 2. A step.
 		p.SchedulerKey = p.Kind == EStepKind::Transient ? MakeTransientKey(Id, 0u) : MakeStoreKey(Id);
 		state.Status = EAssetStatus::Building;
+		state.RequestPriority = Priority;
+		state.RepairsAtRequest = UpstreamRepairs;
 		const FString key = p.SchedulerKey;
 		state.Request = RequestStep(plan.Run, Priority, [this, Id, key] (const SBuildOutcome& Outcome) { CommitStore(Id, key, Outcome); });
 		return EEnsureResult::Building;
@@ -2423,7 +2541,9 @@ EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)
 	// files are written without a flush, and BuildState's durable append can name values that a power loss left
 	// zero-filled or torn at their full size, behind a record just as damaged - one DeleteRecord cannot parse, so it
 	// would delete the record alone and the rebuild's Put would skip the same-size value file and name it again. So every
-	// value file a failed read named goes now, by path, and the rebuild's Put overwrites (EPutValues::Overwrite).
+	// damaged value file a failed read named goes now, by path, and the rebuild's Put overwrites (EPutValues::Overwrite).
+	// One that reads back whole stays: values are content-addressed, and another key may have put it again since this
+	// read failed - deleting it would fail that key's next read (the check reads and hashes each file once, here).
 	if (const auto published = Impl->Published.find(Id); published != Impl->Published.end())
 	{
 		for (const SDdcValueLocation& location : published->second)
@@ -2436,7 +2556,7 @@ EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)
 				}
 			}
 			// A file still held (without share-delete) stays; the overwrite replaces it, or the rebuild fails visibly.
-			(void)Impl->Desc.Ddc->DeleteValueFile(location);
+			(void)Impl->Desc.Ddc->DeleteValueFileIfDamaged(location);
 		}
 		Impl->Published.erase(published);
 	}

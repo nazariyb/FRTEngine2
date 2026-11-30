@@ -5,6 +5,8 @@
 //   comes first;
 // - the first registered caller default wins; a default registered after the first Finalize (a handle loaded it first)
 //   re-applies at once (Version + 1, the same address);
+// - FindByLive (M8 decision 10) answers the entry of each live object, however it was made, and null for any other
+//   pointer - null, a stranger, another bridge's object of the same id, an object whose entry was dropped;
 // - every apply recomputes from scratch over the entry's default: a leaf the asset no longer decides falls back to the
 //   default, Version is the live object's own + 1 (never a default's), SourcePath and LastWriteTime are the live object's;
 // - decided textures become absolute files through the installed IRawFilePaths (empty when nothing resolves the id, or
@@ -169,6 +171,43 @@ TEST(MaterialBridgeTest, OneLiveObjectPerIdAndTheFirstRegisteredDefaultWins)
 	bridge->ForEachLive([&] (assets::SAssetId64, const assets::SMaterialBridgeEntry&) { ++visited; });
 	EXPECT_EQ(visited, 2u);
 	EXPECT_FALSE(bridge->IsEmpty());
+}
+
+// M8 decision 10: the GPU scene asks which material asset a drawn SMaterial is (CMaterialBridge::FindByLive).
+TEST(MaterialBridgeTest, FindByLiveAnswersEachLiveObjectsEntryAndNothingForAnyOtherPointer)
+{
+	FRT_TEST_MEMORY_POOL();
+	const assets::CScopedMaterialBridge bridge;
+	const memory::TRefShared<SMaterial> registered = bridge->RegisterDefault(Id(1u), MakeDefault(0.9f, 0.1f), "C:/A.frt");
+	const SMaterialData data;
+	const memory::TRefShared<SMaterial> applied = bridge->ApplyAsset(Id(2u), data, 0u, {});
+	ASSERT_TRUE(registered && applied);
+	EXPECT_EQ(bridge->FindByLive(registered.GetRawIgnoringLifetime()), bridge->GetEntry(Id(1u))) << "made by a registration";
+	EXPECT_EQ(bridge->FindByLive(applied.GetRawIgnoringLifetime()), bridge->GetEntry(Id(2u))) << "made by a Finalize";
+	(void)bridge->ApplyAsset(Id(1u), data, 0u, {});
+	EXPECT_EQ(bridge->FindByLive(registered.GetRawIgnoringLifetime()), bridge->GetEntry(Id(1u))) << "an apply keeps the live object";
+
+	const SMaterial stranger;
+	EXPECT_EQ(bridge->FindByLive(&stranger), nullptr) << "no live object of this bridge";
+	EXPECT_EQ(bridge->FindByLive(nullptr), nullptr);
+	{
+		assets::CMaterialBridge other;
+		const memory::TRefShared<SMaterial> foreign = other.RegisterDefault(Id(1u), MakeDefault(0.5f, 0.5f), "C:/B.frt");
+		EXPECT_EQ(bridge->FindByLive(foreign.GetRawIgnoringLifetime()), nullptr) << "another bridge's live object, of the same id";
+		EXPECT_EQ(other.FindByLive(foreign.GetRawIgnoringLifetime()), other.GetEntry(Id(1u)));
+	}
+
+	// The ABA test's seam drops an entry with its live object's mapping; the object itself stays alive (held here).
+	bridge->SetUnloadDropsLiveForTest(true);
+	assets::SUnloadContext context;
+	context.Id = Id(1u);
+	assets::GetMaterialAssetType().Unload(const_cast<SMaterial*>(registered.GetRawIgnoringLifetime()), context);
+	EXPECT_EQ(bridge->GetEntry(Id(1u)), nullptr);
+	EXPECT_EQ(bridge->FindByLive(registered.GetRawIgnoringLifetime()), nullptr) << "a dropped entry is not found";
+	EXPECT_EQ(bridge->FindByLive(applied.GetRawIgnoringLifetime()), bridge->GetEntry(Id(2u)));
+	const memory::TRefShared<SMaterial> again = bridge->RegisterDefault(Id(1u), MakeDefault(0.9f, 0.1f), "C:/A.frt");
+	EXPECT_NE(again.GetRawIgnoringLifetime(), registered.GetRawIgnoringLifetime()) << "a new live object for the id";
+	EXPECT_EQ(bridge->FindByLive(again.GetRawIgnoringLifetime()), bridge->GetEntry(Id(1u)));
 }
 
 TEST(MaterialBridgeTest, ALateDefaultReAppliesOverTheAssetsValuesAtOnceAtTheSameAddress)

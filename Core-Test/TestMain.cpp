@@ -10,6 +10,7 @@
 #include "TestCommon.h"
 
 #include "Assets/Types/MaterialType.h"
+#include "Assets/Types/TextureType.h"
 #include "Containers/String.h"
 #include "Platform/FileSystem.h"
 #include "Platform/Platform.h"
@@ -45,6 +46,28 @@ public:
 		ADD_FAILURE() << Info.test_suite_name() << "." << Info.name() << " left a material bridge installed "
 			"(assets::GetInstalledMaterialBridge() != nullptr): install one with assets::CScopedMaterialBridge";
 		frt::assets::SetMaterialBridge(nullptr);
+	}
+};
+
+/**
+ * M8 decision 40, as for material bridges: a test that needs a texture pool installs its own (assets::CScopedTexturePool)
+ * and leaves none installed, so no texture state crosses tests. A test that ends with one installed fails here, and the
+ * pool is uninstalled (never destroyed: it is the test's), so the tests after it start with none and only it fails.
+ * Appended after the result printer, as the bridge's check is. Core-Test/Assets/Types/TexturePoolListenerTest.cpp checks
+ * it in a child Core-Test.
+ */
+class CTexturePoolLeakCheck final : public ::testing::EmptyTestEventListener
+{
+public:
+	void OnTestEnd (const ::testing::TestInfo& Info) override
+	{
+		if (frt::assets::GetInstalledTexturePool() == nullptr)
+		{
+			return;
+		}
+		ADD_FAILURE() << Info.test_suite_name() << "." << Info.name() << " left a texture pool installed "
+			"(assets::GetInstalledTexturePool() != nullptr): install one with assets::CScopedTexturePool";
+		frt::assets::SetTexturePool(nullptr);
 	}
 };
 
@@ -144,5 +167,6 @@ int main (int ArgCount, char** Args)
 
 	::testing::InitGoogleTest(&ArgCount, Args);
 	::testing::UnitTest::GetInstance()->listeners().Append(new CMaterialBridgeLeakCheck());
+	::testing::UnitTest::GetInstance()->listeners().Append(new CTexturePoolLeakCheck());
 	return RUN_ALL_TESTS();
 }

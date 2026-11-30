@@ -374,6 +374,8 @@ void CRenderer::AbandonFrame ()
 		FrameList->close();
 		bCommandListRecording = false;
 	}
+	// Nothing of the abandoned frame executes, so nothing waits for its I/O fences (asset-manager M8 decision 6).
+	ExternalWaits.clear();
 }
 
 void CRenderer::FlushCommandQueue ()
@@ -786,6 +788,7 @@ void CRenderer::PrepareScene ()
 	context.Pipelines = &Pipelines;
 	context.CommandList = FrameList.Get();
 	context.RootConstants = &RootConstants;
+	context.ExternalWaits = &ExternalWaits;
 	context.FrameNumber = FrameNumber;
 	context.SetFrameConstants(sceneConstants);
 	// The TLAS the last Update built, or Tlas[0], created and never built, before the first (brief Q5): t0 of the scene
@@ -854,6 +857,7 @@ void CRenderer::RenderView (CRenderView& View, const SCameraView& Camera)
 	context.Pipelines = &Pipelines;
 	context.CommandList = FrameList.Get();
 	context.RootConstants = &RootConstants;
+	context.ExternalWaits = &ExternalWaits;
 	context.FrameNumber = FrameNumber;
 
 	// Progressive accumulation bookkeeping (reference mode).
@@ -1101,6 +1105,7 @@ void CRenderer::RenderUi (ImDrawData& DrawData)
 	context.Pipelines = &Pipelines;
 	context.CommandList = FrameList.Get();
 	context.RootConstants = &RootConstants;
+	context.ExternalWaits = &ExternalWaits;
 	context.FrameNumber = FrameNumber;
 	context.SceneTlas = Scene->GetTlas();
 	// The current back buffer's framebuffer, never one kept from an earlier frame: a resize releases them (N8).
@@ -1149,6 +1154,13 @@ void CRenderer::EndFrame ()
 	// own fence on the queue, which tells it when the pooled list and allocator are free again.
 	FrameList->close();
 	bCommandListRecording = false;
+	// The frame's external waits (asset-manager M8 decision 6): the direct queue waits for the I/O batches that wrote the
+	// GPU resources this list reads, right before the list, so nothing earlier on the queue waits with it.
+	for (const platform::SNativeFence& fence : ExternalWaits)
+	{
+		Backend->QueueWaitExternal(fence);
+	}
+	ExternalWaits.clear();
 	Backend->GetDevice()->executeCommandList(FrameList.Get());
 
 	// A removed device: DRED's report, then an exception (from the backend).

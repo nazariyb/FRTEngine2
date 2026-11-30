@@ -3,7 +3,9 @@
 // Drives one IAssetType without a manager (M6 piece H6; the manager-level versions are H6b's DataTypesLoadTest): the
 // chunks go into CAssetHeap blocks, Decode runs on a CWorkerPool task, Finalize runs on this thread until Done or Failed
 // with an SFinalizeContext over a started slot table (B6's) whose slot holds the asset, counting Continues, and every
-// payload made is unloaded at the end.
+// payload made is unloaded at the end. The contexts say what the manager's say for a load that is no reload (M8
+// decision 19): Owner is the load's own Slot, IssueOrder grows with every Load (one request each), and every Unload is
+// told the payload's slot and id, as Slot and Owner, unswapped.
 
 #include <functional>
 #include <map>
@@ -47,10 +49,10 @@ public:
 
 	~CTypeDriver ()
 	{
-		for (const auto& [payload, type] : Loaded)
+		for (const auto& [payload, loaded] : Loaded)
 		{
-			assets::SUnloadContext context;
-			type->Unload(payload, context);
+			assets::SUnloadContext context = MakeUnloadContext(loaded);
+			loaded.Type->Unload(payload, context);
 		}
 		Loaded.clear();
 		Table.ShutDown();
@@ -106,6 +108,8 @@ public:
 
 		assets::SFinalizeContext context;
 		context.Slot = result.Slot;
+		context.Owner = result.Slot;   // no reload: the load's own slot (decision 19)
+		context.IssueOrder = assets::SIssueOrder { ++IssuedLoads, 0u };   // one request per Load, in Load order
 		context.Id = init.Id64;
 		context.AssetType = AssetType;
 		context.Type = DataType;
@@ -131,14 +135,14 @@ public:
 			if (out.WorkerPayload != nullptr)
 			{
 				// Discarded before Finalize adopted it: Unload, then the blocks (the pipeline's order).
-				assets::SUnloadContext unload;
+				assets::SUnloadContext unload = MakeUnloadContext(SLoaded { &Type, result.Slot, init.Id64, AssetType, DataType });
 				Type.Unload(out.WorkerPayload, unload);
 				out.WorkerPayload = nullptr;
 			}
 			return result;
 		}
 		result.Payload = payload;
-		Loaded.emplace(payload, &Type);
+		Loaded.emplace(payload, SLoaded { &Type, result.Slot, init.Id64, AssetType, DataType });
 		Table.SetPayload(result.Slot, payload);
 		Table.SetState(result.Slot, assets::EAssetState::Ready);
 		return result;
@@ -182,8 +186,8 @@ public:
 		const auto found = Loaded.find(Payload);
 		if (found != Loaded.end())
 		{
-			assets::SUnloadContext context;
-			found->second->Unload(Payload, context);
+			assets::SUnloadContext context = MakeUnloadContext(found->second);
+			found->second.Type->Unload(Payload, context);
 			Loaded.erase(found);
 		}
 	}
@@ -205,6 +209,28 @@ private:
 		return found != driver.Aliases.end() ? found->second : authored;
 	}
 
-	std::map<void*, const assets::IAssetType*> Loaded;
+	// A payload Load made: its type, and the slot and identity its Unload is told.
+	struct SLoaded
+	{
+		const assets::IAssetType* Type = nullptr;
+		assets::HAsset Slot;
+		assets::SAssetId64 Id;
+		assets::EAssetTypeIndex AssetType = assets::EAssetTypeIndex::Invalid;
+		reflect::TypeId DataType = reflect::InvalidTypeId;
+	};
+
+	[[nodiscard]] static assets::SUnloadContext MakeUnloadContext (const SLoaded& Loaded)
+	{
+		assets::SUnloadContext context;
+		context.Slot = Loaded.Slot;
+		context.Owner = Loaded.Slot;
+		context.Id = Loaded.Id;
+		context.AssetType = Loaded.AssetType;
+		context.Type = Loaded.DataType;
+		return context;
+	}
+
+	std::map<void*, SLoaded> Loaded;
+	uint64 IssuedLoads = 0u;
 };
 }

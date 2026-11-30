@@ -716,6 +716,9 @@ class Gate:
         self.shader_starts = {}
         # The templates find the engine they are in; an override would send them to another one.
         env.pop('FRT_ENGINE_DIR', None)
+        # Only the 'Core-Test GPU tests' step sets FRT_GPU_TESTS (M8 decision 40): one left in the shell would run the
+        # hardware-adapter *GpuTest* tests in every Core-Test step, a --quick run's too, outside the caller's GPU lock.
+        env.pop('FRT_GPU_TESTS', None)
         # GoogleTest reads its flags from the environment too: a GTEST_FILTER, GTEST_REPEAT or
         # GTEST_SHARD_* left in the shell would run a subset of Core-Test, and the gate would pass on it.
         for key in [key for key in env if key.upper().startswith('GTEST_')]:

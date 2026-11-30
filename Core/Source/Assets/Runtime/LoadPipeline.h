@@ -59,12 +59,17 @@
  * them when it fails and releases them while it is Cached. Zero-count slots are handled in the full Pump's step 1: Ready
  * goes Cached, a load nobody wants any more is aborted and its slot freed, Failed stays (silent until its asset changes).
  *
- * Admission (decision 20; CpuDataPool.h): a Background or Normal request made while the CpuData pool is over budget is
- * held - its entries unresolved, no closure walked, no pin taken - unless it starts no load (every entry Ready, or loading
- * for a request admitted before); an id with no slot yet gets a reserved one (Queued, its placeholder, the held request's
- * public ref, no load), so two held requests of one asset share its HAsset. Held requests are admitted, in issue order,
- * once the pool is no longer over budget (a Pump's step 2 or its CpuData tick after the evictions, a wait round) or when
- * they are escalated to High (every wait escalates).
+ * Admission (decision 20; M8 decision 49): a Background or Normal request made while the pool of any of its entries (the
+ * catalog's asset type -> IAssetType::GetPool(), else CpuData) is over budget is held - its entries unresolved, no closure
+ * walked, no pin taken - unless it starts no load (every entry Ready, or loading for a request admitted before); an id with
+ * no slot yet gets a reserved one (Queued, its placeholder, the held request's public ref, no load), so two held requests
+ * of one asset share its HAsset. Held requests are admitted, in issue order, once their pools are no longer over budget (a
+ * Pump's step 2, its step 8 after the evictions, a wait round) or when they are escalated to High (every wait escalates).
+ *
+ * Eviction (§8.7; M8 decision 49): the manager's, for every registered pool. In Pump step 8, after each pool's TickCpu, it
+ * evicts that pool's Cached slots while the pool is over budget, in §8.7's order (EvictCachedOf: load priority, last-used
+ * frame, reload cost, id), each a real slot unload, so a slot evicted from a GPU pool loads, decodes and finalizes again
+ * when it is asked for again.
  *
  * Reload (decision 37, §9.1): a held Ready slot whose asset changed gets a shadow: a hidden slot (no id mapping) of the
  * same id and types that loads the new data at High, pinning its closure through an internal walk, while the old payload
@@ -142,16 +147,6 @@ struct SDecodeJob
 FRT_CORE_API void RunDecode (SDecodeJob& Job);
 }
 
-// A load's place in issue order (§8.10): the sequence of the request whose closure walk reached it first or lowest, then
-// (entry index << 32) | the walk's post-order index, compared lexicographically, so dependencies order before owners.
-struct SOrderKey
-{
-	uint64 Request = ~0ull;
-	uint64 Local = ~0ull;
-
-	constexpr auto operator<=> (const SOrderKey&) const noexcept = default;
-};
-
 // Why a slot failed: what a later request re-checks before it retries (V10).
 enum class EFailCause : uint8
 {
@@ -199,7 +194,7 @@ struct SRequest
 	                                         // that the Global set holds nothing requested from a released image
 	uint32 SetTag = 0u;                      // the load set that holds it (its slots' set membership), 0: none
 	bool bAdmitted = false;                  // admission control let it walk its closure (decision 20)
-	bool bAdmissionHeld = false;             // held back: the CpuData pool is over budget and it is Background or Normal
+	bool bAdmissionHeld = false;             // held back: a pool of its entries is over budget and it is Background or Normal
 	bool bOverrunLogged = false;             // admitted over budget at High or Critical, said once
 
 	[[nodiscard]] bool IsComplete () const noexcept { return (Flags.load(std::memory_order_acquire) & FlagComplete) != 0u; }
@@ -215,7 +210,7 @@ struct SSlotLoad
 	uint32 ActivePos = ~0u;                  // its place in SImpl::ActiveLoads
 	uint32 CachedPos = ~0u;                  // its place in SImpl::CachedSlots
 	ELoadPriority Priority = ELoadPriority::Background;
-	SOrderKey OrderKey;
+	SIssueOrder OrderKey;                    // its place in issue order (AssetType.h: dependencies before owners)
 	uint64 IssueFrame = 0u;
 	uint64 TypeEpoch = 0u;                   // the worker pool's epoch when the load started
 	std::vector<HAsset> Deps;                // direct hard dependencies (the closure walk's)
@@ -400,7 +395,7 @@ struct CStreamableManager::SImpl
 	// The current wait's scope for the finalize pass: interactive, only the closures of WaitTargets when it is not empty;
 	// deterministic, only loads keyed up to WaitMaxKey (none in step 4's wait, every one in a wait over a bare predicate).
 	std::vector<std::pair<uint32, uint32>> WaitTargets;
-	SOrderKey WaitMaxKey;
+	SIssueOrder WaitMaxKey;
 
 	SStreamingStats Totals;   // the *Total counters, and the rest computed in GetStats
 
@@ -525,15 +520,36 @@ struct CStreamableManager::SImpl
 	[[nodiscard]] bool IsIdle () const;
 	void AccountSyncLoad (const std::source_location& Where);
 
-	// ---- The CpuData pool's side (CpuDataPool.cpp) ----
+	// ---- Residency: the pools' charges, eviction and admission (CpuDataPool.cpp; M8 decision 49) ----
 	// The pool a load's type is charged to: the one its type names, else the CpuData pool.
 	[[nodiscard]] IResidencyPool* PoolOf (const SSlotLoad& Load) const noexcept;
+	// The CpuData pool's charge of Slot (a slot of another pool is charged by its type).
 	void ChargeSlot (HAsset Slot, const SSlotLoad& Load, uint64 Bytes);
 	[[nodiscard]] static uint64 GetLoadBytes (const SSlotLoad& Load) noexcept;
-	// Cached, every count 0, charged to the CpuData pool.
+	// Cached and every count 0, whichever pool it is charged to.
 	[[nodiscard]] bool IsEvictable (HAsset Slot) const noexcept;
-	// Unloads and frees an evictable slot; returns the bytes its charge was.
+	// Unloads and frees an evictable slot (a real slot unload: its type's Unload drops its pool's charge); returns the bytes
+	// its pool's resident figure fell by.
 	uint64 EvictCached (HAsset Slot);
+	/**
+	 * §8.7's victim walk over Target's Cached slots (PoolOf == &Target), in the order (load priority, last-used frame, reload
+	 * cost, id) - the least wanted, the longest unused, the cheapest to load again first, ties by id, so the order is a
+	 * function of frames and data only - evicting while More(bytes freed so far) holds. Opportunistic skips the slots used in
+	 * the last SoftCacheMinFrames frames. Returns the bytes freed; OutEvicted (when given) the slots evicted.
+	 */
+	uint64 EvictCachedOf (IResidencyPool& Target, TFunctionRef<bool (uint64 Freed)> More, ETrimReason Reason, uint32* OutEvicted = nullptr);
+	// Pump step 8, after Target's TickCpu: its Cached slots evicted while it is over budget.
+	void EvictOverBudget (IResidencyPool& Target);
+	// Its resident bytes above its budget.
+	[[nodiscard]] static bool IsOverBudget (const IResidencyPool& Target) noexcept;
+	[[nodiscard]] bool IsAnyPoolOverBudget () const noexcept;
+	// The pool an entry's asset loads into: the catalog's asset type's IAssetType::GetPool(), else the CpuData pool.
+	[[nodiscard]] IResidencyPool* PoolOfEntry (const SRequestEntry& Entry) const;
+	// The first pool over budget among Request's entries' pools, or null: what admission holds a request for.
+	[[nodiscard]] IResidencyPool* FindOverBudgetPool (const SRequest& Request) const;
+	// The live slot a load's payload is for (SFinalizeContext and SUnloadContext::Owner, M8 decision 19): a shadow's
+	// ShadowOf, else Slot itself.
+	[[nodiscard]] HAsset OwnerOf (HAsset Slot) const noexcept;
 	[[nodiscard]] static uint64 ReadTlsfBytes () noexcept;
 
 	// ---- Reload (StreamableManager.cpp) ----

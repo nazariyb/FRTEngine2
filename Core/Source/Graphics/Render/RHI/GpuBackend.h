@@ -15,6 +15,11 @@ namespace frt
 class CWindow;
 }
 
+namespace frt::platform
+{
+struct SNativeFence;
+}
+
 namespace frt::graphics::rhi
 {
 class CLiveNvrhiObjects;
@@ -104,12 +109,27 @@ public:
 	// the backend logs "[rhi] error: ..." for every one still alive, in every configuration, and asserts.
 	virtual CLiveNvrhiObjects& GetLiveObjects () = 0;
 	// The native device the asset system's I/O backend may read into (asset-manager M6 decision 10): CRenderer::AttachAssets
-	// hands it to the streamable manager, which forwards it to its I/O backend (DirectStorage's, which only stores it in
-	// M6: GPU-destination queues come with the first GPU batch, M8). A void*, so the renderer passes it on without naming
-	// a native type; null from a backend whose device no I/O backend can use. The D3D12 backend returns the ID3D12Device
-	// it created and gave nvrhi, which is what nvrhi reports as its native device. Valid until the backend goes; the
-	// renderer detaches it first.
+	// hands it to the streamable manager, which forwards it to its I/O backend (DirectStorage's, which creates its
+	// memory-source GPU-destination queues on it at the first GPU batch, M8 decisions 3, 9). A void*, so the renderer
+	// passes it on without naming a native type; null from a backend whose device no I/O backend can use. The D3D12
+	// backend returns the ID3D12Device it created and gave nvrhi, which is what nvrhi reports as its native device. Valid
+	// until the backend goes; the renderer detaches it first.
 	virtual void* GetNativeDeviceForIo () const = 0;
+	/**
+	 * The native resource of Texture that an I/O backend's GPU-destination request writes (asset-manager M8 decision 6):
+	 * the D3D12 backend returns its ID3D12Resource, nvrhi's getNativeObject(D3D12_Resource), as a void*, so the GpuTextures
+	 * pool hands it to the I/O dispatcher without naming a native type. Texture was created on this backend's device in
+	 * COMMON (DirectStorage's destination rule) and stays alive while a write into it is in flight.
+	 */
+	virtual void* GetNativeTextureForIo (nvrhi::ITexture& Texture) const = 0;
+	/**
+	 * Makes the direct queue wait, on the GPU, until Fence (an I/O backend's GPU batch fence, ID3D12Fence* on D3D12) has
+	 * reached its value (asset-manager M8 decision 6): the D3D12 backend's ID3D12CommandQueue::Wait. The renderer calls it
+	 * for each of the frame's external waits (CRenderContext::ExternalWaits) right before it executes the frame's list, so
+	 * that list reads no GPU destination before the copy that wrote it. Fence outlives the wait (its I/O queue is destroyed
+	 * only after the renderer flushed).
+	 */
+	virtual void QueueWaitExternal (const platform::SNativeFence& Fence) = 0;
 
 	// One fence on the graphics queue. CRenderer chooses the values: +1 per frame, +1 per flush (R24).
 	virtual void Signal (uint64 Value) = 0;

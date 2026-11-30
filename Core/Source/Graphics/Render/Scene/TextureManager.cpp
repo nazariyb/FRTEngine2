@@ -47,7 +47,7 @@ uint8 ToUnorm8 (float V)
 
 // 2x2 box downsample (odd sizes clamp the last row/column). Colour data is filtered in linear
 // space; normal maps are averaged as vectors and renormalised.
-void Downsample (const uint8* Src, uint32 SrcW, uint32 SrcH, uint8* Dst, uint32 DstW, uint32 DstH, ETextureColorSpace Space)
+void Downsample (const uint8* Src, uint32 SrcW, uint32 SrcH, uint8* Dst, uint32 DstW, uint32 DstH, assets::ETextureColorSpace Space)
 {
 	const SSrgbTables& srgb = SrgbTables();
 	for (uint32 y = 0; y < DstH; ++y)
@@ -62,13 +62,13 @@ void Downsample (const uint8* Src, uint32 SrcW, uint32 SrcH, uint8* Dst, uint32 
 				{
 					const uint32 sx = (std::min)(x * 2u + dx, SrcW - 1u);
 					const uint8* p = Src + (static_cast<size_t>(sy) * SrcW + sx) * 4u;
-					if (Space == ETextureColorSpace::Srgb)
+					if (Space == assets::ETextureColorSpace::Srgb)
 					{
 						acc[0] += srgb.ToLinear[p[0]];
 						acc[1] += srgb.ToLinear[p[1]];
 						acc[2] += srgb.ToLinear[p[2]];
 					}
-					else if (Space == ETextureColorSpace::Normal)
+					else if (Space == assets::ETextureColorSpace::Normal)
 					{
 						acc[0] += p[0] / 127.5f - 1.0f;
 						acc[1] += p[1] / 127.5f - 1.0f;
@@ -84,13 +84,13 @@ void Downsample (const uint8* Src, uint32 SrcW, uint32 SrcH, uint8* Dst, uint32 
 				}
 			}
 			uint8* o = Dst + (static_cast<size_t>(y) * DstW + x) * 4u;
-			if (Space == ETextureColorSpace::Srgb)
+			if (Space == assets::ETextureColorSpace::Srgb)
 			{
 				o[0] = LinearToSrgb8(acc[0] * 0.25f);
 				o[1] = LinearToSrgb8(acc[1] * 0.25f);
 				o[2] = LinearToSrgb8(acc[2] * 0.25f);
 			}
-			else if (Space == ETextureColorSpace::Normal)
+			else if (Space == assets::ETextureColorSpace::Normal)
 			{
 				float nx = acc[0] * 0.25f, ny = acc[1] * 0.25f, nz = acc[2] * 0.25f;
 				const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
@@ -149,7 +149,7 @@ void CTextureManager::Shutdown ()
 	ResidentBytes = 0u;
 }
 
-void CTextureManager::Decode (const std::filesystem::path& Path, ETextureColorSpace ColorSpace, SDecoded& Out)
+void CTextureManager::Decode (const std::filesystem::path& Path, assets::ETextureColorSpace ColorSpace, SDecoded& Out)
 {
 	// Opened by its UTF-16 name: stbi_load would take narrow text, which cannot name every file.
 	FILE* file = nullptr;
@@ -203,7 +203,7 @@ void CTextureManager::Decode (const std::filesystem::path& Path, ETextureColorSp
 
 	// The 1x1 mip is the texture mean (in the filtering space).
 	const uint8* top = Out.Mips.back().data();
-	if (ColorSpace == ETextureColorSpace::Srgb)
+	if (ColorSpace == assets::ETextureColorSpace::Srgb)
 	{
 		const SSrgbTables& srgb = SrgbTables();
 		Out.Average = { srgb.ToLinear[top[0]], srgb.ToLinear[top[1]], srgb.ToLinear[top[2]], top[3] / 255.0f };
@@ -289,7 +289,7 @@ void CTextureManager::WaitForDecode (SEntry& Entry)
 	}
 }
 
-CTextureManager::HTexture CTextureManager::Request (const std::filesystem::path& Path, ETextureColorSpace ColorSpace)
+CTextureManager::HTexture CTextureManager::Request (const std::filesystem::path& Path, assets::ETextureColorSpace ColorSpace)
 {
 	if (Path.empty())
 	{
@@ -404,7 +404,7 @@ bool CTextureManager::Update (nvrhi::ICommandList* CommandList, uint64 UploadBud
 		const FString nameUtf8 = FString::FromPath(entry->Path.filename());
 		desc.debugName = nameUtf8.CStr();
 		rhi::STextureViews views;
-		views.SrvFormat = entry->ColorSpace == ETextureColorSpace::Srgb ? nvrhi::Format::SRGBA8_UNORM : nvrhi::Format::RGBA8_UNORM;
+		views.SrvFormat = entry->ColorSpace == assets::ETextureColorSpace::Srgb ? nvrhi::Format::SRGBA8_UNORM : nvrhi::Format::RGBA8_UNORM;
 		entry->Texture = Device->CreateTexture(desc, views);
 
 		const void* mipData[rhi::MaxTextureMips] = {};

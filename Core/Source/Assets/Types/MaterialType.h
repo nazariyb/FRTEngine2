@@ -97,6 +97,13 @@ public:
 	[[nodiscard]] memory::TRefShared<graphics::SMaterial> FindLive (SAssetId64 Id) const;
 	// Id's entry, or null; valid until the next call that adds an entry.
 	[[nodiscard]] const SMaterialBridgeEntry* GetEntry (SAssetId64 Id) const;
+	/**
+	 * The entry whose live object is Live, or null for any other pointer, null included (M8 decision 10: the GPU scene asks
+	 * which material asset a drawn SMaterial is, to claim the textures it decides by the entry's ids). A reverse map kept
+	 * where the bridge creates and drops live objects, so the answer is O(1) and never stale; a live object's address is
+	 * never reused within a stage (decision 4). Valid like GetEntry's.
+	 */
+	[[nodiscard]] const SMaterialBridgeEntry* FindByLive (const graphics::SMaterial* Live) const;
 	// Every entry with a live object, in no particular order.
 	void ForEachLive (TFunctionRef<void (SAssetId64 Id, const SMaterialBridgeEntry& Entry)> Visit) const;
 	// How ids become texture files for ApplyMaterialData (the asset stage's: the registry's in dev, the cooked registry's

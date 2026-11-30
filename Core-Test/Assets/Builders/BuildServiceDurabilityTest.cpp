@@ -13,7 +13,12 @@
 //   re-hashes every value it copies), and a cook from an empty DDC of its own without BuildState (`cook --verify`) is
 //   byte-identical;
 // - (d) a zero-filled manifest beside them is a miss: the load ends Ready as in (a), the rebuild writes the manifest again,
-//   and a service without BuildState then finds the value through it (a DDC hit, no build).
+//   and a service without BuildState then finds the value through it (a DDC hit, no build);
+// - (e) the same damage to an upstream another step reads (as a material's base:): the upstream's state hit hands its
+//   summary on without reading its record, so the consumer's step finds it unreadable; the service rebuilds the upstream
+//   for it and runs the consumer's request again - the consumer's load ends Ready in one request and its cook has no
+//   BUILD001, with the upstream built once and its value file written again (both failed on the S0 tip ef376fe, whose consumer
+//   failed every Ensure until the upstream loaded itself).
 // Dev builds only (the build service is a dev tool, and only Debug and Development check a value's raw hash on read).
 // Every wait is bounded (test::LoadNowWithin, PumpUntil inside EnsureNow, a 60 s registry scan).
 #include <gtest/gtest.h>
@@ -70,29 +75,35 @@ namespace
 {
 // ---------------- The route from a test file to the counting builder ----------------
 
-// Claims ".durable", records frt.Raw (which the test asset types load as models) and names the counting builder, whose
-// Header value is "counting:" + the source bytes.
+// Claims its extension, records frt.Raw (which the test asset types load as models) and names one test builder: ".durable"
+// the counting builder, whose Header value is "counting:" + the source bytes; ".durup" the upstream builder, whose source
+// names the upstreams it reads (TestBuilders.h).
 class CDurableTestImporter final : public IAssetImporter
 {
 public:
-	CDurableTestImporter ()
+	CDurableTestImporter (FStringLiteral Name, std::span<const FStringLiteral> Extensions, FStringLiteral Builder, FStringView Version)
+		: BuilderName(Builder)
 	{
-		Desc.Name = "Test.DurableImporter";
+		Desc.Name = Name;
 		Desc.Extensions = Extensions;
-		Desc.AnalyzeVersion = SGuid::Parse("2af2640037d14bc29a28b1a83ac3f82d").value_or(SGuid {});
+		Desc.AnalyzeVersion = SGuid::Parse(Version).value_or(SGuid {});
 		Desc.MainType = EAssetTypeIndex::Raw;
 		Desc.bAvailable = true;
 	}
 
 	const SImporterDesc& GetInfo () const noexcept override { return Desc; }
 	bool Analyze (const SAnalyzeInput&, const SResolvedSettings&, SAnalyzeResult&) const override { return true; }
-	void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override { Out.push_back(SBuildRequest { "Test.Counting", 0u }); }
+	void GetBuilds (const SAnalyzeResult&, std::vector<SBuildRequest>& Out) const override { Out.push_back(SBuildRequest { BuilderName, 0u }); }
 
 private:
-	static constexpr FStringLiteral Extensions[] = { ".durable" };
 	SImporterDesc Desc {};
+	FStringLiteral BuilderName;
 };
-const CDurableTestImporter GDurableImporter;
+constexpr FStringLiteral DurableExtensions[] = { ".durable" };
+constexpr FStringLiteral DownstreamExtensions[] = { ".durup" };
+const CDurableTestImporter GDurableImporter("Test.DurableImporter", DurableExtensions, "Test.Counting", "2af2640037d14bc29a28b1a83ac3f82d");
+const CDurableTestImporter GDownstreamImporter("Test.DurableDownstreamImporter", DownstreamExtensions, "Test.Upstream",
+	"5be7a2c1d03f4e8a9b6c7d8e9f0a1b2c");
 
 bool RegisterPipeline ()
 {
@@ -106,16 +117,20 @@ bool RegisterPipeline ()
 		}
 		return out;
 	}();
-	const bool bImporter = RegisterGameImporter(GDurableImporter, context);
-	const bool bBuilder = CBuilderRegistry::Get().RegisterModule(test::GCountingTestBuilder, context);
+	const bool bImporters = RegisterGameImporter(GDurableImporter, context) && RegisterGameImporter(GDownstreamImporter, context);
+	const bool bBuilders = CBuilderRegistry::Get().RegisterModule(test::GCountingTestBuilder, context)
+		&& CBuilderRegistry::Get().RegisterModule(test::GUpstreamTestBuilder, context);
 	test::GCountingTestBuilder.ResetBuildCount();
-	return bImporter && bBuilder;
+	test::GUpstreamTestBuilder.ResetBuildCount();
+	return bImporters && bBuilders;
 }
 
 void UnregisterPipeline ()
 {
 	(void)UnregisterGameImporter(GDurableImporter);
+	(void)UnregisterGameImporter(GDownstreamImporter);
 	(void)CBuilderRegistry::Get().Unregister(test::GCountingTestBuilder);
+	(void)CBuilderRegistry::Get().Unregister(test::GUpstreamTestBuilder);
 }
 
 // Deterministic bytes zstd cannot shrink: the DDC stores them as they are, in a .val file of their own (over 64 KiB).
@@ -241,6 +256,8 @@ class BuildServiceDurabilityTest : public ::testing::Test
 {
 protected:
 	static constexpr FStringLiteral AssetPath = "/Project/Data/Значення.durable";
+	static constexpr FStringLiteral DownstreamPath = "/Project/Data/Споживач.durup";
+	static constexpr FStringLiteral UpstreamGuid = "6c0f3e2d1b4a49588e7d6c5b4a392817";
 	static constexpr uint32 SourceBytes = 200u * 1024u;
 
 	void SetUp () override
@@ -258,6 +275,21 @@ protected:
 		ASSERT_TRUE(platform::WriteFileBytes(source, Source, true, &error)) << error.CStr();
 		Expected.assign({ 'c', 'o', 'u', 'n', 't', 'i', 'n', 'g', ':' });
 		Expected.insert(Expected.end(), Source.begin(), Source.end());
+		if (bWithDownstream)
+		{
+			// The counting asset's GUID fixed by its meta, and an upstream-builder asset that reads its Header value.
+			const SGuid guid = SGuid::Parse(UpstreamGuid).value_or(SGuid {});
+			const FString meta = FString::Format("FormatVersion: 1\nGuid: {}\n", guid.ToString());
+			ASSERT_TRUE(platform::WriteFileBytes(FString::Format("{}.meta", FString::FromPath(source)).ToPath(),
+				std::span<const uint8>(reinterpret_cast<const uint8*>(meta.CStr()), meta.Len()), true, &error)) << error.CStr();
+			const FString downstream = FString::Format("upstream {}\n", guid.ToString());
+			ASSERT_TRUE(platform::WriteFileBytes(Tree->Tree.ProjectContent() / FStringView("Data/Споживач.durup").ToPath(),
+				std::span<const uint8>(reinterpret_cast<const uint8*>(downstream.CStr()), downstream.Len()), true, &error)) << error.CStr();
+			DownstreamExpected.assign({ 'u', 'p', 's', 't', 'r', 'e', 'a', 'm', ':' });
+			DownstreamExpected.insert(DownstreamExpected.end(), downstream.CStr(), downstream.CStr() + downstream.Len());
+			const hash::SContentHash upstreamHash = hash::HashContent(Expected);
+			DownstreamExpected.insert(DownstreamExpected.end(), std::begin(upstreamHash.Bytes), std::end(upstreamHash.Bytes));
+		}
 
 		ASSERT_TRUE(RegisterPipeline());
 		bRegistered = true;
@@ -279,6 +311,11 @@ protected:
 		MakeService();
 		Id = IdOf(AssetPath);
 		ASSERT_TRUE(Id.IsValid());
+		if (bWithDownstream)
+		{
+			DownstreamId = IdOf(DownstreamPath);
+			ASSERT_TRUE(DownstreamId.IsValid());
+		}
 #endif
 	}
 
@@ -503,6 +540,46 @@ protected:
 	std::unique_ptr<CStreamableManager> Manager;
 	uint64 Frame = 0u;
 	SAssetId64 Id;
+	bool bWithDownstream = false;              // (e): the counting asset is the upstream of an upstream-builder asset
+	SAssetId64 DownstreamId;
+	std::vector<uint8> DownstreamExpected;     // the Header value the upstream builder makes of it
+};
+
+// (e)'s fixture: the counting asset is the upstream another step reads (as a material's base: is).
+class BuildServiceDurabilityUpstreamTest : public BuildServiceDurabilityTest
+{
+protected:
+	BuildServiceDurabilityUpstreamTest () { bWithDownstream = true; }
+
+	// Both built, the upstream ensured itself too (so its BuildState entry is Ok, as a start that loaded it leaves it), then
+	// a new service over that BuildState: the upstream's step is a state hit that hands its summary on without reading
+	// its record. Its value file and its record then zero-filled, as a power loss leaves them.
+	void BuildThenDamageTheUpstream ()
+	{
+		ASSERT_EQ(Service->EnsureNow(Id), EEnsureResult::Ready);
+		ASSERT_EQ(Service->EnsureNow(DownstreamId), EEnsureResult::Ready);
+		const std::vector<SDdcValueLocation> locations = Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
+		ASSERT_EQ(locations.size(), 1u);
+		UpstreamLocation = locations[0];
+		ASSERT_TRUE(UpstreamLocation.File.View().StartsWith("Values/")) << UpstreamLocation.File.CStr();
+		MakeService();
+		test::GCountingTestBuilder.ResetBuildCount();
+		test::GUpstreamTestBuilder.ResetBuildCount();
+		Ddc.ResetCounters();
+		ASSERT_TRUE(Damage(Ddc.GetRoot() / UpstreamLocation.File.ToPath(), EDamage::ZeroFilled));
+		ASSERT_TRUE(Damage(TheFileIn("Records/Test.Counting"), EDamage::ZeroFilled));
+	}
+
+	// The upstream's value file was written again: it reads back against its raw hash, with the counting builder's bytes.
+	void ExpectTheUpstreamRewritten ()
+	{
+		Ddc.SetVerifyValues(true);
+		const std::optional<std::vector<uint8>> bytes = Ddc.ReadValue(UpstreamLocation.RawHash, UpstreamLocation.RawSize);
+		ASSERT_TRUE(bytes.has_value()) << "the upstream's value file reads back against its raw hash";
+		EXPECT_EQ(*bytes, Expected);
+	}
+
+	SDdcValueLocation UpstreamLocation;
 };
 }
 
@@ -561,4 +638,62 @@ TEST_F(BuildServiceDurabilityTest, AZeroFilledManifestBesideThemIsAMissAndIsWrit
 	EXPECT_EQ(stateless.EnsureNow(Id), EEnsureResult::Ready);
 	EXPECT_EQ(stateless.GetCounters().DdcHits, 1u);
 	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 0u);
+}
+
+TEST_F(BuildServiceDurabilityUpstreamTest, AConsumerOfAZeroFilledUpstreamBehindAStateHitLoadsReadyInOneRequest)
+{
+	ASSERT_NO_FATAL_FAILURE(BuildThenDamageTheUpstream());
+
+	CStreamableManager& manager = MakeManager();
+	test::CLogCapture capture;
+	const HAsset slot = test::LoadNowWithin(manager, DownstreamId, 10.0);
+	Pump();
+	EXPECT_TRUE(assets::detail::IsReady(slot)) << "Ready in one request";
+	const auto* payload = static_cast<const test::STestBlob*>(assets::detail::GetPayload(slot));
+	ASSERT_NE(payload, nullptr);
+	EXPECT_TRUE(payload->Text.View()
+		== FStringView(reinterpret_cast<const char*>(DownstreamExpected.data()), static_cast<uint32>(DownstreamExpected.size())))
+		<< "the consumer's bytes (" << payload->Text.Len() << " bytes)";
+	EXPECT_EQ(manager.GetStats().FailedTotal, 0u);
+	EXPECT_EQ(manager.GetStats().ReadFailuresTotal, 0u) << "the consumer's own value was never damaged";
+	EXPECT_EQ(Service->GetCounters().Failed, 0u) << "no failure reached the request";
+	EXPECT_EQ(Service->GetCounters().Misses, 1u) << "one upstream repair";
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u) << "the upstream rebuilt once";
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		EXPECT_FALSE(entry.Line.Contains("LOAD00")) << entry.Line.CStr();
+		EXPECT_FALSE(entry.Line.Contains("builder failed")) << entry.Line.CStr();
+	}
+	EXPECT_EQ(Ddc.GetCounters().ValueWritesSkipped, 0u) << "the rebuild overwrote the damaged value file";
+	ExpectTheUpstreamRewritten();
+	DropManager();
+}
+
+TEST_F(BuildServiceDurabilityUpstreamTest, AConsumerOfAZeroFilledUpstreamBehindAStateHitCooksWithoutBuild001)
+{
+	ASSERT_NO_FATAL_FAILURE(BuildThenDamageTheUpstream());
+
+	const std::filesystem::path output = GetCookedDir(Tree->Tree.ProjectDir(), ETarget::Win64_D3D12);
+	const SCookResult cooked = Cook(*Service, output);
+	ASSERT_TRUE(cooked.bSucceeded) << DescribeProblems(cooked.Problems).CStr();
+	EXPECT_TRUE(cooked.Problems.empty()) << "no BUILD001: " << DescribeProblems(cooked.Problems).CStr();
+	EXPECT_EQ(cooked.Builds.Misses, 1u) << "one repair: the consumer's upstream read, or the upstream's own copy";
+	EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u) << "the upstream rebuilt once";
+	ExpectTheUpstreamRewritten();
+
+	// Both chunks hold their builders' bytes (the cooker re-hashed every value it copied).
+	const std::vector<uint8> upstream = ReadBytes(output / "Content" / GetLooseChunkPath(Id).ToPath());
+	EXPECT_NE(std::search(upstream.begin(), upstream.end(), Expected.begin(), Expected.end()), upstream.end()) << upstream.size() << " bytes";
+	const std::vector<uint8> consumer = ReadBytes(output / "Content" / GetLooseChunkPath(DownstreamId).ToPath());
+	EXPECT_NE(std::search(consumer.begin(), consumer.end(), DownstreamExpected.begin(), DownstreamExpected.end()), consumer.end())
+		<< consumer.size() << " bytes";
+
+	// `cook --verify`: a cook from an empty DDC of its own, without BuildState, is byte-identical.
+	FString error;
+	ASSERT_TRUE(ExtraDdc.Open(Tree->Tree.Root / FStringView("Порожній DDC").ToPath(), &error)) << error.CStr();
+	const std::filesystem::path verify = Tree->Tree.Root / FStringView("Кук перевірки").ToPath();
+	const SCookResult fresh = Cook(MakeStatelessService(ExtraDdc), verify);
+	ASSERT_TRUE(fresh.bSucceeded) << DescribeProblems(fresh.Problems).CStr();
+	EXPECT_EQ(fresh.CookId, cooked.CookId);
+	EXPECT_TRUE(SameFiles(output, verify));
 }

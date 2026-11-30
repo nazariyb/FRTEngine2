@@ -297,12 +297,14 @@ constexpr FStringLiteral AmmoFrt =
 TEST(CsvTableImporterTest, TheSettingsTypesReadAsTheM3TablesAndTheCsvTablesAreAnalyzeRelevant)
 {
 	// Everything the rules semantics hash takes from a settings type (its name, and per field the name, kind, default, enum
-	// entries and Analyze flag) is M3's table for Texture and Model.Gltf, so those bytes of the hash did not move.
+	// entries and Analyze flag) is M3's table for Model.Gltf, so those bytes of the hash did not move. Texture's is M3's
+	// with Variants appended and every field Analyze-relevant since M8 (decisions 25 and 26).
 	const SM3Field texture[] = {
 		{ "ColorSpace", ETagType::Enum, "Srgb", { "Srgb", "Linear", "Normal" } },
 		{ "Mips", ETagType::Enum, "Box", { "Box", "None" } },
 		{ "Compression", ETagType::Enum, "None", { "None" } },
 		{ "MaxSize", ETagType::Int64, "0", {} },
+		{ "Variants", ETagType::String, "", {} },
 	};
 	const SM3Field gltf[] = {
 		{ "Hierarchy", ETagType::Enum, "Flatten", { "Flatten", "Preserve" } },
@@ -315,7 +317,7 @@ TEST(CsvTableImporterTest, TheSettingsTypesReadAsTheM3TablesAndTheCsvTablesAreAn
 		{ "KeyColumn", ETagType::String, "", {} },
 		{ "RowType", ETagType::String, "", {} },
 	};
-	ExpectSchema(FindImporter("Texture")->GetSettings(), "Texture", "frt.TextureSettings", texture, false);
+	ExpectSchema(FindImporter("Texture")->GetSettings(), "Texture", "frt.TextureSettings", texture, true);
 	ExpectSchema(FindImporter("Model.Gltf")->GetSettings(), "Model.Gltf", "frt.GltfSettings", gltf, false);
 	ExpectSchema(CsvImporter()->GetSettings(), "DataTable.Csv", "frt.CsvTableSettings", csv, true);
 	EXPECT_EQ(FindImporter("Texture.Krita")->GetSettings(), FindImporter("Texture")->GetSettings());
@@ -359,21 +361,21 @@ TEST(CsvTableImporterTest, SyntheticMetasResolveAsTheirCanonicalSpellingsAndAsOn
 		FStringView File;
 		FStringView Meta;           // Settings in an undeclared order, non-canonical spellings
 		FStringView Canonical;      // the same values, declared order, canonical spellings
-		uint64 AnalyzeHash;         // pinned on the base commit (a3fb7bc) for Texture and Model.Gltf
-		uint64 Stamp;
+		uint64 AnalyzeHash;         // pinned on the base commit (a3fb7bc) for Model.Gltf; for Texture at M8 (every field
+		uint64 Stamp;               // Analyze-relevant, Variants appended, the importer's new VersionGuid: decisions 25, 26)
 		FStringView Values;
 	};
 	constexpr FStringLiteral Head = "FormatVersion: 1\nGuid: 5d1e7a3b9c0f42d68e1a2b3c4d5e6f70\n";
 	const SCase cases[] = {
 		{ "/Project/A.png", "Settings:\n  MaxSize: 2048\n  ColorSpace: linear\n", "Settings:\n  ColorSpace: Linear\n  MaxSize: 2048\n",
-			0u, 0x3b1fe50fdc88252dull, "ColorSpace=Linear Mips=Box Compression=None MaxSize=2048" },
+			0xdf01a29fd0b9ad2eull, 0x1b18c78d38e771b7ull, "ColorSpace=Linear Mips=Box Compression=None MaxSize=2048 Variants=" },
 		{ "/Project/A.png", "Settings:\n  Compression: NONE\n  Mips: none\n  MaxSize: +0512\n", "Settings:\n  Mips: None\n  Compression: None\n  MaxSize: 512\n",
-			0u, 0x3b1fe50fdc88252dull, "ColorSpace=Srgb Mips=None Compression=None MaxSize=512" },
+			0x8d0ab01a5d19f8c7ull, 0x2e6c7e048e921ce2ull, "ColorSpace=Srgb Mips=None Compression=None MaxSize=512 Variants=" },
 		{ "/Project/A.png", "Settings:\n  MaxSize: 1.0e3\n", "Settings: {}\n",
-			0u, 0x3b1fe50fdc88252dull, "ColorSpace=Srgb Mips=Box Compression=None MaxSize=0" },
+			0x7e93cc91e0cb09dcull, 0xd641afb50e2a282bull, "ColorSpace=Srgb Mips=Box Compression=None MaxSize=0 Variants=" },
 		{ "/Project/A.png", "Settings: { MaxSize: 64 }\nSubAssets:\n  Overrides:\n    Albedo: { MaxSize: 2.0e3 }\n",
 			"Settings:\n  MaxSize: 64\nSubAssets:\n  Overrides:\n    Albedo: { MaxSize: 2.0e3 }\n",
-			0x48220e8a1b39acc5ull, 0xa9f0f5b5da067e1aull, "ColorSpace=Srgb Mips=Box Compression=None MaxSize=64" },
+			0x47a34210d20d73ecull, 0x6b9b5e4bd661553aull, "ColorSpace=Srgb Mips=Box Compression=None MaxSize=64 Variants=" },
 		{ "/Project/A.gltf", "Settings:\n  ScaleFactor: 1.0e0\n  Tangents: IMPORT\n  Hierarchy: preserve\n",
 			"Settings:\n  Hierarchy: Preserve\n  Tangents: Import\n  ScaleFactor: 1\n",
 			0u, 0x1dfcee76ba4b4b55ull, "Hierarchy=Preserve Tangents=Import ScaleFactor=1" },
@@ -412,6 +414,11 @@ TEST(CsvTableImporterTest, SyntheticMetasResolveAsTheirCanonicalSpellingsAndAsOn
 		EXPECT_EQ(canonical.Settings.AnalyzeHash, synthetic.Settings.AnalyzeHash) << c.Canonical.ToStdString();
 		EXPECT_EQ(describe(canonical), describe(synthetic)) << c.Canonical.ToStdString();
 	}
+
+	// A texture's hash since M8: its five fields' name/value pairs in declared order, as a CSV table's (decision 25).
+	constexpr char TextureBytes[] = "ColorSpace\0Linear\0Mips\0Box\0Compression\0None\0MaxSize\0" "2048\0Variants\0";
+	EXPECT_EQ(resolve("/Project/A.png", "Settings:\n  ColorSpace: Linear\n  MaxSize: 2048\n").Settings.AnalyzeHash,
+		hash::Xxh3_64(FStringView(TextureBytes, sizeof(TextureBytes)).AsBytes()));   // each pair a name and a value, NUL-ended
 
 	// The CSV table's hash: its four fields' name/value pairs in declared order, however the meta orders them.
 	const SEffectiveFileSettings csv = resolve("/Project/Ammo.csv", "Settings:\n  RowType: Game.AmmoRow\n  KeyColumn: Id\n  DecimalSeparator: \",\"\n  Delimiter: \";\"\n");
@@ -456,6 +463,7 @@ TEST(CsvTableImporterTest, ExplainShowsTheSettingsAsM3DidWithTheirProvenance)
 		{ "Mips", "None", "Config/Assets.yml", 3u, 0 },
 		{ "Compression", "None", "", 0u, -1 },     // the type's default
 		{ "MaxSize", "256", "Config/Assets.yml", 3u, 0 },
+		{ "Variants", "", "", 0u, -1 },            // M8's, the type's default
 	};
 	ASSERT_EQ(settings.Values.size(), std::size(expected));
 	for (size_t i = 0u; i < std::size(expected); ++i)
@@ -472,7 +480,8 @@ TEST(CsvTableImporterTest, ExplainShowsTheSettingsAsM3DidWithTheirProvenance)
 TEST(CsvTableImporterTest, ATypeOrLabelRuleCannotSetACsvSetting)
 {
 	// Type and Label selectors are known only after Analyze, so neither inline nor through a preset may they set a setting
-	// that changes Analyze (the M3 restriction, which no M3 setting could trip).
+	// that changes Analyze (the M3 restriction, which no M3 setting could trip; since M8 every texture setting trips it too,
+	// decision 25).
 	const test::rules::CRulesTree tree("Правила CSV");
 	tree.WriteEngineRules("FormatVersion: 1\n");
 	tree.WriteProjectRules("FormatVersion: 1\nPresets:\n  DataTable.Csv/Semicolons: { Delimiter: \";\", DecimalSeparator: \",\" }\n");
@@ -485,8 +494,10 @@ TEST(CsvTableImporterTest, ATypeOrLabelRuleCannotSetACsvSetting)
 	(void)engine.EnterFolderFromText(project, "/Project/Data", FStringView("FormatVersion: 1\nRules:\n"
 		"  - { Type: frt.DataTable, For: DataTable.Csv, Settings: { Delimiter: \";\" } }\n"
 		"  - { Label: Excel, For: DataTable.Csv, Settings: { RowType: Game.AmmoRow } }\n"
-		"  - { Label: Excel, For: Texture, Settings: { MaxSize: 64 } }\n"), hash, diagnostics);
-	EXPECT_EQ(test::rules::CountCode(diagnostics, Rule001), 2u) << test::rules::DescribeDiagnostics(diagnostics).CStr();
+		"  - { Label: Excel, For: Texture, Settings: { MaxSize: 64 } }\n"
+		"  - { Label: Excel, For: Model.Gltf, Settings: { ScaleFactor: 2 } }\n"), hash, diagnostics);
+	EXPECT_EQ(test::rules::CountCode(diagnostics, Rule001), 3u) << "Delimiter, RowType and MaxSize; not Model.Gltf's ScaleFactor"
+		<< test::rules::DescribeDiagnostics(diagnostics).CStr();
 	for (const SDiagnostic& diagnostic : diagnostics)
 	{
 		EXPECT_TRUE(diagnostic.Message.Contains("cannot set")) << diagnostic.Message.CStr();
@@ -1082,12 +1093,13 @@ TEST(CsvTableImporterTest, SettingsEditsReAnalyzeExactlyTheCsvsTheyChange)
 	EXPECT_EQ(rescan(), 1u);
 	EXPECT_EQ(CountQuery(registry.Live(), "rows Rounds=7"), 1u) << registry_test::Dump(registry.Live()).CStr();
 
-	// A texture settings edit, in the meta and in the folder rules, analyzes nothing.
+	// A texture settings edit, in the meta and in the folder rules, analyzes the texture alone (since M8 every texture
+	// setting is Analyze-relevant, decision 25), and no CSV.
 	tree.WriteProjectContent("Data/Rock.png.meta", MakeMeta("a0000000000040008000000000000002", "Settings:\n  ColorSpace: Linear\n").View());
-	EXPECT_EQ(rescan(), 0u);
+	EXPECT_EQ(rescan(), 1u);
 	tree.WriteProjectContent("Data/Assets.yml", "FormatVersion: 1\nRules:\n  - { Match: \"B.csv\", For: DataTable.Csv, Settings: { Delimiter: \";\" } }\n"
 		"  - { Match: \"*.png\", For: Texture, Settings: { MaxSize: 64 } }\n");
-	EXPECT_EQ(rescan(), 0u);
+	EXPECT_EQ(rescan(), 1u);
 	registry.ShutDown();
 }
 

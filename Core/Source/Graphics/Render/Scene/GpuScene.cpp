@@ -798,10 +798,10 @@ uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
 	{
 		// An existing entry whose material's Version moved: a reload wrote the live object (asset-manager M7 decision 23).
 		bMaterialVersionChanged = bMaterialVersionChanged || (!bNew && entry.Version != Material->Version);
-		entry.BaseColor = Textures.Request(Material->ResolveTexturePath(Material->BaseColorTexturePath), ETextureColorSpace::Srgb);
-		entry.Normal = Textures.Request(Material->ResolveTexturePath(Material->NormalTexturePath), ETextureColorSpace::Normal);
-		entry.MetallicRoughness = Textures.Request(Material->ResolveTexturePath(Material->MetallicRoughnessTexturePath), ETextureColorSpace::Linear);
-		entry.Emissive = Textures.Request(Material->ResolveTexturePath(Material->EmissiveTexturePath), ETextureColorSpace::Srgb);
+		entry.BaseColor = Textures.Request(Material->ResolveTexturePath(Material->BaseColorTexturePath), assets::ETextureColorSpace::Srgb);
+		entry.Normal = Textures.Request(Material->ResolveTexturePath(Material->NormalTexturePath), assets::ETextureColorSpace::Normal);
+		entry.MetallicRoughness = Textures.Request(Material->ResolveTexturePath(Material->MetallicRoughnessTexturePath), assets::ETextureColorSpace::Linear);
+		entry.Emissive = Textures.Request(Material->ResolveTexturePath(Material->EmissiveTexturePath), assets::ETextureColorSpace::Srgb);
 		entry.bTexturesResolved = true;
 		entry.Version = Material->Version;
 		bMaterialTableDirty = true;
