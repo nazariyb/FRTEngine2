@@ -422,15 +422,17 @@ public:
 	bool DeleteRecord (FStringView Bucket, const hash::SContentHash& Key);
 
 	/**
-	 * Deletes the .val file of an external value's location (as LocateValue gave it), so that no rebuild reuses its bytes:
-	 * the build service's repair after a failed read (M8 decision 2), which trusts no value file a failed read named - a
-	 * power loss can leave one zero-filled or torn at its full size, and the record that names it may be damaged too, so
-	 * DeleteRecord cannot be relied on to find it. An inline location (a range of its record file) is left alone: the
-	 * record is DeleteRecord's. True when the location names no value file, or its file is gone afterwards; false when it
-	 * stays (another program holds it without share-delete). Values are content-addressed: another record that names the
-	 * same file sees a miss and rebuilds, never a bad hit. Thread-safe like the other calls.
+	 * Deletes the .val file of an external value's location (as LocateValue gave it) when it is damaged - missing its
+	 * header, of the wrong size, or not decoding to the location's raw hash - so that no rebuild reuses its bytes: the build
+	 * service's repair after a failed read (M8 decision 2), which trusts no value file a failed read named - a power loss
+	 * can leave one zero-filled or torn at its full size, and the record that names it may be damaged too, so DeleteRecord
+	 * cannot be relied on to find it. A file that reads back whole is kept: values are content-addressed, so it may be
+	 * another key's, put again since the failed read (deleting it would fail that key's next read). The check reads and
+	 * hashes the file, whatever SetVerifyValues says. An inline location (a range of its record file) is left alone: the
+	 * record is DeleteRecord's. True when no damaged file stays (none was there, it was whole, or it is gone now); false
+	 * when a damaged one stays (another program holds it without share-delete). Thread-safe like the other calls.
 	 */
-	bool DeleteValueFile (const SDdcValueLocation& Location);
+	bool DeleteValueFileIfDamaged (const SDdcValueLocation& Location);
 
 	// Puts (Key, Inputs) first in StaticKey's manifest: any older set with the same Key goes, and at
 	// most DdcMaxManifestSets stay. Read-modify-write, serialized per manifest within the process (other

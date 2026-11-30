@@ -7,8 +7,9 @@
 // are deleted - while a file that merely cannot be read now (another program holding it) is never
 // judged: not FORMAT, not a record, not a value. The store writes without flushes (M8 decision 2), so
 // a rebuild must never trust a value file of the expected size it did not read: EPutValues::Overwrite
-// writes it again where SkipExisting reuses it, and two processes storing the same content-addressed
-// value at the same moment both succeed (the replace race counts as stored).
+// writes it again where SkipExisting reuses it, two processes storing the same content-addressed
+// value at the same moment both succeed (the replace race counts as stored), and the repair after a
+// failed read deletes a value file only when it is damaged (DeleteValueFileIfDamaged).
 // Garbage collection keeps what is pinned and evicts the least recently used first, and keeps a value
 // a writer just reused; Verify finds every corrupt file. Manifest updates in one process lose nothing;
 // closing the cache under a running call asserts. ComputeKey's bytes and output are frozen here:
@@ -1651,6 +1652,78 @@ TEST_F(DerivedDataCacheTest, DeleteRecordKeepsTheRecordWhileAValueFileItNamesCan
 	// Once the holder lets go, a second call finds the file through the kept record and deletes both.
 	EXPECT_TRUE(Ddc.DeleteRecord("Test", key));
 	EXPECT_FALSE(std::filesystem::exists(recordPath));
+	EXPECT_FALSE(std::filesystem::exists(valuePath));
+}
+
+// The build service's repair after a failed read (M8 decision 2) deletes the value files the read named only where they are
+// damaged: a zero-filled, torn or truncated external file goes; one that reads back whole stays (values are content-
+// addressed, and another key may have put it again since the read failed); an inline location is a range of its record,
+// never a value file, and is left alone; a damaged file held without share-delete stays and the call says so.
+TEST_F(DerivedDataCacheTest, DeleteValueFileIfDamagedDeletesOnlyADamagedExternalValueFile)
+{
+	FString error;
+	const std::vector<uint8> smallValue = RandomBytes(500u, 8u);
+	const std::vector<uint8> largeValue = RandomBytes(200u * 1024u, 9u);
+	const std::vector<uint8> packedValue = HalfZeroBytes(800u * 1024u, 10u);
+	const hash::SContentHash key = MakeStaticKey(5u);
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, MakeRecord({ MakeValue("Header", smallValue), MakeValue("Data", largeValue),
+		MakeValue("Packed", packedValue) }), &error)) << error.CStr();
+	const std::optional<SDdcRecord> record = Ddc.GetRecord("Test", key, EDdcRead::MetadataOnly);
+	ASSERT_TRUE(record.has_value());
+	const SDdcRecordView view { "Test", key, &*record };
+	const std::optional<SDdcValueLocation> inlined = Ddc.LocateValue(view, "Header");
+	const std::optional<SDdcValueLocation> external = Ddc.LocateValue(view, "Data");
+	const std::optional<SDdcValueLocation> packed = Ddc.LocateValue(view, "Packed");
+	ASSERT_TRUE(inlined && external && packed);
+	ASSERT_TRUE(record->Values[0].bInline);
+	ASSERT_FALSE(record->Values[1].bInline);
+	ASSERT_TRUE(record->Values[2].bZstd);
+	const std::filesystem::path recordPath = Ddc.GetRecordPath("Test", key);
+	const std::filesystem::path valuePath = Ddc.GetValuePath(hash::HashContent(largeValue));
+	const std::filesystem::path packedPath = Ddc.GetValuePath(hash::HashContent(packedValue));
+
+	// Whole files stay, raw or zstd; an inline location leaves its record alone.
+	EXPECT_TRUE(Ddc.DeleteValueFileIfDamaged(*external));
+	EXPECT_TRUE(Ddc.DeleteValueFileIfDamaged(*packed));
+	EXPECT_TRUE(Ddc.DeleteValueFileIfDamaged(*inlined));
+	EXPECT_TRUE(std::filesystem::exists(valuePath));
+	EXPECT_TRUE(std::filesystem::exists(packedPath));
+	EXPECT_TRUE(std::filesystem::exists(recordPath));
+	EXPECT_TRUE(Ddc.GetRecord("Test", key, EDdcRead::Values).has_value());
+
+	// Zero-filled at its full size, torn, truncated: each goes; a file already gone is no damaged file left.
+	const auto rewrite = [&] (const std::filesystem::path& Path, std::vector<uint8> Bytes)
+	{
+		ASSERT_TRUE(platform::WriteFileBytes(Path, Bytes, false, &error)) << error.CStr();
+	};
+	const std::vector<uint8> whole = platform::ReadFileBytes(valuePath).value_or(std::vector<uint8>());
+	ASSERT_GT(whole.size(), 2u);
+	rewrite(valuePath, std::vector<uint8>(whole.size(), 0u));
+	EXPECT_TRUE(Ddc.DeleteValueFileIfDamaged(*external));
+	EXPECT_FALSE(std::filesystem::exists(valuePath)) << "zero-filled";
+	std::vector<uint8> torn = whole;
+	std::fill(torn.begin() + static_cast<ptrdiff_t>(torn.size() / 2u), torn.end(), uint8(0x5Au));
+	rewrite(valuePath, torn);
+	EXPECT_TRUE(Ddc.DeleteValueFileIfDamaged(*external));
+	EXPECT_FALSE(std::filesystem::exists(valuePath)) << "torn";
+	std::vector<uint8> truncated = platform::ReadFileBytes(packedPath).value_or(std::vector<uint8>());
+	ASSERT_GT(truncated.size(), 100u);
+	truncated.resize(truncated.size() / 2u);
+	rewrite(packedPath, truncated);
+	EXPECT_TRUE(Ddc.DeleteValueFileIfDamaged(*packed));
+	EXPECT_FALSE(std::filesystem::exists(packedPath)) << "truncated";
+	EXPECT_TRUE(Ddc.DeleteValueFileIfDamaged(*external)) << "nothing left to delete";
+	EXPECT_TRUE(std::filesystem::exists(recordPath)) << "the record is DeleteRecord's";
+
+	// A damaged file held open without FILE_SHARE_DELETE stays, and the call says so; once let go, it goes.
+	rewrite(valuePath, std::vector<uint8>(whole.size(), 0u));
+	const HANDLE holder = CreateFileW(valuePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	ASSERT_NE(holder, INVALID_HANDLE_VALUE);
+	const bool bGoneWhileHeld = Ddc.DeleteValueFileIfDamaged(*external);
+	CloseHandle(holder);
+	EXPECT_FALSE(bGoneWhileHeld);
+	EXPECT_TRUE(std::filesystem::exists(valuePath));
+	EXPECT_TRUE(Ddc.DeleteValueFileIfDamaged(*external));
 	EXPECT_FALSE(std::filesystem::exists(valuePath));
 }
 

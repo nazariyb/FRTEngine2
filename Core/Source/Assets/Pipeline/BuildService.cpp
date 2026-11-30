@@ -2539,7 +2539,9 @@ EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)
 	// files are written without a flush, and BuildState's durable append can name values that a power loss left
 	// zero-filled or torn at their full size, behind a record just as damaged - one DeleteRecord cannot parse, so it
 	// would delete the record alone and the rebuild's Put would skip the same-size value file and name it again. So every
-	// value file a failed read named goes now, by path, and the rebuild's Put overwrites (EPutValues::Overwrite).
+	// damaged value file a failed read named goes now, by path, and the rebuild's Put overwrites (EPutValues::Overwrite).
+	// One that reads back whole stays: values are content-addressed, and another key may have put it again since this
+	// read failed - deleting it would fail that key's next read (the check reads and hashes each file once, here).
 	if (const auto published = Impl->Published.find(Id); published != Impl->Published.end())
 	{
 		for (const SDdcValueLocation& location : published->second)
@@ -2552,7 +2554,7 @@ EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)
 				}
 			}
 			// A file still held (without share-delete) stays; the overwrite replaces it, or the rebuild fails visibly.
-			(void)Impl->Desc.Ddc->DeleteValueFile(location);
+			(void)Impl->Desc.Ddc->DeleteValueFileIfDamaged(location);
 		}
 		Impl->Published.erase(published);
 	}

@@ -1330,9 +1330,9 @@ bool CDerivedDataCache::DeleteRecord (FStringView Bucket, const hash::SContentHa
 	return !platform::Stat(path).has_value();
 }
 
-bool CDerivedDataCache::DeleteValueFile (const SDdcValueLocation& Location)
+bool CDerivedDataCache::DeleteValueFileIfDamaged (const SDdcValueLocation& Location)
 {
-	FRT_CPU_SCOPE("Assets.Ddc.DeleteValueFile");
+	FRT_CPU_SCOPE("Assets.Ddc.DeleteValueFileIfDamaged");
 	const SCallScope call(*this);
 	if (!IsOpen())
 	{
@@ -1346,6 +1346,21 @@ bool CDerivedDataCache::DeleteValueFile (const SDdcValueLocation& Location)
 		return true;
 	}
 	const std::filesystem::path path = GetValuePath(hash);
+	std::vector<uint8> bytes;
+	switch (ReadWholeFile(path, bytes))
+	{
+		case EReadResult::Missing:
+			return true;
+		case EReadResult::Ok:
+			if (const auto parsed = ParseValueFile(bytes, hash, Location.RawSize);
+				parsed && DecodeStored(parsed->second, parsed->first == CodecZstd, Location.RawSize, hash, true).has_value())
+			{
+				return true;   // whole: perhaps another key's, put again since the read that failed
+			}
+			break;
+		case EReadResult::Failed:
+			break;   // unreadable is damaged, as far as any reader can tell
+	}
 	return platform::RemoveFile(path) || !platform::Stat(path).has_value();
 }
 
