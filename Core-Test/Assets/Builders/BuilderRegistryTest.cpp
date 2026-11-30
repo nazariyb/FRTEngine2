@@ -236,7 +236,7 @@ TEST(BuilderRegistryTest, EachCoreImporterNamesItsOwnBuildsAndOneThatNamesNoneHa
 		{ "Document", EAssetTypeIndex::Unknown, "" },
 		{ "DataTable.Csv", EAssetTypeIndex::DataTable, "DataTable" },
 		{ "Material.Legacy", EAssetTypeIndex::Material, "" },
-		{ "Texture", EAssetTypeIndex::Texture, "" },
+		{ "Texture", EAssetTypeIndex::Texture, "Texture" },
 		{ "Model.Gltf", EAssetTypeIndex::Model, "" },
 		{ "Input.Legacy", EAssetTypeIndex::InputActionMap, "" },
 	};

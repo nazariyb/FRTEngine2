@@ -1577,7 +1577,9 @@ struct CBuildService::SImpl
 		std::shared_ptr<SStepRun> Run;
 		FString Failure;          // set when no plan can be made (Failed)
 		bool bNotYet = false;     // the registry does not know the id yet (its initial scan runs)
-		bool bNoBuild = false;    // with Failure: its importer is unavailable or names no build for it (never built)
+		// With Failure: its importer is unavailable or names no build for it, or its builder needs an RHI the service's
+		// target has none of (never built for this target).
+		bool bNoBuild = false;
 	};
 
 	SPlanResult MakePlan (SAssetId64 Id, EStepKind Kind)
@@ -1668,6 +1670,7 @@ struct CBuildService::SImpl
 		if (info.bNeedsRhi && FStringView(target.Rhi) == "None")
 		{
 			result.Failure = FString::Format("{}: the {} builder needs an RHI, and target {} has none", data.MountPath, info.Name, target.Name);
+			result.bNoBuild = true;
 			return result;
 		}
 

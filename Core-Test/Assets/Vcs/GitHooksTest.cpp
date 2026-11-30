@@ -466,9 +466,18 @@ TEST_F(GitHooksTest, BuildersAreCheckedOnlyInAnEngineCheckoutAndOnlyForEngineSou
 	const test::SProcessResult assets = Commit();
 	EXPECT_EQ(assets.ExitCode, 1) << assets.Output.CStr() << assets.Errors.CStr();
 	EXPECT_TRUE((assets.Output + assets.Errors).Contains("BUILD003 Test.Stub")) << assets.Output.CStr() << assets.Errors.CStr();
+	ASSERT_EQ(RunGit({ "reset", "-q" }).ExitCode, 0);
+
+	// The Texture builder's decoder is third-party code (ThirdParty/Stb/stb_image.h): a ThirdParty path staged alone.
+	Write("ThirdParty/Stb/stb_image.h");
+	Stage({ "ThirdParty/Stb/stb_image.h" });
+	const test::SProcessResult thirdParty = Commit();
+	EXPECT_EQ(thirdParty.ExitCode, 1) << thirdParty.Output.CStr() << thirdParty.Errors.CStr();
+	EXPECT_TRUE((thirdParty.Output + thirdParty.Errors).Contains("BUILD003 Test.Stub")) << thirdParty.Output.CStr() << thirdParty.Errors.CStr();
 }
 
-// The hook starts check-builders for what is staged under Core/Source, so a builder with a source elsewhere would go unchecked.
+// The hook starts check-builders for what is staged under Core/Source or ThirdParty, so a builder with a source elsewhere
+// would go unchecked.
 TEST(GitHookTriggerTest, EveryBuildersSourcesAreWhereTheHookLooks)
 {
 	const FStringView rows[] = {
@@ -480,7 +489,7 @@ TEST(GitHookTriggerTest, EveryBuildersSourcesAreWhereTheHookLooks)
 	{
 		for (const FStringView sources : row.Split(';', EStringSplit::SkipEmpty))
 		{
-			EXPECT_TRUE(sources.StartsWith("Core/Source/")) << FString(sources).CStr();
+			EXPECT_TRUE(sources.StartsWith("Core/Source/") || sources.StartsWith("ThirdParty/")) << FString(sources).CStr();
 		}
 	}
 }

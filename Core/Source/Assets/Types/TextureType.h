@@ -59,6 +59,7 @@ struct STexturePoolStats
 	uint32 Failed = 0u;             // textures whose writes failed or were refused
 	uint32 IssueOrderBreaks = 0u;   // publications whose issue order is below an earlier publication's (always 0)
 	uint32 ClaimOrderBreaks = 0u;   // issues whose first-claim order is below an earlier issue's (0 in deterministic mode)
+	uint32 ReportTimeouts = 0u;     // deterministic batches not reported within decision 9's 30 s (each logged once)
 	uint64 UploadedBytes = 0u;      // tight bytes written
 	uint64 PeakStagingBytes = 0u;   // the most bulk bytes waiting for their write at once
 	uint32 ResidentCount = 0u;      // now: published textures

@@ -26,7 +26,8 @@
  * Cancel tags. SIoRead::CancelTag = (LoadEpoch << 32) | slot index is the only cancel key. Cancel(Mask, Value) reaches
  * every read in flight whose (CancelTag & Mask) == Value, on every queue: Cancel(~0ull, Tag) one slot's reads, Cancel(0,
  * 0) everything (the barrier's drain). A cancelled read's group fails, unless already decided (a backend decides a group
- * just before reporting it, so a Cancel in that window leaves it as decided); the others of its batch are unaffected.
+ * just before reporting it, so a Cancel in that window leaves it as decided), with SIoGroupStatus::bCancelled when
+ * nothing else failed it; the others of its batch are unaffected.
  *
  * Codecs (decision 14). A backend reads stored bytes. EIoCodec is the backend's own codec: None, or GDeflate (refused
  * until M12's paks). zstd chunks are decompressed by the decoder on a worker, never by a backend.
@@ -127,12 +128,21 @@ struct SIoRead
 // Reads of the group's first failed read (a missing file, a short read, a refused destination or codec, a cancel),
 // meaningful only when bFailed. bRefused (with bFailed): the backend will never accept that read - a destination or codec
 // it does not take, a GPU write too large to stage (M8 decision 17) - so retrying it is pointless and the load fails.
+// bCancelled (with bFailed, never with bRefused): a Cancel reached the group and nothing else failed it, so the same
+// reads issued again may succeed - the GpuTextures pool re-queues a texture whose write the barrier's CancelAll
+// cancelled, its blocks kept, where a failed or refused write fails the texture (M8 decisions 3 and 7). Its limit: a
+// backend that has one status for a whole group, as DirectStorage has for a group of file reads, may say bCancelled for a
+// cancelled group whose other read also failed, when that status reads as the cancel's (an undocumented choice of which
+// read's result the status keeps). A consumer that re-queues on bCancelled then fails that load on the retry: the cost is
+// one extra attempt.
 struct SIoGroupStatus
 {
 	uint32 Group = 0u;
 	bool bFailed = false;
 	uint32 FirstFailure = 0u;
-	bool bRefused = false;   // last, so the positional initializers { Group, bFailed, FirstFailure } keep their meaning
+	bool bRefused = false;     // after FirstFailure, so the positional initializers { Group, bFailed, FirstFailure } keep
+	                           // their meaning
+	bool bCancelled = false;   // last, so { Group, bFailed, FirstFailure, bRefused } keep theirs
 };
 
 /**
@@ -218,7 +228,10 @@ public:
 
 	// What the direct queue Waits on before using Batch's GPU destinations (M8 decisions 6, 9): the batch's fence and
 	// value, already reached once the batch is reported (see "The GPU-batch contract") and still given after that report,
-	// when the GpuTextures pool publishes. False for a batch that wrote no GPU destination.
+	// when the GpuTextures pool publishes, a few frames later at most. Not forever: the DirectStorage backend keeps the
+	// fences of its latest 4096 reported GPU batches (KeptGpuFences) and drops all of them when its GPU queues go (a
+	// detach, or a move to another device). False for a batch that wrote no GPU destination, or whose fence is no longer
+	// kept.
 	virtual bool GetGpuFence (HIoBatch Batch, SNativeFence& Out) const = 0;
 
 	[[nodiscard]] virtual SIoBackendStats GetStats () const = 0;

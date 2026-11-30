@@ -799,6 +799,10 @@ private:
 			status = Group.InnerStatus;
 			status.Group = Group.GroupIndex;
 		}
+		// bCancelled (SIoGroupStatus): a read of it was cancelled, and nothing else - a refusal, an injected failure, a failed
+		// write, a wrapped group's inner failure - failed it.
+		bool bAnyCancelled = Group.bWrapped && Group.InnerStatus.bCancelled;
+		bool bOtherFailure = Group.bWrapped && Group.InnerStatus.bFailed && !Group.InnerStatus.bCancelled;
 		for (uint32 i = 0u; i < Group.Reads.size(); ++i)
 		{
 			SRead& read = Group.Reads[i];
@@ -807,6 +811,8 @@ private:
 			// A wrapped group's reads are the inner backend's, a GPU write of a mixed batch included: its status says how
 			// they went, and the fake writes none of them.
 			bool bOk = Group.bWrapped || (read.bGpu ? !read.bRefused && bLive && WriteGpuLocked(read) : bLive && WriteLocked(read));
+			bAnyCancelled |= read.bCancelled;
+			bOtherFailure |= read.bInjectedFailure || (read.bRefused && !Group.bWrapped) || (!bOk && !read.bCancelled);
 			if (read.bCancelled || read.bInjectedFailure)
 			{
 				bOk = false;
@@ -825,6 +831,7 @@ private:
 				Stats.BytesRead += read.Read.Size;
 			}
 		}
+		status.bCancelled = status.bFailed && !status.bRefused && bAnyCancelled && !bOtherFailure;
 		if (status.bFailed)
 		{
 			++Stats.GroupsFailed;

@@ -199,9 +199,10 @@ public:
 	// ---- State ----
 	// The locations published for Id (in chunk order), nullopt when none; a transient output reports none.
 	[[nodiscard]] std::optional<std::vector<SDdcValueLocation>> GetLocations (SAssetId64 Id) const;
-	// Whether Id builds at all: false for a record whose importer is unavailable or names no build for it (a table's row;
-	// a texture before M8's Texture builder, M8 decision 22), which is never built; true otherwise, a missing builder
-	// included (that one fails).
+	// Whether Id builds for the service's target: false for a record whose importer is unavailable or names no build for
+	// it (a table's row), and for one whose builder needs an RHI the target lacks (a texture for Win64-Headless, M8
+	// decision 22; §11.1's target exclusion, which the cooker applies too), none of which is ever built; true otherwise,
+	// a missing builder included (that one fails).
 	[[nodiscard]] bool HasBuild (SAssetId64 Id);
 	// The step Ensure resolved Id to, nullopt before that.
 	[[nodiscard]] std::optional<SBuildStepId> FindStep (SAssetId64 Id) const;

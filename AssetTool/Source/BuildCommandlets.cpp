@@ -2,11 +2,12 @@
  * `assets build [--target=<T>] [--determinism-check] [--retry] [query]` (design §13.2, §7.10; M6 decision 48; piece C6):
  * builds the outputs of every matching asset into the machine's DDC through the run's build service
  * (CCommandletContext::GetBuildService, the bring-up every host shares). The query is the search syntax of `assets query`
- * (none: every record); a record whose importer is unavailable or names no build (a texture until M8, a table's rows) is
- * skipped. --target names a row of Assets/Targets.inl (default: this build's own, Win64-D3D12 or Win64-Headless);
- * --retry clears each matching step's crash or recorded failure first (decision 54); --determinism-check builds each
- * matching step twice with the DDC bypassed and compares the outputs byte for byte, a difference being BUILD002, and
- * writes nothing. BuildState.log is appended only when the run holds the mount's writer lock (not --ci or a guest).
+ * (none: every record); a record whose importer is unavailable or names no build (a table's rows; a texture for a target
+ * without an RHI) is skipped. --target names a row of Assets/Targets.inl (default: this build's own, Win64-D3D12 or
+ * Win64-Headless); --retry clears each matching step's crash or recorded failure first (decision 54);
+ * --determinism-check builds each matching step twice with the DDC bypassed and compares the outputs byte for byte, a
+ * difference being BUILD002, and writes nothing. BuildState.log is appended only when the run holds the mount's writer
+ * lock (not --ci or a guest).
  *
  * Prints each failure, then the counts: built (builder runs), hit (DDC and BuildState hits), failed, skipped. Exit codes:
  * 0 every step built or was current, 1 a step failed (BUILD002 included), 2 a usage error (an unknown target, a query that

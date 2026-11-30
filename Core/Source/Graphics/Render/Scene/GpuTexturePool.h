@@ -132,8 +132,8 @@ public:
 	[[nodiscard]] uint32 GetSrv (assets::HAsset Owner) const;
 	// Owner's mean colour once published; white (1, 1, 1, 1) before, and for a null HAsset (decision 14).
 	[[nodiscard]] DirectX::XMFLOAT4 GetAverageColor (assets::HAsset Owner) const;
-	// Moves with every publication, replacement and removal of a published resource; not with a claim released to Cached
-	// (decision 13).
+	// Moves with every publication, replacement and removal of a published resource, and in dev builds when a failed
+	// texture starts answering the checker (decision 18); not with a claim released to Cached (decision 13).
 	[[nodiscard]] uint64 GetResidencyEpoch () const;
 	// The publications since the last call (a tick that published anything dirties the material table, decision 13).
 	[[nodiscard]] uint32 TakePublishedCount ();
