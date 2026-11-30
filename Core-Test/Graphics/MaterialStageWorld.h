@@ -111,7 +111,6 @@ public:
 		bool bWriter = true;            // the project's asset writer (false: a guest, read-only)
 		bool bWatcher = false;          // a file watcher over every mount, for reloads
 		bool bAttach = true;            // the façade attached with the stage's parts, as CEngine attaches it
-		bool bBypassLoader = false;     // the façade attached with -Assets:Loader=0 (decision 25)
 		bool bWaitForScan = true;
 	};
 
@@ -205,20 +204,18 @@ public:
 		}
 		if (Options.bAttach)
 		{
-			MaterialTestAccess().Attach(MakeAttach(Options.bBypassLoader));
+			MaterialTestAccess().Attach(MakeAttach());
 		}
 		return {};
 	}
 
 	// What CEngine attaches the façade with (decision 48).
-	[[nodiscard]] graphics::SMaterialLibraryAttach MakeAttach (bool bBypassLoader = false) const
+	[[nodiscard]] graphics::SMaterialLibraryAttach MakeAttach () const
 	{
 		graphics::SMaterialLibraryAttach attach;
 		attach.Assets = &Stage->GetAssets();
 		attach.GlobalSet = &Stage->GetGlobalAssets();
 		attach.Bridge = Stage->GetMaterialBridge();
-		attach.bBypassLoader = bBypassLoader;
-		attach.Builds = Stage->GetBuildService();
 		return attach;
 	}
 

@@ -14,12 +14,11 @@
 //   ends when its stage's bridge is uninstalled, even if that address is installed again later, until the next Attach;
 // - nothing at run time reads or rewrites a legacy material (decisions 15, 20; piece C7d): a version-1 key:value
 //   .frtmat.yml left in a project that recorded documents.material (a MIG002 stray, in a writable project) has no build,
-//   so its load gives the caller's default with one LOAD001, and the file keeps its bytes and its write time;
-// - -Assets:Loader=0 (decision 25) gives the same values as the streamable manager for every material of Blank, read in
-//   place, loads a `base:` chain, and rebuilds a value its DDC does not hold (decision 36's miss) instead of failing.
-// Scratch projects live under non-ASCII paths with their own DDCs; Blank is read in place, read-only. Every wait is
-// bounded; each stage installs its own bridge and leaves none. The detached case runs in every configuration; the rest
-// needs the dev pipeline (the registry and the build service), so Release skips it.
+//   so its load gives the caller's default with one LOAD001, and the file keeps its bytes and its write time.
+// Scratch projects live under non-ASCII paths with their own DDCs. Every wait the test starts is bounded; the façade's
+// internal LoadNowSlot is not (M7 report, "Known limits", D3: the façades go in M10). Each stage installs its own bridge
+// and leaves none. The detached case runs in every configuration; the rest needs the dev pipeline (the registry and the
+// build service), so Release skips it.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -32,7 +31,6 @@
 #include <system_error>
 #include <vector>
 
-#include "Graphics/MaterialGoldens.h"
 #include "Graphics/MaterialStageWorld.h"
 #include "Log/Log.h"
 #include "Log/LogCapture.h"
@@ -49,7 +47,6 @@
 #if FRT_WITH_DEV_TOOLS
 #include "Assets/AssetRegistry.h"
 #include "Assets/Meta/Migrations.h"
-#include "Assets/Pipeline/BuildService.h"
 #include "Assets/Meta/Validation.h"
 #include "Assets/Registry/RegistryView.h"
 #include "Graphics/Render/MaterialApply.h"
@@ -446,122 +443,5 @@ TEST(MaterialLibraryTest, AVersionOneStrayInAMigratedWritableProjectKeepsItsByte
 	{
 		return Problem.Code == assets::Mig002 && Problem.Subject == FStringView("/Project/Матеріали/Камінь.frtmat.yml");
 	})) << "the stray is MIG002";
-}
-
-TEST(MaterialLibraryTest, TheBypassGivesTheLoadersValuesForEveryBlankMaterial)
-{
-	FRT_TEST_MEMORY_POOL();
-	using namespace frt::test::material_goldens;
-	const CScratchDir ddc("обхід DDC");
-	const assets::CMountTable mounts = ResolveTemplateMounts("Blank");
-	std::vector<SCommittedMaterial> materials;
-	FString error;
-	ASSERT_TRUE(FindCommittedMaterials(mounts, materials, error)) << error.CStr();
-	ASSERT_FALSE(materials.empty());
-	// Each material over the default its recorded use passed (Blank's uses have one per GUID), else SMaterial{}.
-	const std::optional<FString> usesText = ReadGoldenText(GetMaterialUsesPath("Blank"));
-	ASSERT_TRUE(usesText.has_value());
-	std::vector<SMaterialUse> uses;
-	ASSERT_TRUE(ReadMaterialUses(usesText->View(), uses, error)) << error.CStr();
-	const auto defaultOf = [&] (const assets::SGuid& Guid)
-	{
-		const auto it = std::find_if(uses.begin(), uses.end(), [&] (const SMaterialUse& Use) { return Use.Guid == Guid; });
-		return it != uses.end() ? MakeRecordedDefault(*it) : SMaterial {};
-	};
-
-	std::vector<SMaterial> loaded;
-	for (const bool bBypass : { false, true })
-	{
-		CMaterialStage world(paths::GetEngineDir() / "Templates" / "Blank", mounts, ddc.Dir);
-		CMaterialStage::SOptions options;
-		options.bWriter = false;
-		options.bBypassLoader = bBypass;
-		ASSERT_TRUE(world.Start(options).IsEmpty());
-		test::CLogCapture capture;
-		assets::SLoadingPhaseScope phase = world.Manager().BeginLoadingPhase("BuildWorld");
-		std::vector<memory::TRefShared<SMaterial>> live;
-		for (const SCommittedMaterial& material : materials)
-		{
-			live.push_back(world.Library.LoadOrCreateMaterial(material.File, defaultOf(material.Guid)));
-		}
-		ASSERT_TRUE(phase.End(60.0));
-		EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
-		if (bBypass)
-		{
-			EXPECT_EQ(world.Manager().GetStats().PublishedTotal, 0u) << "the bypass issues no request";
-		}
-		else
-		{
-			EXPECT_GE(world.Manager().GetStats().PublishedTotal, materials.size()) << "the loader published every material";
-		}
-		for (uint32 i = 0u; i < materials.size(); ++i)
-		{
-			// Positive evidence that the material was applied from its asset in this pass, not left at the caller's default.
-			const assets::SMaterialBridgeEntry* entry = world.Bridge().GetEntry(assets::MakeAssetId64(assets::SAssetId { materials[i].Guid, 0u }));
-			EXPECT_TRUE(entry != nullptr && entry->PresentMask != 0u && entry->TextureIds.size() == MaterialTextureCount)
-				<< materials[i].MountPath.CStr() << (bBypass ? ": the bypass" : ": the loader") << " applied no asset value";
-			SMaterial fields = *live[i];
-			ASSERT_TRUE(ToMountTextures(fields, mounts, error)) << error.CStr();
-			if (!bBypass)
-			{
-				loaded.push_back(std::move(fields));
-				continue;
-			}
-			const std::optional<FString> diff = DiffMaterialFields(fields, loaded[i]);
-			EXPECT_FALSE(diff.has_value()) << materials[i].MountPath.CStr() << ": " << (diff ? diff->CStr() : "");
-		}
-	}
-	EXPECT_EQ(loaded.size(), materials.size());
-}
-
-// Decision 36 under the bypass: a value the DDC does not hold where the build service published it - here a later stage
-// over the same project, whose BuildState says the material is built, with the DDC's records deleted meanwhile, as when a
-// BuildState names another DDC's records - is a miss the service rebuilds (ReportReadFailure), not a LOAD001: the material
-// still gets its asset's values.
-TEST(MaterialLibraryTest, TheBypassRebuildsAValueItsDdcDoesNotHoldInsteadOfFailingTheLoad)
-{
-	FRT_TEST_MEMORY_POOL();
-	CMaterialStage world("Фасад 外观 промах");
-	ASSERT_TRUE(WriteAsset(world.Content("Brick.frt"), MaterialDocument("roughness: 0.3\n").View(), GuidBrick));
-	CMaterialStage::SOptions options;
-	options.bBypassLoader = true;
-	ASSERT_TRUE(world.Start(options).IsEmpty());
-	ASSERT_EQ(world.Library.LoadOrCreateMaterial(world.Content("Brick.frt"), SMaterial {})->Roughness, 0.3f) << "built into the DDC";
-	world.Stop();
-	// Every record and value of the DDC gone; the project's BuildState still says the material is built.
-	std::error_code ec;
-	for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(world.Ddc.GetRoot(), ec))
-	{
-		std::filesystem::remove_all(entry.path(), ec);
-	}
-	ASSERT_TRUE(world.Start(options).IsEmpty());
-	test::CLogCapture capture;
-	const memory::TRefShared<SMaterial> again = world.Library.LoadOrCreateMaterial(world.Content("Brick.frt"), SMaterial {});
-	EXPECT_EQ(again->Roughness, 0.3f) << "the asset's value, built again";
-	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
-	EXPECT_GE(world.Stage->GetBuildService()->GetCounters().Misses, 1u) << "the miss was reported to the build service";
-}
-
-TEST(MaterialLibraryTest, ABaseChainLoadsUnderTheBypass)
-{
-	FRT_TEST_MEMORY_POOL();
-	CMaterialStage world("Фасад 外观 база");
-	ASSERT_TRUE(WriteAsset(world.Content("A.frt"), MaterialDocument("metallic: 0.75\nroughness: 0.3\n").View(), GuidBrick));
-	const FString b = FString::Format("base: {{ $asset: {}, path: /Project/A.frt }}\nroughness: 0.5\n", FStringView(GuidBrick));
-	ASSERT_TRUE(WriteAsset(world.Content("B.frt"), MaterialDocument(b.View()).View(), GuidMoss));
-	const FString c = FString::Format("base: {{ $asset: {}, path: /Project/B.frt }}\nspecular: {{ ior: 1.33 }}\n", FStringView(GuidMoss));
-	ASSERT_TRUE(WriteAsset(world.Content("C.frt"), MaterialDocument(c.View()).View(), GuidStone));
-	CMaterialStage::SOptions options;
-	options.bBypassLoader = true;
-	ASSERT_TRUE(world.Start(options).IsEmpty());
-
-	test::CLogCapture capture;
-	const memory::TRefShared<SMaterial> material = world.Library.LoadOrCreateMaterial(world.Content("C.frt"), SMaterial {});
-	EXPECT_EQ(material->Ior, 1.33f) << "C's own key";
-	EXPECT_EQ(material->Roughness, 0.5f) << "B's, through C's base";
-	EXPECT_EQ(material->Metallic, 0.75f) << "A's, through B's base";
-	EXPECT_EQ(CountLines(capture, "LOAD00"), 0u);
-	EXPECT_EQ(world.Manager().GetStats().PublishedTotal, 0u) << "no request: the build service and the DDC's value";
-	EXPECT_EQ(world.Bridge().FindLive(IdOf(GuidStone)).GetRawIgnoringLifetime(), material.GetRawIgnoringLifetime());
 }
 #endif

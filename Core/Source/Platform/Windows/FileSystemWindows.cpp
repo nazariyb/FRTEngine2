@@ -203,11 +203,17 @@ struct SRenameResult
 // holds the whole rename (NtFlushBuffersFileEx: without flags, data and metadata, then a hardware
 // flush). FlushFileBuffers needs write access, hence FILE_WRITE_DATA; FILE_FLAG_WRITE_THROUGH asks
 // the same of the rename itself.
-SRenameResult RenamePosix (const std::filesystem::path& Temp, const std::filesystem::path& Target)
+//
+// EWriteDurability::Fast (the derived-data cache, M8 decision 2) renames the same way but opens
+// without write-through or write access and does not flush: the rename is atomic, and NTFS writes it
+// to disk when its log is next written.
+SRenameResult RenamePosix (const std::filesystem::path& Temp, const std::filesystem::path& Target, EWriteDurability Durability)
 {
-	const CScopedHandle file(CreateFileW(Temp.c_str(), DELETE | SYNCHRONIZE | FILE_WRITE_DATA,
-		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_WRITE_THROUGH,
-		nullptr));
+	const bool bDurable = Durability == EWriteDurability::Durable;
+	const DWORD access = DELETE | SYNCHRONIZE | (bDurable ? static_cast<DWORD>(FILE_WRITE_DATA) : 0u);
+	const DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | (bDurable ? static_cast<DWORD>(FILE_FLAG_WRITE_THROUGH) : 0u);
+	const CScopedHandle file(CreateFileW(Temp.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+		flags, nullptr));
 	if (!file.IsValid())
 	{
 		return { GetLastError(), false };
@@ -226,6 +232,10 @@ SRenameResult RenamePosix (const std::filesystem::path& Temp, const std::filesys
 	if (!SetFileInformationByHandle(file.Get(), FileRenameInfoEx, info, infoBytes))
 	{
 		return { GetLastError(), false };
+	}
+	if (!bDurable)
+	{
+		return { ERROR_SUCCESS, true };
 	}
 	return { FlushFileBuffers(file.Get()) ? static_cast<DWORD>(ERROR_SUCCESS) : GetLastError(), true };
 }
@@ -253,15 +263,91 @@ bool CheckAtomicTarget (const std::filesystem::path& Path, FString* OutError)
 	return true;
 }
 
-// The second half of every atomic write: Bytes into the new temporary file open in File, flushed,
-// closed, then renamed over Path. Deletes the temporary file on any failure.
+// ReplaceFileAtomic (FileSystem.h) at either durability: Fast renames without write-through and
+// flushes nothing (RenamePosix), and its fallback moves without MOVEFILE_WRITE_THROUGH; the retries
+// are the same.
+bool ReplaceAtomically (const std::filesystem::path& Temp, const std::filesystem::path& Target, EWriteDurability Durability,
+	FString* OutError)
+{
+	// Absolute (the rename's name would be resolved against the working directory too, but an
+	// absolute one cannot surprise), and extended-length where long: WriteFileAtomic's temporary
+	// name is longer than the target's.
+	const std::filesystem::path temp = windows::ToWin32Path(Temp);
+	const std::filesystem::path target = windows::ToWin32Path(Target);
+	const DWORD moveFlags = MOVEFILE_REPLACE_EXISTING
+		| (Durability == EWriteDurability::Durable ? static_cast<DWORD>(MOVEFILE_WRITE_THROUGH) : 0u);
+
+	bool bPosix = true;
+	DWORD sleepMs = 1u;
+	DWORD sleptMs = 0u;
+	while (true)
+	{
+		DWORD error = ERROR_SUCCESS;
+		if (bPosix)
+		{
+			const SRenameResult rename = RenamePosix(temp, target, Durability);
+			if (rename.bRenamed)
+			{
+				if (rename.Error == ERROR_SUCCESS)
+				{
+					return true;
+				}
+				// The new file is in place, but not known to be on disk: not the durable replace the
+				// caller asked for. No retry - Temp is gone.
+				if (OutError != nullptr)
+				{
+					*OutError = FString::Format("Replaced '{}' but cannot flush it to disk: {} ({})", FString::FromPath(Target),
+						GetSystemErrorMessage(rename.Error), rename.Error);
+				}
+				return false;
+			}
+			error = rename.Error;
+			if (IsUnsupportedRename(error))
+			{
+				bPosix = false;
+				continue;
+			}
+		}
+		else
+		{
+			if (MoveFileExW(temp.c_str(), target.c_str(), moveFlags))
+			{
+				return true;
+			}
+			error = GetLastError();
+		}
+
+		// Transient: the target is open without FILE_SHARE_DELETE (a sharing violation, or access
+		// denied while a delete is pending or, for MoveFileExW, while any handle is open), or the
+		// temporary file is open without FILE_SHARE_WRITE. Access denied for a read-only file or a
+		// directory is not.
+		const bool bTransient = error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION
+			|| (error == ERROR_ACCESS_DENIED && !HasAttribute(target, FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY)
+				&& !HasAttribute(temp, FILE_ATTRIBUTE_READONLY));
+		if (!bTransient || sleptMs >= ReplaceRetryBudgetMs)
+		{
+			if (OutError != nullptr)
+			{
+				*OutError = FString::Format("Cannot replace '{}' with '{}': {} ({})", FString::FromPath(Target), FString::FromPath(Temp),
+					GetSystemErrorMessage(error), error);
+			}
+			return false;
+		}
+		Sleep(sleepMs);
+		sleptMs += sleepMs;
+		sleepMs = sleepMs * 2u < ReplaceRetryMaxSleepMs ? sleepMs * 2u : ReplaceRetryMaxSleepMs;
+	}
+}
+
+// The second half of every atomic write: Bytes into the new temporary file open in File, flushed
+// (Durable only), closed, then renamed over Path. Deletes the temporary file on any failure.
 bool WriteFlushAndReplace (CScopedHandle& File, const std::filesystem::path& Temp, const std::filesystem::path& Path,
-	std::span<const uint8> Bytes, FString* OutError)
+	std::span<const uint8> Bytes, EWriteDurability Durability, FString* OutError)
 {
 	bool bWritten = WriteAll(File.Get(), Bytes, Temp, OutError);
 	// On disk before the rename makes it visible: otherwise a power loss could leave the new name
-	// pointing at bytes that were never written.
-	if (bWritten && !FlushFileBuffers(File.Get()))
+	// pointing at bytes that were never written. Fast leaves that to the reader's checks.
+	if (bWritten && Durability == EWriteDurability::Durable && !FlushFileBuffers(File.Get()))
 	{
 		windows::SetError(OutError, "Cannot flush", Temp, GetLastError());
 		bWritten = false;
@@ -272,7 +358,7 @@ bool WriteFlushAndReplace (CScopedHandle& File, const std::filesystem::path& Tem
 		bWritten = false;
 	}
 
-	if (!bWritten || !ReplaceFileAtomic(Temp, Path, OutError))
+	if (!bWritten || !ReplaceAtomically(Temp, Path, Durability, OutError))
 	{
 		// Gone already when the replace went through but could not be flushed.
 		DeleteFileW(windows::ToWin32Path(Temp).c_str());
@@ -594,72 +680,7 @@ bool WriteFileBytes (const std::filesystem::path& Path, std::span<const uint8> B
 
 bool ReplaceFileAtomic (const std::filesystem::path& Temp, const std::filesystem::path& Target, FString* OutError)
 {
-	// Absolute (the rename's name would be resolved against the working directory too, but an
-	// absolute one cannot surprise), and extended-length where long: WriteFileAtomic's temporary
-	// name is longer than the target's.
-	const std::filesystem::path temp = windows::ToWin32Path(Temp);
-	const std::filesystem::path target = windows::ToWin32Path(Target);
-
-	bool bPosix = true;
-	DWORD sleepMs = 1u;
-	DWORD sleptMs = 0u;
-	while (true)
-	{
-		DWORD error = ERROR_SUCCESS;
-		if (bPosix)
-		{
-			const SRenameResult rename = RenamePosix(temp, target);
-			if (rename.bRenamed)
-			{
-				if (rename.Error == ERROR_SUCCESS)
-				{
-					return true;
-				}
-				// The new file is in place, but not known to be on disk: not the durable replace the
-				// caller asked for. No retry - Temp is gone.
-				if (OutError != nullptr)
-				{
-					*OutError = FString::Format("Replaced '{}' but cannot flush it to disk: {} ({})", FString::FromPath(Target),
-						GetSystemErrorMessage(rename.Error), rename.Error);
-				}
-				return false;
-			}
-			error = rename.Error;
-			if (IsUnsupportedRename(error))
-			{
-				bPosix = false;
-				continue;
-			}
-		}
-		else
-		{
-			if (MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-			{
-				return true;
-			}
-			error = GetLastError();
-		}
-
-		// Transient: the target is open without FILE_SHARE_DELETE (a sharing violation, or access
-		// denied while a delete is pending or, for MoveFileExW, while any handle is open), or the
-		// temporary file is open without FILE_SHARE_WRITE. Access denied for a read-only file or a
-		// directory is not.
-		const bool bTransient = error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION
-			|| (error == ERROR_ACCESS_DENIED && !HasAttribute(target, FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY)
-				&& !HasAttribute(temp, FILE_ATTRIBUTE_READONLY));
-		if (!bTransient || sleptMs >= ReplaceRetryBudgetMs)
-		{
-			if (OutError != nullptr)
-			{
-				*OutError = FString::Format("Cannot replace '{}' with '{}': {} ({})", FString::FromPath(Target), FString::FromPath(Temp),
-					GetSystemErrorMessage(error), error);
-			}
-			return false;
-		}
-		Sleep(sleepMs);
-		sleptMs += sleepMs;
-		sleepMs = sleepMs * 2u < ReplaceRetryMaxSleepMs ? sleepMs * 2u : ReplaceRetryMaxSleepMs;
-	}
+	return ReplaceAtomically(Temp, Target, EWriteDurability::Durable, OutError);
 }
 
 bool MoveFileNoReplace (const std::filesystem::path& From, const std::filesystem::path& To, FString* OutError)
@@ -823,11 +844,11 @@ bool WriteFileAtomic (const std::filesystem::path& Path, std::span<const uint8> 
 		windows::SetError(OutError, "Cannot create a temporary file for", Path, GetLastError());
 		return false;
 	}
-	return WriteFlushAndReplace(file, temp, Path, Bytes, OutError);
+	return WriteFlushAndReplace(file, temp, Path, Bytes, EWriteDurability::Durable, OutError);
 }
 
 bool WriteFileAtomicVia (const std::filesystem::path& Path, const std::filesystem::path& Temp, std::span<const uint8> Bytes,
-	bool bCreateDirectories, FString* OutError)
+	bool bCreateDirectories, FString* OutError, EWriteDurability Durability)
 {
 	if (!CheckAtomicTarget(Path, OutError))
 	{
@@ -847,7 +868,7 @@ bool WriteFileAtomicVia (const std::filesystem::path& Path, const std::filesyste
 		windows::SetError(OutError, "Cannot create the temporary file", Temp, GetLastError());
 		return false;
 	}
-	return WriteFlushAndReplace(file, Temp, Path, Bytes, OutError);
+	return WriteFlushAndReplace(file, Temp, Path, Bytes, Durability, OutError);
 }
 
 bool WriteFileAtomic (const std::filesystem::path& Path, FStringView Text, bool bCreateDirectories, FString* OutError)

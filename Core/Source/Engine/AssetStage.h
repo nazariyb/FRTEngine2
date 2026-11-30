@@ -246,9 +246,8 @@ public:
 	 * The host's first BuildWorld ran: the first Pump after it in which the asset manager is idle (CAssetManager::IsIdle)
 	 * logs, once, `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>, material <a>), failed <m>, sync loads <k>` - n
 	 * the distinct assets published since StartUp (fonts that dropped to the soft cache count), d of them data assets and
-	 * tables, r raw files, a materials (M7: the material façade's, loaded through the manager; none under the dev hosts'
-	 * -Assets:Loader=0 bypass, which publishes nothing); m the loads failed (FailedTotal), k the synchronous loads outside a
-	 * loading phase (SyncLoadsInGameplay).
+	 * tables, r raw files, a materials (M7: the material façade's, loaded through the manager); m the loads failed
+	 * (FailedTotal), k the synchronous loads outside a loading phase (SyncLoadsInGameplay).
 	 */
 	void NoteWorldBuilt ();
 	// Decision 27's line around a host's module reload: `[module] reload: resident <a> -> <b>, builds <n>, reads <m>`, a

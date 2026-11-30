@@ -959,7 +959,10 @@ public:
 			record.Values.push_back(std::move(stored));
 		}
 		FString putError;
-		const std::optional<hash::SContentHash> key = Plan.Ddc->Put(Plan.Bucket, Out.Entry.StaticKey, inputs, record, &putError);
+		// Decision 36's rebuild after a failed read writes every value file again, even one of the expected size: it may be
+		// the damaged file the read failed on (M8 decision 2).
+		const std::optional<hash::SContentHash> key = Plan.Ddc->Put(Plan.Bucket, Out.Entry.StaticKey, inputs, record, &putError,
+			Plan.bBypass ? EPutValues::Overwrite : EPutValues::SkipExisting);
 		if (!key)
 		{
 			Out.bRecordFailure = false;   // a full disk or a held file: the next Ensure tries again
@@ -2416,18 +2419,24 @@ EEnsureResult CBuildService::ReportReadFailure (SAssetId64 Id)
 		return EEnsureResult::Ready;   // the failed read was of an earlier stored output: an unsaved build in memory serves now
 	}
 	// The files of what was published close once their groups reported (the dispatcher's CloseFile), then the record goes
-	// in the rebuild's step (DeleteRecord on its worker).
+	// in the rebuild's step (DeleteRecord on its worker). The rebuild trusts no value file on disk (M8 decision 2): DDC
+	// files are written without a flush, and BuildState's durable append can name values that a power loss left
+	// zero-filled or torn at their full size, behind a record just as damaged - one DeleteRecord cannot parse, so it
+	// would delete the record alone and the rebuild's Put would skip the same-size value file and name it again. So every
+	// value file a failed read named goes now, by path, and the rebuild's Put overwrites (EPutValues::Overwrite).
 	if (const auto published = Impl->Published.find(Id); published != Impl->Published.end())
 	{
-		if (Impl->Desc.Dispatcher != nullptr && Impl->Desc.ChunkSource != nullptr)
+		for (const SDdcValueLocation& location : published->second)
 		{
-			for (const SDdcValueLocation& location : published->second)
+			if (Impl->Desc.Dispatcher != nullptr && Impl->Desc.ChunkSource != nullptr)
 			{
 				if (const std::optional<uint32> file = Impl->Desc.ChunkSource->FindFileIndex(location.File))
 				{
 					Impl->Desc.Dispatcher->CloseFile(*file);
 				}
 			}
+			// A file still held (without share-delete) stays; the overwrite replaces it, or the rebuild fails visibly.
+			(void)Impl->Desc.Ddc->DeleteValueFile(location);
 		}
 		Impl->Published.erase(published);
 	}

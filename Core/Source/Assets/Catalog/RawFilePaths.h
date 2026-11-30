@@ -16,7 +16,7 @@
  * - Release (CreateCookedRawFilePaths): the cooked registry's raw records (CCookedRegistry::FindRawMountPath, decision 11)
  *   -> the package's mount table (CMountTable::ForPackage, decision 7).
  * It exists for raw-copied kinds only (textures until M8) and loses its last caller when M8 claims textures by handle:
- * M8's brief deletes this interface with the -Assets:Loader=0 bypass. Main thread.
+ * M8's brief deletes this interface (R8b). Main thread.
  */
 namespace frt::assets
 {

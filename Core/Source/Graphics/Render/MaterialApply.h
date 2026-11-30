@@ -14,8 +14,8 @@
 
 /**
  * How a material asset becomes the live SMaterial the façade hands out (AssetManager-Design §14.1; M7 decisions 4, 10, 12,
- * 36): the one apply rule and the one field compare. The bridge's Finalize, the bypass, the V1 checker and both
- * migrations use them; no piece writes a second one (the conventions of the M7 brief).
+ * 36): the one apply rule and the one field compare. The bridge's Finalize, the V1 checker and both migrations use
+ * them; no piece writes a second one (the conventions of the M7 brief).
  */
 namespace frt::graphics
 {

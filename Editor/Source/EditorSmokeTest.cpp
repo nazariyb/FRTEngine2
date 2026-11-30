@@ -823,8 +823,10 @@ void CEditorSmokeTest::UpdateMaterialEntriesCheck (CEngine& Engine)
 	{
 		return;   // no rendered Update since the event: the GPU scene has not seen it yet
 	}
-	Check(check->Mismatched == 0u, FString::Format("material entries: {} checked after {}{}{}", check->Checked, EntriesCheckAfter,
-		check->Mismatched != 0u ? FString::Format(", {} differ; first: ", check->Mismatched) : FString(), check->FirstMismatch));
+	// "<n> checked after <what>, <u> undrawn": verify reads n per template (MATERIAL_ENTRIES) and requires the suffix.
+	Check(check->Mismatched == 0u, FString::Format("material entries: {} checked after {}, {} undrawn{}{}", check->Checked,
+		EntriesCheckAfter, check->Undrawn, check->Mismatched != 0u ? FString::Format(", {} differ; first: ", check->Mismatched) : FString(),
+		check->FirstMismatch));
 	EntriesCheckAfter.Clear();
 }
 

@@ -15,7 +15,8 @@ Core-Test and the templates' game sources), keeps native D3D12 and DXGI, d3dcomm
 D3D12-only interfaces and the includes of their headers, of the shader compiler's RHI/RHICommon.h shim
 and of the backend's RHI/D3D12/ in the files the renderer allows them: the D3D12 backend, the shader
 compiler with its shim, the hosts' Engine/HostEntry.h and the platform I/O layer's DirectStorage backend (whose header
-includes d3d12.h, and which M8 gives the renderer's device). An include is matched by the header's own name
+includes d3d12.h; it holds the renderer's device since M6, and M8 decision 6 keeps the D3D12 calls of its writes into
+GPU resources there and in the backend's RHI/D3D12/, behind void* accessors). An include is matched by the header's own name
 through any directory, separator or case the compiler takes: a quoted include is found beside its file
 first, and nvrhi's compat/ directory gives every user of Core <directx/d3d12.h>. Two lines elsewhere name
 D3D12 by design, CorePch.h's two Agility SDK includes, each allowed by a pattern that must match exactly

@@ -12,10 +12,13 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      against today's headers, so game code of the last ABI that stops compiling fails the build step, which
      checks that both were built (their Release, monolithic executables, with --nightly). Then, for step 6's
      headless host, the engine and HEADLESS_TEMPLATE in Development-Headless;
-  2. Core-Test in Debug and Development;
+  2. Core-Test in Debug and Development; in full mode also Development's GPU tests (M8 decision 40: GPU_TESTS_FILTER
+     with FRT_GPU_TESTS=1, under the GpuRun.py lock the caller holds), which must all run and pass - none skipped,
+     as many run as are listed - or, with none compiled, print "0 GPU tests (none compiled)";
   3. the lints: Tools/Lint/CheckStrings.py, Tools/Lint/CheckPipeline.py (the builder contract, over the
-     files the build listed in Local/Build/PipelineSources.txt), Tools/Lint/CheckPlatform.py when it exists,
-     and its self-test (Tools/Lint/CheckPlatformTest.py),
+     files the build listed in Local/Build/PipelineSources.txt, with design 7.7's rule 2 since M8) and its
+     self-test (Tools/Lint/CheckPipelineTest.py), Tools/Lint/CheckPlatform.py when it exists, and its self-test
+     (Tools/Lint/CheckPlatformTest.py),
      line endings: every file .gitattributes makes LF is LF in the index and in the working tree, every
      -text file is checked out as committed (FRT.bat check-line-endings: the rules FRT.bat setup applies, in
      Premake/tools.lua only), and the builder source guard: no builder's sources changed without a new
@@ -43,7 +46,8 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      (SMOKE_DATA_BROWSER_LINE; in Demo some textures), and what each run shows of the asset runtime
      (check_smoke_assets: the fonts, the template's data and its materials loaded, none failed, no synchronous load, as
      many assets resident after each module reload as before, none leaked at exit, and the GPU scene's material entries
-     equal to the bridge's after the world's build and each module reload, MATERIAL_ENTRIES of them; over Blank, its
+     equal to the bridge's after the world's build and each module reload, MATERIAL_ENTRIES of them, each line with its
+     undrawn count (M8 decision 39); over Blank, its
      data's checks, DATA_SMOKE_CHECKS: resident once the edit world is built, Play, Stop, Play leaving every slot as it
      was, its payloads released at exit, the inspector showing its scene read-only, and its Floor material read-only
      with every field of frt.Material, MATERIAL_FIELDS, its colour the live material's: M7 decision 26); every in-place
@@ -107,11 +111,10 @@ BuildWorld waited for it - a Debug or Development host must print it before its 
 that builds and cooks repeat (design 13.5): assets build --determinism-check over each template (each step built
 twice, bypassing the DDC, the outputs compared byte for byte: no BUILD002), Demo's raster captures from the warm DDC
 with -Ddc:Verify=100 (every DDC hit, shader or asset, built again and compared: no BUILD002; the build service's "[assets]
-ddc verify:" line checked at least the template's materials) against their baselines, and with -Assets:Loader=0 (the
-material bypass until M8, M7 decision 25: byte for byte the default run's capture, the bypass's line logged), assets
-cook --verify of each template for both Win64 targets (two cooks from empty DDCs, byte-identical), and HEADLESS_TEMPLATE
-packaged in Release-Headless (no Agility SDK, no shader compiler, no Engine/Content/Shaders) running as step 7's
-packages do, its fonts left unread; and design 8.6's, 8.7's and 5.10's figures (M6 verification V13,
+ddc verify:" line checked at least the template's materials) against their baselines, assets cook --verify of each
+template for both Win64 targets (two cooks from empty DDCs, byte-identical), and HEADLESS_TEMPLATE packaged in
+Release-Headless (no Agility SDK, no shader compiler, no Engine/Content/Shaders) running as step 7's packages do, its
+fonts left unread; and design 8.6's, 8.7's and 5.10's figures (M6 verification V13,
 DESIGN_TARGET_TESTS): the warm-DDC load of 10k small data assets through the blocking backend and through DirectStorage (with each load's peak /
 resident ratio), and the 10k cooked-registry mount, in Development's Core-Test, printed against their design targets
 and failing only when a test fails, is skipped or is no longer listed (the figures that count are taken alone,
@@ -238,7 +241,6 @@ HEADLESS_CONFIG = 'Development-Headless'
 TEMPLATE_DATA = {'Demo': 0, 'Blank': 2}
 # The materials each template's world loads through the material facade (M7: frt.Material assets, every one inside a
 # loading phase), which its game runs must report loaded ("[assets] idle at frame ... material <n>), ..., sync loads 0").
-# A run with -Assets:Loader=0 (the dev hosts' bypass until M8, decision 25) publishes none: it is checked with 0.
 TEMPLATE_MATERIALS = {'Demo': 34, 'Blank': 3}
 # The GPU scene's material entries the editor's smoke test checks against the material bridge (CGpuScene::
 # CheckMaterialEntries, M7 decision 24: "[smoke] ok material entries: <n> checked after ..."): the live bridge materials
@@ -257,8 +259,6 @@ BASE_COOKED = {('Demo', 'Win64-D3D12'): 4, ('Blank', 'Win64-D3D12'): 6, ('Demo',
 # frt.Material's top-level fields (decision 2: albedo, metallic, roughness, emissive, metallicRoughnessTexture, normal,
 # occlusion, alpha, doubleSided, specular): what the smoke test's inspector draws of Blank's Floor material.
 MATERIAL_FIELDS = 10
-# The configuration of --nightly's captures with -Assets:Loader=0 (decision 25, the dev hosts' bypass until M8).
-BYPASS_CONFIG = 'Development'
 # The engine's UI fonts (Core/Source/Assets/BuiltinAssets.h), raw assets every host with a UI reads (M6 decision 52).
 ENGINE_FONTS = 4
 # The frames of a smoke run of a game: the packaged smoke run, the headless host, the module reload (at half of it).
@@ -288,6 +288,11 @@ GOLDENS = (
 # must equal GOLDEN_DIR/MaterialUses-<template>.txt byte for byte, which only --update-material-uses writes (never
 # --update-goldens: the recordings are behaviour observed before it is migrated, and only G7 and C7c record them).
 MATERIAL_USES_CONFIG = 'Development'
+# M8 decision 40: Core-Test's GPU tests - tests that need the hardware adapter (where DirectStorage refuses WARP: D8's
+# probe decides), named *GpuTest* and skipped unless FRT_GPU_TESTS=1. Every full verify runs them in this configuration,
+# under the GpuRun.py lock its caller holds (Verify.py takes no lock of its own).
+GPU_TESTS_FILTER = '*GpuTest*'
+GPU_TESTS_CONFIG = 'Development'
 # A recording's first line (format v1); each later line is one use, its first field the material's GUID (- for none).
 MATERIAL_USES_HEADER = b'# FRT material uses v1'
 # The command a failing material-uses step names: FRT.bat verify's --update-material-uses (this script's switch), run from
@@ -305,8 +310,8 @@ SMOKE_TEXTURES = ('Demo',)
 # benchmarks: the 1k warm-DDC load, the idle Pump at 10k slots and the 1k cooked-registry mount. M7 adds its materials'
 # tests: the field-equal check over every committed material and recorded use (V1, MaterialFieldEqualTest) with the
 # field golden, the material-use recorder and their shared readers, and the legacy read the golden came from; no
-# material address reused (V3, MaterialAbaTest); the bridge, the facade (missing materials, spellings, phases, the
-# bypass) and the reloads through the pipeline (WatchedReloadTest; the asset stage's material cases are AssetStageTest's
+# material address reused (V3, MaterialAbaTest); the bridge, the facade (missing materials, spellings, phases) and the
+# reloads through the pipeline (WatchedReloadTest; the asset stage's material cases are AssetStageTest's
 # already); the Material builder, base: through the build service and the cooked-to-tree reader; the legacy conversion
 # and reader the migrations compare with, the two migrations and the step table; materials in the cook; the package
 # mount table, the inspector's material documents (a legacy one read-only, a BOM and UTF-16 one included), the
@@ -858,6 +863,42 @@ class Gate:
         missing = self.missing_gate_tests(exe, log)
         if missing:
             raise StepFailed(counts + "; the gate's tests are missing or disabled: " + ', '.join(missing))
+        return counts
+
+    def core_test_gpu(self, log, config):
+        """M8 decision 40: Config's Core-Test over GPU_TESTS_FILTER with FRT_GPU_TESTS=1, under the caller's GPU lock. It
+        lists the tests the filter names (the DISABLED_ ones apart), runs them and fails when one fails or skips (a GPU
+        test that skips under FRT_GPU_TESTS=1 measured nothing) or when fewer ran than are listed - 0 while any is
+        compiled. With none compiled (D8 found that DirectStorage writes through WARP, so every GPU-destination test runs
+        in the normal suite) it says "0 GPU tests (none compiled)" and passes."""
+        exe = BINARIES / f'Core-Test-{config}-Default.exe'
+        if not exe.exists():
+            raise StepFailed(f'no {exe.name}')
+        listed = self.list_tests(exe, GPU_TESTS_FILTER)
+        if listed is None:
+            raise StepFailed(f'{exe.name} --gtest_list_tests --gtest_filter={GPU_TESTS_FILTER} failed')
+        enabled = [name for name in listed if not any(part.startswith('DISABLED_') for part in name.split('.'))]
+        disabled = f', {len(listed) - len(enabled)} disabled' if len(listed) > len(enabled) else ''
+        Path(log).write_text(f'{GPU_TESTS_FILTER} lists {len(enabled)} enabled test(s){disabled}:\n'
+                             + ''.join(f'  {name}\n' for name in listed), encoding='utf-8')
+        if not enabled:
+            return f'0 GPU tests (none compiled){disabled}'
+        env = dict(self.env_for(log), FRT_GPU_TESTS='1')
+        code, _ = run([exe, '--gtest_brief=1', f'--gtest_filter={GPU_TESTS_FILTER}'], log, cwd=ROOT, env=env, timeout=TEST_TIMEOUT)
+        text = Path(log).read_bytes().decode('utf-8', errors='replace')
+        passed = re.findall(r'\[  PASSED  \] (\d+) test', text)
+        failed = re.findall(r'\[  FAILED  \] (\d+) test', text)
+        skipped = re.findall(r'\[  SKIPPED \] (\d+) test', text)
+        ran = int(passed[-1]) if passed else 0
+        counts = f'{ran} of {len(enabled)} GPU test(s) passed{disabled}'
+        if code != 0:
+            names = re.findall(r'\[  FAILED  \] (\S+)', text)
+            raise StepFailed(('timed out; ' if code is None else '') + counts +
+                             (f', {failed[-1]} failed: ' + ', '.join(names[:5]) if failed else f', exit code {code}'))
+        if skipped and int(skipped[-1]) > 0:
+            raise StepFailed(f'{counts}, {skipped[-1]} skipped: a GPU test that skips under FRT_GPU_TESTS=1 measured nothing')
+        if ran != len(enabled):
+            raise StepFailed(f'{counts}: {len(enabled)} listed, {ran} ran')
         return counts
 
     def missing_gate_tests(self, exe, log):
@@ -1415,8 +1456,6 @@ class Gate:
     # its builds came to, and with -Ddc:Verify above 0 what that rebuilt and found different.
     ASSETS_BUILDS_LINE = re.compile(r'\[assets\] builds: (\d+) run, (\d+) ddc hits, (\d+) state hits, (\d+) state appends')
     ASSETS_DDC_VERIFY_LINE = re.compile(r'\[assets\] ddc verify: (\d+) checked, (\d+) differed \(BUILD002\)')
-    # A dev host's line when -Assets:Loader=0 makes the material facade bypass the streamable manager (decision 25).
-    MATERIAL_BYPASS_LINE = re.compile(r'\[assets\] materials: the streamable manager is bypassed \(\[Assets\] Loader=0\)')
     LOAD_PROBLEM = re.compile(r'\bLOAD00\d\b')
     # A packaged game without its cook (K6's start-up error): FRT.bat package and the game disagree on the layout.
     NO_COOKED_REGISTRY = re.compile(r'No cooked registry at .*')
@@ -1651,8 +1690,10 @@ class Gate:
     )
     # The GPU scene's material entries against the material bridge (CGpuScene::CheckMaterialEntries, M7 decision 24), at the
     # end of the first rendered Update that followed the world's build, each module reload and the material reload: each
-    # line's count must be the template's MATERIAL_ENTRIES (positive evidence: the check compared that many entries).
-    SMOKE_MATERIAL_ENTRIES_LINE = re.compile(r'^\[smoke\]\s+ok\s+material entries: (\d+) checked after (.+?)\s*$', re.MULTILINE)
+    # line's count must be the template's MATERIAL_ENTRIES (positive evidence: the check compared that many entries), and
+    # it ends with the live bridge materials left out as not drawn (", <u> undrawn", M8 decision 39), which the detail shows.
+    SMOKE_MATERIAL_ENTRIES_LINE = re.compile(r'^\[smoke\]\s+ok\s+material entries: (\d+) checked after (.+?), (\d+) undrawn\s*$',
+                                             re.MULTILINE)
     # What the checks must follow (decisions 24 and 37: each event's check seen, not the world's alone): the world's build,
     # the smoke test's two module reloads (its steps at frames 915 and 950) and, on a scratch copy, the material reload. One
     # line names several events when a check was still pending as the next came ("<what> and <what>").
@@ -1691,14 +1732,14 @@ class Gate:
         MATERIAL_FIELDS fields, read-only in place, editable on a scratch copy). Returns a detail text, or raises StepFailed."""
         data = TEMPLATE_DATA.get(name)
         loads = self.check_asset_loads(text, log, data=data, raw=ENGINE_FONTS, released=data or None, materials=TEMPLATE_MATERIALS.get(name))
-        entries = [(int(match.group(1)), match.group(2)) for match in self.SMOKE_MATERIAL_ENTRIES_LINE.finditer(text)]
+        entries = [(int(match.group(1)), match.group(2), int(match.group(3))) for match in self.SMOKE_MATERIAL_ENTRIES_LINE.finditer(text)]
         expected_entries = MATERIAL_ENTRIES.get(name)
         events = self.SMOKE_MATERIAL_ENTRIES_AFTER + (self.SMOKE_MATERIAL_ENTRIES_AFTER_SCRATCH if scratch else ())
-        unchecked = [event for event in events if not any(event in after for _, after in entries)]
+        unchecked = [event for event in events if not any(event in after for _, after, _ in entries)]
         if unchecked:
-            raise StepFailed('no "[smoke] ok material entries: <n> checked after ..." line after ' + ', '.join(unchecked)
+            raise StepFailed('no "[smoke] ok material entries: <n> checked after ..., <u> undrawn" line after ' + ', '.join(unchecked)
                              + f': the GPU scene\'s material entries were not checked against the material bridge then (log: {log})')
-        wrong_entries = [f'{count} after {after}' for count, after in entries if expected_entries is not None and count != expected_entries]
+        wrong_entries = [f'{count} after {after}' for count, after, _ in entries if expected_entries is not None and count != expected_entries]
         if wrong_entries:
             raise StepFailed(f'material entries checked: {", ".join(wrong_entries)}, not {expected_entries} (MATERIAL_ENTRIES; log: {log})')
         reloads = list(self.MODULE_RELOAD_FIGURES_LINE.finditer(text))
@@ -1711,7 +1752,8 @@ class Gate:
             if builds and not scratch:
                 raise StepFailed(f'{reload.group(0)}: {builds} built by a reload in a read-only run (log: {log})')
         detail = (f'{loads}; {len(reloads)} module reload(s), each with as many assets resident after it as before; '
-                  f'{len(entries)} material entries check(s), {entries[0][0]} each')
+                  f'{len(entries)} material entries check(s), {entries[0][0]} each, '
+                  f'{"/".join(str(undrawn) for _, _, undrawn in entries)} undrawn')
         if name != DATA_SMOKE_TEMPLATE:
             return detail
         missing = [what for what, pattern in self.DATA_SMOKE_CHECKS + (self.DATA_SCRATCH_CHECKS if scratch else ())
@@ -2559,43 +2601,6 @@ class Gate:
                                f'{detail}')
         return '; '.join(details)
 
-    def bypass_captures(self, log, config):
-        """M7 decision 25 (the dev hosts' bypass until M8): the raster captures of CAPTURED_IN_PLACE in Config, in place,
-        from the run's DDC, with -Assets:Loader=0 - every material through the build service's EnsureNow and its DDC value,
-        the streamable manager bypassed - byte for byte the default run's capture of this run (the captures step's first,
-        under Captures/<Config>), with the bypass's line logged ("[assets] materials: the streamable manager is bypassed"),
-        no load failed or synchronous, no material published by the manager (material 0: the bypass publishes none), the
-        template's data loaded, and no BuildState record appended. It proves the streamable manager and the format agree."""
-        del log   # each capture has its own log
-        exe = BINARIES / f'Launcher-{config}-Default.exe'
-        if not exe.exists():
-            raise StepFailed(f'no {exe}')
-        details = []
-        for name in CAPTURED_IN_PLACE:
-            project_dir = ROOT / 'Templates' / name
-            for kind, kind_arguments, exact in CAPTURE_KINDS:
-                if not exact:
-                    continue
-                default = self.run_dir / 'Captures' / config / f'{name}-{kind}-1'
-                if not default.with_suffix('.pfm').exists() or not default.with_suffix('.png').exists():
-                    raise StepFailed(f'{name} {kind}: no capture of the default run ({default}) to compare with: the captures step '
-                                     f'did not take it')
-                base = self.run_dir / 'Captures' / f'{config}-Bypass' / f'{name}-{kind}'
-                gpu, capture_log = self.take_capture(config, exe, [f'-Project={project_dir / (name + ".frtproject")}'], project_dir, base,
-                                                     kind_arguments, f'{name} {kind} ({config}, -Assets:Loader=0)',
-                                                     extra_arguments=('-Assets:Loader=0',), shared_cache=False)
-                self.note_gpu(gpu)
-                text = Path(capture_log).read_bytes().decode('utf-8', errors='replace')
-                if not self.MATERIAL_BYPASS_LINE.search(text):
-                    raise StepFailed(f'{name} {kind}: no "[assets] materials: the streamable manager is bypassed" line: -Assets:Loader=0 did '
-                                     f'not apply (log: {capture_log})')
-                loads = self.check_asset_loads(text, capture_log, data=TEMPLATE_DATA.get(name), materials=0)
-                ok, detail = self.agree(base, default, True)
-                if not ok:
-                    raise StepFailed(f'{name} {kind}: differs from the default run\'s capture: {detail} (log: {capture_log})')
-                details.append(f'{name} {kind}: equal to the default run\'s ({detail}); the bypass logged; {loads}')
-        return '; '.join(details)
-
     # ---- git ----
 
     def git_status(self, log, before):
@@ -2642,10 +2647,15 @@ class Gate:
             self.build_template(HEADLESS_TEMPLATE, HEADLESS_CONFIG)
         for config in configs:
             self.step(f'Core-Test ({config})', self.core_test, config, needs=[('engine', config)])
+        if self.mode != 'quick':
+            # M8 decision 40: the GPU tests, under the GpuRun.py lock the caller of every full verify holds.
+            self.step(f'Core-Test GPU tests ({GPU_TESTS_CONFIG})', self.core_test_gpu, GPU_TESTS_CONFIG,
+                      needs=[('engine', GPU_TESTS_CONFIG)])
 
         self.step('lint strings', self.lint, 'Tools/Lint/CheckStrings.py')
         # Over the list the build writes (FRT.bat builder-hashes, Core's prebuild step).
         self.step('lint pipeline', self.lint, 'Tools/Lint/CheckPipeline.py')
+        self.step('lint pipeline self-test', self.lint, 'Tools/Lint/CheckPipelineTest.py')
         if (ROOT / 'Tools' / 'Lint' / 'CheckPlatform.py').exists():
             self.step('lint platform', self.lint, 'Tools/Lint/CheckPlatform.py')
             self.step('lint platform self-test', self.lint, 'Tools/Lint/CheckPlatformTest.py')
@@ -2708,9 +2718,6 @@ class Gate:
             for config in CAPTURE_CONFIGS:
                 self.step(f'captures with -Ddc:Verify=100 ({config})', self.ddc_verify_captures, config,
                           needs=[('engine', config), *((name, config) for name in CAPTURED_IN_PLACE)])
-            # M7 decision 25: the material bypass draws what the streamable manager does (until M8 deletes it).
-            self.step(f'captures with -Assets:Loader=0 ({BYPASS_CONFIG})', self.bypass_captures, BYPASS_CONFIG,
-                      needs=[('engine', BYPASS_CONFIG), *((name, BYPASS_CONFIG) for name in CAPTURED_IN_PLACE)])
             self.step('assets cook --verify', self.cook_verify, needs=[('engine', 'Development'), *templates_built])
             if not self.step(f'package {HEADLESS_TEMPLATE} (Release-Headless)', self.package, HEADLESS_TEMPLATE, 'Release-Headless',
                              needs=[('generate', HEADLESS_TEMPLATE)]):

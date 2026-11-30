@@ -18,9 +18,18 @@ whole file. Before it looks at the sources it checks itself against SELF_TEST (c
 not flag) and SELF_TEST_EXEMPTIONS, so a regex that stopped matching fails the lint instead of passing
 everything. Standard library only.
 
+The crt-transcendental gate is design §7.7's rule 2 (M8 decision 20): no CRT transcendental - pow, exp, exp2,
+log, log2, log10, sin, cos, tan, their f forms, std:: or :: spelled - is called on an output path, because its
+last bit is the CRT's and the CPU's choice (FMA3 or not), which no key records: an output computed through one can
+differ between two machines with equal keys. A builder that needs one commits a table instead (the Texture
+kernel's sRGB tables). ThirdParty/Stb/stb_image.h is exempted by name ahead of the Texture row that lists it: its
+two pow calls are the HDR conversions, compiled out of the kernel's TU by STBI_NO_HDR and STBI_NO_LINEAR.
+
 What the gates cannot see: a mutable global reached through a function of a file outside the list, a hash
-table iterated through a reference or a function's result, a file opened by a library the builder calls.
-The list grows as builders do; a builder's own sources stay small and plain so that the patterns suffice.
+table iterated through a reference or a function's result, a file opened by a library the builder calls, a
+transcendental called through a pointer or a macro. The list grows as builders do; a builder's own sources stay
+small and plain so that the patterns suffice. Tools/Lint/CheckPipelineTest.py tests the gates and the exemptions
+on text in memory (verify's 'lint pipeline self-test' step).
 """
 import os
 import re
@@ -42,6 +51,11 @@ LINE_GATES = [
     ('memory-pool', r'\bCMemoryPool\b', 'TLSF is single-threaded; builders run on workers'),
     ('tarray', r'\bTArray\b', 'allocates from TLSF, which is single-threaded; builders run on workers'),
     ('trefshared', r'\bTRefShared\b', 'allocates from TLSF, which is single-threaded; builders run on workers'),
+    # Design §7.7 rule 2 (M8 decision 20): a call of a CRT transcendental, plain, f, std:: or :: spelled; never a member
+    # (.log(, ->sin(), another namespace's function (log::Info(, math::pow() or a longer name (Dialog(, power().
+    ('crt-transcendental', r'(?<![\w.>:])(?:(?:std)?::)?(?:pow|exp2?|log(?:2|10)?|sin|cos|tan)f?\s*\(',
+     "rule 2 (design 7.7): a CRT transcendental's last bit is the CRT's and the CPU's (FMA3) choice, which no key "
+     'records, so equal keys can give different outputs on two machines: commit a table (M8 decision 20)'),
 ]
 # Computed per file (see check_unordered_iteration and check_mutable_globals).
 UNORDERED_GATE = ('unordered-iteration', 'iteration order of a hash table is not part of any key: sort first')
@@ -58,6 +72,7 @@ SHADER_COMPILER = 'Core/Source/Graphics/Render/RHI/ShaderCompiler.'
 SHADER_CACHE = 'Core/Source/Graphics/Render/RHI/ShaderCache.'
 CSV_IMPORTER = 'Core/Source/Assets/Pipeline/Importers/CsvTableImporter.cpp'
 YAML_PARSER = 'Core/Source/Reflect/DataTreeYaml.cpp'
+STB_IMAGE = 'ThirdParty/Stb/stb_image.h'
 ALLOWED = [
     # The DXC bridge is the shader step's file access: its include handler plays the build context's
     # ReadFile, and every file it opens is recorded (SShaderBinary::Dependencies), which the shader cache
@@ -111,6 +126,16 @@ ALLOWED = [
     # increment per parse, never read by a parse, so no output depends on it.
     (YAML_PARSER, 'mutable-global', r'\bYamlParseCount\b',
      'a diagnostic counter of parses (GetYamlParseCount); no parse reads it', None),
+    # stb_image's only CRT transcendentals (M8 decision 20), exempted by name ahead of the Texture row whose globs list the
+    # header: the LDR/HDR conversions, which the Texture kernel's TU compiles out (it defines STBI_NO_HDR and
+    # STBI_NO_LINEAR before STB_IMAGE_IMPLEMENTATION), which no claimed extension reaches and which no FRT code calls
+    # (no stbi_loadf, no stbi_is_hdr).
+    (STB_IMAGE, 'crt-transcendental', r'\bpow\(data\[i\*comp\+k\]/255\.0f, stbi__l2h_gamma\)',
+     "stbi__ldr_to_hdr, the LDR-to-HDR conversion: compiled out by STBI_NO_LINEAR in the Texture kernel's TU, and no "
+     'FRT code calls stbi_loadf', None),
+    (STB_IMAGE, 'crt-transcendental', r'\bpow\(data\[i\*comp\+k\]\*stbi__h2l_scale_i, stbi__h2l_gamma_i\)',
+     "stbi__hdr_to_ldr, the HDR-to-LDR conversion: compiled out by STBI_NO_HDR in the Texture kernel's TU, and no FRT "
+     'code loads an HDR image', None),
 ]
 
 EXTENSIONS = ('.h', '.hpp', '.cpp', '.inl', '.c', '.cc', '.cxx')
@@ -452,6 +477,9 @@ SELF_TEST = [
     ('memory-pool', 'CMemoryPool& Pool = CMemoryPool::Get();', 'CMemoryPoolStats Stats;'),
     ('tarray', 'TArray<int> Values;', 'TArrayView<int> Values;'),
     ('trefshared', 'TRefShared<SThing> Thing;', 'TRefSharedLike Thing;'),
+    ('crt-transcendental', 'const float Y = std::pow(X, 1.0f / 2.4f);', 'const float Y = Table[X]; // std::pow(X, 1.0f / 2.4f)'),
+    ('crt-transcendental', 'double L = log2(V) + ::expf(A);', 'log::Info(log::Assets, "pow(2)"); Dialog(); auto P = power(X);'),
+    ('crt-transcendental', 'float S = sinf (A) * cos(B) + tan(C);', 'float S = Math.sin(A) + Curve->cos(B) + math::pow(A, B);'),
     ('unordered-iteration',
      'std::unordered_map<FString, int> Counts;\nvoid F () { for (const auto& [k, v] : Counts) {} }',
      'std::unordered_map<FString, int> Counts;\nvoid F () { auto It = Counts.find(K); std::vector<int> V; for (int x : V) {} }'),
