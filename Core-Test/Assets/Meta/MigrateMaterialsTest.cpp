@@ -13,8 +13,8 @@
 // - documents renames each v4-header file and its meta in one Move call (the GUID kept, the old path appended to
 //   FormerPaths), writes the canonical `.frt` where the Move put it, lists a `name:` that is not the stem, refreshes the
 //   path hint of a `.frt` document's reference to a renamed material (a referrer whose rewrite would pass the op journal's
-//   step limit keeps its hint, with a warning, and blocks no rename), refuses a file below v4 and one whose `.frt` exists
-//   (naming both paths), and after it the old spelling resolves to the new file through FormerPaths; a Move the VCS
+//   step limit keeps its hint, with a warning, and blocks no rename), refuses a file below v4, one with a comment (left as
+//   it is) and one whose `.frt` exists (naming both paths), and after it the old spelling resolves to the new file through FormerPaths; a Move the VCS
 //   refuses is VCS002 and writes nothing; through git's provider git finds each rename, and under None (no VCS) both steps
 //   write the same files;
 // - each file's line and JSON object are printed once the root's op is written, so an aborted root or a refused op reports
@@ -725,6 +725,34 @@ TEST(MigrateMaterials, DocumentsRefusesAFileBelowV4AndOneWhoseFrtExistsNamingBot
 	EXPECT_TRUE(below->Message.Contains("migrate material-refs")) << below->Message.CStr();
 	EXPECT_EQ(project.Read("Materials/Mossy.frtmat.yml"), MossyV4);
 	EXPECT_EQ(project.Read("Materials/Камінь.frt"), StoneFrt);
+}
+
+// documents refuses a v4-header file with a comment, which the canonical `.frt` cannot keep (decision 18): a person may add
+// one between the two steps (decision 16's state). Its bytes and meta stay as they were, no `.frt` appears beside it, the
+// problem names the comments, and the clean file beside it is still renamed.
+TEST(MigrateMaterials, DocumentsRefusesAV4HeaderFileWithACommentAndStillRenamesTheCleanOne)
+{
+	CMaterialProject project("Нотатка в матеріалі");
+	project.WriteAsset("Materials/Камінь.frtmat.yml", StoneV4, StoneGuid);
+	const FString noted = FString(MossyV4).Replace("\nroughness: 1\n", "\nroughness: 1  # hand note\n");
+	ASSERT_NE(noted, FString(MossyV4));
+	project.WriteAsset("Materials/Mossy.frtmat.yml", noted, MossyGuid);
+	const FString notedMeta = project.Read("Materials/Mossy.frtmat.yml.meta");
+	CMigrateRig rig(project, true);
+	ASSERT_TRUE(rig.bOpened);
+	const SMigrateResult result = rig.Documents();
+	EXPECT_FALSE(result.bComplete);
+	EXPECT_EQ(result.Changed, 1u) << Describe(result).CStr();
+	EXPECT_EQ(result.Refused, (std::vector<FString> { "/Project/Materials/Mossy.frtmat.yml" })) << Describe(result).CStr();
+	const SDiagnostic* comments = FindProblem(result, "/Project/Materials/Mossy.frtmat.yml");
+	ASSERT_NE(comments, nullptr) << Describe(result).CStr();
+	EXPECT_TRUE(comments->Message.Contains("comments")) << comments->Message.CStr();
+	EXPECT_EQ(project.Read("Materials/Mossy.frtmat.yml"), noted);
+	EXPECT_EQ(project.Read("Materials/Mossy.frtmat.yml.meta"), notedMeta);
+	EXPECT_FALSE(project.Exists("Materials/Mossy.frt"));
+	EXPECT_FALSE(project.Exists("Materials/Mossy.frt.meta"));
+	EXPECT_EQ(project.Read("Materials/Камінь.frt"), StoneFrt);
+	EXPECT_FALSE(project.Exists("Materials/Камінь.frtmat.yml"));
 }
 
 // A Move the VCS refuses is VCS002, and nothing is written: every planned file stays where and as it was, the part is not
