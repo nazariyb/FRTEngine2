@@ -272,10 +272,10 @@ protected:
 		ASSERT_TRUE(Ddc.Open(Tree->Tree.Root / FStringView("Кеш DDC 缓存").ToPath(), &error)) << error.CStr();
 		Pool = std::make_unique<jobs::CWorkerPool>(jobs::SWorkerPoolDesc { .ThreadCount = 4u });
 		static const reflect::SRegisterContext context = MakeRegisterContext();
+		bRegistered = true;   // TearDown unregisters whatever did register (an unregistered one is refused harmlessly)
 		ASSERT_TRUE(RegisterGameImporter(GTextureLikeImporter, context));
 		ASSERT_TRUE(RegisterGameImporter(GModelLikeImporter, context));
 		ASSERT_TRUE(CBuilderRegistry::Get().RegisterModule(GTextureLikeBuilder, context));
-		bRegistered = true;
 		GTextureLikeBuilder.ResetBuildCount();
 		GSourceReads.store(0u, std::memory_order_release);
 		// Two textures with metas (their ids stay whatever the metas say), one model-like file.
