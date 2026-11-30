@@ -19,7 +19,7 @@
 // mask and document and of the texture's the same header and mips; `cook --verify` checks every chunk of its first cook
 // against its DDC value's raw hash (M8 decision 2), and `size --ddc` counts the values the project's BuildState points at
 // per asset type (decision 30). For Win64-Headless (a *-Headless Core-Test) the texture has no build and is excluded.
-// Ten AssetTool launches over a four-file project, the verify's two cooks building the engine's fonts into empty DDCs:
+// Ten AssetTool launches over a three-asset project, the verify's two cooks building the engine's fonts into empty DDCs:
 // 1.2 s in Development, 3.3 s in Debug (the Debug AssetTool), over the ~2 s rule in Debug for that reason alone (M7's
 // four launches took 1.4 s there).
 #include <gtest/gtest.h>
