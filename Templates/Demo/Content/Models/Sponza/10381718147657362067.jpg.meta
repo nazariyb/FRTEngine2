@@ -1,2 +1,5 @@
 FormatVersion: 1
 Guid: 4c43479418824bd798b880ea4cc50d1b
+SettingsVersion: 1
+Settings:
+  ColorSpace: Normal
