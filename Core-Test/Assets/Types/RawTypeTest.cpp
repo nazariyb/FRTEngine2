@@ -22,6 +22,7 @@
 #include "Assets/Types/DataAssetType.h"
 #include "Assets/Types/DataTableType.h"
 #include "Assets/Types/RawType.h"
+#include "Assets/Types/TextureType.h"
 #include "Reflect/TypeRegistry.h"
 
 using namespace frt;
@@ -102,7 +103,7 @@ TEST(RawTypeTest, ThePlaceholderIsAnEmptySpanAndTheRegisteredTypesCarryTheirLoad
 	EXPECT_EQ(registry.Get(EAssetTypeIndex::DataTable).Runtime, &GetDataTableType());
 	EXPECT_EQ(registry.Get(EAssetTypeIndex::DataTable).PrimaryAlias, FStringView("DataTable"));
 	EXPECT_EQ(registry.Get(EAssetTypeIndex::DataTable).DocumentBuilder, FStringView("DataTable"));
-	EXPECT_EQ(registry.Get(EAssetTypeIndex::Texture).Runtime, nullptr) << "textures load at run time from M8";
+	EXPECT_EQ(registry.Get(EAssetTypeIndex::Texture).Runtime, &GetTextureAssetType()) << "textures load at run time from M8";
 	for (const IAssetType* type : { &GetRawType(), &GetDataAssetType(), &GetDataTableType() })
 	{
 		EXPECT_EQ(type->GetInfo().Runtime, type);
