@@ -58,7 +58,8 @@
  *
  * Release rules: Remove drops a queued texture at once, one being written once its batch reported, and a published one's
  * resource in the next tick; the owner's charge drops at once (decision 49's synchronous drop). From DrainForDetach until
- * the next Attach the pool refuses Admit (decision 16).
+ * the next Attach the pool refuses Admit (decision 16). ReleaseAll after a drain that timed out drops the textures a batch
+ * still writes, so their late report only releases them.
  *
  * Until the S0 amendment that adds platform::SIoGroupStatus::bCancelled (D8's request) is merged, no status says a group
  * was cancelled: a write the barrier cancelled then fails its texture like any failed write. WasCancelled reads the field
@@ -542,6 +543,14 @@ struct CGpuTexturePool::SImpl
 
 	void PublishJob (SJob* Job, const platform::SNativeFence& Fence, CRenderContext& Render)
 	{
+		SEntry* const entry = FindEntry(Job->Owner);
+		// Every job whose owner let it go is dropped (Remove, ReleaseAll), so a written job always has its entry.
+		frt_assert(entry != nullptr);
+		if (entry == nullptr)
+		{
+			DestroyJob(Job);
+			return;
+		}
 		Ops->Publish(Job->Gpu, Fence, Render);
 		Job->State = EJobState::Published;
 		++Epoch;
@@ -551,9 +560,7 @@ struct CGpuTexturePool::SImpl
 			++Stats.IssueOrderBreaks;
 		}
 		LastPublishedIssue = std::max(LastPublishedIssue, Job->IssueSequence);
-		SEntry* const entry = FindEntry(Job->Owner);
-		frt_assert(entry != nullptr);
-		if (entry != nullptr && entry->Replacement == Job)
+		if (entry->Replacement == Job)
 		{
 			// Decision 19: the owner switches to the new texture, the old one's resource goes in the next tick.
 			SJob* const old = entry->Current;
@@ -573,7 +580,7 @@ struct CGpuTexturePool::SImpl
 			}
 			++Stats.Replaced;
 		}
-		else if (entry != nullptr)
+		else
 		{
 			PublishedIds.insert(entry->Id);
 			Stats.Published = static_cast<uint32>(PublishedIds.size());
@@ -1217,11 +1224,23 @@ void CGpuTexturePool::ReleaseAll ()
 	{
 		return;
 	}
-	// Every job but those a batch still in flight writes into (they stay for that batch, LeakInFlight).
+	// Batches reported since the drain (a TickCpu during the detach's pump may have taken them in) leave first, their textures
+	// unpublished. Every job but those a batch still in flight writes into goes now; those stay for their batch (a detach
+	// that timed out), each marked dropped, so its late report only destroys it: it never publishes, fails or re-queues
+	// against an entry that is gone, nor touches an entry admitted later under the same owner. Until the pool is destroyed
+	// (LeakInFlight), a later tick then releases their resources once the batch reports.
+	impl.DropReportedBatches();
 	std::unordered_set<const SJob*> inFlight;
 	for (const std::unique_ptr<SBatch>& batch : impl.Batches)
 	{
-		inFlight.insert(batch->Jobs.begin(), batch->Jobs.end());
+		for (SJob* const job : batch->Jobs)
+		{
+			if (job != nullptr)
+			{
+				job->bDropped = true;
+				inFlight.insert(job);
+			}
+		}
 	}
 	std::vector<SJob*> jobs;
 	for (const std::unique_ptr<SJob>& job : impl.Jobs)

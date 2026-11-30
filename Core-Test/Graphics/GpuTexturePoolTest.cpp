@@ -18,7 +18,8 @@
 //   a cancel at the barrier re-queues the texture with its blocks and resource kept and publishes it once (needs the S0
 //   amendment's SIoGroupStatus::bCancelled); a write in flight at Remove is released only after its batch reports; the
 //   detach drain leaves no queued write, no batch in flight and no resource, and a texture finalized during the detach's
-//   PumpUntil leaves the pool idle; decision 33 (a): under a small budget the manager evicts Cached textures first, in
+//   PumpUntil leaves the pool idle; after a drain that timed out and ReleaseAll, the late report of the write still in
+//   flight releases its texture and never publishes it, even with the pool attached again; decision 33 (a): under a small budget the manager evicts Cached textures first, in
 //   decision 8's order, keeps the resident bytes within the budget after every frame, and a re-claim of an evicted texture
 //   decodes, finalizes and publishes it again, nothing failing.
 // - Decision 19's three replacement cases: the old SRV stays until the new texture publishes; a shadow freed unswapped
@@ -937,6 +938,44 @@ TEST(GpuTexturePoolTest, TheDetachDrainLeavesNothingQueuedInFlightOrAliveAndATex
 	handles.clear();
 	world.World.ShutDown();
 	EXPECT_EQ(world.World.Fake.ViolationCount(), 0u);
+}
+
+TEST(GpuTexturePoolTest, AfterADetachDrainThatTimedOutALateReportReleasesTheTextureAndNeverPublishesIt)
+{
+	CTextureWorld world(Manual());
+	std::vector<CStreamableHandle> handles;
+	handles.push_back(world.Claim(world.Add(1u, MakeSyntheticTexture(300u, 200u, 0u, ETextureColorSpace::Srgb, 54u))));
+	ASSERT_TRUE(world.LoadsComplete(handles, true));
+	world.Tick();   // its write in flight; nothing completes it during the detach
+	ASSERT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 1u);
+
+	// The renderer's detach (decision 16) with a drain that gives up while the write is in flight (a backend that hangs).
+	world.bDetached = true;
+	handles.clear();
+	EXPECT_FALSE(world.Pool.DrainForDetach(0.05)) << "the write is still in flight";
+	world.World.Engine().UnregisterPool(world.Pool);
+	world.Installed.reset();
+	world.Pool.ReleaseAll();
+	EXPECT_EQ(world.Device.GetLiveCount(), 1u) << "the resource being written stays until its write reports";
+
+	// The write reports late; the pool is attached again (a renderer's next AttachAssets) and ticks.
+	(void)world.World.Fake.CompleteAll();
+	world.World.Engine().RegisterPool(world.Pool);
+	world.Pool.Attach(world.World.Engine().GetIoDispatcher(), SGpuResidencyDesc {});
+	world.Installed.emplace(world.Pool);
+	world.Frame();
+	world.Frame();
+	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 0u) << "a texture whose owner went never publishes";
+	EXPECT_EQ(world.Device.GetLiveCount(), 0u) << "its resource released once its write reported";
+	EXPECT_EQ(world.Device.CountWritesAfterRelease(), 0u);
+	EXPECT_EQ(world.Device.Violations, 0u);
+	EXPECT_TRUE(world.Pool.IsIdle());
+	EXPECT_EQ(world.Pool.GetResidentBytes(), 0u);
+	const STexturePoolStats stats = world.Pool.GetStats();
+	EXPECT_EQ(stats.StagingBytes, 0u);
+	EXPECT_EQ(stats.Failed, 0u);
+	EXPECT_EQ(stats.PendingCount, 0u);
+	world.bDetached = false;   // attached again: the destructor detaches as after any attach
 }
 
 
