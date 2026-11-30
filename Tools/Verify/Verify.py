@@ -107,11 +107,10 @@ BuildWorld waited for it - a Debug or Development host must print it before its 
 that builds and cooks repeat (design 13.5): assets build --determinism-check over each template (each step built
 twice, bypassing the DDC, the outputs compared byte for byte: no BUILD002), Demo's raster captures from the warm DDC
 with -Ddc:Verify=100 (every DDC hit, shader or asset, built again and compared: no BUILD002; the build service's "[assets]
-ddc verify:" line checked at least the template's materials) against their baselines, and with -Assets:Loader=0 (the
-material bypass until M8, M7 decision 25: byte for byte the default run's capture, the bypass's line logged), assets
-cook --verify of each template for both Win64 targets (two cooks from empty DDCs, byte-identical), and HEADLESS_TEMPLATE
-packaged in Release-Headless (no Agility SDK, no shader compiler, no Engine/Content/Shaders) running as step 7's
-packages do, its fonts left unread; and design 8.6's, 8.7's and 5.10's figures (M6 verification V13,
+ddc verify:" line checked at least the template's materials) against their baselines, assets cook --verify of each
+template for both Win64 targets (two cooks from empty DDCs, byte-identical), and HEADLESS_TEMPLATE packaged in
+Release-Headless (no Agility SDK, no shader compiler, no Engine/Content/Shaders) running as step 7's packages do, its
+fonts left unread; and design 8.6's, 8.7's and 5.10's figures (M6 verification V13,
 DESIGN_TARGET_TESTS): the warm-DDC load of 10k small data assets through the blocking backend and through DirectStorage (with each load's peak /
 resident ratio), and the 10k cooked-registry mount, in Development's Core-Test, printed against their design targets
 and failing only when a test fails, is skipped or is no longer listed (the figures that count are taken alone,
@@ -238,7 +237,6 @@ HEADLESS_CONFIG = 'Development-Headless'
 TEMPLATE_DATA = {'Demo': 0, 'Blank': 2}
 # The materials each template's world loads through the material facade (M7: frt.Material assets, every one inside a
 # loading phase), which its game runs must report loaded ("[assets] idle at frame ... material <n>), ..., sync loads 0").
-# A run with -Assets:Loader=0 (the dev hosts' bypass until M8, decision 25) publishes none: it is checked with 0.
 TEMPLATE_MATERIALS = {'Demo': 34, 'Blank': 3}
 # The GPU scene's material entries the editor's smoke test checks against the material bridge (CGpuScene::
 # CheckMaterialEntries, M7 decision 24: "[smoke] ok material entries: <n> checked after ..."): the live bridge materials
@@ -257,8 +255,6 @@ BASE_COOKED = {('Demo', 'Win64-D3D12'): 4, ('Blank', 'Win64-D3D12'): 6, ('Demo',
 # frt.Material's top-level fields (decision 2: albedo, metallic, roughness, emissive, metallicRoughnessTexture, normal,
 # occlusion, alpha, doubleSided, specular): what the smoke test's inspector draws of Blank's Floor material.
 MATERIAL_FIELDS = 10
-# The configuration of --nightly's captures with -Assets:Loader=0 (decision 25, the dev hosts' bypass until M8).
-BYPASS_CONFIG = 'Development'
 # The engine's UI fonts (Core/Source/Assets/BuiltinAssets.h), raw assets every host with a UI reads (M6 decision 52).
 ENGINE_FONTS = 4
 # The frames of a smoke run of a game: the packaged smoke run, the headless host, the module reload (at half of it).
@@ -305,8 +301,8 @@ SMOKE_TEXTURES = ('Demo',)
 # benchmarks: the 1k warm-DDC load, the idle Pump at 10k slots and the 1k cooked-registry mount. M7 adds its materials'
 # tests: the field-equal check over every committed material and recorded use (V1, MaterialFieldEqualTest) with the
 # field golden, the material-use recorder and their shared readers, and the legacy read the golden came from; no
-# material address reused (V3, MaterialAbaTest); the bridge, the facade (missing materials, spellings, phases, the
-# bypass) and the reloads through the pipeline (WatchedReloadTest; the asset stage's material cases are AssetStageTest's
+# material address reused (V3, MaterialAbaTest); the bridge, the facade (missing materials, spellings, phases) and the
+# reloads through the pipeline (WatchedReloadTest; the asset stage's material cases are AssetStageTest's
 # already); the Material builder, base: through the build service and the cooked-to-tree reader; the legacy conversion
 # and reader the migrations compare with, the two migrations and the step table; materials in the cook; the package
 # mount table, the inspector's material documents (a legacy one read-only, a BOM and UTF-16 one included), the
@@ -1415,8 +1411,6 @@ class Gate:
     # its builds came to, and with -Ddc:Verify above 0 what that rebuilt and found different.
     ASSETS_BUILDS_LINE = re.compile(r'\[assets\] builds: (\d+) run, (\d+) ddc hits, (\d+) state hits, (\d+) state appends')
     ASSETS_DDC_VERIFY_LINE = re.compile(r'\[assets\] ddc verify: (\d+) checked, (\d+) differed \(BUILD002\)')
-    # A dev host's line when -Assets:Loader=0 makes the material facade bypass the streamable manager (decision 25).
-    MATERIAL_BYPASS_LINE = re.compile(r'\[assets\] materials: the streamable manager is bypassed \(\[Assets\] Loader=0\)')
     LOAD_PROBLEM = re.compile(r'\bLOAD00\d\b')
     # A packaged game without its cook (K6's start-up error): FRT.bat package and the game disagree on the layout.
     NO_COOKED_REGISTRY = re.compile(r'No cooked registry at .*')
@@ -2559,43 +2553,6 @@ class Gate:
                                f'{detail}')
         return '; '.join(details)
 
-    def bypass_captures(self, log, config):
-        """M7 decision 25 (the dev hosts' bypass until M8): the raster captures of CAPTURED_IN_PLACE in Config, in place,
-        from the run's DDC, with -Assets:Loader=0 - every material through the build service's EnsureNow and its DDC value,
-        the streamable manager bypassed - byte for byte the default run's capture of this run (the captures step's first,
-        under Captures/<Config>), with the bypass's line logged ("[assets] materials: the streamable manager is bypassed"),
-        no load failed or synchronous, no material published by the manager (material 0: the bypass publishes none), the
-        template's data loaded, and no BuildState record appended. It proves the streamable manager and the format agree."""
-        del log   # each capture has its own log
-        exe = BINARIES / f'Launcher-{config}-Default.exe'
-        if not exe.exists():
-            raise StepFailed(f'no {exe}')
-        details = []
-        for name in CAPTURED_IN_PLACE:
-            project_dir = ROOT / 'Templates' / name
-            for kind, kind_arguments, exact in CAPTURE_KINDS:
-                if not exact:
-                    continue
-                default = self.run_dir / 'Captures' / config / f'{name}-{kind}-1'
-                if not default.with_suffix('.pfm').exists() or not default.with_suffix('.png').exists():
-                    raise StepFailed(f'{name} {kind}: no capture of the default run ({default}) to compare with: the captures step '
-                                     f'did not take it')
-                base = self.run_dir / 'Captures' / f'{config}-Bypass' / f'{name}-{kind}'
-                gpu, capture_log = self.take_capture(config, exe, [f'-Project={project_dir / (name + ".frtproject")}'], project_dir, base,
-                                                     kind_arguments, f'{name} {kind} ({config}, -Assets:Loader=0)',
-                                                     extra_arguments=('-Assets:Loader=0',), shared_cache=False)
-                self.note_gpu(gpu)
-                text = Path(capture_log).read_bytes().decode('utf-8', errors='replace')
-                if not self.MATERIAL_BYPASS_LINE.search(text):
-                    raise StepFailed(f'{name} {kind}: no "[assets] materials: the streamable manager is bypassed" line: -Assets:Loader=0 did '
-                                     f'not apply (log: {capture_log})')
-                loads = self.check_asset_loads(text, capture_log, data=TEMPLATE_DATA.get(name), materials=0)
-                ok, detail = self.agree(base, default, True)
-                if not ok:
-                    raise StepFailed(f'{name} {kind}: differs from the default run\'s capture: {detail} (log: {capture_log})')
-                details.append(f'{name} {kind}: equal to the default run\'s ({detail}); the bypass logged; {loads}')
-        return '; '.join(details)
-
     # ---- git ----
 
     def git_status(self, log, before):
@@ -2708,9 +2665,6 @@ class Gate:
             for config in CAPTURE_CONFIGS:
                 self.step(f'captures with -Ddc:Verify=100 ({config})', self.ddc_verify_captures, config,
                           needs=[('engine', config), *((name, config) for name in CAPTURED_IN_PLACE)])
-            # M7 decision 25: the material bypass draws what the streamable manager does (until M8 deletes it).
-            self.step(f'captures with -Assets:Loader=0 ({BYPASS_CONFIG})', self.bypass_captures, BYPASS_CONFIG,
-                      needs=[('engine', BYPASS_CONFIG), *((name, BYPASS_CONFIG) for name in CAPTURED_IN_PLACE)])
             self.step('assets cook --verify', self.cook_verify, needs=[('engine', 'Development'), *templates_built])
             if not self.step(f'package {HEADLESS_TEMPLATE} (Release-Headless)', self.package, HEADLESS_TEMPLATE, 'Release-Headless',
                              needs=[('generate', HEADLESS_TEMPLATE)]):

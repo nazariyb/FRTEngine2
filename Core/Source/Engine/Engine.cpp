@@ -381,16 +381,14 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 #endif
 
 	// 7b. The material library's attach (M7 decision 48), once it and the stage exist: the asset manager, the stage's Global
-	//     set and its material bridge, so materials load as frt.Material assets; the material-use recording (decision 9:
+	//     set and its material bridge, so materials load as frt.Material assets; and the material-use recording (decision 9:
 	//     [Assets] RecordMaterialUses=<file>, dev builds; the file is written when ShutDownAssetStage detaches the library,
-	//     or when it goes first); and in dev hosts -Assets:Loader=0, the bypass through the build service (decision 25,
-	//     until M8). ShutDownAssetStage detaches it before the stage goes.
+	//     or when it goes first). ShutDownAssetStage detaches it before the stage goes.
 	{
 		graphics::SMaterialLibraryAttach attach;
 		attach.Assets = &AssetStage->GetAssets();
 		attach.GlobalSet = &AssetStage->GetGlobalAssets();
 		attach.Bridge = AssetStage->GetMaterialBridge();
-		const bool bLoader = Config.Get("Assets", "Loader", true);
 		const FString recordFile = Config.Get("Assets", "RecordMaterialUses", "");
 #if FRT_WITH_DEV_TOOLS
 		if (!recordFile.IsEmpty())
@@ -409,28 +407,10 @@ bool CEngine::StartUp (const SEngineDesc& InDesc)
 					FString::FromPath(attach.RecordFile, EPathStyle::Generic));
 			}
 		}
-		attach.Builds = AssetStage->GetBuildService();
-		if (!bLoader)
-		{
-			attach.bBypassLoader = attach.Builds != nullptr;
-			if (attach.bBypassLoader)
-			{
-				log::Info(log::Assets, "materials: the streamable manager is bypassed ([Assets] Loader=0): each loads through the build "
-					"service's EnsureNow and its DDC value, until M8");
-			}
-			else
-			{
-				log::Warning(log::Assets, "[Assets] Loader=0 is ignored: this stage has no build service (cooked mode)");
-			}
-		}
 #else
 		if (!recordFile.IsEmpty())
 		{
 			log::Info(log::Assets, "[Assets] RecordMaterialUses is ignored: Release builds record no material uses");
-		}
-		if (!bLoader)
-		{
-			log::Info(log::Assets, "[Assets] Loader=0 is ignored: Release loads materials through the asset manager");
 		}
 #endif
 		graphics::CMaterialLibrary::CEngineAccess(GetMaterials()).Attach(attach);
