@@ -2661,6 +2661,11 @@ const ICatalog& CStreamableManager::GetCatalog () const
 	return Impl->Catalog;
 }
 
+const SStreamableDesc& CStreamableManager::GetDesc () const
+{
+	return Impl->Desc;
+}
+
 bool CStreamableManager::IsInitialScanComplete () const
 {
 	return Impl->Catalog.IsInitialScanComplete();
@@ -2802,6 +2807,11 @@ void CStreamableManager::CEngineAccess::UnregisterPool (IResidencyPool& Pool)
 void CStreamableManager::CEngineAccess::AttachGpuDevice (void* NativeDevice)
 {
 	Manager.Impl->Dispatcher.GetBackend().AttachGpuDevice(NativeDevice);
+}
+
+CIoDispatcher& CStreamableManager::CEngineAccess::GetIoDispatcher () const
+{
+	return Manager.Impl->Dispatcher;
 }
 
 void CStreamableManager::CEngineAccess::OnModuleLoaded ()

@@ -40,6 +40,25 @@
  * Read sizes. A read is at most the backend's GetMaxReadBytes(): MaxIoRequestBytes, or less where the backend holds less
  * (DirectStorage: its staging buffer). A longer read fails its group, so the dispatcher splits a longer chunk into
  * consecutive reads of at most that size, all in the chunk's group.
+ *
+ * GPU destinations (AssetManager-Design §8.6, §15 I25; M8 decisions 3, 6, 9, 17). From M8 a batch may write GPU resources
+ * from memory: each read has SourceMemory set (File invalid) and NativeResource set, a resource the caller created in
+ * COMMON (DirectStorage's destination rule) on the device AttachGpuDevice gave. A texture write names SubresourceCount > 0
+ * subresources from FirstSubresource (DirectStorage's MULTIPLE_SUBRESOURCES_RANGE: one mip, or a tail's range), or, with
+ * RegionBottom > RegionTop, the rows [RegionTop, RegionBottom) of the one subresource FirstSubresource (TEXTURE_REGION: a
+ * band of a mip), and its Size is that range's GetCopyableFootprints total (the last row unpadded). A buffer write
+ * (SubresourceCount 0, BufferOffset) is refused by every backend until M9a. File-source GPU reads come with M12's paks;
+ * M8's GPU queues are memory-source queues, one per priority used, created on the first GPU batch. A GPU write is never
+ * split: one larger than GetMaxReadBytes() is refused. A refusal - a GPU destination on a backend without a device or with
+ * none at all (CBlockingIoBackend), a buffer destination, a file source with a GPU destination, a backend codec it does not
+ * take - is SIoGroupStatus::bRefused, which the loader fails at once (decision 17) instead of treating as a DDC miss.
+ *
+ * The GPU-batch contract (decision 9): a batch with a GPU destination is reported - every group of it - only once the
+ * backend's fence for that batch has reached the batch's value (DirectStorage orders neither the fence's signal nor a set
+ * event after the other, so the backend waits for the event and checks the fence's completed value), so a reported GPU
+ * batch's bytes are in its resources and GetGpuFence names a fence already reached; the renderer still queues a wait on it
+ * (IGpuBackend::QueueWaitExternal) before the direct queue reads them, which orders the queues for the GPU. A removed
+ * device fails the batch's groups.
  */
 namespace frt::platform
 {
@@ -98,17 +117,21 @@ struct SIoRead
 	uint64 BufferOffset = 0u;            // GPU destination: offset in a buffer
 	uint16 FirstSubresource = 0u;        // GPU destination: texture subresources
 	uint16 SubresourceCount = 0u;
+	uint32 RegionTop = 0u;               // a texture write's rows [RegionTop, RegionBottom) of subresource FirstSubresource
+	uint32 RegionBottom = 0u;            // (a band, M8 decision 23); 0 / 0: whole subresources (see "GPU destinations")
 	uint64 CancelTag = 0u;               // (LoadEpoch << 32) | slot index: the only cancel key
 };
 
 // The status of one group of a batch. Group indexes the batch's GroupEnds; FirstFailure is the index into the batch's
 // Reads of the group's first failed read (a missing file, a short read, a refused destination or codec, a cancel),
-// meaningful only when bFailed.
+// meaningful only when bFailed. bRefused (with bFailed): the backend will never accept that read - a destination or codec
+// it does not take, a GPU write too large to stage (M8 decision 17) - so retrying it is pointless and the load fails.
 struct SIoGroupStatus
 {
 	uint32 Group = 0u;
 	bool bFailed = false;
 	uint32 FirstFailure = 0u;
+	bool bRefused = false;   // last, so the positional initializers { Group, bFailed, FirstFailure } keep their meaning
 };
 
 /**

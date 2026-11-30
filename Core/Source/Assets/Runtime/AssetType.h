@@ -76,6 +76,20 @@ enum class ETrimReason : uint8
 	Shutdown,        // the stage's ShutDown: everything Cached
 };
 
+/**
+ * A load's place in issue order (§8.10; M8 decision 7): the sequence of the request whose closure walk reached it first
+ * or lowest, then (entry index << 32) | the walk's post-order index, compared lexicographically, so dependencies order
+ * before owners. Every claim is its own request, so a pool that keeps what it is given in this order keeps first-claim
+ * order (the GpuTextures pool's upload queue). Not module ABI.
+ */
+struct SIssueOrder
+{
+	uint64 Request = ~0ull;
+	uint64 Local = ~0ull;
+
+	constexpr auto operator<=> (const SIssueOrder&) const noexcept = default;
+};
+
 // Decode's input: a slot's chunks as raw bytes (decompressed and checked by the pipeline), Header first.
 struct SDecodeInput
 {

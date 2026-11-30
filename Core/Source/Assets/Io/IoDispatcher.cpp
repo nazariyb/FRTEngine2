@@ -1424,4 +1424,32 @@ IChunkSource& CIoDispatcher::GetSource () const noexcept
 {
 	return *Impl->Source;
 }
+
+// GPU writes (IoTypes.h; M8 decisions 3, 9, 17): S0b's stubs of D8's part. Every group is refused at once, on the calling
+// thread, and no batch exists ("arrives with D8").
+platform::HIoBatch CIoDispatcher::IssueGpuWrites (std::span<const platform::SIoRead> Writes, std::span<const uint32> GroupEnds,
+	ELoadPriority /*Priority*/, platform::IIoCompletionSink& Sink)
+{
+	frt_assert(Impl->IsOwnerThread());
+	std::vector<platform::SIoGroupStatus> statuses;
+	statuses.reserve(GroupEnds.size());
+	uint32 begin = 0u;
+	for (uint32 group = 0u; group < GroupEnds.size(); ++group)
+	{
+		statuses.push_back(platform::SIoGroupStatus { group, true, begin < Writes.size() ? begin : 0u, true });
+		begin = GroupEnds[group];
+	}
+	if (!statuses.empty())
+	{
+		log::Warning(log::Assets, "{} GPU write group(s) refused: GPU writes through the dispatcher arrive with D8", statuses.size());
+		Sink.OnGroupsComplete(platform::HIoBatch {}, statuses);
+	}
+	return platform::HIoBatch {};
+}
+
+bool CIoDispatcher::GetGpuFence (platform::HIoBatch /*Batch*/, platform::SNativeFence& Out) const
+{
+	Out = platform::SNativeFence {};
+	return false;
+}
 }

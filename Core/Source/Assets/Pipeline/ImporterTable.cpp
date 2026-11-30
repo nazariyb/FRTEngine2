@@ -401,6 +401,7 @@ void BuildSchema (FStringView TypeName, FStringView ImporterName, SSettingsStore
 	schema.Name = ImporterName;
 	schema.TypeName = info->Name;
 	schema.Type = info->Id;
+	schema.bAllAnalyzeRelevant = std::all_of(fields.begin(), fields.end(), [] (const SSettingsField& Field) { return Field.bAnalyzeRelevant; });
 	Store.Fields.push_back(std::move(fields));
 }
 

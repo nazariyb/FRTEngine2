@@ -2,6 +2,7 @@
 
 #include <memory>
 
+#include "BuildConfig.h"
 #include "Containers/String.h"
 #include "Graphics/Render/RHI/Device.h"
 #include "Graphics/Render/RHI/GpuBackend.h"
@@ -24,6 +25,14 @@ class CD3D12Backend final : public IGpuBackend
 {
 public:
 	explicit CD3D12Backend (const SBackendDesc& Desc);
+#if FRT_WITH_DEV_TOOLS
+	// GpuTestSupport's WARP backend (RHI/GpuTestSupport.h, dev only; asset-manager M8 decision 24): the device on the WARP
+	// adapter, its direct queue, its fence and nvrhi's device over them, with no window, no swap chain (HasBackBuffers
+	// stays false) and never the debug layer, whose late EnableDebugLayer would remove every device the process already
+	// made.
+	struct SWarpForTests {};
+	explicit CD3D12Backend (SWarpForTests);
+#endif
 	~CD3D12Backend () override;
 	CD3D12Backend (const CD3D12Backend&) = delete;
 	CD3D12Backend& operator= (const CD3D12Backend&) = delete;
@@ -34,6 +43,8 @@ public:
 	SDisplayOptions GetDisplayOptions () const override;
 	CLiveNvrhiObjects& GetLiveObjects () override { return LiveObjects; }
 	void* GetNativeDeviceForIo () const override;
+	void* GetNativeTextureForIo (nvrhi::ITexture& Texture) const override;
+	void QueueWaitExternal (const platform::SNativeFence& External) override;
 
 	void Signal (uint64 Value) override;
 	void WaitForValue (uint64 Value) override;
@@ -61,8 +72,11 @@ private:
 		uint32 NumDescriptors = 0u;
 	};
 
-	void CreateDevice ();
+	// bWarp: the WARP adapter and no debug layer (SWarpForTests); else PickAdapter's, with the build's debug layer.
+	void CreateDevice (bool bWarp = false);
 	void CreateNvrhiDevice ();
+	// The caps and the adapter's name, once both devices exist (either constructor).
+	void QueryDeviceFacts ();
 	void CreateSwapChain (bool bFullscreen);
 	// N8's exception: the back buffers' framebuffers and wraps are released at once, then nvrhi's garbage
 	// collection drops what its finished submissions held and the live-object guard lets go of the framebuffers and

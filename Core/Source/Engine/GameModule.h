@@ -100,7 +100,10 @@ class CConfig;
 // construct. What is ABI: LoadOrCreateMaterial's signature (its pointer-to-member type is pinned),
 // the TRefShared<SMaterial> it returns and SMaterial's layout (Graphics/Render/Material.h; size and
 // every member's offset pinned, the deprecated raster members included until the bump to 10 in M9a
-// removes them). The members M7 deleted (GetSerializers with the legacy serializers it handed out,
+// removes them). From asset manager M8 (M8 decision 1), SMaterial's texture strings hold
+// caller-default strings only; a texture the material asset decides is its id (M8): what those v9
+// fields hold changes, not their layout, and no template, frozen template or test game reads them.
+// The members M7 deleted (GetSerializers with the legacy serializers it handed out,
 // SetFileWatcher, ReloadModifiedMaterials) were engine plumbing no template, frozen template or test
 // game called, so the version stays 9.
 // Core-Test/Engine/GameModuleAbiTest.cpp pins every size and offset of them, so a layout change

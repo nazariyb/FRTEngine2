@@ -236,6 +236,21 @@ private:
 };
 
 /**
+ * The GPU pools' settings (M8 decision 35), read once by the asset stage from [Assets] (code defaults; documented in
+ * Docs/Assets.md) and handed by the renderer to the GpuTextures pool at attach (CGpuTexturePool::Attach): the per-frame
+ * upload budget in tight RGBA8 bytes (at least one texture a frame), the fixed GPU total of every mode until M13 (decision
+ * 8), the textures' share of it, and the DirectStorage staging size, which the total gives up first. The pool's budget is
+ * (DeterministicGpuBudgetMB - IoStagingMB) * GpuTextureShare. Not module ABI.
+ */
+struct SGpuResidencyDesc
+{
+	uint32 UploadBudgetMB = 96u;              // [Assets] UploadBudgetMB
+	uint32 DeterministicGpuBudgetMB = 2048u;  // [Assets] DeterministicGpuBudgetMB
+	float GpuTextureShare = 0.7f;             // [Assets] GpuTextureShare
+	uint32 IoStagingMB = 128u;                // [Assets] IoStagingMB
+};
+
+/**
  * What a manager is built over (decision 2: tests inject fakes). Catalog, Dispatcher and WorkerPool are required and
  * outlive the manager. BuildProvider: dev hosts' build service, null in Release and in cooked mode. AssetTypes: where
  * slot types find their IAssetType (SAssetTypeEntry::Runtime); null: CAssetTypeRegistry::Get(). WorkerPool runs the
@@ -258,6 +273,7 @@ struct SStreamableDesc
 	double FinalizeBudgetMs = 2.0;                       // [Assets] FinalizeBudgetMs
 	uint32 SoftCacheMinFrames = 120u;                    // [Assets] SoftCacheMinFrames
 	ESyncLoadPolicy SyncLoadPolicy = ESyncLoadPolicy::Count;
+	SGpuResidencyDesc Gpu;                               // the GPU pools' [Assets] settings (M8 decision 35)
 };
 
 class FRT_CORE_API CStreamableManager final
@@ -312,6 +328,8 @@ public:
 	[[nodiscard]] bool IsDeterministic () const;
 	[[nodiscard]] SStreamingStats GetStats () const;
 	[[nodiscard]] const ICatalog& GetCatalog () const;
+	// What the manager was built over (its settings; CRenderer::AttachAssets hands Gpu to the GpuTextures pool).
+	[[nodiscard]] const SStreamableDesc& GetDesc () const;
 	// The catalog's initial-scan state (decision 52): what the hosts' PumpUntil before BuildWorld waits for.
 	[[nodiscard]] bool IsInitialScanComplete () const;
 	// Which handles, sets and owners hold Id's slot, since which frame, appended to Out.
@@ -338,6 +356,9 @@ public:
 		void UnregisterPool (IResidencyPool& Pool);
 		// The renderer's device for the I/O backend (decision 10): forwarded to the dispatcher's backend; null detaches.
 		void AttachGpuDevice (void* NativeDevice);
+		// The manager's I/O dispatcher, the one door to the I/O backend: the GpuTextures pool issues its GPU writes through
+		// it (CIoDispatcher::IssueGpuWrites; M8 decision 3).
+		[[nodiscard]] CIoDispatcher& GetIoDispatcher () const;
 
 		// §6.7's resume after a module load (decision 24): Unbound slots re-finalize, rebuild or stay Unbound with
 		// LOAD001; remembered loads are re-issued; then the dirty-documents hook runs.

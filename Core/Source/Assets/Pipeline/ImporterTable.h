@@ -62,13 +62,18 @@ struct SSettingsField
  * An importer's settings type as GetSettings derives it from the type registry. Name is the first importer of the table
  * that uses it ("Texture", "Model.Gltf", "DataTable.Csv"): rule-file messages, presets and `explain` print it. TypeName
  * is the reflected type's name and Type its id (what a typed settings instance is built from, M6 Translate). One schema
- * per type, so two importers with the same type share the same pointer.
+ * per type, so two importers with the same type share the same pointer. bAllAnalyzeRelevant: every field is
+ * AnalyzeRelevant, so the record's AnalyzeStamp covers every resolved setting and an unchanged stamp means unchanged
+ * settings - what lets the build service's main-thread fast path take a settings-bearing importer's step (M8 decision 25);
+ * computed by GetSettings' schema build. It sits in the padding after Type, so no offset of the v9 layout moved (an S0
+ * declaration of M8 piece S0b).
  */
 struct SSettingsSchema
 {
 	FStringView Name;
 	FStringView TypeName;
 	reflect::TypeId Type = reflect::InvalidTypeId;
+	bool bAllAnalyzeRelevant = false;
 	std::span<const SSettingsField> Fields;
 };
 
