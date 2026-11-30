@@ -13,10 +13,12 @@
 // imports one), which the resolver case below (CreateCookedRawFilePaths, which R8b deletes) now finds none of.
 // The cook drives the dev pipeline: in Release these tests skip, saying so. Each test copies the engine's content (7 MB,
 // the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice. Since M8
-// Demo's first cook builds all its 79 textures into the empty temp DDC (decode, mips, zstd: 500.8 MiB raw, 188.5 MiB
-// stored) and both cooks write them (195.3 MiB of chunk files each), so the Demo case writes about 0.57 GB besides its
-// 70 MB copy. Measured alone by piece I8 (beside other worktrees' builds: not quotable figures): Demo 4.4 s in Development
-// and 24.1 s in Debug (M7: 1.2 s and 1.7 s); under the brief's 60 s rule for Debug, so it runs in every dev configuration.
+// Demo's first cook builds all its 79 textures into the empty temp DDC (decode, mips, zstd: 500.8 MiB raw, 186.3 MiB
+// stored, with C8's colour spaces) and both cooks write them (193.0 MiB of chunk files each), so the Demo case writes
+// about 0.57 GB besides its 70 MB copy. Measured by piece I8 on C8's metas, with no other build running (not quotable
+// figures): Demo 3.4 s in Development and 23.8 s in Debug (M7: 1.2 s and 1.7 s); under the brief's 60 s rule for Debug,
+// so it runs in every dev configuration. Under a full foreign load (other worktrees' builds and tests at 100% CPU) the
+// Debug case took 63.8 s once.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
