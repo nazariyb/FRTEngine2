@@ -32,7 +32,8 @@
 //   §8.7's order, each a real slot unload (a re-request decodes and finalizes again), leaving other pools' slots alone; it
 //   holds a Normal request while the pool its asset loads into is over budget and admits it after the eviction, and a
 //   High one goes at once with its overrun logged naming the pool (a second pool of the tests' own, StreamablePools); a
-//   request CpuData held is admitted in the step 8 that freed CpuData while another pool stays over budget.
+//   request CpuData held is admitted in the step 8 that freed CpuData while another pool stays over budget, a wait on a
+//   request only another pool holds returns at once, and TrimPool evicts one pool's Cached slots in that order.
 // - M8 decision 19: Finalize's and Unload's contexts carry the owner - a reload's shadow finalizes for the live slot it
 //   swaps into, a superseded shadow unloads for it unswapped - and the swap unloads the old payload bSwapped
 //   (StreamableReloadContexts).
@@ -1712,6 +1713,94 @@ TEST(StreamablePools, ACpuDataRequestIsAdmittedInTheStepEightThatFreedCpuDataWhi
 	world.Handles.push_back(std::move(h2));
 	world.Engine().UnregisterPool(pool);
 }
+
+// Decision 49 in a wait round: a request held only by another pool's budget cannot progress in a wait (a wait never
+// evicts, §8.11), so a bounded wait on it returns false at once, with one "wait cannot progress" line, while CpuData is
+// under its budget - long before its timeout, which only bounds a regression.
+TEST(StreamablePools, AWaitOnARequestHeldByAnotherPoolsBudgetReturnsAtOnceWhileCpuDataIsUnderItsBudget)
+{
+	CFakeResidencyPool pool;
+	CStreamableTestWorld world;
+	pool.Attach(world.Types.Blob);
+	world.Engine().RegisterPool(pool);
+	const SAssetId64 a = TestId(1u);
+	const SAssetId64 b = TestId(2u);
+	const SAssetId64 c = TestId(3u);
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "aaaa" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "bbbb" });
+	world.AddAsset(c, test::STestAssetTypes::BlobIndex, { "cccc" });
+	pool.Budget = 15u;
+	CStreamableHandle ha = LoadAt(world, a, ELoadPriority::Normal);
+	CStreamableHandle hb = LoadAt(world, b, ELoadPriority::Normal);
+	ASSERT_EQ(pool.Resident, 20u);
+	CStreamableHandle hc = RequestAt(world, c, ELoadPriority::Normal);
+	ASSERT_EQ(world.Get().GetStats().AdmissionWaiting, 1u);
+	const CCpuDataPool& cpu = GetCpuDataPool(world.Get());
+	ASSERT_LE(cpu.GetResidentBytes(), cpu.GetBudgetBytes()) << "CpuData under its budget: only the other pool holds c";
+
+	test::CLogCapture capture;
+	const auto start = std::chrono::steady_clock::now();
+	EXPECT_FALSE(world.Get().PumpUntil([&] { return hc.IsComplete(); }, 10.0));
+	EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(), 2.0) << "at once, not at the timeout";
+	EXPECT_EQ(CountLines(capture, "wait cannot progress"), 1u);
+	EXPECT_EQ(world.Get().GetStats().AdmissionWaiting, 1u) << "still held";
+	world.Handles.push_back(std::move(ha));
+	world.Handles.push_back(std::move(hb));
+	world.Handles.push_back(std::move(hc));
+	world.Engine().UnregisterPool(pool);
+}
+
+#if FRT_WITH_DEV_TOOLS
+// The dev seam (decision 49): CEngineAccess::TrimPool runs the manager's eviction walk over one pool - with ~0ull and
+// Budget every Cached slot of it, in §8.7's order, each a real slot unload - and leaves another pool's Cached slots alone;
+// a bounded trim stops once it freed its bytes.
+TEST(StreamablePools, TrimPoolEvictsEveryCachedSlotOfItsPoolInOrderAndNoneOfAnother)
+{
+	CFakeResidencyPool pool;
+	CStreamableTestWorld world;
+	pool.Attach(world.Types.Blob);
+	world.Engine().RegisterPool(pool);
+	const SAssetId64 a = TestId(1u);   // Normal, cached first
+	const SAssetId64 b = TestId(2u);   // Background, cached last
+	const SAssetId64 c = TestId(3u);   // Background, cached first, costly
+	const SAssetId64 d = TestId(4u);   // Background, cached first, cheap
+	const SAssetId64 m = TestId(5u);   // a CpuData asset
+	world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "aaaa" });
+	world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "bb" });
+	world.AddAsset(c, test::STestAssetTypes::BlobIndex, { "cccccc" });
+	world.AddAsset(d, test::STestAssetTypes::BlobIndex, { "d" });
+	world.AddAsset(m, test::STestAssetTypes::ModelIndex, { "model" });
+	{
+		CStreamableHandle hm = LoadAt(world, m, ELoadPriority::Background);
+		CStreamableHandle ha = LoadAt(world, a, ELoadPriority::Normal);
+		CStreamableHandle hc = LoadAt(world, c, ELoadPriority::Background);
+		CStreamableHandle hd = LoadAt(world, d, ELoadPriority::Background);
+		CStreamableHandle hb = LoadAt(world, b, ELoadPriority::Background);
+		hm.Release();
+		ha.Release();
+		hc.Release();
+		hd.Release();
+		world.Pump();
+		world.Pump();
+	}
+	world.Pump();
+	ASSERT_EQ(world.Get().GetStats().SoftCacheCount, 5u);
+	ASSERT_EQ(pool.Resident, 4u * CFakeResidencyPool::ChargePerSlot) << "under its budget: step 8 evicted nothing";
+	const uint64 cpuBytes = world.Get().GetStats().CpuDataResidentBytes;
+
+	EXPECT_EQ(world.Engine().TrimPool(pool, 1u, ETrimReason::Budget), CFakeResidencyPool::ChargePerSlot) << "one slot frees the byte";
+	EXPECT_EQ(pool.Unloads, std::vector<SAssetId64>({ d }));
+	EXPECT_EQ(world.Engine().TrimPool(pool, ~0ull, ETrimReason::Budget), 3u * CFakeResidencyPool::ChargePerSlot);
+	EXPECT_EQ(pool.Unloads, std::vector<SAssetId64>({ d, c, b, a })) << "§8.7's order, every Cached slot";
+	EXPECT_EQ(pool.Resident, 0u);
+	EXPECT_FALSE(assets::detail::FindResident(a).IsValid());
+	EXPECT_TRUE(assets::detail::FindResident(m).IsValid()) << "CpuData's Cached slot is not this pool's";
+	EXPECT_EQ(world.Get().GetStats().CpuDataResidentBytes, cpuBytes);
+	world.Pump();
+	EXPECT_EQ(CountChanges(world.Get().GetChanges(), EAssetChange::Unloaded), 4u) << "each a real slot unload";
+	world.Engine().UnregisterPool(pool);
+}
+#endif
 
 
 // ---------------- The reload contexts (M8 decision 19) ----------------
