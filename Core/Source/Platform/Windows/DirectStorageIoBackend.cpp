@@ -110,10 +110,13 @@
  *   (decision 53). A ring slot is reused only after its entry was read.
  *
  * Groups and cancel (decision 16). Each group (one asset's reads) ends with its own status entry, so a failure fails
- * only its asset. DirectStorage does not count a cancelled request as a failure in its status entry (dstorage.h; its
- * error record still names an aborted file read, ERROR_OPERATION_ABORTED, although dstorage.h says it does not), and a
+ * only its asset. dstorage.h says a cancelled request is no failure in its status entry, but on DirectStorage 1.3.0 a
+ * file read it aborted fails its group's entry with ERROR_OPERATION_ABORTED (and its error record names it), and a
  * cancelled read may still land: so Cancel(Mask, Value) marks every group not yet reported that has a matching
- * CancelTag, and the mark fails it whatever its status says. A marked group that is still waiting is never enqueued (a
+ * CancelTag, and the mark fails it whatever its status says. Its SIoGroupStatus::bCancelled says a Cancel call alone
+ * failed it: the status succeeded or, for a file group, failed with ERROR_OPERATION_ABORTED; never for the shutdown's
+ * mark or a group given up. A file group's entry is one status for all its reads, so one whose other read also failed
+ * may still say bCancelled (IoBackend.h's limit). A marked group that is still waiting is never enqueued (a
  * file queue's is reported at once; a GPU batch's goes onto the queue empty, so its batch still reports as a whole); a
  * marked group on a queue is reported only once its status entry completes, so its destinations - a GPU write's source -
  * stay the caller's until DirectStorage can no longer touch them. The I/O thread passes each Cancel to
@@ -435,7 +438,8 @@ struct SGroup
 	EGroupState State = EGroupState::Waiting;
 	bool bRefused = false;          // a read of it will never be accepted (bRefused in its status)
 	bool bInvalid = false;          // failed at Issue without the refusal flag (an unknown file, a GPU write's check)
-	bool bCancelled = false;
+	bool bCancelled = false;        // marked: by a Cancel call, or by the shutdown
+	bool bCancelCall = false;       // a Cancel call marked it (SIoGroupStatus::bCancelled may say so; the shutdown's mark never)
 	bool bAbandoned = false;        // a GPU group still unreported GpuDrainTimeout after its device's detach or the shutdown
 	bool bSkipped = false;          // a GPU group taken while cancelled: on the queue with no request and no status entry
 	bool bClosesBatch = false;      // a GPU group: its batch's signal follows it on the queue
@@ -1111,6 +1115,7 @@ void CDirectStorageIoBackend::Cancel (uint64 TagMask, uint64 TagValue)
 					if ((batch->Reads[read].CancelTag & TagMask) == TagValue)
 					{
 						group.bCancelled = true;
+						group.bCancelCall = true;
 						group.CancelledRead = read;
 						bAny = true;
 						break;
@@ -1799,11 +1804,16 @@ SReport CDirectStorageIoBackend::MakeReport (SGroup& Group, HRESULT Result, cons
 	}
 	else if (Group.bCancelled)
 	{
-		// DirectStorage counts a cancelled request as no failure: the mark fails the group. A cancel alone - not a group given
-		// up, nor a GPU group whose status failed (a GPU write runs to its end, so its status is its own) - is bCancelled:
-		// the same reads issued again may succeed (the GpuTextures pool re-queues its writes).
+		// The mark fails the group whatever its status says. It is bCancelled (IoBackend.h) when a Cancel call marked
+		// it and nothing else failed it: not the shutdown's mark, not a group given up, and not one whose status entry
+		// failed on its own. A file group's status fails with ERROR_OPERATION_ABORTED when DirectStorage aborted its
+		// read for the Cancel (seen on DirectStorage 1.3.0, though dstorage.h says a cancelled request is no failure):
+		// that one is the cancel's. The entry is one status for the group's reads, so a group whose other read failed
+		// too may still say bCancelled (IoBackend.h's limit). A GPU write runs to its end, so a GPU group's failed
+		// status is always its own.
+		const bool bCancelAlone = SUCCEEDED(Result) || (!Group.Batch->bGpu && Result == HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED));
 		report.bFailed = true;
-		report.bCancelled = !Group.bAbandoned && (!Group.Batch->bGpu || SUCCEEDED(Result));
+		report.bCancelled = Group.bCancelCall && !Group.bAbandoned && bCancelAlone;
 		report.FirstFailure = Group.CancelledRead;
 	}
 	else if (Group.bAbandoned)

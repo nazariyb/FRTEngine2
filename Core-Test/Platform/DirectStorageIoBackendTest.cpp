@@ -903,6 +903,73 @@ TEST_F(DirectStorageIoBackendTest, ACancelledGroupFailsAloneAndNoDestinationChan
 	backend->CloseFile(file);
 }
 
+// A cancel that reaches a group whose read DirectStorage failed on its own (a read past its file's end) before the group
+// was reported fails it, but not as cancelled alone: bCancelled stays false (IoBackend.h), since its reads issued again
+// would fail again. The order is made, not hoped for: the batch's other group reads nothing, so the I/O thread reports it
+// in the round that enqueues the failing read, and the sink holds that call while the test cancels and DirectStorage -
+// which hears of no cancel while the I/O thread is held - fails the read. An attempt proves nothing when the failing
+// read was reported in that first call (decided before the cancel) or when the cancel still reached DirectStorage first
+// (an aborted read's status says ERROR_OPERATION_ABORTED, which is the cancel's doing); it is made again, at most 16
+// times. Any attempt's report must fail the group at its read, unrefused.
+TEST_F(DirectStorageIoBackendTest, ACancelledGroupWhoseReadFailedOnItsOwnIsNoCancelledOnlyFailure)
+{
+	constexpr uint64 Seed = 77u;
+	constexpr uint64 FileSize = 4096u;
+	constexpr uint32 MaxAttempts = 16u;
+	// The sinks and destinations outlive the backend, whose destructor reports what is left.
+	std::deque<CHeldSink> sinks;
+	std::deque<std::vector<uint8>> destinations;
+	std::unique_ptr<IIoBackend> backend = CreateBackend();
+	ASSERT_NE(backend, nullptr);
+	const HIoFile file = Open(*backend, WriteTestFile("Невдале читання 失败.bin", Seed, FileSize));
+	ASSERT_TRUE(file.IsValid());
+	uint32 attempts = 0u;
+	uint32 decidedFirst = 0u;
+	uint32 abortedFirst = 0u;
+	bool bSeen = false;
+	while (attempts < MaxAttempts && !bSeen)
+	{
+		++attempts;
+		const uint64 tag = (uint64 { attempts } << 32u) | 1u;
+		std::vector<uint8>& past = destinations.emplace_back(110u, uint8 { 0xCDu });   // from 10 bytes before the end, 100 past it
+		const SIoRead reads[] = { MakeRead(file, FileSize - 10u, past, tag), MakeRead(file, 0u, {}, tag + 1u) };
+		const uint32 ends[] = { 1u, 2u };
+		CHeldSink& sink = sinks.emplace_back();
+		const SReleaseOnExit release { sink };
+		const HIoBatch batch = backend->Issue(reads, ends, platform::EIoPriority::Normal, sink);
+		const std::vector<uint32> firstCall = sink.WaitUntilHeld();
+		ASSERT_FALSE(firstCall.empty()) << "nothing was reported";
+		backend->Cancel(~0ull, tag);
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));   // DirectStorage fails the read meanwhile
+		sink.Release();
+		ASSERT_TRUE(sink.WaitFor(2u)) << sink.GetCount() << " of 2 reported";
+		const std::vector<CRecordingSink::SReport> reports = sink.GetReports();
+		const auto failing = std::find_if(reports.begin(), reports.end(), [] (const CRecordingSink::SReport& Report) { return Report.Status.Group == 0u; });
+		ASSERT_NE(failing, reports.end());
+		EXPECT_EQ(failing->Batch, batch.Value);
+		EXPECT_TRUE(failing->Status.bFailed) << "attempt " << attempts;
+		EXPECT_FALSE(failing->Status.bRefused) << "attempt " << attempts;
+		EXPECT_EQ(failing->Status.FirstFailure, 0u) << "attempt " << attempts;
+		if (std::find(firstCall.begin(), firstCall.end(), 0u) != firstCall.end())
+		{
+			EXPECT_FALSE(failing->Status.bCancelled) << "attempt " << attempts << ": reported before its cancel";
+			++decidedFirst;
+		}
+		else if (failing->Status.bCancelled)
+		{
+			++abortedFirst;   // the cancel came before the read was enqueued, or reached DirectStorage before it failed
+		}
+		else
+		{
+			bSeen = true;
+		}
+	}
+	EXPECT_TRUE(bSeen) << "no attempt of " << attempts << " saw a failed read beside a cancel reported as anything but cancelled ("
+		<< decidedFirst << " decided before the cancel, " << abortedFirst << " cancelled before their read failed)";
+	std::printf("[          ] %u attempt(s): %u decided before the cancel, %u cancelled before their read failed\n", attempts, decidedFirst, abortedFirst);
+	backend->CloseFile(file);
+}
+
 TEST_F(DirectStorageIoBackendTest, WithNoDeviceAttachedCpuDestinationsWorkAndAGpuDestinationFailsItsGroupAlone)
 {
 	// V12's unit half: a headless host attaches no device, and CPU destinations need none.
@@ -3448,7 +3515,7 @@ TEST_F(DirectStorageIoBackendTest, ABandPastItsSubresourceFailsItsGroupAloneBefo
 
 // Decision 16 and the device's life: AttachGpuDevice(nullptr) returns only once every GPU batch reported, and the fences
 // go with the queues; GPU writes are refused until a device comes again, then the queues are made anew and write; the
-// destructor reports a GPU batch in flight (failed or written, each group once).
+// destructor reports a GPU batch in flight (failed or written, each group once, none as cancelled alone).
 TEST_F(DirectStorageIoBackendTest, TheDetachWaitsForGpuBatchesAndAReattachMakesTheQueuesAgain)
 {
 	void* const device = IoTestDevice();
@@ -3496,10 +3563,18 @@ TEST_F(DirectStorageIoBackendTest, TheDetachWaitsForGpuBatchesAndAReattachMakesT
 	ASSERT_TRUE(backend->GetGpuFence(landed, fence));
 	EXPECT_TRUE(ReadsBackAsWritten(again, fence, 0u, again.Mips));
 
-	// The destructor with a batch in flight: every group reported once before it returns.
+	// The destructor with a batch in flight: every group reported once before it returns, and none as cancelled alone - the
+	// shutdown marks what is left, but no Cancel call reached it (SIoGroupStatus::bCancelled).
 	const HIoBatch inFlight = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
 	backend.reset();
 	EXPECT_EQ(sink.Of(inFlight).size(), 2u);
+	uint32 shutdownFailed = 0u;
+	for (const CGpuSink::SReport& report : sink.Of(inFlight))
+	{
+		EXPECT_FALSE(report.Status.bCancelled) << "group " << report.Status.Group;
+		shutdownFailed += report.Status.bFailed ? 1u : 0u;
+	}
+	std::printf("[          ] the destructor's batch: %u of 2 groups failed by the shutdown\n", shutdownFailed);
 	EXPECT_EQ(sink.GetCount(), 6u);
 	EXPECT_EQ(sink.GetViolations(), 0u);
 }
