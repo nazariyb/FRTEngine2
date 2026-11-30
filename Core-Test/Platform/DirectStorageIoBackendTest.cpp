@@ -3066,13 +3066,15 @@ TEST_F(DirectStorageIoBackendTest, AMemorySourceWriteOfAMipChainLandsInItsTextur
 
 // Decision 9 and 7's publication rule: a hundred batches of random sizes (one in eight with sides up to 600) at Normal and
 // High, published as the pool will - in issue order, each only once reported and its fence reached - the first and last
-// mip of one batch in five read back equal, and the sink saw every fence reached. Seed 8, printed with the count of reports that
-// came after a later-issued batch's.
+// mip of one batch in five read back equal, and the sink saw every fence reached. Seed 8, printed with the count of reports
+// that came after a later-issued batch's, which must not be 0: the run must have held a reported batch for an earlier one.
 TEST_F(DirectStorageIoBackendTest, AHundredGpuBatchesOfRandomSizesPublishInIssueOrderWhateverOrderTheyReportIn)
 {
 	void* const device = IoTestDevice();
 	ASSERT_NE(device, nullptr);
-	(void)RunGpuBatches(device, 100u, 96u, 600u, 8u);
+	// The publication rule is only exercised when some batch reports before one issued earlier, held until that one
+	// reports (the two priorities' queues complete in no common order: 17 to 88 such reports of 201 in 20 runs here).
+	EXPECT_GT(RunGpuBatches(device, 100u, 96u, 600u, 8u), 0u) << "every batch reported in issue order: nothing was held";
 }
 
 // A cancelled write (decision 16's cancel tags) fails its group alone and its source stays the caller's until its batch
