@@ -19,11 +19,12 @@ not flag) and SELF_TEST_EXEMPTIONS, so a regex that stopped matching fails the l
 everything. Standard library only.
 
 The crt-transcendental gate is design §7.7's rule 2 (M8 decision 20): no CRT transcendental - pow, exp, exp2,
-log, log2, log10, sin, cos, tan, their f forms, std:: or :: spelled - is called on an output path, because its
-last bit is the CRT's and the CPU's choice (FMA3 or not), which no key records: an output computed through one can
-differ between two machines with equal keys. A builder that needs one commits a table instead (the Texture
-kernel's sRGB tables). ThirdParty/Stb/stb_image.h is exempted by name ahead of the Texture row that lists it: its
-two pow calls are the HDR conversions, compiled out of the kernel's TU by STBI_NO_HDR and STBI_NO_LINEAR.
+log, log2, log10, sin, cos, tan, their f forms, std::, ::std:: or :: spelled, or through a parenthesized name - is
+called on an output path, because its last bit is the CRT's and the CPU's choice (FMA3 or not), which no key
+records: an output computed through one can differ between two machines with equal keys. A builder that needs
+one commits a table instead (the Texture kernel's sRGB tables). ThirdParty/Stb/stb_image.h is exempted by name
+ahead of the Texture row that lists it: its two pow calls are the HDR conversions, compiled out of the kernel's TU
+by STBI_NO_HDR and STBI_NO_LINEAR.
 
 What the gates cannot see: a mutable global reached through a function of a file outside the list, a hash
 table iterated through a reference or a function's result, a file opened by a library the builder calls, a
@@ -38,6 +39,9 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_LIST = os.path.join(ROOT, 'Local', 'Build', 'PipelineSources.txt')
 
+# The CRT transcendentals rule 2 names (M8 decision 20), with their f forms.
+TRANSCENDENTALS = r'(?:pow|exp2?|log(?:2|10)?|sin|cos|tan)f?'
+
 # (name, pattern, why): line patterns, matched on code with comments and literals blanked.
 LINE_GATES = [
     ('platform-file', r'\bplatform::(?:Read\w*|Stat|GetFileIdentity|EnumerateDirectory|Write\w*|CAppendFile|RemoveFile|TouchFile'
@@ -51,9 +55,15 @@ LINE_GATES = [
     ('memory-pool', r'\bCMemoryPool\b', 'TLSF is single-threaded; builders run on workers'),
     ('tarray', r'\bTArray\b', 'allocates from TLSF, which is single-threaded; builders run on workers'),
     ('trefshared', r'\bTRefShared\b', 'allocates from TLSF, which is single-threaded; builders run on workers'),
-    # Design §7.7 rule 2 (M8 decision 20): a call of a CRT transcendental, plain, f, std:: or :: spelled; never a member
-    # (.log(, ->sin(), another namespace's function (log::Info(, math::pow() or a longer name (Dialog(, power().
-    ('crt-transcendental', r'(?<![\w.>:])(?:(?:std)?::)?(?:pow|exp2?|log(?:2|10)?|sin|cos|tan)f?\s*\(',
+    # Design §7.7 rule 2 (M8 decision 20): a call of a CRT transcendental, plain, f, std::, ::std:: or :: spelled, also
+    # through a parenthesized name ((std::pow)(...)) and right after an operator (x>pow(, a>>exp(, c ? 1 :sin(); never a
+    # member (.log(, ->sin(), another namespace's or class's function (log::Info(, math::pow(, T<U>::pow() or a longer
+    # name (Dialog(, power(). The four forms: std:: (or ::std::), global ::, plain, parenthesized.
+    ('crt-transcendental',
+     r'(?:(?<![\w.:])(?<!->)(?:::)?std::' + TRANSCENDENTALS + r'\s*\('
+     r'|(?<![\w.:>)\]])::' + TRANSCENDENTALS + r'\s*\('
+     r'|(?<![\w.])(?<!->)(?<!::)' + TRANSCENDENTALS + r'\s*\('
+     r'|\(\s*(?:(?:::)?std::|::)?' + TRANSCENDENTALS + r'\s*\)\s*\()',
      "rule 2 (design 7.7): a CRT transcendental's last bit is the CRT's and the CPU's (FMA3) choice, which no key "
      'records, so equal keys can give different outputs on two machines: commit a table (M8 decision 20)'),
 ]
@@ -480,6 +490,11 @@ SELF_TEST = [
     ('crt-transcendental', 'const float Y = std::pow(X, 1.0f / 2.4f);', 'const float Y = Table[X]; // std::pow(X, 1.0f / 2.4f)'),
     ('crt-transcendental', 'double L = log2(V) + ::expf(A);', 'log::Info(log::Assets, "pow(2)"); Dialog(); auto P = power(X);'),
     ('crt-transcendental', 'float S = sinf (A) * cos(B) + tan(C);', 'float S = Math.sin(A) + Curve->cos(B) + math::pow(A, B);'),
+    ('crt-transcendental', 'if (X>pow(Y, 2.0f)) {}', 'float P = Traits<float>::pow(A, B) + ns::std::pow(A, B);'),
+    ('crt-transcendental', 'int S = A>>exp(B);', 'auto Fn = &exp; auto P = Curve -> sin;'),
+    ('crt-transcendental', 'float R = B ? 1.0f :sin(A);', 'float R = B ? Lerp::sin(A) : C;'),
+    ('crt-transcendental', 'float P = ::std::pow(A, B);', 'float P = T::std_pow(A, B);'),
+    ('crt-transcendental', 'float P = (std::pow)(A, B);', 'float P = (Power)(A, B) + (pow) + Call(sin);'),
     ('unordered-iteration',
      'std::unordered_map<FString, int> Counts;\nvoid F () { for (const auto& [k, v] : Counts) {} }',
      'std::unordered_map<FString, int> Counts;\nvoid F () { auto It = Counts.find(K); std::vector<int> V; for (int x : V) {} }'),

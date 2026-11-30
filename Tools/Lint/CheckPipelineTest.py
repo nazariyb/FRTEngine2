@@ -1,8 +1,9 @@
 """Unit tests of Tools/Lint/CheckPipeline.py: its gates and exemptions run over text in memory under
 repository-relative paths, among them files no builder row lists yet (ThirdParty/Stb/stb_image.h before the Texture
 row, M8 decision 20), so a gate or an exemption that stops matching fails here before the file it guards is listed.
-The lint's own SELF_TEST runs on every invocation; these cover what it cannot: the rule-2 gate's every spelling,
-the stb exemption's reach (its two calls in its one file, nothing more) and a whole file read as the lint reads it.
+The lint's own SELF_TEST runs on every invocation; these cover what it cannot: the rule-2 gate's every spelling
+(after an operator and through a parenthesized name too), the stb exemption's reach (its two calls in its one file,
+nothing more) and a whole file read as the lint reads it.
 Verify runs it beside 'lint pipeline' (the 'lint pipeline self-test' step).
 
     python -I Tools/Lint/CheckPipelineTest.py
@@ -41,14 +42,25 @@ class RuleTwoGate(unittest.TestCase):
         names = ('pow', 'exp', 'exp2', 'log', 'log2', 'log10', 'sin', 'cos', 'tan')
         for name in names:
             for spelling in (f'{name}(X)', f'{name}f(X)', f'std::{name}(X)', f'std::{name}f(X)', f'::{name}(X)', f'{name} (X)',
-                             f'std::{name} (X)'):
+                             f'std::{name} (X)', f'::std::{name}(X)', f'({name})(X)', f'(std::{name}f) (X)', f'(::{name})(X)'):
                 with self.subTest(spelling=spelling):
                     self.assertEqual(hits(f'const float Y = {spelling};\n'), [1])
+
+    def test_a_call_right_after_an_operator_is_flagged(self):
+        # The lookbehind that keeps members (->sin) and other scopes (ns::pow, T<U>::pow) out leaves comparisons, shifts and
+        # a ternary's colon written without spaces in.
+        for name in ('pow', 'exp', 'log10', 'sinf'):
+            for line in (f'if (X>{name}(Y)) {{}}', f'int S = A>>{name}(B);', f'float R = B ? 1.0f :{name}(A);',
+                         f'float R = -{name}(A) + !{name}(B);'):
+                with self.subTest(line=line):
+                    self.assertEqual(hits(line + '\n'), [1])
 
     def test_calls_of_other_names_members_and_other_namespaces_are_left_alone(self):
         for line in ('log::Info(log::Assets, "x");',            # the engine's log namespace
                      'Curve.sin(A); Curve->cos(B);',             # members
                      'math::pow(A, B); frt::log2(V);',           # another namespace's functions
+                     'Traits<float>::pow(A, B); ns::std::exp(A);',  # a class template's, a nested std's
+                     'float CKernel::sin (float X);',            # a member's definition
                      'Dialog(); power(X); expected(Y); Exp(Z);',  # longer names, another case
                      'auto Fn = &pow;',                          # not a call
                      'const float Log = 0.0f; float sinValue = Log;'):
