@@ -1507,7 +1507,7 @@ TEST_F(TextureBuildServiceTest, Win64HeadlessBuildsNothing)
 	headless.Target = ETarget::Win64_Headless;
 	CBuildService& service = MakeService(headless);
 	const SAssetId64 id = IdOf(ImageGuid);
-	EXPECT_TRUE(service.HasBuild(id));
+	EXPECT_FALSE(service.HasBuild(id)) << "no build for this target: assets build counts it skipped";
 	EXPECT_EQ(Build(service, id), EEnsureResult::Failed);
 	const FString why = Failure(service, id);
 	EXPECT_TRUE(why.Contains("the Texture builder needs an RHI, and target Win64-Headless has none")) << why.CStr();
