@@ -75,8 +75,9 @@ std::optional<STextureSpaces> ResolveTextureSpaces (const CRulesEngine& Rules, F
  * material-use recordings (ReadMaterialUses and MakeRecordedDefault are dev tools) and the migrate table names it only
  * where FRT_WITH_DEV_TOOLS is on (Migrations.cpp). Per root:
  * 1. the root's refusals (material-refs not recorded, a REF007 left, a glTF model without recordings): nothing is written;
- * 2. the uses: each frt.Material document of the root and its decided texture fields (a), then each recorded use's
- *    undecided leaves with a default string, anchored (b); every texture they name that lies in the root's mounts;
+ * 2. the uses: each frt.Material document of the root and the texture fields of its effective tree, its `base:` chain's
+ *    included (a), then each recorded use's undecided leaves with a default string, anchored (b); every texture they name
+ *    that lies in the root's mounts;
  * 3. per texture: its meta and effective spaces read, the main space and the variants decided, the meta planned; per
  *    document use whose reference does not claim the asset built in its slot's space, the field's rewrite planned;
  * 4. the plan check: each use's claim, read from the planned documents' emitted bytes and resolved over the planned metas,
@@ -428,6 +429,7 @@ struct SDocumentEntry
 	bool bLegacy = false;                      // a `.frtmat.yml` at the legacy header's version 4: read, never rewritten
 	bool bReadable = false;
 	SDocumentRead Read;                        // Tree always; Bytes, Hash and Type for a `.frt`
+	uint64 Mask = 0u;                          // the leaves its own keys decide (ComputeMaterialPresentMask), once readable
 	std::vector<std::pair<uint32, uint64>> Rewrites;   // (slot, the sub-id its field must claim)
 	FString NewText;
 	CDataTree NewTree;                         // NewText parsed back: what the plan check reads
@@ -664,11 +666,22 @@ public:
 			problem.Message += ": its texture fields are uses this step cannot see, so it is left for a person";
 			RefuseWith(MountPath, std::move(problem));
 		}
+		if (entry.bReadable)
+		{
+			entry.Mask = graphics::ComputeMaterialPresentMask(entry.Read.Tree.GetRoot());
+		}
 		Documents.push_back(std::move(entry));
 		return static_cast<uint32>(Documents.size() - 1u);
 	}
 
-	// (a) Every texture field a document of the root decides with a non-null reference.
+	/**
+	 * (a) The texture fields of each document of the root's effective tree (M8 decision 27: `base:` included): per slot, the
+	 * field of the first document along its `base:` chain that decides the leaf - its own key, else its base's, and so on, as
+	 * the Material builder merges them over [defaults, base, document] - when that reference is non-null. A field a document
+	 * inherits is a use of that document as well as of its base, since each one's bridge entry claims it at run time; its
+	 * rewrite is the base's, which holds the field. A document whose chain cannot be read counts its own fields alone (a
+	 * warning: its build reports the chain).
+	 */
 	void CollectFieldUses ()
 	{
 		for (uint32 index = 0u, count = static_cast<uint32>(Documents.size()); index < count; ++index)
@@ -677,90 +690,121 @@ public:
 			{
 				continue;
 			}
-			const HDataNode root = Documents[index].Read.Tree.GetRoot();
+			std::vector<uint32> chain;
+			FString why;
+			if (!GetBaseChain(Documents[index].MountPath, chain, why))
+			{
+				const FString document = Documents[index].MountPath;
+				Out.Problems.push_back(MakeProblem(*Context.Mounts, ESeverity::Warning, 0u, document, FString::Format("{}: {}, so the texture fields it "
+					"would inherit decide no colour space (its build reports the chain)", ToDisplayText(document), why)));
+				chain.assign(1u, index);
+			}
 			for (uint32 slot = 0u; slot < Slots.size(); ++slot)
 			{
-				const HDataNode field = root.Find(Slots[slot].Path);
-				if (!field.IsValid() || field.IsNull())
+				const uint64 bit = graphics::GetMaterialLeafBit(Slots[slot].Leaf);
+				const auto holder = std::find_if(chain.begin(), chain.end(), [&] (const uint32 Document) { return (Documents[Document].Mask & bit) != 0u; });
+				if (holder != chain.end())
 				{
-					continue;   // undecided, or decided as no texture (a null field, or a null group)
+					CollectFieldUse(index, *holder, slot);
 				}
-				SArchiveRef reference;
-				SDiagnostic error;
-				const FString& document = Documents[index].MountPath;
-				if (!reflect::ReadAssetRefNode(field, reference, &error) || reference.IsRow())
-				{
-					SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, document, FString::Format("{}: {} is no texture reference "
-						"({}): fix it by hand", ToDisplayText(document), Slots[slot].Path, reference.IsRow() ? FStringView("a row") : error.Message.View()));
-					problem.FieldPath = FString(Slots[slot].Path);
-					problem.Line = field.GetLine();
-					problem.Column = field.GetColumn();
-					RefuseWith(document, std::move(problem));
-					continue;
-				}
-				if (reference.IsNull())
-				{
-					continue;
-				}
-				if (reference.Id.SubId != 0u && !FindTextureVariantOfSubId(reference.Id.SubId).has_value())
-				{
-					SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, document, FString::Format("{}: {} names {} of {}, which is no "
-						"colour-space variant: settle it by hand", ToDisplayText(document), Slots[slot].Path, reference.Sub.IsEmpty()
-						? DescribeClaim(reference.Id.SubId) : FString::Format("the sub-asset {}", reference.Sub), reference.Id.Guid.ToString()));
-					problem.FieldPath = FString(Slots[slot].Path);
-					problem.Line = field.GetLine();
-					problem.Column = field.GetColumn();
-					RefuseWith(document, std::move(problem));
-					continue;
-				}
-				const std::optional<SAssetData> data = FindAsset(reference.Id.Guid);
-				if (!data.has_value() || data->AssetType != EAssetTypeIndex::Texture)
-				{
-					// The material's own build reports a dangling or mistyped reference; no texture's space is decided by it.
-					Out.Problems.push_back(MakeProblem(*Context.Mounts, ESeverity::Warning, 0u, document, FString::Format("{}: {} names {}, which is no "
-						"texture of the registry: it decides no colour space", ToDisplayText(document), Slots[slot].Path, reference.Id.Guid.ToString())));
-					continue;
-				}
-				if (!IsOwnMountPath(data->MountPath))
-				{
-					++Foreign;
-					continue;
-				}
-				AddUse(*data, slot, index, reference.Id.SubId, FString::Format("{} {}", document, Slots[slot].Path));
 			}
 		}
 	}
 
 	/**
-	 * The leaves a material decides (its present mask through its `base:` chain, as the Material builder's payload holds
-	 * it), or nullopt when the chain cannot be read: a base that is no material document, a cycle, a reference that does
-	 * not read. Why goes to OutWhy.
+	 * Slot of document Index's effective tree, which document Holder decides (Index itself, or a base along its chain). Only
+	 * a document's own field reports a problem: an inherited one is reported by its holder's own pass, or by its own root.
 	 */
-	std::optional<uint64> GetDecidedMask (FStringView MaterialPath, FString& OutWhy)
+	void CollectFieldUse (uint32 Index, uint32 Holder, uint32 Slot)
 	{
-		uint64 mask = 0u;
+		const bool bOwnField = Holder == Index;
+		const FString document = Documents[Holder].MountPath;
+		const HDataNode field = Documents[Holder].Read.Tree.GetRoot().Find(Slots[Slot].Path);
+		if (!field.IsValid() || field.IsNull())
+		{
+			return;   // decided as no texture (a null field, or a null group)
+		}
+		SArchiveRef reference;
+		SDiagnostic error;
+		if (!reflect::ReadAssetRefNode(field, reference, &error) || reference.IsRow())
+		{
+			if (bOwnField)
+			{
+				SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, document, FString::Format("{}: {} is no texture reference "
+					"({}): fix it by hand", ToDisplayText(document), Slots[Slot].Path, reference.IsRow() ? FStringView("a row") : error.Message.View()));
+				problem.FieldPath = FString(Slots[Slot].Path);
+				problem.Line = field.GetLine();
+				problem.Column = field.GetColumn();
+				RefuseWith(document, std::move(problem));
+			}
+			return;
+		}
+		if (reference.IsNull())
+		{
+			return;
+		}
+		if (reference.Id.SubId != 0u && !FindTextureVariantOfSubId(reference.Id.SubId).has_value())
+		{
+			if (bOwnField)
+			{
+				SDiagnostic problem = MakeProblem(*Context.Mounts, ESeverity::Error, 0u, document, FString::Format("{}: {} names {} of {}, which is no "
+					"colour-space variant: settle it by hand", ToDisplayText(document), Slots[Slot].Path, reference.Sub.IsEmpty()
+					? DescribeClaim(reference.Id.SubId) : FString::Format("the sub-asset {}", reference.Sub), reference.Id.Guid.ToString()));
+				problem.FieldPath = FString(Slots[Slot].Path);
+				problem.Line = field.GetLine();
+				problem.Column = field.GetColumn();
+				RefuseWith(document, std::move(problem));
+			}
+			return;
+		}
+		const std::optional<SAssetData> data = FindAsset(reference.Id.Guid);
+		if (!data.has_value() || data->AssetType != EAssetTypeIndex::Texture)
+		{
+			// The material's own build reports a dangling or mistyped reference; no texture's space is decided by it.
+			if (bOwnField)
+			{
+				Out.Problems.push_back(MakeProblem(*Context.Mounts, ESeverity::Warning, 0u, document, FString::Format("{}: {} names {}, which is no "
+					"texture of the registry: it decides no colour space", ToDisplayText(document), Slots[Slot].Path, reference.Id.Guid.ToString())));
+			}
+			return;
+		}
+		if (!IsOwnMountPath(data->MountPath))
+		{
+			++Foreign;
+			return;
+		}
+		AddUse(*data, Slot, Holder, reference.Id.SubId, bOwnField ? FString::Format("{} {}", document, Slots[Slot].Path)
+			: FString::Format("{} {} (from its base {})", Documents[Index].MountPath, Slots[Slot].Path, document));
+	}
+
+	/**
+	 * The `base:` chain of the material document at MaterialPath, as the Material builder follows it: OutChain gets the
+	 * Documents indices of the document, its base, that base's base and so on, each loaded once. False, with why in OutWhy
+	 * (OutChain then holds the documents read so far), when the chain cannot be read: a document that does not read, a base
+	 * that is no material document, a reference that does not read, a cycle, a chain deeper than MaxBaseDepth.
+	 */
+	bool GetBaseChain (FStringView MaterialPath, std::vector<uint32>& OutChain, FString& OutWhy)
+	{
+		OutChain.clear();
 		FString path(MaterialPath);
-		std::vector<FString> visited;
 		for (uint32 depth = 0u; depth < MaxBaseDepth; ++depth)
 		{
-			if (std::find(visited.begin(), visited.end(), path) != visited.end())
-			{
-				OutWhy = FString::Format("its base: chain reaches {} twice", ToDisplayText(path));
-				return std::nullopt;
-			}
-			visited.push_back(path);
 			const std::optional<uint32> index = LoadDocument(path, IsOwnMountPath(path));
 			if (!index.has_value() || !Documents[*index].bReadable)
 			{
 				OutWhy = FString::Format("{} cannot be read", ToDisplayText(path));
-				return std::nullopt;
+				return false;
 			}
-			const HDataNode root = Documents[*index].Read.Tree.GetRoot();
-			mask |= graphics::ComputeMaterialPresentMask(root);
-			const HDataNode base = root.FindChild(BaseKey);
+			if (std::find(OutChain.begin(), OutChain.end(), *index) != OutChain.end())
+			{
+				OutWhy = FString::Format("its base: chain reaches {} twice", ToDisplayText(path));
+				return false;
+			}
+			OutChain.push_back(*index);
+			const HDataNode base = Documents[*index].Read.Tree.GetRoot().FindChild(BaseKey);
 			if (!base.IsValid() || base.IsNull())
 			{
-				return mask;
+				return true;
 			}
 			SArchiveRef reference;
 			SDiagnostic error;
@@ -772,12 +816,31 @@ public:
 			if (!data.has_value() || !IsMaterial(*data))
 			{
 				OutWhy = FString::Format("the base: of {} names no material document", ToDisplayText(path));
-				return std::nullopt;
+				return false;
 			}
 			path = data->MountPath;
 		}
 		OutWhy = FString::Format("its base: chain is deeper than {}", MaxBaseDepth);
-		return std::nullopt;
+		return false;
+	}
+
+	/**
+	 * The leaves a material decides (its present mask through its `base:` chain, as the Material builder's payload holds
+	 * it), or nullopt when the chain cannot be read (GetBaseChain). Why goes to OutWhy.
+	 */
+	std::optional<uint64> GetDecidedMask (FStringView MaterialPath, FString& OutWhy)
+	{
+		std::vector<uint32> chain;
+		if (!GetBaseChain(MaterialPath, chain, OutWhy))
+		{
+			return std::nullopt;
+		}
+		uint64 mask = 0u;
+		for (const uint32 document : chain)
+		{
+			mask |= Documents[document].Mask;
+		}
+		return mask;
 	}
 
 	// (b) With recordings: each use's undecided leaves with a default string, anchored, that name a texture of the root.
@@ -878,10 +941,12 @@ public:
 			{
 				continue;
 			}
-			const uint64 claim = GetClaimSubId(use.Space(), texture.Main);
-			if (claim != use.SubId)
+			// A base's field that documents inherit is several uses and one field: one rewrite.
+			const std::pair<uint32, uint64> rewrite(use.Slot, GetClaimSubId(use.Space(), texture.Main));
+			std::vector<std::pair<uint32, uint64>>& rewrites = Documents[use.Document].Rewrites;
+			if (rewrite.second != use.SubId && std::find(rewrites.begin(), rewrites.end(), rewrite) == rewrites.end())
 			{
-				Documents[use.Document].Rewrites.emplace_back(use.Slot, claim);
+				rewrites.push_back(rewrite);
 			}
 		}
 	}
@@ -1014,6 +1079,12 @@ public:
 				continue;
 			}
 			std::sort(document.Rewrites.begin(), document.Rewrites.end());
+			if (!document.bOwn)
+			{
+				return Abort(document.MountPath, FString::Format("{} is another repository root's document, and {} of its fields, which documents of {} "
+					"inherit through base:, must claim another asset of a texture of {}", ToDisplayText(document.MountPath), document.Rewrites.size(),
+					Context.RootMountPath, Context.RootMountPath));
+			}
 			if (std::find(Out.Refused.begin(), Out.Refused.end(), document.MountPath) != Out.Refused.end())
 			{
 				return Abort(document.MountPath, FString::Format("{} is left for a person (its problem says why), and {} of its fields must claim "

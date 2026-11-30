@@ -27,8 +27,11 @@
  * Uses, each a texture at a slot's space (EnsureMaterial's table: albedo and emissive Srgb, metallic-roughness Linear,
  * normal Normal; occlusion has no slot and decides nothing):
  * (a) every texture field of every frt.Material document of the root (a `.frt`, or a `.frtmat.yml` at the legacy header's
- *     version 4) whose `$asset` reference is non-null: the document's own decided fields, a `base:` document's counted as
- *     that document's own;
+ *     version 4) whose `$asset` reference is non-null, in the document's effective tree: per slot the field of the first
+ *     document along its `base:` chain that decides the leaf, as the Material builder merges them. A field documents
+ *     inherit is a use of each of them and of the base that holds it (each claims it at run time), so with three
+ *     children it counts four times; a rewrite it needs is the base's. A document whose chain cannot be read counts its
+ *     own fields alone (a warning); a base of another root whose field must change aborts the root;
  * (b) with `--material-uses`, every recorded use (ReadMaterialUses, MakeRecordedDefault) whose material is in the root or
  *     missing (`-`, or a GUID no record has now): each texture leaf the material asset leaves undecided - its present
  *     mask through its `base:` chain - whose default string is non-empty, anchored against the requested path's folder by

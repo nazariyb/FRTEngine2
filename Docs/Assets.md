@@ -1649,7 +1649,8 @@ meta.
   root takes the colour space its uses need, so the material slot no longer decides it at run time. A use is a texture at
   a slot's space, the GPU scene's table: albedo and emissive `Srgb`, metallic-roughness `Linear`, normal `Normal`;
   occlusion has no slot and decides nothing. The uses are every texture field of every `frt.Material` document of the
-  root whose `$asset` reference is non-null, and, with `--material-uses`, every recorded use whose material is in the
+  root whose `$asset` reference is non-null, in the document's effective tree (a field a `base:` decides is a use of the
+  base and of each document that inherits it, and is rewritten in the base), and, with `--material-uses`, every recorded use whose material is in the
   root or missing (`-`): each texture leaf the material leaves undecided (through its `base:` chain) whose recorded
   default string is non-empty, anchored against the requested path's folder (`AnchorTextureMountPath`,
   `Assets/MountPaths.h`, equal to the runtime's claim for every recorded use of both templates). One space: the meta's

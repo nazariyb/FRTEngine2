@@ -9,6 +9,8 @@
 //   before Linear, Linear before Normal); each document field that used a non-main space
 //   is rewritten to claim `sub: "variant:<Space>"` (and nothing else of the document changes), and the registry then holds
 //   that variant;
+// - the uses are each document's effective tree: a field a `base:` decides counts for the base and for every document
+//   that inherits it, and a recorded default is no use for a leaf the material's `base:` chain decides;
 // - a recorded default string is a use (a model material whose document decides only albedo, its recorded default naming
 //   a normal map: Skull) and a leaf the document decides, null included, is none; a material the recording names but no
 //   record holds (`-`) leaves every leaf to the default; the same root without `--material-uses` and with a glTF model is
@@ -640,6 +642,69 @@ TEST(MigrateTextures, ARecordedDefaultStringDecidesATextureAndAGltfRootWithoutRe
 	EXPECT_TRUE(rig.Output.Has("uses from 1 material document(s) and the 2 use(s) recorded in 2 file(s) (--material-uses)")) << rig.Output.Joined().CStr();
 	EXPECT_TRUE(rig.Output.Has("skull_normal.png.meta (ColorSpace Srgb -> Normal; used as Normal by 0 field(s) and 1 default(s))"))
 		<< rig.Output.Joined().CStr();
+}
+
+// `base:` (M8 decision 27: each document's effective tree). A base decides a tile's normal map and two documents inherit it
+// without a normal of their own, while one document uses the tile as albedo and emissive and its meta says Linear, which
+// nothing uses: the tile is used as Normal three times (the base and both children) and as Srgb twice, so Normal is its main
+// space, Srgb its variant, and the two Srgb fields claim the variant; the base's normal field, which already claims the main
+// asset, and the children are not written. The base's albedo field claims a stone's Normal variant, which no slot of its
+// three uses needs: that one field is rewritten once to claim the main asset. A recorded use of a child leaves out the normal
+// leaf its base decides (its default's normal map is no use, its meta unchanged) and takes the metallic-roughness leaf no
+// document of the chain decides (a Linear use). A second run changes nothing.
+TEST(MigrateTextures, AFieldABaseDecidesIsAUseOfEachDocumentThatInheritsItAndNoRecordedDefaultsLeaf)
+{
+	CTextureProject project("Основа кольорів");
+	project.WriteAsset("Textures/Плитка.png", MakePng(4u), SharedGuid, "SettingsVersion: 1\nSettings:\n  ColorSpace: Linear\n");
+	project.WriteTexture("Textures/Камінь.png", RockGuid, 7u);
+	project.WriteTexture("Textures/Шум.png", NormalGuid, 5u);
+	project.WriteTexture("Textures/Шорсткість.png", RoughGuid, 6u);
+	const FString stoneVariant = FString::Format("{{ $asset: {}, sub: \"variant:Normal\", path: /Project/Textures/Камінь.png }}", RockGuid);
+	const FString base = Material(FString::Format("albedo:\n  texture: {}\nnormal:\n  texture: {}\n", stoneVariant, Ref(SharedGuid, "Textures/Плитка.png")));
+	const FString child = Material(FString::Format("base: {{ $asset: {}, path: /Project/Materials/Основа.frt }}\n", MaterialGuids[0]));
+	const FString paint = Material(FString::Format("albedo:\n  texture: {}\nemissive:\n  texture: {}\n", Ref(SharedGuid, "Textures/Плитка.png"),
+		Ref(SharedGuid, "Textures/Плитка.png")));
+	project.WriteAsset("Materials/Основа.frt", base, MaterialGuids[0]);
+	project.WriteAsset("Materials/Дитя1.frt", child, MaterialGuids[1]);
+	project.WriteAsset("Materials/Дитя2.frt", child, MaterialGuids[2]);
+	project.WriteAsset("Materials/Фарба.frt", paint, MaterialGuids[3]);
+	graphics::SMaterial defaults;
+	defaults.NormalTexturePath = "../Textures/Шум.png";
+	defaults.MetallicRoughnessTexturePath = "../Textures/Шорсткість.png";
+	const std::filesystem::path uses[] = { WriteRecording(project, "Child-uses.txt", MaterialGuids[1], "/Project/Materials/Дитя1.frt", defaults) };
+	const std::map<std::filesystem::path, SFileState> before = SnapshotFiles(project.Root());
+	{
+		CMigrateRig rig(project, true);
+		ASSERT_TRUE(rig.bOpened);
+		const SMigrateResult result = rig.Run(uses);
+		EXPECT_TRUE(result.bComplete) << Describe(result).CStr();
+		EXPECT_EQ(result.Changed, 4u) << "two metas and two documents: " << Describe(result).CStr();
+		EXPECT_EQ(project.ReadMeta("Textures/Плитка.png"), MetaWith(SharedGuid, "  ColorSpace: Normal\n  Variants: Srgb\n"));
+		EXPECT_EQ(project.ReadMeta("Textures/Шорсткість.png"), MetaWith(RoughGuid, "  ColorSpace: Linear\n"));
+		EXPECT_TRUE(rig.Output.Has("Плитка.png.meta (ColorSpace Linear -> Normal, Variants: Srgb; used as Srgb by 2 field(s) and 0 default(s); Normal by "
+			"3 field(s) and 0 default(s))")) << rig.Output.Joined().CStr();
+		EXPECT_TRUE(rig.Output.Has("wrote  /Project/Materials/Фарба.frt (albedo.texture claims variant:Srgb, emissive.texture claims variant:Srgb)"))
+			<< rig.Output.Joined().CStr();
+		EXPECT_TRUE(rig.Output.Has("wrote  /Project/Materials/Основа.frt (albedo.texture claims the main asset)")) << "one rewrite for three uses: "
+			<< rig.Output.Joined().CStr();
+		EXPECT_EQ(project.Read("Materials/Фарба.frt"), paint.Replace(Ref(SharedGuid, "Textures/Плитка.png"),
+			FString::Format("{{ $asset: {}, sub: \"variant:Srgb\", path: /Project/Textures/Плитка.png }}", SharedGuid)));
+		EXPECT_EQ(project.Read("Materials/Основа.frt"), base.Replace(stoneVariant, Ref(RockGuid, "Textures/Камінь.png")));
+		const std::map<std::filesystem::path, SFileState> after = SnapshotFiles(project.Root());
+		for (const FStringView unchanged : { FStringView("Textures/Шум.png.meta"), FStringView("Textures/Камінь.png.meta"), FStringView("Materials/Дитя1.frt"),
+			FStringView("Materials/Дитя2.frt") })
+		{
+			EXPECT_TRUE(after.at(project.Abs(unchanged)) == before.at(project.Abs(unchanged))) << unchanged.ToStdString();
+		}
+		EXPECT_TRUE(rig.HasSubAsset(SharedGuid, "variant:Srgb"));
+	}
+	const std::map<std::filesystem::path, SFileState> migrated = SnapshotFiles(project.Root());
+	CMigrateRig again(project, true);
+	ASSERT_TRUE(again.bOpened);
+	const SMigrateResult second = again.Run(uses);
+	EXPECT_TRUE(second.bComplete) << Describe(second).CStr();
+	EXPECT_EQ(second.Changed, 0u) << Describe(second).CStr();
+	EXPECT_EQ(SnapshotFiles(project.Root()), migrated) << "a second run writes nothing";
 }
 
 // A root whose Schemas/Migrations.yml does not record material-refs, and one that holds a REF007 (a legacy material's
