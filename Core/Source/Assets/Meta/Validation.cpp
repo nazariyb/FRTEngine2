@@ -659,8 +659,8 @@ private:
 
 	// A .frtmat.yml asset (Material.Legacy's) in such a root. The message names the steps that make it a .frt: `migrate
 	// documents` alone for one at the legacy header's version 4 (what `migrate material-refs` leaves), and `migrate
-	// material-refs` first for any other version, which documents refuses - as for a file whose bytes cannot be read now,
-	// since the two steps in turn take any version.
+	// material-refs` first for any other version, which documents refuses. A file whose bytes cannot be read now, or whose
+	// version has no legacy reader (outside 1-3), gets the two steps too: material-refs refuses it and names why.
 	void CheckLegacyMaterial (const SFileData& File)
 	{
 		const FStringView leaf = GetMountPathLeaf(File.MountPath);
