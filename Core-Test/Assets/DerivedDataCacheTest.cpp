@@ -2,9 +2,13 @@
 // documented layout; small values are inlined and large ones are separate content-addressed files at
 // exactly the documented thresholds; the two-step lookup finds the key of the input set that is still
 // current; and no damage ever turns into a bad hit - a zero-filled record or a truncated value after
-// a simulated power loss, a flipped bit in a value, two processes writing the same keys at once are
-// all misses or one valid record, and the damaged files are deleted - while a file that merely cannot
-// be read now (another program holding it) is never judged: not FORMAT, not a record, not a value.
+// a simulated power loss, a zero-filled value behind a valid record, a flipped bit in a value, two
+// processes writing the same keys at once are all misses or one valid record, and the damaged files
+// are deleted - while a file that merely cannot be read now (another program holding it) is never
+// judged: not FORMAT, not a record, not a value. The store writes without flushes (M8 decision 2), so
+// a rebuild must never trust a value file of the expected size it did not read: EPutValues::Overwrite
+// writes it again where SkipExisting reuses it, and two processes storing the same content-addressed
+// value at the same moment both succeed (the replace race counts as stored).
 // Garbage collection keeps what is pinned and evicts the least recently used first, and keeps a value
 // a writer just reused; Verify finds every corrupt file. Manifest updates in one process lose nothing;
 // closing the cache under a running call asserts. ComputeKey's bytes and output are frozen here:
@@ -256,6 +260,55 @@ int RunDdcWriter (std::span<const FString> Arguments)
 }
 
 const bool bDdcWriterRegistered = test::RegisterChildMode("ddc-writer", &RunDdcWriter);
+
+// What the ddc-value-writer children store in round R: SharedValueCount records, each with one large value that both
+// children store with the same bytes (content-addressed: one .val file) under records of their own (Child in the key).
+constexpr uint32 SharedValueCount = 8u;
+
+SDdcRecord SharedValueRecord (uint32 Round, uint32 I)
+{
+	return MakeRecord({ MakeValue("Large", RandomBytes(128u * 1024u + I * 13u, 7000u + Round * SharedValueCount + I)) });
+}
+
+hash::SContentHash ChildRecordKey (uint32 Child, uint32 Round, uint32 I)
+{
+	return MakeStaticKey(50000u + Child * 10000u + Round * SharedValueCount + I);
+}
+
+// "Core-Test --frt-test-child=ddc-value-writer <root> <child> <rounds>": stores round after round of new values that the
+// other child stores too, from the moment its input ends (so that both write each value file at the same moment).
+int RunDdcValueWriter (std::span<const FString> Arguments)
+{
+	if (Arguments.size() < 3u)
+	{
+		return 2;
+	}
+	while (std::fgetc(stdin) != EOF)
+	{
+	}
+	CDerivedDataCache ddc;
+	FString error;
+	if (!ddc.Open(Arguments[0].ToPath(), &error))
+	{
+		return 3;
+	}
+	const uint32 child = Arguments[1].View().TryParse<uint32>().value_or(0u);
+	const uint32 rounds = Arguments[2].View().TryParse<uint32>().value_or(1u);
+	for (uint32 round = 0u; round < rounds; ++round)
+	{
+		for (uint32 i = 0u; i < SharedValueCount; ++i)
+		{
+			if (!ddc.PutRecord("Values", ChildRecordKey(child, round, i), SharedValueRecord(round, i), &error))
+			{
+				std::fprintf(stderr, "ddc-value-writer: %s\n", error.CStr());
+				return 4;
+			}
+		}
+	}
+	return 0;
+}
+
+const bool bDdcValueWriterRegistered = test::RegisterChildMode("ddc-value-writer", &RunDdcValueWriter);
 
 
 // Every test has a store of its own in a directory with a non-ASCII name, its own per-user data
@@ -919,6 +972,71 @@ TEST_F(DerivedDataCacheTest, ADamagedManifestIsAMissAndIsDeleted)
 	EXPECT_EQ(Ddc.ReadManifest(staticKey).size(), 1u);
 }
 
+// Without flushes (M8 decision 2) the record can reach the disk and its value not: a valid record whose external value
+// came back zero-filled at its size. Only the value's own bytes give it away - the record and its metadata still read -
+// so reading the values is a miss, the value file is deleted, and the rebuild's Put writes it again: the next lookup hits
+// with the right bytes. (A zero-filled value fails its header in every build; a torn one only its raw hash, which Debug
+// and Development check on every read.)
+TEST_F(DerivedDataCacheTest, AZeroFilledValueBehindAValidRecordIsAMissAndItsRebuildWritesItAgain)
+{
+	const hash::SContentHash staticKey = MakeStaticKey(1u);
+	const std::vector<SDdcInput> inputs = { MakeInput("File", "/A.h", 1u, 1u) };
+	const SDdcRecord record = MakeRecord({ MakeValue("Large", RandomBytes(300u * 1024u, 3u)) });
+	const auto isCurrent = [&inputs] (const SDdcInput& Recorded) { return std::find(inputs.begin(), inputs.end(), Recorded) != inputs.end(); };
+	FString error;
+	ASSERT_TRUE(Ddc.Put("Test", staticKey, inputs, record, &error).has_value()) << error.CStr();
+	const std::filesystem::path value = Ddc.GetValuePath(hash::HashContent(record.Values[0].Bytes));
+	ASSERT_TRUE(platform::WriteFileBytes(value, std::vector<uint8>(static_cast<size_t>(std::filesystem::file_size(value)), 0u)));
+
+	EXPECT_TRUE(Ddc.Get("Test", staticKey, isCurrent, EDdcRead::MetadataOnly).has_value()) << "the record is intact";
+	EXPECT_FALSE(Ddc.Get("Test", staticKey, isCurrent).has_value());
+	EXPECT_FALSE(std::filesystem::exists(value));
+	EXPECT_EQ(Ddc.GetCounters().CorruptFilesDeleted, 1u);
+
+	Ddc.ResetCounters();
+	ASSERT_TRUE(Ddc.Put("Test", staticKey, inputs, record, &error).has_value()) << error.CStr();
+	EXPECT_EQ(Ddc.GetCounters().ValueWrites, 1u);
+	EXPECT_EQ(Ddc.GetCounters().ValueWritesSkipped, 0u);
+	ExpectSameValues(Ddc.Get("Test", staticKey, isCurrent).value_or(SDdcRecord()), record);
+}
+
+// A value file of the expected size that nobody read is reused by SkipExisting, damaged or not (every reader checks it);
+// the rebuild after a failed read stores with Overwrite, which writes it again (M8 decision 2): zero-filled and torn files
+// of the right size are replaced by the value's bytes, and the record reads back with them.
+TEST_F(DerivedDataCacheTest, OverwriteRewritesAValueFileOfTheExpectedSize)
+{
+	const hash::SContentHash key = MakeStaticKey(1u);
+	const SDdcRecord record = MakeRecord({ MakeValue("Large", RandomBytes(300u * 1024u, 4u)) });
+	FString error;
+	ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error)) << error.CStr();
+	const std::filesystem::path value = Ddc.GetValuePath(hash::HashContent(record.Values[0].Bytes));
+	const std::vector<uint8> good = ReadBytes(value);
+	ASSERT_GT(good.size(), 300u * 1024u);
+
+	std::vector<uint8> torn = good;
+	const std::vector<uint8> noise = RandomBytes(torn.size() - torn.size() / 2u, 99u);
+	std::copy(noise.begin(), noise.end(), torn.begin() + static_cast<ptrdiff_t>(torn.size() / 2u));
+	for (const std::vector<uint8>& damaged : { std::vector<uint8>(good.size(), 0u), torn })
+	{
+		ASSERT_TRUE(platform::WriteFileBytes(value, damaged));
+
+		Ddc.ResetCounters();
+		ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error, EPutValues::SkipExisting)) << error.CStr();
+		EXPECT_EQ(Ddc.GetCounters().ValueWritesSkipped, 1u);
+		EXPECT_EQ(Ddc.GetCounters().ValueWrites, 0u);
+		EXPECT_TRUE(ReadBytes(value) == damaged) << "SkipExisting trusts the size";
+
+		Ddc.ResetCounters();
+		ASSERT_TRUE(Ddc.PutRecord("Test", key, record, &error, EPutValues::Overwrite)) << error.CStr();
+		EXPECT_EQ(Ddc.GetCounters().ValueWrites, 1u);
+		EXPECT_EQ(Ddc.GetCounters().ValueWritesSkipped, 0u);
+		EXPECT_TRUE(ReadBytes(value) == good) << "written again";
+		Ddc.SetVerifyValues(true);
+		ExpectSameValues(Ddc.GetRecord("Test", key).value_or(SDdcRecord()), record);
+	}
+	EXPECT_EQ(CountFiles(Root / "Tmp"), 0u);
+}
+
 // Two processes building the same steps at the same moment (the editor and AssetTool, two editors)
 // write the same files through Tmp/ and atomic renames, with no lock: each key ends with one valid
 // record and its values, and nothing torn or left over.
@@ -965,6 +1083,58 @@ TEST_F(DerivedDataCacheTest, TwoProcessesWritingTheSameKeysEndWithOneValidRecord
 	EXPECT_EQ(CountFiles(Root / "Records" / "Shared"), SharedKeyCount);
 	EXPECT_EQ(CountFiles(Root / "Values"), SharedKeyCount);
 	EXPECT_EQ(CountFiles(Root / "Manifests"), SharedKeyCount);
+	EXPECT_EQ(CountFiles(Root / "Tmp"), 0u);
+	EXPECT_EQ(Ddc.Verify().GetProblemCount(), 0u);
+	EXPECT_EQ(Ddc.GetCounters().CorruptFilesDeleted, 0u);
+}
+
+// The flake M7 met (one writer's value replace failed with "Access is denied" while the other stored the same file): two
+// processes storing the same new content-addressed values at the same moment, each under records of its own, both
+// succeed - a replace that fails because the other writer has just put the file there with the expected size counts as
+// stored (M8 decision 2) - and every value is there once, intact, named by both processes' records.
+TEST_F(DerivedDataCacheTest, TwoProcessesStoringTheSameContentAddressedValueBothSucceed)
+{
+	Ddc.Close();
+	constexpr uint32 Rounds = 8u;
+	test::CTestProcess processes[2];
+	for (uint32 child = 0u; child < 2u; ++child)
+	{
+		const std::vector<FString> arguments = { FString(test::ChildModeSwitch) + "ddc-value-writer", FString::FromPath(Root),
+			FString::Format("{}", child), FString::Format("{}", Rounds) };
+		FString error;
+		ASSERT_TRUE(processes[child].Start(platform::GetExecutablePath(), arguments, true, {}, &error)) << error.CStr();
+	}
+	for (test::CTestProcess& process : processes)
+	{
+		process.CloseInput();
+	}
+	for (test::CTestProcess& process : processes)
+	{
+		const int32 exitCode = process.Wait(std::chrono::seconds(120));
+		EXPECT_EQ(exitCode, 0) << process.ReadErrors().CStr();
+		if (exitCode == -1)
+		{
+			process.Kill();
+		}
+	}
+
+	FString error;
+	ASSERT_TRUE(Ddc.Open(Root, &error)) << error.CStr();
+	Ddc.SetVerifyValues(true);
+	for (uint32 child = 0u; child < 2u; ++child)
+	{
+		for (uint32 round = 0u; round < Rounds; ++round)
+		{
+			for (uint32 i = 0u; i < SharedValueCount; ++i)
+			{
+				const std::optional<SDdcRecord> record = Ddc.GetRecord("Values", ChildRecordKey(child, round, i));
+				ASSERT_TRUE(record.has_value()) << "child " << child << " round " << round << " value " << i;
+				ExpectSameValues(*record, SharedValueRecord(round, i));
+			}
+		}
+	}
+	EXPECT_EQ(CountFiles(Root / "Records" / "Values"), 2u * Rounds * SharedValueCount);
+	EXPECT_EQ(CountFiles(Root / "Values"), Rounds * SharedValueCount);
 	EXPECT_EQ(CountFiles(Root / "Tmp"), 0u);
 	EXPECT_EQ(Ddc.Verify().GetProblemCount(), 0u);
 	EXPECT_EQ(Ddc.GetCounters().CorruptFilesDeleted, 0u);

@@ -76,15 +76,24 @@ class CConfig;
  * 256 KiB: data assets, materials, mesh headers and mip tails then cost one open. While a record is
  * too large, its largest inline value moves out to Values/ (UE: MaxRecordSizeKB = 256).
  *
- * Crash and corruption rules. Every write goes to Tmp/, is flushed, and is moved into place with
- * platform::ReplaceFileAtomic, in the order large values, record, manifest: a crash leaves only
- * unreferenced files, never a dangling reference. Manifests and records end in an XXH3 of their bytes,
- * so a file that a power loss left zero-filled or truncated is detected. Any parse or checksum failure
- * is a miss, and the file is deleted; a value whose raw hash does not match is a miss and deleted too
- * (checked on every read in Debug and Development builds, SetVerifyValues). Writes are atomic and
- * idempotent: the editor, AssetTool and a second editor share one store without locks, and the last
- * writer of a key simply wins with equal bytes. A reader that loses a race with a writer or a
- * collector sees a miss, never a bad hit.
+ * Crash and corruption rules (M8 decision 2, fix A). Every write goes to Tmp/ and is moved into place
+ * by platform::WriteFileAtomicVia with EWriteDurability::Fast - an atomic rename, no flush - in the
+ * order large values, record, manifest: a crash of a process leaves only unreferenced files, never a
+ * dangling reference. FORMAT alone is written durably. Without flushes that order does not reach the
+ * disk in order, so after an OS crash or a power loss any of these files may come back zero-filled,
+ * torn or truncated at its size: manifests and records end in an XXH3 of their bytes, and every value
+ * is checked against its raw hash where a dev host reads it (the decoder's chunk check, and here on
+ * every read in Debug and Development builds, SetVerifyValues; the cooker re-hashes what it copies into
+ * a package). Any parse or checksum failure is a miss, and the file is deleted; a value whose raw hash
+ * does not match is a miss and deleted too. A miss costs a rebuild, never a bad hit - as long as the
+ * rebuild does not trust the damaged file: the rebuild after a failed read (the build service's
+ * ReportReadFailure) deletes the value files it read and stores with EPutValues::Overwrite, so a value
+ * file of the expected size is written again, not skipped. Writes are atomic and idempotent: the
+ * editor, AssetTool and a second editor share one store without locks, and the last writer of a key
+ * simply wins with equal bytes; a value whose replace fails because another writer has just stored the
+ * same content-addressed file counts as stored. A reader that loses a race with a writer or a collector
+ * sees a miss, never a bad hit. What this gives up: after an OS crash or a power loss, recently stored
+ * values may be lost and rebuilt, as UE's FileSystemCacheStore accepts.
  *
  * Thread-safe once open: build steps read and write it from worker threads (§7.8), and calls on
  * different manifests never wait for each other. Open, Close and destruction are not: they change the
@@ -112,6 +121,16 @@ inline constexpr uint32 DdcMaxManifestSets = 4u;
 // content: manifests, records, values). From the size model (§7.4 "GC", §11.7): it holds the projects of
 // the Demo template with RGBA8 textures; revisited with BCn (M13).
 inline constexpr double DdcDefaultMaxGB = 20.0;
+
+// What PutRecord (and Put) does with a large value whose content-addressed file is already there with
+// the expected size. SkipExisting reuses it - the same bytes, which every reader checks anyway.
+// Overwrite writes it again: for the rebuild after a failed read (M8 decision 2), when the file there
+// is the one that failed (a power loss can leave it zero-filled or torn at its full size).
+enum class EPutValues : uint8
+{
+	SkipExisting,
+	Overwrite,
+};
 
 // Whether CollectGarbage deletes, or only says what it would delete (`assets ddc gc --ci`).
 enum class EDdcGcMode : uint8
@@ -354,11 +373,11 @@ public:
 		TFunctionRef<bool (const SDdcInput& Recorded)> IsCurrent, EDdcRead Read = EDdcRead::Values,
 		SDdcManifestMatch* OutMatch = nullptr);
 
-	// After a miss: Key = ComputeKey(StaticKey, Inputs), then PutRecord(Bucket, Key, Record) and
+	// After a miss: Key = ComputeKey(StaticKey, Inputs), then PutRecord(Bucket, Key, Record, Values) and
 	// AddToManifest(StaticKey, Key, Inputs), in that order. The Key, or nullopt (with the reason)
 	// when a write failed.
 	std::optional<hash::SContentHash> Put (FStringView Bucket, const hash::SContentHash& StaticKey, std::span<const SDdcInput> Inputs,
-		const SDdcRecord& Record, FString* OutError = nullptr);
+		const SDdcRecord& Record, FString* OutError = nullptr, EPutValues Values = EPutValues::SkipExisting);
 
 	// ---- Records, values and manifests one by one ----
 
@@ -366,10 +385,12 @@ public:
 	// corrupt one (deleted), or a value that is missing or corrupt (the value is deleted; the record
 	// stays, and the next Put rewrites the value).
 	[[nodiscard]] std::optional<SDdcRecord> GetRecord (FStringView Bucket, const hash::SContentHash& Key, EDdcRead Read = EDdcRead::Values);
-	// Writes Record's values (the large ones as content-addressed files, unless already there), then
-	// the record. Value names must be unique and non-empty. Returns false, with the reason, if a write
-	// failed or the record is invalid; a failed write leaves at most unreferenced files.
-	bool PutRecord (FStringView Bucket, const hash::SContentHash& Key, const SDdcRecord& Record, FString* OutError = nullptr);
+	// Writes Record's values (the large ones as content-addressed files, unless already there with the
+	// expected size and Values is SkipExisting), then the record. Value names must be unique and
+	// non-empty. Returns false, with the reason, if a write failed or the record is invalid; a failed
+	// write leaves at most unreferenced files.
+	bool PutRecord (FStringView Bucket, const hash::SContentHash& Key, const SDdcRecord& Record, FString* OutError = nullptr,
+		EPutValues Values = EPutValues::SkipExisting);
 
 	// The raw bytes of a large value by its raw hash (RawSize as the record says), checked like
 	// GetRecord's values. nullopt when missing or corrupt (then deleted).
@@ -399,6 +420,17 @@ public:
 	 * fresh bytes. Thread-safe like the other calls.
 	 */
 	bool DeleteRecord (FStringView Bucket, const hash::SContentHash& Key);
+
+	/**
+	 * Deletes the .val file of an external value's location (as LocateValue gave it), so that no rebuild reuses its bytes:
+	 * the build service's repair after a failed read (M8 decision 2), which trusts no value file a failed read named - a
+	 * power loss can leave one zero-filled or torn at its full size, and the record that names it may be damaged too, so
+	 * DeleteRecord cannot be relied on to find it. An inline location (a range of its record file) is left alone: the
+	 * record is DeleteRecord's. True when the location names no value file, or its file is gone afterwards; false when it
+	 * stays (another program holds it without share-delete). Values are content-addressed: another record that names the
+	 * same file sees a miss and rebuilds, never a bad hit. Thread-safe like the other calls.
+	 */
+	bool DeleteValueFile (const SDdcValueLocation& Location);
 
 	// Puts (Key, Inputs) first in StaticKey's manifest: any older set with the same Key goes, and at
 	// most DdcMaxManifestSets stay. Read-modify-write, serialized per manifest within the process (other
@@ -484,7 +516,7 @@ private:
 	std::atomic<uint64> TmpCounter = 0u;
 
 	// Read-modify-write of manifests within this process, striped by StaticKey: one manifest's update
-	// (a read, a flushed write and a write-through rename) never makes another manifest wait.
+	// (a read, a write and a rename) never makes another manifest wait.
 	static constexpr uint32 ManifestLockCount = 64u;
 	std::array<std::mutex, ManifestLockCount> ManifestMutexes;
 
@@ -500,8 +532,9 @@ private:
 	platform::CAppendFile AccessLog;
 	std::unordered_set<hash::SContentHash, hash::SContentHashHasher> AccessLogged;
 
-	// Writes Bytes to Path through a new file in Tmp/.
-	bool WriteThroughTmp (const std::filesystem::path& Path, std::span<const uint8> Bytes, FString* OutError);
+	// Writes Bytes to Path through a new file in Tmp/, renamed into place without a flush
+	// (EWriteDurability::Fast, M8 decision 2): values, records and manifests. FORMAT is written durably.
+	bool WriteViaTmp (const std::filesystem::path& Path, std::span<const uint8> Bytes, FString* OutError);
 	// Deletes a file found corrupt, and counts it.
 	void DeleteCorrupt (const std::filesystem::path& Path);
 	// Appends "<time> <Bucket> <key>" to today's access log, once per key and day.

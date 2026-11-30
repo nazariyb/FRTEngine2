@@ -878,11 +878,11 @@ std::vector<FString> CDerivedDataCache::ReadToolVerdicts () const
 
 // ---------------- Writing ----------------
 
-bool CDerivedDataCache::WriteThroughTmp (const std::filesystem::path& Path, std::span<const uint8> Bytes, FString* OutError)
+bool CDerivedDataCache::WriteViaTmp (const std::filesystem::path& Path, std::span<const uint8> Bytes, FString* OutError)
 {
 	const uint64 number = TmpCounter.fetch_add(1u, std::memory_order_relaxed);
 	const std::filesystem::path temp = GetTmpDir() / FString::Format("{}-{}.tmp", TmpPrefix, number).ToPath();
-	return platform::WriteFileAtomicVia(Path, temp, Bytes, true, OutError);
+	return platform::WriteFileAtomicVia(Path, temp, Bytes, true, OutError, platform::EWriteDurability::Fast);
 }
 
 void CDerivedDataCache::DeleteCorrupt (const std::filesystem::path& Path)
@@ -927,7 +927,8 @@ void CDerivedDataCache::LogAccess (FStringView Bucket, const hash::SContentHash&
 	AccessLog.Append(line.AsBytes());
 }
 
-bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash& Key, const SDdcRecord& Record, FString* OutError)
+bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash& Key, const SDdcRecord& Record, FString* OutError,
+	EPutValues Values)
 {
 	FRT_CPU_SCOPE("Assets.Ddc.PutRecord");
 	const SCallScope call(*this);
@@ -979,7 +980,13 @@ bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash&
 		}
 		const std::filesystem::path path = GetValuePath(value.RawHash);
 		const uint64 expectedSize = ValueHeaderBytes + value.GetStored().size();
-		if (const std::optional<platform::SFileStat> stat = platform::Stat(path); stat && !stat->bDirectory && stat->Size == expectedSize)
+		const auto isThere = [&path, expectedSize] ()
+		{
+			const std::optional<platform::SFileStat> stat = platform::Stat(path);
+			return stat && !stat->bDirectory && stat->Size == expectedSize;
+		};
+		const bool bWasThere = isThere();
+		if (bWasThere && Values == EPutValues::SkipExisting)
 		{
 			// Content-addressed: the same bytes are there already (a reader checks them anyway). It may
 			// be an old leftover that a collection in another process is about to delete as unreferenced:
@@ -991,14 +998,29 @@ bool CDerivedDataCache::PutRecord (FStringView Bucket, const hash::SContentHash&
 				continue;
 			}
 		}
-		if (!WriteThroughTmp(path, EncodeValueFile(value), OutError))
+		FString writeError;
+		if (!WriteViaTmp(path, EncodeValueFile(value), &writeError))
 		{
+			// The replace race (M8 decision 2): another writer (a second editor, AssetTool) stored the same
+			// content-addressed file between the check above and this replace, and the replace failed on
+			// it (access denied while that writer's rename completes). Its bytes are the same as these, so
+			// the value is stored. Not after Overwrite found the file there: then the file is the damaged
+			// one this write was to replace.
+			if (!bWasThere && isThere())
+			{
+				Counters.ValueWritesSkipped.fetch_add(1u, std::memory_order_relaxed);
+				continue;
+			}
+			if (OutError != nullptr)
+			{
+				*OutError = std::move(writeError);
+			}
 			return false;
 		}
 		Counters.ValueWrites.fetch_add(1u, std::memory_order_relaxed);
 	}
 
-	if (!WriteThroughTmp(GetRecordPath(Bucket, Key), EncodeRecord(Key, Record, values), OutError))
+	if (!WriteViaTmp(GetRecordPath(Bucket, Key), EncodeRecord(Key, Record, values), OutError))
 	{
 		return false;
 	}
@@ -1032,7 +1054,7 @@ bool CDerivedDataCache::AddToManifest (const hash::SContentHash& StaticKey, cons
 	{
 		sets.resize(DdcMaxManifestSets);
 	}
-	if (!WriteThroughTmp(GetManifestPath(StaticKey), EncodeManifest(StaticKey, sets), OutError))
+	if (!WriteViaTmp(GetManifestPath(StaticKey), EncodeManifest(StaticKey, sets), OutError))
 	{
 		return false;
 	}
@@ -1041,11 +1063,11 @@ bool CDerivedDataCache::AddToManifest (const hash::SContentHash& StaticKey, cons
 }
 
 std::optional<hash::SContentHash> CDerivedDataCache::Put (FStringView Bucket, const hash::SContentHash& StaticKey,
-	std::span<const SDdcInput> Inputs, const SDdcRecord& Record, FString* OutError)
+	std::span<const SDdcInput> Inputs, const SDdcRecord& Record, FString* OutError, EPutValues Values)
 {
 	const SCallScope call(*this);
 	const hash::SContentHash key = ComputeKey(StaticKey, Inputs);
-	if (!PutRecord(Bucket, key, Record, OutError) || !AddToManifest(StaticKey, key, Inputs, OutError))
+	if (!PutRecord(Bucket, key, Record, OutError, Values) || !AddToManifest(StaticKey, key, Inputs, OutError))
 	{
 		return std::nullopt;
 	}
@@ -1306,6 +1328,25 @@ bool CDerivedDataCache::DeleteRecord (FStringView Bucket, const hash::SContentHa
 		return true;
 	}
 	return !platform::Stat(path).has_value();
+}
+
+bool CDerivedDataCache::DeleteValueFile (const SDdcValueLocation& Location)
+{
+	FRT_CPU_SCOPE("Assets.Ddc.DeleteValueFile");
+	const SCallScope call(*this);
+	if (!IsOpen())
+	{
+		return false;
+	}
+	// Exactly the file LocateValue names for an external value of this raw hash; anything else (a record's inline range)
+	// is not a value file.
+	const hash::SContentHash& hash = Location.RawHash;
+	if (Location.File != JoinRelative({ ValuesDir, FanOut(hash, 0u), FanOut(hash, 1u), ToHex(hash) + ".val" }))
+	{
+		return true;
+	}
+	const std::filesystem::path path = GetValuePath(hash);
+	return platform::RemoveFile(path) || !platform::Stat(path).has_value();
 }
 
 
