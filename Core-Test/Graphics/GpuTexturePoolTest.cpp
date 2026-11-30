@@ -25,7 +25,8 @@
 // - Decision 19's three replacement cases: the old SRV stays until the new texture publishes; a shadow freed unswapped
 //   leaves the published texture untouched; a replacement superseded while its write is in flight leaves the old texture
 //   published and no resource leaked. A shadow's texture never becomes the owner's before its swap: one freed unswapped
-//   while the owner's own texture still waits in the queue, or after the owner's write failed, leaves the owner its own.
+//   while the owner's own texture still waits in the queue, or after the owner's write failed, leaves the owner its own;
+//   after a barrier cancel re-queued the owner's texture, a newer reload still wins over an older one (needs bCancelled).
 // - Decision 18: a failed or refused write fails its texture once (one LOAD001 line; a refusal of a write larger than the
 //   backend takes names [Assets] IoStagingMB); dev builds then make the generated checker, whose SRV the failed texture
 //   answers; none is made when nothing fails, and none in Release.
@@ -1298,6 +1299,72 @@ TEST(GpuTexturePoolTest, AnOwnersFailedWriteKeepsItsReplacementPendingSoAShadowF
 	world.World.Handles = std::move(handles);
 	world.Installed.reset();
 	world.Installed.emplace(world.Pool);
+}
+
+TEST(GpuTexturePoolTest, AfterABarrierCancelRequeuesTheOwnersTextureANewerReloadStillWinsOverAnOlderOne)
+{
+	if constexpr (!HasCancelledFlag<platform::SIoGroupStatus>)
+	{
+		GTEST_SKIP() << "a cancelled group is told from a failed one by SIoGroupStatus::bCancelled, D8's S0 amendment, not merged yet";
+	}
+	else
+	{
+		CTextureWorld world(ManualDevWorld());
+		CBlockWatch watch(world.Pool);
+		world.Installed.reset();
+		world.Installed.emplace(watch);
+		const SAssetId64 id = world.Add(1u, MakeSyntheticTexture(64u, 64u, 0u, ETextureColorSpace::Srgb, 91u));
+		std::vector<CStreamableHandle> handles;
+		handles.push_back(world.Claim(id));
+		ASSERT_TRUE(world.LoadsComplete(handles, true));
+		const HAsset slot = handles[0].GetSlot();
+		const uint64 firstWrite = world.World.Fake.GetIssuedGroupCount();
+		world.Tick();   // v1's write in flight
+		const uint64 endFirstWrite = world.World.Fake.GetIssuedGroupCount();
+		ASSERT_EQ(endFirstWrite, firstWrite + 1u);
+
+		// v2's reload: admitted as v1's replacement (v1 being written), then swapped in.
+		ChangeTexture(world, id, MakeSyntheticTexture(128u, 64u, 0u, ETextureColorSpace::Srgb, 92u));
+		world.World.Pump();
+		ASSERT_TRUE(world.World.Get().PumpUntil([&]
+		{
+			CompleteGroups(world.World.Fake, firstWrite, endFirstWrite, true);
+			return watch.Admits == 2u;
+		}, WaitSeconds));
+		world.World.Pump();   // step 7: the swap
+
+		// The barrier's cancel: v1's write is cancelled and the pump's TickCpu puts v1 back into the queue.
+		world.World.Dispatcher.CancelAll();
+		world.World.Pump();
+		ASSERT_EQ(world.Pool.GetStats().Failed, 0u);
+		ASSERT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 0u);
+
+		// v3's reload arrives while v1 waits in the queue and v2 is still pending: the newer one supersedes v2.
+		const SSyntheticTexture third = MakeSyntheticTexture(32u, 32u, 0u, ETextureColorSpace::Srgb, 93u);
+		ChangeTexture(world, id, third);
+		world.World.Pump();
+		ASSERT_TRUE(world.World.Get().PumpUntil([&]
+		{
+			(void)world.World.Fake.CompleteAll();
+			return watch.Admits == 3u;
+		}, WaitSeconds));
+		ASSERT_TRUE(world.FramesUntil([&]
+		{
+			(void)world.World.Fake.CompleteAll();
+			return world.Pool.IsIdle() && world.World.Get().IsIdle();
+		}));
+		const CFakeTextureDevice::STexture* const shown = world.Device.FindBySrv(world.Pool.GetSrv(slot));
+		ASSERT_NE(shown, nullptr);
+		EXPECT_EQ(shown->Gpu->Width, 32u) << "the newest reload's texture, never the one it superseded (v2)";
+		EXPECT_EQ(world.Device.GetLiveCount(), 1u);
+		EXPECT_EQ(world.Device.CountWritesAfterRelease(), 0u);
+		EXPECT_EQ(world.Pool.GetResidentBytes(), third.Plan.FootprintBytes);
+		EXPECT_EQ(world.Pool.GetStats().Failed, 0u);
+		EXPECT_EQ(world.Device.Violations, 0u);
+		world.World.Handles = std::move(handles);
+		world.Installed.reset();
+		world.Installed.emplace(world.Pool);
+	}
 }
 
 
