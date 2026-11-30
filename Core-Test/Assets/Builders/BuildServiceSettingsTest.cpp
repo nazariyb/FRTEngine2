@@ -5,7 +5,8 @@
 // K8's Texture builder), and a model-like one by an importer with frt.GltfSettings, whose fields are not. Invariants:
 // - a warm texture-like step, in a new owner service and in a read-only one over the same BuildState, is a main-thread
 //   state hit: Ready from Ensure itself, no step on a worker (so no source read), no build, no read hook, no DDC read;
-//   every entry carries the record's AnalyzeStamp it was built for;
+//   every entry carries the record's AnalyzeStamp it was built for; the owner keys it with the KeyBlob read when it
+//   started, reading no BuildState record on the main thread;
 // - a rule edit of ColorSpace and then a meta edit each give the record another stamp and make the step a worker rebuild
 //   with the new value, which records the new stamp, so the next start hits on the main thread again;
 // - an entry without a stamp (from before M8: one with stamp 0, or one in a log of format version 2, which a read-only
@@ -20,6 +21,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <span>
@@ -276,6 +278,40 @@ std::vector<uint8> ToVersion2 (std::span<const uint8> Bytes)
 		offset += frame->Size;
 	}
 	return version2;
+}
+
+// Zeroes every KeyBlob record of the BuildState.log at Path in place, through a handle of its own (an owner service may
+// hold the log open: it shares reading and writing), as a crash leaves a log's last-written bytes on this machine.
+// Returns how many it zeroed.
+size_t ZeroKeyBlobRecords (const std::filesystem::path& Path)
+{
+	const std::vector<uint8> bytes = ReadBytes(Path);
+	std::vector<std::pair<size_t, size_t>> blobs;
+	for (size_t offset = 8u; offset < bytes.size();)
+	{
+		const std::optional<record_frames::SFrame> frame = record_frames::ReadFrame(bytes, offset);
+		if (!frame)
+		{
+			ADD_FAILURE() << "no record at " << offset;
+			return 0u;
+		}
+		if (frame->Kind == 2u)
+		{
+			blobs.emplace_back(offset, frame->Size);
+		}
+		offset += frame->Size;
+	}
+	std::fstream file(Path, std::ios::in | std::ios::out | std::ios::binary);
+	EXPECT_TRUE(file.is_open());
+	for (const auto& [offset, size] : blobs)
+	{
+		const std::vector<char> zeros(size, '\0');
+		file.seekp(static_cast<std::streamoff>(offset));
+		file.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
+	}
+	file.flush();
+	EXPECT_TRUE(file.good());
+	return blobs.size();
 }
 
 constexpr FStringLiteral RockGuid = "a1b2c3d4e5f647a8b9c0d1e2f3a4b5c6";
@@ -554,6 +590,26 @@ TEST_F(BuildServiceSettingsTest, AWarmTextureStepIsAMainThreadStateHitWithNoSour
 		EndServices();
 		EXPECT_EQ(ReadBytes(GetBuildStatePath(ProjectDir())), logBefore) << "nothing appended";
 	}
+}
+
+// Decision 25's fast path does no I/O: an owner keeps every entry's KeyBlob from the read that loaded its BuildState.log,
+// so keying a warm texture step reads no log record on the main thread - here it stays a main-thread hit although every
+// KeyBlob record in the file was zeroed after the owner started.
+TEST_F(BuildServiceSettingsTest, TheOwnersFastPathReadsNoBuildStateRecord)
+{
+	StartRegistry();
+	BuildCold();
+	const SAssetId64 ids[] = { IdOf(RockPath), IdOf(MossPath) };
+	CBuildService& warm = MakeService();
+	ASSERT_EQ(ZeroKeyBlobRecords(GetBuildStatePath(ProjectDir())), 2u);
+	for (const SAssetId64 id : ids)
+	{
+		EXPECT_EQ(warm.Ensure(id, EBuildPriority::Visible), EEnsureResult::Ready) << "keyed with the blob read at the start";
+	}
+	const SBuildServiceCounters counters = warm.GetCounters();
+	EXPECT_EQ(counters.StateHits, 2u);
+	EXPECT_EQ(counters.Steps, 0u);
+	EXPECT_EQ(GSourceReads.load(), 0u);
 }
 
 TEST_F(BuildServiceSettingsTest, ARuleEditAndAMetaEditOfColorSpaceEachMakeItAWorkerRebuild)

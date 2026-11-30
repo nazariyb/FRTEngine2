@@ -130,7 +130,8 @@ struct SBuildStateEntry
 	uint64 AnalyzeStamp = 0u;
 };
 
-// Whether Find reads the step's KeyBlob too (a second record): only a rebuild-reason report needs it.
+// Whether Find reads the step's KeyBlob too (a second record): only a rebuild-reason report needs it. ForEachStep and
+// ReadEntries take it from the read they make anyway (the build service's settings fast path, M8 decision 25).
 enum class EBuildStateRead : uint8
 {
 	WithoutKeyBlob,
@@ -183,7 +184,8 @@ struct SBuildStateLogStats
  *
  * The index (a 128-bit hash of the step -> offset of its latest record, StaticKey -> offset of its
  * blob) is built lazily, on the first Find or Append, from one sequential read of the log that
- * checks every record: the records themselves are read on demand. A record that fails its checksum, a torn tail, or garbage
+ * checks every record: Find reads its records on demand, ForEachStep decodes every latest record from that read (or one
+ * of its own). A record that fails its checksum, a torn tail, or garbage
  * of any kind is skipped by searching for the next magic number, so a bad record is a miss - the
  * step's previous record, or nothing - never a hit. Budgets (§7.4), measured by Core-Test in
  * optimized builds: index load <= 50 ms at 100k records, Append <= 20 us.
@@ -220,8 +222,10 @@ public:
 	// A KeyBlob by its StaticKey, if the log holds it.
 	[[nodiscard]] std::optional<std::vector<uint8>> FindKeyBlob (const hash::SContentHash& StaticKey);
 
-	// Every step's latest record, in byte order of the step's fields (KeyBlobs not read).
-	void ForEachStep (TFunctionRef<void (const SBuildStateEntry&)> Visit);
+	// Every step's latest record, in byte order of the step's fields, decoded from one read of the file. WithKeyBlob also
+	// gives each entry the KeyBlob it names from that read (none when the log no longer holds it): the owner's build
+	// service keeps them, so its fast path keys a settings-bearing step with no read of the log (M8 decision 25).
+	void ForEachStep (TFunctionRef<void (const SBuildStateEntry&)> Visit, EBuildStateRead Read = EBuildStateRead::WithoutKeyBlob);
 	// The DDC keys of every step's latest record: what garbage collection must not evict (§7.4).
 	[[nodiscard]] std::vector<hash::SContentHash> CollectKeys ();
 	// CollectKeys of the log at File, read once and never opened for writing: for another mount's log,
@@ -279,14 +283,17 @@ private:
 	SBuildStateLogStats Stats;
 
 	[[nodiscard]] static SStepHash HashStep (std::span<const uint8> StepKey) noexcept;
-	bool LoadIndexLocked (FString* OutError);
+	// Loads the index unless it is loaded; OutBytes, when given, gets the whole file from the same read (or a read of its
+	// own when the index was loaded already).
+	bool LoadIndexLocked (FString* OutError, std::vector<uint8>* OutBytes = nullptr);
 	// Indexes the records of Bytes (the whole file).
 	void IndexBytes (std::span<const uint8> Bytes);
 	// The payload of the record at Location, re-checked; nullopt if it no longer checks out.
 	std::optional<std::vector<uint8>> ReadRecordLocked (const SLocation& Location, uint8 ExpectedKind);
 	std::optional<SBuildStateEntry> FindLocked (const SBuildStepId& Step, EBuildStateRead Read);
-	// Every step's latest record, decoded, in byte order of the step's fields.
-	std::vector<std::pair<SBuildStateEntry, SLocation>> CollectStepsLocked ();
+	// Every step's latest record the index names in Bytes (the whole file, of format Version), decoded, with its KeyBlob
+	// when Read asks for it, in byte order of the step's fields.
+	[[nodiscard]] std::vector<SBuildStateEntry> DecodeLatestSteps (std::span<const uint8> Bytes, uint8 Version, EBuildStateRead Read) const;
 	// A log of this version holding only the latest record of each step the index names in Old (the whole file, of format
 	// Version: this one, or 2 for Open's rewrite) and the KeyBlobs those name, in byte order of the step's fields, each
 	// blob just before the first step naming it; OutSteps: how many steps it holds.

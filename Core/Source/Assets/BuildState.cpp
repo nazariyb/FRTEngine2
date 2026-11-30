@@ -555,9 +555,9 @@ bool CBuildStateLog::LoadIndex (FString* OutError)
 	return LoadIndexLocked(OutError);
 }
 
-bool CBuildStateLog::LoadIndexLocked (FString* OutError)
+bool CBuildStateLog::LoadIndexLocked (FString* OutError, std::vector<uint8>* OutBytes)
 {
-	if (bIndexLoaded)
+	if (bIndexLoaded && OutBytes == nullptr)
 	{
 		return true;
 	}
@@ -569,9 +569,20 @@ bool CBuildStateLog::LoadIndexLocked (FString* OutError)
 		}
 		return false;
 	}
+	if (bIndexLoaded)
+	{
+		// The index is current (every append went through it): only the bytes are asked for.
+		std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Path, OutError);
+		if (!bytes)
+		{
+			return false;
+		}
+		*OutBytes = std::move(*bytes);
+		return true;
+	}
 	FRT_CPU_SCOPE("Assets.BuildState.LoadIndex");
 	const uint64 start = platform::ReadTimestamp();
-	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Path, OutError);
+	std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Path, OutError);
 	if (!bytes)
 	{
 		return false;
@@ -579,6 +590,10 @@ bool CBuildStateLog::LoadIndexLocked (FString* OutError)
 	IndexBytes(*bytes);
 	bIndexLoaded = true;
 	Stats.IndexLoadMs = platform::TimestampToMilliseconds(platform::ReadTimestamp() - start);
+	if (OutBytes != nullptr)
+	{
+		*OutBytes = std::move(*bytes);
+	}
 	return true;
 }
 
@@ -772,35 +787,52 @@ std::optional<std::vector<uint8>> CBuildStateLog::FindKeyBlob (const hash::SCont
 	return payload ? DecodeKeyBlobPayload(*payload) : std::nullopt;
 }
 
-std::vector<std::pair<SBuildStateEntry, CBuildStateLog::SLocation>> CBuildStateLog::CollectStepsLocked ()
+std::vector<SBuildStateEntry> CBuildStateLog::DecodeLatestSteps (std::span<const uint8> Bytes, uint8 Version, EBuildStateRead Read) const
 {
-	std::vector<std::pair<SBuildStateEntry, SLocation>> steps;
-	steps.reserve(Steps.size());
+	std::vector<SBuildStateEntry> entries;
+	entries.reserve(Steps.size());
 	for (const auto& [stepHash, location] : Steps)
 	{
-		const std::optional<std::vector<uint8>> payload = ReadRecordLocked(location, KindStep);
-		if (std::optional<SBuildStateEntry> entry = payload ? DecodeStepPayload(*payload, CurrentVersion) : std::nullopt)
+		const std::optional<SFrame> frame = location.Offset + location.Size <= Bytes.size() ? ReadFrame(Bytes, location.Offset) : std::nullopt;
+		std::optional<SBuildStateEntry> entry = frame && frame->Kind == KindStep ? DecodeStepPayload(frame->Payload, Version) : std::nullopt;
+		if (!entry)
 		{
-			steps.emplace_back(std::move(*entry), location);
+			continue;
 		}
+		if (Read == EBuildStateRead::WithKeyBlob)
+		{
+			// The blob from the same bytes, as FindLocked reads it from the file; none when the log no longer holds it.
+			if (const auto blob = KeyBlobs.find(entry->StaticKey); blob != KeyBlobs.end() && blob->second.Offset + blob->second.Size <= Bytes.size())
+			{
+				const std::optional<SFrame> blobFrame = ReadFrame(Bytes, blob->second.Offset);
+				if (blobFrame && blobFrame->Kind == KindKeyBlob)
+				{
+					entry->KeyBlob = DecodeKeyBlobPayload(blobFrame->Payload).value_or(std::vector<uint8>());
+				}
+			}
+		}
+		entries.push_back(std::move(*entry));
 	}
-	std::sort(steps.begin(), steps.end(), [] (const auto& A, const auto& B) { return IsStepBefore(A.first.Step, B.first.Step); });
-	return steps;
+	std::sort(entries.begin(), entries.end(), [] (const SBuildStateEntry& A, const SBuildStateEntry& B) { return IsStepBefore(A.Step, B.Step); });
+	return entries;
 }
 
-void CBuildStateLog::ForEachStep (TFunctionRef<void (const SBuildStateEntry&)> Visit)
+void CBuildStateLog::ForEachStep (TFunctionRef<void (const SBuildStateEntry&)> Visit, EBuildStateRead Read)
 {
-	std::vector<std::pair<SBuildStateEntry, SLocation>> steps;
+	std::vector<SBuildStateEntry> steps;
 	{
 		const std::lock_guard lock(Mutex);
-		if (!LoadIndexLocked(nullptr))
+		// One read of the file serves the index (on the first use), every latest record and the blobs those name: no read
+		// per record.
+		std::vector<uint8> bytes;
+		if (!LoadIndexLocked(nullptr, &bytes))
 		{
 			return;
 		}
-		steps = CollectStepsLocked();
+		steps = DecodeLatestSteps(bytes, CurrentVersion, Read);
 	}
 	// Outside the lock: the visitor may call back into the log.
-	for (const auto& [entry, location] : steps)
+	for (const SBuildStateEntry& entry : steps)
 	{
 		Visit(entry);
 	}
@@ -875,31 +907,7 @@ bool CBuildStateLog::ReadEntries (const std::filesystem::path& File, TFunctionRe
 	}
 	CBuildStateLog index;
 	index.IndexBytes(*bytes);
-	std::vector<SBuildStateEntry> entries;
-	entries.reserve(index.Steps.size());
-	for (const auto& [stepHash, location] : index.Steps)
-	{
-		const std::optional<SFrame> frame = ReadFrame(*bytes, location.Offset);
-		if (frame && frame->Kind == KindStep)
-		{
-			if (std::optional<SBuildStateEntry> entry = DecodeStepPayload(frame->Payload, *version))
-			{
-				if (Read == EBuildStateRead::WithKeyBlob)
-				{
-					// The blob from the bytes in memory, as FindLocked reads it from the file.
-					const auto blob = index.KeyBlobs.find(entry->StaticKey);
-					const std::optional<SFrame> blobFrame = blob != index.KeyBlobs.end() ? ReadFrame(*bytes, blob->second.Offset) : std::nullopt;
-					if (blobFrame && blobFrame->Kind == KindKeyBlob)
-					{
-						entry->KeyBlob = DecodeKeyBlobPayload(blobFrame->Payload).value_or(std::vector<uint8>());
-					}
-				}
-				entries.push_back(std::move(*entry));
-			}
-		}
-	}
-	std::sort(entries.begin(), entries.end(), [] (const SBuildStateEntry& A, const SBuildStateEntry& B) { return IsStepBefore(A.Step, B.Step); });
-	for (const SBuildStateEntry& entry : entries)
+	for (const SBuildStateEntry& entry : index.DecodeLatestSteps(*bytes, *version, Read))
 	{
 		Visit(entry);
 	}

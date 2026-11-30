@@ -8,7 +8,7 @@
 // stamp, a version-1 log is started anew, and ReadEntries reads the owner's log without writing it. M8
 // (decision 25): entries carry the AnalyzeStamp they were built for (format version 3, every byte of it,
 // 0 too), through appends, the index load, Compact and ReadEntries, which gives each entry its KeyBlob on
-// request; a version-2 log (an M6 or M7 host's) is read by ReadKeys and ReadEntries with stamp 0 and
+// request, as ForEachStep does from one read of the file; a version-2 log (an M6 or M7 host's) is read by ReadKeys and ReadEntries with stamp 0 and
 // rewritten in version 3 by its owner, its latest records kept; a step record a later revision
 // lengthened is read, one without the stamp is not. The
 // journal: a step that began and never ended - its process died - is reported crashed, stays so across
@@ -271,6 +271,24 @@ TEST_F(BuildStateTest, EntriesRoundTripAndTheLatestRecordWins)
 	std::vector<hash::SContentHash> expectedKeys = { newer.Key, second.Key };
 	std::sort(expectedKeys.begin(), expectedKeys.end());
 	EXPECT_EQ(reopened.CollectKeys(), expectedKeys);
+
+	// ForEachStep decodes the latest records, and on request the KeyBlobs they name (M8 decision 25: the build service's
+	// owner keeps them), from one read of the file: the read that loads the index, or one of its own once it is loaded.
+	const auto expectSteps = [&] (CBuildStateLog& Log, EBuildStateRead Read)
+	{
+		std::vector<SBuildStateEntry> entries;
+		Log.ForEachStep([&entries] (const SBuildStateEntry& Entry) { entries.push_back(Entry); }, Read);
+		ASSERT_EQ(entries.size(), 2u);
+		ExpectSameEntry(entries[0], newer, Read == EBuildStateRead::WithKeyBlob);
+		ExpectSameEntry(entries[1], second, Read == EBuildStateRead::WithKeyBlob);
+	};
+	{
+		CBuildStateLog fresh;
+		ASSERT_TRUE(fresh.Open(LogPath, &error)) << error.CStr();
+		expectSteps(fresh, EBuildStateRead::WithKeyBlob);
+		expectSteps(fresh, EBuildStateRead::WithKeyBlob);
+		expectSteps(fresh, EBuildStateRead::WithoutKeyBlob);
+	}
 
 	const SBuildStateLogStats stats = reopened.GetStats();
 	EXPECT_EQ(stats.Steps, 2u);

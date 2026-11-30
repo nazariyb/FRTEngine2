@@ -1804,26 +1804,15 @@ struct CBuildService::SImpl
 	 * its entry was keyed with, when every setting of the importer is Analyze-relevant and the entry was built for the
 	 * record's AnalyzeStamp of now - the stamp covers every resolved setting, so they are the ones the entry was keyed with
 	 * (an entry without a stamp, 0, never matches: a step from before M8 goes to a worker once and appends one). The blob is
-	 * the entry's own when this run keyed the step or ReadEntries gave it (a read-only run), else it is read once from the
-	 * owner's BuildState.log (a record read, no source read) and kept on the entry. nullopt: the step goes to a worker, which
-	 * resolves the settings from the rules and the meta.
+	 * the entry's own - read with the entries when the service was made (the owner's ForEachStep, a read-only run's
+	 * ReadEntries), or keyed by this run's step - so this reads nothing: no I/O on the main thread. nullopt: the step goes
+	 * to a worker, which resolves the settings from the rules and the meta.
 	 */
-	std::optional<std::span<const uint8>> FindRecordedSettings (SStepPlan& Plan)
+	static std::optional<std::span<const uint8>> FindRecordedSettings (const SStepPlan& Plan)
 	{
 		if (!Plan.bAllAnalyzeRelevant || !Plan.Previous || Plan.Previous->AnalyzeStamp == 0u || Plan.Previous->AnalyzeStamp != Plan.AnalyzeStamp)
 		{
 			return std::nullopt;
-		}
-		if (Plan.Previous->KeyBlob.empty() && bLogsOpen)
-		{
-			if (std::optional<std::vector<uint8>> blob = StateLog.FindKeyBlob(Plan.Previous->StaticKey))
-			{
-				Plan.Previous->KeyBlob = std::move(*blob);
-				if (const auto entry = Entries.find(Plan.StepText); entry != Entries.end() && entry->second.StaticKey == Plan.Previous->StaticKey)
-				{
-					entry->second.KeyBlob = Plan.Previous->KeyBlob;
-				}
-			}
 		}
 		return FindKeyBlobRecord(Plan.Previous->KeyBlob, "Settings");
 	}
@@ -3061,7 +3050,9 @@ std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc
 				return fail(FString::Format("the build state of {} cannot be opened: {}", FString::FromPath(Desc.StateRoot), error).View());
 			}
 			impl->bLogsOpen = true;
-			impl->StateLog.ForEachStep(keep);
+			// With their KeyBlobs, from the read that loads the index: a settings-bearing step's fast path keys with one and
+			// reads nothing on the main thread (decision 25).
+			impl->StateLog.ForEachStep(keep, EBuildStateRead::WithKeyBlob);
 			for (SCrashedBuildStep& crashed : impl->Journal.GetCrashedStepKeys())
 			{
 				impl->Crashed[crashed.Step.ToString()] = crashed.StaticKey;
