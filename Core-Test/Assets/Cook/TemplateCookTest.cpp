@@ -7,7 +7,8 @@
 // byte for byte the same, and the second cook builds nothing (no build key depends on where the template lies). Blank's
 // documents are of its module's types, registered from its own BlankData.h as its module registers them. From M7 (piece
 // I7) the materials are among the cooked assets of both cooks - each listed in CookedSources.txt. From M8 (piece I8,
-// decision 29) so are the textures - Demo's every image, each listed in CookedSources.txt so the packager drops it; Blank
+// decision 29) so are the textures - Demo's every image (as many cooked as the registry holds textures, none excluded),
+// each listed in CookedSources.txt so the packager drops it; Blank
 // has none - and so no texture has a raw record: raw records are 0 in both templates (M7 gave every texture a material
 // imports one), which the resolver case below (CreateCookedRawFilePaths, which R8b deletes) now finds none of.
 // The cook drives the dev pipeline: in Release these tests skip, saying so. Each test copies the engine's content (7 MB,
@@ -39,6 +40,7 @@
 #include "Assets/Discovery/Mounts.h"
 #include "Assets/Io/DdcChunkSource.h"
 #include "Assets/Pipeline/BuildService.h"
+#include "Assets/Registry/RegistryView.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Targets.h"
 #include "BuildConfig.h"
@@ -77,7 +79,7 @@ FString DescribeProblems (const std::vector<SDiagnostic>& Problems)
  * whose BuildState lives in memory (no StateRoot). Output is a temp directory of the test's.
  */
 SCookResult CookProject (std::shared_ptr<const CMountTable> Mounts, CDerivedDataCache& Ddc, const std::filesystem::path& Output,
-	FString& OutError)
+	FString& OutError, uint32* OutTextures = nullptr)
 {
 	jobs::CWorkerPool pool(jobs::SWorkerPoolDesc { .ThreadCount = 4u, .Name = "FRT TemplateCookTest" });
 	SAssetRegistryDesc registryDesc;
@@ -97,6 +99,30 @@ SCookResult CookProject (std::shared_ptr<const CMountTable> Mounts, CDerivedData
 	{
 		OutError = "the registry's initial scan did not end within 120 s";
 		return {};
+	}
+	if (OutTextures != nullptr)
+	{
+		// The textures the registry holds that the cook converts (M8 decision 29): every frt.Texture file and its sub-assets of
+		// the kind (its `variant:` ones) - not a glTF's `image:` sub-entries, which nothing builds until M9a.
+		*OutTextures = 0u;
+		const std::shared_ptr<const CRegistryView> view = registry.Acquire();
+		view->ForEachRecord([&] (SRecordId Record)
+		{
+			SAssetData file;
+			if (!view->GetRecord(Record, file) || file.AssetType != EAssetTypeIndex::Texture)
+			{
+				return;
+			}
+			++*OutTextures;
+			view->ForEachSubEntry(Record, [&] (SRecordId Sub)
+			{
+				SAssetData sub;
+				if (view->GetRecord(Sub, sub) && sub.AssetType == EAssetTypeIndex::Texture)
+				{
+					++*OutTextures;
+				}
+			});
+		});
 	}
 
 	CDdcChunkSource chunks(Ddc.GetRoot());
@@ -208,7 +234,8 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	const std::filesystem::path originalCook = GetCookedDir(copy.Tree.Root / "Кук оригіналу", CookTarget);
 
 	FString error;
-	const SCookResult first = CookProject(copy.Mounts, ddc, copyCook, error);
+	uint32 textureRecords = 0u;
+	const SCookResult first = CookProject(copy.Mounts, ddc, copyCook, error, &textureRecords);
 	ASSERT_TRUE(error.IsEmpty()) << error.CStr();
 	ASSERT_TRUE(first.bSucceeded) << "the copy's cook:" << DescribeProblems(first.Problems).CStr();
 	const SCookResult second = CookProject(original, ddc, originalCook, error);
@@ -258,6 +285,13 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	const std::vector<FString> cookedTextures = textures(first);
 	EXPECT_EQ(cookedTextures, textures(second));
 	EXPECT_EQ(!cookedTextures.empty(), bTextured) << FString(Template).CStr() << (bTextured ? " has textures" : " has no texture");
+	// Every one of them: as many cooked as the registry holds (a lost variant would be missing), and none excluded (by a cook
+	// rule, a flag or the target), so not one of Demo's 79 is left out while the others cook.
+	EXPECT_EQ(cookedTextures.size(), textureRecords) << FString(Template).CStr() << ": every texture the registry holds is cooked";
+	for (const SCookReportExcluded& excluded : first.Report.Excluded)
+	{
+		EXPECT_NE(excluded.AssetType, FString("frt.Texture")) << excluded.Path.CStr() << " is excluded: " << excluded.Reason.CStr();
+	}
 	for (const FString& texture : cookedTextures)
 	{
 		// A variant's path is its image's with "#variant:<Space>"; CookedSources.txt names the image.
