@@ -102,7 +102,7 @@ mount /Project
     edge {8bacbb9bdb4f4d09a3284600b93ec76e} /Project/Models/Cube/Cube_BaseColor.png sub=0000000000000000 flags=Declared field=albedo.texture Resolved
     formerpath /Project/Models/Cube/cube_mat0.frtmat.yml
   file /Project/Models/Cube/Cube_MetallicRoughness.png Asset size=319 meta=Paired
-    record guid=bdea1accf9c44191bd8a86d8977c20a1 type=frt.Texture importer=Texture status=Analyzed stamp=d641afb50e2a282b cook=Auto chunk=0 flags=-
+    record guid=bdea1accf9c44191bd8a86d8977c20a1 type=frt.Texture importer=Texture status=Analyzed stamp=43b6bb948dcc8b9e cook=Auto chunk=0 flags=-
     tag Channels = 3
     tag HasAlpha = false
     tag Height = 512
@@ -233,13 +233,13 @@ mount /Project
     tag Height = 2048
     tag Width = 2048
   file /Project/Models/Lantern/Lantern_normal.png Asset size=2928441 meta=Paired
-    record guid=f8071d6c96434a4398bdda12c90756d0 type=frt.Texture importer=Texture status=Analyzed stamp=d641afb50e2a282b cook=Auto chunk=0 flags=-
+    record guid=f8071d6c96434a4398bdda12c90756d0 type=frt.Texture importer=Texture status=Analyzed stamp=036df805b9a1dcd3 cook=Auto chunk=0 flags=-
     tag Channels = 3
     tag HasAlpha = false
     tag Height = 2048
     tag Width = 2048
   file /Project/Models/Lantern/Lantern_roughnessMetallic.png Asset size=2078597 meta=Paired
-    record guid=d2adb51e8fbd453c841b35c9aa72c2ae type=frt.Texture importer=Texture status=Analyzed stamp=d641afb50e2a282b cook=Auto chunk=0 flags=-
+    record guid=d2adb51e8fbd453c841b35c9aa72c2ae type=frt.Texture importer=Texture status=Analyzed stamp=43b6bb948dcc8b9e cook=Auto chunk=0 flags=-
     tag Channels = 3
     tag HasAlpha = false
     tag Height = 2048
