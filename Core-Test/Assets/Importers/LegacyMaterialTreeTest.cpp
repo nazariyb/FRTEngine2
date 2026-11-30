@@ -676,14 +676,18 @@ TEST(LegacyMaterialTreeTest, TheCommentScanFindsACommentAndNothingInAQuotedScala
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\nalbedo:\n  texture: { path: 'x #1.png',\n    other: \"y #2\" }\nroughness: 1\n"));
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\ntextures:\n  - 'a #1.png'\n  - - \"b #2.png\"\n"));
 	// A line no more indented than the parent of the value a line ended with is nodes again: a key's sibling, a sequence
-	// entry's sibling key, and every line after a document marker.
+	// entry's sibling key, a key's sibling after a value alone on its line (one nested too), and every line after a
+	// document marker.
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\nalbedo:\n  texture: a.png\n  name: 'x #1'\n"));
 	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\ntextures:\n  - path: a.png\n    name: 'x #1'\n"));
+	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\nname:\n    'Wall'\nother: 'x #1'\n"));
+	EXPECT_FALSE(HasLegacyMaterialComments("version: 3\nalbedo:\n  texture:\n      a.png\n  name: 'x #1'\n"));
 	EXPECT_FALSE(HasLegacyMaterialComments("---\nversion: 3\nname: 'Wall #2'\n"));
 	// Anywhere else a quote is a plain scalar's text and opens nothing, so the comments after it count: in block context `,`,
-	// `[` and a `- ` within a line, a line that continues a plain scalar, a block scalar's body, and a plain scalar that
-	// continues over lines inside a flow collection. Each is YAML FRT reads (a migration would rewrite it and drop the
-	// comment), the quote in its value.
+	// `[` and a `- ` within a line, a line that continues a plain scalar (any line more indented than the value's key or
+	// `- `, also when the value sits alone on its line further in, a blank line before it), a block scalar's body, and a
+	// plain scalar that continues over lines inside a flow collection. Each is YAML FRT reads (a migration would rewrite it
+	// and drop the comment), the quote in its value.
 	const auto expectComment = [] (FStringView Text, FStringView Path, FStringView Value)
 	{
 		SCOPED_TRACE(Text.ToStdString());
@@ -698,6 +702,9 @@ TEST(LegacyMaterialTreeTest, TheCommentScanFindsACommentAndNothingInAQuotedScala
 	expectComment("version: 3\nname: Wall\n  'old\nroughness: 0.5 # tuned\n", "name", "Wall 'old");
 	expectComment("version: 3\nnames:\n  - Wall\n    'old\nroughness: 0.5 # tuned\n", "names.0", "Wall 'old");
 	expectComment("version: 3\nname:\n  Wall\n  'old\nroughness: 0.5 # tuned\n", "name", "Wall 'old");
+	expectComment("version: 3\nname:\n    Wall\n  'old\nroughness: 0.5 # tuned\n", "name", "Wall 'old");
+	expectComment("version: 3\nnames:\n  -\n      Wall\n    'old\nroughness: 1 # x\n", "names.0", "Wall 'old");
+	expectComment("version: 3\nname:\n\n    Wall\n  'old\nroughness: 0.5 # tuned\n", "name", "Wall 'old");
 	expectComment("version: 3\nname: |\n  'quoted line\n\nroughness: 0.5 # tuned\n", "name", "'quoted line\n");
 	expectComment("version: 3\nalbedo: { texture: a\n  'b.png }\nroughness: 1 # y\n", "albedo.texture", "a 'b.png");
 	// v1: a comment line, or a comment after a value that is no free text; a path or name keeps its " #".

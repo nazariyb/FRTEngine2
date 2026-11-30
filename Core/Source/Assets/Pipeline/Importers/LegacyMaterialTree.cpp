@@ -638,10 +638,11 @@ bool HasKeyValueComments (FStringView Text) noexcept
  *   starts, and a line break inside one starts nothing;
  * - never on a line that continues the plain scalar a line ended with, or is the body of its block scalar (`|`, `>`): one
  *   more indented than that value's parent, taken as the key's column for a key's value, the last `- ` / `? `'s for a
- *   sequence entry, and one less than the value's own indentation for a value alone on its line (its parent's may be
- *   less: a line between the two is still read as nodes). Only a comment counts on such a text line. In valid YAML no
- *   other line follows a value that indented, so a text line can only find a comment that is not one (a ` #` in a block
- *   scalar's body: the file is refused), never miss one.
+ *   sequence entry, and for a value alone on its line the key's or last indicator's column on the line of nodes before
+ *   it that ended at a value start (`key:`, a lone `-`; blank lines between them), or with no such parent one less than
+ *   the value's own indentation. Only a comment counts on such a text line. In valid YAML no other line follows a value
+ *   that indented, so a text line can only find a comment that is not one (a ` #` in a block scalar's body: the file is
+ *   refused), never miss one.
  */
 bool HasYamlComments (FStringView Text) noexcept
 {
@@ -658,6 +659,8 @@ bool HasYamlComments (FStringView Text) noexcept
 	uint32 lineIndent = 0u;         // this line's leading spaces
 	uint32 nodeColumn = 0u;         // where this line's node starts, past its indicators (a keyed line: its key)
 	uint32 indicatorColumn = 0u;    // this line's last `- ` / `? ` indicator
+	constexpr uint32 NoParent = ~0u;
+	uint32 pendingParent = NoParent; // the key's or indicator's column a line of nodes ended at a value start with
 	char previous = '\n';
 	for (uint32 i = 0u; i < Text.Len(); ++i)
 	{
@@ -729,12 +732,25 @@ bool HasYamlComments (FStringView Text) noexcept
 			if (ch == '\n')
 			{
 				// A line that ended with a value (not with `:` or an indicator, whose node follows) makes the lines more
-				// indented than that value's parent text. A value alone at column 0 (a directive, `---`) has no parent line.
+				// indented than that value's parent text. A line that ends at a value start with a key or an indicator is
+				// the parent of a value alone on the next line of nodes (a blank line keeps it); a value alone with no such
+				// parent less indented takes one less than its own indentation, and at column 0 (a directive, `---`) none.
 				// Inside a flow collection a line break is a blank.
-				if (flowDepth == 0u && !bValueStart && (bKeyed || bEntry || lineIndent > 0u))
+				if (flowDepth == 0u && !bValueStart)
 				{
-					bTextLines = true;
-					textIndent = bKeyed ? nodeColumn : bEntry ? indicatorColumn : lineIndent - 1u;
+					if (bKeyed || bEntry || lineIndent > 0u)
+					{
+						bTextLines = true;
+						textIndent = bKeyed ? nodeColumn
+							: bEntry ? indicatorColumn
+							: pendingParent != NoParent && pendingParent < lineIndent ? pendingParent
+							: lineIndent - 1u;
+					}
+					pendingParent = NoParent;
+				}
+				else if (flowDepth == 0u && (bKeyed || bEntry))
+				{
+					pendingParent = bKeyed ? nodeColumn : indicatorColumn;
 				}
 			}
 			else if (ch == '#' && (previous == ' ' || previous == '\t' || previous == '\n' || previous == '\r'))
