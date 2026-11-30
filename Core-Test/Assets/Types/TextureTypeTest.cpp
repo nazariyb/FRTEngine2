@@ -8,9 +8,14 @@
 // naming what is wrong; with no pool installed Finalize fails with "frt.Texture has no GPU pool in this host" and Unload
 // does nothing; Unload tells the pool Remove for its own slot's payload, CancelReplacement for a reload's shadow never
 // swapped in, and nothing for a swap's old payload, whose column then holds the new payload's charge; the placeholders are
-// empty textures; frt.Texture registers with this loader. (The case over a K8b-built header arrives once K8 is merged.)
+// empty textures; frt.Texture registers with this loader. And the builder and the loader agree (dev builds, where the
+// Texture builder runs): what the real Texture builder (K8b) makes of an image in each colour space - its Header and bulk
+// values, unchanged - decodes and finalizes into the header the builder wrote and the kernel's facts (size, mip count,
+// space, the mean colour's bits, tight and footprint bytes), and every mip read back out of the bulk the pool is handed
+// is the kernel's.
 #include <gtest/gtest.h>
 
+#include <bit>
 #include <map>
 #include <span>
 #include <vector>
@@ -21,6 +26,10 @@
 
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetTypes.h"
+#include "Assets/Pipeline/Builders/AssetBuilder.h"
+#include "Assets/Pipeline/Builders/TextureBuilder.h"
+#include "Assets/Pipeline/Builders/TextureKernel.h"
+#include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Types/CookedLayout.h"
 #include "Assets/Types/TextureType.h"
@@ -128,6 +137,79 @@ SUnloadContext UnloadContext (HAsset Slot, HAsset Owner, bool bSwapped)
 	context.bSwapped = bSwapped;
 	return context;
 }
+
+#if FRT_WITH_DEV_TOOLS
+// Width x Height RGBA8 texels of a fixed LCG pattern, alpha included, as an uncompressed 32-bit TGA (rows top to bottom):
+// an image the Texture importer claims and stb_image decodes exactly.
+std::vector<uint8> MakeNoiseTga (uint32 Width, uint32 Height, uint32 Seed)
+{
+	std::vector<uint8> tga = { 0u, 0u, 2u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, static_cast<uint8>(Width), static_cast<uint8>(Width >> 8u),
+		static_cast<uint8>(Height), static_cast<uint8>(Height >> 8u), 32u, 0x28u };
+	uint32 state = Seed * 2654435761u + 1u;
+	for (size_t i = 0u; i < static_cast<size_t>(Width) * Height * 4u; ++i)
+	{
+		state = state * 1664525u + 1013904223u;
+		tga.push_back(static_cast<uint8>(state >> 24u));
+	}
+	return tga;
+}
+
+// A build context that hands the builder Source and nothing else (a texture reads its source only).
+class CImageContext final : public IBuildContext
+{
+public:
+	explicit CImageContext (std::span<const uint8> InSource)
+		: Source(InSource)
+	{
+		Asset.Id = TextureId;
+		Asset.Id64 = MakeAssetId64(Asset.Id);
+		Asset.MountPath = MountPath.View();
+		Asset.AssetType = EAssetTypeIndex::Texture;
+	}
+
+	std::span<const uint8> ReadSource () override { return Source; }
+	EInputResult ReadInputFile (FStringView, std::vector<uint8>&) override { return EInputResult::Missing; }
+	EInputResult GetUpstream (const SAssetId&, FStringView, SBlobView&) override { return EInputResult::Missing; }
+	EInputResult GetConfig (FStringView, FStringView, FString&) override { return EInputResult::Missing; }
+	reflect::TypeId GetType (FStringView) override { return reflect::InvalidTypeId; }
+	SAssetId ResolvePath (FStringView, FStringView) override { return SAssetId {}; }
+	uint32 AddReference (const SAssetId&, EDepFlags, FStringView) override { return 0u; }
+	bool PeekForValidation (FStringView, std::vector<uint8>&) override { return false; }
+	void* AllocScratch (size_t, size_t) override { return nullptr; }
+	const STargetView& GetTarget () const override { return Target; }
+	void Report (const SDiagnostic& Diagnostic) override { Diagnostics.push_back(Diagnostic); }
+	bool IsCancelled () const override { return false; }
+	const SBuildAssetInfo& GetAsset () const override { return Asset; }
+
+	std::span<const uint8> Source;
+	FString MountPath { "/Project/Текстури/Шум.tga" };
+	SBuildAssetInfo Asset;
+	STargetView Target { "D3D12", "Win64-D3D12" };
+	std::vector<SDiagnostic> Diagnostics;
+};
+
+// frt.TextureSettings at their defaults, with ColorSpace set to Space.
+SResolvedSettings SettingsIn (ETextureColorSpace Space)
+{
+	SResolvedSettings settings;
+	const SImporterDesc* const importer = FindImporter("Texture");
+	settings.Table = importer != nullptr ? importer->GetSettings() : nullptr;
+	if (settings.Table == nullptr)
+	{
+		ADD_FAILURE() << "the Texture importer has no settings schema";
+		return settings;
+	}
+	for (uint16 field = 0u; field < settings.Table->Fields.size(); ++field)
+	{
+		SSettingValue value;
+		value.Field = field;
+		value.Text = settings.Table->Fields[field].Name == FStringView("ColorSpace") ? FString(GetTextureColorSpaceName(Space))
+			: settings.Table->Fields[field].Default;
+		settings.Values.push_back(std::move(value));
+	}
+	return settings;
+}
+#endif
 }
 
 
@@ -179,6 +261,94 @@ TEST(TextureTypeTest, ACookedTextureFinalizesIntoItsHeaderAndHandsThePoolItsMipT
 	EXPECT_EQ(pool.Removes, std::vector<HAsset>({ loaded.Slot }));
 	EXPECT_EQ(driver.Table.GetResidentBytes(loaded.Slot, GpuTexturesColumn), 0u) << "the charge drops in Unload";
 	pool.Admits.clear();
+}
+
+TEST(TextureTypeTest, WhatTheTextureBuilderMakesInEachSpaceDecodesIntoItsHeaderAndHandsThePoolTheKernelsMips)
+{
+#if !FRT_WITH_DEV_TOOLS
+	GTEST_SKIP() << "the Texture builder is dev-only: Release builds no asset (the cooked case above covers Release)";
+#else
+	FRT_TEST_MEMORY_POOL();
+	CRecordingPool pool;
+	CScopedTexturePool installed(pool);
+	CTypeDriver driver;
+	// 300x200, as the synthetic case: two mips of their own chunk (rows padded to 1280 bytes) and a tail of seven.
+	const std::vector<uint8> image = MakeNoiseTga(300u, 200u, 21u);
+	STextureImage decoded;
+	FString error;
+	ASSERT_TRUE(DecodeTextureImage(image, decoded, error)) << error.CStr();
+	uint64 subId = 0u;
+	for (const ETextureColorSpace space : { ETextureColorSpace::Srgb, ETextureColorSpace::Linear, ETextureColorSpace::Normal })
+	{
+		SCOPED_TRACE(FString(GetTextureColorSpaceName(space)).CStr());
+		CImageContext context(image);
+		SBuildOutputs built;
+		ASSERT_EQ(GetTextureBuilder().Build(context, SettingsIn(space), built), EBuildResult::Ok)
+			<< (context.Diagnostics.empty() ? "" : context.Diagnostics[0].Message.CStr());
+		std::vector<std::vector<uint8>> chunks;
+		for (const SBuildOutputValue& value : built.Values)
+		{
+			chunks.push_back(value.Bytes);
+		}
+		ASSERT_GE(chunks.size(), 2u) << "a Header and its bulk";
+		SCookedTexture header;
+		ASSERT_TRUE(ReadCookedTextureHeader(chunks[0], header, error)) << error.CStr();
+		STextureMips mips;
+		ASSERT_TRUE(BuildTextureMips(decoded, space, STextureMipOptions {}, mips));
+
+		const SDriveResult loaded = driver.Load(GetTextureAssetType(), chunks, SAssetId { TextureId.Guid, ++subId }, EAssetTypeIndex::Texture,
+			reflect::InvalidTypeId, reflect::InvalidTypeId);
+		ASSERT_EQ(loaded.Decode, EDecodeResult::Ok) << loaded.ErrorText.CStr();
+		ASSERT_EQ(loaded.Finalize, EFinalizeResult::Done) << loaded.ErrorText.CStr();
+		const graphics::STexture& payload = *static_cast<const graphics::STexture*>(loaded.Payload);
+		EXPECT_EQ(payload.Width, 300u);
+		EXPECT_EQ(payload.Height, 200u);
+		EXPECT_EQ(payload.MipCount, static_cast<uint32>(mips.Mips.size()));
+		EXPECT_EQ(payload.MipCount, header.GetMipCount());
+		EXPECT_EQ(payload.ColorSpace, space);
+		EXPECT_EQ(payload.Format, ETextureFormat::Rgba8Unorm);
+		for (uint32 i = 0u; i < 4u; ++i)
+		{
+			EXPECT_EQ(std::bit_cast<uint32>(payload.MeanColor[i]), std::bit_cast<uint32>(mips.MeanColor[i])) << "the kernel's mean, channel " << i;
+			EXPECT_EQ(std::bit_cast<uint32>(payload.MeanColor[i]), header.MeanColorBits[i]) << "the header's mean, channel " << i;
+		}
+		uint64 tight = 0u;
+		for (const std::vector<uint8>& mip : mips.Mips)
+		{
+			tight += mip.size();
+		}
+		EXPECT_EQ(payload.TightBytes, tight);
+		EXPECT_EQ(payload.TightBytes, header.TightBytes);
+		EXPECT_EQ(payload.FootprintBytes, header.FootprintBytes);
+		EXPECT_EQ(payload.FootprintBytes, ComputeTextureFootprints(300u, 200u, 0u, payload.MipCount, {}));
+		EXPECT_EQ(driver.Table.GetResidentBytes(loaded.Slot, GpuTexturesColumn), header.FootprintBytes);
+
+		ASSERT_EQ(pool.Admits.size(), 1u);
+		const CRecordingPool::SAdmit& admit = pool.Admits[0];
+		EXPECT_EQ(admit.Owner, loaded.Slot);
+		EXPECT_EQ(admit.Mips, header.Mips) << "the builder's mip table";
+		ASSERT_EQ(admit.Bulk.size(), chunks.size() - 1u) << "every bulk value the builder made, and no other";
+		STexturePlan plan;
+		ASSERT_TRUE(PlanTextureChunks(300u, 200u, payload.MipCount, plan));
+		std::vector<std::span<const uint8>> bulk;
+		for (size_t i = 0u; i < admit.Bulk.size(); ++i)
+		{
+			EXPECT_TRUE(admit.Bulk[i] == loaded.Chunks[1u + i]) << "bulk value " << i << ": the block the read filled, not a copy";
+			bulk.emplace_back(admit.Bulk[i].GetBytes());
+		}
+		for (uint32 mip = 0u; mip < payload.MipCount; ++mip)
+		{
+			std::vector<uint8> back;
+			EXPECT_TRUE(ReadTextureMipTight(plan, mip, bulk, back)) << "mip " << mip;
+			EXPECT_TRUE(back == mips.Mips[mip]) << "mip " << mip << " handed to the pool is not the kernel's";
+		}
+
+		driver.Unload(loaded.Payload);
+		EXPECT_EQ(pool.Removes, std::vector<HAsset>({ loaded.Slot }));
+		pool.Admits.clear();
+		pool.Removes.clear();
+	}
+#endif
 }
 
 TEST(TextureTypeTest, EachMalformedFieldOfTheHeaderOrOfTheChunkSetIsRefusedByDecode)
