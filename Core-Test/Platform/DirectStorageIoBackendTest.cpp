@@ -893,8 +893,10 @@ TEST_F(DirectStorageIoBackendTest, WithNoDeviceAttachedCpuDestinationsWorkAndAGp
 	backend->CloseFile(file);
 }
 
+#if !defined(FRT_HEADLESS)
 // M8 decision 17: a GPU write the backend will never take fails its own group, refused, at once - before the backend looks
-// at its resource or its device, which are fakes here, so this runs in every configuration - and the batch's other groups
+// at its resource or its device, which are fakes here, so this runs in Release too (Headless-guarded, as every
+// GPU-destination test is) - and the batch's other groups
 // are unaffected: without a device every write is refused; with one, a buffer destination (until M9a), a file source, no
 // source memory, a backend codec and a write longer than one request (GetMaxReadBytes: never split) each refuse their group;
 // a group with two refused writes names its first. A refusal is logged as one, and nothing reaches DirectStorage.
@@ -992,6 +994,7 @@ TEST_F(DirectStorageIoBackendTest, GpuWritesItNeverTakesAreRefusedInTheirOwnGrou
 	EXPECT_EQ(refusals, 2u + groupEnds.size()) << "one line per refused group";
 	EXPECT_EQ(errorRecords, 0u);
 }
+#endif
 
 TEST(DirectStorageIoBackendConfiguration, GpuDecompressionOffSetsDisableGpuDecompressionAndADevHostBuffersItsFiles)
 {

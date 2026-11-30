@@ -1407,10 +1407,13 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 	if (bRetire)
 	{
 		DestroyGpuQueues();
-		const std::lock_guard lock(Mutex);
-		GpuQueueDevice = nullptr;
-		bGpuQueuesLive = false;
-		GpuChanged.notify_all();
+		{
+			const std::lock_guard lock(Mutex);
+			GpuQueueDevice = nullptr;
+			bGpuQueuesLive = false;
+			GpuChanged.notify_all();
+		}
+		SetEvent(WorkEvent);   // another round at once: a batch waiting for the next device makes its queues there
 		return;
 	}
 	for (uint32 priority = 0u; priority < IoPriorityCount; ++priority)
@@ -1421,12 +1424,12 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 		}
 		if (Queues[FirstGpuQueue + priority].bCreateFailed || !CreateGpuQueue(FirstGpuQueue + priority, current))
 		{
-			// Its waiting batches fail, refused; later ones too, until the device changes.
+			// Its waiting batches for this device fail, refused; later ones too, until the device changes.
 			const std::lock_guard lock(Mutex);
 			std::vector<SBatch*> batches;
 			for (SGroup* group : Queues[FirstGpuQueue + priority].Waiting)
 			{
-				if (std::find(batches.begin(), batches.end(), group->Batch) == batches.end())
+				if (group->Batch->Device == current && std::find(batches.begin(), batches.end(), group->Batch) == batches.end())
 				{
 					batches.push_back(group->Batch);
 				}

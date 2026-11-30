@@ -393,9 +393,10 @@ TEST_F(BlockingIoBackendTest, RefusedAndFailedReadsFailTheirGroupAloneAndLeaveIt
 	backend.CloseFile(file);
 }
 
+#if !defined(FRT_HEADLESS)
 // M8 decision 17: tools and the cooker never write GPU memory, so a batch of GPU writes (memory sources, texture
 // destinations) is refused group by group, with bRefused, before Issue returns - with or without a device - and nothing is
-// written into the source.
+// written into the source. Headless-guarded, as every GPU-destination test is.
 TEST_F(BlockingIoBackendTest, GpuWritesAreRefusedGroupByGroupWithOrWithoutADevice)
 {
 	CBlockingIoBackend backend;
@@ -426,6 +427,7 @@ TEST_F(BlockingIoBackendTest, GpuWritesAreRefusedGroupByGroupWithOrWithoutADevic
 	}
 	EXPECT_EQ(source, std::vector<uint8>(64u, 0x77u));
 }
+#endif
 
 // The handle table under concurrency (iterations: FixtureSize(60) opens per thread, 16 threads, 200 files; seed printed
 // on failure): every open gets a handle of its own, every read through it returns its own file's bytes until it is
