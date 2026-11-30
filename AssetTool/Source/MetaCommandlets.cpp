@@ -561,7 +561,8 @@ void PrintMigrateStep (const CCommandletContext& Context, FStringView Root, cons
  * Schemas/Migrations.yml once complete. A named step runs whatever the root records; --all runs every pending one in order
  * and names the ones recorded already; a step this engine cannot run yet names its milestone. --dry-run previews no step
  * after one that would write (each waits for it). --material-uses gives the material steps the recordings they compare
- * over. Core plans and runs (PlanMigrations, RunMigrations); this prints.
+ * over, and texture-colorspaces the default-string uses it takes from them (M8 decision 27). Core plans and runs
+ * (PlanMigrations, RunMigrations); this prints.
  */
 int32 RunMigrate (CCommandletContext& Context)
 {

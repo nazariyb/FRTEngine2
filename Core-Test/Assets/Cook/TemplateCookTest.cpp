@@ -6,11 +6,16 @@
 // temp DDC into the test's temp tree: every chunk file, Content/AssetRegistry.bin and Metadata/CookedSources.txt are
 // byte for byte the same, and the second cook builds nothing (no build key depends on where the template lies). Blank's
 // documents are of its module's types, registered from its own BlankData.h as its module registers them. From M7 (piece
-// I7) the materials are among the cooked assets of both cooks - each listed in CookedSources.txt - and every texture a
-// material imports has a raw record (Demo's; Blank's materials import none) that Release's resolver
-// (CreateCookedRawFilePaths) maps through the template's mounts to a file of the template.
+// I7) the materials are among the cooked assets of both cooks - each listed in CookedSources.txt. From M8 (piece I8,
+// decision 29) so are the textures - Demo's every image, each listed in CookedSources.txt so the packager drops it; Blank
+// has none - and so no texture has a raw record: raw records are 0 in both templates (M7 gave every texture a material
+// imports one), which the resolver case below (CreateCookedRawFilePaths, which R8b deletes) now finds none of.
 // The cook drives the dev pipeline: in Release these tests skip, saying so. Each test copies the engine's content (7 MB,
-// the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice.
+// the fonts the cook converts) and its template's (Demo's is 63 MB), and scans and cooks the template twice. Since M8
+// Demo's first cook builds all its 79 textures into the empty temp DDC (decode, mips, zstd: 500.8 MiB raw, 188.5 MiB
+// stored) and both cooks write them (195.3 MiB of chunk files each), so the Demo case writes about 0.57 GB besides its
+// 70 MB copy. Measured alone by piece I8 (beside other worktrees' builds: not quotable figures): Demo 4.4 s in Development
+// and 24.1 s in Debug (M7: 1.2 s and 1.7 s); under the brief's 60 s rule for Debug, so it runs in every dev configuration.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -173,8 +178,8 @@ std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
 
 /**
  * Template copied into a case-sensitive directory and the checkout's own, cooked over one DDC (the copy first: its cook
- * builds) and compared, materials included; bTextured: its materials import textures, which get raw records. Skips where
- * the volume cannot make a directory case-sensitive.
+ * builds) and compared, materials and textures included; bTextured: it has textures, which are cooked (M8; M7 gave them raw
+ * records). Skips where the volume cannot make a directory case-sensitive.
  */
 void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 {
@@ -236,16 +241,31 @@ void ExpectTheCopyCooksAsTheOriginal (FStringView Template, bool bTextured)
 	{
 		EXPECT_NE(std::find(first.CookedSources.begin(), first.CookedSources.end(), material), first.CookedSources.end()) << material.CStr();
 	}
-	// Each imported texture has a raw record, which Release's resolver maps to a file of the template.
-	EXPECT_EQ(first.RawRecords, second.RawRecords);
-	if (bTextured)
+	// M8: the textures are cooked, in both cooks alike, and CookedSources.txt lists each image (the packager drops it); so no
+	// texture has a raw record - none at all in either template (M7: one per texture a material imports, Demo's).
+	const auto textures = [] (const SCookResult& Result)
 	{
-		EXPECT_GT(first.RawRecords, 0u) << FString(Template).CStr() << "'s materials import textures";
-	}
-	else
+		std::vector<FString> paths;
+		for (const SCookReportAsset& asset : Result.Report.Assets)
+		{
+			if (asset.AssetType == "frt.Texture")
+			{
+				paths.push_back(asset.Path);
+			}
+		}
+		return paths;
+	};
+	const std::vector<FString> cookedTextures = textures(first);
+	EXPECT_EQ(cookedTextures, textures(second));
+	EXPECT_EQ(!cookedTextures.empty(), bTextured) << FString(Template).CStr() << (bTextured ? " has textures" : " has no texture");
+	for (const FString& texture : cookedTextures)
 	{
-		EXPECT_EQ(first.RawRecords, 0u) << FString(Template).CStr() << "'s materials import no texture";
+		// A variant's path is its image's with "#variant:<Space>"; CookedSources.txt names the image.
+		const FStringView file = texture.View().Contains('#') ? texture.View().Left(texture.View().Find('#')) : texture.View();
+		EXPECT_NE(std::find(first.CookedSources.begin(), first.CookedSources.end(), FString(file)), first.CookedSources.end()) << texture.CStr();
 	}
+	EXPECT_EQ(first.RawRecords, 0u) << FString(Template).CStr() << ": every texture is cooked, and nothing cooked imports a raw-copied kind";
+	EXPECT_EQ(second.RawRecords, 0u);
 	CCookedRegistry registry;
 	SDiagnostic mountError;
 	ASSERT_TRUE(registry.Mount(originalCook / "Content", CookTarget, &mountError)) << mountError.Message.CStr();

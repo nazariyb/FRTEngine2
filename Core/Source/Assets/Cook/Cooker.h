@@ -15,14 +15,15 @@
 
 
 /**
- * Cook v0 (AssetManager-Design §11.1-§11.3, §11.5; M6 decisions 31-34, 47, 48, M7 decisions 11, 35; pieces I6, I7): one
- * target's loose cook of a project, `<root>/Local/Cooked/<Target>/`:
+ * Cook v0 (AssetManager-Design §11.1-§11.3, §11.5; M6 decisions 31-34, 47, 48, M7 decisions 11, 35, M8 decisions 23, 29;
+ * pieces I6, I7, I8): one target's loose cook of a project, `<root>/Local/Cooked/<Target>/`:
  *
- *   Content/Chunks/<aa>/<AssetId64>.chunk   one file per cooked asset (Assets/Cook/ChunkWriter.h)
+ *   Content/Chunks/<aa>/<AssetId64>.chunk   one file per cooked asset, a cooked sub-asset's its own (Assets/Cook/ChunkWriter.h)
  *   Content/AssetRegistry.bin               the cooked registry (Assets/Catalog/CookedRegistry.h)
  *   Metadata/CookReport.json                the report (Assets/Cook/CookReport.h)
- *   Metadata/CookedSources.txt              the mount paths of every source the cook converted, one per line, sorted by
- *                                           bytes: what the packager (O6a) does not copy raw
+ *   Metadata/CookedSources.txt              the mount paths of every source the cook converted and of every file the
+ *                                           target excludes (below), one per line, sorted by bytes: what the packager
+ *                                           (O6a) does not copy raw
  *
  * Everything is written into `<Target>.tmp` and moved into place at the end, so a failed cook leaves the last good one:
  * `<Target>` goes to `<Target>.old`, `<Target>.tmp` to `<Target>`, and `<Target>.old` is deleted; when the second move
@@ -30,37 +31,47 @@
  * good cook only in `<Target>.old`: the next cook moves it back before anything else, whether that cook succeeds or not.
  *
  * The cook set (decision 32, §11.1 v1 AllIncluded): every asset record of a kind the cook converts (frt.DataAsset,
- * frt.DataTable and frt.Raw from M6, frt.Material from M7) in the registry's mounts, minus those whose effective cook rule
- * for the target (the rule files and the meta, the target's Targets: blocks applied) is Never or EditorOnly, or
- * DevelopmentOnly without bDevelopmentContent, minus EditorOnly and type-excluded records, minus those whose importer
- * (one this build has) names no build for them: nothing is ever built for them, so nothing is cooked - a `.frtmat.yml`,
- * as Material.Legacy names none since M7's piece C7d, which a migrated root reports as MIG002, a warning that fails no
- * cook (M7 decisions 20 and 35); the report's excluded list says why, and the file ships raw, read by nothing. That is
- * only part of CBuildService::HasBuild false: a record whose importer this build does not have (an unknown name, or a
- * row without an implementation) is not excluded, and its build fails the cook with BUILD001. Minus the target-excluded
- * ones (an importer whose builder needs an RHI, for a target without one). Each is a root whose first instigator is
- * "AllIncluded" ("Always (<rule>)" for a Cook: Always one). The closure (§11.2): every Hard, Soft and Row edge of a cooked
- * asset that is neither EditorOnly nor Build (references under meta::NoCook and EditorOnly fields gather EditorOnly; a
- * material's `base:` is Build) must reach an asset that is cooked, target-excluded or of a kind the packager still copies
- * raw (Texture until M8, Model and Mesh until M9a, InputActionMap and InputAction until theirs: listed `raw` in the
- * report); anything else - an edge that resolves to nothing, a Never/EditorOnly/DevelopmentOnly asset, a kind with no
- * cooked form - is COOK001 with the instigator chain. COOK002: two records of the cook (raw ones included) with one
- * SAssetId64, an alias that is another record's id or names two, two different paths or primary names with one hash and
- * different records, two type names with one hash.
+ * frt.DataTable and frt.Raw from M6, frt.Material from M7, frt.Texture from M8) in the registry's mounts, and every
+ * sub-asset of such a kind whose importer names a build for it (M8 decision 29: a texture's `variant:<Space>` sub-assets;
+ * M9a's mesh and material sub-assets later), each with its own build step, chunk file, record and PATHS entries - a
+ * sub-asset follows its file's cook rule and flags; one nothing builds (a glTF's `image:` until M9a) is no member of the
+ * set. Minus those whose effective cook rule for the target (the rule files and the meta, the target's Targets: blocks
+ * applied) is Never or EditorOnly, or DevelopmentOnly without bDevelopmentContent, minus EditorOnly and type-excluded
+ * records, minus the main assets whose importer (one this build has) names no build for them: nothing is ever built for
+ * them, so nothing is cooked - a `.frtmat.yml`, as Material.Legacy names none since M7's piece C7d, which a migrated root
+ * reports as MIG002, a warning that fails no cook (M7 decisions 20 and 35); the report's excluded list says why, and the
+ * file ships raw, read by nothing. A record whose importer this build does not have (an unknown name, or a row without an
+ * implementation) is not excluded, and its build fails the cook with BUILD001. Minus the target-excluded ones (§11.1: an
+ * importer whose builder needs an RHI, for a target without one - every texture and variant for Win64-Headless, M8
+ * decision 29), whose files CookedSources.txt lists, since the target needs them in no form (a Win64-Headless package
+ * ships no image, M8 decision 34). Those two exclusions are CBuildService::HasBuild false over the same record. Each
+ * member is a root whose first instigator is "AllIncluded" ("Always (<rule>)" for a Cook: Always one). The closure
+ * (§11.2): every Hard, Soft and Row edge of a cooked asset that is neither EditorOnly nor Build (references under
+ * meta::NoCook and EditorOnly fields gather EditorOnly; a material's `base:` is Build) must reach an asset that is cooked,
+ * target-excluded or of a kind the packager still copies raw (Model and Mesh until M9a, InputActionMap and InputAction
+ * until theirs: listed `raw` in the report) - an edge to a sub-asset of a cooked kind needs that sub-asset itself cooked
+ * or target-excluded, and a row edge its table; anything else - an edge that resolves to nothing, a
+ * Never/EditorOnly/DevelopmentOnly asset, a kind with no cooked form, a sub-asset nothing builds - is COOK001 with the
+ * instigator chain. COOK002: two records of the cook (raw ones included) with one SAssetId64, an alias that is another
+ * record's id or names two, two different paths or primary names with one hash and different records, two type names
+ * with one hash.
  *
  * Raw records (M7 decision 11): every asset of a raw-copied kind that a cooked asset's Header imports (§11.3's
- * SCookedImport table, read back from its chunk file - so a material built from a legacy file, whose texture edges are
- * Build edges the closure does not follow, is covered too; one rule, no type check), once, by its canonical id, goes into
- * the cooked registry with no chunk, its asset and reflected types, its mount path in NAMES and its own PATHS entry (by
- * the PATHS rule below for its file's path): how a package turns a material's texture id back into the file it ships.
- * They are not cooked: the packager copies their files as before, and CookedSources.txt never lists them. Aliases follow
- * them as they follow cooked assets.
+ * SCookedImport table, read back from its chunk file through ReadCookedContainer, the container's one reader, whatever
+ * the Header's type - a texture's bulk-bearing Header included, M8 decisions 23 and 29 - so a material built from a
+ * legacy file, whose edges are Build edges the closure does not follow, is covered too; one rule, no type check), once,
+ * by its canonical id, goes into the cooked registry with no chunk, its asset and reflected types, its mount path in
+ * NAMES and its own PATHS entry (by the PATHS rule below for its file's path): how a package turns an id a cooked asset
+ * holds (a data asset's reference to an input map) back into the file it ships. They are not cooked: the packager copies
+ * their files as before, and CookedSources.txt never lists them. Aliases follow them as they follow cooked assets. A
+ * texture has none since M8: it is cooked.
  *
  * PATHS (decision 4: a path resolves in a package as dev's FindByPath resolves it): each cooked record's mount path, unless
  * another live record's path equals it under the portable fold (PATH001 in dev: neither resolves), and each of its
  * FormerPaths that dev resolves to it - no live record is at that path now (a file at an old path takes it over) and, of
  * the records listing it, its file comes first in CompareFileOrder. Moving a file and creating another at its old path is
- * therefore no collision.
+ * therefore no collision. A cooked sub-asset's are its file's paths by the same rules, each with "#<label>" (M8 decision
+ * 29: `file#variant:Linear`), as dev splits a sub-asset's path at its '#'.
  * Failing problems: every error-severity diagnostic of a cooked asset's record (layers 1-2, as `validate --ci` reports
  * them) and every error of RunDataValidators (layer 3, DATA010) whichever record carries it, each with its code and
  * subject. A validator reports a result about several records once, on one of them (DataValidator.h), which may be a
@@ -73,9 +84,10 @@
  * copied from the DDC as the service located them. A value that cannot be read or fails its raw hash is a DDC miss: the
  * service rebuilds it (ReportReadFailure) and the copy is tried once more. A build that ran in memory only (a VCS001
  * source, a Transient builder) has nothing in the DDC to cook and fails the cook. A failed build step is BUILD001 (§13.4,
- * an error) with the step's failure text: a builder's (a material whose `base:` names nothing) and one the scheduler fails
- * without running a builder (a cycle of material bases, a `base:` naming a texture, which has no build step until M8), and
- * so is a rebuild after a DDC miss that fails.
+ * an error) with the step's failure text: a builder's (a material whose `base:` names nothing, or names a texture, whose
+ * bulk-bearing Header the Material builder refuses since M8: M8 decision 47; a texture whose image does not decode) and
+ * one the scheduler fails without running a builder (a cycle of material bases), and so is a rebuild after a DDC miss
+ * that fails.
  * So is a build that fails now while the service keeps its last good output in service (decision 54: Ensure answers
  * Ready, GetFailure says why): that output no longer matches its source, and a package never ships it. A material's
  * REF007 (info) and MIG002 (warning) fail nothing: only error-severity problems do.
@@ -124,11 +136,11 @@ struct SCookResult
 	// bKeepGoing, the first otherwise.
 	std::vector<SDiagnostic> Problems;
 	SCookReport Report;                  // also on a failure: what was planned (sizes once copied)
-	std::vector<FString> CookedSources;  // sorted by bytes
+	std::vector<FString> CookedSources;  // the converted and the target-excluded files, sorted by bytes
 	hash::SContentHash CookId;
 	uint64 RegistryBytes = 0u;
 	uint64 ChunkFileBytes = 0u;          // every chunk file together
-	uint32 RawRecords = 0u;              // the registry's raw records (M7 decision 11)
+	uint32 RawRecords = 0u;              // the registry's raw records (M7 decision 11; no texture's from M8)
 	uint32 Retried = 0u;                 // copies that met a DDC miss and were rebuilt
 	SBuildServiceCounters Builds;        // what the service did during the cook (the difference of its counters)
 };
