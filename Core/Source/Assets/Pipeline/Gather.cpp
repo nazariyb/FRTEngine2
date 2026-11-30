@@ -1331,11 +1331,12 @@ void ReportType001 (const SAnalyzeInput& In, SAnalyzeResult& Out, FString Messag
 /**
  * A material's root `base:` (design §6.4, §14.1; M7 decisions 13 and 14): the reserved document key naming the material
  * this one inherits from, as a reference map (`{ $asset, path? }`), gathered into one edge Build | Declared to it - field
- * path `base`, no Path flag (it names an id; a hint only helps people), never Hard or Soft, so the cook does not follow it
- * and a material used only as a base is not cooked. It is no field (registration refuses one serialized `base`) and no tag;
- * the Material builder reads its target through IBuildContext::GetUpstream. A null `base:` or `{ $asset: null }` names no
- * base; anything else that is no reference map to an asset is DATA009. Only a frt.Material document has one: on every
- * other type a root `base:` is an unknown key (TYPE003) until data-asset inheritance (§16.4).
+ * path `base`, no Path flag (it names an id; a hint only helps people), never Hard or Soft, so no cook closure follows it
+ * (the base's values are built into each dependent's payload, so no cooked material needs its base at run time); cook v0
+ * still cooks every included material, a base among them. It is no field (registration refuses one serialized `base`) and
+ * no tag; the Material builder reads its target through IBuildContext::GetUpstream. A null `base:` or `{ $asset: null }`
+ * names no base; anything else that is no reference map to an asset is DATA009. Only a frt.Material document has one: on
+ * every other type a root `base:` is an unknown key (TYPE003) until data-asset inheritance (§16.4).
  */
 void GatherMaterialBase (CGatherer& Gatherer, HDataNode Root, SAnalyzeResult& Out)
 {
