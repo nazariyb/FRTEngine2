@@ -12,6 +12,8 @@
 // - an entry without a stamp (from before M8: one with stamp 0, or one in a log of format version 2, which a read-only
 //   run reads and its owner rewrites in version 3) goes to a worker once - a state hit, no build - appends the stamp,
 //   and then hits on the main thread;
+// - an entry with the record's stamp whose KeyBlob the log lost goes to a worker once, which records it again, blob and
+//   all, and then hits on the main thread;
 // - an entry records the stamp of the settings it was keyed with, not the record's when the registry has not analyzed the
 //   meta yet: after such a build and a revert of the meta, the step goes to a worker and serves the reverted settings'
 //   output, never the edit's from the main thread;
@@ -609,6 +611,40 @@ TEST_F(BuildServiceSettingsTest, TheOwnersFastPathReadsNoBuildStateRecord)
 	const SBuildServiceCounters counters = warm.GetCounters();
 	EXPECT_EQ(counters.StateHits, 2u);
 	EXPECT_EQ(counters.Steps, 0u);
+	EXPECT_EQ(GSourceReads.load(), 0u);
+}
+
+// An entry built for the record's stamp whose KeyBlob the log lost (its blob record damaged: zeroed here, as a crash
+// leaves a log's last-written bytes on this machine) cannot key the fast path, so its step goes to a worker. That worker's
+// state hit - nothing built - records the entry again with its blob, and the next start hits on the main thread: the step
+// does not read and hash its source on every start until its source or settings change.
+TEST_F(BuildServiceSettingsTest, AnEntryWhoseKeyBlobIsLostGoesToAWorkerOnceAndIsRecordedAgain)
+{
+	StartRegistry();
+	BuildCold();
+	const SAssetId64 ids[] = { IdOf(RockPath), IdOf(MossPath) };
+	ASSERT_EQ(ZeroKeyBlobRecords(GetBuildStatePath(ProjectDir())), 2u);
+	{
+		CBuildService& first = MakeService();
+		for (const SAssetId64 id : ids)
+		{
+			EXPECT_EQ(first.Ensure(id, EBuildPriority::Visible), EEnsureResult::Building) << "no blob to key it with";
+			ASSERT_EQ(first.EnsureNow(id), EEnsureResult::Ready) << Failure(first, id).CStr();
+		}
+		const SBuildServiceCounters counters = first.GetCounters();
+		EXPECT_EQ(counters.StateHits, 0u);
+		EXPECT_EQ(counters.WorkerStateHits, 2u);
+		EXPECT_EQ(counters.Builds, 0u);
+		EXPECT_EQ(counters.StateAppends, 2u) << "each entry recorded again, its blob with it";
+		EndServices();
+	}
+	CBuildService& second = MakeService();
+	for (const SAssetId64 id : ids)
+	{
+		EXPECT_EQ(second.Ensure(id, EBuildPriority::Visible), EEnsureResult::Ready) << Failure(second, id).CStr();
+	}
+	EXPECT_EQ(second.GetCounters().StateHits, 2u);
+	EXPECT_EQ(second.GetCounters().Steps, 0u);
 	EXPECT_EQ(GSourceReads.load(), 0u);
 }
 

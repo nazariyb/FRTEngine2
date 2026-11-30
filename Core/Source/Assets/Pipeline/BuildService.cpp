@@ -514,6 +514,9 @@ struct SStepPlan
 	uint64 AnalyzeStamp = 0u;
 	FString ImporterName;
 	SGuid AnalyzeVersion;
+	// The entry was built for the record's stamp but its KeyBlob is gone (FindRecordedSettings): a worker's state hit
+	// records the entry again with the blob it keyed, so the next start takes the fast path.
+	bool bRecordKeyBlob = false;
 	const CRulesEngine* Rules = nullptr;
 	const CMountTable* Mounts = nullptr;
 	std::shared_ptr<const CRegistryView> View;
@@ -1806,15 +1809,19 @@ struct CBuildService::SImpl
 	 * (an entry without a stamp, 0, never matches: a step from before M8 goes to a worker once and appends one). The blob is
 	 * the entry's own - read with the entries when the service was made (the owner's ForEachStep, a read-only run's
 	 * ReadEntries), or keyed by this run's step - so this reads nothing: no I/O on the main thread. nullopt: the step goes
-	 * to a worker, which resolves the settings from the rules and the meta.
+	 * to a worker, which resolves the settings from the rules and the meta. An entry whose stamp matches but whose blob the
+	 * log no longer held (a damaged or lost blob record) sets Plan.bRecordKeyBlob, so that worker's state hit records the
+	 * entry again with its blob instead of leaving the step on the worker path on every start.
 	 */
-	static std::optional<std::span<const uint8>> FindRecordedSettings (const SStepPlan& Plan)
+	static std::optional<std::span<const uint8>> FindRecordedSettings (SStepPlan& Plan)
 	{
 		if (!Plan.bAllAnalyzeRelevant || !Plan.Previous || Plan.Previous->AnalyzeStamp == 0u || Plan.Previous->AnalyzeStamp != Plan.AnalyzeStamp)
 		{
 			return std::nullopt;
 		}
-		return FindKeyBlobRecord(Plan.Previous->KeyBlob, "Settings");
+		const std::optional<std::span<const uint8>> settings = FindKeyBlobRecord(Plan.Previous->KeyBlob, "Settings");
+		Plan.bRecordKeyBlob = !settings.has_value();
+		return settings;
 	}
 
 	// Whether every recorded input can be judged current with no I/O, and is (Schema and Path inputs; a File input whose
@@ -2153,10 +2160,10 @@ struct CBuildService::SImpl
 				log::Error(log::Assets, "{}", out.Entry.Diagnostics.back());
 			}
 			// A worker's BuildState hit records the source's new stamp (its content is unchanged), and the AnalyzeStamp it was
-			// built for when the entry had another (an entry from before M8 has none: decision 25), so the next start judges
-			// it on the main thread again.
+			// built for when the entry had another (an entry from before M8 has none: decision 25) or the KeyBlob the entry
+			// lost, so the next start judges it on the main thread again.
 			if (!out.bStateHit || !run->Plan.Previous || !(out.Entry.Source == run->Plan.Previous->Source)
-				|| out.Entry.AnalyzeStamp != run->Plan.Previous->AnalyzeStamp)
+				|| out.Entry.AnalyzeStamp != run->Plan.Previous->AnalyzeStamp || run->Plan.bRecordKeyBlob)
 			{
 				AppendState(out.Entry);
 			}
@@ -2211,10 +2218,11 @@ struct CBuildService::SImpl
 		// refusal (the journal holds it), not an in-memory step's (decision 46: never written to BuildState), not a failure
 		// the scheduler gave a step whose input failed or that is part of a cycle (the input's own step records its failure;
 		// with no inputs recorded here, it would refuse this step after that input is fixed), not a DDC write or read-back
-		// failure, and not a recorded failure found still current with the same source stamp and AnalyzeStamp (nothing new).
+		// failure, and not a recorded failure found still current with the same source stamp and AnalyzeStamp and its KeyBlob
+		// (nothing new).
 		const bool bSchedulerFailure = out.bRestarted;
 		const bool bUnchangedRecord = out.bStateHit && run->Plan.Previous && out.Entry.Source == run->Plan.Previous->Source
-			&& out.Entry.AnalyzeStamp == run->Plan.Previous->AnalyzeStamp;
+			&& out.Entry.AnalyzeStamp == run->Plan.Previous->AnalyzeStamp && !run->Plan.bRecordKeyBlob;
 		if (out.bCrashRefused)
 		{
 			++Counters.CrashedRefusals;
