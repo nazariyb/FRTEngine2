@@ -594,6 +594,13 @@ TEST_F(MigrationsTest, AStepThisEngineCannotRunYetIsRefusedNamingItsMilestone)
 			<< FString(step.Name).CStr();
 #endif
 	}
+#if FRT_WITH_DEV_TOOLS
+	// M8 (piece T8): texture-colorspaces has its function before C8's content commit makes it available (M7 decision 19's
+	// order), so that commit's build runs it with one line changed.
+	const SMigrationStep* textures = FindMigrationStep("texture-colorspaces");
+	ASSERT_NE(textures, nullptr);
+	EXPECT_NE(textures->Run, nullptr);
+#endif
 
 	static constexpr SMigrationPart laterParts[] = { { "y", "docs.y", "M10", false, &RunDocs } };
 	static constexpr SMigrationStep table[] =

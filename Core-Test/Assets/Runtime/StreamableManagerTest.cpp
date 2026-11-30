@@ -7,7 +7,9 @@
 //   WaitingDeps while a dependency it lost while Cached loads again), a load nobody wants
 //   any more is freed (never Failed); a real error is Failed with its Failed placeholder and one LOADxxx line, stays silent
 //   when asked again, and loads again after its asset changed or (a failed build) after Retry; a DDC read failure is a
-//   miss rebuilt once per load (decision 36), a second one fails, and over a cooked catalog a failed read is LOAD003.
+//   miss rebuilt once per load (decision 36), a second one fails, and over a cooked catalog a failed read is LOAD003; a
+//   read the backend refused fails its load at once with one LOAD001 (LOAD003 cooked) naming the refusal and is no miss:
+//   nothing is rebuilt (M8 decision 17).
 //   (Reloading and Unbound: StreamableResidencyTest.cpp, with the reload swap and the barrier.)
 // - V17: two requests of one asset share its HAsset; the first instigated the load; cancelling it in any state (Building,
 //   Reading, Decoding, WaitingDeps, Finalizing; Queued: StreamableResidencyTest.cpp) leaves the asset loading for the other, which
@@ -48,6 +50,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <mutex>
+#include <optional>
+#include <set>
 #include <span>
 #include <thread>
 #include <vector>
@@ -68,6 +73,7 @@
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "BuildConfig.h"
+#include "Platform/BlockingIoBackend.h"
 #include "Platform/Platform.h"
 #include "Platform/Process.h"
 
@@ -600,6 +606,140 @@ TEST(StreamableStateTable, AFailedDevReadIsAMissRebuiltOnceAndACookedOneIsLoad00
 		EXPECT_EQ(world.StateOf(slot), EAssetState::Failed);
 		EXPECT_EQ(CountLines(capture, "LOAD003"), 1u);
 		EXPECT_EQ(CountLines(capture, "LOAD001"), 0u);
+	}
+}
+
+
+namespace
+{
+/**
+ * A CBlockingIoBackend that refuses every read of the files it was told to (M8 decision 17's refusal, as a backend that
+ * never takes a destination or codec reports it): such a group fails with bRefused, its first read named, nothing read;
+ * every other group is the blocking backend's, reported in the same call. The world's fake wraps it.
+ */
+class CRefusingIoBackend final : public platform::IIoBackend
+{
+public:
+	void Refuse (FStringView Path)
+	{
+		const std::lock_guard lock(Mutex);
+		RefusedPaths.insert(FString(Path));
+	}
+
+	[[nodiscard]] FStringView GetName () const noexcept override { return "Refusing"; }
+	[[nodiscard]] uint32 GetMaxReadBytes () const override { return Inner.GetMaxReadBytes(); }
+
+	platform::HIoFile OpenFile (FStringView Path, FString* OutError) override
+	{
+		const platform::HIoFile file = Inner.OpenFile(Path, OutError);
+		const std::lock_guard lock(Mutex);
+		if (file.IsValid() && RefusedPaths.contains(FString(Path)))
+		{
+			RefusedFiles.insert(file.Value);
+		}
+		return file;
+	}
+
+	void CloseFile (platform::HIoFile File) override
+	{
+		{
+			const std::lock_guard lock(Mutex);
+			RefusedFiles.erase(File.Value);
+		}
+		Inner.CloseFile(File);
+	}
+
+	void AttachGpuDevice (void* /*NativeDevice*/) override {}
+
+	platform::HIoBatch Issue (std::span<const platform::SIoRead> Reads, std::span<const uint32> GroupEnds, platform::EIoPriority Priority,
+		platform::IIoCompletionSink& Sink) override
+	{
+		struct SOneGroup final : public platform::IIoCompletionSink
+		{
+			void OnGroupsComplete (platform::HIoBatch, std::span<const platform::SIoGroupStatus> Groups) override { Status = Groups[0]; }
+			platform::SIoGroupStatus Status;
+		};
+		std::vector<platform::SIoGroupStatus> statuses;
+		uint32 begin = 0u;
+		for (uint32 group = 0u; group < GroupEnds.size(); ++group)
+		{
+			const uint32 end = GroupEnds[group];
+			std::optional<uint32> refused;
+			{
+				const std::lock_guard lock(Mutex);
+				for (uint32 read = begin; read < end && !refused; ++read)
+				{
+					refused = RefusedFiles.contains(Reads[read].File.Value) ? std::optional<uint32>(read) : std::nullopt;
+				}
+			}
+			if (refused)
+			{
+				statuses.push_back(platform::SIoGroupStatus { group, true, *refused, true });
+			}
+			else
+			{
+				SOneGroup one;
+				const uint32 ends[] = { end - begin };
+				(void)Inner.Issue(Reads.subspan(begin, end - begin), ends, Priority, one);
+				one.Status.Group = group;
+				one.Status.FirstFailure += one.Status.bFailed ? begin : 0u;
+				statuses.push_back(one.Status);
+			}
+			begin = end;
+		}
+		const platform::HIoBatch batch { ++NextBatch };
+		if (!statuses.empty())
+		{
+			Sink.OnGroupsComplete(batch, statuses);
+		}
+		return batch;
+	}
+
+	void Cancel (uint64 TagMask, uint64 TagValue) override { Inner.Cancel(TagMask, TagValue); }
+	bool GetGpuFence (platform::HIoBatch /*Batch*/, platform::SNativeFence& /*Out*/) const override { return false; }
+	[[nodiscard]] platform::SIoBackendStats GetStats () const override { return Inner.GetStats(); }
+
+private:
+	platform::CBlockingIoBackend Inner;
+	std::mutex Mutex;
+	std::set<FString> RefusedPaths;
+	std::set<uint64> RefusedFiles;
+	uint64 NextBatch = 0u;
+};
+}
+
+// M8 decision 17: a group the backend refused is no DDC miss. In dev it fails its load at once with one LOAD001 naming the
+// refusal - the provider hears no read failure and rebuilds nothing, the manager counts no read failure - and asking again
+// stays silent; over a cooked catalog it is LOAD003. The request's other asset loads.
+TEST(StreamableStateTable, ARefusedReadFailsOnceWithLoad001AndIsNotRebuilt)
+{
+	for (const bool bDev : { true, false })
+	{
+		SCOPED_TRACE(bDev ? "dev" : "cooked");
+		CRefusingIoBackend refusing;
+		CStreamableTestWorld world(SStreamableWorldDesc { .bProvider = bDev, .Inner = &refusing, .Name = "Refusal" });
+		const SAssetId64 a = TestId(1u);
+		const SAssetId64 b = TestId(2u);
+		world.AddAsset(a, test::STestAssetTypes::BlobIndex, { "refused", "bulk" });
+		world.AddAsset(b, test::STestAssetTypes::BlobIndex, { "read" });
+		refusing.Refuse(world.FileOf(a));
+		test::CLogCapture capture;
+		const HAsset slotA = test::LoadNowWithin(world.Get(), a, 10.0);
+		const HAsset slotB = test::LoadNowWithin(world.Get(), b, 10.0);
+		EXPECT_EQ(world.StateOf(slotA), EAssetState::Failed);
+		EXPECT_EQ(world.StateOf(slotB), EAssetState::Ready);
+		EXPECT_EQ(world.TextOf(slotB), "read");
+		const FStringView code = bDev ? FStringView("LOAD001") : FStringView("LOAD003");
+		EXPECT_EQ(CountLines(capture, code), 1u);
+		EXPECT_EQ(CountLines(capture, "its read was refused"), 1u);
+		EXPECT_EQ(CountLines(capture, bDev ? FStringView("LOAD003") : FStringView("LOAD001")), 0u);
+		EXPECT_EQ(world.Provider.ReadFailures, 0u) << "a refusal is no DDC miss";
+		EXPECT_EQ(world.Provider.Builds, 0u) << "nothing was rebuilt";
+		(void)test::LoadNowWithin(world.Get(), a, 10.0);
+		EXPECT_EQ(CountLines(capture, code), 1u) << "asking again stays silent";
+		world.Pump();
+		EXPECT_EQ(world.Get().GetStats().ReadFailuresTotal, 0u);
+		EXPECT_EQ(world.Fake.ViolationCount(), 0u);
 	}
 }
 

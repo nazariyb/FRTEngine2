@@ -4,8 +4,8 @@
 // backend's I/O thread, a failed read failing only its own group; 20,000 single-read groups in one Issue (more than one
 // submission slice and more than the status ring holds) each report once; workers opening and closing files beside the
 // owner's reads never mix up handles; a cancelled group fails alone, and no destination changes after its group was
-// reported (canaries), cancelled ones included; CPU destinations need no device (V12's unit half) and a GPU destination
-// fails its group in M6; GpuDecompression=Off sets DisableGpuDecompression and a dev host buffers its files (the
+// reported (canaries), cancelled ones included; CPU destinations need no device (V12's unit half) and a GPU write in a
+// batch of CPU reads is refused; GpuDecompression=Off sets DisableGpuDecompression and a dev host buffers its files (the
 // configuration seam); a missing runtime or entry point fails with a message naming it; the runtime loads from beside
 // the executable, whose directory is where dstorage.dll looks for its core after System32 (the layout proof, in child
 // processes); a
@@ -28,8 +28,27 @@
 // target names - the twin of StreamableBenchmarkTest's CBlockingIoBackend run, for the nightly and the orchestrator's
 // runs alone.
 //
+// GPU writes (M8 decisions 3, 6, 9, 17, 24, 40; piece D8), from memory into textures in COMMON: a GPU write the backend
+// never takes - no device, a buffer destination, a file source, no source, a codec, more than one request holds, or in a
+// batch of CPU reads - is refused in its own group before any device call (every configuration). On the I/O test device,
+// WARP (D8's probe: DirectStorage 1.3.0 takes it for its memory-source queues; GpuTestSupport.h): a 256x256 mip chain written
+// as two bands, a mip of its own and a tail range, and an odd-sized chain mip by mip, read back equal once the batch's
+// fence is reached, which it is whenever a group of the batch is reported (decision 9, checked in the sink); a hundred
+// batches of random sizes at two priorities, published in issue order as the pool will, each fence reached at its
+// publication and every texture read back; a cancelled write fails its group alone while its source stays the caller's
+// until the batch reported (overwritten at once afterwards, it never reaches the texture); a band past its subresource
+// and a write of the wrong size fail their groups alone, unrefused and before DirectStorage sees them - its neighbours
+// land, DirectStorage logs no error, and the next batch lands too (D8's probe: DirectStorage 1.3.0 fails every later GPU
+// write on a device after one bad request); the device's detach waits for its GPU batches, takes the fences with the
+// queues, refuses GPU writes until a device comes again, and the destructor reports a batch in flight; and the fake
+// (CFakeIoBackend) and DirectStorage report the same groups with the same statuses for the same batches (the fake's
+// parity). On the hardware adapter (DirectStorageGpuTest, FRT_GPU_TESTS=1, under the GPU lock, decision 40): 200 batches of
+// mixed sizes, each report counted against its fence (0 reported before it), and the bad band in the middle group of a
+// batch. DirectStorage logs no error record in any of them.
+//
 // No DirectStorage header, type or name appears here (the platform lint's dstorage gate covers Core-Test): the backend
-// is reached through IIoBackend, the host factory and the two seams declared below.
+// is reached through IIoBackend, the host factory and the two seams declared below; the GPU tests' D3D12 is GpuTestSupport's
+// (void* and FRT types).
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -40,8 +59,10 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <initializer_list>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -63,12 +84,15 @@
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Assets/Runtime/TestAssetTypes.h"
+#include "Assets/Types/TextureTypes.h"
 #include "BuildConfig.h"
 #include "Containers/String.h"
+#include "Graphics/Render/RHI/GpuTestSupport.h"
 #include "Hash/Compression.h"
 #include "Hash/StableHash.h"
 #include "Jobs/WorkerPool.h"
 #include "Log/Log.h"
+#include "Log/LogCapture.h"
 #include "Platform/BlockingFileReader.h"
 #include "Platform/BlockingIoBackend.h"
 #include "Platform/FileSystem.h"
@@ -843,14 +867,16 @@ TEST_F(DirectStorageIoBackendTest, WithNoDeviceAttachedCpuDestinationsWorkAndAGp
 	ASSERT_EQ(reports.size(), 3u);
 	EXPECT_FALSE(reports[0].Status.bFailed);
 	EXPECT_TRUE(reports[1].Status.bFailed);
+	EXPECT_TRUE(reports[1].Status.bRefused) << "a GPU write in a batch of CPU reads (M8 decision 17)";
 	EXPECT_EQ(reports[1].Status.FirstFailure, 1u);
 	EXPECT_FALSE(reports[2].Status.bFailed);
+	EXPECT_FALSE(reports[0].Status.bRefused || reports[2].Status.bRefused);
 	EXPECT_EQ(reports[0].Batch, batch.Value);
 	EXPECT_EQ(FindWrongByte(first, 66u, 0u), first.size());
 	EXPECT_EQ(FindWrongByte(second, 66u, 4000u), second.size());
 	EXPECT_EQ(untouched, std::vector<uint8>(64u, 0xABu));
 
-	// The device is only stored in M6 (decision 10): CPU reads go on as before with one attached, and after it is gone.
+	// A device only matters to GPU writes (decision 10): CPU reads go on as before with one attached, and after it is gone.
 	int fakeDevice = 0;
 	backend->AttachGpuDevice(&fakeDevice);
 	std::vector<uint8> again(10000u, 0xCDu);
@@ -863,9 +889,112 @@ TEST_F(DirectStorageIoBackendTest, WithNoDeviceAttachedCpuDestinationsWorkAndAGp
 	EXPECT_EQ(FindWrongByte(again, 66u, 0u), again.size());
 	backend->AttachGpuDevice(nullptr);
 	platform::SNativeFence fence;
-	EXPECT_FALSE(backend->GetGpuFence(batch, fence));   // no GPU batches until M8
+	EXPECT_FALSE(backend->GetGpuFence(batch, fence)) << "no GPU batch: a batch of CPU reads has no fence";
 	backend->CloseFile(file);
 }
+
+#if !defined(FRT_HEADLESS)
+// M8 decision 17: a GPU write the backend will never take fails its own group, refused, at once - before the backend looks
+// at its resource or its device, which are fakes here, so this runs in Release too (Headless-guarded, as every
+// GPU-destination test is) - and the batch's other groups
+// are unaffected: without a device every write is refused; with one, a buffer destination (until M9a), a file source, no
+// source memory, a backend codec and a write longer than one request (GetMaxReadBytes: never split) each refuse their group;
+// a group with two refused writes names its first. A refusal is logged as one, and nothing reaches DirectStorage.
+TEST_F(DirectStorageIoBackendTest, GpuWritesItNeverTakesAreRefusedInTheirOwnGroupsBeforeAnyDeviceCall)
+{
+	std::unique_ptr<IIoBackend> backend = CreateBackend();
+	ASSERT_NE(backend, nullptr);
+	test::CLogCapture capture;
+	int fakeTexture = 0;   // never dereferenced: every write below is refused first
+	int fakeDevice = 0;
+	std::vector<uint8> source(256u, 0x5Au);
+	const auto gpuWrite = [&] ()
+	{
+		SIoRead write;
+		write.SourceMemory = source.data();
+		write.Size = static_cast<uint32>(source.size());
+		write.RawSize = write.Size;
+		write.NativeResource = &fakeTexture;
+		write.FirstSubresource = 0u;
+		write.SubresourceCount = 1u;
+		return write;
+	};
+
+	// No device attached: every group of a GPU batch is refused.
+	{
+		const SIoRead writes[] = { gpuWrite(), gpuWrite(), gpuWrite() };
+		const uint32 groupEnds[] = { 1u, 3u };
+		CSink sink;
+		const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
+		ASSERT_TRUE(sink.WaitFor(2u));
+		for (const CRecordingSink::SReport& report : sink.GetReports())
+		{
+			EXPECT_TRUE(report.Status.bFailed && report.Status.bRefused) << "group " << report.Status.Group;
+			EXPECT_EQ(report.Status.FirstFailure, report.Status.Group == 0u ? 0u : 1u);
+		}
+		platform::SNativeFence fence;
+		EXPECT_FALSE(backend->GetGpuFence(batch, fence)) << "nothing went on a GPU queue";
+	}
+
+	// A device attached: each kind the backend never takes, one group each.
+	backend->AttachGpuDevice(&fakeDevice);
+	std::vector<SIoRead> writes;
+	std::vector<uint32> groupEnds;
+	const auto addGroup = [&] (std::initializer_list<SIoRead> Group)
+	{
+		writes.insert(writes.end(), Group.begin(), Group.end());
+		groupEnds.push_back(static_cast<uint32>(writes.size()));
+	};
+	SIoRead buffer = gpuWrite();
+	buffer.SubresourceCount = 0u;
+	buffer.BufferOffset = 4096u;
+	addGroup({ buffer });                                  // 0: a buffer destination (M9a)
+	SIoRead fileSource = gpuWrite();
+	fileSource.File = HIoFile { 1u };
+	addGroup({ fileSource });                              // 1: a file source (M12's paks)
+	SIoRead noSource = gpuWrite();
+	noSource.SourceMemory = nullptr;
+	addGroup({ noSource });                                // 2: no source memory
+	SIoRead codec = gpuWrite();
+	codec.Codec = platform::EIoCodec::GDeflate;
+	addGroup({ codec });                                   // 3: a backend codec (M12)
+	SIoRead tooLarge = gpuWrite();
+	tooLarge.Size = backend->GetMaxReadBytes() + 1u;
+	tooLarge.RawSize = tooLarge.Size;
+	addGroup({ tooLarge });                                // 4: longer than one request: never split
+	addGroup({ buffer, fileSource });                      // 5: two refusals, the first named
+	CSink sink;
+	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::High, sink);
+	ASSERT_TRUE(sink.WaitFor(groupEnds.size()));
+	const std::vector<CRecordingSink::SReport> reports = sink.GetReports();
+	ASSERT_EQ(reports.size(), groupEnds.size());
+	for (const CRecordingSink::SReport& report : reports)
+	{
+		const uint32 group = report.Status.Group;
+		EXPECT_TRUE(report.Status.bFailed && report.Status.bRefused) << "group " << group;
+		EXPECT_EQ(report.Status.FirstFailure, group == 0u ? 0u : groupEnds[group - 1u]) << "group " << group;
+		EXPECT_EQ(report.Batch, batch.Value);
+	}
+	platform::SNativeFence fence;
+	EXPECT_FALSE(backend->GetGpuFence(batch, fence));
+	backend->AttachGpuDevice(nullptr);   // at once: no GPU queue was ever made
+	const platform::SIoBackendStats stats = backend->GetStats();
+	EXPECT_EQ(stats.GroupsFailed, 2u + groupEnds.size());
+	EXPECT_EQ(stats.ReadsInFlight, 0u);
+	EXPECT_EQ(stats.GroupsInFlight, 0u);
+	backend.reset();
+
+	uint32 refusals = 0u;
+	uint32 errorRecords = 0u;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		refusals += entry.Line.Contains(" refused: ") ? 1u : 0u;
+		errorRecords += entry.Line.Contains("request(s) failed") ? 1u : 0u;
+	}
+	EXPECT_EQ(refusals, 2u + groupEnds.size()) << "one line per refused group";
+	EXPECT_EQ(errorRecords, 0u);
+}
+#endif
 
 TEST(DirectStorageIoBackendConfiguration, GpuDecompressionOffSetsDisableGpuDecompressionAndADevHostBuffersItsFiles)
 {
@@ -2285,3 +2414,1123 @@ TEST_F(DirectStorageIoBackendTest, DISABLED_TenThousandSmallDataAssetsLoadFromAW
 		test::dataset::SDataAssetRuntimeDesc { .Backend = std::move(backend) });
 #endif
 }
+
+
+// ---------------- GPU writes on a device (M8 decisions 3, 6, 9, 17, 24, 40; piece D8) ----------------
+
+#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+
+// Defined in RHI/D3D12/GpuIoTestSupport.cpp beside GpuTestSupport.h's I/O half, and declared here alone (GpuTestSupport.h
+// is an S0 header): the hardware adapter's device for the DirectStorageGpuTest cases, a texture and its readback on a
+// given device, and a native fence's completed value. A signature that drifts fails to link.
+namespace frt::graphics::rhi::gputest
+{
+FRT_CORE_API void* GetHardwareIoTestDevice (FString* OutError);
+FRT_CORE_API void* CreateIoTestTextureOn (void* NativeDevice, uint32 Width, uint32 Height, uint32 MipCount, FString* OutError);
+FRT_CORE_API void ReleaseIoTestTexture (void* Texture);
+FRT_CORE_API bool ReadBackIoTestTextureMip (void* Texture, uint32 Mip, const platform::SNativeFence& Fence, std::vector<uint8>& Out,
+	FString* OutError);
+FRT_CORE_API uint64 GetNativeFenceCompletedValue (const platform::SNativeFence& Fence);
+FRT_CORE_API void SetIoTestReadBackTimeout (uint32 Milliseconds);
+FRT_CORE_API bool RemoveIoTestDevice (void* NativeDevice);
+}
+
+namespace
+{
+namespace gputest = graphics::rhi::gputest;
+
+// The row Row of mip Mip of texture Texture as the tests write it, Bytes long: a hash of (texture, mip, row) then a byte
+// sequence along the row with no short period, so a write of the wrong source, mip, rows or offset shows; never 0, so a
+// texel never written (0) shows too. Cheap enough for 16 MiB mips.
+void FillRow (uint8* Out, uint32 Texture, uint32 Mip, uint32 Row, uint32 Bytes)
+{
+	uint32 seed = (Texture + 1u) * 0x9E3779B1u ^ (Mip + 1u) * 0x85EBCA77u ^ (Row + 1u) * 0xC2B2AE3Du;
+	seed ^= seed >> 15u;
+	seed *= 0x2C1B3C6Du;
+	seed ^= seed >> 12u;
+	for (uint32 x = 0u; x < Bytes; ++x)
+	{
+		Out[x] = static_cast<uint8>((seed + x * 0x9Du + (x >> 8u) * 0x3Bu) | 1u);
+	}
+}
+
+/**
+ * A Width x Height RGBA8 texture of its full mip chain in COMMON on Device: GpuTestSupport's CIoTestTexture on the I/O test
+ * device, else the exported functions (the hardware adapter). Id names its texels (FillRow).
+ */
+class CTestTexture
+{
+public:
+	CTestTexture (void* Device, uint32 InId, uint32 InWidth, uint32 InHeight, uint32 InMips = 0u)
+		: Id(InId), Width(InWidth), Height(InHeight), Mips(InMips != 0u ? InMips : assets::ComputeTextureMipCount(InWidth, InHeight))
+	{
+		if (Device == gputest::GetIoTestDevice())
+		{
+			Io = std::make_unique<gputest::CIoTestTexture>(Width, Height, Mips);
+		}
+		else
+		{
+			Raw = gputest::CreateIoTestTextureOn(Device, Width, Height, Mips, &Error);
+		}
+	}
+
+	~CTestTexture ()
+	{
+		gputest::ReleaseIoTestTexture(Raw);
+	}
+
+	CTestTexture (const CTestTexture&) = delete;
+	CTestTexture& operator= (const CTestTexture&) = delete;
+
+	[[nodiscard]] void* GetNative () const { return Io ? Io->GetNative() : Raw; }
+
+	bool ReadBack (uint32 Mip, const platform::SNativeFence& Fence, std::vector<uint8>& Out, FString* OutError)
+	{
+		return Io ? Io->ReadBackMip(Mip, Fence, Out, OutError) : gputest::ReadBackIoTestTextureMip(Raw, Mip, Fence, Out, OutError);
+	}
+
+	const uint32 Id;
+	const uint32 Width;
+	const uint32 Height;
+	const uint32 Mips;
+	FString Error;
+
+private:
+	std::unique_ptr<gputest::CIoTestTexture> Io;
+	void* Raw = nullptr;
+};
+
+// A write of mips [First, First + Count) of Texture as one range (MULTIPLE_SUBRESOURCES_RANGE): Source gets the range's
+// footprint layout, its padding 0xCD.
+SIoRead MakeRangeWrite (const CTestTexture& Texture, uint32 First, uint32 Count, std::vector<uint8>& Source, uint64 CancelTag = 0u)
+{
+	std::vector<assets::STextureFootprint> footprints(Count);
+	const uint64 total = assets::ComputeTextureFootprints(Texture.Width, Texture.Height, First, Count, footprints);
+	Source.assign(static_cast<size_t>(total), 0xCDu);
+	for (uint32 i = 0u; i < Count; ++i)
+	{
+		const assets::STextureFootprint& footprint = footprints[i];
+		for (uint32 row = 0u; row < footprint.RowCount; ++row)
+		{
+			FillRow(Source.data() + footprint.Offset + static_cast<uint64>(row) * footprint.RowPitch, Texture.Id, First + i, row, footprint.RowBytes);
+		}
+	}
+	SIoRead write;
+	write.SourceMemory = Source.data();
+	write.Size = static_cast<uint32>(total);
+	write.RawSize = write.Size;
+	write.NativeResource = Texture.GetNative();
+	write.FirstSubresource = static_cast<uint16>(First);
+	write.SubresourceCount = static_cast<uint16>(Count);
+	write.CancelTag = CancelTag;
+	return write;
+}
+
+// A write of rows [Top, Bottom) of mip Mip of Texture (TEXTURE_REGION, a band): its rows at the mip's pitch, the last
+// unpadded, whether or not they are inside the mip (a bad band's are not).
+SIoRead MakeBandWrite (const CTestTexture& Texture, uint32 Mip, uint32 Top, uint32 Bottom, std::vector<uint8>& Source, uint64 CancelTag = 0u)
+{
+	assets::STextureFootprint footprint;
+	(void)assets::ComputeTextureFootprints(Texture.Width, Texture.Height, Mip, 1u, std::span<assets::STextureFootprint>(&footprint, 1u));
+	const uint64 bytes = assets::GetTextureRowsBytes(footprint.RowPitch, footprint.RowBytes, Bottom - Top);
+	Source.assign(static_cast<size_t>(bytes), 0xCDu);
+	for (uint32 row = Top; row < Bottom; ++row)
+	{
+		FillRow(Source.data() + static_cast<size_t>(row - Top) * footprint.RowPitch, Texture.Id, Mip, row, footprint.RowBytes);
+	}
+	SIoRead write;
+	write.SourceMemory = Source.data();
+	write.Size = static_cast<uint32>(bytes);
+	write.RawSize = write.Size;
+	write.NativeResource = Texture.GetNative();
+	write.FirstSubresource = static_cast<uint16>(Mip);
+	write.SubresourceCount = 1u;
+	write.RegionTop = Top;
+	write.RegionBottom = Bottom;
+	write.CancelTag = CancelTag;
+	return write;
+}
+
+// Mip of Texture as FillRow writes it: tight rows.
+std::vector<uint8> ExpectedMip (const CTestTexture& Texture, uint32 Mip)
+{
+	const uint32 width = std::max(Texture.Width >> Mip, 1u);
+	const uint32 height = std::max(Texture.Height >> Mip, 1u);
+	std::vector<uint8> bytes(static_cast<size_t>(width) * 4u * height);
+	for (uint32 row = 0u; row < height; ++row)
+	{
+		FillRow(bytes.data() + static_cast<size_t>(row) * width * 4u, Texture.Id, Mip, row, width * 4u);
+	}
+	return bytes;
+}
+
+// Whether mips [First, First + Count) of Texture read back as written, after Fence; names the first wrong byte.
+::testing::AssertionResult ReadsBackAsWritten (CTestTexture& Texture, const platform::SNativeFence& Fence, uint32 First, uint32 Count)
+{
+	for (uint32 mip = First; mip < First + Count; ++mip)
+	{
+		std::vector<uint8> bytes;
+		FString error;
+		if (!Texture.ReadBack(mip, Fence, bytes, &error))
+		{
+			return ::testing::AssertionFailure() << "texture " << Texture.Id << " mip " << mip << ": " << error.CStr();
+		}
+		const std::vector<uint8> expected = ExpectedMip(Texture, mip);
+		if (bytes.size() != expected.size())
+		{
+			return ::testing::AssertionFailure() << "texture " << Texture.Id << " mip " << mip << ": " << bytes.size() << " bytes, not " << expected.size();
+		}
+		const auto wrong = std::mismatch(bytes.begin(), bytes.end(), expected.begin());
+		if (wrong.first != bytes.end())
+		{
+			return ::testing::AssertionFailure() << "texture " << Texture.Id << " (" << Texture.Width << "x" << Texture.Height << ") mip " << mip
+				<< ": byte " << (wrong.first - bytes.begin()) << " is " << uint32(*wrong.first) << ", not " << uint32(*wrong.second);
+		}
+	}
+	return ::testing::AssertionSuccess();
+}
+
+/**
+ * The GPU writes' sink: each report with what GetGpuFence answered for its batch at that moment and the fence's completed
+ * value then (decision 9: a GPU batch is reported only once its fence reached the batch's value). A report of a batch
+ * with a fence that had not reached its value is a violation. Notifies under its lock (CRecordingSink's reason).
+ */
+class CGpuSink final : public platform::IIoCompletionSink
+{
+public:
+	struct SReport
+	{
+		uint64 Batch = 0u;
+		SIoGroupStatus Status;
+		bool bFence = false;
+		platform::SNativeFence Fence;
+		uint64 Completed = 0u;
+		uint32 Call = 0u;
+	};
+
+	// bFakeFences: Backend is a CFakeIoBackend, whose fences are SFakeGpuFence objects, not native ones.
+	explicit CGpuSink (const IIoBackend& InBackend, bool bInFakeFences = false)
+		: Backend(InBackend), bFakeFences(bInFakeFences)
+	{}
+
+	void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Groups) override
+	{
+		platform::SNativeFence fence;
+		const bool bFence = Backend.GetGpuFence(Batch, fence);
+		const uint64 completed = !bFence ? 0u : bFakeFences ? test::GetFakeFenceCompletedValue(fence) : gputest::GetNativeFenceCompletedValue(fence);
+		const std::lock_guard lock(Mutex);
+		++Calls;
+		for (const SIoGroupStatus& status : Groups)
+		{
+			Reports.push_back(SReport { Batch.Value, status, bFence, fence, completed, Calls });
+			FencedReports += bFence ? 1u : 0u;
+			Violations += bFence && completed < fence.Value ? 1u : 0u;
+		}
+		Changed.notify_all();
+	}
+
+	bool WaitFor (size_t Count, std::chrono::milliseconds Timeout = std::chrono::seconds(60))
+	{
+		std::unique_lock lock(Mutex);
+		return Changed.wait_for(lock, Timeout, [&] { return Reports.size() >= Count; });
+	}
+
+	size_t GetCount ()
+	{
+		const std::lock_guard lock(Mutex);
+		return Reports.size();
+	}
+
+	std::vector<SReport> GetReports ()
+	{
+		const std::lock_guard lock(Mutex);
+		return Reports;
+	}
+
+	// Batch's reports in group order.
+	std::vector<SReport> Of (HIoBatch Batch)
+	{
+		std::vector<SReport> reports;
+		{
+			const std::lock_guard lock(Mutex);
+			std::copy_if(Reports.begin(), Reports.end(), std::back_inserter(reports), [&] (const SReport& Report) { return Report.Batch == Batch.Value; });
+		}
+		std::sort(reports.begin(), reports.end(), [] (const SReport& A, const SReport& B) { return A.Status.Group < B.Status.Group; });
+		return reports;
+	}
+
+	uint32 GetViolations ()
+	{
+		const std::lock_guard lock(Mutex);
+		return Violations;
+	}
+
+	uint32 GetFencedReports ()
+	{
+		const std::lock_guard lock(Mutex);
+		return FencedReports;
+	}
+
+private:
+	const IIoBackend& Backend;
+	const bool bFakeFences;
+	std::mutex Mutex;
+	std::condition_variable Changed;
+	std::vector<SReport> Reports;
+	uint32 Calls = 0u;
+	uint32 FencedReports = 0u;
+	uint32 Violations = 0u;
+};
+
+/**
+ * Declared after everything a test's GPU batches read, write or report to - their sources, their textures and their sink
+ * - so that on every way out of the test, a failed ASSERT or a timed-out wait included, the backend goes first: its
+ * destructor reports every batch (a GPU batch after GpuDrainTimeout at most) to a sink still alive, and DirectStorage
+ * never reads a freed source or writes a released texture. A backend the test reset already is left alone; Dismiss keeps
+ * it for a later scope.
+ */
+class CBackendFirst
+{
+public:
+	explicit CBackendFirst (std::unique_ptr<IIoBackend>& InBackend) noexcept
+		: Backend(&InBackend)
+	{}
+
+	~CBackendFirst ()
+	{
+		if (Backend != nullptr)
+		{
+			Backend->reset();
+		}
+	}
+
+	CBackendFirst (const CBackendFirst&) = delete;
+	CBackendFirst& operator= (const CBackendFirst&) = delete;
+
+	void Dismiss () noexcept { Backend = nullptr; }
+
+private:
+	std::unique_ptr<IIoBackend>* Backend;
+};
+
+// DirectStorage's error-record lines (RetrieveErrorRecords) in a capture: none is expected where every write is valid.
+uint32 CountDirectStorageErrors (const test::CLogCapture& Capture)
+{
+	uint32 count = 0u;
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		count += entry.Line.Contains("request(s) failed") || entry.Line.Contains("command(s) failed") ? 1u : 0u;
+	}
+	return count;
+}
+
+// The I/O test device (WARP, D8's probe), or a test failure naming why it is missing.
+void* IoTestDevice ()
+{
+	FString error;
+	void* const device = gputest::GetIoTestDevice(&error);
+	EXPECT_NE(device, nullptr) << error.CStr();
+	EXPECT_FALSE(gputest::IsIoTestDeviceHardware()) << "D8's probe found DirectStorage 1.3.0 takes WARP";
+	return device;
+}
+
+// FRT_GPU_TESTS=1: the hardware adapter's tests run (verify's Core-Test GPU tests step, under the GPU lock; decision 40).
+bool AreGpuTestsOn ()
+{
+	const std::optional<FString> value = platform::GetEnvironmentValue("FRT_GPU_TESTS");
+	return value.has_value() && FStringView(*value) == FStringView("1");
+}
+
+/**
+ * Issues GPU batches of random sizes on Device (1 to 3 textures each, every mip its own write, one group a texture; a
+ * side up to MaxSide, or one batch in eight up to LargeSide; Normal or High at random), as frames would: after each issue it
+ * publishes as the GpuTextures pool will - the unpublished batches in issue order, stopping at the first not yet reported -
+ * checking at each publication that the batch's fence is reached, and reads the first and last mip of every texture of
+ * one published batch in five back. Every report is counted against its fence by the sink. Returns how many batches were reported after a batch issued
+ * after them.
+ */
+uint32 RunGpuBatches (void* Device, uint32 Batches, uint32 MaxSide, uint32 LargeSide, uint64 Seed)
+{
+	std::unique_ptr<IIoBackend> backend;
+	{
+		FString error;
+		backend = platform::CreateHostIoBackend(DevHostDesc(), &error);
+		EXPECT_NE(backend, nullptr) << error.CStr();
+		if (backend == nullptr)
+		{
+			return 0u;
+		}
+	}
+	test::CLogCapture capture;
+	backend->AttachGpuDevice(Device);
+	CGpuSink sink(*backend);
+	std::mt19937_64 random(Seed);
+	struct SIssued
+	{
+		HIoBatch Batch;
+		uint32 Groups = 0u;
+		std::vector<std::unique_ptr<CTestTexture>> Textures;
+		std::deque<std::vector<uint8>> Sources;
+	};
+	std::deque<SIssued> unpublished;
+	CBackendFirst backendFirst(backend);
+	std::vector<uint64> issueOrder;
+	std::vector<uint64> publishOrder;
+	uint32 nextTexture = 0u;
+	size_t groupsIssued = 0u;
+	const auto publish = [&] ()
+	{
+		while (!unpublished.empty() && sink.Of(unpublished.front().Batch).size() == unpublished.front().Groups)
+		{
+			SIssued& front = unpublished.front();
+			platform::SNativeFence fence;
+			EXPECT_TRUE(backend->GetGpuFence(front.Batch, fence)) << "batch " << front.Batch.Value;
+			EXPECT_GE(gputest::GetNativeFenceCompletedValue(fence), fence.Value) << "batch " << front.Batch.Value << ": published before its fence";
+			for (const CGpuSink::SReport& report : sink.Of(front.Batch))
+			{
+				EXPECT_FALSE(report.Status.bFailed) << "batch " << front.Batch.Value << " group " << report.Status.Group;
+			}
+			if (publishOrder.size() % 5u == 0u)
+			{
+				for (std::unique_ptr<CTestTexture>& texture : front.Textures)
+				{
+					EXPECT_TRUE(ReadsBackAsWritten(*texture, fence, 0u, 1u));
+					EXPECT_TRUE(ReadsBackAsWritten(*texture, fence, texture->Mips - 1u, 1u));
+				}
+			}
+			publishOrder.push_back(front.Batch.Value);
+			unpublished.pop_front();
+		}
+	};
+	for (uint32 b = 0u; b < Batches; ++b)
+	{
+		SIssued& issued = unpublished.emplace_back();
+		std::vector<SIoRead> writes;
+		std::vector<uint32> groupEnds;
+		const uint32 side = random() % 8u == 0u ? LargeSide : MaxSide;
+		const uint32 textures = 1u + static_cast<uint32>(random() % 3u);
+		for (uint32 t = 0u; t < textures; ++t)
+		{
+			const uint32 width = 1u + static_cast<uint32>(random() % side);
+			const uint32 height = 1u + static_cast<uint32>(random() % side);
+			CTestTexture& texture = *issued.Textures.emplace_back(std::make_unique<CTestTexture>(Device, nextTexture++, width, height));
+			EXPECT_NE(texture.GetNative(), nullptr) << texture.Error.CStr();
+			for (uint32 mip = 0u; mip < texture.Mips; ++mip)
+			{
+				writes.push_back(MakeRangeWrite(texture, mip, 1u, issued.Sources.emplace_back()));
+			}
+			groupEnds.push_back(static_cast<uint32>(writes.size()));
+		}
+		issued.Groups = textures;
+		groupsIssued += textures;
+		const platform::EIoPriority priority = random() % 2u == 0u ? platform::EIoPriority::Normal : platform::EIoPriority::High;
+		issued.Batch = backend->Issue(writes, groupEnds, priority, sink);
+		issueOrder.push_back(issued.Batch.Value);
+		publish();
+	}
+	EXPECT_TRUE(sink.WaitFor(groupsIssued)) << sink.GetCount() << " of " << groupsIssued << " groups reported";
+	publish();
+	EXPECT_TRUE(unpublished.empty());
+	EXPECT_EQ(publishOrder, issueOrder) << "published in issue order";
+
+	// Every group exactly once; every report saw its batch's fence reached.
+	const std::vector<CGpuSink::SReport> reports = sink.GetReports();
+	EXPECT_EQ(reports.size(), groupsIssued);
+	EXPECT_EQ(sink.GetFencedReports(), groupsIssued);
+	EXPECT_EQ(sink.GetViolations(), 0u) << "a GPU batch was reported before its fence reached its value";
+	uint32 lateReports = 0u;
+	uint64 latest = 0u;
+	for (const CGpuSink::SReport& report : reports)
+	{
+		lateReports += report.Batch < latest ? 1u : 0u;
+		latest = std::max(latest, report.Batch);
+	}
+	backend->AttachGpuDevice(nullptr);
+	const platform::SIoBackendStats stats = backend->GetStats();
+	EXPECT_EQ(stats.GroupsFailed, 0u);
+	EXPECT_EQ(stats.GroupsInFlight, 0u);
+	EXPECT_EQ(stats.ReadsInFlight, 0u);
+	backend.reset();
+	EXPECT_EQ(CountDirectStorageErrors(capture), 0u);
+	std::printf("[          ] %u batches, %zu textures, %u reported after a later-issued batch, %u fenced reports, %u before their fence\n",
+		Batches, groupsIssued, lateReports, sink.GetFencedReports(), sink.GetViolations());
+	return lateReports;
+}
+
+/**
+ * A batch of three groups on Device whose middle group writes a band past its subresource: that group fails alone, without
+ * the refusal flag and with one line naming the rows, before DirectStorage sees it - which would fail every later GPU write
+ * on the device (D8's probe) - so its neighbours land and read back equal, DirectStorage logs no error record, and the
+ * next batch, the middle texture written whole, lands too. A write of the wrong size fails the same way.
+ */
+void RunBadBand (void* Device)
+{
+	std::unique_ptr<IIoBackend> backend;
+	{
+		FString error;
+		backend = platform::CreateHostIoBackend(DevHostDesc(), &error);
+		ASSERT_NE(backend, nullptr) << error.CStr();
+	}
+	test::CLogCapture capture;
+	backend->AttachGpuDevice(Device);
+	CTestTexture first(Device, 1u, 256u, 256u);
+	CTestTexture middle(Device, 2u, 256u, 256u);
+	CTestTexture last(Device, 3u, 256u, 256u);
+	ASSERT_TRUE(first.GetNative() != nullptr && middle.GetNative() != nullptr && last.GetNative() != nullptr);
+	std::deque<std::vector<uint8>> sources;
+	std::vector<SIoRead> writes;
+	writes.push_back(MakeRangeWrite(first, 0u, first.Mips, sources.emplace_back()));
+	writes.push_back(MakeBandWrite(middle, 1u, 32u, 160u, sources.emplace_back()));   // mip 1 has 128 rows
+	writes.push_back(MakeRangeWrite(last, 0u, last.Mips, sources.emplace_back()));
+	const uint32 groupEnds[] = { 1u, 2u, 3u };
+	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
+	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
+	ASSERT_TRUE(sink.WaitFor(3u));
+	const std::vector<CGpuSink::SReport> reports = sink.Of(batch);
+	ASSERT_EQ(reports.size(), 3u);
+	EXPECT_FALSE(reports[0].Status.bFailed);
+	EXPECT_TRUE(reports[1].Status.bFailed);
+	EXPECT_FALSE(reports[1].Status.bRefused) << "a bad band is the caller's error, not a write the backend never takes";
+	EXPECT_EQ(reports[1].Status.FirstFailure, 1u);
+	EXPECT_FALSE(reports[2].Status.bFailed);
+	EXPECT_EQ(reports[0].Call, reports[2].Call) << "a GPU batch reports whole";
+	platform::SNativeFence fence;
+	ASSERT_TRUE(backend->GetGpuFence(batch, fence));
+	EXPECT_TRUE(ReadsBackAsWritten(first, fence, 0u, first.Mips));
+	EXPECT_TRUE(ReadsBackAsWritten(last, fence, 0u, last.Mips));
+
+	// The next batch lands: the bad band never reached DirectStorage. Its second group writes the wrong size.
+	std::vector<SIoRead> again;
+	again.push_back(MakeRangeWrite(middle, 0u, middle.Mips, sources.emplace_back()));
+	SIoRead wrongSize = MakeRangeWrite(first, 0u, 1u, sources.emplace_back());
+	wrongSize.Size -= 4u;
+	wrongSize.RawSize = wrongSize.Size;
+	again.push_back(wrongSize);
+	const uint32 againEnds[] = { 1u, 2u };
+	const HIoBatch next = backend->Issue(again, againEnds, platform::EIoPriority::Normal, sink);
+	ASSERT_TRUE(sink.WaitFor(5u));
+	const std::vector<CGpuSink::SReport> nextReports = sink.Of(next);
+	ASSERT_EQ(nextReports.size(), 2u);
+	EXPECT_FALSE(nextReports[0].Status.bFailed);
+	EXPECT_TRUE(nextReports[1].Status.bFailed && !nextReports[1].Status.bRefused);
+	ASSERT_TRUE(backend->GetGpuFence(next, fence));
+	EXPECT_TRUE(ReadsBackAsWritten(middle, fence, 0u, middle.Mips));
+	EXPECT_EQ(sink.GetViolations(), 0u);
+	backend->AttachGpuDevice(nullptr);
+	backend.reset();
+
+	uint32 named = 0u;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		named += entry.Line.Contains("rows [32, 160) of subresource 1, which has 128") ? 1u : 0u;
+	}
+	EXPECT_EQ(named, 1u) << "the bad band is logged once, naming its rows";
+	EXPECT_EQ(CountDirectStorageErrors(capture), 0u) << "DirectStorage never saw a bad request";
+}
+
+constexpr FStringLiteral RemovedDeviceChildMode = "dstorage-removed-device";
+
+/**
+ * The removed-device child (a process of its own: removing the WARP device removes it for the whole process): four 16 MiB
+ * writes on the WARP device's Normal queue, which a first small batch made, the device removed right after their Issue.
+ * Prints one line - whether the batch reported within 30 s, after how long, its groups, how many failed, how many reports
+ * saw the fence at UINT64_MAX, and in how many sink calls - then lets the backend go.
+ */
+int RunRemovedDeviceChild (std::span<const FString> /*Arguments*/)
+{
+	FString error;
+	void* const device = gputest::GetIoTestDevice(&error);
+	std::unique_ptr<IIoBackend> backend = device != nullptr ? platform::CreateHostIoBackend(DevHostDesc(), &error) : nullptr;
+	if (backend == nullptr)
+	{
+		WriteOutput(FString::Format("error=no WARP device or backend: {}\n", error));
+		return 1;
+	}
+	backend->AttachGpuDevice(device);
+	std::vector<std::unique_ptr<CTestTexture>> textures;
+	std::deque<std::vector<uint8>> sources;
+	std::vector<SIoRead> writes;
+	std::vector<uint32> groupEnds;
+	for (uint32 t = 0u; t < 4u; ++t)
+	{
+		CTestTexture& texture = *textures.emplace_back(std::make_unique<CTestTexture>(device, 80u + t, 2048u, 2048u, 1u));
+		writes.push_back(MakeRangeWrite(texture, 0u, 1u, sources.emplace_back()));
+		groupEnds.push_back(static_cast<uint32>(writes.size()));
+	}
+	CTestTexture first(device, 84u, 4u, 4u, 1u);
+	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
+	const SIoRead firstWrite = MakeRangeWrite(first, 0u, 1u, sources.emplace_back());
+	const uint32 firstEnd[] = { 1u };
+	(void)backend->Issue(std::span<const SIoRead>(&firstWrite, 1u), firstEnd, platform::EIoPriority::Normal, sink);
+	if (!sink.WaitFor(1u))
+	{
+		WriteOutput(FString("error=the first batch never reported\n"));
+		return 1;
+	}
+	const auto start = std::chrono::steady_clock::now();
+	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
+	if (!gputest::RemoveIoTestDevice(device))
+	{
+		WriteOutput(FString("error=RemoveIoTestDevice could not remove the device\n"));
+		return 1;
+	}
+	const bool bReported = sink.WaitFor(1u + groupEnds.size(), std::chrono::seconds(30));
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+	uint32 failed = 0u;
+	uint32 removedFence = 0u;
+	std::vector<uint32> calls;
+	const std::vector<CGpuSink::SReport> reports = sink.Of(batch);
+	for (const CGpuSink::SReport& report : reports)
+	{
+		failed += report.Status.bFailed ? 1u : 0u;
+		removedFence += report.bFence && report.Completed == UINT64_MAX ? 1u : 0u;
+		if (std::find(calls.begin(), calls.end(), report.Call) == calls.end())
+		{
+			calls.push_back(report.Call);
+		}
+	}
+	WriteOutput(FString::Format("removed reported={} ms={} groups={} failed={} removedfence={} calls={}\n", bReported ? 1 : 0, ms,
+		reports.size(), failed, removedFence, calls.size()));
+	return 0;
+}
+
+const bool bRemovedDeviceChildRegistered = test::RegisterChildMode(RemovedDeviceChildMode, &RunRemovedDeviceChild);
+}
+
+
+// A memory-source write of a 256x256 RGBA8 mip chain - mip 0 as two bands (TEXTURE_REGION), mip 1 as a chunk of its own,
+// mips 2-8 as one tail range (MULTIPLE_SUBRESOURCES_RANGE) - and of a 200x72 chain mip by mip, one group each, in one batch:
+// both groups reported in one call once the batch's fence reached its value, every mip of both reads back equal to its
+// source rows, and the fence goes with the GPU queues at the detach.
+TEST_F(DirectStorageIoBackendTest, AMemorySourceWriteOfAMipChainLandsInItsTextureAndReadsBackEqualOnceItsFenceIsReached)
+{
+	void* const device = IoTestDevice();
+	ASSERT_NE(device, nullptr);
+	test::CLogCapture capture;
+	std::unique_ptr<IIoBackend> backend = CreateBackend();
+	ASSERT_NE(backend, nullptr);
+	backend->AttachGpuDevice(device);
+	CTestTexture chain(device, 10u, 256u, 256u);
+	CTestTexture odd(device, 11u, 200u, 72u);
+	ASSERT_EQ(chain.Mips, 9u);
+	ASSERT_TRUE(chain.GetNative() != nullptr && odd.GetNative() != nullptr);
+	std::deque<std::vector<uint8>> sources;
+	std::vector<SIoRead> writes;
+	writes.push_back(MakeBandWrite(chain, 0u, 0u, 128u, sources.emplace_back(), 7u));
+	writes.push_back(MakeBandWrite(chain, 0u, 128u, 256u, sources.emplace_back(), 7u));
+	writes.push_back(MakeRangeWrite(chain, 1u, 1u, sources.emplace_back(), 7u));
+	writes.push_back(MakeRangeWrite(chain, 2u, 7u, sources.emplace_back(), 7u));
+	std::vector<uint32> groupEnds = { static_cast<uint32>(writes.size()) };
+	for (uint32 mip = 0u; mip < odd.Mips; ++mip)
+	{
+		writes.push_back(MakeRangeWrite(odd, mip, 1u, sources.emplace_back(), 8u));
+	}
+	groupEnds.push_back(static_cast<uint32>(writes.size()));
+	uint64 bytes = 0u;
+	for (const SIoRead& write : writes)
+	{
+		bytes += write.Size;
+	}
+
+	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
+	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
+	ASSERT_TRUE(sink.WaitFor(2u));
+	const std::vector<CGpuSink::SReport> reports = sink.Of(batch);
+	ASSERT_EQ(reports.size(), 2u);
+	for (const CGpuSink::SReport& report : reports)
+	{
+		EXPECT_FALSE(report.Status.bFailed) << "group " << report.Status.Group;
+		EXPECT_TRUE(report.bFence);
+		EXPECT_GE(report.Completed, report.Fence.Value) << "reported before its fence reached the batch's value";
+		EXPECT_EQ(report.Call, 1u) << "a GPU batch reports whole, in one call";
+	}
+	platform::SNativeFence fence;
+	ASSERT_TRUE(backend->GetGpuFence(batch, fence)) << "still answered after the report, for the pool's publication";
+	EXPECT_EQ(fence.Fence, reports[0].Fence.Fence);
+	EXPECT_EQ(fence.Value, reports[0].Fence.Value);
+	EXPECT_TRUE(ReadsBackAsWritten(chain, fence, 0u, chain.Mips));
+	EXPECT_TRUE(ReadsBackAsWritten(odd, fence, 0u, odd.Mips));
+	const platform::SIoBackendStats stats = backend->GetStats();
+	EXPECT_EQ(stats.BytesRead, bytes);
+	EXPECT_EQ(stats.GroupsFailed, 0u);
+	EXPECT_EQ(stats.ReadsInFlight, 0u);
+	EXPECT_EQ(stats.GroupsInFlight, 0u);
+	backend->AttachGpuDevice(nullptr);
+	EXPECT_FALSE(backend->GetGpuFence(batch, fence)) << "the fences go with the GPU queues";
+	backend.reset();
+	EXPECT_EQ(CountDirectStorageErrors(capture), 0u);
+}
+
+// Decision 9 and 7's publication rule: a hundred batches of random sizes (one in eight with sides up to 600) at Normal and
+// High, published as the pool will - in issue order, each only once reported and its fence reached - the first and last
+// mip of one batch in five read back equal, and the sink saw every fence reached. Seed 8, printed with the count of reports
+// that came after a later-issued batch's, which must not be 0: the run must have held a reported batch for an earlier one.
+TEST_F(DirectStorageIoBackendTest, AHundredGpuBatchesOfRandomSizesPublishInIssueOrderWhateverOrderTheyReportIn)
+{
+	void* const device = IoTestDevice();
+	ASSERT_NE(device, nullptr);
+	// The publication rule is only exercised when some batch reports before one issued earlier, held until that one
+	// reports (the two priorities' queues complete in no common order: 17 to 88 such reports of 201 in 20 runs here).
+	EXPECT_GT(RunGpuBatches(device, 100u, 96u, 600u, 8u), 0u) << "every batch reported in issue order: nothing was held";
+}
+
+// A cancelled write (decision 16's cancel tags) fails its group alone and its source stays the caller's until its batch
+// reported: overwritten with 0xEE as soon as the report is in, the texture holds the source's texels or zeros, never 0xEE.
+// The cancel reaches the group's mark, never DirectStorage's GPU queue (see "Groups and cancel" in the backend), so the write
+// lands whole when it was on the queue and not at all when it was still waiting: never in part. The other groups land.
+// 16 MiB writes, issued once a first batch has made the Normal GPU queue, so the writes are on it when the cancel comes.
+TEST_F(DirectStorageIoBackendTest, ACancelledGpuWriteFailsItsGroupAloneAndItsSourceStaysTheCallersUntilItsBatchReported)
+{
+	void* const device = IoTestDevice();
+	ASSERT_NE(device, nullptr);
+	test::CLogCapture capture;
+	std::unique_ptr<IIoBackend> backend = CreateBackend();
+	ASSERT_NE(backend, nullptr);
+	backend->AttachGpuDevice(device);
+	std::vector<std::unique_ptr<CTestTexture>> textures;
+	std::deque<std::vector<uint8>> sources;
+	std::vector<SIoRead> writes;
+	std::vector<uint32> groupEnds;
+	for (uint32 t = 0u; t < 3u; ++t)
+	{
+		CTestTexture& texture = *textures.emplace_back(std::make_unique<CTestTexture>(device, 20u + t, 2048u, 2048u, 1u));
+		ASSERT_NE(texture.GetNative(), nullptr);
+		writes.push_back(MakeRangeWrite(texture, 0u, 1u, sources.emplace_back(), 100u + t));
+		groupEnds.push_back(static_cast<uint32>(writes.size()));
+	}
+	ASSERT_EQ(writes[1].Size, 16u << 20u);
+	CTestTexture first(device, 23u, 4u, 4u, 1u);
+	ASSERT_NE(first.GetNative(), nullptr);
+	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
+	// The queue first: the I/O thread makes it at its first GPU batch, which takes longer than the wait below.
+	const SIoRead firstWrite = MakeRangeWrite(first, 0u, 1u, sources.emplace_back());
+	const uint32 firstEnd[] = { 1u };
+	(void)backend->Issue(std::span<const SIoRead>(&firstWrite, 1u), firstEnd, platform::EIoPriority::Normal, sink);
+	ASSERT_TRUE(sink.WaitFor(1u));
+	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
+	std::this_thread::sleep_for(std::chrono::milliseconds(2));   // the writes are on the queue, the 16 MiB copies under way
+	backend->Cancel(~0ull, 101u);
+	ASSERT_TRUE(sink.WaitFor(4u));
+	std::fill(sources[1].begin(), sources[1].end(), uint8 { 0xEEu });   // the caller's again: the backend reads it no more
+	const std::vector<CGpuSink::SReport> reports = sink.Of(batch);
+	ASSERT_EQ(reports.size(), 3u);
+	EXPECT_FALSE(reports[0].Status.bFailed);
+	EXPECT_TRUE(reports[1].Status.bFailed);
+	EXPECT_FALSE(reports[1].Status.bRefused);
+	EXPECT_EQ(reports[1].Status.FirstFailure, 1u);
+	EXPECT_FALSE(reports[2].Status.bFailed);
+	// The cancelled group too was reported with its batch, in the one call that came once the fence was reached: never
+	// at the cancel, never before DirectStorage was done with its source.
+	for (const CGpuSink::SReport& report : reports)
+	{
+		EXPECT_TRUE(report.bFence && report.Completed >= report.Fence.Value) << "group " << report.Status.Group << " reported before its fence";
+		EXPECT_EQ(report.Call, reports[0].Call) << "group " << report.Status.Group << " reported apart from its batch";
+	}
+	EXPECT_EQ(sink.GetViolations(), 0u);
+	platform::SNativeFence fence;
+	ASSERT_TRUE(backend->GetGpuFence(batch, fence));
+	EXPECT_TRUE(ReadsBackAsWritten(*textures[0], fence, 0u, 1u));
+	EXPECT_TRUE(ReadsBackAsWritten(*textures[2], fence, 0u, 1u));
+	std::vector<uint8> cancelled;
+	FString error;
+	ASSERT_TRUE(textures[1]->ReadBack(0u, fence, cancelled, &error)) << error.CStr();
+	const std::vector<uint8> expected = ExpectedMip(*textures[1], 0u);
+	size_t landed = 0u;
+	size_t zeros = 0u;
+	size_t other = 0u;
+	for (size_t i = 0u; i < cancelled.size(); ++i)
+	{
+		landed += cancelled[i] == expected[i] ? 1u : 0u;
+		zeros += cancelled[i] == 0u ? 1u : 0u;
+		other += cancelled[i] != expected[i] && cancelled[i] != 0u ? 1u : 0u;
+	}
+	EXPECT_EQ(other, 0u) << "a byte the caller wrote after the report reached the texture";
+	EXPECT_TRUE(landed == cancelled.size() || zeros == cancelled.size()) << landed << " bytes landed: a GPU write ran in part";
+	std::printf("[          ] the cancelled 16 MiB write: %zu bytes landed, %zu still zero\n", landed, zeros);
+	backend->AttachGpuDevice(nullptr);
+	backend.reset();
+	EXPECT_EQ(CountDirectStorageErrors(capture), 0u);
+}
+
+// A GPU batch of more groups than a queue's status ring holds (DSTORAGE_MAX_QUEUE_CAPACITY, 8192): the pool issues one
+// group per texture in a tick, and a ring the batch filled with its own first groups could never take its last group and
+// signal, so the batch never reported. 8448 one-row bands of one 64x8448 texture, one group each: every group reported,
+// in one call once the fence was reached, and every row read back as written.
+TEST_F(DirectStorageIoBackendTest, AGpuBatchOfMoreGroupsThanTheStatusRingHoldsReportsWholeOnceEveryGroupLanded)
+{
+	void* const device = IoTestDevice();
+	ASSERT_NE(device, nullptr);
+	test::CLogCapture capture;
+	std::unique_ptr<IIoBackend> backend = CreateBackend();
+	ASSERT_NE(backend, nullptr);
+	backend->AttachGpuDevice(device);
+	constexpr uint32 Rows = 8192u + 256u;
+	CTestTexture texture(device, 70u, 64u, Rows, 1u);
+	ASSERT_NE(texture.GetNative(), nullptr) << texture.Error.CStr();
+	std::deque<std::vector<uint8>> sources;
+	std::vector<SIoRead> writes;
+	std::vector<uint32> groupEnds;
+	for (uint32 row = 0u; row < Rows; ++row)
+	{
+		writes.push_back(MakeBandWrite(texture, 0u, row, row + 1u, sources.emplace_back()));
+		groupEnds.push_back(row + 1u);
+	}
+	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
+	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
+	ASSERT_TRUE(sink.WaitFor(Rows, std::chrono::seconds(30))) << sink.GetCount() << " of " << Rows << " groups reported";
+	const std::vector<CGpuSink::SReport> reports = sink.Of(batch);
+	ASSERT_EQ(reports.size(), Rows);
+	uint32 failed = 0u;
+	for (const CGpuSink::SReport& report : reports)
+	{
+		failed += report.Status.bFailed ? 1u : 0u;
+		EXPECT_EQ(report.Call, reports[0].Call) << "group " << report.Status.Group << " reported apart from its batch";
+	}
+	EXPECT_EQ(failed, 0u);
+	EXPECT_EQ(sink.GetViolations(), 0u);
+	platform::SNativeFence fence;
+	ASSERT_TRUE(backend->GetGpuFence(batch, fence));
+	EXPECT_TRUE(ReadsBackAsWritten(texture, fence, 0u, 1u));
+	backend->AttachGpuDevice(nullptr);
+	backend.reset();
+	EXPECT_EQ(CountDirectStorageErrors(capture), 0u);
+}
+
+// Decision 9's removed device: a GPU batch in flight when its device is removed reports - every group failed, in one
+// call - within the backend's bound, so neither the pool's deterministic wait nor a barrier's drain waits on it for ever.
+// On WARP DirectStorage completes the statuses with DXGI_ERROR_DEVICE_REMOVED at once (about 5 ms, the fence reading
+// UINT64_MAX, printed as removedfence); a device whose statuses never complete is given up GpuDrainTimeout (10 s) after
+// the removal was first seen, inside the 12 s this case allows. In a child process (RunRemovedDeviceChild), about 1.2 s
+// with the WARP device's creation.
+TEST_F(DirectStorageIoBackendTest, AGpuBatchInFlightWhenItsDeviceIsRemovedReportsEveryGroupFailedInOneCall)
+{
+	const FString arguments[] = { FString(test::ChildModeSwitch) + RemovedDeviceChildMode };
+	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(60));
+	ASSERT_EQ(child.ExitCode, 0) << "-1 is the timeout\n" << child.Output.CStr() << child.Errors.CStr();
+	FString line;
+	for (const FStringView text : child.Output.View().Lines())
+	{
+		if (text.TrimEnd().StartsWith("removed "))
+		{
+			line = FString(text.TrimEnd());
+		}
+	}
+	ASSERT_FALSE(line.IsEmpty()) << child.Output.CStr();
+	std::printf("[          ] %s\n", line.CStr());
+	const auto figure = [&] (FStringView Key)
+	{
+		for (const FStringView field : line.View().Split(' '))
+		{
+			if (const SStringSplit pair = field.SplitFirst('='); pair && pair.Left == Key)
+			{
+				return pair.Right.ToUInt64().value_or(~0ull);
+			}
+		}
+		return ~0ull;
+	};
+	EXPECT_EQ(figure("reported"), 1u) << "the batch never reported";
+	EXPECT_LT(figure("ms"), 12000u) << "longer than the backend's bound";
+	EXPECT_EQ(figure("groups"), 4u);
+	EXPECT_EQ(figure("failed"), 4u) << "a group of a removed device's batch did not fail";
+	EXPECT_EQ(figure("calls"), 1u) << "a GPU batch reports whole";
+}
+
+// The readback helper's own failure path (decision 40: every wait bounded, and a failure fails its test alone): a readback
+// whose queue waits for a fence never reached fails after its timeout and retires the device's readback queue, so the
+// next readback fails at once instead of resetting the list still pending or freeing the buffer it writes; once the fence
+// is reached and that list completed, the queue serves again. The timeout is cut to 200 ms for the test.
+TEST_F(DirectStorageIoBackendTest, AReadBackPastItsTimeoutRetiresTheDevicesReadBackQueueUntilItsListCompletes)
+{
+	void* const device = IoTestDevice();
+	ASSERT_NE(device, nullptr);
+	CTestTexture texture(device, 60u, 16u, 16u, 1u);
+	ASSERT_NE(texture.GetNative(), nullptr);
+	gputest::CTestFence fence(device, 0u);
+	ASSERT_TRUE(fence.IsValid());
+	// On every way out: the fence reached, so the stuck list completes and the queue serves the later tests, and the
+	// timeout back at 10 s.
+	struct SRestore
+	{
+		gputest::CTestFence& Fence;
+		~SRestore ()
+		{
+			Fence.Signal(1u);
+			gputest::SetIoTestReadBackTimeout(10000u);
+		}
+	} restore { fence };
+	gputest::SetIoTestReadBackTimeout(200u);
+
+	std::vector<uint8> bytes;
+	FString error;
+	EXPECT_FALSE(texture.ReadBack(0u, fence.At(1u), bytes, &error));
+	EXPECT_TRUE(error.Contains("did not complete in 200 ms")) << error.CStr();
+	error.Clear();
+	EXPECT_FALSE(texture.ReadBack(0u, platform::SNativeFence {}, bytes, &error)) << "a readback reset the list still pending";
+	EXPECT_TRUE(error.Contains("retired")) << error.CStr();
+
+	fence.Signal(1u);
+	bool bServed = false;
+	for (const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10); !bServed && std::chrono::steady_clock::now() < deadline;)
+	{
+		bServed = texture.ReadBack(0u, platform::SNativeFence {}, bytes, &error);
+		if (!bServed)
+		{
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+	}
+	EXPECT_TRUE(bServed) << "the queue still retired after its list completed: " << error.CStr();
+	EXPECT_EQ(bytes, std::vector<uint8>(16u * 16u * 4u, uint8 { 0u })) << "a texture never written reads back as zeros";
+}
+
+// The bad request on the I/O test device (RunBadBand): a band past its subresource fails its group alone, its neighbours
+// land, DirectStorage logs nothing, and the next batch lands.
+TEST_F(DirectStorageIoBackendTest, ABandPastItsSubresourceFailsItsGroupAloneBeforeDirectStorageSeesItAndItsNeighboursLand)
+{
+	void* const device = IoTestDevice();
+	ASSERT_NE(device, nullptr);
+	RunBadBand(device);
+}
+
+// Decision 16 and the device's life: AttachGpuDevice(nullptr) returns only once every GPU batch reported, and the fences
+// go with the queues; GPU writes are refused until a device comes again, then the queues are made anew and write; the
+// destructor reports a GPU batch in flight (failed or written, each group once).
+TEST_F(DirectStorageIoBackendTest, TheDetachWaitsForGpuBatchesAndAReattachMakesTheQueuesAgain)
+{
+	void* const device = IoTestDevice();
+	ASSERT_NE(device, nullptr);
+	std::unique_ptr<IIoBackend> backend = CreateBackend();
+	ASSERT_NE(backend, nullptr);
+	backend->AttachGpuDevice(device);
+	CTestTexture texture(device, 30u, 1024u, 1024u);
+	ASSERT_NE(texture.GetNative(), nullptr);
+	std::deque<std::vector<uint8>> sources;
+	std::vector<SIoRead> writes;
+	for (uint32 mip = 0u; mip < texture.Mips; ++mip)
+	{
+		writes.push_back(MakeRangeWrite(texture, mip, 1u, sources.emplace_back()));
+	}
+	const uint32 groupEnds[] = { 1u, static_cast<uint32>(writes.size()) };
+	CTestTexture again(device, 31u, 64u, 64u);   // written after the re-attach below
+	ASSERT_NE(again.GetNative(), nullptr);
+	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
+	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
+	backend->AttachGpuDevice(nullptr);
+	EXPECT_EQ(sink.GetCount(), 2u) << "the detach returned before its GPU batch reported";
+	for (const CGpuSink::SReport& report : sink.Of(batch))
+	{
+		EXPECT_FALSE(report.Status.bFailed) << "group " << report.Status.Group;
+	}
+	platform::SNativeFence fence;
+	EXPECT_FALSE(backend->GetGpuFence(batch, fence));
+	EXPECT_TRUE(ReadsBackAsWritten(texture, platform::SNativeFence {}, 0u, texture.Mips));
+
+	// No device: refused.
+	const HIoBatch refused = backend->Issue(std::span<const SIoRead>(writes).first(1u), std::span<const uint32>(groupEnds).first(1u),
+		platform::EIoPriority::Normal, sink);
+	ASSERT_TRUE(sink.WaitFor(3u));
+	EXPECT_TRUE(sink.Of(refused).at(0).Status.bRefused);
+
+	// A device again: new queues, and the write lands.
+	backend->AttachGpuDevice(device);
+	std::vector<SIoRead> againWrites = { MakeRangeWrite(again, 0u, again.Mips, sources.emplace_back()) };
+	const uint32 againEnd[] = { 1u };
+	const HIoBatch landed = backend->Issue(againWrites, againEnd, platform::EIoPriority::High, sink);
+	ASSERT_TRUE(sink.WaitFor(4u));
+	EXPECT_FALSE(sink.Of(landed).at(0).Status.bFailed);
+	ASSERT_TRUE(backend->GetGpuFence(landed, fence));
+	EXPECT_TRUE(ReadsBackAsWritten(again, fence, 0u, again.Mips));
+
+	// The destructor with a batch in flight: every group reported once before it returns.
+	const HIoBatch inFlight = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
+	backend.reset();
+	EXPECT_EQ(sink.Of(inFlight).size(), 2u);
+	EXPECT_EQ(sink.GetCount(), 6u);
+	EXPECT_EQ(sink.GetViolations(), 0u);
+}
+
+/**
+ * The fake's parity (FakeIoBackend.h's GPU-batch model is what the pool's tests run on): the same batches, issued one at a
+ * time to CFakeIoBackend (ManualStep) and to DirectStorage on WARP, are reported with the same statuses - group
+ * by group: failed, refused, first failed read - and the groups that wrote read back the same texels from both: valid
+ * writes, a buffer destination, a write longer than one request and a file source (refused), a wrong size (failed
+ * unrefused), a cancelled group, and a batch issued without a device.
+ */
+TEST_F(DirectStorageIoBackendTest, TheFakeAndDirectStorageReportTheSameGroupsWithTheSameStatusesForTheSameGpuBatches)
+{
+	void* const device = IoTestDevice();
+	ASSERT_NE(device, nullptr);
+	std::unique_ptr<IIoBackend> backend = CreateBackend();
+	ASSERT_NE(backend, nullptr);
+	CFakeIoBackend::SDesc fakeDesc;
+	fakeDesc.Seed = 5u;
+	fakeDesc.Mode = CFakeIoBackend::EMode::ManualStep;   // completed after the cancel, on this thread
+	fakeDesc.MaxReadBytes = backend->GetMaxReadBytes();
+	CFakeIoBackend fake(fakeDesc);   // before the sources: it turns on the heap's live tracking
+	assets::CAssetHeap heap;
+	int fakeDevice = 0;
+
+	// One batch's description, written for either backend: Kind per group.
+	enum class EKind : uint8 { Valid, Buffer, TooLarge, FileSource, WrongSize, Cancelled };
+	struct SBatchCase
+	{
+		std::vector<EKind> Groups;
+		bool bDevice = true;
+	};
+	const SBatchCase cases[] = {
+		{ { EKind::Valid, EKind::Valid, EKind::Valid } },
+		{ { EKind::Valid, EKind::Buffer, EKind::Valid } },
+		{ { EKind::WrongSize, EKind::Valid, EKind::TooLarge } },
+		{ { EKind::FileSource, EKind::FileSource } },
+		{ { EKind::Valid, EKind::Cancelled, EKind::Valid } },
+		{ { EKind::Valid, EKind::Valid }, false },
+	};
+	struct SStatus
+	{
+		uint32 Group;
+		bool bFailed;
+		bool bRefused;
+		uint32 FirstFailure;
+		bool operator== (const SStatus&) const = default;
+	};
+	uint32 textureId = 40u;
+	for (uint32 c = 0u; c < std::size(cases); ++c)
+	{
+		const SBatchCase& batchCase = cases[c];
+		SCOPED_TRACE(FString::Format("batch case {}", c).CStr());
+		std::vector<std::vector<SStatus>> statuses(2u);
+		std::vector<std::vector<std::vector<uint8>>> texels(2u);   // per backend, per valid group: mip 0's tight bytes
+		for (uint32 side = 0u; side < 2u; ++side)
+		{
+			const bool bFake = side == 0u;
+			IIoBackend& target = bFake ? static_cast<IIoBackend&>(fake) : *backend;
+			target.AttachGpuDevice(batchCase.bDevice ? (bFake ? static_cast<void*>(&fakeDevice) : device) : nullptr);
+			std::vector<std::unique_ptr<CTestTexture>> textures;
+			std::vector<std::unique_ptr<test::CFakeGpuTexture>> fakeTextures;
+			std::vector<assets::SAssetHeapBlock> blocks;
+			std::vector<SIoRead> writes;
+			std::vector<uint32> groupEnds;
+			for (uint32 g = 0u; g < batchCase.Groups.size(); ++g)
+			{
+				const EKind kind = batchCase.Groups[g];
+				const uint32 width = kind == EKind::TooLarge ? 4096u : 48u + 16u * g;
+				const uint32 height = kind == EKind::TooLarge ? 2048u : 40u;
+				CTestTexture& texture = *textures.emplace_back(std::make_unique<CTestTexture>(device, textureId + g, width, height, 1u));
+				std::vector<uint8> source;
+				SIoRead write = MakeRangeWrite(texture, 0u, 1u, source, 500u + g);
+				assets::SAssetHeapBlock& block = blocks.emplace_back(heap.Allocate(std::max<size_t>(source.size(), 16u), 16u,
+					assets::SAssetHeapTag { assets::EAssetHeapClass::Test, 0u, 0u }));
+				std::memcpy(block.GetData(), source.data(), source.size());
+				write.SourceMemory = block.GetData();
+				if (bFake)
+				{
+					write.NativeResource = fakeTextures.emplace_back(std::make_unique<test::CFakeGpuTexture>(width, height, 1u))->GetNative();
+				}
+				switch (kind)
+				{
+				case EKind::Buffer: write.SubresourceCount = 0u; write.BufferOffset = 256u; break;
+				case EKind::FileSource: write.File = HIoFile { 77u }; break;
+				case EKind::WrongSize: write.Size -= 4u; write.RawSize = write.Size; break;
+				default: break;
+				}
+				writes.push_back(write);
+				groupEnds.push_back(static_cast<uint32>(writes.size()));
+			}
+			CGpuSink sink(target, bFake);
+			// A failed wait below returns with DirectStorage's batch in flight: then the backend goes before this side's
+			// sink, sources and textures. A side that ends normally keeps it for the next case.
+			CBackendFirst backendFirst(backend);
+			if (bFake)
+			{
+				backendFirst.Dismiss();
+			}
+			const HIoBatch batch = target.Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
+			for (uint32 g = 0u; g < batchCase.Groups.size(); ++g)
+			{
+				if (batchCase.Groups[g] == EKind::Cancelled)
+				{
+					target.Cancel(~0ull, 500u + g);
+				}
+			}
+			if (bFake)
+			{
+				EXPECT_EQ(fake.CompleteAll(), 1u) << "a GPU batch completes whole";
+			}
+			ASSERT_TRUE(sink.WaitFor(groupEnds.size()));
+			for (const CGpuSink::SReport& report : sink.Of(batch))
+			{
+				statuses[side].push_back(SStatus { report.Status.Group, report.Status.bFailed, report.Status.bRefused,
+					report.Status.bFailed ? report.Status.FirstFailure : 0u });
+			}
+			platform::SNativeFence fence;
+			const bool bFence = target.GetGpuFence(batch, fence);
+			for (const CGpuSink::SReport& report : sink.Of(batch))
+			{
+				if (report.Status.bFailed)
+				{
+					continue;
+				}
+				EXPECT_TRUE(bFence) << "a batch that wrote has a fence";
+				std::vector<uint8> bytes;
+				if (bFake)
+				{
+					bytes = static_cast<test::CFakeGpuTexture*>(writes[report.Status.Group].NativeResource)->ReadTight(0u);
+				}
+				else
+				{
+					FString error;
+					EXPECT_TRUE(textures[report.Status.Group]->ReadBack(0u, fence, bytes, &error)) << error.CStr();
+				}
+				texels[side].push_back(std::move(bytes));
+			}
+			target.AttachGpuDevice(nullptr);
+			backendFirst.Dismiss();
+		}
+		EXPECT_EQ(statuses[0], statuses[1]) << "the fake and DirectStorage report the batch differently";
+		ASSERT_EQ(texels[0].size(), texels[1].size());
+		for (size_t i = 0u; i < texels[0].size(); ++i)
+		{
+			EXPECT_TRUE(texels[0][i] == texels[1][i]) << "written group " << i << " reads back differently";
+		}
+		textureId += 10u;
+	}
+	EXPECT_EQ(fake.ViolationCount(), 0u);
+}
+
+
+// ---- on the hardware adapter (decision 40: *GpuTest*, FRT_GPU_TESTS=1, under the GPU lock) ----
+
+// Decision 9 on a real GPU: 200 batches of mixed sizes (one in eight with sides up to 2048, a 16 MiB mip 0) at Normal and
+// High, every report counted against its batch's fence - 0 before it - published in issue order, read back equal.
+TEST(DirectStorageGpuTest, TwoHundredBatchesOfMixedSizesAreReportedOnlyOnceTheirFenceIsReached)
+{
+	if (!AreGpuTestsOn())
+	{
+		GTEST_SKIP() << "the hardware adapter's tests run with FRT_GPU_TESTS=1, under the GPU lock (decision 40)";
+	}
+	FString error;
+	void* const device = gputest::GetHardwareIoTestDevice(&error);
+	ASSERT_NE(device, nullptr) << error.CStr();
+	(void)RunGpuBatches(device, 200u, 256u, 2048u, 9u);
+}
+
+// The bad request on a real GPU (RunBadBand): the middle group's band past its subresource fails that group alone, its two
+// neighbours land and read back equal, its one line is logged and DirectStorage logs no error record.
+TEST(DirectStorageGpuTest, ABandPastItsSubresourceInTheMiddleGroupFailsItAloneAndItsNeighboursLand)
+{
+	if (!AreGpuTestsOn())
+	{
+		GTEST_SKIP() << "the hardware adapter's tests run with FRT_GPU_TESTS=1, under the GPU lock (decision 40)";
+	}
+	FString error;
+	void* const device = gputest::GetHardwareIoTestDevice(&error);
+	ASSERT_NE(device, nullptr) << error.CStr();
+	RunBadBand(device);
+}
+
+#endif

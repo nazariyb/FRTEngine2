@@ -5,7 +5,12 @@
 // first lines and stays findable, and a KeyBlob or inputs no record can hold are refused; the index
 // load and an append stay within the design's budgets (50 ms at 100k records, 20 us; twice that
 // unless FRT_PERF_STRICT=1). M6 (decision 36): entries carry their values' DDC locations and the source
-// stamp, a version-1 log is started anew, and ReadEntries reads the owner's log without writing it. The
+// stamp, a version-1 log is started anew, and ReadEntries reads the owner's log without writing it. M8
+// (decision 25): entries carry the AnalyzeStamp they were built for (format version 3, every byte of it,
+// 0 too), through appends, the index load, Compact and ReadEntries, which gives each entry its KeyBlob on
+// request, as ForEachStep does from one read of the file; a version-2 log (an M6 or M7 host's) is read by ReadKeys and ReadEntries with stamp 0 and
+// rewritten in version 3 by its owner, its latest records kept; a step record a later revision
+// lengthened is read, one without the stamp is not. The
 // journal: a step that began and never ended - its process died - is reported crashed, stays so across
 // restarts, and is cleared by its end or Retry; its B line carries the StaticKey (decision 54), which a
 // read-only run reads without rewriting the journal, leaving out on request the steps a live owner began
@@ -26,6 +31,7 @@
 #include "BenchmarkBudget.h"
 #include "Assets/BuildState.h"
 #include "Assets/KeyWriter.h"
+#include "Assets/RecordFrames.h"
 #include "BuildConfig.h"
 #include "Containers/String.h"
 #include "Hash/StableHash.h"
@@ -85,6 +91,8 @@ SBuildStateEntry MakeEntry (const SBuildStepId& Step, uint32 Settings, uint32 Ve
 	{
 		entry.Source.Identity.Bytes[i] = static_cast<uint8>(Version * 31u + i);
 	}
+	// M8 (decision 25): the record's AnalyzeStamp the step was built for, every byte of it used.
+	entry.AnalyzeStamp = 0x9E3779B97F4A7C15ull * (Version + Settings * 16u);
 	return entry;
 }
 
@@ -98,6 +106,7 @@ void ExpectSameEntry (const SBuildStateEntry& Actual, const SBuildStateEntry& Ex
 	EXPECT_EQ(Actual.Diagnostics, Expected.Diagnostics);
 	EXPECT_EQ(Actual.Locations, Expected.Locations);
 	EXPECT_TRUE(Actual.Source == Expected.Source);
+	EXPECT_EQ(Actual.AnalyzeStamp, Expected.AnalyzeStamp);
 	if (bWithKeyBlob)
 	{
 		EXPECT_EQ(Actual.KeyBlob, Expected.KeyBlob);
@@ -112,6 +121,32 @@ std::vector<uint8> ReadBytes (const std::filesystem::path& Path)
 {
 	std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Path);
 	return bytes ? std::move(*bytes) : std::vector<uint8>();
+}
+
+// A version-3 log's bytes as a version-2 host (M6, M7) writes them: each step record without its AnalyzeStamp (the last 8
+// bytes of every step record this revision writes), framed again, under the version-2 header. Empty, with a failure, if
+// a record does not read.
+std::vector<uint8> ToVersion2 (std::span<const uint8> Bytes)
+{
+	if (Bytes.size() < 8u)
+	{
+		ADD_FAILURE() << "no header";
+		return {};
+	}
+	std::vector<uint8> version2(Bytes.begin(), Bytes.begin() + 8);
+	version2[7] = '2';
+	for (size_t offset = 8u; offset < Bytes.size();)
+	{
+		const std::optional<record_frames::SFrame> frame = record_frames::ReadFrame(Bytes, offset);
+		if (!frame || frame->Payload.size() < 8u)
+		{
+			ADD_FAILURE() << "no record at " << offset;
+			return {};
+		}
+		record_frames::AppendFrame(version2, frame->Kind, frame->Kind == 1u ? frame->Payload.first(frame->Payload.size() - 8u) : frame->Payload);
+		offset += frame->Size;
+	}
+	return version2;
 }
 
 
@@ -237,6 +272,24 @@ TEST_F(BuildStateTest, EntriesRoundTripAndTheLatestRecordWins)
 	std::sort(expectedKeys.begin(), expectedKeys.end());
 	EXPECT_EQ(reopened.CollectKeys(), expectedKeys);
 
+	// ForEachStep decodes the latest records, and on request the KeyBlobs they name (M8 decision 25: the build service's
+	// owner keeps them), from one read of the file: the read that loads the index, or one of its own once it is loaded.
+	const auto expectSteps = [&] (CBuildStateLog& Log, EBuildStateRead Read)
+	{
+		std::vector<SBuildStateEntry> entries;
+		Log.ForEachStep([&entries] (const SBuildStateEntry& Entry) { entries.push_back(Entry); }, Read);
+		ASSERT_EQ(entries.size(), 2u);
+		ExpectSameEntry(entries[0], newer, Read == EBuildStateRead::WithKeyBlob);
+		ExpectSameEntry(entries[1], second, Read == EBuildStateRead::WithKeyBlob);
+	};
+	{
+		CBuildStateLog fresh;
+		ASSERT_TRUE(fresh.Open(LogPath, &error)) << error.CStr();
+		expectSteps(fresh, EBuildStateRead::WithKeyBlob);
+		expectSteps(fresh, EBuildStateRead::WithKeyBlob);
+		expectSteps(fresh, EBuildStateRead::WithoutKeyBlob);
+	}
+
 	const SBuildStateLogStats stats = reopened.GetStats();
 	EXPECT_EQ(stats.Steps, 2u);
 	EXPECT_EQ(stats.KeyBlobs, 3u);
@@ -292,10 +345,17 @@ TEST_F(BuildStateTest, ALogOfKnownStepsHasKnownBytes)
 	ASSERT_TRUE(log.Append(second, &error)) << error.CStr();
 	log.Close();
 
-	// Format version 2 (M6): each step record ends with its two locations and its source stamp (MakeEntry).
+	// Format version 3 (M8, decision 25): each step record ends with its two locations, its source stamp (M6) and its
+	// AnalyzeStamp (MakeEntry): version 2's 900 bytes, the header's version character changed and 8 bytes more per step.
 	const std::vector<uint8> bytes = ReadBytes(LogPath);
-	EXPECT_EQ(bytes.size(), 900u);
-	EXPECT_EQ(hash::Xxh3_64(bytes), 0x4AE32339FD4DE508ull);
+	EXPECT_EQ(bytes.size(), 916u);
+	EXPECT_EQ(hash::Xxh3_64(bytes), 0xCDB2678B6B9DA982ull);
+
+	// Nothing else moved: without the stamps (each step record framed again) and under the version-2 header, these are
+	// exactly version 2's known bytes.
+	const std::vector<uint8> version2 = ToVersion2(bytes);
+	EXPECT_EQ(version2.size(), 900u);
+	EXPECT_EQ(hash::Xxh3_64(version2), 0x4AE32339FD4DE508ull);
 }
 
 // A crash in the middle of an append leaves a torn last record: the reader skips it (the step falls
@@ -445,10 +505,10 @@ TEST_F(BuildStateTest, AFileOfAnotherKindIsStartedAnew)
 	EXPECT_TRUE(log.Find(MakeStep(1u)).has_value());
 }
 
-// M6 bumped the format to version 2 (locations and the source stamp, decision 36): a version-1 log - what a pre-M6
-// test or tool left - is rebuildable state of another revision, started anew without a warning, and none of its records
-// is ever read as a version-2 record.
-TEST_F(BuildStateTest, ALogOfTheFormerVersionIsStartedAnewAndNoneOfItsRecordsIsRead)
+// M6 bumped the format to version 2 (locations and the source stamp, decision 36): a version-1 log - what a pre-M6 test
+// or tool left - is rebuildable state of another revision, started anew without a warning, and none of its records is
+// ever read.
+TEST_F(BuildStateTest, ALogOfVersionOneIsStartedAnewAndNoneOfItsRecordsIsRead)
 {
 	FString error;
 	{
@@ -459,17 +519,214 @@ TEST_F(BuildStateTest, ALogOfTheFormerVersionIsStartedAnewAndNoneOfItsRecordsIsR
 	// The same records under the version-1 header.
 	std::vector<uint8> bytes = ReadBytes(LogPath);
 	ASSERT_GT(bytes.size(), 8u);
-	ASSERT_EQ(bytes[7], '2');
+	ASSERT_EQ(bytes[7], '3');
 	bytes[7] = '1';
 	ASSERT_TRUE(platform::WriteFileBytes(LogPath, bytes));
 
 	EXPECT_FALSE(CBuildStateLog::ReadKeys(LogPath, &error).has_value()) << "a reader takes no other version's records";
+	EXPECT_FALSE(CBuildStateLog::ReadEntries(LogPath, [] (const SBuildStateEntry&) { ADD_FAILURE() << "visited"; }));
 	CBuildStateLog log;
 	ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
 	EXPECT_EQ(std::filesystem::file_size(LogPath), 8u);
 	EXPECT_FALSE(log.Find(MakeStep(1u)).has_value());
 	const std::vector<uint8> header = ReadBytes(LogPath);
-	EXPECT_EQ(FStringView(reinterpret_cast<const char*>(header.data()), header.size()), FStringView("FRTBSLG2"));
+	EXPECT_EQ(FStringView(reinterpret_cast<const char*>(header.data()), header.size()), FStringView("FRTBSLG3"));
+}
+
+// M8 bumped the format to version 3 (the AnalyzeStamp, decision 25: a version-2 reader refuses any byte after the source
+// stamp, so the stamp could not ride along), and still reads an M6 or M7 host's version-2 log: ReadKeys gives the keys of
+// its latest records (ddc gc keeps their values), ReadEntries those entries with AnalyzeStamp 0, neither writing it; a
+// record under the version-2 header that goes on past its source stamp is none, as version 2's own readers took it. The
+// owner's Open rewrites the log in version 3 with each step's latest record and the blobs those name - byte for byte the
+// log a version-3 host compacts those entries, stamp 0, to - so only the steps whose fast path needs the stamp go to a
+// worker on the first start after M8.
+TEST_F(BuildStateTest, AVersionTwoLogIsReadWithoutStampsAndItsOwnerRewritesItInVersionThree)
+{
+	FString error;
+	const SBuildStateEntry first = MakeEntry(MakeStep(1u), 1u, 1u);
+	const SBuildStateEntry superseded = MakeEntry(MakeStep(2u), 2u, 1u);
+	const SBuildStateEntry second = MakeEntry(MakeStep(2u), 3u, 2u);
+	const SBuildStateEntry third = MakeEntry(MakeStep(3u), 1u, 3u);   // first's KeyBlob
+	{
+		CBuildStateLog log;
+		ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
+		for (const SBuildStateEntry* entry : { &first, &superseded, &second, &third })
+		{
+			ASSERT_TRUE(log.Append(*entry, &error)) << error.CStr();
+		}
+	}
+	const std::vector<uint8> version3 = ReadBytes(LogPath);
+	const std::vector<uint8> version2 = ToVersion2(version3);
+	ASSERT_FALSE(version2.empty());
+	std::vector<SBuildStateEntry> expected = { first, second, third };
+	for (SBuildStateEntry& entry : expected)
+	{
+		entry.AnalyzeStamp = 0u;   // unknown: version 2 has no stamp
+	}
+
+	// Version-3 step records under the version-2 header: a header this revision reads, no record of it.
+	std::vector<uint8> mislabelled = version3;
+	mislabelled[7] = '2';
+	ASSERT_TRUE(platform::WriteFileBytes(LogPath, mislabelled));
+	const std::optional<std::vector<hash::SContentHash>> none = CBuildStateLog::ReadKeys(LogPath, &error);
+	ASSERT_TRUE(none.has_value()) << error.CStr();
+	EXPECT_TRUE(none->empty()) << "a version-2 step record ends at its source stamp";
+	EXPECT_TRUE(CBuildStateLog::ReadEntries(LogPath, [] (const SBuildStateEntry&) { ADD_FAILURE() << "visited"; }, &error)) << error.CStr();
+
+	// Read-only readers of the version-2 log: its latest records, with no stamp.
+	ASSERT_TRUE(platform::WriteFileBytes(LogPath, version2));
+	const std::optional<std::vector<hash::SContentHash>> keys = CBuildStateLog::ReadKeys(LogPath, &error);
+	ASSERT_TRUE(keys.has_value()) << error.CStr();
+	std::vector<hash::SContentHash> expectedKeys = { first.Key, second.Key, third.Key };
+	std::sort(expectedKeys.begin(), expectedKeys.end());
+	EXPECT_EQ(*keys, expectedKeys) << "ddc gc keeps what a version-2 log names";
+	for (const EBuildStateRead read : { EBuildStateRead::WithoutKeyBlob, EBuildStateRead::WithKeyBlob })
+	{
+		SCOPED_TRACE(read == EBuildStateRead::WithKeyBlob ? "with KeyBlobs" : "without KeyBlobs");
+		std::vector<SBuildStateEntry> entries;
+		ASSERT_TRUE(CBuildStateLog::ReadEntries(LogPath, [&entries] (const SBuildStateEntry& Entry) { entries.push_back(Entry); }, &error, read))
+			<< error.CStr();
+		ASSERT_EQ(entries.size(), expected.size());
+		for (size_t i = 0u; i < entries.size(); ++i)
+		{
+			ExpectSameEntry(entries[i], expected[i], read == EBuildStateRead::WithKeyBlob);
+		}
+	}
+	EXPECT_EQ(ReadBytes(LogPath), version2) << "read, never written";
+
+	// Its owner: the log rewritten in version 3, each step's latest record kept with stamp 0, its blob with it.
+	{
+		CBuildStateLog log;
+		ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
+		for (const SBuildStateEntry& entry : expected)
+		{
+			ExpectSameEntry(log.Find(entry.Step, EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()), entry, true);
+		}
+		const SBuildStateLogStats stats = log.GetStats();
+		EXPECT_EQ(stats.Steps, 3u);
+		EXPECT_EQ(stats.KeyBlobs, 2u) << "first's and third's are one blob; the superseded record's is gone";
+		EXPECT_EQ(stats.BadRanges, 0u);
+		EXPECT_EQ(stats.DeadBytes, 0u);
+	}
+	const std::vector<uint8> rewritten = ReadBytes(LogPath);
+	ASSERT_GT(rewritten.size(), 8u);
+	EXPECT_EQ(FStringView(reinterpret_cast<const char*>(rewritten.data()), 8u), FStringView("FRTBSLG3"));
+	const std::filesystem::path otherPath = Dir / "Other.log";
+	{
+		CBuildStateLog other;
+		ASSERT_TRUE(other.Open(otherPath, &error)) << error.CStr();
+		for (const SBuildStateEntry& entry : expected)
+		{
+			ASSERT_TRUE(other.Append(entry, &error)) << error.CStr();
+		}
+		ASSERT_TRUE(other.Compact(&error)) << error.CStr();
+	}
+	EXPECT_EQ(rewritten, ReadBytes(otherPath)) << "version 3's bytes of those entries";
+}
+
+// M8 (decision 25): every entry carries the AnalyzeStamp it was built for - all 64 bits, and 0 (unknown) as 0 - through
+// an append, the index load of a reopen, Compact and ReadEntries, which on request gives each entry its KeyBlob from the
+// same read (the build service's fast path for a settings-bearing step keys with it). From version 3 a step record may
+// grow at its end: one that a later revision lengthened is read with every field this revision knows and kept whole by
+// Compact, while one cut short of its stamp is no record of this version (a miss).
+TEST_F(BuildStateTest, TheAnalyzeStampRoundTripsAndAStepRecordMayGrowAtItsEnd)
+{
+	FString error;
+	SBuildStateEntry zero = MakeEntry(MakeStep(1u), 1u, 1u);
+	zero.AnalyzeStamp = 0u;
+	SBuildStateEntry high = MakeEntry(MakeStep(2u), 2u, 1u);
+	high.AnalyzeStamp = ~0ull;
+	SBuildStateEntry mixed = MakeEntry(MakeStep(3u), 3u, 1u);
+	mixed.AnalyzeStamp = 0x0102030405060708ull;
+	{
+		CBuildStateLog log;
+		ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
+		for (const SBuildStateEntry* entry : { &zero, &high, &mixed })
+		{
+			ASSERT_TRUE(log.Append(*entry, &error)) << error.CStr();
+		}
+		ExpectSameEntry(log.Find(MakeStep(3u), EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()), mixed, true);
+	}
+	const auto expectAll = [&] (CBuildStateLog& Log)
+	{
+		ExpectSameEntry(Log.Find(MakeStep(1u)).value_or(SBuildStateEntry()), zero, false);
+		ExpectSameEntry(Log.Find(MakeStep(2u)).value_or(SBuildStateEntry()), high, false);
+		ExpectSameEntry(Log.Find(MakeStep(3u), EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()), mixed, true);
+	};
+	{
+		CBuildStateLog log;
+		ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
+		ASSERT_TRUE(log.LoadIndex(&error)) << error.CStr();
+		expectAll(log);
+		ASSERT_TRUE(log.Compact(&error)) << error.CStr();
+		expectAll(log);
+	}
+	{
+		CBuildStateLog log;
+		ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
+		expectAll(log);
+	}
+	std::vector<SBuildStateEntry> read;
+	ASSERT_TRUE(CBuildStateLog::ReadEntries(LogPath, [&read] (const SBuildStateEntry& Entry) { read.push_back(Entry); }, &error))
+		<< error.CStr();
+	ASSERT_EQ(read.size(), 3u);
+	ExpectSameEntry(read[0], zero, false);
+	ExpectSameEntry(read[1], high, false);
+	ExpectSameEntry(read[2], mixed, false);
+	read.clear();
+	ASSERT_TRUE(CBuildStateLog::ReadEntries(LogPath, [&read] (const SBuildStateEntry& Entry) { read.push_back(Entry); }, &error,
+		EBuildStateRead::WithKeyBlob)) << error.CStr();
+	ASSERT_EQ(read.size(), 3u);
+	ExpectSameEntry(read[0], zero, true);
+	ExpectSameEntry(read[1], high, true);
+	ExpectSameEntry(read[2], mixed, true);
+
+	// The last step record (mixed's) as a later revision would write it, with a field after the stamp, and then cut short
+	// of the stamp's last byte, each framed and checksummed as a writer frames it.
+	const std::vector<uint8> bytes = ReadBytes(LogPath);
+	size_t lastStep = 0u;
+	for (size_t offset = 8u; offset < bytes.size();)
+	{
+		const std::optional<record_frames::SFrame> frame = record_frames::ReadFrame(bytes, offset);
+		ASSERT_TRUE(frame.has_value()) << "at " << offset;
+		if (frame->Kind == 1u)
+		{
+			lastStep = offset;
+		}
+		offset += frame->Size;
+	}
+	const std::optional<record_frames::SFrame> last = record_frames::ReadFrame(bytes, lastStep);
+	ASSERT_TRUE(last.has_value());
+	const std::vector<uint8> payload(last->Payload.begin(), last->Payload.end());
+	const auto rewrite = [&] (std::span<const uint8> Payload)
+	{
+		std::vector<uint8> out(bytes.begin(), bytes.begin() + static_cast<ptrdiff_t>(lastStep));
+		record_frames::AppendFrame(out, 1u, Payload);
+		ASSERT_TRUE(platform::WriteFileBytes(LogPath, out));
+	};
+
+	std::vector<uint8> longer = payload;
+	const uint8 later[] = { 0x05u, 'l', 'a', 't', 'e', 'r' };
+	longer.insert(longer.end(), std::begin(later), std::end(later));
+	rewrite(longer);
+	const std::vector<uint8> lengthened = ReadBytes(LogPath);   // a compacted log, the last record lengthened
+	{
+		CBuildStateLog log;
+		ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
+		ExpectSameEntry(log.Find(MakeStep(3u), EBuildStateRead::WithKeyBlob).value_or(SBuildStateEntry()), mixed, true);
+		EXPECT_EQ(log.GetStats().BadRanges, 0u);
+		ASSERT_TRUE(log.Compact(&error)) << error.CStr();
+	}
+	EXPECT_EQ(ReadBytes(LogPath), lengthened) << "Compact copies each latest record whole: the later revision's field stays";
+
+	const std::vector<uint8> shorter(payload.begin(), payload.end() - 1);
+	rewrite(shorter);
+	{
+		CBuildStateLog log;
+		ASSERT_TRUE(log.Open(LogPath, &error)) << error.CStr();
+		EXPECT_FALSE(log.Find(MakeStep(3u)).has_value()) << "a version-3 step record without its stamp is not read";
+		ExpectSameEntry(log.Find(MakeStep(2u)).value_or(SBuildStateEntry()), high, false);
+	}
 }
 
 // ReadEntries, for a read-only or guest run (M6): every step's latest record with its locations and source stamp, in

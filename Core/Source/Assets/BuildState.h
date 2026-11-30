@@ -109,6 +109,12 @@ struct SBuildSourceStamp
  * the StaticKey was computed from. A Failed step (decision 54) records the StaticKey it failed under with the last good
  * Key and Locations (none when it never built), so the last good output stays in service and an unchanged StaticKey is
  * not built again until a Retry.
+ *
+ * M8 (decision 25): AnalyzeStamp is the record's AnalyzeStamp (ImporterTable.h MakeAnalyzeStamp) the step was built for,
+ * 0 when unknown. For an importer whose settings are all Analyze-relevant (SSettingsSchema::bAllAnalyzeRelevant) it is the
+ * stamp of the settings the step resolved and keyed, so a record whose stamp still equals it has those settings: the
+ * build service's fast path then recomputes the StaticKey with this KeyBlob's Settings record instead of reading the
+ * file's meta and rules on a worker.
  */
 struct SBuildStateEntry
 {
@@ -121,9 +127,11 @@ struct SBuildStateEntry
 	std::vector<FString> Diagnostics;
 	std::vector<SDdcValueLocation> Locations;
 	SBuildSourceStamp Source;
+	uint64 AnalyzeStamp = 0u;
 };
 
-// Whether Find reads the step's KeyBlob too (a second record): only a rebuild-reason report needs it.
+// Whether Find reads the step's KeyBlob too (a second record): only a rebuild-reason report needs it. ForEachStep and
+// ReadEntries take it from the read they make anyway (the build service's settings fast path, M8 decision 25).
 enum class EBuildStateRead : uint8
 {
 	WithoutKeyBlob,
@@ -147,18 +155,30 @@ struct SBuildStateLogStats
  *
  * Every record is framed and checksummed:
  *
- *   File   = "FRTBSLG2", Record*
+ *   File   = "FRTBSLG3", Record*
  *   Record = FE 42 53 A7 (magic), u32 PayloadSize, u8 Kind, Payload, u64 XXH3_64 of (PayloadSize, Kind, Payload)
  *   Kind 1 (step)    = Str Asset, Str Builder, Str Label, Str Target, Hash StaticKey, Hash Key, u8 Status,
  *                      varint InputCount, (Str Kind, Str Name, Hash, varint Size) * InputCount,
  *                      varint DiagnosticCount, Str * DiagnosticCount,
  *                      varint LocationCount, (Str File, varint Offset, varint StoredSize, varint RawSize, u8 Codec,
  *                      Hash RawHash) * LocationCount,
- *                      Hash SourceHash, varint SourceSize, u64 SourceLastWriteTime, 24 bytes SourceIdentity
+ *                      Hash SourceHash, varint SourceSize, u64 SourceLastWriteTime, 24 bytes SourceIdentity,
+ *                      u64 AnalyzeStamp, then whatever a later revision appends (skipped)
  *   Kind 2 (KeyBlob) = Hash StaticKey, the KeyBlob's bytes (the rest of the payload)
  *
- * The header's last character is the format version: 2 (M6, decision 36) added the locations and the source stamp. A log
- * of another version is started anew, like any foreign file (no host appended to BuildState.log before M6).
+ * The header's last character is the format version: 2 (M6, decision 36) added the locations and the source stamp, 3 (M8,
+ * decision 25) the AnalyzeStamp, which needed a version of its own because a version-2 reader refuses any byte after the
+ * source stamp (an M6 or M7 host starts a version-3 log anew, and its ddc gc keeps none of the values one names). A
+ * version-2 log is still read - its step records end at the source stamp and read with AnalyzeStamp 0 (unknown) - so
+ * ReadKeys (ddc gc's pins), ReadEntries (read-only runs, the failed-step listings) and Open see an M6 or M7 host's log;
+ * Open rewrites it in version 3 with every step's latest record kept, so the first start of a version-3 host sends only
+ * the steps whose fast path needs the stamp (an importer whose settings are all Analyze-relevant) to a worker once. A log
+ * of another version is started anew, like any foreign file (no host appended to BuildState.log before M6). From version
+ * 3 a step record may grow at its end: a reader takes the fields it knows and skips the rest, so a field appended after
+ * AnalyzeStamp needs no version of its own - provided it is optional. A host that does not know the field writes the
+ * step's record without it whenever it records that step again (a worker's state hit that refreshes a stamp, a rebuild,
+ * a failure), so the revision that adds it reads a record without it as the field's default, never as damage. Compact
+ * keeps the field: it copies each latest record whole.
  *
  * (integers little-endian, varint unsigned LEB128, Str = varint length + UTF-8, Hash = 20 bytes).
  * KeyBlobs are stored once per distinct blob - most steps share builder, version and settings blocks
@@ -167,7 +187,8 @@ struct SBuildStateLogStats
  *
  * The index (a 128-bit hash of the step -> offset of its latest record, StaticKey -> offset of its
  * blob) is built lazily, on the first Find or Append, from one sequential read of the log that
- * checks every record: the records themselves are read on demand. A record that fails its checksum, a torn tail, or garbage
+ * checks every record: Find reads its records on demand, ForEachStep decodes every latest record from that read (or one
+ * of its own). A record that fails its checksum, a torn tail, or garbage
  * of any kind is skipped by searching for the next magic number, so a bad record is a miss - the
  * step's previous record, or nothing - never a hit. Budgets (§7.4), measured by Core-Test in
  * optimized builds: index load <= 50 ms at 100k records, Append <= 20 us.
@@ -184,8 +205,9 @@ public:
 	CBuildStateLog (const CBuildStateLog&) = delete;
 	CBuildStateLog& operator= (const CBuildStateLog&) = delete;
 
-	// Opens or creates the log at File (and its directory). A file that is not a build state log of
-	// this format is started anew: it is rebuildable. The index is not loaded yet.
+	// Opens or creates the log at File (and its directory). A log of format version 2 is rewritten in
+	// this version with every step's latest record kept, each with AnalyzeStamp 0; any other file that is
+	// not a build state log of this format is started anew: it is rebuildable. The index is not loaded yet.
 	bool Open (const std::filesystem::path& File, FString* OutError = nullptr);
 	void Close ();
 	[[nodiscard]] bool IsOpen () const;
@@ -203,21 +225,25 @@ public:
 	// A KeyBlob by its StaticKey, if the log holds it.
 	[[nodiscard]] std::optional<std::vector<uint8>> FindKeyBlob (const hash::SContentHash& StaticKey);
 
-	// Every step's latest record, in byte order of the step's fields (KeyBlobs not read).
-	void ForEachStep (TFunctionRef<void (const SBuildStateEntry&)> Visit);
+	// Every step's latest record, in byte order of the step's fields, decoded from one read of the file. WithKeyBlob also
+	// gives each entry the KeyBlob it names from that read (none when the log no longer holds it): the owner's build
+	// service keeps them, so its fast path keys a settings-bearing step with no read of the log (M8 decision 25).
+	void ForEachStep (TFunctionRef<void (const SBuildStateEntry&)> Visit, EBuildStateRead Read = EBuildStateRead::WithoutKeyBlob);
 	// The DDC keys of every step's latest record: what garbage collection must not evict (§7.4).
 	[[nodiscard]] std::vector<hash::SContentHash> CollectKeys ();
 	// CollectKeys of the log at File, read once and never opened for writing: for another mount's log,
-	// which its owner process may be appending to (ddc gc keeps what every known project's log names).
-	// A file that is missing or not a log of this format is left as it is - nullopt, OutError saying
-	// why - where Open would start it anew.
+	// which its owner process may be appending to (ddc gc keeps what every known project's log names,
+	// a version-2 log's too). A file that is missing or not a log of this format or version 2 is left
+	// as it is - nullopt, OutError saying why - where Open would start it anew.
 	[[nodiscard]] static std::optional<std::vector<hash::SContentHash>> ReadKeys (const std::filesystem::path& File,
 		FString* OutError = nullptr);
-	// Every step's latest record of the log at File, in byte order of the step's fields (KeyBlobs not read), read once
-	// and never opened for writing: a read-only or guest run's view of the owner's log (M6). False, OutError saying why,
-	// for a file that is missing or not a log of this format (nothing visited).
+	// Every step's latest record of the log at File, in byte order of the step's fields, read once and never opened for
+	// writing: a read-only or guest run's view of the owner's log (M6). WithKeyBlob also gives each entry the KeyBlob it
+	// names, from the same read (the build service's fast path keys a settings-bearing step with it, M8 decision 25); an
+	// entry whose blob the log no longer holds gets none. A version-2 log's entries have AnalyzeStamp 0. False, OutError
+	// saying why, for a file that is missing or not a log of this format or version 2 (nothing visited).
 	static bool ReadEntries (const std::filesystem::path& File, TFunctionRef<void (const SBuildStateEntry&)> Visit,
-		FString* OutError = nullptr);
+		FString* OutError = nullptr, EBuildStateRead Read = EBuildStateRead::WithoutKeyBlob);
 
 	// Rewrites the log with only the latest record of each step and the KeyBlobs those name.
 	bool Compact (FString* OutError = nullptr);
@@ -260,14 +286,21 @@ private:
 	SBuildStateLogStats Stats;
 
 	[[nodiscard]] static SStepHash HashStep (std::span<const uint8> StepKey) noexcept;
-	bool LoadIndexLocked (FString* OutError);
+	// Loads the index unless it is loaded; OutBytes, when given, gets the whole file from the same read (or a read of its
+	// own when the index was loaded already).
+	bool LoadIndexLocked (FString* OutError, std::vector<uint8>* OutBytes = nullptr);
 	// Indexes the records of Bytes (the whole file).
 	void IndexBytes (std::span<const uint8> Bytes);
 	// The payload of the record at Location, re-checked; nullopt if it no longer checks out.
 	std::optional<std::vector<uint8>> ReadRecordLocked (const SLocation& Location, uint8 ExpectedKind);
 	std::optional<SBuildStateEntry> FindLocked (const SBuildStepId& Step, EBuildStateRead Read);
-	// Every step's latest record, decoded, in byte order of the step's fields.
-	std::vector<std::pair<SBuildStateEntry, SLocation>> CollectStepsLocked ();
+	// Every step's latest record the index names in Bytes (the whole file, of format Version), decoded, with its KeyBlob
+	// when Read asks for it, in byte order of the step's fields.
+	[[nodiscard]] std::vector<SBuildStateEntry> DecodeLatestSteps (std::span<const uint8> Bytes, uint8 Version, EBuildStateRead Read) const;
+	// A log of this version holding only the latest record of each step the index names in Old (the whole file, of format
+	// Version: this one, or 2 for Open's rewrite) and the KeyBlobs those name, in byte order of the step's fields, each
+	// blob just before the first step naming it; OutSteps: how many steps it holds.
+	[[nodiscard]] std::vector<uint8> CompactBytes (std::span<const uint8> Old, uint8 Version, uint32* OutSteps = nullptr) const;
 	bool OpenHandlesLocked (FString* OutError);
 };
 

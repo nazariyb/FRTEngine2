@@ -18,16 +18,18 @@ namespace
 {
 constexpr FStringLiteral LogCategory = "platform";
 
-// Why one read cannot be done, before any I/O; empty when it can.
+// Why the backend will never do one read, before any I/O; empty when it can. Each is a refusal (SIoGroupStatus::bRefused,
+// M8 decision 17): the same read is refused every time, so the loader fails it at once instead of rebuilding.
 FStringView FindRefusal (const SIoRead& Read) noexcept
 {
 	if (Read.NativeResource != nullptr)
 	{
-		return "a GPU destination (the blocking backend reads into CPU memory only; GPU destinations come with M8)";
+		return "a GPU destination (the blocking backend reads into CPU memory only: tools and the cooker never write "
+			"GPU memory)";
 	}
 	if (Read.SourceMemory != nullptr)
 	{
-		return "a memory source (reserved for M8's memory-source GPU queues)";
+		return "a memory source (only DirectStorage's memory-source queues take one, to write GPU resources)";
 	}
 	if (Read.Codec != EIoCodec::None)
 	{
@@ -162,6 +164,7 @@ HIoBatch CBlockingIoBackend::Issue (std::span<const SIoRead> Reads, std::span<co
 			if (const FStringView refusal = FindRefusal(read); !refusal.IsEmpty())
 			{
 				error = FString::Format("refused {}", refusal);
+				status.bRefused = true;
 			}
 			else if (read.Size != 0u)
 			{

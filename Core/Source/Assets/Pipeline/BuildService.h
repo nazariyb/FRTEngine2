@@ -199,8 +199,9 @@ public:
 	// ---- State ----
 	// The locations published for Id (in chunk order), nullopt when none; a transient output reports none.
 	[[nodiscard]] std::optional<std::vector<SDdcValueLocation>> GetLocations (SAssetId64 Id) const;
-	// Whether Id builds at all: false for a record whose importer is unavailable or names no build for it (a texture
-	// until M8, a table's row), which is never built; true otherwise, a missing builder included (that one fails).
+	// Whether Id builds at all: false for a record whose importer is unavailable or names no build for it (a table's row;
+	// a texture before M8's Texture builder, M8 decision 22), which is never built; true otherwise, a missing builder
+	// included (that one fails).
 	[[nodiscard]] bool HasBuild (SAssetId64 Id);
 	// The step Ensure resolved Id to, nullopt before that.
 	[[nodiscard]] std::optional<SBuildStepId> FindStep (SAssetId64 Id) const;
