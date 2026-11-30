@@ -74,7 +74,8 @@ class CEditor;
  * a material again (CGpuScene::RequestMaterialEntriesCheck), every live bridge material whose GPU entry that Update
  * drew has its entry's Version and table row (CGpuScene::CheckMaterialEntries; an entry that Update did not draw is
  * counted apart as undrawn, not compared), reported the frame after: "[smoke] ok material entries: <n> checked after
- * <what>", n the entries compared, a count FRT.bat verify records per template.
+ * <what>, <u> undrawn", n the entries compared, a count FRT.bat verify records per template, and u the live bridge
+ * materials left out as not drawn (M8 decision 39).
  *
  * And the inspector over materials (asset-manager M7 decision 26; piece V7): in a project with Blank's Floor material (by
  * its meta's GUID) the inspector opens it - read-only in place, editable on a scratch copy - and draws every field of

@@ -12,10 +12,13 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      against today's headers, so game code of the last ABI that stops compiling fails the build step, which
      checks that both were built (their Release, monolithic executables, with --nightly). Then, for step 6's
      headless host, the engine and HEADLESS_TEMPLATE in Development-Headless;
-  2. Core-Test in Debug and Development;
+  2. Core-Test in Debug and Development; in full mode also Development's GPU tests (M8 decision 40: GPU_TESTS_FILTER
+     with FRT_GPU_TESTS=1, under the GpuRun.py lock the caller holds), which must all run and pass - none skipped,
+     as many run as are listed - or, with none compiled, print "0 GPU tests (none compiled)";
   3. the lints: Tools/Lint/CheckStrings.py, Tools/Lint/CheckPipeline.py (the builder contract, over the
-     files the build listed in Local/Build/PipelineSources.txt), Tools/Lint/CheckPlatform.py when it exists,
-     and its self-test (Tools/Lint/CheckPlatformTest.py),
+     files the build listed in Local/Build/PipelineSources.txt, with design 7.7's rule 2 since M8) and its
+     self-test (Tools/Lint/CheckPipelineTest.py), Tools/Lint/CheckPlatform.py when it exists, and its self-test
+     (Tools/Lint/CheckPlatformTest.py),
      line endings: every file .gitattributes makes LF is LF in the index and in the working tree, every
      -text file is checked out as committed (FRT.bat check-line-endings: the rules FRT.bat setup applies, in
      Premake/tools.lua only), and the builder source guard: no builder's sources changed without a new
@@ -43,7 +46,8 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      (SMOKE_DATA_BROWSER_LINE; in Demo some textures), and what each run shows of the asset runtime
      (check_smoke_assets: the fonts, the template's data and its materials loaded, none failed, no synchronous load, as
      many assets resident after each module reload as before, none leaked at exit, and the GPU scene's material entries
-     equal to the bridge's after the world's build and each module reload, MATERIAL_ENTRIES of them; over Blank, its
+     equal to the bridge's after the world's build and each module reload, MATERIAL_ENTRIES of them, each line with its
+     undrawn count (M8 decision 39); over Blank, its
      data's checks, DATA_SMOKE_CHECKS: resident once the edit world is built, Play, Stop, Play leaving every slot as it
      was, its payloads released at exit, the inspector showing its scene read-only, and its Floor material read-only
      with every field of frt.Material, MATERIAL_FIELDS, its colour the live material's: M7 decision 26); every in-place
@@ -284,6 +288,11 @@ GOLDENS = (
 # must equal GOLDEN_DIR/MaterialUses-<template>.txt byte for byte, which only --update-material-uses writes (never
 # --update-goldens: the recordings are behaviour observed before it is migrated, and only G7 and C7c record them).
 MATERIAL_USES_CONFIG = 'Development'
+# M8 decision 40: Core-Test's GPU tests - tests that need the hardware adapter (where DirectStorage refuses WARP: D8's
+# probe decides), named *GpuTest* and skipped unless FRT_GPU_TESTS=1. Every full verify runs them in this configuration,
+# under the GpuRun.py lock its caller holds (Verify.py takes no lock of its own).
+GPU_TESTS_FILTER = '*GpuTest*'
+GPU_TESTS_CONFIG = 'Development'
 # A recording's first line (format v1); each later line is one use, its first field the material's GUID (- for none).
 MATERIAL_USES_HEADER = b'# FRT material uses v1'
 # The command a failing material-uses step names: FRT.bat verify's --update-material-uses (this script's switch), run from
@@ -854,6 +863,42 @@ class Gate:
         missing = self.missing_gate_tests(exe, log)
         if missing:
             raise StepFailed(counts + "; the gate's tests are missing or disabled: " + ', '.join(missing))
+        return counts
+
+    def core_test_gpu(self, log, config):
+        """M8 decision 40: Config's Core-Test over GPU_TESTS_FILTER with FRT_GPU_TESTS=1, under the caller's GPU lock. It
+        lists the tests the filter names (the DISABLED_ ones apart), runs them and fails when one fails or skips (a GPU
+        test that skips under FRT_GPU_TESTS=1 measured nothing) or when fewer ran than are listed - 0 while any is
+        compiled. With none compiled (D8 found that DirectStorage writes through WARP, so every GPU-destination test runs
+        in the normal suite) it says "0 GPU tests (none compiled)" and passes."""
+        exe = BINARIES / f'Core-Test-{config}-Default.exe'
+        if not exe.exists():
+            raise StepFailed(f'no {exe.name}')
+        listed = self.list_tests(exe, GPU_TESTS_FILTER)
+        if listed is None:
+            raise StepFailed(f'{exe.name} --gtest_list_tests --gtest_filter={GPU_TESTS_FILTER} failed')
+        enabled = [name for name in listed if not any(part.startswith('DISABLED_') for part in name.split('.'))]
+        disabled = f', {len(listed) - len(enabled)} disabled' if len(listed) > len(enabled) else ''
+        Path(log).write_text(f'{GPU_TESTS_FILTER} lists {len(enabled)} enabled test(s){disabled}:\n'
+                             + ''.join(f'  {name}\n' for name in listed), encoding='utf-8')
+        if not enabled:
+            return f'0 GPU tests (none compiled){disabled}'
+        env = dict(self.env_for(log), FRT_GPU_TESTS='1')
+        code, _ = run([exe, '--gtest_brief=1', f'--gtest_filter={GPU_TESTS_FILTER}'], log, cwd=ROOT, env=env, timeout=TEST_TIMEOUT)
+        text = Path(log).read_bytes().decode('utf-8', errors='replace')
+        passed = re.findall(r'\[  PASSED  \] (\d+) test', text)
+        failed = re.findall(r'\[  FAILED  \] (\d+) test', text)
+        skipped = re.findall(r'\[  SKIPPED \] (\d+) test', text)
+        ran = int(passed[-1]) if passed else 0
+        counts = f'{ran} of {len(enabled)} GPU test(s) passed{disabled}'
+        if code != 0:
+            names = re.findall(r'\[  FAILED  \] (\S+)', text)
+            raise StepFailed(('timed out; ' if code is None else '') + counts +
+                             (f', {failed[-1]} failed: ' + ', '.join(names[:5]) if failed else f', exit code {code}'))
+        if skipped and int(skipped[-1]) > 0:
+            raise StepFailed(f'{counts}, {skipped[-1]} skipped: a GPU test that skips under FRT_GPU_TESTS=1 measured nothing')
+        if ran != len(enabled):
+            raise StepFailed(f'{counts}: {len(enabled)} listed, {ran} ran')
         return counts
 
     def missing_gate_tests(self, exe, log):
@@ -1645,8 +1690,10 @@ class Gate:
     )
     # The GPU scene's material entries against the material bridge (CGpuScene::CheckMaterialEntries, M7 decision 24), at the
     # end of the first rendered Update that followed the world's build, each module reload and the material reload: each
-    # line's count must be the template's MATERIAL_ENTRIES (positive evidence: the check compared that many entries).
-    SMOKE_MATERIAL_ENTRIES_LINE = re.compile(r'^\[smoke\]\s+ok\s+material entries: (\d+) checked after (.+?)\s*$', re.MULTILINE)
+    # line's count must be the template's MATERIAL_ENTRIES (positive evidence: the check compared that many entries), and
+    # it ends with the live bridge materials left out as not drawn (", <u> undrawn", M8 decision 39), which the detail shows.
+    SMOKE_MATERIAL_ENTRIES_LINE = re.compile(r'^\[smoke\]\s+ok\s+material entries: (\d+) checked after (.+?), (\d+) undrawn\s*$',
+                                             re.MULTILINE)
     # What the checks must follow (decisions 24 and 37: each event's check seen, not the world's alone): the world's build,
     # the smoke test's two module reloads (its steps at frames 915 and 950) and, on a scratch copy, the material reload. One
     # line names several events when a check was still pending as the next came ("<what> and <what>").
@@ -1685,14 +1732,14 @@ class Gate:
         MATERIAL_FIELDS fields, read-only in place, editable on a scratch copy). Returns a detail text, or raises StepFailed."""
         data = TEMPLATE_DATA.get(name)
         loads = self.check_asset_loads(text, log, data=data, raw=ENGINE_FONTS, released=data or None, materials=TEMPLATE_MATERIALS.get(name))
-        entries = [(int(match.group(1)), match.group(2)) for match in self.SMOKE_MATERIAL_ENTRIES_LINE.finditer(text)]
+        entries = [(int(match.group(1)), match.group(2), int(match.group(3))) for match in self.SMOKE_MATERIAL_ENTRIES_LINE.finditer(text)]
         expected_entries = MATERIAL_ENTRIES.get(name)
         events = self.SMOKE_MATERIAL_ENTRIES_AFTER + (self.SMOKE_MATERIAL_ENTRIES_AFTER_SCRATCH if scratch else ())
-        unchecked = [event for event in events if not any(event in after for _, after in entries)]
+        unchecked = [event for event in events if not any(event in after for _, after, _ in entries)]
         if unchecked:
-            raise StepFailed('no "[smoke] ok material entries: <n> checked after ..." line after ' + ', '.join(unchecked)
+            raise StepFailed('no "[smoke] ok material entries: <n> checked after ..., <u> undrawn" line after ' + ', '.join(unchecked)
                              + f': the GPU scene\'s material entries were not checked against the material bridge then (log: {log})')
-        wrong_entries = [f'{count} after {after}' for count, after in entries if expected_entries is not None and count != expected_entries]
+        wrong_entries = [f'{count} after {after}' for count, after, _ in entries if expected_entries is not None and count != expected_entries]
         if wrong_entries:
             raise StepFailed(f'material entries checked: {", ".join(wrong_entries)}, not {expected_entries} (MATERIAL_ENTRIES; log: {log})')
         reloads = list(self.MODULE_RELOAD_FIGURES_LINE.finditer(text))
@@ -1705,7 +1752,8 @@ class Gate:
             if builds and not scratch:
                 raise StepFailed(f'{reload.group(0)}: {builds} built by a reload in a read-only run (log: {log})')
         detail = (f'{loads}; {len(reloads)} module reload(s), each with as many assets resident after it as before; '
-                  f'{len(entries)} material entries check(s), {entries[0][0]} each')
+                  f'{len(entries)} material entries check(s), {entries[0][0]} each, '
+                  f'{"/".join(str(undrawn) for _, _, undrawn in entries)} undrawn')
         if name != DATA_SMOKE_TEMPLATE:
             return detail
         missing = [what for what, pattern in self.DATA_SMOKE_CHECKS + (self.DATA_SCRATCH_CHECKS if scratch else ())
@@ -2599,10 +2647,15 @@ class Gate:
             self.build_template(HEADLESS_TEMPLATE, HEADLESS_CONFIG)
         for config in configs:
             self.step(f'Core-Test ({config})', self.core_test, config, needs=[('engine', config)])
+        if self.mode != 'quick':
+            # M8 decision 40: the GPU tests, under the GpuRun.py lock the caller of every full verify holds.
+            self.step(f'Core-Test GPU tests ({GPU_TESTS_CONFIG})', self.core_test_gpu, GPU_TESTS_CONFIG,
+                      needs=[('engine', GPU_TESTS_CONFIG)])
 
         self.step('lint strings', self.lint, 'Tools/Lint/CheckStrings.py')
         # Over the list the build writes (FRT.bat builder-hashes, Core's prebuild step).
         self.step('lint pipeline', self.lint, 'Tools/Lint/CheckPipeline.py')
+        self.step('lint pipeline self-test', self.lint, 'Tools/Lint/CheckPipelineTest.py')
         if (ROOT / 'Tools' / 'Lint' / 'CheckPlatform.py').exists():
             self.step('lint platform', self.lint, 'Tools/Lint/CheckPlatform.py')
             self.step('lint platform self-test', self.lint, 'Tools/Lint/CheckPlatformTest.py')
