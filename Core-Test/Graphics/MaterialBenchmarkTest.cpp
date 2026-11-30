@@ -210,10 +210,10 @@ struct SFinalizeRounds
 };
 
 // FinalizeUsPerMaterial as decision 41 takes every figure: one warm-up round, then the median of 5 rounds, so one stall
-// in a ~0.1 ms window (a preemption beside other builds) moves no judged value. The passes before do not warm this path
-// (they finalize through the façade into the stage's bridge): without its own warm-up the first round read 0.47-0.55 us
-// against 0.31-0.43 us for the other four. One stage serves the rounds; each round's scoped bridge is gone before the
-// stage, whose ShutDown puts back the bridge it found.
+// in a round's 30-70 us window (100 calls at 0.3-0.7 us; a preemption beside other builds) moves no judged value. The
+// passes before do not warm this path (they finalize through the façade into the stage's bridge): without its own
+// warm-up the first round read 0.47-0.55 us against 0.31-0.43 us for the other four. One stage serves the rounds; each
+// round's scoped bridge is gone before the stage, whose ShutDown puts back the bridge it found.
 SFinalizeRounds MeasureFinalize (CMaterialStage& World, uint32 Count)
 {
 	SFinalizeRounds rounds;
