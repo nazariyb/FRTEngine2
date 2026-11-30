@@ -3,15 +3,14 @@
 // reads of many groups at every priority land exactly their own bytes and each group is reported exactly once, on the
 // backend's I/O thread, a failed read failing only its own group; 20,000 single-read groups in one Issue (more than one
 // submission slice and more than the status ring holds) each report once; workers opening and closing files beside the
-// owner's reads never mix up handles; a cancelled group fails alone, and no destination changes after its group was
-// reported (canaries), cancelled ones included; CPU destinations need no device (V12's unit half) and a GPU write in a
-// batch of CPU reads is refused; GpuDecompression=Off sets DisableGpuDecompression and a dev host buffers its files (the
-// configuration seam); a missing runtime or entry point fails with a message naming it; the runtime loads from beside
-// the executable, whose directory is where dstorage.dll looks for its core after System32 (the layout proof, in child
-// processes); a
-// DirectStorage handle shares reading only, so it blocks a replace or a delete of its file until it closes (the share
-// mode), and the dispatcher therefore closes DDC files once their groups reported; no image imports dstorage.dll, and
-// AssetTool starts without the runtime.
+// owner's reads never mix up handles; a cancelled group fails alone, cancelled alone (bCancelled), and no destination
+// changes after its group was reported (canaries), cancelled ones included; CPU destinations need no device (V12's unit
+// half) and a GPU write in a batch of CPU reads is refused; GpuDecompression=Off sets DisableGpuDecompression and a dev
+// host buffers its files (the configuration seam); a missing runtime or entry point fails with a message naming it; the
+// runtime loads from beside the executable, whose directory is where dstorage.dll looks for its core after System32
+// (the layout proof, in child processes); a DirectStorage handle shares reading only, so it blocks a replace or a
+// delete of its file until it closes (the share mode), and the dispatcher therefore closes DDC files once their groups
+// reported; no image imports dstorage.dll, and AssetTool starts without the runtime.
 //
 // Through the streamable manager (piece D6c; V11, I25's random-order runs, V15's DirectStorage half): a fixed fixture of
 // small DDC values - 100 blobs, one whose decode fails, one a request cancels at once, and a three-level model-like
@@ -35,8 +34,9 @@
 // as two bands, a mip of its own and a tail range, and an odd-sized chain mip by mip, read back equal once the batch's
 // fence is reached, which it is whenever a group of the batch is reported (decision 9, checked in the sink); a hundred
 // batches of random sizes at two priorities, published in issue order as the pool will, each fence reached at its
-// publication and every texture read back; a cancelled write fails its group alone while its source stays the caller's
-// until the batch reported (overwritten at once afterwards, it never reaches the texture); a band past its subresource
+// publication and every texture read back; a cancelled write fails its group alone, with bCancelled: one on the queue
+// lands whole while its source stays the caller's until the batch reported (overwritten at once afterwards, it never
+// reaches the texture), and one still waiting goes on the queue empty and never reaches it; a band past its subresource
 // and a write of the wrong size fail their groups alone, unrefused and before DirectStorage sees them - its neighbours
 // land, DirectStorage logs no error, and the next batch lands too (D8's probe: DirectStorage 1.3.0 fails every later GPU
 // write on a device after one bad request); the device's detach waits for its GPU batches, takes the fences with the
@@ -233,6 +233,62 @@ private:
 
 class CSink final : public CRecordingSink
 {
+};
+
+/**
+ * A sink that holds its first call - on the I/O thread, deliberately against IIoCompletionSink's rule - until Release, so
+ * a test knows the backend's I/O thread takes, enqueues and reports nothing meanwhile. The groups of that first call are
+ * kept. Release before the backend goes (its destructor reports to the sink); a held call gives up after 30 s.
+ */
+class CHeldSink final : public CRecordingSink
+{
+public:
+	void OnGroupsComplete (HIoBatch Batch, std::span<const SIoGroupStatus> Statuses) override
+	{
+		{
+			std::unique_lock lock(GateMutex);
+			if (!bHeld)
+			{
+				for (const SIoGroupStatus& status : Statuses)
+				{
+					FirstCall.push_back(status.Group);
+				}
+				bHeld = true;
+				GateChanged.notify_all();
+				GateChanged.wait_for(lock, std::chrono::seconds(30), [&] { return bReleased; });
+			}
+		}
+		CRecordingSink::OnGroupsComplete(Batch, Statuses);
+	}
+
+	// The groups of the first call, which waits until Release; empty when none came within 30 s.
+	std::vector<uint32> WaitUntilHeld ()
+	{
+		std::unique_lock lock(GateMutex);
+		GateChanged.wait_for(lock, std::chrono::seconds(30), [&] { return bHeld; });
+		return FirstCall;
+	}
+
+	void Release ()
+	{
+		const std::lock_guard lock(GateMutex);
+		bReleased = true;
+		GateChanged.notify_all();
+	}
+
+private:
+	std::mutex GateMutex;
+	std::condition_variable GateChanged;
+	std::vector<uint32> FirstCall;
+	bool bHeld = false;
+	bool bReleased = false;
+};
+
+// Releases Sink on every way out of a scope, so a backend destroyed after it never waits on a held call.
+struct SReleaseOnExit
+{
+	CHeldSink& Sink;
+	~SReleaseOnExit () { Sink.Release(); }
 };
 
 // A dev host's configuration (the editor and the dev Launcher, which read the DDC): what this process's backends use.
@@ -3083,81 +3139,168 @@ TEST_F(DirectStorageIoBackendTest, AHundredGpuBatchesOfRandomSizesPublishInIssue
 	EXPECT_GT(RunGpuBatches(device, 100u, 96u, 600u, 8u), 0u) << "every batch reported in issue order: nothing was held";
 }
 
-// A cancelled write (decision 16's cancel tags) fails its group alone and its source stays the caller's until its batch
-// reported: overwritten with 0xEE as soon as the report is in, the texture holds the source's texels or zeros, never 0xEE.
-// The cancel reaches the group's mark, never DirectStorage's GPU queue (see "Groups and cancel" in the backend), so the write
-// lands whole when it was on the queue and not at all when it was still waiting: never in part. The other groups land.
-// 16 MiB writes, issued once a first batch has made the Normal GPU queue, so the writes are on it when the cancel comes.
+// A cancelled write (decision 16's cancel tags) fails its group alone, cancelled alone (bCancelled, unrefused), and its
+// source stays the caller's until its batch reported: overwritten with 0xEE as soon as the report is in, it never reaches
+// the texture. The cancel reaches the group's mark, never DirectStorage's GPU queue (see "Groups and cancel" in the
+// backend), so a write already on the queue runs to its end and lands whole. Each attempt issues three 16 MiB writes and
+// cancels the middle one as soon as GetGpuFence names the batch's fence: the backend publishes it as it takes the batch's
+// last group onto the queue, after it decided which groups go on empty, so the cancel meets a write on the queue, never
+// one still waiting (the next test cancels one of those). Whatever the outcome, an attempt checks its invariants: the
+// cancel landed (the middle group failed, cancelled alone, at its read) - which it must have when the fence was not
+// reached as Cancel returned, since a GPU batch reports only once it is - or it came too late (nothing failed, nothing
+// says cancelled); every group is reported in one call once the fence was reached; and all three writes land whole.
+// Attempts are made until one saw the cancel land (at most 16, and 10 s), and the test prints how many it took.
 TEST_F(DirectStorageIoBackendTest, ACancelledGpuWriteFailsItsGroupAloneAndItsSourceStaysTheCallersUntilItsBatchReported)
 {
+	constexpr uint32 MaxAttempts = 16u;
 	void* const device = IoTestDevice();
 	ASSERT_NE(device, nullptr);
 	test::CLogCapture capture;
 	std::unique_ptr<IIoBackend> backend = CreateBackend();
 	ASSERT_NE(backend, nullptr);
 	backend->AttachGpuDevice(device);
+	// An attempt's textures and sources, kept until its batch reported and was read back.
 	std::vector<std::unique_ptr<CTestTexture>> textures;
 	std::deque<std::vector<uint8>> sources;
+	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+	uint32 attempts = 0u;
+	uint32 landed = 0u;
+	uint32 late = 0u;
+	size_t reported = 0u;
+	while (attempts < MaxAttempts && landed == 0u && (attempts == 0u || std::chrono::steady_clock::now() < deadline))
+	{
+		++attempts;
+		SCOPED_TRACE(FString::Format("attempt {}", attempts).CStr());
+		textures.clear();
+		sources.clear();
+		std::vector<SIoRead> writes;
+		std::vector<uint32> groupEnds;
+		for (uint32 t = 0u; t < 3u; ++t)
+		{
+			CTestTexture& texture = *textures.emplace_back(std::make_unique<CTestTexture>(device, 20u + 3u * attempts + t, 2048u, 2048u, 1u));
+			ASSERT_NE(texture.GetNative(), nullptr);
+			writes.push_back(MakeRangeWrite(texture, 0u, 1u, sources.emplace_back(), (uint64 { attempts } << 32u) | (100u + t)));
+			groupEnds.push_back(static_cast<uint32>(writes.size()));
+		}
+		ASSERT_EQ(writes[1].Size, 16u << 20u);
+		const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
+		// The batch's fence, published as its groups were taken onto the queue: the writes are on it now.
+		platform::SNativeFence fence;
+		const auto takenBy = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (!backend->GetGpuFence(batch, fence) && std::chrono::steady_clock::now() < takenBy)
+		{
+			std::this_thread::yield();
+		}
+		ASSERT_NE(fence.Fence, nullptr) << "the batch was not taken onto its queue within 5 s";
+		backend->Cancel(~0ull, writes[1].CancelTag);
+		const bool bBeforeFence = gputest::GetNativeFenceCompletedValue(fence) < fence.Value;
+		ASSERT_TRUE(sink.WaitFor(reported + 3u));
+		reported += 3u;
+		std::fill(sources[1].begin(), sources[1].end(), uint8 { 0xEEu });   // the caller's again: the backend reads it no more
+		const std::vector<CGpuSink::SReport> reports = sink.Of(batch);
+		ASSERT_EQ(reports.size(), 3u);
+		EXPECT_FALSE(reports[0].Status.bFailed || reports[0].Status.bCancelled);
+		EXPECT_FALSE(reports[2].Status.bFailed || reports[2].Status.bCancelled);
+		EXPECT_FALSE(reports[1].Status.bRefused);
+		if (reports[1].Status.bFailed)
+		{
+			++landed;
+			EXPECT_TRUE(reports[1].Status.bCancelled) << "a cancel alone failed it: the same write issued again may land";
+			EXPECT_EQ(reports[1].Status.FirstFailure, 1u);
+		}
+		else
+		{
+			++late;
+			EXPECT_FALSE(bBeforeFence) << "the fence was not reached as Cancel returned, so the batch was not reported yet: the cancel must fail it";
+			EXPECT_FALSE(reports[1].Status.bCancelled);
+		}
+		// The cancelled group too was reported with its batch, in the one call that came once the fence was reached: never
+		// at the cancel, never before DirectStorage was done with its source.
+		for (const CGpuSink::SReport& report : reports)
+		{
+			EXPECT_TRUE(report.bFence && report.Completed >= report.Fence.Value) << "group " << report.Status.Group << " reported before its fence";
+			EXPECT_EQ(report.Call, reports[0].Call) << "group " << report.Status.Group << " reported apart from its batch";
+		}
+		ASSERT_TRUE(backend->GetGpuFence(batch, fence));
+		EXPECT_TRUE(ReadsBackAsWritten(*textures[0], fence, 0u, 1u));
+		EXPECT_TRUE(ReadsBackAsWritten(*textures[1], fence, 0u, 1u)) << "a write on the queue lands whole, from its source as the caller left it";
+		EXPECT_TRUE(ReadsBackAsWritten(*textures[2], fence, 0u, 1u));
+	}
+	EXPECT_GE(landed, 1u) << "no cancel of " << attempts << " attempt(s) came before its batch was reported";
+	EXPECT_EQ(sink.GetViolations(), 0u);
+	std::printf("[          ] %u attempt(s): the cancel landed in %u, came too late in %u\n", attempts, landed, late);
+	backend->AttachGpuDevice(nullptr);
+	backend.reset();
+	EXPECT_EQ(CountDirectStorageErrors(capture), 0u);
+}
+
+// A write still waiting when its cancel comes goes onto the queue empty - no request, no status entry - and fails its
+// group alone, cancelled alone (bCancelled, unrefused); its batch still reports whole, once its fence was reached, its
+// other writes land and the cancelled one's texture is never written. Deterministic: a first batch's sink holds its report
+// on the I/O thread, which therefore takes nothing of the second batch (GetGpuFence names no fence for it) until the test
+// has cancelled and released it.
+TEST_F(DirectStorageIoBackendTest, AGpuWriteCancelledWhileStillWaitingGoesOnTheQueueEmptyAndFailsItsGroupAlone)
+{
+	void* const device = IoTestDevice();
+	ASSERT_NE(device, nullptr);
+	test::CLogCapture capture;
+	std::vector<std::unique_ptr<CTestTexture>> textures;
+	std::deque<std::vector<uint8>> sources;
+	CHeldSink held;
+	std::unique_ptr<IIoBackend> backend = CreateBackend();
+	ASSERT_NE(backend, nullptr);
+	backend->AttachGpuDevice(device);
+	CGpuSink sink(*backend);
+	CBackendFirst backendFirst(backend);
+	const SReleaseOnExit release { held };
+	for (uint32 t = 0u; t < 4u; ++t)
+	{
+		ASSERT_NE(textures.emplace_back(std::make_unique<CTestTexture>(device, 40u + t, 256u, 256u, 1u))->GetNative(), nullptr);
+	}
+	const SIoRead firstWrite = MakeRangeWrite(*textures[3], 0u, 1u, sources.emplace_back());
+	const uint32 firstEnd[] = { 1u };
+	(void)backend->Issue(std::span<const SIoRead>(&firstWrite, 1u), firstEnd, platform::EIoPriority::Normal, held);
+	ASSERT_FALSE(held.WaitUntilHeld().empty()) << "the first batch was not reported within 30 s";
+	// The I/O thread is in the first batch's report: it takes nothing of this batch until the release.
 	std::vector<SIoRead> writes;
 	std::vector<uint32> groupEnds;
 	for (uint32 t = 0u; t < 3u; ++t)
 	{
-		CTestTexture& texture = *textures.emplace_back(std::make_unique<CTestTexture>(device, 20u + t, 2048u, 2048u, 1u));
-		ASSERT_NE(texture.GetNative(), nullptr);
-		writes.push_back(MakeRangeWrite(texture, 0u, 1u, sources.emplace_back(), 100u + t));
+		writes.push_back(MakeRangeWrite(*textures[t], 0u, 1u, sources.emplace_back(), 200u + t));
 		groupEnds.push_back(static_cast<uint32>(writes.size()));
 	}
-	ASSERT_EQ(writes[1].Size, 16u << 20u);
-	CTestTexture first(device, 23u, 4u, 4u, 1u);
-	ASSERT_NE(first.GetNative(), nullptr);
-	CGpuSink sink(*backend);
-	CBackendFirst backendFirst(backend);
-	// The queue first: the I/O thread makes it at its first GPU batch, which takes longer than the wait below.
-	const SIoRead firstWrite = MakeRangeWrite(first, 0u, 1u, sources.emplace_back());
-	const uint32 firstEnd[] = { 1u };
-	(void)backend->Issue(std::span<const SIoRead>(&firstWrite, 1u), firstEnd, platform::EIoPriority::Normal, sink);
-	ASSERT_TRUE(sink.WaitFor(1u));
 	const HIoBatch batch = backend->Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
-	std::this_thread::sleep_for(std::chrono::milliseconds(2));   // the writes are on the queue, the 16 MiB copies under way
-	backend->Cancel(~0ull, 101u);
-	ASSERT_TRUE(sink.WaitFor(4u));
-	std::fill(sources[1].begin(), sources[1].end(), uint8 { 0xEEu });   // the caller's again: the backend reads it no more
+	backend->Cancel(~0ull, 201u);
+	platform::SNativeFence fence;
+	EXPECT_FALSE(backend->GetGpuFence(batch, fence)) << "the batch was taken while the I/O thread was held";
+	held.Release();
+	ASSERT_TRUE(sink.WaitFor(3u));
+	ASSERT_TRUE(held.WaitFor(1u));
+	EXPECT_FALSE(held.GetReports()[0].Status.bFailed);
+	std::fill(sources[1].begin(), sources[1].end(), uint8 { 0xEEu });
 	const std::vector<CGpuSink::SReport> reports = sink.Of(batch);
 	ASSERT_EQ(reports.size(), 3u);
 	EXPECT_FALSE(reports[0].Status.bFailed);
 	EXPECT_TRUE(reports[1].Status.bFailed);
-	EXPECT_FALSE(reports[1].Status.bRefused);
 	EXPECT_TRUE(reports[1].Status.bCancelled) << "a cancel alone failed it: the same write issued again may land";
+	EXPECT_FALSE(reports[1].Status.bRefused);
 	EXPECT_EQ(reports[1].Status.FirstFailure, 1u);
 	EXPECT_FALSE(reports[2].Status.bFailed);
-	// The cancelled group too was reported with its batch, in the one call that came once the fence was reached: never
-	// at the cancel, never before DirectStorage was done with its source.
 	for (const CGpuSink::SReport& report : reports)
 	{
 		EXPECT_TRUE(report.bFence && report.Completed >= report.Fence.Value) << "group " << report.Status.Group << " reported before its fence";
 		EXPECT_EQ(report.Call, reports[0].Call) << "group " << report.Status.Group << " reported apart from its batch";
 	}
 	EXPECT_EQ(sink.GetViolations(), 0u);
-	platform::SNativeFence fence;
 	ASSERT_TRUE(backend->GetGpuFence(batch, fence));
 	EXPECT_TRUE(ReadsBackAsWritten(*textures[0], fence, 0u, 1u));
 	EXPECT_TRUE(ReadsBackAsWritten(*textures[2], fence, 0u, 1u));
 	std::vector<uint8> cancelled;
 	FString error;
 	ASSERT_TRUE(textures[1]->ReadBack(0u, fence, cancelled, &error)) << error.CStr();
-	const std::vector<uint8> expected = ExpectedMip(*textures[1], 0u);
-	size_t landed = 0u;
-	size_t zeros = 0u;
-	size_t other = 0u;
-	for (size_t i = 0u; i < cancelled.size(); ++i)
-	{
-		landed += cancelled[i] == expected[i] ? 1u : 0u;
-		zeros += cancelled[i] == 0u ? 1u : 0u;
-		other += cancelled[i] != expected[i] && cancelled[i] != 0u ? 1u : 0u;
-	}
-	EXPECT_EQ(other, 0u) << "a byte the caller wrote after the report reached the texture";
-	EXPECT_TRUE(landed == cancelled.size() || zeros == cancelled.size()) << landed << " bytes landed: a GPU write ran in part";
-	std::printf("[          ] the cancelled 16 MiB write: %zu bytes landed, %zu still zero\n", landed, zeros);
+	EXPECT_EQ(static_cast<size_t>(std::count(cancelled.begin(), cancelled.end(), uint8 { 0u })), cancelled.size()) << "the cancelled write was written";
 	backend->AttachGpuDevice(nullptr);
 	backend.reset();
 	EXPECT_EQ(CountDirectStorageErrors(capture), 0u);
