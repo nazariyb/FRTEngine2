@@ -7,6 +7,7 @@
 #include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/Meta/MetaVerbs.h"
 #include "Assets/Meta/MigrateMaterials.h"
+#include "Assets/Meta/MigrateTextures.h"
 #include "Assets/Vcs/VcsProvider.h"
 #include "Config/Config.h"
 #include "Platform/FileSystem.h"
@@ -24,17 +25,20 @@ namespace
 using FMigrateRun = SMigrateResult (*) (const SMigrateContext& Context);
 
 /**
- * The material migrations are dev only (MigrateMaterials.h; M7's conventions: FRT_WITH_DEV_TOOLS), while this table is
- * compiled into every build for the hosts' gate (FindMigrationGap reads names and availability alone). A build without dev
- * tools keeps their entries with no function, so it links without them; it has no AssetTool to run them, and a plan
- * there would call the missing function an engine bug (PlanMigrations' InternalError).
+ * The material migrations and the texture one are dev only (MigrateMaterials.h, MigrateTextures.h; M7's conventions:
+ * FRT_WITH_DEV_TOOLS), while this table is compiled into every build for the hosts' gate (FindMigrationGap reads names and
+ * availability alone). A build without dev tools keeps their entries with no function, so it links without them; it has
+ * no AssetTool to run them, and a plan there would call the missing function an engine bug (PlanMigrations'
+ * InternalError).
  */
 #if FRT_WITH_DEV_TOOLS
 constexpr FMigrateRun MaterialRefsRun = &MigrateMaterialRefs;
 constexpr FMigrateRun DocumentsMaterialRun = &MigrateDocumentsMaterial;
+constexpr FMigrateRun TextureColorSpacesRun = &MigrateTextureColorSpaces;
 #else
 constexpr FMigrateRun MaterialRefsRun = nullptr;
 constexpr FMigrateRun DocumentsMaterialRun = nullptr;
+constexpr FMigrateRun TextureColorSpacesRun = nullptr;
 #endif
 
 /**
@@ -49,17 +53,18 @@ constexpr SMigrationPart DocumentsParts[] =
 };
 
 /**
- * §14.8's order, which `migrate --all` runs (Migrations.h). The M7 steps stay unavailable until C7: each content migration
- * runs from a build with its line changed but not committed, the content commit lands first, then the one-line commit
- * that makes the step available (decision 19). texture-colorspaces (M8) and model-materials (M9a) are named so that
- * `migrate <step>` says which milestone brings them: theirs flip bAvailable and supply Run.
+ * §14.8's order, which `migrate --all` runs (Migrations.h). Each content migration runs from a build with its step's
+ * availability changed but not committed, the content commit lands first, then the one-line commit that makes the step
+ * available (M7 decision 19): texture-colorspaces (M8) has its function from piece T8 and stays unavailable until C8's
+ * content commit and the availability commit after it. model-materials (M9a) is named so that `migrate <step>` says which
+ * milestone brings it: its own flips bAvailable and supplies Run.
  */
 constexpr SMigrationStep Steps[] =
 {
 	{ "metas", "M4", true, {}, &RunMigrateMetasStep },
 	{ "material-refs", "M7", true, {}, MaterialRefsRun },
 	{ "documents", "M7", true, DocumentsParts },
-	{ "texture-colorspaces", "M8", false },
+	{ "texture-colorspaces", "M8", false, {}, TextureColorSpacesRun },
 	{ "model-materials", "M9a", false },
 };
 
