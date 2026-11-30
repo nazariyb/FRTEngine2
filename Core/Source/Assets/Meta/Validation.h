@@ -44,12 +44,20 @@
  *	           migrate documents" ("run FRT.bat assets migrate documents" alone for a file at the legacy header's
  *	           version 4, the only one documents takes; with --engine on /Engine); per file in scope. An unreadable
  *	           Schemas/Migrations.yml records nothing (its MIG001 says why).
+ *	  MIG002   since M8 (decision 28), the colour-space pattern: in a repository root whose Schemas/Migrations.yml records
+ *	           texture-colorspaces, a material document's texture field (a slot of the GPU scene's, MaterialTextureSlots in
+ *	           Meta/MigrateTextures.h: albedo and emissive Srgb, metallic-roughness Linear, normal Normal; occlusion has
+ *	           none) whose reference names a texture built in another space than the slot's - the main asset's effective
+ *	           ColorSpace (rules plus meta, ResolveTextureSpaces; so only with SValidateOptions::Rules), or the variant's
+ *	           space for `sub: "variant:<Space>"` - a warning on the document, FieldPath the field, whose fix-it is its
+ *	           message's "run FRT.bat assets migrate texture-colorspaces" (with --engine on /Engine). It reads the
+ *	           document, so not with bQuick but for Paths. A default-string use is no document's: the GPU scene logs the
+ *	           same code once per texture and slot space at run time when a claim's texture is published in another space.
  *	  META010  a repository root of the scope with mounts whose Safety.IdLedger is on, whose Schemas/Ids.lock.yml lacks
  *	           a live redirect of those mounts (FindIdLedgerGap; `fix` appends), or cannot be read (limited like MIG001);
  *	  a table's meta whose SubAssets.Renamed names a row without its `row:` prefix ("Gold": "GoldPile"): the row would
  *	  keep the id of the label, not of the row (`"row:Gold": "row:GoldPile"`), a warning with no code.
- *	MIG002's other legacy patterns (`<stem>_mat<N>` beside a model without SubAssets.Remap, a texture used by materials
- *	with no colour-space decision) go with the steps of M9a and M8.
+ *	MIG002's last legacy pattern (`<stem>_mat<N>` beside a model without SubAssets.Remap) goes with M9a's step.
  *	DATA010  what the cross-asset validators report (RunDataValidators, Assets/Validation/DataValidator.h; §6.8 layer 3,
  *	           M6 decision 30), each result with the severity its validator gave and a message that starts with the
  *	           validator's name. A result is about a set of records, reported on one: a whole run takes it when that

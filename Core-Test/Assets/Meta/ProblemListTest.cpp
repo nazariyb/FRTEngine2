@@ -13,6 +13,10 @@
 // A `.frtmat.yml` left in a root whose Schemas/Migrations.yml records documents.material is MIG002, its message the fix-it
 // naming the steps that take it (M7 decision 20): `migrate material-refs`, then `migrate documents`, or `documents` alone
 // for one at the legacy header's version 4.
+// From M8 (decision 28), in a root whose Schemas/Migrations.yml records texture-colorspaces, a material document's texture
+// field naming a texture built in another space than its slot's is MIG002 on the document and that field, its message the
+// fix-it (`migrate texture-colorspaces`); a field whose texture or variant is built in its slot's space is none, and a root
+// that does not record the step reports none (MIG001 covers it).
 // Each test holds at most four files and drives the lifecycle with its own clock (Settle), never with sleeps.
 #include <gtest/gtest.h>
 
@@ -754,4 +758,48 @@ TEST(ProblemList, ALegacyMaterialLeftAfterItsMigrationIsMig002NamingTheMigrateSt
 	EXPECT_TRUE(engineStray->Problem.Message.Contains("run FRT.bat assets migrate material-refs --engine, then FRT.bat assets migrate documents "
 		"--engine, to make it a .frt")) << engineStray->Problem.Message.CStr();
 	EXPECT_EQ(std::count_if(engine.begin(), engine.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; }), 3);
+}
+
+// MIG002's colour-space pattern (M8 decision 28; Validation.h): a normal map (its meta: ColorSpace Normal, Variants Srgb)
+// used in a document's albedo slot is MIG002 on that document's albedo.texture once the root records texture-colorspaces,
+// with the fix-it in its message; its use in a normal slot and its Srgb variant in an albedo slot are not; before the root
+// records the step there is none.
+TEST(ProblemList, ATextureUsedInAnotherSpaceThanItsSlotsIsMig002OnceTheRootRecordsTextureColorspaces)
+{
+	CProblemTree tree("Простір кольору");
+	tree.WritePng("Textures/Нормаль.png");
+	tree.WriteMeta("Textures/Нормаль.png", FString::Format("FormatVersion: 1\nGuid: {}\nSettingsVersion: 1\nSettings:\n  ColorSpace: Normal\n"
+		"  Variants: Srgb\n", GuidA));
+	const auto material = [] (FStringView Body) { return FString::Format("$type: frt.Material\n$version: 4\n{}", Body); };
+	tree.WriteProjectContent("Materials/Стіна.frt", material(FString::Format("albedo:\n  texture: {{ $asset: {}, path: /Project/Textures/Нормаль.png }}\n",
+		GuidA)));
+	tree.WriteMeta("Materials/Стіна.frt", MetaText(GuidB));
+	tree.WriteProjectContent("Materials/Рельєф.frt", material(FString::Format("albedo:\n  texture: {{ $asset: {}, sub: \"variant:Srgb\", path: "
+		"/Project/Textures/Нормаль.png }}\nnormal:\n  texture: {{ $asset: {}, path: /Project/Textures/Нормаль.png }}\n", GuidA, GuidA)));
+	tree.WriteMeta("Materials/Рельєф.frt", MetaText(GuidC));
+	const std::filesystem::path ledger = tree.Tree.ProjectDir() / "Schemas" / "Migrations.yml";
+	test::rules::WriteFile(ledger, "FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n");
+	CRecordingVcsProvider vcs;
+	CRig rig(tree, vcs);
+	ASSERT_TRUE(rig.bOpened);
+	rig.Settle();
+	const auto count = [] (std::span<const SProblemEntry> Entries)
+	{
+		return std::count_if(Entries.begin(), Entries.end(), [] (const SProblemEntry& Entry) { return Entry.Problem.Code == Mig002; });
+	};
+	const std::vector<SProblemEntry> before = rig.List();
+	EXPECT_EQ(count(before), 0) << "the root does not record texture-colorspaces: " << Describe(before).CStr();
+
+	test::rules::WriteFile(ledger, "FormatVersion: 1\nApplied:\n  - documents.material\n  - material-refs\n  - metas\n  - texture-colorspaces\n");
+	const std::vector<SProblemEntry> migrated = rig.List();
+	EXPECT_EQ(count(migrated), 1) << Describe(migrated).CStr();
+	const SProblemEntry* wall = Find(migrated, Mig002, P("Materials/Стіна.frt"));
+	ASSERT_NE(wall, nullptr) << Describe(migrated).CStr();
+	EXPECT_EQ(wall->Problem.Severity, ESeverity::Warning);
+	EXPECT_EQ(wall->Problem.FieldPath, "albedo.texture");
+	EXPECT_EQ(wall->Problem.File, "Content/Materials/Стіна.frt");
+	EXPECT_EQ(wall->Problem.Line, 4u);
+	EXPECT_EQ(wall->Problem.Message, "'/Project/Materials/Стіна.frt': albedo.texture, a Srgb slot, uses '/Project/Textures/Нормаль.png', which is built as "
+		"Normal, and Schemas/Migrations.yml records texture-colorspaces: run FRT.bat assets migrate texture-colorspaces to give it the space its uses need");
+	EXPECT_EQ(Find(migrated, Mig002, P("Materials/Рельєф.frt")), nullptr) << "the variant in albedo and the main asset in normal: " << Describe(migrated).CStr();
 }
