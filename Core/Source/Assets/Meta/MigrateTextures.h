@@ -102,9 +102,13 @@ struct STextureSpaces
 /**
  * The effective spaces of the texture at TextureMountPath, as the build service resolves its settings (importer default <
  * rules < Meta; null Meta: the file has none): Rules' scope of its folder, ResolveFile with Type (the record's reflected
- * type, for Type selectors) and Meta. nullopt when the rules give the file no importer of frt.TextureSettings. Shared by
- * the migration and `validate`'s MIG002 colour-space pattern (Validation.h), compiled into every configuration. Reads the
- * folders' rule files the rules engine has not read yet; any thread the rules engine allows.
+ * type, for Type selectors) and Meta. With no target, as the build does: Rules is the registry's engine, whose Target is
+ * empty in every host (AssetRegistry.h), and the build service resolves a texture's settings through that same engine
+ * (BuildService.cpp, ResolveSettings; its own target goes only into the DDC key and the step), so a `Targets` block of a
+ * rule or a meta reaches neither the built texture nor this. nullopt when the rules give the file no importer of
+ * frt.TextureSettings.
+ * Shared by the migration and `validate`'s MIG002 colour-space pattern (Validation.h), compiled into every configuration.
+ * Reads the folders' rule files the rules engine has not read yet; any thread the rules engine allows.
  */
 [[nodiscard]] FRT_CORE_API std::optional<STextureSpaces> ResolveTextureSpaces (const CRulesEngine& Rules, FStringView TextureMountPath,
 	reflect::TypeId Type, const SAssetMeta* Meta);
