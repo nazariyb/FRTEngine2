@@ -5,7 +5,8 @@
 #include <span>
 #include <vector>
 
-// The implementation is compiled once, in Graphics/Model.cpp: this file sees only the declarations.
+// The implementation is compiled once, in the texture kernel (Pipeline/Builders/TextureKernel.cpp, M8 decision 20): this
+// file sees only the declarations.
 #include <stb_image.h>
 
 #include "Assets/Meta/MetaFile.h"

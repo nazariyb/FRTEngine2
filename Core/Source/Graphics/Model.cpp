@@ -19,12 +19,6 @@
 #include "Memory/Memory.h"
 #include "Text/Uri.h"
 
-// stb never sees a file name: images are opened by their UTF-16 names (_wfopen_s) and decoded with
-// stbi_load_from_file (TextureManager.cpp), so there is no STBI_WINDOWS_UTF8.
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_ASSERT(x) frt_assert(x)
-#include <stb_image.h>
-
 #include "Render/MaterialLibrary.h"
 #include "Render/MaterialUseRecorder.h"
 

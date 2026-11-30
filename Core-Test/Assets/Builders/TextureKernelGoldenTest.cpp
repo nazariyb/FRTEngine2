@@ -3,11 +3,14 @@
 // committed image of the Demo template (each file of its own mounts that the Texture importer claims, in mount path
 // order) and each colour space (Srgb, Linear, Normal), what the runtime's decode made of it before the kernel existed -
 // its size, its mip count, the BLAKE3-160 of its mips' tight RGBA8 bytes (mip 0 first, concatenated) and its mean
-// colour's four float bit patterns - and today's decode reproduces every line, in every configuration (the brief's subset
-// of 8 for Debug and Release is not needed: the whole set takes about 2 s in Debug, the images spread over the hardware
-// threads). The golden is a frozen record of that path: FRT_UPDATE_GOLDENS=1 writes it again from
-// CTextureManager::DecodeForTest (dev builds with the renderer). The smoke's texture readback is compared with the same
-// file (decision 46), so the bytes the GPU holds are proven against it too. The images are read in place, read-only.
+// colour's four float bit patterns - and the texture kernel (DecodeTextureImage over the file's bytes, then
+// BuildTextureMips with no cut) reproduces every line, in every configuration, Release included (packaged Release decodes
+// through the kernel until R8b's switch, and MSVC 14.38 has miscompiled Release code before). The brief's subset of 8 for
+// Debug and Release is not needed: the whole set takes about 2 s in Debug, the images spread over the hardware threads.
+// The golden is a frozen record of the old path: FRT_UPDATE_GOLDENS=1 writes it again from CTextureManager::DecodeForTest
+// (dev builds with the renderer; since the kernel, the runtime decodes through it too). The smoke's texture readback is
+// compared with the same file (decision 46), so the bytes the GPU holds are proven against it too. The images are read in
+// place, read-only.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -106,11 +109,12 @@ std::vector<SImage> FindDemoImages (const assets::CMountTable& Mounts)
 			{
 				continue;
 			}
-			const std::optional<FString> mountPath = Mounts.ToMountPath(it->path());
-			EXPECT_TRUE(mountPath.has_value()) << FString::FromPath(it->path()).CStr() << " has no mount path";
+			const std::filesystem::path& file = it->path();
+			const std::optional<FString> mountPath = Mounts.ToMountPath(file);
+			EXPECT_TRUE(mountPath.has_value()) << FString::FromPath(file).CStr() << " has no mount path";
 			if (mountPath)
 			{
-				images.push_back(SImage { *mountPath, it->path() });
+				images.push_back(SImage { *mountPath, file });
 			}
 		}
 		EXPECT_FALSE(ec) << FString::FromPath(mount.ContentDir).CStr() << ": " << ec.message();
@@ -249,8 +253,30 @@ void RunInParallel (size_t Count, const TWork& Work)
 	}
 }
 
-// Today's decode of one image in each space, as golden lines; an empty line where it does not load. Dev builds with the
-// renderer only (the seam is CTextureManager's).
+// The kernel's decode of one image (its bytes read whole, then DecodeTextureImage) and its mips in each space, as golden
+// lines; where it fails, a line that says why (and so differs from the golden's).
+std::array<FString, TextureColorSpaceCount> DecodeWithKernel (const SImage& Image)
+{
+	std::array<FString, TextureColorSpaceCount> lines;
+	FString error;
+	STextureImage decoded;
+	const std::optional<std::vector<uint8>> bytes = platform::ReadFileBytes(Image.File, &error);
+	if (!bytes || !DecodeTextureImage(*bytes, decoded, error))
+	{
+		lines.fill(FString::Format("{} does not decode: {}", Image.MountPath, error));
+		return lines;
+	}
+	for (const ETextureColorSpace space : Spaces)
+	{
+		STextureMips mips;
+		lines[static_cast<uint8>(space)] = BuildTextureMips(decoded, space, STextureMipOptions {}, mips)
+			? FormatLine(Image.MountPath.View(), space, mips) : FString::Format("{} has no mips", Image.MountPath);
+	}
+	return lines;
+}
+
+// The runtime's decode of one image in each space, as golden lines; an empty line where it does not load: the writer of
+// the golden. Dev builds with the renderer only (the seam is CTextureManager's).
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
 std::array<FString, TextureColorSpaceCount> DecodeWithTodaysPath (const SImage& Image)
 {
@@ -329,11 +355,10 @@ TEST(TextureKernelGoldenTest, EveryCommittedDemoImageDecodesToItsGoldenLineInEac
 	EXPECT_EQ(goldenImages, committedImages) << "the golden's images are not Demo's committed images (FRT_UPDATE_GOLDENS=1 writes it)";
 	EXPECT_EQ(golden.size(), goldenImages.size() * TextureColorSpaceCount) << "every image has one line per colour space";
 
-#if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
-	// Every image's lines, made now through today's decode, equal the golden's (every configuration checks every image:
-	// 2.1 s in Debug on the 9950X3D's 32 threads, under the brief's 20 s for the full set).
+	// Every image's lines, made now by the kernel, equal the golden's (every configuration checks every image: about 2 s in
+	// Debug on the 9950X3D's 32 threads, under the brief's 20 s for the full set).
 	std::vector<std::array<FString, TextureColorSpaceCount>> lines(images.size());
-	RunInParallel(images.size(), [&] (size_t Index) { lines[Index] = DecodeWithTodaysPath(images[Index]); });
+	RunInParallel(images.size(), [&] (size_t Index) { lines[Index] = DecodeWithKernel(images[Index]); });
 	uint32 compared = 0u;
 	for (size_t i = 0u; i < images.size(); ++i)
 	{
@@ -348,15 +373,11 @@ TEST(TextureKernelGoldenTest, EveryCommittedDemoImageDecodesToItsGoldenLineInEac
 				ADD_FAILURE() << "no golden line for " << images[i].MountPath.CStr() << " " << GetTextureColorSpaceName(space);
 				continue;
 			}
-			EXPECT_EQ(lines[i][static_cast<uint8>(space)], it->Text) << "the decode of " << images[i].MountPath.CStr() << " in "
+			EXPECT_EQ(lines[i][static_cast<uint8>(space)], it->Text) << "the kernel's decode of " << images[i].MountPath.CStr() << " in "
 				<< GetTextureColorSpaceName(space) << " differs from the golden";
 			++compared;
 		}
 	}
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 	std::printf("[ golden   ] %u lines of %u images reproduced; %.2f s\n", compared, static_cast<uint32>(images.size()), seconds);
-#else
-	GTEST_SKIP() << "the golden reads, but today's decode has no seam outside dev builds with the renderer; the kernel, which "
-		"every configuration checks, arrives with the next commit";
-#endif
 }
