@@ -241,8 +241,9 @@ TEMPLATE_DATA = {'Demo': 0, 'Blank': 2}
 # A run with -Assets:Loader=0 (the dev hosts' bypass until M8, decision 25) publishes none: it is checked with 0.
 TEMPLATE_MATERIALS = {'Demo': 34, 'Blank': 3}
 # The GPU scene's material entries the editor's smoke test checks against the material bridge (CGpuScene::
-# CheckMaterialEntries, M7 decision 24: "[smoke] ok material entries: <n> checked after ..."): every live bridge material
-# the scene has drawn, after the world's build, each module reload and (on a scratch copy) the material reload.
+# CheckMaterialEntries, M7 decision 24: "[smoke] ok material entries: <n> checked after ..."): the live bridge materials
+# the checked Update drew (the review's F6; the rest count as Undrawn), after the world's build, each module reload and (on
+# a scratch copy) the material reload. Each template draws all of its materials, so <n> is every bridge material.
 MATERIAL_ENTRIES = {'Demo': 34, 'Blank': 3}
 # M7 (decisions 11, 35; piece V7): the materials each template's cook converts - every frt.Material record of its Content/,
 # all `.frt` documents once its content is migrated (Demo has one more than its world loads) - which validate's step counts
