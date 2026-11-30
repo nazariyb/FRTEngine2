@@ -2,8 +2,11 @@
 // exactly the bytes of its range in its own destination, at any 64-bit offset, through files opened in any directory;
 // the sink hears every group exactly once, on the calling thread, before Issue returns; a GPU destination, a memory
 // source, GDeflate, a codec-less raw size, an unknown handle and a short read each fail their own group alone and leave
-// its destinations as they were; and handles never mix up files - 16 threads opening, reading and closing 200 files at
-// once each read only their own file through their own handle until they close it.
+// its destinations as they were, and the reads the backend will never do - a GPU destination (tools and the cooker never
+// write GPU memory), a memory source, GDeflate, a codec-less raw size, a missing destination - say so with bRefused (M8
+// decision 17), which an unknown handle and a short read do not; a batch of GPU writes is refused group by group; and
+// handles never mix up files - 16 threads opening, reading and closing 200 files at once each read only their own file
+// through their own handle until they close it.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
@@ -364,6 +367,7 @@ TEST_F(BlockingIoBackendTest, RefusedAndFailedReadsFailTheirGroupAloneAndLeaveIt
 		if (group == 0u)
 		{
 			EXPECT_FALSE(report.Status.bFailed);
+			EXPECT_FALSE(report.Status.bRefused);
 			const std::vector<uint8> contents = FileBytes(7u, 1000u);
 			EXPECT_EQ(firsts[0], std::vector<uint8>(contents.begin() + 100, contents.begin() + 110));
 			EXPECT_EQ(seconds[0], std::vector<uint8>(contents.begin() + 200, contents.begin() + 210));
@@ -371,6 +375,8 @@ TEST_F(BlockingIoBackendTest, RefusedAndFailedReadsFailTheirGroupAloneAndLeaveIt
 		}
 		EXPECT_TRUE(report.Status.bFailed);
 		EXPECT_EQ(report.Status.FirstFailure, group == 7u ? 2u * group : 2u * group + 1u);
+		// M8 decision 17: what the backend will never do is refused; a short read or an unknown handle is a failure only.
+		EXPECT_EQ(report.Status.bRefused, group != 5u && group != 6u);
 		if (group == 7u)
 		{
 			// The first read failed: the rest of its group is not read.
@@ -385,6 +391,40 @@ TEST_F(BlockingIoBackendTest, RefusedAndFailedReadsFailTheirGroupAloneAndLeaveIt
 	}
 	EXPECT_EQ(backend.GetStats().GroupsFailed, GroupCount - 1u);
 	backend.CloseFile(file);
+}
+
+// M8 decision 17: tools and the cooker never write GPU memory, so a batch of GPU writes (memory sources, texture
+// destinations) is refused group by group, with bRefused, before Issue returns - with or without a device - and nothing is
+// written into the source.
+TEST_F(BlockingIoBackendTest, GpuWritesAreRefusedGroupByGroupWithOrWithoutADevice)
+{
+	CBlockingIoBackend backend;
+	std::vector<uint8> source(64u, 0x77u);
+	int texture = 0;   // never dereferenced
+	SIoRead write;
+	write.SourceMemory = source.data();
+	write.Size = 64u;
+	write.RawSize = 64u;
+	write.NativeResource = &texture;
+	write.SubresourceCount = 1u;
+	const SIoRead writes[] = { write, write, write };
+	const uint32 groupEnds[] = { 1u, 3u };
+	int device = 0;
+	for (void* attached : { static_cast<void*>(nullptr), static_cast<void*>(&device) })
+	{
+		backend.AttachGpuDevice(attached);
+		CRecordingSink sink;
+		const HIoBatch batch = backend.Issue(writes, groupEnds, platform::EIoPriority::Normal, sink);
+		ASSERT_EQ(sink.Reports.size(), 2u) << "every group before Issue returns";
+		for (const CRecordingSink::SReport& report : sink.Reports)
+		{
+			EXPECT_TRUE(report.Status.bFailed && report.Status.bRefused) << "group " << report.Status.Group;
+			EXPECT_EQ(report.Status.FirstFailure, report.Status.Group == 0u ? 0u : 1u);
+		}
+		platform::SNativeFence fence;
+		EXPECT_FALSE(backend.GetGpuFence(batch, fence));
+	}
+	EXPECT_EQ(source, std::vector<uint8>(64u, 0x77u));
 }
 
 // The handle table under concurrency (iterations: FixtureSize(60) opens per thread, 16 threads, 200 files; seed printed
