@@ -28,6 +28,7 @@
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Importers/AssetImporter.h"
 #include "Assets/Pipeline/Rules.h"
+#include "Assets/Registry/RegistryTables.h"
 #include "Assets/Runtime/AssetHeap.h"
 #include "Assets/Runtime/StreamableManager.h"
 #include "Jobs/WorkerPool.h"
@@ -167,14 +168,110 @@ struct SKeyParts
 	std::vector<std::pair<FString, reflect::SSchemaRecord>> Schema;   // documents: the record's type, a table's row type
 };
 
+// ---------------- A recorded KeyBlob's Settings record (M8 decision 25) ----------------
+
+// Nesting a KeyBlob of a real builder never comes near; deeper is taken for damage.
+constexpr uint32 MaxKeyBlobDepth = 32u;
+
+bool SkipKeyRecord (CByteReader& Reader, uint32 Depth);
+
+// Skips one value of Type in Assets/KeyWriter.h's frozen format; false when it runs past the end, nests too deep or has a
+// type the format does not have.
+bool SkipKeyValue (CByteReader& Reader, uint8 Type, uint32 Depth)
+{
+	std::span<const uint8> bytes;
+	switch (static_cast<EKeyFieldType>(Type))
+	{
+		case EKeyFieldType::Str:
+		case EKeyFieldType::Enum:
+		case EKeyFieldType::Bytes:
+			return Reader.ReadSized(bytes);
+		case EKeyFieldType::Guid:
+			return Reader.ReadSpan(16u, bytes);
+		case EKeyFieldType::Record:
+			return SkipKeyRecord(Reader, Depth + 1u);
+		case EKeyFieldType::Hash160:
+			return Reader.ReadSpan(20u, bytes);
+		case EKeyFieldType::U64:
+		case EKeyFieldType::I64:
+		case EKeyFieldType::F64:
+			return Reader.ReadSpan(8u, bytes);
+		case EKeyFieldType::Bool:
+			return Reader.ReadSpan(1u, bytes);
+		case EKeyFieldType::F32:
+			return Reader.ReadSpan(4u, bytes);
+	}
+	return false;
+}
+
+bool SkipKeyRecord (CByteReader& Reader, uint32 Depth)
+{
+	uint64 count = 0u;
+	if (Depth > MaxKeyBlobDepth || !Reader.ReadVarint(count) || count > Reader.GetRemaining())
+	{
+		return false;
+	}
+	for (uint64 i = 0u; i < count; ++i)
+	{
+		uint8 type = 0u;
+		std::span<const uint8> name;
+		if (!Reader.ReadU8(type) || !Reader.ReadSized(name) || !SkipKeyValue(Reader, type, Depth))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * The bytes of the KeyBlob's root field Name when it is a record (a nested Record's encoding: its field count, then its
+ * fields), as a view into Blob; nullopt when Blob has no such record or does not parse. The one reader of a KeyBlob's
+ * fields outside Assets/KeyWriter.*, which every builder row hashes (M8 decision 47): the fast path takes a recorded
+ * entry's "Settings" record with it (decision 25), and MakeKeyBlob finds where that record goes.
+ */
+std::optional<std::span<const uint8>> FindKeyBlobRecord (std::span<const uint8> Blob, FStringView Name)
+{
+	CByteReader reader(Blob);
+	uint64 count = 0u;
+	if (!reader.ReadVarint(count) || count > reader.GetRemaining())
+	{
+		return std::nullopt;
+	}
+	for (uint64 i = 0u; i < count; ++i)
+	{
+		uint8 type = 0u;
+		std::span<const uint8> name;
+		if (!reader.ReadU8(type) || !reader.ReadSized(name))
+		{
+			return std::nullopt;
+		}
+		const size_t start = reader.GetPosition();
+		if (!SkipKeyValue(reader, type, 0u))
+		{
+			return std::nullopt;
+		}
+		if (type == static_cast<uint8>(EKeyFieldType::Record)
+			&& FStringView(reinterpret_cast<const char*>(name.data()), static_cast<uint32>(name.size())) == Name)
+		{
+			return Blob.subspan(start, reader.GetPosition() - start);
+		}
+	}
+	return std::nullopt;
+}
+
 /**
  * The KeyBlob of a step (BuildService.h): the builder's header (Core: its BuilderVersions.inl row and the source guard; a
  * module's: its own version and its module's CodeStamp as a local-only discriminator), the declared facet's part of the
  * target, the builder's settings, the source, the label and the schema. OutVersion: what Core builders key with
  * (bLocalOnly: never shared). nullopt, with the reason, when the writer refused a field.
+ *
+ * RecordedSettings (M8 decision 25): a recorded KeyBlob's "Settings" record (FindKeyBlobRecord) takes the place of the
+ * builder's WriteKeySettings. A record is self-delimiting and canonical (its fields sorted when it was written), so the
+ * blob is byte for byte the one WriteKeySettings would give for the settings that record was written from.
  */
 std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAssetBuilder& Builder, const SResolvedSettings& Settings,
-	const hash::SContentHash* SourceHash, uint64 SourceSize, SBuilderKeyVersion& OutVersion, FString* OutError)
+	const hash::SContentHash* SourceHash, uint64 SourceSize, SBuilderKeyVersion& OutVersion, FString* OutError,
+	std::optional<std::span<const uint8>> RecordedSettings = std::nullopt)
 {
 	CKeyWriter key;
 	bool bDiscriminators = false;
@@ -222,7 +319,10 @@ std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAs
 	view.Rhi = Parts.TargetRhi;
 	view.Name = Parts.TargetName;
 	key.BeginRecord("Settings");
-	Builder.WriteKeySettings(Settings, view, key);
+	if (!RecordedSettings)
+	{
+		Builder.WriteKeySettings(Settings, view, key);
+	}
 	key.EndRecord();
 	if (SourceHash != nullptr)
 	{
@@ -248,7 +348,28 @@ std::optional<std::vector<uint8>> MakeKeyBlob (const SKeyParts& Parts, const IAs
 		}
 		key.EndRecord();
 	}
-	return key.Finish(OutError);
+	std::optional<std::vector<uint8>> blob = key.Finish(OutError);
+	if (!blob || !RecordedSettings)
+	{
+		return blob;
+	}
+	// The empty Settings record written above, replaced by the recorded one.
+	const std::optional<std::span<const uint8>> empty = FindKeyBlobRecord(*blob, "Settings");
+	if (!empty)
+	{
+		if (OutError != nullptr)
+		{
+			*OutError = "the key has no Settings record to take the recorded one";
+		}
+		return std::nullopt;
+	}
+	const size_t at = static_cast<size_t>(empty->data() - blob->data());
+	std::vector<uint8> spliced;
+	spliced.reserve(blob->size() - empty->size() + RecordedSettings->size());
+	spliced.insert(spliced.end(), blob->begin(), blob->begin() + static_cast<ptrdiff_t>(at));
+	spliced.insert(spliced.end(), RecordedSettings->begin(), RecordedSettings->end());
+	spliced.insert(spliced.end(), blob->begin() + static_cast<ptrdiff_t>(at + empty->size()), blob->end());
+	return spliced;
 }
 
 // A discovered "Schema" input's hash: the type's cook schema and defaults, as a step's GetType recorded them.
@@ -386,6 +507,13 @@ struct SStepPlan
 	SKeyParts KeyParts;
 	FString Bucket;
 	bool bImporterHasSettings = false;
+	// M8 decision 25: every setting of the importer is Analyze-relevant (SSettingsSchema::bAllAnalyzeRelevant), so the
+	// record's AnalyzeStamp - its value when planned - says whether its resolved settings changed. ImporterName and
+	// AnalyzeVersion are the record's importer's, which the worker's stamp of the settings it resolves is made with.
+	bool bAllAnalyzeRelevant = false;
+	uint64 AnalyzeStamp = 0u;
+	FString ImporterName;
+	SGuid AnalyzeVersion;
 	const CRulesEngine* Rules = nullptr;
 	const CMountTable* Mounts = nullptr;
 	std::shared_ptr<const CRegistryView> View;
@@ -855,11 +983,13 @@ public:
 			sourceHash = &Out.Entry.Source.Hash;
 		}
 
-		// 2. Settings and the key.
+		// 2. Settings and the key, and the AnalyzeStamp the step is built for (M8 decision 25): for an importer with settings,
+		// the stamp of the settings resolved here; otherwise the record's as planned.
 		SResolvedSettings settings;
+		Out.Entry.AnalyzeStamp = Plan.AnalyzeStamp;
 		if (Plan.bImporterHasSettings)
 		{
-			settings = ResolveSettings();
+			settings = ResolveSettings(Out.Entry.AnalyzeStamp);
 		}
 		SBuilderKeyVersion version;
 		FString keyError;
@@ -1027,8 +1157,16 @@ public:
 	}
 
 private:
-	SResolvedSettings ResolveSettings () const
+	/**
+	 * The file's settings as Analyze resolves them (the rules, then its meta), and in OutStamp the AnalyzeStamp they give
+	 * the record, made as the registry makes it (AssetRegistry.cpp: the importer's AnalyzeVersion and the AnalyzeHash with
+	 * the folder's analyze filter hash): equal to the record's stamp when the registry analyzed the file with these
+	 * settings, another when the meta or the rules changed since (or change back later), so an entry never pairs a stamp
+	 * with settings it was not keyed with. 0 (unknown) when the folder's rules cannot be read or now name another importer.
+	 */
+	SResolvedSettings ResolveSettings (uint64& OutStamp) const
 	{
+		OutStamp = 0u;
 		if (Plan.Rules == nullptr)
 		{
 			return {};
@@ -1057,7 +1195,13 @@ private:
 				}
 			}
 		}
-		return Plan.Rules->ResolveFile(*scope, Plan.FileMountPath, facts, false).Settings;
+		SEffectiveFileSettings effective = Plan.Rules->ResolveFile(*scope, Plan.FileMountPath, facts, false);
+		if (effective.Importer != nullptr && FStringView(effective.Importer->Name) == Plan.ImporterName.View())
+		{
+			OutStamp = MakeAnalyzeStamp(effective.Importer->AnalyzeVersion,
+				effective.Settings.AnalyzeHash ^ Plan.Rules->GetAnalyzeFilterHash(*scope));
+		}
+		return std::move(effective.Settings);
 	}
 
 	bool AreInputsCurrent (std::span<const SDdcInput> Inputs) const
@@ -1534,7 +1678,12 @@ struct CBuildService::SImpl
 		plan.Builder = builder->Builder;
 		plan.BuilderInfo = info;
 		plan.Bucket = info.Bucket;
-		plan.bImporterHasSettings = importer->GetSettings() != nullptr;
+		const SSettingsSchema* const settingsSchema = importer->GetSettings();
+		plan.bImporterHasSettings = settingsSchema != nullptr;
+		plan.bAllAnalyzeRelevant = settingsSchema != nullptr && settingsSchema->bAllAnalyzeRelevant;
+		plan.AnalyzeStamp = GetTables(view).Assets.AnalyzeStamp[owner.Value];
+		plan.ImporterName = FString(importer->Name);
+		plan.AnalyzeVersion = importer->AnalyzeVersion;
 		plan.Rules = &Desc.Registry->GetRules();
 		plan.Mounts = &Desc.Registry->GetMounts();
 		plan.View = Desc.Registry->Acquire();
@@ -1648,6 +1797,35 @@ struct CBuildService::SImpl
 			}
 		}
 		return std::nullopt;
+	}
+
+	/**
+	 * The fast path's settings for a step whose importer has settings (M8 decision 25): the "Settings" record of the KeyBlob
+	 * its entry was keyed with, when every setting of the importer is Analyze-relevant and the entry was built for the
+	 * record's AnalyzeStamp of now - the stamp covers every resolved setting, so they are the ones the entry was keyed with
+	 * (an entry without a stamp, 0, never matches: a step from before M8 goes to a worker once and appends one). The blob is
+	 * the entry's own when this run keyed the step or ReadEntries gave it (a read-only run), else it is read once from the
+	 * owner's BuildState.log (a record read, no source read) and kept on the entry. nullopt: the step goes to a worker, which
+	 * resolves the settings from the rules and the meta.
+	 */
+	std::optional<std::span<const uint8>> FindRecordedSettings (SStepPlan& Plan)
+	{
+		if (!Plan.bAllAnalyzeRelevant || !Plan.Previous || Plan.Previous->AnalyzeStamp == 0u || Plan.Previous->AnalyzeStamp != Plan.AnalyzeStamp)
+		{
+			return std::nullopt;
+		}
+		if (Plan.Previous->KeyBlob.empty() && bLogsOpen)
+		{
+			if (std::optional<std::vector<uint8>> blob = StateLog.FindKeyBlob(Plan.Previous->StaticKey))
+			{
+				Plan.Previous->KeyBlob = std::move(*blob);
+				if (const auto entry = Entries.find(Plan.StepText); entry != Entries.end() && entry->second.StaticKey == Plan.Previous->StaticKey)
+				{
+					entry->second.KeyBlob = Plan.Previous->KeyBlob;
+				}
+			}
+		}
+		return FindKeyBlobRecord(Plan.Previous->KeyBlob, "Settings");
 	}
 
 	// Whether every recorded input can be judged current with no I/O, and is (Schema and Path inputs; a File input whose
@@ -1985,9 +2163,11 @@ struct CBuildService::SImpl
 				++Counters.VerifyMismatches;
 				log::Error(log::Assets, "{}", out.Entry.Diagnostics.back());
 			}
-			// A worker's BuildState hit records the source's new stamp (its content is unchanged), so the next start judges it
-			// on the main thread again.
-			if (!out.bStateHit || !run->Plan.Previous || !(out.Entry.Source == run->Plan.Previous->Source))
+			// A worker's BuildState hit records the source's new stamp (its content is unchanged), and the AnalyzeStamp it was
+			// built for when the entry had another (an entry from before M8 has none: decision 25), so the next start judges
+			// it on the main thread again.
+			if (!out.bStateHit || !run->Plan.Previous || !(out.Entry.Source == run->Plan.Previous->Source)
+				|| out.Entry.AnalyzeStamp != run->Plan.Previous->AnalyzeStamp)
 			{
 				AppendState(out.Entry);
 			}
@@ -2042,9 +2222,10 @@ struct CBuildService::SImpl
 		// refusal (the journal holds it), not an in-memory step's (decision 46: never written to BuildState), not a failure
 		// the scheduler gave a step whose input failed or that is part of a cycle (the input's own step records its failure;
 		// with no inputs recorded here, it would refuse this step after that input is fixed), not a DDC write or read-back
-		// failure, and not a recorded failure found still current with the same source stamp (nothing new).
+		// failure, and not a recorded failure found still current with the same source stamp and AnalyzeStamp (nothing new).
 		const bool bSchedulerFailure = out.bRestarted;
-		const bool bUnchangedRecord = out.bStateHit && run->Plan.Previous && out.Entry.Source == run->Plan.Previous->Source;
+		const bool bUnchangedRecord = out.bStateHit && run->Plan.Previous && out.Entry.Source == run->Plan.Previous->Source
+			&& out.Entry.AnalyzeStamp == run->Plan.Previous->AnalyzeStamp;
 		if (out.bCrashRefused)
 		{
 			++Counters.CrashedRefusals;
@@ -2294,15 +2475,24 @@ struct CBuildService::SImpl
 		}
 
 		// 1. The fast path: a current BuildState entry, judged with no I/O. An entry -Ddc:Verify selects goes to a worker,
-		// which rebuilds and compares it (decision 48).
+		// which rebuilds and compares it (decision 48). An importer with settings takes it only when the record's AnalyzeStamp
+		// still says what they are (M8 decision 25: FindRecordedSettings); the key is then made with the settings the entry
+		// was keyed with, and every other part of it from now.
 		const bool bVerifyEntry = p.Previous && p.Previous->Status == EBuildStatus::Ok && IsSelectedForVerify(p.Previous->Key, Desc.VerifyPercent);
-		if (p.Kind == EStepKind::Store && !p.bBypass && !p.bImporterHasSettings && p.Previous && !bVerifyEntry)
+		bool bFastPath = p.Kind == EStepKind::Store && !p.bBypass && p.Previous && !bVerifyEntry;
+		std::optional<std::span<const uint8>> recordedSettings;
+		if (bFastPath && p.bImporterHasSettings)
+		{
+			recordedSettings = FindRecordedSettings(p);
+			bFastPath = recordedSettings.has_value();
+		}
+		if (bFastPath)
 		{
 			if (const std::optional<hash::SContentHash> sourceHash = FindSourceHash(p))
 			{
 				SBuilderKeyVersion version;
 				const std::optional<std::vector<uint8>> keyBlob = MakeKeyBlob(p.KeyParts, *p.Builder, SResolvedSettings {}, &*sourceHash,
-					p.FileSize, version, nullptr);
+					p.FileSize, version, nullptr, recordedSettings);
 				if (keyBlob && MakeStaticKey(*keyBlob) == p.Previous->StaticKey && AreInputsCurrentOnMainThread(p, p.Previous->Inputs))
 				{
 					const bool bCrashedNow = p.bCrashed && (!p.CrashedKey || *p.CrashedKey == p.Previous->StaticKey);
@@ -2879,7 +3069,8 @@ std::unique_ptr<CBuildService> CreateBuildService (const SBuildServiceDesc& Desc
 		}
 		else
 		{
-			(void)CBuildStateLog::ReadEntries(statePath, keep);
+			// With their KeyBlobs, from the same read: a settings-bearing step's fast path keys with one (decision 25).
+			(void)CBuildStateLog::ReadEntries(statePath, keep, nullptr, EBuildStateRead::WithKeyBlob);
 			for (SCrashedBuildStep& crashed : ReadCrashedStepsBesideTheOwner(Desc.StateRoot))
 			{
 				impl->Crashed[crashed.Step.ToString()] = crashed.StaticKey;
