@@ -55,7 +55,9 @@
  * (GetGpuFence: an SFakeGpuFence of its own, value 1), and it completes whole, as DirectStorage reports a GPU batch only
  * once its fence reached the batch's value (decision 9): when it comes due (its groups' latest delay; seeded across
  * batches, so batches still complete out of issue order) every write lands, the fence is signalled, and then each group is
- * reported, in group order. GPU writes are the fake's own even when it wraps a backend.
+ * reported, in group order. A GPU batch is the fake's own even when it wraps a backend; a batch that mixes GPU writes
+ * with reads into memory is not one: wrapped, it goes to the inner backend whole, whose statuses decide every group, its
+ * GPU writes included (CBlockingIoBackend refuses them), and the fake lands none of them.
  *
  * Cancel semantics (as DirectStorage's): Cancel(Mask, Value) marks every pending read whose (CancelTag & Mask) == Value;
  * a cancelled read may still land - the seed decides, unless bCancelledReadsMayLand is false - but always before its
@@ -802,12 +804,14 @@ private:
 			SRead& read = Group.Reads[i];
 			// Every destination (a GPU write's source), landing or not: the issuer may free it only once this report is out.
 			const bool bLive = CheckLiveLocked(read);
-			bool bOk = read.bGpu ? !read.bRefused && bLive && WriteGpuLocked(read) : Group.bWrapped || (bLive && WriteLocked(read));
+			// A wrapped group's reads are the inner backend's, a GPU write of a mixed batch included: its status says how
+			// they went, and the fake writes none of them.
+			bool bOk = Group.bWrapped || (read.bGpu ? !read.bRefused && bLive && WriteGpuLocked(read) : bLive && WriteLocked(read));
 			if (read.bCancelled || read.bInjectedFailure)
 			{
 				bOk = false;
 			}
-			if (read.bRefused)
+			if (read.bRefused && !Group.bWrapped)
 			{
 				status.bRefused = true;
 			}

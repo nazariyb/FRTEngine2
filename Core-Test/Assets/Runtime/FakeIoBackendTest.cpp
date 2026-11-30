@@ -10,7 +10,8 @@
 // a band in its rows alone; a GPU batch completes whole - its groups in group order, after its fence - in an order that
 // is a pure function of the seed; a write the backend never accepts fails its group alone with bRefused (no device, a
 // buffer destination, a file source, too large, a codec), a write of the wrong size fails unrefused; a source freed before
-// its report is a violation, and a cancel fails its group.
+// its report is a violation, and a cancel fails its group; wrapped, a batch that mixes a GPU write with reads into memory
+// is the inner backend's whole, its statuses decide the GPU write's group, and the fake lands nothing.
 // Seeds are fixed and printed.
 #include <gtest/gtest.h>
 
@@ -883,4 +884,50 @@ TEST(FakeIoBackend, AGpuWritesSourceFreedBeforeItsReportIsAViolationAndACancelFa
 	EXPECT_FALSE(reports[2].Status.bRefused);
 	EXPECT_TRUE(kept.Subresources[0] == pattern);
 	EXPECT_EQ(freedTexture.WritesLanded, 0u);
+}
+
+// A batch that mixes a read into memory with a GPU write is no GPU batch: a wrapping fake hands it to its inner backend
+// whole, whose statuses decide every group, the GPU write's included, and the fake lands none of its GPU writes itself
+// (the inner here has no device, so it refuses the write, as CBlockingIoBackend refuses every one).
+TEST(FakeIoBackend, AWrappedMixedBatchsGpuWriteIsTheInnerBackendsAndLandsNothingInTheFake)
+{
+	CFakeIoBackend inner;   // scheduled, no delay, no device attached
+	inner.DisableLivenessCheckForPlainMemory();
+	const std::vector<uint8> file = Pattern(64u, 9u);
+	inner.AddFile("/inner", file);
+	CFakeIoBackend outer(ManualDesc(53u));
+	outer.DisableLivenessCheckForPlainMemory();
+	int device = 0;
+	outer.AttachGpuDevice(&device);   // the fake itself would accept the write
+	outer.SetInner(&inner);
+	const HIoFile handle = outer.OpenFile("/inner");
+	ASSERT_TRUE(handle.IsValid());
+	SBatch batch = MakeBatch(handle, 1u);   // group 0: a read into memory
+	CFakeGpuTexture texture(4u, 4u, 1u);
+	const std::vector<uint8> source = Pattern(static_cast<uint32>(texture.Subresources[0].size()), 5u);
+	SIoRead write;   // group 1: a memory-source GPU write
+	write.SourceMemory = source.data();
+	write.Size = static_cast<uint32>(source.size());
+	write.RawSize = write.Size;
+	write.NativeResource = texture.GetNative();
+	write.SubresourceCount = 1u;
+	batch.Reads.push_back(write);
+	batch.GroupEnds.push_back(2u);
+	CRecordingSink sink;
+	const HIoBatch issued = outer.Issue(batch.Reads, batch.GroupEnds, platform::EIoPriority::Normal, sink);
+	ASSERT_TRUE(inner.WaitUntilAllReported(10.0));
+	EXPECT_EQ(outer.CompleteAll(), 2u);
+	const std::vector<CRecordingSink::SReport> reports = sink.Get();
+	ASSERT_EQ(reports.size(), 2u);
+	for (const CRecordingSink::SReport& report : reports)
+	{
+		EXPECT_EQ(report.Status.bFailed, report.Status.Group == 1u) << "group " << report.Status.Group;
+		EXPECT_EQ(report.Status.bRefused, report.Status.Group == 1u) << "the inner backend refused the GPU write: group " << report.Status.Group;
+	}
+	EXPECT_TRUE(batch.Buffers[0] == file) << "the inner read group 0";
+	EXPECT_EQ(texture.WritesLanded, 0u) << "the fake lands no GPU write of a batch it handed on";
+	platform::SNativeFence fence;
+	EXPECT_FALSE(outer.GetGpuFence(issued, fence)) << "no GPU batch: no fence";
+	EXPECT_EQ(outer.ViolationCount(), 0u);
+	outer.CloseFile(handle);
 }
