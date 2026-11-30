@@ -829,29 +829,32 @@ TEST(GpuTexturePoolTest, ACancelAtTheBarrierRequeuesTheTextureWithItsBlocksAndRe
 	{
 		GTEST_SKIP() << "a cancelled group is told from a failed one by SIoGroupStatus::bCancelled, D8's S0 amendment, not merged yet";
 	}
-	CTextureWorld world(Manual());
-	CBlockWatch watch(world.Pool);
-	world.Installed.reset();
-	world.Installed.emplace(watch);
-	std::vector<CStreamableHandle> handles;
-	handles.push_back(world.Claim(world.Add(1u, MakeSyntheticTexture(300u, 200u, 0u, ETextureColorSpace::Srgb, 52u))));
-	ASSERT_TRUE(world.LoadsComplete(handles, true));
-	world.Tick();
-	ASSERT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 1u);
-	world.World.Dispatcher.CancelAll();   // the barrier's cancel; ManualStep reports the cancelled groups at once
-	world.Tick();                         // the report: back in the queue, then issued again into the same resource
-	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 1u) << "its resource kept";
-	EXPECT_EQ(watch.CountLive(), 3u) << "its blocks kept";
-	EXPECT_EQ(world.Pool.GetStats().Failed, 0u);
-	EXPECT_FALSE(world.Pool.GetSlotState(handles[0].GetSlot()).bPublished);
-	(void)world.World.Fake.CompleteAll();
-	world.Tick();
-	EXPECT_NE(world.SrvOf(handles[0]), InvalidSrv);
-	EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 1u) << "published once";
-	EXPECT_EQ(watch.CountLive(), 0u);
-	world.World.Handles = std::move(handles);
-	world.Installed.reset();
-	world.Installed.emplace(world.Pool);
+	else
+	{
+		CTextureWorld world(Manual());
+		CBlockWatch watch(world.Pool);
+		world.Installed.reset();
+		world.Installed.emplace(watch);
+		std::vector<CStreamableHandle> handles;
+		handles.push_back(world.Claim(world.Add(1u, MakeSyntheticTexture(300u, 200u, 0u, ETextureColorSpace::Srgb, 52u))));
+		ASSERT_TRUE(world.LoadsComplete(handles, true));
+		world.Tick();
+		ASSERT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 1u);
+		world.World.Dispatcher.CancelAll();   // the barrier's cancel; ManualStep reports the cancelled groups at once
+		world.Tick();                         // the report: back in the queue, then issued again into the same resource
+		EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Create), 1u) << "its resource kept";
+		EXPECT_EQ(watch.CountLive(), 3u) << "its blocks kept";
+		EXPECT_EQ(world.Pool.GetStats().Failed, 0u);
+		EXPECT_FALSE(world.Pool.GetSlotState(handles[0].GetSlot()).bPublished);
+		(void)world.World.Fake.CompleteAll();
+		world.Tick();
+		EXPECT_NE(world.SrvOf(handles[0]), InvalidSrv);
+		EXPECT_EQ(world.Device.CountOps(CFakeTextureDevice::EOp::Publish), 1u) << "published once";
+		EXPECT_EQ(watch.CountLive(), 0u);
+		world.World.Handles = std::move(handles);
+		world.Installed.reset();
+		world.Installed.emplace(world.Pool);
+	}
 }
 
 TEST(GpuTexturePoolTest, AWriteInFlightAtRemoveIsReleasedOnlyAfterItsBatchReports)
