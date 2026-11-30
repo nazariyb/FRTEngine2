@@ -10,8 +10,8 @@
 //   charged; tight bytes are charged, not the footprint.
 // - Deterministic mode publishes a texture claimed in frame N in frame N+1's tick; interactive mode publishes only after
 //   the report, with the batch's fence (reached) among the frame's external waits. A deterministic batch not reported
-//   within decision 9's bound (shortened through a dev seam) is logged once, counted once in ReportTimeouts, never waited
-//   for again and published when it reports.
+//   within decision 9's bound (shortened through a dev seam) is logged once with that bound, counted once in
+//   ReportTimeouts, never waited for again and published when it reports.
 // - Every chunk kind - a mip's own chunk, a banded mip's rows, the Tail's subresource range - lands in its subresources as
 //   the texture holds them.
 // - V3: a claim released to Cached stays resident and moves no epoch; CEngineAccess::TrimPool evicts it: its SRV goes at
@@ -619,9 +619,11 @@ TEST(GpuTexturePoolTest, InDeterministicModeABatchNotReportedInTimeIsLoggedAndCo
 	const HAsset slot = handles[0].GetSlot();
 	world.World.Engine().SetDeterministic(true);
 	test::CLogCapture capture;
+	constexpr FStringView TimeoutLine = "GPU texture writes not reported after";
 
-	world.Tick();   // issued; the wait gives up: one line, one timeout, nothing published
-	EXPECT_EQ(CountLines(capture, "GPU texture writes not reported after 30 s"), 1u);
+	world.Tick();   // issued; the wait gives up: one line naming the bound it waited, one timeout, nothing published
+	EXPECT_EQ(CountLines(capture, TimeoutLine), 1u);
+	EXPECT_EQ(CountLines(capture, "GPU texture writes not reported after 0.05 s: batch"), 1u) << "the line names the bound";
 	EXPECT_EQ(world.Pool.GetStats().ReportTimeouts, 1u) << "what a scripted run's exit code 1 reads (decision 9)";
 	EXPECT_EQ(world.Pool.GetSrv(slot), InvalidSrv);
 	EXPECT_TRUE(world.Pool.GetSlotState(slot).bWritten);
@@ -636,7 +638,7 @@ TEST(GpuTexturePoolTest, InDeterministicModeABatchNotReportedInTimeIsLoggedAndCo
 	const STexturePoolStats stats = world.Pool.GetStats();
 	EXPECT_EQ(stats.ReportTimeouts, 1u);
 	EXPECT_EQ(stats.Failed, 0u);
-	EXPECT_EQ(CountLines(capture, "GPU texture writes not reported after 30 s"), 1u);
+	EXPECT_EQ(CountLines(capture, TimeoutLine), 1u);
 
 	// A new attach starts the count anew (STexturePoolStats counts since the pool was attached).
 	world.Pool.Attach(world.World.Engine().GetIoDispatcher(), SGpuResidencyDesc {});

@@ -757,11 +757,13 @@ struct CGpuTexturePool::SImpl
 		return &batch;
 	}
 
-	// Decision 9: waits until Batch is reported, at most 30 s; past that, one line, and the batch is never waited for again.
+	// Decision 9: waits until Batch is reported, at most 30 s; past that, one line naming the bound, and the batch is never
+	// waited for again.
 	void WaitForReport (SBatch& Batch)
 	{
+		const double bound = GetDeterministicBatchTimeoutSeconds();
 		std::unique_lock lock(Shared->Mutex);
-		const bool bReported = Shared->Reported.wait_for(lock, std::chrono::duration<double>(GetDeterministicBatchTimeoutSeconds()),
+		const bool bReported = Shared->Reported.wait_for(lock, std::chrono::duration<double>(bound),
 			[&Batch] { return Batch.ReportedCount == Batch.Statuses.size(); });
 		lock.unlock();
 		if (!bReported)
@@ -769,8 +771,8 @@ struct CGpuTexturePool::SImpl
 			Batch.bTimedOut = true;
 			// What a scripted run's exit code 1 reads (STexturePoolStats::ReportTimeouts, R8b's).
 			++Stats.ReportTimeouts;
-			log::Error(log::Assets, "error: GPU texture writes not reported after 30 s: batch {} of {} texture(s), from now on published when "
-				"it reports", Batch.Sequence, Batch.Jobs.size());
+			log::Error(log::Assets, "error: GPU texture writes not reported after {} s: batch {} of {} texture(s), from now on published when "
+				"it reports", bound, Batch.Sequence, Batch.Jobs.size());
 		}
 	}
 
