@@ -100,6 +100,9 @@ public:
 	 * queues.
 	 * Attaching another manager detaches the first; the attached one again, or null with none attached, does nothing.
 	 * The manager outlives its attachment: the destructor detaches one still attached. Headless builds have no renderer.
+	 * A detach is final for the manager's textures in M8: ReleaseAll leaves its Ready and Cached texture slots without a
+	 * resource, which only a new load gives back, so a manager attached again (to this renderer or another) shows them as
+	 * factors; the scene names that in one error line (CGpuScene::SetAssets, S1 row 38). Every host attaches once.
 	 */
 	void AttachAssets (assets::CAssetManager* Manager);
 	// The GPU scene drops its texture claims (decision 16): CEngine::UnloadGameModuleForExit calls it before the exit's leak

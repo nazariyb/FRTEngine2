@@ -8,12 +8,14 @@
 
 #include "EnginePaths.h"
 #include "Assets/AssetDiagnosticCodes.h"
+#include "Assets/AssetTypes.h"
 #include "Assets/Catalog/Catalog.h"
 #include "Assets/Manager/AssetManager.h"
 #include "Assets/Meta/MigrateTextures.h"
 #include "Assets/Runtime/SlotApi.h"
 #include "Assets/Runtime/SlotTable.h"
 #include "Assets/Types/MaterialType.h"
+#include "Assets/Types/TextureType.h"
 #include "Graphics/Model.h"
 #include "Graphics/Render/Material.h"
 #include "Graphics/Render/RHI/RHIConstants.h"
@@ -402,8 +404,46 @@ void CGpuScene::SetAssets (assets::CAssetManager* InAssets)
 	{
 		// Every claim is a request of the manager that was attached: none outlives its attachment.
 		ReleaseAssetClaims();
+		if (InAssets != nullptr)
+		{
+			NameUnbackedTextures(*InAssets);
+		}
 	}
 	Assets = InAssets;
+}
+
+void CGpuScene::NameUnbackedTextures (assets::CAssetManager& Manager) const
+{
+	// S1 row 38 (M8 decision 16): a detach's ReleaseAll leaves the manager's Ready and Cached textures without a GPU resource,
+	// and only a new load (Decode, Finalize) gives one back. M8 cannot unload them at the detach - the manager's eviction walk
+	// is no engine operation in Release, and a texture held elsewhere stays Ready - and every host attaches once. A manager
+	// attached again (here or to another renderer) would show those textures' factors for good while the pool reports idle,
+	// so the attach names them instead of leaving that silent.
+	const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+	if (table == nullptr)
+	{
+		return;
+	}
+	// A texture slot is one whose type loads through the texture asset type (the manager's registry names it).
+	const assets::CAssetTypeRegistry* const types = Manager.GetStreamableManager().GetDesc().AssetTypes;
+	const assets::CAssetTypeRegistry& registry = types != nullptr ? *types : assets::CAssetTypeRegistry::Get();
+	uint32 unbacked = 0u;
+	table->ForEachLive([&] (assets::HAsset Slot)
+	{
+		const assets::EAssetState state = table->GetState(Slot);
+		if ((state != assets::EAssetState::Ready && state != assets::EAssetState::Cached)
+			|| registry.Get(table->GetAssetType(Slot)).Runtime != &assets::GetTextureAssetType())
+		{
+			return;
+		}
+		const assets::STexturePoolSlotState pooled = Textures.GetSlotState(Slot);
+		unbacked += !pooled.bQueued && !pooled.bWritten && !pooled.bPublished && pooled.Bytes == 0u ? 1u : 0u;
+	});
+	if (unbacked != 0u)
+	{
+		log::Error(log::Assets, "the GPU scene is given an asset manager holding {} texture(s) no GpuTextures pool backs (made resident by a pool "
+			"detached since): they render their materials' factors until they load again", unbacked);
+	}
 }
 
 void CGpuScene::ReleaseAssetClaims ()

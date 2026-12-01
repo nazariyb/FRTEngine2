@@ -154,6 +154,8 @@ public:
 	 * The asset manager the scene claims material textures through (M8 decision 10), set by CRenderer::AttachAssets and
 	 * cleared at its detach, after ReleaseAssetClaims: CAssetManager::Resolve for a default string, the streamable manager's
 	 * Request for every claim, IsIdle for IsStreamingIdle. Null: no claim is taken (every texture slot renders its factors).
+	 * A manager that holds Ready or Cached textures no pool entry backs - attached again after a detach, whose ReleaseAll left
+	 * them without a resource (S1 row 38) - is named in one "[assets] error" line: only a new load makes them resident.
 	 */
 	void SetAssets (assets::CAssetManager* InAssets);
 	/**
@@ -357,6 +359,9 @@ private:
 	// unchanged id is the same slot and stays resident).
 	void TakeClaims (const SMaterial& Material, SMaterialEntry& Entry);
 	static void ReleaseClaims (SMaterialEntry& Entry);
+	// SetAssets of a manager: one error line counting its Ready and Cached textures no pool entry backs - those a detached
+	// pool released (S1 row 38), which only a new load makes resident again.
+	void NameUnbackedTextures (assets::CAssetManager& Manager) const;
 	// Each claim's slot set to its request's again; true when one moved (a held request admitted, decision 8).
 	static bool RefreshClaimSlots (SMaterialEntry& Entry);
 	// Decision 12 (b): every entry undrawn for UndrawnClaimFrames Updates releases its claims (Update, after the materials).

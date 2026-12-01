@@ -30,7 +30,9 @@
 //   8); a caller default string is claimed by its mount path, its
 //   `variant:<slot space>` first (decision 26), and one that resolved to nothing (one Info line) is claimed in the first
 //   Update after its image's record appears (decision 10's retry; WatchedReloadTest has the watcher's half of reloads); a
-//   texture published in another space than its slot's logs MIG002 once per (texture, slot space) (decision 28).
+//   texture published in another space than its slot's logs MIG002 once per (texture, slot space) (decision 28); a manager
+//   set again after the renderer's detach, holding textures the released pool backed, is named in one error line (S1
+//   row 38: only a new load makes them resident again), and the first attach names nothing.
 // Each test installs its own bridge (a scoped one, or the stage's); none is left installed. The bridge's unit cases run in
 // every configuration (it is compiled into Release); the stage's need the dev pipeline.
 #include <gtest/gtest.h>
@@ -924,6 +926,28 @@ TEST(MaterialBridgeTest, CheckTextureClaimsFindsAClaimWhoseRequestIsAnotherTextu
 	check = world.Scene.CheckTextureClaims();
 	EXPECT_EQ(check.Stale, 1u) << "a claim with no request";
 	EXPECT_TRUE(check.FirstStale.Contains("request")) << check.FirstStale.CStr();
+}
+
+// S1 row 38 (M8 decision 16): the detach's ReleaseAll leaves the manager's Ready and Cached textures without a GPU resource,
+// and only a new load gives one back, so attaching that manager again would render those textures' factors for good while
+// the pool reports idle. The GPU scene names it: one error line with the count when a manager is set holding textures no pool
+// entry backs; the first attach names nothing.
+TEST(MaterialBridgeTest, AManagerAttachedAgainAfterADetachNamesTheTexturesItsLastPoolReleased)
+{
+	FRT_TEST_MEMORY_POOL();
+	test::CLogCapture capture;
+	CClaimWorld world;
+	EXPECT_EQ(CountLines(capture, "no GpuTextures pool backs"), 0u) << "the first attach: " << DescribeLines(capture).CStr();
+	const assets::SAssetId64 a = world.AddTexture(101u);
+	const SMaterial* moss = world.SetAlbedo(Id(1u), a);
+	(void)world.Frame({ moss });
+	const assets::HAsset slot = test::CGpuSceneTestAccess::ClaimSlot(world.Scene, *moss, 0u);
+	ASSERT_TRUE(world.FramesUntil({ moss }, [&] { return world.Published(slot); }));
+
+	world.Detach();
+	ASSERT_EQ(world.StateOf(slot), assets::EAssetState::Cached) << "the detach released the claim; the slot stays Cached";
+	world.Attach();
+	EXPECT_EQ(CountLines(capture, "1 texture(s) no GpuTextures pool backs"), 1u) << DescribeLines(capture).CStr();
 }
 #endif
 
