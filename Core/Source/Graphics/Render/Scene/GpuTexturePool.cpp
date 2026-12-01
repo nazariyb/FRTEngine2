@@ -65,6 +65,12 @@
  *
  * A group the barrier's CancelAll failed says so through platform::SIoGroupStatus::bCancelled (the S0 amendment); any other
  * failure fails the texture. GetStats' ReportTimeouts counts the deterministic batches past decision 9's bound, since Attach.
+ *
+ * A texture whose load failed before Finalize could admit it (its build, read, Decode or Finalize failed: its slot is Failed
+ * and the pool holds no entry) is Failed too (§8.9), and the pool sees it only through GetSrv. In dev builds GetSrv answers
+ * such a slot the generated checker, asking the next tick to make it when none exists yet, and an owner it is asked about
+ * while that owner still loads is watched (WatchUnadmitted), so the tick in which its load fails moves the residency epoch
+ * and the material rows that name it pick the checker up (decisions 13, 18). Release answers no SRV, as for a failed write.
  */
 namespace frt::graphics
 {
@@ -109,6 +115,15 @@ constexpr uint64 PoolCancelTag = ~0ull;
 {
 	return Gpu.Index != ~0u;
 }
+
+#if FRT_WITH_DEV_TOOLS
+// A slot on its way to Ready, Cached or Failed (the streamable manager's loading states).
+[[nodiscard]] constexpr bool IsLoading (assets::EAssetState State) noexcept
+{
+	return State == assets::EAssetState::Queued || State == assets::EAssetState::Building || State == assets::EAssetState::Reading
+		|| State == assets::EAssetState::Decoding || State == assets::EAssetState::WaitingDeps || State == assets::EAssetState::Finalizing;
+}
+#endif
 
 // The nvrhi device side (decision 6): textures through CDevice, their native resource through the backend.
 class CNvrhiTextureDeviceOps final : public ITextureDeviceOps
@@ -404,6 +419,11 @@ struct CGpuTexturePool::SImpl
 
 	STextureGpu Checker;
 	bool bNeedChecker = false;
+#if FRT_WITH_DEV_TOOLS
+	// The owners GetSrv was asked about while they had no entry and still loaded: a load that fails before Finalize admits
+	// its texture never reaches the pool otherwise. Watched by the GPU tick until admitted or settled (WatchUnadmitted).
+	std::unordered_map<uint64, assets::HAsset> Unadmitted;
+#endif
 
 	assets::STexturePoolStats Stats;
 	std::unordered_set<uint64> ClaimedIds;
@@ -893,6 +913,79 @@ struct CGpuTexturePool::SImpl
 #endif
 	}
 
+#if FRT_WITH_DEV_TOOLS
+	// GetSrv of an owner the pool holds no entry for (dev builds; decision 18): a Failed slot - its build, read, Decode or
+	// Finalize failed before anything was admitted - answers the checker, or asks the next tick to make it when none exists
+	// yet; an owner still loading is watched, so the tick in which its load fails moves the epoch (WatchUnadmitted). Nothing
+	// is asked or watched without a device side or once a detach began (decision 16).
+	uint32 AnswerUnadmitted (assets::HAsset Owner)
+	{
+		const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+		if (table == nullptr || !table->IsLive(Owner))
+		{
+			return rhi::InvalidDescriptorIndex;
+		}
+		const assets::EAssetState state = table->GetState(Owner);
+		if (state == assets::EAssetState::Failed && HasGpu(Checker))
+		{
+			return Checker.Srv;
+		}
+		if (Ops == nullptr || bRefusingAdmit)
+		{
+			return rhi::InvalidDescriptorIndex;
+		}
+		if (state == assets::EAssetState::Failed)
+		{
+			bNeedChecker = true;
+		}
+		else if (IsLoading(state))
+		{
+			(void)Unadmitted.try_emplace(KeyOf(Owner), Owner);
+		}
+		return rhi::InvalidDescriptorIndex;
+	}
+
+	// The GPU tick's look at the watched owners (before EnsureChecker): one admitted since (its entry answers from now on),
+	// freed, or settled without failing leaves the watch; one whose load failed asks for the checker and leaves it. Once the
+	// checker exists, such an owner's SRV changes from none to the checker's, so the epoch moves (once a tick) and the rows
+	// that name it follow (decision 13); a checker made by this tick's EnsureChecker moves it there.
+	void WatchUnadmitted ()
+	{
+		if (Unadmitted.empty())
+		{
+			return;
+		}
+		if (bRefusingAdmit)
+		{
+			Unadmitted.clear();
+			return;
+		}
+		const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
+		bool bFailedNow = false;
+		for (auto it = Unadmitted.begin(); it != Unadmitted.end();)
+		{
+			const assets::HAsset owner = it->second;
+			const bool bUnadmitted = table != nullptr && table->IsLive(owner) && FindEntry(owner) == nullptr;
+			const assets::EAssetState state = bUnadmitted ? table->GetState(owner) : assets::EAssetState::Registered;
+			if (bUnadmitted && IsLoading(state))
+			{
+				++it;
+				continue;
+			}
+			bFailedNow = bFailedNow || (bUnadmitted && state == assets::EAssetState::Failed);
+			it = Unadmitted.erase(it);
+		}
+		if (bFailedNow)
+		{
+			bNeedChecker = true;
+			if (HasGpu(Checker))
+			{
+				++Epoch;
+			}
+		}
+	}
+#endif
+
 	// ---- Detach and teardown ----
 
 	// The job leaves its entry (unpublished), its charge with it, and goes.
@@ -1075,6 +1168,9 @@ void CGpuTexturePool::TickGpu (const assets::SResidencyContext& Context, CRender
 			impl.PublishReported(Render);
 		}
 	}
+#if FRT_WITH_DEV_TOOLS
+	impl.WatchUnadmitted();
+#endif
 	impl.EnsureChecker(Render);
 	if (impl.PublishedSinceTake != published)
 	{
@@ -1238,6 +1334,14 @@ assets::STexturePoolStats CGpuTexturePool::GetStats () const
 uint32 CGpuTexturePool::GetSrv (assets::HAsset Owner) const
 {
 	const SEntry* const entry = Owner.IsValid() ? Impl->FindEntry(Owner) : nullptr;
+#if FRT_WITH_DEV_TOOLS
+	if (entry == nullptr && Owner.IsValid())
+	{
+		// A texture never admitted: GetSrv is all the pool sees of it. Its slot Failed answers the checker (decision 18); the
+		// pool notes what it needs for that (the checker asked for, a loading owner watched), so this read records.
+		return Impl->AnswerUnadmitted(Owner);
+	}
+#endif
 	if (entry == nullptr || entry->Current == nullptr)
 	{
 		return rhi::InvalidDescriptorIndex;
@@ -1361,6 +1465,9 @@ void CGpuTexturePool::ReleaseAll ()
 		impl.Checker = STextureGpu {};
 	}
 	impl.bNeedChecker = false;
+#if FRT_WITH_DEV_TOOLS
+	impl.Unadmitted.clear();
+#endif
 	impl.ReleasePending();
 	++impl.Epoch;
 }
