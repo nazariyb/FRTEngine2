@@ -401,7 +401,27 @@ SMOKE_TEXTURES = ('Demo',)
 # mount table, the inspector's material documents (a legacy one read-only, a BOM and UTF-16 one included), the
 # Loaded assets window's material view, the text-asset version probe left after the serializers went, and the
 # normal-suite material benchmark (dev builds; decision 41). The brief's MigrateMaterialsTest is the suite
-# MigrateMaterials, and D7 renamed TextAssetFileTest to TextAssetVersion and TextAssetValue.
+# MigrateMaterials, and D7 renamed TextAssetFileTest to TextAssetVersion and TextAssetValue. M8 adds its textures' tests:
+# the texture kernel (its frozen golden from the pre-M8 runtime decode, the sRGB tables and thresholds, the neighbours;
+# decision 20) and the Texture builder (kernel equality, layout, determinism, every Demo image through the build service
+# against that golden, the build guard; decisions 22-24); the warm step on the main thread with no source read is the
+# suite TextureBuildServiceTest (the brief's TextureBuilderTest case); footprints against WARP, the texture payload and
+# cooked container (TextureTypesTest, CookedLayoutTest), the texture asset type and the GpuTextures pool on the fake
+# device (upload budget, issue and claim order, replacement, detach drain, budget pressure; decisions 5-9, 16, 18, 19,
+# 33); the importer's settings and variants (decisions 25, 26); migrate texture-colorspaces (the brief's
+# MigrateTexturesTest is the suite MigrateTextures), AnchorTextureMountPath against both recordings and MIG002's
+# colour-space pattern (decisions 27, 28); textures and a cooked sub-asset's record in the cook (decision 29); the warm
+# fast path for settings and the version-2 BuildState log rewritten (decisions 25, 37); fix A (decision 2): the build
+# service's repairs after a damaged value, an upstream's too, the DDC's zero-filled value, overwrite and two writers of
+# one value, and FileSystemTest's Fast writes; GPU writes through the dispatcher, the fake backend and DirectStorage
+# (each memory-source write, the issue order, the fake's parity case, which is DirectStorageIoBackendTest's, and the hold
+# before a device's first GPU queue), refusals as load failures (decision 17), the manager's eviction and admission for
+# every pool and the reload contexts (StreamablePools, StreamableReloadContexts: decisions 49, 19), the registry's
+# ColorSpace stamp, decided texture strings left empty (decision 11), the texture-pool leak listener (decision 40), the
+# WARP backend's external waits and native resource (decision 6) and the texture benchmarks' guards (decision 41).
+# MaterialBuildServiceTest.* keeps its flipped base: case; AssetStageTest.*, MaterialBridgeTest.*, WatchedReloadTest.*,
+# CookMaterialTest.* and LoadedAssetsPanelTest.* hold M8's claim, detach, reload, cook and window cases by suite. The
+# RawFilePaths suite went with IRawFilePaths (decision 11), and the material bypass with its tests (decision 32).
 REGISTRY_GATE_TESTS = (
     'RegistryGoldenTest.*', 'AssetQueryParseTest.RandomTokenStreamsNeverCrashAndEveryErrorHasAPosition',
     'QueryEngineTest.RandomQueriesNeverCrashAndEveryErrorHasAPosition',
@@ -425,6 +445,50 @@ REGISTRY_GATE_TESTS = (
     'LegacyMaterialReader.*', 'MigrateMaterials.*', 'MigrationsTest.*', 'CookMaterialTest.*', 'MountsTest.*',
     'DataDocumentTest.*', 'LoadedAssetsPanelTest.*', 'TextAssetVersion.*', 'TextAssetValue.*',
     'MaterialBenchmarkTest.*',
+    'TextureKernelGoldenTest.*', 'TextureKernelTest.*', 'TextureBuilderTest.*', 'TextureBuildServiceTest.*',
+    'TextureBuilderGoldenTest.*', 'TextureFootprintWarpTest.*', 'TextureBuildBenchmarkTest.*', 'TextureTypesTest.*',
+    'CookedLayoutTest.*', 'GpuTexturePoolTest.*', 'TextureTypeTest.*', 'TextureImporterTest.*', 'MigrateTextures.*',
+    'MountPaths.AnchorTextureMountPathEqualsTheRuntimesClaimForEveryRecordedUseOfBothGoldens',
+    'ProblemList.ATextureUsedInAnotherSpaceThanItsSlotsIsMig002OnceTheRootRecordsTextureColorspaces',
+    'CookTextureTest.*', 'CookedRegistryTest.ACookedSubAssetIsAFormatTwoRecordWithItsOwnChunksAndItsOwnFileHashLabelPaths',
+    'BuildServiceSettingsTest.*', 'BuildStateTest.AVersionTwoLogIsReadWithoutStampsAndItsOwnerRewritesItInVersionThree',
+    'BuildServiceDurabilityTest.*', 'BuildServiceDurabilityUpstreamTest.*',
+    *('DerivedDataCacheTest.' + name for name in (
+        'AZeroFilledValueBehindAValidRecordIsAMissAndItsRebuildWritesItAgain',
+        'TwoProcessesStoringTheSameContentAddressedValueBothSucceed', 'OverwriteRewritesAValueFileOfTheExpectedSize',
+        'DeleteValueFileIfDamagedDeletesOnlyADamagedExternalValueFile')),
+    *('FileSystemTest.' + name for name in (
+        'AFastWriteSurvivesAKilledWriter', 'AFastWriteReplacesAtomicallyAndLeavesNoTemporaryFile',
+        'AReaderSeesTheOldOrTheNewBytesOfAFastWrite')),
+    'IoDispatcherGpuWriteTest.*',
+    *('DirectStorageIoBackendTest.' + name for name in (
+        'GpuWritesItNeverTakesAreRefusedInTheirOwnGroupsBeforeAnyDeviceCall',
+        'AMemorySourceWriteOfAMipChainLandsInItsTextureAndReadsBackEqualOnceItsFenceIsReached',
+        'AHundredGpuBatchesOfRandomSizesPublishInIssueOrderWhateverOrderTheyReportIn',
+        'ACancelledGpuWriteFailsItsGroupAloneAndItsSourceStaysTheCallersUntilItsBatchReported',
+        'AGpuWriteCancelledWhileStillWaitingGoesOnTheQueueEmptyAndFailsItsGroupAlone',
+        'AGpuBatchOfMoreGroupsThanTheStatusRingHoldsReportsWholeOnceEveryGroupLanded',
+        'AGpuBatchInFlightWhenItsDeviceIsRemovedReportsEveryGroupFailedInOneCall',
+        'ABandPastItsSubresourceFailsItsGroupAloneBeforeDirectStorageSeesItAndItsNeighboursLand',
+        'AReadBackPastItsTimeoutRetiresTheDevicesReadBackQueueUntilItsListCompletes',
+        'TheDetachWaitsForGpuBatchesAndAReattachMakesTheQueuesAgain',
+        'TheFakeAndDirectStorageReportTheSameGroupsWithTheSameStatusesForTheSameGpuBatches',
+        'ABackendsFirstGpuQueueWaitsForItsFileReadsInFlightSoDirectStorageNeitherCrashesNorLosesARead',
+        'AGpuBatchWhoseQueueWaitsForFileReadsFailsUnwrittenAtItsDevicesDetachAndTheDetachWaitsForNoRead')),
+    *('FakeIoBackend.' + name for name in (
+        'AMemorySourceWriteOfAMipChainLandsInItsSubresourcesAndReportsAfterItsFence',
+        'ABandWriteFillsItsRowsAloneAndAWrongSizeFailsWithoutTheRefusalFlag',
+        'GpuBatchesCompleteWholeInGroupOrderAfterTheirFenceInASeededOrder',
+        'AGpuWriteTheBackendNeverAcceptsFailsItsGroupAloneRefused',
+        'AGpuWritesSourceFreedBeforeItsReportIsAViolationAndACancelFailsItsGroup',
+        'AWrappedMixedBatchsGpuWriteIsTheInnerBackendsAndLandsNothingInTheFake')),
+    'BlockingIoBackendTest.GpuWritesAreRefusedGroupByGroupWithOrWithoutADevice',
+    'StreamableStateTable.ARefusedReadFailsOnceWithLoad001AndIsNotRebuilt', 'StreamablePools.*',
+    'StreamableReloadContexts.*',
+    'RegistryCatalog.AColorSpaceRuleEditListsATextureTheLoaderAskedAboutAndALabelEditDoesNot',
+    'MaterialApplyTest.DecidedTexturesAreEmptyAndTheBaseColorFlagAsksWhetherTheCanonicalIdHasARecord',
+    'TexturePoolListener.ATestThatLeavesAPoolInstalledFailsAndTheNextStartsWithNone',
+    'WarpBackendTest.*', 'WarpFootprintTest.*', 'TextureStreamingBenchmarkTest.*',
 )
 # --nightly: the registry's benchmark suites in Release, the DISABLED_ ones included. Each pattern must name at least
 # one test of Release's Core-Test.exe (Gate.missing_nightly_patterns). RegistryBenchmarkTest.* includes
@@ -441,7 +505,15 @@ REGISTRY_GATE_TESTS = (
 # into Release, so a nightly run from a shell that exports the variable would rewrite the project. CookedRegistryTest's
 # DISABLED_ case is the 10k cooked-registry mount (5.10). M7 adds nothing: AnalyzeBenchmarkTest.* already measures its
 # legacy material and material document (K4, K7, K8), and MaterialBenchmarkTest is a dev host's path that Release skips
-# (decision 41; Development's Core-Test step judges it by its guards).
+# (decision 41; Development's Core-Test step judges it by its guards). M8 adds the GpuTextures pool's two Release-capable
+# benchmarks (decision 41): 64 cooked textures loaded through the pool on the fake device, from loose chunks the test
+# writes, and the idle Pump with 200 resident textures, which StreamableBenchmarkTest's idle Pump (a world with no
+# renderer) never sees; they are new figures at M8, judged by RelativePerf from M9a. They name the benchmarks, not the
+# suite: its warm-DDC case is a dev host's path that Release skips and the nightly never takes (Development's Core-Test
+# step judges it by its guards), and TextureBuildBenchmarkTest is the same. And it adds decision 20's exhaustive proof,
+# TextureKernelTest.DISABLED_LinearToSrgbTableEqualsPowForEveryFloat: every float of [0, 1] (1,065,353,217) through the
+# kernel's committed sRGB thresholds against the CRT's powf formula, 0 mismatches (about 0.7 s in Release over 32 threads
+# when K8a ran it); a mismatch fails the test, so the nightly fails.
 NIGHTLY_REGISTRY_FILTER = ':'.join((
     'RegistryBenchmarkTest.*', 'QueryBenchmarkTest.*', 'SnapshotTest.*AndJournal*', 'AssetRegistryBudget.*',
     'RegistryRulesEditBenchmark.*', 'DataTreeYamlTest.*Rate*', 'MountScannerTest.*Budget*', 'AnalyzeBenchmarkTest.*',
@@ -450,6 +522,8 @@ NIGHTLY_REGISTRY_FILTER = ':'.join((
     'DirectStorageIoBackendTest.DISABLED_TenThousand*',
     'StreamableBenchmarkTest.*SmallDataAssetsLoadFromAWarmDdc', 'StreamableBenchmarkTest.IdlePump*',
     'CookedRegistryTest.DISABLED_TenThousandRecordsMountWithinTheDesignTarget',
+    'TextureStreamingBenchmarkTest.SixtyFourCooked*', 'TextureStreamingBenchmarkTest.IdlePump*',
+    'TextureKernelTest.DISABLED_LinearToSrgbTableEqualsPowForEveryFloat',
 ))
 # --nightly's design-target step (M6 verification V13; design 8.6, 8.7 and 5.10): the warm-DDC load of 10k small data
 # assets through CBlockingIoBackend and through DirectStorage, in one process so the 10k set is built cold once, and the
