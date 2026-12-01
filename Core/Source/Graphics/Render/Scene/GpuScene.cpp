@@ -1017,15 +1017,18 @@ void CGpuScene::ReportClaims (const SMaterial& Material, const SMaterialEntry& E
 		}
 		const assets::STexturePoolSlotState state = Textures.GetSlotState(claim.Slot);
 #if FRT_WITH_DEV_TOOLS
-		if (!state.bPublished && state.Srv != rhi::InvalidDescriptorIndex)
+		// A Failed texture (decision 18), which answers the generated checker: its GPU writes failed (the pool's entry says
+		// so), or its load failed before the pool saw it (its build, read, Decode or Finalize: the slot is Failed and the pool
+		// holds no entry). The pool's or the load's LOAD001 line named the texture; this one names who claims it, once per
+		// (texture, material, slot).
+		const bool bLoadFailed = !state.bFailed && !state.bPublished && table->GetState(claim.Slot) == assets::EAssetState::Failed;
+		if (state.bFailed || bLoadFailed)
 		{
-			// Unpublished and answering an SRV: the generated checker of a texture whose GPU writes failed (decision 18). The
-			// pool's line named the texture; this one names who claims it, once per (texture, material, slot).
 			const uint64 key = (claim.Id.Value * 31u) ^ (reinterpret_cast<uintptr_t>(&Material) * 7u) ^ slot;
 			if (FailedClaimLogged.insert(key).second)
 			{
-				log::Error(log::Assets, "texture {}, whose GPU writes failed, is claimed by material '{}' for {} (a {} slot): it renders the checker",
-					table->GetDebugName(claim.Slot), Material.Name, assets::MaterialTextureSlots[slot].Path,
+				log::Error(log::Assets, "texture {}, whose {} failed, is claimed by material '{}' for {} (a {} slot): it renders the checker",
+					table->GetDebugName(claim.Slot), bLoadFailed ? "load" : "GPU writes", Material.Name, assets::MaterialTextureSlots[slot].Path,
 					assets::GetTextureColorSpaceName(claim.Space));
 			}
 			continue;
