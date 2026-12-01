@@ -18,18 +18,35 @@
 //   summary on without reading its record, so the consumer's step finds it unreadable; the service rebuilds the upstream
 //   for it and runs the consumer's request again - the consumer's load ends Ready in one request and its cook has no
 //   BUILD001, with the upstream built once and its value file written again (both failed on the S0 tip ef376fe, whose consumer
-//   failed every Ensure until the upstream loaded itself).
+//   failed every Ensure until the upstream loaded itself);
+// - (f) two consumers of that upstream, the second's restart held inside its builder - so its needs keep the upstream's
+//   finished step, with the summary the state hit handed on, answering the upstream's key - while the first reads the
+//   damaged record and fails: the first's request still runs again with the upstream rebuilt for it, not with that
+//   finished step's stale output, and both end Ready with no failure, the upstream built once;
+// - (g) the same when the upstream's own request is open on that finished step as the consumer's request commits first
+//   (sequence commit order; -Ddc:Verify=100 sends the upstream's Ensure to a step): the repair is armed instead of
+//   skipped and that request's commit leaves it armed, so the consumer's request runs once more and ends Ready;
+// - (i) a consumer's request made after the repair was armed that still reads the finished step (the upstream's request,
+//   behind another consumer's, has not committed): it found the upstream damaged itself, so it runs again although no
+//   repair was armed since it was requested;
+// - (h) the upstream's own load while a consumer holds that finished step: its rebuild after the failed read gets a step
+//   of its own instead of joining the finished one, and the load ends Ready in one request.
+//   (f)-(i) failed on the M8 tip d297760: the retried consumer was handed the finished step's output again and failed for
+//   good (BUILD001 in a cook, a kept last good output and an error line in a load), and the upstream's own rebuild
+//   joined the finished step and published its damaged locations again (LOAD001 after the second read failure).
 // Dev builds only (the build service is a dev tool, and only Debug and Development check a value's raw hash on read).
 // Every wait is bounded (test::LoadNowWithin, PumpUntil inside EnsureNow, a 60 s registry scan).
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include "TestCommon.h"
@@ -249,6 +266,40 @@ FString DescribeProblems (std::span<const SDiagnostic> Problems)
 	return ::testing::AssertionSuccess();
 }
 
+// The holds (f)-(i) put on consumers' steps: the read-source hook counts the builder runs of each held asset's step and
+// stops its second - its restart after the upstream's step finished, so its needs hold that finished step - until the
+// hold is released, for 30 s at most so a failed test never hangs. Asset is set before the hook is installed and only read
+// after.
+struct SHold
+{
+	FString Asset;
+	std::atomic<uint32> Runs { 0u };
+	std::atomic<bool> bHeld { false };
+	std::atomic<bool> bRelease { false };
+};
+SHold GHolds[2];
+
+void HoldTheSecondRun (const SBuildStepId& Step)
+{
+	for (SHold& hold : GHolds)
+	{
+		if (hold.Asset.IsEmpty() || Step.Asset != hold.Asset)
+		{
+			continue;
+		}
+		if (hold.Runs.fetch_add(1u, std::memory_order_acq_rel) == 1u)
+		{
+			hold.bHeld.store(true, std::memory_order_release);
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+			while (!hold.bRelease.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline)
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+		}
+		return;
+	}
+}
+
 
 // ---------------- The fixture ----------------
 
@@ -257,6 +308,7 @@ class BuildServiceDurabilityTest : public ::testing::Test
 protected:
 	static constexpr FStringLiteral AssetPath = "/Project/Data/Значення.durable";
 	static constexpr FStringLiteral DownstreamPath = "/Project/Data/Споживач.durup";
+	static constexpr FStringLiteral SecondPath = "/Project/Data/Другий споживач.durup";
 	static constexpr FStringLiteral UpstreamGuid = "6c0f3e2d1b4a49588e7d6c5b4a392817";
 	static constexpr uint32 SourceBytes = 200u * 1024u;
 
@@ -289,6 +341,16 @@ protected:
 			DownstreamExpected.insert(DownstreamExpected.end(), downstream.CStr(), downstream.CStr() + downstream.Len());
 			const hash::SContentHash upstreamHash = hash::HashContent(Expected);
 			DownstreamExpected.insert(DownstreamExpected.end(), std::begin(upstreamHash.Bytes), std::end(upstreamHash.Bytes));
+			if (bWithSecondConsumer)
+			{
+				// Another reader of the same upstream, with other bytes of its own (a line the upstream builder skips).
+				const FString second = FString::Format("upstream {}\nsecond consumer\n", guid.ToString());
+				ASSERT_TRUE(platform::WriteFileBytes(Tree->Tree.ProjectContent() / FStringView("Data/Другий споживач.durup").ToPath(),
+					std::span<const uint8>(reinterpret_cast<const uint8*>(second.CStr()), second.Len()), true, &error)) << error.CStr();
+				SecondExpected.assign({ 'u', 'p', 's', 't', 'r', 'e', 'a', 'm', ':' });
+				SecondExpected.insert(SecondExpected.end(), second.CStr(), second.CStr() + second.Len());
+				SecondExpected.insert(SecondExpected.end(), std::begin(upstreamHash.Bytes), std::end(upstreamHash.Bytes));
+			}
 		}
 
 		ASSERT_TRUE(RegisterPipeline());
@@ -315,6 +377,11 @@ protected:
 		{
 			DownstreamId = IdOf(DownstreamPath);
 			ASSERT_TRUE(DownstreamId.IsValid());
+		}
+		if (bWithSecondConsumer)
+		{
+			SecondId = IdOf(SecondPath);
+			ASSERT_TRUE(SecondId.IsValid());
 		}
 #endif
 	}
@@ -373,6 +440,8 @@ protected:
 		desc.StateRoot = Tree->Tree.ProjectDir();
 		desc.bWriter = true;
 		desc.Target = ETarget::Win64_D3D12;
+		desc.VerifyPercent = ServiceVerifyPercent;
+		desc.CommitOrder = ServiceCommitOrder;
 		FString error;
 		Writer = CreateBuildService(desc, &error);
 		EXPECT_NE(Writer, nullptr) << error.CStr();
@@ -435,6 +504,15 @@ protected:
 		SAssetData data;
 		const std::optional<SRecordId> record = view.FindByPath(MountPath);
 		return record && view.GetRecord(*record, data) ? data.Id64 : SAssetId64 {};
+	}
+
+	// The asset its build steps name (SBuildStepId::Asset): its GUID's text.
+	[[nodiscard]] FString StepAssetOf (FStringView MountPath) const
+	{
+		const CRegistryView& view = Registry->Live();
+		SAssetData data;
+		const std::optional<SRecordId> record = view.FindByPath(MountPath);
+		return record && view.GetRecord(*record, data) ? data.Id.Guid.ToString() : FString();
 	}
 
 	// The asset built (or found) once, then a new service over the BuildState that build left, as a restart would make:
@@ -543,6 +621,11 @@ protected:
 	bool bWithDownstream = false;              // (e): the counting asset is the upstream of an upstream-builder asset
 	SAssetId64 DownstreamId;
 	std::vector<uint8> DownstreamExpected;     // the Header value the upstream builder makes of it
+	bool bWithSecondConsumer = false;          // (f)-(h): a second upstream-builder asset reads it too
+	SAssetId64 SecondId;
+	std::vector<uint8> SecondExpected;
+	float ServiceVerifyPercent = 0.0f;                    // MakeService's -Ddc:Verify
+	std::optional<jobs::ECommitOrder> ServiceCommitOrder; // ... and commit order (unset: the pool's)
 };
 
 // (e)'s fixture: the counting asset is the upstream another step reads (as a material's base: is).
@@ -558,6 +641,10 @@ protected:
 	{
 		ASSERT_EQ(Service->EnsureNow(Id), EEnsureResult::Ready);
 		ASSERT_EQ(Service->EnsureNow(DownstreamId), EEnsureResult::Ready);
+		if (bWithSecondConsumer)
+		{
+			ASSERT_EQ(Service->EnsureNow(SecondId), EEnsureResult::Ready);
+		}
 		const std::vector<SDdcValueLocation> locations = Service->GetLocations(Id).value_or(std::vector<SDdcValueLocation>());
 		ASSERT_EQ(locations.size(), 1u);
 		UpstreamLocation = locations[0];
@@ -580,6 +667,100 @@ protected:
 	}
 
 	SDdcValueLocation UpstreamLocation;
+};
+
+// (f)-(i)'s fixture: two consumers of the counting asset, whose steps the read-source hook can hold.
+class BuildServiceDurabilityTwoConsumersTest : public BuildServiceDurabilityUpstreamTest
+{
+protected:
+	BuildServiceDurabilityTwoConsumersTest () { bWithSecondConsumer = true; }
+
+	void SetUp () override
+	{
+		for (SHold& hold : GHolds)
+		{
+			hold.Asset.Clear();
+			hold.Runs.store(0u, std::memory_order_release);
+			hold.bHeld.store(false, std::memory_order_release);
+			hold.bRelease.store(false, std::memory_order_release);
+		}
+		BuildServiceDurabilityUpstreamTest::SetUp();
+	}
+
+	void TearDown () override
+	{
+		for (SHold& hold : GHolds)
+		{
+			hold.bRelease.store(true, std::memory_order_release);   // a held step returns, so the service can go
+		}
+		BuildServiceDurabilityUpstreamTest::TearDown();
+	}
+
+	// Hold Which: the second run of MountPath's step - its restart once the upstream's step has finished - waits inside its
+	// builder until Release(Which). Installs the hook on the service the test runs now.
+	void HoldTheSecondRunOf (FStringView MountPath, uint32 Which = 0u)
+	{
+		GHolds[Which].Asset = StepAssetOf(MountPath);
+		ASSERT_FALSE(GHolds[Which].Asset.IsEmpty());
+		Service->SetReadSourceHookForTest(&HoldTheSecondRun);
+	}
+
+	static void Release (uint32 Which = 0u)
+	{
+		GHolds[Which].bRelease.store(true, std::memory_order_release);
+	}
+
+	// The builder runs of hold Which's step so far, the held one and those after it included.
+	[[nodiscard]] static uint32 RunsOf (uint32 Which = 0u)
+	{
+		return GHolds[Which].Runs.load(std::memory_order_acquire);
+	}
+
+	// Pumps the service until Done (20 s at most). A step reaching the hook is no completion, which is what wakes
+	// PumpUntil, so it is asked in short rounds.
+	template <typename FDone>
+	[[nodiscard]] bool PumpInShortRoundsUntil (FDone Done)
+	{
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+		while (!Done() && std::chrono::steady_clock::now() < deadline)
+		{
+			(void)Service->PumpUntil(Done, 0.005);
+		}
+		return Done();
+	}
+
+	[[nodiscard]] bool PumpUntilHeld (uint32 Which = 0u)
+	{
+		return PumpInShortRoundsUntil([Which] { return GHolds[Which].bHeld.load(std::memory_order_acquire); });
+	}
+
+	// No failure kept beside its output, and its one published value is Bytes (by its raw hash and size: a consumer's small
+	// value lies inside its record, which ReadValue does not read).
+	void ExpectBuiltWithoutFailure (SAssetId64 Of, const std::vector<uint8>& Bytes, const char* Name)
+	{
+		SCOPED_TRACE(Name);
+		FString why;
+		EXPECT_FALSE(Service->GetFailure(Of, why)) << why.CStr();
+		const std::vector<SDdcValueLocation> locations = Service->GetLocations(Of).value_or(std::vector<SDdcValueLocation>());
+		ASSERT_EQ(locations.size(), 1u);
+		EXPECT_EQ(locations[0].RawHash, hash::HashContent(Bytes));
+		EXPECT_EQ(locations[0].RawSize, Bytes.size());
+	}
+
+	// One upstream repair, the upstream built once, no step failure and no line of one.
+	void ExpectOneRepairAndNoFailure (const test::CLogCapture& Capture)
+	{
+		EXPECT_EQ(Service->GetCounters().Failed, 0u) << "no failure reached a request";
+		EXPECT_EQ(Service->GetCounters().Misses, 1u) << "one upstream repair";
+		EXPECT_EQ(test::GCountingTestBuilder.GetBuildCount(), 1u) << "the upstream rebuilt once";
+		for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+		{
+			EXPECT_FALSE(entry.Line.Contains("LOAD00")) << entry.Line.CStr();
+			EXPECT_FALSE(entry.Line.Contains("builder failed")) << entry.Line.CStr();
+			EXPECT_FALSE(entry.Line.Contains("has no Header value")) << entry.Line.CStr();
+		}
+		ExpectTheUpstreamRewritten();
+	}
 };
 }
 
@@ -696,4 +877,123 @@ TEST_F(BuildServiceDurabilityUpstreamTest, AConsumerOfAZeroFilledUpstreamBehindA
 	ASSERT_TRUE(fresh.bSucceeded) << DescribeProblems(fresh.Problems).CStr();
 	EXPECT_EQ(fresh.CookId, cooked.CookId);
 	EXPECT_TRUE(SameFiles(output, verify));
+}
+
+TEST_F(BuildServiceDurabilityTwoConsumersTest, AConsumerRetriedWhileAnotherHoldsTheUpstreamsStaleStepGetsTheRebuiltUpstream)
+{
+	ASSERT_NO_FATAL_FAILURE(BuildThenDamageTheUpstream());
+	ASSERT_NO_FATAL_FAILURE(HoldTheSecondRunOf(SecondPath));
+	test::CLogCapture capture;
+
+	// The second consumer first: the upstream's state hit hands on the summary of its damaged record, and the consumer's
+	// restart is held inside its builder, so its needs keep that finished step answering the upstream's key.
+	EXPECT_EQ(Service->Ensure(SecondId, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(PumpUntilHeld()) << "the second consumer's restart is held";
+
+	// The first consumer finds that record damaged and fails; its request runs again, and must get the upstream rebuilt
+	// rather than the held step's output a second time.
+	EXPECT_EQ(Service->EnsureNow(DownstreamId, EBuildPriority::Visible, EBuildCheck::None, 20.0), EEnsureResult::Ready);
+	ExpectBuiltWithoutFailure(DownstreamId, DownstreamExpected, "the first consumer");
+
+	// The held one reads the upstream's record, rebuilt at the same key by then.
+	Release();
+	EXPECT_EQ(Service->EnsureNow(SecondId, EBuildPriority::Visible, EBuildCheck::None, 20.0), EEnsureResult::Ready);
+	ExpectBuiltWithoutFailure(SecondId, SecondExpected, "the second consumer");
+	ExpectOneRepairAndNoFailure(capture);
+}
+
+TEST_F(BuildServiceDurabilityTwoConsumersTest, AConsumerWhoseRequestCommitsBeforeTheUpstreamsOwnIsRunAgainWithItRebuilt)
+{
+	// -Ddc:Verify=100 sends the upstream's own Ensure to a step (its fast path is refused), and the sequence commit order
+	// commits the consumer's earlier request before the upstream's.
+	ServiceVerifyPercent = 100.0f;
+	ServiceCommitOrder = jobs::ECommitOrder::Sequence;
+	ASSERT_NO_FATAL_FAILURE(BuildThenDamageTheUpstream());
+	ASSERT_NO_FATAL_FAILURE(HoldTheSecondRunOf(DownstreamPath));
+	test::CLogCapture capture;
+
+	// The consumer's restart is held after the upstream's step handed the damaged record's summary on; the upstream's own
+	// request then joins that finished step, and waits to commit after the consumer's.
+	EXPECT_EQ(Service->Ensure(DownstreamId, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(PumpUntilHeld()) << "the consumer's restart is held";
+	EXPECT_EQ(Service->Ensure(Id, EBuildPriority::Visible), EEnsureResult::Building);
+
+	// The consumer fails on the damaged record while the upstream's request is still open: the repair is armed then, and
+	// that request's commit leaves it armed, so the consumer's request runs once more and gets the upstream rebuilt.
+	Release();
+	EXPECT_EQ(Service->EnsureNow(DownstreamId, EBuildPriority::Visible, EBuildCheck::None, 20.0), EEnsureResult::Ready);
+	EXPECT_EQ(Service->EnsureNow(Id, EBuildPriority::Visible, EBuildCheck::None, 20.0), EEnsureResult::Ready);
+	ExpectBuiltWithoutFailure(DownstreamId, DownstreamExpected, "the consumer");
+	ExpectBuiltWithoutFailure(Id, Expected, "the upstream");
+	// Its step's builder ran four times: needs, the failed read, and once more after the repair (needs, then -Ddc:Verify's
+	// build of the state hit). A repair skipped or ended by the upstream's commit costs a second retry: six.
+	EXPECT_EQ(RunsOf(), 4u);
+	EXPECT_EQ(Service->GetCounters().VerifyMismatches, 0u);
+	ExpectOneRepairAndNoFailure(capture);
+}
+
+TEST_F(BuildServiceDurabilityTwoConsumersTest, AConsumerRequestedAfterTheRepairThatStillReadsTheStaleStepRunsAgain)
+{
+	// As the case above, with the second consumer's restart held too: its request, made before the upstream's, keeps that
+	// one from committing (sequence order) while the first consumer's request runs again.
+	ServiceVerifyPercent = 100.0f;
+	ServiceCommitOrder = jobs::ECommitOrder::Sequence;
+	ASSERT_NO_FATAL_FAILURE(BuildThenDamageTheUpstream());
+	ASSERT_NO_FATAL_FAILURE(HoldTheSecondRunOf(DownstreamPath, 0u));
+	ASSERT_NO_FATAL_FAILURE(HoldTheSecondRunOf(SecondPath, 1u));
+	test::CLogCapture capture;
+
+	// Requested in this order: the first consumer, the second, the upstream, whose request joins the finished step both
+	// consumers' held restarts read.
+	EXPECT_EQ(Service->Ensure(DownstreamId, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(PumpUntilHeld(0u)) << "the first consumer's restart is held";
+	EXPECT_EQ(Service->Ensure(SecondId, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(PumpUntilHeld(1u)) << "the second consumer's restart is held";
+	EXPECT_EQ(Service->Ensure(Id, EBuildPriority::Visible), EEnsureResult::Building);
+
+	// The first consumer fails and commits, which arms the repair; its request runs again while the upstream's own still
+	// holds the finished step, so that run reads the stale output too and fails (in the microseconds after its builder
+	// passes the hook; the settle leaves it far more). It commits after the others, with no repair armed since it was
+	// requested: it runs again because it found the upstream damaged itself.
+	Release(0u);
+	ASSERT_TRUE(PumpInShortRoundsUntil([] { return RunsOf(0u) >= 4u; })) << "the first consumer's request ran again";
+	const auto settled = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+	(void)PumpInShortRoundsUntil([settled] { return std::chrono::steady_clock::now() >= settled; });
+	Release(1u);
+	EXPECT_EQ(Service->EnsureNow(DownstreamId, EBuildPriority::Visible, EBuildCheck::None, 20.0), EEnsureResult::Ready);
+	EXPECT_EQ(Service->EnsureNow(SecondId, EBuildPriority::Visible, EBuildCheck::None, 20.0), EEnsureResult::Ready);
+	EXPECT_EQ(Service->EnsureNow(Id, EBuildPriority::Visible, EBuildCheck::None, 20.0), EEnsureResult::Ready);
+	ExpectBuiltWithoutFailure(DownstreamId, DownstreamExpected, "the first consumer");
+	ExpectBuiltWithoutFailure(SecondId, SecondExpected, "the second consumer");
+	ExpectBuiltWithoutFailure(Id, Expected, "the upstream");
+	ExpectOneRepairAndNoFailure(capture);
+}
+
+TEST_F(BuildServiceDurabilityTwoConsumersTest, AnUpstreamLoadedWhileAConsumerHoldsItsStaleStepIsRebuiltInOneRequest)
+{
+	ASSERT_NO_FATAL_FAILURE(BuildThenDamageTheUpstream());
+	ASSERT_NO_FATAL_FAILURE(HoldTheSecondRunOf(DownstreamPath));
+	CStreamableManager& manager = MakeManager();
+	test::CLogCapture capture;
+
+	// A consumer's restart is held, so its needs keep the upstream's finished step (the stale summary) answering its key.
+	EXPECT_EQ(Service->Ensure(DownstreamId, EBuildPriority::Visible), EEnsureResult::Building);
+	ASSERT_TRUE(PumpUntilHeld()) << "the consumer's restart is held";
+
+	// The upstream's own load: its state hit's read fails, and the rebuild after it must not join that finished step.
+	const HAsset slot = test::LoadNowWithin(manager, Id, 10.0);
+	Pump();
+	EXPECT_TRUE(assets::detail::IsReady(slot)) << "Ready in one request";
+	const auto* payload = static_cast<const test::STestBlob*>(assets::detail::GetPayload(slot));
+	ASSERT_NE(payload, nullptr);
+	EXPECT_TRUE(payload->Text.View() == FStringView(reinterpret_cast<const char*>(Expected.data()), static_cast<uint32>(Expected.size())))
+		<< "the builder's bytes (" << payload->Text.Len() << " bytes)";
+	EXPECT_EQ(manager.GetStats().ReadFailuresTotal, 1u);
+	EXPECT_EQ(manager.GetStats().FailedTotal, 0u);
+
+	Release();
+	EXPECT_EQ(Service->EnsureNow(DownstreamId, EBuildPriority::Visible, EBuildCheck::None, 20.0), EEnsureResult::Ready);
+	ExpectBuiltWithoutFailure(DownstreamId, DownstreamExpected, "the consumer");
+	ExpectOneRepairAndNoFailure(capture);
+	DropManager();
 }

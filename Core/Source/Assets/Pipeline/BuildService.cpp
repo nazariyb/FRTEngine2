@@ -559,6 +559,9 @@ struct SStepOutcome
 	uint32 JournalLines = 0u;            // BuildJournal.log lines this run wrote
 	SBuildStateEntry Entry;              // StaticKey, KeyBlob, Inputs, Key, Locations, Source, Status, Diagnostics
 	std::vector<SAssetHeapBlock> Blocks; // transient outputs, in chunk order
+	// The stored upstream outputs this run found unreadable (GetUpstream; also in the service's CDamagedUpstreams, which any
+	// failed commit may take first): its failed request runs again for them (CommitStore, M8 decision 2).
+	std::vector<SDamagedUpstream> DamagedUpstreams;
 };
 
 struct SStepRun
@@ -686,6 +689,7 @@ public:
 				{
 					Plan.DamagedUpstreams->Add(SDamagedUpstream { id64, upstream.Bucket, upstream.Key });
 				}
+				Damaged.push_back(SDamagedUpstream { id64, upstream.Bucket, upstream.Key });
 				return EInputResult::Failed;
 			}
 			// The upstream writes no such value: an input no later run finds current, so the next build asks again.
@@ -803,6 +807,7 @@ public:
 	std::vector<SAssetHeapBlock> Scratch;
 	std::vector<std::unique_ptr<std::vector<uint8>>> UpstreamBytes;
 	bool bUnreliable = false;   // an input could not be read for a reason outside the inputs (a DDC record gone)
+	std::vector<SDamagedUpstream> Damaged;   // the stored upstream outputs GetUpstream found unreadable
 };
 
 
@@ -1273,6 +1278,8 @@ private:
 		{
 			Out.bRecordFailure = false;
 		}
+		Out.DamagedUpstreams.insert(Out.DamagedUpstreams.end(), std::make_move_iterator(context.Damaged.begin()),
+			std::make_move_iterator(context.Damaged.end()));
 		OutInputs = std::move(context.Inputs);
 		OutNeeded = std::move(context.Needed);
 		OutDiagnostics = std::move(context.Diagnostics);
@@ -1536,6 +1543,8 @@ struct CBuildService::SImpl
 	std::set<SAssetId64> Changed;
 	CDamagedUpstreams DamagedUpstreams;         // reported by steps (GetUpstream), taken by ApplyUpstreamRepairs
 	uint64 UpstreamRepairs = 0u;                // upstream repairs given so far (owner thread)
+	// Upstreams whose repair was armed while a step of theirs planned without it still answered their key: DetachStaleUpstreams.
+	std::set<SAssetId64> StaleUpstreams;
 	uint64 CheckedBuilderRevision = 0u;         // the builder registry's revision NoteModuleRebuilds last looked at
 	SBuildServiceCounters Counters;
 	std::atomic<void (*) (const SBuildStepId&)> ReadSourceHook { nullptr };
@@ -2077,21 +2086,34 @@ struct CBuildService::SImpl
 		}
 	}
 
+	// A step of Id under its key is decision 36's rebuild (planned with the bypass), running or finished and still held.
+	[[nodiscard]] bool IsRepairUnderway (SAssetId64 Id) const
+	{
+		const FString key = MakeStoreKey(Id);
+		const auto run = Runs.find(key);
+		return run != Runs.end() && run->second->Plan.bBypass && Scheduler->FindStepState(key).has_value();
+	}
+
 	/**
 	 * Gives every stored upstream output a step found unreadable (CDamagedUpstreams) decision 36's rebuild, as
 	 * ReportReadFailure does for an asset whose own read failed (M8 decision 2): its next step - its own Ensure's, or the one
 	 * Resolve plans for a step that needs it - trusts neither BuildState nor the DDC, deletes the record its summary named
-	 * and overwrites every value file it writes. An upstream whose own step runs now is left to that step. Owner thread.
+	 * and overwrites every value file it writes. An upstream whose repair is armed already, or whose step under its key is
+	 * that rebuild, is left to it. One whose own request is open on a step planned without the repair is armed all the same:
+	 * that request's commit leaves the repair armed (CommitStore ends it only for a rebuild). A finished step that handed the
+	 * damaged output on stops answering the upstream's key once nothing of the upstream's own waits on it
+	 * (DetachStaleUpstreams), so the step that needs the upstream next gets the repair, not that output again. Owner thread.
 	 */
 	void ApplyUpstreamRepairs ()
 	{
 		for (SDamagedUpstream& damaged : DamagedUpstreams.Take())
 		{
 			SAssetState& state = Assets[damaged.Id];
-			if (state.Status == EAssetStatus::Building || (state.bBypass && state.DeleteKey == damaged.Key))
+			if ((state.bBypass && state.DeleteKey == damaged.Key) || IsRepairUnderway(damaged.Id))
 			{
 				continue;
 			}
+			StaleUpstreams.insert(damaged.Id);
 			++Counters.Misses;
 			++UpstreamRepairs;
 			state.bBypass = true;
@@ -2105,6 +2127,29 @@ struct CBuildService::SImpl
 				name = data.MountPath;
 			}
 			log::Info(log::Assets, "build: the stored output of {} is not readable from the DDC: it builds again for the steps that need it", name);
+		}
+		DetachStaleUpstreams();
+	}
+
+	/**
+	 * The upstreams ApplyUpstreamRepairs armed while a step of theirs planned without the repair - one that handed the
+	 * damaged output on - still answered their key: once that step has finished and no request of the upstream's own waits
+	 * to commit on it, it stops answering (CBuildScheduler::DetachFinished). The steps that hold it keep its output; the next
+	 * step that needs the upstream is resolved anew and gets the repair (Resolve). Done for one once its repair was handed on
+	 * or ended, or nothing answers its key. Owner thread: after every repair and every commit round (Tick, PumpUntil).
+	 */
+	void DetachStaleUpstreams ()
+	{
+		for (auto it = StaleUpstreams.begin(); it != StaleUpstreams.end();)
+		{
+			const auto state = Assets.find(*it);
+			const FString key = MakeStoreKey(*it);
+			bool bDone = state == Assets.end() || !state->second.bBypass || !Scheduler->FindStepState(key) || IsRepairUnderway(*it);
+			if (!bDone && state->second.Status != EAssetStatus::Building)
+			{
+				bDone = Scheduler->DetachFinished(key);   // false while the step runs: asked again after the next commit round
+			}
+			it = bDone ? StaleUpstreams.erase(it) : std::next(it);
 		}
 	}
 
@@ -2126,8 +2171,13 @@ struct CBuildService::SImpl
 		Counters.Builds += out.BuildCount;
 		Counters.Restarts += Outcome.Restarts;
 		Counters.JournalAppends += out.JournalLines;
-		state.bBypass = false;
-		state.bDeleteRecord = false;
+		// Only decision 36's rebuild ends a repair. A step planned without it - one this request joined, or one that ran
+		// while ApplyUpstreamRepairs armed it - handed on what the repair distrusts, so the next plan still rebuilds.
+		if (run->Plan.bBypass)
+		{
+			state.bBypass = false;
+			state.bDeleteRecord = false;
+		}
 		state.bRetry = false;
 		state.StepText = run->Plan.StepText;
 		state.Step = run->Plan.Step;
@@ -2186,9 +2236,12 @@ struct CBuildService::SImpl
 		// Failed: the step, the scheduler (a cycle, an input that failed) or a crash refusal. A stored upstream output that a
 		// step found unreadable gets decision 36's rebuild first, and a request that failed while one did runs its step once
 		// more, with what it reported unlogged: the upstream is rebuilt and overwritten for it (M8 decision 2), instead of
-		// failing every consumer until it loads itself.
+		// failing every consumer until it loads itself. "While one did": a repair armed since the request (one level of a base
+		// chain: the upstream's own step found its upstream damaged), or an upstream this run found damaged itself, whatever
+		// commit armed its repair - an earlier request's, which took this run's report first, included.
 		ApplyUpstreamRepairs();
-		if (state.RepairsAtRequest != UpstreamRepairs && repairRetries < MaxUpstreamRepairRetries && !out.bCrashRefused && !bKeepUnsaved)
+		const bool bUpstreamRepaired = state.RepairsAtRequest != UpstreamRepairs || !out.DamagedUpstreams.empty();
+		if (bUpstreamRepaired && repairRetries < MaxUpstreamRepairRetries && !out.bCrashRefused && !bKeepUnsaved)
 		{
 			state.Status = EAssetStatus::Unknown;
 			const EEnsureResult again = Ensure(Id, state.RequestPriority, EBuildCheck::None);
@@ -2531,8 +2584,13 @@ struct CBuildService::SImpl
 			return EEnsureResult::Failed;
 		}
 
-		// 2. A step.
+		// 2. A step. Decision 36's rebuild never joins a finished step of the asset that something still holds (a step that
+		// needs it, as its upstream): that step's output is what the rebuild distrusts (M8 decision 2).
 		p.SchedulerKey = p.Kind == EStepKind::Transient ? MakeTransientKey(Id, 0u) : MakeStoreKey(Id);
+		if (p.bBypass)
+		{
+			(void)Scheduler->DetachFinished(p.SchedulerKey);
+		}
 		state.Status = EAssetStatus::Building;
 		state.RequestPriority = Priority;
 		state.RepairsAtRequest = UpstreamRepairs;
@@ -2692,6 +2750,7 @@ void CBuildService::Tick (EPumpScope /*Scope*/)
 {
 	frt_assert(Impl->Desc.Pool->IsOwnerThread());
 	Impl->Scheduler->Tick();
+	Impl->DetachStaleUpstreams();
 	Impl->ForgetFinishedRuns();
 }
 
@@ -2804,10 +2863,11 @@ void CBuildService::DrainChanged (TFunctionRef<void (SAssetId64 Id)> Visit)
 bool CBuildService::PumpUntil (TFunctionRef<bool ()> Done, double TimeoutSeconds)
 {
 	frt_assert(Impl->Desc.Pool->IsOwnerThread());
-	// The scheduler's own wait (it pumps the pool's completions and ticks); the service only forgets the runs each round
-	// committed, as Tick does.
+	// The scheduler's own wait (it pumps the pool's completions and ticks); after each round the service detaches what its
+	// commits left stale and forgets the runs they committed, as Tick does.
 	return Impl->Scheduler->PumpUntil([this, &Done] ()
 	{
+		Impl->DetachStaleUpstreams();
 		Impl->ForgetFinishedRuns();
 		return Done();
 	}, TimeoutSeconds);
