@@ -2266,9 +2266,9 @@ class Gate:
         recomputation and DDC lookups, never a rebuild (BuildState.h). Start 1 then builds nothing, hits no state and appends an
         entry for every step it serves - at least the template's materials, data and textures and the engine's fonts
         (template_builds, ENGINE_FONTS) - and its close through the window leaves the log there; the second start's builds
-        line shows the warm fast path over those entries: 0 run, 0 images decoded, and at least the template's
-        TEMPLATE_TEXTURES state hits, as many of them on the main thread (P8's fast path, not a worker's source read). Returns a
-        detail text, or raises StepFailed (the copy is kept)."""
+        line shows the warm fast path over those entries: 0 run, 0 images decoded, 0 appends, and a state hit for each of
+        those steps, every one of them on the main thread (P8's fast path, not a worker's source read), its TEMPLATE_TEXTURES
+        textures among them. Returns a detail text, or raises StepFailed (the copy is kept)."""
         exe = BINARIES / f'Editor-{config}-Default.exe'
         textures = TEMPLATE_TEXTURES.get(SCRATCH_TEMPLATE, 0)
         served = self.template_builds(SCRATCH_TEMPLATE) + ENGINE_FONTS
@@ -2304,11 +2304,15 @@ class Gate:
                                      else 'not written') + f': not 0 run, 0 decoded, 0 state hits and at least {served} appends (the template\'s '
                                      f'materials, data and textures and the engine\'s fonts) left in its log by the close through its window (M8 '
                                      f'decision 25; the copy is kept: {root})')
+        # Every step start 1 appended is a state hit on the main thread: SCRATCH_TEMPLATE's importers (materials, textures, raw
+        # fonts) all take P8's fast path, so one step on a worker - a texture whose stamp did not match, say - fails, however many
+        # of the non-texture steps fill the count. Nothing to append either: every entry start 1 wrote carries its stamp.
         run_count, ddc_hits, state_hits, appends, main_thread, decoded = counts[1]
-        if run_count or decoded or state_hits < textures or main_thread < textures:
+        if run_count or decoded or appends or state_hits < served or main_thread != state_hits:
             raise StepFailed(f'owner start 2 after start 1 closed: {run_count} run, {ddc_hits} DDC hits, {state_hits} state hits ({main_thread} on the '
-                             f'main thread), {decoded} images decoded: not 0 run, 0 decoded and at least {textures} main-thread state hits (the warm '
-                             f'fast path, M8 decision 25; the copy is kept: {root})')
+                             f'main thread), {appends} state appends, {decoded} images decoded: not 0 run, 0 decoded, 0 appends and at least '
+                             f'{served} state hits, every one on the main thread (the warm fast path for its {textures} textures among them, M8 '
+                             f'decision 25; the copy is kept: {root})')
         return (f'owner restart: start 1 without a BuildState.log closed through its window ({counts[0][0]} run, {counts[0][1]} DDC hits, '
                 f'{counts[0][3]} state appends), start 2: 0 run, {state_hits} state hits ({main_thread} on the main thread), 0 images decoded')
 
