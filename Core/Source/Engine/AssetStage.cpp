@@ -181,7 +181,7 @@ struct SAssetKeys
 	double FinalizeBudgetMs = 2.0;
 	uint32 SoftCacheMinFrames = 120u;
 	assets::ESyncLoadPolicy SyncLoadPolicy = assets::ESyncLoadPolicy::Count;
-	bool bDisableGpuDecompression = false;
+	bool bDisableGpuDecompression = true;   // GpuDecompression=Off until M12 (M8 orchestrator's decision 7)
 	assets::SGpuResidencyDesc Gpu;
 };
 
@@ -207,14 +207,17 @@ SAssetKeys ReadAssetKeys (const config::CConfig& Config)
 	{
 		log::Warning(log::Assets, "[Assets] SyncLoadPolicy={} is neither Count nor Fail: Count", policy);
 	}
-	const FString gpu = Config.Get("Assets", "GpuDecompression", FStringView("Auto"));
-	if (gpu.View().Equals<ESearchCase::IgnoreCaseAscii>("Off"))
+	// Off by default until M12 (M8 orchestrator's decision 7): nothing FRT reads is GDeflate before paks, and with GPU
+	// decompression allowed DirectStorage sets it up when a device's first GPU queue is made, about 50 ms of Demo's first
+	// texture batch on an RTX 4080, which the frame then waits out. M12's GDeflate GPU bulk makes Auto the default again.
+	const FString gpu = Config.Get("Assets", "GpuDecompression", FStringView("Off"));
+	if (gpu.View().Equals<ESearchCase::IgnoreCaseAscii>("Auto"))
 	{
-		keys.bDisableGpuDecompression = true;
+		keys.bDisableGpuDecompression = false;
 	}
-	else if (!gpu.View().Equals<ESearchCase::IgnoreCaseAscii>("Auto"))
+	else if (!gpu.View().Equals<ESearchCase::IgnoreCaseAscii>("Off"))
 	{
-		log::Warning(log::Assets, "[Assets] GpuDecompression={} is neither Auto nor Off: Auto", gpu);
+		log::Warning(log::Assets, "[Assets] GpuDecompression={} is neither Auto nor Off: Off", gpu);
 	}
 	return keys;
 }

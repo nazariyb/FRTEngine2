@@ -837,7 +837,7 @@ and input still load by path (M8-M10).
   already resident is admitted at once; High and Critical are admitted over budget with one line each.
 - **The `[Assets]` keys** (read once at stage start; decision 38): `CpuDataBudgetMB` (512), `FinalizeBudgetMs` (2;
   ignored in deterministic mode), `SoftCacheMinFrames` (120), `SyncLoadPolicy` (`Count`, or `Fail`), `GpuDecompression`
-  (`Auto`, or `Off`), `IoStagingMB` (128); with `Registry`, `ReadOnly` and `Watch` from earlier milestones, and since M7,
+  (`Off`, or `Auto`; `Off` until M12), `IoStagingMB` (128); with `Registry`, `ReadOnly` and `Watch` from earlier milestones, and since M7,
   in dev hosts only (Release ignores it with one line), `RecordMaterialUses=<file>` (the material-use recording, in
   "Materials (M7)"). M7's `Loader` key (the material bypass) is gone since M8.
 - **Fonts** (design §14.6): the UI's four fonts are `frt.Raw` assets, `CImGuiLayer::StartUp(Window, Renderer,
@@ -899,8 +899,10 @@ and input still load by path (M8-M10).
   naming it: DirectStorage is not optional and has no fallback. `Tools/Lint/CheckPlatform.py`'s `dstorage` gate keeps
   every DirectStorage name out of every other file, the renderer's included.
 - **`[Assets] GpuDecompression=Off`** sets DirectStorage's `DisableGpuDecompression`, process-wide and before the
-  factory. Both decompression paths are lossless, so captures do not depend on it, and M6 has no GDeflate data to
-  affect. Telemetry is always off. Dev hosts (editor, dev Launcher) set `ForceFileBuffering` with `DisableBypassIO`, so
+  factory. Both decompression paths are lossless, so captures do not depend on it, and nothing FRT reads is GDeflate
+  before M12's paks. `Off` is the default until then: with `Auto`, DirectStorage sets up GPU decompression when it makes
+  a device's first GPU queue, about 50 ms of Demo's first texture batch on an RTX 4080, which that frame waits out
+  (M8's stage-3 measurement). M12 makes `Auto` the default again. Telemetry is always off. Dev hosts (editor, dev Launcher) set `ForceFileBuffering` with `DisableBypassIO`, so
   the OS cache serves the DDC's small files.
 - **`[Assets] IoStagingMB`** (default 128, 1-4095) sizes DirectStorage's staging buffer. DirectStorage fails a read
   larger than it, so the dispatcher splits every chunk into reads of at most 16 MiB (§8.6's `MaxRequestBytes`) or the

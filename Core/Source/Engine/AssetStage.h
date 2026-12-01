@@ -137,7 +137,7 @@ struct SAssetStageFigures
  *   material bridge (Assets/Types/MaterialType.h; M7 decision 4), installed with SetMaterialBridge after remembering the
  *   bridge installed before it (a texture the asset decides is its id, which the GPU scene claims: M8 decision 11), and
  *   the [Assets] keys: CpuDataBudgetMB (512), FinalizeBudgetMs (2), SoftCacheMinFrames (120), SyncLoadPolicy (Count |
- *   Fail), GpuDecompression (Auto | Off), IoStagingMB (128), and M8 decision 35's UploadBudgetMB (96),
+ *   Fail), GpuDecompression (Off | Auto; Off until M12), IoStagingMB (128), and M8 decision 35's UploadBudgetMB (96),
  *   DeterministicGpuBudgetMB (2048) and GpuTextureShare (0.7), which SStreamableDesc::Gpu carries to the renderer's
  *   GpuTextures pool; a host with a GPU pool (not Headless) warns once when IoStagingMB is below 16. It logs `[assets]
  *   stage: backend=<name> target=<T> source=ddc|loose`.
