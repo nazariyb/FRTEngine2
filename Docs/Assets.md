@@ -1257,7 +1257,8 @@ memory into the renderer's `GpuTextures` pool, which replaced `CTextureManager` 
   `Variants: "Linear Normal"`; its one parser, `ParseTextureVariants`, refuses an unknown, repeated or main name as an
   Analyze error naming the setting). Each name declares a sub-asset `variant:<Space>`, typed `frt.Texture` and built in
   that space; a material document claims one as `{ $asset: <guid>, sub: "variant:Linear", path }`, and a default string
-  by the slot's space. Identical mip bytes are one content-addressed DDC value; each variant is its own cooked asset.
+  by the slot's space. Identical chunks are one content-addressed DDC value (a variant's mip 0 is its main asset's, when
+  it has a chunk of its own); each variant is its own cooked asset with its own chunk file.
   Every field is Analyze-relevant ("Rules"): a rule or meta edit re-analyzes the file and reloads a loaded texture. The
   templates have no texture used in two spaces.
 - **The `Texture` builder** (`Assets/Pipeline/Builders/TextureBuilder.h`; decisions 22, 23, 47; registered in dev hosts
