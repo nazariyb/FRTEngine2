@@ -1683,8 +1683,9 @@ M8 build over a snapshot an earlier build wrote analyzes every texture record on
 prefix each; Demo: 79); no tag schema moved, so nothing else is analyzed or re-gathered, and from the second start on
 nothing is analyzed or hashed. `BuildState.log` moved to format 3 (`FRTBSLG3`, "Builders and BuildState (M6)"): the
 first owner start reads an M7 log (format 2) with every AnalyzeStamp 0 and rewrites it in format 3, keeping each step's
-latest record, so each step with settings (textures, CSV tables) goes to a worker once (a state hit, no rebuild) while
-every other keeps the main-thread fast path; a read-only run over a log not yet rewritten does that on every run and
+latest record, so each step with settings (a CSV table's; an M7 log has no texture step, since the `Texture` importer
+named no build before M8) goes to a worker once (a state hit, no rebuild) while every other keeps the main-thread fast
+path; a read-only run over a log not yet rewritten does that on every run and
 writes nothing. A pre-M8 build (M7, or `main` before M8's merge) cannot read format 3: its owner starts that log anew,
 and its `assets ddc gc` keeps none of that log's values, so a pre-M8 `ddc gc` must not run while M8 trees hold format-3
 logs. On the build side every texture builds once on its first claim (Demo about 73 builds, each a decode, its mips,
