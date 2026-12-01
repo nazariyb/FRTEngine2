@@ -679,8 +679,6 @@ constexpr uint32 LeakEdits = 10u;
 constexpr FStringLiteral BudgetEntity = "Sponza";
 // Decision 12 (b): a material entry not drawn for 600 Updates releases its claims; the step waits one Update more.
 constexpr uint64 UndrawnReleaseUpdates = 601u;
-// The budget-pressure step's slack over the textures it expects to stay (decision 33 (b)).
-constexpr uint64 BudgetSlackBytes = 1024ull * 1024ull;
 // Readbacks per frame (decision 46): each holds a staging texture until its frame's fence, so a few at a time.
 constexpr uint32 ReadBacksPerFrame = 8u;
 // How long the first idle may take (Debug from an empty DDC builds every texture first), and each texture step's wait.
@@ -1003,8 +1001,9 @@ std::optional<std::filesystem::path> FindAssetFile (CEngine& Engine, const asset
  * manager's open requests as before, B freed by the manager's eviction walk and the pool's residency as before ("texture
  * leak: ..."); 3. the budget pressure (decision 33 (b)): BudgetEntity destroyed through the edit world (kept), its materials
  * undrawn for UndrawnReleaseUpdates Updates, so the textures only they claimed drop to the soft cache; the pool's budget
- * lowered below its charge by those textures' bytes (plus BudgetSlackBytes), the manager evicts them and nothing else; the
- * budget restored and the entity brought back, they load again from the DDC ("texture budget: ..."). A step not done within
+ * lowered below its charge by exactly those textures' bytes, so the manager's eviction walk, which stops as soon as the pool
+ * is within its budget, must evict every one of them whatever decision 8's order puts last, and nothing else; the budget
+ * restored and the entity brought back, they load again from the DDC ("texture budget: ..."). A step not done within
  * TextureStepTimeoutSeconds fails and ends the sequence.
  */
 void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, TFunctionRef<void (bool, FStringView)> Check,
@@ -1345,8 +1344,11 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 		}
 		state.BudgetDecoded = assets::GetImagesDecodedCount();
 		state.BudgetFailed = pool.GetStats().Failed;
+		// No slack: EvictCachedOf stops once the pool's charge is within its budget, so a budget above the held textures' bytes
+		// would leave the cached textures decision 8's order puts last (the most recently used, the dearest to load again) in
+		// the soft cache. At least 1 byte: SetBudgetBytesForTest(0) gives the configured budget back.
 		const uint64 charge = pool.GetResidentBytes();
-		state.BudgetBytes = (charge > cachedBytes ? charge - cachedBytes : 0u) + BudgetSlackBytes;
+		state.BudgetBytes = std::max<uint64>(charge > cachedBytes ? charge - cachedBytes : 0u, 1u);
 		pool.SetBudgetBytesForTest(state.BudgetBytes);
 		Log(FString::Format("  texture budget: {} texture(s) cached ({:.1f} MiB), {} held; the budget lowered to {:.1f} MiB from a charge of {:.1f} MiB",
 			state.BudgetEvicted.size(), cachedBytes / MiB, state.BudgetStayed, state.BudgetBytes / MiB, charge / MiB));
