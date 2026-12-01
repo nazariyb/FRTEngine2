@@ -1,0 +1,23 @@
+# Editor defaults, the first line of the engine's style (Docs/CodeStyle.md): IDEs read this file, while C++ layout is
+# .clang-format's and line endings are .gitattributes'. The pre-commit hook and CI enforce the C++ rules either way.
+root = true
+
+[*]
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{h,hpp,cpp,cc,cxx,inl,hlsl,hlsli,lua}]
+indent_style = tab
+indent_size = 4
+tab_width = 4
+
+[*.py]
+indent_style = space
+indent_size = 4
+
+[*.{yml,yaml,json,frt}]
+indent_style = space
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false

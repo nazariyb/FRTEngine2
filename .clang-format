@@ -1,19 +1,27 @@
----
+# The engine's C++ layout (Docs/CodeStyle.md), for clang-format 19.1.5: the version Tools/Lint/Style.py pins and runs
+# (FRT.bat style, the pre-commit hook, CI), and the one Visual Studio 2022 ships. IDEs that format with clang-format
+# read it too. Two rules clang-format cannot express are Style.py's own: exactly two blank lines around a class
+# definition and a namespace, and `virtual` written beside `override`.
 Language: Cpp
 BasedOnStyle: LLVM
+Standard: Latest
+UseTab: Always
+TabWidth: 4
+IndentWidth: 4
+ColumnLimit: 120
 AccessModifierOffset: -4
 AlignAfterOpenBracket: AlwaysBreak
 AlignConsecutiveAssignments: false
 AlignConsecutiveDeclarations: false
-AlignOperands: true
+AlignOperands: Align
 AlignTrailingComments: true
+AllowShortBlocksOnASingleLine: Empty
 AllowShortCaseLabelsOnASingleLine: true
-AlwaysBreakAfterDefinitionReturnType: false
 BinPackParameters: false
-BraceWrapping: 
+BraceWrapping:
   AfterCaseLabel: true
   AfterClass: true
-  AfterControlStatement: true
+  AfterControlStatement: Always
   AfterEnum: true
   AfterFunction: true
   AfterNamespace: true
@@ -28,13 +36,14 @@ BraceWrapping:
   SplitEmptyFunction: false
   SplitEmptyRecord: false
   SplitEmptyNamespace: false
+BreakAfterReturnType: None
 BreakBeforeBraces: Custom
 BreakConstructorInitializers: BeforeComma
-BreakConstructorInitializersBeforeComma: false
-ColumnLimit: 120
-ConstructorInitializerAllOnOneLineOrOnePerLine: true
+BreakInheritanceList: BeforeComma
+BreakTemplateDeclarations: Leave
 Cpp11BracedListStyle: false
-IncludeCategories: 
+FixNamespaceComments: false
+IncludeCategories:
   - Regex: '^<.*'
     Priority: 1
   - Regex: '^".*'
@@ -43,18 +52,26 @@ IncludeCategories:
     Priority: 3
 IncludeIsMainRegex: '([-_](test|unittest))?$'
 IndentCaseLabels: true
-IndentWidth: 4
+InsertBraces: true
 InsertNewlineAtEOF: true
-MacroBlockBegin: ''
-MacroBlockEnd: ''
 MaxEmptyLinesToKeep: 2
-NamespaceIndentation: Inner
+# None, not Rider's Inner: the code leaves nested namespaces unindented too (Inner would change ~10% more lines).
+NamespaceIndentation: None
+PackConstructorInitializers: NextLine
 PointerAlignment: Left
+ReflowComments: false
+SeparateDefinitionBlocks: Always
+SpaceBeforeParens: Custom
+SpaceBeforeParensOptions:
+  AfterControlStatements: true
+  AfterForeachMacros: true
+  AfterFunctionDeclarationName: true
+  AfterFunctionDefinitionName: true
+  AfterIfMacros: true
+  AfterOverloadedOperator: false
+  AfterPlacementOperator: true
+  AfterRequiresInClause: false
+  AfterRequiresInExpression: false
+  BeforeNonEmptyParentheses: false
 SpaceInEmptyParentheses: false
-SpacesInAngles: false
-SpacesInConditionalStatement: false
-SpacesInCStyleCastParentheses: false
-SpacesInParentheses: false
-TabWidth: 4
-UseTab: Always
 ...
