@@ -57,7 +57,8 @@
  *              of the target table). The preload closure's edges (§8.5 step 1), in a stable order, each target once.
  *   Closure    Count 0 until M10 (no format change then).
  *   Aliases    Count K: u64 Alias[K] strictly ascending, then u64 Canonical[K]: live aliases (and the id ledger's entries
- *              when Safety.IdLedger is on), then the row-key aliases of each table (the id a row's key derives -> the row's
+ *              when Safety.IdLedger is on, a whole-GUID one also as {GUID, s} -> each cooked sub-asset s of its record
+ *              (a texture's variants)), then the row-key aliases of each table (the id a row's key derives -> the row's
  *              id, for a pinned or renamed row; AppendRowKeyAliases), each where no live alias has that id already.
  *   Paths      Count P: { u64 Hash; u64 Id } ascending, Hash = HashCookedText(mount path): the paths that resolve to each
  *              record as dev's FindByPath resolves them - its own (unless a case-only twin makes it ambiguous) and the

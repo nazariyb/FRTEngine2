@@ -371,8 +371,8 @@ private:
 	bool RetryUnresolved (SMaterialEntry& Entry);
 	// What a row write (or an epoch move) shows of Entry's claims: decision 28 at run time - one MIG002 per (texture, slot
 	// space) whose published texture was built in another space - and in dev builds decision 18's referrer chain - once per
-	// (texture, material, slot), the claiming material and slot of a texture whose GPU writes failed (the pool's LOAD001
-	// line names the texture and its first requester; the dev checker it answers marks it failed).
+	// (texture, material, slot), the claiming material and slot of a Failed texture - its GPU writes failed, or its load
+	// failed before the pool saw it (the pool's or the load's LOAD001 line names the texture; both answer the dev checker).
 	void ReportClaims (const SMaterial& Material, const SMaterialEntry& Entry);
 	void WriteMaterialData (const SMaterial& Material, SMaterialEntry& Entry);
 	// The four texture indices of Entry's row: the pool's SRVs of its claims' slots.

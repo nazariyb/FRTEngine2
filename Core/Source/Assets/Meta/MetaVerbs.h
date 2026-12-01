@@ -88,7 +88,10 @@ struct SMigratePlan
  * after it are not run, since each would preview what that step has not written and refuse what only its run brings
  * about (material-refs a texture whose meta metas only plans; documents a material material-refs only plans to bring to
  * v4). OnStep then sees each of them with WaitsFor that step and a Result that holds only bWasRecorded and bRecorded,
- * and it counts neither as complete nor as incomplete. True: every step that ran is complete.
+ * and it counts neither as complete nor as incomplete. A step that is complete in a dry run is not recorded, but each
+ * step after it sees its names in SMigrateContext::DryRunRecorded, as a run's step sees them in the file:
+ * texture-colorspaces, which refuses a root that does not record material-refs, previews after a material-refs that
+ * would convert nothing. True: every step that ran is complete.
  */
 [[nodiscard]] FRT_CORE_API bool RunMigrations (std::span<const SMigrationStep* const> Steps, const SMigrateContext& Context,
 	TFunctionRef<void (const SMigrationStep& Step, const SMigrateResult& Result, const SMigrationStep* WaitsFor)> OnStep);
