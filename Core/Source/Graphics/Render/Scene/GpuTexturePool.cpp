@@ -208,6 +208,84 @@ public:
 		Device.UploadTexture(Render.CommandList, Textures[Texture.Index], &mip, 1u, nvrhi::ResourceStates::ShaderResource);
 	}
 
+#if FRT_WITH_DEV_TOOLS
+	/**
+	 * Decision 46: Texture's mips as the GPU holds them, each mip's rows de-pitched to tight (width x 4 bytes) and the mips
+	 * concatenated. Between frames (no frame list open: this list executes on the same queue before the next one, and the
+	 * texture's tracked state is restored): an nvrhi staging texture of the texture's description, the texture's round trip
+	 * to CopySource and back through CBarrierBatch on a command list of its own, one copyTexture per mip, then each mip
+	 * mapped (mapStagingTexture waits for the copy's submission). False when the texture is unknown or a step fails.
+	 */
+	bool ReadBack (STextureGpu Texture, std::vector<uint8>& Out)
+	{
+		Out.clear();
+		if (Texture.Index >= Textures.size() || !Textures[Texture.Index].IsValid())
+		{
+			return false;
+		}
+		rhi::SGpuTexture& texture = Textures[Texture.Index];
+		const nvrhi::TextureDesc desc = texture.Texture->getDesc();
+		nvrhi::IDevice* const device = Device.GetNvrhi();
+		nvrhi::TextureDesc stagingDesc = desc;
+		stagingDesc.debugName = "FRT texture readback";
+		nvrhi::StagingTextureHandle staging = device->createStagingTexture(stagingDesc, nvrhi::CpuAccessMode::Read);
+		nvrhi::CommandListHandle list = staging ? device->createCommandList(nvrhi::CommandListParameters().setEnableImmediateExecution(false))
+			: nvrhi::CommandListHandle();
+		if (!staging || !list)
+		{
+			// nvrhi has logged why, as "[nvrhi] error: ...".
+			return false;
+		}
+		// Neither may outlive nvrhi's device: the backend's guard sees both, as it sees every nvrhi object.
+		Backend.GetLiveObjects().Add(staging.Get(), "staging texture", "FRT texture readback");
+		Backend.GetLiveObjects().Add(list.Get(), "command list", "FRT texture readback");
+		list->open();
+		list->setEnableAutomaticBarriers(false);
+		rhi::CBarrierBatch barriers;
+		const nvrhi::ResourceStates state = texture.State;
+		barriers.Transition(texture, nvrhi::ResourceStates::CopySource);
+		barriers.Flush(list.Get());
+		for (uint32 mip = 0u; mip < desc.mipLevels; ++mip)
+		{
+			const nvrhi::TextureSlice slice = nvrhi::TextureSlice().setMipLevel(mip);
+			list->copyTexture(staging, slice, texture.Texture, slice);
+		}
+		barriers.Transition(texture, state);
+		barriers.Flush(list.Get());
+		list->close();
+		device->executeCommandList(list);
+		bool bRead = true;
+		for (uint32 mip = 0u; mip < desc.mipLevels && bRead; ++mip)
+		{
+			size_t rowPitch = 0u;
+			const auto* const base = static_cast<const uint8*>(device->mapStagingTexture(staging, nvrhi::TextureSlice().setMipLevel(mip),
+				nvrhi::CpuAccessMode::Read, &rowPitch));
+			if (base == nullptr)
+			{
+				bRead = false;
+				break;
+			}
+			const uint32 width = std::max(desc.width >> mip, 1u);
+			const uint32 height = std::max(desc.height >> mip, 1u);
+			const size_t rowBytes = static_cast<size_t>(width) * 4u;
+			for (uint32 row = 0u; row < height; ++row)
+			{
+				const uint8* const source = base + static_cast<size_t>(row) * rowPitch;
+				Out.insert(Out.end(), source, source + rowBytes);
+			}
+			device->unmapStagingTexture(staging);
+		}
+		// Through the fence-keyed queue, as everything the engine drops.
+		Device.DeferRelease(staging.Get());
+		Device.DeferRelease(list.Get());
+		if (!bRead)
+		{
+			Out.clear();
+		}
+		return bRead;
+	}
+#endif
+
 private:
 	rhi::CDevice& Device;
 	rhi::IGpuBackend& Backend;
@@ -1125,6 +1203,7 @@ assets::STexturePoolSlotState CGpuTexturePool::GetSlotState (assets::HAsset Owne
 		state.bWritten = state.bWritten || job->State == EJobState::Writing || job->State == EJobState::Written;
 	}
 	state.bPublished = entry->Current != nullptr && entry->Current->State == EJobState::Published;
+	state.bFailed = entry->Current != nullptr && entry->Current->State == EJobState::Failed;
 	state.Srv = GetSrv(Owner);
 	state.Bytes = entry->Charge;
 	return state;
@@ -1299,11 +1378,18 @@ FRT_CORE_API double SetDeterministicBatchTimeoutForTest (double Seconds)
 	return std::exchange(GDeterministicBatchTimeoutSeconds, Seconds);
 }
 
-// R8b's (decision 46): the published texture read back through an nvrhi staging texture.
-bool CGpuTexturePool::ReadBackTight (assets::HAsset /*Owner*/, std::vector<uint8>& Out)
+// Decision 46: the published texture read back through an nvrhi staging texture (CNvrhiTextureDeviceOps::ReadBack); a fake
+// device side (Core-Test) reads back nothing.
+bool CGpuTexturePool::ReadBackTight (assets::HAsset Owner, std::vector<uint8>& Out)
 {
 	Out.clear();
-	return false;
+	const SImpl& impl = *Impl;
+	const SEntry* const entry = Owner.IsValid() ? impl.FindEntry(Owner) : nullptr;
+	if (entry == nullptr || entry->Current == nullptr || entry->Current->State != EJobState::Published || impl.NvrhiOps == nullptr)
+	{
+		return false;
+	}
+	return impl.NvrhiOps->ReadBack(entry->Current->Gpu, Out);
 }
 #endif
 }

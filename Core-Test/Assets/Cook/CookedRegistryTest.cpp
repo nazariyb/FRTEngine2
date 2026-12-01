@@ -17,7 +17,10 @@
 // - raw records (format 2, M7 decision 11; piece I7): a record flagged RecordFlagRaw has no chunk, its asset and reflected
 //   types, its mount path in NAMES even in a cook without debug names (a sub-asset's "file#label") and its own PATHS entry;
 //   FindRawMountPath answers it for the raw record's id alone - not for a cooked record, an alias or an unknown id; the
-//   writer refuses a raw record with a chunk or without its mount path, and so does the mount (LOAD005); the dump marks it;
+//   writer refuses a raw record with a chunk or without its mount path, and so does the mount (LOAD005); the dump marks it.
+//   Since M8 its kinds are those still copied raw (an input map and action, a mesh): textures are cooked;
+// - a cooked sub-asset (M8 decision 29, piece I8: a texture's variant) is a format-2 record with its own chunks and
+//   "file#label" paths (its file's former path with the label too): format 2 holds it, so the version stays 2;
 // - a registry of format 1 (an older cook's) is refused with LOAD005 naming FRT.bat package;
 // - N synthetic records mount within the design target (5 ms at 10k; FixtureSize(1000) in the normal suite, the 10k
 //   fixture DISABLED_ for the nightly).
@@ -200,21 +203,22 @@ size_t RecordFlagsOffset (std::span<const uint8> File, uint32 Count, uint32 Inde
 	return static_cast<size_t>(records.data() - File.data()) + align(offset) + 2u * Index;
 }
 
-// The raw records of the raw-record tests: a project texture, an engine texture and a model's mesh, beside Count frt.Raw
-// records (MakeSyntheticRegistry), in a cook without debug names.
-constexpr FStringLiteral RawTexturePath = "/Project/Текстури/Камінь Rock.png";
-constexpr FStringLiteral RawEngineTexturePath = "/Engine/Textures/Шум.png";
+// The raw records of the raw-record tests: a project input map, an engine input action and a model's mesh, beside Count
+// frt.Raw records (MakeSyntheticRegistry), in a cook without debug names. Kinds the packager still copies raw: M7's
+// textures are cooked from M8 (decision 29), so the cooker never writes a texture's raw record any more.
+constexpr FStringLiteral RawMapPath = "/Project/Input/IAM_Камінь Rock.frtinputmap";
+constexpr FStringLiteral RawEngineActionPath = "/Engine/Input/IA_Шум.frtinputaction";
 constexpr FStringLiteral RawModelPath = "/Project/Моделі/Герой.gltf";
 
-SAssetId RawTextureId () { return SAssetId { MakeTestGuid(1u, 0x7E47u), 0u }; }
-SAssetId RawEngineTextureId () { return SAssetId { MakeTestGuid(2u, 0x7E47u), 0u }; }
+SAssetId RawMapId () { return SAssetId { MakeTestGuid(1u, 0x7E47u), 0u }; }
+SAssetId RawEngineActionId () { return SAssetId { MakeTestGuid(2u, 0x7E47u), 0u }; }
 SAssetId RawMeshId () { return SAssetId { MakeTestGuid(3u, 0x7E47u), MakeSubId("mesh:Body") }; }
 
 SCookedRegistryDesc MakeRawRegistry (uint32 Count)
 {
 	SCookedRegistryDesc desc = MakeSyntheticRegistry(Count);
 	desc.bDebugNames = false;
-	for (const EAssetTypeIndex type : { EAssetTypeIndex::Texture, EAssetTypeIndex::Mesh })
+	for (const EAssetTypeIndex type : { EAssetTypeIndex::InputActionMap, EAssetTypeIndex::InputAction, EAssetTypeIndex::Mesh })
 	{
 		desc.Types.push_back(*DescribeCookedAssetType(type));
 		if (const std::optional<SCookedTypeDesc> reflected = DescribeCookedReflectedType(GetReflectedTypeOf(type)))
@@ -233,11 +237,11 @@ SCookedRegistryDesc MakeRawRegistry (uint32 Count)
 		record.DebugName = MountPath;
 		record.Paths = { std::move(MountPath) };
 	};
-	add(RawTextureId(), EAssetTypeIndex::Texture, FString(RawTexturePath));
-	add(RawEngineTextureId(), EAssetTypeIndex::Texture, FString(RawEngineTexturePath));
+	add(RawMapId(), EAssetTypeIndex::InputActionMap, FString(RawMapPath));
+	add(RawEngineActionId(), EAssetTypeIndex::InputAction, FString(RawEngineActionPath));
 	add(RawMeshId(), EAssetTypeIndex::Mesh, FString::Format("{}#mesh:Body", RawModelPath));
-	// An alias of the project texture (a consolidated GUID), as the cooker keeps a raw record's live aliases.
-	desc.Aliases.emplace_back(MakeAssetId64(SAssetId { MakeTestGuid(4u, 0x7E47u), 0u }), MakeAssetId64(RawTextureId()));
+	// An alias of the project input map (a consolidated GUID), as the cooker keeps a raw record's live aliases.
+	desc.Aliases.emplace_back(MakeAssetId64(SAssetId { MakeTestGuid(4u, 0x7E47u), 0u }), MakeAssetId64(RawMapId()));
 	return desc;
 }
 
@@ -566,14 +570,14 @@ TEST(CookedRegistryTest, ARawRecordHasNoChunkItsMountPathInNamesWithoutDebugName
 	EXPECT_FALSE(registry.HasDebugNames());
 	ASSERT_EQ(registry.GetRecordCount(), Count + 3u);
 
-	const SAssetId64 texture = MakeAssetId64(RawTextureId());
-	const SAssetId64 engineTexture = MakeAssetId64(RawEngineTextureId());
+	const SAssetId64 map = MakeAssetId64(RawMapId());
+	const SAssetId64 engineAction = MakeAssetId64(RawEngineActionId());
 	const SAssetId64 mesh = MakeAssetId64(RawMeshId());
-	EXPECT_EQ(registry.FindRawMountPath(texture), std::optional<FStringView>(RawTexturePath));
-	EXPECT_EQ(registry.FindRawMountPath(engineTexture), std::optional<FStringView>(RawEngineTexturePath));
+	EXPECT_EQ(registry.FindRawMountPath(map), std::optional<FStringView>(RawMapPath));
+	EXPECT_EQ(registry.FindRawMountPath(engineAction), std::optional<FStringView>(RawEngineActionPath));
 	const FString meshPath = FString::Format("{}#mesh:Body", RawModelPath);
 	EXPECT_EQ(registry.FindRawMountPath(mesh), std::optional<FStringView>(meshPath.View())) << "a sub-asset's mount path: file#label";
-	for (const SAssetId64 id : { texture, engineTexture, mesh })
+	for (const SAssetId64 id : { map, engineAction, mesh })
 	{
 		const std::optional<uint32> record = registry.FindRecord(id);
 		ASSERT_TRUE(record.has_value());
@@ -581,13 +585,14 @@ TEST(CookedRegistryTest, ARawRecordHasNoChunkItsMountPathInNamesWithoutDebugName
 		EXPECT_EQ(registry.GetChunkRange(*record).second, 0u) << "no chunk: the packager ships the file raw";
 		const std::optional<SCatalogEntry> entry = registry.Find(id);
 		ASSERT_TRUE(entry.has_value());
-		EXPECT_EQ(entry->AssetType, id == mesh ? EAssetTypeIndex::Mesh : EAssetTypeIndex::Texture) << "its asset type, remapped";
+		EXPECT_EQ(entry->AssetType, id == mesh ? EAssetTypeIndex::Mesh : id == map ? EAssetTypeIndex::InputActionMap : EAssetTypeIndex::InputAction)
+			<< "its asset type, remapped";
 		EXPECT_EQ(entry->Type, GetReflectedTypeOf(entry->AssetType)) << "and its reflected type";
 	}
 	// Its own PATHS entry, under the fold, a sub-asset's whole "file#label" included.
-	EXPECT_EQ(registry.ResolvePath(RawTexturePath), texture);
-	EXPECT_EQ(registry.ResolvePath(FString(RawTexturePath).FoldCase().View()), texture);
-	EXPECT_EQ(registry.ResolvePath(RawEngineTexturePath), engineTexture);
+	EXPECT_EQ(registry.ResolvePath(RawMapPath), map);
+	EXPECT_EQ(registry.ResolvePath(FString(RawMapPath).FoldCase().View()), map);
+	EXPECT_EQ(registry.ResolvePath(RawEngineActionPath), engineAction);
 	EXPECT_EQ(registry.ResolvePath(meshPath.View()), mesh);
 	EXPECT_FALSE(registry.ResolvePath(RawModelPath).has_value()) << "the model itself is no record of this cook";
 	// Only a raw record's own id: not a cooked record (no debug names here, so it has no NAMES entry at all), not an alias of
@@ -596,18 +601,18 @@ TEST(CookedRegistryTest, ARawRecordHasNoChunkItsMountPathInNamesWithoutDebugName
 	EXPECT_TRUE(registry.GetDebugNameOf(*registry.FindRecord(IdOf(2u))).IsEmpty());
 	const SAssetId64 alias = MakeAssetId64(SAssetId { MakeTestGuid(4u, 0x7E47u), 0u });
 	EXPECT_FALSE(registry.FindRawMountPath(alias).has_value());
-	EXPECT_EQ(registry.ResolveAlias(alias), texture);
+	EXPECT_EQ(registry.ResolveAlias(alias), map);
 	EXPECT_FALSE(registry.FindRawMountPath(SAssetId64 { 12345u }).has_value());
 	EXPECT_FALSE(registry.FindRawMountPath(SAssetId64 {}).has_value());
 	FString name;
-	registry.GetDebugName(texture, name);
-	EXPECT_EQ(name, RawTexturePath);
+	registry.GetDebugName(map, name);
+	EXPECT_EQ(name, RawMapPath);
 
 	FString dump;
 	registry.DumpText(dump);
 	EXPECT_TRUE(dump.Contains(FString::Format("cooked registry: format 2, target {}", GetTargetDesc(GetCurrentTarget()).Name).View())) << dump.CStr();
 	EXPECT_TRUE(dump.Contains(FString::Format("{} records (3 raw)", Count + 3u).View())) << dump.CStr();
-	EXPECT_TRUE(dump.Contains(FString::Format("flags 4 raw {}\n", RawTexturePath).View())) << dump.CStr();
+	EXPECT_TRUE(dump.Contains(FString::Format("flags 4 raw {}\n", RawMapPath).View())) << dump.CStr();
 	EXPECT_TRUE(dump.Contains(FString::Format("flags 4 raw {}\n", meshPath).View())) << dump.CStr();
 }
 
@@ -648,6 +653,95 @@ TEST(CookedRegistryTest, TheWriterAndTheMountRefuseARawRecordWithAChunkOrWithout
 	flagged[flags] = 0u;
 	FixSectionHash(flagged, ECookedSection::Records);
 	EXPECT_EQ(flagged, good);
+}
+
+// M8 (decision 29, piece I8): a cooked sub-asset - a texture's `variant:Linear` - is a record like any other in format 2,
+// whose layout already holds it (its SubId, its own chunks, its own PATHS entries), so the format stays 2: beside its
+// texture it mounts, Find answers it as an frt.Texture, its chunks are its own (the loose chunk source names its own chunk
+// file), its "file#label" path resolves to it under the fold, its file's former path with the label too, a label the cook
+// has no record of resolves to nothing (never to a row of the file), and the dump shows its SubId.
+TEST(CookedRegistryTest, ACookedSubAssetIsAFormatTwoRecordWithItsOwnChunksAndItsOwnFileHashLabelPaths)
+{
+	constexpr FStringLiteral File = "/Project/Текстури/Камінь Rock.png";
+	constexpr FStringLiteral Former = "/Project/Старі/Камінь.png";
+	const SAssetId texture { MakeTestGuid(1u, 0x7E57u), 0u };
+	const SAssetId variant { texture.Guid, MakeSubId("variant:Linear") };
+	SCookedRegistryDesc desc = MakeSyntheticRegistry(3u);
+	desc.Types.push_back(*DescribeCookedAssetType(EAssetTypeIndex::Texture));
+	const std::optional<SCookedTypeDesc> reflected = DescribeCookedReflectedType(GetReflectedTypeOf(EAssetTypeIndex::Texture));
+	ASSERT_TRUE(reflected.has_value());
+	desc.Types.push_back(*reflected);
+	const auto add = [&] (const SAssetId& Id, std::vector<FString> Paths, FStringView Header, FStringView Bulk)
+	{
+		SCookedRecordDesc& record = desc.Records.emplace_back();
+		record.Id = Id;
+		record.AssetType = "frt.Texture";
+		record.Type = reflected->Name;
+		record.DebugName = Paths.front();
+		record.Paths = std::move(Paths);
+		record.Chunks.push_back(SCookedChunkDesc { EIoChunkKind::Header, EChunkCodec::None, 0u, Header.Len(), Header.Len(), hash::HashContent(Header.AsBytes()) });
+		record.Chunks.push_back(SCookedChunkDesc { EIoChunkKind::Bulk, EChunkCodec::None, LooseChunkAlignment, Bulk.Len(), Bulk.Len(),
+			hash::HashContent(Bulk.AsBytes()) });
+	};
+	// The variant listed first: the writer orders records by id, whatever the description's order.
+	add(variant, { FString::Format("{}#variant:Linear", File), FString::Format("{}#variant:Linear", Former) }, "variant header", "variant mips");
+	add(texture, { FString(File), FString(Former) }, "texture header", "texture mips");
+	const std::vector<uint8> bytes = Write(desc);
+	ASSERT_FALSE(bytes.empty());
+	uint32 version = 0u;
+	std::memcpy(&version, bytes.data() + 8, 4u);
+	EXPECT_EQ(version, 2u) << "sub-asset records need no new format";
+
+	CCookedRegistry registry;
+	SCookedMountOptions options;
+	options.Target = GetCurrentTarget();
+	SDiagnostic error;
+	ASSERT_TRUE(registry.MountBytes(bytes, options, "test.bin", &error)) << error.Message.CStr();
+	ASSERT_EQ(registry.GetRecordCount(), 5u);
+	const SAssetId64 textureId = MakeAssetId64(texture);
+	const SAssetId64 variantId = MakeAssetId64(variant);
+	ASSERT_NE(textureId, variantId);
+	for (const SAssetId64 id : { textureId, variantId })
+	{
+		const std::optional<SCatalogEntry> entry = registry.Find(id);
+		ASSERT_TRUE(entry.has_value());
+		EXPECT_EQ(entry->AssetType, EAssetTypeIndex::Texture);
+		EXPECT_EQ(registry.GetRecordFlags(*registry.FindRecord(id)), 0u) << "cooked, not raw";
+		EXPECT_FALSE(registry.FindRawMountPath(id).has_value());
+	}
+	EXPECT_EQ(registry.GetAssetId(*registry.FindRecord(variantId)), variant) << "its SubId, as written";
+
+	// Its own chunks, in its own chunk file.
+	CLooseChunkSource source(registry, FStringView("C:/Пакунок/Content").ToPath());
+	EXPECT_EQ(source.GetChunkCount(variantId), 2u);
+	SIoChunkLocation header;
+	SIoChunkLocation mips;
+	ASSERT_TRUE(source.Resolve(SIoChunkId::Make(variantId, 0u, EIoChunkKind::Header), header));
+	ASSERT_TRUE(source.Resolve(SIoChunkId::Make(variantId, 1u, EIoChunkKind::Bulk), mips));
+	EXPECT_EQ(mips.RawHash, hash::HashContent(FStringView("variant mips").AsBytes()));
+	FString variantFile;
+	FString textureFile;
+	SIoChunkLocation textureHeader;
+	ASSERT_TRUE(source.Resolve(SIoChunkId::Make(textureId, 0u, EIoChunkKind::Header), textureHeader));
+	ASSERT_TRUE(source.OpenFile(header.FileIndex, variantFile));
+	ASSERT_TRUE(source.OpenFile(textureHeader.FileIndex, textureFile));
+	EXPECT_NE(variantFile, textureFile);
+	EXPECT_TRUE(variantFile.View().EndsWith(FString::Format("{:016x}.chunk", variantId.Value).View())) << variantFile.CStr();
+
+	// PATHS: "file#label" (the fold too) and a former path with the label; the file itself; a label it does not have, or a
+	// row key's form, resolves to nothing - a texture is no table.
+	EXPECT_EQ(registry.ResolvePath(FString::Format("{}#variant:Linear", File).View()), variantId);
+	EXPECT_EQ(registry.ResolvePath(FString::Format("{}#variant:Linear", File).FoldCase().View()), variantId);
+	EXPECT_EQ(registry.ResolvePath(FString::Format("{}#variant:Linear", Former).View()), variantId);
+	EXPECT_EQ(registry.ResolvePath(File), textureId);
+	EXPECT_FALSE(registry.ResolvePath(FString::Format("{}#variant:Normal", File).View()).has_value());
+	EXPECT_FALSE(registry.ResolvePath(FString::Format("{}#Linear", File).View()).has_value());
+
+	FString dump;
+	registry.DumpText(dump);
+	EXPECT_TRUE(dump.Contains(FString::Format("{:016x} {{{}}}#{:016x} frt.Texture", variantId.Value, variant.Guid.ToString(), variant.SubId).View()))
+		<< dump.CStr();
+	EXPECT_TRUE(dump.Contains("cooked registry: format 2, ")) << dump.CStr();
 }
 
 TEST(CookedRegistryTest, ARegistryOfFormatOneIsRefusedWithLoad005NamingFrtBatPackage)

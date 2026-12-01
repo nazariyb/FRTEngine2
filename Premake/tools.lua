@@ -502,8 +502,8 @@ end
 -- Core/Source/Project/Project.h's (FindRunningPackage): keep the two in step.
 --
 -- Lua orchestrates and C++ cooks (asset design §11.7): Release reads the kinds the cook converts
--- (data assets, tables and raw files such as the fonts from M6, materials from M7) only from cooked
--- chunks, so a package is made in four steps:
+-- (data assets, tables and raw files such as the fonts from M6, materials from M7, textures from M8)
+-- only from cooked chunks, so a package is made in four steps:
 --   1. the game module and AssetTool built in Development (AssetTool loads the game's types);
 --   2. AssetTool -Project=<p> -Run=Cook -Target=<T> --loose, which writes <p>/Local/Cooked/<T>/
 --      (Win64-D3D12, or Win64-Headless for Release-Headless); any exit code but 0 ends the package
@@ -514,11 +514,13 @@ end
 --      M7 decision 32), the cook's Content/ (Chunks/ and AssetRegistry.bin) into Content/, the raw
 --      Content/ and the engine's shader and font directories without the sources the cook converted
 --      (Metadata/CookedSources.txt: a list C++ wrote, so Lua decides nothing about what ships cooked;
---      the materials' files leave the raw copy this way, and of the fonts' directory only the
---      license files are left), Config/, Engine.ini and the marker.
--- Kinds the cook does not convert yet (textures, models, input) still ship raw and load by path
--- until their milestones (M8-M10); the cook names each one a cooked asset imports in a raw record
--- of AssetRegistry.bin, how Release turns a material's texture id into its file. From M12 no raw
+--      the materials' and the images' files leave the raw copy this way, and of the fonts' directory
+--      only the license files are left), Config/, Engine.ini and the marker. A Win64-Headless cook
+--      lists the images too, though it cooks no texture (its target has no renderer): no headless
+--      package ships a texture in any form.
+-- Kinds the cook does not convert yet (models, input) still ship raw and load by path until their
+-- milestones (M9a, M10); the cook names each one a cooked asset imports in a raw record of
+-- AssetRegistry.bin, how Release turns an id a cooked asset holds into its file. From M12 no raw
 -- content, HLSL or DXC ships (§11.7).
 
 local packageFileExtension = ".frtpackage"

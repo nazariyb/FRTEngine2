@@ -242,6 +242,11 @@ TEMPLATE_DATA = {'Demo': 0, 'Blank': 2}
 # The materials each template's world loads through the material facade (M7: frt.Material assets, every one inside a
 # loading phase), which its game runs must report loaded ("[assets] idle at frame ... material <n>), ..., sync loads 0").
 TEMPLATE_MATERIALS = {'Demo': 34, 'Blank': 3}
+# M8 (decisions 10, 31; piece R8b): the textures each template's world claims through its materials (the GPU scene's claims,
+# frt.Texture assets), which its game and editor runs with a renderer must report loaded ("[assets] idle at frame ...
+# texture <t>), ..."): every distinct texture its drawn materials use - Demo 73 (C8's dry run: 73 used, 28 Srgb), Blank
+# none (its materials have no image), measured by R8b's in-place runs. A host without a renderer (headless) claims none.
+TEMPLATE_TEXTURES = {'Demo': 73, 'Blank': 0}
 # The GPU scene's material entries the editor's smoke test checks against the material bridge (CGpuScene::
 # CheckMaterialEntries, M7 decision 24: "[smoke] ok material entries: <n> checked after ..."): the live bridge materials
 # the checked Update drew (the review's F6; the rest count as Undrawn), after the world's build, each module reload and (on
@@ -1452,12 +1457,21 @@ class Gate:
     # shutdown), and a load that failed (LOAD001-LOAD005, with its instigator chain).
     ASSET_STAGE_LINE = re.compile(r'\[assets\] stage: backend=(\S+) target=(\S+) source=(\S+)')
     GPU_DEVICE_LINE = re.compile(r'\[assets\] gpu device: attached')
-    ASSETS_IDLE_LINE = re.compile(r'\[assets\] idle at frame (\d+): loaded (\d+) \(data (\d+), raw (\d+), material (\d+)\), failed (\d+), '
-                                  r'sync loads (\d+)')
+    # M8 (decision 31): the idle line counts the textures the GPU scene claimed beside the data, raw files and materials.
+    ASSETS_IDLE_LINE = re.compile(r'\[assets\] idle at frame (\d+): loaded (\d+) \(data (\d+), raw (\d+), material (\d+), texture (\d+)\), '
+                                  r'failed (\d+), sync loads (\d+)')
     ASSETS_EXIT_LINE = re.compile(r'\[assets\] exit: released (\d+) game payloads, (\d+) leaked')
     # M7 decision 31's exit lines of every dev host's stage (CAssetStage::ShutDown, once its build service quiesced): what
-    # its builds came to, and with -Ddc:Verify above 0 what that rebuilt and found different.
-    ASSETS_BUILDS_LINE = re.compile(r'\[assets\] builds: (\d+) run, (\d+) ddc hits, (\d+) state hits, (\d+) state appends')
+    # its builds came to - since M8 the main thread's fast-path state hits apart, and the images the texture kernel decoded
+    # in the process (decision 31) - and with -Ddc:Verify above 0 what that rebuilt and found different.
+    ASSETS_BUILDS_LINE = re.compile(r'\[assets\] builds: (\d+) run, (\d+) ddc hits, (\d+) state hits \((\d+) main thread\), (\d+) state appends, '
+                                    r'(\d+) images decoded')
+    # M8 decision 31's exit line of a dev host's GpuTextures pool (CAssetStage::UnloadGameModuleForExit, while the renderer
+    # still has it installed): distinct textures claimed and published, replacements, failures, the two order counters
+    # (issue-order breaks 0 by construction; claim-order breaks 0 in deterministic runs), uploaded and peak staging MiB.
+    ASSETS_TEXTURES_LINE = re.compile(r'\[assets\] textures: claimed (\d+) \(distinct\), published (\d+) \(distinct\), replaced (\d+), '
+                                      r'failed (\d+), issue-order breaks (\d+), claim-order breaks (\d+), uploaded ([\d.]+) MiB, '
+                                      r'peak staging ([\d.]+) MiB')
     ASSETS_DDC_VERIFY_LINE = re.compile(r'\[assets\] ddc verify: (\d+) checked, (\d+) differed \(BUILD002\)')
     LOAD_PROBLEM = re.compile(r'\bLOAD00\d\b')
     # A packaged game without its cook (K6's start-up error): FRT.bat package and the game disagree on the layout.
@@ -1497,25 +1511,41 @@ class Gate:
             raise StepFailed(f'"[assets] gpu device: attached" in a host without a renderer (log: {log})')
         return note
 
-    def check_asset_loads(self, text, log, data=None, raw=None, released=None, materials=None):
+    def check_asset_loads(self, text, log, data=None, raw=None, released=None, materials=None, textures=None, textures_line=False,
+                          deterministic=False):
         """What one editor or game run of a template whose output is Text loaded (M6 verification V12, V21, V23, V24): no
         LOAD00x line; the "[assets] idle at frame" line with failed 0 and sync loads 0 (M7 decision 5: every load of a
         template run, its materials included, ran inside a loading phase), and with Data data assets and tables, Raw raw
-        files and Materials materials (TEMPLATE_MATERIALS) when they are given; the exit line with 0 leaked, and at least
-        Released game payloads released when given. Returns the idle line's counts as a detail text, or raises
-        StepFailed."""
+        files, Materials materials (TEMPLATE_MATERIALS) and Textures textures (TEMPLATE_TEXTURES; 0 without a renderer) when
+        they are given; with Textures_line (a dev host with a renderer, M8 decision 31) the GpuTextures pool's exit line,
+        claimed and published equal to Textures when given, failed 0, issue-order breaks 0 and, Deterministic (a scripted
+        capture run), claim-order breaks 0; the exit line with 0 leaked, and at least Released game payloads released when
+        given. Returns the idle line's counts as a detail text, or raises StepFailed."""
         problem = next((line.strip() for line in text.splitlines() if self.LOAD_PROBLEM.search(line)), None)
         if problem:
             raise StepFailed(f'a load failed: {problem[:160]} (log: {log})')
         idle = self.ASSETS_IDLE_LINE.search(text)
         if not idle:
             raise StepFailed(f'no "[assets] idle at frame" line: the loads were never idle after BuildWorld (log: {log})')
-        _, loaded, data_count, raw_count, material_count, failed, sync = (int(group) for group in idle.groups())
+        _, loaded, data_count, raw_count, material_count, texture_count, failed, sync = (int(group) for group in idle.groups())
         wrong = [f'{what} {count}, not {expected}' for what, count, expected in
-                 (('data', data_count, data), ('raw', raw_count, raw), ('material', material_count, materials), ('failed', failed, 0),
-                  ('sync loads', sync, 0)) if expected is not None and count != expected]
+                 (('data', data_count, data), ('raw', raw_count, raw), ('material', material_count, materials),
+                  ('texture', texture_count, textures), ('failed', failed, 0), ('sync loads', sync, 0)) if expected is not None and count != expected]
         if wrong:
             raise StepFailed(f'{idle.group(0)}: ' + ', '.join(wrong) + f' (log: {log})')
+        pool = ''
+        if textures_line:
+            line = self.ASSETS_TEXTURES_LINE.search(text)
+            if not line:
+                raise StepFailed(f'no "[assets] textures:" line: the GpuTextures pool did not report at exit (log: {log})')
+            claimed, published, _, texture_failed, issue_breaks, claim_breaks = (int(group) for group in line.groups()[:6])
+            wrong = [f'{what} {count}, not {expected}' for what, count, expected in
+                     (('claimed', claimed, textures), ('published', published, textures), ('failed', texture_failed, 0),
+                      ('issue-order breaks', issue_breaks, 0), ('claim-order breaks', claim_breaks, 0 if deterministic else None))
+                     if expected is not None and count != expected]
+            if wrong:
+                raise StepFailed(f'{line.group(0)}: ' + ', '.join(wrong) + f' (log: {log})')
+            pool = f'; textures: published {published}, uploaded {line.group(7)} MiB, claim-order breaks {claim_breaks}'
         ended_line = self.ASSETS_EXIT_LINE.search(text)
         if not ended_line:
             raise StepFailed(f'no "[assets] exit: released" line: the asset stage did not report its exit (log: {log})')
@@ -1523,16 +1553,18 @@ class Gate:
         if leaked or (released is not None and payloads < released):
             raise StepFailed(f'{ended_line.group(0)}: ' + (f'{leaked} leaked' if leaked else f'fewer than {released} released')
                              + f' (log: {log})')
-        return (f'loaded {loaded} (data {data_count}, raw {raw_count}, material {material_count}), failed 0, sync loads 0, {payloads} '
-                f'released at exit, 0 leaked')
+        return (f'loaded {loaded} (data {data_count}, raw {raw_count}, material {material_count}, texture {texture_count}), failed 0, sync '
+                f'loads 0, {payloads} released at exit, 0 leaked' + pool)
 
     def build_counts(self, text, log):
-        """(run, ddc hits, state hits, state appends) of the "[assets] builds:" line a dev host's run printed at exit (M7
-        decision 31), its output Text; StepFailed without one."""
+        """(run, ddc hits, state hits, state appends, main-thread state hits, images decoded) of the "[assets] builds:" line
+        a dev host's run printed at exit (M7 decision 31; M8 decision 31 added the last two), its output Text; StepFailed
+        without one."""
         match = self.ASSETS_BUILDS_LINE.search(text)
         if not match:
             raise StepFailed(f'no "[assets] builds:" line: the dev host\'s build service did not report at exit (log: {log})')
-        return tuple(int(group) for group in match.groups())
+        run_count, ddc_hits, state_hits, main_thread, appends, decoded = (int(group) for group in match.groups())
+        return run_count, ddc_hits, state_hits, appends, main_thread, decoded
 
     def check_read_only_builds(self, text, log):
         """M7 decision 31 (V24, design 16.1 item 2): a dev host's run in place and read-only - a scripted run, or the editor
@@ -1734,7 +1766,8 @@ class Gate:
         DATA_SCRATCH_CHECKS; and V7's inspector over Blank's Floor material (DATA_SMOKE_MATERIAL_INSPECTOR: Floor.frt with
         MATERIAL_FIELDS fields, read-only in place, editable on a scratch copy). Returns a detail text, or raises StepFailed."""
         data = TEMPLATE_DATA.get(name)
-        loads = self.check_asset_loads(text, log, data=data, raw=ENGINE_FONTS, released=data or None, materials=TEMPLATE_MATERIALS.get(name))
+        loads = self.check_asset_loads(text, log, data=data, raw=ENGINE_FONTS, released=data or None, materials=TEMPLATE_MATERIALS.get(name),
+                                       textures=TEMPLATE_TEXTURES.get(name), textures_line=True)
         entries = [(int(match.group(1)), match.group(2), int(match.group(3))) for match in self.SMOKE_MATERIAL_ENTRIES_LINE.finditer(text)]
         expected_entries = MATERIAL_ENTRIES.get(name)
         events = self.SMOKE_MATERIAL_ENTRIES_AFTER + (self.SMOKE_MATERIAL_ENTRIES_AFTER_SCRATCH if scratch else ())
@@ -2223,16 +2256,20 @@ class Gate:
                         raise StepFailed(f'{kind}: {compiled_now} shader(s) compiled, {hits} hit(s) from the DDC the first run filled ({ddc}; '
                                          f'log: {capture_log})')
                     compiled = max(compiled, compiled_now)
-                    loads = self.check_asset_loads(text, capture_log, data=TEMPLATE_DATA.get(name), materials=TEMPLATE_MATERIALS.get(name))
-                    # M7 decision 31: the empty DDC builds at least the template's materials and data, the warm one nothing
-                    # (shader counts alone would pass a run that rebuilt every material); take_capture checked 0 appends.
-                    ran = self.build_counts(text, capture_log)[0]
-                    least = TEMPLATE_MATERIALS.get(name, 0) + TEMPLATE_DATA.get(name, 0)
-                    if warmth == 'empty' and ran < least:
-                        raise StepFailed(f'{kind}: {ran} build(s) run from a new DDC, fewer than the template\'s {least} materials and data '
-                                         f'({ddc}; log: {capture_log})')
-                    if warmth == 'warm' and ran:
-                        raise StepFailed(f'{kind}: {ran} build(s) run from the DDC the first run filled ({ddc}; log: {capture_log})')
+                    loads = self.check_asset_loads(text, capture_log, data=TEMPLATE_DATA.get(name), materials=TEMPLATE_MATERIALS.get(name),
+                                                   textures=TEMPLATE_TEXTURES.get(name), textures_line=True, deterministic=True)
+                    # M7 decision 31: the empty DDC builds at least the template's materials, data and (M8) textures, the warm
+                    # one nothing (shader counts alone would pass a run that rebuilt every material); take_capture checked 0
+                    # appends. M8 decision 20: the empty DDC decodes every texture once, the warm one no image at all.
+                    counts = self.build_counts(text, capture_log)
+                    ran, decoded = counts[0], counts[5]
+                    least = TEMPLATE_MATERIALS.get(name, 0) + TEMPLATE_DATA.get(name, 0) + TEMPLATE_TEXTURES.get(name, 0)
+                    if warmth == 'empty' and (ran < least or decoded < TEMPLATE_TEXTURES.get(name, 0)):
+                        raise StepFailed(f'{kind}: {ran} build(s) run and {decoded} image(s) decoded from a new DDC, fewer than the template\'s '
+                                         f'{least} materials, data and textures or its {TEMPLATE_TEXTURES.get(name, 0)} images ({ddc}; log: {capture_log})')
+                    if warmth == 'warm' and (ran or decoded):
+                        raise StepFailed(f'{kind}: {ran} build(s) run and {decoded} image(s) decoded from the DDC the first run filled ({ddc}; '
+                                         f'log: {capture_log})')
                     builds.append(ran)
                     pair.append(base)
                 empty, warm = pair
@@ -2343,7 +2380,8 @@ class Gate:
             raise StepFailed(ended(code, log) + ': ' + '; '.join(tail(log, lines=2, pattern=r'error|fail|\[launcher\]')) + f' (log: {log})')
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
         stage = self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=True)
-        loads = self.check_asset_loads(text, log, data=TEMPLATE_DATA.get(name), materials=TEMPLATE_MATERIALS.get(name))
+        loads = self.check_asset_loads(text, log, data=TEMPLATE_DATA.get(name), materials=TEMPLATE_MATERIALS.get(name),
+                                       textures=TEMPLATE_TEXTURES.get(name), textures_line=True, deterministic=True)
         self.read_initial_scan(f'launcher with a module reload, {name} ({config})', log, required=True)
         if not self.SCRIPTED_RELOAD_LINE.search(text):
             raise StepFailed(f'no "[launcher] reloading game module ... at frame {frame}" line: the automation did not reload (log: {log})')
@@ -2379,7 +2417,8 @@ class Gate:
             raise StepFailed(ended(code, log) + ': ' + '; '.join(tail(log, lines=2, pattern=r'error|fail|\[launcher\]')) + f' (log: {log})')
         text = Path(log).read_bytes().decode('utf-8', errors='replace')
         stage = self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=False)
-        loads = self.check_asset_loads(text, log, data=TEMPLATE_DATA.get(name), raw=0, materials=TEMPLATE_MATERIALS.get(name))
+        # M8 decision 34: a headless host installs no GpuTextures pool and claims no texture.
+        loads = self.check_asset_loads(text, log, data=TEMPLATE_DATA.get(name), raw=0, materials=TEMPLATE_MATERIALS.get(name), textures=0)
         self.read_initial_scan(f'headless launcher, {name} ({config})', log, required=True)
         builds = self.check_read_only_builds(text, log)[0]
         return f'{loads}; builds {builds} run, 0 state appends; no GPU device' + (f'; {stage}' if stage else '')
@@ -2514,8 +2553,9 @@ class Gate:
                                                         '; '.join(tail(log, lines=2, pattern=r'error|fail|LOAD00'))) + f' (log: {log})')
         stage = self.check_asset_stage(text, log, self.cook_target(config), 'loose', renderer=not headless)
         data = TEMPLATE_DATA.get(name)
+        # M8: the package's textures load from their cooked chunks (none in a Release-Headless package, which claims none).
         loads = self.check_asset_loads(text, log, data=data, raw=0 if headless else ENGINE_FONTS, released=data or None,
-                                       materials=TEMPLATE_MATERIALS.get(name))
+                                       materials=TEMPLATE_MATERIALS.get(name), textures=0 if headless else TEMPLATE_TEXTURES.get(name))
         return f'{loads}; source=loose' + ('; no GPU device' if headless else '') + (f'; {stage}' if stage else '')
 
     # ---- --nightly: builds and cooks repeat (design 13.5; M6 decision 48) ----

@@ -19,9 +19,11 @@
 
 
 /**
- * The cooked registry's writer (AssetManager-Design §5.10; M6 decision 34, M7 decision 11; pieces I6, I7): one
- * SCookedRegistryDesc in, the bytes of `Content/AssetRegistry.bin` out, in the format Assets/Catalog/CookedRegistry.h lays
- * out (cooked_registry::FormatVersion, 2: raw records). Pure: no I/O, no
+ * The cooked registry's writer (AssetManager-Design §5.10; M6 decision 34, M7 decision 11, M8 decision 29; pieces I6, I7,
+ * I8): one SCookedRegistryDesc in, the bytes of `Content/AssetRegistry.bin` out, in the format Assets/Catalog/CookedRegistry.h
+ * lays out (cooked_registry::FormatVersion, 2: raw records). A cooked sub-asset (M8: a texture's `variant:<Space>`) is a
+ * record like any other - its SAssetId's SubId, its own chunks, its own PATHS entries "file#label" - which format 2's
+ * layout already holds, so M8 changes no byte of the format and the version stays 2. Pure: no I/O, no
  * registry, no global but the hash functions, so the same description always gives the same bytes (two cooks of the same
  * inputs are byte-identical, `cook --verify`), and a test can write a registry of synthetic records straight through it
  * (CookedRegistryTest's mount fixture). The cooker (Assets/Cook/Cooker.h) fills the description from the asset registry.

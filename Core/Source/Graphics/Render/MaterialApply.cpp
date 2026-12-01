@@ -8,11 +8,11 @@
 #include "Enum.h"
 
 
-// The apply rule and the field compare (MaterialApply.h; M7 decisions 4, 10, 12, 36).
+// The apply rule and the field compare (MaterialApply.h; M7 decisions 4, 10, 12, 36; M8 decision 11).
 namespace frt::graphics
 {
 void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterial& Default,
-	TFunctionRef<FString (assets::SAssetId64)> TextureFile, std::span<const assets::SAssetId64> TextureIds, SMaterial& Live)
+	TFunctionRef<bool (assets::SAssetId64)> TextureExists, std::span<const assets::SAssetId64> TextureIds, SMaterial& Live)
 {
 	frt_assert(&Live != &Default);
 	frt_assert(TextureIds.empty() || TextureIds.size() == MaterialTextureCount);
@@ -31,13 +31,13 @@ void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterial&
 		Live.Name = FString::FromPath(Live.SourcePath.stem());
 	}
 
-	// 3. What the asset decides.
+	// 3. What the asset decides. A decided texture field is empty: its texture is the id (M8 decision 11), which the GPU
+	// scene claims from the bridge entry.
 	const auto decides = [Mask] (EMaterialLeaf Leaf) { return (Mask & GetMaterialLeafBit(Leaf)) != 0u; };
 	const std::array<assets::SAssetId64, MaterialTextureCount> authored = GetMaterialTextureIds(Data);
-	const auto textureFile = [&] (uint32 Index)
+	const auto textureId = [&] (uint32 Index)
 	{
-		const assets::SAssetId64 id = TextureIds.size() == MaterialTextureCount ? TextureIds[Index] : authored[Index];
-		return id.IsValid() ? TextureFile(id) : FString();
+		return TextureIds.size() == MaterialTextureCount ? TextureIds[Index] : authored[Index];
 	};
 	if (decides(EMaterialLeaf::AlbedoColor))
 	{
@@ -45,7 +45,7 @@ void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterial&
 	}
 	if (decides(EMaterialLeaf::AlbedoTexture))
 	{
-		Live.BaseColorTexturePath = textureFile(0u);
+		Live.BaseColorTexturePath = FString();
 	}
 	if (decides(EMaterialLeaf::Metallic))
 	{
@@ -65,15 +65,15 @@ void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterial&
 	}
 	if (decides(EMaterialLeaf::EmissiveTexture))
 	{
-		Live.EmissiveTexturePath = textureFile(1u);
+		Live.EmissiveTexturePath = FString();
 	}
 	if (decides(EMaterialLeaf::MetallicRoughnessTexture))
 	{
-		Live.MetallicRoughnessTexturePath = textureFile(2u);
+		Live.MetallicRoughnessTexturePath = FString();
 	}
 	if (decides(EMaterialLeaf::NormalTexture))
 	{
-		Live.NormalTexturePath = textureFile(3u);
+		Live.NormalTexturePath = FString();
 	}
 	if (decides(EMaterialLeaf::NormalScale))
 	{
@@ -81,7 +81,7 @@ void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterial&
 	}
 	if (decides(EMaterialLeaf::OcclusionTexture))
 	{
-		Live.OcclusionTexturePath = textureFile(4u);
+		Live.OcclusionTexturePath = FString();
 	}
 	if (decides(EMaterialLeaf::OcclusionStrength))
 	{
@@ -112,8 +112,11 @@ void ApplyMaterialData (const SMaterialData& Data, uint64 Mask, const SMaterial&
 		Live.Transmission = Data.Specular.Transmission;
 	}
 
-	// 4. The derived state, as the legacy library derives it (UpdateDerivedState).
-	Live.Flags << (EMaterialFlags::UseBaseColorTexture + !Live.BaseColorTexturePath.IsEmpty());
+	// 4. The derived state, as the legacy library derives it (UpdateDerivedState): a base colour texture that resolves - a
+	// decided id with a record (what made today's decided file non-empty), or a non-empty default string.
+	const bool bBaseColorTexture = decides(EMaterialLeaf::AlbedoTexture) ? textureId(0u).IsValid() && TextureExists(textureId(0u))
+		: !Live.BaseColorTexturePath.IsEmpty();
+	Live.Flags << (EMaterialFlags::UseBaseColorTexture + bBaseColorTexture);
 	Live.bAlphaBlend = Default.bAlphaBlend || Live.AlphaMode == EAlphaMode::Blend;
 
 	// 5. The live object's own version, one up.

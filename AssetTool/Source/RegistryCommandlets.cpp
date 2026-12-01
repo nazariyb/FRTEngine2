@@ -24,6 +24,7 @@
  * the positioned message; 3 when the registry could not finish.
  */
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -46,12 +47,13 @@
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
 #include "Assets/Pipeline/BuildService.h"
-#include "Assets/Pipeline/Builders/RawBuilder.h"
 #include "Assets/Pipeline/ImporterTable.h"
 #include "Assets/Pipeline/Rules.h"
 #include "Assets/Registry/AssetQuery.h"
 #include "Assets/Registry/QueryEngine.h"
 #include "Assets/Registry/RegistryView.h"
+#include "Assets/Types/CookedLayout.h"
+#include "Assets/Types/TextureTypes.h"
 #include "Graphics/Render/MaterialData.h"
 #include "Hash/Compression.h"
 #include "Jobs/WorkerPool.h"
@@ -1282,64 +1284,94 @@ struct SReleaseDumpBuildService
 	return static_cast<uint64>(LoadU32(Bytes, At)) | (static_cast<uint64>(LoadU32(Bytes, At + 4u)) << 32u);
 }
 
-// §11.3's cooked container at the front of a Header chunk (Pipeline/Builders/RawBuilder.h lays its 52 bytes out), then
-// its import table (SCookedImport { SGuid; u64 SubId }) and bulk table (SCookedBulk, 16 bytes) as far as they fit.
+// §11.3's cooked container at the front of a Header chunk, as its one generic reader reads it (ReadCookedContainer,
+// Assets/Types/CookedLayout.h; M8 decision 23): the fixed header, the import table (SCookedImport { SGuid; u64 SubId }), the
+// bulk table and the payload's place.
 struct SCookedHeaderView
 {
-	uint16 ContainerVersion = 0u;
-	uint16 TypeVersion = 0u;
-	uint8 ByteOrder = 0u;
-	uint64 TypeId = 0u;
-	uint64 SchemaHash = 0u;
-	uint64 LayoutHash = 0u;
+	assets::SCookedContainerView Container;
 	std::vector<assets::SAssetId> Imports;
-	struct SBulk
-	{
-		uint16 Index = 0u;
-		uint8 Kind = 0u;
-		uint8 Destination = 0u;
-		uint32 Flags = 0u;
-		uint64 RawSize = 0u;
-	};
-	std::vector<SBulk> Bulks;
-	uint32 PayloadOffset = 0u;
-	uint32 PayloadSize = 0u;
+	std::vector<assets::SCookedBulkEntry> Bulks;
 };
 
-std::optional<SCookedHeaderView> ParseCookedHeader (std::span<const uint8> Bytes)
+// nullopt with Error empty: no cooked container (no 'FRTC' magic); with Error: one this build does not read, and why.
+std::optional<SCookedHeaderView> ParseCookedHeader (std::span<const uint8> Bytes, FString& Error)
 {
-	if (Bytes.size() < assets::CookedHeaderBytes || Bytes[0] != 'F' || Bytes[1] != 'R' || Bytes[2] != 'T' || Bytes[3] != 'C')
+	Error.Clear();
+	if (Bytes.size() < 4u || Bytes[0] != 'F' || Bytes[1] != 'R' || Bytes[2] != 'T' || Bytes[3] != 'C')
 	{
 		return std::nullopt;
 	}
 	SCookedHeaderView out;
-	out.ContainerVersion = LoadU16(Bytes, 4u);
-	out.TypeVersion = LoadU16(Bytes, 6u);
-	out.ByteOrder = Bytes[8];
-	const uint32 imports = LoadU32(Bytes, 12u);
-	out.TypeId = LoadU64(Bytes, 16u);
-	out.SchemaHash = LoadU64(Bytes, 24u);
-	out.LayoutHash = LoadU64(Bytes, 32u);
-	const uint32 bulks = LoadU32(Bytes, 40u);
-	out.PayloadOffset = LoadU32(Bytes, 44u);
-	out.PayloadSize = LoadU32(Bytes, 48u);
-	size_t at = assets::CookedHeaderBytes;
-	for (uint32 i = 0u; i < imports && at + 24u <= Bytes.size(); ++i, at += 24u)
+	if (!assets::ReadCookedContainer(Bytes, out.Container, Error))
 	{
-		assets::SAssetId& id = out.Imports.emplace_back();
-		std::memcpy(id.Guid.Bytes, Bytes.data() + at, 16u);
-		id.SubId = LoadU64(Bytes, at + 16u);
+		return std::nullopt;
 	}
-	for (uint32 i = 0u; i < bulks && at + assets::CookedBulkBytes <= Bytes.size(); ++i, at += assets::CookedBulkBytes)
+	for (uint32 i = 0u; i < out.Container.ImportCount; ++i)
 	{
-		SCookedHeaderView::SBulk& bulk = out.Bulks.emplace_back();
-		bulk.Index = LoadU16(Bytes, at);
-		bulk.Kind = Bytes[at + 2u];
-		bulk.Destination = Bytes[at + 3u];
-		bulk.Flags = LoadU32(Bytes, at + 4u);
-		bulk.RawSize = LoadU64(Bytes, at + 8u);
+		const assets::SCookedImport import = out.Container.GetImport(i);
+		out.Imports.push_back(assets::SAssetId { import.Guid, import.SubId });
+	}
+	for (uint32 i = 0u; i < out.Container.BulkCount; ++i)
+	{
+		out.Bulks.push_back(out.Container.GetBulk(i));
 	}
 	return out;
+}
+
+[[nodiscard]] FStringView GetTextureFormatName (assets::ETextureFormat Format) noexcept
+{
+	return Format == assets::ETextureFormat::Rgba8Unorm ? FStringView("Rgba8Unorm") : FStringView("?");
+}
+
+/**
+ * A cooked texture's Header payload (M8 decision 23; Assets/Types/TextureTypes.h), read through ReadCookedTexturePayload, the
+ * one reader the texture type's Decode uses too: its format, size, colour space, mip count, mean colour (the floats and
+ * their bits, decision 14), tight and footprint bytes, then each mip with its pitch, rows and where it lies - its chunk (or
+ * its bands' chunks, with the rows a band holds) by chunk index and value name, and its offset in that chunk (a Tail mip's
+ * footprint offset).
+ */
+void PrintTexturePayload (const CCommandletContext& Context, const assets::SCookedContainerView& Container)
+{
+	assets::SCookedTexture texture;
+	FString error;
+	if (!assets::ReadCookedTexturePayload(Container, texture, error))
+	{
+		Context.Print(FString::Format("    texture: no cooked texture this build reads: {}", error));
+		return;
+	}
+	assets::STexturePlan plan;
+	(void)assets::PlanTextureChunks(texture.Width, texture.Height, texture.GetMipCount(), plan);   // the reader checked it plans
+	const std::array<float, 4> mean = texture.GetMeanColor();
+	Context.Print(FString::Format("    texture: {} {}x{}, {}, {} mip(s), mean colour {} {} {} {} (bits {:08x} {:08x} {:08x} {:08x}), tight {} bytes, "
+		"footprint {} bytes, {} chunk(s)", GetTextureFormatName(texture.Format), texture.Width, texture.Height,
+		assets::GetTextureColorSpaceName(texture.ColorSpace), texture.GetMipCount(), mean[0], mean[1], mean[2], mean[3], texture.MeanColorBits[0],
+		texture.MeanColorBits[1], texture.MeanColorBits[2], texture.MeanColorBits[3], texture.TightBytes, texture.FootprintBytes, plan.Chunks.size()));
+	Context.PrintJson(CJsonObject().AddString("kind", "texture").AddString("format", GetTextureFormatName(texture.Format))
+		.AddUInt("width", texture.Width).AddUInt("height", texture.Height).AddString("colorSpace", assets::GetTextureColorSpaceName(texture.ColorSpace))
+		.AddUInt("mips", texture.GetMipCount()).AddString("meanColor", FString::Format("{} {} {} {}", mean[0], mean[1], mean[2], mean[3]))
+		.AddString("meanColorBits", FString::Format("{:08x} {:08x} {:08x} {:08x}", texture.MeanColorBits[0], texture.MeanColorBits[1],
+			texture.MeanColorBits[2], texture.MeanColorBits[3]))
+		.AddUInt("tightBytes", texture.TightBytes).AddUInt("footprintBytes", texture.FootprintBytes).AddUInt("chunks", plan.Chunks.size()));
+	for (uint32 m = 0u; m < texture.GetMipCount(); ++m)
+	{
+		const assets::SCookedTextureMip& mip = texture.Mips[m];
+		const uint32 firstChunk = mip.FirstBulk + 1u;
+		std::vector<FString> names;
+		for (uint32 b = 0u; b < mip.BulkCount && mip.FirstBulk + b < plan.Chunks.size(); ++b)
+		{
+			names.push_back(assets::GetTextureChunkName(plan.Chunks[mip.FirstBulk + b]));
+		}
+		const FString where = mip.BulkCount > 1u
+			? FString::Format("chunks {}-{} ({}..{}), {} bands of {} rows", firstChunk, firstChunk + mip.BulkCount - 1u, names.empty() ? FString() : names.front(),
+				names.empty() ? FString() : names.back(), mip.BulkCount, mip.RowsPerBand)
+			: FString::Format("chunk {} ({})", firstChunk, names.empty() ? FString() : names.front());
+		Context.Print(FString::Format("    mip {}: {}x{}, row pitch {}, {} rows, {} at {}", m, mip.Width, mip.Height, mip.RowPitch, mip.RowCount, where,
+			mip.OffsetInBulk));
+		Context.PrintJson(CJsonObject().AddString("kind", "mip").AddUInt("mip", m).AddUInt("width", mip.Width).AddUInt("height", mip.Height)
+			.AddUInt("rowPitch", mip.RowPitch).AddUInt("rowCount", mip.RowCount).AddUInt("firstChunk", firstChunk).AddUInt("chunks", mip.BulkCount)
+			.AddUInt("rowsPerBand", mip.RowsPerBand).AddUInt("offset", mip.OffsetInBulk).AddStringArray("chunkNames", names));
+	}
 }
 
 // The stored bytes of one chunk as raw bytes (a zstd chunk decompressed), and whether they match their raw hash.
@@ -1516,44 +1548,52 @@ void PrintChunk (const CCommandletContext& Context, uint32 Index, assets::EChunk
 	{
 		return;
 	}
-	const std::optional<SCookedHeaderView> header = ParseCookedHeader(*Bytes.Raw);
+	FString containerError;
+	const std::optional<SCookedHeaderView> header = ParseCookedHeader(*Bytes.Raw, containerError);
 	if (!header)
 	{
-		Context.Print("    no cooked container (no FRTC magic)");
+		Context.Print(containerError.IsEmpty() ? FString("    no cooked container (no FRTC magic)")
+			: FString::Format("    no cooked container this build reads: {}", containerError));
 		return;
 	}
+	const assets::SCookedContainerView& container = header->Container;
 	const reflect::STypeInfo* const typeInfo = Type != reflect::InvalidTypeId ? reflect::CTypeRegistry::Get().Get(Type) : nullptr;
-	const bool bTypeMatches = typeInfo != nullptr && assets::cooked_registry::HashTypeName(typeInfo->Name) == header->TypeId;
+	const bool bTypeMatches = typeInfo != nullptr && assets::cooked_registry::HashTypeName(typeInfo->Name) == container.TypeId;
+	// The reader read container version 1, little endian (byte order 0), or refused it above.
 	Context.Print(FString::Format("    container {}, type version {}, byte order {}, type id {:016x}{}, schema {:016x}, layout {:016x}, {} import(s), "
-		"{} bulk value(s), payload {} bytes at {}", header->ContainerVersion, header->TypeVersion, header->ByteOrder, header->TypeId,
-		bTypeMatches ? FString::Format(" ({})", typeInfo->Name) : FString(), header->SchemaHash, header->LayoutHash, header->Imports.size(),
-		header->Bulks.size(), header->PayloadSize, header->PayloadOffset));
+		"{} bulk value(s), payload {} bytes at {}", assets::CookedLayoutContainerVersion, container.TypeVersion, 0u, container.TypeId,
+		bTypeMatches ? FString::Format(" ({})", typeInfo->Name) : FString(), container.SchemaHash, container.LayoutHash, header->Imports.size(),
+		header->Bulks.size(), container.Payload.size(), container.PayloadOffset));
 	for (uint32 i = 0u; i < header->Imports.size(); ++i)
 	{
 		Context.Print(FString::Format("    import {}: {{{}}}{}", i, header->Imports[i].Guid.ToString(),
 			header->Imports[i].SubId != 0u ? FString::Format("#{:016x}", header->Imports[i].SubId) : FString()));
 	}
-	for (const SCookedHeaderView::SBulk& bulk : header->Bulks)
+	for (const assets::SCookedBulkEntry& bulk : header->Bulks)
 	{
 		Context.Print(FString::Format("    bulk {}: kind {}, destination {}, flags {}, {} raw bytes", bulk.Index, bulk.Kind, bulk.Destination, bulk.Flags,
 			bulk.RawSize));
 	}
-	// A reflected struct's payload (a data asset; SchemaHash 0 marks a hand-written layout such as Raw's): read back into an
-	// instance and written as its document.
-	if (header->SchemaHash == 0u)
+	// A texture's payload (M8): its header and mip table, by the texture's own reader.
+	if (container.TypeId == assets::GetTextureTypeId())
 	{
-		Context.Print(FString::Format("    payload: a hand-written layout (SchemaHash 0), {} bytes", header->PayloadSize));
+		PrintTexturePayload(Context, container);
 		return;
 	}
-	if (!bTypeMatches || typeInfo->Kind != reflect::EKind::Struct || typeInfo->Desc == nullptr || typeInfo->Desc->Construct == nullptr
-		|| static_cast<uint64>(header->PayloadOffset) + header->PayloadSize > Bytes.Raw->size())
+	// A reflected struct's payload (a data asset; SchemaHash 0 marks a hand-written layout such as Raw's): read back into an
+	// instance and written as its document.
+	if (container.SchemaHash == 0u)
+	{
+		Context.Print(FString::Format("    payload: a hand-written layout (SchemaHash 0), {} bytes", container.Payload.size()));
+		return;
+	}
+	if (!bTypeMatches || typeInfo->Kind != reflect::EKind::Struct || typeInfo->Desc == nullptr || typeInfo->Desc->Construct == nullptr)
 	{
 		return;
 	}
 	if (Type == assets::GetReflectedTypeOf(assets::EAssetTypeIndex::Material))
 	{
-		PrintMaterialPayload(Context, *typeInfo, Type, std::span<const uint8>(Bytes.Raw->data() + header->PayloadOffset, header->PayloadSize),
-			header->Imports, Self);
+		PrintMaterialPayload(Context, *typeInfo, Type, container.Payload, header->Imports, Self);
 		return;
 	}
 	std::vector<assets::SAssetId64> imports;
@@ -1564,7 +1604,7 @@ void PrintChunk (const CCommandletContext& Context, uint32 Index, assets::EChunk
 	const std::align_val_t alignment { static_cast<size_t>(typeInfo->Alignment > 0u ? typeInfo->Alignment : 1u) };
 	void* const object = ::operator new(typeInfo->Size > 0u ? typeInfo->Size : 1u, alignment);
 	typeInfo->Desc->Construct(object);
-	const std::span<const uint8> payload(Bytes.Raw->data() + header->PayloadOffset, header->PayloadSize);
+	const std::span<const uint8> payload = container.Payload;
 	const CDumpReferenceText references(header->Imports, View);
 	reflect::SWalkOptions options;
 	options.References = &references;
@@ -1772,9 +1812,12 @@ int32 DumpCookedRegistry (CCommandletContext& Context, FStringView Argument)
  * files), of every mount or of the ones named ("Project", "/Plugin.X"). --json prints CRegistryView::DumpJson's lines.
  * Equal content dumps identically, fresh or warm, on any machine.
  * dump asset <asset> [--target=<T>], dump chunk <file>, dump cooked-registry <file> (M6 decision 48; piece I6): an asset's
- * built chunks with its §11.3 container and a data asset's payload as a document (the reflected cooked reader; references
- * by GUID with the registry's path hint and row key, a chunk file's by its import table's GUID and row id) - a material's
- * as its present mask, by the leaves' key paths, and its stream as a document through ReadCookedTree (M7, piece I7) - a
+ * built chunks with its §11.3 container (read through ReadCookedContainer, the container's one reader: M8 decision 23) and
+ * a data asset's payload as a document (the reflected cooked reader; references by GUID with the registry's path hint and
+ * row key, a chunk file's by its import table's GUID and row id) - a material's as its present mask, by the leaves' key
+ * paths, and its stream as a document through ReadCookedTree (M7, piece I7); a texture's header (format, size, colour space,
+ * mips, mean colour, tight and footprint bytes) and mip table, each mip with its chunks, offset and bands, through
+ * ReadCookedTexturePayload (M8, piece I8) - a
  * loose cook's chunk file checked against the cooked registry beside it, and a cooked registry's deterministic dump
  * (CCookedRegistry::DumpText: raw records marked with their mount paths) with whether this executable would mount it.
  * Exit 1 when a chunk does not match its hash or the file is no cooked registry.

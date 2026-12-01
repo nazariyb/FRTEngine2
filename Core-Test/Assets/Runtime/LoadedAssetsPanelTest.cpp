@@ -31,8 +31,8 @@
 //   payload, state and ContentVersion stay; a reload's shadow shows its new payload and its owner's pool entry (the
 //   owner's texture still published, the replacement queued, both charged), and the owner's view moves to the new texture
 //   once it publishes; with the pool installed the window draws the pool's figures and the swatch. A texture not finalized
-//   yet has no entry; one whose GPU write failed (decision 18) stays Ready, and its view names the failure (and that an
-//   entry-less state looks the same) until the pool has made the dev checker, then says failed with the checker's SRV and
+//   yet has no entry; one whose GPU write failed (decision 18) stays Ready, and its view says failed with no SRV and nothing
+//   charged (the slot state's bFailed) until the pool has made the dev checker, then failed with the checker's SRV and
 //   nothing charged. Headless builds compile no pool, so those cases are theirs to skip; with no pool installed (every
 //   configuration with editor data, Headless included) a texture's Finalize fails and its view says the host has no GPU
 //   pool;
@@ -984,7 +984,7 @@ TEST(LoadedAssetsPanelTest, ATextureWhoseGpuWriteFailedIsShownFailedAndAnswersTh
 
 	// Issued, then its write fails; the manager's CPU tick takes the report in and the pool fails the texture: its entry stays
 	// with nothing queued, written, published or charged, and the slot stays Ready. No checker yet (the pool makes it in
-	// its next GPU tick), so the state is the empty one and the line names both a failure and no entry.
+	// its next GPU tick): the state's bFailed names it failed, with no SRV.
 	world.Tick();
 	ASSERT_TRUE(world.Pool.GetSlotState(slot).bWritten);
 	test::CLogCapture capture;
@@ -1000,8 +1000,7 @@ TEST(LoadedAssetsPanelTest, ATextureWhoseGpuWriteFailedIsShownFailedAndAnswersTh
 	}
 	EXPECT_EQ(failureLines, 1u) << "the pool's failure line";
 	model.Refresh(world.World.Get());
-	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\nGpuTextures: nothing queued, written, published or charged: its GPU writes failed "
-		"(LOAD001 names it; its SRV is the checker's once the pool has made it), or the pool has no entry for it", payloadLine));
+	EXPECT_EQ(FString(model.GetPayloadNote()), FString::Format("{}\n{}", payloadLine, PoolLine("failed", "no SRV", 0u)));
 
 	// The next GPU tick makes the checker (decision 18), whose SRV the failed texture answers from now on: named failed, the
 	// SRV named the checker's, nothing charged.

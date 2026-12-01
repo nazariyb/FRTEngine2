@@ -2,22 +2,33 @@
 
 #include <DirectXMath.h>
 
+#include <array>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "BuildConfig.h"
+#include "Assets/AssetId.h"
+#include "Assets/Runtime/AssetHandle.h"
+#include "Assets/Runtime/StreamableManager.h"
+#include "Assets/Types/TextureTypes.h"
 #include "Containers/String.h"
 #include "Functional/UniqueFunction.h"
 #include "Graphics/Render/GraphicsCoreTypes.h"
 #include "Graphics/Render/RenderContext.h"
-#include "Graphics/Render/Scene/TextureManager.h"
+#include "Graphics/Render/Scene/GpuTexturePool.h"
 #include "Shared/SceneData.h"
 
 
 namespace frt::test
 {
 class CGpuSceneTestAccess;   // Core-Test's fixture: an Update's material entries without a device (MaterialBridgeTest)
+}
+
+namespace frt::assets
+{
+class CAssetManager;
 }
 
 namespace frt::graphics
@@ -116,7 +127,8 @@ struct SRasterAmbient
  *   - a compact ray tracing vertex stream (28 B) + the index buffer, raster vertex buffer,
  *   - one BLAS per model, an nvrhi acceleration structure (PreferFastTrace | AllowCompaction), compacted three
  *     frames after its build,
- *   - material table entries with streamed textures,
+ *   - material table entries with their textures, claimed from the asset system (M8 decision 10) and made resident by the
+ *     GpuTextures pool this scene owns (Textures),
  *   - emissive triangles registered as lights, a Walker alias table over all lights,
  *   - the baked sky environment + its luminance pyramid when sky parameters change,
  *   - a TLAS rebuilt every frame (cheap, best traversal quality; no refit drift), into one of two nvrhi acceleration
@@ -133,10 +145,26 @@ public:
 
 	// LiveObjects: the backend's live-object guard, which every acceleration structure joins (brief 4.0 rule 9): they
 	// come from nvrhi directly, without a bindless slot, so not through CDevice, which keeps its guard to itself.
-	// WorkerPool: where texture streaming decodes (CTextureManager::Initialize).
-	void Initialize (rhi::CDevice& Device, rhi::CLiveNvrhiObjects& LiveObjects, rhi::CPipelineLibrary& Pipelines,
-		jobs::CWorkerPool& WorkerPool);
+	// Backend: the GpuTextures pool's device side (CGpuTexturePool::Initialize: creation, the native resource for I/O).
+	void Initialize (rhi::CDevice& Device, rhi::IGpuBackend& Backend, rhi::CLiveNvrhiObjects& LiveObjects, rhi::CPipelineLibrary& Pipelines);
+	// Every claim released (ReleaseAssetClaims), then the pool's resources and the scene's own.
 	void Shutdown ();
+
+	/**
+	 * The asset manager the scene claims material textures through (M8 decision 10), set by CRenderer::AttachAssets and
+	 * cleared at its detach, after ReleaseAssetClaims: CAssetManager::Resolve for a default string, the streamable manager's
+	 * Request for every claim, IsIdle for IsStreamingIdle. Null: no claim is taken (every texture slot renders its factors).
+	 * A manager that holds Ready or Cached textures no pool entry backs - attached again after a detach, whose ReleaseAll left
+	 * them without a resource (S1 row 38) - is named in one "[assets] error" line: only a new load makes them resident.
+	 */
+	void SetAssets (assets::CAssetManager* InAssets);
+	/**
+	 * Every material entry drops its texture claims (decision 16): the detach's first step, and CEngine::UnloadGameModuleForExit's
+	 * before the exit's leak report, so the renderer's claims are no leak. The pool keeps its resources; the rows keep their
+	 * SRVs, which nothing samples once nothing is drawn. An entry drawn again afterwards claims the same ids again silently
+	 * (decision 12 (b)).
+	 */
+	void ReleaseAssetClaims ();
 
 	// ---- frame description ----
 	void BeginFrame ();
@@ -188,11 +216,30 @@ public:
 #endif
 
 	// The asset system's GPU residency tick (asset-manager M6 decision 40): Update calls it once, with its context, where
-	// texture uploads are recorded (before EnsureModel and EnsureMaterial issue new requests), while one is set; nothing is
-	// called while none is. CRenderer::AttachAssets sets it to the attached streamable manager's CEngineAccess::TickGpu,
-	// which ticks the manager's registered GPU pools (none before M8, so in M6 it records nothing), and clears it when it
-	// detaches. Shutdown clears it too.
+	// the texture writes are issued and published (before EnsureModel and EnsureMaterial issue new claims), while one is
+	// set; nothing is called while none is. CRenderer::AttachAssets sets it to the attached streamable manager's
+	// CEngineAccess::TickGpu, which ticks the manager's registered GPU pools - the GpuTextures pool (Textures) from M8 - and
+	// clears it when it detaches. Shutdown clears it too.
 	void SetResidencyTick (TUniqueFunction<void (CRenderContext&)> Tick);
+#if FRT_WITH_DEV_TOOLS
+	/**
+	 * The texture claims' regression check (M8 decision 10; dev builds), reading only, exact at the end of an Update: for
+	 * every material entry the last Update drew whose claims are taken, each slot's claim equals what decision 10's rule gives
+	 * for the material's current values (the bridge entry's canonical id for a texture leaf the asset decides, else the
+	 * default string resolved in the slot's space, else none), and so does the claim's request: a claim of an id (with a
+	 * manager attached) holds one request of that id, its slot is the request's and holds that id, and it has one while the
+	 * manager is idle (only a request decision 8's budget holds has none); no claim holds no request and no slot. The row's
+	 * texture index equals the pool's SRV for the claim's slot. Checked counts the entries compared, Stale the ones that
+	 * differ, FirstStale names the first. Logs `[assets] texture claims: <n> checked, <s> stale` as it ends.
+	 */
+	struct STextureClaimsCheck
+	{
+		uint32 Checked = 0u;
+		uint32 Stale = 0u;
+		FString FirstStale;
+	};
+	STextureClaimsCheck CheckTextureClaims () const;
+#endif
 
 	void FillFrameConstants (gpu::SFrameConstants& Frame) const;
 	// The TLAS the last Update built and returned home, or Tlas[0], never built, before the first Update: both TLAS
@@ -200,10 +247,12 @@ public:
 	nvrhi::rt::IAccelStruct* GetTlas () const;
 	const std::vector<SSceneDraw>& GetDraws () const { return Draws; }
 	const SSceneStats& GetStats () const { return Stats; }
-	CTextureManager& GetTextures () { return Textures; }
-	// Nothing is loading: the scene was described at least once and every texture it requested
-	// is resident (or failed to load).
-	bool IsStreamingIdle () const { return FrameNumber > 0u && Textures.GetPendingCount() == 0u; }
+	CGpuTexturePool& GetTextures () { return Textures; }
+	const CGpuTexturePool& GetTextures () const { return Textures; }
+	// Nothing is loading (M8 decision 15): the scene was described at least once and the attached asset manager is idle -
+	// which folds every registered pool's IsIdle, the GpuTextures pool's included (nothing queued, written or unpublished);
+	// without one, the first condition alone. The capture gate (CAutomation::Update) is this one check.
+	bool IsStreamingIdle () const;
 	float GetSceneRadius () const { return SceneRadius; }
 	DirectX::XMFLOAT3 GetSceneCenter () const { return SceneCenter; }
 	DirectX::XMFLOAT3 GetSceneBoundsMin () const { return SceneMin; }
@@ -260,18 +309,37 @@ private:
 		std::vector<DirectX::XMFLOAT3> SectionBoundsMax;
 	};
 
+	// One texture slot's claim (M8 decision 10): what decision 10's rule gave (Id; null: no claim), the request that holds it
+	// and its slot, which the pool answers by (GetSrv, GetAverageColor: no SRV and white for a null HAsset), and the slot's
+	// space. Slot is the request's, read again once per Update that draws the entry (RefreshClaimSlots): a Normal request the
+	// GpuTextures budget holds (decision 8) has no slot until the manager admits it. A default string's claim keeps its mount
+	// path (DefaultPath); bUnresolved: one that resolved to nothing, tried again in every Update that draws the entry until it
+	// resolves; it renders the factors meanwhile.
+	struct STextureClaim
+	{
+		assets::SAssetId64 Id;
+		assets::HAsset Slot;
+		assets::CStreamableHandle Handle;
+		assets::ETextureColorSpace Space = assets::ETextureColorSpace::Srgb;
+		FString DefaultPath;
+		bool bUnresolved = false;
+	};
+
+	// The four texture slots, in claim order: base colour, normal, metallic-roughness, emissive (assets::MaterialTextureSlots).
+	static constexpr uint32 TextureSlotCount = 4u;
+
 	struct SMaterialEntry
 	{
 		uint32 Index = 0u;
 		uint32 Version = 0u;
 		// The Update (FrameNumber) whose EnsureMaterial last saw the entry's material, the last that drew it: only an entry
-		// of the Update a check ends is compared (CheckMaterialEntries).
+		// of the Update a check ends is compared (CheckMaterialEntries), and one undrawn for 600 Updates releases its claims.
 		uint64 EnsuredUpdate = 0u;
-		CTextureManager::HTexture BaseColor = CTextureManager::InvalidHandle;
-		CTextureManager::HTexture Normal = CTextureManager::InvalidHandle;
-		CTextureManager::HTexture MetallicRoughness = CTextureManager::InvalidHandle;
-		CTextureManager::HTexture Emissive = CTextureManager::InvalidHandle;
-		bool bTexturesResolved = false;
+		std::array<STextureClaim, TextureSlotCount> Claims;
+		// The pool's residency epoch the row was last written at (decision 13): a row follows the epoch when drawn.
+		uint64 Epoch = ~0ull;
+		bool bClaimed = false;    // Claims hold Version's claims; false before the first and after a release (decision 12)
+		bool bReleased = false;   // its claims were released (undrawn for 600 Updates, or ReleaseAssetClaims): retaken silently
 	};
 
 	SModelEntry& EnsureModel (CRenderContext& Context, const SRenderModel& Model, bool& bOutChanged);
@@ -282,7 +350,35 @@ private:
 	void BuildBlas (CRenderContext& Context, const SRenderModel& Model, SModelEntry& Entry);
 	void UpdateCompaction (CRenderContext& Context);
 	uint32 EnsureMaterial (const SMaterial* Material, bool& bOutChanged);
+	// Decision 10's rule for one slot of Material: the id it claims (null: none) and, for a default string, its mount path
+	// (OutDefaultPath). bOutUnresolved: a non-empty default string that resolved to nothing (one Info line per distinct path).
+	assets::SAssetId64 ResolveClaim (const SMaterial& Material, uint32 TextureSlot, FString& OutDefaultPath, bool& bOutUnresolved) const;
+	// The id a default string's mount path claims in Space (decision 26: its `variant:<Space>` first); null when neither resolves.
+	assets::SAssetId64 ResolveDefault (FStringView MountPath, assets::ETextureColorSpace Space) const;
+	// Takes Entry's claims for Material's current values (decision 10), then releases the previous ones (decision 12 (a): an
+	// unchanged id is the same slot and stays resident).
+	void TakeClaims (const SMaterial& Material, SMaterialEntry& Entry);
+	static void ReleaseClaims (SMaterialEntry& Entry);
+	// SetAssets of a manager: one error line counting its Ready and Cached textures no pool entry backs - those a detached
+	// pool released (S1 row 38), which only a new load makes resident again.
+	void NameUnbackedTextures (assets::CAssetManager& Manager) const;
+	// Each claim's slot set to its request's again; true when one moved (a held request admitted, decision 8).
+	static bool RefreshClaimSlots (SMaterialEntry& Entry);
+	// Decision 12 (b): every entry undrawn for UndrawnClaimFrames Updates releases its claims (Update, after the materials).
+	void ReleaseUndrawnClaims ();
+	static constexpr uint64 UndrawnClaimFrames = 600u;
+	// Each claim whose default string did not resolve tries again; true when one now claims a texture.
+	bool RetryUnresolved (SMaterialEntry& Entry);
+	// What a row write (or an epoch move) shows of Entry's claims: decision 28 at run time - one MIG002 per (texture, slot
+	// space) whose published texture was built in another space - and in dev builds decision 18's referrer chain - once per
+	// (texture, material, slot), the claiming material and slot of a texture whose GPU writes failed (the pool's LOAD001
+	// line names the texture and its first requester; the dev checker it answers marks it failed).
+	void ReportClaims (const SMaterial& Material, const SMaterialEntry& Entry);
 	void WriteMaterialData (const SMaterial& Material, SMaterialEntry& Entry);
+	// The four texture indices of Entry's row: the pool's SRVs of its claims' slots.
+	void WriteTextureIndices (const SMaterialEntry& Entry, gpu::SMaterialData& Out) const;
+	// The mean colour of a material's texture slot (white until published, and for no claim, decision 14); white without an entry.
+	DirectX::XMFLOAT4 GetTextureAverage (const SMaterial* Material, uint32 TextureSlot) const;
 	// WriteMaterialData's values but the four texture indices, which Out keeps (CheckMaterialEntries compares with them).
 	static void WriteMaterialFactors (const SMaterial& Material, gpu::SMaterialData& Out);
 	void UploadTable (CRenderContext& Context, rhi::SGpuBuffer& Buffer, const void* Data, uint64 Size, uint32 Stride, FStringView Name);
@@ -295,9 +391,18 @@ private:
 	rhi::CDevice* Device = nullptr;
 	rhi::CLiveNvrhiObjects* LiveObjects = nullptr;
 	rhi::CPipelineLibrary* Pipelines = nullptr;
-	CTextureManager Textures;
+	// The GpuTextures pool (M8 decision 5), which replaced CTextureManager: registered, attached and installed by
+	// CRenderer::AttachAssets.
+	CGpuTexturePool Textures;
+	// SetAssets': the asset manager claims go through; null while none is attached.
+	assets::CAssetManager* Assets = nullptr;
 	// SetResidencyTick's: empty while no streamable manager is attached to the renderer.
 	TUniqueFunction<void (CRenderContext&)> ResidencyTick;
+	// The distinct default strings whose resolution failed, each logged once (decision 10), and the (texture, slot space)
+	// pairs MIG002 named (decision 28).
+	mutable std::unordered_set<FString> UnresolvedLogged;
+	std::unordered_set<uint64> SpaceMismatchLogged;
+	std::unordered_set<uint64> FailedClaimLogged;   // dev: the (texture, material, slot) referrer lines logged
 
 	// Frame description.
 	std::vector<SSceneInstance> FrameInstances;

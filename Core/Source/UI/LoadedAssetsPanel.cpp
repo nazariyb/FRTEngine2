@@ -7,7 +7,6 @@
 #include <utility>
 
 #include "Asserts.h"
-#include "Assets/AssetDiagnosticCodes.h"
 #include "Assets/AssetRef.h"
 #include "Assets/AssetTypes.h"
 #include "Assets/Catalog/Catalog.h"
@@ -44,16 +43,16 @@
 //
 // A texture slot (frt.Texture, M8; piece V8) shows its payload - graphics::STexture: size, mips, colour space, format, mean
 // colour, tight and footprint bytes - and, in the note's second line, the installed GpuTextures pool's state for it through
-// assets::ITexturePool::GetSlotState (queued, written, published, the SRV, the bytes the pool charges it), the only way code
-// outside the renderer reaches the pool. A reload's shadow asks for its owner's entry (LoadPipeline.h's OwnerOf: the pool
-// admits a shadow's texture as its owner's replacement, decision 19), and shows the payload its load finalized, which waits
-// there for the swap while its slot serves the placeholder. The bytes are the pool's charge for the slot
+// assets::ITexturePool::GetSlotState (queued, written, published, failed, the SRV, the bytes the pool charges it), the only
+// way code outside the renderer reaches the pool. A reload's shadow asks for its owner's entry (LoadPipeline.h's OwnerOf:
+// the pool admits a shadow's texture as its owner's replacement, decision 19), and shows the payload its load finalized,
+// which waits there for the swap while its slot serves the placeholder. The bytes are the pool's charge for the slot
 // (Admit to Remove, a pending replacement's included; CGpuTexturePool::GetResidentBytes sums them), not the published-only
 // STexturePoolStats::ResidentBytes; the window's stats show both. The view is rebuilt when the pool's state for the slot or
 // the installed pool changes, not only the slot's payload or state: a texture is Ready (CPU-finalized) long before it
 // publishes. A texture whose GPU writes failed (decision 18) stays Ready and keeps a pool entry with nothing queued,
-// written, published or charged: the line says failed and names the dev checker's SRV once the pool has made it, and before
-// that names both a failure and no entry, which GetSlotState cannot tell apart.
+// written, published or charged: the line says failed (the state's bFailed), with no SRV until the pool has made the dev
+// checker and the checker's SRV after.
 namespace frt::ui
 {
 using assets::CSlotTable;
@@ -183,7 +182,8 @@ constexpr FStringView RawTypeName = "frt.Raw";
 
 [[nodiscard]] bool IsSameTextureState (const assets::STexturePoolSlotState& A, const assets::STexturePoolSlotState& B) noexcept
 {
-	return A.bQueued == B.bQueued && A.bWritten == B.bWritten && A.bPublished == B.bPublished && A.Srv == B.Srv && A.Bytes == B.Bytes;
+	return A.bQueued == B.bQueued && A.bWritten == B.bWritten && A.bPublished == B.bPublished && A.bFailed == B.bFailed && A.Srv == B.Srv
+		&& A.Bytes == B.Bytes;
 }
 
 // "256x128, 9 mip(s), Srgb, Rgba8Unorm, mean colour (0.004, 0.250, 0.500, 1.000); 174752 tight bytes, 196608 footprint bytes".
@@ -195,13 +195,12 @@ constexpr FStringView RawTypeName = "frt.Raw";
 }
 
 // The pool's line: "GpuTextures: queued, written; no SRV; 196608 bytes charged", or why there is none. bAdmitted: the texture
-// (its owner's, for a reload's shadow) finalized into the pool, whose Admit is Finalize's last step; else an empty state is no
-// entry. A texture whose GPU writes failed or were refused (decision 18) keeps its entry with nothing queued, written,
-// published or charged, and GetSlotState has no flag for it: the line reads it from the SRV, since the pool answers an
-// unpublished owner texture with an SRV only when it failed, the generated checker's (CGpuTexturePool::GetSrv; the payload
-// view exists only in dev builds, where the checker is made). Until the pool has made the checker (its next GPU tick after
-// the first failure) a failed texture's state is the empty one, which is also an admitted texture's with no entry (a pool
-// installed after its Finalize), so that line names both.
+// (its owner's, for a reload's shadow) finalized into the pool, whose Admit is Finalize's last step; either way an empty
+// state is no entry (for a finalized texture, a pool installed after its Finalize), and only a texture not yet finalized
+// says why. A texture whose GPU writes failed or were refused (decision 18) keeps its entry with nothing queued, written,
+// published or charged, and its state's bFailed says so: "failed", with no SRV until the pool has made the generated
+// checker (its next GPU tick after the first failure) and the checker's SRV after (CGpuTexturePool::GetSrv; the payload
+// view exists only in dev builds, where the checker is made).
 [[nodiscard]] FString DescribeTexturePoolState (const assets::ITexturePool* Pool, const assets::STexturePoolSlotState& State, bool bAdmitted)
 {
 	constexpr assets::STexturePoolSlotState empty {};
@@ -211,15 +210,8 @@ constexpr FStringView RawTypeName = "frt.Raw";
 	}
 	if (IsSameTextureState(State, empty))
 	{
-		if (!bAdmitted)
-		{
-			return "GpuTextures: no entry for it (the pool admits a texture when it finalizes)";
-		}
-		constexpr uint32 failureCode = FRT_WITH_DEV_TOOLS ? assets::Load001 : assets::Load003;   // the pool's failure line's code
-		return FString::Format("GpuTextures: nothing queued, written, published or charged: its GPU writes failed ({} names it; its SRV is the "
-			"checker's once the pool has made it), or the pool has no entry for it", FormatDiagnosticCode(failureCode));
+		return bAdmitted ? "GpuTextures: no entry for it" : "GpuTextures: no entry for it (the pool admits a texture when it finalizes)";
 	}
-	const bool bFailed = !State.bPublished && State.Srv != empty.Srv;
 	FString states;
 	const auto add = [&states] (bool bSet, FStringView Name)
 	{
@@ -232,9 +224,9 @@ constexpr FStringView RawTypeName = "frt.Raw";
 	add(State.bQueued, "queued");
 	add(State.bWritten, "written");
 	add(State.bPublished, "published");
-	add(bFailed, "failed");
+	add(State.bFailed, "failed");
 	const FString srv = State.Srv == empty.Srv ? FString("no SRV")
-		: bFailed ? FString::Format("the checker's SRV {}", State.Srv)
+		: State.bFailed ? FString::Format("the checker's SRV {}", State.Srv)
 		: FString::Format("SRV {}", State.Srv);
 	return FString::Format("GpuTextures: {}; {}; {} bytes charged", states.IsEmpty() ? FString("not queued, written or published") : states, srv,
 		State.Bytes);
