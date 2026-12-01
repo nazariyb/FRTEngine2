@@ -949,9 +949,12 @@ textures, into the renderer's `GpuTextures` pool ("Textures (M8)"); models and i
   the OS cache serves the DDC's small files.
 - **`[Assets] IoStagingMB`** (default 128, 1-4095) sizes DirectStorage's staging buffer. DirectStorage fails a read
   larger than it, so the dispatcher splits every chunk into reads of at most 16 MiB (§8.6's `MaxRequestBytes`) or the
-  staging buffer, whichever is smaller: a DDC value or cooked chunk loads under any setting, short of a group of more
-  than about 4093 reads (one slice's entries; a value near the 4 GiB importer cap at `IoStagingMB=1`), which DirectStorage
-  refuses and decision 36's delete-and-rebuild path then handles.
+  staging buffer, whichever is smaller: a DDC value or cooked chunk loads into memory under any setting, short of a group
+  of more than about 4093 reads (one slice's entries; a value near the 4 GiB importer cap at `IoStagingMB=1`), which
+  DirectStorage refuses and decision 36's delete-and-rebuild path then handles. A texture's GPU write is never split (M8
+  decisions 3, 17): each of its chunks goes from memory into its resource in one request, and a chunk may be 16 MiB, so
+  below `IoStagingMB=16` a texture with a chunk larger than the staging buffer fails (`LOAD001` in dev builds, `LOAD003`
+  in Release, naming the key), which the host's start-up warning announces (the `[Assets]` keys, above).
 - **Queues and thread.** Four file queues (Background..Critical, mapped to Low..Realtime) of 8192 entries each, with
   CPU destinations. One thread, "FRT I/O", submits slices of whole groups below the auto-submit point; each group gets
   its own status entry, so a failure fails one asset. A cancelled group always fails, and its destination stays the
