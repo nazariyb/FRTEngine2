@@ -86,6 +86,26 @@ class CEditor;
  * unchanged, Undo restores the live value and leaves the document clean, Redo and Save write the file canonically, apart
  * from what it was in that one key's line - each step polled every frame until the live material shows it, at most
  * DataEditTimeoutSeconds ("[smoke] ok material inspector: ..."), and the material entries checked after the edit.
+ *
+ * And the textures (asset-manager M8 decisions 10, 12, 19, 25, 33, 46; piece V8). In every run, once the asset manager is
+ * idle after the world's build: the GPU scene's texture claims (CGpuScene::CheckTextureClaims: "[smoke] ok texture claims:
+ * <n> checked, 0 stale", n a count FRT.bat verify records per template) and one published texture as the Loaded assets
+ * window shows it (its "GpuTextures: published; SRV ..." line); in a read-only run (in place) every published texture read
+ * back from the GPU (CGpuTexturePool::ReadBackTight), one "[smoke] texture contents: <mount path> <space> <BLAKE3-160 of its
+ * mips' tight bytes>" line each, which verify compares with Core-Test/Assets/Golden/TextureKernel-Demo.txt, then "[smoke] ok
+ * texture contents: <n> of <n> published texture(s) read back from the GPU". With [Editor] SmokeTestEdits on a scratch copy
+ * of Demo, after the other file edits: a texture a drawn material uses overwritten with another committed image of its size
+ * through the copy's asset writer, polled until the pool published its new version ("[smoke] ok texture reloaded: <path>
+ * version <a> -> <b>, after <n> frames; ..." with its mean colour moved, the residency as before, one replacement); a
+ * material document's albedo switched between two textures ten times, ending as it began, each reloaded, then no stale
+ * claim, every texture slot held by its claims' requests alone, as many open requests as before and the texture no longer
+ * claimed freed by the manager's eviction walk ("[smoke] ok texture leak: 10 edits, handles <h> -> <h>, resident <a> ... ->
+ * <a> ..."); and the budget pressure: Sponza destroyed through the edit world, 601 Updates, the GpuTextures budget lowered
+ * below what the soft cache holds (CGpuTexturePool::SetBudgetBytesForTest), the manager's eviction, the budget restored and
+ * Sponza back ("[smoke] ok texture budget: evicted <e>, resident <r> MiB <= budget <b> MiB, reloaded <e>; ..."). Two run modes:
+ * [Editor] SmokeTestTextures runs the texture checks alone and quits (verify's texture contents from an empty and a warm
+ * DDC); [Editor] SmokeTestOwnerRestart, on a scratch copy with SmokeTestEdits (the copy's owner), runs no step and closes
+ * through its window once idle (decision 25's owner restart: verify starts the copy so twice).
  */
 class CEditorSmokeTest
 {
@@ -143,6 +163,8 @@ private:
 	// A metaless PNG added once /Project's provider is known, then its meta awaited (each frame until done).
 	void BeginMetaCreation (CEngine& Engine);
 	void UpdateMetaCreation (CEngine& Engine);
+	// [Editor] SmokeTestOwnerRestart: once idle, the run closes through its window (asset-manager M8 decision 25).
+	void UpdateOwnerRestart (CEngine& Engine);
 	// The Which-th entity (of the first three) whose name is not ASCII, selected in the Editor
 	// panel after checking the UI font has a glyph for each of its characters; Which 0 finds them.
 	void SelectNamedEntity (CEditor& Editor, uint32 Which);
@@ -169,6 +191,11 @@ private:
 	std::vector<int32> NamedEntities;          // edit world indices, for SelectNamedEntity
 	bool bCanReload = false;
 	bool bFinished = false;
+	// ---- asset-manager M8's run modes ----
+	bool bTexturesOnly = false;                // [Editor] SmokeTestTextures: the texture checks alone
+	bool bOwnerRestart = false;                // [Editor] SmokeTestOwnerRestart: an owner start closed through its window
+	uint32 OwnerIdleFrames = 0u;               // frames the asset manager has been idle in a row
+	uint64 OwnerDeadline = 0u;                 // platform::ReadTimestamp ticks
 	// ---- [Editor] SmokeTestEdits ----
 	bool bEditFiles = false;                   // asked for
 	bool bCanEditFiles = false;                // and the files are a scratch copy's
