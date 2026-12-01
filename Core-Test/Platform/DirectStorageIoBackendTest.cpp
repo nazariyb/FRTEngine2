@@ -40,11 +40,14 @@
 // and a write of the wrong size fail their groups alone, unrefused and before DirectStorage sees them - its neighbours
 // land, DirectStorage logs no error, and the next batch lands too (D8's probe: DirectStorage 1.3.0 fails every later GPU
 // write on a device after one bad request); the device's detach waits for its GPU batches, takes the fences with the
-// queues, refuses GPU writes until a device comes again, and the destructor reports a batch in flight; and the fake
-// (CFakeIoBackend) and DirectStorage report the same groups with the same statuses for the same batches (the fake's
-// parity). On the hardware adapter (DirectStorageGpuTest, FRT_GPU_TESTS=1, under the GPU lock, decision 40): 200 batches of
-// mixed sizes, each report counted against its fence (0 reported before it), and the bad band in the middle group of a
-// batch. DirectStorage logs no error record in any of them.
+// queues, refuses GPU writes until a device comes again, and the destructor reports a batch in flight; a backend's first
+// GPU queue, wanted while thousands of file reads are on DirectStorage's queue, is made once they completed, so
+// DirectStorage's buffer registration neither crashes the process nor loses a read (twelve new backends in a child),
+// and a GPU batch whose queue so waits fails unwritten when its device is detached meanwhile, the detach waiting for no
+// read; and the fake (CFakeIoBackend) and DirectStorage report the same groups with the same statuses for the same
+// batches (the fake's parity). On the hardware adapter (DirectStorageGpuTest, FRT_GPU_TESTS=1, under the GPU lock,
+// decision 40): 200 batches of mixed sizes, each report counted against its fence (0 reported before it), and the bad
+// band in the middle group of a batch. DirectStorage logs no error record in any of them.
 //
 // No DirectStorage header, type or name appears here (the platform lint's dstorage gate covers Core-Test): the backend
 // is reached through IIoBackend, the host factory and the two seams declared below; the GPU tests' D3D12 is GpuTestSupport's
@@ -58,6 +61,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -3126,6 +3130,131 @@ int RunRemovedDeviceChild (std::span<const FString> /*Arguments*/)
 }
 
 const bool bRemovedDeviceChildRegistered = test::RegisterChildMode(RemovedDeviceChildMode, &RunRemovedDeviceChild);
+
+constexpr FStringLiteral FirstGpuQueueChildMode = "dstorage-first-gpu-queue";
+
+/**
+ * The first-GPU-queue child (a process of its own: what it guards against crashes its process or loses a read for good).
+ * Rounds times: a new backend - so a new DirectStorage factory, whose first memory-source queue on a device makes that
+ * device's staging resources and registers their buffers on its IoRings - reads File at Normal priority in one batch:
+ * FirstGpuQueueFillerGroups groups of one 256 KiB read each into one scratch buffer of 256 KiB (512 MiB in all, so
+ * DirectStorage still reads while the GPU queue is made, its staging heap included), then FirstGpuQueueGroups groups of
+ * one 64 KiB read each into destinations of their own. Once the first group reported, with the others on DirectStorage's
+ * file queue, it issues a one-write GPU batch on the I/O test device: the backend's first GPU batch, so it makes the
+ * first GPU queue. Every group must report within 20 s, unfailed, the 64 KiB ones with File's bytes, and the GPU write
+ * must land. Prints "first-gpu-queue rounds=<n> lost=<groups never reported> wrong=<groups failed or with wrong bytes>
+ * gpu=<GPU writes failed or wrong>"; after a lost group it ends at once (the backend could never be destroyed: it waits
+ * for every group).
+ * Arguments: <file> <seed> <file size> <rounds>.
+ */
+constexpr uint32 FirstGpuQueueGroups = 1024u;
+constexpr uint32 FirstGpuQueueReadBytes = 64u << 10u;
+constexpr uint32 FirstGpuQueueFillerGroups = 2048u;
+constexpr uint32 FirstGpuQueueFillerBytes = 256u << 10u;
+
+int RunFirstGpuQueueChild (std::span<const FString> Arguments)
+{
+	if (Arguments.size() != 4u)
+	{
+		return 2;
+	}
+	const uint64 seed = Arguments[1].View().ToUInt64().value_or(0u);
+	const uint32 fileSize = Arguments[2].View().ToUInt32().value_or(0u);
+	const uint32 rounds = Arguments[3].View().ToUInt32().value_or(0u);
+	FString error;
+	void* const device = gputest::GetIoTestDevice(&error);
+	if (device == nullptr || fileSize < FirstGpuQueueFillerBytes)
+	{
+		WriteOutput(FString::Format("error=no I/O test device ({}) or a file of {} bytes\n", error, fileSize));
+		return 1;
+	}
+	const uint32 blocks = fileSize / FirstGpuQueueReadBytes;
+	const uint32 fillerBlocks = fileSize / FirstGpuQueueFillerBytes;
+	std::vector<uint8> destination(static_cast<size_t>(FirstGpuQueueGroups) * FirstGpuQueueReadBytes);
+	std::vector<uint8> scratch(FirstGpuQueueFillerBytes);
+	constexpr uint32 Groups = FirstGpuQueueFillerGroups + FirstGpuQueueGroups;
+	uint32 lost = 0u;
+	uint32 wrong = 0u;
+	uint32 gpu = 0u;
+	uint32 round = 0u;
+	const auto report = [&] ()
+	{
+		WriteOutput(FString::Format("first-gpu-queue rounds={} lost={} wrong={} gpu={}\n", round, lost, wrong, gpu));
+	};
+	for (; round < rounds; ++round)
+	{
+		std::unique_ptr<IIoBackend> backend = platform::CreateHostIoBackend(DevHostDesc(), &error);
+		const HIoFile file = backend != nullptr ? backend->OpenFile(Arguments[0], &error) : HIoFile {};
+		if (!file.IsValid())
+		{
+			WriteOutput(FString::Format("error=no backend or file: {}\n", error));
+			return 1;
+		}
+		backend->AttachGpuDevice(device);
+		std::fill(destination.begin(), destination.end(), uint8 { 0xCDu });
+		std::vector<SIoRead> reads;
+		std::vector<uint32> groupEnds;
+		for (uint32 g = 0u; g < FirstGpuQueueFillerGroups; ++g)
+		{
+			reads.push_back(MakeRead(file, uint64 { (g * 7u) % fillerBlocks } * FirstGpuQueueFillerBytes, scratch));
+			groupEnds.push_back(g + 1u);
+		}
+		for (uint32 g = 0u; g < FirstGpuQueueGroups; ++g)
+		{
+			const uint64 offset = uint64 { (g * 37u) % blocks } * FirstGpuQueueReadBytes;
+			const std::span<uint8> into = std::span<uint8>(destination).subspan(size_t { g } * FirstGpuQueueReadBytes, FirstGpuQueueReadBytes);
+			reads.push_back(MakeRead(file, offset, into));
+			groupEnds.push_back(FirstGpuQueueFillerGroups + g + 1u);
+		}
+		CTestTexture texture(device, 900u + round, 64u, 64u, 1u);
+		std::deque<std::vector<uint8>> sources;
+		const SIoRead write = MakeRangeWrite(texture, 0u, 1u, sources.emplace_back());
+		const uint32 writeEnd[] = { 1u };
+		CSink sink;
+		CGpuSink gpuSink(*backend);
+		CBackendFirst backendFirst(backend);
+		(void)backend->Issue(reads, groupEnds, platform::EIoPriority::Normal, sink);
+		// The first group reported: the I/O thread took the batch onto the file queue, and DirectStorage reads the rest.
+		const bool bStarted = sink.WaitFor(1u, std::chrono::seconds(20));
+		const HIoBatch gpuBatch = backend->Issue(std::span<const SIoRead>(&write, 1u), writeEnd, platform::EIoPriority::Normal, gpuSink);
+		const bool bAll = bStarted && sink.WaitFor(Groups, std::chrono::seconds(20));
+		const bool bGpu = gpuSink.WaitFor(1u, std::chrono::seconds(20));
+		if (!bAll || !bGpu)
+		{
+			lost += Groups - static_cast<uint32>(sink.GetCount()) + (bGpu ? 0u : 1u);
+			report();
+			std::_Exit(1);   // the backend's destructor would wait for the lost group for ever
+		}
+		std::vector<bool> failed(Groups, false);
+		for (const CRecordingSink::SReport& entry : sink.GetReports())
+		{
+			failed[entry.Status.Group] = entry.Status.bFailed;
+		}
+		for (uint32 g = 0u; g < Groups; ++g)
+		{
+			if (g < FirstGpuQueueFillerGroups)
+			{
+				wrong += failed[g] ? 1u : 0u;
+				continue;
+			}
+			const size_t at = size_t { g - FirstGpuQueueFillerGroups } * FirstGpuQueueReadBytes;
+			const std::span<const uint8> bytes(destination.data() + at, FirstGpuQueueReadBytes);
+			wrong += failed[g] || FindWrongByte(bytes, seed, reads[g].Offset) != bytes.size() ? 1u : 0u;
+		}
+		platform::SNativeFence fence;
+		const std::vector<CGpuSink::SReport> written = gpuSink.Of(gpuBatch);
+		const bool bLanded = written.size() == 1u && !written[0].Status.bFailed && backend->GetGpuFence(gpuBatch, fence)
+			&& ReadsBackAsWritten(texture, fence, 0u, 1u);
+		gpu += bLanded ? 0u : 1u;
+		backend->CloseFile(file);
+		backend->AttachGpuDevice(nullptr);
+		backend.reset();
+	}
+	report();
+	return lost == 0u && wrong == 0u && gpu == 0u ? 0 : 1;
+}
+
+const bool bFirstGpuQueueChildRegistered = test::RegisterChildMode(FirstGpuQueueChildMode, &RunFirstGpuQueueChild);
 }
 
 
@@ -3455,6 +3584,159 @@ TEST_F(DirectStorageIoBackendTest, AGpuBatchInFlightWhenItsDeviceIsRemovedReport
 	EXPECT_EQ(figure("groups"), 4u);
 	EXPECT_EQ(figure("failed"), 4u) << "a group of a removed device's batch did not fail";
 	EXPECT_EQ(figure("calls"), 1u) << "a GPU batch reports whole";
+}
+
+// DirectStorage 1.3.0 registers a device's staging buffers on its IoRings when it makes the first queue on that device
+// (the backend's first GPU queue): it submits the registration on the ring the file reads use and takes the next completion
+// as its own, while its completion thread takes completions from the same ring. With file reads in flight the registration
+// may take a read's completion, which that read then never gets, and the completion thread the registration's, which it
+// reads as a request at address 0 - the editor's empty-DDC smoke's access violation at 0x74 in dstoragecore.dll. So the
+// backend makes a GPU queue only while no file read is in flight (the backend's file comment). Twelve rounds in a child
+// (RunFirstGpuQueueChild), each a new backend whose first GPU batch comes while about 3000 file reads are on
+// DirectStorage's queue: every read reports with its bytes, the GPU write lands, and the child ends normally. The race is
+// DirectStorage's, so no test can make it certain; without the wait the child crashed (0xC0000005) in its first round in
+// 10 runs of 10, a breakpoint trace showing about 200 reads in flight as the registration ran and took one's completion.
+TEST_F(DirectStorageIoBackendTest, ABackendsFirstGpuQueueWaitsForItsFileReadsInFlightSoDirectStorageNeitherCrashesNorLosesARead)
+{
+	constexpr uint64 Seed = 61u;
+	constexpr uint32 FileSize = 8u << 20u;
+	const FString file = WriteTestFile("first-gpu-queue.bin", Seed, FileSize);
+	const FString arguments[] = { FString(test::ChildModeSwitch) + FirstGpuQueueChildMode, file, FString::Format("{}", Seed),
+		FString::Format("{}", FileSize), FString("12") };
+	const test::SProcessResult child = test::RunProcess(platform::GetExecutablePath(), arguments, {}, std::chrono::seconds(120));
+	FString line;
+	for (const FStringView text : child.Output.View().Lines())
+	{
+		if (text.TrimEnd().StartsWith("first-gpu-queue "))
+		{
+			line = FString(text.TrimEnd());
+		}
+	}
+	std::printf("[          ] %s (exit %d)\n", line.IsEmpty() ? "no summary line" : line.CStr(), child.ExitCode);
+	ASSERT_EQ(child.ExitCode, 0) << "-1 is the timeout; 3 or 0xC0000005 a crash\n" << child.Output.CStr() << child.Errors.CStr();
+	EXPECT_EQ(line, FStringView("first-gpu-queue rounds=12 lost=0 wrong=0 gpu=0")) << child.Output.CStr();
+}
+
+// The previous test's wait has no bound of its own - it lasts as long as the file reads do - so a GPU batch whose queue
+// waits for file reads fails at once, unwritten, when its device is detached meanwhile: failed, neither refused nor
+// cancelled, with no fence. The detach waits for no file read, and no GPU queue is made on the device it gave back. An
+// attempt reads 4094 groups of 256 KiB into one scratch buffer - two slices, 1 GiB in all - and once the first slice
+// reported, the second still on DirectStorage's queue, issues a one-write GPU batch, the backend's first since its device
+// was attached, and detaches the device. An attempt whose file reads were all complete before the I/O thread looked at the
+// batch makes the queue and lands the write instead; attempts are made until one saw the batch wait (at most 8, and 20 s).
+// Every file group lands unfailed; the platform log names a GPU queue made for each attempt that landed its write and none
+// for one that saw it wait; and a device attached again gets its queue, and its write lands.
+TEST_F(DirectStorageIoBackendTest, AGpuBatchWhoseQueueWaitsForFileReadsFailsUnwrittenAtItsDevicesDetachAndTheDetachWaitsForNoRead)
+{
+	constexpr uint32 MaxAttempts = 8u;
+	constexpr uint32 FillerGroups = 2u * 2047u;
+	constexpr uint32 ReadBytes = 256u << 10u;
+	constexpr uint64 Seed = 67u;
+	constexpr uint32 FileSize = 8u << 20u;
+	void* const device = IoTestDevice();
+	ASSERT_NE(device, nullptr);
+	const FString path = WriteTestFile("held-gpu-queue.bin", Seed, FileSize);
+	// The platform log verbose for this test alone: the backend names each GPU queue it makes.
+	struct SVerbosePlatformLog
+	{
+		SVerbosePlatformLog () { log::SetMinLevel(log::Platform, log::ELevel::Verbose); }
+		~SVerbosePlatformLog () { log::ResetMinLevel(log::Platform); }
+	} verbose;
+	test::CLogCapture capture;
+	std::unique_ptr<IIoBackend> backend = CreateBackend();
+	ASSERT_NE(backend, nullptr);
+	const HIoFile file = Open(*backend, path);
+	ASSERT_TRUE(file.IsValid());
+	std::vector<uint8> scratch(ReadBytes);
+	std::vector<SIoRead> reads;
+	std::vector<uint32> groupEnds;
+	for (uint32 g = 0u; g < FillerGroups; ++g)
+	{
+		reads.push_back(MakeRead(file, uint64 { (g * 7u) % (FileSize / ReadBytes) } * ReadBytes, scratch));
+		groupEnds.push_back(g + 1u);
+	}
+	std::vector<std::unique_ptr<CTestTexture>> textures;
+	CTestTexture again(device, 49u, 64u, 64u);   // written once a device is attached again, below
+	ASSERT_NE(again.GetNative(), nullptr);
+	std::deque<std::vector<uint8>> sources;
+	CSink fileSink;
+	CGpuSink gpuSink(*backend);
+	CBackendFirst backendFirst(backend);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	uint32 attempts = 0u;
+	uint32 held = 0u;
+	uint32 landed = 0u;
+	size_t fileReported = 0u;
+	while (attempts < MaxAttempts && held == 0u && (attempts == 0u || std::chrono::steady_clock::now() < deadline))
+	{
+		++attempts;
+		SCOPED_TRACE(FString::Format("attempt {}", attempts).CStr());
+		backend->AttachGpuDevice(device);
+		CTestTexture& texture = *textures.emplace_back(std::make_unique<CTestTexture>(device, 40u + attempts, 64u, 64u, 1u));
+		ASSERT_NE(texture.GetNative(), nullptr);
+		const SIoRead write = MakeRangeWrite(texture, 0u, 1u, sources.emplace_back());
+		const uint32 writeEnd[] = { 1u };
+		(void)backend->Issue(reads, groupEnds, platform::EIoPriority::Normal, fileSink);
+		// The first slice reported: the second is on DirectStorage's queue, read for a while yet.
+		ASSERT_TRUE(fileSink.WaitFor(fileReported + 1u, std::chrono::seconds(20)));
+		const HIoBatch batch = backend->Issue(std::span<const SIoRead>(&write, 1u), writeEnd, platform::EIoPriority::Normal, gpuSink);
+		backend->AttachGpuDevice(nullptr);
+		const size_t readsAtDetach = fileSink.GetCount() - fileReported;
+		const std::vector<CGpuSink::SReport> reports = gpuSink.Of(batch);
+		ASSERT_EQ(reports.size(), 1u) << "the detach returned before its GPU batch reported";
+		const SIoGroupStatus& status = reports[0].Status;
+		EXPECT_FALSE(status.bRefused || status.bCancelled) << "the batch's device was attached at its Issue, and no Cancel came";
+		if (status.bFailed)
+		{
+			++held;
+			EXPECT_FALSE(reports[0].bFence) << "a batch failed unwritten has no fence";
+			EXPECT_EQ(status.FirstFailure, 0u);
+		}
+		else
+		{
+			++landed;
+			EXPECT_TRUE(reports[0].bFence);
+		}
+		std::printf("[          ] attempt %u: the GPU batch %s, %zu of %u file groups reported as the detach returned\n", attempts,
+			status.bFailed ? "failed unwritten" : "landed", readsAtDetach, FillerGroups);
+		ASSERT_TRUE(fileSink.WaitFor(fileReported + FillerGroups, std::chrono::seconds(30)));
+		fileReported += FillerGroups;
+	}
+	EXPECT_GE(held, 1u) << "no GPU batch of " << attempts << " attempt(s) waited for the file reads";
+	uint32 failedReads = 0u;
+	for (const CRecordingSink::SReport& report : fileSink.GetReports())
+	{
+		failedReads += report.Status.bFailed ? 1u : 0u;
+	}
+	EXPECT_EQ(fileSink.GetCount(), fileReported);
+	EXPECT_EQ(failedReads, 0u);
+
+	// A device again: its queue is made, and the write lands.
+	backend->AttachGpuDevice(device);
+	const SIoRead againWrite = MakeRangeWrite(again, 0u, again.Mips, sources.emplace_back());
+	const uint32 againEnd[] = { 1u };
+	const HIoBatch next = backend->Issue(std::span<const SIoRead>(&againWrite, 1u), againEnd, platform::EIoPriority::High, gpuSink);
+	ASSERT_TRUE(gpuSink.WaitFor(attempts + 1u));
+	EXPECT_FALSE(gpuSink.Of(next).at(0).Status.bFailed);
+	platform::SNativeFence fence;
+	ASSERT_TRUE(backend->GetGpuFence(next, fence));
+	EXPECT_TRUE(ReadsBackAsWritten(again, fence, 0u, again.Mips));
+	EXPECT_EQ(gpuSink.GetViolations(), 0u);
+	backend->CloseFile(file);
+	backend->AttachGpuDevice(nullptr);
+	backend.reset();
+
+	uint32 made = 0u;
+	uint32 failedUnwritten = 0u;
+	for (const test::CLogCapture::SEntry& entry : capture.GetEntries())
+	{
+		made += entry.Line.Contains("made on the renderer's device") ? 1u : 0u;
+		failedUnwritten += entry.Line.Contains("fail unwritten") ? 1u : 0u;
+	}
+	EXPECT_EQ(made, landed + 1u) << "a GPU queue was made for a batch that failed unwritten";
+	EXPECT_EQ(failedUnwritten, held);
+	EXPECT_EQ(CountDirectStorageErrors(capture), 0u);
+	std::printf("[          ] %u attempt(s): the GPU batch waited and failed unwritten in %u, landed in %u\n", attempts, held, landed);
 }
 
 // The readback helper's own failure path (decision 40: every wait bounded, and a failure fails its test alone): a readback
