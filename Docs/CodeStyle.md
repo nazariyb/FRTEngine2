@@ -1,0 +1,190 @@
+# Code style
+
+How the engine's C++ is laid out and named, and how that is enforced. The layout is clang-format's (`.clang-format`) plus
+two rules of `Tools/Lint/Style.py`; the names follow the rules below, which `Style.py` checks with tree-sitter. Third-party
+code (`ThirdParty/`) and generated files (`*.generated.h`, `*.generated.inl`) are never touched.
+
+The code written before these rules has neither the layout nor the names everywhere: until one mass reformat and one
+rename pass (see [Enforcement](#enforcement)), only the lines a change touches are laid out, and only the names a change
+introduces are checked. Write new code in this style even beside legacy names such as `SFoo`, `CBar` or `EBaz`.
+
+## Layout
+
+clang-format 19.1.5 with `.clang-format`, the version Visual Studio 2022 ships, so its Format Document agrees:
+
+- tabs for indentation, 4 columns wide; lines up to 120 columns;
+- braces on their own line (Allman) for namespaces, types, functions, control statements, `case` blocks, lambdas and
+  `extern "C"`; empty bodies stay together (`{}`); braces always, even around one statement;
+- a space between a declared function's name and its parentheses, and before a lambda's: `void Run (int X);`,
+  `[&] (int Y) { ... }`, but none in a call: `Run(3)`;
+- a base list and a constructor's initializer list, when they break, break before each comma;
+- namespaces are not indented, nested ones neither;
+- `T* Name`, `T& Name`: the `*` and `&` beside the type;
+- `<...>` includes before `"..."` ones (the hook does not sort includes until the mass reformat);
+- definitions apart by a blank line; at most two blank lines in a row; a newline at the end of the file.
+
+Style.py adds what clang-format cannot say:
+
+- **exactly two blank lines** around a class, struct or union definition and around a namespace, its comment counted with
+  it, except next to the brace that opens or closes the scope around it, an access specifier (`public:`) or an `#if`;
+- **`virtual` beside `override`**: an overriding member function, destructor included, says both
+  (`virtual void Run () override;`).
+
+## Naming
+
+A name says what a thing *means*; the technical kind of a type is a suffix that extends the `struct` or `class` keyword,
+and a role a type plays across features is a prefix. A type and a variable never differ by case alone.
+
+### Types
+
+`[Family_]Name[_Kind]`, with at least one of the two markers, and each part PascalCase.
+
+| Kind | Means | Style.py checks |
+|---|---|---|
+| `_T` | a type with behavior or identity | no pure virtual function (that is `_A` or `_I`) |
+| `_D` | data with value semantics: a copy is an equal, independent value; getters, setters, small derived values and initializing constructors are fine | no virtual function, no user-written destructor, copies not deleted, no owning or sync member (`unique_ptr`, a mutex, `atomic`, a thread), bases only `_D` |
+| `_I` | an interface | only pure virtual functions (beside a destructor and defaulted or deleted special members), no data, bases only `_I` |
+| `_A` | an abstract class: code or state, and at least one pure virtual function | a pure virtual function; not all pure without data (that is `_I`) |
+| `_H` | a non-owning reference to something owned elsewhere: a handle, a view, a span, a function reference, an iterator | — |
+| `_E` | an enum, flag enums too (their name says `Flags`) | every enum is `_E` |
+| `_C` | a concept | every concept is `_C` |
+
+Whether a struct or a class, the keyword is free (`struct` for `_D` by convention). Families mark a role across features;
+a namespace says where code lives:
+
+| Family | Means | Kind it implies |
+|---|---|---|
+| `Comp_` | a component: something added to an entity to give it a property | `_D` |
+| `Sys_` | a system | `_T` |
+
+With a family the kind suffix is left off (`Comp_Health`), though writing it is not wrong (`Comp_Health_D`). A new family
+goes into `FAMILIES` in `Tools/Lint/Style.py` and into this table.
+
+- **Templates** take the same suffixes, nothing more (`Array_T`, `Box_D<TValue>`).
+- **Type template parameters** are `T`, or `T` + PascalCase (`TValue`, `TArgs`); non-type ones are PascalCase (`Count`),
+  `b` + PascalCase for a bool (`bConst`).
+- **Aliases** take their target's kind (`using Path_D = std::filesystem::path;`). A fundamental type keeps its own
+  spelling (`using uint32 = std::uint32_t;`, HLSL's `float4`).
+- **Vocabulary types** are marked like any other (`String_D`, `StringView_H`, `Array_T`, `FunctionRef_H`).
+- **Names std requires** of a member (`value_type`, `iterator`, `promise_type`, ...) keep them.
+
+### Functions
+
+PascalCase. One that returns a bool asks a question: `IsReady`, `HasRecord`, `CanWrite` (left to review). An override is
+named by its base, and the names std's protocols call (`begin`, `end`, `size`, `data`, `swap`, `get`, `push_back`, the
+coroutine and allocator ones) keep them.
+
+### Variables
+
+| What | Rule | Example |
+|---|---|---|
+| Parameter | PascalCase | `Path`, `Options` |
+| ... that would hide a member | `In` + PascalCase (`/W4` warns otherwise) | `Matcher_T (Keys_D&& InKeys) : Keys(std::move(InKeys))` |
+| ... the function writes its result to | `Out` + PascalCase | `bool TryParse (StringView_H Text, uint32& OutValue)` |
+| Field | PascalCase | `FrameBudgetMs` |
+| Local, structured binding, lambda held in a local | lowerCamelCase | `hash`, `onDone` |
+| Constant with static storage (namespace scope, `static` member, `static` local) | `k` + PascalCase | `kMaxMounts`, `kCrcTable` |
+| Mutable state with static storage, the same places | `g` + PascalCase | `gListeners` |
+| Constant of a class template or a specialization (a trait), variable template | PascalCase, no `k` | `IsBitwiseCopyable<T>`, `bDefined`, std's `value` |
+| A local constant (not `static`), a `const` field | as any local or field | `constexpr uint32 batchSize = 256;` |
+
+A few lowercase letters, on variables only and never on types or functions, carry what a name alone would not:
+
+| Letter | Says | Kind of marker |
+|---|---|---|
+| `g` | shared and mutable: careful | storage |
+| `k` | shared and fixed: read it from anywhere | storage |
+| `b` | holds yes or no (`bool`, `std::atomic<bool>`) | content |
+| `h` | a raw OS handle, closed by hand | content |
+
+Storage comes first, then content, then `In` or `Out`: `gbUnattended`, `kbDebugBuild`, `bOutFound`, `hWnd`. `b` frees a
+bool from names that read as something else (`bRow`, `bMap`, `bWriter`) and keeps questions for functions
+(`bool bReady; bool IsReady () const;`). A lambda that returns a bool is held under a question, without `b`: it holds a
+function (`isVisible`).
+
+### Enums
+
+Prefer `enum class`; its values are PascalCase (`AssetFormat_E::Binary`). A plain `enum` is for what needs one (integer
+indexes and bit math in hot code, an interface with C), and then
+
+- says why on the line above: `// Unscoped: indexes RayCounts[] in a hot loop`;
+- states its underlying type (`: uint32`);
+- prefixes its values with the capitals of its name part and `_`: `RC_Primary`, `RC_Count` for `RayCounter_E`. Two plain
+  enums in one scope with the same capitals: make one an `enum class`.
+
+No anonymous enum for constants: `static constexpr uint32 kCount = 4;`.
+
+### Namespaces and macros
+
+Namespaces are lowercase (`frt::assets`, `detail`, `query_bench`). std's and a third-party library's, reopened to specialize
+their templates (`std::hash`, `YAML::convert`), are theirs: nothing in them is checked.
+
+The engine's macros are `FRT_` + ALL_CAPS (`FRT_ASSERT`). Macros a third-party header or the platform reads keep their
+names (`NOMINMAX`, `WIN32_LEAN_AND_MEAN`, the `NO*` switches of windows.h, `STB*`, `IMGUI_*`, `VULKAN_HPP_*`, `CGLTF_*`,
+names starting with `_`; `FOREIGN_MACROS` in Style.py lists them).
+
+### A name something else fixes
+
+A name std or a third-party API requires and the rules above do not foresee takes `// NOLINT(naming)` on its line, or
+`// NOLINTNEXTLINE(naming)` on the line above, with the reason.
+
+### What Style.py reports
+
+| Code | What |
+|---|---|
+| `STYLE000` | the check could not run (no Python 3.9 for the hook) |
+| `STYLE001` | lines not laid out (without `--fix`) |
+| `NAME001` | a type name: no marker, an unknown family or kind, a part not PascalCase |
+| `NAME002` | a kind that does not fit the type (a `_D` with a virtual function, an enum that is not `_E`, ...) |
+| `NAME003` | a function name |
+| `NAME004` | a parameter |
+| `NAME005` | a field or a static member |
+| `NAME006` | a local or a static local |
+| `NAME007` | a variable at namespace scope, a variable template |
+| `NAME008` | a template parameter |
+| `NAME009` | an enum value, a plain enum's reason or underlying type, an anonymous enum |
+| `NAME010` | a namespace |
+| `NAME011` | a macro |
+
+## Enforcement
+
+Four layers, each catching what the one before let through:
+
+1. **The editor**, best effort: `.clang-format` and `.editorconfig`. Visual Studio 2022 formats with its bundled
+   clang-format (Tools > Options > Text Editor > C/C++ > Code Style > Formatting: enable ClangFormat support). Rider: turn
+   on ClangFormat support in its C++ code style settings, and drop its own naming rules (`C`/`S` prefixes), which these
+   replace.
+2. **Claude Code's hook** (`.claude/settings.json`): after each edit, `Style.py --claude-hook` lays out the changed lines of
+   the C++ file the agent touched and tells it which lines moved.
+3. **The pre-commit hook** (`Tools/GitHooks/pre-commit`, check 7), on in every clone `FRT.bat setup` ran in: it lays out the
+   staged lines, stages the result and writes it into the working file too, merged with any unstaged edits there, and
+   the commit goes on ("fix and continue"). A new name that breaks a rule refuses the commit, with the rule and a
+   suggestion: only a person can choose what a name should mean. `git commit --no-verify` skips it once;
+   `FRT.bat setup --hooks=off` turns it off for the clone and keeps it off until `FRT.bat setup --hooks`.
+4. **CI** (`.github/workflows/Style.yml`): the same check, check only, over the lines each push or pull request changed,
+   then the tool's own tests (`Tools/Lint/StyleTest.py`).
+
+By hand:
+
+```
+FRT.bat style                    the working tree's changed C++ lines, against HEAD (untracked files whole)
+FRT.bat style --fix              lays them out
+FRT.bat style --staged           what the hook would check
+FRT.bat style --base=origin/main what CI checks: the commits since the merge base
+FRT.bat style --whole <file>...  whole files, not only the changed lines
+FRT.bat style --all              every tracked C++ file, whole
+```
+
+The tools are pinned (`clang-format==19.1.5`, `tree-sitter`, `tree-sitter-cpp`; `PINS` in Style.py): the same clang-format
+everywhere is the only way two machines agree on a layout. They live in a virtual environment per user,
+`%LOCALAPPDATA%\FRTEngine\StyleTools` (`~/.cache/FRTEngine/StyleTools` elsewhere; `FRT_STYLE_TOOLS_DIR` overrides it),
+which `FRT.bat setup` makes, and which Style.py makes on first use otherwise: the one download the engine needs. Python 3.9
+or newer runs it.
+
+**The legacy period.** Two switches at the top of Style.py hold the rules back for the code written before them:
+`bWholeFiles = False` lays out only the lines a change touches, so a commit never reformats code it did not change, and
+`bLegacyNames = True` checks a declaration on a changed line only when its name is new: one the file's old version did
+not declare, and, for a type, a macro or a namespace, one no file declared before (moved code keeps its name). Once the
+branches in flight have landed, one commit lays out every file (`FRT.bat style --all --fix`), separate commits rename
+the legacy names, `.git-blame-ignore-revs` lists those commits so that blame skips them, and both switches flip: from then
+on the hook and CI check whole files and every name.
