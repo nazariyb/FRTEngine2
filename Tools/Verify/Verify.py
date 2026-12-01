@@ -75,9 +75,10 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      material uses is overwritten with another committed image of its size and reloads (decision 19), a material's
      albedo is switched between two textures ten times with no handle or residency leaked (decision 12), and an entity's
      textures are evicted under a lowered budget and loaded again (decision 33; SCRATCH_TEXTURE_CHECKS); then, with the
-     copy's .git deleted and nothing rebuilt, the same run once more through None; then the copy is started twice as its
-     owner, each closed through its window once idle (-Editor:SmokeTestOwnerRestart=1), and the second start builds
-     nothing, decodes no image and finds every texture through the main thread's fast path (owner_restart, M8 decision 25);
+     copy's .git deleted and nothing rebuilt, the same run once more through None; then, its BuildState.log deleted, the
+     copy is started twice as its owner, each closed through its window once idle (-Editor:SmokeTestOwnerRestart=1): the
+     first appends an entry for every step it serves, and the second builds nothing, decodes no image and finds every
+     texture through the main thread's fast path (owner_restart, M8 decision 25);
      then the same file edits on scratch copies of Templates/Blank (DATA_SMOKE_TEMPLATE, Gate.smoke_scratch_data;
      M6 verification V19, V20), through Git and then through None, each on a fresh copy, which also edit Blank's
      scene in the inspector (DATA_SCRATCH_CHECKS: the unsaved edit in its payload, across a module reload, Undo,
@@ -322,6 +323,9 @@ SCRATCH_TEXTURE_EDITS = {'Demo': 1}
 # runs; the smoke works the set out by decision 10's rule before the destroy, and this count, a count seen, makes a smoke whose
 # expectation went wrong with the release fail too ("[smoke] ok texture budget: evicted <e>, ..., reloaded <e>").
 SCRATCH_BUDGET_EVICTED = {'Demo': 69}
+# A project's build state (Core/Source/Assets/BuildState.h: <MountRoot>/Local/Assets/BuildState.log), which the owner restart
+# deletes on the scratch copy so that its first start has every step's entry to append (M8 decision 25).
+BUILD_STATE_LOG = Path('Local') / 'Assets' / 'BuildState.log'
 # The template whose texture contents verify reads back from an empty and a warm DDC of their own in each of CAPTURE_CONFIGS
 # (texture_contents: the editor's smoke test with [Editor] SmokeTestTextures=1), so both configurations see both; the
 # in-place smokes add theirs.
@@ -2257,11 +2261,21 @@ class Gate:
         on the copy, its asset writer, and -Editor:SmokeTestOwnerRestart=1, which runs no step and closes through its window once
         the asset manager is idle (EditorSmokeTest.h; decision 6's exit order: the BuildState appends, the exit snapshot) - the
         second after the first closed. Each exits with 0 after its "owner restart: ... closing through its window (WM_CLOSE)"
-        line. The second start's builds line shows the warm fast path: 0 run, 0 images decoded, and at least the template's
+        line. The copy's earlier runs (owners too, which quit through RequestQuit) left a BuildState entry for every step, so
+        start 1 would have nothing to append: its BuildState.log (BUILD_STATE_LOG) is deleted first, which costs key
+        recomputation and DDC lookups, never a rebuild (BuildState.h). Start 1 then builds nothing, hits no state and appends an
+        entry for every step it serves - at least the template's materials, data and textures and the engine's fonts
+        (template_builds, ENGINE_FONTS) - and its close through the window leaves the log there; the second start's builds
+        line shows the warm fast path over those entries: 0 run, 0 images decoded, and at least the template's
         TEMPLATE_TEXTURES state hits, as many of them on the main thread (P8's fast path, not a worker's source read). Returns a
         detail text, or raises StepFailed (the copy is kept)."""
         exe = BINARIES / f'Editor-{config}-Default.exe'
         textures = TEMPLATE_TEXTURES.get(SCRATCH_TEMPLATE, 0)
+        served = self.template_builds(SCRATCH_TEMPLATE) + ENGINE_FONTS
+        state_log = project_dir / BUILD_STATE_LOG
+        if not state_log.is_file():
+            raise StepFailed(f'no {state_log} after the copy\'s owner runs: they appended no BuildState entry (the copy is kept: {root})')
+        state_log.unlink()
         counts = []
         for start in (1, 2):
             output = self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{config}-owner-{start}'
@@ -2282,13 +2296,21 @@ class Gate:
             self.check_module(text, log, SCRATCH_NAME)
             self.check_no_mig002(text, log)
             counts.append(self.build_counts(text, log))
+            if start == 1:
+                run_count, ddc_hits, state_hits, appends, main_thread, decoded = counts[0]
+                if run_count or decoded or state_hits or appends < served or not state_log.is_file():
+                    raise StepFailed(f'owner start 1 without a BuildState.log: {run_count} run, {ddc_hits} DDC hits, {state_hits} state hits, '
+                                     f'{appends} state appends, {decoded} images decoded, {state_log.name} ' + ('written again' if state_log.is_file()
+                                     else 'not written') + f': not 0 run, 0 decoded, 0 state hits and at least {served} appends (the template\'s '
+                                     f'materials, data and textures and the engine\'s fonts) left in its log by the close through its window (M8 '
+                                     f'decision 25; the copy is kept: {root})')
         run_count, ddc_hits, state_hits, appends, main_thread, decoded = counts[1]
         if run_count or decoded or state_hits < textures or main_thread < textures:
             raise StepFailed(f'owner start 2 after start 1 closed: {run_count} run, {ddc_hits} DDC hits, {state_hits} state hits ({main_thread} on the '
                              f'main thread), {decoded} images decoded: not 0 run, 0 decoded and at least {textures} main-thread state hits (the warm '
                              f'fast path, M8 decision 25; the copy is kept: {root})')
-        return (f'owner restart: start 1 closed through its window ({counts[0][0]} run, {counts[0][3]} state appends), start 2: 0 run, '
-                f'{state_hits} state hits ({main_thread} on the main thread), 0 images decoded')
+        return (f'owner restart: start 1 without a BuildState.log closed through its window ({counts[0][0]} run, {counts[0][1]} DDC hits, '
+                f'{counts[0][3]} state appends), start 2: 0 run, {state_hits} state hits ({main_thread} on the main thread), 0 images decoded')
 
     def smoke_scratch_data(self, log, config):
         """The smoke steps that edit DATA_SMOKE_TEMPLATE's data (M6 verification V19, V20, V22; decision 26), on scratch
