@@ -33,11 +33,11 @@ rhi::SRayTracingPipelineDesc CPathTracer::MakeRayTracingDesc (bool bSer)
 	rhi::SRayTracingPipelineDesc desc;
 	if (!bSer)
 	{
-		desc.Library = MakeShaderDesc("PathTracing/PathTracer.hlsl", "", "lib_6_8", { { "FRT_SER", "0" } });
+		desc.Library = MakeIeeeStrictShaderDesc("PathTracing/PathTracer.hlsl", "", "lib_6_8", { { "FRT_SER", "0" } });
 	}
 	else
 	{
-		desc.Library = MakeShaderDesc("PathTracing/PathTracer.hlsl", "", "lib_6_9", { { "FRT_SER", "1" } });
+		desc.Library = MakeIeeeStrictShaderDesc("PathTracing/PathTracer.hlsl", "", "lib_6_9", { { "FRT_SER", "1" } });
 		// With payload access qualifiers the lib_6_9 state object never makes closest-hit writes
 		// visible to the caller (plain TraceRay returns the caller's initial payload; observed on
 		// RTX 40 / Agility 1.619). The payload is tiny, so qualifiers buy nothing here anyway.
@@ -55,7 +55,7 @@ rhi::SRayTracingPipelineDesc CPathTracer::MakeRayTracingDesc (bool bSer)
 
 rhi::SShaderCompileDesc CPathTracer::MakeRemodulateDesc ()
 {
-	return MakeShaderDesc("PathTracing/Remodulate.hlsl", "main", "cs_6_6");
+	return MakeIeeeStrictShaderDesc("PathTracing/Remodulate.hlsl", "main", "cs_6_6");
 }
 
 SPathTracerPrograms CPathTracer::RegisterPrograms (rhi::CPipelineLibrary& Pipelines, const rhi::SDeviceCaps& Caps)

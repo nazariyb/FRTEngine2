@@ -59,9 +59,9 @@ void CRadianceCache::Initialize (rhi::CDevice& InDevice, rhi::CPipelineLibrary& 
 		return;
 	}
 
-	UpdatePipeline = Pipelines->CreateCompute("RadianceCache_Update", MakeShaderDesc("RadianceCache/Update.hlsl", "main", "cs_6_6"));
-	ResolvePipeline = Pipelines->CreateCompute("RadianceCache_Resolve", MakeShaderDesc("RadianceCache/Resolve.hlsl", "Resolve", "cs_6_6"));
-	ClearPipeline = Pipelines->CreateCompute("RadianceCache_Clear", MakeShaderDesc("RadianceCache/Resolve.hlsl", "Clear", "cs_6_6"));
+	UpdatePipeline = Pipelines->CreateCompute("RadianceCache_Update", MakeIeeeStrictShaderDesc("RadianceCache/Update.hlsl", "main", "cs_6_6"));
+	ResolvePipeline = Pipelines->CreateCompute("RadianceCache_Resolve", MakeIeeeStrictShaderDesc("RadianceCache/Resolve.hlsl", "Resolve", "cs_6_6"));
+	ClearPipeline = Pipelines->CreateCompute("RadianceCache_Clear", MakeIeeeStrictShaderDesc("RadianceCache/Resolve.hlsl", "Clear", "cs_6_6"));
 }
 
 void CRadianceCache::Release ()

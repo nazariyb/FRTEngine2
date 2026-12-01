@@ -220,11 +220,11 @@ void CDenoiser::Initialize (rhi::CDevice& Device, rhi::CPipelineLibrary& Pipelin
 	{
 		Impl = new SImpl();
 	}
-	Impl->TemporalPipeline = Pipelines.CreateCompute("Denoiser_Temporal", MakeShaderDesc("Denoiser/Temporal.hlsl", "main", "cs_6_6"));
-	Impl->HistoryFixPipeline = Pipelines.CreateCompute("Denoiser_HistoryFix", MakeShaderDesc("Denoiser/HistoryFix.hlsl", "main", "cs_6_6"));
-	Impl->AtrousFirstPipeline = Pipelines.CreateCompute("Denoiser_AtrousFirst", MakeShaderDesc("Denoiser/Atrous.hlsl", "main", "cs_6_6", { { "ATROUS_FIRST", "1" } }));
-	Impl->AtrousPipeline = Pipelines.CreateCompute("Denoiser_Atrous", MakeShaderDesc("Denoiser/Atrous.hlsl", "main", "cs_6_6", { { "ATROUS_FIRST", "0" } }));
-	Impl->PassthroughPipeline = Pipelines.CreateCompute("Denoiser_Passthrough", MakeShaderDesc("Denoiser/Passthrough.hlsl", "main", "cs_6_6"));
+	Impl->TemporalPipeline = Pipelines.CreateCompute("Denoiser_Temporal", MakeIeeeStrictShaderDesc("Denoiser/Temporal.hlsl", "main", "cs_6_6"));
+	Impl->HistoryFixPipeline = Pipelines.CreateCompute("Denoiser_HistoryFix", MakeIeeeStrictShaderDesc("Denoiser/HistoryFix.hlsl", "main", "cs_6_6"));
+	Impl->AtrousFirstPipeline = Pipelines.CreateCompute("Denoiser_AtrousFirst", MakeIeeeStrictShaderDesc("Denoiser/Atrous.hlsl", "main", "cs_6_6", { { "ATROUS_FIRST", "1" } }));
+	Impl->AtrousPipeline = Pipelines.CreateCompute("Denoiser_Atrous", MakeIeeeStrictShaderDesc("Denoiser/Atrous.hlsl", "main", "cs_6_6", { { "ATROUS_FIRST", "0" } }));
+	Impl->PassthroughPipeline = Pipelines.CreateCompute("Denoiser_Passthrough", MakeIeeeStrictShaderDesc("Denoiser/Passthrough.hlsl", "main", "cs_6_6"));
 }
 
 void CDenoiser::Shutdown (rhi::CDevice& Device)
