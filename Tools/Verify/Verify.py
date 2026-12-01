@@ -98,8 +98,8 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      documents loaded, the empty DDC's "[assets] builds:" line running at least the template's materials, data and
      textures and decoding their images, and the warm one's none, its loads all DDC or state hits (M7 decision 31, M8
      decision 20); a raster pair that differs fails with both runs' seconds and which of the configuration's other
-     captures each equals (mismatch_note); and after Demo's raster pair in Development the largest values of the pair's
-     own DDC are zero-filled and the warm capture taken again: the same image, those values built again (M8 decision
+     captures each equals (mismatch_note); and after Demo's raster pair in Development the largest texture values of the
+     pair's own DDC are zero-filled and the warm capture taken again: the same image, those textures built again (M8 decision
      2's fix A end to end, damaged_warm_ddc). The captures step's in-place runs load the template's textures in
      deterministic mode (no claim-order break) and build from the shared DDC as its state says (check_builds_from).
      Every in-place capture run is read-only: its builds line appends no BuildState record. Every one of these in-place capture runs in Development records its material uses
@@ -322,9 +322,9 @@ SCRATCH_TEXTURE_EDITS = {'Demo': 1}
 # in-place smokes add theirs.
 TEXTURE_CONTENTS_TEMPLATE = 'Demo'
 # M8 decision 2's fix A end to end (piece V8): in the empty/warm DDC step of this template, kind and configuration, the largest
-# DAMAGED_DDC_FILES value files of the step's own DDC (never the machine's) are zero-filled at their sizes after the pair,
-# and the warm capture is taken again: the same image, the damaged values read as failures and built again (at most one
-# build each), none failed.
+# DAMAGED_DDC_FILES texture value files of the step's own DDC (never the machine's; the largest value of all is the CJK font's,
+# a raw asset) are zero-filled at their sizes after the pair, and the warm capture is taken again: the same image, the damaged
+# values read as failures and their textures built again (one build each), none failed.
 DAMAGED_DDC_CAPTURE = ('Demo', 'Raster', 'Development')
 DAMAGED_DDC_FILES = 3
 # frt.Material's top-level fields (decision 2: albedo, metallic, roughness, emissive, metallicRoughnessTexture, normal,
@@ -2734,17 +2734,32 @@ class Gate:
 
     def damaged_warm_ddc(self, config, name, kind, kind_arguments, exe, arguments, project_dir, ddc, warm, captures):
         """M8 decision 2's fix A end to end (piece V8), after Name's empty/warm pair of Kind in Config passed: the largest
-        DAMAGED_DDC_FILES value files (.val) of the step's own DDC - Demo's largest texture mips, never the machine's DDC - are
-        zero-filled at their sizes, as a power loss after a durable BuildState append leaves them, and the warm capture is
-        taken again. Its image equals the pair's byte for byte; no LOAD00x line and failed 0 (check_asset_loads: each damaged
-        read is a miss that builds again, decision 36); the builds line runs between 1 and DAMAGED_DDC_FILES builds - one per
-        asset whose values were damaged (no host line counts the read failures themselves) - each a texture whose image
-        decodes once (images decoded = run); and every damaged file is whole again (the rebuild's Put overwrites, never trusting
-        a file of the right size). Returns a detail text, or raises StepFailed (the DDC is kept)."""
-        values = sorted((path for path in ddc.rglob('*.val') if path.is_file()), key=lambda path: (-path.stat().st_size, str(path)))
-        values = values[:DAMAGED_DDC_FILES]
+        DAMAGED_DDC_FILES texture value files (.val) of the step's own DDC - Demo's largest texture mips, values only Texture
+        records name (the DDC's Records/Texture; never the machine's DDC) - are zero-filled at their sizes, as a power loss after
+        a durable BuildState append leaves them, and the warm capture is taken again. Its image equals the pair's byte for byte;
+        no LOAD00x line and failed 0 (check_asset_loads: each damaged read is a miss that builds again, decision 36); the
+        builds line runs as many builds as there are records naming a damaged value - one read failure and one rebuild per
+        texture whose values were damaged, between 1 and DAMAGED_DDC_FILES (no host line counts the read failures themselves) -
+        and decodes as many images; and every damaged file is whole again (the rebuild's Put overwrites, never trusting a file
+        of the right size). Returns a detail text, or raises StepFailed (the DDC is kept)."""
+        # Which records name which value: a record holds its external values' raw hashes (each .val file is named by its own).
+        records = [(path, path.read_bytes()) for path in (ddc / 'Records').rglob('*.rec') if path.is_file()]
+        values = []
+        owners = set()
+        for path in sorted((path for path in (ddc / 'Values').rglob('*.val') if path.is_file()), key=lambda path: (-path.stat().st_size, str(path))):
+            try:
+                raw = bytes.fromhex(path.stem)
+            except ValueError:
+                continue
+            named = {record for record, data in records if raw in data}
+            if named and all(record.relative_to(ddc / 'Records').parts[0] == 'Texture' for record in named):
+                values.append(path)
+                owners |= named
+                if len(values) == DAMAGED_DDC_FILES:
+                    break
         if len(values) < DAMAGED_DDC_FILES:
-            raise StepFailed(f'damaged warm DDC: {len(values)} value file(s) in {ddc}, fewer than {DAMAGED_DDC_FILES}')
+            raise StepFailed(f'damaged warm DDC: {len(values)} texture value file(s) in {ddc}, fewer than {DAMAGED_DDC_FILES} (the DDC\'s '
+                             f'Records/Texture names no more)')
         sizes = [path.stat().st_size for path in values]
         for path, size in zip(values, sizes):
             path.write_bytes(bytes(size))
@@ -2756,9 +2771,9 @@ class Gate:
         self.check_asset_loads(text, capture_log, data=TEMPLATE_DATA.get(name), materials=TEMPLATE_MATERIALS.get(name),
                                textures=TEMPLATE_TEXTURES.get(name), textures_line=True, deterministic=True)
         run_count, _, _, _, _, decoded = self.build_counts(text, capture_log)
-        if not 1 <= run_count <= DAMAGED_DDC_FILES or decoded != run_count:
-            raise StepFailed(f'damaged warm DDC: {self.ASSETS_BUILDS_LINE.search(text).group(0)}: not between 1 and {DAMAGED_DDC_FILES} run, each a '
-                             f'texture decoded once (log: {capture_log}; the DDC is kept: {ddc})')
+        if run_count != len(owners) or decoded != len(owners) or not 1 <= run_count <= DAMAGED_DDC_FILES:
+            raise StepFailed(f'damaged warm DDC: {self.ASSETS_BUILDS_LINE.search(text).group(0)}: not {len(owners)} run and decoded, one per texture '
+                             f'whose values were zero-filled (log: {capture_log}; the DDC is kept: {ddc})')
         torn = [path.name for path, size in zip(values, sizes) if not path.is_file() or path.stat().st_size != size
                 or not any(path.read_bytes())]
         if torn:
@@ -2767,9 +2782,9 @@ class Gate:
         if not same:
             raise StepFailed(f'damaged warm DDC: the capture differs from the warm one: {between} (the DDC is kept: {ddc})')
         hits, compiled = self.shader_counts(text, capture_log)
-        return (f'damaged warm DDC: its {DAMAGED_DDC_FILES} largest values zero-filled ({", ".join(f"{size / 1048576.0:.1f}" for size in sizes)} '
-                f'MiB), {run_count} build(s) run, {decoded} image(s) decoded, each value written again, no LOAD00x, failed 0, the image '
-                f'identical ({compiled} shader(s) compiled, {hits} hit(s))')
+        return (f'damaged warm DDC: its {DAMAGED_DDC_FILES} largest texture values zero-filled ({", ".join(f"{size / 1048576.0:.1f}" for size in sizes)} '
+                f'MiB, {len(owners)} texture(s)), {run_count} build(s) run, {decoded} image(s) decoded, each value written again, no LOAD00x, failed 0, '
+                f'the image identical ({compiled} shader(s) compiled, {hits} hit(s))')
 
     # ---- the material-use recordings (M7) ----
 
