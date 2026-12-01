@@ -95,7 +95,11 @@
  * of 0x74 in dstoragecore.dll, and a breakpoint trace saw the registration take a read's completion with 10 reads in
  * flight. So while a GPU queue is to be made and a file group the I/O thread enqueued is not complete, it takes no file
  * slice; it makes the queue once every such group is (its status entry complete: DirectStorage took its reads'
- * completions). The traces saw no registration at a queue's release, nor at a later queue on the same device.
+ * completions). The traces saw no registration at a queue's release, nor at a later queue on the same device. A batch
+ * whose queue so waits fails at once, unwritten (logged), once its device is detached or the backend begins to shut down:
+ * the wait lasts as long as the file reads do, so the detach would wait for them too, and past its bound the queue would
+ * be made on a device the renderer may have released. With no file read in flight the queue is made at once, on a
+ * detached device too, and the batch runs (below).
  *
  * The GPU queues live on one device at a time. AttachGpuDevice only records the device; the I/O thread destroys the GPU
  * queues once the device they are on is no longer the attached one and none of its GPU batches is unreported, and makes
@@ -452,7 +456,8 @@ struct SGroup
 	bool bInvalid = false;          // failed at Issue without the refusal flag (an unknown file, a GPU write's check)
 	bool bCancelled = false;        // marked: by a Cancel call, or by the shutdown
 	bool bCancelCall = false;       // a Cancel call marked it (SIoGroupStatus::bCancelled may say so; the shutdown's mark never)
-	bool bAbandoned = false;        // a GPU group still unreported GpuDrainTimeout after its device's detach or the shutdown
+	bool bAbandoned = false;        // a GPU group still unreported GpuDrainTimeout after its device's detach or the shutdown,
+	                                // or whose queue waited for file reads then (ManageGpuQueues)
 	bool bSkipped = false;          // a GPU group taken while cancelled: on the queue with no request and no status entry
 	bool bClosesBatch = false;      // a GPU group: its batch's signal follows it on the queue
 	bool bStatusRead = false;       // a GPU group: its status entry was read into Status and its ring slot freed
@@ -1402,6 +1407,7 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 	bool bAbandon = false;
 	bool bRemoved = false;
 	std::array<bool, IoPriorityCount> create {};
+	uint32 givenUp = 0u;
 	{
 		const std::lock_guard lock(Mutex);
 		current = GpuQueueDevice;
@@ -1443,6 +1449,10 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 		}
 		if (!bRetire && !bAbandon)
 		{
+			// DirectStorage 1.3.0 may register buffers on the ring its file reads use as it makes the queue (see the file
+			// comment): a queue is made only once every file group enqueued is complete, and none is made after such a wait
+			// for a device the renderer no longer has.
+			const bool bFileReads = GpuBatchesUnreported != 0u && AreFileReadsInFlightLocked();
 			void* device = current;
 			bool bMake = false;
 			for (uint32 priority = 0u; priority < IoPriorityCount; ++priority)
@@ -1452,6 +1462,29 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 				{
 					continue;
 				}
+				if (bFileReads)
+				{
+					// Its queue would wait for the file reads: a batch for a device detached meanwhile, or any once the backend
+					// began to shut down, fails now, unwritten - nothing of it reached DirectStorage. A detach so waits for no
+					// file read, and no queue is made on a device the renderer may release once the detach returned.
+					std::vector<SBatch*> gone;
+					for (const SGroup* group : queue.Waiting)
+					{
+						if ((bStopSeen || group->Batch->Device != AttachedDevice) && std::find(gone.begin(), gone.end(), group->Batch) == gone.end())
+						{
+							gone.push_back(group->Batch);
+						}
+					}
+					for (SBatch* batch : gone)
+					{
+						FailGpuBatchLocked(*batch);
+					}
+					givenUp += static_cast<uint32>(gone.size());
+					if (queue.Waiting.empty())
+					{
+						continue;
+					}
+				}
 				void* const wanted = queue.Waiting.front()->Batch->Device;
 				if (device == nullptr)
 				{
@@ -1460,9 +1493,8 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 				create[priority] = wanted == device;
 				bMake |= create[priority] && !queue.bCreateFailed;
 			}
-			// DirectStorage 1.3.0 may register buffers on the ring its file reads use as it makes the queue (see the file
-			// comment): no file slice until every file group enqueued is complete, then the queue.
-			bHoldFileSlices = bMake && AreFileReadsInFlightLocked();
+			// No file slice until every file group enqueued is complete, then the queue.
+			bHoldFileSlices = bMake && bFileReads;
 			if (bHoldFileSlices)
 			{
 				create = {};
@@ -1475,6 +1507,11 @@ void CDirectStorageIoBackend::ManageGpuQueues ()
 		}
 	}
 
+	if (givenUp != 0u)
+	{
+		log::Warning(LogCategory, "DirectStorage I/O: {} GPU batch(es) fail unwritten: their device was detached, or the backend began to shut "
+			"down, while their GPU queue waited for the file reads in flight", givenUp);
+	}
 	if (bAbandon)
 	{
 		uint32 failed = 0u;
