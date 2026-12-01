@@ -19,7 +19,10 @@
 // - a mismatch the plan check finds (its test seam) aborts the root before any write: no byte or modification time moves;
 // - `--dry-run` writes nothing (bytes and times) and prints the plan; a second run changes no byte or time and reports 0
 //   files; the metas and documents go through the VCS provider as one operation (one CheckOut naming every file); the
-//   dispatcher records `texture-colorspaces` in the ledger; Git's provider and none write the same.
+//   dispatcher records `texture-colorspaces` in the ledger; Git's provider and none write the same;
+// - `migrate --all --dry-run` over a root whose ledger lacks material-refs, and in which material-refs and documents would
+//   change nothing, previews the step over the ledger those steps would record, exactly as the run then goes, while a dry
+//   run of the step alone still refuses.
 // Every tree holds at most twenty files, in temp directories with non-ASCII names. Dev only: the migration and the
 // recording reader are dev tools (Release has no AssetTool), so the cases skip in Release.
 #include <gtest/gtest.h>
@@ -838,6 +841,75 @@ TEST(MigrateTextures, TheLedgerRecordsTheStepAndASecondRunChangesNothing)
 	})) << "the named step runs again";
 	EXPECT_EQ(changed, 0u);
 	EXPECT_EQ(SnapshotFiles(project.Root()), before);
+}
+
+// `migrate --all --dry-run` over a root behind M7 (its ledger lists only metas) that holds no legacy material, as an M6-era
+// project without a `.frtmat.yml`: material-refs and documents would change nothing and would record themselves, so
+// texture-colorspaces is previewed over the ledger as they would leave it, not refused for the material-refs record the run
+// writes before it. The preview is the run's: the --all that follows gives each step the same files and completeness and
+// records all four, while the dry run wrote nothing (bytes, times, the ledger). A dry run of the step alone, where no earlier
+// step would record material-refs, still refuses, as its run would.
+TEST(MigrateTextures, ADryRunOfAllPreviewsTheStepOverTheLedgerItsEarlierStepsWouldRecord)
+{
+	CTextureProject project("Пробний ланцюг");
+	WriteOneSpaceProject(project);
+	project.WriteLedger({ "metas" });
+	struct SStepRun
+	{
+		FString Step;
+		SMigrateResult Result;
+		FString WaitsFor;
+	};
+	const auto run = [&] (FStringView Step, bool bDryRun, std::vector<SStepRun>& Steps)
+	{
+		CMigrateRig rig(project, !bDryRun);
+		EXPECT_TRUE(rig.bOpened);
+		const SMigratePlan plan = PlanMigrations(Step, project.Root());
+		EXPECT_TRUE(plan.Error.IsEmpty() && plan.InternalError.IsEmpty() && plan.UsageError.IsEmpty()) << plan.Error.CStr() << plan.InternalError.CStr()
+			<< plan.UsageError.CStr();
+		return RunMigrations(plan.Steps, rig.Context(), [&] (const SMigrationStep& Ran, const SMigrateResult& Result, const SMigrationStep* WaitsFor)
+		{
+			Steps.push_back({ FString(Ran.Name), Result, WaitsFor != nullptr ? FString(WaitsFor->Name) : FString() });
+		});
+	};
+	const std::vector<FString> pending = { "material-refs", "documents", "texture-colorspaces" };
+	const std::map<std::filesystem::path, SFileState> before = SnapshotFiles(project.Root());
+	std::vector<SStepRun> preview;
+	EXPECT_TRUE(run({}, true, preview)) << "every step previews complete";
+	ASSERT_EQ(preview.size(), pending.size());
+	for (size_t i = 0u; i < preview.size(); ++i)
+	{
+		EXPECT_EQ(preview[i].Step, pending[i]);
+		EXPECT_TRUE(preview[i].WaitsFor.IsEmpty()) << preview[i].Step.CStr() << " waits for " << preview[i].WaitsFor.CStr();
+		EXPECT_TRUE(preview[i].Result.bComplete) << preview[i].Step.CStr() << ": " << Describe(preview[i].Result).CStr();
+		EXPECT_FALSE(preview[i].Result.bRecorded) << preview[i].Step.CStr();
+	}
+	EXPECT_EQ(preview[0].Result.Changed + preview[1].Result.Changed, 0u) << "no legacy material to convert";
+	EXPECT_EQ(preview[2].Result.Changed, 2u) << "the two metas the run writes";
+	EXPECT_EQ(SnapshotFiles(project.Root()), before) << "a dry run writes nothing, the ledger included";
+
+	std::vector<SStepRun> alone;
+	EXPECT_FALSE(run("texture-colorspaces", true, alone));
+	ASSERT_EQ(alone.size(), 1u);
+	EXPECT_TRUE(alone[0].Result.Error.Contains("does not record material-refs: run FRT.bat assets migrate material-refs first"))
+		<< Describe(alone[0].Result).CStr();
+	EXPECT_EQ(SnapshotFiles(project.Root()), before);
+
+	std::vector<SStepRun> applied;
+	EXPECT_TRUE(run({}, false, applied));
+	ASSERT_EQ(applied.size(), preview.size());
+	for (size_t i = 0u; i < applied.size(); ++i)
+	{
+		EXPECT_EQ(applied[i].Step, preview[i].Step);
+		EXPECT_EQ(applied[i].Result.Changed, preview[i].Result.Changed) << applied[i].Step.CStr();
+		EXPECT_EQ(applied[i].Result.bComplete, preview[i].Result.bComplete) << applied[i].Step.CStr() << ": " << Describe(applied[i].Result).CStr();
+		EXPECT_TRUE(applied[i].Result.bRecorded) << applied[i].Step.CStr();
+	}
+	EXPECT_EQ(project.ReadMeta("Textures/Нормаль.png"), MetaWith(NormalGuid, "  ColorSpace: Normal\n"));
+	FString ledger;
+	const FString all[] = { FString("documents.material"), FString("material-refs"), FString("metas"), FString("texture-colorspaces") };
+	ASSERT_TRUE(EmitMigrations(all, ledger));
+	EXPECT_EQ(ReadText(GetMigrationsPath(project.Root())), ledger);
 }
 
 // Through Git's provider: once run, git sees the two metas modified and nothing else; under None (no VCS: plain file

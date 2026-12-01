@@ -4,7 +4,8 @@
 // the root records in full is named and not run, an unavailable one never runs), a named step runs whatever the root
 // records; a step is recorded only once it is complete (no file left for a person, whatever its problems) and never by
 // a dry run, and a step left incomplete does not stop the next; a dry run writes nothing (every file's bytes and
-// modification time stay) and previews no step after one that would write; a step this engine cannot run is refused
+// modification time stay), previews no step after one that would write, and tells each step the names its earlier
+// complete steps and parts would have recorded (a run that writes, none); a step this engine cannot run is refused
 // naming its milestone (model-materials names M9a; texture-colorspaces is planned since C8 made it available), an unknown
 // one naming the steps, and a runnable step, or an available part of one, without a function is an internal error; a
 // part-split step is recorded once under each available part's Recorded name, never under its own, each part that
@@ -58,6 +59,7 @@ struct SFakeRun
 	FString Step;
 	bool bDryRun = false;
 	std::vector<std::filesystem::path> MaterialUses;
+	std::vector<FString> DryRunRecorded;
 };
 
 std::vector<SFakeRun> FakeRuns;
@@ -68,6 +70,10 @@ SMigrateResult RecordRun (FStringView Step, const SMigrateContext& Context, bool
 	run.Step = FString(Step);
 	run.bDryRun = Context.bDryRun;
 	run.MaterialUses.assign(Context.MaterialUseFiles.begin(), Context.MaterialUseFiles.end());
+	for (const FStringLiteral name : Context.DryRunRecorded)
+	{
+		run.DryRunRecorded.emplace_back(name);
+	}
 	SMigrateResult result;
 	result.bComplete = bComplete;
 	if (!bComplete)
@@ -564,6 +570,45 @@ TEST_F(MigrationsTest, ADryRunPreviewsNoStepAfterOneThatWouldWrite)
 	EXPECT_EQ(FakeRunNames(), (std::vector<FString> { "plans", "refusing", "last" }));
 	EXPECT_EQ(waitsFor, (std::vector<FString> { "", "", "" }));
 	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "last", "plans" }));
+}
+
+// A dry run records nothing, while a run records each complete step before the next one runs, and a later step may ask the
+// file for an earlier one (texture-colorspaces refuses a root that does not record material-refs). So a dry run tells each
+// step what the steps and parts before it would have recorded (SMigrateContext::DryRunRecorded): every complete one in run
+// order, a part's own name included, the step left for a person not, nor the step itself. A run that writes tells none:
+// its steps are in the file.
+TEST_F(MigrationsTest, ADryRunTellsEachStepWhatItsEarlierCompleteStepsWouldRecord)
+{
+	static constexpr SMigrationPart parts[] = { { "x", "docs.x", "M7", true, &RunDocs }, { "z", "docs.z", "M7", true, &RunLast } };
+	static constexpr SMigrationStep table[] =
+	{
+		{ "first", "M4", true, {}, &RunFirst },
+		{ "refusing", "M7", true, {}, &RunRefusing },
+		{ "docs", "M7", true, parts },
+		{ "done", "M7", true, {}, &RunDone },
+	};
+	CRulesTree tree("Що записали б");
+	const std::filesystem::path root = tree.Tree.ProjectDir();
+	SetMigrationStepsForTest(table);
+	std::vector<FString> waitsFor;
+	EXPECT_FALSE(PlanAndRun({}, FakeContext(root, true), nullptr, &waitsFor)) << "refusing leaves a file for a person";
+	EXPECT_EQ(waitsFor, (std::vector<FString> { "", "", "", "" })) << "no step would write a file";
+	ASSERT_EQ(FakeRunNames(), (std::vector<FString> { "first", "refusing", "docs", "last", "done" })) << "docs.z runs RunLast";
+	const std::vector<std::vector<FString>> told = { {}, { "first" }, { "first" }, { "first", "docs.x" }, { "first", "docs.x", "docs.z" } };
+	for (size_t i = 0u; i < told.size(); ++i)
+	{
+		EXPECT_EQ(FakeRuns[i].DryRunRecorded, told[i]) << FakeRuns[i].Step.CStr();
+	}
+	EXPECT_FALSE(std::filesystem::exists(GetMigrationsPath(root))) << "a dry run records nothing";
+
+	FakeRuns.clear();
+	EXPECT_FALSE(PlanAndRun({}, FakeContext(root)));
+	ASSERT_EQ(FakeRuns.size(), told.size());
+	for (const SFakeRun& run : FakeRuns)
+	{
+		EXPECT_TRUE(run.DryRunRecorded.empty()) << run.Step.CStr();
+	}
+	EXPECT_EQ(ReadText(GetMigrationsPath(root)), Ledger({ "docs.x", "docs.z", "done", "first" }));
 }
 
 // The engine's table: a step it cannot run yet names the milestone that brings it and the steps it has; an unknown step
