@@ -12,6 +12,9 @@
 //   chunk file and record, its own PATHS entry `file#variant:<Space>`, its Header in its own space, the same mip 0 bytes
 //   as its image; a material's import of the variant (`sub: "variant:Linear"`) and of the image resolve to those cooked
 //   records; the image is listed once in CookedSources.txt;
+// - a material that names a texture's variant through a GUID the texture absorbed (its meta's Aliases: a consolidation,
+//   §4.6's SAssetId{B,*} -> SAssetId{A,*}) resolves in the package, through ALIASES, to the cooked variant dev resolves
+//   it to, and its plain import of that GUID to the cooked image;
 // - a Win64-Headless cook after a Win64-D3D12 one into the same DDC cooks no texture and no variant - each is
 //   target-excluded (§11.1, the builder needs an RHI), decodes no image, and the material's imports of them pass COOK001;
 //   CookedSources.txt lists the image anyway, so no Win64-Headless package ships it (decision 34);
@@ -46,6 +49,7 @@
 #include "Assets/AssetRegistry.h"
 #include "Assets/ByteStream.h"
 #include "Assets/Catalog/CookedRegistry.h"
+#include "Assets/Catalog/RegistryCatalog.h"
 #include "Assets/Cook/CookReport.h"
 #include "Assets/Cook/Cooker.h"
 #include "Assets/DerivedDataCache.h"
@@ -79,6 +83,8 @@ constexpr const char* ModelGuid = "4d5e6f7a8b9c4d0e9f2a3b4c5d6e7f8a";
 
 constexpr const char* BaseGuid = "5e6f7a8b9c0d4e1f8a3b4c5d6e7f8a9b";
 constexpr const char* DerivedGuid = "6f7a8b9c0d1e4f2a9b4c5d6e7f8a9b0c";
+// A GUID the tile absorbed (its meta's Aliases): a consolidation, or a KeepAliasB repair of a meta with two Guid: lines.
+constexpr const char* RetiredGuid = "7a8b9c0d1e2f4a3b8c5d6e7f8a9b0c1d";
 
 constexpr FStringLiteral NoisePath = "/Project/Текстури/Шум 噪声.tga";
 constexpr FStringLiteral TilePath = "/Project/Текстури/Плитка.tga";
@@ -629,6 +635,68 @@ TEST_F(CookTextureTest, AVariantIsCookedAsItsOwnAssetWithItsOwnChunkFileAndPathA
 		ASSERT_TRUE(entry.has_value()) << FString::Format("{:016x}", id.Value).CStr();
 		EXPECT_EQ(entry->AssetType, EAssetTypeIndex::Texture);
 		EXPECT_GT(registry.GetChunkRange(*registry.FindRecord(id)).second, 1u) << "cooked, with its mips";
+	}
+}
+
+TEST_F(CookTextureTest, AVariantNamedThroughItsTexturesConsolidatedGuidResolvesInThePackageToTheCookedVariantAsInDev)
+{
+	// The tile absorbed RetiredGuid (a consolidation, or a KeepAliasB repair: its meta lists the GUID under Aliases), and the
+	// material still names that GUID, once for the image and once with the variant's label. Builders keep imports as
+	// authored, so the material's Header imports {Retired, 0} and {Retired, variant:Linear}, and a payload's ids are
+	// ResolveAlias of those. Dev resolves both (a whole-GUID alias covers every sub-entry, §4.6's SAssetId{B,*});
+	// the package must resolve both to the same cooked records.
+	WriteAsset(TilePath, TileGuid, MakeTga(4u, 4u, MakeNoise(4u, 4u, 8u)), "Variants: Linear",
+		FString::Format("Aliases: [ {} ]\n", RetiredGuid).View());
+	WriteAsset(MaterialPath, MaterialGuid, FString::Format("$type: frt.Material\n$version: 4\nalbedo: {{ texture: {{ $asset: {}, path: {} }} }}\n"
+		"metallicRoughnessTexture: {{ $asset: {}, sub: \"variant:Linear\", path: {} }}\n", RetiredGuid, TilePath, RetiredGuid, TilePath).View().AsBytes());
+	StartRegistry();
+	CBuildService& service = MakeService();
+	const std::filesystem::path output = GetCookedDir(ProjectDir(), ETarget::Win64_D3D12);
+	const SCookResult result = Cook(service, output);
+	ASSERT_TRUE(result.bSucceeded) << DescribeProblems(result.Problems).CStr();
+
+	const SAssetId64 image = IdOfGuid(TileGuid);
+	const SAssetId64 linear = IdOfGuid(TileGuid, "variant:Linear");
+	const SAssetId64 retiredImage = IdOfGuid(RetiredGuid);
+	const SAssetId64 retiredLinear = IdOfGuid(RetiredGuid, "variant:Linear");
+	// The premise: dev resolves the retired GUID, with and without the label, to the tile and its variant.
+	const CRegistryCatalog dev(*Registry);
+	ASSERT_EQ(dev.ResolveAlias(retiredImage), image);
+	ASSERT_EQ(dev.ResolveAlias(retiredLinear), linear);
+
+	CCookedRegistry registry;
+	SDiagnostic error;
+	ASSERT_TRUE(registry.Mount(output / "Content", ETarget::Win64_D3D12, &error)) << error.Message.CStr();
+	ASSERT_TRUE(registry.FindRecord(image).has_value());
+	ASSERT_TRUE(registry.FindRecord(linear).has_value()) << "the variant is cooked";
+	EXPECT_EQ(registry.ResolveAlias(retiredImage), image) << "the consolidated GUID";
+	EXPECT_EQ(registry.ResolveAlias(retiredLinear), linear) << "the consolidated GUID with the variant's label: the cooked variant, as in dev";
+	EXPECT_FALSE(registry.ResolveAlias(IdOfGuid(RetiredGuid, "variant:Normal")).IsValid()) << "a variant the texture does not have";
+	EXPECT_FALSE(registry.FindRecord(retiredLinear).has_value()) << "an alias is no record";
+
+	// Every import of the material's Header resolves in the package to the cooked record dev resolves it to.
+	const std::vector<std::vector<uint8>> material = ReadCookedChunks(registry, output / "Content", IdOfGuid(MaterialGuid));
+	ASSERT_EQ(material.size(), 1u);
+	SCookedContainerView container;
+	FString readError;
+	ASSERT_TRUE(ReadCookedContainer(material[0], container, readError)) << readError.CStr();
+	std::vector<SAssetId64> imports;
+	for (uint32 i = 0u; i < container.ImportCount; ++i)
+	{
+		const SCookedImport import = container.GetImport(i);
+		imports.push_back(MakeAssetId64(SAssetId { import.Guid, import.SubId }));
+	}
+	std::sort(imports.begin(), imports.end(), [] (SAssetId64 A, SAssetId64 B) { return A.Value < B.Value; });
+	std::vector<SAssetId64> expected { retiredImage, retiredLinear };
+	std::sort(expected.begin(), expected.end(), [] (SAssetId64 A, SAssetId64 B) { return A.Value < B.Value; });
+	ASSERT_EQ(imports, expected) << "the Header keeps the authored ids";
+	for (const SAssetId64 id : imports)
+	{
+		const SAssetId64 canonical = registry.ResolveAlias(id);
+		EXPECT_EQ(canonical, dev.ResolveAlias(id)) << FString::Format("{:016x}", id.Value).CStr();
+		const std::optional<SCatalogEntry> entry = registry.Find(canonical);
+		ASSERT_TRUE(entry.has_value()) << FString::Format("{:016x}", id.Value).CStr();
+		EXPECT_EQ(entry->AssetType, EAssetTypeIndex::Texture);
 	}
 }
 
