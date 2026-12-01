@@ -317,6 +317,11 @@ TEXTURE_GOLDENS = {'Demo': 'TextureKernel-Demo.txt'}
 # Demo's Fox Texture.png, which no drawn material uses; the pool's exit line counts it among the distinct textures claimed and
 # published. (The reload replaces a texture, which counts in "replaced", and the budget pressure brings back the same ones.)
 SCRATCH_TEXTURE_EDITS = {'Demo': 1}
+# Decision 33 (b) (piece V8): the textures a scratch copy's budget-pressure step must see evicted and loaded again - the ones only
+# the destroyed entity's materials claim (Demo's Sponza: 69 of its 73, the drawn materials keeping the other 4), measured by V8's
+# runs; the smoke works the set out by decision 10's rule before the destroy, and this count, a count seen, makes a smoke whose
+# expectation went wrong with the release fail too ("[smoke] ok texture budget: evicted <e>, ..., reloaded <e>").
+SCRATCH_BUDGET_EVICTED = {'Demo': 69}
 # The template whose texture contents verify reads back from an empty and a warm DDC of their own in each of CAPTURE_CONFIGS
 # (texture_contents: the editor's smoke test with [Editor] SmokeTestTextures=1), so both configurations see both; the
 # in-place smokes add theirs.
@@ -2116,6 +2121,12 @@ class Gate:
             missing += [what for what, pattern in self.SCRATCH_TEXTURE_CHECKS if not pattern.search(text)]
         if missing:
             raise StepFailed(f'no check of {" or ".join(missing)} passed ({provider}; the copy is kept: {root})')
+        if template in SCRATCH_BUDGET_EVICTED:
+            # Decision 33 (b): the budget step evicted and reloaded exactly the textures only the destroyed entity claims.
+            evicted = int(dict(self.SCRATCH_TEXTURE_CHECKS)['the texture budget pressure'].search(text).group(1))
+            if evicted != SCRATCH_BUDGET_EVICTED[template]:
+                raise StepFailed(f'texture budget: evicted {evicted}, not {SCRATCH_BUDGET_EVICTED[template]} (SCRATCH_BUDGET_EVICTED: the textures only '
+                                 f'the destroyed entity\'s materials claim) ({provider}; the copy is kept: {root})')
         self.check_asset_stage(text, log, self.cook_target(config), 'ddc', renderer=True)
         try:
             self.check_module(text, log, SCRATCH_NAME)

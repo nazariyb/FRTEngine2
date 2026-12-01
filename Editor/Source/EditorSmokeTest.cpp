@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 #include <system_error>
+#include <unordered_set>
 #include <vector>
 
 #include "EnginePaths.h"
@@ -26,6 +27,7 @@
 #include "Assets/Meta/AssetRepairs.h"
 #include "Assets/Meta/MetaFile.h"
 #include "Assets/Meta/MetaPaths.h"
+#include "Assets/Meta/MigrateTextures.h"
 #include "Assets/Meta/ProblemList.h"
 #include "Assets/Pipeline/Builders/TextureKernel.h"
 #include "Assets/Registry/DataView.h"
@@ -47,6 +49,9 @@
 #include "Hash/StableHash.h"
 #include "WorldScene.h"
 #include "Graphics/Camera.h"
+#include "Graphics/Model.h"
+#include "Graphics/SceneExtraction.h"
+#include "Graphics/Render/MaterialData.h"
 #include "Graphics/Render/MaterialLibrary.h"
 #include "Graphics/Render/Renderer.h"
 #include "Graphics/Render/Scene/GpuScene.h"
@@ -776,6 +781,101 @@ uint32 CompareTextureRefsWithClaims (CEngine& Engine, FString& Mismatch)
 }
 
 /**
+ * Decision 10's rule for texture slot TextureSlot (assets::MaterialTextureSlots' order) of Material: the id the GPU scene claims
+ * for it (CGpuScene::ResolveClaim, to which CheckTextureClaims holds every drawn entry). A bridge material whose present mask
+ * decides the slot's leaf claims its bridge entry's canonical id for that leaf; any other slot its caller-default string,
+ * resolved by mount path in the slot's space, that space's variant first (decision 26). Null: no claim. The budget step works
+ * out from it which textures only one entity's materials claim, before anything is released.
+ */
+assets::SAssetId64 ExpectedTextureClaim (CEngine& Engine, const graphics::SMaterial& Material, uint32 TextureSlot)
+{
+	const assets::SMaterialTextureSlot& slot = assets::MaterialTextureSlots[TextureSlot];
+	if (const assets::CMaterialBridge* bridge = assets::GetInstalledMaterialBridge())
+	{
+		if (const assets::SMaterialBridgeEntry* entry = bridge->FindByLive(&Material);
+			entry != nullptr && (entry->PresentMask & graphics::GetMaterialLeafBit(slot.Leaf)) != 0u)
+		{
+			for (uint32 i = 0u; i < graphics::MaterialTextureCount; ++i)
+			{
+				if (graphics::MaterialTextureLeaves[i] == slot.Leaf)
+				{
+					return i < entry->TextureIds.size() ? entry->TextureIds[i] : assets::SAssetId64 {};
+				}
+			}
+			return {};
+		}
+	}
+	const FString* const defaults[] = { &Material.BaseColorTexturePath, &Material.NormalTexturePath, &Material.MetallicRoughnessTexturePath,
+		&Material.EmissiveTexturePath };
+	static_assert(std::size(defaults) == std::size(assets::MaterialTextureSlots), "one caller-default string per texture slot");
+	const FString& text = *defaults[TextureSlot];
+	const std::optional<FString> mountPath = text.IsEmpty() ? std::nullopt : paths::ToMountPath(Material.ResolveTexturePath(text.View()));
+	if (!mountPath.has_value())
+	{
+		return {};
+	}
+	const assets::CAssetManager& manager = Engine.GetAssets();
+	for (const FString& candidate : { FString::Format("{}#{}", *mountPath, assets::TextureVariantLabel(slot.Space)), *mountPath })
+	{
+		if (const std::optional<assets::SAssetId64> id = manager.Resolve(candidate.View()); id.has_value() && id->IsValid())
+		{
+			return *id;
+		}
+	}
+	return {};
+}
+
+// The ids every material of Model claims (ExpectedTextureClaim; the GPU scene ensures each of a drawn model's materials), into Out.
+void AddExpectedClaims (CEngine& Engine, const graphics::SRenderModel& Model, std::unordered_set<uint64>& Out)
+{
+	for (uint32 m = 0u; m < Model.Materials.Count(); ++m)
+	{
+		if (const graphics::SMaterial* material = Model.Materials[m].GetRawIgnoringLifetime())
+		{
+			for (uint32 slot = 0u; slot < std::size(assets::MaterialTextureSlots); ++slot)
+			{
+				if (const assets::SAssetId64 id = ExpectedTextureClaim(Engine, *material, slot); id.IsValid())
+				{
+					Out.insert(id.Value);
+				}
+			}
+		}
+	}
+}
+
+/**
+ * The textures the edit world's drawn models claim, as the renderer draws them (ExtractRenderScene: every entity's visible
+ * render model, then the ECS world's mesh instances): those of the entity at Index into OutEntity, all the others' into
+ * OutOthers. A material another drawn model also uses counts among the others' (its entry stays drawn).
+ */
+void CollectExpectedClaims (CEngine& Engine, CWorldScene& World, int64 Index, std::unordered_set<uint64>& OutEntity,
+	std::unordered_set<uint64>& OutOthers)
+{
+	const TArray<memory::TRefShared<CEntity>>& entities = World.GetEntities();
+	for (uint32 i = 0u; i < entities.Count(); ++i)
+	{
+		const CEntity* entity = entities[i].GetRawIgnoringLifetime();
+		if (entity != nullptr && entity->RenderModel && entity->RenderModel->Model && entity->RenderModel->bVisible)
+		{
+			AddExpectedClaims(Engine, *entity->RenderModel->Model, static_cast<int64>(i) == Index ? OutEntity : OutOthers);
+		}
+	}
+	TArray<graphics::SMeshInstance> instances;
+	graphics::ExtractMeshInstances(World.GetEcsWorld(), Vector3r::ZeroVector, instances);
+	for (uint32 i = 0u; i < instances.Count(); ++i)
+	{
+		if (instances[i].Model != nullptr)
+		{
+			AddExpectedClaims(Engine, *instances[i].Model, OutOthers);
+		}
+	}
+	for (const uint64 id : OutOthers)
+	{
+		OutEntity.erase(id);
+	}
+}
+
+/**
  * What the texture steps keep between frames. File-scope, as SDataSmoke is: one smoke test runs in a process.
  *
  * Every run with a renderer, after the first idle (the asset manager idle two frames running, so the last Update saw every
@@ -834,8 +934,12 @@ struct STextureSmoke
 	memory::TRefShared<CEntity> BudgetKept;    // the destroyed entity, its Comp_RenderModel with it
 	int64 BudgetIndex = -1;
 	uint64 BudgetUpdates = 0u;                 // the GPU scene's Update count when it was destroyed or brought back
-	std::vector<STextureSlot> BudgetEvicted;   // the textures only its materials claimed (Cached once they released them)
-	uint32 BudgetStayed = 0u;                  // the textures the drawn materials hold (Ready)
+	// Before the destroy, by decision 10's rule over what the scene draws (CollectExpectedClaims): the textures only its
+	// materials claim (BudgetOnly, which decision 12 (b) must drop to the soft cache, every one) and the ones the other drawn
+	// materials claim (BudgetDrawn, which must stay held).
+	std::unordered_set<uint64> BudgetOnly;
+	std::unordered_set<uint64> BudgetDrawn;
+	std::vector<STextureSlot> BudgetEvicted;   // BudgetOnly's slots once they are Cached, which the lowered budget must evict
 	uint64 BudgetBytes = 0u;
 	uint64 BudgetResident = 0u;                // the pool's charge once the eviction is done
 	uint64 BudgetDecoded = 0u;
@@ -1000,7 +1104,9 @@ std::optional<std::filesystem::path> FindAssetFile (CEngine& Engine, const asset
  * on A, each reloaded and settled; then no stale claim, every texture slot's public refs those of its claims' requests, the
  * manager's open requests as before, B freed by the manager's eviction walk and the pool's residency as before ("texture
  * leak: ..."); 3. the budget pressure (decision 33 (b)): BudgetEntity destroyed through the edit world (kept), its materials
- * undrawn for UndrawnReleaseUpdates Updates, so the textures only they claimed drop to the soft cache; the pool's budget
+ * undrawn for UndrawnReleaseUpdates Updates, so the textures only they claimed drop to the soft cache - exactly those, as
+ * decision 10's rule over what the scene drew gives them before the destroy (CollectExpectedClaims), while every texture a
+ * drawn material claims stays held; the pool's budget
  * lowered below its charge by exactly those textures' bytes, so the manager's eviction walk, which stops as soon as the pool
  * is within its budget, must evict every one of them whatever decision 8's order puts last, and nothing else; the budget
  * restored and the entity brought back, they load again from the DDC ("texture budget: ..."). A step not done within
@@ -1300,6 +1406,33 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 			state.Edit = EEdit::Done;
 			return;
 		}
+		// What the destroy must release, worked out from what the scene draws, not from what the pool holds afterwards: a release
+		// of only some of the entity's claims, or of a drawn material's, then fails the step. The rule must account for every
+		// texture the pool holds now (none is cached since the leak step's eviction), or the expectation itself is wrong.
+		state.BudgetOnly.clear();
+		state.BudgetDrawn.clear();
+		CollectExpectedClaims(Engine, Editor.GetEditWorld(), state.BudgetIndex, state.BudgetOnly, state.BudgetDrawn);
+		uint32 heldBefore = 0u;
+		FString unexpected;
+		for (const STextureSlot& slot : ListTextureSlots(Engine))
+		{
+			const bool bClaimed = state.BudgetOnly.contains(slot.Id.Value) || state.BudgetDrawn.contains(slot.Id.Value);
+			heldBefore += slot.State == assets::EAssetState::Ready && bClaimed ? 1u : 0u;
+			if (unexpected.IsEmpty() && IsResidentState(slot.State) && (slot.State != assets::EAssetState::Ready || !bClaimed))
+			{
+				unexpected = FString::Format("; first apart: {} ({}, {})", slot.Name, slot.State == assets::EAssetState::Ready ? "Ready" : "Cached",
+					bClaimed ? "claimed" : "claimed by no drawn material");
+			}
+		}
+		const size_t claimedBefore = state.BudgetOnly.size() + state.BudgetDrawn.size();
+		Check(!state.BudgetOnly.empty() && heldBefore == claimedBefore && unexpected.IsEmpty(), FString::Format("texture budget: by decision 10's "
+			"rule {} texture(s) only {}'s materials claim and {} the other drawn materials claim, {} of those {} held by the pool and nothing else "
+			"resident{}", state.BudgetOnly.size(), BudgetEntity, state.BudgetDrawn.size(), heldBefore, claimedBefore, unexpected));
+		if (state.BudgetOnly.empty() || heldBefore != claimedBefore || !unexpected.IsEmpty())
+		{
+			state.Edit = EEdit::Done;
+			return;
+		}
 		state.BudgetKept = entities[state.BudgetIndex];
 		entities.RemoveAt(state.BudgetIndex);
 		state.BudgetUpdates = scene.GetUpdateCount();
@@ -1319,27 +1452,44 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 			}
 			return;
 		}
-		// Its materials released their claims (decision 12 (b)): the textures only they claimed are in the soft cache, every
-		// drawn material's textures stay held.
+		// Its materials released their claims (decision 12 (b)): exactly the textures only they claimed (BudgetOnly) are in the soft
+		// cache, and every texture a drawn material claims (BudgetDrawn) stays held.
 		state.BudgetEvicted.clear();
-		state.BudgetStayed = 0u;
 		uint64 cachedBytes = 0u;
+		uint32 held = 0u;
+		uint32 apart = 0u;
+		FString firstApart;
 		for (const STextureSlot& slot : ListTextureSlots(Engine))
 		{
-			if (slot.State == assets::EAssetState::Cached)
+			const bool bOnly = state.BudgetOnly.contains(slot.Id.Value);
+			const bool bDrawn = state.BudgetDrawn.contains(slot.Id.Value);
+			if (slot.State == assets::EAssetState::Cached && bOnly)
 			{
 				state.BudgetEvicted.push_back(slot);
 				cachedBytes += pool.GetSlotState(slot.Slot).Bytes;
 			}
-			else if (slot.State == assets::EAssetState::Ready)
+			else if (slot.State == assets::EAssetState::Ready && bDrawn)
 			{
-				++state.BudgetStayed;
+				++held;
+			}
+			else if (IsResidentState(slot.State))
+			{
+				// Still held though only the destroyed entity claims it (a claim not released), or cached though a drawn material
+				// claims it, or resident and claimed by nothing drawn.
+				++apart;
+				if (firstApart.IsEmpty())
+				{
+					firstApart = FString::Format("; first apart: {} {}", slot.Name, slot.State == assets::EAssetState::Ready
+						? (bOnly ? FString::Format("still held, though only {}'s materials claim it", BudgetEntity) : FString("held, claimed by no drawn material"))
+						: FString("cached, though a drawn material claims it"));
+				}
 			}
 		}
-		if (state.BudgetEvicted.empty())
+		if (state.BudgetEvicted.size() != state.BudgetOnly.size() || held != state.BudgetDrawn.size() || apart != 0u)
 		{
-			fail(FString::Format("texture budget: {} Updates without {} left textures in the soft cache (decision 12 (b))", UndrawnReleaseUpdates,
-				BudgetEntity));
+			fail(FString::Format("texture budget: {} Updates without {}: {} of the {} texture(s) only its materials claim in the soft cache "
+				"(decision 12 (b)), {} of the drawn materials' {} held, {} apart{}", UndrawnReleaseUpdates, BudgetEntity, state.BudgetEvicted.size(),
+				state.BudgetOnly.size(), held, state.BudgetDrawn.size(), apart, firstApart));
 			return;
 		}
 		state.BudgetDecoded = assets::GetImagesDecodedCount();
@@ -1350,8 +1500,9 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 		const uint64 charge = pool.GetResidentBytes();
 		state.BudgetBytes = std::max<uint64>(charge > cachedBytes ? charge - cachedBytes : 0u, 1u);
 		pool.SetBudgetBytesForTest(state.BudgetBytes);
-		Log(FString::Format("  texture budget: {} texture(s) cached ({:.1f} MiB), {} held; the budget lowered to {:.1f} MiB from a charge of {:.1f} MiB",
-			state.BudgetEvicted.size(), cachedBytes / MiB, state.BudgetStayed, state.BudgetBytes / MiB, charge / MiB));
+		Log(FString::Format("  texture budget: the {} texture(s) only {}'s materials claim cached ({:.1f} MiB), the drawn materials' {} held; the "
+			"budget lowered to {:.1f} MiB from a charge of {:.1f} MiB", state.BudgetEvicted.size(), BudgetEntity, cachedBytes / MiB, held,
+			state.BudgetBytes / MiB, charge / MiB));
 		next(EEdit::BudgetEvicting);
 		return;
 	}
@@ -1374,12 +1525,12 @@ void UpdateTextureEdits (CEditor& Editor, CEngine& Engine, bool bOthersPending, 
 		uint32 held = 0u;
 		for (const STextureSlot& slot : ListTextureSlots(Engine))
 		{
-			held += slot.State == assets::EAssetState::Ready && pool.GetSlotState(slot.Slot).bPublished ? 1u : 0u;
+			held += slot.State == assets::EAssetState::Ready && state.BudgetDrawn.contains(slot.Id.Value) && pool.GetSlotState(slot.Slot).bPublished ? 1u : 0u;
 		}
 		state.BudgetResident = pool.GetResidentBytes();
-		Check(state.BudgetResident <= state.BudgetBytes && held == state.BudgetStayed, FString::Format("texture budget: the manager evicted the {} "
+		Check(state.BudgetResident <= state.BudgetBytes && held == state.BudgetDrawn.size(), FString::Format("texture budget: the manager evicted the {} "
 			"texture(s) only {}'s materials claimed; the pool's charge {:.1f} MiB <= its budget {:.1f} MiB; {} of the drawn materials' {} texture(s) "
-			"still published", evicted, BudgetEntity, state.BudgetResident / MiB, state.BudgetBytes / MiB, held, state.BudgetStayed));
+			"still published", evicted, BudgetEntity, state.BudgetResident / MiB, state.BudgetBytes / MiB, held, state.BudgetDrawn.size()));
 		// The budget restored first, then the undo: the entity back where it was, with the component it had.
 		pool.SetBudgetBytesForTest(0u);
 		TArray<memory::TRefShared<CEntity>>& entities = Editor.GetEditWorld().GetEntities();
