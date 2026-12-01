@@ -249,9 +249,11 @@ public:
 	 */
 	double WaitBeforeBuildWorld ();
 	/**
-	 * The host's first BuildWorld ran: the first Pump after it in which the asset manager is idle (CAssetManager::IsIdle)
-	 * logs, once, `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>, material <a>, texture <t>), failed <m>, sync
-	 * loads <k>` - n the distinct assets published since StartUp (fonts that dropped to the soft cache count), d of them data
+	 * The host's first BuildWorld ran: the first Pump after it, from the second on (the renderer's first frame after
+	 * BuildWorld, which claims the world's textures, comes after the first), in which the asset manager is idle
+	 * (CAssetManager::IsIdle, every registered pool included) logs, once, `[assets] idle at frame <f>: loaded <n> (data <d>,
+	 * raw <r>, material <a>, texture <t>), failed <m>, sync loads <k>` - n the distinct assets published since StartUp
+	 * (fonts that dropped to the soft cache count), d of them data
 	 * assets and tables, r raw files, a materials (M7: the material façade's, loaded through the manager), t textures (M8:
 	 * the GPU scene's claims); m the loads failed (FailedTotal), k the synchronous loads outside a loading phase
 	 * (SyncLoadsInGameplay).

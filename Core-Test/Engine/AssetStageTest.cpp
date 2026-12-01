@@ -1043,11 +1043,13 @@ TEST_F(AssetStageFontTest, TheWaitBeforeBuildWorldCompletesAColdScanAndLogsTheLi
 	EXPECT_EQ(CountLines(capture, "initial scan"), 0u) << DescribeLines(capture).CStr();
 }
 
-// The idle line: once the host's first BuildWorld ran (NoteWorldBuilt), the first Pump in which the front door is idle logs
-// `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>, material <a>), failed <m>, sync loads <k>`, once: n counts
-// every asset published since StartUp once - the fonts read during the cold scan, which went to the soft cache since, too -
-// d the data assets and tables, r the raw files, a the materials (none here; the material cases count theirs); k the loads
-// outside a loading phase. Never before NoteWorldBuilt, never twice.
+// The idle line: once the host's first BuildWorld ran (NoteWorldBuilt), the first Pump from the second after it (M8: the
+// renderer's first frame, which claims the world's textures, comes after the first) in which the front door is idle logs
+// `[assets] idle at frame <f>: loaded <n> (data <d>, raw <r>, material <a>, texture <t>), failed <m>, sync loads <k>`, once:
+// n counts every asset published since StartUp once - the fonts read during the cold scan, which went to the soft cache
+// since, too - d the data assets and tables, r the raw files, a the materials (none here; the material cases count theirs),
+// t the textures (none: no renderer); k the loads outside a loading phase. Never before NoteWorldBuilt, never in the first
+// Pump after it, never twice.
 TEST_F(AssetStageFontTest, TheIdleLineIsLoggedOnceAfterTheWorldIsBuiltAndCountsEveryAssetPublishedSinceStartUpByKind)
 {
 	SStageWorld::SOptions options;
@@ -1074,25 +1076,28 @@ TEST_F(AssetStageFontTest, TheIdleLineIsLoggedOnceAfterTheWorldIsBuiltAndCountsE
 	ASSERT_TRUE(World->WaitIdle());
 	EXPECT_EQ(CountLines(capture, "idle at frame"), 0u) << "not before the world is built";
 	World->Stage->NoteWorldBuilt();
+	const uint64 armed = World->FrameNumber;
 	ASSERT_TRUE(World->FramesUntil([&] { return CountLines(capture, "idle at frame") != 0u; }));
 	const uint64 frame = World->FrameNumber;
+	EXPECT_EQ(frame, armed + 2u) << "idle all along, so the second Pump after NoteWorldBuilt logs it, not the first";
 	for (uint32 i = 0u; i < 4u; ++i)
 	{
 		World->Frame();
 	}
 	const std::vector<SNumberedLine> lines = LinesStartingWith(capture, "[assets] idle at frame ");
 	ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();
-	ASSERT_EQ(lines[0].Numbers.size(), 7u) << lines[0].Line.CStr();
+	ASSERT_EQ(lines[0].Numbers.size(), 8u) << lines[0].Line.CStr();
 	const std::vector<FString>& n = lines[0].Numbers;
-	EXPECT_EQ(lines[0].Line, FString::Format("[assets] idle at frame {}: loaded {} (data {}, raw {}, material {}), failed {}, sync loads {}\n", n[0],
-		n[1], n[2], n[3], n[4], n[5], n[6]));
+	EXPECT_EQ(lines[0].Line, FString::Format("[assets] idle at frame {}: loaded {} (data {}, raw {}, material {}, texture {}), failed {}, sync loads {}\n",
+		n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7]));
 	EXPECT_EQ(lines[0].Number(0), frame);
 	EXPECT_EQ(lines[0].Number(1), 7u) << "Hero, Ammo, Blob and the four fonts";
 	EXPECT_EQ(lines[0].Number(2), 2u);
 	EXPECT_EQ(lines[0].Number(3), 5u);
 	EXPECT_EQ(lines[0].Number(4), 0u) << "no material";
-	EXPECT_EQ(lines[0].Number(5), 0u);
-	EXPECT_EQ(lines[0].Number(6), 1u);
+	EXPECT_EQ(lines[0].Number(5), 0u) << "no texture";
+	EXPECT_EQ(lines[0].Number(6), 0u);
+	EXPECT_EQ(lines[0].Number(7), 1u);
 }
 
 // ---------------- Resolution (decisions 4, 5) ----------------
@@ -2560,7 +2565,7 @@ TEST_F(AssetStageTest, AMaterialAHostsPointerStillHoldsIsTheOneLeakTheExitBarrie
 
 // M7 decision 22: a host with no renderer (Development-Headless) loads materials through a façade of its own, CEngine's
 // HeadlessMaterials, attached as the renderer's would be; inside BuildWorld's phase they load as frt.Material assets, and
-// the idle line counts them beside the data: `loaded 3 (data 1, raw 0, material 2), failed 0, sync loads 0`.
+// the idle line counts them beside the data: `loaded 3 (data 1, raw 0, material 2, texture 0), failed 0, sync loads 0`.
 TEST_F(AssetStageTest, AStageWithNoRendererLoadsMaterialsThroughAFacadeOfItsOwnAndItsIdleLineCountsThem)
 {
 	UseMemoryPool();
@@ -2585,8 +2590,8 @@ TEST_F(AssetStageTest, AStageWithNoRendererLoadsMaterialsThroughAFacadeOfItsOwnA
 	ASSERT_TRUE(World->FramesUntil([&] { return CountLines(capture, "idle at frame") != 0u; })) << DescribeLines(capture).CStr();
 	const std::vector<SNumberedLine> lines = LinesStartingWith(capture, "[assets] idle at frame ");
 	ASSERT_EQ(lines.size(), 1u) << DescribeLines(capture).CStr();
-	ASSERT_EQ(lines[0].Numbers.size(), 7u) << lines[0].Line.CStr();
-	EXPECT_EQ(lines[0].Line, FString::Format("[assets] idle at frame {}: loaded 3 (data 1, raw 0, material 2), failed 0, sync loads 0\n",
+	ASSERT_EQ(lines[0].Numbers.size(), 8u) << lines[0].Line.CStr();
+	EXPECT_EQ(lines[0].Line, FString::Format("[assets] idle at frame {}: loaded 3 (data 1, raw 0, material 2, texture 0), failed 0, sync loads 0\n",
 		lines[0].Numbers[0])) << lines[0].Line.CStr();
 	EXPECT_EQ(brick->Roughness, 0.25f);
 	EXPECT_EQ(moss->Metallic, 1.0f);

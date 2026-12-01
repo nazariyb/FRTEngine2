@@ -786,7 +786,7 @@ void CGpuScene::WriteMaterialData (const SMaterial& Material, SMaterialEntry& En
 	WriteMaterialFactors(Material, data);
 	WriteTextureIndices(Entry, data);
 	Entry.Epoch = Textures.GetResidencyEpoch();
-	CheckClaimSpaces(Material, Entry);
+	ReportClaims(Material, Entry);
 }
 
 void CGpuScene::WriteTextureIndices (const SMaterialEntry& Entry, gpu::SMaterialData& Out) const
@@ -894,6 +894,19 @@ void CGpuScene::TakeClaims (const SMaterial& Material, SMaterialEntry& Entry)
 	}
 }
 
+void CGpuScene::ReleaseUndrawnClaims ()
+{
+	// Decision 12 (b): a material entry no instance drew for 600 Updates (the models' rule) releases its texture claims, so
+	// their textures are Cached and evictable; its row keeps its SRVs, which nothing samples meanwhile.
+	for (auto& [material, entry] : MaterialEntries)
+	{
+		if (entry.bClaimed && FrameNumber > entry.EnsuredUpdate + UndrawnClaimFrames)
+		{
+			ReleaseClaims(entry);
+		}
+	}
+}
+
 void CGpuScene::ReleaseClaims (SMaterialEntry& Entry)
 {
 	for (STextureClaim& claim : Entry.Claims)
@@ -929,7 +942,7 @@ bool CGpuScene::RetryUnresolved (SMaterialEntry& Entry)
 	return bClaimedNow;
 }
 
-void CGpuScene::CheckClaimSpaces (const SMaterial& Material, const SMaterialEntry& Entry)
+void CGpuScene::ReportClaims (const SMaterial& Material, const SMaterialEntry& Entry)
 {
 	const assets::CSlotTable* const table = assets::CSlotTable::GetCurrent();
 	if (table == nullptr)
@@ -939,7 +952,27 @@ void CGpuScene::CheckClaimSpaces (const SMaterial& Material, const SMaterialEntr
 	for (uint32 slot = 0u; slot < TextureSlotCount; ++slot)
 	{
 		const STextureClaim& claim = Entry.Claims[slot];
-		if (!claim.Slot.IsValid() || !table->IsLive(claim.Slot) || !Textures.GetSlotState(claim.Slot).bPublished)
+		if (!claim.Slot.IsValid() || !table->IsLive(claim.Slot))
+		{
+			continue;
+		}
+		const assets::STexturePoolSlotState state = Textures.GetSlotState(claim.Slot);
+#if FRT_WITH_DEV_TOOLS
+		if (!state.bPublished && state.Srv != rhi::InvalidDescriptorIndex)
+		{
+			// Unpublished and answering an SRV: the generated checker of a texture whose GPU writes failed (decision 18). The
+			// pool's line named the texture; this one names who claims it, once per (texture, material, slot).
+			const uint64 key = (claim.Id.Value * 31u) ^ (reinterpret_cast<uintptr_t>(&Material) * 7u) ^ slot;
+			if (FailedClaimLogged.insert(key).second)
+			{
+				log::Error(log::Assets, "texture {}, whose GPU writes failed, is claimed by material '{}' for {} (a {} slot): it renders the checker",
+					table->GetDebugName(claim.Slot), Material.Name, assets::MaterialTextureSlots[slot].Path,
+					assets::GetTextureColorSpaceName(claim.Space));
+			}
+			continue;
+		}
+#endif
+		if (!state.bPublished)
 		{
 			continue;
 		}
@@ -1125,7 +1158,7 @@ uint32 CGpuScene::EnsureMaterial (const SMaterial* Material, bool& bOutChanged)
 			bOutChanged = true;
 		}
 		entry.Epoch = Textures.GetResidencyEpoch();
-		CheckClaimSpaces(*Material, entry);
+		ReportClaims(*Material, entry);
 	}
 	return entry.Index;
 }
@@ -1218,15 +1251,7 @@ bool CGpuScene::Update (CRenderContext& Context)
 				break;
 			}
 		}
-		// Decision 12 (b): a material entry no instance drew for 600 Updates (the models' rule above) releases its texture
-		// claims, so their textures are Cached and evictable; its row keeps its SRVs, which nothing samples meanwhile.
-		for (auto& [material, entry] : MaterialEntries)
-		{
-			if (entry.bClaimed && FrameNumber > entry.EnsuredUpdate + 600u)
-			{
-				ReleaseClaims(entry);
-			}
-		}
+		ReleaseUndrawnClaims();
 	}
 
 	// Geometry table: one contiguous range per model, ordered deterministically by first use.

@@ -17,13 +17,24 @@
 // - the GPU scene's regression check (CGpuScene::CheckMaterialEntries, decision 24; dev builds) compares the entries of
 //   the bridge's live materials that the checked Update drew and counts the others as undrawn: a material no longer drawn
 //   that reloads leaves it clean, and a drawn material with a wrong table row fails it (not in Headless, which has no GPU
-//   scene).
+//   scene);
+// - the GPU scene's texture claims (M8 decisions 10, 12, 13; dev builds, not Headless; over the streamable manager's test
+//   world, the real frt.Texture loader and the GpuTextures pool on the fake device): a material entry re-claimed across 10
+//   alternating Version changes holds exactly one request per claimed slot, each claimed texture slot's public ref count
+//   equals the entries claiming it, and each superseded slot goes Cached; once published, the row's index is the pool's
+//   SRV, CheckTextureClaims finds every drawn entry current and a spoiled row stale; a slot with no claim (a decided null,
+//   an empty default) answers no SRV and white; an entry undrawn for 600 Updates releases its claims (Cached), and drawn
+//   again takes the same id silently, its row unchanged; a caller default string is claimed by its mount path, its
+//   `variant:<slot space>` first (decision 26), and one that resolved to nothing (one Info line) is claimed in the first
+//   Update after its image's record appears (decision 10's retry; WatchedReloadTest has the watcher's half of reloads).
 // Each test installs its own bridge (a scoped one, or the stage's); none is left installed. The bridge's unit cases run in
 // every configuration (it is compiled into Release); the stage's need the dev pipeline.
 #include <gtest/gtest.h>
 
 #include "TestCommon.h"
 
+#include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <initializer_list>
 #include <memory>
@@ -43,6 +54,20 @@
 #include "Reflect/TypeRegistry.h"
 
 #if FRT_WITH_DEV_TOOLS && !defined(FRT_HEADLESS)
+#include <chrono>
+#include <optional>
+#include <thread>
+
+#include "Assets/Runtime/FakeCatalog.h"
+#include "Graphics/FakeTextureDevice.h"
+
+#include "EnginePaths.h"
+#include "Assets/Discovery/Mounts.h"
+#include "Assets/Manager/AssetManager.h"
+#include "Assets/Runtime/SlotTable.h"
+#include "Assets/Types/TextureType.h"
+#include "Graphics/Render/RenderContext.h"
+#include "Graphics/Render/RHI/RHIConstants.h"
 #include "Graphics/Render/Scene/GpuScene.h"
 #endif
 
@@ -307,22 +332,30 @@ TEST(MaterialBridgeTest, ThePlaceholderOfAMaterialSlotHasTheGpuScenesSlotZeroRow
 namespace frt::test
 {
 // The fixture CGpuScene befriends (Graphics/Render/Scene/GpuScene.h): an Update's work on the material entries without a
-// device, in Update's order - the next update number, slot 0 while the table is empty, EnsureMaterial for each drawn
-// material in the table's two passes (the second only when the first dirtied the table), the table's upload clearing the
-// dirty flag - then the check a requested Update runs as its last step. Drawn materials have no texture, so no texture
-// request reaches the scene's (uninitialized) texture manager.
+// device, in Update's order - the next update number, a table dirtied by the pool's publications (M8 decision 13), slot 0
+// while the table is empty, EnsureMaterial for each drawn material in the table's two passes (the second only when the
+// first dirtied the table), the undrawn entries' claims released (decision 12 (b)), the table's upload clearing the dirty
+// flag - then the check a requested Update runs as its last step. With no asset manager set, no texture claim is taken; a
+// test that wants claims gives the scene's pool a device side (InitTextures) and sets one (CGpuScene::SetAssets). Changed
+// is whether the Update changed what the scene shows (Update's return).
 class CGpuSceneTestAccess
 {
 public:
-	static graphics::CGpuScene::SMaterialEntriesCheck Update (graphics::CGpuScene& Scene, std::initializer_list<const SMaterial*> Drawn)
+	static graphics::CGpuScene::SMaterialEntriesCheck Update (graphics::CGpuScene& Scene, std::initializer_list<const SMaterial*> Drawn,
+		bool* Changed = nullptr)
 	{
 		++Scene.FrameNumber;
 		Scene.bMaterialVersionChanged = false;
+		bool bChanged = false;
+		if (Scene.Textures.TakePublishedCount() > 0u)
+		{
+			Scene.bMaterialTableDirty = true;
+			bChanged = true;
+		}
 		if (Scene.MaterialTable.empty())
 		{
 			Scene.MaterialTable.push_back({});
 		}
-		bool bChanged = false;
 		for (uint32 pass = 0u; pass < 2u; ++pass)
 		{
 			for (const SMaterial* material : Drawn)
@@ -334,7 +367,13 @@ public:
 				break;
 			}
 		}
+		Scene.ReleaseUndrawnClaims();
+		bChanged = bChanged || Scene.bMaterialTableDirty;
 		Scene.bMaterialTableDirty = false;
+		if (Changed != nullptr)
+		{
+			*Changed = bChanged;
+		}
 		return Scene.CheckMaterialEntries();
 	}
 
@@ -342,6 +381,23 @@ public:
 	static gpu::SMaterialData& TableRow (graphics::CGpuScene& Scene, const SMaterial& Material)
 	{
 		return Scene.MaterialTable[Scene.MaterialEntries.at(&Material).Index];
+	}
+
+	// The scene's GpuTextures pool over DeviceOps (Core-Test's fake) instead of the renderer's nvrhi device side.
+	static void InitTextures (graphics::CGpuScene& Scene, graphics::ITextureDeviceOps& DeviceOps)
+	{
+		Scene.Textures.Initialize(DeviceOps);
+	}
+
+	// Material's entry's claim of texture slot Slot (0 base colour, 1 normal, 2 metallic-roughness, 3 emissive).
+	static assets::HAsset ClaimSlot (const graphics::CGpuScene& Scene, const SMaterial& Material, uint32 Slot)
+	{
+		return Scene.MaterialEntries.at(&Material).Claims[Slot].Slot;
+	}
+
+	static DirectX::XMFLOAT4 Average (const graphics::CGpuScene& Scene, const SMaterial& Material, uint32 Slot)
+	{
+		return Scene.GetTextureAverage(&Material, Slot);
 	}
 };
 }
@@ -395,6 +451,304 @@ TEST(MaterialBridgeTest, TheGpuScenesEntriesCheckLeavesAnUndrawnReloadedMaterial
 	EXPECT_EQ(check.Undrawn, 0u);
 	EXPECT_EQ(check.Mismatched, 0u) << check.FirstMismatch.CStr();
 	EXPECT_EQ(CGpuSceneTestAccess::TableRow(scene, *dropped).Roughness, 0.25f);
+}
+
+
+namespace
+{
+constexpr double ClaimWaitSeconds = 10.0;
+
+uint32 CountLines (const test::CLogCapture& Capture, FStringView Text)
+{
+	return static_cast<uint32>(std::count_if(Capture.GetEntries().begin(), Capture.GetEntries().end(),
+		[&] (const test::CLogCapture::SEntry& Entry) { return Entry.Line.Contains(Text); }));
+}
+
+FString DescribeLines (const test::CLogCapture& Capture)
+{
+	FString text;
+	for (const test::CLogCapture::SEntry& entry : Capture.GetEntries())
+	{
+		text += entry.Line;
+	}
+	return text;
+}
+
+/**
+ * The GPU scene as the renderer attaches it (M8 decisions 5, 10), over the streamable manager's test world: frt.Texture
+ * registered, the scene's GpuTextures pool on the fake device registered with the manager, attached to its dispatcher and
+ * installed; a scoped material bridge; an asset manager over the world's catalog set on the scene. Frame() is one engine
+ * frame: the full Pump, the GPU tick, then the scene's material work for the drawn materials (CGpuSceneTestAccess::Update).
+ * The destructor is the renderer's detach: the claims dropped, the drain, the pump until idle, unregistered, released.
+ */
+class CClaimWorld
+{
+public:
+	CClaimWorld ()
+		: World(MakeDesc())
+	{
+		TextureIndex = World.Types.Registry.Register(assets::GetTextureAssetType().GetInfo());
+		test::CGpuSceneTestAccess::InitTextures(Scene, Device);
+		Engine().RegisterPool(Scene.GetTextures());
+		Engine().AttachGpuDevice(&DeviceToken);
+		Scene.GetTextures().Attach(Engine().GetIoDispatcher(), assets::SGpuResidencyDesc {});
+		Installed.emplace(Scene.GetTextures());
+		Render.ExternalWaits = &Waits;
+		assets::SAssetManagerDesc front;
+		front.Catalog = &World.Catalog;
+		front.Streamable = &World.Get();
+		Assets = std::make_unique<assets::CAssetManager>(front);
+		Scene.SetAssets(Assets.get());
+	}
+
+	~CClaimWorld ()
+	{
+		Scene.ReleaseAssetClaims();
+		Scene.SetAssets(nullptr);
+		(void)Scene.GetTextures().DrainForDetach(ClaimWaitSeconds);
+		(void)World.Get().PumpUntil([&] { return World.Get().IsIdle(); }, ClaimWaitSeconds, assets::EPumpScope::Frame);
+		Engine().UnregisterPool(Scene.GetTextures());
+		Installed.reset();
+		Scene.GetTextures().ReleaseAll();
+		Engine().AttachGpuDevice(nullptr);
+		Assets.reset();
+	}
+
+	CClaimWorld (const CClaimWorld&) = delete;
+	CClaimWorld& operator= (const CClaimWorld&) = delete;
+
+	[[nodiscard]] assets::CStreamableManager::CEngineAccess Engine () { return test::CStreamableTestAccess::Engine(World.Get()); }
+
+	// Texture N: a 64x64 synthetic cooked texture in Space.
+	assets::SAssetId64 AddTexture (uint32 N, assets::ETextureColorSpace Space = assets::ETextureColorSpace::Srgb)
+	{
+		const assets::SAssetId64 id = test::TestId(N);
+		World.AddAsset(id, TextureIndex, test::MakeSyntheticTexture(64u, 64u, 0u, Space, N).GetChunkTexts());
+		return id;
+	}
+
+	// Material Id deciding its albedo texture (null: decides none), through the bridge as a Finalize applies it (Version + 1).
+	const SMaterial* SetAlbedo (assets::SAssetId64 Id, assets::SAssetId64 Albedo)
+	{
+		SMaterialData data;
+		data.Albedo.Texture.Id = Albedo;
+		return Bridge->ApplyAsset(Id, data, GetMaterialLeafBit(EMaterialLeaf::AlbedoTexture), {}).GetRawIgnoringLifetime();
+	}
+
+	graphics::CGpuScene::SMaterialEntriesCheck Frame (std::initializer_list<const SMaterial*> Drawn, bool* Changed = nullptr)
+	{
+		World.Pump();
+		Engine().TickGpu(Render);
+		Waits.clear();
+		return test::CGpuSceneTestAccess::Update(Scene, Drawn, Changed);
+	}
+
+	// Frames drawing Drawn until Done holds; false after ClaimWaitSeconds.
+	bool FramesUntil (std::initializer_list<const SMaterial*> Drawn, TFunctionRef<bool ()> Done)
+	{
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(ClaimWaitSeconds);
+		while (!Done())
+		{
+			if (std::chrono::steady_clock::now() > deadline)
+			{
+				return false;
+			}
+			(void)Frame(Drawn);
+			std::this_thread::yield();
+		}
+		return true;
+	}
+
+	[[nodiscard]] uint32 PublicCount (assets::HAsset Slot) const { return World.CountOf(Slot, assets::ESlotCount::Public); }
+	[[nodiscard]] assets::EAssetState StateOf (assets::HAsset Slot) const { return World.StateOf(Slot); }
+	[[nodiscard]] uint32 OpenRequests () { return World.Get().GetStats().Requests; }
+	[[nodiscard]] bool Published (assets::HAsset Slot) const { return Scene.GetTextures().GetSlotState(Slot).bPublished; }
+
+	static test::SStreamableWorldDesc MakeDesc ()
+	{
+		test::SStreamableWorldDesc desc;
+		desc.Name = "Claims";
+		return desc;
+	}
+
+	test::CStreamableTestWorld World;
+	test::CFakeTextureDevice Device;
+	assets::CScopedMaterialBridge Bridge;
+	std::unique_ptr<assets::CAssetManager> Assets;
+	graphics::CGpuScene Scene;
+	std::optional<assets::CScopedTexturePool> Installed;
+	graphics::CRenderContext Render;
+	std::vector<platform::SNativeFence> Waits;
+	assets::EAssetTypeIndex TextureIndex = assets::EAssetTypeIndex::Invalid;
+	int DeviceToken = 0;
+};
+}
+
+// M8 decisions 10 and 12 (a): a material entry re-claimed after each of 10 Version changes that alternate its albedo between
+// two textures holds exactly one request (its one claimed slot), the claimed texture slot's public ref count is the number
+// of entries claiming it (2 while a second material shares it), and the superseded slot goes Cached, still resident. Once
+// published, the row's base colour index is the pool's SRV and CheckTextureClaims finds the drawn entries current; a row
+// spoiled as a missed write would leave it is stale.
+TEST(MaterialBridgeTest, AnEntryReClaimedAcrossVersionChangesHoldsOneRequestPerSlotAndItsSupersededTexturesGoCached)
+{
+	FRT_TEST_MEMORY_POOL();
+	CClaimWorld world;
+	const assets::SAssetId64 a = world.AddTexture(101u);
+	const assets::SAssetId64 b = world.AddTexture(102u);
+	const SMaterial* moss = world.SetAlbedo(Id(1u), a);
+	const SMaterial* stone = world.SetAlbedo(Id(2u), a);   // shares A until the end
+	ASSERT_TRUE(moss != nullptr && stone != nullptr);
+	(void)world.Frame({ moss, stone });
+	const assets::HAsset slotA = test::CGpuSceneTestAccess::ClaimSlot(world.Scene, *moss, 0u);
+	ASSERT_TRUE(slotA.IsValid());
+	EXPECT_EQ(test::CGpuSceneTestAccess::ClaimSlot(world.Scene, *stone, 0u), slotA) << "one texture, one slot";
+	EXPECT_EQ(world.PublicCount(slotA), 2u) << "two entries claim it";
+	EXPECT_EQ(world.OpenRequests(), 2u) << "one request per entry's claimed slot";
+	ASSERT_TRUE(world.FramesUntil({ moss, stone }, [&] { return world.Published(slotA); }));
+
+	assets::HAsset slotB;
+	for (uint32 change = 0u; change < 10u; ++change)
+	{
+		const bool bToB = change % 2u == 0u;
+		const uint32 version = moss->Version;
+		ASSERT_EQ(world.SetAlbedo(Id(1u), bToB ? b : a), moss) << "the bridge keeps one live object";
+		ASSERT_EQ(moss->Version, version + 1u);
+		(void)world.Frame({ moss, stone });
+		const assets::HAsset now = test::CGpuSceneTestAccess::ClaimSlot(world.Scene, *moss, 0u);
+		if (bToB)
+		{
+			slotB = now;
+		}
+		EXPECT_EQ(now, bToB ? slotB : slotA) << "change " << change;
+		EXPECT_EQ(world.OpenRequests(), 2u) << "change " << change << ": still one request per entry's claimed slot";
+		EXPECT_EQ(world.PublicCount(slotA), bToB ? 1u : 2u) << "change " << change;
+		ASSERT_TRUE(world.FramesUntil({ moss, stone }, [&] { return world.Published(now); })) << "change " << change;
+		if (bToB)
+		{
+			EXPECT_EQ(world.StateOf(slotA), assets::EAssetState::Ready) << "the other entry still claims A";
+		}
+		else
+		{
+			// The superseded texture: released after the new claim was taken, Cached by the next Pump, still resident.
+			(void)world.Frame({ moss, stone });
+			EXPECT_EQ(world.PublicCount(slotB), 0u) << "change " << change;
+			EXPECT_EQ(world.StateOf(slotB), assets::EAssetState::Cached) << "change " << change;
+			EXPECT_TRUE(world.Published(slotB)) << "a claim released to Cached keeps its resource";
+		}
+	}
+	const uint32 srv = world.Scene.GetTextures().GetSrv(slotA);
+	ASSERT_NE(srv, graphics::rhi::InvalidDescriptorIndex);
+	EXPECT_EQ(test::CGpuSceneTestAccess::TableRow(world.Scene, *moss).BaseColorTexture, srv) << "the row follows the residency";
+	graphics::CGpuScene::STextureClaimsCheck check = world.Scene.CheckTextureClaims();
+	EXPECT_EQ(check.Checked, 2u);
+	EXPECT_EQ(check.Stale, 0u) << check.FirstStale.CStr();
+	test::CGpuSceneTestAccess::TableRow(world.Scene, *moss).BaseColorTexture = graphics::rhi::InvalidDescriptorIndex;
+	check = world.Scene.CheckTextureClaims();
+	EXPECT_EQ(check.Stale, 1u) << "a spoiled row";
+	EXPECT_TRUE(check.FirstStale.Contains("albedo.texture")) << check.FirstStale.CStr();
+}
+
+// M8 decisions 10 and 14: a slot with no claim - a decided null, and an empty default string - holds a null HAsset, which
+// answers no SRV and white (the factors render, and emissive power and the raster energy multiply by 1).
+TEST(MaterialBridgeTest, ASlotWithNoClaimAnswersNoSrvAndWhite)
+{
+	FRT_TEST_MEMORY_POOL();
+	CClaimWorld world;
+	const SMaterial* bare = world.SetAlbedo(Id(1u), {});
+	(void)world.Frame({ bare });
+	for (uint32 slot = 0u; slot < 4u; ++slot)
+	{
+		EXPECT_FALSE(test::CGpuSceneTestAccess::ClaimSlot(world.Scene, *bare, slot).IsValid()) << "slot " << slot;
+		const DirectX::XMFLOAT4 average = test::CGpuSceneTestAccess::Average(world.Scene, *bare, slot);
+		EXPECT_TRUE(average.x == 1.0f && average.y == 1.0f && average.z == 1.0f && average.w == 1.0f) << "slot " << slot;
+	}
+	const gpu::SMaterialData& row = test::CGpuSceneTestAccess::TableRow(world.Scene, *bare);
+	EXPECT_EQ(row.BaseColorTexture, graphics::rhi::InvalidDescriptorIndex);
+	EXPECT_EQ(row.NormalTexture, graphics::rhi::InvalidDescriptorIndex);
+	EXPECT_EQ(row.MetallicRoughnessTexture, graphics::rhi::InvalidDescriptorIndex);
+	EXPECT_EQ(row.EmissiveTexture, graphics::rhi::InvalidDescriptorIndex);
+	EXPECT_EQ(world.OpenRequests(), 0u) << "nothing claimed";
+}
+
+// M8 decision 12 (b): an entry no Update drew for 600 Updates releases its claims (its texture Cached, still resident), and
+// drawn again takes the same id again silently: the row is unchanged and the Update changes nothing.
+TEST(MaterialBridgeTest, AnEntryUndrawnFor600UpdatesReleasesItsClaimsAndDrawnAgainTakesThemSilently)
+{
+	FRT_TEST_MEMORY_POOL();
+	CClaimWorld world;
+	const assets::SAssetId64 a = world.AddTexture(101u);
+	const SMaterial* moss = world.SetAlbedo(Id(1u), a);
+	(void)world.Frame({ moss });
+	const assets::HAsset slot = test::CGpuSceneTestAccess::ClaimSlot(world.Scene, *moss, 0u);
+	ASSERT_TRUE(world.FramesUntil({ moss }, [&] { return world.Published(slot); }));
+	(void)world.Frame({ moss });
+	const gpu::SMaterialData before = test::CGpuSceneTestAccess::TableRow(world.Scene, *moss);
+	ASSERT_EQ(before.BaseColorTexture, world.Scene.GetTextures().GetSrv(slot));
+	const uint64 epoch = world.Scene.GetTextures().GetResidencyEpoch();
+	for (uint32 frame = 0u; frame < 600u; ++frame)
+	{
+		(void)world.Frame({});
+	}
+	EXPECT_EQ(world.OpenRequests(), 1u) << "600 undrawn Updates keep the claim";
+	(void)world.Frame({});
+	EXPECT_EQ(world.OpenRequests(), 0u) << "the 601st releases it";
+	(void)world.Frame({});
+	EXPECT_EQ(world.StateOf(slot), assets::EAssetState::Cached);
+	EXPECT_TRUE(world.Published(slot)) << "Cached, still resident";
+	EXPECT_EQ(world.Scene.GetTextures().GetResidencyEpoch(), epoch) << "a claim released to Cached moves no epoch (decision 13)";
+	bool bChanged = true;
+	(void)world.Frame({ moss }, &bChanged);
+	EXPECT_FALSE(bChanged) << "the same id again, silently";
+	EXPECT_EQ(test::CGpuSceneTestAccess::ClaimSlot(world.Scene, *moss, 0u), slot);
+	EXPECT_EQ(world.OpenRequests(), 1u);
+	EXPECT_EQ(std::memcmp(&before, &test::CGpuSceneTestAccess::TableRow(world.Scene, *moss), sizeof(before)), 0) << "its row unchanged";
+}
+
+// M8 decisions 10 and 26 for a caller default (a material the bridge does not hold): its strings are claimed by their mount
+// paths - the package mount table maps <root>/Content to /Project, the fake catalog names each record by its path - a Normal
+// slot's `#variant:Normal` before the image itself, the base colour's image itself (it has no Srgb variant); a string that
+// resolves to nothing claims nothing and logs one Info line, and is claimed in the first Update after its record appears.
+TEST(MaterialBridgeTest, ADefaultStringIsClaimedByItsMountPathItsVariantFirstAndOneThatResolvedToNothingOnceItsImageAppears)
+{
+	FRT_TEST_MEMORY_POOL();
+	CClaimWorld world;
+	const std::filesystem::path root = std::filesystem::temp_directory_path() / FStringView("FRT Пакет 包").ToPath();
+	const auto mounts = std::make_shared<const assets::CMountTable>(assets::CMountTable::ForPackage(root / "Engine" / "Content", root / "Content"));
+	const std::shared_ptr<const assets::CMountTable> previous = paths::GetMountTable();
+	paths::SetMountTable(mounts);
+	struct SRestore
+	{
+		std::shared_ptr<const assets::CMountTable> Previous;
+		~SRestore () { paths::SetMountTable(Previous); }
+	} restore { previous };
+
+	// Brick.png in its own space (Srgb) and as variant:Normal; Moss.png not yet.
+	const assets::SAssetId64 brick = world.AddTexture(201u);
+	const assets::SAssetId64 brickNormal = world.AddTexture(202u, assets::ETextureColorSpace::Normal);
+	world.World.Catalog.Add(brick, world.TextureIndex, reflect::InvalidTypeId, "/Project/Textures/Brick.png");
+	world.World.Catalog.Add(brickNormal, world.TextureIndex, reflect::InvalidTypeId, "/Project/Textures/Brick.png#variant:Normal");
+	SMaterial caller;
+	caller.BaseColorTexturePath = FString::FromPath(root / "Content" / "Textures" / "Brick.png");
+	caller.NormalTexturePath = caller.BaseColorTexturePath;
+	caller.EmissiveTexturePath = FString::FromPath(root / "Content" / "Textures" / "Moss.png");
+	test::CLogCapture capture;
+	(void)world.Frame({ &caller });
+	const auto idOf = [&] (uint32 Slot) { return assets::CSlotTable::GetCurrent()->GetId64(test::CGpuSceneTestAccess::ClaimSlot(world.Scene, caller, Slot)); };
+	EXPECT_EQ(idOf(0u), brick) << "the base colour: the image (no Srgb variant)";
+	EXPECT_EQ(idOf(1u), brickNormal) << "the normal slot: its variant:Normal first";
+	EXPECT_FALSE(test::CGpuSceneTestAccess::ClaimSlot(world.Scene, caller, 3u).IsValid()) << "Moss.png resolves to nothing";
+	EXPECT_EQ(CountLines(capture, "/Project/Textures/Moss.png"), 1u) << DescribeLines(capture).CStr();
+	(void)world.Frame({ &caller });
+	EXPECT_EQ(CountLines(capture, "/Project/Textures/Moss.png"), 1u) << "once per path";
+
+	// The image appears (a registry delta in a host): the next Update claims it.
+	const assets::SAssetId64 moss = world.AddTexture(203u);
+	world.World.Catalog.Add(moss, world.TextureIndex, reflect::InvalidTypeId, "/Project/Textures/Moss.png");
+	bool bChanged = false;
+	(void)world.Frame({ &caller }, &bChanged);
+	EXPECT_EQ(idOf(3u), moss) << "claimed once its record appeared";
+	EXPECT_TRUE(bChanged);
+	EXPECT_EQ(world.OpenRequests(), 3u);
 }
 #endif
 

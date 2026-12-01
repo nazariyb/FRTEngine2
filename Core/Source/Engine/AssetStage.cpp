@@ -110,9 +110,12 @@ struct CAssetStage::SImpl
 	// The leak report's lines already logged (the exit barrier's, in dev): ShutDown's report repeats none of them.
 	std::unordered_set<FString> ReportedLeaks;
 
-	// The idle line (NoteWorldBuilt): the distinct ids published since StartUp, with their kinds, kept until it is logged.
+	// The idle line (NoteWorldBuilt): the distinct ids published since StartUp, with their kinds, kept until it is logged;
+	// the full Pumps since it was armed (the first is never the line's: M8's textures are claimed by the renderer's first
+	// frame after BuildWorld, which comes after that Pump).
 	bool bIdleLineArmed = false;
 	bool bIdleLineLogged = false;
+	uint32 PumpsSinceArmed = 0u;
 	std::unordered_map<uint64, assets::EAssetTypeIndex> Published;
 
 	// Decision 25's transient builds (UpdateTransientBuilds), by the document's main id.
@@ -735,7 +738,7 @@ void CAssetStage::Pump (uint64 Frame)
 		return;
 	}
 	s.NotePublished();
-	if (s.bIdleLineArmed && s.Assets->IsIdle())
+	if (s.bIdleLineArmed && ++s.PumpsSinceArmed > 1u && s.Assets->IsIdle())
 	{
 		uint32 data = 0u;
 		uint32 raw = 0u;

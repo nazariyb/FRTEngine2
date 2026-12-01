@@ -353,10 +353,16 @@ private:
 	// unchanged id is the same slot and stays resident).
 	void TakeClaims (const SMaterial& Material, SMaterialEntry& Entry);
 	static void ReleaseClaims (SMaterialEntry& Entry);
+	// Decision 12 (b): every entry undrawn for UndrawnClaimFrames Updates releases its claims (Update, after the materials).
+	void ReleaseUndrawnClaims ();
+	static constexpr uint64 UndrawnClaimFrames = 600u;
 	// Each claim whose default string did not resolve tries again; true when one now claims a texture.
 	bool RetryUnresolved (SMaterialEntry& Entry);
-	// Decision 28 at run time: one MIG002 per (texture, slot space) whose published texture was built in another space.
-	void CheckClaimSpaces (const SMaterial& Material, const SMaterialEntry& Entry);
+	// What a row write (or an epoch move) shows of Entry's claims: decision 28 at run time - one MIG002 per (texture, slot
+	// space) whose published texture was built in another space - and in dev builds decision 18's referrer chain - once per
+	// (texture, material, slot), the claiming material and slot of a texture whose GPU writes failed (the pool's LOAD001
+	// line names the texture and its first requester; the dev checker it answers marks it failed).
+	void ReportClaims (const SMaterial& Material, const SMaterialEntry& Entry);
 	void WriteMaterialData (const SMaterial& Material, SMaterialEntry& Entry);
 	// The four texture indices of Entry's row: the pool's SRVs of its claims' slots.
 	void WriteTextureIndices (const SMaterialEntry& Entry, gpu::SMaterialData& Out) const;
@@ -385,6 +391,7 @@ private:
 	// pairs MIG002 named (decision 28).
 	mutable std::unordered_set<FString> UnresolvedLogged;
 	std::unordered_set<uint64> SpaceMismatchLogged;
+	std::unordered_set<uint64> FailedClaimLogged;   // dev: the (texture, material, slot) referrer lines logged
 
 	// Frame description.
 	std::vector<SSceneInstance> FrameInstances;
