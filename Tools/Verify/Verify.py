@@ -120,7 +120,7 @@ script, behind FRT.bat verify (Premake/tools.lua). A milestone branch merges onl
      payloads released and none leaked, and (M8) its textures from their cooked chunks (TEMPLATE_TEXTURES); each
      package's cook converted M8's BASE count plus its textures (BASE_COOKED, COOK_TEXTURES), the package holds no
      material source (no .frtmat.yml, no .frt of type frt.Material) and no source image under its Content/, and its
-     chunk files, texture bytes and size are printed (check_package_textures);
+     chunk files - one per converted asset, none besides - texture bytes and size are printed (check_package_textures);
   8. git status --porcelain is empty at the end: nothing it ran changed a tracked file.
 Every editor and game run of steps 5-7 also checks the asset stage's start-up line (CAssetStage, M6 piece K6): the
 hosts read through DirectStorage (piece D6b; before its backend, DIRECT_STORAGE_BACKEND, was in the tree, through
@@ -137,7 +137,8 @@ twice, bypassing the DDC, the outputs compared byte for byte: no BUILD002), Demo
 with -Ddc:Verify=100 (every DDC hit, shader or asset, built again and compared: no BUILD002; the build service's "[assets]
 ddc verify:" line checked at least the template's materials and textures) against their baselines, assets cook --verify of
 each template for both Win64 targets (two cooks from empty DDCs, byte-identical, the first's chunks read back against
-its DDC values: at least BASE_COOKED and COOK_TEXTURES assets), the determinism check once more over each template's
+its DDC values: exactly BASE_COOKED assets, and COOK_TEXTURES more for Win64-D3D12, so Demo's Win64-Headless cook proves a
+headless target converts no texture), the determinism check once more over each template's
 textures alone (their count printed), and HEADLESS_TEMPLATE packaged in
 Release-Headless (no Agility SDK, no shader compiler, no Engine/Content/Shaders, no texture chunk) running as step 7's
 packages do, its fonts left unread; and design 8.6's, 8.7's and 5.10's figures (M6 verification V13,
@@ -3088,7 +3089,8 @@ class Gate:
 
     def check_package_textures(self, output, name, cook):
         """M8 (decisions 29, 30; piece V8): a package's textures ship as cooked chunks. No source image (IMAGE_EXTENSIONS) is
-        under its Content/, whose chunk files (Content/Chunks/<aa>/<id>.chunk, one per cooked asset) are counted; the cook's
+        under its Content/, whose chunk files (Content/Chunks/<aa>/<id>.chunk, one per cooked asset) number exactly the assets
+        the cook converted; the cook's
         report (the project's Local/Cooked/<target>/Metadata/CookReport.json, which FRT.bat package's cook wrote) lists
         COOK_TEXTURES frt.Texture assets for a target with a renderer, each with its chunk file in the package, and none for
         a headless one, whose package then holds no texture chunk. Returns a detail text - the chunk files, the package's
@@ -3099,6 +3101,11 @@ class Gate:
             raise StepFailed(f'{len(images)} source image(s) under the package\'s Content/, e.g. {images[0]}: textures ship cooked')
         chunks = {path.stem.lower(): path for path in content.rglob('*.chunk') if path.is_file()}
         target = cook.group(2)
+        # One chunk file per asset the cook converted, and none besides: no chunk the report does not account for (a texture's
+        # in a headless package among them) ships.
+        if len(chunks) != int(cook.group(1)):
+            raise StepFailed(f'{len(chunks)} chunk file(s) under the package\'s Content/, not the {cook.group(1)} asset(s) the cook converted for '
+                             f'{target}')
         report_file = ROOT / 'Templates' / name / 'Local' / 'Cooked' / target / 'Metadata' / 'CookReport.json'
         try:
             report = json.loads(report_file.read_text(encoding='utf-8'))
@@ -3187,7 +3194,9 @@ class Gate:
         """FRT.bat assets cook --verify --target=Win64 over each template, in place and read-only (--ci): for each Win64
         target (COOK_TARGETS), two cooks, each from an empty DDC of its own, whose outputs - every chunk file, the cooked
         registry and the metadata - must be byte-identical (exit 1 and "difference" lines otherwise, both cooks kept in
-        Local/Cooked/<Target>.verify). Their times go into the timings: a cook from an empty DDC (M6 decision 47)."""
+        Local/Cooked/<Target>.verify). Their times go into the timings: a cook from an empty DDC (M6 decision 47). M8 (piece
+        V8): the first cook's assets read back against their DDC values number exactly BASE_COOKED plus, for a target with a
+        renderer, COOK_TEXTURES: a headless target converts no texture (decision 34)."""
         found = []
         for name in TEMPLATES:
             lines = self.assets_json(log, [FRT, 'assets', f'-Project=Templates/{name}', 'cook', '--verify', '--target=Win64', '--json',
@@ -3195,12 +3204,17 @@ class Gate:
             verified = {o.get('target'): o for o in lines if o.get('kind') == 'verify'}
             if sorted(verified) != sorted(COOK_TARGETS) or any(o.get('differences') or not o.get('files') for o in verified.values()):
                 raise StepFailed(f'{name}: {json.dumps(list(verified.values()) or lines[:2])[:200]}')
-            # M8 (decisions 2, 29; piece V8): each cook's assets, its textures among them for a target with a renderer, read back
-            # against the DDC values they came from: at least BASE_COOKED plus COOK_TEXTURES assets checked.
-            short = [f'{target} {o.get("assetsChecked")}' for target, o in verified.items()
-                     if (o.get('assetsChecked') or 0) < BASE_COOKED.get((name, target), 0) + (COOK_TEXTURES.get(name, 0) if target in TEXTURE_COOK_TARGETS else 0)]
-            if short:
-                raise StepFailed(f'{name}: fewer assets checked against their DDC values than BASE_COOKED and COOK_TEXTURES: {", ".join(short)}')
+            # M8 (decisions 2, 29, 34; piece V8): each cook's assets, its textures among them for a target with a renderer, read
+            # back against the DDC values they came from (CheckChunksAgainstDdc counts every cooked asset): exactly BASE_COOKED
+            # plus COOK_TEXTURES for a target with a renderer, and BASE_COOKED alone for a headless one - Demo's Win64-Headless
+            # cook is the gate's one cook of a template with textures for a target without a renderer, so it is what proves that
+            # such a cook converts none (the nightly's headless package is HEADLESS_TEMPLATE's, Blank's, which has none).
+            wrong = [f'{target} {o.get("assetsChecked")}, not {expected}' for target, o in verified.items()
+                     for expected in (BASE_COOKED.get((name, target), 0) + (COOK_TEXTURES.get(name, 0) if target in TEXTURE_COOK_TARGETS else 0),)
+                     if o.get('assetsChecked') != expected]
+            if wrong:
+                raise StepFailed(f'{name}: assets checked against their DDC values other than BASE_COOKED and, for '
+                                 f'{"/".join(TEXTURE_COOK_TARGETS)}, COOK_TEXTURES: {", ".join(wrong)}')
             for target, o in verified.items():
                 self.timings.append((f'cook --verify of {name} for {target} (two cooks from empty DDCs)',
                                      f'{o.get("milliseconds", 0) / 1000.0:.2f} s'))
