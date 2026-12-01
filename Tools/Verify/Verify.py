@@ -182,8 +182,7 @@ belong in the merge message.
   --steps=<p>         run only the mode's steps whose names these fnmatch patterns match (case-sensitive; comma-
                       separated, or the option given again), besides the generates, the builds and git status, which
                       always run; the others print "left out". For a change to some steps: run them, not the whole gate
-                      (a step that needs what a left-out one makes - a package, the shared DDC's earlier runs - finds out
-                      for itself)
+                      (a step that needs a package a left-out step makes prints "not run", never using an older one)
   --update-goldens    write the registry's golden dumps again (Core-Test/Assets/Golden) from FRT.bat assets
                       dump registry, show what changed, and run nothing else: for a commit that changes content
   --update-material-uses
@@ -811,6 +810,7 @@ class Gate:
         self.results = []    # (name, status, seconds, detail)
         self.timings = []    # (what, text)
         self.broken = set()  # what failed and so cannot be used: ('engine', config), (template, config)
+        self.left_out = set()  # what a step --steps left out would have made (step's Makes): not this run's, so not used
         self.gpu = None
         self.step_number = 0
         # (what, files, records, scan ms, BuildWorld wait ms) of every host start that logged its initial scan.
@@ -879,15 +879,21 @@ class Gate:
         it is one of ALWAYS_RUN."""
         return not self.only or any(fnmatch.fnmatchcase(name, pattern) for pattern in (*self.only, *self.ALWAYS_RUN))
 
-    def step(self, name, function, *arguments, needs=()):
-        """Runs Function(log, *Arguments), which returns a detail text or raises StepFailed. A step --steps leaves out
-        reports "left out" and counts as done: a later step that needs what it makes finds out for itself."""
+    def step(self, name, function, *arguments, needs=(), makes=()):
+        """Runs Function(log, *Arguments), which returns a detail text or raises StepFailed; returns whether it ran and
+        passed. Makes: what it makes that later steps' Needs name (a package: (template, config)). A step that fails or does
+        not run puts it into broken; one --steps leaves out reports "left out" and puts it into left_out. A step that needs
+        either reports "not run" rather than use what an earlier run of verify left behind (a package in the package root,
+        which no run empties)."""
         if not self.selected(name):
             self.report(name, 'left out', None, '--steps')
-            return True
-        missing = [what for what in needs if what in self.broken]
+            self.left_out.update(makes)
+            return False
+        missing = [what for what in needs if what in self.broken or what in self.left_out]
         if missing:
-            self.report(name, 'not run', None, 'needs ' + ', '.join(' '.join(what) for what in missing))
+            self.report(name, 'not run', None, 'needs ' + ', '.join(' '.join(what) + (' (left out)' if what in self.left_out else '')
+                                                                   for what in missing))
+            self.broken.update(makes)
             return False
         log = self.log_path(name)
         start = time.monotonic()
@@ -899,9 +905,11 @@ class Gate:
             self.report(name, 'FAILED', time.monotonic() - start, str(failure))
             if log.exists():
                 print(f'           log: {log}')
+            self.broken.update(makes)
             return False
         except Exception as error:   # a bug here, or the machine: the step fails, the gate goes on
             self.report(name, 'FAILED', time.monotonic() - start, f'{type(error).__name__}: {error}')
+            self.broken.update(makes)
             return False
 
     def skip(self, name, why):
@@ -3344,8 +3352,7 @@ class Gate:
             self.step(f'headless data load, {HEADLESS_TEMPLATE} ({HEADLESS_CONFIG})', self.headless_data_load, HEADLESS_TEMPLATE,
                       HEADLESS_CONFIG, needs=[('engine', HEADLESS_CONFIG), (HEADLESS_TEMPLATE, HEADLESS_CONFIG)])
             for name in TEMPLATES:
-                if not self.step(f'package {name} (Release)', self.package, name, needs=[('generate', name)]):
-                    self.broken.add((name, 'Release'))
+                self.step(f'package {name} (Release)', self.package, name, needs=[('generate', name)], makes=[(name, 'Release')])
             self.captures('Release')
             for name in TEMPLATES:
                 self.step(f'packaged smoke run, {name} (Release)', self.packaged_smoke, name, 'Release-Default', needs=[(name, 'Release')])
@@ -3357,9 +3364,8 @@ class Gate:
                 self.step(f'captures with -Ddc:Verify=100 ({config})', self.ddc_verify_captures, config,
                           needs=[('engine', config), *((name, config) for name in CAPTURED_IN_PLACE)])
             self.step('assets cook --verify', self.cook_verify, needs=[('engine', 'Development'), *templates_built])
-            if not self.step(f'package {HEADLESS_TEMPLATE} (Release-Headless)', self.package, HEADLESS_TEMPLATE, 'Release-Headless',
-                             needs=[('generate', HEADLESS_TEMPLATE)]):
-                self.broken.add((HEADLESS_TEMPLATE, 'Release-Headless'))
+            self.step(f'package {HEADLESS_TEMPLATE} (Release-Headless)', self.package, HEADLESS_TEMPLATE, 'Release-Headless',
+                      needs=[('generate', HEADLESS_TEMPLATE)], makes=[(HEADLESS_TEMPLATE, 'Release-Headless')])
             self.step(f'packaged smoke run, {HEADLESS_TEMPLATE} (Release-Headless)', self.packaged_smoke, HEADLESS_TEMPLATE,
                       'Release-Headless', needs=[(HEADLESS_TEMPLATE, 'Release-Headless')])
             self.step('10k data assets and the 10k mount (Development, design targets)', self.design_targets,
