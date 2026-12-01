@@ -182,7 +182,9 @@ belong in the merge message.
   --steps=<p>         run only the mode's steps whose names these fnmatch patterns match (case-sensitive; comma-
                       separated, or the option given again), besides the generates, the builds and git status, which
                       always run; the others print "left out". For a change to some steps: run them, not the whole gate
-                      (a step that needs a package a left-out step makes prints "not run", never using an older one).
+                      (a step that needs a package a left-out step makes prints "not run", never using an older one; an
+                      in-place run after a scratch copy's, the headless host's or a package's run over the shared DDC,
+                      with no in-place run of its template before them, takes what it finds there as unknown).
                       Not with --record-baselines (it would record some captures and delete the others' baselines),
                       --update-goldens or --update-material-uses
   --update-goldens    write the registry's golden dumps again (Core-Test/Assets/Golden) from FRT.bat assets
@@ -823,7 +825,8 @@ class Gate:
         self.only = [pattern.strip() for value in (getattr(options, 'steps', None) or []) for pattern in value.split(',') if pattern.strip()]
         # M8 (piece V8): what each template's in-place runs find in the run's shared DDC (Last/DDC, emptied at the start):
         # 'empty' until one of its runs built its assets into it, 'warm' from then on, None once a run of it failed before
-        # its builds were checked (what that run left there is unknown). check_shared_ddc_builds reads and moves it.
+        # its builds were checked, or a run whose builds nothing compares with this state ran over it while it was 'empty'
+        # (note_untracked_ddc_run): what those left there is unknown. check_shared_ddc_builds reads and moves it.
         self.ddc_warmth = {name: 'empty' for name in TEMPLATES}
         # (what, seconds) of the last take_capture's run, for a pair that differs (empty_and_warm_ddc).
         self.last_capture_seconds = None
@@ -1749,7 +1752,8 @@ class Gate:
         describes. 'empty' (nothing of Name in it yet): at least the template's materials, data and textures run
         (template_builds) and at least its TEMPLATE_TEXTURES images decoded. 'warm' (a run of Name filled it): 0 run, 0 images
         decoded (no image is decoded at run time on a warm start), and at least template_builds DDC and state hits together.
-        None: unknown (an earlier run failed), nothing checked. Returns a detail text, or raises StepFailed."""
+        None: unknown (an earlier run failed, or note_untracked_ddc_run), nothing checked. Returns a detail text, or raises
+        StepFailed."""
         run_count, ddc_hits, state_hits, _, main_thread, decoded = self.build_counts(text, log)
         line = self.ASSETS_BUILDS_LINE.search(text).group(0)
         least = self.template_builds(name)
@@ -1764,7 +1768,8 @@ class Gate:
                 raise StepFailed(f'{line}: from a warm DDC, not 0 run, 0 images decoded and at least {least} DDC and state hits '
                                  f'(the materials, data and textures of {name}) (log: {log})')
             return f'warm: 0 run, 0 images decoded, {ddc_hits} DDC and {state_hits} state hits ({main_thread} on the main thread)'
-        return 'the state of the DDC unknown (an earlier run of the template failed)'
+        return ('the state of the DDC unknown (an earlier run of the template failed, or a scratch copy\'s, the headless host\'s or a cook\'s '
+                'run built into it first)')
 
     def take_ddc_warmth(self, name):
         """The state of the run's shared DDC for Name (ddc_warmth) before one of its runs, which leaves it unknown until
@@ -1778,6 +1783,15 @@ class Gate:
         detail = self.check_builds_from(warmth, name, text, log)
         self.ddc_warmth[name] = 'warm'
         return detail
+
+    def note_untracked_ddc_run(self, name):
+        """Before a run over the shared DDC that loads or cooks Name and whose builds check_builds_from does not judge - the
+        scratch copies' (their build keys are the template's: no key depends on where the template lies), the headless host's, a
+        package's cook: it may build some or all of Name's values into the DDC, so a DDC still 'empty' for Name becomes unknown
+        (None) for the next tracked run; a 'warm' one stays warm. In the full gate's order the tracked in-place smokes come
+        first and nothing changes; under --steps a tracked run after such a step no longer expects an empty DDC."""
+        if self.ddc_warmth.get(name) == 'empty':
+            self.ddc_warmth[name] = None
 
     # A host's game module loaded (CEngine): the line names the project's module, which a smoke run of the intended project must
     # show (without the template's module the editor falls back to the project manager's smoke, which also exits with 0).
@@ -2245,6 +2259,7 @@ class Gate:
         creates through Git, both files left untracked. Then the same copy without its .git, nothing generated or built
         again, through None. The copy is deleted when the step passes, and kept for a look when it fails."""
         env = self.env_for(log)
+        self.note_untracked_ddc_run(SCRATCH_TEMPLATE)   # the copy's runs build into the shared DDC
         project_dir, project, shaders, retries = self.scratch_copy(log, env, config, SCRATCH_TEMPLATE)
         root = self.scratch_root
         output = self.run_dir / 'Smoke' / f'{SCRATCH_NAME}-{config}'
@@ -2343,6 +2358,7 @@ class Gate:
         world's set holds the scene, whose payloads the exit barrier releases with none leaked (DATA_SMOKE_CHECKS). A copy
         is deleted when its run passes, and kept for a look when it fails."""
         env = self.env_for(log)
+        self.note_untracked_ddc_run(DATA_SMOKE_TEMPLATE)   # the copies' runs build into the shared DDC
         details = []
         for provider in ('Git', 'None'):
             project_dir, project, shaders, retries = self.scratch_copy(log, env, config, DATA_SMOKE_TEMPLATE)
@@ -2955,6 +2971,7 @@ class Gate:
         if not exe.exists():
             raise StepFailed(f'no {exe}')
         project_dir = ROOT / 'Templates' / name
+        self.note_untracked_ddc_run(name)   # it builds Name's materials and data (no texture) into the shared DDC
         code, seconds = run([exe, f'-Project={project_dir / (name + ".frtproject")}', f'-Automation:ExitFrame={GAME_SMOKE_FRAMES}'],
                             log, cwd=project_dir, env=self.env_for(log), timeout=SMOKE_TIMEOUT)
         self.timings.append((f'headless launcher, {name} ({config})', f'{seconds:.1f} s'))
@@ -2991,6 +3008,7 @@ class Gate:
         project = ROOT / 'Templates' / name / f'{name}.frtproject'
         output = self.package_dir(name, config)
         headless = config.endswith('-Headless')
+        self.note_untracked_ddc_run(name)   # its cook builds into the shared DDC
         code, seconds = run([FRT, 'package', f'--project={project}', *([f'--config={config}'] if headless else []), f'--output={output}'],
                             log, cwd=ROOT, env=self.env_for(log), timeout=PACKAGE_TIMEOUT)
         self.timings.append((f'package {name} ({config if headless else "Release"}, build included)', f'{seconds:.1f} s'))
