@@ -6,7 +6,8 @@
 //   through its private /Engine registry; an id a file added after the scan creates fails once with LOAD001; Resolve
 //   answers a GUID constant, a path-only constant, a former path, Alias:Name and DataTable:T#Row with the same ids in dev
 //   mode and in cooked mode over a loose cook, and a stale path hint resolves by GUID and logs one line (decisions 4, 5);
-//   the [Assets] keys are read at StartUp (decision 38); IsIdle counts a registry quiesced mid-scan as done; LoadNow by
+//   the [Assets] keys are read at StartUp (decision 38; M8 decision 35's GPU keys reach SStreamableDesc::Gpu, and an
+//   IoStagingMB below 16 warns once where a GPU pool runs); IsIdle counts a registry quiesced mid-scan as done; LoadNow by
 //   text while the scan runs waits (a path for its record, a name for the scan) and an unknown name logs LOAD001 once;
 // - the UI's fonts (design §14.6): CFontSet reads the four fonts through ReadRaw in a loading phase (no gameplay sync
 //   load) and keeps no asset reference; a font that does not read is left out, a missing primary is ImGui's own font;
@@ -921,6 +922,41 @@ TEST_F(AssetStageTest, TheAssetsKeysSetTheCpuDataBudgetAndTheSyncLoadPolicy)
 		(void)World->Assets().LoadNowSlot(HeroRef);
 	}
 	EXPECT_EQ(CountLines(capture, "LOAD002"), 1u) << "inside a loading phase a synchronous load is no gameplay load: " << DescribeLines(capture).CStr();
+}
+
+// M8 decision 35: the GPU pools' [Assets] keys go into SStreamableDesc::Gpu as read (GetDesc, what CRenderer::AttachAssets
+// hands the GpuTextures pool), the code defaults without them, and a host with a GPU pool (not Headless) warns once when
+// IoStagingMB is below 16, naming the key.
+TEST_F(AssetStageTest, TheGpuPoolKeysReachTheStreamableDescAndAnIoStagingBelowSixteenWarnsOnce)
+{
+	World->Config.SetOverride("Assets", "UploadBudgetMB", "1");
+	World->Config.SetOverride("Assets", "DeterministicGpuBudgetMB", "1024");
+	World->Config.SetOverride("Assets", "GpuTextureShare", "0.5");
+	World->Config.SetOverride("Assets", "IoStagingMB", "8");
+	test::CLogCapture capture;
+	Start();
+	const SGpuResidencyDesc& gpu = World->Manager().GetDesc().Gpu;
+	EXPECT_EQ(gpu.UploadBudgetMB, 1u);
+	EXPECT_EQ(gpu.DeterministicGpuBudgetMB, 1024u);
+	EXPECT_EQ(gpu.GpuTextureShare, 0.5f);
+	EXPECT_EQ(gpu.IoStagingMB, 8u);
+#if !defined(FRT_HEADLESS)
+	EXPECT_EQ(CountLines(capture, "[Assets] IoStagingMB=8 is below 16"), 1u) << DescribeLines(capture).CStr();
+#else
+	EXPECT_EQ(CountLines(capture, "IoStagingMB=8 is below 16"), 0u) << "a headless host installs no GPU pool: " << DescribeLines(capture).CStr();
+#endif
+	World->Exit();
+
+	// Without the keys: the code defaults (Core/Config/Engine.ini has no [Assets] section), and no warning.
+	World = std::make_unique<SStageWorld>(Tree->Root);
+	test::CLogCapture defaults;
+	Start();
+	const SGpuResidencyDesc& standard = World->Manager().GetDesc().Gpu;
+	EXPECT_EQ(standard.UploadBudgetMB, 96u);
+	EXPECT_EQ(standard.DeterministicGpuBudgetMB, 2048u);
+	EXPECT_EQ(standard.GpuTextureShare, 0.7f);
+	EXPECT_EQ(standard.IoStagingMB, 128u);
+	EXPECT_EQ(CountLines(defaults, "is below 16"), 0u) << DescribeLines(defaults).CStr();
 }
 
 // IsIdle counts a quiesced registry's scan as done (S1 hand-off): an exit while the initial scan still runs leaves the
