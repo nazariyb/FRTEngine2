@@ -1688,8 +1688,9 @@ every other keeps the main-thread fast path; a read-only run over a log not yet 
 writes nothing. A pre-M8 build (M7, or `main` before M8's merge) cannot read format 3: its owner starts that log anew,
 and its `assets ddc gc` keeps none of that log's values, so a pre-M8 `ddc gc` must not run while M8 trees hold format-3
 logs. On the build side every texture builds once on its first claim (Demo about 73 builds, each a decode, its mips,
-zstd and a store), where an M7 build decoded every image at every start; a texture whose settings `migrate
-texture-colorspaces` changed (Demo: 48) has a new key, so a DDC warmed before the migration builds it again.
+zstd and a store), where an M7 build decoded every image at every start; a texture whose settings M8's content
+migration changed (Demo: 48, 45 by `migrate texture-colorspaces` and 3 by hand) has a new key, so a DDC warmed before
+the migration builds it again.
 
 A project made before M8 is behind (`MIG001`: its `Schemas/Migrations.yml` lacks `texture-colorspaces`): it opens
 read-only until `FRT.bat assets migrate --all`, and, while it holds a glTF model, the step needs `--material-uses`
